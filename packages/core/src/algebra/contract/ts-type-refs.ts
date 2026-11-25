@@ -1,0 +1,476 @@
+/**
+ * 类型注解的**引用分析**（结构面单点）：一段类型注解引用了哪些名字。
+ *
+ * 消费方是「注解在产物里立不立得住」的判定（service dts 面：不可解析的类型名 ⇒
+ * dropped 台账并回落观测；裸泛型引用 ⇒ 回落）。此前那份判定靠正则抓标识符 +
+ * 手工遮蔽（字符串 / 数字 / 属性键 / 方法名），每个新 TS 构造都要补一条遮蔽
+ * 规则，漏补即漂移：限定名 `N.T` 的后半段、注解自带的类型形参
+ * （`<T>(x: T) => T` / `{ [K in keyof T]: V }`）、函数类型的形参名……都会被当成
+ * 「未在本模块声明的类型」误丢。
+ *
+ * 这里走与节点折叠（`ts-type-shape.ts` 的 `mapTsTypeNode`）同一棵 Babel `TSType`
+ * 树：名字处于类型位还是值位、是声明还是引用，由语法结构给出。两个结构性保证：
+ * - **穷尽**：`TSType` 出现新种类 ⇒ `visit` 的 `never` 臂编译红；
+ * - **显式降级**：引用分析覆盖不了的结构（非平凡的计算键 / heritage 表达式）不猜
+ *   ——`unsupported` 置位，由调用方按「不可发布」处理；文本解析不了 ⇒ undefined。
+ *
+ * 不做可解析性判定（那需要模块面），只回答「引用了谁」。
+ */
+import type { Expression, TSEntityName, TSType, TSTypeAnnotation } from "@babel/types";
+import type { TSInterfaceDeclaration, TSTypeAliasDeclaration } from "@babel/types";
+import { BoundedLruMap } from "../key/lru-map.ts";
+import { parseSource } from "../parse-source.ts";
+import { tsTypeNodeOfText } from "./ts-type-shape.ts";
+
+/** 结构面引用分析接受的节点：类型注解包装 / 任一 `TSType` / 具名声明。 */
+type TsRefsNode = TSType | TSTypeAnnotation | TSInterfaceDeclaration | TSTypeAliasDeclaration;
+
+/** 引用分析的只读面。名字序列按**首次出现序**，无重复。 */
+export interface TsTypeRefs {
+  /**
+   * 类型命名空间的引用根名（`N.T` 记根 `N`；限定名只看根——产物里要解析的
+   * 只是根名）。不含注解内部自带的类型形参（见 {@link TsTypeRefs.ownTypeParams}）。
+   */
+  readonly typeRefs: readonly string[];
+  /** 值命名空间的引用根名（`typeof v` / `typeof N.v` / 计算键 `[k]` 的根）。 */
+  readonly valueRefs: readonly string[];
+  /** 注解内部自带的类型形参名（函数 / 构造 / 方法签名、映射类型、`infer`）。 */
+  readonly ownTypeParams: readonly string[];
+  /**
+   * 至少出现一次**不带类型实参**的类型引用名（`(): Box` 而 `(): Box<number>` 不算）。
+   * 是否真为必填形参的泛型由调用方对模块面判——这里只给「裸过」的事实。
+   */
+  readonly bareRefs: ReadonlySet<string>;
+  /** 遇到引用分析覆盖不了的结构 ⇒ true（调用方不得当成「无引用」放行）。 */
+  readonly unsupported: boolean;
+}
+
+/** 声明的类型形参（`<T, U extends X = Y>` 逐项）。 */
+export interface TsTypeParamInfo {
+  readonly name: string;
+  /** 带默认值 ⇒ 该形参的实参可省略。 */
+  readonly hasDefault: boolean;
+  /** 约束原文（`extends` 之后；无约束 / 合成节点无区间 ⇒ undefined）。 */
+  readonly constraint: string | undefined;
+}
+
+interface RefsState {
+  readonly typeRefs: string[];
+  readonly valueRefs: string[];
+  readonly own: Set<string>;
+  readonly bare: Set<string>;
+  unsupported: boolean;
+}
+
+/** 类型形参名（Babel 各版本里是字符串或 `Identifier`）。 */
+function paramName(p: { name?: unknown }): string | undefined {
+  const n = p.name;
+  if (typeof n === "string") return n;
+  return typeof n === "object" && n !== null && typeof (n as { name?: unknown }).name === "string"
+    ? (n as { name: string }).name
+    : undefined;
+}
+
+/** 实体名（`A.B.C` / `this`）的根名；`this` 不是外部引用 ⇒ undefined。 */
+function rootOf(name: TSEntityName): string | undefined {
+  let cur: TSEntityName = name;
+  while (cur.type === "TSQualifiedName") cur = cur.left;
+  return cur.type === "Identifier" ? cur.name : undefined;
+}
+
+function pushUnique(list: string[], name: string): void {
+  if (!list.includes(name)) list.push(name);
+}
+
+function visitInstantiation(
+  s: RefsState,
+  args: { params: readonly TSType[] } | null | undefined,
+): void {
+  for (const a of args?.params ?? []) visit(s, a);
+}
+
+/** 类型形参子句：先把全部形参名登记为自带（形参之间可互相引用），再走约束 / 默认值。 */
+function visitTypeParams(
+  s: RefsState,
+  clause: { params: readonly unknown[] } | null | undefined,
+): void {
+  const params = (clause?.params ?? []) as Array<{
+    name?: unknown;
+    constraint?: TSType | null;
+    default?: TSType | null;
+  }>;
+  for (const p of params) {
+    const name = paramName(p);
+    if (name) s.own.add(name);
+  }
+  for (const p of params) {
+    if (p.constraint) visit(s, p.constraint);
+    if (p.default) visit(s, p.default);
+  }
+}
+
+/** 成员键：静态键不是引用；计算键是**值位**表达式。 */
+function visitKey(s: RefsState, key: Expression, computed: boolean | null | undefined): void {
+  if (computed !== true) return;
+  if (key.type === "Identifier") {
+    pushUnique(s.valueRefs, key.name);
+    return;
+  }
+  // `Symbol.iterator` 这类 well-known 计算键：根是全局值。
+  if (key.type === "MemberExpression" && !key.computed && key.object.type === "Identifier") {
+    pushUnique(s.valueRefs, key.object.name);
+    return;
+  }
+  if (key.type === "StringLiteral" || key.type === "NumericLiteral") return;
+  if (key.type === "TemplateLiteral" && key.expressions.length === 0) return;
+  s.unsupported = true;
+}
+
+/** 签名的形参：形参名是声明，不是引用；只走类型注解（rest 形参的注解可挂在 rest 或其标识符上）。 */
+function visitParams(s: RefsState, params: readonly unknown[]): void {
+  for (const raw of params) {
+    const p = raw as {
+      type?: string;
+      typeAnnotation?: TSTypeAnnotation | null;
+      argument?: { typeAnnotation?: TSTypeAnnotation | null } | null;
+    };
+    const annotated = p.typeAnnotation ??
+      (p.type === "RestElement" ? p.argument?.typeAnnotation : null);
+    if (annotated) visit(s, annotated);
+  }
+}
+
+/** heritage / implements（`extends Base<T>`）：实体名根是类型引用；其它表达式不猜。 */
+function visitHeritage(
+  s: RefsState,
+  node: { expression: Expression; typeArguments?: { params: readonly TSType[] } | null },
+): void {
+  // Babel 把 heritage 的实体名标成 `Expression`；实际节点是标识符 / 限定名 / `this`。
+  const name = node.expression;
+  const nameType = name.type as string;
+  if (nameType === "Identifier" || nameType === "TSQualifiedName") {
+    const root = rootOf(name as TSEntityName);
+    if (root !== undefined && !s.own.has(root)) {
+      pushUnique(s.typeRefs, root);
+      if (!node.typeArguments) s.bare.add(root);
+    }
+  } else if (nameType !== "ThisExpression") {
+    s.unsupported = true;
+  }
+  visitInstantiation(s, node.typeArguments);
+}
+
+function visitMember(s: RefsState, member: unknown): void {
+  const m = member as {
+    type: string;
+    key?: Expression;
+    computed?: boolean | null;
+    typeParameters?: { params: readonly unknown[] } | null;
+    params?: readonly unknown[];
+    returnType?: TSTypeAnnotation | null;
+    typeAnnotation?: TSTypeAnnotation | null;
+  };
+  switch (m.type) {
+    case "TSPropertySignature":
+      if (m.key) visitKey(s, m.key, m.computed);
+      if (m.typeAnnotation) visit(s, m.typeAnnotation);
+      return;
+    case "TSMethodSignature":
+    case "TSCallSignatureDeclaration":
+    case "TSConstructSignatureDeclaration":
+      if (m.key) visitKey(s, m.key, m.computed);
+      visitTypeParams(s, m.typeParameters);
+      visitParams(s, m.params ?? []);
+      if (m.returnType) visit(s, m.returnType);
+      return;
+    case "TSIndexSignature":
+      // 索引签名的参数名（`[k: string]: T` 的 `k`）是声明位。
+      if (m.typeAnnotation) visit(s, m.typeAnnotation);
+      return;
+    default:
+      s.unsupported = true;
+  }
+}
+
+function visit(s: RefsState, node: TsRefsNode): void {
+  switch (node.type) {
+    case "TSTypeAnnotation":
+      visit(s, node.typeAnnotation);
+      return;
+    case "TSTypeReference": {
+      const root = rootOf(node.typeName);
+      if (root !== undefined && !s.own.has(root)) {
+        pushUnique(s.typeRefs, root);
+        if (!node.typeArguments) s.bare.add(root);
+      }
+      visitInstantiation(s, node.typeArguments);
+      return;
+    }
+    case "TSTypeQuery": {
+      // `typeof import("spec").T`：被查询的实体是 inline import 类型，无本模块引用。
+      if (node.exprName.type === "TSImportType") {
+        visit(s, node.exprName);
+        return;
+      }
+      const root = rootOf(node.exprName);
+      if (root !== undefined) pushUnique(s.valueRefs, root);
+      visitInstantiation(s, node.typeArguments);
+      return;
+    }
+    case "TSImportType":
+      // 限定名指向别的模块；`source` 是模块说明符字面量。只有实参位是本处类型。
+      visitInstantiation(s, node.typeArguments);
+      return;
+    case "TSFunctionType":
+    case "TSConstructorType":
+      visitTypeParams(s, node.typeParameters);
+      visitParams(s, node.params);
+      if (node.returnType) visit(s, node.returnType);
+      return;
+    case "TSTypePredicate":
+      // `x is T` / `asserts x is T`：被窄化的是形参名（值位的声明），只有 `T` 是类型引用。
+      if (node.typeAnnotation) visit(s, node.typeAnnotation);
+      return;
+    case "TSTypeLiteral":
+      for (const m of node.members) visitMember(s, m);
+      return;
+    case "TSInterfaceDeclaration":
+      visitTypeParams(s, node.typeParameters);
+      for (const ext of node.extends ?? []) visitHeritage(s, ext);
+      for (const m of node.body.body) visitMember(s, m);
+      return;
+    case "TSTypeAliasDeclaration":
+      visitTypeParams(s, node.typeParameters);
+      visit(s, node.typeAnnotation);
+      return;
+    case "TSClassImplements":
+    case "TSInterfaceHeritage":
+      visitHeritage(s, node);
+      return;
+    case "TSArrayType":
+      visit(s, node.elementType);
+      return;
+    case "TSTupleType":
+      for (const el of node.elementTypes) visit(s, el);
+      return;
+    case "TSNamedTupleMember":
+      visit(s, node.elementType);
+      return;
+    case "TSOptionalType":
+    case "TSRestType":
+    case "TSParenthesizedType":
+    case "TSTypeOperator":
+      visit(s, node.typeAnnotation);
+      return;
+    case "TSUnionType":
+    case "TSIntersectionType":
+      for (const m of node.types) visit(s, m);
+      return;
+    case "TSConditionalType":
+      visit(s, node.checkType);
+      visit(s, node.extendsType);
+      visit(s, node.trueType);
+      visit(s, node.falseType);
+      return;
+    case "TSInferType":
+      visitTypeParams(s, { params: [node.typeParameter] });
+      return;
+    case "TSIndexedAccessType":
+      visit(s, node.objectType);
+      visit(s, node.indexType);
+      return;
+    case "TSMappedType":
+      // 键形参（`K`）是自带的类型形参；约束（`in keyof T`）是类型位。
+      if (node.key.name) s.own.add(node.key.name);
+      visit(s, node.constraint);
+      if (node.nameType) visit(s, node.nameType);
+      if (node.typeAnnotation) visit(s, node.typeAnnotation);
+      return;
+    case "TSTemplateLiteralType":
+      for (const t of node.types) visit(s, t);
+      return;
+    case "TSLiteralType":
+    case "TSAnyKeyword":
+    case "TSBooleanKeyword":
+    case "TSBigIntKeyword":
+    case "TSIntrinsicKeyword":
+    case "TSNeverKeyword":
+    case "TSNullKeyword":
+    case "TSNumberKeyword":
+    case "TSObjectKeyword":
+    case "TSStringKeyword":
+    case "TSSymbolKeyword":
+    case "TSThisType":
+    case "TSUndefinedKeyword":
+    case "TSUnknownKeyword":
+    case "TSVoidKeyword":
+      return;
+    default: {
+      // Babel 新增一个 TSType 种类 ⇒ 这里编译红，必须显式决定引用口径。
+      const unhandled: never = node;
+      void unhandled;
+      s.unsupported = true;
+    }
+  }
+}
+
+const typeTagOf = (node: unknown): string | undefined =>
+  typeof node === "object" && node !== null && typeof (node as { type?: unknown }).type === "string"
+    ? (node as { type: string }).type
+    : undefined;
+
+/**
+ * `TSType` 的全体种类（与 Babel 类型定义编译期互钉：Babel 新增种类 ⇒
+ * `MissingTSTypeKind` 非 never，下一行编译红）。
+ */
+const TSTYPE_KINDS = [
+  "TSAnyKeyword", "TSBooleanKeyword", "TSBigIntKeyword", "TSIntrinsicKeyword", "TSNeverKeyword",
+  "TSNullKeyword", "TSNumberKeyword", "TSObjectKeyword", "TSStringKeyword", "TSSymbolKeyword",
+  "TSUndefinedKeyword", "TSUnknownKeyword", "TSVoidKeyword", "TSThisType", "TSFunctionType",
+  "TSConstructorType", "TSTypeReference", "TSTypePredicate", "TSTypeQuery", "TSTypeLiteral",
+  "TSArrayType", "TSTupleType", "TSOptionalType", "TSRestType", "TSNamedTupleMember",
+  "TSUnionType", "TSIntersectionType", "TSConditionalType", "TSInferType", "TSParenthesizedType",
+  "TSTypeOperator", "TSIndexedAccessType", "TSMappedType", "TSTemplateLiteralType", "TSLiteralType",
+  "TSClassImplements", "TSInterfaceHeritage", "TSImportType",
+] as const satisfies readonly TSType["type"][];
+type MissingTSTypeKind = Exclude<TSType["type"], (typeof TSTYPE_KINDS)[number]>;
+const noMissingTSTypeKind: MissingTSTypeKind extends never ? true : never = true;
+
+/** 可作为引用分析入口的节点种类（`TSType` 全体 + 注解包装 + 具名声明）。 */
+const REF_ENTRY_TYPES = new Set<string>([
+  ...TSTYPE_KINDS,
+  "TSTypeAnnotation",
+  "TSInterfaceDeclaration",
+  "TSTypeAliasDeclaration",
+]);
+
+/**
+ * 类型节点 → 引用分析（`TSTypeAnnotation` 包装 / `TSType` / 具名声明）。
+ * 不是类型节点 ⇒ undefined。
+ */
+export function tsTypeRefsOfNode(node: unknown): TsTypeRefs | undefined {
+  const type = typeTagOf(node);
+  if (type === undefined || !REF_ENTRY_TYPES.has(type)) return undefined;
+  const s: RefsState = {
+    typeRefs: [],
+    valueRefs: [],
+    own: new Set(),
+    bare: new Set(),
+    unsupported: false,
+  };
+  visit(s, node as TsRefsNode);
+  return {
+    typeRefs: s.typeRefs,
+    valueRefs: s.valueRefs,
+    ownTypeParams: [...s.own],
+    bareRefs: s.bare,
+    unsupported: s.unsupported,
+  };
+}
+
+const refsMemo = new BoundedLruMap<TsTypeRefs | null>(512);
+
+/**
+ * 类型文本 → 引用分析。`pos === "return"` 按返回位解析（类型谓词 / `asserts`
+ * 只在返回位合法）。文本解析不了 ⇒ undefined（**不是**「无引用」）。
+ */
+export function tsTypeRefsOfText(text: string, pos?: "return"): TsTypeRefs | undefined {
+  const key = pos === "return" ? `r\u0000${text}` : text;
+  const hit = refsMemo.get(key);
+  if (hit !== undefined) return hit ?? undefined;
+  const out = tsTypeRefsOfNode(tsTypeNodeOfText(text, pos).node) ?? null;
+  refsMemo.set(key, out);
+  return out ?? undefined;
+}
+
+/** 可带类型形参子句的节点（接口 / 别名 / 类 / 函数 / 方法 / 函数类型 …）或子句自身。 */
+const PARAM_HOLDER_TYPES = new Set<string>([
+  "TSTypeParameterDeclaration",
+  "TSInterfaceDeclaration",
+  "TSTypeAliasDeclaration",
+  "ClassDeclaration",
+  "ClassExpression",
+  "TSFunctionDeclaration",
+  "TSFunctionExpression",
+  "ArrowFunctionExpression",
+  "TSMethodSignature",
+  "TSCallSignatureDeclaration",
+  "TSConstructSignatureDeclaration",
+  "TSFunctionType",
+  "TSConstructorType",
+  "TSDeclareMethod",
+  "ClassMethod",
+  "ClassPrivateMethod",
+  "ObjectMethod",
+]);
+
+function paramsOfClause(
+  clause: { params: readonly unknown[] },
+  source: string | undefined,
+): readonly TsTypeParamInfo[] {
+  return (clause.params as Array<{
+    name?: unknown;
+    constraint?: (TSType & { start?: unknown; end?: unknown }) | null;
+    default?: TSType | null;
+  }>).map((p) => {
+    const c = p.constraint;
+    const constraint =
+      source && c && typeof c.start === "number" && typeof c.end === "number"
+        ? source.slice(c.start, c.end)
+        : undefined;
+    return {
+      name: paramName(p) ?? "",
+      hasDefault: p.default !== null && p.default !== undefined,
+      constraint,
+    };
+  });
+}
+
+/**
+ * 声明节点（接口 / 别名 / 类 / 函数 / 方法签名，或类型形参子句自身）的类型形参。
+ * 没有子句 ⇒ 空数组；不是带子句的节点 ⇒ undefined。`source` 用于切约束原文。
+ */
+export function tsTypeParamsOfNode(
+  node: unknown,
+  source?: string,
+): readonly TsTypeParamInfo[] | undefined {
+  const type = typeTagOf(node);
+  if (type === undefined || !PARAM_HOLDER_TYPES.has(type)) return undefined;
+  if (type === "TSTypeParameterDeclaration") {
+    return paramsOfClause(node as { params: readonly unknown[] }, source);
+  }
+  const clause = (node as { typeParameters?: { params: readonly unknown[] } | null }).typeParameters;
+  return clause ? paramsOfClause(clause, source) : [];
+}
+
+const paramsMemo = new BoundedLruMap<readonly TsTypeParamInfo[] | null>(256);
+
+/**
+ * 声明**文本** → 类型形参。接受整条声明（`interface G<T> {…}` / `type A<T> = …` /
+ * `class Box<T> {…}`，可带 `export` / `declare` 修饰），也接受裸子句
+ * （`<T, U extends X = Y>`）。解析不了 / 首条语句不是声明 ⇒ undefined。
+ */
+export function tsTypeParamsOfText(declText: string): readonly TsTypeParamInfo[] | undefined {
+  const hit = paramsMemo.get(declText);
+  if (hit !== undefined) return hit ?? undefined;
+  const trimmed = declText.trim();
+  const source = /^</.test(trimmed) ? `type __x${trimmed} = void;` : trimmed;
+  let out: readonly TsTypeParamInfo[] | null = null;
+  try {
+    const ast = parseSource(source, { keepTs: true }) as unknown as {
+      program: { body: Array<Record<string, unknown>> };
+    };
+    const first = ast.program.body[0];
+    const stmt =
+      first?.type === "ExportNamedDeclaration"
+        ? (first.declaration as Record<string, unknown> | undefined)
+        : first;
+    if (stmt && ast.program.body.length === 1) {
+      out = tsTypeParamsOfNode(stmt, source) ?? null;
+    }
+  } catch {
+    out = null;
+  }
+  paramsMemo.set(declText, out);
+  return out ?? undefined;
+}

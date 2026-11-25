@@ -1616,6 +1616,10 @@
       "throwsKindCovered",
       "toJsBindingIdent",
       "truncatedAbs",
+      "tsTypeParamsOfNode",
+      "tsTypeParamsOfText",
+      "tsTypeRefsOfNode",
+      "tsTypeRefsOfText",
       "typeParamEnvForFunction",
       "valueTypeTextsForSource",
       "viewTemplateParts",
@@ -1671,7 +1675,9 @@
       "TemplateMeta",
       "TemplatePartDesc",
       "TemplatePartView",
-      "TemplatePredicateDecision"
+      "TemplatePredicateDecision",
+      "TsTypeParamInfo",
+      "TsTypeRefs"
     ]
   }
 }

@@ -240,6 +240,17 @@ export {
   type AnnotationEnv,
   type ImportedTypeTables,
 } from "./algebra/contract/ts-type-shape.ts";
+// 类型注解的引用分析（结构面单点）：service dts 面「注解在产物里立不立得住」
+// 的判定（不可解析名 ⇒ dropped 台账；裸泛型引用 ⇒ 回落）与类型形参事实消费。
+// 此前 service 侧靠正则抓标识符 + 手工遮蔽，限定名 / 注解自带类型形参即漂移。
+export {
+  tsTypeParamsOfNode,
+  tsTypeParamsOfText,
+  tsTypeRefsOfNode,
+  tsTypeRefsOfText,
+  type TsTypeParamInfo,
+  type TsTypeRefs,
+} from "./algebra/contract/ts-type-refs.ts";
 // check 签名面的形参类型文本（`nudo check` 与 lsp hover 的形参行同口径；
 // 此前 LSP 侧留同公式拷贝 formatEntryParamShapeLike 靠手工同步）
 export { formatEntryParamShape } from "./algebra/check/check-signatures.ts";
