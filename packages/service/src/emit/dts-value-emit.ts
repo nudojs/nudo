@@ -9,6 +9,12 @@ import { isJsBindingIdent } from "@nudojs/core/internal";
 import type { DtsModuleSurface, DtsObjectFnAnnotation } from "./dts-ir.ts";
 import { exportNameRepr } from "./export-binding.ts";
 import { dtsExportNamesOf } from "./dts-module-emit.ts";
+import {
+  droppedAnnotationLine,
+  moduleAnnotationScope,
+  type AnnotationDrop,
+  type AnnotationScope,
+} from "./dts-annotation-text.ts";
 
 export type DtsValueEmitDeps = {
   /** Abs → TS 类型文本（已带当前投影上下文） */
@@ -23,12 +29,15 @@ export type DtsValueEmitDeps = {
     refs?: Set<string>,
     analyzedReturns?: ReadonlyMap<string, Abs>,
   ) => Abs;
-  /** 值声明注解的放行判据 */
+  /**
+   * 值声明注解的放行判据：可按原文发布 ⇒ `{ text }`（引用到、要由产物补声明
+   * 的名字记进 `refs`）；否则 `{ drop }`（原因，台账用）
+   */
   safeAnnotation: (
     text: string,
-    surface: DtsModuleSurface | undefined,
+    scope: AnnotationScope,
     refs?: Set<string>,
-  ) => { text?: string; unresolved?: string };
+  ) => { text?: string; drop?: AnnotationDrop };
   /** 在 append-only 投影上下文里渲染 */
   withContext: <T>(
     patch: {
@@ -67,6 +76,9 @@ export function dtsValueDeclarations(
 ): string[] {
   if (!surface) return [];
   const out: string[] = [];
+  // 注解判据的作用域：模块面的名字（本地类 / import / interface·type / enum /
+  // namespace 根 / 内建；`typeof x` 另看值命名空间）
+  const scope = moduleAnnotationScope(surface);
   for (const [local, value] of surface.values) {
     const names = dtsExportNamesOf(surface, local);
     const primary = names[0];
@@ -90,12 +102,10 @@ export function dtsValueDeclarations(
       // BUG-130：源码注解优先于观测（`export let l: number` 没有初始化器，
       // 注解是唯一类型来源）；引用不可解析名 ⇒ 不采用并落台账。
       const ann = value.annotation
-        ? deps.safeAnnotation(value.annotation, surface, annotationRefs)
+        ? deps.safeAnnotation(value.annotation, scope, annotationRefs)
         : undefined;
-      if (ann?.unresolved !== undefined) {
-        out.push(
-          `// nudo:dropped-type-annotation ${local}: ${ann.unresolved} — type not declared in this module (falls back to the observed type)`,
-        );
+      if (ann?.drop !== undefined) {
+        out.push(droppedAnnotationLine({ site: local, drop: ann.drop }));
       }
       // BUG-254 / BUG-258：初始化器 AST 里 Abs 表达不了的声明事实优先
       // （`typeof target` / `new Map<string, number>()` 的显式实参）。
@@ -139,7 +149,7 @@ export function dtsValueDeclarations(
       const objectReturns = new Map<string, string>();
       for (const ann of value.fnMemberAnnotations ?? []) {
         if (ann.returnType === undefined) continue;
-        const safe = deps.safeAnnotation(ann.returnType, surface, annotationRefs);
+        const safe = deps.safeAnnotation(ann.returnType, scope, annotationRefs);
         if (safe.text === undefined) continue;
         if (ann.key.startsWith("@@")) symbolReturns.set(ann.key, safe.text);
         else objectReturns.set(ann.key, safe.text);

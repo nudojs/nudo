@@ -1,10 +1,21 @@
 /**
- * 源码类型注解的**引用分析**：类型名 / `typeof` 值名 / 内建 token 放行。
+ * 源码类型注解的**可发布性判定**：一段注解能否按原文进产物。
  *
- * 从 `dts-generator.ts` 抽出。函数投影与源码面扫描共用这一份判据：注解文本
- * 里的字符串字面量要遮蔽、数字字面量不是类型引用、属性键 / 方法名不是引用，
- * 否则同一个 `T` 会在形参位和字段位得到不同结论。
+ * 函数投影与源码面扫描（类成员 / 字段 / 值声明）共用这一份判据，否则同一个
+ * `T` 会在形参位和字段位得到不同结论。
+ *
+ * 「注解引用了谁」不在这里判：由 core 的结构面引用分析给（`tsTypeRefsOfText`
+ * 走 Babel `TSType` 树——名字处于类型位还是值位、是声明还是引用，由语法结构
+ * 给出；字符串字面量、属性键、方法名、注解自带的类型形参都不是引用）。这里只
+ * 回答「在本模块的产物里立不立得住」：
+ * - 名字在产物里可解析（内建 / 本地声明 / import / namespace / 类型形参）；
+ * - 泛型没有缺必填类型实参（`(): Box` 而 `class Box<T>`——tsc 同样报 TS2314）。
+ *
+ * 文本解析不了、或含引用分析覆盖不了的结构 ⇒ 同样不可发布。不可发布 ⇒
+ * **不发布**：丢弃 + 台账，该位置回落观测口径。
  */
+import { tsTypeParamsOfText, tsTypeRefsOfText } from "@nudojs/core/internal";
+import type { TsTypeParamInfo, TsTypeRefs } from "@nudojs/core/internal";
 import { isRuntimeGlobalCtorName } from "./schema-generator.ts";
 import type { DtsModuleSurface } from "./dts-ir.ts";
 
@@ -45,204 +56,253 @@ export const TS_TYPE_TOKENS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * 字符串 / 模板字面量里的**文本**替换成等长空格（BUG-191）。
- *
- * `annotationTypeRefs` 用正则抓标识符；字符串字面量类型里的文本
- * （`"a" | "b"` 的 `a`、`"ok"` 的 `ok`、`` `pre-${string}` `` 的 `pre`）会被
- * 当成类型引用 ⇒ 整条形参注解被判「引用了未在本模块声明的类型」而丢弃
- * （产物退成观测口径 `string` / `unknown`，消费方对错值零诊断）。
- *
- * 按 1 字符 → 1 字符遮蔽（保持下标不变，后缀判据仍可用于同一列）。模板串的
- * `${…}` 内部是**类型语法**（`` `${T}` `` 的 `T` 是真的类型引用）⇒ 内部文本
- * 原样保留，只遮蔽字面量文本段。
+ * 注解里名字的可解析性判据（按模块面装配；类成员位再叠加外层类型形参）。
  */
-function maskStringLiteralText(text: string): string {
-  let out = "";
-  let i = 0;
-  while (i < text.length) {
-    const ch = text[i]!;
-    if (ch === '"' || ch === "'") {
-      out += " ";
-      i++;
-      while (i < text.length) {
-        if (text[i] === "\\") {
-          out += "  ";
-          i += 2;
-          continue;
-        }
-        if (text[i] === ch) {
-          out += " ";
-          i++;
-          break;
-        }
-        out += " ";
-        i++;
-      }
-      continue;
-    }
-    if (ch === "`") {
-      out += " ";
-      i++;
-      while (i < text.length) {
-        if (text[i] === "\\") {
-          out += "  ";
-          i += 2;
-          continue;
-        }
-        if (text[i] === "`") {
-          out += " ";
-          i++;
-          break;
-        }
-        if (text[i] === "$" && text[i + 1] === "{") {
-          const end = templateExprEnd(text, i + 2);
-          const inner = text.slice(i + 2, Math.min(end, text.length));
-          const closed = end < text.length;
-          out += `  ${maskStringLiteralText(inner)}${closed ? " " : ""}`;
-          i = closed ? end + 1 : text.length;
-          continue;
-        }
-        out += " ";
-        i++;
-      }
-      continue;
-    }
-    out += ch;
-    i++;
-  }
-  return out;
-}
-
-/** 模板串 `${` 之后到配对 `}` 的下标（字符串 / 嵌套模板串不参与配对）。 */
-function templateExprEnd(text: string, start: number): number {
-  let i = start;
-  let depth = 0;
-  while (i < text.length) {
-    const ch = text[i]!;
-    if (ch === '"' || ch === "'") {
-      i++;
-      while (i < text.length) {
-        if (text[i] === "\\") {
-          i += 2;
-          continue;
-        }
-        if (text[i] === ch) {
-          i++;
-          break;
-        }
-        i++;
-      }
-      continue;
-    }
-    if (ch === "`") {
-      i++;
-      while (i < text.length) {
-        if (text[i] === "\\") {
-          i += 2;
-          continue;
-        }
-        if (text[i] === "`") {
-          i++;
-          break;
-        }
-        if (text[i] === "$" && text[i + 1] === "{") {
-          i = templateExprEnd(text, i + 2) + 1;
-          continue;
-        }
-        i++;
-      }
-      continue;
-    }
-    if (ch === "{") {
-      depth++;
-      i++;
-      continue;
-    }
-    if (ch === "}") {
-      if (depth === 0) return i;
-      depth--;
-      i++;
-      continue;
-    }
-    i++;
-  }
-  return text.length;
+export interface AnnotationScope {
+  /**
+   * `name` 是否在产物的类型命名空间里。`valuePosition`：`name` 处在值位
+   * （`typeof name`）——值声明（`const x`）/ namespace 容器也算可解析。
+   */
+  resolves(name: string, valuePosition?: boolean): boolean;
+  /**
+   * 裸引用 `name` 是否缺必填类型实参（`class Box<T>` 的 `Box`；`Box<string>`
+   * 不算）。形参事实不可知（内建泛型 / 读不到的导入）⇒ false。
+   */
+  requiresTypeArgs(name: string): boolean;
+  /**
+   * `name` 的声明是否要由产物**补发**：本地类 / import / namespace 只在
+   * 被引用时才发射（内建与镜像的类型声明自带）。
+   */
+  needsDeclaration(name: string): boolean;
 }
 
 /**
- * 注解原文里引用的**类型名**（BUG-168）。
- *
- * 跳过：限定访问的后半段（`Intl.DateTimeFormat` 只解析 `Intl`——产物里要解析的
- * 只是根名）、对象类型里的**属性键** / 索引签名参数名（`{ a: number }` 的 `a`）、
- * 方法签名里的**成员名**（`{ m(): number }` / `{ m?(): number }` 的 `m`，
- * BUG-176）、字符串 / 模板字面量内部的文本（BUG-191）。
- * 其余标识符一律视为类型引用，由调用方核对「产物里可解析」。
+ * 只有环境内建可解析的判据（没有模块面的位置：无源码的投影 / 被导入模块里
+ * 读不到的声明）。
  */
-export function annotationTypeRefs(text: string): string[] {
-  // BUG-353：字面量类型（`0xff` / `0b101` / `0o7` / `10n` / `1_000`）不是类型
-  // 引用——数字后缀里的字母（`xff`）会被标识符正则误抓。数字段按等长空格
-  // 遮蔽（与字符串遮蔽同机制），保持下标不变。
-  const numericMasked = maskStringLiteralText(text).replace(
-    /(?<![\w$.])(?:0[xX][0-9a-fA-F_]+|0[bB][01_]+|0[oO][0-7_]+|\d[\d_]*(?:\.\d+)?(?:[eE][+-]?\d+)?n?)(?![\w$])/g,
-    (m) => " ".repeat(m.length),
-  );
-  const masked = numericMasked;
-  const out: string[] = [];
-  for (const m of masked.matchAll(/[A-Za-z_$][A-Za-z0-9_$]*/g)) {
-    const name = m[0];
-    const at = m.index ?? 0;
-    if (at > 0 && masked[at - 1] === ".") continue;
-    const after = masked.slice(at + name.length);
-    // 属性键 / 索引签名参数名：`a: T` / `a?: T`
-    if (/^\?*\s*:/.test(after)) continue;
-    // 方法签名成员名：`m(): T` / `m?(): T` / `m<T>(): T`——名字是成员**键**，
-    // 不是类型引用（`Foo<T>` 这种类型引用后面不会跟 `(`）。
-    if (/^\?*\s*(?:<[^<>]*>\s*)?\(/.test(after)) continue;
-    out.push(name);
-  }
-  return out;
+export const builtinAnnotationScope: AnnotationScope = {
+  resolves: (name) => TS_TYPE_TOKENS.has(name) || isRuntimeGlobalCtorName(name),
+  requiresTypeArgs: () => false,
+  needsDeclaration: () => false,
+};
+
+/**
+ * namespace 成员声明的判据：成员声明文本按原文镜像——namespace 内的名字由
+ * 它自己的导出面解析，本模块的模块面管不到里面。
+ */
+export const namespaceMemberScope: AnnotationScope = {
+  resolves: () => true,
+  requiresTypeArgs: () => false,
+  needsDeclaration: () => false,
+};
+
+/** 在 `base` 之上叠一层类型形参（函数 / 方法 / 所在类的 `<T>`）：形参名遮蔽 base。 */
+export function withTypeParams(base: AnnotationScope, names: readonly string[]): AnnotationScope {
+  if (names.length === 0) return base;
+  const own = new Set(names);
+  return {
+    resolves(name, valuePosition = false) {
+      // 类型形参只在类型命名空间里（`typeof T` 不成立）
+      if (own.has(name)) return !valuePosition;
+      return base.resolves(name, valuePosition);
+    },
+    requiresTypeArgs: (name) => (own.has(name) ? false : base.requiresTypeArgs(name)),
+    needsDeclaration: (name) => !own.has(name) && base.needsDeclaration(name),
+  };
 }
 
 /**
- * 注解里的**值命名空间**引用（`typeof defaults` / `keyof typeof defaults` /
- * `typeof handler` 里的 `defaults` / `handler`）。它们不是类型名，不能用
- * `typeNames` 判定（BUG-262）。
+ * `name` 的声明类型形参事实：本地声明 → 被导入模块的导出面（一跳）。
+ * 不可知（内建 / 读不到的导入 / 没有形参）⇒ undefined。
  */
-export function typeofValueRefs(text: string): ReadonlySet<string> {
-  const out = new Set<string>();
-  const masked = maskStringLiteralText(text);
-  for (const m of masked.matchAll(/\btypeof\s+([A-Za-z_$][\w$]*)/g)) {
-    out.add(m[1]!);
-  }
-  return out;
-}
-
-/**
- * 类型名是否在产物里可解析：内建 token / 全局构造器 / 本地类 / import /
- * interface·type 别名。
- */
-export function isTypeNameResolvable(
+export function declaredTypeParamsOf(
+  surface: DtsModuleSurface,
   name: string,
-  surface: DtsModuleSurface | undefined,
-): boolean {
-  if (TS_TYPE_TOKENS.has(name) || isRuntimeGlobalCtorName(name)) return true;
-  if (surface === undefined) return false;
-  return (
-    surface.classes.has(name) ||
+): readonly TsTypeParamInfo[] | undefined {
+  const own = surface.declaredTypeParams?.get(name);
+  if (own !== undefined) return own;
+  const imp = surface.imports?.get(name);
+  if (imp === undefined || surface.importedSurfaceOf === undefined) return undefined;
+  const target = surface.importedSurfaceOf(imp.specifier);
+  if (target === undefined) return undefined;
+  // 默认导入在导出面里的名字是 "default"；具名导入按原名找，再折到目标的本地名
+  const exported = imp.kind === "default" ? "default" : imp.importedName ?? name;
+  const local = target.exportBindings.get(exported) ?? exported;
+  return target.declaredTypeParams?.get(local);
+}
+
+/**
+ * 模块面的判据。
+ *
+ * `classes` 是**扫描中**的本地类名表（`surface.classes` 要到
+ * `dtsModuleSurface` 收尾才落位；类扫描时传 `classDecls`）。
+ */
+export function moduleAnnotationScope(
+  surface: DtsModuleSurface,
+  classes: ReadonlyMap<string, unknown> = surface.classes,
+): AnnotationScope {
+  const typeSide = (name: string): boolean =>
+    TS_TYPE_TOKENS.has(name) ||
+    isRuntimeGlobalCtorName(name) ||
+    classes.has(name) ||
     surface.imports?.has(name) === true ||
-    surface.typeNames?.has(name) === true
-  );
+    surface.typeNames?.has(name) === true ||
+    surface.namespaces?.has(name) === true ||
+    surface.namespaceImports?.has(name) === true;
+  return {
+    resolves(name, valuePosition = false) {
+      if (typeSide(name)) return true;
+      // BUG-262：`typeof handler` 的 `handler` 是值（`const handler = …`）；
+      // namespace 容器（`typeof N.member` 的 `N`）同在值命名空间
+      return (
+        valuePosition &&
+        (surface.valueNames?.has(name) === true || surface.namespaces?.has(name) === true)
+      );
+    },
+    requiresTypeArgs: (name) => declaredTypeParamsOf(surface, name)?.some((p) => !p.hasDefault) ?? false,
+    needsDeclaration: (name) =>
+      classes.has(name) ||
+      surface.imports?.has(name) === true ||
+      surface.namespaceImports?.has(name) === true ||
+      surface.namespaces?.has(name) === true,
+  };
 }
 
 /**
- * 注解引用是否可解析：类型命名空间（本地类 / interface·type / import /
- * 内建）或——仅当该引用前面有 `typeof`——本模块的值命名空间（BUG-262）。
+ * 注解不可发布的原因（台账用）。
  */
-export function isTypeRefResolvable(
-  name: string,
-  valuePosition: boolean,
-  surface: DtsModuleSurface | undefined,
-): boolean {
-  if (isTypeNameResolvable(name, surface)) return true;
-  return valuePosition && surface?.valueNames?.has(name) === true;
+export type AnnotationDrop =
+  /** 引用了产物里不存在的名字 */
+  | { readonly kind: "unresolved"; readonly name: string }
+  /** 裸引用了带必填类型形参的泛型（`make(): Box` 而 `class Box<T>`） */
+  | { readonly kind: "bare-generic"; readonly name: string }
+  /** 文本不是合法的类型语法 */
+  | { readonly kind: "unparseable" }
+  /** 含引用分析覆盖不了的结构（非平凡的计算键 / heritage 表达式） */
+  | { readonly kind: "unsupported" };
+
+export type AnnotationVerdict =
+  | {
+      readonly ok: true;
+      readonly refs: TsTypeRefs;
+      /** 注解引用到、且要由产物补发声明的名字（本地类 / import / namespace） */
+      readonly decls: readonly string[];
+    }
+  | { readonly ok: false; readonly drop: AnnotationDrop };
+
+/**
+ * 注解能否按原文发布。
+ *
+ * `pos === "return"` 按返回位解析（类型谓词 / `asserts` 只在返回位合法）。
+ * 判定顺序：先按名字判（台账给出**具体名字**），最后才是「文本解析不了 /
+ * 结构不支持」。
+ */
+export function annotationVerdict(
+  text: string,
+  scope: AnnotationScope,
+  opts: { pos?: "return" } = {},
+): AnnotationVerdict {
+  const refs = tsTypeRefsOfText(text, opts.pos);
+  if (refs === undefined) return { ok: false, drop: { kind: "unparseable" } };
+  const unresolvedIn = (names: readonly string[], valuePosition: boolean): AnnotationDrop | undefined => {
+    for (const name of names) {
+      if (!scope.resolves(name, valuePosition)) return { kind: "unresolved", name };
+    }
+    return undefined;
+  };
+  // `typeof v`：`v` 在值位。计算键 `[k]` / `[Symbol.iterator]` 的根只按类型
+  // 命名空间判（唯一符号 / 内建命名空间；模块级值当键没有通道发声明）
+  let drop: AnnotationDrop | undefined =
+    unresolvedIn(refs.valueRefs, true) ??
+    unresolvedIn(refs.computedKeyRefs, false) ??
+    unresolvedIn(refs.typeRefs, false);
+  if (!drop && refs.unsupported) drop = { kind: "unsupported" };
+  if (!drop) {
+    for (const name of refs.typeRefs) {
+      if (!refs.bareRefs.has(name)) continue;
+      if (scope.requiresTypeArgs(name)) {
+        drop = { kind: "bare-generic", name };
+        break;
+      }
+    }
+  }
+  if (drop) return { ok: false, drop };
+  const decls = new Set<string>();
+  for (const name of refs.typeRefs) if (scope.needsDeclaration(name)) decls.add(name);
+  for (const name of refs.valueRefs) if (scope.needsDeclaration(name)) decls.add(name);
+  for (const name of refs.computedKeyRefs) if (scope.needsDeclaration(name)) decls.add(name);
+  return { ok: true, refs, decls: [...decls] };
+}
+
+/**
+ * 一段类型 / 函数类型文本引用到的全部名字（类型位 + 值位）。
+ * 文本解析不了 ⇒ undefined——调用方按自己的保守方向处理，不得当成「无引用」。
+ */
+export function typeNamesMentioned(text: string): ReadonlySet<string> | undefined {
+  if (text.trim() === "") return EMPTY_NAMES;
+  const refs = tsTypeRefsOfText(text);
+  if (refs === undefined) return undefined;
+  return new Set([...refs.typeRefs, ...refs.valueRefs, ...refs.computedKeyRefs]);
+}
+
+const EMPTY_NAMES: ReadonlySet<string> = new Set<string>();
+
+/** 类型形参子句里的名字（`<T, U extends X>` ⇒ `["T", "U"]`）；空 / 解析不了 ⇒ []。 */
+export function typeParamNamesOfClause(clause: string | undefined): string[] {
+  if (!clause) return [];
+  return tsTypeParamsOfText(clause)?.map((p) => p.name) ?? [];
+}
+
+/**
+ * 被丢弃的注解（台账的一条）。
+ */
+export interface DroppedAnnotation {
+  /** 位点：普查名 `f` / `C.m`；形参位是 `f.x`；值声明是本地名 */
+  readonly site: string;
+  /** 接收者 / 返回谓词 / 返回类型；形参位与值声明不标 */
+  readonly position?: "this receiver" | "return predicate" | "return type";
+  readonly drop: AnnotationDrop;
+  /** 注解原文（解析不了 / 结构不支持时靠它定位；按名字判的不需要） */
+  readonly text?: string;
+}
+
+/** 台账行里引述注解原文：折成单行并截断（台账是 `//` 行注释，换行会拆行）。 */
+function quoteAnnotationText(text: string): string {
+  const oneLine = text.replace(/\s+/g, " ").trim();
+  return oneLine.length > 60 ? `${oneLine.slice(0, 57)}...` : oneLine;
+}
+
+/** 台账行冒号后的主语：按名字判的原因点名，其余引述注解原文。 */
+function annotationDropSubject(drop: AnnotationDrop, text: string | undefined): string {
+  switch (drop.kind) {
+    case "unresolved":
+    case "bare-generic":
+      return drop.name;
+    default:
+      return `"${quoteAnnotationText(text ?? "")}"`;
+  }
+}
+
+const FALLS_BACK = " (falls back to the observed type)";
+
+function annotationDropReason(drop: AnnotationDrop): string {
+  switch (drop.kind) {
+    case "unresolved":
+      return `type not declared in this module${FALLS_BACK}`;
+    case "bare-generic":
+      return `bare reference to a generic type with required type arguments${FALLS_BACK}`;
+    case "unparseable":
+      return `not a parseable type annotation${FALLS_BACK}`;
+    case "unsupported":
+      return `contains a construct the type-reference analysis does not cover${FALLS_BACK}`;
+  }
+}
+
+/**
+ * 被丢弃的注解 → 台账行（函数面与值声明面共用一份写法）：
+ * `// nudo:dropped-type-annotation <位点>: <名字 | "注解原文"> (<位置>) — <原因>`。
+ */
+export function droppedAnnotationLine(d: DroppedAnnotation): string {
+  const at = d.position === undefined ? "" : ` (${d.position})`;
+  return `// nudo:dropped-type-annotation ${d.site}: ${annotationDropSubject(d.drop, d.text)}${at} — ${annotationDropReason(d.drop)}`;
 }
