@@ -16,7 +16,7 @@
  *
  * 不做可解析性判定（那需要模块面），只回答「引用了谁」。
  */
-import type { Expression, TSEntityName, TSType, TSTypeAnnotation } from "@babel/types";
+import type { Expression, Super, TSEntityName, TSType, TSTypeAnnotation } from "@babel/types";
 import type { TSInterfaceDeclaration, TSTypeAliasDeclaration } from "@babel/types";
 import { BoundedLruMap } from "../key/lru-map.ts";
 import { parseSource } from "../parse-source.ts";
@@ -32,12 +32,20 @@ export interface TsTypeRefs {
    * 只是根名）。不含注解内部自带的类型形参（见 {@link TsTypeRefs.ownTypeParams}）。
    */
   readonly typeRefs: readonly string[];
-  /** 值命名空间的引用根名（`typeof v` / `typeof N.v` / 计算键 `[k]` 的根）。 */
+  /** `typeof` 查询的根名（`typeof v` / `typeof N.v`）：被查询的是**值**。 */
   readonly valueRefs: readonly string[];
+  /**
+   * 计算键的根名（`{ [k]: T }` 的 `k`、`[Symbol.iterator]()` 的 `Symbol`）。同在值
+   * 命名空间，但与 {@link TsTypeRefs.valueRefs} 分开给：`typeof v` 只要 `v` 有值
+   * 声明就成立，计算键还要求它是**字面量类型**（唯一符号 / 字面量）——消费方
+   * 对两者的可解析性判定不同，合成一组就得再靠文本把它们拆开。
+   */
+  readonly computedKeyRefs: readonly string[];
   /** 注解内部自带的类型形参名（函数 / 构造 / 方法签名、映射类型、`infer`）。 */
   readonly ownTypeParams: readonly string[];
   /**
-   * 至少出现一次**不带类型实参**的类型引用名（`(): Box` 而 `(): Box<number>` 不算）。
+   * 至少出现一次**不带类型实参**的**非限定**类型引用名（`(): Box` 而
+   * `(): Box<number>` 不算）。限定名（`N.T`）不计：裸的是后半段，根只是容器。
    * 是否真为必填形参的泛型由调用方对模块面判——这里只给「裸过」的事实。
    */
   readonly bareRefs: ReadonlySet<string>;
@@ -57,6 +65,7 @@ export interface TsTypeParamInfo {
 interface RefsState {
   readonly typeRefs: string[];
   readonly valueRefs: string[];
+  readonly computedKeys: string[];
   readonly own: Set<string>;
   readonly bare: Set<string>;
   unsupported: boolean;
@@ -113,12 +122,12 @@ function visitTypeParams(
 function visitKey(s: RefsState, key: Expression, computed: boolean | null | undefined): void {
   if (computed !== true) return;
   if (key.type === "Identifier") {
-    pushUnique(s.valueRefs, key.name);
+    pushUnique(s.computedKeys, key.name);
     return;
   }
   // `Symbol.iterator` 这类 well-known 计算键：根是全局值。
   if (key.type === "MemberExpression" && !key.computed && key.object.type === "Identifier") {
-    pushUnique(s.valueRefs, key.object.name);
+    pushUnique(s.computedKeys, key.object.name);
     return;
   }
   if (key.type === "StringLiteral" || key.type === "NumericLiteral") return;
@@ -140,22 +149,36 @@ function visitParams(s: RefsState, params: readonly unknown[]): void {
   }
 }
 
+/**
+ * heritage 实体名的根与是否限定。Babel 把 heritage 的实体名标成 `Expression`：
+ * 实际节点是标识符 / 限定名（非计算的 `MemberExpression` 链，`N.Base` 的根是
+ * `N`）/ `this`（⇒ null，无外部引用）；其它表达式 ⇒ undefined（不猜）。
+ */
+function heritageRoot(name: Expression): { root: string; qualified: boolean } | null | undefined {
+  if (name.type === "Identifier") return { root: name.name, qualified: false };
+  if (name.type === "ThisExpression") return null;
+  if (name.type === "MemberExpression" && !name.computed) {
+    let o: Expression | Super = name.object;
+    while (o.type === "MemberExpression" && !o.computed) o = o.object;
+    if (o.type === "ThisExpression") return null;
+    return o.type === "Identifier" ? { root: o.name, qualified: true } : undefined;
+  }
+  return undefined;
+}
+
 /** heritage / implements（`extends Base<T>`）：实体名根是类型引用；其它表达式不猜。 */
 function visitHeritage(
   s: RefsState,
   node: { expression: Expression; typeArguments?: { params: readonly TSType[] } | null },
 ): void {
-  // Babel 把 heritage 的实体名标成 `Expression`；实际节点是标识符 / 限定名 / `this`。
-  const name = node.expression;
-  const nameType = name.type as string;
-  if (nameType === "Identifier" || nameType === "TSQualifiedName") {
-    const root = rootOf(name as TSEntityName);
-    if (root !== undefined && !s.own.has(root)) {
-      pushUnique(s.typeRefs, root);
-      if (!node.typeArguments) s.bare.add(root);
-    }
-  } else if (nameType !== "ThisExpression") {
+  const entity = heritageRoot(node.expression);
+  if (entity === undefined) {
     s.unsupported = true;
+  } else if (entity !== null && !s.own.has(entity.root)) {
+    pushUnique(s.typeRefs, entity.root);
+    // 限定名（`N.T`）裸的是 `T`，不是根：根是容器，按它判「裸泛型」会把
+    // 类与 namespace 的声明合并（`class C<T>` + `namespace C`）误判成裸引用。
+    if (!node.typeArguments && !entity.qualified) s.bare.add(entity.root);
   }
   visitInstantiation(s, node.typeArguments);
 }
@@ -167,6 +190,7 @@ function visitMember(s: RefsState, member: unknown): void {
     computed?: boolean | null;
     typeParameters?: { params: readonly unknown[] } | null;
     params?: readonly unknown[];
+    parameters?: readonly unknown[];
     returnType?: TSTypeAnnotation | null;
     typeAnnotation?: TSTypeAnnotation | null;
   };
@@ -184,7 +208,13 @@ function visitMember(s: RefsState, member: unknown): void {
       if (m.returnType) visit(s, m.returnType);
       return;
     case "TSIndexSignature":
-      // 索引签名的参数名（`[k: string]: T` 的 `k`）是声明位。
+      // 索引签名的参数名（`[k: string]: T` 的 `k`）是声明位；键的类型与值的
+      // 类型都是类型引用（`{ [k: Key]: V }` 的 `Key` 以前漏记 ⇒ 消费方照发
+      // 未解析的名字）。
+      for (const raw of m.parameters ?? []) {
+        const annotation = (raw as { typeAnnotation?: TSTypeAnnotation | null }).typeAnnotation;
+        if (annotation) visit(s, annotation);
+      }
       if (m.typeAnnotation) visit(s, m.typeAnnotation);
       return;
     default:
@@ -201,7 +231,8 @@ function visit(s: RefsState, node: TsRefsNode): void {
       const root = rootOf(node.typeName);
       if (root !== undefined && !s.own.has(root)) {
         pushUnique(s.typeRefs, root);
-        if (!node.typeArguments) s.bare.add(root);
+        // 限定名裸的是后半段（`N.T` 的 `T`），根只是容器 ⇒ 不计入根的裸引用。
+        if (!node.typeArguments && node.typeName.type === "Identifier") s.bare.add(root);
       }
       visitInstantiation(s, node.typeArguments);
       return;
@@ -354,6 +385,7 @@ export function tsTypeRefsOfNode(node: unknown): TsTypeRefs | undefined {
   const s: RefsState = {
     typeRefs: [],
     valueRefs: [],
+    computedKeys: [],
     own: new Set(),
     bare: new Set(),
     unsupported: false,
@@ -362,6 +394,7 @@ export function tsTypeRefsOfNode(node: unknown): TsTypeRefs | undefined {
   return {
     typeRefs: s.typeRefs,
     valueRefs: s.valueRefs,
+    computedKeyRefs: s.computedKeys,
     ownTypeParams: [...s.own],
     bareRefs: s.bare,
     unsupported: s.unsupported,
@@ -383,16 +416,21 @@ export function tsTypeRefsOfText(text: string, pos?: "return"): TsTypeRefs | und
   return out ?? undefined;
 }
 
-/** 可带类型形参子句的节点（接口 / 别名 / 类 / 函数 / 方法 / 函数类型 …）或子句自身。 */
+/**
+ * 可带类型形参子句的节点（接口 / 别名 / 类 / 函数 / 方法 / 函数类型 …）或子句自身。
+ * 节点种类是 Babel 的真实种类名：带实现的函数是 `FunctionDeclaration` /
+ * `FunctionExpression`，只有无体声明才是 `TSDeclareFunction`。
+ */
 const PARAM_HOLDER_TYPES = new Set<string>([
   "TSTypeParameterDeclaration",
   "TSInterfaceDeclaration",
   "TSTypeAliasDeclaration",
   "ClassDeclaration",
   "ClassExpression",
-  "TSFunctionDeclaration",
-  "TSFunctionExpression",
+  "FunctionDeclaration",
+  "FunctionExpression",
   "ArrowFunctionExpression",
+  "TSDeclareFunction",
   "TSMethodSignature",
   "TSCallSignatureDeclaration",
   "TSConstructSignatureDeclaration",
@@ -447,14 +485,17 @@ const paramsMemo = new BoundedLruMap<readonly TsTypeParamInfo[] | null>(256);
 
 /**
  * 声明**文本** → 类型形参。接受整条声明（`interface G<T> {…}` / `type A<T> = …` /
- * `class Box<T> {…}`，可带 `export` / `declare` 修饰），也接受裸子句
- * （`<T, U extends X = Y>`）。解析不了 / 首条语句不是声明 ⇒ undefined。
+ * `class Box<T> {…}` / `function f<T>(…)`，可带 `export` / `export default` /
+ * `declare` 修饰），也接受裸子句（`<T, U extends X = Y>`）。解析不了 / 首条语句
+ * 不是带子句的声明 ⇒ undefined。
  */
 export function tsTypeParamsOfText(declText: string): readonly TsTypeParamInfo[] | undefined {
   const hit = paramsMemo.get(declText);
   if (hit !== undefined) return hit ?? undefined;
   const trimmed = declText.trim();
-  const source = /^</.test(trimmed) ? `type __x${trimmed} = void;` : trimmed;
+  // 裸子句借一条空接口承载：接口的形参子句同时接受 `const` 与方差修饰（`in` /
+  // `out`），函数与类型别名各拒一种。
+  const source = /^</.test(trimmed) ? `interface __x${trimmed} {}` : trimmed;
   let out: readonly TsTypeParamInfo[] | null = null;
   try {
     const ast = parseSource(source, { keepTs: true }) as unknown as {
@@ -462,7 +503,7 @@ export function tsTypeParamsOfText(declText: string): readonly TsTypeParamInfo[]
     };
     const first = ast.program.body[0];
     const stmt =
-      first?.type === "ExportNamedDeclaration"
+      first?.type === "ExportNamedDeclaration" || first?.type === "ExportDefaultDeclaration"
         ? (first.declaration as Record<string, unknown> | undefined)
         : first;
     if (stmt && ast.program.body.length === 1) {

@@ -16,6 +16,7 @@
  * - 名字序列按首次出现序、无重复。
  */
 import { describe, expect, it } from "vitest";
+import { parseSource } from "../parse-source.ts";
 import {
   tsTypeParamsOfText,
   tsTypeRefsOfNode,
@@ -29,6 +30,7 @@ function refsOf(text: string, pos?: "return") {
   return {
     types: [...r.typeRefs],
     values: [...r.valueRefs],
+    computedKeys: [...r.computedKeyRefs],
     own: [...r.ownTypeParams],
     bare: [...r.bareRefs],
     unsupported: r.unsupported,
@@ -43,6 +45,8 @@ describe("TS 类型注解引用分析（结构面）", () => {
       ["Namespace.Widget[]", ["Namespace"]],
       ['Record<"a", number>', ["Record"]],
       ["{ a: Foo; m(): Bar; new (): Baz; [k: string]: Qux }", ["Foo", "Bar", "Baz", "Qux"]],
+      // 索签名的键类型也是类型引用（`[k: Key]` 的 `Key`）；只有参数名 `k` 是声明位。
+      ["{ [k: Key]: V }", ["Key", "V"]],
       ["(x: Alpha, ...rest: Beta[]) => Gamma", ["Alpha", "Beta", "Gamma"]],
       ["{ m<T>(x: T): U }", ["U"]],
       ['0xff | 0b101 | 10n | 1_000 | "a" | \'b\'', []],
@@ -61,7 +65,7 @@ describe("TS 类型注解引用分析（结构面）", () => {
 
   it("注解自带的类型形参是声明：不算外部引用", () => {
     expect(refsOf("<T>(x: T) => T")).toEqual({
-      types: [], values: [], own: ["T"], bare: [], unsupported: false,
+      types: [], values: [], computedKeys: [], own: ["T"], bare: [], unsupported: false,
     });
     // 形参之间可互相引用（约束位）：`U extends T` 的 `T` 是自带的。
     expect(refsOf("<T, U extends T>(x: U) => T")?.types).toEqual([]);
@@ -83,13 +87,32 @@ describe("TS 类型注解引用分析（结构面）", () => {
     expect(refsOf("Box<number> | Box")?.bare).toEqual(["Box"]);
     // 自带的类型形参裸引用不算。
     expect(refsOf("<T>(x: T) => T")?.bare).toEqual([]);
+    // 限定名裸的是后半段，根只是容器 ⇒ 不计入根的裸引用（否则类与 namespace
+    // 的声明合并 `class C<T>` + `namespace C` 会被 `(): C.T` 误判成裸引用）。
+    expect(refsOf("Namespace.Widget")?.bare).toEqual([]);
+    expect(refsOf("Namespace.Widget")?.types).toEqual(["Namespace"]);
+    // 接口的继承子句（heritage）同口径。
+    const iface = parseSource("interface I<T> extends N.Base<T> {}", { keepTs: true }).program
+      .body[0];
+    const heritage = tsTypeRefsOfNode(iface)!;
+    expect([...heritage.typeRefs]).toEqual(["N"]);
+    expect([...heritage.bareRefs]).toEqual([]);
+    // 非限定的无实参基类才是裸引用。
+    const plain = tsTypeRefsOfNode(
+      parseSource("interface J extends Base {}", { keepTs: true }).program.body[0],
+    )!;
+    expect([...plain.bareRefs]).toEqual(["Base"]);
   });
 
-  it("计算键是值位引用；非平凡计算键显式降级", () => {
+  it("计算键的值位根名单独给；非平凡计算键显式降级", () => {
     expect(refsOf("{ [k]: number }")).toEqual({
-      types: [], values: ["k"], own: [], bare: [], unsupported: false,
+      types: [], values: [], computedKeys: ["k"], own: [], bare: [], unsupported: false,
     });
-    expect(refsOf("{ [Symbol.iterator](): Iterator<T> }")?.values).toEqual(["Symbol"]);
+    expect(refsOf("{ [Symbol.iterator](): Iterator<T> }")?.computedKeys).toEqual(["Symbol"]);
+    // `typeof` 查询与计算键同在值命名空间，但可解析性判定不同 ⇒ 不合成一组。
+    expect(refsOf("{ [k]: typeof k }")).toEqual({
+      types: [], values: ["k"], computedKeys: ["k"], own: [], bare: [], unsupported: false,
+    });
     expect(refsOf('{ ["lit"](): void; [`tpl`]: number }')?.unsupported).toBe(false);
     const call = refsOf("{ [foo()]: number }");
     expect(call?.unsupported).toBe(true);
@@ -99,7 +122,7 @@ describe("TS 类型注解引用分析（结构面）", () => {
     expect(refsOf("x is string", "return")?.types).toEqual([]);
     // `Foo` 带实参不算裸；作为实参出现的 `Bar` 自身不带实参 ⇒ 裸。
     expect(refsOf("x is Foo<Bar>", "return")).toEqual({
-      types: ["Foo", "Bar"], values: [], own: [], bare: ["Bar"], unsupported: false,
+      types: ["Foo", "Bar"], values: [], computedKeys: [], own: [], bare: ["Bar"], unsupported: false,
     });
     expect(refsOf("asserts this", "return")?.types).toEqual([]);
     expect(refsOf("asserts x is Foo", "return")?.types).toEqual(["Foo"]);
@@ -133,5 +156,28 @@ describe("TS 类型注解引用分析（结构面）", () => {
     expect(tsTypeParamsOfText("interface Plain {}")).toEqual([]);
     expect(tsTypeParamsOfText("interface G<T")).toBeUndefined();
     expect(tsTypeParamsOfText("const x = 1")).toBeUndefined();
+    // 带实现的函数（`FunctionDeclaration`）与无体声明（`TSDeclareFunction`）都是
+    // 形参持有者；`export default` 外壳要解到内层声明。
+    expect(tsTypeParamsOfText("function id<T, U extends T>(x: U): T { return x; }")).toEqual([
+      { name: "T", hasDefault: false, constraint: undefined },
+      { name: "U", hasDefault: false, constraint: "T" },
+    ]);
+    expect(tsTypeParamsOfText("declare function id<T>(): T;")).toEqual([
+      { name: "T", hasDefault: false, constraint: undefined },
+    ]);
+    expect(tsTypeParamsOfText("export default class Box<T = string> {}")).toEqual([
+      { name: "T", hasDefault: true, constraint: undefined },
+    ]);
+    expect(tsTypeParamsOfText("export default interface D<T extends object> {}")).toEqual([
+      { name: "T", hasDefault: false, constraint: "object" },
+    ]);
+    // 裸子句的 `const` 与方差修饰都是合法 TS 形参修饰。
+    expect(tsTypeParamsOfText("<const T extends string>")).toEqual([
+      { name: "T", hasDefault: false, constraint: "string" },
+    ]);
+    expect(tsTypeParamsOfText("<in T, out U = T>")).toEqual([
+      { name: "T", hasDefault: false, constraint: undefined },
+      { name: "U", hasDefault: true, constraint: undefined },
+    ]);
   });
 });
