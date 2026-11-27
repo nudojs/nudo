@@ -47,7 +47,12 @@ import {
   leadingConstAliasGroups,
   shadowedIntrinsicsOf,
 } from "./transpile/helpers.ts";
-import { finalizeOpHygiene, prepareOpHygiene } from "./transpile/hygiene.ts";
+import {
+  finalizeOpHygiene,
+  prepareOpHygiene,
+  withOpHygieneOpts,
+  type OpHygiene,
+} from "./transpile/hygiene.ts";
 import { staticExportDeclNamesOfProgram } from "./export-names.ts";
 export { transpileBodyNode } from "./transpile/stmt.ts";
 export { transpileExpression } from "./transpile/expr.ts";
@@ -94,10 +99,43 @@ function transpileFileDetailed(
   // host target 需要 imports 面生成 live refresh，必须算。
   const meta =
     wantMeta || opts.target === "host" ? computeTranspileMeta(file, opts) : null;
+  // 静态导出名按**源名**算（占位化之前；见下方算子名卫生）。
+  const staticExportSourceNames =
+    meta?.staticExportNames ?? staticExportDeclNamesOfProgram(file.program);
+  // BUG-164：算子名卫生（模块级 α-重命名）。**就地**改源 AST 里与运行时算子
+  // 同名的用户标识符 ⇒ 占位名（发射后原样还原，见 finally）。无冲突时原样
+  // 返回且不碰 AST（产物逐字不变）。
+  //
+  // 位置：在 meta（导出名 / import 面按**源名**算，调用方按源名绑定）之后、
+  // **其余一切 AST 派生表之前**——此后源 AST 里这些名字只剩占位形态，
+  // 名单类判据（const 面 / 提升名 / 导出前缀 / 别名组…）与发射出的标识符
+  // 才在同一名字空间（提升行这类「从 AST 名单拼文本」的发射也随之落在占位
+  // 空间）；唯一按**源名**拼发射文本的地方是 live refresh 赋值（名字来自
+  // 占位化之前的 meta），经 hygiene.phOf 换到占位空间。占位名只改
+  // Identifier 的 name（不改节点身份 / 源偏移）⇒ analyze 剥离的判定面不受
+  // 影响。
+  const hygiene = prepareOpHygiene(file.program, opts);
+  try {
+    return emitModuleUnit(file, withOpHygieneOpts(opts, hygiene), hygiene, meta, staticExportSourceNames);
+  } finally {
+    // 源 AST 是 parse-source 的进程级缓存对象：占位名必须还原（异常路径也要
+    // 还），否则同源二次转译会看到占位名（同源不同产物）。
+    hygiene.restoreAst();
+  }
+}
+
+/** transpileFileDetailed 的发射段（源 AST 已占位化；见上方算子名卫生）。 */
+function emitModuleUnit(
+  file: File,
+  opts: TranspileOptions,
+  hygiene: OpHygiene,
+  meta: TranspileMeta | null,
+  staticExportSourceNames: readonly string[],
+): { code: string; meta: TranspileMeta | null } {
   const hostRefresh =
     opts.target === "host"
       ? {
-          binds: hostImportRefreshBindsOf(meta?.imports ?? [], opts.mockNames),
+          binds: hostImportRefreshBindsOf(meta?.imports ?? [], opts.mockNames, hygiene.phOf),
           done: false,
         }
       : null;
@@ -156,9 +194,13 @@ function transpileFileDetailed(
   // 私有同名函数遮蔽 / 私有名可被跨模块 import / 产物作为真实 ESM 时多出
   // 导出）。只在 AST 上算一次（与 stripStaticExportDecls 的源 AST 名回收
   // 同一口径），不依赖转译产物文本。
-  const exportedDeclNames = new Set(
-    meta?.staticExportNames ?? staticExportDeclNamesOfProgram(file.program),
-  );
+  // 卫生占位名下的同名导出函数仍要发 `export ` 前缀——判据集按**源名**算
+  // （占位化之前），故把占位名补进判据集（发射后占位名文本还原成源名 ⇒
+  // 产物导出面不变）。
+  const exportedDeclNames = new Set(staticExportSourceNames);
+  for (const [ph, orig] of hygiene.placeholders) {
+    if (exportedDeclNames.has(orig)) exportedDeclNames.add(ph);
+  }
   // Bug ②：ESM import 绑定对用户代码不可变（再赋值 TypeError，
   // "Assignment to constant variable"）——import 本地名进模块级 const 面：
   // 标识符赋值/自增/逻辑赋值走既有 $throwConstAssign 通道；嵌套作用域
@@ -182,21 +224,6 @@ function transpileFileDetailed(
     opts.mode === "analyze"
       ? analyzeTopLevelStatements(file.program.body)
       : file.program.body;
-  // BUG-164：算子名卫生（模块级 α-重命名）。**就地**改源 AST 里与运行时算子
-  // 同名的用户标识符 ⇒ 占位名（发射后原样还原，见 finally）。无冲突时原样
-  // 返回且不碰 AST（产物逐字不变）。
-  //
-  // 位置：在 meta（导出名 / import 面按**源名**算）与 analyze 剥离（按源语句
-  // 形态判定）之后、其余 AST 派生表之前（它们与占位名同空间一致）。占位名
-  // 只改 Identifier 的 name（不改节点身份 / 源偏移）⇒ analyze 剥离的判定面
-  // 不受影响；反过来先剥离再改名可保证剥离判据看到的仍是源名。
-  const hygiene = prepareOpHygiene(file.program, opts);
-  // 卫生占位名下的同名导出函数仍要发 `export ` 前缀——`meta` 的
-  // staticExportNames 按**源名**算（占位化之前），故把占位名补进判据集
-  // （发射后占位名文本还原成源名 ⇒ 产物导出面不变）。
-  for (const [ph, orig] of hygiene.placeholders) {
-    if (exportedDeclNames.has(orig)) exportedDeclNames.add(ph);
-  }
   // 模块顶层是**作用域边界**（与函数体同级）：模块体是**逐语句**发射的，
   // 不经函数体入口（transpileFnBodyStmts）⇒ 模块作用域此前**没有**别名组
   // ⇒ 顶层 fork（`if (…) { a.x = … }`）只快照/重绑 `a` ⇒ 别名伙伴 `b` 仍
@@ -230,11 +257,15 @@ function transpileFileDetailed(
     ...(assumeFile ? { assumeDirectiveFile: true } : {}),
     ...(hostRefresh !== null ? { hostImportRefresh: hostRefresh } : {}),
   };
-  const lines: string[] = [
+  // 头部（说明行 / 运行时 import 行）不参与收尾：import 行由
+  // runtimeImportOf 直接按改名表写别名（`$add as $add$1`），其中的 canonical
+  // 名是**导入名**而非算子引用。
+  const header = [
     `// nudo evaluator transpile — values are Abs; operators are overloaded calls`,
   ];
-  if (runtime !== null) lines.push(runtimeImportOf(runtime, hygiene.renames));
-  lines.push(``);
+  if (runtime !== null) header.push(runtimeImportOf(runtime, hygiene.renames));
+  header.push(``);
+  const lines: string[] = [];
   // Bug 456：refresh 闭包由模块域变量强持有（注册表是弱引用）——host 形态
   // 与 run.ts 文本改写同口径。
   if (hostRefresh !== null && hostRefresh.binds.length > 0) {
@@ -251,31 +282,26 @@ function transpileFileDetailed(
   if (moduleNanAliases && moduleNanAliases.size) {
     moduleNanAliases = filterWrittenAliases(moduleNanAliases, moduleWrittenOf());
   }
-  try {
-    if (moduleHasVarDecl || moduleNanAliases) {
-      for (const stmt of emitBody) {
-        const stepOpts = moduleNanAliases
-          ? { ...scopedOpts, nanAliases: moduleNanAliases }
-          : scopedOpts;
-        lines.push(transpileStatement(stmt, 0, stepOpts));
-        moduleNanAliases = nanAliasesAfterStmt(
-          stmt,
-          moduleNanAliases,
-          scopedOpts.shadowedIntrinsics,
-          moduleWrittenOf,
-        );
-      }
-    } else {
-      for (const stmt of emitBody) {
-        lines.push(transpileStatement(stmt, 0, scopedOpts));
-      }
+  if (moduleHasVarDecl || moduleNanAliases) {
+    for (const stmt of emitBody) {
+      const stepOpts = moduleNanAliases
+        ? { ...scopedOpts, nanAliases: moduleNanAliases }
+        : scopedOpts;
+      lines.push(transpileStatement(stmt, 0, stepOpts));
+      moduleNanAliases = nanAliasesAfterStmt(
+        stmt,
+        moduleNanAliases,
+        scopedOpts.shadowedIntrinsics,
+        moduleWrittenOf,
+      );
     }
-  } finally {
-    // 源 AST 是 parse-source 的进程级缓存对象：占位名必须还原（异常路径也要
-    // 还），否则同源二次转译会看到占位名（同源不同产物）。
-    hygiene.restoreAst();
+  } else {
+    for (const stmt of emitBody) {
+      lines.push(transpileStatement(stmt, 0, scopedOpts));
+    }
   }
-  return { code: finalizeOpHygiene(lines.join("\n") + "\n", hygiene), meta };
+  const body = finalizeOpHygiene(lines.join("\n") + "\n", hygiene);
+  return { code: [...header, body].join("\n"), meta };
 }
 
 /**
@@ -313,10 +339,15 @@ function moduleValueBindingNames(body: readonly Statement[]): Set<string> {
 /**
  * host target 的 live import refresh 赋值（源序；mock 绑定不刷新——刷新会
  * 把 mock 冲掉）。注册闭包在首个产生绑定的 import 语句后一次性发射。
+ *
+ * `imports` 按源名（meta）；赋值目标换到占位空间（`ph`），与 AST 发射的
+ * 标识符同名——否则占位化后的 `let <占位名> = …` 与 refresh 的 `<源名> = …`
+ * 指向两个不同绑定。
  */
 function hostImportRefreshBindsOf(
   imports: TranspileMeta["imports"],
   mockNames: ReadonlySet<string> | undefined,
+  ph: (name: string) => string,
 ): string[] {
   const out: string[] = [];
   for (const imp of imports) {
@@ -324,12 +355,12 @@ function hostImportRefreshBindsOf(
     if (local === undefined || mockNames?.has(local) === true) continue;
     if (imp.kind === "named") {
       out.push(
-        `${local} = __nudoBindImport(${JSON.stringify(imp.spec)}, ${JSON.stringify(imp.imported)});`,
+        `${ph(local)} = __nudoBindImport(${JSON.stringify(imp.spec)}, ${JSON.stringify(imp.imported)});`,
       );
     } else if (imp.kind === "default") {
-      out.push(`${local} = __nudoBindImport(${JSON.stringify(imp.spec)}, "default");`);
+      out.push(`${ph(local)} = __nudoBindImport(${JSON.stringify(imp.spec)}, "default");`);
     } else if (imp.kind === "namespace") {
-      out.push(`${local} = __nudoBindNamespace(${JSON.stringify(imp.spec)});`);
+      out.push(`${ph(local)} = __nudoBindNamespace(${JSON.stringify(imp.spec)});`);
     }
   }
   return out;

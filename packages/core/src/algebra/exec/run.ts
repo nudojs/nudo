@@ -40,7 +40,11 @@ import { type AbsModuleExports, namespaceAbsOf, defaultImportBindingOf } from ".
 import { formatAbs } from "../format/format.ts";
 import { transpileModule, transpileExpression } from "./transpile.ts";
 import { shadowedIntrinsicsOf } from "./transpile/helpers.ts";
-import { RUNTIME_IMPORT_RE } from "./transpile/runtime-import.ts";
+import {
+  parseOpRenameMarker,
+  RUNTIME_IMPORT_RE,
+  splitOpRenameMarker,
+} from "./transpile/runtime-import.ts";
 import { HOST_INTRINSIC_NAMES, HOST_INTRINSIC_SET } from "./transpile/intrinsics.ts";
 import { NAMESPACE_GLOBALS } from "./runtime/containers.ts";
 import { NudoUnsupportedError } from "./unsupported.ts";
@@ -542,6 +546,13 @@ function runTranspiledInner(
   });
   let js = transpiled.code;
   const meta = transpiled.meta;
+  // 算子名卫生（transpile/hygiene.ts）：转译产物在用户声明与运行时算子同名
+  // 时把算子改成 gensym，改名表随代码以标记行传递（rt.ts 据此改 `new Function`
+  // 形参名）。本函数拼进**同一宿主单元**的片段（CJS 预置 / 顶层 this 绑定 /
+  // cjs 合并）也按 canonical 名写算子引用 ⇒ 必须走同一张表，否则 `$obj` /
+  // `$get` / `$lit` 被改名时这些片段引用的是不存在的绑定。
+  const opRenames = parseOpRenameMarker(transpiled.code);
+  const opOf = (name: string): string => opRenames.get(name) ?? name;
   // 文件口味（strict 前缀 / 顶层 this 的 ESM 值）：meta.isEsm 是 AST 口径，
   // 但 meta 基于**已剥除 TS 的 AST** —— `import type` / `export type` 在剥除
   // 后不留节点，而 .ts 源码因它们**仍是模块**（strict、顶层 this === undefined）。
@@ -730,13 +741,13 @@ function runTranspiledInner(
     // Bug 277：顶层 this === module.exports（Node CJS 语义）——本绑定与
     // exports 同一对象（$set 写槽就地改 ⇒ `this.x = v` 对 module.exports
     // 可见，与原生一致）。
-    js = `let exports = $obj({});\nlet module = $obj({ exports });\nconst __nudoCjsOrig = exports;\nlet ${CJS_THIS_BIND} = exports;\n${js}`;
+    js = `let exports = ${opOf("$obj")}({});\nlet module = ${opOf("$obj")}({ exports });\nconst __nudoCjsOrig = exports;\nlet ${CJS_THIS_BIND} = exports;\n${js}`;
   } else if (usesCjsThis) {
     // 无 exports/module 面的源：顶层 this 仍按文件口味取值——纯 ESM ⇒
     // undefined（原生 ESM 顶层 this 就是 undefined ⇒ `this.x = v` 抛）；
     // 非 ESM（Node `.js` 默认 CJS）⇒ module.exports 的初始形态（空对象）
     // ⇒ `this.x = v` 不再定抛。
-    js = `let ${CJS_THIS_BIND} = ${isEsmSource ? "$lit(void 0)" : "$obj({})"};\n${js}`;
+    js = `let ${CJS_THIS_BIND} = ${isEsmSource ? `${opOf("$lit")}(void 0)` : `${opOf("$obj")}({})`};\n${js}`;
   }
 
   // 动态导出（specifier/re-export/star/default）先展开，静态声明名后写。
@@ -744,7 +755,7 @@ function runTranspiledInner(
   // （ESM 早错保证 decl/specifier 不重名，star×star 按源序后者覆盖——
   // 与 collectAbsExports 顺序口径一致）。
   const cjsMerge = hasCjsExports
-    ? `(() => { const me = $get(module, "exports"); if (me !== __nudoCjsOrig && me && typeof me === "object" && "shape" in me) { return { default: me, [Symbol.for("nudo.cjsMain")]: true }; } const out = {}; if (__nudoCjsOrig && __nudoCjsOrig.shape && __nudoCjsOrig.shape.k === "obj") { for (const k of Object.keys(__nudoCjsOrig.shape.slots)) out[k] = __nudoCjsOrig.shape.slots[k].value; } return out; })()`
+    ? `(() => { const me = ${opOf("$get")}(module, "exports"); if (me !== __nudoCjsOrig && me && typeof me === "object" && "shape" in me) { return { default: me, [Symbol.for("nudo.cjsMain")]: true }; } const out = {}; if (__nudoCjsOrig && __nudoCjsOrig.shape && __nudoCjsOrig.shape.k === "obj") { for (const k of Object.keys(__nudoCjsOrig.shape.slots)) out[k] = __nudoCjsOrig.shape.slots[k].value; } return out; })()`
     : usesCjsThis
       // 只用顶层 this 的 CJS 源：顶层 this === module.exports ⇒ 其槽即导出面
       ? `(() => { const out = {}; if (${CJS_THIS_BIND} && ${CJS_THIS_BIND}.shape && ${CJS_THIS_BIND}.shape.k === "obj") { for (const k of Object.keys(${CJS_THIS_BIND}.shape.slots)) out[k] = ${CJS_THIS_BIND}.shape.slots[k].value; } return out; })()`
@@ -854,13 +865,15 @@ function runTranspiledInner(
   // 补发前缀；否则块级函数声明走 Annex B 提升（原生 ReferenceError 被折成
   // total）。
   const strictPrefix = sourceStrict ? `"use strict";\n` : "";
-  // Bug 82：源 strictness 同时送进 Abs 层写门（此前只喂宿主 `"use strict"`
-  // 前缀 ⇒ 写门恒按 strict，sloppy 源不可变写被误判确定 TypeError）。
-  setWriteStrict(sourceStrict);
+  // 先编译、后置写门：编译失败（SyntaxError）不得把本模块的 strictness 留在
+  // 进程级写门上（上一个模块的口径要原样留给调用方）。
   const fn = compileRuntimeModuleUnit<Record<string, unknown>>(
     `${strictPrefix}${js}\n${ret}`,
     hostArgNames,
   );
+  // Bug 82：源 strictness 同时送进 Abs 层写门（此前只喂宿主 `"use strict"`
+  // 前缀 ⇒ 写门恒按 strict，sloppy 源不可变写被误判确定 TypeError）。
+  setWriteStrict(sourceStrict);
   setEvalBindingSink(bindings);
   // BUG-026：开新求值 epoch——同名类碰撞只在
   // 本 run 内判定（跨 run 重注册是常态，
@@ -975,15 +988,26 @@ export function evalExprAbs(
   //   同样遮蔽——此前只按 bindings 键判定 ⇒ 表达式体内的 undefined 仍折
   //   $lit(void 0)（原生读的是形参/局部绑定）。
   // 判据见 helpers.ts 的 shadowedIntrinsicsOf（声明扫描 ∪ extra 名）。
-  const shadowedIntrinsics = shadowedIntrinsicsOf(expr, new Set(Object.keys(bindings)));
-  const src = transpileExpression(expr, shadowedIntrinsics ? { shadowedIntrinsics } : {});
+  // 同一份键也是本宿主单元的**形参**（compileRuntimeUnit 的 extraNames）⇒
+  // 必须进算子名卫生的词形面（userIdents）：键与运行时算子同名（`$add` /
+  // `$get` …）时是重复形参（strict 下 SyntaxError），卫生通道据此给算子走
+  // gensym（transpile/hygiene.ts）。
+  const bindingNames = new Set(Object.keys(bindings));
+  const shadowedIntrinsics = shadowedIntrinsicsOf(expr, bindingNames);
+  const src = transpileExpression(
+    expr,
+    shadowedIntrinsics ? { shadowedIntrinsics, userIdents: bindingNames } : { userIdents: bindingNames },
+  );
   // 运行时符号由 compileRuntimeUnit 以形参注入 ⇒ 单元不拼运行时 import 行
   // （宿主编译单元一律无 import/export 语句）。
-  const js = [
-    // Bug 116：case 实参等单表达式面同模块体 ESM 语义——strict 前缀
-    `"use strict";`,
-    `return (${src});`,
-  ].join("\n");
+  // 算子卫生改名标记行必须落在编译单元的**行首**（parseOpRenameMarker 按 `^`
+  // 匹配）：表达式产物把标记写在首行，这里提到 `return (` 之前——留在括号里
+  // 则形参名不改 ⇒ 与同名绑定键重复形参（strict 下 SyntaxError）。
+  const { marker: opRenameMarker, rest: exprCode } = splitOpRenameMarker(src);
+  // Bug 116：case 实参等单表达式面同模块体 ESM 语义——strict 前缀
+  const js = opRenameMarker
+    ? [`"use strict";`, opRenameMarker, `return (${exprCode});`].join("\n")
+    : [`"use strict";`, `return (${src});`].join("\n");
   const factory = compileRuntimeUnit<Abs>(js, Object.keys(bindings));
   return factory(...runtimeArgValues(), ...Object.values(bindings));
 }
@@ -1276,7 +1300,39 @@ function callTargetOf(
   return Object.hasOwn(exports, name) ? exports[name] : undefined;
 }
 
+/**
+ * 导出调用入口的**异常边界**：目标解析（导出槽 getter / 分析面 thunk 读模块
+ * 绑定）、对象方法宿主扫描（`Object.values(exports)` 逐槽读 getter）、实参
+ * 收形（asAbsVal / $copy）与结果后处理都在被守护的 invoke **之外**——这里的
+ * 宿主异常（生成码里的未绑定引用、Abs 结构不合约…）属于**引擎边界**：既不是
+ * 用户程序抛（没有用户语义在执行），也不是「原生必抛」。此前裸逃逸出
+ * callTranspiledExportFull，越过 checkSource 的诊断收口（裸异常 + 会话态
+ * 悬挂）。统一按引擎回落结算：noteEvalFallback（origin engine ⇒ internal +
+ * gateFatal）+ result=unknown（不谎称 never）+ throws=载荷。
+ *
+ * 结算在新一帧 `runWithLoopExits` 里做：入口若已记下 loop/throw exit，由本帧
+ * 结清，不得留到调用方那一帧（`$call` 导出桥内调用时就是被调方自己的帧）。
+ * 正常路径只有一层 try（无帧开销）。
+ */
 function callTranspiledExportFullInner(
+  exports: Record<string, unknown>,
+  name: string,
+  args: Abs[],
+  opts?: { phi?: Phi; shareArgs?: boolean; preferLocal?: boolean; thisArg?: Abs },
+): TranspiledCallResult {
+  try {
+    return resolveExportCall(exports, name, args, opts);
+  } catch (e) {
+    return runWithLoopExits(() => exportCallFailure(e, EXPORT_CALL_BOUNDARY_POLICY));
+  }
+}
+
+const EXPORT_CALL_BOUNDARY_POLICY: ExportCallPolicy = {
+  referenceErrorIsFallback: true,
+  fallbackOrigin: "engine",
+};
+
+function resolveExportCall(
   exports: Record<string, unknown>,
   name: string,
   args: Abs[],
@@ -1386,25 +1442,14 @@ function callTranspiledExportFullInner(
  * - 正常返回：先 `drainPromiseMicros()`（同步返回值算完后跑 then/catch 回调），
  *   再经 asAbsVal 收形（宿主裸值 → Abs），`joinControlExits` join 早退 exits，
  *   最后 `onNormal(joined.result)`（Abs fn 分支的 returnType 观测回填）；
- * - `NudoReturn` → 返回值（与 exits join）；`NudoThrow` → result=never + throws=载荷；
- * - 原生 ReferenceError → result=never + throws=ReferenceError（`referenceErrorIsFallback`
- *   时按引擎回落处理：见选项）；
- * - 其余原生异常 → `noteEvalFallback(e)`（D6-A canary，不静默吞）+ result=unknown
- *   （fail-closed，不谎称 never）+ throws=throwPayloadOf(e)。
- *
- * 每个出口（正常 / NudoReturn / NudoThrow / 原生异常）都先排空微队列，与旧
- * 两份骨架逐路径一致。
+ * - 异常出口统一走 {@link exportCallFailure}（`policy` 决定 ReferenceError
+ *   的归类与回落来源）。
  */
 function runExportCallGuarded(
   invoke: () => unknown,
-  opts?: {
+  opts?: ExportCallPolicy & {
     /** 正常出口 join 后、返回前（Abs fn 分支的 fn.returnType 观测回填） */
     onNormal?: (r: Abs) => void;
-    /** Abs fn 分支：$call 冒出的原生 ReferenceError 按引擎回落处理
-     *  （noteEvalFallback + unknown），而非 JS 导出分支的「原生必抛」never */
-    referenceErrorIsFallback?: boolean;
-    /** 回落来源（默认 module = transpiled 用户代码；host = 宿主函数边界） */
-    fallbackOrigin?: EvalFallbackOrigin;
   },
 ): TranspiledCallResult {
   return runWithLoopExits(() => {
@@ -1419,35 +1464,61 @@ function runExportCallGuarded(
       opts?.onNormal?.(joined.result);
       return joined;
     } catch (e) {
-      drainPromiseMicros();
-      // C2.1：循环体 $loopReturn → 函数返回值（与 exits join）
-      if (isNudoReturn(e)) {
-        return joinControlExits(e.absValue);
-      }
-      if (isNudoThrow(e)) {
-        // 全臂 throw：兄弟 throw 已在 throwExits；与早退 exits 一并考虑
-        const result = joinLoopExits(never);
-        const throws = joinThrowExits(e.absValue);
-        return { result, throws };
-      }
-      // 原生 ReferenceError：class TDZ / 未声明引用——原生必抛，记入 throws
-      if (!opts?.referenceErrorIsFallback && e instanceof ReferenceError) {
-        return {
-          result: joinLoopExits(never),
-          throws: joinThrowExits(errorTypeAbs("ReferenceError")),
-        };
-      }
-      // 其余原生异常（TypeError/RangeError/栈溢出/引擎缺陷…）也必须进 throws 域：
-      // 折成「… + throws=never」会假报「保证不抛」（L2 entry-may-throw 假阴性）。
-      // result 保持 fail-closed unknown（不谎称 never）。
-      // D6-A canary：与 tryRunTranspiled 同口径记 internal 回落（不静默吞）。
-      noteEvalFallback(e, opts?.fallbackOrigin);
-      return {
-        result: joinLoopExits(unknown),
-        throws: joinThrowExits(throwPayloadOf(e)),
-      };
+      return exportCallFailure(e, opts);
     }
   });
+}
+
+/** 导出调用异常策略（{@link exportCallFailure}）。 */
+type ExportCallPolicy = {
+  /** 原生 ReferenceError 按引擎回落处理（noteEvalFallback + unknown），而非
+   *  JS 导出分支的「原生必抛」never */
+  referenceErrorIsFallback?: boolean;
+  /** 回落来源（默认 module = transpiled 用户代码；host = 宿主函数边界；
+   *  engine = 引擎边界） */
+  fallbackOrigin?: EvalFallbackOrigin;
+};
+
+/**
+ * 导出调用的**单一**异常结算（JS 函数导出 / 一等 fn Abs 导出 / 入口边界
+ * 共用——不得各自长回一份）：
+ * - `NudoReturn` → 返回值（与 exits join）；`NudoThrow` → result=never + throws=载荷；
+ * - 原生 ReferenceError → result=never + throws=ReferenceError（`referenceErrorIsFallback`
+ *   时按引擎回落处理：见选项）；
+ * - 其余原生异常 → `noteEvalFallback(e)`（D6-A canary，不静默吞）+ result=unknown
+ *   （fail-closed，不谎称 never）+ throws=throwPayloadOf(e)。
+ *
+ * 每个出口都先排空微队列（与旧两份骨架逐路径一致）。调用方负责提供
+ * loop/throw exit 的作用域帧（`runWithLoopExits`）——本函数结算时会 take。
+ */
+function exportCallFailure(e: unknown, policy?: ExportCallPolicy): TranspiledCallResult {
+  drainPromiseMicros();
+  // C2.1：循环体 $loopReturn → 函数返回值（与 exits join）
+  if (isNudoReturn(e)) {
+    return joinControlExits(e.absValue);
+  }
+  if (isNudoThrow(e)) {
+    // 全臂 throw：兄弟 throw 已在 throwExits；与早退 exits 一并考虑
+    const result = joinLoopExits(never);
+    const throws = joinThrowExits(e.absValue);
+    return { result, throws };
+  }
+  // 原生 ReferenceError：class TDZ / 未声明引用——原生必抛，记入 throws
+  if (!policy?.referenceErrorIsFallback && e instanceof ReferenceError) {
+    return {
+      result: joinLoopExits(never),
+      throws: joinThrowExits(errorTypeAbs("ReferenceError")),
+    };
+  }
+  // 其余原生异常（TypeError/RangeError/栈溢出/引擎缺陷…）也必须进 throws 域：
+  // 折成「… + throws=never」会假报「保证不抛」（L2 entry-may-throw 假阴性）。
+  // result 保持 fail-closed unknown（不谎称 never）。
+  // D6-A canary：与 tryRunTranspiled 同口径记回落（不静默吞）。
+  noteEvalFallback(e, policy?.fallbackOrigin);
+  return {
+    result: joinLoopExits(unknown),
+    throws: joinThrowExits(throwPayloadOf(e)),
+  };
 }
 
 function joinLoopExits(normal: Abs): Abs {

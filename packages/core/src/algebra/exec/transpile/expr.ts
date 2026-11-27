@@ -18,6 +18,7 @@
 import type { Expression } from "@babel/types";
 import type { TranspileOptions } from "./types.ts";
 import { shadowedIntrinsicsOf } from "./helpers.ts";
+import { finalizeOpHygiene, prepareOpHygiene, withOpHygieneOpts } from "./hygiene.ts";
 import { transpileExpression as transpileExpressionImpl } from "./expr/transpile.ts";
 
 export { transpileShortCircuitExpr } from "./expr/short-circuit.ts";
@@ -35,8 +36,21 @@ export { transpileShortCircuitExpr } from "./expr/short-circuit.ts";
  * 口径与模块入口同源（helpers.ts 的 shadowedIntrinsicsOf）：单元级**保守**
  * 扫描（任意作用域出现同名绑定即计入）∪ 调用方已给的遮蔽集（注入名 / mock）。
  * 无命中 → 不写 opts 字段 ⇒ 产物逐字节不变。
+ *
+ * 算子名卫生与模块 / body 入口同一通道（hygiene.ts）：本入口产出的文本是
+ * 独立的宿主单元（run.ts 的 evalExprAbs 直接喂 `new Function`），调用方把
+ * 单元的绑定键放进 `opts.userIdents` ⇒ 其中的运行时算子名同样走 gensym。
  */
 export function transpileExpression(expr: Expression, opts: TranspileOptions = {}): string {
   const shadowed = shadowedIntrinsicsOf(expr, opts.shadowedIntrinsics);
-  return transpileExpressionImpl(expr, shadowed ? { ...opts, shadowedIntrinsics: shadowed } : opts);
+  const unitOpts = shadowed ? { ...opts, shadowedIntrinsics: shadowed } : opts;
+  const hygiene = prepareOpHygiene(expr, unitOpts, "body");
+  try {
+    const code = transpileExpressionImpl(expr, withOpHygieneOpts(unitOpts, hygiene));
+    // 单个表达式不是合法语句序列（`{…}` / `function…` / `class…` 起头在语句位
+    // 会被解析成声明）⇒ 收尾按括号包裹取 token
+    return finalizeOpHygiene(code, hygiene, ["(", ")"]);
+  } finally {
+    hygiene.restoreAst();
+  }
 }
