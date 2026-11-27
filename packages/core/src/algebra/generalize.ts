@@ -67,6 +67,7 @@ import { $invoke, $staticInvoke } from "./exec/class.ts";
 import { isNudoThrow } from "./exec/nudo-throw.ts";
 import { makeSymbolicRestAbs } from "./exec/runtime/containers.ts";
 import { resolveExportSlotCall } from "./contract/export-slot.ts";
+import { buildSemanticIndex, type EntryForm } from "./scan/semantic-index.ts";
 import { absTypeForTsAnnotation, sameFileAnnotationEnv, type AnnotationEnv, type AnnotationEnvArg } from "./contract/ts-type-shape.ts";
 
 /**
@@ -545,9 +546,9 @@ function ctorFormalsOf(
 /**
  * 类成员键名（Bug 105）：Identifier（非计算）/ 字符串字面量 / 数字字面量 /
  * **静态计算字面键**（`["mk"]`）都返回稳定名；动态计算键（`[k]`）无稳定名
- * ⇒ undefined。与 `scan/scan-top-functions.ts` / `scan/scan-named-exports.ts`
- * 的普查键口径一致（三张表曾因只认 Identifier 而把字符串/数字键方法整类
- * 丢弃 ⇒ 无签名、无 L2、侧车契约零执法）。
+ * ⇒ undefined。语义索引的入口表与 `scan/scan-named-exports.ts` 的导出键都按这一
+ * 口径定名（两边的表曾因只认 Identifier 而把字符串/数字键方法整类丢弃 ⇒
+ * 无签名、无 L2、侧车契约零执法）。
  */
 function classMemberKeyOf(mem: {
   key?: { type?: string; name?: string; value?: unknown } | undefined;
@@ -1093,6 +1094,17 @@ function strictRegionsOf(file: object): Array<{ start: number; end: number }> {
   return out;
 }
 
+/**
+ * 入口表里由「类」承载的形态（类本体与类方法）。extractFn 的类扫描按类名 /
+ * `类名.方法名` 组织登记，这些入口不走下面的兜底登记（兜底只认函数值节点）。
+ */
+const CLASS_ENTRY_FORMS: ReadonlySet<EntryForm> = new Set<EntryForm>([
+  "class",
+  "class-value",
+  "class-method",
+  "class-value-method",
+]);
+
 export function extractFn(
   source: string,
   fnName: string,
@@ -1173,7 +1185,7 @@ export function extractFn(
       // Bug 51：同名 static 与实例方法共用 `${cname}.${key}` 键 ⇒ 后写覆盖会把
       // **形参表**与返回拆到两个方法（且 extractFn 自建 env 供 @nudo:assume
       // / @nudo:invariant 锚定 ⇒ 引理被判「名字未绑定」= 假 error）。与
-      // scan/scan-top-functions.ts 的普查口径对齐：**同名时实例方法占位**。
+      // 语义索引入口表的登记口径一致：**同名时实例方法占位**。
       const instanceKeys = new Set<string>();
       for (const m of body) {
         const mm = m as {
@@ -1591,7 +1603,7 @@ export function extractFn(
   }
 
   // BUG-108：对象字面量（含 `{ ...base }`）的方法体登记。
-  // `listTopFunctions` / 入口表已认这些成员键，但 `extractFn` 此前只在
+  // 语义索引入口表已登记这些成员键，但 `extractFn` 此前只在
   // 「export 包装的 VariableDeclaration 自有属性」上登记 env.fns ⇒ spread
   // 来源 / `export { api }` 形态的泛化取不到方法体，执法面只能合成假签名。
   const localObjectNodes = new Map<string, Node>();
@@ -1639,6 +1651,19 @@ export function extractFn(
   for (const stmt of file.program.body) {
     if (stmt.type !== "ExportDefaultDeclaration") continue;
     if (stmt.declaration?.type === "ObjectExpression") registerObjectFnBodies(stmt.declaration);
+  }
+
+  // 入口表兜底登记：上面的扫描都按「声明器名 / 成员键」取名，看不到绑定名与
+  // 键不同、或根本没有声明器名的入口（`const { b: bb } = { b: fn }` 的 bb、
+  // `const [f] = [fn]` 的 f）。语义索引入口表按值对齐给出「入口名 → 值节点」
+  // ⇒ 函数值形态的入口名尚未登记的，从索引节点登记。类与类方法形态由上面的
+  // 类扫描负责；右值不是函数字面量的项（`exports.greet = boom` 的标识符右值）
+  // 在 registerFnNode 的类型门处跳过。已登记的名字优先 ⇒ 这里只补定位缺口，
+  // 不改既有定位结果。
+  for (const entry of buildSemanticIndex(file).entryInfos) {
+    if (CLASS_ENTRY_FORMS.has(entry.form) || env.fns.has(entry.name)) continue;
+    const valueNode: Node = entry.node.type === "ObjectProperty" ? entry.node.value : entry.node;
+    registerFnNode(entry.name, valueNode as never);
   }
 
   const fn = env.fns.get(fnName);
@@ -3144,10 +3169,11 @@ function formatPoly(
 
 /**
  * 列出源码中的顶层入口名。
- * 与 scan.listTopFunctions 对齐：解 export default / export const 箭头与函数
- * 表达式，**并展开类**（构造器面 `Box` + 实例方法 `Box.get`）——`check` 的
- * 签名表本来就把这两类算作 fn，观察面不能只认顶层 FunctionDeclaration。
- * （不 import scan：scan 依赖本文件，避免环。完整 CJS 面用 listTopFunctions。）
+ * 解 export default / export const 箭头与函数表达式，**并展开类**（构造器面
+ * `Box` + 实例方法 `Box.get`）——`check` 的签名表本来就把这两类算作 fn，观察面
+ * 不能只认顶层 FunctionDeclaration。
+ * 本函数不登记入口：入口名（含完整 CJS 面）由语义索引登记
+ * （`scan/semantic-index.ts`，只依赖 @babel/types 与成员键工具，与本文件无环）。
  */
 export function listFunctionNames(source: string): string[] {
   const file = babelParse(source);

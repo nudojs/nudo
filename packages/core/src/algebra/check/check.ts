@@ -111,10 +111,9 @@ import type { PolyFn } from "../generalize.ts";
 import { scanLiteralCalls } from "../scan/scan.ts";
 // Bug 1096：**类导出入口**（`new C()`）是真实的 L2 入口——构造器必抛必须能
 // 归因到它（否则构造器证据被丢弃 ⇒ 闸门假绿）。入口表本身读语义索引
-// （唯一来源）；这里只取「名字在源码里有类声明面」的判据（synthetic 分支
-// 决定是否给签名行）。
-import { listClassEntryNames } from "../scan/scan-top-functions.ts";
-import { buildSemanticIndex, SUPPLEMENTARY_ENTRY_FORMS } from "../scan/semantic-index.ts";
+// （唯一来源；类入口名 = 入口表的 `class` 形态）；这里只取「名字在源码里
+// 有类声明面」的判据（synthetic 分支决定是否给签名行）。
+import { buildSemanticIndex } from "../scan/semantic-index.ts";
 import {
   contractDriftIssues,
   type DriftCandidate,
@@ -322,16 +321,10 @@ function checkSourceInScope(
   const file = parse(source);
   // ADR 0001 阶段 3：索引是唯一入口面（登记序 = 签名序）。下游
   // （scanLiteralCalls / scanCaseInconsistency）的形参是可变数组类型 ⇒
-  // 传副本，索引缓存里的那张表不外流。
+  // 传副本，索引缓存里的那张表不外流。导出事实与类入口名在执法循环处
+  // 按需读同一份缓存索引。
   const index = buildSemanticIndex(file);
   const names: string[] = [...index.entries];
-  // D1：只有索引**独有规则**登记的名字才是新的导出槽形态（BUG-002 的
-  // `exports.greet = boom`、匿名默认导出类、迟绑定对象导出……）。
-  // 整个 names 含顶层非导出函数声明，全量并入会让内部函数的 any 操作被
-  // 当导出入口执法（check-recall-gold 17 条假红）⇒ 只传索引独有形态。
-  const addedNames = index.entryInfos
-    .filter((e) => SUPPLEMENTARY_ENTRY_FORMS.has(e.form))
-    .map((e) => e.name);
 
   // 侧车路径登记进 memo 依赖：`*.nudo.js` 变更后定向逐出
   const memoPaths =
@@ -372,7 +365,6 @@ function checkSourceInScope(
         opts,
         depsFp,
         sidecarFp,
-        addedNames,
       );
       // 侧车诊断 side-channel 收口：nudo:contract-load / contract-cycle 等
       // 不再静默（同源重复收集按 code+message 去重）。用 since 锚避免窃取
@@ -1058,18 +1050,21 @@ function checkSourceInner(
   identityOpts: CheckOptions = opts,
   depsFp?: LoadDepsFingerprint,
   sidecarFp?: string,
-  addedNames: readonly string[] = [],
 ): CheckReport {
   // 整文件一次判定，避免 per-function includes 全文扫
   // 指令住注释：字符串里的 `@nudo:contract` 不是契约来源
   const hasRefineDirective = stripStringsKeepComments(source).includes("@nudo:contract");
   // L2：模块边界入口表（export / default / CJS exports）— 只执法这些函数；
-  // ambient 侧车同名绑定与入口表同源（localNamedExports），复用同一次 parse
-  // ADR 0001 D1：把索引相对旧普查面新增的导出槽形态并入门禁候选。
-  // 这些名字在签名面可见却不执法（假绿）；**不并整个 names**——它含顶层
-  // 非导出函数声明，全量并入会把内部函数的 any 操作当导出入口判红。
+  // ambient 侧车同名绑定与入口表同源（localNamedExports），复用同一次 parse。
+  // 入口表的导出事实（ADR 0001 D1）并入门禁候选：这些名字在签名面可见，
+  // 不并入就不执法（假绿）。**不并整个 names**——它含顶层非导出函数声明，
+  // 全量并入会把内部函数的 any 操作当导出入口判红。
   // 合并而非替换：localNamedExports 还含常量等非函数导出，既有口径不变。
-  const entryNames = new Set<string>([...localNamedExports(source), ...addedNames]);
+  const entryInfos = buildSemanticIndex(file).entryInfos;
+  const entryNames = new Set<string>([
+    ...localNamedExports(source),
+    ...entryInfos.filter((e) => e.exported).map((e) => e.name),
+  ]);
   const exportedNames = sidecarFp !== undefined ? entryNames : undefined;
   const entryThrowsMode = opts.entryThrows ?? "error";
   const ignoreThrows = opts.ignoreThrows;
@@ -1255,8 +1250,9 @@ function checkSourceInner(
   // fail-closed：记录通道唯一源 = B（EvalCallRecord/$assignRecord）
   const bCalls: EvalCallRecord[] = [];
   const prevCall = setEvalCallCollector((r) => bCalls.push(r));
-  // 签名行的「有声明面」判据（见 synthetic 分支）：类入口名一次算好。
-  const localClassEntries = new Set(listClassEntryNames(source, file));
+  // 签名行的「有声明面」判据（见 synthetic 分支）：类入口名一次算好
+  //（入口表的 `class` 形态 = 以类声明名导出的类）。
+  const localClassEntries = new Set(entryInfos.filter((e) => e.form === "class").map((e) => e.name));
   for (const name of names) {
     // #152：@nudo:assume 校验 + 入口前提种子（无 assume → undefined，零行为变化）
     const assumePhi = assumePremisesPhiOf(name, source, file, issues);

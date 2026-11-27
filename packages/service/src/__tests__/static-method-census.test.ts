@@ -1,17 +1,16 @@
 /**
- * **静态类方法**在函数普查里**不可见** ⇒ 两面矛盾：
+ * **静态类方法**在函数入口面里**不可见** ⇒ 两面矛盾：
  *
- * - core 的 `scan-top-functions`（`nudo check` 的签名面）**收**静态方法
- * （其注释明写「static 与实例方法同为入口可见」）；
- * - service 的 `collectClassMethods`（`analyzer-ast.ts`）只经由 parser 的
- * `classInstanceMethods` 收集 —— 后者**刻意跳过 static**（那是 parser 的
- * **公开契约**，不是缺陷）⇒ `analysis.functions` 里静态方法**不存在**
- * ⇒ `nudo test` / `nudo health` / `nudo contract` 的函数普查
- * **看不见**静态方法 ⇒ 与 `nudo check` 不一致。
+ * - core 的入口表（`nudo check` 的签名面）**收**静态方法
+ * （「static 与实例方法同为入口可见」）；
+ * - service 当时的入口面只经由 parser 的 `classInstanceMethods` 收集 ——
+ * 后者**刻意跳过 static**（那是 parser 的**公开契约**，不是缺陷）⇒
+ * `analysis.functions` 里静态方法**不存在** ⇒ `nudo test` / `nudo health` /
+ * `nudo contract` **看不见**静态方法 ⇒ 与 `nudo check` 不一致。
  *
- * 修法（service 侧）：复用 parser **已导出**的 `getClassMembers` /
- * `classMemberKeyName` / `methodFunctionNode` 自行收集 static
- * ⇒ **parser 导出面零新增**（parser 侧的判定钉见
+ * 现状：service 的入口面是语义索引入口表的薄适配（`analyzer-ast.ts`），
+ * 与 `nudo check` 读同一份入口表 ⇒ 静态方法与实例方法同在
+ * （parser 导出面零新增；parser 侧的判定钉见
  * `packages/parser/src/__tests__/parser--static-method-census.part.ts`）。
  */
 import { describe, it, expect } from "vitest";
@@ -52,8 +51,8 @@ describe("static class methods are part of the function census", () => {
   });
 
   it("the constructor and accessors are NOT collected as entry functions", () => {
-    // 构造器 / getter / setter 不是「入口可见的函数」⇒ 不进普查
-    // （与 core `scan-top-functions` 的同口径）。
+    // 构造器 / getter / setter 不是「入口可见的函数」⇒ 不进入口面
+    // （与 core 入口表同一份语义索引）。
     const names = fns(`
       export class Util {
         constructor(x) { this.x = x; }

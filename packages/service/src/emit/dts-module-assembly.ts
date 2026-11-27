@@ -58,7 +58,7 @@ export function projectModuleDtsInner(
   /**
    * BUG-231：`export const cb: Fn = (a, b) => …` 的**声明器注解**。
    *
-   * 分析面把箭头 / 函数表达式登记成函数（`scan-top-functions.ts`）⇒ 发射侧
+   * 分析面把箭头 / 函数表达式登记成函数（语义索引入口表）⇒ 发射侧
    * 走 `declare function cb(...)`：`const` 形态、声明器上的类型注解、别名里的
    * 可选形参全部丢失（消费方 TS2554 假红 / `unknown` 形参假绿）。tsc
    * `--declaration` 对同一写法发 `export declare const cb: Fn;`。

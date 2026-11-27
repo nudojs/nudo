@@ -2136,7 +2136,7 @@ function topLevelFunctionSlots(source: string): Array<{ name: string; line: numb
   for (const stmt of programBody(ast)) {
     const line = stmt.loc?.start?.line;
     if (typeof line !== "number") continue;
-    // export default：有名取本地名，匿名取 "default"（与 core listTopFunctions 同口径）
+    // export default：有名取本地名，匿名取 "default"（与语义索引入口表同口径）
     if (stmt.type === "ExportDefaultDeclaration") {
       const decl = stmt.declaration;
       if (!decl) continue;

@@ -101,7 +101,7 @@ function hofFnArgOk(src: Abs, tgt: Abs): boolean {
 /**
  * 调用点扫描的 knownFns + 模块级本地类成员名（Bug 1156）。
  *
- * 只扩**调用点扫描**：签名普查面（`listTopFunctions`）与 L2 入口表不动 ⇒
+ * 只扩**调用点扫描**：签名入口表（语义索引）与 L2 入口表不动 ⇒
  * `nudo check` 的输出面不因本地类扩面。返回新数组（不改调用方传入的表）。
  */
 function withLocalClassMembers(
@@ -128,7 +128,7 @@ export function scanLiteralCalls(
   const out: CheckIssue[] = [];
   const file = opts?.file ?? parse(source);
   // Bug 1156：模块级**本地类**的 own 方法名并入调用点扫描的 knownFns ——
-  // 普通函数普查面（`listTopFunctions`）本就收未导出的本地函数（调用点义务
+  // 入口表本就收未导出的本地函数（调用点义务
   // 同一路径），类成员此前只有导出类才进表 ⇒ 未导出本地类的方法在调用点
   // 静默（与本地函数规则不一致 = 假绿）。**不改**签名普查面：`nudo check`
   // 的签名列表不因本地类扩面；未契约的方法仍零诊断。

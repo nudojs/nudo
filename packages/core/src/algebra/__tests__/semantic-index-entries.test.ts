@@ -1,17 +1,16 @@
 /**
- * 语义索引的**入口表**（`entries` / `entryInfos`）：`check` 入口面的唯一来源
- * （ADR 0001 阶段 3）。
+ * 语义索引的**入口表**（`entries` / `entryInfos`）：`check` 签名面与 service
+ * 分析面的唯一入口来源（ADR 0001 阶段 3）。
  *
  * 三层契约：
  * - 登记：每个导出形态都进入口表。夹具源码逐字固化自 `tmp/bug-report.md`
  *   （审计批次 2026-11-14）的主路径形态；原始报告与 /tmp/** 夹具被 .gitignore
  *   忽略，故本文件是评审与回归的唯一依据。
- * - 与旧函数普查面的关系：入口表 ⊇ `listTopFunctions` ∪ `listClassEntryNames`
- *   （旧面仍在 `@nudojs/core/internal` 公共面上，这里只作对照基准）。旧面
- *   不登记而索引登记的名字 = `SUPPLEMENTARY_ENTRY_FORMS` 形态，`check` 据此
- *   派生 `addedNames`；登记序即签名序（见 `entry-face-precision.test.ts`）。
- * - `entryInfos` 元数据：形态 / 值节点 / 所在模块顶层语句。形态联合的每个
- *   成员都必须有夹具产出（死形态会让 `check` 的 `addedNames` 口径失真）。
+ * - 导出事实 `exported`：入口名以本地绑定名到达模块边界 ⇒ true。`check` 的
+ *   签名执法面 = `localNamedExports` ∪ { exported 入口名 }（登记序 = 签名序，
+ *   见 `entry-face-precision.test.ts`）。
+ * - `entryInfos` 元数据：形态 / 值节点 / 所在模块顶层语句 / 导出事实。形态联合的
+ *   每个成员都必须有夹具产出（死形态 = 没有任何登记点的规则）。
  *
  * 绑定索引的其余只读面（imports / declarations / exportSlotInfos /
  * memberNodes / 词法区间 / 调用点）是 service dts 面与 LSP 的单点来源，
@@ -19,13 +18,11 @@
  */
 import { describe, it, expect } from "vitest";
 import { parseSource, resetParseSourceCache } from "../parse-source.ts";
-import { listTopFunctions, listClassEntryNames } from "../scan/scan-top-functions.ts";
 import {
   buildSemanticIndex,
   resolveBindingAt,
   lexicalKindAt,
   resetSemanticIndexCache,
-  SUPPLEMENTARY_ENTRY_FORMS,
   type EntryForm,
   type EntryInfo,
 } from "../scan/semantic-index.ts";
@@ -111,8 +108,8 @@ export function optCall() { return c.m?.(-1); }`,
   },
 ];
 
-/** 旧函数普查面同样登记的形态（索引独有形态见 `SUPPLEMENTARY_ENTRY_FORMS`）。 */
-const CENSUS_ENTRY_FORMS = [
+/** 形态联合的全体成员（编译期与 `EntryForm` 互钉）。 */
+const ALL_ENTRY_FORMS = [
   "function",
   "function-value",
   "default-function",
@@ -120,18 +117,12 @@ const CENSUS_ENTRY_FORMS = [
   "class",
   "class-method",
   "object-member",
-] as const satisfies readonly EntryForm[];
-
-/** 形态联合的全体成员（编译期与 `EntryForm` 互钉）。 */
-const ALL_ENTRY_FORMS = [
-  ...CENSUS_ENTRY_FORMS,
   "cjs-slot",
   "class-value",
   "class-value-method",
   "destructured",
   "object-member-indirect",
   "object-member-collision",
-  "template-key",
 ] as const satisfies readonly EntryForm[];
 type UnlistedForm = Exclude<EntryForm, (typeof ALL_ENTRY_FORMS)[number]>;
 const noUnlistedForm: UnlistedForm extends never ? true : never = true;
@@ -253,17 +244,9 @@ export const api = { handle() {} };`,
     form: "destructured",
     source: `export const { a } = { a: () => 1 };`,
     name: "a",
-    nodeType: "ObjectExpression",
-    nodeText: "{ a: () => 1 }",
+    nodeType: "ArrowFunctionExpression",
+    nodeText: "() => 1",
     stmtText: "export const { a } =",
-  },
-  {
-    form: "template-key",
-    source: "export const o = { [`tpl`]() { return 1; } };",
-    name: "tpl",
-    nodeType: "ObjectMethod",
-    nodeText: "[`tpl`]() {",
-    stmtText: "export const o =",
   },
 ];
 
@@ -282,18 +265,6 @@ describe("语义索引入口表", () => {
     }
   });
 
-  it.each(FIXTURES)("$id 旧函数普查面登记的名字索引全部登记（超集）", (f) => {
-    const oldNames = [...new Set([
-      ...listTopFunctions(f.source),
-      ...listClassEntryNames(f.source),
-    ])];
-    const indexed = indexOf(f.source).entries;
-    expect(
-      oldNames.filter((n) => !indexed.includes(n)),
-      `${f.id} 旧普查面登记、索引缺失的名字`,
-    ).toEqual([]);
-  });
-
   it("entries 是 entryInfos 的名字投影，名字唯一", () => {
     const idx = indexOf(FIXTURES.find((f) => f.id === "BUG-023a")!.source);
     expect(idx.entries).toEqual(idx.entryInfos.map((e) => e.name));
@@ -303,9 +274,6 @@ describe("语义索引入口表", () => {
   it("每个入口形态都有夹具产出，形态联合没有未列出的成员", () => {
     const pinned = new Set(FORM_PINS.map((p) => p.form));
     expect([...pinned].sort()).toEqual([...ALL_ENTRY_FORMS].sort());
-    expect([...ALL_ENTRY_FORMS].filter((f) => !SUPPLEMENTARY_ENTRY_FORMS.has(f))).toEqual(
-      [...CENSUS_ENTRY_FORMS],
-    );
     expect(noUnlistedForm).toBe(true);
   });
 
@@ -339,6 +307,41 @@ export class D extends Base {}`;
   });
 
   it.each([
+    ["具名导出的类", `export class A { v(): number { return 1; } }
+export class B extends A {}`],
+    ["默认导出的类", `export default class A { v(): number { return 1; } }
+export class B extends A {}`],
+    ["导出的类表达式绑定", `export const A = class { v(): number { return 1; } };
+export class B extends A {}`],
+  ] as const)("导出的基类也解析为超类（%s）：继承方法按子类名登记", (_label, src) => {
+    const infos = indexOf(src).entryInfos;
+    expect(infos.filter((e) => e.form === "class-method").map((e) => e.name)).toEqual(["A.v", "B.v"]);
+    expect(infos.find((e) => e.name === "B.v")!.node.start).toBe(src.indexOf("v(): number"));
+  });
+
+  it.each([
+    ["出口槽是链首", `module.exports = internals.clone = function (obj) { return obj; }`],
+    ["出口槽是链内环", `obj.m = module.exports = function (w) { return w; }`],
+  ] as const)("赋值链的出口槽拿到链的值（%s）：函数值按直挂形态登记", (_label, src) => {
+    const infos = indexOf(src).entryInfos;
+    expect(infos.map((e) => `${e.name}:${e.form}`)).toEqual(["default:cjs-function"]);
+    expect(infos[0]!.node.type).toBe("FunctionExpression");
+    expect(infos[0]!.exported).toBe(true);
+  });
+
+  it("赋值链的多个出口槽各按槽名登记；链上不是出口槽的目标不登记", () => {
+    const slots = indexOf(`exports.a = exports.b = function (v) { return v; };`).entryInfos;
+    expect(slots.map((e) => `${e.name}:${e.form}`)).toEqual(["a:cjs-function", "b:cjs-function"]);
+    expect(indexOf(`stub.returns = function () {};\nx = function () {};`).entries).toEqual([]);
+  });
+
+  it("赋值链出口槽上的对象：成员进入口表与 CJS 对象成员表", () => {
+    const idx = indexOf(`module.exports = internals.api = { m() { return 1; } };`);
+    expect(idx.entryInfos.map((e) => `${e.name}:${e.form}`)).toEqual(["m:object-member"]);
+    expect(idx.cjsObjectExportMembers).toEqual(["m"]);
+  });
+
+  it.each([
     ["static 在前", `export class C {
   static bind(): number { return 1; }
   bind(): number { return 2; }
@@ -360,6 +363,87 @@ export class D extends Base {}`;
 function f2() { return f(); }
 export { f as g };`;
     expect(indexOf(src).entries).toEqual(["f", "f2"]);
+  });
+
+  it.each([
+    ["未导出的函数声明", `function f() {}`, "f", false],
+    ["未导出的函数值绑定", `const f = () => 1;`, "f", false],
+    ["随声明导出的函数值绑定", `export const f = () => 1;`, "f", true],
+    ["未导出的解构绑定", `const { a } = { a: () => 1 };`, "a", false],
+    ["随声明导出的解构绑定", `export const { a } = { a: () => 1 };`, "a", true],
+    ["说明符导出取本地名", `function f() {}\nexport { f as g };`, "f", true],
+    ["默认导出取本地名", `function f() {}\nexport default f;`, "f", true],
+    ["CJS 出口槽的键到达边界，被引用的本地函数没有", `function boom() {}\nexports.greet = boom;`, "greet", true],
+    ["别名槽不把被引用的本地函数带过边界", `function boom() {}\nexports.greet = boom;`, "boom", false],
+    ["`module.exports = f` 导出本地名（赋值在声明之后）", `function f() {}\nmodule.exports = f;`, "f", true],
+    ["`module.exports = f` 导出本地名（赋值在声明之前）", `module.exports = f;\nfunction f() {}`, "f", true],
+    ["匿名默认导出函数", `export default function () {}`, "default", true],
+    ["CJS 函数槽", `exports.slot = function () {};`, "slot", true],
+  ] as const)("导出事实：%s ⇒ %s 的 exported = %s", (_label, src, name, exported) => {
+    const info = indexOf(src).entryInfos.find((e) => e.name === name);
+    expect(info, `应登记入口 ${name}`).toBeDefined();
+    expect(info!.exported).toBe(exported);
+  });
+
+  it("槽赋值的引用节点让位给同名函数声明：形态 / 值节点 / 语句取声明侧", () => {
+    const src = `exports.x = x;
+function x() {}`;
+    const infos = indexOf(src).entryInfos;
+    expect(infos).toHaveLength(1);
+    expect(infos[0]!.form).toBe("function");
+    expect(infos[0]!.node.type).toBe("FunctionDeclaration");
+    expect(infos[0]!.stmt.type).toBe("FunctionDeclaration");
+    expect(infos[0]!.exported).toBe(true);
+  });
+
+  it("匿名默认导出类的继承方法也是导出入口", () => {
+    const src = `class B { bm() { return 1; } }
+export default class extends B { m() { return 1; } }`;
+    expect(indexOf(src).entryInfos.map((e) => `${e.name}:${e.form}`)).toEqual([
+      "default:class-value",
+      "default.m:class-value-method",
+      "default.bm:class-value-method",
+    ]);
+  });
+
+  it("解构绑定的入口名是绑定名，不是属性键；嵌套 / 默认值 / rest 各按其对齐的值", () => {
+    const src = `export const { a, b: bb } = { a: () => 1, b: function () {} };
+const { m: { deep }, rest: [h], ...others } = { m: { deep: () => 1 }, rest: [function () {}] };
+const { d = () => 0 } = { n: 1 };
+const { s = () => 0 } = { s: () => 9 };
+const { length } = function () {};`;
+    const infos = indexOf(src).entryInfos;
+    expect(infos.map((e) => `${e.name}:${e.form}:${e.exported}`)).toEqual([
+      "a:destructured:true",
+      "bb:destructured:true",
+      "deep:destructured:false",
+      "h:destructured:false",
+      "d:destructured:false",
+      "s:destructured:false",
+    ]);
+    expect(infos.find((e) => e.name === "bb")!.node.type).toBe("FunctionExpression");
+    // 模式默认值只在初始化式对应位置缺失时才是绑定值
+    expect(infos.find((e) => e.name === "s")!.node.start).toBe(src.indexOf("() => 9"));
+  });
+
+  it.each([
+    ["模板字面量键", `export const o = { [\`tpl\`]() {} };`, "tpl"],
+    ["绑定到字面量常量的计算键", `const k = "computed";\nexport const o = { [k]() {} };`, "computed"],
+  ] as const)("成员键的写法不进形态：%s 成员按成员登记", (_label, src, name) => {
+    const infos = indexOf(src).entryInfos;
+    expect(infos.map((e) => `${e.name}:${e.form}`)).toEqual([`${name}:object-member`]);
+    expect(infos[0]!.exported).toBe(true);
+  });
+
+  it("cjsObjectExportMembers：`module.exports = {…}` 的可调用成员键（CJS 对象导出的入口名）", () => {
+    const src = `const k = "computed";
+module.exports = { m() {}, f: function () {}, g: () => 1, n: 1, get acc() {}, "s": function () {},
+  [\`tpl\`]() {}, [k]: function (x) { return x * 2; }, [k + "x"]() {}, ["str"]: () => 8, 7() {} };
+exports.slot = function () {};
+module.exports.greet = boom;`;
+    expect([...indexOf(src).cjsObjectExportMembers].sort()).toEqual([
+      "7", "computed", "f", "g", "m", "s", "str", "tpl",
+    ]);
   });
 
   it("namespace 体不是模块顶层：其内部声明不进入口表", () => {

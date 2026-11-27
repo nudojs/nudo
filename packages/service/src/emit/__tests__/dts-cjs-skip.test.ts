@@ -16,11 +16,14 @@ module.exports = internals.clone = function (obj) {
 };
 `;
     const result = analyzeFile("/test/dts-skip.js", source);
-    const clone = result.functions.find((f) => f.name === "clone");
-    expect(clone).toBeDefined();
+    // 赋值链的出口槽是 module.exports ⇒ 入口名 default（internals.clone 不是出口槽）
+    const chainedDefault = result.functions.find((f) => f.name === "default");
+    expect(chainedDefault).toBeDefined();
+    expect(result.functions.map((f) => f.name)).toEqual(["declared", "default"]);
     const dts = generateDts(result);
     expect(dts).toContain("export declare function declared");
     expect(dts).not.toContain("clone");
+    expect(dts).not.toContain("default");
     expect(dts).not.toContain("module");
   });
 

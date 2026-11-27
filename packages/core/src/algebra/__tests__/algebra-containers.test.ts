@@ -21,7 +21,17 @@ import { resetGeneralizeMemo, generalizeFromAst } from "../generalize.ts";
 import { formalParamsFromNodes, formalParamSignatureNames, locateContractParam } from "../format/param-surface.ts";
 import { runTranspiled, callTranspiledExportFull } from "../exec/run.ts";
 import { runWithMayThrowSession, setMayThrowCollector, type MayThrowEffect } from "../diagnostics/may-throw.ts";
-import { listTopFunctions } from "../scan/scan.ts";
+import { parseSource } from "../parse-source.ts";
+import { buildSemanticIndex } from "../scan/semantic-index.ts";
+
+/**
+ * 函数入口名（登记序）：语义索引入口表里由函数 / 方法承载的入口（类本体入口
+ * `class` / `class-value` 是 `new C()` 面，不在其中）。
+ */
+const entryNames = (src: string): string[] =>
+  buildSemanticIndex(parseSource(src)).entryInfos
+    .filter((e) => e.form !== "class" && e.form !== "class-value")
+    .map((e) => e.name);
 
 // ---------------------------------------------------------------------------
 // shape 槽位 / 数组元素的长度界执法
@@ -2902,11 +2912,11 @@ describe("CJS getter / setter 不是可调用入口", () => {
  * `nudo:entry-may-throw`**（假红，exit 1）⇒ 而 dts / health 面（service 普查）
  * 根本没有这个导出 ⇒ **两面矛盾**。
  *
- * 根因：`scan-top-functions.ts` 的 CJS 对象字面量收集段只看 `prop2.type`，**不看
- * `prop2.kind`** ⇒ getter / setter（不是可调用入口）进了普查。
+ * 根因：当时的 CJS 对象字面量收集段（已并入语义索引入口表）只看 `prop2.type`，
+ * **不看 `prop2.kind`** ⇒ getter / setter（不是可调用入口）进了入口表。
  *
- * 修法：收集段排除 `kind === "get" / "set"`（与 service 侧 `analyzer-ast.ts`
- * 的 `module.exports = { … }` 分支同口径 —— 那边本来就判 `prop.kind !== "method"`）。
+ * 修法：收集段排除 `kind === "get" / "set"`（入口表与 service 分析面读同一
+ * 份入口表）。
  */
 
 
@@ -2936,13 +2946,13 @@ const PLAIN_METHOD = `module.exports = {
 
   it("getter 不进普查；setter 不进普查；普通方法仍进普查（对照）；getter ⇒ check 不造假的入口 may-throw（无 error）；setter ⇒ check 不造假的入口 may-throw（无 error）", () => {
   {
-    expect(listTopFunctions(GETTER)).toEqual([]);
+    expect(entryNames(GETTER)).toEqual([]);
   }
   {
-    expect(listTopFunctions(SETTER)).toEqual([]);
+    expect(entryNames(SETTER)).toEqual([]);
   }
   {
-    expect(listTopFunctions(PLAIN_METHOD)).toEqual(["f"]);
+    expect(entryNames(PLAIN_METHOD)).toEqual(["f"]);
   }
   {
     const r = issuesOf(GETTER, "/t/b996/getter.js");

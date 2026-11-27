@@ -16,8 +16,8 @@ export { isPointConstraint, widenObservationAbs } from "./algebra/widen-observat
 
 // BUG-034：类成员表（实例 / 静态分面）——LSP 成员补全与 check 的成员面同源
 export { localClassMemberTable } from "./algebra/scan/scan-call-graph.ts";
-export { defaultExportLocalName } from "./algebra/scan/scan-top-functions.ts";
-export { literalConstValuesOf, memberKeyNameOf } from "./algebra/scan/member-keys.ts";
+// BUG-013：默认导出的本地名（跨文件调用记录 targetExport ↔ 入口名对账；nudojs / service 用）
+export { defaultExportLocalName } from "./algebra/scan/scan.ts";
 
 // leak / budgets / memo keys
 export {
@@ -153,7 +153,7 @@ export {
 // scan extras used by service (rest of scan stays check-internal)
 export {
   type InjectedDomainEvidenceOpts, type InjectedDomainRecord,
-  checkInjectedDomainEvidence, listTopFunctions
+  checkInjectedDomainEvidence
 } from "./algebra/scan/scan.ts";
 
 // evaluator collectors (not the $op runtime)
@@ -261,12 +261,12 @@ export { keySetIncompleteAbs, markKeySetOpenAbs } from "./algebra/objects.ts";
 // 判定复用；此前 8 名复刻 BUILTIN_ERROR_CLASSES 靠"保持同步"注释互钉）
 export { ERROR_CTOR_NAMES } from "./algebra/diagnostics/error-names.ts";
 // ADR 0001 绑定索引层：经 internal 供 service / lsp 消费；`.` 产品面不泄漏
-// （见 kernel-merge.md「绑定索引层」）。阶段 1 切片 1 只暴露最小只读面。
+// （见 kernel-merge.md「绑定索引层」）。入口表（entries / entryInfos，含
+// `exported` 导出事实）是 check / service 分析面的唯一入口来源。
 export {
   buildSemanticIndex,
   type EntryForm,
   type EntryInfo,
-  SUPPLEMENTARY_ENTRY_FORMS,
   type SemanticIndex,
   type SymbolId,
 } from "./algebra/scan/semantic-index.ts";

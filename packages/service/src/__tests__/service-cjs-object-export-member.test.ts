@@ -9,9 +9,10 @@
  * 根因：入口求值**按名字**解析（`tryEvalCallFull` → `run.exports[fnName]`），
  * 而 `module.exports = { h(){} }` 的 `h` 既不是模块作用域绑定、也不是顶层导出
  * 槽（导出表只有 `default` 槽，成员挂在那个对象上）⇒ 按名取落空 ⇒ 回落
- * `unknown`。普查（`collectTopLevelFunctions` 的 CJS 分支）与 core 的导出槽
- * 解析（`algebra/export-slot.ts` 的 `cjs-member`）都以**成员键**为导出槽口径
- * ⇒ 求值面按同一张表派发。
+ * `unknown`。入口表（`collectTopLevelFunctions` 读的语义索引
+ * `cjsObjectExportMembers`）与 core 的导出槽解析（`algebra/contract/export-slot.ts`
+ * 的 `cjs-member`）都以**成员键**为导出槽口径，且读的是同一份事实 ⇒ 求值面按
+ * 它派发。
  *
  * 断言面：
  * 1. 对象字面量形态的 `combinedAbs` 与 `module.exports.h = fn` / ESM 形态**同源**
@@ -24,7 +25,9 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 import { join } from "node:path";
 import { writeFileSync } from "node:fs";
 import {
+  $lit,
   formatShape,
+  litValue,
   resetCheckSourceMemo,
   resetGeneralizeMemo,
   resetNudoModuleExecCache,
@@ -152,6 +155,21 @@ describe("CJS `module.exports = { … }` 成员函数求值", () => {
     expect(formatShape(boom.combinedAbs!)).toBe("never");
     const witness = boom.cases.find((c) => c.name.startsWith("entry@"))!;
     expect(formatShape(witness.throwsAbs)).toBe("Error");
+  });
+
+  it("const 计算键的成员按键值登记并可求值（不是键上的标识符名）", async () => {
+    const source = `const k = "computed";
+module.exports = { [k]: function (x) { return x * 2; } };
+`;
+    const fns = await analyze(source);
+    expect(fns.map((f) => f.name)).toEqual(["computed"]);
+    const fn = fns.find((f) => f.name === "computed")!;
+    // 不得退化成 bare unknown：按名求值命中的是成员键 computed（不是标识符 k）
+    expect(fn.combinedAbs).toBeDefined();
+    expect(formatShape(fn.combinedAbs!)).toBe("number");
+    expect(fn.cases.some((c) => c.name.startsWith("entry@"))).toBe(true);
+    const full = tryEvalCallFull(source, "/t/b045-computed.js", "computed", [$lit(3)]);
+    expect(litValue(full!.result)).toEqual({ ok: true, value: 6 });
   });
 });
 
