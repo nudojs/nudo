@@ -32,7 +32,11 @@ export {
 } from "./transpile/helpers.ts";
 // 运行时 import 面单一真值源（import 行 / 剥离正则都在叶子模块；本 facade
 // 保持 `runtimeImportOf` 的公开路径不变，另导出名单供漂移守卫比对）。
-import { DEFAULT_RUNTIME_IMPORT, runtimeImportOf } from "./transpile/runtime-import.ts";
+import {
+  DEFAULT_RUNTIME_IMPORT,
+  runtimeImportOf,
+  splitOpRenameMarker,
+} from "./transpile/runtime-import.ts";
 export { RUNTIME_IMPORT_NAMES } from "./transpile/runtime-import.ts";
 export { runtimeImportOf } from "./transpile/runtime-import.ts";
 import {
@@ -300,8 +304,18 @@ function emitModuleUnit(
       lines.push(transpileStatement(stmt, 0, scopedOpts));
     }
   }
-  const body = finalizeOpHygiene(lines.join("\n") + "\n", hygiene);
-  return { code: [...header, body].join("\n"), meta };
+  // 无语句模块（纯类型文件）不产生 body：`[...header, body].join` 里空串
+  // 自带一个换行分隔符，再喂 "\n" 会多出一个空行（无冲突 ⇒ 产物逐字不变）。
+  const finalized = finalizeOpHygiene(
+    lines.length === 0 ? "" : `${lines.join("\n")}\n`,
+    hygiene,
+  );
+  // 标记行回到产物首行（既有布局：标记 / 说明行 / import 行 / 空行 / 语句）。
+  const { marker, rest: body } = splitOpRenameMarker(finalized);
+  return {
+    code: (marker === "" ? "" : `${marker}\n`) + [...header, body].join("\n"),
+    meta,
+  };
 }
 
 /**

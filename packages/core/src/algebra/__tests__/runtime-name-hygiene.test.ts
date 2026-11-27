@@ -24,6 +24,7 @@ import {
   resetEvalFallbackStats,
   runTranspiled,
 } from "../exec/run.ts";
+import { transpileSource } from "../exec/transpile.ts";
 import { $lit } from "../exec/runtime/state.ts";
 
 const OP_NAMED = [
@@ -131,5 +132,30 @@ describe("runtime name hygiene across compile-exec units", () => {
       modules: { "./dep.ts": { named: depEx, evaluated: true } },
     });
     expect(litValue(callOf(ex, "f", [$lit(1)]))).toEqual({ ok: true, value: 12 });
+  });
+
+  it("keeps the emitted module text unchanged when no name collides", () => {
+    const typesOnly = transpileSource("export type T = 1;\n", { filename: "types.ts" });
+    // 说明行 / 运行时 import 行 / 一个空行 / 文件结束；无改名标记
+    expect(typesOnly.split("\n").slice(1)).toEqual([
+      expect.stringMatching(/^import \{ \$absVal, \$add, .*\} from "@nudojs\/core\/exec";$/),
+      "",
+      "",
+    ]);
+    expect(typesOnly.includes("nudo-op-renames")).toBe(false);
+
+    const plain = transpileSource("export const s = 1 + 2;\n", { filename: "plain.ts" });
+    expect(plain.startsWith(typesOnly)).toBe(true);
+    expect(plain.slice(typesOnly.length)).toMatch(/^export let s = \$add\(\$lit\(1\), \$lit\(2\)\);\n/);
+
+    const collided = transpileSource(
+      "const $add = (a: number, b: number) => a + b;\nexport const s = 1 + 2;\n",
+      { filename: "collided.ts" },
+    );
+    // 改名标记在首行，其后布局与无冲突时相同；用户的 $add 保留原名，算子引用走别名
+    expect(collided.split("\n")[0]).toBe('//@nudo-op-renames {"$add":"$add$1"}');
+    expect(collided.slice(collided.indexOf("\n") + 1)).toMatch(/^\/\/ nudo evaluator transpile[^\n]*\n/);
+    expect(collided).toContain("let $add = $fnVal(");
+    expect(collided).toContain("export let s = $add$1($lit(1), $lit(2));");
   });
 });
