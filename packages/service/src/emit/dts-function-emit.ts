@@ -15,6 +15,11 @@ import type { DtsDrop } from "./dts-type.ts";
 import { brandScopeOf } from "./dts-brand-scope.ts";
 import { contractJSDocLines, generateJSDoc } from "./dts-jsdoc.ts";
 import {
+  droppedAnnotationLine,
+  typeNamesMentioned,
+  typeParamNamesOfClause,
+} from "./dts-annotation-text.ts";
+import {
   computeHofSignature,
   computeMainSignature,
   contractOnlySignature,
@@ -36,11 +41,7 @@ import {
   overloadExportGlue,
   type DtsExportForm,
 } from "./dts-module-emit.ts";
-import { annotationTypeRefs } from "./dts-annotation-text.ts";
-import {
-  dtsIdentifier,
-  typeParamNamesInClause,
-} from "./dts-text.ts";
+import { dtsIdentifier } from "./dts-text.ts";
 import {
   dtsReturnWidenOf,
   renderDtsSignature,
@@ -48,9 +49,13 @@ import {
 } from "./dts-ir.ts";
 import type { DtsModuleSurface } from "./dts-ir.ts";
 
+/**
+ * 源码声明的类型形参子句 + HOF 推导变元 ⇒ 一条子句（BUG-195：源码形参在前，
+ * 推导变元并进同一条——它必须出现在形参注解引用的作用域里；同名的不重复声明）。
+ */
 function mergeTypeParamClauses(srcClause: string, derived: readonly string[]): string {
   if (derived.length === 0) return srcClause;
-  const declared = typeParamNamesInClause(srcClause);
+  const declared = typeParamNamesOfClause(srcClause);
   const extra = derived.filter((n) => !declared.includes(n));
   if (extra.length === 0) return srcClause;
   if (srcClause === "") return `<${extra.join(", ")}>`;
@@ -107,12 +112,10 @@ export function projectFunctionDts(
     if (mismatch) ctx.mismatches?.push({ name: fn.name, ...mismatch });
   }
   const typeRefs = [...(ctx.typeRefs ?? [])];
+  // 同一注解可能在一条投影链上被多次裁决（主签名 / 无 case 分支）⇒ 按行去重
   const ledger = [
     ...dropLedgerLines(drops),
-    ...(ctx.dropped ?? []).map(
-      (n) =>
-        `// nudo:dropped-type-annotation ${n} — type not declared in this module (falls back to the observed type)`,
-    ),
+    ...[...new Set((ctx.dropped ?? []).map(droppedAnnotationLine))],
     ...(ctx.mismatches ?? []).map(
       (m) =>
         `// nudo:return-annotation-mismatch ${m.name} — declared ${m.declared}, observed ${m.observed}; published the declared type`,
@@ -222,11 +225,14 @@ export function dtsFunctionDeclaration(
       : "";
   // BUG-132：compat 行（不带 `<T>` 的重复声明）只有在签名**不引用**类型形参
   // 时才合法——`id<T>(v: T): T` 的 compat 体会写成 `function id(v: T): T`，
-  // `T` 不在作用域里 ⇒ TS2304（比缺声明更糟）。
-  const srcTypeParamNames = new Set(typeParamNamesInClause(srcTypeParams));
-  const compatAllowed = (signature: string): boolean =>
-    srcTypeParams !== "" &&
-    !annotationTypeRefs(signature).some((n) => srcTypeParamNames.has(n));
+  // `T` 不在作用域里 ⇒ TS2304（比缺声明更糟）。签名按函数类型文本做结构解析
+  // （形参名不是类型引用）；解析不了 ⇒ 不发 compat 行（证明不了它合法）。
+  const srcTypeParamNames = new Set(typeParamNamesOfClause(srcTypeParams));
+  const compatAllowed = (paramsText: string, returnType: string): boolean => {
+    if (srcTypeParams === "") return false;
+    const mentioned = typeNamesMentioned(`(${paramsText}) => ${returnType}`);
+    return mentioned !== undefined && ![...mentioned].some((n) => srcTypeParamNames.has(n));
+  };
   // 手写契约参数面优先于 HOF 泛型快照：契约是用户申报的调用面；混合投影
   // （部分契约位 + 部分泛型位）会让泛型变元失去与 promoted 形参的定义关系
   const hasContractParams = (contract?.params.length ?? 0) > 0;
@@ -309,7 +315,9 @@ export function dtsFunctionDeclaration(
             form,
             paramsText,
             // compat 行只有源码声明形参可承载（契约变元不在 compat 体里声明）
-            srcTypeParams && !contractTParams && compatAllowed(plain) ? plain : undefined,
+            !contractTParams && compatAllowed(sig.params.join(", "), sig.returnType)
+              ? plain
+              : undefined,
           ),
         ],
         params: sig.paramNames.map((name, i) => ({ name, type: sig.paramTypes[i]! })),
@@ -348,7 +356,9 @@ export function dtsFunctionDeclaration(
         params: sig.paramSlots,
         returnType: { type: sig.returnType, widen: sig.returnWiden ?? "none" },
       }),
-      srcTypeParams && !sigTParams && compatAllowed(plain) ? plain : undefined,
+      srcTypeParams && !sigTParams && compatAllowed(sig.params.join(", "), sig.returnType)
+        ? plain
+        : undefined,
     ),
   );
   return {

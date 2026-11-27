@@ -2,9 +2,11 @@
  * 模块套件：返回位声明注解的发布口径（与 tsc `--declaration` 同口径）。
  *
  * 返回位有声明注解 ⇒ `.d.ts` **发布声明**；观测只用于对账
- * （`nudo:return-annotation-mismatch` 台账，不改发布类型）。唯一例外：注解
- * 引用了产物里不可解析的类型名 ⇒ dropped 台账 + 回落观测（不可解析的名字
- * 落进产物就是消费端 TS2304）。
+ * （`nudo:return-annotation-mismatch` 台账，不改发布类型）。例外只有一类：
+ * 注解按原文在产物里立不住 ⇒ dropped 台账 + 回落观测。立不住有两种，判据
+ * 都是「注解引用了谁」（core 的结构面引用分析，不是文本扫描）：
+ * - 引用了产物里不可解析的类型名（落进产物就是消费端 TS2304）；
+ * - 裸引用了带必填类型形参的泛型（`(): Box` 而 `class Box<T>`，TS2314）。
  *
  * 旧实现在「观测有信息就让位观测」之上叠了一串形状白名单（具名 enum / 泛型
  * 实参 / lib 全局纯类型名 / 内建占位 / `readonly` 前缀 / 函数类型 / 字面量 /
@@ -12,10 +14,22 @@
  * 现在只有一条规则，这些形状都只是它的普通实例——本文件逐类钉住。
  */
 import { describe, it, expect } from "vitest";
+import { join } from "node:path";
+import ts from "typescript";
 import { str } from "@nudojs/core";
 import { dtsModuleSurface, projectFunctionDts, projectModuleDts } from "../dts-generator.ts";
 import { analyzeFile } from "../../analyzer.ts";
 import type { FunctionAnalysis } from "../../analyzer-types.ts";
+import { tmpProject } from "../../__tests__/tmp-project.ts";
+import { tscDeclaration, tscNoEmit } from "./dts-tsc.ts";
+
+/** 源码级对照的编译选项（`mod.ts` 里的 `./x.js` 要能解析到 `x.ts`）：与 `tscDeclaration` 同一套。 */
+const ESM_SOURCE: ts.CompilerOptions = {
+  target: ts.ScriptTarget.ES2022,
+  module: ts.ModuleKind.ESNext,
+  moduleResolution: ts.ModuleResolutionKind.Bundler,
+  skipLibCheck: true,
+};
 
 /** 模块面 dts（CLI `export --format dts` 的产品面路径：模块面 + 逐函数投影）。 */
 function moduleDts(
@@ -30,6 +44,22 @@ function moduleDts(
   const entries = result.functions
     .filter((fn) => fn.cases.length > 0 || includeNoCase)
     .map((fn) => ({ fn, projection: projectFunctionDts(fn, contractOf?.(fn), surface) }));
+  return projectModuleDts(surface, entries).lines.join("\n");
+}
+
+/**
+ * 多文件夹具的模块面 dts：`mod.ts` 是入口，伴随文件按相对说明符真读得到
+ * （导入的泛型有没有必填类型形参，要到被导入模块的声明处看）。
+ */
+function moduleDtsOfFiles(files: Record<string, string>): string {
+  const dir = tmpProject("nudo-declared-return-", files);
+  const source = files["mod.ts"]!;
+  const filePath = join(dir, "mod.ts");
+  const result = analyzeFile(filePath, source);
+  const surface = dtsModuleSurface(source, filePath);
+  const entries = result.functions
+    .filter((fn) => fn.cases.length > 0)
+    .map((fn) => ({ fn, projection: projectFunctionDts(fn, undefined, surface) }));
   return projectModuleDts(surface, entries).lines.join("\n");
 }
 
@@ -300,8 +330,9 @@ c.contracted();
     );
     expect(dts).not.toContain("ghost(): Nope");
     expect(dts).toContain("ghost(): number;");
-    // dropped 台账由成员投影（改名后的 `memberFn`）落 ⇒ 用裸成员名，落在类体内
-    expect(dts).toContain("nudo:dropped-type-annotation ghost: Nope (return type)");
+    // dropped 台账与 mismatch 台账用同一个位点名（普查名 `C.ghost`），落在类体内
+    expect(dts).toContain("nudo:dropped-type-annotation C.ghost: Nope (return type)");
+    expect(dts).not.toContain("nudo:dropped-type-annotation ghost:");
     expect(dts).toContain("contracted(): string;");
     expect(dts).not.toContain("contracted(): number");
     expect(dts).not.toContain("nudo:return-annotation-mismatch");
@@ -309,13 +340,17 @@ c.contracted();
 });
 
 describe("注解按原文立不住的另一种：裸泛型引用（TS2314）", () => {
-  it("`class Box<T extends string>` 的裸引用 `(): Box`（TS2314）⇒ 不发布原文、回落观测；实参写全的声明照发", () => {
+  /** 裸泛型引用的 dropped 台账行（冒号后点名那一个泛型名）。 */
+  const bareGenericLedger = (site: string, name: string): string =>
+    `nudo:dropped-type-annotation ${site}: ${name} (return type) — bare reference to a generic type with required type arguments (falls back to the observed type)`;
+
+  it("`class Box<T extends string>` 的裸引用 `(): Box`（TS2314）⇒ 不发布原文、回落观测、点名落台账；实参写全的声明照发", () => {
     const dts = moduleDts(
       `export class Box<T extends string> {
   v: T = "x" as T;
 }
 export function make(): Box {
-  return new Box();
+  return new Box("s");
 }
 export function makeStr(): Box<string> {
   return new Box<string>("s");
@@ -323,11 +358,12 @@ export function makeStr(): Box<string> {
 makeStr();
 `,
     );
-    // 裸 `Box` 落进产物就是 TS2314 ⇒ 注解按原文不可发布。类型名本身可解析 ⇒ 不落台账
+    // 裸 `Box` 落进产物就是 TS2314 ⇒ 注解按原文不可发布：不发布，台账点名 `Box`
     expect(dts).toContain("make(): Box<string>;");
     expect(dts).not.toMatch(/make\(\): Box;/);
+    expect(dts).toContain(bareGenericLedger("make", "Box"));
     expect(dts).toContain("makeStr(): Box<string>;");
-    expect(dts).not.toContain("nudo:dropped-type-annotation");
+    expect(dts).not.toMatch(/dropped-type-annotation makeStr/);
     expect(dts).not.toContain("nudo:return-annotation-mismatch");
   });
 
@@ -352,7 +388,9 @@ makeTyped();
     expect(dts).toContain("makePair(): Pair<unknown, unknown>;");
     expect(dts).toContain("deferred(): Promise<Pair<unknown, unknown>>;");
     expect(dts).toContain("makeTyped(): Pair<number, string>;");
-    expect(dts).not.toContain("nudo:dropped-type-annotation");
+    expect(dts).toContain(bareGenericLedger("makePair", "Pair"));
+    expect(dts).toContain(bareGenericLedger("deferred", "Pair"));
+    expect(dts).not.toMatch(/dropped-type-annotation makeTyped/);
     expect(dts).not.toContain("nudo:return-annotation-mismatch");
   });
 
@@ -409,7 +447,171 @@ nonGeneric();
     expect(dts).toContain("export declare function makeH(): H;");
     expect(dts).toContain("export declare function nonGeneric(): NG;");
     expect(dts).toContain("export declare function makeTyped(): G<number>;");
-    expect(dts).not.toContain("nudo:dropped-type-annotation");
+    expect(dts).toContain(bareGenericLedger("makeG", "G"));
+    expect(dts).toContain(bareGenericLedger("makeA", "A"));
+    expect(dts).toContain(bareGenericLedger("makeP", "P"));
+    expect(dts).not.toMatch(/dropped-type-annotation (makeH|nonGeneric|makeTyped)\b/);
     expect(dts).not.toContain("nudo:return-annotation-mismatch");
+  });
+
+  it("类成员与形参位同一条规则：`C.bare(): Box` 的台账位点用普查名，形参 `(b: Box)` 的台账落 `f.b`", () => {
+    const dts = moduleDts(
+      `export class C {
+  bare(): Box { return new Box(1); }
+}
+export class Box<T> { constructor(public v: T) {} }
+export function wrap(b: Box): number { return 1; }
+wrap(new Box(1));
+const c = new C();
+c.bare();
+`,
+    );
+    expect(dts).toContain("bare(): Box<unknown>;");
+    expect(dts).toContain(bareGenericLedger("C.bare", "Box"));
+    // 形参位没有「(return type)」后缀（与不可解析名的形参台账同形）
+    expect(dts).toContain(
+      "nudo:dropped-type-annotation wrap.b: Box — bare reference to a generic type with required type arguments (falls back to the observed type)",
+    );
+    expect(dts).toContain("wrap(b: Box<unknown>): number;");
+  });
+
+  it("导入的泛型：有没有必填类型形参到被导入模块的声明处看——`class Box<T>` ⇒ 台账 + 回落观测；`class Box<T = string>` ⇒ 原文发布；两种都与 tsc 的判定一致", () => {
+    const files = (box: string): Record<string, string> => ({
+      "box.ts": box,
+      "mod.ts": `import { Box } from "./box.js";
+export function make(): Box { return new Box("s"); }
+make();
+`,
+    });
+    const required = files(`export class Box<T> { constructor(public v: T) {} }\n`);
+    const dropped = moduleDtsOfFiles(required);
+    expect(dropped).toContain("import type { Box } from \"./box.js\";");
+    expect(dropped).toContain("export declare function make(): Box<unknown>;");
+    expect(dropped).not.toMatch(/make\(\): Box;/);
+    expect(dropped).toContain(bareGenericLedger("make", "Box"));
+    // 对照 tsc：同一份源码的裸 `Box` 是 TS2314
+    expect(tscNoEmit(required, ESM_SOURCE).stderr).toContain("TS2314");
+
+    const optional = files(`export class Box<T = string> { constructor(public v: T) {} }\n`);
+    const legal = moduleDtsOfFiles(optional);
+    expect(legal).toContain("export declare function make(): Box;");
+    expect(legal).not.toContain("nudo:dropped-type-annotation");
+    expect(legal).not.toContain("nudo:return-annotation-mismatch");
+    // 对照 tsc：全部形参带默认值 ⇒ 裸名合法；产物自身也过 tsc
+    expect(tscNoEmit(optional, ESM_SOURCE).ok).toBe(true);
+    expect(
+      tscNoEmit({
+        "box.d.ts": `declare class Box<T = string> { v: T; constructor(v: T); }\nexport { Box };\n`,
+        "mod.d.ts": `${legal}\n`,
+      }).ok,
+    ).toBe(true);
+  });
+
+  it("读不到的导入（裸包说明符）形参事实不可知 ⇒ 裸引用按原文发布（不猜它缺不缺实参）", () => {
+    const dts = moduleDts(
+      `import { Box } from "some-pkg";
+export function make(): Box { return new Box(1); }
+make();
+`,
+    );
+    expect(dts).toContain('import type { Box } from "some-pkg";');
+    expect(dts).toContain("export declare function make(): Box;");
+    expect(dts).not.toContain("nudo:dropped-type-annotation");
+  });
+
+  it("形参有没有默认值按子句的语法结构判：约束 / 默认值里有 `>`、箭头、注释、换行都不误判", () => {
+    const source = `interface Tricky<
+  // 约束里的字符串带 ">"；默认值是跨行、带注释的函数类型
+  T extends "a>b" = "a>b",
+  U = (
+    // 换行与注释都在默认值里
+    x: number,
+  ) => number,
+> { a: T; b: U }
+interface Need<T, U = string> { a: T; b: U }
+export function tricky(): Tricky { return { a: "a>b", b: (x) => x }; }
+tricky();
+export function need(): Need { throw new Error(); }
+need();
+`;
+    const dts = moduleDts(source);
+    // 全部形参带默认值 ⇒ 裸名合法，照原文发布
+    expect(dts).toContain("export declare function tricky(): Tricky;");
+    // `T` 没有默认值（别的形参有也不行）⇒ 裸引用缺必填实参：不发布、点名落台账
+    expect(dts).not.toContain("need(): Need;");
+    expect(dts).toContain(bareGenericLedger("need", "Need"));
+    expect(dts).not.toMatch(/dropped-type-annotation tricky/);
+    // 对照 tsc：只有 `need` 那一行报错（要求 1–2 个实参、给了 0 个）
+    const tsc = tscNoEmit({ "mod.ts": source }, ESM_SOURCE);
+    expect(tsc.stderr).toMatch(
+      /mod\.ts\(\d+,\d+\): error TS\d+: Generic type 'Need<T, U>' requires between 1 and 2 type arguments\./,
+    );
+    expect(tsc.stderr.match(/error TS\d+/g)).toHaveLength(1);
+  });
+});
+
+describe("注解引用了谁，由语法结构给", () => {
+  it("注解自带的类型形参不是未声明名：`<T>(x: T) => T`、映射类型、条件类型照原文发布，与 tsc `--declaration` 同形", () => {
+    const source = `export function makeId(): <T>(x: T) => T { return (x) => x; }
+makeId();
+export function shallow<T>(t: T): { [K in keyof T]: T[K] } { return { ...t }; }
+shallow({ a: 1 });
+export function cond<T>(x: T): T extends string ? 1 : 0 { return 1 as never; }
+cond(1);
+`;
+    const dts = moduleDts(source);
+    expect(dts).toContain("export declare function makeId(): <T>(x: T) => T;");
+    expect(dts).toContain(
+      "export declare function shallow<T>(t: T): { [K in keyof T]: T[K] };",
+    );
+    expect(dts).toContain("export declare function cond<T>(x: T): T extends string ? 1 : 0;");
+    expect(dts).not.toContain("nudo:dropped-type-annotation");
+    // 对照：tsc 同样原样发布这三条声明，且没有任何诊断
+    const tsc = tscDeclaration({ "mod.ts": source })["mod.d.ts"] ?? "";
+    expect(tsc).toContain("function makeId(): <T>(x: T) => T;");
+    expect(tsc).toContain("[K in keyof T]: T[K];");
+    expect(tsc).toContain("T extends string ? 1 : 0;");
+    expect(tscNoEmit({ "mod.ts": source }, ESM_SOURCE).ok).toBe(true);
+  });
+
+  it("namespace 根是可解析名：`namespace N { export interface T {} }` + `(): N.T` ⇒ 发布并补 namespace 声明；没被引用的 namespace 不补", () => {
+    const source = `namespace N { export interface T { x: number } }
+namespace Unused { export interface U { y: number } }
+export function make(): N.T { return { x: 1 }; }
+make();
+`;
+    const dts = moduleDts(source);
+    expect(dts).toContain("export declare function make(): N.T;");
+    expect(dts).toContain("declare namespace N {");
+    expect(dts).toContain("export interface T { x: number }");
+    expect(dts).not.toContain("Unused");
+    expect(dts).not.toContain("nudo:dropped-type-annotation");
+    // 对照 tsc：同样发布 `N.T` 并带上 namespace 声明
+    const tsc = tscDeclaration({ "mod.ts": source })["mod.d.ts"] ?? "";
+    expect(tsc).toContain("function make(): N.T;");
+    expect(tsc).toContain("declare namespace N {");
+    expect(tscNoEmit({ "mod.ts": source }, ESM_SOURCE).ok).toBe(true);
+  });
+
+  it("`import * as NS` 的根同理：`(): NS.T` 发布，并补 `import * as NS` 行", () => {
+    const nsDts = `export interface T { x: number }\n`;
+    const dts = moduleDtsOfFiles({
+      "ns.ts": nsDts,
+      "mod.ts": `import * as NS from "./ns.js";
+export function make(): NS.T { return { x: 1 }; }
+make();
+`,
+    });
+    expect(dts).toContain('import * as NS from "./ns.js";');
+    expect(dts).toContain("export declare function make(): NS.T;");
+    expect(dts).not.toContain("nudo:dropped-type-annotation");
+    // 对照 tsc：同形，且产物自身过 tsc（`NS` 在产物里有声明）
+    expect(
+      tscDeclaration({
+        "ns.ts": nsDts,
+        "mod.ts": `import * as NS from "./ns.js";\nexport function make(): NS.T { return { x: 1 }; }\n`,
+      })["mod.d.ts"],
+    ).toContain("function make(): NS.T;");
+    expect(tscNoEmit({ "ns.d.ts": nsDts, "mod.d.ts": `${dts}\n` }).ok).toBe(true);
   });
 });
