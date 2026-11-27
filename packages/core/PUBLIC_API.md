@@ -116,7 +116,8 @@ face. Renames / signature changes / removals are **minor**, not major.
 | Derivation sessions | `derivation.ts` | intension / dsl projection |
 | Inlay helpers | `inlay.ts` | IDE experimental wording |
 | Template / denote / language | `template.ts`, `denote.ts`, `language.ts` | experimental rendering |
-| Scan extras | `checkInjectedDomainEvidence`, `listTopFunctions`, … | service analyzer |
+| Scan extras | `checkInjectedDomainEvidence` | service analyzer |
+| Semantic index | `scan/semantic-index.ts` | `buildSemanticIndex` — the entry table (`entryInfos`) is the single source of the entry face for `check` and service |
 | evaluator collectors | `exec/may-throw.ts` (re-export face of kernel leaf `algebra/may-throw.ts`), `exec/member-diag.ts` | host plumbing, not `$op` |
 | Collector scope (ALS) | `collector-scope.ts`, `diag-channel.ts` | `runWithCollectorScope` (idempotent analysis-lifetime scope), `createScopedSlot` / `createScopedDiagChannel` + `registerCollectorScopeParticipant` — await-window isolation for module-global collectors / diag channels |
 | Diagnostic code registry | `diag-codes.ts` | `DIAG` / `DiagCode` — single source of every `nudo:*` diagnostic code string (P3-7); hosts match/emit codes via `DIAG.<camelCase>`, never raw literals |

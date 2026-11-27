@@ -1,9 +1,19 @@
 import { describe, it, expect } from "vitest";
-import { listTopFunctions } from "../scan/scan.ts";
+import { parseSource } from "../parse-source.ts";
+import { buildSemanticIndex } from "../scan/semantic-index.ts";
 import { localNamedExports, effectiveContract, formatConstraint } from "../contract/contract.ts";
 import { generalizeFromAst } from "../generalize.ts";
 import "../constraint.ts";
 import { makeFiles } from "./nudo-constraints.ts";
+
+/**
+ * 函数入口名（登记序）：语义索引入口表里由函数 / 方法承载的入口（类本体入口
+ * `class` / `class-value` 是 `new C()` 面，不在其中）。
+ */
+const entryNames = (src: string): string[] =>
+  buildSemanticIndex(parseSource(src)).entryInfos
+    .filter((e) => e.form !== "class" && e.form !== "class-value")
+    .map((e) => e.name);
 
 const STORE = `
 export class MemoryStore {
@@ -24,8 +34,8 @@ export class MemoryStore {
 `;
 
 describe("C4.2 class method surface", () => {
-  it("listTopFunctions includes exported Class.method, skips ctor/get; static included", () => {
-    const names = listTopFunctions(STORE);
+  it("入口表 includes exported Class.method, skips ctor/get; static included", () => {
+    const names = entryNames(STORE);
     expect(names).toContain("MemoryStore.set");
     expect(names).toContain("MemoryStore.get");
     expect(names.filter((n) => n.includes("constructor"))).toEqual([]);
@@ -69,21 +79,21 @@ class Local {
 export { Local as Public };
 `;
 
-  it("listTopFunctions includes Class.method for export { Foo }", () => {
-    const names = listTopFunctions(LOCAL_EXPORT_LIST);
+  it("入口表 includes Class.method for export { Foo }", () => {
+    const names = entryNames(LOCAL_EXPORT_LIST);
     expect(names).toContain("Foo.bar");
     // static methods are consumer-visible entry keys (design §3.2)
     expect(names.filter((n) => n.includes("make"))).toEqual(["Foo.make"]);
     expect(names.filter((n) => n.includes("hidden"))).toEqual([]);
   });
 
-  it("listTopFunctions includes Class.method for export default Foo", () => {
-    const names = listTopFunctions(LOCAL_EXPORT_DEFAULT);
+  it("入口表 includes Class.method for export default Foo", () => {
+    const names = entryNames(LOCAL_EXPORT_DEFAULT);
     expect(names).toContain("Store.get");
   });
 
-  it("listTopFunctions uses declaration name for export { Local as Public }", () => {
-    const names = listTopFunctions(EXPORT_ALIAS);
+  it("入口表 uses declaration name for export { Local as Public }", () => {
+    const names = entryNames(EXPORT_ALIAS);
     expect(names).toContain("Local.run");
   });
 
@@ -178,14 +188,14 @@ export default Counter;
 `;
 
 describe("C4.2 / P1 local class via export list", () => {
-  it("listTopFunctions includes Class.method for export { Foo }", () => {
-    const names = listTopFunctions(LOCAL_EXPORT_LIST);
+  it("入口表 includes Class.method for export { Foo }", () => {
+    const names = entryNames(LOCAL_EXPORT_LIST);
     expect(names).toContain("MemoryStore.set");
     expect(names).toContain("MemoryStore.get");
   });
 
-  it("listTopFunctions includes Class.method for export default Foo", () => {
-    const names = listTopFunctions(LOCAL_EXPORT_DEFAULT);
+  it("入口表 includes Class.method for export default Foo", () => {
+    const names = entryNames(LOCAL_EXPORT_DEFAULT);
     expect(names).toContain("Counter.bump");
   });
 
@@ -216,7 +226,7 @@ class Hidden {
 }
 export function peek() { return 1; }
 `;
-    const names = listTopFunctions(src);
+    const names = entryNames(src);
     expect(names).toContain("peek");
     expect(names).not.toContain("Hidden.secret");
   });

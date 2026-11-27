@@ -1,17 +1,23 @@
 /**
- * 模块套件：入口普查与调用点的**形态覆盖**。
+ * 模块套件：入口表与调用点的**形态覆盖**。
  *
  * 入口表 / 调用点扫描都是「枚举已知 AST 形状」的分派器：漏一种形态 =
  * 该构造整体不进入分析（门禁无对象可查 ⇒ 判绿）。本套件钉住这些形态：
  * `new` 作为调用点、`export const s = new C()` 作为入口源（含未导出类
- * 表达式）、对象字面量 own / spread 成员的普查与导出面登记、导出面成员键的
- * 侧车绑定，以及 `.bind` / `.call` / `.apply` 这些别名的**作用域裁决**。
+ * 表达式）、对象字面量 own / spread 成员的入口登记与导出面登记、导出面成员
+ * 键的侧车绑定，以及 `.bind` / `.call` / `.apply` 这些别名的**作用域裁决**。
  * 每个用户可见修复都有至少一条**前修复必红**的回归。
  */
 import { describe, it, expect } from "vitest";
 import { checkSource, localNamedExports, pTrue } from "../index.ts";
-import { listTopFunctions } from "../scan/scan-top-functions.ts";
+import { parseSource } from "../parse-source.ts";
+import { buildSemanticIndex } from "../scan/semantic-index.ts";
 import { STD_NUDO_SRC } from "./nudo-constraints.ts";
+
+/** 语义索引入口表的名字（登记序）。 */
+const entryNames = (source: string): string[] => [
+  ...buildSemanticIndex(parseSource(source)).entries,
+];
 
 /** 标准约束库 import 行（对象方法 / 局部函数的契约都从它取名） */
 const IMP = `/// @nudo:import { positive } from "./std.nudo.js"\n`;
@@ -29,9 +35,9 @@ const run = (path: string, src: string, sidecar?: string) =>
 
 const codesOf = (r: ReturnType<typeof run>): string[] => r.issues.map((i) => i.code);
 
-describe("入口普查的声明形态覆盖", () => {
+describe("入口表的声明形态覆盖", () => {
   it("导出「本地非导出类的实例」时，实例方法进入口表（BUG-054）", () => {
-    const names = listTopFunctions(`class Svc {
+    const names = entryNames(`class Svc {
   run(x) { return x; }
 }
 export const svc = new Svc();
@@ -40,7 +46,7 @@ export const svc = new Svc();
   });
 
   it("对象字面量经 spread 引入的方法进入口表（BUG-108）", () => {
-    const names = listTopFunctions(`const base = { bad(x) { return x; } };
+    const names = entryNames(`const base = { bad(x) { return x; } };
 export const api = { ...base, good() { return 1; } };
 `);
     expect(names).toContain("bad");
@@ -48,7 +54,7 @@ export const api = { ...base, good() { return 1; } };
   });
 
   it("负控制：未导出的实例不是模块入口（照旧不入表）", () => {
-    const names = listTopFunctions(`class Svc { run(x) { return x; } }
+    const names = entryNames(`class Svc { run(x) { return x; } }
 const svc = new Svc();
 export function keep() { return svc; }
 `);
@@ -57,7 +63,7 @@ export function keep() { return svc; }
   });
 
   it("同一类的多个实例导出只登记一次（成员名不重复）（BUG-054）", () => {
-    const names = listTopFunctions(`class Api {
+    const names = entryNames(`class Api {
   run(x) { return x; }
 }
 export const a = new Api();
@@ -67,7 +73,7 @@ export const b = new Api();
   });
 
   it("`const C = class {…}`（未导出的类表达式）经 `new` 导出时，实例方法进入口表（BUG-054）", () => {
-    const names = listTopFunctions(`const Svc = class {
+    const names = entryNames(`const Svc = class {
   run(x) { return x; }
 };
 export const svc = new Svc();
@@ -76,7 +82,7 @@ export const svc = new Svc();
   });
 
   it("CJS `module.exports = { ...base }` 的展开成员进入口表（BUG-108）", () => {
-    const names = listTopFunctions(`const base = { bad(x) { return x; } };
+    const names = entryNames(`const base = { bad(x) { return x; } };
 module.exports = { ...base, good() { return 1; } };
 `);
     expect(names).toContain("bad");
@@ -86,14 +92,14 @@ module.exports = { ...base, good() { return 1; } };
 
 describe("对象字面量展开的 last-wins / const-only 口径", () => {
   it("spread 之后的同名对象方法覆盖前者：helper 只登记一次（BUG-108）", () => {
-    const names = listTopFunctions(`const base = { helper() { return 1; } };
+    const names = entryNames(`const base = { helper() { return 1; } };
 export const api = { ...base, helper() { return 2; } };
 `);
     expect(names.filter((n) => n === "helper")).toHaveLength(1);
   });
 
   it("spread 之后的非可调用覆盖 ⇒ base 的函数不再是入口（BUG-108）", () => {
-    const names = listTopFunctions(`const base = { helper() { return 1; }, other() { return 3; } };
+    const names = entryNames(`const base = { helper() { return 1; }, other() { return 3; } };
 export const api = { ...base, helper: 42 };
 `);
     expect(names).not.toContain("helper");
@@ -101,7 +107,7 @@ export const api = { ...base, helper: 42 };
   });
 
   it("spread 之后的访问器覆盖 ⇒ base 的函数不再是入口（BUG-108）", () => {
-    const names = listTopFunctions(`const base = { helper() { return 1; } };
+    const names = entryNames(`const base = { helper() { return 1; } };
 export const api = { ...base, get helper() { return 2; } };
 `);
     expect(names).not.toContain("helper");
@@ -109,21 +115,21 @@ export const api = { ...base, get helper() { return 2; } };
 
   it("仅 spread（后方无覆盖）照旧登记 base 成员（BUG-108）", () => {
     expect(
-      listTopFunctions(`const base = { helper() { return 1; } };
+      entryNames(`const base = { helper() { return 1; } };
 export const api = { ...base };
 `),
     ).toContain("helper");
   });
 
   it("CJS 导出对象同口径：非可调用覆盖不保活 base 的成员（BUG-108）", () => {
-    const names = listTopFunctions(`const base = { helper() { return 1; } };
+    const names = entryNames(`const base = { helper() { return 1; } };
 module.exports = { ...base, helper: 42 };
 `);
     expect(names).not.toContain("helper");
   });
 
   it("`let` 对象的初值不入索引：重赋值的陈旧成员不得登记（BUG-108）", () => {
-    const names = listTopFunctions(`let base = { stale() { return 1; } };
+    const names = entryNames(`let base = { stale() { return 1; } };
 base = { fresh() { return 2; } };
 export const api = { ...base };
 `);

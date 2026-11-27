@@ -109,7 +109,8 @@ function computeLocalNamedExports(source: string, filename?: string): Set<string
    * 数字字面量 / **静态计算字面键**（`["mk"]`）都返回稳定名；动态计算键
    * （`[k]()`）没有稳定名 ⇒ undefined。导出名表此前用 `identName` 只认
    * Identifier / 字符串 ⇒ 数字键方法在导出面、普查面、service 面三面全盲。
-   * 与 `scan-top-functions.ts` 的 `memberKeyOf` 同口径。
+   * 与语义索引入口表的成员键解析（`member-keys.ts` 的 `memberKeyNameOf`）是
+   * 同一套字面量键规则；这里不解析计算键上的 const 绑定，也不认模板字面量键。
    */
   const classMethodKey = (
     mem: NodeLike & { key?: NodeLike; computed?: boolean },
@@ -131,7 +132,8 @@ function computeLocalNamedExports(source: string, filename?: string): Set<string
    *
    * 只收顶层 **`const`** 初值：`let` / `var` 可能被重赋值 ⇒ 旧初值不是当前
    * 对象，按它展开会把已经不存在的成员登记成导出槽（陈旧成员 = 假红）。
-   * 与 service `localObjectLiteralsOf` / core `scan-top-functions` 同口径。
+   * 与语义索引入口表的对象字面量表（`semantic-index.ts` 的
+   * `objectLiteralsByName`）同口径。
    */
   const localObjects = new Map<string, NodeLike>();
   for (const stmt of ast.program.body) {
@@ -153,7 +155,7 @@ function computeLocalNamedExports(source: string, filename?: string): Set<string
       if (init.type === "ObjectExpression") localObjects.set(n, init);
       // `const C = class { … }; export { C }`：类表达式绑定同样进类表——
       // `export { C }` 的成员键（`C.m`）是真实导出槽，L2 入口表据此执法。
-      // 未导出的绑定只入表不产名（与 `listTopFunctions` 同口径）。
+      // 未导出的绑定只入表不产名。
       else if (init.type === "ClassExpression" || init.type === "ClassDeclaration") {
         localClasses.set(n, init);
       }
@@ -197,7 +199,7 @@ function computeLocalNamedExports(source: string, filename?: string): Set<string
    * `{ ...base, get m(){} }` 仍保留 base 的 `m`（把已被覆盖的成员登记成导出
    * 槽 = 假红绑定）。⇒ 先展开成有序成员表，按静态键做 last-wins，只登记
    * 最终成员里**非访问器**的键。动态计算键不可静态定名 ⇒ 不参与去重、也不
-   * 产键（与 service `flattenObjectProps` 同口径）。
+   * 产键（语义索引入口表同样不登记动态计算键）。
    */
   const addObjectMemberKeys = (out: Set<string>, obj: NodeLike | undefined): void => {
     const finalMembers: NodeLike[] = [];

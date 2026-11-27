@@ -7,8 +7,8 @@
  * 别名说明符 → 导出槽）、（ESM 对象字面量方法）、（类方法普查
  * 只认 Identifier 键）。
  *
- * core 侧钉的是三张表（localNamedExports / listTopFunctions /
- * listClassEntryNames）、导出槽解析与 check 闸门（签名 + L2 may-throw）。
+ * core 侧钉的是导出名表（localNamedExports）、语义索引入口表（函数入口与类入口
+ * 都读它）、导出槽解析与 check 闸门（签名 + L2 may-throw）。
  * dts 产物面见 service/emit/__tests__/emit-module-boundary.test.ts，
  * CLI 四面见 nudojs/src/__tests__/cli-module-boundary.test.ts。
  */
@@ -19,10 +19,24 @@ import { resetGeneralizeMemo } from "../generalize.ts";
 import { resetNudoModuleExecCache, takeRefineDiags } from "../refine.ts";
 import { resetSidecarLoadFailureCache, takeContractDiags } from "../contract/contract.ts";
 import { parseSource, resetParseSourceCache } from "../parse-source.ts";
-import { listTopFunctions, listClassEntryNames } from "../scan/scan-top-functions.ts";
+import { buildSemanticIndex } from "../scan/semantic-index.ts";
 import { localNamedExports } from "../scan/scan-named-exports.ts";
 import { resolveExportSlotCall } from "../contract/export-slot.ts";
 import { makeFiles, l2Count, sigOf } from "./nudo-constraints.ts";
+
+/**
+ * 函数入口名（登记序）：语义索引入口表里由函数 / 方法承载的入口（类本体入口
+ * `class` / `class-value` 是 `new C()` 面，不在其中）。
+ */
+const entryNames = (src: string): string[] =>
+  buildSemanticIndex(parseSource(src)).entryInfos
+    .filter((e) => e.form !== "class" && e.form !== "class-value")
+    .map((e) => e.name);
+/** 类导出入口名（`new C()` 入口面）：入口表里形态为 `class` 的入口。 */
+const classEntryNames = (src: string): string[] =>
+  buildSemanticIndex(parseSource(src))
+    .entryInfos.filter((e) => e.form === "class")
+    .map((e) => e.name);
 
 function run(src: string, file = "/t/mb/k.js", files: Record<string, string> = {}) {
   const { loadModule } = makeFiles(files);
@@ -52,12 +66,12 @@ describe("CJS 默认导出形态进 L2 入口表", () => {
 
   it("module.exports = <匿名 fn> ⇒ default 进三张表 + L2 判红", () => {
     expect(localNamedExports(ANON_FN).has("default")).toBe(true);
-    expect(listTopFunctions(ANON_FN)).toContain("default");
+    expect(entryNames(ANON_FN)).toContain("default");
     expect(l2Count(run(ANON_FN, "/t/mb/f1.cjs"), "default")).toBeGreaterThan(0);
   });
 
   it("module.exports = <具名 fn> ⇒ 保留内层 id（指令面同口径）且签名不塌 unknown", () => {
-    expect(listTopFunctions(NAMED_FN)).toContain("getName");
+    expect(entryNames(NAMED_FN)).toContain("getName");
     const exports = localNamedExports(NAMED_FN);
     expect(exports.has("default")).toBe(true);
     expect(exports.has("getName")).toBe(true);
@@ -67,14 +81,14 @@ describe("CJS 默认导出形态进 L2 入口表", () => {
   });
 
   it("module.exports = <class> ⇒ 类入口 default + 构造器必抛进 L2", () => {
-    expect(listClassEntryNames(CJS_CLASS)).toContain("default");
+    expect(classEntryNames(CJS_CLASS)).toContain("default");
     expect(localNamedExports(CJS_CLASS).has("default")).toBe(true);
     expect(l2Count(run(CJS_CLASS, "/t/mb/f3.cjs"), "default")).toBeGreaterThan(0);
   });
 
   it('exports["getName"] 静态字符串计算键 ⇒ 进导出名表 / 普查面 + L2 判红', () => {
     expect(localNamedExports(COMPUTED).has("getName")).toBe(true);
-    expect(listTopFunctions(COMPUTED)).toContain("getName");
+    expect(entryNames(COMPUTED)).toContain("getName");
     expect(l2Count(run(COMPUTED), "getName")).toBeGreaterThan(0);
   });
 
@@ -137,9 +151,9 @@ export const D = class {
 };
 `;
 
-  it("类值 C/D 进 listClassEntryNames，方法 D.m 进函数普查与导出名表", () => {
-    expect(listClassEntryNames(SRC)).toEqual(expect.arrayContaining(["C", "D"]));
-    expect(listTopFunctions(SRC)).toContain("D.m");
+  it("类值 C/D 进类入口表，方法 D.m 进入口表与导出名表", () => {
+    expect(classEntryNames(SRC)).toEqual(expect.arrayContaining(["C", "D"]));
+    expect(entryNames(SRC)).toContain("D.m");
     expect(localNamedExports(SRC).has("D.m")).toBe(true);
   });
 
@@ -164,7 +178,7 @@ export class Derived extends Base {
 `;
 
   it("Derived.m / Derived.n 进普查面与导出名表", () => {
-    const names = listTopFunctions(SRC);
+    const names = entryNames(SRC);
     expect(names).toContain("Derived.m");
     expect(names).toContain("Derived.n");
     expect(localNamedExports(SRC).has("Derived.m")).toBe(true);
@@ -225,7 +239,7 @@ describe("ESM 对象字面量方法与 CJS 同口径", () => {
 `;
 
   it("danger / safe 进普查面、导出名表（不再 0 fn）", () => {
-    const names = listTopFunctions(SRC);
+    const names = entryNames(SRC);
     expect(names).toContain("danger");
     expect(names).toContain("safe");
     expect(localNamedExports(SRC).has("danger")).toBe(true);
@@ -243,13 +257,13 @@ describe("ESM 对象字面量方法与 CJS 同口径", () => {
 // ---------------------------------------------------------------------------
 describe("字符串 / 计算 / 数字键方法与 Identifier 键同口径", () => {
   it("static \"make\" / static [\"mk\"] / 7() 都进普查面与导出名表", () => {
-    expect(listTopFunctions('export class C { static "make"() { return 1; } }')).toContain(
+    expect(entryNames('export class C { static "make"() { return 1; } }')).toContain(
       "C.make",
     );
-    expect(listTopFunctions('export class A { static ["mk"]() { return 1; } }')).toContain(
+    expect(entryNames('export class A { static ["mk"]() { return 1; } }')).toContain(
       "A.mk",
     );
-    expect(listTopFunctions("export class V { 7() { return 1; } }")).toContain("V.7");
+    expect(entryNames("export class V { 7() { return 1; } }")).toContain("V.7");
     expect(localNamedExports("export class V { 7() { return 1; } }").has("V.7")).toBe(true);
   });
 

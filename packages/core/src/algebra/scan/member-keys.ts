@@ -1,10 +1,10 @@
 /**
  * 类 / 对象成员键的**共享 AST 索引**。
  *
- * 背景（BUG-385）：core 的函数普查（`listTopFunctions`）与 service 的普查
- * （`collectTopLevelFunctions`）各有一份「顶层字面量 const + 计算键」解析。
- * 两份实现一旦漂移，同一份源码在 check / dts / export 三个面就会看到不同的
- * 成员名。本模块是唯一实现；两个普查面只消费结果。
+ * 背景（BUG-385）：core 与 service 的函数普查各有一份「顶层字面量 const + 计算
+ * 键」解析。两份实现一旦漂移，同一份源码在 check / dts / export 三个面就会
+ * 看到不同的成员名。本模块是唯一实现；语义索引入口表（check / service 两面
+ * 的唯一入口来源）只消费结果。
  *
  * 这里只做 AST 形状判定，不读环境、不执行代码。
  */

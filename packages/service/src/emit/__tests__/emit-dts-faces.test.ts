@@ -168,9 +168,9 @@ describe("dts 面：静态与实例同名 ⇒ 类体里不重复声明成员", (
 /**
  * dts 面的**回归钉**（service 侧）。
  *
- * core 侧的类方法普查名不再让**静态方法与实例方法同名**时共用一个名字
- * （`scan-top-functions.ts` 的 `collectClassMethods`；service 侧
- * `analyzer-ast.ts` 同口径）⇒ `analysis.functions` 里不再有两条 `C.m` ⇒
+ * core 侧的类方法入口名不再让**静态方法与实例方法同名**时共用一个名字
+ * （语义索引入口表的类方法登记；service 侧入口面读同一份表）⇒
+ * `analysis.functions` 里不再有两条 `C.m` ⇒
  * dts 类体里也不该再出现**重复的实例成员声明**。
  *
  * dts 的正确形态（族 14/15 已把静态方法投影成 `static m(...)`）：

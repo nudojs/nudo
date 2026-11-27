@@ -32,8 +32,8 @@ import {
 } from "@nudojs/core";
 import {
   beginDerivationSession,
+  buildSemanticIndex,
   endDerivationSession,
-  listTopFunctions,
   tagDerivationRoot,
 } from "@nudojs/core/internal";
 import {
@@ -46,6 +46,7 @@ import {
   type RootDeriveResult,
 } from "./contract-derivation-project.ts";
 import { evalAbsModuleGraph } from "../abs-modules-graph.ts";
+import { isClassNameEntry } from "../analyzer-ast.ts";
 import { defaultLoadModule } from "../load-module.ts";
 import { findProjectConfig, contractConfig } from "../evaluator/config.ts";
 
@@ -229,9 +230,12 @@ function paramNameOf(p: { type: string; name?: string; left?: { type: string; na
 }
 
 function topLevelFnNames(source: string): string[] {
-  // 与 core scan.listTopFunctions 对齐：含 C4.2 导出 class 的 `Class.method`
+  // 入口表里的函数入口名（与 check 签名面同源；含 `Class.method` 成员入口）。
+  // 类名入口是 `new C()` 面，不是函数。
   try {
-    return listTopFunctions(source);
+    return buildSemanticIndex(parse(source)).entryInfos
+      .filter((e) => !isClassNameEntry(e.form))
+      .map((e) => e.name);
   } catch {
     return [];
   }

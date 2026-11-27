@@ -25,8 +25,17 @@ import type { CheckIssue } from "../check/check-report.ts";
 import { evalThrowsOutcome } from "../check/check-may-throw.ts";
 import { throwAbsToKinds } from "../diagnostics/may-throw.ts";
 import { contractParamNameSet, formalParamDisplayNames, formalParamsFromNodes, formalParamSignatureNames, locateContractParam, type FormalParam } from "../format/param-surface.ts";
-import { listTopFunctions } from "../scan/scan.ts";
+import { buildSemanticIndex } from "../scan/semantic-index.ts";
 import { collectCallResolvers } from "../scan/scan-call-graph.ts";
+
+/**
+ * 函数入口名（登记序）：语义索引入口表里由函数 / 方法承载的入口（类本体入口
+ * `class` / `class-value` 是 `new C()` 面，不在其中）。
+ */
+const entryNames = (src: string): string[] =>
+  buildSemanticIndex(parseSource(src)).entryInfos
+    .filter((e) => e.form !== "class" && e.form !== "class-value")
+    .map((e) => e.name);
 
 // ---------------------------------------------------------------------------
 // 函数声明基值的可选链
@@ -1732,10 +1741,8 @@ describe("CJS 对象字面量导出的普查键必须是**成员键**", () => {
  * 的修复不完整。
  *
  * 根因：`packages/core/src/algebra/export-slot.ts` 的 `cjsMemberSlotsOf` 用
- * `fnId ?? key`（具名函数表达式的**内层 id**）当普查键，而普查面
- * （`scan-top-functions.ts` 的 CJS 分支，#152/之后）早已改用
- * **成员键**（`pushFnFromInit(keyName, …)` ⇒ `fallbackName ?? r.id?.name`）
- * ⇒ 两侧口径分裂：
+ * `fnId ?? key`（具名函数表达式的**内层 id**）当普查键，而入口面早已改用
+ * **成员键** ⇒ 两侧口径分裂：
  *
  * - `module.exports = { greet: function inner(x) { … } }` ⇒ 普查名 = `greet`，
  * 但导出槽表里的键是 `inner` ⇒ `resolveExportSlotCall("greet")` 查不到 ⇒
@@ -2643,7 +2650,7 @@ describe("(a) 未导出的本地类：与本地函数同一条调用点义务", 
  *
  * 前置事实（本次修复的基准，已用 probe 验证）：
  * - 普通函数面：**未导出的本地函数**带 `@nudo:contract` 时，调用点照常执法
- * （普查面 `listTopFunctions` 收全部顶层函数）；
+ * （入口表收全部顶层函数）；
  * - 导入面：`import { f }` / `export { f } from` / `export * from` /
  * `import * as ns; ns.f(…)` 都执法（`default.m` 的具名 default 类同）。
  *
@@ -5066,8 +5073,8 @@ describe("static / 实例同名：指令 scope 名必须区分", () => {
  * `${cname}.${keyName}` 合成，**不区分 `static` 与实例**。
  *
  * 修法：类里有**同名实例方法**时，静态方法的 scope 改名 `C.static.m`
- * （实例方法保名 `C.m`）。口径与**普查面**（`scan-top-functions.ts` 的
- * `collectClassMethods`：同名时只登记**实例**方法）一致 ⇒ 指令面与普查面
+ * （实例方法保名 `C.m`）。口径与**入口表**（语义索引：同名时只登记**实例**
+ * 方法）一致 ⇒ 指令面与入口表
  * 对「`C.m` 是哪个方法」的理解一致。
  */
 
@@ -5128,14 +5135,14 @@ function scopesOf(src: string) {
   }
   {
     expect(scopesOf(STATIC_ONLY).map((s) => s.name)).toEqual(["C.m"]);
-    expect(listTopFunctions(STATIC_ONLY)).toEqual(["C.m"]);
+    expect(entryNames(STATIC_ONLY)).toEqual(["C.m"]);
   }
   {
     expect(scopesOf(INST_ONLY).map((s) => s.name)).toEqual(["C.m"]);
-    expect(listTopFunctions(INST_ONLY)).toEqual(["C.m"]);
+    expect(entryNames(INST_ONLY)).toEqual(["C.m"]);
   }
   {
-    expect(listTopFunctions(STATIC_AND_INST)).toEqual(["C.m"]);
+    expect(entryNames(STATIC_AND_INST)).toEqual(["C.m"]);
   }
 });
 
@@ -5274,12 +5281,12 @@ function scopeNames(src: string): string[] {
     ).toEqual(["x"]);
   }
   {
-    expect(listTopFunctions(CJS_CONTRACT)).toEqual(["f"]);
-    expect(scopeNames(CJS_CONTRACT)).toEqual(listTopFunctions(CJS_CONTRACT));
-    expect(listTopFunctions(CJS_MODULE_CONTRACT)).toEqual(["f"]);
-    expect(scopeNames(CJS_MODULE_CONTRACT)).toEqual(listTopFunctions(CJS_MODULE_CONTRACT));
-    expect(listTopFunctions(CJS_MODULE_NAMED)).toEqual(["inner"]);
-    expect(scopeNames(CJS_MODULE_NAMED)).toEqual(listTopFunctions(CJS_MODULE_NAMED));
+    expect(entryNames(CJS_CONTRACT)).toEqual(["f"]);
+    expect(scopeNames(CJS_CONTRACT)).toEqual(entryNames(CJS_CONTRACT));
+    expect(entryNames(CJS_MODULE_CONTRACT)).toEqual(["f"]);
+    expect(scopeNames(CJS_MODULE_CONTRACT)).toEqual(entryNames(CJS_MODULE_CONTRACT));
+    expect(entryNames(CJS_MODULE_NAMED)).toEqual(["inner"]);
+    expect(scopeNames(CJS_MODULE_NAMED)).toEqual(entryNames(CJS_MODULE_NAMED));
   }
 });
 
@@ -5557,7 +5564,7 @@ export const C_m = fn({ a: number().gt(0) }, number());
     resetCheckSourceMemo();
 
 
-    const known = listTopFunctions(SRC);
+    const known = entryNames(SRC);
     expect(known).toContain("C.m");
     const resolve = collectCallResolvers(SRC, known);
     expect(resolve.memberToFn.get("c.m")).toBe("C.m");

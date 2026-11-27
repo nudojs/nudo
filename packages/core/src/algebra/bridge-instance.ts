@@ -53,7 +53,7 @@ export type ClassLikeNode = {
  * 裸 `ClassDeclaration` 没有 `declaration` 字段、类表达式的 `init.type` 是
  * `ClassExpression` ⇒ 非直接导出类整类漏掉 ⇒ 构造器形参表为空（`new C(1)`
  * 假 `nudo:arg-count`、参数属性 `this.x` 失域）。类表口径与
- * `scan-top-functions` / generalize 的类表（Bug 61）一致。
+ * 语义索引入口表 / generalize 的类表（Bug 61）一致。
  */
 export function classNodeForName(
   file: Pick<File, "program">,

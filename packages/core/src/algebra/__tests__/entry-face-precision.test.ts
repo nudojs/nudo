@@ -7,15 +7,14 @@
  * - 1149 / 1159：`FunctionDeclaration` 曾无条件进入口表，函数体内**嵌套**
  *   声明也被当成模块顶层入口 ⇒ 名字解析不到 ⇒ 假 `nudo:opaque-result`。
  *
- * 断言同时覆盖「索引面」与「check 门禁面」，防止只修一半。后三条钉住单点
- * 事实本身：签名序 = 索引登记序、`addedNames` 由索引独有形态派生、namespace
- * 体不是模块顶层。
+ * 断言同时覆盖「索引面」与「check 门禁面」，防止只修一半。后几条钉住单点
+ * 事实本身：签名序 = 索引登记序、导出事实 `exported` 决定谁进执法候选、
+ * namespace 体不是模块顶层。
  */
 import { describe, it, expect } from "vitest";
 import { parseSource } from "../parse-source.ts";
 import { checkSource, pTrue } from "../index.ts";
 import { buildSemanticIndex } from "../scan/semantic-index.ts";
-import { listClassEntryNames, listTopFunctions } from "../scan/scan-top-functions.ts";
 
 const GETTER = `module.exports = {
   get f() { return 1; },
@@ -49,8 +48,12 @@ const codesOf = (src: string, name: string): string[] =>
   checkSource(`/t/precision/${name}.js`, src, pTrue, {}).issues.map((i) => i.code);
 const entriesOf = (src: string): readonly string[] =>
   buildSemanticIndex(parseSource(src)).entries;
+const exportedEntriesOf = (src: string): string[] =>
+  buildSemanticIndex(parseSource(src)).entryInfos.filter((e) => e.exported).map((e) => e.name);
 const signatureNamesOf = (src: string): string[] =>
   checkSource("/t/precision/order.ts", src, pTrue, {}).signatures.map((s) => s.name);
+const issueLinesOf = (src: string, name = "precision.ts"): string[] =>
+  checkSource(`/t/precision/${name}`, src, pTrue, {}).issues.map((i) => `${i.fn} ${i.code}`);
 
 describe("check 入口面精度", () => {
   it("CJS getter / setter 不进入口表，普通方法仍进（BUG-996）", () => {
@@ -88,26 +91,68 @@ describe("check 入口面精度", () => {
     expect(entriesOf(src)).toEqual(["f", "g"]);
   });
 
-  it("签名序 = 索引登记序（不取旧函数普查序）", () => {
-    // 旧普查面：类方法由语句序触发器排在前；索引：声明先登记，类方法后补
+  it("签名序 = 索引登记序（声明先登记，实例方法后补）", () => {
     const src = `class Hidden { run(): number { return 1; } }
 export const svc = new Hidden();
 export function f(): number { return svc.run(); }`;
-    expect([...listTopFunctions(src), ...listClassEntryNames(src)]).toEqual([
-      "Hidden.run",
-      "f",
-    ]);
     expect(signatureNamesOf(src)).toEqual(["f", "Hidden.run"]);
     expect(signatureNamesOf(src)).toEqual([...entriesOf(src)]);
   });
 
-  it("索引独有形态派生 addedNames：右值是标识符的 CJS 槽仍被执法（BUG-002）", () => {
+  it("导出事实决定执法候选：右值是标识符的 CJS 槽仍被执法（BUG-002）", () => {
     const src = `function boom(): never { throw new Error("boom"); }
 exports.greet = boom;`;
-    expect(entriesOf(src)).toEqual(["boom", "greet"]);
-    const report = checkSource("/t/precision/bug002.js", src, pTrue, {});
-    expect(report.issues.map((i) => `${i.fn} ${i.code}`)).toEqual([
-      "greet nudo:entry-may-throw",
+    expect(
+      buildSemanticIndex(parseSource(src)).entryInfos.map((e) => `${e.name}:${e.exported}`),
+    ).toEqual(["boom:false", "greet:true"]);
+    expect(issueLinesOf(src, "bug002.js")).toEqual(["greet nudo:entry-may-throw"]);
+  });
+
+  it("未导出的解构绑定是入口但不是导出入口：与未导出的本地函数同一条规则", () => {
+    const src = `const { helper } = { helper: function (): never { throw new Error("x"); } };
+export function keep(): number { return 1; }`;
+    expect(exportedEntriesOf(src)).toEqual(["keep"]);
+    const control = `const helper = function (): never { throw new Error("x"); };
+export function keep(): number { return 1; }`;
+    expect(issueLinesOf(src, "local-destructured.ts")).toEqual(issueLinesOf(control, "local-fn.ts"));
+    expect(issueLinesOf(src, "local-destructured.ts")).not.toContain("helper nudo:entry-may-throw");
+    expect(signatureNamesOf(src)).toEqual(["helper", "keep"]);
+    const row = checkSource("/t/precision/order.ts", src, pTrue, {}).signatures.find((s) => s.name === "helper");
+    expect(row?.entry).not.toBe(true);
+  });
+
+  it("解构出来的函数绑定有真签名行：改名对象解构的导出绑定带形参类型", () => {
+    const src = `export const { b: bb } = { b: (n: number) => n * 2 };`;
+    expect(signatureNamesOf(src)).toEqual(["bb"]);
+    const row = checkSource("/t/precision/order.ts", src, pTrue, {}).signatures.find((s) => s.name === "bb");
+    expect(row?.params).toEqual(["n"]);
+    expect(row?.paramTypes).toEqual(["number"]);
+    expect(row?.display).toBe("number");
+    expect(row?.entry).toBe(true);
+  });
+
+  it("解构出来的函数绑定有真签名行：数组解构的本地绑定不再报 no-signature", () => {
+    const src = `const [x] = [() => 1];`;
+    const control = `const x = () => 1;`;
+    expect(signatureNamesOf(src)).toEqual(["x"]);
+    expect(issueLinesOf(src, "array-destructured.ts")).toEqual(issueLinesOf(control, "local-arrow.ts"));
+    expect(issueLinesOf(src, "array-destructured.ts").some((l) => l.includes("nudo:no-signature"))).toBe(false);
+  });
+
+  it("改名解构绑定的导出入口名是绑定名，并按导出入口执法", () => {
+    const src = `export const { b: bb } = { b: function (): never { throw new Error("x"); } };
+export function keep(): number { return 1; }`;
+    expect(exportedEntriesOf(src)).toEqual(["bb", "keep"]);
+    const issues = issueLinesOf(src, "renamed-destructured.ts").filter((l) => l.startsWith("bb "));
+    expect(issues).toEqual(["bb nudo:entry-may-throw"]);
+  });
+
+  it("匿名默认导出类的继承方法按导出入口执法", () => {
+    const src = `class B { bm(): never { throw new Error("x"); } }
+export default class extends B { m(): number { return 1; } }`;
+    expect(signatureNamesOf(src)).toEqual(["default", "default.m", "default.bm"]);
+    expect(issueLinesOf(src, "anon-default-class.ts")).toEqual([
+      "default.bm nudo:entry-may-throw",
     ]);
   });
 
