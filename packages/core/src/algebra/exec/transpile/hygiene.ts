@@ -86,8 +86,10 @@ const SOURCE_NAMES: OpHygiene = {
  * - module 单元：模块形参面（`$` 语义的单一真值表 isRuntimeOpName）。
  * - 宿主单元（body / 表达式）：compileRuntimeUnit 的**全量**运行时形参面——
  *   除算子外还有非 `$` 前缀的运行时帮手（NudoThrow / asAbsVal / getEvalClass
- *   …），它们同样是 `new Function` 的形参、同样被生成码按名引用。面由单元的
- *   编译方（rt.ts）经 hooks 叶子登记；纯转译进程不编译宿主单元 ⇒ 只知算子表。
+ *   …）。发射器不生成这些名字的引用，但它们是单元形参：用户体里的自由引用
+ *   （闭包补给名）/ 表达式单元的绑定键与之同名即**重复形参**（strict 单元 ⇒
+ *   SyntaxError ⇒ 单元编译失败）。面由单元的编译方（rt.ts）经 hooks 叶子
+ *   登记；纯转译进程不编译宿主单元 ⇒ 只知算子表。
  */
 function isUnitParamName(name: string, scope: "module" | "body"): boolean {
   if (scope === "module") return isRuntimeOpName(name);
