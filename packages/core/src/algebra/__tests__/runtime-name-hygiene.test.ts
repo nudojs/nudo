@@ -158,4 +158,39 @@ describe("runtime name hygiene across compile-exec units", () => {
     expect(collided).toContain("let $add = $fnVal(");
     expect(collided).toContain("export let s = $add$1($lit(1), $lit(2));");
   });
+
+  it("keeps user names and strings that merely look like hygiene placeholders", () => {
+    // 占位名 `__nudoHyg{k}` 不是发射绑定（收尾必还原），但它的取法必须避让
+    // 一切**嵌着**占位词形的用户文本：等值（相等即撞）、子串（收尾按子串
+    // 还原 ⇒ 会把 `x__nudoHyg0y` 改坏）、字符串字面量整值。
+    const src = [
+      "function $add(a, b) { return a + b; }",
+      "const __nudoHyg0 = 5;",
+      "const x__nudoHyg1y = 6;",
+      "const __nudoHyg2z = 7;",
+      'export const text = "__nudoHyg3";',
+      "export function f() { return $add(__nudoHyg0, x__nudoHyg1y) + __nudoHyg2z; }",
+      'export function g() { return $add(text.length, x__nudoHyg1y); }',
+      'export const names = Object.keys({ __nudoHyg0, x__nudoHyg1y, __nudoHyg2z }).join("|");',
+      "",
+    ].join("\n");
+    const ex = runTranspiled(src, { mode: "exec", filename: "placeholder-lookalike.ts", modules: {} });
+
+    // (5 + 6) + 7
+    expect(litValue(callOf(ex, "f", []))).toEqual({ ok: true, value: 18 });
+    // "__nudoHyg3".length (10) + 6
+    expect(litValue(callOf(ex, "g", []))).toEqual({ ok: true, value: 16 });
+    expect(litValue(ex.text as Abs)).toEqual({ ok: true, value: "__nudoHyg3" });
+    expect(litValue(ex.names as Abs)).toEqual({
+      ok: true,
+      value: "__nudoHyg0|x__nudoHyg1y|__nudoHyg2z",
+    });
+
+    const emitted = transpileSource(src, { filename: "placeholder-lookalike.ts" });
+    // 取到的占位名（第 5 个空闲序号）不出现在产物里；用户词形原样
+    expect(emitted).not.toContain("__nudoHyg4");
+    expect(emitted).toContain("function $add(a, b) {");
+    expect(emitted).toContain("x__nudoHyg1y");
+    expect(emitted).not.toContain("$addy");
+  });
 });
