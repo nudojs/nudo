@@ -250,6 +250,22 @@ valueOf({ value: 1 });
     expect(r.issues.find((i) => i.code === "nudo:type-expansion-truncated")).toBeUndefined();
   });
 
+  it("签名面：截断的声明域印注解原文；未截断的注解仍印域", () => {
+    const cut = checkSource("/t/tree-type.ts", RECURSIVE_TYPE_SRC, pTrue);
+    expect(cut.signatures[0]!.paramTypes).toEqual(["Tree"]);
+    const flat = checkSource(
+      "/t/flat-lit-type.ts",
+      `interface Flat { kind: "a" | "b"; value: number }
+export function valueOf(f: Flat, n?: number): number { return f.value; }
+valueOf({ kind: "a", value: 1 }, 2);
+`,
+      pTrue,
+    );
+    // 未截断：域照旧上屏（字面量成员可见），可选位由域自己并上 undefined
+    expect(flat.signatures[0]!.paramTypes?.[0]).toContain("kind");
+    expect(flat.signatures[0]!.paramTypes?.[1]).toBe("number | undefined");
+  });
+
   it("actionsForIssue：type-expansion-truncated 是 info，不指向调用预算旋钮", () => {
     const acts = actionsForIssue({ code: "nudo:type-expansion-truncated" });
     expect(acts[0]!.kind).toBe("info");

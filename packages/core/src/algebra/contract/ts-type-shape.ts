@@ -159,8 +159,50 @@ export const TYPE_EXPANSION_BUDGET_LABEL = "#type-expansion-budget";
  * 截断位的 Abs 来源标注（`pathNote`：展示信息，不进 leq / 指纹）。形状是
  * **any**——声明域里的「不知道」只能放宽，不能收窄。
  */
-const TYPE_RECURSION_NOTE = "type-truncated(recursion)";
-const TYPE_BUDGET_NOTE = "type-truncated(budget)";
+const TYPE_TRUNCATED_NOTE_PREFIX = "type-truncated(";
+const TYPE_RECURSION_NOTE = `${TYPE_TRUNCATED_NOTE_PREFIX}recursion)`;
+const TYPE_BUDGET_NOTE = `${TYPE_TRUNCATED_NOTE_PREFIX}budget)`;
+
+/**
+ * 域里是否落在类型展开的截断位（任一节点带 `type-truncated(…)` 来源标注）。
+ *
+ * 消费方是入口形参的展示面：声明域被截断时，有注解的形参印注解原文，不印
+ * 几万字符的有界展开（`formatEntryParamType`）。环安全（按对象身份去重）。
+ * 形状种类不枚举——对形状做通用深走，新增形态不漏；facets 只跟进其中的 Abs
+ * 与 Abs 数组（节点旁路一类非值信息不进）。
+ */
+export function hasTypeExpansionTruncation(a: Abs): boolean {
+  const seen = new Set<object>();
+  const stack: unknown[] = [a.shape];
+  const pushAbs = (v: unknown): void => {
+    if (isAbsWithFacets(v)) stack.push(v.shape, v.facets);
+  };
+  pushAbs(a);
+  while (stack.length > 0) {
+    const cur = stack.pop();
+    if (cur === null || typeof cur !== "object" || seen.has(cur)) continue;
+    seen.add(cur);
+    if (isAbsWithFacets(cur)) {
+      if (typeof cur.pathNote === "string" && cur.pathNote.startsWith(TYPE_TRUNCATED_NOTE_PREFIX)) {
+        return true;
+      }
+      stack.push(cur.shape);
+      if (cur.facets !== undefined) {
+        for (const v of Object.values(cur.facets)) {
+          if (Array.isArray(v)) for (const e of v) pushAbs(e);
+          else pushAbs(v);
+        }
+      }
+      continue;
+    }
+    for (const v of Object.values(cur)) if (v !== undefined) stack.push(v);
+  }
+  return false;
+}
+
+function isAbsWithFacets(v: unknown): v is Abs & { facets?: Record<string, unknown> } {
+  return typeof v === "object" && v !== null && "shape" in v && "conf" in v;
+}
 
 /**
  * 声明身份。有属主源码的声明节点按「属主 + 声明名」（`decl:` 前缀）：同一份

@@ -126,7 +126,7 @@ import {
   estimateEntryParamCount,
   isDefaultExportName,
   formatEntrySigLine,
-  formatEntryParamShape,
+  formatEntryParamType,
   findFnLoc,
   formatSigCached,
 } from "./check-signatures.ts";
@@ -1463,14 +1463,9 @@ function checkSourceInner(
 
     // L0 命中时 symbolic 是稳定对象：格式化结果可 WeakMap 复用
     const fmt = formatSigCached(g.symbolic, name);
-    // design §2：无约束 = any（缺 value 或真 any）；真 unknown = 引擎债，不得伪装成 any
-    const paramTypes = g.typeParams.map((t) => {
-      if (!t.value) return "any";
-      // BUG-388：独立 nullish 注解（`x: undefined` / `null` / `void`）的
-      // Abs 是 unknown shape + lit term；交给 formatEntryParamShape 区分
-      // 「nullish 字面量」与「真 unknown」（此前早退恒印 unknown）。
-      return formatEntryParamShape(t.value);
-    });
+    // design §2：无约束 = any（缺 value 或真 any）；真 unknown = 引擎债，不得伪装成 any。
+    // 截断的声明域印注解原文——与签名行 / actual 行同源（formatEntryParamType）。
+    const paramTypes = g.typeParams.map((_, i) => formatEntryParamType(g, i));
     signatures.push({
       name,
       // 解构形参展示 `{ grade, findings }`，不落 `_p0`（#64：契约要上屏）

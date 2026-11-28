@@ -12,6 +12,7 @@ import { identBoundaryRegex } from "../format/code-text.ts";
 import { absWithStableTermIds } from "./check-report.ts";
 import type { PolyFn } from "../generalize.ts";
 import { formalParamSignatureNames } from "../format/param-surface.ts";
+import { hasTypeExpansionTruncation } from "../contract/ts-type-shape.ts";
 
 type ParsedFile = ReturnType<typeof parseSource>;
 
@@ -132,17 +133,30 @@ export function formatEntryParamShape(t: Abs): string {
   return formatShape(t, { showLits: true });
 }
 
+/**
+ * 入口形参位的类型展示串（签名行 / may-throw 的 actual 行 / JSON `paramTypes`
+ * 三处同源）。
+ *
+ * 形参带注解、且声明域落在类型展开的上限处（递归类型的有界展开）⇒ 印**注解
+ * 原文**（可选位并上 `undefined`），不印截断的展开：展开已达几万字符，而截断
+ * 位之后的成员本来就没了。无注解 / 未截断的形参照旧印域（字面量、谓词精化
+ * 都在域里，注解原文看不到）。
+ */
+export function formatEntryParamType(g: PolyFn, i: number): string {
+  const t = g.typeParams[i]?.value;
+  // design §2：无约束 any；真 unknown 不得伪装
+  if (!t) return "any";
+  const declared = g.formals?.[i]?.tsType;
+  if (declared !== undefined && hasTypeExpansionTruncation(t)) {
+    return g.formals?.[i]?.optional === true ? `${declared} | undefined` : declared;
+  }
+  return formatEntryParamShape(t);
+}
+
 export function formatEntrySigLine(name: string, g: PolyFn, throws: string): string {
   const names =
     g.formals && g.formals.length > 0 ? formalParamSignatureNames(g.formals) : g.params;
-  const ps = names
-    .map((p, i) => {
-      const t = g.typeParams[i]?.value;
-      // design §2：无约束 any；真 unknown 不得伪装
-      const shown = !t ? "any" : formatEntryParamShape(t);
-      return `${p}: ${shown}`;
-    })
-    .join(", ");
+  const ps = names.map((p, i) => `${p}: ${formatEntryParamType(g, i)}`).join(", ");
   return `${name}(${ps}) => ${formatShape(g.symbolic)}    throws ${throws}`;
 }
 
