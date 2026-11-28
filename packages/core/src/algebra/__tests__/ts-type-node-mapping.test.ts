@@ -1,5 +1,6 @@
 /**
- * 节点面类型映射（`mapTsTypeNode`）的回归钉：与文本面无关的节点面自身契约。
+ * 类型注解节点折叠器（`foldTsTypeNode` / `mapTsTypeNode`）的回归钉：折叠器自身
+ * 的契约，与入口形态（文本 / 源码注解节点 / 环境表里的声明）无关。
  *
  * - 明确不支持的类型种类 ⇒ undefined（switch 的 `default` 分支是 `never`：
  *   Babel 新增种类 ⇒ 编译红；运行期未知种类同归 undefined，不抛、不伪造）；
@@ -7,21 +8,29 @@
  *   的 `get` 返回 `number | undefined`，`Set<string>` 的 `has` 收 `string`）；
  * - 宽键 mapped type ⇒ 索引签名；
  * - 联合去重键对循环引用安全（`Map` 形 Abs 的 relation `returnType` 自引用；
- *   此前去重键用 `JSON.stringify` ⇒ 抛 TypeError，整条注解映射连同
- *   `nudo check` 进程一起崩）；
- * - 合成节点（无 `start` / `end`）不靠文本回落也能映射。
+ *   去重键用 `JSON.stringify` ⇒ 抛 TypeError，整条注解映射连同 `nudo check`
+ *   进程一起崩）；
+ * - 合成节点（无 `start` / `end`）不靠文本回落也能映射；
+ * - 具名声明的展开**有界**：递归类型按层数 / 节点数截断，每层换绑定的泛型增长
+ *   按深度截断，一次映射的节点总数有预算；截断处是 any 且经
+ *   `noteAbsTruncation` 上报。
  *
  * Invariants:
  * - 不支持的种类返回 undefined，回落与否由调用方决定；
- * - 下列构造的节点面结果逐字钉住（展示串空白折叠）。
+ * - 下列构造的折叠结果逐字钉住（展示串空白折叠）；
+ * - 任何注解文本都映射得出结果（或 undefined），不抛、不挂起，输出规模有界。
  */
 import { describe, expect, it } from "vitest";
-import type { Abs } from "../abs.ts";
+import { provenanceOf, type Abs } from "../abs.ts";
+import { setAbsTruncationCollector } from "../call-budget.ts";
 import { formatAbs } from "../format/format.ts";
-import { leqAbs } from "../leq.ts";
+import { parseSource } from "../parse-source.ts";
 import {
+  TYPE_EXPANSION_BUDGET_LABEL,
+  TYPE_RECURSION_LABEL_PREFIX,
   absTypeForTsTypeNode,
   absTypeForTsTypeText,
+  sameFileAnnotationEnv,
   tsTypeNodeOfText,
 } from "../contract/ts-type-shape.ts";
 
@@ -33,11 +42,11 @@ function nodeAbsOf(text: string): Abs | undefined {
   return absTypeForTsTypeNode(node, undefined, source);
 }
 
-describe("TS 类型节点映射（节点面）", () => {
+describe("TS 类型注解节点折叠", () => {
   it("明确不支持的类型种类返回 undefined", () => {
     for (const text of ["intrinsic", "T extends string ? 1 : 0", "infer U"]) {
       expect(nodeAbsOf(text), text).toBeUndefined();
-      expect(absTypeForTsTypeText(text, undefined), `${text}（文本面）`).toBeUndefined();
+      expect(absTypeForTsTypeText(text, undefined), text).toBeUndefined();
     }
     // 不是类型位置的节点（类 implements / interface extends 子句）与运行期
     // 未知种类同归 undefined。
@@ -134,19 +143,14 @@ describe("TS 类型节点映射（节点面）", () => {
       "Map<string, Map<string, number>>",
       "Map<string, Set<number>>",
       "Map<string, Date>",
+      "Map<string, Iterator<string>>",
+      "Map<string, Iterable<number>>",
     ];
     for (const text of joined) {
-      let textAbs: Abs | undefined;
-      expect(() => {
-        textAbs = absTypeForTsTypeText(text, undefined);
-      }, `${text}（文本面）`).not.toThrow();
-      const node = nodeAbsOf(text);
-      expect(node && textAbs ? leqAbs(node, textAbs).ok && leqAbs(textAbs, node).ok : false, text)
-        .toBe(true);
+      const mapped = absTypeForTsTypeText(text, undefined);
+      expect(mapped, text).toBeDefined();
+      expect(show(mapped), text).toContain("get: (string) =>");
     }
-    // 节点面独有、成员带环的构造同样不抛。
-    expect(show(nodeAbsOf("Map<string, Iterator<string>>"))).toContain("get: (string) =>");
-    expect(show(nodeAbsOf("Map<string, Iterable<number>>"))).toContain("get: (string) =>");
   });
 
   it("合成节点（无 start / end）不靠文本回落也能映射", () => {
@@ -162,5 +166,230 @@ describe("TS 类型节点映射（节点面）", () => {
       typeArguments: { type: "TSTypeParameterInstantiation", params: [str, num] },
     });
     expect(show(map)).toContain("get: (string) => number | undefined");
+  });
+});
+
+describe("具名声明的有界展开", () => {
+  type Slot = { value: Abs };
+
+  /** 在声明所在的环境里映射一次注解文本，收集映射期间上报的截断标签。 */
+  function mapWithLabels(decl: string, text: string): { abs: Abs | undefined; labels: string[] } {
+    const env = sameFileAnnotationEnv(decl);
+    const labels: string[] = [];
+    const prev = setAbsTruncationCollector((label) => {
+      labels.push(label);
+    });
+    try {
+      return { abs: absTypeForTsTypeText(text, env), labels };
+    } finally {
+      setAbsTruncationCollector(prev);
+    }
+  }
+
+  const slotOf = (a: Abs, name: string): Abs =>
+    (a as unknown as { shape: { slots: Record<string, Slot> } }).shape.slots[name]!.value;
+
+  const occurrences = (shown: string, needle: string): number =>
+    shown.split(needle).length - 1;
+
+  /** 沿一串槽名走到截断位（环引用再次进入处）。 */
+  function walk(a: Abs, ...names: string[]): Abs {
+    let cur = a;
+    for (const name of names) cur = slotOf(cur, name);
+    return cur;
+  }
+
+  it("线性递归：再展开 8 层，环引用处取 any 并上报", () => {
+    const decl = "type List = { next: List; value: number };";
+    const { abs, labels } = mapWithLabels(decl, "List");
+    expect(show(abs)).toBe(
+      "{ next: { next: { next: { next: { next: { next: { next: { next: any, value: number }, value: number }, value: number }, value: number }, value: number }, value: number }, value: number }, value: number } #exact",
+    );
+    const hole = walk(abs!, "next", "next", "next", "next", "next", "next", "next", "next");
+    expect(show(hole)).toBe("any #exact type-truncated(recursion)");
+    expect(hole.pathNote).toBe("type-truncated(recursion)");
+    expect(labels).toEqual([`${TYPE_RECURSION_LABEL_PREFIX}List`]);
+  });
+
+  it("分支递归：层数随分支密度变浅，一条声明的输出规模有界", () => {
+    // 二叉：一条声明的节点数 3 × 2^L − 2，8 层 766 个 ⇒ 到层数上限。
+    const binary = mapWithLabels("type Tree = { l: Tree; r: Tree; v: number };", "Tree");
+    const binaryShown = show(binary.abs);
+    expect(occurrences(binaryShown, "v: number")).toBe(255);
+    expect(occurrences(binaryShown, "l: any")).toBe(128);
+    expect(binary.labels).toEqual([`${TYPE_RECURSION_LABEL_PREFIX}Tree`]);
+
+    // 四叉：(5 × 4^L − 1) / 3，5 层 1365 个 ⇒ 取 4 层（第 4 层的引用是截断位）。
+    const quad = mapWithLabels("type Quad = { a: Quad; b: Quad; c: Quad; d: Quad };", "Quad");
+    const quadShown = show(quad.abs);
+    expect(occurrences(quadShown, "a: {")).toBe(21);
+    expect(occurrences(quadShown, "a: any")).toBe(64);
+    expect(quad.labels).toEqual([`${TYPE_RECURSION_LABEL_PREFIX}Quad`]);
+
+    // 大声明体的线性递归同样按输出规模封顶：152 个节点一层，7 层 1064 个 ⇒ 取 6 层。
+    const wide = Array.from({ length: 150 }, (_, i) => `f${i}: number`).join("; ");
+    const big = mapWithLabels(`type Big = { self: Big; ${wide} };`, "Big");
+    expect(occurrences(show(big.abs), "self: ")).toBe(6);
+    expect(big.labels).toEqual([`${TYPE_RECURSION_LABEL_PREFIX}Big`]);
+  });
+
+  it("互递归 / 联合里的自引用 / 纯环引用同样有界", () => {
+    const mutual = mapWithLabels("type A = { b: B }; type B = { a: A | null };", "A");
+    expect(occurrences(show(mutual.abs), "b: {")).toBe(8);
+    expect(mutual.labels).toEqual([`${TYPE_RECURSION_LABEL_PREFIX}A`]);
+
+    const union = mapWithLabels("type U = { a: U } | { b: U } | { c: U };", "U");
+    expect(occurrences(show(union.abs), "a: any")).toBe(81);
+    expect(union.labels).toEqual([`${TYPE_RECURSION_LABEL_PREFIX}U`]);
+
+    const bare = mapWithLabels("type R = R;", "R");
+    expect(show(bare.abs)).toBe("any #exact type-truncated(recursion)");
+    expect(bare.labels).toEqual([`${TYPE_RECURSION_LABEL_PREFIX}R`]);
+  });
+
+  it("递归声明套进内建泛型：值域按节点数截断，迭代器面的环不参与展开", () => {
+    // `Map<string, M>` 一层约 60 个节点，值域被方法面引用 7 次：第 3 层
+    // 3420 个节点 ⇒ 取 2 层。
+    const { abs, labels } = mapWithLabels("type M = Map<string, M>;", "M");
+    const shown = show(abs);
+    expect(shown).toContain("get: (string) => { get: (string) => any | undefined");
+    expect(shown).not.toContain("get: (string) => { get: (string) => { get:");
+    expect(labels).toEqual([`${TYPE_RECURSION_LABEL_PREFIX}M`]);
+  });
+
+  it("每层换一个绑定的泛型增长由深度上限截断，并上报预算标签", () => {
+    const decl = "type Grow<T> = { wrap: Grow<{ item: T }> };";
+    const { abs, labels } = mapWithLabels(decl, "Grow<string>");
+    const shown = show(abs);
+    // 32 层对象，最里一层的 `wrap` 是截断位。
+    expect(occurrences(shown, "{ wrap: ")).toBe(32);
+    expect(shown).toContain("wrap: any }");
+    expect(labels).toEqual([TYPE_EXPANSION_BUDGET_LABEL]);
+  });
+
+  it("一次映射的节点总数有预算：到顶后截断成 any 并上报；预算内不截断", () => {
+    const decl = "type Wide<T> = { a: T; b: T; c: T; d: T };";
+    const within = mapWithLabels(decl, "Wide<Wide<Wide<Wide<Wide<Wide<string>>>>>>");
+    expect(within.labels).toEqual([]);
+    expect(occurrences(show(within.abs), "string")).toBe(4 ** 6);
+
+    const over = mapWithLabels(
+      decl,
+      "Wide<Wide<Wide<Wide<Wide<Wide<Wide<Wide<string>>>>>>>>",
+    );
+    expect(show(over.abs)).toBe("any #exact type-truncated(budget)");
+    expect(over.abs?.pathNote).toBe("type-truncated(budget)");
+    expect(over.labels).toEqual([TYPE_EXPANSION_BUDGET_LABEL]);
+  });
+
+  it("截断只属于那一次映射：不串进后续映射，也不改变源码注解节点入口的结果", () => {
+    const decl = "type List = { next: List; value: number }; type Leaf = { v: number };";
+    const env = sameFileAnnotationEnv(decl);
+    const labels: string[] = [];
+    const prev = setAbsTruncationCollector((label) => {
+      labels.push(label);
+    });
+    let textAbs: Abs | undefined;
+    let sourceAbs: Abs | undefined;
+    let after: Abs | undefined;
+    try {
+      const source = `${decl}function __f(x: List) {}`;
+      textAbs = absTypeForTsTypeText("List", env);
+      const fn = parseSource(source, { keepTs: true, filename: "probe.ts" }).program.body.find(
+        (s): s is Extract<typeof s, { type: "FunctionDeclaration" }> =>
+          s.type === "FunctionDeclaration",
+      )!;
+      // 类型上形参联合含无注解位的成员；这里的形参恒为带注解的 `x`。
+      const param = fn.params[0];
+      sourceAbs = absTypeForTsTypeNode(
+        param !== undefined && "typeAnnotation" in param ? param.typeAnnotation : undefined,
+        env,
+        source,
+      );
+      after = absTypeForTsTypeText("Leaf", env);
+    } finally {
+      setAbsTruncationCollector(prev);
+    }
+    expect(show(sourceAbs)).toBe(show(textAbs));
+    expect(provenanceOf(sourceAbs!)).toBe(provenanceOf(textAbs!));
+    expect(show(after)).toBe("{ v: number } #exact");
+    expect(labels).toEqual([
+      `${TYPE_RECURSION_LABEL_PREFIX}List`,
+      `${TYPE_RECURSION_LABEL_PREFIX}List`,
+    ]);
+  });
+
+  it("同一条声明在一个注解里的根引用拿到同一个层数，与引用先后无关", () => {
+    const decl = "type List = { next: List; value: number }; type Box = { a: List; b: List; c: List };";
+    const env = sameFileAnnotationEnv(decl);
+    /** 沿 `next` 数这条链上的对象个数（截断位不是对象）。 */
+    const chainLength = (a: Abs): number => {
+      let length = 0;
+      for (let cur = a; cur.shape.k === "obj"; cur = cur.shape.slots["next"]!.value) length++;
+      return length;
+    };
+    const both = absTypeForTsTypeText("{ a: List; b: List }", env);
+    expect([chainLength(slotOf(both!, "a")), chainLength(slotOf(both!, "b"))]).toEqual([8, 8]);
+
+    // 先引用 List 再引用装着 List 的 Box，与反过来：同一个位置给出同一个域，
+    // 且就是那条声明自己作根时的展开。
+    const listFirst = absTypeForTsTypeText("{ l: List; b: Box }", env);
+    const boxFirst = absTypeForTsTypeText("{ b: Box; l: List }", env);
+    const list = absTypeForTsTypeText("List", env);
+    const box = absTypeForTsTypeText("Box", env);
+    for (const container of [listFirst!, boxFirst!]) {
+      expect(show(slotOf(container, "l"))).toBe(show(list));
+      expect(show(slotOf(container, "b"))).toBe(show(box));
+    }
+    expect(show(slotOf(box!, "a"))).toBe(show(list));
+  });
+
+  it("声明身份按属主与声明名：声明表重建出不同的节点对象，展开结果不变", () => {
+    const decl = "type List = { next: List; value: number };";
+    const stale = sameFileAnnotationEnv(decl);
+    // 声明表 / 环境两处 memo 都只留最近 16 份源码：这 20 份把上面那条挤出去，
+    // 下次按同一份源码再取声明就是一批新的节点对象。
+    for (let i = 0; i < 20; i++) sameFileAnnotationEnv(`type E${i} = ${i};`);
+    const fresh = sameFileAnnotationEnv(decl);
+    const fromFresh = absTypeForTsTypeText("List", fresh);
+    const fromStale = absTypeForTsTypeText("List", stale);
+    expect(show(fromStale)).toBe(show(fromFresh));
+    expect(occurrences(show(fromStale), "value: number")).toBe(8);
+  });
+});
+
+describe("同文件注解环境", () => {
+  it("按源码记忆：同一份源码同一个环境对象，源码一改就是新表", () => {
+    const src = "type Pair = { a: number; b: string };";
+    const env = sameFileAnnotationEnv(src);
+    expect(sameFileAnnotationEnv(src)).toBe(env);
+    // 调用方在环境上展开附加上下文：记忆里的那份不受影响。
+    const derived = { ...env, typeParams: new Map() };
+    derived.namedTypes = new Map();
+    expect(sameFileAnnotationEnv(src)).toBe(env);
+    // 源码改了 ⇒ 另一个键，不会命中旧表。
+    const edited = sameFileAnnotationEnv(src.replace("string", "boolean"));
+    expect(edited).not.toBe(env);
+    expect(edited.namedTypes?.get("Pair")).toBe("{ a: number; b: boolean }");
+    expect(env.namedTypes?.get("Pair")).toBe("{ a: number; b: string }");
+    // 再取原源码仍是原环境（别的键的进出不影响它）。
+    expect(sameFileAnnotationEnv(src)).toBe(env);
+  });
+
+  it("底环境按对象身份区分：合入 base 的表，不同 base 的环境互不串", () => {
+    const src = "type Pair = { a: number; b: string };";
+    const base = { namedTypes: new Map([["Foreign", "number"]]) };
+    const withBase = sameFileAnnotationEnv(src, base);
+    expect(withBase).toBe(sameFileAnnotationEnv(src, base));
+    expect(withBase.namedTypes?.get("Foreign")).toBe("number");
+    expect(withBase.namedTypes?.get("Pair")).toBe("{ a: number; b: string }");
+    const otherBase = { namedTypes: new Map([["Foreign", "string"]]) };
+    const other = sameFileAnnotationEnv(src, otherBase);
+    expect(other).not.toBe(withBase);
+    expect(other.namedTypes?.get("Foreign")).toBe("string");
+    // 不带 base 的环境只含同文件声明。
+    expect(sameFileAnnotationEnv(src).namedTypes?.has("Foreign")).toBe(false);
+    // 显式 undefined 与不带 base 同路。
+    expect(sameFileAnnotationEnv(src, undefined)).toBe(sameFileAnnotationEnv(src));
   });
 });
