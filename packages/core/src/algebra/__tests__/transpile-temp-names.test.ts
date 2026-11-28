@@ -2787,7 +2787,7 @@ const ALLOWED_HARDCODED = new Set([
   "__nudoCjsOrig", "__nudoCjsThis",
   // 算子名卫生的源 AST 占位名（exec/transpile/hygiene.ts）：不是发射绑定——
   // 收尾逐 token 还原成原名，残留即抛；取法自带避让（不是任何源词形的
-  // 子串），行为由 runtime-name-hygiene.test.ts「看起来像占位名」一例钉住。
+  // 子串），行为由 algebra-transpile.test.ts「看起来像占位名」一例钉住。
   "__nudoHyg",
 ]);
 
