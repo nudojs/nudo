@@ -67,6 +67,11 @@ export const DIAG = {
   promiseMicroError: "nudo:promise-micro-error",
   promiseMicroTruncated: "nudo:promise-micro-truncated",
   recursionTruncated: "nudo:recursion-truncated",
+  /**
+   * 类型注解里的具名类型展开到界（递归类型的层数上限 / 展开的深度与规模预算）：
+   * 截断处的声明域显式放宽为 any。不是调用截断——`@nudo:budget` 抬不动。
+   */
+  typeExpansionTruncated: "nudo:type-expansion-truncated",
   unknownInference: "nudo:unknown-inference",
   /** 形参/返回注解有源码文本，但解析器无法映射成 Abs（回落 any）。 */
   annotationUnresolved: "nudo:annotation-unresolved",

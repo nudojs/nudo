@@ -1416,6 +1416,8 @@
       "PROMISE_MICRO_ERROR_LABEL",
       "PROMISE_MICRO_OVERFLOW_LABEL",
       "ProjectionBudget",
+      "TYPE_EXPANSION_BUDGET_LABEL",
+      "TYPE_RECURSION_LABEL_PREFIX",
       "abortDerivationSession",
       "absLit",
       "absNumLit",

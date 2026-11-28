@@ -347,6 +347,12 @@ A loop's exit condition stayed concrete-true past the iteration budget (abstract
 
 Context: [Analysis budgets](../guides/performance.md#analysis-budgets)
 
+### `nudo:type-expansion-truncated` {#nudo-type-expansion-truncated}
+
+A type annotation names a type that the engine unfolds structurally, and the unfolding hit a bound: a recursive type reached its unrolling limit (the message names the declaration — `Recursive type 'Abs' was unfolded up to its depth bound`), or the annotation exceeded the expansion budget (nesting depth 32, 1024 nodes per declaration, 32768 nodes per annotation). Positions past the bound in the declared domain are widened to `any` (bounded, not exact). **Info.** This is a *type-expansion* bound, not the call budget — `@nudo:budget calls=…/depth=…` cannot lift it. Pin the domain with `@nudo:contract`, or accept the bounded unfolding — non-blocking.
+
+Context: [Analysis budgets](../guides/performance.md#analysis-budgets)
+
 ### `nudo:promise-micro-truncated` {#nudo-promise-micro-truncated}
 
 Promise microtask queue hit the hard cap (`MAX_PROMISE_MICROS = 1024`); remaining queued callbacks were dropped. **Info.** Affected promise results stay widened rather than silently wrong.

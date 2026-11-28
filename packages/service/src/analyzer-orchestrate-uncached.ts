@@ -28,6 +28,8 @@ import {
   runWithEvalMissingSlot,
   fnFingerprints,
   setAbsTruncationCollector,
+  TYPE_EXPANSION_BUDGET_LABEL,
+  TYPE_RECURSION_LABEL_PREFIX,
   defaultExportLocalName,
   suggestedCallsCeiling,
   suggestedDepthCeiling,
@@ -1219,7 +1221,8 @@ export function analyzeFileUncachedInner(
  * 锚点：截断 label 就是被求值函数名 ⇒ 能对上本文件函数时锚在声明处；整轮
  * 标签（fork 预算）锚文件首行（1 基——0 不是合法行号，会顺着 --json /
  * GitLab / GHA 流出去）。其余 `#` 前缀标签（宿主副作用 / promise 微队列 /
- * Math 折叠 / 循环迭代）各有专用码与专用通道，不在此冒充「递归截断」。
+ * Math 折叠 / 循环迭代 / 类型注解展开）各有专用码与专用通道，不在此冒充
+ * 「递归截断」。
  */
 function truncationDiagnostics(
   truncations: ReadonlyMap<string, ReadonlySet<string>>,
@@ -1264,6 +1267,35 @@ function truncationDiagnostics(
         code: DIAG.loopTruncated,
         suggestions: [
           "optional: restructure so the exit condition becomes abstract (data-dependent) within a few iterations, or pin the result with @nudo:case / @nudo:contract — non-blocking",
+        ],
+      });
+      continue;
+    }
+    // 类型注解的具名类型展开到界：不是调用截断——`@nudo:budget` 抬不动，
+    // 必须专用码与专用文案（与 core check 面同码同级同措辞，见
+    // algebra/check/check.ts 的同名分支）。
+    if (label === TYPE_EXPANSION_BUDGET_LABEL) {
+      issues.push({
+        range,
+        severity: "info",
+        message:
+          "A type annotation exceeded the type-expansion budget (depth or size); affected positions in the declared domain were widened to any (bounded, not exact)",
+        code: DIAG.typeExpansionTruncated,
+        suggestions: [
+          "optional: simplify the annotation (fewer nested generics / smaller recursive types) or pin the domain with @nudo:contract — non-blocking",
+        ],
+      });
+      continue;
+    }
+    if (label.startsWith(TYPE_RECURSION_LABEL_PREFIX)) {
+      const declName = label.slice(TYPE_RECURSION_LABEL_PREFIX.length);
+      issues.push({
+        range,
+        severity: "info",
+        message: `Recursive type '${declName}' was unfolded up to its depth bound; the frontier was widened to any (bounded, not exact)`,
+        code: DIAG.typeExpansionTruncated,
+        suggestions: [
+          "optional: pin the domain with @nudo:contract, or accept the bounded unfolding — raising @nudo:budget will not change this",
         ],
       });
       continue;

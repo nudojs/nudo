@@ -118,6 +118,7 @@ onboarding
 | `nudo:opaque-result` | 引擎 | info | 求值返回 opaque / 无信息 Abs |
 | `nudo:recursion-truncated` | 引擎 | info | 递归求值被截断 —— `reason: cycle`（同抽象实参在栈上；预算解不开）或 `depth`/`calls`（预算用尽） |
 | `nudo:loop-truncated` | 引擎 | info | 循环退出条件越过迭代预算仍具体真；循环状态拓宽（不是调用预算） |
+| `nudo:type-expansion-truncated` | 引擎 | info | 类型注解触及类型展开上限（递归类型展开到层数上限，或展开预算用尽）；越过上限的声明域放宽为 `any`（不是调用预算） |
 | `nudo:fork-truncated` | 引擎 | info | 分支展开（`$fork`）预算用尽；结果拓宽 |
 | `nudo:host-effect-blocked` | 引擎 | info | 宿主副作用函数（`fetch` / 定时器等）分析期不真实执行 —— 结果拓宽为 `unknown#opaque`。用 `@nudo:mock` / `@nudo:env` 打桩 |
 | `nudo:internal` | 引擎 | error | 该文件的检查闸门**没能跑完**（引擎内部回落 —— 例如模块求值失败）⇒ 该文件的导出**无法被验证** ⇒ **fail-closed**：`nudo check` 以非零码退出、`nudo health` 报 `Result: FAIL`。与 `nudo:unsupported:*`（能力边界）、`nudo:opaque-result`（推断精度）都不是一回事 |

@@ -219,3 +219,41 @@ describe("后续：循环迭代截断 ≠ 递归/调用预算", () => {
     expect(acts[0]!.label).toContain("@nudo:case");
   });
 });
+
+describe("类型注解展开到界 ≠ 递归 / 调用预算", () => {
+  const RECURSIVE_TYPE_SRC = `interface Tree { value: number; children: Tree[] }
+export function depth(t: Tree): number { return t.value; }
+depth({ value: 1, children: [] });
+`;
+
+  it("入口形参的递归类型注解展开到层数上限 ⇒ nudo:type-expansion-truncated（info，点名声明）", () => {
+    const r = checkSource("/t/tree-type.ts", RECURSIVE_TYPE_SRC, pTrue);
+    const cut = r.issues.filter((i) => i.code === "nudo:type-expansion-truncated");
+    expect(cut).toHaveLength(1);
+    expect(cut[0]!.severity).toBe("info");
+    expect(cut[0]!.message).toContain("Recursive type 'Tree' was unfolded up to its depth bound");
+    // 不是调用截断：不冒充 nudo:recursion-truncated，suggestion 不指向抬预算。
+    expect(r.issues.find((i) => i.code === "nudo:recursion-truncated")).toBeUndefined();
+    expect(cut[0]!.suggestion).not.toContain("@nudo:budget calls");
+    expect(cut[0]!.suggestion).not.toContain("@nudo:budget depth");
+  });
+
+  it("非递归的类型注解不触发", () => {
+    const r = checkSource(
+      "/t/flat-type.ts",
+      `interface Flat { value: number }
+export function valueOf(f: Flat): number { return f.value; }
+valueOf({ value: 1 });
+`,
+      pTrue,
+    );
+    expect(r.issues.find((i) => i.code === "nudo:type-expansion-truncated")).toBeUndefined();
+  });
+
+  it("actionsForIssue：type-expansion-truncated 是 info，不指向调用预算旋钮", () => {
+    const acts = actionsForIssue({ code: "nudo:type-expansion-truncated" });
+    expect(acts[0]!.kind).toBe("info");
+    expect(acts[0]!.label).toContain("@nudo:contract");
+    expect(acts[0]!.label).not.toContain("@nudo:budget calls");
+  });
+});

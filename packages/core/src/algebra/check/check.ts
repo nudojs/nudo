@@ -28,6 +28,10 @@ import {
   type AbsTruncationReason,
 } from "../call-budget.ts";
 import { LOOP_TRUNCATION_LABEL } from "../exec/runtime/loop-budget.ts";
+import {
+  TYPE_EXPANSION_BUDGET_LABEL,
+  TYPE_RECURSION_LABEL_PREFIX,
+} from "../contract/ts-type-shape.ts";
 import type { AbsAssignRecord, AbsCallRecord } from "../ast-records.ts";
 import { leqAbs } from "../leq.ts";
 import {
@@ -1815,9 +1819,36 @@ function checkSourceInner(
       });
       continue;
     }
+    // 类型注解的具名类型展开到界（contract/ts-type-shape.ts 的环守卫与展开
+    // 预算）：不是调用截断——`@nudo:budget` 抬不动，必须专用码与专用文案
+    // （与 service 分析器面同码同级同措辞，见 analyzer-orchestrate-uncached.ts
+    // 的同名分支）。
+    if (label === TYPE_EXPANSION_BUDGET_LABEL) {
+      issues.push({
+        severity: "info",
+        code: DIAG.typeExpansionTruncated,
+        message:
+          "A type annotation exceeded the type-expansion budget (depth or size); affected positions in the declared domain were widened to any (bounded, not exact)",
+        suggestion:
+          "optional: simplify the annotation (fewer nested generics / smaller recursive types) or pin the domain with @nudo:contract — non-blocking",
+      });
+      continue;
+    }
+    if (label.startsWith(TYPE_RECURSION_LABEL_PREFIX)) {
+      const declName = label.slice(TYPE_RECURSION_LABEL_PREFIX.length);
+      issues.push({
+        severity: "info",
+        code: DIAG.typeExpansionTruncated,
+        message: `Recursive type '${declName}' was unfolded up to its depth bound; the frontier was widened to any (bounded, not exact)`,
+        suggestion:
+          "optional: pin the domain with @nudo:contract, or accept the bounded unfolding — raising @nudo:budget will not change this",
+      });
+      continue;
+    }
     // 调用截断归因（#158）：全是 cycle → 「调用环」文案（抬预算无效）；
     // 否则按 depth/calls 指明可抬的预算维。到达此处的都是调用截断标签
-    // （fork/promise/math/host-effect/loop/face-resolve 已分流），reasons 非空。
+    // （fork/promise/math/host-effect/loop/face-resolve/type-expansion 已分流），
+    // reasons 非空。
     const allCycle = reasons.size > 0 && [...reasons].every((r) => r === "cycle");
     const depth = reasons.has("depth");
     const calls = reasons.has("calls");

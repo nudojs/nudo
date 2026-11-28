@@ -230,6 +230,10 @@ export {
   absTypeForTsAnnotation,
   absTypeForTsTypeNode,
   absTypeForTsTypeText,
+  // 类型注解展开到界的截断标签：check 面（core）与分析器面（service）各自把
+  // 标签映射成 nudo:type-expansion-truncated，文案单源在两个同名分支
+  TYPE_EXPANSION_BUDGET_LABEL,
+  TYPE_RECURSION_LABEL_PREFIX,
   importedTypesForSource,
   namedTypeNodesForSource,
   namedTypeTextsForSource,

@@ -536,6 +536,16 @@ export function actionsForIssue(i: {
             "loop state widened — the exit condition stayed concrete-true past the iteration cap; make the bound data-dependent (abstract) or pin the result with @nudo:case / @nudo:contract",
         },
       ];
+    case DIAG.typeExpansionTruncated:
+      // 类型注解展开到界 ≠ 调用预算：@nudo:budget 抬不动——不得把 agent
+      // 引向抬预算。
+      return [
+        {
+          kind: "info",
+          label:
+            "declared domain widened to any at the type-expansion bound — pin it with @nudo:contract or accept the bounded unfolding; @nudo:budget does not apply",
+        },
+      ];
     case DIAG.recursionTruncated:
       // #158 归因：cycle 不是预算——不得把 agent 引向抬 @nudo:budget。
       // BUG-171：depth/calls 臂是**可落盘的调整**（`@nudo:budget` 注解）⇒
