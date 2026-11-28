@@ -267,8 +267,12 @@ export { ERROR_CTOR_NAMES } from "./algebra/diagnostics/error-names.ts";
 // `exported` 导出事实）是 check / service 分析面的唯一入口来源。
 export {
   buildSemanticIndex,
+  type BindingForm,
   type EntryForm,
   type EntryInfo,
+  type ExportSpecifierInfo,
+  type NameOccurrence,
+  type ScopeInfo,
   type SemanticIndex,
   type SymbolId,
 } from "./algebra/scan/semantic-index.ts";
