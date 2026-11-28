@@ -23,8 +23,14 @@ import * as callsRt from "./calls.ts";
 // 不进 runtime.ts facade（facade 只再导出公开符号面），只进绑定表。
 import { $asyncGen } from "./runtime/async.ts";
 import { $call } from "./call.ts";
+// 加载期注册叶子（只存回调，零依赖）：宿主单元形参面 → 算子名卫生。
+import { setHostUnitParamFace } from "./hooks.ts";
 // 模块体形参面判据的单一真值源（`$` 前缀语义 → 显式表；零依赖叶子，无环）。
-import { isRuntimeOpName, parseOpRenameMarker } from "./transpile/runtime-import.ts";
+import {
+  isRuntimeOpName,
+  OP_RENAME_MARKER_PREFIX,
+  parseOpRenameMarker,
+} from "./transpile/runtime-import.ts";
 
 let cached: Record<string, unknown> | undefined;
 
@@ -43,6 +49,11 @@ export function rtAllBindings(): Record<string, unknown> {
 export function runtimeArgNames(): string[] {
   return Object.keys(rtAllBindings());
 }
+
+let hostUnitParamFaceSet: ReadonlySet<string> | undefined;
+// 宿主单元形参面登记给算子名卫生（hygiene.ts 的冲突判据；回调惰性取面）。
+// 必须直接 import hooks 叶子——经再导出行中转时环内注册点可能拿到 undefined。
+setHostUnitParamFace(() => (hostUnitParamFaceSet ??= new Set(runtimeArgNames())));
 
 /** runtimeArgNames 同序的绑定值——只能喂给 compileRuntimeUnit 编译的单元。 */
 export function runtimeArgValues(): unknown[] {
@@ -139,7 +150,7 @@ export function compileRuntimeModuleUnit<T = unknown>(
  * 无标记（绝大多数模块）⇒ 名单逐字不变。
  */
 function renamedRuntimeArgNames(names: readonly string[], code: string): string[] {
-  const marker = code.indexOf("//@nudo-op-renames ");
+  const marker = code.indexOf(OP_RENAME_MARKER_PREFIX);
   if (marker === -1) return [...names];
   const renames = parseOpRenameMarker(code);
   if (renames.size === 0) return [...names];

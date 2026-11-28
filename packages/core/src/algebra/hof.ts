@@ -23,79 +23,26 @@ import type { HofSite, RelSource } from "./hof-types.ts";
 
 export type { RelSource, HofSite } from "./hof-types.ts";
 
-/** deep-ish copy for snapshot（新对象，不是 env.vars 同一引用） */
+/**
+ * deep-ish copy for snapshot（新对象，不是 env.vars 同一引用）。
+ *
+ * 环安全：Abs 是**可环**结构 —— 自反迭代器类型
+ * （`[Symbol.iterator](): 自身`：builtins/error/iterator.ts 的 selfIteratorFn、
+ * contract/ts-type-shape.ts 的 iterMethod）的 `relation.returnType` 指回祖先
+ * Abs。逐引用盲拷时回边 = 无界递归（原生栈溢出）。`onPath` 只登记**当前
+ * 递归路径上**的「源 Abs → 在途副本」：回边复用在途副本，其余引用照旧
+ * 逐次新拷 ⇒ 无环输入的产物（含 DAG 共享展开成多份）与从前逐一致。
+ */
 export function snapshotAbs(a: Abs): Abs {
-  const shape = a.shape;
-  const copyShape = (s: Shape): Shape => {
-    switch (s.k) {
-      case "arr":
-        return { ...s, element: snapshotAbs(s.element) };
-      case "tuple": {
-        const out: Shape = {
-          ...s,
-          elements: s.elements.map(snapshotAbs),
-        };
-        if (s.rest) out.rest = snapshotAbs(s.rest);
-        if (s.holes) out.holes = [...s.holes]; // 空洞下标（读 undefined / in false）
-        return out;
-      }
-      case "fn": {
-        const out: Shape = { ...s, params: [...s.params] };
-        if (s.paramTypes) out.paramTypes = s.paramTypes.map(snapshotAbs);
-        if (s.returnType) out.returnType = snapshotAbs(s.returnType);
-        if (s.optionalParams) out.optionalParams = [...s.optionalParams];
-        if (s.slots) {
-          const slots: NonNullable<Extract<Shape, { k: "fn" }>["slots"]> = {};
-          for (const [k, slot] of Object.entries(s.slots)) {
-            const nextSlot = { ...slot, value: snapshotAbs(slot.value) };
-            Object.defineProperty(slots, k, {
-              value: nextSlot, enumerable: true, writable: true, configurable: true,
-            });
-          }
-          out.slots = slots;
-        }
-        // A6：重载集是 Abs 数据 ⇒ 等价副本深拷贝（不共享 arm 数组）。
-        if (s.overloads) {
-          out.overloads = s.overloads.map((o) => ({
-            paramTypes: o.paramTypes.map(snapshotAbs),
-            returnType: snapshotAbs(o.returnType),
-          }));
-        }
-        return out;
-      }
-      case "sum":
-        return { ...s, members: s.members.map(snapshotAbs) };
-      case "obj": {
-        const slots: Extract<Shape, { k: "obj" }>["slots"] = {};
-        for (const [k, slot] of Object.entries(s.slots)) {
-          // slot 标志（optional/readonly/internal/inherited/symbolKey）全保留
-          const nextSlot = { ...slot, value: snapshotAbs(slot.value) };
-          Object.defineProperty(slots, k, {
-            value: nextSlot, enumerable: true, writable: true, configurable: true,
-          });
-        }
-        const out: Shape = { ...s, slots };
-        if (s.index) {
-          out.index = {
-            key: snapshotAbs(s.index.key),
-            value: snapshotAbs(s.index.value),
-          };
-        }
-        return out;
-      }
-      case "brand":
-        return { ...s, shape: snapshotAbs(s.shape) };
-      case "eff": {
-        const out: Shape = { ...s, inner: snapshotAbs(s.inner) };
-        if (s.rejected) out.rejected = snapshotAbs(s.rejected);
-        return out;
-      }
-      default:
-        return s;
-    }
-  };
+  return snapshotOnPath(a, new Map<Abs, Abs>());
+}
+
+function snapshotOnPath(a: Abs, onPath: Map<Abs, Abs>): Abs {
+  const inFlight = onPath.get(a);
+  if (inFlight !== undefined) return inFlight;
+  // 先建副本、登记在途、再下钻：子孙里的回边拿到的就是这份副本本身。
   const out: Abs = {
-    shape: copyShape(shape),
+    shape: a.shape, // 占位（下钻完成后换成副本 shape）
     term: a.term,
     pred: a.pred,
     conf: a.conf,
@@ -105,6 +52,9 @@ export function snapshotAbs(a: Abs): Abs {
     // 槽位容器是等价副本的一部分（A7 纪律：重建不得静默抹掉侧表面）。
     ...(a.facets !== undefined ? { facets: cloneAbsFacets(a.facets) } : {}),
   };
+  onPath.set(a, out);
+  out.shape = copyShapeOnPath(a.shape, onPath);
+  onPath.delete(a);
   // A7 镜像：fn 的 impl 侧表按 Abs 身份挂在 WeakMap 上（abs-fn.ts），重建
   // 只搬 shape 会退化成 shape-only fn（relation 的 inferFrom / condFallback /
   // throws / fingerprint 与 apply/body 全丢）。快照是**等价副本** ⇒ impl
@@ -122,6 +72,81 @@ export function snapshotAbs(a: Abs): Abs {
   return out;
 }
 
+/** 子 Abs 列表逐项快照（不分配闭包）。 */
+function snapAll(xs: readonly Abs[], onPath: Map<Abs, Abs>): Abs[] {
+  const out: Abs[] = [];
+  for (const x of xs) out.push(snapshotOnPath(x, onPath));
+  return out;
+}
+
+function copyShapeOnPath(s: Shape, onPath: Map<Abs, Abs>): Shape {
+  switch (s.k) {
+    case "arr":
+      return { ...s, element: snapshotOnPath(s.element, onPath) };
+    case "tuple": {
+      const out: Shape = {
+        ...s,
+        elements: snapAll(s.elements, onPath),
+      };
+      if (s.rest) out.rest = snapshotOnPath(s.rest, onPath);
+      if (s.holes) out.holes = [...s.holes]; // 空洞下标（读 undefined / in false）
+      return out;
+    }
+    case "fn": {
+      const out: Shape = { ...s, params: [...s.params] };
+      if (s.paramTypes) out.paramTypes = snapAll(s.paramTypes, onPath);
+      if (s.returnType) out.returnType = snapshotOnPath(s.returnType, onPath);
+      if (s.optionalParams) out.optionalParams = [...s.optionalParams];
+      if (s.slots) {
+        const slots: NonNullable<Extract<Shape, { k: "fn" }>["slots"]> = {};
+        for (const [k, slot] of Object.entries(s.slots)) {
+          const nextSlot = { ...slot, value: snapshotOnPath(slot.value, onPath) };
+          Object.defineProperty(slots, k, {
+            value: nextSlot, enumerable: true, writable: true, configurable: true,
+          });
+        }
+        out.slots = slots;
+      }
+      // A6：重载集是 Abs 数据 ⇒ 等价副本深拷贝（不共享 arm 数组）。
+      if (s.overloads) {
+        out.overloads = s.overloads.map((o) => ({
+          paramTypes: snapAll(o.paramTypes, onPath),
+          returnType: snapshotOnPath(o.returnType, onPath),
+        }));
+      }
+      return out;
+    }
+    case "sum":
+      return { ...s, members: snapAll(s.members, onPath) };
+    case "obj": {
+      const slots: Extract<Shape, { k: "obj" }>["slots"] = {};
+      for (const [k, slot] of Object.entries(s.slots)) {
+        // slot 标志（optional/readonly/internal/inherited/symbolKey）全保留
+        const nextSlot = { ...slot, value: snapshotOnPath(slot.value, onPath) };
+        Object.defineProperty(slots, k, {
+          value: nextSlot, enumerable: true, writable: true, configurable: true,
+        });
+      }
+      const out: Shape = { ...s, slots };
+      if (s.index) {
+        out.index = {
+          key: snapshotOnPath(s.index.key, onPath),
+          value: snapshotOnPath(s.index.value, onPath),
+        };
+      }
+      return out;
+    }
+    case "brand":
+      return { ...s, shape: snapshotOnPath(s.shape, onPath) };
+    case "eff": {
+      const out: Shape = { ...s, inner: snapshotOnPath(s.inner, onPath) };
+      if (s.rejected) out.rejected = snapshotOnPath(s.rejected, onPath);
+      return out;
+    }
+    default:
+      return s;
+  }
+}
 
 /**
  * 「有可用外延签名」判定：唯一权威定义。

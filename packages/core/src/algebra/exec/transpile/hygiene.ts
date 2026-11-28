@@ -1,45 +1,58 @@
 /**
- * BUG-164：转译产物的**模块级算子名卫生**（hygiene / α-重命名）。
+ * 转译产物的**算子名卫生**（hygiene / α-重命名）。
  *
- * 失效形态（改前）：生成码一律按**固定名**引用运行时算子（`$add` / `$call`
- * / `$get` / `$copy` / `$toStr` …）。这些名字在宿主单元里是 `new Function`
- * 的**形参**（rt.ts 的 compileRuntimeUnit / compileRuntimeModuleUnit）——
- * 用户代码（或依赖模块）只要在任一作用域里**声明**了同名绑定，就出现两种
- * 假红：
+ * 失效形态（无卫生时）：生成码一律按**固定名**引用运行时算子（`$add` /
+ * `$call` / `$get` / `$copy` / `$toStr` …）。这些名字在宿主单元里是
+ * `new Function` 的**形参**（rt.ts 的 compileRuntimeUnit /
+ * compileRuntimeModuleUnit）——用户代码（或依赖模块）只要在任一作用域里
+ * **声明**了同名绑定，就出现两种假红：
  * - 顶层声明（`function $add(){}` / `const $call = …`）⇒ 与形参**重复
- *   词法声明** ⇒ `new Function` SyntaxError（`Identifier '$x' has already
- *   been declared`）⇒ 整模块 fail-closed；
+ *   词法声明** ⇒ `new Function` SyntaxError ⇒ 整模块 fail-closed；
  * - 形参 / 内层声明（`function f($add){ return 1 + 2 }`）⇒ 生成码的算子
- *   引用被**捕获**到用户绑定 ⇒ 自递归栈溢出或 `$add is not a function`。
+ *   引用被**捕获**到用户绑定 ⇒ 自递归栈溢出 / `$add is not a function`。
  *
  * 修法：**只在本单元确有冲突时**，把冲突算子改名为 gensym（`$call` →
- * `$call$1`，k 从 1 起跳过用户词形），并让宿主侧按同名注入（改名表随代码
- * 以 `//@nudo-op-renames {...}` 注释行传递，见 runtime-import.ts）。**无
- * 冲突时整条通道不发射** ⇒ 产物逐字不变（硬约束：全仓快照 / 差分语料依赖
- * 它）。
+ * `$call$1`，k 从 1 起跳过用户词形），宿主侧按同名注入（改名表随代码以
+ * `//@nudo-op-renames {...}` 注释行传递，见 runtime-import.ts）。**无冲突
+ * 时整条通道不发射** ⇒ 产物逐字不变（硬约束：全仓快照 / 差分语料依赖它）。
  *
- * 为什么需要「占位名」这一跳：生成码里**用户标识符**（`function $add` /
- * 用户自己的 `$add(...)` 调用）与**算子引用**是同形 token，纯文本改写分不开。
- * 故先在**源 AST** 上把冲突名的用户标识符（绑定 + 引用，位置精确——
- * 属性名 / 成员名 / 导出名 / 标签不动）改成占位名 `__nudoHyg{k}`，于是生成
- * 码里剩下的同形 token 必然是算子引用；改完算子后把占位名**文本还原**
- * （用户标识符在产物里仍是原名 ⇒ 导出面 / 宿主 `__nudoSlot(name, () =>
- * name)` 的按名读取全不受影响）。
+ * 三步，全部走同一份改名结论，**没有位置启发式**：
+ * 1. **源 AST 双射改名**（prepareOpHygiene）：本单元里与冲突算子同名的
+ *    **每一个** Identifier 节点（绑定、引用、属性名 / 方法键 / 导入导出
+ *    名 / 标签——一律）改成占位名 `__nudoHyg{k}`；PrivateName 的 id 除外
+ *    （发射成 `"#名"` 字符串，不与算子同形）。⇒ 发射产物里每个**算子名的
+ *    标识符**必然是算子引用，每个占位名必然是用户标识符（或嵌着它的内部
+ *    临时名，如 fork / switch 的 `__fk1_<名>` 族）。
+ * 2. 发射器不感知卫生，照常按 canonical 名写算子引用。
+ * 3. **词法级收尾**（finalizeOpHygiene）：用真实词法器（Babel tokens）逐
+ *    token 改写——算子名标识符 → 生成名；含占位名的标识符 → 原名；整值
+ *    等于占位名的字符串字面量（导出名 / 绑定表键的 JSON 文本）→ 原名。
+ *    注释 / 模板原文 / 正则原文不动。
  *
  * 不变量：
- * - 占位名**新鲜**（避让源词形 ∪ opts.userIdents）⇒ 还原是无歧义的纯文本
- *   替换；源 AST 在发射后**原样还原**（parse-source 的 AST 缓存是进程级
- *   共享的，改完不还会污染同源二次转译）；
- * - 改名只碰**声明名**（collectDeclaredBindingNames）：注释 / 字符串 / 属性
- *   名里提到 `$add` 不算冲突 ⇒ 不触发任何发射改动；
- * - 命名确定性：冲突名按字典序、gensym 后缀从 1 递增 ⇒ 同源同产物；
- * - 生成码里的算子引用恒为**调用位**（`$op(`）——发射器的单一日径；属性
- *   访问（`o.$op(`）与字符串 / 注释里的同形文本一律不动。
+ * - 占位名**新鲜**：避让集 = 源词形 ∪ opts.userIdents ∪ 单元 AST 全部
+ *   字面量文本（字符串值 / 模板 raw+cooked / 正则 pattern）的词形，且不是
+ *   任何词形的子串 ⇒ 产物里不存在「恰好长得像占位名」的用户文本；收尾时
+ *   若仍残留占位名（新鲜性被破坏）⇒ 抛错（显式降级，不静默错名）。
+ * - 双射：源 AST 改名是名字替换（不改节点身份 / 源偏移），发射后**原样
+ *   还原**（parse-source 的 AST 缓存是进程级共享的，改完不还会污染同源
+ *   二次转译）。
+ * - 改名只由**声明**触发（module 面：collectBindingNames；body / 表达式
+ *   面：单元词形保守取）——注释 / 字符串 / 属性名里提到 `$add` 不构成
+ *   捕获 ⇒ 不触发改名。
+ * - 命名确定性：冲突名按字典序、占位序号与 gensym 后缀从 1 / 0 递增 ⇒
+ *   同源同产物。
  */
+import { parse as babelParse } from "@babel/parser";
 import type { Node } from "@babel/types";
 import type { TranspileOptions } from "./types.ts";
+import { getHostUnitParamFace } from "../hooks.ts";
 import { isRuntimeOpName, opRenameMarkerOf } from "./runtime-import.ts";
 import { collectPatternNames, userIdentInfoOf } from "./helpers.ts";
+
+/** 占位名前缀与词形（`__nudoHyg{k}`；k 的数字串整段取，后不接标识符字符）。 */
+const PLACEHOLDER_PREFIX = "__nudoHyg";
+const PLACEHOLDER_RE = /__nudoHyg(\d+)/g;
 
 /** 一次转译单元的算子卫生结论。 */
 export interface OpHygiene {
@@ -47,15 +60,42 @@ export interface OpHygiene {
   readonly renames: ReadonlyMap<string, string>;
   /** 源 AST 占位名 → 原用户标识符（发射后文本还原用；空 = 无占位）。 */
   readonly placeholders: ReadonlyArray<readonly [placeholder: string, original: string]>;
+  /** 源名 → 占位名（无对应占位时原样返回）。供「从源名名单拼发射文本」的
+   *  调用方把名字换到占位空间（transpile.ts 的 live refresh 赋值文本）。 */
+  readonly phOf: (name: string) => string;
+  /** 内部临时名避让集的补充（见 prepareOpHygiene），并入单元 opts.userIdents。 */
+  readonly identImages: ReadonlySet<string>;
   /** 把源 AST 的占位名改回原名（发射完成 / 异常路径都必须调用）。 */
   readonly restoreAst: () => void;
 }
 
-const EMPTY_HYGIENE: OpHygiene = {
+const NO_RENAME: (name: string) => string = (name) => name;
+const NO_IMAGES: ReadonlySet<string> = new Set();
+const NOOP: () => void = () => {};
+const SOURCE_NAMES: OpHygiene = {
   renames: new Map(),
   placeholders: [],
-  restoreAst: () => {},
+  phOf: NO_RENAME,
+  identImages: NO_IMAGES,
+  restoreAst: NOOP,
 };
+
+/**
+ * 单元形参面的成员判据——与单元同名的用户词形即冲突（捕获 / 重复形参）。
+ *
+ * - module 单元：模块形参面（`$` 语义的单一真值表 isRuntimeOpName）。
+ * - 宿主单元（body / 表达式）：compileRuntimeUnit 的**全量**运行时形参面——
+ *   除算子外还有非 `$` 前缀的运行时帮手（NudoThrow / asAbsVal / getEvalClass
+ *   …）。发射器不生成这些名字的引用，但它们是单元形参：用户体里的自由引用
+ *   （闭包补给名）/ 表达式单元的绑定键与之同名即**重复形参**（strict 单元 ⇒
+ *   SyntaxError ⇒ 单元编译失败）。面由单元的编译方（rt.ts）经 hooks 叶子
+ *   登记；纯转译进程不编译宿主单元 ⇒ 只知算子表。
+ */
+function isUnitParamName(name: string, scope: "module" | "body"): boolean {
+  if (scope === "module") return isRuntimeOpName(name);
+  const hostFace = getHostUnitParamFace();
+  return hostFace === undefined ? isRuntimeOpName(name) : hostFace().has(name);
+}
 
 /**
  * 计算本单元的算子冲突集：**源 AST 里被声明过的**运行时算子名。
@@ -64,10 +104,10 @@ const EMPTY_HYGIENE: OpHygiene = {
  * 注释 / 字符串 / 属性名里的 `$add` 不构成捕获 ⇒ 不得触发改名（否则产物
  * 无谓漂移）。
  *
- * 快路径：源词形（含 opts.userIdents）里没有任何运行时算子名 ⇒ 直接空集，
- * 不做 AST 声明扫描（大多数模块走这条路径，零额外开销）。
+ * 快路径：源词形（含 opts.userIdents）里没有单元形参名 ⇒ 直接空集，不做
+ * AST 声明扫描（大多数模块走这条路径，零额外开销）。
  */
-export function opCollisionNames(
+function opCollisionNames(
   root: Node | null,
   opts: TranspileOptions,
   scope: "module" | "body",
@@ -75,29 +115,71 @@ export function opCollisionNames(
   const words = userIdentInfoOf(opts).names;
   let hit = false;
   for (const w of words) {
-    if (isRuntimeOpName(w)) {
+    if (isUnitParamName(w, scope)) {
       hit = true;
       break;
     }
   }
   if (!hit) return [];
   // module 面：只认**源 AST 的声明名**（算子引用被捕获的前提是有同名绑定；
-  // 只是读过 / 只是属性名里出现过 ⇒ 不算冲突 ⇒ 不触发改名）。body 面：编译
-  // 单元的形参（闭包补给名）不在 body AST 里（由调用方塞进 userIdents），
-  // 无法区分「形参」与「引用」⇒ 按词形保守取（引用侧同样是危险面：用户
-  // 自己对 `$add(...)` 的调用会被算子改名波及，占位名通道保证它还原）。
+  // 只是读过 / 只是属性名里出现过 ⇒ 不算冲突 ⇒ 不触发改名）。body / 表达式
+  // 面：编译单元的形参（闭包补给名 / 表达式单元的绑定键）不在单元 AST 里
+  // （由调用方塞进 userIdents），无法区分「形参」与「引用」⇒ 按词形保守取
+  // （引用侧同样是危险面：用户自己对 `$add(...)` 的调用会被算子改名波及，
+  // 占位名通道保证它还原）。
   const declared = scope === "module" && root !== null ? collectBindingNames(root) : null;
   const out: string[] = [];
   for (const w of words) {
     // 运行时**形参面**全集（含只进绑定表的 MODULE_FACE_ONLY_OPS）：它们都是
     // `new Function` 的形参 ⇒ 与用户声明同名即重复词法声明。
-    if (!isRuntimeOpName(w)) continue;
+    if (!isUnitParamName(w, scope)) continue;
     if (declared !== null && !declared.has(w)) continue;
     out.push(w);
   }
   // 字典序 ⇒ gensym 分配与 opts.userIdents 的插入序无关（同源同产物）
   out.sort();
   return out;
+}
+
+// ---------------------------------------------------------------------------
+// 源 AST 遍历
+// ---------------------------------------------------------------------------
+
+/** 遍历键里不需要下钻的非节点字段（位置 / 源偏移 / 注释挂点 / 类型名）。 */
+const SKIP_WALK_KEYS: ReadonlySet<string> = new Set([
+  "loc",
+  "start",
+  "end",
+  "range",
+  "extra",
+  "type",
+  "leadingComments",
+  "trailingComments",
+  "innerComments",
+]);
+
+type AstRecord = Record<string, unknown> & { type?: string };
+
+/**
+ * 全树遍历（节点 + 数组）：`visit` 返回 false ⇒ 不下钻该节点的子节点。
+ */
+function walkNodes(root: unknown, visit: (rec: AstRecord) => boolean): void {
+  const go = (node: unknown): void => {
+    if (Array.isArray(node)) {
+      for (const child of node) go(child);
+      return;
+    }
+    if (node === null || typeof node !== "object") return;
+    const rec = node as AstRecord;
+    if (!visit(rec)) return;
+    for (const key of Object.keys(rec)) {
+      if (SKIP_WALK_KEYS.has(key)) continue;
+      const child = rec[key];
+      if (child === null || typeof child !== "object") continue;
+      go(child);
+    }
+  };
+  go(root);
 }
 
 /**
@@ -110,53 +192,100 @@ export function opCollisionNames(
  * `$add is not a function`），故不复用只看本层的声明扫描。
  */
 function collectBindingNames(root: unknown, acc: Set<string> = new Set()): Set<string> {
-  const visit = (node: unknown): void => {
-    if (Array.isArray(node)) {
-      for (const child of node) visit(child);
-      return;
-    }
-    if (node === null || typeof node !== "object") return;
-    const rec = node as Record<string, unknown> & { type?: string };
-    const t = rec.type;
-    if (t !== undefined) {
-      if (
-        t === "FunctionDeclaration" ||
-        t === "FunctionExpression" ||
-        t === "ArrowFunctionExpression" ||
-        t === "ObjectMethod" ||
-        t === "ClassMethod" ||
-        t === "ClassPrivateMethod"
-      ) {
+  walkNodes(root, (rec) => {
+    const params = (rec.params as unknown[] | undefined) ?? [];
+    switch (rec.type) {
+      case "FunctionDeclaration":
+      case "FunctionExpression":
+      case "ArrowFunctionExpression":
+      case "ObjectMethod":
+      case "ClassMethod":
+      case "ClassPrivateMethod":
         collectPatternNames(rec.id, acc);
-        for (const p of (rec.params as unknown[] | undefined) ?? []) collectPatternNames(p, acc);
-      } else if (t === "ClassDeclaration" || t === "ClassExpression") {
+        for (const p of params) collectPatternNames(p, acc);
+        break;
+      case "ClassDeclaration":
+      case "ClassExpression":
         collectPatternNames(rec.id, acc);
-      } else if (t === "VariableDeclarator") {
+        break;
+      case "VariableDeclarator":
         collectPatternNames(rec.id, acc);
-      } else if (t === "CatchClause") {
+        break;
+      case "CatchClause":
         collectPatternNames(rec.param, acc);
-      } else if (
-        t === "ImportSpecifier" ||
-        t === "ImportDefaultSpecifier" ||
-        t === "ImportNamespaceSpecifier"
-      ) {
+        break;
+      case "ImportSpecifier":
+      case "ImportDefaultSpecifier":
+      case "ImportNamespaceSpecifier":
         collectPatternNames(rec.local, acc);
-      } else if (t === "TSEnumDeclaration" || t === "TSModuleDeclaration") {
+        break;
+      case "TSEnumDeclaration":
+      case "TSModuleDeclaration":
         collectPatternNames(rec.id, acc);
-      } else if (t === "TSParameterProperty") {
+        break;
+      case "TSParameterProperty":
         collectPatternNames(rec.parameter, acc);
-      }
+        break;
     }
-    for (const key of Object.keys(rec)) {
-      if (SKIP_WALK_KEYS.has(key)) continue;
-      const child = rec[key];
-      if (child === null || typeof child !== "object") continue;
-      visit(child);
-    }
-  };
-  visit(root);
+    return true;
+  });
   return acc;
 }
+
+/** 标识符词形（与 userIdentInfo 同一个正则口径）。 */
+const IDENT_WORD_RE = /[A-Za-z_$][A-Za-z0-9_$]*/g;
+
+/**
+ * 把 `text` 里的全部标识符词形并入 `into`：占位名必须避让**任何**用户
+ * 字面量文本（字符串值 / 模板 raw / 正则 pattern 原样进产物）。
+ */
+function addIdentWordsOf(text: unknown, into: Set<string>): void {
+  if (typeof text !== "string") return;
+  for (const m of text.matchAll(IDENT_WORD_RE)) into.add(m[0]);
+}
+
+/** 单元 AST 里全部字面量文本的词形（占位名新鲜性的第三块避让集）。 */
+function literalIdentWords(root: unknown, into: Set<string>): void {
+  walkNodes(root, (rec) => {
+    switch (rec.type) {
+      case "StringLiteral":
+      case "DirectiveLiteral":
+        addIdentWordsOf(rec.value, into);
+        break;
+      case "RegExpLiteral":
+        addIdentWordsOf(rec.pattern, into);
+        break;
+      case "TemplateElement": {
+        const value = rec.value as { raw?: unknown; cooked?: unknown } | undefined;
+        addIdentWordsOf(value?.raw, into);
+        addIdentWordsOf(value?.cooked, into);
+        break;
+      }
+    }
+    return true;
+  });
+}
+
+/**
+ * 就地改源 AST 里匹配 `map` 的 Identifier 名（绑定与引用一起改 ⇒ 名字替换
+ * 是双射，作用域结构不变）。PrivateName 不下钻：它的 id 发射成 `"#名"`
+ * 字符串，不与算子引用同形。
+ */
+function renameIdentsInPlace(root: unknown, map: ReadonlyMap<string, string>): void {
+  if (map.size === 0) return;
+  walkNodes(root, (rec) => {
+    if (rec.type === "PrivateName") return false;
+    if (rec.type === "Identifier") {
+      const to = map.get(rec.name as string);
+      if (to !== undefined) rec.name = to;
+    }
+    return true;
+  });
+}
+
+// ---------------------------------------------------------------------------
+// 准备：冲突检测 + gensym + 源 AST 占位化
+// ---------------------------------------------------------------------------
 
 /**
  * 冲突算子的 gensym：`$call` → `$call$1`（k 从 1 起，跳过已占用词形与已
@@ -173,8 +302,17 @@ function gensymOp(base: string, taken: ReadonlySet<string>): string {
  *
  * 无冲突时返回空结论且不碰 AST（产物逐字不变）。有冲突时：
  * 1. 给每个冲突算子分配 gensym（`renames`）；
- * 2. 把源 AST 里这些名字的**用户标识符**改成占位名 `__nudoHyg{k}`；
+ * 2. 把源 AST 里这些名字的用户标识符改成占位名 `__nudoHyg{k}`；
  * 3. 返回 restoreAst（调用方在发射后（含异常）还原）。
+ *
+ * 占位名与 gensym 都避让 `taken`：源词形 ∪ opts.userIdents ∪ 单元字面量
+ * 词形。占位名额外要求**不是任何词形的子串**——收尾按子串还原嵌在内部
+ * 临时名里的占位名，用户词形里若嵌着占位名文本就会被一并改坏。
+ *
+ * identImages：内部临时名（`internalTmpNameSet` 族，如 `__fk1_<名>`）的
+ * 避让集按**源词形**判占用，而基名里的名字此时已是占位名 ⇒ 源词形
+ * `__fk1_$add` 必须以其占位空间像 `__fk1_<占位名>` 进避让集，避让判定才
+ * 与无冲突时同一口径（调用方并入 opts.userIdents，见 withOpHygieneOpts）。
  */
 export function prepareOpHygiene(
   root: Node | null,
@@ -182,282 +320,160 @@ export function prepareOpHygiene(
   scope: "module" | "body" = "module",
 ): OpHygiene {
   const collisions = opCollisionNames(root, opts, scope);
-  if (collisions.length === 0) return EMPTY_HYGIENE;
+  if (collisions.length === 0) return SOURCE_NAMES;
   const words = userIdentInfoOf(opts).names;
+  const taken = new Set(words);
   const renames = new Map<string, string>();
-  const taken = new Set<string>(words);
   for (const name of collisions) {
     const gen = gensymOp(name, taken);
     taken.add(gen);
     renames.set(name, gen);
   }
+  if (root === null) {
+    return { renames, placeholders: [], phOf: NO_RENAME, identImages: NO_IMAGES, restoreAst: NOOP };
+  }
+  literalIdentWords(root, taken);
   const placeholders: Array<[string, string]> = [];
   const toPlaceholder = new Map<string, string>();
-  if (root !== null) {
-    let seq = 0;
-    for (const name of collisions) {
-      let ph = `__nudoHyg${seq}`;
-      while (taken.has(ph)) {
-        seq++;
-        ph = `__nudoHyg${seq}`;
-      }
+  let seq = 0;
+  for (const name of collisions) {
+    let ph = `${PLACEHOLDER_PREFIX}${seq}`;
+    while (embedsAny(taken, ph)) {
       seq++;
-      taken.add(ph);
-      toPlaceholder.set(name, ph);
-      placeholders.push([ph, name]);
+      ph = `${PLACEHOLDER_PREFIX}${seq}`;
     }
-    renameIdentsInPlace(root, toPlaceholder);
+    seq++;
+    taken.add(ph);
+    toPlaceholder.set(name, ph);
+    placeholders.push([ph, name]);
   }
-  const restoreAst = (): void => {
-    if (root === null || placeholders.length === 0) return;
-    const back = new Map<string, string>();
-    for (const [ph, orig] of placeholders) back.set(ph, orig);
-    renameIdentsInPlace(root, back);
+  renameIdentsInPlace(root, toPlaceholder);
+  const identImages = new Set<string>();
+  for (const w of words) {
+    for (const [name, ph] of toPlaceholder) {
+      if (w.includes(name)) identImages.add(w.split(name).join(ph));
+    }
+  }
+  const back = new Map<string, string>();
+  for (const [ph, orig] of placeholders) back.set(ph, orig);
+  return {
+    renames,
+    placeholders,
+    phOf: (name) => toPlaceholder.get(name) ?? name,
+    identImages,
+    restoreAst: () => renameIdentsInPlace(root, back),
   };
-  return { renames, placeholders, restoreAst };
 }
 
-/**
- * 收尾：算子引用改成生成名 → 占位名文本还原 → 打上改名表标记行。
- * 无冲突时**原样返回**（逐字不变）。
- */
-export function finalizeOpHygiene(code: string, hygiene: OpHygiene): string {
-  if (hygiene.renames.size === 0 && hygiene.placeholders.length === 0) return code;
-  let out = hygiene.renames.size > 0 ? renameOpRefs(code, hygiene.renames) : code;
-  for (const [ph, orig] of hygiene.placeholders) {
-    // 占位名新鲜 ⇒ split/join 无歧义；还原同时覆盖标识符位与由它派生的
-    // 字符串（导出名 / 绑定表键都是源名的 JSON 文本）。
-    out = out.split(ph).join(orig);
+/** `needle` 是否等于或嵌在任一词形里（含子串 ⇒ 不能当占位名）。 */
+function embedsAny(words: ReadonlySet<string>, needle: string): boolean {
+  for (const w of words) {
+    if (w.includes(needle)) return true;
   }
-  if (hygiene.renames.size > 0) out = `${opRenameMarkerOf(hygiene.renames)}\n${out}`;
-  return out;
-}
-
-// ---------------------------------------------------------------------------
-// 生成码：算子引用改名（词法级）
-// ---------------------------------------------------------------------------
-
-/** 空白判定（词法扫描用；不用正则 ⇒ 热路径零分配）。 */
-function isSpace(c: number): boolean {
-  return c === 32 || c === 9 || c === 10 || c === 13;
+  return false;
 }
 
 /**
- * 生成码里的算子引用改名。
+ * 把卫生派生的避让像并入单元 opts（无像时返回原对象）：发射期分配的内部
+ * 临时名据此避开「嵌着冲突名」的源词形。
+ */
+export function withOpHygieneOpts(opts: TranspileOptions, hygiene: OpHygiene): TranspileOptions {
+  if (hygiene.identImages.size === 0) return opts;
+  return {
+    ...opts,
+    userIdents: new Set([...(opts.userIdents ?? []), ...hygiene.identImages]),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 收尾：生成码逐 token 改写
+// ---------------------------------------------------------------------------
+
+/**
+ * 生成码的词法面：Babel 解析器产出的 token 序列。
  *
- * 口径：只认**调用位**标识符（`$op(` 且前一个有效字符不是 `.`——属性 / 可选
- * 链属性名不动），并跳过注释 / 字符串 / 模板（含 `${}` 内的代码递归）。发
- * 射器的算子引用恒为调用位（`$op(...)`），故本口径完整覆盖发射面。
+ * `errorRecovery`：产物是 `new Function` 的函数体（顶层 `return`、非 strict
+ * 源的 sloppy 语法、生成器模式偶发的非法嵌套——后者由 runTranspiled 的
+ * disableAsyncGen 重试接管），可恢复的语法错误不影响取 token。
+ * `sourceType: "unambiguous"`：host 单元无 import/export ⇒ script；ESM
+ * 产物带 import/export ⇒ module。
  */
-function renameOpRefs(code: string, renames: ReadonlyMap<string, string>): string {
-  const out: string[] = [];
-  const n = code.length;
-  let i = 0;
-  /** 上一个有效（非空白、非注释）字符，用于区分 `o.$op` 属性位 */
-  let prev = "";
-  /** 模板字面量 / `${}` 嵌套栈：true = 模板原文，false = 代码 */
-  const stack: boolean[] = [false];
-  /** 当前代码帧的花括号深度（`}` 归零时若在模板内 ⇒ 回到模板帧） */
-  const depths: number[] = [0];
-  const isIdentStart = (c: string): boolean =>
-    (c >= "a" && c <= "z") || (c >= "A" && c <= "Z") || c === "_" || c === "$";
-  const isIdentPart = (c: string): boolean =>
-    isIdentStart(c) || (c >= "0" && c <= "9");
-  while (i < n) {
-    const ch = code[i];
-    // 模板原文帧：只认 ` 与 ${
-    if (stack[stack.length - 1] === true) {
-      if (ch === "\\") {
-        out.push(code.slice(i, i + 2));
-        i += 2;
-        continue;
-      }
-      if (ch === "`") {
-        out.push(ch);
-        stack.pop();
-        depths.pop();
-        i++;
-        prev = "`";
-        continue;
-      }
-      if (ch === "$" && code[i + 1] === "{") {
-        out.push("${");
-        stack.push(false);
-        depths.push(0);
-        i += 2;
-        prev = "{";
-        continue;
-      }
-      out.push(ch);
-      i++;
-      continue;
-    }
-    // 代码帧
-    if (ch === "/" && code[i + 1] === "/") {
-      const nl = code.indexOf("\n", i);
-      const end = nl === -1 ? n : nl;
-      out.push(code.slice(i, end));
-      i = end;
-      continue;
-    }
-    if (ch === "/" && code[i + 1] === "*") {
-      const close = code.indexOf("*/", i + 2);
-      const end = close === -1 ? n : close + 2;
-      out.push(code.slice(i, end));
-      i = end;
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      let j = i + 1;
-      while (j < n) {
-        if (code[j] === "\\") {
-          j += 2;
-          continue;
-        }
-        if (code[j] === ch) {
-          j++;
-          break;
-        }
-        j++;
-      }
-      out.push(code.slice(i, j));
-      i = j;
-      prev = ch;
-      continue;
-    }
-    if (ch === "`") {
-      out.push(ch);
-      stack.push(true);
-      depths.push(0);
-      i++;
-      prev = "`";
-      continue;
-    }
-    if (ch === "{") {
-      depths[depths.length - 1]++;
-      out.push(ch);
-      i++;
-      prev = "{";
-      continue;
-    }
-    if (ch === "}") {
-      if (depths[depths.length - 1] === 0 && stack.length > 1) {
-        // `${ … }` 结束 ⇒ 回模板原文帧
-        stack.pop();
-        depths.pop();
-        out.push(ch);
-        i++;
-        prev = "}";
-        continue;
-      }
-      depths[depths.length - 1]--;
-      out.push(ch);
-      i++;
-      prev = "}";
-      continue;
-    }
-    if (isIdentStart(ch)) {
-      let j = i + 1;
-      while (j < n && isIdentPart(code[j])) j++;
-      const tok = code.slice(i, j);
-      const to = prev === "." ? undefined : renames.get(tok);
-      if (to !== undefined) {
-        let k = j;
-        while (k < n && isSpace(code.charCodeAt(k))) k++;
-        if (code[k] === "(") {
-          out.push(to);
-          i = j;
-          prev = "i";
-          continue;
-        }
-      }
-      out.push(tok);
-      i = j;
-      prev = "i";
-      continue;
-    }
-    if (!isSpace(ch.charCodeAt(0))) prev = ch;
-    out.push(ch);
-    i++;
-  }
-  return out.join("");
-}
+const UNIT_LEX_OPTS = {
+  tokens: true,
+  errorRecovery: true,
+  sourceType: "unambiguous",
+  allowReturnOutsideFunction: true,
+  allowAwaitOutsideFunction: true,
+  allowSuperOutsideMethod: true,
+} as const;
 
-// ---------------------------------------------------------------------------
-// 源 AST：用户标识符 ⇄ 占位名
-// ---------------------------------------------------------------------------
-
-/**
- * 非「值位置」的子键（属性名 / 成员名 / 导出名 / 标签 / 枚举成员键）——
- * 这些位置上的同名 Identifier **不是引用也不是绑定**，改名会改语义
- * （`o.$call` 的属性名、`export { x as $call }` 的公开名）。`computed` 为
- * 真时（`o[expr]` / `{ [expr]: v }`）该键是表达式 ⇒ 必须改名。
- */
-const NON_VALUE_CHILD_KEYS: Readonly<Record<string, ReadonlySet<string>>> = {
-  MemberExpression: new Set(["property"]),
-  OptionalMemberExpression: new Set(["property"]),
-  ObjectProperty: new Set(["key"]),
-  ObjectMethod: new Set(["key"]),
-  ClassMethod: new Set(["key"]),
-  ClassProperty: new Set(["key"]),
-  ClassPrivateProperty: new Set(["key"]),
-  ClassAccessorProperty: new Set(["key"]),
-  ClassPrivateMethod: new Set(["key"]),
-  ExportSpecifier: new Set(["exported"]),
-  ImportSpecifier: new Set(["imported"]),
-  LabeledStatement: new Set(["label"]),
-  BreakStatement: new Set(["label"]),
-  ContinueStatement: new Set(["label"]),
-  TSEnumMember: new Set(["id"]),
-  MetaProperty: new Set(["meta", "property"]),
-  PrivateName: new Set(["id"]),
+type UnitToken = {
+  type: string | { label?: string };
+  value?: unknown;
+  start: number;
+  end: number;
 };
 
-/** 遍历键里不需要下钻的非节点字段。 */
-const SKIP_WALK_KEYS: ReadonlySet<string> = new Set([
-  "loc",
-  "start",
-  "end",
-  "range",
-  "extra",
-  "type",
-]);
-
 /**
- * 就地改源 AST 里匹配 `map` 的 Identifier 名（绑定与引用一起改 ⇒ 名字替换
- * 是双射，作用域结构不变）。简写属性 / 简写模式（`{ x }` / `{ x = 1 }`）在
- * 键值分叉时置 `shorthand = false`，保证属性名（键）不被改名拖走。
+ * 收尾：算子引用改成生成名 → 占位名还原 → 打上改名表标记行。
+ * 无冲突时**原样返回**（逐字不变）。
+ *
+ * `wrap`：`code` 不是合法语句序列而是单个表达式时传 `"("` / `")"`
+ * （`{…}` / `function…` / `class…` 起头的表达式在语句位会被解析成声明）。
+ *
+ * 不可恢复的语法错误 ⇒ Babel 的 SyntaxError 原样抛出（显式降级：这份产物
+ * 交给 `new Function` 也会在同一处抛同一类错误，runTranspiled 的
+ * disableAsyncGen 重试照常生效）。只有走卫生通道（有冲突）的单元才解析。
  */
-function renameIdentsInPlace(root: unknown, map: ReadonlyMap<string, string>): void {
-  if (map.size === 0) return;
-  const visit = (node: unknown): void => {
-    if (Array.isArray(node)) {
-      for (const child of node) visit(child);
-      return;
+export function finalizeOpHygiene(
+  code: string,
+  hygiene: OpHygiene,
+  wrap?: readonly [open: string, close: string],
+): string {
+  if (hygiene.renames.size === 0 && hygiene.placeholders.length === 0) return code;
+  const open = wrap?.[0] ?? "";
+  const close = wrap?.[1] ?? "";
+  const parsed = babelParse(`${open}${code}${close}`, UNIT_LEX_OPTS);
+  const tokens = (parsed.tokens ?? []) as readonly UnitToken[];
+  const original = new Map<string, string>(hygiene.placeholders);
+  let out = "";
+  let copied = 0;
+  /** 把 token [start,end) 换成 `replacement`（offset 为 wrap 补齐）。 */
+  const put = (start: number, end: number, replacement: string): void => {
+    out += code.slice(copied, start) + replacement;
+    copied = end;
+  };
+  for (const tok of tokens) {
+    if (typeof tok.type === "string") continue; // 注释：占位名不会进注释
+    const start = tok.start - open.length;
+    const end = tok.end - open.length;
+    if (tok.type.label === "name") {
+      const name = tok.value as string;
+      const gen = hygiene.renames.get(name);
+      if (gen !== undefined) {
+        put(start, end, gen);
+      } else if (name.includes(PLACEHOLDER_PREFIX)) {
+        // 整 token 的占位名，或嵌着占位名的内部临时名（`__fk1_<占位名>`）
+        put(start, end, restorePlaceholders(name, original));
+      }
+    } else if (tok.type.label === "string") {
+      // 导出名 / 绑定表键：`JSON.stringify(<占位名>)` 的整值
+      const orig = original.get(tok.value as string);
+      if (orig !== undefined) put(start, end, JSON.stringify(orig));
     }
-    if (node === null || typeof node !== "object") return;
-    const rec = node as Record<string, unknown> & { type?: string };
-    if (rec.type === "Identifier") {
-      const to = map.get(rec.name as string);
-      if (to !== undefined) rec.name = to;
-      return;
-    }
-    const skip = rec.type === undefined ? undefined : NON_VALUE_CHILD_KEYS[rec.type];
-    const computed = rec.computed === true;
-    for (const key of Object.keys(rec)) {
-      if (SKIP_WALK_KEYS.has(key)) continue;
-      const child = rec[key];
-      if (child === null || typeof child !== "object") continue;
-      if (skip !== undefined && skip.has(key) && !computed) continue;
-      visit(child);
-    }
-    if (rec.type === "ObjectProperty" && rec.shorthand === true) {
-      const keyName = (rec.key as { name?: unknown } | undefined)?.name;
-      const valueName = (rec.value as { name?: unknown } | undefined)?.name;
-      if (typeof keyName === "string" && typeof valueName === "string" && keyName !== valueName) {
-        rec.shorthand = false;
+  }
+  out += code.slice(copied);
+  if (original.size > 0 && out.includes(PLACEHOLDER_PREFIX)) {
+    for (const m of out.matchAll(PLACEHOLDER_RE)) {
+      if (original.has(m[0])) {
+        throw new Error(`nudo op hygiene: placeholder ${m[0]} left in generated code`);
       }
     }
-  };
-  visit(root);
+  }
+  return hygiene.renames.size > 0 ? `${opRenameMarkerOf(hygiene.renames)}\n${out}` : out;
+}
+
+/** 标识符文本里的占位名 → 原名（数字串整段取：`__nudoHyg5_1` 还原成 `<原名>_1`）。 */
+function restorePlaceholders(name: string, original: ReadonlyMap<string, string>): string {
+  return name.replace(PLACEHOLDER_RE, (ph) => original.get(ph) ?? ph);
 }

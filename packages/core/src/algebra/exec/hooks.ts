@@ -10,7 +10,7 @@
  * 收敛：cell 挪进本叶子（只 import type，模块体恒先于任何消费方执行），
  * 两侧改 import 本文件——`var` TDZ 防线消灭。
  *
- * 现收容两处（cell + setter + getter）：
+ * 现收容三处（cell + setter + getter）：
  * - `protoMethodDispatch`（Bug 89/1041）：containers/member.ts 的原型方法
  *   调用派发，exec/class/invoke.ts 加载期注册；注册面（invoke.ts，含
  *   `ClassMethodOrigin` 类型）与消费面（member.ts 经 getter）均直连本
@@ -21,6 +21,8 @@
  *   类型引用不得经再导出行中转，runtime-sentinel-regress /
  *   env-shadow-parity 事故形态：环上宿主文件未执行到 re-export 行 ⇒
  *   注册点拿到 undefined）。
+ * - `hostUnitParamFace`：宿主单元运行时形参面的取名回调，rt.ts 加载期
+ *   注册；exec/transpile/hygiene.ts 消费（算子名卫生的冲突判据）。
  *
  * **未收容**（分层限制，勿顺手搬进来）：
  * - builtins/object-proto.ts 的 `receiverToStringResolver`（Bug 315，
@@ -59,6 +61,26 @@ export function setProtoMethodDispatch(d: ProtoMethodDispatch): void {
 /** 当前派发实现（未注册 ⇒ undefined ⇒ 调用方保守折 unknown） */
 export function getProtoMethodDispatch(): ProtoMethodDispatch | undefined {
   return protoMethodDispatch;
+}
+
+/**
+ * 宿主单元（body / 表达式编译单元）的**运行时形参面**取名回调：rt.ts 加载期
+ * 注册（形参面按 rtAllBindings 惰性构建 ⇒ 注册只存回调，不触发绑定表求值，
+ * 模块初始化环内安全）。消费方 exec/transpile/hygiene.ts（算子名卫生的冲突
+ * 判据）：transpile 层不得 import rt.ts（纯转译进程不加载求值器运行时）。
+ */
+export type HostUnitParamFace = () => ReadonlySet<string>;
+
+let hostUnitParamFace: HostUnitParamFace | undefined;
+
+/** rt.ts 模块加载时注册（宿主单元形参面 = compileRuntimeUnit 的形参全集） */
+export function setHostUnitParamFace(face: HostUnitParamFace): void {
+  hostUnitParamFace = face;
+}
+
+/** 当前宿主单元形参面回调（未注册 ⇒ 纯转译进程，没有可编译的宿主单元） */
+export function getHostUnitParamFace(): HostUnitParamFace | undefined {
+  return hostUnitParamFace;
 }
 
 /** 宿主全局函数 apply 桥签名（exec/calls.ts 的 callHostGlobalFn） */
