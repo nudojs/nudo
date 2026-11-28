@@ -271,8 +271,28 @@ function maskCommentsAndStrings(source: string): string {
  * 写法同样是合法 ESM。
  */
 type SourceType = "module" | "script";
-function sourceTypeFor(filename: string | undefined, source: string): SourceType {
+
+/**
+ * 文件名对 sourceType 的全部影响，归结为三类（与源码无关）：`.cjs` / `.cts`
+ * 恒 CJS，`.mjs` / `.mts` 恒 ESM，其余由源码标记决定。
+ *
+ * AST 缓存键用类别，不用 `sourceTypeFor` 的结果：后者每次调用都要对整段源码
+ * 做一次等长掩码，缓存命中时也付（`nudo check` 自身耗时的约两成）。同一
+ * （插件模式, 类别, 源码）下 sourceType 恒相同 ⇒ 缓存项对同类别的任何文件名
+ * 都成立。
+ */
+type ExtClass = "cjs" | "mjs" | "other";
+function extClassFor(filename: string | undefined): ExtClass {
   const lower = (filename ?? "").toLowerCase();
+  return lower.endsWith(".cjs") || lower.endsWith(".cts")
+    ? "cjs"
+    : lower.endsWith(".mjs") || lower.endsWith(".mts")
+      ? "mjs"
+      : "other";
+}
+
+function sourceTypeFor(filename: string | undefined, source: string): SourceType {
+  const ext = extClassFor(filename);
   const code = maskCommentsAndStrings(source);
   // ESM 语法（含 `import.meta`）显式优先——`.cts` / `.cjs` 里也常写
   // `export function …`（tsc 会降级成 CJS 产物，nudo 的门禁同样按模块解析）。
@@ -283,8 +303,8 @@ function sourceTypeFor(filename: string | undefined, source: string): SourceType
   if (/(?<![\w$.])import\b(?!\s*[(:])/.test(code) || /(?<![\w$.])export\b(?!:)/.test(code)) {
     return "module";
   }
-  if (lower.endsWith(".cjs") || lower.endsWith(".cts")) return "script";
-  if (lower.endsWith(".mjs") || lower.endsWith(".mts")) return "module";
+  if (ext === "cjs") return "script";
+  if (ext === "mjs") return "module";
   return /\bmodule\.exports\b|\bexports\.[A-Za-z_$]|\brequire\s*\(/.test(code)
     ? "script"
     : "module";
@@ -363,10 +383,12 @@ export function parseSource(
   if (source.length > MAX_AST_SOURCE_CHARS) {
     return parseUncached(source, opts);
   }
-  // 缓存键必须含**插件模式 + 模块类型**：同一段源码在 `.js`（无 typescript
-  // 插件）与 `.ts`（有）下是两棵不同的 AST，在 ESM / CJS 下也是 ⇒ 只按
-  // source 做键会让两棵树串味。
-  const key = `${parseModeFor(opts?.filename)}:${sourceTypeFor(opts?.filename, source)}\u0000${source}`;
+  // 缓存键必须含**插件模式 + 模块类型的来源类别**：同一段源码在 `.js`（无
+  // typescript 插件）与 `.ts`（有）下是两棵不同的 AST，`.cjs` 与 `.mjs` 下
+  // 也是 ⇒ 只按 source 做键会让两棵树串味。类别之外（`.js` / `.ts` …）的
+  // module / script 由源码标记决定，同一段源码恒同值，不必进键（见
+  // `extClassFor`）。
+  const key = `${parseModeFor(opts?.filename)}:${extClassFor(opts?.filename)}\u0000${source}`;
   const hit = astCache.get(key);
   if (hit !== undefined) {
     astCache.delete(key);

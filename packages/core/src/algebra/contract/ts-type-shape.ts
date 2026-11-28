@@ -384,11 +384,6 @@ function joinAbsList(list: Abs[]): Abs {
     : abs({ k: "sum", members: unique }, undefined, undefined, "exact");
 }
 
-/** 泛型实参切分（顶层逗号；`Map<string, number>` ⇒ 两项）。 */
-export function splitTypeArgs(text: string): string[] {
-  return splitTopLevel(text, ",").map((p) => p.trim());
-}
-
 /** 内建类型名的实例面（无泛型实参 / 非泛型内建）。 */
 function builtinTypeAbs(name: string): Abs | undefined {
   const any = absOf({ k: "any" });
@@ -657,51 +652,6 @@ function builtinGenericAbsOf(name: string, mapped: readonly Abs[]): Abs | undefi
     default:
       return undefined;
   }
-}
-
-/** 括号记账：`>` 只有在不是 `=>` 的尾字符时才是闭合泛型实参的尖括号 */
-function isCloseBracket(text: string, i: number): boolean {
-  const ch = text[i];
-  return ch === ")" || ch === "]" || ch === "}" || (ch === ">" && text[i - 1] !== "=");
-}
-
-/**
- * 顶层分隔符切分（忽略 `<>` / `()` / `[]` / `{}` 与字符串里的分隔符）。
- * 数组后缀 `T[]`、泛型实参 `Record<string, number>` 里的逗号不能误切。
- *
- * 箭头函数 `=>` 的 `>` 是**运算符**，不是闭合括号（与 dts-generator.ts 的
- * 同名实现同一条守卫）：把它当闭合会把 depth 压成负数，之后的 `,` / `:`
- * 全部不算顶层 ⇒ `{ m: () => number, k: number }` 只切出一个成员，整个成员面
- * 被吞掉（连普通数据属性 `k` 一起）。
- */
-function splitTopLevel(text: string, sep: string): string[] {
-  const out: string[] = [];
-  let depth = 0;
-  let quote = "";
-  let cur = "";
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i]!;
-    if (quote !== "") {
-      cur += ch;
-      if (ch === quote && text[i - 1] !== "\\") quote = "";
-      continue;
-    }
-    if (ch === '"' || ch === "'" || ch === "`") {
-      quote = ch;
-      cur += ch;
-      continue;
-    }
-    if (ch === "<" || ch === "(" || ch === "[" || ch === "{") depth++;
-    else if (isCloseBracket(text, i)) depth--;
-    if (ch === sep && depth === 0) {
-      out.push(cur);
-      cur = "";
-      continue;
-    }
-    cur += ch;
-  }
-  out.push(cur);
-  return out;
 }
 
 /**
@@ -1366,21 +1316,6 @@ export function sameFileAnnotationEnv(source: string, base?: AnnotationEnv): Ann
   };
   memo.set(source, env);
   return env;
-}
-
-/** 具名类型引用 → 声明文本（链式别名最多展开 8 层；不可解析 ⇒ 原文本）。 */
-export function resolveNamedTypeText(
-  text: string | undefined,
-  namedTypes: ReadonlyMap<string, string> | undefined,
-): string | undefined {
-  let t = text?.trim();
-  if (!t || !namedTypes) return t;
-  const seen = new Set<string>();
-  while (/^[A-Za-z_$][\w$]*$/.test(t) && namedTypes.has(t) && !seen.has(t) && seen.size < 8) {
-    seen.add(t);
-    t = namedTypes.get(t)!.trim();
-  }
-  return t;
 }
 
 /** 对象类型成员的单点模型：成员节点分类后的中间形态，由 `objectAbsOfMembers` 单点消费。 */

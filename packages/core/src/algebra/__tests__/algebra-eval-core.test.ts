@@ -37,7 +37,7 @@ import {
   absTypeForTsTypeText,
   namedTypeNodesForSource,
   namedTypeTextsForSource,
-  resolveNamedTypeText,
+  sameFileAnnotationEnv,
   valueTypeTextsForSource,
 } from "../contract/ts-type-shape.ts";
 
@@ -3279,16 +3279,13 @@ describe("TS 声明类型文本 → Abs：字面量值域 / 索引签名 / 方�
       ? (absTypeForTsTypeText("(x: number) => Date")!.shape as { ctor?: boolean }).ctor
       : undefined).toBeUndefined();
 
-    // 接口 extends：基接口成员进入派生类型的摊平文本与 Abs 槽。
-    const named = namedTypeTextsForSource(
+    // 接口 extends：基接口成员进入派生类型的域（按引用映射，带同文件注解环境）。
+    const adminEnv = sameFileAnnotationEnv(
       `interface Base { name: string }
 interface Admin extends Base { role: string }
 `,
     );
-    const admin = resolveNamedTypeText("Admin", named)!;
-    expect(admin).toContain("name: string");
-    expect(admin).toContain("role: string");
-    expect(absShapeForTsTypeText(admin)).toMatchObject({
+    expect(absShapeForTsTypeText("Admin", adminEnv)).toMatchObject({
       k: "obj",
       slots: {
         name: { value: { shape: { k: "prim", type: "string" } } },
@@ -3627,43 +3624,38 @@ type Alias = Admin;
   });
 
   it("同文件 interface / type 别名引用可解析为结构化域（无损链式展开）", () => {
-    const src = `interface Opts { a: number; b?: string }
+    const env = sameFileAnnotationEnv(`interface Opts { a: number; b?: string }
 type Name = string;
 type Alias = Opts;
-`;
-    const named = namedTypeTextsForSource(src);
-    expect(named.get("Opts")).toContain("a: number");
-    expect(resolveNamedTypeText("Opts", named)).toContain("a: number");
-    expect(resolveNamedTypeText("Alias", named)).toContain("a: number");
-    expect(absShapeForTsTypeText(resolveNamedTypeText("Opts", named))).toMatchObject({
+`);
+    expect(absShapeForTsTypeText("Opts", env)).toMatchObject({
       k: "obj",
       slots: {
         a: { value: { shape: { k: "prim", type: "number" } } },
         b: { value: { shape: { k: "prim", type: "string" } }, optional: true },
       },
     });
-    expect(absTypeForTsTypeText(resolveNamedTypeText("Name", named))?.shape).toEqual({
+    // 链式别名：`Alias` → `Opts` 的域与直接引用 `Opts` 逐字相同。
+    expect(absShapeForTsTypeText("Alias", env)).toEqual(absShapeForTsTypeText("Opts", env));
+    expect(absTypeForTsTypeText("Name", env)?.shape).toEqual({
       k: "prim",
       type: "string",
     });
   });
 
-  it("同文件 class / enum 声明进入具名类型表：实例成员与枚举字面量联合可映射", () => {
-    const src = `class Cat { name: string; meow(): string { return this.name; } }
+  it("同文件 class / enum 声明可按引用映射：实例成员与枚举字面量联合", () => {
+    const env = sameFileAnnotationEnv(`class Cat { name: string; meow(): string { return this.name; } }
 enum Color { Red, Green }
 const n: Cat = { name: "x", meow: () => "m" };
-`;
-    const named = namedTypeTextsForSource(src);
-    const cat = resolveNamedTypeText("Cat", named);
-    expect(cat).toContain("name: string");
-    expect(absTypeForTsTypeText(cat)?.shape).toMatchObject({
+`);
+    expect(absTypeForTsTypeText("Cat", env)?.shape).toMatchObject({
       k: "obj",
       slots: {
         name: { value: { shape: { k: "prim", type: "string" } } },
         meow: { value: { shape: { k: "fn" } } },
       },
     });
-    expect(absTypeForTsTypeText(resolveNamedTypeText("Color", named))?.shape).toMatchObject({
+    expect(absTypeForTsTypeText("Color", env)?.shape).toMatchObject({
       k: "sum",
       members: [
         { shape: { k: "prim", type: "number" } },

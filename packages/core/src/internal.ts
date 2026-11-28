@@ -239,8 +239,6 @@ export {
   namedTypeTextsForSource,
   sameFileAnnotationEnv,
   valueTypeTextsForSource,
-  resolveNamedTypeText,
-  splitTypeArgs,
   type AnnotationEnv,
   type ImportedTypeTables,
 } from "./algebra/contract/ts-type-shape.ts";

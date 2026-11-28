@@ -29,11 +29,7 @@ import { abs, unknown as unknownAbs } from "./abs.ts";
 import { absFunction } from "./abs-fn.ts";
 import { $new } from "./exec/class.ts";
 import { abstractMethodsOfClassNode, type NudoAbstractMethod } from "../strip-types.ts";
-import {
-  absTypeForTsTypeText,
-  namedTypeTextsForSource,
-  resolveNamedTypeText,
-} from "./contract/ts-type-shape.ts";
+import { absTypeForTsTypeText, sameFileAnnotationEnv } from "./contract/ts-type-shape.ts";
 import type { File } from "@babel/types";
 
 /** 类引用（ClassDeclaration / 类表达式）的最小结构面 */
@@ -84,11 +80,11 @@ export function classNodeForName(
   return undefined;
 }
 
-/** 抽象方法桩：调用不抛、返回声明域（与 dts 的声明面同源）。 */
+/** 抽象方法桩：调用不抛、返回声明域（与 dts 的声明面同源——同文件具名类型经注解环境解析）。 */
 function abstractMethodStubAbs(stub: NudoAbstractMethod, source?: string): Abs {
-  const named = source ? namedTypeTextsForSource(source) : undefined;
   const ret =
-    absTypeForTsTypeText(resolveNamedTypeText(stub.returnTypeText, named)) ?? unknownAbs;
+    absTypeForTsTypeText(stub.returnTypeText, source ? sameFileAnnotationEnv(source) : undefined) ??
+    unknownAbs;
   const params = Array.from({ length: stub.arity }, (_, i) => `_a${i}`);
   return absFunction(params, { apply: () => ret }, { ctor: false, returnType: ret });
 }
