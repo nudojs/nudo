@@ -24,7 +24,7 @@ import type { SymbolInfo, ReferenceInfo, SymbolTable, SourceLocation } from "@nu
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { sidecarPathOf } from "@nudojs/core";
-import { buildSemanticIndex } from "@nudojs/core/internal";
+import { buildSemanticIndex, type SemanticIndex } from "@nudojs/core/internal";
 
 type IndexSymbol = ReturnType<typeof buildSemanticIndex>["symbols"] extends ReadonlyMap<
   unknown,
@@ -249,8 +249,7 @@ export function isBindingIdentifier(path: {
     case "PrivateName":
       // 私有成员（`#name`）：**不是**普通绑定。
       // 它的身份是 `#name`（带 `#`），由符号表按「类作用域 + `#` 前缀」单独
-      // 登记（见 buildSymbolTable 的 ClassPrivateMethod / ClassPrivateProperty
-      // 访问器）⇒ 这里若放行，`#total` 会被当成普通标识符 `total`
+      // 登记（见 buildSymbolTable）⇒ 这里若放行，`#total` 会被当成普通标识符 `total`
       // ⇒ 命中同名的模块级绑定（跨文件毁掉无关导出， Bug 1007）。
       return false;
     case "LabeledStatement":
@@ -279,46 +278,6 @@ export function isBindingIdentifier(path: {
   }
 }
 
-function registerParam(
-  register: (name: string, kind: SymbolInfo["kind"], node: Node) => void,
-  param: Node | null | undefined,
-  kind: SymbolInfo["kind"] = "variable",
-): void {
-  if (!param) return;
-  const p = param as {
-    type: string;
-    name?: string;
-    id?: Node;
-    left?: Node;
-    properties?: Array<{ key?: Node; value?: Node; computed?: boolean; shorthand?: boolean }>;
-    elements?: Array<Node | null>;
-  };
-  if (p.type === "Identifier" && p.name) {
-    register(p.name, kind, param);
-  } else if (p.type === "AssignmentPattern") {
-    registerParam(register, p.left, kind);
-  } else if (p.type === "RestElement") {
-    registerParam(register, (p as { argument?: Node }).argument, kind);
-  } else if (p.type === "ObjectPattern") {
-    for (const prop of p.properties ?? []) {
-      registerParam(register, prop.value ?? prop.key, kind);
-    }
-  } else if (p.type === "ArrayPattern") {
-    for (const el of p.elements ?? []) {
-      registerParam(register, el, kind);
-    }
-  }
-}
-
-/** 符号表登记回调（见 {@link buildSymbolTable}） */
-type RegisterFn = (
-  name: string,
-  kind: SymbolInfo["kind"],
-  node: Node,
-  scope: ScopeRange | undefined,
-  extra?: LocMeta,
-) => void;
-
 /** 向上找所属类节点（ClassDeclaration / ClassExpression） */
 function enclosingClassNode(path: {
   parentPath?: { node?: Node | null; parentPath?: unknown } | null;
@@ -332,19 +291,6 @@ function enclosingClassNode(path: {
   return null;
 }
 
-/**
- * 私有成员所属**类**的作用域范围。
- *
- * 私有名（`#name`）只在自己类体里可见 ⇒ 作用域 = 所属类（不是模块作用域）。
- */
-function privateMemberScopeRange(path: {
-  parentPath?: { node?: Node | null; parentPath?: unknown } | null;
-}): ScopeRange | undefined {
-  const classNode = enclosingClassNode(path);
-  if (!classNode?.loc) return undefined;
-  return scopeRangeOf({ block: classNode });
-}
-
 /** PrivateName 是不是某个类成员的**声明位**（`#total() {}` / `#field = 1`） */
 function isPrivateMemberDeclaration(path: {
   parentPath?: { node?: { type?: string } | null } | null;
@@ -353,31 +299,67 @@ function isPrivateMemberDeclaration(path: {
   return parent?.type === "ClassPrivateMethod" || parent?.type === "ClassPrivateProperty";
 }
 
+/** 符号种类 → 定义种类；入口面的合成符号（`method` / `value` / `reexport`）不是源码里的定义。 */
+const DEFINITION_KINDS: Readonly<Record<string, SymbolInfo["kind"]>> = {
+  const: "variable",
+  let: "variable",
+  var: "variable",
+  loop: "variable",
+  param: "variable",
+  catch: "variable",
+  import: "variable",
+  "private-property": "variable",
+  function: "function",
+  functionExpr: "function",
+  "private-method": "function",
+  class: "class",
+  classExpr: "class",
+};
+
 /**
- * 私有成员（`#name`）的**身份**登记（Bug 1007）。
- *
- * 身份 = `#name`（**带 `#`**）⇒ 与同名的模块级绑定在**名字层面**就分开；
- * 声明位 = 私有名里的标识符（`#total` 的 `total` 那一段，不含 `#`）
- * ⇒ 改名只替换标识符、`#` 保留。
+ * 声明位同时算引用的绑定：形参 / catch 形参 / import 本地名（references /
+ * rename 把声明位算进去）。解构元素（`pattern`）同理；`name` 形态的其余声明
+ * 位（变量 / 函数 / 类 / 私有成员的名字）与解构简写 `{ x }` 的键位不算。
  */
-function registerPrivateMember(
-  register: RegisterFn,
-  path: {
-    node: { key?: Node | null };
-    parentPath?: { node?: Node | null; parentPath?: unknown } | null;
-  },
-  kind: SymbolInfo["kind"] = "variable",
-): void {
-  const key = path.node.key as { type?: string; id?: Node } | null | undefined;
-  if (!key || key.type !== "PrivateName" || !key.id) return;
-  const name = (key.id as { name?: string }).name;
-  if (!name) return;
-  register(`#${name}`, kind, key.id, privateMemberScopeRange(path));
+const DECLARATION_REFERENCE_KINDS = new Set(["param", "catch", "import"]);
+
+/** 语义索引：符号 / 作用域 / 导出事实的单一来源。表都是模块级的，入参是 parse() 的 File。 */
+function semanticIndexOf(ast: Node): SemanticIndex {
+  return buildSemanticIndex(ast as File);
 }
 
+/**
+ * 模块符号表 —— 语义索引绑定面的投影。
+ *
+ * 定义 = 索引里每个源码级绑定（函数 / 类 / 变量 / 形参 / catch / import / 私有
+ * 成员）加本地导出说明符的**导出名**，按声明登记序登记；引用 = 索引里的引用
+ * 位加上述算引用的声明位。作用域链、出现位、声明序都来自索引，这里不再各自
+ * 做一遍作用域分析。
+ */
 export function buildSymbolTable(ast: Node, uri: string): SymbolTable {
   const definitions = new Map<string, SymbolInfo>();
   const references: ReferenceInfo[] = [];
+  const index = semanticIndexOf(ast);
+  const rangeOfScope = (uid: string): ScopeRange | undefined =>
+    scopeRangeOf(index.scopes.get(uid));
+  /**
+   * 定义所属的作用域范围 = 绑定所在的作用域；函数 / 类表达式的名字绑在自身
+   * 作用域里，但与函数 / 类声明一样按外层作用域记（名字对外可见的范围）。
+   */
+  const defScope = (sym: IndexSymbol): ScopeRange | undefined => {
+    const own = index.scopes.get(sym.scopeUid);
+    if (sym.kind !== "functionExpr" && sym.kind !== "classExpr") return scopeRangeOf(own);
+    return own?.parentUid === undefined ? undefined : rangeOfScope(own.parentUid);
+  };
+  /** 私有名只在所属类体里可见 ⇒ 引用范围 = 沿作用域链最近的类。 */
+  const classScopeOf = (uid: string): ScopeRange | undefined => {
+    for (let s = index.scopes.get(uid); s; s = s.parentUid === undefined ? undefined : index.scopes.get(s.parentUid)) {
+      if (s.block.type === "ClassDeclaration" || s.block.type === "ClassExpression") {
+        return scopeRangeOf(s);
+      }
+    }
+    return undefined;
+  };
 
   /**
    * 登记定义。
@@ -411,181 +393,56 @@ export function buildSymbolTable(ast: Node, uri: string): SymbolTable {
     if (!plainProgram && thisProgram) definitions.set(name, info);
   };
 
-  try {
-    traverseFn()(ast, {
-      "FunctionDeclaration|FunctionExpression"(path) {
-        if (path.node.id) {
-          // 函数名的绑定在**外层**作用域（函数自己的作用域是它的体）
-          register(path.node.id.name, "function", path.node.id, scopeRangeOf(path.scope.parent));
-        }
-        for (const param of path.node.params ?? []) {
-          registerParam(
-            (n, k, node) => register(n, k, node, scopeRangeOf(path.scope)),
-            param,
-          );
-        }
-      },
-      ArrowFunctionExpression(path) {
-        for (const param of path.node.params ?? []) {
-          registerParam(
-            (n, k, node) => register(n, k, node, scopeRangeOf(path.scope)),
-            param,
-          );
-        }
-      },
-      // 类方法形参（Bug 1010）：此前访问器清单只覆盖三种函数 ⇒ 类方法形参
-      // 不进 definitions ⇒ `definition` 返回 null，而同一位置的 `references`
-      // 却返回声明位点（同一个 LSP、同一坐标、两个面自相矛盾）。
-      ClassMethod(path) {
-        for (const param of path.node.params ?? []) {
-          registerParam(
-            (n, k, node) => register(n, k, node, scopeRangeOf(path.scope)),
-            param,
-          );
-        }
-      },
-      // 对象字面量方法形参（Bug 1010）
-      ObjectMethod(path) {
-        for (const param of path.node.params ?? []) {
-          registerParam(
-            (n, k, node) => register(n, k, node, scopeRangeOf(path.scope)),
-            param,
-          );
-        }
-      },
-      // 私有方法：形参 + **私有成员身份**（Bug 1007 / 1010）
-      ClassPrivateMethod(path) {
-        for (const param of path.node.params ?? []) {
-          registerParam(
-            (n, k, node) => register(n, k, node, scopeRangeOf(path.scope)),
-            param,
-          );
-        }
-        registerPrivateMember(register, path, "function");
-      },
-      // 私有字段（无形参）：登记**私有成员身份**（Bug 1007）
-      ClassPrivateProperty(path) {
-        registerPrivateMember(register, path, "variable");
-      },
-      // `catch (e)` 的形参（Bug 1010）：作用域 = **CatchClause 自身作用域**
-      // （babel 的 catch 形参绑定在 catch 块里，不是外层作用域）
-      CatchClause(path) {
-        registerParam(
-          (n, k, node) => register(n, k, node, scopeRangeOf(path.scope)),
-          path.node.param,
-        );
-      },
-      VariableDeclarator(path) {
-        if (path.node.id.type === "Identifier") {
-          register(path.node.id.name, "variable", path.node.id, scopeRangeOf(path.scope));
-        } else {
-          registerParam(
-            (n, k, node) => register(n, k, node, scopeRangeOf(path.scope)),
-            path.node.id,
-          );
-        }
-      },
-      ClassDeclaration(path) {
-        if (path.node.id) {
-          register(path.node.id.name, "class", path.node.id, scopeRangeOf(path.scope.parent));
-        }
-      },
-      ClassExpression(path) {
-        if (path.node.id) {
-          register(path.node.id.name, "class", path.node.id, scopeRangeOf(path.scope.parent));
-        }
-      },
-      ImportDeclaration(path) {
-        for (const spec of path.node.specifiers ?? []) {
-          register(spec.local.name, "variable", spec.local, scopeRangeOf(path.scope));
-        }
-      },
-      /**
-       * 本地 export list（`export { a }` / `export { a as b }`）：**导出名**是
-       * 一个**独立身份**（Bug 1066）。
-       *
-       * `export { hidden as visible }` 里 `hidden`（本地绑定）与 `visible`
-       * （本模块对外的名字）是**两个符号**：改导出名要连 importer 的 imported
-       * 侧一起改，改本地名**不得**连坐（否则模块图断裂）。
-       * ⇒ 导出名按自己的名字登记成一条定义，并带上本地名（`exportLocalName`）。
-       */
-      ExportNamedDeclaration(path) {
-        // re-export（`export { a } from "./m"`）不绑本地名 ⇒ 不是本地定义
-        if (path.node.source) return;
-        for (const spec of path.node.specifiers ?? []) {
-          if (spec.type !== "ExportSpecifier") continue;
-          const exported = exportSpecifierExportedName(spec);
-          if (exported === undefined) continue;
-          const local = nameOrStringValue(spec.local);
-          if (!local) continue;
-          const exportedName = String(exported);
-          // 同名直出（`export { a }`）⇒ 导出名 == 本地名 ⇒ 本地绑定那条定义
-          // 已经是它的声明位（先声明者优先），这里**不重复登记**
-          if (exportedName === local) continue;
-          register(exportedName, "variable", spec.exported, scopeRangeOf(path.scope), {
-            exportLocalName: local,
-          });
-        }
-      },
-      /**
-       * 私有成员用点位（`this.#total()`）：身份 = `#total`（带 `#`）。
-       *
-       * 私有成员**只在所属类体里可见** ⇒ 作用域 = 所属类；名字带 `#` ⇒ 与
-       * 同名的模块级绑定**在名字层面**就分开了（Bug 1007）。
-       */
-      PrivateName(path) {
-        const id = path.node.id;
-        if (!id?.name) return;
-        // 声明位（`#total() {}`）由 ClassPrivateMethod / ClassPrivateProperty
-        // 访问器登记 ⇒ 这里只收**用点**
-        if (isPrivateMemberDeclaration(path)) return;
-        const scope = privateMemberScopeRange(path);
-        references.push({
-          name: `#${id.name}`,
-          loc: metaLoc(locFromNode(id), { scope, srcWidth: srcWidthOf(id) }),
-          uri,
-        });
-      },
-      Identifier(path) {
-        // 定义位点不进 references（decl 由 resolveReferences/includeDeclaration 负责）
-        if (path.parentPath?.node.type === "FunctionDeclaration" && path.parentPath.node.id === path.node) return;
-        if (path.parentPath?.node.type === "FunctionExpression" && path.parentPath.node.id === path.node) return;
-        if (path.parentPath?.node.type === "VariableDeclarator" && path.parentPath.node.id === path.node) return;
-        if (path.parentPath?.node.type === "ClassDeclaration" && path.parentPath.node.id === path.node) return;
-        if (path.parentPath?.node.type === "ClassExpression" && path.parentPath.node.id === path.node) return;
-        // 解构模式里的简写属性（`function f({ x })`）：key 与 value 都是**声明位**
-        if (path.parentPath?.node.type === "ObjectProperty") {
-          const prop = path.parentPath.node as unknown as { shorthand?: boolean; value?: Node };
-          if (prop.shorthand === true && path.parentPath.parentPath?.node.type === "ObjectPattern") {
-            return;
-          }
-        }
-
-        if (!isBindingIdentifier(path)) return;
-
-        const loc = metaLoc(locFromNode(path.node), {
-          scope: scopeRangeOf(path.scope),
-          srcWidth: srcWidthOf(path.node),
-        });
-        // 同一段源码只记一次（`{ x }` 的 key 与 value 同位）
-        const last = references[references.length - 1];
-        if (
-          last &&
-          last.name === path.node.name &&
-          last.loc.start.line === loc.start.line &&
-          last.loc.start.column === loc.start.column
-        ) {
-          return;
-        }
-        references.push({
-          name: path.node.name,
-          loc,
-          uri,
-        });
-      },
+  // 定义：按声明登记序（函数名 → 形参、声明符的全部解构绑定、import 本地名、
+  // 私有成员）与本地导出说明符的导出名归并——同一个计数，直接排序。
+  const defs: Array<{
+    order: number;
+    name: string;
+    kind: SymbolInfo["kind"];
+    node: Node;
+    scope: ScopeRange | undefined;
+    extra?: LocMeta;
+  }> = [];
+  for (const sym of index.symbols.values()) {
+    const kind = DEFINITION_KINDS[sym.kind];
+    const order = index.declarationOrder.get(sym.id);
+    const node = index.declarations.get(sym.id);
+    if (!kind || order === undefined || !node) continue;
+    defs.push({ order, name: sym.name, kind, node, scope: defScope(sym) });
+  }
+  for (const spec of index.exportSpecifiers) {
+    // 同名直出（`export { a }`）⇒ 导出名 == 本地名 ⇒ 本地绑定那条定义已经是
+    // 它的声明位，不重复登记
+    if (spec.exportedName === spec.local) continue;
+    defs.push({
+      order: spec.declarationOrder,
+      name: spec.exportedName,
+      kind: "variable",
+      node: spec.exportedNode,
+      scope: rangeOfScope(spec.scopeUid),
+      // 导出名是独立于本地绑定的身份：改导出名要连 importer 的 imported 侧
+      // 一起改，改本地名不得连坐（Bug 1066）
+      extra: { exportLocalName: spec.local },
     });
-  } catch {
-    // traverse may fail on partial ASTs
+  }
+  defs.sort((a, b) => a.order - b.order);
+  for (const d of defs) register(d.name, d.kind, d.node, d.scope, d.extra);
+
+  // 引用：索引里的引用位 + 算引用的声明位，遍历序
+  for (const occ of index.occurrences) {
+    if (occ.binding === "shorthand") continue;
+    if (occ.binding === "name") {
+      const kind = occ.symbolId === undefined ? undefined : index.symbols.get(occ.symbolId)?.kind;
+      if (kind === undefined || !DECLARATION_REFERENCE_KINDS.has(kind)) continue;
+    }
+    const scope = occ.name.startsWith("#")
+      ? classScopeOf(occ.scopeUid)
+      : rangeOfScope(occ.scopeUid);
+    references.push({
+      name: occ.name,
+      loc: metaLoc(locFromNode(occ.node), { scope, srcWidth: srcWidthOf(occ.node) }),
+      uri,
+    });
   }
 
   return { definitions, references };
@@ -2067,37 +1924,27 @@ export function documentSymbols(ast: Node, source?: string): DocumentSymbolItem[
   const out: DocumentSymbolItem[] = [];
   const body = programBody(ast);
 
-  // Bug 93：说明符导出（`export { localFn as publicName }`）是模块边界导出，
-  // 但 unwrapExport 只认**内联**导出（`export function …`）⇒ 本地声明被判
-  // 非导出、公开名整体缺席。预扫描建立「本地名 → 公开名说明符」，供下方
-  // 声明标注 exported 并额外产出公开名条目（outline / 工作区搜索按公开名找）。
-  // 只处理**无 source** 的本地说明符语句（re-export 的本地名不在本文件声明）。
+  // 说明符导出（`export { localFn as publicName }`）的别名事实来自语义索引
+  // （本地导出说明符两面都记）。本地声明据「本地名 → 公开名」标注 exported，
+  // 并额外产出公开名条目（outline / 工作区搜索按公开名找）。re-export 的本地名
+  // 不在本文件声明 ⇒ 索引只登记无 source 的说明符。
   type SpecAlias = { publicName: string; specNode: Node; exportedNode: Node };
   /** 所有被说明符导出的本地名（用于把本地声明标成 exported）。 */
   const specExportedLocals = new Set<string>();
   /** 仅**有别名**的说明符（公开名 ≠ 本地名）⇒ 额外产出公开名条目。
    *  无别名 `export { plain }` 的公开名就是 plain，本地条目已覆盖 ⇒ 不重复。 */
   const specAliases = new Map<string, SpecAlias[]>();
-  for (const stmt of body) {
-    if (stmt.type !== "ExportNamedDeclaration" || stmt.declaration || stmt.source) continue;
-    for (const spec of stmt.specifiers ?? []) {
-      if (spec.type !== "ExportSpecifier") continue;
-      const localNode = spec.local as Node & { name?: string; value?: unknown };
-      const localName =
-        localNode?.type === "Identifier"
-          ? localNode.name
-          : localNode?.type === "StringLiteral"
-            ? String(localNode.value)
-            : undefined;
-      const exported = exportSpecifierExportedName(spec);
-      if (!localName || exported === undefined) continue;
-      specExportedLocals.add(localName);
-      const publicName = String(exported);
-      if (publicName === localName) continue;
-      const arr = specAliases.get(localName) ?? [];
-      arr.push({ publicName, specNode: spec, exportedNode: spec.exported as Node });
-      specAliases.set(localName, arr);
-    }
+  for (const spec of semanticIndexOf(ast).exportSpecifiers) {
+    if (spec.scopeUid !== "m") continue;
+    specExportedLocals.add(spec.local);
+    if (spec.exportedName === spec.local) continue;
+    const arr = specAliases.get(spec.local) ?? [];
+    arr.push({
+      publicName: spec.exportedName,
+      specNode: spec.node,
+      exportedNode: spec.exportedNode,
+    });
+    specAliases.set(spec.local, arr);
   }
   const isSpecExported = (name: string): boolean => specExportedLocals.has(name);
   const emitSpecExports = (

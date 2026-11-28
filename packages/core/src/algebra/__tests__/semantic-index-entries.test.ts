@@ -14,7 +14,8 @@
  *
  * 绑定索引的其余只读面（imports / declarations / exportSlotInfos /
  * memberNodes / 词法区间 / 调用点）是 service dts 面与 LSP 的单点来源，
- * 契约一并钉在这里。
+ * 契约一并钉在这里；绑定面（作用域链 / 出现位 / 声明登记序 / 本地导出说明符）
+ * 是 LSP 符号表的唯一来源（ADR 0001：索引是模块符号事实的单点），同样钉在这里。
  */
 import { describe, it, expect } from "vitest";
 import { parseSource, resetParseSourceCache } from "../parse-source.ts";
@@ -252,6 +253,19 @@ export const api = { handle() {} };`,
 
 function indexOf(source: string) {
   return buildSemanticIndex(parseSource(source));
+}
+
+/** AST 节点的源码 offset（出现位 / 声明节点都带区间）。 */
+function startOf(node: unknown): number {
+  return (node as { start: number }).start;
+}
+
+/** `src` 里第 `nth` 个 `needle` 的 offset（nth 从 0 起；找不到即夹具写错）。 */
+function posOf(src: string, needle: string, nth = 0): number {
+  let at = -1;
+  for (let k = 0; k <= nth; k++) at = src.indexOf(needle, at + 1);
+  if (at < 0) throw new Error(`fixture 缺少 ${needle}`);
+  return at;
 }
 
 describe("语义索引入口表", () => {
@@ -564,5 +578,185 @@ export function f(LIMIT) { return g(LIMIT); }`;
     const idx = indexOf(fixture.source);
     expect(idx.calls.filter((c) => c.optional)).toHaveLength(2);
     expect(idx.calls.filter((c) => c.memberKey === "m")).toHaveLength(3);
+  });
+
+  it("出现位按作用域链解析：遮蔽时命中最内层声明，全局名不带符号", () => {
+    const src = `const top = 1;
+function f(a, { b, c: d }) {
+  const inner = a + top;
+  try { throw inner; } catch (top) { use(top); }
+  for (let i = 0; i < 2; i++) use(i);
+  { let top = 2; use(top); }
+  return b + d;
+}`;
+    const idx = indexOf(src);
+    const occAt = (offset: number) => idx.occurrences.find((o) => startOf(o.node) === offset);
+    /** 引用位解析到的绑定的声明位。 */
+    const declStartAt = (offset: number): number | undefined => {
+      const id = occAt(offset)?.symbolId;
+      return id === undefined ? undefined : idx.symbols.get(id)?.declarationStart;
+    };
+    const scopeAt = (offset: number) => occAt(offset)?.scopeUid;
+    for (const o of idx.occurrences) {
+      expect(src.slice(startOf(o.node), (o.node as { end: number }).end)).toBe(o.name.replace(/^#/, ""));
+    }
+    // 函数体里的 top 是模块 const；catch 形参与块内 let 各自遮蔽
+    expect(declStartAt(posOf(src, "+ top") + 2)).toBe(posOf(src, "top = 1"));
+    expect(declStartAt(posOf(src, "use(top)") + 4)).toBe(posOf(src, "catch (top)") + 7);
+    expect(declStartAt(posOf(src, "use(top)", 1) + 4)).toBe(posOf(src, "let top = 2") + 4);
+    expect(idx.symbols.get(occAt(posOf(src, "catch (top)") + 7)!.symbolId!)?.kind).toBe("catch");
+    // 形参 a、解构 b / d、循环头 i
+    expect(declStartAt(posOf(src, "a + top"))).toBe(posOf(src, "f(a") + 2);
+    expect(declStartAt(posOf(src, "return b") + 7)).toBe(posOf(src, "{ b,") + 2);
+    expect(declStartAt(posOf(src, "+ d;") + 2)).toBe(posOf(src, "c: d") + 3);
+    expect(declStartAt(posOf(src, "i < 2"))).toBe(posOf(src, "let i") + 4);
+    // 全局名 use：出现位在，但没有符号
+    expect(occAt(posOf(src, "use(i)"))?.symbolId).toBeUndefined();
+    // 作用域链：catch / 循环头 / 块语句 / 形参模式都是作用域，父是函数 f；
+    // 函数体的块语句不另开作用域（体内声明与形参同一作用域）
+    const fScope = scopeAt(posOf(src, "inner ="));
+    expect(idx.scopes.get(fScope!)!.parentUid).toBe("m");
+    expect(idx.scopes.get(scopeAt(posOf(src, "use(top)") + 4)!)!.parentUid).toBe(fScope);
+    expect(idx.scopes.get(scopeAt(posOf(src, "i < 2"))!)!.parentUid).toBe(fScope);
+    const blockScope = scopeAt(posOf(src, "use(top)", 1) + 4);
+    expect(idx.scopes.get(blockScope!)!.parentUid).toBe(fScope);
+    expect(idx.scopes.get(scopeAt(posOf(src, "{ b,") + 2)!)!.parentUid).toBe(fScope);
+    // 开作用域的块语句只有 try 块与独立块；函数体块、catch 体块不是作用域
+    expect(
+      [...idx.scopes.values()]
+        .filter((s) => s.block.type === "BlockStatement")
+        .map((s) => startOf(s.block)),
+    ).toEqual([posOf(src, "try {") + 4, posOf(src, "{ let top")]);
+  });
+
+  it("声明登记序按声明位的遍历序分配，声明位带形态且不进 refs", () => {
+    const src = `import { load as runLoad } from "./m.js";
+const { a, b: [c], d = 1, e: { f: g = 2 } } = o;
+function f(p, q = 1) { var v; }
+class C { #m(x) { return x; } y = 1; }
+export { a as aa };`;
+    const idx = indexOf(src);
+    const ordered = [...idx.symbols.values()]
+      .filter((s) => idx.declarationOrder.has(s.id))
+      .sort((s, t) => idx.declarationOrder.get(s.id)! - idx.declarationOrder.get(t.id)!)
+      .map((s) => `${idx.declarationOrder.get(s.id)}:${s.name}`);
+    // 私有方法按「形参在前、私有名在后」编号；属性键 y 不是绑定
+    expect(ordered).toEqual([
+      "1:runLoad", "2:a", "3:c", "4:d", "5:g",
+      "6:f", "7:p", "8:q", "9:v",
+      "10:C", "11:x", "12:#m",
+    ]);
+    // 本地导出说明符与符号共用同一计数
+    expect(
+      idx.exportSpecifiers.map((s) => `${s.declarationOrder}:${s.local}->${s.exportedName}`),
+    ).toEqual(["13:a->aa"]);
+    const formOf = (name: string) =>
+      idx.occurrences.find((o) => o.binding !== undefined && o.name === name)?.binding;
+    // 解构简写（含带默认值的 `{ d = 1 }`）是 shorthand；属性元素（`e: { f: g = 2 }` 的
+    // g）是 pattern
+    expect([formOf("a"), formOf("c"), formOf("d"), formOf("g")]).toEqual([
+      "shorthand", "pattern", "shorthand", "pattern",
+    ]);
+    expect([formOf("runLoad"), formOf("f"), formOf("p"), formOf("C"), formOf("#m")]).toEqual([
+      "name", "name", "name", "name", "name",
+    ]);
+    // 声明位不进 refs；每个解析到的引用位在 refByOffset 里指向同一个符号
+    for (const o of idx.occurrences) {
+      const start = startOf(o.node);
+      if (o.binding !== undefined) expect(idx.refByOffset.has(start)).toBe(false);
+      else expect(idx.refByOffset.get(start)).toBe(o.symbolId);
+    }
+  });
+
+  it("属性键 / 标签 / 说明符外部名 / import.meta 与 new.target 的子节点不是名字出现位", () => {
+    const src = `import { load as runLoad } from "./m.js";
+const o = { key: 1, key2, [runLoad]: 3 };
+class C { field = 1; accessor acc = 2; m() { return this.field; } }
+label: for (const x of o.key) { if (x) break label; }
+const where = import.meta.url;
+function g() { return new.target; }
+runLoad(o.key2, C, g);`;
+    const idx = indexOf(src);
+    expect(idx.occurrences.map((o) => `${o.name}@${startOf(o.node)}`)).toEqual([
+      `runLoad@${posOf(src, "runLoad")}`,
+      `o@${posOf(src, "o =")}`,
+      `key2@${posOf(src, "key2,")}`,
+      `runLoad@${posOf(src, "[runLoad]") + 1}`,
+      `C@${posOf(src, "class C") + 6}`,
+      `x@${posOf(src, "const x") + 6}`,
+      `o@${posOf(src, "of o") + 3}`,
+      `x@${posOf(src, "if (x") + 4}`,
+      `where@${posOf(src, "where")}`,
+      `g@${posOf(src, "g()")}`,
+      `runLoad@${posOf(src, "runLoad(o")}`,
+      `o@${posOf(src, "o.key2")}`,
+      `C@${posOf(src, "C, g")}`,
+      `g@${posOf(src, "g);")}`,
+    ]);
+  });
+
+  it("私有名是类作用域的绑定：用点先于成员声明位也解析到本类的成员，不串类、不串同名模块绑定", () => {
+    const src = `class A { m() { return this.#late + this.#meth(); } #late = 1; #meth() {} }
+class B { #late = 2; accessor #acc = 3; n() { return this.#late + this.#acc; } }
+const late = 0;`;
+    const idx = indexOf(src);
+    /** `#name` 里标识符（不含 `#`）处的出现位解析到的符号。 */
+    const privateSymAt = (needle: string) => {
+      const o = idx.occurrences.find((x) => startOf(x.node) === posOf(src, needle) + 1);
+      return o === undefined || o.symbolId === undefined ? undefined : idx.symbols.get(o.symbolId);
+    };
+    /** 类节点自身的作用域（类名是外层作用域的绑定，不在这里）。 */
+    const classScopeOf = (name: string) =>
+      [...idx.scopes.values()].find(
+        (s) => s.block.type === "ClassDeclaration" && startOf(s.block) === posOf(src, `class ${name}`),
+      )!.uid;
+    const aLate = privateSymAt("#late + this.#meth");
+    const bLate = privateSymAt("#late = 2");
+    const aMeth = privateSymAt("#meth()");
+    expect(aLate).toMatchObject({ name: "#late", kind: "private-property", scopeUid: classScopeOf("A") });
+    expect(bLate).toMatchObject({ name: "#late", kind: "private-property", scopeUid: classScopeOf("B") });
+    // 声明位在用点之后的成员也能解析；方法与字段各自种类
+    expect(privateSymAt("#late = 1")?.id).toBe(aLate?.id);
+    expect(aMeth).toMatchObject({ name: "#meth", kind: "private-method", scopeUid: classScopeOf("A") });
+    expect(privateSymAt("#late + this.#acc")?.id).toBe(bLate?.id);
+    expect(privateSymAt("#acc = 3")).toMatchObject({ name: "#acc", kind: "private-property", scopeUid: classScopeOf("B") });
+    // 私有名里的标识符不是模块绑定 late 的出现位 / 引用；私有名按 `#name` 解析
+    expect(idx.occurrences.filter((o) => o.name === "late").map((o) => startOf(o.node))).toEqual([
+      posOf(src, "late = 0"),
+    ]);
+    expect(resolveBindingAt(idx, "late", posOf(src, "#late + this.#meth") + 1)).toBeUndefined();
+    expect(resolveBindingAt(idx, "#late", posOf(src, "#late + this.#meth") + 1)).toBe(aLate?.id);
+  });
+
+  it("本地导出说明符两面都记，导出名是独立于本地绑定的身份；再导出不记", () => {
+    const src = `function hidden() {}
+const plain = 1;
+export { hidden as visible, hidden as "quoted", plain };
+export { reex as alias } from "./x.js";`;
+    const idx = indexOf(src);
+    expect(idx.exportSpecifiers.map((s) => [s.local, s.exportedName, s.scopeUid])).toEqual([
+      ["hidden", "visible", "m"],
+      ["hidden", "quoted", "m"],
+      ["plain", "plain", "m"],
+    ]);
+    expect(
+      idx.exportSpecifiers.map((s) =>
+        src.slice(startOf(s.exportedNode), (s.exportedNode as { end: number }).end)),
+    ).toEqual(["visible", "\"quoted\"", "plain"]);
+    // 序号接在本地声明之后、按说明符顺序递增
+    const plainOrder = idx.declarationOrder.get(
+      [...idx.symbols.values()].find((s) => s.name === "plain")!.id,
+    )!;
+    expect(idx.exportSpecifiers.map((s) => s.declarationOrder)).toEqual([
+      plainOrder + 1, plainOrder + 2, plainOrder + 3,
+    ]);
+    // 本地名一侧是引用位（解析到本地函数），导出名一侧不是出现位
+    const hiddenId = [...idx.symbols.values()].find((s) => s.name === "hidden")!.id;
+    for (const n of [0, 1]) {
+      const o = idx.occurrences.find((x) => startOf(x.node) === posOf(src, "hidden as", n))!;
+      expect(o.binding).toBeUndefined();
+      expect(o.symbolId).toBe(hiddenId);
+    }
+    expect(idx.occurrences.some((o) => startOf(o.node) === posOf(src, "visible"))).toBe(false);
   });
 });
