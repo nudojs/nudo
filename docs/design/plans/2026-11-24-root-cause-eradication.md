@@ -24,48 +24,42 @@
 | 阶段 | 收口口径 | 状态 |
 |---|---|---|
 | Phase 0 · 构造 × 面矩阵 | `scripts/face-matrix.ts`（42 个构造 × 4 面：`check` 签名 / dts 文本 / 产物自编译 / 消费方编译；`expectDts` 取自 tsc `--declaration` oracle）+ `docs/reports/face-matrix-baseline.json` 迁移棘轮 + `pnpm run face:matrix` 进 CI（`ts_changed` 时）。新增失败即红；基线缩小需显式 `--update`。 | 已交付 |
-| Phase 1 · 注解 AST（语法 → Abs 单点） | 节点折叠是源码 AST 注解的**唯一生产路径**（入口域 / 构造参数 / 类入口 / 类字段 / 声明返回 Abs）；`TSType` 种类穷尽（`never` 编译门，未支持种类返回 `undefined`，不回落文本语法）；跨文件类型带结构节点；一个同文件注解环境工厂 + 一个导入类型扫描器；文本 / 节点 parity 棘轮（`ts-type-mapping-parity.test.ts`）。 | 已交付主体；**残余 §2.1** |
+| Phase 1 · 注解 AST（语法 → Abs 单点） | 节点折叠是所有类型注解输入的**唯一映射**：源码 AST 注解直接折叠；文本型输入（外部契约文本 / dts 注解原文 / 导入类型表 / 值类型表）先解析成类型节点再走同一个折叠器（正则文本解析器已删；文本 / 节点 parity 钉「文本入口 ≡ 节点入口」）。展开有界（深度 32 / 递归 8 层 / 单声明 1024 节点 / 单次映射 32768 节点），截断处是显式 `any` 并以 `nudo:type-expansion-truncated`（info）上屏。`TSType` 种类穷尽（`never` 编译门，未支持种类返回 `undefined`）；一个同文件注解环境工厂 + 一个导入类型扫描器。 | 已交付；**残余 §2.1** |
 | Phase 2 · 公共类型决议 | 返回位：有声明注解即发布声明（与 tsc `--declaration` 同答案）；不可解析的类型名落 `nudo:dropped-type-annotation` 台账并回落观测；声明与观测冲突只落信息性 `nudo:return-annotation-mismatch`，不改发布类型；dts 与 guard / standard / zod 共用同一判据；删除 `declarationMorePrecise` 白名单与 `declaredWins`。 | 已交付；**残余 §2.2** |
-| Phase 3 · 单一模块/成员面 | `SemanticIndex` 带 `entries`（名字）与 `entryInfos`（节点 / 语句 / 形态）；`check` 入口表只读索引（旧普查并集与 `entry-face-shadow` 已删）；service 分析面的函数普查读同一索引（常驻 parity 门）；LSP 导入绑定 / 导出跳转；dts 导出槽 / 类成员 / namespace 成员均只读索引事实。 | 已交付；**残余 §2.3** |
+| Phase 3 · 单一模块/成员面 | `SemanticIndex` 是入口面与符号面的单一事实源：`entries`（名字）与 `entryInfos`（节点 / 语句 / 13 种入口形态 + 结构化 `exported`），另有声明序 / 作用域链 / 出现位 / 导出说明符。check 入口表、service 分析面的函数普查、CJS 对象导出成员派发、dts 导出槽 / 类成员 / namespace 成员、LSP 模块符号表（定义 / 引用 / 文档符号）均只读索引事实。旧普查 `listTopFunctions` / `listClassEntryNames`、形态标签表 `SUPPLEMENTARY_ENTRY_FORMS` 与 LSP 自带的作用域遍历已删。 | 已交付；**残余 §2.3** |
 | Phase 4 · 门禁（防复发） | `face:matrix` + `lint:hygiene` 孪生规则（第二份类型解析 / 说明符扫描 / 键在场谓词 / 类型渲染 / 注解环境拼装 / 导入类型扫描即红）+ fs-input 清单；迁移期开关、影子双读与缓存键的 `face=` 维度全部删除。 | 已交付 |
 
 ## 2. 未闭环
 
 ### 2.1 类型注解映射
 
-- 文本解析器（`mapTsType`）仍在：它是**文本型输入**的入口（外部契约文本 / dts
-  注解原文 / 导入类型表 / 值类型表）。源码 AST 注解已不走它。两套实现的差异由
-  parity 棘轮按构造钉住，基线只允许「节点更精确 / 明确不支持」两类条目，新增
-  「节点更宽」即测试红。
-- 文本面已知缺陷（生产不再经过，未修）：单引号字面量联合（`'a' | 'b'`）产出垃圾
-  字面量；mapped type 摊成 `{ }`；数字键 / 计算键成员丢失；JSDoc / 行注释分隔的
-  成员丢失。
+- 有界展开的截断结果与遍历顺序有关：同一递归类型在不同引用顺序下，落在层数上限
+  的位置不同（标签 `#type-recursion:<名>` 逐次上报，上屏只保证「点名声明」）。
+- 已知形态偏差：`[...string[], number]` 映射成 `(number | string)[]`（元组信息丢失）；
+  未绑定的 `Iterable<T>` 映射成 `{}`。
+- `this` 类型节点面给 `any`（Abs 无多态 this 维度，dts 原文由注解文本保留）。
 - 分类口径的已知局限：`leqAbs` 不按函数参数逆变、不看索引签名键域；`formatAbs`
   不显示 symbol 键槽（函数类型域的 parity 分类因此只能逐条看，不能只看 `leqAbs`）。
-- `this` 类型节点面给 `any`（Abs 无多态 this 维度，dts 原文由注解文本保留）。
-- 带实参的泛型别名（`Box<number>` 作 `this` / 别名引用）仍不映射。
+  文本 / 节点等价性按逐位值域判，不按 `leqAbs`。
 
 ### 2.2 声明返回
 
-- 裸泛型引用（`make(): Box`，`Box` 有必填类型形参）静默回落观测：名字可解析但
-  原文立不住（TS2314），不落 dropped 台账。
-- 跨模块泛型的形参实参不可知时，裸引用仍原样发布。
-- `isTypeRefResolvable` 不认命名空间根（`N.T`）。
-- 注解自带类型形参（`<T>(x: T) => T`）与映射类型会被误落 dropped 台账。
-- 类成员的两种台账命名不一致：dropped 用裸成员名，mismatch 用普查名（`C.m`）。
-- `dts-brand-scope.ts` 的 `typeParamHasDefault` 与 `clauseHasRequiredTypeParam`
-  判的是同一件事，可一行合并。
+- 限定名不查裸泛型（`(): N.Box`，`Box` 有必填类型形参）。
+- 导入只看一跳；`importedSurfaceOf` 只走磁盘（LSP 未保存缓冲区未接）。
+- 类字段注解立不住时静默（不落 dropped 台账）。
+- 既有：`typeof` 引用未导出值（TS2304）；`typeof <导入值>` 补 `import type`（TS1361）；
+  唯一符号计算键被落 dropped 台账；BUG-194 `substituteTypeParams` 仍是正则替换
+  （`service/src/emit/dts-surface-class.ts`）；`dts-tsc.ts` 的分析输入在大类型上 OOM。
 
 ### 2.3 入口普查 / 索引
 
-- core `listTopFunctions` / `listClassEntryNames` 仍是 `./internal` 公共面
-  （service `contract-derivation-derive.ts` 与多个测试在用），与索引 `entries`
-  的口径由 service 侧常驻 parity 门钉住。
-- LSP 本地符号面（`buildSymbolTable` / `documentSymbols`）仍独立扫描，未迁索引。
-- check 面 D1 分类读索引入口形态标签（`SUPPLEMENTARY_ENTRY_FORMS`）：新增入口
-  形态必须同时补标签，否则该形态不会按导出槽执法。
-- 索引 `entries` 与 service 普查的差异（若有）以 parity 门的失败信息为准；不允许
-  以「补齐旧普查」的方式回退。
+- `listFunctionNames`（`generalize.ts`，公开 API）是第四份入口名单，未读索引。
+- `localNamedExports`（`scan-named-exports.ts`）未收敛到索引的导出说明符。
+- 槽表与入口表仍不同源。
+- 索引不登记：具名函数表达式的入口名（Bug 997）、动态 key、无体 overload。
+- LSP 仍保留的遍历（索引没有这些事实）：改名命中分类与冲突检测、光标落在 `#`
+  上的私有名命中、需要 Babel `referencePaths` 的赋值目标改名、成员面。
+- var 提升未建模。
 
 ## 3. 验证配方
 
