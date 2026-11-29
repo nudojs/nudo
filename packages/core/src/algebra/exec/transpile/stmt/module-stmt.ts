@@ -7,7 +7,7 @@
  */
 import type { ExportNamedDeclaration, ImportDeclaration, Statement } from "@babel/types";
 import type { TranspileOptions } from "../types.ts";
-import { indent, collectPatternNames } from "../helpers.ts";
+import { indent, collectPatternNames, internalTmpName } from "../helpers.ts";
 import { transpileStatement } from "./statement.ts";
 
 export function emitExportNamedDeclaration(
@@ -161,9 +161,11 @@ function moduleExportNameOf(name: {
  * host target import：import 绑定 → `__nudoBindImport` / `__nudoBindNamespace`
  * 直接绑定；mock 名改读 `__nudoEnv[<local>]` 且不登记 live refresh。
  *
- * live refresh：全部非 mock 绑定的刷新赋值在**首个产生绑定**的 import 语句后
- * 一次性注册（闭包在模块装载后才被刷新器调用，因此可引用文本上更晚声明的
- * 绑定）。
+ * live refresh：每个非 mock 绑定把自己的写回 setter（`(__v) => { <local> = __v; }`）
+ * 随初绑一并交给宿主（宿主登记为刷新 slot；slot 表由首个带 setter 的绑定惰性
+ * 建）。setter 与绑定声明同处一行、取同一个（已占位化的）标识符文本 ⇒ 不存在
+ * 按源名另算一份赋值目标的名字空间分叉。低层直调单元（无 hostImportRefresh）
+ * 不发 setter。
  */
 function emitHostImportDeclaration(
   stmt: ImportDeclaration,
@@ -177,38 +179,39 @@ function emitHostImportDeclaration(
   if (stmt.specifiers.length === 0) {
     return `${pad}void __nudoBindNamespace(${spec});`;
   }
+  const refresh = opts.hostImportRefresh;
   const lines: string[] = [];
-  let liveBinds = 0;
-  const bind = (local: string, init: string): void => {
+  const bind = (local: string, call: (setter: string | undefined) => string): void => {
     if (opts.mockNames?.has(local) === true) {
       lines.push(`${pad}let ${local} = __nudoEnv[${JSON.stringify(local)}];`);
       return;
     }
-    liveBinds++;
-    lines.push(`${pad}let ${local} = ${init};`);
+    if (refresh === undefined) {
+      // 低层直调单元：宿主不登记刷新 slot ⇒ 不发 setter
+      lines.push(`${pad}let ${local} = ${call(undefined)};`);
+      return;
+    }
+    // setter 形参：与其它 `__v` 载体同口径避让（源文本词形 ∪ 调用方补给）
+    const v = internalTmpName("__v", opts);
+    lines.push(`${pad}let ${local} = ${call(`(${v}) => { ${local} = ${v}; }`)};`);
   };
+  const tail = (setter: string | undefined): string => (setter === undefined ? "" : `, ${setter}`);
   for (const s of stmt.specifiers) {
     switch (s.type) {
       case "ImportDefaultSpecifier":
-        bind(s.local.name, `__nudoBindImport(${spec}, "default")`);
+        bind(s.local.name, (setter) => `__nudoBindImport(${spec}, "default"${tail(setter)})`);
         break;
       case "ImportNamespaceSpecifier":
-        bind(s.local.name, `__nudoBindNamespace(${spec})`);
+        bind(s.local.name, (setter) => `__nudoBindNamespace(${spec}${tail(setter)})`);
         break;
       case "ImportSpecifier":
         bind(
           s.local.name,
-          `__nudoBindImport(${spec}, ${JSON.stringify(moduleExportNameOf(s.imported))})`,
+          (setter) =>
+            `__nudoBindImport(${spec}, ${JSON.stringify(moduleExportNameOf(s.imported))}${tail(setter)})`,
         );
         break;
     }
-  }
-  const refresh = opts.hostImportRefresh;
-  if (liveBinds > 0 && refresh !== undefined && !refresh.done) {
-    refresh.done = true;
-    lines.push(
-      `${pad}__nudoRegisterImportRefresh(__nudoRefreshKeep = () => { ${refresh.binds.join(" ")} });`,
-    );
   }
   return lines.join("\n");
 }

@@ -2782,7 +2782,7 @@ const ALLOWED_HARDCODED = new Set([
   "__proto__", "__dirname", "__filename",
   // analyze 模式的簿记调用名（host 函数名，不是词法绑定）
   "__nudoExport", "__nudoExportLazy", "__nudoExportStar",
-  "__nudoRecordBinding", "__nudoRecordAssign", "__nudoRegisterImportRefresh",
+  "__nudoRecordBinding", "__nudoRecordAssign",
   // CJS 前导名的预留集（collectTopLevelNames 负责，不经分配器）
   "__nudoCjsOrig", "__nudoCjsThis",
   // 算子名卫生的源 AST 占位名（exec/transpile/hygiene.ts）：不是发射绑定——

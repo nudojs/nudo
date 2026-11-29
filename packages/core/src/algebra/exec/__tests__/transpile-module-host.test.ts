@@ -212,23 +212,26 @@ describe("host target：import/export 直接发射", () => {
   });
 
   it("import 绑定：default / named / 字符串名 / namespace / 副作用", () => {
-    expect(code).toContain(`let d = __nudoBindImport("./m.js", "default");`);
-    expect(code).toContain(`let b = __nudoBindImport("./m.js", "a");`);
-    expect(code).toContain(`let xy = __nudoBindImport("./m.js", "x-y");`);
-    expect(code).toContain(`let ns = __nudoBindNamespace("./n.js");`);
+    expect(code).toContain(`let d = __nudoBindImport("./m.js", "default", (__v) => { d = __v; });`);
+    expect(code).toContain(`let b = __nudoBindImport("./m.js", "a", (__v) => { b = __v; });`);
+    expect(code).toContain(`let xy = __nudoBindImport("./m.js", "x-y", (__v) => { xy = __v; });`);
+    expect(code).toContain(`let ns = __nudoBindNamespace("./n.js", (__v) => { ns = __v; });`);
     expect(code).toContain(`void __nudoBindNamespace("./side.js");`);
   });
 
-  it("mock 绑定读 __nudoEnv 且不进 live refresh", () => {
+  it("live refresh：每个非 mock 绑定带写回 setter；生成码不持刷新状态（slot 表由宿主建）", () => {
     expect(code).toContain(`let mocked = __nudoEnv["mocked"];`);
-    expect(code).not.toContain(`__nudoBindImport("./m2.js", "mocked");`);
-    expect(code).toContain("let __nudoRefreshKeep;");
-    const register = code.slice(code.indexOf("__nudoRegisterImportRefresh"));
-    expect(register).toContain(`d = __nudoBindImport("./m.js", "default");`);
-    expect(register).toContain(`b = __nudoBindImport("./m.js", "a");`);
-    expect(register).toContain(`xy = __nudoBindImport("./m.js", "x-y");`);
-    expect(register).toContain(`ns = __nudoBindNamespace("./n.js");`);
-    expect(register.slice(0, register.indexOf(");"))).not.toContain("mocked =");
+    expect(code).not.toContain(`__nudoBindImport("./m2.js", "mocked"`);
+    // 刷新状态全在宿主：生成码既无模块头持有变量也无注册调用（new Function
+    // 体内未被闭包引用的 let 保不住任何东西——强持有方是 run 结果，见
+    // live-imports.ts 文件头）
+    expect(code).not.toContain("__nudoRefreshKeep");
+    expect(code).not.toContain("__nudoRegisterImportRefresh");
+    // mock 绑定没有 setter（刷新会把 mock 冲掉）
+    expect(code).not.toContain(`mocked = __v`);
+    // setter 形参避开用户标识符
+    const collide = transpileModule(`import { a as __v } from "./m.js"; __v;`, { target: "host" }).code;
+    expect(collide).toContain(`let __v = __nudoBindImport("./m.js", "a", (__v_1) => { __v = __v_1; });`);
   });
 
   it("声明导出：本地声明无 export 前缀 + __nudoExportLazy", () => {
@@ -257,23 +260,23 @@ describe("host target：import/export 直接发射", () => {
 });
 
 describe("host target：边界形态", () => {
-  it("全部 import 绑定被 mock ⇒ 不注册 refresh、不声明 __nudoRefreshKeep", () => {
+  it("全部 import 绑定被 mock ⇒ 无 setter、无任何刷新发射", () => {
     const code = transpileModule(`import { a } from "./m.js"; import { b } from "./m.js";`, {
       target: "host",
       mockNames: new Set(["a", "b"]),
     }).code;
     expect(code).toContain(`let a = __nudoEnv["a"];`);
     expect(code).toContain(`let b = __nudoEnv["b"];`);
-    expect(code).not.toContain("__nudoRegisterImportRefresh");
-    expect(code).not.toContain("__nudoRefreshKeep");
+    expect(code).not.toContain("__nudoBindImport(");
+    expect(code).not.toContain("__nudoBindNamespace(");
   });
 
   it("默认 + 命名空间混合 import", () => {
     const code = transpileModule(`import d, * as ns from "./m.js"; d; ns;`, {
       target: "host",
     }).code;
-    expect(code).toContain(`let d = __nudoBindImport("./m.js", "default");`);
-    expect(code).toContain(`let ns = __nudoBindNamespace("./m.js");`);
+    expect(code).toContain(`let d = __nudoBindImport("./m.js", "default", (__v) => { d = __v; });`);
+    expect(code).toContain(`let ns = __nudoBindNamespace("./m.js", (__v) => { ns = __v; });`);
     expect(esmStatementCount(code)).toBe(0);
   });
 
@@ -324,7 +327,7 @@ describe("host target：边界形态", () => {
       target: "host",
     });
     expect(esmStatementCount(code)).toBe(0);
-    expect(code).toContain(`let a = __nudoBindImport("./m.js", "a");`);
+    expect(code).toContain(`let a = __nudoBindImport("./m.js", "a", (__v) => { a = __v; });`);
     expect(code).toContain(`__nudoExportLazy("x", () => x);`);
   });
 

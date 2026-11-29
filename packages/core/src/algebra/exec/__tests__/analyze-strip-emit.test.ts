@@ -135,14 +135,13 @@ describe("analyzeTopLevelStatements：源 AST 判定表", () => {
     expect(keptStatements(`for (const k = 0; false;) {}`)).toEqual([]);
   });
 
-  it("簿记调用保留（全部六种）", () => {
+  it("簿记调用保留（全部五种）", () => {
     const names = [
       "__nudoExport",
       "__nudoExportLazy",
       "__nudoExportStar",
       "__nudoRecordBinding",
       "__nudoRecordAssign",
-      "__nudoRegisterImportRefresh",
     ];
     for (const name of names) {
       expect(keptStatements(`${name}("x");`)).toEqual([`${name}("x");`]);

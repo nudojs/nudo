@@ -114,10 +114,9 @@ function transpileFileDetailed(
   // **其余一切 AST 派生表之前**——此后源 AST 里这些名字只剩占位形态，
   // 名单类判据（const 面 / 提升名 / 导出前缀 / 别名组…）与发射出的标识符
   // 才在同一名字空间（提升行这类「从 AST 名单拼文本」的发射也随之落在占位
-  // 空间）；唯一按**源名**拼发射文本的地方是 live refresh 赋值（名字来自
-  // 占位化之前的 meta），经 hygiene.phOf 换到占位空间。占位名只改
-  // Identifier 的 name（不改节点身份 / 源偏移）⇒ analyze 剥离的判定面不受
-  // 影响。
+  // 空间；live import 的绑定声明与其刷新 setter 同取 AST 上的占位名，亦无
+  // 按源名另拼的文本）。占位名只改 Identifier 的 name（不改节点身份 / 源
+  // 偏移）⇒ analyze 剥离的判定面不受影响。
   const hygiene = prepareOpHygiene(file.program, opts);
   try {
     return emitModuleUnit(file, withOpHygieneOpts(opts, hygiene), hygiene, meta, staticExportSourceNames);
@@ -136,13 +135,6 @@ function emitModuleUnit(
   meta: TranspileMeta | null,
   staticExportSourceNames: readonly string[],
 ): { code: string; meta: TranspileMeta | null } {
-  const hostRefresh =
-    opts.target === "host"
-      ? {
-          binds: hostImportRefreshBindsOf(meta?.imports ?? [], opts.mockNames, hygiene.phOf),
-          done: false,
-        }
-      : null;
   const runtime =
     opts.target === "host" || opts.runtimeImport === null
       ? null
@@ -259,7 +251,8 @@ function emitModuleUnit(
     nsOpaqueNames,
     ...(varEmitNames.size > 0 ? { hoistedVarNames: varEmitNames } : {}),
     ...(assumeFile ? { assumeDirectiveFile: true } : {}),
-    ...(hostRefresh !== null ? { hostImportRefresh: hostRefresh } : {}),
+    // host target 的模块单元：import 绑定带刷新 setter（见 module-stmt.ts）
+    ...(opts.target === "host" ? { hostImportRefresh: true } : {}),
   };
   // 头部（说明行 / 运行时 import 行）不参与收尾：import 行由
   // runtimeImportOf 直接按改名表写别名（`$add as $add$1`），其中的 canonical
@@ -270,11 +263,6 @@ function emitModuleUnit(
   if (runtime !== null) header.push(runtimeImportOf(runtime, hygiene.renames));
   header.push(``);
   const lines: string[] = [];
-  // Bug 456：refresh 闭包由模块域变量强持有（注册表是弱引用）——host 形态
-  // 与 run.ts 文本改写同口径。
-  if (hostRefresh !== null && hostRefresh.binds.length > 0) {
-    lines.push(`let __nudoRefreshKeep;`);
-  }
   if (varHoistLine) lines.push(varHoistLine);
   // 模块顶层 NaN 守卫别名：与函数体同构的顺序链（模块体逐语句发射）。
   // 无变量声明且无继承别名时走旧路径（产物 / 分配量与改前一致）。
@@ -345,36 +333,6 @@ function moduleValueBindingNames(body: readonly Statement[]): Set<string> {
     if ((decl as { type: string }).type === "TSEnumDeclaration") {
       const id = (decl as unknown as { id?: { type?: string; name?: string } }).id;
       if (id?.type === "Identifier" && typeof id.name === "string") out.add(id.name);
-    }
-  }
-  return out;
-}
-
-/**
- * host target 的 live import refresh 赋值（源序；mock 绑定不刷新——刷新会
- * 把 mock 冲掉）。注册闭包在首个产生绑定的 import 语句后一次性发射。
- *
- * `imports` 按源名（meta）；赋值目标换到占位空间（`ph`），与 AST 发射的
- * 标识符同名——否则占位化后的 `let <占位名> = …` 与 refresh 的 `<源名> = …`
- * 指向两个不同绑定。
- */
-function hostImportRefreshBindsOf(
-  imports: TranspileMeta["imports"],
-  mockNames: ReadonlySet<string> | undefined,
-  ph: (name: string) => string,
-): string[] {
-  const out: string[] = [];
-  for (const imp of imports) {
-    const local = imp.local;
-    if (local === undefined || mockNames?.has(local) === true) continue;
-    if (imp.kind === "named") {
-      out.push(
-        `${ph(local)} = __nudoBindImport(${JSON.stringify(imp.spec)}, ${JSON.stringify(imp.imported)});`,
-      );
-    } else if (imp.kind === "default") {
-      out.push(`${ph(local)} = __nudoBindImport(${JSON.stringify(imp.spec)}, "default");`);
-    } else if (imp.kind === "namespace") {
-      out.push(`${ph(local)} = __nudoBindNamespace(${JSON.stringify(imp.spec)});`);
     }
   }
   return out;

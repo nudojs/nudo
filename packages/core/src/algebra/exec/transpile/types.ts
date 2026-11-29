@@ -42,8 +42,7 @@ import type { Node } from "@babel/types";
  * 基础发射态：转译单元级的配置 / 开关 / 共享计数器袋。
  *
  * 这些字段描述「本次转译**作为一个单元**怎么发射」，不随语句 / 作用域边界
- * 重算（hostImportRefresh 的 `done` 位除外——它是发射过程中的游标，但仍属
- * 单元级状态，由 transpileFile 创建）。
+ * 重算（单元级状态由 transpileFile 创建并跨语句线程化）。
  */
 export interface BaseEmitOpts {
   /**
@@ -76,12 +75,11 @@ export interface BaseEmitOpts {
    */
   mode?: "exec" | "analyze";
   /**
-   * @internal host target 的 live import refresh 发射状态（transpileFile
-   * 创建并跨语句线程化）：`binds` 是全量刷新赋值文本（按源序，已排除
-   * mock），`done` 标记注册行是否已随首个「产生绑定」的 import 语句发射。
-   * 直接调用 `transpileStatement` 的低层单元不传 ⇒ 不发射注册行。
+   * @internal host target 的模块单元标记（transpileFile 创建并跨语句线程
+   * 化）：有值 ⇒ import 绑定随初绑交出刷新 setter（宿主据此登记刷新
+   * slot）。直接调用 `transpileStatement` 的低层单元不传 ⇒ 不发 setter。
    */
-  hostImportRefresh?: { readonly binds: readonly string[]; done: boolean };
+  hostImportRefresh?: true;
   maxLoopIters?: number;
   /** 宽松全局：标识符调用 callee 未声明 → undefined（$callNamed 保守
    *  unknown），模块不因 ReferenceError 中断——调用点发现的 exec 采集用
