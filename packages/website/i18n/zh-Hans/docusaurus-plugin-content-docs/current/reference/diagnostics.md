@@ -344,7 +344,7 @@ Context: [分析预算](../guides/performance.md#分析预算)
 
 ### `nudo:type-expansion-truncated` {#nudo-type-expansion-truncated}
 
-类型注解引用的类型被引擎按结构展开时触及上限：递归类型到达层数上限（message 点名该声明——`Recursive type 'Abs' was unfolded up to its depth bound`），或注解超出展开预算（嵌套深度 32、单个声明 1024 个节点、单条注解 32768 个节点）。声明域中越过上限的位置被放宽为 `any`（有界、非 exact）。**info**。这是**类型展开上限**，不是调用预算——`@nudo:budget calls=…/depth=…` 抬不动。用 `@nudo:contract` 钉住该域，或接受有界展开——非阻塞。
+类型注解引用的类型被引擎按结构展开时触及上限：递归类型到达层数上限（message 点名该声明——`Recursive type 'Abs' was unfolded up to its depth bound`），或注解超出展开预算（嵌套深度 32、单个声明 128 个节点、单条注解 32768 个节点）。声明域中越过上限的位置被放宽为 `any`（有界、非 exact）。**info**。这是**类型展开上限**，不是调用预算——`@nudo:budget calls=…/depth=…` 抬不动。用 `@nudo:contract` 钉住该域，或接受有界展开——非阻塞。
 
 Context: [分析预算](../guides/performance.md#分析预算)
 

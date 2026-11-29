@@ -212,24 +212,26 @@ describe("具名声明的有界展开", () => {
   });
 
   it("分支递归：层数随分支密度变浅，一条声明的输出规模有界", () => {
-    // 二叉：一条声明的节点数 3 × 2^L − 2，8 层 766 个 ⇒ 到层数上限。
+    // 二叉：一条声明的节点数 3 × 2^L − 2，5 层 94 个（6 层 190 个 ⇒ 超界）。
     const binary = mapWithLabels("type Tree = { l: Tree; r: Tree; v: number };", "Tree");
     const binaryShown = show(binary.abs);
-    expect(occurrences(binaryShown, "v: number")).toBe(255);
-    expect(occurrences(binaryShown, "l: any")).toBe(128);
+    expect(occurrences(binaryShown, "v: number")).toBe(31);
+    expect(occurrences(binaryShown, "l: any")).toBe(16);
     expect(binary.labels).toEqual([`${TYPE_RECURSION_LABEL_PREFIX}Tree`]);
 
-    // 四叉：(5 × 4^L − 1) / 3，5 层 1365 个 ⇒ 取 4 层（第 4 层的引用是截断位）。
+    // 四叉：(5 × 4^L − 1) / 3，3 层 106 个（4 层 425 个）⇒ 取 3 层（第 3 层的引用是截断位）。
     const quad = mapWithLabels("type Quad = { a: Quad; b: Quad; c: Quad; d: Quad };", "Quad");
     const quadShown = show(quad.abs);
-    expect(occurrences(quadShown, "a: {")).toBe(21);
-    expect(occurrences(quadShown, "a: any")).toBe(64);
+    expect(occurrences(quadShown, "a: {")).toBe(5);
+    expect(occurrences(quadShown, "a: any")).toBe(16);
     expect(quad.labels).toEqual([`${TYPE_RECURSION_LABEL_PREFIX}Quad`]);
 
-    // 大声明体的线性递归同样按输出规模封顶：152 个节点一层，7 层 1064 个 ⇒ 取 6 层。
+    // 大声明体的线性递归同样按输出规模封顶：152 个节点一层已经超界 ⇒ 只有
+    // 第 1 层（第 1 层没有更浅的，声明体本身原样返回），`self` 是截断位。
     const wide = Array.from({ length: 150 }, (_, i) => `f${i}: number`).join("; ");
     const big = mapWithLabels(`type Big = { self: Big; ${wide} };`, "Big");
-    expect(occurrences(show(big.abs), "self: ")).toBe(6);
+    expect(occurrences(show(big.abs), "self: ")).toBe(1);
+    expect(occurrences(show(big.abs), "self: any")).toBe(1);
     expect(big.labels).toEqual([`${TYPE_RECURSION_LABEL_PREFIX}Big`]);
   });
 
@@ -238,8 +240,9 @@ describe("具名声明的有界展开", () => {
     expect(occurrences(show(mutual.abs), "b: {")).toBe(8);
     expect(mutual.labels).toEqual([`${TYPE_RECURSION_LABEL_PREFIX}A`]);
 
+    // 三叉联合：取 3 层，叶子 9 个（再深一层就超过节点上限）。
     const union = mapWithLabels("type U = { a: U } | { b: U } | { c: U };", "U");
-    expect(occurrences(show(union.abs), "a: any")).toBe(81);
+    expect(occurrences(show(union.abs), "a: any")).toBe(9);
     expect(union.labels).toEqual([`${TYPE_RECURSION_LABEL_PREFIX}U`]);
 
     const bare = mapWithLabels("type R = R;", "R");
@@ -248,12 +251,12 @@ describe("具名声明的有界展开", () => {
   });
 
   it("递归声明套进内建泛型：值域按节点数截断，迭代器面的环不参与展开", () => {
-    // `Map<string, M>` 一层约 60 个节点，值域被方法面引用 7 次：第 3 层
-    // 3420 个节点 ⇒ 取 2 层。
+    // `Map<string, M>` 一层约 60 个节点，值域被方法面引用 7 次：第 2 层就超界
+    // ⇒ 取 1 层（值域是截断位）。
     const { abs, labels } = mapWithLabels("type M = Map<string, M>;", "M");
     const shown = show(abs);
-    expect(shown).toContain("get: (string) => { get: (string) => any | undefined");
-    expect(shown).not.toContain("get: (string) => { get: (string) => { get:");
+    expect(shown).toContain("get: (string) => any | undefined");
+    expect(shown).not.toContain("get: (string) => { get:");
     expect(labels).toEqual([`${TYPE_RECURSION_LABEL_PREFIX}M`]);
   });
 

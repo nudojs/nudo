@@ -349,7 +349,7 @@ Context: [Analysis budgets](../guides/performance.md#analysis-budgets)
 
 ### `nudo:type-expansion-truncated` {#nudo-type-expansion-truncated}
 
-A type annotation names a type that the engine unfolds structurally, and the unfolding hit a bound: a recursive type reached its unrolling limit (the message names the declaration — `Recursive type 'Abs' was unfolded up to its depth bound`), or the annotation exceeded the expansion budget (nesting depth 32, 1024 nodes per declaration, 32768 nodes per annotation). Positions past the bound in the declared domain are widened to `any` (bounded, not exact). **Info.** This is a *type-expansion* bound, not the call budget — `@nudo:budget calls=…/depth=…` cannot lift it. Pin the domain with `@nudo:contract`, or accept the bounded unfolding — non-blocking.
+A type annotation names a type that the engine unfolds structurally, and the unfolding hit a bound: a recursive type reached its unrolling limit (the message names the declaration — `Recursive type 'Abs' was unfolded up to its depth bound`), or the annotation exceeded the expansion budget (nesting depth 32, 128 nodes per declaration, 32768 nodes per annotation). Positions past the bound in the declared domain are widened to `any` (bounded, not exact). **Info.** This is a *type-expansion* bound, not the call budget — `@nudo:budget calls=…/depth=…` cannot lift it. Pin the domain with `@nudo:contract`, or accept the bounded unfolding — non-blocking.
 
 Context: [Analysis budgets](../guides/performance.md#analysis-budgets)
 
