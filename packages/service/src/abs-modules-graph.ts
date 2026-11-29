@@ -20,7 +20,7 @@ import {
   type Abs,
   type AbsModuleExports,
 } from "@nudojs/core";
-import { type Node, type Program } from "@babel/types";
+import { type File, type Node, type Program } from "@babel/types";
 import { bareSpecToAbsModules } from "@nudojs/harvester";
 import {
   hashSource, stablePathKey, clearLiveImportRefreshers, BoundedLruMap,
@@ -119,10 +119,12 @@ function resolveRel(spec: string, fromFile: string): string | null {
  * （`NpmLoadMode` 与 core 的 `DependencySpecMode` 同为 "import" | "require"。） */
 type ImportSpec = DependencySpecEntry;
 
-function importSpecs(source: string, filename?: string): ImportSpec[] {
+/** ast（可选）：调用方对本文件源码的**单次解析**结果访问器（同一轮内多个消费方
+ * 共用一份 AST；缺省各自解析）。 */
+function importSpecs(source: string, filename?: string, ast?: (filename?: string) => File): ImportSpec[] {
   try {
     // 逐 stmt 交织顺序（import/re-export 与 require 混排）由 core 单源保证
-    return collectDependencySpecsWithMode(parse(source, filename ? { filename } : undefined));
+    return collectDependencySpecsWithMode(ast ? ast(filename) : parse(source, filename ? { filename } : undefined));
   } catch {
     return [];
   }
@@ -140,9 +142,10 @@ function buildModulesForFile(
   maxDepth: number,
   onIssue: (kind: AbsModuleLoadIssue["kind"], label: string, reason: string) => void,
   localDepsOut?: string[],
+  ast?: (filename?: string) => File,
 ): Record<string, AbsModuleExports> {
   const modules: Record<string, AbsModuleExports> = {};
-  for (const { spec, mode } of importSpecs(source, fromFile)) {
+  for (const { spec, mode } of importSpecs(source, fromFile, ast)) {
     if (spec.startsWith(".") || spec.startsWith("/")) {
       const childPath = resolveRel(spec, fromFile);
       if (!childPath) {
@@ -297,38 +300,6 @@ export function clearAbsModuleCache(): void {
 /** 键身份统一 stablePathKey（FIX-RESIDUAL-4）：跨盘符形态删除/命中一致 */
 export function evictAbsModuleCacheFiles(paths: string[]): void {
   for (const p of paths) absModuleCache.delete(stablePathKey(p));
-}
-
-/**
- * 子树内容指纹复核（DESIGN-002，loader 感知）：对条目记录的每个传递依赖取
- * 「当前装载内容」并 hashSource 比对——当前装载内容按求值同一口径取：当前
- * 调用带 custom loader 且条目带装载询问证据（via.spec/fromFile）→ 先按原
- * 询问对重问 loader（loader 覆写内容对磁盘 stat 不可见：磁盘比对既会陈旧
- * ——buffer A→B 磁盘未动，也会永久 miss——虚拟内容 ≠ 磁盘但稳定）；loader
- * 不接手（undefined）→ 该依赖此刻本就从磁盘装载，回落磁盘读取。无 custom
- * loader（默认路径）纯磁盘读取——与历史行为逐字节一致，stat 快路径语义
- * 不动。成本与已追踪的依赖闭包成正比——每文件一次取内容+hash（loader 为
- * 内存串），无重解析 / 无重求值 / 无图遍历。读失败（依赖被删）/ loader 抛错
- * / hash 翻转 → false（miss 重求值：删除场景重求值会重新报 missing，而不是
- * 重放旧 issue；宁冷勿陈旧）。
- */
-function depFingerprintCurrent(
-  deps: AbsModuleDepFingerprint[],
-  customLoad: AbsLoadModule | undefined,
-): boolean {
-  for (const d of deps) {
-    let src: string | undefined;
-    try {
-      src =
-        customLoad && d.via
-          ? (customLoad(d.via.spec, d.via.fromFile) ?? readFileSync(d.path, "utf-8"))
-          : readFileSync(d.path, "utf-8");
-    } catch {
-      return false;
-    }
-    if (src === undefined || hashSource(src) !== d.hash) return false;
-  }
-  return true;
 }
 
 function moduleLabel(p: string): string {
@@ -565,9 +536,10 @@ function applyDependencyScopedMocks(
   modules: Record<string, AbsModuleExports>,
   exports: AbsModuleExports,
   loadModule?: AbsGraphOptions["loadModule"],
+  ast?: (filename?: string) => File,
 ): void {
   try {
-    const directives = extractDirectivesQuiet(parse(source, { filename: absPath }));
+    const directives = extractDirectivesQuiet(ast ? ast(absPath) : parse(source, { filename: absPath }));
     if (directives.length === 0) return;
     const seeds = mockDirectivesToAbsSeeds(directives, {
       fromFile: absPath,
@@ -575,7 +547,7 @@ function applyDependencyScopedMocks(
     });
     const scoped = seeds.scoped;
     if (!scoped || scoped.length === 0) return;
-    const file = parse(source);
+    const file = ast ? ast() : parse(source);
     for (const scopeSeeds of scoped) {
       const scope = scopeSeeds.scope;
       if (!scope || typeof exports.named[scope] === "undefined") continue;
@@ -711,11 +683,12 @@ export function collectMissingExportIssues(
   source: string,
   modules: Record<string, AbsModuleExports>,
   fromFile: string,
+  ast?: (filename?: string) => File,
 ): AbsModuleLoadIssue[] {
   const issues: AbsModuleLoadIssue[] = [];
   let file: Node;
   try {
-    file = parse(source, { filename: fromFile });
+    file = ast ? ast(fromFile) : parse(source, { filename: fromFile });
   } catch {
     return issues;
   }
@@ -895,6 +868,77 @@ export function evalAbsModuleGraph(
     issues.push(iss);
   };
 
+  // 单轮 I/O 记忆。不变量：一轮遍历是**同步** DFS（无 await），期间磁盘世界
+  // 与 loader 视图不变 ⇒ 同一装载询问对、同一磁盘路径至多取一次内容、算一次
+  // hashSource。命中校验对每个命中条目都逐文件复核其传递闭包，无记忆时同一
+  // 文件被重读重哈希 O(命中数 × 闭包大小) 次（dogfood：descriptor.ts 90 秒内
+  // 11,080 次命中 ⇒ 97,550 次读盘 + hashSource）。异常不记忆：读失败 / loader
+  // 抛错按原语义当场传播，不把瞬时故障钉成结论。
+  // hash 记忆键 = 来源 + 身份：loader 内容按询问对（同一文件经不同询问对可被
+  // loader 覆写——按路径记会把磁盘 hash 钉给 buffer 内容），磁盘内容按稳定路径。
+  const askMemo = new Map<string, string | undefined>();
+  const diskMemo = new Map<string, string>();
+  const hashMemo = new Map<string, string>();
+  const askLoader = (spec: string, fromFile: string): string | undefined => {
+    if (customLoad === undefined) return undefined;
+    const key = `${spec}\u0000${fromFile}`;
+    if (!askMemo.has(key)) askMemo.set(key, customLoad(spec, fromFile));
+    return askMemo.get(key);
+  };
+  const diskContent = (path: string): string => {
+    let content = diskMemo.get(path);
+    if (content === undefined) {
+      content = readFileSync(path, "utf-8");
+      diskMemo.set(path, content);
+    }
+    return content;
+  };
+  const hashOnce = (key: string, compute: () => string): string => {
+    let hash = hashMemo.get(key);
+    if (hash === undefined) {
+      hash = compute();
+      hashMemo.set(key, hash);
+    }
+    return hash;
+  };
+  const askHash = (spec: string, fromFile: string): string =>
+    hashOnce(`ask\u0000${spec}\u0000${fromFile}`, () => hashSource(askLoader(spec, fromFile)!));
+  const diskHash = (path: string): string =>
+    hashOnce(`disk\u0000${path}`, () => hashSource(diskContent(path)));
+  /**
+   * 子树内容指纹复核（DESIGN-002，loader 感知）：对条目记录的每个传递依赖取
+   * 「当前装载内容」并 hashSource 比对——当前调用带 custom loader 且条目带装载
+   * 询问证据（via.spec/fromFile）→ 先按原询问对重问 loader（loader 覆写内容对
+   * 磁盘 stat 不可见：磁盘比对既会陈旧——buffer A→B 磁盘未动，也会永久 miss
+   * ——虚拟内容 ≠ 磁盘但稳定）；loader 不接手（undefined）→ 该依赖此刻本就从
+   * 磁盘装载，回落磁盘读取。无 custom loader（默认路径）纯磁盘读取——与历史
+   * 行为逐字节一致，stat 快路径语义不动。读失败（依赖被删）/ loader 抛错 /
+   * hash 翻转 → false（miss 重求值：删除场景重求值会重新报 missing，而不是
+   * 重放旧 issue；宁冷勿陈旧）。成本经上方记忆收敛为每文件每轮一次取内容 +
+   * hash。
+   */
+  const depFingerprintCurrent = (deps: AbsModuleDepFingerprint[]): boolean => {
+    for (const d of deps) {
+      let hash: string;
+      try {
+        const via = customLoad ? d.via : undefined;
+        if (via === undefined) {
+          hash = diskHash(d.path);
+        } else {
+          const viaLoader = askLoader(via.spec, via.fromFile);
+          hash =
+            viaLoader === undefined
+              ? diskHash(d.path)
+              : hashOnce(`ask\u0000${via.spec}\u0000${via.fromFile}`, () => hashSource(viaLoader));
+        }
+      } catch {
+        return false;
+      }
+      if (hash !== d.hash) return false;
+    }
+    return true;
+  };
+
   function evalDep(absPathRaw: string, spec: string, fromFile: string, depth: number): AbsModuleExports {
     // 键/图节点统一 stablePathKey（FIX-RESIDUAL-4）：resolve 输出是 fs 原生
     // 形态（Windows `c:\x`），逐出方可能传 `c:/x` / `/c:/x`——同键才命中。
@@ -911,6 +955,9 @@ export function evalAbsModuleGraph(
       return cache.get(absPath) ?? { named: {} };
     }
 
+    // 本轮已定出导出表的模块：直接返回（环内 / 已走过的子树不重走）。
+    if (cache.has(absPath)) return cache.get(absPath)!;
+
     // 会话缓存命中：自身指纹 + 子树内容指纹（DESIGN-002）逐项复核，跳过重读
     // 重解析；byPath 也回填完整导出。指纹翻转（任何传递依赖内容变更）→
     // 删条目走 miss 重求值。自身指纹按 loader 分叉：custom loader（LSP 未保存
@@ -920,16 +967,16 @@ export function evalAbsModuleGraph(
     // 磁盘，回落 stat。默认 loader（无 opts.loadModule）保持 stat 快路径，
     // 不退化为每依赖内容读。
     const shared = absModuleCache.get(absPath);
-    // 命中校验已向 loader 取过的内容：miss 后重装载直接复用（同参同时刻），
+    // 命中校验已取过的内容：miss 后重装载直接复用（同参同时刻），
     // 不对同一 loader 二次调用。
     let preloaded: string | undefined;
     if (shared) {
       let hit = false;
       try {
-        const viaLoader = customLoad?.(spec, fromFile);
+        const viaLoader = askLoader(spec, fromFile);
         if (viaLoader !== undefined) {
           preloaded = viaLoader;
-          hit = hashSource(viaLoader) === shared.contentHash;
+          hit = askHash(spec, fromFile) === shared.contentHash;
         } else {
           const st = statFingerprint(absPath);
           hit = st !== undefined && st.mtimeMs === shared.mtimeMs && st.size === shared.size;
@@ -940,14 +987,14 @@ export function evalAbsModuleGraph(
           // 默认 loader（无 opts.loadModule）插入内容本就来自磁盘，保持纯
           // stat 快路径（DESIGN-002），不退化为每依赖内容读。
           if (hit && customLoad) {
-            preloaded = readFileSync(absPath, "utf8");
-            hit = hashSource(preloaded) === shared.contentHash;
+            preloaded = diskContent(absPath);
+            hit = diskHash(absPath) === shared.contentHash;
           }
         }
         // 子树复核同口径 loader 感知：带装载证据的传递依赖按原询问对重问
         // 当前 loader（depFingerprintCurrent）——loader 覆写传递依赖且磁盘
         // 未动时，自身指纹双双通过也不得陈旧命中。
-        if (hit) hit = depFingerprintCurrent(shared.depFingerprints, customLoad);
+        if (hit) hit = depFingerprintCurrent(shared.depFingerprints);
       } catch {
         /* 文件已删除 / loader 抛错 → 指纹失效，走 miss 重新装载 */
       }
@@ -1026,7 +1073,7 @@ export function evalAbsModuleGraph(
       // A3：裸包入口用已解析的绝对路径读源（load 只认 import 说明符）；
       // preloaded = 命中校验已取过的 loader 内容，复用不再二次调用
       try {
-        source = readFileSync(absPath, "utf-8");
+        source = diskContent(absPath);
       } catch (err) {
         // 「不可读」与「不存在」必须分开（Bug 499）：EACCES 等真实 fs 故障
         // 说明文件在、只是读不了——报成「Module file not found」与事实相反。
@@ -1061,6 +1108,20 @@ export function evalAbsModuleGraph(
     // 锚定 issueFlow（未去重）——切片必须与兄弟模块是否先报过同一 issue 无关。
     const issueStart = issueFlow.length;
     const localDeps: string[] = [];
+    // 本模块的 AST 每轮只解析一次，各消费方共用（装载说明符表 / 导出表桥接 /
+    // mock 作用域 / 歧义剪枝 / 缺名）。不变量：同一轮内 source 不变。filename
+    // 决定解析模式（`.js` 跳过 strip-types），按实参分别记忆（此前 5 个消费方
+    // 各自全量 Babel 解析同一份源码）；解析抛错不记忆——各调用方的 try/catch
+    // 语义（fail-open / fail-loud）逐处不变。
+    const astMemo = new Map<string, File>();
+    const depParse = (filename?: string): File => {
+      let file = astMemo.get(filename ?? "");
+      if (file === undefined) {
+        file = parse(source, filename === undefined ? undefined : { filename });
+        astMemo.set(filename ?? "", file);
+      }
+      return file;
+    };
     const modules = buildModulesForFile(
       source,
       absPath,
@@ -1072,6 +1133,7 @@ export function evalAbsModuleGraph(
         pushIssue(kind, label, reason);
       },
       localDeps,
+      depParse,
     );
     let exports: AbsModuleExports;
     if (isJsonModulePath(absPath)) {
@@ -1105,7 +1167,7 @@ export function evalAbsModuleGraph(
         // P1：evaluator 优先——转译执行收集导出（specifier/re-export/star/default
         // 全量进 __nudoExport 动态表）；unsupported/internal 回落见
         // tryRunTranspiled（回落事件入收集器）。
-        exports = evalExportsToModuleExports(evalRun, parse(source, { filename: absPath }), `eval:${absPath}`);
+        exports = evalExportsToModuleExports(evalRun, depParse(absPath), `eval:${absPath}`);
       } else {
         // fail-closed：B 失败 = 无信息（空导出表）——旧 ast-eval 兜底
         // （evalProgramAbs + collectAbsExports）已删，无第二求值路径。
@@ -1115,18 +1177,18 @@ export function evalAbsModuleGraph(
       // （graph 只传根 seeds）⇒ 同一个函数「作为目标」与「作为依赖」给出
       // 互斥结论。按**声明函数作用域**逐份重求值：mock 只覆盖该函数导出，
       // 其它函数保留无 mock 基线（`@nudo:mock` 是函数级指令，不泄漏）。
-      applyDependencyScopedMocks(source, absPath, inj, modules, exports, opts.loadModule);
+      applyDependencyScopedMocks(source, absPath, inj, modules, exports, opts.loadModule, depParse);
       // `export *` 同名冲突 ⇒ 歧义名不导出（Bug 269）：宿主链接期 SyntaxError，
       // 引擎不得给确定值 ⇒ 剔除后导入方走 missing-export。
       // 只在 **JS 模块**分支做（JSON 源不是 JS，`parse` 会抛）。
       try {
-        dropAmbiguousStarExports(parse(source, { filename: absPath }), modules, exports);
+        dropAmbiguousStarExports(depParse(absPath), modules, exports);
       } catch {
         /* 解析失败（非常规源）⇒ 不做歧义剪枝（fail-open：保留既有导出表） */
       }
     }
     // named import / re-export 缺名（仅 evaluated 表；fail-closed 空表不报）
-    for (const iss of collectMissingExportIssues(source, modules, absPath)) {
+    for (const iss of collectMissingExportIssues(source, modules, absPath, depParse)) {
       pushIssue(iss.kind, iss.label, iss.reason);
     }
     loading.pop();

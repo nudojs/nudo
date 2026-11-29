@@ -4,7 +4,7 @@
  */
 import { describe, it, expect, afterEach } from "vitest";
 import { writeFileSync, utimesSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import {
   analyzeFile,
   analyzeFileAsync,
@@ -17,6 +17,7 @@ import {
   evictFnAnalysisCacheForFiles,
   getPathEnvCacheSizes,
   getAnalysisSession,
+  defaultAbsLoadModule,
   type AnalysisResult,
 } from "@nudojs/service";
 import { formatShape } from "@nudojs/core";
@@ -211,5 +212,86 @@ function getMagic() {
     clearPathEnvCaches();
     evictAbsModuleCacheFiles([zPath]);
     expect(caseResultOf(analyzeFile(ePath, ENTRY2), "go", "t")).toBe("100");
+  });
+
+  it("C10: LSP-style dirty loop is fresh on a module cycle (cycle members stay out of the session cache)", () => {
+    clearAnalysisSessionCaches();
+    const dir = tmpProject("nudo-cic-cycle-");
+    const aPath = join(dir, "a.js");
+    const bPath = join(dir, "b.js");
+    const ePath = join(dir, "e.js");
+    writeFileSync(aPath, `import { b } from "./b.js";\nexport function fa(x) {\n  return x + b;\n}\n`);
+    writeFileSync(bPath, `import { fa } from "./a.js";\nexport const b = 1;\n`);
+    const entry = `import { fa } from "./a.js";\n/**\n * @nudo:case "t" (1)\n */\nfunction go(n) {\n  return fa(n);\n}\n`;
+    writeFileSync(ePath, entry, "utf-8");
+    expect(caseResultOf(analyzeFile(ePath, entry), "go", "t")).toBe("2");
+    // 环成员不进会话缓存（DESIGN-002 fail-closed 契约不变）：只逐出入口侧缓存、
+    // 不逐出任何环成员时，变更成员 b 也必须反映到下一轮。
+    writeFileSync(bPath, `import { fa } from "./a.js";\nexport const b = 10;\n`);
+    evictEvalCacheForFiles([ePath]);
+    evictAnalysisFileCacheForFiles([ePath]);
+    evictFnAnalysisCacheForFiles([ePath]);
+    clearPathEnvCaches();
+    evictAbsModuleCacheFiles([bPath]);
+    expect(caseResultOf(analyzeFile(ePath, entry), "go", "t")).toBe("11");
+  });
+
+  /**
+   * 只计**模块图组装**（evalAbsModuleGraph 遍历）发起的装载询问次数，按
+   * (spec, fromFile) 记。依赖指纹 BFS（loadModuleDepsFingerprint）也经同一
+   * loader 读盘——按调用栈区分（遍历内 loader ← evalDep（命中校验 / miss 重
+   * 装载）← buildModulesForFile ← … ← evalAbsModuleGraph）。
+   */
+  function graphAskCountingLoader(asks: Map<string, number>) {
+    return (spec: string, fromFile: string): string | undefined => {
+      if ((new Error().stack ?? "").includes("evalAbsModuleGraph")) {
+        const k = `${spec}@${basename(fromFile)}`;
+        asks.set(k, (asks.get(k) ?? 0) + 1);
+      }
+      return defaultAbsLoadModule(spec, fromFile);
+    };
+  }
+
+  it("C11: one analysis composes the dependency graph once across entries — wide graph (dep fingerprint truncated ⇒ eval memo disabled)", () => {
+    clearAnalysisSessionCaches();
+    const dir = tmpProject("nudo-cic-once-");
+    // 66 个直接依赖（> 依赖指纹节点上限 64）⇒ depKey=null ⇒ 跨入口的 eval memo
+    // 整体禁用。此前每个入口都重组整张依赖图（dogfood：descriptor.ts 25 个导出
+    // ⇒ 23 次全图重走，热缓存时每次都对全部依赖做命中校验）；现在一次分析内
+    // 同 (文件, loader, 源码) 的图只组一次。
+    const N = 66;
+    for (let i = 0; i < N; i++) {
+      writeFileSync(join(dir, `m${i}.js`), `export const v${i} = ${i};\n`);
+    }
+    const entry = `${Array.from({ length: N }, (_, i) => `import { v${i} } from "./m${i}.js";`).join("\n")}\n${["f1", "f2", "f3"]
+      .map((f, i) => `/**\n * @nudo:case "t" ()\n */\nfunction ${f}() {\n  return v0 + ${i};\n}\n`)
+      .join("")}`;
+    const ePath = join(dir, "e.js");
+    writeFileSync(ePath, entry, "utf-8");
+    const asks = new Map<string, number>();
+    const result = analyzeFile(ePath, entry, undefined, undefined, graphAskCountingLoader(asks));
+    for (const f of ["f1", "f2", "f3"]) {
+      // 跨模块的加法不折叠成字面量：只钉「入口确有非 unknown 的 case」
+      expect(formatShape(result.functions.find((x) => x.name === f)!.cases[0]!.abs), f).not.toBe("unknown");
+    }
+    // 每个依赖整轮只被图组装询问一次（基线：1 次组装 + 每入口 1 次命中校验 = 4）
+    expect(asks.size).toBe(N);
+    expect([...asks.values()].every((n) => n === 1)).toBe(true);
+  });
+
+  it("C12: one analysis composes the dependency graph once across entries — per-function mock scopes (distinct eval keys)", () => {
+    clearAnalysisSessionCaches();
+    const dir = tmpProject("nudo-cic-once-mock-");
+    writeFileSync(join(dir, "util.js"), `export function tag(s) {\n  return "[" + s + "]";\n}\n`);
+    const entry = `import { tag } from "./util.js";\n/**\n * @nudo:case "t" ()\n */\nfunction f1() {\n  // @nudo:mock fetch = stub().returns("a")\n  return tag(fetch("/x"));\n}\n/**\n * @nudo:case "t" ()\n */\nfunction f2() {\n  // @nudo:mock fetch = stub().returns("b")\n  return tag(fetch("/y"));\n}\n`;
+    const ePath = join(dir, "e.js");
+    writeFileSync(ePath, entry, "utf-8");
+    const asks = new Map<string, number>();
+    const result = analyzeFile(ePath, entry, undefined, undefined, graphAskCountingLoader(asks));
+    // mock 生效（fetch 被 stub 成字面量串 ⇒ 结果是 string 而非 unknown）
+    expect(caseResultOf(result, "f1", "t")).not.toBe("unknown");
+    expect(caseResultOf(result, "f2", "t")).not.toBe("unknown");
+    // 逐函数的 mock 选择不同 ⇒ eval memo 键不同 ⇒ 此前每个函数各重组一次依赖图
+    expect(asks.get("./util.js@e.js")).toBe(1);
   });
 });

@@ -63,6 +63,7 @@ import {
   collectEnvGlobals,
   pathEnvContentFingerprint,
   mockSeedFingerprint,
+  runWithEvalGraphScope,
   setEnvHarvestConflictCollector,
   type EnvHarvestConflict,
 } from "./eval-run.ts";
@@ -197,15 +198,19 @@ export function analyzeFileUncached(
   // C0.5：per-analysis 作用域（ALS），禁止分析间 flag 粘滞 / 并发串档
   const projectConfig = findProjectConfig(dirname(filePath));
   const missingSlotOn = analysisConfig(projectConfig?.config).evalMissingSlot === "warning";
+  // 模块图作用域与 missing-slot 同生命周期（一次分析的同步执行）：逐入口的
+  // tryRunEval 复用同一张依赖图（runWithEvalGraphScope 不变量）。
   return runWithEvalMissingSlot(missingSlotOn, () =>
-    analyzeFileUncachedInner(
-      filePath,
-      source,
-      activeCases,
-      externalCallRecords,
-      loadModule,
-      caseMode,
-      alsoSynthesizeCases,
+    runWithEvalGraphScope(() =>
+      analyzeFileUncachedInner(
+        filePath,
+        source,
+        activeCases,
+        externalCallRecords,
+        loadModule,
+        caseMode,
+        alsoSynthesizeCases,
+      ),
     ),
   );
 }

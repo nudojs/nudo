@@ -12,6 +12,7 @@
 import { $invoke, runTranspiled, callTranspiledExport, callTranspiledExportFull, setEvalCallCollector, noteEvalFallback, isAbsVal, isNudoThrow, never, withExecPhi, type EvalCallRecord, type TranspiledCallResult, type Abs, type AbsModuleExports, type Phi } from "@nudojs/core";
 import { setMemberDiagCollector, setAbsTruncationCollector, runWithCollectorScope, type EvalMemberDiag, stableAnalyzeKeySource } from "@nudojs/core/internal";
 import { parse, type FileDirective } from "@nudojs/parser";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { dirname } from "node:path";
 import { pathEnvPreloadFingerprint } from "./evaluator/env-loader.ts";
 import { evalAbsModuleGraph, type AbsGraphOptions, type AbsModuleLoadIssue } from "./abs-modules-graph.ts";
@@ -139,6 +140,44 @@ export function composeEvalModules(
   };
 }
 
+/**
+ * 一次分析内的模块图作用域（per-analysis graph scope）。
+ *
+ * 不变量：`analyzeFileUncached` 的一次**同步**执行内，组图输入相同的
+ * tryRunEval 调用必然得到同一张依赖图。组图输入只有四项——入口路径（相对
+ * 说明符的解析基）、稳定源码（import 说明符 + @nudo:mock-module 指令）、
+ * envKey（env 名 + path env 内容 + 预载状态；collectEnvModules 的全部输入）、
+ * loader 身份（装载世界）；evalAbsModuleGraph 不读 seedVars/seedFns，mock 只
+ * 在**根 run** 期注入，故逐入口 / 逐 mockKey 的 fresh 调用之间这四项恒同。
+ * 同一次分析内 recompose 出的图与第一张逐项同构，只是把整个依赖闭包重读
+ * 重解析重转译重求值一遍（dogfood：descriptor.ts 25 个导出 ⇒ 23 次全图重走）。
+ *
+ * 与跨分析 memo（evalCache）正交：memo 在 depKey=null（依赖指纹截断，
+ * fail-closed）时整体禁用，逐函数 mockKey 不同时也逐槽重组——作用域 memo
+ * 不依赖 depKey。生命周期严格等于一次分析的同步执行（不跨 await、不跨
+ * 文件），期间磁盘世界不变，故不引入任何陈旧窗口；分析结束作用域即弃，
+ * 跨分析复用仍只走 evalCache / absModuleCache 的各自指纹契约。
+ *
+ * 幂等：已在作用域内（同步嵌套）直接执行 body——键含入口路径，不同文件
+ * 的图并存互不干扰，同一文件的嵌套分析复用外层已组的图。
+ */
+type EvalGraphScope = {
+  graphs: Array<{
+    filePath: string;
+    envKey: string;
+    loader: LoadModule | undefined;
+    stable: string;
+    composed: ComposedEvalModules;
+  }>;
+};
+const evalGraphScope = new AsyncLocalStorage<EvalGraphScope>();
+
+/** 进入一次分析的模块图作用域（analyzeFileUncached 包裹 UncachedInner；幂等）。 */
+export function runWithEvalGraphScope<R>(body: () => R): R {
+  if (evalGraphScope.getStore() !== undefined) return body();
+  return evalGraphScope.run({ graphs: [] }, body);
+}
+
 /** 模块图 + runTranspiled（默认 analyze 模式） */
 export function tryRunEval(
   source: string,
@@ -232,14 +271,38 @@ export function tryRunEval(
       const prevCall = setEvalCallCollector((r) => topCalls.push(r));
       try {
         // 单一组装入口（与 analyzer 共用）；宿主已组装时直接复用；
-        // fresh 路径复用 memo 里的组图（依赖状态共享、根模块状态独立）
+        // fresh 路径复用 memo 里的组图（依赖状态共享、根模块状态独立）。
+        // 解析序：显式 composed → 本次分析作用域内的同输入图 → 跨分析 memo
+        // → 现组；本次分析内首次解析到的图登记进作用域（同输入的后继调用
+        // 复用，不再逐入口 recompose——见 EvalGraphScope 不变量）。
+        const scope = evalGraphScope.getStore();
+        const scoped =
+          scope === undefined
+            ? undefined
+            : scope.graphs.find(
+                (g) =>
+                  g.filePath === filePath &&
+                  g.envKey === envKey &&
+                  g.loader === opts.loadModule &&
+                  g.stable === stable,
+              )?.composed;
         const composed =
           opts.composed ??
+          scoped ??
           cachedComposed ??
           composeEvalModules(source, filePath, {
             envNames: opts.envNames,
             loadModule: opts.loadModule,
           });
+        if (scope !== undefined && scoped === undefined) {
+          scope.graphs.push({
+            filePath,
+            envKey,
+            loader: opts.loadModule,
+            stable,
+            composed,
+          });
+        }
         usedComposed = composed;
         const modules = composed.modules;
         // 一次 parse 两用：行内指令注入表（@nudo:as / @nudo:replace）
