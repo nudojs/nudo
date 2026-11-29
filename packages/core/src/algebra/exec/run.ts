@@ -49,7 +49,19 @@ import { HOST_INTRINSIC_NAMES, HOST_INTRINSIC_SET } from "./transpile/intrinsics
 import { NAMESPACE_GLOBALS } from "./runtime/containers.ts";
 import { NudoUnsupportedError } from "./unsupported.ts";
 import { drainClassCollisions, beginClassEpoch } from "./class-registry.ts";
-import { noteModuleEntry, registerLiveImportRefresh, refreshLiveImports } from "./live-imports.ts";
+import {
+  type ImportProbe,
+  type ImportSlotTable,
+  addImportSlot,
+  beginImportObserve,
+  endImportObserve,
+  holdImportSlots,
+  liveExportGetter,
+  newImportSlotTable,
+  noteModuleEntry,
+  noteModuleLoad,
+  refreshLiveImports,
+} from "./live-imports.ts";
 import { errorTypeAbs, throwPayloadOf } from "./may-throw.ts";
 import { drainPromiseMicros, errorBrandAbs } from "../builtins.ts";
 import { sourceHasCjsExports, sourceHasEsmSyntax, sourceIsStrict } from "../format/code-text.ts";
@@ -161,34 +173,116 @@ export { RUNTIME_IMPORT_RE };
  * 标识符调用走 `$callNamed`（Abs 分支 → `$call(fn, args)`，exec/calls.ts:769），
  * `new` 走 `$new`（Abs 分支 → exec/class/declare.ts:565）。JS wrapper 只在
  * 「宿主 JS 侧需要一个真函数」时才有意义，本路径没有这种需求。
+ *
+ * 读取单一路径（readImportBinding）：初绑与刷新（live-imports.ts）都经它读
+ * 依赖导出表 ⇒ 同一绑定在任何时刻口径一致。读时开观察窗（beginImportObserve）：
+ * 窗内**第一条**导出槽原始读就是该绑定值的根源槽——直接导出即依赖 run 表槽
+ * 本身；再导出 getter（`export { a as b } from …` 发射为
+ * `() => __nudoBindImport(…)`）在窗内嵌套开自己的窗、下探到链根，各窗取
+ * 自己段的第一条，外层窗的第一条就是整条链的根。
  */
-function bindImport(
+function readImportBinding(
   modules: RunTranspiledOptions["modules"],
   spec: string,
   name: string,
-): unknown {
+): ImportProbe {
   const mod = modules?.[spec] as AbsModuleExports | undefined;
-  if (!mod) return unknown;
+  if (!mod) return NO_MODULE_PROBE;
   if (name === "default") {
     // Bug 282：默认导入的绑定值走 core 单一事实源（defaultImportBindingOf）——
     // CJS 互操作模块（env 模块：node:fs…）的 default = **模块对象本身**
     // （= 命名空间）⇒ 与同一模块的命名空间导入给出同一个类型；用户模块缺
     // default ⇒ 仍是 unknown（Bug 990 口径，不得回退到命名空间）。
-    const d = defaultImportBindingOf(mod);
-    if (typeof d === "function") return d;
-    return d as Abs;
+    if (!Object.hasOwn(mod, "default")) {
+      // 无自有 default 槽：互操作命名空间（live 名集，绑定后无需逐次刷新）
+      // 或 unknown（absent：装载中的占位表可能回填 default）。
+      const d = defaultImportBindingOf(mod);
+      return { value: d, probe: undefined, raw: undefined, absent: d === unknown, fixed: true };
+    }
+    const o = observedRead(() => defaultImportBindingOf(mod));
+    return { value: o.value, probe: o.probe, raw: o.raw, absent: false, fixed: false };
   }
   const named = (mod as AbsModuleExports).named;
-  const v = named?.[name];
-  if (v === undefined) {
-    const rec = (mod as Record<string, unknown>)[name];
-    if (typeof rec === "function") return rec;
-    // 缺名：unknown Abs（非 JS undefined）——re-export 走 __nudoExport 时留槽
-    return unknown;
+  const o = observedRead(() => named?.[name]);
+  if (o.value !== undefined) return { value: o.value, probe: o.probe, raw: o.raw, absent: false, fixed: false };
+  const rec = (mod as Record<string, unknown>)[name];
+  if (typeof rec === "function") {
+    return { value: rec, probe: undefined, raw: undefined, absent: false, fixed: false };
   }
-  if (typeof v === "function") return v;
-  return v as Abs;
+  // 缺名：unknown Abs（非 JS undefined）——re-export 走 __nudoExport 时留槽。
+  // 导出表存在而无此名 ⇒ absent（依赖装载中的空占位表 / 环内未回填）。
+  return {
+    value: unknown,
+    probe: undefined,
+    raw: undefined,
+    absent: named !== undefined && !Object.hasOwn(named, name),
+    fixed: false,
+  };
 }
+
+/** 窗内读一次的结果：值 + 根源槽（probe / raw）。 */
+type ObservedRead = { value: unknown; probe: (() => unknown) | undefined; raw: unknown };
+
+/** 在观察窗内读模块导出表。窗口必须在读取抛出时同样关闭（finally 对称）：
+ *  泄漏的窗口会让此后所有导出槽读都记进日志。 */
+function observedRead(read: () => unknown): ObservedRead {
+  const mark = beginImportObserve();
+  let closed = false;
+  try {
+    const value = read();
+    const o = endImportObserve(mark);
+    closed = true;
+    return { value, probe: o.probe, raw: o.raw };
+  } finally {
+    if (!closed) endImportObserve(mark);
+  }
+}
+
+/** 无模块表项：值 unknown、无从探测、不记 absent（表项不会事后出现）。 */
+const NO_MODULE_PROBE: ImportProbe = {
+  value: unknown,
+  probe: undefined,
+  raw: undefined,
+  absent: false,
+  fixed: false,
+};
+
+/** `import * as ns` / 互操作 default 的读取：值是 live 命名空间，导出名集在
+ *  首次非空时固定（ESM link-time 名集）；空表 / 无模块 ⇒ absent。 */
+function readNamespaceBinding(
+  modules: RunTranspiledOptions["modules"],
+  spec: string,
+): ImportProbe {
+  const mod = modules?.[spec] as AbsModuleExports | undefined;
+  const named = mod?.named;
+  const empty =
+    named === undefined || (Object.keys(named).length === 0 && mod?.default === undefined);
+  return { value: bindNamespace(modules, spec), probe: undefined, raw: undefined, absent: empty, fixed: true };
+}
+
+/**
+ * import 绑定的初绑（生成码 `let x = __nudoBindImport(spec, name, setter)` /
+ * `let ns = __nudoBindNamespace(spec, setter)`）：登记一个刷新 slot 并返回
+ * 绑定值。`setter` 写回模块作用域的 import 绑定；无 setter（副作用 import
+ * `void __nudoBindNamespace(spec)`、再导出 getter 里的读取）不登记。
+ */
+function bindImportSlot(
+  state: ImportSlotState,
+  read: () => ImportProbe,
+  setter: ((v: unknown) => void) | undefined,
+): unknown {
+  const p = read();
+  if (setter === undefined) return p.value;
+  return addImportSlot((state.table ??= newImportSlotTable()), read, setter, p);
+}
+
+/**
+ * 一次模块求值的 import 刷新面：slot 表（首个带 setter 的绑定时惰性建）。模块
+ * 体返回后由 run 结果（导出表）强持有并注册进弱引用注册表（Bug 456 口径，
+ * 见 live-imports.ts 文件头）。不经 runTranspiledInner 的低层单元（直接
+ * transpileStatement）的绑定仍进本求值的表，只是不注册（不刷新）。
+ */
+type ImportSlotState = { table: ImportSlotTable | undefined };
 
 /** `import * as ns`：整命名空间（named + default 槽）→ Abs 对象。
  *  ESM namespace 对象成员是 live binding（Bug ②）：`const N = U; mut(); N.x`
@@ -409,7 +503,6 @@ export const NUDO_HOST_ARG_NAMES: readonly string[] = [
   "__nudoModules",
   "__nudoBindImport",
   "__nudoBindNamespace",
-  "__nudoRegisterImportRefresh",
   "__nudoReplaces",
   "__nudoRequire",
   "__nudoRequireOptional",
@@ -418,6 +511,7 @@ export const NUDO_HOST_ARG_NAMES: readonly string[] = [
   "__nudoExportLazy",
   "__nudoExportStar",
   "__nudoExports",
+  "__nudoLiveExport",
 ];
 
 /**
@@ -624,16 +718,21 @@ function runTranspiledInner(
   // 调用期缺失 = 抛（原生 MODULE_NOT_FOUND ⇒ catch 臂是活代码）。
   let moduleLoading = true;
   const hostArgNames = NUDO_HOST_ARG_NAMES;
+  // 本模块求值的 import 刷新面（见 bindImportSlot / ImportSlotState）
+  const importSlotState: ImportSlotState = { table: undefined };
   const hostArgs = hostArgNames.map((n) => {
     if (n === "__nudoModules") return modules;
     if (n === "__nudoBindImport") {
-      return (spec: string, name: string) => bindImport(modules, spec, name);
+      return (spec: string, name: string, setter?: (v: unknown) => void) =>
+        bindImportSlot(
+          importSlotState,
+          () => readImportBinding(modules, spec, name),
+          setter,
+        );
     }
     if (n === "__nudoBindNamespace") {
-      return (spec: string) => bindNamespace(modules, spec);
-    }
-    if (n === "__nudoRegisterImportRefresh") {
-      return (fn: () => void) => registerLiveImportRefresh(fn);
+      return (spec: string, setter?: (v: unknown) => void) =>
+        bindImportSlot(importSlotState, () => readNamespaceBinding(modules, spec), setter);
     }
     if (n === "__nudoReplaces") return allInject;
     if (n === "__nudoRequire") {
@@ -686,6 +785,12 @@ function runTranspiledInner(
       };
     }
     if (n === "__nudoExports") return dynExports;
+    if (n === "__nudoLiveExport") {
+      // ESM live binding 的可观察面：导出槽 getter 经 live 包装，import 绑定
+      // 读取（readImportBinding）据此拿到依赖导出槽的原始读作探测读
+      // （live-imports.ts 观察窗）。
+      return (get: () => unknown) => liveExportGetter(get);
+    }
     return rtAllBindings()[n];
   });
 
@@ -711,12 +816,10 @@ function runTranspiledInner(
     // new Function SyntaxError ⇒ 整文件求值失败（fail-closed unknown ⇒
     // L2 门禁绿灯 exit 0）。口径：**模块级绑定优先**——撞名的注入跳过
     // （import 绑定的 mock 已在发射期改写为读 __nudoEnv 值，此处不再二次
-    // 注入；用户自己声明的同名顶层绑定胜出）。占用名 = 源顶层声明 / import
-    // 本地名 / CJS 前导 + 发射器条件绑定的 refresh keep 变量 + 上方已拼入的
-    // @nudo:replace / @nudo:as 注入绑定。
+    // （用户自己声明的同名顶层绑定胜出）。占用名 = 源顶层声明 / import 本地
+    // 名 / CJS 前导 + 上方已拼入的 @nudo:replace / @nudo:as 注入绑定。
     const occupied = new Set<string>([
       ...meta.declaredNames,
-      "__nudoRefreshKeep",
       ...injectNames,
     ]);
     // Bug 254：**绑定名合法性**是第二道门（与撞名同族、同一个拼接点）。
@@ -831,7 +934,7 @@ function runTranspiledInner(
         ]),
     "    const __nudoD = Object.getOwnPropertyDescriptor(__nudoExports, __nudoK);",
     "    if (__nudoD && __nudoD.enumerable) {",
-    "      if (__nudoD.get) __nudoSlot(__nudoK, __nudoD.get);",
+    "      if (__nudoD.get) __nudoSlot(__nudoK, __nudoLiveExport(__nudoD.get));",
     ...(hiddenFnNames.length === 0
       ? ["      else Object.defineProperty(__nudoRet, __nudoK, __nudoD);"]
       : [
@@ -843,7 +946,9 @@ function runTranspiledInner(
     "    }",
     "  }",
     `  Object.assign(__nudoRet, ${cjsMerge});`,
-    ...staticExportSlots.map((n) => `  __nudoSlot(${JSON.stringify(n)}, () => ${n});`),
+    ...staticExportSlots.map(
+      (n) => `  __nudoSlot(${JSON.stringify(n)}, __nudoLiveExport(() => ${n}));`,
+    ),
     "  return __nudoRet;",
     "})();",
   ].join("\n");
@@ -894,6 +999,9 @@ function runTranspiledInner(
       }
     }
     runBindings.set(result, bindings);
+    // import 刷新 slot 表由本 run 结果强持有（模块体返回后才有稳定的持有方；
+    // 见 live-imports.ts 文件头「存活口径」）
+    if (importSlotState.table !== undefined) holdImportSlots(result, importSlotState.table);
     // Bug 82：把本模块 strictness 记在导出表上（非枚举 Symbol）——
     // callTranspiledExportFull 调用导出函数体时据此恢复写门口径。
     try {
@@ -905,6 +1013,8 @@ function runTranspiledInner(
   } finally {
     // 模块装载完成 ⇒ 之后的 require 缺失按**调用期**语义抛（Bug 276）
     moduleLoading = false;
+    // 本模块的导出表就此定型（环内先求值的一侧绑定到的占位表现已回填）
+    noteModuleLoad();
     setEvalBindingSink(null);
     // 每次求值出口排空微队列：模块级 Promise.then 不得窜到后续文件的调用窗口
     drainPromiseMicros();

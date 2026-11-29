@@ -47,15 +47,13 @@ import {
 } from "./helpers.ts";
 import { isRuntimeOpName } from "./runtime-import.ts";
 
-/** 簿记调用（host 发射产物；非副作用，保留——live import 注册剥离会让
- *  analyze 模式丢失绑定刷新）。 */
+/** 簿记调用（host 发射产物；非副作用，保留）。 */
 const BOOKKEEPING_CALLS: ReadonlySet<string> = new Set([
   "__nudoExport",
   "__nudoExportLazy",
   "__nudoExportStar",
   "__nudoRecordBinding",
   "__nudoRecordAssign",
-  "__nudoRegisterImportRefresh",
 ]);
 
 /** 源形态危险全局裸调用（生成形态同样是未声明名的 `$callNamed`）。 */
