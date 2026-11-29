@@ -707,7 +707,7 @@ createEnvironment(parent?, bindings?)
 | <a id="sidecarclosurefingerprint"></a>`sidecarClosureFingerprint` | fn | 侧车及递归 .nudo 依赖闭包的内容指纹：`${hashSource(侧车)}\|路径=hash,…`。 | `sidecarClosureFingerprint( fromFile: string, opts: EffectiveContractOpts, ): string \| undefined` |
 | <a id="sidecarpathof"></a>`sidecarPathOf` | const | — | — |
 | <a id="simplifyterm"></a>`simplifyTerm` | fn | 常量折叠 + 简单代数化简 | `simplifyTerm(t: Term): Term` |
-| <a id="snapshotabs"></a>`snapshotAbs` | fn | deep-ish copy for snapshot（新对象，不是 env.vars 同一引用） | `snapshotAbs(a: Abs): Abs` |
+| <a id="snapshotabs"></a>`snapshotAbs` | fn | deep-ish copy for snapshot（新对象，不是 env.vars 同一引用）。 | `snapshotAbs(a: Abs): Abs` |
 | <a id="spread"></a>`spread` | fn | spread：base ⊕ over（右侧覆盖，不是 join） 未出现在 over 的 key 保留 base；over 的 key 覆盖。 | `spread(base: Abs, over: Abs): Abs` |
 | <a id="stricteqabs"></a>`strictEqAbs` | fn | 严格相等（Abs）：双字面量折叠；nullish 与 definitely-not-nullish → false。 | `strictEqAbs(a: Abs, b: Abs): boolean \| undefined` |
 | <a id="stringofsymbol"></a>`stringOfSymbol` | fn | String(sym) → SymbolDescriptiveString（原生不抛；隐式 ToString 才抛） | `stringOfSymbol(a: Abs): Abs` |

@@ -61,6 +61,28 @@
   上的私有名命中、需要 Babel `referencePaths` 的赋值目标改名、成员面。
 - var 提升未建模。
 
+### 2.4 检查引擎在自身源码上的成本（本批顺带定位；不属于本计划的三条边界）
+
+已落地（细节见 changeset）：类型注解展开有界并显式上屏；依赖图一次分析只组一次
+（单轮去重、指纹每路径至多哈希一次、每个依赖只解析一次）；live import 刷新只重读
+变化的绑定；AST 缓存按源码字符总量封顶。
+
+未闭环：
+
+- **结论仍随同进程的检查历史变化。** 叶子模块的会话实例跨分析复用，且会话命中排在
+  深度截断之前 ⇒ 同一文件作为第二个目标时少报 `nudo:module-depth`，深链模块反而
+  拿到精确类型；求值层的预算遥测（forks、个别调用环 INFO）同样随历史漂移。把深度
+  截断挪到会话查找之前能消除前者的序相关，但会改变单文件输出（多报 depth 警告、
+  深链模块退化为 unknown）⇒ 先决策依赖模块缓存的作用域（进程级还是分析级）。
+- **live import 刷新的探测读仍与存活绑定数成正比**（`exec/class/super.ts` 上约 5.6
+  亿次）。定向失效（导出槽写屏障 / 按被进入模块建索引）会漏掉经非导出回调的状态
+  变化，未做。
+- `inject-assembly.ts` 的 `composeEvalModules(source, filePath, { envNames })` 不传
+  `loadModule`，`tryEvalAbsRaw` / `tryEvalAbsFull` 也没有 loader 形参 ⇒ LSP 未保存
+  缓冲区在这两条路径上不可见。
+- `keepTs` 解析的 memo（`sourceTypeTablesOf`，16 项）与 `parseSource` 的 AST 缓存
+  不共享，仍是独立的一份。
+
 ## 3. 验证配方
 
 ```bash

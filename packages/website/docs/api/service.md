@@ -685,7 +685,7 @@ Includes the `@nudojs/service` (`src/index.ts`) face and public emit faces re-ex
 | <a id="collectevaldiagnostics"></a>`collectEvalDiagnostics` | fn | 静态收集 求值引擎诊断。 | `collectEvalDiagnostics( source: string, extraKnown?: Iterable<string>, filename?: string, ): EvalDiagnostics` |
 | <a id="collectevalreplacements"></a>`collectEvalReplacements` | fn | 收集 @nudo:replace + @nudo:as → transpile 注入表。 | `collectEvalReplacements( source: string, opts?: { diags?: DirectiveDiag[] }, ): EvalReplacements` |
 | <a id="collectloaddepcontents"></a>`collectLoadDepContents` | fn | — | `collectLoadDepContents( filePath: string, source: string, loadModule: (spec: string, fromFile: string) => string \| undefined, )` |
-| <a id="collectmissingexportissues"></a>`collectMissingExportIssues` | fn | named import / re-export 缺名 → missing-export issue。 | `collectMissingExportIssues( source: string, modules: Record<string, AbsModuleExports>, fromFile: string, ): AbsModuleLoadIssue[]` |
+| <a id="collectmissingexportissues"></a>`collectMissingExportIssues` | fn | named import / re-export 缺名 → missing-export issue。 | `collectMissingExportIssues( source: string, modules: Record<string, AbsModuleExports>, fromFile: string, ast?: (filename?: string) => File, ): AbsModuleLoadIssue[]` |
 | <a id="collectparambodyreadtypes"></a>`collectParamBodyReadTypes` | fn | 收集每个函数形参成员读取 + 用法推断类型。 | `collectParamBodyReadTypes(source: string): BodyReadTypes` |
 | <a id="collectparamcontracts"></a>`collectParamContracts` | fn | 收集每个函数形参的契约证据（quickfix 侧车发射面）： 数组方法接收者读 → `array(元素契约)`（元素 shape 由回调元素位 成员读合成）；纯成员读 → `shape(…)`；参数本体标量用法 → 叶子 DSL （`number()` 等）。无证据参数不进表（契约留 any 位）。 | `collectParamContracts(source: string): ParamContracts` |
 | <a id="collectskipreturns"></a>`collectSkipReturns` | fn | 每个带 `@nudo:skip` 的顶层函数 → 声明的返回 Abs；`null` = 未声明返回类型。 | `collectSkipReturns(source: string): Map<string, Abs \| null>` |
@@ -739,7 +739,7 @@ Includes the `@nudojs/service` (`src/index.ts`) face and public emit faces re-ex
 | <a id="dtsfunctionprojection"></a>`DtsFunctionProjection` | type | projectFunctionDts 的返回面：声明行 + 主签名参数位（unknown = 无证据） | `DtsFunctionProjection { lines: string[]; params: Array<{ name: string; type: string }>; exportName?: string; classMember?: { className: s...` |
 | <a id="dtsmoduleextras"></a>`DtsModuleExtras` | type | 模块面合成的**分析面补充证据**（函数入口之外的事实：模块级绑定 Abs）。 | `DtsModuleExtras { values?: ReadonlyMap<string, Abs>; }` |
 | <a id="dtsmoduleprojection"></a>`DtsModuleProjection` | type | 模块面 dts 投影结果 | `DtsModuleProjection { lines: string[]; params: Array<{ name: string; type: string }>; }` |
-| <a id="dtsmodulesurface"></a>`dtsModuleSurface` | fn | 模块导出面扫描（源文件 → 导出名表 + 类面 + 再导出语句）。 | `dtsModuleSurface(source: string): DtsModuleSurface` |
+| <a id="dtsmodulesurface"></a>`dtsModuleSurface` | fn | 模块导出面扫描（源文件 → 导出名表 + 类面 + 再导出语句）。 | `dtsModuleSurface(source: string, filePath?: string): DtsModuleSurface` |
 | <a id="dtsmodulesurface"></a>`DtsModuleSurface` | type | 模块导出面（导出名 → 本地绑定 + 类 / 值 / namespace / 导入）。 | `DtsModuleSurface { exportBindings: Map<string, string>; reexports: string[]; typeOnlyExportBindings?: Map<string, string>; classes: Map<s...` |
 | <a id="dtsvaluesurface"></a>`DtsValueSurface` | type | 模块级**值声明**面（BUG-190）：`export const/let/var` 与 TS `enum`。 | `DtsValueSurface { kind: "const" \| "let" \| "var" \| "enum"; enumMembers?: Array<{ name: string; init?: string }>; constEnum?: boolean; type...` |
 | <a id="emitcontract"></a>`emitContract` | fn | 单文件 emit：分析 → 逐目标投影/自检 → 组装侧车内容 →（非 dryRun）写盘。 | `emitContract( filePath: string, opts: EmitContractOpts, ): Promise<EmitContractResult>` |
@@ -804,7 +804,7 @@ Includes the `@nudojs/service` (`src/index.ts`) face and public emit faces re-ex
 | <a id="injectbindings"></a>`injectBindings` | fn | — | `injectBindings( source: string, bindings: TypeBinding[], )` |
 | <a id="insertcaseoptions"></a>`InsertCaseOptions` | type | 固化写回的宿主接线（BUG-055 / BUG-119）——全部可选： 缺省时行为与改前**逐字一致**（只认源码内指令契约、add 模式的整函数跳过）。 | `InsertCaseOptions = { filePath?: string; loadModule?: (spec: string, fromFile: string) => string \| undefined; autoBind?: boolean; project...` |
 | <a id="insertgeneratedcasedirectives"></a>`insertGeneratedCaseDirectives` | fn | 把 analysis 中的合成 case（source === "callsite"）固化为源码指令： 1. | `insertGeneratedCaseDirectives( source: string, analysis: AnalysisResult, opts: InsertCaseOptions = {}, ): EmitResult` |
-| <a id="isdeclaredreturnpublished"></a>`isDeclaredReturnPublished` | fn | 返回注解是否**按声明发布**（非类型谓词、引用的类型名在产物里全部可解析、 没有裸泛型引用）。 | `isDeclaredReturnPublished( fn: FunctionAnalysis, ctx?: DtsProjectionCtx, ): boolean` |
+| <a id="isdeclaredreturnpublished"></a>`isDeclaredReturnPublished` | fn | 返回注解是否**按声明发布**（非类型谓词、引用的类型名在产物里全部可解析、 没有缺必填类型实参的裸泛型引用）。 | `isDeclaredReturnPublished( fn: FunctionAnalysis, ctx?: DtsProjectionCtx, ): boolean` |
 | <a id="isenvtemplatepath"></a>`isEnvTemplatePath` | fn | watch 门禁：env 模板变更必须可被接收（即便扩展名不进 isNudoTargetPath） | `isEnvTemplatePath(path: string): boolean` |
 | <a id="isnudotargetpath"></a>`isNudoTargetPath` | fn | nudo 推断目标文件判定（纯扩展名规则，路径无需存在）。 | `isNudoTargetPath(path: string): boolean` |
 | <a id="isprojectconfigpath"></a>`isProjectConfigPath` | fn | — | `isProjectConfigPath(path: string): boolean` |
