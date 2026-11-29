@@ -60,22 +60,17 @@ export interface OpHygiene {
   readonly renames: ReadonlyMap<string, string>;
   /** 源 AST 占位名 → 原用户标识符（发射后文本还原用；空 = 无占位）。 */
   readonly placeholders: ReadonlyArray<readonly [placeholder: string, original: string]>;
-  /** 源名 → 占位名（无对应占位时原样返回）。供「从源名名单拼发射文本」的
-   *  调用方把名字换到占位空间（transpile.ts 的 live refresh 赋值文本）。 */
-  readonly phOf: (name: string) => string;
   /** 内部临时名避让集的补充（见 prepareOpHygiene），并入单元 opts.userIdents。 */
   readonly identImages: ReadonlySet<string>;
   /** 把源 AST 的占位名改回原名（发射完成 / 异常路径都必须调用）。 */
   readonly restoreAst: () => void;
 }
 
-const NO_RENAME: (name: string) => string = (name) => name;
 const NO_IMAGES: ReadonlySet<string> = new Set();
 const NOOP: () => void = () => {};
 const SOURCE_NAMES: OpHygiene = {
   renames: new Map(),
   placeholders: [],
-  phOf: NO_RENAME,
   identImages: NO_IMAGES,
   restoreAst: NOOP,
 };
@@ -330,7 +325,7 @@ export function prepareOpHygiene(
     renames.set(name, gen);
   }
   if (root === null) {
-    return { renames, placeholders: [], phOf: NO_RENAME, identImages: NO_IMAGES, restoreAst: NOOP };
+    return { renames, placeholders: [], identImages: NO_IMAGES, restoreAst: NOOP };
   }
   literalIdentWords(root, taken);
   const placeholders: Array<[string, string]> = [];
@@ -359,7 +354,6 @@ export function prepareOpHygiene(
   return {
     renames,
     placeholders,
-    phOf: (name) => toPlaceholder.get(name) ?? name,
     identImages,
     restoreAst: () => renameIdentsInPlace(root, back),
   };

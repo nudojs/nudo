@@ -17,13 +17,19 @@ import { lowerCjsExportAssignments, stripTypes } from "../strip-types.ts";
 
 /**
  * 会话内 AST 缓存上限。key 是完整 source——碰撞安全（SameValueZero），
- * 但每个条目都钉住一份源码文本，故 cap 必须远小于「随便缓存」：
- * 16 × 1MB ≈ 16MB 源码 key 上界（File 本体另计）。
+ * 但每个条目都钉住一份源码文本，故按**源码字符总量**封顶：16M 字符
+ * （≈ 16 × 1MB；File 本体另计），条数另设 256 的硬上限（防海量小片段）。
+ *
+ * 只按条数封顶（曾为 16 项）在一个依赖图就有七八十个模块的工程上持续
+ * 抖动：同一模块的几次解析互相淘汰，命中率的上界由「图里的文件数」决定。
  */
-const MAX_AST_CACHE = 16;
+const MAX_AST_CACHE_CHARS = 16_000_000;
+const MAX_AST_CACHE_ENTRIES = 256;
 /** Skip caching sources whose text alone would dominate session memory. */
 const MAX_AST_SOURCE_CHARS = 1_000_000;
 const astCache = new Map<string, File>();
+/** 缓存里全部键的字符数（键 = 前缀 + 完整源码）。 */
+let astCacheChars = 0;
 
 /**
  * 解析插件集（**按文件扩展名**选）。
@@ -80,6 +86,7 @@ function parseModeFor(filename: string | undefined): ParseMode {
 
 export function resetParseSourceCache(): void {
   astCache.clear();
+  astCacheChars = 0;
 }
 
 export function getParseSourceCacheSize(): number {
@@ -396,10 +403,13 @@ export function parseSource(
     return hit;
   }
   const ast = parseUncached(source, opts);
-  if (astCache.size >= MAX_AST_CACHE) {
-    const oldest = astCache.keys().next().value;
-    if (oldest !== undefined) astCache.delete(oldest);
-  }
   astCache.set(key, ast);
+  astCacheChars += key.length;
+  while (astCache.size > MAX_AST_CACHE_ENTRIES || astCacheChars > MAX_AST_CACHE_CHARS) {
+    const oldest = astCache.keys().next().value;
+    if (oldest === undefined) break;
+    astCache.delete(oldest);
+    astCacheChars -= oldest.length;
+  }
   return ast;
 }

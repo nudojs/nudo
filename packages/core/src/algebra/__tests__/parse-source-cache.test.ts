@@ -34,9 +34,15 @@ describe("parseSource AST LRU", () => {
   });
 
   it("LRU evicts oldest beyond cap", () => {
-    for (let i = 0; i < 20; i++) {
-      parseSource(`${SRC}// ${i}\n`);
+    const first = parseSource(`${SRC}// 0\n`);
+    let last: ReturnType<typeof parseSource> | undefined;
+    for (let i = 1; i < 270; i++) {
+      last = parseSource(`${SRC}// ${i}\n`);
     }
-    expect(getParseSourceCacheSize()).toBeLessThanOrEqual(16);
+    expect(getParseSourceCacheSize()).toBeLessThanOrEqual(256);
+    // 最老的已淘汰（重新解析得到新对象）；最新的仍在
+    expect(parseSource(`${SRC}// 0\n`)).not.toBe(first);
+    expect(last).toBeDefined();
+    expect(parseSource(`${SRC}// 269\n`)).toBe(last);
   });
 });
