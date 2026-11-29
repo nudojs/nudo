@@ -2926,6 +2926,26 @@ export const iterable = { [Symbol.iterator](): Iterator<number> { return (functi
     expect(dts).not.toContain("obj: { name: string }");
   });
 
+  it("对象成员函数的形参注解按原文发布（不经 Abs 往返）：Iterator / Date / readonly 数组 / 联合 / 具名接口", () => {
+    const dts = batchDts(
+      `interface Foo { a: string }
+export const o = {
+  m(x: Iterator<number>): Iterator<number> { throw new Error("x"); },
+  d(x: Date): Date { throw new Error("x"); },
+  ro(x: readonly number[]): readonly number[] { throw new Error("x"); },
+  u(x: string | null): string | null { throw new Error("x"); },
+  foo(x: Foo): Foo { throw new Error("x"); },
+};
+`,
+    );
+    expect(dts).toContain("m: (x: Iterator<number>) => Iterator<number>");
+    expect(dts).toContain("d: (x: Date) => Date");
+    expect(dts).toContain("ro: (x: readonly number[]) => readonly number[]");
+    expect(dts).toContain("u: (x: string | null) => string | null");
+    expect(dts).toContain("foo: (x: Foo) => Foo");
+    expect(dts).not.toContain("(x: unknown)");
+  });
+
   it("BUG-270 setter-only 用 setter 形参类型（对照：getter+setter）", () => {
     const dts = batchDts(
       `export const setterOnly = { set y(v: string) { void v; } };

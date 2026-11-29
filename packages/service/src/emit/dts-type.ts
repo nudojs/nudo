@@ -149,8 +149,10 @@ export type DtsTypeOpts = {
   typeVars?: ReadonlyMap<string, string>;
   /** 对象方法返回注解原文（应用在返回位；源码声明优先） */
   objectFnReturnOverrides?: ReadonlyMap<string, string>;
-  /** symbol 方法的返回注解原文（无 Abs 返回位时兜底） */
+  /** symbol 方法的返回注解原文（发布契约：按原文上屏，不经 Abs 往返） */
   symbolReturnOverrides?: ReadonlyMap<string, string>;
+  /** 对象成员函数里由源码注解填入的形参原文（成员键 → 形参位；源码声明优先） */
+  objectFnParamOverrides?: ReadonlyMap<string, ReadonlyArray<string | undefined>>;
   /** 用户符号键的源码名队列（按出现序消费，`{ [tag]: 1 }` ⇒ `[tag]`） */
   userSymbolKeys?: string[];
   /** 无法表达而丢弃的成员（符号键无源码名等）；调用方落台账。 */
@@ -469,15 +471,16 @@ function objectSlotOf(
       return null;
     }
     if (slot.value.shape.k === "fn") {
-      const fromAbs = slot.value.shape.returnType
-        ? dtsTypeOfAbs(slot.value.shape.returnType, opts)
-        : undefined;
+      // 与字符串键成员同一口径（BUG-271）：源码返回注解是发布契约，按**原文**
+      // 上屏，不经「注解 → Abs → 文本」的有损往返——`Iterator<number>` 的
+      // 结构化映射渲染回来是 `IterableIterator<unknown>`。无注解才渲染 Abs。
       const override = opts.symbolReturnOverrides?.get(k);
       const ret =
-        fromAbs ??
-        (override !== undefined
+        override !== undefined
           ? { kind: "annotated" as const, text: override }
-          : { kind: "unknown" as const });
+          : slot.value.shape.returnType
+            ? dtsTypeOfAbs(slot.value.shape.returnType, opts)
+            : { kind: "unknown" as const };
       return { key: sym, symbol: true, type: { kind: "fn", params: [], returnType: ret } };
     }
     return { key: sym, symbol: true, type: dtsTypeOfAbs(slot.value, opts) };
@@ -499,6 +502,17 @@ function objectSlotOf(
   }
   let t = contractLiteralDtsType(source) ?? dtsTypeOfAbs(source, opts);
   if (t.kind === "fn") {
+    // 形参位由源码注解填入的，按原文发布（不经 Abs 往返）
+    const paramOverride = opts.objectFnParamOverrides?.get(k);
+    if (paramOverride !== undefined) {
+      t = {
+        ...t,
+        params: t.params.map((p, i) => {
+          const text = paramOverride[i];
+          return text === undefined ? p : { ...p, type: { kind: "annotated" as const, text } };
+        }),
+      };
+    }
     const override = opts.objectFnReturnOverrides?.get(k);
     if (override !== undefined) {
       t = { ...t, returnType: { kind: "annotated", text: override } };

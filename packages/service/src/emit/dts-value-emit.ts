@@ -21,14 +21,17 @@ export type DtsValueEmitDeps = {
   absToType: (a: Abs) => string;
   /** 可变容器递归拓宽 */
   widen: (a: Abs) => Abs;
-  /** 对象字面量成员函数的源码注解叠加 */
+  /** 对象字面量成员函数的源码注解叠加（只补缺）+ 由注解填进的形参原文 */
   overlayAnnotations: (
     a: Abs,
     annotations: readonly DtsObjectFnAnnotation[] | undefined,
     surface: DtsModuleSurface,
     refs?: Set<string>,
     analyzedReturns?: ReadonlyMap<string, Abs>,
-  ) => Abs;
+  ) => {
+    abs: Abs;
+    paramAnnotations: ReadonlyMap<string, ReadonlyArray<string | undefined>>;
+  };
   /**
    * 值声明注解的放行判据：可按原文发布 ⇒ `{ text }`（引用到、要由产物补声明
    * 的名字记进 `refs`）；否则 `{ drop }`（原因，台账用）
@@ -45,6 +48,7 @@ export type DtsValueEmitDeps = {
       userSymbolKeys?: readonly string[];
       objectFnReturnOverrides?: ReadonlyMap<string, string>;
       symbolReturnOverrides?: ReadonlyMap<string, string>;
+      objectFnParamOverrides?: ReadonlyMap<string, ReadonlyArray<string | undefined>>;
     },
     fn: () => T,
   ) => T;
@@ -134,14 +138,16 @@ export function dtsValueDeclarations(
       // 的字面量精度也丢了）⇒ 只走既有的顶层 widen + readonly 渲染。
       //
       // BUG-157：对象字面量成员函数的形参 / 返回注解叠加进 Abs（只补缺）。
-      const withMemberAnnotations = (a: Abs): Abs =>
-        deps.overlayAnnotations(
-          a,
-          value.fnMemberAnnotations,
-          surface,
-          annotationRefs,
-          analyzedMemberReturns,
-        );
+      // 由注解填进的形参位连同原文一起带出：渲染面按原文发布（不经 Abs 往返）。
+      const overlaid = abs
+        ? deps.overlayAnnotations(
+            abs,
+            value.fnMemberAnnotations,
+            surface,
+            annotationRefs,
+            analyzedMemberReturns,
+          )
+        : undefined;
       // BUG-236：symbol 方法的返回注解走上下文旁路
       const symbolReturns = new Map<string, string>();
       // BUG-271：普通对象方法的返回注解（`Promise<number>` / 具名别名 /
@@ -158,7 +164,7 @@ export function dtsValueDeclarations(
       // `"abc"`）；`let` / `var` 仍拓宽。`as const` 完全不拓宽（冻结声明）。
       const renderAbs = (): string => {
         if (!abs) return value.typeText ?? "unknown";
-        const annotated = withMemberAnnotations(abs);
+        const annotated = overlaid?.abs ?? abs;
         if (value.asConst) return deps.absToType(annotated);
         if (
           value.literalConst === true &&
@@ -177,6 +183,9 @@ export function dtsValueDeclarations(
               : {}),
             ...(objectReturns.size > 0 ? { objectFnReturnOverrides: objectReturns } : {}),
             ...(symbolReturns.size > 0 ? { symbolReturnOverrides: symbolReturns } : {}),
+            ...(overlaid !== undefined && overlaid.paramAnnotations.size > 0
+              ? { objectFnParamOverrides: overlaid.paramAnnotations }
+              : {}),
           },
           renderAbs,
         );

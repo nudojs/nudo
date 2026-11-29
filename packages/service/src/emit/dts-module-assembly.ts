@@ -612,20 +612,34 @@ function collectBrandAbs(
   }
 }
 
+/** 对象字面量成员函数注解叠加的结果：叠加后的 Abs + 由注解填进的形参原文。 */
+type ObjectFnAnnotationOverlay = {
+  abs: Abs;
+  /**
+   * 成员键 → 形参位 → 注解原文（该位的 Abs 形参域**由这条注解填入**时才有条目）。
+   * 渲染面按原文发布这些位（`objectFnParamOverrides`）：注解 → Abs → 文本的往返
+   * 是有损的（`Iterator<number>` 的结构化映射渲染回来是 `IterableIterator<unknown>`）。
+   */
+  paramAnnotations: ReadonlyMap<string, ReadonlyArray<string | undefined>>;
+};
+
+const NO_PARAM_ANNOTATIONS: ReadonlyMap<string, ReadonlyArray<string | undefined>> = new Map();
+
 function overlayObjectFnAnnotations(
   a: Abs,
   annotations: readonly DtsObjectFnAnnotation[] | undefined,
   surface: DtsModuleSurface,
   refs?: Set<string>,
   analyzedReturns?: ReadonlyMap<string, Abs>,
-): Abs {
+): ObjectFnAnnotationOverlay {
   // BUG-256：即使没有任何函数注解，也要走访问器实体化（getter-only 的
   // `readonly` 是访问器表的事实，与注解无关）。
-  if (a.shape.k !== "obj") return a;
+  if (a.shape.k !== "obj") return { abs: a, paramAnnotations: NO_PARAM_ANNOTATIONS };
   // 注解判据的作用域（模块面的名字；这里叠加的都是**模块级**值的成员函数，
   // 没有外层类型形参）
   const scope = moduleAnnotationScope(surface);
   const slots: Record<string, (typeof a.shape.slots)[string]> = { ...a.shape.slots };
+  const paramAnnotations = new Map<string, Array<string | undefined>>();
   // BUG-235：本函数会造**新 Abs 身份**，而访问器侧表按对象身份键控 ⇒ 新对象
   // 再也查不到 getter，下游 `slotAbsOf` 落回 `$lit(void 0)` 占位槽，把 getter
   // 读域发布成 exact `undefined`（`{ m(a: number): string; g: undefined }`）。
@@ -684,8 +698,8 @@ function overlayObjectFnAnnotations(
     const slot = slots[head];
     if (!slot || slot.value.shape.k !== "obj") continue;
     const nested = overlayObjectFnAnnotations(slot.value, list, surface, refs, analyzedReturns);
-    if (nested !== slot.value) {
-      slots[head] = { ...slot, value: nested };
+    if (nested.abs !== slot.value) {
+      slots[head] = { ...slot, value: nested.abs };
       changed = true;
     }
   }
@@ -707,11 +721,15 @@ function overlayObjectFnAnnotations(
     if (fn.shape.k !== "fn") continue;
     const paramTypes = [...(fn.shape.paramTypes ?? [])];
     let fnChanged = false;
+    const filled: Array<string | undefined> = [];
     ann.paramTypes.forEach((text, i) => {
       if (paramTypes[i] !== undefined || text === undefined) return;
       // rest 位必须是数组类型（与 `tsParamAnnotation` 同一判据）
       if (ann.rest[i] === true && !isArrayTypeText(text)) return;
       if (safeValueAnnotation(text, scope, refs).drop !== undefined) return;
+      // 注解可发布 ⇒ 原文上屏。形参域 Abs 只是证据面：映射不出 Abs 的注解
+      // （联合 / 具名接口）不填 Abs，但仍按原文发布。
+      filled[i] = text;
       const shape = tsAnnotationShape(text);
       if (!shape) return;
       paramTypes[i] = makeAbs(shape, undefined, undefined, "path");
@@ -736,6 +754,7 @@ function overlayObjectFnAnnotations(
         fnChanged = true;
       }
     }
+    if (filled.some((text) => text !== undefined)) paramAnnotations.set(ann.key, filled);
     if (!fnChanged) continue;
     slots[ann.key] = {
       ...slot,
@@ -746,7 +765,10 @@ function overlayObjectFnAnnotations(
     };
     changed = true;
   }
-  return changed ? { ...a, shape: { ...a.shape, slots } } : a;
+  return {
+    abs: changed ? { ...a, shape: { ...a.shape, slots } } : a,
+    paramAnnotations,
+  };
 }
 
 /** brand 实例形状 → 字段声明（排除方法名——方法进类体，不进字段） */
