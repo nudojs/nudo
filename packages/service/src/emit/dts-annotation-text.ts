@@ -66,7 +66,8 @@ export interface AnnotationScope {
   resolves(name: string, valuePosition?: boolean): boolean;
   /**
    * 裸引用 `name` 是否缺必填类型实参（`class Box<T>` 的 `Box`；`Box<string>`
-   * 不算）。形参事实不可知（内建泛型 / 读不到的导入）⇒ false。
+   * 不算；限定名记完整路径 `N.Box`）。形参事实不可知（内建泛型 / 读不到的
+   * 导入）⇒ false。
    */
   requiresTypeArgs(name: string): boolean;
   /**
@@ -113,7 +114,10 @@ export function withTypeParams(base: AnnotationScope, names: readonly string[]):
 
 /**
  * `name` 的声明类型形参事实：本地声明 → 被导入模块的导出面（一跳）。
- * 不可知（内建 / 读不到的导入 / 没有形参）⇒ undefined。
+ * 限定名（`N.Box` / `M.Triple`）同样走这张表：本地 namespace 成员按完整路径
+ * 登记（`dts-surface-module.ts`）；根是 namespace 导入（`import * as M`）时到
+ * 目标模块面按剩余路径找。
+ * 不可知（内建泛型 / 读不到的导入 / 没有形参）⇒ undefined。
  */
 export function declaredTypeParamsOf(
   surface: DtsModuleSurface,
@@ -121,6 +125,8 @@ export function declaredTypeParamsOf(
 ): readonly TsTypeParamInfo[] | undefined {
   const own = surface.declaredTypeParams?.get(name);
   if (own !== undefined) return own;
+  const dot = name.indexOf(".");
+  if (dot > 0) return qualifiedImportedTypeParamsOf(surface, name, dot);
   const imp = surface.imports?.get(name);
   if (imp === undefined || surface.importedSurfaceOf === undefined) return undefined;
   const target = surface.importedSurfaceOf(imp.specifier);
@@ -129,6 +135,21 @@ export function declaredTypeParamsOf(
   const exported = imp.kind === "default" ? "default" : imp.importedName ?? name;
   const local = target.exportBindings.get(exported) ?? exported;
   return target.declaredTypeParams?.get(local);
+}
+
+/**
+ * `M.Triple` / `M.A.B`：根 `M` 是 namespace 导入 ⇒ 目标模块面里按剩余路径找
+ * （顶层成员 `Triple` 是目标的本地名；嵌套 `A.B` 由目标的 namespace 成员登记
+ * 给）。根不是 namespace 导入 / 读不到 ⇒ undefined。
+ */
+function qualifiedImportedTypeParamsOf(
+  surface: DtsModuleSurface,
+  name: string,
+  dot: number,
+): readonly TsTypeParamInfo[] | undefined {
+  const specifier = surface.namespaceImports?.get(name.slice(0, dot));
+  if (specifier === undefined || surface.importedSurfaceOf === undefined) return undefined;
+  return surface.importedSurfaceOf(specifier)?.declaredTypeParams?.get(name.slice(dot + 1));
 }
 
 /**
@@ -174,7 +195,7 @@ export function moduleAnnotationScope(
 export type AnnotationDrop =
   /** 引用了产物里不存在的名字 */
   | { readonly kind: "unresolved"; readonly name: string }
-  /** 裸引用了带必填类型形参的泛型（`make(): Box` 而 `class Box<T>`） */
+  /** 裸引用了带必填类型形参的泛型（`make(): Box` 而 `class Box<T>`；限定名 `(): N.Box` 记完整路径） */
   | { readonly kind: "bare-generic"; readonly name: string }
   /** 文本不是合法的类型语法 */
   | { readonly kind: "unparseable" }
@@ -218,8 +239,10 @@ export function annotationVerdict(
     unresolvedIn(refs.typeRefs, false);
   if (!drop && refs.unsupported) drop = { kind: "unsupported" };
   if (!drop) {
-    for (const name of refs.typeRefs) {
-      if (!refs.bareRefs.has(name)) continue;
+    // 裸引用（`Box` / 限定名 `N.Box`）逐个判：缺必填类型实参 ⇒ 不可发布
+    // （TS2314）。形参事实由 scope 对模块面查（`requiresTypeArgs`），非限定的
+    // 本地声明与限定的 namespace 成员（`N.Box`）同一条规则。
+    for (const name of refs.bareRefs) {
       if (scope.requiresTypeArgs(name)) {
         drop = { kind: "bare-generic", name };
         break;

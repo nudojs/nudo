@@ -254,6 +254,89 @@ function namespaceMemberLines(
   }
 }
 
+/**
+ * namespace 体里算**成员**的声明节点：`export` 的声明本体；ambient 体
+ * （`declare namespace`）的成员在 TS 里隐式导出 ⇒ 全收（BUG-462）。普通
+ * namespace 仍只收 `export` 成员。成员行（`namespaceMembersOf`）与成员的
+ * 类型形参事实（`noteNamespaceTypeParams`）共用这一份规则。
+ */
+function namespaceMemberStatements(
+  decl: SurfaceNode,
+  index?: ReturnType<typeof buildSemanticIndex>,
+): SurfaceNode[] {
+  const body = decl.body as SurfaceNode | undefined;
+  const ambient = (decl as { declare?: boolean }).declare === true;
+  const indexedNodes =
+    index && typeof decl.start === "number"
+      ? index.namespaceBodyNodes.get(decl.start)
+      : undefined;
+  const stmts =
+    (indexedNodes as SurfaceNode[] | undefined) ?? (body?.body as SurfaceNode[] | undefined) ?? [];
+  const out: SurfaceNode[] = [];
+  for (const stmt of stmts) {
+    if (stmt.type === "ExportNamedDeclaration") {
+      const d = stmt.declaration as SurfaceNode | null | undefined;
+      if (d) out.push(d);
+      continue;
+    }
+    if (ambient) out.push(stmt as SurfaceNode);
+  }
+  return out;
+}
+
+/**
+ * namespace 声明的路径名：`namespace N` → `N`；`namespace A.B`（Babel 记
+ * `TSQualifiedName` id）→ `A.B`；非绑定名（`declare module "pkg"`）⇒ undefined。
+ */
+function namespacePathOf(id: SurfaceNode | undefined): string | undefined {
+  if (!id) return undefined;
+  if (id.type === "TSQualifiedName") {
+    const left = namespacePathOf(id.left as SurfaceNode | undefined);
+    const right = namespacePathOf(id.right as SurfaceNode | undefined);
+    return left && right ? `${left}.${right}` : undefined;
+  }
+  return surfaceName(id);
+}
+
+/**
+ * namespace 成员里**类型声明**的类型形参事实（`N.Box` / `A.B.T`）：按完整路径
+ * 登记（`register`），注解写 `(): N.Box` 而声明是 `interface Box<T>` 时，
+ * `declaredTypeParamsOf` 走与本地 `class Box<T>` 同一条「缺必填类型实参」规则
+ * （TS2314 ⇒ dropped 台账）。没有类型形参的成员不登记（与非泛型声明同口径：
+ * 事实未知 / 不缺实参 ⇒ 不拦）。`namespace A.B { … }` 的尾段挂在嵌套
+ * `TSModuleDeclaration` 上，路径随之延长。
+ */
+function noteNamespaceTypeParams(
+  decl: SurfaceNode,
+  source: string,
+  index: ReturnType<typeof buildSemanticIndex> | undefined,
+  path: string,
+  register: (key: string, params: readonly TsTypeParamInfo[]) => void,
+): void {
+  const body = decl.body as SurfaceNode | undefined;
+  if (body?.type === "TSModuleDeclaration") {
+    const nested = namespacePathOf(body.id as SurfaceNode | undefined);
+    if (nested) noteNamespaceTypeParams(body, source, index, `${path}.${nested}`, register);
+    return;
+  }
+  for (const d of namespaceMemberStatements(decl, index)) {
+    const name = namespacePathOf(d.id as SurfaceNode | undefined);
+    if (!name) continue;
+    if (d.type === "TSModuleDeclaration") {
+      noteNamespaceTypeParams(d, source, index, `${path}.${name}`, register);
+      continue;
+    }
+    if (
+      d.type === "TSInterfaceDeclaration" ||
+      d.type === "TSTypeAliasDeclaration" ||
+      d.type === "ClassDeclaration"
+    ) {
+      const params = tsTypeParamsOfNode(d, source);
+      if (params !== undefined && params.length > 0) register(`${path}.${name}`, params);
+    }
+  }
+}
+
 /** namespace 体 → 成员行（`namespace A.B` 的尾段挂在嵌套 TSModuleDeclaration 上） */
 export function namespaceMembersOf(
   decl: SurfaceNode,
@@ -270,22 +353,7 @@ export function namespaceMembersOf(
       `}`,
     ];
   }
-  const out: string[] = [];
-  // BUG-462：ambient namespace（`declare namespace`）的成员在 TS 里隐式导出；
-  // 普通 namespace 仍只收 `export` 成员。
-  const ambient = (decl as { declare?: boolean }).declare === true;
-  const indexedNodes =
-    index && typeof decl.start === "number"
-      ? index.namespaceBodyNodes.get(decl.start)
-      : undefined;
-  for (const stmt of (indexedNodes as SurfaceNode[] | undefined) ?? (body?.body as SurfaceNode[] | undefined) ?? []) {
-    if (stmt.type === "ExportNamedDeclaration") {
-      out.push(...namespaceMemberLines(stmt.declaration as SurfaceNode | null | undefined, source));
-      continue;
-    }
-    if (ambient) out.push(...namespaceMemberLines(stmt as SurfaceNode, source));
-  }
-  return out;
+  return namespaceMemberStatements(decl, index).flatMap((d) => namespaceMemberLines(d, source));
 }
 
 /**
@@ -422,6 +490,14 @@ export function dtsModuleSurface(source: string, filePath?: string): DtsModuleSu
   }
 
   /**
+   * `declare global { … }`（全局增强）：裸 `TSModuleDeclaration`，`kind: "global"`
+   * 或无 id 名——不是绑定，不进任何路径命名空间。
+   */
+  const isGlobalAugmentation = (n: SurfaceNode): boolean =>
+    n.kind === "global" ||
+    n.global === true ||
+    (n.declare === true && surfaceName(n.id as SurfaceNode | undefined) === "global");
+  /**
    * 声明的类型形参事实（本地名 → 形参表）。类在这里登记；接口 / 别名 / 函数在
    * 各自的扫描处登记。注解里的裸引用（`(): Box` 而 `class Box<T>`）缺不缺必填
    * 实参、brand 的裸类名补什么占位实参，都按它判。
@@ -431,6 +507,15 @@ export function dtsModuleSurface(source: string, filePath?: string): DtsModuleSu
   for (const [id, decl] of classDecls) {
     const params = tsTypeParamsOfNode(decl, source);
     if (params !== undefined && params.length > 0) declaredTypeParams.set(id, params);
+  }
+  // namespace 成员的类型声明按完整路径登记（`N.Box` / `A.B.T`）：导出的与未导出的
+  // namespace 块都登记——注解 `(): N.Box` 的裸引用要到声明处看形参（TS2314）。
+  // `declare global` / `declare module "pkg"`（非绑定名）不在路径命名空间里，跳过。
+  for (const stmt of body) {
+    const d = (stmt.declaration as SurfaceNode | null | undefined) ?? stmt;
+    if (d.type !== "TSModuleDeclaration" || isGlobalAugmentation(d)) continue;
+    const path = namespacePathOf(d.id as SurfaceNode | undefined);
+    if (path) noteNamespaceTypeParams(d, source, semanticIndex, path, (k, p) => declaredTypeParams.set(k, p));
   }
 
   // ── 导入面（Bug 233：brand 类名来自别的模块 ⇒ 产物里要能解析那个名字）──
@@ -1097,10 +1182,6 @@ export function dtsModuleSurface(source: string, filePath?: string): DtsModuleSu
   // 是同形事实）⇒ 这里同口径原文镜像。`declare namespace NodeJS { … }` 这类
   // ambient 命名空间增强同样是裸 `TSModuleDeclaration`（`declare: true`），
   // 同一条通道落地（否则整块丢；成员多寡不影响，切的是整条语句）。
-  const isGlobalAugmentation = (n: SurfaceNode): boolean =>
-    n.kind === "global" ||
-    n.global === true ||
-    (n.declare === true && surfaceName(n.id as SurfaceNode | undefined) === "global");
   for (const stmt of body) {
     if (stmt.type !== "TSModuleDeclaration") continue;
     if (!isGlobalAugmentation(stmt) && stmt.declare !== true) continue;

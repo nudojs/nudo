@@ -612,6 +612,84 @@ make();
     ).toBe(true);
   });
 
+  it("限定名同一条规则：`(): N.Box`（本地 namespace）、`(): M.Triple`（`import * as M`）、`(): M.D.Deep` 的裸引用缺必填实参 ⇒ 台账点名完整路径 + 回落观测；形参全带默认值 / 实参写全 / 非泛型成员照发", () => {
+    const files = {
+      "dep.ts": `export interface Triple<X> { x: X }
+export interface Wid<W = number> { w: W }
+export namespace D { export interface Deep<Z> { z: Z } }
+`,
+      "mod.ts": `namespace N { export interface Box<T> { v: T } }
+namespace Q { export interface Def<T = number> { v: T } }
+export class Merge<T> { t: T = null as any; }
+namespace Merge { export interface Plain { p: 1 } }
+import * as M from "./dep.js";
+export function g(): N.Box { return { v: 1 }; }
+g();
+export function k(): M.Triple { return { x: 1 }; }
+k();
+export function deep(): M.D.Deep { return { z: 1 }; }
+deep();
+export function wid(): M.Wid { return { w: 1 }; }
+wid();
+export function withDefault(): Q.Def { return { v: 1 }; }
+withDefault();
+export function typed(): N.Box<string> { return { v: "s" }; }
+typed();
+export function merged(): Merge.Plain { return { p: 1 }; }
+merged();
+export function bareRoot(): Merge { return new Merge(); }
+bareRoot();
+export function field(b: N.Box): void {}
+field({ v: 1 });
+`,
+    };
+    const dts = moduleDtsOfFiles(files);
+    // 改前：限定名根本不进「裸引用」事实 ⇒ `N.Box` / `M.Triple` / `M.D.Deep` 按原文
+    // 落进产物（消费端 TS2314），台账无行。改后点名完整路径、回落观测。
+    expect(dts).toContain(bareGenericLedger("g", "N.Box"));
+    expect(dts).toContain("export declare function g(): { v: number };");
+    expect(dts).toContain(bareGenericLedger("k", "M.Triple"));
+    expect(dts).toContain("export declare function k(): { x: number };");
+    expect(dts).toContain(bareGenericLedger("deep", "M.D.Deep"));
+    expect(dts).toContain("export declare function deep(): { z: number };");
+    // 形参位同一条规则（台账位点 `field.b`，无「(return type)」后缀）
+    expect(dts).toContain(
+      "nudo:dropped-type-annotation field.b: N.Box — bare reference to a generic type with required type arguments (falls back to the observed type)",
+    );
+    expect(dts).not.toMatch(/\): (N\.Box|M\.Triple|M\.D\.Deep)\b(?![<\w])/);
+    // 形参全带默认值 / 实参写全 / 非泛型的 namespace 成员 ⇒ 照原文发布
+    expect(dts).toContain("export declare function wid(): M.Wid;");
+    expect(dts).toContain("export declare function withDefault(): Q.Def;");
+    expect(dts).toContain("export declare function typed(): N.Box<string>;");
+    expect(dts).toContain("export declare function merged(): Merge.Plain;");
+    expect(dts).not.toMatch(/dropped-type-annotation (wid|withDefault|typed|merged)\b/);
+    // 类与 namespace 的声明合并：`Merge.Plain` 不是裸泛型——根 `Merge<T>` 自己的
+    // 形参不连坐；非限定裸引用 `(): Merge` 仍按同一条规则判
+    expect(dts).toContain(bareGenericLedger("bareRoot", "Merge"));
+    expect(dts).not.toMatch(/bareRoot\(\): Merge;/);
+    // 对照 tsc：同一份源码只有三处裸限定名（+ 形参位一处）与一处裸 `Merge` 是 TS2314
+    const tsc = tscNoEmit(files, ESM_SOURCE);
+    expect(tsc.stderr).toMatch(/error TS2314: Generic type 'Box<T>' requires 1 type argument\(s\)\./);
+    expect(tsc.stderr).toMatch(/error TS2314: Generic type 'Triple<X>' requires 1 type argument\(s\)\./);
+    expect(tsc.stderr).toMatch(/error TS2314: Generic type 'Deep<Z>' requires 1 type argument\(s\)\./);
+    expect(tsc.stderr.match(/error TS\d+/g)).toHaveLength(5);
+  });
+
+  it("字段位的限定名走同一条规则：`q: N.Box`（`namespace N { export interface Box<T> }`）落台账（field type）、点名完整路径", () => {
+    const dts = moduleDts(
+      `namespace N { export interface Box<T> { v: T } }
+export default class Holder {
+  q: N.Box;
+  constructor() { this.q = { v: 1 }; }
+}
+`,
+    );
+    expect(dts).not.toMatch(/q: N.Box;/);
+    expect(dts).toContain(
+      "nudo:dropped-type-annotation Holder.q: N.Box (field type) — bare reference to a generic type with required type arguments (falls back to the observed type)",
+    );
+  });
+
   it("读不到的导入（裸包说明符）形参事实不可知 ⇒ 裸引用按原文发布（不猜它缺不缺实参）", () => {
     const dts = moduleDts(
       `import { Box } from "some-pkg";
