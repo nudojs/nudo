@@ -149,8 +149,9 @@ export function nodeAnnotationText(
  * 类型实参）。私有类型名（`Hidden` / 未导入名）落进 .d.ts 会 TS2304 ⇒ 回落
  * `unknown`（与模块级注解的安全降级同口径）。
  *
- * 给没有台账通道的位置用（类字段 / 访问器 / 索引签名 / `implements`）：
- * 不可发布 = 没有可用注解，只回落不记账。
+ * 给没有台账通道的位置用（访问器 / 索引签名 / `implements` / 类面扫描里的
+ * 方法返回位与形参位 / 私有字段）：不可发布 = 没有可用注解，只回落不记账。
+ * 类字段走 `safeValueAnnotation`（要拿 `drop` 落台账）。
  */
 export function safeFieldTypeAnnotation(
   text: string | undefined,
@@ -164,6 +165,7 @@ export function safeFieldTypeAnnotation(
  * BUG-130：模块级值声明注解的放行判据（与形参 / 字段同一份，见
  * `dts-annotation-text.ts`）。不可按原文发布 ⇒ 不采用（回落观测），并给出
  * 原因（台账用）；可发布 ⇒ 注解引用到、要由产物补声明的名字记进 `refs`。
+ * 类字段的源码注解（`scanClassSurface`）也从这里拿 `drop` 落台账。
  */
 export function safeValueAnnotation(
   text: string,

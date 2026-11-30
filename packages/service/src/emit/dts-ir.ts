@@ -9,6 +9,7 @@
  * 这不是完整 IR；后续 module / class / return 面按同一方向迁移。
  */
 import type { TsTypeParamInfo } from "@nudojs/core/internal";
+import type { DroppedAnnotation } from "./dts-annotation-text.ts";
 
 /** 参数位（渲染前的中间形态）。 */
 export type DtsParam = {
@@ -214,6 +215,12 @@ export interface DtsClassFieldSurface {
   isAbstract?: boolean;
   /** well-known symbol 键（`[Symbol.iterator]` ⇒ `@@iterator`）；发射还原括号形态 */
   symbolKey?: boolean;
+  /**
+   * 源码写了、但按原文立不住的字段注解（台账条目，见 `dts-annotation-text.ts`）：
+   * `type` 是回落类型（初始化器形状 / `unknown`），发射时在该字段声明前落
+   * `nudo:dropped-type-annotation` 行——与返回位同一份台账。
+   */
+  droppedAnnotation?: DroppedAnnotation;
 }
 
 /** 类方法声明面（实例 / static 共用）。 */

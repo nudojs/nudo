@@ -8,6 +8,7 @@
 import { leqAbs } from "@nudojs/core";
 import { absTypeForTsTypeText, sanitizeCommentText } from "@nudojs/core/internal";
 import { WELL_KNOWN_SYMBOLS } from "./dts-type.ts";
+import { droppedAnnotationLine } from "./dts-annotation-text.ts";
 import type {
   DtsClassFieldSurface,
   DtsClassMethodSurface,
@@ -119,6 +120,16 @@ export function classMethodDeclLines(
       .join(", ");
     return `${prefix}${st}${key}${sig.typeParams ?? ""}(${params}): ${sig.returnType ?? "unknown"};`;
   });
+}
+
+/**
+ * 类字段声明行：字段面上挂着不可发布的源码注解（`droppedAnnotation`）时，先落
+ * 台账行再落声明（与返回位同一份台账：`// nudo:dropped-type-annotation C.x: Hidden
+ * (field type) — …`，声明里的类型是回落结果）。
+ */
+export function classFieldDeclLines(f: DtsClassFieldSurface, prefix: string): string[] {
+  const decl = `${prefix}${memberKeyText(f.name, f.symbolKey)}${f.optional ? "?" : ""}: ${f.type};`;
+  return f.droppedAnnotation === undefined ? [decl] : [droppedAnnotationLine(f.droppedAnnotation), decl];
 }
 
 /**
@@ -276,9 +287,7 @@ export function dtsClassDeclaration(
     body.push(...classMethodDeclLines({ ...m, returnType: ret }, { static: true, prefix }));
   }
   for (const f of cls?.staticFields ?? []) {
-    body.push(
-      `${staticFieldPrefix(f)}${memberKeyText(f.name, f.symbolKey)}${f.optional ? "?" : ""}: ${f.type};`,
-    );
+    body.push(...classFieldDeclLines(f, staticFieldPrefix(f)));
   }
   for (const a of cls?.accessors ?? []) {
     const acc = a.accessibility ? `${a.accessibility} ` : "";
@@ -293,9 +302,7 @@ export function dtsClassDeclaration(
   }
   for (const f of fields) {
     if (methodNames.has(f.name)) continue;
-    body.push(
-      `${fieldPrefix(f)}${memberKeyText(f.name, f.symbolKey)}${f.optional ? "?" : ""}: ${f.type};`,
-    );
+    body.push(...classFieldDeclLines(f, fieldPrefix(f)));
   }
   const typeParams = cls?.typeParams ?? [];
   const typeParamsText =

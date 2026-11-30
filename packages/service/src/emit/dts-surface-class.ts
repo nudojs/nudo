@@ -19,6 +19,7 @@ import {
   builtinAnnotationScope,
   withTypeParams,
   type AnnotationScope,
+  type DroppedAnnotation,
 } from "./dts-annotation-text.ts";
 import {
   literalConstKeysOf,
@@ -35,6 +36,7 @@ import {
 import {
   nodeAnnotationText,
   safeFieldTypeAnnotation,
+  safeValueAnnotation,
   surfaceName,
   surfaceQualifiedName,
   surfaceSlice,
@@ -136,12 +138,17 @@ export function coalesceClassMethodOverloads(list: DtsClassMethodSurface[]): voi
  * `dts-annotation-text.ts`），类级与方法级类型形参在扫描里叠加。只有可发布的
  * 超类 / `implements` / 索引签名才进产物（`extends Unknown` 会产出 TS2304）；
  * 不可发布的注解 = 没有可用注解，该位置回落观测。
+ *
+ * `className`：台账位点前缀（普查名的类名）。**字段**注解不可发布时不静默
+ * 丢弃——与返回位同一判据、同一台账（`C.x (field type)`），条目挂在字段面上
+ * （`DtsClassFieldSurface.droppedAnnotation`），发射时落在该字段声明之前。
  */
 export function scanClassSurface(
   decl: SurfaceNode,
   scope: AnnotationScope = builtinAnnotationScope,
   source?: string,
   memberNodes?: readonly SurfaceNode[],
+  className?: string,
 ): DtsClassMemberSurface {
   // Phase 3：类成员面由 `SemanticIndex.classBodyNodes` 提供（源码序）；
   // 未传时回退源码节点，供 namespace 内嵌套类等未索引路径使用。
@@ -257,10 +264,31 @@ export function scanClassSurface(
     const name = surfaceName(mem.key as SurfaceNode | undefined);
     return name !== undefined ? { name } : undefined;
   };
-  const fieldAnnotation = (mem: SurfaceNode): string | undefined =>
-    // 与形参注解走同一「可解析」判据（本地类 / interface·type / 导入名 / 内建，
-    // 加上本类自己的类型形参）；具体名字面由调用方注入。
-    safeFieldTypeAnnotation(nodeAnnotationText(mem, source), classScope);
+  /**
+   * 字段位注解的发布裁决：与返回位 / 形参位 / 值声明同一判据（`annotationVerdict`，
+   * 经 `safeValueAnnotation`；本地类 / interface·type / 导入名 / 内建，加上本类
+   * 自己的类型形参——具体名字面由调用方注入）。不可发布 ⇒ `text` 缺省（该位
+   * 回落初始化器形状 / `unknown`）并给出台账条目，不静默丢弃。
+   */
+  const fieldAnnotation = (
+    mem: SurfaceNode,
+    key: string,
+  ): { text?: string; dropped?: DroppedAnnotation } => {
+    const text = nodeAnnotationText(mem, source);
+    if (text === undefined) return {};
+    const safe = safeValueAnnotation(text, classScope);
+    if (safe.drop === undefined) return { text: safe.text };
+    return {
+      dropped: {
+        site: className === undefined ? key : `${className}.${key}`,
+        position: "field type",
+        drop: safe.drop,
+        text,
+      },
+    };
+  };
+  const withDrop = (ann: { dropped?: DroppedAnnotation }): { droppedAnnotation?: DroppedAnnotation } =>
+    ann.dropped === undefined ? {} : { droppedAnnotation: ann.dropped };
 
   const addField = (
     name: string,
@@ -271,13 +299,13 @@ export function scanClassSurface(
     if (fieldNames.has(name)) {
       // BUG-434：构造器 `this.v = …` 可能先于字段声明登记（源码序）；
       // 真正的字段声明带注解，必须覆盖先到的观测条目。
-      const ann = fieldAnnotation(mem);
-      if (ann !== undefined) {
-        const idx = instanceFields.findIndex((f) => f.name === name);
+      const ann = fieldAnnotation(mem, name);
+      const idx = instanceFields.findIndex((f) => f.name === name);
+      if (ann.text !== undefined) {
         if (idx >= 0) {
           instanceFields[idx] = {
             name,
-            type: classFieldType(init, ann, source, classScope, mem.readonly === true),
+            type: classFieldType(init, ann.text, source, classScope, mem.readonly === true),
             ...(mem.readonly === true ? { readonly: true } : {}),
             ...(accessibilityOf(mem) ? { accessibility: accessibilityOf(mem) } : {}),
             ...(mem.abstract === true ? { isAbstract: true } : {}),
@@ -285,20 +313,25 @@ export function scanClassSurface(
             ...(symbolKey === true ? { symbolKey: true } : {}),
           };
         }
+      } else if (idx >= 0 && ann.dropped !== undefined) {
+        // 注解立不住 ⇒ 观测条目保留为该位的类型，台账照落
+        instanceFields[idx] = { ...instanceFields[idx]!, ...withDrop(ann) };
       }
       return;
     }
     fieldNames.add(name);
+    const ann = fieldAnnotation(mem, name);
     instanceFields.push({
       name,
       // Bug 44：有初始化器看形状，没有则取源码类型注解（不是 `unknown`）。
       type: classFieldType(
         init,
-        fieldAnnotation(mem),
+        ann.text,
         source,
         classScope,
         mem.readonly === true,
       ),
+      ...withDrop(ann),
       // Bug 77 / 86：readonly 与访问修饰符保真。
       ...(mem.readonly === true ? { readonly: true } : {}),
       ...(accessibilityOf(mem) ? { accessibility: accessibilityOf(mem) } : {}),
@@ -311,15 +344,17 @@ export function scanClassSurface(
   const addStaticField = (name: string, mem: SurfaceNode, symbolKey?: boolean): void => {
     if (staticFieldNames.has(name)) return;
     staticFieldNames.add(name);
+    const ann = fieldAnnotation(mem, name);
     staticFields.push({
       name,
       type: classFieldType(
         mem.value as SurfaceNode | undefined,
-        fieldAnnotation(mem),
+        ann.text,
         source,
         classScope,
         mem.readonly === true,
       ),
+      ...withDrop(ann),
       ...(mem.readonly === true ? { readonly: true } : {}),
       ...(mem.optional === true ? { optional: true } : {}),
       ...(accessibilityOf(mem) ? { accessibility: accessibilityOf(mem) } : {}),
@@ -341,18 +376,21 @@ export function scanClassSurface(
       init = inner.right as SurfaceNode | undefined;
       inner = inner.left as SurfaceNode | undefined;
     }
+    if (!inner) return;
     const name = surfaceName(inner);
     if (!name || fieldNames.has(name)) return;
     fieldNames.add(name);
+    const ann = fieldAnnotation(inner, name);
     instanceFields.push({
       name,
       type: classFieldType(
         init,
-        safeFieldTypeAnnotation(nodeAnnotationText(inner, source), classScope),
+        ann.text,
         source,
         classScope,
         readonly,
       ),
+      ...withDrop(ann),
       ...(readonly ? { readonly: true } : {}),
       ...(accessibility ? { accessibility } : {}),
       // BUG-229：`constructor(public z?: string)` 的 `?` 挂在形参自身
@@ -435,11 +473,12 @@ export function scanClassSurface(
         const pk = mem.key as { id?: { name?: string }; name?: string } | undefined;
         const pname = pk?.id?.name ?? pk?.name;
         if (pname) {
+          // 私有字段本身不进公开面（无「回落」可言）⇒ 不记账，只取可发布的注解
           privateFields.push({
             name: pname,
             type: classFieldType(
               mem.value as SurfaceNode | undefined,
-              fieldAnnotation(mem),
+              safeFieldTypeAnnotation(nodeAnnotationText(mem, source), classScope),
               source,
               classScope,
               mem.readonly === true,

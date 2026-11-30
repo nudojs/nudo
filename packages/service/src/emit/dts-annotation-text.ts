@@ -257,10 +257,10 @@ export function typeParamNamesOfClause(clause: string | undefined): string[] {
  * 被丢弃的注解（台账的一条）。
  */
 export interface DroppedAnnotation {
-  /** 位点：普查名 `f` / `C.m`；形参位是 `f.x`；值声明是本地名 */
+  /** 位点：普查名 `f` / `C.m`；形参位是 `f.x`；值声明是本地名；类字段是 `C.x` */
   readonly site: string;
-  /** 接收者 / 返回谓词 / 返回类型；形参位与值声明不标 */
-  readonly position?: "this receiver" | "return predicate" | "return type";
+  /** 接收者 / 返回谓词 / 返回类型 / 字段类型；形参位与值声明不标 */
+  readonly position?: "this receiver" | "return predicate" | "return type" | "field type";
   readonly drop: AnnotationDrop;
   /** 注解原文（解析不了 / 结构不支持时靠它定位；按名字判的不需要） */
   readonly text?: string;

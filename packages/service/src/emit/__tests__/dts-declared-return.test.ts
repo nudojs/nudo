@@ -339,6 +339,111 @@ c.contracted();
   });
 });
 
+describe("类字段注解不可发布 ⇒ 同一份 dropped 台账（field type）", () => {
+  /**
+   * 改前：类字段的源码注解经 `safeFieldTypeAnnotation` 静默丢弃（`x: Hidden`
+   * 发成 `x: number`，产物里没有任何说明），而同一个类里 `m(): Hidden` 的返回
+   * 注解有 `nudo:dropped-type-annotation C.m: Hidden (return type)` 行。现在
+   * 字段位走同一判据（`annotationVerdict`）、同一台账：条目挂在字段面上，发射
+   * 时落在该字段声明之前。
+   */
+  const fieldLedger = (site: string, name: string): string =>
+    `nudo:dropped-type-annotation ${site}: ${name} (field type) — type not declared in this module (falls back to the observed type)`;
+
+  it("实例字段 / 静态字段 / 构造器参数属性：台账行紧挨字段声明，类型是回落结果", () => {
+    const dts = moduleDts(
+      `export class C {
+  x: Hidden = 1;
+  static s: Missing = 2;
+  constructor(public p: Nope) {}
+  m(): Hidden { return 1; }
+}
+const c = new C(1);
+c.m();
+`,
+    );
+    // 未声明的名字只出现在台账行里（不进任何类型位）
+    const mentions = dts.split("\n").filter((l) => /\b(Hidden|Missing|Nope)\b/.test(l));
+    expect(mentions.length).toBe(4);
+    for (const l of mentions) expect(l).toContain("nudo:dropped-type-annotation");
+    expect(dts).toContain("x: number;");
+    expect(dts).toContain("static s: number;");
+    expect(dts).toContain("p: unknown;");
+    // 位点是普查名 `C.x`（与返回位的 `C.m` 同一套命名），行落在类体内、字段声明之前
+    for (const [line, decl] of [
+      [fieldLedger("C.x", "Hidden"), "x: number;"],
+      [fieldLedger("C.s", "Missing"), "static s: number;"],
+      [fieldLedger("C.p", "Nope"), "p: unknown;"],
+    ] as const) {
+      const at = dts.indexOf(line);
+      expect(at, line).toBeGreaterThan(-1);
+      const declAt = dts.indexOf(decl, at);
+      expect(declAt, decl).toBeGreaterThan(at);
+      expect(dts.slice(at + line.length, declAt).trim(), "台账行与声明之间只有声明").toBe("");
+    }
+    // 返回位照旧（同一份台账的既有条目）
+    expect(dts).toContain("nudo:dropped-type-annotation C.m: Hidden (return type)");
+    expect(dts.match(/nudo:dropped-type-annotation/g)?.length).toBe(4);
+  });
+
+  it("裸泛型引用（`class Box<T>` 的字段 `bare: Box`，TS2314）同样落台账", () => {
+    const dts = moduleDts(
+      `export default class Box<T> {
+  v: T;
+  bare: Box;
+  constructor(v) { this.v = v; this.bare = this; }
+}
+`,
+    );
+    expect(dts).toContain("v: T;");
+    expect(dts).not.toMatch(/bare: Box;/);
+    expect(dts).toContain(
+      "nudo:dropped-type-annotation Box.bare: Box (field type) — bare reference to a generic type with required type arguments (falls back to the observed type)",
+    );
+  });
+
+  it("对照：可发布的字段注解（类型形参 / 导入名 / 内建）原样发布、零台账，产物可编译", () => {
+    const dts = moduleDtsOfFiles({
+      "base.ts": "export interface Opts { retries: number }\n",
+      "mod.ts": `import type { Opts } from "./base.js";
+type Local = { a: 1 };
+export class C<T> {
+  opts: Opts;
+  local: Local;
+  when: Date;
+  generic(x: T) { return x; }
+  constructor(opts) { this.opts = opts; }
+}
+`,
+    });
+    expect(dts).toContain("opts: Opts;");
+    expect(dts).toContain("local: Local;");
+    expect(dts).toContain("when: Date;");
+    expect(dts).not.toContain("nudo:dropped-type-annotation");
+    const check = tscNoEmit({
+      "base.d.ts": "export interface Opts { retries: number }\n",
+      "mod.d.ts": dts.replace(/^\/\/ nudo-export-module: .*$/m, ""),
+    });
+    expect(check.ok, check.stderr).toBe(true);
+  });
+
+  it("私有字段不进公开面（无回落可言）⇒ 不记账；注解立不住时先登记的观测条目保留并记账", () => {
+    const dts = moduleDts(
+      `export class C {
+  #priv: Nope = 1;
+  constructor() { this.late = 1; }
+  late: Missing;
+}
+`,
+    );
+    expect(dts).toContain("#private;");
+    expect(dts).not.toContain("C.#priv");
+    expect(dts).toContain("late: number;");
+    expect(dts).toContain(fieldLedger("C.late", "Missing"));
+    expect(dts.match(/nudo:dropped-type-annotation/g)?.length).toBe(1);
+  });
+});
+
 describe("注解按原文立不住的另一种：裸泛型引用（TS2314）", () => {
   /** 裸泛型引用的 dropped 台账行（冒号后点名那一个泛型名）。 */
   const bareGenericLedger = (site: string, name: string): string =>

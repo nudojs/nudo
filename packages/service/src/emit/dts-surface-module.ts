@@ -9,6 +9,7 @@ import { buildSemanticIndex, tsTypeParamsOfNode } from "@nudojs/core/internal";
 import type { TsTypeParamInfo } from "@nudojs/core/internal";
 import { isJsBindingIdent } from "@nudojs/core/internal";
 import {
+  classFieldDeclLines,
   classMethodDeclLines,
   fieldPrefix,
   memberKeyText,
@@ -96,7 +97,7 @@ function surfaceNamespaceParam(
 function namespaceClassLines(decl: SurfaceNode, source: string): string[] {
   const name = surfaceName(decl.id as SurfaceNode | undefined);
   if (!name) return [];
-  const scanned = scanClassSurface(decl, namespaceMemberScope, source);
+  const scanned = scanClassSurface(decl, namespaceMemberScope, source, undefined, name);
   const lines: string[] = [];
   // BUG-031：`export class C extends Base` 的 extends 子句此前整条丢掉 ⇒
   // 消费方拿不到基类成员（TS2339），产物与源码形态不符。类型形参同理。
@@ -137,9 +138,7 @@ function namespaceClassLines(decl: SurfaceNode, source: string): string[] {
     lines.push(...classMethodDeclLines(m, { static: true, prefix }));
   }
   for (const f of scanned.staticFields ?? []) {
-    lines.push(
-      `${staticFieldPrefix(f)}${memberKeyText(f.name, f.symbolKey)}${f.optional ? "?" : ""}: ${f.type};`,
-    );
+    lines.push(...classFieldDeclLines(f, staticFieldPrefix(f)));
   }
   for (const a of scanned.accessors ?? []) {
     const st = a.isStatic ? "static " : "";
@@ -151,9 +150,7 @@ function namespaceClassLines(decl: SurfaceNode, source: string): string[] {
     );
   }
   for (const f of scanned.instanceFields ?? []) {
-    lines.push(
-      `${fieldPrefix(f)}${memberKeyText(f.name, f.symbolKey)}${f.optional ? "?" : ""}: ${f.type};`,
-    );
+    lines.push(...classFieldDeclLines(f, fieldPrefix(f)));
   }
   const header =
     superName !== undefined
@@ -1301,6 +1298,7 @@ export function dtsModuleSurface(source: string, filePath?: string): DtsModuleSu
       moduleAnnotationScope(surface, classDecls),
       source,
       memberNodes as SurfaceNode[] | undefined,
+      local,
     );
     // BUG-193：类方法的默认值证据挂到模块面（分析面签名 `C.m` 的形参位兜底）
     for (const m of [...scanned.instanceMethods, ...scanned.staticMethods]) {
