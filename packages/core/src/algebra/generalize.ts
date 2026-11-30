@@ -3168,91 +3168,16 @@ function formatPoly(
 }
 
 /**
- * 列出源码中的顶层入口名。
- * 解 export default / export const 箭头与函数表达式，**并展开类**（构造器面
- * `Box` + 实例方法 `Box.get`）——`check` 的签名表本来就把这两类算作 fn，观察面
- * 不能只认顶层 FunctionDeclaration。
- * 本函数不登记入口：入口名（含完整 CJS 面）由语义索引登记
- * （`scan/semantic-index.ts`，只依赖 @babel/types 与成员键工具，与本文件无环）。
+ * 列出源码中的入口名（`check --abs` / `test --abs` 观察面的候选表）。
+ *
+ * 语义索引入口表的名字投影（`scan/semantic-index.ts` 的 `SemanticIndex.entries`，
+ * 登记序 = 签名序）：这里没有登记规则——顶层函数 / 函数值 / 类（构造器面 `Box` +
+ * 方法 `Box.m`）/ 匿名默认导出函数 / CJS 出口槽与对象成员 / 解构绑定都由索引
+ * 一处裁定，观察面与 `check` 的签名表因此同源同序。访问器、构造器与不能静态
+ * 定名的计算键不在入口表里，这里也就没有它们的 `C.x`。
  */
 export function listFunctionNames(source: string): string[] {
-  const file = babelParse(source);
-  const names: string[] = [];
-  const push = (n: string | undefined): void => {
-    if (n && !names.includes(n)) names.push(n);
-  };
-  const walk = (decl: Node | null | undefined, stmtType: string): void => {
-    if (!decl) return;
-    if (decl.type === "FunctionDeclaration") {
-      const id = (decl as { id?: { name?: string } }).id;
-      if (id?.name) push(id.name);
-      else if (stmtType === "ExportDefaultDeclaration") push("default");
-      return;
-    }
-    if (decl.type === "VariableDeclaration") {
-      for (const d of (decl as { declarations: Array<{ id?: Node; init?: Node }> }).declarations) {
-        if (
-          d.id?.type === "Identifier" &&
-          d.init &&
-          (d.init.type === "ArrowFunctionExpression" ||
-            d.init.type === "FunctionExpression")
-        ) {
-          push((d.id as { name: string }).name);
-        }
-      }
-      return;
-    }
-    // BUG-098：类与类方法整面曾是 `--abs` 的盲区（class-only 文件直接
-    // `Function not found` + exit 1，而同一次运行的门禁打印 `OK · 2 fn`）。
-    if (decl.type === "ClassDeclaration" || decl.type === "ClassExpression") {
-      const id = (decl as { id?: { name?: string } }).id;
-      const className = id?.name ?? (stmtType === "ExportDefaultDeclaration" ? "default" : undefined);
-      if (!className) return;
-      push(className); // 构造器面（签名表里的 `Box(…) => Box`）
-      const body = (decl as { body?: { body?: Node[] } }).body?.body ?? [];
-      for (const raw of body) {
-        const m = raw as {
-          type?: string;
-          kind?: string;
-          computed?: boolean;
-          static?: boolean;
-          key?: { type?: string; name?: string; value?: string };
-        };
-        if (
-          m.type !== "ClassMethod" &&
-          m.type !== "MethodDefinition" &&
-          m.type !== "TSDeclareMethod" &&
-          m.type !== "ObjectMethod"
-        ) {
-          continue;
-        }
-        // 访问器（get/set）没有签名表条目（签名面只收构造器面与方法）⇒
-        // 列名不得虚构 `C.x`（`--abs` 会按名单取一个不存在的函数）。
-        if (m.computed === true || m.kind === "constructor" || m.kind === "get" || m.kind === "set") {
-          continue;
-        }
-        const key = m.key?.type === "Identifier" ? m.key.name : m.key?.value;
-        if (key) push(`${className}.${key}`);
-      }
-      return;
-    }
-    if (decl.type === "ArrowFunctionExpression" || decl.type === "FunctionExpression") {
-      push("default");
-    }
-  };
-  for (const stmt of file.program.body) {
-    if (stmt.type === "FunctionDeclaration" || stmt.type === "VariableDeclaration") {
-      walk(stmt as Node, stmt.type);
-      continue;
-    }
-    if (
-      stmt.type === "ExportNamedDeclaration" ||
-      stmt.type === "ExportDefaultDeclaration"
-    ) {
-      walk((stmt as { declaration?: Node }).declaration, stmt.type);
-    }
-  }
-  return names;
+  return [...buildSemanticIndex(babelParse(source)).entries];
 }
 
 /**
