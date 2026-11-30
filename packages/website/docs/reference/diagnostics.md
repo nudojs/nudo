@@ -524,7 +524,7 @@ Module load chain too deep (depth N > M max): a.js -> b.js -> …
 (loading truncated, deeper modules typed as unknown)
 ```
 
-**Fix:** the chain exceeds the loader depth budget — flatten re-export hops or raise the budget.
+**Only when the embedder sets a depth limit.** The CLI and the language server do not bound load-chain depth: a chain is followed to its end and only an import cycle stops loading (reported as `nudo:module-cycle`). This diagnostic appears when a host passes `AbsGraphOptions.maxDepth` to `evalAbsModuleGraph`; the limit is the host's, so there is no project-level setting to raise. Why the default is unbounded: a chain's depth is the longest path *from one entry* to a module, not a property of the module. With a bound, whether a module is typed precisely or as `unknown` depends on which file was checked first in the same process. **Warning.**
 
 Context: [nudo check](../guides/check.md#what-it-checks)
 

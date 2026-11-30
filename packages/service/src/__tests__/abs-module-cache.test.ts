@@ -155,7 +155,38 @@ describe("abs module session cache", () => {
     expect(g5.issues.some((i) => i.kind === "cycle")).toBe(false);
   });
 
-  it("会话命中先于深度截断（既有口径）：命中不递归装载 ⇒ 不截断、不报 depth", () => {
+  it("缺省不按深度截断：深链完整求值，结论不随会话缓存的冷热（进程历史）变化", () => {
+    const dir = setup({
+      "a.js": `import { b } from "./b.js";\nexport const a = b;\n`,
+      "b.js": `import { c } from "./c.js";\nexport const b = c;\n`,
+      "c.js": `export const c = 3;\n`,
+    });
+    const deep = `import { a } from "./a.js";\nexport function go() { return a; }`;
+    const shallow = `import { c } from "./c.js";\nexport function go() { return c; }`;
+    const depths = (g: { issues: { kind: string; label: string }[] }) =>
+      g.issues.filter((i) => i.kind === "depth").map((i) => i.label);
+    const cExports = (g: ReturnType<typeof evalAbsModuleGraph>) =>
+      [...g.byPath.entries()].find(([k]) => k.endsWith("/c.js"))![1];
+    // 冷走：e → a(1) → b(2) → c(3)。旧默认上限 16 之外一层的链在这里截断、
+    // 深链模块退化成空导出表——装载链的深度是「入口到该模块的最长路径」，不是
+    // 模块自身的属性，同一个模块换个入口就完整。
+    const cold = evalAbsModuleGraph(deep, join(dir, "e.js"));
+    expect(depths(cold)).toEqual([]);
+    expect(formatShape(cExports(cold).named.c!)).toBe("3");
+    // 先以浅链把 c 装进会话缓存，再走同一条深链：冷走与热走同一结论。
+    clearAbsModuleCache();
+    evalAbsModuleGraph(shallow, join(dir, "shallow.js"));
+    expect(getAbsModuleCacheSize()).toBe(1);
+    const warm = evalAbsModuleGraph(deep, join(dir, "e.js"));
+    expect(depths(warm)).toEqual([]);
+    expect(formatShape(cExports(warm).named.c!)).toBe("3");
+    // 非有限数的显式上限 = 缺省（不截断）
+    clearAbsModuleCache();
+    const inf = evalAbsModuleGraph(deep, join(dir, "e.js"), { maxDepth: Number.POSITIVE_INFINITY });
+    expect(depths(inf)).toEqual([]);
+  });
+
+  it("显式 maxDepth 仍截断：会话命中先于深度截断（命中不递归装载 ⇒ 不截断、不报 depth）", () => {
     const dir = setup({
       "a.js": `import { b } from "./b.js";\nexport const a = b;\n`,
       "b.js": `import { c } from "./c.js";\nexport const b = c;\n`,
@@ -172,9 +203,8 @@ describe("abs module session cache", () => {
     expect(depths(cold)).toEqual(["c.js"]);
     expect(Object.keys(cExports(cold).named)).toEqual([]);
     // 另一入口把 c 以浅链装进会话缓存，再走同一条深链：c 命中（不递归）⇒ 不
-    // 截断、导出完整。已知后果：深度诊断随缓存冷热（进程历史）而变——基线既有
-    // 口径，单轮去重类改动不动它；要改须连同多文件顺序对拍一起评估（反过来
-    // 「深度先于命中」会让热走多出 depth 诊断、深链模块退化为 unknown）。
+    // 截断、导出完整。显式上限是调用方自己设的界：已知后果是深度诊断随缓存
+    // 冷热而变——这正是缺省不再截断的原因（见上一用例）。
     clearAbsModuleCache();
     evalAbsModuleGraph(shallow, join(dir, "shallow.js"), { maxDepth: 2 });
     expect(getAbsModuleCacheSize()).toBe(1);

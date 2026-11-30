@@ -519,7 +519,7 @@ Module load chain too deep (depth N > M max): a.js -> b.js -> …
 (loading truncated, deeper modules typed as unknown)
 ```
 
-**修复：** 链超过装载深度预算——扁平化 re-export 跳数或调高预算。
+**仅当宿主自己设了深度上限时出现。** CLI 与语言服务器不限制装载链深度：链会走到头，只有 import 环才会终止装载（报为 `nudo:module-cycle`）。本诊断在宿主向 `evalAbsModuleGraph` 传入 `AbsGraphOptions.maxDepth` 时出现；上限是宿主设的，没有可以调高的项目级配置。缺省不截断的原因：链的深度是**某个入口到该模块的最长路径**，不是模块自身的属性——有上限时，一个模块是被精确求值还是退化成 `unknown`，取决于同一进程里先检查了哪个文件。**warning**。
 
 Context: [nudo check](../guides/check.md#what-it-checks)
 
