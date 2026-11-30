@@ -211,6 +211,17 @@ export type AbsGraphOptions = {
   loadModule?: AbsLoadModule;
   seedVars?: Record<string, Abs>;
   seedFns?: Record<string, { params: string[]; body: Node; async?: boolean }>;
+  /**
+   * 装载链深度上限；缺省 / 非有限数 = 不按深度截断，只靠环检测终止。
+   *
+   * 默认不截断的原因：装载链的深度是**入口到该模块的最长路径**，不是模块
+   * 自身的属性。截断让「一个模块能不能被完整求值」取决于谁先导入它——
+   * nudo 自身源码的链最长 17 层，恰好压在旧的默认上限 16 之外一层，于是
+   * 单独检查一个文件时报几十条 `nudo:module-depth`、深链模块的类型退化成
+   * unknown；而同一进程里只要先检查过一个把该模块以更短链装进来的文件，
+   * 第二个文件就一条都不报、类型反而精确。环由 `loading` 上的检测终止，
+   * 每个模块一轮只求值一次，深度本身不产生重复工作。
+   */
   maxDepth?: number;
 };
 
@@ -837,7 +848,8 @@ export function evalAbsModuleGraph(
   // 条目自身按 loader 内容复核；缺省（默认 loader）保持 stat 快路径（见
   // evalDep 命中段）——注意判据是 opts 而非 load（load 恒为函数）。
   const customLoad = opts.loadModule;
-  const maxDepth = opts.maxDepth ?? 16;
+  // 缺省不按深度截断（见 AbsGraphOptions.maxDepth）：Infinity 使 `depth > maxDepth` 恒假。
+  const maxDepth = opts.maxDepth !== undefined && Number.isFinite(opts.maxDepth) ? opts.maxDepth : Number.POSITIVE_INFINITY;
   const cache = new Map<string, AbsModuleExports>();
   const loading: string[] = [];
   const issues: AbsModuleLoadIssue[] = [];
