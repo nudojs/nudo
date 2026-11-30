@@ -12,7 +12,15 @@ import { $objAccessor, lookupObjAccessor, migrateAccessors } from "./accessors.t
 import { getFnImpl, isAbsApplyResult } from "./abs-fn.ts";
 import { recordMayThrow, formatThrowsAbs, errorTypeAbs } from "./diagnostics/may-throw.ts";
 import { NudoThrow } from "./diagnostics/nudo-throw.ts";
-import { enterCall, exitCall, callBudgetKey, stableCallId, truncatedAbs } from "./call-budget.ts";
+import {
+  MAX_UNION_WIDTH,
+  enterCall,
+  exitCall,
+  callBudgetKey,
+  noteUnionWidthTruncation,
+  stableCallId,
+  truncatedAbs,
+} from "./call-budget.ts";
 import { classInstanceInnerOf, getEvalClass } from "./exec/class-registry.ts";
 
 /**
@@ -832,6 +840,14 @@ export function makeSum(a: Abs, b: Abs): Abs {
     if (samePrimLit) {
       return abs(first.shape, undefined, undefined, "path");
     }
+  }
+  // 联合宽度上限：成员各不相同的宽联合超过 MAX_UNION_WIDTH 个 ⇒ 整体放宽为
+  // unknown#opaque（fail-closed，与 fork 截断同一形态）并上报
+  // nudo:union-truncated。同 prim 字面量枚举已在上面收成 path；此前这里没有
+  // 上限，指数增长的联合一路涨到宿主 `push(...members)` 的实参上限才停。
+  if (members.length > MAX_UNION_WIDTH) {
+    noteUnionWidthTruncation(members.length);
+    return truncatedAbs();
   }
   return {
     shape: { k: "sum", members },

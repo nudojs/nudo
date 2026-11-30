@@ -312,6 +312,12 @@ export type AbsBudgetStats = {
   cycleTruncated: boolean;
   /** 循环迭代预算截断（#loop-iterations；maxIters/硬上限，非调用预算） */
   loopTruncated: boolean;
+  /** 联合宽度预算截断（单个值域的成员数超过 MAX_UNION_WIDTH；非调用预算） */
+  unionTruncated: boolean;
+  /** 触发宽度上限时观测到的最大联合宽度（未触发 = 0） */
+  unions: number;
+  /** 联合宽度上限（固定，不可调） */
+  maxUnions: number;
   /** 调用截断原因集合（A+B；稳定排序，进 JSON） */
   reasons: AbsTruncationReason[];
   /** A 路径（enterCall 抽象调用）本轮截断原因——上屏归因用（与合并集 reasons 分流） */
@@ -354,12 +360,20 @@ export function getAbsCallBudgetStats(): AbsBudgetStats {
     maxForks: _evalForkBudgetLimit,
     callTruncated: a.callTruncated,
     forkTruncated: _evalForkTruncNoted,
-    truncated: a.callTruncated || (b?.callTruncated ?? false) || _evalForkTruncNoted || _loopTruncated,
+    truncated:
+      a.callTruncated ||
+      (b?.callTruncated ?? false) ||
+      _evalForkTruncNoted ||
+      _loopTruncated ||
+      _unionTruncNoted,
     evalCalls: b?.calls ?? 0,
     maxEvalCalls: b?.maxCalls ?? MAX_TOTAL_CALLS,
     evalCallTruncated: b?.callTruncated ?? false,
     cycleTruncated: a.cycleTruncated || (b?.cycleTruncated ?? false),
     loopTruncated: _loopTruncated,
+    unionTruncated: _unionTruncNoted,
+    unions: _maxUnionWidth,
+    maxUnions: MAX_UNION_WIDTH,
     reasons: [..._truncReasons].sort(),
     callReasons: a.reasons,
     depth: a.depth,
@@ -773,6 +787,58 @@ export function resetEvalForkBudget(): void {
   resetEvalForkCount();
   _evalForkTruncNoted = false;
   _evalForkObsCount = 0;
+  resetUnionWidthBudget();
+}
+
+// --- 联合宽度预算 ---------------------------------------------------------------
+/**
+ * 一个值域（联合 / sum）允许的最大成员数。
+ *
+ * fork 预算管「分支展开的次数」，调用预算管「函数进入次数」，都管不到
+ * **单个值的可能值集合有多宽**：逐键递归的访问器、字符串折叠这类代码每深
+ * 一层就把结果联合翻一倍（2^k 个成员）——fork 次数与调用深度远未到顶，联合
+ * 却已经到几万个成员；`makeSum` 的去重对累计联合的每个成员各算一次结构键，
+ * fork 臂再各复制一份。此前没有任何上限：nudo 自身的 `load-deps-fp.ts` 的
+ * 联合一路涨到 131071 个成员，靠 `push(...members)` 的宿主 RangeError 才停下
+ * 来（默认模式 90 秒，main 上 0.46 秒）。
+ *
+ * 超过上限的联合整体放宽为 unknown#opaque（fail-closed，与 fork 截断同一
+ * 形态），并上报 `nudo:union-truncated`。不是可调旋钮：放宽只丢宽度，而
+ * 成本随宽度超线性增长。
+ *
+ * 取 256：nudo 自身 `packages/core/src` 的 273 个非测试文件上，默认模式与
+ * cli 模式各跑一遍，64 与 256 两档都没有改变任何一个文件的诊断计数；按耗时
+ * 变化看，256 只影响到 1 个文件（`format/code-text.ts`，9 秒 → 1 秒），64
+ * 还多 2 个（`builtins/json.ts`、`exec/runtime/state.ts`）——取影响面小的
+ * 那档。`load-deps-fp.ts` 默认模式 90 秒 → 6 秒、cli 99 秒 → 7 秒，`leq.ts`
+ * cli 从堆溢出 → 8 秒。
+ */
+export const MAX_UNION_WIDTH = 256;
+
+/**
+ * 专用标签：联合宽度截断不是「某个递归函数被截断」，不能复用函数名 label
+ * （否则 check 会误报 nudo:recursion-truncated）。check / service 按此标签
+ * 映射为 `nudo:union-truncated`（info —— 预算观测，非质量失败）。
+ */
+export const UNION_TRUNCATION_LABEL = "#union-width-budget";
+
+/** 本轮（宿主入口内）是否发生过联合宽度截断（跨执行会话 latch，入口统一清） */
+let _unionTruncNoted = false;
+/** 触发宽度上限时观测到的最大联合宽度（上屏归因段用） */
+let _maxUnionWidth = 0;
+
+/** 联合超宽观测（check / service 映射 nudo:union-truncated；与调用截断同 collector 管道） */
+export function noteUnionWidthTruncation(width: number): void {
+  if (width > _maxUnionWidth) _maxUnionWidth = width;
+  if (_unionTruncNoted) return;
+  _unionTruncNoted = true;
+  noteAbsTruncation(UNION_TRUNCATION_LABEL);
+}
+
+/** 宿主入口前清零（与 resetEvalForkBudget 同口径；旗标 latch 到宿主入口） */
+export function resetUnionWidthBudget(): void {
+  _unionTruncNoted = false;
+  _maxUnionWidth = 0;
 }
 
 /** $fork 入口：超限放弃该分支（调用方返回 unknown = 最保守，安全）。 */

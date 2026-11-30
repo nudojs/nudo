@@ -72,6 +72,12 @@ export const DIAG = {
    * 截断处的声明域显式放宽为 any。不是调用截断——`@nudo:budget` 抬不动。
    */
   typeExpansionTruncated: "nudo:type-expansion-truncated",
+  /**
+   * 单个值域的联合（可能值集合）超过宽度上限（MAX_UNION_WIDTH）：整个联合
+   * 放宽为 unknown#opaque。fork / 调用 / 循环预算管的是「展开多少次」，这个
+   * 管「一个值能有多宽」——不是 `@nudo:budget` 能抬的。
+   */
+  unionTruncated: "nudo:union-truncated",
   unknownInference: "nudo:unknown-inference",
   /** 形参/返回注解有源码文本，但解析器无法映射成 Abs（回落 any）。 */
   annotationUnresolved: "nudo:annotation-unresolved",

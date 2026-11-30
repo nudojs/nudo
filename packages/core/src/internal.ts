@@ -36,7 +36,8 @@ export {
 } from "./algebra/contract/projection-budget.ts";
 export {
   type AbsBudgetStats, FORK_TRUNCATION_LABEL, HOST_EFFECT_LABEL_PREFIX, MAX_EVAL_TOTAL_FORKS,
-  MAX_CALL_DEPTH, MAX_TOTAL_CALLS, PROMISE_MICRO_ERROR_LABEL, PROMISE_MICRO_OVERFLOW_LABEL,
+  MAX_CALL_DEPTH, MAX_TOTAL_CALLS, MAX_UNION_WIDTH, PROMISE_MICRO_ERROR_LABEL, PROMISE_MICRO_OVERFLOW_LABEL,
+  UNION_TRUNCATION_LABEL,
   bumpEvalForkBudget, callBudgetKey,
   enterCall, exitCall, getAbsCallBudgetStats, getEvalForkBudgetLimit,
   getEvalForkCount, noteAbsTruncation, noteEvalForkTruncation, noteHostEffectBlocked,
@@ -58,6 +59,8 @@ export {
   // 截断 suggestion 具体修值单源（core check 面 + service analyzer 截断臂
   // 共用——analyz器面不得手写第二份公式）
   suggestedForkCeiling, suggestedDepthCeiling, suggestedCallsCeiling,
+  // 联合宽度截断的 issue 文案单源（core check 面 + service analyzer 截断臂共用）
+  unionTruncationTexts,
 } from "./algebra/check/check-report.ts";
 export {
   MAX_PROMISE_MICROS, getPromiseMicrosLength

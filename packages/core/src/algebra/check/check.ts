@@ -25,6 +25,7 @@ import {
   MATH_FOLD_ERROR_LABEL,
   PROMISE_MICRO_OVERFLOW_LABEL,
   PROMISE_MICRO_ERROR_LABEL,
+  UNION_TRUNCATION_LABEL,
   type AbsTruncationReason,
 } from "../call-budget.ts";
 import { LOOP_TRUNCATION_LABEL } from "../exec/runtime/loop-budget.ts";
@@ -110,6 +111,7 @@ import {
   suggestedCallsCeiling,
   suggestedDepthCeiling,
   suggestedForkCeiling,
+  unionTruncationTexts,
 } from "./check-report.ts";
 import type { PolyFn } from "../generalize.ts";
 import { scanLiteralCalls } from "../scan/scan.ts";
@@ -1735,6 +1737,18 @@ function checkSourceInner(
         code: DIAG.forkTruncated,
         message: `Branch expansion was truncated (fork budget); affected results widened to unknown#opaque (budget)`,
         suggestion: `fix: package.json#nudo.analysis.maxForks=${forksFix} (observed ${observedForks} forks this run), or @nudo:budget forks=${forksFix} on the function — non-blocking`,
+      });
+      continue;
+    }
+    // 联合宽度截断：不是某个函数的递归，也不是 fork / 调用预算——专用文案
+    if (label === UNION_TRUNCATION_LABEL) {
+      const stats = getAbsCallBudgetStats();
+      const texts = unionTruncationTexts(stats.unions, stats.maxUnions);
+      issues.push({
+        severity: "info",
+        code: DIAG.unionTruncated,
+        message: texts.message,
+        suggestion: texts.suggestion,
       });
       continue;
     }

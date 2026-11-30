@@ -30,10 +30,12 @@ import {
   setAbsTruncationCollector,
   TYPE_EXPANSION_BUDGET_LABEL,
   TYPE_RECURSION_LABEL_PREFIX,
+  UNION_TRUNCATION_LABEL,
   defaultExportLocalName,
   suggestedCallsCeiling,
   suggestedDepthCeiling,
   suggestedForkCeiling,
+  unionTruncationTexts,
   hashSource,
   stableAnalyzeKeySource,
 } from "@nudojs/core/internal";
@@ -1256,6 +1258,20 @@ function truncationDiagnostics(
         suggestions: [
           `fix: package.json#nudo.analysis.maxForks=${forksFix} (observed ${observedForks} forks this run), or @nudo:budget forks=${forksFix} on the function — non-blocking`,
         ],
+      });
+      continue;
+    }
+    // 联合宽度截断：不是某个函数的递归，也不是 fork / 调用预算（文案单源
+    // unionTruncationTexts，与 core check 面同一段文字）
+    if (label === UNION_TRUNCATION_LABEL) {
+      const stats = getAbsCallBudgetStats();
+      const texts = unionTruncationTexts(stats.unions, stats.maxUnions);
+      issues.push({
+        range,
+        severity: "info",
+        message: texts.message,
+        code: DIAG.unionTruncated,
+        suggestions: [texts.suggestion],
       });
       continue;
     }
