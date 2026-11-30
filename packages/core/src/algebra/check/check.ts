@@ -129,6 +129,8 @@ import {
   isDefaultExportName,
   formatEntrySigLine,
   formatEntryParamType,
+  declaredReturnTypeOf,
+  declaredReturnTextOf,
   findFnLoc,
   formatSigCached,
 } from "./check-signatures.ts";
@@ -1446,6 +1448,8 @@ function checkSourceInner(
       (name.includes(".") && entryNames.has(name));
     // L2 入口 throws：any/nullish 危险操作的效果（design-cli-semantics §3）
     let throwsDisplay: string | undefined;
+    // 声明返回注解原文：返回域落在类型展开截断位时替代展开上屏（与形参位同源）
+    const declaredReturn = declaredReturnTextOf(file, name);
     if (isEntry && entryThrowsMode !== "off") {
       const effects = runSeeded(() => collectEntryMayThrows(source, name, g, file, phi, opts));
       // 展示层始终上屏未过滤 throws（门禁过滤 ≠ 藏事实）
@@ -1455,7 +1459,7 @@ function checkSourceInner(
       const gateDisplay = formatThrowsAbs(mayThrowEffectsToAbs(remaining));
       if (gateDisplay && remaining.length > 0) {
         pushEntryMayThrowIssue(name, gateDisplay, remaining,
-          formatEntrySigLine(name, g, gateDisplay));
+          formatEntrySigLine(name, g, gateDisplay, declaredReturn));
       }
     } else if (isEntry) {
       // 展示层仍上屏 throws（off 只关执法，不藏事实）
@@ -1468,6 +1472,10 @@ function checkSourceInner(
     // design §2：无约束 = any（缺 value 或真 any）；真 unknown = 引擎债，不得伪装成 any。
     // 截断的声明域印注解原文——与签名行 / actual 行同源（formatEntryParamType）。
     const paramTypes = g.typeParams.map((_, i) => formatEntryParamType(g, i));
+    // 返回位同一条截断规则：声明返回域截断 ⇒ 注解替代串（returnType，报告面
+    // 据此不再重渲 abs）；未截断时即 fmt.display。
+    const returnType = declaredReturnTypeOf(g, declaredReturn);
+    const returnDisplay = returnType ?? fmt.display;
     signatures.push({
       name,
       // 解构形参展示 `{ grade, findings }`，不落 `_p0`（#64：契约要上屏）
@@ -1476,10 +1484,11 @@ function checkSourceInner(
           ? formalParamSignatureNames(g.formals)
           : g.params,
       paramTypes,
+      ...(returnType !== undefined ? { returnType } : {}),
       abs: g.symbolic,
       display: throwsDisplay
-        ? `${fmt.display} throws ${throwsDisplay}`
-        : fmt.display,
+        ? `${returnDisplay} throws ${throwsDisplay}`
+        : returnDisplay,
       detail: fmt.detail,
       conf: g.symbolic.conf,
       ...(throwsDisplay ? { throws: throwsDisplay } : {}),
