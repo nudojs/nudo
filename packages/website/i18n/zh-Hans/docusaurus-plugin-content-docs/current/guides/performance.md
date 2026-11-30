@@ -19,9 +19,10 @@ description: Nudo 分析性能 —— 预算（fork / 调用 / 调用点）、�
 | 调用总数（函数进入次数） | 20,000 | — | `nudo:recursion-truncated` |
 | 调用深度 | 64 | — | `nudo:recursion-truncated` |
 | 分支展开（`$fork` 总数） | 5,000 | `NUDO_MAX_FORKS` / `package.json#nudo.analysis.maxForks` | `nudo:fork-truncated` |
+| 联合宽度（单个值的不同可能值个数） | 256 | — | `nudo:union-truncated` |
 | 每函数合并的调用点数 | 3 | `package.json#nudo.analysis.callSiteBudget`（1–64） | 超限调用点符号折叠 → `#widened` |
 
-只有 fork 预算可调（env `NUDO_MAX_FORKS` 优先于 `nudo.analysis.maxForks`；非法值回落默认）。调用总数与调用深度是硬上限 —— 请重构代码，而不是找旋钮。
+只有 fork 预算可调（env `NUDO_MAX_FORKS` 优先于 `nudo.analysis.maxForks`；非法值回落默认）。调用总数、调用深度与联合宽度是硬上限 —— 请重构代码，而不是找旋钮。
 
 ### 何时触发截断 —— 该做什么
 

@@ -341,6 +341,12 @@ Branch-expansion budget (`$fork` total count) hit; affected results widened. **I
 
 Context: [Analysis budgets](../guides/performance.md#analysis-budgets)
 
+### `nudo:union-truncated` {#nudo-union-truncated}
+
+A single value's union of possible values grew past the width bound (more than 256 distinct members); the whole union was widened to `unknown#opaque` (budget). Typical source: code where every level of recursion or nesting doubles the set of possible results — a visitor that recurses into every key of an object, or string folding over a tree of concatenations — while the fork and call budgets are still far from their limits. **Info.** The width bound is a hard stop — `@nudo:budget` does not apply. Narrow the value earlier (early return, a constraint, or `@nudo:case`) — non-blocking.
+
+Context: [Analysis budgets](../guides/performance.md#analysis-budgets)
+
 ### `nudo:loop-truncated` {#nudo-loop-truncated}
 
 A loop's exit condition stayed concrete-true past the iteration budget (abstract unroll cap 8, concrete extension cap 1024 — e.g. an unbounded `while (i < n)` with concrete `i`/`n`); the loop state was widened (bounded, not exact). **Info.** This is a *loop* iteration budget, not the call budget — `@nudo:budget calls=…/depth=…` cannot lift it. Make the bound data-dependent (abstract) or pin the result with `@nudo:case` / `@nudo:contract` — non-blocking.

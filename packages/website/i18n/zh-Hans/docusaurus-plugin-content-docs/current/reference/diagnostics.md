@@ -342,6 +342,12 @@ Context: [分析预算](../guides/performance.md#分析预算)
 
 Context: [分析预算](../guides/performance.md#分析预算)
 
+### `nudo:union-truncated` {#nudo-union-truncated}
+
+单个值的可能值联合超过宽度上限（不同成员超过 256 个）；整个联合被放宽为 `unknown#opaque`（预算）。典型来源：每深一层就把可能结果的集合翻一倍的代码——对对象的每个键都递归进去的访问器、在一棵拼接树上做字符串折叠——此时 fork 预算与调用预算都远未到顶。**info**。宽度上限是硬上限——`@nudo:budget` 抬不动。更早地收窄该值（提前返回、约束或 `@nudo:case`）——非阻塞。
+
+Context: [分析预算](../guides/performance.md#分析预算)
+
 ### `nudo:type-expansion-truncated` {#nudo-type-expansion-truncated}
 
 类型注解引用的类型被引擎按结构展开时触及上限：递归类型到达层数上限（message 点名该声明——`Recursive type 'Abs' was unfolded up to its depth bound`），或注解超出展开预算（嵌套深度 32、单个声明 128 个节点、单条注解 32768 个节点）。声明域中越过上限的位置被放宽为 `any`（有界、非 exact）。**info**。这是**类型展开上限**，不是调用预算——`@nudo:budget calls=…/depth=…` 抬不动。用 `@nudo:contract` 钉住该域，或接受有界展开——非阻塞。
