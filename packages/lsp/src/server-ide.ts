@@ -123,12 +123,13 @@ export function attachHover(deps: IdeDeps): void {
       );
       const ast = cachedAstFor(filePath, source);
       // intension generalize 需要模块图：缺图 → 跨模块调用 unknown
-      const analysisModules = evalAnalysisModules(filePath, source);
+      const analysisModules = evalAnalysisModules(filePath, source, activeLoadModule);
       // BUG-024：**协议面**必须与 agent 工具面同源装配注入包
       // （`@nudo:mock` / `@nudo:as` / `@nudo:replace` / env 全局）——
       // 此前只有 agent 面建了 inject，协议 hover 不传 ⇒ 覆盖表缺席 ⇒
       // 推导链塌缩成 `unknown`（= 推断失败）⇒ IDE 显示 unknown、CLI 精确。
-      const inject = buildLspInjection(filePath, source);
+      // 模块图随 buffer-aware loader 装配：未保存 buffer 里的依赖改动可见。
+      const inject = buildLspInjection(filePath, source, activeLoadModule);
       // A7：contract 档与 CodeLens 同源——default 走 symbolic + entryReqs；
       // 选 case 时 body 仍走 activeCases 重放，contract 标注不变
       const hover = getHoverAtPosition(filePath, source, line, column, cases, {
@@ -334,7 +335,7 @@ export function attachCompletion(deps: IdeDeps): void {
       // 同源复用载荷：hover 用的 ast / 模块图 / inject / autoBind 一并装配，
       // 供补全 detail 的 signature 面走与 hover 完全相同的 check 签名公式
       // （Bug 83：此前补全只拿绑定面 fnOf() 的 arity-only Abs ⇒ 全塌 any）。
-      const analysisModules = evalAnalysisModules(filePath, source);
+      const analysisModules = evalAnalysisModules(filePath, source, activeLoadModule);
       const ast = cachedAstFor(filePath, source);
       const fullReuse = {
         result,
@@ -347,7 +348,7 @@ export function attachCompletion(deps: IdeDeps): void {
       // 增强，装配失败 ⇒ 空注入（signature 面自行 fail-closed），不拖垮补全。
       let inject: ReturnType<typeof buildLspInjection> | undefined;
       try {
-        inject = buildLspInjection(filePath, source);
+        inject = buildLspInjection(filePath, source, activeLoadModule);
       } catch {
         inject = undefined;
       }
@@ -641,10 +642,10 @@ export function attachInlayHint(deps: IdeDeps): void {
       // Abs inlay：参数约束 + 返回 term/pred（类型即计算，无损）
       // A7：default 走 symbolic + entryReqs；与 CodeLens contract 档同源
       // modules：缺图时 generalize 看不到跨模块 import → 调用塌缩 unknown
-      const analysisModules = evalAnalysisModules(filePath, source);
+      const analysisModules = evalAnalysisModules(filePath, source, activeLoadModule);
       // BUG-024：inlayHint 与 hover 同源装配注入包（缺 inject ⇒ 被 mock /
       // replace 的推导链塌缩 unknown ⇒ IDE 显示 unknown）
-      const inject = buildLspInjection(filePath, source);
+      const inject = buildLspInjection(filePath, source, activeLoadModule);
       try {
         for (const abs of collectAbsInlays(source, {
           loadModule: activeLoadModule,
@@ -929,10 +930,10 @@ function resolveCalleePolyFn(
     // 缺 modules ⇒ 跨模块被调者全绑 unknown；缺 inject ⇒ @nudo:mock /
     // @nudo:as / @nudo:replace 失真；缺 autoBind ⇒ 项目显式关掉的侧车绑定
     // 被重新绑上。三者缺一都会让签名弹窗塌成 unknown 或给出错值。
-    const analysisModules = evalAnalysisModules(filePath, source);
+    const analysisModules = evalAnalysisModules(filePath, source, loadModule);
     let inject: ReturnType<typeof buildLspInjection> | undefined;
     try {
-      inject = buildLspInjection(filePath, source);
+      inject = buildLspInjection(filePath, source, loadModule);
     } catch {
       inject = undefined; // 语法非法的编辑中间态 ⇒ 空注入，不拖垮签名面
     }
