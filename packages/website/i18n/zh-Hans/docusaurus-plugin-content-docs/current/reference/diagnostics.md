@@ -213,6 +213,26 @@ export function getName(user) {
 
 Context: [L2 —— 入口 throws](../guides/check.md#l2--entry-throws) · [@nudo:throws](../concepts/directives.md#nudothrows--declare-intentional-throws)
 
+### `nudo:unnamed-entry` {#nudo-unnamed-entry}
+
+| | |
+|--|--|
+| **含义** | 以 nudo 无法静态命名的键导出的函数**不是入口**：拿不到签名，也没有 L2 may-throw 检查 |
+| **层** | info —— 说明有一个可调用成员对 `nudo check` 不可见，不是说它错了 |
+| **展示** | `default: function member under a dynamic key ([k]) is not an entry — no signature and no L2 may-throw check` |
+
+```javascript verify
+const k = cond ? "a" : "b"; // 是一个值，不是字面量
+module.exports = { [k]: function (n) { return n + 1; } };
+// ^ 1 条 info：nudo:unnamed-entry —— `nudo check` 对这个文件报 0 fn
+```
+
+可命名的键：字符串 / 数字字面量、无表达式的模板字面量、绑定到这类字面量的标识符（`const k = "a"`）。其余计算键——三元、函数调用、运行时才算出的值——都是动态的。在这条诊断之前，这种文件报 `OK · 0 fn`，没有任何信号指向缺失的入口。每个成员一条 info；`fn` 是所属者（导出槽、导出对象或 `exports`）。
+
+**修复选项：** 用字面量键，或绑定到字符串字面量的 `const`，或者以静态名直接导出该函数。
+
+Context: [nudo check](../guides/check.md#what-it-checks)
+
 ### `nudo:module-throw` {#nudo-module-throw}
 
 | | |

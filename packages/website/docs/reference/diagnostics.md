@@ -213,6 +213,26 @@ export function getName(user) {
 
 Context: [L2 — entry throws](../guides/check.md#l2--entry-throws) · [@nudo:throws](../concepts/directives.md#nudothrows--declare-intentional-throws)
 
+### `nudo:unnamed-entry` {#nudo-unnamed-entry}
+
+| | |
+|--|--|
+| **Meaning** | A function exported under a key nudo cannot name statically is **not an entry**: it gets no signature and no L2 may-throw check |
+| **Layer** | info — tells you a callable is invisible to `nudo check`, not that it is wrong |
+| **Display** | `default: function member under a dynamic key ([k]) is not an entry — no signature and no L2 may-throw check` |
+
+```javascript verify
+const k = cond ? "a" : "b"; // a value, not a literal
+module.exports = { [k]: function (n) { return n + 1; } };
+// ^ 1 info: nudo:unnamed-entry — `nudo check` reports 0 fn for this file
+```
+
+A key is nameable when it is a string / number literal, a template literal without expressions, or an identifier bound to such a literal (`const k = "a"`). Any other computed key — a conditional, a function call, a value computed at runtime — is dynamic. Before this diagnostic the file reported `OK · 0 fn` with nothing pointing at the missing entry. One info per member; `fn` is the owner (the export slot, the exported object, or `exports`).
+
+**Fix options:** use a literal key or a `const` bound to a string literal, or export the function under a static name.
+
+Context: [nudo check](../guides/check.md#what-it-checks)
+
 ### `nudo:module-throw` {#nudo-module-throw}
 
 | | |
