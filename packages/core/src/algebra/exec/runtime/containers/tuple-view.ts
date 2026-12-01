@@ -168,15 +168,16 @@ export function tupleTailElement(v: TupleView): Abs | undefined {
  *   否则 `尾域 | undefined`
  * - i ≥ 前缀长度、定长：OOB marker
  */
-export function tupleElementAt(v: TupleView, i: number): Abs {
+export function tupleElementAt(v: TupleView, i: number, maybeAbsent: Abs = oobUndef()): Abs {
   if (i < v.fixed.length) return v.fixed[i]!;
   // 确定缺席（定长越界 / 守卫证实上界）：与定长元组越界读同口径——确切的
   // undefined（原生该读恒得 undefined，下游成员读按真实 undefined 记抛）
   if (v.tail === undefined || (v.maxLen !== undefined && i >= v.maxLen)) return undef();
   const tail = tupleTailElement(v)!;
   if (i < v.minLen) return tail;
-  // 可能在、可能缺席：缺席臂是 OOB marker（同抽象下标读——issue #98）
-  return joinAbs(tail, oobUndef());
+  // 可能在、可能缺席：缺席臂缺省是 OOB marker（同抽象下标读——issue #98）；
+  // 从不抛的读面（at）传真实 undefined
+  return joinAbs(tail, maybeAbsent);
 }
 
 /** 抽象下标读 / 元素域：全部可能命中位的取值 ∪ 缺席 marker（抽象下标可能越界） */

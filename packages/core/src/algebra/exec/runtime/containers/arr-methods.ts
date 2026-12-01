@@ -42,6 +42,7 @@ import {
   $lit,
 } from "../state.ts";
 import { NudoSilentWrite } from "../state.ts";
+import { invalidateLenTerm, tupleWidenElement } from "./tuple-view.ts";
 
 import { ARR_MUTATORS } from "../../method-names.ts";
 
@@ -137,7 +138,9 @@ export function clampWindow(
 }
 
 export function copyWithinTuple(
-  shape: { k: "tuple"; elements: Abs[]; holes?: number[] } | { k: "arr"; element: Abs },
+  shape:
+    | { k: "tuple"; elements: Abs[]; holes?: number[]; rest?: Abs }
+    | { k: "arr"; element: Abs },
   vals: Abs[],
 ): Abs {
   // Bug 56：target/start/end 三个下标位经 ToIntegerOrInfinity——symbol/bigint
@@ -151,10 +154,27 @@ export function copyWithinTuple(
   if (shape.k === "tuple") {
     if (t === null || s === null || e === null) {
       // 不可判定边界：任一槽可能被写 → 元素 join 回退（sound）
-      const joined = shape.elements.length
-        ? shape.elements.reduce((x, y) => joinAbs(x, y))
-        : unknown;
-      return abs({ k: "arr", element: joined }, undefined, undefined, "partial");
+      return abs(
+        { k: "arr", element: tupleWidenElement(shape) },
+        undefined,
+        undefined,
+        "partial",
+      );
+    }
+    // rest 元组：源窗与目标窗都落在固定前缀之内才是精确拷贝（尾段不动）；
+    // 长度相对的负下标 / 伸进尾段的窗口 ⇒ 降 arr（元素域 = 前缀 ∪ 尾域）
+    if (shape.rest !== undefined) {
+      const n = shape.elements.length;
+      const withinPrefix =
+        t! >= 0 && s! >= 0 && e !== undefined && e >= 0 && e <= n && t! + (e - s!) <= n;
+      if (!withinPrefix) {
+        return abs(
+          { k: "arr", element: tupleWidenElement(shape) },
+          undefined,
+          undefined,
+          "partial",
+        );
+      }
     }
     const len = shape.elements.length;
     const win = clampWindow(len, t ?? 0, s ?? 0, e ?? len);
@@ -185,7 +205,12 @@ export function copyWithinTuple(
       }
       const holes = [...holesSet];
       return abs(
-        { k: "tuple", elements: els, holes: holes.length > 0 ? holes : undefined },
+        {
+          k: "tuple",
+          elements: els,
+          holes: holes.length > 0 ? holes : undefined,
+          ...(shape.rest !== undefined ? { rest: shape.rest } : {}),
+        },
         undefined,
         undefined,
         "path",
@@ -197,6 +222,7 @@ export function copyWithinTuple(
         k: "tuple",
         elements: [...shape.elements],
         holes: origHoles.length > 0 ? [...origHoles] : undefined,
+        ...(shape.rest !== undefined ? { rest: shape.rest } : {}),
       },
       undefined,
       undefined,
@@ -208,7 +234,9 @@ export function copyWithinTuple(
 }
 
 export function fillTuple(
-  shape: { k: "tuple"; elements: Abs[]; holes?: number[] } | { k: "arr"; element: Abs },
+  shape:
+    | { k: "tuple"; elements: Abs[]; holes?: number[]; rest?: Abs }
+    | { k: "arr"; element: Abs },
   vals: Abs[],
   arr: Abs,
 ): Abs {
@@ -225,6 +253,56 @@ export function fillTuple(
   const e = toIOI(vals[2]);
   if (shape.k === "tuple") {
     const len = shape.elements.length;
+    if (shape.rest !== undefined) {
+      const rest = shape.rest;
+      // 长度相对的负下标 / 不可判定边界：任一槽可能被写 → 降 arr（元素域 =
+      // 前缀 ∪ 尾域 ∪ v）
+      if (
+        s === null || e === null ||
+        (s !== undefined && s < 0) || (e !== undefined && e < 0)
+      ) {
+        return abs(
+          { k: "arr", element: joinAbs(tupleWidenElement(shape), v) },
+          undefined,
+          undefined,
+          "partial",
+        );
+      }
+      // 绝对窗口 [start, end)（end 缺省 = ∞）：前缀段逐位填；尾段只有
+      // 位置 ≥ start 且 < end 的位被填——尾段里更早的位（start > n 时）与
+      // 更晚的位（end 有限时）保持尾域
+      const start = s ?? 0;
+      const end = e === undefined ? Infinity : e;
+      if (end <= start) {
+        return abs(
+          {
+            k: "tuple",
+            elements: [...shape.elements],
+            holes: shape.holes && shape.holes.length > 0 ? [...shape.holes] : undefined,
+            rest,
+          },
+          undefined,
+          undefined,
+          "path",
+        );
+      }
+      const pe = Math.min(end, len);
+      const holes = (shape.holes ?? []).filter((h) => h < start || h >= pe);
+      const els = shape.elements.map((el, i) => (i >= start && i < pe ? v : el));
+      let newRest = rest;
+      if (end > len) newRest = end === Infinity && start <= len ? v : joinAbs(rest, v);
+      return abs(
+        {
+          k: "tuple",
+          elements: els,
+          holes: holes.length > 0 ? holes : undefined,
+          rest: newRest,
+        },
+        undefined,
+        undefined,
+        "path",
+      );
+    }
     if (s === null || e === null) {
       // 不可判定边界：任一槽可能被写 → 元素 join 回退；hole 可能被写实，
       // 保守清空 holes（`in` 不得折 false 而原生已写实）
@@ -904,11 +982,13 @@ function $arrMutContainerInner(arr: Abs, method: string, args: Abs[]): Abs {
     return mutateArrayLike(arr, method, args);
   }
   const vals = args.map((a) => asAbsVal(a));
-  const asArrEl = (els: Abs[]): Abs =>
-    els.length > 0 ? els.reduce((x, y) => joinAbs(x, y)) : unknown;
   // 就地写回：shape/conf 替换但 Abs 身份不变 → 别名（const b=a / 实参）同步；
-  // 旧 term/pred 不再描述新 shape，一并清除
-  const writeBack = (next: Abs): Abs => writeInPlace(arr, next);
+  // 旧 term/pred 不再描述新 shape，一并清除；长度项同样作废（Φ 里关于变异
+  // 前长度的守卫事实不得再收紧变异后的读面——tuple-view.ts）
+  const writeBack = (next: Abs): Abs => {
+    invalidateLenTerm(arr);
+    return writeInPlace(arr, next);
+  };
 
   if (method === "push" || method === "unshift") {
     if (shape.k === "tuple") {
@@ -924,8 +1004,19 @@ function $arrMutContainerInner(arr: Abs, method: string, args: Abs[]): Abs {
         (acc, v) => confJoin(acc, v.conf),
         arr.conf as Confidence,
       );
+      // rest 元组：push/unshift 只动前缀，尾段随形状迁移
       return writeBack(
-        abs({ k: "tuple", elements: els, holes }, undefined, undefined, conf),
+        abs(
+          {
+            k: "tuple",
+            elements: els,
+            holes,
+            ...(shape.rest !== undefined ? { rest: shape.rest } : {}),
+          },
+          undefined,
+          undefined,
+          conf,
+        ),
       );
     }
     const el = vals.reduce((acc, v) => joinAbs(acc, v), shape.element);
@@ -936,6 +1027,30 @@ function $arrMutContainerInner(arr: Abs, method: string, args: Abs[]): Abs {
   if (method === "pop") {
     if (shape.k === "tuple") {
       if (shape.elements.length === 0) return arr;
+      if (shape.rest !== undefined) {
+        // rest 元组：弹掉的可能是尾元素（长度 > n）也可能是末位前缀元素
+        // （长度恰为 n）⇒ 新形状「前缀少一位 + 尾域 ∪ 原末位前缀」；前缀
+        // 清空时整体是尾段 ⇒ arr
+        const popped = shape.elements[shape.elements.length - 1]!;
+        const rest = joinAbs(shape.rest, popped);
+        const head = shape.elements.slice(0, -1);
+        const holesP = shape.holes ? shape.holes.filter((h) => h < head.length) : undefined;
+        return writeBack(
+          abs(
+            head.length > 0
+              ? {
+                  k: "tuple",
+                  elements: head,
+                  holes: holesP && holesP.length > 0 ? holesP : undefined,
+                  rest,
+                }
+              : { k: "arr", element: rest },
+            undefined,
+            undefined,
+            confJoin(arr.conf, "path"),
+          ),
+        );
+      }
       const newLen = shape.elements.length - 1;
       // 弹出末槽：holes 截断到新长度（末位是 hole 则随之消失）
       const holes = shape.holes
@@ -955,13 +1070,19 @@ function $arrMutContainerInner(arr: Abs, method: string, args: Abs[]): Abs {
   if (method === "shift") {
     if (shape.k === "tuple") {
       if (shape.elements.length === 0) return arr;
-      // 移除首槽：holes 整体左移 1（0 号 hole 随之消失）
+      // 移除首槽：holes 整体左移 1（0 号 hole 随之消失）；rest 元组的首位
+      // 是必在的前缀元素，尾段不变随形状迁移
       const holes = shape.holes
         ? shape.holes.map((h) => h - 1).filter((h) => h >= 0)
         : undefined;
       return writeBack(
         abs(
-          { k: "tuple", elements: shape.elements.slice(1), holes: holes && holes.length > 0 ? holes : undefined },
+          {
+            k: "tuple",
+            elements: shape.elements.slice(1),
+            holes: holes && holes.length > 0 ? holes : undefined,
+            ...(shape.rest !== undefined ? { rest: shape.rest } : {}),
+          },
           undefined,
           undefined,
           arr.conf,
@@ -977,9 +1098,48 @@ function $arrMutContainerInner(arr: Abs, method: string, args: Abs[]): Abs {
     validateIndexArg(vals[0], "splice start may not be convertible to a number");
     validateIndexArg(vals[1], "splice deleteCount may not be convertible to a number");
     if (shape.k === "tuple") {
+      // rest 元组：窗口不伸进尾段（非负字面量 start 落在前缀内 + 显式非负
+      // 字面量 deleteCount 且 start + deleteCount ≤ 前缀长度）⇒ 前缀精确改写、
+      // 尾段迁移；否则前缀位与尾段位混杂 ⇒ 降 arr
+      if (shape.rest !== undefined) {
+        const n = shape.elements.length;
+        const st = toIOIArg(vals[0]);
+        const dc = toIOIArg(vals[1]);
+        if (
+          st.kind === "num" && st.n >= 0 && st.n < n &&
+          dc.kind === "num" && dc.n >= 0 && st.n + dc.n <= n
+        ) {
+          const a = st.n;
+          const items = vals.slice(2);
+          const holes = (shape.holes ?? [])
+            .filter((h) => h < a || h >= a + dc.n)
+            .map((h) => (h < a ? h : h + items.length - dc.n));
+          return writeBack(
+            abs(
+              {
+                k: "tuple",
+                elements: [
+                  ...shape.elements.slice(0, a),
+                  ...items,
+                  ...shape.elements.slice(a + dc.n),
+                ],
+                holes: holes.length > 0 ? holes : undefined,
+                rest: shape.rest,
+              },
+              undefined,
+              undefined,
+              confJoin(arr.conf, "path"),
+            ),
+          );
+        }
+      }
+      // 降 arr：元素域 = 前缀 ∪ 尾域 ∪ 插入项（插入项是结果的实在元素）
       return writeBack(
         abs(
-          { k: "arr", element: asArrEl(shape.elements) },
+          {
+            k: "arr",
+            element: [tupleWidenElement(shape), ...vals.slice(2)].reduce((x, y) => joinAbs(x, y)),
+          },
           undefined,
           undefined,
           confJoin(arr.conf, "path"),
@@ -990,6 +1150,17 @@ function $arrMutContainerInner(arr: Abs, method: string, args: Abs[]): Abs {
   }
   if (method === "reverse") {
     if (shape.k === "tuple") {
+      if (shape.rest !== undefined) {
+        // rest 元组：长度未知 ⇒ 反转后前缀位与尾段位混杂 ⇒ 降 arr
+        return writeBack(
+          abs(
+            { k: "arr", element: tupleWidenElement(shape) },
+            undefined,
+            undefined,
+            confJoin(arr.conf, "path"),
+          ),
+        );
+      }
       // holes 随元素镜像翻转：新下标 = len - 1 - 原下标
       const len = shape.elements.length;
       const holes = shape.holes
@@ -1020,6 +1191,17 @@ function $arrMutContainerInner(arr: Abs, method: string, args: Abs[]): Abs {
     validateCallableArg(vals[0], "sort comparator may not be callable", {
       undefinedOk: true,
     });
+    if (shape.k === "tuple" && shape.rest !== undefined) {
+      // rest 元组：长度未知 ⇒ 排序后前缀位不可信 ⇒ 降 arr（元素域保持）
+      return writeBack(
+        abs(
+          { k: "arr", element: tupleWidenElement(shape) },
+          undefined,
+          undefined,
+          confJoin(arr.conf, "path"),
+        ),
+      );
+    }
     if (shape.k === "tuple") {
       // 就地 sort：原生**保留空洞**（hole 不参与比较、末尾仍是 hole——
       // Object.keys 不含 / `in` false / HOF 跳过，Bug 222）。toSorted 走
