@@ -112,6 +112,7 @@ import {
   suggestedDepthCeiling,
   suggestedForkCeiling,
   unionTruncationTexts,
+  unnamedEntryTexts,
 } from "./check-report.ts";
 import type { PolyFn } from "../generalize.ts";
 import { scanLiteralCalls } from "../scan/scan.ts";
@@ -1071,6 +1072,23 @@ function checkSourceInner(
     ...localNamedExports(source),
     ...entryInfos.filter((e) => e.exported).map((e) => e.name),
   ]);
+  // 导出可达对象 / 类上键不能静态定名的可调用成员：没有入口名 ⇒ 不在入口表
+  // （没有签名、不做 L2）。索引显式列出（unnamedExportMembers），这里上屏
+  // nudo:unnamed-entry——不静默丢。一条成员一条；fn = 所属导出槽名，位置 = 键节点。
+  for (const m of buildSemanticIndex(file).unnamedExportMembers) {
+    const texts = unnamedEntryTexts(m.owner);
+    const start = (m.keyNode as { loc?: { start?: { line?: number; column?: number } } }).loc
+      ?.start;
+    issues.push({
+      severity: "info",
+      code: DIAG.unnamedEntry,
+      message: texts.message,
+      suggestion: texts.suggestion,
+      fn: m.owner,
+      ...(start?.line !== undefined ? { line: start.line } : {}),
+      ...(start?.column !== undefined ? { column: start.column } : {}),
+    });
+  }
   const exportedNames = sidecarFp !== undefined ? entryNames : undefined;
   const entryThrowsMode = opts.entryThrows ?? "error";
   const ignoreThrows = opts.ignoreThrows;

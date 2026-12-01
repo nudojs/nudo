@@ -15,6 +15,7 @@ import { describe, it, expect } from "vitest";
 import { parseSource } from "../parse-source.ts";
 import { checkSource, pTrue } from "../index.ts";
 import { buildSemanticIndex } from "../scan/semantic-index.ts";
+import { unnamedEntryTexts } from "../check/check-report.ts";
 
 const GETTER = `module.exports = {
   get f() { return 1; },
@@ -167,5 +168,32 @@ export function g(): number { return N.f(); }`;
     expect(report.issues.map((i) => `${i.fn} ${i.code}`)).toEqual([
       "g nudo:entry-may-throw",
     ]);
+  });
+
+  it("动态键的可调用成员不是入口：恰好一条 info nudo:unnamed-entry（fn = 所属导出槽名，位置 = 键节点），没有签名、不做 L2；字面量键 / const 计算键成员是入口，不报", () => {
+    const dynamic = `const k = process.env.X;
+module.exports = { [k]: function (): never { throw new Error("x"); }, fixed() { return 1; } };`;
+    const report = checkSource("/t/precision/unnamed.js", dynamic, pTrue, {});
+    expect(report.signatures.map((s) => s.name)).toEqual(["fixed"]);
+    expect(report.issues.map((i) => `${i.fn} ${i.code}`)).toEqual(["default nudo:unnamed-entry"]);
+    const issue = report.issues[0]!;
+    expect(issue.severity).toBe("info");
+    expect(issue.line).toBe(2);
+    expect(issue.column).toBe(dynamic.indexOf("[k]") + 1 - dynamic.indexOf("\n") - 1);
+    expect(issue.message).toBe(unnamedEntryTexts("default").message);
+    expect(issue.suggestion).toBe(unnamedEntryTexts("default").suggestion);
+    // 不做 L2：会抛的动态键成员不在执法候选里（没有 nudo:entry-may-throw），也不 OK 失败
+    expect(report.ok).toBe(true);
+    expect(report.summary).toMatchObject({ errors: 0, warnings: 0, infos: 1, functions: 1 });
+    for (const control of [
+      `module.exports = { a: function (): never { throw new Error("x"); } };`,
+      `const k = "a";\nmodule.exports = { [k]: function (): never { throw new Error("x"); } };`,
+    ]) {
+      const r = checkSource("/t/precision/unnamed-ctl.js", control, pTrue, {});
+      expect(r.signatures.map((s) => s.name)).toEqual(["a"]);
+      // 能定名 ⇒ 是入口：做 L2（会抛 ⇒ nudo:entry-may-throw），不发 unnamed-entry
+      expect(r.issues.map((i) => `${i.fn} ${i.code}`)).toContain("a nudo:entry-may-throw");
+      expect(r.issues.map((i) => i.code)).not.toContain("nudo:unnamed-entry");
+    }
   });
 });

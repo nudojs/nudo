@@ -479,6 +479,122 @@ export function g(): number { return N.f(); }`;
 }`;
     expect(indexOf(src).entries).toEqual(["f"]);
   });
+
+  it("default / 别名导出的本地对象也登记 const 计算键成员（与随声明导出 / CJS 同一条定名口径）", () => {
+    for (const [src, stmt] of [
+      [`const k = "computed";\nexport default { [k]() {} };`, "ExportDefaultDeclaration"],
+      [`const k = "computed";\nconst o = { [k]() {} };\nexport { o };`, "VariableDeclaration"],
+    ] as const) {
+      const infos = indexOf(src).entryInfos;
+      expect(infos.map((e) => `${e.name}:${e.form}:${e.exported}`)).toEqual([
+        "computed:object-member-indirect:true",
+      ]);
+      expect(infos[0]!.stmt.type).toBe(stmt);
+    }
+  });
+
+  it("unnamedExportMembers：导出可达对象上键不能静态定名的可调用成员逐个记（所属槽名 + 键节点）；字面量 / const 计算键 / 模板键成员是入口，不记", () => {
+    const src = `const k = process.env.X;
+const base = { [k]: function (n) { return n + 1; } };
+module.exports = { ...base, [k + "x"]: (n) => n, m() {}, n: 1, get [k]() { return 1; },
+  ["lit"]: function () {}, [\`tpl\`]() {} };
+const key = "c";
+module.exports = { ...base, [key]: function () {}, [k]: function () {} };`;
+    const idx = indexOf(src);
+    // 同一个对象字面量写两遍：第一遍证明模板键 / 字面量键是入口，第二遍证明 const
+    // 计算键是入口——三者在 unnamedExportMembers 里都不出现
+    const describe = (u: (typeof idx.unnamedExportMembers)[number]) => [
+      u.owner,
+      src.slice(startOf(u.keyNode), (u.keyNode as { end: number }).end),
+      (u.node as { type: string }).type,
+    ];
+    expect(idx.unnamedExportMembers.map(describe)).toEqual([
+      ["default", "k", "ObjectProperty"],
+      ["default", 'k + "x"', "ObjectProperty"],
+      ["default", "k", "ObjectProperty"],
+      ["default", "k", "ObjectProperty"],
+    ]);
+    // 键节点就是成员自己的 key
+    const first = idx.unnamedExportMembers[0]!;
+    expect(startOf(first.keyNode)).toBe(posOf(src, "[k]") + 1);
+    expect((first.node as { key: { start: number } }).key.start).toBe(startOf(first.keyNode));
+    // 入口表只有能定名的成员（base 的 k 成员经 spread 进了导出对象但没有入口名）
+    expect(idx.entries).toEqual(["m", "lit", "tpl", "c"]);
+    // 负控制：全部能定名 ⇒ 没有无名导出成员
+    expect(indexOf(`const k = "a";\nmodule.exports = { [k]: fn, m() {}, [\`tpl\`]() {} };`).unnamedExportMembers)
+      .toEqual([]);
+  });
+
+  it("unnamedExportMembers：所属槽名 = 对象 / 类到达模块边界的名字（default / 导出名 / 别名 / exports.foo）；类方法、`exports[k] = fn` 同一条规则", () => {
+    const src = `const k = process.env.X;
+export const api = { [k]: function () {} };
+const local = { [k]: function () {} };
+export { local as thing };
+exports.foo = { [k]: function () {} };
+exports[k] = function () {};
+module.exports[k] = function () {};
+export class C { [k](x) { return x; } m() { return 1; } }
+export default class { [k]() {} }
+class Inner { [k]() {} }
+if (process.env.X) module.exports = { [k]: function () {} };`;
+    const idx = indexOf(src);
+    // 登记序 = pass 2 的序（类先于对象）；这里按源码序断言（顺序不是契约）
+    const bySource = [...idx.unnamedExportMembers].sort(
+      (a, b) => startOf(a.keyNode) - startOf(b.keyNode),
+    );
+    expect(bySource.map((u) => [u.owner, (u.node as { type: string }).type])).toEqual([
+      ["api", "ObjectProperty"],
+      ["thing", "ObjectProperty"],
+      ["exports.foo", "ObjectProperty"],
+      ["exports", "FunctionExpression"],
+      ["module.exports", "FunctionExpression"],
+      ["C", "ClassMethod"],
+      ["default", "ClassMethod"],
+      ["default", "ObjectProperty"],
+    ]);
+  });
+
+  it("unnamedExportMembers 负控制：非函数成员 / 访问器 / 未导出对象 / namespace 体内 / 类字段不是入口口径，不记", () => {
+    const src = `const k = process.env.X;
+module.exports = { [k]: 42, get [k]() { return 1; }, set [k](v) {}, m() {} };
+const hidden = { [k]: function () {} };
+export class C { [k] = function () {}; static [k] = () => 1; m() {} }
+export namespace N { export const o = { [k]: function () {} }; export class K { [k]() {} } }`;
+    expect(indexOf(src).unnamedExportMembers).toEqual([]);
+    // 类字段不是入口口径（即便静态键 + 函数值也不登记）⇒ 动态键的类字段同样不记
+    expect(indexOf(`export class C { f = function () {}; }`).entries).toEqual(["C"]);
+  });
+
+  it("无体 overload 声明（类型层语句）在索引之前已被剥除：实现函数 / 实现方法是入口节点，声明不成为入口；导出事实来自实现自己的 export（TS2383：重载签名与实现同导出性）", () => {
+    const src = `export function pick(x: string): number;
+export function pick(x: number): string;
+export function pick(x: any) { return x; }
+export class C {
+  m(x: string): number;
+  m(x: number): string;
+  m(x: any) { return x; }
+  static s(x: string): number;
+  static s(x: any) { return x.length; }
+}
+export { C as K };`;
+    const idx = indexOf(src);
+    const pick = idx.entryInfos.find((e) => e.name === "pick")!;
+    expect(pick).toMatchObject({ form: "function", exported: true });
+    expect((pick.node as { type: string; body?: unknown }).type).toBe("FunctionDeclaration");
+    expect((pick.node as { body?: unknown }).body).toBeDefined();
+    expect([...idx.exportSlotInfos.keys()]).toEqual(["pick", "C", "K"]);
+    for (const name of ["C.m", "C.s"]) {
+      const m = idx.entryInfos.find((e) => e.name === name)!;
+      expect(m, name).toMatchObject({ exported: true });
+      expect((m.node as { type: string; body?: unknown }).type).toBe("ClassMethod");
+      expect((m.node as { body?: unknown }).body).toBeDefined();
+    }
+    // 声明不成为入口：入口表里没有重载签名的任何痕迹
+    expect(idx.entryInfos.filter((e) => e.name.startsWith("pick") || e.name.startsWith("C."))).toEqual([
+      expect.objectContaining({ name: "pick" }), expect.objectContaining({ name: "C.m" }),
+      expect.objectContaining({ name: "C.s" }),
+    ]);
+  });
 });
 
 describe("语义索引绑定事实", () => {
@@ -758,5 +874,53 @@ export { reex as alias } from "./x.js";`;
       expect(o.symbolId).toBe(hiddenId);
     }
     expect(idx.occurrences.some((o) => startOf(o.node) === posOf(src, "visible"))).toBe(false);
+  });
+
+  it("var 提升：块 / 循环头 / switch 臂 / catch 体里的 var 绑定在外层 var 作用域（模块 / 函数），文本位置之前的引用也解析；let / const 不提升", () => {
+    const src = `use(early);
+if (process.env.X) { var early = 1; var api = { m: function (n) { return n + 1; } }; }
+module.exports = api;
+for (var i = 0; i < 2; i++) use(i);
+function g(c) {
+  if (c) { var y = 1; }
+  return y;
+}
+switch (api) { case 1: var s = 1; break; }
+try { throw 1; } catch (e) { var caught = 1; }
+{ let inner = 1; use(inner); }
+use(inner);`;
+    const idx = indexOf(src);
+    const occAt = (offset: number) => idx.occurrences.find((o) => startOf(o.node) === offset);
+    /** `needle` 首字符再偏移 `delta` 处的出现位解析到的符号；未解析 ⇒ undefined。 */
+    const symAt = (needle: string, delta = 0) => {
+      const id = occAt(posOf(src, needle) + delta)?.symbolId;
+      return id === undefined ? undefined : idx.symbols.get(id);
+    };
+    const idAt = (needle: string, delta = 0) => symAt(needle, delta)?.id;
+    /** 声明位（`var x` 的 x）。 */
+    const declared = (decl: string) => symAt(`var ${decl}`, 4);
+    const scopeAt = (needle: string, delta = 0) => occAt(posOf(src, needle) + delta)?.scopeUid;
+    // 模块作用域：块里的 var early / api、循环头的 var i、switch 臂的 var s、catch 体的 var caught
+    for (const decl of ["early", "api", "i", "s", "caught"]) {
+      expect(declared(decl), decl).toMatchObject({ name: decl, kind: "var", scopeUid: "m" });
+    }
+    // 文本位置之前的引用（use(early) 在 var early 之前）也解析到提升后的绑定
+    expect(idAt("early)")).toBe(declared("early")?.id);
+    expect(idAt("api;")).toBe(declared("api")?.id);
+    expect(idx.exportSlots.get("module.exports")).toBe(declared("api")?.id);
+    expect(idAt("i < 2")).toBe(declared("i")?.id);
+    expect(idAt("i)")).toBe(declared("i")?.id);
+    // 函数作用域：g 体内块里的 var y 属于 g 的形参作用域（不是块）；return y 解析到它
+    const gScope = scopeAt("c) {");
+    expect(gScope).toBeDefined();
+    expect(declared("y")).toMatchObject({ name: "y", kind: "var", scopeUid: gScope });
+    expect(idAt("y;")).toBe(declared("y")?.id);
+    // let 不提升：块内的 inner 是块作用域绑定，块外的 use(inner) 不解析
+    const inner = symAt("let inner", 4);
+    expect(inner).toMatchObject({ name: "inner", kind: "let" });
+    expect(inner!.scopeUid).not.toBe("m");
+    expect(idx.scopes.get(inner!.scopeUid)!.parentUid).toBe("m");
+    expect(idAt("inner)")).toBe(inner!.id);
+    expect(occAt(posOf(src, "inner)", 1))?.symbolId).toBeUndefined();
   });
 });

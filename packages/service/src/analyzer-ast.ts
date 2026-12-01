@@ -7,7 +7,11 @@ import traverse from "@babel/traverse";
 // ADR 0001 阶段 1 · 切片 2：service 的入口面只读消费 core 的绑定索引
 // （`buildSemanticIndex` 的入口表 / CJS 对象导出成员事实）。
 // 方向 service → core/internal 已允许（kernel-merge.md「绑定索引层」）。
-import { buildSemanticIndex, type EntryInfo } from "@nudojs/core/internal";
+import {
+  buildSemanticIndex,
+  type EntryInfo,
+  type UnnamedExportMember,
+} from "@nudojs/core/internal";
 import {
   type Abs,
   type Environment,
@@ -205,6 +209,15 @@ export function collectTopLevelFunctions(
     });
   }
   return results;
+}
+
+/**
+ * 导出可达对象 / 类上键不能静态定名的可调用成员（core 索引事实
+ * `unnamedExportMembers`，与 check 面同源）：没有入口名 ⇒ 不在入口表里
+ * （没有签名、没有函数级分析）。分析面据此上屏 `nudo:unnamed-entry`。
+ */
+export function collectUnnamedExportMembers(ast: Node): readonly UnnamedExportMember[] {
+  return ast.type === "File" ? buildSemanticIndex(ast).unnamedExportMembers : [];
 }
 
 /** 类名入口（`class` / `class-value`）：`new C()` 面，不是函数。 */

@@ -61,6 +61,8 @@ export {
   suggestedForkCeiling, suggestedDepthCeiling, suggestedCallsCeiling,
   // 联合宽度截断的 issue 文案单源（core check 面 + service analyzer 截断臂共用）
   unionTruncationTexts,
+  // 无名导出成员（nudo:unnamed-entry）的 issue 文案单源（core check 面 + service 分析面共用）
+  unnamedEntryTexts,
 } from "./algebra/check/check-report.ts";
 export {
   MAX_PROMISE_MICROS, getPromiseMicrosLength
@@ -278,6 +280,7 @@ export {
   type ScopeInfo,
   type SemanticIndex,
   type SymbolId,
+  type UnnamedExportMember,
 } from "./algebra/scan/semantic-index.ts";
 // ADR 0001 阶段 1 切片 4.1：Evidence 只读面 + 发布门影子双读。
 // 仍经 internal 通道；`.` 产品面不泄漏（§10 决议 3）。
