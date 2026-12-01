@@ -143,6 +143,7 @@ import { getEvalClass, lookupClassValue, fnProtoOf, classSpecOfAbs, carryClassSp
 import { classNameOfValue, markClassValue } from "../../../class-mark.ts";
 import { markFreshInstance, freshInstanceIdOf } from "../../../key/instance-id.ts";
 import { NudoThrow, undef, isOobUndef, throwStrictWrite, NudoSilentWrite, clearStaleTermPred, asAbsVal, $lit, noBody, enforceProxyGetInvariant, hostFnKindOf } from "../state.ts";
+import { markDomainShared } from "../../../len-sharing.ts";
 import "../ops.ts";
 import { symbolAbsForSlotKey, hostSymbolForSlotKey } from "../symbol-key.ts";
 import { findClassAccessor, findStaticClassAccessor, BUILTIN_BRAND_METHODS, BUILTIN_BRAND_ACCESSORS, ITERABLE_BRANDS, evalClassChain, classChainLinks, builtinSuperCtorOf, chainProtoSlotOf, classChainHasHole, chainHasOpaqueFnParent, openIndexValueOf } from "../members.ts";
@@ -156,6 +157,7 @@ import { $call } from "../../call.ts";
 import { privateNameGuard, $setProto } from "./obj.ts";
 import { widenTupleToArr } from "./arr-make.ts";
 import { $len } from "./arr-index.ts";
+import { invalidateLenTerm, tupleElementAt, tupleView } from "./tuple-view.ts";
 
 /**
  * Bug 90：spec 记录读点的 own-property 判定——spec.methods[key] 等原型链
@@ -1685,8 +1687,8 @@ function getTupleMember(ctx: GetCtx): Abs | undefined {
   // （原型方法 / Symbol.iterator 不在此列，继续走下方方法投影）
   if (o.shape.k === "tuple") {
     const idx = canonicalArrayIndex(key);
-    const els = o.shape.elements;
-    if (idx !== undefined) return idx < els.length ? els[idx]! : undef();
+    // 下标读走元组视图（tuple-view.ts）：rest 元组前缀之外是「尾域 | 缺席」
+    if (idx !== undefined) return tupleElementAt(tupleView(o)!, idx);
     if (!isPossiblyProtoMemberKey(key)) return undef();
   }
   return getProtoMethodMember(ctx);
@@ -2380,7 +2382,42 @@ function setTupleMember({ o, key, value }: SetCtx): Abs | undefined {
       // '2'"）。增长合法（新增 hole，不删任何属性）；preventExtensions
       // （nonext）不冻结元素 → 截断不抛（node 实测）。
       if (st === "sealed" && v < o.shape.elements.length) throwStrictWrite();
-      if (v > TUPLE_MATERIALIZE_CAP) {
+      const rest = o.shape.rest;
+      const n = o.shape.elements.length;
+      if (rest !== undefined) {
+        // rest 元组 length 写：前缀长度 n 之内（v < n）是截断——尾段随之
+        // 删除，得到定长元组；恰为 n 时截掉的是「可能存在」的尾元素
+        // （sealed ⇒ 删不可配置元素 ⇒ may TypeError；nonext 不冻结元素不抛）；
+        // v > n 是增长——新位是「尾元素或 hole」，长度恰为 v 的 rest 形状
+        // 不存在 ⇒ 降 arr（元素域 = 前缀 ∪ 尾域 ∪ hole 的 undefined）
+        if (v === n && st === "sealed") {
+          recordMayThrow({
+            kind: "TypeError",
+            cause: "length write on a sealed rest tuple may delete tail elements",
+          });
+        }
+        if (v > TUPLE_MATERIALIZE_CAP) {
+          o.shape = widenTupleToArr(o.shape.elements, o.shape.holes, undefined, rest);
+          o.conf = confJoin(o.conf, "path");
+          clearStaleTermPred(o);
+          return o;
+        }
+        if (v > n) {
+          // 增长后长度恰为 v：新位 [n, v) 是「尾元素或 hole」⇒ 定长元组，
+          // 新位元素域 = 尾域 ∪ undefined
+          invalidateLenTerm(o);
+          const els = [
+            ...o.shape.elements,
+            ...Array.from({ length: v - n }, () =>
+              joinAbs(markDomainShared(rest), $lit(undefined)),
+            ),
+          ];
+          o.shape = { k: "tuple", elements: els };
+          clearStaleTermPred(o);
+          return o;
+        }
+        invalidateLenTerm(o);
+      } else if (v > TUPLE_MATERIALIZE_CAP) {
         // 合法但巨大：不物化巨 tuple
         o.shape = widenTupleToArr(o.shape.elements, o.shape.holes, undefined);
         o.conf = confJoin(o.conf, "path");
@@ -2393,7 +2430,7 @@ function setTupleMember({ o, key, value }: SetCtx): Abs | undefined {
       const oldLen = o.shape.elements.length;
       const holes = (o.shape.holes ?? []).filter((h) => h < v);
       for (let h = oldLen; h < v; h++) holes.push(h);
-      // 就地写回（引用语义：别名同步）
+      // 就地写回（引用语义：别名同步；rest 元组截到前缀之内 ⇒ 定长）
       o.shape = {
         k: "tuple",
         elements: els,
@@ -2402,11 +2439,8 @@ function setTupleMember({ o, key, value }: SetCtx): Abs | undefined {
       clearStaleTermPred(o);
       return o;
     }
-    const joined =
-      o.shape.elements.length > 0
-        ? o.shape.elements.reduce((a, b) => joinAbs(a, b))
-        : unknown;
-    o.shape = { k: "arr", element: joinAbs(joined, $lit(undefined)) };
+    // 抽象长度：长度不可知 ⇒ arr（元素域 = 前缀 ∪ 尾域 ∪ hole 的 undefined）
+    o.shape = widenTupleToArr(o.shape.elements, o.shape.holes, $lit(undefined), o.shape.rest);
     o.conf = "partial";
     clearStaleTermPred(o);
     return o;
@@ -2490,7 +2524,7 @@ function setNonObjMember({ o, key, value }: SetCtx): Abs {
     // 同时把自有值记进侧表（Bug 66：own 优先于原型方法表）。
     if (sk === "tuple") {
       setArrayExpando(o, key, asAbsVal(value));
-      o.shape = widenTupleToArr(o.shape.elements, o.shape.holes, value);
+      o.shape = widenTupleToArr(o.shape.elements, o.shape.holes, value, o.shape.rest);
       o.conf = confJoin(o.conf, "path");
       clearStaleTermPred(o);
       return o;

@@ -100,7 +100,12 @@ export function $yieldStarElems(a: Abs): { els: Abs[]; lengthKnown: boolean } {
 
 
 export function elemsOf(a: Abs): Abs[] {
-  if (a.shape.k === "tuple") return [...a.shape.elements];
+  // rest 元组：尾段单代表元（域共享——与前缀元素不是同一具体值）
+  if (a.shape.k === "tuple") {
+    return a.shape.rest !== undefined
+      ? [...a.shape.elements, markDomainShared(a.shape.rest)]
+      : [...a.shape.elements];
+  }
   // #175 残留：arr 元素域分发标记（len-sharing.ts——跨读不保证同值）
   if (a.shape.k === "arr") return [markDomainShared(a.shape.element)];
   // BUG-401：注解 `Map<K,V>` / `Set<T>` 的 obj 模型携带集合身份 facet

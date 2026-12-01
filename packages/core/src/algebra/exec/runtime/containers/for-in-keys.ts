@@ -136,6 +136,10 @@ export function $forInKeys(o: Abs): Abs {
     return $arr([...intKeys, ...strKeys].map((k) => $lit(k)));
   }
   if (shape.k === "tuple") {
+    if (shape.rest !== undefined) {
+      // rest 元组：尾段下标未知（"0".. 前缀 + 任意数字串）⇒ 字符串域
+      return abs({ k: "arr", element: str() }, undefined, undefined, "partial");
+    }
     const idxs: number[] = [];
     for (let i = 0; i < shape.elements.length; i++) {
       if (shape.holes?.includes(i)) continue;

@@ -42,6 +42,12 @@ import { toIOI, sortTupleAbs } from "../runtime/containers.ts";
 // 类型与函数直连 arr-methods.ts（不经 containers barrel）——避免扩大 core
 // 公共导出面（barrel 不在本分片范围）。
 import { spliceWindow, toIOIArg } from "../runtime/containers/arr-methods.ts";
+import {
+  tupleElementAt,
+  tupleView,
+  tupleWidenElement,
+  type TupleView,
+} from "../runtime/containers/tuple-view.ts";
 // 直连 member.ts（不经 containers barrel）：本模块体加载期即回调本 setter，
 // vite SSR 下 barrel 的 re-export 不是实例化期可用绑定（原单文件拓扑中
 // setter 是本模块提升函数声明）。barrel 间接层会在此处拿到 undefined。
@@ -136,7 +142,7 @@ function arrayLiveEntries(
  */
 type ArrShape =
   | { k: "arr"; element: Abs }
-  | { k: "tuple"; elements: Abs[]; holes?: number[] };
+  | { k: "tuple"; elements: Abs[]; holes?: number[]; rest?: Abs };
 
 /**
  * 数组方法族共享的上下文（见 makeArrCtx）：容器 live 读视图、回调桥、
@@ -151,6 +157,10 @@ interface ArrCtx {
   holes: number[];
   isHole(i: number): boolean;
   liveShape(): ArrShape;
+  /** rest 元组（`[A, ...B[]]`）的读面视图；arr / 定长元组 → undefined */
+  restView(): TupleView | undefined;
+  /** rest 元组尾域的回调代表元（域共享 + 未知下标——arr 路径同口径）；无尾域 → undefined */
+  tailEl: Abs | undefined;
   liveAt(i: number): { present: boolean; el: Abs };
   liveGet(i: number): Abs;
   unknownIdx(): Abs;
@@ -299,6 +309,9 @@ function makeArrCtx(arr: Abs, method: string, args: Abs[]): ArrCtx {
     holes,
     isHole,
     liveShape,
+    restView: () => (shape.k === "tuple" && shape.rest !== undefined ? tupleView(arr) : undefined),
+    // 进体前快照的尾域代表元（域共享：跨读代表不同具体值）
+    tailEl: shape.k === "tuple" && shape.rest !== undefined ? markDomainShared(shape.rest) : undefined,
     liveAt,
     liveGet,
     unknownIdx,
@@ -411,7 +424,7 @@ function requireCallback(ctx: ArrCtx, name: string): void {
 
 /** map：tuple 保留 holes / 子序列精度；arr 走元素域（mapElementFallback）。 */
 function hofMap(ctx: ArrCtx): Abs {
-  const { arr, args, shape, liveAt, callFn } = ctx;
+  const { arr, args, shape, liveAt, callFn, tailEl } = ctx;
   requireCallback(ctx, "map");
   if (shape.k === "tuple") {
     // Bug 248：len 进体前取一次（原生 ToLength(O.length) 只读一次）；逐位
@@ -429,12 +442,19 @@ function hofMap(ctx: ArrCtx): Abs {
       }
       mapped.push(callFn(args[0], args[1], live.el, $lit(i), arr));
     }
-    return abs(
-      { k: "tuple", elements: mapped, holes: mappedHoles.length > 0 ? mappedHoles : undefined },
-      undefined,
-      undefined,
-      "path",
-    );
+    const mappedShape: ArrShape = {
+      k: "tuple",
+      elements: mapped,
+      holes: mappedHoles.length > 0 ? mappedHoles : undefined,
+    };
+    if (tailEl !== undefined) {
+      // rest 元组：尾段逐元素跑回调——单代表元 + 未知下标（arr 路径同口径）；
+      // 结果仍是 rest 元组：前缀 = 逐位映射，尾域 = 回调在代表元上的结果域
+      const out = callFn(args[0], args[1], tailEl, fromIdxAbs(), arr);
+      mappedShape.rest = mapElementFallback(asAbs(args[0]), tailEl, out);
+      return abs(mappedShape, undefined, undefined, confJoin(confJoin(arr.conf, out.conf), "path"));
+    }
+    return abs(mappedShape, undefined, undefined, "path");
   }
   const out = callFn(args[0], args[1], markDomainShared(shape.element), fromIdxAbs(), arr);
   const el = mapElementFallback(asAbs(args[0]), shape.element, out);
@@ -453,16 +473,23 @@ function narrowedByPredicate(el: Abs, cb: Abs): Abs | undefined {
 
 /** filter：具体谓词保留精确子序列；不确定谓词枚举子集或降 arr。 */
 function hofFilter(ctx: ArrCtx): Abs {
-  const { arr, args, shape, liveAt, callFn, callbackTruth } = ctx;
+  const { arr, args, shape, liveAt, callFn, callbackTruth, tailEl } = ctx;
   requireCallback(ctx, "filter");
   // BUG-367：类型谓词回调的结果元素域 = 谓词目标类型；tuple 接收者也按
   // TS 语义发布 array（filter 改变长度），不再保留 tuple 上界。
-  const domain =
+  // rest 元组：尾域并入谓词输入域
+  const prefixDomain =
     shape.k === "tuple"
       ? shape.elements.length
         ? shape.elements.reduce((a, b) => joinAbs(a, b))
-        : unknown
+        : undefined
       : shape.element;
+  const domain =
+    tailEl === undefined
+      ? (prefixDomain ?? unknown)
+      : prefixDomain === undefined
+        ? tailEl
+        : joinAbs(prefixDomain, tailEl);
   const predEl = narrowedByPredicate(domain, args[0]);
   // 逐位谓词：具体 true 保留、具体 false 丢弃、不确定并入（side effect 计数精确）。
   // hole 跳过谓词且不出现在结果里（原生 filter 收紧数组）。
@@ -479,6 +506,22 @@ function hofFilter(ctx: ArrCtx): Abs {
       if (t === false) continue;
       if (t === undefined) anyUncertain = true;
       kept.push(narrowedByPredicate(live.el, args[0]) ?? live.el);
+    }
+    // rest 元组：尾段逐元素跑谓词（单代表元 + 未知下标）；命中数 0..∞ ⇒
+    // 结果必是 arr——元素域 = 保留的前缀元素 ∪ 谓词收窄后的尾域
+    let tailKept: Abs | undefined;
+    if (tailEl !== undefined) {
+      const t = callbackTruth(callFn(args[0], args[1], tailEl, fromIdxAbs(), arr));
+      if (t !== false) tailKept = narrowedByPredicate(tailEl, args[0]) ?? tailEl;
+    }
+    if (tailEl !== undefined && !predEl) {
+      const parts = tailKept !== undefined ? [...kept, tailKept] : kept;
+      return abs(
+        { k: "arr", element: parts.length > 0 ? parts.reduce((x, y) => joinAbs(x, y)) : unknown },
+        undefined,
+        undefined,
+        confJoin(arr.conf, "path"),
+      );
     }
     // BUG-367 / BUG-394：类型谓词结果发布为 array（TS filter 语义）。
     if (predEl) {
@@ -518,7 +561,7 @@ function hofFilter(ctx: ArrCtx): Abs {
 
 /** flatMap：回调结果投影摊平（projectFlatMapResult）。 */
 function hofFlatMap(ctx: ArrCtx): Abs {
-  const { arr, args, shape, liveAt, callFn } = ctx;
+  const { arr, args, shape, liveAt, callFn, tailEl } = ctx;
   requireCallback(ctx, "flatMap");
   if (shape.k === "tuple") {
     // Bug 248：逐位现读当前容器（Get/HasProperty）——hole 位不回调（原生
@@ -528,6 +571,8 @@ function hofFlatMap(ctx: ArrCtx): Abs {
       if (!live.present) return abs({ k: "tuple", elements: [] }, undefined, undefined, "exact");
       return callFn(args[0], args[1], live.el, $lit(i), arr);
     });
+    // rest 元组：尾段单代表元一并投影（结果本就是 arr——projectFlatMapResult）
+    if (tailEl !== undefined) mapped.push(callFn(args[0], args[1], tailEl, fromIdxAbs(), arr));
     return projectFlatMapResult(arr.conf, mapped);
   }
   const out = callFn(args[0], args[1], markDomainShared(shape.element), fromIdxAbs(), arr);
@@ -536,7 +581,7 @@ function hofFlatMap(ctx: ArrCtx): Abs {
 
 /** forEach：仅副作用；恒返回 undefined。 */
 function hofForEach(ctx: ArrCtx): Abs {
-  const { arr, args, shape, liveAt, callFn } = ctx;
+  const { arr, args, shape, liveAt, callFn, tailEl } = ctx;
   requireCallback(ctx, "forEach");
   if (shape.k === "tuple") {
     // Bug 248：逐位现读当前容器（Get/HasProperty）——len 进体前取一次。
@@ -546,6 +591,8 @@ function hofForEach(ctx: ArrCtx): Abs {
       if (!live.present) continue;
       callFn(args[0], args[1], live.el, $lit(i), arr);
     }
+    // rest 元组：尾段单代表元跑一次回调（副作用落地）
+    if (tailEl !== undefined) callFn(args[0], args[1], tailEl, fromIdxAbs(), arr);
   } else {
     callFn(args[0], args[1], markDomainShared(shape.element), fromIdxAbs(), arr);
   }
@@ -554,7 +601,7 @@ function hofForEach(ctx: ArrCtx): Abs {
 
 /** some / every：逐位短路；hole 跳过（HasProperty 语义）。 */
 function hofSomeEvery(ctx: ArrCtx): Abs {
-  const { arr, method, args, shape, liveAt, callFn, callbackTruth } = ctx;
+  const { arr, method, args, shape, liveAt, callFn, callbackTruth, tailEl } = ctx;
   requireCallback(ctx, method);
   // 逐位短路：具体命中即停（some: truthy / every: falsy），副作用计数与原生一致。
   // 规范 some/every 检查 HasProperty：hole 位置跳过回调（与 find/findIndex 相反）。
@@ -573,6 +620,14 @@ function hofSomeEvery(ctx: ArrCtx): Abs {
       if (method === "some" && t) return boolLit(true);
       if (method === "every" && !t) return boolLit(false);
     }
+    if (tailEl !== undefined) {
+      // rest 元组：尾段单代表元。尾段可能为空 ⇒ 代表元的「命中」结论不下
+      // 定论（some 的 truthy / every 的 falsy：尾段空时结论仍由前缀定）；
+      // 代表元的「不命中」结论与前缀合并后走同一条收尾
+      const t = callbackTruth(callFn(args[0], args[1], tailEl, fromIdxAbs(), arr));
+      if (t === undefined) undecided = true;
+      else if (method === "some" ? t : !t) return bool();
+    }
   } else {
     const t = callbackTruth(callFn(args[0], args[1], markDomainShared(shape.element), fromIdxAbs(), arr));
     // 抽象 arr 长度未知（可能空）：单代表元素无法下结论
@@ -587,7 +642,7 @@ function hofSomeEvery(ctx: ArrCtx): Abs {
 
 /** find：Get 语义（hole 位照样回调）；命中返回元素。 */
 function hofFind(ctx: ArrCtx): Abs {
-  const { arr, args, shape, liveGet, callFn, callbackTruth } = ctx;
+  const { arr, args, shape, liveGet, callFn, callbackTruth, tailEl, unknownIdx } = ctx;
   requireCallback(ctx, "find");
   const narrowEl = (el: Abs): Abs => narrowedByPredicate(el, args[0]) ?? el;
   if (shape.k === "tuple") {
@@ -600,11 +655,31 @@ function hofFind(ctx: ArrCtx): Abs {
       if (t === true) return narrowEl(el);
       if (t === undefined) undecided = true;
     }
-    if (undecided) {
-      const joined = shape.elements.map(narrowEl).reduce((a, b) => joinAbs(a, b));
-      return joinAbs(joined, undefAbs());
+    // rest 元组：尾段单代表元 + 未知下标。代表元命中（真值可知）⇒ 尾段非空
+    // 时命中尾段；真值不可判 ⇒ 尾段可能命中；确定不命中 ⇒ 结论仍由前缀定
+    let tailHit: Abs | undefined;
+    let tailUndecided = false;
+    if (tailEl !== undefined) {
+      const t = callbackTruth(callFn(args[0], args[1], tailEl, unknownIdx(), arr));
+      if (t !== false) tailHit = narrowEl(tailEl);
+      tailUndecided = t === undefined;
     }
-    return undefAbs();
+    if (tailHit === undefined) {
+      if (undecided) {
+        const joined = shape.elements.map(narrowEl).reduce((a, b) => joinAbs(a, b));
+        return joinAbs(joined, undefAbs());
+      }
+      return undefAbs();
+    }
+    if (undecided) {
+      // 前缀可能命中位 ∪ 尾段命中位 ∪（尾段真值不可判时）未命中
+      const prefixPoss = shape.elements.map(narrowEl).reduce((a, b) => joinAbs(a, b), unknown);
+      return tailUndecided
+        ? joinAbs(joinAbs(prefixPoss, tailHit), undefAbs())
+        : joinAbs(prefixPoss, tailHit);
+    }
+    // 前缀确定未命中：命中尾段（代表元必命中）或（真值不可判）未命中
+    return tailUndecided ? joinAbs(tailHit, undefAbs()) : tailHit;
   }
   const el = markDomainShared(shape.element);
   const t = callbackTruth(callFn(args[0], args[1], el, fromIdxAbs(), arr));
@@ -615,7 +690,7 @@ function hofFind(ctx: ArrCtx): Abs {
 
 /** findIndex：Get 语义；命中返回下标。 */
 function hofFindIndex(ctx: ArrCtx): Abs {
-  const { arr, args, shape, liveGet, callFn, callbackTruth, unknownIdx } = ctx;
+  const { arr, args, shape, liveGet, callFn, callbackTruth, unknownIdx, tailEl } = ctx;
   requireCallback(ctx, "findIndex");
   if (shape.k === "tuple") {
     let undecided = false;
@@ -626,7 +701,16 @@ function hofFindIndex(ctx: ArrCtx): Abs {
       if (t === true) return $lit(i);
       if (t === undefined) undecided = true;
     }
-    if (undecided) return joinAbs(unknownIdx(), $lit(-1));
+    // rest 元组：尾段命中位是未知下标（尾段空则仍是前缀结论）
+    let tailHit = false;
+    let tailUndecided = false;
+    if (tailEl !== undefined) {
+      const t = callbackTruth(callFn(args[0], args[1], tailEl, unknownIdx(), arr));
+      tailHit = t === true;
+      tailUndecided = t === undefined;
+    }
+    if (tailHit && !undecided) return unknownIdx();
+    if (undecided || tailHit || tailUndecided) return joinAbs(unknownIdx(), $lit(-1));
     return $lit(-1);
   }
   const t = callbackTruth(callFn(args[0], args[1], markDomainShared(shape.element), fromIdxAbs(), arr));
@@ -637,28 +721,33 @@ function hofFindIndex(ctx: ArrCtx): Abs {
 
 /** findLast / findLastIndex：自尾向前首个命中（Bug 74）。 */
 function hofFindLast(ctx: ArrCtx): Abs {
-  const { arr, method, args, shape, liveGet, callFn, callbackTruth, unknownIdx } = ctx;
+  const { arr, method, args, shape, liveGet, callFn, callbackTruth, unknownIdx, tailEl } = ctx;
   // Bug 74：find/findIndex 的逆序孪生——自尾向前首个命中（不与 hofFind/
   // hofFindIndex 合并：迭代方向与空数组 undecided 兜底口径刻意分叉）
   requireCallback(ctx, method);
   const wantIndex = method === "findLastIndex";
   const narrowEl = (el: Abs): Abs => narrowedByPredicate(el, args[0]) ?? el;
   if (shape.k === "tuple") {
-    let undecided = false;
-    for (let i = shape.elements.length - 1; i >= 0; i--) {
-      // Bug 248：逐位现读当前容器（Get 语义——hole 位照样回调，值 undefined）。
-      const el = liveGet(i);
-      const t = callbackTruth(callFn(args[0], args[1], el, $lit(i), arr));
-      if (t === true) return wantIndex ? $lit(i) : narrowEl(el);
-      if (t === undefined) undecided = true;
+    // rest 元组：尾段在最后 ⇒ 先问尾段代表元（未知下标）。代表元命中 ⇒ 尾段
+    // 非空时命中尾段（下标未知 / 尾域元素）；真值不可判 ⇒ 尾段可能命中 ⇒
+    // 结果 = 尾段命中 ∪ 前缀任一可能位 ∪ 未命中；代表元确定不命中 ⇒ 前缀扫描
+    if (tailEl !== undefined) {
+      const t = callbackTruth(callFn(args[0], args[1], tailEl, unknownIdx(), arr));
+      if (t !== false) {
+        const tailHit = wantIndex ? unknownIdx() : narrowEl(tailEl);
+        if (t === undefined) {
+          const possible = shape.elements.map(narrowEl);
+          return wantIndex
+            ? joinAbs(unknownIdx(), $lit(-1))
+            : joinAbs(
+                [...possible, tailHit].reduce((a, b) => joinAbs(a, b), unknown),
+                undefAbs(),
+              );
+        }
+        return joinAbs(tailHit, hofFindLastScanPrefix(ctx, shape.elements, narrowEl, wantIndex));
+      }
     }
-    if (undecided) {
-      const joined = shape.elements.length
-        ? shape.elements.map(narrowEl).reduce((a, b) => joinAbs(a, b))
-        : unknown;
-      return wantIndex ? joinAbs(unknownIdx(), $lit(-1)) : joinAbs(joined, undefAbs());
-    }
-    return wantIndex ? $lit(-1) : undefAbs();
+    return hofFindLastScanPrefix(ctx, shape.elements, narrowEl, wantIndex);
   }
   const t = callbackTruth(callFn(args[0], args[1], markDomainShared(shape.element), fromIdxAbs(), arr));
   if (wantIndex) {
@@ -671,9 +760,33 @@ function hofFindLast(ctx: ArrCtx): Abs {
   return joinAbs(narrowEl(shape.element), undefAbs());
 }
 
+/** findLast / findLastIndex 的定长前缀扫描（自尾向前首个命中；hole 位照样回调）。
+ *  els 是进体前快照的固定前缀。 */
+function hofFindLastScanPrefix(
+  ctx: ArrCtx,
+  els: Abs[],
+  narrowEl: (el: Abs) => Abs,
+  wantIndex: boolean,
+): Abs {
+  const { arr, args, liveGet, callFn, callbackTruth, unknownIdx } = ctx;
+  let undecided = false;
+  for (let i = els.length - 1; i >= 0; i--) {
+    // Bug 248：逐位现读当前容器（Get 语义——hole 位照样回调，值 undefined）。
+    const el = liveGet(i);
+    const t = callbackTruth(callFn(args[0], args[1], el, $lit(i), arr));
+    if (t === true) return wantIndex ? $lit(i) : narrowEl(el);
+    if (t === undefined) undecided = true;
+  }
+  if (undecided) {
+    const joined = els.length ? els.map(narrowEl).reduce((a, b) => joinAbs(a, b)) : unknown;
+    return wantIndex ? joinAbs(unknownIdx(), $lit(-1)) : joinAbs(joined, undefAbs());
+  }
+  return wantIndex ? $lit(-1) : undefAbs();
+}
+
 /** reduce：len 进体前取一次；tuple 按首个在场元素起算（Bug 6/18）。 */
 function hofReduce(ctx: ArrCtx): Abs {
-  const { arr, args, shape, liveAt, callFn, isRelationOnly } = ctx;
+  const { arr, args, shape, liveAt, callFn, isRelationOnly, tailEl, unknownIdx } = ctx;
   // Bug 55：校验必须先于取首元素（[1].reduce(Symbol()) 单元素无初值路径
   // 不调回调也原生抛）——requireCallback 保持函数体首语句位
   requireCallback(ctx, "reduce");
@@ -713,6 +826,15 @@ function hofReduce(ctx: ArrCtx): Abs {
         firstEl = live.el;
         break;
       }
+      if ((firstIdx === -1 || firstEl === undefined) && tailEl !== undefined) {
+        // 前缀全 hole 的 rest 元组：首元素是尾元素（尾段非空 ⇒ 不抛；尾段
+        // 空且前缀全 hole ⇒ 原生 TypeError——may）
+        recordMayThrow({
+          kind: "TypeError",
+          cause: "reduce of an array with only holes and an empty tail, with no initial value",
+        });
+        return joinAbs(tailEl, callFn(fn, undefined, tailEl, tailEl, unknownIdx(), arr));
+      }
       if (firstIdx === -1 || firstEl === undefined) {
         throw new NudoThrow(errorTypeAbs("TypeError"));
       }
@@ -722,12 +844,20 @@ function hofReduce(ctx: ArrCtx): Abs {
         if (!live.present) continue;
         acc2 = callFn(fn, undefined, acc2, live.el, $lit(i), arr);
       }
+      // rest 元组：尾段 0..∞ 个元素——空 ⇒ acc 不变；非空 ⇒ 至少折叠一次
+      // （单代表元）
+      if (tailEl !== undefined) {
+        acc2 = joinAbs(acc2, callFn(fn, undefined, acc2, tailEl, unknownIdx(), arr));
+      }
       return acc2;
     }
     for (let i = 0; i < len; i++) {
       const live = liveAt(i);
       if (!live.present) continue;
       acc = callFn(fn, undefined, acc, live.el, $lit(i), arr);
+    }
+    if (tailEl !== undefined) {
+      acc = joinAbs(acc, callFn(fn, undefined, acc, tailEl, unknownIdx(), arr));
     }
     return acc;
   }
@@ -736,7 +866,7 @@ function hofReduce(ctx: ArrCtx): Abs {
 
 /** reduceRight：reduce 的逆序孪生（保持原口径：无 relation-only 快路径）。 */
 function hofReduceRight(ctx: ArrCtx): Abs {
-  const { arr, args, shape, liveAt, callFn } = ctx;
+  const { arr, args, shape, liveAt, callFn, tailEl, unknownIdx } = ctx;
   // Bug 55：同 reduce（单元素无初值不调回调也抛）；reduce 的逆序孪生——
   // 不与 hofReduce 合并（自尾向前取元素，无 relation-only 快路径，刻意分叉）
   requireCallback(ctx, "reduceRight");
@@ -745,6 +875,51 @@ function hofReduceRight(ctx: ArrCtx): Abs {
   // Bug 6：同 reduce——无初值累加器 = 尾元素，域 = 元素域（tuple 路径
   // 随后按原生语义取末个在场元素覆盖）
   let acc = args[1] ?? (shape.k === "arr" ? shape.element : unknown);
+  if (shape.k === "tuple" && tailEl !== undefined) {
+    // rest 元组自尾向前：尾段先于前缀。尾段 0..∞ 个元素 ⇒ 单代表元折叠
+    // （空 ⇒ acc 不变；非空 ⇒ 至少折叠一次）
+    const foldPrefix = (start: Abs): Abs => {
+      let a = start;
+      for (let i = shape.elements.length - 1; i >= 0; i--) {
+        const live = liveAt(i);
+        if (!live.present) continue;
+        a = callFn(fn, undefined, a, live.el, $lit(i), arr);
+      }
+      return a;
+    };
+    if (!noInitial) {
+      return foldPrefix(joinAbs(acc, callFn(fn, undefined, acc, tailEl, unknownIdx(), arr)));
+    }
+    // 无初值：最后一个元素是尾元素（尾段非空臂：acc = 尾域，其后还有
+    // 0..∞ 个尾元素）或末位前缀元素（尾段空臂）
+    const tailPath = foldPrefix(
+      joinAbs(tailEl, callFn(fn, undefined, tailEl, tailEl, unknownIdx(), arr)),
+    );
+    let lastIdx = -1;
+    let lastEl: Abs | undefined;
+    for (let i = shape.elements.length - 1; i >= 0; i--) {
+      const live = liveAt(i);
+      if (!live.present) continue;
+      lastIdx = i;
+      lastEl = live.el;
+      break;
+    }
+    if (lastIdx === -1 || lastEl === undefined) {
+      // 前缀全 hole 且尾段空 ⇒ 原生 TypeError——may
+      recordMayThrow({
+        kind: "TypeError",
+        cause: "reduceRight of an array with only holes and an empty tail, with no initial value",
+      });
+      return tailPath;
+    }
+    let prefixAcc = lastEl;
+    for (let i = lastIdx - 1; i >= 0; i--) {
+      const live = liveAt(i);
+      if (!live.present) continue;
+      prefixAcc = callFn(fn, undefined, prefixAcc, live.el, $lit(i), arr);
+    }
+    return joinAbs(tailPath, prefixAcc);
+  }
   if (shape.k === "tuple") {
     // Bug 248：同 reduce——len 进体前取一次，逐位现读当前容器（自尾向前）。
     const len = shape.elements.length;
@@ -790,8 +965,12 @@ function hofReduceRight(ctx: ArrCtx): Abs {
 /** keys / values / entries：原生 Array Iterator 的 live 视图（Bug 198）。 */
 function arrIterators(ctx: ArrCtx): Abs | undefined {
   const { arr, method, shape, unknownIdx } = ctx;
+  // rest 元组：尾段无界 ⇒ live 视图不可枚举，按抽象 arr 口径（元素域 =
+  // 前缀 ∪ 尾域）
+  const unbounded = shape.k === "tuple" && shape.rest !== undefined;
+  const seqEl = shape.k === "arr" ? shape.element : tupleWidenElement(shape);
   if (method === "keys") {
-    if (shape.k === "tuple") {
+    if (shape.k === "tuple" && !unbounded) {
       // Bug 63：原生返回 Array Iterator 对象（非数组）——Map/Set 的
       // collectionIteratorAbs 同款协议面（next/@@iterator + 元素侧表），
       // Array.isArray 折 false、Object.keys 折 []、typeof .next 折
@@ -813,7 +992,7 @@ function arrIterators(ctx: ArrCtx): Abs | undefined {
     return abstractSeqIteratorAbs(unknownIdx());
   }
   if (method === "values") {
-    if (shape.k === "tuple") {
+    if (shape.k === "tuple" && !unbounded) {
       const values = tupleValues(shape);
       // 原生迭代器不跳过 hole：hole 位按 Get 语义产出 undefined
       // Bug 198：live 视图（同 keys 臂）——不登记静态元素侧表（S20）
@@ -821,10 +1000,10 @@ function arrIterators(ctx: ArrCtx): Abs | undefined {
       const it = collectionIteratorAbs(values, live);
       return it;
     }
-    return abstractSeqIteratorAbs(shape.element);
+    return abstractSeqIteratorAbs(seqEl);
   }
   if (method === "entries") {
-    if (shape.k === "tuple") {
+    if (shape.k === "tuple" && !unbounded) {
       const values = tupleValues(shape);
       // Bug 198：live 视图（同 keys 臂）——条目元组的下标随当前长度走；
       // 不登记静态元素侧表（S20）
@@ -834,7 +1013,7 @@ function arrIterators(ctx: ArrCtx): Abs | undefined {
     }
     return abstractSeqIteratorAbs(
       abs(
-        { k: "tuple", elements: [fromIdxAbs(), markDomainShared(shape.element)] },
+        { k: "tuple", elements: [fromIdxAbs(), markDomainShared(seqEl)] },
         undefined,
         undefined,
         "partial",
@@ -867,8 +1046,10 @@ function arrMutInPlace(ctx: ArrCtx): Abs | undefined {
     validateCallableArg(args[0], "toSorted comparator may not be callable", {
       undefinedOk: true,
     });
-    if (shape.k === "arr") {
-      return abs({ k: "arr", element: shape.element }, undefined, undefined, "partial");
+    if (shape.k === "arr" || (shape.k === "tuple" && shape.rest !== undefined)) {
+      // rest 元组：长度未知 ⇒ 排序后前缀位不可信 ⇒ arr（元素域 = 前缀 ∪ 尾域）
+      const el = shape.k === "arr" ? shape.element : tupleWidenElement(shape);
+      return abs({ k: "arr", element: el }, undefined, undefined, "partial");
     }
     return sortTupleAbs(arr, args[0]);
   }
@@ -879,6 +1060,15 @@ function arrMutInPlace(ctx: ArrCtx): Abs | undefined {
   }
   if (method === "toReversed") {
     // Bug 66：非变更拷贝——hole 位按 Get 语义写实 undefined（与 reverse 不同）
+    if (shape.k === "tuple" && shape.rest !== undefined) {
+      // rest 元组：长度未知 ⇒ 反转后前缀位与尾段位混杂 ⇒ arr
+      return abs(
+        { k: "arr", element: tupleWidenElement(shape) },
+        undefined,
+        undefined,
+        "partial",
+      );
+    }
     if (shape.k === "tuple") {
       return abs(
         {
@@ -909,7 +1099,9 @@ function arrMutLength(ctx: ArrCtx): Abs | undefined {
   if (method === "push" || method === "unshift") {
     const preLen =
       shape.k === "tuple"
-        ? shape.elements.length
+        ? shape.rest !== undefined
+          ? undefined // rest 元组：长度 = 前缀 + 未知尾段条数
+          : shape.elements.length
         : (arr.shape as { k: string }).k === "arr"
           ? undefined
           : arrayLikeLen();
@@ -923,10 +1115,20 @@ function arrMutLength(ctx: ArrCtx): Abs | undefined {
     // 返回值取自变更前快照（旧 shape 对象不受 writeBack 影响）
     let ret: Abs;
     if (shape.k === "tuple") {
-      ret =
-        shape.elements.length > 0
-          ? (shape.elements[shape.elements.length - 1] ?? unknown)
-          : undefAbs();
+      if (shape.rest !== undefined) {
+        // rest 元组：弹掉的是尾元素（长度 > 前缀）或末位前缀元素（长度恰为
+        // 前缀）；前缀非空 ⇒ 必有元素
+        const last = shape.elements[shape.elements.length - 1];
+        ret =
+          last === undefined
+            ? joinAbs(shape.rest, undefAbs())
+            : joinAbs(shape.rest, last);
+      } else {
+        ret =
+          shape.elements.length > 0
+            ? (shape.elements[shape.elements.length - 1] ?? unknown)
+            : undefAbs();
+      }
     } else if ((arr.shape as { k: string }).k === "arr") {
       ret = joinAbs((arr.shape as { k: "arr"; element: Abs }).element, undefAbs());
     } else {
@@ -1009,13 +1211,32 @@ function arrSplice(ctx: ArrCtx): Abs {
       confJoin(arr.conf, "path"),
     );
   }
+  if (shape.rest !== undefined) {
+    // rest 元组：长度未知 ⇒ 窗口只在「非负字面量 start 落在前缀内 + 显式非负
+    // 字面量 deleteCount 且 start + deleteCount ≤ 前缀长度」时精确（不伸进
+    // 尾段）；否则删到的元素含尾段（尾段元素 / 长度相对的负 start / 删到
+    // 尾 / 不可判定）⇒ 被删元素与写面都降 arr
+    const n = shape.elements.length;
+    const st = toIOIArg(args[0]);
+    const dc = toIOIArg(args[1]);
+    const exact =
+      st.kind === "num" && st.n >= 0 && st.n < n &&
+      dc.kind === "num" && dc.n >= 0 && st.n + dc.n <= n;
+    if (!exact) {
+      const head = st.kind === "num" && st.n >= 0 ? shape.elements.slice(Math.min(st.n, n)) : shape.elements;
+      const el = [...head, shape.rest].reduce((x, y) => joinAbs(x, y));
+      const removed = abs({ k: "arr", element: el }, undefined, undefined, "partial");
+      $arrMutContainer(arr, method, args);
+      return removed;
+    }
+  }
   const len = shape.elements.length;
   // Bug 270：删除窗口走 spliceWindow（与 toSpliced 臂共用的单一事实源）——
   // `splice()` 零实参 ⇒ 不删；`splice(0)` ⇒ deleteCount 缺省 ⇒ 删到尾；
   // `splice(0, undefined)` ⇒ deleteCount 在场（undefined ⇒ 0）⇒ 不删。
   const win = spliceWindow(len, toIOIArg(args[0]), toIOIArg(args[1]), args.length === 0);
   if (win === "unknown") {
-    const el = len ? shape.elements.reduce((x, y) => joinAbs(x, y)) : unknown;
+    const el = tupleWidenElement(shape);
     const removed = abs({ k: "arr", element: el }, undefined, undefined, "partial");
     $arrMutContainer(arr, method, args);
     return removed;
@@ -1056,6 +1277,25 @@ function arrToSpliced(ctx: ArrCtx): Abs {
   const items = args.slice(2);
   if (shape.k === "tuple") {
     const len = shape.elements.length;
+    // rest 元组：窗口不伸进尾段（非负字面量 start 在前缀内 + 显式非负字面量
+    // skipCount 且 start + skipCount ≤ 前缀长度）才精确，尾段随结果迁移；
+    // 否则前缀位与尾段位混杂 ⇒ arr（元素域 = 前缀 ∪ 尾域 ∪ items）
+    if (shape.rest !== undefined) {
+      const st = toIOIArg(args[0]);
+      const sk = toIOIArg(args[1]);
+      const exact =
+        st.kind === "num" && st.n >= 0 && st.n < len &&
+        sk.kind === "num" && sk.n >= 0 && st.n + sk.n <= len;
+      if (!exact) {
+        const parts = [
+          ...shape.elements.filter((_, i) => !isHole(i)),
+          shape.rest,
+          ...items,
+        ];
+        const el = parts.length ? parts.reduce((x, y) => joinAbs(x, y)) : unknown;
+        return abs({ k: "arr", element: el }, undefined, undefined, "partial");
+      }
+    }
     const win = spliceWindow(len, toIOIArg(args[0]), toIOIArg(args[1]), args.length === 0);
     if (win === "unknown") {
       // 抽象窗口：任意删除都可能 → 元素 ∪ items join 降 arr
@@ -1071,7 +1311,11 @@ function arrToSpliced(ctx: ArrCtx): Abs {
       ...shape.elements.slice(a + skip).map((el, i) => solid(el, a + skip + i)),
     ];
     return abs(
-      { k: "tuple", elements: els },
+      {
+        k: "tuple",
+        elements: els,
+        ...(shape.rest !== undefined ? { rest: shape.rest } : {}),
+      },
       undefined,
       undefined,
       confJoin(arr.conf, "path"),
@@ -1094,6 +1338,31 @@ function arrWith(ctx: ArrCtx): Abs {
   // → may RangeError + 每位 join(value)；with 写实 → 该位不再是 hole
   validateIndexArg(args[0], "with index may not be convertible to a number");
   const v = args[1] ?? undefAbs();
+  if (shape.k === "tuple" && shape.rest !== undefined) {
+    // rest 元组：非负字面量下标落在前缀内 ⇒ 精确（尾段迁移）；落在尾段
+    // （idx ≥ 前缀长度）⇒ 该位可能不存在 ⇒ may RangeError + arr（元素域 =
+    // 前缀 ∪ 尾域 ∪ v）；长度相对的负下标 / 抽象下标 ⇒ may RangeError + arr
+    const rest = shape.k === "tuple" && shape.rest !== undefined ? shape.rest : undefined;
+    const iv = toIOI(args[0]);
+    const n = shape.elements.length;
+    if (iv !== null && iv !== undefined && iv >= 0 && iv < n) {
+      const els = shape.elements.map((el, i) => (i === iv ? v : isHole(i) ? undefAbs() : el));
+      return abs(
+        { k: "tuple", elements: els, rest },
+        undefined,
+        undefined,
+        confJoin(arr.conf, "path"),
+      );
+    }
+    recordMayThrow({ kind: "RangeError", cause: "with index may be out of range" });
+    const el = tupleWidenElement(shape);
+    return abs(
+      { k: "arr", element: iv === undefined ? el : joinAbs(el, v) },
+      undefined,
+      undefined,
+      "partial",
+    );
+  }
   if (shape.k === "tuple") {
     const iv = toIOI(args[0]) ?? 0;
     if (iv === null) {
@@ -1203,33 +1472,60 @@ function arrConcat(ctx: ArrCtx): Abs {
     const out: Abs[] = [...shape.elements];
     const holesC = new Set(holes);
     let degraded = false;
+    // rest 元组（接收者 / 元组实参）的尾域：接收者带尾域 ⇒ 其后的全部实参
+    // 都落在尾段之后，并入尾域（结果仍是 rest 元组）；接收者定长 ⇒ 元组
+    // 实参的尾域成为结果的尾域，其后实参并入
+    let tail: Abs | undefined = shape.rest;
+    const joinTail = (v: Abs | undefined): void => {
+      if (v === undefined) return;
+      tail = tail === undefined ? v : joinAbs(tail, v);
+    };
     for (const a of args) {
       const aa = asAbs(a) ?? unknown;
       const spread = spreadableOf(aa);
       if (spread === "true") {
         const els = spreadElsOf(aa);
         if (els === null) {
-          out.push(spreadPossiblesOf(aa));
-          degraded = true;
+          if (tail !== undefined) joinTail(spreadPossiblesOf(aa));
+          else {
+            out.push(spreadPossiblesOf(aa));
+            degraded = true;
+          }
+        } else if (tail !== undefined) {
+          for (const e of els) joinTail(e);
         } else out.push(...els);
       } else if (spread === "false") {
         // native 抑制展开：单元素追加
-        out.push(aa);
+        if (tail !== undefined) joinTail(aa);
+        else out.push(aa);
       } else if (spread === "abstract") {
-        // 展开性未知 → 降 arr（sound）
-        out.push(spreadPossiblesOf(aa));
-        degraded = true;
+        // 展开性未知 → 降 arr（sound）；接收者带尾域时并入尾域即可
+        if (tail !== undefined) joinTail(spreadPossiblesOf(aa));
+        else {
+          out.push(spreadPossiblesOf(aa));
+          degraded = true;
+        }
       } else if (aa.shape.k === "tuple") {
+        if (tail !== undefined) {
+          for (const e of aa.shape.elements) joinTail(e);
+          joinTail(aa.shape.rest);
+          continue;
+        }
         const argHoles = aa.shape.holes ?? [];
         const base = out.length;
         for (let i = 0; i < aa.shape.elements.length; i++) {
           if (argHoles.includes(i)) holesC.add(base + i);
         }
         out.push(...aa.shape.elements);
+        joinTail(aa.shape.rest);
       } else if (aa.shape.k === "arr") {
-        out.push(aa.shape.element);
-        degraded = true;
-      } else out.push(aa);
+        if (tail !== undefined) joinTail(aa.shape.element);
+        else {
+          out.push(aa.shape.element);
+          degraded = true;
+        }
+      } else if (tail !== undefined) joinTail(aa);
+      else out.push(aa);
     }
     if (degraded) {
       const el = out.length ? out.reduce((x, y) => joinAbs(x, y)) : unknown;
@@ -1241,6 +1537,7 @@ function arrConcat(ctx: ArrCtx): Abs {
         k: "tuple",
         elements: out,
         holes: holesOut.length > 0 ? holesOut : undefined,
+        ...(tail !== undefined ? { rest: tail } : {}),
       },
       undefined,
       undefined,
@@ -1264,11 +1561,7 @@ function arrConcat(ctx: ArrCtx): Abs {
     } else if (aa.shape.k === "arr") {
       parts.push(aa.shape.element);
     } else if (aa.shape.k === "tuple") {
-      parts.push(
-        aa.shape.elements.length
-          ? aa.shape.elements.reduce((x, y) => joinAbs(x, y))
-          : unknown,
-      );
+      parts.push(tupleWidenElement(aa.shape));
     } else parts.push(aa);
   }
   return abs(
@@ -1286,6 +1579,67 @@ function arrSlice(ctx: ArrCtx): Abs {
   // 抽象 → may）；字面量窗口精确子元组（holes 随窗口平移保留）
   validateIndexArg(args[0], "slice start may not be convertible to a number");
   validateIndexArg(args[1], "slice end may not be convertible to a number");
+  if (shape.k === "tuple" && shape.rest !== undefined) {
+    // rest 元组：长度未知 ⇒ 长度相对的负 start/end 与抽象边界都降 arr；绝对
+    // 窗口 [s, e)（e 缺省 = ∞）：s ≥ 前缀长度 ⇒ 结果只有尾段（arr(R)）；
+    // 否则前缀 [s, min(e, n)) 精确 + 尾段——e 缺省 / e > n 时尾域整体保留，
+    // e < 0 不可能（已降 arr），有限 e > n 时尾段被截断但长度仍未知 ⇒ 尾域
+    // 保留（sound：多出 e 之后的元素臂）
+    const n = shape.elements.length;
+    const st = toIOI(args[0]);
+    const en = toIOI(args[1]);
+    if (
+      st === null || en === null ||
+      (st !== undefined && st < 0) || (en !== undefined && en < 0)
+    ) {
+      return abs(
+        { k: "arr", element: tupleWidenElement(shape) },
+        undefined,
+        undefined,
+        "partial",
+      );
+    }
+    const s = st ?? 0;
+    const e = en === undefined ? Infinity : en;
+    if (e <= s) {
+      return abs({ k: "tuple", elements: [] }, undefined, undefined, confJoin(arr.conf, "exact"));
+    }
+    // 窗口终点落在前缀内：结果定长（尾段不在窗口里）
+    if (e <= n) {
+      const holesE = (shape.holes ?? []).filter((h) => h >= s && h < e).map((h) => h - s);
+      return abs(
+        {
+          k: "tuple",
+          elements: shape.elements.slice(s, e),
+          holes: holesE.length > 0 ? holesE : undefined,
+        },
+        undefined,
+        undefined,
+        confJoin(arr.conf, "path"),
+      );
+    }
+    if (s >= n) {
+      return abs(
+        { k: "arr", element: shape.rest },
+        undefined,
+        undefined,
+        confJoin(arr.conf, "path"),
+      );
+    }
+    const pe = Math.min(e, n);
+    const holesS = (shape.holes ?? []).filter((h) => h >= s && h < pe).map((h) => h - s);
+    return abs(
+      {
+        k: "tuple",
+        elements: shape.elements.slice(s, pe),
+        holes: holesS.length > 0 ? holesS : undefined,
+        rest: shape.rest,
+      },
+      undefined,
+      undefined,
+      confJoin(arr.conf, "path"),
+    );
+  }
   if (shape.k === "tuple") {
     const st = toIOI(args[0]);
     const en = toIOI(args[1]);
@@ -1401,6 +1755,8 @@ function arrFlat(ctx: ArrCtx): Abs {
       "partial",
     );
   }
+  // rest 元组：尾域按同一 flat 语义展开后仍是结果的尾域（尾段长度未知）
+  const rest = shape.k === "tuple" ? shape.rest : undefined;
   if (depthRaw === null) {
     // 抽象 depth：0..∞ 皆可能 → 元素域 = 浅层元素 ∪ 全展开元素
     recordMayThrow({
@@ -1410,7 +1766,9 @@ function arrFlat(ctx: ArrCtx): Abs {
     const shallow = rec(shape.elements, holeSet, 0);
     const deep = rec(shape.elements, holeSet, Number.MAX_SAFE_INTEGER);
     if (shallow !== null && deep !== null) {
-      const el = [...shallow.els, ...deep.els].reduce((x, y) => joinAbs(x, y));
+      const parts = [...shallow.els, ...deep.els];
+      if (rest !== undefined) parts.push(flattenEl(rest, 0), flattenEl(rest, 32));
+      const el = parts.length ? parts.reduce((x, y) => joinAbs(x, y)) : unknown;
       return abs({ k: "arr", element: el }, undefined, undefined, "partial");
     }
     return unknown;
@@ -1424,15 +1782,22 @@ function arrFlat(ctx: ArrCtx): Abs {
       if (holeSet.has(i)) continue;
       parts.push(flattenEl(shape.elements[i]!, depth));
     }
+    if (rest !== undefined) parts.push(flattenEl(rest, depth));
     const el = parts.length > 0 ? parts.reduce((x, y) => joinAbs(x, y)) : unknown;
     return abs({ k: "arr", element: el }, undefined, undefined, "partial");
   }
   if (r.degraded) {
-    const el = r.els.length ? r.els.reduce((x, y) => joinAbs(x, y)) : unknown;
+    const parts = [...r.els];
+    if (rest !== undefined) parts.push(flattenEl(rest, depth));
+    const el = parts.length ? parts.reduce((x, y) => joinAbs(x, y)) : unknown;
     return abs({ k: "arr", element: el }, undefined, undefined, "partial");
   }
   return abs(
-    { k: "tuple", elements: r.els },
+    {
+      k: "tuple",
+      elements: r.els,
+      ...(rest !== undefined ? { rest: flattenEl(rest, depth) } : {}),
+    },
     undefined,
     undefined,
     confJoin(arr.conf, "path"),
@@ -1463,8 +1828,13 @@ function arrIndexOf(ctx: ArrCtx): Abs {
     if (fromArg.kind === "unknown") return unknownIdx();
     const from = fromArg.kind === "absent" ? undefined : fromArg.n;
     const len = els.length;
+    // rest 元组：尾段长度未知 ⇒ 自尾向前的 lastIndexOf 无法定位（尾段可能
+    // 命中、下标未知）
+    if (method === "lastIndexOf" && shape.rest !== undefined) return unknownIdx();
     if (!hasLitSearch || !els.every((el, i) => isHole(i) || el.term?.op === "lit")) {
-      // 抽象 search 或抽象元素：可能命中任意位（空元组除外）
+      // 抽象 search 或抽象元素：可能命中任意位（空元组除外；rest 元组的
+      // 尾段可能命中 ⇒ 未知下标）
+      if (shape.rest !== undefined) return unknownIdx();
       if (len === 0 || els.every((_, i) => isHole(i))) return $lit(-1);
       return unknownIdx();
     }
@@ -1487,7 +1857,8 @@ function arrIndexOf(ctx: ArrCtx): Abs {
         if (t === undefined) return unknownIdx();
         if (t) return $lit(i);
       }
-      return $lit(-1);
+      // 前缀未命中：rest 元组的尾段可能命中 ⇒ 未知下标；否则 -1
+      return shape.rest !== undefined ? unknownIdx() : $lit(-1);
     }
     let start = from === undefined ? len - 1 : from < 0 ? len + from : Math.min(from, len - 1);
     for (let i = start; i >= 0; i--) {
@@ -1522,6 +1893,15 @@ function arrAt(ctx: ArrCtx): Abs | undefined {
   // 抽象下标 → may TypeError 后走保守 join
   validateIndexArg(args[0], "at index may not be convertible to a number");
   const iv = toIntegerOrInfinityLit(args[0]);
+  if (shape.k === "tuple" && shape.rest !== undefined) {
+    // rest 元组：绝对下标走元组视图（缺席臂按 at 口径是真实 undefined——at
+    // 从不抛）；长度相对的负下标 / 抽象下标 ⇒ 前缀 ∪ 尾域 ∪ undefined
+    const view = ctx.restView()!;
+    if (iv !== undefined && iv >= 0) {
+      return tupleElementAt(view, iv, undefAbs());
+    }
+    return joinAbs(tupleWidenElement(shape), undefAbs());
+  }
   if (shape.k === "tuple") {
     const els = shape.elements;
     if (iv === undefined) {

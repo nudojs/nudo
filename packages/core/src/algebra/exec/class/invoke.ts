@@ -21,6 +21,7 @@ import { abs, unknown, litValue, strLit, isAbsLike } from "../../abs.ts";
 import { joinAbs, getSlot, propertyKeyOf, getInstanceProto, isEntryDomainAbs } from "../../objects.ts";
 import { TYPED_ARRAY_CALLBACK_METHODS, builtinSuperCtorOf, brandHasProtoMember, classChainHasHole, classChainLinks, evalClassChain, isBuiltinProtoName, BUILTIN_BRAND_METHODS, ITERABLE_BRANDS, chainProtoSlotOf, findStaticClassAccessor } from "../runtime/members.ts";
 import { typedArrayElementOf } from "../../builtins/shared.ts";
+import { markDomainShared } from "../../len-sharing.ts";
 import { typedArrayEnumKeyView } from "../../builtins/object/enum-entries.ts";
 import { MAX_CONCRETE_LOOP_ITERS } from "../runtime/loop-budget.ts";
 import { $get, namespaceNameOf, callAtFunctionBoundary } from "../runtime.ts";
@@ -470,7 +471,10 @@ function invokeCallApplyBind(
     if (isAbsLike(list)) {
       const a = list as Abs;
       const s = a.shape;
-      if (s.k === "tuple") return [...s.elements];
+      // rest 元组：尾段并作单代表元（arr 口径）
+      if (s.k === "tuple") {
+        return s.rest !== undefined ? [...s.elements, markDomainShared(s.rest)] : [...s.elements];
+      }
       if (s.k === "arr") return [s.element];
       // Bug 17：原生 CreateListFromArrayLike 要求 argArray 是 Object——
       // 非 nullish 原始值（1/"ab"/true/1n/symbol）确定 TypeError（hard）；
@@ -913,10 +917,12 @@ function invokeTypedArrayCallback(
     // prim（回调返回 string 不渗入元素域）；tuple 视图保长度精确
     //（Bug 100），抽象长度折 arr
     if (taR.shape.k === "tuple") {
+      // rest 尾段（视图带变长位时）同族元素收敛
       return abs(
         {
           k: "tuple",
           elements: taR.shape.elements.map(() => taElemPrim),
+          ...(taR.shape.rest !== undefined ? { rest: taElemPrim } : {}),
         },
         undefined,
         undefined,

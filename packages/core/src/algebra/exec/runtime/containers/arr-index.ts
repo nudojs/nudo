@@ -18,7 +18,7 @@
  */
 import type { Abs } from "../../../abs.ts";
 import { abs, confJoin, litValue, numLit, str, strLit, unknown, isAbsLike } from "../../../abs.ts";
-import { lit, type Term } from "../../../term.ts";
+import { lit } from "../../../term.ts";
 import { pTrue, ge } from "../../../pred.ts";
 import { getFnImpl } from "../../../abs-fn.ts";
 import {
@@ -57,9 +57,17 @@ import {
   $lit,
 } from "../state.ts";
 import { NudoSilentWrite } from "../state.ts";
-import { markDomainShared, isDomainShared } from "../../../len-sharing.ts";
+import { markDomainShared } from "../../../len-sharing.ts";
 import { $call } from "../../call.ts";
 import { widenTupleToArr } from "./arr-make.ts";
+import {
+  invalidateLenTerm,
+  lenTermOf,
+  tupleElementAt,
+  tupleElementDomain,
+  tupleLenAbs,
+  tupleView,
+} from "./tuple-view.ts";
 import { $set, $get } from "./member.ts";
 // 族 58 · Bug 5：任意 brand 的 "length" 槽读（单一事实源，见 members.ts）。
 import { brandLengthSlotValue } from "../members.ts";
@@ -179,7 +187,6 @@ export function $idx(
     }
   }
   if (a.shape.k === "tuple") {
-    const els = a.shape.elements;
     // BUG-394：filter 的结果在 TS 是 array（长度可变）⇒ 越界下标读按
     // 元素域投影，而不是 tuple 上界的 undefined。
     const filterEl = filterResultElementOf(a);
@@ -191,15 +198,18 @@ export function $idx(
     if (iv !== undefined && idx === undefined) {
       return $get(a, String(iv), { silent: opts?.silent });
     }
+    // 读面走元组视图（tuple-view.ts）：rest 元组 `[A, ...B[]]` 的前缀之外
+    // 是「尾域 | 缺席」，不是越界 undefined（fix-19 §2.1）
+    const view = tupleView(a)!;
     if (idx !== undefined) {
-      if (idx < els.length) return els[idx]!;
-      return filterEl ?? undef();
+      if (filterEl !== undefined && view.tail === undefined && idx >= view.fixed.length) return filterEl;
+      return tupleElementAt(view, idx);
     }
     if (filterEl !== undefined) return filterEl;
-    // 抽象下标：可能命中任一元素，也可能越界/非下标 → 必须并入 undefined
-    //（OOB marker——越界是抽象精度产物，下游嵌套读写不记 may-throw）
-    if (els.length === 0) return oobUndef();
-    return joinAbs(els.reduce((x, y) => joinAbs(x, y)), oobUndef());
+    // 抽象下标：可能命中任一元素（含尾域），也可能越界/非下标 → 必须并入
+    // undefined（OOB marker——越界是抽象精度产物，下游嵌套读写不记
+    // may-throw）
+    return tupleElementDomain(view);
   }
   if (a.shape.k === "arr") {
     // Bug 232：确定非下标键（"foo"、-1、1.5、≥2^32-1…）——arr 形**没有**
@@ -402,11 +412,18 @@ function $idxSetInner(a: Abs, i: Abs, value: Abs): Abs {
   if (a.shape.k === "tuple" && numIdx !== undefined && Number.isInteger(numIdx) && numIdx >= 0) {
     const st = extStateOf(a);
     if (st === "frozen") throwStrictWrite(); // frozen 数组：下标写 TypeError
-    if (
-      (st === "sealed" || st === "nonext") &&
-      numIdx >= a.shape.elements.length
-    ) {
-      throwStrictWrite(); // 不可扩展：越界写（新下标）TypeError
+    const rest = a.shape.rest;
+    if ((st === "sealed" || st === "nonext") && numIdx >= a.shape.elements.length) {
+      // 不可扩展：越界写（新下标）TypeError。rest 元组的前缀之外**可能已有
+      // 元素**（写既有位合法）⇒ 定抛降为 may
+      if (rest !== undefined) {
+        recordMayThrow({
+          kind: "TypeError",
+          cause: "index write on a non-extensible rest tuple may add a new element",
+        });
+      } else {
+        throwStrictWrite();
+      }
     }
     // Bug 197：下标位 defineProperty 的 **writable:false** → strict 写原生
     // TypeError；此前下标臂只查 frozen/sealed（flags 面完全没查）→ 写穿
@@ -415,7 +432,7 @@ function $idxSetInner(a: Abs, i: Abs, value: Abs): Abs {
     // i ≥ 2^32-1：非数组下标，原生是 expando 属性（length 不变、`i in a` 可见）。
     // 数组模型无 expando 槽：就地降 arr（读/keys/in 全保守），不得假精确
     if (numIdx >= 4294967295) {
-      a.shape = widenTupleToArr(a.shape.elements, a.shape.holes, value);
+      a.shape = widenTupleToArr(a.shape.elements, a.shape.holes, value, rest);
       a.conf = confJoin(a.conf, "path");
       clearStaleTermPred(a);
       return a;
@@ -423,7 +440,16 @@ function $idxSetInner(a: Abs, i: Abs, value: Abs): Abs {
     // 巨大合法下标：原生 length 增长到 iv+1 的稀疏数组；
     // 分析不物化巨 tuple（OOM/DoS），就地降 arr
     if (numIdx + 1 > TUPLE_MATERIALIZE_CAP) {
-      a.shape = widenTupleToArr(a.shape.elements, a.shape.holes, value);
+      a.shape = widenTupleToArr(a.shape.elements, a.shape.holes, value, rest);
+      a.conf = confJoin(a.conf, "path");
+      clearStaleTermPred(a);
+      return a;
+    }
+    if (rest !== undefined && numIdx > a.shape.elements.length) {
+      // rest 元组的前缀段之内插不进固定写位：位置 n..i-1 是「尾域或 hole」
+      // （长度未知），tuple 形状只有「必在前缀 + 尾随 rest」⇒ 降 arr（元素域
+      // = 前缀 ∪ 尾域 ∪ 写入值）
+      a.shape = widenTupleToArr(a.shape.elements, a.shape.holes, value, rest);
       a.conf = confJoin(a.conf, "path");
       clearStaleTermPred(a);
       return a;
@@ -438,8 +464,10 @@ function $idxSetInner(a: Abs, i: Abs, value: Abs): Abs {
     // 写 hole 位置：槽被填实，清除 hole 标记
     const hi = holes.indexOf(numIdx);
     if (hi >= 0) holes.splice(hi, 1);
-    // 就地写回：别名（const b=a）同步（JS 引用语义）
-    a.shape = { k: "tuple", elements: els, holes: holes.length > 0 ? holes : undefined };
+    // 就地写回：别名（const b=a）同步（JS 引用语义）。rest 槽随形状迁移
+    // （写前缀位 / 恰写前缀末的下一位都不改变尾段语义）
+    a.shape = { k: "tuple", elements: els, holes: holes.length > 0 ? holes : undefined, ...(rest ? { rest } : {}) };
+    if (rest !== undefined) invalidateLenTerm(a);
     clearStaleTermPred(a);
     return a;
   }
@@ -490,18 +518,15 @@ function $idxSetInner(a: Abs, i: Abs, value: Abs): Abs {
     return a;
   }
   if (sk === "tuple") {
-    // 非整数/抽象下标（expando 属性）：就地降 arr（长度/元素保持）
-    a.shape = widenTupleToArr(a.shape.elements, a.shape.holes, value);
+    // 非整数/抽象下标（expando 属性）：就地降 arr（长度/元素保持；rest 元组
+    // 的尾域并入元素域）
+    a.shape = widenTupleToArr(a.shape.elements, a.shape.holes, value, a.shape.rest);
     a.conf = confJoin(a.conf, "path");
     clearStaleTermPred(a);
     return a;
   }
   return a;
 }
-
-/** $len 的非负 term/pred 备忘（同一接收者对象 → 同一 var，跨迭代稳定） */
-const lenTermMemo = new WeakMap<Abs, Term>();
-let lenVarSeq = 0;
 
 /** 该 Abs 是否是「**确切的** undefined」（$len 的 undefined 臂：RegExp 匹配
  *  迭代器等）——shape 是 unknown 令牌 + term 是 lit undefined。 */
@@ -533,16 +558,10 @@ function memberHasNoLength(m: Abs): boolean {
  *  供 `new Array(len + 1)` 等消费（add 的 addPred 平移界 → ctor 证非负
  *  不再记 RangeError，issue #98）。 */
 function abstractLen(a: Abs): Abs {
-  let t = lenTermMemo.get(a);
-  if (!t) {
-    t = { op: "var", id: `len#${lenVarSeq++}` };
-    // #175 残留修复：域共享接收者（arr 元素域分发——xs[0]/xs[1]、for-of
-    // 单代表、回调元素实参）跨读是同一 Abs 但代表不同具体值——不 memo，
-    // 每次铸新 len#N，杜绝 sub 自反折叠把 xs[0].length - xs[1].length
-    // 假折 0（len-sharing.ts）。原绑定接收者不受影响（memo 照旧，跨读
-    // 同 term 是 sound 的：同一绑定同一值）。
-    if (!isDomainShared(a)) lenTermMemo.set(a, t);
-  }
+  // 长度项注册表在 tuple-view.ts（lenTermOf）：域共享接收者不 memo（#175
+  // 残留修复——xs[0].length - xs[1].length 不假折 0），原绑定接收者跨读同
+  // term（同一绑定同一值，sound）
+  const t = lenTermOf(a);
   return abs({ k: "prim", type: "number" }, t, ge(t, lit(0)), "path");
 }
 
@@ -574,7 +593,7 @@ export function $len(a: Abs, opts?: { silent?: boolean }): Abs {
     // rest 元组 `[A, ...B[]]` 的 length 是「前缀 + 任意条数」，不是前缀长度：
     // 精确折成 `elements.length` 会让 `restLen(x)` 报 1，而原生
     // `["a","b","c"].length === 3`。位置前缀之外的条数不可知 ⇒ number。
-    if (a.shape.rest) return abstractLen(a);
+    if (a.shape.rest) return tupleLenAbs(a);
     return abs(
       { k: "prim", type: "number" },
       { op: "lit", value: a.shape.elements.length },

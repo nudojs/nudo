@@ -127,6 +127,8 @@ export function restArgAbs(tail: Abs[]): Abs {
  */
 export function arrayLengthOf(a: Abs): number | undefined {
   if (a.shape.k !== "tuple") return undefined;
+  // rest 尾段长度不可判（前缀只是下界）
+  if (a.shape.rest !== undefined) return undefined;
   return a.shape.elements.length;
 }
 
