@@ -1,7 +1,7 @@
 import {describe, it, expect} from "vitest";
 import {writeFileSync} from "node:fs";
 import {join} from "node:path";
-import {runTranspiled, callTranspiledExport, callTranspiledExportFull, $lit, litValue, numLit, type Abs, type AbsModuleExports} from "@nudojs/core";
+import {runTranspiled, callTranspiledExport, callTranspiledExportFull, $lit, litValue, numLit, type Abs, type AbsModuleExports, type RunTranspiledOptions} from "@nudojs/core";
 import {tryEvalCall, tryEvalCallFull, analyzeFile, buildEvalInjection} from "@nudojs/service";
 import {tryEvalAbsRaw, tryEvalAbsFull, tryEvalEntryAbs} from "../analyzer-abs-eval.ts";
 import {parse} from "@nudojs/parser";
@@ -180,8 +180,13 @@ describe("host loader reaches the eval entry points (unsaved buffers)", () => {
   it("buildEvalInjection assembles inject.modules through the loader", () => {
     const {mainPath, bufferLoader} = fixture();
     const parseAst = (_f: string, src: string) => parse(src);
-    const depAbs = (inject: {modules?: Record<string, AbsModuleExports>}): Abs =>
-      inject.modules!["./dep.js"]!.named.k!;
+    // `inject.modules` 的值是 `AbsModuleExports | Record<string, unknown>`（运行时注入
+    // 通道的宽类型）；本用例取的是 buildEvalInjection 组装出的求值表 ⇒ 按形状收窄
+    const depAbs = (inject: RunTranspiledOptions): Abs => {
+      const dep = inject.modules!["./dep.js"]!;
+      expect("named" in dep).toBe(true);
+      return (dep as AbsModuleExports).named.k!;
+    };
     expect(litValue(depAbs(buildEvalInjection(mainPath, MAIN, [], [], parseAst).inject))).toEqual({
       ok: true,
       value: 2,

@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getHoverAtPosition } from "../lsp-surface.ts";
 import { collectAbsInlays } from "@nudojs/core/internal";
-import { formatContractTierLine, CONTRACT_SOURCE_ABBR, litValue, type Abs } from "@nudojs/core";
+import { formatContractTierLine, CONTRACT_SOURCE_ABBR, litValue, type Abs, type AbsModuleExports, type RunTranspiledOptions } from "@nudojs/core";
 import { computeContractLenses, hoverTool, type ContractLens, buildLspInjection } from "../agent-tools.ts";
 import { makeBufferAwareLoadModule } from "../validation.ts";
 import { withTempDir, withLspServer, createMockConnection, waitForDiagnostics, waitForValue } from "./helpers.ts";
@@ -794,8 +794,15 @@ describe("注入装配器 + inject 传递协议", () => {
       writeFileSync(join(dir, "dep.js"), `export const k = 2;\n`, "utf-8");
       const file = join(dir, "main.js");
       writeFileSync(file, src, "utf-8");
-      const depK = (inject: ReturnType<typeof buildLspInjection>): Abs =>
-        inject.modules?.["./dep.js"]?.named.k as Abs;
+      // `inject.modules` 的值是 `AbsModuleExports | Record<string, unknown>`（运行时注入通道
+      // 的宽类型）；buildLspInjection 组装出的求值表恒有 named ⇒ 按形状收窄
+      const depK = (inject: RunTranspiledOptions): Abs => {
+        const dep = inject.modules?.["./dep.js"];
+        if (!dep || !("named" in dep)) throw new Error("inject.modules has no ./dep.js export table");
+        const k = (dep as AbsModuleExports).named.k;
+        if (!k) throw new Error("./dep.js export table has no k");
+        return k;
+      };
       // 无 loader：磁盘值（既有调用方行为不变）
       expect(litValue(depK(buildLspInjection(file, src)))).toEqual({ ok: true, value: 2 });
       // 带 buffer-aware loader：未保存的 dep.js（k = 3）
