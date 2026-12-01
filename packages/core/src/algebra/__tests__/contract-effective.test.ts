@@ -57,16 +57,26 @@ describe("sidecarPathOf", () => {
 });
 
 /**
- * 形态表：现行 `localNamedExports` 扫描能认的全部导出形态，每个形态一条夹具，
- * 期望集 = 现行实现的输出（逐行按源码核对）。这是「导出名表收敛到语义索引
- * （`exportSlotInfos` / `entryInfos`）」的对拍基线：索引缺的事实
- * （非可调用对象成员 `const-object-noncallable` 等、namespace 运行时成员
- * `namespace` / `namespace-nested` / `namespace-module-kw`、裸 `exports = …`
- * `cjs-bare-exports-*`、`module["exports"].x`、CJS 对象的值名 `cjs-object-default-key`
- * / `cjs-object-numeric-key` / `cjs-object-template-key`）与索引多出的事实
- * （const 计算键 / 模板键、非语句位槽赋值 `cjs-nested`、`exports.default`
- * `cjs-exports-dot-default`、`exports.X = X` 类别名的方法、`module.exports = <其它右值>`）
- * 都在这张表上逐行裁决。
+ * 形态表：`localNamedExports`（语义索引导出事实的投影）认的全部导出形态，每个
+ * 形态一条夹具。期望集 = 索引事实（`exportSlotInfos` / `entryInfos` /
+ * `exportedObjectMembers`）+ namespace 运行时成员的保留分支
+ * （`namespace` / `namespace-nested` / `namespace-module-kw`）。
+ * 收敛时按裁决翻转的行（旧扫描器输出是错的）：
+ * - 索引多出的事实（旧 ⊊ 索引）：const 计算键 / 无表达式模板键
+ *   （`class-computed-const-key` / `class-template-key` / `const-object-numeric-template-keys` /
+ *   `const-object-computed-const-key` / `default-object-computed-const-key` /
+ *   `cjs-exports-computed-template`）、继承方法（`class-inherits-*`）、`let` 类表达式的
+ *   方法（`export-list-let-class-expr` / `default-ident-let-class-expr`）、解构导出
+ *   （`const-destructure`）、`let` 对象的成员（`list-let-object`）、CJS 槽对象 /
+ *   标识符对象的成员（`cjs-exports-object` / `cjs-ident-noncallable`）、`module.exports =
+ *   class` 的方法（`cjs-class-anon` / `cjs-class-named`）、`exports.default`
+ *   （`cjs-exports-dot-default` / `cjs-object-default-method`）、非语句位 / 复合赋值 /
+ *   赋值链的槽赋值（`cjs-nested` / `cjs-assign-not-eq` / `cjs-chain` /
+ *   `cjs-chain-exports-tail`）；
+ * - 旧扫描器的缺陷（旧 ⊋ 索引）：裸 `exports = …` 不是导出（`cjs-bare-exports-*`）、
+ *   `module["exports"].x`（`cjs-module-exports-string-prop`）、CJS 对象的值名 /
+ *   键变量名（`cjs-object-default-key` / `cjs-object-numeric-key` /
+ *   `cjs-object-template-key` / `cjs-object-computed-*-key` / `cjs-object-dynamic-method`）。
  */
 const EXPORT_FORMS: ReadonlyArray<readonly [string, string, string[]]> = [
   ["fn", "export function f(a) { return a; }", ["f"]],
@@ -78,12 +88,12 @@ const EXPORT_FORMS: ReadonlyArray<readonly [string, string, string[]]> = [
   ["class-string-key", "export class C { \"m\"() {} \"1\"() {} }", ["C", "C.1", "C.m"]],
   ["class-numeric-key", "export class C { 1() {} }", ["C", "C.1"]],
   ["class-computed-literal-key", "export class C { [\"mk\"]() {} [1]() {} }", ["C", "C.1", "C.mk"]],
-  ["class-computed-const-key", "const k = \"dyn\"; export class C { [k]() {} }", ["C"]],
+  ["class-computed-const-key", "const k = \"dyn\"; export class C { [k]() {} }", ["C", "C.dyn"]],
   ["class-computed-dynamic-key", "let k = \"dyn\"; export class C { [k]() {} }", ["C"]],
-  ["class-template-key", "export class C { [`m`]() {} [`t${1}`]() {} }", ["C"]],
+  ["class-template-key", "export class C { [`m`]() {} [`t${1}`]() {} }", ["C", "C.m"]],
   ["class-inherits-local", "class Base { bm() {} } export class D extends Base { dm() {} }", ["D", "D.bm", "D.dm"]],
-  ["class-inherits-exported", "export class Base { bm() {} } export class D extends Base { dm() {} }", ["Base", "Base.bm", "D", "D.dm"]],
-  ["class-inherits-let-expr", "let Base = class { bm() {} }; export class D extends Base { dm() {} }", ["D", "D.dm"]],
+  ["class-inherits-exported", "export class Base { bm() {} } export class D extends Base { dm() {} }", ["Base", "Base.bm", "D", "D.bm", "D.dm"]],
+  ["class-inherits-let-expr", "let Base = class { bm() {} }; export class D extends Base { dm() {} }", ["D", "D.bm", "D.dm"]],
   ["class-inherits-const-expr", "const Base = class { bm() {} }; export class D extends Base { dm() {} }", ["D", "D.bm", "D.dm"]],
   ["class-inherits-cycle", "class A extends B { am() {} } class B extends A { bm() {} } export class D extends A {}", ["D", "D.am", "D.bm"]],
   ["class-default-named", "export default class C { m() {} }", ["C", "C.m", "default"]],
@@ -95,12 +105,12 @@ const EXPORT_FORMS: ReadonlyArray<readonly [string, string, string[]]> = [
   ["unexported-var", "var f = (a) => a;", []],
   ["const-class-expr", "export const C = class D { m() {} };", ["C", "C.m"]],
   ["export-list-class-expr", "const C = class D { m() {} }; export { C };", ["C", "C.m"]],
-  ["export-list-let-class-expr", "let C = class D { m() {} }; export { C };", ["C"]],
+  ["export-list-let-class-expr", "let C = class D { m() {} }; export { C };", ["C", "C.m"]],
   ["const-object-callable", "export const api = { m(a) {}, n: function (a) {}, arrow: (a) => a };", ["api", "arrow", "m", "n"]],
   ["const-object-noncallable", "export const pkg = { version: \"1.0\", name: \"x\", nested: { y: 1 } };", ["name", "nested", "pkg", "version"]],
   ["const-object-accessors", "export const api = { get g() { return 1; }, set s(v) {}, m() {} };", ["api", "m"]],
-  ["const-object-numeric-template-keys", "export const api = { 1: () => 1, [`t`]: () => 2, 'a-b': () => 3 };", ["1", "a-b", "api"]],
-  ["const-object-computed-const-key", "const k = \"dyn\"; export const api = { [k]: () => 1 };", ["api"]],
+  ["const-object-numeric-template-keys", "export const api = { 1: () => 1, [`t`]: () => 2, 'a-b': () => 3 };", ["1", "a-b", "api", "t"]],
+  ["const-object-computed-const-key", "const k = \"dyn\"; export const api = { [k]: () => 1 };", ["api", "dyn"]],
   ["const-object-computed-dynamic-key", "let k = \"dyn\"; export const api = { [k]: () => 1 };", ["api"]],
   ["const-object-spread-const", "const base = { bm() {}, bv: 1 }; export const api = { ...base, m() {} };", ["api", "bm", "bv", "m"]],
   ["const-object-spread-let", "let base = { stale() {} }; export const api = { ...base, m() {} };", ["api", "m"]],
@@ -109,7 +119,7 @@ const EXPORT_FORMS: ReadonlyArray<readonly [string, string, string[]]> = [
   ["const-object-last-wins-reverse", "const base = { get m() { return 1; } }; export const api = { ...base, m() {} };", ["api", "m"]],
   ["const-object-collision", "function greet() {} export const api = { greet };", ["api", "greet"]],
   ["const-object-dynamic-key", "let k = \"dyn\"; export const api = { [k]: () => 1, m() {} };", ["api", "m"]],
-  ["const-destructure", "export const { a, b } = obj;", []],
+  ["const-destructure", "export const { a, b } = obj;", ["a", "b"]],
   ["const-multiple", "export const a = 1, b = () => 2, c = class { m() {} };", ["a", "b", "c", "c.m"]],
   ["enum", "export enum E { A, B }", ["E"]],
   ["const-enum", "export const enum E { A }", ["E"]],
@@ -135,7 +145,7 @@ const EXPORT_FORMS: ReadonlyArray<readonly [string, string, string[]]> = [
   ["list-class", "class C { m() {} } export { C };", ["C", "C.m"]],
   ["list-object", "const api = { m() {} }; export { api };", ["api", "m"]],
   ["list-object-noncallable", "const pkg = { version: \"1\" }; export { pkg };", ["pkg", "version"]],
-  ["list-let-object", "let api = { m() {} }; export { api };", ["api"]],
+  ["list-let-object", "let api = { m() {} }; export { api };", ["api", "m"]],
   ["list-imported", "import { x } from \"m\"; export { x };", []],
   ["list-imported-alias", "import { x } from \"m\"; export { x as y };", []],
   ["list-type-only", "type T = string; export { type T };", []],
@@ -149,14 +159,14 @@ const EXPORT_FORMS: ReadonlyArray<readonly [string, string, string[]]> = [
   ["default-ident-fn", "function f() {} export default f;", ["default", "f"]],
   ["default-ident-class", "class C { m() {} } export default C;", ["C", "C.m", "default"]],
   ["default-ident-class-expr", "const C = class { m() {} }; export default C;", ["C", "C.m", "default"]],
-  ["default-ident-let-class-expr", "let C = class { m() {} }; export default C;", ["C", "default"]],
+  ["default-ident-let-class-expr", "let C = class { m() {} }; export default C;", ["C", "C.m", "default"]],
   ["default-ident-object", "const api = { m() {} }; export default api;", ["api", "default", "m"]],
   ["default-ident-object-noncallable", "const pkg = { version: \"1\" }; export default pkg;", ["default", "pkg", "version"]],
   ["default-ident-imported", "import x from \"m\"; export default x;", ["default"]],
   ["default-object", "export default { m() {}, version: \"1\", get g() { return 1; } };", ["default", "m", "version"]],
   ["default-object-spread", "const base = { bm() {}, bv: 1 }; export default { ...base, m() {} };", ["bm", "bv", "default", "m"]],
   ["default-object-collision", "function greet() {} export default { greet };", ["default", "greet"]],
-  ["default-object-computed-const-key", "const k = \"dyn\"; export default { [k]: () => 1 };", ["default"]],
+  ["default-object-computed-const-key", "const k = \"dyn\"; export default { [k]: () => 1 };", ["default", "dyn"]],
   ["default-literal", "export default 42;", ["default"]],
   ["default-call", "export default create();", ["default"]],
   ["default-interface", "export default interface I { m(): void; }", []],
@@ -165,25 +175,25 @@ const EXPORT_FORMS: ReadonlyArray<readonly [string, string, string[]]> = [
   ["cjs-module-exports-dot", "module.exports.a = function () {};", ["a"]],
   ["cjs-exports-computed-string", "exports[\"a-b\"] = function () {};", ["a-b"]],
   ["cjs-exports-computed-number", "exports[1] = function () {};", ["1"]],
-  ["cjs-exports-computed-template", "exports[`a`] = function () {};", []],
+  ["cjs-exports-computed-template", "exports[`a`] = function () {};", ["a"]],
   ["cjs-exports-computed-dynamic", "let k = \"a\"; exports[k] = function () {};", []],
   ["cjs-exports-computed-const", "const k = \"a\"; exports[k] = function () {};", []],
-  ["cjs-exports-dot-default", "exports.default = function () {};", []],
+  ["cjs-exports-dot-default", "exports.default = function () {};", ["default"]],
   ["cjs-module-exports-computed", "module.exports[\"a\"] = function () {};", ["a"]],
-  ["cjs-module-exports-string-prop", "module[\"exports\"].a = function () {};", ["a"]],
+  ["cjs-module-exports-string-prop", "module[\"exports\"].a = function () {};", []],
   ["cjs-module-exports-optional", "module.exports?.a = function () {};", []],
   ["cjs-deep", "module.exports.a.b = function () {};", []],
-  ["cjs-nested", "if (c) exports.x = function () {};", []],
+  ["cjs-nested", "if (c) exports.x = function () {};", ["x"]],
   ["cjs-in-fn", "function init() { exports.x = function () {}; }", []],
   ["cjs-object", "module.exports = { a: 1, m() {}, \"a-b\": 2, version: \"1\" };", ["a", "a-b", "m", "version"]],
-  ["cjs-object-default-key", "module.exports = { default: fn };", ["fn"]],
-  ["cjs-object-numeric-key", "module.exports = { 1: fn };", ["fn"]],
-  ["cjs-object-computed-dynamic-key", "let k = \"a\"; module.exports = { [k]: fn };", ["k"]],
-  ["cjs-object-computed-const-key", "const k = \"a\"; module.exports = { [k]: fn };", ["k"]],
+  ["cjs-object-default-key", "module.exports = { default: fn };", ["default"]],
+  ["cjs-object-numeric-key", "module.exports = { 1: fn };", ["1"]],
+  ["cjs-object-computed-dynamic-key", "let k = \"a\"; module.exports = { [k]: fn };", []],
+  ["cjs-object-computed-const-key", "const k = \"a\"; module.exports = { [k]: fn };", ["a"]],
   ["cjs-object-computed-literal-key", "module.exports = { [\"k\"]: fn };", ["k"]],
-  ["cjs-object-template-key", "module.exports = { [`t`]: fn };", ["fn"]],
-  ["cjs-object-default-method", "module.exports = { default() {} };", []],
-  ["cjs-object-dynamic-method", "let k = \"a\"; module.exports = { [k]() {} };", ["k"]],
+  ["cjs-object-template-key", "module.exports = { [`t`]: fn };", ["t"]],
+  ["cjs-object-default-method", "module.exports = { default() {} };", ["default"]],
+  ["cjs-object-dynamic-method", "let k = \"a\"; module.exports = { [k]() {} };", []],
   ["cjs-object-accessors", "module.exports = { get g() { return 1; }, set s(v) {}, m() {} };", ["g", "m", "s"]],
   ["cjs-object-spread-const", "const base = { bm() {}, bv: 1 }; module.exports = { ...base, m() {} };", ["bm", "bv", "m"]],
   ["cjs-object-spread-let", "let base = { stale() {} }; module.exports = { ...base, m() {} };", ["m"]],
@@ -191,22 +201,22 @@ const EXPORT_FORMS: ReadonlyArray<readonly [string, string, string[]]> = [
   ["cjs-object-last-wins", "const base = { m() {} }; module.exports = { ...base, get m() { return 1; } };", ["m"]],
   ["cjs-object-collision", "function greet() {} module.exports = { greet };", ["greet"]],
   ["cjs-object-shorthand", "function fn() {} module.exports = { fn };", ["fn"]],
-  ["cjs-exports-object", "exports.a = { m() {} };", ["a"]],
+  ["cjs-exports-object", "exports.a = { m() {} };", ["a", "m"]],
   ["cjs-ident", "function f() {} module.exports = f;", ["f"]],
   ["cjs-ident-imported", "const f = require(\"m\"); module.exports = f;", ["f"]],
   ["cjs-ident-esm-imported", "import f from \"m\"; module.exports = f;", []],
-  ["cjs-ident-noncallable", "const pkg = { version: \"1\" }; module.exports = pkg;", ["pkg"]],
+  ["cjs-ident-noncallable", "const pkg = { version: \"1\" }; module.exports = pkg;", ["pkg", "version"]],
   ["cjs-fn-anon", "module.exports = function () {};", ["default"]],
   ["cjs-fn-named", "module.exports = function getName() {};", ["default", "getName"]],
   ["cjs-arrow", "module.exports = () => 1;", ["default"]],
-  ["cjs-class-anon", "module.exports = class { m() {} };", ["default"]],
-  ["cjs-class-named", "module.exports = class C { m() {} };", ["C", "default"]],
-  ["cjs-chain", "module.exports = internals.clone = fn;", []],
-  ["cjs-chain-exports-tail", "module.exports = exports.a = fn;", []],
-  ["cjs-bare-exports-object", "exports = { a: 1, m() {} };", ["a", "m"]],
-  ["cjs-bare-exports-ident", "function f() {} exports = f;", ["f"]],
-  ["cjs-bare-exports-fn", "exports = function getName() {};", ["default", "getName"]],
-  ["cjs-assign-not-eq", "module.exports += 1; exports.a ||= fn;", []],
+  ["cjs-class-anon", "module.exports = class { m() {} };", ["default", "default.m"]],
+  ["cjs-class-named", "module.exports = class C { m() {} };", ["C", "C.m", "default"]],
+  ["cjs-chain", "module.exports = internals.clone = fn;", ["default"]],
+  ["cjs-chain-exports-tail", "module.exports = exports.a = fn;", ["a", "default"]],
+  ["cjs-bare-exports-object", "exports = { a: 1, m() {} };", []],
+  ["cjs-bare-exports-ident", "function f() {} exports = f;", []],
+  ["cjs-bare-exports-fn", "exports = function getName() {};", []],
+  ["cjs-assign-not-eq", "module.exports += 1; exports.a ||= fn;", ["a"]],
   ["cjs-object-assign", "Object.assign(module.exports, { a: 1 }); Object.assign(exports, { b: 2 });", []],
   ["cjs-mixed-esm", "export function esm() {} module.exports.cjs = function () {};", ["cjs", "esm"]],
   ["cjs-multiple", "exports.a = 1; exports.b = 2; module.exports.c = 3;", ["a", "b", "c"]],

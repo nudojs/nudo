@@ -316,6 +316,18 @@ export interface SemanticIndex {
    * 与它是否另有一条入口登记无关。
    */
   readonly cjsObjectExportMembers: readonly string[];
+  /**
+   * 导出可达对象字面量的**最终成员键**（全部值，不只可调用成员）：对象符号 →
+   * 键（spread 展开后 last-wins，首次出现序）。
+   *
+   * 入口表与 `cjsObjectExportMembers` 只收可调用成员（入口按名登记、有签名、
+   * 做 L2）；这里收每个**有值**的成员——数据属性 / 方法，访问器不是值 ⇒ 不收
+   * （BUG-996 口径）。键的定名口径同入口表：静态键 ∪ 绑定到顶层字面量 const
+   * 的计算键（`entryKeyOf`）；定不出名的成员不在这里（可调用的见
+   * `unnamedExportMembers`）。导出名表（`localNamedExports`）据此登记非可调用
+   * 成员键——check 的入口环境同名绑定合并要它们——不再另写一份对象扫描。
+   */
+  readonly exportedObjectMembers: ReadonlyMap<SymbolId, readonly string[]>;
   readonly members: ReadonlyMap<SymbolId, MemberTable>;
   /** 类成员名 → 声明节点（dts 类面迁移用的只读成员事实）。 */
   readonly memberNodes: ReadonlyMap<SymbolId, ReadonlyMap<string, Node>>;
@@ -772,6 +784,8 @@ function buildIndex(file: File): SemanticIndex {
   const objectDefs: ObjectDef[] = [];
   /** 见 {@link SemanticIndex.cjsObjectExportMembers}（pass 2 / pass 3 登记 CJS 对象成员时写入）。 */
   const cjsObjectExportMembers: string[] = [];
+  /** 见 {@link SemanticIndex.exportedObjectMembers}（pass 2 登记 CJS / 导出对象时写入）。 */
+  const exportedObjectMembers = new Map<SymbolId, readonly string[]>();
   /** 顶层语句位置赋值链的链内环（见 walk 的 AssignmentExpression 分支）。 */
   const chainLinks = new WeakSet<AnyNode>();
   /** 声明位标识符 → 符号（声明位不进 refs；出现位带声明形态）。 */
@@ -1261,6 +1275,21 @@ function buildIndex(file: File): SemanticIndex {
       if (entryKeyOf(p) !== undefined || !isNode(p.key)) continue;
       unnamedExportMembers.push({ node: p as unknown as Node, keyNode: p.key as unknown as Node, owner });
     }
+  }
+
+  /**
+   * 对象字面量最终成员里**有值**的成员键（见 {@link SemanticIndex.exportedObjectMembers}）：
+   * 数据属性 / 方法不论值是否可调用；访问器不是值 ⇒ 不收。
+   */
+  function objectMemberKeysOf(obj: AnyNode): string[] {
+    const out: string[] = [];
+    for (const p of finalObjectMembersOf(obj, entryKeyOf)) {
+      const kind = typeof p.kind === "string" ? p.kind : "method";
+      if (kind === "get" || kind === "set") continue;
+      const key = entryKeyOf(p);
+      if (key) out.push(key);
+    }
+    return out;
   }
 
   /**
@@ -1934,6 +1963,11 @@ function buildIndex(file: File): SemanticIndex {
     // 槽名 = 对象到达模块边界的名字（默认 / CJS 对象 ⇒ default；随声明或
     // 别名导出 ⇒ 导出槽名）
     recordUnnamedObjectMembers(def.obj, objectOwnerOf(def));
+    // 全部值的最终成员键（导出名表的非可调用成员事实）；同一对象只登记一次
+    if (!exportedObjectMembers.has(def.symbolId)) {
+      const keys = objectMemberKeysOf(def.obj);
+      if (keys.length > 0) exportedObjectMembers.set(def.symbolId, keys);
+    }
     for (const m of def.members) {
       // 模板字面量键成员在这里按其文本登记（`memberKeyNameOf` 不认模板键 ⇒
       // pass 3 的 const 计算键补齐不会再登记一遍）。
@@ -2239,7 +2273,8 @@ function buildIndex(file: File): SemanticIndex {
     symbols, refs, refByOffset, exportSlots, exportSlotInfos, imports, declarations,
     declarationOrder, scopes, occurrences, exportSpecifiers, entries,
     entryInfos, unnamedExportMembers,
-    cjsObjectExportMembers: [...new Set(cjsObjectExportMembers)], members, memberNodes,
+    cjsObjectExportMembers: [...new Set(cjsObjectExportMembers)], exportedObjectMembers,
+    members, memberNodes,
     classNodeIds, classBodyNodes, namespaceBodyNodes, spans, calls,
   };
 }
