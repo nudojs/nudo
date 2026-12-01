@@ -89,14 +89,24 @@ describe("TS 类型注解引用分析（结构面）", () => {
     expect(refsOf("<T>(x: T) => T")?.bare).toEqual([]);
     // 限定名裸的是后半段，根只是容器 ⇒ 不计入根的裸引用（否则类与 namespace
     // 的声明合并 `class C<T>` + `namespace C` 会被 `(): C.T` 误判成裸引用）。
-    expect(refsOf("Namespace.Widget")?.bare).toEqual([]);
+    // 裸的事实记**被引用的那个类型**的完整路径（`Namespace.Widget`）：消费方拿
+    // 路径到模块面查该声明的类型形参事实（`(): N.Box` 而 `N.Box<T>` ⇒ TS2314）。
+    expect(refsOf("Namespace.Widget")?.bare).toEqual(["Namespace.Widget"]);
     expect(refsOf("Namespace.Widget")?.types).toEqual(["Namespace"]);
+    expect(refsOf("Namespace.Widget<string>")?.bare).toEqual([]);
+    // 嵌套路径同理；实参位里的 `T` 自身不带实参 ⇒ 也是裸引用（按出现序）。
+    expect(refsOf("A.B.Deep<T> | A.B.Plain")?.bare).toEqual(["T", "A.B.Plain"]);
     // 接口的继承子句（heritage）同口径。
     const iface = parseSource("interface I<T> extends N.Base<T> {}", { keepTs: true }).program
       .body[0];
     const heritage = tsTypeRefsOfNode(iface)!;
     expect([...heritage.typeRefs]).toEqual(["N"]);
     expect([...heritage.bareRefs]).toEqual([]);
+    const heritageBare = tsTypeRefsOfNode(
+      parseSource("interface K extends N.Base {}", { keepTs: true }).program.body[0],
+    )!;
+    expect([...heritageBare.typeRefs]).toEqual(["N"]);
+    expect([...heritageBare.bareRefs]).toEqual(["N.Base"]);
     // 非限定的无实参基类才是裸引用。
     const plain = tsTypeRefsOfNode(
       parseSource("interface J extends Base {}", { keepTs: true }).program.body[0],

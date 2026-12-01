@@ -44,9 +44,12 @@ export interface TsTypeRefs {
   /** 注解内部自带的类型形参名（函数 / 构造 / 方法签名、映射类型、`infer`）。 */
   readonly ownTypeParams: readonly string[];
   /**
-   * 至少出现一次**不带类型实参**的**非限定**类型引用名（`(): Box` 而
-   * `(): Box<number>` 不算）。限定名（`N.T`）不计：裸的是后半段，根只是容器。
-   * 是否真为必填形参的泛型由调用方对模块面判——这里只给「裸过」的事实。
+   * 至少出现一次**不带类型实参**的类型引用名（`(): Box` 而 `(): Box<number>`
+   * 不算），记**被引用的那个类型**的名字：非限定引用是根名（`Box`）；限定引用
+   * 是完整路径（`N.Box`）——裸的是后半段，根只是容器，不计入根的裸引用
+   * （否则类与 namespace 的声明合并 `class C<T>` + `namespace C` 会被 `(): C.T`
+   * 误判成裸引用）。是否真为必填形参的泛型由调用方对模块面判——这里只给
+   * 「裸过」的事实。
    */
   readonly bareRefs: ReadonlySet<string>;
   /** 遇到引用分析覆盖不了的结构 ⇒ true（调用方不得当成「无引用」放行）。 */
@@ -80,11 +83,14 @@ function paramName(p: { name?: unknown }): string | undefined {
     : undefined;
 }
 
-/** 实体名（`A.B.C` / `this`）的根名；`this` 不是外部引用 ⇒ undefined。 */
-function rootOf(name: TSEntityName): string | undefined {
-  let cur: TSEntityName = name;
-  while (cur.type === "TSQualifiedName") cur = cur.left;
-  return cur.type === "Identifier" ? cur.name : undefined;
+/**
+ * 实体名（`A.B.C` / `this`）的根名与完整路径；`this` 不是外部引用 ⇒ undefined。
+ */
+function entityOf(name: TSEntityName): { root: string; path: string } | undefined {
+  if (name.type === "Identifier") return { root: name.name, path: name.name };
+  if (name.type !== "TSQualifiedName") return undefined;
+  const left = entityOf(name.left);
+  return left && { root: left.root, path: `${left.path}.${name.right.name}` };
 }
 
 function pushUnique(list: string[], name: string): void {
@@ -150,18 +156,27 @@ function visitParams(s: RefsState, params: readonly unknown[]): void {
 }
 
 /**
- * heritage 实体名的根与是否限定。Babel 把 heritage 的实体名标成 `Expression`：
- * 实际节点是标识符 / 限定名（非计算的 `MemberExpression` 链，`N.Base` 的根是
- * `N`）/ `this`（⇒ null，无外部引用）；其它表达式 ⇒ undefined（不猜）。
+ * heritage 实体名的根 / 完整路径 / 是否限定。Babel 把 heritage 的实体名标成
+ * `Expression`：实际节点是标识符 / 限定名（非计算的 `MemberExpression` 链，`N.Base`
+ * 的根是 `N`）/ `this`（⇒ null，无外部引用）；其它表达式 ⇒ undefined（不猜）。
  */
-function heritageRoot(name: Expression): { root: string; qualified: boolean } | null | undefined {
-  if (name.type === "Identifier") return { root: name.name, qualified: false };
+function heritageEntity(
+  name: Expression,
+): { root: string; path: string; qualified: boolean } | null | undefined {
+  if (name.type === "Identifier") return { root: name.name, path: name.name, qualified: false };
   if (name.type === "ThisExpression") return null;
   if (name.type === "MemberExpression" && !name.computed) {
-    let o: Expression | Super = name.object;
-    while (o.type === "MemberExpression" && !o.computed) o = o.object;
+    const parts: string[] = [];
+    let o: Expression | Super = name;
+    while (o.type === "MemberExpression" && !o.computed) {
+      if (o.property.type !== "Identifier") return undefined;
+      parts.unshift(o.property.name);
+      o = o.object;
+    }
     if (o.type === "ThisExpression") return null;
-    return o.type === "Identifier" ? { root: o.name, qualified: true } : undefined;
+    return o.type === "Identifier"
+      ? { root: o.name, path: `${o.name}.${parts.join(".")}`, qualified: true }
+      : undefined;
   }
   return undefined;
 }
@@ -171,14 +186,15 @@ function visitHeritage(
   s: RefsState,
   node: { expression: Expression; typeArguments?: { params: readonly TSType[] } | null },
 ): void {
-  const entity = heritageRoot(node.expression);
+  const entity = heritageEntity(node.expression);
   if (entity === undefined) {
     s.unsupported = true;
   } else if (entity !== null && !s.own.has(entity.root)) {
     pushUnique(s.typeRefs, entity.root);
-    // 限定名（`N.T`）裸的是 `T`，不是根：根是容器，按它判「裸泛型」会把
-    // 类与 namespace 的声明合并（`class C<T>` + `namespace C`）误判成裸引用。
-    if (!node.typeArguments && !entity.qualified) s.bare.add(entity.root);
+    // 裸引用记被引用的那个类型：非限定名就是根（`Base`）；限定名（`N.Base`）
+    // 是完整路径——根只是容器，按它判「裸泛型」会把类与 namespace 的声明合并
+    // （`class C<T>` + `namespace C`）误判成裸引用。
+    if (!node.typeArguments) s.bare.add(entity.path);
   }
   visitInstantiation(s, node.typeArguments);
 }
@@ -228,11 +244,12 @@ function visit(s: RefsState, node: TsRefsNode): void {
       visit(s, node.typeAnnotation);
       return;
     case "TSTypeReference": {
-      const root = rootOf(node.typeName);
-      if (root !== undefined && !s.own.has(root)) {
-        pushUnique(s.typeRefs, root);
-        // 限定名裸的是后半段（`N.T` 的 `T`），根只是容器 ⇒ 不计入根的裸引用。
-        if (!node.typeArguments && node.typeName.type === "Identifier") s.bare.add(root);
+      const entity = entityOf(node.typeName);
+      if (entity && !s.own.has(entity.root)) {
+        pushUnique(s.typeRefs, entity.root);
+        // 裸引用记被引用的那个类型：非限定名是根（`Box`），限定名是完整路径
+        // （`N.Box`——裸的是后半段，根只是容器，不计入根的裸引用）。
+        if (!node.typeArguments) s.bare.add(entity.path);
       }
       visitInstantiation(s, node.typeArguments);
       return;
@@ -243,7 +260,7 @@ function visit(s: RefsState, node: TsRefsNode): void {
         visit(s, node.exprName);
         return;
       }
-      const root = rootOf(node.exprName);
+      const root = entityOf(node.exprName)?.root;
       if (root !== undefined) pushUnique(s.valueRefs, root);
       visitInstantiation(s, node.typeArguments);
       return;
