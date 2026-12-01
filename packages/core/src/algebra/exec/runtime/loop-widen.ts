@@ -105,12 +105,13 @@ function leafGrew(acc: Abs, next: Abs): boolean {
  *  值域（spread/迭代产出 undefined），并入。mapEl：逐元素映射
  *  （domainTop 取顶路径传 domainTop；缺省恒等）。 */
 function joinElems(
-  t: { elements: Abs[]; holes?: number[] },
+  t: { elements: Abs[]; holes?: number[]; rest?: Abs },
   mapEl: (e: Abs) => Abs = (e) => e,
 ): Abs | undefined {
+  // rest 元组：尾域并入元素域（尾段元素都是实在元素值）
   const parts = t.holes?.length
-    ? [...t.elements.map(mapEl), oobUndef()]
-    : t.elements.map(mapEl);
+    ? [...t.elements.map(mapEl), oobUndef(), ...(t.rest !== undefined ? [mapEl(t.rest)] : [])]
+    : [...t.elements.map(mapEl), ...(t.rest !== undefined ? [mapEl(t.rest)] : [])];
   return parts.length > 0 ? parts.reduce((x, y) => joinAbs(x, y)) : undefined;
 }
 
@@ -145,6 +146,13 @@ function diffGrowth(acc: Abs, next: Abs): GrowthTree {
       const g = diffGrowth(as.elements[i]!, ns.elements[i]!);
       els.push(g);
       if (g !== null) any = true;
+    }
+    if (as.rest !== undefined || ns.rest !== undefined) {
+      // rest 元组同前缀长度：尾域出现/消失/增长与逐位前缀增长一样是值级
+      // 增长（尾段长度未知 ⇒ 增长在元素域维）——整体走元素域增长检测
+      const tailGrew = diffGrowth(as.rest ?? never, ns.rest ?? never) !== null;
+      if (!any && !tailGrew) return null;
+      return { el: diffGrowth(joinElems(as) ?? never, joinElems(ns) ?? never) };
     }
     return any ? { els } : null;
   }
@@ -213,6 +221,11 @@ export function arrayFamilyElementDomain(
         lengths.add(ms.elements.length);
         elems.push(...ms.elements.map(mapEl));
         if (ms.holes?.length) undefArms.push(oobUndef());
+        // rest 元组：长度未知 ⇒ 与 arr 同样收敛，尾域并入元素域
+        if (ms.rest !== undefined) {
+          hasArr = true;
+          elems.push(mapEl(ms.rest));
+        }
       } else if (ms.k === "arr") {
         hasArr = true;
         elems.push(mapEl(ms.element));
@@ -232,6 +245,8 @@ export function arrayFamilyElementDomain(
       lengths.add(ms.elements.length);
       const e = joinElems(ms, mapEl);
       if (e) elems.push(e);
+      // rest 元组：长度未知 ⇒ 与 arr 同样收敛（尾域已由 joinElems 并入）
+      if (ms.rest !== undefined) hasArr = true;
     } else if (ms.k === "arr") {
       hasArr = true;
       elems.push(mapEl(ms.element));

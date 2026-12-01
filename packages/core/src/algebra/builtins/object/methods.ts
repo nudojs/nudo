@@ -72,7 +72,9 @@ import { errorTypeAbs, recordMayThrow } from "../../exec/may-throw.ts";
 import { lookupObjAccessor, accessorTable } from "../../accessors.ts";
 import { absFunction } from "../../abs-fn.ts";
 import { isSymbolAbs } from "../symbol.ts";
-import { boolPrim, str, isPrimLike, noBody, typedArrayElementOf } from "../shared.ts";
+import { boolPrim, numPrim, str, isPrimLike, noBody, typedArrayElementOf } from "../shared.ts";
+import { markDomainShared } from "../../len-sharing.ts";
+import { tupleWidenElement } from "../../exec/runtime/containers/tuple-view.ts";
 import {
   getPropFlags,
   markExtState,
@@ -215,6 +217,8 @@ function integrityOwnKeys(o: Abs): { target: Abs; keys: string[] } | undefined {
     };
   }
   if (s.k === "tuple") {
+    // rest 元组：尾段键（"n"..）不可枚举 ⇒ 键集不可判
+    if ((s as { rest?: Abs }).rest !== undefined) return undefined;
     const holes = (s as { holes?: number[] }).holes ?? [];
     const keys = (s as { elements: Abs[] }).elements
       .map((_, i) => String(i))
@@ -860,6 +864,15 @@ function inheritedProtoSlots(proto: Abs): Record<string, { value: Abs; inherited
             validateDescriptorObject(el, "Object.create");
             if (base !== undefined) base = applyPropertyDescriptor(base, String(i), el);
           });
+          // rest 元组：尾段元素同样逐一经 ToPropertyDescriptor（单代表元）；
+          // 落键 "n".. 未知 ⇒ 基对象开放
+          const propsRest = (props.shape as { rest?: Abs }).rest;
+          if (propsRest !== undefined) {
+            validateDescriptorObject(markDomainShared(propsRest), "Object.create");
+            if (base !== undefined && base.shape.k === "obj") {
+              base = abs({ ...base.shape, open: true }, base.term, base.pred, base.conf);
+            }
+          }
         } else if (props.term?.op === "lit" && typeof props.term.value === "string") {
           // Bug 23：字符串字面量 props——非空串装箱后 "0".."n-1" 全是单字符
           // string（非对象）→ ToPropertyDescriptor 定抛；空串零可枚举键，
@@ -980,6 +993,10 @@ function inheritedProtoSlots(proto: Abs): Record<string, { value: Abs; inherited
         return abs({ k: "tuple", elements: keys }, undefined, undefined, "exact");
       }
       if (a0?.shape.k === "tuple") {
+        // rest 元组：尾段下标未知 ⇒ 字符串域（"0".. 前缀 + 任意数字串）
+        if ((a0.shape as { rest?: Abs }).rest !== undefined) {
+          return abs({ k: "arr", element: str("path") }, undefined, undefined, "partial");
+        }
         // 数组：索引键（hole 槽无键；defineProperty 记下的 enumerable:false
         // 下标同样剔除——Bug 86）
         const holes = (a0.shape as { holes?: number[] }).holes ?? [];
@@ -1081,6 +1098,15 @@ function inheritedProtoSlots(proto: Abs): Record<string, { value: Abs; inherited
       }
       if (a0?.shape.k === "tuple") {
         const holes = (a0.shape as { holes?: number[] }).holes ?? [];
+        // rest 元组：尾段长度未知 ⇒ arr（元素域 = 前缀 ∪ 尾域）
+        if ((a0.shape as { rest?: Abs }).rest !== undefined) {
+          return abs(
+            { k: "arr", element: tupleWidenElement(a0.shape) },
+            undefined,
+            undefined,
+            a0.conf,
+          );
+        }
         // Bug 86：enumerable:false 下标键剔除（与 keys 同口径）
         return abs(
           {
@@ -1194,6 +1220,16 @@ function inheritedProtoSlots(proto: Abs): Record<string, { value: Abs; inherited
       }
       if (a0?.shape.k === "tuple") {
         const holes = (a0.shape as { holes?: number[] }).holes ?? [];
+        // rest 元组：尾段长度未知 ⇒ arr（元素 = [string, 前缀 ∪ 尾域]）
+        if ((a0.shape as { rest?: Abs }).rest !== undefined) {
+          const element = abs(
+            { k: "tuple", elements: [str("path"), tupleWidenElement(a0.shape)] },
+            undefined,
+            undefined,
+            "partial",
+          );
+          return abs({ k: "arr", element }, undefined, undefined, "partial");
+        }
         // Bug 86：enumerable:false 下标键剔除（与 keys 同口径）
         const entries = a0.shape.elements
           .map((el, i) => ({ el, i }))
@@ -1790,7 +1826,8 @@ function inheritedProtoSlots(proto: Abs): Record<string, { value: Abs; inherited
           (key) => (os.slots[key] as { symbolKey?: boolean })?.symbolKey === true,
         );
       }
-      if (a0.shape.k === "tuple") {
+      // rest 元组：尾段键未知 ⇒ 键集不可判，落通用开放面
+      if (a0.shape.k === "tuple" && a0.shape.rest === undefined) {
         const holes = (a0.shape as { holes?: number[] }).holes ?? [];
         // Bug 221：空洞下标**不是**自有属性（OwnPropertyKeys 不含它）——
         // 不得凭空造一条 `{ value: undefined, … }` 描述符；与同引擎的
@@ -2140,6 +2177,9 @@ function inheritedProtoSlots(proto: Abs): Record<string, { value: Abs; inherited
             "exact",
           );
         }
+      } else if (a0.shape.k === "tuple" && a0.shape.rest !== undefined) {
+        // rest 元组：尾段下标未知 ⇒ 字符串域
+        return abs({ k: "arr", element: str("path") }, undefined, undefined, "partial");
       } else if (a0.shape.k === "tuple") {
         const holes = (a0.shape as { holes?: number[] }).holes ?? [];
         const names = a0.shape.elements
@@ -2411,12 +2451,14 @@ function inheritedProtoSlots(proto: Abs): Record<string, { value: Abs; inherited
       }
       if (a0.shape.k === "tuple" && key !== undefined) {
         const holes = (a0.shape as { holes?: number[] }).holes ?? [];
+        const rest = a0.shape.rest;
         // Bug 291：冻结/密封后的键级标志（flags 表记在 tuple 自身）
         const tFlags = getPropFlags(a0)?.get(key);
         if (key === "length") {
-          // 数组 length：writable:true、不可枚举、不可配置（node 实测）
+          // 数组 length：writable:true、不可枚举、不可配置（node 实测）；
+          // rest 元组长度 = 前缀 + 未知尾段条数
           return mkDesc(
-            numLit(a0.shape.elements.length),
+            rest !== undefined ? numPrim("partial") : numLit(a0.shape.elements.length),
             tFlags?.writable !== false,
             false,
             false,
@@ -2435,6 +2477,8 @@ function inheritedProtoSlots(proto: Abs): Record<string, { value: Abs; inherited
               tFlags?.configurable !== false,
             );
           }
+          // rest 元组：下标 ≥ 前缀长度的键可能在场（尾段长度未知）
+          if (rest !== undefined && idx >= a0.shape.elements.length) return maybeDesc();
           return undefAbs();
         }
         return maybeDesc();

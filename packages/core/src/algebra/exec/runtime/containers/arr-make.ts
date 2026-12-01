@@ -27,17 +27,19 @@ import {
 } from "../state.ts";
 import "../members.ts";
 
-/** 容器策略单点（containers.ts）：≤cap → tuple；>cap → arr（元素 join，path） */
-export function tupleOrWiden(els: Abs[], conf: Confidence): Abs {
+/** 容器策略单点（containers.ts）：≤cap → tuple；>cap → arr（元素 join，path）。
+ *  rest：rest 元组的尾域（拼接 / spread 结果）——降 arr 时并入元素域。 */
+export function tupleOrWiden(els: Abs[], conf: Confidence, rest?: Abs): Abs {
+  const parts = rest !== undefined ? [...els, rest] : els;
   if (shouldWidenArrayLiteral(els.length)) {
     return abs(
-      { k: "arr", element: els.reduce((x, y) => joinAbs(x, y)) },
+      { k: "arr", element: parts.reduce((x, y) => joinAbs(x, y)) },
       undefined,
       undefined,
       widenedArrayConf(),
     );
   }
-  return abs({ k: "tuple", elements: els }, undefined, undefined, conf);
+  return abs({ k: "tuple", elements: els, ...(rest !== undefined ? { rest } : {}) }, undefined, undefined, conf);
 }
 
 /**

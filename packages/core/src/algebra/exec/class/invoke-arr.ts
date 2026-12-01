@@ -655,20 +655,31 @@ function hofFind(ctx: ArrCtx): Abs {
       if (t === true) return narrowEl(el);
       if (t === undefined) undecided = true;
     }
-    // rest 元组：尾段单代表元 + 未知下标。尾段非空且代表元命中 ⇒ 命中；
-    // 尾段空 ⇒ 结论仍由前缀定（undecided ⇒ 前缀可能命中 / 否则 undefined）
+    // rest 元组：尾段单代表元 + 未知下标。代表元命中（真值可知）⇒ 尾段非空
+    // 时命中尾段；真值不可判 ⇒ 尾段可能命中；确定不命中 ⇒ 结论仍由前缀定
     let tailHit: Abs | undefined;
+    let tailUndecided = false;
     if (tailEl !== undefined) {
       const t = callbackTruth(callFn(args[0], args[1], tailEl, unknownIdx(), arr));
       if (t !== false) tailHit = narrowEl(tailEl);
-      if (t === undefined) undecided = true;
+      tailUndecided = t === undefined;
     }
-    if (undecided || tailHit !== undefined) {
-      const possible = [...shape.elements.map(narrowEl), ...(tailHit !== undefined ? [tailHit] : [])];
-      const joined = possible.length > 0 ? possible.reduce((a, b) => joinAbs(a, b)) : unknown;
-      return joinAbs(joined, undefAbs());
+    if (tailHit === undefined) {
+      if (undecided) {
+        const joined = shape.elements.map(narrowEl).reduce((a, b) => joinAbs(a, b));
+        return joinAbs(joined, undefAbs());
+      }
+      return undefAbs();
     }
-    return undefAbs();
+    if (undecided) {
+      // 前缀可能命中位 ∪ 尾段命中位 ∪（尾段真值不可判时）未命中
+      const prefixPoss = shape.elements.map(narrowEl).reduce((a, b) => joinAbs(a, b), unknown);
+      return tailUndecided
+        ? joinAbs(joinAbs(prefixPoss, tailHit), undefAbs())
+        : joinAbs(prefixPoss, tailHit);
+    }
+    // 前缀确定未命中：命中尾段（代表元必命中）或（真值不可判）未命中
+    return tailUndecided ? joinAbs(tailHit, undefAbs()) : tailHit;
   }
   const el = markDomainShared(shape.element);
   const t = callbackTruth(callFn(args[0], args[1], el, fromIdxAbs(), arr));
@@ -690,12 +701,16 @@ function hofFindIndex(ctx: ArrCtx): Abs {
       if (t === true) return $lit(i);
       if (t === undefined) undecided = true;
     }
-    // rest 元组：尾段命中位是未知下标（尾段空则仍是前缀结论）⇒ 并入 undecided
+    // rest 元组：尾段命中位是未知下标（尾段空则仍是前缀结论）
+    let tailHit = false;
+    let tailUndecided = false;
     if (tailEl !== undefined) {
       const t = callbackTruth(callFn(args[0], args[1], tailEl, unknownIdx(), arr));
-      if (t !== false) undecided = true;
+      tailHit = t === true;
+      tailUndecided = t === undefined;
     }
-    if (undecided) return joinAbs(unknownIdx(), $lit(-1));
+    if (tailHit && !undecided) return unknownIdx();
+    if (undecided || tailHit || tailUndecided) return joinAbs(unknownIdx(), $lit(-1));
     return $lit(-1);
   }
   const t = callbackTruth(callFn(args[0], args[1], markDomainShared(shape.element), fromIdxAbs(), arr));
@@ -1588,6 +1603,20 @@ function arrSlice(ctx: ArrCtx): Abs {
     const e = en === undefined ? Infinity : en;
     if (e <= s) {
       return abs({ k: "tuple", elements: [] }, undefined, undefined, confJoin(arr.conf, "exact"));
+    }
+    // 窗口终点落在前缀内：结果定长（尾段不在窗口里）
+    if (e <= n) {
+      const holesE = (shape.holes ?? []).filter((h) => h >= s && h < e).map((h) => h - s);
+      return abs(
+        {
+          k: "tuple",
+          elements: shape.elements.slice(s, e),
+          holes: holesE.length > 0 ? holesE : undefined,
+        },
+        undefined,
+        undefined,
+        confJoin(arr.conf, "path"),
+      );
     }
     if (s >= n) {
       return abs(

@@ -200,6 +200,25 @@ export function tupleWidenElement(shape: TupleShape): Abs {
   );
 }
 
+/** `[...A, ...B]` 的元组形状：A 定长 ⇒ 前缀拼接、尾域 = B 的尾域；A 带尾域
+ *  ⇒ B 的全部元素都落在 A 的尾段之后——**不得进固定前缀**（前缀位是必在
+ *  的确切下标），并入尾域。 */
+export function concatTupleShapes(a: TupleShape, b: TupleShape): TupleShape {
+  if (a.rest === undefined) {
+    return {
+      k: "tuple",
+      elements: [...a.elements, ...b.elements],
+      ...(b.rest !== undefined ? { rest: b.rest } : {}),
+    };
+  }
+  const bAll = tupleWidenElement(b);
+  return {
+    k: "tuple",
+    elements: a.elements,
+    rest: bAll.shape.k === "never" ? a.rest : joinAbs(a.rest, bAll),
+  };
+}
+
 /** 迭代取值序列（Get 语义——hole 位产出 undefined，不跳过）：前缀逐位 + 尾域单代表 */
 export function tupleValues(v: TupleView): Abs[] {
   const out = v.fixed.map((el, i) => (v.holes.includes(i) ? undef() : el));

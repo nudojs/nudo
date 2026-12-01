@@ -65,7 +65,8 @@ export function iterableExpandElements(x: Abs): Abs[] | null {
   // 内层 tuple 精确展开（裸 tuple 已被 $concat 顶部 tuple×tuple 分支
   // 吸收，此处只经 brand delegation 到达）：[...t1, ...brandT2] 保持
   // tuple 形状，元素域与长度均精确（此前折 arr）。
-  if (x.shape.k === "tuple") return [...x.shape.elements];
+  // rest 元组长度未知 ⇒ 不是精确序列（调用方走元素域单代表）
+  if (x.shape.k === "tuple") return x.shape.rest !== undefined ? null : [...x.shape.elements];
   return null;
 }
 
@@ -80,6 +81,12 @@ export function iterableElementDomain(x: Abs, expanded: Abs[] | null): Abs {
   if (x?.shape?.k === "any") return anyMemberResult();
   if (x?.shape?.k === "tuple") {
     const els = x.shape.elements;
+    // rest 元组：尾域并入元素域
+    if (x.shape.rest !== undefined) {
+      return els.length
+        ? [...els, x.shape.rest].reduce((u, y) => joinAbs(u, y))
+        : x.shape.rest;
+    }
     // 空 tuple spread 不贡献元素 → never；join(never, any) = any
     return els.length
       ? els.reduce((u, y) => joinAbs(u, y))
@@ -124,8 +131,9 @@ export function iterableExactElements(x: Abs): Abs[] | null {
   // 模型上，不能先落用户迭代器协议的 truncated 兜底）。
   const builtinEls = builtinExactIterableElems(x);
   if (builtinEls) return builtinEls;
-  // 内层 / 裸 tuple 是精确序列（[...brandTuple] 保持 tuple 形状）。
-  if (x.shape.k === "tuple") return [...x.shape.elements];
+  // 内层 / 裸 tuple 是精确序列（[...brandTuple] 保持 tuple 形状）；rest
+  // 元组长度未知 ⇒ null（元素域单代表，不得折定长元组）。
+  if (x.shape.k === "tuple") return x.shape.rest !== undefined ? null : [...x.shape.elements];
   // 字面量字符串按 code point 精确展开（$arrRest 的 `const [a,...r] = "ab"`
   // 走这里；$concat 在进入能力函数前已特判字符串）。抽象字符串长度不可知 ⇒
   // 仍返回 null，由调用方走元素域。

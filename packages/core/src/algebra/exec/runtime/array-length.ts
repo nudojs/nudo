@@ -76,7 +76,8 @@ export function lengthToNumber(v: Abs): LengthNumber {
     return { kind: "abstract" };
   }
   // 非字面量：数组字面量 → ToPrimitive（hint default → String）→ Number
-  if (v.shape.k === "tuple") {
+  // （rest 元组长度未知 ⇒ String 结果不可判，落 abstract）
+  if (v.shape.k === "tuple" && v.shape.rest === undefined) {
     const els = (v.shape as { elements: Abs[] }).elements;
     if (els.length === 0) return { kind: "num", n: 0 };
     if (els.length === 1) {

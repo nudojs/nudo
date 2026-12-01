@@ -143,6 +143,7 @@ import { getEvalClass, lookupClassValue, fnProtoOf, classSpecOfAbs, carryClassSp
 import { classNameOfValue, markClassValue } from "../../../class-mark.ts";
 import { markFreshInstance, freshInstanceIdOf } from "../../../key/instance-id.ts";
 import { NudoThrow, undef, isOobUndef, throwStrictWrite, NudoSilentWrite, clearStaleTermPred, asAbsVal, $lit, noBody, enforceProxyGetInvariant, hostFnKindOf } from "../state.ts";
+import { markDomainShared } from "../../../len-sharing.ts";
 import "../ops.ts";
 import { symbolAbsForSlotKey, hostSymbolForSlotKey } from "../symbol-key.ts";
 import { findClassAccessor, findStaticClassAccessor, BUILTIN_BRAND_METHODS, BUILTIN_BRAND_ACCESSORS, ITERABLE_BRANDS, evalClassChain, classChainLinks, builtinSuperCtorOf, chainProtoSlotOf, classChainHasHole, chainHasOpaqueFnParent, openIndexValueOf } from "../members.ts";
@@ -2402,8 +2403,16 @@ function setTupleMember({ o, key, value }: SetCtx): Abs | undefined {
           return o;
         }
         if (v > n) {
-          o.shape = widenTupleToArr(o.shape.elements, o.shape.holes, undefined, rest);
-          o.conf = confJoin(o.conf, "path");
+          // 增长后长度恰为 v：新位 [n, v) 是「尾元素或 hole」⇒ 定长元组，
+          // 新位元素域 = 尾域 ∪ undefined
+          invalidateLenTerm(o);
+          const els = [
+            ...o.shape.elements,
+            ...Array.from({ length: v - n }, () =>
+              joinAbs(markDomainShared(rest), $lit(undefined)),
+            ),
+          ];
+          o.shape = { k: "tuple", elements: els };
           clearStaleTermPred(o);
           return o;
         }
@@ -2432,7 +2441,6 @@ function setTupleMember({ o, key, value }: SetCtx): Abs | undefined {
     }
     // 抽象长度：长度不可知 ⇒ arr（元素域 = 前缀 ∪ 尾域 ∪ hole 的 undefined）
     o.shape = widenTupleToArr(o.shape.elements, o.shape.holes, $lit(undefined), o.shape.rest);
-    o.conf = "partial";
     o.conf = "partial";
     clearStaleTermPred(o);
     return o;
