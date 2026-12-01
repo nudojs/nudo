@@ -43,6 +43,7 @@ import { projectAbsPath } from "../scan/path-projection.ts";
 import type { AbsModuleExports } from "../abs-modules.ts";
 import type { RunTranspiledOptions } from "../exec/run.ts";
 import { DIAG } from "../diagnostics/diag-codes.ts";
+import { markDomainShared } from "../len-sharing.ts";
 
 /**
  * JS 数值字面量文法（core 侧镜像 parser 的 `parseNumberLiteralExpr` /
@@ -421,8 +422,15 @@ function witnessViolations(
   // array：逐元素对账
   if (cc.element) {
     const shape = w.shape.k === "brand" ? w.shape.shape.shape : w.shape;
+    // rest 元组：尾段代表元同样要对账元素契约
     const elements =
-      shape.k === "tuple" ? shape.elements : shape.k === "arr" ? [shape.element] : undefined;
+      shape.k === "tuple"
+        ? shape.rest === undefined
+          ? shape.elements
+          : [...shape.elements, markDomainShared(shape.rest)]
+        : shape.k === "arr"
+          ? [shape.element]
+          : undefined;
     if (!elements) {
       if (witnessNoInfo(w)) return [];
       return [{ actual: w, expected: formatConstraint(cc), path, missing: false }];

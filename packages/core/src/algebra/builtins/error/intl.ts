@@ -23,6 +23,7 @@ import { errorTypeAbs, recordMayThrow } from "../../exec/may-throw.ts";
 import { absFunction } from "../../abs-fn.ts";
 import { isSymbolAbs } from "../symbol.ts";
 import { noBody } from "../shared.ts";
+import { markDomainShared } from "../../len-sharing.ts";
 
 // --- Intl 命名空间构造器（Bug 44）---------------------------------------
 
@@ -135,7 +136,12 @@ export function makeIntlFormatAbs(sub: IntlSubCtor, locales: Abs | undefined): A
   // locale，原生不抛（node 实测；symbol Abs 无 lit 项，须按形状判）
   if (isSymbolAbs(locales)) return intlFormatBrandAbs(sub);
   if (locales.shape.k === "tuple") {
-    for (const el of locales.shape.elements) {
+    // rest 尾段代表元同样过语言 ID 校验（可能存在）
+    const localeEls =
+      locales.shape.rest === undefined
+        ? locales.shape.elements
+        : [...locales.shape.elements, markDomainShared(locales.shape.rest)];
+    for (const el of localeEls) {
       const eR = litValue(el);
       if (eR.ok) {
         if (typeof eR.value === "string") {

@@ -8,7 +8,7 @@ import type { Abs } from "./abs.ts";
 import { abs, anyAbs, litValue, unknown, confJoin, strLit, boolLit } from "./abs.ts";
 import { objOf, joinAbs } from "./objects.ts";
 import { undefAbs } from "./hof.ts";
-import { isDomainShared } from "./len-sharing.ts";
+import { isDomainShared, markDomainShared } from "./len-sharing.ts";
 import { NudoThrow } from "./diagnostics/nudo-throw.ts";
 import { errorTypeAbs, recordMayThrow } from "./diagnostics/may-throw.ts";
 
@@ -455,6 +455,13 @@ function elementsFrom(iterable: Abs | undefined): ElementsFrom {
     return { els: [], exact: true };
   }
   if (iterable.shape.k === "tuple") {
+    // rest 尾段：代表元入表、基数不可知（同 arr）
+    if (iterable.shape.rest !== undefined) {
+      return {
+        els: [...iterable.shape.elements, markDomainShared(iterable.shape.rest)],
+        exact: false,
+      };
+    }
     return { els: [...iterable.shape.elements], exact: true };
   }
   if (iterable.shape.k === "arr") {
