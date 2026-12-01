@@ -917,10 +917,12 @@ function invokeTypedArrayCallback(
     // prim（回调返回 string 不渗入元素域）；tuple 视图保长度精确
     //（Bug 100），抽象长度折 arr
     if (taR.shape.k === "tuple") {
+      // rest 尾段（视图带变长位时）同族元素收敛
       return abs(
         {
           k: "tuple",
           elements: taR.shape.elements.map(() => taElemPrim),
+          ...(taR.shape.rest !== undefined ? { rest: taElemPrim } : {}),
         },
         undefined,
         undefined,
