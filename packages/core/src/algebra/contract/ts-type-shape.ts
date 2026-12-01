@@ -2017,6 +2017,10 @@ function tsNodeTupleAbs(
     abs({ k: "tuple", elements, ...(rest ? { rest } : {}) }, undefined, undefined, "exact");
   if (optionals.length === 0) {
     // 前缀为空且只有变长元素域 ⇒ 与 arr 同域，折 arr（`[...string[]]`）。
+    // 变长位打头 / 居中（`[...string[], number]`）也走这里：其后的成员已并入
+    // 元素域。tuple 形状只有尾随 rest、没有前导变长位 / 定长后缀槽 ⇒ 精确域
+    // 不可表达，元素并集是最紧的可靠放宽；不产出 `tuple([], rest)`——同域的
+    // 第二种表示，且读面按定长元组处理。
     if (prefix.length === 0 && rest) {
       return abs({ k: "arr", element: rest }, undefined, undefined, "exact");
     }

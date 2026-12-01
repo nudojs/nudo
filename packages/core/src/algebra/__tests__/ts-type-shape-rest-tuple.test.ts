@@ -12,7 +12,7 @@
 import { describe, it, expect } from "vitest";
 import { absShapeForTsTypeText } from "../contract/ts-type-shape.ts";
 import { formatShape } from "../format/format.ts";
-import { abs } from "../abs.ts";
+import { abs, type Abs } from "../abs.ts";
 import { call } from "./eval-helpers.ts";
 
 const shaped = (text: string): string => {
@@ -60,5 +60,42 @@ describe("TS rest 元组的 Shape 播种", () => {
     );
     // 位置维度保留 ⇒ t[0] 恒 string（旧 arr 并集会给 string | number）。
     expect(r.result.shape).toMatchObject({ k: "prim", type: "string" });
+  });
+
+  it("变长位打头 / 居中：其后的位置不再确定 ⇒ 并入元素域（Abs 元组形状只有尾随 rest）", () => {
+    // `[...string[], number]` 的精确域是「任意条 string 后恰好一条 number」。
+    // Abs 的 tuple 形状（`{ elements, rest }`）只表达「定长前缀 + 尾随变长」，
+    // 没有前导变长位 / 定长后缀槽 ⇒ 精确域不可表达；最紧的可靠放宽是与 arr
+    // 同域的元素并集。TS 自己对这些读位也给并集（`t[0]` / `t[1]` /
+    // `t[t.length - 1]` 均 `string | number`，`length` 为 number）。
+    expect(absShapeForTsTypeText("[...string[], number]")).toMatchObject({
+      k: "arr",
+      element: {
+        shape: {
+          k: "sum",
+          members: [{ shape: { k: "prim", type: "number" } }, { shape: { k: "prim", type: "string" } }],
+        },
+      },
+    });
+    expect(shaped("[...string[], number]")).toBe("(number | string)[]");
+    expect(shaped("[...string[], number, ...boolean[]]")).toBe("(number | string | boolean)[]");
+    // 变长位之前的定长位保住；之后的成员并入 rest 元素域
+    expect(shaped("[number, ...string[], boolean]")).toBe("[number, ...(boolean | string)[]]");
+
+    // 读位与 TS 同款并集（不是 any / unknown，也不是越界 undefined）
+    const lead = absShapeForTsTypeText("[...string[], number]");
+    if (!lead) throw new Error("unmapped leading-rest tuple");
+    const r = call(
+      `export function read(t) { return [t[0], t[1], t[t.length - 1], t.length]; }`,
+      "read",
+      [abs(lead, undefined, undefined, "path")],
+    );
+    const items = (r.result.shape as { elements: Abs[] }).elements;
+    expect(items.slice(0, 3).map((a) => formatShape(a))).toEqual([
+      "number | string",
+      "number | string",
+      "number | string | undefined",
+    ]);
+    expect(items[3]!.shape).toMatchObject({ k: "prim", type: "number" });
   });
 });
