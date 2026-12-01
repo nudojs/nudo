@@ -48,6 +48,7 @@ import {
 } from "./dts-surface-utils.ts";
 import { moduleAnnotationScope, namespaceMemberScope } from "./dts-annotation-text.ts";
 import {
+  ANON_DEFAULT_CENSUS,
   ambientFunctionDeclarationText,
   dtsExportNamesOf,
 } from "./dts-module-emit.ts";
@@ -787,18 +788,25 @@ export function dtsModuleSurface(source: string, filePath?: string): DtsModuleSu
         continue;
       }
       // Bug 20：非函数 / 非标识符的 `export default <表达式>`（42 / "x" /
-      // {…} / fac()）从 dts 模块面整体消失 ⇒ 登记一条合成值绑定 `_default`。
+      // {…} / fac()）从 dts 模块面整体消失 ⇒ 登记一条匿名默认导出值。
       //
       // BUG-009：类型必须走 `valueTypeTextOfInit`（对象逐成员 / 数组按元素
       // join）——`classFieldTypeOfInit` 只给宽类型 `object` / `unknown[]`，
       // 消费方 `cfg.a` 直接 TS2339。与 CJS `module.exports = {…}` 同口径。
-      if (!surface.values.has("_default")) {
+      //
+      // 普查名 "default" 与匿名默认函数 / 类同口径（保留字 ⇒ 不会与模块里的
+      // 真实绑定撞名：`function _default() {}` + `export default {…}` 的
+      // `_default` 是私有函数，不是默认导出）。导出槽表的 default 槽对匿名导出
+      // 不带本地名（`NO_LOCAL`）⇒ 导出名在这里绑到普查名上；产物里承载它的
+      // 本地名由值声明面按模块作用域占用表合成（`anonDefaultLocalName`）。
+      if (!surface.values.has(ANON_DEFAULT_CENSUS)) {
         const literal = literalTypeTextOfInit(decl);
-        surface.values.set("_default", {
+        surface.values.set(ANON_DEFAULT_CENSUS, {
           kind: "const",
           typeText: literal ?? valueTypeTextOfInit(decl, source),
           ...(literal !== undefined ? { literalConst: true } : {}),
         });
+        surface.exportBindings.set(ANON_DEFAULT_CENSUS, ANON_DEFAULT_CENSUS);
       }
       void 0;
       continue;

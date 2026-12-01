@@ -146,21 +146,30 @@ export type ExportSlotKind =
   | "value" | "type" | "reexport" | "cjs" | "default" | "namespace";
 
 /**
- * 匿名默认导出（`export default {…}` / `42` / `create()`）在槽表里的声明侧名字：
- * 右值没有本地名，dts 面要一个承载它的本地名 ⇒ 用这个占位名（dts 面
- * `declare const _default` + `export { _default as default }`）。它**不是**模块
- * 绑定：按本地名消费槽表的面上不得把它当导出名（`localNamedExports` 过滤）。
+ * 声明侧的本地绑定名（非空）。带 brand：`ExportSlotInfo.local` 的类型是
+ * `LocalBinding | typeof NO_LOCAL`——要么是一个真实绑定名，要么是「没有本地
+ * 绑定」；判匿名导出只能与 {@link NO_LOCAL} 判等。导出槽不设占位名：模块里
+ * 可以有叫任何名字的真实绑定（`function _default() {}` 是私有函数，不是
+ * `export default {…}` 的导出），消费方不得靠某个名字猜「这是匿名导出」。
+ * brand 只能由本模块的槽登记处铸造（普通 `string` 不可赋值）。
  */
-export const ANON_DEFAULT_LOCAL = "_default";
+export type LocalBinding = string & { readonly __brand: "LocalBinding" };
+
+/**
+ * 导出槽没有声明侧本地绑定时的 `local`：再导出（名字属于目标模块）、匿名默认
+ * 导出（右值是表达式 / 匿名 function / class，没有本地名）。需要本地名的面
+ * （dts 值声明）自己合成一个不与模块绑定撞名的本地名。
+ */
+export const NO_LOCAL = "" as const;
 
 /**
  * 导出槽的声明事实（dts / export / LSP 共用）。
- * `local` 是声明侧名字；再导出置空，匿名默认导出是 dts 面占位名
- * {@link ANON_DEFAULT_LOCAL}（匿名 `export default function () {}` / `class {}` 置空）。
+ * `local` 是声明侧的本地绑定名；没有本地绑定时是 {@link NO_LOCAL}（再导出、
+ * 匿名默认导出：`export default {…}` / `42` / `create()` / 匿名 function / class）。
  */
 export interface ExportSlotInfo {
   readonly slot: ExportSlot;
-  readonly local: string;
+  readonly local: LocalBinding | typeof NO_LOCAL;
   readonly kind: ExportSlotKind;
   /** 再导出目标模块说明符（仅 kind = "reexport"）。 */
   readonly source?: string;
@@ -2121,7 +2130,9 @@ function buildIndex(file: File): SemanticIndex {
     ): void => {
       if (!slot || exportSlotInfos.has(slot)) return;
       exportSlotInfos.set(slot, {
-        slot, local, kind,
+        slot,
+        local: local === "" ? NO_LOCAL : (local as LocalBinding),
+        kind,
         ...(reexport ? { source: reexport.source, imported: reexport.imported } : {}),
         ...(exportedNode ? { exportedNode: exportedNode as unknown as Node } : {}),
       });
@@ -2242,7 +2253,9 @@ function buildIndex(file: File): SemanticIndex {
           decl.type !== "TSInterfaceDeclaration" &&
           decl.type !== "TSTypeAliasDeclaration"
         ) {
-          add("default", ANON_DEFAULT_LOCAL, "default");
+          // 表达式默认导出（`{…}` / `42` / `create()`）没有本地绑定：与匿名 function /
+          // class 默认导出同样不带声明侧名字
+          add("default", "", "default");
         }
         continue;
       }

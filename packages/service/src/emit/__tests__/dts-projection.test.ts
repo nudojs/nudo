@@ -922,6 +922,70 @@ export function f() { return 1; }
 
 });
 
+describe("匿名默认导出的合成本地名不与模块里的 `_default` 绑定混淆", () => {
+  it("表达式 default：旁边的私有 `_default` 不被发布成 default，产物与没有同名列的模块逐字一致；消费端按对象用通过 tsc", () => {
+    const dts = moduleDts(`function _default() { return 1; }
+export default { a: 1 };
+`);
+    const clean = moduleDts(`function helper() { return 1; }
+export default { a: 1 };
+`);
+    expect(dts).toContain("declare const _default: { a: number };");
+    expect(dts).toContain("export { _default as default };");
+    expect(dts).not.toContain("() => unknown");
+    expect(dts).toBe(clean);
+    {
+      const check = tscNoEmit({
+        "mod.d.ts": dts,
+        "use.ts": 'import v from "./mod.js";\nexport const x: number = v.a;\n',
+      });
+      expect(check.ok, check.stderr).toBe(true);
+    }
+  });
+
+  it("`export default _default`（源码字面）照旧发布函数本身", () => {
+    const dts = moduleDts(`function _default() { return 1; }
+export default _default;
+`);
+    expect(dts).toContain("export default function _default(): number;");
+    expect(dts).not.toContain("_default_1");
+    expect(dts).not.toContain("declare const");
+  });
+
+  it("`export { _default }` 与匿名 default 对象并存：值声明的合成名让位（`_default_1`）；产物过 tsc", () => {
+    const dts = moduleDts(`function _default() { return 1; }
+export { _default };
+export default { a: 1 };
+`);
+    expect(dts).toContain("export declare function _default(): number;");
+    expect(dts).toContain("declare const _default_1: { a: number };");
+    expect(dts).toContain("export { _default_1 as default };");
+    {
+      const check = tscNoEmit({
+        "mod.d.ts": dts,
+        "use.ts": 'import d, { _default } from "./mod.js";\nexport const x: number = d.a + _default();\n',
+      });
+      expect(check.ok, check.stderr).toBe(true);
+    }
+  });
+
+  it("匿名 default 类与导出的 `_default` 函数并存：类名让位（`_default_1`）；产物过 tsc", () => {
+    const dts = moduleDts(`export function _default() { return 1; }
+export default class { m() { return 2; } }
+`);
+    expect(dts).toContain("export declare function _default(): number;");
+    expect(dts).toContain("export default class _default_1 {");
+    expect(dts).not.toContain("class _default {");
+    {
+      const check = tscNoEmit({
+        "mod.d.ts": dts,
+        "use.ts": 'import C, { _default } from "./mod.js";\nexport const x: number = new C().m() + _default();\n',
+      });
+      expect(check.ok, check.stderr).toBe(true);
+    }
+  });
+});
+
 describe("顶层 export interface / export type 进产物", () => {
   const SRC = `export interface Top { b: number }
 export type Alias = number;

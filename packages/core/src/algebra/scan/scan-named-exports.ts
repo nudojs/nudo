@@ -9,7 +9,7 @@
 import type { Node, TSModuleDeclaration } from "@babel/types";
 
 import { parseSource } from "../parse-source.ts";
-import { ANON_DEFAULT_LOCAL, buildSemanticIndex } from "./semantic-index.ts";
+import { buildSemanticIndex } from "./semantic-index.ts";
 
 // ---------------------------------------------------------------------------
 // 本地导出表 / 导出名查询 / 生成段识别（原 contract.ts「侧车路径 / 本地
@@ -89,9 +89,6 @@ function projectLocalNamedExports(source: string, filename?: string): Set<string
   const index = buildSemanticIndex(ast);
   const imported = (name: string | undefined): boolean =>
     name !== undefined && index.imports.has(name);
-  // dts 面占位名不是模块绑定：匿名默认导出（`export default {…}`）的槽本地名
-  // 与由它误标成导出的入口项都不上屏
-  const isPlaceholder = (name: string | undefined): boolean => name === ANON_DEFAULT_LOCAL;
   for (const info of index.exportSlotInfos.values()) {
     const { slot, local, kind } = info;
     if (kind === "reexport") {
@@ -107,15 +104,16 @@ function projectLocalNamedExports(source: string, filename?: string): Set<string
     }
     if (kind === "default") {
       out.add("default");
-      // 声明侧本地名（`export default function f` 的 f、`export default f` 的 f）
-      if (local && !isPlaceholder(local) && !imported(local)) out.add(local);
+      // 声明侧本地名（`export default function f` 的 f、`export default f` 的 f）：
+      // 匿名默认导出（`{…}` / `42` / 匿名 function / class）在槽表里没有本地名
+      if (local && !imported(local)) out.add(local);
       continue;
     }
     if (imported(local)) continue;
     out.add(slot);
     out.add(local);
   }
-  for (const e of index.entryInfos) if (e.exported && !isPlaceholder(e.name)) out.add(e.name);
+  for (const e of index.entryInfos) if (e.exported) out.add(e.name);
   for (const keys of index.exportedObjectMembers.values()) for (const k of keys) out.add(k);
   namespaceMemberKeys(ast.program.body, out);
   return out;
