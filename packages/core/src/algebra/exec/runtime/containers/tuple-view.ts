@@ -138,7 +138,10 @@ function restLenBounds(a: Abs, s: TupleShape): { min: number; max: number | unde
   if (b?.lo && Number.isFinite(b.lo.value)) {
     min = Math.max(n, b.lo.strict ? Math.floor(b.lo.value) + 1 : Math.ceil(b.lo.value));
   }
-  if (b?.hi && Number.isFinite(b.hi.value)) max = Math.floor(b.hi.value) + 1;
+  // 上界 → 最大可能长度（整数域）：len ≤ v ⇒ floor(v)；len < v ⇒ ceil(v) − 1
+  if (b?.hi && Number.isFinite(b.hi.value)) {
+    max = b.hi.strict ? Math.ceil(b.hi.value) - 1 : Math.floor(b.hi.value);
+  }
   if (max !== undefined && max < n) max = n;
   return { min, max };
 }
