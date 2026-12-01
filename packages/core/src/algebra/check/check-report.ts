@@ -344,6 +344,20 @@ export function unionTruncationTexts(observed: number, max: number): {
 }
 
 /**
+ * 无名导出成员（nudo:unnamed-entry）的 issue 文案与 suggestion（单源：check.ts
+ * 的 issue 与 service 分析面的 Diagnostic 共用——两面不得各自手写漂移）。
+ * 它陈述的是「这个成员没被分析」：没有入口名 ⇒ 没有签名、没有 L2 may-throw
+ * 检查；文案不得承诺任何回退路径。
+ */
+export function unnamedEntryTexts(owner: string): { message: string; suggestion: string } {
+  return {
+    message: `${owner}: function member under a dynamic key ([k]) is not an entry — no signature and no L2 may-throw check`,
+    suggestion:
+      "use a string-literal key or a const bound to a string literal, or export the function under a static name",
+  };
+}
+
+/**
  * depth 截断建议上限：默认 64×2=128 起，或观测深度 ×2 向上取整到 16。
  *
  * BUG-172：**不得超过宿主栈安全线**（`MAX_SAFE_CALL_DEPTH`）——否则建议值

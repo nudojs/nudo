@@ -36,6 +36,7 @@ import {
   suggestedDepthCeiling,
   suggestedForkCeiling,
   unionTruncationTexts,
+  unnamedEntryTexts,
   hashSource,
   stableAnalyzeKeySource,
 } from "@nudojs/core/internal";
@@ -94,6 +95,7 @@ import {
   resolveFunctionNode,
   fnNameLoc,
   collectTopLevelFunctions,
+  collectUnnamedExportMembers,
   findSingleModuleExportsFunction,
   collectBindings,
   buildNodeTypeMap,
@@ -1174,6 +1176,20 @@ export function analyzeFileUncachedInner(
   setAbsTruncationCollector(prevTruncationCollector);
   for (const issue of truncationDiagnostics(truncations, functionResults)) {
     diagnostics.push(issue);
+  }
+
+  // nudo:unnamed-entry：导出可达对象 / 类上键不能静态定名的可调用成员——
+  // 没有入口名 ⇒ 不在入口表里（没有签名、没有函数级分析）。与 core check 面
+  // 同码同级，文案单源 unnamedEntryTexts；一条成员一条，range = 键节点。
+  for (const m of collectUnnamedExportMembers(ast)) {
+    const texts = unnamedEntryTexts(m.owner);
+    diagnostics.push({
+      range: locFromNode(m.keyNode as Node),
+      severity: "info",
+      message: texts.message,
+      code: DIAG.unnamedEntry,
+      suggestions: [texts.suggestion],
+    });
   }
 
   // ABS-04：默认互斥（@nudo:case × call@/entry@）的可发现性提示——

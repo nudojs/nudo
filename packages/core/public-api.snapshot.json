@@ -1620,6 +1620,7 @@
       "tsTypeRefsOfText",
       "typeParamEnvForFunction",
       "unionTruncationTexts",
+      "unnamedEntryTexts",
       "valueTypeTextsForSource",
       "viewTemplateParts",
       "walkTopLevelChars",
@@ -1680,7 +1681,8 @@
       "TemplatePartView",
       "TemplatePredicateDecision",
       "TsTypeParamInfo",
-      "TsTypeRefs"
+      "TsTypeRefs",
+      "UnnamedExportMember"
     ]
   }
 }

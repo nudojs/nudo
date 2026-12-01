@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { emitDerivedFromRoot } from "../emit/contract-derivation-emit.ts";
 import { emitContract } from "../emit/contract-emitter.ts";
-import { resetAbsCallBudget, resetEvalForkBudget } from "@nudojs/core/internal";
+import { resetAbsCallBudget, resetEvalForkBudget, unnamedEntryTexts } from "@nudojs/core/internal";
 import { analyzeFileWithEvalFailures } from "../analyzer-orchestrate.ts";
 import { tmpProject, withTmpProject, writeTmpFile } from "./tmp-project.ts";
 import { collectTopLevelFunctions } from "../analyzer-ast.ts";
@@ -1355,6 +1355,39 @@ describe("module.exports = { f: fn } 的成员函数进普查", () => {
     const result = analyzeFile_____analyzer_ts("/test/bug995.js", source);
     expect(result.functions.map((f) => f.name)).toEqual(["greet"]);
   }
+});
+
+describe("动态键成员是显式的无名导出成员（nudo:unnamed-entry）", () => {
+  it("导出可达对象上键不能静态定名的可调用成员：不进普查，分析面上屏一条 info（range = 键节点，文案与 check 面同源 unnamedEntryTexts）；字面量键 / const 计算键成员是入口，不报；非函数成员 / 未导出对象不报", () => {
+  {
+  resetAllAnalysisCaches();
+
+
+    const source = `const k = process.env.X;\nmodule.exports = { [k]: function (n) { return n + 1; }, fixed() { return 1; } };`;
+    const result = analyzeFile_____analyzer_ts("/test/unnamed-entry.js", source)!;
+    expect(result.functions.map((f) => f.name)).toEqual(["fixed"]);
+    const issues = result.diagnostics.filter((d) => d.code === "nudo:unnamed-entry");
+    expect(issues).toHaveLength(1);
+    expect(issues[0]!.severity).toBe("info");
+    expect(issues[0]!.message).toBe(unnamedEntryTexts("default").message);
+    expect(issues[0]!.suggestions).toEqual([unnamedEntryTexts("default").suggestion]);
+    expect(issues[0]!.range.start).toEqual({ line: 2, column: source.indexOf("[k]") - source.indexOf("\n") });
+  }
+  for (const source of [
+    'module.exports = { a: function (n) { return n + 1; } };',
+    'const k = "a";\nmodule.exports = { [k]: function (n) { return n + 1; } };',
+    'const k = process.env.X;\nmodule.exports = { [k]: 42, m() { return 1; } };',
+    'const k = process.env.X;\nconst hidden = { [k]: function () {} };',
+  ]) {
+  resetAllAnalysisCaches();
+
+
+    expect(
+      analyzeFile_____analyzer_ts("/test/unnamed-entry-ctl.js", source)!.diagnostics
+        .map((d) => d.code),
+    ).not.toContain("nudo:unnamed-entry");
+  }
+  });
 });
 
 

@@ -51,6 +51,14 @@ export const DIAG = {
    */
   moduleThrow: "nudo:module-throw",
   noSignature: "nudo:no-signature",
+  /**
+   * 导出可达对象 / 类上**键不能静态定名**的可调用成员（`{ [k]: fn }` /
+   * `exports[k] = fn` / `class C { [k]() {} }`）：入口表按名登记 ⇒ 它没有
+   * 入口名、不在入口表里（没有签名、不做 L2 may-throw 检查）。info，非门禁
+   * 失败——它只陈述「这个成员没被分析」。不是 `nudo:no-signature`：那个码
+   * 承诺的 L2 入口回退在这里不存在（根本没有入口）。
+   */
+  unnamedEntry: "nudo:unnamed-entry",
   // --- 求值精度 / 截断归因 ---
   builtinUnknown: "nudo:builtin-unknown",
   /**
