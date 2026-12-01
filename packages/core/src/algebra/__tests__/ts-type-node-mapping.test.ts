@@ -24,14 +24,18 @@ import { describe, expect, it } from "vitest";
 import { provenanceOf, type Abs } from "../abs.ts";
 import { setAbsTruncationCollector } from "../call-budget.ts";
 import { formatAbs } from "../format/format.ts";
-import { parseSource } from "../parse-source.ts";
+import { getParseSourceCacheSize, parseSource, resetParseSourceCache } from "../parse-source.ts";
 import {
   TYPE_EXPANSION_BUDGET_LABEL,
   TYPE_RECURSION_LABEL_PREFIX,
   absTypeForTsTypeNode,
   absTypeForTsTypeText,
+  importedTypeRefsForSource,
+  namedTypeNodesForSource,
+  namedTypeTextsForSource,
   sameFileAnnotationEnv,
   tsTypeNodeOfText,
+  valueTypeTextsForSource,
 } from "../contract/ts-type-shape.ts";
 
 const show = (a: Abs | undefined): string =>
@@ -394,5 +398,25 @@ describe("同文件注解环境", () => {
     expect(sameFileAnnotationEnv(src).namedTypes?.has("Foreign")).toBe(false);
     // 显式 undefined 与不带 base 同路。
     expect(sameFileAnnotationEnv(src, undefined)).toBe(sameFileAnnotationEnv(src));
+  });
+
+  it("三张表与导入引用表读 parseSource 的共享 keepTs 树：一份源码只占一个缓存条目", () => {
+    resetParseSourceCache();
+    const src = [
+      'import type { Foreign } from "./foreign.ts";',
+      "type Pair = { a: number; b: string };",
+      "interface Box<T> { v: T }",
+      "const limit = { max: 10 };",
+      "",
+    ].join("\n");
+    expect(namedTypeTextsForSource(src).get("Pair")).toBe("{ a: number; b: string }");
+    expect(namedTypeNodesForSource(src).has("Box")).toBe(true);
+    expect(valueTypeTextsForSource(src).get("limit")).toBe("{ max: 10 }");
+    expect(importedTypeRefsForSource(src).named.map((r) => r.imported)).toEqual(["Foreign"]);
+    // 四个读取面共用一棵树：缓存只多了一条，且就是 parseSource(shared) 的那棵
+    expect(getParseSourceCacheSize()).toBe(1);
+    const shared = parseSource(src, { keepTs: true, shared: true });
+    expect(shared.program.body.some((s) => s.type === "TSInterfaceDeclaration")).toBe(true);
+    expect(getParseSourceCacheSize()).toBe(1);
   });
 });
