@@ -146,8 +146,17 @@ export type ExportSlotKind =
   | "value" | "type" | "reexport" | "cjs" | "default" | "namespace";
 
 /**
+ * 匿名默认导出（`export default {…}` / `42` / `create()`）在槽表里的声明侧名字：
+ * 右值没有本地名，dts 面要一个承载它的本地名 ⇒ 用这个占位名（dts 面
+ * `declare const _default` + `export { _default as default }`）。它**不是**模块
+ * 绑定：按本地名消费槽表的面上不得把它当导出名（`localNamedExports` 过滤）。
+ */
+export const ANON_DEFAULT_LOCAL = "_default";
+
+/**
  * 导出槽的声明事实（dts / export / LSP 共用）。
- * `local` 是声明侧名字；再导出与匿名默认导出按 dts 面口径置空。
+ * `local` 是声明侧名字；再导出置空，匿名默认导出是 dts 面占位名
+ * {@link ANON_DEFAULT_LOCAL}（匿名 `export default function () {}` / `class {}` 置空）。
  */
 export interface ExportSlotInfo {
   readonly slot: ExportSlot;
@@ -1150,8 +1159,8 @@ function buildIndex(file: File): SemanticIndex {
    * 只收顶层 **`const`** 初值：`let` / `var` 可能被重赋值
    * （`let base = { stale(){} }; base = { fresh(){} }`）⇒ 旧初值不是当前对象，
    * 展开/查表会把已经不存在的成员登记成入口（陈旧成员 = 假红）。重赋值后的
-   * 新值不是词法事实 ⇒ 不猜（与导出名表 `scan-named-exports.ts` 的对象字面量
-   * 表同口径）。
+   * 新值不是词法事实 ⇒ 不猜（spread 源只认 const 初值；导出对象自身的成员表
+   * 见 `exportedObjectMembers`）。
    */
   const objectLiteralsByName = new Map<string, AnyNode>();
   for (const raw of programBody) {
@@ -2233,7 +2242,7 @@ function buildIndex(file: File): SemanticIndex {
           decl.type !== "TSInterfaceDeclaration" &&
           decl.type !== "TSTypeAliasDeclaration"
         ) {
-          add("default", "_default", "default");
+          add("default", ANON_DEFAULT_LOCAL, "default");
         }
         continue;
       }

@@ -736,8 +736,9 @@ function classMethodEntryNodes(
 /**
  * CJS 入口形态的执行节点（`exports.f = …` / `module.exports = { f: … }`）。
  *
- * 入口集合由 `scan-named-exports.ts` 枚举（`cjsPropName` / `module.exports`
- * 对象属性）；这里只把**已枚举的**名字映射到源码节点——不新造入口。任意
+ * 入口集合由语义索引导出事实枚举（`scan-named-exports.ts` 的
+ * `localNamedExports` 投影：CJS 出口槽 / `module.exports` 对象属性）；这里只把
+ * **已枚举的**名字映射到源码节点——不新造入口。任意
  * 表达式右值（模块顶层求值）**不**归因（模块顶层口径另案）。
  */
 function cjsEntryNodes(
