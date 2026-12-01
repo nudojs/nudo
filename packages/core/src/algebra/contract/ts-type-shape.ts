@@ -704,19 +704,22 @@ function builtinGenericAbsOf(name: string, mapped: readonly Abs[]): Abs | undefi
 
 /**
  * 同一份源码的三张注解表（具名声明文本 / 声明节点 / 值类型文本）：**一次**
- * `keepTs` 解析，三表共用。`keepTs` 解析不进 `parseSource` 的缓存（见其
- * 注释）——三张表各解析一次时，每个带注解的文件首访要多付两次整文件解析。
- * 会话内 memo（LRU，键是完整源码；上限与 `parseSource` 的 AST 缓存同量级）。
+ * `keepTs` 解析，三表共用。解析走 `parseSource` 的会话缓存（`shared: true`：
+ * 这里的三个收集器只读，与 `importedTypeRefsForSource` 同一棵树）；表按
+ * **那棵树的身份**记忆（WeakMap）——同一棵树只收一次，树被 AST 缓存淘汰后
+ * 表随之可回收，不另设上限。此前是一份 16 项、键为整段源码的 memo：与
+ * AST 缓存各算各的上限，一个依赖图七八十个模块时持续抖动，每个带注解的
+ * 文件首访要付两次整文件解析。
  */
 type SourceTypeTables = {
   namedTexts: Map<string, string>;
   namedNodes: Map<string, TsTypeNode>;
   valueTexts: Map<string, string>;
 };
-const SOURCE_TYPE_TABLES_MEMO_MAX = 16;
-const sourceTypeTablesMemo = new BoundedLruMap<SourceTypeTables>(SOURCE_TYPE_TABLES_MEMO_MAX);
 
 type ParsedProgram = { program: { body: Array<Record<string, unknown>> } };
+
+const tablesByTree = new WeakMap<ParsedProgram, SourceTypeTables>();
 
 /** `export` / `export default` 包装剥掉，取声明本体（非包装语句原样返回）。 */
 function declStmtOf(raw: Record<string, unknown>): Record<string, unknown> {
@@ -726,30 +729,29 @@ function declStmtOf(raw: Record<string, unknown>): Record<string, unknown> {
 }
 
 function sourceTypeTablesOf(source: string): SourceTypeTables {
-  const hit = sourceTypeTablesMemo.get(source);
-  if (hit) return hit;
-  const tables: SourceTypeTables = { namedTexts: new Map(), namedNodes: new Map(), valueTexts: new Map() };
-  let body: Array<Record<string, unknown>> | undefined;
+  let tree: ParsedProgram;
   try {
-    body = (parseSource(source, { keepTs: true }) as unknown as ParsedProgram).program.body;
+    tree = parseSource(source, { keepTs: true, shared: true }) as unknown as ParsedProgram;
   } catch {
     // 解析失败 ⇒ 三张空表（调用方回落 any，不猜）
+    return { namedTexts: new Map(), namedNodes: new Map(), valueTexts: new Map() };
   }
-  if (body) {
-    const stmts = body;
-    // 单张表收集时抛异常只留空那一张，不连坐其它两张。
-    const isolated = (fill: () => void): void => {
-      try {
-        fill();
-      } catch {
-        // 见上
-      }
-    };
-    isolated(() => collectNamedNodes(stmts, source, tables.namedNodes));
-    isolated(() => collectNamedTexts(stmts, source, tables.namedTexts));
-    isolated(() => collectValueTexts(stmts, source, tables.valueTexts));
-  }
-  sourceTypeTablesMemo.set(source, tables);
+  const memoized = tablesByTree.get(tree);
+  if (memoized) return memoized;
+  const tables: SourceTypeTables = { namedTexts: new Map(), namedNodes: new Map(), valueTexts: new Map() };
+  const stmts = tree.program.body;
+  // 单张表收集时抛异常只留空那一张，不连坐其它两张。
+  const isolated = (fill: () => void): void => {
+    try {
+      fill();
+    } catch {
+      // 见上
+    }
+  };
+  isolated(() => collectNamedNodes(stmts, source, tables.namedNodes));
+  isolated(() => collectNamedTexts(stmts, source, tables.namedTexts));
+  isolated(() => collectValueTexts(stmts, source, tables.valueTexts));
+  tablesByTree.set(tree, tables);
   return tables;
 }
 
@@ -1204,7 +1206,8 @@ export type ImportedTypeRefs = {
 export function importedTypeRefsForSource(source: string): ImportedTypeRefs {
   const refs: ImportedTypeRefs = { named: [], inline: [] };
   try {
-    const ast = parseSource(source, { keepTs: true }) as unknown as {
+    // 只读走查 ⇒ 与注解表同一棵缓存树（`shared`）
+    const ast = parseSource(source, { keepTs: true, shared: true }) as unknown as {
       program: { body: Array<Record<string, unknown>> };
     };
     for (const stmt of ast.program.body) {

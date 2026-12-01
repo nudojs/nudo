@@ -102,6 +102,12 @@ export type NudoSig = {
   params: string[];
   /** 形参类型展示（入口无约束 = any） */
   paramTypes?: string[];
+  /**
+   * 返回位类型展示（与 `paramTypes` 同源，`formatEntryReturnType`）：声明返回
+   * 域落在类型展开的截断位时是**注解原文**（∪ 推断域的 `undefined`）。省略 =
+   * 未截断，报告面按 `abs` 渲（`formatShape`）。
+   */
+  returnType?: string;
   /** 符号 Abs 本体 */
   abs: Abs;
   /**
@@ -963,9 +969,11 @@ export function formatCheckReport(r: CheckReport, opts: { verbose?: boolean } = 
       const shapeK = s.abs?.shape?.k;
       const looksLikeFakeAny =
         shapeK === "any" && displayBase.length > 0 && !/^any(\b|$)/.test(displayBase);
+      // 返回位：截断的声明域已换成注解原文（`returnType`）时不得再重渲 abs
+      // （重渲 = 几万字符的有界展开）；其余照旧按 abs 渲。
       const retStr =
         !looksLikeFakeAny && shapeK
-          ? formatShape(s.abs) || displayBase.replace(/\s+#\w+$/, "").trim()
+          ? s.returnType || formatShape(s.abs) || displayBase.replace(/\s+#\w+$/, "").trim()
           : displayBase.replace(/\s+#\w+$/, "").trim();
       lines.push(`  ${s.name}(${paramStr}) => ${retStr}${throwsStr}`);
       if (opts.verbose) {

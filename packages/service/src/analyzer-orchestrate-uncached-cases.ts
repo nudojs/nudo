@@ -984,6 +984,8 @@ export function evaluateCaseDirectives(
             caseArgsAbs,
             filePath,
             mockSeedsToAbsMocks(seeds),
+            undefined,
+            loadModule,
           );
           const weak =
             !!absFull &&
@@ -1214,7 +1216,7 @@ export function synthesizeCallSiteCases(
         let absRaw: Abs | undefined;
         let absResult: Abs | undefined;
         if (rec.resultAbs.shape.k !== "never" && rec.argAbs.length > 0) {
-          absRaw = tryEvalAbsRaw(source, candidate.name, rec.argAbs, filePath, mockSeedsToAbsMocks(seeds));
+          absRaw = tryEvalAbsRaw(source, candidate.name, rec.argAbs, filePath, mockSeedsToAbsMocks(seeds), undefined, loadModule);
           if (absRaw) {
             if (absIsBetter(absRaw, rec.resultAbs)) {
               absResult = absRaw;
@@ -1289,6 +1291,8 @@ export function synthesizeCallSiteCases(
             widenedArgsAbs,
             filePath,
             mockSeedsToAbsMocks(seeds),
+            undefined,
+            loadModule,
           );
           const weak =
             !!absTry &&
@@ -1458,7 +1462,7 @@ export function evaluateEntryCase(env: UncachedCaseEnv, candidate: SynthCandidat
           entryAbs = absUnknown;
           entryThrowsAbs = makeAbsVal({ k: "never" }, undefined, undefined, "exact");
         } else {
-          const absEntry = tryEvalEntryAbs(source, candidate.analysis.name, argAbsEntry, filePath, seeds.seedVars, candidate.assignedName);
+          const absEntry = tryEvalEntryAbs(source, candidate.analysis.name, argAbsEntry, filePath, seeds.seedVars, candidate.assignedName, loadModule);
           if (absEntry) {
             // 任何成功求值（含 any 入参透传）都不回落 unknown（design §2）
             entryAbs = absEntry;

@@ -1,8 +1,10 @@
 import {describe, it, expect} from "vitest";
 import {writeFileSync} from "node:fs";
 import {join} from "node:path";
-import {runTranspiled, callTranspiledExport, callTranspiledExportFull, $lit, litValue, numLit} from "@nudojs/core";
-import {tryEvalCall, tryEvalCallFull, analyzeFile} from "@nudojs/service";
+import {runTranspiled, callTranspiledExport, callTranspiledExportFull, $lit, litValue, numLit, type Abs, type AbsModuleExports} from "@nudojs/core";
+import {tryEvalCall, tryEvalCallFull, analyzeFile, buildEvalInjection} from "@nudojs/service";
+import {tryEvalAbsRaw, tryEvalAbsFull, tryEvalEntryAbs} from "../analyzer-abs-eval.ts";
+import {parse} from "@nudojs/parser";
 import {formatShape} from "@nudojs/core";
 import {tmpProject} from "./tmp-project.ts";
 
@@ -133,5 +135,59 @@ export function run(n) { return double(n); }`,
     );
     expect(out).toContain('from "./math.js"');
     expect(out).toContain("double");
+  });
+});
+
+/**
+ * 宿主 loader 贯通（LSP 未保存 buffer）：`tryEvalAbsRaw` / `tryEvalAbsFull` /
+ * `tryEvalEntryAbs` 与 `buildEvalInjection` 此前组图**只读磁盘**——入口文件
+ * import 的依赖在编辑器里改了但没保存时，这两条路径看不到。
+ * 回归前：带 loader 调用仍得磁盘值（`k = 2`）。
+ */
+describe("host loader reaches the eval entry points (unsaved buffers)", () => {
+  const DEP_DISK = `export const k = 2;\n`;
+  const DEP_BUFFER = `export const k = 3;\n`;
+  const MAIN = `import { k } from "./dep.js";\nexport function f() { return k; }\n`;
+
+  /** 磁盘 k=2；loader 把 `./dep.js` 覆写成未保存的 k=3 */
+  function fixture(): {mainPath: string; bufferLoader: (spec: string) => string | undefined} {
+    const dir = tmpProject("nudo-eval-loader-", {"main.js": MAIN, "dep.js": DEP_DISK});
+    return {
+      mainPath: join(dir, "main.js"),
+      bufferLoader: (spec) => (spec === "./dep.js" ? DEP_BUFFER : undefined),
+    };
+  }
+
+  it("tryEvalAbsFull / tryEvalAbsRaw / tryEvalEntryAbs load imports through the loader", () => {
+    const {mainPath, bufferLoader} = fixture();
+    // 无 loader（CLI 面）：磁盘值——既有行为不变
+    expect(litValue(tryEvalAbsFull(MAIN, "f", [], mainPath)!.result)).toEqual({
+      ok: true,
+      value: 2,
+    });
+    // 带 loader：未保存 buffer 的依赖值
+    expect(
+      litValue(tryEvalAbsFull(MAIN, "f", [], mainPath, undefined, undefined, bufferLoader)!.result),
+    ).toEqual({ok: true, value: 3});
+    expect(
+      litValue(tryEvalAbsRaw(MAIN, "f", [], mainPath, undefined, undefined, bufferLoader)!),
+    ).toEqual({ok: true, value: 3});
+    expect(
+      litValue(tryEvalEntryAbs(MAIN, "f", [], mainPath, undefined, undefined, bufferLoader)!),
+    ).toEqual({ok: true, value: 3});
+  });
+
+  it("buildEvalInjection assembles inject.modules through the loader", () => {
+    const {mainPath, bufferLoader} = fixture();
+    const parseAst = (_f: string, src: string) => parse(src);
+    const depAbs = (inject: {modules?: Record<string, AbsModuleExports>}): Abs =>
+      inject.modules!["./dep.js"]!.named.k!;
+    expect(litValue(depAbs(buildEvalInjection(mainPath, MAIN, [], [], parseAst).inject))).toEqual({
+      ok: true,
+      value: 2,
+    });
+    expect(
+      litValue(depAbs(buildEvalInjection(mainPath, MAIN, [], [], parseAst, bufferLoader).inject)),
+    ).toEqual({ok: true, value: 3});
   });
 });
