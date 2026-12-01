@@ -133,8 +133,10 @@ export function widenTupleToArr(
   els: Abs[],
   holes: number[] | undefined,
   value: Abs | undefined,
+  rest?: Abs,
 ): { k: "arr"; element: Abs } {
   let joined: Abs = els.length > 0 ? els.reduce((x, y) => joinAbs(x, y)) : unknown;
+  if (rest !== undefined) joined = joinAbs(joined, rest);
   if (holes && holes.length > 0) joined = joinAbs(joined, undef());
   if (value !== undefined) joined = joinAbs(joined, value);
   return { k: "arr", element: joined };
