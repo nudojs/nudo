@@ -68,6 +68,7 @@
 | 元组的前导变长 / 固定后缀 | **设计限制，不闭环** | Abs 元组形状是「固定前缀 + 尾部 rest」：`[...string[], number]` 无法表达，映射为 `(number \| string)[]`——这是该形状能给出的**最紧的可靠拓宽**（TS checker 对 `t[0]` / `t[t.length-1]` / `length` 的读取结果与引擎一致，只丢调用点的可赋值性检查）。精确建模需要给 Abs 加槽（非目标），不是索引或映射的缺口。`[...(string[] \| number[]), boolean]` 因「位置猜不出 ⇒ 不映射」规则落到 `any` + `nudo:annotation-unresolved`，同属该限制的边角 |
 | 分类口径：`leqAbs` 的近似 | **设计限制，不闭环** | `leqAbs` 不按函数参数逆变、不看索引签名键域；`formatAbs` 不显示 symbol 键槽。因此函数类型域的 parity 只能逐条看，不能只看 `leqAbs`；文本 / 节点等价性按逐位值域判 |
 | `Readonly<数组 / 元组>` | **未支持** | `Readonly<{a:number}>` 映射，`Readonly<[number]>` / `Readonly<string[]>` 落到 `any` + `nudo:annotation-unresolved`。工具类型在数组侧是对象专用的；要支持得给 Abs 加只读数组维度，未做 |
+| arr 符号下标读的界内证明 | **口径**（2026-12-03） | `i ≥ 0` 与 `i < xs.length` 同时可证（Φ / 下标 pred 的事实，长度项与 `.length` 读同源 `lenTermOf`）时 `xs[i]` 取元素域，不再并入越界 undefined——与常量下标 `xs[0]`、TS 的 `number` 下标同口径。**不建模**：非整数下标（`i = 0.5` 原生读出 undefined）与稀疏洞；**仍报**：负下标（单守卫 `i < xs.length` 不收窄）。整数性要 Abs 加整数维度，未做。实现 `exec/runtime/containers/arr-index.ts` 的 `indexProvablyInBounds`；钉在 `check-guard-conjunction-185.test.ts` |
 | 未绑定的 `Iterable<T>` | **未支持** | 映射成 `{}`（`Iterable` 的迭代器面没有域可绑）。`for…of` 走的是 `Symbol.iterator` 能力探测，不走这个形状 |
 
 ---

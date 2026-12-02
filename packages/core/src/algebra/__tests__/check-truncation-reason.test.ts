@@ -231,6 +231,25 @@ export function depth(t: Tree): number { return t.value; }
 depth({ value: 1, children: [] });
 `;
 
+  /** 100 个自有字段的宽引用方：自身非递归，只引用分支递归类型 B。 */
+  const WIDE_REFERENCER_SRC = `interface B { l: B; r: B; v: number }
+interface A { b: B; c: B; d: B; ${Array.from({ length: 100 }, (_, k) => `p${k + 1}: number`).join("; ")} }
+export function g5(b: B) { return b.l.l.l.l.v; }
+export function f5(a: A) { return a.b.l.l.l.l.v; }
+export function g6(b: B) { return b.l.l.l.l.l.v; }
+`;
+
+  const LINEAR_RECURSION_SRC = `type L = { next: L; v: number }
+export function l7(l: L) { return l.next.next.next.next.next.next.next.v; }
+export function l8(l: L) { return l.next.next.next.next.next.next.next.next.v; }
+`;
+
+  /** 引用方自身也是递归且字段多到触顶：已知残余形态（只钉现行输出）。 */
+  const RECURSIVE_REFERENCER_SRC = `interface B { l: B; r: B; v: number }
+interface A { self: A; b: B; c: B; d: B; ${Array.from({ length: 100 }, (_, k) => `p${k + 1}: number`).join("; ")} }
+export function fw(a: A) { return a.b.l.l.l.l.v; }
+`;
+
   it("入口形参的递归类型注解展开到层数上限 ⇒ nudo:type-expansion-truncated（info，点名声明）", () => {
     const r = checkSource("/t/tree-type.ts", RECURSIVE_TYPE_SRC, pTrue);
     const cut = r.issues.filter((i) => i.code === "nudo:type-expansion-truncated");
@@ -276,6 +295,50 @@ valueOf({ kind: "a", value: 1 }, 2);
     expect(acts[0]!.kind).toBe("info");
     expect(acts[0]!.label).toContain("@nudo:contract");
     expect(acts[0]!.label).not.toContain("@nudo:budget calls");
+  });
+
+  it("宽的非递归引用方不再占用嵌套递归类型的层数预算", () => {
+    const r = checkSource("/t/wide-referencer.ts", WIDE_REFERENCER_SRC, pTrue);
+    const sigOf = (name: string) => r.signatures.find((s) => s.name === name)!;
+    // 同一条递归类型 B：直接入口 g5 与经 100 字段的引用方 f5 拿到同一层数。
+    expect(sigOf("g5").display).toBe("number");
+    expect(sigOf("g5").throws).toBeUndefined();
+    expect(sigOf("f5").display).toBe("number");
+    expect(sigOf("f5").throws).toBeUndefined();
+    // B 自身的层数上限不变：再深一层仍是截断位。
+    expect(sigOf("g6").display).toBe("any throws TypeError");
+    expect(sigOf("g6").throws).toBe("TypeError");
+    const mayThrow = r.issues.filter((i) => i.code === "nudo:entry-may-throw");
+    expect(mayThrow).toHaveLength(1);
+    expect(mayThrow[0]!.message).toContain("g6 (export)");
+  });
+
+  it("线性递归的 8 层展开上限不变", () => {
+    const r = checkSource("/t/linear-recursion.ts", LINEAR_RECURSION_SRC, pTrue);
+    const sigOf = (name: string) => r.signatures.find((s) => s.name === name)!;
+    expect(sigOf("l7").display).toBe("number");
+    expect(sigOf("l7").throws).toBeUndefined();
+    expect(sigOf("l8").display).toBe("any throws TypeError");
+    expect(sigOf("l8").throws).toBe("TypeError");
+  });
+
+  // 已知残余：引用方 A 自身的递归也计入它的层数预算，而 A 的自有字段已经很多，
+  // 于是 A 停在浅层，经它到达的 B 也跟着停（b.l.l.l.l.v 落到截断位）。这不是
+  // 本用例要修的行为，只钉现行输出——去掉引用方自身的递归即可走精确路径（见
+  // 上面的宽的非递归引用方用例）。
+  it("引用方自身递归且触顶：嵌套递归类型的层数跟随引用方截断", () => {
+    const r = checkSource("/t/recursive-referencer.ts", RECURSIVE_REFERENCER_SRC, pTrue);
+    const fw = r.signatures.find((s) => s.name === "fw")!;
+    expect(fw.display).toBe("any throws TypeError");
+    expect(fw.throws).toBe("TypeError");
+    const mayThrow = r.issues.filter((i) => i.code === "nudo:entry-may-throw");
+    expect(mayThrow).toHaveLength(1);
+    expect(mayThrow[0]!.message).toContain("fw (export)");
+    const truncated = r.issues
+      .filter((i) => i.code === "nudo:type-expansion-truncated")
+      .map((i) => i.message);
+    expect(truncated.some((m) => m.includes("'A'"))).toBe(true);
+    expect(truncated.some((m) => m.includes("'B'"))).toBe(true);
   });
 });
 

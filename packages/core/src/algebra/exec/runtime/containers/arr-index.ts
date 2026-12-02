@@ -18,8 +18,11 @@
  */
 import type { Abs } from "../../../abs.ts";
 import { abs, confJoin, litValue, numLit, str, strLit, unknown, isAbsLike } from "../../../abs.ts";
-import { lit } from "../../../term.ts";
-import { pTrue, ge } from "../../../pred.ts";
+import { lit, termEquals } from "../../../term.ts";
+import { pTrue, ge, type Pred } from "../../../pred.ts";
+import { conjAtoms } from "../../../conj.ts";
+import { numericBounds } from "../../../arithmetic/bounds.ts";
+import { currentExecPhi } from "../phi.ts";
 import { getFnImpl } from "../../../abs-fn.ts";
 import {
   joinAbs,
@@ -57,7 +60,7 @@ import {
   $lit,
 } from "../state.ts";
 import { NudoSilentWrite } from "../state.ts";
-import { markDomainShared } from "../../../len-sharing.ts";
+import { markDomainShared, isDomainShared } from "../../../len-sharing.ts";
 import { $call } from "../../call.ts";
 import { widenTupleToArr } from "./arr-make.ts";
 import {
@@ -73,6 +76,34 @@ import { $set, $get } from "./member.ts";
 import { brandLengthSlotValue } from "../members.ts";
 import { accessorReadDomain } from "../../../accessors.ts";
 import { symbolSlotKeyOf } from "./symbol-slot.ts";
+
+/**
+ * 抽象 arr 下标读的**界内证明**：`i ≥ 0` 且 `i < len(a)`。
+ *
+ * 事实来自既有通道，不引入第二套表示：
+ * - 下界：`numericBounds(i, Φ)`（i 自身 pred ∪ Φ 数值界）证 `lo ≥ 0`
+ *   （严格 `i > 0` 亦蕴含 `≥ 0`）；
+ * - 上界：`i.pred` / Φ 的合取原子里有 `lt(i, len)` 或 `gt(len, i)`，其
+ *   `len` 项必须与 `.length` 读**同源**（`lenTermOf(a)`；issue #175 的
+ *   域共享接收者不 memo 长度项 ⇒ 按无守卫处理）。
+ *
+ * 只认直系 lt / gt：补集（`¬(i ≥ len)`）含 NaN 可能，不作证据。
+ * 就地变异后旧事实自动失效——`lenTermOf` 的 memo 被 invalidateLenTerm
+ * 清除，新读得到新项，与守卫里的旧项对不上。
+ */
+function indexProvablyInBounds(a: Abs, i: Abs): boolean {
+  if (isDomainShared(a)) return false;
+  const it = i.term;
+  if (!it || it.op === "lit") return false;
+  const lb = numericBounds(i, currentExecPhi());
+  if (!lb?.lo || lb.lo.value < 0) return false;
+  const lenTerm = lenTermOf(a);
+  const relates = (p: Pred): boolean =>
+    (p.op === "lt" && termEquals(p.a, it) && termEquals(p.b, lenTerm)) ||
+    (p.op === "gt" && termEquals(p.a, lenTerm) && termEquals(p.b, it));
+  if (i.pred && conjAtoms(i.pred).some(relates)) return true;
+  return conjAtoms(currentExecPhi()).some(relates);
+}
 
 /** 下标读 a[i]；规范数组下标走精确投影，确定非下标键 → undefined，否则并所有元素；string[i] → 单字符 */
 export function $idx(
@@ -224,6 +255,11 @@ export function $idx(
     // 由 emit 侧剥掉该合成臂，不在这里删内部证据——删了会破坏
     // `@nudo:invariant` 的循环宽化通道）。
     if (idx === undefined) {
+      // 同臂事实：Φ / 下标 pred 同时证 `i ≥ 0` 与 `i < xs.length`
+      // （长度项与 `.length` 读同源）⇒ 读的必是元素域，越界臂不可达
+      // （TS `noUncheckedIndexedAccess off` 的 `xs[i]: T` 口径）。
+      // 缺任一事实保持 element ∪ OOB marker（负下标 / 越界仍可能）。
+      if (indexProvablyInBounds(a, i)) return a.shape.element;
       return joinAbs(a.shape.element, oobUndef());
     }
     // #175：具体下标读的元素投影是域分发（xs[0]/xs[1] 同一 element
@@ -434,6 +470,7 @@ function $idxSetInner(a: Abs, i: Abs, value: Abs): Abs {
     if (numIdx >= 4294967295) {
       a.shape = widenTupleToArr(a.shape.elements, a.shape.holes, value, rest);
       a.conf = confJoin(a.conf, "path");
+      invalidateLenTerm(a);
       clearStaleTermPred(a);
       return a;
     }
@@ -442,6 +479,7 @@ function $idxSetInner(a: Abs, i: Abs, value: Abs): Abs {
     if (numIdx + 1 > TUPLE_MATERIALIZE_CAP) {
       a.shape = widenTupleToArr(a.shape.elements, a.shape.holes, value, rest);
       a.conf = confJoin(a.conf, "path");
+      invalidateLenTerm(a);
       clearStaleTermPred(a);
       return a;
     }
@@ -451,6 +489,7 @@ function $idxSetInner(a: Abs, i: Abs, value: Abs): Abs {
       // = 前缀 ∪ 尾域 ∪ 写入值）
       a.shape = widenTupleToArr(a.shape.elements, a.shape.holes, value, rest);
       a.conf = confJoin(a.conf, "path");
+      invalidateLenTerm(a);
       clearStaleTermPred(a);
       return a;
     }
@@ -522,7 +561,14 @@ function $idxSetInner(a: Abs, i: Abs, value: Abs): Abs {
     // 的尾域并入元素域）
     a.shape = widenTupleToArr(a.shape.elements, a.shape.holes, value, a.shape.rest);
     a.conf = confJoin(a.conf, "path");
+    invalidateLenTerm(a);
     clearStaleTermPred(a);
+    return a;
+  }
+  if (sk === "arr") {
+    // arr 下标写：元素域 / length 变化未建模（原生扩展是可能的）⇒ 旧长度
+    // 项事实（守卫 / Φ）不得复用，下次 `.length` 或下标读重铸新项。
+    invalidateLenTerm(a);
     return a;
   }
   return a;

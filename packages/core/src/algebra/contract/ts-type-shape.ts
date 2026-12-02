@@ -122,8 +122,10 @@ const MAX_TYPE_EXPANSION_DEPTH = 32;
 const MAX_TYPE_RECURSION_UNFOLD = 8;
 
 /**
- * 一条声明的展开结果允许的最大节点数（输出树的 Abs 节点数；被多处引用的
- * 同一 Abs 按出现次数计）。
+ * 一条声明**自身**的展开结果允许的最大节点数（输出树的 Abs 节点数；被多处
+ * 引用的同一 Abs 按出现次数计）。嵌套声明的展开不计入这条声明的节点数（整
+ * 体扣除，每处按 1 个节点计）：同一条递归类型经「宽的非递归引用方」到达时，
+ * 不应因为引用方自身的字段多而少展开层数。
  *
  * 层数封不住分支递归（`{ l: Tree; r: Tree }` 按层数的幂增长）。所以每个不在
  * 递归途中的根引用从 1 层起逐层加深，取**节点数不超过这个上限的最深一层**：
@@ -218,8 +220,19 @@ function isAbsWithFacets(v: unknown): v is Abs & { facets?: Record<string, unkno
  */
 type TypeDeclKey = object | string;
 
-/** 一条声明在一个「剩余层数」下的展开结果：Abs 与它的输出规模。 */
-type LevelResult = { abs: Abs; size: number };
+/**
+ * 一条声明在一个「剩余层数」下的展开结果：Abs 与它的输出规模。
+ *
+ * `size` 是整个输出树的 Abs 节点数（{@link expansionSizeOf}，嵌套声明的展开
+ * 按出现次数计满），用于总预算与 `deepenTypeDecl` 的记账。`ownSize` 只计这条
+ * 声明**自身**产出的节点：加深途中展开的嵌套声明（{@link mapNamedTypeOf} 的
+ * 继承层数路径）整体从总节点里扣除，每处按 1 个节点计——否则一条宽声明会把
+ * 嵌套递归类型的层数预算一起吃掉，同一条递归类型经它到达时少展开若干层。
+ * 扣除可能略多（类型实参里的嵌套展开既单独计入本帧，又随外层嵌套展开的
+ * 输出再计一次）：`ownSize` 只会偏小、不会偏大，影响仅是展开更充分，仍受
+ * {@link MAX_TYPE_EXPANSION_NODES} 封顶；下限 1。
+ */
+type LevelResult = { abs: Abs; size: number; ownSize: number };
 
 /**
  * 一条声明在一个绑定下的展开 memo：按剩余层数各一份。超过
@@ -244,7 +257,15 @@ type ExpansionSession = {
    * `memo` 是这条声明的展开 memo（环被再次进入时给栈上的声明记「底下有
    * 递归」）。
    */
-  stack: Array<{ decl: TypeDeclKey; binding: string; level: number; memo: LevelMemo }>;
+  stack: Array<{
+    decl: TypeDeclKey;
+    binding: string;
+    level: number;
+    memo: LevelMemo;
+    /** 加深途中展开的嵌套声明：节点数之和与处数（供 ownSize 扣除）。 */
+    nestedSize: number;
+    nestedCount: number;
+  }>;
   /** 已完成的展开：绑定键 → 声明 → 各层的 memo。 */
   done: Map<string, Map<TypeDeclKey, LevelMemo>>;
   /** 会话的根环境（跨文件声明环境的表来源）。 */
@@ -2231,7 +2252,21 @@ function mapNamedTypeOf(
     return expandTypeDecl(target, level);
   }
   // 不在递归途中：加深途中继承当前层数；否则这条引用自己是一个根。
-  const out = s.deepening > 0 ? expandTypeDecl(target, s.stack[s.stack.length - 1]!.level) : deepenTypeDecl(target);
+  if (s.deepening > 0) {
+    // 加深途中的嵌套声明：这次展开的节点整体从父声明的 ownSize 扣除（父声明
+    // 层数预算只由它自身的结构决定），扣除后每处按 1 个节点计。
+    const frame = s.stack[s.stack.length - 1]!;
+    const out = expandTypeDecl(target, frame.level);
+    if (out !== undefined) {
+      frame.nestedSize += expansionSizeOf(out);
+      frame.nestedCount++;
+    }
+    // 引用到的声明底下有递归 ⇒ 栈上的声明也是（层的结果可能是 memo 命中，不会
+    // 再进栈触发上面的标记）。
+    if (levelMemoOf(target).deepens) markStackDeepens();
+    return out;
+  }
+  const out = deepenTypeDecl(target);
   // 引用到的声明底下有递归 ⇒ 栈上的声明也是（层的结果可能是 memo 命中，不会再
   // 进栈触发上面的标记）。
   if (levelMemoOf(target).deepens) markStackDeepens();
@@ -2262,16 +2297,16 @@ type TypeDeclTarget = {
  * memo 里只有**已完成**的结果、递归引用落到更浅的一层 ⇒ 产出的 Abs 图无环
  * （内建 Map / Set 的迭代器面自成环，除外）。
  *
- * 输出规模（{@link expansionSizeOf}：被多处引用的子结果按出现次数计）超过
- * {@link MAX_TYPE_RECURSION_NODES} 的层不是这条声明的域：浅一层的输出更小，
- * 退到浅一层（第 1 层没有更浅的，原样返回——大声明体本身合法）。
+ * 自身节点数（{@link LevelResult.ownSize}：嵌套声明的展开整体扣除，每处按 1
+ * 计）超过 {@link MAX_TYPE_RECURSION_NODES} 的层不是这条声明的域：浅一层的
+ * 输出更小，退到浅一层（第 1 层没有更浅的，原样返回——大声明体本身合法）。
  */
 function expandTypeDecl(target: TypeDeclTarget, level: number): Abs | undefined {
   const s = activeSession!;
   const memo = levelMemoOf(target);
   const hit = memo.levels.get(level);
   if (hit !== undefined) {
-    return hit.size > MAX_TYPE_RECURSION_NODES && level > 1
+    return hit.ownSize > MAX_TYPE_RECURSION_NODES && level > 1
       ? expandTypeDecl(target, level - 1)
       : hit.abs;
   }
@@ -2280,7 +2315,8 @@ function expandTypeDecl(target: TypeDeclTarget, level: number): Abs | undefined 
     noteTypeTruncation(TYPE_EXPANSION_BUDGET_LABEL);
     return truncatedTypeAbs(TYPE_BUDGET_NOTE);
   }
-  s.stack.push({ decl: target.key, binding: target.bindingKey, level, memo });
+  const frame = { decl: target.key, binding: target.bindingKey, level, memo, nestedSize: 0, nestedCount: 0 };
+  s.stack.push(frame);
   const prev = activeAnnotationEnv;
   activeAnnotationEnv = target.env;
   let out: Abs | undefined;
@@ -2303,9 +2339,12 @@ function expandTypeDecl(target: TypeDeclTarget, level: number): Abs | undefined 
     memo.unmapped = true;
     return undefined;
   }
-  const result: LevelResult = { abs: out, size: expansionSizeOf(out) };
+  const size = expansionSizeOf(out);
+  // 自身的节点：嵌套声明（继承层数路径）的展开整体扣除，每处按 1 个节点计。
+  const ownSize = Math.max(1, size - frame.nestedSize + frame.nestedCount);
+  const result: LevelResult = { abs: out, size, ownSize };
   memo.levels.set(level, result);
-  return result.size > MAX_TYPE_RECURSION_NODES && level > 1
+  return result.ownSize > MAX_TYPE_RECURSION_NODES && level > 1
     ? expandTypeDecl(target, level - 1)
     : out;
 }
@@ -2334,8 +2373,9 @@ function levelMemoOf(target: TypeDeclTarget): LevelMemo {
  * 加深过），命中不重新进栈。
  *
  * - 声明底下没有递归（memo 的 `deepens`）⇒ 更深的层与这一层相同；
- * - 这一层的输出超过 {@link MAX_TYPE_RECURSION_NODES} ⇒ 更深的层只会更大
- *   （第 1 层没有更浅的，原样返回——大声明体本身合法）；
+ * - 这一层**自身**的节点数（{@link LevelResult.ownSize}，嵌套声明的展开不计）
+ *   超过 {@link MAX_TYPE_RECURSION_NODES} ⇒ 更深的层只会更大（第 1 层没有
+ *   更浅的，原样返回——大声明体本身合法）；
  * - 深度上限的截断不是这条声明的域（不进 memo）⇒ 取上一个完整层。
  *
  * 每次尝试单独记账（预算仍按本次映射的总账算），只有选中的那一层计入总
@@ -2364,7 +2404,7 @@ function deepenTypeDecl(target: TypeDeclTarget): Abs | undefined {
       }
       const result = memo.levels.get(level);
       if (result === undefined) break;
-      if (result.size > MAX_TYPE_RECURSION_NODES) {
+      if (result.ownSize > MAX_TYPE_RECURSION_NODES) {
         if (level === 1) best = result;
         break;
       }

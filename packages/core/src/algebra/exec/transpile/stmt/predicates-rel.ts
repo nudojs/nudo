@@ -37,6 +37,12 @@ export type RelGuard = {
    * 证不出）。补集方向与 `composite` 同禁（`¬(A ∧ B)` 不是单事实）。
    */
   others?: Array<{ name: string; op: "gt" | "ge" | "lt" | "le"; k: number }>;
+  /**
+   * 合取项的「项界」事实（`i < xs.length`）：影子绑定发
+   * `$refineRel(i, op, $len(recv))` —— 比较对侧是**长度项**（与 `.length`
+   * 读同源 term），下标读据此证 `i < len(xs)`。只识裸标识符接收者。
+   */
+  lenBounds?: Array<{ name: string; op: "gt" | "ge" | "lt" | "le"; receiver: string }>;
 };
 
 export function relGuardOf(test: unknown): RelGuard | undefined {
@@ -61,17 +67,33 @@ export function relGuardOfNegation(test: unknown): RelGuard | undefined {
 }
 
 /** 关系守卫事实集 → 影子重绑槽（主界在内、其余界按序在外；seq 嵌套顺序
- *  与既有「主界最内」口径一致）。 */
-function relGuardBindings(guard: RelGuard): ArmShadowBinding[] {
+ *  与既有「主界最内」口径一致）。长度项事实在字面界之后追加——接收者或
+ *  被守卫名在臂内有写（fork 绑定集）时跳过（影子会吞掉臂内写 / 长度已变）。 */
+function relGuardBindings(
+  guard: RelGuard,
+  forkBindingNames?: ReadonlySet<string> | readonly string[],
+): ArmShadowBinding[] {
   const facts = [
     { name: guard.name, op: guard.op, k: guard.k },
     ...(guard.extra ?? []).map((b) => ({ name: guard.name, op: b.op, k: b.k })),
     ...(guard.others ?? []),
   ];
-  return facts.map((f) => ({
+  const out: ArmShadowBinding[] = facts.map((f) => ({
     name: f.name,
     arg: `$refineRel(${f.name}, ${JSON.stringify(f.op)}, ${f.k})`,
   }));
+  const lenBounds = guard.lenBounds ?? [];
+  if (lenBounds.length > 0) {
+    const skip = new Set<string>(forkBindingNames ?? []);
+    for (const b of lenBounds) {
+      if (skip.has(b.name) || skip.has(b.receiver)) continue;
+      out.push({
+        name: b.name,
+        arg: `$refineRel(${b.name}, ${JSON.stringify(b.op)}, $len(${b.receiver}))`,
+      });
+    }
+  }
+  return out;
 }
 
 /** 关系守卫臂 thunk 的剪影包装：`((x) => THUNK)($refineRel(x, "ge", 0))`——
@@ -87,7 +109,7 @@ export function narrowRelArmThunk(
   // 复合守卫（合取）的**其余**合取项界一并接上（同名 + 异名）——
   // 合取为真 ⇒ 每一合取项为真 ⇒ 事实臂同时持有全部界
   // （只接一个界会在契约朝**另一**方向时把「证不出」变成「证反了」⇒ 假红）。
-  return narrowArmShadowWrap(thunk, relGuardBindings(guard), forkBindingNames, "seq");
+  return narrowArmShadowWrap(thunk, relGuardBindings(guard, forkBindingNames), forkBindingNames, "seq");
 }
 
 /** **否定臂**关系剪影（`relGuardOfNegation` 派生的事实集，issue #185）：
@@ -100,7 +122,7 @@ export function narrowRelNegationArmThunk(
   forkBindingNames: ReadonlySet<string> | readonly string[],
 ): string {
   if (!guard) return thunk;
-  return narrowArmShadowWrap(thunk, relGuardBindings(guard), forkBindingNames, "seq");
+  return narrowArmShadowWrap(thunk, relGuardBindings(guard, forkBindingNames), forkBindingNames, "seq");
 }
 
 /**

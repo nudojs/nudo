@@ -535,10 +535,25 @@ export function $narrowTypeOf(a: Abs, typeOf: string, keep: boolean, memberKey?:
  * 只精化 number prim：any 的真臂还含 bigint（`10n >= 0` 为真）与
  * ToPrimitive 对象面，refineAbsForRelTrue 的 number|string 并集会
  * 凭空排除 bigint → 假证明；any/unknown 保持原样（宁缺毋假）。
+ *
+ * `k` 可为 **Abs**（项界，`i < xs.length`）：此时只挂 `op(a.term, k.term)`
+ * 关系 pred，不做数值域折叠——长度项界本身是抽象的，由同源 `.length`
+ * 消费方（arr 下标读的 `lenTermOf`）解释。
  */
-export function $refineRel(a: Abs, op: "gt" | "ge" | "lt" | "le", k: number): Abs {
+export function $refineRel(a: Abs, op: "gt" | "ge" | "lt" | "le", k: number | Abs): Abs {
   if (!isAbsLike(a)) return a;
   if (a.term?.op === "lit" || !isNumPrim(a) || !a.term) return a;
+  if (typeof k !== "number") {
+    // 项界事实（`i < xs.length` 的合取项）：比较对侧是**项**（长度项）而
+    // 非字面量 ⇒ 只挂项间关系 pred（事实臂），不做数值域折叠——长度界
+    // 本身可能抽象（仅 `.length` 同源 term 的消费方能对上，如 arr 下标
+    // 读）。非 number prim / 缺项一律原样（宁缺毋假）。
+    const bt = isAbsLike(k) ? k.term : undefined;
+    if (!bt) return a;
+    const rel = { op, a: a.term, b: bt } as Pred;
+    const pred = a.pred && a.pred.op !== "true" ? and(a.pred, rel) : rel;
+    return { ...a, pred };
+  }
   return refineAbsForRelTrue(a, op, k);
 }
 

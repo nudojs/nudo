@@ -37,6 +37,7 @@ import { symbolSlotKeyOf } from "./containers/symbol-slot.ts";
 // 全在函数体内延迟解引用（member.ts 头注释「延迟解析」口径），工厂与
 // $in/$del/$delRes 全是运行期调用。
 import { guardedPrologueEntry } from "./containers/guarded-entry.ts";
+import { invalidateLenTerm } from "./containers/tuple-view.ts";
 import { arrayLengthIsNonConfigurable } from "./array-length.ts";
 import { getEvalClass, lookupClassValue, BUILTIN_ERROR_SUPER, fnProtoOf, isFnProtoAbs, carryClassSpec, markKnownEmptyInstanceCtor, classSpecOfAbs, type EvalClassSpec } from "../class-registry.ts";
 import { classNameOfValue, markClassValue } from "../../class-mark.ts";
@@ -1688,6 +1689,9 @@ function delInner(o: Abs, key: Abs): Abs {
       element: joinAbs(o.shape.element, $lit(undefined)),
     };
     o.conf = "partial";
+    // 删除留下 hole（读回 undefined）且 length 面证据可能失配 ⇒ 旧长度项
+    // 事实（守卫 / Φ）不得复用。
+    invalidateLenTerm(o);
     clearStaleTermPred(o);
     return o;
   }

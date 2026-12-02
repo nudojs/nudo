@@ -2399,6 +2399,7 @@ function setTupleMember({ o, key, value }: SetCtx): Abs | undefined {
         if (v > TUPLE_MATERIALIZE_CAP) {
           o.shape = widenTupleToArr(o.shape.elements, o.shape.holes, undefined, rest);
           o.conf = confJoin(o.conf, "path");
+          invalidateLenTerm(o);
           clearStaleTermPred(o);
           return o;
         }
@@ -2421,6 +2422,7 @@ function setTupleMember({ o, key, value }: SetCtx): Abs | undefined {
         // 合法但巨大：不物化巨 tuple
         o.shape = widenTupleToArr(o.shape.elements, o.shape.holes, undefined);
         o.conf = confJoin(o.conf, "path");
+        invalidateLenTerm(o);
         clearStaleTermPred(o);
         return o;
       }
@@ -2442,6 +2444,7 @@ function setTupleMember({ o, key, value }: SetCtx): Abs | undefined {
     // 抽象长度：长度不可知 ⇒ arr（元素域 = 前缀 ∪ 尾域 ∪ hole 的 undefined）
     o.shape = widenTupleToArr(o.shape.elements, o.shape.holes, $lit(undefined), o.shape.rest);
     o.conf = "partial";
+    invalidateLenTerm(o);
     clearStaleTermPred(o);
     return o;
   }
@@ -2463,6 +2466,7 @@ function setArrMember({ o, key, value }: SetCtx): Abs | undefined {
       }
     }
     o.conf = "partial";
+    invalidateLenTerm(o);
     clearStaleTermPred(o);
     return o;
   }
