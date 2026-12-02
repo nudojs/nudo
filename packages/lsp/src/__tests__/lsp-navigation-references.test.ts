@@ -6,7 +6,13 @@ import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parse } from "@nudojs/parser";
-import { collectMethodReferences, collectBindingReferences, buildRenameEdits } from "../symbols.ts";
+import {
+  collectMethodReferences,
+  collectBindingReferences,
+  buildRenameEdits,
+  renameNameConflicts,
+  renameTargetFromAst,
+} from "../symbols.ts";
 import { createNudoServer } from "../server.ts";
 import { createMockConnection, withLspServer, waitForDiagnostics } from "./helpers.ts";
 import { startLspWithFiles, locationsOf, editsOf, type LspHarness } from "./lsp-harness-navigation.ts";
@@ -1160,14 +1166,405 @@ const PRIVATE_SRC = `export class C {
     });
   }
 });
+});
 
+// ---------------------------------------------------------------------------
+/**
+ * `needle` 第 occurrence 次出现的位置：**1-based 行**（AST loc 口径 ——
+ * `renameTargetFromAst` / `collectBindingReferences` 吃 babel 行号；协议面用 `lspOf` 降回 0-based）。
+ */
+function atOf(src: string, needle: string, occurrence = 0): { line: number; column: number } {
+  const lines = src.split("\n");
+  let seen = 0;
+  for (let line = 0; line < lines.length; line++) {
+    for (let from = 0; ; ) {
+      const idx = lines[line]!.indexOf(needle, from);
+      if (idx < 0) break;
+      if (seen === occurrence) return { line: line + 1, column: idx };
+      seen++;
+      from = idx + 1;
+    }
+  }
+  throw new Error(`needle not found: ${needle}`);
+}
 
+/** 引用位的 `行:列` 集合（顺序无关；AST loc 行号） */
+function refPoints(refs: ReturnType<typeof collectBindingReferences>): string[] {
+  return refs.map((r) => `${r.loc.start.line}:${r.loc.start.column}`).sort();
+}
 
+/** AST loc 位置 → LSP 协议位置（0-based 行） */
+function lspOf(pos: { line: number; column: number }): { line: number; character: number } {
+  return { line: pos.line - 1, character: pos.column };
+}
 
+/** 同一行上右移 dx 列（needle 从关键字起头时用它落到标识符上） */
+function shift(pos: { line: number; column: number }, dx: number): { line: number; column: number } {
+  return { line: pos.line, column: pos.column + dx };
+}
 
+describe("rename 作用域冲突：绑定臂纯函数面（同域重复 / 内层捕获 / 外层捕获 / 函数名 / var 提升）", () => {
+/**
+ * 协议面（上一套件）钉了三类冲突的基本形态（`DUP_SRC` ①、`INNER_CAPTURE_SRC` ②、
+ * `CAPTURE_SRC` ③、`SHADOW_OK_SRC` ③ 负例）。这里把绑定臂（`renameNameConflicts`
+ * → `bindingNameConflict`）在**纯函数面**按形态钉全 —— 判定依赖三件事实：
+ * 目标的**声明域**、每个出现位的**所在域**、外层同名绑定在声明域范围内**是否被用**。
+ * 这些事实与具体的作用域实现无关，换实现时本套件必须逐字不变地通过。
+ *
+ * 判定入口与 server 的 rename 一致：`renameTargetFromAst`（光标 → 目标）→
+ * `renameNameConflicts`（目标 + 新名）。
+ */
 
+/** `ast` 的 `at` 位置的绑定改名为 `newName` 是否冲突（= server rename 的拒绝判据） */
+function renamedConflictsAt(ast: ReturnType<typeof parse>, at: { line: number; column: number }, newName: string): boolean {
+  const target = renameTargetFromAst(ast, at.line, at.column);
+  if (!target || "error" in target) {
+    throw new Error(`no rename target at ${at.line}:${at.column}: ${JSON.stringify(target)}`);
+  }
+  return renameNameConflicts(ast, target, newName);
+}
 
+/** `src` 里 `needle`（第 occurrence 次，须从标识符起头）处的绑定改名为 `newName` 是否冲突 */
+function renamedConflicts(src: string, needle: string, newName: string, occurrence = 0): boolean {
+  return renamedConflictsAt(parse(src), atOf(src, needle, occurrence), newName);
+}
 
+/** ① 同域重复：home 是**块**作用域（不是函数体） */
+const DUP_BLOCK_SRC = `export function f() {
+  {
+    const x = 1;
+    const taken = 2;
+    return x + taken;
+  }
+}
+`;
+/** ② 内层捕获：x 的用点落在声明了 y 的**块**里 */
+const INNER_BLOCK_SRC = `export function f() {
+  const x = 1;
+  {
+    let y = 2;
+    return y + x;
+  }
+}
+`;
+/** ② 负例：内层块声明了 y，但 x 不在里面用 ⇒ 允许 */
+const INNER_BLOCK_OK_SRC = `export function f() {
+  const x = 1;
+  {
+    let y = 2;
+    log(y);
+  }
+  return x;
+}
+`;
+/** ② 内层捕获：循环头自己成域（`for (const y of xs)`），x 的用点在循环体里 */
+const INNER_LOOP_SRC = `export function f(xs) {
+  const x = xs.length;
+  for (const y of xs) {
+    if (y === x) return y;
+  }
+  return x;
+}
+`;
+/** ③ 外层捕获：被截胡的是**写**（赋值），不只是读 */
+const OUTER_WRITE_SRC = `let b = 1;
+export function f() {
+  const x = 2;
+  b = x;
+  return x;
+}
+`;
+/** ③ 外层捕获：外层 b 的用点在 home 范围内的**嵌套函数**里（同样会被截胡） */
+const OUTER_NESTED_SRC = `const b = 1;
+export function f() {
+  const x = 2;
+  function inner() {
+    return b;
+  }
+  return x + inner();
+}
+`;
+/** ③ 负例：外层 b 只在 home 之外（兄弟函数）被引用 ⇒ 纯遮蔽，允许 */
+const OUTER_OUTSIDE_SRC = `const b = 1;
+export function f() {
+  const x = 2;
+  return x;
+}
+export function h() {
+  return b;
+}
+`;
+/** ③ home 是块：外层 b 在块范围内被引用 */
+const OUTER_BLOCK_SRC = `const b = 1;
+export function f() {
+  {
+    const x = 2;
+    return x + b;
+  }
+}
+`;
+/** 函数表达式名：与形参同域（函数自己的作用域），与外层 const 不同域 */
+const FNEXPR_SRC = `export const f = function named(n) {
+  return n > 1 ? named(n - 1) : n;
+};
+`;
+/** 类表达式名：类自己的作用域；与外层 const 之间是纯遮蔽 */
+const CLSEXPR_SRC = `export const K = class Inner {
+  static make() {
+    return new Inner();
+  }
+};
+`;
+/** var 提升：`var use` 提升到函数域（与 `later` 同域），声明位在用点之后 */
+const VAR_SRC = `export function f() {
+  use = 1;
+  return use + later();
+  var use;
+  function later() {
+    return use;
+  }
+}
+`;
+/** var 提升到函数域，但声明位落在块里 */
+const VAR_BLOCK_SRC = `export function g() {
+  var v = 1;
+  {
+    var v = 2;
+    let w = 3;
+  }
+  return v;
+}
+`;
 
+  it("① 同域重复·块作用域：同块已有 taken，改 x→taken ⇒ 拒绝；① 负例·块作用域：改块内 x→f（外层函数名，块内零引用）⇒ 允许；② 内层捕获·块：x 的用点落在声明了 y 的块里 ⇒ 拒绝；② 负例·块：内层块声明了 y 但 x 不在里面用 ⇒ 允许；② 内层捕获·循环头：x 的用点在 `for (const y …)` 体内 ⇒ 拒绝；③ 循环头的声明位改 y→x（外层 x 在循环范围内被引用）⇒ 拒绝", () => {
+  {
+    expect(renamedConflicts(DUP_BLOCK_SRC, "x = 1", "taken"), "同块重复声明").toBe(true);
+  }
+  {
+    expect(renamedConflicts(DUP_BLOCK_SRC, "x = 1", "f"), "外层函数名在块内零引用：纯遮蔽").toBe(false);
+  }
+  {
+    expect(renamedConflicts(INNER_BLOCK_SRC, "x = 1", "y"), "块内 y 会截胡 x 的用点").toBe(true);
+    // 命中用点（而不是声明位）⇒ 同一绑定、同一结论
+    expect(renamedConflicts(INNER_BLOCK_SRC, "x;", "y"), "命中用点").toBe(true);
+  }
+  {
+    expect(renamedConflicts(INNER_BLOCK_OK_SRC, "x = 1", "y"), "x 不在 y 的块里用").toBe(false);
+  }
+  {
+    expect(renamedConflicts(INNER_LOOP_SRC, "x = xs", "y"), "循环头声明的 y 截胡循环体内的 x").toBe(true);
+    expect(renamedConflicts(INNER_LOOP_SRC, "y of xs", "x"), "外层 x 在循环范围内被引用 ⇒ ③ 外层捕获").toBe(true);
+  }
+});
 
+  it("③ 外层捕获·写：home 内 `b = x` ⇒ 改 x→b 拒绝；③ 外层捕获·嵌套函数：外层 b 的用点在 home 内的 inner 里 ⇒ 拒绝；③ 负例·兄弟函数：外层 b 只在 h 里用 ⇒ 改 x→b 允许；③ home 是块：外层 b 在块范围内被引用 ⇒ 拒绝", () => {
+  {
+    expect(renamedConflicts(OUTER_WRITE_SRC, "x = 2", "b"), "写位也是用点").toBe(true);
+  }
+  {
+    expect(renamedConflicts(OUTER_NESTED_SRC, "x = 2", "b"), "嵌套函数内的 b 用点同样被截胡").toBe(true);
+  }
+  {
+    expect(renamedConflicts(OUTER_OUTSIDE_SRC, "x = 2", "b"), "b 只在 h 里用：纯遮蔽").toBe(false);
+    expect(renamedConflicts(OUTER_OUTSIDE_SRC, "x;", "b"), "命中用点：同一结论").toBe(false);
+  }
+  {
+    expect(renamedConflicts(OUTER_BLOCK_SRC, "x = 2", "b"), "块作用域范围内引用了外层 b").toBe(true);
+  }
+});
+
+  it("函数表达式名：形参 n→named（同域）⇒ 拒绝；函数表达式名 named→n（同域）⇒ 拒绝；named→f（外层 const，函数体内零引用）⇒ 允许；n→f ⇒ 允许；类表达式名 Inner→K（外层 const，类体内零引用）⇒ 允许；K→Inner ⇒ 允许", () => {
+  {
+    expect(renamedConflicts(FNEXPR_SRC, "named(n", "n"), "函数名与形参同域").toBe(true);
+  }
+  {
+    // 命中递归用点 named(n - 1) ⇒ 仍是函数名这个绑定
+    expect(renamedConflicts(FNEXPR_SRC, "named(n - 1)", "n"), "用点命中：同域重复").toBe(true);
+  }
+  {
+    expect(renamedConflicts(FNEXPR_SRC, "named(n", "f"), "外层 f 存在但函数体内不引用它").toBe(false);
+  }
+  {
+    const at = shift(atOf(FNEXPR_SRC, "(n) {"), 1);
+    expect(renamedConflictsAt(parse(FNEXPR_SRC), at, "f"), "形参改外层名：纯遮蔽").toBe(false);
+  }
+  {
+    expect(renamedConflicts(CLSEXPR_SRC, "Inner {", "K"), "类名改外层 const 名：类体内不引用 K").toBe(false);
+  }
+  {
+    expect(renamedConflicts(CLSEXPR_SRC, "K = class", "Inner"), "外层 const 改类表达式名：K 在类体内零引用").toBe(false);
+  }
+});
+
+  it("var 提升：use→later（提升后同域）⇒ 拒绝；later→use ⇒ 拒绝；use→fresh ⇒ 允许；use 的引用位 = 写位 + 两个读位 + 声明位（includeDeclaration:false 剔除声明位）；块内 let w→v（var v 提升到函数域、声明位在 w 的块里）⇒ 拒绝", () => {
+  {
+    expect(renamedConflicts(VAR_SRC, "use;", "later"), "var 提升到函数域").toBe(true);
+  }
+  {
+    expect(renamedConflicts(VAR_SRC, "later() {", "use"), "函数声明与提升的 var 同域").toBe(true);
+  }
+  {
+    // use 在 later() 体内有用点；later 自己的作用域到 home 之间没有声明 fresh 的层
+    expect(renamedConflicts(VAR_SRC, "use = 1", "fresh"), "用点上溯路径上没有 fresh").toBe(false);
+  }
+  {
+    const ast = parse(VAR_SRC);
+    const pos = atOf(VAR_SRC, "use;");
+    const withDecl = collectBindingReferences(ast, "use", pos, "file:///t.js", { includeDeclaration: true });
+    expect(refPoints(withDecl), "写位 + 读位 + 声明位（位置集合，与顺序无关）").toEqual(["2:2", "3:9", "4:6", "6:11"]);
+    const noDecl = collectBindingReferences(ast, "use", pos, "file:///t.js", { includeDeclaration: false });
+    expect(refPoints(noDecl), "includeDeclaration:false 只剔除声明位").toEqual(["2:2", "3:9", "6:11"]);
+    // 命中声明之前的写位 ⇒ 同一个绑定
+    expect(refPoints(collectBindingReferences(ast, "use", atOf(VAR_SRC, "use = 1"), "file:///t.js", { includeDeclaration: true }))).toEqual(["2:2", "3:9", "4:6", "6:11"]);
+  }
+  {
+    expect(renamedConflicts(VAR_BLOCK_SRC, "w = 3", "v"), "块内的 var v 声明位落在 w 的块里").toBe(true);
+  }
+});
+});
+
+// ---------------------------------------------------------------------------
+describe("私有成员 #name 的引用面（同绑定 / 同名不同类不串 / 声明位开关 / 不跨文件）", () => {
+/**
+ * `collectBindingReferences` 的私有成员臂：身份是**类 + 名字**，不是名字。
+ * 同一个 `#x` 出现在两个类里是两个绑定；引用 = 同一类体内的全部出现位
+ * （字段 / 方法 / `in` 右侧 / `this.#x` 读与写），每条带 `scope` = 类体范围，
+ * 位置是**标识符段**（不含 `#`），改名编辑不碰 `#`。
+ *
+ * 协议面已有的同主题钉：lsp-hover-protocol.test.ts「私有成员 #name 不再解析到
+ * 无关的同名绑定」（references / rename 不连坐同名模块级导出）、
+ * definition.test.ts（`#count` / `#label` / `#bump` 的 definition）。本套件补：
+ * 两个类同名 `#x` 互不串、光标落在 `#` 上、includeDeclaration 两种取值、
+ * 以及「另一个文件里的同名 `#x` 不被拉进来」。
+ */
+
+/** 两个类各有 `#x`：A 三处（字段 / get / `in` 右侧），B 两处（字段 / read） */
+const PRIV_TWO_SRC = `export class A {
+  #x = 1;
+  get() {
+    return this.#x;
+  }
+  has(o) {
+    return #x in o;
+  }
+}
+export class B {
+  #x = 3;
+  read() {
+    return this.#x;
+  }
+}
+`;
+/** 另一个文件：同样叫 A 的类、同样叫 `#x` 的成员 */
+const PRIV_OTHER_SRC = `export class A {
+  #x = 1;
+  read() {
+    return this.#x;
+  }
+}
+`;
+const PRIV_URI = "file:///priv.js";
+
+type PrivEdit = {
+  range: { start: { line: number; character: number }; end: { line: number; character: number } };
+  newText: string;
+};
+
+/** A 的三处 `#x` 的**标识符段**位置（不含 `#`） */
+const A_DECL = shift(atOf(PRIV_TWO_SRC, "#x = 1"), 1);
+const A_GET = shift(atOf(PRIV_TWO_SRC, "this.#x;"), 6);
+const A_HAS = shift(atOf(PRIV_TWO_SRC, "#x in o"), 1);
+/** B 的两处 `#x` 的标识符段位置 */
+const B_DECL = shift(atOf(PRIV_TWO_SRC, "#x = 3"), 1);
+const B_READ = shift(atOf(PRIV_TWO_SRC, "this.#x;", 1), 6);
+
+/** 私有名引用位的 `行:列` 集合（标识符段） */
+const privPoints = (refs: ReturnType<typeof collectBindingReferences>): string[] =>
+  refPoints(refs);
+/** 位置列表 → `行:列` 集合 */
+const pointsOf = (...points: Array<{ line: number; column: number }>): string[] =>
+  points.map((p) => `${p.line}:${p.column}`).sort();
+
+  it("同类：references @ A 的 #x ⇒ A 的三处（字段 / get / `in` 右侧），不含 B 的；references @ B 的 #x ⇒ B 的两处，不含 A 的；光标落在 `#` 上与落在标识符段上结论一致；includeDeclaration:false 只剔除字段声明位；每条引用带 scope = 类体范围、srcWidth = 1", () => {
+  const ast = parse(PRIV_TWO_SRC);
+  {
+    const refs = collectBindingReferences(ast, "#x", A_DECL, PRIV_URI, { includeDeclaration: true });
+    expect(privPoints(refs), "A 的 #x：声明段 + get + in").toEqual(pointsOf(A_DECL, A_GET, A_HAS));
+    expect(refs.every((r) => r.name === "#x"), "身份带 #").toBe(true);
+  }
+  {
+    const onHash = collectBindingReferences(ast, "#x", shift(A_DECL, -1), PRIV_URI, { includeDeclaration: true });
+    expect(privPoints(onHash), "光标在 # 上").toEqual(pointsOf(A_DECL, A_GET, A_HAS));
+    const atUse = collectBindingReferences(ast, "#x", A_HAS, PRIV_URI, { includeDeclaration: true });
+    expect(privPoints(atUse), "光标在用点上").toEqual(pointsOf(A_DECL, A_GET, A_HAS));
+  }
+  {
+    const noDecl = collectBindingReferences(ast, "#x", A_DECL, PRIV_URI, { includeDeclaration: false });
+    expect(privPoints(noDecl), "includeDeclaration:false").toEqual(pointsOf(A_GET, A_HAS));
+  }
+  {
+    const refs = collectBindingReferences(ast, "#x", B_DECL, PRIV_URI, { includeDeclaration: true });
+    expect(privPoints(refs), "B 的 #x 与 A 的 #x 是两个绑定").toEqual(pointsOf(B_DECL, B_READ));
+  }
+  {
+    const refs = collectBindingReferences(ast, "#x", A_GET, PRIV_URI, { includeDeclaration: true });
+    const classRange = refs[0]!.loc.scope;
+    expect(classRange, "每条引用带所属类体范围").toBeDefined();
+    // A 的类体节点：`export class A {` 的 `{`（1:7）到收尾的 `}`（9:1）
+    expect([classRange!.start.line, classRange!.start.column, classRange!.end.line, classRange!.end.column], "A 的类体 `{`…`}`").toEqual([1, 7, 9, 1]);
+    expect(classRange!.program, "类体不是模块作用域").toBe(false);
+    expect(refs.every((r) => r.loc.scope === classRange), "同一绑定的所有引用共享同一 scope").toBe(true);
+    expect(refs.every((r) => r.loc.srcWidth === 1), "位置是标识符段").toBe(true);
+    expect(refs.map((r) => r.loc.end.column - r.loc.start.column), "每条编辑宽 1 列（# 不在编辑范围内）").toEqual([1, 1, 1]);
+    expect(refs.map((r) => r.uri), "uri 透传").toEqual([PRIV_URI, PRIV_URI, PRIV_URI]);
+  }
+});
+
+  it("协议面：references @ a.js 的 #x 只在 a.js（b.js 的同名类 / 同名 #x 不被拉进来），includeDeclaration 两种取值；rename @ A 的 #x ⇒ 只改 A 的三处，B 的 #x 不动", async () => {
+  {
+    await withLspServer({ "a.js": PRIV_TWO_SRC, "b.js": PRIV_OTHER_SRC }, async ({ req, uri }) => {
+      const res = (await req("textDocument/references")({
+        textDocument: { uri: uri("a.js") },
+        position: lspOf(A_DECL),
+        context: { includeDeclaration: true },
+      })) as Array<{ uri: string; range: { start: { line: number; character: number } } }>;
+      const where = res.map((l) => `${l.uri}:${l.range.start.line}:${l.range.start.character}`).sort();
+      const at = (pos: { line: number; column: number }) => {
+        const p = lspOf(pos);
+        return `${uri("a.js")}:${p.line}:${p.character}`;
+      };
+      expect(where, "A 的 #x 三处，全在 a.js").toEqual([at(A_DECL), at(A_GET), at(A_HAS)].sort());
+
+      const noDecl = (await req("textDocument/references")({
+        textDocument: { uri: uri("a.js") },
+        position: lspOf(A_DECL),
+        context: { includeDeclaration: false },
+      })) as Array<{ uri: string; range: { start: { line: number; character: number } } }>;
+      const whereNoDecl = noDecl.map((l) => `${l.uri}:${l.range.start.line}:${l.range.start.character}`).sort();
+      expect(whereNoDecl, "includeDeclaration:false ⇒ 两处用点，仍全在 a.js").toEqual([at(A_GET), at(A_HAS)].sort());
+    });
+  }
+  {
+    await withLspServer({ "a.js": PRIV_TWO_SRC, "b.js": PRIV_OTHER_SRC }, async ({ req, uri }) => {
+      const res = (await req("textDocument/rename")({
+        textDocument: { uri: uri("a.js") },
+        position: lspOf(A_GET),
+        newName: "y",
+      })) as { changes?: Record<string, PrivEdit[]> } | null;
+      const changes = res?.changes ?? {};
+      expect(Object.keys(changes), "只改 a.js").toEqual([uri("a.js")]);
+      const edits = (changes[uri("a.js")] ?? [])
+        .map((e) => {
+          const p = e.range.start;
+          return `${p.line}:${p.character}:${e.newText}:${e.range.end.character - p.character}`;
+        })
+        .sort();
+      const at = (pos: { line: number; column: number }) => {
+        const p = lspOf(pos);
+        return `${p.line}:${p.character}:y:1`;
+      };
+      expect(edits, "A 的三处标识符段，各换成 y（宽 1 列）").toEqual([at(A_DECL), at(A_GET), at(A_HAS)].sort());
+    });
+  }
+});
 });
