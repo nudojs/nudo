@@ -8,7 +8,12 @@ import type { Abs } from "@nudojs/core";
 import { isJsBindingIdent } from "@nudojs/core/internal";
 import type { DtsModuleSurface, DtsObjectFnAnnotation } from "./dts-ir.ts";
 import { exportNameRepr } from "./export-binding.ts";
-import { dtsExportNamesOf } from "./dts-module-emit.ts";
+import {
+  ANON_DEFAULT_CENSUS,
+  anonDefaultLocalName,
+  dtsExportNamesOf,
+  dtsModuleScopeNames,
+} from "./dts-module-emit.ts";
 import {
   droppedAnnotationLine,
   moduleAnnotationScope,
@@ -83,22 +88,29 @@ export function dtsValueDeclarations(
   // 注解判据的作用域：模块面的名字（本地类 / import / interface·type / enum /
   // namespace 根 / 内建；`typeof x` 另看值命名空间）
   const scope = moduleAnnotationScope(surface);
-  for (const [local, value] of surface.values) {
-    const names = dtsExportNamesOf(surface, local);
+  // 匿名默认导出值的合成本地名不得与产物模块作用域里已有的名字撞
+  const taken = dtsModuleScopeNames(surface, declaredLocals);
+  for (const [census, value] of surface.values) {
+    const names = dtsExportNamesOf(surface, census);
     const primary = names[0];
     if (primary === undefined) continue; // 未导出 ⇒ 不在公开面
+    // 匿名默认导出值（普查名 "default"）在源码里没有本地名 ⇒ 产物里的本地名在这里合成
+    const isAnonDefault = census === ANON_DEFAULT_CENSUS;
+    const local = isAnonDefault ? anonDefaultLocalName(taken) : census;
     // 已被模块级函数声明占用（`export const f = () => …` 被分析成函数）⇒
     // 再发一条值声明会产出 TS2300（Duplicate identifier）。BUG-231 的例外：
     // 声明器注解可解析 ⇒ 函数声明已被抑制，值声明才是正确形态。
     if (
-      declaredLocals.has(local) &&
-      !annotatedFunctionLocals.has(local) &&
+      declaredLocals.has(census) &&
+      !annotatedFunctionLocals.has(census) &&
       value.nonFunctionValue !== true
     ) {
       continue;
     }
-    if (surface.classes.has(local)) continue;
-    const abs = values?.get(local);
+    if (surface.classes.has(census)) continue;
+    // 分析绑定按普查名查：匿名默认导出值没有分析绑定（类型只来自初始化器）——
+    // 不得拿合成本地名去查，那会查到模块里同名的真实绑定
+    const abs = isAnonDefault ? undefined : values?.get(census);
     let decl: string;
     if (value.kind === "enum") {
       decl = enumDeclarationText(local, value);

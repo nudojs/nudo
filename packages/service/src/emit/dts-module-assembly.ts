@@ -13,7 +13,7 @@ import { absToTSTypeIr, withDtsContext } from "./dts-context.ts";
 import { exportNameRepr } from "./export-binding.ts";
 import { dtsClassDeclaration } from "./dts-class-emit.ts";
 import { dtsValueDeclarations } from "./dts-value-emit.ts";
-import { dtsExportNamesOf } from "./dts-module-emit.ts";
+import { dtsExportNamesOf, dtsModuleScopeNames } from "./dts-module-emit.ts";
 import { brandScopeOf } from "./dts-brand-scope.ts";
 import { BRAND_TYPE_ALIASES, BUILTIN_GENERIC_BRANDS } from "./dts-type.ts";
 import {
@@ -114,6 +114,10 @@ export function projectModuleDtsInner(
   }
 
   // ── 类声明（一次一类；brand 引用的类也要声明，否则 TS2304） ──
+  // 已作为函数声明发射的本地名：类 / 值声明不再重复声明同名绑定（TS2300），
+  // 也是匿名默认导出类合成类名时的占用表（见 dtsClassDeclaration）。
+  const declaredLocals = new Set<string>(entries.map((e) => e.fn.name));
+  const scopeNames = surface ? dtsModuleScopeNames(surface, declaredLocals) : new Set<string>();
   const classNames = new Set<string>(members.keys());
   if (surface) {
     for (const [local, cls] of surface.classes) {
@@ -247,6 +251,8 @@ export function projectModuleDtsInner(
         inheritedStatics,
         // BUG-194 / BUG-228：继承来的实例方法（类型实参已代入 + 修饰符保真）
         inheritedViews,
+        // 匿名默认导出类的合成类名不得与产物模块作用域里已有的名字撞
+        scopeNames,
       ),
     );
   }
@@ -281,8 +287,8 @@ export function projectModuleDtsInner(
 
   // ── 模块级值声明（BUG-190）──
   // 已作为函数 / 类声明发射的本地绑定不再发值声明（`export const f = () => …`
-  // 被分析成函数；再发一条 `declare const f` 就是 TS2300 Duplicate identifier）。
-  const declaredLocals = new Set<string>(entries.map((e) => e.fn.name));
+  // 被分析成函数；再发一条 `declare const f` 就是 TS2300 Duplicate identifier）
+  // ——占用表即上面的 declaredLocals。
   // BUG-381：对象成员函数在值通道只有形参名；成员自己的分析返回 Abs 在
   // entries 里（`fn f => number`）——传给注解叠加层，未写返回注解也能发布。
   const analyzedMemberReturns = new Map<string, Abs>();

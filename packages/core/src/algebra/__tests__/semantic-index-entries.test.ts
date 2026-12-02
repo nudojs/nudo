@@ -19,11 +19,13 @@
  */
 import { describe, it, expect } from "vitest";
 import { parseSource, resetParseSourceCache } from "../parse-source.ts";
+import { localNamedExports } from "../scan/scan-named-exports.ts";
 import {
   buildSemanticIndex,
   resolveBindingAt,
   lexicalKindAt,
   resetSemanticIndexCache,
+  NO_LOCAL,
   type EntryForm,
   type EntryInfo,
 } from "../scan/semantic-index.ts";
@@ -393,6 +395,13 @@ export { f as g };`;
     ["`module.exports = f` 导出本地名（赋值在声明之前）", `module.exports = f;\nfunction f() {}`, "f", true],
     ["匿名默认导出函数", `export default function () {}`, "default", true],
     ["CJS 函数槽", `exports.slot = function () {};`, "slot", true],
+    [
+      "匿名默认导出对象旁边的私有 `_default` 没有过边界（槽表不设占位名）",
+      `function _default() { return 1; }\nexport default { a: 1 };`,
+      "_default",
+      false,
+    ],
+    ["`export default _default` 源码字面导出本地名 `_default`", `function _default() {}\nexport default _default;`, "_default", true],
   ] as const)("导出事实：%s ⇒ %s 的 exported = %s", (_label, src, name, exported) => {
     const info = indexOf(src).entryInfos.find((e) => e.name === name);
     expect(info, `应登记入口 ${name}`).toBeDefined();
@@ -677,6 +686,28 @@ export interface I { x: number }`);
     expect(info("foo")).toEqual({ local: "foo", kind: "cjs" });
     expect(info("bar")).toEqual({ local: "bar", kind: "cjs" });
     expect(info("I")).toBeUndefined();
+  });
+
+  it("匿名默认导出的槽没有声明侧本地名（NO_LOCAL）：不设占位名，模块里的 `_default` 绑定不被当成默认导出；`localNamedExports` 只在源码字面 `export default _default` 时带 `_default`", () => {
+    for (const src of [
+      `export default { a: 1 };`,
+      `export default 42;`,
+      `function create() { return {}; }\nexport default create();`,
+      `export default function () {}`,
+      `export default class {}`,
+      `function _default() { return 1; }\nexport default { a: 1 };`,
+    ]) {
+      const e = indexOf(src).exportSlotInfos.get("default");
+      expect(e, src).toMatchObject({ local: NO_LOCAL, kind: "default" });
+    }
+    const names = localNamedExports(`function _default() { return 1; }\nexport default { a: 1 };`);
+    expect(names.has("default")).toBe(true);
+    expect(names.has("_default")).toBe(false);
+    const LITERAL = `function _default() { return 1; }\nexport default _default;`;
+    expect(indexOf(LITERAL).exportSlotInfos.get("default")!.local).toBe("_default");
+    const literal = localNamedExports(LITERAL);
+    expect(literal.has("default")).toBe(true);
+    expect(literal.has("_default")).toBe(true);
   });
 
   it("memberNodes 给出类成员声明节点（dts 类面）", () => {

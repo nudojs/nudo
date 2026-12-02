@@ -15,6 +15,7 @@ import type {
   DtsClassSurface,
 } from "./dts-ir.ts";
 import { exportNameRepr } from "./export-binding.ts";
+import { ANON_DEFAULT_CENSUS, anonDefaultLocalName } from "./dts-module-emit.ts";
 import { formatPropKey, paramDeclOf, splitTopLevel } from "./dts-text.ts";
 
 /**
@@ -161,7 +162,14 @@ export function refineObservedReturn(
   return members.includes(annotationEvidence) ? annotationEvidence : observed;
 }
 
-/** 类声明行（导出形态 + 类型形参 + 超类 + 构造器 + 方法 + 字段 + 修饰符） */
+/**
+ * 类声明行（导出形态 + 类型形参 + 超类 + 构造器 + 方法 + 字段 + 修饰符）。
+ *
+ * `className` 是普查名：匿名默认导出类（`export default class {…}`）的普查名是
+ * {@link ANON_DEFAULT_CENSUS}，源码里没有本地名 ⇒ 产物里的类名按
+ * `takenNames`（产物模块作用域里已占用的名字，见 {@link dtsModuleScopeNames}）
+ * 合成，不与模块里的真实绑定撞名。
+ */
 export function dtsClassDeclaration(
   className: string,
   cls: DtsClassSurface | undefined,
@@ -173,6 +181,7 @@ export function dtsClassDeclaration(
     string,
     { lines?: string[]; accessibility?: "private" | "protected" | "public" }
   > = new Map(),
+  takenNames: ReadonlySet<string> = new Set(),
 ): string[] {
   const body: string[] = [];
   const methodNames = new Set<string>();
@@ -311,7 +320,8 @@ export function dtsClassDeclaration(
     body.length > 0
       ? `\n${body.map((l) => (l.trim() === "" ? l : `  ${l}`)).join("\n")}\n`
       : "";
-  const declaredName = className === "default" ? "_default" : className;
+  const declaredName =
+    className === ANON_DEFAULT_CENSUS ? anonDefaultLocalName(takenNames) : className;
   const superExpr = cls?.superExpressionText;
   const baseName = `__nudo_base_${declaredName}`;
   const degradedSuper = superText === "" && superExpr !== undefined;
