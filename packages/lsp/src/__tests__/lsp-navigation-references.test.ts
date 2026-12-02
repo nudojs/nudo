@@ -12,7 +12,11 @@ import {
   buildRenameEdits,
   renameNameConflicts,
   renameTargetFromAst,
+  type LocMeta,
 } from "../symbols.ts";
+
+/** 引用 loc 上挂的作用域 / 编辑宽度 / 简写 key 元数据（`ReferenceInfo.loc` 的静态类型是冻结的 SourceLocation） */
+const metaOf = (ref: { loc: unknown }): LocMeta => ref.loc as LocMeta;
 import { createNudoServer } from "../server.ts";
 import { createMockConnection, withLspServer, waitForDiagnostics } from "./helpers.ts";
 import { startLspWithFiles, locationsOf, editsOf, type LspHarness } from "./lsp-harness-navigation.ts";
@@ -1541,13 +1545,13 @@ const pointsOf = (...points: Array<{ line: number; column: number }>): string[] 
   }
   {
     const refs = collectBindingReferences(ast, "#x", A_GET, PRIV_URI, { includeDeclaration: true });
-    const classRange = refs[0]!.loc.scope;
+    const classRange = metaOf(refs[0]!).scope;
     expect(classRange, "每条引用带所属类体范围").toBeDefined();
     // A 的类体节点：`export class A {` 的 `{`（1:7）到收尾的 `}`（9:1）
     expect([classRange!.start.line, classRange!.start.column, classRange!.end.line, classRange!.end.column], "A 的类体 `{`…`}`").toEqual([1, 7, 9, 1]);
     expect(classRange!.program, "类体不是模块作用域").toBe(false);
-    expect(refs.every((r) => r.loc.scope === classRange), "同一绑定的所有引用共享同一 scope").toBe(true);
-    expect(refs.every((r) => r.loc.srcWidth === 1), "位置是标识符段").toBe(true);
+    expect(refs.every((r) => metaOf(r).scope === classRange), "同一绑定的所有引用共享同一 scope").toBe(true);
+    expect(refs.every((r) => metaOf(r).srcWidth === 1), "位置是标识符段").toBe(true);
     expect(refs.map((r) => r.loc.end.column - r.loc.start.column), "每条编辑宽 1 列（# 不在编辑范围内）").toEqual([1, 1, 1]);
     expect(refs.map((r) => r.uri), "uri 透传").toEqual([PRIV_URI, PRIV_URI, PRIV_URI]);
   }
@@ -1664,9 +1668,9 @@ const { a: { b }, c = 1 } = obj;
     const ast = parse(src);
     const declOf = (name: string, needle: string) => {
       const refs = collectBindingReferences(ast, name, atOf(src, needle), uriOf("s.js"), { includeDeclaration: true });
-      const decl = refs.find((r) => r.loc.shorthandKey !== undefined);
+      const decl = refs.find((r) => metaOf(r).shorthandKey !== undefined);
       expect(decl, `${name} 的声明位`).toBeDefined();
-      return `${decl!.loc.start.column}:${decl!.loc.shorthandKey}`;
+      return `${decl!.loc.start.column}:${metaOf(decl!).shorthandKey}`;
     };
     expect(declOf("x", "x = 1")).toBe("13:x");
     expect(declOf("b", "b },")).toBe("13:b");
@@ -1675,7 +1679,7 @@ const { a: { b }, c = 1 } = obj;
     const src2 = `function f({ y: z }) { return z; }
 `;
     const refs = collectBindingReferences(parse(src2), "z", atOf(src2, "z })"), uriOf("s.js"), { includeDeclaration: true });
-    expect(refs.map((r) => r.loc.shorthandKey), "声明位与用点都不带 key 文本").toEqual([undefined, undefined]);
+    expect(refs.map((r) => metaOf(r).shorthandKey), "声明位与用点都不带 key 文本").toEqual([undefined, undefined]);
   }
 });
 
