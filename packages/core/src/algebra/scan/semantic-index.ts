@@ -426,6 +426,10 @@ export interface SemanticIndex {
    * 导出可达对象字面量的**最终成员键**（全部值，不只可调用成员）：对象符号 →
    * 键（spread 展开后 last-wins，首次出现序）。
    *
+   * 口径是**绑定可能是什么形状**，不是当前值：`let` / `var` 绑定在模块顶层
+   * 语句位的 `id = {…}` 重赋值的字面量与初始字面量的键取并集（每个字面量
+   * 各自 last-wins 后按首次出现序去重；`const` 重赋值运行时必抛，不收）。
+   *
    * 入口表与 `cjsObjectExportMembers` 只收可调用成员（入口按名登记、有签名、
    * 做 L2）；这里收每个**有值**的成员——数据属性 / 方法，访问器不是值 ⇒ 不收
    * （BUG-996 口径）。键的定名口径同入口表：静态键 ∪ 绑定到顶层字面量 const
@@ -886,6 +890,11 @@ interface ObjectDef {
   stmt: AnyNode;
   /** 声明在 namespace 体内 ⇒ 不是模块入口。 */
   inNamespace: boolean;
+  /**
+   * 该绑定在模块顶层**语句位**的 `id = {…}` 重赋值字面量（源码序，仅
+   * `let` / `var`；见 `exportedObjectMembers` 的键并集口径）。
+   */
+  reassignedLiterals?: AnyNode[];
 }
 
 /**
@@ -1041,6 +1050,11 @@ function buildIndex(file: File): SemanticIndex {
   const exportedObjectMembers = new Map<SymbolId, readonly string[]>();
   /** 顶层语句位置赋值链的链内环（见 walk 的 AssignmentExpression 分支）。 */
   const chainLinks = new WeakSet<AnyNode>();
+  /**
+   * 模块顶层语句位的 `id = {…}`（walk 时引用表尚未建全 ⇒ 收集 LHS 标识符，
+   * walk 后按 refByOffset 解析到绑定符号；见 ObjectDef.reassignedLiterals）。
+   */
+  const topLevelLiteralAssignments: Array<{ leftId: AnyNode; right: AnyNode }> = [];
   /** 声明位标识符 → 符号（声明位不进 refs；出现位带声明形态）。 */
   const declaredIds = new WeakMap<AnyNode, SymbolId>();
   const bindingForms = new WeakMap<AnyNode, BindingForm>();
@@ -2001,6 +2015,16 @@ function buildIndex(file: File): SemanticIndex {
     if (topLevel && type === "AssignmentExpression") {
       const left = isNode(node.left) ? node.left : undefined;
       const chainNext = isNode(node.right) ? node.right : undefined;
+      // 模块顶层**语句位**的 `id = {…}`：导出名表的键要覆盖绑定在各时刻可能
+      // 的形状（初始字面量 + 重赋值字面量）。topStmt 是 Program.body 的直接
+      // 子节点 ⇒ 进入块 / 函数 / namespace / 类静态块后不再相等（嵌套赋值
+      // 不收）。这里只收集候选，walk 后按 refByOffset 解析绑定（符号种类
+      // 决定 const 不收，见 walk 之后）。
+      if (node.operator === "=" && parentType === "ExpressionStatement" &&
+          topStmt === parentNode && left?.type === "Identifier" &&
+          chainNext?.type === "ObjectExpression") {
+        topLevelLiteralAssignments.push({ leftId: left, right: chainNext });
+      }
       const right = assignedValueOf(chainNext);
       const slot = cjsSlotOf(left);
       /** 赋值链的链首 = 这条顶层语句的表达式；其余链环随后被访问时按链内环认。 */
@@ -2208,6 +2232,27 @@ function buildIndex(file: File): SemanticIndex {
   }
 
   visit(rootNode, root, "", "");
+
+  /**
+   * 模块顶层 `id = {…}` 重赋值按绑定符号归集（源码序）。只收 `let` / `var`：
+   * `const` 重赋值运行时必抛（TS2322），import / 函数 / 类不可重绑。导出名表
+   * 是侧车绑定键集合，口径是「绑定可能是什么形状」而非当前值 ⇒ 与索引
+   * `object-member-indirect` 的「不猜当前值」同一口径。
+   */
+  const reassignedLiteralsBySymbol = new Map<SymbolId, AnyNode[]>();
+  for (const { leftId, right } of topLevelLiteralAssignments) {
+    const sym = refByOffset.get(startOf(leftId));
+    if (sym === undefined) continue;
+    const kind = symbols.get(sym)?.kind;
+    if (kind !== "let" && kind !== "var") continue;
+    const list = reassignedLiteralsBySymbol.get(sym);
+    if (list) list.push(right);
+    else reassignedLiteralsBySymbol.set(sym, [right]);
+  }
+  for (const def of objectDefs) {
+    const literals = reassignedLiteralsBySymbol.get(def.symbolId);
+    if (literals) def.reassignedLiterals = literals;
+  }
 
   /** 见 {@link SemanticIndex.namespaceMembers}（walk 之后对 Program.body 一次遍历）。 */
   const namespaceMembers = collectNamespaceMembers(programBody);
@@ -2448,9 +2493,19 @@ function buildIndex(file: File): SemanticIndex {
     // 槽名 = 对象到达模块边界的名字（默认 / CJS 对象 ⇒ default；随声明或
     // 别名导出 ⇒ 导出槽名）
     recordUnnamedObjectMembers(def.obj, objectOwnerOf(def));
-    // 全部值的最终成员键（导出名表的非可调用成员事实）；同一对象只登记一次
+    // 全部值的最终成员键（导出名表的非可调用成员事实）；同一对象只登记一次。
+    // `let` / `var` 绑定的顶层重赋值字面量也计入（键并集，首次出现序）——
+    // 侧车绑定键集合覆盖绑定可能是什么形状，不猜当前值。
     if (!exportedObjectMembers.has(def.symbolId)) {
-      const keys = objectMemberKeysOf(def.obj);
+      const keys: string[] = [];
+      const seen = new Set<string>();
+      for (const obj of [def.obj, ...(def.reassignedLiterals ?? [])]) {
+        for (const key of objectMemberKeysOf(obj)) {
+          if (seen.has(key)) continue;
+          seen.add(key);
+          keys.push(key);
+        }
+      }
       if (keys.length > 0) exportedObjectMembers.set(def.symbolId, keys);
     }
     for (const m of def.members) {

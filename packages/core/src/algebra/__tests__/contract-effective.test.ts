@@ -312,6 +312,58 @@ module.exports = neg;
 `;
     expect(localNamedExports(single).has("neg")).toBe(true);
   });
+
+  /**
+   * 导出名表是**侧车绑定键集合**：口径是绑定在各时刻可能是什么形状，不猜
+   * 当前值。`let` / `var` 绑定在模块顶层语句位的 `id = {…}` 重赋值字面量与
+   * 初始字面量的键取并集；`const` 重赋值运行时必抛 ⇒ 不收；属性写
+   * （`o.c = fn`）不改绑定值 ⇒ 不新增键；入口表（可调用成员）只读初始
+   * 字面量，本事实不扩入口。
+   */
+  it("top-level let reassignment: member keys are unioned into the export-name table", () => {
+    const src = `let o = { a: (x: number) => x + 1 };
+o = { b: (x: number) => x + 1 };
+export { o };`;
+    const index = buildSemanticIndex(parseSource(src));
+    expect([...localNamedExports(src)].sort()).toEqual(["a", "b", "o"]);
+    expect([...index.exportedObjectMembers.values()]).toEqual([["a", "b"]]);
+    // 入口表只认初始字面量的可调用成员（不因导出名表并集新增）
+    expect(index.entryInfos.map((e) => [e.name, e.form]))
+      .toEqual([["a", "object-member-indirect"]]);
+  });
+
+  it("top-level var reassignment is collected; nested block assignment is not", () => {
+    const src = `var o = { a: 1 };
+if (flag) { o = { nested: 2 }; }
+o = { b: 2 };
+export { o };`;
+    expect([...localNamedExports(src)].sort()).toEqual(["a", "b", "o"]);
+  });
+
+  it("reassigned literal expands spread sources with last-wins keys", () => {
+    const src = `const base = { bm() {}, bv: 1 };
+let api = { am() {} };
+api = { ...base, bm: 2, c: 3 };
+export { api };`;
+    expect([...localNamedExports(src)].sort()).toEqual(["am", "api", "bm", "bv", "c"]);
+  });
+
+  it("const reassignment, non-object right sides, and property writes add no keys", () => {
+    const constSrc = `const o = { a: 1 };
+o = { b: 2 };
+export { o };`;
+    expect([...localNamedExports(constSrc)].sort()).toEqual(["a", "o"]);
+
+    const callSrc = `let o = { a: 1 };
+o = make();
+export { o };`;
+    expect([...localNamedExports(callSrc)].sort()).toEqual(["a", "o"]);
+
+    const propSrc = `const o = { a: 1 };
+o.c = () => 1;
+export { o };`;
+    expect([...localNamedExports(propSrc)].sort()).toEqual(["a", "o"]);
+  });
 });
 
 /**

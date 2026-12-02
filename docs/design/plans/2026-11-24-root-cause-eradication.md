@@ -46,9 +46,7 @@
 
 ### 2.3 入口 / 索引
 
-- **`exportedObjectMembers` 只暴露初始字面量的键**：`let o = { a }; o = { b }` 之后
-  仍是 `a`。与索引既有的 `object-member-indirect` 同语义，不是新引入的偏差（批次 6
-  收口）。
+（无未闭环项；已关闭项见 §2.5。）
 
 
 ### 2.4 检查引擎在自身源码上的成本（本批顺带定位；不属于本计划的三条边界）
@@ -78,6 +76,7 @@
 | 导入只看一跳 / 只走磁盘 | 已修 | 批次 5（`.changeset/fix-19-open-items-batch5.md`）；`dtsModuleSurface(source, filePath, { loadModule })` + `declaredTypeParamsOf` 沿再导出链（`export {X as Y}` / `export *` / `export * as ns`）下探，环与 16 层深度截断；LSP 生产路径目前不构建模块 dts 面（loader 就绪，调用方出现时直接传） |
 | 槽表与入口表不同源（const 计算键 / spread） | 已修 | `ef75829b`；`contract-effective.test.ts` |
 | 成员值是标识符（`exports.lit = fn` 假红；`{[k]: fn}` 入口） | 已修 | `ef75829b`（引用 → 声明；非可调用绑定不入口） |
+| `exportedObjectMembers` 只暴露初始字面量的键 | 已修 | 批次 6（`.changeset/fix-19-open-items-batch6.md`）；`let` / `var` 顶层语句位 `id = {…}` 的键并集（每个字面量各自 last-wins），入口表与 dts 观测面不变 |
 | G2 namespace 成员事实 | 已修 | `696ad058`（`namespaceMembers`；25 夹具与旧扫描对拍一致） |
 | `findEntryDecl` 部分修复（方法 / 对象成员 / 解构 / CJS 槽行号） | 已修 | `696ad058`（含 `nudo:opaque-result`） |
 | LSP Babel 站点 | 已收口（allowlist） | `696ad058`；机械盘点 **16 站点 / 8 文件**（原「4 个」是消费 path/loc 的函数数） |
