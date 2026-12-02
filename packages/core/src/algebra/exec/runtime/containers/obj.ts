@@ -340,7 +340,11 @@ function copyWithMemo(a: Abs, memo: WeakMap<object, Abs>): Abs {
      * impl / 槽面所有权是身份侧表，副本必须继承：否则臂内调用退化
      * unknown、臂内再写 expando 静默丢弃。term/pred/conf 同其它分支。
      */
-    const shape: Extract<Shape, { k: "fn" }> = { ...s, params: [...s.params] };
+    // params / optionalParams 是**构造后只读**的字符串/布尔表（全引擎无就地
+    // 写点：只有读取与逐元素比较，见 objects.ts:1113、hof.ts:834、leq.ts:70），
+    // 快照可直接共享该数组——每 fn 节点省一次数组分配。可写面只有槽表
+    // （下面单独复制）与 impl（abs-fn 侧表）。
+    const shape: Extract<Shape, { k: "fn" }> = { ...s };
     const next = abs(shape, a.term, a.pred, a.conf);
     memo.set(a, next);
     if (s.paramTypes) {
@@ -350,7 +354,6 @@ function copyWithMemo(a: Abs, memo: WeakMap<object, Abs>): Abs {
       shape.paramTypes = out;
     }
     if (s.returnType) shape.returnType = copyWithMemo(s.returnType, memo);
-    if (s.optionalParams) shape.optionalParams = [...s.optionalParams];
     if (s.slots) {
       const slots: NonNullable<Extract<Shape, { k: "fn" }>["slots"]> = {};
       // 同 obj 分支：Object.keys（own-only）+ 叶子槽直接复用，避免 [k, v]
