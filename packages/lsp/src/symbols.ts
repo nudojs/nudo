@@ -448,15 +448,22 @@ export function buildSymbolTable(ast: Node, uri: string): SymbolTable {
   return { definitions, references };
 }
 
+/** `node` 的源码区间是否覆盖光标位 `at`（含右端点：光标停在名字末尾也算命中）。 */
+function nodeCoversAt(node: Node | undefined, at: { line: number; column: number }): boolean {
+  const loc = node?.loc;
+  if (!loc) return false;
+  return loc.start.line === at.line && loc.start.column <= at.column && loc.end.column >= at.column;
+}
+
 /**
  * 私有成员（`#name`）的同绑定引用（Bug 1007）。
  *
- * babel 的 scope **不登记私有名**（`scope.getBinding("#x")` 恒为 undefined）
- * ⇒ 不能走通用绑定路径。私有名的可见性 = **所属类体** ⇒ 引用集合 = 同一个类里
- * 所有同名私有名（声明位 + 用点位），且**永不跨文件**。
+ * 私有名不是模块绑定，可见性 = **所属类** ⇒ 引用集合 = 同一类作用域里登记的
+ * 那个 `#name` 绑定的全部出现位（声明位 + 用点位），且**永不跨文件**。两个类
+ * 各自的 `#x` 是两个绑定，互不串。
  *
  * 引用位 = 私有名里的**标识符**（`#total` 的 `total` 那一段，不含 `#`）
- * ⇒ 改名只替换标识符、`#` 保留。
+ * ⇒ 改名只替换标识符、`#` 保留；光标落在 `#` 上同样命中。
  */
 function collectPrivateMemberReferences(
   ast: Node,
@@ -466,48 +473,22 @@ function collectPrivateMemberReferences(
   options: { includeDeclaration?: boolean },
 ): ReferenceInfo[] {
   const includeDecl = options.includeDeclaration !== false;
-  const bare = memberName.startsWith("#") ? memberName.slice(1) : memberName;
+  const index = semanticIndexOf(ast);
+  // ① 光标处的私有名出现位 → 它指称的类作用域绑定
+  const hit = index.occurrences.find((o) => nodeCoversAt(o.privateName, at));
+  const owner = hit?.symbolId === undefined ? undefined : index.symbols.get(hit.symbolId);
+  if (!owner) return [];
+  // ② 同一绑定的全部出现位；可见范围 = 绑定所在的作用域（类节点）
+  const scope = scopeRangeOf(index.scopes.get(owner.scopeUid));
   const out: ReferenceInfo[] = [];
-  // ① 光标处的私有成员 → 所属类
-  const hit: { owner: Node | null } = { owner: null };
-  try {
-    traverseFn()(ast, {
-      PrivateName(path) {
-        const loc = path.node.loc;
-        if (!loc) return;
-        if (
-          loc.start.line === at.line &&
-          loc.start.column <= at.column &&
-          loc.end.column >= at.column
-        ) {
-          hit.owner = enclosingClassNode(path);
-          path.stop();
-        }
-      },
+  for (const o of index.occurrences) {
+    if (o.symbolId !== owner.id) continue;
+    if (o.binding !== undefined && !includeDecl) continue;
+    out.push({
+      name: memberName,
+      loc: metaLoc(locFromNode(o.node), { scope, srcWidth: srcWidthOf(o.node) }),
+      uri,
     });
-  } catch {
-    /* partial AST */
-  }
-  const owner = hit.owner;
-  if (!owner) return out;
-  const scope = scopeRangeOf({ block: owner });
-  // ② 同一个类里所有同名私有名
-  try {
-    traverseFn()(ast, {
-      PrivateName(path) {
-        const id = path.node.id;
-        if (!id?.name || id.name !== bare) return;
-        if (enclosingClassNode(path) !== owner) return;
-        if (isPrivateMemberDeclaration(path) && !includeDecl) return;
-        out.push({
-          name: memberName,
-          loc: metaLoc(locFromNode(id), { scope, srcWidth: srcWidthOf(id) }),
-          uri,
-        });
-      },
-    });
-  } catch {
-    /* partial AST */
   }
   return out;
 }
