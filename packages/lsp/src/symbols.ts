@@ -228,19 +228,6 @@ export function isBindingIdentifier(path: {
   }
 }
 
-/** 向上找所属类节点（ClassDeclaration / ClassExpression） */
-function enclosingClassNode(path: {
-  parentPath?: { node?: Node | null; parentPath?: unknown } | null;
-}): Node | null {
-  let cur: { node?: Node | null; parentPath?: unknown } | null | undefined = path.parentPath;
-  while (cur) {
-    const node = cur.node;
-    if (node?.type === "ClassDeclaration" || node?.type === "ClassExpression") return node;
-    cur = cur.parentPath as typeof cur;
-  }
-  return null;
-}
-
 /** PrivateName 是不是某个类成员的**声明位**（`#total() {}` / `#field = 1`） */
 function isPrivateMemberDeclaration(path: {
   parentPath?: { node?: { type?: string } | null } | null;
@@ -1203,36 +1190,13 @@ function methodMemberNameConflict(ast: Node, target: RenameTarget, newName: stri
 
 /** 私有成员臂：目标 `#name` 的类体内已有 `#newName` ⇒ 重复私有名。 */
 function privateMemberNameConflict(ast: Node, target: RenameTarget, newName: string): boolean {
-  const bare = target.name.startsWith("#") ? target.name.slice(1) : target.name;
-  const at = target.loc.start;
-  let owner: Node | null = null;
-  try {
-    traverseFn()(ast, {
-      PrivateName(path) {
-        const id = path.node.id;
-        const loc = id?.loc;
-        if (!id?.name || !loc) return;
-        // 目标位 = 私有名里的标识符段（renameTargetFromAst 同口径）
-        if (id.name !== bare) return;
-        if (
-          loc.start.line === at.line &&
-          loc.start.column <= at.column &&
-          loc.end.column >= at.column
-        ) {
-          owner = enclosingClassNode(path);
-          path.stop();
-        }
-      },
-    });
-  } catch {
-    return false;
-  }
+  const index = semanticIndexOf(ast);
+  // 目标位 = 私有名里的标识符段（renameTargetFromAst 同口径）；所属类 = 绑定作用域
+  const hit = index.occurrences.find((o) => nodeCoversAt(o.privateName, target.loc.start));
+  const owner = hit?.symbolId === undefined ? undefined : index.symbols.get(hit.symbolId);
   if (!owner) return false;
-  for (const member of getClassMembers(owner)) {
-    const key = classMemberKey(member) as { type?: string; id?: { name?: string } } | undefined;
-    if (key?.type === "PrivateName" && key.id?.name === newName) return true;
-  }
-  return false;
+  // 类里已有同名私有成员 ⇒ 改完重复成员键
+  return index.scopeBindings.get(owner.scopeUid)?.has(`#${newName}`) === true;
 }
 
 /** 导出名臂：模块的导出槽表（归一后的导出名空间，含默认 / 再导出 / CJS）里已有 `newName` ⇒ 重复导出。 */
