@@ -98,8 +98,13 @@
   同口径连续三次 83 / 82 / 86 秒，RTR 合并前的基线 81 / 79 秒，差异在噪声内；单次测得
   的 146 秒与其它切片的重进程重叠，不作为依据。要修得让状态对象在 fork 时结构共享或
   写时复制，未做。
-- **`algebra/leq.ts` 不带 loader 的单文件分析仍超时**（3 GB 堆；main 同样）；带 loader
-  在联合宽度上限之后 8 秒。不带 loader 的路径只有测试在用。
+- **`algebra/leq.ts` 不带 loader 的 OOM 已修**（`29c3515c`）：求和 join 不再对累计联合的
+  每个成员、每次 join 各算一次完整结构键（折叠期内缓存，生命周期严格在一次 fold 内，
+  在唯一会跑用户代码的 `evalGetterDomain` 前清空）；抽象 `Map` 的未知键通道从「每次
+  fork 整份复制数组」改成不可变 chunk 链，并在 131072 条处**放宽为 `unknown`**（不丢
+  全新值，与 `MAX_UNION_WIDTH` 同一纪律）。实测：default 模式 OOM 222 秒 →
+  **2.9 秒**出完整报告；带 loader 5.8 秒 → 3.3 秒；语料 332/333 逐字节相同（第 333 个
+  是 `leq.ts` 自己，原树没有基线）。
 - **定长元组 `for-of` 带 `break` 丢最后一轮**（`r` 得到 `number`，原生 `string`）；
   **arr 的 `if (i < xs.length) return xs[i].length` 仍报 may-throw**（签名 `0 throws
   TypeError`）。两条都是既有行为，RTR 切片报告、未动。
