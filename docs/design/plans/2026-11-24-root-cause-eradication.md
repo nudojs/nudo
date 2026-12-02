@@ -59,10 +59,12 @@
 
 ### 2.3 入口 / 索引
 
-- **槽表与入口表仍不同源**（C1 收敛了 `localNamedExports`，但没有合并这两张表）：
-  `const k = "a"; module.exports = { [k]: fn }` 在入口表里（`check` 看得到），
-  导出槽表里没有（`nudo export --format dts` 报「没有导出声明」）。要闭合得让
-  pass-2 的槽登记认识 const 计算键。
+- 已关闭（2026-12-03）：槽表与入口表同一成员口径（静态键 ∪ 顶层字面量 const
+  计算键、spread last-wins）——`const k = "a"; module.exports = { [k]: fn }` 现在
+  两表都有 `a`。同一批把「成员值是标识符」按索引自身的绑定事实解析到模块级可调用
+  声明（`exports.lit = fn` 的假 may-throw 消失，`{[k]: fn}` / `{lit: fn}` 入口按
+  声明形态登记）；非可调用绑定（`const n = 5; exports.num = n`）不入口；值面发
+  `typeof <名字>`。
 - **`exportedObjectMembers` 只暴露初始字面量的键**：`let o = { a }; o = { b }` 之后
   仍是 `a`。与索引既有的 `object-member-indirect` 同语义，不是新引入的偏差。
 - **G2 namespace 成员事实未加**：`localNamedExports` 的 namespace 分支是唯一保留的

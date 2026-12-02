@@ -20,6 +20,9 @@ import {
 import { execNudoModule, takeRefineDiags } from "../refine.ts";
 import { isNudoConstraint, number, string, litC as lit, union, fn, shape, array } from "../constraint.ts";
 import { makeFiles } from "./nudo-constraints.ts";
+import { parseSource } from "../parse-source.ts";
+import { checkSource, pTrue } from "../index.ts";
+import { buildSemanticIndex, type EntryForm } from "../scan/semantic-index.ts";
 
 const STD = `
 import { number, lit } from "@nudojs/core";
@@ -275,6 +278,69 @@ function neg(x) { return -x; }
 module.exports = neg;
 `;
     expect(localNamedExports(single).has("neg")).toBe(true);
+  });
+});
+
+/**
+ * CJS 值侧的模块级标识符：「引用 → 声明」。
+ *
+ * 右值是标识符时，槽名 / 成员键的登记必须是**声明侧**的事实（形态 / 节点 /
+ * 语句），否则 check 的签名面与 service 的 dts 面都拿不到可分析节点：
+ * - `module.exports = { [k]: fn }`（const 计算键）与 `{ lit: fn }` 的成员按
+ *   fn 的函数声明登记（槽表与入口表同一份 spread / 定名口径）；
+ * - `exports.lit = fn` 的别名槽同理（此前只有引用节点 ⇒ 假 entry-may-throw）；
+ * - 非函数绑定（`exports.num = n`）没有可调用声明 ⇒ 仍是 cjs-slot 引用，
+ *   不得变成可调用入口（check 的签名数不变）。
+ */
+describe("CJS 值侧标识符：引用 → 声明", () => {
+  const entryFormsOf = (src: string): readonly EntryForm[] =>
+    buildSemanticIndex(parseSource(src)).entryInfos.map((e) => e.form);
+
+  it("`{ [k]: fn }`：计算键成员按声明形态登记，check 签名按槽名 a", () => {
+    const src = `const k = "a";
+function fn(x: number): number { return x + 1; }
+module.exports = { [k]: fn };
+`;
+    const idx = buildSemanticIndex(parseSource(src));
+    const info = idx.entryInfos.find((e) => e.name === "a");
+    expect(info).toBeDefined();
+    expect(info!.form).toBe("function");
+    expect(info!.node.type).toBe("FunctionDeclaration");
+    expect(info!.exported).toBe(true);
+    expect(idx.cjsObjectExportMembers).toEqual(["a"]);
+    const report = checkSource("/t/cjs-computed-member.ts", src, pTrue, {});
+    expect(report.signatures.map((s) => s.name)).toEqual(["fn", "a"]);
+  });
+
+  it("`exports.lit = fn`：别名槽取声明签名，不再假报 nudo:entry-may-throw", () => {
+    const src = `function fn(x: number): number { return x + 1; }
+exports.lit = fn;
+`;
+    expect(buildSemanticIndex(parseSource(src)).entryInfos.find((e) => e.name === "lit")!.form)
+      .toBe("function");
+    const report = checkSource("/t/cjs-alias-literal.ts", src, pTrue, {});
+    expect(report.signatures.map((s) => s.name)).toEqual(["fn", "lit"]);
+    expect(report.issues.map((i) => i.code)).not.toContain("nudo:entry-may-throw");
+  });
+
+  it("非函数绑定 `exports.num = n` 不是可调用入口：check 的签名 / 函数数不变", () => {
+    const src = `const n = 5;
+exports.num = n;
+`;
+    expect(entryFormsOf(src)).toEqual(["cjs-slot"]);
+    const report = checkSource("/t/cjs-num-alias.ts", src, pTrue, {});
+    expect(report.signatures).toEqual([]);
+    expect(report.summary.functions).toBe(0);
+  });
+
+  it("槽表与入口表同源：导出事实为真的入口名集合 = 导出槽名集合", () => {
+    const src = `function fn(x: number): number { return x; }
+module.exports = { lit: fn };
+`;
+    const idx = buildSemanticIndex(parseSource(src));
+    const slotNames = [...idx.exportSlotInfos.keys()].sort();
+    const exportedEntryNames = idx.entryInfos.filter((e) => e.exported).map((e) => e.name).sort();
+    expect(exportedEntryNames).toEqual(slotNames);
   });
 });
 

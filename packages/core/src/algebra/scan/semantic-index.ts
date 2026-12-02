@@ -304,13 +304,16 @@ export type EntryForm =
   | "class-method"
   /**
    * 随声明直接导出的对象字面量的可调用成员：`export const api = {…}` /
-   * 顶层表达式语句 `module.exports = {…}`（含 const 计算键成员）。
+   * 顶层表达式语句 `module.exports = {…}`（含 const 计算键成员）。值侧是
+   * 模块级标识符引用时（`{ lit: fn }`）按声明形态登记，不在 `object-member`。
    */
   | "object-member"
   /**
-   * CJS 出口槽的别名入口：`exports.greet = boom`（右值是模块级标识符，公共
-   * 入口名是槽名 greet，BUG-002）；以及不在顶层表达式语句位置的槽赋值
-   * （`if (c) exports.x = fn`）。节点是赋值右值。
+   * CJS 出口槽的别名入口**兜底**（节点是引用，不是声明）：右值是模块级
+   * 标识符但解析不到可调用声明（`exports.num = n` 的 n 是普通值绑定 ⇒ 不得
+   * 变成可调用入口），以及不在顶层表达式语句位置的槽赋值
+   * （`if (c) exports.x = fn`）。右值能解析到可调用声明时（`exports.lit = fn`
+   * 的 lit）按声明形态（function / function-value / class）登记。
    */
   | "cjs-slot"
   /**
@@ -1001,6 +1004,41 @@ function buildIndex(file: File): SemanticIndex {
   }
 
   /**
+   * BUG-108：顶层对象字面量按**绑定名**索引（spread 来源查表用）。
+   * `const base = { bad(){…} }; export default { ...base }` 里 `base` 是普通
+   * 顶层声明，不是导出槽 ⇒ 只能按名字找它的成员定义。
+   *
+   * 只收顶层 **`const`** 初值：`let` / `var` 可能被重赋值
+   * （`let base = { stale(){} }; base = { fresh(){} }`）⇒ 旧初值不是当前对象，
+   * 展开/查表会把已经不存在的成员登记成入口（陈旧成员 = 假红）。重赋值后的
+   * 新值不是词法事实 ⇒ 不猜（spread 源只认 const 初值；导出对象自身的成员表
+   * 见 `exportedObjectMembers`）。
+   *
+   * 建表在 walk 之前：槽表（`collectExportSlotInfos`）与入口表都按
+   * `finalObjectMembersOf` 的 spread 展开口径登记成员，两张表必须读同一份源。
+   */
+  const objectLiteralsByName = new Map<string, AnyNode>();
+  for (const raw of programBody) {
+    let d: AnyNode = raw;
+    if (d.type === "ExportNamedDeclaration" || d.type === "ExportDefaultDeclaration") {
+      d = (isNode(d.declaration) ? d.declaration : d) as AnyNode;
+    }
+    if (d.type !== "VariableDeclaration") continue;
+    if (d.kind !== "const") continue;
+    for (const dd of (d.declarations ?? []) as AnyNode[]) {
+      const id = dd.id as AnyNode | undefined;
+      const init = dd.init as AnyNode | undefined;
+      if (
+        isNode(id) && id.type === "Identifier" &&
+        typeof id.name === "string" &&
+        isNode(init) && init.type === "ObjectExpression"
+      ) {
+        objectLiteralsByName.set(id.name, init);
+      }
+    }
+  }
+
+  /**
    * 导出槽表先于 walk 建立：入口表登记点要读「以本地绑定名到达模块边界」的
    * 事实，而导出语句可以晚于声明（`function f() {}` 之后的 `export { f }`）。
    * 槽表只读 programBody，不依赖 walk 状态。
@@ -1019,13 +1057,72 @@ function buildIndex(file: File): SemanticIndex {
     }
   }
 
+  /** 标识符右值解析到的模块级可调用声明（形态 / 值节点 / 顶层语句）。 */
+  interface ReferencedDeclaration {
+    readonly node: AnyNode;
+    readonly form: EntryForm;
+    readonly stmt: AnyNode;
+  }
+
+  /** 包含 offset 的模块顶层语句（Program.body 的直接子节点）。 */
+  function topStatementContaining(offset: number): AnyNode | undefined {
+    for (const stmt of programBody) {
+      if (startOf(stmt) <= offset && offset < endOf(stmt)) return stmt;
+    }
+    return undefined;
+  }
+
+  /**
+   * 「引用 → 声明」：标识符右值按 index 自己的绑定事实（refs / symbols /
+   * declarationInits）解析到模块级声明，只认可调用形态——
+   * 函数声明 / 绑定到函数值的声明符 / 类声明 / 类表达式。
+   * 非可调用绑定（`const n = 5; exports.num = n`）、导入 / 全局名、
+   * 跨模块的值 ⇒ undefined（别名槽保持原登记）。
+   */
+  function referencedDeclarationOf(raw: AnyNode | undefined): ReferencedDeclaration | undefined {
+    if (!raw || raw.type !== "Identifier") return undefined;
+    const sym = refByOffset.get(startOf(raw));
+    if (sym === undefined) return undefined;
+    const info = symbols.get(sym);
+    if (info === undefined) return undefined;
+    const offset = info.declarationStart;
+    const stmt = topStatementContaining(offset);
+    if (stmt === undefined) return undefined;
+    if (info.kind === "function" || info.kind === "class") {
+      const decl = stmt.type === "ExportNamedDeclaration" || stmt.type === "ExportDefaultDeclaration"
+        ? (isNode(stmt.declaration) ? stmt.declaration : undefined)
+        : stmt;
+      const id = decl && isNode(decl.id) ? decl.id : undefined;
+      // 声明位必须是这条顶层语句自己的声明名（块内声明提升 / 同名遮蔽不猜）
+      if (!id || startOf(id) !== offset) return undefined;
+      if (info.kind === "function" && decl?.type === "FunctionDeclaration") {
+        return { node: decl, form: "function", stmt };
+      }
+      if (info.kind === "class" && decl?.type === "ClassDeclaration") {
+        return { node: decl, form: "class", stmt };
+      }
+      return undefined;
+    }
+    if (info.kind !== "const" && info.kind !== "let" && info.kind !== "var") return undefined;
+    const declarator = declarationInits.get(sym) as { init?: unknown } | undefined;
+    const init = isNode(declarator?.init) ? declarator.init : undefined;
+    if (!init) return undefined;
+    if (isFunctionValue(init)) return { node: init, form: "function-value", stmt };
+    if (init.type === "ClassExpression" || init.type === "ClassDeclaration") {
+      return { node: init, form: "class-value", stmt };
+    }
+    return undefined;
+  }
+
   /**
    * 入口登记：按名去重，保留**首次**登记的位置（登记序 = 签名序）。
    * 同名再登记（同一个名字先后经两条规则到达）时：
    * - `exported` 取并——任一条规则到达模块边界即导出；
    * - 代表登记只在一处让位：先到的节点是**引用**（别名槽 `exports.x = x` 的
    *   右值标识符），后到的是该绑定自己的声明（`exports.x = x; function x() {}`）
-   *   ⇒ 同一个函数值，换成声明侧的形态 / 节点 / 语句；其余保持首登。
+   *   ⇒ 同一个函数值，换成声明侧的形态 / 节点 / 语句；其余保持首登。walk
+   *   结束后 `resolveIdentifierSlotEntries` 按同一语义补解析（声明可以晚于
+   *   赋值：`exports.lit = fn; function fn() {}`）。
    */
   function addEntry(
     name: string | undefined, form: EntryForm, node: AnyNode, stmt: AnyNode, exported: boolean,
@@ -1334,38 +1431,6 @@ function buildIndex(file: File): SemanticIndex {
   }
 
   /**
-   * BUG-108：顶层对象字面量按**绑定名**索引（spread 来源查表用）。
-   * `const base = { bad(){…} }; export default { ...base }` 里 `base` 是普通
-   * 顶层声明，不是导出槽 ⇒ 只能按名字找它的成员定义。
-   *
-   * 只收顶层 **`const`** 初值：`let` / `var` 可能被重赋值
-   * （`let base = { stale(){} }; base = { fresh(){} }`）⇒ 旧初值不是当前对象，
-   * 展开/查表会把已经不存在的成员登记成入口（陈旧成员 = 假红）。重赋值后的
-   * 新值不是词法事实 ⇒ 不猜（spread 源只认 const 初值；导出对象自身的成员表
-   * 见 `exportedObjectMembers`）。
-   */
-  const objectLiteralsByName = new Map<string, AnyNode>();
-  for (const raw of programBody) {
-    let d: AnyNode = raw;
-    if (d.type === "ExportNamedDeclaration" || d.type === "ExportDefaultDeclaration") {
-      d = (isNode(d.declaration) ? d.declaration : d) as AnyNode;
-    }
-    if (d.type !== "VariableDeclaration") continue;
-    if (d.kind !== "const") continue;
-    for (const dd of (d.declarations ?? []) as AnyNode[]) {
-      const id = dd.id as AnyNode | undefined;
-      const init = dd.init as AnyNode | undefined;
-      if (
-        isNode(id) && id.type === "Identifier" &&
-        typeof id.name === "string" &&
-        isNode(init) && init.type === "ObjectExpression"
-      ) {
-        objectLiteralsByName.set(id.name, init);
-      }
-    }
-  }
-
-  /**
    * `{ ...base }` 展开后的**成员节点**（源顺序；spread 源只认顶层 `const`
    * 对象字面量 / 内联对象）。环保护按**路径**生效（复制一份向下传）：
    * 同一字面量出现在兄弟展开里（`{...base, ...base}`）时后一次仍参与
@@ -1433,12 +1498,16 @@ function buildIndex(file: File): SemanticIndex {
   }
 
   /**
-   * 最终成员里的可调用键。BUG-996 同口径：getter / setter 是访问器，不是
-   * 可调用入口。`isFunctionValue(p)` 对 ObjectMethod 恒为 true，只看 type 会把
-   * `get f() {}` / `set f(v) {}` 登记成入口 ⇒ check 造出假的
+   * 最终成员里的可调用**候选**键。BUG-996 同口径：getter / setter 是访问器，
+   * 不是可调用入口。`isFunctionValue(p)` 对 ObjectMethod 恒为 true，只看 type
+   * 会把 `get f() {}` / `set f(v) {}` 登记成入口 ⇒ check 造出假的
    * `nudo:entry-may-throw` / `nudo:opaque-result`（与 service 侧
    * `analyzer-ast.ts` 的 `prop.kind !== "method"` 判据一致）。
    * 只有**最终**成员是访问器 / 非函数时才排除（被覆盖的旧成员不再复活）。
+   *
+   * 值侧是标识符的成员也是候选（`{ lit: fn }` / `{ [k]: fn }`）：可调用性
+   * 由登记点按 `referencedDeclarationOf` 解析模块级声明后判定——解析不到
+   * 可调用声明（非函数绑定 / 导入 / 全局名）的成员不是入口。
    */
   function objectKeyMembers(
     obj: AnyNode, keyOf: (p: AnyNode) => string | undefined = staticObjectKeyOf,
@@ -1448,7 +1517,9 @@ function buildIndex(file: File): SemanticIndex {
       const kind = typeof p.kind === "string" ? p.kind : "method";
       if (kind === "get" || kind === "set") continue;
       const key = keyOf(p);
-      if (key && (isFunctionValue(p) || isFunctionValue(p.value))) out.push({ key, node: p });
+      const value = isNode(p.value) ? p.value : undefined;
+      const callable = isFunctionValue(p) || isFunctionValue(value) || value?.type === "Identifier";
+      if (key && callable) out.push({ key, node: p });
     }
     return out;
   }
@@ -2284,13 +2355,25 @@ function buildIndex(file: File): SemanticIndex {
     for (const m of def.members) {
       // 模板字面量键成员在这里按其文本登记（`memberKeyNameOf` 不认模板键 ⇒
       // pass 3 的 const 计算键补齐不会再登记一遍）。
+      //
+      // 值侧是标识符 ⇒ 引用 → 声明（与槽表同源的成员候选）：解析不到模块级
+      // 可调用声明（非函数绑定 / 导入 / 全局名）的成员不是入口。pass 2 在
+      // walk 之后 ⇒ 声明在后（函数提升）也能解析。
+      const value = isNode(m.node.value) ? m.node.value : undefined;
+      const referenced = value?.type === "Identifier"
+        ? referencedDeclarationOf(value)
+        : undefined;
+      if (!referenced && !isFunctionValue(m.node) && !isFunctionValue(value)) continue;
       let form: EntryForm = "object-member";
       if (def.kind === "default" || def.kind === "local") form = "object-member-indirect";
       else if (def.kind === "declaration") {
         moduleBindings ??= moduleBindingsOf(programBody);
         if (moduleBindings.has(m.key)) form = "object-member-collision";
       }
-      addEntry(m.key, form, m.node, def.stmt, true);
+      addEntry(
+        m.key, referenced?.form ?? form, referenced?.node ?? m.node,
+        referenced?.stmt ?? def.stmt, true,
+      );
       if (def.kind === "cjs") cjsObjectExportMembers.push(m.key);
     }
   }
@@ -2303,10 +2386,20 @@ function buildIndex(file: File): SemanticIndex {
       }
     } else if (step.kind === "object") {
       for (const m of objectKeyMembers(step.obj, constObjectKeyOf)) {
+        // 值侧是标识符 ⇒ 引用 → 声明（与 pass 2 同判据）：解析不到模块级
+        // 可调用声明 ⇒ 不是入口（const 计算键成员同样适用）
+        const value = isNode(m.node.value) ? m.node.value : undefined;
+        const referenced = value?.type === "Identifier"
+          ? referencedDeclarationOf(value)
+          : undefined;
+        if (!referenced && !isFunctionValue(m.node) && !isFunctionValue(value)) continue;
         // BUG-358：只在 ESM 随声明导出的分支生效（CJS `module.exports = {…}` 不排除）
         moduleBindings ??= moduleBindingsOf(programBody);
         if (step.esm && moduleBindings.has(m.key)) continue;
-        addEntry(m.key, "object-member", m.node, step.stmt, true);
+        addEntry(
+          m.key, referenced?.form ?? "object-member", referenced?.node ?? m.node,
+          referenced?.stmt ?? step.stmt, true,
+        );
         if (!step.esm) cjsObjectExportMembers.push(m.key);
       }
     } else if (step.kind === "default-function") {
@@ -2315,6 +2408,27 @@ function buildIndex(file: File): SemanticIndex {
       addEntry("default", "class", step.node, step.stmt, true);
     }
   }
+
+  /**
+   * 槽右值是标识符的入口（`exports.lit = fn` / `module.exports.x = fn`）在
+   * walk 时只登记成引用节点：右值可能指向后文的函数声明（提升），声明事实
+   * 到这里才齐。把「引用 → 声明」的让位规则推广到槽名一侧——换成声明侧
+   * 的形态 / 节点 / 语句；解析不到可调用声明（`exports.num = n` 的 n 是
+   * 普通值绑定）⇒ 保持别名槽原样，不变成可调用入口。
+   */
+  function resolveIdentifierSlotEntries(): void {
+    for (let i = 0; i < entryInfos.length; i++) {
+      const entry = entryInfos[i]!;
+      if (entry.form !== "cjs-slot" || entry.node.type !== "Identifier") continue;
+      const resolved = referencedDeclarationOf(entry.node as unknown as AnyNode);
+      if (!resolved) continue;
+      entryInfos[i] = {
+        name: entry.name, form: resolved.form, exported: entry.exported,
+        node: resolved.node as unknown as Node, stmt: resolved.stmt as unknown as Node,
+      };
+    }
+  }
+  resolveIdentifierSlotEntries();
 
   const entries = entryInfos.map((e) => e.name);
 
@@ -2567,10 +2681,11 @@ function buildIndex(file: File): SemanticIndex {
         }
         if (!isModuleExportsNode(left)) continue;
         if (right.type === "ObjectExpression") {
-          const props = Array.isArray(right.properties) ? right.properties : [];
-          for (const p of props) {
-            if (!isNode(p)) continue;
-            const key = staticKeyOf(p.key, p.computed === true);
+          // 与入口表 / 导出成员表同口径：静态键 ∪ 顶层字面量 const 计算键，
+          // spread 按 last-wins 展开（`{...base, m(){}}` 的成员是运行时的
+          // 导出成员，不能因为写在 spread 里就漏掉槽）。
+          for (const p of finalObjectMembersOf(right, entryKeyOf)) {
+            const key = entryKeyOf(p);
             if (!key || key === "default") continue;
             add(key, key, "cjs");
           }

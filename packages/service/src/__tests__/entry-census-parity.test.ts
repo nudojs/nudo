@@ -9,9 +9,10 @@
  * - 等价：合成夹具（覆盖全部入口形态）与 `docs/examples` 语料（仓库根从
  *   `import.meta.url` 推，不依赖 cwd）上，service 的名字序列 = 入口表里
  *   **可分析的函数入口**的登记序。不投影的两类：类名入口（`class` /
- *   `class-value` 是 `new C()` 面，不是函数）与别名槽（右值是引用，如
- *   `exports.greet = boom`——没有自己的函数节点，boom 按绑定名分析）。入口表
- *   按名唯一 ⇒ service 面同名只出现一次。
+ *   `class-value` 是 `new C()` 面，不是函数）与无法解析到可调用声明的
+ *   别名槽（右值是普通值绑定，如 `const n = 5; exports.num = n`——没有自己的
+ *   函数节点，也没有可分析签名）。可调用别名（`exports.greet = boom`）按声明
+ *   形态登记，正常投影。入口表按名唯一 ⇒ service 面同名只出现一次。
  * - 裁定（每条一个行为钉，修前必红）：见 RULINGS；`GUARDS` 是裁定的边界对照
  *   （修前修后同值）。
  *
@@ -56,7 +57,7 @@ const noUnlistedForm: UnlistedForm extends never ? true : never = true;
 
 const CLASS_ENTRY_FORMS: readonly EntryForm[] = ["class", "class-value"];
 const isClassNameEntry = (e: EntryInfo): boolean => CLASS_ENTRY_FORMS.includes(e.form);
-/** 别名槽：CJS 出口槽的右值是引用，不是函数值。 */
+/** 别名槽：CJS 出口槽的右值是引用且解析不到可调用声明（节点仍是标识符）。 */
 const isAliasSlot = (e: EntryInfo): boolean =>
   e.form === "cjs-slot" && e.node.type !== "FunctionExpression" && e.node.type !== "ArrowFunctionExpression";
 /** 入口表里可分析的函数入口（类名入口与别名槽除外），登记序。 */
@@ -167,8 +168,9 @@ exports.notFn = 42;
 if (c) exports.cond = function () {};
 module.exports = { m() {}, f: function () {}, g: () => 1, n: 1, get acc() {}, "s": function () {} };
 module.exports = class {};`,
-    // greet 是别名槽（右值是 boom）⇒ 不投影；cond 的右值是函数值 ⇒ 投影
-    names: ["boom", "fn", "arrow", "slot", "cond", "m", "f", "g", "s"],
+    // greet 的右值是模块级函数声明 ⇒ 按声明形态投影（与 check 入口面同源）；
+    // cond 的右值是函数值 ⇒ 投影
+    names: ["boom", "greet", "fn", "arrow", "slot", "cond", "m", "f", "g", "s"],
   },
   {
     title: "CJS 命名类 / 类槽",

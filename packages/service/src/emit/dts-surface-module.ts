@@ -434,9 +434,22 @@ export function dtsModuleSurface(source: string, filePath?: string): DtsModuleSu
    * Bug 62：CJS 值导出登记 `surface.values`（此前只 `bind` ⇒ 导出名表有、
    * 值声明表没有 ⇒ dts 面整体缺席；值-only 模块还触发 export 命令空产物早退）。
    * 类型取初始化器形状（分析面对 CJS 赋值没有绑定 Abs 可用）。
+   *
+   * 值侧是**模块级标识符**（`module.exports = { lit: fn }` /
+   * `exports.value = shared`）：类型文本发布 `typeof <本地名>`，由引用闭包补
+   * `declare function fn` / `declare const shared`；导入名同理走
+   * `import type { … }`（消费方按类型查询使用）。此前落成 `unknown`，消费方
+   * 直接 TS18046；标识符解析不到模块级绑定（全局名 / 未声明名）时保持原口径。
    */
   const noteCjsValue = (name: string, init: SurfaceNode | undefined): void => {
     if (!name || surface.values.has(name)) return;
+    if (init?.type === "Identifier") {
+      const local = surfaceName(init);
+      if (local && semanticIndex?.scopeBindings.get("m")?.has(local) === true) {
+        surface.values.set(name, { kind: "const", initTypeText: `typeof ${local}` });
+        return;
+      }
+    }
     surface.values.set(name, { kind: "const", typeText: valueTypeTextOfInit(init, source) });
   };
 

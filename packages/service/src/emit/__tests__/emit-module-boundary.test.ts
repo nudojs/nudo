@@ -140,6 +140,55 @@ exports.str = "s";
 });
 
 // ---------------------------------------------------------------------------
+// CJS 值侧的模块级标识符（引用 → 声明）
+// ---------------------------------------------------------------------------
+describe("CJS 值侧标识符进 dts 面（引用 → 声明 / typeof）", () => {
+  const COMPUTED = `const k = "a";
+function fn(x: number): number { return x + 1; }
+module.exports = { [k]: fn };
+`;
+  const STATIC_MEMBER = `function fn(x: number): number { return x + 1; }
+module.exports = { lit: fn };
+`;
+  const VALUE = `const shared = 7;
+module.exports = { value: shared };
+`;
+
+  it("`{ [k]: fn }`：入口 a 按声明签名发布，不再是空导出 / unknown", () => {
+    const dts = moduleDts(COMPUTED, "/test/mb/cjs-computed.ts");
+    // 函数入口面直接声明 a（与 `const a = fn` 的发布形态等价且可解析）
+    expect(dts).toContain("export declare function a(x: number): number;");
+    expect(dts).not.toContain("unknown");
+  });
+
+  it("`{ lit: fn }`：成员签名取声明，引用闭包补出 fn 的 ambient 声明", () => {
+    const dts = moduleDts(STATIC_MEMBER, "/test/mb/cjs-static.ts");
+    expect(dts).toContain("export declare function lit(x: number): number;");
+    expect(dts).toContain("declare function fn(x: number): number;");
+    expect(dts).not.toContain("unknown");
+  });
+
+  it("非函数模块级标识符成员：值面发 `typeof <本地名>`（不是 unknown）", () => {
+    const dts = moduleDts(VALUE, "/test/mb/cjs-value.cjs");
+    expect(dts).toContain("export declare const value: typeof shared;");
+    expect(dts).toContain("declare const shared: 7;");
+    expect(dts).not.toContain("value: unknown");
+  });
+
+  it("产物在不跳过 lib check 的 strict 编译下可消费（a / lit / value）", () => {
+    const files = {
+      "computed.d.ts": moduleDts(COMPUTED, "/test/mb/cjs-computed.ts"),
+      "static.d.ts": moduleDts(STATIC_MEMBER, "/test/mb/cjs-static.ts"),
+      "value.d.ts": moduleDts(VALUE, "/test/mb/cjs-value.cjs"),
+      "use.ts":
+        'import { a } from "./computed.js";\nimport { lit } from "./static.js";\nimport { value } from "./value.js";\nexport const x: number = a(1) + lit(1) + value;\n',
+    };
+    const check = tscNoEmit(files, { skipLibCheck: false });
+    expect(check.ok, check.stderr).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------
 // 解构导出绑定
 // ---------------------------------------------------------------------------
 describe("解构导出绑定进 dts 面", () => {

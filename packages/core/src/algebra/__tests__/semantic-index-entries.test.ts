@@ -43,7 +43,9 @@ const FIXTURES: readonly Fixture[] = [
     id: "BUG-002",
     source: `function boom() { throw new Error("boom"); }
 exports.greet = boom;`,
-    entries: ["boom"],
+    // 右值是模块级函数声明 ⇒ greet 按声明形态登记（与槽名同源）；boom 自己的
+    // 入口不带导出事实（别名槽不把被引用的本地函数带过边界）。
+    entries: ["boom", "greet"],
     slots: ["exports.greet"],
   },
   {
@@ -178,12 +180,15 @@ const FORM_PINS: readonly FormPin[] = [
   },
   {
     form: "cjs-slot",
-    source: `function boom() {}
-exports.greet = boom;`,
-    name: "greet",
+    // 右值解析不到模块级可调用声明（普通值绑定）⇒ 别名槽保持引用形态；
+    // 可调用别名（`function boom() {}; exports.greet = boom`）按声明形态
+    // `function` 登记，不再是 cjs-slot。
+    source: `const n = 1;
+exports.num = n;`,
+    name: "num",
     nodeType: "Identifier",
-    nodeText: "boom;",
-    stmtText: "exports.greet =",
+    nodeText: "n;",
+    stmtText: "exports.num =",
   },
   {
     form: "class",
