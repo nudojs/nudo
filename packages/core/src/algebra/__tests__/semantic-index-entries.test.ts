@@ -743,6 +743,66 @@ function f(x) {
     }
   });
 
+  it("ownerFacts：类（含局部类）与命名对象字面量的成员键 / static / 方法身份；计算键 / 简写 / 非标识符键不进表", () => {
+    const src = `class K {
+  m() {}
+  static s() {}
+  field = 1;
+  get g() { return 1; }
+  [c]() {}
+  "quoted"() {}
+}
+const helper = {
+  m() {},
+  data: 1,
+  fn: () => 1,
+  named: helperFn,
+  shorthand,
+};
+const shorthand = 1;
+function helperFn() {}
+class Local {
+  run() {}
+}
+function outer() {
+  class Nested { mm() {} }
+  return { om() {} };
+}
+`;
+    const idx = indexOf(src);
+    const keys = [...idx.ownerFacts.keys()].sort();
+    expect(keys).toEqual(["class:K", "class:Local", "class:Nested", "object:helper"]);
+    const membersOf = (key: string) =>
+      idx.ownerFacts.get(key)!.members.map((m) => ({
+        name: m.name,
+        keyType: m.key.type,
+        isStatic: m.isStatic,
+        isMethod: m.isMethod,
+      }));
+    expect(membersOf("class:K")).toEqual([
+      { name: "m", keyType: "Identifier", isStatic: false, isMethod: true },
+      { name: "s", keyType: "Identifier", isStatic: true, isMethod: true },
+      { name: "field", keyType: "Identifier", isStatic: false, isMethod: false },
+      { name: "g", keyType: "Identifier", isStatic: false, isMethod: true },
+    ]);
+    // 方法用函数声明初始化也算；简写属性与数据属性不算
+    expect(membersOf("object:helper")).toEqual([
+      { name: "m", keyType: "Identifier", isStatic: false, isMethod: true },
+      { name: "data", keyType: "Identifier", isStatic: false, isMethod: false },
+      { name: "fn", keyType: "Identifier", isStatic: false, isMethod: true },
+      { name: "named", keyType: "Identifier", isStatic: false, isMethod: true },
+    ]);
+    // 函数体内的局部类也进表；无名对象字面量（return 里）不进
+    expect(membersOf("class:Nested")).toEqual([
+      { name: "mm", keyType: "Identifier", isStatic: false, isMethod: true },
+    ]);
+    // 归属的 kind / name 与键一致，键节点是那个标识符的偏移
+    const k = idx.ownerFacts.get("class:K")!;
+    expect(k.kind).toBe("class");
+    expect(k.name).toBe("K");
+    expect(k.members[0]!.key.start).toBe(src.indexOf("m() {}"));
+  });
+
   it("exportSlotInfos 归一默认 / CJS / 再导出（dts 单点）", () => {
     const idx = indexOf(`export default function named() {}
 export { x as y } from "./x.js";
