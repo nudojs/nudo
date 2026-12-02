@@ -264,8 +264,8 @@ Product-face inventory from `packages/core/PUBLIC_API.md` §2, grouped by subsec
 | <a id="instantiateconstraint"></a>`instantiateConstraint` | fn | contract checking (binder scope = one constraint tree; unbound refs fail closed) | `instantiateConstraint( c: NudoConstraint, paramName: string, depth: number = LAZY_TEMPLATE_DEPTH, binders?: BinderTable, ): Pred` |
 | <a id="isabsapplyresult"></a>`isAbsApplyResult` | fn | evaluator execution (analyze mode); `callTranspiledExportApply` is the only apply-wrap of `callTranspiledExportFull` (throws channel, H1); construct AbsApplyResult only via `makeAbsApplyResult` (brand) | `isAbsApplyResult(v: AbsApplyReturn): v` |
 | <a id="isexactlit"></a>`isExactLit` | fn | literal Abs; `litValue` → `LitValueResult` tagged (`&#123;ok:true,value&#125;\ | `isExactLit(a: Abs): boolean` |
-| <a id="joinabs"></a>`joinAbs` | fn | assignability / join | `joinAbs(a: Abs, b: Abs): Abs` |
-| <a id="joinvalues"></a>`joinValues` | fn | assignability / join | `joinValues(a: Abs, b: Abs): Abs` |
+| <a id="joinabs"></a>`joinAbs` | fn | assignability / join | `joinAbs( a: Abs, b: Abs, keyCache?: Map<Abs, string>, ): Abs` |
+| <a id="joinvalues"></a>`joinValues` | fn | assignability / join | `joinValues( a: Abs, b: Abs, keyCache?: Map<Abs, string>, ): Abs` |
 | <a id="leqabs"></a>`leqAbs` | fn | assignability / join | `leqAbs( src: Abs, tgt: Abs, opts: { phi?: Phi; env?: AstEnv } = {}, ): LeqResult` |
 | <a id="listfndirectivescopes"></a>`listFnDirectiveScopes` | fn | G2 directive scope binding (nearest AST Function, incl. nested / class method) | `listFnDirectiveScopes(file: File): FnDirectiveScope[]` |
 | <a id="lit"></a>`lit` | const | term / shape builders | `const lit` |
@@ -274,7 +274,7 @@ Product-face inventory from `packages/core/PUBLIC_API.md` §2, grouped by subsec
 | <a id="litvalue"></a>`litValue` | fn | literal Abs; `litValue` → `LitValueResult` tagged (`&#123;ok:true,value&#125;\ | `litValue(a: Abs): LitValueResult` |
 | <a id="litvalueresult"></a>`LitValueResult` | type | Abs = shape × term × pred × conf; `LiteralValue` 含 bigint | `LitValueResult = \| { ok: true; value: LiteralValue } \| { ok: false }` |
 | <a id="makeabsapplyresult"></a>`makeAbsApplyResult` | fn | evaluator execution (analyze mode); `callTranspiledExportApply` is the only apply-wrap of `callTranspiledExportFull` (throws channel, H1); construct AbsApplyResult only via `makeAbsApplyResult` (brand) | `makeAbsApplyResult(abs: Abs, throws: Abs): AbsApplyResult` |
-| <a id="makesum"></a>`makeSum` | fn | term / shape builders | `makeSum(a: Abs, b: Abs): Abs` |
+| <a id="makesum"></a>`makeSum` | fn | term / shape builders | `makeSum( a: Abs, b: Abs, keyCache?: Map<Abs, string>, ): Abs` |
 | <a id="mock"></a>`mock` | fn | test mock helpers | `mock(): MockHelper` |
 | <a id="mockhelper"></a>`MockHelper` | type | test mock helpers | `MockHelper = { kind: "mock-helper"; returnValue?: Abs; resolvedValue?: Abs; rejectedValue?: Abs; onFirstCallValue?: Abs; onSecondCallValu...` |
 | <a id="mockmodulerecord"></a>`MockModuleRecord` | type | single-source `@nudo:` directive grammar (see `docs/design/directive-scope.md`) | `MockModuleRecord = { source: string; names?: string[]; fromPath: string; }` |
@@ -570,7 +570,7 @@ Product-face inventory from `packages/core/PUBLIC_API.md` §2, grouped by subsec
 | <a id="issetabs"></a>`isSetAbs` | fn | — | `isSetAbs(a: Abs \| undefined): boolean` |
 | <a id="isstrprim"></a>`isStrPrim` | fn | — | `isStrPrim(a: Abs): boolean` |
 | <a id="issymbolabs"></a>`isSymbolAbs` | const | — | `const isSymbolAbs` |
-| <a id="joinfunctions"></a>`joinFunctions` | fn | 函数 join：签名并（重载），禁止 (A\|C)→(B\|D)。 | `joinFunctions(a: Abs, b: Abs): Abs` |
+| <a id="joinfunctions"></a>`joinFunctions` | fn | 函数 join：签名并（重载），禁止 (A\|C)→(B\|D)。 | `joinFunctions( a: Abs, b: Abs, keyCache?: Map<Abs, string>, ): Abs` |
 | <a id="joinobjects"></a>`joinObjects` | fn | 对象 join：默认积之和（sum），不自动折 optional。 | `joinObjects(a: Abs, b: Abs): Abs` |
 | <a id="jointhenproject"></a>`joinThenProject` | fn | 工件聚合投影（设计 §4.2：先 Abs join 折叠再投影）。 | `joinThenProject(absList: Abs[]): NudoConstraint \| undefined` |
 | <a id="lazy"></a>`lazy` | fn | lazy(() =&gt; constraint)：自引用约束模板（issue #120）。 | `lazy( thunk: () => NudoConstraint \| ConstraintBuilder, ): ConstraintBuilder` |
