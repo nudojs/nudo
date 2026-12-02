@@ -30,16 +30,17 @@ export type PropFlags = {
 };
 
 /**
- * 不变性侧表：extState / propFlags 合并为逐 Abs 的 **symbol 属性记录**。
+ * 不变性侧表：extState / propFlags 合并为逐 Abs 的**单条不可变记录**，
+ * 挂在 Abs 的 symbol 属性上（旧实现是两个 WeakMap + 迁移时 clone flags Map，
+ * 占 fork 深拷贝 15.5% self）。
  *
- * 深拷贝路径（$copy）对**每个**节点都要迁移不变性，而多数节点两者皆无
- * （fork-copy 剖析：22M 节点 / 每节点一次 WeakMap.get ≈ 77ns，占 7% self）。
- * symbol 属性是普通对象读（弱表 get 的 1/15），替代侧表。
+ * 记录不可变：markExtState / setPropFlags 用 `{ ...rec, 改字段 }` 换新记录
+ * （flags 亦换新 Map），任何一方再标记都只换掉自己那份，不污染别人。
  *
- * 记录**不可变**：markExtState / setPropFlags 用 `{ ...rec, 改字段 }` 换
- * 新记录（flags 亦换新 Map），因此记录可被 `{ ...abs }` 派生 / 深拷贝
- * **共享**——任何一方再标记都只换掉自己那份，不污染别人。这同时砍掉了
- * 迁移时对 flags Map 的逐副本 clone（19.6% 的副本带记录）。
+ * 属性必须**不可枚举**：可枚举 symbol 会被 `{ ...abs }` 派生带走，也会被
+ * own-symbol 枚举面（`@@sym#N` 渲染）看见——两者都是旧侧表没有的可观测面
+ * （fork-copy 实测：自分析 `objects.ts` 的签名出现 `@@sym#N: { flags: Map }`）。
+ * 副本携带只走显式 `migrateInvariants`。
  */
 type InvarRecord = { ext?: ExtState; flags?: Map<string, PropFlags> };
 
@@ -49,8 +50,27 @@ function recOf(o: Abs): InvarRecord | undefined {
   return (o as Record<symbol, InvarRecord | undefined>)[INVAR];
 }
 
+/** 复用同一描述符对象：迁移热路径（19.6% 的副本带记录）每节点一次
+ *  `defineProperty`，逐次新建 `{ value, writable, … }` 会多一次分配。 */
+const INVAR_DESC: PropertyDescriptor = {
+  value: undefined,
+  writable: true,
+  enumerable: false,
+  configurable: true,
+};
+
+function setRec(o: Abs, r: InvarRecord): void {
+  const t = o as Record<symbol, InvarRecord | undefined>;
+  if (t[INVAR] !== undefined) {
+    t[INVAR] = r;
+    return;
+  }
+  INVAR_DESC.value = r;
+  Object.defineProperty(o, INVAR, INVAR_DESC);
+}
+
 export function markExtState(o: Abs, s: ExtState): Abs {
-  (o as Record<symbol, InvarRecord>)[INVAR] = { ...recOf(o), ext: s };
+  setRec(o, { ...recOf(o), ext: s });
   return o;
 }
 
@@ -149,9 +169,11 @@ export function isEnumerableView(o: Abs, key: string): boolean {
 
 export function setPropFlags(o: Abs, key: string, f: PropFlags): void {
   const r = recOf(o);
-  const m = r?.flags !== undefined ? new Map(r.flags) : new Map<string, PropFlags>();
+  const prev = r?.flags;
+  const m = new Map<string, PropFlags>();
+  if (prev !== undefined) prev.forEach((v, k) => void m.set(k, v));
   m.set(key, f);
-  (o as Record<symbol, InvarRecord>)[INVAR] = { ...r, flags: m };
+  setRec(o, { ...r, flags: m });
 }
 
 /** 写路径产生新副本时迁移不变性侧表（同 migrateAccessors 模式）。
@@ -162,6 +184,5 @@ export function migrateInvariants(from: Abs, to: Abs): void {
   const r = recOf(from);
   if (r === undefined) return;
   // 记录不可变 ⇒ 副本直接共享（无记录时零写入：绝大多数节点走这条）。
-  // symbol 属性可枚举 ⇒ 副本走了 `{ ...a }` 派生时天然携带，无需重挂。
-  (to as Record<symbol, InvarRecord>)[INVAR] = r;
+  setRec(to, r);
 }
