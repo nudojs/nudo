@@ -17,6 +17,7 @@ import {
   classMemberKey,
   paramDisplayName,
   exportSpecifierExportedName,
+  fnOrClassIdName,
   nameOrStringValue,
 } from "@nudojs/parser";
 import type { SymbolInfo, ReferenceInfo, SymbolTable, SourceLocation } from "@nudojs/service";
@@ -139,56 +140,6 @@ function rangeSize(range: ScopeRange | undefined): number {
   return (
     (range.end.line - range.start.line) * 1_000_000 + (range.end.column - range.start.column)
   );
-}
-
-/**
- * 简写属性（`{ x }`）的 key 文本。
- *
- * `{ x }` 的 key 与 value 是**两个节点、同一段源码**（babel 8）⇒ 直接把这段
- * 源码替换成新名字会把 **key** 也改掉（对象形状被静默改掉）。改名必须走
- * 「key: value」形态 ⇒ 这里给出 key 文本，由 buildRenameEdits 生成 `x: <新名>`。
- */
-function shorthandKeyOf(parent: Node | null | undefined, node: Node): string | undefined {
-  const p = parent as
-    | { type?: string; shorthand?: boolean; key?: { name?: string } }
-    | null
-    | undefined;
-  if (!p || p.type !== "ObjectProperty" || p.shorthand !== true) return undefined;
-  return p.key?.name ?? (node as { name?: string }).name;
-}
-
-/**
- * 绑定**声明位**是不是简写属性的 value：`function f({ x })` / `const { x } = o;`
- * —— 这里的 key 是被解构出来的属性名，改名必须保留 key（`{ x: y }`）。
- */
-function shorthandKeyOfBinding(binding: {
-  identifier?: Node;
-  path?: { node?: Node };
-}): string | undefined {
-  const id = binding.identifier;
-  if (!id) return undefined;
-  const decl = binding.path?.node as
-    | {
-        type?: string;
-        id?: { type?: string };
-        properties?: Array<{ key?: { name?: string }; value?: Node; shorthand?: boolean }>;
-      }
-    | undefined;
-  if (!decl) return undefined;
-  let pattern:
-    | { properties?: Array<{ key?: { name?: string }; value?: Node; shorthand?: boolean }> }
-    | undefined;
-  if (decl.type === "ObjectPattern") {
-    pattern = decl as never;
-  } else if (decl.type === "VariableDeclarator" && decl.id?.type === "ObjectPattern") {
-    pattern = decl.id as never;
-  }
-  for (const prop of pattern?.properties ?? []) {
-    if (prop.value === id && prop.shorthand === true) {
-      return prop.key?.name ?? (id as { name?: string }).name;
-    }
-  }
-  return undefined;
 }
 
 /**
@@ -508,102 +459,42 @@ export function collectBindingReferences(
   uri: string,
   options: { includeDeclaration?: boolean } = {},
 ): ReferenceInfo[] {
-  // 私有成员（`#name`）：babel 的 scope **不登记私有名** ⇒ 没有 binding 可查
-  // ⇒ 走「类内收集」专用路径（Bug 1007）
+  // 私有成员（`#name`）：索引里是类作用域的独立绑定 ⇒ 专用路径（Bug 1007）
   if (name.startsWith("#")) {
     return collectPrivateMemberReferences(ast, name, at, uri, options);
   }
   const includeDecl = options.includeDeclaration !== false;
+  const index = semanticIndexOf(ast);
+  // 简写属性（`{ x }` / `const { x } = o`）的引用位带 key 文本：改名走
+  // 「key: 新名」形态，不把对象的属性名也改掉
+  const shorthandKeyOf = (o: (typeof index.occurrences)[number]): string | undefined =>
+    o.shorthand === true || o.binding === "shorthand" ? o.name : undefined;
+  const push = (node: Node, shorthandKey?: string): ReferenceInfo => ({
+    name,
+    loc: metaLoc(locFromNode(node), {
+      srcWidth: srcWidthOf(node),
+      ...(shorthandKey ? { shorthandKey } : {}),
+    }),
+    uri,
+  });
+  // ① 触点 → 出现位 → 它指称的绑定
+  const hit = index.occurrences.find((o) => o.name === name && nodeCoversAt(o.node, at));
+  if (hit === undefined) return [];
+  if (hit.symbolId === undefined) {
+    // 未解析绑定（global / 部分语法）：名称匹配的全部出现位（含声明位）
+    return index.occurrences.filter((o) => o.name === name).map((o) => push(o.node, shorthandKeyOf(o)));
+  }
+  // ② 同一绑定的全部出现位（源序）：绑定 = home 作用域里以该名字登记的
+  //    全部符号（重复 `var` 各占一个符号，语义上是同一个变量）；声明位按
+  //    includeDeclaration 取舍
+  const owner = index.symbols.get(hit.symbolId);
+  const family = new Set(index.scopeBindings.get(owner?.scopeUid ?? "")?.get(name) ?? []);
+  family.add(hit.symbolId);
   const out: ReferenceInfo[] = [];
-  const seen = new Set<string>();
-  const push = (node: Node, extra?: LocMeta): void => {
-    const loc = locFromNode(node);
-    const key = `${loc.start.line}:${loc.start.column}`;
-    if (seen.has(key)) return;
-    seen.add(key);
-    out.push({
-      name,
-      loc: metaLoc(loc, { srcWidth: srcWidthOf(node), ...extra }),
-      uri,
-    });
-  };
-
-  try {
-    traverseFn()(ast, {
-      Program(path) {
-        // 定位触点 → binding
-        let target: { node: Node; scope: { getBinding(n: string): { identifier: Node; referencePaths: unknown[] } | undefined } } | null =
-          null;
-        path.traverse({
-          Identifier(p) {
-            const loc = p.node.loc;
-            if (!loc) return;
-            if (
-              loc.start.line === at.line &&
-              loc.start.column <= at.column &&
-              loc.end.column >= at.column &&
-              p.node.name === name
-            ) {
-              if (isBindingIdentifier(p)) {
-                target = { node: p.node, scope: p.scope };
-              }
-              p.stop();
-            }
-          },
-        });
-        if (!target) {
-          path.stop();
-          return;
-        }
-        const binding = (target as { scope: { getBinding(n: string): { identifier: Node; referencePaths: unknown[] } | undefined } })
-          .scope.getBinding(name);
-        if (!binding) {
-          // 未解析绑定（global / 部分语法）：退回名称匹配但已过滤属性键
-          path.traverse({
-            Identifier(p) {
-              if (p.node.name !== name || !isBindingIdentifier(p)) return;
-              const shorthandKey = shorthandKeyOf(p.parent, p.node);
-              push(p.node, shorthandKey ? { shorthandKey } : undefined);
-            },
-          });
-          path.stop();
-          return;
-        }
-        // 声明位（includeDeclaration=false 时不计入）
-        if (includeDecl) {
-          const shorthandKey = shorthandKeyOfBinding(binding as never);
-          push(binding.identifier, shorthandKey ? { shorthandKey } : undefined);
-        }
-        for (const ref of binding.referencePaths as Array<{
-          node: Node;
-          parentPath?: { node?: Node };
-        }>) {
-          const node = ref?.node;
-          // 只收**标识符**节点：babel 会把 ExportNamedDeclaration **语句节点**
-          // 放进导出绑定的 referencePaths —— 直接当编辑目标会产出「整条
-          // `export function …` 声明被替换成一个标识符」的协议非法编辑
-          // （且与声明位的编辑互相重叠）。
-          if (!node || node.type !== "Identifier") continue;
-          const shorthandKey = shorthandKeyOf(ref.parentPath?.node ?? null, node);
-          push(node, shorthandKey ? { shorthandKey } : undefined);
-        }
-        // assignment / constant violation 也改名
-        const pv = binding as unknown as {
-          constantViolations?: Array<{ node: Node }>;
-        };
-        for (const v of pv.constantViolations ?? []) {
-          if (v?.node?.type === "Identifier") push(v.node);
-          else if (v?.node) {
-            // AssignmentExpression left
-            const left = (v.node as { left?: Node }).left;
-            if (left?.type === "Identifier") push(left);
-          }
-        }
-        path.stop();
-      },
-    });
-  } catch {
-    /* partial AST */
+  for (const o of index.occurrences) {
+    if (o.symbolId === undefined || !family.has(o.symbolId)) continue;
+    if (o.binding !== undefined && !includeDecl) continue;
+    out.push(push(o.node, shorthandKeyOf(o)));
   }
   return out;
 }

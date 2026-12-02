@@ -1601,3 +1601,96 @@ const pointsOf = (...points: Array<{ line: number; column: number }>): string[] 
   }
 });
 });
+
+// ---------------------------------------------------------------------------
+// collectBindingReferences 的绑定面（索引单点后的引用集合）
+// ---------------------------------------------------------------------------
+
+describe("绑定引用集合：导入本地名 / 解构写目标 / 重复 var / 简写模式 / 体内同名函数不串", () => {
+  const uriOf = (file: string) => `file:///binding-refs/${file}`;
+
+  it("导入本地名：声明位 + 全部用点；includeDeclaration:false 只剔除声明位；命中用点同一集合", () => {
+  {
+    const src = `import { add2 } from "./add.js";
+export function use(n) {
+  return add2(n) + n;
+}
+`;
+    const ast = parse(src);
+    const at = atOf(src, "add2 } from");
+    expect(refPoints(collectBindingReferences(ast, "add2", at, uriOf("a.js"), { includeDeclaration: true }))).toEqual(["1:9", "3:9"]);
+    expect(refPoints(collectBindingReferences(ast, "add2", at, uriOf("a.js"), { includeDeclaration: false }))).toEqual(["3:9"]);
+    expect(refPoints(collectBindingReferences(ast, "add2", atOf(src, "add2(n"), uriOf("a.js"), { includeDeclaration: true }))).toEqual(["1:9", "3:9"]);
+  }
+});
+
+  it("解构赋值 / 循环头写目标也是引用位（旧实现只认 AssignmentExpression.left 直接是标识符）", () => {
+  {
+    const src = `let a = 0;
+let b = 0;
+({ a, b } = o);
+[a, b] = [1, 2];
+for (a of xs) {}
+`;
+    const ast = parse(src);
+    expect(refPoints(collectBindingReferences(ast, "a", atOf(src, "a = 0"), uriOf("w.js"), { includeDeclaration: true }))).toEqual(["1:4", "3:3", "4:1", "5:5"]);
+    expect(refPoints(collectBindingReferences(ast, "b", atOf(src, "b = 0"), uriOf("w.js"), { includeDeclaration: true }))).toEqual(["2:4", "3:6", "4:4"]);
+  }
+});
+
+  it("重复 var：同一变量的两个声明位都在集合里；includeDeclaration:false 两个都不算；任一声明位命中同一集合", () => {
+  {
+    const src = `export function g() {
+  var v = 1;
+  {
+    var v = 2;
+  }
+  return v;
+}
+`;
+    const ast = parse(src);
+    const at = atOf(src, "v = 1");
+    expect(refPoints(collectBindingReferences(ast, "v", at, uriOf("g.js"), { includeDeclaration: true }))).toEqual(["2:6", "4:8", "6:9"]);
+    expect(refPoints(collectBindingReferences(ast, "v", at, uriOf("g.js"), { includeDeclaration: false }))).toEqual(["6:9"]);
+    expect(refPoints(collectBindingReferences(ast, "v", atOf(src, "v = 2"), uriOf("g.js"), { includeDeclaration: true }))).toEqual(["2:6", "4:8", "6:9"]);
+  }
+});
+
+  it("简写模式（含默认值 / 嵌套）的声明位带 shorthandKey：改名保留属性名", () => {
+  {
+    const src = `function f({ x = 1 }) { return x; }
+const { a: { b }, c = 1 } = obj;
+`;
+    const ast = parse(src);
+    const declOf = (name: string, needle: string) => {
+      const refs = collectBindingReferences(ast, name, atOf(src, needle), uriOf("s.js"), { includeDeclaration: true });
+      const decl = refs.find((r) => r.loc.shorthandKey !== undefined);
+      expect(decl, `${name} 的声明位`).toBeDefined();
+      return `${decl!.loc.start.column}:${decl!.loc.shorthandKey}`;
+    };
+    expect(declOf("x", "x = 1")).toBe("13:x");
+    expect(declOf("b", "b },")).toBe("13:b");
+    expect(declOf("c", "c = 1")).toBe("18:c");
+    // 非简写（`{ y: z }` 的 z）不带 key 文本
+    const src2 = `function f({ y: z }) { return z; }
+`;
+    const refs = collectBindingReferences(parse(src2), "z", atOf(src2, "z })"), uriOf("s.js"), { includeDeclaration: true });
+    expect(refs.map((r) => r.loc.shorthandKey), "声明位与用点都不带 key 文本").toEqual([undefined, undefined]);
+  }
+});
+
+  it("与体内同名函数声明不串：外层函数名的集合只含自己的声明位，内层函数名的集合 = 内层声明 + 其调用点", () => {
+  {
+    const src = `export function add(x) {
+  function add(n) {
+    return n + 1;
+  }
+  return add(x) + 2;
+}
+`;
+    const ast = parse(src);
+    expect(refPoints(collectBindingReferences(ast, "add", atOf(src, "add(x) {"), uriOf("n.js"), { includeDeclaration: true }))).toEqual(["1:16"]);
+    expect(refPoints(collectBindingReferences(ast, "add", shift(atOf(src, "function add(n)"), 9), uriOf("n.js"), { includeDeclaration: true }))).toEqual(["2:11", "5:9"]);
+  }
+});
+});
