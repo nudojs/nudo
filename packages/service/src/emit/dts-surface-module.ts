@@ -54,7 +54,11 @@ import {
 } from "./dts-module-emit.ts";
 import { exportNameRepr } from "./export-binding.ts";
 import { defaultLoadModule } from "../load-module.ts";
-import type { DtsImportSurface, DtsModuleSurface } from "./dts-ir.ts";
+import type {
+  DtsImportSurface,
+  DtsLocalDeclarationSurface,
+  DtsModuleSurface,
+} from "./dts-ir.ts";
 
 /** 形参的类型注解文本（`: T`；无注解 ⇒ 空串） */
 function surfaceParamType(source: string, n: SurfaceNode | undefined): string {
@@ -1162,6 +1166,62 @@ export function dtsModuleSurface(source: string, filePath?: string): DtsModuleSu
       }
     }
   }
+
+  // ── BUG-461：未导出的模块局部声明（引用闭包的候选集）──
+  // tsc `--declaration` 不被导出面限制：被已发射声明引用到的模块局部声明会
+  // 带进产物。声明事实已散落在 `values` / `classes` / `typeDeclarations`，
+  // 这里登记**未导出**的那部分 + ambient 原文（`declare const/let/var`、
+  // `declare class`），由装配期闭包按引用补发。
+  // 其它种类不重复登记：`declare function` 已由 BUG-175 原文镜像进
+  // `typeDeclarations`；`enum`（含非导出 / ambient）在 `values` 里且由非导出
+  // enum 通道发射（BUG-453）。
+  const localDeclarations = new Map<string, DtsLocalDeclarationSurface>();
+  for (const stmt of body) {
+    const inner =
+      stmt.type === "ExportNamedDeclaration"
+        ? (stmt.declaration as SurfaceNode | null | undefined)
+        : undefined;
+    const decl = inner ?? stmt;
+    if (decl === null || decl === undefined) continue;
+    if (decl.type === "VariableDeclaration" && decl.declare === true) {
+      const locals: string[] = [];
+      let exported = false;
+      for (const d of (decl.declarations as SurfaceNode[] | undefined) ?? []) {
+        for (const id of patternBindingNames(d.id as SurfaceNode | undefined)) {
+          if (dtsExportNamesOf(surface, id).length > 0) exported = true;
+          else locals.push(id);
+        }
+      }
+      // 一条语句里混有导出绑定（`declare const a: number, b: string; export { a }`）
+      // ⇒ 原文镜像会与导出通道的 `export declare const a` 撞 TS2300；改成逐名合成
+      const text = exported ? undefined : surfaceSlice(source, stmt);
+      for (const id of locals) {
+        localDeclarations.set(id, {
+          kind: "ambient",
+          ...(text !== undefined ? { text } : {}),
+        });
+      }
+      continue;
+    }
+    if (decl.type === "ClassDeclaration" && decl.declare === true) {
+      const name = surfaceName(decl.id as SurfaceNode | undefined);
+      if (!name || dtsExportNamesOf(surface, name).length > 0) continue;
+      const text = surfaceSlice(source, stmt);
+      localDeclarations.set(name, {
+        kind: "ambient",
+        ...(text !== undefined ? { text } : {}),
+      });
+    }
+  }
+  // 非导出的真实类（`class Base { … }`）不是值声明面的事实，但同样只在被
+  // 引用时补（BUG-168 的 `declare class` 通道）。
+  for (const [local, decl] of classDecls) {
+    if (localDeclarations.has(local)) continue;
+    if (decl.type !== "ClassDeclaration") continue; // 类表达式是值，不是类型名
+    if (dtsExportNamesOf(surface, local).length > 0) continue;
+    localDeclarations.set(local, { kind: "class" });
+  }
+  surface.localDeclarations = localDeclarations;
 
   // BUG-217：类型声明的局部导出别名 → `export { I as IA };` / `export type { … };`。
   // 只补**类型名**：函数 / 类 / 值 / namespace 的别名由各自发射通道补

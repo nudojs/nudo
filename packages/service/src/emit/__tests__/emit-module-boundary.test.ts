@@ -8,6 +8,7 @@
  * 用 CLI 同一条模块面投影链 + 真 tsc --noEmit --strict 校验消费端。
  */
 import { describe, it, expect } from "vitest";
+import ts from "typescript";
 import { localNamedExports, type Abs } from "@nudojs/core";
 import { analyzeFile } from "@nudojs/service";
 import type { AnalysisResult, FunctionAnalysis } from "../../analyzer-types.ts";
@@ -16,7 +17,7 @@ import {
   projectFunctionDts,
   projectModuleDts,
 } from "../dts-generator.ts";
-import { tscNoEmit } from "./dts-tsc.ts";
+import { tscDeclaration, tscNoEmit } from "./dts-tsc.ts";
 
 function exportFaceFunctions(source: string, result: AnalysisResult): FunctionAnalysis[] {
   const entryNames = localNamedExports(source);
@@ -31,13 +32,25 @@ function exportFaceFunctions(source: string, result: AnalysisResult): FunctionAn
 function moduleDts(source: string, path = "/test/mb/mod.js"): string {
   const result = analyzeFile(path, source);
   const surface = dtsModuleSurface(source);
-  const entries = exportFaceFunctions(source, result).map((fn) => ({
+  const face = exportFaceFunctions(source, result);
+  const entries = face.map((fn) => ({
     fn,
     projection: projectFunctionDts(fn, undefined, surface),
   }));
+  const faceNames = new Set(face.map((fn) => fn.name));
+  // BUG-461：未导出、但被分析到的模块级函数（`typeof helper` 引用时补声明）；
+  // 类成员（`C.m`）不是模块级函数。
+  const localFunctions = new Map<string, FunctionAnalysis>();
+  for (const fn of result.functions) {
+    if (faceNames.has(fn.name) || fn.name.includes(".")) continue;
+    localFunctions.set(fn.name, fn);
+  }
   const values = new Map<string, Abs>();
   for (const [name, info] of result.bindings) values.set(name, info.abs);
-  return projectModuleDts(surface, entries, { values }).lines.join("\n");
+  return projectModuleDts(surface, entries, {
+    values,
+    ...(localFunctions.size > 0 ? { localFunctions } : {}),
+  }).lines.join("\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -174,6 +187,217 @@ export const { a, b } = src;
 // ---------------------------------------------------------------------------
 // 未导出内部基类
 // ---------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
+// 未导出模块局部声明的引用闭包
+// ---------------------------------------------------------------------------
+describe("未导出模块局部声明：被产品文本引用才补发", () => {
+  /**
+   * `declare const brand: unique symbol` + `interface X { readonly [brand]: … }`
+   * 是 TS 品牌类型的标准写法；非导出 `class Base` 作导出 interface 的 heritage
+   * 同样常见。声明集只按导出面算 ⇒ 产物引用未声明的名字（TS2304），整份
+   * `.d.ts` 非法。tsc `--declaration` 的口径是「被已发射声明引用到的局部
+   * 声明要保留」——每行都用 tscDeclaration 对账。
+   */
+  /** 这些夹具都是 TS 语法（interface / declare），路径用 .ts 触发 TS 解析 */
+  const dtsOf = (src: string): string => moduleDts(src, "/test/mb/mod.ts");
+  /**
+   * 产物自身可编译：**不开 `skipLibCheck`**（tscNoEmitSingle 会跳过 `.d.ts`
+   * 内部诊断——缺声明这类 TS2304 就被静默吞掉，测不到 BUG-461 的症状）。
+   */
+  const selfCompile = (dts: string) =>
+    tscNoEmit(
+      { "mod.d.ts": dts },
+      {
+        skipLibCheck: false,
+        target: ts.ScriptTarget.ES2022,
+        module: ts.ModuleKind.ESNext,
+        moduleResolution: ts.ModuleResolutionKind.Bundler,
+      },
+    );
+
+  const ROWS: Array<{ label: string; src: string; decl: string; tscDecl?: string }> = [
+    {
+      label: "ambient const（unique symbol 计算键）",
+      src: `declare const tag: unique symbol;\nexport interface T { readonly [tag]: true }\n`,
+      decl: "declare const tag: unique symbol;",
+    },
+    {
+      label: "ambient class（interface 字段）",
+      src: `declare class Hidden { a: number }\nexport interface T { v: Hidden }\n`,
+      decl: "declare class Hidden {",
+    },
+    {
+      label: "ambient enum（interface 字段）",
+      src: `declare enum Hidden { A }\nexport interface T { v: Hidden }\n`,
+      decl: "declare enum Hidden {",
+    },
+    {
+      label: "ambient const + typeof 查询",
+      src: `declare const obj: { a: number };\nexport interface T { v: typeof obj }\n`,
+      decl: "declare const obj: { a: number };",
+      // tsc 的打印器会把对象类型改写成多行
+      tscDecl: "declare const obj:",
+    },
+    {
+      label: "非导出真实类作 interface heritage",
+      src: `class Base { a = 1 }\nexport interface I extends Base { b: string }\n`,
+      decl: "declare class Base {",
+    },
+    {
+      label: "ambient class 作构造器形参",
+      src: `declare class HiddenCtor { a: number }\nexport class C { constructor(x: HiddenCtor) {} }\nnew C({ a: 1 });\n`,
+      decl: "declare class HiddenCtor {",
+    },
+  ];
+
+  for (const row of ROWS) {
+    it(`${row.label}：产物补声明、tsc 自编译通过、与 tscDeclaration 同口径`, () => {
+      const dts = dtsOf(row.src);
+      expect(dts).toContain(row.decl);
+      // 产物自身可编译（tsc：`--noEmit --strict`）
+      const self = selfCompile(dts);
+      expect(self.ok, self.stderr).toBe(true);
+      // tsc 的声明输出同样保留这条局部声明
+      const tscDts = tscDeclaration({ "mod.ts": row.src })["mod.d.ts"];
+      expect(tscDts, row.label).toContain(row.tscDecl ?? row.decl);
+    });
+  }
+
+  it("未被引用的私有声明不发射：ambient const / 顶层 class", () => {
+    const dts = dtsOf(
+      `declare const unusedTag: unique symbol;
+class Unused { z = 1 }
+export interface T { x: number }
+`,
+    );
+    expect(dts).not.toContain("unusedTag");
+    expect(dts).not.toContain("Unused");
+    expect(dts).toContain("export interface T { x: number }");
+    expect(selfCompile(dts).ok).toBe(true);
+  });
+
+  it("链式引用：A 引用 B、B 引用 C ⇒ 三者都补发（不动点）", () => {
+    const dts = dtsOf(
+      `declare const c: { v: number };
+declare const b: { c: typeof c };
+export interface A { b: typeof b }
+`,
+    );
+    expect(dts).toContain("declare const b: { c: typeof c };");
+    expect(dts).toContain("declare const c: { v: number };");
+    expect(selfCompile(dts).ok).toBe(true);
+  });
+
+  it("环：两个 interface 互引 ⇒ 闭包终止、产物可编译", () => {
+    const dts = dtsOf(
+      `export interface A { b: B }
+export interface B { a: A }
+`,
+    );
+    expect(dts).toContain("export interface A { b: B }");
+    expect(dts).toContain("export interface B { a: A }");
+    const self = selfCompile(dts);
+    expect(self.ok, self.stderr).toBe(true);
+  });
+
+  it("值注解里的 typeof 局部值：值通道在闭包之后发射，也要补 declare const", () => {
+    const dts = dtsOf(
+      `declare const obj: { a: number };
+export const v: typeof obj = obj;
+`,
+    );
+    expect(dts).toContain("declare const obj: { a: number };");
+    expect(dts).toContain("export declare const v: typeof obj;");
+    const self = selfCompile(dts);
+    expect(self.ok, self.stderr).toBe(true);
+  });
+
+  it("函数签名里的 typeof 局部值：投影文本入种子后补 declare const", () => {
+    const dts = dtsOf(
+      `declare const obj: { a: number };
+export function g(): typeof obj { return obj; }
+g();
+`,
+    );
+    expect(dts).toContain("declare const obj: { a: number };");
+    expect(dts).toContain("export declare function g(): typeof obj;");
+    const self = selfCompile(dts);
+    expect(self.ok, self.stderr).toBe(true);
+  });
+
+  it("环：对象包裹的 typeof 互引 ⇒ 各发射一次、闭包终止", () => {
+    const dts = dtsOf(
+      `declare const a: { next: typeof b };
+declare const b: { next: typeof a };
+export interface T { a: typeof a }
+`,
+    );
+    expect(dts.match(/declare const a\b/g)?.length).toBe(1);
+    expect(dts.match(/declare const b\b/g)?.length).toBe(1);
+    const self = selfCompile(dts);
+    expect(self.ok, self.stderr).toBe(true);
+  });
+
+  it("typeof 引用未导出普通函数：无参 / 带参注解 / 泛型 / async 各补 declare function", () => {
+    const src = `function noArgs(): number { return 1; }
+function withArgs(a: number, b: string): string { return b + a; }
+function generic<T>(x: T): T { return x; }
+async function later(): Promise<number> { return 2; }
+function unused(): void {}
+export interface T {
+  a: typeof noArgs;
+  b: typeof withArgs;
+  c: typeof generic;
+  d: typeof later;
+}
+`;
+    const dts = dtsOf(src);
+    expect(dts).toContain("declare function noArgs(): number;");
+    expect(dts).toContain("declare function withArgs(a: number, b: string): string;");
+    expect(dts).toContain("declare function generic<T>(x: T): T;");
+    expect(dts).toContain("declare function later(): Promise<number>;");
+    // tsc `--declaration`：未被引用的普通函数不带进产物
+    expect(dts).not.toContain("declare function unused");
+    const self = selfCompile(dts);
+    expect(self.ok, self.stderr).toBe(true);
+    const tscDts = tscDeclaration({ "mod.ts": src })["mod.d.ts"];
+    for (const decl of [
+      "declare function noArgs(): number;",
+      "declare function withArgs(a: number, b: string): string;",
+      "declare function generic<T>(x: T): T;",
+      "declare function later(): Promise<number>;",
+    ]) {
+      expect(tscDts, decl).toContain(decl);
+    }
+    expect(tscDts).not.toContain("declare function unused");
+  });
+
+  it("混合导出语句：未导出绑定逐名合成，不与导出通道重复（TS2300）", () => {
+    const dts = dtsOf(
+      `declare const a: number, b: string;
+export { a };
+export interface T { b: typeof b }
+`,
+    );
+    expect(dts).toContain("export declare const a: number;");
+    expect(dts).toContain("declare const b: string;");
+    expect(dts.match(/declare const a\b/g)?.length).toBe(1);
+    const self = selfCompile(dts);
+    expect(self.ok, self.stderr).toBe(true);
+  });
+
+  it("对照：已导出的 ambient 声明仍走导出通道，产物形态不变", () => {
+    const src = `export declare const brand: unique symbol;
+export interface UserId { readonly [brand]: "userId"; value: string }
+export type MaybeId = UserId | null;
+`;
+    const dts = dtsOf(src);
+    expect(dts).toContain("export declare const brand: unique symbol;");
+    expect(dts).not.toMatch(/(?:^|\n)declare const brand\b/);
+    expect(selfCompile(dts).ok).toBe(true);
+  });
+});
+
 describe("内部基类的继承方法在 dts 面可见", () => {
   const SRC = `class Base {
   m() { throw new TypeError("boom"); }

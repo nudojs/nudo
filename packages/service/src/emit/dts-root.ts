@@ -302,6 +302,12 @@ export interface DtsModuleProjection {
 export interface DtsModuleExtras {
   /** 模块级值声明的类型来源（本地名 → Abs；分析面的 `bindings`） */
   values?: ReadonlyMap<string, Abs>;
+  /**
+   * 未导出、但被分析到的模块级函数（本地名 → 分析结果）。引用闭包命中时用
+   * 既有函数签名投影补一条不带 `export` 的 `declare function`（BUG-461：
+   * `export interface T { v: typeof helper }` ⇒ TS2304）。没有分析结果 ⇒ 不猜。
+   */
+  localFunctions?: ReadonlyMap<string, FunctionAnalysis>;
 }
 
 export function projectModuleDts(

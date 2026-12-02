@@ -480,7 +480,18 @@ async function runExport(
   if (format === "dts" || format === "all") {
     const values = new Map<string, Abs>();
     for (const [name, info] of result.bindings) values.set(name, info.abs);
-    const mod = dtsModuleChunk(dtsSurface, dtsEntries, { values });
+    // BUG-461：未导出、但被分析到的模块级函数（`typeof helper` 引用时补
+    // `declare function helper(): …`）。类成员（`C.m`）不是模块级函数。
+    const localFunctions = new Map<string, FunctionAnalysis>();
+    for (const fn of result.functions) {
+      if (onExportFace(fn.name)) continue;
+      if (/^([A-Za-z_$][\w$]*)\.([A-Za-z_$][\w$]*)$/.test(fn.name)) continue;
+      localFunctions.set(fn.name, fn);
+    }
+    const mod = dtsModuleChunk(dtsSurface, dtsEntries, {
+      values,
+      ...(localFunctions.size > 0 ? { localFunctions } : {}),
+    });
     if (mod !== undefined) dtsChunks.push(mod);
   }
 

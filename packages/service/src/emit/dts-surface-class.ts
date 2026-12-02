@@ -3,7 +3,7 @@
  *
  * 只处理源码 AST 与已扫描的类面，不依赖 Abs 投影上下文。
  */
-import { tsTypeParamsOfNode } from "@nudojs/core/internal";
+import { tsTypeParamsOfNode, tsTypeRefSpansOfText } from "@nudojs/core/internal";
 import { BUILTIN_GENERIC_BRANDS } from "./dts-type.ts";
 import type {
   DtsClassAccessorSurface,
@@ -883,19 +883,26 @@ export function inheritedStaticNamesOf(
 /**
  * BUG-194：类型参数字面替换（`get(): T` + `{T → number}` ⇒ `get(): number`）。
  *
- * 只替换**类型位置**的整词出现：限定名后半段（`A.T`）与对象类型的属性键
- * （`{ T: number }`）不动。基类 own 方法的声明行是在基类作用域里算出来的，
- * 落到子类必须按 `extends Base<…>` 的实参代入。
+ * 按**引用位置**替换（{@link tsTypeRefSpansOfText}，与引用分析同一棵 `TSType`
+ * 树）：只改 `kind === "type"` 的裸引用。限定名（`A.T`）的根是容器、对象类型
+ * 的属性键（`{ T: number }`）、方法 / 形参名与字符串字面量类型（`"T"`）都不是
+ * 可替换的类型位置；模板字面量类型（`` `v-${T}` ``）里的 T 是类型位置，替换。
+ *
+ * 替换是**同时**语义：每个位置只按原文查一次 subst，替换进去的文本不递归。
+ * `{T → U, U → number}` 下原文 `T` 得 `U`（不是 `number`）——与逐名顺序替换
+ * 的旧正则不同。文本解析不了（不是类型 / 成员声明行）⇒ 原样返回，不猜。
  */
 export function substituteTypeParams(text: string, subst: ReadonlyMap<string, string>): string {
   if (subst.size === 0) return text;
+  const spans = tsTypeRefSpansOfText(text);
+  if (spans === undefined) return text;
   let out = text;
-  for (const [name, value] of subst) {
-    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    out = out.replace(
-      new RegExp(`(?<![\\w$])${escaped}(?![\\w$])(?!\\s*\\??\\s*:)`, "g"),
-      () => value,
-    );
+  // spans 按 start 降序：先改后段，前段偏移不受影响。
+  for (const span of spans) {
+    if (span.kind !== "type" || span.qualified) continue;
+    const value = subst.get(span.name);
+    if (value === undefined) continue;
+    out = out.slice(0, span.start) + value + out.slice(span.end);
   }
   return out;
 }

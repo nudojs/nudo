@@ -5,9 +5,16 @@
  * 注入，避免组装层反向依赖 generator 的投影上下文。
  */
 import type { Abs } from "@nudojs/core";
-import { abs as makeAbs, lookupObjAccessor } from "@nudojs/core";
-import { isJsBindingIdent } from "@nudojs/core/internal";
+import { abs as makeAbs, lookupObjAccessor, parseSource } from "@nudojs/core";
+import {
+  isJsBindingIdent,
+  tsTypeParamsOfText,
+  tsTypeRefsOfNode,
+  tsTypeRefsOfText,
+} from "@nudojs/core/internal";
+import type { TsTypeRefs } from "@nudojs/core/internal";
 import type { FunctionAnalysis } from "../analyzer.ts";
+import { projectFunctionDts } from "./dts-function-emit.ts";
 import { isRuntimeGlobalCtorName } from "./schema-generator.ts";
 import { absToTSTypeIr, withDtsContext } from "./dts-context.ts";
 import { exportNameRepr } from "./export-binding.ts";
@@ -29,8 +36,11 @@ import { slotAbsOf, widenModuleValueAbs, widenParamAbs } from "./dts-widen.ts";
 import { tsAnnotationShape } from "../ts-annotation.ts";
 import type {
   DtsClassFieldSurface,
+  DtsClassMethodSurface,
+  DtsClassSurface,
   DtsModuleSurface,
   DtsObjectFnAnnotation,
+  DtsValueSurface,
 } from "./dts-ir.ts";
 import type {
   DtsContractFace,
@@ -38,6 +48,125 @@ import type {
   DtsModuleExtras,
   DtsModuleProjection,
 } from "./dts-generator.ts";
+
+/** 引用分析结果的根名入集合（限定名只看根：产物里要解析的只是根名）。 */
+function noteRefs(refs: TsTypeRefs, out: Set<string>): void {
+  const add = (name: string): void => {
+    const dot = name.indexOf(".");
+    out.add(dot > 0 ? name.slice(0, dot) : name);
+  };
+  for (const n of refs.typeRefs) add(n);
+  for (const n of refs.valueRefs) add(n);
+  for (const n of refs.computedKeyRefs) add(n);
+  for (const n of refs.bareRefs) add(n);
+}
+
+/** 一段**类型文本**的引用（core 的 `TsTypeRefs` 单点；解析不了 ⇒ 不猜）。 */
+function noteTypeTextRefs(text: string | undefined, out: Set<string>): void {
+  if (text === undefined || text.trim() === "") return;
+  const refs = tsTypeRefsOfText(text);
+  if (refs !== undefined) noteRefs(refs, out);
+}
+
+/** 类型形参子句的约束位引用（`<T extends Base>` ⇒ Base）。 */
+function noteTypeParamClauseRefs(clause: string | undefined, out: Set<string>): void {
+  if (clause === undefined) return;
+  for (const p of tsTypeParamsOfText(clause) ?? []) noteTypeTextRefs(p.constraint, out);
+}
+
+/**
+ * 一段**声明原文 / 成员行**里的全部类型引用（BUG-461）。走 core 的
+ * `tsTypeRefsOfNode`（结构化单点，不另写类型解析）：遇到引用分析的入口节点
+ * 就取结果并停（内部已被结构化覆盖），否则继续走 AST。
+ */
+function noteDeclarationTextRefs(text: string, out: Set<string>): void {
+  if (text.trim() === "") return;
+  let ast: { program: { body: unknown[] } };
+  try {
+    ast = parseSource(text, { keepTs: true, errorRecovery: true }) as unknown as {
+      program: { body: unknown[] };
+    };
+  } catch {
+    return; // 切不出 AST ⇒ 不猜（多补无害，漏补才是硬错，但语法都不是的文本补不了）
+  }
+  const seen = new Set<unknown>();
+  const walk = (node: unknown): void => {
+    if (Array.isArray(node)) {
+      for (const x of node) walk(x);
+      return;
+    }
+    if (node === null || typeof node !== "object" || seen.has(node)) return;
+    seen.add(node);
+    const refs = tsTypeRefsOfNode(node);
+    if (refs !== undefined) {
+      noteRefs(refs, out);
+      return;
+    }
+    for (const [key, value] of Object.entries(node as Record<string, unknown>)) {
+      // 元数据 / 注释只含位置信息，走进去纯浪费（AST 无父指针，环由 seen 防）
+      if (
+        key === "loc" ||
+        key === "start" ||
+        key === "end" ||
+        key === "extra" ||
+        key === "tokens" ||
+        key === "leadingComments" ||
+        key === "trailingComments" ||
+        key === "innerComments"
+      ) {
+        continue;
+      }
+      walk(value);
+    }
+  };
+  for (const stmt of ast.program.body) walk(stmt);
+}
+
+/** 值声明面（注解 / 初始化器类型文本 / 对象字面量成员注解）的引用。 */
+function noteValueSurfaceRefs(value: DtsValueSurface, out: Set<string>): void {
+  noteTypeTextRefs(value.annotation, out);
+  noteTypeTextRefs(value.initTypeText, out);
+  for (const ann of value.fnMemberAnnotations ?? []) {
+    for (const t of ann.paramTypes) noteTypeTextRefs(t, out);
+    noteTypeTextRefs(ann.returnType, out);
+  }
+}
+
+/** 类成员签名里引用的名字（形参 / 返回 / 字段 / 访问器 / 形参约束）。 */
+function noteClassSurfaceRefs(cls: DtsClassSurface | undefined, out: Set<string>): void {
+  if (cls === undefined) return;
+  noteTypeTextRefs(cls.superClass, out);
+  for (const t of cls.implements ?? []) noteTypeTextRefs(t, out);
+  for (const t of cls.superTypeArguments ?? []) noteTypeTextRefs(t, out);
+  noteTypeParamClauseRefs(cls.typeParamsText, out);
+  const noteMethod = (m: DtsClassMethodSurface): void => {
+    noteTypeParamClauseRefs(m.typeParams, out);
+    for (const t of m.paramTypes ?? []) noteTypeTextRefs(t, out);
+    noteTypeTextRefs(m.returnType, out);
+    noteTypeTextRefs(m.annotationReturnType, out);
+    noteTypeTextRefs(m.observedReturnType, out);
+    for (const o of m.overloads ?? []) noteMethod(o);
+  };
+  for (const m of cls.instanceMethods) noteMethod(m);
+  for (const m of cls.staticMethods) noteMethod(m);
+  for (const t of cls.ctorParamTypes ?? []) noteTypeTextRefs(t, out);
+  for (const o of cls.ctorOverloads ?? []) {
+    for (const t of o.paramTypes ?? []) noteTypeTextRefs(t, out);
+  }
+  for (const f of cls.instanceFields ?? []) noteTypeTextRefs(f.type, out);
+  for (const f of cls.staticFields ?? []) noteTypeTextRefs(f.type, out);
+  for (const a of cls.accessors ?? []) noteTypeTextRefs(a.type, out);
+  // 索引签名是成员行（`[k: string]: T`），按声明体解析
+  for (const idx of cls.indexSignatures ?? []) {
+    noteDeclarationTextRefs(`interface __nudo_refs { ${idx} }`, out);
+  }
+}
+
+/** namespace 成员行（含嵌套类体）的引用。 */
+function noteNamespaceMemberRefs(members: readonly string[], out: Set<string>): void {
+  if (members.length === 0) return;
+  noteDeclarationTextRefs(`declare namespace __nudo_refs_ns {\n${members.join("\n")}\n}`, out);
+}
 
 export function projectModuleDtsInner(
   surface: DtsModuleSurface | undefined,
@@ -154,6 +283,125 @@ export function projectModuleDtsInner(
       superQueue.push(base);
     }
   }
+  // ── BUG-461：模块局部声明的引用闭包 ──
+  // tsc `--declaration` 的声明集不是「导出面」：**被已发射声明引用到的**模块
+  // 局部声明会带进产物（`declare const brand: unique symbol` 被 interface 的
+  // 计算键引用；非导出 `class Base` 作导出 interface 的 heritage）。种子 =
+  // 注解引用（函数 / 值 / 字段注解）∪ 已装配文本（interface · type 别名原文 +
+  // 函数声明）的 `TsTypeRefs` ∪ namespace 成员行 ∪ 类成员签名。新补声明自身
+  // 的引用再入种子，迭代到不动点（`seen` 防环）。
+  //
+  // 口径：只补被引用的条目（多补无害，漏补是产物自身的 TS2304）。
+  const localDeclarations = surface?.localDeclarations;
+  /** 以原文发射的 ambient 声明文本（`declare const a, b` 的多绑定语句按文本去重） */
+  const emittedLocalTexts = new Set<string>();
+  /** 以原文发射的类名：类发射循环跳过，避免与 `declare class` 重复 */
+  const rawLocalClassNames = new Set<string>();
+  /** 被引用、需要补模块局部 `declare const/let/var` 的未导出值名 */
+  const referencedValueLocals = new Set<string>();
+  if (surface) {
+    const pending = new Set<string>(annotationRefs);
+    // 已装配文本 = interface / type 别名原文 + 函数投影（此时尚未追加类 /
+    // 值 / namespace）。按声明体走 core 的引用分析，不另写标识符扫描。
+    noteDeclarationTextRefs(lines.join("\n"), pending);
+    for (const ns of surface.namespaces?.values() ?? []) {
+      if (ns.ambient !== true) noteNamespaceMemberRefs(ns.members, pending);
+    }
+    // 导出值的声明在闭包**之后**才发射（值通道），其注解里的 `typeof 局部值`
+    // 不在 annotationRefs（needsDeclaration 只收类 / 导入 / namespace）⇒ 在这里
+    // 直接按将要发射的值声明补种。未导出值只在其被引用时入种子（见下）。
+    for (const [name, value] of surface.values) {
+      if (dtsExportNamesOf(surface, name).length === 0) continue;
+      noteValueSurfaceRefs(value, pending);
+    }
+    for (const className of classNames) {
+      pending.add(className);
+      noteClassSurfaceRefs(surface.classes.get(className), pending);
+    }
+    const seen = new Set<string>();
+    while (pending.size > 0) {
+      const name = pending.values().next().value as string;
+      pending.delete(name);
+      if (seen.has(name)) continue;
+      seen.add(name);
+      // 已作为函数条目发射（导出面）⇒ 产物里已有声明；ambient `declare function`
+      // 已由 BUG-175 原文镜像（再发一条是 TS2300）
+      if (declaredLocals.has(name) || surface.functionOverloads?.has(name)) continue;
+      const declared = localDeclarations?.get(name);
+      if (declared !== undefined) {
+        if (declared.text !== undefined) {
+          if (!emittedLocalTexts.has(declared.text)) {
+            emittedLocalTexts.add(declared.text);
+            lines.push(...declared.text.split("\n"));
+            noteDeclarationTextRefs(declared.text, pending);
+          }
+          // ambient 声明已按原文发射 ⇒ 渲染通道不得再发一次（TS2300）
+          if (declared.kind === "ambient") rawLocalClassNames.add(name);
+        } else if (declared.kind === "class") {
+          // 非导出真实类：既有「被引用本地类 ⇒ declare class」通道（BUG-168）
+          if (!classNames.has(name)) {
+            classNames.add(name);
+            noteClassSurfaceRefs(surface.classes.get(name), pending);
+          }
+        } else if (surface.classes.has(name)) {
+          // 原文切不出来（如混合导出语句）⇒ 类走渲染通道
+          if (!classNames.has(name)) {
+            classNames.add(name);
+            noteClassSurfaceRefs(surface.classes.get(name), pending);
+          }
+        } else {
+          // 原文切不出来 ⇒ 值声明通道逐名合成 `declare const x: T;`
+          const value = surface.values.get(name);
+          if (value !== undefined && value.kind !== "enum") {
+            referencedValueLocals.add(name);
+            noteValueSurfaceRefs(value, pending);
+          }
+        }
+        continue;
+      }
+      const cls = surface.classes.get(name);
+      if (cls !== undefined) {
+        if (cls.exportName === undefined && !classNames.has(name)) {
+          classNames.add(name);
+          noteClassSurfaceRefs(cls, pending);
+        }
+        continue;
+      }
+      const value = surface.values.get(name);
+      if (value !== undefined) {
+        if (value.kind === "enum" || dtsExportNamesOf(surface, name).length > 0) continue;
+        // 非导出值被引用 ⇒ 值声明通道补模块局部的 `declare const/let/var`
+        referencedValueLocals.add(name);
+        noteValueSurfaceRefs(value, pending);
+        continue;
+      }
+      // 未导出普通函数（`typeof helper`）：复用 dts 面既有的签名投影，去掉
+      // `export ` 前缀后按模块局部 `declare function` 发射。没有分析结果 ⇒
+      // 不猜（投影为空 / 拿不到函数事实 ⇒ 保持缺声明，由使用方报 TS2304）。
+      const localFn = extras?.localFunctions?.get(name);
+      if (localFn !== undefined) {
+        // 临时把本地名放进导出面，让 dtsExportForm 走 `named` ⇒ 同一份投影
+        // （JSDoc / 签名 / 形参注解 / 泛型 / promise 包装）原样复用
+        const asExported: DtsModuleSurface = {
+          ...surface,
+          exportEquals: undefined,
+          exportBindings: new Map(surface.exportBindings).set(name, name),
+        };
+        const projection = projectFunctionDts(localFn, undefined, asExported);
+        if (
+          projection.classMember === undefined &&
+          projection.exportName !== "default" &&
+          projection.lines.length > 0
+        ) {
+          const fnLines = projection.lines.map((line) => line.replace(/^export /, ""));
+          lines.push(...fnLines);
+          noteDeclarationTextRefs(fnLines.join("\n"), pending);
+          for (const n of projection.typeRefs ?? []) pending.add(n);
+        }
+      }
+    }
+  }
+
   // BUG-151：类体字段取**源码面**（构造器里的 `this.x = …` 与类属性初始化器）
   // —— 分析面 `bindings` 的 `class C` 绑定是构造器面 brand（实例形状只有
   // `name`），不是实例形状。
@@ -197,6 +445,8 @@ export function projectModuleDtsInner(
     return filtered;
   };
   for (const className of classNames) {
+    // ambient 类已按声明原文发射（引用闭包）⇒ 不得再发渲染版（TS2300）
+    if (rawLocalClassNames.has(className)) continue;
     const cls = surface?.classes.get(className);
     const clsMembers = members.get(className) ?? [];
     const clsFields = fieldsOf(className);
@@ -303,6 +553,7 @@ export function projectModuleDtsInner(
       annotationRefs,
       annotatedConstLocals,
       analyzedMemberReturns,
+      referencedValueLocals,
       {
         absToType: absToTSTypeIr,
         widen: widenModuleValueAbs,

@@ -46,14 +46,16 @@
 
 ### 2.2 声明返回
 
-- 限定名与裸名必须走同一条「缺类型实参 ⇒ 不可发布」规则（A3 已修）；保留此行作为
-  回归口径：不得为限定拼写加第二条判据。
 - **导入只看一跳**；`importedSurfaceOf` 只走磁盘——LSP 未保存缓冲区里的**依赖模块
   类型面**仍不可见（D2 只解决了求值注入的模块图，类型面未接）。
-- **既有缺口（本批未动，来自 bug 台账）**：`typeof` 引用未导出值（TS2304）；
-  `typeof <导入值>` 补 `import type`（TS1361）；唯一符号计算键被落 dropped 台账；
-  BUG-194 `substituteTypeParams` 仍是正则替换（`service/src/emit/dts-surface-class.ts`）；
-  `dts-tsc.ts` 的分析输入在大类型上 OOM。
+- **`dts-tsc.ts` 的分析输入在大类型上 OOM**：仓库无夹具、台账无条目，需补复现。
+- 已关闭（2026-12-03）：`typeof` 引用未导出值（TS2304，发射集合改为引用闭包；普通
+  函数经函数签名投影补 `declare function`）；唯一符号计算键（`declare const tag:
+  unique symbol` 随闭包发射）；`substituteTypeParams` 正则（改按 core 结构 walker
+  的引用位置做偏移替换，字符串字面量类型不再被误替换）。TS1361（`typeof <导入值>`
+  / 导入基类）复核为**不可复现**：`.d.ts` 里 heritage 与 `typeof` 查询都是类型位，
+  `import type` 合法（tsc 6.0.3 实测，含不带 `--skipLibCheck` 的产物自编译）；
+  TS1361 只在实现文件里可达。
 
 ### 2.3 入口 / 索引
 

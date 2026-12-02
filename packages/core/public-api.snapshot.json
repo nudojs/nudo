@@ -1617,6 +1617,7 @@
       "truncatedAbs",
       "tsTypeParamsOfNode",
       "tsTypeParamsOfText",
+      "tsTypeRefSpansOfText",
       "tsTypeRefsOfNode",
       "tsTypeRefsOfText",
       "typeParamEnvForFunction",
@@ -1684,6 +1685,7 @@
       "TemplatePartView",
       "TemplatePredicateDecision",
       "TsTypeParamInfo",
+      "TsTypeRefSpan",
       "TsTypeRefs",
       "UnnamedExportMember"
     ]

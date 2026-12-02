@@ -6,6 +6,7 @@ import { abs, num, objOf, type Abs, localNamedExports, str, lit, v } from "@nudo
 import { dtsModuleSurface, projectFunctionDts, projectModuleDts, generateDts, type DtsContractFace } from "../dts-generator.ts";
 import { absToDtsTypeText as absToTSType } from "../dts-type.ts";
 import { tscNoEmit } from "./dts-tsc.ts";
+import { substituteTypeParams } from "../dts-surface-class.ts";
 import { analyzeFile } from "@nudojs/service";
 import type { AnalysisResult, FunctionAnalysis } from "../../analyzer-types.ts";
 import { absToSchemaSource } from "../schema-generator.ts";
@@ -3225,6 +3226,68 @@ export class StrBase extends Base<string> { m(): string { return "m"; } }
       "/test/audit-inherited-generic-ctrl.ts",
     );
     expect(ctrl).toContain("get(): string;");
+  });
+
+  it("继承方法视图：实参代入按引用位置，字符串字面量类型不被改写（对照 tsc）", () => {
+    const dts = batchDts(
+      `class Base<T> {
+  tag(x: T): "T" { return "T" as unknown as T; }
+  kind(): "T1" { return "T1" as any; }
+  pair(): [T, "T"] { return [0 as any, "T"] as any; }
+}
+export class Sub extends Base<number> {}
+`,
+    );
+    expect(dts).toContain('tag(x: number): "T";');
+    expect(dts).toContain('kind(): "T1";');
+    expect(dts).toContain('pair(): [number, "T"];');
+    const check = tscNoEmit({ "mod.d.ts": dts });
+    expect(check.ok, check.stderr).toBe(true);
+  });
+
+  it("继承方法视图：属性键 / 限定名尾段 / 模板字面量类型的位置口径（对照 tsc）", () => {
+    const dts = batchDts(
+      `class Base<T extends string> {
+  keyed(): { T: number } { return { T: 1 } as any; }
+  qualified(): N.T { return "s" as N.T; }
+  templated(): \`v-\${T}\` { return "v-x" as any; }
+}
+declare namespace N { type T = string; }
+export class Sub extends Base<"a"> {}
+`,
+    );
+    expect(dts).toContain("keyed(): { T: number };");
+    expect(dts).toContain("qualified(): N.T;");
+    expect(dts).toContain('templated(): `v-${"a"}`;');
+    const check = tscNoEmit({ "mod.d.ts": dts });
+    expect(check.ok, check.stderr).toBe(true);
+  });
+
+  it("继承方法视图：两级继承逐层代入实参（孙辈 number[]）", () => {
+    const dts = batchDts(
+      `class Root<T> {
+  root(x: T): T { throw new Error(); }
+}
+class Base<T> extends Root<T[]> {
+  mid(y: T): T { throw new Error(); }
+}
+export class Sub extends Base<number> {}
+`,
+    );
+    expect(dts).toContain("root(x: number[]): number[];");
+    expect(dts).toContain("mid(y: number): number;");
+    const check = tscNoEmit({ "mod.d.ts": dts });
+    expect(check.ok, check.stderr).toBe(true);
+  });
+
+  it("类型实参替换是同时语义：替换进去的文本不再按其它名字递归改写", () => {
+    expect(substituteTypeParams("T", new Map([["T", "U"], ["U", "number"]]))).toBe("U");
+    expect(substituteTypeParams("T | U", new Map([["T", "U"], ["U", "number"]]))).toBe(
+      "U | number",
+    );
+    expect(substituteTypeParams('"T"', new Map([["T", "number"]]))).toBe('"T"');
+    expect(substituteTypeParams("A.T", new Map([["A", "number"]]))).toBe("A.T");
+    expect(substituteTypeParams("`v-${T}`", new Map([["T", "number"]]))).toBe("`v-${number}`");
   });
 
   it("BUG-392 `Object.freeze` 返回值发布 readonly 维度（对象 / 数组）", () => {

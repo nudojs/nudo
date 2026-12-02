@@ -188,6 +188,25 @@ export interface DtsNamespaceSurface {
 }
 
 /**
+ * 未导出的模块局部声明（BUG-461）：引用闭包按「产品文本引用了谁」补发。
+ *
+ * tsc `--declaration` 不被导出面限制：**被已发射声明引用到的**模块局部声明
+ * 会带进产物（`declare const brand: unique symbol` 被 interface 的计算键
+ * 引用 ⇒ 保留）。`surface.values` / `surface.classes` 已有类型事实，这里补
+ * 两样东西：① 声明原文（ambient 声明逐字镜像，避免注解 → Abs → 文本的
+ * 有损往返）；② 「这是未导出声明」的可枚举面（闭包只补这里登记的条目）。
+ */
+export interface DtsLocalDeclarationSurface {
+  /**
+   * `ambient`：源码就是 `declare const/let/var` / `declare class`（`text` 是
+   * 声明原文）；`class`：顶层非导出真实类（走 `declare class` 渲染通道）。
+   */
+  kind: "ambient" | "class";
+  /** `declare` 声明原文（含 `;`）；非 ambient / 切不出原文 ⇒ undefined */
+  text?: string;
+}
+
+/**
  * 导入面（一条 import 声明里的**类型名** → 模块说明符）。
  *
  * Bug 233：brand 引用的类若来自**别的模块**（本模块 import 进来的），
@@ -310,6 +329,11 @@ export interface DtsModuleSurface {
   typeParamClauses?: Map<string, string>;
   paramDefaults?: Map<string, Array<string | undefined>>;
   namespaceImports?: Map<string, string>;
+  /**
+   * 未导出模块局部声明（本地名 → 声明面事实）。引用闭包的候选集：只有被
+   * 产品文本引用到的条目才补发（tsc `--declaration` 同口径）。
+   */
+  localDeclarations?: Map<string, DtsLocalDeclarationSurface>;
   exportEquals?: {
     readonly local: string;
     members?: string[];

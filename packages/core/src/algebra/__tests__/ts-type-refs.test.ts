@@ -21,6 +21,7 @@ import {
   tsTypeParamsOfText,
   tsTypeRefsOfNode,
   tsTypeRefsOfText,
+  tsTypeRefSpansOfText,
 } from "../contract/ts-type-refs.ts";
 
 /** 可比形态：集合按序数组、裸引用集按序数组。 */
@@ -189,5 +190,47 @@ describe("TS 类型注解引用分析（结构面）", () => {
       { name: "T", hasDefault: false, constraint: undefined },
       { name: "U", hasDefault: true, constraint: undefined },
     ]);
+  });
+
+  it("引用位置：只记类型位裸引用，偏移可回切原文", () => {
+    const pinned: ReadonlyArray<readonly [string, ReadonlyArray<readonly [string, number, number]>]> = [
+      // 成员声明行（类型字面量包装解析）：注解里的 T 是类型位。
+      ['tag(x: T): "T";', [["T", 7, 8]]],
+      ['pair(): [T, "T"];', [["T", 9, 10]]],
+      // 属性键 / 字符串字面量类型不是引用位置。
+      ["{ T: number }", []],
+      ['"T"', []],
+      ["kind(): \"T1\";", []],
+      // 模板字面量类型里的 T 是类型位置。
+      ["`v-${T}`", [["T", 5, 6]]],
+      // 注解自带的类型形参（方法签名的 `<T>`）遮蔽同名外层引用。
+      ["m<T>(x: T): U;", [["U", 12, 13]]],
+      ["T[]", [["T", 0, 1]]],
+    ];
+    for (const [text, refs] of pinned) {
+      const spans = tsTypeRefSpansOfText(text);
+      expect(spans, text).toHaveLength(refs.length);
+      spans?.forEach((span, i) => {
+        const [name, start, end] = refs[i]!;
+        expect({ name: span.name, start: span.start, end: span.end }, text).toEqual({ name, start, end });
+        expect(text.slice(span.start, span.end), text).toBe(name);
+      });
+    }
+  });
+
+  it("引用位置：限定名只记根并标 qualified；值位 / 计算键分开给", () => {
+    expect(tsTypeRefSpansOfText("A.T")).toEqual([
+      { name: "A", kind: "type", start: 0, end: 1, qualified: true },
+    ]);
+    expect(tsTypeRefSpansOfText("typeof v")).toEqual([
+      { name: "v", kind: "value", start: 7, end: 8, qualified: false },
+    ]);
+    expect(tsTypeRefSpansOfText("{ [k]: number }")).toEqual([
+      { name: "k", kind: "computedKey", start: 3, end: 4, qualified: false },
+    ]);
+    // 解析不了 ⇒ undefined（不是「无引用」）。
+    expect(tsTypeRefSpansOfText("T extends")).toBeUndefined();
+    expect(tsTypeRefSpansOfText("T =")).toBeUndefined();
+    expect(tsTypeRefSpansOfText("")).toBeUndefined();
   });
 });

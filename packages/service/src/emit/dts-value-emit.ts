@@ -74,6 +74,11 @@ function enumDeclarationText(local: string, value: DtsModuleSurface["values"] ex
   return `declare ${constKw}enum ${local} {${body ? `\n${body}\n` : ""}}`;
 }
 
+/**
+ * @param referencedLocals 被产品文本引用、需要补**模块局部**声明的未导出值名
+ *   （BUG-461 引用闭包）。不在集合里的未导出值仍然不发射（tsc
+ *   `--declaration` 同口径：只带出被用到的）。
+ */
 export function dtsValueDeclarations(
   surface: DtsModuleSurface | undefined,
   values: ReadonlyMap<string, Abs> | undefined,
@@ -81,6 +86,7 @@ export function dtsValueDeclarations(
   annotationRefs: Set<string> | undefined,
   annotatedFunctionLocals: ReadonlySet<string>,
   analyzedMemberReturns: ReadonlyMap<string, Abs>,
+  referencedLocals: ReadonlySet<string>,
   deps: DtsValueEmitDeps,
 ): string[] {
   if (!surface) return [];
@@ -93,7 +99,12 @@ export function dtsValueDeclarations(
   for (const [census, value] of surface.values) {
     const names = dtsExportNamesOf(surface, census);
     const primary = names[0];
-    if (primary === undefined) continue; // 未导出 ⇒ 不在公开面
+    // 未导出 ⇒ 不在公开面；例外是被产品文本引用的模块局部声明（BUG-461：
+    // `declare const brand: unique symbol` 被 interface 的计算键引用）
+    if (primary === undefined) {
+      // enum 有独立的非导出发射通道（下面的 BUG-453 循环），不走值声明
+      if (value.kind === "enum" || !referencedLocals.has(census)) continue;
+    }
     // 匿名默认导出值（普查名 "default"）在源码里没有本地名 ⇒ 产物里的本地名在这里合成
     const isAnonDefault = census === ANON_DEFAULT_CENSUS;
     const local = isAnonDefault ? anonDefaultLocalName(taken) : census;
@@ -205,6 +216,11 @@ export function dtsValueDeclarations(
         declaredText ??
         (value.asConst ? deps.withContext({ readonlyValues: true }, render) : render());
       decl = `declare ${value.kind} ${local}: ${typeText};`;
+    }
+    if (primary === undefined) {
+      // 被引用的模块局部声明：无 `export`（不泄漏 API）
+      out.push(decl);
+      continue;
     }
     if (primary === local) {
       out.push(`export ${decl}`);

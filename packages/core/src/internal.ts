@@ -255,8 +255,10 @@ export {
   tsTypeParamsOfText,
   tsTypeRefsOfNode,
   tsTypeRefsOfText,
+  tsTypeRefSpansOfText,
   type TsTypeParamInfo,
   type TsTypeRefs,
+  type TsTypeRefSpan,
 } from "./algebra/contract/ts-type-refs.ts";
 // check 签名面的形参类型文本（`nudo check` 与 lsp hover 的形参行同口径；
 // 此前 LSP 侧留同公式拷贝 formatEntryParamShapeLike 靠手工同步）

@@ -56,6 +56,28 @@ export interface TsTypeRefs {
   readonly unsupported: boolean;
 }
 
+/**
+ * 一处**引用位置**（偏移相对传入的文本，可直接用于切片拼接）。
+ *
+ * 口径与 {@link TsTypeRefs} 的三个命名空间一致：
+ * - `type`：类型位引用。非限定引用（`T`）的区间是名字本身；限定名
+ *   （`N.T`）只记根名 `N`，区间只覆盖根标识符，且 `qualified: true`——
+ *   可替换的**只有**裸引用，限定名的根是容器不是被引用类型；
+ * - `value`：`typeof` 查询的根名（值命名空间）；
+ * - `computedKey`：计算键表达式的根名（值命名空间）。
+ *
+ * 注解自带的类型形参（方法签名的 `<T>`、映射类型键 …）遮蔽同名外层引用
+ * ⇒ 不计入（与 {@link TsTypeRefs.typeRefs} 的 `ownTypeParams` 同一判据）。
+ */
+export interface TsTypeRefSpan {
+  readonly name: string;
+  readonly kind: "type" | "value" | "computedKey";
+  readonly start: number;
+  readonly end: number;
+  /** 限定名（`N.T` / `typeof N.v` / `[N.k]`）的根：`name` 是根名，区间只覆盖根。 */
+  readonly qualified: boolean;
+}
+
 /** 声明的类型形参（`<T, U extends X = Y>` 逐项）。 */
 export interface TsTypeParamInfo {
   readonly name: string;
@@ -72,6 +94,10 @@ interface RefsState {
   readonly own: Set<string>;
   readonly bare: Set<string>;
   unsupported: boolean;
+  /** 引用位置（仅 `tsTypeRefSpansOfText` 需要；其它入口不记录）。 */
+  readonly spans: TsTypeRefSpan[];
+  /** 相对文本的偏移基：解析用合成源码的前缀长度（`type __t = ` 等）。 */
+  readonly spanBase: number | undefined;
 }
 
 /** 类型形参名（Babel 各版本里是字符串或 `Identifier`）。 */
@@ -95,6 +121,33 @@ function entityOf(name: TSEntityName): { root: string; path: string } | undefine
 
 function pushUnique(list: string[], name: string): void {
   if (!list.includes(name)) list.push(name);
+}
+
+/** 实体名最左标识符（限定名的根）。 */
+function leftmostIdent(name: TSEntityName): {
+  name: string;
+  start: unknown;
+  end: unknown;
+} | undefined {
+  let cur: TSEntityName = name;
+  while (cur.type === "TSQualifiedName") cur = cur.left;
+  return cur.type === "Identifier"
+    ? { name: cur.name, start: cur.start, end: cur.end }
+    : undefined;
+}
+
+/** 记一处引用位置；偏移回正到调用方文本（无合成区间 / 不做位置输出时跳过）。 */
+function pushSpan(
+  s: RefsState,
+  kind: TsTypeRefSpan["kind"],
+  name: string,
+  start: unknown,
+  end: unknown,
+  qualified: boolean,
+): void {
+  if (s.spanBase === undefined) return;
+  if (typeof start !== "number" || typeof end !== "number") return;
+  s.spans.push({ name, kind, start: start - s.spanBase, end: end - s.spanBase, qualified });
 }
 
 function visitInstantiation(
@@ -129,11 +182,13 @@ function visitKey(s: RefsState, key: Expression, computed: boolean | null | unde
   if (computed !== true) return;
   if (key.type === "Identifier") {
     pushUnique(s.computedKeys, key.name);
+    pushSpan(s, "computedKey", key.name, key.start, key.end, false);
     return;
   }
   // `Symbol.iterator` 这类 well-known 计算键：根是全局值。
   if (key.type === "MemberExpression" && !key.computed && key.object.type === "Identifier") {
     pushUnique(s.computedKeys, key.object.name);
+    pushSpan(s, "computedKey", key.object.name, key.object.start, key.object.end, true);
     return;
   }
   if (key.type === "StringLiteral" || key.type === "NumericLiteral") return;
@@ -250,6 +305,11 @@ function visit(s: RefsState, node: TsRefsNode): void {
         // 裸引用记被引用的那个类型：非限定名是根（`Box`），限定名是完整路径
         // （`N.Box`——裸的是后半段，根只是容器，不计入根的裸引用）。
         if (!node.typeArguments) s.bare.add(entity.path);
+        // 引用位置：非限定名取实体名本身；限定名只取根标识符并标 qualified
+        // （可替换的只有裸引用）。
+        const qualified = node.typeName.type !== "Identifier";
+        const id = leftmostIdent(node.typeName);
+        if (id) pushSpan(s, "type", entity.root, id.start, id.end, qualified);
       }
       visitInstantiation(s, node.typeArguments);
       return;
@@ -261,7 +321,11 @@ function visit(s: RefsState, node: TsRefsNode): void {
         return;
       }
       const root = entityOf(node.exprName)?.root;
-      if (root !== undefined) pushUnique(s.valueRefs, root);
+      if (root !== undefined) {
+        pushUnique(s.valueRefs, root);
+        const id = leftmostIdent(node.exprName);
+        if (id) pushSpan(s, "value", root, id.start, id.end, node.exprName.type !== "Identifier");
+      }
       visitInstantiation(s, node.typeArguments);
       return;
     }
@@ -406,6 +470,8 @@ export function tsTypeRefsOfNode(node: unknown): TsTypeRefs | undefined {
     own: new Set(),
     bare: new Set(),
     unsupported: false,
+    spans: [],
+    spanBase: undefined,
   };
   visit(s, node as TsRefsNode);
   return {
@@ -430,6 +496,76 @@ export function tsTypeRefsOfText(text: string, pos?: "return"): TsTypeRefs | und
   if (hit !== undefined) return hit ?? undefined;
   const out = tsTypeRefsOfNode(tsTypeNodeOfText(text, pos).node) ?? null;
   refsMemo.set(key, out);
+  return out ?? undefined;
+}
+
+/** 用同一棵 `TSType` 树收集引用位置，偏移回正到调用方文本。 */
+function collectSpans(
+  node: unknown,
+  source: string,
+  textLength: number,
+  suffixLength: number,
+): readonly TsTypeRefSpan[] {
+  const s: RefsState = {
+    typeRefs: [],
+    valueRefs: [],
+    computedKeys: [],
+    own: new Set(),
+    bare: new Set(),
+    unsupported: false,
+    spans: [],
+    spanBase: source.length - textLength - suffixLength,
+  };
+  visit(s, node as TsRefsNode);
+  // 降序：消费方按序切片拼接，先改后段不影响前段偏移。
+  return s.spans.sort((a, b) => b.start - a.start || b.end - a.end);
+}
+
+/** 成员声明行（`get(): T;`）包进类型字面量后按同一 walker 收集。 */
+function memberLineSpans(text: string): readonly TsTypeRefSpan[] | null {
+  const prefix = "type __t = { ";
+  const suffix = " };";
+  const source = `${prefix}${text}${suffix}`;
+  try {
+    const ast = parseSource(source, { keepTs: true }) as unknown as {
+      program: { body: Array<Record<string, unknown>> };
+    };
+    const [only] = ast.program.body;
+    if (ast.program.body.length !== 1 || only?.type !== "TSTypeAliasDeclaration") return null;
+    const annotation = only.typeAnnotation as { type?: unknown } | undefined;
+    if (annotation?.type !== "TSTypeLiteral") return null;
+    return collectSpans(annotation, source, text.length, suffix.length);
+  } catch {
+    return null;
+  }
+}
+
+const spanMemo = new BoundedLruMap<readonly TsTypeRefSpan[] | null>(512);
+
+/**
+ * 类型文本 → 引用位置。也接受**类成员声明行**（`get(): T;` / `m<U>(x: T): U;`）：
+ * 先按类型文本解析；解析不了再包进类型字面量（`type __t = { <text> }`）解析。
+ * 两者都不成立 ⇒ undefined（**不是**「无引用」）。
+ *
+ * `start` / `end` 是相对传入文本的偏移 ⇒ 消费方可按 start 降序切片拼接。
+ * 替换口径：只改 `kind === "type" && !qualified` 的位置（限定名 `N.T` 的根是
+ * 容器、属性键 / 方法名 / 形参名 / 字符串字面量类型不是引用位置）。
+ */
+export function tsTypeRefSpansOfText(
+  text: string,
+  pos?: "return",
+): readonly TsTypeRefSpan[] | undefined {
+  const key = pos === "return" ? `r\u0000${text}` : text;
+  const hit = spanMemo.get(key);
+  if (hit !== undefined) return hit ?? undefined;
+  let out: readonly TsTypeRefSpan[] | null = null;
+  const { node, source } = tsTypeNodeOfText(text, pos);
+  if (node !== undefined) {
+    out = collectSpans(node, source, text.length, 1);
+  } else if (pos !== "return" && text.trim() !== "") {
+    out = memberLineSpans(text);
+  }
+  spanMemo.set(key, out);
   return out ?? undefined;
 }
 
