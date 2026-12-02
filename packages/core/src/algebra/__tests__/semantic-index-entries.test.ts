@@ -480,6 +480,48 @@ export function g(): number { return N.f(); }`;
     expect(indexOf(src).entries).toEqual(["f"]);
   });
 
+  it("块内 var 的模块级绑定与顶层 var 同一条入口规则（函数值 / 类 / 继承 / 对象 / 解构；形态与导出事实逐项相同）", () => {
+    const faceOf = (src: string) =>
+      indexOf(src).entryInfos.map((e) => `${e.name}:${e.form}:${e.node.type}:${e.exported}`);
+    const body = `constructor(z: number) {} m(_p) { return _p.x; }`;
+    const twins: ReadonlyArray<readonly [string, string]> = [
+      [`var f = function (a) { return a; };\nexport { f };`,
+       `if (true) { var f = function (a) { return a; }; }\nexport { f };`],
+      [`var f = (a) => a;\nexport default f;`,
+       `if (true) { var f = (a) => a; }\nexport default f;`],
+      [`var f = function (a) { return a; };\nmodule.exports = { f };`,
+       `if (true) { var f = function (a) { return a; }; }\nmodule.exports = { f };`],
+      [`var K = class { ${body} };\nexport { K };`,
+       `if (true) { var K = class { ${body} }; }\nexport { K };`],
+      [`class B { b() { return 2; } }\nvar K = class extends B { c() { return 1; } };\nexport { K };`,
+       `class B { b() { return 2; } }\nif (true) { var K = class extends B { c() { return 1; } }; }\nexport { K };`],
+      [`var o = { m() { return 1; } };\nexport { o };`,
+       `if (true) { var o = { m() { return 1; } }; }\nexport { o };`],
+      [`var { m } = { m() { return 1; } };\nexport { m };`,
+       `if (true) { var { m } = { m() { return 1; } }; }\nexport { m };`],
+    ];
+    for (const [top, nested] of twins) expect(faceOf(nested)).toEqual(faceOf(top));
+    // 形态本身也钉住：块内 var 类的实例方法与顶层同类固定为 class-method
+    // （class-value-method 只属于匿名 / 按值到达边界的类，不随块嵌套改变）。
+    expect(faceOf(`if (true) { var K = class { ${body} }; }\nexport { K };`)).toEqual([
+      "K:class-value:ClassExpression:true",
+      "K.m:class-method:ClassMethod:true",
+    ]);
+    expect(faceOf(`if (true) { var f = function (a) { return a; }; }\nexport { f };`)).toEqual([
+      "f:function-value:FunctionExpression:true",
+    ]);
+  });
+
+  it("块内 var 的负控制：let / const 不提升出块；函数体 / namespace 体里的 var 不是模块级绑定", () => {
+    const entriesOf = (src: string) => indexOf(src).entries;
+    expect(entriesOf(`if (true) { let f = function (a) { return a; }; }`)).toEqual([]);
+    expect(entriesOf(`if (true) { const K = class { m() { return 1; } }; }`)).toEqual([]);
+    expect(entriesOf(`export function w() { if (true) { var f = () => 1; } return f; }`)).toEqual(["w"]);
+    expect(
+      entriesOf(`export namespace N { export var f = () => 1; }\nexport function keep() { return 1; }`),
+    ).toEqual(["keep"]);
+  });
+
   it("default / 别名导出的本地对象也登记 const 计算键成员（与随声明导出 / CJS 同一条定名口径）", () => {
     for (const [src, stmt] of [
       [`const k = "computed";\nexport default { [k]() {} };`, "ExportDefaultDeclaration"],

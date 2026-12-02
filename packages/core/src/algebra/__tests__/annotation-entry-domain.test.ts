@@ -12,6 +12,10 @@
  */
 import { describe, it, expect, beforeEach } from "vitest";
 import { checkSource, resetCheckSourceMemo, pTrue } from "../index.ts";
+import { buildEntryDomain } from "../../internal.ts";
+import { formalParamsFromNodes } from "../format/param-surface.ts";
+import { formatShape } from "../format/format.ts";
+import { parseSource } from "../parse-source.ts";
 
 type Report = ReturnType<typeof checkSource>;
 
@@ -110,5 +114,127 @@ export function viaCallAsNew(C: (x: number) => A): number { return new C(1).a; }
     expect(sigOf(r, "viaCallAsNew")).toBe(
       "viaCallAsNew(C: (number) => { a: number }) => number throws TypeError",
     );
+  });
+});
+
+describe("重载签名的入口域", () => {
+  // 调用面是重载签名的全集：实现签名（惯例写 any）只约束函数体。
+  // 改前：入口域只读实现形参注解 ⇒ 带重载与不带重载结果逐字相同。
+  const SRC = `function pick(x: string): string;
+function pick(x: number): number;
+function pick(x: any) { return x.length; }
+export { pick as choose };
+`;
+
+  it("重载声明的形参类型按位取并进入口域：`pick(x: string | number)`，`x.length` 不再记 `nudo:entry-may-throw`", () => {
+    const r = checkSource(FILE, SRC, pTrue);
+    // 改前：pick(x: any) => any throws TypeError（与去掉重载的同一函数逐字相同）
+    expect(sigOf(r, "pick")).toBe("pick(x: string | number) => number | undefined");
+    expect(codesOf(r, "pick")).toEqual([]);
+    expect(r.issues.map((i) => i.code)).not.toContain("nudo:annotation-unresolved");
+  });
+
+  it("入口名是导出别名（`export { pick as choose }`）或 default 时按声明名找到同一组重载（service 的 entry@ 面用导出名）", () => {
+    const domainOf = (name: string, src: string): string[] => {
+      const impl = (
+        parseSource(src, { keepTs: true }).program.body as Array<{ type: string; params?: never[] }>
+      ).find((s) => s.type === "FunctionDeclaration" && s.params !== undefined)!;
+      const formals = formalParamsFromNodes(impl.params!, src);
+      return buildEntryDomain(name, src, formals, { paramNodes: impl.params }).params.map((p) =>
+        formatShape(p.abs),
+      );
+    };
+    // 改前：["any"] —— 别名下连实现形参注解都读不到
+    expect(domainOf("choose", SRC)).toEqual(["string | number"]);
+    expect(domainOf("default", "export default pick;\n" + SRC)).toEqual(["string | number"]);
+  });
+
+  it("一变量对照：去掉重载的同一函数入口域仍是 any（实现注解是唯一的入口证据时行为不变）", () => {
+    const r = checkSource(FILE, "function pick(x: any) { return x.length; }\nexport { pick };\n", pTrue);
+    // 改前：带重载的 pick 也是这一行（重载签名对入口域零影响）
+    expect(sigOf(r, "pick")).toBe("pick(x: any) => any throws TypeError");
+    expect(codesOf(r, "pick")).toEqual(["nudo:entry-may-throw"]);
+  });
+
+  it("可省略位 / 某条重载没有这一位 ⇒ 并上 `undefined` 臂；每条重载都声明的位不并", () => {
+    const r = checkSource(
+      FILE,
+      `export function pick(x: string, y?: boolean): string;
+export function pick(x: number, y: number): number;
+export function pick(x: any, y?: any) { return y === undefined ? "none" : String(y); }
+export function mix(x: string): string;
+export function mix(x: number, y: boolean): number;
+export function mix(x: any, y: any) { return y === undefined ? "none" : String(y); }
+export function req(a: string, b: string): string;
+export function req(a: number, b: number): number;
+export function req(a: any, b: any) { return a; }
+`,
+      pTrue,
+    );
+    expect(sigOf(r, "pick")).toBe(
+      "pick(x: string | number, y: boolean | number | undefined) => string",
+    );
+    expect(sigOf(r, "mix")).toBe("mix(x: string | number, y: boolean | undefined) => string");
+    expect(sigOf(r, "req")).toBe("req(a: string | number, b: string | number) => string | number");
+    for (const name of ["pick", "mix", "req"]) expect(codesOf(r, name), name).toEqual([]);
+  });
+
+  it("rest 位取各条重载 rest 注解的元素域并：`...parts: (string | number)[]`（不并 undefined）", () => {
+    const r = checkSource(
+      FILE,
+      `export function join(...parts: string[]): string;
+export function join(...parts: number[]): string;
+export function join(...parts: any[]) { return parts.length; }
+`,
+      pTrue,
+    );
+    // 改前：join(...parts: any[]) => number
+    expect(sigOf(r, "join")).toBe("join(...parts: (string | number)[]) => number");
+    expect(codesOf(r, "join")).toEqual([]);
+  });
+
+  it("`export default function` 重载与 `export default <名>` 同样按声明名归并", () => {
+    const r = checkSource(
+      FILE,
+      `export default function pick(x: string): number;
+export default function pick(x: number): number;
+export default function pick(x: any) { return x.length; }
+`,
+      pTrue,
+    );
+    expect(sigOf(r, "pick")).toBe("pick(x: string | number) => number | undefined");
+    const ident = checkSource(
+      FILE,
+      `function pick(x: string): number;
+function pick(x: number): number;
+function pick(x: any) { return x.length; }
+export default pick;
+`,
+      pTrue,
+    );
+    expect(sigOf(ident, "pick")).toBe("pick(x: string | number) => number | undefined");
+  });
+
+  it("重载自己的类型参数按约束映射；重载注解映射不出 ⇒ 该位 any 并上屏 `nudo:annotation-unresolved`", () => {
+    const r = checkSource(
+      FILE,
+      `function first<T extends { length: number }>(x: T): T;
+function first(x: any, n?: number) { return x.length; }
+export { first };
+function load(x: NotDeclaredHere): string;
+function load(x: number): number;
+function load(x: string | number) { return x; }
+export { load };
+`,
+      pTrue,
+    );
+    expect(sigOf(r, "first")).toBe("first(x: T, n: number | undefined) => number");
+    expect(codesOf(r, "first")).toEqual([]);
+    // 改前：load(x: string | number) => string | number（实现注解），无 unresolved
+    expect(sigOf(r, "load")).toBe("load(x: any) => any");
+    expect(codesOf(r, "load")).toEqual([]);
+    expect(
+      r.issues.filter((i) => i.code === "nudo:annotation-unresolved").map((i) => i.message),
+    ).toEqual(["load: unresolved type annotation (entry domain falls back to any)"]);
   });
 });

@@ -67,6 +67,7 @@ export declare function fn(x: number): string;
  */
 export declare function hof(x: unknown): (y: unknown) => unknown;
 /**
+ * Case: entry@L5 (number | string) => number | string
  * @param x - any
  * @returns any
  */

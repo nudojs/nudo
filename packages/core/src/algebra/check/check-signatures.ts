@@ -15,6 +15,7 @@ import { formalParamSignatureNames } from "../format/param-surface.ts";
 import { hasTypeExpansionTruncation, tsTypeNodeOfText } from "../contract/ts-type-shape.ts";
 import { TS_SIDECAR_KEY } from "../contract/ts-sidecar-keys.ts";
 import { mayBeUndefinedAbs } from "../leq.ts";
+import { buildSemanticIndex } from "../scan/semantic-index.ts";
 
 type ParsedFile = ReturnType<typeof parseSource>;
 /** `tsTypeNodeOfText` 解出的类型节点（文本入口恒为类型节点，不是声明）。 */
@@ -285,6 +286,32 @@ function findEntryDecl(file: ParsedFile, name: string): EntryDecl | undefined {
         const locNode = declNode && declNode.loc ? declNode : stmt;
         return { locNode, fnNode: declNode ?? undefined };
       }
+    }
+    // 入口表兜底：只对声明位是**命名绑定**的四种形态取入口表的值节点作位置——
+    // `function` / `function-value` / `class` / `class-value`。这些名字在模块
+    // 顶层时上面的遍历总能定位（声明就是 Program.body 的直接子节点）；走不到
+    // 只有一种情况——绑定提升出块（`if (c) { var f = function () {} }` 的 f 是
+    // 模块级 var 绑定，而声明位在块里）⇒ 位置取入口表的值节点（与声明位同一行）。
+    //
+    // 这是**刻意的 partial**：方法（`C.m`）/ 对象成员（`o.m`）/ 解构绑定 /
+    // CJS 槽（`exports.x = fn`）仍然没有行号（诊断打印 undefined），因为这两条
+    // 路径（诊断位置与 findEntryDecl）还没有索引入口节点的行号来源；补它们会改
+    // 既有输出口径，留给后续切片——不是永久契约。
+    const entry = buildSemanticIndex(file).entryInfos.find((e) => e.name === name);
+    if (
+      entry &&
+      (entry.form === "function" || entry.form === "function-value" ||
+        entry.form === "class" || entry.form === "class-value")
+    ) {
+      const fnType = entry.node.type;
+      const locNode = entry.node as unknown as LocNode;
+      return {
+        locNode,
+        ...(fnType === "FunctionDeclaration" || fnType === "FunctionExpression" ||
+            fnType === "ArrowFunctionExpression"
+          ? { fnNode: entry.node }
+          : {}),
+      };
     }
   } catch {
     /* loc is best-effort */
