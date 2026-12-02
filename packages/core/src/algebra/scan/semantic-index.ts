@@ -6,12 +6,24 @@
  * ——Abs 仍是唯一类型表示（AGENT.md:9 / kernel-merge.md）。
  *
  * 阶段 0 范围（ADR §10 决议 5）：仅 ESM / CJS 主路径的导出槽与入口形态；
- * namespace、`.ts` 参数属性、完整块级作用域链留阶段 1。经
+ * namespace 体内的入口形态、`.ts` 参数属性留阶段 1。经
  * `@nudojs/core/internal` 供 `check` / service / LSP 只读。
  *
+ * 绑定面（{@link SemanticIndex.symbols} / {@link SemanticIndex.scopes} /
+ * {@link SemanticIndex.occurrences}）与 Babel traverse 的作用域模型同形（见
+ * opensScope）：每个作用域块一条 ScopeInfo，每个绑定一条 SymbolInfo，每个名字
+ * 出现位（声明位 / 引用位 / 私有名）一条 NameOccurrence 并按作用域链解析到
+ * 符号。遍历序 = Babel 遍历序（见 childrenOf），所以出现位序与声明登记序
+ * （{@link SemanticIndex.declarationOrder}）同 Babel 访问器逐一对应——LSP 的
+ * 符号表是这层事实的投影，不再各自做一遍作用域分析。
+ *
  * 入口表（{@link SemanticIndex.entries} / {@link SemanticIndex.entryInfos}）是
- * `check` 入口面的**唯一来源**（阶段 3）：登记序即签名序，形态见
- * {@link EntryForm}。namespace 体不是模块顶层，其内部声明不进入口表。
+ * `check` / service 分析面的**唯一来源**：每项带两个正交事实——产生形态
+ * （{@link EntryForm}）与「是否模块边界入口名」（{@link EntryInfo.exported}）。
+ * 登记序即签名序：pass 1 源码序（函数声明 / 函数值 / 解构绑定 / CJS 槽赋值），
+ * pass 2 按类 / 对象定义序的静态键成员，pass 3 触发序（类完整方法面 / 导出
+ * 对象的 const 计算键 / 匿名默认导出函数 / 具名 CJS 默认类）。namespace 体
+ * 不是模块顶层，其内部声明不进入口表。
  *
  * 与 ADR 的两处实施细化（见 ADR §13 实施记录）：
  * - 缓存用 WeakMap<File, SemanticIndex> 而非修改 parseSource 的 LRU —— 同样
@@ -19,7 +31,7 @@
  * - 解构模式收集与 `scope-collect.ts::collectPatternNames` 同形实现，未直接
  *   import，避免 algebra/scan → exec/transpile 的反向依赖与该模块的加载副作用。
  */
-import type { File, Node } from "@babel/types";
+import { VISITOR_KEYS, type File, type Node } from "@babel/types";
 import { literalConstValuesOf, memberKeyNameOf } from "./member-keys.ts";
 
 export type SymbolId = string & { readonly __brand: "SymbolId" };
@@ -27,9 +39,17 @@ export type NodeId = string & { readonly __brand: "NodeId" };
 export type ExportSlot = string;
 export type EntryId = string;
 
+/**
+ * 绑定的声明种类。函数 / 类声明的名字登记在外层作用域；函数表达式 / 类表达式
+ * 的名字只在自身内部可见，登记在表达式自己的作用域（`functionExpr` /
+ * `classExpr`）。私有成员名是类作用域里的绑定（`private-method` /
+ * `private-property`），名字带 `#`。
+ */
 export type SymbolKind =
   | "const" | "let" | "var" | "param" | "catch" | "loop" | "import" | "reexport"
-  | "function" | "class" | "classExpr" | "method" | "value";
+  | "function" | "functionExpr" | "class" | "classExpr"
+  | "private-method" | "private-property"
+  | "method" | "value";
 
 export interface SymbolInfo {
   readonly id: SymbolId;
@@ -37,6 +57,87 @@ export interface SymbolInfo {
   readonly kind: SymbolKind;
   readonly scopeUid: string;
   readonly declarationStart: number;
+}
+
+/**
+ * 声明位的句法形态（{@link NameOccurrence.binding}）。
+ *
+ * - `name`：标识符就是声明的全部绑定目标（`function f` / `class C` / `const x` /
+ *   形参 `p` / `catch (e)` / import 本地名 / 私有成员名）。
+ * - `pattern`：解构模式里的绑定元素（`const { a: b }` / `[c]` / `{ e: d = 1 }` 的
+ *   d）。
+ * - `shorthand`：解构简写 `{ x }` / `{ x = 1 }`——属性键与绑定同名同位（引用
+ *   这个绑定写的是属性键，改名必须保留键）。键位本身不是出现位，出现位是值
+ *   侧的标识符。
+ */
+export type BindingForm = "name" | "pattern" | "shorthand";
+
+/**
+ * 名字出现位：源码序遍历里每个作为**名字**出现的标识符（绑定名、私有名）。
+ * 属性键、成员访问的非 computed 属性、标签、import / export 说明符的名字侧
+ * 不是名字出现位，不在此列。
+ */
+export interface NameOccurrence {
+  /** 标识符节点；私有名取 `PrivateName.id`（不含 `#`）。 */
+  readonly node: Node;
+  /** 标识符名；私有名带 `#`。 */
+  readonly name: string;
+  /** 出现位所在的作用域（见 {@link SemanticIndex.scopes}）。 */
+  readonly scopeUid: string;
+  /**
+   * 出现位指称的绑定：声明位 = 被声明的符号，引用位 = 按作用域链解析到的
+   * 符号；解析不到（全局名 / 未声明的再导出名）时省略。
+   */
+  readonly symbolId?: SymbolId;
+  /** 声明位的形态；引用位省略。 */
+  readonly binding?: BindingForm;
+  /**
+   * 出现位上下文：父节点的类型与出现位在父节点里的键（根节点下的出现位
+   * 省略）。消费方据此判形态（如赋值目标 `parentKey === "left"`），不必再
+   * 遍历 AST。私有名出现位的两段说的是其 PrivateName 节点的父节点。
+   */
+  readonly parentType?: string;
+  readonly parentKey?: string;
+  /**
+   * 对象字面量简写属性 `{ x }` 的值位：源码上这一段既是属性键又是绑定引用
+   * ⇒ 改绑定时必须保留键（`{ x }` → `{ x: y }`）。解构简写（`const { x } = o`）
+   * 的声明位由 {@link binding} = `"shorthand"` 表达。
+   */
+  readonly shorthand?: true;
+  /** 私有名出现位（`#x`）所在的 PrivateName 节点（含 `#`）；其余出现位省略。 */
+  readonly privateName?: Node;
+}
+
+/** 作用域事实（模块作用域的 uid 是 "m"）。 */
+export interface ScopeInfo {
+  readonly uid: string;
+  /** 外层作用域；模块作用域为 undefined。 */
+  readonly parentUid: string | undefined;
+  /**
+   * 作用域块节点：Program / 函数 / 类 / 块 / catch / 循环 / switch / 静态块 /
+   * namespace 体 / 直接作形参或 catch 形参的解构模式。
+   */
+  readonly block: Node;
+}
+
+/**
+ * 本地导出说明符 `export { local as exported }`（无 source）。导出名与本地
+ * 绑定是两个身份（别名导出时名字不同），这里按源码序给出每个说明符的两面。
+ */
+export interface ExportSpecifierInfo {
+  readonly local: string;
+  /** 导出名（`as` 右侧；字符串导出名取其值）。 */
+  readonly exportedName: string;
+  /** 导出侧节点（Identifier / StringLiteral）。 */
+  readonly exportedNode: Node;
+  /** 说明符节点。 */
+  readonly node: Node;
+  /** 所属的 ExportNamedDeclaration。 */
+  readonly declaration: Node;
+  /** 说明符所在作用域（模块顶层 = "m"）。 */
+  readonly scopeUid: string;
+  /** 声明登记序（与 {@link SemanticIndex.declarationOrder} 同一计数）。 */
+  readonly declarationOrder: number;
 }
 
 export interface MemberTable {
@@ -60,12 +161,30 @@ export type ExportSlotKind =
   | "value" | "type" | "reexport" | "cjs" | "default" | "namespace";
 
 /**
+ * 声明侧的本地绑定名（非空）。带 brand：`ExportSlotInfo.local` 的类型是
+ * `LocalBinding | typeof NO_LOCAL`——要么是一个真实绑定名，要么是「没有本地
+ * 绑定」；判匿名导出只能与 {@link NO_LOCAL} 判等。导出槽不设占位名：模块里
+ * 可以有叫任何名字的真实绑定（`function _default() {}` 是私有函数，不是
+ * `export default {…}` 的导出），消费方不得靠某个名字猜「这是匿名导出」。
+ * brand 只能由本模块的槽登记处铸造（普通 `string` 不可赋值）。
+ */
+export type LocalBinding = string & { readonly __brand: "LocalBinding" };
+
+/**
+ * 导出槽没有声明侧本地绑定时的 `local`：再导出（名字属于目标模块）、匿名默认
+ * 导出（右值是表达式 / 匿名 function / class，没有本地名）。需要本地名的面
+ * （dts 值声明）自己合成一个不与模块绑定撞名的本地名。
+ */
+export const NO_LOCAL = "" as const;
+
+/**
  * 导出槽的声明事实（dts / export / LSP 共用）。
- * `local` 是声明侧名字；再导出与匿名默认导出按 dts 面口径置空。
+ * `local` 是声明侧的本地绑定名；没有本地绑定时是 {@link NO_LOCAL}（再导出、
+ * 匿名默认导出：`export default {…}` / `42` / `create()` / 匿名 function / class）。
  */
 export interface ExportSlotInfo {
   readonly slot: ExportSlot;
-  readonly local: string;
+  readonly local: LocalBinding | typeof NO_LOCAL;
   readonly kind: ExportSlotKind;
   /** 再导出目标模块说明符（仅 kind = "reexport"）。 */
   readonly source?: string;
@@ -83,6 +202,63 @@ export interface CallSiteInfo {
   readonly argCount: number;
 }
 
+/**
+ * 非计算成员访问（`obj.x` / `obj.x()` 里的 `x`）：属性标识符不是名字出现位，
+ * 调用点表（{@link CallSiteInfo}）又没有接收者节点 ⇒ 方法面（同源改名 /
+ * 命名空间成员的引用位）单独要这一份事实。计算成员（`obj[k]`）不是静态名字，不记。
+ */
+export interface MemberAccessInfo {
+  /** 属性标识符节点（改名的编辑位）。 */
+  readonly property: Node;
+  readonly name: string;
+  /** 接收者表达式节点（`Identifier` / `ThisExpression` / `NewExpression` / 链式成员访问…）。 */
+  readonly object: Node | undefined;
+  /** 接收者是裸标识符时的名字（`obj.x` → `obj`；`this.x` / `f().x` 省略）。 */
+  readonly objectName: string | undefined;
+  readonly optional: boolean;
+  /** 成员访问所在作用域的 uid（判定 `this` 的所属类等）。 */
+  readonly scopeUid: string;
+  readonly start: number;
+}
+
+/**
+ * 归属（类 / 对象字面量）的一个成员：键节点 + static / 方法身份。
+ * `isMethod` 是「这个方法键可被方法面改名」的判据（对象字面量的 `{ m: fn }`
+ * 也算；简写 / 计算键 / 非标识符键不进表）。
+ */
+export interface OwnerMemberFact {
+  readonly name: string;
+  readonly key: Node;
+  readonly isStatic: boolean;
+  readonly isMethod: boolean;
+}
+
+/**
+ * 文件内的一个方法归属（类声明 / 类表达式 / 绑定到名字的对象字面量）。
+ * 同名同种类的归属按名字合并（与 LSP 旧 `collectMethodOwners` 的
+ * `${kind}:${name}` 键一致），成员按源码序追加。
+ */
+export interface OwnerFact {
+  readonly kind: "class" | "object";
+  readonly name: string;
+  readonly members: readonly OwnerMemberFact[];
+}
+
+/** 对象字面量的归属名：`const o = {…}` / `o = {…}` 的裸标识符绑定；匿名 → undefined。 */
+function objectLiteralOwnerNameOf(parent: AnyNode | undefined): string | undefined {
+  if (!parent) return undefined;
+  if (parent.type === "VariableDeclarator") {
+    const id = parent.id;
+    if (isNode(id) && id.type === "Identifier") return nameOf(id);
+    return undefined;
+  }
+  if (parent.type === "AssignmentExpression") {
+    const left = parent.left;
+    if (isNode(left) && left.type === "Identifier") return nameOf(left);
+  }
+  return undefined;
+}
+
 export type LexicalKind = "string" | "template" | "regex" | "comment";
 
 export interface LexicalSpan {
@@ -92,15 +268,14 @@ export interface LexicalSpan {
 }
 
 /**
- * 入口表单项的产生形态。
+ * 入口表单项的产生形态：入口值以哪种构造被哪条登记规则收录。
  *
- * 不在 {@link SUPPLEMENTARY_ENTRY_FORMS} 里的形态，与旧函数普查面
- * （`listTopFunctions` / `listClassEntryNames`）的触发器一一对应：这些名字
- * 旧普查面同样登记。索引独有的规则单列——`check` 据此派生 `addedNames`
- * （只在签名面可见、不进 L1 执法的导出槽形态）。
+ * 形态只描述产生方式，**不表达执法口径**——「是否导出」是独立事实
+ * （{@link EntryInfo.exported}），消费方不得由形态反推。成员键的写法（标识符 /
+ * 字符串 / 数字 / 无表达式的模板字面量 / 绑定到字面量 const 的计算键）也不
+ * 进形态：同一产生规则下键的写法不改变入口的种类，需要时读节点。
  */
 export type EntryForm =
-  // —— 旧普查面同样登记 ——
   /** 模块顶层的具名函数声明（含 `export function f` / `export default function f`）。 */
   | "function"
   /** 顶层标识符绑定到函数值（`const f = () => {…}` / `const f = function g() {…}`；声明种类、导出与否不限）。 */
@@ -109,66 +284,75 @@ export type EntryForm =
   | "default-function"
   /**
    * 顶层表达式语句里的 CJS 出口槽直挂函数值：`module.exports = fn` ⇒ 槽名
-   * default 或具名函数表达式的内层名；`exports.x = fn` ⇒ 槽名。
+   * default 或具名函数表达式的内层名；`exports.x = fn` ⇒ 槽名。赋值链
+   * （`module.exports = internals.clone = fn`）的出口槽拿到的是链的值 ⇒ 同样
+   * 登记（default）；链上不是出口槽的目标（internals.clone）不登记。
    */
   | "cjs-function"
   /**
-   * 旧类入口面登记的导出类名：`export class C` / `export default class C` /
+   * 以类声明名导出的类：`export class C` / `export default class C` /
    * `export const C = class {…}` / `export { C }` / `export default C`（本地类
    * 声明）/ `module.exports = class {…}` ⇒ default。
    */
   | "class"
-  /** 旧函数普查面登记的类方法（`C.m`；含实例导出 `export const svc = new Svc()` 与继承方法）。 */
+  /**
+   * 方法面经类方法触发器登记的类方法（`C.m`）。触发器：导出类声明、
+   * `export const C = class {…}`、实例导出 `export const svc = new Svc()`、
+   * `export { C }`、`export default C`；方法集含计算键、TSDeclareMethod 与
+   * 沿 superClass 链的继承方法。
+   */
   | "class-method"
   /**
    * 随声明直接导出的对象字面量的可调用成员：`export const api = {…}` /
-   * 顶层表达式语句 `module.exports = {…}`。
+   * 顶层表达式语句 `module.exports = {…}`（含 const 计算键成员）。
    */
   | "object-member"
-  // —— 索引独有（旧普查面不登记） ——
   /**
-   * 旧普查面不登记的 CJS 出口槽：`exports.greet = boom`（右值是标识符，
-   * BUG-002）；不在顶层表达式语句位置的槽赋值（`if (c) exports.x = fn`）。
+   * CJS 出口槽的别名入口：`exports.greet = boom`（右值是模块级标识符，公共
+   * 入口名是槽名 greet，BUG-002）；以及不在顶层表达式语句位置的槽赋值
+   * （`if (c) exports.x = fn`）。节点是赋值右值。
    */
   | "cjs-slot"
   /**
-   * 旧类入口面不登记的类名：匿名默认导出类（default）、经说明符 / 默认标识符
+   * 按值到达模块边界的类：匿名默认导出类（default）、经说明符 / 默认标识符
    * 导出的类表达式、`module.exports = C`、`exports.C = class`、具名
    * `module.exports = class C` 的 C。
    */
   | "class-value"
-  /** `class-value` 类的方法（`default.m` / `C.m`）。 */
+  /**
+   * `class-value` 类的方法面（`default.m` / `C.m`）：own 成员（含计算键、
+   * TSDeclareMethod）与沿 superClass 链的继承方法。
+   */
   | "class-value-method"
-  /** 解构模式绑定到函数值（`const { a } = { a: () => 1 }` / `const [f] = [() => 1]`）。 */
+  /**
+   * 解构模式绑定到函数值（`const { a } = { a: () => 1 }` / `const [f] = [() => 1]`）；
+   * 名字是绑定名，节点是绑定到的函数值。
+   */
   | "destructured"
   /**
    * 对象字面量不是随声明导出时的可调用成员：`export default {…}` /
    * `export { api }` / `export default api`。
    */
   | "object-member-indirect"
-  /** BUG-358：`export const api = {…}` 里与模块级绑定同名的成员键（旧普查面跳过）。 */
-  | "object-member-collision"
-  /** 无表达式的模板字面量键（BUG-004：旧键提取只认 Identifier / 字符串 / 数字）。 */
-  | "template-key";
-
-/** 索引独有的入口形态（见 {@link EntryForm}）。 */
-export const SUPPLEMENTARY_ENTRY_FORMS: ReadonlySet<EntryForm> = new Set<EntryForm>([
-  "cjs-slot",
-  "class-value",
-  "class-value-method",
-  "destructured",
-  "object-member-indirect",
-  "object-member-collision",
-  "template-key",
-]);
+  /** 随声明导出的对象里与模块级绑定同名的成员键（BUG-358）。 */
+  | "object-member-collision";
 
 /** 入口表单项。 */
 export interface EntryInfo {
   readonly name: EntryId;
   readonly form: EntryForm;
   /**
-   * 入口值的声明节点（函数 / 类 / 对象成员 / 赋值右值；类方法为方法成员节点，
-   * 同名静态 / 实例并存时取实例；解构绑定取初始化式整体）。
+   * 导出可达事实（必填；登记点计算）：这个名字是模块边界的入口名——ESM 导出
+   * 名、default、CJS 出口槽、导出类的方法、导出对象的成员。本地绑定经别名
+   * 到达也算（`export { f as g }` 的 f、`export default f` 的 f、
+   * `module.exports = f` 的 f）。顶层未导出的函数声明 / 函数值 / 解构绑定
+   * 为 false；被别名槽指向的本地函数（`exports.greet = boom` 的 boom）也是
+   * false——它在边界上的入口名是 greet（自己的别名入口项）。
+   */
+  readonly exported: boolean;
+  /**
+   * 入口值的声明节点：函数声明 / 函数值（含解构绑定到的函数值、槽赋值右值）/
+   * 类 / 对象成员；类方法为方法成员节点，同名静态 / 实例并存时取实例。
    */
   readonly node: Node;
   /** 承载该入口的模块顶层语句（Program.body 的直接子节点）。 */
@@ -177,7 +361,7 @@ export interface EntryInfo {
 
 export interface SemanticIndex {
   readonly symbols: ReadonlyMap<SymbolId, SymbolInfo>;
-  /** NodeId = `${scopeUid}@${start}`；每个 Identifier 引用 → 绑定身份。 */
+  /** NodeId = `${scopeUid}@${start}`；每个名字引用位（含私有名）→ 绑定身份。 */
   readonly refs: ReadonlyMap<NodeId, SymbolId>;
   /** 便利查询：源码 offset → 绑定身份（与 refs 同源，不是第二份事实）。 */
   readonly refByOffset: ReadonlyMap<number, SymbolId>;
@@ -188,13 +372,76 @@ export interface SemanticIndex {
   readonly imports: ReadonlyMap<string, ImportBindingInfo>;
   /** 每个符号 id 的声明节点（synthetic 导出槽取对应说明符节点）。 */
   readonly declarations: ReadonlyMap<SymbolId, Node>;
+  /**
+   * `VariableDeclarator` 声明的符号 → 该**声明符**节点（`declarations` 只存
+   * 绑定目标标识符，判不出初值形态）。其余声明种类（函数 / 类 / 形参 / catch /
+   * 循环 / import / 私有成员）不在表里。解构声明的每个绑定都映射到同一个声明符。
+   */
+  readonly declarationInits: ReadonlyMap<SymbolId, Node>;
+  /**
+   * 声明登记序：符号 → 序号。序号按**作出声明的节点**（函数 / 方法、变量声明符、
+   * catch、循环头、import、类、私有成员）的遍历序分配，同一节点声明的名字相邻
+   * 且按声明位序（函数名 → 形参、声明符的全部解构绑定）。与本地导出说明符的
+   * {@link ExportSpecifierInfo.declarationOrder} 是同一计数。
+   */
+  readonly declarationOrder: ReadonlyMap<SymbolId, number>;
+  /** 作用域表：uid → 作用域块（模块作用域是 "m"）。 */
+  readonly scopes: ReadonlyMap<string, ScopeInfo>;
+  /**
+   * 绑定表：作用域 uid → 名字 → 该作用域里以这个名字声明的全部符号（登记序；
+   * 重复 `var` 各占一条）。只有真实声明（{@link SymbolInfo} 里源码级的种类）
+   * 进表：入口面 / 导出槽的 synthetic 符号不是绑定。`has(name)` 即「该作用域
+   * 自己声明了 name」，按 {@link ScopeInfo.parentUid} 上溯即作用域链解析。
+   */
+  readonly scopeBindings: ReadonlyMap<string, ReadonlyMap<string, readonly SymbolId[]>>;
+  /** 名字出现位（遍历序）。 */
+  readonly occurrences: readonly NameOccurrence[];
+  /** 本地导出说明符（遍历序）。 */
+  readonly exportSpecifiers: readonly ExportSpecifierInfo[];
   /** 入口表的名字投影（= `entryInfos.map(e => e.name)`；登记序）。 */
   readonly entries: readonly EntryId[];
   /** 入口表单项（登记序，名字唯一）。`check` 的入口面只读这里。 */
   readonly entryInfos: readonly EntryInfo[];
+  /**
+   * 导出可达对象 / 类上键不能静态定名的可调用成员（见 UnnamedExportMember）：
+   * 没有入口名 ⇒ 不在入口表里。索引显式列出，消费面不得静默丢。
+   */
+  readonly unnamedExportMembers: readonly UnnamedExportMember[];
+  /**
+   * CJS 对象字面量导出的可调用成员键：顶层表达式语句 `module.exports = {…}`
+   * 的最终成员（spread 展开后 last-wins）里可调用的键，含 const 计算键；
+   * 首次出现序。
+   *
+   * 这是导出面的**形状事实**，不参与入口表的名字去重：成员键与模块级绑定
+   * 同名时（`function greet(){}; module.exports = { greet }`）入口表里只有
+   * 一项，这里仍有这个键。入口值按名求值（`cjs-member` 调用形态）与求值面
+   * 的成员派发都只读这里——它们问的是「这个名字是不是导出对象上的成员」，
+   * 与它是否另有一条入口登记无关。
+   */
+  readonly cjsObjectExportMembers: readonly string[];
+  /**
+   * 导出可达对象字面量的**最终成员键**（全部值，不只可调用成员）：对象符号 →
+   * 键（spread 展开后 last-wins，首次出现序）。
+   *
+   * 入口表与 `cjsObjectExportMembers` 只收可调用成员（入口按名登记、有签名、
+   * 做 L2）；这里收每个**有值**的成员——数据属性 / 方法，访问器不是值 ⇒ 不收
+   * （BUG-996 口径）。键的定名口径同入口表：静态键 ∪ 绑定到顶层字面量 const
+   * 的计算键（`entryKeyOf`）；定不出名的成员不在这里（可调用的见
+   * `unnamedExportMembers`）。导出名表（`localNamedExports`）据此登记非可调用
+   * 成员键——check 的入口环境同名绑定合并要它们——不再另写一份对象扫描。
+   */
+  readonly exportedObjectMembers: ReadonlyMap<SymbolId, readonly string[]>;
   readonly members: ReadonlyMap<SymbolId, MemberTable>;
   /** 类成员名 → 声明节点（dts 类面迁移用的只读成员事实）。 */
   readonly memberNodes: ReadonlyMap<SymbolId, ReadonlyMap<string, Node>>;
+  /**
+   * 模块顶层类（按名字 → 类节点 ClassDeclaration / ClassExpression）：类声明或
+   * 绑定到类表达式的标识符，导出与否不限；匿名 `export default class {…}` 以
+   * 槽名 default 在表里。块内 `var C = class {…}` 的 C 按 var 作用域判，与顶层
+   * 同在表里。入口面的类节点查找（构造器形参、方法静态判定、实例桥、继承方法）
+   * 只读这里，不再各自遍历 Program.body。
+   */
+  readonly moduleClasses: ReadonlyMap<string, Node>;
   /** 类声明节点 start → owner SymbolId。 */
   readonly classNodeIds: ReadonlyMap<number, SymbolId>;
   /** owner SymbolId → 类体成员节点（源码序，含构造器 / 索引签名 / 静态块）。 */
@@ -203,6 +450,13 @@ export interface SemanticIndex {
   readonly namespaceBodyNodes: ReadonlyMap<number, readonly Node[]>;
   readonly spans: readonly LexicalSpan[];
   readonly calls: readonly CallSiteInfo[];
+  /** 非计算成员访问（含调用接收者里的成员属性），源码序。 */
+  readonly memberAccesses: readonly MemberAccessInfo[];
+  /**
+   * 方法归属表：`${kind}:${name}` → 归属及其成员（类 + 绑定到名字的对象字面量，
+   * 含函数体内的局部类）。方法面的同源判定 / 同名冲突判定用。
+   */
+  readonly ownerFacts: ReadonlyMap<string, OwnerFact>;
 }
 
 type AnyNode = {
@@ -227,6 +481,39 @@ const MEMBER_KEY_PARENTS = new Set([
   "MethodDefinition", "ClassProperty", "PropertyDefinition", "ClassAccessorProperty",
 ]);
 
+const CLASS_TYPES = new Set(["ClassDeclaration", "ClassExpression"]);
+/** 带形参的成员（键 / 装饰器在外层作用域求值，见 usesParentScope）。 */
+const METHOD_TYPES = new Set(["ObjectMethod", "ClassMethod", "ClassPrivateMethod"]);
+const FOR_TYPES = new Set(["ForStatement", "ForInStatement", "ForOfStatement"]);
+/** 解构模式；直接作形参 / catch 形参时自身是作用域（模式里的默认值在该模式内求值）。 */
+const PATTERN_TYPES = new Set(["ObjectPattern", "ArrayPattern", "AssignmentPattern"]);
+/** Babel traverse 里恒开作用域的节点（函数 / 类见上；块语句与形参模式有条件，见 opensScope）。 */
+const SCOPE_TYPES = new Set([
+  ...FUNCTION_TYPES, ...CLASS_TYPES, ...FOR_TYPES,
+  "CatchClause", "WhileStatement", "DoWhileStatement", "SwitchStatement", "StaticBlock", "TSModuleBlock",
+]);
+/**
+ * 入口面的边界：进入函数 / 块 / catch / 循环后不再是模块顶层。类、switch、
+ * 静态块、namespace 体、形参模式虽然开作用域，对入口面是透明的（它们体内的
+ * 声明仍以裸名到达模块边界）。
+ */
+const MODULE_BOUNDARY_TYPES = new Set([
+  ...FUNCTION_TYPES, ...FOR_TYPES, "BlockStatement", "CatchClause",
+]);
+/** 私有成员声明 → 符号种类（key 是 PrivateName 时才登记）。 */
+const PRIVATE_MEMBER_KINDS = new Map<string, SymbolKind>([
+  ["ClassPrivateMethod", "private-method"],
+  ["ClassPrivateProperty", "private-property"],
+  ["ClassAccessorProperty", "private-property"],
+]);
+/** 成员键的宿主：非 computed 的键是属性名，不是名字出现位。 */
+const MEMBER_KEY_TYPES = new Set([
+  ...MEMBER_KEY_PARENTS, "ClassPrivateProperty", "TSDeclareMethod",
+]);
+const IMPORT_SPECIFIER_TYPES = new Set([
+  "ImportSpecifier", "ImportDefaultSpecifier", "ImportNamespaceSpecifier",
+]);
+
 function isNode(v: unknown): v is AnyNode {
   return typeof v === "object" && v !== null && typeof (v as { type?: unknown }).type === "string";
 }
@@ -244,16 +531,29 @@ function nameOf(n: AnyNode | undefined): string | undefined {
   return typeof v === "string" ? v : undefined;
 }
 
+/**
+ * 子节点序 = Babel 遍历序：先按 `VISITOR_KEYS[type]` 的键序，其后是 Babel 未
+ * 登记、但持有节点的键（保持覆盖面是 Babel 的超集）。遍历序是事实序：名字
+ * 出现位（{@link SemanticIndex.occurrences}）与声明登记序都按它给出，所以不能
+ * 依赖对象键序（`SwitchCase` 的键序是 consequent 在前，Babel 先访问 test）。
+ */
 function childrenOf(n: AnyNode): Array<{ key: string; node: AnyNode }> {
   const out: Array<{ key: string; node: AnyNode }> = [];
-  for (const key of Object.keys(n)) {
-    if (SKIP_KEYS.has(key)) continue;
+  const push = (key: string): void => {
+    if (SKIP_KEYS.has(key)) return;
     const v = n[key];
     if (Array.isArray(v)) {
       for (const item of v) if (isNode(item)) out.push({ key, node: item });
     } else if (isNode(v)) {
       out.push({ key, node: v });
     }
+  };
+  const listed: readonly string[] | undefined =
+    (VISITOR_KEYS as Record<string, readonly string[] | undefined>)[n.type ?? ""];
+  if (listed) for (const key of listed) push(key);
+  for (const key of Object.keys(n)) {
+    if (listed?.includes(key)) continue;
+    push(key);
   }
   return out;
 }
@@ -286,39 +586,142 @@ interface BindingName {
   node: AnyNode;
 }
 
-/** 与 scope-collect.ts::collectPatternNames 同形（见文件头「实施细化」）。 */
-function bindingNamesOf(raw: unknown, out: BindingName[]): void {
+/** 带声明形态的绑定（符号面登记用）。 */
+type FormedBindingName = BindingName & { form: BindingForm };
+
+/** 解构绑定到函数值的一项：绑定名 + 函数值节点。 */
+interface FunctionBinding {
+  name: string;
+  node: AnyNode;
+}
+
+/**
+ * 与 scope-collect.ts::collectPatternNames 同形（见文件头「实施细化」）。
+ * 每项都带声明形态 `form`：直接作绑定目标的标识符取调用方给的形态（声明名 /
+ * 形参名 = `name`，解构元素 = `pattern` / `shorthand`），进到模式内部后按元素
+ * 重判。入口面只要名字，按基类型 {@link BindingName} 收。
+ */
+function bindingNamesOf(raw: unknown, out: BindingName[], form: BindingForm = "pattern"): void {
+  const formed = out as FormedBindingName[];
   if (!isNode(raw)) return;
   if (raw.type === "Identifier") {
     const n = nameOf(raw);
-    if (n) out.push({ name: n, node: raw });
+    if (n) formed.push({ name: n, node: raw, form });
     return;
   }
   if (raw.type === "RestElement") {
-    bindingNamesOf(raw.argument, out);
+    bindingNamesOf(raw.argument, out, form);
     return;
   }
   if (raw.type === "AssignmentPattern") {
-    bindingNamesOf(raw.left, out);
+    bindingNamesOf(raw.left, out, form);
     return;
   }
   if (raw.type === "ObjectPattern" && Array.isArray(raw.properties)) {
     for (const p of raw.properties) {
       if (!isNode(p)) continue;
-      if (p.type === "RestElement") bindingNamesOf(p.argument, out);
-      else bindingNamesOf(p.value, out);
+      if (p.type === "RestElement") {
+        bindingNamesOf(p.argument, out, "pattern");
+        continue;
+      }
+      const value = isNode(p.value) ? p.value : undefined;
+      // 简写 `{ x }`：键与值同名，值位的标识符就是绑定（babel 8 里键 / 值是同
+      // 一段源码的两个节点，只按 `shorthand` 标志判，不比较节点身份）
+      bindingNamesOf(value, out, p.shorthand === true ? "shorthand" : "pattern");
     }
     return;
   }
   if (raw.type === "ArrayPattern" && Array.isArray(raw.elements)) {
-    for (const e of raw.elements) bindingNamesOf(e, out);
+    for (const e of raw.elements) bindingNamesOf(e, out, "pattern");
   }
+}
+
+/**
+ * 标识符是不是**名字出现位**（绑定名 / 引用）：属性键、成员访问的非 computed
+ * 属性、标签、import / export 说明符的外部名一侧、`new.target` / `import.meta`
+ * 的两段都不是。
+ */
+function isNameOccurrence(
+  self: AnyNode, parent: AnyNode | undefined, parentType: string, parentKey: string,
+): boolean {
+  if (parentKey === "label") return false;
+  if (!parent) return true;
+  if (parentType === "MemberExpression" || parentType === "OptionalMemberExpression") {
+    return !(parentKey === "property" && parent.computed !== true);
+  }
+  if (parentKey === "key" && MEMBER_KEY_TYPES.has(parentType)) {
+    // 简写 `{ x }`：键位不是名字出现位，按值位（绑定 / 引用）记一次
+    return parent.computed === true ||
+      (parentType === "ObjectProperty" && parent.shorthand === true && parent.value === self);
+  }
+  if (parentType === "ExportSpecifier" || IMPORT_SPECIFIER_TYPES.has(parentType)) {
+    return parentKey === "local";
+  }
+  if (parentType === "MetaProperty") return false;
+  return true;
+}
+
+/**
+ * 节点是否开启作用域（与 Babel traverse 的 scope 模型同形）：
+ * - 函数、类、catch、循环、while / do-while、switch、静态块、namespace 体恒开；
+ * - 块语句只在**不**直接挂在函数 / catch 下时才开：函数体、catch 体的声明属于
+ *   函数 / catch 自己的作用域；
+ * - 解构模式只在直接作形参 / catch 形参时才开。
+ */
+function opensScope(type: string, parentType: string): boolean {
+  if (SCOPE_TYPES.has(type)) return true;
+  if (type === "BlockStatement") {
+    return !FUNCTION_TYPES.has(parentType) && parentType !== "CatchClause";
+  }
+  return PATTERN_TYPES.has(type) && (FUNCTION_TYPES.has(parentType) || parentType === "CatchClause");
+}
+
+/**
+ * 子节点是否在节点的**外层**作用域里：函数 / 类声明的名字（`function f` 的 f
+ * 绑在外层，而函数表达式 / 类表达式的名字绑在自身作用域）、方法键 / 方法装饰器
+ * （方法自己开作用域是为形参，`obj.method` 的名字不进方法作用域）与 switch 的
+ * 判别式。
+ */
+function usesParentScope(parentType: string, parentKey: string): boolean {
+  if ((parentType === "FunctionDeclaration" || parentType === "ClassDeclaration") && parentKey === "id") {
+    return true;
+  }
+  if (METHOD_TYPES.has(parentType)) return parentKey === "key" || parentKey === "decorators";
+  return parentType === "SwitchStatement" && parentKey === "discriminant";
+}
+
+/** 名字出现位的上下文（见 {@link NameOccurrence} 的 parentType / privateName）。 */
+interface OccurrenceContext {
+  parentType: string;
+  parentKey: string;
+  /** 父节点；根节点下省略。 */
+  parent?: AnyNode;
+  /** 私有名出现位所在的 PrivateName 节点（含 `#`）。 */
+  privateName?: AnyNode;
 }
 
 interface Frame {
   readonly uid: string;
   readonly parent: Frame | undefined;
+  /**
+   * 最近的 var 作用域（函数 / 模块 / 静态块 / namespace 体；见 opensVarScope）：
+   * `var` 声明与 `for (var …)` 头的绑定登记在它里面，与文本位置无关（提升）。
+   * 块 / 循环 / switch / catch 自己不开 var 作用域，它们的 frame 指向外层那一个。
+   */
+  varScope: Frame;
   readonly bindings: Map<string, SymbolId>;
+  /** 自模块顶层起未进入函数 / 块 / catch / 循环（见 MODULE_BOUNDARY_TYPES）：入口面只收这一层的声明。 */
+  readonly moduleLevel: boolean;
+}
+
+/**
+ * `var` 的作用域边界（JS：var 是函数作用域）：函数、类体（var 只能出现在它
+ * 内部的函数 / 静态块里）、静态块、namespace 体。块语句 / 循环 / switch /
+ * catch 不算——它们里面的 var 属于外层函数（模块）。
+ */
+function opensVarScope(type: string): boolean {
+  return FUNCTION_TYPES.has(type) || CLASS_TYPES.has(type) || type === "StaticBlock" ||
+    type === "TSModuleBlock";
 }
 
 /**
@@ -353,6 +756,16 @@ function isFunctionValue(raw: unknown): boolean {
   if (!isNode(raw)) return false;
   return raw.type === "FunctionExpression" || raw.type === "ArrowFunctionExpression" ||
     raw.type === "ObjectMethod" || raw.type === "ClassMethod";
+}
+
+/**
+ * 赋值链的值：`module.exports = internals.clone = fn` 的每个链环运行时拿到的
+ * 都是 fn ⇒ 出口槽的右值沿 `right` 下行到第一个不是赋值表达式的节点。
+ */
+function assignedValueOf(right: AnyNode | undefined): AnyNode | undefined {
+  let cur = right;
+  while (cur?.type === "AssignmentExpression") cur = isNode(cur.right) ? cur.right : undefined;
+  return cur;
 }
 
 /** 超类的本地名（`extends Base`）；namespace 限定 / 表达式 ⇒ undefined。 */
@@ -414,10 +827,23 @@ interface ClassDef {
   direct: boolean;
   /** 声明在 namespace 体内 ⇒ 不是模块入口。 */
   inNamespace: boolean;
-  /** 旧类入口面登记该类名（`class` 形态；否则 `class-value`）。 */
-  nameListed: boolean;
-  /** 旧函数普查面的类方法触发器命中 ⇒ own 方法键是 `class-method` 形态。 */
-  methodsListed: boolean;
+  /** 类名登记为 `class` 形态（以类声明名导出）；否则 `class-value`。 */
+  classFormName: boolean;
+  /**
+   * 类方法触发器命中 ⇒ own 方法键登记为 `class-method`，完整方法面（计算键 +
+   * 继承方法）在 pass 3 按触发序登记；未命中 ⇒ 完整方法面在 pass 2 直接登记
+   * 为 `class-value-method`。
+   */
+  methodsTriggered: boolean;
+  /**
+   * 类绑定按入口面规则是**模块顶层**（`class C {}` / 顶层或块内 `var C = class`
+   * / export 声明里的类）：进「模块顶层类表」（{@link SemanticIndex.moduleClasses}），
+   * 解析超类、`export { C }` 触发、入口面的类节点查找都按它。块内 let / const 的
+   * 类表达式、CJS 槽赋值的类（`exports.C = class`，没有模块作用域绑定名）不在表里。
+   */
+  moduleLevel: boolean;
+  /** 类声明在 export 声明里（`export class` / `export default class` / `export const C = class`）⇒ 不是本地类。 */
+  declaredExport: boolean;
 }
 
 /** 对象字面量成为导出的方式（决定成员键的入口形态）。 */
@@ -433,7 +859,9 @@ type ObjectDefKind =
 
 interface ObjectDef {
   symbolId: SymbolId;
-  /** 可调用成员（静态键口径；BUG-385 的计算键由 census 补位）。 */
+  /** 对象字面量节点（键不能静态定名的成员从这里查，见 unnamedExportMembers）。 */
+  obj: AnyNode;
+  /** 可调用成员（静态键口径；BUG-385 的 const 计算键成员在 pass 3 补齐）。 */
   members: MemberRef[];
   direct: boolean;
   kind: ObjectDefKind;
@@ -444,12 +872,27 @@ interface ObjectDef {
 }
 
 /**
- * 旧函数普查面的补位步骤（按其登记顺序回放）：索引的 walk + pass 2 只发
- * 静态键能定名的 own 成员；旧普查面还登记的（继承方法、BUG-385 计算键、
- * TSDeclareMethod、匿名默认导出函数声明、具名 CJS 默认类的 default 槽）
- * 在这里按**旧顺序**补齐——登记序即签名序，顺序也必须一致。
+ * 导出可达对象 / 类上**键不能静态定名**的可调用成员。入口表按名登记，这些
+ * 成员没有入口名 ⇒ 不在入口表里（没有签名、不做 L2）。索引显式记下它们，
+ * check / 分析面据此上屏 `nudo:unnamed-entry`——不静默丢。
  */
-type CensusStep =
+export interface UnnamedExportMember {
+  /** 可调用成员节点：ObjectProperty（值是函数）/ ObjectMethod / 类方法 / 槽赋值的函数右值。 */
+  readonly node: Node;
+  /** 键节点（计算键的表达式）。 */
+  readonly keyNode: Node;
+  /** 所属导出槽名：对象 / 类到达模块边界的名字（`module.exports` / `export default` ⇒ default；`exports[k] = fn` ⇒ exports）。 */
+  readonly owner: string;
+}
+
+/**
+ * pass 3 的登记计划（只定形态与顺序）。walk 与 pass 2 只登记静态键能定名的
+ * own 成员；需要「完整口径」的登记——触发器名单里的类方法面（继承方法、
+ * BUG-385 计算键、TSDeclareMethod）、随声明导出对象的 const 计算键成员、
+ * 匿名默认导出函数声明、具名 CJS 默认类的 default 槽——按这里的顺序在
+ * pass 2 之后补齐。登记序 = 签名序，顺序本身是契约。
+ */
+type DeferredStep =
   | { kind: "class"; def: ClassDef }
   | { kind: "object"; obj: AnyNode; esm: boolean; stmt: AnyNode }
   | { kind: "default-function"; node: AnyNode; stmt: AnyNode }
@@ -463,6 +906,8 @@ function buildIndex(file: File): SemanticIndex {
   const exportSlotInfos = new Map<ExportSlot, ExportSlotInfo>();
   const imports = new Map<string, ImportBindingInfo>();
   const declarations = new Map<SymbolId, Node>();
+  /** 见 {@link SemanticIndex.declarationInits}（VariableDeclarator 的绑定 → 声明符）。 */
+  const declarationInits = new Map<SymbolId, Node>();
   const members = new Map<SymbolId, MemberTable>();
   const memberNodes = new Map<SymbolId, ReadonlyMap<string, Node>>();
   const classNodeIds = new Map<number, SymbolId>();
@@ -470,36 +915,84 @@ function buildIndex(file: File): SemanticIndex {
   const namespaceBodyNodes = new Map<number, readonly Node[]>();
   const spans: LexicalSpan[] = [];
   const calls: CallSiteInfo[] = [];
+  /** 见 {@link SemanticIndex.memberAccesses}。 */
+  const memberAccesses: MemberAccessInfo[] = [];
+  /**
+   * F5 的原始登记，源码序（遍历后统一建表：对象属性值的 Identifier 要靠绑定
+   * 解析）。源码序 = 归属表的插入序，与旧 LSP `collectMethodOwners` 的遍历序
+   * 一致（同一名字的定义位顺序会进入 references 结果）。
+   */
+  const ownerNodes: Array<{
+    kind: "class" | "object";
+    node: AnyNode;
+    name?: string;
+    frame?: Frame;
+  }> = [];
   const entryInfos: EntryInfo[] = [];
   const entryAt = new Map<string, number>();
   const classDefs: ClassDef[] = [];
-  /** 类节点 → 定义（同一类节点只登记一次；旧普查面的触发器按节点回查）。 */
+  /** 类节点 → 定义（同一类节点只登记一次；类方法触发器按节点回查）。 */
   const classDefByNode = new WeakMap<AnyNode, ClassDef>();
   const objectDefs: ObjectDef[] = [];
-  const declNodes = new WeakSet<object>();
+  /** 见 {@link SemanticIndex.cjsObjectExportMembers}（pass 2 / pass 3 登记 CJS 对象成员时写入）。 */
+  const cjsObjectExportMembers: string[] = [];
+  /** 见 {@link SemanticIndex.exportedObjectMembers}（pass 2 登记 CJS / 导出对象时写入）。 */
+  const exportedObjectMembers = new Map<SymbolId, readonly string[]>();
+  /** 顶层语句位置赋值链的链内环（见 walk 的 AssignmentExpression 分支）。 */
+  const chainLinks = new WeakSet<AnyNode>();
+  /** 声明位标识符 → 符号（声明位不进 refs；出现位带声明形态）。 */
+  const declaredIds = new WeakMap<AnyNode, SymbolId>();
+  const bindingForms = new WeakMap<AnyNode, BindingForm>();
+  /** 见 {@link SemanticIndex.declarationOrder}；本地导出说明符共用同一计数。 */
+  const declarationOrder = new Map<SymbolId, number>();
+  let declarationCounter = 0;
+  const scopes = new Map<string, ScopeInfo>();
+  /** 见 {@link SemanticIndex.scopeBindings}（declare 是唯一写入点）。 */
+  const scopeBindings = new Map<string, Map<string, SymbolId[]>>();
+  const occurrences: NameOccurrence[] = [];
+  const exportSpecifiers: ExportSpecifierInfo[] = [];
   const seenDefs = new Set<string>();
-  const root: Frame = { uid: "m", parent: undefined, bindings: new Map() };
-
   const rootNode = file as unknown as AnyNode;
+  const root: Frame = {
+    uid: "m", parent: undefined, varScope: undefined as unknown as Frame,
+    bindings: new Map(), moduleLevel: true,
+  };
+  root.varScope = root;
+  const programNode = (rootNode as { program?: AnyNode }).program ?? rootNode;
+  scopes.set(root.uid, {
+    uid: root.uid, parentUid: undefined, block: programNode as unknown as Node,
+  });
+
   /**
    * 当前所在的模块顶层语句（Program.body 的直接子节点）与 namespace 嵌套
-   * 深度：入口表项的 `stmt` 取前者；namespace 体不建 frame（阶段 1 范围），
-   * 其内部声明不得以裸名进入口表——引擎解析不到 `N.f` 的裸名 `f`，只会
+   * 深度：入口表项的 `stmt` 取前者；namespace 体内的声明不得以裸名进入口表
+   * （即便它对模块顶层是绑定可见的）——引擎解析不到 `N.f` 的裸名 `f`，只会
    * 产出假 `nudo:opaque-result`，或顶掉同名顶层函数。
    */
   let topStmt: AnyNode = rootNode;
   let namespaceDepth = 0;
   const programBody = (rootNode as { program?: { body?: AnyNode[] } }).program?.body ?? [];
-  /** 顶层 `const k = "dyn"`（BUG-385：旧普查面据此给计算键 `[k]` 定名）。 */
+  /** 顶层 `const k = "dyn"`（BUG-385：据此给计算键 `[k]` 定名）。 */
   const literalConsts = literalConstValuesOf(programBody as unknown as Node[]);
   /** 索引口径的成员键：静态键（见 staticKeyOf）；计算键 `[k]` 不解析。 */
   const staticObjectKeyOf = (p: AnyNode): string | undefined =>
     staticKeyOf(p.key, p.computed === true);
   /**
-   * 旧普查面口径的成员键（`memberKeyNameOf`）：不认模板字面量键，但认绑定
-   * 到顶层字面量 const 的计算键。
+   * 完整口径的成员键（`memberKeyNameOf`）：不认模板字面量键，但认绑定到
+   * 顶层字面量 const 的计算键。
    */
-  const censusObjectKeyOf = (p: AnyNode): string | undefined => memberKeyNameOf(p, literalConsts);
+  const constObjectKeyOf = (p: AnyNode): string | undefined => memberKeyNameOf(p, literalConsts);
+  /**
+   * 入口表的**定名口径**：静态键 ∪ 绑定到顶层字面量 const 的计算键。入口按
+   * 名登记——这条给不出名字的成员就没有入口名（见 unnamedExportMembers）。
+   */
+  const entryKeyOf = (p: AnyNode): string | undefined =>
+    staticObjectKeyOf(p) ?? constObjectKeyOf(p);
+  /**
+   * 导出可达对象 / 类上键不能静态定名的可调用成员（见
+   * {@link SemanticIndex.unnamedExportMembers}）。
+   */
+  const unnamedExportMembers: UnnamedExportMember[] = [];
   const comments = (file as unknown as { comments?: unknown[] }).comments;
   if (Array.isArray(comments)) {
     for (const c of comments) {
@@ -508,39 +1001,137 @@ function buildIndex(file: File): SemanticIndex {
   }
 
   /**
+   * 导出槽表先于 walk 建立：入口表登记点要读「以本地绑定名到达模块边界」的
+   * 事实，而导出语句可以晚于声明（`function f() {}` 之后的 `export { f }`）。
+   * 槽表只读 programBody，不依赖 walk 状态。
+   */
+  collectExportSlotInfos();
+  /**
+   * 以本地绑定名到达模块边界的名字：ESM 声明导出的绑定、`export { f as g }`
+   * 的本地名、`export default f` 的 f——取导出槽表的声明侧名字。CJS 出口槽
+   * 的 `local` 是槽键而不是绑定名，不在此列；`module.exports = f` 的 f 由
+   * walk 的槽赋值分支补记（声明可以晚于赋值）。
+   */
+  const boundaryLocals = new Set<string>();
+  for (const info of exportSlotInfos.values()) {
+    if ((info.kind === "value" || info.kind === "default") && info.local) {
+      boundaryLocals.add(info.local);
+    }
+  }
+
+  /**
    * 入口登记：按名去重，保留**首次**登记的位置（登记序 = 签名序）。
-   * 同名入口再次被旧普查面登记的形态命中时改记该形态：「索引新增」只看
-   * 名字——旧普查面只要以任何规则登记过这个名字，它就不在 `addedNames` 里。
+   * 同名再登记（同一个名字先后经两条规则到达）时：
+   * - `exported` 取并——任一条规则到达模块边界即导出；
+   * - 代表登记只在一处让位：先到的节点是**引用**（别名槽 `exports.x = x` 的
+   *   右值标识符），后到的是该绑定自己的声明（`exports.x = x; function x() {}`）
+   *   ⇒ 同一个函数值，换成声明侧的形态 / 节点 / 语句；其余保持首登。
    */
   function addEntry(
-    name: string | undefined, form: EntryForm, node: AnyNode, stmt: AnyNode,
+    name: string | undefined, form: EntryForm, node: AnyNode, stmt: AnyNode, exported: boolean,
   ): void {
     if (!name) return;
     const at = entryAt.get(name);
     if (at === undefined) {
       entryAt.set(name, entryInfos.length);
       entryInfos.push({
-        name, form, node: node as unknown as Node, stmt: stmt as unknown as Node,
+        name, form, exported, node: node as unknown as Node, stmt: stmt as unknown as Node,
       });
       return;
     }
     const prev = entryInfos[at]!;
-    if (SUPPLEMENTARY_ENTRY_FORMS.has(prev.form) && !SUPPLEMENTARY_ENTRY_FORMS.has(form)) {
+    if (prev.node.type === "Identifier" && node.type !== "Identifier") {
       entryInfos[at] = {
-        name, form, node: node as unknown as Node, stmt: stmt as unknown as Node,
+        name, form, exported: prev.exported || exported,
+        node: node as unknown as Node, stmt: stmt as unknown as Node,
       };
+    } else if (exported) {
+      markExported(name);
     }
   }
 
-  function declare(frame: Frame, name: string, node: AnyNode, kind: SymbolKind): SymbolId {
+  /** 导出事实补记（事实晚于登记时）：只置位，不动代表登记。 */
+  function markExported(name: string): void {
+    const at = entryAt.get(name);
+    const prev = at === undefined ? undefined : entryInfos[at];
+    if (prev && !prev.exported) entryInfos[at!] = { ...prev, exported: true };
+  }
+
+  /**
+   * 绑定登记：身份 = 作用域 + 声明位 + 名字。`form` 是声明位的形态（直接作
+   * 绑定目标的标识符 = `name`；解构元素 = `pattern` / `shorthand`）。
+   */
+  function declare(
+    frame: Frame, name: string, node: AnyNode, kind: SymbolKind, form: BindingForm = "name",
+  ): SymbolId {
     const id = symbolIdOf(frame.uid, startOf(node), name);
-    declNodes.add(node);
+    declaredIds.set(node, id);
+    bindingForms.set(node, form);
     if (!symbols.has(id)) {
       symbols.set(id, { id, name, kind, scopeUid: frame.uid, declarationStart: startOf(node) });
     }
     declarations.set(id, node as unknown as Node);
     if (!frame.bindings.has(name)) frame.bindings.set(name, id);
+    let byName = scopeBindings.get(frame.uid);
+    if (byName === undefined) {
+      byName = new Map();
+      scopeBindings.set(frame.uid, byName);
+    }
+    let ids = byName.get(name);
+    if (ids === undefined) {
+      ids = [];
+      byName.set(name, ids);
+    }
+    ids.push(id);
     return id;
+  }
+
+  /** 模式里的每个绑定在 `frame` 登记；`form` 是模式根直接为标识符时的形态。 */
+  function declarePattern(
+    pattern: unknown, frame: Frame, kind: SymbolKind, form: BindingForm,
+  ): void {
+    const names: FormedBindingName[] = [];
+    bindingNamesOf(pattern, names, form);
+    for (const b of names) declare(frame, b.name, b.node, kind, b.form);
+  }
+
+  /**
+   * `VariableDeclarator` 的绑定登记：绑定面登记之外，把每个绑定映射到声明符
+   * 节点（{@link SemanticIndex.declarationInits}）。`declarePattern` 的共同
+   * 写入点，故 var 提升 / 语句列表 / 循环头 / 语句列表之外的声明符都走这里。
+   */
+  function declareDeclarator(
+    d: AnyNode, frame: Frame, kind: SymbolKind, form: BindingForm = "name",
+  ): void {
+    declarePattern(d.id, frame, kind, form);
+    const names: FormedBindingName[] = [];
+    bindingNamesOf(d.id, names, form);
+    for (const b of names) {
+      const id = declaredIds.get(b.node);
+      if (id !== undefined) declarationInits.set(id, d as unknown as Node);
+    }
+  }
+
+  function declareParams(params: unknown, frame: Frame, kind: SymbolKind = "param"): void {
+    if (!Array.isArray(params)) return;
+    for (const p of params) declarePattern(p, frame, kind, "name");
+  }
+
+  /**
+   * 私有成员名登记为**类作用域**的绑定（`#x`，带 `#`）：在类节点处一次登记
+   * 全部成员，类体内的用点可以先于成员出现。
+   */
+  function declarePrivateMembers(classNode: AnyNode, classFrame: Frame): void {
+    const body = isNode(classNode.body) ? classNode.body : undefined;
+    if (!Array.isArray(body?.body)) return;
+    for (const member of body.body) {
+      if (!isNode(member)) continue;
+      const kind = PRIVATE_MEMBER_KINDS.get(member.type ?? "");
+      const key = isNode(member.key) ? member.key : undefined;
+      if (!kind || key?.type !== "PrivateName" || !isNode(key.id)) continue;
+      const nm = nameOf(key.id);
+      if (nm) declare(classFrame, `#${nm}`, key.id, kind);
+    }
   }
 
   function synthetic(frame: Frame, name: string, node: AnyNode, kind: SymbolKind): SymbolId {
@@ -570,19 +1161,47 @@ function buildIndex(file: File): SemanticIndex {
     return synthetic(frame, slotName, node, "value");
   }
 
-  /** 语句列表的声明登记（不深入嵌套块；嵌套块由 walker 自建 frame）。 */
+  /**
+   * var 提升预登记：`nodes` 子树里的全部 `var` 声明符在**进入 var 作用域时**
+   * 一次登记进 `frame`——块 / 循环 / switch 臂 / catch 体 / 表达式位置不限，
+   * 与文本位置无关（JS：var 绑定自函数入口就存在）。不穿越内层 var 作用域
+   * （见 opensVarScope：函数 / 类 / 静态块 / namespace 体里的 var 是它们自己
+   * 作用域的）。此后各语句列表、循环头与语句列表之外的声明符都不再登记
+   * `var`（collectDeclarations / 循环头 / VariableDeclarator 分支只管其余种类）。
+   */
+  function hoistVarDeclarations(nodes: readonly unknown[], frame: Frame): void {
+    const walk = (n: AnyNode): void => {
+      if (opensVarScope(n.type ?? "")) return;
+      if (n.type === "VariableDeclaration") {
+        if (n.kind === "var") {
+          for (const d of (n.declarations ?? []) as unknown[]) {
+            if (isNode(d)) declareDeclarator(d, frame, "var", "name");
+          }
+        }
+        return; // 初始化式里的函数 / 类体是独立作用域
+      }
+      for (const c of childrenOf(n)) walk(c.node);
+    };
+    for (const n of nodes) if (isNode(n)) walk(n);
+  }
+
+  /**
+   * 语句列表的声明登记（不深入嵌套块；嵌套块由 walker 自建 frame）。Program、
+   * 函数体、块、catch 体、switch case 体、静态块、namespace 体的语句列表都经
+   * 这里登记；循环头的声明在循环节点处登记。`var` 只在 var 作用域自己的
+   * 语句列表处预登记（{@link hoistVarDeclarations}），嵌套语句列表跳过。
+   */
   function collectDeclarations(statements: readonly unknown[], frame: Frame): void {
+    if (frame.varScope === frame) hoistVarDeclarations(statements, frame);
     for (const raw of statements) {
       if (!isNode(raw)) continue;
       const n = raw;
       if (n.type === "VariableDeclaration") {
-        const kind: SymbolKind = n.kind === "var" ? "var" : n.kind === "let" ? "let" : "const";
+        if (n.kind === "var") continue;
+        const kind: SymbolKind = n.kind === "let" ? "let" : "const";
         if (Array.isArray(n.declarations)) {
           for (const d of n.declarations) {
-            if (!isNode(d)) continue;
-            const names: BindingName[] = [];
-            bindingNamesOf(d.id, names);
-            for (const b of names) declare(frame, b.name, b.node, kind);
+            if (isNode(d)) declareDeclarator(d, frame, kind, "name");
           }
         }
       } else if (n.type === "FunctionDeclaration" || n.type === "ClassDeclaration") {
@@ -678,8 +1297,14 @@ function buildIndex(file: File): SemanticIndex {
     return table;
   }
 
+  /**
+   * @param moduleLevel 类绑定按入口面规则是模块顶层（见 ClassDef.moduleLevel）；
+   *   调用点按各自的入口面判据传（顶层 `class C` / var 声明符 ⇒ `topLevel`，
+   *   export 声明 ⇒ `entryLevel`，CJS 槽赋值 ⇒ false）。
+   */
   function collectClassDef(
-    decl: AnyNode, ownerId: SymbolId, cname: string, direct: boolean, nameListed: boolean,
+    decl: AnyNode, ownerId: SymbolId, cname: string, direct: boolean, classFormName: boolean,
+    moduleLevel: boolean,
   ): void {
     const dedup = `${ownerId}#${cname}`;
     if (seenDefs.has(dedup)) return;
@@ -699,7 +1324,10 @@ function buildIndex(file: File): SemanticIndex {
     const def: ClassDef = {
       cname, symbolId: ownerId, node: decl, stmt: topStmt,
       keys: [...new Set(table.keys)].map((key) => ({ key, node: memberOf(key) })),
-      direct, inNamespace: namespaceDepth > 0, nameListed, methodsListed: false,
+      direct, inNamespace: namespaceDepth > 0, classFormName, methodsTriggered: false,
+      moduleLevel,
+      declaredExport:
+        topStmt.type === "ExportNamedDeclaration" || topStmt.type === "ExportDefaultDeclaration",
     };
     classDefByNode.set(decl, def);
     classDefs.push(def);
@@ -713,8 +1341,8 @@ function buildIndex(file: File): SemanticIndex {
    * 只收顶层 **`const`** 初值：`let` / `var` 可能被重赋值
    * （`let base = { stale(){} }; base = { fresh(){} }`）⇒ 旧初值不是当前对象，
    * 展开/查表会把已经不存在的成员登记成入口（陈旧成员 = 假红）。重赋值后的
-   * 新值不是词法事实 ⇒ 不猜（与 service `localObjectLiteralsOf` / core
-   * `scan-top-functions` 同口径）。
+   * 新值不是词法事实 ⇒ 不猜（spread 源只认 const 初值；导出对象自身的成员表
+   * 见 `exportedObjectMembers`）。
    */
   const objectLiteralsByName = new Map<string, AnyNode>();
   for (const raw of programBody) {
@@ -825,37 +1453,162 @@ function buildIndex(file: File): SemanticIndex {
     return out;
   }
 
-  function destructureFunctionNames(pattern: AnyNode, init: AnyNode | undefined): string[] {
-    if (!init) return [];
-    const names: BindingName[] = [];
-    bindingNamesOf(pattern, names);
+  /**
+   * 对象字面量最终成员里键不能静态定名（见 entryKeyOf）的可调用成员 ⇒ 记进
+   * unnamedExportMembers。可调用性按 objectKeyMembers 同判据：访问器 / 非函数
+   * 不是入口，也不报——报的是「本来该是入口、却没有名字」的成员。
+   */
+  function recordUnnamedObjectMembers(obj: AnyNode, owner: string): void {
+    for (const p of finalObjectMembersOf(obj, entryKeyOf)) {
+      const kind = typeof p.kind === "string" ? p.kind : "method";
+      if (kind === "get" || kind === "set") continue;
+      if (!(isFunctionValue(p) || isFunctionValue(p.value))) continue;
+      if (entryKeyOf(p) !== undefined || !isNode(p.key)) continue;
+      unnamedExportMembers.push({ node: p as unknown as Node, keyNode: p.key as unknown as Node, owner });
+    }
+  }
+
+  /**
+   * 对象字面量最终成员里**有值**的成员键（见 {@link SemanticIndex.exportedObjectMembers}）：
+   * 数据属性 / 方法不论值是否可调用；访问器不是值 ⇒ 不收。
+   */
+  function objectMemberKeysOf(obj: AnyNode): string[] {
     const out: string[] = [];
-    if (pattern.type === "ObjectPattern" && init.type === "ObjectExpression") {
-      const props = Array.isArray(init.properties) ? init.properties : [];
-      for (const b of names) {
-        for (const p of props) {
-          if (!isNode(p)) continue;
-          const key = staticKeyOf(p.key, p.computed === true);
-          if (key === b.name && isFunctionValue(p.value)) {
-            out.push(b.name);
-            break;
-          }
-        }
-      }
-    } else if (pattern.type === "ArrayPattern" && init.type === "ArrayExpression") {
-      const els = Array.isArray(init.elements) ? init.elements : [];
-      names.forEach((b, i) => {
-        if (isFunctionValue(els[i])) out.push(b.name);
-      });
+    for (const p of finalObjectMembersOf(obj, entryKeyOf)) {
+      const kind = typeof p.kind === "string" ? p.kind : "method";
+      if (kind === "get" || kind === "set") continue;
+      const key = entryKeyOf(p);
+      if (key) out.push(key);
     }
     return out;
   }
 
-  function childFrame(node: AnyNode, parent: Frame): Frame {
-    return { uid: `${parent.uid}/${startOf(node)}`, parent, bindings: new Map() };
+  /**
+   * 类 own 方法里键不能静态定名的（含无体的 TSDeclareMethod；构造器 / 访问器
+   * 不是入口，也不报）。类属性（字段）不是入口口径，即便绑到函数值 ⇒ 不记。
+   */
+  function recordUnnamedClassMembers(def: ClassDef, owner: string): void {
+    const body = isNode(def.node.body) ? def.node.body : undefined;
+    for (const m of (body?.body ?? []) as AnyNode[]) {
+      if (!isNode(m) || (m.type !== "ClassMethod" && m.type !== "TSDeclareMethod")) continue;
+      if (typeof m.kind === "string" && m.kind !== "method") continue;
+      if (entryKeyOf(m) !== undefined || !isNode(m.key)) continue;
+      unnamedExportMembers.push({ node: m as unknown as Node, keyNode: m.key as unknown as Node, owner });
+    }
   }
 
-  function visit(node: AnyNode, frame: Frame, parentType: string, parentKey: string): void {
+  /**
+   * 解构模式 ↔ 初始化式的结构对齐：收集**绑定到函数值**的绑定（绑定名 + 函数值
+   * 节点）。逐层按键 / 位置对齐值，而不是把两边的名字各自拍平再按下标配对：
+   * - 改名属性 `const { b: bb } = { b: fn }` 的入口名是**绑定名** bb；
+   * - 数组洞、rest、嵌套模式不会让其后的绑定错位；rest 元素绑定的是数组 /
+   *   剩余对象而不是函数值 ⇒ 不收；
+   * - 模式默认值只在初始化式对应位置缺失时才是绑定值 ⇒ 只在缺失时取默认值。
+   * 键不是静态键（动态计算键）的属性无法按名对齐 ⇒ 不收（不猜）。
+   */
+  function destructureFunctionBindings(
+    pattern: AnyNode, value: AnyNode | undefined, out: FunctionBinding[],
+  ): void {
+    if (!isNode(pattern)) return;
+    if (pattern.type === "AssignmentPattern") {
+      const inner = isNode(pattern.left) ? pattern.left : undefined;
+      const fallback = isNode(pattern.right) ? pattern.right : undefined;
+      if (inner) destructureFunctionBindings(inner, value ?? fallback, out);
+    } else if (pattern.type === "Identifier") {
+      const n = nameOf(pattern);
+      if (n && isFunctionValue(value)) out.push({ name: n, node: value as AnyNode });
+    } else if (pattern.type === "ObjectPattern" && value?.type === "ObjectExpression") {
+      for (const p of (pattern.properties ?? []) as AnyNode[]) {
+        if (!isNode(p) || p.type === "RestElement") continue;
+        const target = isNode(p.value) ? p.value : undefined;
+        const key = staticKeyOf(p.key, p.computed === true);
+        if (!target || !key) continue;
+        // 值侧取最终成员（展开后 last-wins）；对象方法的值就是方法节点本身
+        const prop = finalObjectMembersOf(value).find((m) => staticObjectKeyOf(m) === key);
+        destructureFunctionBindings(target, isNode(prop?.value) ? prop.value : prop, out);
+      }
+    } else if (pattern.type === "ArrayPattern" && value?.type === "ArrayExpression") {
+      const els = (value.elements ?? []) as Array<AnyNode | null | undefined>;
+      ((pattern.elements ?? []) as Array<AnyNode | null | undefined>).forEach((el, i) => {
+        if (isNode(el) && el.type !== "RestElement") {
+          destructureFunctionBindings(el, isNode(els[i]) ? els[i] : undefined, out);
+        }
+      });
+    }
+  }
+
+  function childFrame(node: AnyNode, parent: Frame): Frame {
+    const uid = `${parent.uid}/${startOf(node)}`;
+    const type = node.type ?? "";
+    const frame: Frame = {
+      uid, parent, varScope: parent.varScope,
+      bindings: new Map(),
+      moduleLevel: parent.moduleLevel && !MODULE_BOUNDARY_TYPES.has(type),
+    };
+    if (opensVarScope(type)) frame.varScope = frame;
+    scopes.set(uid, { uid, parentUid: parent.uid, block: node as unknown as Node });
+    return frame;
+  }
+
+  /**
+   * 声明登记序：符号在声明位被访问时按遍历序编号（与
+   * {@link ExportSpecifierInfo.declarationOrder} 同一计数）。私有方法是唯一的
+   * 例外——按「形参在前、私有名在后」编号，而成员键在子节点序里先于形参 ⇒
+   * 声明位被访问之前先给形参编号。
+   */
+  function stampParams(params: unknown): void {
+    if (!Array.isArray(params)) return;
+    for (const p of params) {
+      const names: BindingName[] = [];
+      bindingNamesOf(p, names);
+      for (const b of names) stampDeclared(b.node);
+    }
+  }
+
+  function stampDeclared(declNode: AnyNode): void {
+    const id = declaredIds.get(declNode);
+    if (id !== undefined && !declarationOrder.has(id)) declarationOrder.set(id, ++declarationCounter);
+  }
+
+  /**
+   * 名字出现位（遍历序）。声明位带被声明的符号与形态、不进 refs；引用位按
+   * 作用域链解析，解析不到时只留出现位本身（全局名 / 未声明的再导出名）。
+   * `ctx` 是出现位上下文（见 {@link NameOccurrence.parentType} /
+   * {@link NameOccurrence.privateName}）。
+   */
+  function recordOccurrence(node: AnyNode, name: string, frame: Frame, ctx: OccurrenceContext): void {
+    const declaredId = declaredIds.get(node);
+    if (declaredId !== undefined) stampDeclared(node);
+    const id = declaredId ?? resolveName(frame, name);
+    const parent = ctx.parent;
+    const shorthand = parent?.type === "ObjectProperty" && parent.shorthand === true && parent.value === node;
+    occurrences.push({
+      node: node as unknown as Node,
+      name,
+      scopeUid: frame.uid,
+      ...(parent === undefined && ctx.privateName === undefined
+        ? {}
+        : { parentType: ctx.parentType, parentKey: ctx.parentKey }),
+      ...(shorthand ? { shorthand: true as const } : {}),
+      ...(ctx.privateName ? { privateName: ctx.privateName as unknown as Node } : {}),
+      ...(id === undefined ? {} : { symbolId: id }),
+      ...(declaredId === undefined ? {} : { binding: bindingForms.get(node) ?? "name" }),
+    });
+    if (declaredId === undefined && id !== undefined) {
+      refs.set(`${frame.uid}@${startOf(node)}` as NodeId, id);
+      refByOffset.set(startOf(node), id);
+    }
+  }
+
+  /** 说明符一侧的名字：Identifier.name，或字符串字面量导出名。 */
+  function specifierNameOf(raw: unknown): string | undefined {
+    if (!isNode(raw)) return undefined;
+    return nameOf(raw) ?? (typeof raw.value === "string" ? raw.value : undefined);
+  }
+
+  function visit(
+    node: AnyNode, frame: Frame, parentType: string, parentKey: string, parentNode?: AnyNode,
+  ): void {
     const type = node.type ?? "";
     const start = startOf(node);
     // 入口面定位（EntryInfo.stmt / namespace 判据）：所在模块顶层语句
@@ -869,7 +1622,17 @@ function buildIndex(file: File): SemanticIndex {
     // 仍遍历整棵 AST，但函数体内嵌套的 FunctionDeclaration / VariableDeclarator
     // / CJS 赋值不得成为公共入口：否则 check 解析不到该名字 ⇒ 假
     // `nudo:opaque-result`（BUG-1149 / 1159 实测：嵌套 `function g(){}`）。
-    const topLevel = frame.uid === root.uid;
+    // 「模块顶层」按入口边界判（见 MODULE_BOUNDARY_TYPES）：类、switch、静态块、
+    // namespace 体、形参模式开绑定作用域，但对入口面透明。
+    // `var` 声明符例外地按 **var 作用域**判：var 绑定提升到最近的 var 作用域，
+    // 块内 `if (c) { var f = function () {} }` 的 f 与顶层 `var f = …` 是同一种
+    // 模块级绑定（绑定面早已按 frame.varScope 登记，见 hoistVarDeclarations；
+    // 入口面若按所在块判，这个 f 永远到不了 check 签名面——静默漏检）。
+    // let / const 是块级绑定，块内的不进模块顶层入口面。
+    const varDeclarator =
+      type === "VariableDeclarator" && parentNode?.type === "VariableDeclaration" &&
+      parentNode.kind === "var";
+    const topLevel = varDeclarator ? frame.varScope.moduleLevel : frame.moduleLevel;
     /** 入口面：模块顶层且不在 namespace 体内（见 topStmt / namespaceDepth 注释）。 */
     const entryLevel = topLevel && outerDepth === 0;
 
@@ -880,22 +1643,133 @@ function buildIndex(file: File): SemanticIndex {
       }
     }
 
-    if (type === "Identifier") {
-      const isProperty = parentKey === "property" &&
-        (parentType === "MemberExpression" || parentType === "OptionalMemberExpression");
-      const isKey = parentKey === "key" && MEMBER_KEY_PARENTS.has(parentType);
-      const isLabel = parentKey === "label";
-      if (!declNodes.has(node) && !isProperty && !isKey && !isLabel) {
-        const nm = nameOf(node);
-        if (nm) {
-          const id = resolveName(frame, nm);
-          if (id) {
-            refs.set(`${frame.uid}@${start}` as NodeId, id);
-            refByOffset.set(start, id);
+    // —— 符号面（先于入口面：入口面按名字查绑定）。绑定先登记再遍历子节点 ——
+    let nextFrame = frame;
+    if (opensScope(type, parentType)) {
+      nextFrame = childFrame(node, frame);
+      if (FUNCTION_TYPES.has(type)) {
+        // 具名函数表达式：名字只在自己的函数体内可见 ⇒ 登记在自己的 frame 里
+        if (type === "FunctionExpression" && isNode(node.id)) {
+          const nm = nameOf(node.id);
+          if (nm) declare(nextFrame, nm, node.id, "functionExpr");
+        } else if (type === "FunctionDeclaration" && isNode(node.id)) {
+          // 语句列表之外的函数声明（`if (c) function f() {}`）未经 hoist 登记
+          const nm = nameOf(node.id);
+          if (nm && !symbols.has(symbolIdOf(frame.uid, startOf(node.id), nm))) {
+            declare(frame, nm, node.id, "function");
           }
         }
+        declareParams(node.params, nextFrame);
+        const body = isNode(node.body) ? node.body : undefined;
+        if (body?.type === "BlockStatement" && Array.isArray(body.body)) {
+          collectDeclarations(body.body, nextFrame);
+        }
+      } else if (CLASS_TYPES.has(type)) {
+        if (type === "ClassExpression") {
+          if (isNode(node.id)) {
+            const nm = nameOf(node.id);
+            if (nm) declare(nextFrame, nm, node.id, "classExpr");
+          }
+        } else if (isNode(node.id)) {
+          const nm = nameOf(node.id);
+          if (nm && !symbols.has(symbolIdOf(frame.uid, startOf(node.id), nm))) {
+            declare(frame, nm, node.id, "class");
+          }
+        }
+        declarePrivateMembers(node, nextFrame);
+      } else if (type === "CatchClause") {
+        declareParams([node.param], nextFrame, "catch");
+        // catch 体不是独立作用域：体里的声明属于 catch 自己的作用域
+        const body = isNode(node.body) ? node.body : undefined;
+        if (Array.isArray(body?.body)) collectDeclarations(body.body, nextFrame);
+      } else if (FOR_TYPES.has(type)) {
+        const head = type === "ForStatement" ? node.init : node.left;
+        if (isNode(head) && head.type === "VariableDeclaration" && Array.isArray(head.declarations)) {
+          // `for (var …)` 头由外层 var 作用域的提升预登记（见 hoistVarDeclarations）
+          if (head.kind !== "var") {
+            for (const d of head.declarations) {
+              if (isNode(d)) declareDeclarator(d, nextFrame, "loop", "name");
+            }
+          }
+        }
+      } else if (type === "SwitchStatement") {
+        if (Array.isArray(node.cases)) {
+          for (const c of node.cases) {
+            if (isNode(c) && Array.isArray(c.consequent)) collectDeclarations(c.consequent, nextFrame);
+          }
+        }
+      } else if (Array.isArray(node.body)) {
+        // BlockStatement / StaticBlock / TSModuleBlock
+        collectDeclarations(node.body, nextFrame);
+      }
+      // While / DoWhile 与直接作形参 / catch 形参的解构模式：只开作用域，无直接声明
+    }
+
+    // 语句列表之外的声明符（`label: { … }` 体内的解构等）：在所在 frame 登记。
+    // 语句列表 / 循环头里的声明符此时已有符号 ⇒ 不重复；`var` 已由 var 作用域
+    // 的提升预登记（见 hoistVarDeclarations）。
+    if (
+      type === "VariableDeclarator" && parentNode?.type === "VariableDeclaration" &&
+      parentNode.kind !== "var"
+    ) {
+      const kind: SymbolKind = parentNode.kind === "let" ? "let" : "const";
+      const names: FormedBindingName[] = [];
+      bindingNamesOf(node.id, names, "name");
+      for (const b of names) {
+        if (!symbols.has(symbolIdOf(frame.uid, startOf(b.node), b.name))) {
+          declare(frame, b.name, b.node, kind, b.form);
+        }
+        // F3：已由语句列表登记过的声明符也补上（声明位 → 声明符）。
+        const id = declaredIds.get(b.node);
+        if (id !== undefined) declarationInits.set(id, node as unknown as Node);
+      }
+    }
+
+    // 本地导出说明符（`export { local as exported }`，含 namespace 体内）：导出名
+    // 是独立于本地绑定的身份，两面都记；导出槽的登记在下方入口面分支。
+    if (type === "ExportNamedDeclaration" && !isNode(node.source) && Array.isArray(node.specifiers)) {
+      for (const s of node.specifiers) {
+        if (!isNode(s) || s.type !== "ExportSpecifier") continue;
+        const local = specifierNameOf(s.local);
+        const exportedNode = isNode(s.exported) ? s.exported : undefined;
+        const exportedName = specifierNameOf(exportedNode);
+        if (!local || !exportedName || !exportedNode) continue;
+        exportSpecifiers.push({
+          local, exportedName,
+          exportedNode: exportedNode as unknown as Node,
+          node: s as unknown as Node,
+          declaration: node as unknown as Node,
+          scopeUid: frame.uid,
+          declarationOrder: ++declarationCounter,
+        });
+      }
+    }
+
+    if (type === "Program" && Array.isArray(node.body)) {
+      collectDeclarations(node.body, root);
+    }
+    // 私有方法的声明登记序是形参在前、私有名在后；成员键在子节点序里先于形参
+    // ⇒ 声明位被访问之前先给形参编号。
+    if (type === "ClassPrivateMethod") stampParams(node.params);
+
+    if (type === "Identifier") {
+      const nm = nameOf(node);
+      if (nm && isNameOccurrence(node, parentNode, parentType, parentKey)) {
+        recordOccurrence(node, nm, frame, {
+          parentType, parentKey, ...(parentNode ? { parent: parentNode } : {}),
+        });
       }
       // 早退路径（Identifier 无子节点）同样还原入口面定位
+      topStmt = outerStmt;
+      namespaceDepth = outerDepth;
+      return;
+    }
+
+    if (type === "PrivateName") {
+      // 私有名（`#x`）里的标识符：声明位与用点位都按 `#x` 这个类作用域绑定记
+      const idNode = isNode(node.id) ? node.id : undefined;
+      const nm = idNode ? nameOf(idNode) : undefined;
+      if (idNode && nm) recordOccurrence(idNode, `#${nm}`, frame, { parentType, parentKey, privateName: node });
       topStmt = outerStmt;
       namespaceDepth = outerDepth;
       return;
@@ -928,48 +1802,98 @@ function buildIndex(file: File): SemanticIndex {
       });
     }
 
+    // 非计算成员访问（F4）：调用接收者里的成员属性同样记（属性位是改名的编辑
+    // 位，接收者节点是归属解析的输入）。计算成员不是静态名字，不记。
+    if ((type === "MemberExpression" || type === "OptionalMemberExpression") && node.computed !== true) {
+      const prop = isNode(node.property) ? node.property : undefined;
+      const nm = prop?.type === "Identifier" ? nameOf(prop) : undefined;
+      const obj = isNode(node.object) ? node.object : undefined;
+      if (prop && nm !== undefined) {
+        memberAccesses.push({
+          property: prop as unknown as Node,
+          name: nm,
+          object: obj as unknown as Node | undefined,
+          objectName: obj?.type === "Identifier" ? nameOf(obj) : undefined,
+          optional: type === "OptionalMemberExpression",
+          scopeUid: frame.uid,
+          start,
+        });
+      }
+    }
+
     // 模块顶层的具名函数声明（含 `export function f` / 具名 `export default function f`）；
-    // namespace 体内、函数体内嵌套的声明不在入口层。
+    // namespace 体内、函数体内嵌套的声明不在入口层。导出事实查 boundaryLocals
+    //（`export { f }` 可以出现在声明之后）。
     if (entryLevel && type === "FunctionDeclaration" && isNode(node.id)) {
       const nm = nameOf(node.id);
-      if (nm) addEntry(nm, "function", node, topStmt);
+      if (nm) addEntry(nm, "function", node, topStmt, boundaryLocals.has(nm));
     }
 
     if (topLevel && type === "AssignmentExpression") {
       const left = isNode(node.left) ? node.left : undefined;
-      const right = isNode(node.right) ? node.right : undefined;
+      const chainNext = isNode(node.right) ? node.right : undefined;
+      const right = assignedValueOf(chainNext);
       const slot = cjsSlotOf(left);
+      /** 赋值链的链首 = 这条顶层语句的表达式；其余链环随后被访问时按链内环认。 */
+      const chainHead = entryLevel && parentType === "ExpressionStatement" &&
+        topStmt.expression === node;
+      if (chainHead) {
+        for (let link = chainNext; link?.type === "AssignmentExpression";) {
+          chainLinks.add(link);
+          link = isNode(link.right) ? link.right : undefined;
+        }
+      }
       if (slot && right) {
         const id = localOrSynthetic(frame, right, slot);
         exportSlots.set(slot, id);
-        /** 旧普查面只认顶层表达式语句位置的槽赋值（`if (c) exports.x = fn` 不登记）。 */
-        const censusPosition = entryLevel && parentType === "ExpressionStatement" &&
-          topStmt.expression === node;
+        /**
+         * 槽赋值在顶层表达式语句位置（含赋值链的链环）：决定对象的导出方式
+         * （cjs / local）与函数值入口的形态（cjs-function / cjs-slot）。
+         */
+        const statementSlot = chainHead || chainLinks.has(node);
         const cname = slot === "module.exports"
           ? (isNode(right.id) ? nameOf(right.id) ?? "default" : "default")
           : slot.slice("exports.".length);
         if (right.type === "ObjectExpression") {
+          // cjs 形态的 const 计算键成员由 pass 3 补齐（那里同时维护
+          // cjsObjectExportMembers）；非语句位置的槽赋值没有 pass 3 ⇒ 这里按
+          // 完整定名口径（entryKeyOf）登记
           objectDefs.push({
-            symbolId: id, members: objectKeyMembers(right), direct: true,
-            kind: censusPosition ? "cjs" : "local", stmt: topStmt, inNamespace: !entryLevel,
+            symbolId: id, obj: right, direct: true,
+            members: objectKeyMembers(right, statementSlot ? staticObjectKeyOf : entryKeyOf),
+            kind: statementSlot ? "cjs" : "local", stmt: topStmt, inNamespace: !entryLevel,
           });
         } else if (right.type === "ClassExpression" || right.type === "ClassDeclaration") {
-          // 旧类入口面只登记匿名 `module.exports = class {…}` 的 default 槽
+          // 匿名 `module.exports = class {…}` 的类名是 default 槽 ⇒ `class` 形态
           collectClassDef(right, id, cname, true,
-            censusPosition && slot === "module.exports" && !isNode(right.id));
+            statementSlot && slot === "module.exports" && !isNode(right.id), false);
         } else if (isFunctionValue(right)) {
-          const templateKey = left?.computed === true && isNode(left.property) &&
-            left.property.type === "TemplateLiteral";
-          addEntry(
-            cname === "default" ? "default" : cname,
-            templateKey ? "template-key" : censusPosition ? "cjs-function" : "cjs-slot",
-            right, topStmt,
-          );
+          addEntry(cname, statementSlot ? "cjs-function" : "cjs-slot", right, topStmt, true);
         } else if (right.type === "Identifier" && slot.startsWith("exports.")) {
           // BUG-002：`exports.greet = boom` 的公共入口名是**槽名** greet，
           // 不是本地函数名 boom。右值是标识符时不登记 ⇒ 该导出在门禁
           // 候选里完全缺席（槽映射解析得到也无人执法）。
-          addEntry(cname, "cjs-slot", right, topStmt);
+          addEntry(cname, "cjs-slot", right, topStmt, true);
+        } else if (right.type === "Identifier" && slot === "module.exports") {
+          // `module.exports = f`：本地绑定 f 就是默认导出 ⇒ f 自己的入口项带
+          // 导出事实（声明在前 ⇒ 补记；在后 ⇒ 登记时查 boundaryLocals）。
+          const local = nameOf(right);
+          if (local) {
+            boundaryLocals.add(local);
+            markExported(local);
+          }
+        }
+      } else if (!slot && right && isFunctionValue(right) && left?.type === "MemberExpression" &&
+        left.computed === true && isNode(left.property)) {
+        // `exports[k] = fn` / `module.exports[k] = fn`：槽键不是静态键 ⇒ 没有
+        // 入口名（cjsSlotOf 定不出槽）⇒ 显式记为无名导出成员，不静默丢
+        const obj = isNode(left.object) ? left.object : undefined;
+        const viaModule = isModuleExportsNode(obj);
+        if (viaModule || (obj?.type === "Identifier" && nameOf(obj) === "exports")) {
+          unnamedExportMembers.push({
+            node: right as unknown as Node, keyNode: left.property as unknown as Node,
+            owner: viaModule ? "module.exports" : "exports",
+          });
         }
       }
     }
@@ -987,10 +1911,12 @@ function buildIndex(file: File): SemanticIndex {
         for (const b of names) {
           const id = resolveName(frame, b.name) ?? synthetic(frame, b.name, b.node, "value");
           exportSlots.set(b.name, id);
-          if (entryLevel && decl.type === "FunctionDeclaration") addEntry(b.name, "function", decl, topStmt);
+          if (entryLevel && decl.type === "FunctionDeclaration") {
+            addEntry(b.name, "function", decl, topStmt, true);
+          }
           if (decl.type === "ClassDeclaration") {
-            if (entryLevel) addEntry(b.name, "class", decl, topStmt);
-            collectClassDef(decl, id, b.name, true, entryLevel);
+            if (entryLevel) addEntry(b.name, "class", decl, topStmt, true);
+            collectClassDef(decl, id, b.name, true, entryLevel, entryLevel);
           }
         }
       }
@@ -1028,15 +1954,15 @@ function buildIndex(file: File): SemanticIndex {
         exportSlots.set("default", id);
         if (d.type === "ObjectExpression") {
           objectDefs.push({
-            symbolId: id, members: objectKeyMembers(d), direct: true,
+            symbolId: id, obj: d, members: objectKeyMembers(d, entryKeyOf), direct: true,
             kind: "default", stmt: node, inNamespace: !entryLevel,
           });
         } else if (d.type === "ClassExpression" || d.type === "ClassDeclaration") {
           const nm = isNode(d.id) ? nameOf(d.id) ?? "default" : "default";
           collectClassDef(d, id, nm, true,
-            entryLevel && d.type === "ClassDeclaration" && isNode(d.id));
+            entryLevel && d.type === "ClassDeclaration" && isNode(d.id), entryLevel);
         } else if (isFunctionValue(d)) {
-          if (entryLevel) addEntry("default", "default-function", d, node);
+          if (entryLevel) addEntry("default", "default-function", d, node, true);
         }
       }
     }
@@ -1047,25 +1973,51 @@ function buildIndex(file: File): SemanticIndex {
       const names: BindingName[] = [];
       bindingNamesOf(node.id, names);
       const singleBinding = idNode?.type === "Identifier";
+      // 声明符的绑定身份按它的作用域取：`var` 在 var 作用域（提升），其余在所在 frame
+      const binderFrame = parentNode?.type === "VariableDeclaration" && parentNode.kind === "var"
+        ? frame.varScope
+        : frame;
       for (const b of names) {
-        const symId = resolveName(frame, b.name) ?? declare(frame, b.name, b.node, "const");
-        if (entryLevel && init && isFunctionValue(init)) {
-          addEntry(b.name, singleBinding ? "function-value" : "destructured", init, topStmt);
+        // 声明符的绑定由符号面先行登记（`var`：var 作用域的提升预登记；其余：
+        // 本节点处，见上方 VariableDeclarator 分支），身份按声明位取，不在这里兜底登记。
+        const symId = symbolIdOf(binderFrame.uid, startOf(b.node), b.name);
+        // 单标识符绑定到函数值才是 `function-value`；解构模式见下方（节点是绑定到的函数值）
+        const fnInit = singleBinding && isFunctionValue(init) ? init : undefined;
+        if (entryLevel && fnInit) {
+          addEntry(b.name, "function-value", fnInit, topStmt, boundaryLocals.has(b.name));
         }
         if (init && (init.type === "ClassExpression" || init.type === "ClassDeclaration")) {
-          collectClassDef(init, symId, b.name, false, false);
+          collectClassDef(init, symId, b.name, false, false, topLevel);
         }
         if (init && init.type === "ObjectExpression" && singleBinding) {
+          // 随声明导出（declaration）的 const 计算键成员由 pass 3 补齐（含
+          // BUG-358 排除）；之后经 `export { api }` 成为导出的（local）没有
+          // pass 3 ⇒ 这里按完整定名口径（entryKeyOf）登记
+          const declaration = topStmt.type === "ExportNamedDeclaration";
           objectDefs.push({
-            symbolId: symId, members: objectKeyMembers(init), direct: false,
-            kind: topStmt.type === "ExportNamedDeclaration" ? "declaration" : "local",
+            symbolId: symId, obj: init, direct: false,
+            members: objectKeyMembers(init, declaration ? staticObjectKeyOf : entryKeyOf),
+            kind: declaration ? "declaration" : "local",
             stmt: topStmt, inNamespace: !entryLevel,
           });
         }
       }
       if (entryLevel && idNode && idNode.type !== "Identifier" && init) {
-        for (const n of destructureFunctionNames(idNode, init)) addEntry(n, "destructured", init, topStmt);
+        const bound: FunctionBinding[] = [];
+        destructureFunctionBindings(idNode, init, bound);
+        for (const b of bound) {
+          addEntry(b.name, "destructured", b.node, topStmt, boundaryLocals.has(b.name));
+        }
       }
+    }
+
+    // 方法归属（F5）：类与绑定到名字的对象字面量。成员键 + static / 方法身份在
+    // 遍历后建表（对象 `{ m: fn }` 的 fn 是 Identifier 时要靠绑定解析）。
+    if (type === "ClassDeclaration" || type === "ClassExpression") {
+      if (isNode(node.id)) ownerNodes.push({ kind: "class", node });
+    } else if (type === "ObjectExpression") {
+      const ownerName = objectLiteralOwnerNameOf(parentNode);
+      if (ownerName !== undefined) ownerNodes.push({ kind: "object", node, name: ownerName, frame });
     }
 
     if (topLevel && (type === "ClassDeclaration" || type === "ClassExpression")) {
@@ -1074,55 +2026,13 @@ function buildIndex(file: File): SemanticIndex {
         const nm = isNode(node.id) ? nameOf(node.id) : undefined;
         if (nm) {
           const id = resolveName(frame, nm) ?? synthetic(frame, nm, node, "class");
-          collectClassDef(node, id, nm, false, false);
+          collectClassDef(node, id, nm, false, false, topLevel);
         }
       }
-    }
-
-    // 作用域：函数 / 块 / catch / 循环各自建 frame，绑定先登记再遍历子节点。
-    let nextFrame = frame;
-    if (FUNCTION_TYPES.has(type)) {
-      nextFrame = childFrame(node, frame);
-      if (Array.isArray(node.params)) {
-        for (const p of node.params) {
-          const names: BindingName[] = [];
-          bindingNamesOf(p, names);
-          for (const b of names) declare(nextFrame, b.name, b.node, "param");
-        }
-      }
-      const body = isNode(node.body) ? node.body : undefined;
-      if (body?.type === "BlockStatement" && Array.isArray(body.body)) {
-        collectDeclarations(body.body, nextFrame);
-      }
-    } else if (type === "BlockStatement" && !FUNCTION_TYPES.has(parentType)) {
-      nextFrame = childFrame(node, frame);
-      if (Array.isArray(node.body)) collectDeclarations(node.body, nextFrame);
-    } else if (type === "CatchClause") {
-      nextFrame = childFrame(node, frame);
-      if (isNode(node.param)) {
-        const names: BindingName[] = [];
-        bindingNamesOf(node.param, names);
-        for (const b of names) declare(nextFrame, b.name, b.node, "catch");
-      }
-    } else if (type === "ForStatement" || type === "ForOfStatement" || type === "ForInStatement") {
-      nextFrame = childFrame(node, frame);
-      const head = type === "ForStatement" ? node.init : node.left;
-      if (isNode(head) && head.type === "VariableDeclaration" && Array.isArray(head.declarations)) {
-        for (const d of head.declarations) {
-          if (!isNode(d)) continue;
-          const names: BindingName[] = [];
-          bindingNamesOf(d.id, names);
-          for (const b of names) declare(nextFrame, b.name, b.node, "loop");
-        }
-      }
-    }
-
-    if (type === "Program" && Array.isArray(node.body)) {
-      collectDeclarations(node.body, root);
     }
 
     for (const child of childrenOf(node)) {
-      visit(child.node, nextFrame, type, child.key);
+      visit(child.node, usesParentScope(type, child.key) ? frame : nextFrame, type, child.key, node);
     }
     topStmt = outerStmt;
     namespaceDepth = outerDepth;
@@ -1130,36 +2040,118 @@ function buildIndex(file: File): SemanticIndex {
 
   visit(rootNode, root, "", "");
 
-  // —— 旧普查面的回放计划（只定形态与顺序，登记在 pass 3）——
-  /** 旧口径的「本地类」：顶层 `class C` 语句，或绑定到类表达式的顶层标识符。 */
-  const localClassByName = new Map<string, ClassDef>();
-  const classDefOf = (node: AnyNode | undefined): ClassDef | undefined =>
-    isNode(node) ? classDefByNode.get(node) : undefined;
-  for (const raw of programBody) {
-    // 只有裸 `class C` 语句与 `const C = class {…}` 绑定算本地类（与旧普查同口径）；
-    // `export class D` 直接由导出面登记，不进这张表。
-    if (raw.type === "ClassDeclaration") {
-      const id = raw.id as AnyNode | undefined;
-      const def = classDefOf(raw);
-      const nm = nameOf(isNode(id) ? id : undefined);
-      if (def && nm) localClassByName.set(nm, def);
-      continue;
-    }
-    const wrapped = raw.type === "ExportNamedDeclaration" || raw.type === "ExportDefaultDeclaration";
-    const vd = wrapped
-      ? (isNode(raw.declaration) && raw.declaration.type === "VariableDeclaration" ? raw.declaration : undefined)
-      : raw.type === "VariableDeclaration" ? raw : undefined;
-    if (!vd) continue;
-    for (const d of (vd.declarations ?? []) as AnyNode[]) {
-      const id = d.id as AnyNode | undefined;
-      const init = d.init as AnyNode | undefined;
-      if (isNode(id) && id.type === "Identifier" && isNode(init) && init.type === "ClassExpression") {
-        const nm = nameOf(id);
-        const def = classDefOf(init);
-        if (nm && def && !localClassByName.has(nm)) localClassByName.set(nm, def);
+  /**
+   * F5 建表：类按 `id.name`，对象字面量按父级裸绑定名；同名同种类合并。
+   * 成员判据与旧 LSP `collectMethodOwners` 逐条对齐——计算键 / 非标识符键 /
+   * 简写属性不进表，类成员 `ClassMethod` 才是方法，对象 `{ m: fn }` 的 fn 是
+   * 函数值（直接函数或解析到函数声明 / 函数值声明符）才算方法。
+   */
+  function buildOwnerFacts(): Map<string, OwnerFact> {
+    const out = new Map<string, {
+      kind: "class" | "object";
+      name: string;
+      members: OwnerMemberFact[];
+    }>();
+    const ensure = (kind: "class" | "object", name: string) => {
+      const key = `${kind}:${name}`;
+      let fact = out.get(key);
+      if (!fact) {
+        fact = { kind, name, members: [] };
+        out.set(key, fact);
+      }
+      return fact;
+    };
+    const isMethodValue = (value: AnyNode | undefined, frame: Frame): boolean => {
+      if (!value) return false;
+      if (value.type === "ArrowFunctionExpression" || value.type === "FunctionExpression") return true;
+      if (value.type !== "Identifier") return false;
+      const nm = nameOf(value);
+      if (nm === undefined) return false;
+      const id = resolveName(frame, nm);
+      if (id === undefined) return false;
+      if (symbols.get(id)?.kind === "function") return true;
+      const init = (declarationInits.get(id) as { init?: AnyNode | null } | undefined)?.init;
+      return init?.type === "ArrowFunctionExpression" || init?.type === "FunctionExpression";
+    };
+    for (const rec of ownerNodes) {
+      if (rec.kind === "class") {
+        const id = rec.node.id as AnyNode | undefined;
+        const name = isNode(id) ? nameOf(id) : undefined;
+        if (name === undefined) continue;
+        const fact = ensure("class", name);
+        const body = (rec.node.body as { body?: unknown } | undefined)?.body;
+        if (!Array.isArray(body)) continue;
+        for (const raw of body) {
+          if (!isNode(raw)) continue;
+          const member = raw as AnyNode;
+          if (member.computed === true) continue;
+          const key = member.key as AnyNode | undefined;
+          if (!isNode(key) || key.type !== "Identifier") continue;
+          const keyName = nameOf(key);
+          if (keyName === undefined) continue;
+          fact.members.push({
+            name: keyName,
+            key: key as unknown as Node,
+            isStatic: member.static === true,
+            isMethod: member.type === "ClassMethod",
+          });
+        }
+        continue;
+      }
+      const name = rec.name;
+      if (name === undefined) continue;
+      const fact = ensure("object", name);
+      const props = rec.node.properties;
+      if (!Array.isArray(props)) continue;
+      for (const raw of props) {
+        if (!isNode(raw)) continue;
+        const prop = raw as AnyNode;
+        if (prop.computed === true) continue;
+        const key = prop.key as AnyNode | undefined;
+        if (!isNode(key) || key.type !== "Identifier") continue;
+        const keyName = nameOf(key);
+        if (keyName === undefined) continue;
+        if (prop.type === "ObjectMethod") {
+          fact.members.push({ name: keyName, key: key as unknown as Node, isStatic: false, isMethod: true });
+        } else if (prop.type === "ObjectProperty") {
+          if (prop.shorthand === true) continue;
+          fact.members.push({
+            name: keyName,
+            key: key as unknown as Node,
+            isStatic: false,
+            isMethod: isMethodValue(prop.value as AnyNode | undefined, rec.frame as Frame),
+          });
+        }
       }
     }
+    return new Map<string, OwnerFact>(out);
   }
+
+  const ownerFacts = buildOwnerFacts();
+
+  // —— pass 3 的登记计划（只定形态与顺序；登记在 pass 2 之后）——
+  const classDefOf = (node: AnyNode | undefined): ClassDef | undefined =>
+    isNode(node) ? classDefByNode.get(node) : undefined;
+  /**
+   * 顶层类（按名字）：类声明或绑定到类表达式的标识符，导出与否不限。解析
+   * 超类用这张表——子类继承的方法来自基类，与基类是否导出无关。
+   *
+   * 成员判据只看 pass 2 登记在类定义上的 `moduleLevel`（入口面的同一条规则：
+   * 块内 `if (c) { var C = class {…} }` 的 C 是模块级绑定 ⇒ 与顶层 `var C = class`
+   * 同在表里），不再按 Program.body 的文本位置另判一遍。同名首个登记优先
+   * （classByName 原按语句序覆盖；模块顶层同名类声明在合法程序里不可能重复）。
+   */
+  const classByName = new Map<string, ClassDef>();
+  /** 「本地类」：顶层类里未导出的那部分（顶层 `class C` 语句、`const C = class {…}` 绑定）。 */
+  const localClassByName = new Map<string, ClassDef>();
+  for (const def of classDefs) {
+    if (!def.moduleLevel) continue;
+    if (!classByName.has(def.cname)) classByName.set(def.cname, def);
+    // `export class D` / `export const D = class` 由导出面登记类名，不进本地类表
+    if (!def.declaredExport && !localClassByName.has(def.cname)) localClassByName.set(def.cname, def);
+  }
+  const classOf = (name: string | undefined): ClassDef | undefined =>
+    name ? classByName.get(name) : undefined;
   const localClassOf = (name: string | undefined): ClassDef | undefined =>
     name ? localClassByName.get(name) : undefined;
   const declOf = (stmt: AnyNode): AnyNode | undefined =>
@@ -1167,28 +2159,28 @@ function buildIndex(file: File): SemanticIndex {
       ? (isNode(stmt.declaration) ? stmt.declaration : undefined)
       : undefined;
   /**
-   * 类方法触发器（与旧函数普查面同序）：T1 按语句序（`export const C = class` /
-   * `export const svc = new Svc()` / `export class C`），T2 `export { C }` 说明符，
-   * T3 `export default C`。同名类只在首次触发时登记方法；`nameListed` 与触发
-   * 去重无关——旧类入口面按各自的导出形态独立登记类名。
+   * 类方法触发器（登记序 = T1 按语句序：`export const C = class` /
+   * `export const svc = new Svc()` / `export class C`；T2 `export { C }` 说明符；
+   * T3 `export default C`）。同名类只在首次触发时排进方法面步骤；
+   * `classFormName` 与触发去重无关——类名按各自的导出形态独立登记。
    */
-  const censusSteps: CensusStep[] = [];
+  const deferredSteps: DeferredStep[] = [];
   const triggered = new Set<string>();
-  const triggerClass = (def: ClassDef | undefined, nameListed: boolean): void => {
+  const triggerClass = (def: ClassDef | undefined, classFormName: boolean): void => {
     if (!def) return;
-    if (nameListed) def.nameListed = true;
+    if (classFormName) def.classFormName = true;
     if (triggered.has(def.cname)) return;
     triggered.add(def.cname);
-    def.methodsListed = true;
-    censusSteps.push({ kind: "class", def });
+    def.methodsTriggered = true;
+    deferredSteps.push({ kind: "class", def });
   };
   for (const stmt of programBody) {
     const decl = declOf(stmt);
     if (!decl) continue;
     if (stmt.type === "ExportDefaultDeclaration" && decl.type === "FunctionDeclaration" &&
       !isNode(decl.id)) {
-      // export default function (…)：匿名函数声明的普查名是 default
-      censusSteps.push({ kind: "default-function", node: decl, stmt });
+      // export default function (…)：匿名函数声明的入口名是 default
+      deferredSteps.push({ kind: "default-function", node: decl, stmt });
     }
     if (decl.type === "ClassDeclaration" && isNode(decl.id)) {
       triggerClass(classDefOf(decl), true);
@@ -1205,7 +2197,7 @@ function buildIndex(file: File): SemanticIndex {
             callee?.type === "Identifier" ? localClassOf(nameOf(callee)) : undefined, false,
           );
         } else if (init.type === "ObjectExpression") {
-          censusSteps.push({ kind: "object", obj: init, esm: true, stmt });
+          deferredSteps.push({ kind: "object", obj: init, esm: true, stmt });
         }
       }
     }
@@ -1231,67 +2223,104 @@ function buildIndex(file: File): SemanticIndex {
     const right = isNode(expr.right) ? expr.right : undefined;
     if (!right || !isModuleExportsNode(left)) continue;
     if (right.type === "ObjectExpression") {
-      censusSteps.push({ kind: "object", obj: right, esm: false, stmt });
+      deferredSteps.push({ kind: "object", obj: right, esm: false, stmt });
     } else if ((right.type === "ClassExpression" || right.type === "ClassDeclaration") &&
       isNode(right.id)) {
-      // 旧类入口面：具名 `module.exports = class C {…}` 另登记默认导出槽名 default
-      censusSteps.push({ kind: "cjs-default-class", node: right, stmt });
+      // 具名 `module.exports = class C {…}`：类 C 之外另登记默认导出槽名 default
+      deferredSteps.push({ kind: "cjs-default-class", node: right, stmt });
     }
   }
 
-  // Pass 2：只有被导出（或 default 形态）的类/对象成员才进公共入口表。
+  // Pass 2：只有被导出（或 default 形态）的类 / 对象才进公共入口表——这里的
+  // 登记项全部 `exported`。
   const exportedIds = new Set(exportSlots.values());
+  /**
+   * 对象到达模块边界的名字（无名导出成员的所属槽名）：对象自己的导出槽
+   * （`module.exports` ⇒ default，与导出槽表的归一同口径；`exports.foo = {…}`
+   * ⇒ exports.foo；随声明 / 别名导出 ⇒ 导出名，多个槽取登记序首个）。
+   */
+  const objectOwnerOf = (def: ObjectDef): string => {
+    for (const [slot, id] of exportSlots) {
+      if (id !== def.symbolId) continue;
+      return slot === "module.exports" ? "default" : slot;
+    }
+    return "default";
+  };
   for (const def of classDefs) {
     if (def.inNamespace) continue;
     if (!(def.direct || exportedIds.has(def.symbolId) || def.cname === "default")) continue;
-    addEntry(def.cname, def.nameListed ? "class" : "class-value", def.node, def.stmt);
+    addEntry(def.cname, def.classFormName ? "class" : "class-value", def.node, def.stmt, true);
+    // 键不能静态定名的 own 方法没有入口名 ⇒ 显式记为无名导出成员
+    recordUnnamedClassMembers(def, def.cname);
+    const listed = new Set<string>();
     for (const k of def.keys) {
       const node = instanceMemberOf(def, k.key, k.node);
-      addEntry(`${def.cname}.${k.key}`, classMethodFormOf(def, node), node, def.stmt);
+      addEntry(`${def.cname}.${k.key}`, classMethodFormOf(def, node), node, def.stmt, true);
+      listed.add(k.key);
+    }
+    // 不经触发器导出的类（匿名默认导出类、`module.exports = C`、`exports.C = class`）
+    // 没有 pass 3 的方法面步骤 ⇒ 完整方法集（计算键 + 继承方法）在这里补齐。
+    if (!def.methodsTriggered) {
+      for (const m of classMethodsOf(def)) {
+        if (listed.has(m.key)) continue;
+        addEntry(`${def.cname}.${m.key}`, "class-value-method", m.node, def.stmt, true);
+      }
     }
   }
-  /** 旧普查面的模块级绑定名（BUG-358 判据）；只在有随声明导出的对象时计算。 */
-  let censusModuleBindings: Set<string> | undefined;
+  /** 模块级绑定名（BUG-358 判据）；只在有随声明导出的对象时计算。 */
+  let moduleBindings: Set<string> | undefined;
   for (const def of objectDefs) {
     if (def.inNamespace) continue;
     if (!(def.direct || exportedIds.has(def.symbolId))) continue;
+    // 键不能静态定名的可调用成员没有入口名 ⇒ 显式记为无名导出成员；所属
+    // 槽名 = 对象到达模块边界的名字（默认 / CJS 对象 ⇒ default；随声明或
+    // 别名导出 ⇒ 导出槽名）
+    recordUnnamedObjectMembers(def.obj, objectOwnerOf(def));
+    // 全部值的最终成员键（导出名表的非可调用成员事实）；同一对象只登记一次
+    if (!exportedObjectMembers.has(def.symbolId)) {
+      const keys = objectMemberKeysOf(def.obj);
+      if (keys.length > 0) exportedObjectMembers.set(def.symbolId, keys);
+    }
     for (const m of def.members) {
+      // 模板字面量键成员在这里按其文本登记（`memberKeyNameOf` 不认模板键 ⇒
+      // pass 3 的 const 计算键补齐不会再登记一遍）。
       let form: EntryForm = "object-member";
-      if (censusObjectKeyOf(m.node) === undefined) form = "template-key";
-      else if (def.kind === "default" || def.kind === "local") form = "object-member-indirect";
+      if (def.kind === "default" || def.kind === "local") form = "object-member-indirect";
       else if (def.kind === "declaration") {
-        censusModuleBindings ??= moduleBindingsOf(programBody);
-        if (censusModuleBindings.has(m.key)) form = "object-member-collision";
+        moduleBindings ??= moduleBindingsOf(programBody);
+        if (moduleBindings.has(m.key)) form = "object-member-collision";
       }
-      addEntry(m.key, form, m.node, def.stmt);
+      addEntry(m.key, form, m.node, def.stmt, true);
+      if (def.kind === "cjs") cjsObjectExportMembers.push(m.key);
     }
   }
 
-  // Pass 3：旧普查面的补位（计划见 censusSteps；登记序与旧普查面一致）。
-  for (const step of censusSteps) {
+  // Pass 3：按计划补齐完整口径的登记（见 DeferredStep）。
+  for (const step of deferredSteps) {
     if (step.kind === "class") {
-      for (const m of censusMethodsOf(step.def)) {
-        addEntry(`${step.def.cname}.${m.key}`, "class-method", m.node, step.def.stmt);
+      for (const m of classMethodsOf(step.def)) {
+        addEntry(`${step.def.cname}.${m.key}`, "class-method", m.node, step.def.stmt, true);
       }
     } else if (step.kind === "object") {
-      for (const m of objectKeyMembers(step.obj, censusObjectKeyOf)) {
+      for (const m of objectKeyMembers(step.obj, constObjectKeyOf)) {
         // BUG-358：只在 ESM 随声明导出的分支生效（CJS `module.exports = {…}` 不排除）
-        censusModuleBindings ??= moduleBindingsOf(programBody);
-        if (step.esm && censusModuleBindings.has(m.key)) continue;
-        addEntry(m.key, "object-member", m.node, step.stmt);
+        moduleBindings ??= moduleBindingsOf(programBody);
+        if (step.esm && moduleBindings.has(m.key)) continue;
+        addEntry(m.key, "object-member", m.node, step.stmt, true);
+        if (!step.esm) cjsObjectExportMembers.push(m.key);
       }
     } else if (step.kind === "default-function") {
-      addEntry("default", "default-function", step.node, step.stmt);
+      addEntry("default", "default-function", step.node, step.stmt, true);
     } else {
-      addEntry("default", "class", step.node, step.stmt);
+      addEntry("default", "class", step.node, step.stmt, true);
     }
   }
 
   const entries = entryInfos.map((e) => e.name);
 
   /**
-   * 类入口的值节点：同名静态 / 实例成员并存时取实例（普查面只登记实例方法，
-   * 与 `censusMethodsOf` 同口径）；否则用成员表里的声明节点。
+   * 类入口的值节点：同名静态 / 实例成员并存时取实例（入口面只登记实例方法，
+   * 与 `classMethodsOf` 同口径）；否则用成员表里的声明节点。
    */
   function instanceMemberOf(def: ClassDef, key: string, fallback: AnyNode): AnyNode {
     const cls = def.node;
@@ -1303,16 +2332,19 @@ function buildIndex(file: File): SemanticIndex {
     return fallback;
   }
 
-  /** 类方法入口键的形态：旧普查面登记 ⇔ 类在触发器名单里，且键是它认的键形态。 */
+  /**
+   * pass 2 里 own 方法键的形态：方法是 `class-method`（触发器命中 ⇒ pass 3
+   * 会以完整方法集再登记一遍）或 `class-value-method`；非方法成员（计算键
+   * 属性等）恒为 `class-value-method`。
+   */
   function classMethodFormOf(def: ClassDef, member: AnyNode): EntryForm {
-    if (memberKeyNameOf(member, literalConsts) === undefined) return "template-key";
     const isMethod = member.type === "ClassMethod" || member.type === "MethodDefinition";
-    return isMethod && def.methodsListed ? "class-method" : "class-value-method";
+    return isMethod && def.methodsTriggered ? "class-method" : "class-value-method";
   }
 
   /**
-   * 模块级**绑定名**（BUG-358 判据，旧普查面口径）：导入的本地名、函数 / 类 /
-   * 枚举声明名、单标识符声明的变量名。
+   * 模块级**绑定名**（BUG-358 判据）：导入的本地名、函数 / 类 / 枚举声明名、
+   * 单标识符声明的变量名。
    */
   function moduleBindingsOf(body: readonly AnyNode[]): Set<string> {
     const out = new Set<string>();
@@ -1343,11 +2375,11 @@ function buildIndex(file: File): SemanticIndex {
   }
 
   /**
-   * 旧函数普查面登记的类方法键（按其顺序）：own 方法（含 BUG-385 计算键、
+   * 类的完整方法集（按登记顺序）：own 方法（含 BUG-385 计算键、
    * TSDeclareMethod）→ 沿 superClass 链的继承方法（Bug 64，子类 own 覆盖同名）
    * → 同名静态 / 实例方法只留实例（Bug 437）。
    */
-  function censusMethodsOf(def: ClassDef): MemberRef[] {
+  function classMethodsOf(def: ClassDef): MemberRef[] {
     interface Method extends MemberRef {
       isStatic: boolean;
     }
@@ -1366,7 +2398,7 @@ function buildIndex(file: File): SemanticIndex {
     read(def.node, methods);
     const ownKeys = new Set(methods.map((m) => m.key));
     const seen = new Set<string>([def.cname]);
-    let base = localClassOf(superClassNameOf(def.node));
+    let base = classOf(superClassNameOf(def.node));
     while (base && !seen.has(base.cname)) {
       seen.add(base.cname);
       const inherited: Method[] = [];
@@ -1376,7 +2408,7 @@ function buildIndex(file: File): SemanticIndex {
         ownKeys.add(m.key);
         methods.push(m);
       }
-      base = localClassOf(superClassNameOf(base.node));
+      base = classOf(superClassNameOf(base.node));
     }
     const instanceKeys = new Set<string>();
     for (const m of methods) if (!m.isStatic) instanceKeys.add(m.key);
@@ -1393,7 +2425,9 @@ function buildIndex(file: File): SemanticIndex {
     ): void => {
       if (!slot || exportSlotInfos.has(slot)) return;
       exportSlotInfos.set(slot, {
-        slot, local, kind,
+        slot,
+        local: local === "" ? NO_LOCAL : (local as LocalBinding),
+        kind,
         ...(reexport ? { source: reexport.source, imported: reexport.imported } : {}),
         ...(exportedNode ? { exportedNode: exportedNode as unknown as Node } : {}),
       });
@@ -1514,7 +2548,9 @@ function buildIndex(file: File): SemanticIndex {
           decl.type !== "TSInterfaceDeclaration" &&
           decl.type !== "TSTypeAliasDeclaration"
         ) {
-          add("default", "_default", "default");
+          // 表达式默认导出（`{…}` / `42` / `create()`）没有本地绑定：与匿名 function /
+          // class 默认导出同样不带声明侧名字
+          add("default", "", "default");
         }
         continue;
       }
@@ -1550,10 +2586,15 @@ function buildIndex(file: File): SemanticIndex {
     }
   }
 
-  collectExportSlotInfos();
-
   return {
-    symbols, refs, refByOffset, exportSlots, exportSlotInfos, imports, declarations, entries,
-    entryInfos, members, memberNodes, classNodeIds, classBodyNodes, namespaceBodyNodes, spans, calls,
+    symbols, refs, refByOffset, exportSlots, exportSlotInfos, imports, declarations,
+    declarationInits,
+    declarationOrder, scopes, scopeBindings, occurrences, exportSpecifiers, entries,
+    entryInfos, unnamedExportMembers,
+    cjsObjectExportMembers: [...new Set(cjsObjectExportMembers)], exportedObjectMembers,
+    members, memberNodes,
+    moduleClasses: new Map([...classByName].map(([name, def]) => [name, def.node as unknown as Node])),
+    classNodeIds, classBodyNodes, namespaceBodyNodes, spans, calls, memberAccesses,
+    ownerFacts,
   };
 }

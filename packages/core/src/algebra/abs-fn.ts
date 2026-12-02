@@ -173,29 +173,89 @@ export type AbsFnImpl = {
   closed?: boolean;
 };
 
+/**
+ * impl 存放位置：**Abs 对象上的 symbol 属性**（不可枚举），同时镜像写到该
+ * Abs 当前的 fn shape 上，供既有的 `{ ...shape }` 派生点零成本继承。
+ *
+ * 为什么必须挂在对象上：仓内有 39 处 `a.shape = { … }` 的整体替换
+ * （`packages/env/src/abs-helpers.ts` 的 `envFn`、harvester、descriptor…）。
+ * 替换 shape 只丢 shape 上的 symbol ⇒ `getFnImpl` 返回 undefined ⇒ env 包
+ * 47 个用例红。Abs 对象自己的 symbol 不受 shape 替换影响。
+ *
+ * 性能：attach 只发生在构造点；fork 深拷贝（`$copy`）在 fn 分支用
+ * `carryFnImpl` 把 impl 搬到副本对象上——常态是 shape 上已有 symbol
+ * （`{ ...s }` 已带），只花一次 symbol 读；只有 shape 被整体替换过的源
+ * （envFn 那类）才写副本对象一次。WeakMap 只在非 fn shape 的 attach 兜底
+ * （公开导出可能收到此类入参）。
+ *
+ * 不可枚举：可枚举 symbol 会被 `{ ...abs }` 派生带走，且自分析时 own-symbol
+ * 落成的抽象槽会被渲染成 `@@sym#N`（与 INVAR 同一纪律）。
+ */
+const FN_IMPL = Symbol("nudo.fnImpl");
 const implByAbs = new WeakMap<object, AbsFnImpl>();
 
+/** 复用同一描述符对象：attach 点少但 `carryFnImpl` 的慢路径会用到。 */
+const FN_IMPL_DESC: PropertyDescriptor = {
+  value: undefined,
+  writable: true,
+  enumerable: false,
+  configurable: true,
+};
+
+function setFnImplOn(a: Abs, impl: AbsFnImpl): void {
+  FN_IMPL_DESC.value = impl;
+  Object.defineProperty(a, FN_IMPL, FN_IMPL_DESC);
+}
+
 export function attachFnImpl(a: Abs, impl: AbsFnImpl): void {
-  if (a && typeof a === "object") implByAbs.set(a as object, impl);
+  if (!a || typeof a !== "object") return;
+  if (a.shape?.k === "fn") {
+    setFnImplOn(a, impl);
+    (a.shape as Record<symbol, unknown>)[FN_IMPL] = impl;
+    return;
+  }
+  implByAbs.set(a as object, impl);
 }
 
 export function getFnImpl(a: Abs): AbsFnImpl | undefined {
   if (!a || typeof a !== "object") return undefined;
+  const own = (a as Record<symbol, unknown>)[FN_IMPL] as AbsFnImpl | undefined;
+  if (own !== undefined) return own;
+  const s = a.shape;
+  if (s?.k === "fn") return (s as Record<symbol, unknown>)[FN_IMPL] as AbsFnImpl | undefined;
   return implByAbs.get(a as object);
+}
+
+/**
+ * `$copy` 的 fn 分支专用：把 impl 迁移到副本。
+ * 源 shape 的 symbol 已随 `{ ...s }` 到副本 shape 时无事可做（热路径只读
+ * 一个 symbol 键）；否则读源的 Abs symbol，写副本对象（慢路径，仅
+ * `envFn` 一类「构造后整体替换 shape」的函数会走到）。
+ */
+export function carryFnImpl(src: Abs, dst: Abs): void {
+  const ds = dst.shape;
+  if (ds?.k === "fn" && (ds as Record<symbol, unknown>)[FN_IMPL] !== undefined) return;
+  const impl = (src as Record<symbol, unknown>)[FN_IMPL] as AbsFnImpl | undefined;
+  if (impl === undefined) return;
+  setFnImplOn(dst, impl);
+  if (ds?.k === "fn") (ds as Record<symbol, unknown>)[FN_IMPL] = impl;
 }
 
 /** 标记纯函数（@nudo:pure）：调用结果可按实参记忆化 */
 export function markPureFn(target: object, name: string): void {
   if (!target || typeof target !== "object") return;
   (target as { _memoize?: string })._memoize = name;
-  const impl = implByAbs.get(target);
+  const impl = getFnImpl(target as Abs);
   if (impl) impl.pureName = name;
 }
 
 /** 读纯函数标记（Abs impl 或对象属性 `_memoize`） */
 export function pureFnNameOf(fn: unknown): string | undefined {
   if (!fn || (typeof fn !== "object" && typeof fn !== "function")) return undefined;
-  const impl = implByAbs.get(fn as object);
+  const impl =
+    typeof fn === "object" && (fn as Abs).shape !== undefined
+      ? getFnImpl(fn as Abs)
+      : undefined;
   if (impl?.pureName) return impl.pureName;
   return (fn as { _memoize?: string })._memoize;
 }

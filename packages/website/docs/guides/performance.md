@@ -19,9 +19,10 @@ The evaluator (transpile → `new Function`) executes real Abs algebra over your
 | Total calls (function entries) | 20,000 | — | `nudo:recursion-truncated` |
 | Call depth | 64 | — | `nudo:recursion-truncated` |
 | Branch expansions (`$fork` total) | 5,000 | `NUDO_MAX_FORKS` / `package.json#nudo.analysis.maxForks` | `nudo:fork-truncated` |
+| Union width (distinct possible values of one value) | 256 | — | `nudo:union-truncated` |
 | Call sites merged per function | 3 | `package.json#nudo.analysis.callSiteBudget` (1–64) | over-budget sites fold symbolically → `#widened` |
 
-Only the fork budget is adjustable (`NUDO_MAX_FORKS` env wins over `nudo.analysis.maxForks`; invalid values fall back to the default). Total calls and call depth are hard stops — restructure the code instead.
+Only the fork budget is adjustable (`NUDO_MAX_FORKS` env wins over `nudo.analysis.maxForks`; invalid values fall back to the default). Total calls, call depth and union width are hard stops — restructure the code instead.
 
 ### When truncation fires — and what to do
 

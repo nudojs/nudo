@@ -17,6 +17,7 @@ import { runTranspiled, callTranspiledExportFull } from "../exec/run.ts";
 import { $lit, undef } from "../exec/runtime/state.ts";
 import { litValue as litValue_____index_ts, type Abs, checkSource as checkSource_____index_ts, pTrue as pTrue_____index_ts } from "../index.ts";
 import { parseSource } from "../parse-source.ts";
+import { buildSemanticIndex } from "../scan/semantic-index.ts";
 import { abs as abs_____abs_ts, strLit, numLit, litValue as litValue_____abs_ts, type Abs as Abs_____abs_ts, anyAbs as anyAbs_____abs_ts } from "../abs.ts";
 import { getSlot, objOf } from "../objects.ts";
 import { getFnImpl, absOnly } from "../abs-fn.ts";
@@ -37,7 +38,7 @@ import {
   absTypeForTsTypeText,
   namedTypeNodesForSource,
   namedTypeTextsForSource,
-  resolveNamedTypeText,
+  sameFileAnnotationEnv,
   valueTypeTextsForSource,
 } from "../contract/ts-type-shape.ts";
 
@@ -3279,16 +3280,13 @@ describe("TS 声明类型文本 → Abs：字面量值域 / 索引签名 / 方�
       ? (absTypeForTsTypeText("(x: number) => Date")!.shape as { ctor?: boolean }).ctor
       : undefined).toBeUndefined();
 
-    // 接口 extends：基接口成员进入派生类型的摊平文本与 Abs 槽。
-    const named = namedTypeTextsForSource(
+    // 接口 extends：基接口成员进入派生类型的域（按引用映射，带同文件注解环境）。
+    const adminEnv = sameFileAnnotationEnv(
       `interface Base { name: string }
 interface Admin extends Base { role: string }
 `,
     );
-    const admin = resolveNamedTypeText("Admin", named)!;
-    expect(admin).toContain("name: string");
-    expect(admin).toContain("role: string");
-    expect(absShapeForTsTypeText(admin)).toMatchObject({
+    expect(absShapeForTsTypeText("Admin", adminEnv)).toMatchObject({
       k: "obj",
       slots: {
         name: { value: { shape: { k: "prim", type: "string" } } },
@@ -3627,43 +3625,38 @@ type Alias = Admin;
   });
 
   it("同文件 interface / type 别名引用可解析为结构化域（无损链式展开）", () => {
-    const src = `interface Opts { a: number; b?: string }
+    const env = sameFileAnnotationEnv(`interface Opts { a: number; b?: string }
 type Name = string;
 type Alias = Opts;
-`;
-    const named = namedTypeTextsForSource(src);
-    expect(named.get("Opts")).toContain("a: number");
-    expect(resolveNamedTypeText("Opts", named)).toContain("a: number");
-    expect(resolveNamedTypeText("Alias", named)).toContain("a: number");
-    expect(absShapeForTsTypeText(resolveNamedTypeText("Opts", named))).toMatchObject({
+`);
+    expect(absShapeForTsTypeText("Opts", env)).toMatchObject({
       k: "obj",
       slots: {
         a: { value: { shape: { k: "prim", type: "number" } } },
         b: { value: { shape: { k: "prim", type: "string" } }, optional: true },
       },
     });
-    expect(absTypeForTsTypeText(resolveNamedTypeText("Name", named))?.shape).toEqual({
+    // 链式别名：`Alias` → `Opts` 的域与直接引用 `Opts` 逐字相同。
+    expect(absShapeForTsTypeText("Alias", env)).toEqual(absShapeForTsTypeText("Opts", env));
+    expect(absTypeForTsTypeText("Name", env)?.shape).toEqual({
       k: "prim",
       type: "string",
     });
   });
 
-  it("同文件 class / enum 声明进入具名类型表：实例成员与枚举字面量联合可映射", () => {
-    const src = `class Cat { name: string; meow(): string { return this.name; } }
+  it("同文件 class / enum 声明可按引用映射：实例成员与枚举字面量联合", () => {
+    const env = sameFileAnnotationEnv(`class Cat { name: string; meow(): string { return this.name; } }
 enum Color { Red, Green }
 const n: Cat = { name: "x", meow: () => "m" };
-`;
-    const named = namedTypeTextsForSource(src);
-    const cat = resolveNamedTypeText("Cat", named);
-    expect(cat).toContain("name: string");
-    expect(absTypeForTsTypeText(cat)?.shape).toMatchObject({
+`);
+    expect(absTypeForTsTypeText("Cat", env)?.shape).toMatchObject({
       k: "obj",
       slots: {
         name: { value: { shape: { k: "prim", type: "string" } } },
         meow: { value: { shape: { k: "fn" } } },
       },
     });
-    expect(absTypeForTsTypeText(resolveNamedTypeText("Color", named))?.shape).toMatchObject({
+    expect(absTypeForTsTypeText("Color", env)?.shape).toMatchObject({
       k: "sum",
       members: [
         { shape: { k: "prim", type: "number" } },
@@ -3777,6 +3770,89 @@ describe("listFunctionNames 不列没有签名表条目的类访问器", () => {
       `export class C {\n  get x() { return 1; }\n  set x(v) {}\n  m() { return 2; }\n}\n`,
     );
     expect(names).toEqual(["C", "C.m"]);
+  });
+
+  it("构造器 / 动态计算键 / 未导出类 / namespace 体内的函数不进名单；字符串键方法与静态方法照常", () => {
+    expect(
+      listFunctionNames(
+        `class Local { m() {} }\n` +
+          `namespace N { export function inner() {} }\n` +
+          `export class K {\n` +
+          `  constructor() {}\n` +
+          `  get x() { return 1; }\n` +
+          `  set x(v) {}\n` +
+          `  [Symbol.iterator]() {}\n` +
+          `  ["str"]() {}\n` +
+          `  static s() {}\n` +
+          `}\n`,
+      ),
+    ).toEqual(["K", "K.str", "K.s"]);
+  });
+});
+
+describe("listFunctionNames 是语义索引入口表的名字投影", () => {
+  it("与 buildSemanticIndex(...).entries 逐项相同（没有第二份登记规则）", () => {
+    const src =
+      `import { helper } from "./dep.js";\n` +
+      `export class C extends Base { m() { return 1; } }\n` +
+      `export const api = { a: () => 1, b: 2 };\n` +
+      `export function f(x) { return x; }\n` +
+      `const g = function h() { return 1; };\n` +
+      `const { b: bb } = { b: () => 1 };\n` +
+      `export const D = class { n() {} };\n` +
+      `exports.slot = () => 2;\n` +
+      `module.exports.inner = function (x) { return x; };\n` +
+      `module.exports.obj = { m() { return 1; }, k: 2 };\n` +
+      `export default function () { return 0; }\n`;
+    expect(listFunctionNames(src)).toEqual([...buildSemanticIndex(parseSource(src)).entries]);
+  });
+
+  it("CJS 出口槽 / 类表达式 / 继承方法 / 对象成员 / 解构绑定都在名单（旧普查只认顶层声明）", () => {
+    // 改前：[]（CJS 类与方法、exports 槽整个面缺席 ⇒ `check --abs` 对它报 Function not found）
+    expect(
+      listFunctionNames(
+        `class X { constructor(v) { this.v = v; } m() { return 2; } }\n` +
+          `module.exports = X;\n` +
+          `exports.f = () => 1;\n` +
+          `function local() { return 0; }\n`,
+      ),
+    ).toEqual(["f", "local", "X", "X.m"]);
+    // 改前：[]（`export const C = class` 的初始化式是 ClassExpression，不是函数值）
+    expect(listFunctionNames(`export const C = class { m() { return 1; } };\n`)).toEqual(["C", "C.m"]);
+    // 改前：["C"]（只有导出类自己的名字；沿 superClass 链的继承方法不在名单）
+    expect(listFunctionNames(`class B { m() { return 1; } }\nexport class C extends B {}\n`)).toEqual([
+      "C",
+      "C.m",
+    ]);
+    // 改前：[]（随声明导出的对象字面量的可调用成员）
+    expect(listFunctionNames(`export const api = { a: () => 1, b: 2, get c() { return 1; } };\n`)).toEqual([
+      "a",
+    ]);
+    // 改前：["boom"]（别名槽 greet / 出口槽 inner、h / 解构绑定 bb / 对象成员 m 都缺席）
+    expect(
+      listFunctionNames(
+        `function boom(x) { return x + 1; }\n` +
+          `exports.greet = boom;\n` +
+          `module.exports.inner = function (x) { return x; };\n` +
+          `exports.h = () => 3;\n` +
+          `const { b: bb } = { b: () => 1 };\n` +
+          `module.exports.obj = { m() { return 1; }, k: 2 };\n`,
+      ),
+    ).toEqual(["boom", "greet", "inner", "h", "bb", "m"]);
+    // 实例导出触发的方法面：`export const svc = new Svc()` ⇒ `Svc.m`
+    expect(listFunctionNames(`class Svc { m() {} }\nexport const svc = new Svc();\n`)).toEqual(["Svc.m"]);
+  });
+
+  it("登记序 = 签名序：类方法面（pass 2）排在它之后的顶层函数之后，匿名默认导出函数殿后", () => {
+    // 改前（源码序）：["C", "C.m", "f", "g", "default"]——与 check 签名表的顺序不同
+    expect(
+      listFunctionNames(
+        `export class C { m() { return 2; } }\n` +
+          `export function f(x) { return x * 2; }\n` +
+          `const g = (y) => y - 1;\n` +
+          `export default function () { return 0; }\n`,
+      ),
+    ).toEqual(["C", "f", "g", "C.m", "default"]);
   });
 });
 

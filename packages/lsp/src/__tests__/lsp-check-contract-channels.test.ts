@@ -955,7 +955,7 @@ describe("CJS 成员导出的符号 / 观察面", () => {
  * - 而诊断面明明点名 `alpha (export)` —— 符号面查不到、诊断面却报得出。
  *
  * 根因：四处枚举各自为政，都不认 CJS 成员导出形态
- * （`localNamedExports` / core `listTopFunctions` 早已认得）。
+ * （`localNamedExports` / core 入口表早已认得）。
  *
  * 期望：CJS 成员导出与 ESM 具名导出在 4 个面上同形。
  */

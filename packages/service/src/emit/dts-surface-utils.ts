@@ -1,20 +1,14 @@
 /**
  * 源码面（Babel AST）的通用读取工具。
  *
- * 从 `dts-generator.ts` 抽出：节点名、限定名、源码切片、注解原文与可解析性
+ * 从 `dts-generator.ts` 抽出：节点名、限定名、源码切片、注解原文与可发布性
  * 放行。函数签名投影和模块面扫描共用这些口径，避免同一 AST 事实在两处
  * 解释不同。
  */
-import { isRuntimeGlobalCtorName } from "./schema-generator.ts";
 import { tsAnnotationTypeText } from "../ts-annotation.ts";
 import { WELL_KNOWN_SYMBOLS } from "./dts-type.ts";
-import {
-  TS_TYPE_TOKENS,
-  annotationTypeRefs,
-  isTypeRefResolvable,
-  typeofValueRefs,
-} from "./dts-annotation-text.ts";
-import type { DtsModuleSurface } from "./dts-ir.ts";
+import { annotationVerdict, builtinAnnotationScope } from "./dts-annotation-text.ts";
+import type { AnnotationDrop, AnnotationScope } from "./dts-annotation-text.ts";
 
 /** AST 节点最小形状（Babel AST 的鸭子类型——不引 @babel/types） */
 export type SurfaceNode = Record<string, unknown> & { type?: string };
@@ -150,35 +144,36 @@ export function nodeAnnotationText(
 }
 
 /**
- * Bug 44：字段的类型注解只有**引用都在产物里可解析**时才放行。
- * 私有类型名（`Hidden` / 未导入名）落进 .d.ts 会 TS2304 ⇒ 回落 `unknown`
- * （与模块级注解的安全降级同口径）。
+ * Bug 44：字段位的类型注解只有**可按原文发布**时才放行（判据与函数签名位
+ * 同一份，见 `dts-annotation-text.ts`：引用都要在产物里可解析、泛型不缺必填
+ * 类型实参）。私有类型名（`Hidden` / 未导入名）落进 .d.ts 会 TS2304 ⇒ 回落
+ * `unknown`（与模块级注解的安全降级同口径）。
+ *
+ * 给没有台账通道的位置用（访问器 / 索引签名 / `implements` / 类面扫描里的
+ * 方法返回位与形参位 / 私有字段）：不可发布 = 没有可用注解，只回落不记账。
+ * 类字段走 `safeValueAnnotation`（要拿 `drop` 落台账）。
  */
 export function safeFieldTypeAnnotation(
   text: string | undefined,
-  isResolvable?: (name: string, valuePosition?: boolean) => boolean,
+  scope: AnnotationScope = builtinAnnotationScope,
 ): string | undefined {
-  if (!text) return undefined;
-  const ok: (n: string, valuePosition?: boolean) => boolean =
-    isResolvable ??
-    ((n: string) => TS_TYPE_TOKENS.has(n) || isRuntimeGlobalCtorName(n));
-  const valueRefs = typeofValueRefs(text);
-  return annotationTypeRefs(text).every((n) => ok(n, valueRefs.has(n))) ? text : undefined;
+  if (text === undefined) return undefined;
+  return annotationVerdict(text, scope).ok ? text : undefined;
 }
 
 /**
- * BUG-130：模块级值声明注解的放行判据（与形参 / 字段同口径）。
- * 引用到产物里不可解析的类型名 ⇒ 不采用（回落观测），并点名首个不可解析名。
+ * BUG-130：模块级值声明注解的放行判据（与形参 / 字段同一份，见
+ * `dts-annotation-text.ts`）。不可按原文发布 ⇒ 不采用（回落观测），并给出
+ * 原因（台账用）；可发布 ⇒ 注解引用到、要由产物补声明的名字记进 `refs`。
+ * 类字段的源码注解（`scanClassSurface`）也从这里拿 `drop` 落台账。
  */
 export function safeValueAnnotation(
   text: string,
-  surface: DtsModuleSurface | undefined,
+  scope: AnnotationScope,
   refs?: Set<string>,
-): { text?: string; unresolved?: string } {
-  const valueRefs = typeofValueRefs(text);
-  for (const name of annotationTypeRefs(text)) {
-    if (!isTypeRefResolvable(name, valueRefs.has(name), surface)) return { unresolved: name };
-    if (surface?.classes.has(name) || surface?.imports?.has(name) === true) refs?.add(name);
-  }
+): { text?: string; drop?: AnnotationDrop } {
+  const verdict = annotationVerdict(text, scope);
+  if (!verdict.ok) return { drop: verdict.drop };
+  for (const name of verdict.decls) refs?.add(name);
   return { text };
 }

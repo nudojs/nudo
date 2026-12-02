@@ -3,6 +3,7 @@
  *
  * 只处理源码 AST 与已扫描的类面，不依赖 Abs 投影上下文。
  */
+import { tsTypeParamsOfNode } from "@nudojs/core/internal";
 import { BUILTIN_GENERIC_BRANDS } from "./dts-type.ts";
 import type {
   DtsClassAccessorSurface,
@@ -13,7 +14,13 @@ import type {
   DtsModuleSurface,
 } from "./dts-ir.ts";
 import { tsAnnotationTypeText } from "../ts-annotation.ts";
-import { typeParamNamesInClause } from "./dts-text.ts";
+import {
+  annotationVerdict,
+  builtinAnnotationScope,
+  withTypeParams,
+  type AnnotationScope,
+  type DroppedAnnotation,
+} from "./dts-annotation-text.ts";
 import {
   literalConstKeysOf,
   surfaceComputedKeyName,
@@ -29,6 +36,7 @@ import {
 import {
   nodeAnnotationText,
   safeFieldTypeAnnotation,
+  safeValueAnnotation,
   surfaceName,
   surfaceQualifiedName,
   surfaceSlice,
@@ -59,16 +67,22 @@ export function superTypeArgsText(
     .filter((t): t is string => t !== undefined && t.length > 0);
 }
 
-/** Bug 88：类体 `TSIndexSignature` → ambient 声明文本（`[key: string]: …;`）。 */
+/**
+ * Bug 88：类体 `TSIndexSignature` → ambient 声明文本（`[key: string]: …;`）。
+ * 判据同注解（包成对象类型走一遍）：键 / 值类型引用了产物里没有的名字 ⇒
+ * undefined（照发就是 TS2304）。
+ */
 export function indexSignatureText(
   mem: SurfaceNode,
   source: string | undefined,
+  scope: AnnotationScope,
 ): string | undefined {
   if (!source) return undefined;
   const raw = surfaceSlice(source, mem);
   if (!raw) return undefined;
   const cleaned = tsAnnotationTypeText(raw.replace(/;\s*$/, ""));
-  return cleaned ? `${cleaned};` : undefined;
+  if (!cleaned || !annotationVerdict(`{ ${cleaned} }`, scope).ok) return undefined;
+  return `${cleaned};`;
 }
 
 /**
@@ -120,59 +134,66 @@ export function coalesceClassMethodOverloads(list: DtsClassMethodSurface[]): voi
 /**
  * 类声明面扫描（实例方法 / 静态方法 / 构造器形参 / 类型形参 / 超类）。
  *
- * `isResolvable` = 「该名字在产物里可解析」判据（本地类 / import / TS 全局名）：
- * 只有可解析的超类名才进产物（`extends Unknown` 会产出 TS2304）。
+ * `scope` = 注解可发布性判据（本地类 / import / TS 全局名；见
+ * `dts-annotation-text.ts`），类级与方法级类型形参在扫描里叠加。只有可发布的
+ * 超类 / `implements` / 索引签名才进产物（`extends Unknown` 会产出 TS2304）；
+ * 不可发布的注解 = 没有可用注解，该位置回落观测。
+ *
+ * `className`：台账位点前缀（普查名的类名）。**字段**注解不可发布时不静默
+ * 丢弃——与返回位同一判据、同一台账（`C.x (field type)`），条目挂在字段面上
+ * （`DtsClassFieldSurface.droppedAnnotation`），发射时落在该字段声明之前。
  */
 export function scanClassSurface(
   decl: SurfaceNode,
-  isResolvable: (name: string, valuePosition?: boolean) => boolean = () => false,
+  scope: AnnotationScope = builtinAnnotationScope,
   source?: string,
   memberNodes?: readonly SurfaceNode[],
+  className?: string,
 ): DtsClassMemberSurface {
   // Phase 3：类成员面由 `SemanticIndex.classBodyNodes` 提供（源码序）；
   // 未传时回退源码节点，供 namespace 内嵌套类等未索引路径使用。
   const body = memberNodes ?? (decl.body as { body?: SurfaceNode[] } | undefined)?.body ?? [];
   // BUG-168：源码声明的类型形参名（`class Box<T, U>`）——产物必须有类型形参槽，
   // 否则消费端 `new Box<string>(…)` 报 TS2558。
-  // Babel 的形参节点是 `TSTypeParameter`（`name` 可能是标识符节点，也可能是
-  // 字符串——两版 Babel 都见过）⇒ 两种形态都读。
-  const typeParamNameOf = (p: SurfaceNode | undefined): string | undefined => {
-    if (!p) return undefined;
-    if (typeof p.name === "string") return p.name;
-    return surfaceName(p.name as SurfaceNode | undefined) ?? surfaceName(p);
-  };
-  const typeParams = (
-    (decl.typeParameters as { params?: SurfaceNode[] } | undefined)?.params ?? []
-  )
-    .map((p) => typeParamNameOf(p))
-    .filter((n): n is string => n !== undefined);
+  const typeParams = tsTypeParamsOfNode(decl, source)?.map((p) => p.name) ?? [];
   // Bug 74：类型形参子句原文（`<T = string>`）——含默认值 / 约束。
   const typeParamsText = typeParamClauseText(
     decl.typeParameters as SurfaceNode | undefined,
     source,
   );
   // BUG-132：类自己的类型形参（`class Box<T>`）在字段 / 构造器 / 参数属性的
-  // 注解里是合法类型名——不在 `isResolvable` 的四档（本地类 / import /
+  // 注解里是合法类型名——不在模块面的可解析名（本地类 / import /
   // interface·type / 内建）里，旧实现把整条注解当「未声明」丢弃 ⇒
   // `value: unknown` / `constructor(v: unknown)`，与紧邻的 `<T>` 自相矛盾。
-  const typeParamScope = new Set(typeParams);
-  const resolvableInClass = (name: string, valuePosition?: boolean): boolean =>
-    typeParamScope.has(name) || isResolvable(name, valuePosition);
+  const classScope = withTypeParams(scope, typeParams);
   // BUG-151 / Bug 49：超类（namespace 限定名 `NS.Base` 也要保留）。
+  // 超类子句是类型引用，判据同注解：根名 / 实参引用了产物里没有的名字 ⇒ 不发
+  // extends（照发就是 TS2304）。缺省的类型实参不在这里判——发射侧
+  // （`superClauseText`）对裸基类有自己的补实参规则。
   const superName = surfaceQualifiedName(decl.superClass as SurfaceNode | undefined);
-  const superClass = superName && isResolvable(superName) ? superName : undefined;
   // Bug 73：源码里写下的超类类型实参（`extends Base<string>`）。
   const superTypeArguments = superTypeArgsText(
     decl.superTypeArguments as SurfaceNode | undefined,
     source,
   );
-  // BUG-378：类的 `implements` 子句（文本级保真；接口义务必须在产物里）。
+  const superText =
+    superName === undefined
+      ? undefined
+      : `${superName}${superTypeArguments.length > 0 ? `<${superTypeArguments.join(", ")}>` : ""}`;
+  const superClass =
+    superText !== undefined &&
+    annotationVerdict(superText, { ...classScope, requiresTypeArgs: () => false }).ok
+      ? superName
+      : undefined;
+  // BUG-378：类的 `implements` 子句（接口义务必须在产物里）；判据同超类子句。
   const implementsTexts =
     source === undefined
       ? []
       : ((decl.implements as SurfaceNode[] | undefined) ?? [])
           .map((n) => surfaceSlice(source, n))
-          .filter((t): t is string => t !== undefined);
+          .filter(
+            (t): t is string => t !== undefined && annotationVerdict(t, classScope).ok,
+          );
   // BUG-109：超类不是标识符 / 限定名，而是表达式（`extends mixin(Base)` /
   // `extends (class { … })`）⇒ 留原文作台账，发射侧降级成开放构造基类。
   // 注意：`superName` 有值但**不可解析**（`extends Unknown`）是另一条既有
@@ -243,10 +264,31 @@ export function scanClassSurface(
     const name = surfaceName(mem.key as SurfaceNode | undefined);
     return name !== undefined ? { name } : undefined;
   };
-  const fieldAnnotation = (mem: SurfaceNode): string | undefined =>
-    // 与形参注解走同一「可解析」判据（本地类 / interface·type / 导入名 / 内建，
-    // 加上本类自己的类型形参）；具体名字面由调用方注入。
-    safeFieldTypeAnnotation(nodeAnnotationText(mem, source), resolvableInClass);
+  /**
+   * 字段位注解的发布裁决：与返回位 / 形参位 / 值声明同一判据（`annotationVerdict`，
+   * 经 `safeValueAnnotation`；本地类 / interface·type / 导入名 / 内建，加上本类
+   * 自己的类型形参——具体名字面由调用方注入）。不可发布 ⇒ `text` 缺省（该位
+   * 回落初始化器形状 / `unknown`）并给出台账条目，不静默丢弃。
+   */
+  const fieldAnnotation = (
+    mem: SurfaceNode,
+    key: string,
+  ): { text?: string; dropped?: DroppedAnnotation } => {
+    const text = nodeAnnotationText(mem, source);
+    if (text === undefined) return {};
+    const safe = safeValueAnnotation(text, classScope);
+    if (safe.drop === undefined) return { text: safe.text };
+    return {
+      dropped: {
+        site: className === undefined ? key : `${className}.${key}`,
+        position: "field type",
+        drop: safe.drop,
+        text,
+      },
+    };
+  };
+  const withDrop = (ann: { dropped?: DroppedAnnotation }): { droppedAnnotation?: DroppedAnnotation } =>
+    ann.dropped === undefined ? {} : { droppedAnnotation: ann.dropped };
 
   const addField = (
     name: string,
@@ -257,13 +299,13 @@ export function scanClassSurface(
     if (fieldNames.has(name)) {
       // BUG-434：构造器 `this.v = …` 可能先于字段声明登记（源码序）；
       // 真正的字段声明带注解，必须覆盖先到的观测条目。
-      const ann = fieldAnnotation(mem);
-      if (ann !== undefined) {
-        const idx = instanceFields.findIndex((f) => f.name === name);
+      const ann = fieldAnnotation(mem, name);
+      const idx = instanceFields.findIndex((f) => f.name === name);
+      if (ann.text !== undefined) {
         if (idx >= 0) {
           instanceFields[idx] = {
             name,
-            type: classFieldType(init, ann, source, resolvableInClass, mem.readonly === true),
+            type: classFieldType(init, ann.text, source, classScope, mem.readonly === true),
             ...(mem.readonly === true ? { readonly: true } : {}),
             ...(accessibilityOf(mem) ? { accessibility: accessibilityOf(mem) } : {}),
             ...(mem.abstract === true ? { isAbstract: true } : {}),
@@ -271,20 +313,25 @@ export function scanClassSurface(
             ...(symbolKey === true ? { symbolKey: true } : {}),
           };
         }
+      } else if (idx >= 0 && ann.dropped !== undefined) {
+        // 注解立不住 ⇒ 观测条目保留为该位的类型，台账照落
+        instanceFields[idx] = { ...instanceFields[idx]!, ...withDrop(ann) };
       }
       return;
     }
     fieldNames.add(name);
+    const ann = fieldAnnotation(mem, name);
     instanceFields.push({
       name,
       // Bug 44：有初始化器看形状，没有则取源码类型注解（不是 `unknown`）。
       type: classFieldType(
         init,
-        fieldAnnotation(mem),
+        ann.text,
         source,
-        resolvableInClass,
+        classScope,
         mem.readonly === true,
       ),
+      ...withDrop(ann),
       // Bug 77 / 86：readonly 与访问修饰符保真。
       ...(mem.readonly === true ? { readonly: true } : {}),
       ...(accessibilityOf(mem) ? { accessibility: accessibilityOf(mem) } : {}),
@@ -297,15 +344,17 @@ export function scanClassSurface(
   const addStaticField = (name: string, mem: SurfaceNode, symbolKey?: boolean): void => {
     if (staticFieldNames.has(name)) return;
     staticFieldNames.add(name);
+    const ann = fieldAnnotation(mem, name);
     staticFields.push({
       name,
       type: classFieldType(
         mem.value as SurfaceNode | undefined,
-        fieldAnnotation(mem),
+        ann.text,
         source,
-        resolvableInClass,
+        classScope,
         mem.readonly === true,
       ),
+      ...withDrop(ann),
       ...(mem.readonly === true ? { readonly: true } : {}),
       ...(mem.optional === true ? { optional: true } : {}),
       ...(accessibilityOf(mem) ? { accessibility: accessibilityOf(mem) } : {}),
@@ -327,18 +376,21 @@ export function scanClassSurface(
       init = inner.right as SurfaceNode | undefined;
       inner = inner.left as SurfaceNode | undefined;
     }
+    if (!inner) return;
     const name = surfaceName(inner);
     if (!name || fieldNames.has(name)) return;
     fieldNames.add(name);
+    const ann = fieldAnnotation(inner, name);
     instanceFields.push({
       name,
       type: classFieldType(
         init,
-        safeFieldTypeAnnotation(nodeAnnotationText(inner, source), resolvableInClass),
+        ann.text,
         source,
-        resolvableInClass,
+        classScope,
         readonly,
       ),
+      ...withDrop(ann),
       ...(readonly ? { readonly: true } : {}),
       ...(accessibility ? { accessibility } : {}),
       // BUG-229：`constructor(public z?: string)` 的 `?` 挂在形参自身
@@ -402,7 +454,7 @@ export function scanClassSurface(
     }
     // Bug 88：index signature 是公开索引面。
     if (mem.type === "TSIndexSignature") {
-      const t = indexSignatureText(mem, source);
+      const t = indexSignatureText(mem, source, classScope);
       if (t) indexSignatures.push(t);
       continue;
     }
@@ -421,13 +473,14 @@ export function scanClassSurface(
         const pk = mem.key as { id?: { name?: string }; name?: string } | undefined;
         const pname = pk?.id?.name ?? pk?.name;
         if (pname) {
+          // 私有字段本身不进公开面（无「回落」可言）⇒ 不记账，只取可发布的注解
           privateFields.push({
             name: pname,
             type: classFieldType(
               mem.value as SurfaceNode | undefined,
-              fieldAnnotation(mem),
+              safeFieldTypeAnnotation(nodeAnnotationText(mem, source), classScope),
               source,
-              resolvableInClass,
+              classScope,
               mem.readonly === true,
             ),
           });
@@ -462,17 +515,26 @@ export function scanClassSurface(
     const fnNode = surfaceMemberFn(mem);
     const params = surfaceParamNames(fnNode.params as SurfaceNode[] | undefined);
     const accessibility = accessibilityOf(mem);
-    const returnType = nodeAnnotationText(mem, source);
     const methodTypeParams = typeParamClauseText(
       (fnNode.typeParameters ?? mem.typeParameters) as SurfaceNode | undefined,
       source,
     );
+    // BUG-195：**方法级**类型形参（`m<U>(x: U): U`）同样在产物里可解析——
+    // 只查类级作用域会把 `U` 判成未声明 ⇒ 返回注解被丢弃、回落观测 `unknown`。
+    const methodScope = withTypeParams(
+      classScope,
+      tsTypeParamsOfNode(fnNode, source)?.map((p) => p.name) ?? [],
+    );
+    // 返回注解只有**可按原文发布**时才算数：静态方法 / 无体重载声明 / 继承
+    // 成员视图都按原文发射 `returnType`；不可发布 = 没有可用注解（无注解档的
+    // 观测 / 静态定型照常接管），不会把 TS2304 / TS2314 原样带进产物。
+    const returnType = safeFieldTypeAnnotation(nodeAnnotationText(mem, source), methodScope);
     // BUG-175 / BUG-234：无体声明 = 重载签名（或 abstract / declare 方法），
     // 有体 = 实现。tsc `--declaration` 只发重载声明，绝不发实现签名。
     const hasBody = fnNode.body !== undefined;
     const paramTypesOf = (
       rawParams: SurfaceNode[],
-      resolvable: (name: string) => boolean = resolvableInClass,
+      paramScope: AnnotationScope = classScope,
     ): Array<string | undefined> =>
       rawParams.map((p) => {
         // BUG-193：默认值初始值是形参类型证据（`m(x = 1)` ⇒ `x?: number`）。
@@ -486,7 +548,7 @@ export function scanClassSurface(
           n = (n.left as SurfaceNode | undefined) ?? n;
         }
         return (
-          safeFieldTypeAnnotation(nodeAnnotationText(n, source), resolvable) ?? defaultValue
+          safeFieldTypeAnnotation(nodeAnnotationText(n, source), paramScope) ?? defaultValue
         );
       });
     if (kind === "constructor") {
@@ -509,7 +571,8 @@ export function scanClassSurface(
     if (kind === "get" || kind === "set") {
       const p0 = (fnNode.params as SurfaceNode[] | undefined)?.[0];
       const t =
-        (kind === "get" ? returnType : nodeAnnotationText(p0, source)) ?? "unknown";
+        (kind === "get" ? returnType : safeFieldTypeAnnotation(nodeAnnotationText(p0, source), methodScope)) ??
+        "unknown";
       accessors.push({
         name: keyName,
         kind,
@@ -528,16 +591,11 @@ export function scanClassSurface(
       continue;
     }
     if (kind !== "method") continue;
-    // BUG-195：**方法级**类型形参（`m<U>(x: U): U`）同样在产物里可解析——
-    // 只查类级作用域会把 `U` 判成未声明 ⇒ 返回注解被丢弃、回落观测 `unknown`。
-    const methodTypeParamScope = new Set(typeParamNamesInClause(methodTypeParams));
-    const resolvableInMethod = (name: string): boolean =>
-      methodTypeParamScope.has(name) || resolvableInClass(name);
-    // 形参注解与**字段**注解同一「可解析」判据：引用产物里解析不了的类型名
+    // 形参注解与**字段**注解同一「可发布」判据：引用产物里解析不了的类型名
     // 落进 `.d.ts` 就是 TS2304（整份产物编译不过）⇒ 该位回落 TS top。
     const paramTypes = paramTypesOf(
       (fnNode.params as SurfaceNode[] | undefined) ?? [],
-      resolvableInMethod,
+      methodScope,
     );
     // BUG-193：默认值证据也挂到源码面（分析面签名的形参位据此补缺）
     const paramDefaults = defaultParamTypeTexts(
@@ -574,10 +632,9 @@ export function scanClassSurface(
       } else {
         // BUG-156（注解档）：源码**有**返回注解时，注解本身就是 `check` 签名面
         // 发布的那条类型 —— 求值面把 `this.<字段>` 播种成 any 得到的宽域
-        // （`number | string`）不该盖过它。与形参位同一「可解析」判据；发射侧
-        // 有注解即发布注解（`refineObservedReturn`），不作收窄/放宽的选择。
-        const evidence = safeFieldTypeAnnotation(returnType, resolvableInMethod);
-        if (evidence !== undefined) entry.annotationReturnType = evidence;
+        // （`number | string`）不该盖过它。发射侧有注解即发布注解
+        // （`refineObservedReturn`），不作收窄/放宽的选择。
+        entry.annotationReturnType = returnType;
       }
     }
   }
@@ -746,7 +803,7 @@ export function scanClassSurface(
       const table = isStatic ? staticFields : instanceFields;
       return table.find((f) => f.name === key)?.type;
     }
-    const t = classFieldTypeOfInit(ret, source, resolvableInClass);
+    const t = classFieldTypeOfInit(ret, source, classScope);
     return t === "unknown" ? undefined : t;
   }
   /** getter 体内的 `return`（不跨函数边界；收到第二条即可停） */
@@ -792,7 +849,9 @@ export function scanClassSurface(
     ...(typeParams.length > 0 ? { typeParams } : {}),
     ...(typeParamsText !== undefined ? { typeParamsText } : {}),
     ...(superClass !== undefined ? { superClass } : {}),
-    ...(superTypeArguments.length > 0 ? { superTypeArguments } : {}),
+    ...(superClass !== undefined && superTypeArguments.length > 0
+      ? { superTypeArguments }
+      : {}),
     ...(superExpressionText !== undefined ? { superExpressionText } : {}),
     ...(implementsTexts.length > 0 ? { implements: implementsTexts } : {}),
     ...(instanceFields.length > 0 ? { instanceFields } : {}),

@@ -40,6 +40,7 @@ import { genReturnAtOf } from "../gen-return-at.ts";
 import { applyLoopExitJoin } from "../loop-exit-join.ts";
 import { noteLoopTruncation } from "../../../call-budget.ts";
 import { markLiveContainer } from "./obj.ts";
+import { markDomainShared } from "../../../len-sharing.ts";
 import {
   DEFAULT_MAX_LOOP_ITERS,
   LOOP_TRUNCATION_LABEL,
@@ -101,7 +102,9 @@ function forInKeyLive(key: Abs, recv: Abs): boolean {
   if (s.k === "tuple") {
     const idx = canonicalArrayIndex(kv);
     if (idx === undefined) return false; // 非下标键不在数组键序列里
-    return idx < s.elements.length && !(s.holes?.includes(idx) ?? false);
+    if (idx < s.elements.length) return !(s.holes?.includes(idx) ?? false);
+    // rest 元组的尾段：下标 ≥ 前缀长度的键可能在场（长度未知）
+    return s.rest !== undefined;
   }
   return true;
 }
@@ -268,7 +271,9 @@ export function $forOf(
       : shape;
   const knownLenPre =
     lenShape.k === "tuple"
-      ? lenShape.elements.length
+      ? lenShape.rest !== undefined && lenShape.elements.length === 0
+        ? undefined // 空前缀 rest 元组：长度未知且不保证有元素
+        : lenShape.elements.length
       : typeof sv === "string"
         ? [...sv].length
         : // Bug 236：boxed String 品牌——length 自有槽（原生可迭代，长度可知）
@@ -326,8 +331,15 @@ export function $forOf(
     isMapAbs(iterable) || isSetAbs(iterable) ? collectionLiveEntries(iterable) : undefined;
   // Bug 248：数组接收者的 live 视图（原生 Array Iterator 每步重读长度）——
   // 迭代期间的 push/shift 与元素改写可见；快照口径只看得到进体前的内容。
+  // rest 元组（前缀非空）：前缀走 live 视图（下标精确），尾段 = 单代表元 +
+  // 未知下标跑一次条件迭代（arr 口径——尾段可能为空）；前缀为空的 rest
+  // 元组没有保证发生的迭代 ⇒ 走下方 unbounded 路径（$elems 已含尾域代表元）
+  const restTail =
+    shape.k === "tuple" && shape.rest !== undefined && shape.elements.length > 0
+      ? markDomainShared(shape.rest)
+      : undefined;
   const liveArr =
-    shape.k === "tuple"
+    shape.k === "tuple" && (shape.rest === undefined || restTail !== undefined)
       ? // BUG-161：登记 live 接收者——条件分支臂的 `$copy` 副本在 fork join
         // 后经 `$syncLive` 写回这个身份，下一轮 take() 才读得到新长度/元素。
         (markLiveContainer(iterable),
@@ -364,9 +376,13 @@ export function $forOf(
   // 单代表迭代只跑一次，但这一次必须代表**整个未知元素域**，不得用首个
   // 具体元素去决定分支（否则 break 的 then 臂 + IteratorClose 被静默丢弃）。
   const unboundedItem = unbounded ? abstractIterItem(items) : undefined;
+  // rest 元组尾段的待跑代表迭代（见 restTail）
+  let tailPending = restTail;
 
   for (let i = 0; i < n; i++) {
     let item: Abs;
+    // 本轮是否「条件迭代」（长度未知 ⇒ 体臂 + 出口臂；break/continue 丢后续 ⇒ 宽化）
+    let conditional = unbounded;
     if (liveColl) {
       // live 视图：每轮重读接收者当前条目表（删除的跳过、新增的进入）
       const e = liveColl.take();
@@ -375,8 +391,16 @@ export function $forOf(
     } else if (liveArr) {
       // Bug 248：live 数组——每轮重读当前长度与当前元素（原生 Array Iterator）
       const e = liveArr.take();
-      if (e === undefined) break; // 迭代耗尽（原生 done）
-      item = e;
+      if (e === undefined) {
+        if (tailPending === undefined) break; // 迭代耗尽（原生 done）
+        item = tailPending; // rest 尾段代表元（域共享：与前缀元素不是同一具体值）
+        tailPending = undefined;
+        conditional = true;
+        // N5：尾段为空的出口臂（前缀耗尽后的状态直达循环后）
+        enterPromiseForkArm();
+        leavePromiseForkArm();
+        snapExit();
+      } else item = e;
     } else {
       // Bug 220：无界代表元（元素域 join）；有界具体迭代仍逐元素取（精确）
       item = unbounded ? unboundedItem! : items.length > 0 ? items[Math.min(i, items.length - 1)]! : unknown;
@@ -386,11 +410,11 @@ export function $forOf(
     if (forInRecv && !forInKeyLive(item, forInRecv())) continue;
     // N5：unbounded（长度未知，可能空）迭代 = 条件路径：体臂 + 出口臂
     //（空容器路径直达循环后——无 post-loop settle 覆盖则悬挂）
-    if (unbounded) enterPromiseForkArm();
+    if (conditional) enterPromiseForkArm();
     try {
       body(
         item,
-        unbounded
+        conditional
           ? abs({ k: "prim", type: "number" }, undefined, undefined, "partial")
           : abs(
               { k: "prim", type: "number" },
@@ -406,15 +430,15 @@ export function $forOf(
         if (!closeGeneratorAt(i + 1)) iteratorClose(closeTarget);
         // break 打断代表体（fork 的 break 臂冒泡，后续语句丢失）——完整
         // 迭代效应不可观测，「先跑任意次再 break」的累加器域必须整体宽化
-        if (unbounded && e.abstract) widen?.markInterrupted();
+        if (conditional && e.abstract) widen?.markInterrupted();
         applyExitJoin();
         return;
       }
       if (isNudoContinue(e, opts?.label)) {
         // continue 同款：本迭代剩余语句丢失（单代表迭代后循环即结束）
         // ——循环**未**退出 ⇒ 不 IteratorClose（原生同：continue 不关闭迭代器）
-        if (unbounded && e.abstract) widen?.markInterrupted();
-        continue; // 下一个元素；已发生副作用保留
+        if (conditional && e.abstract) widen?.markInterrupted();
+        continue; // 下一个元素；已发生副作用保留（尾段代表迭代后 live 视图即耗尽）
       }
       // 其余 abrupt completion（return / throw / 指向外层标签的 break 或
       // continue）——循环退出 ⇒ IteratorClose（原生规范：任何 abrupt
@@ -422,13 +446,19 @@ export function $forOf(
       if (!closeGeneratorAt(i + 1)) iteratorClose(closeTarget);
       throw e;
     } finally {
-      if (unbounded) leavePromiseForkArm();
+      if (conditional) leavePromiseForkArm();
     }
     if (unbounded) {
       // N5：出口臂（本迭代后退出——代表迭代之后的元素路径直达循环后）
       enterPromiseForkArm();
       leavePromiseForkArm();
       snapExit();
+    } else if (conditional) {
+      // rest 尾段代表迭代后的出口臂
+      enterPromiseForkArm();
+      leavePromiseForkArm();
+      snapExit();
+      break;
     }
   }
   if (unbounded && n === 0) {

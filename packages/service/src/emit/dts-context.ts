@@ -20,6 +20,8 @@ export type DtsProjectionContext = {
   symbolReturnOverrides?: ReadonlyMap<string, string>;
   userSymbolKeys?: readonly string[];
   objectFnReturnOverrides?: ReadonlyMap<string, string>;
+  /** 对象成员函数里由源码注解填入的形参原文（成员键 → 形参位 → 文本） */
+  objectFnParamOverrides?: ReadonlyMap<string, ReadonlyArray<string | undefined>>;
   onDrop?: (drop: DtsDrop) => void;
 };
 
@@ -66,6 +68,9 @@ export function absToTSTypeIr(a: Abs, typeVars?: Map<string, string>): string {
     ...(ctx.symbolReturnOverrides === undefined
       ? {}
       : { symbolReturnOverrides: ctx.symbolReturnOverrides }),
+    ...(ctx.objectFnParamOverrides === undefined
+      ? {}
+      : { objectFnParamOverrides: ctx.objectFnParamOverrides }),
     ...(ctx.userSymbolKeys === undefined
       ? {}
       : { userSymbolKeys: [...ctx.userSymbolKeys] }),

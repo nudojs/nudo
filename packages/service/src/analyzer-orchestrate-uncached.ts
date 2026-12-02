@@ -28,10 +28,15 @@ import {
   runWithEvalMissingSlot,
   fnFingerprints,
   setAbsTruncationCollector,
+  TYPE_EXPANSION_BUDGET_LABEL,
+  TYPE_RECURSION_LABEL_PREFIX,
+  UNION_TRUNCATION_LABEL,
   defaultExportLocalName,
   suggestedCallsCeiling,
   suggestedDepthCeiling,
   suggestedForkCeiling,
+  unionTruncationTexts,
+  unnamedEntryTexts,
   hashSource,
   stableAnalyzeKeySource,
 } from "@nudojs/core/internal";
@@ -61,6 +66,7 @@ import {
   collectEnvGlobals,
   pathEnvContentFingerprint,
   mockSeedFingerprint,
+  runWithEvalGraphScope,
   setEnvHarvestConflictCollector,
   type EnvHarvestConflict,
 } from "./eval-run.ts";
@@ -89,6 +95,7 @@ import {
   resolveFunctionNode,
   fnNameLoc,
   collectTopLevelFunctions,
+  collectUnnamedExportMembers,
   findSingleModuleExportsFunction,
   collectBindings,
   buildNodeTypeMap,
@@ -195,15 +202,19 @@ export function analyzeFileUncached(
   // C0.5：per-analysis 作用域（ALS），禁止分析间 flag 粘滞 / 并发串档
   const projectConfig = findProjectConfig(dirname(filePath));
   const missingSlotOn = analysisConfig(projectConfig?.config).evalMissingSlot === "warning";
+  // 模块图作用域与 missing-slot 同生命周期（一次分析的同步执行）：逐入口的
+  // tryRunEval 复用同一张依赖图（runWithEvalGraphScope 不变量）。
   return runWithEvalMissingSlot(missingSlotOn, () =>
-    analyzeFileUncachedInner(
-      filePath,
-      source,
-      activeCases,
-      externalCallRecords,
-      loadModule,
-      caseMode,
-      alsoSynthesizeCases,
+    runWithEvalGraphScope(() =>
+      analyzeFileUncachedInner(
+        filePath,
+        source,
+        activeCases,
+        externalCallRecords,
+        loadModule,
+        caseMode,
+        alsoSynthesizeCases,
+      ),
     ),
   );
 }
@@ -1167,6 +1178,20 @@ export function analyzeFileUncachedInner(
     diagnostics.push(issue);
   }
 
+  // nudo:unnamed-entry：导出可达对象 / 类上键不能静态定名的可调用成员——
+  // 没有入口名 ⇒ 不在入口表里（没有签名、没有函数级分析）。与 core check 面
+  // 同码同级，文案单源 unnamedEntryTexts；一条成员一条，range = 键节点。
+  for (const m of collectUnnamedExportMembers(ast)) {
+    const texts = unnamedEntryTexts(m.owner);
+    diagnostics.push({
+      range: locFromNode(m.keyNode as Node),
+      severity: "info",
+      message: texts.message,
+      code: DIAG.unnamedEntry,
+      suggestions: [texts.suggestion],
+    });
+  }
+
   // ABS-04：默认互斥（@nudo:case × call@/entry@）的可发现性提示——
   // 有指令 case 的函数若同时存在调用点记录，默认只报指令面；把函数名
   // 交出去让 CLI 提示 `--both-paths`（不改变默认输出，只加一行指引）。
@@ -1219,7 +1244,8 @@ export function analyzeFileUncachedInner(
  * 锚点：截断 label 就是被求值函数名 ⇒ 能对上本文件函数时锚在声明处；整轮
  * 标签（fork 预算）锚文件首行（1 基——0 不是合法行号，会顺着 --json /
  * GitLab / GHA 流出去）。其余 `#` 前缀标签（宿主副作用 / promise 微队列 /
- * Math 折叠 / 循环迭代）各有专用码与专用通道，不在此冒充「递归截断」。
+ * Math 折叠 / 循环迭代 / 类型注解展开）各有专用码与专用通道，不在此冒充
+ * 「递归截断」。
  */
 function truncationDiagnostics(
   truncations: ReadonlyMap<string, ReadonlySet<string>>,
@@ -1251,6 +1277,20 @@ function truncationDiagnostics(
       });
       continue;
     }
+    // 联合宽度截断：不是某个函数的递归，也不是 fork / 调用预算（文案单源
+    // unionTruncationTexts，与 core check 面同一段文字）
+    if (label === UNION_TRUNCATION_LABEL) {
+      const stats = getAbsCallBudgetStats();
+      const texts = unionTruncationTexts(stats.unions, stats.maxUnions);
+      issues.push({
+        range,
+        severity: "info",
+        message: texts.message,
+        code: DIAG.unionTruncated,
+        suggestions: [texts.suggestion],
+      });
+      continue;
+    }
     // #158 后续：循环迭代预算**不是**递归、也不是调用预算 —— `@nudo:budget
     // calls=/depth=` 抬不动（两段 maxIters/MAX_CONCRETE_LOOP_ITERS），必须专用
     // 文案，否则用户按 suggestion 抬预算而截断照旧（与 core check 面同码同级
@@ -1264,6 +1304,35 @@ function truncationDiagnostics(
         code: DIAG.loopTruncated,
         suggestions: [
           "optional: restructure so the exit condition becomes abstract (data-dependent) within a few iterations, or pin the result with @nudo:case / @nudo:contract — non-blocking",
+        ],
+      });
+      continue;
+    }
+    // 类型注解的具名类型展开到界：不是调用截断——`@nudo:budget` 抬不动，
+    // 必须专用码与专用文案（与 core check 面同码同级同措辞，见
+    // algebra/check/check.ts 的同名分支）。
+    if (label === TYPE_EXPANSION_BUDGET_LABEL) {
+      issues.push({
+        range,
+        severity: "info",
+        message:
+          "A type annotation exceeded the type-expansion budget (depth or size); affected positions in the declared domain were widened to any (bounded, not exact)",
+        code: DIAG.typeExpansionTruncated,
+        suggestions: [
+          "optional: simplify the annotation (fewer nested generics / smaller recursive types) or pin the domain with @nudo:contract — non-blocking",
+        ],
+      });
+      continue;
+    }
+    if (label.startsWith(TYPE_RECURSION_LABEL_PREFIX)) {
+      const declName = label.slice(TYPE_RECURSION_LABEL_PREFIX.length);
+      issues.push({
+        range,
+        severity: "info",
+        message: `Recursive type '${declName}' was unfolded up to its depth bound; the frontier was widened to any (bounded, not exact)`,
+        code: DIAG.typeExpansionTruncated,
+        suggestions: [
+          "optional: pin the domain with @nudo:contract, or accept the bounded unfolding — raising @nudo:budget will not change this",
         ],
       });
       continue;

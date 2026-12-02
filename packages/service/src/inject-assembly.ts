@@ -43,6 +43,7 @@ import {
 } from "@nudojs/parser";
 import type { RunTranspiledOptions } from "@nudojs/core";
 import { composeEvalModules } from "./eval-run.ts";
+import type { LoadModule } from "./load-module.ts";
 import { collectEnvGlobals } from "./env-modules.ts";
 import { collectEvalReplacements } from "./eval-injection.ts";
 import { mockDirectivesToAbsSeeds, mockSeedsToAbsMocks } from "./mock-abs.ts";
@@ -56,6 +57,12 @@ export function buildEvalInjection(
   allEnvNames: string[],
   dirDiags: DirectiveDiag[],
   parseAst: (filePath: string, source: string) => ReturnType<typeof parse>,
+  /**
+   * 宿主模块加载器（虚拟 FS / 侧车）：LSP 未保存 buffer 等宿主视图对**模块图**
+   * 与 `@nudo:mock-module` 可见。缺省不传 ⇒ 图组装只读磁盘（CLI check /
+   * migrate / health / vite-plugin 的既有行为逐字节不变）。
+   */
+  loadModule?: LoadModule,
 ): { inject: RunTranspiledOptions; mockFromErrors: MockFromError[] } {
   const reps = collectEvalReplacements(source, { diags: dirDiags });
   const seedPkg = runWithDirectiveDiags(dirDiags, () => {
@@ -75,7 +82,10 @@ export function buildEvalInjection(
   // analyzer / tryRunEval 同序列——evalAbsModuleGraph →
   // mergeHarvestUnderEnv(collectEnvModules) → applyMockModule*）。本面差异
   // 全部以**不传参**显式表达：mock 种子不入图（走 inject.mocks 的运行时
-  // 注入通道）、无 loadModule、mock-module 从 source 解析。
+  // 注入通道）、无 seedVars/seedFns、mock-module 从 source 解析。
+  // loadModule 只在调用方持有宿主 loader 时转发（LSP buffer-aware）；
+  // 无 loader 的调用方（CLI 面）保持纯磁盘装载——不默认补 defaultLoadModule
+  // （那会把模块会话缓存的 stat 快路径切成逐依赖内容复核）。
   // env modules 并入必须走 mergeHarvestUnderEnv（check / verify / test /
   // service 面同口径）——手工 env 与 harvest **同名模块**时，env 赢同名槽、
   // harvest 填 env 的**空位**（B8）。旧实现用对象展开
@@ -83,7 +93,10 @@ export function buildEvalInjection(
   // 被整体丢弃** ⇒ check/verify 面报 `unknown` + 误导性
   // `nudo:unknown-inference`，而 test 面报**精确值** ⇒ 两个产品面互相矛盾
   // （Bug 1037；verify 面同族 Bug 226）。
-  const composed = composeEvalModules(source, filePath, { envNames: allEnvNames });
+  const composed = composeEvalModules(source, filePath, {
+    envNames: allEnvNames,
+    ...(loadModule ? { loadModule } : {}),
+  });
   mockFromErrors = [
     ...mockFromErrors,
     ...composed.mockModuleErrors.map((e) => ({

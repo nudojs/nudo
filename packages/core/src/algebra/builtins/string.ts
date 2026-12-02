@@ -8,6 +8,7 @@ import { errorTypeAbs, recordMayThrow } from "../exec/may-throw.ts";
 import { str, mayCoerceThrowOperand, mayToStringThrowOperand, isBigintPrimAbs } from "./shared.ts";
 import { isSymbolAbs } from "./symbol.ts";
 import { isNullishLit } from "./error/error-family.ts";
+import { markDomainShared } from "../len-sharing.ts";
 
 function toUint16(n: number): number {
   if (!Number.isFinite(n)) return 0;
@@ -68,7 +69,12 @@ export function evalStringStatic(name: string, args: Abs[]): Abs | undefined {
       const rawAbs = rawSlot.value;
       const raws: string[] = [];
       if (rawAbs.shape.k === "tuple") {
-        for (const el of rawAbs.shape.elements) {
+        // rest 尾段代表元同样过 ToString 校验（可能存在）
+        const rawEls =
+          rawAbs.shape.rest === undefined
+            ? rawAbs.shape.elements
+            : [...rawAbs.shape.elements, markDomainShared(rawAbs.shape.rest)];
+        for (const el of rawEls) {
           const eR = litValue(el);
           if (!(eR.ok && typeof eR.value === "string")) {
             // Bug 97（raw 内容面）：raw 数组元素过 ToString——symbol 定抛

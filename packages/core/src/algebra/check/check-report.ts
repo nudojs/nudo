@@ -102,6 +102,12 @@ export type NudoSig = {
   params: string[];
   /** 形参类型展示（入口无约束 = any） */
   paramTypes?: string[];
+  /**
+   * 返回位类型展示（与 `paramTypes` 同源，`formatEntryReturnType`）：声明返回
+   * 域落在类型展开的截断位时是**注解原文**（∪ 推断域的 `undefined`）。省略 =
+   * 未截断，报告面按 `abs` 渲（`formatShape`）。
+   */
+  returnType?: string;
   /** 符号 Abs 本体 */
   abs: Abs;
   /**
@@ -284,6 +290,12 @@ export type CheckReport = {
     cycleTruncated: boolean;
     /** 循环迭代预算截断（#loop-iterations；maxIters/硬上限，非调用预算） */
     loopTruncated: boolean;
+    /** 联合宽度预算截断（单个值域的成员数超过 maxUnions；非调用预算） */
+    unionTruncated: boolean;
+    /** 触发宽度上限时观测到的最大联合宽度（未触发 = 0） */
+    unions: number;
+    /** 联合宽度上限（固定，不可调） */
+    maxUnions: number;
     reasons: string[];
     /** A 路径（enterCall）截断原因——归因到具体预算/路径（depth≠calls 预算） */
     callReasons: string[];
@@ -319,6 +331,36 @@ function ceilTo(n: number, step: number): number {
 export function suggestedForkCeiling(observedForks: number): number {
   if (!(observedForks > 0)) return 20_000;
   return Math.max(20_000, ceilTo(observedForks * 1.5, 1_000));
+}
+
+/**
+ * 联合宽度截断的 issue 文案与 suggestion（单源：check.ts 的 issue 与 service
+ * 分析面的 Diagnostic 共用——两面不得各自手写漂移）。宽度上限不是可调旋钮，
+ * 所以 suggestion 不给「抬预算」的数值。
+ */
+export function unionTruncationTexts(observed: number, max: number): {
+  message: string;
+  suggestion: string;
+} {
+  return {
+    message: `A union of possible values grew past its width bound (${observed} members > ${max} max); it was widened to unknown#opaque (budget)`,
+    suggestion:
+      "optional: narrow the value earlier (early return, a constraint, or @nudo:case) — @nudo:budget does not apply; non-blocking",
+  };
+}
+
+/**
+ * 无名导出成员（nudo:unnamed-entry）的 issue 文案与 suggestion（单源：check.ts
+ * 的 issue 与 service 分析面的 Diagnostic 共用——两面不得各自手写漂移）。
+ * 它陈述的是「这个成员没被分析」：没有入口名 ⇒ 没有签名、没有 L2 may-throw
+ * 检查；文案不得承诺任何回退路径。
+ */
+export function unnamedEntryTexts(owner: string): { message: string; suggestion: string } {
+  return {
+    message: `${owner}: function member under a dynamic key ([k]) is not an entry — no signature and no L2 may-throw check`,
+    suggestion:
+      "use a string-literal key or a const bound to a string literal, or export the function under a static name",
+  };
 }
 
 /**
@@ -527,6 +569,16 @@ export function actionsForIssue(i: {
             "results widened to unknown — raise budget (@nudo:budget forks/calls/depth on the function) or narrow control flow",
         },
       ];
+    case DIAG.unionTruncated:
+      // 联合宽度 ≠ 调用 / fork 预算：@nudo:budget 抬不动——不得把 agent
+      // 引向抬预算（与 typeExpansionTruncated 同理）
+      return [
+        {
+          kind: "info",
+          label:
+            "union widened to unknown — it had more distinct possible values than the width bound allows; narrow the value earlier (early return, a constraint, or @nudo:case)",
+        },
+      ];
     case DIAG.loopTruncated:
       // 循环迭代预算 ≠ 调用预算：@nudo:budget calls=/depth= 抬不动
       return [
@@ -534,6 +586,16 @@ export function actionsForIssue(i: {
           kind: "info",
           label:
             "loop state widened — the exit condition stayed concrete-true past the iteration cap; make the bound data-dependent (abstract) or pin the result with @nudo:case / @nudo:contract",
+        },
+      ];
+    case DIAG.typeExpansionTruncated:
+      // 类型注解展开到界 ≠ 调用预算：@nudo:budget 抬不动——不得把 agent
+      // 引向抬预算。
+      return [
+        {
+          kind: "info",
+          label:
+            "declared domain widened to any at the type-expansion bound — pin it with @nudo:contract or accept the bounded unfolding; @nudo:budget does not apply",
         },
       ];
     case DIAG.recursionTruncated:
@@ -702,6 +764,9 @@ export function serializeCheckJsonMulti(reports: CheckJson[]): CheckJsonMulti {
   let evalCallTruncated = false;
   let cycleTruncated = false;
   let loopTruncated = false;
+  let unionTruncated = false;
+  let unions = 0;
+  let maxUnions = 0;
   // 归因字段（#health-budget）：reasons 取并集、depth 取各文件观测最大值
   const callReasons = new Set<string>();
   const evalReasons = new Set<string>();
@@ -727,6 +792,9 @@ export function serializeCheckJsonMulti(reports: CheckJson[]): CheckJsonMulti {
       evalCallTruncated = evalCallTruncated || (r.budget.evalCallTruncated ?? false);
       cycleTruncated = cycleTruncated || (r.budget.cycleTruncated ?? false);
       loopTruncated = loopTruncated || (r.budget.loopTruncated ?? false);
+      unionTruncated = unionTruncated || (r.budget.unionTruncated ?? false);
+      unions = Math.max(unions, r.budget.unions ?? 0);
+      maxUnions = Math.max(maxUnions, r.budget.maxUnions ?? 0);
       for (const x of r.budget.callReasons ?? []) callReasons.add(x);
       for (const x of r.budget.evalReasons ?? []) evalReasons.add(x);
       depth = Math.max(depth, r.budget.depth ?? 0);
@@ -736,7 +804,8 @@ export function serializeCheckJsonMulti(reports: CheckJson[]): CheckJsonMulti {
       for (const x of r.budget.reasons ?? []) reasons.add(x);
     }
   }
-  const budgetTruncated = callTruncated || evalCallTruncated || forkTruncated || loopTruncated;
+  const budgetTruncated =
+    callTruncated || evalCallTruncated || forkTruncated || loopTruncated || unionTruncated;
   return {
     version: 1,
     kind: "multi",
@@ -760,6 +829,9 @@ export function serializeCheckJsonMulti(reports: CheckJson[]): CheckJsonMulti {
             evalCallTruncated,
             cycleTruncated,
             loopTruncated,
+            unionTruncated,
+            unions,
+            maxUnions,
             callReasons: [...callReasons].sort(),
             depth,
             maxDepth,
@@ -810,6 +882,10 @@ export function budgetAttributionSegs(b: {
   maxForks: number;
   forkTruncated: boolean;
   loopTruncated: boolean;
+  /** 联合宽度截断（缺省 = 未触发；两个来源都必填，防御面与其它字段一致） */
+  unionTruncated?: boolean;
+  unions?: number;
+  maxUnions?: number;
 }): { segs: string[]; cycleOnly: boolean } {
   const segs: string[] = [];
   if ((b.callReasons ?? []).includes("calls")) segs.push(`calls ${b.calls}/${b.maxCalls}`);
@@ -822,6 +898,7 @@ export function budgetAttributionSegs(b: {
   }
   if (b.forkTruncated) segs.push(`forks ${b.forks}/${b.maxForks}`);
   if (b.loopTruncated) segs.push("loop iterations");
+  if (b.unionTruncated) segs.push(`unions ${b.unions ?? 0}/${b.maxUnions ?? 0}`);
   // 空段 ⇔ 只有 cycle 触发（cycle 也会置 callTruncated/evalCallTruncated，
   // 但 cycle/depth/calls 三种 reason 里只有 cycle 不产计数段）——归因必须
   // 非空：纯 cycle 截断打「非预算」标签，杜绝「truncated」后空白
@@ -851,6 +928,15 @@ export function formatCheckReport(r: CheckReport, opts: { verbose?: boolean } = 
       b.loopTruncated &&
       !b.callTruncated &&
       !b.evalCallTruncated &&
+      !b.forkTruncated &&
+      !b.unionTruncated;
+    // 只有联合宽度触发：归因行不得指向抬预算（宽度上限不是旋钮）
+    const onlyUnion =
+      b.unionTruncated &&
+      !b.cycleTruncated &&
+      !b.loopTruncated &&
+      !b.callTruncated &&
+      !b.evalCallTruncated &&
       !b.forkTruncated;
     const { segs } = budgetAttributionSegs(b);
     lines.push("");
@@ -861,7 +947,9 @@ export function formatCheckReport(r: CheckReport, opts: { verbose?: boolean } = 
         ? `  → some results widened to unknown (not a contract failure) — includes call cycles (same abstract args; a budget cannot lift them)`
         : onlyLoop
           ? `  → loop state widened (iteration budget, not a contract failure) — @nudo:budget does not apply; make the bound data-dependent or pin with @nudo:case / @nudo:contract`
-          : `  → some results widened to unknown (not a contract failure) — raise @nudo:budget / nudo.analysis.maxForks or simplify recursion`,
+          : onlyUnion
+            ? `  → a union of possible values widened to unknown (width bound, not a contract failure) — @nudo:budget does not apply; narrow the value earlier or pin with @nudo:case`
+            : `  → some results widened to unknown (not a contract failure) — raise @nudo:budget / nudo.analysis.maxForks or simplify recursion`,
     );
   }
 
@@ -881,9 +969,11 @@ export function formatCheckReport(r: CheckReport, opts: { verbose?: boolean } = 
       const shapeK = s.abs?.shape?.k;
       const looksLikeFakeAny =
         shapeK === "any" && displayBase.length > 0 && !/^any(\b|$)/.test(displayBase);
+      // 返回位：截断的声明域已换成注解原文（`returnType`）时不得再重渲 abs
+      // （重渲 = 几万字符的有界展开）；其余照旧按 abs 渲。
       const retStr =
         !looksLikeFakeAny && shapeK
-          ? formatShape(s.abs) || displayBase.replace(/\s+#\w+$/, "").trim()
+          ? s.returnType || formatShape(s.abs) || displayBase.replace(/\s+#\w+$/, "").trim()
           : displayBase.replace(/\s+#\w+$/, "").trim();
       lines.push(`  ${s.name}(${paramStr}) => ${retStr}${throwsStr}`);
       if (opts.verbose) {

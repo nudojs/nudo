@@ -12,7 +12,7 @@ import { number, instantiateConstraint, string, SELF, instantiateOnTerm, union, 
 import { assertImplies } from "../postcondition.ts";
 import { checkReturnConstraint } from "../check/check-return.ts";
 import { parseSource } from "../parse-source.ts";
-import { listClassEntryNames } from "../scan/scan-top-functions.ts";
+import { buildSemanticIndex } from "../scan/semantic-index.ts";
 import { collectEntryMayThrows, declaredThrowsForEntry } from "../check/check-may-throw.ts";
 import { filterGateThrows } from "../diagnostics/may-throw.ts";
 import { resetEngineCaches, effects, call } from "./eval-helpers.ts";
@@ -472,8 +472,8 @@ describe("构造器 may-throw 证据的归因落点", () => {
  * 缺陷 A（**假绿**）：`export class TotalCtor { constructor(x) { throw new TypeError("boom"); } }`
  * —— 构造器**无条件抛**是 `new A()` 这个**真实入口**的可判定事实，但此前
  * ① 实例方法桥把构造器跑在独立 may-throw 会话里（证据不进方法入口的收集
- * 域），② 硬抛被 `catch {}` 吞掉，③ **类导出本身不在入口表**
- * （`scan-top-functions.ts` 只登记 `Class.method`）⇒ 构造器必抛在 check 闸门
+ * 域），② 硬抛被 `catch {}` 吞掉，③ **类导出本身不在入口表**（当时的函数普查
+ * 只登记 `Class.method`）⇒ 构造器必抛在 check 闸门
  * 与 `nudo test` 见证面**双面不可见** ⇒ **CI 闸门假绿**（0 error / 0 warning
  * / exit 0）。
  *
@@ -495,8 +495,8 @@ describe("构造器 may-throw 证据的归因落点", () => {
  *   = **不可知**，不是「确定不存在」）⇒ 不折确定的 undefined / NaN，不在虚构
  *   实例上抛 ⇒ 签名落 `unknown`（或等价的不确定形态），不折 `never`。
  *
- * 端到端接线（**check.ts**，见交付报告）：`names` 需并入类导出入口清单
- * （`listClassEntryNames`）⇒ 类入口才进 L2 门禁。接线前本文件用**门禁同口径
+ * 端到端接线（**check.ts**，见交付报告）：语义索引入口表登记类导出入口
+ * （形态 `class`）⇒ 类入口才进 L2 门禁。接线前本文件用**门禁同口径
  * 的镜像**（`collectEntryMayThrows` + `filterGateThrows`，core 公开 API）断言
  * 证据；接线后 `checkSource` 端到端断言自动升级为「必须报 1 条」。
  */
@@ -555,6 +555,16 @@ const CTOR_AND_METHOD_THROW = `export class BothCtor {
   describe() { throw new TypeError("m"); }
 }`;
 
+/** 类导出入口名（`new C()` 入口面）：语义索引入口表里形态为 `class` 的入口。 */
+function classEntryNames(
+  source: string,
+  file: ReturnType<typeof parseSource> = parseSource(source),
+): string[] {
+  return buildSemanticIndex(file)
+    .entryInfos.filter((e) => e.form === "class")
+    .map((e) => e.name);
+}
+
 /**
  * check.ts 的 L2 入口门禁**同口径镜像**（check.ts:1086-1113）：
  * 入口 → `collectEntryMayThrows` → `filterGateThrows`（申报 / ignore 过滤）。
@@ -567,7 +577,7 @@ function classEntryGate(
 ): Array<{ fn: string; kind: string }> {
   const file = parseSource(source);
   const out: Array<{ fn: string; kind: string }> = [];
-  for (const name of listClassEntryNames(source, file)) {
+  for (const name of classEntryNames(source, file)) {
     const g = generalizeFromAst(name, source, { file });
     if (!g) continue;
     const effects = collectEntryMayThrows(source, name, g, file, pTrue, stdOpts);
@@ -591,15 +601,15 @@ function classEntryGate(
   takeContractDiags();
 
 
-    expect(listClassEntryNames(CTOR_THROW)).toEqual(["ThrowCtor"]);
-    expect(listClassEntryNames(CTOR_SOFT)).toEqual(["SoftCtor"]);
+    expect(classEntryNames(CTOR_THROW)).toEqual(["ThrowCtor"]);
+    expect(classEntryNames(CTOR_SOFT)).toEqual(["SoftCtor"]);
     // 导出形态同源：export { C } / export default class C
     expect(
-      listClassEntryNames(`class C { m() { return 1; } }\nexport { C };`),
+      classEntryNames(`class C { m() { return 1; } }\nexport { C };`),
     ).toEqual(["C"]);
-    expect(listClassEntryNames(`export default class C { m() { return 1; } }`)).toEqual(["C"]);
+    expect(classEntryNames(`export default class C { m() { return 1; } }`)).toEqual(["C"]);
     // 非导出类不是入口
-    expect(listClassEntryNames(`class C { m() { return 1; } }`)).toEqual([]);
+    expect(classEntryNames(`class C { m() { return 1; } }`)).toEqual([]);
   }
   {
   resetCheckSourceMemo();

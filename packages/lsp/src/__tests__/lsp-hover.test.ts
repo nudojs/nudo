@@ -10,8 +10,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getHoverAtPosition } from "../lsp-surface.ts";
 import { collectAbsInlays } from "@nudojs/core/internal";
-import { formatContractTierLine, CONTRACT_SOURCE_ABBR } from "@nudojs/core";
+import { formatContractTierLine, CONTRACT_SOURCE_ABBR, litValue, type Abs, type AbsModuleExports, type RunTranspiledOptions } from "@nudojs/core";
 import { computeContractLenses, hoverTool, type ContractLens, buildLspInjection } from "../agent-tools.ts";
+import { makeBufferAwareLoadModule } from "../validation.ts";
 import { withTempDir, withLspServer, createMockConnection, waitForDiagnostics, waitForValue } from "./helpers.ts";
 import { startLspWithFiles } from "./lsp-harness-navigation.ts";
 import { defaultLoadModule } from "@nudojs/service";
@@ -781,6 +782,36 @@ describe("注入装配器 + inject 传递协议", () => {
     try {
       const inject = buildLspInjection(file, MOCK_SRC);
       expect(Object.keys(inject.mocks ?? {}).length, "@nudo:mock 未进注入包").toBeGreaterThan(0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("buildLspInjection 带 loader：未保存 buffer 的依赖改动进注入包的模块图", () => {
+    const dir = mkdtempSync(join(tmpdir(), "nudo-lsp-inject-loader-"));
+    try {
+      const src = `import { k } from "./dep.js";\n\nexport function f() {\n  return k;\n}\n`;
+      writeFileSync(join(dir, "dep.js"), `export const k = 2;\n`, "utf-8");
+      const file = join(dir, "main.js");
+      writeFileSync(file, src, "utf-8");
+      // `inject.modules` 的值是 `AbsModuleExports | Record<string, unknown>`（运行时注入通道
+      // 的宽类型）；buildLspInjection 组装出的求值表恒有 named ⇒ 按形状收窄
+      const depK = (inject: RunTranspiledOptions): Abs => {
+        const dep = inject.modules?.["./dep.js"];
+        if (!dep || !("named" in dep)) throw new Error("inject.modules has no ./dep.js export table");
+        const k = (dep as AbsModuleExports).named.k;
+        if (!k) throw new Error("./dep.js export table has no k");
+        return k;
+      };
+      // 无 loader：磁盘值（既有调用方行为不变）
+      expect(litValue(depK(buildLspInjection(file, src)))).toEqual({ ok: true, value: 2 });
+      // 带 buffer-aware loader：未保存的 dep.js（k = 3）
+      const bufferLoader = makeBufferAwareLoadModule(
+        (p) => (p === join(dir, "dep.js") ? `export const k = 3;\n` : undefined),
+      );
+      const inject = buildLspInjection(file, src, bufferLoader);
+      expect(Object.keys(inject.modules ?? {})).toEqual(["./dep.js"]);
+      expect(litValue(depK(inject))).toEqual({ ok: true, value: 3 });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

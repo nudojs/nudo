@@ -922,6 +922,70 @@ export function f() { return 1; }
 
 });
 
+describe("匿名默认导出的合成本地名不与模块里的 `_default` 绑定混淆", () => {
+  it("表达式 default：旁边的私有 `_default` 不被发布成 default，产物与没有同名列的模块逐字一致；消费端按对象用通过 tsc", () => {
+    const dts = moduleDts(`function _default() { return 1; }
+export default { a: 1 };
+`);
+    const clean = moduleDts(`function helper() { return 1; }
+export default { a: 1 };
+`);
+    expect(dts).toContain("declare const _default: { a: number };");
+    expect(dts).toContain("export { _default as default };");
+    expect(dts).not.toContain("() => unknown");
+    expect(dts).toBe(clean);
+    {
+      const check = tscNoEmit({
+        "mod.d.ts": dts,
+        "use.ts": 'import v from "./mod.js";\nexport const x: number = v.a;\n',
+      });
+      expect(check.ok, check.stderr).toBe(true);
+    }
+  });
+
+  it("`export default _default`（源码字面）照旧发布函数本身", () => {
+    const dts = moduleDts(`function _default() { return 1; }
+export default _default;
+`);
+    expect(dts).toContain("export default function _default(): number;");
+    expect(dts).not.toContain("_default_1");
+    expect(dts).not.toContain("declare const");
+  });
+
+  it("`export { _default }` 与匿名 default 对象并存：值声明的合成名让位（`_default_1`）；产物过 tsc", () => {
+    const dts = moduleDts(`function _default() { return 1; }
+export { _default };
+export default { a: 1 };
+`);
+    expect(dts).toContain("export declare function _default(): number;");
+    expect(dts).toContain("declare const _default_1: { a: number };");
+    expect(dts).toContain("export { _default_1 as default };");
+    {
+      const check = tscNoEmit({
+        "mod.d.ts": dts,
+        "use.ts": 'import d, { _default } from "./mod.js";\nexport const x: number = d.a + _default();\n',
+      });
+      expect(check.ok, check.stderr).toBe(true);
+    }
+  });
+
+  it("匿名 default 类与导出的 `_default` 函数并存：类名让位（`_default_1`）；产物过 tsc", () => {
+    const dts = moduleDts(`export function _default() { return 1; }
+export default class { m() { return 2; } }
+`);
+    expect(dts).toContain("export declare function _default(): number;");
+    expect(dts).toContain("export default class _default_1 {");
+    expect(dts).not.toContain("class _default {");
+    {
+      const check = tscNoEmit({
+        "mod.d.ts": dts,
+        "use.ts": 'import C, { _default } from "./mod.js";\nexport const x: number = new C().m() + _default();\n',
+      });
+      expect(check.ok, check.stderr).toBe(true);
+    }
+  });
+});
+
 describe("顶层 export interface / export type 进产物", () => {
   const SRC = `export interface Top { b: number }
 export type Alias = number;
@@ -2926,6 +2990,26 @@ export const iterable = { [Symbol.iterator](): Iterator<number> { return (functi
     expect(dts).not.toContain("obj: { name: string }");
   });
 
+  it("对象成员函数的形参注解按原文发布（不经 Abs 往返）：Iterator / Date / readonly 数组 / 联合 / 具名接口", () => {
+    const dts = batchDts(
+      `interface Foo { a: string }
+export const o = {
+  m(x: Iterator<number>): Iterator<number> { throw new Error("x"); },
+  d(x: Date): Date { throw new Error("x"); },
+  ro(x: readonly number[]): readonly number[] { throw new Error("x"); },
+  u(x: string | null): string | null { throw new Error("x"); },
+  foo(x: Foo): Foo { throw new Error("x"); },
+};
+`,
+    );
+    expect(dts).toContain("m: (x: Iterator<number>) => Iterator<number>");
+    expect(dts).toContain("d: (x: Date) => Date");
+    expect(dts).toContain("ro: (x: readonly number[]) => readonly number[]");
+    expect(dts).toContain("u: (x: string | null) => string | null");
+    expect(dts).toContain("foo: (x: Foo) => Foo");
+    expect(dts).not.toContain("(x: unknown)");
+  });
+
   it("BUG-270 setter-only 用 setter 形参类型（对照：getter+setter）", () => {
     const dts = batchDts(
       `export const setterOnly = { set y(v: string) { void v; } };
@@ -3078,6 +3162,32 @@ export class D { m(): number { return 1; } }
     expect(dts).toContain("export declare const C: typeof __nudo_expr_C;");
     expect(dts).not.toContain("export declare class C");
     expect(dts).toContain("export declare class D {");
+  });
+
+  it("块内 `var K = class` 与顶层类值孪生的 dts 逐字节相同（对照：块内 let 不出类）", () => {
+    // 类普查单源：`classDecls` 读语义索引的模块顶层类表（var 绑定按 hoistVar-
+    // Declarations 的 var 作用域登记），不按 Program.body 的文本位置重扫。
+    const cls = `class {
+  constructor(z: number) { this.z = z; }
+  m(_p: string): string { return _p; }
+}`;
+    const top = batchDts(`var K = ${cls};\nexport { K };\n`, "/test/audit-top-var-class.ts");
+    const nested = batchDts(
+      `if (true) { var K = ${cls}; }\nexport { K };\n`,
+      "/test/audit-nested-var-class.ts",
+    );
+    expect(nested).toBe(top);
+    expect(nested).toContain("declare class __nudo_expr_K {");
+    expect(nested).toContain("constructor(z: number);");
+    expect(nested).toContain("export declare const K: typeof __nudo_expr_K;");
+    const letBlock = batchDts(
+      `if (true) { let L = class { m(): number { return 1; } }; use(L); }
+export function keep(): number { return 1; }
+`,
+      "/test/audit-let-block-class.ts",
+    );
+    expect(letBlock).not.toContain("declare class");
+    expect(letBlock).toContain("export declare function keep(): number;");
   });
 
   it("BUG-385 `const k = \"dyn\"` 的计算键类方法进类面（对照：动态键仍丢弃）", () => {

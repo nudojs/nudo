@@ -637,7 +637,8 @@ function printHealthReportLine(r: HealthReport, fromPaths: string[] | undefined)
       b.loopTruncated &&
       b.callReasons.length === 0 &&
       b.evalReasons.length === 0 &&
-      !b.forkTruncated;
+      !b.forkTruncated &&
+      !b.unionTruncated;
     // 归因段与 nudo check 同一实现（budgetAttributionSegs，
     // #health-budget）：只打触发截断的那条预算自己的计数段；空段 ⇔ 纯
     // cycle 触发，由共享构建器兜底（cycleOnly）

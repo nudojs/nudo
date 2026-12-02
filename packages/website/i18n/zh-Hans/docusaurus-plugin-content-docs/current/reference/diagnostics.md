@@ -213,6 +213,26 @@ export function getName(user) {
 
 Context: [L2 —— 入口 throws](../guides/check.md#l2--entry-throws) · [@nudo:throws](../concepts/directives.md#nudothrows--declare-intentional-throws)
 
+### `nudo:unnamed-entry` {#nudo-unnamed-entry}
+
+| | |
+|--|--|
+| **含义** | 以 nudo 无法静态命名的键导出的函数**不是入口**：拿不到签名，也没有 L2 may-throw 检查 |
+| **层** | info —— 说明有一个可调用成员对 `nudo check` 不可见，不是说它错了 |
+| **展示** | `default: function member under a dynamic key ([k]) is not an entry — no signature and no L2 may-throw check` |
+
+```text
+const k = cond ? "a" : "b"; // 是一个值，不是字面量
+module.exports = { [k]: function (n) { return n + 1; } };
+// ^ 1 条 info：nudo:unnamed-entry —— `nudo check` 对这个文件报 0 fn
+```
+
+可命名的键：字符串 / 数字字面量、无表达式的模板字面量、绑定到这类字面量的标识符（`const k = "a"`）。其余计算键——三元、函数调用、运行时才算出的值——都是动态的。在这条诊断之前，这种文件报 `OK · 0 fn`，没有任何信号指向缺失的入口。每个成员一条 info；`fn` 是所属者（导出槽、导出对象或 `exports`）。
+
+**修复选项：** 用字面量键，或绑定到字符串字面量的 `const`，或者以静态名直接导出该函数。
+
+Context: [nudo check](../guides/check.md#what-it-checks)
+
 ### `nudo:module-throw` {#nudo-module-throw}
 
 | | |
@@ -339,6 +359,18 @@ Context: [分析预算](../guides/performance.md#分析预算)
 ### `nudo:loop-truncated` {#nudo-loop-truncated}
 
 循环的退出条件越过迭代预算仍保持具体真（抽象展开上限 8、具体延展上限 1024——如 `while (i < n)` 的 `i`/`n` 都是具体值且不终止）；循环状态被拓宽（有界、非 exact）。**info**。这是**循环迭代预算**，不是调用预算——`@nudo:budget calls=…/depth=…` 抬不动。让上界依赖数据（抽象化）或用 `@nudo:case` / `@nudo:contract` 钉住结果——非阻塞。
+
+Context: [分析预算](../guides/performance.md#分析预算)
+
+### `nudo:union-truncated` {#nudo-union-truncated}
+
+单个值的可能值联合超过宽度上限（不同成员超过 256 个）；整个联合被放宽为 `unknown#opaque`（预算）。典型来源：每深一层就把可能结果的集合翻一倍的代码——对对象的每个键都递归进去的访问器、在一棵拼接树上做字符串折叠——此时 fork 预算与调用预算都远未到顶。**info**。宽度上限是硬上限——`@nudo:budget` 抬不动。更早地收窄该值（提前返回、约束或 `@nudo:case`）——非阻塞。
+
+Context: [分析预算](../guides/performance.md#分析预算)
+
+### `nudo:type-expansion-truncated` {#nudo-type-expansion-truncated}
+
+类型注解引用的类型被引擎按结构展开时触及上限：递归类型到达层数上限（message 点名该声明——`Recursive type 'Abs' was unfolded up to its depth bound`），或注解超出展开预算（嵌套深度 32、单个声明 128 个节点、单条注解 32768 个节点）。声明域中越过上限的位置被放宽为 `any`（有界、非 exact）。**info**。这是**类型展开上限**，不是调用预算——`@nudo:budget calls=…/depth=…` 抬不动。用 `@nudo:contract` 钉住该域，或接受有界展开——非阻塞。
 
 Context: [分析预算](../guides/performance.md#分析预算)
 
@@ -507,7 +539,7 @@ Module load chain too deep (depth N > M max): a.js -> b.js -> …
 (loading truncated, deeper modules typed as unknown)
 ```
 
-**修复：** 链超过装载深度预算——扁平化 re-export 跳数或调高预算。
+**仅当宿主自己设了深度上限时出现。** CLI 与语言服务器不限制装载链深度：链会走到头，只有 import 环才会终止装载（报为 `nudo:module-cycle`）。本诊断在宿主向 `evalAbsModuleGraph` 传入 `AbsGraphOptions.maxDepth` 时出现；上限是宿主设的，没有可以调高的项目级配置。缺省不截断的原因：链的深度是**某个入口到该模块的最长路径**，不是模块自身的属性——有上限时，一个模块是被精确求值还是退化成 `unknown`，取决于同一进程里先检查了哪个文件。**warning**。
 
 Context: [nudo check](../guides/check.md#what-it-checks)
 

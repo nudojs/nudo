@@ -20,7 +20,7 @@ import { throwAbsToKinds, errorTypeAbs } from "../diagnostics/may-throw.ts";
 import { litValue as litValue_____abs_ts, type Abs, abs as abs_____abs_ts, type Shape, numLit as numLit_____abs_ts, num, str as str_____abs_ts, absLit, } from "../abs.ts";
 import { checkReturnConstraint } from "../check/check-return.ts";
 import { assumeConsumed, noteAssumeConsumed, resetAssumeConsumed } from "../assume-ledger.ts";
-import { listClassEntryNames } from "../scan/scan-top-functions.ts";
+import { buildSemanticIndex } from "../scan/semantic-index.ts";
 import { $await } from "../exec/runtime/async.ts";
 import { leqAbs } from "../leq.ts";
 import { literalMeetsConstraint as literalMeetsConstraint_____domain_membership_ts, } from "../domain-membership.ts";
@@ -3054,7 +3054,7 @@ describe("`export default C` 的类入口不再漏", () => {
  * 回归 —— `export default C`（**标识符**形态）的类**入口**被漏
  * ⇒ 构造器必抛在 L2 `nudo:entry-may-throw` 闸门**看不见** ⇒ **假绿**。
  *
- * 根因（scan-top-functions.ts，`listClassEntryNames`）：
+ * 根因（当时的类入口清单 `listClassEntryNames`，已并入语义索引入口表）：
  * `d.type === "Identifier"` 分支读 `d.id?.name` —— Babel 的 `Identifier`
  * 节点字段是 **`name`**（`id` 是 `Identifier` **上的** `id` 字段，不存在）
  * ⇒ `localName` 恒为 undefined ⇒ `export default C` 的类**不在入口表**。
@@ -3096,6 +3096,13 @@ const DEFAULT_CTOR_OK = `class D {
 export default D;
 `;
 
+/** 类导出入口名（`new C()` 入口面）：语义索引入口表里形态为 `class` 的入口。 */
+function classEntryNames(source: string): string[] {
+  return buildSemanticIndex(parseSource(source))
+    .entryInfos.filter((e) => e.form === "class")
+    .map((e) => e.name);
+}
+
 
   it("类入口清单含 `export default C`（修前：空清单）；导出形态覆盖齐全（回归护栏：其余三种形态不变）；端到端：构造器必抛必须报在类入口上（修前：零诊断 ⇒ 假绿）；端到端：构造器不抛 ⇒ 零 L2（不凭空造诊断）", () => {
   {
@@ -3104,7 +3111,7 @@ export default D;
   takeContractDiags();
 
 
-    expect(listClassEntryNames(DEFAULT_CTOR_THROW)).toEqual(["C"]);
+    expect(classEntryNames(DEFAULT_CTOR_THROW)).toEqual(["C"]);
   }
   {
   resetEngineCaches();
@@ -3112,11 +3119,11 @@ export default D;
   takeContractDiags();
 
 
-    expect(listClassEntryNames("export class E { m() { return 1; } }")).toEqual(["E"]);
-    expect(listClassEntryNames("export default class F { m() { return 1; } }")).toEqual(["F"]);
-    expect(listClassEntryNames("class G { m() { return 1; } }\nexport { G };")).toEqual(["G"]);
+    expect(classEntryNames("export class E { m() { return 1; } }")).toEqual(["E"]);
+    expect(classEntryNames("export default class F { m() { return 1; } }")).toEqual(["F"]);
+    expect(classEntryNames("class G { m() { return 1; } }\nexport { G };")).toEqual(["G"]);
     // 非导出类**不是**入口（`new C()` 不是该模块的公开面）
-    expect(listClassEntryNames("class H { m() { return 1; } }")).toEqual([]);
+    expect(classEntryNames("class H { m() { return 1; } }")).toEqual([]);
   }
   {
   resetEngineCaches();

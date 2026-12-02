@@ -29,11 +29,8 @@ import { abs, unknown as unknownAbs } from "./abs.ts";
 import { absFunction } from "./abs-fn.ts";
 import { $new } from "./exec/class.ts";
 import { abstractMethodsOfClassNode, type NudoAbstractMethod } from "../strip-types.ts";
-import {
-  absTypeForTsTypeText,
-  namedTypeTextsForSource,
-  resolveNamedTypeText,
-} from "./contract/ts-type-shape.ts";
+import { absTypeForTsTypeText, sameFileAnnotationEnv } from "./contract/ts-type-shape.ts";
+import { buildSemanticIndex } from "./scan/semantic-index.ts";
 import type { File } from "@babel/types";
 
 /** 类引用（ClassDeclaration / 类表达式）的最小结构面 */
@@ -47,48 +44,29 @@ export type ClassLikeNode = {
 
 /**
  * 源码 AST 里的类节点：直接声明 / `export class` / `export default class`
- * / **`export { C }` 的裸 `class C {}` 语句** / **`const C = class {…}` 类表达式**。
+ * / **`export { C }` 的裸 `class C {}` 语句** / **`const C = class {…}` 类表达式**
+ * / 块内 **`if (c) { var C = class {…} }`**（var 绑定提升到模块作用域）。
  *
  * BUG-359：旧遍历只认「有 `declaration` 属性的语句 + `ClassDeclaration`」——
  * 裸 `ClassDeclaration` 没有 `declaration` 字段、类表达式的 `init.type` 是
  * `ClassExpression` ⇒ 非直接导出类整类漏掉 ⇒ 构造器形参表为空（`new C(1)`
- * 假 `nudo:arg-count`、参数属性 `this.x` 失域）。类表口径与
- * `scan-top-functions` / generalize 的类表（Bug 61）一致。
+ * 假 `nudo:arg-count`、参数属性 `this.x` 失域）。
+ *
+ * 类节点只从语义索引的模块顶层类表取（`SemanticIndex.moduleClasses`）：成员判据
+ * 是绑定作用域（索引 pass 2 登记类定义时记的 `moduleLevel`），与入口表同一条
+ * 规则——块内 `var C = class` 的 C 与顶层 `var C = class` 同样可查；这里不再按
+ * Program.body 的文本位置另遍历一遍（两套判据曾让块内 var 类在入口表里有名、
+ * 在构造器形参表 / 实例桥里查不到）。
  */
-export function classNodeForName(
-  file: Pick<File, "program">,
-  clsName: string,
-): ClassLikeNode | undefined {
-  for (const stmt of file.program.body as unknown[]) {
-    const s = stmt as { type?: string; declaration?: unknown };
-    const decl: unknown =
-      s.type === "ExportNamedDeclaration" || s.type === "ExportDefaultDeclaration"
-        ? s.declaration
-        : stmt;
-    const c = decl as ClassLikeNode | undefined;
-    if (!c || typeof c !== "object") continue;
-    if (
-      c.type === "ClassDeclaration" &&
-      (c.id?.name === clsName || (clsName === "default" && !c.id?.name))
-    ) {
-      return c;
-    }
-    if (c.type === "VariableDeclaration") {
-      for (const d of (c as unknown as {
-        declarations?: Array<{ id?: { name?: string }; init?: ClassLikeNode }>;
-      }).declarations ?? []) {
-        if (d.id?.name === clsName && d.init?.type === "ClassExpression") return d.init;
-      }
-    }
-  }
-  return undefined;
+export function classNodeForName(file: File, clsName: string): ClassLikeNode | undefined {
+  return buildSemanticIndex(file).moduleClasses.get(clsName) as ClassLikeNode | undefined;
 }
 
-/** 抽象方法桩：调用不抛、返回声明域（与 dts 的声明面同源）。 */
+/** 抽象方法桩：调用不抛、返回声明域（与 dts 的声明面同源——同文件具名类型经注解环境解析）。 */
 function abstractMethodStubAbs(stub: NudoAbstractMethod, source?: string): Abs {
-  const named = source ? namedTypeTextsForSource(source) : undefined;
   const ret =
-    absTypeForTsTypeText(resolveNamedTypeText(stub.returnTypeText, named)) ?? unknownAbs;
+    absTypeForTsTypeText(stub.returnTypeText, source ? sameFileAnnotationEnv(source) : undefined) ??
+    unknownAbs;
   const params = Array.from({ length: stub.arity }, (_, i) => `_a${i}`);
   return absFunction(params, { apply: () => ret }, { ctor: false, returnType: ret });
 }
@@ -161,7 +139,7 @@ export function instanceForMethodBridge(
   clsName: string,
   ctorArgs: Abs[],
   isolate?: <T>(body: () => T) => T,
-  abstractCtx?: { file?: Pick<File, "program">; source?: string },
+  abstractCtx?: { file?: File; source?: string },
 ): Abs {
   let inst: Abs;
   try {

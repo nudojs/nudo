@@ -2782,9 +2782,13 @@ const ALLOWED_HARDCODED = new Set([
   "__proto__", "__dirname", "__filename",
   // analyze 模式的簿记调用名（host 函数名，不是词法绑定）
   "__nudoExport", "__nudoExportLazy", "__nudoExportStar",
-  "__nudoRecordBinding", "__nudoRecordAssign", "__nudoRegisterImportRefresh",
+  "__nudoRecordBinding", "__nudoRecordAssign",
   // CJS 前导名的预留集（collectTopLevelNames 负责，不经分配器）
   "__nudoCjsOrig", "__nudoCjsThis",
+  // 算子名卫生的源 AST 占位名（exec/transpile/hygiene.ts）：不是发射绑定——
+  // 收尾逐 token 还原成原名，残留即抛；取法自带避让（不是任何源词形的
+  // 子串），行为由 algebra-transpile.test.ts「看起来像占位名」一例钉住。
+  "__nudoHyg",
 ]);
 
 /** 从分配器调用起点起做括号配平，返回完整实参窗口 [start, end]。 */

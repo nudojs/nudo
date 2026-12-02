@@ -1,6 +1,7 @@
 /**
  * 对象不变性侧表（freeze/seal/preventExtensions/defineProperty）。
- * WeakMap 侧表：Abs 不可变，写路径读侧表复现 sloppy 静默失败。
+ * 侧表挂在 Abs 的 symbol 属性上（记录不可变、可共享）：写路径读侧表复现
+ * sloppy 静默失败。
  *
  * Invariants（Bug 295）：
  * - 枚举视图分**两套口径**，不得混用：
@@ -28,20 +29,57 @@ export type PropFlags = {
   configurable?: boolean;
 };
 
-const extStateTable = new WeakMap<Abs, ExtState>();
-const propFlagsTable = new WeakMap<Abs, Map<string, PropFlags>>();
+/**
+ * 不变性侧表：extState / propFlags 合并为逐 Abs 的**单条不可变记录**，
+ * 挂在 Abs 的 symbol 属性上（旧实现是两个 WeakMap + 迁移时 clone flags Map，
+ * 占 fork 深拷贝 15.5% self）。
+ *
+ * 记录不可变：markExtState / setPropFlags 用 `{ ...rec, 改字段 }` 换新记录
+ * （flags 亦换新 Map），任何一方再标记都只换掉自己那份，不污染别人。
+ *
+ * 属性必须**不可枚举**：可枚举 symbol 会被 `{ ...abs }` 派生带走，也会被
+ * own-symbol 枚举面（`@@sym#N` 渲染）看见——两者都是旧侧表没有的可观测面
+ * （fork-copy 实测：自分析 `objects.ts` 的签名出现 `@@sym#N: { flags: Map }`）。
+ * 副本携带只走显式 `migrateInvariants`。
+ */
+type InvarRecord = { ext?: ExtState; flags?: Map<string, PropFlags> };
+
+const INVAR = Symbol("nudo.invar");
+
+function recOf(o: Abs): InvarRecord | undefined {
+  return (o as Record<symbol, InvarRecord | undefined>)[INVAR];
+}
+
+/** 复用同一描述符对象：迁移热路径（19.6% 的副本带记录）每节点一次
+ *  `defineProperty`，逐次新建 `{ value, writable, … }` 会多一次分配。 */
+const INVAR_DESC: PropertyDescriptor = {
+  value: undefined,
+  writable: true,
+  enumerable: false,
+  configurable: true,
+};
+
+function setRec(o: Abs, r: InvarRecord): void {
+  const t = o as Record<symbol, InvarRecord | undefined>;
+  if (t[INVAR] !== undefined) {
+    t[INVAR] = r;
+    return;
+  }
+  INVAR_DESC.value = r;
+  Object.defineProperty(o, INVAR, INVAR_DESC);
+}
 
 export function markExtState(o: Abs, s: ExtState): Abs {
-  extStateTable.set(o, s);
+  setRec(o, { ...recOf(o), ext: s });
   return o;
 }
 
 export function extStateOf(o: Abs): ExtState | undefined {
-  return extStateTable.get(o);
+  return recOf(o)?.ext;
 }
 
 export function getPropFlags(o: Abs): Map<string, PropFlags> | undefined {
-  return propFlagsTable.get(o);
+  return recOf(o)?.flags;
 }
 
 /** 枚举视图键（for-in / Object.keys|values|entries / Object.assign）：
@@ -130,21 +168,21 @@ export function isEnumerableView(o: Abs, key: string): boolean {
 }
 
 export function setPropFlags(o: Abs, key: string, f: PropFlags): void {
-  let m = propFlagsTable.get(o);
-  if (!m) {
-    m = new Map();
-    propFlagsTable.set(o, m);
-  }
+  const r = recOf(o);
+  const prev = r?.flags;
+  const m = new Map<string, PropFlags>();
+  if (prev !== undefined) prev.forEach((v, k) => void m.set(k, v));
   m.set(key, f);
+  setRec(o, { ...r, flags: m });
 }
 
 /** 写路径产生新副本时迁移不变性侧表（同 migrateAccessors 模式）。
- *  propFlags 深拷贝：fork/switch 的 $copy 副本不得与源共享可变 Map
- *  （一臂 defineProperty 不得污染另一臂）。 */
+ *  记录不可变 ⇒ 副本直接共享（旧实现逐副本 `new Map(f)`；一臂 defineProperty
+ *  只会换掉自己的记录，不污染另一臂）。 */
 export function migrateInvariants(from: Abs, to: Abs): void {
   if (to === from) return;
-  const s = extStateTable.get(from);
-  if (s !== undefined) extStateTable.set(to, s);
-  const f = propFlagsTable.get(from);
-  if (f) propFlagsTable.set(to, new Map(f));
+  const r = recOf(from);
+  if (r === undefined) return;
+  // 记录不可变 ⇒ 副本直接共享（无记录时零写入：绝大多数节点走这条）。
+  setRec(to, r);
 }

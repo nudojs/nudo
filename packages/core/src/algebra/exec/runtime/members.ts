@@ -344,6 +344,8 @@ function inInner(key: Abs, o: Abs): Abs {
     const idx = canonicalArrayIndex(kv);
     if (idx !== undefined) {
       if (o.shape.holes?.includes(idx)) return boolLit(false);
+      // rest 元组前缀之外的位：尾段长度未知 ⇒ 可能存在
+      if (o.shape.rest !== undefined && idx >= o.shape.elements.length) return bool();
       return boolLit(idx < o.shape.elements.length);
     }
     // Bug 15：tuple 原型链 Array.prototype → Object.prototype——非下标键

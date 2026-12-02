@@ -409,6 +409,12 @@ export type CheckToolParams = {
 export function buildLspInjection(
   filePath: string,
   source: string,
+  /**
+   * 宿主模块加载器（server 注入的 buffer-aware loadModule）：未保存 buffer 里的
+   * **依赖改动**经它进入注入包的模块图（`inject.modules`）与 `@nudo:mock-module`
+   * 覆盖。缺省不传 ⇒ 纯磁盘装载（既有调用方行为不变）。
+   */
+  loadModule?: (spec: string, fromFile: string) => string | undefined,
 ): RunTranspiledOptions {
   // env 名单：文件级 `@nudo:env`（文本扫描，不 parse ⇒ 语法错文件也不炸）
   // ∪ 项目级 package.json#nudo.env —— 与 CLI `allEnvNames` 同口径。
@@ -434,12 +440,15 @@ export function buildLspInjection(
   // （BUG-227）/ mock-module 覆盖 / mock seeds / env 全局 / as / replace 全在
   // 里面）。解析策略 = parser 的宽松 `parse`（与 migrate verify / health 同款）。
   // D1 指令文法诊断传 `[]`：本面原本就丢，保持现状（见函数头注）。
+  // loadModule：只在调用方持有宿主 loader 时转发（未保存 buffer 的依赖改动
+  // 进模块图）；无 loader 的调用方保持纯磁盘装载。
   const { inject } = buildEvalInjection(
     filePath,
     source,
     envNames,
     [],
     (_filePath, src) => parse(src),
+    loadModule,
   );
   return inject;
 }
@@ -510,13 +519,22 @@ export function checkTool(
     // 模块图（与 checkToLspDiagnostics 同源）：缺图时跨模块
     // 调用塌缩 unknown → nudo:unproven-return 假红（CLI/LSP
     // 同文件干净，agent 面分叉——E5 同源契约）
-    const analysisModules = evalAnalysisModules(filePath, source);
+    const analysisModules = evalAnalysisModules(
+      filePath,
+      source,
+      params.loadModule ?? deps.loadModule,
+    );
     const loadModule = params.loadModule ?? deps.loadModule ?? defaultLoadModule;
     // 注入装配（Bug 785）：与 CLI `buildCheckInjection` 同源 —— 行内指令
     // （`@nudo:as` / `@nudo:replace`）+ `@nudo:mock` + env 全局必须进包，
     // 否则 IDE 与 CLI 对同一文件给出**相反**的门禁结论（IDE 假红：
-    // 用户声明过 `raw` 是 number，IDE 仍按 string 判 `raw.toFixed` 不存在）。
-    const inject = buildLspInjection(filePath, source);
+    // IDE 假红：用户声明过 `raw` 是 number，IDE 仍按 string 判 `raw.toFixed` 不存在）。
+    // 模块图随宿主 loader 装配：未保存 buffer 里的依赖改动对 check 面可见。
+    const inject = buildLspInjection(
+      filePath,
+      source,
+      params.loadModule ?? deps.loadModule,
+    );
     const report = checkSource(filePath, source, pTrue, {
       loadModule,
       fromFile: filePath,
@@ -699,12 +717,20 @@ export function hoverTool(
     const autoBind = resolveProjectAutoBind(filePath, params.autoBind);
     // 模块图（与 LSP hover 同源）：缺图时跨模块调用塌缩
     // unknown（intension `(_p0: A1) => unknown`——E5 同源契约）
-    const analysisModules = evalAnalysisModules(filePath, source);
+    const analysisModules = evalAnalysisModules(
+      filePath,
+      source,
+      params.loadModule ?? deps.loadModule,
+    );
     // 注入装配（Bug 786）：行内指令 / @nudo:mock / env 全局缺席 ⇒ 推导链
     // 塌缩 unknown（Nudo 词汇里 = 「推断失败」）而 CLI 面显示 number。
     // 传递协议：inject 随 opts 进 hover 的 generalizeFromAst（hover.ts 由
     // 片 C 接线：`HoverContractOpts.inject`），随 opts 进 collectAbsInlays。
-    const inject = buildLspInjection(filePath, source);
+    const inject = buildLspInjection(
+      filePath,
+      source,
+      params.loadModule ?? deps.loadModule,
+    );
     const hoverOpts: HoverContractOpts & { inject?: RunTranspiledOptions } = {
       loadModule,
       ...(autoBind === false ? { autoBind: false } : {}),
@@ -2136,7 +2162,7 @@ function topLevelFunctionSlots(source: string): Array<{ name: string; line: numb
   for (const stmt of programBody(ast)) {
     const line = stmt.loc?.start?.line;
     if (typeof line !== "number") continue;
-    // export default：有名取本地名，匿名取 "default"（与 core listTopFunctions 同口径）
+    // export default：有名取本地名，匿名取 "default"（与语义索引入口表同口径）
     if (stmt.type === "ExportDefaultDeclaration") {
       const decl = stmt.declaration;
       if (!decl) continue;

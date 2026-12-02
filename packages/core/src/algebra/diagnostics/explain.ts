@@ -187,6 +187,16 @@ export function buildUnknownExplanations(input: ExplainInput): AnalysisExplanati
       });
       continue;
     }
+    if (i.code === "nudo:type-expansion-truncated") {
+      // 类型注解展开到界：是截断，但不是调用预算——不得指向 @nudo:budget。
+      push({
+        ...base,
+        reason: "budget",
+        suggestion:
+          "the declared domain was unfolded up to a bound and the frontier widened to any — pin it with @nudo:contract, or accept the bounded unfolding; @nudo:budget does not apply",
+      });
+      continue;
+    }
     if (UNSUPPORTED_CODES.has(i.code)) {
       push({
         ...base,

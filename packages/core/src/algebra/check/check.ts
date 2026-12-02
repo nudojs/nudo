@@ -25,9 +25,14 @@ import {
   MATH_FOLD_ERROR_LABEL,
   PROMISE_MICRO_OVERFLOW_LABEL,
   PROMISE_MICRO_ERROR_LABEL,
+  UNION_TRUNCATION_LABEL,
   type AbsTruncationReason,
 } from "../call-budget.ts";
 import { LOOP_TRUNCATION_LABEL } from "../exec/runtime/loop-budget.ts";
+import {
+  TYPE_EXPANSION_BUDGET_LABEL,
+  TYPE_RECURSION_LABEL_PREFIX,
+} from "../contract/ts-type-shape.ts";
 import type { AbsAssignRecord, AbsCallRecord } from "../ast-records.ts";
 import { leqAbs } from "../leq.ts";
 import {
@@ -106,15 +111,16 @@ import {
   suggestedCallsCeiling,
   suggestedDepthCeiling,
   suggestedForkCeiling,
+  unionTruncationTexts,
+  unnamedEntryTexts,
 } from "./check-report.ts";
 import type { PolyFn } from "../generalize.ts";
 import { scanLiteralCalls } from "../scan/scan.ts";
 // Bug 1096：**类导出入口**（`new C()`）是真实的 L2 入口——构造器必抛必须能
 // 归因到它（否则构造器证据被丢弃 ⇒ 闸门假绿）。入口表本身读语义索引
-// （唯一来源）；这里只取「名字在源码里有类声明面」的判据（synthetic 分支
-// 决定是否给签名行）。
-import { listClassEntryNames } from "../scan/scan-top-functions.ts";
-import { buildSemanticIndex, SUPPLEMENTARY_ENTRY_FORMS } from "../scan/semantic-index.ts";
+// （唯一来源；类入口名 = 入口表的 `class` 形态）；这里只取「名字在源码里
+// 有类声明面」的判据（synthetic 分支决定是否给签名行）。
+import { buildSemanticIndex } from "../scan/semantic-index.ts";
 import {
   contractDriftIssues,
   type DriftCandidate,
@@ -123,7 +129,9 @@ import {
   estimateEntryParamCount,
   isDefaultExportName,
   formatEntrySigLine,
-  formatEntryParamShape,
+  formatEntryParamType,
+  declaredReturnTypeOf,
+  declaredReturnTextOf,
   findFnLoc,
   formatSigCached,
 } from "./check-signatures.ts";
@@ -322,16 +330,10 @@ function checkSourceInScope(
   const file = parse(source);
   // ADR 0001 阶段 3：索引是唯一入口面（登记序 = 签名序）。下游
   // （scanLiteralCalls / scanCaseInconsistency）的形参是可变数组类型 ⇒
-  // 传副本，索引缓存里的那张表不外流。
+  // 传副本，索引缓存里的那张表不外流。导出事实与类入口名在执法循环处
+  // 按需读同一份缓存索引。
   const index = buildSemanticIndex(file);
   const names: string[] = [...index.entries];
-  // D1：只有索引**独有规则**登记的名字才是新的导出槽形态（BUG-002 的
-  // `exports.greet = boom`、匿名默认导出类、迟绑定对象导出……）。
-  // 整个 names 含顶层非导出函数声明，全量并入会让内部函数的 any 操作被
-  // 当导出入口执法（check-recall-gold 17 条假红）⇒ 只传索引独有形态。
-  const addedNames = index.entryInfos
-    .filter((e) => SUPPLEMENTARY_ENTRY_FORMS.has(e.form))
-    .map((e) => e.name);
 
   // 侧车路径登记进 memo 依赖：`*.nudo.js` 变更后定向逐出
   const memoPaths =
@@ -372,7 +374,6 @@ function checkSourceInScope(
         opts,
         depsFp,
         sidecarFp,
-        addedNames,
       );
       // 侧车诊断 side-channel 收口：nudo:contract-load / contract-cycle 等
       // 不再静默（同源重复收集按 code+message 去重）。用 since 锚避免窃取
@@ -1058,18 +1059,38 @@ function checkSourceInner(
   identityOpts: CheckOptions = opts,
   depsFp?: LoadDepsFingerprint,
   sidecarFp?: string,
-  addedNames: readonly string[] = [],
 ): CheckReport {
   // 整文件一次判定，避免 per-function includes 全文扫
   // 指令住注释：字符串里的 `@nudo:contract` 不是契约来源
   const hasRefineDirective = stripStringsKeepComments(source).includes("@nudo:contract");
   // L2：模块边界入口表（export / default / CJS exports）— 只执法这些函数；
-  // ambient 侧车同名绑定与入口表同源（localNamedExports），复用同一次 parse
-  // ADR 0001 D1：把索引相对旧普查面新增的导出槽形态并入门禁候选。
-  // 这些名字在签名面可见却不执法（假绿）；**不并整个 names**——它含顶层
-  // 非导出函数声明，全量并入会把内部函数的 any 操作当导出入口判红。
+  // ambient 侧车同名绑定与入口表同源（localNamedExports），复用同一次 parse。
+  // 入口表的导出事实（ADR 0001 D1）并入门禁候选：这些名字在签名面可见，
+  // 不并入就不执法（假绿）。**不并整个 names**——它含顶层非导出函数声明，
+  // 全量并入会把内部函数的 any 操作当导出入口判红。
   // 合并而非替换：localNamedExports 还含常量等非函数导出，既有口径不变。
-  const entryNames = new Set<string>([...localNamedExports(source), ...addedNames]);
+  const entryInfos = buildSemanticIndex(file).entryInfos;
+  const entryNames = new Set<string>([
+    ...localNamedExports(source),
+    ...entryInfos.filter((e) => e.exported).map((e) => e.name),
+  ]);
+  // 导出可达对象 / 类上键不能静态定名的可调用成员：没有入口名 ⇒ 不在入口表
+  // （没有签名、不做 L2）。索引显式列出（unnamedExportMembers），这里上屏
+  // nudo:unnamed-entry——不静默丢。一条成员一条；fn = 所属导出槽名，位置 = 键节点。
+  for (const m of buildSemanticIndex(file).unnamedExportMembers) {
+    const texts = unnamedEntryTexts(m.owner);
+    const start = (m.keyNode as { loc?: { start?: { line?: number; column?: number } } }).loc
+      ?.start;
+    issues.push({
+      severity: "info",
+      code: DIAG.unnamedEntry,
+      message: texts.message,
+      suggestion: texts.suggestion,
+      fn: m.owner,
+      ...(start?.line !== undefined ? { line: start.line } : {}),
+      ...(start?.column !== undefined ? { column: start.column } : {}),
+    });
+  }
   const exportedNames = sidecarFp !== undefined ? entryNames : undefined;
   const entryThrowsMode = opts.entryThrows ?? "error";
   const ignoreThrows = opts.ignoreThrows;
@@ -1255,8 +1276,9 @@ function checkSourceInner(
   // fail-closed：记录通道唯一源 = B（EvalCallRecord/$assignRecord）
   const bCalls: EvalCallRecord[] = [];
   const prevCall = setEvalCallCollector((r) => bCalls.push(r));
-  // 签名行的「有声明面」判据（见 synthetic 分支）：类入口名一次算好。
-  const localClassEntries = new Set(listClassEntryNames(source, file));
+  // 签名行的「有声明面」判据（见 synthetic 分支）：类入口名一次算好
+  //（入口表的 `class` 形态 = 以类声明名导出的类）。
+  const localClassEntries = new Set(entryInfos.filter((e) => e.form === "class").map((e) => e.name));
   for (const name of names) {
     // #152：@nudo:assume 校验 + 入口前提种子（无 assume → undefined，零行为变化）
     const assumePhi = assumePremisesPhiOf(name, source, file, issues);
@@ -1444,6 +1466,8 @@ function checkSourceInner(
       (name.includes(".") && entryNames.has(name));
     // L2 入口 throws：any/nullish 危险操作的效果（design-cli-semantics §3）
     let throwsDisplay: string | undefined;
+    // 声明返回注解原文：返回域落在类型展开截断位时替代展开上屏（与形参位同源）
+    const declaredReturn = declaredReturnTextOf(file, name);
     if (isEntry && entryThrowsMode !== "off") {
       const effects = runSeeded(() => collectEntryMayThrows(source, name, g, file, phi, opts));
       // 展示层始终上屏未过滤 throws（门禁过滤 ≠ 藏事实）
@@ -1453,7 +1477,7 @@ function checkSourceInner(
       const gateDisplay = formatThrowsAbs(mayThrowEffectsToAbs(remaining));
       if (gateDisplay && remaining.length > 0) {
         pushEntryMayThrowIssue(name, gateDisplay, remaining,
-          formatEntrySigLine(name, g, gateDisplay));
+          formatEntrySigLine(name, g, gateDisplay, declaredReturn));
       }
     } else if (isEntry) {
       // 展示层仍上屏 throws（off 只关执法，不藏事实）
@@ -1463,14 +1487,13 @@ function checkSourceInner(
 
     // L0 命中时 symbolic 是稳定对象：格式化结果可 WeakMap 复用
     const fmt = formatSigCached(g.symbolic, name);
-    // design §2：无约束 = any（缺 value 或真 any）；真 unknown = 引擎债，不得伪装成 any
-    const paramTypes = g.typeParams.map((t) => {
-      if (!t.value) return "any";
-      // BUG-388：独立 nullish 注解（`x: undefined` / `null` / `void`）的
-      // Abs 是 unknown shape + lit term；交给 formatEntryParamShape 区分
-      // 「nullish 字面量」与「真 unknown」（此前早退恒印 unknown）。
-      return formatEntryParamShape(t.value);
-    });
+    // design §2：无约束 = any（缺 value 或真 any）；真 unknown = 引擎债，不得伪装成 any。
+    // 截断的声明域印注解原文——与签名行 / actual 行同源（formatEntryParamType）。
+    const paramTypes = g.typeParams.map((_, i) => formatEntryParamType(g, i));
+    // 返回位同一条截断规则：声明返回域截断 ⇒ 注解替代串（returnType，报告面
+    // 据此不再重渲 abs）；未截断时即 fmt.display。
+    const returnType = declaredReturnTypeOf(g, declaredReturn);
+    const returnDisplay = returnType ?? fmt.display;
     signatures.push({
       name,
       // 解构形参展示 `{ grade, findings }`，不落 `_p0`（#64：契约要上屏）
@@ -1479,10 +1502,11 @@ function checkSourceInner(
           ? formalParamSignatureNames(g.formals)
           : g.params,
       paramTypes,
+      ...(returnType !== undefined ? { returnType } : {}),
       abs: g.symbolic,
       display: throwsDisplay
-        ? `${fmt.display} throws ${throwsDisplay}`
-        : fmt.display,
+        ? `${returnDisplay} throws ${throwsDisplay}`
+        : returnDisplay,
       detail: fmt.detail,
       conf: g.symbolic.conf,
       ...(throwsDisplay ? { throws: throwsDisplay } : {}),
@@ -1743,6 +1767,18 @@ function checkSourceInner(
       });
       continue;
     }
+    // 联合宽度截断：不是某个函数的递归，也不是 fork / 调用预算——专用文案
+    if (label === UNION_TRUNCATION_LABEL) {
+      const stats = getAbsCallBudgetStats();
+      const texts = unionTruncationTexts(stats.unions, stats.maxUnions);
+      issues.push({
+        severity: "info",
+        code: DIAG.unionTruncated,
+        message: texts.message,
+        suggestion: texts.suggestion,
+      });
+      continue;
+    }
     // promise 微队列溢出 / drain 抛错：不是递归——专用文案
     if (label === PROMISE_MICRO_OVERFLOW_LABEL) {
       issues.push({
@@ -1819,9 +1855,36 @@ function checkSourceInner(
       });
       continue;
     }
+    // 类型注解的具名类型展开到界（contract/ts-type-shape.ts 的环守卫与展开
+    // 预算）：不是调用截断——`@nudo:budget` 抬不动，必须专用码与专用文案
+    // （与 service 分析器面同码同级同措辞，见 analyzer-orchestrate-uncached.ts
+    // 的同名分支）。
+    if (label === TYPE_EXPANSION_BUDGET_LABEL) {
+      issues.push({
+        severity: "info",
+        code: DIAG.typeExpansionTruncated,
+        message:
+          "A type annotation exceeded the type-expansion budget (depth or size); affected positions in the declared domain were widened to any (bounded, not exact)",
+        suggestion:
+          "optional: simplify the annotation (fewer nested generics / smaller recursive types) or pin the domain with @nudo:contract — non-blocking",
+      });
+      continue;
+    }
+    if (label.startsWith(TYPE_RECURSION_LABEL_PREFIX)) {
+      const declName = label.slice(TYPE_RECURSION_LABEL_PREFIX.length);
+      issues.push({
+        severity: "info",
+        code: DIAG.typeExpansionTruncated,
+        message: `Recursive type '${declName}' was unfolded up to its depth bound; the frontier was widened to any (bounded, not exact)`,
+        suggestion:
+          "optional: pin the domain with @nudo:contract, or accept the bounded unfolding — raising @nudo:budget will not change this",
+      });
+      continue;
+    }
     // 调用截断归因（#158）：全是 cycle → 「调用环」文案（抬预算无效）；
     // 否则按 depth/calls 指明可抬的预算维。到达此处的都是调用截断标签
-    // （fork/promise/math/host-effect/loop/face-resolve 已分流），reasons 非空。
+    // （fork/promise/math/host-effect/loop/face-resolve/type-expansion 已分流），
+    // reasons 非空。
     const allCycle = reasons.size > 0 && [...reasons].every((r) => r === "cycle");
     const depth = reasons.has("depth");
     const calls = reasons.has("calls");

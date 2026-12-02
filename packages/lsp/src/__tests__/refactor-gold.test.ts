@@ -20,6 +20,7 @@ import {
   buildRenameEdits,
   resolveReferences,
   resolveDefinition,
+  isMemberAccessAt,
 } from "../symbols.ts";
 
 let dir: string;
@@ -210,6 +211,55 @@ describe("refactor gold — B1 method / getter / destructuring default", () => {
     const refs = collectBindingReferences(ast, "x", { line: 1, column: 13 }, "file:///dd.js");
     // pattern binding + body use
     expect(refs.length).toBeGreaterThanOrEqual(2);
+  });
+});
+
+describe("refactor gold — method owner boundary edges", () => {
+  it("object literal and class with the same method name are separate owners", () => {
+    const s = `class K {
+  m() { return 1; }
+}
+const helper = {
+  m() { return 2; },
+};
+`;
+    const ast = parse(s);
+    const at = (h: { loc: { start: { line: number; column: number } } }): string =>
+      `${h.loc.start.line}:${h.loc.start.column}`;
+    const classHits = collectMethodReferences(ast, "m", { owner: { kind: "class", name: "K" } });
+    const objectHits = collectMethodReferences(ast, "m", { owner: { kind: "object", name: "helper" } });
+    expect(classHits.filter((h) => h.kind === "key").map(at)).toEqual(["2:2"]);
+    expect(objectHits.filter((h) => h.kind === "key").map(at)).toEqual(["5:2"]);
+    // 数据属性位不是方法定义：另一个归属的键绝不串进来
+    expect(classHits.some((h) => at(h) === "5:2")).toBe(false);
+    expect(objectHits.some((h) => at(h) === "2:2")).toBe(false);
+  });
+
+  it("computed method keys are not method definitions; non-computed keys are", () => {
+    const s = `const k = "m";
+class A {
+  [k]() { return 1; }
+  m() { return 2; }
+}
+`;
+    // 计算键里的 k 是**绑定引用**（不是方法定义位）
+    expect(renameTargetAt(s, 3, 3)).toMatchObject({ kind: "binding", name: "k" });
+    // 非计算的 m 是方法定义位
+    expect(renameTargetAt(s, 4, 2)).toMatchObject({ kind: "method", name: "m" });
+    const hits = collectMethodReferences(parse(s), "m");
+    expect(hits.some((h) => h.kind === "key")).toBe(true);
+    // 计算键的源码文本不是可改名的方法面
+    expect(collectMethodReferences(parse(s), "k")).toEqual([]);
+  });
+
+  it("member access position: obj.x is a member property, obj is not", () => {
+    const s = `const obj = { x: 1 };
+const z = obj.x;
+`;
+    expect(renameTargetAt(s, 2, 14)).toMatchObject({ error: expect.any(String) });
+    const ast = parse(s);
+    expect(isMemberAccessAt(ast, 2, 14)).toBe(true);
+    expect(isMemberAccessAt(ast, 2, 10)).toBe(false);
   });
 });
 

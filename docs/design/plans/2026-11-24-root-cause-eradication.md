@@ -24,48 +24,99 @@
 | 阶段 | 收口口径 | 状态 |
 |---|---|---|
 | Phase 0 · 构造 × 面矩阵 | `scripts/face-matrix.ts`（42 个构造 × 4 面：`check` 签名 / dts 文本 / 产物自编译 / 消费方编译；`expectDts` 取自 tsc `--declaration` oracle）+ `docs/reports/face-matrix-baseline.json` 迁移棘轮 + `pnpm run face:matrix` 进 CI（`ts_changed` 时）。新增失败即红；基线缩小需显式 `--update`。 | 已交付 |
-| Phase 1 · 注解 AST（语法 → Abs 单点） | 节点折叠是源码 AST 注解的**唯一生产路径**（入口域 / 构造参数 / 类入口 / 类字段 / 声明返回 Abs）；`TSType` 种类穷尽（`never` 编译门，未支持种类返回 `undefined`，不回落文本语法）；跨文件类型带结构节点；一个同文件注解环境工厂 + 一个导入类型扫描器；文本 / 节点 parity 棘轮（`ts-type-mapping-parity.test.ts`）。 | 已交付主体；**残余 §2.1** |
+| Phase 1 · 注解 AST（语法 → Abs 单点） | 节点折叠是所有类型注解输入的**唯一映射**：源码 AST 注解直接折叠；文本型输入（外部契约文本 / dts 注解原文 / 导入类型表 / 值类型表）先解析成类型节点再走同一个折叠器（正则文本解析器已删；文本 / 节点 parity 钉「文本入口 ≡ 节点入口」）。展开有界（深度 32 / 递归 8 层 / 单声明 128 节点 / 单次映射 32768 节点），截断处是显式 `any` 并以 `nudo:type-expansion-truncated`（info）上屏。`TSType` 种类穷尽（`never` 编译门，未支持种类返回 `undefined`）；一个同文件注解环境工厂 + 一个导入类型扫描器。 | 已交付；**残余 §2.1** |
 | Phase 2 · 公共类型决议 | 返回位：有声明注解即发布声明（与 tsc `--declaration` 同答案）；不可解析的类型名落 `nudo:dropped-type-annotation` 台账并回落观测；声明与观测冲突只落信息性 `nudo:return-annotation-mismatch`，不改发布类型；dts 与 guard / standard / zod 共用同一判据；删除 `declarationMorePrecise` 白名单与 `declaredWins`。 | 已交付；**残余 §2.2** |
-| Phase 3 · 单一模块/成员面 | `SemanticIndex` 带 `entries`（名字）与 `entryInfos`（节点 / 语句 / 形态）；`check` 入口表只读索引（旧普查并集与 `entry-face-shadow` 已删）；service 分析面的函数普查读同一索引（常驻 parity 门）；LSP 导入绑定 / 导出跳转；dts 导出槽 / 类成员 / namespace 成员均只读索引事实。 | 已交付；**残余 §2.3** |
+| Phase 3 · 单一模块/成员面 | `SemanticIndex` 是入口面与符号面的单一事实源：`entries`（名字）与 `entryInfos`（节点 / 语句 / 13 种入口形态 + 结构化 `exported`），另有声明序 / 作用域链 / 出现位 / 导出说明符。check 入口表、service 分析面的函数普查、CJS 对象导出成员派发、dts 导出槽 / 类成员 / namespace 成员、LSP 模块符号表（定义 / 引用 / 文档符号）均只读索引事实。旧普查 `listTopFunctions` / `listClassEntryNames`、形态标签表 `SUPPLEMENTARY_ENTRY_FORMS` 与 LSP 自带的作用域遍历已删。 | 已交付；**残余 §2.3** |
 | Phase 4 · 门禁（防复发） | `face:matrix` + `lint:hygiene` 孪生规则（第二份类型解析 / 说明符扫描 / 键在场谓词 / 类型渲染 / 注解环境拼装 / 导入类型扫描即红）+ fs-input 清单；迁移期开关、影子双读与缓存键的 `face=` 维度全部删除。 | 已交付 |
 
 ## 2. 未闭环
 
 ### 2.1 类型注解映射
 
-- 文本解析器（`mapTsType`）仍在：它是**文本型输入**的入口（外部契约文本 / dts
-  注解原文 / 导入类型表 / 值类型表）。源码 AST 注解已不走它。两套实现的差异由
-  parity 棘轮按构造钉住，基线只允许「节点更精确 / 明确不支持」两类条目，新增
-  「节点更宽」即测试红。
-- 文本面已知缺陷（生产不再经过，未修）：单引号字面量联合（`'a' | 'b'`）产出垃圾
-  字面量；mapped type 摊成 `{ }`；数字键 / 计算键成员丢失；JSDoc / 行注释分隔的
-  成员丢失。
-- 分类口径的已知局限：`leqAbs` 不按函数参数逆变、不看索引签名键域；`formatAbs`
-  不显示 symbol 键槽（函数类型域的 parity 分类因此只能逐条看，不能只看 `leqAbs`）。
-- `this` 类型节点面给 `any`（Abs 无多态 this 维度，dts 原文由注解文本保留）。
-- 带实参的泛型别名（`Box<number>` 作 `this` / 别名引用）仍不映射。
+- **递归展开的截断位置与遍历顺序有关**：同一递归类型在不同引用顺序下，落在层数上限
+  的位置不同（标签 `#type-recursion:<名>` 逐次上报，上屏只保证「点名声明」）。要闭合
+  需要给展开一个与引用顺序无关的规范序，未做。
+- **宽的非递归声明域**（几百个成员的接口）作为入口形参域时同样贵，且不受单声明节点
+  上限约束——那条上限只作用于递归展开。未实测到真实的病态样本，记录待观察。
+- **`makeSum` 去重是 O(K²)**（对累计联合的每个成员各算一次结构键）。K 已被
+  `MAX_UNION_WIDTH` 封顶，成本因此有界；哈希预筛 + 结构比较的实现（+940 行）评估后
+  未合并——封顶之后收益不足以支撑这个体量。
 
 ### 2.2 声明返回
 
-- 裸泛型引用（`make(): Box`，`Box` 有必填类型形参）静默回落观测：名字可解析但
-  原文立不住（TS2314），不落 dropped 台账。
-- 跨模块泛型的形参实参不可知时，裸引用仍原样发布。
-- `isTypeRefResolvable` 不认命名空间根（`N.T`）。
-- 注解自带类型形参（`<T>(x: T) => T`）与映射类型会被误落 dropped 台账。
-- 类成员的两种台账命名不一致：dropped 用裸成员名，mismatch 用普查名（`C.m`）。
-- `dts-brand-scope.ts` 的 `typeParamHasDefault` 与 `clauseHasRequiredTypeParam`
-  判的是同一件事，可一行合并。
+- 限定名与裸名必须走同一条「缺类型实参 ⇒ 不可发布」规则（A3 已修）；保留此行作为
+  回归口径：不得为限定拼写加第二条判据。
+- **导入只看一跳**；`importedSurfaceOf` 只走磁盘——LSP 未保存缓冲区里的**依赖模块
+  类型面**仍不可见（D2 只解决了求值注入的模块图，类型面未接）。
+- **既有缺口（本批未动，来自 bug 台账）**：`typeof` 引用未导出值（TS2304）；
+  `typeof <导入值>` 补 `import type`（TS1361）；唯一符号计算键被落 dropped 台账；
+  BUG-194 `substituteTypeParams` 仍是正则替换（`service/src/emit/dts-surface-class.ts`）；
+  `dts-tsc.ts` 的分析输入在大类型上 OOM。
 
-### 2.3 入口普查 / 索引
+### 2.3 入口 / 索引
 
-- core `listTopFunctions` / `listClassEntryNames` 仍是 `./internal` 公共面
-  （service `contract-derivation-derive.ts` 与多个测试在用），与索引 `entries`
-  的口径由 service 侧常驻 parity 门钉住。
-- LSP 本地符号面（`buildSymbolTable` / `documentSymbols`）仍独立扫描，未迁索引。
-- check 面 D1 分类读索引入口形态标签（`SUPPLEMENTARY_ENTRY_FORMS`）：新增入口
-  形态必须同时补标签，否则该形态不会按导出槽执法。
-- 索引 `entries` 与 service 普查的差异（若有）以 parity 门的失败信息为准；不允许
-  以「补齐旧普查」的方式回退。
+- **槽表与入口表仍不同源**（C1 收敛了 `localNamedExports`，但没有合并这两张表）：
+  `const k = "a"; module.exports = { [k]: fn }` 在入口表里（`check` 看得到），
+  导出槽表里没有（`nudo export --format dts` 报「没有导出声明」）。要闭合得让
+  pass-2 的槽登记认识 const 计算键。
+- **`exportedObjectMembers` 只暴露初始字面量的键**：`let o = { a }; o = { b }` 之后
+  仍是 `a`。与索引既有的 `object-member-indirect` 同语义，不是新引入的偏差。
+- **G2 namespace 成员事实未加**：`localNamedExports` 的 namespace 分支是唯一保留的
+  旧扫描路径（索引只有 `namespaceBodyNodes`，没有「槽 → 成员键」映射）。TS-only
+  形态，JS 语料 0 次出现。
+- **`findEntryDecl` 是部分修复**：程序体遍历拿不到块内声明导致诊断行号 `undefined`，
+  现在具名绑定形态（函数 / 函数值 / 类 / 类值）从索引拿到行号，**方法 / 对象成员 /
+  解构 / cjs 槽仍无行号**——这两条路径还没有索引入口节点的行号来源。
+- **LSP 仍保留的 Babel 站点只剩 4 个，全部是索引刻意不记录的位置**：`renameTargetFromAst`
+  的光标识别（要能命中属性键 / 标签 / 导入导出侧这些**非名字出现位**）、
+  `ownerOfMethodKey` 的祖父链遍历、`buildRenameEdits` 的编辑范围手术（简写键保留 /
+  宽度与重叠去重）、`findIdentifierAtPosition`。方法面本身（`isMethodLikeValue` /
+  `ownerFromBinding` / `resolveReceiverOwner` / `collectMethodOwners` /
+  `scanMethodReferences` / `namespaceMemberReferences` / `isMemberAccessAt` /
+  `memberMethodInfo` / `hasMethodNamed` / `memberMethodNameConflict`）已全部改为索引查询，
+  `symbols.ts` 里 `scope.getBinding` 归零；对拍 465 夹具 / 5164 个位置全部 0 差异。
+
+### 2.4 检查引擎在自身源码上的成本（本批顺带定位；不属于本计划的三条边界）
+
+本批已落地的部分（类型展开有界、联合宽度上限、依赖图一次分析只组一次、live import
+只重读变化的绑定、AST 缓存按字符封顶、装载链深度不再截断、host loader 穿进求值注入、
+返回位签名按注解原文压缩）见 changeset，不在此重复。
+
+未闭环：
+
+- **求值层的预算遥测仍随历史漂移**（forks 计数、个别调用环 INFO）：叶子模块的会话
+  实例跨分析复用，第二轮少走一遍装载。装载链深度面已在上面「已落地」中闭合（缺省不再
+  截断），遥测面未处理。
+- **live import 刷新的探测读仍与存活绑定数成正比**（`exec/class/super.ts` 上约 5.6
+  亿次）。定向失效（导出槽写屏障 / 按被进入模块建索引）会漏掉经非导出回调的状态
+  变化，未做。
+- **`keepTs` 解析的 memo（`sourceTypeTablesOf`）仍在**：类型表已派生自 `parseSource`
+  的缓存树，但这层 memo 仍独立存在（用于 keepTs 面）。
+- **fork 臂的深拷贝成本已修**（`0f14d57c`）。测出来的数字先否掉了一个看起来最优的
+  方案：每次分析 `ts-type-refs.ts` 复制 **3237 万个 Abs 节点**（27 个 fork 臂，每臂约
+  80 万），而**实际被写的只有 0.078%**——写时复制理论上能拿到 99.9%，但写入路径无法
+  集中加栅栏（`setSlot`、`collections.ts`、`regexp-runtime.ts`、`refineFnReturnType`、
+  `invoke-arr.ts`，以及槽对象本身被原地改）。所以每个形状仍然 eager，只共享可证明不可
+  变的部分（`params` / `optionalParams` 数组、`facets`、fn impl 描述符、不变量记录），
+  并把两项簿记从「每副本一次 `WeakMap.set`」改成每个形状一次（`attachFnImpl` 原本占
+  25–30%，2180 万次）。`FN_IMPL` 主存位挂在 **Abs 对象**上（不可枚举 symbol）——挂在
+  shape 上会被 39 处 `a.shape = {…}` 替换丢掉（`envFn` 即其一，合并后 47 个 env 用例
+  曾因此变红）；shape 上保留镜像供 `{...shape}` 派生点零成本继承。实测：带 loader
+  **82 秒 → 18.6 秒**（三次 18.49 / 18.69 / 18.93），default 4.8 秒 → 2.7 秒，输出
+  `errors=3 issues=31 forkCount=27` 与基线相同；语料 333/333 逐字节相同，守卫线无一超
+  20%。
+- **`algebra/leq.ts` 不带 loader 的 OOM 已修**（`29c3515c`）：求和 join 不再对累计联合的
+  每个成员、每次 join 各算一次完整结构键（折叠期内缓存，生命周期严格在一次 fold 内，
+  在唯一会跑用户代码的 `evalGetterDomain` 前清空）；抽象 `Map` 的未知键通道从「每次
+  fork 整份复制数组」改成不可变 chunk 链，并在 131072 条处**放宽为 `unknown`**（不丢
+  全新值，与 `MAX_UNION_WIDTH` 同一纪律）。实测：default 模式 OOM 222 秒 →
+  **2.9 秒**出完整报告；带 loader 5.8 秒 → 3.3 秒；语料 332/333 逐字节相同（第 333 个
+  是 `leq.ts` 自己，原树没有基线）。
+- **定长元组 `for-of` 带 `break` 丢最后一轮**（`r` 得到 `number`，原生 `string`）；
+  **arr 的 `if (i < xs.length) return xs[i].length` 仍报 may-throw**（签名 `0 throws
+  TypeError`）。两条都是既有行为，RTR 切片报告、未动。
+- **`if (globalThis.FLAG) { var f = fn }`** 渲染成 `=> undefined | ((a,b) => ?)`，
+  与顶层孪生 `var f = fn; if (c) f = undefined` 相同——既有 B 路径 callee-sum 行为。
 
 ## 3. 验证配方
 

@@ -30,7 +30,6 @@ import * as allBatches from "./differential/all-batches.ts";
 const EMITTED_HOST_ARGS: readonly string[] = [
   "__nudoBindImport",
   "__nudoBindNamespace",
-  "__nudoRegisterImportRefresh",
   "__nudoRequire",
   "__nudoRequireOptional",
   "__nudoExport",
@@ -41,6 +40,7 @@ const EMITTED_HOST_ARGS: readonly string[] = [
 /** run.ts 模块包装 / 绑定注入层独占的注入名（transpileSource 产物恒不出现） */
 const WRAPPER_ONLY_HOST_ARGS: readonly string[] = [
   "__nudoModules", // 模块图（hostArgs 直供，无发射器引用）
+  "__nudoLiveExport", // 导出槽 getter 的 live 包装（run.ts ret 骨架建导出槽时引用）
   "__nudoReplaces", // @nudo:replace 注入表（run.ts 拼 `const n = __nudoReplaces[n]`）
   "__nudoEnv", // env/mock 合并表（run.ts 拼 `let k = __nudoEnv[k]`）
   "__nudoExports", // 动态导出表（run.ts 末尾 ret 骨架消费）
@@ -57,8 +57,7 @@ const WRAPPER_ONLY_HOST_ARGS: readonly string[] = [
  * - call.ts：__nudoDefR / __nudoReArgs；optional-chain.ts：__nudoDelP / __nudoDelK /
  * __nudoDelN / __nudoDelR；operators.ts：__nudoDelP / __nudoDelK / __nudoDelD；
  * - member-path.ts / assignment.ts：__nudoMp* 族（Root/Val/Old/New/Res/DelK/Obj/Key）；
- * - object.ts：__nudoObjBase / __nudoProtoBox；transpile.ts：__nudoRefreshKeep
- * （live import refresh 的模块域强持有）。
+ * - object.ts：__nudoObjBase / __nudoProtoBox。
  */
 const LOCAL_BASES: readonly string[] = [
   "__nudoRet",
@@ -85,7 +84,6 @@ const LOCAL_BASES: readonly string[] = [
   "__nudoObjBase",
   "__nudoProtoBox",
   "__nudoNonCtor",
-  "__nudoRefreshKeep",
 ];
 
 /** 带位序的局部名族（正则锚定：前缀 + 数字 + 可选 `_\d+` 避让后缀） */
@@ -149,7 +147,6 @@ describe("__nudo* 注入名 / 生成码局部名漂移守卫", () => {
       "__nudoModules",
       "__nudoBindImport",
       "__nudoBindNamespace",
-      "__nudoRegisterImportRefresh",
       "__nudoReplaces",
       "__nudoRequire",
       "__nudoRequireOptional",
@@ -158,6 +155,7 @@ describe("__nudo* 注入名 / 生成码局部名漂移守卫", () => {
       "__nudoExportLazy",
       "__nudoExportStar",
       "__nudoExports",
+      "__nudoLiveExport",
     ]);
     expect(new Set(NUDO_HOST_ARG_NAMES).size).toBe(NUDO_HOST_ARG_NAMES.length);
   });
@@ -210,7 +208,6 @@ describe("__nudo* 注入名 / 生成码局部名漂移守卫", () => {
       ["__nudoNonCtor", "函数声明非构造标记"],
       ["__nudoDefaultFn", "匿名默认导出合成名"],
       ["__nudoProtoBox", "proto 段链载体"],
-      ["__nudoRefreshKeep", "live import refresh 持有"],
     ];
     for (const [name, what] of mustSee) {
       expect(emitted.has(name), `语料未触发局部名 ${name}（${what}）`).toBe(true);

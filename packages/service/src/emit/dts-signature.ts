@@ -15,15 +15,20 @@ import {
   substAbs,
   termEquals,
 } from "@nudojs/core";
-import { isJsBindingIdent, sanitizeCommentText } from "@nudojs/core/internal";
+import { isJsBindingIdent, sanitizeCommentText, tsTypeRefsOfText } from "@nudojs/core/internal";
 import type { AnalysisResult, CaseResult, FunctionAnalysis } from "../analyzer.ts";
 import { absToTSTypeIr } from "./dts-context.ts";
 import { BUILTIN_GENERIC_BRANDS } from "./dts-type.ts";
 import {
-  TS_TYPE_TOKENS,
-  annotationTypeRefs,
-  isTypeRefResolvable,
-  typeofValueRefs,
+  annotationVerdict,
+  builtinAnnotationScope,
+  moduleAnnotationScope,
+  typeNamesMentioned,
+  typeParamNamesOfClause,
+  withTypeParams,
+  type AnnotationScope,
+  type AnnotationVerdict,
+  type DroppedAnnotation,
 } from "./dts-annotation-text.ts";
 import {
   dtsReturnWidenOf,
@@ -31,16 +36,10 @@ import {
   type DtsParam,
   type DtsReturnWiden,
 } from "./dts-ir.ts";
-import {
-  isArrayTypeText,
-  sanitizeParamName,
-  splitTopLevel,
-  typeParamNamesInClause,
-} from "./dts-text.ts";
+import { isArrayTypeText, sanitizeParamName } from "./dts-text.ts";
 import { widenTopLevelAbs } from "./abs-widen.ts";
 import { widenParamAbs, widenReturnAbs } from "./dts-widen.ts";
 import { isNoInfoType } from "./dts-type-text.ts";
-import { brandScopeOf } from "./dts-brand-scope.ts";
 import { domainEvidenceCases } from "./domain-cases.ts";
 import { tsAnnotationShape, tsAnnotationTypeText } from "../ts-annotation.ts";
 import type { DtsModuleSurface } from "./dts-ir.ts";
@@ -260,30 +259,18 @@ export function getParamName(fn: FunctionAnalysis, index: number): string {
 }
 
 /**
- * Bug 479：形参位上的 **TS 声明注解**（`.ts` 源）→ dts 类型串。
- *
- * 声明位证据优先级（自高而低，见 `computeMainSignature`）：
- * 手写契约（sidecar / @nudo:contract）> TS 声明注解 > case-widen（观测值）。
- *
- * 不可放行 ⇒ undefined（调用方回落既有 case-widen）：
- * - 无注解（`.js` 源 / 未标注）；
- * - 注解含注释记号或换行（会破坏 .d.ts 文本结构）；
- * - rest 位的注解不是数组类型（TS 硬规则：A rest parameter must be of an
- *   array type）——放行会产出不可编译的 .d.ts。
- */
-/**
  * dts 投影上下文（BUG-168）。
  *
- * 注解原文的**可解析性**判据需要模块面（哪些类型名在产物里会有声明）；
- * 注解引用到的名字要回传给模块面 —— 本地类 ⇒ 补 `declare class`，
- * 别的模块的 import ⇒ 补 `import type`（否则消费方 tsc 报 TS2304）。
+ * 注解原文的**可发布性**判据需要模块面（哪些名字在产物里会有声明）；注解
+ * 引用到的名字要回传给模块面 —— 本地类 ⇒ 补 `declare class`，别的模块的
+ * import ⇒ 补 `import type`（否则消费方 tsc 报 TS2304）。
  */
 export type DtsProjectionCtx = {
   surface?: DtsModuleSurface;
   /** 注解原文引用到的**模块面类型名**（本地类 / import） */
   typeRefs?: Set<string>;
-  /** 被丢弃的注解（引用了产物里不可解析的类型名）——台账用 */
-  dropped?: string[];
+  /** 被丢弃的注解（不可按原文发布）——台账用 */
+  dropped?: DroppedAnnotation[];
   /** 「第三种」：返回注解与观测冲突（只落台账，产物发布声明） */
   mismatches?: Array<{ name: string; declared: string; observed: string }>;
   /** Bug 57：查 `surface.typeParamClauses` 用的普查名（类成员是 `C.m`） */
@@ -294,16 +281,16 @@ export type DtsProjectionCtx = {
  * 当前声明**自己的**类型形参名（函数 / 方法的 `<T>` 与所在类的 `<T>`）。
  *
  * BUG-132：`T` 在注解里是合法类型名（就在同一条声明的类型形参子句里），
- * 但 `isTypeNameResolvable` 的四档（本地类 / import / interface·type /
- * 内建）不含类型形参 ⇒ `<T>(v: T): T` 的每个 `T` 都被当成「未在本模块声明」
- * 丢弃并落误导性台账。类型形参也不需要产物补任何声明。
+ * 但模块面的名字（本地类 / import / interface·type / 内建）不含类型形参
+ * ⇒ `<T>(v: T): T` 的每个 `T` 都被当成「未在本模块声明」丢弃并落误导性
+ * 台账。类型形参也不需要产物补任何声明。
  */
-export function ctxTypeParamNames(ctx?: DtsProjectionCtx): ReadonlySet<string> {
+function ctxTypeParamNames(ctx?: DtsProjectionCtx): ReadonlySet<string> {
   const key = ctx?.typeParamKey;
   const surface = ctx?.surface;
   if (!key || !surface) return EMPTY_NAME_SET;
   const out = new Set<string>();
-  for (const n of typeParamNamesInClause(surface.typeParamClauses?.get(key))) out.add(n);
+  for (const n of typeParamNamesOfClause(surface.typeParamClauses?.get(key))) out.add(n);
   // 类成员（`Box.m`）同时在类级 `<T>` 的作用域里
   const dot = key.lastIndexOf(".");
   if (dot > 0) {
@@ -314,6 +301,33 @@ export function ctxTypeParamNames(ctx?: DtsProjectionCtx): ReadonlySet<string> {
 
 const EMPTY_NAME_SET: ReadonlySet<string> = new Set<string>();
 
+/**
+ * 签名位注解的判据作用域：模块面的名字 + 当前声明自己的类型形参。没有模块面
+ * （无源码的纯投影）⇒ 只有环境内建可解析。
+ */
+function signatureScope(ctx?: DtsProjectionCtx): AnnotationScope {
+  return withTypeParams(
+    ctx?.surface ? moduleAnnotationScope(ctx.surface) : builtinAnnotationScope,
+    [...ctxTypeParamNames(ctx)],
+  );
+}
+
+/** 台账位点：普查名（类成员 `C.m`，与对账台账 `nudo:return-annotation-mismatch` 同名） */
+const ledgerSiteOf = (fn: FunctionAnalysis, ctx: DtsProjectionCtx | undefined): string =>
+  ctx?.typeParamKey ?? fn.name;
+
+/**
+ * Bug 479：形参位上的 **TS 声明注解**（`.ts` 源）→ dts 类型串。
+ *
+ * 声明位证据优先级（自高而低，见 `computeMainSignature`）：
+ * 手写契约（sidecar / @nudo:contract）> TS 声明注解 > case-widen（观测值）。
+ *
+ * 不可发布 ⇒ undefined（调用方回落既有 case-widen），并落台账：
+ * - 注解按原文在产物里立不住（引用了不存在的名字 / 裸引用缺必填实参的泛型
+ *   / 解析不了，见 `dts-annotation-text.ts`）；
+ * - rest 位的注解不是数组类型（TS 硬规则：A rest parameter must be of an
+ *   array type）——放行会产出不可编译的 .d.ts。
+ */
 export function tsParamAnnotation(
   fn: FunctionAnalysis,
   index: number,
@@ -323,29 +337,16 @@ export function tsParamAnnotation(
   const text = tsAnnotationTypeText(fn.formals?.[index]?.tsType);
   if (!text) return undefined;
   if (isRest && !isArrayTypeText(text)) return undefined;
-  // BUG-168：注解原文里的类型名必须在**产物里可解析**才放行 —— 类型形参
-  // （`<T>(x: T)`）/ 本地 interface / type 别名 / 未导入的类型名落进 `.d.ts`
-  // 就是 TS2304（整份产物编译不过，而 `nudo export` exit 0、零台账）。
-  // 不可解析 ⇒ 不放行，回落 `paramTypeFromAbs` 的观测口径（与 check 面一致）
-  // 并留台账；可解析 ⇒ 记下引用名，模块面据此补 `declare class` / `import type`。
-  const declaredTypeParams = ctxTypeParamNames(ctx);
-  const valueRefs = typeofValueRefs(text);
-  for (const name of annotationTypeRefs(text)) {
-    if (TS_TYPE_TOKENS.has(name)) continue;
-    const surface = ctx?.surface;
-    // BUG-132：本声明自己的类型形参（`<T>` / 类的 `<T>`）同样可解析。
-    if (declaredTypeParams.has(name)) continue;
-    // 可解析 = 环境内建 / 本地类 / 本地 interface·type / 会补 import type 的导入名
-    // / `typeof X` 的值命名空间（BUG-262）。
-    if (!isTypeRefResolvable(name, valueRefs.has(name), surface)) {
-      ctx?.dropped?.push(`${fn.name}.${getParamName(fn, index)}: ${name}`);
-      return undefined;
-    }
-    // 需要产物补声明的两类才记引用（内建 / 本地类型声明自带）
-    if (surface?.classes.has(name) || surface?.imports?.has(name) === true) {
-      ctx?.typeRefs?.add(name);
-    }
+  const verdict = annotationVerdict(text, signatureScope(ctx));
+  if (!verdict.ok) {
+    ctx?.dropped?.push({
+      site: `${ledgerSiteOf(fn, ctx)}.${getParamName(fn, index)}`,
+      drop: verdict.drop,
+      text,
+    });
+    return undefined;
   }
+  for (const name of verdict.decls) ctx?.typeRefs?.add(name);
   return text;
 }
 
@@ -1013,10 +1014,7 @@ export function computeMainSignature(
           : observedReturnType));
   // ABS-03：可达性过滤（与 contractOnlySignature 同源）
   // 可达性只看**类型文本**（paramTypes / returnType）——形参名不是类型引用
-  const typeParams = reachableTypeParams(
-    typeVars,
-    `${paramTypes.join(" ")} ${returnType}`,
-  );
+  const typeParams = reachableTypeParams(typeVars, [...paramTypes, returnType]);
   // ABS-14 PR4b：契约 Pred 的可表达简单界 → 类型形参 extends。
   // 只登记契约位的界；调用方仅对**被发射**的变元使用（见 typeParamDecls）。
   const constraints = contractTypeParamConstraints(contract, typeVars);
@@ -1216,10 +1214,7 @@ export function computeHofSignature(
   // ABS-14 PR4a：free 变元全量发射会留下悬空类型参数（entry-only
   // processItems 的 A2 从未被任何形参/返回位引用）。按签名文本过滤，
   // 与契约面 reachableTypeParams 同口径；投影单向，不改 Abs 分析结果。
-  const reachable = reachableTypeParams(
-    typeVars,
-    `${params.join(" ")} ${returnType}`,
-  );
+  const reachable = reachableTypeParams(typeVars, [...paramTypes, returnType]);
   return { typeParams: reachable, params, paramNames, paramTypes, returnType };
 }
 
@@ -1346,15 +1341,19 @@ export function contractTypeVarsOf(
   return typeVars;
 }
 
-/** 可达性过滤：类型形参必须在最终签名文本里作为独立词出现 */
-export function reachableTypeParams(
+/**
+ * 可达性过滤（ABS-03）：类型形参必须在最终签名的**类型文本**里作为类型名出现
+ * （结构解析，见 `typeNamesMentioned`；`typeof 值` 的值名也算——与旧词匹配同形）。
+ * 形参**名**不是类型引用 ⇒ 调用方只传类型文本。某段文本解析不了 ⇒ 保守视为
+ * 全部可达（宁可留一个悬空形参，也不删掉真被引用的）。
+ */
+function reachableTypeParams(
   typeVars: Map<string, string>,
-  typeText: string,
+  typeTexts: readonly string[],
 ): string[] {
+  const mentioned = typeTexts.map((text) => typeNamesMentioned(text));
   return [...new Set(typeVars.values())].filter((n) =>
-    new RegExp(
-      `(^|[^A-Za-z0-9_$])${n.replace(/[$]/g, "\\$")}([^A-Za-z0-9_$]|$)`,
-    ).test(typeText),
+    mentioned.some((names) => names === undefined || names.has(n)),
   );
 }
 
@@ -1559,10 +1558,7 @@ export function contractOnlySignature(
       (fn.combinedAbs ? absToTSTypeIr(fn.combinedAbs, typeVars) : "unknown"));
   // 可达性过滤：只发射在最终签名文本里真正出现的类型形参
   // 可达性只看**类型文本**（paramTypes / returnType）——形参名不是类型引用
-  const typeParams = reachableTypeParams(
-    typeVars,
-    `${paramTypes.join(" ")} ${returnType}`,
-  );
+  const typeParams = reachableTypeParams(typeVars, [...paramTypes, returnType]);
   // ABS-14 PR4b：契约 Pred 的可表达简单界 → 类型形参 extends。
   // 只登记契约位的界；调用方仅对**被发射**的变元使用（见 typeParamDecls）。
   const constraints = contractTypeParamConstraints(contract, typeVars);
@@ -1656,8 +1652,11 @@ export function returnAnnotationMismatch(
   const observedAbs = fn.combinedAbs;
   const declaredAbs = fn.declaredReturnAbs;
   if (!observedAbs || !declaredAbs) return undefined;
+  const declaredRefs = tsTypeRefsOfText(declared);
+  // 解析不了的文本不可能是「已发布」的声明 ⇒ 无对账可言
+  if (declaredRefs === undefined) return undefined;
   const declaredTypeParams = ctxTypeParamNames(ctx);
-  if (annotationTypeRefs(declared).some((n) => declaredTypeParams.has(n))) return undefined;
+  if ([...declaredRefs.typeRefs].some((n) => declaredTypeParams.has(n))) return undefined;
   // `promise<…>` 包装：async / 返回 Promise 的函数两侧都是 eff，声明域的可信性
   // 看包装之内；下面的包含比较仍用完整的两侧（`Promise<number>` vs `number` 是冲突）。
   const declaredCore = declaredAbs.shape.k === "eff" ? declaredAbs.shape.inner : declaredAbs;
@@ -1684,13 +1683,36 @@ function isScalarTypeAbs(a: Abs, seen: Set<Abs>): boolean {
   return s.k === "sum" && s.members.every((m) => isScalarTypeAbs(m, seen));
 }
 
-/** 类型谓词 / 断言签名文本（`x is T` / `this is T` / `asserts x` / `asserts x is T`） */
-export function isTypePredicateText(text: string): boolean {
-  const t = text.trim();
-  return (
-    /^asserts\s+(?:this|[A-Za-z_$][\w$]*)(?:\s+is\s+[\s\S]+)?$/.test(t) ||
-    /^(?:this|[A-Za-z_$][\w$]*)\s+is\s+[\s\S]+$/.test(t)
-  );
+/**
+ * 只在**返回位**才是合法类型的文本（`x is T` / `this is T` / `asserts x` /
+ * `asserts x is T`）：按结构判——不是类型表达式，但放进返回注解位能解析。
+ * 谓词里的类型名由 `tsTypeRefsOfText(text, "return")` 给（形参名不是类型引用）。
+ */
+function isReturnOnlyTypeText(text: string): boolean {
+  return tsTypeRefsOfText(text) === undefined && tsTypeRefsOfText(text, "return") !== undefined;
+}
+
+/**
+ * BUG-133：`this: T` 接收者子句。注解按原文立不住（见 `annotationVerdict`）
+ * ⇒ 台账 + 省略（不产出 TS2304）；可解析的本地声明 / import 回传 typeRefs
+ * （模块面补声明 / import）。无模块面时也走同一判据（纯投影面不得把未声明的
+ * `this` 类型写进产物，且零台账）。
+ */
+export function thisReceiverClause(fn: FunctionAnalysis, ctx?: DtsProjectionCtx): string {
+  const raw = fn.thisReceiverType?.trim();
+  if (!raw) return "";
+  const verdict = annotationVerdict(raw, signatureScope(ctx));
+  if (!verdict.ok) {
+    ctx?.dropped?.push({
+      site: ledgerSiteOf(fn, ctx),
+      position: "this receiver",
+      drop: verdict.drop,
+      text: raw,
+    });
+    return "";
+  }
+  for (const name of verdict.decls) ctx?.typeRefs?.add(name);
+  return `this: ${raw}`;
 }
 
 /**
@@ -1700,62 +1722,28 @@ export function isTypePredicateText(text: string): boolean {
  * `undefined`，产物把窄化契约整条丢掉：消费方 `if (isStr(x)) x.toUpperCase()`
  * 与 `assertStr(x); x.toUpperCase()` 都报 TS18046（`tsc --declaration` 的产物
  * 是 `x is string` / `asserts x is string`）。声明面原文已采集
- * （`fn.declaredReturnType`）⇒ 可解析时**原样保留**；引用到不可解析的类型名
- * ⇒ 落台账并回落观测（与 `tsParamAnnotation` 同口径）。
+ * （`fn.declaredReturnType`）⇒ 谓词里的类型名在产物里立得住时**原样保留**；
+ * 立不住 ⇒ 落台账并回落观测（与 `tsParamAnnotation` 同一份判据）。
+ * `asserts x`（无类型位）没有名字要核对，自然通过。
  */
-/**
- * BUG-133：`this: T` 接收者子句。类型名不可解析 ⇒ 台账 + 省略（不产出
- * TS2304）；可解析的本地声明 / import 回传 typeRefs（模块面补声明 / import）。
- *
- * 修正：
- * - 本声明自己的类型形参（`g<T>(this: Box<T>)` 的 `T`）是合法类型名，
- *   不能按「未在本模块声明」丢弃（与 `tsParamAnnotation` 同口径）；
- * - 无模块面时也必须走同一可解析性判据（旧实现跳过校验 ⇒ 纯投影面把
- *   未声明的 `this` 类型写成 TS2304，且零台账）；
- * - 不可解析 ⇒ 省略子句并落 `(this receiver)` 台账。
- */
-export function thisReceiverClause(fn: FunctionAnalysis, ctx?: DtsProjectionCtx): string {
-  const raw = fn.thisReceiverType?.trim();
-  if (!raw) return "";
-  const surface = ctx?.surface;
-  const declaredTypeParams = ctxTypeParamNames(ctx);
-  const valueRefs = typeofValueRefs(raw);
-  for (const name of annotationTypeRefs(raw)) {
-    if (TS_TYPE_TOKENS.has(name) || declaredTypeParams.has(name)) continue;
-    if (!isTypeRefResolvable(name, valueRefs.has(name), surface)) {
-      ctx?.dropped?.push(`${fn.name}: ${name} (this receiver)`);
-      return "";
-    }
-    if (surface?.classes.has(name) || surface?.imports?.has(name) === true) {
-      ctx?.typeRefs?.add(name);
-    }
-  }
-  return `this: ${raw}`;
-}
-
-export function tsReturnPredicate(fn: FunctionAnalysis, ctx?: DtsProjectionCtx): string | undefined {
+export function tsReturnPredicate(
+  fn: FunctionAnalysis,
+  ctx?: DtsProjectionCtx,
+): string | undefined {
   const raw = tsAnnotationTypeText(fn.declaredReturnType);
-  if (!raw || !isTypePredicateText(raw)) return undefined;
-  const trimmed = raw.trim();
-  const withoutAsserts = trimmed.replace(/^asserts\s+/, "");
-  const isPart = /^(?:this|[A-Za-z_$][\w$]*)\s+is\s+([\s\S]+)$/.exec(withoutAsserts);
-  // `asserts x`（无类型位）⇒ 没有类型名要核对，原样保留
-  if (!isPart) return trimmed;
-  const typePart = isPart[1]!;
-  const declaredTypeParams = ctxTypeParamNames(ctx);
-  const valueRefs = typeofValueRefs(typePart);
-  for (const name of annotationTypeRefs(typePart)) {
-    if (TS_TYPE_TOKENS.has(name) || declaredTypeParams.has(name)) continue;
-    const surface = ctx?.surface;
-    if (!isTypeRefResolvable(name, valueRefs.has(name), surface)) {
-      ctx?.dropped?.push(`${fn.name}: ${name} (return predicate)`);
-      return undefined;
-    }
-    if (surface?.classes.has(name) || surface?.imports?.has(name) === true) {
-      ctx?.typeRefs?.add(name);
-    }
+  if (!raw || !isReturnOnlyTypeText(raw)) return undefined;
+  const verdict = annotationVerdict(raw, signatureScope(ctx), { pos: "return" });
+  if (!verdict.ok) {
+    ctx?.dropped?.push({
+      site: ledgerSiteOf(fn, ctx),
+      position: "return predicate",
+      drop: verdict.drop,
+      text: raw,
+    });
+    return undefined;
   }
-  return trimmed;
+  for (const name of verdict.decls) ctx?.typeRefs?.add(name);
+  return raw.trim();
 }
 
 /**
@@ -1765,32 +1753,33 @@ export function tsReturnPredicate(fn: FunctionAnalysis, ctx?: DtsProjectionCtx):
  * 只是某几次调用的取值。观测与声明冲突时产物不改，只落
  * `nudo:return-annotation-mismatch` 台账（见 `returnAnnotationMismatch`）。
  *
- * 例外：注解按原文在**产物里立不住** ⇒ 返回 undefined（调用方回落观测）。
- * 立不住有两种，都只看类型形参与产物的可解析性、与观测无关：
- * - 引用了**产物里不可解析**的类型名（落进 `.d.ts` 就是 TS2304，整份产物编译
- *   不过）⇒ 落 dropped 台账；判据与 `tsParamAnnotation` 同一份；
- * - 裸泛型引用（`(): Box` 而 `class Box<T>`、`(): G` 而 `interface G<T>` 有必填
- *   形参，TS2314）⇒ 不落台账（名字本身可解析，见 `isBareGenericRef`）。
+ * 例外：注解按原文在**产物里立不住** ⇒ 不发布、落 `nudo:dropped-type-annotation`
+ * 台账、回落观测。立不住只看产物里的可解析性与引用完整性、与观测无关，判据
+ * 与形参位是同一份（`annotationVerdict`）：引用了产物里不可解析的类型名
+ * （TS2304）；裸泛型引用（`(): Box` 而 `class Box<T>` 有必填形参，TS2314——
+ * 本模块的类 / 接口 / 别名，以及读得到声明的**导入**泛型）；文本解析不了 /
+ * 含引用分析覆盖不了的结构。
  */
 export function tsDeclaredReturn(fn: FunctionAnalysis, ctx?: DtsProjectionCtx): string | undefined {
-  const decision = declaredReturnText(fn, ctx);
+  const decision = declaredReturnVerdict(fn, ctx);
   if (decision === undefined) return undefined;
-  const { unresolved, bareGeneric, refs } = decision;
-  if (unresolved !== undefined) {
-    ctx?.dropped?.push(`${fn.name}: ${unresolved} (return type)`);
+  const { text, verdict } = decision;
+  if (!verdict.ok) {
+    ctx?.dropped?.push({
+      site: ledgerSiteOf(fn, ctx),
+      position: "return type",
+      drop: verdict.drop,
+      text,
+    });
     return undefined;
   }
-  // 裸泛型引用不落 dropped 台账：类型名本身可解析，只是引用不完整（见
-  // `isBareGenericRef`）；观测面带着实参（`Box<number>`）或是结构类型。
-  if (bareGeneric !== undefined) return undefined;
-  // 需要产物补声明的两类才记引用（内建 / 本地类型声明自带）
-  for (const name of refs) ctx?.typeRefs?.add(name);
-  return decision.text;
+  for (const name of verdict.decls) ctx?.typeRefs?.add(name);
+  return text;
 }
 
 /**
  * 返回注解是否**按声明发布**（非类型谓词、引用的类型名在产物里全部可解析、
- * 没有裸泛型引用）。
+ * 没有缺必填类型实参的裸泛型引用）。
  *
  * 无台账副作用：dts 面据此决定是否做「声明 vs 观测」对账（注解被丢弃时产物
  * 已是观测，无对账可言）；export 的校验器面（guard / standard / zod）据此
@@ -1801,121 +1790,20 @@ export function isDeclaredReturnPublished(
   fn: FunctionAnalysis,
   ctx?: DtsProjectionCtx,
 ): boolean {
-  const decision = declaredReturnText(fn, ctx);
-  return (
-    decision !== undefined &&
-    decision.unresolved === undefined &&
-    decision.bareGeneric === undefined
-  );
+  const decision = declaredReturnVerdict(fn, ctx);
+  return decision !== undefined && decision.verdict.ok;
 }
 
 /**
- * 返回注解的引用分析（`tsDeclaredReturn` / `isDeclaredReturnPublished` 共用）：
- * 非谓词注解 ⇒ 原文 + 第一个立不住的引用（不可解析的类型名 `unresolved` /
- * 裸泛型引用 `bareGeneric`；全部可发布 ⇒ 两者皆 undefined）+ 需要产物补
- * 声明的引用名。无注解 / 谓词注解 ⇒ undefined。
+ * 返回注解的裁决（`tsDeclaredReturn` / `isDeclaredReturnPublished` 共用）：
+ * 非谓词注解 ⇒ 原文 + 它在签名位作用域下能否按原文发布；无注解 / 谓词注解
+ * （由 `tsReturnPredicate` 独占）⇒ undefined。
  */
-function declaredReturnText(
+function declaredReturnVerdict(
   fn: FunctionAnalysis,
   ctx?: DtsProjectionCtx,
-): {
-  text: string;
-  unresolved: string | undefined;
-  bareGeneric: string | undefined;
-  refs: string[];
-} | undefined {
+): { text: string; verdict: AnnotationVerdict } | undefined {
   const raw = tsAnnotationTypeText(fn.declaredReturnType);
-  // 谓词（`x is T` / `asserts x`）由 tsReturnPredicate 独占：它的名字扫描口径
-  // 不同（形参名不是类型引用），这里不重复判。
-  if (!raw || isTypePredicateText(raw)) return undefined;
-  const declared = ctxTypeParamNames(ctx);
-  const valueRefs = typeofValueRefs(raw);
-  const surface = ctx?.surface;
-  let unresolved: string | undefined;
-  let bareGeneric: string | undefined;
-  const refs: string[] = [];
-  for (const name of annotationTypeRefs(raw)) {
-    if (TS_TYPE_TOKENS.has(name) || declared.has(name)) continue;
-    if (!isTypeRefResolvable(name, valueRefs.has(name), surface)) {
-      unresolved = name;
-      break;
-    }
-    if (!valueRefs.has(name) && isBareGenericRef(name, raw, surface)) {
-      bareGeneric = name;
-      break;
-    }
-    if (surface?.classes.has(name) || surface?.imports?.has(name) === true) refs.push(name);
-  }
-  return { text: raw, unresolved, bareGeneric, refs };
-}
-
-/** 模块面里有**必填**类型形参的本地类名（按模块面记忆；`brandScopeOf` 的同一判据）。 */
-const genericClassesWithRequiredArgs = new WeakMap<DtsModuleSurface, ReadonlySet<string>>();
-
-/**
- * `name` 是否是本模块里带**必填**类型形参的泛型类型（类 / 接口 / 类型别名）、且在
- * 注解文本里以**裸名**出现（`(): Box` 而 `class Box<T>`；`(): G` 而 `interface G<T>`）。
- *
- * 与不可解析同族：注解按原文在产物里立不住——裸 `Box` 是 TS2314（Generic type
- * requires 1 type argument）。全部形参带默认值（`class Box<T = string>`）时裸名
- * 合法 ⇒ 不算。「有没有必填形参」：类沿用 BUG-040 给裸类名补占位实参的同一判据
- * （`brandScopeOf().requiredArgFillers`）；接口 / 别名没有那一套 ⇒ 从声明原文的
- * 形参子句判（`clauseHasRequiredTypeParam`）。
- */
-function isBareGenericRef(
-  name: string,
-  text: string,
-  surface: DtsModuleSurface | undefined,
-): boolean {
-  if (surface === undefined) return false;
-  // 先做便宜的文本判定：有任何一个出现位置没紧跟 `<` 就是裸引用。字符串 / 模板
-  // 字面量类型里的同名（`"Box"` / `` `in ${string}` ``）前面是引号，不算。
-  const escaped = name.replace(/\$/g, "\\$");
-  if (!new RegExp(`(?<![\\w$."'\\\`])${escaped}(?![\\w$])(?!\\s*<)`).test(text)) {
-    return false;
-  }
-  if (surface.classes.has(name)) {
-    let names = genericClassesWithRequiredArgs.get(surface);
-    if (names === undefined) {
-      names = new Set(brandScopeOf(surface).requiredArgFillers.keys());
-      genericClassesWithRequiredArgs.set(surface, names);
-    }
-    return names.has(name);
-  }
-  for (const decl of surface.typeDeclarations ?? []) {
-    const head = typeDeclHead(escaped).exec(decl);
-    if (head === null) continue;
-    const afterOpen = decl.slice(head.index + head[0].length);
-    if (clauseHasRequiredTypeParam(typeDeclClauseInner(afterOpen))) return true;
-  }
-  return false;
-}
-
-/**
- * 接口 / 类型别名声明的开头到类型形参子句的 `<`（`export interface G<` /
- * `type A<` / `export default interface D<`）；没有子句（非泛型）⇒ 不匹配。
- */
-function typeDeclHead(escapedName: string): RegExp {
-  return new RegExp(
-    `^\\s*(?:export\\s+)?(?:default\\s+)?(?:declare\\s+)?(?:interface|type)\\s+${escapedName}\\s*<`,
-  );
-}
-
-/** 类型形参子句的内部：`<` 之后到第一个配平的 `>` 之前（`=>` 的 `>` 不闭合）。 */
-function typeDeclClauseInner(afterOpen: string): string {
-  // 补回开头的 `<` ⇒ 子句整体处在深度 1，第一个配平的 `>` 就是顶层分隔符
-  return splitTopLevel(`<${afterOpen}`, ">")[0]!.slice(1);
-}
-
-/**
- * 形参子句内部是否有**必填**（没带默认值）的形参。
- *
- * 默认值 = 形参文本里**顶层**的 `=`；`=>` 不是（约束可以是箭头函数类型，
- * `T extends (x: number) => string`）。括号深度交给 `splitTopLevel`。
- */
-function clauseHasRequiredTypeParam(inner: string): boolean {
-  return splitTopLevel(inner, ",").some((part) => {
-    const cuts = splitTopLevel(part, "=");
-    return !cuts.slice(1).some((after) => !after.startsWith(">"));
-  });
+  if (!raw || isReturnOnlyTypeText(raw)) return undefined;
+  return { text: raw, verdict: annotationVerdict(raw, signatureScope(ctx)) };
 }

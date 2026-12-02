@@ -29,7 +29,7 @@ import {
 } from "@nudojs/core";
 import { parse } from "@nudojs/parser";
 import { sourceHasModuleDependency, sourceHasRequireCall } from "@nudojs/core/internal";
-import { resolveModuleFile, statFingerprint } from "./load-module.ts";
+import { resolveModuleFile, statFingerprint, type LoadModule } from "./load-module.ts";
 import {
   neverAbs,
   type CallRecord,
@@ -512,7 +512,11 @@ export function resolveExportSite(
   return site;
 }
 
-/** Abs 原生重求值（无损）；evaluator 唯一引擎，失败返回 undefined（fail-closed） */
+/**
+ * Abs 原生重求值（无损）；evaluator 唯一引擎，失败返回 undefined（fail-closed）。
+ * `loadModule`：宿主模块加载器（LSP 未保存 buffer 等虚拟 FS）；缺省只读磁盘
+ * ——与不传 loader 的调用方行为逐字节一致（见 tryEvalAbsFull）。
+ */
 export function tryEvalAbsRaw(
   source: string,
   fnName: string,
@@ -520,13 +524,18 @@ export function tryEvalAbsRaw(
   filePath?: string,
   mocks?: Record<string, Abs>,
   assignedName?: string,
+  loadModule?: LoadModule,
 ): Abs | undefined {
-  return tryEvalAbsFull(source, fnName, args, filePath, mocks, assignedName)?.result;
+  return tryEvalAbsFull(source, fnName, args, filePath, mocks, assignedName, loadModule)?.result;
 }
 
 /**
  * Abs 原生重求值 + throws（T19）：evaluator 带 throws；失败返回 undefined。
  * require 源码不走 Abs。
+ *
+ * `loadModule`：宿主模块加载器，透传 tryEvalCallFull（图组装 + depKey 同口径）
+ * ⇒ 入口文件 import 的依赖按**宿主视图**装载（LSP 未保存 buffer 对本路径可见）。
+ * 缺省（undefined）不传 ⇒ 模块图只读磁盘——无 loader 的调用方行为不变。
  */
 export function tryEvalAbsFull(
   source: string,
@@ -535,6 +544,7 @@ export function tryEvalAbsFull(
   filePath?: string,
   mocks?: Record<string, Abs>,
   assignedName?: string,
+  loadModule?: LoadModule,
 ): { result: Abs; throws: Abs; throwLoc?: { line: number; column: number } } | undefined {
   // 真实 require 源码不走 Abs（字符串/注释里的 require( 文本不是依赖）
   if (sourceHasRequireCall(source)) return undefined;
@@ -548,10 +558,12 @@ export function tryEvalAbsFull(
       const viaB =
         tryEvalCallFull(source, filePath, fnName, args, {
           mocks: mocks ? mockScopeSelected(mocks, fnName) : undefined,
+          ...(loadModule ? { loadModule } : {}),
         }) ??
         (assignedName
           ? tryEvalCallFull(source, filePath, assignedName, args, {
               mocks: mocks ? mockScopeSelected(mocks, assignedName) : undefined,
+              ...(loadModule ? { loadModule } : {}),
             })
           : undefined);
       if (viaB) {
@@ -579,8 +591,9 @@ export function tryEvalEntryAbs(
   filePath?: string,
   mocks?: Record<string, Abs>,
   assignedName?: string,
+  loadModule?: LoadModule,
 ): Abs | undefined {
-  return tryEvalAbsRaw(source, fnName, args, filePath, mocks, assignedName);
+  return tryEvalAbsRaw(source, fnName, args, filePath, mocks, assignedName, loadModule);
 }
 
 /**

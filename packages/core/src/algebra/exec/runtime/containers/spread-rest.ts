@@ -7,6 +7,7 @@ import type { Abs } from "../../../abs.ts";
 import { abs, anyAbs, confJoin, litValue, unknown } from "../../../abs.ts";
 import { $lit, asAbsVal } from "../state.ts";
 import { $arr, tupleOrWiden, drainTupleOrWiden } from "./arr-make.ts";
+import { concatTupleShapes } from "./tuple-view.ts";
 import { joinAbs } from "../../../objects.ts";
 import {
   shouldWidenArrayLiteral,
@@ -124,7 +125,9 @@ export function $concat(a: Abs, b: Abs): Abs {
   const as = a.shape;
   const bs = b.shape;
   if (as.k === "tuple" && bs.k === "tuple") {
-    return tupleOrWiden([...as.elements, ...bs.elements], confJoin(a.conf, b.conf));
+    // rest 元组：尾域随拼接迁移（左带尾域 ⇒ 右侧全部并入左尾域；否则右尾域）
+    const cs = concatTupleShapes(as, bs);
+    return tupleOrWiden(cs.elements, confJoin(a.conf, b.conf), cs.rest);
   }
   // 剩余：至少一侧非 tuple/arr/string 字面量。
   // 迭代性守卫对齐共享分类器（iterabilityKind/guardIterable，与 $elems /
@@ -147,7 +150,9 @@ export function $concat(a: Abs, b: Abs): Abs {
   // 不得整体嵌为单元素——字面量链超 cap 降级为 arr 后继续吸收后续元素也走此分支。
   // 非 arr/tuple 侧也按**元素域**取（`[...m, ...xs]` 的 m 是 iterable）——
   // 直接拿接收者本身会把整个对象当元素（[...m] 折 arr<Map>）。
-  if (as.k === "arr" || bs.k === "arr") {
+  // rest 元组（长度未知）与抽象数组同口径：元素域并入，结果 arr
+  const restTuple = (s: { k: string; rest?: Abs }): boolean => s.k === "tuple" && s.rest !== undefined;
+  if (as.k === "arr" || bs.k === "arr" || restTuple(as) || restTuple(bs)) {
     const ea: Abs = as.k === "arr" || as.k === "tuple" ? sideEl(a, null) : sideEl(a, exactEls(a));
     const eb: Abs = bs.k === "arr" || bs.k === "tuple" ? sideEl(b, null) : sideEl(b, exactEls(b));
     return abs({ k: "arr", element: joinAbs(ea, eb) }, undefined, undefined, "path");

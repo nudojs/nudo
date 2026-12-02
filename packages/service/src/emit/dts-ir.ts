@@ -8,6 +8,8 @@
  *
  * 这不是完整 IR；后续 module / class / return 面按同一方向迁移。
  */
+import type { TsTypeParamInfo } from "@nudojs/core/internal";
+import type { DroppedAnnotation } from "./dts-annotation-text.ts";
 
 /** 参数位（渲染前的中间形态）。 */
 export type DtsParam = {
@@ -178,6 +180,11 @@ export interface DtsNamespaceSurface {
   exportNames?: string[];
   /** 成员声明行 */
   members: string[];
+  /**
+   * 裸 `declare namespace X { … }`：声明原文已镜像进 `typeDeclarations`
+   * （名字只登记给注解解析用）⇒ 成员发射通道跳过。
+   */
+  ambient?: boolean;
 }
 
 /**
@@ -208,6 +215,12 @@ export interface DtsClassFieldSurface {
   isAbstract?: boolean;
   /** well-known symbol 键（`[Symbol.iterator]` ⇒ `@@iterator`）；发射还原括号形态 */
   symbolKey?: boolean;
+  /**
+   * 源码写了、但按原文立不住的字段注解（台账条目，见 `dts-annotation-text.ts`）：
+   * `type` 是回落类型（初始化器形状 / `unknown`），发射时在该字段声明前落
+   * `nudo:dropped-type-annotation` 行——与返回位同一份台账。
+   */
+  droppedAnnotation?: DroppedAnnotation;
 }
 
 /** 类方法声明面（实例 / static 共用）。 */
@@ -301,4 +314,14 @@ export interface DtsModuleSurface {
     readonly local: string;
     members?: string[];
   };
+  /**
+   * 相对说明符 → 被导入模块的导出面（源码可读时才有；裸包名 / 读不到 ⇒ undefined）。
+   * 只走一跳：注解里裸引用的**导入**类型是否缺类型实参，要到它的声明处看。
+   */
+  importedSurfaceOf?: (specifier: string) => DtsModuleSurface | undefined;
+  /**
+   * 带类型形参的本地声明（类 / 接口 / 类型别名 / 函数）→ 形参事实。
+   * 稀疏：没有形参的声明不入表。判据是「裸引用该类型是否缺必填类型实参」。
+   */
+  declaredTypeParams?: Map<string, readonly TsTypeParamInfo[]>;
 }

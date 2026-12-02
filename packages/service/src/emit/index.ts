@@ -58,6 +58,7 @@ export {
 
 // ─── DTS / Schema / Guard（外延投影，单向） ─────────────────────────
 export { dtsModuleSurface } from "./dts-surface-module.ts";
+export { anonDefaultLocalName } from "./dts-module-emit.ts";
 export {
   generateDts,
   generateFunctionDtsLines,

@@ -587,6 +587,26 @@ infiniteDec(5);
     expect(clean.diagnostics.map((x) => x.code)).not.toContain("nudo:loop-truncated");
     expect(clean.diagnostics.map((x) => x.code)).not.toContain("nudo:recursion-truncated");
   });
+
+  // 类型注解里的递归类型展开到层数上限：是截断，但**不是**调用截断——test 面
+  // 报专用码，措辞与 check 面（core check.ts 的同名分支）同款，不指向抬预算。
+  const RECURSIVE_TYPE = `interface Tree { value: number; children: Tree[] }
+export function depth(t: Tree): number { return t.value; }
+depth({ value: 1, children: [] });
+`;
+  it("递归类型注解展开到界：test 面一条 info 专用码，不冒充递归截断", async () => {
+    const dir = tmpProject("nudo-type-expansion-");
+    const file = join(dir, "tree.ts");
+    writeFileSync(file, RECURSIVE_TYPE);
+    const result = await analyzeFileAsync(file, RECURSIVE_TYPE);
+    const cuts = result.diagnostics.filter((d) => d.code === "nudo:type-expansion-truncated");
+    expect(cuts).toHaveLength(1);
+    expect(cuts[0]!.severity).toBe("info");
+    expect(cuts[0]!.message).toContain("Recursive type 'Tree' was unfolded up to its depth bound");
+    expect(cuts[0]!.range.start.line).toBeGreaterThanOrEqual(1);
+    expect(cuts[0]!.suggestions?.join(" ")).not.toContain("@nudo:budget calls");
+    expect(result.diagnostics.some((x) => x.code === "nudo:recursion-truncated")).toBe(false);
+  });
 }
 });
 

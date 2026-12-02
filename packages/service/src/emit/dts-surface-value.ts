@@ -5,6 +5,7 @@
  * `new` 泛型实参、`as const` 冻结子树、默认形参类型证据、类字段公开类型。
  * 只映射字面量形状，表达式 / 调用一律 `unknown`（声明面不猜求值结果）。
  */
+import type { AnnotationScope } from "./dts-annotation-text.ts";
 import type { DtsObjectFnAnnotation } from "./dts-ir.ts";
 import { BUILTIN_GENERIC_BRANDS } from "./dts-type.ts";
 import { formatPropKey } from "./dts-text.ts";
@@ -136,7 +137,7 @@ export function valueTypeTextOfInit(
   init: SurfaceNode | undefined,
   source?: string,
   isKnownValue?: (name: string) => boolean,
-  isResolvable?: (name: string, valuePosition?: boolean) => boolean,
+  scope?: AnnotationScope,
   localTypeTextOf?: (name: string) => string | undefined,
 ): string {
   if (!init) return "unknown";
@@ -166,24 +167,24 @@ export function valueTypeTextOfInit(
         const kind = String(p.kind ?? "method");
         if (kind === "get") {
           const ret =
-            safeFieldTypeAnnotation(nodeAnnotationText(p, source), isResolvable) ?? "unknown";
+            safeFieldTypeAnnotation(nodeAnnotationText(p, source), scope) ?? "unknown";
           parts.push(`${k}: ${ret}`);
           continue;
         }
         if (kind === "set") {
           const params = (p.params as SurfaceNode[] | undefined) ?? [];
           const ann =
-            safeFieldTypeAnnotation(nodeAnnotationText(params[0], source), isResolvable) ??
+            safeFieldTypeAnnotation(nodeAnnotationText(params[0], source), scope) ??
             "unknown";
           parts.push(`${k}: ${ann}`);
           continue;
         }
-        parts.push(`${k}: ${functionLiteralTypeText(p, source, isResolvable)}`);
+        parts.push(`${k}: ${functionLiteralTypeText(p, source, scope)}`);
         continue;
       }
       const v = (p.value ?? undefined) as SurfaceNode | undefined;
       parts.push(
-        `${k}: ${v ? valueTypeTextOfInit(v, source, isKnownValue, isResolvable, localTypeTextOf) : "unknown"}`,
+        `${k}: ${v ? valueTypeTextOfInit(v, source, isKnownValue, scope, localTypeTextOf) : "unknown"}`,
       );
     }
     return parts.length > 0 ? `{ ${parts.join("; ")} }` : "object";
@@ -193,7 +194,7 @@ export function valueTypeTextOfInit(
       (e): e is SurfaceNode => !!e,
     );
     const types = [
-      ...new Set(elems.map((e) => valueTypeTextOfInit(e, source, isKnownValue, isResolvable, localTypeTextOf))),
+      ...new Set(elems.map((e) => valueTypeTextOfInit(e, source, isKnownValue, scope, localTypeTextOf))),
     ];
     if (types.length === 0) return "unknown[]";
     return types.length === 1 ? `${types[0]}[]` : `(${types.join(" | ")})[]`;
@@ -213,7 +214,7 @@ export function valueTypeTextOfInit(
   if (init.type === "NewExpression") {
     return newExpressionTypeText(init, source);
   }
-  return classFieldTypeOfInit(init, source, isResolvable);
+  return classFieldTypeOfInit(init, source, scope);
 }
 
 /**
@@ -225,38 +226,38 @@ export function valueTypeTextOfInit(
 export function functionLiteralTypeText(
   fnNode: SurfaceNode,
   source: string | undefined,
-  isResolvable?: (name: string, valuePosition?: boolean) => boolean,
+  scope?: AnnotationScope,
 ): string {
   const params = Array.isArray(fnNode.params) ? (fnNode.params as SurfaceNode[]) : [];
   const slots = params.map((p, i) => {
     if (p.type === "RestElement") {
       const arg = p.argument as SurfaceNode | undefined;
       const name = surfaceName(arg) ?? `args${i}`;
-      const ann = safeFieldTypeAnnotation(nodeAnnotationText(arg, source), isResolvable);
+      const ann = safeFieldTypeAnnotation(nodeAnnotationText(arg, source), scope);
       return `...${name}${ann ? `: ${ann}` : ": unknown[]"}`;
     }
     if (p.type === "AssignmentPattern") {
       const left = p.left as SurfaceNode | undefined;
       const name = surfaceName(left) ?? `arg${i}`;
-      const ann = safeFieldTypeAnnotation(nodeAnnotationText(left, source), isResolvable);
+      const ann = safeFieldTypeAnnotation(nodeAnnotationText(left, source), scope);
       const fallback = valueTypeTextOfInit(
         p.right as SurfaceNode | undefined,
         source,
         undefined,
-        isResolvable,
+        scope,
       );
       return `${name}?${ann ? `: ${ann}` : fallback === "unknown" ? "" : `: ${fallback}`}`;
     }
     if (p.type === "Identifier") {
       const name = surfaceName(p) ?? `arg${i}`;
-      const ann = safeFieldTypeAnnotation(nodeAnnotationText(p, source), isResolvable);
+      const ann = safeFieldTypeAnnotation(nodeAnnotationText(p, source), scope);
       const opt = p.optional === true ? "?" : "";
       return `${name}${opt}${ann ? `: ${ann}` : ": unknown"}`;
     }
     return `arg${i}: unknown`;
   });
   const ret =
-    safeFieldTypeAnnotation(nodeAnnotationText(fnNode, source), isResolvable) ??
+    safeFieldTypeAnnotation(nodeAnnotationText(fnNode, source), scope) ??
     (fnNode.async === true ? "Promise<unknown>" : "unknown");
   return `(${slots.join(", ")}) => ${ret}`;
 }
@@ -530,18 +531,18 @@ export function classFieldType(
   init: SurfaceNode | undefined,
   annotation?: string,
   source?: string,
-  isResolvable?: (name: string, valuePosition?: boolean) => boolean,
+  scope?: AnnotationScope,
   readonly = false,
 ): string {
   if (annotation !== undefined) return annotation;
-  return classFieldTypeOfInit(init, source, isResolvable, readonly);
+  return classFieldTypeOfInit(init, source, scope, readonly);
 }
 
 /** 初始化器形状 → 基类型（供 `classFieldType` 与 default 表达式投影复用）。 */
 export function classFieldTypeOfInit(
   init: SurfaceNode | undefined,
   source?: string,
-  isResolvable?: (name: string, valuePosition?: boolean) => boolean,
+  scope?: AnnotationScope,
   readonly = false,
 ): string {
   if (!init) return "unknown";
@@ -570,11 +571,11 @@ export function classFieldTypeOfInit(
       source === undefined
         ? undefined
         : surfaceSlice(source, init.typeAnnotation as SurfaceNode | undefined);
-    const safe = asserted ? safeFieldTypeAnnotation(asserted, isResolvable) : undefined;
-    return safe ?? classFieldTypeOfInit(inner, source, isResolvable);
+    const safe = asserted ? safeFieldTypeAnnotation(asserted, scope) : undefined;
+    return safe ?? classFieldTypeOfInit(inner, source, scope);
   }
   if (init.type === "TSNonNullExpression" || init.type === "TSSatisfiesExpression") {
-    return classFieldTypeOfInit(init.expression as SurfaceNode | undefined, source, isResolvable);
+    return classFieldTypeOfInit(init.expression as SurfaceNode | undefined, source, scope);
   }
   switch (init.type) {
     case "NumericLiteral":
@@ -588,7 +589,7 @@ export function classFieldTypeOfInit(
     case "ObjectExpression":
       // BUG-244：类字段通道此前只给容器粗型（`unknown[]` / `object`），而模块值
       // 通道早已逐成员投影 ⇒ 同一形状在类字段位不可用。这里复用同一投影。
-      return valueTypeTextOfInit(init, source, undefined, isResolvable);
+      return valueTypeTextOfInit(init, source, undefined, scope);
     case "NewExpression":
       // BUG-244 / BUG-254：`new Map<string, number>()` 的类型实参是源码事实。
       return newExpressionTypeText(init, source);
@@ -598,7 +599,7 @@ export function classFieldTypeOfInit(
     case "ArrowFunctionExpression":
     case "FunctionExpression":
       // BUG-356：保留源码形参 / 返回注解（与具名对象字面量同口径）。
-      return functionLiteralTypeText(init, source, isResolvable);
+      return functionLiteralTypeText(init, source, scope);
     case "UnaryExpression": {
       // `-1` / `+1`
       const arg = init.argument as SurfaceNode | undefined;

@@ -17,8 +17,13 @@ import {
   callTranspiledExportFull,
   resetEvalCallBudget,
   $lit,
+  abs,
+  makeSum,
+  type Abs,
 } from "@nudojs/core";
 import {
+  MAX_UNION_WIDTH,
+  UNION_TRUNCATION_LABEL,
   setAbsTruncationCollector,
   resetAbsCallBudget,
   enterCall,
@@ -217,5 +222,154 @@ describe("后续：循环迭代截断 ≠ 递归/调用预算", () => {
     const acts = actionsForIssue({ code: "nudo:loop-truncated" });
     expect(acts[0]!.label).not.toContain("@nudo:budget calls");
     expect(acts[0]!.label).toContain("@nudo:case");
+  });
+});
+
+describe("类型注解展开到界 ≠ 递归 / 调用预算", () => {
+  const RECURSIVE_TYPE_SRC = `interface Tree { value: number; children: Tree[] }
+export function depth(t: Tree): number { return t.value; }
+depth({ value: 1, children: [] });
+`;
+
+  it("入口形参的递归类型注解展开到层数上限 ⇒ nudo:type-expansion-truncated（info，点名声明）", () => {
+    const r = checkSource("/t/tree-type.ts", RECURSIVE_TYPE_SRC, pTrue);
+    const cut = r.issues.filter((i) => i.code === "nudo:type-expansion-truncated");
+    expect(cut).toHaveLength(1);
+    expect(cut[0]!.severity).toBe("info");
+    expect(cut[0]!.message).toContain("Recursive type 'Tree' was unfolded up to its depth bound");
+    // 不是调用截断：不冒充 nudo:recursion-truncated，suggestion 不指向抬预算。
+    expect(r.issues.find((i) => i.code === "nudo:recursion-truncated")).toBeUndefined();
+    expect(cut[0]!.suggestion).not.toContain("@nudo:budget calls");
+    expect(cut[0]!.suggestion).not.toContain("@nudo:budget depth");
+  });
+
+  it("非递归的类型注解不触发", () => {
+    const r = checkSource(
+      "/t/flat-type.ts",
+      `interface Flat { value: number }
+export function valueOf(f: Flat): number { return f.value; }
+valueOf({ value: 1 });
+`,
+      pTrue,
+    );
+    expect(r.issues.find((i) => i.code === "nudo:type-expansion-truncated")).toBeUndefined();
+  });
+
+  it("签名面：截断的声明域印注解原文；未截断的注解仍印域", () => {
+    const cut = checkSource("/t/tree-type.ts", RECURSIVE_TYPE_SRC, pTrue);
+    expect(cut.signatures[0]!.paramTypes).toEqual(["Tree"]);
+    const flat = checkSource(
+      "/t/flat-lit-type.ts",
+      `interface Flat { kind: "a" | "b"; value: number }
+export function valueOf(f: Flat, n?: number): number { return f.value; }
+valueOf({ kind: "a", value: 1 }, 2);
+`,
+      pTrue,
+    );
+    // 未截断：域照旧上屏（字面量成员可见），可选位由域自己并上 undefined
+    expect(flat.signatures[0]!.paramTypes?.[0]).toContain("kind");
+    expect(flat.signatures[0]!.paramTypes?.[1]).toBe("number | undefined");
+  });
+
+  it("actionsForIssue：type-expansion-truncated 是 info，不指向调用预算旋钮", () => {
+    const acts = actionsForIssue({ code: "nudo:type-expansion-truncated" });
+    expect(acts[0]!.kind).toBe("info");
+    expect(acts[0]!.label).toContain("@nudo:contract");
+    expect(acts[0]!.label).not.toContain("@nudo:budget calls");
+  });
+});
+
+describe("联合宽度截断 ≠ 递归 / 调用 / fork 预算", () => {
+  /** 结构各不相同的对象 Abs（槽里的数字字面量不同 ⇒ 去重键不同）。 */
+  const distinct = (i: number): Abs => ({
+    shape: {
+      k: "obj",
+      slots: { a: { value: abs({ k: "prim", type: "number" }, { op: "lit", value: i }, undefined, "exact") } },
+    },
+    conf: "exact",
+  });
+  const fold = (n: number): Abs => {
+    let s = distinct(0);
+    for (let i = 1; i < n; i++) s = makeSum(s, distinct(i));
+    return s;
+  };
+  // 逐个 push 不同的元组、再按未知下标读：元素域是全部元素的联合
+  const WIDE_SRC = [
+    "export function wide(i) {",
+    "  const out = [];",
+    ...Array.from({ length: 300 }, (_, k) => `  out.push(["a${k + 1}", ${k + 1}]);`),
+    "  return out[i];",
+    "}",
+  ].join("\n");
+
+  it("超过上限的联合整体放宽为 unknown#opaque，只上报一次；恰好到上限不截断", () => {
+    const atLimit = fold(MAX_UNION_WIDTH);
+    expect(atLimit.shape.k).toBe("sum");
+    expect(getAbsCallBudgetStats().unionTruncated).toBe(false);
+
+    const seen: string[] = [];
+    setAbsTruncationCollector((label) => seen.push(label));
+    resetAbsCallBudget();
+    const over = fold(MAX_UNION_WIDTH + 1);
+    expect(over.shape).toEqual({ k: "unknown" });
+    expect(over.conf).toBe("opaque");
+    // 专用标签，不是函数名：不会被当成 nudo:recursion-truncated
+    expect(seen).toEqual([UNION_TRUNCATION_LABEL]);
+    const stats = getAbsCallBudgetStats();
+    expect(stats.unionTruncated).toBe(true);
+    expect(stats.unions).toBe(MAX_UNION_WIDTH + 1);
+    expect(stats.maxUnions).toBe(MAX_UNION_WIDTH);
+    expect(stats.truncated).toBe(true);
+  });
+
+  it("check 面：nudo:union-truncated 是 info、点名宽度、不指向抬预算；budget 块与归因段带上它", () => {
+    const r = checkSource("/t/union-wide.js", WIDE_SRC, pTrue);
+    const cut = r.issues.filter((i) => i.code === "nudo:union-truncated");
+    expect(cut).toHaveLength(1);
+    expect(cut[0]!.severity).toBe("info");
+    expect(cut[0]!.message).toBe(
+      `A union of possible values grew past its width bound (${MAX_UNION_WIDTH + 1} members > ${MAX_UNION_WIDTH} max); it was widened to unknown#opaque (budget)`,
+    );
+    expect(cut[0]!.suggestion).not.toContain("maxForks");
+    expect(cut[0]!.suggestion).not.toContain("@nudo:budget forks");
+    // 不是调用 / fork 截断：三者不得叠报
+    expect(r.issues.find((i) => i.code === "nudo:recursion-truncated")).toBeUndefined();
+    expect(r.issues.find((i) => i.code === "nudo:fork-truncated")).toBeUndefined();
+    const acts = actionsForIssue(cut[0]!);
+    expect(acts[0]!.kind).toBe("info");
+    expect(acts[0]!.label).not.toContain("@nudo:budget forks");
+
+    // budget 面：truncated 与诊断自洽；多文件合并保留
+    const json = serializeCheckJson(r);
+    expect(json.budget).toMatchObject({
+      truncated: true,
+      unionTruncated: true,
+      unions: MAX_UNION_WIDTH + 1,
+      maxUnions: MAX_UNION_WIDTH,
+      callTruncated: false,
+      forkTruncated: false,
+      loopTruncated: false,
+    });
+    const multi = serializeCheckJsonMulti([json]);
+    expect(multi.summary.budgetTruncated).toBe(true);
+    expect(multi.budget).toMatchObject({ unionTruncated: true, unions: MAX_UNION_WIDTH + 1 });
+
+    // 人类面：计数段点名宽度；只有联合宽度触发时归因行不得指向抬预算
+    const text = formatCheckReport(r);
+    expect(text).toContain(`truncated  unions ${MAX_UNION_WIDTH + 1}/${MAX_UNION_WIDTH}`);
+    expect(text).toContain("a union of possible values widened to unknown (width bound, not a contract failure)");
+    expect(text).not.toContain("raise @nudo:budget / nudo.analysis.maxForks");
+  });
+
+  it("没触发的文件：budget 块带零值字段，truncated 仍为 false", () => {
+    const json = serializeCheckJson(
+      checkSource("/t/flat.js", "export function inc(n) { return n + 1; }\ninc(1);", pTrue),
+    );
+    expect(json.budget).toMatchObject({
+      truncated: false,
+      unionTruncated: false,
+      unions: 0,
+      maxUnions: MAX_UNION_WIDTH,
+    });
   });
 });

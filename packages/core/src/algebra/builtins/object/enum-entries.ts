@@ -38,6 +38,7 @@ import { TYPED_ARRAY_ELEMENT } from "../shared.ts";
 import { NudoThrow } from "../../exec/nudo-throw.ts";
 import { errorTypeAbs, recordMayThrow } from "../../exec/may-throw.ts";
 import { str } from "../shared.ts";
+import { markDomainShared } from "../../len-sharing.ts";
 import { isEnumerableView } from "../invariants.ts";
 // 族 58 · Bug 321/3：原型 brand 的自有键集判定（单一事实源）。
 import { protoOwnKeysOf } from "../../exec/runtime/members.ts";
@@ -263,10 +264,10 @@ function groupByElements(items: Abs): { els: Abs[]; open: boolean } | undefined 
   if (k === "tuple") {
     const holes = (items.shape as { holes?: number[] }).holes ?? [];
     // hole 位按迭代器 Get 语义产出 undefined（实槽）
-    return {
-      els: items.shape.elements.map((e, i) => (holes.includes(i) ? undefAbs() : e)),
-      open: false,
-    };
+    const els = items.shape.elements.map((e, i) => (holes.includes(i) ? undefAbs() : e));
+    // rest 元组：尾段单代表元，键集不完备
+    if (items.shape.rest !== undefined) return { els: [...els, markDomainShared(items.shape.rest)], open: true };
+    return { els, open: false };
   }
   if (k === "arr") {
     // 抽象数组：索引未知 → 单代表元素，键集不完备

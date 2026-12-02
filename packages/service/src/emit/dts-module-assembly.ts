@@ -13,7 +13,7 @@ import { absToTSTypeIr, withDtsContext } from "./dts-context.ts";
 import { exportNameRepr } from "./export-binding.ts";
 import { dtsClassDeclaration } from "./dts-class-emit.ts";
 import { dtsValueDeclarations } from "./dts-value-emit.ts";
-import { dtsExportNamesOf } from "./dts-module-emit.ts";
+import { dtsExportNamesOf, dtsModuleScopeNames } from "./dts-module-emit.ts";
 import { brandScopeOf } from "./dts-brand-scope.ts";
 import { BRAND_TYPE_ALIASES, BUILTIN_GENERIC_BRANDS } from "./dts-type.ts";
 import {
@@ -21,11 +21,7 @@ import {
   inheritedStaticNamesOf,
   superClauseText,
 } from "./dts-surface-class.ts";
-import {
-  TS_TYPE_TOKENS,
-  annotationTypeRefs,
-  isTypeNameResolvable,
-} from "./dts-annotation-text.ts";
+import { TS_TYPE_TOKENS, moduleAnnotationScope } from "./dts-annotation-text.ts";
 import { safeValueAnnotation } from "./dts-surface-utils.ts";
 import { dtsIdentifier, isArrayTypeText } from "./dts-text.ts";
 import { isHiddenInternalSlot } from "./internal-slot.ts";
@@ -58,7 +54,7 @@ export function projectModuleDtsInner(
   /**
    * BUG-231：`export const cb: Fn = (a, b) => …` 的**声明器注解**。
    *
-   * 分析面把箭头 / 函数表达式登记成函数（`scan-top-functions.ts`）⇒ 发射侧
+   * 分析面把箭头 / 函数表达式登记成函数（语义索引入口表）⇒ 发射侧
    * 走 `declare function cb(...)`：`const` 形态、声明器上的类型注解、别名里的
    * 可选形参全部丢失（消费方 TS2554 假红 / `unknown` 形参假绿）。tsc
    * `--declaration` 对同一写法发 `export declare const cb: Fn;`。
@@ -68,21 +64,24 @@ export function projectModuleDtsInner(
    * 既有函数发射（否则产物里那个名字 TS2304）。
    */
   const annotatedConstLocals = new Set<string>();
+  /** 注解原文引用到的 import 名（BUG-168：补 `import type` 用） */
+  const annotationRefs = new Set<string>();
+  // BUG-130：值声明注解引用的类型名同样要进「产物里可解析」的面（本地类补
+  // `declare class`、导入名补 `import type`）——必须在类名收敛**之前**登记，
+  // 否则值声明里的 `opts: Opts` 会在产物里成为未声明的名字（TS2304）。
   if (surface !== undefined) {
     const entryLocals = new Set(entries.map((e) => e.fn.name));
+    const valueScope = moduleAnnotationScope(surface);
     for (const [local, value] of surface.values) {
-      if (!entryLocals.has(local)) continue;
       if (value.annotation === undefined) continue;
-      if (safeValueAnnotation(value.annotation, surface).unresolved !== undefined) continue;
-      annotatedConstLocals.add(local);
+      const safe = safeValueAnnotation(value.annotation, valueScope, annotationRefs);
+      if (safe.drop === undefined && entryLocals.has(local)) annotatedConstLocals.add(local);
     }
   }
   /** 类名 → 实例方法声明（分析面） */
   const members = new Map<string, Array<{ member: string; lines: string[] }>>();
   /** brand 类名 → brand Abs（实例形状 → 字段） */
   const brands = new Map<string, Abs>();
-  /** 注解原文引用到的 import 名（BUG-168：补 `import type` 用） */
-  const annotationRefs = new Set<string>();
 
   // Bug 22 / 75：顶层 `export interface` / `export type` 与私有类型别名原文
   // 镜像进产物（namespace 成员引用私有类型时产物自身才不报 TS2304）。
@@ -115,18 +114,10 @@ export function projectModuleDtsInner(
   }
 
   // ── 类声明（一次一类；brand 引用的类也要声明，否则 TS2304） ──
-  // BUG-130：值声明注解引用的类型名同样要进「产物里可解析」的面（本地类补
-  // `declare class`、导入名补 `import type`）——必须在类名收敛**之前**登记，
-  // 否则值声明里的 `opts: Opts` 会在产物里成为未声明的名字（TS2304）。
-  for (const v of surface?.values.values() ?? []) {
-    if (v.annotation === undefined) continue;
-    for (const name of annotationTypeRefs(v.annotation)) {
-      if (!isTypeNameResolvable(name, surface)) continue;
-      if (surface?.classes.has(name) || surface?.imports?.has(name) === true) {
-        annotationRefs.add(name);
-      }
-    }
-  }
+  // 已作为函数声明发射的本地名：类 / 值声明不再重复声明同名绑定（TS2300），
+  // 也是匿名默认导出类合成类名时的占用表（见 dtsClassDeclaration）。
+  const declaredLocals = new Set<string>(entries.map((e) => e.fn.name));
+  const scopeNames = surface ? dtsModuleScopeNames(surface, declaredLocals) : new Set<string>();
   const classNames = new Set<string>(members.keys());
   if (surface) {
     for (const [local, cls] of surface.classes) {
@@ -260,6 +251,8 @@ export function projectModuleDtsInner(
         inheritedStatics,
         // BUG-194 / BUG-228：继承来的实例方法（类型实参已代入 + 修饰符保真）
         inheritedViews,
+        // 匿名默认导出类的合成类名不得与产物模块作用域里已有的名字撞
+        scopeNames,
       ),
     );
   }
@@ -294,8 +287,8 @@ export function projectModuleDtsInner(
 
   // ── 模块级值声明（BUG-190）──
   // 已作为函数 / 类声明发射的本地绑定不再发值声明（`export const f = () => …`
-  // 被分析成函数；再发一条 `declare const f` 就是 TS2300 Duplicate identifier）。
-  const declaredLocals = new Set<string>(entries.map((e) => e.fn.name));
+  // 被分析成函数；再发一条 `declare const f` 就是 TS2300 Duplicate identifier）
+  // ——占用表即上面的 declaredLocals。
   // BUG-381：对象成员函数在值通道只有形参名；成员自己的分析返回 Abs 在
   // entries 里（`fn f => number`）——传给注解叠加层，未写返回注解也能发布。
   const analyzedMemberReturns = new Map<string, Abs>();
@@ -363,10 +356,17 @@ export function projectModuleDtsInner(
   // （求值器把 NS.x 物化出来），但旧实现只发射函数/类/值声明 ⇒ 产物里没有 NS
   // ⇒ 消费端 `import { NS }` 报 TS2305。这里按源码成员形态镜像
   // （`export declare namespace NS { export const x: number; }`）。
+  // 裸 `declare namespace X { … }` 的原文已镜像进 `typeDeclarations` ⇒ 跳过
+  // （`ambient`）。未导出的 namespace 只在**被引用**时补模块局部声明（注解里的
+  // `X.T`；tsc 的 dts 同样只带出被用到的）：引用按已装配产物文本里的标识符判
+  // ——多补无害，漏补是硬错（`X.T` 立刻 TS2304）。
   if (surface?.namespaces) {
+    const emittedIdents = new Set(lines.join("\n").match(/[A-Za-z_$][\w$]*/g) ?? []);
     for (const [local, ns] of surface.namespaces) {
+      if (ns.ambient === true) continue;
       const names = dtsExportNamesOf(surface, local);
       const exportName = names[0];
+      if (exportName === undefined && !emittedIdents.has(local)) continue;
       const declaredName = dtsIdentifier(exportName === undefined ? local : exportName);
       lines.push(
         `${exportName === undefined ? "declare" : "export declare"} namespace ${declaredName} {`,
@@ -411,25 +411,17 @@ export function projectModuleDtsInner(
 
   // ── Bug 233：brand 引用的类来自 import ⇒ 补 import type（否则 TS2304）──
   const importLines: string[] = [];
-  // BUG-006：**镜像类型声明**（`interface` / `type` 原文）里引用的导入名同样
-  // 要补 `import type`，否则产物里那句声明自己就是 TS2304（`export` 与
-  // `check` 双绿、消费方编译不过）。此前只统计签名 / 注解里的引用。
-  const typeDeclRefs = new Set<string>();
-  for (const t of surface?.typeDeclarations ?? []) {
-    for (const n of annotationTypeRefs(t)) typeDeclRefs.add(n);
-  }
-  // BUG-121：**类字段 / 访问器**的注解是第三条引用通道——`DtsClassFieldSurface.type`
-  // 保存注解**原文**、访问器直接取 `nodeAnnotationText`，两者都原样进产物，
-  // 但此前只有函数/方法投影的 `typeRefs`、镜像类型声明、超类名会进
-  // `annotationRefs` ⇒ 「类字段保存注入依赖」（`opts: Opts`）这种常见写法
-  // 产出的 `.d.ts` 里 `Opts` **没有对应的 `import type`** ⇒ 消费方 TS2304，
-  // 而同一份文件只要类里多一个 `normalize(o: Opts)` 方法就能编译。
-  //
-  // 这些成员此时已经写进 `lines`（类体在 import 块之前装配）⇒ 按**产物文本**
-  // 里的标识符补登记（与注解原文同源，不另开扫描通道；本地类在上面已排除，
-  // 多补一条未使用的 `import type` 在 `.d.ts` 里无害，漏补则是硬错）。
+  // BUG-121：**产物文本**是引用通道的并集——函数 / 方法投影的 `typeRefs`、
+  // 注解原文、镜像类型声明（BUG-006 / BUG-217）、类字段 / 访问器的注解
+  // （`DtsClassFieldSurface.type` 保存注解**原文**、访问器直接取
+  // `nodeAnnotationText`，两者都原样进产物）、超类名、namespace 根。这些成员
+  // 此时已经写进 `lines`（类体在 import 块之前装配）⇒ 按**产物文本**里的标识符
+  // 补登记（与注解原文同源，不另开扫描通道；本地类在下面排除，多补一条未使用的
+  // `import type` 在 `.d.ts` 里无害，漏补则是硬错——「类字段保存注入依赖」
+  // （`opts: Opts`）这种常见写法此前就因只有函数 / 方法投影的 `typeRefs` 进
+  // `annotationRefs` 而没有对应的 `import type`）。
+  const emittedIdents = new Set(lines.join("\n").match(/[A-Za-z_$][\w$]*/g) ?? []);
   if (surface?.imports) {
-    const emittedIdents = new Set(lines.join("\n").match(/[A-Za-z_$][\w$]*/g) ?? []);
     for (const name of surface.imports.keys()) {
       if (annotationRefs.has(name)) continue;
       if (emittedIdents.has(name)) annotationRefs.add(name);
@@ -439,8 +431,8 @@ export function projectModuleDtsInner(
   if (surface?.imports) {
     for (const [name, imp] of surface.imports) {
       // 只为**被引用**的名字补 import：brand 类名（Bug 233）/ 注解原文引用的
-      // 类型名（BUG-168）/ 镜像类型声明里的引用（BUG-006）。
-      if (!brands.has(name) && !annotationRefs.has(name) && !typeDeclRefs.has(name)) continue;
+      // 类型名（BUG-168）/ 产物文本里出现的名字（BUG-121）。
+      if (!brands.has(name) && !annotationRefs.has(name)) continue;
       if (surface.classes.has(name)) continue; // 本地已声明 ⇒ 走 declare class
       const src = JSON.stringify(imp.specifier);
       if (imp.kind === "equals") {
@@ -461,6 +453,7 @@ export function projectModuleDtsInner(
   }
   // Bug 49：namespace 限定超类（`extends NS.Base`）⇒ 补
   // `import * as NS from "…"`，否则产物里 `NS` 从未声明（`extends` 整条被丢）。
+  // 注解里的限定名（`(): NS.T`）同理：判据回传的根名进 `annotationRefs`。
   if (surface?.namespaceImports) {
     for (const [name, specifier] of surface.namespaceImports) {
       const used =
@@ -468,7 +461,9 @@ export function projectModuleDtsInner(
           (c) => surface.classes.get(c)?.superClass?.startsWith(`${name}.`) === true,
         ) ||
         // BUG-390：`import * as ns` 的再导出（`export { ns }`）也要补导入行。
-        [...surface.exportBindings.values()].some((local) => local === name);
+        [...surface.exportBindings.values()].some((local) => local === name) ||
+        annotationRefs.has(name) ||
+        emittedIdents.has(name);
       if (used) {
         importLines.push(`import * as ${name} from ${JSON.stringify(specifier)};`);
       }
@@ -522,53 +517,12 @@ export function projectModuleDtsInner(
 }
 
 /**
- * 类声明的超类子句（BUG-151）：` extends A`；基类是泛型 ⇒ 补 `unknown`
- * 实参（TS2314：泛型基类缺类型实参会让整份产物编译不过；`unknown` 是 TS
- * 的 top，2026-11-06 归一后产物里不再出现语义为「无约束」的 `any`）。
- */
-/**
- * 沿 `extends` 链收集**继承来的**静态成员名（BUG-070）。
- *
- * 只收**本模块**里能查到的基类（分析面沿 `superClass` 登记继承方法时同样只
- * 走本地类）；基类自己 override 的方法按 ES 语义以最近一层为准——这里取并集
- * 即可，因为「子类 own 实例方法同名」会在调用方（`staticOnly`）里把该名字剔掉。
- */
-
-
-/**
- * BUG-194：类型参数字面替换（`get(): T` + `{T → number}` ⇒ `get(): number`）。
- *
- * 只替换**类型位置**的整词出现：限定名后半段（`A.T`）与对象类型的属性键
- * （`{ T: number }`）不动。基类 own 方法的声明行是在基类作用域里算出来的，
- * 落到子类必须按 `extends Base<…>` 的实参代入。
- */
-
-
-/** 成员在某个类的源码面里的访问修饰符（实例 / 静态方法；查不到 ⇒ undefined）。 */
-
-
-/**
- * BUG-194 / BUG-228：**继承来的实例方法**的声明视图。
- *
- * 分析面把基类 own 方法按子类名登记（Bug 64：未导出基类的方法也是子类公共
- * 面的一部分），dts 会把它当子类 own 成员发射——但（a）基类的类型实参从未
- * 代入（`Box<number>.get(): T` 变 `unknown` ⇒ 产物自身 TS2416）；（b）
- * `private` / `protected` 一律丢失（TS2415 / 消费方假绿）。这里沿 `extends`
- * 链取**声明类**的签名行，累积代入类型实参，并带回源码面修饰符。
- *
- * `lines === undefined` 表示该成员**不得重发**（private：TS 要求同一个私有
- * 声明，子类重发即 TS2415）。
- */
-
-
-
-
-/**
  * 对象字面量成员函数的源码注解叠加（BUG-157）：**只补缺**——形参位没有
  * Abs 证据时才填；返回位只在观测没有返回类型时填。
  *
  * 求值面的 fn Abs 只有形参名（成员未调用 ⇒ 无外延证据），注解是唯一声明面
- * 证据；调用点观测到的返回类型优先（观测是事实）。
+ * 证据；调用点观测到的返回类型优先（观测是事实）。注解按原文立不住
+ * （`annotationVerdict`）⇒ 不叠加，回落观测。
  */
 
 function brandNamesInAbs(a: Abs | undefined, out: Set<string> = new Set()): Set<string> {
@@ -664,17 +618,34 @@ function collectBrandAbs(
   }
 }
 
+/** 对象字面量成员函数注解叠加的结果：叠加后的 Abs + 由注解填进的形参原文。 */
+type ObjectFnAnnotationOverlay = {
+  abs: Abs;
+  /**
+   * 成员键 → 形参位 → 注解原文（该位的 Abs 形参域**由这条注解填入**时才有条目）。
+   * 渲染面按原文发布这些位（`objectFnParamOverrides`）：注解 → Abs → 文本的往返
+   * 是有损的（`Iterator<number>` 的结构化映射渲染回来是 `IterableIterator<unknown>`）。
+   */
+  paramAnnotations: ReadonlyMap<string, ReadonlyArray<string | undefined>>;
+};
+
+const NO_PARAM_ANNOTATIONS: ReadonlyMap<string, ReadonlyArray<string | undefined>> = new Map();
+
 function overlayObjectFnAnnotations(
   a: Abs,
   annotations: readonly DtsObjectFnAnnotation[] | undefined,
   surface: DtsModuleSurface,
   refs?: Set<string>,
   analyzedReturns?: ReadonlyMap<string, Abs>,
-): Abs {
+): ObjectFnAnnotationOverlay {
   // BUG-256：即使没有任何函数注解，也要走访问器实体化（getter-only 的
   // `readonly` 是访问器表的事实，与注解无关）。
-  if (a.shape.k !== "obj") return a;
+  if (a.shape.k !== "obj") return { abs: a, paramAnnotations: NO_PARAM_ANNOTATIONS };
+  // 注解判据的作用域（模块面的名字；这里叠加的都是**模块级**值的成员函数，
+  // 没有外层类型形参）
+  const scope = moduleAnnotationScope(surface);
   const slots: Record<string, (typeof a.shape.slots)[string]> = { ...a.shape.slots };
+  const paramAnnotations = new Map<string, Array<string | undefined>>();
   // BUG-235：本函数会造**新 Abs 身份**，而访问器侧表按对象身份键控 ⇒ 新对象
   // 再也查不到 getter，下游 `slotAbsOf` 落回 `$lit(void 0)` 占位槽，把 getter
   // 读域发布成 exact `undefined`（`{ m(a: number): string; g: undefined }`）。
@@ -695,7 +666,10 @@ function overlayObjectFnAnnotations(
     if (acc.get === undefined) {
       const ann = (annotations ?? []).find((a) => a.key === k);
       const paramText = ann?.paramTypes[0];
-      if (paramText !== undefined && safeValueAnnotation(paramText, surface, refs).unresolved === undefined) {
+      if (
+        paramText !== undefined &&
+        safeValueAnnotation(paramText, scope, refs).drop === undefined
+      ) {
         const shape = tsAnnotationShape(paramText);
         if (shape) {
           slots[k] = { ...slot, value: makeAbs(shape, undefined, undefined, "path") };
@@ -730,8 +704,8 @@ function overlayObjectFnAnnotations(
     const slot = slots[head];
     if (!slot || slot.value.shape.k !== "obj") continue;
     const nested = overlayObjectFnAnnotations(slot.value, list, surface, refs, analyzedReturns);
-    if (nested !== slot.value) {
-      slots[head] = { ...slot, value: nested };
+    if (nested.abs !== slot.value) {
+      slots[head] = { ...slot, value: nested.abs };
       changed = true;
     }
   }
@@ -753,11 +727,15 @@ function overlayObjectFnAnnotations(
     if (fn.shape.k !== "fn") continue;
     const paramTypes = [...(fn.shape.paramTypes ?? [])];
     let fnChanged = false;
+    const filled: Array<string | undefined> = [];
     ann.paramTypes.forEach((text, i) => {
       if (paramTypes[i] !== undefined || text === undefined) return;
       // rest 位必须是数组类型（与 `tsParamAnnotation` 同一判据）
       if (ann.rest[i] === true && !isArrayTypeText(text)) return;
-      if (safeValueAnnotation(text, surface, refs).unresolved !== undefined) return;
+      if (safeValueAnnotation(text, scope, refs).drop !== undefined) return;
+      // 注解可发布 ⇒ 原文上屏。形参域 Abs 只是证据面：映射不出 Abs 的注解
+      // （联合 / 具名接口）不填 Abs，但仍按原文发布。
+      filled[i] = text;
       const shape = tsAnnotationShape(text);
       if (!shape) return;
       paramTypes[i] = makeAbs(shape, undefined, undefined, "path");
@@ -767,7 +745,7 @@ function overlayObjectFnAnnotations(
     // 源码返回注解是发布契约：即使观测已有 `unknown` / 窄类型也优先采用
     // （与 `tsDeclaredReturn` 的「声明可发布 ⇒ 发布声明」决议同口径）。
     if (ann.returnType !== undefined) {
-      if (safeValueAnnotation(ann.returnType, surface, refs).unresolved === undefined) {
+      if (safeValueAnnotation(ann.returnType, scope, refs).drop === undefined) {
         const shape = tsAnnotationShape(ann.returnType);
         if (shape) {
           returnType = makeAbs(shape, undefined, undefined, "path");
@@ -782,6 +760,7 @@ function overlayObjectFnAnnotations(
         fnChanged = true;
       }
     }
+    if (filled.some((text) => text !== undefined)) paramAnnotations.set(ann.key, filled);
     if (!fnChanged) continue;
     slots[ann.key] = {
       ...slot,
@@ -792,7 +771,10 @@ function overlayObjectFnAnnotations(
     };
     changed = true;
   }
-  return changed ? { ...a, shape: { ...a.shape, slots } } : a;
+  return {
+    abs: changed ? { ...a, shape: { ...a.shape, slots } } : a,
+    paramAnnotations,
+  };
 }
 
 /** brand 实例形状 → 字段声明（排除方法名——方法进类体，不进字段） */

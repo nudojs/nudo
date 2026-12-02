@@ -233,7 +233,7 @@ encodeSemanticTokens(tokens: SemanticToken[]): number[];
 
 ### 求值守卫
 
-验证与 CLI 共享同一个求值器，那里的模块加载带有守卫，病态的 import 会降级为诊断而不是挂死：import 环产生 `nudo:module-cycle` 警告并给出完整环链（环内绑定解析为其部分求值的类型 —— 求值不会中断）；深于 16 层的加载链产生 `nudo:module-depth` 警告并把尾部截断为 `unknown` 桩；缺失的 `import`/`require`/`@nudo:mock-module` 目标以 `nudo:module-missing` 错误暴露，并列出解析过的候选路径。
+验证与 CLI 共享同一个求值器，那里的模块加载带有守卫，病态的 import 会降级为诊断而不是挂死：import 环产生 `nudo:module-cycle` 警告并给出完整环链（环内绑定解析为其部分求值的类型 —— 求值不会中断）；装载链会走到头——装载链深度不设上限（设上限会让模块的精度取决于进程里先检查了哪个文件；终止装载的是环）；缺失的 `import`/`require`/`@nudo:mock-module` 目标以 `nudo:module-missing` 错误暴露，并列出解析过的候选路径。
 
 ### `interFileDependencies: false`
 

@@ -264,8 +264,8 @@ createEnvironment(parent?, bindings?)
 | <a id="instantiateconstraint"></a>`instantiateConstraint` | fn | contract checking (binder scope = one constraint tree; unbound refs fail closed) | `instantiateConstraint( c: NudoConstraint, paramName: string, depth: number = LAZY_TEMPLATE_DEPTH, binders?: BinderTable, ): Pred` |
 | <a id="isabsapplyresult"></a>`isAbsApplyResult` | fn | evaluator execution (analyze mode); `callTranspiledExportApply` is the only apply-wrap of `callTranspiledExportFull` (throws channel, H1); construct AbsApplyResult only via `makeAbsApplyResult` (brand) | `isAbsApplyResult(v: AbsApplyReturn): v` |
 | <a id="isexactlit"></a>`isExactLit` | fn | literal Abs; `litValue` → `LitValueResult` tagged (`&#123;ok:true,value&#125;\ | `isExactLit(a: Abs): boolean` |
-| <a id="joinabs"></a>`joinAbs` | fn | assignability / join | `joinAbs(a: Abs, b: Abs): Abs` |
-| <a id="joinvalues"></a>`joinValues` | fn | assignability / join | `joinValues(a: Abs, b: Abs): Abs` |
+| <a id="joinabs"></a>`joinAbs` | fn | assignability / join | `joinAbs( a: Abs, b: Abs, keyCache?: Map<Abs, string>, ): Abs` |
+| <a id="joinvalues"></a>`joinValues` | fn | assignability / join | `joinValues( a: Abs, b: Abs, keyCache?: Map<Abs, string>, ): Abs` |
 | <a id="leqabs"></a>`leqAbs` | fn | assignability / join | `leqAbs( src: Abs, tgt: Abs, opts: { phi?: Phi; env?: AstEnv } = {}, ): LeqResult` |
 | <a id="listfndirectivescopes"></a>`listFnDirectiveScopes` | fn | G2 directive scope binding (nearest AST Function, incl. nested / class method) | `listFnDirectiveScopes(file: File): FnDirectiveScope[]` |
 | <a id="lit"></a>`lit` | const | term / shape builders | `const lit` |
@@ -274,7 +274,7 @@ createEnvironment(parent?, bindings?)
 | <a id="litvalue"></a>`litValue` | fn | literal Abs; `litValue` → `LitValueResult` tagged (`&#123;ok:true,value&#125;\ | `litValue(a: Abs): LitValueResult` |
 | <a id="litvalueresult"></a>`LitValueResult` | type | Abs = shape × term × pred × conf; `LiteralValue` 含 bigint | `LitValueResult = \| { ok: true; value: LiteralValue } \| { ok: false }` |
 | <a id="makeabsapplyresult"></a>`makeAbsApplyResult` | fn | evaluator execution (analyze mode); `callTranspiledExportApply` is the only apply-wrap of `callTranspiledExportFull` (throws channel, H1); construct AbsApplyResult only via `makeAbsApplyResult` (brand) | `makeAbsApplyResult(abs: Abs, throws: Abs): AbsApplyResult` |
-| <a id="makesum"></a>`makeSum` | fn | term / shape builders | `makeSum(a: Abs, b: Abs): Abs` |
+| <a id="makesum"></a>`makeSum` | fn | term / shape builders | `makeSum( a: Abs, b: Abs, keyCache?: Map<Abs, string>, ): Abs` |
 | <a id="mock"></a>`mock` | fn | test mock helpers | `mock(): MockHelper` |
 | <a id="mockhelper"></a>`MockHelper` | type | test mock helpers | `MockHelper = { kind: "mock-helper"; returnValue?: Abs; resolvedValue?: Abs; rejectedValue?: Abs; onFirstCallValue?: Abs; onSecondCallValu...` |
 | <a id="mockmodulerecord"></a>`MockModuleRecord` | type | single-source `@nudo:` directive grammar (see `docs/design/directive-scope.md`) | `MockModuleRecord = { source: string; names?: string[]; fromPath: string; }` |
@@ -289,7 +289,7 @@ createEnvironment(parent?, bindings?)
 | <a id="parseenvpayload"></a>`parseEnvPayload` | fn | single-source `@nudo:` directive grammar (see `docs/design/directive-scope.md`) | `parseEnvPayload(payload: string): string[]` |
 | <a id="parsemockmodulepayload"></a>`parseMockModulePayload` | fn | single-source `@nudo:` directive grammar (see `docs/design/directive-scope.md`) | `parseMockModulePayload(payload: string): MockModuleRecord \| undefined` |
 | <a id="parsenudoimportpayload"></a>`parseNudoImportPayload` | fn | single-source `@nudo:` directive grammar (see `docs/design/directive-scope.md`) | `parseNudoImportPayload( payload: string, ): NudoImportRecord` |
-| <a id="parsesource"></a>`parseSource` | fn | Babel parse + memo | `parseSource( source: string, opts?: { errorRecovery?: boolean; keepTs?: boolean; filename?: string }, ): File` |
+| <a id="parsesource"></a>`parseSource` | fn | Babel parse + memo | `parseSource(source: string, opts?: ParseSourceOptions): File` |
 | <a id="phi"></a>`Phi` | type | Abs = shape × term × pred × conf; `LiteralValue` 含 bigint | `Phi = Pred` |
 | <a id="pred"></a>`Pred` | type | Abs = shape × term × pred × conf; `LiteralValue` 含 bigint | `Pred = \| { op: "true" } \| { op: "false" } \| { op: "eq"; a: Term; b: Term } \| { op: "ne"; a: Term; b: Term } \| { op: "lt"; a: Term; b: Ter...` |
 | <a id="ref"></a>`ref` | const | `@nudo:contract` builder grammar (structural conjunction: shape∧shape / array∧array / union∧union / fn∧fn — ABS-11) | — |
@@ -385,7 +385,7 @@ createEnvironment(parent?, bindings?)
 | <a id="$yieldstar"></a>`$yieldStar` | const | async / generator | — |
 | <a id="asabsval"></a>`asAbsVal` | fn | value / class runtime | `asAbsVal(v: unknown): Abs` |
 | <a id="evalcallrecord"></a>`EvalCallRecord` | type | call-site recording for analyze | `EvalCallRecord = { fnName: string; args: Abs[]; result: Abs; callLoc?: { line: number; column: number }; threw: boolean; depth?: number; }` |
-| <a id="filltuple"></a>`fillTuple` | fn | array runtime | `fillTuple( shape: { k: "tuple"; elements: Abs[]; holes?: number[] } \| { k: "arr"; element: Abs }, vals: Abs[], arr: Abs, ): Abs` |
+| <a id="filltuple"></a>`fillTuple` | fn | array runtime | `fillTuple( shape: \| { k: "tuple"; elements: Abs[]; holes?: number[]; rest?: Abs } \| { k: "arr"; element: Abs }, vals: Abs[], arr: Abs, ): Abs` |
 | <a id="foldrequirespecarg"></a>`foldRequireSpecArg` | fn | static folding helpers | `foldRequireSpecArg(arg: unknown): string \| undefined` |
 | <a id="foldstaticstringexpr"></a>`foldStaticStringExpr` | fn | static folding helpers | `foldStaticStringExpr(node: unknown): string \| undefined` |
 | <a id="isarrmutator"></a>`isArrMutator` | fn | array runtime | `isArrMutator(name: string): boolean` |
@@ -570,7 +570,7 @@ createEnvironment(parent?, bindings?)
 | <a id="issetabs"></a>`isSetAbs` | fn | — | `isSetAbs(a: Abs \| undefined): boolean` |
 | <a id="isstrprim"></a>`isStrPrim` | fn | — | `isStrPrim(a: Abs): boolean` |
 | <a id="issymbolabs"></a>`isSymbolAbs` | const | — | `const isSymbolAbs` |
-| <a id="joinfunctions"></a>`joinFunctions` | fn | 函数 join：签名并（重载），禁止 (A\|C)→(B\|D)。 | `joinFunctions(a: Abs, b: Abs): Abs` |
+| <a id="joinfunctions"></a>`joinFunctions` | fn | 函数 join：签名并（重载），禁止 (A\|C)→(B\|D)。 | `joinFunctions( a: Abs, b: Abs, keyCache?: Map<Abs, string>, ): Abs` |
 | <a id="joinobjects"></a>`joinObjects` | fn | 对象 join：默认积之和（sum），不自动折 optional。 | `joinObjects(a: Abs, b: Abs): Abs` |
 | <a id="jointhenproject"></a>`joinThenProject` | fn | 工件聚合投影（设计 §4.2：先 Abs join 折叠再投影）。 | `joinThenProject(absList: Abs[]): NudoConstraint \| undefined` |
 | <a id="lazy"></a>`lazy` | fn | lazy(() =&gt; constraint)：自引用约束模板（issue #120）。 | `lazy( thunk: () => NudoConstraint \| ConstraintBuilder, ): ConstraintBuilder` |
@@ -579,10 +579,10 @@ createEnvironment(parent?, bindings?)
 | <a id="lenterm"></a>`lenTerm` | fn | 长度项：length(u) | `lenTerm(t: Term): Term` |
 | <a id="lenum"></a>`leNum` | fn | — | `leNum(term: Term, n: number): Pred` |
 | <a id="leqresult"></a>`LeqResult` | type | — | `LeqResult = { ok: boolean; reason?: string; }` |
-| <a id="listfunctionnames"></a>`listFunctionNames` | fn | 列出源码中的顶层入口名。 | `listFunctionNames(source: string): string[]` |
+| <a id="listfunctionnames"></a>`listFunctionNames` | fn | 列出源码中的入口名（`check --abs` / `test --abs` 观察面的候选表）。 | `listFunctionNames(source: string): string[]` |
 | <a id="literalmeetsconstraint"></a>`literalMeetsConstraint` | fn | 字面量 lv 是否落在约束 c 表达的域内（保守：判不了 → false）。 | `literalMeetsConstraint( lv: LiteralValue, c: NudoConstraint, seen?: Set<object>, ): boolean` |
 | <a id="littruth"></a>`litTruth` | fn | JS 真值：字面量按 Boolean(v)；对象形恒真；不可判 → undefined | `litTruth(a: Abs): boolean \| undefined` |
-| <a id="localnamedexports"></a>`localNamedExports` | fn | 源文件本地导出名表（侧车自动绑定边界）： - ESM：`export function/const/let/var/class` 与本地 `export { x }` / `export { local as exported }`（按**导出名**绑定）； - `export default function add` / `const add = …; export default add`： 按**本地名** `add` 绑定（侧车可 `export const add = fn(…)`）； 同时登记 `"default"`，供侧车 `export default fn(…)` 对齐； - CJS（C4.3）：`module.exports = { a, b }`、`module.exports.a = …`、 `exports.a = …`、`module.exports = localFn`（登记 localFn 名）。 | `localNamedExports(source: string, filename?: string): Set<string>` |
+| <a id="localnamedexports"></a>`localNamedExports` | fn | 源文件本地导出名表（侧车自动绑定边界）——语义索引导出事实的投影，不另扫 AST： - 导出槽表（`exportSlotInfos`）：ESM 导出名与声明侧本地名（`export { f as g }` ⇒ g + f，L2 isEntry 按本地名；`export default f` ⇒ default + f）、 `export * as ns from` 的 ns、CJS 出口槽（`exports.a` / `module.exports.a`、 `module.exports = {…}` 的静态键、`module.exports = f` 的 f）；import 的本地名 是再导出，不绑源码； - 入口表里导出可达的名字（`entryInfos` 的 exported 项）：导出类的方法 （`C.m` / `default.m`）、导出对象的可调用成员（含 const 计算键 / 模板键）、 非语句位的槽赋值（`if (c) exports.x = fn` / `\|\|=` / 赋值链）、`exports.default`、 `module.exports = <fn \| class \| require(…)>` 的 default； - 导出可达对象字面量的全部成员键（`exportedObjectMembers`：数据属性不论值 是否可调用——`export const pkg = { version }` 的 version；访问器不是值）。 | `localNamedExports(source: string, filename?: string): Set<string>` |
 | <a id="locatecontractparam"></a>`locateContractParam` | fn | 契约参数名 → 形参定位。 | `locateContractParam( formals: FormalParam[], contractName: string, )` |
 | <a id="lookupobjaccessor"></a>`lookupObjAccessor` | fn | 对象字面量访问器查询（供 $get/$set/$spread/Object.assign 共用） | `lookupObjAccessor( o: Abs, key: string, )` |
 | <a id="looseeqabs"></a>`looseEqAbs` | fn | 宽松相等 `==`（C2.3）：双 lit 走 Abstract Equality；否则回落严格相等判定。 | `looseEqAbs(a: Abs, b: Abs): boolean \| undefined` |
@@ -627,7 +627,7 @@ createEnvironment(parent?, bindings?)
 | <a id="nudofield"></a>`NudoField` | type | — | `NudoField = { constraint: NudoConstraint; optional?: boolean; }` |
 | <a id="nudofnconstraint"></a>`NudoFnConstraint` | type | fn(params, returns?, &#123; throws? | `NudoFnConstraint = { params: Record<string, NudoConstraint>; returns?: NudoConstraint; throws?: NudoConstraint; }` |
 | <a id="nudosidecarerror"></a>`NudoSidecarError` | fn | 侧车模块错误：code ∈ nudo:contract-cycle \| nudo:contract-load | `NudoSidecarError extends Error { readonly code: string; constructor(code: string, message: string) { super(message); this.name = "NudoSid...` |
-| <a id="nudosig"></a>`NudoSig` | type | 无损函数签名（类型即计算） | `NudoSig = { name: string; params: string[]; paramTypes?: string[]; abs: Abs; display: string; detail: string; conf: Confidence; throws?: ...` |
+| <a id="nudosig"></a>`NudoSig` | type | 无损函数签名（类型即计算） | `NudoSig = { name: string; params: string[]; paramTypes?: string[]; returnType?: string; abs: Abs; display: string; detail: string; conf: ...` |
 | <a id="nudounsupportederror"></a>`NudoUnsupportedError` | fn | 转译器无法正确 lowering 的构造：抛此错误（替代静默降级注释）。 | `NudoUnsupportedError extends Error { readonly reason: string; readonly loc?: { line: number; column: number }; constructor( reason: strin...` |
 | <a id="nullable"></a>`nullable` | fn | nullable(c)：允许 null / undefined 的约束（nullish 显式化）。 | `nullable( c: NudoConstraint \| ConstraintBuilder \| number \| string \| boolean, ): ConstraintBuilder` |
 | <a id="numvar"></a>`numVar` | fn | 带项的符号数，例如参数 x | `numVar(id: string, pred?: Pred, conf: Confidence = "path"): Abs` |
@@ -707,7 +707,7 @@ createEnvironment(parent?, bindings?)
 | <a id="sidecarclosurefingerprint"></a>`sidecarClosureFingerprint` | fn | 侧车及递归 .nudo 依赖闭包的内容指纹：`${hashSource(侧车)}\|路径=hash,…`。 | `sidecarClosureFingerprint( fromFile: string, opts: EffectiveContractOpts, ): string \| undefined` |
 | <a id="sidecarpathof"></a>`sidecarPathOf` | const | — | — |
 | <a id="simplifyterm"></a>`simplifyTerm` | fn | 常量折叠 + 简单代数化简 | `simplifyTerm(t: Term): Term` |
-| <a id="snapshotabs"></a>`snapshotAbs` | fn | deep-ish copy for snapshot（新对象，不是 env.vars 同一引用） | `snapshotAbs(a: Abs): Abs` |
+| <a id="snapshotabs"></a>`snapshotAbs` | fn | deep-ish copy for snapshot（新对象，不是 env.vars 同一引用）。 | `snapshotAbs(a: Abs): Abs` |
 | <a id="spread"></a>`spread` | fn | spread：base ⊕ over（右侧覆盖，不是 join） 未出现在 over 的 key 保留 base；over 的 key 覆盖。 | `spread(base: Abs, over: Abs): Abs` |
 | <a id="stricteqabs"></a>`strictEqAbs` | fn | 严格相等（Abs）：双字面量折叠；nullish 与 definitely-not-nullish → false。 | `strictEqAbs(a: Abs, b: Abs): boolean \| undefined` |
 | <a id="stringofsymbol"></a>`stringOfSymbol` | fn | String(sym) → SymbolDescriptiveString（原生不抛；隐式 ToString 才抛） | `stringOfSymbol(a: Abs): Abs` |

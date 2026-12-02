@@ -12,19 +12,19 @@ import {
   getDeclarations,
   getDeclaratorId,
   getDeclaratorInit,
-  fnOrClassIdName,
   getClassMembers,
   classMemberKeyName,
   classMemberKey,
   paramDisplayName,
   exportSpecifierExportedName,
+  fnOrClassIdName,
   nameOrStringValue,
 } from "@nudojs/parser";
 import type { SymbolInfo, ReferenceInfo, SymbolTable, SourceLocation } from "@nudojs/service";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { sidecarPathOf } from "@nudojs/core";
-import { buildSemanticIndex } from "@nudojs/core/internal";
+import { buildSemanticIndex, type SemanticIndex } from "@nudojs/core/internal";
 
 type IndexSymbol = ReturnType<typeof buildSemanticIndex>["symbols"] extends ReadonlyMap<
   unknown,
@@ -32,6 +32,10 @@ type IndexSymbol = ReturnType<typeof buildSemanticIndex>["symbols"] extends Read
 >
   ? V
   : never;
+/** 索引符号 id（含 brand；不新增 internal 导出面）。 */
+type IndexSymbolId = IndexSymbol["id"];
+/** 索引成员访问事实（F4）。 */
+type MemberAccess = SemanticIndex["memberAccesses"][number];
 
 function locFromNode(node: Node): SourceLocation {
   return {
@@ -143,56 +147,6 @@ function rangeSize(range: ScopeRange | undefined): number {
 }
 
 /**
- * 简写属性（`{ x }`）的 key 文本。
- *
- * `{ x }` 的 key 与 value 是**两个节点、同一段源码**（babel 8）⇒ 直接把这段
- * 源码替换成新名字会把 **key** 也改掉（对象形状被静默改掉）。改名必须走
- * 「key: value」形态 ⇒ 这里给出 key 文本，由 buildRenameEdits 生成 `x: <新名>`。
- */
-function shorthandKeyOf(parent: Node | null | undefined, node: Node): string | undefined {
-  const p = parent as
-    | { type?: string; shorthand?: boolean; key?: { name?: string } }
-    | null
-    | undefined;
-  if (!p || p.type !== "ObjectProperty" || p.shorthand !== true) return undefined;
-  return p.key?.name ?? (node as { name?: string }).name;
-}
-
-/**
- * 绑定**声明位**是不是简写属性的 value：`function f({ x })` / `const { x } = o;`
- * —— 这里的 key 是被解构出来的属性名，改名必须保留 key（`{ x: y }`）。
- */
-function shorthandKeyOfBinding(binding: {
-  identifier?: Node;
-  path?: { node?: Node };
-}): string | undefined {
-  const id = binding.identifier;
-  if (!id) return undefined;
-  const decl = binding.path?.node as
-    | {
-        type?: string;
-        id?: { type?: string };
-        properties?: Array<{ key?: { name?: string }; value?: Node; shorthand?: boolean }>;
-      }
-    | undefined;
-  if (!decl) return undefined;
-  let pattern:
-    | { properties?: Array<{ key?: { name?: string }; value?: Node; shorthand?: boolean }> }
-    | undefined;
-  if (decl.type === "ObjectPattern") {
-    pattern = decl as never;
-  } else if (decl.type === "VariableDeclarator" && decl.id?.type === "ObjectPattern") {
-    pattern = decl.id as never;
-  }
-  for (const prop of pattern?.properties ?? []) {
-    if (prop.value === id && prop.shorthand === true) {
-      return prop.key?.name ?? (id as { name?: string }).name;
-    }
-  }
-  return undefined;
-}
-
-/**
  * 绑定标识符判定：rename/references 只动**绑定**，不动属性名。
  * 金标语义（refactor-gold）：
  * - `obj.x` 非 computed 的 `x` 不是绑定
@@ -249,8 +203,7 @@ export function isBindingIdentifier(path: {
     case "PrivateName":
       // 私有成员（`#name`）：**不是**普通绑定。
       // 它的身份是 `#name`（带 `#`），由符号表按「类作用域 + `#` 前缀」单独
-      // 登记（见 buildSymbolTable 的 ClassPrivateMethod / ClassPrivateProperty
-      // 访问器）⇒ 这里若放行，`#total` 会被当成普通标识符 `total`
+      // 登记（见 buildSymbolTable）⇒ 这里若放行，`#total` 会被当成普通标识符 `total`
       // ⇒ 命中同名的模块级绑定（跨文件毁掉无关导出， Bug 1007）。
       return false;
     case "LabeledStatement":
@@ -279,72 +232,6 @@ export function isBindingIdentifier(path: {
   }
 }
 
-function registerParam(
-  register: (name: string, kind: SymbolInfo["kind"], node: Node) => void,
-  param: Node | null | undefined,
-  kind: SymbolInfo["kind"] = "variable",
-): void {
-  if (!param) return;
-  const p = param as {
-    type: string;
-    name?: string;
-    id?: Node;
-    left?: Node;
-    properties?: Array<{ key?: Node; value?: Node; computed?: boolean; shorthand?: boolean }>;
-    elements?: Array<Node | null>;
-  };
-  if (p.type === "Identifier" && p.name) {
-    register(p.name, kind, param);
-  } else if (p.type === "AssignmentPattern") {
-    registerParam(register, p.left, kind);
-  } else if (p.type === "RestElement") {
-    registerParam(register, (p as { argument?: Node }).argument, kind);
-  } else if (p.type === "ObjectPattern") {
-    for (const prop of p.properties ?? []) {
-      registerParam(register, prop.value ?? prop.key, kind);
-    }
-  } else if (p.type === "ArrayPattern") {
-    for (const el of p.elements ?? []) {
-      registerParam(register, el, kind);
-    }
-  }
-}
-
-/** 符号表登记回调（见 {@link buildSymbolTable}） */
-type RegisterFn = (
-  name: string,
-  kind: SymbolInfo["kind"],
-  node: Node,
-  scope: ScopeRange | undefined,
-  extra?: LocMeta,
-) => void;
-
-/** 向上找所属类节点（ClassDeclaration / ClassExpression） */
-function enclosingClassNode(path: {
-  parentPath?: { node?: Node | null; parentPath?: unknown } | null;
-}): Node | null {
-  let cur: { node?: Node | null; parentPath?: unknown } | null | undefined = path.parentPath;
-  while (cur) {
-    const node = cur.node;
-    if (node?.type === "ClassDeclaration" || node?.type === "ClassExpression") return node;
-    cur = cur.parentPath as typeof cur;
-  }
-  return null;
-}
-
-/**
- * 私有成员所属**类**的作用域范围。
- *
- * 私有名（`#name`）只在自己类体里可见 ⇒ 作用域 = 所属类（不是模块作用域）。
- */
-function privateMemberScopeRange(path: {
-  parentPath?: { node?: Node | null; parentPath?: unknown } | null;
-}): ScopeRange | undefined {
-  const classNode = enclosingClassNode(path);
-  if (!classNode?.loc) return undefined;
-  return scopeRangeOf({ block: classNode });
-}
-
 /** PrivateName 是不是某个类成员的**声明位**（`#total() {}` / `#field = 1`） */
 function isPrivateMemberDeclaration(path: {
   parentPath?: { node?: { type?: string } | null } | null;
@@ -353,31 +240,67 @@ function isPrivateMemberDeclaration(path: {
   return parent?.type === "ClassPrivateMethod" || parent?.type === "ClassPrivateProperty";
 }
 
+/** 符号种类 → 定义种类；入口面的合成符号（`method` / `value` / `reexport`）不是源码里的定义。 */
+const DEFINITION_KINDS: Readonly<Record<string, SymbolInfo["kind"]>> = {
+  const: "variable",
+  let: "variable",
+  var: "variable",
+  loop: "variable",
+  param: "variable",
+  catch: "variable",
+  import: "variable",
+  "private-property": "variable",
+  function: "function",
+  functionExpr: "function",
+  "private-method": "function",
+  class: "class",
+  classExpr: "class",
+};
+
 /**
- * 私有成员（`#name`）的**身份**登记（Bug 1007）。
- *
- * 身份 = `#name`（**带 `#`**）⇒ 与同名的模块级绑定在**名字层面**就分开；
- * 声明位 = 私有名里的标识符（`#total` 的 `total` 那一段，不含 `#`）
- * ⇒ 改名只替换标识符、`#` 保留。
+ * 声明位同时算引用的绑定：形参 / catch 形参 / import 本地名（references /
+ * rename 把声明位算进去）。解构元素（`pattern`）同理；`name` 形态的其余声明
+ * 位（变量 / 函数 / 类 / 私有成员的名字）与解构简写 `{ x }` 的键位不算。
  */
-function registerPrivateMember(
-  register: RegisterFn,
-  path: {
-    node: { key?: Node | null };
-    parentPath?: { node?: Node | null; parentPath?: unknown } | null;
-  },
-  kind: SymbolInfo["kind"] = "variable",
-): void {
-  const key = path.node.key as { type?: string; id?: Node } | null | undefined;
-  if (!key || key.type !== "PrivateName" || !key.id) return;
-  const name = (key.id as { name?: string }).name;
-  if (!name) return;
-  register(`#${name}`, kind, key.id, privateMemberScopeRange(path));
+const DECLARATION_REFERENCE_KINDS = new Set(["param", "catch", "import"]);
+
+/** 语义索引：符号 / 作用域 / 导出事实的单一来源。表都是模块级的，入参是 parse() 的 File。 */
+function semanticIndexOf(ast: Node): SemanticIndex {
+  return buildSemanticIndex(ast as File);
 }
 
+/**
+ * 模块符号表 —— 语义索引绑定面的投影。
+ *
+ * 定义 = 索引里每个源码级绑定（函数 / 类 / 变量 / 形参 / catch / import / 私有
+ * 成员）加本地导出说明符的**导出名**，按声明登记序登记；引用 = 索引里的引用
+ * 位加上述算引用的声明位。作用域链、出现位、声明序都来自索引，这里不再各自
+ * 做一遍作用域分析。
+ */
 export function buildSymbolTable(ast: Node, uri: string): SymbolTable {
   const definitions = new Map<string, SymbolInfo>();
   const references: ReferenceInfo[] = [];
+  const index = semanticIndexOf(ast);
+  const rangeOfScope = (uid: string): ScopeRange | undefined =>
+    scopeRangeOf(index.scopes.get(uid));
+  /**
+   * 定义所属的作用域范围 = 绑定所在的作用域；函数 / 类表达式的名字绑在自身
+   * 作用域里，但与函数 / 类声明一样按外层作用域记（名字对外可见的范围）。
+   */
+  const defScope = (sym: IndexSymbol): ScopeRange | undefined => {
+    const own = index.scopes.get(sym.scopeUid);
+    if (sym.kind !== "functionExpr" && sym.kind !== "classExpr") return scopeRangeOf(own);
+    return own?.parentUid === undefined ? undefined : rangeOfScope(own.parentUid);
+  };
+  /** 私有名只在所属类体里可见 ⇒ 引用范围 = 沿作用域链最近的类。 */
+  const classScopeOf = (uid: string): ScopeRange | undefined => {
+    for (let s = index.scopes.get(uid); s; s = s.parentUid === undefined ? undefined : index.scopes.get(s.parentUid)) {
+      if (s.block.type === "ClassDeclaration" || s.block.type === "ClassExpression") {
+        return scopeRangeOf(s);
+      }
+    }
+    return undefined;
+  };
 
   /**
    * 登记定义。
@@ -411,195 +334,77 @@ export function buildSymbolTable(ast: Node, uri: string): SymbolTable {
     if (!plainProgram && thisProgram) definitions.set(name, info);
   };
 
-  try {
-    traverseFn()(ast, {
-      "FunctionDeclaration|FunctionExpression"(path) {
-        if (path.node.id) {
-          // 函数名的绑定在**外层**作用域（函数自己的作用域是它的体）
-          register(path.node.id.name, "function", path.node.id, scopeRangeOf(path.scope.parent));
-        }
-        for (const param of path.node.params ?? []) {
-          registerParam(
-            (n, k, node) => register(n, k, node, scopeRangeOf(path.scope)),
-            param,
-          );
-        }
-      },
-      ArrowFunctionExpression(path) {
-        for (const param of path.node.params ?? []) {
-          registerParam(
-            (n, k, node) => register(n, k, node, scopeRangeOf(path.scope)),
-            param,
-          );
-        }
-      },
-      // 类方法形参（Bug 1010）：此前访问器清单只覆盖三种函数 ⇒ 类方法形参
-      // 不进 definitions ⇒ `definition` 返回 null，而同一位置的 `references`
-      // 却返回声明位点（同一个 LSP、同一坐标、两个面自相矛盾）。
-      ClassMethod(path) {
-        for (const param of path.node.params ?? []) {
-          registerParam(
-            (n, k, node) => register(n, k, node, scopeRangeOf(path.scope)),
-            param,
-          );
-        }
-      },
-      // 对象字面量方法形参（Bug 1010）
-      ObjectMethod(path) {
-        for (const param of path.node.params ?? []) {
-          registerParam(
-            (n, k, node) => register(n, k, node, scopeRangeOf(path.scope)),
-            param,
-          );
-        }
-      },
-      // 私有方法：形参 + **私有成员身份**（Bug 1007 / 1010）
-      ClassPrivateMethod(path) {
-        for (const param of path.node.params ?? []) {
-          registerParam(
-            (n, k, node) => register(n, k, node, scopeRangeOf(path.scope)),
-            param,
-          );
-        }
-        registerPrivateMember(register, path, "function");
-      },
-      // 私有字段（无形参）：登记**私有成员身份**（Bug 1007）
-      ClassPrivateProperty(path) {
-        registerPrivateMember(register, path, "variable");
-      },
-      // `catch (e)` 的形参（Bug 1010）：作用域 = **CatchClause 自身作用域**
-      // （babel 的 catch 形参绑定在 catch 块里，不是外层作用域）
-      CatchClause(path) {
-        registerParam(
-          (n, k, node) => register(n, k, node, scopeRangeOf(path.scope)),
-          path.node.param,
-        );
-      },
-      VariableDeclarator(path) {
-        if (path.node.id.type === "Identifier") {
-          register(path.node.id.name, "variable", path.node.id, scopeRangeOf(path.scope));
-        } else {
-          registerParam(
-            (n, k, node) => register(n, k, node, scopeRangeOf(path.scope)),
-            path.node.id,
-          );
-        }
-      },
-      ClassDeclaration(path) {
-        if (path.node.id) {
-          register(path.node.id.name, "class", path.node.id, scopeRangeOf(path.scope.parent));
-        }
-      },
-      ClassExpression(path) {
-        if (path.node.id) {
-          register(path.node.id.name, "class", path.node.id, scopeRangeOf(path.scope.parent));
-        }
-      },
-      ImportDeclaration(path) {
-        for (const spec of path.node.specifiers ?? []) {
-          register(spec.local.name, "variable", spec.local, scopeRangeOf(path.scope));
-        }
-      },
-      /**
-       * 本地 export list（`export { a }` / `export { a as b }`）：**导出名**是
-       * 一个**独立身份**（Bug 1066）。
-       *
-       * `export { hidden as visible }` 里 `hidden`（本地绑定）与 `visible`
-       * （本模块对外的名字）是**两个符号**：改导出名要连 importer 的 imported
-       * 侧一起改，改本地名**不得**连坐（否则模块图断裂）。
-       * ⇒ 导出名按自己的名字登记成一条定义，并带上本地名（`exportLocalName`）。
-       */
-      ExportNamedDeclaration(path) {
-        // re-export（`export { a } from "./m"`）不绑本地名 ⇒ 不是本地定义
-        if (path.node.source) return;
-        for (const spec of path.node.specifiers ?? []) {
-          if (spec.type !== "ExportSpecifier") continue;
-          const exported = exportSpecifierExportedName(spec);
-          if (exported === undefined) continue;
-          const local = nameOrStringValue(spec.local);
-          if (!local) continue;
-          const exportedName = String(exported);
-          // 同名直出（`export { a }`）⇒ 导出名 == 本地名 ⇒ 本地绑定那条定义
-          // 已经是它的声明位（先声明者优先），这里**不重复登记**
-          if (exportedName === local) continue;
-          register(exportedName, "variable", spec.exported, scopeRangeOf(path.scope), {
-            exportLocalName: local,
-          });
-        }
-      },
-      /**
-       * 私有成员用点位（`this.#total()`）：身份 = `#total`（带 `#`）。
-       *
-       * 私有成员**只在所属类体里可见** ⇒ 作用域 = 所属类；名字带 `#` ⇒ 与
-       * 同名的模块级绑定**在名字层面**就分开了（Bug 1007）。
-       */
-      PrivateName(path) {
-        const id = path.node.id;
-        if (!id?.name) return;
-        // 声明位（`#total() {}`）由 ClassPrivateMethod / ClassPrivateProperty
-        // 访问器登记 ⇒ 这里只收**用点**
-        if (isPrivateMemberDeclaration(path)) return;
-        const scope = privateMemberScopeRange(path);
-        references.push({
-          name: `#${id.name}`,
-          loc: metaLoc(locFromNode(id), { scope, srcWidth: srcWidthOf(id) }),
-          uri,
-        });
-      },
-      Identifier(path) {
-        // 定义位点不进 references（decl 由 resolveReferences/includeDeclaration 负责）
-        if (path.parentPath?.node.type === "FunctionDeclaration" && path.parentPath.node.id === path.node) return;
-        if (path.parentPath?.node.type === "FunctionExpression" && path.parentPath.node.id === path.node) return;
-        if (path.parentPath?.node.type === "VariableDeclarator" && path.parentPath.node.id === path.node) return;
-        if (path.parentPath?.node.type === "ClassDeclaration" && path.parentPath.node.id === path.node) return;
-        if (path.parentPath?.node.type === "ClassExpression" && path.parentPath.node.id === path.node) return;
-        // 解构模式里的简写属性（`function f({ x })`）：key 与 value 都是**声明位**
-        if (path.parentPath?.node.type === "ObjectProperty") {
-          const prop = path.parentPath.node as unknown as { shorthand?: boolean; value?: Node };
-          if (prop.shorthand === true && path.parentPath.parentPath?.node.type === "ObjectPattern") {
-            return;
-          }
-        }
-
-        if (!isBindingIdentifier(path)) return;
-
-        const loc = metaLoc(locFromNode(path.node), {
-          scope: scopeRangeOf(path.scope),
-          srcWidth: srcWidthOf(path.node),
-        });
-        // 同一段源码只记一次（`{ x }` 的 key 与 value 同位）
-        const last = references[references.length - 1];
-        if (
-          last &&
-          last.name === path.node.name &&
-          last.loc.start.line === loc.start.line &&
-          last.loc.start.column === loc.start.column
-        ) {
-          return;
-        }
-        references.push({
-          name: path.node.name,
-          loc,
-          uri,
-        });
-      },
+  // 定义：按声明登记序（函数名 → 形参、声明符的全部解构绑定、import 本地名、
+  // 私有成员）与本地导出说明符的导出名归并——同一个计数，直接排序。
+  const defs: Array<{
+    order: number;
+    name: string;
+    kind: SymbolInfo["kind"];
+    node: Node;
+    scope: ScopeRange | undefined;
+    extra?: LocMeta;
+  }> = [];
+  for (const sym of index.symbols.values()) {
+    const kind = DEFINITION_KINDS[sym.kind];
+    const order = index.declarationOrder.get(sym.id);
+    const node = index.declarations.get(sym.id);
+    if (!kind || order === undefined || !node) continue;
+    defs.push({ order, name: sym.name, kind, node, scope: defScope(sym) });
+  }
+  for (const spec of index.exportSpecifiers) {
+    // 同名直出（`export { a }`）⇒ 导出名 == 本地名 ⇒ 本地绑定那条定义已经是
+    // 它的声明位，不重复登记
+    if (spec.exportedName === spec.local) continue;
+    defs.push({
+      order: spec.declarationOrder,
+      name: spec.exportedName,
+      kind: "variable",
+      node: spec.exportedNode,
+      scope: rangeOfScope(spec.scopeUid),
+      // 导出名是独立于本地绑定的身份：改导出名要连 importer 的 imported 侧
+      // 一起改，改本地名不得连坐（Bug 1066）
+      extra: { exportLocalName: spec.local },
     });
-  } catch {
-    // traverse may fail on partial ASTs
+  }
+  defs.sort((a, b) => a.order - b.order);
+  for (const d of defs) register(d.name, d.kind, d.node, d.scope, d.extra);
+
+  // 引用：索引里的引用位 + 算引用的声明位，遍历序
+  for (const occ of index.occurrences) {
+    if (occ.binding === "shorthand") continue;
+    if (occ.binding === "name") {
+      const kind = occ.symbolId === undefined ? undefined : index.symbols.get(occ.symbolId)?.kind;
+      if (kind === undefined || !DECLARATION_REFERENCE_KINDS.has(kind)) continue;
+    }
+    const scope = occ.name.startsWith("#")
+      ? classScopeOf(occ.scopeUid)
+      : rangeOfScope(occ.scopeUid);
+    references.push({
+      name: occ.name,
+      loc: metaLoc(locFromNode(occ.node), { scope, srcWidth: srcWidthOf(occ.node) }),
+      uri,
+    });
   }
 
   return { definitions, references };
 }
 
+/** `node` 的源码区间是否覆盖光标位 `at`（含右端点：光标停在名字末尾也算命中）。 */
+function nodeCoversAt(node: Node | undefined, at: { line: number; column: number }): boolean {
+  const loc = node?.loc;
+  if (!loc) return false;
+  return loc.start.line === at.line && loc.start.column <= at.column && loc.end.column >= at.column;
+}
+
 /**
  * 私有成员（`#name`）的同绑定引用（Bug 1007）。
  *
- * babel 的 scope **不登记私有名**（`scope.getBinding("#x")` 恒为 undefined）
- * ⇒ 不能走通用绑定路径。私有名的可见性 = **所属类体** ⇒ 引用集合 = 同一个类里
- * 所有同名私有名（声明位 + 用点位），且**永不跨文件**。
+ * 私有名不是模块绑定，可见性 = **所属类** ⇒ 引用集合 = 同一类作用域里登记的
+ * 那个 `#name` 绑定的全部出现位（声明位 + 用点位），且**永不跨文件**。两个类
+ * 各自的 `#x` 是两个绑定，互不串。
  *
  * 引用位 = 私有名里的**标识符**（`#total` 的 `total` 那一段，不含 `#`）
- * ⇒ 改名只替换标识符、`#` 保留。
+ * ⇒ 改名只替换标识符、`#` 保留；光标落在 `#` 上同样命中。
  */
 function collectPrivateMemberReferences(
   ast: Node,
@@ -609,48 +414,22 @@ function collectPrivateMemberReferences(
   options: { includeDeclaration?: boolean },
 ): ReferenceInfo[] {
   const includeDecl = options.includeDeclaration !== false;
-  const bare = memberName.startsWith("#") ? memberName.slice(1) : memberName;
+  const index = semanticIndexOf(ast);
+  // ① 光标处的私有名出现位 → 它指称的类作用域绑定
+  const hit = index.occurrences.find((o) => nodeCoversAt(o.privateName, at));
+  const owner = hit?.symbolId === undefined ? undefined : index.symbols.get(hit.symbolId);
+  if (!owner) return [];
+  // ② 同一绑定的全部出现位；可见范围 = 绑定所在的作用域（类节点）
+  const scope = scopeRangeOf(index.scopes.get(owner.scopeUid));
   const out: ReferenceInfo[] = [];
-  // ① 光标处的私有成员 → 所属类
-  const hit: { owner: Node | null } = { owner: null };
-  try {
-    traverseFn()(ast, {
-      PrivateName(path) {
-        const loc = path.node.loc;
-        if (!loc) return;
-        if (
-          loc.start.line === at.line &&
-          loc.start.column <= at.column &&
-          loc.end.column >= at.column
-        ) {
-          hit.owner = enclosingClassNode(path);
-          path.stop();
-        }
-      },
+  for (const o of index.occurrences) {
+    if (o.symbolId !== owner.id) continue;
+    if (o.binding !== undefined && !includeDecl) continue;
+    out.push({
+      name: memberName,
+      loc: metaLoc(locFromNode(o.node), { scope, srcWidth: srcWidthOf(o.node) }),
+      uri,
     });
-  } catch {
-    /* partial AST */
-  }
-  const owner = hit.owner;
-  if (!owner) return out;
-  const scope = scopeRangeOf({ block: owner });
-  // ② 同一个类里所有同名私有名
-  try {
-    traverseFn()(ast, {
-      PrivateName(path) {
-        const id = path.node.id;
-        if (!id?.name || id.name !== bare) return;
-        if (enclosingClassNode(path) !== owner) return;
-        if (isPrivateMemberDeclaration(path) && !includeDecl) return;
-        out.push({
-          name: memberName,
-          loc: metaLoc(locFromNode(id), { scope, srcWidth: srcWidthOf(id) }),
-          uri,
-        });
-      },
-    });
-  } catch {
-    /* partial AST */
   }
   return out;
 }
@@ -671,102 +450,42 @@ export function collectBindingReferences(
   uri: string,
   options: { includeDeclaration?: boolean } = {},
 ): ReferenceInfo[] {
-  // 私有成员（`#name`）：babel 的 scope **不登记私有名** ⇒ 没有 binding 可查
-  // ⇒ 走「类内收集」专用路径（Bug 1007）
+  // 私有成员（`#name`）：索引里是类作用域的独立绑定 ⇒ 专用路径（Bug 1007）
   if (name.startsWith("#")) {
     return collectPrivateMemberReferences(ast, name, at, uri, options);
   }
   const includeDecl = options.includeDeclaration !== false;
+  const index = semanticIndexOf(ast);
+  // 简写属性（`{ x }` / `const { x } = o`）的引用位带 key 文本：改名走
+  // 「key: 新名」形态，不把对象的属性名也改掉
+  const shorthandKeyOf = (o: (typeof index.occurrences)[number]): string | undefined =>
+    o.shorthand === true || o.binding === "shorthand" ? o.name : undefined;
+  const push = (node: Node, shorthandKey?: string): ReferenceInfo => ({
+    name,
+    loc: metaLoc(locFromNode(node), {
+      srcWidth: srcWidthOf(node),
+      ...(shorthandKey ? { shorthandKey } : {}),
+    }),
+    uri,
+  });
+  // ① 触点 → 出现位 → 它指称的绑定
+  const hit = index.occurrences.find((o) => o.name === name && nodeCoversAt(o.node, at));
+  if (hit === undefined) return [];
+  if (hit.symbolId === undefined) {
+    // 未解析绑定（global / 部分语法）：名称匹配的全部出现位（含声明位）
+    return index.occurrences.filter((o) => o.name === name).map((o) => push(o.node, shorthandKeyOf(o)));
+  }
+  // ② 同一绑定的全部出现位（源序）：绑定 = home 作用域里以该名字登记的
+  //    全部符号（重复 `var` 各占一个符号，语义上是同一个变量）；声明位按
+  //    includeDeclaration 取舍
+  const owner = index.symbols.get(hit.symbolId);
+  const family = new Set(index.scopeBindings.get(owner?.scopeUid ?? "")?.get(name) ?? []);
+  family.add(hit.symbolId);
   const out: ReferenceInfo[] = [];
-  const seen = new Set<string>();
-  const push = (node: Node, extra?: LocMeta): void => {
-    const loc = locFromNode(node);
-    const key = `${loc.start.line}:${loc.start.column}`;
-    if (seen.has(key)) return;
-    seen.add(key);
-    out.push({
-      name,
-      loc: metaLoc(loc, { srcWidth: srcWidthOf(node), ...extra }),
-      uri,
-    });
-  };
-
-  try {
-    traverseFn()(ast, {
-      Program(path) {
-        // 定位触点 → binding
-        let target: { node: Node; scope: { getBinding(n: string): { identifier: Node; referencePaths: unknown[] } | undefined } } | null =
-          null;
-        path.traverse({
-          Identifier(p) {
-            const loc = p.node.loc;
-            if (!loc) return;
-            if (
-              loc.start.line === at.line &&
-              loc.start.column <= at.column &&
-              loc.end.column >= at.column &&
-              p.node.name === name
-            ) {
-              if (isBindingIdentifier(p)) {
-                target = { node: p.node, scope: p.scope };
-              }
-              p.stop();
-            }
-          },
-        });
-        if (!target) {
-          path.stop();
-          return;
-        }
-        const binding = (target as { scope: { getBinding(n: string): { identifier: Node; referencePaths: unknown[] } | undefined } })
-          .scope.getBinding(name);
-        if (!binding) {
-          // 未解析绑定（global / 部分语法）：退回名称匹配但已过滤属性键
-          path.traverse({
-            Identifier(p) {
-              if (p.node.name !== name || !isBindingIdentifier(p)) return;
-              const shorthandKey = shorthandKeyOf(p.parent, p.node);
-              push(p.node, shorthandKey ? { shorthandKey } : undefined);
-            },
-          });
-          path.stop();
-          return;
-        }
-        // 声明位（includeDeclaration=false 时不计入）
-        if (includeDecl) {
-          const shorthandKey = shorthandKeyOfBinding(binding as never);
-          push(binding.identifier, shorthandKey ? { shorthandKey } : undefined);
-        }
-        for (const ref of binding.referencePaths as Array<{
-          node: Node;
-          parentPath?: { node?: Node };
-        }>) {
-          const node = ref?.node;
-          // 只收**标识符**节点：babel 会把 ExportNamedDeclaration **语句节点**
-          // 放进导出绑定的 referencePaths —— 直接当编辑目标会产出「整条
-          // `export function …` 声明被替换成一个标识符」的协议非法编辑
-          // （且与声明位的编辑互相重叠）。
-          if (!node || node.type !== "Identifier") continue;
-          const shorthandKey = shorthandKeyOf(ref.parentPath?.node ?? null, node);
-          push(node, shorthandKey ? { shorthandKey } : undefined);
-        }
-        // assignment / constant violation 也改名
-        const pv = binding as unknown as {
-          constantViolations?: Array<{ node: Node }>;
-        };
-        for (const v of pv.constantViolations ?? []) {
-          if (v?.node?.type === "Identifier") push(v.node);
-          else if (v?.node) {
-            // AssignmentExpression left
-            const left = (v.node as { left?: Node }).left;
-            if (left?.type === "Identifier") push(left);
-          }
-        }
-        path.stop();
-      },
-    });
-  } catch {
-    /* partial AST */
+  for (const o of index.occurrences) {
+    if (o.symbolId === undefined || !family.has(o.symbolId)) continue;
+    if (o.binding !== undefined && !includeDecl) continue;
+    out.push(push(o.node, shorthandKeyOf(o)));
   }
   return out;
 }
@@ -813,11 +532,6 @@ export type MethodHit = {
   owner: MethodOwner | null;
 };
 
-/** Babel scope 的最小结构：只要能取到绑定节点 */
-type ScopeLike = {
-  getBinding(name: string): { path?: { node?: Node | null } | null } | undefined;
-};
-
 /** 成员访问的接收者归属 */
 type ReceiverOwner = {
   owner: MethodOwner;
@@ -859,133 +573,88 @@ function objectLiteralOwnerName(parent: Node | null | undefined): string | null 
 }
 
 /**
- * 属性值是不是「方法」：函数表达式 / 箭头 / 绑定到函数的标识符。
+ * 属性值是不是「方法」：函数表达式 / 箭头 / 解析到函数声明或函数值声明符的标识符。
  *
  * 简写属性（`{ x }`）**不是**方法：它的 key 与 value 是同一个节点 ⇒ 改 key 会改坏
  * 变量绑定（那是绑定面的事，见 Bug 715）。
+ *
+ * 绑定解析走索引（`refByOffset` + `declarationInits`），不再自带 Babel scope 遍历。
  */
-function isMethodLikeValue(value: Node | null | undefined, scope: ScopeLike | null): boolean {
+function isMethodLikeValue(index: SemanticIndex, value: Node | null | undefined): boolean {
   if (!value) return false;
   if (value.type === "ArrowFunctionExpression" || value.type === "FunctionExpression") return true;
-  if (value.type === "Identifier" && scope) {
-    const binding = scope.getBinding(value.name);
-    const node = binding?.path?.node;
-    if (!node) return false;
-    if (node.type === "FunctionDeclaration") return true;
-    if (node.type === "VariableDeclarator") {
-      const init = (node as { init?: Node | null }).init;
-      return init?.type === "ArrowFunctionExpression" || init?.type === "FunctionExpression";
-    }
-  }
-  return false;
+  if (value.type !== "Identifier" || value.start == null) return false;
+  const id = index.refByOffset.get(value.start);
+  const sym = id === undefined ? undefined : index.symbols.get(id);
+  if (!sym || sym.name !== value.name) return false;
+  if (sym.kind === "function") return true;
+  const init = (index.declarationInits.get(id!) as { init?: Node | null } | undefined)?.init;
+  return init?.type === "ArrowFunctionExpression" || init?.type === "FunctionExpression";
 }
 
-/** 归属表：文件内的类 / 对象字面量各自有哪些方法、哪些成员 */
-function collectMethodOwners(ast: Node): Map<string, OwnerTable> {
+/** 索引归属事实 → 方法面归属表（唯一投影，键与 {@link ownerKeyOf} 同形）。 */
+function ownerTablesOf(index: SemanticIndex): Map<string, OwnerTable> {
   const owners = new Map<string, OwnerTable>();
-  const ensure = (owner: MethodOwner): OwnerTable => {
-    const key = ownerKeyOf(owner);
-    let table = owners.get(key);
-    if (!table) {
-      table = { owner, methods: new Map(), members: new Set() };
-      owners.set(key, table);
+  for (const [key, fact] of index.ownerFacts) {
+    const owner: MethodOwner = { kind: fact.kind, name: fact.name };
+    const table: OwnerTable = { owner, methods: new Map(), members: new Set() };
+    for (const m of fact.members) {
+      table.members.add(m.name);
+      if (m.isMethod) addMethod(table, m.name, { key: m.key, isStatic: m.isStatic });
     }
-    return table;
-  };
-  const addClass = (node: Node & { id?: Node | null }): void => {
-    const id = node.id;
-    if (!id || id.type !== "Identifier") return;
-    const table = ensure({ kind: "class", name: id.name });
-    for (const member of getClassMembers(node as never)) {
-      const key = classMemberKey(member);
-      if (!key || key.type !== "Identifier") continue;
-      const m = member as { type: string; computed?: boolean; static?: boolean };
-      if (m.computed === true) continue;
-      table.members.add(key.name);
-      // getter / setter / 普通方法都是方法；字段（ClassProperty）只是成员
-      if (m.type === "ClassMethod") {
-        addMethod(table, key.name, { key, isStatic: m.static === true });
-      }
-    }
-  };
-  try {
-    traverseFn()(ast, {
-      ClassDeclaration(p) {
-        addClass(p.node);
-      },
-      ClassExpression(p) {
-        addClass(p.node);
-      },
-      ObjectExpression(p) {
-        const name = objectLiteralOwnerName(p.parent);
-        if (!name) return;
-        const table = ensure({ kind: "object", name });
-        for (const prop of p.node.properties) {
-          if (prop.type === "ObjectMethod") {
-            if (prop.computed === true) continue;
-            const key = prop.key;
-            if (key.type !== "Identifier") continue;
-            table.members.add(key.name);
-            addMethod(table, key.name, { key, isStatic: false });
-            continue;
-          }
-          if (prop.type === "ObjectProperty") {
-            if (prop.computed === true || prop.shorthand === true) continue;
-            const key = prop.key;
-            if (key.type !== "Identifier") continue;
-            table.members.add(key.name);
-            // `{ m: fn }` 是方法定义位；`{ m: 1 }` 是数据属性（不是方法）
-            if (isMethodLikeValue(prop.value, p.scope)) {
-              addMethod(table, key.name, { key, isStatic: false });
-            }
-          }
-        }
-      },
-    });
-  } catch {
-    /* partial AST */
+    owners.set(key, table);
   }
   return owners;
 }
 
-/** 从绑定解析接收者归属（`const k = new K()` → 类 K） */
+/**
+ * 从绑定解析接收者归属（`const k = new K()` → 类 K）。
+ *
+ * 声明形态全部由索引回答：`symbols.kind` 定类 / 变量 / import，
+ * `declarationInits`（F3）给出声明符初值，`refByOffset` 解析别名。
+ * `const C = class` 返回 null（旧口径：类表达式的变量绑定不是 static 类名）。
+ */
 function ownerFromBinding(
-  binding: { path?: { node?: Node | null } | null },
-  scope: ScopeLike,
+  index: SemanticIndex,
+  id: IndexSymbolId,
   depth: number,
 ): ReceiverOwner | null {
-  const node = binding.path?.node;
-  if (!node) return null;
-  if (node.type === "ClassDeclaration" || node.type === "ClassExpression") {
-    const id = node.id;
-    if (!id || id.type !== "Identifier") return null;
-    return { owner: { kind: "class", name: id.name }, access: "static" };
+  const sym = index.symbols.get(id);
+  if (!sym) return null;
+  if (sym.kind === "class" || sym.kind === "classExpr") {
+    return { owner: { kind: "class", name: sym.name }, access: "static" };
   }
-  if (node.type === "VariableDeclarator") {
-    const init = (node as { init?: Node | null }).init;
+  if (sym.kind === "const" || sym.kind === "let" || sym.kind === "var" || sym.kind === "loop") {
+    const decl = index.declarationInits.get(id) as
+      | (Node & { id?: Node | null; init?: Node | null })
+      | undefined;
+    const init = decl?.init;
     if (!init) return null;
-    if (init.type === "NewExpression" && init.callee.type === "Identifier") {
-      return { owner: { kind: "class", name: init.callee.name }, access: "instance" };
+    if (init.type === "NewExpression") {
+      const callee = (init as { callee?: Node | null }).callee;
+      if (callee?.type !== "Identifier") return null;
+      return { owner: { kind: "class", name: callee.name }, access: "instance" };
     }
     if (init.type === "ObjectExpression") {
-      const name = objectLiteralOwnerName(node as unknown as Node);
-      return name ? { owner: { kind: "object", name }, access: "instance" } : null;
+      // 对象字面量归属名 = 声明符的裸标识符 id（解构声明没有名字 ⇒ 不可解析）
+      const declId = decl?.id;
+      return declId?.type === "Identifier"
+        ? { owner: { kind: "object", name: declId.name }, access: "instance" }
+        : null;
     }
     if (init.type === "Identifier" && depth < 4) {
-      const alias = scope.getBinding(init.name);
-      return alias ? ownerFromBinding(alias, scope, depth + 1) : null;
+      if (init.start == null) return null;
+      const alias = index.refByOffset.get(init.start);
+      if (alias === undefined || index.symbols.get(alias)?.name !== init.name) return null;
+      return ownerFromBinding(index, alias, depth + 1);
     }
     return null;
   }
-  if (node.type === "ImportSpecifier") {
-    const imported = node.imported;
-    const name = imported.type === "Identifier" ? imported.name : String(imported.value);
-    return { owner: { kind: "class", name }, access: "any" };
-  }
-  if (node.type === "ImportDefaultSpecifier") {
-    return { owner: { kind: "class", name: "default" }, access: "any" };
-  }
-  if (node.type === "ImportNamespaceSpecifier") {
+  if (sym.kind === "import") {
+    const imp = index.imports.get(sym.name);
+    if (!imp) return null;
+    if (imp.kind === "named") return { owner: { kind: "class", name: imp.importedName }, access: "any" };
+    if (imp.kind === "default") return { owner: { kind: "class", name: "default" }, access: "any" };
     // 命名空间成员（`ns.m`）不是某个类的方法 ⇒ 归属不可解析
     return null;
   }
@@ -994,22 +663,23 @@ function ownerFromBinding(
 
 /** 成员访问的接收者归属（解析不出来 ⇒ null） */
 function resolveReceiverOwner(
+  index: SemanticIndex,
   node: Node | null | undefined,
-  scope: ScopeLike,
   thisClassName?: string | undefined,
 ): ReceiverOwner | null {
   if (!node) return null;
   if (node.type === "NewExpression") {
-    const callee = node.callee;
-    if (callee.type === "Identifier") {
+    const callee = (node as { callee?: Node | null }).callee;
+    if (callee?.type === "Identifier") {
       return { owner: { kind: "class", name: callee.name }, access: "instance" };
     }
     return null;
   }
   if (node.type === "Identifier") {
-    const binding = scope.getBinding(node.name);
-    if (!binding) return null;
-    return ownerFromBinding(binding, scope, 0);
+    if (node.start == null) return null;
+    const id = index.refByOffset.get(node.start);
+    if (id === undefined || index.symbols.get(id)?.name !== node.name) return null;
+    return ownerFromBinding(index, id, 0);
   }
   if (node.type === "ThisExpression" && thisClassName) {
     return { owner: { kind: "class", name: thisClassName }, access: "instance" };
@@ -1017,9 +687,40 @@ function resolveReceiverOwner(
   return null;
 }
 
+/** `scopeUid` 所在作用域链上最近的类名（`this.x` 的所属类；匿名 → undefined）。 */
+function enclosingClassNameOfScope(index: SemanticIndex, scopeUid: string): string | undefined {
+  for (let uid: string | undefined = scopeUid; uid !== undefined;) {
+    const scope = index.scopes.get(uid);
+    if (!scope) return undefined;
+    const block = scope.block as (Node & { id?: Node | null }) | undefined;
+    if (block && (block.type === "ClassDeclaration" || block.type === "ClassExpression")) {
+      const id = block.id;
+      return id?.type === "Identifier" ? id.name : undefined;
+    }
+    uid = scope.parentUid;
+  }
+  return undefined;
+}
+
+/** 光标 offset 处最近的类名（没有 scopeUid 的路径面用：按类块区间取最内层）。 */
+function enclosingClassNameAt(index: SemanticIndex, offset: number): string | undefined {
+  let best: { start: number; name: string | undefined } | undefined;
+  for (const scope of index.scopes.values()) {
+    const block = scope.block as (Node & { type?: string; start?: number; end?: number; id?: Node | null }) | undefined;
+    if (!block || (block.type !== "ClassDeclaration" && block.type !== "ClassExpression")) continue;
+    const start = block.start;
+    const end = block.end;
+    if (start === undefined || end === undefined || offset < start || offset >= end) continue;
+    if (best && start <= best.start) continue;
+    const id = block.id;
+    best = { start, name: id?.type === "Identifier" ? id.name : undefined };
+  }
+  return best?.name;
+}
+
 /** 文件内是否存在同名**方法**定义（class/object method / get / set / 函数值属性） */
 export function hasMethodNamed(ast: Node, name: string): boolean {
-  for (const table of collectMethodOwners(ast).values()) {
+  for (const table of ownerTablesOf(semanticIndexOf(ast)).values()) {
     if (table.methods.has(name)) return true;
   }
   return false;
@@ -1074,7 +775,8 @@ function scanMethodReferences(
   name: string,
   opts?: { owner?: MethodOwner; access?: "static" | "instance" },
 ): MethodReferenceScan {
-  const owners = collectMethodOwners(ast);
+  const index = semanticIndexOf(ast);
+  const owners = ownerTablesOf(index);
   const candidates = [...owners.values()].filter((t) => t.methods.has(name));
   // 归属范围：显式传入优先；否则「文件内只有一个同名方法归属」时用它（唯一解）
   const scope: MethodOwner | undefined =
@@ -1099,15 +801,13 @@ function scanMethodReferences(
 
   // 2) 使用位点：成员访问（接收者归属必须与定义同源）
   const conflict = hasConflictingMember(owners, name, scope);
-  const collectMemberAccess = (
-    node: { computed?: boolean; property?: Node | null; object?: Node | null },
-    scopeOfPath: ScopeLike,
-    thisClassName: string | undefined,
-  ): void => {
-    if (node.computed === true) return;
-    const prop = node.property;
-    if (!prop || prop.type !== "Identifier" || prop.name !== name) return;
-    const receiver = resolveReceiverOwner(node.object ?? null, scopeOfPath, thisClassName);
+  const collectMemberAccess = (m: MemberAccess): void => {
+    const prop = m.property;
+    const receiver = resolveReceiverOwner(
+      index,
+      m.object ?? null,
+      enclosingClassNameOfScope(index, m.scopeUid),
+    );
     if (!receiver) {
       // 接收者不可解析（形参 / 外部对象）：文件内存在「同名但不同归属」的成员时
       // 它**可能**指目标方法、也可能指那个别的归属 ⇒ 归属歧义（改名必须拒绝，
@@ -1145,21 +845,8 @@ function scanMethodReferences(
     }
     out.push({ loc: locFromNode(prop), kind: "member", owner: receiver.owner });
   };
-  try {
-    traverseFn()(ast, {
-      MemberExpression(p) {
-        const cls = p.findParent((parent) => parent.isClass());
-        const className = classNameOfNode(cls?.node ?? null);
-        collectMemberAccess(p.node, p.scope, className);
-      },
-      OptionalMemberExpression(p) {
-        const cls = p.findParent((parent) => parent.isClass());
-        const className = classNameOfNode(cls?.node ?? null);
-        collectMemberAccess(p.node, p.scope, className);
-      },
-    });
-  } catch {
-    /* partial AST */
+  for (const m of index.memberAccesses) {
+    if (m.name === name) collectMemberAccess(m);
   }
   return { hits: out, ambiguous };
 }
@@ -1226,6 +913,9 @@ export function renameTargetFromAst(
     receiver: ReceiverOwner | null;
   };
   let hit: Hit | null = null;
+  // 方法面的事实按需构建（纯绑定命中的路径不必付索引成本）
+  let index: SemanticIndex | null = null;
+  const getIndex = (): SemanticIndex => (index ??= semanticIndexOf(ast));
   try {
     traverseFn()(ast, {
       Identifier(path) {
@@ -1292,7 +982,7 @@ export function renameTargetFromAst(
             parent.key === path.node &&
             parent.computed !== true &&
             parent.shorthand !== true &&
-            isMethodLikeValue(parent.value ?? null, path.scope);
+            isMethodLikeValue(getIndex(), parent.value ?? null);
           const isMemberProp =
             parent &&
             (parent.type === "MemberExpression" ||
@@ -1326,7 +1016,12 @@ export function renameTargetFromAst(
                 ? "static"
                 : "instance"
               : undefined,
-            receiver: isMemberProp ? receiverOwnerAt(path) : null,
+            receiver: isMemberProp
+              ? receiverOwnerFromPath(
+                  getIndex(),
+                  parent as (Node & { object?: Node | null }) | null,
+                )
+              : null,
           };
           path.stop();
         }
@@ -1359,7 +1054,7 @@ export function renameTargetFromAst(
   }
   // 成员属性：接收者归属与该方法定义同源时按方法改名
   if (h.memberProp) {
-    const info = memberMethodInfo(ast, h);
+    const info = memberMethodInfo(getIndex(), h);
     if (info.owner) {
       // 成员访问的光标身份：接收者 access 判得出时即为方法身份（Bug 102）。
       const ra = h.receiver?.access;
@@ -1415,27 +1110,6 @@ export function methodTargetAt(
 // ---------------------------------------------------------------------------
 
 /**
- * babel `Binding` 的最小面（本族只用这些成员；真类型见 @babel/traverse）。
- */
-type ConflictBinding = {
-  identifier: Node;
-  scope: ConflictScope;
-  referencePaths: Array<{ node: Node; scope?: ConflictScope }>;
-  constantViolations: Array<{ node: Node; scope?: ConflictScope }>;
-};
-
-/**
- * babel `Scope` 的最小面：`hasOwnBinding`（本层独有）/ `getBinding`（链上可见）/
- * `parent`（外层）/ `block`（作用域块的源码范围来源）。
- */
-type ConflictScope = {
-  getBinding(name: string): ConflictBinding | undefined;
-  hasOwnBinding(name: string): boolean;
-  readonly parent: ConflictScope | undefined;
-  readonly block: Node;
-};
-
-/**
  * rename 新名的**作用域冲突**判定。
  *
  * Bug 750 只做了**语法层**（合法标识符 / 非保留字 / 非空）；合法的新名仍可与
@@ -1481,7 +1155,7 @@ export function renameNameConflicts(
 
 /** 方法臂：同归属内已有 `newName` 成员 ⇒ 重复成员键。 */
 function methodMemberNameConflict(ast: Node, target: RenameTarget, newName: string): boolean {
-  const owners = collectMethodOwners(ast);
+  const owners = ownerTablesOf(semanticIndexOf(ast));
   if (target.owner) {
     const table = owners.get(ownerKeyOf(target.owner));
     // 归属表没建出来（匿名 / 归属名缺席）⇒ 查不到成员面 ⇒ 不拦
@@ -1496,134 +1170,79 @@ function methodMemberNameConflict(ast: Node, target: RenameTarget, newName: stri
 
 /** 私有成员臂：目标 `#name` 的类体内已有 `#newName` ⇒ 重复私有名。 */
 function privateMemberNameConflict(ast: Node, target: RenameTarget, newName: string): boolean {
-  const bare = target.name.startsWith("#") ? target.name.slice(1) : target.name;
-  const at = target.loc.start;
-  let owner: Node | null = null;
-  try {
-    traverseFn()(ast, {
-      PrivateName(path) {
-        const id = path.node.id;
-        const loc = id?.loc;
-        if (!id?.name || !loc) return;
-        // 目标位 = 私有名里的标识符段（renameTargetFromAst 同口径）
-        if (id.name !== bare) return;
-        if (
-          loc.start.line === at.line &&
-          loc.start.column <= at.column &&
-          loc.end.column >= at.column
-        ) {
-          owner = enclosingClassNode(path);
-          path.stop();
-        }
-      },
-    });
-  } catch {
-    return false;
-  }
+  const index = semanticIndexOf(ast);
+  // 目标位 = 私有名里的标识符段（renameTargetFromAst 同口径）；所属类 = 绑定作用域
+  const hit = index.occurrences.find((o) => nodeCoversAt(o.privateName, target.loc.start));
+  const owner = hit?.symbolId === undefined ? undefined : index.symbols.get(hit.symbolId);
   if (!owner) return false;
-  for (const member of getClassMembers(owner)) {
-    const key = classMemberKey(member) as { type?: string; id?: { name?: string } } | undefined;
-    if (key?.type === "PrivateName" && key.id?.name === newName) return true;
-  }
-  return false;
+  // 类里已有同名私有成员 ⇒ 改完重复成员键
+  return index.scopeBindings.get(owner.scopeUid)?.has(`#${newName}`) === true;
 }
 
-/** 导出名臂：模块的导出名空间里已有 `newName` ⇒ 重复导出。 */
+/** 导出名臂：模块的导出槽表（归一后的导出名空间，含默认 / 再导出 / CJS）里已有 `newName` ⇒ 重复导出。 */
 function exportNameConflict(ast: Node, newName: string): boolean {
-  for (const stmt of programBody(ast)) {
-    if (stmt.type !== "ExportNamedDeclaration") continue;
-    if (stmt.declaration) {
-      for (const decl of getDeclarations(stmt.declaration as Node)) {
-        const id = getDeclaratorId(decl);
-        if (id?.name === newName) return true;
-      }
-      if (fnOrClassIdName(stmt.declaration as Node) === newName) return true;
-    }
-    for (const spec of stmt.specifiers ?? []) {
-      if (exportSpecifierExportedName(spec) === newName) return true;
-    }
-  }
-  return false;
-}
-
-/** 绑定臂：babel 作用域链上的三类冲突（见 {@link renameNameConflicts}）。 */
-function bindingNameConflict(ast: Node, target: RenameTarget, newName: string): boolean {
-  const at = target.loc.start;
-  let binding: ConflictBinding | undefined;
-  try {
-    traverseFn()(ast, {
-      Program(path) {
-        // 定位触点 → babel binding（与 collectBindingReferences 同款定位）
-        path.traverse({
-          Identifier(p) {
-            const loc = p.node.loc;
-            if (!loc) return;
-            if (
-              loc.start.line === at.line &&
-              loc.start.column <= at.column &&
-              loc.end.column >= at.column &&
-              p.node.name === target.name
-            ) {
-              if (isBindingIdentifier(p)) {
-                binding = p.scope.getBinding(target.name) as unknown as
-                  | ConflictBinding
-                  | undefined;
-              }
-              p.stop();
-            }
-          },
-        });
-        path.stop();
-      },
-    });
-  } catch {
-    return false;
-  }
-  if (!binding) {
-    // babel binding 缺席（部分语法 / 解析降级）⇒ 符号表兜底（只判同作用域重复）
-    return symbolTableScopeConflict(ast, target, newName);
-  }
-  const home = binding.scope;
-  // ① 同作用域重复声明
-  if (home.hasOwnBinding(newName)) return true;
-  // ② 内层遮蔽捕获：出现位 → 上溯到 home 之间隔着「自己声明了 newName 的层」
-  const occurrences: Array<{ scope?: ConflictScope }> = [
-    { scope: home }, // 声明位永远绑定在 home（不会被内层捕获）
-    ...binding.referencePaths,
-    ...binding.constantViolations,
-  ];
-  for (const occ of occurrences) {
-    const scope = occ.scope;
-    if (!scope) continue;
-    for (let s: ConflictScope | undefined = scope; s && s !== home; s = s.parent) {
-      if (s.hasOwnBinding(newName)) return true;
-    }
-  }
-  // ③ 外层捕获：外层 newName 绑定在目标作用域范围内**被引用**
-  //    （纯遮蔽 = 外层存在但目标域内零引用 ⇒ 允许）
-  const homeRange = scopeRangeOf({ block: home.block });
-  if (homeRange) {
-    for (let a: ConflictScope | undefined = home.parent; a; a = a.parent) {
-      if (!a.hasOwnBinding(newName)) continue;
-      const outer = a.getBinding(newName);
-      if (!outer) continue;
-      const outerUses = [...outer.referencePaths, ...outer.constantViolations];
-      for (const use of outerUses) {
-        const loc = use.node?.loc;
-        if (!loc) continue;
-        if (
-          inRange(homeRange, { line: loc.start.line, column: loc.start.column })
-        ) {
-          return true;
-        }
-      }
-    }
-  }
-  return false;
+  return semanticIndexOf(ast).exportSlotInfos.has(newName);
 }
 
 /**
- * 符号表兜底（babel binding 缺席时）：目标定义所在作用域内已有 `newName`
+ * 绑定臂：语义索引作用域链上的三类冲突（见 {@link renameNameConflicts}）。
+ * 事实全部来自索引：目标 = 光标处出现位指称的符号；home = 该符号的作用域；
+ * 「某层自己声明了 newName」= `scopeBindings`；出现位的所在层 = `scopeUid`
+ * （按文本所在的词法层记：提升的 `var` 写在块里 ⇒ 出现位在块上，绑定在函数上）。
+ */
+function bindingNameConflict(ast: Node, target: RenameTarget, newName: string): boolean {
+  const index = semanticIndexOf(ast);
+  // 定位触点 → 出现位 → 它指称的绑定（与 collectBindingReferences 同款定位）
+  const hit = index.occurrences.find(
+    (o) => o.name === target.name && nodeCoversAt(o.node, target.loc.start),
+  );
+  const home = hit?.symbolId === undefined ? undefined : index.symbols.get(hit.symbolId)?.scopeUid;
+  if (home === undefined) {
+    // 绑定缺席（全局名 / 部分语法）⇒ 符号表兜底（只判同作用域重复）
+    return symbolTableScopeConflict(ast, target, newName);
+  }
+  /** `uid` 这一层自己声明的名字表（synthetic 符号不是绑定）。 */
+  const ownNames = (uid: string) => index.scopeBindings.get(uid);
+  const parentOf = (uid: string) => index.scopes.get(uid)?.parentUid;
+  // ① 同作用域重复声明
+  if (ownNames(home)?.has(newName)) return true;
+  // ② 内层遮蔽捕获：绑定的出现位上溯到 home 之间隔着「自己声明了 newName
+  //    的层」。绑定 = home 里以目标名字登记的全部符号（重复 `var` 各占一个
+  //    符号、语义上是同一个绑定；声明位按其文本所在层参与：提升的 var 写在
+  //    块里时，那个块若声明 newName，改名就是重复声明）。
+  const shadowed = new Map<string, boolean>();
+  const isShadowed = (uid: string): boolean => {
+    if (uid === home) return false;
+    const memo = shadowed.get(uid);
+    if (memo !== undefined) return memo;
+    const parent = parentOf(uid);
+    const result = ownNames(uid)?.has(newName) === true || (parent !== undefined && isShadowed(parent));
+    shadowed.set(uid, result);
+    return result;
+  };
+  for (const o of index.occurrences) {
+    if (o.name !== target.name) continue;
+    const sym = o.symbolId === undefined ? undefined : index.symbols.get(o.symbolId);
+    if (sym?.scopeUid === home && isShadowed(o.scopeUid)) return true;
+  }
+  // ③ 外层捕获：home 的外层各作用域里以 newName 声明的绑定，在 home 的词法范围
+  //    内（home 自己或其内层作用域）有出现位（引用 / 赋值 / 写在范围内的重复
+  //    声明）⇒ 改名后它们解析到目标绑定。纯遮蔽 = 外层存在但范围内零出现 ⇒ 允许。
+  const outer: string[] = [];
+  for (let s = parentOf(home); s !== undefined; s = parentOf(s)) outer.push(s);
+  const inside = new Set([home]);
+  // scopes 按创建序（外层先于内层）登记 ⇒ 一趟即可收齐 home 的全部内层作用域
+  for (const [uid, scope] of index.scopes) {
+    if (scope.parentUid !== undefined && inside.has(scope.parentUid)) inside.add(uid);
+  }
+  return index.occurrences.some((o) => {
+    const sym = o.symbolId === undefined ? undefined : index.symbols.get(o.symbolId);
+    return sym !== undefined && sym.name === newName && outer.includes(sym.scopeUid) && inside.has(o.scopeUid);
+  });
+}
+
+/**
+ * 符号表兜底（索引解析不到目标的绑定时）：目标定义所在作用域内已有 `newName`
  * 定义 ⇒ 重复声明。作用域等值 = block 源码范围一致（buildSymbolTable 的
  * `name@行:列` 键同口径）。
  */
@@ -1756,18 +1375,14 @@ function ownerOfMethodKey(path: {
   return className ? { kind: "class", name: className } : undefined;
 }
 
-/** 成员访问的接收者归属（`k.m` → k 的归属） */
-function receiverOwnerAt(path: {
-  parent: Node | null;
-  scope: ScopeLike;
-  findParent(cb: (parent: { node: Node | null; isClass(): boolean }) => boolean): {
-    node: Node | null;
-  } | null;
-}): ReceiverOwner | null {
-  const parent = path.parent as (Node & { object?: Node | null }) | null;
-  if (!parent?.object) return null;
-  const cls = path.findParent((p) => p.isClass());
-  return resolveReceiverOwner(parent.object, path.scope, classNameOfNode(cls?.node ?? null));
+/** 成员访问的接收者归属（光标父节点是成员访问 ⇒ 解析其 object；`this` 取最近类名）。 */
+function receiverOwnerFromPath(
+  index: SemanticIndex,
+  parent: (Node & { object?: Node | null }) | null,
+): ReceiverOwner | null {
+  if (!parent?.object || parent.start == null) return null;
+  const thisClassName = enclosingClassNameAt(index, parent.start);
+  return resolveReceiverOwner(index, parent.object, thisClassName);
 }
 
 /**
@@ -1776,12 +1391,12 @@ function receiverOwnerAt(path: {
  * - known：归属是否可判定（可判定且没有同名方法 ⇒ 数据属性）
  */
 function memberMethodInfo(
-  ast: Node,
+  index: SemanticIndex,
   hit: { name: string; receiver: ReceiverOwner | null },
 ): { owner?: MethodOwner; known: boolean } {
   const r = hit.receiver;
   if (!r) return { known: false };
-  const table = collectMethodOwners(ast).get(ownerKeyOf(r.owner));
+  const table = ownerTablesOf(index).get(ownerKeyOf(r.owner));
   // BUG-187：归属表**不在本文件**（`import` 进来的类 / 外部对象）⇒ **不得**
   // 丢掉已经解析出来的归属。丢掉后 `renameTargetFromAst` 会回落「文件内唯一
   // 同名方法」的旧口径 ⇒ 改名面把**无关对象**的同名方法键一起改、同时**漏改
@@ -2067,37 +1682,27 @@ export function documentSymbols(ast: Node, source?: string): DocumentSymbolItem[
   const out: DocumentSymbolItem[] = [];
   const body = programBody(ast);
 
-  // Bug 93：说明符导出（`export { localFn as publicName }`）是模块边界导出，
-  // 但 unwrapExport 只认**内联**导出（`export function …`）⇒ 本地声明被判
-  // 非导出、公开名整体缺席。预扫描建立「本地名 → 公开名说明符」，供下方
-  // 声明标注 exported 并额外产出公开名条目（outline / 工作区搜索按公开名找）。
-  // 只处理**无 source** 的本地说明符语句（re-export 的本地名不在本文件声明）。
+  // 说明符导出（`export { localFn as publicName }`）的别名事实来自语义索引
+  // （本地导出说明符两面都记）。本地声明据「本地名 → 公开名」标注 exported，
+  // 并额外产出公开名条目（outline / 工作区搜索按公开名找）。re-export 的本地名
+  // 不在本文件声明 ⇒ 索引只登记无 source 的说明符。
   type SpecAlias = { publicName: string; specNode: Node; exportedNode: Node };
   /** 所有被说明符导出的本地名（用于把本地声明标成 exported）。 */
   const specExportedLocals = new Set<string>();
   /** 仅**有别名**的说明符（公开名 ≠ 本地名）⇒ 额外产出公开名条目。
    *  无别名 `export { plain }` 的公开名就是 plain，本地条目已覆盖 ⇒ 不重复。 */
   const specAliases = new Map<string, SpecAlias[]>();
-  for (const stmt of body) {
-    if (stmt.type !== "ExportNamedDeclaration" || stmt.declaration || stmt.source) continue;
-    for (const spec of stmt.specifiers ?? []) {
-      if (spec.type !== "ExportSpecifier") continue;
-      const localNode = spec.local as Node & { name?: string; value?: unknown };
-      const localName =
-        localNode?.type === "Identifier"
-          ? localNode.name
-          : localNode?.type === "StringLiteral"
-            ? String(localNode.value)
-            : undefined;
-      const exported = exportSpecifierExportedName(spec);
-      if (!localName || exported === undefined) continue;
-      specExportedLocals.add(localName);
-      const publicName = String(exported);
-      if (publicName === localName) continue;
-      const arr = specAliases.get(localName) ?? [];
-      arr.push({ publicName, specNode: spec, exportedNode: spec.exported as Node });
-      specAliases.set(localName, arr);
-    }
+  for (const spec of semanticIndexOf(ast).exportSpecifiers) {
+    if (spec.scopeUid !== "m") continue;
+    specExportedLocals.add(spec.local);
+    if (spec.exportedName === spec.local) continue;
+    const arr = specAliases.get(spec.local) ?? [];
+    arr.push({
+      publicName: spec.exportedName,
+      specNode: spec.node,
+      exportedNode: spec.exportedNode,
+    });
+    specAliases.set(spec.local, arr);
   }
   const isSpecExported = (name: string): boolean => specExportedLocals.has(name);
   const emitSpecExports = (
@@ -3034,27 +2639,11 @@ function namespaceMemberReferences(
 ): SourceLocation[] {
   const out: SourceLocation[] = [];
   if (!namespaceName) return out;
-  const collect = (node: Node): void => {
-    const m = node as Node & { object?: Node; property?: Node; computed?: boolean };
-    if (m.computed === true) return;
-    const obj = m.object;
-    const prop = m.property;
-    if (!obj || obj.type !== "Identifier" || obj.name !== namespaceName) return;
-    if (!prop || prop.type !== "Identifier") return;
-    if (!exportNames.includes(prop.name)) return;
-    out.push(locFromNode(prop));
-  };
-  try {
-    traverseFn()(ast, {
-      MemberExpression(p) {
-        collect(p.node);
-      },
-      OptionalMemberExpression(p) {
-        collect(p.node);
-      },
-    });
-  } catch {
-    /* partial AST */
+  for (const m of semanticIndexOf(ast).memberAccesses) {
+    // 裸 `ns` 的出现在索引里是引用位，不是成员访问 ⇒ 这里只收 `ns.<exportName>`
+    if (m.objectName !== namespaceName) continue;
+    if (!exportNames.includes(m.name)) continue;
+    out.push(locFromNode(m.property));
   }
   return out;
 }
@@ -3277,37 +2866,8 @@ export function isMemberAccessAt(
   line: number,
   column: number,
 ): boolean {
-  let hit = false;
-  try {
-    traverseFn()(ast, {
-      Identifier(path) {
-        const loc = path.node.loc;
-        if (!loc) return;
-        if (
-          loc.start.line === line &&
-          loc.start.column <= column &&
-          loc.end.column >= column
-        ) {
-          const parent = path.parent as
-            | (Node & { type: string; property?: Node; computed?: boolean })
-            | null;
-          if (
-            parent &&
-            (parent.type === "MemberExpression" ||
-              parent.type === "OptionalMemberExpression") &&
-            parent.property === path.node &&
-            parent.computed !== true
-          ) {
-            hit = true;
-          }
-          path.stop();
-        }
-      },
-    });
-  } catch {
-    /* partial AST */
-  }
-  return hit;
+  const index = semanticIndexOf(ast);
+  return index.memberAccesses.some((m) => nodeCoversAt(m.property, { line, column }));
 }
 
 /**

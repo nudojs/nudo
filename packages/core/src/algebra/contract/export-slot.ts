@@ -1,5 +1,5 @@
 /**
- * 导出槽解析（Bug 489 / 995）：本地普查名 → 模块导出槽。
+ * 导出槽解析（Bug 489 / 995）：本地入口名 → 模块导出槽。
  *
  * ESM / CJS 语义里，**导出槽**（export name）与源码里的**本地名**不是一回事：
  *
@@ -14,11 +14,13 @@
  * 本模块只做**解析**（本地名 → 该怎么调）：不碰求值引擎，不改导出表形状
  * （导出表是产品面契约：dts / schema / emit 都按它渲染）。
  *
- * 口径与 service 面的普查一致（`packages/service/src/analyzer-ast.ts` 的
- * `assignedName`：普查名 = 本地名，导出槽 = default / 对象成员键）。
+ * 入口名与 CJS 对象成员键的事实都来自语义索引（入口表 / `cjsObjectExportMembers`）；
+ * service 面的 `collectTopLevelFunctions` 是同一入口表的投影 ⇒ 两侧的入口名
+ * 必然一致，这里不需要再对口径。
  */
 
 import type { File } from "@babel/types";
+import { buildSemanticIndex } from "../scan/semantic-index.ts";
 
 /** AST 产物（`parseSource` / `@babel/parser` 两种产物同形——都带 program.body） */
 type AstFileLike = { program: { body: readonly unknown[] } };
@@ -47,20 +49,6 @@ const identName = (n: unknown): string | undefined => {
   return undefined;
 };
 
-/** 对象成员键（`{ f: … }` → "f"；`{ 1: … }` → "1"；计算键 → undefined） */
-const memberKeyName = (member: NodeLike): string | undefined => {
-  const key = member.key as NodeLike | undefined;
-  if (!key) return undefined;
-  if (key.type === "Identifier" && typeof key.name === "string") return key.name;
-  if (
-    (key.type === "StringLiteral" || key.type === "NumericLiteral") &&
-    (typeof key.value === "string" || typeof key.value === "number")
-  ) {
-    return String(key.value);
-  }
-  return undefined;
-};
-
 /** `module.exports` / `exports` 赋值目标 → true */
 const isExportsTarget = (left: NodeLike | undefined): boolean => {
   if (!left) return false;
@@ -78,7 +66,7 @@ const isExportsTarget = (left: NodeLike | undefined): boolean => {
  * - `defaultLocalNameOf(file)`：具名 default 导出的本地名
  *   （`export default function f` / `export default f`）；
  * - `cjsMemberSlotsOf(file)`：CJS 对象字面量导出（`module.exports = { … }`）
- *   的「普查名 → 成员键」表。
+ *   的「入口名 → 成员键」表。
  */
 function defaultLocalNameOf(file: AstFileLike): string | undefined {
   for (const stmt of file.program.body as NodeLike[]) {
@@ -114,8 +102,8 @@ function defaultLocalNameOf(file: AstFileLike): string | undefined {
  * Bug 89：`export { local as public }` 的**别名说明符** → 导出名。
  *
  * `runTranspiled` 的导出表只含**导出名**（`class C{}; export {C as Other}`
- * ⇒ keys = ["Other"]），而 `listTopFunctions` / `listClassEntryNames` 的普查
- * 名是**本地名** `C` ⇒ `resolveExportSlotCall("C")` 三条分支全落空 ⇒ 类值 /
+ * ⇒ keys = ["Other"]），而入口表的入口名是**本地名** `C` ⇒
+ * `resolveExportSlotCall("C")` 三条分支全落空 ⇒ 类值 /
  * 函数体取不到 ⇒ 构造器必抛零 L2、签名塌 unknown。别名说明符是这两侧的
  * 唯一一跳，必须补上（含 `as default` ⇒ 导出名 "default"）。
  *
@@ -135,10 +123,10 @@ function aliasExportNameOf(file: AstFileLike, localName: string): string | undef
 }
 
 /**
- * Bug 6：`module.exports = function inner() { … }` 的普查名 / 指令绑定名是
+ * Bug 6：`module.exports = function inner() { … }` 的入口名 / 指令绑定名是
  * **内层 id** `inner`（与 directive-scan / Bug 428 同口径），而求值导出表只按
  * `"default"` 槽登记 ⇒ 本地名 → default 槽的一跳。匿名函数表达式没有内层 id
- * （普查名直接是 "default"，第一步精确命中），故这里只认具名形态。
+ * （入口名直接是 "default"，第一步精确命中），故这里只认具名形态。
  */
 function cjsDefaultInnerNameOf(file: AstFileLike): string | undefined {
   for (const stmt of file.program.body as NodeLike[]) {
@@ -157,24 +145,11 @@ function cjsDefaultInnerNameOf(file: AstFileLike): string | undefined {
 }
 
 /**
- * CJS 对象字面量导出：`module.exports = { … }` / `exports = { … }`。
- *
- * 返回「普查名 → 导出槽（成员键）」表。**普查名口径 = 成员键**——与
- * `listTopFunctions` 的 CJS 分支**同源**（`scan-top-functions.ts`：
- * `pushFnFromInit(keyName, …)` ⇒ `fallbackName ?? r.id?.name` ⇒ 成员键优先）。
- *
- * ⚠ **不得**用具名函数表达式的内层 id（`fnId ?? key`）：内层 id 不是导出槽名
- * （`{ greet: function inner() {} }` 的导出槽是 `greet`）⇒ 普查名 `greet` 在表里
- * 查不到 ⇒ 侧车契约整个不绑定（L1 闸门**假绿**）+ 签名退成 `unknown`；且内层 id
- * 会与别的成员键**碰撞**（`{ a: function b(){}, b: () => … }` ⇒ 映射串成
- * `b -> a`）。成员键是导出面的唯一口径 ⇒ 映射**只用成员键**（Bug 1128）。
- */
-/**
  * BUG-002：CJS **成员赋值**导出口 `exports.<slot> = <localFn>` /
  * `module.exports.<slot> = <localFn>` / `exports['<slot>'] = <localFn>`。
  *
  * 旧映射只认精确同名、ESM 别名、`module.exports = {…}` 对象成员与 CJS
- * 单导出内层 id ⇒ 「槽名 ≠ 本地名」的成员赋值整条落空，普查名 `boom`
+ * 单导出内层 id ⇒ 「槽名 ≠ 本地名」的成员赋值整条落空，入口名 `boom`
  * 在导出表里查不到 ⇒ L2 入口求值缺位 ⇒ 必抛函数长期假绿。
  */
 function cjsMemberAssignmentSlotOf(file: AstFileLike, localName: string): string | undefined {
@@ -204,7 +179,7 @@ function cjsMemberAssignmentSlotOf(file: AstFileLike, localName: string): string
 
 /**
  * BUG-023：CJS 单导出指向**本地声明标识符**（`module.exports = C`）。
- * 导出表只有 default 槽，而普查名 / 类名是 `C` ⇒ 类值 Abs 取不到 ⇒
+ * 导出表只有 default 槽，而入口名 / 类名是 `C` ⇒ 类值 Abs 取不到 ⇒
  * 构造器与实例方法在 L2 完全不可见。与具名函数表达式内层 id（Bug 6）不同，
  * 这里是顶层已有的本地绑定。
  */
@@ -220,25 +195,24 @@ function cjsDefaultLocalTargetOf(file: AstFileLike): string | undefined {
   return undefined;
 }
 
+/**
+ * CJS 对象字面量导出：顶层表达式语句 `module.exports = { … }`。
+ *
+ * 返回「入口名 → 导出槽（成员键）」表。成员键只有一个来源：语义索引的
+ * `cjsObjectExportMembers`（spread 展开后 last-wins 的最终可调用成员，含 const
+ * 计算键 / 无表达式的模板字面量键）——与入口表登记这些成员是同一判据，但
+ * **不受入口表按名去重的影响**：`function greet(){}; module.exports = { greet }`
+ * 的入口表里只有函数 greet 一项，这里仍有 greet → greet。
+ *
+ * ⚠ **不得**用具名函数表达式的内层 id（`fnId ?? key`）：内层 id 不是导出槽名
+ * （`{ greet: function inner() {} }` 的导出槽是 `greet`）⇒ 入口名 `greet` 在表里
+ * 查不到 ⇒ 侧车契约整个不绑定（L1 闸门**假绿**）+ 签名退成 `unknown`；且内层 id
+ * 会与别的成员键**碰撞**（`{ a: function b(){}, b: () => … }` ⇒ 映射串成
+ * `b -> a`）。成员键是导出面的唯一口径 ⇒ 映射**只用成员键**（Bug 1128）。
+ */
 function cjsMemberSlotsOf(file: AstFileLike): Map<string, string> {
   const out = new Map<string, string>();
-  for (const stmt of file.program.body as NodeLike[]) {
-    if (stmt.type !== "ExpressionStatement") continue;
-    const expr = stmt.expression as NodeLike | undefined;
-    if (!expr || expr.type !== "AssignmentExpression" || expr.operator !== "=") continue;
-    if (!isExportsTarget(expr.left as NodeLike | undefined)) continue;
-    const right = expr.right as NodeLike | undefined;
-    if (!right || right.type !== "ObjectExpression") continue;
-    for (const member of (right.properties as NodeLike[] | undefined) ?? []) {
-      if (member.type !== "ObjectProperty" && member.type !== "Property" && member.type !== "ObjectMethod") {
-        continue;
-      }
-      const key = memberKeyName(member);
-      if (!key) continue;
-      // 普查名 = **成员键**（对象方法 / 属性 / 具名函数表达式一律同口径）
-      if (!out.has(key)) out.set(key, key);
-    }
-  }
+  for (const key of buildSemanticIndex(file as File).cjsObjectExportMembers) out.set(key, key);
   return out;
 }
 
@@ -251,7 +225,7 @@ function cjsMemberSlotsOf(file: AstFileLike): Map<string, string> {
  * 3. 本地名是 CJS 对象字面量导出的成员 → `cjs-member`（Bug 995）。
  *
  * @param file 被分析文件的 AST（同一棵 parse 产物）
- * @param fnName 本地普查名（函数名 / 成员名）
+ * @param fnName 本地入口名（函数名 / 成员名）
  * @param evalRun B run 的导出表（键 = 导出槽名）
  */
 export function resolveExportSlotCall(
@@ -261,7 +235,7 @@ export function resolveExportSlotCall(
 ): ExportSlotCall | undefined {
   if (Object.hasOwn(evalRun, fnName)) return { kind: "named", key: fnName };
   // Bug 89：别名说明符 `export { local as public }` / `as default` —— 导出表
-  // 的键是**导出名**，普查名是**本地名** ⇒ 按别名把本地名映射到导出槽。
+  // 的键是**导出名**，入口名是**本地名** ⇒ 按别名把本地名映射到导出槽。
   // 放在精确命中之后、default 兜底之前（兜底不得吃掉精确命中）。
   const alias = aliasExportNameOf(file, fnName);
   if (alias !== undefined && Object.hasOwn(evalRun, alias)) {

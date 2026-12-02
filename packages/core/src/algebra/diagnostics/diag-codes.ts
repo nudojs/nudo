@@ -51,6 +51,14 @@ export const DIAG = {
    */
   moduleThrow: "nudo:module-throw",
   noSignature: "nudo:no-signature",
+  /**
+   * 导出可达对象 / 类上**键不能静态定名**的可调用成员（`{ [k]: fn }` /
+   * `exports[k] = fn` / `class C { [k]() {} }`）：入口表按名登记 ⇒ 它没有
+   * 入口名、不在入口表里（没有签名、不做 L2 may-throw 检查）。info，非门禁
+   * 失败——它只陈述「这个成员没被分析」。不是 `nudo:no-signature`：那个码
+   * 承诺的 L2 入口回退在这里不存在（根本没有入口）。
+   */
+  unnamedEntry: "nudo:unnamed-entry",
   // --- 求值精度 / 截断归因 ---
   builtinUnknown: "nudo:builtin-unknown",
   /**
@@ -67,6 +75,17 @@ export const DIAG = {
   promiseMicroError: "nudo:promise-micro-error",
   promiseMicroTruncated: "nudo:promise-micro-truncated",
   recursionTruncated: "nudo:recursion-truncated",
+  /**
+   * 类型注解里的具名类型展开到界（递归类型的层数上限 / 展开的深度与规模预算）：
+   * 截断处的声明域显式放宽为 any。不是调用截断——`@nudo:budget` 抬不动。
+   */
+  typeExpansionTruncated: "nudo:type-expansion-truncated",
+  /**
+   * 单个值域的联合（可能值集合）超过宽度上限（MAX_UNION_WIDTH）：整个联合
+   * 放宽为 unknown#opaque。fork / 调用 / 循环预算管的是「展开多少次」，这个
+   * 管「一个值能有多宽」——不是 `@nudo:budget` 能抬的。
+   */
+  unionTruncated: "nudo:union-truncated",
   unknownInference: "nudo:unknown-inference",
   /** 形参/返回注解有源码文本，但解析器无法映射成 Abs（回落 any）。 */
   annotationUnresolved: "nudo:annotation-unresolved",

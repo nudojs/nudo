@@ -47,7 +47,8 @@ import { joinAbs, setProtoAbs, canonicalArrayIndex, getSlot, propertyKeyOf } fro
 import { NudoThrow } from "../exec/nudo-throw.ts";
 import { errorTypeAbs, recordMayThrow } from "../exec/may-throw.ts";
 import { isNullishLitAbs } from "../surface.ts";
-import { boolPrim } from "./shared.ts";
+import { boolPrim, str } from "./shared.ts";
+import { markDomainShared } from "../len-sharing.ts";
 import { evalObjectMethod } from "./object.ts";
 import { markExtState, extStateOf, getPropFlags, migrateInvariants } from "./invariants.ts";
 import { protoChangeAllowed } from "./object/methods.ts";
@@ -609,6 +610,9 @@ export function evalReflectMethod(method: string, args: Abs[]): Abs | undefined 
           ];
           return abs({ k: "tuple", elements }, undefined, undefined, "exact");
         }
+      } else if (t0.shape.k === "tuple" && t0.shape.rest !== undefined) {
+        // rest 元组：尾段下标未知 ⇒ 字符串键域（数组自有键恒字符串）
+        return abs({ k: "arr", element: str("path") }, undefined, undefined, "partial");
       } else if (t0.shape.k === "tuple") {
         const holes = (t0.shape as { holes?: number[] }).holes ?? [];
         const names = t0.shape.elements
@@ -839,7 +843,9 @@ export function evalReflectMethod(method: string, args: Abs[]): Abs | undefined 
         let replay = false;
         if (list && (list.shape.k === "tuple" || list.shape.k === "arr")) {
           if (list.shape.k === "tuple") {
+            // rest 元组：尾段并作单代表元（arr 口径）
             expanded.push(...(list.shape as { elements: Abs[] }).elements);
+            if (list.shape.rest !== undefined) expanded.push(markDomainShared(list.shape.rest));
           } else {
             expanded.push((list.shape as { element: Abs }).element);
           }

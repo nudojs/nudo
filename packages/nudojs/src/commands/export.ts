@@ -287,7 +287,9 @@ async function runExport(
   // 模块面（导出名 / 类 / 再导出）：**早于**空函数早退组装 —— 纯 barrel
   // （`export { x } from "./y.js"`，本文件无函数）也要出模块面产物；早退在
   // 模块面组装之前 ⇒ 再导出被整个丢掉（BUG-033）。
-  const dtsSurface = dtsModuleSurface(source);
+  // 带上文件路径：注解里裸引用的**导入**泛型是否缺必填类型实参，要到被导入
+  // 模块的声明处看（`importedSurfaceOf`，只走相对说明符、一跳）。
+  const dtsSurface = dtsModuleSurface(source, filePath);
 
   /**
    * BUG-051 续修：本模块里**遮蔽了同名全局构造器**的用户绑定（`class Date` /
@@ -328,7 +330,12 @@ async function runExport(
     (local) => local !== "" && dtsSurface.values.has(local),
   );
   const hasClassSurface = dtsSurface.classes.size > 0;
-  const hasNamespaceSurface = (dtsSurface.namespaces?.size ?? 0) > 0;
+  // 「有可发射的 namespace」只算**导出的**：未导出的 namespace 只在被引用时
+  // 补模块局部声明（引用方已在别的面里），ambient 的原文已镜像进类型声明。
+  const hasNamespaceSurface = [...dtsSurface.exportBindings.values()].some((local) => {
+    const ns = dtsSurface.namespaces?.get(local);
+    return ns !== undefined && ns.ambient !== true;
+  });
   const hasTypeDeclarations = (dtsSurface.typeDeclarations?.length ?? 0) > 0;
   const hasModuleSurface =
     wantsDtsFace &&

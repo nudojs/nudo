@@ -96,7 +96,7 @@ import { NudoThrow } from "../../exec/nudo-throw.ts";
 import { errorTypeAbs, recordMayThrow } from "../../exec/may-throw.ts";
 import { $call } from "../../exec/call.ts";
 import { $objAccessor, migrateAccessors, lookupObjAccessor, accessorTable } from "../../accessors.ts";
-import { boolPrim, TYPED_ARRAY_ELEMENT } from "../shared.ts";
+import { boolPrim, TYPED_ARRAY_ELEMENT, numPrim } from "../shared.ts";
 import {
   type PropFlags,
   getPropFlags,
@@ -139,6 +139,8 @@ function classInstanceSourceKeys(src: Abs, inner: Abs): string[] {
 export function assignSourceSlots(src: Abs): Record<string, { value: Abs }> | undefined {
   const s = src.shape;
   if (s.k === "tuple") {
+    // rest 元组：尾段键未知 ⇒ 键集不可判
+    if (s.rest !== undefined) return undefined;
     const holes = s.holes ?? [];
     const slots: Record<string, { value: Abs }> = {};
     for (let i = 0; i < s.elements.length; i++) {
@@ -420,11 +422,21 @@ function currentPropDesc(a0: Abs, key: string): CurrentPropDesc {
     const isLen = key === "length";
     const inRange =
       idx !== undefined && idx < sh.elements.length && !holes.includes(idx);
+    // rest 元组：下标 ≥ 前缀长度的属性可能在场（尾段长度未知）——按「在场 +
+    // 默认标志」推导：对可配置可写在场属性合法的重定义对缺席属性同样合法，
+    // 反之不然 ⇒ exists 为真才是 sound 上界
+    const maybeHere = sh.rest !== undefined && idx !== undefined && idx >= sh.elements.length;
     const f = getPropFlags(a0)?.get(key);
     return {
-      exists: isLen || inRange,
+      exists: isLen || inRange || maybeHere,
       isAccessor: false,
-      value: isLen ? numLit(sh.elements.length) : inRange ? sh.elements[idx!] : undefined,
+      value: isLen
+        ? sh.rest !== undefined
+          ? numPrim("partial")
+          : numLit(sh.elements.length)
+        : inRange
+          ? sh.elements[idx]!
+          : undefined,
       writable: f?.writable ?? true,
       enumerable: f?.enumerable ?? (isLen ? false : true),
       configurable: f?.configurable ?? (isLen ? false : true),
@@ -769,14 +781,24 @@ function applyPropertyDescriptorCore(
         const joined = sh.elements.length
           ? sh.elements.reduce((x, y) => joinAbs(x, y))
           : unknown;
-        const next = abs({ k: "arr", element: joinAbs(joined, undefAbs()) }, undefined, undefined, "partial");
+        const next = abs(
+          { k: "arr", element: joinAbs(joinAbs(joined, sh.rest ?? unknown), undefAbs()) },
+          undefined,
+          undefined,
+          "partial",
+        );
         migrateInvariants(t, next);
         return next;
       }
       const els = sh.elements.slice(0, v);
-      while (els.length < v) els.push(undefAbs());
+      while (els.length < v) {
+        // rest 元组：增长段的原位元素可能是尾段元素（非 hole）
+        els.push(sh.rest !== undefined ? joinAbs(sh.rest, undefAbs()) : undefAbs());
+      }
       const holes: number[] = [];
-      for (let h = sh.elements.length; h < v; h++) holes.push(h);
+      for (let h = sh.elements.length; h < v; h++) {
+        if (sh.rest === undefined) holes.push(h);
+      }
       const next = abs(
         { k: "tuple", elements: els, holes: holes.length > 0 ? holes : undefined },
         undefined,
@@ -794,25 +816,44 @@ function applyPropertyDescriptorCore(
       return t;
     }
     const existsHere = idx < sh.elements.length && !sh.holes?.includes(idx);
-    // 不可扩展语义：新下标（≥ length 或 hole 位）→ TypeError
-    // （重定义失败——Reflect 口径返 false 不抛）
-    if ((st === "sealed" || st === "nonext") && !existsHere) {
+    // rest 元组：下标 ≥ 前缀长度的属性可能在场（尾段长度未知）
+    const maybeHere = sh.rest !== undefined && idx >= sh.elements.length;
+    if (maybeHere) {
+      // 完整性门：在场（可重定义）与缺席（新键）两臂都可能——sealed /
+      // nonextensible 的新下标、frozen 的非身份重定义 ⇒ 可能 TypeError
+      if (st === "frozen") {
+        if (accessorPresent) return reject();
+        recordMayThrow({
+          kind: "TypeError",
+          cause: "redefining a tail index of a frozen rest tuple may throw",
+        });
+      } else if (st === "sealed" || st === "nonext") {
+        recordMayThrow({
+          kind: "TypeError",
+          cause: "defining an index past the prefix of a sealed rest tuple may throw",
+        });
+      }
+    } else if ((st === "sealed" || st === "nonext") && !existsHere) {
+      // 不可扩展语义：新下标（≥ length 或 hole 位）→ TypeError
+      // （重定义失败——Reflect 口径返 false 不抛）
       return reject();
-    }
-    if (st === "frozen") {
+    } else if (st === "frozen") {
       if (accessorPresent || !frozenIdentical()) {
         return reject();
       }
       return t;
     }
-    if (idx >= 4294967295 || idx + 1 > TUPLE_MATERIALIZE_CAP || (sh.rest !== undefined && idx >= sh.elements.length)) {
+    if (idx >= 4294967295 || idx + 1 > TUPLE_MATERIALIZE_CAP || maybeHere) {
       // 非规范下标 / 巨大合法下标（原生稀疏数组）/ rest 尾覆盖域：不物化，
-      // 降 arr（读/keys/in 保守）
+      // 降 arr（读/keys/in 保守；元素域含尾域）
       const joined = sh.elements.length
         ? sh.elements.reduce((x, y) => joinAbs(x, y))
         : unknown;
       const next = abs(
-        { k: "arr", element: joinAbs(joinAbs(joined, undefAbs()), valueAbs ?? unknown) },
+        {
+          k: "arr",
+          element: joinAbs(joinAbs(joinAbs(joined, sh.rest ?? unknown), undefAbs()), valueAbs ?? unknown),
+        },
         undefined,
         undefined,
         "partial",
@@ -1897,7 +1938,7 @@ export function performObjectAssign(args: Abs[]): Abs {
       } else if (acc.shape.k === "tuple") {
         const els = acc.shape.elements;
         const joined = els.length ? els.reduce((x, y) => joinAbs(x, y)) : str();
-        acc.shape = { k: "arr", element: joinAbs(joined, str()) };
+        acc.shape = { k: "arr", element: joinAbs(joinAbs(joined, acc.shape.rest ?? unknown), str()) };
         acc.conf = "partial";
         clearStaleTermPred(acc);
       }
@@ -1967,6 +2008,8 @@ export function proxyTargetOwnStringKeys(target: Abs): string[] | undefined {
     );
   }
   if (target.shape.k === "tuple") {
+    // rest 元组：尾段键未知 ⇒ 键集不可判
+    if (target.shape.rest !== undefined) return undefined;
     const holes = (target.shape as { holes?: number[] }).holes ?? [];
     const names = target.shape.elements
       .map((_, i) => i)
@@ -1994,6 +2037,8 @@ export function proxyTargetEnumerableStringKeys(target: Abs): string[] | undefin
     );
   }
   if (target.shape.k === "tuple") {
+    // rest 元组：尾段键未知 ⇒ 键集不可判
+    if (target.shape.rest !== undefined) return undefined;
     const holes = (target.shape as { holes?: number[] }).holes ?? [];
     return target.shape.elements
       .map((_, i) => i)
@@ -2085,7 +2130,7 @@ export function proxyOwnKeysTrapKeys(o: Abs): ProxyOwnKeysOutcome {
   if (r.shape.k === "prim" || isNullishLitAbs(r)) {
     throw new NudoThrow(errorTypeAbs("TypeError"));
   }
-  if (r.shape.k === "tuple") {
+  if (r.shape.k === "tuple" && r.shape.rest === undefined) {
     const keys = (r.shape as { elements: Abs[] }).elements;
     enforceProxyOwnKeysInvariant(parts.target, keys);
     return { k: "keys", keys, target: parts.target };

@@ -274,7 +274,8 @@ function taLengthSlotLit(recv: Abs): number | undefined {
  */
 function taSetSourceLength(src: Abs): number | undefined {
   const k = src.shape.k;
-  if (k === "tuple") return (src.shape as { elements: Abs[] }).elements.length;
+  // rest 尾段长度不可判（越界档落 may）
+  if (k === "tuple") return src.shape.rest === undefined ? src.shape.elements.length : undefined;
   if (k === "prim") {
     if ((src.shape as { type?: string }).type === "string") {
       const v = litValue(src);

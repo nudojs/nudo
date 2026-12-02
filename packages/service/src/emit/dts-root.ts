@@ -194,19 +194,6 @@ export function generateDts(result: AnalysisResult): string {
  */
 
 
-/**
- * Bug 44：字段的类型注解只有**引用都在产物里可解析**时才放行。
- * 私有类型名（`Hidden` / 未导入名）落进 .d.ts 会 TS2304 ⇒ 回落 `unknown`
- * （与模块级注解的安全降级同口径）。
- */
-
-
-/**
- * BUG-130：模块级值声明注解的放行判据（与形参 / 字段同口径）。
- * 引用到产物里不可解析的类型名 ⇒ 不采用（回落观测），并点名首个不可解析名。
- */
-
-
 /** Bug 88：类体 `TSIndexSignature` → ambient 声明文本（`[key: string]: …;`）。 */
 
 
@@ -217,14 +204,6 @@ export function generateDts(result: AnalysisResult): string {
  * 合并后发射侧只发 `overloads`（= 源码声明集），**不发实现签名**：实现的
  * 形参注解通常是 `any`，混进重载集就是额外 catch-all 重载（消费方传入 tsc
  * 会拒绝的实参也编译通过）。
- */
-
-
-/**
- * 类声明面扫描（实例方法 / 静态方法 / 构造器形参 / 类型形参 / 超类）。
- *
- * `isResolvable` = 「该名字在产物里可解析」判据（本地类 / import / TS 全局名）：
- * 只有可解析的超类名才进产物（`extends Unknown` 会产出 TS2304）。
  */
 
 

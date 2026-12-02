@@ -12,7 +12,8 @@
 import { describe, it, expect } from "vitest";
 import { absShapeForTsTypeText } from "../contract/ts-type-shape.ts";
 import { formatShape } from "../format/format.ts";
-import { abs } from "../abs.ts";
+import { abs, num, type Abs } from "../abs.ts";
+import { checkSource, pTrue } from "../index.ts";
 import { call } from "./eval-helpers.ts";
 
 const shaped = (text: string): string => {
@@ -60,5 +61,115 @@ describe("TS rest 元组的 Shape 播种", () => {
     );
     // 位置维度保留 ⇒ t[0] 恒 string（旧 arr 并集会给 string | number）。
     expect(r.result.shape).toMatchObject({ k: "prim", type: "string" });
+  });
+
+  it("变长位打头 / 居中：其后的位置不再确定 ⇒ 并入元素域（Abs 元组形状只有尾随 rest）", () => {
+    // `[...string[], number]` 的精确域是「任意条 string 后恰好一条 number」。
+    // Abs 的 tuple 形状（`{ elements, rest }`）只表达「定长前缀 + 尾随变长」，
+    // 没有前导变长位 / 定长后缀槽 ⇒ 精确域不可表达；最紧的可靠放宽是与 arr
+    // 同域的元素并集。TS 自己对这些读位也给并集（`t[0]` / `t[1]` /
+    // `t[t.length - 1]` 均 `string | number`，`length` 为 number）。
+    expect(absShapeForTsTypeText("[...string[], number]")).toMatchObject({
+      k: "arr",
+      element: {
+        shape: {
+          k: "sum",
+          members: [{ shape: { k: "prim", type: "number" } }, { shape: { k: "prim", type: "string" } }],
+        },
+      },
+    });
+    expect(shaped("[...string[], number]")).toBe("(number | string)[]");
+    expect(shaped("[...string[], number, ...boolean[]]")).toBe("(number | string | boolean)[]");
+    // 变长位之前的定长位保住；之后的成员并入 rest 元素域
+    expect(shaped("[number, ...string[], boolean]")).toBe("[number, ...(boolean | string)[]]");
+
+    // 读位与 TS 同款并集（不是 any / unknown，也不是越界 undefined）
+    const lead = absShapeForTsTypeText("[...string[], number]");
+    if (!lead) throw new Error("unmapped leading-rest tuple");
+    const r = call(
+      `export function read(t) { return [t[0], t[1], t[t.length - 1], t.length]; }`,
+      "read",
+      [abs(lead, undefined, undefined, "path")],
+    );
+    const items = (r.result.shape as { elements: Abs[] }).elements;
+    expect(items.slice(0, 3).map((a) => formatShape(a))).toEqual([
+      "number | string",
+      "number | string",
+      "number | string | undefined",
+    ]);
+    expect(items[3]!.shape).toMatchObject({ k: "prim", type: "number" });
+  });
+});
+
+describe("rest 元组读面：尾随位并入尾域（`[number, ...string[]]` 的 `t[1]` 不再折 exact undefined）", () => {
+  // 固定前缀必在；前缀之后的位置是「尾元素或不存在」⇒ `R | undefined`。
+  // 旧读面按 elements.length 截断 ⇒ `t[1]` 折 exact undefined ⇒ `t[1].length`
+  // 假报 L2 定抛（原生 `len([1, "a"])` 得 1）。
+  const tail = (): Abs =>
+    abs(absShapeForTsTypeText("[number, ...string[]]")!, undefined, undefined, "path");
+  const fixed = (): Abs =>
+    abs(absShapeForTsTypeText("[number, string]")!, undefined, undefined, "path");
+  const at = (recv: () => Abs, body: string, fn = "f"): string =>
+    formatShape(call(`export function ${fn}(t) { ${body} }`, fn, [recv()]).result);
+
+  it("下标读：前缀位精确、尾随位 `string | undefined`、长度相对 / 抽象下标并上前缀与 undefined", () => {
+    expect(at(tail, "return t[0];")).toBe("number");
+    expect(at(tail, "return t[1];")).toBe("string | undefined");
+    expect(at(tail, "return t[5];")).toBe("string | undefined");
+    expect(at(tail, "return t[t.length - 1];")).toBe("number | string | undefined");
+    expect(at(tail, "const s = t[1]; if (s !== undefined) return s.length; return 0;")).toBe(
+      "number | 0",
+    );
+    expect(at(tail, "return t[1]?.length;")).toBe("undefined | number");
+    const r = call(`export function f(t, i) { return t[i]; }`, "f", [tail(), num()]);
+    expect(formatShape(r.result)).toBe("number | string | undefined");
+  });
+
+  it("守卫读：`if (t.length > 1)` 真臂里位置 1 必在 ⇒ `t[1]` 精确为 string（不再可能缺席）", () => {
+    expect(at(tail, "if (t.length > 1) return t[1]; return 0;")).toBe("string | 0");
+    expect(at(tail, "if (t.length > 1) return t[1].length; return 0;")).toBe("number | 0");
+    expect(at(tail, "if (t.length === 1) return t[1]; return 0;")).toBe("undefined | 0");
+  });
+
+  it("spread / map 保形（前缀逐位 + 尾域）；slice / at / 解构 / 尾解构按同一规则", () => {
+    expect(at(tail, "return [...t];")).toBe("[number, ...string[]]");
+    expect(at(tail, "return t.map(x => x);")).toBe("[number, ...string[]]");
+    expect(at(tail, "return t.slice(1);")).toBe("string[]");
+    expect(at(tail, "return t.slice(0, 1);")).toBe("[number]");
+    expect(at(tail, "return t.at(-1);")).toBe("number | string | undefined");
+    expect(at(tail, "return t.at(1);")).toBe("string | undefined");
+    expect(at(tail, "const [a, b] = t; return b;")).toBe("string | undefined");
+    expect(at(tail, "const [a, ...r] = t; return r;")).toBe("string[]");
+    expect(at(tail, "return [0, ...t, 9];")).toBe("[0, number, ...(string | 9)[]]");
+  });
+
+  it("定长元组不变：越界仍 undefined，抽象下标 / 长度相对下标仍并 undefined", () => {
+    expect(at(fixed, "return t[2];")).toBe("undefined");
+    expect(at(fixed, "return t[9];")).toBe("undefined");
+    expect(at(fixed, "return t[t.length - 1];")).toBe("string");
+    expect(at(fixed, "return t.slice(1);")).toBe("[string]");
+    expect(at(fixed, "return t.at(1);")).toBe("string");
+    expect(at(fixed, "return t.map(x => x);")).toBe("[number, string]");
+    const r = call(`export function f(t, i) { return t[i]; }`, "f", [fixed(), num()]);
+    expect(formatShape(r.result)).toBe("number | string | undefined");
+  });
+
+  it("L2 门禁：守卫入口 `guardLen` 不再报 nudo:entry-may-throw；无守卫的 `len` 是真定抛风险（原生 `len([1])` 抛）", () => {
+    const src = `type Tail = [number, ...string[]];
+export function len(t: Tail) { return t[1].length; }
+export function guardLen(t: Tail) { if (t.length > 1) return t[1].length; return 0; }
+export function last(t: Tail) { return t[t.length - 1]; }
+`;
+    const r = checkSource("/t/rest-tuple-reads.ts", src, pTrue);
+    const l2 = r.issues.filter((i) => i.code === "nudo:entry-may-throw").map((i) => i.fn);
+    // 守卫后位置 1 必在 ⇒ 定长 string ⇒ total
+    expect(l2).toEqual(["len"]);
+    const sig = (name: string): string | undefined =>
+      r.signatures.find((s) => s.name === name)?.display;
+    expect(sig("last")).toBe("number | string | undefined");
+    expect(sig("guardLen")).toBe("number | 0");
+    // `len`：t[1] 是 `string | undefined`（与声明 `s: string | undefined` 的成员读
+    // 同款：可能缺席位不得被吞成 exact string）
+    expect(sig("len")).toContain("throws TypeError");
   });
 });

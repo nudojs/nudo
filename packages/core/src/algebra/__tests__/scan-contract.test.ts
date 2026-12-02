@@ -9,7 +9,9 @@
  * - 无侧车时不做 body 必填 slot 门禁（C0.1 契约模型）
  */
 import { describe, it, expect } from "vitest";
-import { scanLiteralCalls, listTopFunctions } from "../scan/scan.ts";
+import { scanLiteralCalls } from "../scan/scan.ts";
+import { parseSource } from "../parse-source.ts";
+import { buildSemanticIndex } from "../scan/semantic-index.ts";
 import { checkSource } from "../check/check.ts";
 import { pTrue } from "../pred.ts";
 import { makeFiles } from "./nudo-constraints.ts";
@@ -19,10 +21,12 @@ export const positive = number().gt(0);
 export const negative = number().lt(0);
 `;
 
-/** 同文件扫描：knownFns = 顶层函数表 */
+/** 同文件扫描：knownFns = 入口表的入口名（含未导出的本地函数） */
 function scanSameFile(files: Record<string, string>, source: string, fromFile = "/t/app.js") {
   const { loadModule } = makeFiles(files);
-  return scanLiteralCalls(source, listTopFunctions(source), pTrue, { loadModule, fromFile });
+  return scanLiteralCalls(
+    source, [...buildSemanticIndex(parseSource(source)).entries], pTrue, { loadModule, fromFile },
+  );
 }
 
 describe("scan × effectiveContract：同文件手写侧车绑定", () => {
