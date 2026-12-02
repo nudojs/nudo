@@ -12,7 +12,6 @@ import {
   getDeclarations,
   getDeclaratorId,
   getDeclaratorInit,
-  fnOrClassIdName,
   getClassMembers,
   classMemberKeyName,
   classMemberKey,
@@ -1366,22 +1365,9 @@ function privateMemberNameConflict(ast: Node, target: RenameTarget, newName: str
   return false;
 }
 
-/** 导出名臂：模块的导出名空间里已有 `newName` ⇒ 重复导出。 */
+/** 导出名臂：模块的导出槽表（归一后的导出名空间，含默认 / 再导出 / CJS）里已有 `newName` ⇒ 重复导出。 */
 function exportNameConflict(ast: Node, newName: string): boolean {
-  for (const stmt of programBody(ast)) {
-    if (stmt.type !== "ExportNamedDeclaration") continue;
-    if (stmt.declaration) {
-      for (const decl of getDeclarations(stmt.declaration as Node)) {
-        const id = getDeclaratorId(decl);
-        if (id?.name === newName) return true;
-      }
-      if (fnOrClassIdName(stmt.declaration as Node) === newName) return true;
-    }
-    for (const spec of stmt.specifiers ?? []) {
-      if (exportSpecifierExportedName(spec) === newName) return true;
-    }
-  }
-  return false;
+  return semanticIndexOf(ast).exportSlotInfos.has(newName);
 }
 
 /** 绑定臂：babel 作用域链上的三类冲突（见 {@link renameNameConflicts}）。 */
