@@ -92,12 +92,19 @@
   变化，未做。
 - **`keepTs` 解析的 memo（`sourceTypeTablesOf`）仍在**：类型表已派生自 `parseSource`
   的缓存树，但这层 memo 仍独立存在（用于 keepTs 面）。
-- **`contract/ts-type-refs.ts` 带 loader 约 82 秒**（default 模式 6.5 秒）：分析它自己的
-  递归访问器时，带 6 个 `Set` 的状态对象在每次分叉被复制（采样：`attachFnImpl` 25%、
-  GC 26.5%、`migrateInvariants` 15.7%、`copyWithMemo` 10.4%）。**不是本批引入的**：
-  同口径连续三次 83 / 82 / 86 秒，RTR 合并前的基线 81 / 79 秒，差异在噪声内；单次测得
-  的 146 秒与其它切片的重进程重叠，不作为依据。要修得让状态对象在 fork 时结构共享或
-  写时复制，未做。
+- **fork 臂的深拷贝成本已修**（`0f14d57c`）。测出来的数字先否掉了一个看起来最优的
+  方案：每次分析 `ts-type-refs.ts` 复制 **3237 万个 Abs 节点**（27 个 fork 臂，每臂约
+  80 万），而**实际被写的只有 0.078%**——写时复制理论上能拿到 99.9%，但写入路径无法
+  集中加栅栏（`setSlot`、`collections.ts`、`regexp-runtime.ts`、`refineFnReturnType`、
+  `invoke-arr.ts`，以及槽对象本身被原地改）。所以每个形状仍然 eager，只共享可证明不可
+  变的部分（`params` / `optionalParams` 数组、`facets`、fn impl 描述符、不变量记录），
+  并把两项簿记从「每副本一次 `WeakMap.set`」改成每个形状一次（`attachFnImpl` 原本占
+  25–30%，2180 万次）。`FN_IMPL` 主存位挂在 **Abs 对象**上（不可枚举 symbol）——挂在
+  shape 上会被 39 处 `a.shape = {…}` 替换丢掉（`envFn` 即其一，合并后 47 个 env 用例
+  曾因此变红）；shape 上保留镜像供 `{...shape}` 派生点零成本继承。实测：带 loader
+  **82 秒 → 18.6 秒**（三次 18.49 / 18.69 / 18.93），default 4.8 秒 → 2.7 秒，输出
+  `errors=3 issues=31 forkCount=27` 与基线相同；语料 333/333 逐字节相同，守卫线无一超
+  20%。
 - **`algebra/leq.ts` 不带 loader 的 OOM 已修**（`29c3515c`）：求和 join 不再对累计联合的
   每个成员、每次 join 各算一次完整结构键（折叠期内缓存，生命周期严格在一次 fold 内，
   在唯一会跑用户代码的 `evalGetterDomain` 前清空）；抽象 `Map` 的未知键通道从「每次
