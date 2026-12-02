@@ -6,7 +6,7 @@
 
 import type { Abs } from "./abs.ts";
 import { abs, anyAbs, litValue, unknown, confJoin, strLit, boolLit } from "./abs.ts";
-import { objOf, joinAbs } from "./objects.ts";
+import { objOf, joinAbs, joinValuesFold } from "./objects.ts";
 import { undefAbs } from "./hof.ts";
 import { isDomainShared, markDomainShared } from "./len-sharing.ts";
 import { NudoThrow } from "./diagnostics/nudo-throw.ts";
@@ -21,10 +21,118 @@ type LitKeyResult = LitKey | typeof NO_LIT_KEY;
  *  混排，两张分通道的条目表拼不出真实顺序，必须另记。 */
 type MapOrderEntry = { kind: "lit"; key: LitKey } | { kind: "ident"; key: Abs };
 
+/** shadow 序列的分块（不可变；追加新建块，旧块可跨 fork 共享） */
+type ShadowChunk = { readonly values: readonly Abs[]; readonly prev: ShadowChunk | null };
+const SHADOW_CHUNK = 16;
+
+/**
+ * 不可变 shadow 序列：push 序 + 增量左折叠。
+ *
+ * 为什么要不可变：未知键写入会把表撑到百万级（抽象键在递归里每次写都追加），
+ * 而 fork 每个臂都 `cloneMapTable` 一次——旧实现 `[...shadowValues]` 复制整条
+ * 数组（leq 自分析实测 474 次 clone、臂长千万级），4GB 堆直接爆。分块链让
+ * clone 共享全部历史，追加只新建一个 ≤16 元素的块（摊还 O(1)）。
+ *
+ * `fold` 与按序 `joinAll` 逐字节同值（join 只依赖顺序）：mapGetEntry 的
+ * 未知键读取只折「上次读取之后新增的尾部」（每个元素一生只折一次）。
+ */
+class ShadowList implements Iterable<Abs> {
+  private flatCache?: readonly Abs[];
+  private foldValue: Abs | undefined;
+  private foldedCount: number;
+  constructor(
+    private readonly head: ShadowChunk | null,
+    private readonly len: number,
+    foldValue: Abs | undefined,
+    foldedCount: number,
+  ) {
+    this.foldValue = foldValue;
+    this.foldedCount = foldedCount;
+  }
+  get length(): number {
+    return this.len;
+  }
+  /** 按 push 序的左折叠；惰性——写入后无人读时不算（cli 面写入 >> 读取）。 */
+  get fold(): Abs | undefined {
+    this.ensureFolded();
+    return this.foldValue;
+  }
+  append(v: Abs): ShadowList {
+    const head = this.head;
+    const next: ShadowChunk =
+      head !== null && head.values.length < SHADOW_CHUNK
+        ? { values: [...head.values, v], prev: head.prev }
+        : { values: [v], prev: head };
+    // 未折部分随 chunk 链共享；只把已折前缀的缓存抄给新版本。
+    return new ShadowList(next, this.len + 1, this.foldValue, this.foldedCount);
+  }
+  private ensureFolded(): void {
+    if (this.foldedCount === this.len) return;
+    const need = this.len - this.foldedCount;
+    const chunks: (readonly Abs[])[] = [];
+    let have = 0;
+    for (let c = this.head; c !== null && have < need; c = c.prev) {
+      chunks.push(c.values);
+      have += c.values.length;
+    }
+    // chunks 是「新→旧」；从最旧一段开始，跳过不属于未折部分的元素。
+    let skip = have - need;
+    let acc = this.foldValue;
+    for (let k = chunks.length - 1; k >= 0; k--) {
+      const values = chunks[k]!;
+      for (let i = 0; i < values.length; i++) {
+        if (skip > 0) {
+          skip--;
+          continue;
+        }
+        const v = values[i]!;
+        acc = acc === undefined ? v : joinAbs(acc, v);
+      }
+    }
+    this.foldValue = acc;
+    this.foldedCount = this.len;
+  }
+  materialize(): readonly Abs[] {
+    if (this.flatCache) return this.flatCache;
+    const chunks: (readonly Abs[])[] = [];
+    for (let c = this.head; c !== null; c = c.prev) chunks.push(c.values);
+    const out: Abs[] = new Array(this.len);
+    let i = 0;
+    for (let k = chunks.length - 1; k >= 0; k--) {
+      for (const v of chunks[k]!) out[i++] = v;
+    }
+    this.flatCache = out;
+    return out;
+  }
+  [Symbol.iterator](): Iterator<Abs> {
+    return this.materialize()[Symbol.iterator]();
+  }
+}
+const EMPTY_SHADOW = new ShadowList(null, 0, undefined, 0);
+
+/**
+ * shadow 通道条目上限。`new Map()` 在源里只出现一次、却被抽象执行里每个
+ * 动态调用写一遍（抽象表按 source site 建模），未知键写入因此可以无界增长：
+ * leq.ts 的自分析在 4GB 堆里写到千万级仍不收敛（真值域每轮都在变宽）。
+ * 超过上限后先按引用身份去重（同一 Abs 对象重复写入只留首个代表——join
+ * 幂等，值域不变；leq 正是「同一对象反复写」）；去重后的代表数再次满员又
+ * 来了全新身份时**不丢值**，而是把通道整体放宽为 unknown（上近似，与
+ * MAX_UNION_WIDTH 同一纪律：超限上近似，不截断值集）。
+ * 131072 > 全部仓库语料实测峰值（template.ts 73855），因此正常文件逐字节不变。
+ */
+export const SHADOW_BUDGET = 131072;
+
+type ShadowSeen = Set<Abs>;
+
 type MapTable = {
   byLit: Map<LitKey, Abs>;
-  /** 非字面量 key 写入的值（get 未知 key 时 join 用） */
-  shadowValues: Abs[];
+  /** 非字面量 key 写入的值（get 未知 key 时 join 用；保持 push 序，
+   *  含重复——join 的中间结果与槽序依赖完整序列，不能去重）。 */
+  shadowValues: ShadowList;
+  /** 超过 {@link SHADOW_BUDGET} 后启用的身份去重索引 */
+  shadowSeen?: ShadowSeen;
+  /** 去重后代表数再次满员且来了全新身份 → 通道整体放宽为 unknown（上近似） */
+  shadowWidened?: boolean;
   /**
    * Bug 88：身份键条目（同一非字面量值——对象/函数/brand/any 绑定——
    * 重复写不重复计数）。键不可字面量化但有可判身份（identKeyOf），
@@ -85,7 +193,9 @@ function topArmOverlay(): ArmOverlay {
 function cloneMapTable(t: MapTable): MapTable {
   return {
     byLit: new Map(t.byLit),
-    shadowValues: [...t.shadowValues],
+    shadowValues: t.shadowValues,
+    shadowSeen: t.shadowSeen ? new Set(t.shadowSeen) : undefined,
+    shadowWidened: t.shadowWidened,
     identEntries: t.identEntries.map((e) => ({ ...e })),
     // 序条目是不可变记录：浅拷贝即可（ident 键 Abs 的身份语义要求共享引用）
     order: [...t.order],
@@ -101,6 +211,50 @@ function cloneSetTable(t: SetTable): SetTable {
     maybeAbsent:
       t.maybeAbsent instanceof Set ? new Set(t.maybeAbsent) : t.maybeAbsent,
   };
+}
+
+/** 未知键写入：追加（折叠惰性，读到才算，结果与 joinAll 同序同值）。
+ *  达到 {@link SHADOW_BUDGET} 后进入身份去重模式（见 enterShadowBudget）。 */
+function pushShadowValue(t: MapTable, v: Abs): void {
+  // 已放宽为 unknown：上近似已覆盖任何后续值，不再追加
+  if (t.shadowWidened) return;
+  const seen = t.shadowSeen;
+  if (seen) {
+    // 同一 Abs 对象重复写：join 幂等，跳过不改变值域
+    if (seen.has(v)) return;
+    // 去重后的代表数再次满员又来了全新身份：不得丢值 → 通道整体放宽为
+    // unknown（与 MAX_UNION_WIDTH 同一纪律：超限上近似，不截断值集）
+    if (t.shadowValues.length >= SHADOW_BUDGET) {
+      t.shadowWidened = true;
+      return;
+    }
+    seen.add(v);
+    t.shadowValues = t.shadowValues.append(v);
+    return;
+  }
+  t.shadowValues = t.shadowValues.append(v);
+  if (t.shadowValues.length >= SHADOW_BUDGET) enterShadowBudget(t);
+}
+
+/** 通道达上限：按引用身份去重重建，并启用后续写入的身份判定。
+ *  新序列首次被读时按去重后的顺序折叠——join 只依赖顺序，同值合并后结果同值。 */
+function enterShadowBudget(t: MapTable): void {
+  const ids = new Set<Abs>();
+  let list = EMPTY_SHADOW;
+  for (const v of t.shadowValues.materialize()) {
+    if (ids.has(v)) continue;
+    ids.add(v);
+    list = list.append(v);
+  }
+  t.shadowValues = list;
+  t.shadowSeen = ids;
+}
+
+/** shadow 通道的整体 join（仅当 byLit/ident 前缀为空时等价于 joinAll 全表）。
+ *  已放宽的通道值域是 unknown（上近似），不再返回代表条目的联合。 */
+function shadowJoin(t: MapTable): Abs | undefined {
+  if (t.shadowWidened) return unknown;
+  return t.shadowValues.fold;
 }
 
 function setAbsentKey(t: SetTable | undefined, k: LitKey): boolean {
@@ -198,9 +352,11 @@ export function endCollectionFork(arms: Array<ArmOverlay | undefined | null>): v
         const e = arm?.get(id);
         return e?.map ?? cloneMapTable(base);
       });
-      const merged: MapTable = { byLit: new Map(), shadowValues: [], identEntries: [], order: [], maybeAbsent: new Set() };
+      const merged: MapTable = { byLit: new Map(), shadowValues: EMPTY_SHADOW, identEntries: [], order: [], maybeAbsent: new Set() };
       // BUG-230：任一臂的条目表是代表表 ⇒ 合并结果基数仍不可知
       if (perArm.some((t) => t.cardinalityUnknown)) merged.cardinalityUnknown = true;
+      // 任一臂通道已放宽 ⇒ 合并后的值域同样是 unknown
+      if (perArm.some((t) => t.shadowWidened)) merged.shadowWidened = true;
       const keyArms = new Map<LitKey, number>();
       const forcedAbsent = new Set<LitKey>();
       // Bug 88：身份键条目按臂计数——全臂在场的键保 exact（值 join），
@@ -212,7 +368,7 @@ export function endCollectionFork(arms: Array<ArmOverlay | undefined | null>): v
           merged.byLit.set(k, prev ? joinAbs(prev, v) : v);
           keyArms.set(k, (keyArms.get(k) ?? 0) + 1);
         }
-        for (const sv of t.shadowValues) merged.shadowValues.push(sv);
+        for (const sv of t.shadowValues) pushShadowValue(merged, sv);
         for (const e of t.identEntries) {
           const ik = refIdentKeyOf(e.key) ?? (e.key as object);
           const prev = identArms.get(ik);
@@ -234,7 +390,7 @@ export function endCollectionFork(arms: Array<ArmOverlay | undefined | null>): v
       for (const k of forcedAbsent) merged.maybeAbsent!.add(k);
       for (const e of identArms.values()) {
         if (e.count >= perArm.length) merged.identEntries.push({ key: e.key, value: e.value });
-        else merged.shadowValues.push(e.value);
+        else pushShadowValue(merged, e.value);
       }
       // BUG-260：合并插入序——按臂序首次出现（跨臂顺序本身是抽象并集）
       const litOrdered = new Set<LitKey>();
@@ -349,7 +505,7 @@ function setTableForReadBase(arm: ArmOverlay | null | undefined, id: object): Se
 }
 
 function emptyMapTable(): MapTable {
-  return { byLit: new Map(), shadowValues: [], identEntries: [], order: [] };
+  return { byLit: new Map(), shadowValues: EMPTY_SHADOW, identEntries: [], order: [] };
 }
 
 function emptySetTable(): SetTable {
@@ -736,7 +892,7 @@ export function makeMapAbs(iterable?: Abs): Abs {
         // Bug 88：同上——键可判身份时精确入表
         mapTableSet(table, slot0.value, slot1?.value ?? undefAbs());
       } else if (s.k === "obj" && (s.open === true || s.index)) {
-        table.shadowValues.push(undefAbs());
+        pushShadowValue(table, undefAbs());
       } else {
         mapSetLitRaw(table, undefined, undefAbs());
       }
@@ -746,11 +902,11 @@ export function makeMapAbs(iterable?: Abs): Abs {
       // 数组条目：键 = 首元素（抽象数组的元素域）
       const lk = litKeyOf(s.element);
       if (isLitKey(lk)) mapSetLitRaw(table, lk, undefAbs());
-      else table.shadowValues.push(undefAbs());
+      else pushShadowValue(table, undefAbs());
       continue;
     }
     // 抽象条目（any/unknown/sum）：可能入包 → size 不可折（shadow 保底）
-    table.shadowValues.push(unknown);
+    pushShadowValue(table, unknown);
   }
   mapTables.set(m as object, table);
   return m;
@@ -890,7 +1046,7 @@ function mapTableSet(t: MapTable, key: Abs, value: Abs): void {
     }
     return;
   }
-  t.shadowValues.push(value);
+  pushShadowValue(t, value);
 }
 
 /** BUG-260：删除字面量键的插入序记录（SameValueZero 对齐 byLit 键语义） */
@@ -913,7 +1069,7 @@ function dropOrderIdent(t: MapTable, ik: object): void {
 export function mapSetEntry(mapAbs: Abs, key: Abs | undefined, value: Abs): Abs {
   const t = mapTableForWrite(mapAbs);
   if (key) mapTableSet(t, key, value);
-  else if (value) t.shadowValues.push(value);
+  else if (value) pushShadowValue(t, value);
   return mapAbs;
 }
 
@@ -957,7 +1113,7 @@ export function mapDeleteEntry(mapAbs: Abs, key: Abs | undefined): Abs {
   // 抽象键（any/unknown/域共享/prim 域）：可能删掉任一已知键——字面量键
   // maybeAbsent；身份条目降级 shadow（不降级会让 get/has/keys 假精确）
   if (t.byLit.size > 0) t.maybeAbsent = new Set(t.byLit.keys());
-  for (const e of t.identEntries) t.shadowValues.push(e.value);
+  for (const e of t.identEntries) pushShadowValue(t, e.value);
   t.identEntries.length = 0;
   // BUG-260：身份条目已无位置可言（键未知）→ 序里只留字面量键
   t.order = t.order.filter((o) => o.kind === "lit");
@@ -973,7 +1129,9 @@ export function mapDeleteEntry(mapAbs: Abs, key: Abs | undefined): Abs {
 export function mapClearEntries(mapAbs: Abs): Abs {
   const t = mapTableForWrite(mapAbs);
   t.byLit.clear();
-  t.shadowValues.length = 0;
+  t.shadowValues = EMPTY_SHADOW;
+  delete t.shadowSeen;
+  delete t.shadowWidened;
   t.identEntries.length = 0;
   t.order.length = 0;
   delete t.maybeAbsent;
@@ -983,22 +1141,26 @@ export function mapClearEntries(mapAbs: Abs): Abs {
 }
 
 function joinAll(els: Abs[]): Abs | undefined {
-  if (els.length === 0) return undefined;
-  return els.reduce((a, b) => joinAbs(a, b));
+  return joinValuesFold(els);
 }
 
 /** Map#get：命中字面量/身份 key → 精确；miss / 未知 key / maybeAbsent / shadow 并 undefined */
 export function mapGetEntry(mapAbs: Abs, key: Abs | undefined): Abs {
   const t = mapTableForRead(mapAbs);
   if (!t) return unknown;
+  // 通道已放宽：动态键可能以 unknown 值覆盖任一键 ⇒ 任一键的值都是 unknown
+  if (t.shadowWidened) return unknown;
   // BUG-230：条目表只是代表 ⇒ 键的在场与值都不可知——已知代表值并入
   // undefined（键可能不在真实表里），无代表值则 unknown
   if (t.cardinalityUnknown) {
-    const known = joinAll([
-      ...t.byLit.values(),
-      ...t.identEntries.map((e) => e.value),
-      ...t.shadowValues,
-    ]);
+    const known =
+      t.byLit.size === 0 && t.identEntries.length === 0
+        ? shadowJoin(t)
+        : joinAll([
+            ...t.byLit.values(),
+            ...t.identEntries.map((e) => e.value),
+            ...t.shadowValues,
+          ]);
     return known === undefined ? unknown : joinAbs(known, undefAbs());
   }
   const k = litKeyOf(key);
@@ -1027,8 +1189,10 @@ export function mapGetEntry(mapAbs: Abs, key: Abs | undefined): Abs {
     }
   }
   // 字面量 miss / 未知 key：并入 undefined（存在性）+ 全部已知值
-  const known = [...t.byLit.values(), ...t.identEntries.map((e) => e.value), ...t.shadowValues];
-  const joined = joinAll(known);
+  const joined =
+    t.byLit.size === 0 && t.identEntries.length === 0
+      ? shadowJoin(t)
+      : joinAll([...t.byLit.values(), ...t.identEntries.map((e) => e.value), ...t.shadowValues]);
   if (isLitKey(k) && t.shadowValues.length === 0) {
     // 纯字面量 miss：值只能是 undefined（shadows 为空时）
     return undefAbs();
@@ -1139,6 +1303,8 @@ export function mapValuesAbs(mapAbs: Abs): Abs[] {
     if (e) values.push(e.value);
   }
   for (const sv of t.shadowValues) values.push(sv);
+  // 通道已放宽：值域上界是 unknown（代表条目之外还可能是任意值）
+  if (t.shadowWidened) values.push(unknown);
   return values;
 }
 
@@ -1186,6 +1352,12 @@ export function mapEntriesAbs(mapAbs: Abs): Abs[] {
         undefined,
         "partial",
       ),
+    );
+  }
+  // 通道已放宽：值域上界是 unknown（代表条目之外还可能是任意值）
+  if (t.shadowWidened) {
+    entries.push(
+      abs({ k: "tuple", elements: [unkKey, unknown] }, undefined, undefined, "partial"),
     );
   }
   return entries;
@@ -1452,7 +1624,7 @@ export function collectionExactLen(c: Abs): number | undefined {
 export function collectionElementJoin(c: Abs): Abs {
   const els = isSetAbs(c) ? setElementsAbs(c) : isMapAbs(c) ? mapEntriesAbs(c) : [];
   if (els.length === 0) return unknown;
-  return els.reduce((a, b) => joinAbs(a, b));
+  return joinValuesFold(els)!;
 }
 
 export function clearCollectionTables(): void {
