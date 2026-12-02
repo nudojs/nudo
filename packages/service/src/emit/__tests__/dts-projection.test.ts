@@ -3100,6 +3100,32 @@ export class D { m(): number { return 1; } }
     expect(dts).toContain("export declare class D {");
   });
 
+  it("块内 `var K = class` 与顶层类值孪生的 dts 逐字节相同（对照：块内 let 不出类）", () => {
+    // 类普查单源：`classDecls` 读语义索引的模块顶层类表（var 绑定按 hoistVar-
+    // Declarations 的 var 作用域登记），不按 Program.body 的文本位置重扫。
+    const cls = `class {
+  constructor(z: number) { this.z = z; }
+  m(_p: string): string { return _p; }
+}`;
+    const top = batchDts(`var K = ${cls};\nexport { K };\n`, "/test/audit-top-var-class.ts");
+    const nested = batchDts(
+      `if (true) { var K = ${cls}; }\nexport { K };\n`,
+      "/test/audit-nested-var-class.ts",
+    );
+    expect(nested).toBe(top);
+    expect(nested).toContain("declare class __nudo_expr_K {");
+    expect(nested).toContain("constructor(z: number);");
+    expect(nested).toContain("export declare const K: typeof __nudo_expr_K;");
+    const letBlock = batchDts(
+      `if (true) { let L = class { m(): number { return 1; } }; use(L); }
+export function keep(): number { return 1; }
+`,
+      "/test/audit-let-block-class.ts",
+    );
+    expect(letBlock).not.toContain("declare class");
+    expect(letBlock).toContain("export declare function keep(): number;");
+  });
+
   it("BUG-385 `const k = \"dyn\"` 的计算键类方法进类面（对照：动态键仍丢弃）", () => {
     const dts = batchDts(
       `const k = "dyn";

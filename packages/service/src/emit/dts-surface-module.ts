@@ -462,29 +462,41 @@ export function dtsModuleSurface(source: string, filePath?: string): DtsModuleSu
       }
     }
   };
-  for (const stmt of body) {
-    if (stmt.type === "ClassDeclaration") {
-      addClass(stmt);
-      continue;
+  if (semanticIndex) {
+    // 单源：类绑定表就是语义索引的模块顶层类表（`class C` / `ClassExpression`
+    // 绑定 / 匿名 `export default class` 的普查名 default），与 check 入口面、
+    // 构造器形参域、方法静态判定读同一个查询。块内 `var C = class {…}` 按 var
+    // 作用域在表里——文本边界（Program.body）与语义边界的差异不在这里重犯；
+    // 块内 let / const 的类表达式不在表里（块作用域绑定）。
+    for (const [name, node] of semanticIndex.moduleClasses) {
+      addClass(node as SurfaceNode, name);
     }
-    if (stmt.type === "VariableDeclaration") {
-      scanVarDeclsForClassExpr(stmt);
-      continue;
-    }
-    if (stmt.type === "ExportNamedDeclaration") {
-      const d = stmt.declaration as SurfaceNode | null | undefined;
-      if (d?.type === "VariableDeclaration") scanVarDeclsForClassExpr(d);
-      else addClass(d);
-      continue;
-    }
-    if (stmt.type === "ExportDefaultDeclaration") {
-      const d = stmt.declaration as SurfaceNode | null | undefined;
-      // Bug 12：匿名 `export default class { … }` 没有 id ⇒ 注册到普查名
-      // "default" 上（类方法普查名是 `default.m`），让类声明面能合成它。
-      if (d?.type === "ClassDeclaration" && !surfaceName(d.id as SurfaceNode | undefined)) {
-        if (!classDecls.has("default")) classDecls.set("default", d);
-      } else {
-        addClass(d);
+  } else {
+    // 索引不可用（非 File 形态的 AST）⇒ 兼容回退：只扫 Program.body。
+    for (const stmt of body) {
+      if (stmt.type === "ClassDeclaration") {
+        addClass(stmt);
+        continue;
+      }
+      if (stmt.type === "VariableDeclaration") {
+        scanVarDeclsForClassExpr(stmt);
+        continue;
+      }
+      if (stmt.type === "ExportNamedDeclaration") {
+        const d = stmt.declaration as SurfaceNode | null | undefined;
+        if (d?.type === "VariableDeclaration") scanVarDeclsForClassExpr(d);
+        else addClass(d);
+        continue;
+      }
+      if (stmt.type === "ExportDefaultDeclaration") {
+        const d = stmt.declaration as SurfaceNode | null | undefined;
+        // Bug 12：匿名 `export default class { … }` 没有 id ⇒ 注册到普查名
+        // "default" 上（类方法普查名是 `default.m`），让类声明面能合成它。
+        if (d?.type === "ClassDeclaration" && !surfaceName(d.id as SurfaceNode | undefined)) {
+          if (!classDecls.has("default")) classDecls.set("default", d);
+        } else {
+          addClass(d);
+        }
       }
     }
   }
