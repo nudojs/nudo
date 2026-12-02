@@ -6,8 +6,6 @@
  * （index.ts / internal.ts 不变形）。
  */
 
-import type { Node, TSModuleDeclaration } from "@babel/types";
-
 import { parseSource } from "../parse-source.ts";
 import { buildSemanticIndex } from "./semantic-index.ts";
 
@@ -66,8 +64,9 @@ function memoizedLocalExports(source: string, compute: () => Set<string>): Set<s
  * - 导出可达对象字面量的全部成员键（`exportedObjectMembers`：数据属性不论值
  *   是否可调用——`export const pkg = { version }` 的 version；访问器不是值）。
  *
- * 与 `check` 的入口面同源：两面对同一文件给出同一个导出名集。唯一不经索引的
- * 是 `export namespace NS { export const x }` 的运行时成员键（见 `namespaceMemberKeys`）。
+ * 与 `check` 的入口面同源：两面对同一文件给出同一个导出名集。`export namespace
+ * NS { export const x }` 的运行时成员键（`NS.x` / 嵌套 `NS.Inner`）同样来自索引
+ * （`namespaceMembers`），本模块只做投影、不扫 AST。
  *
  * 结果按源码文本 memo（见 `memoizedLocalExports`）——本函数在逐候选循环里
  * 被反复调用，没有 memo 时每次都是整文件 reparse + strip + 建索引。
@@ -115,66 +114,8 @@ function projectLocalNamedExports(source: string, filename?: string): Set<string
   }
   for (const e of index.entryInfos) if (e.exported) out.add(e.name);
   for (const keys of index.exportedObjectMembers.values()) for (const k of keys) out.add(k);
-  namespaceMemberKeys(ast.program.body, out);
+  for (const keys of index.namespaceMembers.values()) for (const k of keys) out.add(k);
   return out;
-}
-
-/**
- * `export namespace NS { export const x }` / `export module NS {…}` 的运行时成员键
- * （`NS.x` / `NS.f` / 嵌套 `NS.Inner`）——与 `Class.method` 同为「成员契约键」口径，
- * 只登记**有运行时值**的导出成员（const / let / var / function / class / enum /
- * namespace）；interface / type 别名在运行时不占键（`Object.keys(NS)` 看不到）。
- * `namespace A.B {}` 的点号名没有单一绑定名 ⇒ 不登记；`namespace NS {} … export { NS }`
- * 经导出列表成为导出 ⇒ 只登记 NS 本身（槽表已给）。
- *
- * 这是导出名表里**唯一**不经语义索引的名字：索引的 namespace 事实只有导出槽名与按
- * 声明 start 索引的 `namespaceBodyNodes`，没有「槽 → 成员键」的映射（G2，留待
- * 后续切片）。本函数只服务这一个形态。
- */
-function namespaceMemberKeys(stmts: ProgramStmts, out: Set<string>): void {
-  for (const stmt of stmts) {
-    if (stmt.type !== "ExportNamedDeclaration") continue;
-    const decl = stmt.declaration;
-    if (!decl || decl.type !== "TSModuleDeclaration" || decl.id.type !== "Identifier") continue;
-    addNamespaceMemberKeys(out, decl, decl.id.name);
-  }
-}
-
-function addNamespaceMemberKeys(out: Set<string>, decl: TSModuleDeclaration, prefix: string): void {
-  const block = decl.body as Node;
-  // `namespace A.B {}`：Babel 把尾段挂在嵌套 TSModuleDeclaration 上
-  if (block.type === "TSModuleDeclaration") {
-    if (block.id.type === "Identifier") {
-      out.add(`${prefix}.${block.id.name}`);
-      addNamespaceMemberKeys(out, block, `${prefix}.${block.id.name}`);
-    }
-    return;
-  }
-  if (block.type !== "TSModuleBlock") return;
-  // 只有 `export` 过的成员对外可见（未导出成员只是 namespace 内部绑定）
-  for (const stmt of block.body) {
-    if (stmt.type !== "ExportNamedDeclaration") continue;
-    const inner = stmt.declaration;
-    if (!inner) continue;
-    if (inner.type === "VariableDeclaration") {
-      for (const d of inner.declarations) {
-        if (d.id.type === "Identifier") out.add(`${prefix}.${d.id.name}`);
-      }
-      continue;
-    }
-    const id: Node | null | undefined = inner.id;
-    if (!id || id.type !== "Identifier") continue;
-    if (inner.type === "TSModuleDeclaration") {
-      out.add(`${prefix}.${id.name}`);
-      addNamespaceMemberKeys(out, inner, `${prefix}.${id.name}`);
-    } else if (
-      inner.type === "FunctionDeclaration" ||
-      inner.type === "ClassDeclaration" ||
-      inner.type === "TSEnumDeclaration"
-    ) {
-      out.add(`${prefix}.${id.name}`);
-    }
-  }
 }
 
 /**

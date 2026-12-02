@@ -235,6 +235,39 @@ describe("localNamedExports", () => {
     }
   });
 
+  it("namespace 运行时成员键来自索引：只收导出的运行时值", () => {
+    const src = `export namespace NS {
+  export const x = 1;
+  export function f() {}
+  export class C {}
+  export enum E { A }
+  export interface I { m(): void; }
+  export type T = string;
+  const hidden = 1;
+  function hf() {}
+}`;
+    expect([...(buildSemanticIndex(parseSource(src)).namespaceMembers.get("NS") ?? [])].sort())
+      .toEqual(["NS.C", "NS.E", "NS.f", "NS.x"]);
+    expect([...localNamedExports(src)].sort()).toEqual(["NS", "NS.C", "NS.E", "NS.f", "NS.x"]);
+  });
+
+  it("namespace 运行时成员键：嵌套展平、点号名与 export 列表不登记成员", () => {
+    const nested = `export namespace A {
+  export namespace B { export const y = 2; }
+  export const x = 1;
+}`;
+    expect([...(buildSemanticIndex(parseSource(nested)).namespaceMembers.get("A") ?? [])].sort())
+      .toEqual(["A.B", "A.B.y", "A.x"]);
+
+    const dotted = `namespace A.B { export const y = 2; }`;
+    expect([...buildSemanticIndex(parseSource(dotted)).namespaceMembers]).toEqual([]);
+    expect([...localNamedExports(dotted)]).toEqual([]);
+
+    const listed = `namespace NS { export const x = 1; } export { NS };`;
+    expect(buildSemanticIndex(parseSource(listed)).namespaceMembers.has("NS")).toBe(false);
+    expect([...localNamedExports(listed)]).toEqual(["NS"]);
+  });
+
   it("collects declaration forms and local export lists", () => {
     const src = `
 export function f() {}

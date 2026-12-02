@@ -451,6 +451,20 @@ export interface SemanticIndex {
   readonly classBodyNodes: ReadonlyMap<SymbolId, readonly Node[]>;
   /** namespace 声明 start → 体语句节点（源码序，dts namespace 面）。 */
   readonly namespaceBodyNodes: ReadonlyMap<number, readonly Node[]>;
+  /**
+   * 导出 namespace 槽的运行时成员键（槽名 → 点号成员契约键，源码序）。
+   *
+   * 只收**随声明导出**的 namespace（`export namespace NS {…}` /
+   * `export module NS {…}`，含声明合并的累加），成员只收 `export` 过的运行时值
+   * （const / let / var / function / class / enum / 嵌套 namespace，嵌套按
+   * `NS.Inner` / `NS.Inner.y` 展平）；interface / type 别名在运行时不占键。
+   * `namespace A.B {}` 的点号名没有单一绑定名 ⇒ 不登记；`namespace NS {}` 经
+   * `export { NS }` 成为导出时只登记槽名（`exportSlotInfos` 已给），成员不登记。
+   *
+   * 这是导出名表（`localNamedExports`）读的最后一个索引事实：此前是
+   * scan-named-exports.ts 里唯一的手扫 AST 路径（G2），已收口到这里。
+   */
+  readonly namespaceMembers: ReadonlyMap<string, readonly string[]>;
   readonly spans: readonly LexicalSpan[];
   readonly calls: readonly CallSiteInfo[];
   /** 非计算成员访问（含调用接收者里的成员属性），源码序。 */
@@ -900,6 +914,90 @@ type DeferredStep =
   | { kind: "object"; obj: AnyNode; esm: boolean; stmt: AnyNode }
   | { kind: "default-function"; node: AnyNode; stmt: AnyNode }
   | { kind: "cjs-default-class"; node: AnyNode; stmt: AnyNode };
+
+/**
+ * 导出 namespace 槽的运行时成员键（见 {@link SemanticIndex.namespaceMembers}）。
+ *
+ * 登记规则（与 scan-named-exports.ts 原先的手扫逐字相同，N 个投入只做一次）：
+ * - 起点只有模块顶层的 `export namespace NS` / `export module NS`，且声明名是
+ *   标识符（`namespace A.B {}` 的 id 是 TSQualifiedName ⇒ 没有单一绑定名，跳过）；
+ * - 成员只认 `export` 过的声明（未导出成员是 namespace 内部绑定，`Object.keys`
+ *   看不到）：const / let / var 的**标识符**声明（解构不占静态键）、function /
+ *   class / enum、嵌套 namespace（登记 `NS.Inner` 后递归其成员）；
+ * - interface / type 别名不产生运行时键，即使带 `export`。
+ *
+ * 键存**完整点号路径**（`NS.x` / `NS.Inner` / `NS.Inner.y`），与 `Class.method`
+ * 同为成员契约键口径，消费面直接并入导出名集合。
+ */
+function collectNamespaceMembers(
+  stmts: readonly AnyNode[],
+): ReadonlyMap<string, readonly string[]> {
+  const bySlot = new Map<string, Set<string>>();
+  const add = (slot: string, key: string): void => {
+    let keys = bySlot.get(slot);
+    if (keys === undefined) {
+      keys = new Set();
+      bySlot.set(slot, keys);
+    }
+    keys.add(key);
+  };
+  const addKeys = (slot: string, decl: AnyNode, prefix: string): void => {
+    const block = isNode(decl.body) ? decl.body : undefined;
+    if (!block) return;
+    // `namespace A.B {}`：Babel 把尾段挂在嵌套 TSModuleDeclaration 上
+    if (block.type === "TSModuleDeclaration") {
+      if (isNode(block.id) && block.id.type === "Identifier") {
+        const nm = nameOf(block.id);
+        if (nm !== undefined) {
+          const next = `${prefix}.${nm}`;
+          add(slot, next);
+          addKeys(slot, block, next);
+        }
+      }
+      return;
+    }
+    if (block.type !== "TSModuleBlock" || !Array.isArray(block.body)) return;
+    for (const stmt of block.body) {
+      if (!isNode(stmt) || stmt.type !== "ExportNamedDeclaration") continue;
+      const inner = isNode(stmt.declaration) ? stmt.declaration : undefined;
+      if (!inner) continue;
+      if (inner.type === "VariableDeclaration") {
+        if (!Array.isArray(inner.declarations)) continue;
+        for (const d of inner.declarations) {
+          if (!isNode(d) || !isNode(d.id) || d.id.type !== "Identifier") continue;
+          const nm = nameOf(d.id);
+          if (nm !== undefined) add(slot, `${prefix}.${nm}`);
+        }
+        continue;
+      }
+      if (!isNode(inner.id) || inner.id.type !== "Identifier") continue;
+      const nm = nameOf(inner.id);
+      if (nm === undefined) continue;
+      if (inner.type === "TSModuleDeclaration") {
+        const next = `${prefix}.${nm}`;
+        add(slot, next);
+        addKeys(slot, inner, next);
+      } else if (
+        inner.type === "FunctionDeclaration" ||
+        inner.type === "ClassDeclaration" ||
+        inner.type === "TSEnumDeclaration"
+      ) {
+        add(slot, `${prefix}.${nm}`);
+      }
+    }
+  };
+  for (const stmt of stmts) {
+    if (stmt.type !== "ExportNamedDeclaration") continue;
+    const decl = isNode(stmt.declaration) ? stmt.declaration : undefined;
+    if (
+      !decl || decl.type !== "TSModuleDeclaration" ||
+      !isNode(decl.id) || decl.id.type !== "Identifier"
+    ) continue;
+    const nm = nameOf(decl.id);
+    if (nm !== undefined) addKeys(nm, decl, nm);
+  }
+  return new Map([...bySlot].map(([slot, keys]) => [slot, [...keys]]));
+}
 
 function buildIndex(file: File): SemanticIndex {
   const symbols = new Map<SymbolId, SymbolInfo>();
@@ -2111,6 +2209,9 @@ function buildIndex(file: File): SemanticIndex {
 
   visit(rootNode, root, "", "");
 
+  /** 见 {@link SemanticIndex.namespaceMembers}（walk 之后对 Program.body 一次遍历）。 */
+  const namespaceMembers = collectNamespaceMembers(programBody);
+
   /**
    * F5 建表：类按 `id.name`，对象字面量按父级裸绑定名；同名同种类合并。
    * 成员判据与旧 LSP `collectMethodOwners` 逐条对齐——计算键 / 非标识符键 /
@@ -2709,7 +2810,7 @@ function buildIndex(file: File): SemanticIndex {
     cjsObjectExportMembers: [...new Set(cjsObjectExportMembers)], exportedObjectMembers,
     members, memberNodes,
     moduleClasses: new Map([...classByName].map(([name, def]) => [name, def.node as unknown as Node])),
-    classNodeIds, classBodyNodes, namespaceBodyNodes, spans, calls, memberAccesses,
+    classNodeIds, classBodyNodes, namespaceBodyNodes, namespaceMembers, spans, calls, memberAccesses,
     ownerFacts,
   };
 }

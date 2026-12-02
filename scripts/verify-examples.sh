@@ -356,10 +356,10 @@ pin 'pnpm run nudo -- contract --from-dts docs/examples/retire-real/before/src/a
 # 「无声降精度」或「精确却报 opaque」，这正是精度回归信号。
 LOGGER='pnpm run check docs/examples/retire-debug/after/src/logger.js'
 pin "$LOGGER" 'OK' '0 error' 'createLogger' 'logHello'
-pin_implies "$LOGGER" 'createLogger(namespace: any) => unknown' '[INFO createLogger]'
-pin_implies "$LOGGER" '[INFO createLogger]' 'createLogger(namespace: any) => unknown'
-pin_implies "$LOGGER" 'logHello(name: any) => unknown' '[INFO logHello]'
-pin_implies "$LOGGER" '[INFO logHello]' 'logHello(name: any) => unknown'
+pin_implies "$LOGGER" 'createLogger(namespace: any) => unknown' '[INFO L10 createLogger]'
+pin_implies "$LOGGER" '[INFO L10 createLogger]' 'createLogger(namespace: any) => unknown'
+pin_implies "$LOGGER" 'logHello(name: any) => unknown' '[INFO L14 logHello]'
+pin_implies "$LOGGER" '[INFO L14 logHello]' 'logHello(name: any) => unknown'
 pin 'pnpm run nudo -- contract --from-dts docs/examples/retire-debug/before/src/logger.ts' \
   'fn({ namespace: string() }, any())' 'fn({ name: string() }, any())'
 pin 'pnpm run nudo -- migrate status docs/examples/retire-debug/before/package.json' \

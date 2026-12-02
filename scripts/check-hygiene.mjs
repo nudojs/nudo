@@ -167,6 +167,216 @@ for (const rel of files) {
   }
 }
 
+// 5. Babel traverse sites in packages/lsp are a frozen allowlist.  The LSP
+//    method / rename face answers name+binding facts from SemanticIndex; Babel
+//    traversals survive only where the index deliberately records no position
+//    (cursor hit-testing, edit-range surgery) or for unrelated AST features
+//    (extract function, sidecar insert, signature help, …).  A new traversal
+//    must either read the index or be added below with a reason.  Keyed by
+//    file → enclosing function → call count; any new site / extra call / stale
+//    entry fails the gate.
+const lspTraverseAllowlist = {
+  "packages/lsp/src/extract-function.ts": {
+    selectionUsesDynamicReceiver: 1,
+    analyzeSelectionBindings: 1,
+    usedOutside: 1,
+    extractFunction: 1,
+  },
+  "packages/lsp/src/lsp-surface/position.ts": {
+    findIdentNameAtPosition: 1,
+    findFunctionNameAtPosition: 1,
+    findEnclosingFunction: 1,
+  },
+  "packages/lsp/src/lsp-surface/replay.ts": {
+    absNodeAtPosition: 1,
+  },
+  "packages/lsp/src/refactor-b2.ts": {
+    // `freeVarsStable` walks the initializer of the inlined variable
+    // (Bug 738 capture stability) — the inline-variable refactor, not the
+    // rename / navigation channel.
+    freeVarsStable: 1,
+    inlineVariableAt: 1,
+    makeParamOptionalAt: 1,
+  },
+  "packages/lsp/src/server-code-actions.ts": {
+    findCallArgObjectInsertPos: 1,
+  },
+  "packages/lsp/src/server-ide.ts": {
+    findEnclosingCall: 1,
+  },
+  "packages/lsp/src/sidecar-insert.ts": {
+    findFnContractInsertPos: 1,
+  },
+  "packages/lsp/src/symbols.ts": {
+    // The rename face keeps four Babel-path consumers; only the two below
+    // invoke traverse. `ownerOfMethodKey` (parent-chain walk) and
+    // `buildRenameEdits` (loc/shorthand surgery) consume path / loc metadata
+    // without a traversal, so they have no site to count — adding one to
+    // either function is a new site and fails the gate.
+    // Cursor-only positions the index does not record: property keys / labels /
+    // import-export sides (rename target) and the identifier under the cursor.
+    renameTargetFromAst: 1,
+    findIdentifierAtPosition: 1,
+  },
+};
+
+const traverseNames = new Set(["traverse", "traverseFn", "traverseEsm"]);
+
+/** Root callee name of a Babel traversal: `traverse(…)`, `traverseFn(…)`,
+ *  `traverseEsm()(…)`, or `path.traverse(…)`. */
+function traverseCalleeRoot(callee) {
+  let node = callee;
+  while (node && (node.type === "CallExpression" || node.type === "OptionalCallExpression")) {
+    node = node.callee;
+  }
+  if (!node) return null;
+  if (node.type === "Identifier") {
+    return traverseNames.has(node.name) ? node.name : null;
+  }
+  if (node.type === "MemberExpression" || node.type === "OptionalMemberExpression") {
+    const prop = node.property;
+    if (!node.computed && prop?.type === "Identifier" && prop.name === "traverse") {
+      return ".traverse";
+    }
+  }
+  return null;
+}
+
+function enclosingFunctionName(node, parent) {
+  if (node.id?.type === "Identifier") return node.id.name;
+  if (node.key) {
+    if (node.key.type === "Identifier") return node.key.name;
+    if (node.key.type === "StringLiteral") return node.key.value;
+    if (node.key.type === "PrivateName" && node.key.id?.type === "Identifier") {
+      return `#${node.key.id.name}`;
+    }
+  }
+  if (parent) {
+    if (parent.type === "VariableDeclarator" && parent.id?.type === "Identifier") {
+      return parent.id.name;
+    }
+    if (
+      (parent.type === "ObjectProperty" || parent.type === "ClassProperty") &&
+      parent.key?.type === "Identifier"
+    ) {
+      return parent.key.name;
+    }
+    if (parent.type === "AssignmentExpression" && parent.left?.type === "Identifier") {
+      return parent.left.name;
+    }
+  }
+  return null;
+}
+
+function collectBabelTraverseSites(ast) {
+  const sites = [];
+  const fnStack = [];
+  const skipKeys = new Set([
+    "loc", "start", "end", "extra",
+    "leadingComments", "innerComments", "trailingComments",
+    "tokens", "comments", "errors",
+  ]);
+  const visit = (node, parent) => {
+    if (!node || typeof node !== "object") return;
+    if (Array.isArray(node)) {
+      for (const child of node) visit(child, parent);
+      return;
+    }
+    if (typeof node.type !== "string") return;
+    const isFunction =
+      node.type === "FunctionDeclaration" ||
+      node.type === "FunctionExpression" ||
+      node.type === "ArrowFunctionExpression" ||
+      node.type === "ObjectMethod" ||
+      node.type === "ClassMethod" ||
+      node.type === "ClassPrivateMethod";
+    if (isFunction) {
+      const name =
+        enclosingFunctionName(node, parent) ??
+        `(anonymous under ${fnStack[fnStack.length - 1] ?? "top"})`;
+      fnStack.push(name);
+    } else if (node.type === "CallExpression" || node.type === "OptionalCallExpression") {
+      const innerOfCallee =
+        parent &&
+        (parent.type === "CallExpression" || parent.type === "OptionalCallExpression") &&
+        parent.callee === node;
+      const root = traverseCalleeRoot(node.callee);
+      // `traverseEsm()` / `traverseFn()` with no arguments is the interop
+      // getter, not a traversal; `traverseFn()(ast, …)` is the outer call.
+      const getter =
+        node.arguments.length === 0 &&
+        node.callee.type === "Identifier" &&
+        (node.callee.name === "traverseEsm" || node.callee.name === "traverseFn");
+      if (root && !innerOfCallee && !getter) {
+        sites.push({ line: node.loc?.start.line ?? 0, fn: fnStack[fnStack.length - 1] ?? "(top)", kind: root });
+      }
+    }
+    for (const [key, value] of Object.entries(node)) {
+      if (skipKeys.has(key)) continue;
+      visit(value, node);
+    }
+    if (isFunction) fnStack.pop();
+  };
+  visit(ast, null);
+  return sites;
+}
+
+const lspSources = files.filter(
+  (rel) =>
+    rel.startsWith("packages/lsp/src/") &&
+    !rel.includes("/__tests__/") &&
+    !rel.endsWith(".test.ts") &&
+    !rel.endsWith(".spec.ts"),
+);
+const foundTraverse = new Map(); // `${rel}\u0000${fn}` → { rel, fn, lines }
+for (const rel of lspSources) {
+  const src = readFileSync(join(repoRoot, rel), "utf8");
+  let ast;
+  try {
+    ast = parse(src, { sourceType: "module", errorRecovery: true, plugins: ["typescript", "jsx"] });
+  } catch {
+    continue; // non-parseable source is the type-checker's job
+  }
+  for (const site of collectBabelTraverseSites(ast)) {
+    const key = `${rel}\u0000${site.fn}`;
+    const entry = foundTraverse.get(key) ?? { rel, fn: site.fn, lines: [] };
+    entry.lines.push(site.line);
+    foundTraverse.set(key, entry);
+  }
+}
+const expectedTraverse = new Map();
+for (const [rel, fns] of Object.entries(lspTraverseAllowlist)) {
+  for (const [fn, count] of Object.entries(fns)) {
+    expectedTraverse.set(`${rel}\u0000${fn}`, { rel, fn, count });
+  }
+}
+for (const entry of foundTraverse.values()) {
+  const expected = expectedTraverse.get(`${entry.rel}\u0000${entry.fn}`);
+  if (!expected) {
+    for (const line of entry.lines) {
+      problems.push(
+        `${entry.rel}:${line} new Babel traverse in ${entry.fn}() — new Babel traversals must use the SemanticIndex; if this is genuinely cursor / edit-range surgery, add it to lspTraverseAllowlist in scripts/check-hygiene.mjs with a reason`,
+      );
+    }
+  } else if (entry.lines.length > expected.count) {
+    problems.push(
+      `${entry.rel} ${entry.fn}(): ${entry.lines.length} Babel traverse sites (allowlist ${expected.count}; lines ${entry.lines.join(", ")}) — a new Babel traversal must use the SemanticIndex; if it is genuinely cursor / edit-range surgery, raise the allowlist count in scripts/check-hygiene.mjs and explain why`,
+    );
+  }
+}
+for (const [key, expected] of expectedTraverse) {
+  const entry = foundTraverse.get(key);
+  if (!entry) {
+    problems.push(
+      `${expected.rel} ${expected.fn}(): allowlist entry has no Babel traverse site left — remove it from lspTraverseAllowlist in scripts/check-hygiene.mjs`,
+    );
+  } else if (entry.lines.length < expected.count) {
+    problems.push(
+      `${expected.rel} ${expected.fn}(): ${entry.lines.length} Babel traverse sites but the allowlist says ${expected.count} — update lspTraverseAllowlist in scripts/check-hygiene.mjs`,
+    );
+  }
+}
+
 if (problems.length > 0) {
   console.error(`Hygiene gate FAILED (${problems.length}):`);
   for (const p of problems) console.error(`  - ${p}`);
@@ -174,5 +384,5 @@ if (problems.length > 0) {
 }
 
 console.log(
-  `ok: hygiene clean across ${files.length} tracked .ts files (empty catch / inline harness / console.log)`,
+  `ok: hygiene clean across ${files.length} tracked .ts files (empty catch / inline harness / console.log / LSP Babel traverse allowlist)`,
 );

@@ -248,9 +248,12 @@ export function formatEntrySigLine(
  * 入口在剥除 AST 里的声明定位（L2 诊断定位 `findFnLoc` 与声明返回注解
  * `declaredReturnTextOf` 共用同一次查找；找不到 ⇒ undefined）。
  *
- * `locNode`：报位置用的节点（声明本体 / 变量声明符 / `export default` 语句）；
- * `fnNode`：带返回注解旁路的函数节点（声明式 / 函数表达式 / 箭头；类声明与
- * `export default <本地名>` 的别名引用没有）。
+ * `locNode`：报位置用的节点（声明本体 / 变量声明符 / `export default` 语句；
+ * 走入口表兜底时是入口的值节点——方法 / 对象成员 / 解构绑定 / CJS 槽同一
+ * 条规则）；
+ * `fnNode`：带返回注解旁路的节点——只取函数节点（声明式 / 函数表达式 /
+ * 箭头）；类声明 / 方法成员 / 别名引用不取（`declaredReturnTextOf` 只认这
+ * 三种节点）。
  */
 type EntryDecl = { locNode: LocNode; fnNode?: unknown };
 type LocNode = { loc?: { start?: { line?: number; column?: number } }; type?: string };
@@ -287,26 +290,21 @@ function findEntryDecl(file: ParsedFile, name: string): EntryDecl | undefined {
         return { locNode, fnNode: declNode ?? undefined };
       }
     }
-    // 入口表兜底：只对声明位是**命名绑定**的四种形态取入口表的值节点作位置——
-    // `function` / `function-value` / `class` / `class-value`。这些名字在模块
-    // 顶层时上面的遍历总能定位（声明就是 Program.body 的直接子节点）；走不到
-    // 只有一种情况——绑定提升出块（`if (c) { var f = function () {} }` 的 f 是
-    // 模块级 var 绑定，而声明位在块里）⇒ 位置取入口表的值节点（与声明位同一行）。
+    // 入口表兜底：**任何形态**都取入口表的值节点作位置——具名绑定（function /
+    // class）、绑定提升出块的函数值、方法（`C.m`）、对象成员（`o.m`）、解构
+    // 绑定、CJS 槽（`exports.x = fn`）同一条规则，不再按形态过滤。值节点就是
+    // 入口的声明值侧（对象 / 类的方法成员节点、解构绑到的函数值、槽右值；
+    // 槽右值是标识符且能解析到可调用声明时，入口表已换成声明侧节点），位置取
+    // 它的 `loc`。
     //
-    // 这是**刻意的 partial**：方法（`C.m`）/ 对象成员（`o.m`）/ 解构绑定 /
-    // CJS 槽（`exports.x = fn`）仍然没有行号（诊断打印 undefined），因为这两条
-    // 路径（诊断位置与 findEntryDecl）还没有索引入口节点的行号来源；补它们会改
-    // 既有输出口径，留给后续切片——不是永久契约。
+    // `fnNode` 只对**函数节点**（声明式 / 函数表达式 / 箭头）取该值：
+    // `declaredReturnTextOf` 的返回注解旁路只认这三种节点（方法成员 / 类声明 /
+    // 别名引用即便有 `loc` 也不读注解）。
     const entry = buildSemanticIndex(file).entryInfos.find((e) => e.name === name);
-    if (
-      entry &&
-      (entry.form === "function" || entry.form === "function-value" ||
-        entry.form === "class" || entry.form === "class-value")
-    ) {
+    if (entry) {
       const fnType = entry.node.type;
-      const locNode = entry.node as unknown as LocNode;
       return {
-        locNode,
+        locNode: entry.node as unknown as LocNode,
         ...(fnType === "FunctionDeclaration" || fnType === "FunctionExpression" ||
             fnType === "ArrowFunctionExpression"
           ? { fnNode: entry.node }

@@ -10,6 +10,7 @@ import { resolve } from "node:path";
 import type { Command } from "commander";
 import {
   formatAbs,
+  resetGeneralizeMemo,
   serializeCheckJsonMulti,
   type Abs,
   type CheckJson,
@@ -17,6 +18,7 @@ import {
 } from "@nudojs/core";
 import {
   analyzeFile,
+  clearAbsModuleCache,
   defaultLoadModule,
   injectBindings,
   USAGE_ERROR_CODE,
@@ -779,8 +781,24 @@ export function registerCheckCommand(program: Command): void {
           // 注入装配失败跨文件聚合（单文件 ok:true 的降级分析 + 失败态
           // 必须让信封 exit 红，不能被 envelope.ok 覆盖成假绿）
           const gateFlags: GateFlagsChannel = {};
-          for (const t of targets) {
-            await runCheck(t, { ...shared, json: true, jsonCollect: collected, gateFlags });
+          // 多目标预算遥测确定性（§2.4）：同进程里前一个目标装载过的模块实例
+          // （absModuleCache）与 generalize L0（同一依赖函数被后一个目标的
+          // 跨文件调用点扫描命中 ⇒ 跳过求值 fork）都会被下一个目标复用 ⇒
+          // `budget.forks` 与单独跑不同。每次复位后实测与单跑逐位一致
+          // （rt.ts + body-fn.ts：48776 vs 48776）。目标之间复位分析会话，
+          // 让每个目标从与单跑相同的空缓存出发；单目标 / watch 不复位
+          // （watch 跨轮复用是其增量语义）。
+          for (let i = 0; i < targets.length; i++) {
+            if (i > 0) {
+              clearAbsModuleCache();
+              resetGeneralizeMemo();
+            }
+            await runCheck(targets[i]!, {
+              ...shared,
+              json: true,
+              jsonCollect: collected,
+              gateFlags,
+            });
           }
           const syntaxErrors = gateFlags.syntaxPathErrors ?? [];
           if (targets.length > 1 || allPathErrors.length > 0 || syntaxErrors.length > 0) {
@@ -853,13 +871,26 @@ export function registerCheckCommand(program: Command): void {
           const rowsCollect: GitlabCodeQualityIssue[] = [
             ...ciRowsForHardErrors(targetErrors, workspaceRootOf()),
           ];
-          for (const t of targets) {
-            await runCheck(t, { ...shared, gitlabRowsCollect: rowsCollect });
+          for (let i = 0; i < targets.length; i++) {
+            // 预算遥测确定性：与 --json 多目标同口径（见上方注释）——每个
+            // 目标不得复用上一个目标装载的模块会话 / generalize 结果。
+            if (i > 0) {
+              clearAbsModuleCache();
+              resetGeneralizeMemo();
+            }
+            await runCheck(targets[i]!, { ...shared, gitlabRowsCollect: rowsCollect });
           }
           console.log(JSON.stringify(rowsCollect, null, 2));
           return;
         }
-        for (const t of targets) await runOne(t);
+        for (let i = 0; i < targets.length; i++) {
+          // 预算遥测确定性：与 --json 多目标同口径（见上方注释）
+          if (i > 0) {
+            clearAbsModuleCache();
+            resetGeneralizeMemo();
+          }
+          await runOne(targets[i]!);
+        }
         // #9 缓存 opt-in：批量（多路径/目录）check 跑完且磁盘缓存未启用 →
         // stderr 一行提示（人类面；--json/--gitlab/--gha 面不创建探针，天然不打）
         if (probe && multiPath && !probe.cacheEnabled) {

@@ -16,6 +16,7 @@ import {
   listFnDirectiveScopes,
   pTrue,
   parseSource,
+  resetGeneralizeMemo,
   setEvalFallbackCollector,
   sidecarPathOf,
   type CheckAction,
@@ -35,6 +36,7 @@ import {
   buildEvalInjection,
   checkCacheKey,
   checkConfig,
+  clearAbsModuleCache,
   collectEvalReplacements,
   collectLoadDepContents,
   collectSkipReturns,
@@ -1389,7 +1391,14 @@ export async function runCheckFix(opts: {
   // BUG-067：拒绝落盘的侧车写（同侧车路径被兄弟模块共享）
   let refusedSidecarWrites = 0;
 
-  for (const file of opts.targets) {
+  for (const [targetIndex, file] of opts.targets.entries()) {
+    // 预算遥测确定性（§2.4）：与 plain check 多目标同口径——目标之间复位
+    // 模块会话与 generalize L0，否则后一个目标复用前一个目标装载过的模块
+    // 实例 / 依赖函数泛化结果，预算观测与单独跑不同。
+    if (targetIndex > 0) {
+      clearAbsModuleCache();
+      resetGeneralizeMemo();
+    }
     let source: string;
     try {
       source = readFileSync(file, "utf-8");

@@ -67,20 +67,22 @@
   `typeof <名字>`。
 - **`exportedObjectMembers` 只暴露初始字面量的键**：`let o = { a }; o = { b }` 之后
   仍是 `a`。与索引既有的 `object-member-indirect` 同语义，不是新引入的偏差。
-- **G2 namespace 成员事实未加**：`localNamedExports` 的 namespace 分支是唯一保留的
-  旧扫描路径（索引只有 `namespaceBodyNodes`，没有「槽 → 成员键」映射）。TS-only
-  形态，JS 语料 0 次出现。
-- **`findEntryDecl` 是部分修复**：程序体遍历拿不到块内声明导致诊断行号 `undefined`，
-  现在具名绑定形态（函数 / 函数值 / 类 / 类值）从索引拿到行号，**方法 / 对象成员 /
-  解构 / cjs 槽仍无行号**——这两条路径还没有索引入口节点的行号来源。
-- **LSP 仍保留的 Babel 站点只剩 4 个，全部是索引刻意不记录的位置**：`renameTargetFromAst`
-  的光标识别（要能命中属性键 / 标签 / 导入导出侧这些**非名字出现位**）、
-  `ownerOfMethodKey` 的祖父链遍历、`buildRenameEdits` 的编辑范围手术（简写键保留 /
-  宽度与重叠去重）、`findIdentifierAtPosition`。方法面本身（`isMethodLikeValue` /
-  `ownerFromBinding` / `resolveReceiverOwner` / `collectMethodOwners` /
-  `scanMethodReferences` / `namespaceMemberReferences` / `isMemberAccessAt` /
-  `memberMethodInfo` / `hasMethodNamed` / `memberMethodNameConflict`）已全部改为索引查询，
-  `symbols.ts` 里 `scope.getBinding` 归零；对拍 465 夹具 / 5164 个位置全部 0 差异。
+- 已关闭（2026-12-03）：`namespaceMembers` 进索引（槽 → `NS.x` / `NS.Inner.y`，只收
+  导出的运行时值），`localNamedExports` 改读索引，最后一个手扫 AST 路径删除（25 个
+  夹具与旧扫描对拍一致）。
+- 已关闭（2026-12-03）：`findEntryDecl` 不再按形态过滤——方法 / 对象成员 / 解构 /
+  CJS 槽与具名绑定同一条规则（入口表的值节点带 `loc`），L2 诊断与
+  `nudo:opaque-result` 都带行号；`fnNode`（返回注解旁路）仍只取函数节点。
+- **LSP 的 Babel 遍历站点改为显式 allowlist（2026-12-03）**：机械盘点为 **16 个站点
+  / 8 个文件**（原写的「4 个」是 `symbols.ts` 里消费 Babel path/loc 的 4 个函数，其中
+  只有 `renameTargetFromAst` / `findIdentifierAtPosition` 真调用 traverse；
+  `ownerOfMethodKey` 的父链与 `buildRenameEdits` 的编辑范围手术消费 path/loc 但不
+  遍历）。新增站点 / 既有函数计数增加 / allowlist 过期都由 `check-hygiene.mjs` 判红。
+  方法面本身（`isMethodLikeValue` / `ownerFromBinding` / `resolveReceiverOwner` /
+  `collectMethodOwners` / `scanMethodReferences` / `namespaceMemberReferences` /
+  `isMemberAccessAt` / `memberMethodInfo` / `hasMethodNamed` / `memberMethodNameConflict`）
+  已全部改为索引查询，`symbols.ts` 里 `scope.getBinding` 归零；对拍 465 夹具 / 5164 个
+  位置全部 0 差异。
 
 ### 2.4 检查引擎在自身源码上的成本（本批顺带定位；不属于本计划的三条边界）
 
@@ -90,9 +92,10 @@
 
 未闭环：
 
-- **求值层的预算遥测仍随历史漂移**（forks 计数、个别调用环 INFO）：叶子模块的会话
-  实例跨分析复用，第二轮少走一遍装载。装载链深度面已在上面「已落地」中闭合（缺省不再
-  截断），遥测面未处理。
+- 已关闭（2026-12-03）：多目标 `nudo check`（`--json` / `--gitlab` / 人类面 / `--fix`）
+  在目标之间复位分析会话（`clearAbsModuleCache` + `resetGeneralizeMemo`），每个目标的
+  `budget.forks` / 截断原因与单跑逐位一致（rt.ts + body-fn.ts 实测 48776 对 48776）；
+  watch 保持跨轮复用。代价：多目标一次跑约 1.10×（41.4 s → 45.7 s / 双文件）。
 - **live import 刷新的探测读仍与存活绑定数成正比**（`exec/class/super.ts` 上约 5.6
   亿次）。定向失效（导出槽写屏障 / 按被进入模块建索引）会漏掉经非导出回调的状态
   变化，未做。

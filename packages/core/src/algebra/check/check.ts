@@ -1742,12 +1742,15 @@ function checkSourceInner(
     // 「推断失败了」），不是「conf=opaque，加个 @nudo:case 或调用点」（把用户
     // 引向错误方向）。
     if (g.symbolic.conf === "opaque" && !truncated.has(name) && !g.envGated) {
+      const loc = findFnLoc(file, name);
       issues.push({
         severity: "info",
         code: DIAG.opaqueResult,
         message: `${name}(...): conf=opaque (path not covered, or native)`,
         suggestion: opaqueEnvHint ? OPAQUE_ENV_HINT : OPAQUE_EVIDENCE_HINT,
         fn: name,
+        ...(loc.line !== undefined ? { line: loc.line } : {}),
+        ...(loc.column !== undefined ? { column: loc.column } : {}),
       });
     }
   }

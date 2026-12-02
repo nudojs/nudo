@@ -13,8 +13,9 @@
  */
 import { describe, it, expect } from "vitest";
 import { parseSource } from "../parse-source.ts";
-import { checkSource, pTrue } from "../index.ts";
+import { checkSource, pTrue, formatCheckReport } from "../index.ts";
 import { buildSemanticIndex } from "../scan/semantic-index.ts";
+import { findFnLoc, declaredReturnTextOf } from "../check/check-signatures.ts";
 import { unnamedEntryTexts } from "../check/check-report.ts";
 
 const GETTER = `module.exports = {
@@ -242,7 +243,8 @@ module.exports = { [k]: function (): never { throw new Error("x"); }, fixed() { 
     const inheritNested = `${base}\nif (true) { var K = class extends B { c(): number { return 1; } }; }\nexport { K };`;
     expect(rowFaceOf(inheritNested)).toEqual(rowFaceOf(inheritTop));
     expect(rowFaceOf(inheritNested).sigs.map((s) => s[0])).toEqual(["K", "K.c", "K.bm"]);
-    expect(rowFaceOf(inheritNested).issues).toEqual(["undefined K.bm nudo:entry-may-throw"]);
+    // 继承方法的入口值节点是基类的方法成员 ⇒ 位置 = 基类声明行（第 1 行）
+    expect(rowFaceOf(inheritNested).issues).toEqual(["1 K.bm nudo:entry-may-throw"]);
   });
 
   it("块内 var 的 let / const 与函数体内 var 负控制：不是模块顶层入口，check 面没有签名行与诊断", () => {
@@ -265,7 +267,7 @@ module.exports = { [k]: function (): never { throw new Error("x"); }, fixed() { 
     expect(rowFaceOf(fnNested)).toEqual(rowFaceOf(fnTopMaybe));
     expect(rowFaceOf(fnNested)).toEqual({
       sigs: [["f", ["a"], ["number"], "unknown", "", true]],
-      issues: ["undefined f nudo:opaque-result"],
+      issues: ["1 f nudo:opaque-result"],
     });
     const clsBody = `constructor(z: number) {} m(_p) { return _p.x; }`;
     const clsNested = `if (c) { var K = class { ${clsBody} } }\nexport { K };`;
@@ -276,4 +278,125 @@ module.exports = { [k]: function (): never { throw new Error("x"); }, fixed() { 
       issues: [],
     });
   });
+});
+
+// ---------------------------------------------------------------------------
+// 入口声明定位：方法 / 对象成员 / 解构绑定 / CJS 槽与具名绑定同一条规则
+// ---------------------------------------------------------------------------
+describe("入口声明定位覆盖方法 / 对象成员 / 解构绑定 / CJS 槽", () => {
+/**
+ * 回归背景：`findEntryDecl` 的入口表兜底曾按形态过滤（只认具名绑定的
+ * function / function-value / class / class-value）⇒ 方法（`C.m`）/ 对象成员
+ * （`api.m`）/ 解构绑定 / CJS 槽（`exports.c = fn`）的 L2 诊断没有行号
+ * （人类面 `[ERROR fn]` 缺 `L<n>`；CI 注解落回第 1 行）。入口表的值节点本来
+ * 就带 `loc`——对象 / 类的方法成员节点、解构绑到的函数值、槽右值 ⇒ 不再按
+ * 形态过滤，任何形态都取它作声明位置。`fnNode`（返回注解旁路）只对函数节点
+ * 取值。
+ *
+ * 钉：四种形态的 `nudo:entry-may-throw` 行号 = 声明值侧的行；同一文件里具名
+ * 绑定的位置不变（对照组）。
+ */
+
+const NAMED_AND_MEMBER = `export function named(x) {
+  return x.toFixed(2);
+}
+export const api = {
+  m(x) {
+    return x.toFixed(2);
+  },
+};
+`;
+const DESTRUCTURED = `const { d } = {
+  d: function (x) {
+    return x.toFixed(2);
+  },
+};
+export { d };
+`;
+const CJS_SLOT = `// line 1
+exports.c = function (x) {
+  return x.toFixed(2);
+};
+`;
+const CLASS_METHOD = `export class C {
+  m(x) {
+    return x.toFixed(2);
+  }
+}
+`;
+
+const mayThrowLineOf = (src: string, name: string, file: string): number | undefined =>
+  checkSource(file, src, pTrue, {}).issues.find(
+    (i) => i.code === "nudo:entry-may-throw" && i.fn === name,
+  )?.line;
+
+it("对象成员的行号 = 成员声明行；同文件具名绑定与列不变", () => {
+  const file = "/t/precision/named-and-member.ts";
+  const ast = parseSource(NAMED_AND_MEMBER, { filename: file });
+  expect(findFnLoc(ast, "named")).toEqual({ line: 1, column: 7 });
+  expect(findFnLoc(ast, "m")).toEqual({ line: 5, column: 2 });
+  expect(mayThrowLineOf(NAMED_AND_MEMBER, "named", file)).toBe(1);
+  expect(mayThrowLineOf(NAMED_AND_MEMBER, "m", file)).toBe(5);
+  // 人类面对应的诊断头带 L 前缀（此前只有 [ERROR m]）
+  const text = formatCheckReport(checkSource(file, NAMED_AND_MEMBER, pTrue, {}));
+  expect(text).toContain("[ERROR L5 m]");
+  expect(text).toContain("[ERROR L1 named]");
+});
+
+it("解构绑定的行号 = 绑到的函数值行", () => {
+  const file = "/t/precision/destructured.ts";
+  const ast = parseSource(DESTRUCTURED, { filename: file });
+  expect(findFnLoc(ast, "d")).toEqual({ line: 2, column: 5 });
+  expect(mayThrowLineOf(DESTRUCTURED, "d", file)).toBe(2);
+});
+
+it("CJS 槽的行号 = 槽右值行", () => {
+  const file = "/t/precision/cjs-slot.cjs";
+  const ast = parseSource(CJS_SLOT, { filename: file });
+  expect(findFnLoc(ast, "c")).toEqual({ line: 2, column: 12 });
+  expect(mayThrowLineOf(CJS_SLOT, "c", file)).toBe(2);
+});
+
+it("类方法的行号 = 方法成员行", () => {
+  const file = "/t/precision/class-method.ts";
+  const ast = parseSource(CLASS_METHOD, { filename: file });
+  expect(findFnLoc(ast, "C.m")).toEqual({ line: 2, column: 2 });
+  expect(mayThrowLineOf(CLASS_METHOD, "C.m", file)).toBe(2);
+});
+
+it("对象成员的 opaque-result 也带行号（人类面 L 前缀）", () => {
+  // opaque-result 的 push 点此前不取位置 ⇒ 对象成员 / 方法面印 `[INFO m]`。
+  const file = "/t/precision/opaque-member.ts";
+  const src = `export const api = {
+  m(x) {
+    return x + 1;
+  },
+};
+`;
+  const report = checkSource(file, src, pTrue, {});
+  const issue = report.issues.find((i) => i.code === "nudo:opaque-result" && i.fn === "m");
+  expect(issue?.line).toBe(2);
+  expect(formatCheckReport(report)).toContain("[INFO L2 m]");
+});
+
+it("解构绑定 / CJS 槽的函数值能读到返回注解（截断的返回位印注解原文）", () => {
+  const src = `type Tree = { l: Tree; r: Tree; v: number };
+const { grow } = {
+  grow: (t: Tree): Tree => ({ l: t, r: t, v: 1 }),
+};
+export { grow };
+exports.boom = function (t: Tree): Tree {
+  return { l: t, r: t, v: 1 };
+};
+`;
+  const file = "/t/precision/annotated-forms.ts";
+  const ast = parseSource(src, { filename: file });
+  expect(declaredReturnTextOf(ast, "grow")).toBe("Tree");
+  expect(declaredReturnTextOf(ast, "boom")).toBe("Tree");
+  // 压缩显示：递归类型的返回域落在展开截断位 ⇒ 签名行印注解原文
+  const r = checkSource(file, src, pTrue, {});
+  const byName = new Map(r.signatures.map((s) => [s.name, s]));
+  expect(byName.get("grow")!.returnType).toBe("Tree");
+  expect(byName.get("boom")!.returnType).toBe("Tree");
+});
 });
