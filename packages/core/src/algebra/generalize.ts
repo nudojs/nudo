@@ -317,6 +317,7 @@ function entryAbsOfMapped(mapped: Abs, term?: Term): Abs {
  * **单一入口域**（check / test / L2 / dts / guard / zod / standard 共用）。
  *
  * 入口证据只有这几条：注解文本（含类型参数 / 同文件 / 导入声明 / 内建）、
+ * 重载签名（有重载的位取重载声明类型的并，见 overloadParamDomainsOf）、
  * 默认值初始化式、`?` 可选位、rest 形参。此前 core 泛化面与 service entry@
  * 各写一份，四种组合（默认+解构 / 可选 / rest / 元组 rest）反复出现口径
  * 漂移。本函数把「形参 → 声明 Abs + 求值实参」收敛到一处。
@@ -359,7 +360,9 @@ export function buildEntryDomain(
   };
   const file = opts.file ?? babelParse(source);
   const paramNodes = opts.paramNodes ?? fnParamNodesOf(file, fnName);
-  const unresolved: string[] = [];
+  // 重载签名声明过的位：调用面是重载签名的全集，不是实现签名（规则见该函数）
+  const overloads = overloadParamDomainsOf(source, fnName, env, formals);
+  const unresolved: string[] = [...(overloads?.unresolved ?? [])];
   const params: EntryParamDomain[] = formals.map((f, i) => {
     const term = opts.termFor?.(f, i);
     const mappedAbs =
@@ -373,7 +376,19 @@ export function buildEntryDomain(
       unresolved.push(`${"name" in f ? f.name : f.placeholder}: ${f.tsType}`);
     }
     let domainAbs = declared;
-    if (f.kind === "default" && f.tsType === undefined) {
+    /** 重载声明的 rest 位 ⇒ 元素域并包成的数组域（求值实参与声明域共用） */
+    let restShape: Extract<Shape, { k: "arr" }> | undefined;
+    const overloadParts = overloads?.positions[i];
+    if (overloadParts !== undefined && overloadParts.length > 0) {
+      const union = overloadParts.reduce((x, y) => joinAbs(x, y));
+      if (f.kind === "rest") {
+        // rest 位的贡献是元素域 ⇒ 包成数组域；求值实参走 `$restBind` 直通协议（同 symbolicRestArgsOf 的数组分支）
+        restShape = { k: "arr", element: union };
+        domainAbs = entryAbsOfMapped(abs(restShape, undefined, undefined, "exact"), term);
+      } else {
+        domainAbs = entryAbsOfMapped(union, term);
+      }
+    } else if (f.kind === "default" && f.tsType === undefined) {
       // 无注解默认形参：初始化式即 TS 推断的形参类型。先读调用方给的
       // 形参节点（service 的 CJS 函数表达式没有可重新 parse 的声明作用域），
       // 再回落 file AST。
@@ -399,7 +414,9 @@ export function buildEntryDomain(
         : optionalAbs;
     const evalArgs =
       f.kind === "rest"
-        ? symbolicRestArgsOf(f.tsType, env, f.tsTypeNode, source)
+        ? restShape
+          ? [{ ...makeSymbolicRestAbs(), shape: restShape }]
+          : symbolicRestArgsOf(f.tsType, env, f.tsTypeNode, source)
         : [domainAbs];
     return {
       name: "name" in f ? f.name : f.placeholder,
@@ -1983,27 +2000,8 @@ function typeParamEnvOf(source: string, fnName: string): ReadonlyMap<string, Abs
       }>;
     };
   } | undefined)?.typeParameters?.params;
-  for (const p of params ?? []) {
-    const rawName = p.name;
-    const name =
-      typeof rawName === "string"
-        ? rawName
-        : typeof rawName?.name === "string"
-          ? rawName.name
-          : undefined;
-    if (!name) continue;
-    const c = p.constraint;
-    const text =
-      c && typeof c.start === "number" && typeof c.end === "number"
-        ? source.slice(c.start, c.end)
-        : undefined;
-    const base =
-      absTypeForTsAnnotation({ text, node: c }, undefined, source) ??
-      abs({ k: "any" }, undefined, undefined, "exact");
-    // 类型参数名用 term 命名空间承载（`tp:T`）：formatShape 可还原名字，
-    // 但 facets 仍遵守 ABS-15（不参与展示 / 等价）。
-    env.set(name, { ...base, term: { op: "var", id: `tp:${name}` } });
-  }
+  const entries = typeParamEntriesOf(params, source);
+  for (const [name, value] of entries) env.set(name, value);
   if (typeParamEnvMemo.size >= TYPE_PARAM_ENV_MEMO_MAX) {
     const oldest = typeParamEnvMemo.keys().next().value;
     if (oldest !== undefined) typeParamEnvMemo.delete(oldest);
@@ -2021,6 +2019,237 @@ export function typeParamEnvForFunction(
   fnName: string,
 ): ReadonlyMap<string, Abs> {
   return typeParamEnvOf(source, fnName);
+}
+
+/** Babel TS 类型参数节点（Babel 8：name 是 Identifier 节点；旧版是 string）。 */
+type TsTypeParamNode = {
+  name?: string | { name?: string };
+  constraint?: { start?: number; end?: number };
+};
+
+/** keepTs 树上的函数声明 / 重载签名（有体 = 实现，无体 = 重载）。 */
+type TsFnSignatureNode = {
+  type?: string;
+  id?: { name?: string };
+  params?: unknown[];
+  typeParameters?: { params?: TsTypeParamNode[] };
+};
+
+/**
+ * 函数签名 `typeParameters` 的逐项映射（实现签名与重载签名共用）：约束可映射
+ * ⇒ 约束 Abs；无约束 ⇒ any（无约束类型参数 = 任意值，不是推断失败）。类型参数
+ * 名用 term 命名空间承载（`tp:T`）：formatShape 可还原名字，但 facets 仍遵守
+ * ABS-15（不参与展示 / 等价）。
+ */
+function typeParamEntriesOf(
+  params: readonly TsTypeParamNode[] | undefined,
+  source: string,
+): Array<[string, Abs]> {
+  const out: Array<[string, Abs]> = [];
+  for (const p of params ?? []) {
+    const rawName = p.name;
+    const name =
+      typeof rawName === "string"
+        ? rawName
+        : typeof rawName?.name === "string"
+          ? rawName.name
+          : undefined;
+    if (!name) continue;
+    const c = p.constraint;
+    const text =
+      c && typeof c.start === "number" && typeof c.end === "number"
+        ? source.slice(c.start, c.end)
+        : undefined;
+    const base =
+      absTypeForTsAnnotation({ text, node: c }, undefined, source) ??
+      abs({ k: "any" }, undefined, undefined, "exact");
+    out.push([name, { ...base, term: { op: "var", id: `tp:${name}` } }]);
+  }
+  return out;
+}
+
+/** keepTs 树上一个形参的声明注解（`this` 接收者不是形参位 ⇒ undefined）。 */
+type OverloadParamAnn = {
+  text?: string;
+  node?: unknown;
+  /** TS `?` / 默认值：调用方可省略 ⇒ 运行期值可为 undefined。 */
+  optional: boolean;
+  rest: boolean;
+};
+
+function overloadParamAnnOf(p: unknown, source: string): OverloadParamAnn | undefined {
+  type AnnHolder = { typeAnnotation?: { typeAnnotation?: { start?: number; end?: number } } };
+  const n = p as
+    | (AnnHolder & { type?: string; name?: string; optional?: boolean; left?: unknown; argument?: unknown })
+    | undefined;
+  if (!n?.type) return undefined;
+  if (n.type === "Identifier" && n.name === "this") return undefined;
+  const inner =
+    n.type === "AssignmentPattern" ? n.left : n.type === "RestElement" ? n.argument : undefined;
+  const annNode =
+    n.typeAnnotation?.typeAnnotation ??
+    (inner as AnnHolder | undefined)?.typeAnnotation?.typeAnnotation;
+  const text =
+    typeof annNode?.start === "number" && typeof annNode?.end === "number"
+      ? source.slice(annNode.start, annNode.end)
+      : undefined;
+  return {
+    ...(text !== undefined ? { text } : {}),
+    node: annNode,
+    optional: n.optional === true || n.type === "AssignmentPattern",
+    rest: n.type === "RestElement",
+  };
+}
+
+/** rest 注解的元素域：`T[]` ⇒ T；元组 ⇒ 各元素与 rest 尾的并；其余（不可判）⇒ any。 */
+function restElementAbsOf(mapped: Abs | undefined): Abs {
+  const s = mapped?.shape;
+  if (s?.k === "arr") return s.element;
+  if (s?.k === "tuple") {
+    const parts = s.rest === undefined ? s.elements : [...s.elements, s.rest];
+    return parts.reduce((x, y) => joinAbs(x, y), never);
+  }
+  return abs({ k: "any" }, undefined, pTrue, "path");
+}
+
+/**
+ * 入口在 keepTs 树上的函数签名（实现 + 重载）：与实现声明同名的顶层函数声明；
+ * 入口名是别名 / default 时按导出说明符 / `export default <名>` 回到声明名。
+ * 没有这样的声明 ⇒ undefined。
+ */
+function overloadSignaturesOf(
+  ast: ReturnType<typeof babelParse>,
+  fnName: string,
+): readonly TsFnSignatureNode[] | undefined {
+  /** 声明名（及 default 导出名）→ 该名的全部签名。 */
+  const groups = new Map<string, TsFnSignatureNode[]>();
+  /** 入口名 → 声明名（`export { pick as bar }` / `export default pick`）。 */
+  const localOf = new Map<string, string>();
+  for (const raw of ast.program.body as unknown[]) {
+    const stmt = raw as {
+      type?: string;
+      declaration?: unknown;
+      specifiers?: Array<{ type?: string; local?: { name?: string }; exported?: { name?: string; value?: unknown } }>;
+      source?: unknown;
+    };
+    const wrapped =
+      stmt.type === "ExportNamedDeclaration" || stmt.type === "ExportDefaultDeclaration";
+    if (wrapped && !stmt.declaration) {
+      // 本地 `export { pick as bar }`（有 from 的是再导出，不是别名）
+      if (stmt.source) continue;
+      for (const spec of stmt.specifiers ?? []) {
+        if (spec.type !== "ExportSpecifier" || !spec.local?.name) continue;
+        const exported = spec.exported?.name ?? spec.exported?.value;
+        if (typeof exported === "string") localOf.set(exported, spec.local.name);
+      }
+      continue;
+    }
+    const decl = (wrapped ? stmt.declaration : stmt) as
+      | (TsFnSignatureNode & { type?: string; name?: string })
+      | undefined;
+    if (decl?.type === "Identifier") {
+      if (stmt.type === "ExportDefaultDeclaration" && decl.name) localOf.set("default", decl.name);
+      continue;
+    }
+    if ((decl?.type !== "FunctionDeclaration" && decl?.type !== "TSDeclareFunction") || !decl.id?.name) {
+      continue;
+    }
+    const names = stmt.type === "ExportDefaultDeclaration" ? [decl.id.name, "default"] : [decl.id.name];
+    for (const n of names) groups.set(n, [...(groups.get(n) ?? []), decl]);
+  }
+  return groups.get(fnName) ?? groups.get(localOf.get(fnName) ?? "");
+}
+
+/**
+ * 重载签名 → 实现形参各位的声明域并。
+ *
+ * 重载函数的调用面是**重载签名的全集**：实现签名只约束函数体，对调用方不可见
+ * （TS 只检查每条重载可赋给实现签名）。入口域此前只读实现形参自己的注解
+ * ⇒ 带重载的函数与去掉重载的同一函数结果相同（实现写 `x: any` 是惯例 ⇒ 入口
+ * 域恒 any ⇒ `nudo:entry-may-throw` 假红，而 dts 面早已把重载原文发布出去）。
+ *
+ * 规则（逐位，不分形态）：某位只要有一条重载声明了它，该位的声明域就是各条
+ * 重载在该位的声明类型的并——可省略（`?` / 默认值）、该条重载没有这一位、或
+ * 被更早的 rest 位吸收（调用方可不传）⇒ 并上 `undefined` 臂；实现形参是 rest
+ * 位时各条贡献是重载 rest 注解的元素域（调用方可传 0..n 个，不并 undefined）。
+ * 一条重载也没有声明的位不在返回表里（调用方保持实现签名的声明域）。注解
+ * 映射不出 ⇒ 该位 any（不猜），与实现注解同一口径，并计入 unresolved。
+ *
+ * 返回 `undefined` = 该入口没有重载签名（调用方按实现签名走，零行为变化）。
+ */
+function overloadParamDomainsOf(
+  source: string,
+  fnName: string,
+  env: AnnotationEnv,
+  formals: readonly FormalParam[],
+): { positions: Array<Array<Abs>>; unresolved: string[] } | undefined {
+  let sigs: readonly TsFnSignatureNode[] | undefined;
+  try {
+    sigs = overloadSignaturesOf(babelParse(source, { keepTs: true, shared: true }), fnName);
+  } catch {
+    return undefined;
+  }
+  if (sigs === undefined) return undefined;
+  /** 各位的声明域贡献（映射出的注解 Abs；`undefined` 臂最后并入）。 */
+  const declared: Array<Array<Abs>> = formals.map(() => []);
+  /** 该位在多少条重载里可被调用方省略。 */
+  const omitted = formals.map(() => 0);
+  /** 该位有注解映射不出（见 unresolved）⇒ 整位 any（any 吸收整个并，不印 `any | T`）。 */
+  const unmappable = formals.map(() => false);
+  const unresolved: string[] = [];
+  let overloadCount = 0;
+  for (const sig of sigs) {
+    if (sig.type !== "TSDeclareFunction") continue;
+    overloadCount++;
+    const sigEnv: AnnotationEnv = {
+      ...env,
+      typeParams: new Map([
+        ...(env.typeParams ?? []),
+        ...typeParamEntriesOf(sig.typeParameters?.params, source),
+      ]),
+    };
+    const anns = (sig.params ?? [])
+      .map((p) => overloadParamAnnOf(p, source))
+      .filter((a): a is OverloadParamAnn => a !== undefined);
+    let restAt = -1;
+    for (let i = 0; i < formals.length; i++) {
+      const f = formals[i];
+      const a = anns[i];
+      if (a === undefined) {
+        if (restAt < 0 && f.kind !== "rest") omitted[i]++;
+        continue;
+      }
+      const mapped = absTypeForTsAnnotation(a, sigEnv, source);
+      if (a.text !== undefined && mapped === undefined) {
+        unresolved.push(`${"name" in f ? f.name : f.placeholder}: ${a.text}`);
+        if (a.rest) unmappable.fill(true, i);
+        else unmappable[i] = true;
+      }
+      if (a.rest) {
+        restAt = i;
+        const element = restElementAbsOf(mapped);
+        for (let j = i; j < formals.length; j++) {
+          declared[j].push(element);
+          if (formals[j].kind !== "rest") omitted[j]++;
+        }
+        continue;
+      }
+      declared[i].push(mapped ?? abs({ k: "any" }, undefined, pTrue, "path"));
+      if (a.optional) omitted[i]++;
+    }
+  }
+  if (overloadCount === 0) return undefined;
+  const anyAbs = abs({ k: "any" }, undefined, pTrue, "path");
+  return {
+    positions: declared.map((parts, i) =>
+      unmappable[i]
+        ? [anyAbs]
+        : parts.length === 0 || omitted[i] === 0
+          ? parts
+          : [...parts, undefAbs()],
+    ),
+    unresolved,
+  };
 }
 
 /** BUG-133：`this:` 接收者解析 memo（函数名 + 源；有界 LRU-ish）。 */
