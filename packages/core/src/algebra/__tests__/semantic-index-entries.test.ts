@@ -671,6 +671,138 @@ export function f() { return b; }`);
     expect(idx.declarations.get(fId!)).toBeDefined();
   });
 
+  it("declarationInits：VariableDeclarator 的绑定映射到声明符（declarations 仍是绑定目标标识符）；解构共享同一声明符；非声明符绑定不在表里", () => {
+    const src = `const f = () => 1;
+let g = 2, { a, b } = obj;
+var v = class {};
+function h() {}
+for (const i = 0; i < 1; i++) {}
+`;
+    const idx = indexOf(src);
+    const idOf = (name: string) =>
+      [...idx.symbols.values()].find((s) => s.name === name)!.id;
+    const declaratorOf = (name: string) => {
+      const d = idx.declarationInits.get(idOf(name));
+      expect(d?.type, name).toBe("VariableDeclarator");
+      return d as unknown as { init?: { type: string } | null };
+    };
+    expect(declaratorOf("f").init?.type).toBe("ArrowFunctionExpression");
+    expect(declaratorOf("g").init?.type).toBe("NumericLiteral");
+    // 同一个声明符的两个解构绑定映射到同一节点
+    const da = idx.declarationInits.get(idOf("a"));
+    const db = idx.declarationInits.get(idOf("b"));
+    expect(da).toBe(db);
+    expect(da?.type).toBe("VariableDeclarator");
+    // var 的类表达式初值可判
+    expect(declaratorOf("v").init?.type).toBe("ClassExpression");
+    // 循环头的声明符同样是 VariableDeclarator
+    expect(idx.declarationInits.get(idOf("i"))?.type).toBe("VariableDeclarator");
+    // declarations 的形态不变：绑定目标标识符，不是声明符
+    expect(idx.declarations.get(idOf("f"))?.type).toBe("Identifier");
+    // 非 VariableDeclarator 的绑定不在表里
+    expect(idx.declarationInits.has(idOf("h"))).toBe(false);
+  });
+
+  it("memberAccesses：非计算成员属性逐个记（含调用接收者），带接收者 / 名字 / 作用域；计算成员不记", () => {
+    const src = `const o = { a: 1 };
+o.top;
+function f(x) {
+  o.a;
+  o.b();
+  o?.f;
+  o["e"];
+  x.d;
+  this.g;
+}
+`;
+    const idx = indexOf(src);
+    const shape = idx.memberAccesses.map((m) => ({
+      name: m.name,
+      objectName: m.objectName,
+      optional: m.optional,
+      objectType: m.object?.type,
+    }));
+    expect(shape).toEqual([
+      { name: "top", objectName: "o", optional: false, objectType: "Identifier" },
+      { name: "a", objectName: "o", optional: false, objectType: "Identifier" },
+      { name: "b", objectName: "o", optional: false, objectType: "Identifier" },
+      { name: "f", objectName: "o", optional: true, objectType: "Identifier" },
+      { name: "d", objectName: "x", optional: false, objectType: "Identifier" },
+      { name: "g", objectName: undefined, optional: false, objectType: "ThisExpression" },
+    ]);
+    // 属性节点就是那个标识符（编辑位）
+    const a = idx.memberAccesses.find((m) => m.name === "a")!;
+    expect(a.property.type).toBe("Identifier");
+    expect(a.property.start).toBe(src.indexOf("o.a") + 2);
+    // 作用域：模块顶层的成员访问同属一个作用域，函数体内的另属一个
+    const topUid = idx.memberAccesses[0]!.scopeUid;
+    const fnUid = idx.memberAccesses.find((m) => m.name === "a")!.scopeUid;
+    expect(fnUid).not.toBe(topUid);
+    for (const name of ["b", "f", "d", "g"]) {
+      expect(idx.memberAccesses.find((m) => m.name === name)!.scopeUid, name).toBe(fnUid);
+    }
+  });
+
+  it("ownerFacts：类（含局部类）与命名对象字面量的成员键 / static / 方法身份；计算键 / 简写 / 非标识符键不进表", () => {
+    const src = `class K {
+  m() {}
+  static s() {}
+  field = 1;
+  get g() { return 1; }
+  [c]() {}
+  "quoted"() {}
+}
+const helper = {
+  m() {},
+  data: 1,
+  fn: () => 1,
+  named: helperFn,
+  shorthand,
+};
+const shorthand = 1;
+function helperFn() {}
+class Local {
+  run() {}
+}
+function outer() {
+  class Nested { mm() {} }
+  return { om() {} };
+}
+`;
+    const idx = indexOf(src);
+    const keys = [...idx.ownerFacts.keys()].sort();
+    expect(keys).toEqual(["class:K", "class:Local", "class:Nested", "object:helper"]);
+    const membersOf = (key: string) =>
+      idx.ownerFacts.get(key)!.members.map((m) => ({
+        name: m.name,
+        keyType: m.key.type,
+        isStatic: m.isStatic,
+        isMethod: m.isMethod,
+      }));
+    expect(membersOf("class:K")).toEqual([
+      { name: "m", keyType: "Identifier", isStatic: false, isMethod: true },
+      { name: "s", keyType: "Identifier", isStatic: true, isMethod: true },
+      { name: "field", keyType: "Identifier", isStatic: false, isMethod: false },
+      { name: "g", keyType: "Identifier", isStatic: false, isMethod: true },
+    ]);
+    // 方法用函数声明初始化也算；简写属性与数据属性不算
+    expect(membersOf("object:helper")).toEqual([
+      { name: "m", keyType: "Identifier", isStatic: false, isMethod: true },
+      { name: "data", keyType: "Identifier", isStatic: false, isMethod: false },
+      { name: "fn", keyType: "Identifier", isStatic: false, isMethod: true },
+      { name: "named", keyType: "Identifier", isStatic: false, isMethod: true },
+    ]);
+    // 函数体内的局部类也进表；无名对象字面量（return 里）不进
+    expect(membersOf("class:Nested")).toEqual([
+      { name: "mm", keyType: "Identifier", isStatic: false, isMethod: true },
+    ]);
+    // 归属的 kind / name 与键一致，键节点是那个标识符的偏移
+    const k = idx.ownerFacts.get("class:K")!;
+    expect(k.kind).toBe("class");
+    expect(k.name).toBe("K");
+    expect(k.members[0]!.key.start).toBe(src.indexOf("m() {}"));
+  });
+
   it("exportSlotInfos 归一默认 / CJS / 再导出（dts 单点）", () => {
     const idx = indexOf(`export default function named() {}
 export { x as y } from "./x.js";

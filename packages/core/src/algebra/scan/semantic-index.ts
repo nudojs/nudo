@@ -202,6 +202,63 @@ export interface CallSiteInfo {
   readonly argCount: number;
 }
 
+/**
+ * 非计算成员访问（`obj.x` / `obj.x()` 里的 `x`）：属性标识符不是名字出现位，
+ * 调用点表（{@link CallSiteInfo}）又没有接收者节点 ⇒ 方法面（同源改名 /
+ * 命名空间成员的引用位）单独要这一份事实。计算成员（`obj[k]`）不是静态名字，不记。
+ */
+export interface MemberAccessInfo {
+  /** 属性标识符节点（改名的编辑位）。 */
+  readonly property: Node;
+  readonly name: string;
+  /** 接收者表达式节点（`Identifier` / `ThisExpression` / `NewExpression` / 链式成员访问…）。 */
+  readonly object: Node | undefined;
+  /** 接收者是裸标识符时的名字（`obj.x` → `obj`；`this.x` / `f().x` 省略）。 */
+  readonly objectName: string | undefined;
+  readonly optional: boolean;
+  /** 成员访问所在作用域的 uid（判定 `this` 的所属类等）。 */
+  readonly scopeUid: string;
+  readonly start: number;
+}
+
+/**
+ * 归属（类 / 对象字面量）的一个成员：键节点 + static / 方法身份。
+ * `isMethod` 是「这个方法键可被方法面改名」的判据（对象字面量的 `{ m: fn }`
+ * 也算；简写 / 计算键 / 非标识符键不进表）。
+ */
+export interface OwnerMemberFact {
+  readonly name: string;
+  readonly key: Node;
+  readonly isStatic: boolean;
+  readonly isMethod: boolean;
+}
+
+/**
+ * 文件内的一个方法归属（类声明 / 类表达式 / 绑定到名字的对象字面量）。
+ * 同名同种类的归属按名字合并（与 LSP 旧 `collectMethodOwners` 的
+ * `${kind}:${name}` 键一致），成员按源码序追加。
+ */
+export interface OwnerFact {
+  readonly kind: "class" | "object";
+  readonly name: string;
+  readonly members: readonly OwnerMemberFact[];
+}
+
+/** 对象字面量的归属名：`const o = {…}` / `o = {…}` 的裸标识符绑定；匿名 → undefined。 */
+function objectLiteralOwnerNameOf(parent: AnyNode | undefined): string | undefined {
+  if (!parent) return undefined;
+  if (parent.type === "VariableDeclarator") {
+    const id = parent.id;
+    if (isNode(id) && id.type === "Identifier") return nameOf(id);
+    return undefined;
+  }
+  if (parent.type === "AssignmentExpression") {
+    const left = parent.left;
+    if (isNode(left) && left.type === "Identifier") return nameOf(left);
+  }
+  return undefined;
+}
+
 export type LexicalKind = "string" | "template" | "regex" | "comment";
 
 export interface LexicalSpan {
@@ -316,6 +373,12 @@ export interface SemanticIndex {
   /** 每个符号 id 的声明节点（synthetic 导出槽取对应说明符节点）。 */
   readonly declarations: ReadonlyMap<SymbolId, Node>;
   /**
+   * `VariableDeclarator` 声明的符号 → 该**声明符**节点（`declarations` 只存
+   * 绑定目标标识符，判不出初值形态）。其余声明种类（函数 / 类 / 形参 / catch /
+   * 循环 / import / 私有成员）不在表里。解构声明的每个绑定都映射到同一个声明符。
+   */
+  readonly declarationInits: ReadonlyMap<SymbolId, Node>;
+  /**
    * 声明登记序：符号 → 序号。序号按**作出声明的节点**（函数 / 方法、变量声明符、
    * catch、循环头、import、类、私有成员）的遍历序分配，同一节点声明的名字相邻
    * 且按声明位序（函数名 → 形参、声明符的全部解构绑定）。与本地导出说明符的
@@ -387,6 +450,13 @@ export interface SemanticIndex {
   readonly namespaceBodyNodes: ReadonlyMap<number, readonly Node[]>;
   readonly spans: readonly LexicalSpan[];
   readonly calls: readonly CallSiteInfo[];
+  /** 非计算成员访问（含调用接收者里的成员属性），源码序。 */
+  readonly memberAccesses: readonly MemberAccessInfo[];
+  /**
+   * 方法归属表：`${kind}:${name}` → 归属及其成员（类 + 绑定到名字的对象字面量，
+   * 含函数体内的局部类）。方法面的同源判定 / 同名冲突判定用。
+   */
+  readonly ownerFacts: ReadonlyMap<string, OwnerFact>;
 }
 
 type AnyNode = {
@@ -836,6 +906,8 @@ function buildIndex(file: File): SemanticIndex {
   const exportSlotInfos = new Map<ExportSlot, ExportSlotInfo>();
   const imports = new Map<string, ImportBindingInfo>();
   const declarations = new Map<SymbolId, Node>();
+  /** 见 {@link SemanticIndex.declarationInits}（VariableDeclarator 的绑定 → 声明符）。 */
+  const declarationInits = new Map<SymbolId, Node>();
   const members = new Map<SymbolId, MemberTable>();
   const memberNodes = new Map<SymbolId, ReadonlyMap<string, Node>>();
   const classNodeIds = new Map<number, SymbolId>();
@@ -843,6 +915,19 @@ function buildIndex(file: File): SemanticIndex {
   const namespaceBodyNodes = new Map<number, readonly Node[]>();
   const spans: LexicalSpan[] = [];
   const calls: CallSiteInfo[] = [];
+  /** 见 {@link SemanticIndex.memberAccesses}。 */
+  const memberAccesses: MemberAccessInfo[] = [];
+  /**
+   * F5 的原始登记，源码序（遍历后统一建表：对象属性值的 Identifier 要靠绑定
+   * 解析）。源码序 = 归属表的插入序，与旧 LSP `collectMethodOwners` 的遍历序
+   * 一致（同一名字的定义位顺序会进入 references 结果）。
+   */
+  const ownerNodes: Array<{
+    kind: "class" | "object";
+    node: AnyNode;
+    name?: string;
+    frame?: Frame;
+  }> = [];
   const entryInfos: EntryInfo[] = [];
   const entryAt = new Map<string, number>();
   const classDefs: ClassDef[] = [];
@@ -1010,6 +1095,23 @@ function buildIndex(file: File): SemanticIndex {
     for (const b of names) declare(frame, b.name, b.node, kind, b.form);
   }
 
+  /**
+   * `VariableDeclarator` 的绑定登记：绑定面登记之外，把每个绑定映射到声明符
+   * 节点（{@link SemanticIndex.declarationInits}）。`declarePattern` 的共同
+   * 写入点，故 var 提升 / 语句列表 / 循环头 / 语句列表之外的声明符都走这里。
+   */
+  function declareDeclarator(
+    d: AnyNode, frame: Frame, kind: SymbolKind, form: BindingForm = "name",
+  ): void {
+    declarePattern(d.id, frame, kind, form);
+    const names: FormedBindingName[] = [];
+    bindingNamesOf(d.id, names, form);
+    for (const b of names) {
+      const id = declaredIds.get(b.node);
+      if (id !== undefined) declarationInits.set(id, d as unknown as Node);
+    }
+  }
+
   function declareParams(params: unknown, frame: Frame, kind: SymbolKind = "param"): void {
     if (!Array.isArray(params)) return;
     for (const p of params) declarePattern(p, frame, kind, "name");
@@ -1073,7 +1175,7 @@ function buildIndex(file: File): SemanticIndex {
       if (n.type === "VariableDeclaration") {
         if (n.kind === "var") {
           for (const d of (n.declarations ?? []) as unknown[]) {
-            if (isNode(d)) declarePattern(d.id, frame, "var", "name");
+            if (isNode(d)) declareDeclarator(d, frame, "var", "name");
           }
         }
         return; // 初始化式里的函数 / 类体是独立作用域
@@ -1099,7 +1201,7 @@ function buildIndex(file: File): SemanticIndex {
         const kind: SymbolKind = n.kind === "let" ? "let" : "const";
         if (Array.isArray(n.declarations)) {
           for (const d of n.declarations) {
-            if (isNode(d)) declarePattern(d.id, frame, kind, "name");
+            if (isNode(d)) declareDeclarator(d, frame, kind, "name");
           }
         }
       } else if (n.type === "FunctionDeclaration" || n.type === "ClassDeclaration") {
@@ -1586,7 +1688,7 @@ function buildIndex(file: File): SemanticIndex {
           // `for (var …)` 头由外层 var 作用域的提升预登记（见 hoistVarDeclarations）
           if (head.kind !== "var") {
             for (const d of head.declarations) {
-              if (isNode(d)) declarePattern(d.id, nextFrame, "loop", "name");
+              if (isNode(d)) declareDeclarator(d, nextFrame, "loop", "name");
             }
           }
         }
@@ -1617,6 +1719,9 @@ function buildIndex(file: File): SemanticIndex {
         if (!symbols.has(symbolIdOf(frame.uid, startOf(b.node), b.name))) {
           declare(frame, b.name, b.node, kind, b.form);
         }
+        // F3：已由语句列表登记过的声明符也补上（声明位 → 声明符）。
+        const id = declaredIds.get(b.node);
+        if (id !== undefined) declarationInits.set(id, node as unknown as Node);
       }
     }
 
@@ -1695,6 +1800,25 @@ function buildIndex(file: File): SemanticIndex {
         calleeName, memberKey, optional, start,
         argCount: Array.isArray(args) ? args.length : 0,
       });
+    }
+
+    // 非计算成员访问（F4）：调用接收者里的成员属性同样记（属性位是改名的编辑
+    // 位，接收者节点是归属解析的输入）。计算成员不是静态名字，不记。
+    if ((type === "MemberExpression" || type === "OptionalMemberExpression") && node.computed !== true) {
+      const prop = isNode(node.property) ? node.property : undefined;
+      const nm = prop?.type === "Identifier" ? nameOf(prop) : undefined;
+      const obj = isNode(node.object) ? node.object : undefined;
+      if (prop && nm !== undefined) {
+        memberAccesses.push({
+          property: prop as unknown as Node,
+          name: nm,
+          object: obj as unknown as Node | undefined,
+          objectName: obj?.type === "Identifier" ? nameOf(obj) : undefined,
+          optional: type === "OptionalMemberExpression",
+          scopeUid: frame.uid,
+          start,
+        });
+      }
     }
 
     // 模块顶层的具名函数声明（含 `export function f` / 具名 `export default function f`）；
@@ -1887,6 +2011,15 @@ function buildIndex(file: File): SemanticIndex {
       }
     }
 
+    // 方法归属（F5）：类与绑定到名字的对象字面量。成员键 + static / 方法身份在
+    // 遍历后建表（对象 `{ m: fn }` 的 fn 是 Identifier 时要靠绑定解析）。
+    if (type === "ClassDeclaration" || type === "ClassExpression") {
+      if (isNode(node.id)) ownerNodes.push({ kind: "class", node });
+    } else if (type === "ObjectExpression") {
+      const ownerName = objectLiteralOwnerNameOf(parentNode);
+      if (ownerName !== undefined) ownerNodes.push({ kind: "object", node, name: ownerName, frame });
+    }
+
     if (topLevel && (type === "ClassDeclaration" || type === "ClassExpression")) {
       if (parentType !== "VariableDeclarator" && parentType !== "AssignmentExpression" &&
           parentType !== "ExportDefaultDeclaration" && parentType !== "ExportNamedDeclaration") {
@@ -1906,6 +2039,95 @@ function buildIndex(file: File): SemanticIndex {
   }
 
   visit(rootNode, root, "", "");
+
+  /**
+   * F5 建表：类按 `id.name`，对象字面量按父级裸绑定名；同名同种类合并。
+   * 成员判据与旧 LSP `collectMethodOwners` 逐条对齐——计算键 / 非标识符键 /
+   * 简写属性不进表，类成员 `ClassMethod` 才是方法，对象 `{ m: fn }` 的 fn 是
+   * 函数值（直接函数或解析到函数声明 / 函数值声明符）才算方法。
+   */
+  function buildOwnerFacts(): Map<string, OwnerFact> {
+    const out = new Map<string, {
+      kind: "class" | "object";
+      name: string;
+      members: OwnerMemberFact[];
+    }>();
+    const ensure = (kind: "class" | "object", name: string) => {
+      const key = `${kind}:${name}`;
+      let fact = out.get(key);
+      if (!fact) {
+        fact = { kind, name, members: [] };
+        out.set(key, fact);
+      }
+      return fact;
+    };
+    const isMethodValue = (value: AnyNode | undefined, frame: Frame): boolean => {
+      if (!value) return false;
+      if (value.type === "ArrowFunctionExpression" || value.type === "FunctionExpression") return true;
+      if (value.type !== "Identifier") return false;
+      const nm = nameOf(value);
+      if (nm === undefined) return false;
+      const id = resolveName(frame, nm);
+      if (id === undefined) return false;
+      if (symbols.get(id)?.kind === "function") return true;
+      const init = (declarationInits.get(id) as { init?: AnyNode | null } | undefined)?.init;
+      return init?.type === "ArrowFunctionExpression" || init?.type === "FunctionExpression";
+    };
+    for (const rec of ownerNodes) {
+      if (rec.kind === "class") {
+        const id = rec.node.id as AnyNode | undefined;
+        const name = isNode(id) ? nameOf(id) : undefined;
+        if (name === undefined) continue;
+        const fact = ensure("class", name);
+        const body = (rec.node.body as { body?: unknown } | undefined)?.body;
+        if (!Array.isArray(body)) continue;
+        for (const raw of body) {
+          if (!isNode(raw)) continue;
+          const member = raw as AnyNode;
+          if (member.computed === true) continue;
+          const key = member.key as AnyNode | undefined;
+          if (!isNode(key) || key.type !== "Identifier") continue;
+          const keyName = nameOf(key);
+          if (keyName === undefined) continue;
+          fact.members.push({
+            name: keyName,
+            key: key as unknown as Node,
+            isStatic: member.static === true,
+            isMethod: member.type === "ClassMethod",
+          });
+        }
+        continue;
+      }
+      const name = rec.name;
+      if (name === undefined) continue;
+      const fact = ensure("object", name);
+      const props = rec.node.properties;
+      if (!Array.isArray(props)) continue;
+      for (const raw of props) {
+        if (!isNode(raw)) continue;
+        const prop = raw as AnyNode;
+        if (prop.computed === true) continue;
+        const key = prop.key as AnyNode | undefined;
+        if (!isNode(key) || key.type !== "Identifier") continue;
+        const keyName = nameOf(key);
+        if (keyName === undefined) continue;
+        if (prop.type === "ObjectMethod") {
+          fact.members.push({ name: keyName, key: key as unknown as Node, isStatic: false, isMethod: true });
+        } else if (prop.type === "ObjectProperty") {
+          if (prop.shorthand === true) continue;
+          fact.members.push({
+            name: keyName,
+            key: key as unknown as Node,
+            isStatic: false,
+            isMethod: isMethodValue(prop.value as AnyNode | undefined, rec.frame as Frame),
+          });
+        }
+      }
+    }
+    return new Map<string, OwnerFact>(out);
+  }
+
+  const ownerFacts = buildOwnerFacts();
 
   // —— pass 3 的登记计划（只定形态与顺序；登记在 pass 2 之后）——
   const classDefOf = (node: AnyNode | undefined): ClassDef | undefined =>
@@ -2366,11 +2588,13 @@ function buildIndex(file: File): SemanticIndex {
 
   return {
     symbols, refs, refByOffset, exportSlots, exportSlotInfos, imports, declarations,
+    declarationInits,
     declarationOrder, scopes, scopeBindings, occurrences, exportSpecifiers, entries,
     entryInfos, unnamedExportMembers,
     cjsObjectExportMembers: [...new Set(cjsObjectExportMembers)], exportedObjectMembers,
     members, memberNodes,
     moduleClasses: new Map([...classByName].map(([name, def]) => [name, def.node as unknown as Node])),
-    classNodeIds, classBodyNodes, namespaceBodyNodes, spans, calls,
+    classNodeIds, classBodyNodes, namespaceBodyNodes, spans, calls, memberAccesses,
+    ownerFacts,
   };
 }

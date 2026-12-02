@@ -1698,3 +1698,58 @@ const { a: { b }, c = 1 } = obj;
   }
 });
 });
+
+// ---------------------------------------------------------------------------
+// 成员访问的定义位（obj.x）：方法同源跳方法键；数据属性不触发同名导出兜底
+// ---------------------------------------------------------------------------
+describe("成员访问的定义位（obj.x）", () => {
+  let h: LspHarness | null = null;
+  afterEach(() => {
+    h?.cleanup();
+    h = null;
+  });
+
+  const CLASS_DEF = `export class A {
+  run() { return 1; }
+}
+export const a = new A();
+export function go() {
+  return a.run();
+}
+`;
+  const DATA_DEF = `export const obj = { x: 1 };
+export function use() {
+  return obj.x;
+}
+`;
+  const ELSEWHERE = `export const x = 42;
+`;
+
+  it("a.run 的成员属性跳到同归属的方法键", async () => {
+    h = await startLspWithFiles({ "class-def.js": CLASS_DEF, "other.js": ELSEWHERE });
+    const defs = locationsOf(
+      h.req("textDocument/definition", {
+        textDocument: { uri: h.uri("class-def.js") },
+        position: { line: 5, character: 11 }, // `a.run` 的 run
+      }),
+    );
+    expect(defs).toContainEqual({
+      file: "class-def.js",
+      line: 1,
+      character: 2,
+      endLine: 1,
+      endCharacter: 5,
+    });
+  });
+
+  it("obj.x 的数据属性无定义位：成员位不得触发工作区同名导出兜底", async () => {
+    h = await startLspWithFiles({ "data-def.js": DATA_DEF, "other.js": ELSEWHERE });
+    const defs = locationsOf(
+      h.req("textDocument/definition", {
+        textDocument: { uri: h.uri("data-def.js") },
+        position: { line: 2, character: 13 }, // `obj.x` 的 x
+      }),
+    );
+    expect(defs).toEqual([]);
+  });
+});
