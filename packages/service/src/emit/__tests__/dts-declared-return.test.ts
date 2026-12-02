@@ -18,6 +18,12 @@ import { join } from "node:path";
 import ts from "typescript";
 import { str } from "@nudojs/core";
 import { dtsModuleSurface, projectFunctionDts, projectModuleDts } from "../dts-generator.ts";
+import {
+  annotationVerdict,
+  declaredTypeParamsOf,
+  moduleAnnotationScope,
+} from "../dts-annotation-text.ts";
+import { defaultLoadModule, resolveModuleFile } from "../../load-module.ts";
 import { analyzeFile } from "../../analyzer.ts";
 import type { FunctionAnalysis } from "../../analyzer-types.ts";
 import { tmpProject } from "../../__tests__/tmp-project.ts";
@@ -730,6 +736,175 @@ need();
       /mod\.ts\(\d+,\d+\): error TS\d+: Generic type 'Need<T, U>' requires between 1 and 2 type arguments\./,
     );
     expect(tsc.stderr.match(/error TS\d+/g)).toHaveLength(1);
+  });
+});
+
+describe("导入面的装载器可注入，再导出链到声明模块（dtsModuleSurface opts）", () => {
+  /** 路径键控的 loader：命中覆盖表用内存内容（模拟未保存缓冲区编辑），其余读磁盘。 */
+  function pathLoader(overrides: Map<string, string>) {
+    return (spec: string, fromFile: string): string | undefined => {
+      const path = resolveModuleFile(spec, fromFile);
+      const hit = path === undefined ? undefined : overrides.get(path);
+      return hit !== undefined ? hit : defaultLoadModule(spec, fromFile);
+    };
+  }
+
+  const surfaceOfFiles = (
+    files: Record<string, string>,
+    dir: string,
+  ): ReturnType<typeof dtsModuleSurface> =>
+    dtsModuleSurface(files["mod.ts"]!, join(dir, "mod.ts"));
+
+  it("形参事实跟 loader 的内存内容而不是磁盘（模拟未保存缓冲区编辑）；不带 opts 仍走磁盘", () => {
+    const required = `export class Box<T> { v!: T }\n`;
+    const optional = `export class Box<T = string> { v!: T }\n`;
+    const filesOf = (deep: string): Record<string, string> => ({
+      "mod.ts": `import { Box } from "./mid.js";\n`,
+      "mid.ts": `export { Box } from "./deep.js";\n`,
+      "deep.ts": deep,
+    });
+    const setup = (deep: string) => {
+      const files = filesOf(deep);
+      const dir = tmpProject("nudo-surface-loader-", files);
+      return { files, dir, deepPath: join(dir, "deep.ts") };
+    };
+
+    // 磁盘是有默认值（合法裸名）+ 缓冲区改成必填 ⇒ 判定跟 loader：缺实参不可发布
+    const bufferedRequired = setup(optional);
+    const withLoader = dtsModuleSurface(
+      bufferedRequired.files["mod.ts"]!,
+      join(bufferedRequired.dir, "mod.ts"),
+      { loadModule: pathLoader(new Map([[bufferedRequired.deepPath, required]])) },
+    );
+    const scope = moduleAnnotationScope(withLoader);
+    expect(declaredTypeParamsOf(withLoader, "Box")?.map((p) => [p.name, p.hasDefault])).toEqual([
+      ["T", false],
+    ]);
+    expect(scope.requiresTypeArgs("Box")).toBe(true);
+    expect(annotationVerdict("Box", scope, { pos: "return" })).toEqual({
+      ok: false,
+      drop: { kind: "bare-generic", name: "Box" },
+    });
+    // 不带 opts ⇒ 默认 loader 读磁盘：仍是有默认值 ⇒ 裸名按原文发布
+    expect(
+      moduleAnnotationScope(
+        surfaceOfFiles(bufferedRequired.files, bufferedRequired.dir),
+      ).requiresTypeArgs("Box"),
+    ).toBe(false);
+
+    // 反向：磁盘必填 + 缓冲区改成有默认值 ⇒ 判定同样跟 loader
+    const bufferedOptional = setup(required);
+    const withLoaderOptional = dtsModuleSurface(
+      bufferedOptional.files["mod.ts"]!,
+      join(bufferedOptional.dir, "mod.ts"),
+      { loadModule: pathLoader(new Map([[bufferedOptional.deepPath, optional]])) },
+    );
+    expect(declaredTypeParamsOf(withLoaderOptional, "Box")?.map((p) => p.hasDefault)).toEqual([
+      true,
+    ]);
+    expect(moduleAnnotationScope(withLoaderOptional).requiresTypeArgs("Box")).toBe(false);
+    expect(
+      annotationVerdict("Box", moduleAnnotationScope(withLoaderOptional), { pos: "return" }).ok,
+    ).toBe(true);
+    expect(
+      moduleAnnotationScope(
+        surfaceOfFiles(bufferedOptional.files, bufferedOptional.dir),
+      ).requiresTypeArgs("Box"),
+    ).toBe(true);
+  });
+
+  it("`export *` 链与具名再导出都到声明处看形参；本地同名声明优先于星再导出；`export *` 不传递 default", () => {
+    const surfaceOf = (files: Record<string, string>) => {
+      const dir = tmpProject("nudo-surface-reexport-", files);
+      return surfaceOfFiles(files, dir);
+    };
+
+    const star = surfaceOf({
+      "mod.ts": `import { Box } from "./mid.js";\n`,
+      "mid.ts": `export * from "./deep.js";\n`,
+      "deep.ts": `export class Box<T> {}\n`,
+    });
+    expect(declaredTypeParamsOf(star, "Box")?.map((p) => p.name)).toEqual(["T"]);
+    expect(moduleAnnotationScope(star).requiresTypeArgs("Box")).toBe(true);
+
+    const renamed = surfaceOf({
+      "mod.ts": `import { Box } from "./mid.js";\n`,
+      "mid.ts": `export { Inner as Box } from "./deep.js";\n`,
+      "deep.ts": `export class Inner<T> {}\n`,
+    });
+    expect(moduleAnnotationScope(renamed).requiresTypeArgs("Box")).toBe(true);
+
+    // 本地同名声明（非泛型）优先：星再导出里的泛型 Box 不改变本地事实
+    const local = surfaceOf({
+      "mod.ts": `import { Box } from "./mid.js";\n`,
+      "mid.ts": `export class Box { v = 1 }\nexport * from "./deep.js";\n`,
+      "deep.ts": `export class Box<T> {}\n`,
+    });
+    expect(declaredTypeParamsOf(local, "Box")).toBeUndefined();
+    expect(moduleAnnotationScope(local).requiresTypeArgs("Box")).toBe(false);
+
+    // `export *` 不传递 default
+    const viaDefault = surfaceOf({
+      "mod.ts": `import D from "./mid.js";\n`,
+      "mid.ts": `export * from "./deep.js";\n`,
+      "deep.ts": `export default class D<T> {}\n`,
+    });
+    expect(declaredTypeParamsOf(viaDefault, "default")).toBeUndefined();
+
+    // 默认导入直连：事实按 `default` 槽解析（匿名默认类的形参同样登记）
+    const defaultImport = surfaceOf({
+      "mod.ts": `import D from "./deep.js";\n`,
+      "deep.ts": `export default class<T> {}\n`,
+    });
+    expect(declaredTypeParamsOf(defaultImport, "D")?.map((p) => p.name)).toEqual(["T"]);
+    expect(moduleAnnotationScope(defaultImport).requiresTypeArgs("D")).toBe(true);
+  });
+
+  it("再导出环终止且不抛：`export *` 互指 / `export {}` 互指都返回事实不可知；环里能到达的声明照样解析", () => {
+    const surfaceOf = (files: Record<string, string>) => {
+      const dir = tmpProject("nudo-surface-cycle-", files);
+      return surfaceOfFiles(files, dir);
+    };
+
+    const starCycle = surfaceOf({
+      "mod.ts": `import { Ghost } from "./a.js";\n`,
+      "a.ts": `export * from "./b.js";\n`,
+      "b.ts": `export * from "./a.js";\n`,
+    });
+    expect(() => declaredTypeParamsOf(starCycle, "Ghost")).not.toThrow();
+    expect(declaredTypeParamsOf(starCycle, "Ghost")).toBeUndefined();
+
+    // 环没有吃掉同一模块里可到达的声明（b 直接导出 Box）
+    const starCycleFacts = surfaceOf({
+      "mod.ts": `import { Box } from "./a.js";\n`,
+      "a.ts": `export * from "./b.js";\n`,
+      "b.ts": `export * from "./a.js";\nexport class Box<T> {}\n`,
+    });
+    expect(declaredTypeParamsOf(starCycleFacts, "Box")?.map((p) => p.name)).toEqual(["T"]);
+
+    const namedCycle = surfaceOf({
+      "mod.ts": `import { X } from "./a.js";\n`,
+      "a.ts": `export { X } from "./b.js";\n`,
+      "b.ts": `export { X } from "./a.js";\n`,
+    });
+    expect(() => moduleAnnotationScope(namedCycle).requiresTypeArgs("X")).not.toThrow();
+    expect(declaredTypeParamsOf(namedCycle, "X")).toBeUndefined();
+  });
+
+  it("链深上限 16：16 跳内到声明处可达，17 层截断为事实不可知（不抛）", () => {
+    const chain = (levels: number) => {
+      const files: Record<string, string> = { "mod.ts": `import { Box } from "./l1.js";\n` };
+      for (let i = 1; i <= levels; i++) {
+        files[`l${i}.ts`] =
+          i === levels ? `export class Box<T> {}\n` : `export { Box } from "./l${i + 1}.js";\n`;
+      }
+      const dir = tmpProject("nudo-surface-depth-", files);
+      return surfaceOfFiles(files, dir);
+    };
+    expect(declaredTypeParamsOf(chain(16), "Box")?.map((p) => p.name)).toEqual(["T"]);
+    const cut = chain(17);
+    expect(declaredTypeParamsOf(cut, "Box")).toBeUndefined();
+    expect(moduleAnnotationScope(cut).requiresTypeArgs("Box")).toBe(false);
   });
 });
 

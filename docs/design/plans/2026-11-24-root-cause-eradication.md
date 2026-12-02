@@ -38,51 +38,18 @@
   的层数预算（此前 `f(a: A) => a.b.l.l.l.l.v` 假红）。仍未闭合的是**引用方自身递归且
   触顶**的形态：它把浅层传给嵌套声明。闭合需要按强连通分量给规范层数（引用图用
   `TsTypeRefs` + Tarjan），未做。
-- **宽的非递归声明域**（几百个成员的接口）作为入口形参域时同样贵，且不受单声明节点
-  上限约束——那条上限只作用于递归展开。未实测到真实的病态样本，记录待观察。
-- **`makeSum` 去重是 O(K²)**（对累计联合的每个成员各算一次结构键）。K 已被
-  `MAX_UNION_WIDTH` 封顶，成本因此有界；哈希预筛 + 结构比较的实现（+940 行）评估后
-  未合并——封顶之后收益不足以支撑这个体量。
+- 宽的非递归声明域、`makeSum` 去重成本：**已接受**（见 §2.5）。
 
 ### 2.2 声明返回
 
-- **导入只看一跳**；`importedSurfaceOf` 只走磁盘——LSP 未保存缓冲区里的**依赖模块
-  类型面**仍不可见（D2 只解决了求值注入的模块图，类型面未接）。
 - **`dts-tsc.ts` 的分析输入在大类型上 OOM**：仓库无夹具、台账无条目，需补复现。
-- 已关闭（2026-12-03）：`typeof` 引用未导出值（TS2304，发射集合改为引用闭包；普通
-  函数经函数签名投影补 `declare function`）；唯一符号计算键（`declare const tag:
-  unique symbol` 随闭包发射）；`substituteTypeParams` 正则（改按 core 结构 walker
-  的引用位置做偏移替换，字符串字面量类型不再被误替换）。TS1361（`typeof <导入值>`
-  / 导入基类）复核为**不可复现**：`.d.ts` 里 heritage 与 `typeof` 查询都是类型位，
-  `import type` 合法（tsc 6.0.3 实测，含不带 `--skipLibCheck` 的产物自编译）；
-  TS1361 只在实现文件里可达。
 
 ### 2.3 入口 / 索引
 
-- 已关闭（2026-12-03）：槽表与入口表同一成员口径（静态键 ∪ 顶层字面量 const
-  计算键、spread last-wins）——`const k = "a"; module.exports = { [k]: fn }` 现在
-  两表都有 `a`。同一批把「成员值是标识符」按索引自身的绑定事实解析到模块级可调用
-  声明（`exports.lit = fn` 的假 may-throw 消失，`{[k]: fn}` / `{lit: fn}` 入口按
-  声明形态登记）；非可调用绑定（`const n = 5; exports.num = n`）不入口；值面发
-  `typeof <名字>`。
 - **`exportedObjectMembers` 只暴露初始字面量的键**：`let o = { a }; o = { b }` 之后
-  仍是 `a`。与索引既有的 `object-member-indirect` 同语义，不是新引入的偏差。
-- 已关闭（2026-12-03）：`namespaceMembers` 进索引（槽 → `NS.x` / `NS.Inner.y`，只收
-  导出的运行时值），`localNamedExports` 改读索引，最后一个手扫 AST 路径删除（25 个
-  夹具与旧扫描对拍一致）。
-- 已关闭（2026-12-03）：`findEntryDecl` 不再按形态过滤——方法 / 对象成员 / 解构 /
-  CJS 槽与具名绑定同一条规则（入口表的值节点带 `loc`），L2 诊断与
-  `nudo:opaque-result` 都带行号；`fnNode`（返回注解旁路）仍只取函数节点。
-- **LSP 的 Babel 遍历站点改为显式 allowlist（2026-12-03）**：机械盘点为 **16 个站点
-  / 8 个文件**（原写的「4 个」是 `symbols.ts` 里消费 Babel path/loc 的 4 个函数，其中
-  只有 `renameTargetFromAst` / `findIdentifierAtPosition` 真调用 traverse；
-  `ownerOfMethodKey` 的父链与 `buildRenameEdits` 的编辑范围手术消费 path/loc 但不
-  遍历）。新增站点 / 既有函数计数增加 / allowlist 过期都由 `check-hygiene.mjs` 判红。
-  方法面本身（`isMethodLikeValue` / `ownerFromBinding` / `resolveReceiverOwner` /
-  `collectMethodOwners` / `scanMethodReferences` / `namespaceMemberReferences` /
-  `isMemberAccessAt` / `memberMethodInfo` / `hasMethodNamed` / `memberMethodNameConflict`）
-  已全部改为索引查询，`symbols.ts` 里 `scope.getBinding` 归零；对拍 465 夹具 / 5164 个
-  位置全部 0 差异。
+  仍是 `a`。与索引既有的 `object-member-indirect` 同语义，不是新引入的偏差（批次 6
+  收口）。
+
 
 ### 2.4 检查引擎在自身源码上的成本（本批顺带定位；不属于本计划的三条边界）
 
@@ -92,42 +59,35 @@
 
 未闭环：
 
-- 已关闭（2026-12-03）：多目标 `nudo check`（`--json` / `--gitlab` / 人类面 / `--fix`）
-  在目标之间复位分析会话（`clearAbsModuleCache` + `resetGeneralizeMemo`），每个目标的
-  `budget.forks` / 截断原因与单跑逐位一致（rt.ts + body-fn.ts 实测 48776 对 48776）；
-  watch 保持跨轮复用。代价：多目标一次跑约 1.10×（41.4 s → 45.7 s / 双文件）。
-- **live import 刷新的探测读仍与存活绑定数成正比**（`exec/class/super.ts` 上约 5.6
-  亿次）。定向失效（导出槽写屏障 / 按被进入模块建索引）会漏掉经非导出回调的状态
-  变化，未做。
-- **`keepTs` 解析的 memo（`sourceTypeTablesOf`）仍在**：类型表已派生自 `parseSource`
-  的缓存树，但这层 memo 仍独立存在（用于 keepTs 面）。
-- **fork 臂的深拷贝成本已修**（`0f14d57c`）。测出来的数字先否掉了一个看起来最优的
-  方案：每次分析 `ts-type-refs.ts` 复制 **3237 万个 Abs 节点**（27 个 fork 臂，每臂约
-  80 万），而**实际被写的只有 0.078%**——写时复制理论上能拿到 99.9%，但写入路径无法
-  集中加栅栏（`setSlot`、`collections.ts`、`regexp-runtime.ts`、`refineFnReturnType`、
-  `invoke-arr.ts`，以及槽对象本身被原地改）。所以每个形状仍然 eager，只共享可证明不可
-  变的部分（`params` / `optionalParams` 数组、`facets`、fn impl 描述符、不变量记录），
-  并把两项簿记从「每副本一次 `WeakMap.set`」改成每个形状一次（`attachFnImpl` 原本占
-  25–30%，2180 万次）。`FN_IMPL` 主存位挂在 **Abs 对象**上（不可枚举 symbol）——挂在
-  shape 上会被 39 处 `a.shape = {…}` 替换丢掉（`envFn` 即其一，合并后 47 个 env 用例
-  曾因此变红）；shape 上保留镜像供 `{...shape}` 派生点零成本继承。实测：带 loader
-  **82 秒 → 18.6 秒**（三次 18.49 / 18.69 / 18.93），default 4.8 秒 → 2.7 秒，输出
-  `errors=3 issues=31 forkCount=27` 与基线相同；语料 333/333 逐字节相同，守卫线无一超
-  20%。
-- **`algebra/leq.ts` 不带 loader 的 OOM 已修**（`29c3515c`）：求和 join 不再对累计联合的
-  每个成员、每次 join 各算一次完整结构键（折叠期内缓存，生命周期严格在一次 fold 内，
-  在唯一会跑用户代码的 `evalGetterDomain` 前清空）；抽象 `Map` 的未知键通道从「每次
-  fork 整份复制数组」改成不可变 chunk 链，并在 131072 条处**放宽为 `unknown`**（不丢
-  全新值，与 `MAX_UNION_WIDTH` 同一纪律）。实测：default 模式 OOM 222 秒 →
-  **2.9 秒**出完整报告；带 loader 5.8 秒 → 3.3 秒；语料 332/333 逐字节相同（第 333 个
-  是 `leq.ts` 自己，原树没有基线）。
 - **定长元组 `for-of` 带 `break` 丢最后一轮**（`r` 得到 `number`，原生 `string`）：
   RTR 切片报告、未动；原夹具不在盘上，三种重构写法（赋值后 break / 赋值在 break 前 /
-  break 在赋值前）均与原生一致，待补复现。同一行原有的 arr 条目已修（2026-12-03）：
-  `i >= 0 ∧ i < xs.length` 同时可证时 `xs[i]` 取元素域；单守卫 `i < xs.length` 因负
-  下标仍报是对的；非整数下标 / 稀疏洞不建模，口径见 `limitations.md` §1.4。
-- **`if (globalThis.FLAG) { var f = fn }`** 渲染成 `=> undefined | ((a,b) => ?)`，
-  与顶层孪生 `var f = fn; if (c) f = undefined` 相同——既有 B 路径 callee-sum 行为。
+  break 在赋值前）均与原生一致，待补复现。
+
+### 2.5 已关闭 / 已接受（2026-12-03 批次）
+
+| 项 | 处置 | 依据（commit / 测试 / 口径） |
+|---|---|---|
+| 类型展开预算按声明自身计（非递归宽引用方不再压嵌套递归类型的层数） | 已修 | `f1df15e0`；`check-truncation-reason.test.ts` |
+| arr 范围守卫后的符号下标读（`i ≥ 0 ∧ i < xs.length` ⇒ 元素域） | 已修 | `f1df15e0`；`check-guard-conjunction-185.test.ts`；非整数下标 / 稀疏洞不建模（`limitations.md` §1.4） |
+| 宽的非递归声明域 | 已接受 | 无病态样本；硬界 `MAX_TYPE_EXPANSION_NODES`；oss-perf 门禁 |
+| `makeSum` 去重 O(K²) | 已接受 | K ≤ 256 + 折叠期键缓存（`29c3515c`）；+940 行哈希预筛方案否决 |
+| `typeof` 引用未导出值（TS2304；含普通函数的 `declare function`） | 已修 | `d83167d6`；`emit-module-boundary.test.ts` |
+| 唯一符号计算键被落 dropped 台账 | 已修 | `d83167d6`（引用闭包） |
+| `substituteTypeParams` 正则 | 已修 | `d83167d6`（walker 引用位置偏移替换；`"T"` 不再被换成 `"number"`） |
+| TS1361（`typeof <导入值>` / 导入基类） | 已关闭（不可复现） | `.d.ts` 里 heritage 与 `typeof` 都是类型位（tsc 6.0.3，含不带 `--skipLibCheck` 的自编译） |
+| 导入只看一跳 / 只走磁盘 | 已修 | 批次 5（`.changeset/fix-19-open-items-batch5.md`）；`dtsModuleSurface(source, filePath, { loadModule })` + `declaredTypeParamsOf` 沿再导出链（`export {X as Y}` / `export *` / `export * as ns`）下探，环与 16 层深度截断；LSP 生产路径目前不构建模块 dts 面（loader 就绪，调用方出现时直接传） |
+| 槽表与入口表不同源（const 计算键 / spread） | 已修 | `ef75829b`；`contract-effective.test.ts` |
+| 成员值是标识符（`exports.lit = fn` 假红；`{[k]: fn}` 入口） | 已修 | `ef75829b`（引用 → 声明；非可调用绑定不入口） |
+| G2 namespace 成员事实 | 已修 | `696ad058`（`namespaceMembers`；25 夹具与旧扫描对拍一致） |
+| `findEntryDecl` 部分修复（方法 / 对象成员 / 解构 / CJS 槽行号） | 已修 | `696ad058`（含 `nudo:opaque-result`） |
+| LSP Babel 站点 | 已收口（allowlist） | `696ad058`；机械盘点 **16 站点 / 8 文件**（原「4 个」是消费 path/loc 的函数数） |
+| 预算遥测随历史漂移（forks / 截断原因） | 已修 | `696ad058`（多目标间复位；双文件约 1.10×） |
+| live import 探测读 ∝ 存活槽 | 已接受 | 两个定向方案因漏非导出回调的状态变化否决；约 1/6 CPU（super.ts 20 s） |
+| `keepTs` 的 `sourceTypeTablesOf` memo | 已接受 | WeakMap 以缓存树为键，与 AST 同生命周期、无独立淘汰 |
+| fork 臂深拷贝 | 已修 | `0f14d57c`（证据在 changeset） |
+| `algebra/leq.ts` 不带 loader 的 OOM | 已修 | `29c3515c` |
+| `globalThis.FLAG` 的 callee-sum 显示 | 已接受 | 与顶层孪生一致（既有 B 路径行为） |
+
 
 ## 3. 验证配方
 

@@ -9,6 +9,7 @@
  * 这不是完整 IR；后续 module / class / return 面按同一方向迁移。
  */
 import type { TsTypeParamInfo } from "@nudojs/core/internal";
+import type { LoadModule } from "../load-module.ts";
 import type { DroppedAnnotation } from "./dts-annotation-text.ts";
 
 /** 参数位（渲染前的中间形态）。 */
@@ -312,10 +313,29 @@ export interface DtsClassSurface extends DtsClassMemberSurface {
   isExpression?: boolean;
 }
 
+/**
+ * `dtsModuleSurface` 的装载选项。
+ *
+ * `loadModule`：模块文本加载器（与 service `LoadModule` 同签名）。缺省
+ * `defaultLoadModule`（读磁盘）；LSP 注入宿主 loader（未保存缓冲区感知）
+ * 后，依赖改动不必先落盘。
+ */
+export interface DtsModuleSurfaceOptions {
+  loadModule?: LoadModule;
+}
+
 /** 模块导出面（导出名 → 本地绑定 + 类 / 值 / namespace / 导入）。 */
 export interface DtsModuleSurface {
   exportBindings: Map<string, string>;
   reexports: string[];
+  /**
+   * 具名再导出（`export { X as Y } from "…"`）：导出名 → 来源说明符 + 来源
+   * 模块里的原名。`importedName: "*"` 表示 `export * as Y from "…"`（整面
+   * 命名空间映射，查询时按限定名的剩余路径下沉）。
+   */
+  reexportBindings?: Map<string, { specifier: string; importedName: string }>;
+  /** `export * from "…"` 的来源说明符（按源码序；不传递 default）。 */
+  starReexportSpecifiers?: string[];
   typeOnlyExportBindings?: Map<string, string>;
   classes: Map<string, DtsClassSurface>;
   imports?: Map<string, DtsImportSurface>;
@@ -339,8 +359,9 @@ export interface DtsModuleSurface {
     members?: string[];
   };
   /**
-   * 相对说明符 → 被导入模块的导出面（源码可读时才有；裸包名 / 读不到 ⇒ undefined）。
-   * 只走一跳：注解里裸引用的**导入**类型是否缺类型实参，要到它的声明处看。
+   * 相对说明符 → 被导入模块的导出面（源码可读时才有；裸包名 / 读不到 /
+   * 已访问 / 超深 ⇒ undefined）。装载器可注入（`DtsModuleSurfaceOptions`），
+   * 被导入模块的解析路径作为下一跳的 `fromFile` ⇒ 再导出链可继续下探。
    */
   importedSurfaceOf?: (specifier: string) => DtsModuleSurface | undefined;
   /**
@@ -348,4 +369,11 @@ export interface DtsModuleSurface {
    * 稀疏：没有形参的声明不入表。判据是「裸引用该类型是否缺必填类型实参」。
    */
   declaredTypeParams?: Map<string, readonly TsTypeParamInfo[]>;
+  /**
+   * 类型形参事实查询（类型空间）：本地声明 → 导出别名 → 导入 → 具名再导出
+   * → `export *` 链。被导入模块的模块面同样实现本查询 ⇒ 再导出链一路走到
+   * 声明处；环 / 深度超限在装载层截断（事实不可知 ⇒ undefined，不猜）。
+   * 名字是限定名（`N.Box` / `M.T.Deep`）时按根解析。
+   */
+  declaredTypeParamsOf?: (name: string) => readonly TsTypeParamInfo[] | undefined;
 }

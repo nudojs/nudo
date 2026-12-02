@@ -113,7 +113,9 @@ export function withTypeParams(base: AnnotationScope, names: readonly string[]):
 }
 
 /**
- * `name` 的声明类型形参事实：本地声明 → 被导入模块的导出面（一跳）。
+ * `name` 的声明类型形参事实：本地声明 → 导入 → 再导出链（`surface.declaredTypeParamsOf`，
+ * 被导入模块的模块面同样实现该查询）。扫描面没有查询方法（手搭的模块面）时
+ * 回落到旧的一跳口径：本地声明 → 被导入模块的导出面。
  * 限定名（`N.Box` / `M.Triple`）同样走这张表：本地 namespace 成员按完整路径
  * 登记（`dts-surface-module.ts`）；根是 namespace 导入（`import * as M`）时到
  * 目标模块面按剩余路径找。
@@ -123,6 +125,7 @@ export function declaredTypeParamsOf(
   surface: DtsModuleSurface,
   name: string,
 ): readonly TsTypeParamInfo[] | undefined {
+  if (surface.declaredTypeParamsOf !== undefined) return surface.declaredTypeParamsOf(name);
   const own = surface.declaredTypeParams?.get(name);
   if (own !== undefined) return own;
   const dot = name.indexOf(".");

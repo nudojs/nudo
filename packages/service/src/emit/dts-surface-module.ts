@@ -7,7 +7,7 @@
 import { parseSource } from "@nudojs/core";
 import { buildSemanticIndex, tsTypeParamsOfNode } from "@nudojs/core/internal";
 import type { TsTypeParamInfo } from "@nudojs/core/internal";
-import { isJsBindingIdent } from "@nudojs/core/internal";
+import { isJsBindingIdent, stablePathKey } from "@nudojs/core/internal";
 import {
   classFieldDeclLines,
   classMethodDeclLines,
@@ -53,11 +53,12 @@ import {
   dtsExportNamesOf,
 } from "./dts-module-emit.ts";
 import { exportNameRepr } from "./export-binding.ts";
-import { defaultLoadModule } from "../load-module.ts";
+import { defaultLoadModule, resolveModuleFile, type LoadModule } from "../load-module.ts";
 import type {
   DtsImportSurface,
   DtsLocalDeclarationSurface,
   DtsModuleSurface,
+  DtsModuleSurfaceOptions,
 } from "./dts-ir.ts";
 
 /** 形参的类型注解文本（`: T`；无注解 ⇒ 空串） */
@@ -372,11 +373,46 @@ export function namespaceMembersOf(
  * （`(): Box` 而 `Box` 来自 `class Box<T>` 的别的模块），只能读那个模块的
  * 导出面——给出路径才能读（`importedSurfaceOf`）；没给 ⇒ 导入的形参事实
  * 不可知，裸引用按原文发布。
+ *
+ * `opts.loadModule`：模块文本加载器。LSP 注入宿主 loader（未保存缓冲区感知）
+ * 后，依赖改动不必先落盘；缺省 `defaultLoadModule`（读磁盘，行为不变）。
+ * 再导出链沿 `resolveModuleFile` 得到的解析路径逐层下探，每层携带已访问集合
+ * 与深度余量：命中已访问 / 超深 ⇒ `undefined`（事实不可知，不抛、不猜）。
  */
-export function dtsModuleSurface(source: string, filePath?: string): DtsModuleSurface {
+export function dtsModuleSurface(
+  source: string,
+  filePath?: string,
+  opts?: DtsModuleSurfaceOptions,
+): DtsModuleSurface {
+  return buildModuleSurface(source, filePath, {
+    loadModule: opts?.loadModule ?? defaultLoadModule,
+    visited: filePath === undefined ? new Set<string>() : new Set([stablePathKey(filePath)]),
+    depth: 0,
+  });
+}
+
+/** 再导出 / 导入链的最大下探深度（超过 ⇒ 事实不可知）。 */
+const MAX_SURFACE_DEPTH = 16;
+
+/** 模块面递归装载的上下文：跨层访问集与深度余量不进入逐层 `importedSurfaceOf` memo。 */
+interface DtsSurfaceBuildContext {
+  readonly loadModule: LoadModule;
+  /** 本链已访问模块的解析路径（`stablePathKey` 归一） */
+  readonly visited: ReadonlySet<string>;
+  /** 已跨出的导入跳数 */
+  readonly depth: number;
+}
+
+function buildModuleSurface(
+  source: string,
+  filePath: string | undefined,
+  ctx: DtsSurfaceBuildContext,
+): DtsModuleSurface {
   const surface: DtsModuleSurface = {
     exportBindings: new Map(),
     reexports: [],
+    reexportBindings: new Map(),
+    starReexportSpecifiers: [],
     classes: new Map(),
     imports: new Map(),
     values: new Map(),
@@ -391,12 +427,31 @@ export function dtsModuleSurface(source: string, filePath?: string): DtsModuleSu
     functionOverloads: new Map(),
   };
   if (filePath !== undefined) {
-    /** 说明符 → 被导入模块的导出面（只走一跳：`undefined` = 读不到 / 包说明符） */
+    /** 说明符 → 被导入模块的导出面（`undefined` = 读不到 / 包说明符 / 已访问 / 超深） */
     const imported = new Map<string, DtsModuleSurface | undefined>();
     surface.importedSurfaceOf = (specifier: string): DtsModuleSurface | undefined => {
       if (imported.has(specifier)) return imported.get(specifier);
-      const text = defaultLoadModule(specifier, filePath);
-      const target = text === undefined ? undefined : dtsModuleSurface(text);
+      let target: DtsModuleSurface | undefined;
+      if (ctx.depth < MAX_SURFACE_DEPTH) {
+        const text = ctx.loadModule(specifier, filePath);
+        if (text !== undefined) {
+          const targetPath = resolveModuleFile(specifier, filePath);
+          if (targetPath === undefined) {
+            // 自定义 loader 服务的虚拟文件：本层可读、下一跳无解析路径 ⇒ 不再往下跳
+            target = buildModuleSurface(text, undefined, { ...ctx, depth: ctx.depth + 1 });
+          } else {
+            // 访问集按解析路径（stablePathKey 归一）判环；命中 ⇒ 事实不可知
+            const key = stablePathKey(targetPath);
+            if (!ctx.visited.has(key)) {
+              target = buildModuleSurface(text, targetPath, {
+                loadModule: ctx.loadModule,
+                visited: new Set([...ctx.visited, key]),
+                depth: ctx.depth + 1,
+              });
+            }
+          }
+        }
+      }
       imported.set(specifier, target);
       return target;
     };
@@ -619,9 +674,15 @@ export function dtsModuleSurface(source: string, filePath?: string): DtsModuleSu
       const typeKw = stmt.exportKind === "type" ? "type " : "";
       if (ns) {
         surface.reexports.push(`export ${typeKw}* as ${exportNameRepr(ns)} from ${src};`);
+        // 事实层：`export * as ns from` 是整面命名空间映射（查询按剩余路径下沉）
+        surface.reexportBindings!.set(ns, {
+          specifier: String(from?.value ?? ""),
+          importedName: "*",
+        });
         void 0;
       } else {
         surface.reexports.push(`export ${typeKw}* from ${src};`);
+        surface.starReexportSpecifiers!.push(String(from?.value ?? ""));
       }
       continue;
     }
@@ -651,6 +712,10 @@ export function dtsModuleSurface(source: string, filePath?: string): DtsModuleSu
             surface.reexports.push(
               `export ${stmtTypeOnly ? "type " : ""}* as ${exportNameRepr(ns)} from ${src};`,
             );
+            surface.reexportBindings!.set(ns, {
+              specifier: String(from.value ?? ""),
+              importedName: "*",
+            });
             void 0;
             continue;
           }
@@ -658,6 +723,11 @@ export function dtsModuleSurface(source: string, filePath?: string): DtsModuleSu
           const local = surfaceName(spec.local as SurfaceNode | undefined);
           const exported = surfaceName(spec.exported as SurfaceNode | undefined);
           if (!exported) continue;
+          // 事实层：`export { X as Y } from` 的导出名 Y 的事实来自来源模块的 X
+          surface.reexportBindings!.set(exported, {
+            specifier: String(from.value ?? ""),
+            importedName: local ?? exported,
+          });
           void 0;
           // Bug 30：导出名 / 本地名都走 exportNameRepr（字符串名 `a-b` ⇒ `"a-b"`）。
           const localRepr = exportNameRepr(local ?? exported);
@@ -1332,6 +1402,82 @@ export function dtsModuleSurface(source: string, filePath?: string): DtsModuleSu
   const hasExportedTypeDecl = (surface.typeDeclarations ?? []).some((t) =>
     /^\s*export\b/.test(t),
   );
+  /**
+   * 名字的类型形参事实查询（类型空间）。顺序：本地声明（含 namespace 成员的
+   * 完整路径）→ 导出别名 → 导入 → 具名再导出 → `export *`。被导入模块的
+   * 模块面同样实现本查询 ⇒ 再导出链一路走到声明处；环 / 深度超限在装载层
+   * 已截断（`importedSurfaceOf` 给 `undefined`）⇒ 事实不可知，不猜。
+   *
+   * `export *` 不传递 default；本地 / 显式导出优先于星再导出——本地有同名
+   * 声明（哪怕没有类型形参）就是「非泛型」的肯定事实。相比之下，导出槽
+   * `""` 表示该导出名由来源模块直接再导出（`export { X } from …` 不产生
+   * 本地绑定），此时跳过本地直查、沿再导出链走。
+   */
+  const hasLocalDeclaration = (name: string): boolean =>
+    declaredTypeParams.has(name) ||
+    surface.typeNames!.has(name) ||
+    classDecls.has(name) ||
+    surface.classes.has(name) ||
+    surface.values.has(name) ||
+    surface.namespaces!.has(name) ||
+    surface.functionOverloads!.has(name);
+  surface.declaredTypeParamsOf = (name: string) => {
+    const dot = name.indexOf(".");
+    const suffix = dot > 0 ? name.slice(dot) : "";
+    const rawRoot = dot > 0 ? name.slice(0, dot) : name;
+    const slot = surface.exportBindings.get(rawRoot);
+    // 槽位 `""` 一般表示「导出名由来源模块直接再导出」（`export { X } from …`），
+    // 但 `default` 的 `""` 是匿名默认类（`export default class<T>`，无本地绑定名，
+    // 事实按普查名 "default" 登记）⇒ 仍要查本地表。
+    const sourceReexport = slot === "" && rawRoot !== "default";
+    const localRoot = slot !== undefined && slot !== "" ? slot : rawRoot;
+    if (!sourceReexport) {
+      const own = declaredTypeParams.get(name);
+      if (own !== undefined) return own;
+      const aliased = localRoot + suffix;
+      if (aliased !== name) {
+        const local = declaredTypeParams.get(aliased);
+        if (local !== undefined) return local;
+      }
+    }
+    // namespace 导入根（`M.Triple` / `M.D.Deep`）
+    if (dot > 0) {
+      const nsSpecifier = surface.namespaceImports?.get(localRoot);
+      if (nsSpecifier !== undefined) {
+        return surface.importedSurfaceOf?.(nsSpecifier)?.declaredTypeParamsOf?.(
+          (localRoot + suffix).slice(localRoot.length + 1),
+        );
+      }
+    }
+    // 具名导入（`import { X as Y }` 的本地名 Y 与导出名 X 都登记在 imports）
+    const imp = surface.imports?.get(localRoot);
+    if (imp !== undefined) {
+      const importedName = imp.kind === "default" ? "default" : imp.importedName ?? localRoot;
+      return surface.importedSurfaceOf?.(imp.specifier)?.declaredTypeParamsOf?.(
+        importedName + suffix,
+      );
+    }
+    // 具名再导出（`export { X as Y } from …`；`*` = `export * as Y from …`）
+    const re = surface.reexportBindings?.get(rawRoot);
+    if (re !== undefined) {
+      const next = re.importedName === "*" ? suffix.slice(1) : re.importedName + suffix;
+      return next === ""
+        ? undefined
+        : surface.importedSurfaceOf?.(re.specifier)?.declaredTypeParamsOf?.(next);
+    }
+    // 本地声明（含未导出）优先于星再导出：同名本地绑定就是「非泛型」事实
+    if (hasLocalDeclaration(localRoot)) return undefined;
+    // `export *`：传递全部具名导出，不传递 default
+    if (rawRoot !== "default") {
+      for (const specifier of surface.starReexportSpecifiers ?? []) {
+        const facts = surface.importedSurfaceOf?.(specifier)?.declaredTypeParamsOf?.(
+          rawRoot + suffix,
+        );
+        if (facts !== undefined) return facts;
+      }
+    }
+    return undefined;
+  };
   /**
    * 函数对象成员声明的注解判据（值声明 / CJS 函数成员共用）：模块面的名字 +
    * 本地类（`surface.classes` 此时还没落位，传扫描中的 `classDecls`）。

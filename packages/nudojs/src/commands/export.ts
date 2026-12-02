@@ -288,7 +288,8 @@ async function runExport(
   // （`export { x } from "./y.js"`，本文件无函数）也要出模块面产物；早退在
   // 模块面组装之前 ⇒ 再导出被整个丢掉（BUG-033）。
   // 带上文件路径：注解里裸引用的**导入**泛型是否缺必填类型实参，要到被导入
-  // 模块的声明处看（`importedSurfaceOf`，只走相对说明符、一跳）。
+  // 模块的声明处看（`importedSurfaceOf` 沿再导出链下探：装载器可注入、解析
+  // 路径作下一跳、环 / 深度超限由模块面截断）。
   const dtsSurface = dtsModuleSurface(source, filePath);
 
   /**

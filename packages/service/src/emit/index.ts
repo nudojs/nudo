@@ -72,6 +72,7 @@ export {
 export type {
   DtsClassSurface,
   DtsModuleSurface,
+  DtsModuleSurfaceOptions,
   DtsValueSurface,
 } from "./dts-ir.ts";
 
