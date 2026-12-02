@@ -618,43 +618,14 @@ export function classMethodIsStatic(
     body?: { body?: unknown[] };
     superClass?: { type?: string; name?: string };
   };
-  /** 类名 → 类节点（ClassDeclaration + `export const C = class {}` 的类表达式） */
-  const classes = new Map<string, ClassNode>();
-  for (const stmt of file.program.body as unknown[]) {
-    const s = stmt as { type?: string; declaration?: unknown };
-    let decl: unknown = stmt;
-    if (s.type === "ExportNamedDeclaration" || s.type === "ExportDefaultDeclaration") {
-      decl = s.declaration;
-    }
-    const c = decl as ClassNode | undefined;
-    // BUG-017 / Bug 1156：匿名 `export default class { … }` 的导出槽名就是
-    // "default"，方法键前缀也是 `default.m`。classes 表里若没有 "default"
-    // 条目，`classMethodIsStatic` 会返回 undefined ⇒ 求值桥按静态方法走，
-    // 实例方法体的必抛被折成 unknown（假绿）。
-    if (s.type === "ExportDefaultDeclaration" && c?.type === "ClassDeclaration" && !c.id?.name) {
-      classes.set("default", c);
-      continue;
-    }
-    if (c?.type === "ClassDeclaration" && c.id?.name) {
-      if (!classes.has(c.id.name)) classes.set(c.id.name, c);
-      continue;
-    }
-    // Bug 61：类表达式的导出身份是变量名（不是类表达式自身的内部 id）
-    if (c?.type === "VariableDeclaration") {
-      for (const d of (c as unknown as {
-        declarations?: Array<{ id?: { name?: string }; init?: ClassNode }>;
-      }).declarations ?? []) {
-        const init = d.init;
-        if (
-          d.id?.name &&
-          (init?.type === "ClassExpression" || init?.type === "ClassDeclaration") &&
-          !classes.has(d.id.name)
-        ) {
-          classes.set(d.id.name, init);
-        }
-      }
-    }
-  }
+  /**
+   * 类名 → 类节点：只读语义索引的模块顶层类表（与构造器形参表 / 实例桥同一个
+   * 来源）。匿名 `export default class { … }` 以槽名 "default" 在表里（BUG-017 /
+   * Bug 1156：缺了它，方法键 `default.m` 的实例方法会按静态方法走，必抛被折成
+   * unknown 假绿）；块内 `var C = class` 与顶层同表（Bug 61：类表达式的导出身份
+   * 是变量名，不是类表达式自身的内部 id）。
+   */
+  const classes = buildSemanticIndex(file).moduleClasses as ReadonlyMap<string, ClassNode>;
   // Bug 64：own 方法优先；own 没有该键 ⇒ 沿 superClass 链找**内部基类**的
   // 继承方法（`new Derived().m()` 直接调到 Base.prototype.m）。Base 是否
   // export 不应改变 Derived 的公共成员集合。
@@ -1430,32 +1401,18 @@ export function extractFn(
     body?: { body?: unknown[] };
     superClass?: { type?: string; name?: string };
   };
-  /** 类名 → 类节点（ClassDeclaration + 类表达式） */
   const allClasses = new Map<string, ClassLikeNode>();
-  for (const stmt of file.program.body) {
-    const s = stmt as { type?: string; declaration?: unknown };
-    let decl: unknown = stmt;
-    if (s.type === "ExportNamedDeclaration" || s.type === "ExportDefaultDeclaration") {
-      decl = s.declaration;
-    }
-    const c = decl as ClassLikeNode | undefined;
-    if (c?.type === "ClassDeclaration" && c.id?.name) {
-      if (!allClasses.has(c.id.name)) allClasses.set(c.id.name, c);
-      continue;
-    }
-    if (c?.type === "VariableDeclaration") {
-      for (const dd of (c as unknown as {
-        declarations?: Array<{ id?: { name?: string }; init?: ClassLikeNode }>;
-      }).declarations ?? []) {
-        if (
-          dd.id?.name &&
-          (dd.init?.type === "ClassExpression" || dd.init?.type === "ClassDeclaration") &&
-          !allClasses.has(dd.id.name)
-        ) {
-          allClasses.set(dd.id.name, dd.init);
-        }
-      }
-    }
+  /**
+   * 类名 → 类节点：只读语义索引的模块顶层类表（与构造器形参表 / 实例桥 /
+   * 方法静态判定同一个来源）。块内 `if (c) { var C = class {…} }` 的 C 按 var
+   * 作用域判 ⇒ 与顶层 `var C = class` 一样在表里（入口表也已登记它）。
+   * 匿名 `export default class {…}` 只有导出槽名 default、没有绑定名：入口面
+   * 的继承方法扫描（Bug 64）按绑定名组织，跳过它（与旧 program.body 遍历同口径）。
+   */
+  for (const [name, rawNode] of buildSemanticIndex(file).moduleClasses) {
+    const node = rawNode as ClassLikeNode;
+    if (node.type === "ClassDeclaration" && !node.id) continue;
+    if (!allClasses.has(name)) allClasses.set(name, node);
   }
   const methodNodesOf = (
     d: ClassLikeNode,

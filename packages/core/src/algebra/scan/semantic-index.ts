@@ -362,6 +362,14 @@ export interface SemanticIndex {
   readonly members: ReadonlyMap<SymbolId, MemberTable>;
   /** 类成员名 → 声明节点（dts 类面迁移用的只读成员事实）。 */
   readonly memberNodes: ReadonlyMap<SymbolId, ReadonlyMap<string, Node>>;
+  /**
+   * 模块顶层类（按名字 → 类节点 ClassDeclaration / ClassExpression）：类声明或
+   * 绑定到类表达式的标识符，导出与否不限；匿名 `export default class {…}` 以
+   * 槽名 default 在表里。块内 `var C = class {…}` 的 C 按 var 作用域判，与顶层
+   * 同在表里。入口面的类节点查找（构造器形参、方法静态判定、实例桥、继承方法）
+   * 只读这里，不再各自遍历 Program.body。
+   */
+  readonly moduleClasses: ReadonlyMap<string, Node>;
   /** 类声明节点 start → owner SymbolId。 */
   readonly classNodeIds: ReadonlyMap<number, SymbolId>;
   /** owner SymbolId → 类体成员节点（源码序，含构造器 / 索引签名 / 静态块）。 */
@@ -748,6 +756,15 @@ interface ClassDef {
    * 为 `class-value-method`。
    */
   methodsTriggered: boolean;
+  /**
+   * 类绑定按入口面规则是**模块顶层**（`class C {}` / 顶层或块内 `var C = class`
+   * / export 声明里的类）：进「模块顶层类表」（{@link SemanticIndex.moduleClasses}），
+   * 解析超类、`export { C }` 触发、入口面的类节点查找都按它。块内 let / const 的
+   * 类表达式、CJS 槽赋值的类（`exports.C = class`，没有模块作用域绑定名）不在表里。
+   */
+  moduleLevel: boolean;
+  /** 类声明在 export 声明里（`export class` / `export default class` / `export const C = class`）⇒ 不是本地类。 */
+  declaredExport: boolean;
 }
 
 /** 对象字面量成为导出的方式（决定成员键的入口形态）。 */
@@ -1169,8 +1186,14 @@ function buildIndex(file: File): SemanticIndex {
     return table;
   }
 
+  /**
+   * @param moduleLevel 类绑定按入口面规则是模块顶层（见 ClassDef.moduleLevel）；
+   *   调用点按各自的入口面判据传（顶层 `class C` / var 声明符 ⇒ `topLevel`，
+   *   export 声明 ⇒ `entryLevel`，CJS 槽赋值 ⇒ false）。
+   */
   function collectClassDef(
     decl: AnyNode, ownerId: SymbolId, cname: string, direct: boolean, classFormName: boolean,
+    moduleLevel: boolean,
   ): void {
     const dedup = `${ownerId}#${cname}`;
     if (seenDefs.has(dedup)) return;
@@ -1191,6 +1214,9 @@ function buildIndex(file: File): SemanticIndex {
       cname, symbolId: ownerId, node: decl, stmt: topStmt,
       keys: [...new Set(table.keys)].map((key) => ({ key, node: memberOf(key) })),
       direct, inNamespace: namespaceDepth > 0, classFormName, methodsTriggered: false,
+      moduleLevel,
+      declaredExport:
+        topStmt.type === "ExportNamedDeclaration" || topStmt.type === "ExportDefaultDeclaration",
     };
     classDefByNode.set(decl, def);
     classDefs.push(def);
@@ -1487,7 +1513,15 @@ function buildIndex(file: File): SemanticIndex {
     // `nudo:opaque-result`（BUG-1149 / 1159 实测：嵌套 `function g(){}`）。
     // 「模块顶层」按入口边界判（见 MODULE_BOUNDARY_TYPES）：类、switch、静态块、
     // namespace 体、形参模式开绑定作用域，但对入口面透明。
-    const topLevel = frame.moduleLevel;
+    // `var` 声明符例外地按 **var 作用域**判：var 绑定提升到最近的 var 作用域，
+    // 块内 `if (c) { var f = function () {} }` 的 f 与顶层 `var f = …` 是同一种
+    // 模块级绑定（绑定面早已按 frame.varScope 登记，见 hoistVarDeclarations；
+    // 入口面若按所在块判，这个 f 永远到不了 check 签名面——静默漏检）。
+    // let / const 是块级绑定，块内的不进模块顶层入口面。
+    const varDeclarator =
+      type === "VariableDeclarator" && parentNode?.type === "VariableDeclaration" &&
+      parentNode.kind === "var";
+    const topLevel = varDeclarator ? frame.varScope.moduleLevel : frame.moduleLevel;
     /** 入口面：模块顶层且不在 namespace 体内（见 topStmt / namespaceDepth 注释）。 */
     const entryLevel = topLevel && outerDepth === 0;
 
@@ -1699,7 +1733,7 @@ function buildIndex(file: File): SemanticIndex {
         } else if (right.type === "ClassExpression" || right.type === "ClassDeclaration") {
           // 匿名 `module.exports = class {…}` 的类名是 default 槽 ⇒ `class` 形态
           collectClassDef(right, id, cname, true,
-            statementSlot && slot === "module.exports" && !isNode(right.id));
+            statementSlot && slot === "module.exports" && !isNode(right.id), false);
         } else if (isFunctionValue(right)) {
           addEntry(cname, statementSlot ? "cjs-function" : "cjs-slot", right, topStmt, true);
         } else if (right.type === "Identifier" && slot.startsWith("exports.")) {
@@ -1749,7 +1783,7 @@ function buildIndex(file: File): SemanticIndex {
           }
           if (decl.type === "ClassDeclaration") {
             if (entryLevel) addEntry(b.name, "class", decl, topStmt, true);
-            collectClassDef(decl, id, b.name, true, entryLevel);
+            collectClassDef(decl, id, b.name, true, entryLevel, entryLevel);
           }
         }
       }
@@ -1793,7 +1827,7 @@ function buildIndex(file: File): SemanticIndex {
         } else if (d.type === "ClassExpression" || d.type === "ClassDeclaration") {
           const nm = isNode(d.id) ? nameOf(d.id) ?? "default" : "default";
           collectClassDef(d, id, nm, true,
-            entryLevel && d.type === "ClassDeclaration" && isNode(d.id));
+            entryLevel && d.type === "ClassDeclaration" && isNode(d.id), entryLevel);
         } else if (isFunctionValue(d)) {
           if (entryLevel) addEntry("default", "default-function", d, node, true);
         }
@@ -1820,7 +1854,7 @@ function buildIndex(file: File): SemanticIndex {
           addEntry(b.name, "function-value", fnInit, topStmt, boundaryLocals.has(b.name));
         }
         if (init && (init.type === "ClassExpression" || init.type === "ClassDeclaration")) {
-          collectClassDef(init, symId, b.name, false, false);
+          collectClassDef(init, symId, b.name, false, false, topLevel);
         }
         if (init && init.type === "ObjectExpression" && singleBinding) {
           // 随声明导出（declaration）的 const 计算键成员由 pass 3 补齐（含
@@ -1850,7 +1884,7 @@ function buildIndex(file: File): SemanticIndex {
         const nm = isNode(node.id) ? nameOf(node.id) : undefined;
         if (nm) {
           const id = resolveName(frame, nm) ?? synthetic(frame, nm, node, "class");
-          collectClassDef(node, id, nm, false, false);
+          collectClassDef(node, id, nm, false, false, topLevel);
         }
       }
     }
@@ -1870,37 +1904,20 @@ function buildIndex(file: File): SemanticIndex {
   /**
    * 顶层类（按名字）：类声明或绑定到类表达式的标识符，导出与否不限。解析
    * 超类用这张表——子类继承的方法来自基类，与基类是否导出无关。
+   *
+   * 成员判据只看 pass 2 登记在类定义上的 `moduleLevel`（入口面的同一条规则：
+   * 块内 `if (c) { var C = class {…} }` 的 C 是模块级绑定 ⇒ 与顶层 `var C = class`
+   * 同在表里），不再按 Program.body 的文本位置另判一遍。同名首个登记优先
+   * （classByName 原按语句序覆盖；模块顶层同名类声明在合法程序里不可能重复）。
    */
   const classByName = new Map<string, ClassDef>();
   /** 「本地类」：顶层类里未导出的那部分（顶层 `class C` 语句、`const C = class {…}` 绑定）。 */
   const localClassByName = new Map<string, ClassDef>();
-  for (const raw of programBody) {
-    const wrapped = raw.type === "ExportNamedDeclaration" || raw.type === "ExportDefaultDeclaration";
-    const decl = wrapped ? (isNode(raw.declaration) ? raw.declaration : undefined) : raw;
-    if (decl?.type === "ClassDeclaration") {
-      const def = classDefOf(decl);
-      const nm = nameOf(isNode(decl.id) ? decl.id : undefined);
-      if (def && nm) {
-        classByName.set(nm, def);
-        // `export class D` 由导出面登记类名，不进本地类表
-        if (!wrapped) localClassByName.set(nm, def);
-      }
-      continue;
-    }
-    const vd = decl?.type === "VariableDeclaration" ? decl : undefined;
-    if (!vd) continue;
-    for (const d of (vd.declarations ?? []) as AnyNode[]) {
-      const id = d.id as AnyNode | undefined;
-      const init = d.init as AnyNode | undefined;
-      if (isNode(id) && id.type === "Identifier" && isNode(init) && init.type === "ClassExpression") {
-        const nm = nameOf(id);
-        const def = classDefOf(init);
-        if (nm && def) {
-          if (!classByName.has(nm)) classByName.set(nm, def);
-          if (!wrapped && !localClassByName.has(nm)) localClassByName.set(nm, def);
-        }
-      }
-    }
+  for (const def of classDefs) {
+    if (!def.moduleLevel) continue;
+    if (!classByName.has(def.cname)) classByName.set(def.cname, def);
+    // `export class D` / `export const D = class` 由导出面登记类名，不进本地类表
+    if (!def.declaredExport && !localClassByName.has(def.cname)) localClassByName.set(def.cname, def);
   }
   const classOf = (name: string | undefined): ClassDef | undefined =>
     name ? classByName.get(name) : undefined;
@@ -2340,6 +2357,7 @@ function buildIndex(file: File): SemanticIndex {
     entryInfos, unnamedExportMembers,
     cjsObjectExportMembers: [...new Set(cjsObjectExportMembers)], exportedObjectMembers,
     members, memberNodes,
+    moduleClasses: new Map([...classByName].map(([name, def]) => [name, def.node as unknown as Node])),
     classNodeIds, classBodyNodes, namespaceBodyNodes, spans, calls,
   };
 }
