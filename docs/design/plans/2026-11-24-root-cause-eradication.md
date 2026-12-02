@@ -33,44 +33,46 @@
 
 ### 2.1 类型注解映射
 
-- 有界展开的截断结果与遍历顺序有关：同一递归类型在不同引用顺序下，落在层数上限
-  的位置不同（标签 `#type-recursion:<名>` 逐次上报，上屏只保证「点名声明」）。
-- 声明域进入求值的成本随域的大小超线性增长（成员读 / 求和去重 / 结构键）。单条声明的
-  展开上限按实测降到 128 节点：分支越密层数越浅（二叉 5 层、四叉 3 层、
-  `Map<string, M>` 1 层），线性递归仍到 8 层。不受这条上限约束的宽的非递归声明
-  （几百个成员的接口）作为入口形参域时同样会贵，未处理。
-- 经 `as` 注入的宽声明域遇到逐键递归的访问器（`for (const k of Object.keys(n))
-  visit(n[k])`）时，结果联合按层数翻倍；此前没有上限，靠 `push(...members)` 的宿主
-  RangeError 才停（`load-deps-fp.ts` 的联合涨到 131071 个成员、90 秒）。值域联合
-  现在有宽度上限（256 个成员，超限整体放宽为 unknown#opaque 并上报
-  `nudo:union-truncated`），该文件默认模式 6 秒 / cli 7 秒（main 0.46 秒 / 2.3 秒）。
-  `makeSum` 的去重对累计联合的每个成员各算一次结构键（O(K²)），K 封顶后成本有界；
-  哈希预筛 + 结构比较的实现（分支 `fix19/sum-dedupe-cost`，+940 行）未合并。
-- 已知形态偏差：`[...string[], number]` 映射成 `(number | string)[]`（元组信息丢失）；
-  未绑定的 `Iterable<T>` 映射成 `{}`。
-- `this` 类型节点面给 `any`（Abs 无多态 this 维度，dts 原文由注解文本保留）。
-- 分类口径的已知局限：`leqAbs` 不按函数参数逆变、不看索引签名键域；`formatAbs`
-  不显示 symbol 键槽（函数类型域的 parity 分类因此只能逐条看，不能只看 `leqAbs`）。
-  文本 / 节点等价性按逐位值域判，不按 `leqAbs`。
+- **递归展开的截断位置与遍历顺序有关**：同一递归类型在不同引用顺序下，落在层数上限
+  的位置不同（标签 `#type-recursion:<名>` 逐次上报，上屏只保证「点名声明」）。要闭合
+  需要给展开一个与引用顺序无关的规范序，未做。
+- **宽的非递归声明域**（几百个成员的接口）作为入口形参域时同样贵，且不受单声明节点
+  上限约束——那条上限只作用于递归展开。未实测到真实的病态样本，记录待观察。
+- **`makeSum` 去重是 O(K²)**（对累计联合的每个成员各算一次结构键）。K 已被
+  `MAX_UNION_WIDTH` 封顶，成本因此有界；哈希预筛 + 结构比较的实现（+940 行）评估后
+  未合并——封顶之后收益不足以支撑这个体量。
 
 ### 2.2 声明返回
 
-- 限定名不查裸泛型（`(): N.Box`，`Box` 有必填类型形参）。
-- 导入只看一跳；`importedSurfaceOf` 只走磁盘（LSP 未保存缓冲区未接）。
-- 类字段注解立不住时静默（不落 dropped 台账）。
-- 既有：`typeof` 引用未导出值（TS2304）；`typeof <导入值>` 补 `import type`（TS1361）；
-  唯一符号计算键被落 dropped 台账；BUG-194 `substituteTypeParams` 仍是正则替换
-  （`service/src/emit/dts-surface-class.ts`）；`dts-tsc.ts` 的分析输入在大类型上 OOM。
+- 限定名与裸名必须走同一条「缺类型实参 ⇒ 不可发布」规则（A3 已修）；保留此行作为
+  回归口径：不得为限定拼写加第二条判据。
+- **导入只看一跳**；`importedSurfaceOf` 只走磁盘——LSP 未保存缓冲区里的**依赖模块
+  类型面**仍不可见（D2 只解决了求值注入的模块图，类型面未接）。
+- **既有缺口（本批未动，来自 bug 台账）**：`typeof` 引用未导出值（TS2304）；
+  `typeof <导入值>` 补 `import type`（TS1361）；唯一符号计算键被落 dropped 台账；
+  BUG-194 `substituteTypeParams` 仍是正则替换（`service/src/emit/dts-surface-class.ts`）；
+  `dts-tsc.ts` 的分析输入在大类型上 OOM。
 
-### 2.3 入口普查 / 索引
+### 2.3 入口 / 索引
 
-- `listFunctionNames`（`generalize.ts`，公开 API）是第四份入口名单，未读索引。
-- `localNamedExports`（`scan-named-exports.ts`）未收敛到索引的导出说明符。
-- 槽表与入口表仍不同源。
-- 索引不登记：具名函数表达式的入口名（Bug 997）、动态 key、无体 overload。
-- LSP 仍保留的遍历（索引没有这些事实）：改名命中分类与冲突检测、光标落在 `#`
-  上的私有名命中、需要 Babel `referencePaths` 的赋值目标改名、成员面。
-- var 提升未建模。
+- **槽表与入口表仍不同源**（C1 收敛了 `localNamedExports`，但没有合并这两张表）：
+  `const k = "a"; module.exports = { [k]: fn }` 在入口表里（`check` 看得到），
+  导出槽表里没有（`nudo export --format dts` 报「没有导出声明」）。要闭合得让
+  pass-2 的槽登记认识 const 计算键。
+- **`exportedObjectMembers` 只暴露初始字面量的键**：`let o = { a }; o = { b }` 之后
+  仍是 `a`。与索引既有的 `object-member-indirect` 同语义，不是新引入的偏差。
+- **G2 namespace 成员事实未加**：`localNamedExports` 的 namespace 分支是唯一保留的
+  旧扫描路径（索引只有 `namespaceBodyNodes`，没有「槽 → 成员键」映射）。TS-only
+  形态，JS 语料 0 次出现。
+- **`findEntryDecl` 是部分修复**：程序体遍历拿不到块内声明导致诊断行号 `undefined`，
+  现在具名绑定形态（函数 / 函数值 / 类 / 类值）从索引拿到行号，**方法 / 对象成员 /
+  解构 / cjs 槽仍无行号**——这两条路径还没有索引入口节点的行号来源。
+- **LSP 仍保留的 Babel 遍历**（分类表已出，见 `symbols.ts` 行号）：方法面
+  （`renameTargetFromAst` 方法分支、`ownerOfMethodKey`、`receiverOwnerAt`、
+  `collectMethodOwners`、`scanMethodReferences`）、成员面（`namespaceMemberReferences`）、
+  两个语法级工具（`findIdentifierAtPosition` 要能返回属性键 / 标签这类**非名字出现位**、
+  `isMemberAccessAt`）以及 `refactor-b2.ts` 全部。转换需要 F4 成员访问 + F5 对象
+  字面量键表两个新事实族（约 150 行），价值判断留待单独决策。
 
 ### 2.4 检查引擎在自身源码上的成本（本批顺带定位；不属于本计划的三条边界）
 
