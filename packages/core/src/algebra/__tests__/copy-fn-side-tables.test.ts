@@ -208,3 +208,60 @@ describe("$copy fn：副本继续持有 impl（可调用 + 异常面不丢）", 
     expect(r.throws.shape.k).not.toBe("never");
   });
 });
+
+// ---------------------------------------------------------------------------
+// FN_IMPL 的主存位是 Abs 对象：仓内 39 处 `a.shape = { … }` 整体替换
+// （`packages/env/src/abs-helpers.ts#envFn` 是活例）会丢掉 shape 上的 symbol。
+// env 包 14 文件 / 47 用例曾因此红（`expected undefined to be type of "function"`）。
+// ---------------------------------------------------------------------------
+describe("FN_IMPL 不随 shape 整体替换丢失", () => {
+  /** 复刻 envFn：absFunction 之后用新鲜 shape 字面量整体替换。 */
+  const replaceShapeLikeEnvFn = (a: Abs): Abs => {
+    a.shape = {
+      k: "fn",
+      params: ["x"],
+      paramTypes: [numLit(1)],
+      returnType: numLit(2),
+      name: "envLike",
+    };
+    return a;
+  };
+
+  it("替换 shape 后 getFnImpl 仍拿得到 apply", () => {
+    const f = replaceShapeLikeEnvFn(
+      absFunction(["x"], { apply: () => numLit(2) }),
+    );
+    const impl = getFnImpl(f);
+    expect(impl).toBeDefined();
+    expect(impl?.apply).toBeTypeOf("function");
+    expect(litValue(impl!.apply!([numLit(1)], undefined) as Abs)).toEqual({
+      ok: true,
+      value: 2,
+    });
+  });
+
+  it("替换 shape 后 $copy 的副本仍持有同一 impl", () => {
+    const f = replaceShapeLikeEnvFn(
+      absFunction(["x"], { apply: () => numLit(2) }),
+    );
+    const c = $copy(f);
+    expect(c).not.toBe(f);
+    expect(getFnImpl(c)).toBe(getFnImpl(f));
+    expect(getFnImpl(c)?.apply).toBeTypeOf("function");
+  });
+
+  it("端到端：envFn 面声明后经 fork 臂调用仍精确", () => {
+    const r = call(
+      `export function f(cond) {
+        const g = (x) => x + 1;
+        if (cond) { return g(1); }
+        return g(2);
+      }`,
+      "f",
+      [unknown],
+    );
+    expect(r.throws.shape.k).toBe("never");
+    expect(formatAbs(r.result)).toContain("3");
+    expect(formatAbs(r.result)).toContain("2");
+  });
+});

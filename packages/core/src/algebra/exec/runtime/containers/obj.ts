@@ -43,6 +43,7 @@ import { typedArrayEnumKeyView } from "../../../builtins/object/enum-entries.ts"
 import { errorTypeAbs, recordMayThrow } from "../../may-throw.ts";
 import { getEvalClass, classInstanceInnerOf, carryClassSpec } from "../../class-registry.ts";
 import { classNameOfValue, markClassValue } from "../../../class-mark.ts";
+import { carryFnImpl } from "../../../abs-fn.ts";
 import { markFreshInstance, migrateFreshInstance } from "../../../key/instance-id.ts";
 import {
   NudoThrow,
@@ -386,11 +387,14 @@ function copyWithMemo(a: Abs, memo: WeakMap<object, Abs>): Abs {
       }
       shape.slots = slots;
     }
-    // impl 随 shape 的 symbol 属性整包搬运（`{ ...s }` 复制 own enumerable
-    // symbol 键）——无需逐节点重挂（abs-fn.ts 的 FN_IMPL 口径）。
+    // impl 的主存位在 Abs 对象（abs-fn.ts FN_IMPL）：`{ ...s }` 已把 shape
+    // 上的镜像 symbol 带过来，carryFnImpl 在下面兜底 shape 被替换过的源。
     if (a.facets !== undefined) next.facets = a.facets;
     migrateUserFnSlots(a, next);
     migrateInvariants(a, next);
+    // impl 在 Abs 对象的 symbol 上（shape 整体替换不丢）；shape 展开已带
+    // 镜像时零成本，只有源 shape 被替换过的 fn 才写副本对象一次。
+    carryFnImpl(a, next);
     // 侧表身份不得随副本丢失：null-proto 标记（`f.__proto__` 读 undefined）
     // 与新鲜实例 id（strictEq 对不创建事件折 false）。
     migrateNullProto(a, next);
