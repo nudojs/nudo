@@ -67,12 +67,14 @@
 - **`findEntryDecl` 是部分修复**：程序体遍历拿不到块内声明导致诊断行号 `undefined`，
   现在具名绑定形态（函数 / 函数值 / 类 / 类值）从索引拿到行号，**方法 / 对象成员 /
   解构 / cjs 槽仍无行号**——这两条路径还没有索引入口节点的行号来源。
-- **LSP 仍保留的 Babel 遍历**（分类表已出，见 `symbols.ts` 行号）：方法面
-  （`renameTargetFromAst` 方法分支、`ownerOfMethodKey`、`receiverOwnerAt`、
-  `collectMethodOwners`、`scanMethodReferences`）、成员面（`namespaceMemberReferences`）、
-  两个语法级工具（`findIdentifierAtPosition` 要能返回属性键 / 标签这类**非名字出现位**、
-  `isMemberAccessAt`）以及 `refactor-b2.ts` 全部。转换需要 F4 成员访问 + F5 对象
-  字面量键表两个新事实族（约 150 行），价值判断留待单独决策。
+- **LSP 仍保留的 Babel 站点只剩 4 个，全部是索引刻意不记录的位置**：`renameTargetFromAst`
+  的光标识别（要能命中属性键 / 标签 / 导入导出侧这些**非名字出现位**）、
+  `ownerOfMethodKey` 的祖父链遍历、`buildRenameEdits` 的编辑范围手术（简写键保留 /
+  宽度与重叠去重）、`findIdentifierAtPosition`。方法面本身（`isMethodLikeValue` /
+  `ownerFromBinding` / `resolveReceiverOwner` / `collectMethodOwners` /
+  `scanMethodReferences` / `namespaceMemberReferences` / `isMemberAccessAt` /
+  `memberMethodInfo` / `hasMethodNamed` / `memberMethodNameConflict`）已全部改为索引查询，
+  `symbols.ts` 里 `scope.getBinding` 归零；对拍 465 夹具 / 5164 个位置全部 0 差异。
 
 ### 2.4 检查引擎在自身源码上的成本（本批顺带定位；不属于本计划的三条边界）
 
