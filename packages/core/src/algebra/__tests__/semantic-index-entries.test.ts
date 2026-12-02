@@ -703,6 +703,46 @@ for (const i = 0; i < 1; i++) {}
     expect(idx.declarationInits.has(idOf("h"))).toBe(false);
   });
 
+  it("memberAccesses：非计算成员属性逐个记（含调用接收者），带接收者 / 名字 / 作用域；计算成员不记", () => {
+    const src = `const o = { a: 1 };
+o.top;
+function f(x) {
+  o.a;
+  o.b();
+  o?.f;
+  o["e"];
+  x.d;
+  this.g;
+}
+`;
+    const idx = indexOf(src);
+    const shape = idx.memberAccesses.map((m) => ({
+      name: m.name,
+      objectName: m.objectName,
+      optional: m.optional,
+      objectType: m.object?.type,
+    }));
+    expect(shape).toEqual([
+      { name: "top", objectName: "o", optional: false, objectType: "Identifier" },
+      { name: "a", objectName: "o", optional: false, objectType: "Identifier" },
+      { name: "b", objectName: "o", optional: false, objectType: "Identifier" },
+      { name: "f", objectName: "o", optional: true, objectType: "Identifier" },
+      { name: "d", objectName: "x", optional: false, objectType: "Identifier" },
+      { name: "g", objectName: undefined, optional: false, objectType: "ThisExpression" },
+    ]);
+    // 属性节点就是那个标识符（编辑位）
+    const a = idx.memberAccesses.find((m) => m.name === "a")!;
+    expect(a.property.type).toBe("Identifier");
+    expect(a.property.start).toBe(src.indexOf("o.a") + 2);
+    // 作用域：模块顶层的成员访问同属一个作用域，函数体内的另属一个
+    const topUid = idx.memberAccesses[0]!.scopeUid;
+    const fnUid = idx.memberAccesses.find((m) => m.name === "a")!.scopeUid;
+    expect(fnUid).not.toBe(topUid);
+    for (const name of ["b", "f", "d", "g"]) {
+      expect(idx.memberAccesses.find((m) => m.name === name)!.scopeUid, name).toBe(fnUid);
+    }
+  });
+
   it("exportSlotInfos 归一默认 / CJS / 再导出（dts 单点）", () => {
     const idx = indexOf(`export default function named() {}
 export { x as y } from "./x.js";

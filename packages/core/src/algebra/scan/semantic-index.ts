@@ -202,6 +202,25 @@ export interface CallSiteInfo {
   readonly argCount: number;
 }
 
+/**
+ * 非计算成员访问（`obj.x` / `obj.x()` 里的 `x`）：属性标识符不是名字出现位，
+ * 调用点表（{@link CallSiteInfo}）又没有接收者节点 ⇒ 方法面（同源改名 /
+ * 命名空间成员的引用位）单独要这一份事实。计算成员（`obj[k]`）不是静态名字，不记。
+ */
+export interface MemberAccessInfo {
+  /** 属性标识符节点（改名的编辑位）。 */
+  readonly property: Node;
+  readonly name: string;
+  /** 接收者表达式节点（`Identifier` / `ThisExpression` / `NewExpression` / 链式成员访问…）。 */
+  readonly object: Node | undefined;
+  /** 接收者是裸标识符时的名字（`obj.x` → `obj`；`this.x` / `f().x` 省略）。 */
+  readonly objectName: string | undefined;
+  readonly optional: boolean;
+  /** 成员访问所在作用域的 uid（判定 `this` 的所属类等）。 */
+  readonly scopeUid: string;
+  readonly start: number;
+}
+
 export type LexicalKind = "string" | "template" | "regex" | "comment";
 
 export interface LexicalSpan {
@@ -393,6 +412,8 @@ export interface SemanticIndex {
   readonly namespaceBodyNodes: ReadonlyMap<number, readonly Node[]>;
   readonly spans: readonly LexicalSpan[];
   readonly calls: readonly CallSiteInfo[];
+  /** 非计算成员访问（含调用接收者里的成员属性），源码序。 */
+  readonly memberAccesses: readonly MemberAccessInfo[];
 }
 
 type AnyNode = {
@@ -851,6 +872,8 @@ function buildIndex(file: File): SemanticIndex {
   const namespaceBodyNodes = new Map<number, readonly Node[]>();
   const spans: LexicalSpan[] = [];
   const calls: CallSiteInfo[] = [];
+  /** 见 {@link SemanticIndex.memberAccesses}。 */
+  const memberAccesses: MemberAccessInfo[] = [];
   const entryInfos: EntryInfo[] = [];
   const entryAt = new Map<string, number>();
   const classDefs: ClassDef[] = [];
@@ -1725,6 +1748,25 @@ function buildIndex(file: File): SemanticIndex {
       });
     }
 
+    // 非计算成员访问（F4）：调用接收者里的成员属性同样记（属性位是改名的编辑
+    // 位，接收者节点是归属解析的输入）。计算成员不是静态名字，不记。
+    if ((type === "MemberExpression" || type === "OptionalMemberExpression") && node.computed !== true) {
+      const prop = isNode(node.property) ? node.property : undefined;
+      const nm = prop?.type === "Identifier" ? nameOf(prop) : undefined;
+      const obj = isNode(node.object) ? node.object : undefined;
+      if (prop && nm !== undefined) {
+        memberAccesses.push({
+          property: prop as unknown as Node,
+          name: nm,
+          object: obj as unknown as Node | undefined,
+          objectName: obj?.type === "Identifier" ? nameOf(obj) : undefined,
+          optional: type === "OptionalMemberExpression",
+          scopeUid: frame.uid,
+          start,
+        });
+      }
+    }
+
     // 模块顶层的具名函数声明（含 `export function f` / 具名 `export default function f`）；
     // namespace 体内、函数体内嵌套的声明不在入口层。导出事实查 boundaryLocals
     //（`export { f }` 可以出现在声明之后）。
@@ -2400,6 +2442,6 @@ function buildIndex(file: File): SemanticIndex {
     cjsObjectExportMembers: [...new Set(cjsObjectExportMembers)], exportedObjectMembers,
     members, memberNodes,
     moduleClasses: new Map([...classByName].map(([name, def]) => [name, def.node as unknown as Node])),
-    classNodeIds, classBodyNodes, namespaceBodyNodes, spans, calls,
+    classNodeIds, classBodyNodes, namespaceBodyNodes, spans, calls, memberAccesses,
   };
 }
