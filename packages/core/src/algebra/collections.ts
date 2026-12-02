@@ -114,12 +114,13 @@ const EMPTY_SHADOW = new ShadowList(null, 0, undefined, 0);
  * shadow 通道条目上限。`new Map()` 在源里只出现一次、却被抽象执行里每个
  * 动态调用写一遍（抽象表按 source site 建模），未知键写入因此可以无界增长：
  * leq.ts 的自分析在 4GB 堆里写到千万级仍不收敛（真值域每轮都在变宽）。
- * 超过上限后通道改为「按引用身份去重 + 满员丢弃」：同一 Abs 对象重复写入
- * 只留首个代表，get/values 的值域不变（重复 join 同值结果同值），迭代代表
- * 条目数也不再随写入次数增长。
+ * 超过上限后先按引用身份去重（同一 Abs 对象重复写入只留首个代表——join
+ * 幂等，值域不变；leq 正是「同一对象反复写」）；去重后的代表数再次满员又
+ * 来了全新身份时**不丢值**，而是把通道整体放宽为 unknown（上近似，与
+ * MAX_UNION_WIDTH 同一纪律：超限上近似，不截断值集）。
  * 131072 > 全部仓库语料实测峰值（template.ts 73855），因此正常文件逐字节不变。
  */
-const SHADOW_BUDGET = 131072;
+export const SHADOW_BUDGET = 131072;
 
 type ShadowSeen = Set<Abs>;
 
@@ -128,8 +129,10 @@ type MapTable = {
   /** 非字面量 key 写入的值（get 未知 key 时 join 用；保持 push 序，
    *  含重复——join 的中间结果与槽序依赖完整序列，不能去重）。 */
   shadowValues: ShadowList;
-  /** 超过 {@link SHADOW_BUDGET} 后启用的去重索引（ids 先判，keys 结构判） */
+  /** 超过 {@link SHADOW_BUDGET} 后启用的身份去重索引 */
   shadowSeen?: ShadowSeen;
+  /** 去重后代表数再次满员且来了全新身份 → 通道整体放宽为 unknown（上近似） */
+  shadowWidened?: boolean;
   /**
    * Bug 88：身份键条目（同一非字面量值——对象/函数/brand/any 绑定——
    * 重复写不重复计数）。键不可字面量化但有可判身份（identKeyOf），
@@ -192,6 +195,7 @@ function cloneMapTable(t: MapTable): MapTable {
     byLit: new Map(t.byLit),
     shadowValues: t.shadowValues,
     shadowSeen: t.shadowSeen ? new Set(t.shadowSeen) : undefined,
+    shadowWidened: t.shadowWidened,
     identEntries: t.identEntries.map((e) => ({ ...e })),
     // 序条目是不可变记录：浅拷贝即可（ident 键 Abs 的身份语义要求共享引用）
     order: [...t.order],
@@ -212,11 +216,18 @@ function cloneSetTable(t: SetTable): SetTable {
 /** 未知键写入：追加（折叠惰性，读到才算，结果与 joinAll 同序同值）。
  *  达到 {@link SHADOW_BUDGET} 后进入身份去重模式（见 enterShadowBudget）。 */
 function pushShadowValue(t: MapTable, v: Abs): void {
+  // 已放宽为 unknown：上近似已覆盖任何后续值，不再追加
+  if (t.shadowWidened) return;
   const seen = t.shadowSeen;
   if (seen) {
+    // 同一 Abs 对象重复写：join 幂等，跳过不改变值域
     if (seen.has(v)) return;
-    // 已满且是全新值：丢弃代表条目（上限保证有界）
-    if (t.shadowValues.length >= SHADOW_BUDGET) return;
+    // 去重后的代表数再次满员又来了全新身份：不得丢值 → 通道整体放宽为
+    // unknown（与 MAX_UNION_WIDTH 同一纪律：超限上近似，不截断值集）
+    if (t.shadowValues.length >= SHADOW_BUDGET) {
+      t.shadowWidened = true;
+      return;
+    }
     seen.add(v);
     t.shadowValues = t.shadowValues.append(v);
     return;
@@ -239,8 +250,10 @@ function enterShadowBudget(t: MapTable): void {
   t.shadowSeen = ids;
 }
 
-/** shadow 通道的整体 join（仅当 byLit/ident 前缀为空时等价于 joinAll 全表）。 */
+/** shadow 通道的整体 join（仅当 byLit/ident 前缀为空时等价于 joinAll 全表）。
+ *  已放宽的通道值域是 unknown（上近似），不再返回代表条目的联合。 */
 function shadowJoin(t: MapTable): Abs | undefined {
+  if (t.shadowWidened) return unknown;
   return t.shadowValues.fold;
 }
 
@@ -342,6 +355,8 @@ export function endCollectionFork(arms: Array<ArmOverlay | undefined | null>): v
       const merged: MapTable = { byLit: new Map(), shadowValues: EMPTY_SHADOW, identEntries: [], order: [], maybeAbsent: new Set() };
       // BUG-230：任一臂的条目表是代表表 ⇒ 合并结果基数仍不可知
       if (perArm.some((t) => t.cardinalityUnknown)) merged.cardinalityUnknown = true;
+      // 任一臂通道已放宽 ⇒ 合并后的值域同样是 unknown
+      if (perArm.some((t) => t.shadowWidened)) merged.shadowWidened = true;
       const keyArms = new Map<LitKey, number>();
       const forcedAbsent = new Set<LitKey>();
       // Bug 88：身份键条目按臂计数——全臂在场的键保 exact（值 join），
@@ -1116,6 +1131,7 @@ export function mapClearEntries(mapAbs: Abs): Abs {
   t.byLit.clear();
   t.shadowValues = EMPTY_SHADOW;
   delete t.shadowSeen;
+  delete t.shadowWidened;
   t.identEntries.length = 0;
   t.order.length = 0;
   delete t.maybeAbsent;
@@ -1132,6 +1148,8 @@ function joinAll(els: Abs[]): Abs | undefined {
 export function mapGetEntry(mapAbs: Abs, key: Abs | undefined): Abs {
   const t = mapTableForRead(mapAbs);
   if (!t) return unknown;
+  // 通道已放宽：动态键可能以 unknown 值覆盖任一键 ⇒ 任一键的值都是 unknown
+  if (t.shadowWidened) return unknown;
   // BUG-230：条目表只是代表 ⇒ 键的在场与值都不可知——已知代表值并入
   // undefined（键可能不在真实表里），无代表值则 unknown
   if (t.cardinalityUnknown) {
@@ -1285,6 +1303,8 @@ export function mapValuesAbs(mapAbs: Abs): Abs[] {
     if (e) values.push(e.value);
   }
   for (const sv of t.shadowValues) values.push(sv);
+  // 通道已放宽：值域上界是 unknown（代表条目之外还可能是任意值）
+  if (t.shadowWidened) values.push(unknown);
   return values;
 }
 
@@ -1332,6 +1352,12 @@ export function mapEntriesAbs(mapAbs: Abs): Abs[] {
         undefined,
         "partial",
       ),
+    );
+  }
+  // 通道已放宽：值域上界是 unknown（代表条目之外还可能是任意值）
+  if (t.shadowWidened) {
+    entries.push(
+      abs({ k: "tuple", elements: [unkKey, unknown] }, undefined, undefined, "partial"),
     );
   }
   return entries;

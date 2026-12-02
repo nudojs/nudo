@@ -22,6 +22,7 @@ import { formalParamsFromNodes, formalParamSignatureNames, locateContractParam }
 import { runTranspiled, callTranspiledExportFull } from "../exec/run.ts";
 import { runWithMayThrowSession, setMayThrowCollector, type MayThrowEffect } from "../diagnostics/may-throw.ts";
 import { parseSource } from "../parse-source.ts";
+import { SHADOW_BUDGET } from "../collections.ts";
 import { buildSemanticIndex } from "../scan/semantic-index.ts";
 
 /**
@@ -3045,5 +3046,29 @@ describe("集合折叠：结构去重不丢、异值不并、宽度与通道上�
     const gtext = formatShape___nudojs_core(got);
     expect(gtext).toContain("1");
     expect(gtext).toContain("2");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 未知键通道超限：不丢值，整体放宽为 unknown（上近似）
+// ---------------------------------------------------------------------------
+describe("shadow 通道超限：全新值不得被丢弃", () => {
+  it("代表数满员后再来全新身份 → 通道放宽为 unknown；重复的同一对象只去重不放宽", () => {
+    const m = makeMapAbs();
+    let last: Abs___nudojs_core = numLit___nudojs_core(0);
+    for (let i = 0; i < SHADOW_BUDGET; i++) {
+      last = numLit___nudojs_core(i);
+      mapSetEntry(m, undefined, last);
+    }
+    // 同一 Abs 对象重复写：join 幂等，只去重，不触发放宽
+    mapSetEntry(m, undefined, last);
+    expect(mapGetEntry(m, undefined).shape.k).not.toBe("unknown");
+    // 全新身份：不能丢值 → 上近似为 unknown（旧实现会静默丢掉它，返回不含它的精确联合）
+    const fresh = numLit___nudojs_core(SHADOW_BUDGET);
+    mapSetEntry(m, undefined, fresh);
+    const got = mapGetEntry(m, undefined);
+    expect(got.shape).toEqual({ k: "unknown" });
+    // values 代表条目同样带上 unknown（值域上界），不只是已存代表
+    expect(mapValuesAbs(m).some((v) => v.shape.k === "unknown")).toBe(true);
   });
 });
