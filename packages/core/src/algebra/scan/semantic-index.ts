@@ -91,6 +91,21 @@ export interface NameOccurrence {
   readonly symbolId?: SymbolId;
   /** 声明位的形态；引用位省略。 */
   readonly binding?: BindingForm;
+  /**
+   * 出现位上下文：父节点的类型与出现位在父节点里的键（根节点下的出现位
+   * 省略）。消费方据此判形态（如赋值目标 `parentKey === "left"`），不必再
+   * 遍历 AST。私有名出现位的两段说的是其 PrivateName 节点的父节点。
+   */
+  readonly parentType?: string;
+  readonly parentKey?: string;
+  /**
+   * 对象字面量简写属性 `{ x }` 的值位：源码上这一段既是属性键又是绑定引用
+   * ⇒ 改绑定时必须保留键（`{ x }` → `{ x: y }`）。解构简写（`const { x } = o`）
+   * 的声明位由 {@link binding} = `"shorthand"` 表达。
+   */
+  readonly shorthand?: true;
+  /** 私有名出现位（`#x`）所在的 PrivateName 节点（含 `#`）；其余出现位省略。 */
+  readonly privateName?: Node;
 }
 
 /** 作用域事实（模块作用域的 uid 是 "m"）。 */
@@ -300,6 +315,13 @@ export interface SemanticIndex {
   readonly declarationOrder: ReadonlyMap<SymbolId, number>;
   /** 作用域表：uid → 作用域块（模块作用域是 "m"）。 */
   readonly scopes: ReadonlyMap<string, ScopeInfo>;
+  /**
+   * 绑定表：作用域 uid → 名字 → 该作用域里以这个名字声明的全部符号（登记序；
+   * 重复 `var` 各占一条）。只有真实声明（{@link SymbolInfo} 里源码级的种类）
+   * 进表：入口面 / 导出槽的 synthetic 符号不是绑定。`has(name)` 即「该作用域
+   * 自己声明了 name」，按 {@link ScopeInfo.parentUid} 上溯即作用域链解析。
+   */
+  readonly scopeBindings: ReadonlyMap<string, ReadonlyMap<string, readonly SymbolId[]>>;
   /** 名字出现位（遍历序）。 */
   readonly occurrences: readonly NameOccurrence[];
   /** 本地导出说明符（遍历序）。 */
@@ -581,6 +603,16 @@ function usesParentScope(parentType: string, parentKey: string): boolean {
   return parentType === "SwitchStatement" && parentKey === "discriminant";
 }
 
+/** 名字出现位的上下文（见 {@link NameOccurrence} 的 parentType / privateName）。 */
+interface OccurrenceContext {
+  parentType: string;
+  parentKey: string;
+  /** 父节点；根节点下省略。 */
+  parent?: AnyNode;
+  /** 私有名出现位所在的 PrivateName 节点（含 `#`）。 */
+  privateName?: AnyNode;
+}
+
 interface Frame {
   readonly uid: string;
   readonly parent: Frame | undefined;
@@ -804,6 +836,8 @@ function buildIndex(file: File): SemanticIndex {
   const declarationOrder = new Map<SymbolId, number>();
   let declarationCounter = 0;
   const scopes = new Map<string, ScopeInfo>();
+  /** 见 {@link SemanticIndex.scopeBindings}（declare 是唯一写入点）。 */
+  const scopeBindings = new Map<string, Map<string, SymbolId[]>>();
   const occurrences: NameOccurrence[] = [];
   const exportSpecifiers: ExportSpecifierInfo[] = [];
   const seenDefs = new Set<string>();
@@ -927,6 +961,17 @@ function buildIndex(file: File): SemanticIndex {
     }
     declarations.set(id, node as unknown as Node);
     if (!frame.bindings.has(name)) frame.bindings.set(name, id);
+    let byName = scopeBindings.get(frame.uid);
+    if (byName === undefined) {
+      byName = new Map();
+      scopeBindings.set(frame.uid, byName);
+    }
+    let ids = byName.get(name);
+    if (ids === undefined) {
+      ids = [];
+      byName.set(name, ids);
+    }
+    ids.push(id);
     return id;
   }
 
@@ -1391,15 +1436,24 @@ function buildIndex(file: File): SemanticIndex {
   /**
    * 名字出现位（遍历序）。声明位带被声明的符号与形态、不进 refs；引用位按
    * 作用域链解析，解析不到时只留出现位本身（全局名 / 未声明的再导出名）。
+   * `ctx` 是出现位上下文（见 {@link NameOccurrence.parentType} /
+   * {@link NameOccurrence.privateName}）。
    */
-  function recordOccurrence(node: AnyNode, name: string, frame: Frame): void {
+  function recordOccurrence(node: AnyNode, name: string, frame: Frame, ctx: OccurrenceContext): void {
     const declaredId = declaredIds.get(node);
     if (declaredId !== undefined) stampDeclared(node);
     const id = declaredId ?? resolveName(frame, name);
+    const parent = ctx.parent;
+    const shorthand = parent?.type === "ObjectProperty" && parent.shorthand === true && parent.value === node;
     occurrences.push({
       node: node as unknown as Node,
       name,
       scopeUid: frame.uid,
+      ...(parent === undefined && ctx.privateName === undefined
+        ? {}
+        : { parentType: ctx.parentType, parentKey: ctx.parentKey }),
+      ...(shorthand ? { shorthand: true as const } : {}),
+      ...(ctx.privateName ? { privateName: ctx.privateName as unknown as Node } : {}),
       ...(id === undefined ? {} : { symbolId: id }),
       ...(declaredId === undefined ? {} : { binding: bindingForms.get(node) ?? "name" }),
     });
@@ -1553,7 +1607,9 @@ function buildIndex(file: File): SemanticIndex {
     if (type === "Identifier") {
       const nm = nameOf(node);
       if (nm && isNameOccurrence(node, parentNode, parentType, parentKey)) {
-        recordOccurrence(node, nm, frame);
+        recordOccurrence(node, nm, frame, {
+          parentType, parentKey, ...(parentNode ? { parent: parentNode } : {}),
+        });
       }
       // 早退路径（Identifier 无子节点）同样还原入口面定位
       topStmt = outerStmt;
@@ -1565,7 +1621,7 @@ function buildIndex(file: File): SemanticIndex {
       // 私有名（`#x`）里的标识符：声明位与用点位都按 `#x` 这个类作用域绑定记
       const idNode = isNode(node.id) ? node.id : undefined;
       const nm = idNode ? nameOf(idNode) : undefined;
-      if (idNode && nm) recordOccurrence(idNode, `#${nm}`, frame);
+      if (idNode && nm) recordOccurrence(idNode, `#${nm}`, frame, { parentType, parentKey, privateName: node });
       topStmt = outerStmt;
       namespaceDepth = outerDepth;
       return;
@@ -2280,7 +2336,7 @@ function buildIndex(file: File): SemanticIndex {
 
   return {
     symbols, refs, refByOffset, exportSlots, exportSlotInfos, imports, declarations,
-    declarationOrder, scopes, occurrences, exportSpecifiers, entries,
+    declarationOrder, scopes, scopeBindings, occurrences, exportSpecifiers, entries,
     entryInfos, unnamedExportMembers,
     cjsObjectExportMembers: [...new Set(cjsObjectExportMembers)], exportedObjectMembers,
     members, memberNodes,

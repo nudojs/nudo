@@ -844,6 +844,71 @@ const late = 0;`;
     expect(resolveBindingAt(idx, "#late", posOf(src, "#late + this.#meth") + 1)).toBe(aLate?.id);
   });
 
+  it("出现位带上下文（父类型 / 键、简写属性值位、私有名节点）；绑定表按作用域 → 名字给出全部符号（重复 var 各占一条，synthetic 不是绑定）", () => {
+    const src = `import { load } from "./m.js";
+let x = 1;
+const o = { x, y: x };
+x = 2;
+function f(a) {
+  var v = 1;
+  { var v = 2; }
+  return a + v;
+}
+class C {
+  #p = 1;
+  m() {
+    return this.#p;
+  }
+}
+export const shape = { method() {} };`;
+    const idx = indexOf(src);
+    /** `needle` 处（右移 dx）的出现位。 */
+    const at = (needle: string, dx = 0) => {
+      const o = idx.occurrences.find((x) => startOf(x.node) === posOf(src, needle) + dx);
+      expect(o, `出现位 ${needle}`).toBeDefined();
+      return o!;
+    };
+    // 简写属性 `{ x }` 的值位带 shorthand；`{ y: x }` 的值位不带；键不是出现位
+    expect([at("{ x, y", 2).shorthand, at("y: x", 3).shorthand]).toEqual([true, undefined]);
+    expect([at("{ x, y", 2).parentType, at("{ x, y", 2).parentKey]).toEqual(["ObjectProperty", "value"]);
+    expect([at("y: x", 3).parentType, at("y: x", 3).parentKey]).toEqual(["ObjectProperty", "value"]);
+    // 赋值目标 / 二元运算数各自带父类型与键
+    expect([at("x = 2").parentType, at("x = 2").parentKey]).toEqual(["AssignmentExpression", "left"]);
+    expect([at("a + v").parentType, at("a + v").parentKey]).toEqual(["BinaryExpression", "left"]);
+    expect([at("this.#p;", 6).parentType, at("this.#p;", 6).parentKey]).toEqual(["MemberExpression", "property"]);
+    // 私有名出现位：node 是标识符段（不含 #），privateName 是含 # 的 PrivateName 节点
+    const use = at("this.#p;", 6);
+    expect(use.privateName?.type).toBe("PrivateName");
+    expect(startOf(use.privateName!)).toBe(posOf(src, "this.#p;") + 5);
+    expect(use.name).toBe("#p");
+    const decl = at("#p = 1", 1);
+    expect(decl.binding).toBe("name");
+    expect(startOf(decl.privateName!)).toBe(posOf(src, "#p = 1"));
+    // 绑定表：模块作用域的名字集（import 本地名 / 变量 / 函数 / 类），键不是绑定
+    const moduleScope = idx.scopeBindings.get("m")!;
+    expect([...moduleScope.keys()]).toEqual(["load", "x", "o", "f", "C", "shape"]);
+    expect(moduleScope.get("x")).toEqual([at("x = 2").symbolId]);
+    // 函数 f 的作用域：形参与提升的 var；重复 var 各占一条，按声明位序
+    const fScope = [...idx.scopes.values()].find((s) => s.block.type === "FunctionDeclaration")!;
+    const fBindings = idx.scopeBindings.get(fScope.uid)!;
+    expect([...fBindings.keys()]).toEqual(["a", "v"]);
+    expect(fBindings.get("v")!.map((id) => idx.symbols.get(id)!.kind)).toEqual(["var", "var"]);
+    expect(fBindings.get("v")!.map((id) => startOf(idx.declarations.get(id)!))).toEqual([
+      posOf(src, "var v = 1") + 4,
+      posOf(src, "var v = 2") + 4,
+    ]);
+    // f 体内的块自己没有绑定（var 提升到函数作用域）
+    const block = [...idx.scopes.values()].find(
+      (s) => s.block.type === "BlockStatement" && startOf(s.block) === posOf(src, "{ var v = 2; }"),
+    )!;
+    expect(idx.scopeBindings.has(block.uid)).toBe(false);
+    // 导出对象的方法键是入口面的 synthetic 符号，不是任何作用域的绑定
+    expect([...idx.scopeBindings.values()].some((names) => names.has("method"))).toBe(false);
+    // 类作用域的绑定 = 私有成员（带 #）
+    const cScope = [...idx.scopes.values()].find((s) => s.block.type === "ClassDeclaration")!;
+    expect([...idx.scopeBindings.get(cScope.uid)!.keys()]).toEqual(["#p"]);
+  });
+
   it("本地导出说明符两面都记，导出名是独立于本地绑定的身份；再导出不记", () => {
     const src = `function hidden() {}
 const plain = 1;
