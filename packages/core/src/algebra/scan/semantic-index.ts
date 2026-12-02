@@ -316,6 +316,12 @@ export interface SemanticIndex {
   /** 每个符号 id 的声明节点（synthetic 导出槽取对应说明符节点）。 */
   readonly declarations: ReadonlyMap<SymbolId, Node>;
   /**
+   * `VariableDeclarator` 声明的符号 → 该**声明符**节点（`declarations` 只存
+   * 绑定目标标识符，判不出初值形态）。其余声明种类（函数 / 类 / 形参 / catch /
+   * 循环 / import / 私有成员）不在表里。解构声明的每个绑定都映射到同一个声明符。
+   */
+  readonly declarationInits: ReadonlyMap<SymbolId, Node>;
+  /**
    * 声明登记序：符号 → 序号。序号按**作出声明的节点**（函数 / 方法、变量声明符、
    * catch、循环头、import、类、私有成员）的遍历序分配，同一节点声明的名字相邻
    * 且按声明位序（函数名 → 形参、声明符的全部解构绑定）。与本地导出说明符的
@@ -836,6 +842,8 @@ function buildIndex(file: File): SemanticIndex {
   const exportSlotInfos = new Map<ExportSlot, ExportSlotInfo>();
   const imports = new Map<string, ImportBindingInfo>();
   const declarations = new Map<SymbolId, Node>();
+  /** 见 {@link SemanticIndex.declarationInits}（VariableDeclarator 的绑定 → 声明符）。 */
+  const declarationInits = new Map<SymbolId, Node>();
   const members = new Map<SymbolId, MemberTable>();
   const memberNodes = new Map<SymbolId, ReadonlyMap<string, Node>>();
   const classNodeIds = new Map<number, SymbolId>();
@@ -1010,6 +1018,23 @@ function buildIndex(file: File): SemanticIndex {
     for (const b of names) declare(frame, b.name, b.node, kind, b.form);
   }
 
+  /**
+   * `VariableDeclarator` 的绑定登记：绑定面登记之外，把每个绑定映射到声明符
+   * 节点（{@link SemanticIndex.declarationInits}）。`declarePattern` 的共同
+   * 写入点，故 var 提升 / 语句列表 / 循环头 / 语句列表之外的声明符都走这里。
+   */
+  function declareDeclarator(
+    d: AnyNode, frame: Frame, kind: SymbolKind, form: BindingForm = "name",
+  ): void {
+    declarePattern(d.id, frame, kind, form);
+    const names: FormedBindingName[] = [];
+    bindingNamesOf(d.id, names, form);
+    for (const b of names) {
+      const id = declaredIds.get(b.node);
+      if (id !== undefined) declarationInits.set(id, d as unknown as Node);
+    }
+  }
+
   function declareParams(params: unknown, frame: Frame, kind: SymbolKind = "param"): void {
     if (!Array.isArray(params)) return;
     for (const p of params) declarePattern(p, frame, kind, "name");
@@ -1073,7 +1098,7 @@ function buildIndex(file: File): SemanticIndex {
       if (n.type === "VariableDeclaration") {
         if (n.kind === "var") {
           for (const d of (n.declarations ?? []) as unknown[]) {
-            if (isNode(d)) declarePattern(d.id, frame, "var", "name");
+            if (isNode(d)) declareDeclarator(d, frame, "var", "name");
           }
         }
         return; // 初始化式里的函数 / 类体是独立作用域
@@ -1099,7 +1124,7 @@ function buildIndex(file: File): SemanticIndex {
         const kind: SymbolKind = n.kind === "let" ? "let" : "const";
         if (Array.isArray(n.declarations)) {
           for (const d of n.declarations) {
-            if (isNode(d)) declarePattern(d.id, frame, kind, "name");
+            if (isNode(d)) declareDeclarator(d, frame, kind, "name");
           }
         }
       } else if (n.type === "FunctionDeclaration" || n.type === "ClassDeclaration") {
@@ -1586,7 +1611,7 @@ function buildIndex(file: File): SemanticIndex {
           // `for (var …)` 头由外层 var 作用域的提升预登记（见 hoistVarDeclarations）
           if (head.kind !== "var") {
             for (const d of head.declarations) {
-              if (isNode(d)) declarePattern(d.id, nextFrame, "loop", "name");
+              if (isNode(d)) declareDeclarator(d, nextFrame, "loop", "name");
             }
           }
         }
@@ -1617,6 +1642,9 @@ function buildIndex(file: File): SemanticIndex {
         if (!symbols.has(symbolIdOf(frame.uid, startOf(b.node), b.name))) {
           declare(frame, b.name, b.node, kind, b.form);
         }
+        // F3：已由语句列表登记过的声明符也补上（声明位 → 声明符）。
+        const id = declaredIds.get(b.node);
+        if (id !== undefined) declarationInits.set(id, node as unknown as Node);
       }
     }
 
@@ -2366,6 +2394,7 @@ function buildIndex(file: File): SemanticIndex {
 
   return {
     symbols, refs, refByOffset, exportSlots, exportSlotInfos, imports, declarations,
+    declarationInits,
     declarationOrder, scopes, scopeBindings, occurrences, exportSpecifiers, entries,
     entryInfos, unnamedExportMembers,
     cjsObjectExportMembers: [...new Set(cjsObjectExportMembers)], exportedObjectMembers,

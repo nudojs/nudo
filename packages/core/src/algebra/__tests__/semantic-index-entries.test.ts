@@ -671,6 +671,38 @@ export function f() { return b; }`);
     expect(idx.declarations.get(fId!)).toBeDefined();
   });
 
+  it("declarationInits：VariableDeclarator 的绑定映射到声明符（declarations 仍是绑定目标标识符）；解构共享同一声明符；非声明符绑定不在表里", () => {
+    const src = `const f = () => 1;
+let g = 2, { a, b } = obj;
+var v = class {};
+function h() {}
+for (const i = 0; i < 1; i++) {}
+`;
+    const idx = indexOf(src);
+    const idOf = (name: string) =>
+      [...idx.symbols.values()].find((s) => s.name === name)!.id;
+    const declaratorOf = (name: string) => {
+      const d = idx.declarationInits.get(idOf(name));
+      expect(d?.type, name).toBe("VariableDeclarator");
+      return d as unknown as { init?: { type: string } | null };
+    };
+    expect(declaratorOf("f").init?.type).toBe("ArrowFunctionExpression");
+    expect(declaratorOf("g").init?.type).toBe("NumericLiteral");
+    // 同一个声明符的两个解构绑定映射到同一节点
+    const da = idx.declarationInits.get(idOf("a"));
+    const db = idx.declarationInits.get(idOf("b"));
+    expect(da).toBe(db);
+    expect(da?.type).toBe("VariableDeclarator");
+    // var 的类表达式初值可判
+    expect(declaratorOf("v").init?.type).toBe("ClassExpression");
+    // 循环头的声明符同样是 VariableDeclarator
+    expect(idx.declarationInits.get(idOf("i"))?.type).toBe("VariableDeclarator");
+    // declarations 的形态不变：绑定目标标识符，不是声明符
+    expect(idx.declarations.get(idOf("f"))?.type).toBe("Identifier");
+    // 非 VariableDeclarator 的绑定不在表里
+    expect(idx.declarationInits.has(idOf("h"))).toBe(false);
+  });
+
   it("exportSlotInfos 归一默认 / CJS / 再导出（dts 单点）", () => {
     const idx = indexOf(`export default function named() {}
 export { x as y } from "./x.js";
