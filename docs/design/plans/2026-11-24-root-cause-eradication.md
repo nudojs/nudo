@@ -76,41 +76,33 @@
 
 ### 2.4 检查引擎在自身源码上的成本（本批顺带定位；不属于本计划的三条边界）
 
-已落地（细节见 changeset）：类型注解展开有界并显式上屏（单声明 128 节点）；值域联合
-有宽度上限（256 个成员，`nudo:union-truncated`）；依赖图一次分析只组一次（单轮去重、
-指纹每路径至多哈希一次、每个依赖只解析一次）；live import 刷新只重读变化的绑定；AST
-缓存按源码字符总量封顶。
+本批已落地的部分（类型展开有界、联合宽度上限、依赖图一次分析只组一次、live import
+只重读变化的绑定、AST 缓存按字符封顶、装载链深度不再截断、host loader 穿进求值注入、
+返回位签名按注解原文压缩）见 changeset，不在此重复。
 
 未闭环：
 
-- **结论不再随同进程的检查历史变化（深度面）。** 此前叶子模块的会话实例跨分析复用，
-  且会话命中排在深度截断之前 ⇒ 同一文件作为第二个目标时少报 `nudo:module-depth`、
-  深链模块反而拿到精确类型。装载链的深度是「入口到该模块的最长路径」而不是模块
-  自身的属性，nudo 自己的源码最长 17 层、恰好压在旧默认上限 16 之外一层。决策
-  （2026-11-30，B）：`evalAbsModuleGraph` 缺省不再按深度截断，只靠 `loading` 上的
-  环检测终止（每个模块一轮只求值一次，深度本身不产生重复工作）；显式
-  `AbsGraphOptions.maxDepth` 仍截断并报 `nudo:module-depth`。实测 `descriptor.ts`
-  单跑：36 条 depth 警告 → 0，`module-cycle` 12 → 24（此前深度截断先把环切断了），
-  `walk` 的调用环 INFO 消失、`performObjectAssign` 的返回位从 unknown 变成结构化
-  联合；`descriptor.ts` ↔ `enum-entries.ts` 两种先后顺序的诊断逐条相同（只差末尾的
-  onboarding 脚注）。代价：`descriptor.ts` 56 秒 → 62 秒，`enum-entries.ts` 8 秒 → 23 秒，
-  `super.ts` 20 秒 → 35 秒。
 - **求值层的预算遥测仍随历史漂移**（forks 计数、个别调用环 INFO）：叶子模块的会话
-  实例跨分析复用，第二轮少走一遍装载。未处理。
+  实例跨分析复用，第二轮少走一遍装载。装载链深度面已在上面「已落地」中闭合（缺省不再
+  截断），遥测面未处理。
 - **live import 刷新的探测读仍与存活绑定数成正比**（`exec/class/super.ts` 上约 5.6
   亿次）。定向失效（导出槽写屏障 / 按被进入模块建索引）会漏掉经非导出回调的状态
   变化，未做。
-- `inject-assembly.ts` 的 `composeEvalModules(source, filePath, { envNames })` 不传
-  `loadModule`，`tryEvalAbsRaw` / `tryEvalAbsFull` 也没有 loader 形参 ⇒ LSP 未保存
-  缓冲区在这两条路径上不可见。
-- `keepTs` 解析的 memo（`sourceTypeTablesOf`，16 项）与 `parseSource` 的 AST 缓存
-  不共享，仍是独立的一份。
-- `contract/ts-type-refs.ts`（本批新增）cli 模式约 110 秒（default 模式 6.5 秒）：分析它
-  自己的递归访问器时，带 6 个 `Set` 的状态对象在每次分叉被复制（采样：`attachFnImpl`
-  31%、GC 22%、`migrateInvariants` 16%）。
-- `algebra/leq.ts` 不带 loader 的单文件分析仍超时（3 GB 堆；main 同样）；带 loader
-  在联合宽度上限之后 8 秒。
-- 返回位签名行仍可长达 8.6 KB（`descriptor.ts`）：只压缩了形参位。
+- **`keepTs` 解析的 memo（`sourceTypeTablesOf`）仍在**：类型表已派生自 `parseSource`
+  的缓存树，但这层 memo 仍独立存在（用于 keepTs 面）。
+- **`contract/ts-type-refs.ts` 带 loader 约 82 秒**（default 模式 6.5 秒）：分析它自己的
+  递归访问器时，带 6 个 `Set` 的状态对象在每次分叉被复制（采样：`attachFnImpl` 25%、
+  GC 26.5%、`migrateInvariants` 15.7%、`copyWithMemo` 10.4%）。**不是本批引入的**：
+  同口径连续三次 83 / 82 / 86 秒，RTR 合并前的基线 81 / 79 秒，差异在噪声内；单次测得
+  的 146 秒与其它切片的重进程重叠，不作为依据。要修得让状态对象在 fork 时结构共享或
+  写时复制，未做。
+- **`algebra/leq.ts` 不带 loader 的单文件分析仍超时**（3 GB 堆；main 同样）；带 loader
+  在联合宽度上限之后 8 秒。不带 loader 的路径只有测试在用。
+- **定长元组 `for-of` 带 `break` 丢最后一轮**（`r` 得到 `number`，原生 `string`）；
+  **arr 的 `if (i < xs.length) return xs[i].length` 仍报 may-throw**（签名 `0 throws
+  TypeError`）。两条都是既有行为，RTR 切片报告、未动。
+- **`if (globalThis.FLAG) { var f = fn }`** 渲染成 `=> undefined | ((a,b) => ?)`，
+  与顶层孪生 `var f = fn; if (c) f = undefined` 相同——既有 B 路径 callee-sum 行为。
 
 ## 3. 验证配方
 
