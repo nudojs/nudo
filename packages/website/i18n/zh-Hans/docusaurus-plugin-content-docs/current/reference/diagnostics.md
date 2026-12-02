@@ -221,7 +221,7 @@ Context: [L2 —— 入口 throws](../guides/check.md#l2--entry-throws) · [@nud
 | **层** | info —— 说明有一个可调用成员对 `nudo check` 不可见，不是说它错了 |
 | **展示** | `default: function member under a dynamic key ([k]) is not an entry — no signature and no L2 may-throw check` |
 
-```javascript verify
+```text
 const k = cond ? "a" : "b"; // 是一个值，不是字面量
 module.exports = { [k]: function (n) { return n + 1; } };
 // ^ 1 条 info：nudo:unnamed-entry —— `nudo check` 对这个文件报 0 fn

@@ -221,7 +221,7 @@ Context: [L2 — entry throws](../guides/check.md#l2--entry-throws) · [@nudo:th
 | **Layer** | info — tells you a callable is invisible to `nudo check`, not that it is wrong |
 | **Display** | `default: function member under a dynamic key ([k]) is not an entry — no signature and no L2 may-throw check` |
 
-```javascript verify
+```text
 const k = cond ? "a" : "b"; // a value, not a literal
 module.exports = { [k]: function (n) { return n + 1; } };
 // ^ 1 info: nudo:unnamed-entry — `nudo check` reports 0 fn for this file
