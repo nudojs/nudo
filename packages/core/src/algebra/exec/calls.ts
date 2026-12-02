@@ -920,12 +920,16 @@ export function $callNamed(
   }
   // D1：调用前快照实参——mutator（pop/push）会就地改写，记录必须是入参态。
   // 同一次调用共享身份图 memo：`f(obj, obj)` 的两个实参保持别名。
-  const snapshotMemo = new WeakMap<object, Abs>();
-  const argsSnapshot = args.map((a) =>
-    isAbsLike(a)
-      ? $copy(a, snapshotMemo)
-      : (a as Abs),
-  );
+  //
+  // 快照**只为调用点记录服务**（finally 里喂 evalCallCollector）。collector
+  // 在分析边界安装（check.ts 的求值窗口 / 测试），调用进行中不会出现/消失，
+  // 因此在入参取 store：无 collector 的调用（实测 91%）不必深拷贝实参——
+  // fork-copy 剖析：该快照此前占整图拷贝量的 34%（11.1M 节点）。
+  const collectorAtEntry = evalCallCollectorSlot.get();
+  const snapshotMemo = collectorAtEntry ? new WeakMap<object, Abs>() : undefined;
+  let argsSnapshot: Abs[] | undefined = snapshotMemo
+    ? args.map((a) => (isAbsLike(a) ? $copy(a, snapshotMemo) : (a as Abs)))
+    : undefined;
   if (loc) pushCallLoc({ line: loc[0], column: loc[1] });
   try {
     if (typeof fn === "function") {
@@ -996,6 +1000,9 @@ export function $callNamed(
     }
     const evalCallCollector = evalCallCollectorSlot.get();
     if (evalCallCollector) {
+      // 入参无 collector、返回前却出现了（跨分析边界重入；本仓无此形态）
+      // ⇒ 补一次快照，保持记录字段恒为 Abs[]。
+      argsSnapshot ??= args.map((a) => (isAbsLike(a) ? $copy(a, new WeakMap<object, Abs>()) : (a as Abs)));
       try {
         evalCallCollector({
           fnName: name,

@@ -173,14 +173,35 @@ export type AbsFnImpl = {
   closed?: boolean;
 };
 
+/**
+ * impl 存放位置：**fn shape 上的 symbol 属性**（不是 WeakMap 侧表）。
+ *
+ * 复制/派生愣凭 `{ ...s }` 整体搬运 shape ⇒ impl 天然随副本走，省掉每次
+ * 深拷贝对每个 fn 节点的一次 WeakMap.set。此前该 set 是整图拷贝的头号
+ * 热点（fork-copy 剖析：21.8M 次 attachFnImpl = 30% self + 显著 GC）。
+ *
+ * 语义等价性：WeakMap 以 Abs 身份为键，`{ ...shape }` 重建者此前**丢
+ * impl**；现存的 shape 展开点只有 snapshotAbs / substShape（两者都显式
+ * 重挂同一个 impl）与 $copy（需要保留）——行为不变。
+ *
+ * 非 fn shape 的 attach 仍走 WeakMap 兜底（公开导出可能收到此类入参）。
+ */
+const FN_IMPL = Symbol("nudo.fnImpl");
 const implByAbs = new WeakMap<object, AbsFnImpl>();
 
 export function attachFnImpl(a: Abs, impl: AbsFnImpl): void {
-  if (a && typeof a === "object") implByAbs.set(a as object, impl);
+  if (!a || typeof a !== "object") return;
+  if (a.shape?.k === "fn") {
+    (a.shape as Record<symbol, unknown>)[FN_IMPL] = impl;
+    return;
+  }
+  implByAbs.set(a as object, impl);
 }
 
 export function getFnImpl(a: Abs): AbsFnImpl | undefined {
   if (!a || typeof a !== "object") return undefined;
+  const s = a.shape;
+  if (s?.k === "fn") return (s as Record<symbol, unknown>)[FN_IMPL] as AbsFnImpl | undefined;
   return implByAbs.get(a as object);
 }
 
@@ -188,14 +209,17 @@ export function getFnImpl(a: Abs): AbsFnImpl | undefined {
 export function markPureFn(target: object, name: string): void {
   if (!target || typeof target !== "object") return;
   (target as { _memoize?: string })._memoize = name;
-  const impl = implByAbs.get(target);
+  const impl = getFnImpl(target as Abs);
   if (impl) impl.pureName = name;
 }
 
 /** 读纯函数标记（Abs impl 或对象属性 `_memoize`） */
 export function pureFnNameOf(fn: unknown): string | undefined {
   if (!fn || (typeof fn !== "object" && typeof fn !== "function")) return undefined;
-  const impl = implByAbs.get(fn as object);
+  const impl =
+    typeof fn === "object" && (fn as Abs).shape !== undefined
+      ? getFnImpl(fn as Abs)
+      : undefined;
   if (impl?.pureName) return impl.pureName;
   return (fn as { _memoize?: string })._memoize;
 }
