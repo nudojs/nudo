@@ -1252,27 +1252,6 @@ export function methodTargetAt(
 // ---------------------------------------------------------------------------
 
 /**
- * babel `Binding` 的最小面（本族只用这些成员；真类型见 @babel/traverse）。
- */
-type ConflictBinding = {
-  identifier: Node;
-  scope: ConflictScope;
-  referencePaths: Array<{ node: Node; scope?: ConflictScope }>;
-  constantViolations: Array<{ node: Node; scope?: ConflictScope }>;
-};
-
-/**
- * babel `Scope` 的最小面：`hasOwnBinding`（本层独有）/ `getBinding`（链上可见）/
- * `parent`（外层）/ `block`（作用域块的源码范围来源）。
- */
-type ConflictScope = {
-  getBinding(name: string): ConflictBinding | undefined;
-  hasOwnBinding(name: string): boolean;
-  readonly parent: ConflictScope | undefined;
-  readonly block: Node;
-};
-
-/**
  * rename 新名的**作用域冲突**判定。
  *
  * Bug 750 只做了**语法层**（合法标识符 / 非保留字 / 非空）；合法的新名仍可与
@@ -1370,84 +1349,65 @@ function exportNameConflict(ast: Node, newName: string): boolean {
   return semanticIndexOf(ast).exportSlotInfos.has(newName);
 }
 
-/** 绑定臂：babel 作用域链上的三类冲突（见 {@link renameNameConflicts}）。 */
+/**
+ * 绑定臂：语义索引作用域链上的三类冲突（见 {@link renameNameConflicts}）。
+ * 事实全部来自索引：目标 = 光标处出现位指称的符号；home = 该符号的作用域；
+ * 「某层自己声明了 newName」= `scopeBindings`；出现位的所在层 = `scopeUid`
+ * （按文本所在的词法层记：提升的 `var` 写在块里 ⇒ 出现位在块上，绑定在函数上）。
+ */
 function bindingNameConflict(ast: Node, target: RenameTarget, newName: string): boolean {
-  const at = target.loc.start;
-  let binding: ConflictBinding | undefined;
-  try {
-    traverseFn()(ast, {
-      Program(path) {
-        // 定位触点 → babel binding（与 collectBindingReferences 同款定位）
-        path.traverse({
-          Identifier(p) {
-            const loc = p.node.loc;
-            if (!loc) return;
-            if (
-              loc.start.line === at.line &&
-              loc.start.column <= at.column &&
-              loc.end.column >= at.column &&
-              p.node.name === target.name
-            ) {
-              if (isBindingIdentifier(p)) {
-                binding = p.scope.getBinding(target.name) as unknown as
-                  | ConflictBinding
-                  | undefined;
-              }
-              p.stop();
-            }
-          },
-        });
-        path.stop();
-      },
-    });
-  } catch {
-    return false;
-  }
-  if (!binding) {
-    // babel binding 缺席（部分语法 / 解析降级）⇒ 符号表兜底（只判同作用域重复）
+  const index = semanticIndexOf(ast);
+  // 定位触点 → 出现位 → 它指称的绑定（与 collectBindingReferences 同款定位）
+  const hit = index.occurrences.find(
+    (o) => o.name === target.name && nodeCoversAt(o.node, target.loc.start),
+  );
+  const home = hit?.symbolId === undefined ? undefined : index.symbols.get(hit.symbolId)?.scopeUid;
+  if (home === undefined) {
+    // 绑定缺席（全局名 / 部分语法）⇒ 符号表兜底（只判同作用域重复）
     return symbolTableScopeConflict(ast, target, newName);
   }
-  const home = binding.scope;
+  /** `uid` 这一层自己声明的名字表（synthetic 符号不是绑定）。 */
+  const ownNames = (uid: string) => index.scopeBindings.get(uid);
+  const parentOf = (uid: string) => index.scopes.get(uid)?.parentUid;
   // ① 同作用域重复声明
-  if (home.hasOwnBinding(newName)) return true;
-  // ② 内层遮蔽捕获：出现位 → 上溯到 home 之间隔着「自己声明了 newName 的层」
-  const occurrences: Array<{ scope?: ConflictScope }> = [
-    { scope: home }, // 声明位永远绑定在 home（不会被内层捕获）
-    ...binding.referencePaths,
-    ...binding.constantViolations,
-  ];
-  for (const occ of occurrences) {
-    const scope = occ.scope;
-    if (!scope) continue;
-    for (let s: ConflictScope | undefined = scope; s && s !== home; s = s.parent) {
-      if (s.hasOwnBinding(newName)) return true;
-    }
+  if (ownNames(home)?.has(newName)) return true;
+  // ② 内层遮蔽捕获：绑定的出现位上溯到 home 之间隔着「自己声明了 newName
+  //    的层」。绑定 = home 里以目标名字登记的全部符号（重复 `var` 各占一个
+  //    符号、语义上是同一个绑定；声明位按其文本所在层参与：提升的 var 写在
+  //    块里时，那个块若声明 newName，改名就是重复声明）。
+  const shadowed = new Map<string, boolean>();
+  const isShadowed = (uid: string): boolean => {
+    if (uid === home) return false;
+    const memo = shadowed.get(uid);
+    if (memo !== undefined) return memo;
+    const parent = parentOf(uid);
+    const result = ownNames(uid)?.has(newName) === true || (parent !== undefined && isShadowed(parent));
+    shadowed.set(uid, result);
+    return result;
+  };
+  for (const o of index.occurrences) {
+    if (o.name !== target.name) continue;
+    const sym = o.symbolId === undefined ? undefined : index.symbols.get(o.symbolId);
+    if (sym?.scopeUid === home && isShadowed(o.scopeUid)) return true;
   }
-  // ③ 外层捕获：外层 newName 绑定在目标作用域范围内**被引用**
-  //    （纯遮蔽 = 外层存在但目标域内零引用 ⇒ 允许）
-  const homeRange = scopeRangeOf({ block: home.block });
-  if (homeRange) {
-    for (let a: ConflictScope | undefined = home.parent; a; a = a.parent) {
-      if (!a.hasOwnBinding(newName)) continue;
-      const outer = a.getBinding(newName);
-      if (!outer) continue;
-      const outerUses = [...outer.referencePaths, ...outer.constantViolations];
-      for (const use of outerUses) {
-        const loc = use.node?.loc;
-        if (!loc) continue;
-        if (
-          inRange(homeRange, { line: loc.start.line, column: loc.start.column })
-        ) {
-          return true;
-        }
-      }
-    }
+  // ③ 外层捕获：home 的外层各作用域里以 newName 声明的绑定，在 home 的词法范围
+  //    内（home 自己或其内层作用域）有出现位（引用 / 赋值 / 写在范围内的重复
+  //    声明）⇒ 改名后它们解析到目标绑定。纯遮蔽 = 外层存在但范围内零出现 ⇒ 允许。
+  const outer: string[] = [];
+  for (let s = parentOf(home); s !== undefined; s = parentOf(s)) outer.push(s);
+  const inside = new Set([home]);
+  // scopes 按创建序（外层先于内层）登记 ⇒ 一趟即可收齐 home 的全部内层作用域
+  for (const [uid, scope] of index.scopes) {
+    if (scope.parentUid !== undefined && inside.has(scope.parentUid)) inside.add(uid);
   }
-  return false;
+  return index.occurrences.some((o) => {
+    const sym = o.symbolId === undefined ? undefined : index.symbols.get(o.symbolId);
+    return sym !== undefined && sym.name === newName && outer.includes(sym.scopeUid) && inside.has(o.scopeUid);
+  });
 }
 
 /**
- * 符号表兜底（babel binding 缺席时）：目标定义所在作用域内已有 `newName`
+ * 符号表兜底（索引解析不到目标的绑定时）：目标定义所在作用域内已有 `newName`
  * 定义 ⇒ 重复声明。作用域等值 = block 源码范围一致（buildSymbolTable 的
  * `name@行:列` 键同口径）。
  */

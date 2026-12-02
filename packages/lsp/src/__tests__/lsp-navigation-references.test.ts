@@ -1419,6 +1419,39 @@ const VAR_BLOCK_SRC = `export function g() {
   }
   {
     expect(renamedConflicts(VAR_BLOCK_SRC, "w = 3", "v"), "块内的 var v 声明位落在 w 的块里").toBe(true);
+    // 反向：重复 var 的**声明位**落在块里，块声明的 let w 使改名成为重复声明
+    expect(renamedConflicts(VAR_BLOCK_SRC, "v = 1", "w"), "重复 var 的声明位在 w 的块里").toBe(true);
+    expect(renamedConflicts(VAR_BLOCK_SRC, "v;", "w"), "命中用点：同一结论").toBe(true);
+  }
+});
+
+  it("导入本地名：函数体内同名形参截胡导入名的用点 ⇒ 拒绝；无同名的层 ⇒ 允许；函数声明名与自身形参同名、体内不引用该名（内层同名函数在体内解析）⇒ 允许", () => {
+  {
+    const src = `import { add2 } from "./add.js";
+export function add4(x) {
+  return add2(x + 1) + 1;
+}`;
+    expect(renamedConflicts(src, "add2 } from", "x"), "形参 x 截胡 add2 的用点").toBe(true);
+    expect(renamedConflicts(src, "add2 } from", "zzFresh"), "用点上溯路径上没有同名层").toBe(false);
+    expect(renamedConflicts(src, "add2(x", "x"), "命中用点：同一结论").toBe(true);
+  }
+  {
+    const src = `export function add(x) {
+  function add(n) {
+    return n + 1;
+  }
+  return add(x) + 2;
+}`;
+    // 体内 `add(x)` 解析到内层同名函数，不引用外层函数名 ⇒ 纯遮蔽允许
+    expect(renamedConflicts(src, "add(x) {", "x"), "函数名与自身形参同名、体内不引用").toBe(false);
+    // 对照：内层函数名改成别的名字后，`add(x)` 就是外层函数名的引用 ⇒ 拒绝
+    const src2 = `export function add(x) {
+  function helper(n) {
+    return n + 1;
+  }
+  return add(x) + 2;
+}`;
+    expect(renamedConflicts(src2, "add(x) {", "x"), "体内引用外层函数名：形参截胡").toBe(true);
   }
 });
 });
