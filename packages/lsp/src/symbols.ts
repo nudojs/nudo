@@ -2639,27 +2639,11 @@ function namespaceMemberReferences(
 ): SourceLocation[] {
   const out: SourceLocation[] = [];
   if (!namespaceName) return out;
-  const collect = (node: Node): void => {
-    const m = node as Node & { object?: Node; property?: Node; computed?: boolean };
-    if (m.computed === true) return;
-    const obj = m.object;
-    const prop = m.property;
-    if (!obj || obj.type !== "Identifier" || obj.name !== namespaceName) return;
-    if (!prop || prop.type !== "Identifier") return;
-    if (!exportNames.includes(prop.name)) return;
-    out.push(locFromNode(prop));
-  };
-  try {
-    traverseFn()(ast, {
-      MemberExpression(p) {
-        collect(p.node);
-      },
-      OptionalMemberExpression(p) {
-        collect(p.node);
-      },
-    });
-  } catch {
-    /* partial AST */
+  for (const m of semanticIndexOf(ast).memberAccesses) {
+    // 裸 `ns` 的出现在索引里是引用位，不是成员访问 ⇒ 这里只收 `ns.<exportName>`
+    if (m.objectName !== namespaceName) continue;
+    if (!exportNames.includes(m.name)) continue;
+    out.push(locFromNode(m.property));
   }
   return out;
 }
@@ -2882,37 +2866,8 @@ export function isMemberAccessAt(
   line: number,
   column: number,
 ): boolean {
-  let hit = false;
-  try {
-    traverseFn()(ast, {
-      Identifier(path) {
-        const loc = path.node.loc;
-        if (!loc) return;
-        if (
-          loc.start.line === line &&
-          loc.start.column <= column &&
-          loc.end.column >= column
-        ) {
-          const parent = path.parent as
-            | (Node & { type: string; property?: Node; computed?: boolean })
-            | null;
-          if (
-            parent &&
-            (parent.type === "MemberExpression" ||
-              parent.type === "OptionalMemberExpression") &&
-            parent.property === path.node &&
-            parent.computed !== true
-          ) {
-            hit = true;
-          }
-          path.stop();
-        }
-      },
-    });
-  } catch {
-    /* partial AST */
-  }
-  return hit;
+  const index = semanticIndexOf(ast);
+  return index.memberAccesses.some((m) => nodeCoversAt(m.property, { line, column }));
 }
 
 /**
