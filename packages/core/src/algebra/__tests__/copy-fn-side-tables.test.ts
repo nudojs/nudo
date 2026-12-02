@@ -10,7 +10,8 @@
  */
 import { describe, it, expect } from "vitest";
 import { abs, litValue, numLit, unknown, type Abs } from "../abs.ts";
-import { absFunction } from "../abs-fn.ts";
+import { formatAbs } from "../format/format.ts";
+import { absFunction, getFnImpl } from "../abs-fn.ts";
 import { objOf, isNullProtoObj, markNullProtoObj, makeSum } from "../objects.ts";
 import { markFreshInstance, freshInstanceIdOf } from "../key/instance-id.ts";
 import { $copy } from "../exec/runtime/containers/obj.ts";
@@ -120,5 +121,90 @@ describe("$copy 新鲜实例 id 随快照迁移", () => {
     expect(joinedSnapshots.throws.shape.k).toBe("never");
     expect(joinedSnapshots.result.shape.k).toBe("prim");
     expect(litValue(joinedSnapshots.result)).not.toEqual({ ok: true, value: false });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// fork-copy 隔离面（copyWithMemo 提速后必须仍成立）
+//
+// 每条绑定在 fork/switch 里生成 `snap = $copy(x)`，臂入口再 `x = $copy(snap)`
+// ⇒ 兄弟臂的写不得互相可见；fn 副本必须继续持有 impl（可调用、异常面保留）。
+// 端到端负控用抽象 cond：若臂共享同一对象，写会互相覆盖 ⇒ 折出**单个**
+// 字面量（旧缺陷形态）；正确面是两臂值的并集。
+// ---------------------------------------------------------------------------
+describe("fork 臂隔离：对象槽 / fn expando / Map / Set", () => {
+  const concrete = (src: string, cond: boolean) => litValue(call(src, "f", [litValueBool(cond)]).result);
+  const litValueBool = (v: boolean) => abs({ k: "prim", type: "boolean" }, { op: "lit", value: v }, undefined, "exact");
+
+  it("对象槽：两臂各写自己的副本（true=1 / false=2 / 抽象=1|2）", () => {
+    const src = `export function f(cond) {
+      const o = { x: 0 };
+      if (cond) { o.x = 1; } else { o.x = 2; }
+      return o.x;
+    }`;
+    expect(concrete(src, true)).toEqual({ ok: true, value: 1 });
+    expect(concrete(src, false)).toEqual({ ok: true, value: 2 });
+    const abstract = call(src, "f", [unknown]).result;
+    expect(litValue(abstract).ok).toBe(false); // 不得折成单个假精确字面量
+  });
+
+  it("fn expando：两臂各写自己的槽面（true=1 / false=2 / 抽象不折单个字面量）", () => {
+    const src = `export function f(cond) {
+      const g = () => 1;
+      if (cond) { g.x = 1; } else { g.x = 2; }
+      return g.x;
+    }`;
+    expect(concrete(src, true)).toEqual({ ok: true, value: 1 });
+    expect(concrete(src, false)).toEqual({ ok: true, value: 2 });
+    const abstract = call(src, "f", [unknown]).result;
+    expect(litValue(abstract).ok).toBe(false);
+  });
+
+  it("Map：两臂各写自己的条目（true=1 / false=2 / 抽象不折单个字面量）", () => {
+    const src = `export function f(cond) {
+      const m = new Map();
+      if (cond) { m.set("k", 1); } else { m.set("k", 2); }
+      return m.get("k");
+    }`;
+    expect(concrete(src, true)).toEqual({ ok: true, value: 1 });
+    expect(concrete(src, false)).toEqual({ ok: true, value: 2 });
+    const abstract = call(src, "f", [unknown]).result;
+    expect(litValue(abstract).ok).toBe(false);
+  });
+
+  it("Set：两臂各写自己的元素（true=has / false=!has）", () => {
+    const src = `export function f(cond) {
+      const s = new Set();
+      if (cond) { s.add("k"); } else { s.add("q"); }
+      return s.has("k") ? "yes" : "no";
+    }`;
+    expect(concrete(src, true)).toEqual({ ok: true, value: "yes" });
+    expect(concrete(src, false)).toEqual({ ok: true, value: "no" });
+  });
+});
+
+describe("$copy fn：副本继续持有 impl（可调用 + 异常面不丢）", () => {
+  it("直接探针：副本的 impl 与源同一对象", () => {
+    const f = absFunction([], { apply: () => numLit(7) });
+    const c = $copy(f);
+    expect(c).not.toBe(f);
+    expect(getFnImpl(c)).toBe(getFnImpl(f));
+    expect(getFnImpl(c)).toBeDefined();
+  });
+
+  it("端到端：fork 臂内调用 fn 副本得到结果，且 throws 面保留", () => {
+    const r = call(
+      `export function f(cond) {
+        const ok = () => 41;
+        const boom = () => { throw new TypeError("bad"); };
+        if (cond) { return ok() + 1; }
+        return boom();
+      }`,
+      "f",
+      [unknown],
+    );
+    // 抽象 cond：真臂 42，抛臂 ⇒ 结果域含 42，且 throws 面非 never
+    expect(formatAbs(r.result)).toContain("42");
+    expect(r.throws.shape.k).not.toBe("never");
   });
 });

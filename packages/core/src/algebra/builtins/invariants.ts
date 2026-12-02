@@ -1,6 +1,7 @@
 /**
  * 对象不变性侧表（freeze/seal/preventExtensions/defineProperty）。
- * WeakMap 侧表：Abs 不可变，写路径读侧表复现 sloppy 静默失败。
+ * 侧表挂在 Abs 的 symbol 属性上（记录不可变、可共享）：写路径读侧表复现
+ * sloppy 静默失败。
  *
  * Invariants（Bug 295）：
  * - 枚举视图分**两套口径**，不得混用：
@@ -28,20 +29,37 @@ export type PropFlags = {
   configurable?: boolean;
 };
 
-const extStateTable = new WeakMap<Abs, ExtState>();
-const propFlagsTable = new WeakMap<Abs, Map<string, PropFlags>>();
+/**
+ * 不变性侧表：extState / propFlags 合并为逐 Abs 的 **symbol 属性记录**。
+ *
+ * 深拷贝路径（$copy）对**每个**节点都要迁移不变性，而多数节点两者皆无
+ * （fork-copy 剖析：22M 节点 / 每节点一次 WeakMap.get ≈ 77ns，占 7% self）。
+ * symbol 属性是普通对象读（弱表 get 的 1/15），替代侧表。
+ *
+ * 记录**不可变**：markExtState / setPropFlags 用 `{ ...rec, 改字段 }` 换
+ * 新记录（flags 亦换新 Map），因此记录可被 `{ ...abs }` 派生 / 深拷贝
+ * **共享**——任何一方再标记都只换掉自己那份，不污染别人。这同时砍掉了
+ * 迁移时对 flags Map 的逐副本 clone（19.6% 的副本带记录）。
+ */
+type InvarRecord = { ext?: ExtState; flags?: Map<string, PropFlags> };
+
+const INVAR = Symbol("nudo.invar");
+
+function recOf(o: Abs): InvarRecord | undefined {
+  return (o as Record<symbol, InvarRecord | undefined>)[INVAR];
+}
 
 export function markExtState(o: Abs, s: ExtState): Abs {
-  extStateTable.set(o, s);
+  (o as Record<symbol, InvarRecord>)[INVAR] = { ...recOf(o), ext: s };
   return o;
 }
 
 export function extStateOf(o: Abs): ExtState | undefined {
-  return extStateTable.get(o);
+  return recOf(o)?.ext;
 }
 
 export function getPropFlags(o: Abs): Map<string, PropFlags> | undefined {
-  return propFlagsTable.get(o);
+  return recOf(o)?.flags;
 }
 
 /** 枚举视图键（for-in / Object.keys|values|entries / Object.assign）：
@@ -130,12 +148,10 @@ export function isEnumerableView(o: Abs, key: string): boolean {
 }
 
 export function setPropFlags(o: Abs, key: string, f: PropFlags): void {
-  let m = propFlagsTable.get(o);
-  if (!m) {
-    m = new Map();
-    propFlagsTable.set(o, m);
-  }
+  const r = recOf(o);
+  const m = r?.flags !== undefined ? new Map(r.flags) : new Map<string, PropFlags>();
   m.set(key, f);
+  (o as Record<symbol, InvarRecord>)[INVAR] = { ...r, flags: m };
 }
 
 /** 写路径产生新副本时迁移不变性侧表（同 migrateAccessors 模式）。
@@ -143,8 +159,9 @@ export function setPropFlags(o: Abs, key: string, f: PropFlags): void {
  *  （一臂 defineProperty 不得污染另一臂）。 */
 export function migrateInvariants(from: Abs, to: Abs): void {
   if (to === from) return;
-  const s = extStateTable.get(from);
-  if (s !== undefined) extStateTable.set(to, s);
-  const f = propFlagsTable.get(from);
-  if (f) propFlagsTable.set(to, new Map(f));
+  const r = recOf(from);
+  if (r === undefined) return;
+  // 记录不可变 ⇒ 副本直接共享（无记录时零写入：绝大多数节点走这条）。
+  // symbol 属性可枚举 ⇒ 副本走了 `{ ...a }` 派生时天然携带，无需重挂。
+  (to as Record<symbol, InvarRecord>)[INVAR] = r;
 }

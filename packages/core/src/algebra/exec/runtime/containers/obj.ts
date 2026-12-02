@@ -30,7 +30,6 @@ import {
   setProtoAbs,
   markKeySetOpenAbs,
 } from "../../../objects.ts";
-import { getFnImpl, attachFnImpl } from "../../../abs-fn.ts";
 import {
   migrateInvariants,
   enumOwnKeys,
@@ -295,7 +294,17 @@ function copyWithMemo(a: Abs, memo: WeakMap<object, Abs>): Abs {
     for (const k of keys) {
       const v = s.slots[k]!;
       const vv = v.value;
-      setSlot(slots, k, { ...v, value: isLeafShape(vv.shape) ? vv : copyWithMemo(vv, memo) });
+      // setSlot 的内联版（本文件热点：每节点每槽一次调用；用 setSlot 会
+      // 白付 22M 次函数调用）。`__proto__` 仍需 defineProperty——裸赋值会
+      // 改槽表原型而不是建自有键。
+      const slotCopy = { ...v, value: isLeafShape(vv.shape) ? vv : copyWithMemo(vv, memo) };
+      if (k === "__proto__") {
+        Object.defineProperty(slots, k, {
+          value: slotCopy, enumerable: true, writable: true, configurable: true,
+        });
+      } else {
+        slots[k] = slotCopy;
+      }
     }
     if (s.index) {
       (next.shape as Extract<Shape, { k: "obj" }>).index = {
@@ -334,7 +343,12 @@ function copyWithMemo(a: Abs, memo: WeakMap<object, Abs>): Abs {
     const shape: Extract<Shape, { k: "fn" }> = { ...s, params: [...s.params] };
     const next = abs(shape, a.term, a.pred, a.conf);
     memo.set(a, next);
-    if (s.paramTypes) shape.paramTypes = s.paramTypes.map((t) => copyWithMemo(t, memo));
+    if (s.paramTypes) {
+      const ps = s.paramTypes;
+      const out = new Array<Abs>(ps.length);
+      for (let i = 0; i < ps.length; i++) out[i] = copyWithMemo(ps[i]!, memo);
+      shape.paramTypes = out;
+    }
     if (s.returnType) shape.returnType = copyWithMemo(s.returnType, memo);
     if (s.optionalParams) shape.optionalParams = [...s.optionalParams];
     if (s.slots) {
@@ -344,12 +358,19 @@ function copyWithMemo(a: Abs, memo: WeakMap<object, Abs>): Abs {
       for (const k of Object.keys(s.slots)) {
         const slot = s.slots[k]!;
         const vv = slot.value;
-        setSlot(slots, k, { ...slot, value: isLeafShape(vv.shape) ? vv : copyWithMemo(vv, memo) });
+        const slotCopy = { ...slot, value: isLeafShape(vv.shape) ? vv : copyWithMemo(vv, memo) };
+        if (k === "__proto__") {
+          Object.defineProperty(slots, k, {
+            value: slotCopy, enumerable: true, writable: true, configurable: true,
+          });
+        } else {
+          slots[k] = slotCopy;
+        }
       }
       shape.slots = slots;
     }
-    const impl = getFnImpl(a);
-    if (impl) attachFnImpl(next, impl);
+    // impl 随 shape 的 symbol 属性整包搬运（`{ ...s }` 复制 own enumerable
+    // symbol 键）——无需逐节点重挂（abs-fn.ts 的 FN_IMPL 口径）。
     if (a.facets !== undefined) next.facets = cloneAbsFacets(a.facets);
     migrateUserFnSlots(a, next);
     migrateInvariants(a, next);
