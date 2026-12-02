@@ -177,8 +177,8 @@ export function setPropFlags(o: Abs, key: string, f: PropFlags): void {
 }
 
 /** 写路径产生新副本时迁移不变性侧表（同 migrateAccessors 模式）。
- *  propFlags 深拷贝：fork/switch 的 $copy 副本不得与源共享可变 Map
- *  （一臂 defineProperty 不得污染另一臂）。 */
+ *  记录不可变 ⇒ 副本直接共享（旧实现逐副本 `new Map(f)`；一臂 defineProperty
+ *  只会换掉自己的记录，不污染另一臂）。 */
 export function migrateInvariants(from: Abs, to: Abs): void {
   if (to === from) return;
   const r = recOf(from);
