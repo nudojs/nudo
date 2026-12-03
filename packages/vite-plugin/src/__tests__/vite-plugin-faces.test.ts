@@ -655,7 +655,9 @@ describe("check 通道的无位置 issue 不再被伪造成 :1:0", () => {
  *
  * 根因（`check-assembly.ts`）：`const line = i.line ?? 1;` ⇒ core 产出的
  * **无位置** check issue（`nudo:module-unreadable`「依赖模块存在但不可读」/
- * `nudo:internal` / `nudo:opaque-result` …）被兜底成第 1 行。
+ * `nudo:internal` / `nudo:annotation-unresolved` …）被兜底成第 1 行。
+ * （`nudo:opaque-result` 自批次 4（696ad058）起**带入口 decl 位置**，不再
+ * 是无位置 issue——它的位置面见下方 `nudo:opaque-result` 那一段。）
  *
  * 三面不一致：
  * - 本包 `report.ts` 的 `renderLocation` 契约明写「**不编造**第 1 行
@@ -693,12 +695,19 @@ function transformOf(plugin: Plugin) {
 }
 
 /**
- * 依赖模块**存在但不可解析** ⇒ core 产出 `nudo:opaque-result`（**不带 `line`**
- * 的 check issue；core 侧 `checkSource` 的 issue 面同样无 `line`）。
+ * 依赖模块**存在但不可解析** ⇒ core 产出 `nudo:opaque-result`——自批次 4
+ * （696ad058）起**带入口 decl 位置**（`findEntryDecl` 不再按入口形态过滤），
+ * 因此**不是**无位置夹具：无位置面用 `UNRESOLVED`（`nudo:annotation-unresolved`）。
  */
 const OPAQUE = `import { y } from "./nope.js";
 export function useY() {
   return y;
+}
+`;
+
+/** 注解解析失败 ⇒ `nudo:annotation-unresolved`（**不带 `line`** 的 check issue）。 */
+const UNRESOLVED = `export function f(o: NoSuchType): unknown {
+  return o;
 }
 `;
 
@@ -718,17 +727,17 @@ function projectWithVerboseDiagnostics(dir: string): void {
 }
 
 
-  it("无 `line` 的 check issue ⇒ range 用占位 0（不是编造的 1）；插件层：无位置的 check issue 渲染为「无位置」（不含 :1:0 / :0:0）；有真位置的 check issue 仍渲染 :line:col（不回归）", async () => {
+  it("无 `line` 的 check issue ⇒ range 用占位 0（不是编造的 1）；插件层：无位置的 check issue 渲染为「无位置」（不含 :1:0 / :0:0）；带入口位置的 `nudo:opaque-result` 位置不丢；有真位置的 check issue 仍渲染 :line:col（不回归）", async () => {
   {
     const dir = mkdtempSync(join(tmpdir(), "nudo-vite-1089-"));
     try {
-      const id = join(dir, "entry.js");
-      writeFileSync(id, OPAQUE, "utf-8");
-      const out = assembleCheckOutcome(id, OPAQUE);
-      const opaque = out.diagnostics.find((d) => d.code === "nudo:opaque-result");
-      expect(opaque, JSON.stringify(out.diagnostics)).toBeDefined();
-      expect(opaque!.range.start.line).toBe(0);
-      expect(opaque!.range.start.column).toBe(0);
+      const id = join(dir, "entry.ts");
+      writeFileSync(id, UNRESOLVED, "utf-8");
+      const out = assembleCheckOutcome(id, UNRESOLVED);
+      const issue = out.diagnostics.find((d) => d.code === "nudo:annotation-unresolved");
+      expect(issue, JSON.stringify(out.diagnostics)).toBeDefined();
+      expect(issue!.range.start.line).toBe(0);
+      expect(issue!.range.start.column).toBe(0);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -737,8 +746,8 @@ function projectWithVerboseDiagnostics(dir: string): void {
     const dir = mkdtempSync(join(tmpdir(), "nudo-vite-1089-render-"));
     try {
       projectWithVerboseDiagnostics(dir);
-      const id = join(dir, "entry.js");
-      writeFileSync(id, OPAQUE, "utf-8");
+      const id = join(dir, "entry.ts");
+      writeFileSync(id, UNRESOLVED, "utf-8");
 
       const plugin = nudoPlugin();
       const warns: string[] = [];
@@ -747,14 +756,29 @@ function projectWithVerboseDiagnostics(dir: string): void {
         error: (m: string) => warns.push(String(m)),
         info: (m: string) => warns.push(String(m)),
       };
-      await transformOf(plugin).call(ctx, OPAQUE, id);
+      await transformOf(plugin).call(ctx, UNRESOLVED, id);
 
-      const opaqueMsg = warns.find((m) => m.includes("nudo:opaque-result"));
-      expect(opaqueMsg, JSON.stringify(warns)).toBeDefined();
+      const noPos = warns.find((m) => m.includes("nudo:annotation-unresolved"));
+      expect(noPos, JSON.stringify(warns)).toBeDefined();
       // 无源位置 ⇒ 整段位置省略（既不写编造的 :1:0，也不写越界的 :0:0）
-      expect(opaqueMsg).not.toContain(":1:0");
-      expect(opaqueMsg).not.toContain(":0:0");
-      expect(opaqueMsg).toMatch(/^\[nudo\] \S+ info: /);
+      expect(noPos).not.toContain(":1:0");
+      expect(noPos).not.toContain(":0:0");
+      expect(noPos).toMatch(/^\[nudo\] \S+ warning: /);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+  {
+    const dir = mkdtempSync(join(tmpdir(), "nudo-vite-1089-opaque-"));
+    try {
+      const id = join(dir, "entry.js");
+      writeFileSync(id, OPAQUE, "utf-8");
+      const out = assembleCheckOutcome(id, OPAQUE);
+      const opaque = out.diagnostics.find((d) => d.code === "nudo:opaque-result");
+      expect(opaque, JSON.stringify(out.diagnostics)).toBeDefined();
+      // 批次 4（696ad058）：opaque-result 带入口 decl 位置（`useY` 在 0 基第 2 行）
+      expect(opaque!.range.start.line).toBe(2);
+      expect(opaque!.range.start.column).toBe(7);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
