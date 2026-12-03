@@ -221,7 +221,7 @@ export function harvestPackage(
   if (dtsFiles.length === 0) {
     return { error: `no .d.ts under ${root}` };
   }
-  const env = harvestDts(dtsFiles);
+  const env = harvestDts(dtsFiles, { pkgName: pkg });
   if (fails.count > 0) env.stats.skipped += fails.count;
   return { pkg, root, dtsFiles, env };
 }

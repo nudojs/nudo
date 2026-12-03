@@ -30,6 +30,7 @@ import {
 } from "./harvest-disk.ts";
 import {
   harvestCacheKey,
+  harvestEnvWithinDiskBudget,
   materializeHarvestJson,
   serializeHarvestJson,
 } from "./harvest-json.ts";
@@ -276,14 +277,15 @@ export function harvestNodeTypes(
   }
 
   try {
-    const env = harvestDts(dts, { maxMs });
+    const env = harvestDts(dts, { maxMs, pkgName: "@types/node" });
     const stats: HarvestNodeStats = {
       files: env.stats.files,
       symbols: env.stats.symbols,
       skipped: env.stats.skipped,
       ...(env.stats.degraded !== undefined ? { degraded: env.stats.degraded } : {}),
     };
-    if (diskRoot) {
+    // 落盘预算同 harvestPackageWithDisk：超限整包不落盘（冷 / 热同口径）
+    if (diskRoot && harvestEnvWithinDiskBudget(env)) {
       writeHarvestDisk(
         diskRoot,
         diskKey,

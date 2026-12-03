@@ -15,7 +15,15 @@
  *   被调用（副作用发生），rest 槽落 getter 的**返回值**（非占位 undefined）。
  */
 import type { Abs, Shape } from "../../../abs.ts";
-import { abs, confJoin, litValue, unknown, isAbsLike } from "../../../abs.ts";
+import {
+  abs,
+  confJoin,
+  litValue,
+  unknown,
+  isAbsLike,
+  noteInPlaceWrite,
+  tagIdentitySubtreePair,
+} from "../../../abs.ts";
 import {
   joinAbs,
   objOf,
@@ -232,6 +240,7 @@ export function $syncLive(joined: Abs, current: Abs): Abs {
   root.term = joined.term;
   root.pred = joined.pred;
   root.conf = joined.conf;
+  noteInPlaceWrite(root);
   return joined;
 }
 
@@ -407,6 +416,8 @@ function copyWithMemo(a: Abs, memo: WeakMap<object, Abs>): Abs {
     const next = abs({ ...s, shape: unknown }, a.term, a.pred, a.conf);
     memo.set(a, next);
     (next.shape as Extract<Shape, { k: "brand" }>).shape = copyWithMemo(s.shape, memo);
+    // 身份键 × 就地写：副本可独立于源被改 ⇒ 源与副本各登记身份子树（abs.ts）
+    if (s.qid !== undefined) tagIdentitySubtreePair(s, next.shape as Extract<Shape, { k: "brand" }>);
     const clsName = classNameOfValue(a as object);
     if (clsName) markClassValue(next as object, clsName);
     // BUG-172：类规格随值携带——快照副本必须继承（否则 fork 臂里的实例

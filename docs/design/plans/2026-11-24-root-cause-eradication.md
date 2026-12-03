@@ -46,7 +46,7 @@
   `sumDedupeKey` 没有，目前靠「进入引擎的类型按值有界」间接保证。DAG 感知的按键身份 memo
   需单独评估：`abs-key.ts` 记有缓存路线的冷启动回归（13.3 s → 21.6 s），不得回退到那条路。
   那条告诫针对的是 `termKey` 的 WeakMap 缓存，不是 shape 键。收割 brand 这一类（唯一有实测
-  样本的）由 §2.2 的 C1 收口——键按身份，不加缓存。
+  样本的）已由 §2.2 的 C1 收口（键按身份，不加缓存）；引擎自产值的结构键仍只有间接保证。
 
 ### 2.2 harvester 按值展开（外部契约 → Abs；不属于本计划的三条边界）
 
@@ -59,9 +59,14 @@
 6.7 GB 被系统杀掉（rc 134）；把 `import ts from "typescript"` 换成 `import type` 即 1.4 s。
 两层互相独立的根因，任一层都足以让整个文件分析失败。
 
-**待决策**（其余已定向）：
+**现状**（2026-12-03，C1 落地后）：第 1 层已收口，文件能分析完——`nudo check` 与
+`export --format dts` 都是 19 s / 峰值 RSS 2.7 GB（默认堆上限，磁盘缓存开或关同值）。原型 B 的
+预估是 17 s / 2.3 GB；剩余成本不在键上（见下「判别实验」）。第 2 层未动。
 
-1. C1 的磁盘层：名字表超过多大跳过落盘。
+**待决策**：
+
+1. 磁盘层要不要给 `typescript` 这类包做有界序列化（brand-ref + 名字表，原 C1 第 6 项）。现状：
+   超预算的包整包不落盘，`typescript` 每次都冷收割（约 3 s）。
 2. 第 2 层：harvest 与发行包 JS 求值的优先级 / 成本门。
 
 **第 1 层 · 收割产物在键 / 序列化消费点上按路径展开（主体）**
@@ -81,10 +86,12 @@ seen.add(a);
 try { /* … */ } finally { seen.delete(a); }
 ```
 
-已测的爆点三处：① `instanceFor` 的泛型实例缓存键（**已修**，§2.5）；② `absToHarvestSig`
-磁盘缓存序列化（按值、不保共享，65 s 处 OOM）；③ 引擎侧 `makeSum` → `sumDedupeKey` →
-`absShapeKey`（关掉磁盘层后采样 94% 在此，500 s / 5.7 GB 未完成）。`emitEnvModule` 的 `emitAbs`
-（`harvest-dts.ts:3541`）同为按值发射，未测。
+已测的爆点四处（修前）：① `instanceFor` 的泛型实例缓存键（§2.5）；② `absToHarvestSig` 磁盘
+缓存序列化（按值、不保共享，65 s 处 OOM）；③ 引擎侧 `makeSum` → `sumDedupeKey` →
+`absShapeKey`（关掉磁盘层后采样 94% 在此，500 s / 5.7 GB 未完成）；④ `makeSum` 去重键的附加面
+`identitySuffix`（`objects.ts`；C1 落地过程中由 profile 定位——③ 修掉后它占非空闲 CPU 的
+61% / 194 s）。①③④ 已由 C1 收口；② 的序列化本身仍未有界，改为超预算不落盘（见 C1 第 6 项）。
+`emitEnvModule` 的 `emitAbs`（`harvest-dts.ts:3541`）同为按值发射，未测。
 
 *最小例子*（实测 2026-12-03：`harvestDts` + `absShapeKey`；访问次数 = 路径栈 DFS，断环、不
 de-dup）：
@@ -147,7 +154,38 @@ length`」未按本夹具复核）。ORM 簇里 `User` 一个名就有 4 个 bra
 实例变不透明（含 `Identifier` / `Expression` 等 AST 节点接口），根因仍在。仅当 C1 之后仍有
 残余爆点、且对应消费点的修复排期靠后时，再决定是否用它临时止血。
 
-**C1 · brand 键按身份**（内存表示不变：成员面照常物化，值图仍有限）
+**C1 · brand 键按身份**（内存表示不变：成员面照常物化，值图仍有限）——**已落地（2026-12-03）**。
+证据在 `.changeset/brand-key-by-identity.md` 与 `abs-key-unified.test.ts`「brand 身份键：带 qid 的
+brand 只按身份取键、不展开成员面」（含就地写屏障四条）、`harvest-dts.test.ts`「声明面 brand 带
+身份：结构键不随成员面的引用路径数增长」、`harvest-disk.test.ts`「brand 身份随磁盘往返 + 落盘
+预算」、`harvest-to-abs.test.ts`「a nested write in one fork arm keeps both arm states」。下面 1–6
+是落地前的设计，与落地不一致的四处：
+
+- 第 4 项之外还有第四个按键消费点：`makeSum` 去重键的附加面 `identitySuffix`（`objects.ts`）。
+  它在键后面拼成员面，brand 当叶子后仍按路径展开 ⇒ 对带 `qid` 的 brand 改为叶子（`|q|a:…`）。
+- 第 4 项的 `args` 搬运。`substAbsInner` 逐个深替实参，会把实参可达的整张收割图按值拷一遍
+  （92,845 次实例化 ⇒ 17.7 s / 2.4 GB 分配；首次判别实验 5:06 / 6.7 GB 的主因）。改为：成员面
+  已替过的实参取缓存里的副本；其余实参只在**骨架**（term、非 brand 结构、嵌套 brand 的实参链）
+  含被替换的 α 时才深替，否则按引用携带（`absSkeletonHasVar`）。`renameAbs` 同口径。
+- 第 5 项的前提（写路径都显式重建 brand）不成立，落地时改成**就地写屏障**。实测：`$set`
+  对 brand 是原地改内层对象；fork / pack 快照 `$copy`、`substAbs` / `renameAbs`、generalize
+  快照都把 `qid` / `args` 原样带进副本。副本与源生成时逐点相等，之后任一侧的嵌套写让它们
+  分叉而键不变——`if (c) { box.meta.note = "A" } else { box.meta.note = "B" }; return
+  box.meta.note` 报 `"A"`（原生 `"A" | "B"`）。规则：副本生成点登记源与副本的「身份子树」
+  （`tagIdentitySubtreePair`：结构节点以本 brand 为 owner；按引用的内层 brand 记本 brand 为
+  外围、不下钻）；就地写屏障（`noteInPlaceWrite`，挂在 `clearStaleTermPred` / `writeInPlace`
+  这两个容器就地写的统一收口，另加 brand 成员写与 RegExp 内层槽）沿 owner / 外围链摘身份，
+  被摘的 brand 退回结构键。从未被复制的单例没有分叉对象，不登记。显式重建 brand 的写路径
+  本来就不带 `qid`。残余不变：被摘身份的大实例仍走结构键。
+- 身份在 α 实例化**之后**挂（`instanceFor`）：先挂再替换会让每次实例化都把随手丢弃的
+  替换前 brand 与副本各登记一遍身份子树（收割 3.0 s → 8.3 s）。收割侧泛型别名的实例化
+  副本**不带身份**（`substAbsDroppingIdentity`）：它与同名同实参的物化态单例互为同键
+  孪生，而别名实例化数以万计、无法逐个登记；副本退回结构键——只展开别名自己的成员面，
+  物化态是叶子。**残余**：引擎侧的 α 实例化副本（`instantiateReturn`：`wrap(1): Box<T>` ⇒
+  `Box<number>` 副本）带身份并与源登记，但与它同键的物化态单例 `Box<number>` 没有登记
+  ——对该单例的嵌套写不会摘它的身份。闭合要单例也登记（收割 / 磁盘物化时每个实例走
+  一遍，+O(节点) 内存），或让引擎侧替换解析到收割侧的 canonical 实例（注册表，LSP 里的
+  生命周期未解）。
 
 1. *形状*（`core/src/algebra/abs.ts:109`）加两个可选字段，只有收割产物带：
    ```ts
@@ -193,19 +231,39 @@ length`」未按本夹具复核）。ORM 簇里 `User` 一个名就有 4 个 bra
    （`{ k: "brand-ref", qid, args }`）+ 名字表（每个 `qid` + `args` 键落一层成员），ABI bump；
    `emitAbs` 同理。规模线性但不小：`typescript` 实测 92,845 个 brand 实例 / 1,734,416 个成员槽，
    几乎等于整张图 ⇒ 待决策 1。
+   **落地时未做** brand-ref + 名字表：磁盘格式只透传 `qid` / `args`（否则缓存命中丢身份），
+   ABI v16；落盘前按路径节点数设预算（`MAX_HARVEST_DISK_SIG_NODES = 2^22`，高于缓存里出现过的
+   最大条目 `@types/node` 2.41M；按对象身份 memo 的饱和计数，病态包几十个节点内即判超限），
+   超限整包不落盘。`typescript` 超限 ⇒ 不落盘，冷 == 热。
 
 *C1 的依据与边界*
 
-- 三个已测爆点都是键 / 序列化消费点；brand 当叶子后 `ts` 直接成员的最大按值访问是 394。
-- **未实测**：C1 是否覆盖全部按值消费点。B 原型是把大实例折成叶子后才跑通的；C1 下这些实例
-  仍完整物化，非键类的按值遍历器若存在仍会爆。
-- **判别实验（C 的第 0 步，上面第 1–3 项就是它的最小补丁）**：对 `dts-tsc.ts` 跑
-  `nudo check`。跑完 ⇒ C1 落地、C2 不立项；仍爆 ⇒ 采样定位到具体消费点，由该点决定是单点加
-  身份 memo 还是走 C2。
+- 四个已测爆点都是键 / 序列化消费点；brand 当叶子后 `ts` 直接成员的最大按值访问是 394。
+- **判别实验**（对 `dts-tsc.ts` 跑 `nudo check`，`NUDO_DEPS_CACHE_DIR=off` +
+  `NODE_OPTIONS=--max-old-space-size=6144`，2026-12-03）：
+
+  | 轮次 | 结果 | profile 定位到的下一个消费点 |
+  |---|---|---|
+  | 修前 | rc 134（6.7 GB 被杀） | — |
+  | C1 第 1–3、5 项 + `args` 逐个深替 | 跑完，5:06 / 6.7 GB | `identitySuffix` 194 s（非空闲 CPU 的 61%）；`substAbsInner` 11.6 s |
+  | + `identitySuffix` 叶子 | 38 s / 5.0 GB | `instanceFor → substAbs` 17.7 s / 2.4 GB 分配（`args` 深替） |
+  | + `args` 骨架判定 | 19 s / 2.7 GB | 无单点，见下 |
+  | + 就地写屏障（健全性，见 C1 落地记录） | **19 s / 2.7 GB** | 中途 24–26 s：身份先挂再替换、别名副本逐个登记；两处改掉后回到 19 s |
+
+  最终 profile（采样 19.4 s）：`runTranspiled` 8.3 s（第 2 层，vitest 发行块）；
+  `harvestPackage` 3.7 s；`maskCommentsAndStrings` 2.5 s；GC 2.2 s；`substAbsInner` +
+  `substShape` 1.4 s；身份子树登记约 1.2 s。分配侧（屏障之前的采样，558 MB）：收割期
+  `instanceFor → substAbs` 407 MB——小接口的 α 实例化每实例约 4.4 KB，与修前同量级，不是键。
+  **结论：C1 落地、C2 不立项**——这个夹具上已无键类爆点；剩余成本是第 2 层与收割期的实例化
+  分配，两者都不是惰性成员要解的问题。
+- 磁盘层（默认缓存目录）冷 19.6 s / 热 19.7 s：`typescript` 超预算不落盘，两轮都是冷收割。默认堆上限
+  （不带 `NODE_OPTIONS`）19.8 s / 2.7 GB。`export --format dts` 19.8 s / 2.7 GB，产物含
+  `ts.CompilerOptions` 实参类型。
 - §2.1 引的「缓存路线冷启动 13.3 s → 21.6 s」不适用于此：`abs-key.ts:50-52` 那条针对的是
   `termKey` 的 WeakMap 缓存，C1 不加缓存。
 
-**C2 · 惰性成员**（条件立项：仅当判别实验显示 C1 之后仍有非键类爆点）
+**C2 · 惰性成员**（条件立项：仅当判别实验显示 C1 之后仍有非键类爆点。**判别实验的结论是不
+立项**——以下五项是立项前提，保留备查；日后若出现新的按值遍历器爆点，从这里起算）
 
 成员面不进内存，brand 只记身份，首次读取时解析一层。`qid` / `args` 与键沿用 C1（ref 与否同
 键）。收割出口改为登记构建器（`buildInterfaceMembers` **待抽取**——成员构建循环现在内联在
@@ -269,7 +327,9 @@ C2 的收益是根除「未来新增的按值遍历器」这一类漏网点（Bu
 
 `dts-tsc.ts` import `src/__tests__/tmp-project.ts`，后者 `import { afterAll } from "vitest"`
 ⇒ 引擎跟进 `vitest/dist/chunks/index.*.js`（8501 行，转译体 1.35 MB）并在顶层求值：在第 1 层
-之上另加约 15 s / 2 GB，并报**假** `nudo:module-throw`（`self is not defined`）。
+之上另加约 15 s / 2 GB，并报**假** `nudo:module-throw`（`self is not defined`）。C1 之后的
+profile 里这一层是 `runTranspiled` 8.3 s（采样 19.4 s 的 43%，其中解析 + 转译约 6.7 s），是该文件
+当前最大的单项成本。
 
 - *跟进裸包不是待定点*。Bug 240 / A3 已决定裸包成边、有可执行入口就走求值而不是 harvest
   stub（`analyzer-module-load.ts:124`、`resolve-npm.ts:489`）。要定的是**优先级 / 成本门**
@@ -371,7 +431,8 @@ C2 的收益是根除「未来新增的按值遍历器」这一类漏网点（Bu
 | fork 臂深拷贝 | 已修 | `0f14d57c`（证据在 changeset） |
 | `algebra/leq.ts` 不带 loader 的 OOM | 已修 | `29c3515c` |
 | `globalThis.FLAG` 的 callee-sum 显示 | 已接受 | 与顶层孪生一致（既有 B 路径行为） |
-| harvester 泛型实例缓存键在共享 DAG 上指数展开（`typescript.d.ts` 收割 2 GB OOM） | 已修 | `.changeset/harvest-instance-key-bounded.md`；`harvest-dts.test.ts`「泛型实例化缓存键编码实参身份」（main 上 `RangeError: Invalid string length`）；`harvestPackage("typescript")` → 2.6 s / 117 MB。§2.2 第 1 层的序列化与引擎侧两处**未修** |
+| harvester 泛型实例缓存键在共享 DAG 上指数展开（`typescript.d.ts` 收割 2 GB OOM） | 已修 | `.changeset/harvest-instance-key-bounded.md`；`harvest-dts.test.ts`「泛型实例化缓存键编码实参身份」（main 上 `RangeError: Invalid string length`）；`harvestPackage("typescript")` → 2.6 s / 117 MB。第 1 层的其余键类消费点见下一行 |
+| 收割 brand 的键按路径展开成员面（引擎侧联合键 / 去重附加面；`dts-tsc.ts` 的 `nudo check` 6.7 GB 被杀） | 已修 | `.changeset/brand-key-by-identity.md`；`abs-key-unified.test.ts`「brand 身份键」、`harvest-dts.test.ts`「声明面 brand 带身份」、`harvest-disk.test.ts`「brand 身份随磁盘往返 + 落盘预算」；`nudo check packages/service/src/emit/__tests__/dts-tsc.ts` → 19 s / 2.7 GB。磁盘序列化仍未有界：超预算不落盘（§2.2 待决策 1） |
 
 
 ## 3. 验证配方

@@ -19,6 +19,7 @@ import {
 } from "./harvest-package.ts";
 import {
   harvestCacheKey,
+  harvestEnvWithinDiskBudget,
   materializeHarvestJson,
   serializeHarvestJson,
   HARVEST_DISK_ABI,
@@ -178,7 +179,10 @@ export function harvestPackageWithDisk(
   const h: PackageHarvest | null = "error" in raw ? null : raw;
   if (!h) return null;
 
-  if (cacheRoot && !readError) {
+  // 落盘预算：按值序列化的体积 ∝ 路径数，递归簇（`typescript.d.ts`）指数级 ⇒ 写盘
+  // 65 s 后 OOM。磁盘层只是冷启动优化 ⇒ 超限整包不落盘（冷 / 热同口径，都走 fresh
+  // harvest），不截断、不降级。
+  if (cacheRoot && !readError && harvestEnvWithinDiskBudget(h.env)) {
     const stored = dtsClosureHashDetailed(h.dtsFiles);
     if (!stored.readError) {
       writeHarvestDisk(

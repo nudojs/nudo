@@ -2,13 +2,15 @@
  * T8：HarvestJson 签名投影 round-trip + L2 磁盘层。
  */
 import { describe, it, expect, afterEach, vi } from "vitest";
-import { mkdtempSync, rmSync, writeFileSync, mkdirSync, readdirSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync, mkdirSync, readdirSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { abs, num, str, relationFn, formatShape, strLit, numLit, boolLit, litValue } from "@nudojs/core";
+import { abs, num, str, relationFn, formatShape, strLit, numLit, boolLit, litValue, absShapeKey, type Abs } from "@nudojs/core";
+import { harvestDts } from "../harvest-dts.ts";
 import {
   absToHarvestSig,
   harvestSigToAbs,
+  harvestEnvWithinDiskBudget,
   serializeHarvestJson,
   materializeHarvestJson,
   harvestCacheKey,
@@ -276,5 +278,87 @@ describe("L2 harvest disk layer", () => {
     } finally {
       harvestThrowRef.current = null;
     }
+  });
+});
+
+describe("brand 身份随磁盘往返 + 落盘预算", () => {
+  /** obj / brand 的成员面（brand → inner obj → slots） */
+  function slotsOf(a: Abs): Record<string, Abs> {
+    const s = a.shape;
+    if (s.k === "brand") return slotsOf(s.shape);
+    if (s.k !== "obj") return {};
+    const out: Record<string, Abs> = {};
+    for (const [k, slot] of Object.entries(s.slots)) out[k] = slot.value;
+    return out;
+  }
+
+  it("qid / args 随 JSON 往返：磁盘命中的 brand 与 fresh harvest 同键", () => {
+    const dir = mkdtempSync(join(tmpdir(), "nudo-harvest-qid-"));
+    dirs.push(dir);
+    writeFileSync(
+      join(dir, "box.d.ts"),
+      [
+        "export interface Box<T> { value: T }",
+        "export interface Db { a: Box<number>; b: Box<string>; self: Db }",
+        "export declare const db: Db;",
+      ].join("\n"),
+    );
+    const env = harvestDts([join(dir, "box.d.ts")], { pkgName: "demo" });
+    const json = serializeHarvestJson("demo", env, { dtsHash: "0".repeat(64), maxFiles: 1 });
+    const back = materializeHarvestJson(JSON.parse(JSON.stringify(json)));
+    expect(back).not.toBeNull();
+    expect(absShapeKey(back!.globals.db!)).toBe('b:"demo::Db"<>');
+    expect(absShapeKey(back!.globals.db!)).toBe(absShapeKey(env.globals.db!));
+    const fresh = slotsOf(env.globals.db!);
+    const round = slotsOf(back!.globals.db!);
+    expect(absShapeKey(round.a!)).toBe(absShapeKey(fresh.a!));
+    expect(absShapeKey(round.b!)).toBe(absShapeKey(fresh.b!));
+    expect(absShapeKey(round.a!)).not.toBe(absShapeKey(round.b!));
+    // 自引用的 open 态不带身份（冷 / 热一致）
+    expect(absShapeKey(round.self!)).toBe(absShapeKey(fresh.self!));
+  });
+
+  it("落盘预算：菱形共享的路径数超限 ⇒ 整包不落盘、判定即刻返回；小包照常写盘", () => {
+    const proj = mkdtempSync(join(tmpdir(), "nudo-proj-"));
+    dirs.push(proj);
+    const cache = join(proj, "cache");
+    process.env.NUDO_DEPS_CACHE_DIR = cache;
+    const diskFiles = (): number => (existsSync(cache) ? readdirSync(cache).length : 0);
+
+    // N=24：按值路径数 = 5 × 2^24 ≈ 8400 万（> 2^22 预算），内存里只有 50 个对象
+    const big = join(proj, "node_modules", "pkg-big");
+    mkdirSync(big, { recursive: true });
+    writeFileSync(
+      join(big, "package.json"),
+      JSON.stringify({ name: "pkg-big", version: "1.0.0", types: "index.d.ts" }),
+    );
+    const lines: string[] = [];
+    for (let i = 0; i < 24; i++) lines.push(`export interface L${i} { a: L${i + 1}; b: L${i + 1}; }`);
+    lines.push("export interface L24 { v: string; }", "export declare const root: L0;");
+    writeFileSync(join(big, "index.d.ts"), lines.join("\n"));
+    const bigEnv = harvestDts([join(big, "index.d.ts")], { pkgName: "pkg-big" });
+    const started = performance.now();
+    expect(harvestEnvWithinDiskBudget(bigEnv)).toBe(false);
+    expect(performance.now() - started).toBeLessThan(1_000);
+    const h = harvestPackageWithDisk("pkg-big", proj);
+    expect(h).not.toBeNull();
+    expect(h!.env.globals.root).toBeDefined();
+    expect(diskFiles()).toBe(0);
+
+    // 正向对照：小包在预算内，照常写盘
+    const okPkg = join(proj, "node_modules", "pkg-ok");
+    mkdirSync(okPkg, { recursive: true });
+    writeFileSync(
+      join(okPkg, "package.json"),
+      JSON.stringify({ name: "pkg-ok", version: "1.0.0", types: "index.d.ts" }),
+    );
+    writeFileSync(
+      join(okPkg, "index.d.ts"),
+      "export interface Box<T> { value: T }\nexport declare const b: Box<number>;\n",
+    );
+    const okEnv = harvestDts([join(okPkg, "index.d.ts")], { pkgName: "pkg-ok" });
+    expect(harvestEnvWithinDiskBudget(okEnv)).toBe(true);
+    expect(harvestPackageWithDisk("pkg-ok", proj)).not.toBeNull();
+    expect(diskFiles()).toBe(1);
   });
 });

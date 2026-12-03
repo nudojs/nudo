@@ -83,7 +83,14 @@ export type HarvestSig =
   | { k: "sum"; members: HarvestSig[] }
   | { k: "promise"; value: HarvestSig }
   | { k: "generator"; value: HarvestSig }
-  | { k: "brand"; name: string; shape: HarvestSig }
+  | {
+      k: "brand";
+      name: string;
+      shape: HarvestSig;
+      /** 声明面身份（与 core brand 的 `qid` / `args` 同口径）——不投影则磁盘命中的 brand 退回结构键 */
+      qid?: string;
+      args?: HarvestSig[];
+    }
   /** 泛型形参（T）——α 替换用 */
   | { k: "tvar"; name: string };
 
@@ -123,8 +130,12 @@ export type HarvestSig =
  * （`declare class` 类值不可裸调用）。旧缓存不含该字段 ⇒ 必须 miss，
  * 否则热缓存命中的类值丢掉 `facets.callable` ⇒
  * `JSON.stringify(obj, DeclaredClass)` 等产品面又变「声称不抛」的假绿。
+ *
+ * **v15 → v16**：brand 节点新增声明面身份（`qid` / `args`，与 core brand 的身份
+ * 字段同口径）。旧缓存不带 ⇒ 热缓存命中的 brand 退回**按值**结构键 ⇒ 递归簇上
+ * 键长 = 路径数（`typescript.d.ts` 收割后 `nudo check` OOM）。必须让旧缓存 miss。
  */
-export const HARVEST_DISK_ABI = "nudo-harvest-disk-v15";
+export const HARVEST_DISK_ABI = "nudo-harvest-disk-v16";
 
 export type HarvestJson = {
   v: 1;
@@ -154,6 +165,98 @@ export type HarvestJson = {
 
 export function sha256Hex(data: string): string {
   return createHash("sha256").update(data).digest("hex");
+}
+
+/**
+ * 落盘预算：env 按值序列化的节点数上限。`absToHarvestSig` 按值、不保共享 ⇒ JSON
+ * 体积 ∝ **引用路径数**；递归簇里的共享 DAG（`typescript.d.ts`）路径数指数级。
+ * 取 2^22：高于本机缓存里出现过的最大条目（`@types/node` 2.41M 节点 / 79 MB），
+ * 只拦病态包。磁盘层只是冷启动优化 ⇒ 超限整包不落盘，不截断、不降级。
+ */
+export const MAX_HARVEST_DISK_SIG_NODES = 1 << 22;
+
+/** `absToHarvestSig` 会下钻的子 Abs（与序列化遍历同口径） */
+function sigChildren(a: Abs): Abs[] {
+  const s = a.shape;
+  const out: Abs[] = [];
+  switch (s.k) {
+    case "arr":
+      out.push(s.element);
+      break;
+    case "tuple":
+      out.push(...s.elements);
+      if (s.rest) out.push(s.rest);
+      break;
+    case "obj":
+      for (const slot of Object.values(s.slots)) out.push(slot.value);
+      if (s.index) {
+        out.push(s.index.key);
+        out.push(s.index.value);
+      }
+      break;
+    case "fn": {
+      const rel = getFnImpl(a)?.relation;
+      out.push(...(rel?.paramTypes ?? s.paramTypes ?? []));
+      const ret = rel?.returnType ?? s.returnType;
+      if (ret) out.push(ret);
+      if (rel?.condFallback) out.push(rel.condFallback);
+      for (const slot of Object.values(s.slots ?? {})) out.push(slot.value);
+      for (const o of s.overloads ?? []) {
+        out.push(...o.paramTypes);
+        out.push(o.returnType);
+      }
+      break;
+    }
+    case "sum":
+      out.push(...s.members);
+      break;
+    case "eff":
+      out.push(s.inner);
+      break;
+    case "brand":
+      out.push(s.shape);
+      if (s.args) out.push(...s.args);
+      break;
+    default:
+      break;
+  }
+  return out;
+}
+
+/**
+ * env 的序列化节点数是否有界（落盘前的门）。路径数按**对象身份** memo、饱和计数：
+ * 健康包每个不同节点只走一次；病态包在第一个超限的子树处即返回——菱形共享的
+ * 计数沿递归自底向上翻倍，触顶发生在底部，只需几十个节点。
+ */
+export function harvestEnvWithinDiskBudget(env: HarvestedEnv): boolean {
+  const memo = new Map<Abs, number>();
+  const visiting = new Set<Abs>();
+  let over = false;
+  const count = (a: Abs): number => {
+    if (over) return 0;
+    const hit = memo.get(a);
+    if (hit !== undefined) return hit;
+    if (visiting.has(a)) return 1; // 环：算一条路径（不记忆）
+    visiting.add(a);
+    let total = 1;
+    for (const k of sigChildren(a)) {
+      total += count(k);
+      if (total > MAX_HARVEST_DISK_SIG_NODES) {
+        over = true;
+        break;
+      }
+    }
+    visiting.delete(a);
+    if (!over) memo.set(a, total);
+    return total;
+  };
+  const roots: Abs[] = [...Object.values(env.globals)];
+  for (const rec of Object.values(env.modules)) roots.push(...Object.values(rec));
+  for (const r of roots) {
+    count(r);
+    if (over) return false;
+  }
+  return true;
 }
 
 /** Abs → 签名投影（丢 pred/conf；fn 只留参数名+类型面；保留泛型 α 与 lit term） */
@@ -246,7 +349,13 @@ export function absToHarvestSig(a: Abs): HarvestSig {
         value: absToHarvestSig(s.inner),
       };
     case "brand":
-      return { k: "brand", name: s.name, shape: absToHarvestSig(s.shape) };
+      return {
+        k: "brand",
+        name: s.name,
+        // 声明面身份随 JSON 往返（否则磁盘命中的 brand 退回按值结构键）
+        ...(s.qid !== undefined ? { qid: s.qid, args: (s.args ?? []).map(absToHarvestSig) } : {}),
+        shape: absToHarvestSig(s.shape),
+      };
     default:
       // 未建模 shape：诚实 unknown，不猜
       return { k: "unknown" };
@@ -418,7 +527,15 @@ export function harvestSigToAbs(sig: HarvestSig): Abs {
     case "brand":
       return mark(
         abs(
-          { k: "brand", name: sig.name, shape: harvestSigToAbs(sig.shape) },
+          {
+            k: "brand",
+            name: sig.name,
+            // 声明面身份随 JSON 往返（磁盘命中的 brand 必须与 fresh harvest 同键）
+            ...(sig.qid !== undefined
+              ? { qid: sig.qid, args: (sig.args ?? []).map(harvestSigToAbs) }
+              : {}),
+            shape: harvestSigToAbs(sig.shape),
+          },
           undefined,
           undefined,
           "mock",

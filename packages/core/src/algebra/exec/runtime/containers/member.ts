@@ -59,7 +59,7 @@
  *   原生 prototype）——prototype 面读该戳。
  */
 import type { Abs, Shape } from "../../../abs.ts";
-import { abs, boolLit, confJoin, litValue, numLit, str, strLit, unknown, isArrayView, isAbsLike } from "../../../abs.ts";
+import { abs, boolLit, confJoin, litValue, numLit, str, strLit, unknown, isArrayView, isAbsLike, noteInPlaceWrite } from "../../../abs.ts";
 import "../../../term.ts";
 import { absFunction, hostFnCtorFacet, getFnImpl } from "../../../abs-fn.ts";
 import {
@@ -2310,6 +2310,10 @@ function setBrandInstanceMember(ctx: SetCtx): Abs | undefined {
     // 修法：先删槽再写回 ⇒ 键重新追加到槽表末尾（= 原生自有属性序）。
     const becomesOwn = prevSlot?.inherited === true && !opts?.internal;
     if (becomesOwn) delete inner.shape.slots[key];
+    // 原地写 ⇒ 不再是声明面的原型实例：摘除身份。带 qid 的 brand 按身份取键，
+    // 写后若仍同键，fork 两臂「写了 / 没写」的副本会在 join 里被并成一个成员。
+    // 屏障同时管内层 obj 的 owner（本 brand 可能是别的身份 brand 的成员）。
+    noteInPlaceWrite(o);
     setSlot(inner.shape.slots, key, {
       value: asAbsVal(value),
       ...(prevSlot?.internal || opts?.internal ? { internal: true } : {}),

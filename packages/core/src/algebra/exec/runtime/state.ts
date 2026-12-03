@@ -26,7 +26,7 @@
  *   builtins/object/descriptor.ts（enforceProxyOwnKeysInvariant）。
  */
 import type { Abs } from "../../abs.ts";
-import { abs, litValue, strLit, unknown, isAbsLike, withProvenance } from "../../abs.ts";
+import { abs, litValue, strLit, unknown, isAbsLike, withProvenance, noteInPlaceWrite } from "../../abs.ts";
 import "../../term.ts";
 import { pTrue } from "../../pred.ts";
 import { registerSymbolMeta } from "../../key/symbol-id.ts";
@@ -97,13 +97,18 @@ export function writeInPlace(target: Abs, next: Abs): Abs {
   target.conf = next.conf;
   target.term = undefined;
   target.pred = undefined;
+  noteInPlaceWrite(target);
   return target;
 }
 
-/** 调用方已直接改 shape 时的 term/pred 清理 */
+/**
+ * 调用方已直接改 shape 时的 term/pred 清理。容器就地写的统一收口：带身份的
+ * brand 的成员面在原地变化 ⇒ 身份键不再可信，这里顺带摘身份（`noteInPlaceWrite`）。
+ */
 export function clearStaleTermPred(v: Abs): void {
   v.term = undefined;
   v.pred = undefined;
+  noteInPlaceWrite(v);
 }
 
 /**

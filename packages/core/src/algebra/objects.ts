@@ -968,7 +968,13 @@ function identitySuffix(a: Abs, seen: Set<object> = new Set()): string {
         break;
       }
       case "brand":
-        out += identitySuffix(s.shape, seen);
+        // 收割产物（带 qid）按身份取键 ⇒ 去重键的附加面同口径：成员面是共享 DAG，
+        // 按路径展开 = 指数级（同 absKey）。实参是小值，照常进。
+        if (s.qid !== undefined) {
+          out += `|q|a:${(s.args ?? []).map((x) => identitySuffix(x, seen)).join(",")}`;
+        } else {
+          out += identitySuffix(s.shape, seen);
+        }
         break;
       case "eff": {
         out += identitySuffix(s.inner, seen);

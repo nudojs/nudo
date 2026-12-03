@@ -117,7 +117,7 @@ function slotFlags(slot: SlotFlagFields): string {
  * - tuple：elements、rest、**holes**（[1,,3] ≠ [1, undefined, 3]）
  * - fn：params、name、paramTypes、returnType、slots（value + optional/
  *   readonly）、**optionalParams**、**ctor**
- * - brand：name、shape、ctor、tv
+ * - brand：name、shape、ctor、tv；带 `qid`（收割产物）时只看 qid + args、不展开 shape
  * - eff：eff、inner、rejected、unsettled
  * - arr：element；sum：members（保序——联合语义等价，但保序避免结果面漂移）
  */
@@ -136,6 +136,12 @@ export function shapeKey(
     case "brand": {
       const ctor = s.ctor ? ";ctor" : "";
       const tv = s.tv === undefined ? "" : `;tv:${s.tv}`;
+      // 收割产物按身份取键：成员面是共享 DAG，展开它 = 路径数（递归簇上指数级）。
+      // 实参是小值（prim / α / 嵌套的带 qid brand ⇒ 叶子），按值入键。
+      if (s.qid !== undefined) {
+        const args = (s.args ?? []).map((a) => absKey(a, seen, rename)).join(",");
+        return `b:${JSON.stringify(s.qid)}<${args}>${ctor}${tv}`;
+      }
       return `b:${JSON.stringify(s.name)}(${absKey(s.shape, seen, rename)})${ctor}${tv}`;
     }
     case "eff": {
@@ -305,7 +311,12 @@ function confDigest(a: Abs, out: string[], seen: Set<object>): void {
     const s = a.shape;
     switch (s.k) {
       case "brand":
-        confDigest(s.shape, out, seen);
+        // 带 qid 的 brand 键不含成员面 ⇒ conf 摘要同口径，只走实参
+        if (s.qid !== undefined) {
+          for (const a of s.args ?? []) confDigest(a, out, seen);
+        } else {
+          confDigest(s.shape, out, seen);
+        }
         break;
       case "eff":
         confDigest(s.inner, out, seen);

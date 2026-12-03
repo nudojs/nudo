@@ -5,7 +5,7 @@ import { describe, it, expect, afterAll } from "vitest";
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { formatShape, literalMeetsConstraint, type Abs, getFnImpl, isNudoConstraint, $get, instantiateReturn, $new, numLit, type Slot } from "@nudojs/core";
+import { formatShape, literalMeetsConstraint, type Abs, getFnImpl, isNudoConstraint, $get, instantiateReturn, $new, numLit, absShapeKey, num, substAbs, type Slot } from "@nudojs/core";
 import { dtsToContractDraft, formatDtsContractDraft } from "../dts-contract-draft.ts";
 import { harvestDts, emitEnvModule } from "../harvest-dts.ts";
 import { asConstraint, fnParam, loadDraftExports, makeWorkDir, removeWorkDir, runNudoCheck, writeSidecar, fnReturns } from "./harvest-helpers-draft-types.ts";
@@ -5190,4 +5190,164 @@ describe("-from-dts 草稿的 import ↔ export 撞名", () => {
 
 
 });
+});
+
+// ---------------------------------------------------------------------------
+// 声明面 brand 的身份键：结构键不随成员面的引用路径数增长
+// ---------------------------------------------------------------------------
+describe("声明面 brand 带身份：结构键不随成员面的引用路径数增长", () => {
+  const dirs: string[] = [];
+  afterAll(() => {
+    for (const d of dirs) rmSync(d, { recursive: true, force: true });
+  });
+  const writeTemp = (name: string, content: string): string => {
+    const dir = mkdtempSync(join(tmpdir(), "nudo-harvest-identity-"));
+    dirs.push(dir);
+    const p = join(dir, name);
+    writeFileSync(p, content, "utf-8");
+    return p;
+  };
+  /** brand 的成员面（brand → inner obj → slots）；非对象形态为空表 */
+  const slots = (a: Abs): Record<string, Abs> => {
+    const s = a.shape;
+    if (s.k === "brand") return slots(s.shape);
+    if (s.k !== "obj") return {};
+    const out: Record<string, Abs> = {};
+    for (const [k, slot] of Object.entries(s.slots)) out[k] = slot.value;
+    return out;
+  };
+
+  const ORM = [
+    "export interface Db { user: User; repo: Repo; issue: Issue; }",
+    "export interface User { login: string; repos: Repo[]; authored: Issue[]; }",
+    "export interface Repo { name: string; owner: User; issues: Issue[]; }",
+    "export interface Issue { title: string; author: User; repo: Repo; comments: Comment[]; }",
+    "export interface Comment { body: string; author: User; issue: Issue; }",
+    "export declare const db: Db;",
+  ].join("\n");
+
+  /** 菱形链：L0..L(N-1) 每层两槽指向下一层，叶子一槽 */
+  function diamond(n: number): string {
+    const lines: string[] = [];
+    for (let i = 0; i < n; i++) {
+      lines.push(`export interface L${i} { a: L${i + 1}; b: L${i + 1}; }`);
+    }
+    lines.push(`export interface L${n} { v: string; }`, "export declare const root: L0;");
+    return lines.join("\n");
+  }
+
+  it("ORM 簇（含环）根键只含身份；菱形链 16 层键长有界（改前根键 3.2 MB）；递归守卫的 open 态不带身份、与物化态不同键", () => {
+    {
+      const env = harvestDts([writeTemp("orm.d.ts", ORM)], { pkgName: "demo" });
+      const db = env.globals.db!;
+      expect(absShapeKey(db)).toBe('b:"demo::Db"<>');
+      const user = slots(db).user!;
+      expect(absShapeKey(user)).toBe('b:"demo::User"<>');
+      // `Issue` 在 `User` 的物化途中被建 ⇒ 它的 `author` 是递归守卫的 open 态
+      const author = slots(slots(db).issue!).author!;
+      expect((author.shape as { name: string }).name).toBe("User");
+      expect(absShapeKey(author)).toBe('b:"User"(unknown)');
+    }
+    {
+      const env = harvestDts([writeTemp("dia.d.ts", diamond(16))], { pkgName: "demo" });
+      expect(absShapeKey(env.globals.root!)).toBe('b:"demo::L0"<>');
+    }
+  });
+
+  it("实参与命名空间链进身份：Box<number> ≠ Box<string>；Box<Box<number>> 含内层键；A.Opts ≠ B.Opts；包名隔离同名接口", () => {
+    {
+      const env = harvestDts(
+        [
+          writeTemp(
+            "box.d.ts",
+            [
+              "export interface Box<T> { value: T }",
+              "export declare const a: Box<number>;",
+              "export declare const b: Box<string>;",
+              "export declare const c: Box<Box<number>>;",
+            ].join("\n"),
+          ),
+        ],
+        { pkgName: "demo" },
+      );
+      const kA = absShapeKey(env.globals.a!);
+      expect(kA).toBe('b:"demo::Box"<p:number>');
+      expect(absShapeKey(env.globals.b!)).toBe('b:"demo::Box"<p:string>');
+      expect(absShapeKey(env.globals.c!)).toBe(`b:"demo::Box"<${kA}>`);
+    }
+    {
+      const env = harvestDts(
+        [
+          writeTemp(
+            "ns.d.ts",
+            [
+              "declare namespace A { interface Opts { x: number } export declare const o: Opts }",
+              "declare namespace B { interface Opts { y: string } export declare const o: Opts }",
+            ].join("\n"),
+          ),
+        ],
+        { pkgName: "demo" },
+      );
+      expect(absShapeKey(slots(env.globals.A!).o!)).toBe('b:"demo::ns:A:Opts"<>');
+      expect(absShapeKey(slots(env.globals.B!).o!)).toBe('b:"demo::ns:B:Opts"<>');
+    }
+    {
+      const p = writeTemp(
+        "evt.d.ts",
+        ["export interface Event { kind: string }", "export declare const e: Event;"].join("\n"),
+      );
+      const dom = harvestDts([p], { pkgName: "dom" }).globals.e!;
+      const node = harvestDts([p], { pkgName: "node" }).globals.e!;
+      expect(absShapeKey(dom)).toBe('b:"dom::Event"<>');
+      expect(absShapeKey(node)).not.toBe(absShapeKey(dom));
+    }
+  });
+
+  it("泛型返回位的 α 替换进 args 与成员面：wrap<T>(x: T): Box<T> 实例化后与 Box<number> 同键（改前替换后仍是 Box<T> 的键）", () => {
+    const env = harvestDts(
+      [
+        writeTemp(
+          "wrap.d.ts",
+          [
+            "export interface Box<T> { value: T }",
+            "export declare function wrap<T>(x: T): Box<T>;",
+            "export declare const bn: Box<number>;",
+          ].join("\n"),
+        ),
+      ],
+      { pkgName: "demo" },
+    );
+    const ret = (env.globals.wrap!.shape as { returnType?: Abs }).returnType!;
+    const argT = (ret.shape as { args?: Abs[] }).args![0]!;
+    expect(argT.term).toEqual({ op: "var", id: "T" });
+    const instantiated = substAbs(ret, new Map([["T", num()]]));
+    expect(absShapeKey(instantiated)).toBe(absShapeKey(env.globals.bn!));
+    expect(formatShape(slots(instantiated).value!)).toBe("number");
+  });
+
+  it("泛型别名的实例化副本不带身份：不与同名同实参的物化态单例互为同键孪生；键只展开自己的成员面", () => {
+    const env = harvestDts(
+      [
+        writeTemp(
+          "alias.d.ts",
+          [
+            "export interface Box<T> { value: T }",
+            "export interface Holder { a: Wrap<number>; b: Wrap<number>; }",
+            "export type Wrap<T> = Box<T>;",
+            "export declare const bn: Box<number>;",
+            "export declare const holder: Holder;",
+          ].join("\n"),
+        ),
+      ],
+      { pkgName: "demo" },
+    );
+    const viaAlias = slots(env.globals.holder!).a!;
+    const canonical = env.globals.bn!;
+    expect((viaAlias.shape as { qid?: string }).qid).toBeUndefined();
+    expect((canonical.shape as { qid?: string }).qid).toBe("demo::Box");
+    expect(absShapeKey(viaAlias)).toContain('b:"Box"(');
+    expect(absShapeKey(viaAlias)).not.toBe(absShapeKey(canonical));
+    // 外围物化态仍按身份取键：成员里的副本不随引用路径展开
+    expect(absShapeKey(env.globals.holder!)).toBe('b:"demo::Holder"<>');
+  });
 });

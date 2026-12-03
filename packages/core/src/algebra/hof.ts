@@ -4,7 +4,15 @@
  */
 
 import type { Abs, Shape, Confidence } from "./abs.ts";
-import { abs, anyAbs, cloneAbsFacets, confJoin, unknown } from "./abs.ts";
+import {
+  abs,
+  absSkeletonHasVar,
+  anyAbs,
+  cloneAbsFacets,
+  confJoin,
+  tagIdentitySubtreePair,
+  unknown,
+} from "./abs.ts";
 import type { Term } from "./term.ts";
 import { simplifyTerm, termToString } from "./term.ts";
 import type { Pred, PrimName } from "./pred.ts";
@@ -136,8 +144,12 @@ function copyShapeOnPath(s: Shape, onPath: Map<Abs, Abs>): Shape {
       }
       return out;
     }
-    case "brand":
-      return { ...s, shape: snapshotOnPath(s.shape, onPath) };
+    case "brand": {
+      const out: Shape = { ...s, shape: snapshotOnPath(s.shape, onPath) };
+      // 身份键 × 就地写：快照可独立于源被改 ⇒ 源与副本各登记身份子树（abs.ts）
+      if (s.qid !== undefined) tagIdentitySubtreePair(s, out as Extract<Shape, { k: "brand" }>);
+      return out;
+    }
     case "eff": {
       const out: Shape = { ...s, inner: snapshotOnPath(s.inner, onPath) };
       if (s.rejected) out.rejected = snapshotOnPath(s.rejected, onPath);
@@ -347,6 +359,21 @@ function substTermAbs(t: Term, map: ReadonlyMap<string, Abs>): Term {
   return t;
 }
 
+/**
+ * brand 实参的替换：缓存命中（成员面已替过）取副本；否则只在**骨架**含被替换的 α
+ * 时才深替（`absSkeletonHasVar`），其余按引用携带。
+ */
+function substBrandArg(
+  a: Abs,
+  map: ReadonlyMap<string, Abs>,
+  cache: Map<object, Abs>,
+  visiting: Set<object>,
+): Abs {
+  const hit = cache.get(a);
+  if (hit !== undefined) return hit;
+  return absSkeletonHasVar(a, (id) => map.has(id)) ? substAbsInner(a, map, cache, visiting) : a;
+}
+
 function substShape(
   s: Shape,
   map: ReadonlyMap<string, Abs>,
@@ -359,8 +386,24 @@ function substShape(
     case "unknown":
     case "prim":
       return s;
-    case "brand":
-      return { ...s, shape: substAbsInner(s.shape, map, cache, visiting) };
+    case "brand": {
+      // 全字段 spread（ctor / tv / qid 不因 α 替换丢失）。
+      const out: Shape = { ...s, shape: substAbsInner(s.shape, map, cache, visiting) };
+      // `args` 是 Abs 字段：成员面已替过的实参取缓存里的副本；未被成员面触达的实参
+      // **不深拷**（实参常是整张收割图，按值拷一次 = O(可达节点) × 实例数）——
+      // 只在骨架确实含被替换的 α 时才替换（否则不同实参的实例同键）。
+      if (s.args !== undefined) {
+        out.args = s.args.map((a) => substBrandArg(a, map, cache, visiting));
+      }
+      if (substDropsIdentity) {
+        delete out.qid;
+        delete out.args;
+        return out;
+      }
+      // 身份键 × 就地写：替换副本可独立于源被改 ⇒ 源与副本各登记身份子树（abs.ts）
+      if (s.qid !== undefined) tagIdentitySubtreePair(s, out as Extract<Shape, { k: "brand" }>);
+      return out;
+    }
     case "eff":
       return { ...s, inner: substAbsInner(s.inner, map, cache, visiting) };
     case "arr":
@@ -569,6 +612,31 @@ function substAbsInner(
 export function substAbs(a: Abs, map: ReadonlyMap<string, Abs>): Abs {
   if (map.size === 0) return a;
   return substAbsInner(a, map, new Map(), new Set());
+}
+
+/**
+ * 当前 `substAbs` 调用是否让 brand 副本**丢弃身份**（`substAbsDroppingIdentity`）。
+ * 只在同步调用期内有效；嵌套的 `substAbs` 继承当前模式。
+ */
+let substDropsIdentity = false;
+
+/**
+ * α 替换的「副本不带身份」模式：收割侧泛型别名实例化用。别名副本（`type Wrap<T> =
+ * Box<T>` ⇒ `Wrap<number>` 里的 `Box<number>` 副本）与同名同实参的物化态单例
+ * （`Box<number>`）不是同一个对象——两个都带身份就互为同键孪生，之后任一侧的就地写
+ * 都会让它们分叉而键不变（身份键的健全性前提，见 abs.ts「身份键 × 就地写」）。收割
+ * 侧无法给每个副本登记身份子树（别名实例化数以万计），副本退回结构键：只展开自己的
+ * 成员面，内层原型是叶子 ⇒ 键仍有界。
+ */
+export function substAbsDroppingIdentity(a: Abs, map: ReadonlyMap<string, Abs>): Abs {
+  if (map.size === 0) return a;
+  const saved = substDropsIdentity;
+  substDropsIdentity = true;
+  try {
+    return substAbsInner(a, map, new Map(), new Set());
+  } finally {
+    substDropsIdentity = saved;
+  }
 }
 
 /**

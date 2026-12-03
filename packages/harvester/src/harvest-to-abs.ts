@@ -212,7 +212,7 @@ function subpathExports(
   if (!file) return undefined;
   const hit = subpathCache.get(file);
   if (hit) return hit;
-  const env = harvestDts([file]);
+  const env = harvestDts([file], { pkgName: pkg });
   const scan = dtsFileScan(file);
   const named: Record<string, Abs> = {};
   for (const n of scan.exported) {

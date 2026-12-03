@@ -9,7 +9,7 @@ import { join, resolve } from "node:path";
 import { dtsToContractDraft, dtsPathToContractDraft } from "../dts-contract-draft.ts";
 import { makeWorkDir, runNudoCheck, writeSidecar } from "./harvest-helpers-product-face.ts";
 import { bareSpecToAbsModules, packageHarvestToAbsModules } from "../harvest-to-abs.ts";
-import { formatShape, type Abs, abs, getFnImpl, type Slot, strLit, type LiteralValue } from "@nudojs/core";
+import { formatShape, type Abs, abs, absShapeKey, getFnImpl, type Slot, strLit, type LiteralValue } from "@nudojs/core";
 import { harvestDts, promotedNamesOf, emitEnvModule } from "../harvest-dts.ts";
 import { absToHarvestSig, harvestSigToAbs, materializeHarvestJson, serializeHarvestJson, HARVEST_DISK_ABI } from "../harvest-json.ts";
 import { harvestPackageCached } from "../harvest-auto.ts";
@@ -52,8 +52,28 @@ __scenario_1: {
     expect(h.env.stats.symbols).toBeGreaterThan(0);
     expect(formatHarvestSummary(h)).toContain("typescript");
   }
-});
+  });
 
+  it("harvestPackage on typescript：导出面每个成员的结构键都有界（改前单个成员的键长 = 引用路径数，百万级）", () => {
+__scenario_2: {
+    // 递归簇（server.Project ⇄ ProjectService ⇄ ScriptInfo、AST Node 家族）：
+    // 声明面 brand 按身份取键后与成员面的引用路径数无关。
+    const r = resolvePackageRoot("typescript", root);
+    if (!r) break __scenario_2;
+    const h = harvestPackage("typescript", root);
+    if ("error" in h) break __scenario_2;
+    const ts = h.env.globals.ts;
+    if (!ts || ts.shape.k !== "obj") throw new Error("typescript harvest: `ts` namespace missing");
+    let total = 0;
+    for (const slot of Object.values(ts.shape.slots)) {
+      const key = absShapeKey(slot.value);
+      expect(key.length).toBeLessThan(64 * 1024);
+      total += key.length;
+    }
+    expect(Object.keys(ts.shape.slots).length).toBeGreaterThan(500);
+    expect(total).toBeLessThan(1024 * 1024);
+  }
+  });
 });
 
 describe("读故障 fail-closed 上浮（ENOENT 静默，非 ENOENT 有信号）", () => {
@@ -561,7 +581,7 @@ function roundTrip(a: Abs): Abs {
 }
 
 
-  it("obj：索引签名 + 开放对象标志往返后仍在；obj：闭合对象**不**被投影成开放对象（不得过度放宽）；tuple：rest 槽往返后仍在；fn：ctor facet 往返后仍在（否则 new 落「可构造性未知」⇒ 假红）；fn：dual-facet 静态槽往返后仍在；ABI 已抬到 v15（A2 残余 callable 进 HarvestSig ⇒ 旧磁盘缓存必须 miss）；反向闸：投影里带 facet 的 HarvestSig 能还原出同样的显示面", () => {
+  it("obj：索引签名 + 开放对象标志往返后仍在；obj：闭合对象**不**被投影成开放对象（不得过度放宽）；tuple：rest 槽往返后仍在；fn：ctor facet 往返后仍在（否则 new 落「可构造性未知」⇒ 假红）；fn：dual-facet 静态槽往返后仍在；ABI 已抬到 v16（brand 身份进 HarvestSig ⇒ 旧磁盘缓存必须 miss）；反向闸：投影里带 facet 的 HarvestSig 能还原出同样的显示面", () => {
   {
     const indexed = abs(
       {
@@ -643,7 +663,7 @@ function roundTrip(a: Abs): Abs {
     expect(sh.slots!["of"]!.value.shape).toEqual({ k: "prim", type: "number" });
   }
   {
-    expect(HARVEST_DISK_ABI).toBe("nudo-harvest-disk-v15");
+    expect(HARVEST_DISK_ABI).toBe("nudo-harvest-disk-v16");
     // 旧 ABI 的载荷必须被判 miss（否则用户本地 ~/.cache/nudo/deps/ 里的
     // 旧收割产物会继续命中 ⇒ CLI 看不到本轮修复）
     const stale = {

@@ -23,6 +23,7 @@ import {
   str,
   abs,
   formatShape,
+  unknown,
   type Abs,
 } from "@nudojs/core";
 
@@ -50,6 +51,8 @@ beforeAll(() => {
     `export declare function chunk<T>(xs: T[], n: number): T[][];
 export declare function uniq<T>(xs: T[]): T[];
 export declare function label(s: string): string;
+export interface Box<T> { value: T; meta: { note?: string } }
+export declare const box: Box<number>;
 `,
     "utf-8",
   );
@@ -118,5 +121,34 @@ export function go(x) { return chunk(x, 2); }
     if (out.shape.k === "arr") {
       expect(out.shape.element.shape).toEqual({ k: "prim", type: "number" });
     }
+  }, 30_000);
+
+  it("harvested value: a nested write in one fork arm keeps both arm states", () => {
+    // 声明面的 brand 按身份取键；两臂各持一份快照副本，嵌套写只落在一臂 ⇒ 两份副本
+    // 成员面不同，join 不得按同键并成一个成员（原生：note 取决于 c）。
+    clearHarvestCache();
+    const box = bareSpecToAbsModules("demo-lib", join(pkgRoot, "probe.js"))?.named.box;
+    expect(box).toBeDefined();
+    const modules = { "demo-lib": { named: { box } } };
+    const run = (src: string): ReturnType<typeof runTranspiled> =>
+      runTranspiled(src, { mode: "analyze", modules: modules as never });
+    const both = run(`import { box } from "demo-lib";
+export function both(c) {
+  if (c) { box.meta.note = "A"; } else { box.meta.note = "B"; }
+  return box.meta.note;
+}
+`);
+    const bothOut = absToString(absOnly(callTranspiledExportFull(both, "both", [unknown]).result));
+    expect(bothOut).toContain("A");
+    expect(bothOut).toContain("B");
+    const guard = run(`import { box } from "demo-lib";
+export function guardOnly(c) {
+  if (c) box.meta.note = "A";
+  return box.meta.note;
+}
+`);
+    const guardOut = absToString(absOnly(callTranspiledExportFull(guard, "guardOnly", [unknown]).result));
+    expect(guardOut).toContain("A");
+    expect(guardOut).toContain("undefined");
   }, 30_000);
 });

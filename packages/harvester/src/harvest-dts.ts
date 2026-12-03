@@ -11,6 +11,7 @@ import {
   relationFn,
   getFnImpl,
   substAbs,
+  substAbsDroppingIdentity,
   formatShape,
   absShapeKey,
   termToString,
@@ -78,6 +79,8 @@ interface HarvestContext {
   /** simple name → class declaration (runtime values, for `export { X }` re-exports) */
   classes: Map<string, ts.ClassDeclaration>;
   instanceCache: Map<string, Abs>;
+  /** 被收割的包名（`harvestPackage` 传入；直接 `harvestDts` 为空串）——进声明面 brand 的身份 */
+  pkgName: string;
   expanding: Set<string>;
   /** 当前签名作用域内的泛型形参名（T/U…）→ 映射为 var Abs */
   typeParams: Set<string>;
@@ -363,13 +366,14 @@ function collectTypeVars(roots: readonly Abs[]): Set<string> {
 
 export function harvestDts(
   files: string[],
-  opts?: { maxFileBytes?: number; maxMs?: number },
+  opts?: { maxFileBytes?: number; maxMs?: number; pkgName?: string },
 ): HarvestedEnv {
   const maxBytes = opts?.maxFileBytes ?? 1_500_000;
   const deadline = opts?.maxMs !== undefined ? Date.now() + opts.maxMs : undefined;
   const ctx: HarvestContext = {
     globals: {},
     modules: {},
+    pkgName: opts?.pkgName ?? "",
     interfaces: new Map(),
     qualifiedInterfaces: new Map(),
     aliases: new Map(),
@@ -2135,6 +2139,16 @@ function collectIfaceEntries(
   return out;
 }
 
+/**
+ * 声明面 brand 的身份：包 + 命名空间链 + 声明名。与 `instanceFor` 的缓存键同口径
+ * （`ns:<链>:<名>`）——同一缓存键 ⇒ 同一个 Abs 对象 ⇒ 同一身份；身份只进 `absKey`
+ * （成员面不进键），不进展示（`name`）与名义 leq。
+ */
+function qualifiedTypeId(ctx: HarvestContext, key: string, refNs?: readonly string[]): string {
+  const nsTag = refNs && refNs.length > 0 ? `ns:${refNs.join(".")}:` : "";
+  return `${ctx.pkgName}::${nsTag}${key}`;
+}
+
 function instanceFor(
   ctx: HarvestContext,
   key: string,
@@ -2248,7 +2262,7 @@ function instanceFor(
       ? absBrandOpen(decl.name?.text ?? key)
       : absBrand(decl.name?.text ?? key, properties);
     // 仅小接口做 α 实例化；LoDashStatic/Chain 等巨型接口 substAbs 会 OOM
-    if (effective.length > 0 && Object.keys(properties).length <= 40) {
+    if (!opaque && effective.length > 0 && Object.keys(properties).length <= 40) {
       const map = new Map<string, Abs>();
       const tps = decls[0]!.typeParameters ?? [];
       tps.forEach((tp, i) => {
@@ -2256,6 +2270,17 @@ function instanceFor(
         if (arg) map.set(tp.name.text, arg);
       });
       if (map.size > 0) value = substAbs(value, map);
+    }
+    // 声明面身份：物化态带 (qid, args) ⇒ `absKey` 只按身份取键、不展开成员面（共享
+    // DAG 上按路径展开 = 指数级）。open 态不带——它与物化态必须不同键，否则
+    // `makeSum` 去重会把 open 态并进物化态（或反之）。**在 α 实例化之后挂**：`args`
+    // 是 `effective`，实参不引用本接口自己的类型参数，替换对它无事可做；先挂再替换
+    // 会让 `substAbs` 把随手丢弃的替换前 brand 与副本各登记一遍身份子树（每次实例化
+    // 两遍，白付）。
+    if (!opaque) {
+      const brand = value.shape as { qid?: string; args?: Abs[] };
+      brand.qid = qualifiedTypeId(ctx, key, refNs);
+      brand.args = effective;
     }
     ctx.instanceCache.set(argKey, value);
     return value;
@@ -2850,7 +2875,9 @@ function mapAliasWithArgs(
         mapType(ctx, arg, depth + 1, bindings),
       );
     });
-    return map.size > 0 ? substAbs(body, map) : body;
+    // 副本不带身份：别名副本与同名同实参的物化态单例互为同键孪生，收割侧无法逐个
+    // 登记身份子树（见 `substAbsDroppingIdentity`）；副本退回结构键，键仍有界。
+    return map.size > 0 ? substAbsDroppingIdentity(body, map) : body;
   } finally {
     ctx.typeParams = savedTp;
   }

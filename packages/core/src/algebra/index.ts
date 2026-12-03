@@ -34,7 +34,7 @@ export {
   type HofSite, type RelSource,
   applyCallbackAbs, applyCallbackValue, asAbs,
   instantiateReturn, isRelFn, mapElementFallback, projectFlatMapResult,
-  setApplyCallbackHost, snapshotAbs, substAbs,
+  setApplyCallbackHost, snapshotAbs, substAbs, substAbsDroppingIdentity,
   substPredAbs, undefAbs
 } from "./hof.ts";
 

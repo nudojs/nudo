@@ -8,19 +8,24 @@
  */
 import { describe, it, expect } from "vitest";
 import {
+  $copy,
+  $set,
   abs,
   absFunction,
   absShapeKey,
   lit,
   makeSum,
   numLit,
+  snapshotAbs,
+  strLit,
+  substAbs,
   unknown,
   v,
   type Abs,
   type Shape,
   type Slot,
 } from "../index.ts";
-import { absKey, predKey, shapeKey, termKey } from "../key/abs-key.ts";
+import { absKey, absKeyWithConf, predKey, shapeKey, termKey } from "../key/abs-key.ts";
 import { instantiateMemoKey, renameAbs, renameShape } from "../key/generalize-key.ts";
 import { relationFingerprint } from "../abs-fn.ts";
 import { app, lit as tlit } from "../term.ts";
@@ -413,5 +418,189 @@ describe("abs-key: canonical structure", () => {
     expect(predKey({ op: "and", args: [a, b] })).toBe(
       predKey({ op: "and", args: [b, a] }),
     );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 声明面 brand 的身份键（qid + args）：带 qid 的 brand 不展开成员面
+// ---------------------------------------------------------------------------
+describe("brand 身份键：带 qid 的 brand 只按身份取键、不展开成员面", () => {
+  /** 收割出口的物化态：成员面 + (qid, args) */
+  function declared(qid: string, members: Record<string, Slot>, args: Abs[] = []): Abs {
+    const shape: BrandShape = { k: "brand", name: qid, shape: obj(members), qid, args };
+    return abs(shape, undefined, undefined, "exact");
+  }
+  /** 新鲜的字面量（不用可能被同文件其它用例就地改过的 interned 值） */
+  const num = (n: number): Abs => abs({ k: "prim", type: "number" }, lit(n), undefined, "exact");
+  const str = (s: string): Abs => abs({ k: "prim", type: "string" }, lit(s), undefined, "exact");
+
+  it("成员面不进键：成员更多 / 不同仍同键；不带 qid 的 brand（用户类 / 内建）维持结构键", () => {
+    const small = declared("pkg::A", { x: { value: num(1) } });
+    const wide = declared("pkg::A", {
+      x: { value: num(1) },
+      y: { value: num(2) },
+      z: { value: num(3) },
+    });
+    expect(absKey(small)).toBe('b:"pkg::A"<>');
+    expect(absKey(wide)).toBe(absKey(small));
+    const userA = brandv({ name: "A", shape: obj({ x: { value: num(1) } }) });
+    const userAWide = brandv({
+      name: "A",
+      shape: obj({ x: { value: num(1) }, y: { value: num(2) } }),
+    });
+    expect(absKey(userA)).toContain('b:"A"(');
+    expect(absKey(userA)).not.toBe(absKey(userAWide));
+  });
+
+  it("实参进键：Box<number> ≠ Box<string> ≠ Box<Box<number>>；ctor / tv 后缀不变", () => {
+    const one = num(1);
+    const boxNum = declared("pkg::Box", { value: { value: one } }, [one]);
+    const boxStr = declared("pkg::Box", { value: { value: str("a") } }, [str("a")]);
+    const boxBoxNum = declared("pkg::Box", { value: { value: boxNum } }, [boxNum]);
+    expect(absKey(boxNum)).toBe('b:"pkg::Box"<p:number=L:number:1>');
+    expect(absKey(boxStr)).not.toBe(absKey(boxNum));
+    expect(absKey(boxBoxNum)).toBe(`b:"pkg::Box"<${absKey(boxNum)}>`);
+    const ctorShape: BrandShape = {
+      k: "brand",
+      name: "C",
+      shape: obj({}),
+      ctor: true,
+      qid: "pkg::C",
+      args: [],
+    };
+    expect(absKey(abs(ctorShape, undefined, undefined, "exact"))).toBe('b:"pkg::C"<>;ctor');
+    expect(absKey(brandv({ tv: 7 }))).toContain(";tv:7");
+  });
+
+  it("open 态（递归守卫出口，无 qid）与物化态不同键 ⇒ makeSum 不把两者并掉；同身份的两个物化态去重成一个", () => {
+    const open = brandv({ name: "A", shape: unknown });
+    const materialized = declared("pkg::A", { x: { value: num(1) } });
+    expect(absKey(open)).not.toBe(absKey(materialized));
+    expect(makeSum(open, materialized).shape.k).toBe("sum");
+    const sameIdentity = declared("pkg::A", { x: { value: num(1) } });
+    expect(makeSum(materialized, sameIdentity).shape.k).toBe("brand");
+  });
+
+  it("α 替换进 args：Box<T> 替换成 Box<number> 后与直接构造的 Box<number> 同键（改前 args 按引用携带 ⇒ 不同实参的替换结果同键）", () => {
+    const t = abs({ k: "prim", type: "number" }, v("T"), undefined, "path");
+    const boxT = declared("pkg::Box", { value: { value: t } }, [t]);
+    const boxOne = substAbs(boxT, new Map([["T", num(1)]]));
+    const boxTwo = substAbs(boxT, new Map([["T", num(2)]]));
+    expect(absKey(boxOne)).toBe(absKey(declared("pkg::Box", { value: { value: num(1) } }, [num(1)])));
+    expect(absKey(boxOne)).not.toBe(absKey(boxTwo));
+  });
+
+  it("原地写摘除身份：写后的 brand 按结构取键 ⇒ fork 两臂「写了 / 没写」的副本 join 成 sum；没写的副本保留身份、与原型去重成一个", () => {
+    const pristine = declared("pkg::A", { x: { value: num(1) } });
+    const written = snapshotAbs(pristine);
+    const after = $set(written, "x", num(2));
+    // 引用语义：实例面是原地写，返回同一个对象
+    expect(after).toBe(written);
+    expect((after.shape as BrandShape).qid).toBeUndefined();
+    expect(absKey(after)).not.toBe(absKey(pristine));
+    expect(makeSum(after, pristine).shape.k).toBe("sum");
+    expect(makeSum(snapshotAbs(pristine), pristine).shape.k).toBe("brand");
+  });
+
+  it("α 改名与快照保留身份字段（改名进 args）；带 conf 的键只摘要实参的 conf、不下钻成员面", () => {
+    const t = abs({ k: "prim", type: "number" }, v("T"), undefined, "path");
+    const boxT = declared("pkg::Box", { value: { value: t } }, [t]);
+    const renamed = renameAbs(boxT, new Map([["T", "U"]])).shape as BrandShape;
+    expect(renamed.qid).toBe("pkg::Box");
+    expect(renamed.args?.[0]?.term).toEqual({ op: "var", id: "U" });
+    expect((snapshotAbs(boxT).shape as BrandShape).qid).toBe("pkg::Box");
+    const identityBox = (args: Abs[], members: Record<string, Slot>): Abs =>
+      abs({ k: "brand", name: "Box", shape: obj(members), qid: "pkg::Box", args }, undefined, undefined, "exact");
+    const memberExact = identityBox([num(1)], { x: { value: num(1) } });
+    const memberLoose = identityBox([num(1)], { x: { value: unknown } });
+    const argLoose = identityBox([unknown], { x: { value: num(1) } });
+    expect(absKeyWithConf(memberExact)).toBe(absKeyWithConf(memberLoose));
+    expect(absKeyWithConf(memberExact)).not.toBe(absKeyWithConf(argLoose));
+  });
+
+  it("α 替换 / 改名不深拷与 α 无关的实参：骨架不含被替换变元的实参按引用携带（深拷 = O(整张收割图) × 实例数）", () => {
+    let node = declared("pkg::L24", { v: { value: num(0) } });
+    for (let i = 23; i >= 0; i--) node = declared(`pkg::L${i}`, { a: { value: node }, b: { value: node } });
+    const t = abs({ k: "prim", type: "number" }, v("T"), undefined, "path");
+    const outer = declared("pkg::Outer", { x: { value: t } }, [node, t]);
+    const started = performance.now();
+    const substituted = substAbs(outer, new Map([["T", num(1)]]));
+    const renamed = renameAbs(outer, new Map([["T", "U"]])).shape as BrandShape;
+    expect(performance.now() - started).toBeLessThan(200);
+    const after = substituted.shape as BrandShape;
+    // 与 α 无关的实参：同一个对象；含 α 的实参：已替换 / 已改名
+    expect(after.args![0]).toBe(node);
+    expect(after.args![1]!.term).toEqual({ op: "lit", value: 1 });
+    expect(renamed.args![0]).toBe(node);
+    expect(renamed.args![1]!.term).toEqual({ op: "var", id: "U" });
+  });
+
+  it("makeSum 去重键的附加面（identitySuffix）同样不展开成员面：菱形共享 24 层的两个成员立即 join（改前按路径 2^24）", () => {
+    let node = declared("pkg::L24", { v: { value: num(0) } });
+    for (let i = 23; i >= 0; i--) {
+      node = declared(`pkg::L${i}`, { a: { value: node }, b: { value: node } });
+    }
+    const started = performance.now();
+    const joined = makeSum(obj({ x: { value: node } }), obj({ y: { value: node } }));
+    expect(joined.shape.k).toBe("sum");
+    expect(performance.now() - started).toBeLessThan(200);
+  });
+
+  // 身份键只主张「同键 ⇒ 成员面相等」。单例天然满足；副本生成后任一侧的就地写
+  // 都会让它们分叉——副本生成点登记源与副本的身份子树，就地写屏障
+  // （clearStaleTermPred / writeInPlace / setBrandInstanceMember）沿登记摘身份。
+  it("就地写屏障：fork 式副本分叉后不再同键——副本上的嵌套写只摘副本，源上的嵌套写只摘源", () => {
+    const meta = obj({ note: { value: undefLit() } });
+    const src = declared("pkg::Box", { meta: { value: meta } });
+    const copy = $copy(src);
+    expect(absKey(copy)).toBe(absKey(src));
+    const copiedMeta = ((copy.shape as BrandShape).shape.shape as ObjShape).slots.meta!.value;
+    $set(copiedMeta, "note", str("A"));
+    expect((copy.shape as BrandShape).qid).toBeUndefined();
+    expect(absKey(src)).toBe('b:"pkg::Box"<>');
+    // 反向：源被嵌套写 ⇒ 源摘身份；join 保留两个成员（改前同键被并成一个）
+    $set(meta, "note", str("B"));
+    expect((src.shape as BrandShape).qid).toBeUndefined();
+    const joined = makeSum(copy, src).shape;
+    expect(joined.k).toBe("sum");
+    expect(joined.k === "sum" ? joined.members.length : 0).toBe(2);
+  });
+
+  it("就地写屏障：沿按引用的内层 brand 传播——改副本里内层 brand 的成员 ⇒ 内层与外围一起摘；源两侧不动", () => {
+    const inner = declared("pkg::Meta", { note: { value: undefLit() } });
+    const outerSrc = declared("pkg::Box", { meta: { value: inner } });
+    const outerCopy = $copy(outerSrc);
+    const copiedInner = ((outerCopy.shape as BrandShape).shape.shape as ObjShape).slots.meta!.value;
+    expect(copiedInner).not.toBe(inner);
+    expect(absKey(outerCopy)).toBe(absKey(outerSrc));
+    $set(copiedInner, "note", str("A"));
+    expect((copiedInner.shape as BrandShape).qid).toBeUndefined();
+    expect((outerCopy.shape as BrandShape).qid).toBeUndefined();
+    expect((outerSrc.shape as BrandShape).qid).toBe("pkg::Box");
+    expect((inner.shape as BrandShape).qid).toBe("pkg::Meta");
+    const joined = makeSum(outerCopy, outerSrc).shape;
+    expect(joined.k === "sum" ? joined.members.length : 0).toBe(2);
+  });
+
+  it("就地写屏障：两次 α 替换的副本同键；任一副本的嵌套写让它们分叉；被替换过的源同样已登记", () => {
+    const t = abs({ k: "prim", type: "number" }, v("T"), undefined, "path");
+    const meta = obj({ note: { value: t } });
+    const generic = declared("pkg::Box", { meta: { value: meta } }, [t]);
+    const instA = substAbs(generic, new Map([["T", num(1)]]));
+    const instB = substAbs(generic, new Map([["T", num(1)]]));
+    expect(absKey(instA)).toBe(absKey(instB));
+    const metaA = ((instA.shape as BrandShape).shape.shape as ObjShape).slots.meta!.value;
+    $set(metaA, "note", str("A"));
+    expect(absKey(instA)).not.toBe(absKey(instB));
+    expect(makeSum(instA, instB).shape.k).toBe("sum");
+    $set(meta, "note", str("B"));
+    expect((generic.shape as BrandShape).qid).toBeUndefined();
+  });
+
+  it("就地写屏障：从未被复制的单例没有分叉对象——嵌套写不摘身份", () => {
+    const meta = obj({ note: { value: undefLit() } });
+    const single = declared("pkg::Box", { meta: { value: meta } });
+    $set(meta, "note", str("A"));
+    expect((single.shape as BrandShape).qid).toBe("pkg::Box");
   });
 });
