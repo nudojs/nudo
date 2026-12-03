@@ -200,6 +200,9 @@ export function analyzeFileUncached(
   caseMode: DirectiveCaseMode = "all",
   alsoSynthesizeCases?: AlsoSynthesizeCases,
 ): AnalysisResult {
+  // 共享写边界（推荐 3）：上一轮把缓存 env 的身份 brand 就地写了 ⇒ 先丢弃会话缓存，
+  // 再读（模块图 / eval / harvest 都会命中它们）。代数没变 ⇒ 零成本。
+  enforceSharedWriteBoundary();
   // C0.5：per-analysis 作用域（ALS），禁止分析间 flag 粘滞 / 并发串档
   const projectConfig = findProjectConfig(dirname(filePath));
   const missingSlotOn = analysisConfig(projectConfig?.config).evalMissingSlot === "warning";

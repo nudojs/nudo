@@ -1242,12 +1242,11 @@ export function evalAbsModuleGraph(
       // @nudo:as / @nudo:replace 被静默忽略 ⇒ 同一文件「作为根」与
       // 「作为依赖」给出不同类型。
       const inj = resolveEvalInjection(source);
-      const evalRun = tryRunTranspiled(source, { mode: "analyze", modules, ...inj });
-      if (evalRun) {
-        // P1：evaluator 优先——转译执行收集导出（specifier/re-export/star/default
-        // 全量进 __nudoExport 动态表）；unsupported/internal 回落见
-        // tryRunTranspiled（回落事件入收集器）。
-        exports = evalExportsToModuleExports(evalRun, depParse(absPath), `eval:${absPath}`);
+      const inPackageJs = pkgJsDepth > 0;
+      if (inPackageJs && source.length > packageJsMaxChars()) {
+        // 体积预算：发行 chunk 的转译 + 顶层求值代价远超按声明面 harvest ⇒ 不执行
+        // （导出表留空，裸包分支回落 harvest）。体积是可查事实，不是失败，不记回落。
+        exports = { named: {} };
       } else {
         const evalRun = tryRunTranspiled(source, {
           mode: "analyze",
