@@ -401,7 +401,7 @@ createEnvironment(parent?, bindings?)
 | <a id="transpilesource"></a>`transpileSource` | fn | JS AST → `$op` program | `transpileSource(source: string, opts: TranspileOptions = {}): string` |
 
 <details>
-<summary>src/index.ts 其余导出（335）</summary>
+<summary>src/index.ts 其余导出（334）</summary>
 
 | 名称 | 种类 | 说明 | 签名 |
 |------|------|------|------|
@@ -713,7 +713,6 @@ createEnvironment(parent?, bindings?)
 | <a id="stringofsymbol"></a>`stringOfSymbol` | fn | String(sym) → SymbolDescriptiveString（原生不抛；隐式 ToString 才抛） | `stringOfSymbol(a: Abs): Abs` |
 | <a id="sub"></a>`sub` | fn | 减法：a - b = a + (-b)，数值上做单调性 | `sub(a: Abs, b: Abs, phi: Phi = pTrue, assume?: Phi): Abs` |
 | <a id="substabs"></a>`substAbs` | fn | α 替换：map 的 key 是 term var id，value 是替换 Abs。 | `substAbs(a: Abs, map: ReadonlyMap<string, Abs>): Abs` |
-| <a id="substabsdroppingidentity"></a>`substAbsDroppingIdentity` | fn | α 替换的「副本不带身份」模式：收割侧泛型别名实例化用。别名副本（`type Wrap<T> = Box<T>` ⇒ `Wrap<number>` 里的 `Box<number>` 副本）与同名同实参的物化态单例 （`Box<number>`）不是同一个对象——两个都带身份就互为同键孪生，之后任一侧的就地写 都会让它们分叉而键不变（身份键的健全性前提，见 abs.ts「身份键 × 就地写」）。收割 侧无法给每个副本登记身份子树（别名实例化数以万计），副本退回结构键：只展开自己的 成员面，内层原型是叶子 ⇒ 键仍有界。 | `substAbsDroppingIdentity(a: Abs, map: ReadonlyMap<string, Abs>): Abs` |
 | <a id="substpred"></a>`substPred` | fn | 把 pred 里的 Term 用 subst 替换（用于 bound 变量重命名等） | `substPred(p: Pred, subst: (t: Term) => Term): Pred` |
 | <a id="substpredabs"></a>`substPredAbs` | fn | pred 三条规则： 1. | `substPredAbs( p: Pred, map: ReadonlyMap<string, Abs>, )` |
 | <a id="symboldescriptionabs"></a>`symbolDescriptionAbs` | const | — | — |
