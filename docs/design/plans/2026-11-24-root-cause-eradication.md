@@ -91,14 +91,62 @@ function absBrand(name: string, properties: Record<string, Abs>): Abs {
 ```
 
 `instanceFor` 出口（`:2248`）把接口的全部成员 `materialize` 进 `properties`，每个成员
-再经 `mapType` 递归展开；递归只被「当前展开栈」切断（`absBrandOpen`）。示意：
+再经 `mapType` 递归展开；递归只被「当前展开栈」切断（`absBrandOpen`）。
+
+*用户可见的例子（实测，2026-12-03）*：一份 6 行的 `.d.ts`：
+
+```ts
+// demo.d.ts
+export interface Db { user: User; repo: Repo; issue: Issue; }
+export interface User { login: string; repos: Repo[]; authored: Issue[]; }
+export interface Repo { name: string; owner: User; issues: Issue[]; }
+export interface Issue { title: string; author: User; repo: Repo; comments: Comment[]; }
+export interface Comment { body: string; author: User; issue: Issue; }
+export declare const db: Db;
+```
+
+收割出的 `db`（`brand` 的内层是成员表，成员又是 `brand`）：
 
 ```
-brand "ts.ProjectService"            inner = obj{ project, … }
-└─ project → brand "server.Project"  inner = obj{ scripts, … }
-   └─ scripts → arr(brand "server.ScriptInfo")
-      └─ …（只有「回到展开栈上同名接口」那一条折 absBrandOpen，其余逐层按值展开）
+brand "Db"
+└─ inner = obj
+   ├─ user  → brand "User"（inner 已 materialize）
+   │          ├─ login: string
+   │          ├─ repos:    arr → brand "Repo" …
+   │          └─ authored: arr → brand "Issue" …
+   ├─ repo  → brand "Repo" …      ← 同一批接口被多条路径引用
+   └─ issue → brand "Issue" …
 ```
+
+**`Abs` 对象本身是共享的**（`instanceCache` 命中）；爆炸的是「按值走一遍」：结构键
+的 `seen` 只断环、不 de-dup ⇒ 每个接口沿**每条引用路径**各展开一次。实测
+（`harvestDts` + `absShapeKey`）：
+
+| 例子 | 接口数 | 内存里不同 Abs | 按值访问次数 | 根 key 长度 |
+|---|---|---|---|---|
+| 上面的 ORM 簇（含环） | 4 | 28 | 79 | 993 |
+| 菱形链 `L0..L8`（每层两槽共享） | 9 | 19 | 1,278 | 14,563 |
+| 菱形链 `L0..L12` | 13 | 27 | 20,478 | 240,611 |
+| 菱形链 `L0..L16` | 17 | 35 | 327,678 | 3,865,571 |
+
+最后一行：17 个接口、35 个对象，键长 3.8 MB（每加一层翻倍；27 层即
+`RangeError: Invalid string length`）。`typescript` 的图把这个数放大到 3794 个成员 ×
+递归簇 ⇒ 96 个成员的按值路径数 > 100 万。
+
+C 之后同一个 `db`：
+
+```
+brand "Db"（shape = unknown，ref = true）        ← 内存里 1 个节点
+名字表（按需解析，全进程共享）：
+  "Db"      → { user: ref "User", repo: ref "Repo", issue: ref "Issue" }
+  "User"    → { login: string, repos: arr(ref "Repo"), authored: arr(ref "Issue") }
+  "Repo"    → { name: string, owner: ref "User", issues: arr(ref "Issue") }
+  "Issue"   → { title: string, author: ref "User", repo: ref "Repo", comments: arr(ref "Comment") }
+  "Comment" → { body: string, author: ref "User", issue: ref "Issue" }
+结构键：`b:"Db"`（6 字节）——成员面不进键
+```
+
+读 `db.user.login` 时才解析 `"User"` 一次；再读 `db.issue.author.login` 走同一份。
 
 *现状 2：结构键对 brand 递归展开，且 `seen` 是路径栈*
 
