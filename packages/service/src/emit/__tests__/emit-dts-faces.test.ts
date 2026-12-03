@@ -1250,9 +1250,9 @@ describe("—— dts 槽位可选性", () => {
 const objOf = (slots: Record<string, { value: Abs; optional?: boolean }>): Abs =>
   abs({ k: "obj", slots }, undefined, undefined, "exact");
 
-/** tsc --noEmit --strict 实测（产物面必须真能编译；本块沿用既有 skipLibCheck 口径） */
-const tscNoEmitSkipLib = (files: Record<string, string>) =>
-  tscNoEmit(files, { skipLibCheck: true });
+/** tsc --noEmit --strict 实测（产物面必须真能编译；**不得** skipLibCheck：`.d.ts` 根会被整份跳过） */
+const tscNoEmitChecked = (files: Record<string, string>) =>
+  tscNoEmit(files, { skipLibCheck: false });
 
 describe("— dts 槽位可选性", () => {
   it("optional 槽渲染成 TS 可选属性 `k?: T`（不再是 `k: T | undefined`）；负控制：必填槽仍是必填（不误伤 `k: T`）；两层嵌套的 optional 槽同样带 `?`（任意深度成立）；消费方省略可选键不再吃 TS2345 / TS2741（改前：键被声明为必需）；负控制：必填键缺失仍报 TS2345（可选性投影不得放宽必填键）", () => {
@@ -1272,7 +1272,7 @@ describe("— dts 槽位可选性", () => {
   }
   {
     const dts = "export declare function f(o: { id?: number }): number;\n";
-    const check = tscNoEmitSkipLib({
+    const check = tscNoEmitChecked({
       "mod.d.ts": dts,
       // 契约 / zod / standard / check 四个面都放行 `{ o: {} }`
       "use.ts": 'import { f } from "./mod.js";\nexport const r = f({});\n',
@@ -1281,7 +1281,7 @@ describe("— dts 槽位可选性", () => {
   }
   {
     const dts = "export declare function f(o: { id: number }): number;\n";
-    const check = tscNoEmitSkipLib({
+    const check = tscNoEmitChecked({
       "mod.d.ts": dts,
       "use.ts": 'import { f } from "./mod.js";\nexport const r = f({});\n',
     });
