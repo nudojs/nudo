@@ -25,7 +25,7 @@
 |---|---|---|
 | Phase 0 · 构造 × 面矩阵 | `scripts/face-matrix.ts`（42 个构造 × 4 面：`check` 签名 / dts 文本 / 产物自编译 / 消费方编译；`expectDts` 取自 tsc `--declaration` oracle）+ `docs/reports/face-matrix-baseline.json` 迁移棘轮 + `pnpm run face:matrix` 进 CI（`ts_changed` 时）。新增失败即红；基线缩小需显式 `--update`。 | 已交付 |
 | Phase 1 · 注解 AST（语法 → Abs 单点） | 节点折叠是所有类型注解输入的**唯一映射**：源码 AST 注解直接折叠；文本型输入（外部契约文本 / dts 注解原文 / 导入类型表 / 值类型表）先解析成类型节点再走同一个折叠器（正则文本解析器已删；文本 / 节点 parity 钉「文本入口 ≡ 节点入口」）。展开有界（深度 32 / 递归 8 层 / 单声明 128 节点 / 单次映射 32768 节点），截断处是显式 `any` 并以 `nudo:type-expansion-truncated`（info）上屏。`TSType` 种类穷尽（`never` 编译门，未支持种类返回 `undefined`）；一个同文件注解环境工厂 + 一个导入类型扫描器。 | 已交付；**残余 §2.1** |
-| Phase 2 · 公共类型决议 | 返回位：有声明注解即发布声明（与 tsc `--declaration` 同答案）；不可解析的类型名落 `nudo:dropped-type-annotation` 台账并回落观测；声明与观测冲突只落信息性 `nudo:return-annotation-mismatch`，不改发布类型；dts 与 guard / standard / zod 共用同一判据；删除 `declarationMorePrecise` 白名单与 `declaredWins`。 | 已交付；**残余 §2.2** |
+| Phase 2 · 公共类型决议 | 返回位：有声明注解即发布声明（与 tsc `--declaration` 同答案）；不可解析的类型名落 `nudo:dropped-type-annotation` 台账并回落观测；声明与观测冲突只落信息性 `nudo:return-annotation-mismatch`，不改发布类型；dts 与 guard / standard / zod 共用同一判据；删除 `declarationMorePrecise` 白名单与 `declaredWins`。 | 已交付 |
 | Phase 3 · 单一模块/成员面 | `SemanticIndex` 是入口面与符号面的单一事实源：`entries`（名字）与 `entryInfos`（节点 / 语句 / 13 种入口形态 + 结构化 `exported`），另有声明序 / 作用域链 / 出现位 / 导出说明符。check 入口表、service 分析面的函数普查、CJS 对象导出成员派发、dts 导出槽 / 类成员 / namespace 成员、LSP 模块符号表（定义 / 引用 / 文档符号）均只读索引事实。旧普查 `listTopFunctions` / `listClassEntryNames`、形态标签表 `SUPPLEMENTARY_ENTRY_FORMS` 与 LSP 自带的作用域遍历已删。 | 已交付；**残余 §2.3** |
 | Phase 4 · 门禁（防复发） | `face:matrix` + `lint:hygiene` 孪生规则（第二份类型解析 / 说明符扫描 / 键在场谓词 / 类型渲染 / 注解环境拼装 / 导入类型扫描即红）+ fs-input 清单；迁移期开关、影子双读与缓存键的 `face=` 维度全部删除。 | 已交付 |
 
@@ -45,67 +45,67 @@
   DAG 上等于路径数。harvester 三处已各有护栏（有界摘要 / 路径数预算 + 对象身份），引擎侧的
   `sumDedupeKey` 没有，目前靠「进入引擎的类型按值有界」间接保证。DAG 感知的按键身份 memo
   需单独评估：`abs-key.ts` 记有缓存路线的冷启动回归（13.3 s → 21.6 s），不得回退到那条路。
+  那条告诫针对的是 `termKey` 的 WeakMap 缓存，不是 shape 键。收割 brand 这一类（唯一有实测
+  样本的）由 §2.2 的 C1 收口——键按身份，不加缓存。
 
-### 2.2 声明返回
+### 2.2 harvester 按值展开（外部契约 → Abs；不属于本计划的三条边界）
 
-**换个说法（2026-12-03 补；回答「本质是什么、要我决策什么」）**
+> 原挂在 Phase 2「声明返回」名下。本节与声明返回的决议逻辑无关：它挡住的是声明返回的
+> 夹具 `packages/service/src/emit/__tests__/dts-tsc.ts`——OOM 让这个文件连分析都跑不完，
+> 表现为「没有结论」，修掉之后才看得到真正的声明返回差异。Phase 2 已无残余；本节比照
+> §2.4 的先例挂在这里，§0 的非目标（不改 Abs 形状）对它不适用。
 
-- **现象**：只对一个仓库内文件（`packages/service/src/emit/__tests__/dts-tsc.ts`）跑
-  `nudo check` / `export --format dts`，内存涨到 6.7 GB 被系统杀掉（rc 134）；把那一行
-  `import ts from "typescript"` 换成 `import type` 就 1.4 s 正常。
-- **本质（一句话）**：引擎把「用到的库的类型」**整棵按值**搬进内存，而 `typescript` 的
-  类型图在递归簇里**路径数逐层相乘** ⇒ 同一批对象被复制成 180 万份；下游任何「按值走
-  一遍」的步骤（缓存键 / 写盘序列化 / sum 去重）都会在这张图上爆掉。**不是**声明返回的
-  决议逻辑写错。
-- **第二层（叠加项，与上一条互相独立）**：该文件还 import 了仓库内的测试脚手架，脚手架
-  `import { afterAll } from "vitest"` ⇒ 引擎顺着 import 链把 vitest 的发行包 JS 也拿来
-  求值（8501 行 / 转译体 1.35 MB），再加约 15 s / 2 GB，并因一个未解析绑定报**假**
-  「模块抛异常（`self is not defined`）」。
-- **为什么之前像「声明返回的 bug」**：这个文件本身就是声明返回（dts 面）的夹具，OOM 让它
-  连分析都跑不完，表现为「这个文件没有结论」；修掉 OOM 之后才看得到真正的声明返回差异。
+**现象**（2026-12-03 复现）：只对 `dts-tsc.ts` 跑 `nudo check` / `export --format dts`，内存涨到
+6.7 GB 被系统杀掉（rc 134）；把 `import ts from "typescript"` 换成 `import type` 即 1.4 s。
+两层互相独立的根因，任一层都足以让整个文件分析失败。
 
-**待决策（第 1 层止血 = 给「按值展开」加预算，超限把该实例折成不透明）**
+**待决策**（其余已定向）：
 
-| # | 决策 | 选项 | 后果 |
-|---|---|---|---|
-| 1 | 预算值 | 8192 / 32768 / 其他 | 8192 ⇒ 277 个接口实例变不透明（含 `Identifier` / `Expression` 等 AST 节点接口）；32768 ⇒ 205 个。越大越精确、越慢 |
-| 2 | 预算进不进 `harvestCacheKey` | 进 / 不进 | 不进 ⇒ 旧的无预算缓存条目被复用，预算在二次运行里静默失效 |
-| 3 | 超大 env 是否落盘 | 落 / 不落 | 8192 下约 44 MB 的缓存条目 |
-| 4 | 降级是否要独立诊断码 | 要 / 不要 | 用户能否看到「这些类型被降级成不透明」 |
+1. C1 的磁盘层：名字表超过多大跳过落盘。
+2. 第 2 层：harvest 与发行包 JS 求值的优先级 / 成本门。
 
-> 2026-12-03 定向：**直接走方案 C（见下）**。上表四项在 C 落地后作废（不再需要预算），
-> 仅保留作 C 迁移期的临时止血选项。
+**第 1 层 · 收割产物在键 / 序列化消费点上按路径展开（主体）**
 
-第 2 层另有两条待定点（与预算无关）：仓库模块里的**裸包 import 要不要跟进到
-`node_modules` 发行包 JS**；**推测臂内的原生 ReferenceError 该不该算「程序自身抛」**。
-
-**方案 C（已定向）：按名引用 + 惰性成员**
-
-*现状 1：收割时把成员面按值焊进 shape*
+*本质*：`instanceFor` 把接口的全部成员按值物化进 brand 内层（`harvest-dts.ts:205` `absBrand`、
+终值出口 `:2247`），递归只被「当前展开栈」切断（`absBrandOpen`，`:1868`）。收割面用
+`instanceCache` 让同一接口在多处共享同一个 Abs 对象 ⇒ **内存里是 DAG，爆的不是内存**；爆的是
+下游「按值走一遍」的键与序列化：
 
 ```ts
-// packages/harvester/src/harvest-dts.ts:205
-function absBrand(name: string, properties: Record<string, Abs>): Abs {
-  return absExact({ k: "brand", name, shape: absObj(properties) });
-}
+// packages/core/src/algebra/key/abs-key.ts:136 —— brand 递归展开内层
+case "brand":
+  return `b:${JSON.stringify(s.name)}(${absKey(s.shape, seen, rename)})${ctor}${tv}`;
+// :380 —— finally 里 delete ⇒ 断环但不 de-dup：共享 DAG 按路径重复展开
+if (seen.has(a)) return "cycle";
+seen.add(a);
+try { /* … */ } finally { seen.delete(a); }
 ```
 
-`instanceFor` 出口（`:2248`）把接口的全部成员 `materialize` 进 `properties`，每个成员
-再经 `mapType` 递归展开；递归只被「当前展开栈」切断（`absBrandOpen`）。
+已测的爆点三处：① `instanceFor` 的泛型实例缓存键（**已修**，§2.5）；② `absToHarvestSig`
+磁盘缓存序列化（按值、不保共享，65 s 处 OOM）；③ 引擎侧 `makeSum` → `sumDedupeKey` →
+`absShapeKey`（关掉磁盘层后采样 94% 在此，500 s / 5.7 GB 未完成）。`emitEnvModule` 的 `emitAbs`
+（`harvest-dts.ts:3541`）同为按值发射，未测。
 
-*用户可见的例子（实测，2026-12-03）*：一份 6 行的 `.d.ts`：
+*最小例子*（实测 2026-12-03：`harvestDts` + `absShapeKey`；访问次数 = 路径栈 DFS，断环、不
+de-dup）：
 
 ```ts
-// demo.d.ts
+// demo.d.ts —— ORM 簇（含环）
 export interface Db { user: User; repo: Repo; issue: Issue; }
 export interface User { login: string; repos: Repo[]; authored: Issue[]; }
 export interface Repo { name: string; owner: User; issues: Issue[]; }
 export interface Issue { title: string; author: User; repo: Repo; comments: Comment[]; }
 export interface Comment { body: string; author: User; issue: Issue; }
 export declare const db: Db;
+
+// dia<N>.d.ts —— 菱形链（N=8 为例）：L0..L(N-1) 每层两槽指向下一层，叶子一槽
+export interface L0 { a: L1; b: L1; }
+// …
+export interface L8 { v: string; }
+export declare const root: L0;
 ```
 
-收割出的 `db`（`brand` 的内层是成员表，成员又是 `brand`）：
+收割出的 `db`——同一批接口被多条路径引用：
 
 ```
 brand "Db"
@@ -114,148 +114,182 @@ brand "Db"
    │          ├─ login: string
    │          ├─ repos:    arr → brand "Repo" …
    │          └─ authored: arr → brand "Issue" …
-   ├─ repo  → brand "Repo" …      ← 同一批接口被多条路径引用
+   ├─ repo  → brand "Repo" …
    └─ issue → brand "Issue" …
 ```
 
-**`Abs` 对象本身是共享的**（`instanceCache` 命中）；爆炸的是「按值走一遍」：结构键
-的 `seen` 只断环、不 de-dup ⇒ 每个接口沿**每条引用路径**各展开一次。实测
-（`harvestDts` + `absShapeKey`）：
-
-| 例子 | 接口数 | 内存里不同 Abs | 按值访问次数 | 根 key 长度 |
+| 例子 | 接口数 | 不同 Abs（按身份） | 按值访问次数 | 根键长 |
 |---|---|---|---|---|
-| 上面的 ORM 簇（含环） | 4 | 28 | 79 | 993 |
-| 菱形链 `L0..L8`（每层两槽共享） | 9 | 19 | 1,278 | 14,563 |
-| 菱形链 `L0..L12` | 13 | 27 | 20,478 | 240,611 |
-| 菱形链 `L0..L16` | 17 | 35 | 327,678 | 3,865,571 |
+| ORM 簇 | 5 | 28 | 79 | 993 |
+| 菱形链 N=8 | 9 | 19 | 1,278 | 12,010 |
+| 菱形链 N=12 | 13 | 27 | 20,478 | 199,658 |
+| 菱形链 N=16 | 17 | 35 | 327,678 | 3,210,218 |
 
-最后一行：17 个接口、35 个对象，键长 3.8 MB（每加一层翻倍；27 层即
-`RangeError: Invalid string length`）。`typescript` 的图把这个数放大到 3794 个成员 ×
-递归簇 ⇒ 96 个成员的按值路径数 > 100 万。
+菱形链每加 4 层键长约 ×16（Bug 213 记的「27 层两槽共享 ⇒ `RangeError: Invalid string
+length`」未按本夹具复核）。ORM 簇里 `User` 一个名就有 4 个 brand 对象：物化态与递归切断
+新造的 open 态并存，同名不同形。
 
-C 之后同一个 `db`：
+*真实输入*（`harvestPackage("typescript")`，同日）：
+
+| 量 | 值 | 说明 |
+|---|---|---|
+| 收割 | 2.5 s；按身份 1,808,109 个 Abs | 是分配数，不是路径数：其中 prim 对象 366,842 个；递归切断每次新造一个 open brand |
+| `ts` 命名空间 | 直接成员 557；含嵌套命名空间 1,897 | `globals.ts` 与 `globals.default` 是同一张表，不相加 |
+| 按值路径数 > 100 万 | 41 / 557（直接成员） | |
+| 同名两态并存的接口名 | 41 个，全部非泛型 | `SourceFile` 28,889 个对象、`Node` 4,270 个 |
+| brand 当叶子后的按值访问 | 单成员最大 394；557 个成员合计 4,700 | 不下钻 brand ⇒ 键不再随路径增长 |
+
+*定向（2026-12-03）：按名去根因——brand 的键只记身份，成员面不进键。* 落地顺序：
+**C1（键）→ 判别实验 → C2（惰性成员，条件立项）**。
+
+出口预算（原方案 B：`instanceFor` 出口按路径数加预算、超限折 `absBrandOpen`）不再是独立方案。
+原型能把同一文件从 OOM 降到 1.9 s / 0.33 GB，但预算 8192 / 32768 下分别有 277 / 205 个接口
+实例变不透明（含 `Identifier` / `Expression` 等 AST 节点接口），根因仍在。仅当 C1 之后仍有
+残余爆点、且对应消费点的修复排期靠后时，再决定是否用它临时止血。
+
+**C1 · brand 键按身份**（内存表示不变：成员面照常物化，值图仍有限）
+
+1. *形状*（`core/src/algebra/abs.ts:109`）加两个可选字段，只有收割产物带：
+   ```ts
+   | { k: "brand"; name: string; shape: Abs; ctor?: true; tv?: number; qid?: string; args?: Abs[] }
+   ```
+   - `name` 不动：它是展示名（`shapeToStringB`）、名义 `leq` 的比较键（`leq.ts:442`）、内建 /
+     类值的匹配键（`member.ts` 的 `classNameOfValue(o) === o.shape.name`、`builtinOwnerOf`），
+     限定名不得塞进去。`tv` 是 Date 的时间值，与类型实参无关。
+   - `qid` = 包 + 命名空间链 + 声明名（收割侧 `qualifiedName`，**待新增**）。同一收割上下文里
+     `qid` + `args` 相同即同一实例（`instanceCache` 保证）。
+   - `args` = 类型实参，**必须结构化**。泛型返回 `f<T>(…): Box<T>` 的 α 替换靠 `substAbs` 走进
+     成员面：实测 `wrap<T>(x: T): Box<T>` 的 `value` 槽是 `var T`，`substAbs(T→number)` 后是
+     `prim number`。实参只编码进名字串 ⇒ 替换断在 brand 边界 ⇒ 读回未绑定 α（Bug 813 的 L2
+     假红）。
+2. *收割出口*（`harvest-dts.ts` `instanceFor`）：只有终值出口（`:2247`）挂 `qid` + `args`
+   （= `effective`）。递归守卫出口（`:2155`）保持 open 态、不挂——open 态与物化态必须不同键，
+   否则 `makeSum` 去重会把 open 态并进物化态（或反之）。调用点 `:2634`
+   （`slotsOfAbs(instanceFor(…))`）、`:1418`（实例面进导出表）、`:1353`（`declare class` 的
+   实例面）直接消费成员，行为不变。
+3. *键*（`abs-key.ts:136`；`confDigest` 同口径）：
+   ```ts
+   case "brand": {
+     const ctor = s.ctor ? ";ctor" : "";
+     const tv = s.tv === undefined ? "" : `;tv:${s.tv}`;
+     if (s.qid !== undefined) {
+       const args = (s.args ?? []).map((a) => absKey(a, seen, rename)).join(",");
+       return `b:${JSON.stringify(s.qid)}<${args}>${ctor}${tv}`;
+     }
+     return `b:${JSON.stringify(s.name)}(${absKey(s.shape, seen, rename)})${ctor}${tv}`; // 用户类 / 内建 brand 不变
+   }
+   ```
+4. *搬运*：`args` 是 Abs 字段，逐 kind 显式重建 brand 的位置要显式带上它——`substAbsInner`
+   （`hof.ts`）、`snapshotAbs`（`hof.ts:36`）、`dts-widen.ts:157`、`harvestSigToAbs`
+   （`harvest-json.ts:421`）。深拷贝 `copyWithMemo`（`exec/runtime/containers/obj.ts:408`）用
+   `{ ...s }` 展开 shape，自动携带，`args` 元素按引用共享。漏一处 ⇒ 那条路径上的副本退回
+   结构键，爆炸在副本上重现。
+5. *派生 brand 不带 `qid`*（健全性前提）：内层被改写的 brand 不得与原型同键，否则 `makeSum`
+   去重会把「写了 `foo` 的 `SourceFile`」并回 `SourceFile`。现有写路径都是显式构造
+   `{ k: "brand", name, shape: inner }`（`$set` `member.ts:2345`、`$del` `members.ts:1653`、
+   访问器安装 `descriptor.ts:1026`、类嫁接 `super.ts:89`），自动满足；新增的 brand 重建点必须
+   沿用。已知残余：对大收割类型值的写产生的派生 brand 仍走结构键（与现状相同，未修）。
+6. *磁盘层*：`absToHarvestSig` 的 brand 分支对带 `qid` 的 brand 改写引用
+   （`{ k: "brand-ref", qid, args }`）+ 名字表（每个 `qid` + `args` 键落一层成员），ABI bump；
+   `emitAbs` 同理。规模线性但不小：`typescript` 实测 92,845 个 brand 实例 / 1,734,416 个成员槽，
+   几乎等于整张图 ⇒ 待决策 1。
+
+*C1 的依据与边界*
+
+- 三个已测爆点都是键 / 序列化消费点；brand 当叶子后 `ts` 直接成员的最大按值访问是 394。
+- **未实测**：C1 是否覆盖全部按值消费点。B 原型是把大实例折成叶子后才跑通的；C1 下这些实例
+  仍完整物化，非键类的按值遍历器若存在仍会爆。
+- **判别实验（C 的第 0 步，上面第 1–3 项就是它的最小补丁）**：对 `dts-tsc.ts` 跑
+  `nudo check`。跑完 ⇒ C1 落地、C2 不立项；仍爆 ⇒ 采样定位到具体消费点，由该点决定是单点加
+  身份 memo 还是走 C2。
+- §2.1 引的「缓存路线冷启动 13.3 s → 21.6 s」不适用于此：`abs-key.ts:50-52` 那条针对的是
+  `termKey` 的 WeakMap 缓存，C1 不加缓存。
+
+**C2 · 惰性成员**（条件立项：仅当判别实验显示 C1 之后仍有非键类爆点）
+
+成员面不进内存，brand 只记身份，首次读取时解析一层。`qid` / `args` 与键沿用 C1（ref 与否同
+键）。收割出口改为登记构建器（`buildInterfaceMembers` **待抽取**——成员构建循环现在内联在
+`instanceFor` 里）：
+
+```ts
+// core：brand-ref.ts（新）
+export function brandRef(qid: string, args: Abs[], build: (args: Abs[]) => Record<string, Abs>): Abs;
+// 读：首次需要成员时解析一层，结果按 (qid, args) 共享
+const inner = o.shape.ref ? resolveBrandRef(o.shape) : o.shape.shape;
+```
+
+同一个 `db`：
 
 ```
-brand "Db"（shape = unknown，ref = true）        ← 内存里 1 个节点
-名字表（按需解析，全进程共享）：
+brand "Db"（ref，内层待解析）                      ← 内存里 1 个节点
+名字表（按需解析）：
   "Db"      → { user: ref "User", repo: ref "Repo", issue: ref "Issue" }
   "User"    → { login: string, repos: arr(ref "Repo"), authored: arr(ref "Issue") }
   "Repo"    → { name: string, owner: ref "User", issues: arr(ref "Issue") }
   "Issue"   → { title: string, author: ref "User", repo: ref "Repo", comments: arr(ref "Comment") }
   "Comment" → { body: string, author: ref "User", issue: ref "Issue" }
-结构键：`b:"Db"`（6 字节）——成员面不进键
 ```
 
-读 `db.user.login` 时才解析 `"User"` 一次；再读 `db.issue.author.login` 走同一份。
+读 `db.user.login` 时解析 `User` 一次；再读 `db.issue.author.login` 走同一份。
 
-*现状 2：结构键对 brand 递归展开，且 `seen` 是路径栈*
+立项前必须补齐的五项——缺任何一项都会引入静默降级或精度回退：
 
-```ts
-// packages/core/src/algebra/key/abs-key.ts:136
-case "brand":
-  return `b:${JSON.stringify(s.name)}(${absKey(s.shape, seen, rename)})${ctor}${tv}`;
-```
+1. *读点收口*。core 非测试源码有 116 处直接读 `.shape.shape`（45 个文件）；原草图指定的读点
+   `exec/runtime/containers/member.ts:1259` `getRegisteredBrandMember`（模块私有）所在的 brand
+   读链上就有 6 处（`:1203 / 1266 / 1299 / 1347 / 1417 / 1897`）。`ref` 的内层是 `unknown`，这些点
+   会静默降级，违反 §0 的「不再静默变 `unknown`」。涉及：写（`member.ts:2345`、
+   `members.ts:1653`、`arr-index.ts:422`）、成员性（`members.ts:396`）、枚举与展开
+   （`spread-rest.ts:70`、`object/methods.ts:1403`）、解包循环（`builtins/shared.ts:25`
+   `peelBrand`、`collections.ts:721/887`、`scan/path-projection.ts:21`）、赋值（`leq.ts:300`：
+   目标 obj ⊑ 源 brand 要求内层是 obj，否则直接 `fail`）、env 合并（`env-loader.ts:710`：两个
+   ref 合出无 ref 的 brand，成员全丢）。要么逐点改走单一解析入口，要么首次触达即物化且此后
+   不再变回。
+2. *值图从有限变无限*。今天的递归切断保证收割值是有限图（`absBrandOpen` 注释，
+   `harvest-dts.ts:1868`）；C2 之后只带路径栈断环的枚举类消费者（JSON 视图、dts 面、
+   guard / zod 生成、LSP 补全）不再有终止保证 ⇒ 需要护栏清单 + 验收用例。构建器键含实参，而
+   递归守卫按名切断（`instanceFor` `:2150-2155`，`cacheKey` 不含实参）⇒
+   `interface A<T> { next: A<A<T>> }` 每次解析都产生新键，需要名字级终止条件。
+3. *精度面整体移动*。`typescript.d.ts` 的 41 个同名两态接口在 C2 之后全部可解析 ⇒ 依赖收割
+   类型的产品面精度整体上移。要安排一次全量基线复核（examples / oss 语料 / LSP），不能当
+   局部修复验收。
+4. *注册表生命周期与磁盘路径*。「全进程共享」不成立：构建器闭包捕获 `ctx`（整份 d.ts 的 TS
+   AST），进程级 Map 在 LSP 里按包 × 版本常驻，同包不同 `knobs` / `maxFiles` 的两次收割会
+   串台，`clearHarvestCache` 也不清它 ⇒ 注册表挂 `HarvestedEnv` 的生命周期。磁盘路径没有
+   `ctx`，惰性只能做到「每个名字一层」，规模同 C1 第 6 项；实参指纹若沿用 `absFingerprint`
+   给大实参的对象身份号（`#obj<n>`，进程内）则不可序列化 ⇒ 需要跨进程稳定的实参键。
+5. *语义*。缺键读与 `absBrandOpen` 同口径 unknown（不得折 exact undefined，否则 L2 假红）；
+   键集面（`Object.keys` / `in` / spread）解析这一层、不递归；无名的结构类型（匿名对象字面量、
+   联合、映射类型实例）仍按值——`typescript` 上实测体量小（见上表）；名字解析不到（名字表
+   缺项、注册表已清）必须落 `degraded`，不得静默成空对象。
 
-```ts
-// abs-key.ts:380 —— finally 里 delete ⇒ 断环但不 de-dup：共享 DAG 按路径重复展开
-if (seen.has(a)) return "cycle";
-seen.add(a);
-try { /* … */ } finally { seen.delete(a); }
-```
+C2 的收益是根除「未来新增的按值遍历器」这一类漏网点（Bug 213 之后已是第三次），并让收割端
+不再预建 180 万个对象；代价是上面五项。C1 不动读路径、不改值图。
 
-⇒ 180 万 Abs / `ts` 命名空间 96 个成员按值路径数 > 100 万。三个按值消费点（写盘
-`absToHarvestSig`、`makeSum` 去重、实例缓存键）任一处都会在这张图上爆。
+**第 2 层 · 模块图跟着测试脚手架进 `vitest` 的发行包**（叠加项）
 
-*C 之后：形状只记名，成员在首次读取时解析*
+`dts-tsc.ts` import `src/__tests__/tmp-project.ts`，后者 `import { afterAll } from "vitest"`
+⇒ 引擎跟进 `vitest/dist/chunks/index.*.js`（8501 行，转译体 1.35 MB）并在顶层求值：在第 1 层
+之上另加约 15 s / 2 GB，并报**假** `nudo:module-throw`（`self is not defined`）。
 
-```ts
-// core：brand 形状加 ref 标记——成员面不在 shape 里，按名登记（目标形态）
-| { k: "brand"; name: string; shape: Abs; ref?: true; ctor?: true; tv?: number }
-```
+- *跟进裸包不是待定点*。Bug 240 / A3 已决定裸包成边、有可执行入口就走求值而不是 harvest
+  stub（`analyzer-module-load.ts:124`、`resolve-npm.ts:489`）。要定的是**优先级 / 成本门**
+  （待决策 2）：包有可收割的 `.d.ts` 时类型走 harvest、发行包 JS 只对纯 JS 包求值，或按
+  体积 / 顶层副作用设门。
+- *假 `module-throw` 是建模缺口，不是决策*。该 chunk 的 `import { a as commonjsGlobal }` 绑定
+  未解析 ⇒ `typeof commonjsGlobal !== "undefined"` 判成 maybe ⇒ fork 进
+  `globalObject = self` 臂（`index.CZzC1gGg.js:6 / 2511 / 2519`）⇒ 推测臂里自由标识符的原生
+  ReferenceError 被记成程序自身抛。处置方向：推测臂内的未绑定自由标识符 ⇒ 该臂结果
+  unknown，不记抛。`commonjsGlobal` 在兄弟 chunk 有导出（`index.D0heQG4v.js:1318`），
+  「未解析」的原因未证实 ⇒ 先补 6 行夹具，把「别名导入解析失败」与「整块加载失败」分开。
 
-```ts
-// core：brand-ref.ts（新）——名字 = 包 + 命名空间链 + 类型实参键
-const builders = new Map<string, () => Record<string, Abs>>();
-export function brandRef(name: string, build: () => Record<string, Abs>): Abs {
-  return absExact({ k: "brand", name, shape: absUnknown(), ref: true });
-}
-```
+**OOM 让开之后暴露的两条引擎缺口**（不在本计划三条边界内）
 
-```ts
-// 读：member.ts::getRegisteredBrandMember —— 首次需要成员时解析一次，全进程共享
-const inner = o.shape.ref ? resolveBrandRef(o.shape.name) : o.shape.shape;
-```
-
-```ts
-// 键：名字 + 类型实参已是完整身份，成员面不进键
-case "brand":
-  if (s.ref) return `b:${JSON.stringify(s.name)}${tvKey(s)}`;
-  return `b:${JSON.stringify(s.name)}(${absKey(s.shape, seen, rename)})${ctor}${tv}`;
-```
-
-```ts
-// 收割侧只换出口一行：不再 mapType 全部成员，登记按需构建器
-return brandRef(qualifiedName(key, refNs, effective), () =>
-  buildInterfaceMembers(ctx, decls, effective, refNs));
-```
-
-*语义必须保持*
-
-- 缺键读：解析后槽缺失 ⇒ 与 `absBrandOpen` 同口径 **unknown**（不得折 exact
-  undefined，否则 L2 假红）。
-- 泛型实参进名字 / 表键：`Box<number>` 与 `Box<string>` 是两条构建器键。
-- 键集面（`Object.keys` / `in` / spread）需要键集 ⇒ 解析**这一层**，不递归。
-- 无名字的结构类型（匿名对象字面量、联合、映射类型实例）仍按值——体量小；或分配合成
-  限定名。
-- 磁盘层（`absToHarvestSig`）改「名字表 + 引用」，ABI bump，旧缓存条目作废。
-
-*与预算方案（B）的关系*：B 在根因上加闸（超限折完全不透明），C 去根因（按名持有、
-用到才解析）⇒ C 严格更精确；代价是 C 要动 core 三处（形状 / 读 / 键）+ 磁盘 ABI，
-B 只动 harvester 出口。
-
-细节（含原型实测数字）见下。
-
-- **`dts-tsc.ts` 的分析输入在大类型上 OOM**（已复现，2026-12-03；原条目「仓库无夹具、
-  需补复现」）。`nudo check` / `export --format dts` 对
-  `packages/service/src/emit/__tests__/dts-tsc.ts` 在 6.7 GB / 300 s 处 OOM（rc 134）。
-  与声明返回的决议逻辑无关：是两层互相独立的根因，任一层都足以让整个文件分析失败。
-
-  1. **harvester 的输出按值大小无界**（主体）。该文件 `import ts from "typescript"`，裸包
-     自动 harvest 走 `typescript.d.ts`（588 KB；换成 `import type` 即 1.4 s 正常）。接口实例把
-     被引用的实例**整体按值嵌入**，递归簇（`server.Project ⇄ ProjectService ⇄ ScriptInfo`、
-     AST `Node` 家族）的路径数逐层相乘：`harvestPackage("typescript")` 产出 180 万个 Abs
-     对象（按身份计），`ts` 命名空间 3794 个成员里 96 个的按值路径数超过 100 万。下游三处
-     都按值 / 按路径展开：① `instanceFor` 的泛型实例缓存键（**已修**，见 §2.5）；
-     ② `absToHarvestSig` 的磁盘缓存序列化（按值、不保共享，65 s 处 OOM）；③ 引擎侧
-     `makeSum` → `sumDedupeKey` → `absShapeKey`（关掉磁盘层后采样 94% 在此，500 s / 5.7 GB
-     未完成）。
-     **原型验证（未落地）**：`instanceFor` 出口加按值路径数预算，超限折 `absBrandOpen` 并计入
-     `degraded`——只留 `typescript` import 的同一文件从 OOM 降到 **1.9 s / 0.33 GB**。代价：
-     预算 8192 时 277 个接口实例变不透明（含 `Identifier` / `Expression` 等 AST 节点接口），
-     32768 时 205 个。落地前要定四件事：预算值；预算进磁盘缓存键（`harvestCacheKey` 现在只
-     含 ABI / 包版本 / maxFiles / dtsHash，原型写出的缓存条目会被无预算的进程复用）；超大 env
-     是否落盘（预算 8192 下约 44 MB）；降级原因是否需要独立诊断码。结构性方案（未做）：嵌套
-     位置的大实例改为按名引用（brand + 名字表）、引擎侧惰性解析成员——直接使用的接口保持
-     完整，只切断簇内的按值相乘。
-  2. **模块图跟着测试脚手架进 `vitest` 的发行包**（叠加项）。该文件 import
-     `src/__tests__/tmp-project.ts`，后者 `import { afterAll } from "vitest"` ⇒ 引擎跟进
-     `vitest/dist/chunks/index.*.js`（8501 行，转译体 1.35 MB）并在顶层求值：在第 1 层的
-     原型之上另加约 15 s / 2 GB，并报**假** `nudo:module-throw`（`self is not defined`）。
-     该 chunk 的 `import { a as commonjsGlobal } from "./index.*.js"` 绑定未解析，
-     `typeof commonjsGlobal !== "undefined"` 判成 maybe ⇒ fork 进 `globalObject = self` 臂 ⇒
-     推测臂里自由标识符的原生 ReferenceError 被归成程序自身抛。两个待定点：仓库模块里的
-     裸包 import 要不要跟进到 `node_modules` 发行包 JS；推测臂内的原生 ReferenceError 是否
-     应折成「该臂条件下的建模抛」。
-
-  OOM 让开之后，这个文件还暴露出两条独立的引擎缺口（不在本计划三条边界内，备查）：
-
-  - `Object.keys / values / entries` 不看索引签名槽：`Object.entries({ [k]: v })`
-    （`k: string`）的值域丢成 `unknown`（下游 `content.endsWith(…)` 假
-    `nudo:entry-may-throw`，即 `tscNoEmitSingle` 那条）；与固定槽混写
-    （`{ fixed: "x", [k]: v }`）时值域被固定槽的值顶替（`[string, "x"][]`，错值）。
-    10 行即可复现，不涉及 harvester。
-  - harvested 包的类型不能作入口域：`import { type CompilerOptions } from "typescript"`
-    ⇒ `nudo:annotation-unresolved` 回落 `any`（默认导入 `ts.CompilerOptions` 同）。
+- `Object.keys / values / entries` 不看索引签名槽：`Object.entries({ [k]: v })`（`k: string`）的
+  值域丢成 `unknown`（下游 `content.endsWith(…)` 假 `nudo:entry-may-throw`，即 `tscNoEmitSingle`
+  那条）——台账 BUG-468。与固定槽混写（`{ fixed: "x", [k]: v }`）时值域被固定槽的值顶替
+  （`[string, "x"][]`，错值）——BUG-468 未覆盖，**未立项**。10 行即可复现，不涉及 harvester。
+- harvested 包的类型不能作入口域：`import { type CompilerOptions } from "typescript"` ⇒
+  `nudo:annotation-unresolved` 回落 `any`（默认导入 `ts.CompilerOptions` 同）——**未立项**。
 
 ### 2.3 入口 / 索引
 
