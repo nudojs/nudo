@@ -170,6 +170,7 @@ See also [Language Semantics — mock boundary](../concepts/semantics.md#mock-bo
 | <a id="barespectoabsmodules"></a>`bareSpecToAbsModules` | fn | 裸说明符 → Abs 导出表（走 harvest 缓存） | `bareSpecToAbsModules( spec: string, fromFile: string, ): AbsModuleExports \| undefined` |
 | <a id="clearharvestcache"></a>`clearHarvestCache` | fn | — | `clearHarvestCache(): void` |
 | <a id="clearnodeharvestcache"></a>`clearNodeHarvestCache` | fn | Clear the in-process @types/node harvest cache. | `clearNodeHarvestCache(): void` |
+| <a id="clearsubpathcache"></a>`clearSubpathCache` | fn | 会话缓存失效用：共享收割对象被就地写后，子路径导出表同样不得复用 | `clearSubpathCache(): void` |
 | <a id="collectbarepackages"></a>`collectBarePackages` | fn | — | `collectBarePackages(source: string): string[]` |
 | <a id="collectdtsfromentry"></a>`collectDtsFromEntry` | fn | 从入口 .d.ts 沿 reference path / 相对 import 做 BFS 收集。 | `collectDtsFromEntry(entry: string, maxFiles = 200): string[]` |
 | <a id="depscacheroot"></a>`depsCacheRoot` | fn | 依赖包层缓存根（跨项目）；off/0 关闭 | `depsCacheRoot(): string \| undefined` |
