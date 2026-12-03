@@ -70,6 +70,7 @@
 | `Readonly<数组 / 元组>` | **未支持** | `Readonly<{a:number}>` 映射，`Readonly<[number]>` / `Readonly<string[]>` 落到 `any` + `nudo:annotation-unresolved`。工具类型在数组侧是对象专用的；要支持得给 Abs 加只读数组维度，未做 |
 | arr 符号下标读的界内证明 | **口径**（2026-12-03） | `i ≥ 0` 与 `i < xs.length` 同时可证（Φ / 下标 pred 的事实，长度项与 `.length` 读同源 `lenTermOf`）时 `xs[i]` 取元素域，不再并入越界 undefined——与常量下标 `xs[0]`、TS 的 `number` 下标同口径。**不建模**：非整数下标（`i = 0.5` 原生读出 undefined）与稀疏洞；**仍报**：负下标（单守卫 `i < xs.length` 不收窄）。整数性要 Abs 加整数维度，未做。实现 `exec/runtime/containers/arr-index.ts` 的 `indexProvablyInBounds`；钉在 `check-guard-conjunction-185.test.ts` |
 | 未绑定的 `Iterable<T>` | **未支持** | 映射成 `{}`（`Iterable` 的迭代器面没有域可绑）。`for…of` 走的是 `Symbol.iterator` 能力探测，不走这个形状 |
+| `Object.keys / values / entries` 对计算键槽的投影 | **未修**（假红 / 错值） | 键家族只看固定槽表，不看索引签名槽。`Object.entries({ [k]: v })`（`k: string`，`v: string`）⇒ 值域丢成 `unknown`，下游 `content.endsWith(…)` 报假 `nudo:entry-may-throw`；与固定槽混写（`{ fixed: "x", [k]: v }`）⇒ `[string, "x"][]`，计算键槽的值被固定槽的值顶替（错值）。`Object.keys` 给开放 `string[]`、`Object.fromEntries` 产的同形对象正常。复现与定位见[根因根除计划 §2.2](./plans/2026-11-24-root-cause-eradication.md)（2026-12-03） |
 
 ---
 

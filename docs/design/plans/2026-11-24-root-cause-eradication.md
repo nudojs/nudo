@@ -39,10 +39,56 @@
   触顶**的形态：它把浅层传给嵌套声明。闭合需要按强连通分量给规范层数（引用图用
   `TsTypeRefs` + Tarjan），未做。
 - 宽的非递归声明域、`makeSum` 去重成本：**已接受**（见 §2.5）。
+- **结构键在共享 DAG 上按路径指数展开**（残余，2026-12-03，§2.2 顺带定位）：`absShapeKey`
+  不识别共享子图，`makeSum` 的去重键、harvester 的签名指纹与泛型实例缓存键都走它。已接受
+  的「`makeSum` 去重 O(K²)」只覆盖**成员数** K，不覆盖**单个成员的键成本**——后者在共享
+  DAG 上等于路径数。harvester 三处已各有护栏（有界摘要 / 路径数预算 + 对象身份），引擎侧的
+  `sumDedupeKey` 没有，目前靠「进入引擎的类型按值有界」间接保证。DAG 感知的按键身份 memo
+  需单独评估：`abs-key.ts` 记有缓存路线的冷启动回归（13.3 s → 21.6 s），不得回退到那条路。
 
 ### 2.2 声明返回
 
-- **`dts-tsc.ts` 的分析输入在大类型上 OOM**：仓库无夹具、台账无条目，需补复现。
+- **`dts-tsc.ts` 的分析输入在大类型上 OOM**（已复现，2026-12-03；原条目「仓库无夹具、
+  需补复现」）。`nudo check` / `export --format dts` 对
+  `packages/service/src/emit/__tests__/dts-tsc.ts` 在 6.7 GB / 300 s 处 OOM（rc 134）。
+  与声明返回的决议逻辑无关：是两层互相独立的根因，任一层都足以让整个文件分析失败。
+
+  1. **harvester 的输出按值大小无界**（主体）。该文件 `import ts from "typescript"`，裸包
+     自动 harvest 走 `typescript.d.ts`（588 KB；换成 `import type` 即 1.4 s 正常）。接口实例把
+     被引用的实例**整体按值嵌入**，递归簇（`server.Project ⇄ ProjectService ⇄ ScriptInfo`、
+     AST `Node` 家族）的路径数逐层相乘：`harvestPackage("typescript")` 产出 180 万个 Abs
+     对象（按身份计），`ts` 命名空间 3794 个成员里 96 个的按值路径数超过 100 万。下游三处
+     都按值 / 按路径展开：① `instanceFor` 的泛型实例缓存键（**已修**，见 §2.5）；
+     ② `absToHarvestSig` 的磁盘缓存序列化（按值、不保共享，65 s 处 OOM）；③ 引擎侧
+     `makeSum` → `sumDedupeKey` → `absShapeKey`（关掉磁盘层后采样 94% 在此，500 s / 5.7 GB
+     未完成）。
+     **原型验证（未落地）**：`instanceFor` 出口加按值路径数预算，超限折 `absBrandOpen` 并计入
+     `degraded`——只留 `typescript` import 的同一文件从 OOM 降到 **1.9 s / 0.33 GB**。代价：
+     预算 8192 时 277 个接口实例变不透明（含 `Identifier` / `Expression` 等 AST 节点接口），
+     32768 时 205 个。落地前要定四件事：预算值；预算进磁盘缓存键（`harvestCacheKey` 现在只
+     含 ABI / 包版本 / maxFiles / dtsHash，原型写出的缓存条目会被无预算的进程复用）；超大 env
+     是否落盘（预算 8192 下约 44 MB）；降级原因是否需要独立诊断码。结构性方案（未做）：嵌套
+     位置的大实例改为按名引用（brand + 名字表）、引擎侧惰性解析成员——直接使用的接口保持
+     完整，只切断簇内的按值相乘。
+  2. **模块图跟着测试脚手架进 `vitest` 的发行包**（叠加项）。该文件 import
+     `src/__tests__/tmp-project.ts`，后者 `import { afterAll } from "vitest"` ⇒ 引擎跟进
+     `vitest/dist/chunks/index.*.js`（8501 行，转译体 1.35 MB）并在顶层求值：在第 1 层的
+     原型之上另加约 15 s / 2 GB，并报**假** `nudo:module-throw`（`self is not defined`）。
+     该 chunk 的 `import { a as commonjsGlobal } from "./index.*.js"` 绑定未解析，
+     `typeof commonjsGlobal !== "undefined"` 判成 maybe ⇒ fork 进 `globalObject = self` 臂 ⇒
+     推测臂里自由标识符的原生 ReferenceError 被归成程序自身抛。两个待定点：仓库模块里的
+     裸包 import 要不要跟进到 `node_modules` 发行包 JS；推测臂内的原生 ReferenceError 是否
+     应折成「该臂条件下的建模抛」。
+
+  OOM 让开之后，这个文件还暴露出两条独立的引擎缺口（不在本计划三条边界内，备查）：
+
+  - `Object.keys / values / entries` 不看索引签名槽：`Object.entries({ [k]: v })`
+    （`k: string`）的值域丢成 `unknown`（下游 `content.endsWith(…)` 假
+    `nudo:entry-may-throw`，即 `tscNoEmitSingle` 那条）；与固定槽混写
+    （`{ fixed: "x", [k]: v }`）时值域被固定槽的值顶替（`[string, "x"][]`，错值）。
+    10 行即可复现，不涉及 harvester。
+  - harvested 包的类型不能作入口域：`import { type CompilerOptions } from "typescript"`
+    ⇒ `nudo:annotation-unresolved` 回落 `any`（默认导入 `ts.CompilerOptions` 同）。
 
 ### 2.3 入口 / 索引
 
@@ -57,9 +103,33 @@
 
 未闭环：
 
-- **定长元组 `for-of` 带 `break` 丢最后一轮**（`r` 得到 `number`，原生 `string`）：
-  RTR 切片报告、未动；原夹具不在盘上，三种重构写法（赋值后 break / 赋值在 break 前 /
-  break 在赋值前）均与原生一致，待补复现。
+- **抽象臂里的 `break` / `continue` 丢兄弟臂路径**（已复现，2026-12-03；原条目「定长元组
+  `for-of` 带 `break` 丢最后一轮」）。触发条件不是「定长」而是**元素域抽象**（`t:
+  [number, string]` / `string[]`）：`x === "a"` 不可判 ⇒ 进抽象臂。复现（引擎 → 原生）：
+
+  - `for (const x of t) { r = x; if (x === "a") break; }`（`t: [number, string]`）：
+    `number` → 恒 `string`；
+  - `if (x === "a") continue; r = x;`：`-1 #exact` → `number | string`；
+  - `let last = null; for (const x of xs) { if (!x) continue; last = x; }`（`xs: string[]`）：
+    `null #exact` → `string | null`；`export --format dts` 随之发布 `last<A1>(xs: A1[]): null`；
+  - `while` / 普通 `for` 同构同错。字面量元组（`[1, "a"]`）条件逐元素可判、不进抽象臂 ⇒
+    与原生一致——这就是先前三种重构「均一致」的原因。
+
+  根因（`exec/runtime/control.ts`）：`$fork` 抽象臂内抛的 `NudoLoopSignal`（`abstract =
+  true`）不被 `runForkArm` 接住，原样冒泡出 `$fork` ⇒ **兄弟臂（含隐式 else）没有跑**；
+  循环捕获点按确定的 break / continue 收口，只对增长槽位做 prim 域顶宽化（Bug 47/48 的
+  `markInterrupted`），兄弟臂路径上换类型的效应与其后的迭代都不可见。`return` 的同构缺口
+  已由 loopExits 侧信道收口，循环信号缺同一机制。
+
+  现状：`eval-loop-return-join.test.ts`「抽象臂 break / continue 的兄弟臂路径」以 `it.fails`
+  钉住（1 条鉴别力对照 + 7 条旗标，含 checkSource 签名面）。修复方案待决：
+
+  - **A · 打断即 unknown**：抽象臂打断循环时，循环内被赋值的槽一律宽化到 `unknown`。改动
+    小、sound，但精度回归（`r` 从 `number` 变 `unknown`；Bug 47/48 的钉要跟着改）。
+  - **B · 兄弟臂延续**：循环信号带臂出口态走侧信道；捕获点把 break 臂并入循环出口 join、
+    continue 臂并入下一轮迭代头，隐式 else 恢复为 thunk。涉及 `runForkArm` / `$fork` /
+    三种循环 runtime / 转译器 / `$switch` 同构，并要同步调整 Bug 47/48 与
+    `switch-mutator-arm-isolation` 里编码了「丢兄弟臂 + 宽化」的两条旧钉。多日引擎切片。
 
 ### 2.5 已关闭 / 已接受（2026-12-03 批次）
 
@@ -86,6 +156,7 @@
 | fork 臂深拷贝 | 已修 | `0f14d57c`（证据在 changeset） |
 | `algebra/leq.ts` 不带 loader 的 OOM | 已修 | `29c3515c` |
 | `globalThis.FLAG` 的 callee-sum 显示 | 已接受 | 与顶层孪生一致（既有 B 路径行为） |
+| harvester 泛型实例缓存键在共享 DAG 上指数展开（`typescript.d.ts` 收割 2 GB OOM） | 已修 | `.changeset/harvest-instance-key-bounded.md`；`harvest-dts.test.ts`「泛型实例化缓存键编码实参身份」（main 上 `RangeError: Invalid string length`）；`harvestPackage("typescript")` → 2.6 s / 117 MB。§2.2 第 1 层的序列化与引擎侧两处**未修** |
 
 
 ## 3. 验证配方
