@@ -187,7 +187,7 @@ const key = buildKey("docs", "readme");
 | <a id="harvest_node_default_max_files"></a>`HARVEST_NODE_DEFAULT_MAX_FILES` | const | IDE-startup budgets for @types/node harvest. | `const HARVEST_NODE_DEFAULT_MAX_FILES` |
 | <a id="harvest_node_default_max_ms"></a>`HARVEST_NODE_DEFAULT_MAX_MS` | const | — | `const HARVEST_NODE_DEFAULT_MAX_MS` |
 | <a id="harvestcachekey"></a>`harvestCacheKey` | fn | L2 键：pkg + version + knobs + dtsClosureHash（相对化；content-addressable） | `harvestCacheKey( pkg: string, meta: { dtsHash: string; maxFiles: number; pkgVersion?: string }, ): string` |
-| <a id="harvestdts"></a>`harvestDts` | fn | — | `harvestDts( files: string[], opts?: { maxFileBytes?: number; maxMs?: number }, ): HarvestedEnv` |
+| <a id="harvestdts"></a>`harvestDts` | fn | — | `harvestDts( files: string[], opts?: { maxFileBytes?: number; maxMs?: number; pkgName?: string }, ): HarvestedEnv` |
 | <a id="harvestedenv"></a>`HarvestedEnv` | type | Harvested env：Abs 原生（与 EnvDefinition 同形）。 | `HarvestedEnv = { globals: Record<string, Abs>; modules: Record<string, Record<string, Abs>>; stats: { files: number; symbols: number; ski...` |
 | <a id="harvestedvaluetoabs"></a>`harvestedValueToAbs` | fn | 单个 Abs 导出 → 可调用 mock（fn 槽按 relation α 替换，或返回声明返回类型） | `harvestedValueToAbs(a: Abs): Abs` |
 | <a id="harvestjson"></a>`HarvestJson` | type | — | `HarvestJson = { v: 1; pkg: string; pkgVersion?: string; knobs: { maxFiles: number; abi: string }; dtsHash: string; modules: Record<string...` |
