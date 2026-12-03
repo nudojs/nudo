@@ -605,7 +605,7 @@ function slots(a: Abs): Record<string, Abs> {
 }
 
 
-  it("不同类型实参 ⇒ 不同实例（改前 Box<number> 被折成 Box<string>）；同一类型实参 ⇒ 命中缓存（同一个实例对象）；实参个数相同、类型不同 ⇒ 不共缓存（个数相同也必须分开）；嵌套实参也按身份区分（Box<Box<string>> ≠ Box<Box<number>>）", () => {
+  it("不同类型实参 ⇒ 不同实例（改前 Box<number> 被折成 Box<string>）；同一类型实参 ⇒ 命中缓存（同一个实例对象）；实参个数相同、类型不同 ⇒ 不共缓存（个数相同也必须分开）；嵌套实参也按身份区分（Box<Box<string>> ≠ Box<Box<number>>）；共享 DAG 上的大类型实参有界完成，深处才分叉的两个实参不串型，同一实参命中缓存", () => {
   {
     const p = writeTemp(
       "box.d.ts",
@@ -659,6 +659,43 @@ function slots(a: Abs): Record<string, Abs> {
     expect(formatShape(innerA)).toBe("string");
     expect(formatShape(innerB)).toBe("number");
     expect(env.globals.a).not.toBe(env.globals.b);
+  }
+  {
+    // 共享 DAG（L26 → L25 ×2 → … 按路径 2^26 条）：缓存键必须**有界**完成。
+    // 改前 `absShapeKey` 按路径展开 ⇒ 键长指数增长 ⇒ RangeError / OOM。
+    const N = 27;
+    const gen = (prefix: string, leaf: string): string[] => {
+      const lines = [`export interface ${prefix}0 { ${leaf}: number; }`];
+      for (let i = 1; i < N; i++) {
+        lines.push(`export interface ${prefix}${i} { a: ${prefix}${i - 1}; b: ${prefix}${i - 1}; }`);
+      }
+      return lines;
+    };
+    const p = writeTemp(
+      "big-box.d.ts",
+      [
+        "export interface Box<T> { value: T }",
+        ...gen("L", "x"),
+        ...gen("M", "y"),
+        `export declare const p: Box<L${N - 1}>;`,
+        `export declare const q: Box<M${N - 1}>;`,
+        `export declare const r: Box<L${N - 1}>;`,
+      ].join("\n") + "\n",
+    );
+    const t0 = Date.now();
+    const env = harvestDts([p]);
+    expect(Date.now() - t0).toBeLessThan(10_000);
+    const brandName = (a: Abs): string => {
+      const s = a.shape;
+      return s.k === "brand" ? String((s as { name?: string }).name) : s.k;
+    };
+    // L / M 两个实参只在 26 层之下（x / y）才分叉：摘要式的键会把它们折成一个
+    // ⇒ Box<M26> 串成 Box<L26>（静默错型）。大实参的键必须带对象身份。
+    expect(brandName(slots(env.globals.p!).value!)).toBe(`L${N - 1}`);
+    expect(brandName(slots(env.globals.q!).value!)).toBe(`M${N - 1}`);
+    expect(env.globals.p).not.toBe(env.globals.q);
+    // 同一个大实参仍然命中缓存（同一个实例对象）。
+    expect(env.globals.p).toBe(env.globals.r);
   }
 });
 

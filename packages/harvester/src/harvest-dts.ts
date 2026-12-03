@@ -1920,10 +1920,34 @@ function sigFingerprint(paramTypes: readonly Abs[], returnType: Abs): string {
   return `harv(${paramTypes.map((p) => boundedAbsKey(p)).join(",")})=>${boundedAbsKey(returnType)}`;
 }
 
-/** Abs 指纹（结构 + α term 身份）——泛型实例化缓存键用 */
+/**
+ * Abs 指纹（结构 + α term 身份）——泛型实例化缓存键用。
+ *
+ * 大类型实参不走 `absShapeKey`：它按键**路径**展开共享 DAG（见
+ * `boundedAbsKey`），键长随分叉层数指数增长——`typescript.d.ts` 的
+ * `server.Project` 族（`Project` ⇄ `ProjectService` ⇄ `ScriptInfo` 互相引用，
+ * 经 instanceCache 共享同一批对象）在 `instanceFor` 的缓存键上撑到数 GB、
+ * 进程 OOM。Bug 213 给签名指纹与并集各加过护栏，这里是第三个漏网点。
+ *
+ * 口径：路径数 ≤ MAX_JOIN_PATHS 的实参保持精确结构键（既有命中面逐字不变）；
+ * 超限的实参用有界摘要 + **对象身份**——缓存命中的实例是同一个对象 ⇒ 同键；
+ * 新造的结构类型身份不同 ⇒ 不命中，只多展开一次。不用「更深的有界摘要」：
+ * 两个大类型在前若干节点上一致就会串型（Box<A> 折成 Box<B>），静默错型。
+ */
+const bigArgIds = new WeakMap<Abs, number>();
+let nextBigArgId = 1;
 function absFingerprint(a: Abs): string {
-  const key = absShapeKey(a);
   const term = a.term && a.term.op !== "lit" ? termToString(a.term) : "";
+  const termPart = term ? `#${term}` : "";
+  if (absPathCost(a, MAX_JOIN_PATHS, new Set<Abs>()) > MAX_JOIN_PATHS) {
+    let id = bigArgIds.get(a);
+    if (id === undefined) {
+      id = nextBigArgId++;
+      bigArgIds.set(a, id);
+    }
+    return `${boundedAbsKey(a)}#obj${id}${termPart}`;
+  }
+  const key = absShapeKey(a);
   return term ? `${key}#${term}` : key;
 }
 
