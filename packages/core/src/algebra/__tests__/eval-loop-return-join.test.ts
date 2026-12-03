@@ -21,7 +21,7 @@
 import { describe, it, expect } from "vitest";
 import { call, callLit, isNever, throwsError } from "./eval-helpers.ts";
 import { formatAbs } from "../format/format.ts";
-import { anyAbs } from "../abs.ts";
+import { abs, anyAbs } from "../abs.ts";
 import { sigOf, issuesOf } from "./nudo-constraints.ts";
 
 /** 结果显示串（去 conf 尾注，锚定值域） */
@@ -255,5 +255,119 @@ function forGuard(x) {
 forGuard;
 `, "/t/loop-ret-sig.js");
     expect(sigOf(r, "forGuard")).toContain("any | 0");
+  });
+});
+
+describe("抽象臂 break / continue 的兄弟臂路径（it.fails 旗标：引擎当前丢弃兄弟臂）", () => {
+  // 根因（exec/runtime/control.ts）：$fork 抽象臂内的 break / continue 抛
+  // NudoLoopSignal（abstract=true），runForkArm 只收 return / throw，循环信号
+  // 原样冒泡出 $fork——**兄弟臂（含隐式 else）没有跑**；循环捕获点按确定的
+  // break / continue 收口，只对增长槽位做 prim 域顶宽化（Bug 47/48）。
+  // 兄弟臂路径上换值类型的效应（`last = x`）与其后迭代的效应都不可见：
+  // `let last = null; for (x of xs) { if (!x) continue; last = x; } return last;`
+  // 原生 string | null，引擎 `null #exact`，dts 面随之发布 `(): null`。
+  // return 的同构缺口已由 loopExits 侧信道收口（本文件上半部分）；循环信号
+  // 需要带状态的侧信道（臂出口态并入循环出口 join，兄弟臂作为延续路径）。
+  // 旗标口径：引擎修好后 it.fails 翻红 ⇒ 摘旗标、把断言收紧为精确值域。
+  const numAbs = abs({ k: "prim", type: "number" }, undefined, undefined, "path");
+  const strAbs = abs({ k: "prim", type: "string" }, undefined, undefined, "path");
+  const tup = abs({ k: "tuple", elements: [numAbs, strAbs] }, undefined, undefined, "path");
+  const strArr = abs({ k: "arr", element: strAbs }, undefined, undefined, "path");
+  const mixArr = abs(
+    { k: "arr", element: abs({ k: "sum", members: [numAbs, strAbs] }, undefined, undefined, "path") },
+    undefined,
+    undefined,
+    "path",
+  );
+
+  it("对照（鉴别力）：字面量元组上条件逐元素可判，不进抽象臂——结果精确", () => {
+    expect(
+      disp(callLit(`export function f() { let r = -1; for (const x of [1, "a"]) { r = x; if (x === "a") break; } return r; }`, "f")),
+    ).toBe('"a"');
+    expect(
+      disp(callLit(`export function f() { let r = -1; for (const x of [1, "a"]) { if (x === "a") continue; r = x; } return r; }`, "f")),
+    ).toBe("1");
+  });
+
+  it.fails("for-of 定长元组：赋值后 break——兄弟臂的后续迭代进返回域", () => {
+    const r = call(
+      `export function f(t) { let r = -1; for (const x of t) { r = x; if (x === "a") break; } return r; }`,
+      "f",
+      [tup],
+    );
+    // 原生恒 string（最后一轮必赋值）；引擎 number
+    expect(disp(r)).toContain("string");
+  });
+
+  it.fails("for-of 定长元组：continue 过滤——被跳过的是当轮赋值，不是循环的其余部分", () => {
+    const r = call(
+      `export function f(t) { let r = -1; for (const x of t) { if (x === "a") continue; r = x; } return r; }`,
+      "f",
+      [tup],
+    );
+    // 原生 number | string；引擎 -1 #exact
+    expect(disp(r)).toContain("string");
+  });
+
+  it.fails("for-of string[]：continue 过滤后赋值——命中值进返回域", () => {
+    const r = call(
+      `export function f(xs) { let last = null; for (const x of xs) { if (!x) continue; last = x; } return last; }`,
+      "f",
+      [strArr],
+    );
+    // 原生 string | null；引擎 null #exact
+    expect(disp(r)).toContain("string");
+  });
+
+  it.fails("for-of 混合数组：break 之前的赋值——break 臂之外还有走完的轮次", () => {
+    const r = call(
+      `export function f(ms) { let hit = null; for (const m of ms) { if (m === "a") break; hit = m; } return hit; }`,
+      "f",
+      [mixArr],
+    );
+    // 原生 null | number | string；引擎 null #exact
+    expect(disp(r)).toContain("number");
+    expect(disp(r)).toContain("string");
+  });
+
+  it.fails("while：同构（下标读 + 赋值后 break）", () => {
+    const r = call(
+      `export function f(t) { let r = -1; let i = 0; while (i < t.length) { const x = t[i++]; r = x; if (x === "a") break; } return r; }`,
+      "f",
+      [tup],
+    );
+    // 原生恒 string；引擎 number
+    expect(disp(r)).toContain("string");
+  });
+
+  it.fails("for：同构（计数循环 + 赋值后 break）", () => {
+    const r = call(
+      `export function f(t) { let r = -1; for (let i = 0; i < t.length; i++) { const x = t[i]; r = x; if (x === "a") break; } return r; }`,
+      "f",
+      [tup],
+    );
+    // 原生恒 string；引擎 number
+    expect(disp(r)).toContain("string");
+  });
+
+  it.fails("签名面（checkSource）：入口签名不得折成 null", () => {
+    const r = issuesOf(
+      `
+function whileFind(ns) {
+  let hit = null;
+  let i = 0;
+  while (i < ns.length) {
+    const x = ns[i++];
+    if (x === 0) break;
+    hit = x;
+  }
+  return hit;
+}
+whileFind;
+`,
+      "/t/loop-signal-sig.js",
+    );
+    // 原生 number | null（命中值是数组元素）；引擎 null
+    expect(sigOf(r, "whileFind")).toContain("number");
   });
 });
