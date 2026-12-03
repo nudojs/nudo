@@ -361,6 +361,12 @@ export interface ForLoopOpts {
   /** 循环变量的最新写（Bug 228）：continue 臂取「体退出瞬间的循环变量值」
    *  ——转译侧在体的 finally 里写回共享槽；缺省（未插桩）时以 state 近似。 */
   loopVar?: () => Abs;
+  /**
+   * 恒真测试（`for (;;)` / `for (; true; …)`）：循环的出口只在体内（break /
+   * continue / return）。体的出口一旦走过抽象臂，终止就是抽象的——边界门不再
+   * 延展到具体硬上限（见 forUnrolled 的边界门注释）。
+   */
+  vacuousTest?: boolean;
 }
 
 export function $for(
@@ -435,9 +441,13 @@ function forUnrolled(
   // §2.4 方案 B：抽象臂循环信号消费——break 臂的臂端态并入**出口 join**
   // （该路径不再进下一轮），continue 臂的臂端态并入**下一轮迭代头**
   // （跳过体剩余部分后循环照常继续）且同样是循环结束时的合法态。
+  const vacuousTest = opts?.vacuousTest === true;
+  // 体的出口是否走过抽象臂（break / continue 叶子，或 return 入 exits 侧信道）
+  let sawAbstractExit = false;
   const drainLoopLeaves = (): void => {
     const leaves = takeLoopLeaves(opts?.label);
     if (leaves.length === 0) return;
+    sawAbstractExit = true;
     const cont = joinLeafStates(leaves, "continue");
     if (cont) {
       if (pack && unpack) unpack(joinAbs(pack(), cont));
@@ -476,6 +486,9 @@ function forUnrolled(
     let afterBody: Abs;
     // N5：抽象条件迭代体 = 条件路径（体 settle 不得覆盖出口臂）
     if (abstractTest) enterPromiseForkArm();
+    // 抽象臂 return 不经循环驱动（入函数 exits 侧信道）——按通道长度判定
+    const fnExits = loopExitsAls.getStore();
+    const fnExitsBefore = fnExits?.length ?? 0;
     try {
       afterBody = body(state);
     } catch (e) {
@@ -549,6 +562,9 @@ function forUnrolled(
     // §2.4 方案 B：体正常完成 ⇒ 消费本轮抽象臂叶子（break 臂进出口 join、
     // continue 臂进下一轮迭代头），循环继续走兄弟臂路径
     drainLoopLeaves();
+    if (!sawAbstractExit && fnExits !== undefined && fnExits.length > fnExitsBefore) {
+      sawAbstractExit = true;
+    }
     const next = step(afterBody);
     // 抽象条件：本轮 body 完成后的绑定也是合法出口（下一轮 test 可能为假）
     if (abstractTest) {
@@ -578,11 +594,17 @@ function forUnrolled(
 
     // 边界门：本轮结束后到达预算/硬上限，且下一轮条件仍具体真
     if (i + 1 === limit && isDefinitelyTrue(test(state))) {
-      if (limit < MAX_CONCRETE_LOOP_ITERS) {
-        limit = MAX_CONCRETE_LOOP_ITERS;
-        extended = true;
-      } else {
-        concreteExhausted = true;
+      // 恒真测试的出口只在体内，而体的出口已走过抽象臂：终止是抽象的 ⇒ 与
+      // `while (抽象条件)` 同口径停在抽象迭代预算。延展只会把同一组抽象出口
+      // 重演到硬上限（每轮体的调用 / fork 原样重跑），出口态不因此更精确。
+      const abstractTermination = vacuousTest && sawAbstractExit;
+      if (!abstractTermination) {
+        if (limit < MAX_CONCRETE_LOOP_ITERS) {
+          limit = MAX_CONCRETE_LOOP_ITERS;
+          extended = true;
+        } else {
+          concreteExhausted = true;
+        }
       }
     }
   }
@@ -671,6 +693,12 @@ export interface WhileSeqOpts {
   unpack?: (s: Abs) => void;
   /** 标签循环：仅吸收同标签 break/continue 信号 */
   label?: string;
+  /**
+   * 恒真测试（`while (true)` / `while (1)`）：循环的出口只在体内（break /
+   * continue / return）。体的出口一旦走过抽象臂，终止就是抽象的——边界门不再
+   * 延展到具体硬上限（见 whileSeqUnrolled 的边界门注释）。
+   */
+  vacuousTest?: boolean;
 }
 
 export function $whileSeq(
@@ -717,21 +745,32 @@ function whileSeqUnrolled(
   let limit = maxIters;
   let extended = false;
   let concreteExhausted = false;
+  // 恒真测试（转译器 vacuousTest 标记）+ 体的出口是否走过抽象臂
+  // （break / continue 叶子，或 return 入 exits 侧信道）
+  const vacuousTest = opts?.vacuousTest === true;
+  let sawAbstractExit = false;
   // 边界门：本轮结束后到达预算/硬上限，且下一轮条件仍具体真。continue
   // 吸收后同样要过门（下一轮仍从 test 开始，边界判定不得跳过）。
   const boundaryGate = (i: number): void => {
     if (i + 1 !== limit || !isDefinitelyTrue(test())) return;
-    if (limit < MAX_CONCRETE_LOOP_ITERS) {
-      limit = MAX_CONCRETE_LOOP_ITERS;
-      extended = true;
-    } else {
-      concreteExhausted = true;
+    // 恒真测试的出口只在体内，而体的出口已走过抽象臂：终止是抽象的 ⇒ 与
+    // `while (抽象条件)` 同口径停在抽象迭代预算。延展只会把同一组抽象出口
+    // 重演到硬上限（每轮体的调用 / fork 原样重跑），出口态不因此更精确。
+    const abstractTermination = vacuousTest && sawAbstractExit;
+    if (!abstractTermination) {
+      if (limit < MAX_CONCRETE_LOOP_ITERS) {
+        limit = MAX_CONCRETE_LOOP_ITERS;
+        extended = true;
+      } else {
+        concreteExhausted = true;
+      }
     }
   };
   // §2.4 方案 B：抽象臂循环信号消费（与 $for 同口径）
   const drainLoopLeaves = (): void => {
     const leaves = takeLoopLeaves(opts?.label);
     if (leaves.length === 0) return;
+    sawAbstractExit = true;
     const cont = joinLeafStates(leaves, "continue");
     if (cont) {
       if (pack && unpack) unpack(joinAbs(pack(), cont));
@@ -764,6 +803,9 @@ function whileSeqUnrolled(
     // N5：抽象条件迭代体 = 条件路径（体 settle 不得覆盖出口臂——但
     // `while (c) { r(1); } r(2);` 的 post-loop settle 覆盖出口 → 确定 1|2）
     if (abstractIter) enterPromiseForkArm();
+    // 抽象臂 return 不经循环驱动（入函数 exits 侧信道）——按通道长度判定
+    const fnExits = loopExitsAls.getStore();
+    const fnExitsBefore = fnExits?.length ?? 0;
     try {
       body();
     } catch (e) {
@@ -810,6 +852,9 @@ function whileSeqUnrolled(
     }
     // §2.4 方案 B：体正常完成 ⇒ 消费本轮抽象臂叶子，循环继续走兄弟臂路径
     drainLoopLeaves();
+    if (!sawAbstractExit && fnExits !== undefined && fnExits.length > fnExitsBefore) {
+      sawAbstractExit = true;
+    }
     boundaryGate(i);
   }
   // 预算耗尽：最后一轮条件仍可能为真 → 当前态也是出口

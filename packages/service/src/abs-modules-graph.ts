@@ -30,6 +30,7 @@ import {
 import { resolveNpmJsEntryDetailed } from "./evaluator/resolve-npm.ts";
 import { moduleResolveCandidates, loadModuleOutcome, statFingerprint, type ModuleLoadOutcome } from "./load-module.ts";
 import { resolveEvalInjection } from "./eval-injection.ts";
+import { enforceSharedWriteBoundary } from "./shared-write-boundary.ts";
 import { mockDirectivesToAbsSeeds, mockSeedsToAbsMocks } from "./mock-abs.ts";
 
 /**
@@ -873,6 +874,11 @@ export function evalAbsModuleGraph(
   entryFile: string,
   opts: AbsGraphOptions = {},
 ): AbsModuleGraphResult {
+  // 共享写边界：本函数是不经 analyzeFile 的宿主（LSP hover / code action / agent 工具的
+  // checkSource 注入装配、vite 插件）读会话缓存的唯一入口 ⇒ 读缓存（absModuleCache /
+  // harvest 缓存）之前先丢弃被上一轮就地写污染的条目。analyzeFile* 已在入口做过同一
+  // 检查（代数没变 ⇒ 这里零成本）。
+  enforceSharedWriteBoundary();
   // Bug ② / Bug 456：**不再**每轮清空 live import 刷新注册表。模块实例会被
   // 会话缓存（abs-module 缓存 / evaluator run 缓存）跨轮复用，其 refresh 闭包
   // 仍须活着——清了它，跨模块 import 绑定就永久停在绑定时刻的快照：ESM import

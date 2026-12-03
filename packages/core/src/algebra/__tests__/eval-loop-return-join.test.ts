@@ -20,6 +20,7 @@
  */
 import { describe, it, expect } from "vitest";
 import { call, callLit, isNever, throwsError } from "./eval-helpers.ts";
+import { DEFAULT_MAX_LOOP_ITERS, MAX_CONCRETE_LOOP_ITERS } from "../exec/runtime/loop-budget.ts";
 import { formatAbs } from "../format/format.ts";
 import { abs, anyAbs } from "../abs.ts";
 import { sigOf, issuesOf } from "./nudo-constraints.ts";
@@ -390,5 +391,61 @@ whileFind;
         ),
       ),
     ).toContain("number");
+  });
+});
+
+describe("恒真测试循环的抽象出口——迭代按抽象预算收口", () => {
+  // 根因（exec/runtime/control.ts + transpile/stmt/loop-stmt.ts）：恒真测试
+  // （`while (true)` / `for (;;)`）在边界门上一律 definitely-true ⇒ 延展到
+  // 具体硬上限 MAX_CONCRETE_LOOP_ITERS。抽象臂的 break / continue 改走兄弟臂
+  // 延续（58f5fbbc）之后，`while (true) { if (抽象) break; 读() }` 的体每次
+  // 调用都跑满硬上限——import-meta-resolve 的 getPackageScopeConfig 正是这个
+  // 形态（单文件 131 s / 2400 万次影子追加）。恒真循环的出口只在体内；出口
+  // 走过抽象臂之后继续延展只是把同一组抽象出口重演，因此与 `while (抽象条件)`
+  // 同口径停在抽象迭代预算 DEFAULT_MAX_LOOP_ITERS（转译器标记 vacuousTest）。
+  const PRELUDE = `let hits = 0;
+function tick() { hits++; return hits; }
+`;
+  const WHILE_BREAK = `${PRELUDE}export function f(x) { while (true) { if (x) break; tick(); } return hits; }`;
+  const FOR_BREAK = `${PRELUDE}export function f(x) { for (;;) { if (x) break; tick(); } return hits; }`;
+  const COUNTED = `${PRELUDE}export function f(x) { let i = 0; while (i < 40) { if (x) break; i++; tick(); } return hits; }`;
+  const ITERS = String(DEFAULT_MAX_LOOP_ITERS);
+  const HARD = String(MAX_CONCRETE_LOOP_ITERS);
+
+  it("while (true) + 体内抽象 break：体的调用次数 = 抽象迭代预算", () => {
+    expect(disp(call(WHILE_BREAK, "f", [anyAbs]))).toBe(ITERS);
+  });
+
+  it("for (;;) 同构", () => {
+    expect(disp(call(FOR_BREAK, "f", [anyAbs]))).toBe(ITERS);
+  });
+
+  it("do…while (true) 同构（首轮恒真 ⇒ 同一 vacuousTest 口径）", () => {
+    const src = `${PRELUDE}export function f(x) { do { if (x) break; tick(); } while (true); return hits; }`;
+    expect(disp(call(src, "f", [anyAbs]))).toBe(ITERS);
+  });
+
+  it("体内抽象 return 出口同口径：return 臂仍并入值域", () => {
+    const d = disp(call(`${PRELUDE}export function f(x) { while (true) { if (x) return "quit"; tick(); } return hits; }`, "f", [anyAbs]));
+    expect(d).toContain('"quit"');
+    expect(d).toContain(ITERS);
+  });
+
+  it("体内抽象 continue 出口同口径（continue 臂 + 续体臂每轮各一次调用）", () => {
+    const src = `${PRELUDE}export function f(x, y) { while (true) { if (x) { tick(); continue; } if (!y) break; tick(); } return hits; }`;
+    expect(disp(call(src, "f", [anyAbs, anyAbs]))).toBe(String(DEFAULT_MAX_LOOP_ITERS * 2));
+  });
+
+  it("对照（鉴别力）：出口全具体 ⇒ 仍延展到具体硬上限", () => {
+    expect(disp(callLit(WHILE_BREAK, "f", false))).toBe(HARD);
+  });
+
+  it("对照：具体测试循环 + 体内抽象 break 不受影响（仍走完具体计数）", () => {
+    expect(disp(call(COUNTED, "f", [anyAbs]))).toBe("40");
+  });
+
+  it("出口值域不被预算收窄：累加器仍是上界 number（不是 0..8 的枚举）", () => {
+    const d = disp(call(`export function f(x) { let n = 0; while (true) { if (x) break; n++; } return n; }`, "f", [anyAbs]));
+    expect(d).toBe("number");
   });
 });

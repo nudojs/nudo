@@ -220,9 +220,12 @@ export {
 export {
   evictAnalysisCachesForFiles,
   clearAnalysisSessionCaches,
+  onAnalysisSessionCachesCleared,
   resetAllAnalysisCaches,
   applySessionCacheConfig,
 } from "./session-cache.ts";
+
+export { enforceSharedWriteBoundary } from "./shared-write-boundary.ts";
 
 export {
   getSessionCacheLimits,

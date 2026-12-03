@@ -1,15 +1,18 @@
 import { describe, it, expect, beforeEach } from "vitest";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
   clearValidationState,
+  getCachedOrAnalyze,
   handleNudoDepFileChanged,
   nudoDepParents,
   registerNudoImportDeps,
   validateText,
 } from "../validation.ts";
 import { makeValidateDeps } from "./helpers.ts";
+import { absToString } from "@nudojs/core";
+import { analyzeFile, defaultLoadModule } from "@nudojs/service";
 import { generalizeFromAst, getGeneralizeMemoSize, resetGeneralizeMemo } from "@nudojs/core";
 import {
   checkSource,
@@ -265,4 +268,63 @@ describe("autoBind implicit sidecar dep edges (设计 §4.5)", () => {
     const after = sent.get(`file://${parent}`) ?? [];
     expect(after.some((d) => d.code === "nudo:constraint-violated")).toBe(false);
   });
+});
+
+describe("a shared write drops the other documents' cached analysis", () => {
+  beforeEach(() => {
+    clearValidationState();
+  });
+
+  it("a reader document's cached bindings are recomputed from the pristine harvested value", async () => {
+    // 本文件惯例：mkdtempSync + vitest 的 tmpdir 随运行清理（withTempDir 是同步的，
+    // 套 async 回调会在首个 await 处删掉目录）
+    const dir = mkdtempSync(join(tmpdir(), "nudo-shared-write-"));
+    // 收割单例来自带 d.ts 的本地包（JS 入口为空 ⇒ 模块图回落声明面）
+    mkdirSync(join(dir, "node_modules", "demo-lib"), { recursive: true });
+    mkdirSync(join(dir, "node_modules", "@types", "demo-lib"), { recursive: true });
+    writeFileSync(
+      join(dir, "node_modules", "demo-lib", "package.json"),
+      JSON.stringify({ name: "demo-lib", version: "1.0.0", main: "index.js" }),
+    );
+    writeFileSync(join(dir, "node_modules", "demo-lib", "index.js"), "export {};\n");
+    writeFileSync(
+      join(dir, "node_modules", "@types", "demo-lib", "package.json"),
+      JSON.stringify({ name: "@types/demo-lib", version: "1.0.0", types: "index.d.ts" }),
+    );
+    writeFileSync(
+      join(dir, "node_modules", "@types", "demo-lib", "index.d.ts"),
+      "export interface Box<T> { value: T; meta: { note?: string } }\nexport declare const box: Box<number>;\n",
+    );
+    const rPath = join(dir, "r.ts");
+    const wPath = join(dir, "w.ts");
+    const rSrc = `import { box } from "demo-lib";
+export const m = box.meta;
+export function readIt() { return box.meta.note; }
+`;
+    const wSrc = `import { box } from "demo-lib";
+export function writeIt() { box.meta.note = "A"; return box.meta.note; }
+`;
+    writeFileSync(rPath, rSrc, "utf-8");
+    writeFileSync(wPath, wSrc, "utf-8");
+    const deps = makeValidateDeps();
+    // 读文档先分析：条目里的活 Abs（bindings）引用缓存收割单例的 meta 对象
+    await validateText(rPath, `file://${rPath}`, rSrc, 1, deps);
+    const noteType = () => absToString(getCachedOrAnalyze(rPath, rSrc, 1).bindings.get("m")!.abs);
+    // 置信度标签不参与比较：重收割走磁盘投影（materialize 为 mock Abs），冷/热标签
+    // 本就不同（既有口径）——这里只钉值域
+    const valueShape = (s: string) => s.replace(/\s*#[a-z]+/g, "");
+    const pristine = noteType();
+    expect(pristine).toContain("string");
+    expect(pristine).not.toContain('"A"');
+    // 写文档的分析把同一个单例就地改写 ⇒ 读文档的条目必须整体失效并重算。
+    // 写这一步走 service 的 analyzeFile（不经 LSP 的 validateText）：validateText
+    // 在写之后还会再读一次缓存诊断（内部边界调用）→ 会话缓存已经清过，
+    // getCachedOrAnalyze 的边界调用就永远不被执行——测试会失去鉴别力（变异体
+    // 摘掉边界调用仍全绿）。service 入口的边界调用在分析**之前**，写之后没有
+    // 第二次清扫，正是「上一轮就地写了共享单例、下一轮直接读缓存」的场景。
+    await analyzeFile(wPath, wSrc, undefined, undefined, defaultLoadModule);
+    const after = absToString(getCachedOrAnalyze(rPath, rSrc, 1).bindings.get("m")!.abs);
+    expect(valueShape(after)).toBe(valueShape(pristine));
+    expect(after).not.toContain('"A"');
+  }, 30_000);
 });

@@ -1,108 +1,108 @@
 {
-  "note": "Regression envelope — gate fails only when worse than these. Regenerate with a trusted run. 2026-11-05 corpus re-expansion (10 → 12 packages: debug + @changesets/cli re-admitted after the B1/B2 host-global-purity fix — analysis no longer clobbers host process / globalThis.Error): envelope = observed max of 4 quiet runs ×1.10 on the dev box (same convention as the 2026-11-04 expansion). Excluded candidates and reasons live in benchmark/oss/packages.mts (lodash/@babel bundle wall-clock budgets; @babel/types crash is fixed but a single checkSource pass ≈ 4 min).",
-  "generatedAt": "2026-11-04T16:51:51.242Z",
+  "note": "Regression envelope — gate fails only when worse than these. Regenerate with a trusted run. 2026-12-04 re-seed at ecc25580 + residual batch: the corpus drifted since the 2026-11-05 seed (dependency bumps moved commander 15.0.0 → 15.1.0 and semver 7.8.5 → 7.8.6, which adds internal/trim-comparator-whitespace.js; the old envelope had no version pin, so the gate was comparing different sources). Envelope = observed max of 4 quiet runs ×1.10 on the dev box (same convention as the 2026-11-05 / 2026-11-04 seeds). Excluded candidates and reasons live in benchmark/oss/packages.mts (lodash/@babel bundle wall-clock budgets; @babel/types crash is fixed but a single checkSource pass ≈ 4 min).",
+  "generatedAt": "2026-12-03T19:16:26.337Z",
   "node": "v26.10.0",
   "totals": {
     "maxFpCount": 0,
-    "maxColdAnalyzeMs": 26269,
-    "maxCheckAllMs": 10436
+    "maxColdAnalyzeMs": 22885,
+    "maxCheckAllMs": 5416
   },
   "packages": [
     {
       "name": "commander",
       "minFiles": 5,
       "maxFpCount": 0,
-      "maxColdAnalyzeMs": 4763.9,
-      "maxCheckAllMs": 1008.8,
-      "maxHubDirtyMedianMs": 4108
+      "maxColdAnalyzeMs": 5435.3,
+      "maxCheckAllMs": 527.3,
+      "maxHubDirtyMedianMs": 5121
     },
     {
       "name": "yargs",
       "minFiles": 18,
       "maxFpCount": 0,
-      "maxColdAnalyzeMs": 7740.7,
-      "maxCheckAllMs": 4887,
-      "maxHubDirtyMedianMs": 6417.4
+      "maxColdAnalyzeMs": 8462.2,
+      "maxCheckAllMs": 2084.7,
+      "maxHubDirtyMedianMs": 5817
     },
     {
       "name": "semver",
-      "minFiles": 39,
+      "minFiles": 40,
       "maxFpCount": 0,
-      "maxColdAnalyzeMs": 2236.3,
-      "maxCheckAllMs": 2872.8,
-      "maxHubDirtyMedianMs": 1890.5
+      "maxColdAnalyzeMs": 3117.1,
+      "maxCheckAllMs": 1929.2,
+      "maxHubDirtyMedianMs": 1655
     },
     {
       "name": "debug",
       "minFiles": 3,
       "maxFpCount": 0,
-      "maxColdAnalyzeMs": 162.3,
-      "maxCheckAllMs": 134.8,
-      "maxHubDirtyMedianMs": 91.5
+      "maxColdAnalyzeMs": 131.4,
+      "maxCheckAllMs": 38,
+      "maxHubDirtyMedianMs": 94
     },
     {
       "name": "@changesets/cli",
       "minFiles": 17,
       "maxFpCount": 0,
-      "maxColdAnalyzeMs": 11159.4,
-      "maxCheckAllMs": 1237,
-      "maxHubDirtyMedianMs": 5021.4
+      "maxColdAnalyzeMs": 5464,
+      "maxCheckAllMs": 782.3,
+      "maxHubDirtyMedianMs": 2307
     },
     {
       "name": "eventemitter3",
       "minFiles": 4,
       "maxFpCount": 0,
-      "maxColdAnalyzeMs": 192,
-      "maxCheckAllMs": 283.5,
-      "maxHubDirtyMedianMs": 85.5
+      "maxColdAnalyzeMs": 161.5,
+      "maxCheckAllMs": 69.8,
+      "maxHubDirtyMedianMs": 67
     },
     {
       "name": "kleur",
       "minFiles": 3,
       "maxFpCount": 0,
-      "maxColdAnalyzeMs": 94.7,
-      "maxCheckAllMs": 64.8,
-      "maxHubDirtyMedianMs": 17.5
+      "maxColdAnalyzeMs": 110.2,
+      "maxCheckAllMs": 29.2,
+      "maxHubDirtyMedianMs": 24
     },
     {
       "name": "ms",
       "minFiles": 1,
       "maxFpCount": 0,
-      "maxColdAnalyzeMs": 31,
-      "maxCheckAllMs": 17.2,
-      "maxHubDirtyMedianMs": 28.5
+      "maxColdAnalyzeMs": 32.7,
+      "maxCheckAllMs": 8.8,
+      "maxHubDirtyMedianMs": 36
     },
     {
       "name": "is-plain-obj",
       "minFiles": 1,
       "maxFpCount": 0,
-      "maxColdAnalyzeMs": 9.6,
-      "maxCheckAllMs": 3,
-      "maxHubDirtyMedianMs": 3.8
+      "maxColdAnalyzeMs": 3.4,
+      "maxCheckAllMs": 1,
+      "maxHubDirtyMedianMs": 4
     },
     {
       "name": "escape-string-regexp",
       "minFiles": 1,
       "maxFpCount": 0,
-      "maxColdAnalyzeMs": 2.5,
-      "maxCheckAllMs": 13.5,
-      "maxHubDirtyMedianMs": 2.1
+      "maxColdAnalyzeMs": 2.8,
+      "maxCheckAllMs": 0.8,
+      "maxHubDirtyMedianMs": 3
     },
     {
       "name": "p-limit",
       "minFiles": 1,
       "maxFpCount": 0,
-      "maxColdAnalyzeMs": 27.6,
-      "maxCheckAllMs": 19.9,
-      "maxHubDirtyMedianMs": 22
+      "maxColdAnalyzeMs": 29.5,
+      "maxCheckAllMs": 10.2,
+      "maxHubDirtyMedianMs": 32
     },
     {
       "name": "yocto-queue",
       "minFiles": 1,
       "maxFpCount": 0,
-      "maxColdAnalyzeMs": 16.7,
-      "maxCheckAllMs": 6,
-      "maxHubDirtyMedianMs": 11.1
+      "maxColdAnalyzeMs": 21.9,
+      "maxCheckAllMs": 4.4,
+      "maxHubDirtyMedianMs": 18
     }
   ]
 }

@@ -82,15 +82,48 @@
    递增）；会话缓存（eval / 模块图 / harvest / node / subpath / path-env / memo）在每个分析
    入口**读缓存之前**按代数丢弃（`enforceSharedWriteBoundary`，代数没变零成本）。实测回归
    `harvest-to-abs.test.ts`「a write to a harvested value does not leak into the next file's
-   analysis」：写文件后读文件仍得 `string | undefined`。**残余**：LSP 自己的按文档诊断缓存不在
-   这条边界上（下一次编辑/重验才会刷新）。
-4. （**预置回归，与本批无关**）`pnpm run benchmark:oss` + `benchmark:oss:gate` 在本机红：
-   `@changesets/cli` 单文件 `dist/getCommitFunctions.mjs` 冷分析 130.6 s（基线包络 11 s 级），
-   `semver` 冷分析 12.3 s（基线 2.2 s）。三点实测同值——当前工作树 130.6 s、`git stash` 掉
-   本批未提交改动 133.4 s、`git checkout 49ea27dd`（C1 之前）131.3 s ⇒ **不是本批/C1 引入**。
-   CPU profile 热点：`flattenSum` 31 s、`absKey` 20 s、`identitySuffix` 16 s、`makeSum` 16 s、
-   `joinObjects` 12 s、`sumDedupeKey` 8 s（联合去重按成员键逐次重算）。该文件除 `node:path` /
-   `node:url` 外只 import `import-meta-resolve`；触发源与引入提交待查（另立条目）。
+   analysis」：写文件后读文件仍得 `string | undefined`。**LSP 残余已收口**（2026-12-04）：LSP 的
+   按文档缓存（`analysisCache`，条目里是活 Abs）挂 `onAnalysisSessionCachesCleared` 监听整体
+   失效，`getCachedOrAnalyze` / `getCachedCheckDiags` / `validateText` 三个读缓存入点在**读之前**
+   过边界（`evalAbsModuleGraph` 是第四个）；回归 `nudo-dep-evict.test.ts`「a reader document's
+   cached bindings are recomputed from the pristine harvested value」（写走 service
+   `analyzeFile`——`validateText` 在写之后还会读一次缓存诊断、自己就把缓存清了，测不出边界）。
+   **粒度**：扫的是整个会话缓存集合（eval / 模块图 / harvest / node / subpath / path-env /
+   memo），不分档——OSS 语料上 `NUDO_DEBUG_SWEEP=1` 实测**零次**清扫（没有共享写），一次编辑
+   风暴最多一次；按缓存细分只增加「失效面漏项」的风险。
+4. （**已收口**，2026-12-04）`pnpm run benchmark:oss` + `benchmark:oss:gate` 曾在本机红：
+   `@changesets/cli` 的 `dist/getCommitFunctions.mjs` 冷分析 130.6–148 s（基线包络 11 s 级），
+   `semver` 的 `internal/trim-comparator-whitespace.js` 12.3 s（基线 2.2 s）。两条独立的引擎
+   缺陷，都由 §2.4 的兄弟臂延续（`58f5fbbc`）**暴露**（缺陷本体更早）：
+   - **恒真测试循环的出口在体内**：`while (true) { if (抽象) break; 读() }` 的测试在边界门上
+     恒 definitely-true ⇒ 延展到具体硬上限 `MAX_CONCRETE_LOOP_ITERS`（1024）。兄弟臂延续之前，
+     抽象臂的 `break` 直接把循环收口，体只跑一两轮；之后每次调用跑满 1024 轮，每轮
+     `cache.set` 往影子表追加（`SHADOW_BUDGET` 131072 饱和）⇒ fork 收尾逐臂重放影子值：
+     `getCommitFunctions.mjs` 单文件 2417 万次追加 / 131 s，92% 在 `shadowJoin` →
+     `mapGetEntry`。修法：转译器给恒真测试打 `vacuousTest`（`while (true)` / `for (;;)` /
+     `do…while` 的恒真首轮），驱动程序见过**体内抽象出口**（抽象 break/continue 叶，或 fork 臂
+     return 进 `loopExits`）后不再延展——与 `while (抽象条件)` 同口径停在抽象迭代预算（8），
+     出口态照常 join（值域不因此收窄）。出口全具体的恒真循环、具体测试循环不受影响（测试钉
+     1024 / 40 两档）。实测 131 s → **0.6–0.7 s**。
+   - **分发路径绕过联合宽度上限**：`distributeSumBinOp` 直接 `abs({k:"sum",members})`，越限
+     不截断。`semver` 的宽联合（256 成员，循环出口 join 到上限）参与 `-` 的笛卡尔分发时实测
+     产出 **64 010** 个成员（256×256 次成员求值，每个成员一条平均 ~550 字符的结构键 ⇒
+     324 MB 字符串；`dedupAbsMembers`/`absKey` 占自耗 41%、GC 17%）。修法：边分发边去重，
+     去重后成员数越过 `MAX_UNION_WIDTH` 即停（数值面整体放宽 `unknown#opaque` +
+     `nudo:union-truncated`，与 `makeSum` 同一纪律；字符串面先按到顶前缀走 `joinValues` 合成，
+     收成 bare `string` 即用它）。上限以内的结果逐字节不变（首现序）。实测 9.4 s → **1.25 s**。
+   - **更正此前测量**：「三点实测同值 ⇒ 不是本批引入」是错误测量——`tsx` 走 **dist**（当时
+     未重建），worktree 里配 `--config <主仓配置>` 又把 `@nudojs/*` 别名指回主仓 src。正确判据
+     是 vitest（解析 src）+ 各提交自带配置的 worktree：`d0ddf310` 的前一个提交 315–483 ms，
+     `58f5fbbc` 起 144.6 s / 9.4 s。
+5. `vitest` 的 d.ts 面解析不出 hook（`afterAll` / `beforeEach`）——**已修**（2026-12-04）：入口
+   BFS 只试 `${spec}.d.ts`，而 tsc 的 `rewriteRelativeImportExtensions` 形态里说明符是
+   `./chunks/config.d.HASH.js`（真实文件 `config.d.HASH.d.ts`）⇒ 闭包只有入口一个文件，
+   `export { b7 as afterAll } from './chunks/…js'` 的声明目标整个缺席（`env.modules` 为空）。
+   现在 `.js/.mjs/.cjs` 映射到同名 `.d.ts`：`harvestPackage("vitest")` 1 → 8 个文件，
+   `afterAll` / `beforeEach` / `describe` 等 10 个常见入口名进 globals。具名再导出
+   （`export { a as b } from "…"`）仍按 v1 skip 计数——声明名本身已在扁平符号表里，桥接面
+   可解析；跨包再导出（`export … from "@vitest/runner"`）不在收割面内（未变）。
 
 **第 1 层 · 收割产物在键 / 序列化消费点上按路径展开（主体）**
 

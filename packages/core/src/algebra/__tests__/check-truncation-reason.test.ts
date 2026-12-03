@@ -32,6 +32,8 @@ import {
   withEvalBudgetOverride,
   getAbsCallBudgetStats,
 } from "@nudojs/core/internal";
+import { sub } from "../arithmetic.ts";
+import { app, v, lit } from "../term.ts";
 
 afterEach(() => {
   resetAbsCallBudget();
@@ -383,6 +385,36 @@ describe("联合宽度截断 ≠ 递归 / 调用 / fork 预算", () => {
     expect(stats.unions).toBe(MAX_UNION_WIDTH + 1);
     expect(stats.maxUnions).toBe(MAX_UNION_WIDTH);
     expect(stats.truncated).toBe(true);
+  });
+
+  it("分发路径（算子跨 sum 的笛卡尔成员）同样受宽度上限约束：到上限逐对保留，越限放宽并上报", () => {
+    // 成员结构键各不相同的 number（项 = base + i）。直接造 sum 形状（不经
+    // makeSum：它现在会把 >16 的同一 prim 成员收成 path，够不到宽度上限）。
+    const wideNums = (base: string, n: number): Abs => {
+      const members = Array.from({ length: n }, (_, i): Abs =>
+        abs({ k: "prim", type: "number" }, app("+", [v(base), lit(i)]), undefined, "path"),
+      );
+      return abs({ k: "sum", members }, undefined, undefined, "path");
+    };
+
+    // 16 × 16 = 256 个成员结果：恰在上限内，逐对分发完整保留
+    const atLimit = sub(wideNums("a", 16), wideNums("b", 16));
+    expect(atLimit.shape.k).toBe("sum");
+    expect(atLimit.shape.k === "sum" && atLimit.shape.members).toHaveLength(MAX_UNION_WIDTH);
+    expect(getAbsCallBudgetStats().unionTruncated).toBe(false);
+
+    const seen: string[] = [];
+    setAbsTruncationCollector((label) => seen.push(label));
+    resetAbsCallBudget();
+    // 16 × 17 = 272 个成员结果：越过上限。此前分发路径直接 `abs({k:"sum",members})`
+    // 绕过上限（256 × 256 实测产出 64 010 个成员），现在整体放宽。
+    const over = sub(wideNums("a", 16), wideNums("b", 17));
+    expect(over.shape).toEqual({ k: "unknown" });
+    expect(over.conf).toBe("opaque");
+    expect(seen).toEqual([UNION_TRUNCATION_LABEL]);
+    const stats = getAbsCallBudgetStats();
+    expect(stats.unionTruncated).toBe(true);
+    expect(stats.unions).toBe(MAX_UNION_WIDTH + 1);
   });
 
   it("check 面：nudo:union-truncated 是 info、点名宽度、不指向抬预算；budget 块与归因段带上它", () => {

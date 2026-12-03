@@ -826,6 +826,10 @@ export function joinValues(
   return makeSum(a, b, keyCache);
 }
 
+/** 联合成员收拢宽度：同一种 prim 的成员超过它即收成该 prim 的 path 域
+ *  （字面量枚举与符号项同口径；见 makeSum 的两处收拢）。 */
+const SUM_MEMBER_COLLAPSE_WIDTH = 16;
+
 export function makeSum(
   a: Abs,
   b: Abs,
@@ -834,13 +838,35 @@ export function makeSum(
   // 同一对象自并 = 自身：flattenSum([a, a]) 去重后恰好剩 a（非 sum 形态；
   // sum 形态需重建满宽联合，保持旧路径）。跳过两次完整结构键。
   if (a === b && a.shape.k !== "sum") return a;
+  // 过长的**同一种 prim** 联合（不分字面量 / 符号项）先于去重收成该 prim 的
+  // path 域。与下面「同 prim 字面量」收拢同一纪律，但先于 flattenSum：
+  // 宽联合的结构键去重按成员逐次整棵展开（8 层嵌套循环的抽象出口 join 实测
+  // 228 成员 × ~550 字符），且收起后成员不再回流到 `cursor++` 之类的一元算术
+  // （分发对 228 个成员各算一次）。成员非 sum 是 flattenSum 不变量 ⇒ 一跳判定。
+  if (a.shape.k === "sum" || b.shape.k === "sum") {
+    const m1 = a.shape.k === "sum" ? a.shape.members : [a];
+    const m2 = b.shape.k === "sum" ? b.shape.members : [b];
+    if (m1.length + m2.length > SUM_MEMBER_COLLAPSE_WIDTH) {
+      const first = m1[0]!;
+      let samePrim = first.shape.k === "prim";
+      if (samePrim) {
+        const type = (first.shape as { type: string }).type;
+        const allOfType = (ms: Abs[]): boolean =>
+          ms.every(
+            (m) => m.shape.k === "prim" && (m.shape as { type: string }).type === type,
+          );
+        if (!allOfType(m1) || !allOfType(m2)) samePrim = false;
+      }
+      if (samePrim) return abs(first.shape, undefined, undefined, "path");
+    }
+  }
   const members = flattenSum([a, b], keyCache);
   // 构造器不变量：sum 不得空 members。双空（或 flatten 后为空）折 never
   //——下游分发 helper 对 members.map(...).reduce 无初值会抛宿主 TypeError。
   if (members.length === 0) return never;
   if (members.length === 1) return members[0]!;
   // 过长同 prim 字面量枚举收成 path，避免 sum 成员爆炸（循环 unroll / reduce）
-  if (members.length > 16) {
+  if (members.length > SUM_MEMBER_COLLAPSE_WIDTH) {
     const first = members[0]!;
     const samePrimLit =
       first.shape.k === "prim" &&

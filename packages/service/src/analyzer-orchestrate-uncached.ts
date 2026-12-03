@@ -132,7 +132,7 @@ import {
   evaluateThrowsOnly,
   type UncachedCaseEnv,
 } from "./analyzer-orchestrate-uncached-cases.ts";
-import { enforceSharedWriteBoundary } from "./session-cache.ts";
+import { enforceSharedWriteBoundary } from "./shared-write-boundary.ts";
 
 /**
  * case 实参是否**全是字面量** ⇒ 该 case 是**点观测**（返回值也只是那个点，

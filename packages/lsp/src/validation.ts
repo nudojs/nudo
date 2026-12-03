@@ -16,6 +16,8 @@ import {
   computeDirtySet,
   defaultLoadModule,
   clearAnalysisSessionCaches,
+  enforceSharedWriteBoundary,
+  onAnalysisSessionCachesCleared,
   clearPathEnvCaches,
   evictAbsModuleCacheFiles,
   evictEvalCacheForFiles,
@@ -131,6 +133,11 @@ export const analysisCache = new Map<
     lineLengths?: number[];
   }
 >();
+// 会话缓存一清（共享写边界 / 项目配置变更 / 测试重置），条目整体失效：条目里的活 Abs
+// （result.bindings / nodeAbsMap / combinedAbs）引用的就是会被就地改写的收割单例，
+// 留着就是陈旧世界。图结构类会话表（knownFiles / nudoDepParents / moduleGraphCache）
+// 不含 Abs，不动。
+onAnalysisSessionCachesCleared(() => analysisCache.clear());
 
 function casesFingerprint(cases?: Map<string, number>): string {
   if (!cases || cases.size === 0) return "-";
@@ -415,8 +422,8 @@ export async function handleNudoDepFileChanged(
   deps.onProjectConfigChanged?.();
   if (isProjectConfigPath(p)) {
     // analysis.mode / autoBind / nudo.env / diagnostics 档变更：与 CLI watch 同口径 force full
+    // （analysisCache 由 onAnalysisSessionCachesCleared 监听一并清空）
     clearAnalysisSessionCaches();
-    analysisCache.clear();
     const open = deps.listOpenDocuments?.() ?? [];
     for (const doc of open) {
       const fp = uriToFilePath(doc.uri);
@@ -504,12 +511,12 @@ export async function handleNudoDepFileChanged(
 /** Test hook — resets module-level session state. */
 export function clearValidationState(): void {
   knownFiles.clear();
-  analysisCache.clear();
   nudoDepParents.clear();
   moduleGraphCache.clear();
   validateGeneration.clear();
   // service+core 会话 memo 全清（evaluator / analysis-file / fn-analysis /
-  // abs-module / generalize L0 / check 整文件 / nudo-module exec）
+  // abs-module / generalize L0 / check 整文件 / nudo-module exec）；analysisCache
+  // 由 onAnalysisSessionCachesCleared 监听随之清空
   clearAnalysisSessionCaches();
 }
 
@@ -595,6 +602,9 @@ export function getCachedOrAnalyze(
   activeCases?: Map<string, number>,
   loadModule?: (spec: string, fromFile: string) => string | undefined,
 ): AnalysisResult {
+  // 共享写边界：上一轮（任何文档的分析 / check 装配）就地写了缓存收割单例 ⇒ 旧条目的
+  // 活 Abs 已是陈旧世界——先让 service 丢弃会话缓存（本表的条目随之被清），再读。
+  enforceSharedWriteBoundary();
   const key = cacheKey(filePath);
   // 版本 + activeCases 指纹同时命中才复用：case 切换不 bump 文档 version，
   // 漏掉 casesHash 会把上一 case 的分析结果/lens 原样吐回（B2）
@@ -699,6 +709,9 @@ export function getCachedCheckDiags(
   /** G7：错误脱敏根（LSP server 注入 workspaceRoots） */
   workspaceRoots?: string[],
 ): LspDiagnostic[] {
+  // 同 getCachedOrAnalyze：条目级读之前先过共享写边界——未命中的重算走
+  // checkToLspDiagnostics → evalAbsModuleGraph，读的是 service 会话缓存
+  enforceSharedWriteBoundary();
   const key = cacheKey(filePath);
   const entry = lruRefresh(analysisCache, key);
   const fp = sourceFingerprint(source);
@@ -1334,6 +1347,9 @@ export async function validateText(
   // 的 preload await 与发布前检查）——交错 validate 各开各的 store，
   // await 窗口不再互相偷诊断/collector（runWithCollectorScope 见 core）。
   return runWithCollectorScope(async () => {
+    // 共享写边界：读 prev 条目 / analyzeFileAsync 之前先丢弃被上一轮就地写污染的
+    // 会话缓存与本表条目（getCachedOrAnalyze 同口径）
+    enforceSharedWriteBoundary();
     // A8：编辑风暴取消——同文件新一轮 validate 启动后，旧 await 不得发布陈旧诊断
     const key = cacheKey(filePath);
     const gen = bumpValidateGeneration(key);

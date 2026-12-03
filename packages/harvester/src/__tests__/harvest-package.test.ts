@@ -2,7 +2,7 @@
  * 模块套件：harvest 包面（package exports/运行时导出/globals/disk）。
  */
 import { describe, it, expect, afterAll, beforeAll } from "vitest";
-import { harvestPackage, formatHarvestSummary, resolvePackageRoot, dtsFileScan, collectDtsFiles, packageExportSurface, type PackageHarvest } from "../harvest-package.ts";
+import { harvestPackage, formatHarvestSummary, resolvePackageRoot, dtsFileScan, collectDtsFiles, collectDtsFromEntry, packageExportSurface, type PackageHarvest } from "../harvest-package.ts";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -2322,6 +2322,46 @@ function litValue(a: Abs): LiteralValue | undefined {
     const members = (sep.shape as { members: Abs[] }).members;
     expect(members.map(litValue)).toEqual(["\\", "/"]);
   }
+});
+
+// ---------------------------------------------------------------------------
+// 入口 BFS 跟随 `.js` 说明符的声明分块（tsc rewriteRelativeImportExtensions）
+// ---------------------------------------------------------------------------
+describe("入口 BFS 跟随 `.js` 说明符的声明分块", () => {
+  const dirs: string[] = [];
+  afterAll(() => {
+    for (const d of dirs) rmSync(d, { recursive: true, force: true });
+    dirs.length = 0;
+  });
+
+  it("`export { a as b } from './chunks/x.js'`（真实文件 x.d.ts）⇒ 分块进闭包，hook 声明可解析", () => {
+    // 根因：声明引用里的 `.js` 说明符指向同名 `.d.ts`（`./chunks/config.d.HASH.js` ↔
+    // `./chunks/config.d.HASH.d.ts`）。此前只试 `${spec}.d.ts`（= ….js.d.ts，不存在），
+    // 闭包只剩入口一个文件——vitest 5 的公开面全是这种分块再导出，`afterAll` /
+    // `beforeEach` 等 hook 的声明整个缺席（d.ts 面解析不出）。
+    const dir = mkdtempSync(join(tmpdir(), "nudo-dts-chunk-refs-"));
+    dirs.push(dir);
+    const chunks = join(dir, "dist", "chunks");
+    mkdirSync(chunks, { recursive: true });
+    const chunk = join(chunks, "config.d.HASH.d.ts");
+    writeFileSync(
+      chunk,
+      "declare function afterAll(fn: () => void): void;\nexport { afterAll as b7 };\n",
+      "utf-8",
+    );
+    const entry = join(dir, "dist", "index.d.ts");
+    writeFileSync(entry, "export { b7 as afterAll } from './chunks/config.d.HASH.js';\n", "utf-8");
+    const files = collectDtsFromEntry(entry);
+    expect(files).toContain(chunk);
+    const env = harvestDts(files);
+    const afterAll = env.globals["afterAll"];
+    expect(afterAll).toBeDefined();
+    expect(afterAll!.shape.k).toBe("fn");
+    // 声明面可调用：一个形参，形参本身是函数（`(fn) => void`；返回面未注解 ⇒ undefined）
+    const params = (afterAll!.shape as { paramTypes?: Abs[] }).paramTypes;
+    expect(params?.[0]?.shape.k).toBe("fn");
+    expect(formatShape(afterAll!)).toContain("=>");
+  });
 });
 
 

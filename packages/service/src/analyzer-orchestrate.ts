@@ -13,7 +13,7 @@ import { findProjectConfig, contractConfig, analysisConfig } from "./evaluator/c
 import { noteEnvPathDeps } from "./env-path-deps.ts";
 import { absolutizeEnvSpec, preloadPathEnvs } from "./evaluator/env-loader.ts";
 import { analysisCacheGet, analysisCacheSet } from "./analysis-file-cache.ts";
-import { enforceSharedWriteBoundary } from "./session-cache.ts";
+import { enforceSharedWriteBoundary } from "./shared-write-boundary.ts";
 import { analysisFileCacheKey, cloneAnalysisResult } from "./analyzer-cache.ts";
 import type {
   AlsoSynthesizeCases,

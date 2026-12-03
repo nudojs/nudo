@@ -215,4 +215,29 @@ export function readIt() { return box.meta.note; }
     expect(out).toContain("string");
     expect(out).toContain("undefined");
   }, 30_000);
+
+  it("a module graph assembled after a shared write does not read the contaminated graph", () => {
+    // 不经 analyzeFile 的宿主（LSP hover / code action / agent 工具的 checkSource 注入装配、
+    // vite 插件）直接调 evalAbsModuleGraph：上一轮就地写了 `box.meta.note` 之后，会话缓存
+    // 里的图仍引用被改写的收割单例 ⇒ 读缓存之前先过共享写边界，重新物化 pristine 副本。
+    const w = `import { box } from "demo-lib";
+export function writeIt() { box.meta.note = "A"; return box.meta.note; }
+`;
+    const r = `import { box } from "demo-lib";
+export function readIt() { return box.meta.note; }
+`;
+    const wPath = join(pkgRoot, "w2.ts");
+    const rPath = join(pkgRoot, "r2.ts");
+    writeFileSync(wPath, w, "utf-8");
+    writeFileSync(rPath, r, "utf-8");
+    clearHarvestCache();
+    // 读文件的图已装配进会话缓存（此时共享单例仍是 pristine）
+    evalAbsModuleGraph(r, rPath);
+    expect(analyzeFileWithEvalFailures(wPath, w).evalFailures).toEqual([]);
+    const { modules } = evalAbsModuleGraph(r, rPath);
+    const run = runTranspiled(r, { mode: "analyze", modules: modules as never });
+    const out = absToString(callTranspiledExportFull(run, "readIt", []).result);
+    expect(out).toContain("string");
+    expect(out).toContain("undefined");
+  }, 30_000);
 });
