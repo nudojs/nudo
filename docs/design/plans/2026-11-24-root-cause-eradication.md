@@ -73,8 +73,97 @@
 | 3 | 超大 env 是否落盘 | 落 / 不落 | 8192 下约 44 MB 的缓存条目 |
 | 4 | 降级是否要独立诊断码 | 要 / 不要 | 用户能否看到「这些类型被降级成不透明」 |
 
+> 2026-12-03 定向：**直接走方案 C（见下）**。上表四项在 C 落地后作废（不再需要预算），
+> 仅保留作 C 迁移期的临时止血选项。
+
 第 2 层另有两条待定点（与预算无关）：仓库模块里的**裸包 import 要不要跟进到
 `node_modules` 发行包 JS**；**推测臂内的原生 ReferenceError 该不该算「程序自身抛」**。
+
+**方案 C（已定向）：按名引用 + 惰性成员**
+
+*现状 1：收割时把成员面按值焊进 shape*
+
+```ts
+// packages/harvester/src/harvest-dts.ts:205
+function absBrand(name: string, properties: Record<string, Abs>): Abs {
+  return absExact({ k: "brand", name, shape: absObj(properties) });
+}
+```
+
+`instanceFor` 出口（`:2248`）把接口的全部成员 `materialize` 进 `properties`，每个成员
+再经 `mapType` 递归展开；递归只被「当前展开栈」切断（`absBrandOpen`）。示意：
+
+```
+brand "ts.ProjectService"            inner = obj{ project, … }
+└─ project → brand "server.Project"  inner = obj{ scripts, … }
+   └─ scripts → arr(brand "server.ScriptInfo")
+      └─ …（只有「回到展开栈上同名接口」那一条折 absBrandOpen，其余逐层按值展开）
+```
+
+*现状 2：结构键对 brand 递归展开，且 `seen` 是路径栈*
+
+```ts
+// packages/core/src/algebra/key/abs-key.ts:136
+case "brand":
+  return `b:${JSON.stringify(s.name)}(${absKey(s.shape, seen, rename)})${ctor}${tv}`;
+```
+
+```ts
+// abs-key.ts:380 —— finally 里 delete ⇒ 断环但不 de-dup：共享 DAG 按路径重复展开
+if (seen.has(a)) return "cycle";
+seen.add(a);
+try { /* … */ } finally { seen.delete(a); }
+```
+
+⇒ 180 万 Abs / `ts` 命名空间 96 个成员按值路径数 > 100 万。三个按值消费点（写盘
+`absToHarvestSig`、`makeSum` 去重、实例缓存键）任一处都会在这张图上爆。
+
+*C 之后：形状只记名，成员在首次读取时解析*
+
+```ts
+// core：brand 形状加 ref 标记——成员面不在 shape 里，按名登记（目标形态）
+| { k: "brand"; name: string; shape: Abs; ref?: true; ctor?: true; tv?: number }
+```
+
+```ts
+// core：brand-ref.ts（新）——名字 = 包 + 命名空间链 + 类型实参键
+const builders = new Map<string, () => Record<string, Abs>>();
+export function brandRef(name: string, build: () => Record<string, Abs>): Abs {
+  return absExact({ k: "brand", name, shape: absUnknown(), ref: true });
+}
+```
+
+```ts
+// 读：member.ts::getRegisteredBrandMember —— 首次需要成员时解析一次，全进程共享
+const inner = o.shape.ref ? resolveBrandRef(o.shape.name) : o.shape.shape;
+```
+
+```ts
+// 键：名字 + 类型实参已是完整身份，成员面不进键
+case "brand":
+  if (s.ref) return `b:${JSON.stringify(s.name)}${tvKey(s)}`;
+  return `b:${JSON.stringify(s.name)}(${absKey(s.shape, seen, rename)})${ctor}${tv}`;
+```
+
+```ts
+// 收割侧只换出口一行：不再 mapType 全部成员，登记按需构建器
+return brandRef(qualifiedName(key, refNs, effective), () =>
+  buildInterfaceMembers(ctx, decls, effective, refNs));
+```
+
+*语义必须保持*
+
+- 缺键读：解析后槽缺失 ⇒ 与 `absBrandOpen` 同口径 **unknown**（不得折 exact
+  undefined，否则 L2 假红）。
+- 泛型实参进名字 / 表键：`Box<number>` 与 `Box<string>` 是两条构建器键。
+- 键集面（`Object.keys` / `in` / spread）需要键集 ⇒ 解析**这一层**，不递归。
+- 无名字的结构类型（匿名对象字面量、联合、映射类型实例）仍按值——体量小；或分配合成
+  限定名。
+- 磁盘层（`absToHarvestSig`）改「名字表 + 引用」，ABI bump，旧缓存条目作废。
+
+*与预算方案（B）的关系*：B 在根因上加闸（超限折完全不透明），C 去根因（按名持有、
+用到才解析）⇒ C 严格更精确；代价是 C 要动 core 三处（形状 / 读 / 键）+ 磁盘 ABI，
+B 只动 harvester 出口。
 
 细节（含原型实测数字）见下。
 
