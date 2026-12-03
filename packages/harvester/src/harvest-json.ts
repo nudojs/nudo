@@ -12,12 +12,20 @@ import {
   relationFn,
   getFnImpl,
 } from "@nudojs/core";
+import { tagIdentitySubtrees } from "@nudojs/core/internal";
 import {
   boundedAbsKey,
   markPromotedNames,
   promotedNamesOf,
   type HarvestedEnv,
 } from "./harvest-dts.ts";
+
+/**
+ * 本次 `materializeHarvestJson` 物化出的带身份 brand：env 拼完之后统一登记身份子树
+ * （身份键 × 就地写）。按值序列化会把原本共享的实例读回成多个同键对象，它们不经
+ * 任何副本点。只在 materialize 期间非空。
+ */
+let materializedIdentityBrands: Abs[] | undefined;
 
 /** 有界签名指纹（与 harvest-dts 的 `sigFingerprint` 同口径） */
 function boundedAbsKeyFingerprint(pts: readonly Abs[], ret: Abs): string {
@@ -524,8 +532,8 @@ export function harvestSigToAbs(sig: HarvestSig): Abs {
           "mock",
         ),
       );
-    case "brand":
-      return mark(
+    case "brand": {
+      const out = mark(
         abs(
           {
             k: "brand",
@@ -541,6 +549,12 @@ export function harvestSigToAbs(sig: HarvestSig): Abs {
           "mock",
         ),
       );
+      // 按值读回的 brand 不经副本点：记下来，env 拼完统一登记身份子树
+      if (sig.qid !== undefined && materializedIdentityBrands !== undefined) {
+        materializedIdentityBrands.push(out);
+      }
+      return out;
+    }
     default:
       return mark(abs({ k: "unknown" }, undefined, undefined, "mock"));
   }
@@ -596,6 +610,8 @@ export function materializeHarvestJson(j: unknown): HarvestedEnv | null {
   // 旧 ABI（无 abi 字段或版本不符）→ 当 miss，避免空导出表命中
   if (h.knobs?.abi !== HARVEST_DISK_ABI) return null;
   if (!h.modules || typeof h.modules !== "object") return null;
+  const identityBrands: Abs[] = [];
+  materializedIdentityBrands = identityBrands;
   try {
     const modules: Record<string, Record<string, Abs>> = nullDict();
     for (const [mod, rec] of Object.entries(h.modules)) {
@@ -613,14 +629,20 @@ export function materializeHarvestJson(j: unknown): HarvestedEnv | null {
       const rec = Object.hasOwn(modules, mod) ? modules[mod] : undefined;
       if (rec) markPromotedNames(rec, names);
     }
-    return {
+    const env: HarvestedEnv = {
       globals,
       modules,
       stats: h.stats ?? { files: 0, symbols: 0, skipped: 0 },
     };
+    // 按值序列化 ⇒ 原本共享的实例读回成多个同键对象，不经任何副本点：身份键 ×
+    // 就地写的登记在此补齐（内存收割的 `harvestDts` 同口径）
+    tagIdentitySubtrees(identityBrands);
+    return env;
   } catch {
     /* optional: malformed harvest JSON — treat as missing */
     return null;
+  } finally {
+    materializedIdentityBrands = undefined;
   }
 }
 

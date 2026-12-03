@@ -5,7 +5,7 @@ import { describe, it, expect, afterEach, vi } from "vitest";
 import { mkdtempSync, rmSync, writeFileSync, mkdirSync, readdirSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { abs, num, str, relationFn, formatShape, strLit, numLit, boolLit, litValue, absShapeKey, type Abs } from "@nudojs/core";
+import { abs, num, str, relationFn, formatShape, strLit, numLit, boolLit, litValue, absShapeKey, makeSum, $set, type Abs } from "@nudojs/core";
 import { harvestDts } from "../harvest-dts.ts";
 import {
   absToHarvestSig,
@@ -316,6 +316,34 @@ describe("brand 身份随磁盘往返 + 落盘预算", () => {
     expect(absShapeKey(round.a!)).not.toBe(absShapeKey(round.b!));
     // 自引用的 open 态不带身份（冷 / 热一致）
     expect(absShapeKey(round.self!)).toBe(absShapeKey(fresh.self!));
+  });
+
+  it("按值读回的同键对象已登记：对一个的原地写摘它的身份，join 不与另一个并成一个成员", () => {
+    const dir = mkdtempSync(join(tmpdir(), "nudo-harvest-dup-"));
+    dirs.push(dir);
+    writeFileSync(
+      join(dir, "dup.d.ts"),
+      [
+        "export interface Box<T> { value: T; meta: { note?: string } }",
+        "export interface Holder { b: Box<number> }",
+        "export declare const bn: Box<number>;",
+        "export declare const holder: Holder;",
+      ].join("\n"),
+    );
+    const env = harvestDts([join(dir, "dup.d.ts")], { pkgName: "demo" });
+    // 冷：Holder 的成员引用的就是物化态单例（同一个对象）
+    expect(slotsOf(env.globals.holder!).b!.shape).toBe(env.globals.bn!.shape);
+    const json = serializeHarvestJson("demo", env, { dtsHash: "0".repeat(64), maxFiles: 1 });
+    const back = materializeHarvestJson(JSON.parse(JSON.stringify(json)))!;
+    const bn = back.globals.bn!;
+    const viaHolder = slotsOf(back.globals.holder!).b!;
+    // 热：按值读回成两个同键对象
+    expect(viaHolder.shape).not.toBe(bn.shape);
+    expect(absShapeKey(viaHolder)).toBe(absShapeKey(bn));
+    $set(slotsOf(bn).meta!, "note", strLit("A"));
+    expect((bn.shape as { qid?: string }).qid).toBeUndefined();
+    expect((viaHolder.shape as { qid?: string }).qid).toBe("demo::Box");
+    expect(makeSum(bn, viaHolder).shape.k).toBe("sum");
   });
 
   it("落盘预算：菱形共享的路径数超限 ⇒ 整包不落盘、判定即刻返回；小包照常写盘", () => {

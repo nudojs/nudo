@@ -148,7 +148,7 @@ export {
   setSizeAbs, shape, shapeOfTerm, shapeOnlyFn, shapeToString, shlAbs,
   shrAbs, sidecarClosureFingerprint, sidecarPathOf, simplifyTerm,
   snapshotAbs, spread, str, strLit, strictEqAbs, string, stringOfSymbol,
-  sub, substAbs, substAbsDroppingIdentity, substPred, substPredAbs, symbolDescriptionAbs, symbolIdOf,
+  sub, substAbs, substPred, substPredAbs, symbolDescriptionAbs, symbolIdOf,
   takeContractDiags, takeContractDiagsSince, takeLoopExits,
   takeRefineDiags, takeRefineDiagsSince, takeThrowExits, termEquals,
   termToString, throwConstraintToKinds, toNumberAbs,

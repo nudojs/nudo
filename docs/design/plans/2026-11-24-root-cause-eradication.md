@@ -59,15 +59,34 @@
 6.7 GB 被系统杀掉（rc 134）；把 `import ts from "typescript"` 换成 `import type` 即 1.4 s。
 两层互相独立的根因，任一层都足以让整个文件分析失败。
 
-**现状**（2026-12-03，C1 落地后）：第 1 层已收口，文件能分析完——`nudo check` 与
-`export --format dts` 都是 19 s / 峰值 RSS 2.7 GB（默认堆上限，磁盘缓存开或关同值）。原型 B 的
-预估是 17 s / 2.3 GB；剩余成本不在键上（见下「判别实验」）。第 2 层未动。
+**现状**（2026-12-03，C1 落地后）：第 1 层已收口，文件能分析完——`nudo check` 20.0–20.5 s /
+峰值 RSS 2.67 GB（默认堆上限；磁盘缓存开 20.0 s、关 20.2–20.5 s），`export --format dts`
+19.8 s / 2.7 GB。原型 B 的预估是 17 s / 2.3 GB；剩余成本不在键上（见下「判别实验」）。第 2 层
+未动。
 
-**待决策**：
+**待决策**（建议见每条末尾；「建议」= 2026-12-03 取证后的推荐，未实施）：
 
 1. 磁盘层要不要给 `typescript` 这类包做有界序列化（brand-ref + 名字表，原 C1 第 6 项）。现状：
-   超预算的包整包不落盘，`typescript` 每次都冷收割（约 3 s）。
-2. 第 2 层：harvest 与发行包 JS 求值的优先级 / 成本门。
+   超预算的包整包不落盘，`typescript` 每次都冷收割（约 3.5 s，占 20 s 的 17%）。**建议：暂不做**
+   ——收益只有「import typescript 的冷 CLI 进程」约 2 s（读 38 MB 级条目实测 1.3 s 物化），LSP
+   走进程内缓存拿不到收益；代价是格式重做（前向引用的 brand-ref、ABI v17、预算口径变更）。触发
+   条件：出现第二个超预算包、或收割 > 5 s、或用户报冷启动慢。若要做，先做第 2 条——`dts-tsc`
+   的剩余成本更大头在第 2 层（8.3 s）。
+2. 第 2 层：harvest 与发行包 JS 求值的优先级 / 成本门。现状策略是「JS 入口优先，空导出才回落
+   harvest」（`service/src/abs-modules-graph.ts:158`）——`vitest` 的 JS chunk 顶层引用 `self`
+   ⇒ **任何 import vitest 的被分析文件整体 `analysis failed`**（3 行文件实测 3.15 s / 463 MB /
+   FAILED）；夹具里是 8.3 s `runTranspiled`、约 2 GB。而 `vitest` 的 d.ts 收割只要 44 ms（15 个
+   导出，`afterAll` 不在其中——types 入口解析不到它，需要另查）。**建议：做最小回落**——JS 入口
+   求值抛错（module-throw）或超过大小预算（如 256 KB 转译体）时回落 `bareSpecToAbsModules`，
+   再不行给 unknown stub；不做全局「types 优先」（那会改变所有带类型包的结果面，验证面太大）。
+3. （新发现，独立于身份键）注入的收割单例是**进程内共享可变状态**：引擎对它的 `$set` 是原地
+   写，直接改到 harvest 缓存对象上 ⇒ 同一进程里后分析的文件看到先前文件的写。实测 `w.ts` 写
+   `box.meta.note = "A"` 之后，同进程 `r2.ts` 的 `readIt() => "A"`（单独分析 `string |
+   undefined`）。LSP 会话里就是跨文件污染；CLI 多文件分析按参数顺序变结果。代码核对
+   `49ea27dd`：原地写路径与缓存键（`fromDir::pkg`）都早于 C1（未在父提交上重跑）。
+   **建议：另立条目、本次不动**——廉价修法都不成立（每次分析深拷 env = O(1.8M) 节点；
+   每次分析清缓存重读磁盘 = 大包 1.3 s/文件）；正确的修法是「缓存存 pristine env、注入面
+   延迟克隆」（写时克隆 + 别名重定向），是独立设计项。
 
 **第 1 层 · 收割产物在键 / 序列化消费点上按路径展开（主体）**
 
@@ -181,11 +200,21 @@ brand 只按身份取键、不展开成员面」（含就地写屏障四条）�
   替换前 brand 与副本各登记一遍身份子树（收割 3.0 s → 8.3 s）。收割侧泛型别名的实例化
   副本**不带身份**（`substAbsDroppingIdentity`）：它与同名同实参的物化态单例互为同键
   孪生，而别名实例化数以万计、无法逐个登记；副本退回结构键——只展开别名自己的成员面，
-  物化态是叶子。**残余**：引擎侧的 α 实例化副本（`instantiateReturn`：`wrap(1): Box<T>` ⇒
-  `Box<number>` 副本）带身份并与源登记，但与它同键的物化态单例 `Box<number>` 没有登记
-  ——对该单例的嵌套写不会摘它的身份。闭合要单例也登记（收割 / 磁盘物化时每个实例走
-  一遍，+O(节点) 内存），或让引擎侧替换解析到收割侧的 canonical 实例（注册表，LSP 里的
-  生命周期未解）。
+  物化态是叶子。
+- **残余已闭合（同一轮）**：孪生不只来自副本点——磁盘按值读回会把原本共享的实例拆成多个
+  同键对象，同一个包从不同目录各收割一次（进程内缓存键 `fromDir::pkg`）也会。规则补成
+  **「身份 ⇒ 已登记」对整张图成立**：env 离开收割器时全量登记（`tagIdentitySubtrees`，
+  内存收割传 `instanceCache.values()`、磁盘读回传物化出的 brand 列表），随后任何就地写
+  都沿登记摘身份。实测代价：`dts-tsc.ts` 20.0–20.5 s / 2.67 GB（+0.4 s，+2%）；38 MB /
+  2.4M 节点的 `@types/node` 条目读回 +0.18 s（物化 1.32 s 中）。测试：`harvest-disk.test.ts`
+  「按值读回的同键对象已登记」、`harvest-dts.test.ts`「同一份声明收割两次…」、
+  `harvest-to-abs.test.ts`「stays distinct from another instantiation」（冷 + 热两条路径）、
+  `abs-key-unified.test.ts`「环境级登记」；关掉两处登记 ⇒ 前三条红。
+- **同一批取证里发现的独立缺陷（C1 之前就有，按代码核对 `49ea27dd`：原地写路径与缓存键都早
+  于 C1；未在父提交上重跑）**：注入的收割单例在引擎里按引用共享，`$set` 原地写直接落在缓存
+  对象上 ⇒ **同一进程里后分析的文件看到先前文件的写**。实测：`w.ts` 写 `box.meta.note =
+  "A"`，随后同进程 `r2.ts` 的 `readIt() => "A"`（单独分析是 `string | undefined`）。LSP 会话
+  因此有跨文件污染。与身份键无关，另立条目。
 
 1. *形状*（`core/src/algebra/abs.ts:109`）加两个可选字段，只有收割产物带：
    ```ts
@@ -248,17 +277,19 @@ brand 只按身份取键、不展开成员面」（含就地写屏障四条）�
   | C1 第 1–3、5 项 + `args` 逐个深替 | 跑完，5:06 / 6.7 GB | `identitySuffix` 194 s（非空闲 CPU 的 61%）；`substAbsInner` 11.6 s |
   | + `identitySuffix` 叶子 | 38 s / 5.0 GB | `instanceFor → substAbs` 17.7 s / 2.4 GB 分配（`args` 深替） |
   | + `args` 骨架判定 | 19 s / 2.7 GB | 无单点，见下 |
-  | + 就地写屏障（健全性，见 C1 落地记录） | **19 s / 2.7 GB** | 中途 24–26 s：身份先挂再替换、别名副本逐个登记；两处改掉后回到 19 s |
+  | + 就地写屏障（健全性，见 C1 落地记录） | 19 s / 2.7 GB | 中途 24–26 s：身份先挂再替换、别名副本逐个登记；两处改掉后回到 19 s |
+  | + env 级登记（「身份 ⇒ 已登记」对整张图成立） | **20.0–20.5 s / 2.67 GB** | 无单点；env 级登记 0.35 s |
 
-  最终 profile（采样 19.4 s）：`runTranspiled` 8.3 s（第 2 层，vitest 发行块）；
-  `harvestPackage` 3.7 s；`maskCommentsAndStrings` 2.5 s；GC 2.2 s；`substAbsInner` +
-  `substShape` 1.4 s；身份子树登记约 1.2 s。分配侧（屏障之前的采样，558 MB）：收割期
-  `instanceFor → substAbs` 407 MB——小接口的 α 实例化每实例约 4.4 KB，与修前同量级，不是键。
+  最终 profile（采样 20.3 s）：`runTranspiled` 8.3 s（第 2 层，vitest 发行块）；
+  `harvestPackage` 3.7 s（含 env 级登记）；`maskCommentsAndStrings` 2.3 s；GC 2.0 s；
+  `substAbsInner` + `substShape` 1.3 s；身份子树登记合计约 1.3 s（副本点 0.85 s + env 级
+  0.35 s + 登记本体）。分配侧（屏障之前的采样，558 MB）：收割期 `instanceFor → substAbs`
+  407 MB——小接口的 α 实例化每实例约 4.4 KB，与修前同量级，不是键。
   **结论：C1 落地、C2 不立项**——这个夹具上已无键类爆点；剩余成本是第 2 层与收割期的实例化
   分配，两者都不是惰性成员要解的问题。
-- 磁盘层（默认缓存目录）冷 19.6 s / 热 19.7 s：`typescript` 超预算不落盘，两轮都是冷收割。默认堆上限
-  （不带 `NODE_OPTIONS`）19.8 s / 2.7 GB。`export --format dts` 19.8 s / 2.7 GB，产物含
-  `ts.CompilerOptions` 实参类型。
+- 磁盘层（默认缓存目录）冷 20.0 s / 热 20.1 s：`typescript` 超预算不落盘，两轮都是冷收割。
+  38 MB / 2.4M 路径节点的 `@types/node` 条目读回：`JSON.parse` 0.38 s + 物化 1.32 s（其中
+  env 级登记 0.18 s）。`export --format dts` 19.8 s / 2.7 GB，产物含 `ts.CompilerOptions` 实参类型。
 - §2.1 引的「缓存路线冷启动 13.3 s → 21.6 s」不适用于此：`abs-key.ts:50-52` 那条针对的是
   `termKey` 的 WeakMap 缓存，C1 不加缓存。
 
@@ -326,10 +357,12 @@ C2 的收益是根除「未来新增的按值遍历器」这一类漏网点（Bu
 **第 2 层 · 模块图跟着测试脚手架进 `vitest` 的发行包**（叠加项）
 
 `dts-tsc.ts` import `src/__tests__/tmp-project.ts`，后者 `import { afterAll } from "vitest"`
-⇒ 引擎跟进 `vitest/dist/chunks/index.*.js`（8501 行，转译体 1.35 MB）并在顶层求值：在第 1 层
-之上另加约 15 s / 2 GB，并报**假** `nudo:module-throw`（`self is not defined`）。C1 之后的
-profile 里这一层是 `runTranspiled` 8.3 s（采样 19.4 s 的 43%，其中解析 + 转译约 6.7 s），是该文件
-当前最大的单项成本。
+⇒ 引擎跟进 `vitest/dist/chunks/index.*.js`（8501 行，转译体 1.35 MB）并在顶层求值，顶层引用
+`self`。实测两种形态：被分析文件**自己** import `vitest` ⇒ 整个分析 `analysis failed`（3 行
+文件 3.15 s / 463 MB / FAILED，「module evaluation failed ×1 — self is not defined」）；经嵌套
+文件导入（本夹具）⇒ 失败被收成诊断，但这一层仍是 `runTranspiled` 8.3 s（采样 20.3 s 的 41%，
+其中解析 + 转译约 6.7 s）、约 2 GB，是该文件当前最大的单项成本。裸包不成边 ⇒ harvest 也拿不到
+（`vitest` 的 d.ts 收割只要 44 ms，但 15 个导出里没有 `afterAll`——types 入口解析未命中，待查）。
 
 - *跟进裸包不是待定点*。Bug 240 / A3 已决定裸包成边、有可执行入口就走求值而不是 harvest
   stub（`analyzer-module-load.ts:124`、`resolve-npm.ts:489`）。要定的是**优先级 / 成本门**

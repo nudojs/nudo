@@ -19,6 +19,11 @@ export { localClassMemberTable } from "./algebra/scan/scan-call-graph.ts";
 // BUG-013：默认导出的本地名（跨文件调用记录 targetExport ↔ 入口名对账；nudojs / service 用）
 export { defaultExportLocalName } from "./algebra/scan/scan.ts";
 
+// 身份键 × 就地写（brand-key-by-identity）：收割产物离开收割器前登记身份子树
+// （内存收割 / 磁盘读回共用）；别名实例化副本不带身份。
+export { tagIdentitySubtrees } from "./algebra/abs.ts";
+export { substAbsDroppingIdentity } from "./algebra/hof.ts";
+
 // leak / budgets / memo keys
 export {
   stripCommentsAndStrings, stripStringsKeepComments,

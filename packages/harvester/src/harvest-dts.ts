@@ -11,12 +11,15 @@ import {
   relationFn,
   getFnImpl,
   substAbs,
-  substAbsDroppingIdentity,
   formatShape,
   absShapeKey,
   termToString,
 } from "@nudojs/core";
-import { absLit } from "@nudojs/core/internal";
+import {
+  tagIdentitySubtrees,
+  substAbsDroppingIdentity,
+  absLit,
+} from "@nudojs/core/internal";
 
 /**
  * Harvested env：Abs 原生（与 EnvDefinition 同形）。
@@ -429,6 +432,10 @@ export function harvestDts(
     skipped: ctx.skipped,
   };
   if (ctx.degraded > 0) stats.degraded = ctx.degraded;
+  // 身份键 × 就地写：env 离开收割器之前，实例缓存里每个带身份的 brand 登记身份子树
+  // （磁盘读回在 `materializeHarvestJson` 同口径）。副本点的登记只覆盖经副本产生的孪生；
+  // 同一个包从不同目录各收割一次会产出不经副本点的同键对象。
+  tagIdentitySubtrees(ctx.instanceCache.values());
   return {
     globals: ctx.globals,
     modules: ctx.modules,

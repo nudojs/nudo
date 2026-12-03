@@ -26,6 +26,7 @@ import {
   type Slot,
 } from "../index.ts";
 import { absKey, absKeyWithConf, predKey, shapeKey, termKey } from "../key/abs-key.ts";
+import { tagIdentitySubtrees } from "../abs.ts";
 import { instantiateMemoKey, renameAbs, renameShape } from "../key/generalize-key.ts";
 import { relationFingerprint } from "../abs-fn.ts";
 import { app, lit as tlit } from "../term.ts";
@@ -602,5 +603,21 @@ describe("brand 身份键：带 qid 的 brand 只按身份取键、不展开成�
     const single = declared("pkg::Box", { meta: { value: meta } });
     $set(meta, "note", str("A"));
     expect((single.shape as BrandShape).qid).toBe("pkg::Box");
+  });
+
+  it("环境级登记（tagIdentitySubtrees）：不经副本点产生的同键对象，登记后一侧的就地写只摘它自己的身份", () => {
+    const make = () => {
+      const meta = obj({ note: { value: undefLit() } });
+      return { root: declared("pkg::Box", { meta: { value: meta } }), meta };
+    };
+    const tagged = make();
+    const other = make();
+    tagIdentitySubtrees([tagged.root]);
+    // 登记本身不改键：两个 pristine 对象仍同键（没有分叉对象，去重是对的）
+    expect(makeSum(tagged.root, other.root).shape.k).toBe("brand");
+    $set(tagged.meta, "note", str("A"));
+    expect((tagged.root.shape as BrandShape).qid).toBeUndefined();
+    expect((other.root.shape as BrandShape).qid).toBe("pkg::Box");
+    expect(makeSum(tagged.root, other.root).shape.k).toBe("sum");
   });
 });

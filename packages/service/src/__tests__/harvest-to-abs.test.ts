@@ -51,8 +51,11 @@ beforeAll(() => {
     `export declare function chunk<T>(xs: T[], n: number): T[][];
 export declare function uniq<T>(xs: T[]): T[];
 export declare function label(s: string): string;
+export declare function wrap<T>(x: T): Box<T>;
 export interface Box<T> { value: T; meta: { note?: string } }
+export interface Holder<T> { b: Box<T>; wrapIt(x: T): Box<T> }
 export declare const box: Box<number>;
+export declare const holder: Holder<number>;
 `,
     "utf-8",
   );
@@ -150,5 +153,41 @@ export function guardOnly(c) {
     const guardOut = absToString(absOnly(callTranspiledExportFull(guard, "guardOnly", [unknown]).result));
     expect(guardOut).toContain("A");
     expect(guardOut).toContain("undefined");
+  }, 30_000);
+
+  it("harvested value: a write to the singleton stays distinct from another instantiation of the same instance", () => {
+    // 同名同实例的两个对象：物化态单例（box: Box<number>）与另一条实例化路径产出的
+    // 副本（holder.b: Box<number>——Holder<number> 实例化时替换出来；磁盘按值读回
+    // 还会把原本共享的实例拆成多个同键对象）。对单例的原地写不经过副本点 ⇒ 两者
+    // 若同键且未登记，join 并成一个成员（原生：c 为假时是另一个对象，note 是
+    // undefined）。冷（内存收割）与热（磁盘读回）两条路径都要成立。
+    const pick = (named: Record<string, Abs>): string =>
+      absToString(
+        absOnly(
+          callTranspiledExportFull(
+            runTranspiled(
+              `import { box, holder } from "demo-lib";
+export function pick(c) {
+  box.meta.note = "A";
+  return (c ? box : holder.b).meta.note;
+}
+`,
+              { mode: "analyze", modules: { "demo-lib": { named } } as never },
+            ),
+            "pick",
+            [unknown],
+          ).result,
+        ),
+      );
+    const probe = join(pkgRoot, "probe.js");
+    clearHarvestCache();
+    const cold = bareSpecToAbsModules("demo-lib", probe)!.named;
+    clearHarvestCache();
+    const warm = bareSpecToAbsModules("demo-lib", probe)!.named;
+    for (const [path, named] of [["cold", cold], ["warm", warm]] as const) {
+      const out = pick(named);
+      expect(out, path).toContain("A");
+      expect(out, path).toContain("undefined");
+    }
   }, 30_000);
 });

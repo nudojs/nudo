@@ -424,6 +424,22 @@ function pushShapeChildren(s: Shape, out: Abs[]): void {
   }
 }
 
+/**
+ * 环境级登记：`instances` 里每个带身份的 brand 各登记一次身份子树。收割器在 env 离开
+ * 之前调（内存收割传实例缓存、磁盘读回传物化出的 brand）——副本点的登记只覆盖「经
+ * 副本产生」的孪生；按值序列化读回、同一个包从不同目录各收割一次，都会产出**不经
+ * 副本点**的同键对象，只有这里能把「身份 ⇒ 已登记」补成对整张图成立。
+ *
+ * 代价：每个 brand 走一遍自己的结构子树，每个结构节点一次登记（不可变叶子 prim /
+ * never / any / unknown 不登记）。pred 里引用的 Abs 不遍历（pred 是不可变 facet）。
+ */
+export function tagIdentitySubtrees(instances: Iterable<Abs>): void {
+  for (const a of instances) {
+    const s = a.shape;
+    if (s.k === "brand" && s.qid !== undefined) tagIdentitySubtree(s);
+  }
+}
+
 function dropIdentityAbove(s: BrandShape): void {
   if (s.qid === undefined && !brandOuter.has(s)) return;
   clearBrandIdentity(s);

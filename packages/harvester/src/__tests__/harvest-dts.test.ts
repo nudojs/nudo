@@ -5,7 +5,7 @@ import { describe, it, expect, afterAll } from "vitest";
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { formatShape, literalMeetsConstraint, type Abs, getFnImpl, isNudoConstraint, $get, instantiateReturn, $new, numLit, absShapeKey, num, substAbs, type Slot } from "@nudojs/core";
+import { formatShape, literalMeetsConstraint, type Abs, getFnImpl, isNudoConstraint, $get, instantiateReturn, $new, numLit, absShapeKey, num, substAbs, makeSum, $set, str, type Slot } from "@nudojs/core";
 import { dtsToContractDraft, formatDtsContractDraft } from "../dts-contract-draft.ts";
 import { harvestDts, emitEnvModule } from "../harvest-dts.ts";
 import { asConstraint, fnParam, loadDraftExports, makeWorkDir, removeWorkDir, runNudoCheck, writeSidecar, fnReturns } from "./harvest-helpers-draft-types.ts";
@@ -5349,5 +5349,24 @@ describe("声明面 brand 带身份：结构键不随成员面的引用路径数
     expect(absShapeKey(viaAlias)).not.toBe(absShapeKey(canonical));
     // 外围物化态仍按身份取键：成员里的副本不随引用路径展开
     expect(absShapeKey(env.globals.holder!)).toBe('b:"demo::Holder"<>');
+  });
+
+  it("同一份声明收割两次得到两个同键单例：对一个的原地写摘它的身份，join 不与另一个并成一个成员", () => {
+    // 进程内缓存按 `fromDir::pkg` 取键 ⇒ 同一个包可以从不同目录各收割一次
+    const file = writeTemp(
+      "twice.d.ts",
+      [
+        "export interface Box<T> { value: T; meta: { note?: string } }",
+        "export declare const bn: Box<number>;",
+      ].join("\n"),
+    );
+    const first = harvestDts([file], { pkgName: "demo" }).globals.bn!;
+    const second = harvestDts([file], { pkgName: "demo" }).globals.bn!;
+    expect(second.shape).not.toBe(first.shape);
+    expect(absShapeKey(second)).toBe(absShapeKey(first));
+    $set(slots(first).meta!, "note", numLit(1));
+    expect((first.shape as { qid?: string }).qid).toBeUndefined();
+    expect((second.shape as { qid?: string }).qid).toBe("demo::Box");
+    expect(makeSum(first, second).shape.k).toBe("sum");
   });
 });
