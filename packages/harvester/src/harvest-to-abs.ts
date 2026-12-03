@@ -196,6 +196,11 @@ function packageRootExports(pkg: string, h: PackageHarvest): AbsModuleExports {
 /** 子路径导出表缓存（按入口 `.d.ts` 路径） */
 const subpathCache = new BoundedLruMap<AbsModuleExports>(32);
 
+/** 会话缓存失效用：共享收割对象被就地写后，子路径导出表同样不得复用 */
+export function clearSubpathCache(): void {
+  subpathCache.clear();
+}
+
 /**
  * 子路径说明符（"pkg/sub"）→ 该子路径入口 `.d.ts` **自己**的导出表。
  *

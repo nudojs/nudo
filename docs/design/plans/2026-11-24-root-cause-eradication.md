@@ -59,34 +59,38 @@
 6.7 GB 被系统杀掉（rc 134）；把 `import ts from "typescript"` 换成 `import type` 即 1.4 s。
 两层互相独立的根因，任一层都足以让整个文件分析失败。
 
-**现状**（2026-12-03，C1 落地后）：第 1 层已收口，文件能分析完——`nudo check` 20.0–20.5 s /
-峰值 RSS 2.67 GB（默认堆上限；磁盘缓存开 20.0 s、关 20.2–20.5 s），`export --format dts`
-19.8 s / 2.7 GB。原型 B 的预估是 17 s / 2.3 GB；剩余成本不在键上（见下「判别实验」）。第 2 层
-未动。
+**现状**（2026-12-04，两层都收口后）：`nudo check` **11.0–11.2 s / 1.48–1.50 GB**（磁盘缓存开或关
+同值；默认堆上限），`export --format dts` 11.2 s / 1.56 GB，诊断 3 error · 3 warning · 5 info ·
+6 fn（此前 4 error：多出的那条是 `vitest` chunk 顶层 `self` 造成的假 `nudo:module-throw`）。
+原型 B 的预估是 17 s / 2.3 GB。
 
-**待决策**（建议见每条末尾；「建议」= 2026-12-03 取证后的推荐，未实施）：
+**待决策**（均已按建议实施，2026-12-04）：
 
-1. 磁盘层要不要给 `typescript` 这类包做有界序列化（brand-ref + 名字表，原 C1 第 6 项）。现状：
-   超预算的包整包不落盘，`typescript` 每次都冷收割（约 3.5 s，占 20 s 的 17%）。**建议：暂不做**
-   ——收益只有「import typescript 的冷 CLI 进程」约 2 s（读 38 MB 级条目实测 1.3 s 物化），LSP
-   走进程内缓存拿不到收益；代价是格式重做（前向引用的 brand-ref、ABI v17、预算口径变更）。触发
-   条件：出现第二个超预算包、或收割 > 5 s、或用户报冷启动慢。若要做，先做第 2 条——`dts-tsc`
-   的剩余成本更大头在第 2 层（8.3 s）。
-2. 第 2 层：harvest 与发行包 JS 求值的优先级 / 成本门。现状策略是「JS 入口优先，空导出才回落
-   harvest」（`service/src/abs-modules-graph.ts:158`）——`vitest` 的 JS chunk 顶层引用 `self`
-   ⇒ **任何 import vitest 的被分析文件整体 `analysis failed`**（3 行文件实测 3.15 s / 463 MB /
-   FAILED）；夹具里是 8.3 s `runTranspiled`、约 2 GB。而 `vitest` 的 d.ts 收割只要 44 ms（15 个
-   导出，`afterAll` 不在其中——types 入口解析不到它，需要另查）。**建议：做最小回落**——JS 入口
-   求值抛错（module-throw）或超过大小预算（如 256 KB 转译体）时回落 `bareSpecToAbsModules`，
-   再不行给 unknown stub；不做全局「types 优先」（那会改变所有带类型包的结果面，验证面太大）。
-3. （新发现，独立于身份键）注入的收割单例是**进程内共享可变状态**：引擎对它的 `$set` 是原地
-   写，直接改到 harvest 缓存对象上 ⇒ 同一进程里后分析的文件看到先前文件的写。实测 `w.ts` 写
-   `box.meta.note = "A"` 之后，同进程 `r2.ts` 的 `readIt() => "A"`（单独分析 `string |
-   undefined`）。LSP 会话里就是跨文件污染；CLI 多文件分析按参数顺序变结果。代码核对
-   `49ea27dd`：原地写路径与缓存键（`fromDir::pkg`）都早于 C1（未在父提交上重跑）。
-   **建议：另立条目、本次不动**——廉价修法都不成立（每次分析深拷 env = O(1.8M) 节点；
-   每次分析清缓存重读磁盘 = 大包 1.3 s/文件）；正确的修法是「缓存存 pristine env、注入面
-   延迟克隆」（写时克隆 + 别名重定向），是独立设计项。
+1. 磁盘层有界序列化（brand-ref + 名字表）——**暂不做**（维持 2026-12-03 建议）。收益仅
+   「import typescript 的冷 CLI 进程」约 2 s（实测读 38 MB 级条目 1.32 s 物化），现在只占
+   11 s 的 18%；代价是格式重做。触发条件不变：第二个超预算包 / 收割 > 5 s / 用户报冷启动慢。
+2. 第 2 层——**已实施「最小回落」**：①包 JS（裸包入口及其相对依赖）的装载失败不再 gate-fatal
+   （`RunTranspiledOptions.loadFailureFatal`，`evalPackageJsEntry` 接住抛出并复原装载栈），
+   调用方回落 `bareSpecToAbsModules`；两者都没有信息时才恢复 fail-closed（BUG-072）。②包 JS
+   源码超过体积预算（默认 256 KB，`NUDO_JS_EVAL_MAX_CHARS` 覆盖）不执行、直接回落声明面。
+   实测：import `vitest` 的 3 行文件从 3.15 s / 463 MB / **FAILED** 变可用分析；`dts-tsc.ts`
+   从 20.0–20.5 s / 2.67 GB 降到 11.0–11.2 s / 1.48 GB（`vitest` chunk 315 KB 不再转译求值）。
+   测试：`abs-modules-graph.test.ts`「package JS entry: throw / size budget fall back…」三条
+   （抛出回落 + 非 gate-fatal、超预算回落、小包 JS 仍胜出）。
+3. 共享收割单例的跨文件污染——**已实施边界失效**：`core` 记「共享写代数」
+   （`markSharedIdentityBrands` / `getSharedWriteEpoch`，缓存 env 的身份 brand 首次被就地写 ⇒
+   递增）；会话缓存（eval / 模块图 / harvest / node / subpath / path-env / memo）在每个分析
+   入口**读缓存之前**按代数丢弃（`enforceSharedWriteBoundary`，代数没变零成本）。实测回归
+   `harvest-to-abs.test.ts`「a write to a harvested value does not leak into the next file's
+   analysis」：写文件后读文件仍得 `string | undefined`。**残余**：LSP 自己的按文档诊断缓存不在
+   这条边界上（下一次编辑/重验才会刷新）。
+4. （**预置回归，与本批无关**）`pnpm run benchmark:oss` + `benchmark:oss:gate` 在本机红：
+   `@changesets/cli` 单文件 `dist/getCommitFunctions.mjs` 冷分析 130.6 s（基线包络 11 s 级），
+   `semver` 冷分析 12.3 s（基线 2.2 s）。三点实测同值——当前工作树 130.6 s、`git stash` 掉
+   本批未提交改动 133.4 s、`git checkout 49ea27dd`（C1 之前）131.3 s ⇒ **不是本批/C1 引入**。
+   CPU profile 热点：`flattenSum` 31 s、`absKey` 20 s、`identitySuffix` 16 s、`makeSum` 16 s、
+   `joinObjects` 12 s、`sumDedupeKey` 8 s（联合去重按成员键逐次重算）。该文件除 `node:path` /
+   `node:url` 外只 import `import-meta-resolve`；触发源与引入提交待查（另立条目）。
 
 **第 1 层 · 收割产物在键 / 序列化消费点上按路径展开（主体）**
 
@@ -278,18 +282,20 @@ brand 只按身份取键、不展开成员面」（含就地写屏障四条）�
   | + `identitySuffix` 叶子 | 38 s / 5.0 GB | `instanceFor → substAbs` 17.7 s / 2.4 GB 分配（`args` 深替） |
   | + `args` 骨架判定 | 19 s / 2.7 GB | 无单点，见下 |
   | + 就地写屏障（健全性，见 C1 落地记录） | 19 s / 2.7 GB | 中途 24–26 s：身份先挂再替换、别名副本逐个登记；两处改掉后回到 19 s |
-  | + env 级登记（「身份 ⇒ 已登记」对整张图成立） | **20.0–20.5 s / 2.67 GB** | 无单点；env 级登记 0.35 s |
+  | + env 级登记（「身份 ⇒ 已登记」对整张图成立） | 20.0–20.5 s / 2.67 GB | 无单点；env 级登记 0.35 s |
+  | + 包 JS 回落 / 体积门（推荐 2）+ 会话缓存边界（推荐 3） | **11.0–11.2 s / 1.48 GB** | 无；剩余 = typescript 收割约 3.5 s + 分析主体 |
 
-  最终 profile（采样 20.3 s）：`runTranspiled` 8.3 s（第 2 层，vitest 发行块）；
+  上表最后两轮之前的 profile（采样 20.3 s）：`runTranspiled` 8.3 s（第 2 层，vitest 发行块）；
   `harvestPackage` 3.7 s（含 env 级登记）；`maskCommentsAndStrings` 2.3 s；GC 2.0 s；
   `substAbsInner` + `substShape` 1.3 s；身份子树登记合计约 1.3 s（副本点 0.85 s + env 级
-  0.35 s + 登记本体）。分配侧（屏障之前的采样，558 MB）：收割期 `instanceFor → substAbs`
-  407 MB——小接口的 α 实例化每实例约 4.4 KB，与修前同量级，不是键。
-  **结论：C1 落地、C2 不立项**——这个夹具上已无键类爆点；剩余成本是第 2 层与收割期的实例化
-  分配，两者都不是惰性成员要解的问题。
-- 磁盘层（默认缓存目录）冷 20.0 s / 热 20.1 s：`typescript` 超预算不落盘，两轮都是冷收割。
+  0.35 s + 登记本体）。最后两轮之后那一项 8.3 s / 约 2 GB 整个消失（chunk 不再转译求值）。
+  分配侧（屏障之前的采样，558 MB）：收割期 `instanceFor → substAbs` 407 MB——小接口的 α
+  实例化每实例约 4.4 KB，与修前同量级，不是键。
+  **结论：C1 落地、C2 不立项**——这个夹具上已无键类爆点；剩余成本是收割期实例化分配与
+  分析主体，都不是惰性成员要解的问题。
+- 磁盘层（默认缓存目录）冷 11.0 s / 热 11.1 s：`typescript` 超预算不落盘，两轮都是冷收割。
   38 MB / 2.4M 路径节点的 `@types/node` 条目读回：`JSON.parse` 0.38 s + 物化 1.32 s（其中
-  env 级登记 0.18 s）。`export --format dts` 19.8 s / 2.7 GB，产物含 `ts.CompilerOptions` 实参类型。
+  env 级登记 0.18 s）。`export --format dts` 11.2 s / 1.56 GB，产物含 `ts.CompilerOptions` 实参类型。
 - §2.1 引的「缓存路线冷启动 13.3 s → 21.6 s」不适用于此：`abs-key.ts:50-52` 那条针对的是
   `termKey` 的 WeakMap 缓存，C1 不加缓存。
 
@@ -354,22 +360,27 @@ brand "Db"（ref，内层待解析）                      ← 内存里 1 个�
 C2 的收益是根除「未来新增的按值遍历器」这一类漏网点（Bug 213 之后已是第三次），并让收割端
 不再预建 180 万个对象；代价是上面五项。C1 不动读路径、不改值图。
 
-**第 2 层 · 模块图跟着测试脚手架进 `vitest` 的发行包**（叠加项）
+**第 2 层 · 模块图跟着测试脚手架进 `vitest` 的发行包**（叠加项）——**已收口（2026-12-04）**
 
 `dts-tsc.ts` import `src/__tests__/tmp-project.ts`，后者 `import { afterAll } from "vitest"`
 ⇒ 引擎跟进 `vitest/dist/chunks/index.*.js`（8501 行，转译体 1.35 MB）并在顶层求值，顶层引用
 `self`。实测两种形态：被分析文件**自己** import `vitest` ⇒ 整个分析 `analysis failed`（3 行
 文件 3.15 s / 463 MB / FAILED，「module evaluation failed ×1 — self is not defined」）；经嵌套
-文件导入（本夹具）⇒ 失败被收成诊断，但这一层仍是 `runTranspiled` 8.3 s（采样 20.3 s 的 41%，
-其中解析 + 转译约 6.7 s）、约 2 GB，是该文件当前最大的单项成本。裸包不成边 ⇒ harvest 也拿不到
-（`vitest` 的 d.ts 收割只要 44 ms，但 15 个导出里没有 `afterAll`——types 入口解析未命中，待查）。
+文件导入（本夹具）⇒ 失败被收成诊断，但这一层曾是 `runTranspiled` 8.3 s（采样 20.3 s 的 41%，
+其中解析 + 转译约 6.7 s）、约 2 GB。
 
-- *跟进裸包不是待定点*。Bug 240 / A3 已决定裸包成边、有可执行入口就走求值而不是 harvest
-  stub（`analyzer-module-load.ts:124`、`resolve-npm.ts:489`）。要定的是**优先级 / 成本门**
-  （待决策 2）：包有可收割的 `.d.ts` 时类型走 harvest、发行包 JS 只对纯 JS 包求值，或按
-  体积 / 顶层副作用设门。
-- *假 `module-throw` 是建模缺口，不是决策*。该 chunk 的 `import { a as commonjsGlobal }` 绑定
-  未解析 ⇒ `typeof commonjsGlobal !== "undefined"` 判成 maybe ⇒ fork 进
+闭环方式（`service/src/abs-modules-graph.ts`，见「待决策 2」）：**包 JS**（裸包入口及其相对
+依赖，`pkgJsDepth > 0`）①装载失败非 gate-fatal（`run.ts` 的 `loadFailureFatal`）——由
+`evalPackageJsEntry` 接住抛出、复原装载栈，调用方回落 `bareSpecToAbsModules`，两者皆无信息时
+才恢复 fail-closed；②源码超过体积预算（默认 256 KB，`NUDO_JS_EVAL_MAX_CHARS`）不执行、直接
+回落声明面。实测：`vitest` 的 315 KB chunk 不再转译求值，`dts-tsc.ts` 11.0–11.2 s / 1.48 GB
+（此前 20.0–20.5 s / 2.67 GB），假 `nudo:module-throw` 消失。
+
+- *跟进裸包不是待定点*。Bug 240 / A3 已决定裸包成边、有可执行入口就走求值而不是 harvest stub
+  （`analyzer-module-load.ts:124`、`resolve-npm.ts:489`）——本批只加**回落与体积门**，小包
+  JS 优先的默认不变（`abs-modules-graph.test.ts`「under the budget the JS entry still wins」）。
+- *假 `module-throw` 的建模缺口仍在*（与本层修复正交）。该 chunk 的 `import { a as
+  commonjsGlobal }` 绑定未解析 ⇒ `typeof commonjsGlobal !== "undefined"` 判成 maybe ⇒ fork 进
   `globalObject = self` 臂（`index.CZzC1gGg.js:6 / 2511 / 2519`）⇒ 推测臂里自由标识符的原生
   ReferenceError 被记成程序自身抛。处置方向：推测臂内的未绑定自由标识符 ⇒ 该臂结果
   unknown，不记抛。`commonjsGlobal` 在兄弟 chunk 有导出（`index.D0heQG4v.js:1318`），

@@ -115,6 +115,14 @@ export type RunTranspiledOptions = {
    * 失败时**重试一次**（关闭生成器路径）⇒ 模块至少编译得出来 ⇒ 导出可见。
    */
   disableAsyncGen?: boolean;
+  /**
+   * 装载期失败是否让**闸门**无法裁决（fail-closed）。缺省 true：根文件求值
+   * 失败 ⇒ 该文件导出全丢 ⇒ 必须红。**依赖**的求值有回落来源（裸包 → harvest
+   * 声明面）时由调用方置 false：失败仍计数（`_fbModuleThrow` / collector 观测
+   * 面），但不让整文件失败——`vitest` 这类发行 chunk 的顶层副作用（引用宿主
+   * 缺失的 `self`）不该把 import 它的每个文件判死。
+   */
+  loadFailureFatal?: boolean;
 };
 
 /**
@@ -1254,8 +1262,10 @@ export function tryRunTranspiled(
   try {
     return runTranspiled(source, opts);
   } catch (e) {
-    // **模块装载期**失败 ⇒ 该模块导出全丢 ⇒ 闸门无法裁决该文件（fail-closed）
-    noteEvalFallback(e, "module", { loadFailure: true });
+    // **模块装载期**失败 ⇒ 该模块导出全丢 ⇒ 闸门无法裁决该文件（fail-closed）。
+    // 依赖侧有回落来源时调用方置 loadFailureFatal=false：失败仍计数、可观测，
+    // 但由调用方决定整文件是否失败（见 RunTranspiledOptions.loadFailureFatal）。
+    noteEvalFallback(e, "module", { loadFailure: opts.loadFailureFatal !== false });
     return undefined;
   }
 }
@@ -1284,12 +1294,14 @@ export function tryRunTranspiledDetailed(
   try {
     return { run: runTranspiled(source, opts) };
   } catch (e) {
-    // **模块装载期**失败 ⇒ 导出全丢 ⇒ 闸门无法裁决该文件（fail-closed）
-    noteEvalFallback(e, "module", { loadFailure: true });
+    // **模块装载期**失败 ⇒ 导出全丢 ⇒ 闸门无法裁决该文件（fail-closed；依赖侧
+    // 有回落来源时 loadFailureFatal=false，见 RunTranspiledOptions）
+    const loadFailure = opts.loadFailureFatal !== false;
+    noteEvalFallback(e, "module", { loadFailure });
     return {
       fallback: {
         ...evalFallbackOf(e, "module"),
-        gateFatal: gateFatalOf(e, "module", true),
+        gateFatal: gateFatalOf(e, "module", loadFailure),
       },
     };
   }

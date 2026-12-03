@@ -26,7 +26,7 @@ import {
   type Slot,
 } from "../index.ts";
 import { absKey, absKeyWithConf, predKey, shapeKey, termKey } from "../key/abs-key.ts";
-import { tagIdentitySubtrees } from "../abs.ts";
+import { tagIdentitySubtrees, getSharedWriteEpoch, markSharedIdentityBrands } from "../abs.ts";
 import { instantiateMemoKey, renameAbs, renameShape } from "../key/generalize-key.ts";
 import { relationFingerprint } from "../abs-fn.ts";
 import { app, lit as tlit } from "../term.ts";
@@ -619,5 +619,28 @@ describe("brand 身份键：带 qid 的 brand 只按身份取键、不展开成�
     expect((tagged.root.shape as BrandShape).qid).toBeUndefined();
     expect((other.root.shape as BrandShape).qid).toBe("pkg::Box");
     expect(makeSum(tagged.root, other.root).shape.k).toBe("sum");
+  });
+
+  it("共享写代数：只有**缓存共享**的 brand 被就地写才推进；副本 / 未标共享的实例不推进", () => {
+    const make = () => {
+      const meta = obj({ note: { value: undefLit() } });
+      return { meta, root: declared("pkg::Box", { meta: { value: meta } }) };
+    };
+    const shared = make();
+    const brands = tagIdentitySubtrees([shared.root]);
+    expect(brands.length).toBe(1);
+    markSharedIdentityBrands(brands);
+    const before = getSharedWriteEpoch();
+    $set(shared.meta, "note", str("A"));
+    const after = getSharedWriteEpoch();
+    expect(after).toBe(before + 1);
+    // 一次性：同一 brand 后续写不再推进（缓存已在边界处丢弃）
+    $set(shared.meta, "note", str("B"));
+    expect(getSharedWriteEpoch()).toBe(after);
+    // 只登记身份、没标共享的实例：写不推进（分析内副本不污染会话缓存）
+    const priv = make();
+    tagIdentitySubtrees([priv.root]);
+    $set(priv.meta, "note", str("C"));
+    expect(getSharedWriteEpoch()).toBe(after);
   });
 });

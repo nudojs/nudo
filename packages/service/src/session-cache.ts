@@ -14,7 +14,7 @@ import {
   resetNudoModuleExecCache,
   resetParseSourceCache,
 } from "@nudojs/core";
-import { clearPureCallMemo, clearPureMemo } from "@nudojs/core/internal";
+import { clearPureCallMemo, clearPureMemo, getSharedWriteEpoch } from "@nudojs/core/internal";
 import { clearAbsModuleCache, evictAbsModuleCacheFiles } from "./abs-modules-graph.ts";
 import { clearEvalCache, evictEvalCacheForFiles, trimEvalCache } from "./eval-run.ts";
 import {
@@ -28,7 +28,7 @@ import {
   trimFnAnalysisCache,
 } from "./fn-analysis-cache.ts";
 import { clearPathEnvCaches } from "./evaluator/env-loader.ts";
-import { clearHarvestCache, clearNodeHarvestCache } from "@nudojs/harvester";
+import { clearHarvestCache, clearNodeHarvestCache, clearSubpathCache } from "@nudojs/harvester";
 import { evictProjectConfigMemo } from "./evaluator/config.ts";
 import {
   getSessionCacheLimits,
@@ -68,6 +68,8 @@ export function clearAnalysisSessionCaches(): void {
   clearEvalCache(); // cascades analysis-file + fn-analysis
   clearAbsModuleCache();
   clearPathEnvCaches();
+  // 子路径导出表（harvest-to-abs 的 32 条 LRU）由缓存 env 派生，随 harvest 缓存一并丢弃
+  clearSubpathCache();
   // harvest 进程内缓存与宿主会话同生命周期（此前 clearHarvestCache/
   // clearNodeHarvestCache 全仓只有测试调用，中途安装/变更 @types 不可见）：
   // harvest-auto 的 pkg walk 缓存（含 null 占位）与 harvest-node 的
@@ -82,6 +84,25 @@ export function clearAnalysisSessionCaches(): void {
   // pure memo 同会话生命周期（防 LSP 长会话无界膨胀）
   clearPureMemo();
   clearPureCallMemo();
+}
+
+/** `enforceSharedWriteBoundary` 已处理到的代数（进程级；初始 0 = 起始世界） */
+let sharedSweptEpoch = 0;
+
+/**
+ * 共享写边界（见 core `abs.ts`「共享写代数」）：上一轮分析把**缓存 env**（跨分析复用
+ * 的收割产物）的身份 brand 就地写了 ⇒ 一切以它为输入的会话缓存都不得再复用——包括
+ * 那一轮里之后写入的条目（它们反映的是被改写的世界）。在每个分析入口**读缓存之前**
+ * 调：代数没变 ⇒ 零成本；变了 ⇒ 丢弃全部会话缓存（下次分析重新物化 pristine 副本）。
+ *
+ * 实测（2026-12-03，`w.ts` 写 `box.meta.note = "A"` 后同进程 `r2.ts`）：
+ * `readIt() => "A"`；单独分析是 `string | undefined`。
+ */
+export function enforceSharedWriteBoundary(): void {
+  const epoch = getSharedWriteEpoch();
+  if (epoch === sharedSweptEpoch) return;
+  sharedSweptEpoch = epoch;
+  clearAnalysisSessionCaches();
 }
 
 /**

@@ -17,7 +17,7 @@
 
 import { existsSync, statSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { harvestDts, type HarvestedEnv } from "./harvest-dts.ts";
+import { harvestDts, markHarvestedEnvShared, type HarvestedEnv } from "./harvest-dts.ts";
 import { createEnvironment, type Abs } from "@nudojs/core";
 import { defineEnv as defineNodeEnv } from "@nudojs/env/node";
 import { defineEnv as defineEsEnv } from "@nudojs/env/es";
@@ -271,6 +271,7 @@ export function harvestNodeTypes(
         stats,
         cached: true,
       };
+      markHarvestedEnvShared(env);
       nodeHarvestCache.set(key, result);
       return result;
     }
@@ -304,6 +305,7 @@ export function harvestNodeTypes(
       stats,
       cached: false,
     };
+    markHarvestedEnvShared(env);
     nodeHarvestCache.set(key, result);
     return result;
   } catch (e) {

@@ -17,6 +17,7 @@ import {
   boundedAbsKey,
   markPromotedNames,
   promotedNamesOf,
+  registerHarvestedEnvBrands,
   type HarvestedEnv,
 } from "./harvest-dts.ts";
 
@@ -636,7 +637,7 @@ export function materializeHarvestJson(j: unknown): HarvestedEnv | null {
     };
     // 按值序列化 ⇒ 原本共享的实例读回成多个同键对象，不经任何副本点：身份键 ×
     // 就地写的登记在此补齐（内存收割的 `harvestDts` 同口径）
-    tagIdentitySubtrees(identityBrands);
+    registerHarvestedEnvBrands(env, tagIdentitySubtrees(identityBrands));
     return env;
   } catch {
     /* optional: malformed harvest JSON — treat as missing */

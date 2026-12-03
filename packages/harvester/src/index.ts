@@ -60,6 +60,7 @@ export {
   packageHarvestToAbsModules,
   bareSpecToAbsModules,
   harvestedValueToAbs,
+  clearSubpathCache,
 } from "./harvest-to-abs.ts";
 
 export {

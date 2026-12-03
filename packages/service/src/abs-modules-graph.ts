@@ -14,6 +14,7 @@ import {
   hostFnCtorFacet,
   isCjsMainRun,
   namespaceAbsOf,
+  noteEvalFallback,
   undefAbs,
   unknown,
   abs,
@@ -130,6 +131,22 @@ function importSpecs(source: string, filename?: string, ast?: (filename?: string
   }
 }
 
+/**
+ * 裸包 JS 入口求值的源码体积预算（字符数）。包 JS 是**发行产物**（打包器 chunk）：
+ * 到这个量级时「转译 + 顶层求值」的代价远超按声明面 harvest（`typescript` 夹具里
+ * `vitest` 的 315 KB chunk = 6.7 s 转译 + 约 2 GB 峰值），且这类 chunk 常引用宿主
+ * 缺失的全局（`self` / `window`）。超预算 ⇒ 不执行、由裸包分支回落
+ * `bareSpecToAbsModules`（没有声明面 ⇒ 空导出表 = 显式无信息）。
+ * `NUDO_JS_EVAL_MAX_CHARS` 覆盖（测试 / 诊断）。
+ */
+const DEFAULT_PACKAGE_JS_MAX_CHARS = 256 * 1024;
+function packageJsMaxChars(): number {
+  const raw = process.env.NUDO_JS_EVAL_MAX_CHARS;
+  if (raw === undefined) return DEFAULT_PACKAGE_JS_MAX_CHARS;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? n : DEFAULT_PACKAGE_JS_MAX_CHARS;
+}
+
 /** 把当前文件的全部 import（相对 + 裸包）编成 modules 表。
  * localDepsOut（可选）：收集本文件 evalDep 过的解析路径（stablePathKey 形态，
  * 相对依赖 + 裸包入口 JS）——供调用方组合子树内容指纹（DESIGN-002）。 */
@@ -138,6 +155,13 @@ function buildModulesForFile(
   fromFile: string,
   load: AbsLoadModule,
   evalDep: (absPath: string, spec: string, fromFile: string, depth: number) => AbsModuleExports,
+  /** 裸包入口求值（接住抛出、装载栈复原；调用方据此回落 harvest） */
+  evalPkg: (
+    absPath: string,
+    spec: string,
+    fromFile: string,
+    depth: number,
+  ) => { exports?: AbsModuleExports; thrown?: unknown },
   depth: number,
   maxDepth: number,
   onIssue: (kind: AbsModuleLoadIssue["kind"], label: string, reason: string) => void,
@@ -155,8 +179,11 @@ function buildModulesForFile(
       modules[spec] = evalDep(childPath, spec, fromFile, depth + 1);
       localDepsOut?.push(stablePathKey(childPath));
     } else if (!spec.startsWith("node:")) {
-      // A3：优先执行包入口 JS（ms/debug 等纯 JS 包返回面可折叠）；
-      // 无入口或求值失败再 harvest stub。
+      // A3：优先执行包入口 JS（ms/debug 等纯 JS 包返回面可折叠）；无入口 / **求值抛出**
+      // / **超体积预算**（`evalDep` 内部按 `pkgJsDepth` + `packageJsMaxChars` 跳过）再
+      // harvest stub。包 JS = 发行产物：顶层副作用可能引用宿主缺失的全局
+      // （`self` / `window`），那是**这个包**的装载失败，不是被分析文件的——回落
+      // 声明面继续分析（BUG-072 的 fail-closed 只在两处都没有信息时保留）。
       // 消费形态透传（Bug 238）：require 消费方必须拿到 `require` 条件构建。
       const resolved = resolveNpmJsEntryDetailed(spec, dirname(fromFile), mode);
       if (resolved.exportsUnresolved) {
@@ -166,16 +193,25 @@ function buildModulesForFile(
           `package.json exports declared but '${spec}' did not resolve (from ${moduleLabel(fromFile)}); falling back to harvest`,
         );
       }
+      let thrown: unknown;
       if (resolved.path) {
-        const executed = evalDep(resolved.path, spec, fromFile, depth + 1);
+        const attempt = evalPkg(resolved.path, spec, fromFile, depth + 1);
         localDepsOut?.push(stablePathKey(resolved.path));
+        const executed = attempt.exports;
         if (executed && (executed.default !== undefined || Object.keys(executed.named ?? {}).length > 0)) {
           modules[spec] = executed;
           continue;
         }
+        thrown = attempt.thrown;
       }
       const bare = bareSpecToAbsModules(spec, fromFile);
-      if (bare) modules[spec] = bare;
+      if (bare) {
+        modules[spec] = bare;
+      } else if (thrown !== undefined) {
+        // 求值抛出且没有声明面回落 ⇒ 该包无信息 ⇒ 保留 fail-closed（BUG-072）：
+        // 不静默判绿。仍然只影响「这个包的导出表」，不是整文件网关失败以外的语义。
+        noteEvalFallback(thrown, "module", { loadFailure: true });
+      }
       // 裸包 harvest 失败 ≠ 文件缺失（可能是未覆盖的包形态），不报 missing
     }
   }
@@ -852,6 +888,12 @@ export function evalAbsModuleGraph(
   const maxDepth = opts.maxDepth !== undefined && Number.isFinite(opts.maxDepth) ? opts.maxDepth : Number.POSITIVE_INFINITY;
   const cache = new Map<string, AbsModuleExports>();
   const loading: string[] = [];
+  /**
+   * 当前求值链是否在**包 JS**（裸包入口及其相对依赖）里。`evalDep` 据此做两件事：
+   * 装载失败不设 gate-fatal（包里顶层副作用引用宿主缺失的全局不该判死整文件）、
+   * 体积超预算不执行（回落 harvest，见 `packageJsMaxChars`）。
+   */
+  let pkgJsDepth = 0;
   const issues: AbsModuleLoadIssue[] = [];
   const seenIssue = new Set<string>();
   // 未去重的全量 issue 流水：缓存条目的子树切片从这里截取，保证自包含。
@@ -950,6 +992,31 @@ export function evalAbsModuleGraph(
     }
     return true;
   };
+
+  /**
+   * 裸包入口求值。包 JS 是**发行产物**（打包器 chunk）：顶层副作用可引用宿主缺失的
+   * 全局（`self` / `window`）⇒ 原生 ReferenceError。这里接住并**丢弃该包**（调用方
+   * 回落 harvest），同时把装载栈复原到调用前——`evalDep` 的 `loading.pop()` 只在正常
+   * 返回时发生，异常会把半截链路留在栈上，后续模块会被误判成环（`cache` 里已写入的
+   * 空占位保留：fail-closed 空导出表，兄弟导入方拿到空表后同样回落 harvest）。
+   */
+  function evalPackageJsEntry(
+    absPath: string,
+    spec: string,
+    fromFile: string,
+    depth: number,
+  ): { exports?: AbsModuleExports; thrown?: unknown } {
+    const mark = loading.length;
+    pkgJsDepth++;
+    try {
+      return { exports: evalDep(absPath, spec, fromFile, depth) };
+    } catch (thrown) {
+      loading.length = mark;
+      return { thrown };
+    } finally {
+      pkgJsDepth--;
+    }
+  }
 
   function evalDep(absPathRaw: string, spec: string, fromFile: string, depth: number): AbsModuleExports {
     // 键/图节点统一 stablePathKey（FIX-RESIDUAL-4）：resolve 输出是 fs 原生
@@ -1139,6 +1206,7 @@ export function evalAbsModuleGraph(
       absPath,
       load,
       evalDep,
+      evalPackageJsEntry,
       depth,
       maxDepth,
       (kind, label, reason) => {
@@ -1181,22 +1249,37 @@ export function evalAbsModuleGraph(
         // tryRunTranspiled（回落事件入收集器）。
         exports = evalExportsToModuleExports(evalRun, depParse(absPath), `eval:${absPath}`);
       } else {
-        // fail-closed：B 失败 = 无信息（空导出表）——旧 ast-eval 兜底
-        // （evalProgramAbs + collectAbsExports）已删，无第二求值路径。
-        exports = { named: {} };
-      }
-      // BUG-180（二）：依赖模块**自己声明**的 `@nudo:mock` 此前完全不注入
-      // （graph 只传根 seeds）⇒ 同一个函数「作为目标」与「作为依赖」给出
-      // 互斥结论。按**声明函数作用域**逐份重求值：mock 只覆盖该函数导出，
-      // 其它函数保留无 mock 基线（`@nudo:mock` 是函数级指令，不泄漏）。
-      applyDependencyScopedMocks(source, absPath, inj, modules, exports, opts.loadModule, depParse);
-      // `export *` 同名冲突 ⇒ 歧义名不导出（Bug 269）：宿主链接期 SyntaxError，
-      // 引擎不得给确定值 ⇒ 剔除后导入方走 missing-export。
-      // 只在 **JS 模块**分支做（JSON 源不是 JS，`parse` 会抛）。
-      try {
-        dropAmbiguousStarExports(depParse(absPath), modules, exports);
-      } catch {
-        /* 解析失败（非常规源）⇒ 不做歧义剪枝（fail-open：保留既有导出表） */
+        const evalRun = tryRunTranspiled(source, {
+          mode: "analyze",
+          modules,
+          ...inj,
+          // 包 JS 的装载失败有回落来源（harvest）⇒ 不让整文件失败；根 / 相对依赖
+          // 保持缺省（fail-closed）
+          loadFailureFatal: !inPackageJs,
+        });
+        if (evalRun) {
+          // P1：evaluator 优先——转译执行收集导出（specifier/re-export/star/default
+          // 全量进 __nudoExport 动态表）；unsupported/internal 回落见
+          // tryRunTranspiled（回落事件入收集器）。
+          exports = evalExportsToModuleExports(evalRun, depParse(absPath), `eval:${absPath}`);
+        } else {
+          // fail-closed：B 失败 = 无信息（空导出表）——旧 ast-eval 兜底
+          // （evalProgramAbs + collectAbsExports）已删，无第二求值路径。
+          exports = { named: {} };
+        }
+        // BUG-180（二）：依赖模块**自己声明**的 `@nudo:mock` 此前完全不注入
+        // （graph 只传根 seeds）⇒ 同一个函数「作为目标」与「作为依赖」给出
+        // 互斥结论。按**声明函数作用域**逐份重求值：mock 只覆盖该函数导出，
+        // 其它函数保留无 mock 基线（`@nudo:mock` 是函数级指令，不泄漏）。
+        applyDependencyScopedMocks(source, absPath, inj, modules, exports, opts.loadModule, depParse);
+        // `export *` 同名冲突 ⇒ 歧义名不导出（Bug 269）：宿主链接期 SyntaxError，
+        // 引擎不得给确定值 ⇒ 剔除后导入方走 missing-export。
+        // 只在 **JS 模块**分支做（JSON 源不是 JS，`parse` 会抛）。
+        try {
+          dropAmbiguousStarExports(depParse(absPath), modules, exports);
+        } catch {
+          /* 解析失败（非常规源）⇒ 不做歧义剪枝（fail-open：保留既有导出表） */
+        }
       }
     }
     // named import / re-export 缺名（仅 evaluated 表；fail-closed 空表不报）
@@ -1293,6 +1376,7 @@ export function evalAbsModuleGraph(
     entryFile,
     load,
     evalDep,
+    evalPackageJsEntry,
     0,
     maxDepth,
     (kind, label, reason) => {

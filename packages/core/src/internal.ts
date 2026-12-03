@@ -20,8 +20,8 @@ export { localClassMemberTable } from "./algebra/scan/scan-call-graph.ts";
 export { defaultExportLocalName } from "./algebra/scan/scan.ts";
 
 // 身份键 × 就地写（brand-key-by-identity）：收割产物离开收割器前登记身份子树
-// （内存收割 / 磁盘读回共用）；别名实例化副本不带身份。
-export { tagIdentitySubtrees } from "./algebra/abs.ts";
+// （内存收割 / 磁盘读回共用）；别名实例化副本不带身份；共享写代数供会话缓存失效判定。
+export { tagIdentitySubtrees, getSharedWriteEpoch, markSharedIdentityBrands } from "./algebra/abs.ts";
 export { substAbsDroppingIdentity } from "./algebra/hof.ts";
 
 // leak / budgets / memo keys

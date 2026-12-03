@@ -10,7 +10,7 @@ import {
   bareSpecToAbsModules,
   clearHarvestCache,
 } from "@nudojs/harvester";
-import { evalAbsModuleGraph } from "@nudojs/service";
+import { evalAbsModuleGraph, analyzeFileWithEvalFailures } from "@nudojs/service";
 import {
   runTranspiled,
   callTranspiledExportFull,
@@ -40,7 +40,9 @@ beforeAll(() => {
     JSON.stringify({ name: "demo-lib", version: "1.0.0", main: "index.js" }),
     "utf-8",
   );
-  writeFileSync(join(root, "node_modules", "demo-lib", "index.js"), "module.exports = {};\n", "utf-8");
+  // 空 ESM 入口：JS 求值得到空导出表 ⇒ 模块图按 A3 回落声明面 harvest（`index.js` 若
+  // 有 `module.exports`/具名导出则 JS 面胜出，import 声明面名字会报 missing-export）
+  writeFileSync(join(root, "node_modules", "demo-lib", "index.js"), "export {};\n", "utf-8");
   writeFileSync(
     join(root, "node_modules", "@types", "demo-lib", "package.json"),
     JSON.stringify({ name: "@types/demo-lib", version: "1.0.0", types: "index.d.ts" }),
@@ -189,5 +191,28 @@ export function pick(c) {
       expect(out, path).toContain("A");
       expect(out, path).toContain("undefined");
     }
+  }, 30_000);
+
+  it("a write to a harvested value does not leak into the next file's analysis", () => {
+    // 注入的收割单例是进程内共享可变状态：上一轮就地写了 `box.meta.note` ⇒ 下一轮
+    // 必须重新物化 pristine 副本（`enforceSharedWriteBoundary` 按共享写代数丢弃会话
+    // 缓存），否则 `readIt()` 读到 `"A"`（单独分析是 `string | undefined`）。
+    const w = `import { box } from "demo-lib";
+export function writeIt() { box.meta.note = "A"; return box.meta.note; }
+`;
+    const r = `import { box } from "demo-lib";
+export function readIt() { return box.meta.note; }
+`;
+    const wPath = join(pkgRoot, "w.ts");
+    const rPath = join(pkgRoot, "r.ts");
+    writeFileSync(wPath, w, "utf-8");
+    writeFileSync(rPath, r, "utf-8");
+    clearHarvestCache();
+    expect(analyzeFileWithEvalFailures(wPath, w).evalFailures).toEqual([]);
+    const read = analyzeFileWithEvalFailures(rPath, r);
+    const fn = read.analysis.functions.find((f) => f.name === "readIt")!;
+    const out = absToString(fn.combinedAbs!);
+    expect(out).toContain("string");
+    expect(out).toContain("undefined");
   }, 30_000);
 });

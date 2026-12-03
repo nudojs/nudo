@@ -2,6 +2,7 @@ import { readFileSync, statSync } from "node:fs";
 import ts from "typescript";
 import {
   type Abs,
+  type Shape,
   type Slot,
   abs as makeAbs,
   lit as termLit,
@@ -17,6 +18,7 @@ import {
 } from "@nudojs/core";
 import {
   tagIdentitySubtrees,
+  markSharedIdentityBrands,
   substAbsDroppingIdentity,
   absLit,
 } from "@nudojs/core/internal";
@@ -367,6 +369,27 @@ function collectTypeVars(roots: readonly Abs[]): Set<string> {
 // Public API
 // ---------------------------------------------------------------------------
 
+/** env → 它的身份 brand（env 级登记副产品；缓存 env 据此做「共享写」标记） */
+const envIdentityBrands = new WeakMap<HarvestedEnv, Extract<Shape, { k: "brand" }>[]>();
+
+/** 登记 env 的身份 brand（`harvestDts` / `materializeHarvestJson` 内部用） */
+export function registerHarvestedEnvBrands(
+  env: HarvestedEnv,
+  brands: Extract<Shape, { k: "brand" }>[],
+): void {
+  if (brands.length > 0) envIdentityBrands.set(env, brands);
+}
+
+/**
+ * 把缓存 env 标成**跨分析共享**（`harvestPackageCached` / `harvestNodeTypes` 调）：
+ * 它的身份 brand 被就地写 ⇒ core 递增共享写代数 ⇒ 会话缓存据此失效，后续分析重新
+ * 物化 pristine 副本（见 core abs.ts「共享写代数」）。
+ */
+export function markHarvestedEnvShared(env: HarvestedEnv): void {
+  const brands = envIdentityBrands.get(env);
+  if (brands !== undefined) markSharedIdentityBrands(brands);
+}
+
 export function harvestDts(
   files: string[],
   opts?: { maxFileBytes?: number; maxMs?: number; pkgName?: string },
@@ -434,13 +457,11 @@ export function harvestDts(
   if (ctx.degraded > 0) stats.degraded = ctx.degraded;
   // 身份键 × 就地写：env 离开收割器之前，实例缓存里每个带身份的 brand 登记身份子树
   // （磁盘读回在 `materializeHarvestJson` 同口径）。副本点的登记只覆盖经副本产生的孪生；
-  // 同一个包从不同目录各收割一次会产出不经副本点的同键对象。
-  tagIdentitySubtrees(ctx.instanceCache.values());
-  return {
-    globals: ctx.globals,
-    modules: ctx.modules,
-    stats,
-  };
+  // 同一个包从不同目录各收割一次会产出不经副本点的同键对象。brand 列表留存给缓存 env
+  // 的「共享写」标记（`markHarvestedEnvShared`）。
+  const env: HarvestedEnv = { globals: ctx.globals, modules: ctx.modules, stats };
+  registerHarvestedEnvBrands(env, tagIdentitySubtrees(ctx.instanceCache.values()));
+  return env;
 }
 
 export function emitEnvModule(env: HarvestedEnv, pkgName: string): string {

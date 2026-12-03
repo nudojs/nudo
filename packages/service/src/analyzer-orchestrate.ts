@@ -13,6 +13,7 @@ import { findProjectConfig, contractConfig, analysisConfig } from "./evaluator/c
 import { noteEnvPathDeps } from "./env-path-deps.ts";
 import { absolutizeEnvSpec, preloadPathEnvs } from "./evaluator/env-loader.ts";
 import { analysisCacheGet, analysisCacheSet } from "./analysis-file-cache.ts";
+import { enforceSharedWriteBoundary } from "./session-cache.ts";
 import { analysisFileCacheKey, cloneAnalysisResult } from "./analyzer-cache.ts";
 import type {
   AlsoSynthesizeCases,
@@ -84,6 +85,8 @@ export async function analyzeFileAsync(
   // collector 作用域须在 await preloadPathEnvs 之前打开：预载触发的诊断/collector
   // 落进本次分析的 store，不与 await 窗口交错的其它分析串台（幂等：嵌套复用）。
   return runWithCollectorScope(async () => {
+    // 共享写边界必须先于 env 预载（预载会读 path-env 会话缓存）
+    enforceSharedWriteBoundary();
     await preloadAnalysisEnvs(filePath, source);
     return analyzeFile(
       filePath,
@@ -161,6 +164,8 @@ export function analyzeFile(
   // collector 作用域（幂等）：分析的 collector 安装点在此内层——同步入口同样
   // 先开作用域；嵌套（checkSource / analyzeFileAsync 外层）零开销复用。
   return runWithCollectorScope(() => {
+    // 共享写边界必须先于任何会话缓存读（analysis-file / eval / abs-module / harvest）
+    enforceSharedWriteBoundary();
     const projectConfig = findProjectConfig(dirname(filePath));
     const cfg = analysisConfig(projectConfig?.config);
     // 项目级 env 名**绝对化**（按项目根）——与收集期（`analyzeFileUncachedInner`）
@@ -330,6 +335,7 @@ export async function analyzeFileAsyncWithEvalFailures(
 ): Promise<{ analysis: AnalysisResult; evalFailures: FileEvalFailure[] }> {
   // collector 作用域须在 await preloadPathEnvs 之前打开（与 analyzeFileAsync 同口径）。
   return runWithCollectorScope(async () => {
+    enforceSharedWriteBoundary();
     await preloadAnalysisEnvs(filePath, source);
     return analyzeFileWithEvalFailures(
       filePath,

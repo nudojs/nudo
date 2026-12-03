@@ -430,17 +430,54 @@ function pushShapeChildren(s: Shape, out: Abs[]): void {
  * 副本产生」的孪生；按值序列化读回、同一个包从不同目录各收割一次，都会产出**不经
  * 副本点**的同键对象，只有这里能把「身份 ⇒ 已登记」补成对整张图成立。
  *
+ * 返回登记过的 brand shape：调用方可据此把它们标成**跨分析共享**（`markSharedIdentityBrands`）。
+ *
  * 代价：每个 brand 走一遍自己的结构子树，每个结构节点一次登记（不可变叶子 prim /
  * never / any / unknown 不登记）。pred 里引用的 Abs 不遍历（pred 是不可变 facet）。
  */
-export function tagIdentitySubtrees(instances: Iterable<Abs>): void {
+export function tagIdentitySubtrees(instances: Iterable<Abs>): BrandShape[] {
+  const tagged: BrandShape[] = [];
   for (const a of instances) {
     const s = a.shape;
-    if (s.k === "brand" && s.qid !== undefined) tagIdentitySubtree(s);
+    if (s.k === "brand" && s.qid !== undefined) {
+      tagIdentitySubtree(s);
+      tagged.push(s);
+    }
   }
+  return tagged;
+}
+
+// ---------------------------------------------------------------------------
+// 共享写代数
+//
+// 缓存 env（`harvestPackageCached` / `harvestNodeTypes`）会把同一批 Abs 交给**多次
+// 分析**复用。引擎的引用语义让 `$set` 就地改成员面 ⇒ 一旦某次分析写了缓存 env 的
+// 身份 brand，后续分析看到的就不再是声明面的 pristine 值（跨文件污染；实测：
+// `w.ts` 写 `box.meta.note` 后同进程 `r2.ts` 读到 `"A"`，单独分析是
+// `string | undefined`）。这里只记「世界变了」：共享 brand 首次被就地写 ⇒ 递增
+// 代数；会话级缓存按代数判定失效（插入时记代数，命中时比对 / 分析边界处丢弃）。
+// ---------------------------------------------------------------------------
+
+const sharedIdentityBrands = new WeakSet<object>();
+let sharedWriteEpoch = 0;
+
+/** 共享写代数：单调递增；相等 ⇒ 自该时刻起没有共享收割对象被就地写过 */
+export function getSharedWriteEpoch(): number {
+  return sharedWriteEpoch;
+}
+
+/** 登记「这些 brand 属于跨分析复用的缓存 env」（同一 brand 重复登记无害） */
+export function markSharedIdentityBrands(brands: Iterable<object>): void {
+  for (const b of brands) sharedIdentityBrands.add(b);
 }
 
 function dropIdentityAbove(s: BrandShape): void {
+  // 共享（缓存 env）的成员面被就地写 ⇒ 世界变了：递增代数让会话缓存失效
+  // （见 abs.ts「共享写代数」）。一次性：同一 brand 后续写不再重复递增。
+  if (sharedIdentityBrands.has(s)) {
+    sharedIdentityBrands.delete(s);
+    sharedWriteEpoch++;
+  }
   if (s.qid === undefined && !brandOuter.has(s)) return;
   clearBrandIdentity(s);
   const outers = takeBrandOuters(s);
