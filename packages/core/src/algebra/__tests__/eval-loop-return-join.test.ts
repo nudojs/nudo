@@ -258,7 +258,7 @@ forGuard;
   });
 });
 
-describe("抽象臂 break / continue 的兄弟臂路径（it.fails 旗标：引擎当前丢弃兄弟臂）", () => {
+describe("抽象臂 break / continue 的兄弟臂路径（§2.4 方案 B：兄弟臂延续）", () => {
   // 根因（exec/runtime/control.ts）：$fork 抽象臂内的 break / continue 抛
   // NudoLoopSignal（abstract=true），runForkArm 只收 return / throw，循环信号
   // 原样冒泡出 $fork——**兄弟臂（含隐式 else）没有跑**；循环捕获点按确定的
@@ -268,7 +268,9 @@ describe("抽象臂 break / continue 的兄弟臂路径（it.fails 旗标：引�
   // 原生 string | null，引擎 `null #exact`，dts 面随之发布 `(): null`。
   // return 的同构缺口已由 loopExits 侧信道收口（本文件上半部分）；循环信号
   // 需要带状态的侧信道（臂出口态并入循环出口 join，兄弟臂作为延续路径）。
-  // 旗标口径：引擎修好后 it.fails 翻红 ⇒ 摘旗标、把断言收紧为精确值域。
+  // 旗标口径（已执行）：引擎修好后 it.fails 翻红 ⇒ 摘旗标、把断言收紧为
+  // 精确值域。§2.4 方案 B 落地后本组转正向钉；断言仍按「超集成员」写
+  // （引擎对兄弟臂路径取 join，允许比原生更宽，不得更窄）。
   const numAbs = abs({ k: "prim", type: "number" }, undefined, undefined, "path");
   const strAbs = abs({ k: "prim", type: "string" }, undefined, undefined, "path");
   const tup = abs({ k: "tuple", elements: [numAbs, strAbs] }, undefined, undefined, "path");
@@ -289,7 +291,7 @@ describe("抽象臂 break / continue 的兄弟臂路径（it.fails 旗标：引�
     ).toBe("1");
   });
 
-  it.fails("for-of 定长元组：赋值后 break——兄弟臂的后续迭代进返回域", () => {
+  it("for-of 定长元组：赋值后 break——兄弟臂的后续迭代进返回域", () => {
     const r = call(
       `export function f(t) { let r = -1; for (const x of t) { r = x; if (x === "a") break; } return r; }`,
       "f",
@@ -299,7 +301,7 @@ describe("抽象臂 break / continue 的兄弟臂路径（it.fails 旗标：引�
     expect(disp(r)).toContain("string");
   });
 
-  it.fails("for-of 定长元组：continue 过滤——被跳过的是当轮赋值，不是循环的其余部分", () => {
+  it("for-of 定长元组：continue 过滤——被跳过的是当轮赋值，不是循环的其余部分", () => {
     const r = call(
       `export function f(t) { let r = -1; for (const x of t) { if (x === "a") continue; r = x; } return r; }`,
       "f",
@@ -309,7 +311,7 @@ describe("抽象臂 break / continue 的兄弟臂路径（it.fails 旗标：引�
     expect(disp(r)).toContain("string");
   });
 
-  it.fails("for-of string[]：continue 过滤后赋值——命中值进返回域", () => {
+  it("for-of string[]：continue 过滤后赋值——命中值进返回域", () => {
     const r = call(
       `export function f(xs) { let last = null; for (const x of xs) { if (!x) continue; last = x; } return last; }`,
       "f",
@@ -319,7 +321,7 @@ describe("抽象臂 break / continue 的兄弟臂路径（it.fails 旗标：引�
     expect(disp(r)).toContain("string");
   });
 
-  it.fails("for-of 混合数组：break 之前的赋值——break 臂之外还有走完的轮次", () => {
+  it("for-of 混合数组：break 之前的赋值——break 臂之外还有走完的轮次", () => {
     const r = call(
       `export function f(ms) { let hit = null; for (const m of ms) { if (m === "a") break; hit = m; } return hit; }`,
       "f",
@@ -330,7 +332,7 @@ describe("抽象臂 break / continue 的兄弟臂路径（it.fails 旗标：引�
     expect(disp(r)).toContain("string");
   });
 
-  it.fails("while：同构（下标读 + 赋值后 break）", () => {
+  it("while：同构（下标读 + 赋值后 break）", () => {
     const r = call(
       `export function f(t) { let r = -1; let i = 0; while (i < t.length) { const x = t[i++]; r = x; if (x === "a") break; } return r; }`,
       "f",
@@ -340,7 +342,7 @@ describe("抽象臂 break / continue 的兄弟臂路径（it.fails 旗标：引�
     expect(disp(r)).toContain("string");
   });
 
-  it.fails("for：同构（计数循环 + 赋值后 break）", () => {
+  it("for：同构（计数循环 + 赋值后 break）", () => {
     const r = call(
       `export function f(t) { let r = -1; for (let i = 0; i < t.length; i++) { const x = t[i]; r = x; if (x === "a") break; } return r; }`,
       "f",
@@ -350,7 +352,7 @@ describe("抽象臂 break / continue 的兄弟臂路径（it.fails 旗标：引�
     expect(disp(r)).toContain("string");
   });
 
-  it.fails("签名面（checkSource）：入口签名不得折成 null", () => {
+  it("签名面（checkSource）：入口签名不得折成 null", () => {
     const r = issuesOf(
       `
 function whileFind(ns) {
@@ -367,7 +369,26 @@ whileFind;
 `,
       "/t/loop-signal-sig.js",
     );
-    // 原生 number | null（命中值是数组元素）；引擎 null
-    expect(sigOf(r, "whileFind")).toContain("number");
+    // 入口未注解 ⇒ 元素域是抽象顶（any）：签名的 sound 结论是「非 null 的
+    // 任意值域」，先前的缺陷是**折成裸 null**（把 hit = x 整条兄弟臂丢掉）。
+    const sig = sigOf(r, "whileFind");
+    expect(sig).not.toBe("null");
+    expect(sig).toContain("any");
+    // 有元素域时同一形态给出精确结论（真值域 = 元素 | null）
+    const numArr = abs(
+      { k: "arr", element: abs({ k: "prim", type: "number" }, undefined, undefined, "path") },
+      undefined,
+      undefined,
+      "path",
+    );
+    expect(
+      disp(
+        call(
+          `export function f(ns) { let hit = null; let i = 0; while (i < ns.length) { const x = ns[i++]; if (x === 0) break; hit = x; } return hit; }`,
+          "f",
+          [numArr],
+        ),
+      ),
+    ).toContain("number");
   });
 });

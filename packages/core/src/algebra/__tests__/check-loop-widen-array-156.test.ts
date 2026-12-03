@@ -125,11 +125,15 @@ describe("issue #156：for…of + push 的元素域宽化（eval 面）", () => 
     expect(s).toContain("undefined");
   });
 
-  it("interrupted（break 打断代表体）：诚实 unknown[] 顶（未观测 push 仍可能）", () => {
+  it("break 的兄弟臂延续：元素域 = 体实际 push 的字面量（不再是 unknown[] 顶）", () => {
     const s = evalOf(
       `export function f(xs) { const out = []; for (const x of xs) { if (x === "z") break; out.push({ v: x }); } return out; }`,
     );
-    expect(s).toBe("unknown[]");
+    // §2.4 方案 B：抽象臂 break 不再整体打断代表迭代——兄弟臂（未 break
+    // 的那条路径）照跑并进出口 join ⇒ 元素域就是 push 的实参域；空数组
+    // （首元素即 break）由 arr 元素域表示，无需顶。此前折 unknown[] 是
+    // 「丢兄弟臂 + 宽化」的 sound 兜底。
+    expect(s).toBe("{ v: string }[]");
   });
 
   it("对照：map 链不经 loop-widen（{ v: string }[]）", () => {

@@ -32,6 +32,13 @@ import {
 } from "../../builtins.ts";
 import { falseConstraint } from "../../arithmetic.ts";
 import { leqAbs } from "../../leq.ts";
+import {
+  joinLeafStates,
+  popLoopLeafFrame,
+  pushLoopLeafFrame,
+  recordAbstractLoopLeaf,
+  takeLoopLeaves,
+} from "./loop-leaf.ts";
 
 // 退出栈（ALS）+ $try*
 /**
@@ -45,7 +52,10 @@ import { leqAbs } from "../../leq.ts";
 export type ForkArm =
   | { kind: "val"; v: Abs }
   | { kind: "ret"; v: Abs }
-  | { kind: "throw"; v: Abs };
+  | { kind: "throw"; v: Abs }
+  /** 抽象臂以 break / continue 退出（§2.4 方案 B）：臂端状态已进
+   *  loop-leaf 侧信道，兄弟臂照跑；本臂不产生语句位值。 */
+  | { kind: "loop" };
 
 /** 生成器 yield 收集器：els = yield 值序列；ctxs = 每 yield 点 try 上下文位
  *  （Bug 52：$yield/$yieldStar 第二实参，transpile 静态标注——.return()/
@@ -146,6 +156,15 @@ export function runForkArm(arm: () => Abs): ForkArm {
       pushThrowExit(e.absValue);
       return { kind: "throw", v: e.absValue };
     }
+    // §2.4 方案 B（兄弟臂延续）：抽象臂里的 break / continue 不是本 fork 的
+    // 异常——把「kind / 标签 / 臂退出瞬间的循环携带态」记进循环侧信道并让
+    // 兄弟臂照跑（信号不再冒泡）。循环捕获点随后把 break 臂并入出口 join、
+    // continue 臂并入下一轮迭代头。无循环帧（标签块等非循环目标）⇒ 原样冒泡。
+    if (e instanceof NudoLoopSignal && e.abstract && recordAbstractLoopLeaf(e)) {
+      // 本臂延续被截断（体剩余语句在该路径不执行）——同 return 口径打点
+      notePromiseForkExit(currentPromiseSettleArm());
+      return { kind: "loop" };
+    }
     throw e;
   } finally {
     leavePromiseForkArm();
@@ -153,6 +172,21 @@ export function runForkArm(arm: () => Abs): ForkArm {
 }
 
 export function settleForkArms(a: ForkArm, b: ForkArm, exits: Abs[] | undefined): Abs {
+  // §2.4 方案 B：抽象臂以 break / continue 退出——该臂没有语句位值（臂端态
+  // 已进 loop-leaf 侧信道，由循环驱动并入出口 join / 下一轮迭代头），
+  // 语句位只携带兄弟臂的值；双臂都是循环信号 ⇒ 本语句无 fall-through。
+  if (a.kind === "loop" || b.kind === "loop") {
+    const other = a.kind === "loop" ? b : a;
+    if (other.kind === "loop") return never;
+    // throw 臂值已在 throwExits（runForkArm 推入），循环臂无值
+    if (other.kind === "throw") return never;
+    if (other.kind === "ret") {
+      if (!exits) throw new NudoReturn(other.v);
+      exits.push(other.v);
+      return never;
+    }
+    return other.v;
+  }
   // 避开 filter 数组分配：两臂直判
   const aThrow = a.kind === "throw";
   const evalThrow = b.kind === "throw";
@@ -318,21 +352,42 @@ import { applyLoopExitJoin } from "./loop-exit-join.ts";
  * 有界 for：unroll ≤ maxIters，每步「可能退出」的态 join；
  * 相邻态 leq 视为不动点提前停。
  */
+/** `$for` 注入面（转译器提供；裸宿主调用缺省） */
+export interface ForLoopOpts {
+  pack?: () => Abs;
+  unpack?: (s: Abs) => void;
+  /** 标签循环（`outer: for …`）：仅吸收同标签 break/continue 信号 */
+  label?: string;
+  /** 循环变量的最新写（Bug 228）：continue 臂取「体退出瞬间的循环变量值」
+   *  ——转译侧在体的 finally 里写回共享槽；缺省（未插桩）时以 state 近似。 */
+  loopVar?: () => Abs;
+}
+
 export function $for(
   init: Abs,
   test: (s: Abs) => Abs,
   step: (s: Abs) => Abs,
   body: (s: Abs) => Abs,
   maxIters: number = DEFAULT_MAX_LOOP_ITERS,
-  opts?: {
-    pack?: () => Abs;
-    unpack?: (s: Abs) => void;
-    /** 标签循环（`outer: for …`）：仅吸收同标签 break/continue 信号 */
-    label?: string;
-    /** 循环变量的最新写（Bug 228）：continue 臂取「体退出瞬间的循环变量值」
-     *  ——转译侧在体的 finally 里写回共享槽；缺省（未插桩）时以 state 近似。 */
-    loopVar?: () => Abs;
-  },
+  opts?: ForLoopOpts,
+): Abs {
+  // §2.4 方案 B：抽象臂 break / continue 的带状态侧信道——体跑在帧内，
+  // 出帧即把未消费叶子转发给外层循环（标签指向外层的情形）。
+  pushLoopLeafFrame(opts?.pack);
+  try {
+    return forUnrolled(init, test, step, body, maxIters, opts);
+  } finally {
+    popLoopLeafFrame();
+  }
+}
+
+function forUnrolled(
+  init: Abs,
+  test: (s: Abs) => Abs,
+  step: (s: Abs) => Abs,
+  body: (s: Abs) => Abs,
+  maxIters: number,
+  opts?: ForLoopOpts,
 ): Abs {
   let state = init;
   let exitJoin: Abs | undefined;
@@ -377,6 +432,24 @@ export function $for(
   // exact）——延展到 MAX_CONCRETE_LOOP_ITERS。硬上限仍未终止 → 截断观测
   // （noteLoopTruncation）+ conf 降级（有界、可观测，与 fork/call 预算同
   // posture）。延展相里条件退化为抽象即停（回到耗尽口径，不越抽象预算）。
+  // §2.4 方案 B：抽象臂循环信号消费——break 臂的臂端态并入**出口 join**
+  // （该路径不再进下一轮），continue 臂的臂端态并入**下一轮迭代头**
+  // （跳过体剩余部分后循环照常继续）且同样是循环结束时的合法态。
+  const drainLoopLeaves = (): void => {
+    const leaves = takeLoopLeaves(opts?.label);
+    if (leaves.length === 0) return;
+    const cont = joinLeafStates(leaves, "continue");
+    if (cont) {
+      if (pack && unpack) unpack(joinAbs(pack(), cont));
+      extWiden?.observe(cont);
+      extJoin = extJoin ? joinAbs(extJoin, cont) : cont;
+    }
+    const brk = joinLeafStates(leaves, "break");
+    if (brk) {
+      extWiden?.observe(brk);
+      extJoin = extJoin ? joinAbs(extJoin, brk) : brk;
+    }
+  };
   let limit = maxIters;
   let extended = false;
   let concreteExhausted = false;
@@ -406,6 +479,9 @@ export function $for(
     try {
       afterBody = body(state);
     } catch (e) {
+      // §2.4 方案 B：本迭代已记录的抽象臂循环信号先收口（body 以确定
+      // break/continue/return 提前结束时，之前那几轮的臂端态同样有效）
+      if (!isNudoThrow(e)) drainLoopLeaves();
       // break 吸收 → 本轮为最终态后退出；continue 吸收 → 体提前完成，
       // 用 pack 收集已发生的绑定写（continue 前语句的副作用保留）
       if (isNudoBreak(e, opts?.label)) {
@@ -470,6 +546,9 @@ export function $for(
     } finally {
       if (abstractTest) leavePromiseForkArm();
     }
+    // §2.4 方案 B：体正常完成 ⇒ 消费本轮抽象臂叶子（break 臂进出口 join、
+    // continue 臂进下一轮迭代头），循环继续走兄弟臂路径
+    drainLoopLeaves();
     const next = step(afterBody);
     // 抽象条件：本轮 body 完成后的绑定也是合法出口（下一轮 test 可能为假）
     if (abstractTest) {
@@ -584,18 +663,36 @@ function widenLoopJoinInner(a: Abs): Abs {
  * 提供 pack/unpack 时，抽象条件的可能出口会 join 回绑定（P0 健全）；
  * 未 instrument 的调用保持旧语义（预算截断，文档已声明）。
  */
+/** `$whileSeq` 注入面（转译器提供；裸宿主调用缺省） */
+export interface WhileSeqOpts {
+  /** 把当前绑定收成 Abs 状态（transpile 注入） */
+  pack?: () => Abs;
+  /** 把 join 后的状态写回绑定 */
+  unpack?: (s: Abs) => void;
+  /** 标签循环：仅吸收同标签 break/continue 信号 */
+  label?: string;
+}
+
 export function $whileSeq(
   test: () => Abs,
   body: () => void,
   maxIters: number = DEFAULT_MAX_LOOP_ITERS,
-  opts?: {
-    /** 把当前绑定收成 Abs 状态（transpile 注入） */
-    pack?: () => Abs;
-    /** 把 join 后的状态写回绑定 */
-    unpack?: (s: Abs) => void;
-    /** 标签循环：仅吸收同标签 break/continue 信号 */
-    label?: string;
-  },
+  opts?: WhileSeqOpts,
+): void {
+  // §2.4 方案 B：同 $for——体跑在 loop-leaf 帧内
+  pushLoopLeafFrame(opts?.pack);
+  try {
+    whileSeqUnrolled(test, body, maxIters, opts);
+  } finally {
+    popLoopLeafFrame();
+  }
+}
+
+function whileSeqUnrolled(
+  test: () => Abs,
+  body: () => void,
+  maxIters: number,
+  opts?: WhileSeqOpts,
 ): void {
   const pack = opts?.pack;
   const unpack = opts?.unpack;
@@ -631,6 +728,22 @@ export function $whileSeq(
       concreteExhausted = true;
     }
   };
+  // §2.4 方案 B：抽象臂循环信号消费（与 $for 同口径）
+  const drainLoopLeaves = (): void => {
+    const leaves = takeLoopLeaves(opts?.label);
+    if (leaves.length === 0) return;
+    const cont = joinLeafStates(leaves, "continue");
+    if (cont) {
+      if (pack && unpack) unpack(joinAbs(pack(), cont));
+      widen?.observe(cont);
+      exitJoin = exitJoin ? joinAbs(exitJoin, cont) : cont;
+    }
+    const brk = joinLeafStates(leaves, "break");
+    if (brk) {
+      widen?.observe(brk);
+      exitJoin = exitJoin ? joinAbs(exitJoin, brk) : brk;
+    }
+  };
   for (let i = 0; i < limit; i++) {
     const t = test();
     if (isDefinitelyFalse(t)) {
@@ -654,6 +767,8 @@ export function $whileSeq(
     try {
       body();
     } catch (e) {
+      // §2.4 方案 B：本迭代已记录的抽象臂循环信号先收口
+      if (!isNudoThrow(e)) drainLoopLeaves();
       if (isNudoBreak(e, opts?.label)) {
         // break 打断体（抽象 fork 的 break 臂冒泡，本迭代剩余语句丢失）——
         // 「先跑任意次再 break」的累加器域不可观测，出口整体宽化；
@@ -693,6 +808,8 @@ export function $whileSeq(
     } finally {
       if (abstractIter) leavePromiseForkArm();
     }
+    // §2.4 方案 B：体正常完成 ⇒ 消费本轮抽象臂叶子，循环继续走兄弟臂路径
+    drainLoopLeaves();
     boundaryGate(i);
   }
   // 预算耗尽：最后一轮条件仍可能为真 → 当前态也是出口
@@ -841,8 +958,10 @@ export function $switch(
   if (results.length === 0) return undef();
 
   const throws = results.filter((r): r is { kind: "throw"; v: Abs } => r.kind === "throw");
-  const nonThrow = results.filter((r) => r.kind !== "throw");
+  // §2.4 方案 B：循环信号臂无语句位值（臂端态已进 loop-leaf 侧信道）
+  const nonThrow = results.filter((r) => r.kind !== "throw" && r.kind !== "loop");
   if (nonThrow.length === 0) {
+    if (throws.length === 0) return never;
     throw new NudoThrow(throws.map((t) => t.v).reduce((x, y) => joinAbs(x, y)));
   }
   const allRet = nonThrow.every((r) => r.kind === "ret");
@@ -895,6 +1014,7 @@ function switchForked(
   const replay = (arm: ForkArm): Abs => {
     if (arm.kind === "ret") throw new NudoReturn(arm.v);
     if (arm.kind === "throw") throw new NudoThrow(arm.v);
+    if (arm.kind === "loop") return never;
     return arm.v;
   };
   let a: ForkArm;

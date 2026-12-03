@@ -48,6 +48,36 @@
 
 ### 2.2 声明返回
 
+**换个说法（2026-12-03 补；回答「本质是什么、要我决策什么」）**
+
+- **现象**：只对一个仓库内文件（`packages/service/src/emit/__tests__/dts-tsc.ts`）跑
+  `nudo check` / `export --format dts`，内存涨到 6.7 GB 被系统杀掉（rc 134）；把那一行
+  `import ts from "typescript"` 换成 `import type` 就 1.4 s 正常。
+- **本质（一句话）**：引擎把「用到的库的类型」**整棵按值**搬进内存，而 `typescript` 的
+  类型图在递归簇里**路径数逐层相乘** ⇒ 同一批对象被复制成 180 万份；下游任何「按值走
+  一遍」的步骤（缓存键 / 写盘序列化 / sum 去重）都会在这张图上爆掉。**不是**声明返回的
+  决议逻辑写错。
+- **第二层（叠加项，与上一条互相独立）**：该文件还 import 了仓库内的测试脚手架，脚手架
+  `import { afterAll } from "vitest"` ⇒ 引擎顺着 import 链把 vitest 的发行包 JS 也拿来
+  求值（8501 行 / 转译体 1.35 MB），再加约 15 s / 2 GB，并因一个未解析绑定报**假**
+  「模块抛异常（`self is not defined`）」。
+- **为什么之前像「声明返回的 bug」**：这个文件本身就是声明返回（dts 面）的夹具，OOM 让它
+  连分析都跑不完，表现为「这个文件没有结论」；修掉 OOM 之后才看得到真正的声明返回差异。
+
+**待决策（第 1 层止血 = 给「按值展开」加预算，超限把该实例折成不透明）**
+
+| # | 决策 | 选项 | 后果 |
+|---|---|---|---|
+| 1 | 预算值 | 8192 / 32768 / 其他 | 8192 ⇒ 277 个接口实例变不透明（含 `Identifier` / `Expression` 等 AST 节点接口）；32768 ⇒ 205 个。越大越精确、越慢 |
+| 2 | 预算进不进 `harvestCacheKey` | 进 / 不进 | 不进 ⇒ 旧的无预算缓存条目被复用，预算在二次运行里静默失效 |
+| 3 | 超大 env 是否落盘 | 落 / 不落 | 8192 下约 44 MB 的缓存条目 |
+| 4 | 降级是否要独立诊断码 | 要 / 不要 | 用户能否看到「这些类型被降级成不透明」 |
+
+第 2 层另有两条待定点（与预算无关）：仓库模块里的**裸包 import 要不要跟进到
+`node_modules` 发行包 JS**；**推测臂内的原生 ReferenceError 该不该算「程序自身抛」**。
+
+细节（含原型实测数字）见下。
+
 - **`dts-tsc.ts` 的分析输入在大类型上 OOM**（已复现，2026-12-03；原条目「仓库无夹具、
   需补复现」）。`nudo check` / `export --format dts` 对
   `packages/service/src/emit/__tests__/dts-tsc.ts` 在 6.7 GB / 300 s 处 OOM（rc 134）。
@@ -121,15 +151,29 @@
   `markInterrupted`），兄弟臂路径上换类型的效应与其后的迭代都不可见。`return` 的同构缺口
   已由 loopExits 侧信道收口，循环信号缺同一机制。
 
-  现状：`eval-loop-return-join.test.ts`「抽象臂 break / continue 的兄弟臂路径」以 `it.fails`
-  钉住（1 条鉴别力对照 + 7 条旗标，含 checkSource 签名面）。修复方案待决：
+  现状：`eval-loop-return-join.test.ts`「抽象臂 break / continue 的兄弟臂路径」的 1 条鉴别力
+  对照 + 7 条旗标**已翻绿并摘旗标**（方案 B 落地，2026-12-03）。
 
-  - **A · 打断即 unknown**：抽象臂打断循环时，循环内被赋值的槽一律宽化到 `unknown`。改动
-    小、sound，但精度回归（`r` 从 `number` 变 `unknown`；Bug 47/48 的钉要跟着改）。
-  - **B · 兄弟臂延续**：循环信号带臂出口态走侧信道；捕获点把 break 臂并入循环出口 join、
-    continue 臂并入下一轮迭代头，隐式 else 恢复为 thunk。涉及 `runForkArm` / `$fork` /
-    三种循环 runtime / 转译器 / `$switch` 同构，并要同步调整 Bug 47/48 与
-    `switch-mutator-arm-isolation` 里编码了「丢兄弟臂 + 宽化」的两条旧钉。多日引擎切片。
+  **已落地 · 方案 B（兄弟臂延续）**：
+
+  - 形态：新增 `exec/runtime/loop-leaf.ts` 侧信道（`push/popLoopLeafFrame` /
+    `recordAbstractLoopLeaf` / `takeLoopLeaves` / `joinLeafStates`）。`runForkArm` 接住
+    `abstract = true` 的 `NudoLoopSignal`：记下 kind / 标签 / **臂退出瞬间的循环携带态**
+    （循环驱动的 `pack()` 快照），返回新的 `ForkArm` 变体 `{ kind: "loop" }`，**兄弟臂照跑**；
+    `settleForkArms` / `$switch` 把该臂当「无语句位值」。循环驱动在每轮体完成后按标签消费：
+    `break` 臂态进**出口 join**、`continue` 臂态进**下一轮迭代头 + 出口 join**。出帧时标签
+    不匹配的叶子转发父帧（`outer:` 内层 break 由外层消费）；无循环帧 ⇒ 原样冒泡（标签块）。
+  - 结构收益：**转译器零改动**——臂端态本来就写在臂 `finally` 的槽里、`pack` 已能取到信号
+    瞬间的活绑定，缺的只是「不冒泡 + 捕获点收口」。原估「隐式 else 恢复为 thunk」不需要：
+    兄弟臂路径上的后续语句本来就跑在 fork 之后。
+  - `break` 仍是 abrupt completion：`$forOf` 在 break 叶子上照做 `IteratorClose`
+    （`return()` 副作用可观测；生成器按已消费下标重放 finalizer），出口态取 close 之后的包。
+  - 旧钉调整（编码了「丢兄弟臂 + 盲宽化」）：`check-loop-widen-array-156.test.ts` 的
+    `unknown[]` → `{ v: string }[]`；`loop-pack-shadow-soundness.test.ts` 的
+    `boolean / widened` → `true | false / exact`。`switch-mutator-arm-isolation` 与 Bug 47/48
+    的宽化钉**未变**（definite break 路径行为不变）。
+  - 精度口径：抽象条件两侧都活时取 join（可比单次原生运行更宽，**不得更窄**）；`while` /
+    `for` / `for-of` 三形态同构，`$switch` 同侧信道。
 
 ### 2.5 已关闭 / 已接受（2026-12-03 批次）
 

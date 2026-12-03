@@ -141,12 +141,12 @@ describe("loop pack/unpack exclusion × shadowing", () => {
     expect(String(f4!.throws)).not.toContain("ReferenceError");
     const sel = rep91.signatures.find((s) => s.name === "selectedByFiles");
     expect(sel).toBeTruthy();
-    // 体内 `continue`（抽象条件 fork 的 continue 臂冒泡）打断代表
-    // 迭代——「先跑任意次（selected 可被置 true）再 continue」的域不可
-    // 观测，出口按打断宽化到全域 boolean（sound：native ∈ {true,false}；
-    // #91 的回归面是 ReferenceError——仍不得出现）
-    expect(sel!.display).toBe("boolean throws TypeError");
-    expect(sel!.conf).toBe("widened");
+    // 体内 `continue`（抽象条件 fork 的 continue 臂）——§2.4 方案 B 后该臂
+    // 的臂端态并入下一轮迭代头与出口 join（不再是「整条打断 + 盲宽化」），
+    // 出口即 native 的真值域 `true | false`（selected 只在这两个字面量上取值）。
+    // #91 的回归面是 ReferenceError——仍不得出现。
+    expect(sel!.display).toBe("true | false throws TypeError");
+    expect(sel!.conf).toBe("exact");
     expect(String(sel!.throws)).toContain("TypeError");
     expect(String(sel!.throws)).not.toContain("ReferenceError");
     const entryThrows = rep91.issues.filter(
