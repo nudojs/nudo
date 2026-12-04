@@ -20,9 +20,10 @@
  */
 import { describe, it, expect } from "vitest";
 import { call, callLit, isNever, throwsError } from "./eval-helpers.ts";
-import { DEFAULT_MAX_LOOP_ITERS, MAX_CONCRETE_LOOP_ITERS } from "../exec/runtime/loop-budget.ts";
+import { DEFAULT_MAX_LOOP_ITERS } from "../exec/runtime/loop-budget.ts";
 import { formatAbs } from "../format/format.ts";
-import { abs, anyAbs } from "../abs.ts";
+import { abs, anyAbs, str } from "../abs.ts";
+import { getEvalForkCount } from "../call-budget.ts";
 import { sigOf, issuesOf } from "./nudo-constraints.ts";
 
 /** 结果显示串（去 conf 尾注，锚定值域） */
@@ -394,58 +395,114 @@ whileFind;
   });
 });
 
-describe("恒真测试循环的抽象出口——迭代按抽象预算收口", () => {
-  // 根因（exec/runtime/control.ts + transpile/stmt/loop-stmt.ts）：恒真测试
-  // （`while (true)` / `for (;;)`）在边界门上一律 definitely-true ⇒ 延展到
-  // 具体硬上限 MAX_CONCRETE_LOOP_ITERS。抽象臂的 break / continue 改走兄弟臂
-  // 延续（58f5fbbc）之后，`while (true) { if (抽象) break; 读() }` 的体每次
-  // 调用都跑满硬上限——import-meta-resolve 的 getPackageScopeConfig 正是这个
-  // 形态（单文件 131 s / 2400 万次影子追加）。恒真循环的出口只在体内；出口
-  // 走过抽象臂之后继续延展只是把同一组抽象出口重演，因此与 `while (抽象条件)`
-  // 同口径停在抽象迭代预算 DEFAULT_MAX_LOOP_ITERS（转译器标记 vacuousTest）。
-  const PRELUDE = `let hits = 0;
-function tick() { hits++; return hits; }
-`;
-  const WHILE_BREAK = `${PRELUDE}export function f(x) { while (true) { if (x) break; tick(); } return hits; }`;
-  const FOR_BREAK = `${PRELUDE}export function f(x) { for (;;) { if (x) break; tick(); } return hits; }`;
-  const COUNTED = `${PRELUDE}export function f(x) { let i = 0; while (i < 40) { if (x) break; i++; tick(); } return hits; }`;
-  const ITERS = String(DEFAULT_MAX_LOOP_ITERS);
-  const HARD = String(MAX_CONCRETE_LOOP_ITERS);
+describe("恒真测试循环：抽象 break 臂按抽象预算收口，其余出口照常延展", () => {
+  // 恒真测试（`while (true)` / `for (;;)` / `do … while (true)`）的出口只在
+  // 体内。边界门上测试恒 definitely-true，具体延展会一路走到具体硬上限：
+  //   - 抽象 **break** 臂：出口态逐轮并进出口 join，延展只是把同一组出口重演
+  //     ⇒ 停在抽象迭代预算（转译器标记 vacuousTest）。兄弟臂路径其后仍可能
+  //     迭代、预算窗口之后才开始增长的槽位不可观测 ⇒ 出口整体宽化。
+  //   - return / continue / throw 臂不拦延展：兄弟臂路径照常迭代，预算之后的
+  //     具体出口必须精确到达——停在预算会把唯一的出口快照当成精确终态
+  //     （i = 8 #exact，原生是 51 / 抛出），并漏掉预算之后的抛出。
+  //   - 延展相的增长探针：一轮里写了未知键 Map ⇒ 抽象态无界增长 ⇒ 停延展
+  //     （import-meta-resolve 的 getPackageScopeConfig：每轮 cache.set(抽象路径, …)
+  //     × 1024 轮把影子通道打到上限，fork 收尾逐臂重放 ⇒ 单文件 131 s）。
+  // 迭代次数用 fork 计数观测（每轮一次抽象分支）；值域断言只按原生语义钉。
+  const forksAfter = (): number => getEvalForkCount();
+  const ITERS = DEFAULT_MAX_LOOP_ITERS;
 
-  it("while (true) + 体内抽象 break：体的调用次数 = 抽象迭代预算", () => {
-    expect(disp(call(WHILE_BREAK, "f", [anyAbs]))).toBe(ITERS);
+  it("while (true) + 抽象 break 臂：停在抽象迭代预算，出口值域整体宽化", () => {
+    // 原生：x 真值 ⇒ 0；假值 ⇒ 不终止。number 是 sound 超集，8 不是一个可能的返回值。
+    const r = call(`export function f(x) { let n = 0; while (true) { if (x) break; n++; } return n; }`, "f", [anyAbs]);
+    expect(disp(r)).toBe("number");
+    expect(forksAfter()).toBeLessThanOrEqual(ITERS);
   });
 
   it("for (;;) 同构", () => {
-    expect(disp(call(FOR_BREAK, "f", [anyAbs]))).toBe(ITERS);
+    const r = call(`export function f(x) { let n = 0; for (;;) { if (x) break; n++; } return n; }`, "f", [anyAbs]);
+    expect(disp(r)).toBe("number");
+    expect(forksAfter()).toBeLessThanOrEqual(ITERS);
   });
 
   it("do…while (true) 同构（首轮恒真 ⇒ 同一 vacuousTest 口径）", () => {
-    const src = `${PRELUDE}export function f(x) { do { if (x) break; tick(); } while (true); return hits; }`;
-    expect(disp(call(src, "f", [anyAbs]))).toBe(ITERS);
+    const r = call(`export function f(x) { let n = 0; do { if (x) break; n++; } while (true); return n; }`, "f", [anyAbs]);
+    expect(disp(r)).toBe("number");
+    expect(forksAfter()).toBeLessThanOrEqual(ITERS);
   });
 
-  it("体内抽象 return 出口同口径：return 臂仍并入值域", () => {
-    const d = disp(call(`${PRELUDE}export function f(x) { while (true) { if (x) return "quit"; tick(); } return hits; }`, "f", [anyAbs]));
-    expect(d).toContain('"quit"');
-    expect(d).toContain(ITERS);
+  it("预算窗口之后才开始增长的槽位不保留精确值（兄弟臂路径还可能继续迭代）", () => {
+    // 原生：j ∈ {0（x 早真）, 1（i 越过 20 之后）}。前 8 轮里 j 恒 0——只按
+    // 观测到的增长宽化会把它钉成 0 #exact。
+    const r = call(
+      `export function f(x) { let i = 0; let j = 0; for (;;) { if (x) break; i++; if (i > 20) j++; } return j; }`,
+      "f",
+      [anyAbs],
+    );
+    expect(disp(r)).toBe("number");
   });
 
-  it("体内抽象 continue 出口同口径（continue 臂 + 续体臂每轮各一次调用）", () => {
-    const src = `${PRELUDE}export function f(x, y) { while (true) { if (x) { tick(); continue; } if (!y) break; tick(); } return hits; }`;
-    expect(disp(call(src, "f", [anyAbs, anyAbs]))).toBe(String(DEFAULT_MAX_LOOP_ITERS * 2));
+  it("return 臂不拦延展：预算之后的具体出口精确到达", () => {
+    // 原生：{51（x 假值）, "early"（x 真值）}
+    const r = call(
+      `export function f(x) { let i = 0; for (;;) { i++; if (x) return "early"; if (i > 50) break; } return i; }`,
+      "f",
+      [anyAbs],
+    );
+    expect(disp(r)).toBe('51 | "early"');
   });
 
-  it("对照（鉴别力）：出口全具体 ⇒ 仍延展到具体硬上限", () => {
-    expect(disp(callLit(WHILE_BREAK, "f", false))).toBe(HARD);
+  it("throw 臂不拦延展：返回值与抛出面都走到具体出口", () => {
+    // 原生：{51（x 假值）} + 抛 RangeError（x 真值）
+    const t1 = call(
+      `export function f(x) { let i = 0; for (;;) { i++; if (x) throw new RangeError("aborted"); if (i > 50) break; } return i; }`,
+      "f",
+      [anyAbs],
+    );
+    expect(disp(t1)).toBe("51");
+    expect(throwsError(t1.throws, "RangeError")).toBe(true);
+    // 原生：永不返回——x 真值抛 RangeError，假值在第 9 轮抛 TypeError。
+    // 停在预算（8 轮）会凭空给出返回值并漏掉第 9 轮的抛出。
+    const t2 = call(
+      `export function f(x) { let n = 0; while (true) { n++; if (x) throw new RangeError("aborted"); if (n === 9) throw new TypeError("over"); } return n; }`,
+      "f",
+      [anyAbs],
+    );
+    expect(isNever(t2.result)).toBe(true);
+    const thrown = formatAbs(t2.throws as never) ?? "";
+    expect(thrown).toContain("RangeError");
+    expect(thrown).toContain("TypeError");
   });
 
-  it("对照：具体测试循环 + 体内抽象 break 不受影响（仍走完具体计数）", () => {
-    expect(disp(call(COUNTED, "f", [anyAbs]))).toBe("40");
+  it("增长探针：延展相里写未知键 Map ⇒ 停延展，出口整体宽化", () => {
+    // 键是字符串域（无引用身份）⇒ 每次写入都往影子通道追加。原生：{51} +
+    // 抛 RangeError；停延展后返回值宽化为 number（sound 超集）。
+    const r = call(
+      `export function f(x, k) { const m = new Map(); let i = 0; while (true) { m.set(k, { i }); if (x) throw new RangeError("aborted"); i++; if (i > 50) break; } return i; }`,
+      "f",
+      [anyAbs, str()],
+    );
+    expect(disp(r)).toBe("number");
+    expect(throwsError(r.throws, "RangeError")).toBe(true);
+    expect(forksAfter()).toBeLessThanOrEqual(ITERS * 3);
   });
 
-  it("出口值域不被预算收窄：累加器仍是上界 number（不是 0..8 的枚举）", () => {
-    const d = disp(call(`export function f(x) { let n = 0; while (true) { if (x) break; n++; } return n; }`, "f", [anyAbs]));
-    expect(d).toBe("number");
+  it("对照（鉴别力）：出口全具体的恒真循环仍延展到硬上限", () => {
+    // x 恒假 ⇒ 第 500 轮置位；不延展（停在 8 轮）拿不到 true。
+    const r = callLit(
+      `export function f(x) { let n = 0; let hit = false; while (true) { if (x) break; n++; if (n === 500) hit = true; } return hit; }`,
+      "f",
+      false,
+    );
+    expect(disp(r)).toBe("true");
+  });
+
+  it("对照：具体测试循环 + 抽象 break 臂不受影响（仍走完具体计数）", () => {
+    // 原生：x 早真 ⇒ false；否则第 30 轮置位 ⇒ true。
+    const r = call(
+      `export function f(x) { let i = 0; let hit = false; while (i < 40) { i++; if (i === 30) hit = true; if (x) break; } return hit; }`,
+      "f",
+      [anyAbs],
+    );
+    expect(disp(r)).toContain("true");
   });
 });

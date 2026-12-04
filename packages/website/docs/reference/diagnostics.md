@@ -267,6 +267,41 @@ module, not per entry.
 
 Context: [L2 — entry throws](../guides/check.md#l2--entry-throws)
 
+### `nudo:module-eval-aborted` {#nudo-module-eval-aborted}
+
+| | |
+|--|--|
+| **Meaning** | The engine's evaluation of the module's top-level code was **aborted by a throw**, so every export degraded to `unknown` |
+| **Layer** | warning — explains the `unknown`; does not gate |
+| **Display** | `top-level evaluation aborted — <file> throws TypeError while the engine ran its top-level code; exports could not be evaluated, so signatures fall back to unknown` |
+
+```text
+import { suite } from "runner";
+suite("math");                    // ← top-level call: evaluation stops here
+export function add(a, b) { … }   // signature reported as unknown — not analysed
+```
+
+`nudo:module-throw` only reports a throw it can prove **syntactically** (an
+unconditional top-level `throw` statement). This code names the rest of the same
+state: the engine hit a throw while running the module's top-level code — a
+definite throw in a top-level statement (`const v = undefined.a`), or a throw
+inside a function the top-level code calls (a dependency whose lifecycle state
+the engine does not model: a test runner that assigns its runner *after* its own
+module body). Exports are lost either way; before this code existed the file
+just showed `unknown` signatures with no reason given.
+
+**Why a warning:** the engine cannot tell a real load-time throw from one caused
+by its own approximation of the runtime, so it states the fact without failing
+the gate. A syntactically proven throw is still `nudo:module-throw` (error); a
+native exception escaping user code is still reported as a load failure (error).
+
+**Fix:** if the top-level code really throws on load, fix the cause or move the
+work behind an exported function. If it only throws under the engine (a runtime
+the engine cannot model), mock that dependency for analysis — `@nudo:mock` /
+`@nudo:mock-module` — so the top-level code can run.
+
+Context: [L2 — entry throws](../guides/check.md#l2--entry-throws) · [`nudo:module-throw`](#nudo-module-throw)
+
 ## Engine debt / observation
 
 ### `nudo:unknown-inference` {#nudo-unknown-inference}

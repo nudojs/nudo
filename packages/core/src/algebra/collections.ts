@@ -1030,6 +1030,25 @@ function mapSetLitRaw(t: MapTable, lk: LitKey, value: Abs): void {
   t.byLit.set(lk, value);
 }
 
+/**
+ * 未知键 Map 写入（`m.set(抽象键, v)`）的进程级单调计数。每次写入都往影子
+ * 通道追加一条**无上界**的值 ⇒ 循环里每轮写一次的抽象态不收敛。循环驱动的
+ * 延展相（`forUnrolled` / `whileSeqUnrolled`）按一轮前后的差值判定并停止
+ * 延展——import-meta-resolve 的 `getPackageScopeConfig` 正是「恒真循环 + 每轮
+ * `cache.set(抽象路径, …)`」：延展到硬上限 1024 轮把通道打到 SHADOW_BUDGET，
+ * fork 收尾逐臂重放影子值 ⇒ 单文件 2400 万次追加 / 131 s。
+ */
+let unknownKeyMapWrites = 0;
+
+/** 未知键 Map 写入累计次数（循环驱动延展相的增长探针；进程级单调） */
+export function unknownKeyMapWriteCount(): number {
+  return unknownKeyMapWrites;
+}
+
+function noteUnknownKeyMapWrite(): void {
+  unknownKeyMapWrites++;
+}
+
 function mapTableSet(t: MapTable, key: Abs, value: Abs): void {
   const lk = litKeyOf(key);
   if (isLitKey(lk)) {
@@ -1046,6 +1065,7 @@ function mapTableSet(t: MapTable, key: Abs, value: Abs): void {
     }
     return;
   }
+  noteUnknownKeyMapWrite();
   pushShadowValue(t, value);
 }
 
@@ -1069,7 +1089,10 @@ function dropOrderIdent(t: MapTable, ik: object): void {
 export function mapSetEntry(mapAbs: Abs, key: Abs | undefined, value: Abs): Abs {
   const t = mapTableForWrite(mapAbs);
   if (key) mapTableSet(t, key, value);
-  else if (value) pushShadowValue(t, value);
+  else if (value) {
+    noteUnknownKeyMapWrite();
+    pushShadowValue(t, value);
+  }
   return mapAbs;
 }
 

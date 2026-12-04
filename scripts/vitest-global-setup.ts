@@ -48,6 +48,21 @@ function makeCleanBase(): string | undefined {
 }
 
 export default function globalSetup(): (() => void) | void {
+  // 依赖包层的磁盘缓存（harvester 的 `~/.cache/nudo/deps`）不得被测试写花：
+  // 夹具包（临时目录里的 util / privatepkg …）与真实包的收割结果此前都落进
+  // 用户的真实缓存（本机实测 4718 条 / 529 MB，其中夹具孤儿 ~3400 条）。
+  // 指到仓库内的私有目录：worker 与它们 spawn 的 CLI 子进程都继承；跨次运行
+  // 保留（真实包的收割仍是热的），体积由 harvester 的 FIFO 上限兜底。
+  // 显式设置（含 off / 0）照用——调试某个缓存目录时不必改这里。
+  if (process.env.NUDO_DEPS_CACHE_DIR === undefined) {
+    process.env.NUDO_DEPS_CACHE_DIR = join(
+      new URL(".", import.meta.url).pathname,
+      "..",
+      "node_modules",
+      ".cache",
+      "nudo-deps-test",
+    );
+  }
   const current = tmpdir();
   if (!hasAncestorPackageJson(current)) return;
   const clean = makeCleanBase();

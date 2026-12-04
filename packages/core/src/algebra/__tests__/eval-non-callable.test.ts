@@ -23,6 +23,7 @@ import { runTranspiled, callTranspiledExportFull } from "../exec/run.ts";
 import { checkSource } from "../check/check.ts";
 import { pTrue } from "../pred.ts";
 import { litValue, anyAbs, type Abs } from "../abs.ts";
+import { formatAbs } from "../format/format.ts";
 import { withStdImport, stdOpts } from "./nudo-constraints.ts";
 
 function run(src: string, args: Abs[] = []) {
@@ -96,12 +97,15 @@ describe("调用 obj/arr/tuple 被调者定抛 TypeError", () => {
     expectTypeError(`export function f() { const a = []; a(); }`);
   });
 
-  it("union callee（fn | obj 成员，c: any）保守定抛（与 prim 成员同口径）", () => {
+  it("union callee（fn | obj 成员，c: any）：非可调用成员抛 TypeError，可调用成员照常返回", () => {
+    // 原生：c 真值 ⇒ 调箭头函数得 1；假值 ⇒ 调 `{}` 抛 TypeError ⇒ catch ⇒ "caught"。
+    // 旧钉「定抛（只得到 caught）」是错精确：漏掉可调用成员那一半（sum 分派里
+    // 一个成员抛曾中止整个调用）。
     const r = run(
       `export function f(c) { const g = c ? () => 1 : {}; try { return g(); } catch (e) { return "caught"; } }`,
       [anyAbs],
     );
-    expect(litValue(r.result)).toEqual({ ok: true, value: "caught" });
+    expect(formatAbs(r.result)).toContain('"caught" | 1');
   });
 });
 

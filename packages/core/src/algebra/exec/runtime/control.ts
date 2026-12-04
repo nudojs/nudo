@@ -17,6 +17,7 @@ import {
   endCollectionFork,
   popCollectionArm,
   pushCollectionArm,
+  unknownKeyMapWriteCount,
 } from "../../collections.ts";
 import { joinAbs, objOf } from "../../objects.ts";
 import { NudoThrow, isNudoThrow, undef, asAbsVal, litTruth, isDefinitelyTrue, isDefinitelyFalse, currentExecPhi, withExecPhi, isNudoReturn, isNudoBreak, isNudoContinue, confPartial, confPartialPacked, NudoReturn, NudoLoopSignal, withAbstractForkArm, loopExitsAls, pushThrowExit } from "./state.ts";
@@ -362,9 +363,10 @@ export interface ForLoopOpts {
    *  ——转译侧在体的 finally 里写回共享槽；缺省（未插桩）时以 state 近似。 */
   loopVar?: () => Abs;
   /**
-   * 恒真测试（`for (;;)` / `for (; true; …)`）：循环的出口只在体内（break /
-   * continue / return）。体的出口一旦走过抽象臂，终止就是抽象的——边界门不再
-   * 延展到具体硬上限（见 forUnrolled 的边界门注释）。
+   * 恒真测试（`for (;;)` / `for (; true; …)`）：循环的出口只在体内。体的抽象
+   * **break** 臂一旦出现，边界门不再延展到具体硬上限（见 forUnrolled 的边界门
+   * 注释）；return / continue / throw 臂不拦延展——兄弟臂路径仍要走到预算之后的
+   * 具体出口。延展相另由「未知键 Map 写入」的增长探针收口（同函数内注释）。
    */
   vacuousTest?: boolean;
 }
@@ -442,12 +444,15 @@ function forUnrolled(
   // （该路径不再进下一轮），continue 臂的臂端态并入**下一轮迭代头**
   // （跳过体剩余部分后循环照常继续）且同样是循环结束时的合法态。
   const vacuousTest = opts?.vacuousTest === true;
-  // 体的出口是否走过抽象臂（break / continue 叶子，或 return 入 exits 侧信道）
-  let sawAbstractExit = false;
+  // 体的出口是否走过抽象 **break** 臂。只有它拦延展：break 臂的出口态逐轮并进
+  // 出口 join，延展只是把同一组出口重演到硬上限。return / continue / throw 臂
+  // 不拦——兄弟臂路径照常迭代，预算之后的具体出口（`if (i > 50) break`）仍要
+  // 精确到达；它们若停在抽象预算，唯一的出口快照会被当成精确终态（i = 8
+  // #exact，原生是 51 / 抛出）。
+  let sawAbstractBreak = false;
   const drainLoopLeaves = (): void => {
     const leaves = takeLoopLeaves(opts?.label);
     if (leaves.length === 0) return;
-    sawAbstractExit = true;
     const cont = joinLeafStates(leaves, "continue");
     if (cont) {
       if (pack && unpack) unpack(joinAbs(pack(), cont));
@@ -459,6 +464,7 @@ function forUnrolled(
       extWiden?.observe(brk);
       extJoin = extJoin ? joinAbs(extJoin, brk) : brk;
     }
+    if (brk !== undefined || leaves.some((l) => l.kind === "break")) sawAbstractBreak = true;
   };
   let limit = maxIters;
   let extended = false;
@@ -486,9 +492,8 @@ function forUnrolled(
     let afterBody: Abs;
     // N5：抽象条件迭代体 = 条件路径（体 settle 不得覆盖出口臂）
     if (abstractTest) enterPromiseForkArm();
-    // 抽象臂 return 不经循环驱动（入函数 exits 侧信道）——按通道长度判定
-    const fnExits = loopExitsAls.getStore();
-    const fnExitsBefore = fnExits?.length ?? 0;
+    // 延展相的增长探针基线（循环体后按 unknownKeyMapWriteCount 的差值判定）
+    const writesBefore = extended ? unknownKeyMapWriteCount() : 0;
     try {
       afterBody = body(state);
     } catch (e) {
@@ -562,9 +567,6 @@ function forUnrolled(
     // §2.4 方案 B：体正常完成 ⇒ 消费本轮抽象臂叶子（break 臂进出口 join、
     // continue 臂进下一轮迭代头），循环继续走兄弟臂路径
     drainLoopLeaves();
-    if (!sawAbstractExit && fnExits !== undefined && fnExits.length > fnExitsBefore) {
-      sawAbstractExit = true;
-    }
     const next = step(afterBody);
     // 抽象条件：本轮 body 完成后的绑定也是合法出口（下一轮 test 可能为假）
     if (abstractTest) {
@@ -592,19 +594,31 @@ function forUnrolled(
     }
     state = next;
 
+    // 延展相的增长探针：本轮写了未知键 Map ⇒ 循环携带的抽象态无界增长（每次
+    // 写入都往影子通道追加一条），再延展只是把通道往 SHADOW_BUDGET 推——fork
+    // 收尾逐臂重放影子值的二次方代价正是 OSS 回归的 131 s。停延展：兄弟臂
+    // 路径还可能继续迭代、其后对循环携带绑定的效应不可观测 ⇒ 出口整体宽化
+    // （同抽象臂打断的 markInterrupted 口径），走预算耗尽出口。
+    if (extended && unknownKeyMapWriteCount() !== writesBefore) {
+      counterWiden.markInterrupted();
+      extWiden?.markInterrupted();
+      break;
+    }
+
     // 边界门：本轮结束后到达预算/硬上限，且下一轮条件仍具体真
     if (i + 1 === limit && isDefinitelyTrue(test(state))) {
-      // 恒真测试的出口只在体内，而体的出口已走过抽象臂：终止是抽象的 ⇒ 与
-      // `while (抽象条件)` 同口径停在抽象迭代预算。延展只会把同一组抽象出口
-      // 重演到硬上限（每轮体的调用 / fork 原样重跑），出口态不因此更精确。
-      const abstractTermination = vacuousTest && sawAbstractExit;
-      if (!abstractTermination) {
-        if (limit < MAX_CONCRETE_LOOP_ITERS) {
-          limit = MAX_CONCRETE_LOOP_ITERS;
-          extended = true;
-        } else {
-          concreteExhausted = true;
-        }
+      // 恒真测试 + 体的抽象 break 臂：终止是抽象的 ⇒ 与 `while (抽象条件)`
+      // 同口径停在抽象迭代预算。出口 join 已逐轮并入各 break 臂的出口态，
+      // 延展只是把同一组出口重演到硬上限；兄弟臂路径其后仍可能迭代，预算
+      // 窗口之后才开始增长的槽位不可观测 ⇒ 出口整体宽化。
+      if (vacuousTest && sawAbstractBreak) {
+        counterWiden.markInterrupted();
+        extWiden?.markInterrupted();
+      } else if (limit < MAX_CONCRETE_LOOP_ITERS) {
+        limit = MAX_CONCRETE_LOOP_ITERS;
+        extended = true;
+      } else {
+        concreteExhausted = true;
       }
     }
   }
@@ -694,9 +708,10 @@ export interface WhileSeqOpts {
   /** 标签循环：仅吸收同标签 break/continue 信号 */
   label?: string;
   /**
-   * 恒真测试（`while (true)` / `while (1)`）：循环的出口只在体内（break /
-   * continue / return）。体的出口一旦走过抽象臂，终止就是抽象的——边界门不再
-   * 延展到具体硬上限（见 whileSeqUnrolled 的边界门注释）。
+   * 恒真测试（`while (true)` / `while (1)` / `do … while (true)`）：循环的出口只在
+   * 体内。体的抽象 **break** 臂一旦出现，边界门不再延展到具体硬上限（见
+   * whileSeqUnrolled 的边界门注释）；return / continue / throw 臂不拦延展。延展相
+   * 另由「未知键 Map 写入」的增长探针收口。
    */
   vacuousTest?: boolean;
 }
@@ -745,32 +760,30 @@ function whileSeqUnrolled(
   let limit = maxIters;
   let extended = false;
   let concreteExhausted = false;
-  // 恒真测试（转译器 vacuousTest 标记）+ 体的出口是否走过抽象臂
-  // （break / continue 叶子，或 return 入 exits 侧信道）
+  // 恒真测试（转译器 vacuousTest 标记）+ 体的出口是否走过抽象 **break** 臂
+  // （只有它拦延展——理由见 forUnrolled 的同名注释）
   const vacuousTest = opts?.vacuousTest === true;
-  let sawAbstractExit = false;
+  let sawAbstractBreak = false;
   // 边界门：本轮结束后到达预算/硬上限，且下一轮条件仍具体真。continue
   // 吸收后同样要过门（下一轮仍从 test 开始，边界判定不得跳过）。
   const boundaryGate = (i: number): void => {
     if (i + 1 !== limit || !isDefinitelyTrue(test())) return;
-    // 恒真测试的出口只在体内，而体的出口已走过抽象臂：终止是抽象的 ⇒ 与
-    // `while (抽象条件)` 同口径停在抽象迭代预算。延展只会把同一组抽象出口
-    // 重演到硬上限（每轮体的调用 / fork 原样重跑），出口态不因此更精确。
-    const abstractTermination = vacuousTest && sawAbstractExit;
-    if (!abstractTermination) {
-      if (limit < MAX_CONCRETE_LOOP_ITERS) {
-        limit = MAX_CONCRETE_LOOP_ITERS;
-        extended = true;
-      } else {
-        concreteExhausted = true;
-      }
+    // 恒真测试 + 抽象 break 臂：终止是抽象的 ⇒ 与 `while (抽象条件)` 同口径
+    // 停在抽象迭代预算（出口 join 已含各 break 臂的出口态）；兄弟臂路径其后
+    // 仍可能迭代、预算窗口之后才开始增长的槽位不可观测 ⇒ 出口整体宽化。
+    if (vacuousTest && sawAbstractBreak) {
+      widen?.markInterrupted();
+    } else if (limit < MAX_CONCRETE_LOOP_ITERS) {
+      limit = MAX_CONCRETE_LOOP_ITERS;
+      extended = true;
+    } else {
+      concreteExhausted = true;
     }
   };
   // §2.4 方案 B：抽象臂循环信号消费（与 $for 同口径）
   const drainLoopLeaves = (): void => {
     const leaves = takeLoopLeaves(opts?.label);
     if (leaves.length === 0) return;
-    sawAbstractExit = true;
     const cont = joinLeafStates(leaves, "continue");
     if (cont) {
       if (pack && unpack) unpack(joinAbs(pack(), cont));
@@ -782,6 +795,7 @@ function whileSeqUnrolled(
       widen?.observe(brk);
       exitJoin = exitJoin ? joinAbs(exitJoin, brk) : brk;
     }
+    if (brk !== undefined || leaves.some((l) => l.kind === "break")) sawAbstractBreak = true;
   };
   for (let i = 0; i < limit; i++) {
     const t = test();
@@ -803,9 +817,8 @@ function whileSeqUnrolled(
     // N5：抽象条件迭代体 = 条件路径（体 settle 不得覆盖出口臂——但
     // `while (c) { r(1); } r(2);` 的 post-loop settle 覆盖出口 → 确定 1|2）
     if (abstractIter) enterPromiseForkArm();
-    // 抽象臂 return 不经循环驱动（入函数 exits 侧信道）——按通道长度判定
-    const fnExits = loopExitsAls.getStore();
-    const fnExitsBefore = fnExits?.length ?? 0;
+    // 延展相的增长探针基线（循环体后按 unknownKeyMapWriteCount 的差值判定）
+    const writesBefore = extended ? unknownKeyMapWriteCount() : 0;
     try {
       body();
     } catch (e) {
@@ -852,8 +865,11 @@ function whileSeqUnrolled(
     }
     // §2.4 方案 B：体正常完成 ⇒ 消费本轮抽象臂叶子，循环继续走兄弟臂路径
     drainLoopLeaves();
-    if (!sawAbstractExit && fnExits !== undefined && fnExits.length > fnExitsBefore) {
-      sawAbstractExit = true;
+    // 延展相的增长探针（同 $for）：本轮写了未知键 Map ⇒ 抽象态无界增长 ⇒
+    // 停延展，出口整体宽化后走预算耗尽出口
+    if (extended && unknownKeyMapWriteCount() !== writesBefore) {
+      widen?.markInterrupted();
+      break;
     }
     boundaryGate(i);
   }

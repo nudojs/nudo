@@ -154,6 +154,7 @@ import { protoChainSetVerdict } from "../proto-set.ts";
 import { lengthToNumber } from "../array-length.ts";
 import { lookupObjAccessor } from "../../../accessors.ts";
 import { $call } from "../../call.ts";
+import { evalSumMembers } from "../sum-parts.ts";
 import { privateNameGuard, $setProto } from "./obj.ts";
 import { widenTupleToArr } from "./arr-make.ts";
 import { $len } from "./arr-index.ts";
@@ -1991,13 +1992,12 @@ function getObjMember(ctx: GetCtx): Abs | undefined {
   return undefined;
 }
 
-/** sum 形状：成员逐一读取后 join（空 sum 无单位元，折 unknown）。 */
+/** sum 形状：成员逐一读取后 join（空 sum 无单位元，折 unknown）。成员路径上
+ *  的抛出记 throw 出口、不中止整个读取——口径与叶子性见 evalSumMembers。 */
 function getSumMember(ctx: GetCtx): Abs {
   const o = ctx.o as SumAbs;
   const { key, opts } = ctx;
-  // DEC-006：空 sum 成员 join 无单位元——不得裸 reduce
-  const parts = o.shape.members.map((m) => $get(m, key, opts));
-  return parts.length ? parts.reduce((a, b) => joinAbs(a, b)) : unknown;
+  return evalSumMembers(o.shape.members, (m) => $get(m, key, opts));
 }
 
 /** P3b：$set fn 臂自建槽的 fn Abs 集（与出生自带 slots 的 dual-facet env fn

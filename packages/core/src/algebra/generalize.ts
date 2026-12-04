@@ -219,6 +219,8 @@ function evalRunOf(
   if (run === undefined) {
     // mode 恒为 analyze；modules 优先参数、缺则 inject.modules（与 evalAnalyzeOpts 同口径）
     const merged = modules ?? inject?.modules;
+    // 模块体求值的 soft may-throw 效果由 `runTranspiled` 统一隔离（见 run.ts）
+    // ——装载期成因不得记到正在求值的函数名下。
     const r = tryRunTranspiled(source, {
       ...(inject ?? {}),
       mode: "analyze" as const,

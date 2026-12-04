@@ -57,4 +57,32 @@ function fn(x) {
     expect(mockDiag).toBeDefined();
     expect(mockDiag!.suggestions).toBeDefined();
   });
+
+  it("顶层求值被抛出中止 ⇒ nudo:module-eval-aborted（warning，带成因）", () => {
+    // 顶层确定抛（`undefined.a`）：导出全丢、全文件降 unknown —— 这个「为什么」
+    // 此前没有任何诊断（模块存在、语法合法、无顶层 throw 语句 ⇒ 各通道都沉默）。
+    const source = `const v = undefined.a;
+export function id(x) { return x; }
+`;
+    const result = analyzeFile("test.js", source);
+    const aborted = result.diagnostics.find((d) => d.code === "nudo:module-eval-aborted");
+    expect(aborted).toBeDefined();
+    expect(aborted!.severity).toBe("warning");
+    expect(aborted!.message).toContain("throws TypeError");
+  });
+
+  it("模块顶层的可能抛不中止装载，也不记到函数入口名下", () => {
+    // sum 接收者的分支抛（`n.a`，n: undefined | { a: 1 }）在顶层：模块仍然
+    // 装载（导出表可用），且这个装载期效果不属于 `id` 的入口效果。
+    const source = `const n = Math.random() > 0.5 ? undefined : { a: 1 };
+const v = n.a;
+export function id(x) { return x; }
+`;
+    const result = analyzeFile("top-level-may-throw.js", source);
+    expect(result.diagnostics.some((d) => d.code === "nudo:module-eval-aborted")).toBe(false);
+    const id = result.functions.find((f) => f.name === "id");
+    expect(id).toBeDefined();
+    // 入口 throws 面不得混入装载期成因（`property 'a' on undefined`）
+    expect(id!.entryThrowsAbs?.shape.k ?? "never").toBe("never");
+  });
 });

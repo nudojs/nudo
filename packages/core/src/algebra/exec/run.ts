@@ -62,7 +62,7 @@ import {
   noteModuleLoad,
   refreshLiveImports,
 } from "./live-imports.ts";
-import { errorTypeAbs, throwPayloadOf } from "./may-throw.ts";
+import { errorTypeAbs, throwPayloadOf, runWithMayThrowSession } from "./may-throw.ts";
 import { drainPromiseMicros, errorBrandAbs } from "../builtins.ts";
 import { sourceHasCjsExports, sourceHasEsmSyntax, sourceIsStrict } from "../format/code-text.ts";
 import { isNudoThrow, isNudoReturn, $isForkExit, runWithLoopExits, takeLoopExits, takeThrowExits, asAbsVal, withNewTargetReset, NudoThrow } from "./runtime.ts";
@@ -559,9 +559,19 @@ export function runTranspiled(
   // 导出桥 re-entry）零开销复用外层 store。无外层宿主时行为 = fallback。
   return runWithCollectorScope(() => {
     enterEvalCallBudgetSession(); // 宿主入口：最外层重置；嵌套导出桥继承外层预算
+    // 模块装载期的 soft may-throw 效果（顶层 `const v = n.a`、`JSON.parse(cfg)`
+    // …）属于**模块**，不属于触发装载的那次函数求值。入口 throws 证据面
+    // （check-may-throw 的 session + collector）、generalize 与 service 的
+    // entry 求值都会在收集域里首跑（memo 未命中）根模块——不隔离就把顶层
+    // 成因记到那个函数名下（假 `nudo:entry-may-throw`，文案是别处的）。
+    // 单一收口点：所有宿主（CLI / LSP / agent / test）都经本函数装载模块。
+    // 与实例桥同口径（内层 collector = null）；硬抛照常冒泡，装载失败仍由
+    // 调用方 fail-closed。
+    const evalModuleIsolated = (o: RunTranspiledOptions): Record<string, unknown> =>
+      runWithMayThrowSession(() => runTranspiledInner(source, o));
     try {
       try {
-        return runTranspiledInner(source, opts);
+        return evalModuleIsolated(opts);
       } catch (e) {
         // Bug 1139（安全网）：**生成器模式编译失败**（`new Function` 抛
         // SyntaxError：`yield` 落进了嵌套箭头）⇒ 关闭 asyncGen **重试一次**
@@ -574,7 +584,7 @@ export function runTranspiled(
         //
         // 只在**首次**尝试（未关闭 asyncGen）时重试 ⇒ 不会无限递归。
         if (e instanceof SyntaxError && !opts.disableAsyncGen) {
-          return runTranspiledInner(source, { ...opts, disableAsyncGen: true });
+          return evalModuleIsolated({ ...opts, disableAsyncGen: true });
         }
         throw e;
       }

@@ -244,9 +244,9 @@ export function harvestNodeTypes(
     return result;
   }
 
-  // B2 磁盘层：HarvestJson 跨会话复用（键含 dts 内容哈希）
+  // B2 磁盘层：HarvestJson 跨会话复用（键含 dts 内容哈希，路径按包根相对化）
   const diskRoot = depsCacheRoot();
-  const dtsHash = dtsClosureHash(dts);
+  const dtsHash = dtsClosureHash(dts, root);
   const pkgVersion = readPkgVersion(root);
   const diskKey = harvestCacheKey("@types/node", {
     dtsHash,

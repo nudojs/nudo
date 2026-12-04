@@ -10,7 +10,7 @@
  */
 
 import { $invoke, runTranspiled, callTranspiledExport, callTranspiledExportFull, setEvalCallCollector, noteEvalFallback, isAbsVal, isNudoThrow, never, withExecPhi, type EvalCallRecord, type TranspiledCallResult, type Abs, type AbsModuleExports, type Phi } from "@nudojs/core";
-import { setMemberDiagCollector, setAbsTruncationCollector, runWithCollectorScope, type EvalMemberDiag, stableAnalyzeKeySource } from "@nudojs/core/internal";
+import { setMemberDiagCollector, setAbsTruncationCollector, runWithCollectorScope, formatThrowsAbs, type EvalMemberDiag, stableAnalyzeKeySource } from "@nudojs/core/internal";
 import { parse, type FileDirective } from "@nudojs/parser";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { dirname } from "node:path";
@@ -178,6 +178,55 @@ export function runWithEvalGraphScope<R>(body: () => R): R {
   return evalGraphScope.run({ graphs: [] }, body);
 }
 
+/**
+ * 根模块**顶层求值中止**的观察面（装载失败的可见性）。
+ *
+ * 回落记录（noteEvalFallback）不带文件、也不区分「建模内抛」——分析器要发
+ * `nudo:module-eval-aborted` 就得在调用点拿到成因。tryRunEval 的公开签名不动
+ * （内联 opts 类型是 API 面），改用作用域化 sink：调用方在**同步**调用前后
+ * 安装 / 还原（tryRunEval 全同步 ⇒ 无并发窗口；嵌套安装还原为外层 sink）。
+ */
+export type RootEvalFailure = {
+  /** 成因展示：`throws TypeError` / `native ReferenceError: x is not defined` */
+  message: string;
+  /**
+   * 建模内抛（NudoThrow）：引擎**知道**程序在这条路径上抛——但分不清「程序
+   * 真的在加载期抛」与「宿主近似造成的抛」（宿主 API / 运行时生命周期没建模）。
+   * 原生异常（modeled=false）走装载期 fail-closed 通道（gateFatal），另有诊断。
+   */
+  modeled: boolean;
+  /** 中止的模块（调用 tryRunEval 时传入的 filePath） */
+  filePath: string;
+};
+
+let rootLoadFailureSink: ((f: RootEvalFailure) => void) | undefined;
+
+/** 在根模块装载中止 sink 的作用域内运行 body（同步；嵌套还原外层 sink）。 */
+export function runWithRootLoadFailureSink<R>(sink: (f: RootEvalFailure) => void, body: () => R): R {
+  const prev = rootLoadFailureSink;
+  rootLoadFailureSink = sink;
+  try {
+    return body();
+  } finally {
+    rootLoadFailureSink = prev;
+  }
+}
+
+/**
+ * 装载期逃逸的异常 → 顶层求值中止的成因面。NudoThrow 的 message 是控制流
+ * 标记（`nudo:throw`），对读者零信息 ⇒ 展示抛出载荷的类型；原生异常带名字。
+ */
+function noteRootLoadFailure(e: unknown, filePath: string): void {
+  const modeled = isNudoThrow(e);
+  rootLoadFailureSink?.({
+    message: modeled
+      ? `throws ${formatThrowsAbs(e.absValue) ?? "Error"}`
+      : `native ${e instanceof Error ? `${e.name}: ${e.message}` : String(e)}`,
+    modeled,
+    filePath,
+  });
+}
+
 /** 模块图 + runTranspiled（默认 analyze 模式） */
 export function tryRunEval(
   source: string,
@@ -286,6 +335,9 @@ export function tryRunEval(
                   g.loader === opts.loadModule &&
                   g.stable === stable,
               )?.composed;
+        // 模块世界的求值（依赖图 + 根模块体）由 `runTranspiled` 统一开独立
+        // may-throw 会话（见 run.ts）——顶层 soft 效果属于模块，不属于触发
+        // 装载的那次函数求值。
         const composed =
           opts.composed ??
           scoped ??
@@ -326,6 +378,7 @@ export function tryRunEval(
         // mock 覆盖 env（与此前「合并表里 mock 在后」逐字等价）。
         const envGlobals = collectEnvGlobals(opts.envNames ?? []);
         const mocks = opts.mocks ?? {};
+        // 模块装载期的 soft may-throw 由 `runTranspiled` 统一隔离（run.ts）。
         const exports = runTranspiled(source, {
           modules: modules as never,
           maxLoopIters: opts.maxLoopIters,
@@ -364,6 +417,7 @@ export function tryRunEval(
       // 入口 ⇒ 假绿（BUG-072）⇒ 标 loadFailure：可见性（fail-closed）与
       // 标签（BUG-073：用户代码的原生异常 ⇒ module-throw）**分列两维**。
       noteEvalFallback(e, "module", { loadFailure: true });
+      noteRootLoadFailure(e, filePath);
       out = null;
     }
     if (out !== null && canCache) {

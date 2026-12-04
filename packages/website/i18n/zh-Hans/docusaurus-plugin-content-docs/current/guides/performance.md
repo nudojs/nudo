@@ -97,7 +97,7 @@ env 覆盖（配置未设时）：`NUDO_CACHE_DIR` —— 绝对路径，或 `of
 
 ### 依赖层（默认开启）
 
-另一个跨项目缓存在 `~/.cache/nudo/deps`（覆盖：`NUDO_DEPS_CACHE_DIR`；`off` / `0` 关闭），存 `@types` harvest 的**签名投影** —— 纯 JSON，绝不是 Abs 本体。默认开启、fail-open、跨项目共享 —— 重复分析的最大收益在这里。
+另一个跨项目缓存在 `~/.cache/nudo/deps`（覆盖：`NUDO_DEPS_CACHE_DIR`；`off` / `0` 关闭），存 `@types` harvest 的**签名投影** —— 纯 JSON，绝不是 Abs 本体。默认开启、fail-open、跨项目共享 —— 重复分析的最大收益在这里。键内容寻址（ABI + 包名/版本 + `maxFiles` + `.d.ts` 闭包哈希，文件按相对包根的路径标注），同一版本的同一个包在任何检出、worktree 或项目里都命中。目录体积由 `NUDO_DEPS_CACHE_MAX_MB` 封顶（默认 256 MiB）：每次写盘后从最旧的条目开始淘汰，直到回到上限内。
 
 ## 缓存不加速什么
 
@@ -187,6 +187,7 @@ jobs:
 | 打开项目磁盘缓存 | `package.json#nudo.cache: true`（→ `.nudo/cache`） |
 | 自定义缓存目录 | `nudo.cache: ".nudo-cache"` 或 `NUDO_CACHE_DIR=/abs/path` |
 | 关闭依赖缓存 | `NUDO_DEPS_CACHE_DIR=off` |
+| 给依赖缓存体积封顶 | `NUDO_DEPS_CACHE_MAX_MB=256` |
 | 封顶进程内会话缓存 | `package.json#nudo.sessionCache.*` / `NUDO_CACHE_MAX_FILES` · `NUDO_CACHE_MAX_FNS` · `NUDO_CACHE_MAX_EVALRUNS` |
 
 完整配置表 —— 全部 `package.json#nudo` 键与 `NUDO_*` 变量 —— 见[配置参考](../reference/config.md)。

@@ -262,6 +262,36 @@ export function f() { return 1; }   // 模块永远不可导入：装载即抛
 
 Context: [L2 —— 入口 throws](../guides/check.md#l2--entry-throws)
 
+### `nudo:module-eval-aborted` {#nudo-module-eval-aborted}
+
+| | |
+|--|--|
+| **含义** | 引擎求值模块顶层代码时**被抛出中止** ⇒ 全部导出退化成 `unknown` |
+| **层** | warning —— 解释 `unknown` 的成因；不挡门禁 |
+| **展示** | `top-level evaluation aborted — <file> throws TypeError while the engine ran its top-level code; exports could not be evaluated, so signatures fall back to unknown` |
+
+```text
+import { suite } from "runner";
+suite("math");                    // ← 顶层调用：求值在这里中止
+export function add(a, b) { … }   // 签名报成 unknown —— 没被分析
+```
+
+`nudo:module-throw` 只报它能用**句法**证明的抛（顶层无条件 `throw` 语句）。
+本码点名同一状态的其余形态：引擎跑模块顶层代码时撞上抛出——顶层语句里的
+确定抛（`const v = undefined.a`），或顶层代码调用的函数内部抛出（依赖的生命
+周期状态引擎没建模：测试运行器在**自己的模块体之后**才赋值 runner）。两种
+情况导出都丢；此码出现之前，这个文件只显示 `unknown` 签名，不给任何原因。
+
+**为什么是 warning：** 引擎分不清「程序真的在加载期抛」与「引擎对运行时的
+近似造成的抛」，所以只陈述事实、不打红门禁。句法证明的抛仍是
+`nudo:module-throw`（error）；用户代码逃逸的原生异常仍按装载失败上报（error）。
+
+**修复：** 若顶层代码在加载期真的会抛，修掉成因，或把工作挪到导出函数后面。
+若它只在引擎下抛（运行时引擎建模不了），给分析 mock 掉那个依赖 ——
+`@nudo:mock` / `@nudo:mock-module` —— 让顶层代码跑得下去。
+
+Context: [L2 —— 入口 throws](../guides/check.md#l2--entry-throws) · [`nudo:module-throw`](#nudo-module-throw)
+
 ## 引擎债 / 观察
 
 ### `nudo:unknown-inference` {#nudo-unknown-inference}

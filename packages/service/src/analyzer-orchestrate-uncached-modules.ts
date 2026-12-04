@@ -14,6 +14,8 @@ import type { FileDirective } from "@nudojs/parser";
 import {
   composeEvalModules,
   tryRunEval,
+  runWithRootLoadFailureSink,
+  type RootEvalFailure,
   collectEnvGlobals,
   type ComposedEvalModules,
 } from "./eval-run.ts";
@@ -171,13 +173,39 @@ export function assembleModuleGraph(args: {
       /* 组装失败不在此诊断：tryRunEval 内部自行重试组装；再失败由其
          catch fail-closed（noteEvalFallback module loadFailure → undefined） */
     }
-    const evalRun = tryRunEval(source, filePath, {
-      envNames,
-      mocks: mockSeedsToAbsMocks(seeds),
-      ...(loadModule ? { loadModule } : {}),
-      depKey: fnDepSeg,
-      ...(composed ? { composed } : {}),
-    });
+    // 顶层求值被抛出中止 ⇒ 明确诊断（成因面经作用域化 sink 取得）。原生异常
+    // 走装载期 fail-closed 通道（gateFatal ⇒ 宿主侧 error），这里只报建模内抛
+    // ——那个通道此前**不报**、文件只剩 unknown 签名。
+    let aborted: RootEvalFailure | undefined;
+    const evalRun = runWithRootLoadFailureSink(
+      (f) => {
+        if (f.modeled && f.filePath === filePath) aborted ??= f;
+      },
+      () =>
+        tryRunEval(source, filePath, {
+          envNames,
+          mocks: mockSeedsToAbsMocks(seeds),
+          ...(loadModule ? { loadModule } : {}),
+          depKey: fnDepSeg,
+          ...(composed ? { composed } : {}),
+        }),
+    );
+    if (aborted) {
+      diagnostics.push({
+        // 无源位置：service 的占位约定（与 internalEvalFailureDiagnostic 同款）——
+        // 装载期抛出没有可指的源码位置。
+        range: { start: { line: 0, column: 0 }, end: { line: 0, column: 0 } },
+        severity: "warning",
+        code: DIAG.moduleEvalAborted,
+        message:
+          `top-level evaluation aborted — ${filePath} ${aborted.message} while the engine ran its top-level code; ` +
+          `exports could not be evaluated, so signatures fall back to unknown`,
+        suggestions: [
+          "if the top-level code really throws on load, fix the cause or move the work behind an exported function",
+          "if it only throws under the engine (a runtime the engine cannot model), mock that dependency for analysis: @nudo:mock / @nudo:mock-module",
+        ],
+      });
+    }
     if (evalRun) {
       evalHosted = true;
       if (evalRun.memberDiags?.length) {

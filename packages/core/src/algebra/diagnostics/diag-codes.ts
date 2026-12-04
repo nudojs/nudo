@@ -129,6 +129,16 @@ export const DIAG = {
    * 只是内容不是合法 JSON ⇒ 取不到任何值。
    */
   jsonInvalid: "nudo:json-invalid",
+  /**
+   * 被分析文件的**顶层求值被抛出中止**：根模块体在求值期抛出（顶层代码的
+   * 确定抛，或顶层直调的函数抛出），而 `nudo:module-throw` 的句法证据
+   * （顶层无条件 `throw`）判不到这个形态 ⇒ 导出全丢、全文件签名降 unknown，
+   * 此前没有任何诊断说明原因。warning：引擎分不清「程序真的在加载期抛」
+   * 与「宿主近似（未建模的运行时环境）造成的抛」——只显式陈述「为什么这个
+   * 文件全是 unknown」，不挡门禁；句法上的必抛仍由 `nudo:module-throw`
+   * （error，fail-closed）把关，用户代码的原生异常走装载期 fail-closed 通道。
+   */
+  moduleEvalAborted: "nudo:module-eval-aborted",
   // --- 宿主面（LSP / CLI pathErrors 信封） ---
   internal: "nudo:internal",
   /**
@@ -180,6 +190,9 @@ export const CHECK_FACE_DIAG_CODES: readonly DiagCode[] = [
   DIAG.moduleDepth,
   DIAG.jsonInvalid,
   DIAG.exportsUnresolved,
+  // 顶层求值被抛出中止的成因（warning）：全文件签名降 unknown 的「为什么」——
+  // check / agent 面不得吞掉
+  DIAG.moduleEvalAborted,
   // env 家族（Bug 1038）
   DIAG.envHarvestConflict,
   // 能力档（BUG-026）：strict 档下被拒的宿主全局 / 内置模块是 unknown 的**成因**。

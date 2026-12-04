@@ -6,9 +6,17 @@
  */
 
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir } from "node:os";
-import { join, dirname } from "node:path";
+import { join, dirname, relative } from "node:path";
 import type { HarvestedEnv } from "./harvest-dts.ts";
 import {
   harvestPackage,
@@ -57,12 +65,23 @@ function readPkgVersion(root: string): string | undefined {
  *   伪装成「不存在」，磁盘层之后会按同键读写**陈旧/错配**缓存。
  *   `readerr:` 哨兵进哈希（与 miss 不同键），且 `readError: true` 供消费方
  *   （harvestPackageWithDisk）跳过本包本次磁盘层（不读不写，宁冷勿陈旧）。
+ * - 路径按 `root` 相对化（传了 root 时）且按相对名排序：键是内容寻址的——
+ *   同一个包换一份 checkout / worktree / pnpm store 路径必须命中同一条缓存
+ *   （「跨项目」是这一层的设计口径，见 docs/design/persistent-cache.md）。
+ *   此前绝对路径入哈希 ⇒ 换个目录就 miss，旧条目成了永不命中的孤儿
+ *   （本机实测 `@types/node` 单版本 15 条、夹具包 ~3400 条）。
  */
-export function dtsClosureHashDetailed(files: string[]): { hash: string; readError: boolean } {
+export function dtsClosureHashDetailed(
+  files: string[],
+  root?: string,
+): { hash: string; readError: boolean } {
   const h = createHash("sha256");
   let readError = false;
-  for (const f of [...files].sort()) {
-    h.update(f.replace(/\\/g, "/"));
+  const label = (f: string): string =>
+    (root === undefined ? f : relative(root, f)).replace(/\\/g, "/");
+  const ordered = files.map((f) => [label(f), f] as const).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  for (const [name, f] of ordered) {
+    h.update(name);
     try {
       h.update(readFileSync(f));
     } catch (e) {
@@ -78,8 +97,8 @@ export function dtsClosureHashDetailed(files: string[]): { hash: string; readErr
 }
 
 /** dts 闭包内容哈希（覆盖每个实际读到的文件，不只入口）；读故障语义见 dtsClosureHashDetailed */
-export function dtsClosureHash(files: string[]): string {
-  return dtsClosureHashDetailed(files).hash;
+export function dtsClosureHash(files: string[], root?: string): string {
+  return dtsClosureHashDetailed(files, root).hash;
 }
 
 function diskPath(root: string, key: string): string {
@@ -98,11 +117,71 @@ export function readHarvestDisk(root: string, key: string): HarvestJson | undefi
   }
 }
 
+/** 依赖包层磁盘缓存的缺省体积上限（MiB）；`NUDO_DEPS_CACHE_MAX_MB` 覆盖 */
+const DEFAULT_DEPS_CACHE_MAX_MB = 256;
+
+/**
+ * 依赖包层磁盘缓存的体积上限（字节）：`NUDO_DEPS_CACHE_MAX_MB` 为正数即取它，
+ * 否则 256 MiB。此前没有任何上限——键含绝对路径 + 夹具孤儿，本机实测
+ * 4718 条 / 529 MB 只增不减。
+ */
+function depsCacheMaxBytes(): number {
+  const raw = Number(process.env.NUDO_DEPS_CACHE_MAX_MB);
+  return (Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_DEPS_CACHE_MAX_MB) * 1024 * 1024;
+}
+
+/**
+ * 写盘后按 FIFO（mtime 最旧优先）淘汰到体积上限；刚写的条目不淘汰。
+ * 一次扫描 = 整棵目录树 readdir + stat；冷启动连发 miss 时每条写盘都扫一遍
+ * 不划算——按缓存根记住「上次扫描后的总体积 + 其后本进程写入量」，合计不超
+ * 上限就不重扫（别的进程增删只会让这个估计偏保守，下次超限即重新对齐）。
+ * 任何失败都由 writeHarvestDisk 的 fail-open 兜住：淘汰是优化，不是正确性前提。
+ */
+const scannedBytesByRoot = new Map<string, number>();
+
+function enforceDepsCacheBudget(root: string, keep: string, written: number): void {
+  const cap = depsCacheMaxBytes();
+  const scanned = scannedBytesByRoot.get(root);
+  if (scanned !== undefined && scanned + written <= cap) {
+    scannedBytesByRoot.set(root, scanned + written);
+    return;
+  }
+  const entries: Array<{ p: string; size: number; mtimeMs: number }> = [];
+  let total = 0;
+  for (const shard of readdirSync(root, { withFileTypes: true })) {
+    if (!shard.isDirectory()) continue;
+    const dir = join(root, shard.name);
+    for (const f of readdirSync(dir, { withFileTypes: true })) {
+      if (!f.isFile()) continue;
+      const p = join(dir, f.name);
+      const st = statSync(p);
+      total += st.size;
+      entries.push({ p, size: st.size, mtimeMs: st.mtimeMs });
+    }
+  }
+  if (total > cap) {
+    entries.sort((a, b) => a.mtimeMs - b.mtimeMs);
+    for (const e of entries) {
+      if (total <= cap) break;
+      if (e.p === keep) continue;
+      try {
+        unlinkSync(e.p);
+        total -= e.size;
+      } catch {
+        /* 并发删除 / 权限：跳过 */
+      }
+    }
+  }
+  scannedBytesByRoot.set(root, total);
+}
+
 export function writeHarvestDisk(root: string, key: string, value: HarvestJson): void {
   try {
     const p = diskPath(root, key);
     mkdirSync(dirname(p), { recursive: true });
-    writeFileSync(p, JSON.stringify({ abi: HARVEST_DISK_ABI, value }), "utf8");
+    const json = JSON.stringify({ abi: HARVEST_DISK_ABI, value });
+    writeFileSync(p, json, "utf8");
+    enforceDepsCacheBudget(root, p, Buffer.byteLength(json, "utf8"));
   } catch {
     // fail-open
   }
@@ -152,7 +231,7 @@ export function harvestPackageWithDisk(
   const cacheRoot = depsCacheRoot();
   const listed = listPackageDts(pkg, fromDir, maxFiles);
   if (!listed) return null;
-  const { hash: dtsHash, readError } = dtsClosureHashDetailed(listed.dtsFiles);
+  const { hash: dtsHash, readError } = dtsClosureHashDetailed(listed.dtsFiles, listed.root);
   const key = harvestCacheKey(pkg, {
     dtsHash,
     maxFiles,
@@ -183,7 +262,7 @@ export function harvestPackageWithDisk(
   // 65 s 后 OOM。磁盘层只是冷启动优化 ⇒ 超限整包不落盘（冷 / 热同口径，都走 fresh
   // harvest），不截断、不降级。
   if (cacheRoot && !readError && harvestEnvWithinDiskBudget(h.env)) {
-    const stored = dtsClosureHashDetailed(h.dtsFiles);
+    const stored = dtsClosureHashDetailed(h.dtsFiles, h.root);
     if (!stored.readError) {
       writeHarvestDisk(
         cacheRoot,

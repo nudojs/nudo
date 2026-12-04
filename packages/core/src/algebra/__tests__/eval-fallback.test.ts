@@ -8,7 +8,7 @@
  * 本文件不再重跑全语料）。
  */
 import {describe, it, expect} from "vitest";
-import {runTranspiled, tryRunTranspiled, callTranspiledExportFull, setEvalFallbackCollector, litValue, type EvalFallback} from "@nudojs/core";
+import {runTranspiled, tryRunTranspiled, callTranspiledExportFull, setEvalFallbackCollector, litValue, anyAbs, type EvalFallback, type TranspiledCallResult} from "@nudojs/core";
 import {formatAbs} from "../format/format.ts";
 
 function withCollector<T>(fn: () => T): { result: T; fallbacks: EvalFallback[] } {
@@ -110,5 +110,74 @@ describe("call-boundary internal fallback canary (DEC-006 / D6-A)", () => {
     expect(fallbacks.filter((f) => f.reason === "internal")).toEqual([]);
     expect(getEvalFallbackStats().internal).toBe(0);
     resetEvalFallbackStats();
+  });
+});
+
+/**
+ * sum = 替代路径的并：某个成员路径上抛（NudoThrow）是**出口**（throws 面 /
+ * try 可吸收），不是整个求值的中止。此前 `$get` / `$call` 的 sum 分派直接
+ * map 成员：一个成员抛就冒泡——函数级报成「恒抛、永不返回」（原生有一半路径
+ * 正常返回），模块顶层的 `n.a`（n: undefined | { a: 1 }）直接让整个模块装载
+ * 失败（导出全丢、全文件降 unknown）。
+ */
+describe("sum 成员路径上的抛出：出口而非中止", () => {
+  const runF = (src: string, args: never[] = []): TranspiledCallResult => {
+    const exports = runTranspiled(src, { mode: "analyze" });
+    return callTranspiledExportFull(exports, "f", args);
+  };
+
+  it("模块顶层 sum 接收者的可能抛不中止装载（导出表仍然可用）", () => {
+    const src = `const n = Math.random() > 0.5 ? undefined : { a: 1 };
+const v = n.a;
+export function f() { return v; }`;
+    const { result, fallbacks } = withCollector(() => tryRunTranspiled(src, { mode: "analyze" }));
+    expect(result).toBeDefined();
+    expect(fallbacks).toEqual([]);
+    const r = callTranspiledExportFull(result!, "f", []);
+    expect(litValue(r.result)).toEqual({ ok: true, value: 1 });
+    expect(formatAbs(r.throws)).toContain("never");
+  });
+
+  it("函数内 sum 接收者：值域取未抛成员，throws 记抛出类型（不再恒抛）", () => {
+    const r = runF(`export function f(c) { const n = c ? undefined : { a: 1 }; return n.a; }`, [anyAbs as never]);
+    expect(litValue(r.result)).toEqual({ ok: true, value: 1 });
+    expect(formatAbs(r.throws)).toContain("TypeError");
+  });
+
+  it("全成员都抛 ⇒ 确定抛：result=never，throws 为载荷 join", () => {
+    const r = runF(`export function f(c) { const n = c ? null : undefined; return n.a; }`, [anyAbs as never]);
+    expect(r.result.shape.k).toBe("never");
+    expect(formatAbs(r.throws)).toContain("TypeError");
+  });
+
+  it("try/catch 内：抛出的成员路径并入 catch 分支（值域 = catch ∪ 正常路径）", () => {
+    const r = runF(
+      `export function f(c) { const n = c ? undefined : { a: 1 }; try { return n.a; } catch { return -1; } }`,
+      [anyAbs as never],
+    );
+    const shown = formatAbs(r.result);
+    expect(shown).toContain("-1");
+    expect(shown).toContain("1");
+    expect(formatAbs(r.throws)).toContain("never");
+  });
+
+  it("函数调用 union：一个成员恒抛不吞掉其它成员的返回与抛出", () => {
+    const one = runF(
+      `function ok(a) { return a + 1; }
+function bad() { throw new RangeError("bad"); }
+export function f(c) { const g = c ? bad : ok; return g(1); }`,
+      [anyAbs as never],
+    );
+    expect(litValue(one.result)).toEqual({ ok: true, value: 2 });
+    expect(formatAbs(one.throws)).toContain("RangeError");
+    const all = runF(
+      `function a1() { throw new RangeError("bad"); }
+function a2() { throw new TypeError("worse"); }
+export function f(c) { const g = c ? a1 : a2; return g(1); }`,
+      [anyAbs as never],
+    );
+    expect(all.result.shape.k).toBe("never");
+    expect(formatAbs(all.throws)).toContain("RangeError");
+    expect(formatAbs(all.throws)).toContain("TypeError");
   });
 });

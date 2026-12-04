@@ -1278,10 +1278,16 @@ export async function runCheck(file: string, opts: RunCheckOptions = {}): Promis
   // 项目配置」（三者都在磁盘缓存键里）⇒ 命中轮从缓存读回同一结论，
   // 既不重复求值也不会陈旧。
   if (domainIssues.length > 0) {
+    // `nudo:module-throw`（句法证据：顶层无条件 throw）已经把「模块不可导入、
+    // 导出全丢」说清楚了 ⇒ 同一事实不再叠一条 `nudo:module-eval-aborted`
+    // （warning；成因面保留给没有句法门禁的消费方：`nudo test` / agent 面）。
+    const moduleThrowReported = report.issues.some((i) => i.code === DIAG.moduleThrow);
     // BUG-026 精确化：`capability-denied` 只在**它确实造成**推断失败时上屏
     // （同报告内存在 `nudo:unknown-inference`）。否则每个 `module.exports = …`
     // 文件都会因引擎对 `module` 全局的 deny 出现与结论无关的 warning。
-    const gatedDomainIssues = dropUnexplainedCapabilityDenied(domainIssues, report.issues);
+    const gatedDomainIssues = dropUnexplainedCapabilityDenied(domainIssues, report.issues).filter(
+      (i) => !(moduleThrowReported && i.code === DIAG.moduleEvalAborted),
+    );
     // 白名单扩容后，分析器通道与 check 面的 mock 通道可能报**同一事实**
     // （`@nudo:mock fs from "..."` 的文件缺失 ⇒ mock 通道一条 +
     // 模块图通道一条，同码同文）⇒ 追加前先按（code, message）去重。

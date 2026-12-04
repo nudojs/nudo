@@ -101,10 +101,17 @@
      `cache.set` 往影子表追加（`SHADOW_BUDGET` 131072 饱和）⇒ fork 收尾逐臂重放影子值：
      `getCommitFunctions.mjs` 单文件 2417 万次追加 / 131 s，92% 在 `shadowJoin` →
      `mapGetEntry`。修法：转译器给恒真测试打 `vacuousTest`（`while (true)` / `for (;;)` /
-     `do…while` 的恒真首轮），驱动程序见过**体内抽象出口**（抽象 break/continue 叶，或 fork 臂
-     return 进 `loopExits`）后不再延展——与 `while (抽象条件)` 同口径停在抽象迭代预算（8），
-     出口态照常 join（值域不因此收窄）。出口全具体的恒真循环、具体测试循环不受影响（测试钉
-     1024 / 40 两档）。实测 131 s → **0.6–0.7 s**。
+     `do…while` 的恒真首轮），驱动程序见过**体内抽象出口**后不再延展——与 `while (抽象条件)`
+     同口径停在抽象迭代预算（8），出口态照常 join（值域不因此收窄）。出口全具体的恒真循环、
+     具体测试循环不受影响（测试钉 1024 / 40 两档）。实测 131 s → **0.6–0.7 s**。
+     **2026-12-04 更正（第一版实现有错误精确）**：「体内抽象出口」当时把 return / continue /
+     throw 臂也算进去 ⇒ 兄弟臂路径上预算之后的具体出口被丢掉、唯一出口快照被当成精确终态
+     （`for (;;) { i++; if (x) return "early"; if (i > 50) break; }` → `8 | "early" #exact`，
+     原生 `51 | "early"`；第 9 轮的 throw 整个漏掉）。现在的规则：**只有抽象 break 臂**停抽象
+     预算（它的出口态本来就逐轮并进出口 join，延展只是重演）；return / continue / throw 臂
+     恢复延展；出口预算截断时对两个 widener 都 `markInterrupted`（窗口之后才开始增长的槽位
+     不得钉精确）；延展相另加**增长探针**——某轮写了未知键 Map（抽象态无界增长、fork 收尾
+     逐臂重放影子通道）即停延展。
    - **分发路径绕过联合宽度上限**：`distributeSumBinOp` 直接 `abs({k:"sum",members})`，越限
      不截断。`semver` 的宽联合（256 成员，循环出口 join 到上限）参与 `-` 的笛卡尔分发时实测
      产出 **64 010** 个成员（256×256 次成员求值，每个成员一条平均 ~550 字符的结构键 ⇒
@@ -510,7 +517,33 @@ C2 的收益是根除「未来新增的按值遍历器」这一类漏网点（Bu
 | `globalThis.FLAG` 的 callee-sum 显示 | 已接受 | 与顶层孪生一致（既有 B 路径行为） |
 | harvester 泛型实例缓存键在共享 DAG 上指数展开（`typescript.d.ts` 收割 2 GB OOM） | 已修 | `.changeset/harvest-instance-key-bounded.md`；`harvest-dts.test.ts`「泛型实例化缓存键编码实参身份」（main 上 `RangeError: Invalid string length`）；`harvestPackage("typescript")` → 2.6 s / 117 MB。第 1 层的其余键类消费点见下一行 |
 | 收割 brand 的键按路径展开成员面（引擎侧联合键 / 去重附加面；`dts-tsc.ts` 的 `nudo check` 6.7 GB 被杀） | 已修 | `.changeset/brand-key-by-identity.md`；`abs-key-unified.test.ts`「brand 身份键」、`harvest-dts.test.ts`「声明面 brand 带身份」、`harvest-disk.test.ts`「brand 身份随磁盘往返 + 落盘预算」；`nudo check packages/service/src/emit/__tests__/dts-tsc.ts` → 19 s / 2.7 GB。磁盘序列化仍未有界：超预算不落盘（§2.2 待决策 1） |
+| 恒真循环出口规则（第一版）把 return / continue / throw 臂也算作「抽象出口」⇒ 错误精确 | 已订正 | `.changeset/fix-19-open-items-batch7.md`；只有抽象 **break** 臂停抽象预算，其余臂恢复延展（`51 \| "early"` 精确）；预算截断对双 widener `markInterrupted`；延展相加「未知键 Map 写入」增长探针。`eval-loop-return-join.test.ts` 重写（fork 计数 + 4 个变异体各自杀对应测试）；`@changesets/cli` `getCommitFunctions.mjs` 仍 <1 s |
+| sum 成员路径上的抛出中止整个读取 / 调用（`n.a`（`undefined \| {a:1}`）报「恒抛、永不返回」；顶层同形态中止模块装载） | 已修 | `.changeset/fix-19-open-items-batch7.md`；`evalSumMembers`（`exec/runtime/sum-parts.ts`）同时供 `$get` 的 sum 分派与 `$call` 的 union 分派：抛出载荷进 throw 出口、值只 join 未抛成员、全抛才再抛 join。`eval-fallback.test.ts`「sum 成员路径上的抛出：出口而非中止」（5 条） |
+| 模块装载期的 soft may-throw 被记到触发（重）装载的那次函数入口收集域（假 `nudo:entry-may-throw`，文案是别处的成因） | 已修 | `.changeset/fix-19-open-items-batch7.md`；单一收口点 `runTranspiled`：模块体（含依赖图内各模块）求值开独立 may-throw 会话（`runWithMayThrowSession`，与实例桥同口径）——`check-may-throw` 的 L2 收集域 / generalize / service entry 求值里首跑的根模块装载都不外泄装载期 soft 效果；`diagnostics.test.ts`「模块顶层的可能抛不中止装载，也不记到函数入口名下」、47 个含 `setMayThrowCollector` 的测试文件全绿 |
+| 顶层求值被抛出中止时全文件降 unknown、零诊断 | 已修（warning 面） | `.changeset/fix-19-open-items-batch7.md`；`nudo:module-eval-aborted`（warning；成因 `throws <payload>` 经 `runWithRootLoadFailureSink` 作用域化 sink 取，`tryRunEval` 公开签名不动）+ `CHECK_FACE_DIAG_CODES` 白名单 + 术语表锚点（en/zh）。`diagnostics.test.ts`「顶层求值被抛出中止 ⇒ nudo:module-eval-aborted」 |
+| deps 磁盘缓存无上限、键含绝对路径（本机 4718 条 / 529 MB；`@types/node` 同版本 ×15；夹具孤儿 `util` ×2154） | 已修 | `.changeset/fix-19-open-items-batch7.md`；`dtsClosureHash(Detailed)` 的标签相对包根并排序 ⇒ 跨检出 / worktree / 项目命中；`NUDO_DEPS_CACHE_MAX_MB`（默认 256 MiB）写后 FIFO 淘汰（刚写不淘汰，扫描按根 memo）+ `harvest-disk.test.ts`（跨目录命中 / 淘汰两条）；测试套件 `NUDO_DEPS_CACHE_DIR` 指向 `node_modules/.cache/nudo-deps-test` |
 
+
+### 2.6 残余（2026-12-04 第二批；批 2 / 批 3 跟踪）
+
+- **fork 臂内被调函数对外层状态的写不按臂隔离**（静态 fork 绑定分析只看体内语句本身；
+  被调命名函数的自由写不在名单里 ⇒ 兄弟臂看到另一臂通过 callee 写下的状态）。⇒ 批 2。
+  `$catch` 内同形（callee 写模块级状态后异常路径）复核。
+- **顶层直调导入函数的环境相关抛**（`import { suite } from "vitest"; suite("x")` 在
+  engine 的依赖生命周期近似下**确定**抛）：现在模块装载中止 + `nudo:module-eval-aborted`
+  （warning），文件只剩 unknown。通用解 = 导出的函数在**根模块顶层**直调时抛出按
+  「环境相关」继续求值（结果 unknown）+ 调用点 warning；用户代码自身的顶层确定抛保持
+  fatal、`nudo:module-throw` 句法门禁不动。⇒ 批 3。
+- **throw / return 臂的恒真循环无具体出口时仍延展 1024 轮**（如
+  `for (;;) { i++; if (x) throw E; }`）：sound（值域整体宽化），成本由 fork 预算
+  （`MAX_EVAL_TOTAL_FORKS` 5000）兜底、与 58f5fbbc 之前的成本档位相同；不以「停预算」
+  换成本——那会漏掉第 9 轮之后的抛出并凭空给出返回值（`eval-loop-return-join.test.ts`
+  的 L6 形态）。
+- **预算截断只宽化已观测到增长的槽位**：窗口之后才开始变化的槽位靠
+  `markInterrupted` 整体宽化到域顶（sound、偏宽）；更精确需要「宽化后再跑一轮观测」，
+  暂不做。
+- **`$set` / `$invoke` 等其余 sum 分派点**：`$get` / `$call` 已同口径（`evalSumMembers`）；
+  其余按同一判据复核（当前用例未见错误精确）。
 
 ## 3. 验证配方
 
