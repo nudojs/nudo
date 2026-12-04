@@ -327,6 +327,33 @@ export interface FlowCtx {
    */
   scopeFns?: ReadonlyMap<string, unknown>;
   /**
+   * fork 语句所在作用域链上的**词法重声明**名（形参 + 本层/外层语句块声明；
+   * 含函数体顶层声明——被调方写它时快照解析到的是本层绑定，而声明在本层
+   * 之外的被调写的是外层绑定）。fork 快照按源名解析：**声明在本层之外的**
+   * 被调写的名字落在此集内 ⇒ 写无法隔离 ⇒ 发射端 fail-closed（见
+   * `collectForkBindingNamesForEmit`）。
+   */
+  forkShadowNames?: ReadonlySet<string>;
+  /**
+   * 本作用域边界**自有**函数表的键（`function` 声明 / 函数值绑定 / 别名 /
+   * 对象字面量成员键）。与 `forkShadowNames` 配合：自有被调写的名字与快照
+   * 同源（sound），不参与 fail-closed 判定。
+   */
+  forkOwnFnNames?: ReadonlySet<string>;
+  /**
+   * 边界访问器表：名字 → **此处可见**的访问器变量列表（`[() => n, (v) => { n = v; }]`）。
+   * 在遮蔽边界**外侧**生成、逐层累积；fork 站点为「仅经被调展开写到」的名字
+   * 追加每个可见访问器一个槽（不知道被调函数到底写哪一层绑定 ⇒ 全收，sound）。
+   * 无访问器时零发射（产物与引入访问器前逐字相同）。
+   */
+  forkAccessors?: ReadonlyMap<string, readonly string[]>;
+  /**
+   * **严格外层作用域**声明过的名字（当前作用域之外）。用于判定遮蔽边界是否
+   * 真的遮蔽了外层同名绑定——外层根本无同名绑定时不生成访问器（`() => n`
+   * 会 ReferenceError），也不把它当作可隔离的写。
+   */
+  declaredOuter?: ReadonlySet<string>;
+  /**
    * 本作用域已提升到函数体顶部的 var 名（Bug 21）：块内 `var x = init`
    * 改发赋值 `x = init`（绑定由顶部 `let x = $lit(void 0)` 提供）。
    * 函数/方法体边界由 transpileFnBodyStmts 重算替换。
@@ -456,6 +483,8 @@ export type StmtEmitState = {
   forInRecvSeq: number;
   /** for 主路径循环变量捕获槽序号（`__nudoLv{n}`） */
   forLoopVarSeq: number;
+  /** 边界访问器名序号（`__nudoAcc{n}_<名字>`）——同层兄弟边界不撞名 */
+  forkAccSeq: number;
 };
 
 /**

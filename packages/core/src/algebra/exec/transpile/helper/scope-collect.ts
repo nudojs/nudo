@@ -13,6 +13,7 @@ import type { Node, Statement, VariableDeclaration } from "@babel/types";
 import type { TranspileOptions } from "../types.ts";
 import { isStatefulMethodName } from "../ops.ts";
 import { HOST_INTRINSIC_SET } from "../intrinsics.ts";
+import { NudoUnsupportedError } from "../../unsupported.ts";
 
 /** 收集赋值/Update 左值标识符（while/for pack/unpack 用）。
  *  循环 init 声明的名字在整个循环结构内 shadow 外层绑定，不得收集
@@ -813,6 +814,15 @@ export function collectFunctionDecls(stmts: readonly unknown[]): Map<string, unk
   const cached = functionDeclsCache.get(stmts as object);
   if (cached) return cached;
   const out = new Map<string, unknown>();
+  // 遍历口径：本层语句表 + 嵌套语句容器；**止步于函数体 / 类体**（它们
+  // 的声明在自己的边界解析——见 `mergeScopeFns` 的继承口径）。
+  //
+  // 两遍登记：
+  // ① **提升**——先收全部 `function` 声明（函数声明在块内提升 ⇒ 后文声明
+  //    的函数对前文的别名声明同样可见）；
+  // ② **源码序**——再按声明符出现顺序收函数值绑定、**别名**与**成员键**。
+  const fnDecls: Array<{ name: string; node: unknown }> = [];
+  const varDecls: Array<{ name: string; init: unknown }> = [];
   const visit = (node: unknown): void => {
     if (!node || typeof node !== "object") return;
     const n = node as {
@@ -822,19 +832,15 @@ export function collectFunctionDecls(stmts: readonly unknown[]): Map<string, unk
       [k: string]: unknown;
     };
     if (n.type === "FunctionDeclaration") {
-      if (n.id?.type === "Identifier" && typeof n.id.name === "string") out.set(n.id.name, n);
+      if (n.id?.type === "Identifier" && typeof n.id.name === "string") {
+        fnDecls.push({ name: n.id.name, node: n });
+      }
       return;
     }
     if (n.type === "VariableDeclaration") {
       for (const d of n.declarations ?? []) {
-        const init = d.init as { type?: string } | undefined;
-        if (
-          d.id?.type === "Identifier" &&
-          typeof d.id.name === "string" &&
-          (init?.type === "FunctionExpression" || init?.type === "ArrowFunctionExpression")
-        ) {
-          out.set(d.id.name, init);
-        }
+        if (d.id?.type !== "Identifier" || typeof d.id.name !== "string") continue;
+        varDecls.push({ name: d.id.name, init: d.init });
       }
       return;
     }
@@ -849,6 +855,66 @@ export function collectFunctionDecls(stmts: readonly unknown[]): Map<string, unk
     }
   };
   for (const s of stmts) visit(s);
+  // ① 提升：函数声明先进表（别名声明可引用后文声明的函数）。
+  for (const d of fnDecls) out.set(d.name, d.node);
+  // ② 源码序：函数值绑定 / 别名 / 成员键。
+  for (const d of varDecls) {
+    const init = d.init as
+      | { type?: string; name?: string; properties?: unknown[] }
+      | undefined;
+    if (!init || typeof init !== "object") continue;
+    if (init.type === "FunctionExpression" || init.type === "ArrowFunctionExpression") {
+      out.set(d.name, init);
+      continue;
+    }
+    // **别名被调**：`名 = 标识符` ⇒ 同一函数节点（传递别名 `const h = g`
+    // 自然成立）。`const` / `let` / `var` 都收（与现有函数值绑定同一过近似
+    // 口径：后续重赋值不在表内 = 多快照，sound）。
+    //
+    // 目标**此刻不在本层表里**（声明在外层作用域）⇒ 记成待解析别名，
+    // 由 {@link resolveAliasBindings} 在与外层表合并后解析。
+    if (init.type === "Identifier" && typeof init.name === "string") {
+      const target = out.get(init.name);
+      if (target !== undefined) out.set(d.name, target);
+      // 目标不在本层表（声明在外层作用域）⇒ 记「待解析别名」标记键，由
+      // `mergeScopeFns` 在与外层表合并后按目标解析（键前缀不进名字查找面：
+      // 真实名字的 `get` 永不命中 `@alias:` 键）。
+      else out.set(`@alias:${d.name}`, init.name);
+      continue;
+    }
+    // **成员被调**：`o = { set() {…} }` / `o = { set: fn }` /
+    // `o = { set: () => {} }` ⇒ 表项 `o.set` → 该函数节点。静态键
+    // （非计算 Identifier 键 / 字符串字面量键）；计算键 / spread /
+    // getter / setter 不收。
+    if (init.type === "ObjectExpression") {
+      for (const p of init.properties ?? []) {
+        const prop = p as {
+          type?: string;
+          kind?: string;
+          computed?: boolean;
+          key?: { type?: string; name?: string; value?: string };
+          value?: { type?: string };
+        };
+        if (!prop || prop.computed === true) continue;
+        if (prop.kind === "get" || prop.kind === "set") continue;
+        const key = prop.key;
+        if (!key || (key.type !== "Identifier" && key.type !== "StringLiteral")) continue;
+        const keyName = key.type === "Identifier" ? key.name : key.value;
+        if (typeof keyName !== "string" || keyName.length === 0) continue;
+        let fnNode: unknown = undefined;
+        if (prop.type === "ObjectMethod") {
+          fnNode = p;
+        } else if (prop.type === "ObjectProperty") {
+          const v = prop.value as { type?: string } | undefined;
+          if (v?.type === "FunctionExpression" || v?.type === "ArrowFunctionExpression") {
+            fnNode = v;
+          }
+        }
+        if (fnNode === undefined) continue;
+        out.set(`${d.name}.${keyName}`, fnNode);
+      }
+    }
+  }
   functionDeclsCache.set(stmts as object, out);
   return out;
 }
@@ -862,8 +928,37 @@ export function mergeScopeFns(
   const own = collectFunctionDecls(stmts);
   if ((parent === undefined || parent.size === 0) && own.size === 0) return undefined;
   const out = new Map<string, unknown>(parent ?? []);
-  for (const name of shadow) out.delete(name);
+  for (const name of shadow) {
+    out.delete(name);
+    out.delete(`@alias:${name}`);
+    // 成员键 `o.set` 随对象名遮蔽一并失效：`let o = 5; o.set()` 是
+    // TypeError 路径，不可能是外层的同名对象方法。
+    if (out.size > 0) {
+      for (const key of [...out.keys()]) {
+        if (key.startsWith(`${name}.`)) out.delete(key);
+      }
+    }
+  }
   for (const [name, node] of own) out.set(name, node);
+  // 跨层别名解析：`@alias:g → set`（`set` 声明在外层表内）。传递别名随
+  // 迭代自然解开；悬空目标（外层也没声明 / 被遮蔽）保留标记键，永不命中
+  // 真实名字查找。
+  let aliasKeys = [...out.keys()].filter((k) => k.startsWith("@alias:"));
+  for (let pass = 0; pass < 8 && aliasKeys.length > 0; pass++) {
+    let progressed = false;
+    const next: string[] = [];
+    for (const key of aliasKeys) {
+      const targetName = out.get(key) as string;
+      const target = out.get(targetName);
+      if (target !== undefined) {
+        out.set(key.slice("@alias:".length), target);
+        out.delete(key);
+        progressed = true;
+      } else next.push(key);
+    }
+    if (!progressed) break;
+    aliasKeys = next;
+  }
   return out;
 }
 
@@ -885,7 +980,15 @@ function collectCalleeTargets(
       [k: string]: unknown;
     };
     if (n.type === "CallExpression" || n.type === "OptionalCallExpression") {
-      const callee = n.callee;
+      const callee = n.callee as
+        | {
+            type?: string;
+            name?: string;
+            computed?: boolean;
+            object?: { type?: string; name?: string };
+            property?: { type?: string; name?: string };
+          }
+        | undefined;
       if (callee?.type === "Identifier" && typeof callee.name === "string") {
         names.add(callee.name);
       } else if (
@@ -893,6 +996,18 @@ function collectCalleeTargets(
         (callee.type === "FunctionExpression" || callee.type === "ArrowFunctionExpression")
       ) {
         fns.push(callee);
+      } else if (
+        // **成员被调**：`o.set()` ⇒ 收 `o.set` 键（与函数表里的成员键同形
+        // ——表项 `o.set` → 该函数节点）。非计算成员表达式、对象是标识符、
+        // 属性是标识符才收（计算键 / `this.x()` / 多级链不收）。
+        callee?.type === "MemberExpression" &&
+        callee.computed !== true &&
+        callee.object?.type === "Identifier" &&
+        typeof callee.object.name === "string" &&
+        callee.property?.type === "Identifier" &&
+        typeof callee.property.name === "string"
+      ) {
+        names.add(`${callee.object.name}.${callee.property.name}`);
       }
     }
     for (const key of Object.keys(n)) {
@@ -919,46 +1034,260 @@ export function collectForkBindingNamesScoped(
   nodes: readonly unknown[],
   scopeFns: ReadonlyMap<string, unknown> | undefined,
 ): string[] {
+  return collectForkBindingNamesDetailed(nodes, scopeFns).names;
+}
+
+/** {@link collectForkBindingNamesScoped} 的细分口径：`calleeNames` 是**声明在
+ *  本层之外**的被调函数带来的写——它们按源名在 fork 作用域快照时可能解析到
+ *  另一个绑定（本层边界声明的同名绑定）。 */
+export interface ForkBindingNames {
+  /** 直接自由写 ∪ 被调展开写的并集（原 `collectForkBindingNamesScoped` 口径）。 */
+  names: string[];
+  /** 仅由**继承**（本层函数表之外）被调带来的写（去掉臂内直接自由写）。 */
+  calleeNames: string[];
+}
+
+export function collectForkBindingNamesDetailed(
+  nodes: readonly unknown[],
+  scopeFns: ReadonlyMap<string, unknown> | undefined,
+  ownFnNames?: ReadonlySet<string>,
+): ForkBindingNames {
   const direct = collectFreeAssignedNames(...nodes);
-  if (scopeFns === undefined || scopeFns.size === 0) return direct;
+  if (scopeFns === undefined || scopeFns.size === 0) return { names: direct, calleeNames: [] };
   const seen = new Set<object>();
-  const extra: unknown[] = [];
-  const pendingRoots: Array<{ table: ReadonlyMap<string, unknown>; root: unknown }> = [
-    { table: scopeFns, root: nodes.length === 1 ? nodes[0] : nodes },
-  ];
+  const extra: Array<{ node: unknown; inherited: boolean }> = [];
+  const pendingRoots: Array<{
+    table: ReadonlyMap<string, unknown>;
+    root: unknown;
+    inherited: boolean;
+  }> = [{ table: scopeFns, root: nodes.length === 1 ? nodes[0] : nodes, inherited: false }];
   while (pendingRoots.length > 0 && seen.size < CALLEE_EXPAND_BUDGET) {
-    const { table, root } = pendingRoots.pop()!;
+    const { table, root, inherited: entryInherited } = pendingRoots.pop()!;
     const callees = new Set<string>();
     const iifes: unknown[] = [];
     collectCalleeTargets(root, callees, iifes);
     for (const fnNode of iifes) {
       if (fnNode === null || typeof fnNode !== "object" || seen.has(fnNode)) continue;
       seen.add(fnNode);
-      extra.push(fnNode);
+      extra.push({ node: fnNode, inherited: entryInherited });
     }
     for (const name of callees) {
       const fn = table.get(name);
       if (!fn || typeof fn !== "object" || seen.has(fn)) continue;
+      // 本层函数表里的条目 = 声明在本层边界内 ⇒ 它写的本层绑定与 fork 快照
+      // 同源（sound）；否则声明在外层（被本层边界声明的同名绑定遮蔽时解析
+      // 到另一个绑定 = 不可隔离）。
+      const inherited = entryInherited || !(ownFnNames?.has(name) ?? false);
       seen.add(fn);
-      extra.push(fn);
+      extra.push({ node: fn, inherited });
       const body = (fn as { body?: { type?: string; body?: unknown[] } }).body;
       const stmts = body?.type === "BlockStatement" ? (body.body ?? []) : [];
       const local = collectFunctionDecls(stmts);
       pendingRoots.push({
         table: local.size > 0 ? new Map([...table, ...local]) : table,
         root: fn,
+        inherited,
       });
       if (seen.size >= CALLEE_EXPAND_BUDGET) break;
     }
   }
-  if (extra.length === 0) return direct;
+  if (extra.length === 0) return { names: direct, calleeNames: [] };
   // 逐节点调用：`collectFreeAssignedNames` 的 AST 节点缓存让同一被调函数在
   // 多个 fork 站点只扫一遍（批量调用会把「整批合并结果」缓存到每个节点上）。
   const writes = new Set<string>(direct);
-  for (const fnNode of extra) {
-    for (const name of collectFreeAssignedNames(fnNode)) writes.add(name);
+  const inheritedWrites = new Set<string>();
+  for (const { node, inherited } of extra) {
+    for (const name of collectFreeAssignedNames(node)) {
+      writes.add(name);
+      if (inherited) inheritedWrites.add(name);
+    }
   }
-  return [...writes];
+  const directSet = new Set(direct);
+  const calleeNames: string[] = [];
+  for (const name of inheritedWrites) if (!directSet.has(name)) calleeNames.push(name);
+  return { names: [...writes], calleeNames };
+}
+
+/**
+ * 发射端口径：在快照集合之外校验「被调写的名字按源名可解析到同一个绑定」。
+ * fork 协议只能按源名在 fork 语句所处作用域快照/回写；被调方写的名字若被
+ * fork 所在词法链上**更内层**的形参或语句块重声明
+ * （`opts.forkShadowNames`），快照取到的是另一个绑定，写仍会漏进兄弟臂 =
+ * 静默 unsound。此处 fail-closed（抛 `NudoUnsupportedError` ⇒ 模块降
+ * unknown + 回落观测），不得静默错值。精度恢复需要「遮蔽边界外侧生成访问器」
+ * ——计划 §2.6 候选。
+ */
+export function collectForkBindingNamesForEmit(
+  nodes: readonly unknown[],
+  opts: Pick<TranspileOptions, "scopeFns" | "forkShadowNames" | "forkOwnFnNames">,
+): string[] {
+  const detailed = collectForkBindingNamesDetailed(nodes, opts.scopeFns, opts.forkOwnFnNames);
+  const shadow = opts.forkShadowNames;
+  if (shadow !== undefined && shadow.size > 0) {
+    for (const name of detailed.calleeNames) {
+      if (shadow.has(name)) throw new NudoUnsupportedError(`fork-callee-shadowed:${name}`);
+    }
+  }
+  return detailed.names;
+}
+
+/**
+ * {@link collectForkBindingNamesForEmit} 的**细分**版本：同时返回
+ * `calleeNames`（仅经被调展开写到的名字——访问器槽的候选面）。
+ *
+ * 遮蔽判据与前置版本相同，**但**可见访问器（`opts.forkAccessors`）覆盖的
+ * 名字不再 fail-closed——发射端会为它们追加访问器槽（边界外侧生成的
+ * `[() => n, (v) => { n = v; }]`），按访问器读写那个真正的绑定。
+ */
+export function collectForkBindingNamesForEmitDetailed(
+  nodes: readonly unknown[],
+  opts: Pick<
+    TranspileOptions,
+    "scopeFns" | "forkShadowNames" | "forkAccessors" | "forkOwnFnNames"
+  >,
+): ForkBindingNames {
+  const detailed = collectForkBindingNamesDetailed(nodes, opts.scopeFns, opts.forkOwnFnNames);
+  const shadow = opts.forkShadowNames;
+  if (shadow !== undefined && shadow.size > 0) {
+    for (const name of detailed.calleeNames) {
+      if (!shadow.has(name)) continue;
+      const accs = opts.forkAccessors?.get(name);
+      if (accs !== undefined && accs.length > 0) continue;
+      throw new NudoUnsupportedError(`fork-callee-shadowed:${name}`);
+    }
+  }
+  return detailed;
+}
+
+/** fork 臂节点组：if 的 cons/alt、switch 各 case 体、短路右支、三元两支。 */
+function forEachForkArm(
+  node: unknown,
+  fn: (armNodes: readonly unknown[]) => void,
+): void {
+  if (!node || typeof node !== "object") return;
+  if (Array.isArray(node)) {
+    for (const c of node) forEachForkArm(c, fn);
+    return;
+  }
+  const n = node as { type?: string; [k: string]: unknown };
+  if (n.type === "IfStatement") {
+    if (n.consequent) fn([n.consequent]);
+    if (n.alternate) fn([n.alternate]);
+  } else if (n.type === "SwitchStatement") {
+    for (const c of (n.cases as unknown[] | undefined) ?? []) {
+      const consequent = (c as { consequent?: unknown[] }).consequent;
+      if (consequent !== undefined && consequent.length > 0) fn(consequent);
+    }
+  } else if (n.type === "LogicalExpression") {
+    if (n.right) fn([n.right]);
+  } else if (n.type === "ConditionalExpression") {
+    if (n.consequent) fn([n.consequent]);
+    if (n.alternate) fn([n.alternate]);
+  }
+  // 下降全部子节点（**含嵌套函数体**：臂 thunk / 内层函数经闭包仍可见
+  // 本边界的访问器；内层函数自己的遮蔽边界各自生成访问器）。
+  for (const key of Object.keys(n)) {
+    if (key === "loc" || key === "start" || key === "end" || key === "range") continue;
+    const child = n[key];
+    if (Array.isArray(child)) {
+      for (const c of child) forEachForkArm(c, fn);
+    } else if (child && typeof child === "object") {
+      forEachForkArm(child, fn);
+    }
+  }
+}
+
+/** 语句表身份 → 该边界子树里「fork 臂经被调展开写到的名字」 */
+const forkArmExpandedCache = new WeakMap<object, ReadonlySet<string>>();
+
+/**
+ * 边界子树里「**fork 臂**经被调展开写到的名字」——是否要在边界外侧生成
+ * 访问器的判据面（与 fork 站点同源的 `collectForkBindingNamesDetailed`，
+ * 表 = 边界作用域的 `mergeScopeFns(...)`；按语句表身份 memo）。
+ *
+ * 过近似无害：多建一个访问器只是多一个候选槽位；漏建才是 unsound，故预扫描
+ * **下降嵌套函数体**（臂 thunk / 内层函数体里的 fork 站点按闭包同样能看到
+ * 边界外侧的访问器）。
+ */
+export function collectForkArmCalleeExpandedNames(
+  stmts: readonly unknown[],
+  scopeFns: ReadonlyMap<string, unknown> | undefined,
+): ReadonlySet<string> {
+  const key = stmts as object;
+  const hit = forkArmExpandedCache.get(key);
+  if (hit !== undefined) return hit;
+  const out = new Set<string>();
+  for (const s of stmts) {
+    forEachForkArm(s, (armNodes) => {
+      for (const name of collectForkBindingNamesDetailed(armNodes, scopeFns).calleeNames) {
+        out.add(name);
+      }
+    });
+  }
+  forkArmExpandedCache.set(key, out);
+  return out;
+}
+
+/**
+ * 边界要不要生成访问器、生成哪些名字的访问器：
+ * `本层声明 ∩「边界子树里 fork 臂经被调展开写到的名字」∩ 外层已声明`。
+ *
+ * 第三个条件是**安全门**：外层没有同名绑定时 `() => n` 是 ReferenceError
+ * （访问器在边界外侧解析 `n`），生成它反而更糟。过近似无害（多一个候选
+ * 槽位）；漏建才 unsound。
+ */
+export function boundaryForkAccessorNames(
+  declared: ReadonlySet<string>,
+  stmts: readonly unknown[],
+  opts: Pick<TranspileOptions, "scopeFns" | "declaredOuter">,
+): string[] {
+  const outer = opts.declaredOuter;
+  if (declared.size === 0 || outer === undefined || outer.size === 0) return [];
+  const cand: string[] = [];
+  for (const n of declared) if (outer.has(n)) cand.push(n);
+  if (cand.length === 0) return [];
+  const expanded = collectForkArmCalleeExpandedNames(stmts, opts.scopeFns);
+  if (expanded.size === 0) return [];
+  return cand.filter((n) => expanded.has(n));
+}
+
+/** 合并两个名字集；无新增返回原引用（热路径零拷贝）。 */
+export function unionNameSets(
+  prev: ReadonlySet<string> | undefined,
+  add: ReadonlySet<string> | undefined,
+): ReadonlySet<string> | undefined {
+  if (add === undefined || add.size === 0) return prev;
+  let out: Set<string> | undefined;
+  for (const name of add) {
+    if (prev !== undefined && prev.has(name)) continue;
+    if (out === undefined) out = new Set(prev ?? []);
+    out.add(name);
+  }
+  return out ?? prev;
+}
+
+/** 合并 fork 遮蔽名集；无新增返回原引用（热路径零拷贝）。 */
+export function unionForkShadowNames(
+  prev: ReadonlySet<string> | undefined,
+  add: Iterable<string> | undefined,
+): ReadonlySet<string> | undefined {
+  if (add === undefined) return prev;
+  let out: Set<string> | undefined;
+  for (const name of add) {
+    if (out === undefined) out = new Set(prev ?? []);
+    out.add(name);
+  }
+  return out ?? prev;
+}
+
+/** 边界包裹：把本边界声明的名字并入 `forkShadowNames`；无新增返回原 opts。 */
+export function withForkShadowNames(
+  opts: TranspileOptions,
+  names: Iterable<string> | undefined,
+): TranspileOptions {
+  if (names === undefined) return opts;
+  const merged = unionForkShadowNames(opts.forkShadowNames, names);
+  return merged === opts.forkShadowNames ? opts : { ...opts, forkShadowNames: merged };
 }
 
 /**

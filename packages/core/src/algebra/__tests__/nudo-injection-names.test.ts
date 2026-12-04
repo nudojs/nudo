@@ -57,7 +57,10 @@ const WRAPPER_ONLY_HOST_ARGS: readonly string[] = [
  * - call.ts：__nudoDefR / __nudoReArgs；optional-chain.ts：__nudoDelP / __nudoDelK /
  * __nudoDelN / __nudoDelR；operators.ts：__nudoDelP / __nudoDelK / __nudoDelD；
  * - member-path.ts / assignment.ts：__nudoMp* 族（Root/Val/Old/New/Res/DelK/Obj/Key）；
- * - object.ts：__nudoObjBase / __nudoProtoBox。
+ * - object.ts：__nudoObjBase / __nudoProtoBox；
+ * - statement.ts / fn-body.ts / loop-stmt.ts：__nudoAcc<序号>_<名字> 族（fork
+ * 遮蔽边界外侧的访问器 `[() => n, (v) => { n = v; }]`；序号经单元发射状态袋，
+ * 名字段取被遮蔽的源名，可带 `_\d+` 避让后缀）。
  */
 const LOCAL_BASES: readonly string[] = [
   "__nudoRet",
@@ -94,6 +97,7 @@ const LOCAL_FAMILIES: readonly RegExp[] = [
   /^__nudoSw\d+(?:_\d+)?$/, // switch break 标签（statement.ts）
   /^__nudoMp[A-Za-z0-9]*(?:_\d+)?$/, // 成员路径临时量族（member-path.ts / assignment.ts，含 K{i}/C{i}/P{i}）
   /^__nudoP\d+$/, // proto 段链属性键（object.ts，JSON 字符串键——无避让后缀）
+  /^__nudoAcc\d+_[A-Za-z0-9_]*$/, // fork 遮蔽边界访问器（statement/fn-body/loop-stmt，含避让后缀）
 ];
 
 /** 生成码词形 ∈ 注入名 ∪ 局部名白名单？ */

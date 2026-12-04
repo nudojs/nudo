@@ -14,7 +14,7 @@
 import type { Expression, Node } from "@babel/types";
 import type { TranspileOptions } from "./types.ts";
 import { emitTranspileExpression } from "./transpile-dispatch.ts";
-import { foldRequireSpecArg, staticKeyOf, isConstAssignTarget, symbolKeyOf, userIdentInfoOf, bumpDestrTmpSeq, safeTmpName, internalTmpName, internalTmpNameSet, collectFreeAssignedNames, collectVarHoistNames, expandAliasNames, collectPatternNames, shadowedIntrinsicsOf } from "./helpers.ts";
+import { foldRequireSpecArg, staticKeyOf, isConstAssignTarget, symbolKeyOf, userIdentInfoOf, bumpDestrTmpSeq, safeTmpName, internalTmpName, internalTmpNameSet, collectFreeAssignedNames, collectVarHoistNames, expandAliasNames, collectPatternNames, shadowedIntrinsicsOf, stmtEmitStateOf } from "./helpers.ts";
 import { memberPathOf, setPathSrc, memberSideEffectWriteStmt } from "./member-path.ts";
 import { STRING_REGEX_ARG_STATE_NAMES } from "./ops.ts";
 import { NudoUnsupportedError } from "../unsupported.ts";
@@ -615,17 +615,66 @@ export interface ForkTmpNames {
  * 确定性 ⇒ 两侧同名）。语句位 if 分叉（`stmt/statement.ts`）与早退提升
  * （`stmt/fn-body.ts`）共用 `forkArmThunkExpr`，不得再各自内联副本。
  */
-export function forkTmpNames(names: readonly string[], opts: TranspileOptions): ForkTmpNames {
+/**
+ * fork 协议的一个**槽**：普通名槽或**边界访问器槽**。
+ *
+ * - 普通名槽（`string`）：按源名在 fork 语句所在作用域读写绑定；
+ * - 访问器槽（`{ name, acc }`）：源名被 fork 所在词法链遮蔽、真正的绑定在
+ *   边界**外侧**时，经边界访问器 `acc = [() => name, (v) => { name = v; }]`
+ *   读写（`acc[0]()` 读、`acc[1](v)` 写）。临时名基名取访问器变量名
+ *   （普通槽的基名是源名 ⇒ 两类不会互撞）。
+ *
+ * 无访问器槽时全部 helper 的产物与引入本类型前**逐字相同**。
+ */
+export type ForkSlotSpec =
+  | string
+  | {
+      /** 被调方写的源名（`$rebindable` 判据用） */
+      readonly name: string;
+      /** 边界访问器变量名（`[getter, setter]` 对） */
+      readonly acc: string;
+    };
+
+/** 槽的内部形态：读表达式 / 写语句 / 临时名键 / `$rebindable` 判据名 */
+interface ForkSlot {
+  /** 临时名基名键（普通槽 = 源名；访问器槽 = 访问器变量名） */
+  key: string;
+  /** `$rebindable` 的绑定名判据（两种槽都取源名） */
+  name: string;
+  /** 读当前值的表达式 */
+  read: string;
+  /** 写值：值表达式 → 赋值语句（不含分号） */
+  write: (v: string) => string;
+}
+
+function forkSlotsOf(specs: readonly ForkSlotSpec[]): ForkSlot[] {
+  return specs.map((s) =>
+    typeof s === "string"
+      ? { key: s, name: s, read: s, write: (v) => `${s} = ${v}` }
+      : {
+          key: s.acc,
+          name: s.name,
+          read: `${s.acc}[0]()`,
+          write: (v) => `${s.acc}[1](${v})`,
+        },
+  );
+}
+
+export function forkTmpNames(
+  specs: readonly ForkSlotSpec[],
+  opts: TranspileOptions,
+): ForkTmpNames {
+  const keys = forkSlotsOf(specs).map((s) => s.key);
   const bases: string[] = [];
-  for (const n of names) bases.push(`__fk0_${n}`);
-  for (const n of names) bases.push(`__fk1_${n}`);
-  for (const n of names) bases.push(`__fk2_${n}`);
-  for (const n of names) bases.push(`__fk1_set_${n}`);
-  for (const n of names) bases.push(`__fk2_set_${n}`);
+  for (const n of keys) bases.push(`__fk0_${n}`);
+  for (const n of keys) bases.push(`__fk1_${n}`);
+  for (const n of keys) bases.push(`__fk2_${n}`);
+  for (const n of keys) bases.push(`__fk1_set_${n}`);
+  for (const n of keys) bases.push(`__fk2_set_${n}`);
   // 组内去重（`internalTmpNameSet`）：不同基名避让后可能落到同一个名字
   // （例：用户绑定 `x` 与 `set_x` ⇒ 基名 `__fk1_set_x` 与 `__fk1_set_x`）。
   const a = internalTmpNameSet(bases, opts);
-  const k = names.length;
+  const k = keys.length;
   return {
     snap: a.slice(0, k),
     arm1: a.slice(k, 2 * k),
@@ -710,11 +759,12 @@ export function switchTmpNames(
 export function forkArmThunk(
   bodyLines: string[],
   arm: 0 | 1,
-  names: string[],
+  specs: readonly ForkSlotSpec[],
   opts: TranspileOptions,
 ): string {
-  const t = forkTmpNames(names, opts);
-  const slots = arm === 0 ? t.arm1 : t.arm2;
+  const slots = forkSlotsOf(specs);
+  const t = forkTmpNames(specs, opts);
+  const armSlots = arm === 0 ? t.arm1 : t.arm2;
   const sets = arm === 0 ? t.arm1Set : t.arm2Set;
   // 同一次恢复共用身份图 memo：别名绑定必须落到同一个副本，自引用容器
   // 也不能在恢复期栈溢出。
@@ -722,7 +772,7 @@ export function forkArmThunk(
   return [
     `() => {`,
     `  const ${memo} = new WeakMap();`,
-    ...names.map((n, i) => `  ${n} = $copy(${t.snap[i]}, ${memo});`),
+    ...slots.map((s, i) => `  ${s.write(`$copy(${t.snap[i]}, ${memo})`)};`),
     `  let ${t.cont} = true;`,
     `  try {`,
     ...bodyLines.map((l) => `    ${l}`),
@@ -731,8 +781,8 @@ export function forkArmThunk(
     `    throw e;`,
     `  } finally {`,
     `    if (${t.cont}) {`,
-    ...names.map((n, i) => `      ${slots[i]} = ${n};`),
-    ...names.map((_n, i) => `      ${sets[i]} = true;`),
+    ...slots.map((s, i) => `      ${armSlots[i]} = ${s.read};`),
+    ...slots.map((_s, i) => `      ${sets[i]} = true;`),
     `    }`,
     `  }`,
     `}`,
@@ -759,20 +809,21 @@ export function forkArmThunk(
 export function forkArmThunkExpr(
   thunkExpr: string,
   arm: 0 | 1,
-  names: string[],
+  specs: readonly ForkSlotSpec[],
   padIn: string,
   opts: TranspileOptions,
 ): string {
-  if (names.length === 0) return thunkExpr;
-  const t = forkTmpNames(names, opts);
-  const slots = arm === 0 ? t.arm1 : t.arm2;
+  if (specs.length === 0) return thunkExpr;
+  const slots = forkSlotsOf(specs);
+  const t = forkTmpNames(specs, opts);
+  const armSlots = arm === 0 ? t.arm1 : t.arm2;
   const sets = arm === 0 ? t.arm1Set : t.arm2Set;
   // 同 forkArmThunk：一次恢复一组绑定，共享身份图 memo。
   const memo = internalTmpName("__fkArmMemo", opts);
   return [
     `() => {`,
     `${padIn}const ${memo} = new WeakMap();`,
-    ...names.map((n, i) => `${padIn}${n} = $copy(${t.snap[i]}, ${memo});`),
+    ...slots.map((s, i) => `${padIn}${s.write(`$copy(${t.snap[i]}, ${memo})`)};`),
     `${padIn}let ${t.cont} = true;`,
     `${padIn}try {`,
     `${padIn}  return (${thunkExpr})();`,
@@ -781,8 +832,8 @@ export function forkArmThunkExpr(
     `${padIn}  throw e;`,
     `${padIn}} finally {`,
     `${padIn}  if (${t.cont}) {`,
-    ...names.map((n, i) => `${padIn}    ${slots[i]} = ${n};`),
-    ...names.map((_n, i) => `${padIn}    ${sets[i]} = true;`),
+    ...slots.map((s, i) => `${padIn}    ${armSlots[i]} = ${s.read};`),
+    ...slots.map((_s, i) => `${padIn}    ${sets[i]} = true;`),
     `${padIn}  }`,
     `${padIn}}`,
     `}`,
@@ -790,34 +841,103 @@ export function forkArmThunkExpr(
 }
 
 /** fork 绑定声明：snapshot（深拷贝——容器写已就地化，臂间必须状态隔离）+ 两臂槽位 + ran 标志 */
-export function forkBindingDecls(names: string[], pad = "", opts: TranspileOptions): string[] {
-  if (names.length === 0) return [];
-  const t = forkTmpNames(names, opts);
+export function forkBindingDecls(
+  specs: readonly ForkSlotSpec[],
+  pad = "",
+  opts: TranspileOptions,
+): string[] {
+  if (specs.length === 0) return [];
+  const slots = forkSlotsOf(specs);
+  const t = forkTmpNames(specs, opts);
   // 同一组快照共享 memo：别名绑定指向同一副本，共享子图不重复深拷贝。
   const memo = internalTmpName("__fkCopyMemo", opts);
   return [
     `${pad}const ${memo} = new WeakMap();`,
-    ...names.flatMap((n, i) => [
-      `${pad}const ${t.snap[i]} = $copy(${n}, ${memo});`,
+    ...slots.flatMap((s, i) => [
+      `${pad}const ${t.snap[i]} = $copy(${s.read}, ${memo});`,
       `${pad}let ${t.arm1[i]}; let ${t.arm2[i]};`,
       `${pad}let ${t.arm1Set[i]} = false; let ${t.arm2Set[i]} = false;`,
     ]),
   ];
 }
 
+/** 边界访问器变量基名（`__nudoAcc<seq>_<名字>`；序号取单元发射状态袋）。 */
+const FORK_ACC_BASE = "__nudoAcc";
+
+/**
+ * 在**遮蔽边界外侧**发射访问器：`const __nudoAccN_n = [() => n, (v) => { n = v; }];`
+ *
+ * 访问器按词法在**当前位置**解析 `n` —— 当前位置就是边界外侧的上一层作用域，
+ * 因此 `n` 指向边界外的那个绑定。fork 站点持 `opts.forkAccessors`（名字 →
+ * 可见访问器列表），对每个可见访问器各加一个槽（不知道被调函数写哪一层绑定
+ * ⇒ 全收，sound）。
+ *
+ * 变量名走 `internalTmpName`（避开用户标识符；无碰撞时基名原样 ⇒ 确定性），
+ * 序号保证**同一作用域里的兄弟边界**不撞名（`{ let n… } { let n… }`）。
+ */
+export function emitForkAccessors(
+  names: readonly string[],
+  pad: string,
+  opts: TranspileOptions,
+): { lines: string[]; forkAccessors: ReadonlyMap<string, readonly string[]> } {
+  if (names.length === 0) {
+    return { lines: [], forkAccessors: opts.forkAccessors ?? new Map() };
+  }
+  const lines: string[] = [];
+  const map = new Map<string, readonly string[]>(opts.forkAccessors ?? []);
+  let seq = stmtEmitStateOf(opts).forkAccSeq;
+  for (const n of names) {
+    const acc = internalTmpName(`${FORK_ACC_BASE}${seq++}_${n}`, opts);
+    lines.push(`${pad}const ${acc} = [() => ${n}, (v) => { ${n} = v; }];`);
+    map.set(n, [...(map.get(n) ?? []), acc]);
+  }
+  stmtEmitStateOf(opts).forkAccSeq = seq;
+  return { lines, forkAccessors: map };
+}
+
+/**
+ * 槽列表：普通名槽（`names`）+ 访问器槽（仅经被调展开、且有可见访问器的
+ * 名字，每个可见访问器一个槽）。普通名槽**保持不变**——臂内直接写的名字
+ * 在 fork 作用域解析本来就对；访问器槽补的是被调方写到的**另一个**绑定。
+ */
+export function forkSlotSpecs(
+  names: readonly string[],
+  calleeNames: readonly string[],
+  accessors: ReadonlyMap<string, readonly string[]> | undefined,
+): ForkSlotSpec[] {
+  const specs: ForkSlotSpec[] = [...names];
+  if (accessors === undefined || accessors.size === 0) return specs;
+  const known = new Set(names);
+  const done = new Set<string>();
+  for (const n of calleeNames) {
+    if (!known.has(n) || done.has(n)) continue;
+    const list = accessors.get(n);
+    if (list === undefined || list.length === 0) continue;
+    done.add(n);
+    for (const acc of list) specs.push({ name: n, acc });
+  }
+  return specs;
+}
+
 /** fork 后把各臂结束态 join 回绑定（仅 join **未**以 return/throw 退出的臂） */
-export function forkJoinBindings(names: string[], pad = "", opts: TranspileOptions): string[] {
-  const t = forkTmpNames(names, opts);
-  return names.map(
-    (n, i) =>
-      // B1：归并回写只对 **Abs 绑定**成立——自由标识符（宿主全局：process / Math /
-      // 宿主函数…）持宿主值，`$join($copy(host), …)` 会 asAbsVal 出包装 Abs 并写进
-      // globalThis（宿主 process.exit 等丢失）。运行时判据 `$rebindable` 精确区分两者
-      // （Abs 绑定 / 局部宿主函数可重绑，见 $rebindable 注释）；宿主全局自赋值 no-op。
-      // BUG-161：join 结果写回 live 接收者的**原身份**（`$forOf` / 数组 HOF
-      // 按值捕获了它）。非 live 绑定零行为；`$syncLive` 返回 join 结果。
-      `${pad}${n} = $rebindable(${JSON.stringify(n)}, ${n}) ? $syncLive(((${t.arm1Set[i]} && ${t.arm2Set[i]}) ? $join(${t.arm1[i]}, ${t.arm2[i]}) : (${t.arm1Set[i]} ? ${t.arm1[i]} : (${t.arm2Set[i]} ? ${t.arm2[i]} : ${n}))), ${n}) : ${n};`,
-  );
+export function forkJoinBindings(
+  specs: readonly ForkSlotSpec[],
+  pad = "",
+  opts: TranspileOptions,
+): string[] {
+  const slots = forkSlotsOf(specs);
+  const t = forkTmpNames(specs, opts);
+  return slots.map((s, i) => {
+    const cur = s.read;
+    // B1：归并回写只对 **Abs 绑定**成立——自由标识符（宿主全局：process / Math /
+    // 宿主函数…）持宿主值，`$join($copy(host), …)` 会 asAbsVal 出包装 Abs 并写进
+    // globalThis（宿主 process.exit 等丢失）。运行时判据 `$rebindable` 精确区分两者
+    // （Abs 绑定 / 局部宿主函数可重绑，见 $rebindable 注释）；宿主全局自赋值 no-op。
+    // BUG-161：join 结果写回 live 接收者的**原身份**（`$forOf` / 数组 HOF
+    // 按值捕获了它）。非 live 绑定零行为；`$syncLive` 返回 join 结果。
+    const joined = `$rebindable(${JSON.stringify(s.name)}, ${cur}) ? $syncLive(((${t.arm1Set[i]} && ${t.arm2Set[i]}) ? $join(${t.arm1[i]}, ${t.arm2[i]}) : (${t.arm1Set[i]} ? ${t.arm1[i]} : (${t.arm2Set[i]} ? ${t.arm2[i]} : ${cur}))), ${cur}) : ${cur}`;
+    return `${pad}${s.write(joined)};`;
+  });
 }
 
 /**

@@ -37,11 +37,15 @@ import {
   filterAliasGroups,
   computeConstScope,
   copyConstScope,
+  boundaryForkAccessorNames,
+  mergeScopeFns,
+  collectScopeShadowNames,
+  collectFunctionDecls,
   isConstAssignTarget,
 } from "../helpers.ts";
 import { aliasWriteNames, aliasesWithout, filterWrittenAliases } from "./fn-body.ts";
 import { HOST_INTRINSIC_SET } from "../intrinsics.ts";
-import { emitDestructure } from "../emit.ts";
+import { emitDestructure, emitForkAccessors } from "../emit.ts";
 import { emitTranspileExpression } from "../transpile-dispatch.ts";
 import { extractForInitName } from "./block.ts";
 import { transpileStatement, undefinedIsIntrinsicOf } from "./statement.ts";
@@ -226,6 +230,12 @@ function loopBodyOptsOf(
   return {
     ...opts,
     nanAliases: loopAliases,
+    // 体语句被**摊平**进回调 ⇒ 体是本层作用域：本层函数声明才是「自有被调」
+    // （其余同名函数表项都是继承的 —— 继承被调写到本层同名绑定时不可隔离）。
+    forkOwnFnNames:
+      body.type === "BlockStatement"
+        ? new Set(collectFunctionDecls(body.body).keys())
+        : opts.forkOwnFnNames,
     inLoop: (opts.inLoop ?? 0) + 1,
     loopLabel: undefined, // 标签属于本循环；体 opts 不得传给嵌套循环
     // Bug 173：循环体**不是** switch 臂——无标签 break 属于本循环
@@ -321,7 +331,34 @@ function stepUpdateSrc(name: string, operator: string | undefined, isConst: bool
   return isConst ? `($throwConstAssign(), ${assign})` : assign;
 }
 
-export function emitForStatement(
+/**
+ * 循环体是**块作用域**（体语句被摊平进 `$for` / `$whileSeq` 的回调，`{}` 不再
+ * 单独发射 ⇒ 体本层的 `let/const/class/function` 与回调同作用域）：体自己声明、
+ * 外层确有同名绑定、且体内 fork 臂经被调展开写到 ⇒ 在**循环语句外侧**生成
+ * 访问器（体内按源名快照只会取到体局部的另一个绑定）。零需求时零发射。
+ */
+function withLoopBodyAccessors(
+  body: Statement | null | undefined,
+  depth: number,
+  opts: TranspileOptions,
+): { prelude: string; opts: TranspileOptions } {
+  if (!body || body.type !== "BlockStatement") return { prelude: "", opts };
+  const decl = collectScopeShadowNames(body.body);
+  if (decl.size === 0) return { prelude: "", opts };
+  const needed = boundaryForkAccessorNames(decl, body.body, {
+    scopeFns: mergeScopeFns(opts.scopeFns, body.body, decl),
+    declaredOuter: opts.declaredOuter,
+  });
+  if (needed.length === 0) return { prelude: "", opts };
+  const acc = emitForkAccessors(needed, indent(depth), opts);
+  if (acc.lines.length === 0) return { prelude: "", opts };
+  return {
+    prelude: acc.lines.join("\n") + "\n",
+    opts: { ...opts, forkAccessors: acc.forkAccessors },
+  };
+}
+
+function emitForStatementInner(
   stmt: ForStatement,
   depth: number,
   opts: TranspileOptions,
@@ -561,7 +598,7 @@ export function emitForStatement(
   ].join("\n");
 }
 
-export function emitForInStatement(
+function emitForInStatementInner(
   stmt: ForInStatement | ForOfStatement,
   depth: number,
   opts: TranspileOptions,
@@ -817,7 +854,7 @@ export function emitForInStatement(
   ].join("\n");
 }
 
-export function emitWhileStatement(
+function emitWhileStatementInner(
   stmt: WhileStatement,
   depth: number,
   opts: TranspileOptions,
@@ -889,7 +926,7 @@ export function emitWhileStatement(
   ].join("\n");
 }
 
-export function emitDoWhileStatement(
+function emitDoWhileStatementInner(
   stmt: DoWhileStatement,
   depth: number,
   opts: TranspileOptions,
@@ -979,4 +1016,40 @@ export function emitDoWhileStatement(
     `${indent(depth + 1)}}, ${max}${optsSrc});`,
     `${pad}}`,
   ].join("\n");
+}
+
+export function emitForStatement(
+  stmt: ForStatement,
+  depth: number,
+  opts: TranspileOptions,
+): string {
+  const lb = withLoopBodyAccessors(stmt.body, depth, opts);
+  return lb.prelude + emitForStatementInner(stmt, depth, lb.opts);
+}
+
+export function emitForInStatement(
+  stmt: ForInStatement | ForOfStatement,
+  depth: number,
+  opts: TranspileOptions,
+): string {
+  const lb = withLoopBodyAccessors(stmt.body, depth, opts);
+  return lb.prelude + emitForInStatementInner(stmt, depth, lb.opts);
+}
+
+export function emitWhileStatement(
+  stmt: WhileStatement,
+  depth: number,
+  opts: TranspileOptions,
+): string {
+  const lb = withLoopBodyAccessors(stmt.body, depth, opts);
+  return lb.prelude + emitWhileStatementInner(stmt, depth, lb.opts);
+}
+
+export function emitDoWhileStatement(
+  stmt: DoWhileStatement,
+  depth: number,
+  opts: TranspileOptions,
+): string {
+  const lb = withLoopBodyAccessors(stmt.body, depth, opts);
+  return lb.prelude + emitDoWhileStatementInner(stmt, depth, lb.opts);
 }

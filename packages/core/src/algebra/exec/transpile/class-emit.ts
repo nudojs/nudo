@@ -19,7 +19,8 @@ import {
   fnBodyHasOwnArguments,
   indent,
   collectForkBindingNames,
-  collectForkBindingNamesScoped,
+  collectForkBindingNamesForEmit,
+  withForkShadowNames,
   paramDisplayNames,
   nativeParamArity,
   fnKindOf,
@@ -673,7 +674,7 @@ export function classSpecOf(
           implicitReturn: false,
           varParams: accVarParams,
         });
-        const aliasNames = collectForkBindingNamesScoped(accBody ? [accBody] : [], opts.scopeFns).filter(
+        const aliasNames = collectForkBindingNamesForEmit(accBody ? [accBody] : [], withForkShadowNames(opts, accVarParams)).filter(
           (n) => !accVarParams.has(n),
         );
         // N3：setter 形参带默认值/解构——经 __nudoArgs 槽统一绑定（与

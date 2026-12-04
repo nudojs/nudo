@@ -51,6 +51,7 @@ import {
   leadingConstAliasGroups,
   shadowedIntrinsicsOf,
   mergeScopeFns,
+  collectScopeShadowNames,
 } from "./transpile/helpers.ts";
 import {
   finalizeOpHygiene,
@@ -220,6 +221,7 @@ function emitModuleUnit(
   // 模块作用域的函数表（顶层 function / 函数表达式绑定）同时喂给剥离谓词
   // 与发射器：`if (x) set()` 的行数/快照集合两面同源，不得一面剥一面发块。
   const moduleScopeFns = mergeScopeFns(undefined, file.program.body, new Set());
+  const moduleShadowNames = collectScopeShadowNames(file.program.body);
   const emitBody =
     opts.mode === "analyze"
       ? analyzeTopLevelStatements(file.program.body, moduleScopeFns)
@@ -248,6 +250,8 @@ function emitModuleUnit(
     // 模块顶层 fork 臂内被调命名函数（顶层 `function` / `const f = () =>`）的
     // 自由写解析面；模块是最外层作用域 ⇒ 无遮蔽扣除。
     scopeFns: moduleScopeFns,
+    // 模块体自身的声明是**嵌套作用域的外层**（遮蔽边界生成访问器的安全门）。
+    ...(moduleShadowNames.size > 0 ? { declaredOuter: moduleShadowNames } : {}),
     // **总是覆写**（含空数组）：模块是最外层作用域边界——外层组不得漏进
     // 模块作用域（同 fn-body.ts 的作用域边界口径）。
     aliasGroups: moduleAliasGroups,

@@ -101,7 +101,12 @@ import {
   getFnFacets,
   indent,
   collectForkBindingNames,
-  collectForkBindingNamesScoped,
+  collectForkBindingNamesForEmit,
+  collectForkBindingNamesForEmitDetailed,
+  boundaryForkAccessorNames,
+  unionNameSets,
+  mergeScopeFns,
+  collectScopeShadowNames,
   collectPatternNames,
   withClassNameHint,
   userIdentInfoOf,
@@ -121,6 +126,9 @@ import {
   forkJoinBindings,
   forkTmpNames,
   forkArmThunkExpr,
+  forkSlotSpecs,
+  emitForkAccessors,
+  type ForkSlotSpec,
   genOuterFreeWriteNames,
   genFreeWriteWrap,
   genSuspendTail,
@@ -309,8 +317,29 @@ export function transpileStatement(stmt: Statement, depth: number, opts: Transpi
       return emitForStatement(stmt, depth, opts);
     case "BlockStatement": {
       // 真块级作用域：同名 let/const 遮蔽外层，不得摊平成重复 let 声明
-      const body = transpileFnBodyStmts(stmt.body, depth + 1, opts);
-      return `${pad}{\n${body}\n${pad}}`;
+      //
+      // fork 遮蔽边界（计划 §2.6）：块自己声明、且外层确有同名绑定的名字，
+      // 若被「块子树里的 fork 臂经被调展开写到」⇒ 在块**外侧**（本语句位）
+      // 生成访问器 `[() => n, (v) => { n = v; }]`，块内的 fork 站点经它读写
+      // 边界外的那个绑定（按源名快照只会取到块内的另一个绑定）。
+      const declared = collectScopeShadowNames(stmt.body);
+      let innerOpts = opts;
+      let prelude = "";
+      if (declared.size > 0) {
+        const accNames = boundaryForkAccessorNames(declared, stmt.body, {
+          scopeFns: mergeScopeFns(opts.scopeFns, stmt.body, declared),
+          declaredOuter: opts.declaredOuter,
+        });
+        const acc = emitForkAccessors(accNames, pad, opts);
+        if (acc.lines.length > 0) prelude = `${acc.lines.join("\n")}\n`;
+        innerOpts = {
+          ...opts,
+          forkAccessors: acc.forkAccessors,
+          declaredOuter: unionNameSets(opts.declaredOuter, declared) ?? new Set(),
+        };
+      }
+      const body = transpileFnBodyStmts(stmt.body, depth + 1, innerOpts);
+      return `${prelude}${pad}{\n${body}\n${pad}}`;
     }
     case "SwitchStatement":
       return emitSwitchStatement(stmt, depth, opts);
@@ -994,17 +1023,23 @@ function emitIfStatement(
   const pad = indent(depth);
   const test = emitTranspileExpression(stmt.test, opts);
   // 抽象分支：普通绑定 + 数组 mutator + 对象写根 都要 snapshot/join
-  const recvSet = new Set<string>([
-    ...collectForkBindingNamesScoped([stmt.consequent], opts.scopeFns),
-    ...collectForkBindingNamesScoped([stmt.alternate], opts.scopeFns),
-  ]);
+  // 协议在 **if 语句外** 快照：臂内块声明不参与本协议的绑定解析（臂内自己的
+  // fork 由块边界自行判定）⇒ 只用本边界的 `opts.forkShadowNames`。
+  const consEmit = collectForkBindingNamesForEmitDetailed([stmt.consequent], opts);
+  const altEmit = collectForkBindingNamesForEmitDetailed([stmt.alternate], opts);
+  const recvSet = new Set<string>([...consEmit.names, ...altEmit.names]);
+  /** **仅经被调展开**写到的名字——边界访问器槽的候选面 */
+  const calleeNames = [...consEmit.calleeNames, ...altEmit.calleeNames];
   const testRebinds = emitStmtWritebackRebinds(stmt.test as Node, opts, pad);
   // 关系守卫剪影的跳过集：臂内写（recvSet）∪ **测试自身写**——测试里的
   // `(y = f(), …)` 会改掉被守卫绑定，影子参数会吞掉这次写（宁缺毋假；
   // 无写时与原口径逐字相同）。issue #185 的异名事实集把该风险面扩大到了
   // 全部合取名，故单独收此跳过集（快照/join 仍只用 recvSet）。
-  const narrowSkip = new Set<string>([...recvSet, ...collectForkBindingNamesScoped([stmt.test], opts.scopeFns)]);
+  const narrowSkip = new Set<string>([...recvSet, ...collectForkBindingNamesForEmit([stmt.test], opts)]);
   const names = expandAliasNames(recvSet, opts);
+  // 协议槽 = 普通名槽（不变）+ 访问器槽（仅经被调展开、且有可见访问器）。
+  // 无访问器时 `slots` 与 `names` 逐项相同 ⇒ 产物逐字不变。
+  const slots: ForkSlotSpec[] = forkSlotSpecs(names, calleeNames, opts.forkAccessors);
   const padIn = indent(depth + 1);
   // 块级作用域：同一函数内多个 if 都改 errors 时，__fk0_* 不得重复声明
   const padDecl = names.length > 0 ? padIn : pad;
@@ -1012,7 +1047,7 @@ function emitIfStatement(
   // `__cont` / 测试载体 `__fkT` / 结果载体 `__fkR`）**避开用户标识符**
   // ——写死名会遮蔽用户同名绑定（自信错值 ⇒ 闸门假绿）。分配器与声明点
   // （`forkBindingDecls`）同源 ⇒ 「成对一致」。
-  const fk = forkTmpNames(names, opts);
+  const fk = forkTmpNames(slots, opts);
   const consRaw = transpileBlockAsThunk(stmt.consequent, depth, {
     ...opts,
     conditionalFlow: (opts.conditionalFlow ?? 0) + 1,
@@ -1095,7 +1130,7 @@ function emitIfStatement(
           "alt",
           narrowSkip,
         );
-  const cons = forkArmThunkExpr(consNarrowed, 0, names, padIn, opts);
+  const cons = forkArmThunkExpr(consNarrowed, 0, slots, padIn, opts);
   // 缺 else：names 空时**省略** $fork 第三参（不得发裸 undefined 哨兵——
   // 那是标识符，被遮蔽后会把 Abs 当 alternate 函数传进去）；有 fork 绑定时
   // 需要真 alternate 参与 join，折 UNDEF_LIT。
@@ -1113,7 +1148,7 @@ function emitIfStatement(
             )
           : altNarrowed,
         1,
-        names,
+        slots,
         padIn,
         opts,
       )
@@ -1128,11 +1163,11 @@ function emitIfStatement(
     ? [
         `${padDecl}const ${fk.test} = (${test});`,
         ...testRebinds,
-        ...forkBindingDecls(names, padDecl, opts),
+        ...forkBindingDecls(slots, padDecl, opts),
       ]
     : testRebinds;
   const applyJoin = names.length
-    ? forkJoinBindings(names, padDecl, opts).join("\n")
+    ? forkJoinBindings(slots, padDecl, opts).join("\n")
     : "";
   // 有 fork 绑定（快照基线）时测试已落 __fkT；否则测试仍是 $fork 的实参
   const testRef = names.length > 0 ? fk.test : test;

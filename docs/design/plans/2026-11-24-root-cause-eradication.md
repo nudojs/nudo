@@ -533,23 +533,49 @@ C2 的收益是根除「未来新增的按值遍历器」这一类漏网点（Bu
 
 ### 2.6 残余（2026-12-04 第二批；批 2 / 批 3 已落地）
 
-- **fork 臂内被调函数对外层状态的写**——**已修（直接命名被调者，2026-12-04 批 2）**：
+- **fork 臂内被调函数对外层状态的写**——**已修（2026-12-04 批 2；别名 / 成员 / 遮蔽边界同日补齐）**：
   转译层新增作用域函数表 `scopeFns`（`TranspileOptions`；函数体 / 模块顶层边界
   经 `mergeScopeFns` 计算：继承外层、扣除本层遮蔽名、并入本层含嵌套块的
   `function` 声明与 `const|let|var 名 = 函数表达式`）。`collectForkBindingNamesScoped`
   在臂内自由写之外沿臂内被调函数展开其自由写（传递、环截断、展开预算 64；
   IIFE 被调者的函数体一并展开），7 个 fork/pack 发射点（if / 函数体早退 if /
   switch / 短路与三元 / 对象 setter / 类 setter）与分析剥离谓词同源切换。
-  `let n = 0; function set() { n = 5 } if (x) set(); return n` → `5 | 0`（原 `5 #exact`）；
-  模块顶层 fork、`const set = () =>`、嵌套块内函数声明、IIFE、传递链同口径。
-  **残余（仍 unsound，记录在案）**：①别名被调（`const g = set; g()`）；②成员
-  被调（`o.set()` 的闭包写；`isStatefulMethodName` 只覆盖已知 mutator）；③被
-  调用方作用域**遮蔽**的同名外层绑定（发射端只能按源名快照，那是另一个绑定
-  ⇒ 写仍不可见；快照本身是无害空操作）。复现形态（2026-12-04）：遮蔽声明在**fork
-  语句所在作用域**——`let n = 0; function set() { n = 5 } { let n = 0; if (x) set(); }
-  return n` → `5`（原生 `5 | 0`）；遮蔽声明在臂内（`if (x) { let n = 0; set(); }`）时
-  快照按 fork 语句作用域取名，不受影响（`5 | 0`）。①②同日复测仍 `5`。测试：`fork-join-bindings.test.ts`
-  「fork 臂内被调命名函数的写」（8 条）+ 差分语料 182 条。
+  `let n = 0; function set() { n = 5 } if (x) set(); return n` → `5 | 0`（原 `5 #exact`）。
+  **①别名被调**：`collectFunctionDecls` 两遍登记（先提升全部 `function` 声明，
+  再按源码序处理声明符），`const g = set`（含传递 `const h = g`）登记为**同一函数
+  节点**；目标不在本层表内时先记 `@alias:<名> → 目标名` 标记，`mergeScopeFns`
+  在合并外层表后按标记解析（传递别名迭代解开、悬空目标保留标记键永不命中）。
+  **②成员被调**：`const o = { set() {…} }` / `{ set: function () {} }` / `{ set: () => {} }`
+  登记表项 `o.set`（静态键；计算键 / spread / getter / setter 不收），
+  `collectCalleeTargets` 对非计算成员被调收 `${object}.${property}`；本层重声明
+  `o` 时 `mergeScopeFns` 把 `o.*` 一并扣除（否则会解析到外层对象的同名方法）。
+  **③遮蔽边界（边界访问器）**：被调方写的是它**声明作用域**的绑定；fork 语句位于
+  重声明同名绑定的词法边界之内时，按源名快照取到的是内层绑定 ⇒ 真正的绑定既没
+  快照也没在臂入口回滚。修法：`边界自己声明 ∩「边界子树里 fork 臂经被调展开写到
+  的名字」∩「外层确有同名绑定」≠ ∅` 时，在边界**外侧**生成访问器
+  `const __nudoAccN_n = [() => n, (v) => { n = v; }]`（块边界 = 紧贴花括号外侧；
+  循环体 = 循环语句外侧，因为体语句被摊平进 `$for` 回调；嵌套函数边界 = **包含该
+  函数的语句表顶部**——`function` 提升，紧贴函数声明之前会被同表更早的调用撞
+  TDZ）。`TranspileOptions.forkAccessors`（名字 → 此处可见的访问器列表）逐层累积；
+  fork 站点为每个「仅经被调展开写到的名字」的**每个可见访问器**各加一个槽
+  （基线 `const __fk0_x = $copy(acc[0](), memo)`、臂入口 `acc[1]($copy(__fk0_x, memo))`、
+  臂尾 `__fk1_x = acc[0]()`、回写 `acc[1](<join>)`，沿用 `$rebindable`/`$syncLive`
+  口径）；不知道被调到底写哪一层就全收（过近似 sound）。无访问器槽时三个共享
+  helper 的产物与改前**逐字相同**。已覆盖边界：独立块、循环体（for / for-in /
+  for-of / while / do-while）、switch case 体、嵌套函数体。
+  **fail-closed 兜底**：仍有「被调方写的名字被外层边界遮蔽且无访问器」的形态
+  （catch 形参、setter 形参、模块顶层嵌套函数等未覆盖边界）⇒
+  `collectForkBindingNamesForEmit` 抛 `NudoUnsupportedError("fork-callee-shadowed:<名>")`
+  ⇒ 模块降 unknown + `unsupported:*` 回落观测（**不输出错值**）。
+  测试：`fork-join-bindings.test.ts`「fork 臂内被调命名函数的写」（16 条：别名 /
+  成员三形态 / 四类遮蔽边界 / 臂内遮蔽对照 / 被调声明在遮蔽块内对照 / 被调声明在
+  外层而臂内块另声明同名的对照（协议在语句外快照）/ catch 形参
+  fail-closed）+ 差分语料 `batch23-fork-callee-shapes`（8 条）+ 产物内部名卫生
+  白名单新增 `__nudoAcc<序号>_<名字>`。**新残余（仍 unsound / 不在本口径内）**：动态被调
+  （`let g = c ? set : other`）、`.bind`、经参数传递的回调、对象别名
+  （`const p = o; p.set()`）、`this.set()`、多级成员链、类实例方法、成员表项在
+  `let o = {…}` 之后被重赋值，以及上列未覆盖的遮蔽边界（这些走 fail-closed 而非
+  错值；模块顶层嵌套函数体的遮蔽同样未覆盖访问器）。
 - **运行时副作用兜底**：同一批里 `runTranspiled` 的模块装载效果隔离已覆盖
   「装载期被调函数写」的收集域面（见 §2.5）。
 - **顶层直调导入函数的环境相关抛**（`import { suite } from "vitest"; suite("x")` 在

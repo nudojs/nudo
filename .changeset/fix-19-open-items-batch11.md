@@ -1,0 +1,11 @@
+---
+"@nudojs/core": patch
+---
+
+Fork arms now isolate writes made through a callee reached as an alias, as a member method, or across a shadowing lexical boundary.
+
+- Scope function tables resolve two more callee shapes. `const g = set` (including the transitive `const h = g`) records the same function node; a target declared in an outer scope is stored as an `@alias:` marker and resolved after the outer table is merged, so cross-scope aliases work too. `const o = { set() {…} }` / `{ set: function () {} }` / `{ set: () => {} }` records the member key `o.set`, and a non-computed member call `o.set()` now looks that key up. Re-declaring `o` in an inner scope drops the inherited `o.set` entries along with `o` itself.
+- When a callee writes a binding that the fork site's own lexical chain shadows, the snapshot used to name the *inner* binding, so the write escaped arm isolation. Each shadowing boundary now emits an accessor outside itself — `const __nudoAccN_n = [() => n, (v) => { n = v; }]` — and the fork protocol gains one slot per visible accessor: baseline `$copy(acc[0](), memo)`, arm entry `acc[1]($copy(baseline, memo))`, arm exit `__fk1_x = acc[0]()`, write-back `acc[1](<join>)`. Accessors are emitted only on demand (the boundary declares the name, some fork arm inside expands a callee that writes it, and an enclosing scope really binds it), so output without them stays byte-identical. Covered boundaries: independent blocks, loop bodies (`for` / `for-in` / `for-of` / `while` / `do-while`), `switch` case bodies, and nested function bodies (the accessor goes at the top of the statement list holding the function, because `function` declarations hoist).
+- Boundary types without an accessor (catch parameters, setter parameters, module-level nested function bodies) stay fail-closed through `unsupported:fork-callee-shadowed:<name>` rather than silently returning a wrong value.
+- Still out of scope (unchanged): dynamic callees (`let g = c ? set : other`), `.bind`, callbacks passed as arguments, object aliases (`const p = o; p.set()`), `this.set()`, multi-level member chains, and class instance methods.
+- Tests: `fork-join-bindings.test.ts` gains alias / member / shadow-boundary cases plus the catch-parameter fail-closed case, and the native-vs-engine differential corpus gains `batch23-fork-callee-shapes` (8 bodies).
