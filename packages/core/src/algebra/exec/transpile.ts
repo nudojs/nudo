@@ -50,6 +50,7 @@ import {
   internalTmpName,
   leadingConstAliasGroups,
   shadowedIntrinsicsOf,
+  mergeScopeFns,
 } from "./transpile/helpers.ts";
 import {
   finalizeOpHygiene,
@@ -216,9 +217,12 @@ function emitModuleUnit(
   // analyze 模式：**发射期**剥离顶层效应语句（源 AST 口径——提升行在上方
   // 已按原始 body 计算，块内 var 仍有模块顶绑定）。保留语句的发射字节与
   // exec 模式一致，调用方无需再解析生成产物做二次剥离。
+  // 模块作用域的函数表（顶层 function / 函数表达式绑定）同时喂给剥离谓词
+  // 与发射器：`if (x) set()` 的行数/快照集合两面同源，不得一面剥一面发块。
+  const moduleScopeFns = mergeScopeFns(undefined, file.program.body, new Set());
   const emitBody =
     opts.mode === "analyze"
-      ? analyzeTopLevelStatements(file.program.body)
+      ? analyzeTopLevelStatements(file.program.body, moduleScopeFns)
       : file.program.body;
   // 模块顶层是**作用域边界**（与函数体同级）：模块体是**逐语句**发射的，
   // 不经函数体入口（transpileFnBodyStmts）⇒ 模块作用域此前**没有**别名组
@@ -241,6 +245,9 @@ function emitModuleUnit(
     stmtEmit,
     thisSlot,
     constNames: moduleConstNames,
+    // 模块顶层 fork 臂内被调命名函数（顶层 `function` / `const f = () =>`）的
+    // 自由写解析面；模块是最外层作用域 ⇒ 无遮蔽扣除。
+    scopeFns: moduleScopeFns,
     // **总是覆写**（含空数组）：模块是最外层作用域边界——外层组不得漏进
     // 模块作用域（同 fn-body.ts 的作用域边界口径）。
     aliasGroups: moduleAliasGroups,

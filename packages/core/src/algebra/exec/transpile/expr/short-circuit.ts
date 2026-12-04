@@ -28,7 +28,7 @@ import {
   narrowRelComplementArmThunk,
   narrowNotNaNArmThunk,
 } from "../stmt/predicates.ts";
-import { collectForkBindingNames, expandAliasNames, internalTmpNameSet } from "../helpers.ts";
+import { collectForkBindingNames, collectForkBindingNamesScoped, expandAliasNames, internalTmpNameSet } from "../helpers.ts";
 import { emitStmtWritebackRebinds, forkArmThunk, forkBindingDecls, forkJoinBindings } from "../emit.ts";
 
 /**
@@ -133,10 +133,10 @@ export function transpileShortCircuitExpr(opts: TranspileOptions, parts: {
   // 用户标识符恰好叫 `__test` 时会被误判成哨兵 ⇒ 自信错值）。
   const consIsSentinel = parts.consSrc === TEST_SENTINEL && parts.consNodes.length === 0;
   const altIsSentinel = parts.altSrc === TEST_SENTINEL && parts.altNodes.length === 0;
-  const alwaysNames = new Set<string>(collectForkBindingNames(...parts.alwaysNodes));
+  const alwaysNames = new Set<string>(collectForkBindingNamesScoped(parts.alwaysNodes, opts.scopeFns));
   const branchNames = new Set<string>(alwaysNames);
-  for (const n of parts.consNodes) for (const id of collectForkBindingNames(n)) branchNames.add(id);
-  for (const n of parts.altNodes) for (const id of collectForkBindingNames(n)) branchNames.add(id);
+  for (const n of parts.consNodes) for (const id of collectForkBindingNamesScoped([n], opts.scopeFns)) branchNames.add(id);
+  for (const n of parts.altNodes) for (const id of collectForkBindingNamesScoped([n], opts.scopeFns)) branchNames.add(id);
   // 臂内写回的绑定（逻辑赋值的写回根等）——必须进 fork 绑定-join 协议，
   // 否则臂内的写会泄漏到 fork 之后的绑定（两臂都跑时后跑臂覆盖先跑臂）。
   for (const n of parts.extraBindingNames ?? []) branchNames.add(n);

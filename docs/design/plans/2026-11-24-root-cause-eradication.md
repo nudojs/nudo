@@ -526,9 +526,22 @@ C2 的收益是根除「未来新增的按值遍历器」这一类漏网点（Bu
 
 ### 2.6 残余（2026-12-04 第二批；批 2 / 批 3 跟踪）
 
-- **fork 臂内被调函数对外层状态的写不按臂隔离**（静态 fork 绑定分析只看体内语句本身；
-  被调命名函数的自由写不在名单里 ⇒ 兄弟臂看到另一臂通过 callee 写下的状态）。⇒ 批 2。
-  `$catch` 内同形（callee 写模块级状态后异常路径）复核。
+- **fork 臂内被调函数对外层状态的写**——**已修（直接命名被调者，2026-12-04 批 2）**：
+  转译层新增作用域函数表 `scopeFns`（`TranspileOptions`；函数体 / 模块顶层边界
+  经 `mergeScopeFns` 计算：继承外层、扣除本层遮蔽名、并入本层含嵌套块的
+  `function` 声明与 `const|let|var 名 = 函数表达式`）。`collectForkBindingNamesScoped`
+  在臂内自由写之外沿臂内被调函数展开其自由写（传递、环截断、展开预算 64；
+  IIFE 被调者的函数体一并展开），7 个 fork/pack 发射点（if / 函数体早退 if /
+  switch / 短路与三元 / 对象 setter / 类 setter）与分析剥离谓词同源切换。
+  `let n = 0; function set() { n = 5 } if (x) set(); return n` → `5 | 0`（原 `5 #exact`）；
+  模块顶层 fork、`const set = () =>`、嵌套块内函数声明、IIFE、传递链同口径。
+  **残余（仍 unsound，记录在案）**：①别名被调（`const g = set; g()`）；②成员
+  被调（`o.set()` 的闭包写；`isStatefulMethodName` 只覆盖已知 mutator）；③被
+  调用方作用域**遮蔽**的同名外层绑定（发射端只能按源名快照，那是另一个绑定
+  ⇒ 写仍不可见；快照本身是无害空操作）。测试：`fork-join-bindings.test.ts`
+  「fork 臂内被调命名函数的写」（8 条）+ 差分语料 182 条。
+- **运行时副作用兜底**：同一批里 `runTranspiled` 的模块装载效果隔离已覆盖
+  「装载期被调函数写」的收集域面（见 §2.5）。
 - **顶层直调导入函数的环境相关抛**（`import { suite } from "vitest"; suite("x")` 在
   engine 的依赖生命周期近似下**确定**抛）：现在模块装载中止 + `nudo:module-eval-aborted`
   （warning），文件只剩 unknown。通用解 = 导出的函数在**根模块顶层**直调时抛出按

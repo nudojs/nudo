@@ -19,6 +19,7 @@ import {
   fnBodyHasOwnArguments,
   indent,
   collectForkBindingNames,
+  collectForkBindingNamesScoped,
   paramDisplayNames,
   nativeParamArity,
   fnKindOf,
@@ -672,7 +673,9 @@ export function classSpecOf(
           implicitReturn: false,
           varParams: accVarParams,
         });
-        const aliasNames = collectForkBindingNames(accBody).filter((n) => !accVarParams.has(n));
+        const aliasNames = collectForkBindingNamesScoped(accBody ? [accBody] : [], opts.scopeFns).filter(
+          (n) => !accVarParams.has(n),
+        );
         // N3：setter 形参带默认值/解构——经 __nudoArgs 槽统一绑定（与
         // emitParamBindingFromArgs 同机制）：原生 `o.s = undefined` 触发默认值
         //（此前默认值静默丢弃折 undefined），解构 setter 参此前成自由标识符

@@ -42,6 +42,7 @@ import type {
 
 import {
   collectForkBindingNames,
+  collectForkBindingNamesScoped,
   collectPatternNames,
   collectVarHoistNames,
 } from "./helpers.ts";
@@ -73,11 +74,12 @@ const DANGEROUS_GLOBAL_CALLS: ReadonlySet<string> = new Set([
  */
 export function analyzeTopLevelStatements(
   body: readonly Statement[],
+  scopeFns?: ReadonlyMap<string, unknown>,
 ): Statement[] {
   const declared = collectAnalyzeDeclared(body);
   const out: Statement[] = [];
   for (const stmt of body) {
-    if (!shouldStripAnalyzeStatement(stmt, declared)) {
+    if (!shouldStripAnalyzeStatement(stmt, declared, scopeFns)) {
       out.push(stmt);
       continue;
     }
@@ -149,6 +151,7 @@ function addStatementDeclared(stmt: Statement, out: Set<string>): void {
 function shouldStripAnalyzeStatement(
   stmt: Statement,
   declared: ReadonlySet<string>,
+  scopeFns?: ReadonlyMap<string, unknown>,
 ): boolean {
   switch (stmt.type) {
     case "ExpressionStatement":
@@ -157,12 +160,13 @@ function shouldStripAnalyzeStatement(
     case "WhileStatement":
       return true;
     case "IfStatement":
-      // 与 emitIfStatement 的块包装判据同源：臂内有自由绑定写 ⇒ 生成
-      // BlockStatement（旧 post-pass 保留整块）；无 ⇒ 生成裸 `$fork(...)`
-      // 表达式语句（旧 post-pass 剥）。
+      // 与 emitIfStatement 的块包装判据同源：臂内有自由绑定写（含**臂内被调
+      // 命名函数**的写，见 collectForkBindingNamesScoped）⇒ 生成 BlockStatement
+      //（旧 post-pass 保留整块）；无 ⇒ 生成裸 `$fork(...)` 表达式语句（旧
+      // post-pass 剥）。
       return (
-        collectForkBindingNames(stmt.consequent).length === 0 &&
-        collectForkBindingNames(stmt.alternate).length === 0
+        collectForkBindingNamesScoped([stmt.consequent], scopeFns).length === 0 &&
+        collectForkBindingNamesScoped([stmt.alternate], scopeFns).length === 0
       );
     case "LabeledStatement":
       // 标签循环在发射期标签并入内层（无包装语句）：`for` / `while` 直接

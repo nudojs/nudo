@@ -795,6 +795,172 @@ export function collectForkBindingNames(...nodes: Array<unknown>): string[] {
   return collectFreeAssignedNames(...nodes);
 }
 
+/** 展开预算：单次收集最多沿多少个被调函数展开（防病态调用图） */
+const CALLEE_EXPAND_BUDGET = 64;
+
+/** 语句表数组身份 → 函数声明表（同一函数体被多个 fork 站点扫描时复用） */
+const functionDeclsCache = new WeakMap<object, Map<string, unknown>>();
+
+/**
+ * 本层语句表**可调用**的函数绑定：名 → 声明节点。
+ *
+ * 收两种：`function name(){}` 声明；`const name = function/() => {}`（含
+ * `let` / `var`——后续重赋值不在表内 = 过近似，只多快照、sound）。
+ * 只下降语句容器（Block / If / Try / Switch / 循环 / 标签），**止步于函数
+ * 体**：函数体内的声明在它自己的边界解析（见 `mergeScopeFns` 的继承口径）。
+ */
+export function collectFunctionDecls(stmts: readonly unknown[]): Map<string, unknown> {
+  const cached = functionDeclsCache.get(stmts as object);
+  if (cached) return cached;
+  const out = new Map<string, unknown>();
+  const visit = (node: unknown): void => {
+    if (!node || typeof node !== "object") return;
+    const n = node as {
+      type?: string;
+      id?: { type?: string; name?: string };
+      declarations?: Array<{ id?: { type?: string; name?: string }; init?: unknown }>;
+      [k: string]: unknown;
+    };
+    if (n.type === "FunctionDeclaration") {
+      if (n.id?.type === "Identifier" && typeof n.id.name === "string") out.set(n.id.name, n);
+      return;
+    }
+    if (n.type === "VariableDeclaration") {
+      for (const d of n.declarations ?? []) {
+        const init = d.init as { type?: string } | undefined;
+        if (
+          d.id?.type === "Identifier" &&
+          typeof d.id.name === "string" &&
+          (init?.type === "FunctionExpression" || init?.type === "ArrowFunctionExpression")
+        ) {
+          out.set(d.id.name, init);
+        }
+      }
+      return;
+    }
+    if (n.type === "ClassDeclaration" || n.type === "ClassExpression") return;
+    if (typeof n.type !== "string" || !/(Statement|Clause|Block|Declaration)$/.test(n.type)) return;
+    for (const key of Object.keys(n)) {
+      if (key === "loc" || key === "start" || key === "end" || key === "range") continue;
+      const child = (n as Record<string, unknown>)[key];
+      if (Array.isArray(child)) {
+        for (const c of child) visit(c);
+      } else visit(child);
+    }
+  };
+  for (const s of stmts) visit(s);
+  functionDeclsCache.set(stmts as object, out);
+  return out;
+}
+
+/** 作用域边界的函数表：继承外层、扣除本层遮蔽名、并入本层（含嵌套块）声明 */
+export function mergeScopeFns(
+  parent: ReadonlyMap<string, unknown> | undefined,
+  stmts: readonly unknown[],
+  shadow: ReadonlySet<string>,
+): ReadonlyMap<string, unknown> | undefined {
+  const own = collectFunctionDecls(stmts);
+  if ((parent === undefined || parent.size === 0) && own.size === 0) return undefined;
+  const out = new Map<string, unknown>(parent ?? []);
+  for (const name of shadow) out.delete(name);
+  for (const [name, node] of own) out.set(name, node);
+  return out;
+}
+
+/** `root` 子树里的被调目标：Identifier 名（含嵌套函数体；不过滤遮蔽 = 过近似）
+ *  与函数表达式 / 箭头被调者（IIFE——直接调用时 `callee` 子树不在自由写扫描
+ *  里，单独收进来交给自由写收集器按函数作用域走一遍）。 */
+function collectCalleeTargets(
+  root: unknown,
+  names: Set<string>,
+  fns: unknown[],
+): void {
+  const stack: unknown[] = [root];
+  while (stack.length > 0) {
+    const node = stack.pop();
+    if (!node || typeof node !== "object") continue;
+    const n = node as {
+      type?: string;
+      callee?: { type?: string; name?: string };
+      [k: string]: unknown;
+    };
+    if (n.type === "CallExpression" || n.type === "OptionalCallExpression") {
+      const callee = n.callee;
+      if (callee?.type === "Identifier" && typeof callee.name === "string") {
+        names.add(callee.name);
+      } else if (
+        callee &&
+        (callee.type === "FunctionExpression" || callee.type === "ArrowFunctionExpression")
+      ) {
+        fns.push(callee);
+      }
+    }
+    for (const key of Object.keys(n)) {
+      if (key === "loc" || key === "start" || key === "end" || key === "range") continue;
+      const child = (n as Record<string, unknown>)[key];
+      if (Array.isArray(child)) {
+        for (const c of child) if (c && typeof c === "object") stack.push(c);
+      } else if (child && typeof child === "object") stack.push(child);
+    }
+  }
+}
+
+/**
+ * 快照集合（作用域版）：在臂内自由写之外，沿**臂内被调的命名函数**展开其
+ * 自由写（传递；环按声明节点去重、{@link CALLEE_EXPAND_BUDGET} 封顶）。
+ *
+ * 口径：被调函数写的是它**声明作用域**的绑定——发射端按源名快照，所以只在
+ * 调用点能按同名访问到那个绑定时才生效；被外层遮蔽时快照是无害空操作
+ * （写仍然不可见 = 已知残余，见计划 §2.6）。只认语句容器里的直接函数绑定
+ * （`function` 声明 / `const|let|var 名 = 函数表达式`），不做别名 / 成员
+ * 调用分析（`obj.m()` 的闭包写不在本口径内）。
+ */
+export function collectForkBindingNamesScoped(
+  nodes: readonly unknown[],
+  scopeFns: ReadonlyMap<string, unknown> | undefined,
+): string[] {
+  const direct = collectFreeAssignedNames(...nodes);
+  if (scopeFns === undefined || scopeFns.size === 0) return direct;
+  const seen = new Set<object>();
+  const extra: unknown[] = [];
+  const pendingRoots: Array<{ table: ReadonlyMap<string, unknown>; root: unknown }> = [
+    { table: scopeFns, root: nodes.length === 1 ? nodes[0] : nodes },
+  ];
+  while (pendingRoots.length > 0 && seen.size < CALLEE_EXPAND_BUDGET) {
+    const { table, root } = pendingRoots.pop()!;
+    const callees = new Set<string>();
+    const iifes: unknown[] = [];
+    collectCalleeTargets(root, callees, iifes);
+    for (const fnNode of iifes) {
+      if (fnNode === null || typeof fnNode !== "object" || seen.has(fnNode)) continue;
+      seen.add(fnNode);
+      extra.push(fnNode);
+    }
+    for (const name of callees) {
+      const fn = table.get(name);
+      if (!fn || typeof fn !== "object" || seen.has(fn)) continue;
+      seen.add(fn);
+      extra.push(fn);
+      const body = (fn as { body?: { type?: string; body?: unknown[] } }).body;
+      const stmts = body?.type === "BlockStatement" ? (body.body ?? []) : [];
+      const local = collectFunctionDecls(stmts);
+      pendingRoots.push({
+        table: local.size > 0 ? new Map([...table, ...local]) : table,
+        root: fn,
+      });
+      if (seen.size >= CALLEE_EXPAND_BUDGET) break;
+    }
+  }
+  if (extra.length === 0) return direct;
+  // 逐节点调用：`collectFreeAssignedNames` 的 AST 节点缓存让同一被调函数在
+  // 多个 fork 站点只扫一遍（批量调用会把「整批合并结果」缓存到每个节点上）。
+  const writes = new Set<string>(direct);
+  for (const fnNode of extra) {
+    for (const name of collectFreeAssignedNames(fnNode)) writes.add(name);
+  }
+  return [...writes];
+}
+
 /**
  * 本层语句表**直接**声明的遮蔽名（let / const / class / function）。
  *

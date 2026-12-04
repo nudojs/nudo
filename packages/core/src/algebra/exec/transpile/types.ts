@@ -314,6 +314,19 @@ export interface FlowCtx {
    */
   aliasGroups?: ReadonlyArray<readonly string[]>;
   /**
+   * 本作用域可解析的**命名函数**表（名 → FunctionDeclaration 节点）。
+   *
+   * fork / 循环 pack 的快照集合按「臂内自由写」收集；`if (x) bump()` 里
+   * `bump` 体写外层绑定，臂内语句本身看不到这次写 ⇒ 写会漏进兄弟臂
+   * （`let n = 0; function set() { n = 5 } if (x) set(); return n` 折成
+   * `5 #exact`，原生 `0 | 5`）。该表让收集器沿被调函数展开自由写（传递、
+   * 环截断、展开预算 64）。作用域边界（函数体 / 模块顶层）计算：
+   * 继承外层表、扣除本层遮蔽名、并入本层（含嵌套块，止步于嵌套函数体）
+   * 的函数声明。被调用方遮蔽的名字不加入快照（发射端只能按源名快照 —
+   * 那是**另一个**绑定）。
+   */
+  scopeFns?: ReadonlyMap<string, unknown>;
+  /**
    * 本作用域已提升到函数体顶部的 var 名（Bug 21）：块内 `var x = init`
    * 改发赋值 `x = init`（绑定由顶部 `let x = $lit(void 0)` 提供）。
    * 函数/方法体边界由 transpileFnBodyStmts 重算替换。

@@ -17,6 +17,7 @@ import {
 import {
   indent,
   collectForkBindingNames,
+  collectForkBindingNamesScoped,
   stmtEmitStateOf,
   internalTmpName,
   internalTmpNameSet,
@@ -140,8 +141,8 @@ export function emitSwitchStatement(
     inSwitchArm: true,
   };
   const recvSet = new Set<string>([
-    ...merged.flatMap((a) => collectForkBindingNames(...a.stmts)),
-    ...collectForkBindingNames(stmt.discriminant as Node),
+    ...merged.flatMap((a) => collectForkBindingNamesScoped(a.stmts, opts.scopeFns)),
+    ...collectForkBindingNamesScoped([stmt.discriminant as Node], opts.scopeFns),
   ]);
   const names = expandAliasNames(recvSet, opts);
   // 源有 default 则每臂一槽；无 default 时多一个「no-match=快照」槽

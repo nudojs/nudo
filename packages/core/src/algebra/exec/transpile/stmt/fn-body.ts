@@ -47,6 +47,8 @@ import {
   isExpression,
   indent,
   collectForkBindingNames,
+  collectForkBindingNamesScoped,
+  mergeScopeFns,
   collectPatternNames,
   collectScopeShadowNames,
   collectVarHoistNames,
@@ -461,6 +463,9 @@ export function transpileFnBodyStmts(
   const scopedOpts: TranspileOptions = {
     ...varOpts,
     constNames: computeConstScope(stmts, varOpts.constNames),
+    // fork 臂内被调命名函数的自由写解析面（见 types.ts 的 scopeFns）：本层
+    // 函数声明并入、形参/本层词法名遮蔽的名字从表里扣除。
+    scopeFns: mergeScopeFns(varOpts.scopeFns, stmts, shadowNames),
     ...(anchorNodes ? { anchorDeclNodes: anchorNodes } : {}),
     // **总是覆写**（含空数组）：`aliasGroups` 是**本层已裁决**的结果（继承
     // 组已按本层遮蔽名过滤 + 本层自有组）——条件展开（`aliasGroups.length
@@ -521,9 +526,9 @@ export function transpileFnBodyStmts(
     const test = emitTranspileExpression(stmt.test, armOpts);
     // P0.1：早退提升同样必须隔离臂间 mutator/普通绑定
     const recvSet = new Set<string>([
-      ...collectForkBindingNames(stmt.consequent),
-      ...collectForkBindingNames(stmt.test),
-      ...collectForkBindingNames(...rest),
+      ...collectForkBindingNamesScoped([stmt.consequent], scopedOpts.scopeFns),
+      ...collectForkBindingNamesScoped([stmt.test], scopedOpts.scopeFns),
+      ...collectForkBindingNamesScoped(rest, scopedOpts.scopeFns),
     ]);
     const names = expandAliasNames(recvSet, scopedOpts);
     const pad = indent(depth);
