@@ -292,6 +292,37 @@ export function add(a, b) { … }   // 签名报成 unknown —— 没被分析
 
 Context: [L2 —— 入口 throws](../guides/check.md#l2--entry-throws) · [`nudo:module-throw`](#nudo-module-throw)
 
+### `nudo:top-level-call-throws` {#nudo-top-level-call-throws}
+
+| | |
+|--|--|
+| **含义** | 模块初始化期**直调导入模块的函数**抛出；引擎按环境相关处理：继续装载，该调用结果折 `unknown` |
+| **层** | warning —— 点名调用点；不挡门禁 |
+| **展示** | `top-level call may throw — <file> describe() at L5 threw TypeError while the module was initialising (the engine cannot model that runtime); evaluation continued with an unknown result instead of failing the load` |
+
+```text
+import { describe, it } from "vitest";
+describe("math", () => { … });   // ← runner 生命周期没建模：describe 内部 TypeError
+export function add(a, b) { return a + b; }   // 仍然可分析
+```
+
+测试运行器 / 打包器 / 框架先把模块装载起来，**之后**再由自己的生命周期代码
+赋值它们 API 读取的状态（vitest 的 `runner`）。引擎按「先装载依赖、紧接求值本
+文件」跑，于是 `describe()` 看起来是**确定**抛——此码之前整个模块被判成不可
+装载、全部导出降 `unknown`，且没有任何诊断解释（见
+[`nudo:module-eval-aborted`](#nudo-module-eval-aborted)）。
+
+判据按**被调者身份**：只有「模块初始化期直调注入模块表里的值」才吸收。你自己
+顶层代码的确定抛、句法上无条件的 `throw` 不受影响（`nudo:module-throw`、
+`nudo:module-eval-aborted` 照旧）。模块体里包住该调用的 `try` 看不到这次被吸收
+的抛——调用折 `unknown`，`catch` 分支不执行（引擎在模块作用域观察不到原生
+`catch` 帧）；被调**函数体内**的 `try` 帧照常生效。
+
+**修复：** 若调用在装载期真的会抛，修掉成因；若只在引擎下抛，给分析 mock 掉
+那个依赖（`@nudo:mock` / `@nudo:mock-module`），调用点就会正常求值。
+
+Context: [L2 —— 入口 throws](../guides/check.md#l2--entry-throws) · [`nudo:module-eval-aborted`](#nudo-module-eval-aborted)
+
 ## 引擎债 / 观察
 
 ### `nudo:unknown-inference` {#nudo-unknown-inference}

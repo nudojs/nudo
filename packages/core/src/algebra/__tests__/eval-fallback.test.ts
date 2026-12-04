@@ -8,8 +8,11 @@
  * 本文件不再重跑全语料）。
  */
 import {describe, it, expect} from "vitest";
-import {runTranspiled, tryRunTranspiled, callTranspiledExportFull, setEvalFallbackCollector, litValue, anyAbs, type EvalFallback, type TranspiledCallResult} from "@nudojs/core";
+import {runTranspiled, tryRunTranspiled, callTranspiledExportFull, setEvalFallbackCollector, litValue, anyAbs, absFunction, type Abs, type EvalFallback, type TranspiledCallResult} from "@nudojs/core";
 import {formatAbs} from "../format/format.ts";
+import {NudoThrow} from "../exec/runtime.ts";
+import {errorTypeAbs} from "../diagnostics/may-throw.ts";
+import {setModuleInitThrowCollector} from "../diagnostics/module-init.ts";
 
 function withCollector<T>(fn: () => T): { result: T; fallbacks: EvalFallback[] } {
   const fallbacks: EvalFallback[] = [];
@@ -179,5 +182,75 @@ export function f(c) { const g = c ? a1 : a2; return g(1); }`,
     expect(all.result.shape.k).toBe("never");
     expect(formatAbs(all.throws)).toContain("RangeError");
     expect(formatAbs(all.throws)).toContain("TypeError");
+  });
+});
+
+/**
+ * 模块初始化期**直调注入模块表**的函数抛出（环境相关吸收，计划 §2.6 · 批 3）。
+ *
+ * 判据按被调者身份 + 模块初始化期：只有依赖模块导出的函数在模块体执行时抛出
+ * 才吸收（结果折 unknown、继续装载、记一条诊断面记录）。用户代码自己的确定抛
+ * 照旧中止装载（`nudo:module-eval-aborted` 面）。
+ */
+describe("模块初始化期跨模块调用抛出（环境相关）", () => {
+  const DEP = "./dep.js";
+  const thrower = (): Abs =>
+    absFunction([], {
+      apply: () => {
+        throw new NudoThrow(errorTypeAbs("TypeError"));
+      },
+      fingerprint: "module-init-thrower",
+    }) as Abs;
+  const withModules = (src: string): Record<string, unknown> | undefined => {
+    const mods = { [DEP]: { named: { boom: thrower() }, evaluated: true } };
+    return tryRunTranspiled(src, { mode: "analyze", modules: mods as never });
+  };
+
+  it("依赖函数在顶层直调抛出：吸收为 unknown，模块照常装载", () => {
+    const src = `import { boom } from "${DEP}";
+boom();
+export function f() { return 1; }`;
+    const records: Array<{ name: string; cause: string; line?: number }> = [];
+    setModuleInitThrowCollector((t) => records.push(t));
+    let run: Record<string, unknown> | undefined;
+    try {
+      run = withModules(src);
+    } finally {
+      setModuleInitThrowCollector(null);
+    }
+    expect(run).toBeDefined();
+    expect(litValue(callTranspiledExportFull(run!, "f", []).result)).toEqual({
+      ok: true,
+      value: 1,
+    });
+    expect(records).toHaveLength(1);
+    expect(records[0]!.name).toBe("boom");
+    expect(records[0]!.cause).toContain("TypeError");
+    expect(records[0]!.line).toBe(2);
+  });
+
+  it("对照：用户代码自己的顶层确定抛仍中止装载（不吸收）", () => {
+    const src = `function local() { throw new TypeError("user"); }
+local();
+export function f() { return 1; }`;
+    const records: unknown[] = [];
+    setModuleInitThrowCollector((t) => records.push(t));
+    let run: Record<string, unknown> | undefined;
+    try {
+      run = withModules(src);
+    } finally {
+      setModuleInitThrowCollector(null);
+    }
+    expect(run).toBeUndefined();
+    expect(records).toHaveLength(0);
+  });
+
+  it("对照：依赖函数在**非**初始化期（导出函数体内）抛出仍照常进 throws 面", () => {
+    const src = `import { boom } from "${DEP}";
+export function f() { return boom(); }`;
+    const run = withModules(src);
+    expect(run).toBeDefined();
+    const r = callTranspiledExportFull(run!, "f", []);
+    expect(formatAbs(r.throws)).toContain("TypeError");
   });
 });

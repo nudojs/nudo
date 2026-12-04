@@ -446,9 +446,10 @@ C2 的收益是根除「未来新增的按值遍历器」这一类漏网点（Bu
 只重读变化的绑定、AST 缓存按字符封顶、装载链深度不再截断、host loader 穿进求值注入、
 返回位签名按注解原文压缩）见 changeset，不在此重复。
 
-未闭环：
+**已关闭**（2026-12-04 复核：三形态 CLI 输出 `number | string`、`undefined | number | string`、
+`null | string`——原生路径全部在内，宽于原生但不再丢臂）：
 
-- **抽象臂里的 `break` / `continue` 丢兄弟臂路径**（已复现，2026-12-03；原条目「定长元组
+- **抽象臂里的 `break` / `continue` 丢兄弟臂路径**（2026-12-03 复现；原条目「定长元组
   `for-of` 带 `break` 丢最后一轮」）。触发条件不是「定长」而是**元素域抽象**（`t:
   [number, string]` / `string[]`）：`x === "a"` 不可判 ⇒ 进抽象臂。复现（引擎 → 原生）：
 
@@ -489,6 +490,11 @@ C2 的收益是根除「未来新增的按值遍历器」这一类漏网点（Bu
     的宽化钉**未变**（definite break 路径行为不变）。
   - 精度口径：抽象条件两侧都活时取 join（可比单次原生运行更宽，**不得更窄**）；`while` /
     `for` / `for-of` 三形态同构，`$switch` 同侧信道。
+  - 2026-12-04 复核（批 1 循环出口规则落地后）：`t: [number, string]` 的
+    `r = x; if (x === "a") break` → `number | string`、`if (x === "a") continue;
+    r = x` → `undefined | number | string`、`xs: string[]` 的
+    `if (!x) continue; last = x` → `null | string`（原 `null #exact`）；
+    均为 sound（含全部原生路径），残余只是比单次运行宽——不再是丢臂缺口。
 
 ### 2.5 已关闭 / 已接受（2026-12-03 批次）
 
@@ -521,10 +527,11 @@ C2 的收益是根除「未来新增的按值遍历器」这一类漏网点（Bu
 | sum 成员路径上的抛出中止整个读取 / 调用（`n.a`（`undefined \| {a:1}`）报「恒抛、永不返回」；顶层同形态中止模块装载） | 已修 | `.changeset/fix-19-open-items-batch7.md`；`evalSumMembers`（`exec/runtime/sum-parts.ts`）同时供 `$get` 的 sum 分派与 `$call` 的 union 分派：抛出载荷进 throw 出口、值只 join 未抛成员、全抛才再抛 join。`eval-fallback.test.ts`「sum 成员路径上的抛出：出口而非中止」（5 条） |
 | 模块装载期的 soft may-throw 被记到触发（重）装载的那次函数入口收集域（假 `nudo:entry-may-throw`，文案是别处的成因） | 已修 | `.changeset/fix-19-open-items-batch7.md`；单一收口点 `runTranspiled`：模块体（含依赖图内各模块）求值开独立 may-throw 会话（`runWithMayThrowSession`，与实例桥同口径）——`check-may-throw` 的 L2 收集域 / generalize / service entry 求值里首跑的根模块装载都不外泄装载期 soft 效果；`diagnostics.test.ts`「模块顶层的可能抛不中止装载，也不记到函数入口名下」、47 个含 `setMayThrowCollector` 的测试文件全绿 |
 | 顶层求值被抛出中止时全文件降 unknown、零诊断 | 已修（warning 面） | `.changeset/fix-19-open-items-batch7.md`；`nudo:module-eval-aborted`（warning；成因 `throws <payload>` 经 `runWithRootLoadFailureSink` 作用域化 sink 取，`tryRunEval` 公开签名不动）+ `CHECK_FACE_DIAG_CODES` 白名单 + 术语表锚点（en/zh）。`diagnostics.test.ts`「顶层求值被抛出中止 ⇒ nudo:module-eval-aborted」 |
+| 模块初始化期直调**依赖函数**的确定抛（vitest 类测试文件整文件 unknown、零诊断；真因是依赖生命周期状态未建模而非 globalThis 读） | 已修（吸收 + 调用点 warning） | `.changeset/fix-19-open-items-batch9.md`；`$callNamed` 仅在「被调者是注入模块表的值 + 模块体执行期（`algebra/diagnostics/module-init.ts`）+ 无用户 try 帧」时吸收 NudoThrow：结果 `unknown`、载荷进 throw 出口、`nudo:top-level-call-throws`（warning，调用点行列）。CLI：`add.test.js` 从「导出全丢」恢复到 `add(a: any, b: any) => number \| string` + 一条 `describe() at L7 threw TypeError` warning；用户代码自身确定抛 / 句法必抛 / 原生异常照旧。测试：`eval-fallback.test.ts`（3 条）+ `diagnostics.test.ts`（node_modules 夹具） |
 | deps 磁盘缓存无上限、键含绝对路径（本机 4718 条 / 529 MB；`@types/node` 同版本 ×15；夹具孤儿 `util` ×2154） | 已修 | `.changeset/fix-19-open-items-batch7.md`；`dtsClosureHash(Detailed)` 的标签相对包根并排序 ⇒ 跨检出 / worktree / 项目命中；`NUDO_DEPS_CACHE_MAX_MB`（默认 256 MiB）写后 FIFO 淘汰（刚写不淘汰，扫描按根 memo）+ `harvest-disk.test.ts`（跨目录命中 / 淘汰两条）；测试套件 `NUDO_DEPS_CACHE_DIR` 指向 `node_modules/.cache/nudo-deps-test` |
 
 
-### 2.6 残余（2026-12-04 第二批；批 2 / 批 3 跟踪）
+### 2.6 残余（2026-12-04 第二批；批 2 / 批 3 已落地）
 
 - **fork 臂内被调函数对外层状态的写**——**已修（直接命名被调者，2026-12-04 批 2）**：
   转译层新增作用域函数表 `scopeFns`（`TranspileOptions`；函数体 / 模块顶层边界
@@ -543,10 +550,14 @@ C2 的收益是根除「未来新增的按值遍历器」这一类漏网点（Bu
 - **运行时副作用兜底**：同一批里 `runTranspiled` 的模块装载效果隔离已覆盖
   「装载期被调函数写」的收集域面（见 §2.5）。
 - **顶层直调导入函数的环境相关抛**（`import { suite } from "vitest"; suite("x")` 在
-  engine 的依赖生命周期近似下**确定**抛）：现在模块装载中止 + `nudo:module-eval-aborted`
-  （warning），文件只剩 unknown。通用解 = 导出的函数在**根模块顶层**直调时抛出按
-  「环境相关」继续求值（结果 unknown）+ 调用点 warning；用户代码自身的顶层确定抛保持
-  fatal、`nudo:module-throw` 句法门禁不动。⇒ 批 3。
+  engine 的依赖生命周期近似下**确定**抛）——**已修（2026-12-04 批 3）**：`$callNamed`
+  在「被调者是注入模块表的值 + 模块体执行期 + 无用户 try 帧」时吸收 NudoThrow，
+  结果 `unknown` + `nudo:top-level-call-throws`（warning，调用点行列）。用户代码自身
+  顶层确定抛、句法必抛（`nudo:module-throw`）与原生异常保持 fatal。**残余**：
+  ①模块体作用域里的 `try` 看不到被吸收的抛（无原生 catch 帧可观测）⇒ 该调用折
+  unknown、catch 分支不执行（文档已写明；被调函数体内的 try 帧照常生效）；
+  ②只认「直调注入模块表的值」（别名 / 成员被调同批 2 残余口径）；
+  ③依赖**自身**模块体的顶层抛不在本口径（那是依赖的装载失败，由 module 图诊断面承载）。
 - **throw / return 臂的恒真循环无具体出口时仍延展 1024 轮**（如
   `for (;;) { i++; if (x) throw E; }`）：sound（值域整体宽化），成本由 fork 预算
   （`MAX_EVAL_TOTAL_FORKS` 5000）兜底、与 58f5fbbc 之前的成本档位相同；不以「停预算」

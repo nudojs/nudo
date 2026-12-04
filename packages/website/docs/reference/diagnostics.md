@@ -302,6 +302,41 @@ the engine cannot model), mock that dependency for analysis — `@nudo:mock` /
 
 Context: [L2 — entry throws](../guides/check.md#l2--entry-throws) · [`nudo:module-throw`](#nudo-module-throw)
 
+### `nudo:top-level-call-throws` {#nudo-top-level-call-throws}
+
+| | |
+|--|--|
+| **Meaning** | A function from an imported module **threw while the module was initialising**; the engine treated the throw as environment-dependent, continued loading, and returns `unknown` for that call |
+| **Layer** | warning — names the call site; does not gate |
+| **Display** | `top-level call may throw — <file> describe() at L5 threw TypeError while the module was initialising (the engine cannot model that runtime); evaluation continued with an unknown result instead of failing the load` |
+
+```text
+import { describe, it } from "vitest";
+describe("math", () => { … });   // ← runner lifecycle not modelled: TypeError inside describe
+export function add(a, b) { return a + b; }   // stays analysable
+```
+
+Test runners, bundlers and frameworks initialise a module and *then* let their own
+lifecycle code assign the state their API reads (`runner` in vitest). The engine
+loads the dependency and immediately evaluates this file, so `describe()` looks
+like a **definite** throw — before this code existed the whole module was declared
+unloadable, every export degraded to `unknown`, and no diagnostic explained it
+(see [`nudo:module-eval-aborted`](#nudo-module-eval-aborted)).
+
+The rule is identity-based: only a call that **directly** invokes a value from an
+injected module table during module initialisation is absorbed. A definite throw in
+your own top-level code and a syntactically unconditional `throw` are unaffected
+(`nudo:module-throw`, `nudo:module-eval-aborted` still apply). A `try` in the
+module body around the call does not see the absorbed throw — the call evaluates
+to `unknown` instead of entering the `catch` (the engine cannot observe a native
+`catch` frame at module scope); `try` frames inside called functions are respected.
+
+**Fix:** if the call really throws on load, fix the cause. If it throws only under
+the engine, mock the dependency for analysis (`@nudo:mock` / `@nudo:mock-module`),
+and the call site will evaluate normally.
+
+Context: [L2 — entry throws](../guides/check.md#l2--entry-throws) · [`nudo:module-eval-aborted`](#nudo-module-eval-aborted)
+
 ## Engine debt / observation
 
 ### `nudo:unknown-inference` {#nudo-unknown-inference}

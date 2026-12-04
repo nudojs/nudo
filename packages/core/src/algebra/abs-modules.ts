@@ -9,6 +9,7 @@ import { unknown, abs } from "./abs.ts";
 import type { AstEnv } from "./ast-env.ts";
 import { absFunction } from "./abs-fn.ts";
 import { undefAbs } from "./hof.ts";
+import { markInjectedModuleValue } from "./diagnostics/module-init.ts";
 
 export type AbsModuleExports = {
   named: Record<string, Abs>;
@@ -98,7 +99,9 @@ export function bindImports(
     if (s.type === "ImportDefaultSpecifier") {
       // Bug 282：默认导入的绑定值走单一事实源（defaultImportBindingOf）——
       // CJS 互操作模块（env 模块）的 default = 模块对象本身（= 命名空间）。
-      env.vars.set(s.local.name, defaultImportBindingOf(mod));
+      const bound = defaultImportBindingOf(mod);
+      env.vars.set(s.local.name, bound);
+      markInjectedModuleValue(bound);
     } else if (s.type === "ImportSpecifier") {
       const imported = s.imported.type === "Identifier" ? s.imported.name : String(s.imported);
       // 自有属性读：依赖未导出 toString 等名时裸读会把 Object.prototype 方法漏进 Abs 域
@@ -115,6 +118,7 @@ export function bindImports(
             ? mod.named[imported]
             : undefined;
       env.vars.set(s.local.name, named ?? unknown);
+      if (named !== undefined) markInjectedModuleValue(named);
     } else if (s.type === "ImportNamespaceSpecifier") {
       env.vars.set(s.local.name, namespaceAbsOf(mod));
     }

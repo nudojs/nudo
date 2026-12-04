@@ -68,7 +68,10 @@
  * 回收），或由 clearLiveImportRefreshers 显式清（会话缓存全清时）。
  *
  * 叶子模块（无依赖）：run.ts（登记）与 call.ts / run.ts（触发）共用，避免环。
+ * （2026-12-04 批 3：只新增对 diagnostics/module-init 的标记面依赖——模块导出
+ * 值在读取漏斗上标身份，供模块初始化期跨模块抛出的环境相关判定。）
  */
+import { markInjectedModuleValue } from "../diagnostics/module-init.ts";
 
 /** 一次 import 绑定读取的结果（初绑 / 刷新共用同一条读取路径）。 */
 export type ImportProbe = {
@@ -189,6 +192,9 @@ let observeDepth = 0;
 export function liveExportGetter(get: () => unknown): () => unknown {
   return () => {
     const v = get();
+    // 依赖模块提供的值：模块初始化期直调时的抛出按环境相关处理（见
+    // diagnostics/module-init.ts）。标记在读取漏斗上 ⇒ 零额外读。
+    markInjectedModuleValue(v);
     if (observed !== null) observed.push(get, v);
     return v;
   };

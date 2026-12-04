@@ -64,6 +64,11 @@ import {
 } from "./live-imports.ts";
 import { errorTypeAbs, throwPayloadOf, runWithMayThrowSession } from "./may-throw.ts";
 import { drainPromiseMicros, errorBrandAbs } from "../builtins.ts";
+import {
+  enterModuleInit,
+  exitModuleInit,
+  markInjectedModuleValue,
+} from "../diagnostics/module-init.ts";
 import { sourceHasCjsExports, sourceHasEsmSyntax, sourceIsStrict } from "../format/code-text.ts";
 import { isNudoThrow, isNudoReturn, $isForkExit, runWithLoopExits, takeLoopExits, takeThrowExits, asAbsVal, withNewTargetReset, NudoThrow } from "./runtime.ts";
 import { $call } from "./call.ts";
@@ -205,6 +210,7 @@ function readImportBinding(
       // 无自有 default 槽：互操作命名空间（live 名集，绑定后无需逐次刷新）
       // 或 unknown（absent：装载中的占位表可能回填 default）。
       const d = defaultImportBindingOf(mod);
+      markInjectedModuleValue(d);
       return { value: d, probe: undefined, raw: undefined, absent: d === unknown, fixed: true };
     }
     const o = observedRead(() => defaultImportBindingOf(mod));
@@ -215,6 +221,7 @@ function readImportBinding(
   if (o.value !== undefined) return { value: o.value, probe: o.probe, raw: o.raw, absent: false, fixed: false };
   const rec = (mod as Record<string, unknown>)[name];
   if (typeof rec === "function") {
+    markInjectedModuleValue(rec);
     return { value: rec, probe: undefined, raw: undefined, absent: false, fixed: false };
   }
   // 缺名：unknown Abs（非 JS undefined）——re-export 走 __nudoExport 时留槽。
@@ -238,6 +245,8 @@ function observedRead(read: () => unknown): ObservedRead {
   let closed = false;
   try {
     const value = read();
+    // 依赖模块提供的值：身份标记供模块初始化期跨模块抛出的环境相关判定。
+    markInjectedModuleValue(value);
     const o = endImportObserve(mark);
     closed = true;
     return { value, probe: o.probe, raw: o.raw };
@@ -1003,7 +1012,16 @@ function runTranspiledInner(
   // last-wins 覆盖语义见 class-registry.ts）
   beginClassEpoch();
   try {
-    const result = fn(...runtimeModuleArgValues(), ...hostArgs) as Record<string, unknown>;
+    // 模块初始化期标记：`$callNamed` 据此把「顶层直调依赖函数」的建模内抛按
+    // 环境相关处理（身份标记在 `bindImports` / `liveExportGetter` 读取漏斗上，
+    // 见 diagnostics/module-init.ts）。
+    let result: Record<string, unknown>;
+    enterModuleInit();
+    try {
+      result = fn(...runtimeModuleArgValues(), ...hostArgs) as Record<string, unknown>;
+    } finally {
+      exitModuleInit();
+    }
     // 私有顶层函数进**绑定表**（LSP completion / collectAbsBindingsFromGraph）：
     // 它们既不在导出面（Object.keys）也不走 $recordBinding（只记录 const/let）。
     // 只补**非枚举**名——导出面同名 re-export / CJS 合并等枚举名不重复登记

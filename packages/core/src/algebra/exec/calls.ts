@@ -37,7 +37,13 @@ import {
   pushCallLoc,
   popCallLoc,
 } from "./member-diag.ts";
-import { throwExitsMark } from "./runtime/state.ts";
+import { throwExitsMark, tryMarksAls, isNudoThrow, pushThrowExit } from "./runtime/state.ts";
+import {
+  isModuleInit,
+  isInjectedModuleValue,
+  noteModuleInitCallThrow,
+} from "../diagnostics/module-init.ts";
+import { throwAbsToKinds } from "../diagnostics/may-throw.ts";
 import { clearAllPureMemos, createPureMemo } from "./pure-memo.ts";
 import {
   createScopedSlot,
@@ -987,10 +993,33 @@ export function $callNamed(
     }
   } catch (e) {
     threw = true;
-    // 抛出载荷进 record：与 class.ts 同约定——threw 时 result 位承载抛出 Abs
-    //（桥 callRecordFromAbsCall 据此填 throwsAbs），不得留初值 unknown。
-    result = throwPayloadOf(e);
-    throw e;
+    // 模块初始化期（根 / 依赖模块体的顶层）**直调注入模块表的函数**抛出：
+    // 环境相关（见 ../diagnostics/module-init.ts）——被调方可能只是需要引擎没建模的
+    // 运行时环境（`describe()` 里 `runner` 尚由 runner 生命周期赋值）。吸收：
+    // 结果折 unknown、载荷进 throw 出口、记一条 warning 面；否则照常上抛。
+    // 用户 try 帧内不吸收（那是用户 catch 的路径；模块体顶层无帧 ⇒ 该守卫
+    // 只在被调方体内的 try 上生效）。
+    if (
+      isModuleInit() &&
+      isNudoThrow(e) &&
+      isInjectedModuleValue(fn) &&
+      (tryMarksAls.getStore()?.length ?? 0) === 0
+    ) {
+      const cause = throwAbsToKinds(e.absValue).join(" | ") || "Error";
+      noteModuleInitCallThrow({
+        name,
+        ...(loc ? { line: loc[0], column: loc[1] } : {}),
+        cause,
+      });
+      pushThrowExit(e.absValue);
+      result = unknown;
+      threw = false;
+    } else {
+      // 抛出载荷进 record：与 class.ts 同约定——threw 时 result 位承载抛出 Abs
+      //（桥 callRecordFromAbsCall 据此填 throwsAbs），不得留初值 unknown。
+      result = throwPayloadOf(e);
+      throw e;
+    }
   } finally {
     if (loc) popCallLoc();
     if (memoEntry && !threw) {

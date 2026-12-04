@@ -139,6 +139,15 @@ export const DIAG = {
    * （error，fail-closed）把关，用户代码的原生异常走装载期 fail-closed 通道。
    */
   moduleEvalAborted: "nudo:module-eval-aborted",
+  /**
+   * 模块初始化期**直调注入模块表的函数**抛出（环境相关）：被调方可能只是
+   * 需要引擎没建模的运行时环境（`import { suite } from "vitest"; suite("x")`
+   * → 引擎里 `runner` 尚未由 runner 生命周期赋值 ⇒ 确定 TypeError）。
+   * 引擎吸收这次抛（结果折 unknown、继续装载）并在此点名调用点，而不是把
+   * 整个模块判成「装载失败」。warning：不挡门禁——句法必抛仍是
+   * `nudo:module-throw`（error），其余中止形态是 `nudo:module-eval-aborted`。
+   */
+  topLevelCallThrows: "nudo:top-level-call-throws",
   // --- 宿主面（LSP / CLI pathErrors 信封） ---
   internal: "nudo:internal",
   /**
@@ -193,6 +202,9 @@ export const CHECK_FACE_DIAG_CODES: readonly DiagCode[] = [
   // 顶层求值被抛出中止的成因（warning）：全文件签名降 unknown 的「为什么」——
   // check / agent 面不得吞掉
   DIAG.moduleEvalAborted,
+  // 模块初始化期直调依赖函数抛出的调用点（warning）：吸收后仍要让读者看到
+  // 「哪一行、什么载荷」（vitest 类测试文件的 `describe()`/`suite()`）
+  DIAG.topLevelCallThrows,
   // env 家族（Bug 1038）
   DIAG.envHarvestConflict,
   // 能力档（BUG-026）：strict 档下被拒的宿主全局 / 内置模块是 unknown 的**成因**。

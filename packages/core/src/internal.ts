@@ -180,6 +180,10 @@ export {
   type EvalFallbackStats, getEvalFallbackStats, resetEvalFallbackStats
 } from "./algebra/exec/run.ts";
 export {
+  type ModuleInitCallThrow,
+  setModuleInitThrowCollector,
+} from "./algebra/diagnostics/module-init.ts";
+export {
   type EvalMemberDiag, OBJECT_PROTO_NAMES, anyMemberResult,
   definitelyUncallableMember, getAbsOrigin, isEvalMissingSlotEnabled,
   isNullishAbs, noteAnyMemberMayThrow, noteMemberDispatchMiss,
