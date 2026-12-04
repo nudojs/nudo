@@ -26,7 +26,7 @@
 | Phase 0 · 构造 × 面矩阵 | `scripts/face-matrix.ts`（42 个构造 × 4 面：`check` 签名 / dts 文本 / 产物自编译 / 消费方编译；`expectDts` 取自 tsc `--declaration` oracle）+ `docs/reports/face-matrix-baseline.json` 迁移棘轮 + `pnpm run face:matrix` 进 CI（`ts_changed` 时）。新增失败即红；基线缩小需显式 `--update`。 | 已交付 |
 | Phase 1 · 注解 AST（语法 → Abs 单点） | 节点折叠是所有类型注解输入的**唯一映射**：源码 AST 注解直接折叠；文本型输入（外部契约文本 / dts 注解原文 / 导入类型表 / 值类型表）先解析成类型节点再走同一个折叠器（正则文本解析器已删；文本 / 节点 parity 钉「文本入口 ≡ 节点入口」）。展开有界（深度 32 / 递归 8 层 / 单声明 128 节点 / 单次映射 32768 节点），截断处是显式 `any` 并以 `nudo:type-expansion-truncated`（info）上屏。`TSType` 种类穷尽（`never` 编译门，未支持种类返回 `undefined`）；一个同文件注解环境工厂 + 一个导入类型扫描器。 | 已交付；**残余 §2.1** |
 | Phase 2 · 公共类型决议 | 返回位：有声明注解即发布声明（与 tsc `--declaration` 同答案）；不可解析的类型名落 `nudo:dropped-type-annotation` 台账并回落观测；声明与观测冲突只落信息性 `nudo:return-annotation-mismatch`，不改发布类型；dts 与 guard / standard / zod 共用同一判据；删除 `declarationMorePrecise` 白名单与 `declaredWins`。 | 已交付 |
-| Phase 3 · 单一模块/成员面 | `SemanticIndex` 是入口面与符号面的单一事实源：`entries`（名字）与 `entryInfos`（节点 / 语句 / 13 种入口形态 + 结构化 `exported`），另有声明序 / 作用域链 / 出现位 / 导出说明符。check 入口表、service 分析面的函数普查、CJS 对象导出成员派发、dts 导出槽 / 类成员 / namespace 成员、LSP 模块符号表（定义 / 引用 / 文档符号）均只读索引事实。旧普查 `listTopFunctions` / `listClassEntryNames`、形态标签表 `SUPPLEMENTARY_ENTRY_FORMS` 与 LSP 自带的作用域遍历已删。 | 已交付；**残余 §2.3** |
+| Phase 3 · 单一模块/成员面 | `SemanticIndex` 是入口面与符号面的单一事实源：`entries`（名字）与 `entryInfos`（节点 / 语句 / 13 种入口形态 + 结构化 `exported`），另有声明序 / 作用域链 / 出现位 / 导出说明符。check 入口表、service 分析面的函数普查、CJS 对象导出成员派发、dts 导出槽 / 类成员 / namespace 成员、LSP 模块符号表（定义 / 引用 / 文档符号）均只读索引事实。旧普查 `listTopFunctions` / `listClassEntryNames`、形态标签表 `SUPPLEMENTARY_ENTRY_FORMS` 与 LSP 自带的作用域遍历已删。 | 已交付（原 §2.3 残余已全部关闭，见 §2.5） |
 | Phase 4 · 门禁（防复发） | `face:matrix` + `lint:hygiene` 孪生规则（第二份类型解析 / 说明符扫描 / 键在场谓词 / 类型渲染 / 注解环境拼装 / 导入类型扫描即红）+ fs-input 清单；迁移期开关、影子双读与缓存键的 `face=` 维度全部删除。 | 已交付 |
 
 ## 2. 未闭环
@@ -545,7 +545,10 @@ C2 的收益是根除「未来新增的按值遍历器」这一类漏网点（Bu
   **残余（仍 unsound，记录在案）**：①别名被调（`const g = set; g()`）；②成员
   被调（`o.set()` 的闭包写；`isStatefulMethodName` 只覆盖已知 mutator）；③被
   调用方作用域**遮蔽**的同名外层绑定（发射端只能按源名快照，那是另一个绑定
-  ⇒ 写仍不可见；快照本身是无害空操作）。测试：`fork-join-bindings.test.ts`
+  ⇒ 写仍不可见；快照本身是无害空操作）。复现形态（2026-12-04）：遮蔽声明在**fork
+  语句所在作用域**——`let n = 0; function set() { n = 5 } { let n = 0; if (x) set(); }
+  return n` → `5`（原生 `5 | 0`）；遮蔽声明在臂内（`if (x) { let n = 0; set(); }`）时
+  快照按 fork 语句作用域取名，不受影响（`5 | 0`）。①②同日复测仍 `5`。测试：`fork-join-bindings.test.ts`
   「fork 臂内被调命名函数的写」（8 条）+ 差分语料 182 条。
 - **运行时副作用兜底**：同一批里 `runTranspiled` 的模块装载效果隔离已覆盖
   「装载期被调函数写」的收集域面（见 §2.5）。
@@ -567,7 +570,14 @@ C2 的收益是根除「未来新增的按值遍历器」这一类漏网点（Bu
   `markInterrupted` 整体宽化到域顶（sound、偏宽）；更精确需要「宽化后再跑一轮观测」，
   暂不做。
 - **`$set` / `$invoke` 等其余 sum 分派点**：`$get` / `$call` 已同口径（`evalSumMembers`）；
-  其余按同一判据复核（当前用例未见错误精确）。
+  其余**未统一，已复现 unsound**（2026-12-04，入口 case + 抽象条件 `let o; if (x) o = {…}`，
+  原生对照 truthy / falsy 两臂）：
+  - `$set`：`o.a = 2; return o` → `{ a: 1 } | undefined`（原生 `{a: 2}` / 抛 TypeError ⇒
+    **成员写丢失** + nullish 成员的抛未记）；`o.a = 2; return o.a` → `1 throws TypeError`
+    （原生 `2`）。
+  - `$invoke`：`return o.m()` → `1`（原生 falsy 臂抛 TypeError ⇒ **漏报**；同形态的 `$get`
+    `return o.a` 报 `1 throws TypeError`）。
+  - 待修：按 `evalSumMembers` 同口径（成员抛 = throw 出口、值只 join 未抛成员）统一。
 
 ## 3. 验证配方
 
