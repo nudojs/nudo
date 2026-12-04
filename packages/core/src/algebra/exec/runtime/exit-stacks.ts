@@ -20,6 +20,7 @@ import {
   popMayThrowFrame,
 } from "../../diagnostics/may-throw.ts";
 import type { MayThrowEffect } from "../../diagnostics/may-throw.ts";
+import { absKey } from "../../key/abs-key.ts";
 
 // 退出栈（ALS）+ $try*
 export const loopExitsAls = new AsyncLocalStorage<Abs[]>();
@@ -49,8 +50,42 @@ export function pushLoopExit(v: Abs): void {
   loopExitsAls.getStore()?.push(v);
 }
 
+/** 抛出载荷的结构键缓存：同一 Abs 对象只算一次（WeakMap，随对象回收）。 */
+const throwExitKeyCache = new WeakMap<Abs, string>();
+function throwExitKeyOf(v: Abs): string {
+  let k = throwExitKeyCache.get(v);
+  if (k === undefined) {
+    k = absKey(v);
+    throwExitKeyCache.set(v, k);
+  }
+  return k;
+}
+
+/**
+ * throw 出口是「这个作用域可能抛出的值的**集合**」——同一载荷在合并时本来就去重
+ * （makeSum 按结构键）。逐轮循环里对同一 nullish 联合成员的写 / 调用每轮都推一个
+ * TypeError（`@changesets/cli` 的 `git-tag.mjs` 冷分析 35 s：延展到 1024 轮 ⇒
+ * 数千个相同载荷，函数边界 `joinThrowExits` 逐个 pairwise `joinAbs`，80% 在去重键
+ * 计算）⇒ 入栈前在**当前 try 窗口**内判重。
+ *
+ * 只看当前最内层 try 的窗口（下标 ≥ mark）：窗口之前的条目属于外层 try / 函数
+ * 边界，后面的 `try` 必须能在自己的窗口里看到这个抛（`$tryTakeSince(mark)` 按
+ * 下标取），跨窗口判重会让它漏掉 catch 路径。
+ */
 export function pushThrowExit(v: Abs): void {
-  throwExitsAls.getStore()?.push(v);
+  const store = throwExitsAls.getStore();
+  if (!store) return;
+  const mark = $tryCurrentMark();
+  if (store.length > mark) {
+    let kv: string | undefined;
+    for (let i = mark; i < store.length; i++) {
+      const e = store[i]!;
+      if (e === v) return;
+      kv ??= throwExitKeyOf(v);
+      if (throwExitKeyOf(e) === kv) return;
+    }
+  }
+  store.push(v);
 }
 
 /** transpile 生成代码用：`$pushLoopExit` */

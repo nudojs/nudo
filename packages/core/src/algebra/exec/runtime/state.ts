@@ -192,6 +192,18 @@ export function throwStrictWrite(): never {
   throw new NudoThrow(errorTypeAbs("TypeError"));
 }
 
+/**
+ * null / undefined 目标的属性写、下标写、删除：原生**不分严格模式**一律
+ * TypeError（`o.a = 1` / `o[k] = 1` / `delete o.a`，o 为 nullish——sloppy 同抛；
+ * 实测 node：非严格函数体里 `let o; o.a = 1` / `delete o.a` 均抛）。与
+ * throwStrictWrite 分开：后者是「不可变目标」的写（frozen / sealed /
+ * getter-only / writable:false），sloppy 才静默失败。nullish 走它会在 sloppy
+ * 源下抛 NudoSilentWrite ⇒ 确定抛被吞成静默。
+ */
+export function throwNullishWrite(): never {
+  throw new NudoThrow(errorTypeAbs("TypeError"));
+}
+
 /** const 绑定再赋值（Assignment to constant variable）→ hard TypeError */
 export function $throwConstAssign(): never {
   throw new NudoThrow(errorTypeAbs("TypeError"));

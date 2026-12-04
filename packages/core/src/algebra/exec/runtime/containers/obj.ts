@@ -49,6 +49,7 @@ import {
 import { TYPED_ARRAY_ELEMENT } from "../../../builtins/shared.ts";
 import { typedArrayEnumKeyView } from "../../../builtins/object/enum-entries.ts";
 import { errorTypeAbs, recordMayThrow } from "../../may-throw.ts";
+import { evalSumMembers } from "../sum-parts.ts";
 import { getEvalClass, classInstanceInnerOf, carryClassSpec } from "../../class-registry.ts";
 import { classNameOfValue, markClassValue } from "../../../class-mark.ts";
 import { carryFnImpl } from "../../../abs-fn.ts";
@@ -596,10 +597,11 @@ export function $spread(a: Abs, b: Abs): Abs {
  *  TypeError（"Cannot destructure 'null' as it is null"）。rest-only 模式
  *  （`const {...r} = X`）此前只发 $objRest 不发 $get，接收者从不校验。
  *  - nullish 字面量 → hard NudoThrow（tier 1；键路径经 $get 同口径）
- *  - any / sum 含 nullish 或 any 臂 → may TypeError（tier 2；值域投影不变）
+ *  - any → may TypeError（tier 2；值域投影不变）
  *  - 非 nullish prim（含字符串/number/symbol/bigint）→ 原生 ToObject 装箱，
  *    CopyDataProperties 全量（node 实测 `const {...r} = "ab"` → {"0":"a","1":"b"}）
- *  unknown 是引擎 fail-closed 令牌，不记（与 $call 同口径，避免 L2 假报）。 */
+ *  unknown 是引擎 fail-closed 令牌，不记（与 $call 同口径，避免 L2 假报）。
+ *  sum 由 `$objRest` 的 sum 分支逐成员派发（每成员的守卫即本函数），不到这里。 */
 function objRestGuard(o: Abs): void {
   const arm = (x: Abs): "nullish" | "may" | "total" => {
     if (isNullishAbs(x)) return "nullish";
@@ -607,20 +609,6 @@ function objRestGuard(o: Abs): void {
     if (k === "any") return "may";
     return "total";
   };
-  if (o.shape.k === "sum") {
-    let may = false;
-    for (const m of o.shape.members) {
-      const a = arm(m);
-      if (a === "nullish" || a === "may") may = true;
-    }
-    if (may) {
-      recordMayThrow({
-        kind: "TypeError",
-        cause: "object rest destructuring of possibly nullish receiver",
-      });
-    }
-    return;
-  }
   const a = arm(o);
   if (a === "nullish") throw new NudoThrow(errorTypeAbs("TypeError"));
   if (a === "may") {
@@ -638,12 +626,16 @@ function objRestGuard(o: Abs): void {
  */
 export function $objRest(o: Abs, keys: Array<string | Abs>): Abs {
   o = asAbsVal(o);
-  objRestGuard(o);
   if (o.shape.k === "sum") {
-    // DEC-006：空 sum 成员 join 无单位元——不得裸 reduce
-    const parts = o.shape.members.map((m) => $objRest(m, keys));
-    return parts.length ? parts.reduce((a, b) => joinAbs(a, b)) : unknown;
+    // sum 接收者（替代路径的并）：成员逐一解构 rest 后 join。成员解构的抛
+    // （nullish 成员原生 TypeError："Cannot destructure 'undefined'"）是
+    // **throw 出口**——try/catch 可吸收、函数边界并入 throws；值只 join 未抛
+    // 成员；全成员都抛 ⇒ 确定抛（口径同 evalSumMembers）。此前 sum 先过
+    // 聚合守卫（只记软 may-throw）再逐成员直调：nullish 成员的硬抛冒泡出
+    // `$objRest` ⇒ 另一臂的 rest 值整个丢失。
+    return evalSumMembers(o.shape.members, (m) => $objRest(m, keys));
   }
+  objRestGuard(o);
   if (!isObj(o)) {
     // any 解构 rest：无约束对象面（open），不是 unknown
     if (o.shape.k === "any") {

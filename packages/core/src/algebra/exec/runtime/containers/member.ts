@@ -142,7 +142,7 @@ import { errorTypeAbs, recordMayThrow } from "../../may-throw.ts";
 import { getEvalClass, lookupClassValue, fnProtoOf, classSpecOfAbs, carryClassSpec, type EvalClassSpec } from "../../class-registry.ts";
 import { classNameOfValue, markClassValue } from "../../../class-mark.ts";
 import { markFreshInstance, freshInstanceIdOf } from "../../../key/instance-id.ts";
-import { NudoThrow, undef, isOobUndef, throwStrictWrite, NudoSilentWrite, clearStaleTermPred, asAbsVal, $lit, noBody, enforceProxyGetInvariant, hostFnKindOf } from "../state.ts";
+import { NudoThrow, undef, isOobUndef, throwStrictWrite, throwNullishWrite, NudoSilentWrite, clearStaleTermPred, asAbsVal, $lit, noBody, enforceProxyGetInvariant, hostFnKindOf } from "../state.ts";
 import { markDomainShared } from "../../../len-sharing.ts";
 import "../ops.ts";
 import { symbolAbsForSlotKey, hostSymbolForSlotKey } from "../symbol-key.ts";
@@ -154,7 +154,7 @@ import { protoChainSetVerdict } from "../proto-set.ts";
 import { lengthToNumber } from "../array-length.ts";
 import { lookupObjAccessor } from "../../../accessors.ts";
 import { $call } from "../../call.ts";
-import { evalSumMembers } from "../sum-parts.ts";
+import { evalSumMembers, evalSumMembersInPlace } from "../sum-parts.ts";
 import { privateNameGuard, $setProto } from "./obj.ts";
 import { widenTupleToArr } from "./arr-make.ts";
 import { $len } from "./arr-index.ts";
@@ -2111,9 +2111,22 @@ function $setInner(
       return setFnMember(ctx) ?? setNonObjMember(ctx);
     case "obj":
       return setObjMember(ctx);
+    case "sum":
+      return setSumMember(ctx);
     default:
       return setNonObjMember(ctx);
   }
+}
+
+/** sum 形状写：成员逐一写后 join。sum = 替代路径的并——成员写抛（nullish /
+ *  prim 成员的严格写 TypeError）是 **throw 出口**（try/catch 可吸收、函数边界
+ *  并入 throws），值只 join 未抛成员；全成员都抛 ⇒ 确定抛。写仍就地落在成员
+ *  容器上（别名可见），口径与 `$get` / `$call` 的 sum 分派一致（evalSumMembers）。
+ *  此前 sum 落 setNonObjMember：写被整段丢弃（`o.a = 2` 后仍读到旧槽），
+ *  nullish 成员也不抛 ⇒ 两条路径全错。 */
+function setSumMember({ o, key, value, opts }: SetCtx): Abs {
+  // 就地操作：成员写落回成员容器，原联合原样返回（不重算去重键）
+  return evalSumMembersInPlace(o, (m) => $set(m, key, value, opts));
 }
 
 /** 宿主值写面的处置结果：hit=false = 本处理器不接管（继续形状分派）。
@@ -2510,15 +2523,19 @@ function setFnMember({ o, key, value }: SetCtx): Abs | undefined {
   return undefined;
 }
 
-/** 非 obj 形状写：prim/nullish 硬抛、any/unknown 软诊断、tuple expando、sum 软抛。 */
+/** 非 obj 形状写：prim/nullish 硬抛、any/unknown 软诊断、tuple expando 降 arr。
+ *  sum 由 $setInner 的 `case "sum"` 先行分派（setSumMember），不到本处理器。 */
 function setNonObjMember({ o, key, value }: SetCtx): Abs {
   if (!isObj(o)) {
     // strict/ESM 写语义：确定非对象目标原生 TypeError（硬抛，catch 可吸收）。
     // 此前一律 `return $obj({...})` 伪造对象——prim/空值静默成功（L2 漏报）、
     // 数组目标被整体替换为对象（最坏假精确）。
     const sk = o.shape.k;
-    // nullish 字面量（$lit(null/undefined) 是 unknown+lit term）与 prim：原生必抛
-    if (sk === "prim" || sk === "never" || isNullishAbs(o)) throwStrictWrite();
+    // nullish 字面量（$lit(null/undefined) 是 unknown+lit term）：原生**不分严格
+    // 模式**一律 TypeError（sloppy 的 `o.a = 1` 同抛）⇒ 硬抛；prim / never 才是
+    // 严格模式相关的写（sloppy 静默失败）。
+    if (isNullishAbs(o)) throwNullishWrite();
+    if (sk === "prim" || sk === "never") throwStrictWrite();
     // any：可能成功（对象）也可能 TypeError——软 may-throw，目标不变
     if (sk === "any") {
       noteAnyMemberMayThrow(o, key, "property");
@@ -2541,15 +2558,6 @@ function setNonObjMember({ o, key, value }: SetCtx): Abs {
     if (sk === "arr") {
       setArrayExpando(o, key, asAbsVal(value));
       return o;
-    }
-    // sum：成员含确定非对象 → 写可能 TypeError（软）；否则写成功但无槽位模型
-    if (sk === "sum" && o.shape.members.some((m) => m.shape.k === "prim" || m.shape.k === "never")) {
-      recordMayThrow({
-        kind: "TypeError",
-        cause: `property '${key}' write on sum (non-object member)`,
-        recv: "sum",
-        name: key,
-      });
     }
     return o;
   }

@@ -183,6 +183,132 @@ export function f(c) { const g = c ? a1 : a2; return g(1); }`,
     expect(formatAbs(all.throws)).toContain("RangeError");
     expect(formatAbs(all.throws)).toContain("TypeError");
   });
+
+  it("成员写：对象臂就地写成功、nullish 臂严格写 TypeError —— 值取写后的成员，写落共享容器", () => {
+    // 原生：truthy 臂 o.a = 2 → { a: 2 }；falsy 臂 undefined.a = 2 → TypeError。
+    const src = `export function f(c) { let o; if (c) o = { a: 1 }; o.a = 2; return o; }`;
+    const r = runF(src, [anyAbs as never]);
+    expect(r.result.shape.k).toBe("obj");
+    expect(formatAbs(r.result)).toContain("2");
+    expect(formatAbs(r.result)).not.toContain("undefined");
+    expect(formatAbs(r.throws)).toContain("TypeError");
+    // 写后的读：同一 sum 分支写进成员容器 ⇒ 读到新值（此前写被整段丢弃）
+    const read = runF(
+      `export function f(c) { let o; if (c) o = { a: 1 }; o.a = 2; return o.a; }`,
+      [anyAbs as never],
+    );
+    expect(litValue(read.result)).toEqual({ ok: true, value: 2 });
+    expect(formatAbs(read.throws)).toContain("TypeError");
+    // 负控制：非 nullish 的 union 成员写不记 throws，别名读回新值
+    const alias = runF(
+      `export function f(c) { const o = c ? { a: 1 } : { a: 9 }; const p = o; o.a = 2; return p.a; }`,
+      [anyAbs as never],
+    );
+    expect(litValue(alias.result)).toEqual({ ok: true, value: 2 });
+    expect(formatAbs(alias.throws)).toContain("never");
+  });
+
+  it("成员方法调用：nullish 臂的方法读定抛 TypeError（throw 出口，另一臂照常返回）", () => {
+    // 原生：truthy 臂 o.m() → 1；falsy 臂 undefined.m() → TypeError。
+    const r = runF(
+      `export function f(c) { let o; if (c) o = { m() { return 1 } }; return o.m(); }`,
+      [anyAbs as never],
+    );
+    expect(litValue(r.result)).toEqual({ ok: true, value: 1 });
+    expect(formatAbs(r.throws)).toContain("TypeError");
+  });
+
+  it("成员方法调用：联合被外层 fork 的快照复制后仍按臂合并处理（嵌套 fork 不退化）", () => {
+    // 原生：c 真 ∧ d 真 → o.m() → 1；c 假 ∧ d 真 → undefined.m() → TypeError；d 假 → 0。
+    // `o = o` 是为了把 o 放进外层 fork 的快照集：臂入口会把 o 回滚成 $copy 副本，
+    // 后面的 o.m() 作用在**副本**上——臂合并标必须随副本迁移，否则 nullish 臂的抛丢失。
+    const r = runF(
+      `export function f(c, d) { let o; if (c) o = { m() { return 1 } }; let r = 0; if (d) { o = o; r = o.m(); } return r; }`,
+      [anyAbs as never, anyAbs as never],
+    );
+    expect(formatAbs(r.result)).toContain("1");
+    expect(formatAbs(r.result)).toContain("0");
+    expect(formatAbs(r.throws)).toContain("TypeError");
+  });
+
+  it("全成员都写 nullish ⇒ 确定抛：result=never，throws 为载荷 join", () => {
+    const r = runF(
+      `export function f(c) { let o; if (c) o = null; else o = undefined; o.a = 2; return o; }`,
+      [anyAbs as never],
+    );
+    expect(r.result.shape.k).toBe("never");
+    expect(formatAbs(r.throws)).toContain("TypeError");
+  });
+
+  it("try/catch 吸收成员写 / 成员调用的抛：catch 分支与正常臂都保留，throws 折 never", () => {
+    const write = runF(
+      `export function f(c) { let o; if (c) o = { a: 1 }; try { o.a = 2; return o.a; } catch { return -1; } }`,
+      [anyAbs as never],
+    );
+    expect(formatAbs(write.result)).toContain("-1");
+    expect(formatAbs(write.result)).toContain("2");
+    expect(formatAbs(write.throws)).toContain("never");
+    const call = runF(
+      `export function f(c) { let o; if (c) o = { m() { return 1 } }; try { return o.m(); } catch { return -1; } }`,
+      [anyAbs as never],
+    );
+    expect(formatAbs(call.result)).toContain("-1");
+    expect(litValue(call.result)).toEqual({ ok: false });
+    expect(formatAbs(call.throws)).toContain("never");
+  });
+
+  it("delete：nullish 臂的删除走严格写（TypeError 出口），另一臂得到删键后的容器", () => {
+    // 原生：truthy 臂 delete { a: 1 }.a → {}；falsy 臂 delete undefined.a → TypeError。
+    const r = runF(
+      `export function f(c) { let o; if (c) o = { a: 1 }; delete o.a; return o; }`,
+      [anyAbs as never],
+    );
+    expect(r.result.shape.k).toBe("obj");
+    expect(formatAbs(r.result)).not.toContain("a: 1");
+    expect(formatAbs(r.throws)).toContain("TypeError");
+  });
+
+  it("下标写：对象臂落计算键、nullish 臂严格写 TypeError（此前整条写被丢弃）", () => {
+    const r = runF(
+      `export function f(c) { let o; if (c) o = { a: 1 }; o[0] = 2; return o; }`,
+      [anyAbs as never],
+    );
+    expect(formatAbs(r.result)).toContain("2");
+    expect(formatAbs(r.result)).toContain("a: 1");
+    expect(formatAbs(r.throws)).toContain("TypeError");
+  });
+
+  it("in：prim 成员的硬抛是出口（boolean 值保留），nullish 成员仍只记 may-throw", () => {
+    // 原生：truthy 臂 "a" in { a: 1 } → true；falsy 臂 "a" in 5 → TypeError。
+    const prim = runF(
+      `export function f(c) { let o; if (c) o = { a: 1 }; else o = 5; return "a" in o; }`,
+      [anyAbs as never],
+    );
+    expect(litValue(prim.result)).toEqual({ ok: true, value: true });
+    expect(formatAbs(prim.throws)).toContain("TypeError");
+    // 负控制：nullish 成员按「守卫分支只走非空侧」折 boolean + 软 may-throw
+    const nullish = runF(
+      `export function f(c) { let o; if (c) o = { a: 1 }; return "a" in o; }`,
+      [anyAbs as never],
+    );
+    expect(formatAbs(nullish.result)).toContain("boolean");
+    expect(formatAbs(nullish.throws)).toContain("never");
+  });
+
+  it("length / 对象 rest：nullish 成员的抛是出口，另一臂的长度 / rest 值不再丢失", () => {
+    const len = runF(
+      `export function f(c) { let o; if (c) o = { a: 1 }; return o.length; }`,
+      [anyAbs as never],
+    );
+    expect(litValue(len.result)).toEqual({ ok: true, value: undefined });
+    expect(formatAbs(len.throws)).toContain("TypeError");
+    const rest = runF(
+      `export function f(c) { let o; if (c) o = { a: 1 }; const { a, ...r } = o; return r; }`,
+      [anyAbs as never],
+    );
+    expect(formatAbs(rest.result)).not.toContain("undefined");
+    expect(formatAbs(rest.throws)).toContain("TypeError");
+  });
 });
 
 /**

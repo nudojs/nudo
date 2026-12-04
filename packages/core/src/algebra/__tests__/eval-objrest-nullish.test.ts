@@ -65,13 +65,15 @@ describe("object-rest receiver validation", () => {
     expect(r.value).toBe("{  }");
   });
 
-  it("sum 含 nullish 臂 → may TypeError（守卫分支只读非空侧）", () => {
+  it("sum 含 nullish 臂 → nullish 成员的抛是出口：throws 记 TypeError，另一臂的 rest 值保留", () => {
     const r = evalSrc(
       `export function s(c) { const v = c ? null : { a: 1 }; const {...r} = v; return r; }`,
       "s",
       [anyAbs],
     );
-    expect(r.effects).toContain("TypeError");
+    // 原生：null 臂 ToObject(null) → TypeError；另一臂 rest = { a: 1 }。
+    expect(r.throws).toContain("TypeError");
+    expect(r.value).toBe("{ a: 1 }");
   });
 
   it("控制：非 nullish prim 接收者原生全量（ToObject 装箱）", () => {

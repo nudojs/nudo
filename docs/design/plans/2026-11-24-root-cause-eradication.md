@@ -569,15 +569,52 @@ C2 的收益是根除「未来新增的按值遍历器」这一类漏网点（Bu
 - **预算截断只宽化已观测到增长的槽位**：窗口之后才开始变化的槽位靠
   `markInterrupted` 整体宽化到域顶（sound、偏宽）；更精确需要「宽化后再跑一轮观测」，
   暂不做。
-- **`$set` / `$invoke` 等其余 sum 分派点**：`$get` / `$call` 已同口径（`evalSumMembers`）；
-  其余**未统一，已复现 unsound**（2026-12-04，入口 case + 抽象条件 `let o; if (x) o = {…}`，
-  原生对照 truthy / falsy 两臂）：
-  - `$set`：`o.a = 2; return o` → `{ a: 1 } | undefined`（原生 `{a: 2}` / 抛 TypeError ⇒
-    **成员写丢失** + nullish 成员的抛未记）；`o.a = 2; return o.a` → `1 throws TypeError`
-    （原生 `2`）。
-  - `$invoke`：`return o.m()` → `1`（原生 falsy 臂抛 TypeError ⇒ **漏报**；同形态的 `$get`
-    `return o.a` 报 `1 throws TypeError`）。
-  - 待修：按 `evalSumMembers` 同口径（成员抛 = throw 出口、值只 join 未抛成员）统一。
+- **`$set` / `$invoke` 等其余 sum 分派点**——**已修（2026-12-04 批 4）**：全部套
+  `evalSumMembers` 同一判据（成员抛 = throw 出口、值只 join 未抛成员、全抛才再抛
+  join）；`exec/runtime/sum-parts.ts` 补 `collectSumMembers` / `settleSumMembers`
+  （`$len` 要按成员附带「有没有 length」的事实，其余直接 `evalSumMembers`）。
+  改动站点：`$set`（`$setInner` 新增 `case "sum"` → 逐成员写；nullish 成员走新增的
+  `throwNullishWrite`——原生**不分严格模式**一律 TypeError，此前走 `throwStrictWrite`
+  ⇒ sloppy（CJS）源下确定抛被 `NudoSilentWrite` 吞成静默；prim 成员仍走
+  `throwStrictWrite`；写不再整段丢弃）、`$idxSet`（此前**无** sum 分支、写静默丢弃；
+  nullish 同改 `throwNullishWrite`，越界合成的 undefined 仍先行放行）、`$invoke`
+  的 union 分派（`$join` 臂合并产物打 `ARM_UNION_MARK`：其 nullish
+  成员是**实际执行路径**上的值 ⇒ 硬抛进出口；标记只写在**含 nullish 成员**的联合上
+  （`setPropFlags` 每次克隆整张 flags Map，`$join` 是 fork / 循环出口 join 的热点），
+  `copyWithMemo` 经 `migrateInvariants` 把标记带进副本（嵌套 fork 不退化）；
+  类型层可选性派生的 undefined 臂
+  （optional 槽 / 正则捕获组）保持 issue #136 的「不建模」，`optional-param-entry-domain`
+  与 `check-entry-may-throw-fp` 全绿）、`$del`（序言对 nullish 目标硬抛——与 `$delRes`
+  序言同口径；此前静默 no-op，
+  其余成员的硬抛冒泡中断写回通道）、`$in` / `$delRes` 的 `mapSumReceiver`（prim 成员的
+  硬抛不再中止兄弟成员）、`$len`、`$objRest`（聚合软守卫改为逐成员派发）。
+  **未改**（非「成员抛 vs 值」分派）：`narrow.ts` / `loop-widen.ts` / `iterability.ts`
+  （谓词 / 宽化）、`copyWithMemo`（纯结构拷贝）、`$forInKeys`（原生 for-in 对 nullish
+  是 no-op，成员不会抛）、`$idx` 的 sum 分支（nullish 臂按 Bug 219 / #98 约定只记软
+  may-throw + 值透传，无硬抛可冒泡）、`$arrRest`（成员求值不抛；`[...nullish]` 的
+  TypeError 来自迭代守卫）。复现三条（入口 case + `if (x)`）现为：`o.a = 2; return o`
+  → `{ a: 2 } throws TypeError`；`… return o.a` → `2 throws TypeError`；`return o.m()`
+  → `1 throws TypeError`。测试：`eval-fallback.test.ts`「sum 成员路径上的抛出：出口而非
+  中止」新增 9 条（成员写 / 成员调用 / 嵌套 fork 下臂合并标随副本迁移 / 全成员写 nullish /
+  try-catch 吸收 / delete /
+  下标写 / in / length+对象 rest），3 个变异体（去掉 `case "sum"`、`collectSumMembers`
+  改回遇抛即中止、`$join` 不打臂合并标）各自杀对应用例；`eval-objrest-nullish.test.ts`
+  的「sum 含 nullish 臂」改钉新口径（throws 面 TypeError + 另一臂 rest 值保留，原钉
+  软 may-throw + 入口中止）；`algebra-host-modules.test.ts`「sloppy 源的 nullish 目标写与删」
+  2 条（非 sum 的写 / 下标写 / 删除在 sloppy 源下确定抛；sum 接收者对象臂写成功 +
+  抛进 throws 面）。**残余**：①`$arrRest` / `$idx` 的 sum 分支值域仍带
+  throwing 臂（`unknown` / 透传的 nullish 成员）——precision 而非 soundness；
+  ②try 体只有 fall-through（体内不 return）时，catch 分支里的 `return` 会吞掉正常臂
+  的后续路径（`try { o.a = 2 } catch { return -1 } return o.a` 只报 `-1`；既有 `$get`
+  同形态同限，非本批引入）；③sloppy 源对 frozen / sealed 目标的 `delete`（非 sum 的
+  `delInner` 路径）把 `NudoSilentWrite` 漏成宿主 `Error` 进 throws（原生静默返回
+  false）——既有假阳性，未修；④**性能**（2026-12-04，信封重播种后记录）：成员抛改「出口 +
+  继续」后 catch / promise 拒绝两条续行都要建模——`@changesets/cli` 冷分析
+  5.9 → 18.6 s（其余 11 个 OSS 包不变；总冷分析 24.7 → 35 s），`benchmark/oss/baseline.json`
+  已按静默 run（4 次）逐指标 max×1.10 重播种、且不收紧旧信封（`maxFpCount` 保持 0，
+  note 记原因）。
+  候选优化（未做）：throws / promise 拒绝理由的**结构增长界**（嵌套 `SuppressedError`
+  一类链在深递归里逐层包裹，实测 28 KB 结构键）、DAG 感知去重键（§2.1 同源残余）。
 
 ## 3. 验证配方
 

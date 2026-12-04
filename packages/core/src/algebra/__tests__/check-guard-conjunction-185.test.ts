@@ -183,11 +183,13 @@ describe("arr 符号下标读：界内守卫（i≥0 ∧ i<xs.length）不报假
 
   it("单守卫 i < xs.length 仍报（负下标）：原生 i=-1 ⇒ xs[-1] undefined", () => {
     // 只有上界没有 i≥0：`xs[-1]` 是 expando 键，读出 undefined ⇒ .length 定抛。
+    // 值域含界内臂的 number（i≥0 且界内时 xs[i] 是 string ⇒ .length 是 number）；
+    // 越界 / 负下标臂的抛进 throws 面，不再是「整个 .length 读恒抛」。
     const r = check(
       `export function g1(xs: string[], i: number) { if (i < xs.length) return xs[i].length; return 0; }`,
     );
     expect(l2Count(r, "g1")).toBe(1);
-    expect(sigOf(r, "g1")).toBe("0 throws TypeError");
+    expect(sigOf(r, "g1")).toBe("number | 0 throws TypeError");
   });
 
   it("守卫后 push：旧长度项作废，xs[i] 不沿用守卫事实", () => {

@@ -47,6 +47,8 @@ import {
   anyMemberResult,
 } from "../../member-diag.ts";
 import { errorTypeAbs, recordMayThrow } from "../../may-throw.ts";
+import { evalSumMembers, evalSumMembersInPlace, collectSumMembers, settleSumMembers } from "../sum-parts.ts";
+import { pushThrowExit } from "../exit-stacks.ts";
 import { getEvalClass } from "../../class-registry.ts";
 import { classNameOfValue } from "../../../class-mark.ts";
 import {
@@ -59,7 +61,7 @@ import {
   asAbsVal,
   $lit,
 } from "../state.ts";
-import { NudoSilentWrite } from "../state.ts";
+import { NudoSilentWrite, throwNullishWrite } from "../state.ts";
 import { markDomainShared, isDomainShared } from "../../../len-sharing.ts";
 import { $call } from "../../call.ts";
 import { widenTupleToArr } from "./arr-make.ts";
@@ -401,6 +403,13 @@ function $idxSetInner(a: Abs, i: Abs, value: Abs): Abs {
   if (!isAbsLike(a)) {
     return a;
   }
+  // sum 接收者（替代路径的并）：成员逐一写后 join。成员写抛（nullish / prim
+  // 成员的严格写 TypeError）是 **throw 出口**（try/catch 可吸收、函数边界
+  // 并入 throws），值只 join 未抛成员；全成员都抛 ⇒ 确定抛。此前无 sum 分支
+  // ⇒ 整条计算键写被丢弃（`o[0] = 2` 后仍读到旧容器，nullish 成员也不抛）。
+  if (a.shape.k === "sum") {
+    return evalSumMembersInPlace(a, (m) => $idxSet(m, i, value));
+  }
   // ToPropertyKey + 数值下标分流：
   // 数组写走数值 iv（1 / 1n / "1" 都是下标 1）；对象写走字符串键。
   // 不得只用 propertyKeyOf —— 那会把 1 变成 "1"，tuple 数值门失效（洞写丢失）。
@@ -516,7 +525,10 @@ function $idxSetInner(a: Abs, i: Abs, value: Abs): Abs {
   // OOB 合成 undefined 目标（抽象下标可能 miss 后的嵌套写，如 DP 表
   // `d[i][j] = v`）：越界是引擎精度产物，不据此硬抛 TypeError（issue #98）
   if (isOobUndef(a)) return a;
-  if (sk === "prim" || sk === "never" || isNullishAbs(a)) throwStrictWrite();
+  // nullish 目标：原生不分严格模式一律 TypeError（sloppy 的 `o[k] = 1` 同抛；
+  // 上方 isOobUndef 的越界合成 undefined 是引擎精度产物，已先行放行）。
+  if (isNullishAbs(a)) throwNullishWrite();
+  if (sk === "prim" || sk === "never") throwStrictWrite();
   if (sk === "any") {
     noteAnyMemberMayThrow(a, iv === undefined ? "<computed>" : String(iv), "property");
     return a;
@@ -651,9 +663,22 @@ export function $len(a: Abs, opts?: { silent?: boolean }): Abs {
     return abstractLen(a);
   }
   if (a.shape.k === "sum") {
+    // 成员逐一求长：成员的建模抛（nullish 成员的 `.length` 原生定抛 TypeError）
+    // 是 **throw 出口**——try/catch 可吸收、函数边界并入 throws；值只 join
+    // 未抛成员，全成员都抛 ⇒ 确定抛。此前直接 map，一个成员抛就冒泡出 `$len`
+    // ⇒ 另一条路径的长度值整个丢失（`n.length`（n: undefined | {a:1}）报
+    // never + TypeError，原生有一半路径读出 undefined）。
+    const members: Abs[] = [];
+    const { parts: lens, thrown } = collectSumMembers(a.shape.members, (m) => {
+      const l = $len(m, opts);
+      members.push(m); // 只登记未抛成员（与 lens 同序对齐）
+      return l;
+    });
+    // 空 sum / 全成员抛：收口折 unknown / 确定抛
+    if (lens.length === 0) return settleSumMembers(lens, thrown);
+    for (const t of thrown) pushThrowExit(t);
     // 全成员长度同字面量 → 折叠（fork join 后 a.length 常见场景）；
     // 否则 number（成员长度可能不同）
-    const lens = a.shape.members.map((m) => $len(m, opts));
     const lits = lens.map(litValue);
     if (
       lits.length > 0 &&
@@ -670,9 +695,9 @@ export function $len(a: Abs, opts?: { silent?: boolean }): Abs {
     // 的成员保持原值（不误并 undefined 臂 → 不制造假红）。
     const arms: Abs[] = [];
     let hasUndefArm = false;
-    for (const m of a.shape.members) {
-      const l = $len(m, opts);
-      if (memberHasNoLength(m)) {
+    for (let i = 0; i < lens.length; i++) {
+      const l = lens[i]!;
+      if (memberHasNoLength(members[i]!)) {
         arms.push(undef()); // 原生：成员没有 length 属性 → 读出 undefined
         hasUndefArm = true;
         continue;

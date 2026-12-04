@@ -1680,7 +1680,9 @@ function joinLoopExits(normal: Abs): Abs {
 function joinThrowExits(base: Abs | undefined): Abs {
   const exits = takeThrowExits();
   let t = base;
-  for (const x of exits) t = t ? joinAbs(t, x) : x;
+  // 逐个合并共享同一份去重键缓存：每个载荷的键只算一次（出口多时不再逐轮重算）
+  const keyCache = exits.length > 1 ? new Map<Abs, string>() : undefined;
+  for (const x of exits) t = t ? joinAbs(t, x, keyCache) : x;
   return t ?? never;
 }
 

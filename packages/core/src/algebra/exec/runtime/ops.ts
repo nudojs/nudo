@@ -9,7 +9,7 @@ import {
   bitxorAbs, bitnotAbs, shlAbs, shrAbs, ushrAbs, powAbs, toNumberAbs,
   toNumericAbs, updateAddAbs, updateSubAbs,
 } from "../../surface.ts";
-import { joinAbs, isNullProtoWithoutCoercer, toPrimitiveCoercionOf } from "../../objects.ts";
+import { joinAbs, markArmUnionAbs, isNullProtoWithoutCoercer, toPrimitiveCoercionOf } from "../../objects.ts";
 import { isSymbolAbs } from "../../key/symbol-id.ts";
 import { concatString } from "../../template.ts";
 import { mayToStringThrowOperand } from "../../builtins/shared.ts";
@@ -224,7 +224,10 @@ export function $ge(a: Abs, b: Abs): Abs {
   return cmp("ge", a, b, currentExecPhi());
 }
 export function $join(a: Abs, b: Abs): Abs {
-  return joinAbs(asAbsVal(a), asAbsVal(b));
+  // 执行臂合并（fork / switch / try 的绑定 join）⇒ 打「实际路径 union」标：
+  // 其 nullish 成员是某条臂真实跑出来的值，union 派发（$invoke）据此建模
+  // 硬抛。见 objects.ts 的 ARM_UNION_MARK。
+  return markArmUnionAbs(joinAbs(asAbsVal(a), asAbsVal(b)));
 }
 
 /**

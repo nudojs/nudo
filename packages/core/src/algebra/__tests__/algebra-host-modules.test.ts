@@ -161,6 +161,40 @@ const CJS = [
 });
 
 // ---------------------------------------------------------------------------
+// sloppy 源的 nullish 目标写与删
+// ---------------------------------------------------------------------------
+describe("sloppy 源的 nullish 目标写与删：原生不分严格模式一律 TypeError", () => {
+/**
+ * `let o; o.a = 1` / `o["a"] = 1` / `delete o.a` 在**非严格**函数体里同样抛
+ * TypeError（node 实测）——与「不可变目标的写」（sloppy 静默失败，见上一组）
+ * 不同类。改前 nullish 目标也走严格写门 ⇒ sloppy 源下抛 NudoSilentWrite 被吞成
+ * 静默：确定抛漏报，sum 接收者上连对象臂的写也跟着丢。
+ */
+
+  const SLOPPY_NULLISH = [
+    `function nullishWrite() { let o; o.a = 1; return o; }`,
+    `function nullishIndexWrite() { let o; o["a"] = 1; return o; }`,
+    `function nullishDelete() { let o; delete o.a; return 1; }`,
+    `function nullishSumWrite(c) { let o; if (c) o = { a: 1 }; o.a = 2; return o; }`,
+    `module.exports = { nullishWrite, nullishIndexWrite, nullishDelete, nullishSumWrite };`,
+  ].join("\n");
+
+  it("非 sum 的 nullish 目标：写 / 下标写 / 删除都是确定抛（改前 sloppy 下静默）", () => {
+    for (const fn of ["nullishWrite", "nullishIndexWrite", "nullishDelete"]) {
+      const r = call(SLOPPY_NULLISH, fn);
+      expect(isNever(r.result), fn).toBe(true);
+      expect(throwsError(r.throws, "TypeError"), fn).toBe(true);
+    }
+  });
+
+  it("sum 接收者：对象臂就地写成功，nullish 臂的抛进 throws 面", () => {
+    const r = call(SLOPPY_NULLISH, "nullishSumWrite", [abs({ k: "any" }, undefined, undefined, "path")]);
+    expect(r.result.shape.k).toBe("obj");
+    expect(throwsError(r.throws, "TypeError")).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------
 // 函数内 const 实参不再静默跳过
 // ---------------------------------------------------------------------------
 describe("函数内 const 实参不再静默跳过", () => {

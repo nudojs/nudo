@@ -25,6 +25,7 @@ import { extStateOf, getPropFlags, isObjectProtoBrand, objectProtoBrand, protoOf
 // barrel（本分片不改 algebra/builtins.ts 的导出面）。
 import { protoBrandForSpec, protoBrandSpecOf } from "../../builtins/ctor.ts";
 import { errorTypeAbs, recordMayThrow } from "../may-throw.ts";
+import { evalSumMembers, evalSumMembersInPlace } from "./sum-parts.ts";
 import { TYPED_ARRAY_ELEMENT } from "../../builtins/shared.ts";
 import { OBJECT_PROTO_NAMES, arrayProtoMemberForKey } from "../member-diag.ts";
 import { $call } from "../call.ts";
@@ -257,14 +258,17 @@ function enforceProxyHasInvariant(proxy: Abs, key: string): void {
  * guardedPrologueEntry 工厂（containers/guarded-entry.ts，Bug 219）。
  */
 function mapSumReceiver(members: Abs[], cause: string, f: (m: Abs) => Abs): Abs {
-  const parts = members.map((m) => {
+  // 成员抛（prim 接收者的 `'a' in 5` / `delete never.x` 都是硬 NudoThrow）是
+  // **throw 出口**，不中止整个分派：try/catch 可吸收、函数边界并入 throws，
+  // 值只 join 未抛成员；全成员都抛 ⇒ 确定抛（口径同 evalSumMembers）。
+  // nullish 成员仍按 GET 口径折 may-throw + boolean（守卫分支只走非空侧）。
+  return evalSumMembers(members, (m) => {
     if (isNullishLitAbs(m)) {
       recordMayThrow({ kind: "TypeError", cause });
       return bool();
     }
     return f(m);
   });
-  return parts.length ? parts.reduce((a, b) => joinAbs(a, b)) : unknown;
 }
 
 /**
@@ -1593,13 +1597,16 @@ export const $del: (o: Abs, key: Abs) => Abs = guardedPrologueEntry(
   // `o = $del(o, k)` 重绑回原值），不得读 .shape 炸宿主
   (o) => o as Abs,
   (o, [, key]) => {
+    // nullish 目标：原生 `delete undefined.a` **不分严格模式**一律 TypeError
+    // （与 $delRes 序言同口径）——此前不判 nullish ⇒ 静默 no-op（漏报）。
+    if (isNullishLitAbs(o)) throw new NudoThrow(errorTypeAbs("TypeError"));
     if (o.shape.k === "sum") {
-      return abs(
-        { k: "sum", members: o.shape.members.map((m) => $del(m, key!)) },
-        undefined,
-        undefined,
-        "partial",
-      );
+      // sum 接收者（替代路径的并）：成员逐一删后 join。成员删的抛（nullish /
+      // prim 成员的硬 TypeError）是 **throw 出口**（try/catch 可吸收、函数边界
+      // 并入 throws），值只 join 未抛成员；全成员都抛 ⇒ 确定抛（口径同
+      // evalSumMembers）。此前成员硬抛冒泡出 `$del` ⇒ 写回通道整条中断、
+      // 另一臂的删除结果丢失。
+      return evalSumMembersInPlace(o, (m) => $del(m, key!));
     }
     return undefined;
   },

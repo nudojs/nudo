@@ -1476,3 +1476,46 @@ export function markEntryDomainAbs(o: Abs): Abs {
 export function isEntryDomainAbs(o: Abs | undefined): boolean {
   return !!o && getPropFlags(o)?.has(ENTRY_DOMAIN_MARK) === true;
 }
+
+// ---------------------------------------------------------------------------
+// 执行臂合并标记（`$join` 产物 → 「这个 union 的成员是**实际执行路径**上
+// 的值」）
+//
+// fork / switch / try 的绑定合并经 `$join` 产出 union：每个成员都是某条臂
+// 真实跑出来的值 ⇒ nullish 臂上的方法读/调用原生定抛（`let o; if (x) o =
+// { m(){} }; o.m()` 的 falsy 臂 `undefined.m` → TypeError）。这与「类型层
+// 可选性」派生的 undefined 臂（optional 槽读 `node.name` / 正则捕获组
+// `m[1]`）不同：后者的 undefined 臂是守卫事实的原料（issue #136，union
+// 派发不建模抛）。两者在 Abs 层同形，差别只在构造点 ⇒ 在 `$join` 打标。
+// ---------------------------------------------------------------------------
+
+/** 「执行臂合并」标记位（prop flags 侧表键——不进槽表，对枚举面零副作用） */
+const ARM_UNION_MARK = "@@nudoArmUnion";
+
+/** 标记 `$join` 产出的 union（成员的 nullish 臂是实际执行路径上的值）。
+ *  消费方（union 接收者的方法调用）只在 **nullish 成员**上读这个标记 ⇒ 没有
+ *  nullish 成员就不写侧表：`$join` 是 fork / 循环出口 join 的热点，
+ *  `setPropFlags` 每次克隆整张 flags Map，不能挂在每次 sum 产出上。 */
+export function markArmUnionAbs(o: Abs): Abs {
+  if (o.shape.k !== "sum") return o;
+  let hasNullish = false;
+  for (const m of o.shape.members) {
+    const t = m.term;
+    if (t?.op === "lit" && (t.value === null || t.value === undefined)) {
+      hasNullish = true;
+      break;
+    }
+  }
+  if (!hasNullish) return o;
+  setPropFlags(o, ARM_UNION_MARK, {
+    writable: false,
+    enumerable: false,
+    configurable: false,
+  });
+  return o;
+}
+
+/** 该 Abs 是否是执行臂合并产出的 union */
+export function isArmUnionAbs(o: Abs | undefined): boolean {
+  return !!o && getPropFlags(o)?.has(ARM_UNION_MARK) === true;
+}

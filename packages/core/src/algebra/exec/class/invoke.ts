@@ -18,7 +18,7 @@
  */
 import type { Abs } from "../../abs.ts";
 import { abs, unknown, litValue, strLit, isAbsLike } from "../../abs.ts";
-import { joinAbs, getSlot, propertyKeyOf, getInstanceProto, isEntryDomainAbs } from "../../objects.ts";
+import { joinAbs, getSlot, propertyKeyOf, getInstanceProto, isEntryDomainAbs, isArmUnionAbs } from "../../objects.ts";
 import { TYPED_ARRAY_CALLBACK_METHODS, builtinSuperCtorOf, brandHasProtoMember, classChainHasHole, classChainLinks, evalClassChain, isBuiltinProtoName, BUILTIN_BRAND_METHODS, ITERABLE_BRANDS, chainProtoSlotOf, findStaticClassAccessor } from "../runtime/members.ts";
 import { typedArrayElementOf } from "../../builtins/shared.ts";
 import { markDomainShared } from "../../len-sharing.ts";
@@ -60,9 +60,11 @@ import {
   NUMBER_PROTO_METHODS,
   BOOLEAN_PROTO_METHODS,
   SYMBOL_PROTO_METHODS,
+  isNullishAbs,
 } from "../member-diag.ts";
 import { errorTypeAbs, throwPayloadOf, recordMayThrow } from "../may-throw.ts";
 import { isNullishLitAbs } from "../../surface.ts";
+import { collectSumMembers, settleSumMembers } from "../runtime/sum-parts.ts";
 import { lookupObjAccessor } from "../../accessors.ts";
 import { NudoThrow, $collectionForEach } from "../runtime.ts";
 import { callAbsMethod } from "../../methods.ts";
@@ -811,7 +813,6 @@ function invokeUnionReceiver(
   const s = thisVal.shape;
   // 调用方已按 k === "sum" 分流；此处重述守卫仅为类型收窄（行为不变）。
   if (s.k !== "sum") return unknown;
-  const results: Abs[] = [];
   // 入口声明域（形参注解 / 构造器注解 / 契约域）的 nullish 臂是**调用方
   // 可达**的输入 ⇒ 未守卫的方法读原生定抛，进 L2 throws 域（BUG-208）。
   // 派生的槽读（`m[1].trim()` / `node.name.trim()`）不在此列：它们的
@@ -820,26 +821,27 @@ function invokeUnionReceiver(
   // 不记入口 may-throw」的口径。判据是构造点打的入口域标记（objects.ts
   // 的 markEntryDomainAbs），不是形状启发式——两者在 Abs 层同形。
   const declaredDomain = isEntryDomainAbs(thisVal);
-  for (const m of s.members) {
-    // nullish 成员（`number | undefined` 的 undefined 臂）：方法读定抛
-    // TypeError（原生 `undefined.toFixed`）⇒ 记 may-throw 并跳过该成员。
-    // `memberLikelyHasMethod` 对 nullish 返回 false，而下面的 prim / fn
-    // 记账只认 prim / fn 接收者 ⇒ 此前该臂的抛被整段吞掉 ⇒ 入口签名对
-    // `x?: T` / `T | undefined` 自信发布「总函数」，与同文件零参调用点的
-    // never + throws 自相矛盾（BUG-208 的值面缺口）。
-    if (declaredDomain && noteNullishMemberThrows(m, method, "method", loc)) continue;
+  // fork / switch / try 臂合并（`$join`）产出的 union：成员是**实际执行
+  // 路径**上的值 ⇒ nullish 臂的方法读原生定抛（`let o; if (x) o = {m(){}};
+  // o.m()` 的 falsy 臂 `undefined.m` → TypeError）。该抛与同族 `$get` / `$call`
+  // 的 sum 分派同口径：记 throw 出口（try/catch 可吸收、函数边界并入
+  // throws），值只 join 未抛成员；全成员都抛 ⇒ 确定抛。类型层可选性派生的
+  // undefined 臂（optional 槽 / 正则捕获组）不是执行路径，保持不建模。
+  const armUnion = isArmUnionAbs(thisVal);
+  const { parts: results, thrown } = collectSumMembers(s.members, (m) => {
+    if (declaredDomain && noteNullishMemberThrows(m, method, "method", loc)) return undefined;
+    if (armUnion && isNullishAbs(m)) throw new NudoThrow(errorTypeAbs("TypeError"));
     if (memberLikelyHasMethod(m, method)) {
-      results.push($invoke(m, method, args, loc, undefined, keyOpts));
-      continue;
+      return $invoke(m, method, args, loc, undefined, keyOpts);
     }
     // 该成员确定没有此方法 ⇒ 原生该分支抛 TypeError（记 throws 域）
     // notePrimMemberMissing 只认 prim 接收者 ⇒ fn 臂由 noteFnStaticMemberMissing 接手
     if (!notePrimMemberMissing(m, method, "method", loc)) {
       noteFnStaticMemberMissing(m, method, loc);
     }
-  }
-  if (results.length === 0) return unknown;
-  return results.reduce((a, b) => joinAbs(a, b));
+    return undefined;
+  });
+  return settleSumMembers(results, thrown);
 }
 
 /** 数组 / 元组接收者方法面（invokeArrMethod 为单一事实源） */
