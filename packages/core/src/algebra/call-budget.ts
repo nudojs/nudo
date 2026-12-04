@@ -592,7 +592,7 @@ function pureValueKeyInner(a: Abs, depth: number, ctx: PureValueCtx): string | u
         const kk = pureValueKeyOf(s.index.key, depth + 1, ctx);
         const vv = pureValueKeyOf(s.index.value, depth + 1, ctx);
         if (kk === undefined || vv === undefined) return undefined;
-        parts.push(`idx=${kk}=>${vv}`);
+        parts.push(`idx=${kk}=>${vv}${s.index.fromWrite ? ";iw" : ""}`);
       }
       // **不含 a.term**：对象的值在槽里，term 是**变量身份**（Bug 281 根因）
       return `obj{${parts.join(",")}}|${pred}|${conf}`;

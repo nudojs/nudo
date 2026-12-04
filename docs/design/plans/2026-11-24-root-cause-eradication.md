@@ -428,12 +428,37 @@ C2 的收益是根除「未来新增的按值遍历器」这一类漏网点（Bu
 
 **OOM 让开之后暴露的两条引擎缺口**（不在本计划三条边界内）
 
-- `Object.keys / values / entries` 不看索引签名槽：`Object.entries({ [k]: v })`（`k: string`）的
-  值域丢成 `unknown`（下游 `content.endsWith(…)` 假 `nudo:entry-may-throw`，即 `tscNoEmitSingle`
-  那条）——台账 BUG-468。与固定槽混写（`{ fixed: "x", [k]: v }`）时值域被固定槽的值顶替
-  （`[string, "x"][]`，错值）——BUG-468 未覆盖，**未立项**。10 行即可复现，不涉及 harvester。
-- harvested 包的类型不能作入口域：`import { type CompilerOptions } from "typescript"` ⇒
-  `nudo:annotation-unresolved` 回落 `any`（默认导入 `ts.CompilerOptions` 同）——**未立项**。
+- `Object.keys / values / entries` 不看索引签名槽——**已修（2026-12-04 批 3；台账 BUG-468）**：
+  obj 臂改为「`shape.index !== undefined` ⇒ 键集无界、永不折 exact / 字面量元组」，
+  `values` / `entries` 的元素域 = 已知固定槽值域 ∪ `index.value`（此前 `{ [k]: v }`
+  丢成 `unknown`、`{ fixed: "x", [k]: v }` 被固定槽顶替 = 错值）。固定槽仍经
+  `readProperty`（getter 恰求值一次）。写侧补齐：`$idxSet` 的抽象键臂与 `$setKey`
+  同口径写 `index.value`（`const o = {}; o[k] = v` ⇒ `Object.values(o)` 是 `v[]`）。
+  判据**不能**依赖 `keySetIncomplete`：声明域播种（`let x: Record<string, number>`）带
+  `index` 但不带该标记，只看标记会折 exact 空元组。测试：
+  `object-computed-key-keyset.test.ts`「索引签名槽…」（6 条：抽象键 / 固定槽混合 /
+  声明域播种 / getter 一次 / 无 index 对照）+「写累积的索引域：任意键读并
+  undefined；声明索引签名保持存在语义」（1 条）。**残余**：`Object.assign` 不复制
+  `src.index`；代数 spread 两侧都有 index 时只取 `over`；计算键写的 `index.key` 恒
+  `unknown`；for-in / `getOwnPropertyNames` 键面未改（保守）。
+  **性能**：写累积索引域进入对象身份键（`absKey` / `identitySuffix` / 纯值键）后，
+  `@changesets/cli` 冷分析 12.0 → 20.9–22.0 s（值域封顶 8 成员、读投影按值域身份
+  缓存之后；封顶前 35.7 s）⇒ 信封重播种 #4（24.2 s，见 `benchmark/oss/baseline.json`
+  的 note）。残余候选：索引域旁表化（不参与身份键）可再降约 8 s，代价是 copy / join
+  需要新的迁移语义。
+- harvested 包的类型不能作入口域——**已修（2026-12-04 批 3；解析面）**：名字表采集下钻
+  `declare namespace`（限定名 `X.Y` / `A.B.C`），文件级 `export = <ns>` 把目标命名空间的
+  直接成员摊平为短名；默认 / 命名空间导入按「`export =` 目标命名空间 + 成员」解析限定
+  类型名（`import tslib from "pkg"; tslib.inner.Deep` 同），局部别名与命名空间异名也成立。
+  `import { type CompilerOptions } from "typescript"` 与 `import ts from "typescript";
+  o: ts.CompilerOptions` 不再报 `nudo:annotation-unresolved`。测试：合成包夹具
+  （`declare namespace pkg {…} export = pkg`，core 4 条 + CLI 5 条）。实测真
+  `typescript.d.ts`（588,452 字符）：冷解析 + 三表采集 234 ms / heap +14.0 MB（暖 0.07 ms）；
+  `CompilerOptions` 的入口域因索引签名展开整个 TS AST 图超 32,768 节点预算 ⇒
+  `any #exact type-truncated(budget)`（既有有界展开口径，不是 unresolved）。
+  **残余**：LSP 的 `checkSource` 仍不传 `annotationEnv`（IDE 面 CLI 绿 / IDE 红）；
+  `export = A.B`（成员访问形态）不摊平；字符串名环境模块不下钻；无 `type` 修饰的
+  具名值导入（`import { Options } from "pkg"` 直接用 `o: Options`）未采集。
 
 ### 2.3 入口 / 索引
 

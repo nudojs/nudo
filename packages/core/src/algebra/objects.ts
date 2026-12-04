@@ -388,13 +388,15 @@ export function propertyKeyOf(a: Abs | undefined): string | undefined {
 export type ObjShape = {
   k: "obj";
   slots: Record<string, Slot>;
-  index?: { key: Abs; value: Abs };
+  /** `fromWrite`：索引域来自计算键**写**累积（非声明索引签名）⇒ 只有被写过
+   *  的键保证存在，任意键读要并 undefined（见 `$idxSet` / 读面）。 */
+  index?: { key: Abs; value: Abs; fromWrite?: boolean };
   open?: boolean;
 };
 
 export function objOf(
   slots: Record<string, Slot>,
-  opts?: { index?: { key: Abs; value: Abs }; open?: boolean },
+  opts?: { index?: { key: Abs; value: Abs; fromWrite?: boolean }; open?: boolean },
 ): Abs {
   const shape: ObjShape = { k: "obj", slots };
   if (opts?.index) shape.index = opts.index;
@@ -989,7 +991,7 @@ function identitySuffix(a: Abs, seen: Set<object> = new Set()): string {
           out += `|o:${k}${identitySuffix(s.slots[k]!.value, seen)}`;
         }
         if (s.index) {
-          out += `|ik:${identitySuffix(s.index.key, seen)}|iv:${identitySuffix(s.index.value, seen)}`;
+          out += `|ik:${identitySuffix(s.index.key, seen)}|iv:${identitySuffix(s.index.value, seen)}${s.index.fromWrite ? "|iw" : ""}`;
         }
         break;
       }
@@ -1518,4 +1520,28 @@ export function markArmUnionAbs(o: Abs): Abs {
 /** 该 Abs 是否是执行臂合并产出的 union */
 export function isArmUnionAbs(o: Abs | undefined): boolean {
   return !!o && getPropFlags(o)?.has(ARM_UNION_MARK) === true;
+}
+
+// ---------------------------------------------------------------------------
+// 写累积索引域（`shape.index.fromWrite`）的读投影
+// ---------------------------------------------------------------------------
+
+/** 缺失键的 Abs（prim undefined；`$get` 侧用 state 的 `undef()`，同一语义面）。 */
+const INDEX_ABSENT: Abs = abs({ k: "unknown" }, { op: "lit", value: undefined }, undefined, "exact");
+
+/** 读投影缓存（按值域 Abs 身份；joinAbs 纯函数 ⇒ memo 安全）。热路径：
+ *  同一索引域被反复读（动态键缓存对象）。 */
+const fromWriteReadCache = new WeakMap<Abs, Abs>();
+
+/**
+ * 写累积索引域（`fromWrite`）的**任意键读**投影：只有被写过的键保证存在 ⇒
+ * 读结果并 undefined。声明索引签名（`Record<K,V>` / envObj / fromEntries
+ * 声明面）不走本函数（保持「键按类型存在」语义）。
+ */
+export function fromWriteIndexReadValue(value: Abs): Abs {
+  const hit = fromWriteReadCache.get(value);
+  if (hit !== undefined) return hit;
+  const out = joinAbs(value, INDEX_ABSENT);
+  fromWriteReadCache.set(value, out);
+  return out;
 }

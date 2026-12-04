@@ -12,7 +12,12 @@
  */
 import { describe, it, expect, beforeEach } from "vitest";
 import { checkSource, resetCheckSourceMemo, pTrue } from "../index.ts";
-import { buildEntryDomain } from "../../internal.ts";
+import {
+  buildEntryDomain,
+  importedTypesForSource,
+  namedTypeNodesForSource,
+  namedTypeTextsForSource,
+} from "../../internal.ts";
 import { formalParamsFromNodes } from "../format/param-surface.ts";
 import { formatShape } from "../format/format.ts";
 import { parseSource } from "../parse-source.ts";
@@ -236,5 +241,72 @@ export { load };
     expect(
       r.issues.filter((i) => i.code === "nudo:annotation-unresolved").map((i) => i.message),
     ).toEqual(["load: unresolved type annotation (entry domain falls back to any)"]);
+  });
+});
+
+/**
+ * 包的类型名在**命名空间导出面**里（`declare namespace pkg { … }` +
+ * `export = pkg`）——`typescript` 一类裸包的 .d.ts 形态。此前名字表只扫文件
+ * 顶层 ⇒ 命名空间里的声明整条不可见，导入包的注解一律 unresolved。
+ */
+const PKG_DTS = `declare namespace pkg {
+  interface Options { strict?: boolean; target?: Target }
+  enum Target { ES5, ES2015 }
+  namespace inner { interface Deep { id: number } }
+}
+export = pkg;
+`;
+
+describe("包的命名空间导出面", () => {
+  it("命名空间成员按限定名入表；`export =` 目标命名空间的直接成员另按短名入表，嵌套命名空间成员不摊平短名", () => {
+    const texts = namedTypeTextsForSource(PKG_DTS);
+    const nodes = namedTypeNodesForSource(PKG_DTS);
+    // 导出面短名：`import { type Options } from "pkg"` 的落点。
+    expect(texts.get("Options")).toBe("{strict?: boolean;target?: Target}");
+    expect(texts.get("pkg.Options")).toBe(texts.get("Options"));
+    expect(texts.get("Target")).toBe("0 | 1");
+    expect(nodes.get("pkg.Options")).toBe(nodes.get("Options"));
+    // 嵌套命名空间：只有限定名，没有短名（`ts.CompilerOptions` 与
+    // `ts.server.protocol.CompilerOptions` 不能撞成同一个键）。
+    expect(texts.get("pkg.inner.Deep")).toBe("{id: number}");
+    expect(nodes.get("pkg.inner.Deep")).toBeDefined();
+    expect(texts.has("Deep")).toBe(false);
+  });
+
+  it("默认导入的限定名按被导入模块的导出面查表：别名与命名空间不同名（`tslib.Options`）也解析，成员内的 `Target` 一并解析", () => {
+    const src = `import tslib from "pkg";\nexport function f(o: tslib.Options) { return o.strict; }\n`;
+    const tables = importedTypesForSource(src, () => PKG_DTS);
+    expect(tables.namedNodes.has("tslib.Options")).toBe(true);
+    expect(tables.namedNodes.has("tslib.inner.Deep")).toBe(true);
+    const r = checkSource(FILE, src, pTrue, {
+      annotationEnv: { namedTypes: tables.namedTexts, namedTypeNodes: tables.namedNodes },
+    });
+    expect(r.issues.map((i) => i.code)).not.toContain("nudo:annotation-unresolved");
+    expect(sigOf(r, "f")).toBe("f(o: { strict?: boolean, target?: 0 | 1 }) => boolean | undefined");
+  });
+
+  it("命名空间导入（`import * as p`）与具名类型导入（`import { type Options }`）落到同一张导出面表", () => {
+    const run = (src: string): Report => {
+      const t = importedTypesForSource(src, () => PKG_DTS);
+      return checkSource(FILE, src, pTrue, {
+        annotationEnv: { namedTypes: t.namedTexts, namedTypeNodes: t.namedNodes },
+      });
+    };
+    const ns = run(`import * as p from "pkg";\nexport function f(o: p.Options) { return o.strict; }\n`);
+    const named = run(`import { type Options } from "pkg";\nexport function f(o: Options) { return o.strict; }\n`);
+    for (const r of [ns, named]) {
+      expect(r.issues.map((i) => i.code)).not.toContain("nudo:annotation-unresolved");
+      expect(sigOf(r, "f")).toBe("f(o: { strict?: boolean, target?: 0 | 1 }) => boolean | undefined");
+    }
+  });
+
+  it("一变量对照：命名空间里不存在的成员名（`tslib.Nope`）仍解析失败——形参退 any 并上屏 `nudo:annotation-unresolved`", () => {
+    const src = `import tslib from "pkg";\nexport function f(o: tslib.Nope) { return o; }\n`;
+    const tables = importedTypesForSource(src, () => PKG_DTS);
+    const r = checkSource(FILE, src, pTrue, {
+      annotationEnv: { namedTypes: tables.namedTexts, namedTypeNodes: tables.namedNodes },
+    });
+    expect(r.issues.map((i) => i.code)).toContain("nudo:annotation-unresolved");
+    expect(sigOf(r, "f")).toBe("f(o: any) => any");
   });
 });

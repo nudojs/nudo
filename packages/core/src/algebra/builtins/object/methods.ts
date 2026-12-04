@@ -198,6 +198,27 @@ function keySetIncomplete(o: Abs): boolean {
 }
 
 /**
+ * obj 接收者的索引签名值域（`shape.index.value`，如 `Record<string, number>`
+ * 的 number）。
+ *
+ * 索引签名存在 ⇒ 自有键集**无界**（任意字符串键都合法）⇒ values / entries
+ * 只能折 partial，不得折 exact / 字面量元组，元素值域还必须并入签名值域。
+ * 判据**不能**只看 keySetIncomplete：声明域播种的 Abs（`let x: Record<string,
+ * number>` 的 `$declDomain`）带 index 但不带该标记，只看标记会走 exact 空
+ * 元组分支（自信的确切错值：native `Object.values(x)` 可非空）。
+ */
+function objIndexValue(a: Abs): Abs | undefined {
+  return a.shape.k === "obj" ? (a.shape as ObjShape).index?.value : undefined;
+}
+
+/** values / entries 折 partial 的元素值域：已知槽值域 ∪ 索引签名值域；空 ⇒ unknown */
+function enumOpenValueDomain(vals: Abs[], indexValue: Abs | undefined): Abs {
+  const parts = indexValue !== undefined ? [...vals, indexValue] : vals;
+  if (parts.length === 0) return unknown;
+  return parts.reduce((x, y) => joinAbs(x, y));
+}
+
+/**
  * Bug 291：不变性（freeze / seal）作用时的**自有键**集合 + 标志落点。
  * - obj：槽表键（internal 私有槽剔除——非自有属性）
  * - tuple：下标键（+ "length"）
@@ -1076,6 +1097,18 @@ function inheritedProtoSlots(proto: Abs): Record<string, { value: Abs; inherited
         // Bug 57：[[Get]] 语义——访问器 getter 求值（直接读占位槽会折
         // undefined/unknown）
         const vals = enumKeys(slots, a0).map((k) => readProperty(a0, k));
+        // 索引签名 ⇒ 键集无界（判据见 objIndexValue）：不得折 exact / 字面量
+        // 元组；值域 = 已知槽值域 ∪ 签名值域（`Record<string, number>` ⇒
+        // number[]，此前折 exact []）。
+        const idxVal = objIndexValue(a0);
+        if (idxVal !== undefined) {
+          return abs(
+            { k: "arr", element: enumOpenValueDomain(vals, idxVal) },
+            undefined,
+            undefined,
+            "partial",
+          );
+        }
         // Bug 326：自有键集不完备 ⇒ 诚实 partial（此前 exact 空元组 =
         // 自信的确切错值，native values = [[1,2]]）。
         // BUG-365：但已声明槽的值域仍要投影——参数注解的封闭对象
@@ -1084,11 +1117,8 @@ function inheritedProtoSlots(proto: Abs): Record<string, { value: Abs; inherited
         // 不得整条退 unknown（那会让 dts 发 `unknown[]`、guard 恒真）。
         // 无已知槽时才真正无信息（unknown）。
         if (keySetIncomplete(a0)) {
-          if (vals.length === 0) {
-            return abs({ k: "arr", element: unknown }, undefined, undefined, "partial");
-          }
           return abs(
-            { k: "arr", element: vals.reduce((x, y) => joinAbs(x, y)) },
+            { k: "arr", element: enumOpenValueDomain(vals, undefined) },
             undefined,
             undefined,
             "partial",
@@ -1186,29 +1216,28 @@ function inheritedProtoSlots(proto: Abs): Record<string, { value: Abs; inherited
       if (a0?.shape.k === "obj") {
         const os = a0.shape as { slots: Record<string, { value: Abs }> };
         const slots = os.slots;
-        // Bug 57：[[Get]] 语义——访问器 getter 求值
-        const entries = enumKeys(slots, a0).map((k) =>
-          abs({ k: "tuple", elements: [strLit(k), readProperty(a0, k)] }, undefined, undefined, "exact"),
-        );
+        // Bug 57：[[Get]] 语义——访问器 getter 求值（每条目恰一次）
+        const keys = enumKeys(slots, a0);
+        const vals = keys.map((k) => readProperty(a0, k));
+        // 索引签名 ⇒ 键集无界（判据见 objIndexValue）：不得折 exact / 字面量
+        // 元组；值域 = 已知槽值域 ∪ 签名值域。
         // Bug 326：自有键集不完备 ⇒ 诚实 partial（此前 exact 空元组 =
         // 自信的确切错值，native entries = [["[object Object]",[1,2]]]）。
         // BUG-365：同 values——已声明槽的条目域仍要投影（`[string,
         // string | number][]`），不得把值域整条退 unknown。无已知槽时
-        // 保留 `[string, unknown]` 的诚实面。
-        if (keySetIncomplete(a0)) {
-          // 元素域 = 单个 [string, 槽值域 join] 元组——不得发成各槽元组的
-          // 联合：dts 的同构元组拓宽会把 `["a", number] | ["b", string]`
-          // 里的齐次臂折成 `string[]`（产物 `([string, number] | string[])[]`）。
-          // 键域恒 string（自有可枚举字符串键），值域 = 已知槽值域 join；
-          // 无已知槽时保留 unknown 的诚实面。
-          const vals = entries.map((e) => (e.shape.k === "tuple" ? e.shape.elements[1]! : unknown));
+        // 保留 unknown 的诚实面。
+        const idxVal = objIndexValue(a0);
+        if (idxVal !== undefined || keySetIncomplete(a0)) {
+          // 元素域 = 单个 [string, 槽值域 ∪ 签名值域] 元组——不得发成各槽
+          // 元组的联合：dts 的同构元组拓宽会把 `["a", number] | ["b",
+          // string]` 里的齐次臂折成 `string[]`（产物
+          // `([string, number] | string[])[]`）。
+          // 键域恒 string（自有可枚举字符串键）；无已知槽且无签名值时保留
+          // unknown 的诚实面。
           const element = abs(
             {
               k: "tuple",
-              elements: [
-                str("path"),
-                vals.length > 0 ? vals.reduce((x, y) => joinAbs(x, y)) : unknown,
-              ],
+              elements: [str("path"), enumOpenValueDomain(vals, idxVal)],
             },
             undefined,
             undefined,
@@ -1216,6 +1245,14 @@ function inheritedProtoSlots(proto: Abs): Record<string, { value: Abs; inherited
           );
           return abs({ k: "arr", element }, undefined, undefined, "partial");
         }
+        const entries = keys.map((k, i) =>
+          abs(
+            { k: "tuple", elements: [strLit(k), vals[i]!] },
+            undefined,
+            undefined,
+            "exact",
+          ),
+        );
         return abs({ k: "tuple", elements: entries }, undefined, undefined, "exact");
       }
       if (a0?.shape.k === "tuple") {

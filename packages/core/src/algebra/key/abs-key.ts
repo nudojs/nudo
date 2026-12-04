@@ -224,7 +224,7 @@ export function shapeKey(
             s.index.value,
             seen,
             rename,
-          )})`
+          )}${s.index.fromWrite ? ";iw" : ""})`
         : "";
       const open = s.open ? ";open" : "";
       return `obj{${slots}}${idx}${open}`;

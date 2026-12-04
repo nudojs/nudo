@@ -74,6 +74,7 @@ import {
   getProtoAbs,
   getInstanceProto,
   keySetIncompleteAbs,
+  fromWriteIndexReadValue,
   canonicalArrayIndex,
   isUserFnSlotOwner,
   markUserFnSlots,
@@ -1980,7 +1981,12 @@ function getObjMember(ctx: GetCtx): Abs | undefined {
     // Record<string, string | undefined> 而成员读折 unknown（两面矛盾）
     // + 触发假 nudo:unknown-inference。符号键例外：原生
     // process.env[Symbol.iterator] → undefined（env 无符号键）。
-    if ((o.shape as ObjShape).open) return openIndexValueOf(o, opts?.symbolKey === true) ?? unknown;
+    if ((o.shape as ObjShape).open) {
+      const idx = openIndexValueOf(o, opts?.symbolKey === true);
+      if (idx === undefined) return unknown;
+      // 写累积的索引域（fromWrite）只保证被写过的键存在 ⇒ 任意键读并 undefined。
+      return (o.shape as ObjShape).index?.fromWrite === true ? fromWriteIndexReadValue(idx) : idx;
+    }
     // Object.prototype.constructor（null-proto 无 → undef）
     if (key === "constructor" && !isNullProtoObj(o)) {
       return builtinCtorAbs("Object");

@@ -1,50 +1,50 @@
 {
-  "note": "Regression envelope — gate fails only when worse than these. Regenerate with a trusted run. 2026-12-04 re-seed #3 (sum-dispatch member throws now model both continuations — catch / promise rejection paths — so @changesets/cli cold analysis is ~3.2x re-seed #2; the other 11 packages are unchanged; see plan §2.6 ④): envelopes = max of the quiet runs × 1.10 over 4 recorded runs, and a re-seed never tightens an envelope (small-package micro metrics are noise-prone).",
-  "generatedAt": "2026-12-04T14:09:09.931Z",
+  "note": "Regression envelope — gate fails only when worse than these. Regenerate with a trusted run. 2026-12-04 re-seed #4 (batch 3: write-accumulated index domains are projected by Object.values/entries and kept in object identity keys — @changesets/cli cold analysis ≈1.7x its pre-index envelope; the index value domain is capped at 8 members and the read projection is identity-cached): envelopes = max of 3 quiet runs × 1.10, never tightening an old envelope (small-package micro metrics are noise-prone).",
+  "generatedAt": "2026-12-04T19:30:19.170Z",
   "node": "v26.10.0",
   "totals": {
     "maxFpCount": 0,
-    "maxColdAnalyzeMs": 38923.1,
-    "maxCheckAllMs": 5624.6
+    "maxColdAnalyzeMs": 44579.1,
+    "maxCheckAllMs": 5687.8
   },
   "packages": [
     {
       "name": "commander",
       "minFiles": 5,
       "maxFpCount": 0,
-      "maxColdAnalyzeMs": 5958.5,
-      "maxCheckAllMs": 536,
-      "maxHubDirtyMedianMs": 5635.1
+      "maxColdAnalyzeMs": 6443.7,
+      "maxCheckAllMs": 587.3,
+      "maxHubDirtyMedianMs": 5814.3
     },
     {
       "name": "yargs",
       "minFiles": 18,
       "maxFpCount": 0,
-      "maxColdAnalyzeMs": 8947,
-      "maxCheckAllMs": 2185.4,
-      "maxHubDirtyMedianMs": 6147.6
+      "maxColdAnalyzeMs": 9319.1,
+      "maxCheckAllMs": 2186.6,
+      "maxHubDirtyMedianMs": 6621.7
     },
     {
       "name": "semver",
       "minFiles": 40,
       "maxFpCount": 0,
-      "maxColdAnalyzeMs": 3789,
-      "maxCheckAllMs": 1930.9,
-      "maxHubDirtyMedianMs": 1817.1
+      "maxColdAnalyzeMs": 3990.4,
+      "maxCheckAllMs": 2027.6,
+      "maxHubDirtyMedianMs": 1891.5
     },
     {
       "name": "debug",
       "minFiles": 3,
       "maxFpCount": 0,
-      "maxColdAnalyzeMs": 146.3,
+      "maxColdAnalyzeMs": 154.3,
       "maxCheckAllMs": 47.9,
-      "maxHubDirtyMedianMs": 104.8
+      "maxHubDirtyMedianMs": 124.4
     },
     {
       "name": "@changesets/cli",
       "minFiles": 17,
       "maxFpCount": 0,
-      "maxColdAnalyzeMs": 19925.7,
+      "maxColdAnalyzeMs": 24201.1,
       "maxCheckAllMs": 803.7,
       "maxHubDirtyMedianMs": 2664.3
     },
@@ -52,41 +52,41 @@
       "name": "eventemitter3",
       "minFiles": 4,
       "maxFpCount": 0,
-      "maxColdAnalyzeMs": 194.4,
+      "maxColdAnalyzeMs": 234.5,
       "maxCheckAllMs": 81.3,
-      "maxHubDirtyMedianMs": 72.8
+      "maxHubDirtyMedianMs": 91.4
     },
     {
       "name": "kleur",
       "minFiles": 3,
       "maxFpCount": 0,
-      "maxColdAnalyzeMs": 115.9,
-      "maxCheckAllMs": 30.4,
-      "maxHubDirtyMedianMs": 24.1
+      "maxColdAnalyzeMs": 160,
+      "maxCheckAllMs": 37.3,
+      "maxHubDirtyMedianMs": 32.8
     },
     {
       "name": "ms",
       "minFiles": 1,
       "maxFpCount": 0,
-      "maxColdAnalyzeMs": 36.5,
+      "maxColdAnalyzeMs": 42.3,
       "maxCheckAllMs": 14.2,
-      "maxHubDirtyMedianMs": 44.7
+      "maxHubDirtyMedianMs": 51.5
     },
     {
       "name": "is-plain-obj",
       "minFiles": 1,
       "maxFpCount": 0,
-      "maxColdAnalyzeMs": 3.9,
-      "maxCheckAllMs": 1.2,
-      "maxHubDirtyMedianMs": 4.5
+      "maxColdAnalyzeMs": 6.2,
+      "maxCheckAllMs": 1.6,
+      "maxHubDirtyMedianMs": 8.8
     },
     {
       "name": "escape-string-regexp",
       "minFiles": 1,
       "maxFpCount": 0,
-      "maxColdAnalyzeMs": 2.7,
+      "maxColdAnalyzeMs": 2.8,
       "maxCheckAllMs": 0.9,
-      "maxHubDirtyMedianMs": 3.2
+      "maxHubDirtyMedianMs": 4.3
     },
     {
       "name": "p-limit",
@@ -94,15 +94,15 @@
       "maxFpCount": 0,
       "maxColdAnalyzeMs": 32,
       "maxCheckAllMs": 9.9,
-      "maxHubDirtyMedianMs": 29.9
+      "maxHubDirtyMedianMs": 37.9
     },
     {
       "name": "yocto-queue",
       "minFiles": 1,
       "maxFpCount": 0,
-      "maxColdAnalyzeMs": 14.2,
-      "maxCheckAllMs": 5.3,
-      "maxHubDirtyMedianMs": 18.7
+      "maxColdAnalyzeMs": 17.6,
+      "maxCheckAllMs": 6,
+      "maxHubDirtyMedianMs": 20.8
     }
   ]
 }

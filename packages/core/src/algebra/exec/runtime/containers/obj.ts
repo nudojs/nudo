@@ -332,6 +332,7 @@ function copyWithMemo(a: Abs, memo: WeakMap<object, Abs>): Abs {
       (next.shape as Extract<Shape, { k: "obj" }>).index = {
         key: copyWithMemo(s.index.key, memo),
         value: copyWithMemo(s.index.value, memo),
+        ...(s.index.fromWrite ? { fromWrite: true } : {}),
       };
     }
     // term/pred 随快照迁移（与 tuple/arr/sum/eff 分支及 snapshotAbs 同口径；

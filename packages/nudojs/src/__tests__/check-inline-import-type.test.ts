@@ -92,3 +92,95 @@ export function take(u: User): string {
     expect(sigOf(json, "take")).toBe("take(u: any) => any throws TypeError");
   });
 });
+
+/**
+ * 包的类型名在**命名空间导出面**里（`declare namespace pkg { … }` +
+ * `export = pkg`）——`typescript` 一类裸包的 .d.ts 形态；夹具与 typescript
+ * 同构，不依赖仓库里的真 typescript。
+ */
+const PKG_FILES = {
+  "node_modules/pkg/package.json": JSON.stringify({ name: "pkg", version: "1.0.0", types: "index.d.ts" }),
+  "node_modules/pkg/index.d.ts": `declare namespace pkg {
+  interface Options { strict?: boolean; target?: Target }
+  enum Target { ES5, ES2015 }
+  namespace inner { interface Deep { id: number } }
+}
+export = pkg;
+`,
+};
+
+describe("包的命名空间导出面", () => {
+  it("具名类型导入 `import { type Options } from \"pkg\"`：入口域按命名空间成员展开（`target` 引用的同命名空间 `Target` 一并解析），不再报 `nudo:annotation-unresolved`", async () => {
+    const json = await checkJson(
+      {
+        ...PKG_FILES,
+        "lib.ts": `import { type Options } from "pkg";
+export function f(o: Options) { return o.strict; }
+`,
+      },
+      "lib.ts",
+    );
+    expect(json.ok).toBe(true);
+    expect(codesOf(json)).not.toContain("nudo:annotation-unresolved");
+    expect(sigOf(json, "f")).toBe("f(o: { strict?: boolean, target?: 0 | 1 }) => boolean | undefined");
+  });
+
+  it("默认导入的限定名按导出面查表：别名与被导入命名空间不同名（`tslib.Options`）也解析", async () => {
+    const json = await checkJson(
+      {
+        ...PKG_FILES,
+        "lib.ts": `import tslib from "pkg";
+export function f(o: tslib.Options) { return o.strict; }
+`,
+      },
+      "lib.ts",
+    );
+    expect(json.ok).toBe(true);
+    expect(codesOf(json)).not.toContain("nudo:annotation-unresolved");
+    expect(sigOf(json, "f")).toBe("f(o: { strict?: boolean, target?: 0 | 1 }) => boolean | undefined");
+  });
+
+  it("命名空间导入的限定名（`import * as p from \"pkg\"`）与具名类型导入落到同一张导出面表", async () => {
+    const json = await checkJson(
+      {
+        ...PKG_FILES,
+        "lib.ts": `import * as p from "pkg";
+export function f(o: p.Options) { return o.strict; }
+`,
+      },
+      "lib.ts",
+    );
+    expect(json.ok).toBe(true);
+    expect(codesOf(json)).not.toContain("nudo:annotation-unresolved");
+    expect(sigOf(json, "f")).toBe("f(o: { strict?: boolean, target?: 0 | 1 }) => boolean | undefined");
+  });
+
+  it("嵌套命名空间成员按限定名查表（`tslib.inner.Deep`）", async () => {
+    const json = await checkJson(
+      {
+        ...PKG_FILES,
+        "lib.ts": `import tslib from "pkg";
+export function f(o: tslib.inner.Deep) { return o.id; }
+`,
+      },
+      "lib.ts",
+    );
+    expect(json.ok).toBe(true);
+    expect(codesOf(json)).not.toContain("nudo:annotation-unresolved");
+    expect(sigOf(json, "f")).toBe("f(o: { id: number }) => number");
+  });
+
+  it("一变量对照：命名空间里不存在的成员名（`tslib.Nope`）仍解析失败——形参退 any 并上屏 `nudo:annotation-unresolved`", async () => {
+    const json = await checkJson(
+      {
+        ...PKG_FILES,
+        "lib.ts": `import tslib from "pkg";
+export function f(o: tslib.Nope) { return o; }
+`,
+      },
+      "lib.ts",
+    );
+    expect(codesOf(json)).toContain("nudo:annotation-unresolved");
+    expect(sigOf(json, "f")).toBe("f(o: any) => any");
+  });
+});

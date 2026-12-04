@@ -140,6 +140,7 @@ function copyShapeOnPath(s: Shape, onPath: Map<Abs, Abs>): Shape {
         out.index = {
           key: snapshotOnPath(s.index.key, onPath),
           value: snapshotOnPath(s.index.value, onPath),
+          ...(s.index.fromWrite ? { fromWrite: true } : {}),
         };
       }
       return out;
@@ -483,6 +484,7 @@ function substShape(
         next.index = {
           key: substAbsInner(s.index.key, map, cache, visiting),
           value: substAbsInner(s.index.value, map, cache, visiting),
+          ...(s.index.fromWrite ? { fromWrite: true } : {}),
         };
       }
       if (s.open) next.open = true;

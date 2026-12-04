@@ -222,7 +222,11 @@ export function renameShape(s: Shape, map: VarRename): Shape {
       }
       const out: Shape = { ...s, slots };
       if (s.index) {
-        out.index = { key: renameAbs(s.index.key, map), value: renameAbs(s.index.value, map) };
+        out.index = {
+          key: renameAbs(s.index.key, map),
+          value: renameAbs(s.index.value, map),
+          ...(s.index.fromWrite ? { fromWrite: true } : {}),
+        };
       }
       return out;
     }

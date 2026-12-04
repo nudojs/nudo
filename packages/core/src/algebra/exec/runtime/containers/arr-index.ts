@@ -27,6 +27,7 @@ import { getFnImpl } from "../../../abs-fn.ts";
 import {
   joinAbs,
   type ObjShape,
+  fromWriteIndexReadValue,
   getSlot,
   canonicalArrayIndex,
   propertyKeyOf,
@@ -51,6 +52,9 @@ import { evalSumMembers, evalSumMembersInPlace, collectSumMembers, settleSumMemb
 import { pushThrowExit } from "../exit-stacks.ts";
 import { getEvalClass } from "../../class-registry.ts";
 import { classNameOfValue } from "../../../class-mark.ts";
+/** 写累积索引值域的宽度上限：超限 ⇒ 保守 unknown（对象身份键不再随写增长） */
+const MAX_INDEX_VALUE_MEMBERS = 8;
+
 import {
   NudoThrow,
   undef,
@@ -349,20 +353,29 @@ export function $idx(
     // 抽象键条目域）——成员读 `$get` 已走 openIndexValueOf，计算键读同源，
     // 否则 `fromEntries(kv)[k]` 仍退 unknown。
     const idxSig = objShape.index?.value;
-    if (slots.length === 0) return idxSig ?? (objShape.open ? unknown : undef());
+    // 写累积的索引域（`index.fromWrite`）只保证**被写过的键**存在 ⇒ 任意键
+    // 读并 undefined；声明索引签名（envObj / `Record<K,V>` / fromEntries 声明
+    // 面）保持「键存在」语义，值域不并。
+    const idxRead = (v: Abs): Abs =>
+      objShape.index?.fromWrite === true ? fromWriteIndexReadValue(v) : v;
+    if (slots.length === 0) {
+      if (idxSig !== undefined) return idxRead(idxSig);
+      return objShape.open ? unknown : undef();
+    }
     const joinSlotsWithUndef = (): Abs =>
       joinAbs(slots.reduce((x, y) => joinAbs(x, y)), undef());
     if (typeof iv === "string" || typeof iv === "number" || typeof iv === "boolean") {
       // getSlot：字面量键为 toString 等 Object.prototype 名时裸读踩原型链
       const slot = getSlot(objShape.slots, String(iv));
       if (slot) return slot.value;
-      if (objShape.open) return idxSig ?? unknown;
+      if (objShape.open) return idxSig !== undefined ? idxRead(idxSig) : unknown;
       // 闭 shape 字面量 key miss：键确定不存在 → 仅 undefined（与 $get / Map miss 一致）
       return undef();
     }
     if (objShape.open && slots.length > 0) {
-      // open shape：已知槽 ∪ 索引值域（无声明才退 unknown）
-      return joinAbs(slots.reduce((x, y) => joinAbs(x, y)), idxSig ?? unknown);
+      // open shape：已知槽 ∪ 索引值域（无声明才退 unknown）；写累积域并 undefined
+      const known = slots.reduce((x, y) => joinAbs(x, y));
+      return idxSig !== undefined ? joinAbs(known, idxRead(idxSig)) : joinAbs(known, unknown);
     }
     // 闭 shape 未知 key：已知槽 ∪ undefined（键可能不存在）
     return idxSig !== undefined ? joinAbs(joinSlotsWithUndef(), idxSig) : joinSlotsWithUndef();
@@ -547,9 +560,35 @@ function $idxSetInner(a: Abs, i: Abs, value: Abs): Abs {
       // 据此折 partial，**不得**折 exact 空元组（自信的确切错值：native
       // `Object.keys(o).length` = 1 vs 引擎 0）。修前只标 open（键集面读
       // 不到该语义）⇒ 键家族仍折 exact 空元组。
+      // 值域与 $setKey（对象字面量计算键）同口径写进索引签名槽：此前键
+      // 家族拿到空槽表 ⇒ values / entries 退 unknown；写 index.value 后
+      // 元素域 = 已知槽值域 ∪ 签名值域（`o[k]=v` 的 `Object.values(o)` ⇒
+      // v 的值域）。与旧签名值域 join（多次抽象键写并域）。
+      const shape = a.shape as ObjShape;
+      const val = asAbsVal(value);
+      const prevIdx = shape.index?.value;
+      let nextIdx: Abs;
+      if (prevIdx === undefined || prevIdx === val) nextIdx = val;
+      else if (prevIdx.shape.k === "unknown" || val.shape.k === "unknown") nextIdx = unknown;
+      else {
+        const merged = joinAbs(prevIdx, val);
+        nextIdx =
+          merged.shape.k === "sum" && merged.shape.members.length > MAX_INDEX_VALUE_MEMBERS
+            ? unknown
+            : merged;
+      }
       markKeySetOpenAbs(a);
-      a.shape = { ...a.shape, open: true };
-      a.conf = confJoin(a.conf, "path");
+      a.shape = {
+        ...shape,
+        index: {
+          key: shape.index?.key ?? unknown,
+          value: nextIdx,
+          // 写累积域：只有被写过的键保证存在 ⇒ 任意键读并 undefined。
+          fromWrite: true,
+        },
+        open: true,
+      };
+      a.conf = confJoin(confJoin(a.conf, "path"), val.conf);
       clearStaleTermPred(a);
       return a;
     }

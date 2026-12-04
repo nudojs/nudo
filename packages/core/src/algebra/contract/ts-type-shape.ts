@@ -736,6 +736,12 @@ type SourceTypeTables = {
   namedTexts: Map<string, string>;
   namedNodes: Map<string, TsTypeNode>;
   valueTexts: Map<string, string>;
+  /**
+   * 文件级 `export = <ns>` 的目标（长名，`A.B` 形态）；没有则 undefined。
+   * 命名空间成员按限定名入表，`export =` 的目标命名空间的直接成员再摊平
+   * 一份短名（该模块的导出面）——见 `collectNamedNodesInto` 的 `flatPrefix`。
+   */
+  exportEquals: string | undefined;
 };
 
 type ParsedProgram = { program: { body: Array<Record<string, unknown>> } };
@@ -755,11 +761,16 @@ function sourceTypeTablesOf(source: string): SourceTypeTables {
     tree = parseSource(source, { keepTs: true, shared: true }) as unknown as ParsedProgram;
   } catch {
     // 解析失败 ⇒ 三张空表（调用方回落 any，不猜）
-    return { namedTexts: new Map(), namedNodes: new Map(), valueTexts: new Map() };
+    return { namedTexts: new Map(), namedNodes: new Map(), valueTexts: new Map(), exportEquals: undefined };
   }
   const memoized = tablesByTree.get(tree);
   if (memoized) return memoized;
-  const tables: SourceTypeTables = { namedTexts: new Map(), namedNodes: new Map(), valueTexts: new Map() };
+  const tables: SourceTypeTables = {
+    namedTexts: new Map(),
+    namedNodes: new Map(),
+    valueTexts: new Map(),
+    exportEquals: undefined,
+  };
   const stmts = tree.program.body;
   // 单张表收集时抛异常只留空那一张，不连坐其它两张。
   const isolated = (fill: () => void): void => {
@@ -769,8 +780,9 @@ function sourceTypeTablesOf(source: string): SourceTypeTables {
       // 见上
     }
   };
-  isolated(() => collectNamedNodes(stmts, source, tables.namedNodes));
-  isolated(() => collectNamedTexts(stmts, source, tables.namedTexts));
+  tables.exportEquals = exportEqualsTargetOf(stmts);
+  isolated(() => collectNamedNodes(stmts, source, tables.namedNodes, tables.exportEquals));
+  isolated(() => collectNamedTexts(stmts, source, tables.namedTexts, tables.exportEquals));
   isolated(() => collectValueTexts(stmts, source, tables.valueTexts));
   tablesByTree.set(tree, tables);
   return tables;
@@ -921,18 +933,96 @@ export function namedTypeNodesForSource(source: string): ReadonlyMap<string, TsT
   return sourceTypeTablesOf(source).namedNodes;
 }
 
+/**
+ * 文件级 `export = <ns>` 的目标长名（没有则 undefined）。
+ *
+ * `parseSource` 的 keepTs 树把 `export = X` 归一成等价的 CJS 出口
+ * `module.exports = X`（strip-types 的 BUG-160 降级）；原始 `TSExportAssignment`
+ * 只在未经 `parseSource` 的树上出现——两种形态都收。只认标识符 / 限定名形态
+ * 的右侧（`export = A.B` 降级后右侧是成员访问表达式，不在本切片：命名空间
+ * 成员仍按限定名入表，只是不摊平短名）。
+ */
+function exportEqualsTargetOf(body: Array<Record<string, unknown>>): string | undefined {
+  for (const stmt of body) {
+    if (stmt.type === "TSExportAssignment") {
+      const name = tsNodeQualifiedName(stmt.expression as unknown as TSEntityName);
+      if (name !== undefined) return name;
+      continue;
+    }
+    if (stmt.type !== "ExpressionStatement") continue;
+    const expr = stmt.expression as Record<string, unknown> | undefined;
+    if (expr?.type !== "AssignmentExpression" || expr.operator !== "=") continue;
+    const left = expr.left as Record<string, unknown> | undefined;
+    if (
+      left?.type !== "MemberExpression" ||
+      (left.object as { name?: unknown } | undefined)?.name !== "module" ||
+      (left.property as { name?: unknown } | undefined)?.name !== "exports"
+    ) {
+      continue;
+    }
+    const name = tsNodeQualifiedName(expr.right as unknown as TSEntityName);
+    if (name !== undefined) return name;
+  }
+  return undefined;
+}
+
+/**
+ * `declare namespace X { … }` 的 X（`A.B` 形态按限定名返回）。字符串名字
+ * （`declare module "x" {}`）是环境模块声明、`global` 是全局扩充：两者都不是
+ * 可引用的命名空间。
+ */
+function namespaceNameOf(stmt: Record<string, unknown>): string | undefined {
+  if (stmt.type !== "TSModuleDeclaration" || stmt.kind === "global" || stmt.global === true) return undefined;
+  const id = stmt.id as Record<string, unknown> | undefined;
+  if (id?.type === "Identifier" && typeof id.name === "string") return id.name;
+  // Babel：`namespace A.B { … }` 的 id 是 TSQualifiedName，body 仍是单个块。
+  return tsNodeQualifiedName(id as unknown as TSEntityName);
+}
+
+/** 命名空间声明体内的语句（Babel 的 TSModuleDeclaration body 恒为 TSModuleBlock）。 */
+function namespaceBodyStmts(stmt: Record<string, unknown>): Array<Record<string, unknown>> | undefined {
+  const body = stmt.body as Record<string, unknown> | undefined;
+  if (body?.type !== "TSModuleBlock") return undefined;
+  return Array.isArray(body.body) ? (body.body as Array<Record<string, unknown>>) : undefined;
+}
+
+/**
+ * 具名声明入表的键：文件顶层是短名，命名空间内是**限定名**（`X.Y` /
+ * `A.B.C`）。`export =` 的目标命名空间（`flatPrefix`）的直接成员再按短名
+ * 登记一份——那是该模块的导出面（`import { type T } from "pkg"`）。只摊平
+ * **直接**成员：嵌套命名空间的成员短名会与其它命名空间撞名（typescript.d.ts
+ * 的 `ts.CompilerOptions` 与 `ts.server.protocol.CompilerOptions` 就是反例）。
+ */
 function collectNamedNodes(
   body: Array<Record<string, unknown>>,
   source: string,
   out: Map<string, TsTypeNode>,
+  exportEquals: string | undefined,
+): void {
+  collectNamedNodesInto(body, source, "", out, exportEquals === undefined ? undefined : `${exportEquals}.`);
+}
+
+function collectNamedNodesInto(
+  body: Array<Record<string, unknown>>,
+  source: string,
+  prefix: string,
+  out: Map<string, TsTypeNode>,
+  flatPrefix: string | undefined,
 ): void {
   for (const raw of body) {
     const stmt = declStmtOf(raw);
+    const namespace = namespaceNameOf(stmt);
+    if (namespace !== undefined) {
+      const inner = namespaceBodyStmts(stmt);
+      if (inner !== undefined) collectNamedNodesInto(inner, source, `${prefix}${namespace}.`, out, flatPrefix);
+      continue;
+    }
     const id = stmt.id as { name?: string } | undefined;
     if (!id?.name) continue;
     if (stmt.type === "TSInterfaceDeclaration" || stmt.type === "TSTypeAliasDeclaration") {
       nodeOwnerSource.set(stmt, source);
-      out.set(id.name, stmt as TsTypeNode);
+      out.set(`${prefix}${id.name}`, stmt as TsTypeNode);
+      if (flatPrefix !== undefined && prefix === flatPrefix) out.set(id.name, stmt as TsTypeNode);
     }
   }
 }
@@ -952,10 +1042,36 @@ export function namedTypeTextsForSource(source: string): ReadonlyMap<string, str
   return sourceTypeTablesOf(source).namedTexts;
 }
 
-function collectNamedTexts(body: Array<Record<string, unknown>>, source: string, out: Map<string, string>): void {
+function collectNamedTexts(
+  body: Array<Record<string, unknown>>,
+  source: string,
+  out: Map<string, string>,
+  exportEquals: string | undefined,
+): void {
+  collectNamedTextsInto(body, source, "", out, exportEquals === undefined ? undefined : `${exportEquals}.`);
+}
+
+function collectNamedTextsInto(
+  body: Array<Record<string, unknown>>,
+  source: string,
+  prefix: string,
+  out: Map<string, string>,
+  flatPrefix: string | undefined,
+): void {
   const interfaces = new Map<string, { members: string[]; bases: string[] }>();
+  // 同 `collectNamedNodesInto`：限定名 + `export =` 目标命名空间的直接成员短名。
+  const put = (name: string, text: string): void => {
+    out.set(`${prefix}${name}`, text);
+    if (flatPrefix !== undefined && prefix === flatPrefix) out.set(name, text);
+  };
   for (const raw of body) {
     const stmt = declStmtOf(raw);
+    const namespace = namespaceNameOf(stmt);
+    if (namespace !== undefined) {
+      const inner = namespaceBodyStmts(stmt);
+      if (inner !== undefined) collectNamedTextsInto(inner, source, `${prefix}${namespace}.`, out, flatPrefix);
+      continue;
+    }
     const type = stmt.type;
     const id = stmt.id as { name?: string } | undefined;
     if (!id?.name) continue;
@@ -992,23 +1108,24 @@ function collectNamedTexts(body: Array<Record<string, unknown>>, source: string,
     } else if (type === "TSTypeAliasDeclaration") {
       const ann = stmt.typeAnnotation as { start?: number; end?: number } | undefined;
       if (typeof ann?.start !== "number" || typeof ann.end !== "number") continue;
-      out.set(id.name, source.slice(ann.start, ann.end));
+      put(id.name, source.slice(ann.start, ann.end));
     } else if (type === "ClassDeclaration" || type === "ClassExpression") {
       // BUG-403：class 作为类型 = 实例结构；此前只登记 interface / type
       // alias ⇒ `x: Cat` 直接回落 any（连 x.name 都记假 may-throw）。
       const text = classInstanceTypeText(source, stmt as AstNode);
-      if (text) out.set(id.name, text);
+      if (text) put(id.name, text);
     } else if (type === "TSEnumDeclaration") {
       // BUG-403：enum 作为类型 = 成员字面量联合。
       const text = enumTypeText(stmt as AstNode);
-      if (text) out.set(id.name, text);
+      if (text) put(id.name, text);
     }
   }
   // 接口摊平：先递归基接口（同文件可后声明），再拼自身成员。环 / 未解析
-  // 基名按既有「不猜」口径跳过；不得整条丢自身成员。
+  // 基名按既有「不猜」口径跳过；不得整条丢自身成员。基名在同一命名空间
+  // 作用域里解析（跨命名空间的基类型照旧按限定名前缀钉住）。
   const flatten = (name: string, stack: Set<string>): string | undefined => {
     const decl = interfaces.get(name);
-    const known = out.get(name);
+    const known = out.get(`${prefix}${name}`);
     if (!decl) return known;
     if (stack.has(name)) return undefined;
     stack.add(name);
@@ -1023,7 +1140,7 @@ function collectNamedTexts(body: Array<Record<string, unknown>>, source: string,
     const own = decl.members.join(";");
     return `{${[...inherited, own].filter((s) => s.trim() !== "").join(";")}}`;
   };
-  for (const name of interfaces.keys()) out.set(name, flatten(name, new Set()) ?? "{}");
+  for (const name of interfaces.keys()) put(name, flatten(name, new Set()) ?? "{}");
 }
 
 /** 初始化式 → 可静态写出的值类型文本（`typeof cfg.port` 的 dotted 表用）。 */
@@ -1212,6 +1329,13 @@ function collectValueTexts(body: Array<Record<string, unknown>>, source: string,
 export type ImportedTypeRefs = {
   /** `import type { A as B } from "spec"`：按出现顺序，每个说明符一项。 */
   named: Array<{ spec: string; imported: string; local: string }>;
+  /**
+   * 默认导入 / 命名空间导入的本地名（`import ts from "spec"` /
+   * `import * as p from "spec"`）：被导入模块的**命名空间别名**。只有文件里
+   * 出现以该本地名为最左段的限定类型名（`ts.CompilerOptions`）时才收集——
+   * 导入本身不证明它参与类型面（运行时默认导入不应把大包的 .d.ts 拉进注解面）。
+   */
+  namespaces: Array<{ spec: string; local: string }>;
   /** inline `import("spec").T`（T 取限定名最左的标识符）：按出现顺序。 */
   inline: Array<{ spec: string; name: string }>;
 };
@@ -1219,30 +1343,39 @@ export type ImportedTypeRefs = {
 /**
  * 源文件对**别的模块**的类型引用（同一次解析）：
  * - 具名类型导入（`import type { X }` / `import { type X }`）；
+ * - 默认 / 命名空间导入的限定类型名（`import ts from "typescript"` 后的
+ *   `ts.CompilerOptions`）——别名必须真的出现在限定类型名的首段；
  * - inline import 类型（`TSImportType` 节点）。不扫源码文本——注释 / 字符串里
  *   的同形文本不是引用。
  *
  * 只收引用、不读盘：读盘与缓存由调用方（service）按文件签名决定。
  */
 export function importedTypeRefsForSource(source: string): ImportedTypeRefs {
-  const refs: ImportedTypeRefs = { named: [], inline: [] };
+  const refs: ImportedTypeRefs = { named: [], namespaces: [], inline: [] };
   try {
     // 只读走查 ⇒ 与注解表同一棵缓存树（`shared`）
     const ast = parseSource(source, { keepTs: true, shared: true }) as unknown as {
       program: { body: Array<Record<string, unknown>> };
     };
+    const namespaceCandidates: Array<{ spec: string; local: string }> = [];
     for (const stmt of ast.program.body) {
       if (stmt.type !== "ImportDeclaration") continue;
       const spec = (stmt.source as { value?: unknown } | undefined)?.value;
+      if (typeof spec !== "string") continue;
       const specs = (stmt.specifiers as Array<Record<string, unknown>> | undefined) ?? [];
-      // 只展开**类型导入**（`import type` 或 `import { type X }`）：
+      // 具名导入只展开**类型导入**（`import type` 或 `import { type X }`）：
       // 运行时包（zod / express …）的 .d.ts 很大，逐个 import 全量解析会拖慢
       // 每个入口；无 type 修饰的运行时导入不可能是本解析层的类型来源。
+      // 默认 / 命名空间导入先记候选，是否读盘由下面的限定类型名决定。
       const typeImport =
         stmt.importKind === "type" || specs.some((sp) => sp.importKind === "type");
-      if (typeof spec !== "string" || !typeImport) continue;
       for (const sp of specs) {
-        if (sp.type !== "ImportSpecifier") continue;
+        if (sp.type === "ImportDefaultSpecifier" || sp.type === "ImportNamespaceSpecifier") {
+          const local = (sp.local as { name?: unknown } | undefined)?.name;
+          if (typeof local === "string") namespaceCandidates.push({ spec, local });
+          continue;
+        }
+        if (!typeImport || sp.type !== "ImportSpecifier") continue;
         const imported = sp.imported as { name?: unknown; value?: unknown } | undefined;
         const local = (sp.local as { name?: unknown } | undefined)?.name;
         const importedName =
@@ -1256,16 +1389,27 @@ export function importedTypeRefsForSource(source: string): ImportedTypeRefs {
         }
       }
     }
+    // 限定类型名（`TSQualifiedName`）的首段标识符：类型位置上的实体名。
+    const qualifiedRoots = new Set<string>();
     walkAstNodes(
       ast.program,
       { skipLoc: true, skipComments: true, dedup: true },
       (n) => {
-        if ((n as { type?: unknown }).type !== "TSImportType") return;
+        const type = (n as { type?: unknown }).type;
+        if (type === "TSQualifiedName") {
+          const root = tsNodeQualifiedName(n as unknown as TSEntityName)?.split(".", 1)[0];
+          if (root !== undefined) qualifiedRoots.add(root);
+          return;
+        }
+        if (type !== "TSImportType") return;
         const node = n as unknown as TSImportType;
         const name = tsNodeQualifiedName(node.qualifier);
         if (name !== undefined) refs.inline.push({ spec: node.source.value, name });
       },
     );
+    for (const candidate of namespaceCandidates) {
+      if (qualifiedRoots.has(candidate.local)) refs.namespaces.push(candidate);
+    }
   } catch {
     // 解析失败 ⇒ 空引用（调用方回落文本 / any，不猜）
   }
@@ -1290,8 +1434,12 @@ export type ImportedTypeTables = {
  * 同批产出**（被导入模块只摊一次）。`load` 由调用方提供（service 用 fs；
  * core 测试可传内存表）。
  *
- * 只展开**具名 type 声明**（interface / type alias）；函数 / 类 / 值导入
- * 不进本表（它们走 `valueTypes` 或 Abs 观测）。命名空间导入不展开。
+ * 只展开**类型声明**（interface / type alias / class / enum 的结构面）；
+ * 函数 / 值导入不进本表（它们走 `valueTypes` 或 Abs 观测）。被导入模块的
+ * 命名空间按限定名入表（`ns.Options` / `ns.inner.Deep`），文件级
+ * `export = <ns>` 的目标命名空间直接成员另有短名；默认 / 命名空间导入按
+ * `本地别名.成员` 登记（`tslib.Options` / `p.inner.Deep`），导出面优先、
+ * 其它限定名直查兜底。
  */
 export function importedTypesForSource(
   source: string,
@@ -1302,27 +1450,36 @@ export function importedTypesForSource(
   const namedNodes = new Map<string, TsTypeNode>();
   const inlineTexts = new Map<string, string>();
   const inlineNodes = new Map<string, TsTypeNode>();
-  type Decls = [ReadonlyMap<string, string>, ReadonlyMap<string, TsTypeNode>];
+  type Decls = {
+    texts: ReadonlyMap<string, string>;
+    nodes: ReadonlyMap<string, TsTypeNode>;
+    /** 文件级 `export = <ns>` 的目标：该模块导出面的命名空间长名。 */
+    exportEquals: string | undefined;
+  };
   // 同一说明符只读一次、只摊一次（同文件表的 LRU 只留最近 16 份源码）。
   const declsBySpec = new Map<string, Decls | undefined>();
   const declsOf = (spec: string): Decls | undefined => {
     if (!declsBySpec.has(spec)) {
       const loaded = load(spec);
-      declsBySpec.set(
-        spec,
-        loaded === undefined
-          ? undefined
-          : [namedTypeTextsForSource(loaded), namedTypeNodesForSource(loaded)],
-      );
+      if (loaded === undefined) {
+        declsBySpec.set(spec, undefined);
+      } else {
+        const tables = sourceTypeTablesOf(loaded);
+        declsBySpec.set(spec, {
+          texts: tables.namedTexts,
+          nodes: tables.namedNodes,
+          exportEquals: tables.exportEquals,
+        });
+      }
     }
     return declsBySpec.get(spec);
   };
   for (const { spec, imported, local } of refs.named) {
     const decls = declsOf(spec);
     if (!decls) continue;
-    const text = decls[0].get(imported);
+    const text = decls.texts.get(imported);
     if (text !== undefined) namedTexts.set(local, text);
-    const node = decls[1].get(imported);
+    const node = decls.nodes.get(imported);
     if (node !== undefined) namedNodes.set(local, node);
   }
   for (const { spec, name } of refs.inline) {
@@ -1330,10 +1487,40 @@ export function importedTypesForSource(
     if (inlineTexts.has(key) && inlineNodes.has(key)) continue;
     const decls = declsOf(spec);
     if (!decls) continue;
-    const text = decls[0].get(name);
+    const text = decls.texts.get(name);
     if (text !== undefined) inlineTexts.set(key, text);
-    const node = decls[1].get(name);
+    const node = decls.nodes.get(name);
     if (node !== undefined) inlineNodes.set(key, node);
+  }
+  // 默认 / 命名空间导入：`tslib.Options` 在被导入模块里按「export= 目标命名
+  // 空间 + `.` + 成员」查（`pkg.Options`），嵌套命名空间同理
+  // （`tslib.inner.Deep` ← `pkg.inner.Deep`）；没有 `export =` 或键不在
+  // 导出面时按 `别名.<表键>` 直查（普通 ESM 模块的顶层声明）。
+  for (const { spec, local } of refs.namespaces) {
+    const decls = declsOf(spec);
+    if (!decls) continue;
+    const target = decls.exportEquals;
+    const surfacePrefix = target === undefined ? undefined : `${target}.`;
+    const aliasOf = (key: string): string =>
+      surfacePrefix !== undefined && key.startsWith(surfacePrefix)
+        ? `${local}.${key.slice(surfacePrefix.length)}`
+        : `${local}.${key}`;
+    if (surfacePrefix !== undefined) {
+      for (const [key, text] of decls.texts) {
+        if (key.startsWith(surfacePrefix)) namedTexts.set(`${local}.${key.slice(surfacePrefix.length)}`, text);
+      }
+      for (const [key, node] of decls.nodes) {
+        if (key.startsWith(surfacePrefix)) namedNodes.set(`${local}.${key.slice(surfacePrefix.length)}`, node);
+      }
+    }
+    for (const [key, text] of decls.texts) {
+      const aliasKey = aliasOf(key);
+      if (!namedTexts.has(aliasKey)) namedTexts.set(aliasKey, text);
+    }
+    for (const [key, node] of decls.nodes) {
+      const aliasKey = aliasOf(key);
+      if (!namedNodes.has(aliasKey)) namedNodes.set(aliasKey, node);
+    }
   }
   return { namedTexts, namedNodes, inlineTexts, inlineNodes };
 }
