@@ -56,6 +56,51 @@ describe("nudo migrate", () => {
     expect(notes.length).toBeGreaterThanOrEqual(0);
   });
 
+  it("strip 与 verify 对不降级的运行时语法同结论（装饰器 / 自动访问器）", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "nudo-migrate-runtime-syntax-"));
+    dirs.push(dir);
+    writeFileSync(join(dir, "package.json"), '{ "name": "deco", "type": "module" }\n', "utf-8");
+    const decorator = `function dec(): PropertyDecorator {
+  return () => {};
+}
+export class A {
+  @dec()
+  m(): number {
+    return 1;
+  }
+}
+`;
+    const accessor = `export class B {
+  accessor x: number = 1;
+}
+`;
+    writeFileSync(join(dir, "dec.ts"), decorator, "utf-8");
+    writeFileSync(join(dir, "acc.ts"), accessor, "utf-8");
+
+    const strip = await migrateStrip([join(dir, "dec.ts"), join(dir, "acc.ts")], {
+      write: true,
+      backup: true,
+      draft: false,
+    });
+    expect(strip).toHaveLength(2);
+    // 结果行的 outFile 是相对 cwd 的路径 ⇒ 按文件名尾缀取行
+    const rowOf = (name: string) => strip.find((row) => row.outFile.endsWith(name));
+    expect(rowOf("dec.js")?.code).toBe("product-syntax-error");
+    expect(rowOf("dec.js")?.error).toContain("decorator");
+    expect(rowOf("acc.js")?.code).toBe("product-syntax-error");
+    expect(rowOf("acc.js")?.error).toContain("accessor");
+    // 写盘之前就失败：产物不落盘，--backup 也不动源
+    expect(existsSync(join(dir, "dec.js"))).toBe(false);
+    expect(existsSync(join(dir, "acc.js"))).toBe(false);
+    expect(readFileSync(join(dir, "dec.ts"), "utf-8")).toBe(decorator);
+
+    // verify 是退役流程里唯一的行为验证步骤：对同一文件不能报 OK
+    const verify = await migrateVerify([join(dir, "dec.ts")]);
+    expect(verify[0]!.nudoOk).toBe(false);
+    expect(verify[0]!.code).toBe("product-syntax-error");
+    expect(verify[0]!.error).toContain("decorator");
+  });
+
   it("status reports tsc usage and blockers", async () => {
     const dir = mkdtempSync(join(tmpdir(), "nudo-migrate-status-"));
     dirs.push(dir);

@@ -24,7 +24,12 @@ import {
   type GitlabCodeQualityIssue,
   type NudoConstraint,
 } from "@nudojs/core";
-import { defaultLoadModule, entryVariantIssueForFile, mergeCheckIssues } from "@nudojs/service";
+import {
+  ANALYSIS_FAILED_PREFIX,
+  defaultLoadModule,
+  entryVariantIssueForFile,
+  mergeCheckIssues,
+} from "@nudojs/service";
 import { runAbsView } from "./shared.ts";
 import {
   docsDiagnosticCodes,
@@ -59,7 +64,8 @@ function printDocsLinks(issues: Array<{ code?: string }>): void {
 const ENTRY_MAY_THROW_CODE = DIAG.entryMayThrow;
 
 /**
- * 1145：**模块级求值失败**（引擎内部回落）诊断的 message 前缀。
+ * **模块级求值失败**（引擎内部回落）诊断的 message 前缀。单一实现在 service
+ * （`foldEvalGateFailures` 发射它；`nudo migrate --verify` 同走那份），本模块只转出。
  *
  * 这是 CLI 面识别「分析失败 ⇒ 闸门未能判定」的**唯一**判据：
  * `nudo:internal` 这个码本身还被 core 的 assign 通道降级路径占用
@@ -67,7 +73,7 @@ const ENTRY_MAY_THROW_CODE = DIAG.entryMayThrow;
  * ⇒ 不得用「码相同」当判据（否则把那条 warning 误判成分析失败 ⇒ 缓存
  * 不回写 ⇒ 性能退化）。
  */
-export const ANALYSIS_FAILED_PREFIX = "analysis failed: module evaluation failed";
+export { ANALYSIS_FAILED_PREFIX };
 
 /**
  * 该报告是否含「模块级求值失败」诊断（⇒ 降级产物**不得**回写磁盘缓存：

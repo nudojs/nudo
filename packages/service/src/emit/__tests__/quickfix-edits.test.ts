@@ -4,6 +4,7 @@
 import { describe, it, expect } from "vitest";
 import { checkSource, pTrue } from "@nudojs/core";
 import {
+  addBudgetAnnotation,
   addThrowsAnnotation,
   applyTextEdits,
   materializeAction,
@@ -114,6 +115,57 @@ export function f(n) {
     const legacy = materializeAction({ ...base })!;
     expect(legacy.title).toContain("@nudo:budget forks=64 on down");
     expect(applyTextEdits(src, legacy.edits)).toContain("@nudo:budget forks=64");
+  });
+
+  it("@nudo:budget quickfix 的幂等判据按函数：同文件另一函数已有注解时本函数仍得到编辑", () => {
+    const src = `/**
+ * @nudo:budget depth=128
+ */
+function alpha(n) {
+  return alpha(n);
+}
+
+function beta(n) {
+  return beta(n);
+}
+`;
+    const beta = addBudgetAnnotation(src, "beta", "depth=128")!;
+    expect(beta.edits).toHaveLength(1);
+    const next = applyTextEdits(src, beta.edits);
+    // 落在 beta 自己的声明上方（附着 JSDoc），alpha 的注解没有被重复插入
+    expect(next).toContain("@nudo:budget depth=128\n */\nfunction beta(");
+    expect(next.match(/@nudo:budget/g)).toHaveLength(2);
+    // 已带注解的函数：幂等空编辑
+    expect(addBudgetAnnotation(src, "alpha", "depth=128")).toEqual({ edits: [] });
+  });
+
+  it("materialize 不为已带 @nudo:budget 的函数下发带标题的空动作", () => {
+    const src = `/** @nudo:budget depth=128 */\nfunction alpha(n) {\n  return alpha(n);\n}\n`;
+    const plan = materializeAction({
+      code: "nudo:recursion-truncated",
+      fn: "alpha",
+      file: "/t/a.js",
+      source: src,
+      sidecarPath: "/t/a.nudo.js",
+      action: { kind: "info", label: "raise budget" } as const,
+      reason: "depth",
+    });
+    expect(plan).toBeUndefined();
+  });
+
+  it("addBudgetAnnotation 把 tag 落进该函数既有的 JSDoc，而不是另起一个块", () => {
+    // 单行 JSDoc：展开成块再追加
+    const single = `/** helper */\nexport function f(n) {\n  return f(n);\n}\n`;
+    const one = applyTextEdits(single, addBudgetAnnotation(single, "f", "depth=128")!.edits);
+    expect(one.trimStart().startsWith("/**")).toBe(true);
+    expect(one).toContain(" * helper\n");
+    expect(one).toContain(" * @nudo:budget depth=128\n */\nexport function f(");
+    // 多行 JSDoc：tag 进同一个块（原 JSDoc 里的指令不脱附）
+    const multi = `/**\n * helper\n */\nexport function g(n) {\n  return g(n);\n}\n`;
+    const two = applyTextEdits(multi, addBudgetAnnotation(multi, "g", "depth=128")!.edits);
+    expect(two).toBe(
+      "/**\n * helper\n * @nudo:budget depth=128\n */\nexport function g(n) {\n  return g(n);\n}\n",
+    );
   });
 
   it("materialize entry-may-throw draft: source body-read is enough (no empty shape)", () => {

@@ -1959,9 +1959,18 @@ async function notesOf(src: string): Promise<string[]> {
     expect(notes.join("\n")).toMatch(/enum/);
   });
 
-  it("真 namespace（非 declare）⇒ 提示「可能打印不干净」", async () => {
-    const notes = await notesOf(`namespace NS {\n  export const x = 1;\n}\n`);
-    expect(notes.join("\n")).toMatch(/namespace/);
+  it("真 namespace（非 declare）⇒ 产物不是合法 JS：库面拒绝写盘，失败行点名 namespace", async () => {
+    // 旧口径：库面照写 + 附一句「可能打印不干净」的 note（写出的是 Node 加载不了的
+    // .js）。产物闸门下沉到库面之后，库调用方也拿不到这份坏产物。
+    const dir = mkdtempSync(join(tmpdir(), "nudo-migrate-namespace-"));
+    dirs.push(dir);
+    const file = join(dir, "c.ts");
+    writeFileSync(file, `namespace NS {\n  export const x = 1;\n}\n`, "utf-8");
+    const results = await migrateStrip([file], { write: true, draft: false });
+    expect(results).toHaveLength(1);
+    expect(results[0]!.code).toBe("product-syntax-error");
+    expect(results[0]!.error).toMatch(/namespace/);
+    expect(existsSync(join(dir, "c.js"))).toBe(false);
   });
 
   it("declare namespace ⇒ 不提示（它被删掉了，打印不干净不成立）", async () => {

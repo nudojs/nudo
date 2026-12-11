@@ -10,18 +10,20 @@
  *   修饰符（`private` / `public` / `protected` / `readonly`）与构造器参数
  *   属性（`constructor(private x)`）⇒ 产物仍是 TS 语法、Node 解析不了。
  *   真源在 `packages/core/src/strip-types.ts`（经 `../migrate.ts` 的
- *   `stripTsToJs`）——**族 16 的文件**，本命令层不碰它；这里做**命令层
- *   能做的部分**：写盘**之前**检出「剥完仍有 TS-only 语法」的目标并
- *   拒绝写盘 + 响亮报错（migrate 是一程闸门，写坏了没有回退路径）。
+ *   `stripTsToJs`）——**族 16 的文件**，本命令层不碰它；闸门本体是
+ *   `../migrate.ts` 的 `stripProductDefect`（库面写盘**之前**判定，verify
+ *   共用）：已知 TS-only 残留给可操作标签，产物再按 JavaScript 解析兜底
+ *   （装饰器 / 自动访问器这类 strip 不降级的运行时语法在这里 fail-closed）。
+ *   命令层只把失败行透出成 pathErrors + 响亮报错（migrate 是一程闸门，
+ *   写坏了没有回退路径）。
  *   **族 12 扩围**（真源已修，闸门只作兜底）：`export =` / `export as
  *   namespace`（Bug 446）· 类成员的 `x!` / `y?` / `m?()`（Bug 447）·
  *   TS 的 `this` 形参（Bug 448）—— 判据与「零误伤论证」见
  *   `tsOnlyConstructs` 的注释。
  */
 import type { Command } from "commander";
-import { readFileSync, statSync } from "node:fs";
+import { statSync } from "node:fs";
 import { dirname, resolve } from "node:path";
-import { parseSource } from "@nudojs/core";
 import { DIAG } from "@nudojs/core/internal";
 import type { StripResult, StripWriteStatus } from "../migrate.ts";
 
@@ -41,175 +43,10 @@ function verifyRoot(targets: string[]): string {
 }
 
 // ---------------------------------------------------------------------------
-// Bug 672 — 产物可解析性闸门（命令层）
+// 产物可解析性闸门（Bug 672）：实现已下沉到 ../migrate.ts 的 `stripProductDefect`
+// （库面写盘之前判定 ⇒ 库调用方同样受保护；verify 共用同一判据）。命令层只把
+// 库面的失败行透出成 pathErrors。
 // ---------------------------------------------------------------------------
-
-/** 类成员节点（修饰符可能残留在上面） */
-const CLASS_MEMBER_TYPES = new Set([
-  "ClassProperty",
-  "ClassMethod",
-  "ClassPrivateProperty",
-  "ClassPrivateMethod",
-  "ClassAccessorProperty",
-  "TSAbstractClassProperty",
-  "TSAbstractMethodDefinition",
-]);
-
-/** 残留即「产物不是纯 JS」的类成员修饰符 */
-const MEMBER_MODIFIER_FLAGS = ["accessibility", "readonly", "abstract", "override"] as const;
-
-/**
- * TS-only 的**模块出口语句**（Bug 446）。
- *
- * 这两个 Babel 节点类型在**纯 JS 源码里永不出现**（`export =` / `export as
- * namespace` 是 TS 语法）⇒ 判据零误伤。
- */
-const TS_ONLY_EXIT_STATEMENTS = new Set([
-  "TSExportAssignment",
-  "TSNamespaceExportDeclaration",
-]);
-
-/**
- * TS-only 的**模块级**构造（Bug 050）：剥完仍然是 TS 语法 ⇒ 产物 Node 解析不了。
- *
- * - `TSModuleDeclaration`：非 `declare` 的 `namespace N { … }`——剥除器**刻意
- *   保留**它（有运行时语义），但 `export namespace N {}` 不是合法 JS；
- * - `TSImportEqualsDeclaration`：`import x = require("…")`——TS-only 导入语法，
- *   剥除器同样保留。
- *
- * `declare namespace` / `declare module` 已经在剥除阶段删掉（环境声明无运行时
- * 语义）⇒ 这里只会在**真残留**时命中 ⇒ 零误伤。
- */
-const TS_ONLY_MODULE_STATEMENTS = new Map<string, string>([
-  ["TSModuleDeclaration", "non-declare namespace (TS-only syntax: `namespace N { … }`)"],
-  ["TSImportEqualsDeclaration", "TS-only `import x = require(…)`"],
-]);
-
-/**
- * 剥除之后仍然残留的 **TS-only** 构造（= 产物里会出现的 TS 语法）。
- *
- * 覆盖（族 12 扩围）：
- * - Bug 672：`private` / `public` / `protected` / `readonly` 类成员修饰符 +
- *   构造器参数属性；
- * - Bug 446：`export =` / `export as namespace` 两条 TS-only 出口语句；
- * - Bug 447：类成员的 `x!`（definite）与 `y?` / `m?()`（optional）；
- * - Bug 448：TS 的 `this` 形参；
- * - Bug 050：非 `declare` 的 `namespace N { … }` 与 `import x = require(…)`
- *   ——剥除器**刻意保留**它们（见 core 的「已知不处理」清单），但产物不是
- *   合法 JavaScript（`node --check` 直接 SyntaxError）。
- *
- * ⚠ **零误伤论证**（判据写粗 ⇒ 把合法 JS 拦下来 ⇒ 迁移被卡住）：
- * 1. `TSParameterProperty` / `TSExportAssignment` / `TSNamespaceExportDeclaration`
- *    —— Babel 只在 TS 语法下产出这些节点类型 ⇒ 纯 JS 源码零命中；
- * 2. 类成员的 `definite` / `optional` —— Babel 只在 TS 语法下给类成员节点置
- *    这两个字段（JS 类成员没有 `x!` / `y?`）⇒ 纯 JS 源码零命中；⚠ 只按
- *    **类成员节点族**判定（`CLASS_MEMBER_TYPES`），绝不碰表达式节点自己的
- *    `optional`（`a?.b` 的 `OptionalMemberExpression` 是合法 JS）；
- * 3. `this` 形参 —— 判据只看**形参数组**里的 `Identifier("this")`；`this` 在
- *    strict 与 sloppy 下都**不是合法形参名**（`function f(this) {}` 是
- *    SyntaxError）⇒ 纯 JS 源码零命中；函数体里的 `this` **表达式**不在
- *    形参数组里 ⇒ 不受影响。
- *
- * ⚠ **不拦**的形态：值位置的「类型专用导入」（Bug 445）—— 它是**合法 JS
- * 语法**（只是链接期可能失败）⇒ 语法闸门拦不住；那一形态由 `nudo check`
- * 的 `nudo:missing-export` 抓（诊断面），不在本闸门重复实现。
- */
-function tsOnlyConstructs(ast: unknown, out: string[] = [], seen = new Set<object>()): string[] {
-  if (!ast || typeof ast !== "object") return out;
-  if (seen.has(ast)) return out;
-  seen.add(ast);
-  if (Array.isArray(ast)) {
-    for (const item of ast) tsOnlyConstructs(item, out, seen);
-    return out;
-  }
-  const node = ast as Record<string, unknown>;
-  const type = typeof node.type === "string" ? node.type : undefined;
-  if (type === "TSParameterProperty") {
-    out.push("constructor parameter property");
-  } else if (type === "VariableDeclarator" && node.definite === true) {
-    // BUG-136：`let a!: number` 的 `!` 只应在剥除阶段消失；若仍残留 ⇒ 产物
-    // 不是合法 JS，闸门必须拦住（不能 `wrote` + exit 0 落一份 Node 拒绝的文件）。
-    out.push("variable definite assignment assertion ('let a!: T')");
-  } else if (type && TS_ONLY_MODULE_STATEMENTS.has(type)) {
-    out.push(TS_ONLY_MODULE_STATEMENTS.get(type)!);
-  } else if (type && TS_ONLY_EXIT_STATEMENTS.has(type)) {
-    out.push(
-      type === "TSExportAssignment"
-        ? "TS-only `export =` statement"
-        : "TS-only `export as namespace` statement",
-    );
-  } else if (type && CLASS_MEMBER_TYPES.has(type)) {
-    for (const flag of MEMBER_MODIFIER_FLAGS) {
-      const value = node[flag];
-      if (value === true || (typeof value === "string" && value.length > 0)) {
-        out.push(`class member modifier '${flag === "readonly" ? "readonly" : value}'`);
-        break;
-      }
-    }
-    // Bug 447：`x!`（definite）与 `y?` / `m?()`（optional）是**另外两个**
-    // AST 字段 ⇒ 原样打印就不是合法 JS。
-    if (node.definite === true) {
-      out.push("class member definite assignment assertion ('x!')");
-    }
-    if (node.optional === true) {
-      out.push("class member optional marker ('y?' / 'm?()')");
-    }
-  }
-  // Bug 448：TS 的 `this` 形参 —— Babel 把它表示成「一个名叫 this 的
-  // Identifier」；它留在形参位 ⇒ 产物 `function f(this, a)` Node 加载不了。
-  const params = node.params;
-  if (Array.isArray(params)) {
-    for (const p of params) {
-      const rec = p as { type?: string; name?: string } | null;
-      if (rec?.type === "Identifier" && rec.name === "this") {
-        out.push("TS-only `this` parameter");
-        break;
-      }
-    }
-  }
-  for (const key of Object.keys(node)) {
-    if (
-      key === "loc" ||
-      key === "extra" ||
-      key === "leadingComments" ||
-      key === "trailingComments" ||
-      key === "innerComments" ||
-      key === "comments" ||
-      key === "tokens"
-    ) {
-      continue;
-    }
-    tsOnlyConstructs(node[key], out, seen);
-  }
-  return out;
-}
-
-/**
- * 一批 strip 目标里「剥完仍有 TS-only 语法」的源文件（Bug 672）。
- *
- * 判据用的是**剥除之后**的 AST（`parseSource` 默认走 strip pass）⇒
- * 真源修好之后本闸门自动放行（不会误拦已可降级的构造）。
- */
-function tsOnlyLeftovers(plan: Array<{ file: string }>): Array<{ file: string; found: string[] }> {
-  const out: Array<{ file: string; found: string[] }> = [];
-  for (const item of plan) {
-    let source: string;
-    try {
-      source = readFileSync(resolve(item.file), "utf-8");
-    } catch {
-      continue;
-    }
-    let ast: unknown;
-    try {
-      ast = parseSource(source);
-    } catch {
-      continue; // 语法错由库面报错（parse failed: <file>）
-    }
-    const found = tsOnlyConstructs(ast);
-    if (found.length > 0) out.push({ file: item.file, found });
-  }
-  return out;
-}
 
 
 // ---------------------------------------------------------------------------
@@ -365,18 +202,8 @@ export function registerMigrateCommand(program: Command): void {
                   }
                   continue;
                 }
-                // Bug 672：产物闸门——剥完仍有 TS-only 语法 ⇒ 写出去的 .js
-                // Node 解析不了（migrate 是一程闸门）⇒ 拒绝写盘并报错。
-                const leftovers = tsOnlyLeftovers(plan);
-                if (leftovers.length > 0) {
-                  for (const l of leftovers) {
-                    failures.push({
-                      path: l.file,
-                      message: `the emitted .js would still contain TypeScript syntax (${l.found.join("; ")}) — Node cannot parse it`,
-                    });
-                  }
-                  continue;
-                }
+                // Bug 672 的产物闸门已下沉到库面（`stripProductDefect`）：剥完仍有
+                // TS-only 语法 / 不是合法 JavaScript 的文件在上面的失败行里。
                 const written = opts.write
                   ? await migrateStrip([target], {
                       write: true,
