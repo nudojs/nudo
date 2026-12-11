@@ -4,7 +4,14 @@
 import { describe, it, expect, beforeEach, afterAll, afterEach } from "vitest";
 import { analyzeFile } from "@nudojs/service";
 import { generateDts, projectFunctionDts } from "../emit/dts-generator.ts";
-import { abs, objOf, num, type Abs, constraintToEntryAbs, litC, number, string, union, checkSource, pTrue, type RunTranspiledOptions, numLit, obj, parseSource, formatShape, type FormalParam, createEnvironment } from "@nudojs/core";
+import {
+  declaredParams,
+  lookupContractSlot,
+  bindingPatternText,
+  contractParamMap,
+  insertNestedSlot,
+} from "../emit/dts-signature.ts";
+import { abs, objOf, num, type Abs, constraintToEntryAbs, litC, number, shape, string, union, checkSource, pTrue, type RunTranspiledOptions, numLit, obj, parseSource, formatShape, type FormalParam, createEnvironment } from "@nudojs/core";
 import { analyzeFile as analyzeFile_____index_ts, resetAllAnalysisCaches } from "../index.ts";
 import { absToSchemaSource, absToZodSchemaModule, projectAbsToSchema, type SchemaNode, absToSchemaNode, schemaNodeToZod } from "../emit/schema-generator.ts";
 import { absToStandardSchemaModule, validateSchemaNode, absToStandardSchemaFunction } from "../emit/standard-schema.ts";
@@ -1348,4 +1355,103 @@ const VIOLATIONS: Array<{ name: string; src: string; expect: string }> = [
   }
   });
 }
+});
+
+// ---------------------------------------------------------------------------
+// 契约字段名 __proto__：签名 / zod / dts 三个面
+// ---------------------------------------------------------------------------
+describe("契约字段名 __proto__ 的跨面保留", () => {
+  const c = shape({ own: number(), ["__proto__"]: shape({ z: number() }) });
+  const entry = constraintToEntryAbs(c, "p");
+  it("签名文本 / zod 产物 / dts 形参都保留该键（不丢成原型）", () => {
+    expect(formatShape(entry)).toBe("{ own: number, __proto__: { z: number } }");
+    const mod = absToZodSchemaModule({ takeInput: entry });
+    expect(mod.source).toContain('hasOwn(value, "__proto__")');
+    const std = absToStandardSchemaModule({ takeInput: entry });
+    expect(std.source).toContain('"key":"__proto__"');
+    const guard = denoteGuard(entry, "data");
+    expect(guard).toContain('Object.hasOwn(data, "__proto__")');
+    const check = new Function("data", `return ${guard};`) as (v: unknown) => boolean;
+    // 成员名经原型链上的自有者满足（实例继承 ⇒ 在场），值位照常递归
+    const owner = (z: unknown): Record<string, unknown> => {
+      const proto: Record<string, unknown> = { own: 1 };
+      Object.defineProperty(proto, "__proto__", {
+        value: { z },
+        enumerable: true,
+        configurable: true,
+        writable: true,
+      });
+      return proto;
+    };
+    expect(check(Object.create(owner(2)))).toBe(true);
+    expect(check(Object.create(owner("x")))).toBe(false);
+    const result = analyzeFile("/t/proto-face.js", "export function take(p) { return p.own; }\n");
+    const fn = result.functions.find((f) => f.name === "take")!;
+    const lines = projectFunctionDts(fn, {
+      params: [{ name: "p", abs: entry }],
+      return: constraintToEntryAbs(number(), "r"),
+    }).lines;
+    expect(lines.join("\n")).toContain('p: { own: number; ["__proto__"]: { z: number } }');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 解构形参里的 __proto__ 源键（dts / 契约位查找 / 幻影键）
+// ---------------------------------------------------------------------------
+describe("解构形参里的 __proto__ 源键", () => {
+  const src =
+    'export function pick({ own, ["__proto__"]: pv, ["zz"]: zv }) { return own + pv.z + zv.z; }\n';
+  const face = {
+    params: [
+      { name: "own", abs: constraintToEntryAbs(number(), "own") },
+      { name: "pv", abs: constraintToEntryAbs(shape({ z: number() }), "pv") },
+      { name: "zv", abs: constraintToEntryAbs(shape({ z: number() }), "zv") },
+    ],
+    return: constraintToEntryAbs(number(), "r"),
+  };
+  it("dts 形参渲染源键 __proto__；契约位查找不产生 [object Object] 幻影键", () => {
+    const result = analyzeFile("/t/proto-destructure.js", src);
+    const fn = result.functions.find((f) => f.name === "pick")!;
+    const decl = declaredParams(fn)[0]!;
+    expect(Object.hasOwn(decl.propKey, "__proto__")).toBe(true);
+    expect(Object.getPrototypeOf(decl.propKey)).toBeNull();
+    const hit = lookupContractSlot(decl, decl.name, contractParamMap(face));
+    expect(hit.keys).toContain("__proto__");
+    expect(hit.keys).not.toContain("[object Object]");
+    const slots = (hit.abs!.shape as { k: "obj"; slots: Record<string, unknown> }).slots;
+    expect(Object.getPrototypeOf(slots)).toBeNull();
+    expect(Object.keys(slots)).toEqual(["own", "__proto__", "zz"]);
+    expect(bindingPatternText(decl)).toBe("{ own, __proto__: pv, zz: zv }");
+    const dts = projectFunctionDts(fn, face).lines.join("\n");
+    expect(dts).toContain(
+      'export declare function pick({ own, __proto__: pv, zz: zv }: { own: number; ["__proto__"]: { z: number }; zz: { z: number } }): number;',
+    );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 点路径契约并入既有子树时的槽表复制
+// ---------------------------------------------------------------------------
+describe("嵌套契约槽的子树复制", () => {
+  it("insertNestedSlot 并入既有子树时按自有属性复制槽表（__proto__ 不落原型）", () => {
+    const slots: Record<string, { value: Abs }> = Object.create(null);
+    insertNestedSlot(slots, ["card", "own"], constraintToEntryAbs(number(), "own"));
+    insertNestedSlot(
+      slots,
+      ["card", "__proto__"],
+      constraintToEntryAbs(shape({ w: number() }), "m"),
+    );
+    const card = (slots.card!.value.shape as { k: "obj"; slots: Record<string, { value: Abs }> })
+      .slots;
+    expect(Object.getPrototypeOf(card)).toBeNull();
+    expect(Object.keys(card)).toEqual(["own", "__proto__"]);
+    insertNestedSlot(slots, ["card", "__proto__", "z"], constraintToEntryAbs(number(), "z"));
+    const card2 = (slots.card!.value.shape as { k: "obj"; slots: Record<string, { value: Abs }> })
+      .slots;
+    const protoSlot = (
+      card2["__proto__"]!.value.shape as { k: "obj"; slots: Record<string, { value: Abs }> }
+    ).slots;
+    expect(Object.getPrototypeOf(protoSlot)).toBeNull();
+    expect(Object.keys(protoSlot)).toEqual(["w", "z"]);
+  });
 });

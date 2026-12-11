@@ -111,6 +111,48 @@ describe("TS 类型注解节点折叠", () => {
     }
   });
 
+  it("名为 __proto__ 的成员照常进形状；槽表按成员名动态写入、一律无原型——普通对象上该键的赋值命中 Object.prototype 的原型 setter，成员被写成槽表的原型而静默消失", () => {
+    const pinned: ReadonlyArray<readonly [string, string]> = [
+      ['{ own: number; "__proto__": { z: number } }', "{ own: number, __proto__: { z: number } } #exact"],
+      ['{ own: number; "__proto__"?: { z: number } }', "{ own: number, __proto__?: { z: number } } #exact"],
+      ['{ own: number; readonly "__proto__": { z: number } }', "{ own: number, __proto__: { z: number } } #exact"],
+      ['{ own: number } & { "__proto__": { z: number } }', "{ own: number, __proto__: { z: number } } #exact"],
+      ['{ [K in "__proto__" | "own"]: number }', "{ __proto__: number, own: number } #exact"],
+      ['Partial<{ own: number; "__proto__": { z: number } }>', "{ own?: number, __proto__?: { z: number } } #exact"],
+      ['Required<{ own: number; "__proto__"?: { z: number } }>', "{ own: number, __proto__: { z: number } } #exact"],
+      ['Readonly<{ own: number; "__proto__": { z: number } }>', "{ own: number, __proto__: { z: number } } #exact"],
+      ['Pick<{ own: number; "__proto__": { z: number } }, "__proto__">', "{ __proto__: { z: number } } #exact"],
+      ['Omit<{ own: number; "__proto__": { z: number } }, "own">', "{ __proto__: { z: number } } #exact"],
+      ['keyof { own: number; "__proto__": { z: number } }', '"own" | "__proto__" #exact'],
+      ['{ a: { b: { "__proto__": 1 } } }[]', "{ a: { b: { __proto__: 1 } } }[] #exact"],
+    ];
+    for (const [text, expected] of pinned) expect(show(nodeAbsOf(text)), text).toBe(expected);
+    // 接口：自有成员与基接口成员两条路都进形状。
+    const env = sameFileAnnotationEnv(
+      'interface Base { "__proto__": { z: number } }\n' +
+        "interface Proto extends Base { own: number }\n" +
+        'interface Own { own: number; "__proto__": { z: number } }\n',
+    );
+    expect(show(absTypeForTsTypeText("Proto", env))).toBe("{ __proto__: { z: number }, own: number } #exact");
+    expect(show(absTypeForTsTypeText("Own", env))).toBe("{ own: number, __proto__: { z: number } } #exact");
+    // 产出的槽表自身也无原型：下游照成员名再写一遍不会第二次落进原型 setter，
+    // 成员名与 Object.prototype 成员同名时也不被继承键干扰。
+    const slotTables: ReadonlyArray<readonly [string, Abs | undefined]> = [
+      ["type literal", nodeAbsOf('{ own: number; "__proto__": { z: number } }')],
+      ["intersection", nodeAbsOf('{ own: number } & { "__proto__": { z: number } }')],
+      ["mapped", nodeAbsOf('{ [K in "__proto__"]: number }')],
+      ["Partial", nodeAbsOf('Partial<{ "__proto__"?: { z: number } }>')],
+      ["Pick", nodeAbsOf('Pick<{ own: number; "__proto__": { z: number } }, "__proto__">')],
+      ["Omit", nodeAbsOf('Omit<{ own: number; "__proto__": { z: number } }, "own">')],
+      ["interface", absTypeForTsTypeText("Proto", env)],
+    ];
+    for (const [label, mapped] of slotTables) {
+      expect(mapped, label).toBeDefined();
+      expect(Object.keys((mapped as { shape: { slots: object } }).shape.slots), label).toContain("__proto__");
+      expect(Object.getPrototypeOf((mapped as { shape: { slots: object } }).shape.slots), label).toBeNull();
+    }
+  });
+
   it("mapped type：窄键按键集展开，宽键映射成索引签名", () => {
     const pinned: ReadonlyArray<readonly [string, string]> = [
       ["{ [K in 'a' | 'b']: number }", "{ a: number, b: number } #exact"],

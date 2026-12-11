@@ -7,13 +7,16 @@ import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { mkdtempSync, writeFileSync, readFileSync, rmSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { effectiveContract } from "@nudojs/core";
+import { effectiveContract, number, shape, numLit, strLit, abs as makeAbs, type Abs } from "@nudojs/core";
 import {
   draftContract,
   formatDraftSummary,
   sidecarDraftPath,
   writeContractDraft,
   collectParamBodyAccesses,
+  widenDraftConstraint,
+  stripPreds,
+  typeCovers,
 } from "../contract-draft.ts";
 
 let dir: string;
@@ -555,5 +558,46 @@ export function g(x: number | string) { return x; }
     // 真不可表达（number | string 联合）仍诚实标 not-projectable
     expect(entryOf("g").returns?.display).toContain("not projectable: number | string");
     expect(r.draftSource).not.toContain("not projectable: number */");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 草稿字段表按自定义键收键
+// ---------------------------------------------------------------------------
+describe("草稿契约的 __proto__ 字段", () => {
+  const slotsOf = (entries: Record<string, Abs>) => {
+    const slots: Record<string, { value: Abs }> = Object.create(null);
+    for (const [k, v] of Object.entries(entries)) slots[k] = { value: v };
+    return slots;
+  };
+  it("拓宽 / 去 pred / 类型覆盖三处都保留 __proto__ 字段", () => {
+    const c = shape({ own: number(), ["__proto__"]: shape({ z: number() }) });
+    const widened = widenDraftConstraint(c) as {
+      fields: Record<string, { constraint: unknown }>;
+    };
+    expect(Object.keys(widened.fields)).toContain("__proto__");
+    expect(Object.getPrototypeOf(widened.fields)).toBeNull();
+    const domain = makeAbs(
+      { k: "obj", slots: slotsOf({ own: numLit(1), ["__proto__"]: strLit("x") }) },
+      undefined,
+      undefined,
+      "exact",
+    );
+    const stripped = stripPreds(domain);
+    const strippedSlots = (stripped.shape as { k: "obj"; slots: Record<string, unknown> }).slots;
+    expect(Object.getPrototypeOf(strippedSlots)).toBeNull();
+    expect(Object.keys(strippedSlots)).toEqual(["own", "__proto__"]);
+    // 义务要求 `__proto__` 是 { z: number }，域给的是 string ⇒ 不覆盖
+    expect(typeCovers(c, domain)).toBe(false);
+    const okDomain = makeAbs(
+      {
+        k: "obj",
+        slots: slotsOf({ own: numLit(1), ["__proto__"]: makeAbs({ k: "obj", slots: slotsOf({ z: numLit(2) }) }, undefined, undefined, "exact") }),
+      },
+      undefined,
+      undefined,
+      "exact",
+    );
+    expect(typeCovers(c, okDomain)).toBe(true);
   });
 });

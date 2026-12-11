@@ -527,6 +527,20 @@ function objectSlotOf(
       t = { ...t, returnType: { kind: "annotated", text: override } };
     }
   }
+  // 可选槽的键名撞 Object.prototype 成员名：TS 给 `{}` / 类型字面量 / 非泛型接口安上
+  // 该成员的表观类型（函数），并把它算作「有该属性」⇒ 只写值域时，键缺席（运行期
+  // 合法）的实参在类型层报 TS2345。TS 没有「仅自有属性」的表达方式 ⇒ 并上
+  // `Function` 收下各成员的表观类型（`() => string` / `(v: PropertyKey) => boolean`
+  // / `Function`；零参签名收不下后两种）。判据与键在场子句同一张表，不另列名单。
+  // 已经是顶类型（unknown / 截断标记）的不并。
+  if (
+    flags.optional === true &&
+    t.kind !== "unknown" &&
+    t.kind !== "truncated" &&
+    Object.hasOwn(Object.prototype, k)
+  ) {
+    t = { kind: "union", members: [t, { kind: "named", text: "Function" }] };
+  }
   return { key: formatObjectKey(k), type: t, ...flags };
 }
 

@@ -150,7 +150,7 @@ export {
   viewTemplateParts
 } from "./algebra/template.ts";
 export {
-  denoteGuard
+  denoteGuard, hasPropertyByOwner, hasPropertyClause
 } from "./algebra/denote.ts";
 export {
   escapeTemplateTypeFixed, formatObjectKey, isJsBindingIdent, isJsIdent,

@@ -2801,11 +2801,12 @@ describe("键存在性三面同口径（HasProperty − Object.prototype 自身�
  * `Object.prototype` 自身的成员（`toString` / `valueOf` / `constructor` …）不算」：
  * - guard 面 = core `denote.ts` 的 `hasPropertyClause`（子句文本被既有测试钉住）；
  * - standard 面 = `standard-schema.ts` 的 `hasProperty` / 产物 `__nudoHasProperty`；
- * - zod 面 = `schema-generator.ts` 给**必填污染键槽**补的 `.superRefine`
- * （`z.object` 原生判据没有「减污染键」这一层）。
+ * - zod 面 = `schema-generator.ts` 的 `z.preprocess` 回调：必填污染键槽内联同一条
+ *   子句；可选污染键槽（缺席合法）用 Proxy 的 `has` 陷阱把 `z.object` 的 `in`
+ *   判据换成同一条子句（`z.object` 原生判据没有「减污染键」这一层）。
  *
  * 本钉同时锁住：两面（guard / standard）逐值同裁决 + zod 产物**真的**带上
- * 那条子句（缺了就是修前的缺陷态），且非污染键不额外加 refinement（不误伤）。
+ * 那条子句（缺了就是修前的缺陷态），且非污染键不额外加包装（不误伤）。
  */
 
 
@@ -2844,7 +2845,7 @@ function stdOk(a: Abs, value: unknown): boolean {
 }
 
 
-  it("guard / standard / standard 产物 逐值同裁决（含用户原型上的同名键）；用户原型上的**非**污染键三面都算在场（不误伤 HasProperty 语义）；zod 产物：必填污染键槽带上同一条存在性子句（修前完全没有）", async () => {
+  it("guard / standard / standard 产物 逐值同裁决：键按属性归属判在场——自有属性、用户原型上的同名键都算在场，只有落在 Object.prototype 自身的（{}）才报 required；用户原型上的非成员名键三面都算在场（HasProperty 语义）；zod 产物：必填同名键槽带上同一条存在性子句（修前完全没有）", async () => {
   {
     const shape = slotShape("toString", "s");
     const guard = guardOf(shape);
@@ -2856,10 +2857,10 @@ function stdOk(a: Abs, value: unknown): boolean {
     const cases: Array<[string, unknown, boolean]> = [
       // 自有属性 ⇒ 在场 + 值合法 ⇒ 三面都接受
       ["own", { toString: "s" }, true],
-      // 用户原型上的同名键 ⇒ **不算在场**（减污染键规则）⇒ 三面都拒绝
-      ["user-proto pollution name", Object.create({ toString: "s" }), false],
-      // 真缺键 ⇒ required
-      ["missing", {}, false],
+      // 用户原型上的同名键 ⇒ 键的实际 owner 不是 Object.prototype 自身 ⇒ 在场 ⇒ 三面都接受
+      ["user-proto same-name key", Object.create({ toString: "s" }), true],
+      // 真缺键（键只落在 Object.prototype 自身）⇒ required
+      ["Object.prototype member only", {}, false],
       // 在场但值不匹配 ⇒ 拒绝
       ["wrong value", { toString: "x" }, false],
     ];
@@ -2891,7 +2892,7 @@ function stdOk(a: Abs, value: unknown): boolean {
   {
     const polluted = absToSchemaSource(slotShape("toString", "s"));
     expect(polluted).toContain(
-      `Object.hasOwn(value, "toString") || ("toString" in value && !Object.hasOwn(Object.prototype, "toString"))`,
+      `(Object.hasOwn(value, "toString") || ((p) => { p = Object.getPrototypeOf(p); while (p !== null && !Object.hasOwn(p, "toString")) p = Object.getPrototypeOf(p); return p !== null && !(Object.getPrototypeOf(p) === null && Object.hasOwn(Object.prototype, "toString")); })(value))`,
     );
     expect(polluted).toContain(`message: "required"`);
     // 负控制：非污染键无需 refinement（zod 原生 `in` 判据已与另两面等价）

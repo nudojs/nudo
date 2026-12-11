@@ -451,11 +451,12 @@ function expectedStructurallySatisfied(actual: Abs, expected: Abs): boolean {
  * 剔除**槽上**（及更深层）的谓词，保留顶层谓词与结构。
  * 仅用于结构面 `leqAbs`；值级执法见 `expectedSlotPredicatesHold`。
  */
-function stripNestedSlotPreds(abs: Abs, depth = 0): Abs {
+export function stripNestedSlotPreds(abs: Abs, depth = 0): Abs {
   if (depth > 16) return abs;
   const s = abs.shape;
   if (s.k !== "obj") return abs;
-  const slots: typeof s.slots = {};
+  // 槽表无原型：__proto__ 键不落原型 setter
+  const slots: typeof s.slots = Object.create(null);
   let changed = false;
   for (const [k, slot] of Object.entries(s.slots)) {
     const v = slot.value;

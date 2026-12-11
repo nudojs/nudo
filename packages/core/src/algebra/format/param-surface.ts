@@ -337,9 +337,10 @@ export function formalParamsFromNodes(
       // 默认 + pattern：按 pattern 处理，占位 `_p{i}`
       const top: string[] = [];
       const nested: string[] = [];
-      const propKey: Record<string, string> = {};
+      // 名字表无原型：__proto__ 键不落原型 setter
+      const propKey: Record<string, string> = Object.create(null);
       const nestedPaths: string[] = [];
-      const boundIndex: Record<string, number> = {};
+      const boundIndex: Record<string, number> = Object.create(null);
       if (left) collectPatternNames(left, top, nested, 0, propKey, [], nestedPaths, boundIndex);
       // BUG-241：Babel 把 `{ a }: Opts = {}` / `[x]: [string] = []` 的注解
       // 挂在 **left pattern** 上（AssignmentPattern 节点自己没有 typeAnnotation：
@@ -396,9 +397,10 @@ export function formalParamsFromNodes(
     }
     const top: string[] = [];
     const nested: string[] = [];
-    const propKey: Record<string, string> = {};
+    // 名字表无原型：__proto__ 键不落原型 setter
+    const propKey: Record<string, string> = Object.create(null);
     const nestedPaths: string[] = [];
-    const boundIndex: Record<string, number> = {};
+    const boundIndex: Record<string, number> = Object.create(null);
     if (p) collectPatternNames(p, top, nested, 0, propKey, [], nestedPaths, boundIndex);
     out.push({
       kind: "pattern",
@@ -695,13 +697,19 @@ export function locateContractParam(
       if (f.bound.includes(contractName)) {
         if (f.patternKind === "array") {
           // 数组解构：按下标寻址（不是属性键）——field 只作展示名
-          const fieldIndex = f.boundIndex?.[contractName];
+          const fieldIndex =
+            f.boundIndex && Object.hasOwn(f.boundIndex, contractName)
+              ? f.boundIndex[contractName]
+              : undefined;
           return fieldIndex === undefined
             ? { index: f.index, field: contractName }
             : { index: f.index, field: contractName, fieldIndex };
         }
         // rename `{a: b}`：投影必须用属性键 a，不是绑定名 b
-        const field = f.propKey?.[contractName] ?? contractName;
+        const field =
+          f.propKey && Object.hasOwn(f.propKey, contractName)
+            ? f.propKey[contractName]!
+            : contractName;
         return { index: f.index, field, fieldPath: [field] };
       }
     }

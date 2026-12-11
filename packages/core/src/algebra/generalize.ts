@@ -2725,7 +2725,8 @@ function generalizeFromAstUncached(
           if (hit && hit.field !== undefined) {
             let bag = patternFields.get(hit.index);
             if (!bag) {
-              bag = {};
+              // 字段袋无原型：__proto__ 键不落原型 setter
+              bag = Object.create(null) as Record<string, PatternFieldNode>;
               patternFields.set(hit.index, bag);
             }
             const fieldAbs = constraintToEntryAbs(e.constraint, e.param, undefined, contractBinders);
@@ -2797,7 +2798,8 @@ function generalizeFromAstUncached(
           sigName: string,
           walked: string[],
         ): Abs => {
-          const slots: Record<string, { value: Abs; optional?: boolean }> = {};
+          // 槽表无原型：__proto__ 键不落原型 setter
+          const slots: Record<string, { value: Abs; optional?: boolean }> = Object.create(null);
           for (const [key, node] of Object.entries(slotsBag)) {
             if ("abs" in node) {
               slots[key] = {

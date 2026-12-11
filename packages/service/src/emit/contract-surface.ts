@@ -509,12 +509,14 @@ function encodeLazySlot(c: NudoConstraint, codec: ConstraintCodec): number {
   return idx;
 }
 
-function encodeConstraint(c: NudoConstraint, codec: ConstraintCodec): EncodedConstraint {
+export function encodeConstraint(c: NudoConstraint, codec: ConstraintCodec): EncodedConstraint {
   const out: EncodedConstraint = { __nudoConstraint: true };
   if (c.prim !== undefined) out.prim = c.prim;
   if (c.preds.length > 0) out.preds = c.preds.map(encodePred);
   if (c.fields) {
-    const fields: Record<string, { constraint: EncodedConstraint; optional?: boolean }> = {};
+    // 字段表无原型：__proto__ 键不落原型 setter
+    const fields: Record<string, { constraint: EncodedConstraint; optional?: boolean }> =
+      Object.create(null);
     for (const [k, f] of Object.entries(c.fields)) {
       fields[k] = {
         constraint: encodeConstraint(f.constraint, codec),
@@ -528,7 +530,8 @@ function encodeConstraint(c: NudoConstraint, codec: ConstraintCodec): EncodedCon
   if (c.isOptional) out.isOptional = true;
   if (c.members) out.members = c.members.map((m) => encodeConstraint(m, codec));
   if (c.fn) {
-    const params: Record<string, EncodedConstraint> = {};
+    // 形参表无原型：__proto__ 键不落原型 setter
+    const params: Record<string, EncodedConstraint> = Object.create(null);
     for (const [k, v] of Object.entries(c.fn.params)) params[k] = encodeConstraint(v, codec);
     out.fn = {
       params,
@@ -557,7 +560,8 @@ function fillConstraint(
   if (src.prim !== undefined) dst.prim = src.prim as PrimName;
   dst.preds = (src.preds ?? []).map(decodePred);
   if (src.fields) {
-    const fields: Record<string, NudoField> = {};
+    // 字段表无原型：__proto__ 键不落原型 setter
+    const fields: Record<string, NudoField> = Object.create(null);
     for (const [k, f] of Object.entries(src.fields)) {
       const nested: MutableConstraint = { __nudoConstraint: true, preds: [] };
       fillConstraint(nested, f.constraint, built, nodeBase);
@@ -580,7 +584,8 @@ function fillConstraint(
     });
   }
   if (src.fn) {
-    const params: Record<string, NudoConstraint> = {};
+    // 形参表无原型：__proto__ 键不落原型 setter
+    const params: Record<string, NudoConstraint> = Object.create(null);
     for (const [k, v] of Object.entries(src.fn.params)) {
       const nested: MutableConstraint = { __nudoConstraint: true, preds: [] };
       fillConstraint(nested, v, built, nodeBase);
@@ -612,7 +617,7 @@ function fillConstraint(
  * 编码结果 → 约束：root 为槽 0，节点表第 j 项落在槽 j+1
  * （lazy 槽的下标按同一偏移换算）。
  */
-function decodeConstraint(root: EncodedConstraint, nodes: EncodedConstraint[]): NudoConstraint {
+export function decodeConstraint(root: EncodedConstraint, nodes: EncodedConstraint[]): NudoConstraint {
   const built: NudoConstraint[] = [];
   for (let i = 0; i <= nodes.length; i++) {
     built.push({ __nudoConstraint: true, preds: [] });
@@ -644,8 +649,11 @@ type CachedEffectiveContract = {
  *
  * v3（族 48 · 2026-10-23）：bigint 字面量契约的 `litC(bigint)` 补上了
  * `prim: "bigint"` ⇒ 约束编码（类型义务 + 字面量项）变了 ⇒ 旧表必须整层 miss。
+ *
+ * v4（2026-12-10）：字段名 `__proto__` 此前落原型 setter 而丢失 ⇒ 编码输出
+ * 可能缺键；旧表不得当命中读（否则修复对已缓存文件不可见）。
  */
-const IFACE_TABLE_VERSION = 3;
+const IFACE_TABLE_VERSION = 4;
 
 /** null = implicit 负缓存 */
 type ContractTableJson = {

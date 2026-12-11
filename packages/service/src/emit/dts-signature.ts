@@ -587,8 +587,9 @@ export function declaredParams(fn: FunctionAnalysis): DeclaredParam[] {
             isPattern: true,
             patternKind: f.patternKind ?? "object",
             bound: [...f.bound],
-            boundIndex: { ...(f.boundIndex ?? {}) },
-            propKey: { ...f.propKey },
+            // 名字表无原型：__proto__ 键不落原型 setter
+            boundIndex: Object.assign(Object.create(null), f.boundIndex ?? {}),
+            propKey: Object.assign(Object.create(null), f.propKey),
             nestedPaths: [...(f.nestedPaths ?? [])],
           };
       }
@@ -637,6 +638,11 @@ export function patternNameFromPaths(paths: readonly string[]): string | undefin
   return body.length > 0 ? `{ ${body} }` : undefined;
 }
 
+/** 绑定的源属性键：按自有属性查（`__proto__` 不落原型 getter），缺项回落绑定名 */
+function sourceKeyOf(propKey: Record<string, string>, b: string): string {
+  return Object.hasOwn(propKey, b) ? propKey[b]! : b;
+}
+
 /**
  * BUG-249：解构形参的 **JS 绑定模式**文本。
  *
@@ -651,13 +657,13 @@ export function bindingPatternText(
   if (decl.patternKind === "array") return `[ ${decl.bound.join(", ")} ]`;
   const renamedSources = new Set<string>();
   for (const b of decl.bound) {
-    const src = decl.propKey[b] ?? b;
+    const src = sourceKeyOf(decl.propKey, b);
     if (src !== b) renamedSources.add(src);
   }
   const parts: string[] = [];
   const emitted = new Set<string>();
   for (const b of decl.bound) {
-    const src = decl.propKey[b] ?? b;
+    const src = sourceKeyOf(decl.propKey, b);
     if (src === b) {
       if (renamedSources.has(b)) continue; // 该源键由对应的 `src: binding` 渲染
       if (emitted.has(b)) continue;
@@ -700,10 +706,11 @@ export function insertNestedSlot(
     return;
   }
   const prev = slots[head]?.value;
+  // 槽表无原型：`__proto__` 键不落原型 setter；并子树按自有属性复制
   const inner: Record<string, { value: Abs }> =
     prev && prev.shape.k === "obj"
-      ? { ...(prev.shape.slots as Record<string, { value: Abs }>) }
-      : {};
+      ? (Object.assign(Object.create(null), prev.shape.slots) as Record<string, { value: Abs }>)
+      : (Object.create(null) as Record<string, { value: Abs }>);
   insertNestedSlot(inner, rest, abs);
   slots[head] = { value: makeAbs({ k: "obj", slots: inner }, undefined, undefined, "path") };
 }
@@ -733,13 +740,14 @@ export function lookupContractSlot(
   const whole = contractByParam.get(decl.name) ?? contractByParam.get("_");
   if (whole) return { abs: whole.abs, optional: whole.optional, keys: [] };
   // 解构形参：字段级契约条目 → 聚合成该形参的形状
-  const slots: Record<string, { value: Abs }> = {};
+  // 槽表无原型：__proto__ 键不落原型 setter
+  const slots: Record<string, { value: Abs }> = Object.create(null);
   const keys: string[] = [];
   let optional: boolean | undefined;
   for (const b of decl.bound) {
     const hit = contractByParam.get(b);
     if (!hit) continue;
-    const key = decl.propKey[b] ?? b;
+    const key = sourceKeyOf(decl.propKey, b);
     slots[key] = { value: hit.abs };
     keys.push(key);
     if (hit.optional === true) optional = true;
@@ -902,7 +910,7 @@ export function computeMainSignature(
     // 绑定被覆盖 = 契约键正好是该绑定名，或该绑定是内层路径的**中间对象**
     // （`{ card }` + `card.grade` ⇒ `card` 还是模式里的名字，类型自带嵌套）。
     const coveredBy = (b: string): boolean => {
-      const key = decl.propKey[b] ?? b;
+      const key = sourceKeyOf(decl.propKey, b);
       return patternKeys.includes(key) || patternKeys.some((k) => k.startsWith(`${key}.`));
     };
     const boundCovered =
@@ -1499,7 +1507,7 @@ export function contractOnlySignature(
     const boundCovered =
       decl.isPattern &&
       decl.bound.length > 0 &&
-      decl.bound.every((b) => hit.keys.includes(decl.propKey[b] ?? b));
+      decl.bound.every((b) => hit.keys.includes(sourceKeyOf(decl.propKey, b)));
     // BUG-029：只覆盖内层点路径时按路径还原模式名（`{ card: { grade } }`）
     const pathPattern =
       !boundCovered && hit.abs !== undefined ? patternNameFromPaths(hit.keys) : undefined;

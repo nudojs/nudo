@@ -564,7 +564,7 @@ function builtinGenericAbsOf(name: string, mapped: readonly Abs[]): Abs | undefi
     } | undefined,
   ): Abs | undefined => {
     if (!a || a.shape.k !== "obj") return undefined;
-    const slots: Extract<Shape, { k: "obj" }>["slots"] = {};
+    const slots: Extract<Shape, { k: "obj" }>["slots"] = emptySlots();
     for (const [k, slot] of Object.entries(a.shape.slots)) {
       const mapped = fn(slot);
       if (mapped) slots[k] = mapped;
@@ -707,7 +707,7 @@ function builtinGenericAbsOf(name: string, mapped: readonly Abs[]): Abs | undefi
       const keys = stringKeysOf(a1);
       if (!keys || !a0 || a0.shape.k !== "obj") return undefined;
       const keep = name === "Pick";
-      const slots: Extract<Shape, { k: "obj" }>["slots"] = {};
+      const slots: Extract<Shape, { k: "obj" }>["slots"] = emptySlots();
       for (const [k, slot] of Object.entries(a0.shape.slots)) {
         if (keys.has(k) === keep) slots[k] = slot;
       }
@@ -1591,7 +1591,7 @@ type ObjectMember =
  * `slots`），否则发布开放 obj；访问器 getter 优先，仅 setter 时用参数域。
  */
 function objectAbsOfMembers(members: readonly ObjectMember[]): Abs {
-  const slots: Record<string, { value: Abs; optional?: boolean; readonly?: boolean }> = {};
+  const slots: Record<string, { value: Abs; optional?: boolean; readonly?: boolean }> = emptySlots();
   const getterKeys = new Set<string>();
   let index: Extract<Shape, { k: "obj" }>["index"];
   let call: Abs | undefined;
@@ -1629,6 +1629,19 @@ function objectAbsOfMembers(members: readonly ObjectMember[]): Abs {
   }
   const sig = call ?? construct;
   if (sig?.shape.k === "fn") {
+ * **无原型槽表**（Bug 490；与 `constraint.ts` 的 `shape()` / `projection.ts` 的
+ * `projectObj` 同一惯例）：槽键来自用户写的成员名，普通对象上
+ * `slots["__proto__"] = …` 命中 `Object.prototype.__proto__` 的**原型 setter**
+ * ⇒ 槽被写成槽表的原型而非自有键 ⇒ 名为 `__proto__` 的成员在形状里静默消失
+ * （`.d.ts` 照常声明它，guard / standard / zod / 契约面全部丢键）。本文件里
+ * 凡按成员名动态写入的槽表都从这里取；键在源码里写死的表（lib 全局类型的
+ * 固定槽）不在此列。
+ */
+function emptySlots(): ObjSlots {
+  return Object.create(null);
+}
+
+/**
     const s = sig.shape;
     const paramTypes = s.paramTypes ?? [];
     const returnType = s.returnType ?? absOf({ k: "any" });
@@ -1725,6 +1738,7 @@ function indexedAccessAbsOf(base: Abs, idx: Abs): Abs | undefined {
 function mergedObjAbsOf(shapes: readonly Extract<Shape, { k: "obj" }>[]): Abs {
   const slots: Extract<Shape, { k: "obj" }>["slots"] = {};
   let index: Extract<Shape, { k: "obj" }>["index"];
+  const slots: ObjSlots = emptySlots();
   for (const s of shapes) {
     Object.assign(slots, s.slots);
     if (s.index) index = s.index;
@@ -1983,6 +1997,7 @@ function mergeBasesUnderOwn(own: Abs, bases: readonly Abs[]): Abs {
   if (ownShape.k !== "obj") return own;
   const slots: Extract<Shape, { k: "obj" }>["slots"] = {};
   let index: Extract<Shape, { k: "obj" }>["index"];
+  const slots: ObjSlots = emptySlots();
   for (const b of bases) {
     const bs = b.shape;
     if (bs.k !== "obj") continue;
@@ -2802,7 +2817,7 @@ function foldTsTypeNode(
       }
       const optional = node.optional === true || node.optional === "+";
       const readonly = node.readonly === true || node.readonly === "+";
-      const slots: Extract<Shape, { k: "obj" }>["slots"] = {};
+      const slots: Extract<Shape, { k: "obj" }>["slots"] = emptySlots();
       let index: Extract<Shape, { k: "obj" }>["index"];
       for (const b of bound) {
         // 键名作为类型参数绑定：字面量键绑成键字面量，宽键域绑成宽键域本身。

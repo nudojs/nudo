@@ -9,6 +9,7 @@ import {
   validateSchemaNode,
 } from "../standard-schema.ts";
 import { loadGeneratedModule } from "./fixtures.ts";
+import { runInNewContext } from "node:vm";
 
 const positiveNumber = (): Abs => numVar("x", and(gt(v("x"), lit(0))), "exact");
 
@@ -230,5 +231,42 @@ describe("缺键 ≠ 显式 undefined（S6-003 第 5 次同族）", () => {
     const missing = mod.t!["~standard"].validate({});
     expect(missing.issues?.[0]?.message).toBe("required");
     expect(missing.issues?.[0]?.path).toEqual(["a"]);
+  });
+});
+
+describe("键在场按属性归属判定（standard 面：库函数 checkNode 与产物 __nudoCheck 同口径）", () => {
+/**
+ * 槽键与 `Object.prototype` 成员同名时按**属性归属**判在场（owner 是
+ * `Object.prototype` 自身 ⇒ 缺席；自有属性或更近的原型 ⇒ 在场）。本钉钉 standard
+ * 面的边界格：成员名键的逐格裁决，以及 nullish / null 原型 / 跨 realm 值的既有
+ * 行为不变（nullish 在进子句之前就被头部判据拦下，不新增抛错路径）。
+ */
+
+  const fnSlot = (): Abs => abs({ k: "fn", params: [] }, undefined, undefined, "exact");
+  /** `{ d: { valueOf(): number } }` */
+  const val2 = (): Abs => obj({ d: { value: obj({ valueOf: { value: fnSlot() } }) } });
+  const nullProtoOwn = (): object => Object.assign(Object.create(null), { valueOf: (): number => 1 });
+
+  /** [格标签, 实参, 期望 issues] */
+  const CELLS: ReadonlyArray<readonly [string, unknown, string]> = [
+    ["{d:new Date(0)}", { d: new Date(0) }, "null"],
+    ["{d:{valueOf(){return 1}}}", { d: { valueOf: () => 1 } }, "null"],
+    ["{d:Object.create({valueOf(){return 1}})}", { d: Object.create({ valueOf: () => 1 }) }, "null"],
+    ["{d:{}}", { d: {} }, '[{"message":"required","path":["d","valueOf"]}]'],
+    ["{d:null}", { d: null }, '[{"message":"expected object, got null","path":["d"]}]'],
+    ["{d:undefined}", { d: undefined }, '[{"message":"expected object, got undefined","path":["d"]}]'],
+    ["{d:Object.create(null)}", { d: Object.create(null) }, '[{"message":"required","path":["d","valueOf"]}]'],
+    ["{d:null 原型 + 自有 valueOf}", { d: nullProtoOwn() }, "null"],
+    ["{d:跨 realm 的 {}}", { d: runInNewContext("({})") }, '[{"message":"required","path":["d","valueOf"]}]'],
+  ];
+
+  it("逐格（库函数与产物同裁决）：Date / 自有属性 / 用户原型键 / null 原型自有键 ⇒ 通过；{} / Object.create(null) / 跨 realm 的 {} ⇒ required valueOf；nullish ⇒ 头部判据的 expected object", async () => {
+    const { node } = absToSchemaNode(val2());
+    const product = await loadGeneratedModule(absToStandardSchema(val2(), { name: "val2Input" }).source);
+    for (const [label, value, expected] of CELLS) {
+      const lib = JSON.stringify(validateSchemaNode(node, value).issues ?? null);
+      const emitted = JSON.stringify(product.val2Input!["~standard"].validate(value).issues ?? null);
+      expect({ label, lib, emitted }, label).toEqual({ label, lib: expected, emitted: expected });
+    }
   });
 });

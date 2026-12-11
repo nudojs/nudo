@@ -247,7 +247,7 @@ function caseEvidence(fn: FunctionAnalysis): {
  * 去掉纯 eq-lit 字面量约束（lit(21) / union of lits）→ 只保留类型/形状；
  * bounds/shape 保留（有指导意义）。返回 widened 约束；无实质类型信息则 undefined。
  */
-function widenDraftConstraint(c: NudoConstraint): NudoConstraint | undefined {
+export function widenDraftConstraint(c: NudoConstraint): NudoConstraint | undefined {
   const stripEqLits = <T extends { op: string; b?: { op?: string } }>(preds: readonly T[]): T[] =>
     preds.filter((p) => !(p.op === "eq" && p.b?.op === "lit"));
   if (c.members && c.members.length > 0) {
@@ -273,7 +273,9 @@ function widenDraftConstraint(c: NudoConstraint): NudoConstraint | undefined {
     } as NudoConstraint;
   }
   if (c.fields) {
-    const fields: Record<string, { constraint: NudoConstraint; optional?: boolean }> = {};
+    // 字段表无原型：__proto__ 键不落原型 setter
+    const fields: Record<string, { constraint: NudoConstraint; optional?: boolean }> =
+      Object.create(null);
     for (const [k, f] of Object.entries(c.fields)) {
       const w = widenDraftConstraint(f.constraint);
       if (!w) continue;
@@ -451,9 +453,10 @@ function inferredReturnDomain(
 }
 
 /** 去掉 pred 层（界是草稿自己的建议，比对只看**类型**覆盖） */
-function stripPreds(a: Abs): Abs {
+export function stripPreds(a: Abs): Abs {
   if (a.shape.k === "obj") {
-    const slots: Record<string, { value: Abs; optional?: boolean }> = {};
+    // 槽表无原型：__proto__ 键不落原型 setter
+    const slots: Record<string, { value: Abs; optional?: boolean }> = Object.create(null);
     for (const [k, s] of Object.entries(a.shape.slots)) {
       slots[k] = { value: stripPreds(s.value), ...(s.optional ? { optional: true } : {}) };
     }
@@ -466,7 +469,7 @@ function stripPreds(a: Abs): Abs {
  * 义务的**类型**是否覆盖给定 Abs 域（`domain ⊑ obligation`）。
  * 只比类型：界的部分是草稿建议，不是被否证的事实。
  */
-function typeCovers(c: NudoConstraint, domain: Abs): boolean {
+export function typeCovers(c: NudoConstraint, domain: Abs): boolean {
   try {
     return leqAbs(domain, stripPreds(constraintToEntryAbs(c, "ret"))).ok;
   } catch {

@@ -7,9 +7,9 @@ import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { mkdtempSync, writeFileSync, readFileSync, rmSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { emitContract } from "../contract-emitter.ts";
-import { effectiveContract, numLit, strLit, abs as makeAbs, parseSource } from "@nudojs/core";
+import { emitContract, withoutPreds } from "../contract-emitter.ts";
 import { defaultLoadModule } from "../../load-module.ts";
+import { effectiveContract, numLit, strLit, abs as makeAbs, parseSource, type Abs } from "@nudojs/core";
 
 let dir: string;
 
@@ -422,6 +422,22 @@ export function p07(x: number) { return x > 1; }
     expect(sidecar).toContain("export const p02 = fn({  }, number());");
     expect(sidecar).toContain("export const p03 = fn({  }, number());");
     expect(sidecar).toContain("export const p07 = fn({  }, boolean());");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 去 pred 的槽表按自定义键收键
+// ---------------------------------------------------------------------------
+describe("去 pred 的槽表保留 __proto__ 成员", () => {
+  it("withoutPreds 递归重建槽表时把 __proto__ 作为自有数据键保留", () => {
+    const slots: Record<string, { value: Abs }> = Object.create(null);
+    slots.own = { value: numLit(1) };
+    slots["__proto__"] = { value: strLit("x") };
+    const a = makeAbs({ k: "obj", slots }, undefined, undefined, "exact");
+    const out = withoutPreds(a);
+    const outSlots = (out.shape as { k: "obj"; slots: Record<string, unknown> }).slots;
+    expect(Object.getPrototypeOf(outSlots)).toBeNull();
+    expect(Object.keys(outSlots)).toEqual(["own", "__proto__"]);
   });
 });
 

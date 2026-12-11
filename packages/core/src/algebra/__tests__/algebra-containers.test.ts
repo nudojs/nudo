@@ -3072,3 +3072,46 @@ describe("shadow 通道超限：全新值不得被丢弃", () => {
     expect(mapValuesAbs(m).some((v) => v.shape.k === "unknown")).toBe(true);
   });
 });
+
+// ---------------------------------------------------------------------------
+// 解构模式的名字表按自有键收键
+// ---------------------------------------------------------------------------
+describe("解构里的 __proto__ 源键", () => {
+  it("propKey / boundIndex 是可查的自有键表，不落原型 setter", () => {
+    const objectNode = {
+      type: "ObjectPattern",
+      properties: [
+        {
+          type: "ObjectProperty",
+          key: { type: "Identifier", name: "own" },
+          value: { type: "Identifier", name: "own" },
+        },
+        {
+          type: "ObjectProperty",
+          key: { type: "StringLiteral", value: "__proto__" },
+          value: { type: "Identifier", name: "pv" },
+        },
+      ],
+    };
+    const ofObj = formalParamsFromNodes([objectNode] as never)[0]!;
+    if (ofObj.kind !== "pattern") throw new Error("expected pattern");
+    expect(ofObj.bound).toEqual(["own", "__proto__", "pv"]);
+    expect(Object.getPrototypeOf(ofObj.propKey)).toBeNull();
+    expect(Object.hasOwn(ofObj.propKey, "__proto__")).toBe(true);
+    expect(ofObj.propKey["__proto__"]).toBe("__proto__");
+    expect(ofObj.propKey.pv).toBe("__proto__");
+    const arrayNode = {
+      type: "ArrayPattern",
+      elements: [
+        { type: "Identifier", name: "__proto__" },
+        { type: "Identifier", name: "y" },
+      ],
+    };
+    const ofArr = formalParamsFromNodes([arrayNode] as never)[0]!;
+    if (ofArr.kind !== "pattern") throw new Error("expected pattern");
+    expect(Object.getPrototypeOf(ofArr.boundIndex!)).toBeNull();
+    expect(Object.hasOwn(ofArr.boundIndex!, "__proto__")).toBe(true);
+    expect(ofArr.boundIndex!["__proto__"]).toBe(0);
+    expect(ofArr.boundIndex!.y).toBe(1);
+  });
+});

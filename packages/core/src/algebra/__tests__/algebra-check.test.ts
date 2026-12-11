@@ -924,6 +924,40 @@ export function use() { return s(-1, -2); }
   }
 });
 
+// ---------------------------------------------------------------------------
+// 侧车契约字段名 __proto__ 的签名面
+// ---------------------------------------------------------------------------
+describe("侧车契约字段名 __proto__ 的签名面", () => {
+  it("整参 shape 的 __proto__ 字段进入签名；解构字段级契约按源属性键聚合且无幻影键", () => {
+    const takeSrc = "export function take(p) { return p.own; }\n";
+    const takeSidecar = `import { fn, number, shape } from "@nudojs/core";
+export const take = fn({ p: shape({ own: number(), ["__proto__"]: shape({ z: number() }) }) }, number());
+`;
+    const r1 = checkSource(
+      "/t/kp-take.js",
+      takeSrc,
+      pTrue,
+      sidecarOpts(".nudo", takeSidecar, "/t/kp-take.js"),
+    );
+    expect(r1.signatures[0]!.paramTypes).toEqual(["{ own: number, __proto__: { z: number } }"]);
+    const pickSrc =
+      'export function pick({ own, ["__proto__"]: pv, ["zz"]: zv }) { return own + pv.z + zv.z; }\n';
+    const pickSidecar = `import { fn, number, shape } from "@nudojs/core";
+export const pick = fn({ own: number(), pv: shape({ z: number() }), zv: shape({ z: number() }) }, number());
+`;
+    const r2 = checkSource(
+      "/t/kp-pick.js",
+      pickSrc,
+      pTrue,
+      sidecarOpts(".nudo", pickSidecar, "/t/kp-pick.js"),
+    );
+    const sig = r2.signatures[0]!;
+    expect(JSON.stringify(sig)).not.toContain("[object Object]");
+    expect(sig.paramTypes).toEqual(["{ own: number, __proto__: { z: number }, zz: { z: number } }"]);
+    expect(sig.params).toEqual(["{ own, __proto__, pv, zz, zv }"]);
+  });
+});
+
 
 
 
