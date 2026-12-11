@@ -131,9 +131,9 @@ const twinRules = [
     msg: "second import-specifier scanner — extend collectImportBindings",
   },
   {
-    pattern: /\bfunction\s+hasProperty\s*\(/,
-    allow: "packages/service/src/emit/standard-schema.ts",
-    msg: "second key-presence predicate — extend the canonical hasProperty",
+    pattern: /\bfunction\s+hasPropertyByOwner\s*\(/,
+    allow: "packages/core/src/algebra/denote.ts",
+    msg: "second key-presence predicate — use core hasPropertyByOwner / hasPropertyClause",
   },
   {
     pattern: /\bfunction\s+renderDtsType\s*\(/,

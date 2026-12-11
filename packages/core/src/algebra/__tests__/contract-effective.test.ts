@@ -87,7 +87,7 @@ const EXPORT_FORMS: ReadonlyArray<readonly [string, string, string[]]> = [
   ["fn-default-anon-decl", "export default function (a) { return a; }", ["default"]],
   ["fn-default-arrow", "export default (a) => a;", ["default"]],
   ["fn-default-fnexpr", "export default function (a) { return a; };", ["default"]],
-  ["class", "export class C { m(a) {} static s() {} get g() { return 1; } set g(v) {} constructor() {} #p() {} }", ["C", "C.m", "C.s"]],
+  ["class", "export class C { m(a) {} static s() {} get g() { return 1; } set g(v) {} constructor() {} #p() {} }", ["C", "C.g", "C.m", "C.s"]],
   ["class-string-key", "export class C { \"m\"() {} \"1\"() {} }", ["C", "C.1", "C.m"]],
   ["class-numeric-key", "export class C { 1() {} }", ["C", "C.1"]],
   ["class-computed-literal-key", "export class C { [\"mk\"]() {} [1]() {} }", ["C", "C.1", "C.mk"]],
@@ -631,6 +631,19 @@ export const add2 = fn({ x: number().lt(99) });
     });
     const r = effectiveContract(src, "add2", { loadModule, fromFile: "/t/add.js" });
     expect(r).toBeDefined();
+    expect(formatConstraint(r!.params[0]!.constraint)).toBe("number().int()");
+  });
+
+  it("binds a sidecar export aliased to a non-identifier name (export { c as \"__proto__\" }): the sidecar's exit table keeps it as a computed key", () => {
+    const src = `function helper(x) {\n  return x;\n}\nexport { helper as "__proto__" };\n`;
+    const { loadModule } = makeFiles({
+      "/t/add.nudo.js": `const c = fn({ x: number().int() });\nexport { c as "__proto__" };\n`,
+    });
+    // 出口表若写成裸 `"__proto__": c`，落的是 Object.prototype 的原型 setter ⇒
+    // 自有属性读不到 ⇒ 契约静默丢失
+    const r = effectiveContract(src, "__proto__", { loadModule, fromFile: "/t/add.js" });
+    expect(r).toBeDefined();
+    expect(r!.source).toBe("handwritten");
     expect(formatConstraint(r!.params[0]!.constraint)).toBe("number().int()");
   });
 

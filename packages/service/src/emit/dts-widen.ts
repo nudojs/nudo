@@ -115,6 +115,9 @@ export function widenParamAbsInner(
     case "arr":
       return makeAbs({ k: "arr", element: widenParamAbs(s.element, budget, keepDeclared, innerCtx) }, undefined, undefined, "exact");
     case "obj": {
+      // 槽表无原型（与 core `contract/projection.ts` 同一族口径）：普通对象上
+      // `slots["__proto__"] = …` 命中 `Object.prototype.__proto__` 的原型 setter
+      // ⇒ 该键永不成自有槽，`__proto__` 成员在 dts 面被静默丢掉。
       const slots: Record<
         string,
         {
@@ -124,7 +127,7 @@ export function widenParamAbsInner(
           internal?: boolean;
           symbolKey?: boolean;
         }
-      > = {};
+      > = Object.create(null);
       for (const [k, slot] of Object.entries(s.slots)) {
         // Bug 191：访问器键的槽是 `$lit(void 0)` 占位——**先**取 getter 读域
         // 再 widen（本分支造新对象，侧表按对象身份键控，造新后读域即丢）。
@@ -185,7 +188,31 @@ export function widenParamAbsInner(
       // 同一条拓宽口径：`(x: number) => x + 1` 的一次观测是 `1`，发布 `number`。
       // 源码注解给出的返回位（声明，无 `observed` 标记）原样保留。
       const rt = s.returnType;
+      const widenRt = rt !== undefined && provenanceOf(rt) === "observed";
+      // 函数值的**自有成员**（expando / 对象字面量上的函数成员）与对象槽同一条
+      // 拓宽口径：`fn.tag = "x"` 是一次观测 ⇒ 发布 `string`。此前只拓宽返回位、
+      // 不拓宽 slots ⇒ 成员字面量原样发布，消费方 `fn.tag = "y"` 报 TS2322。
+      // fn 槽自带的标记位（optional / readonly）与 obj 臂同样透传；槽表同样无原型
+      // （`__proto__` 成员不落进原型 setter）。
+      let slots: NonNullable<typeof s.slots> | undefined;
+      if (s.slots !== undefined) {
+        const out: NonNullable<typeof s.slots> = Object.create(null);
+        for (const [k, slot] of Object.entries(s.slots)) {
+          out[k] = {
+            value: widenParamAbs(slotAbsOf(a, k, slot.value), budget, keepDeclared, innerCtx),
+            ...(slot.optional ? { optional: true } : {}),
+            ...(slot.readonly === true ? { readonly: true } : {}),
+          };
+        }
+        slots = out;
+      }
+      if (!widenRt && slots === undefined) return a;
       return makeAbs(
+        {
+          ...s,
+          ...(widenRt ? { returnType: widenParamAbs(rt, budget, keepDeclared) } : {}),
+          ...(slots !== undefined ? { slots } : {}),
+        },
         undefined,
         undefined,
         "exact",
