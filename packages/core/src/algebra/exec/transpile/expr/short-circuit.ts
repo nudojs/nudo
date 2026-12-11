@@ -21,6 +21,7 @@ import type { DiscriminantGuard, NullishGuard, TypeGuard, RelGuard, NanGuard } f
 import {
   narrowNullishArmThunks,
   narrowTypeArmThunk,
+  typeNarrowCallOf,
   nullishRemoveCallOf,
   narrowDiscriminantArmThunks,
   narrowRelArmThunk,
@@ -194,7 +195,6 @@ export function transpileShortCircuitExpr(opts: TranspileOptions, parts: {
     if (parts.typeGuard) {
       const g = parts.typeGuard;
       const apply = (src: string, arm: "cons" | "alt"): string =>
-        `((${g.name}) => (${src}))($narrowTypeOf(${g.name}, ${JSON.stringify(g.typeOf)}, ${arm === g.arm}))`;
       consExpr = apply(consExpr, "cons");
       altExpr = apply(altExpr, "alt");
     }

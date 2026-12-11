@@ -301,9 +301,20 @@ describe("守卫剪影运行时助手", () => {
     expect($narrowTypeOf(unknown, "string", true)!.shape).toEqual(str().shape);
     expect($narrowTypeOf(unknown, "number", true)!.shape).toEqual(num().shape);
     expect($narrowTypeOf(unknown, "string", false)).toBe(unknown);
-    // object/function/undefined 无单一 Abs 可表（null/数组/函数各有形态）→ 保留
-    expect($narrowTypeOf(anyAbs, "object", true)).toBe(anyAbs);
-    expect($narrowTypeOf(anyAbs, "function", true)).toBe(anyAbs);
+    // BUG-433：object / function 事实臂有可表形态——object = 开放对象 ∪ null
+    // 字面量（`typeof null === "object"`，无 null 检查时不得排除 null）；
+    // function = 可调用形态（元数未知 ⇒ 单一 rest 位）。undefined 无单一
+    // Abs 可表 → 保留原值。
+    const objNarrow = $narrowTypeOf(anyAbs, "object", true)!;
+    expect(objNarrow).not.toBe(anyAbs);
+    expect(objNarrow.shape.k).toBe("sum");
+    const objMembers = objNarrow.shape.k === "sum" ? objNarrow.shape.members : [];
+    expect(objMembers.map((m) => m.shape.k)).toEqual(["obj", "unknown"]);
+    expect(objMembers[0]!.shape).toEqual({ k: "obj", slots: {}, open: true });
+    expect(objMembers[1]!.term).toEqual(lit(null));
+    const fnNarrow = $narrowTypeOf(anyAbs, "function", true)!;
+    expect(fnNarrow).not.toBe(anyAbs);
+    expect(fnNarrow.shape.k).toBe("fn");
   });
 
   it("守卫识别：nullishGuardOf 粒度 / typeGuardOf 臂", () => {

@@ -1,6 +1,6 @@
 /** 判别等值守卫与臂 thunk。 */
 import { narrowArmShadowWrap } from "./narrow-arm.ts";
-import { memberGuardTarget } from "./predicates-nullish.ts";
+import { memberGuardTarget, resolveAliasedGuardTest } from "./predicates-nullish.ts";
 
 export type DiscriminantGuard = {
   /** 被守卫的标识符（判别基名） */
@@ -23,6 +23,13 @@ export const isPrimLitNode = (n: unknown): n is { value: string | number | boole
 
 export function discriminantGuardOf(test: unknown): DiscriminantGuard | undefined {
   const t = test as { type?: string; operator?: string; left?: unknown; right?: unknown };
+  // BUG-425：测试式（或其取反）是 const 守卫别名 ⇒ 按初始化式提取
+  // （`const isA = x.kind === "a"; if (isA)`）。
+  const aliased = resolveAliasedGuardTest(test);
+  if (aliased !== undefined) {
+    const g = discriminantGuardOf(aliased);
+    if (g) return g;
+  }
   if (t?.type !== "BinaryExpression") return undefined;
   if (t.operator !== "===" && t.operator !== "!==") return undefined;
   const lm = memberGuardTarget(t.left);

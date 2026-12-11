@@ -933,18 +933,22 @@ function emitExpressionStatement(
  * `let x: string | number = 1; x = "abcd"` 的 assign 对账把 `1` 当 existing
  * shape，合法重赋值记 `nudo:assign-mismatch`（假红、exit 1）。
  *
- * 注解不可映射（具名类 / 泛型实例 …）或无注解 / `const`（不可重赋值）⇒
- * undefined（保持旧行为，不伪造声明域）。
+ * 注解不可映射（具名类 / 泛型实例 …）或无注解 ⇒ undefined（保持旧行为，
+ * 不伪造声明域）。
+ *
+ * BUG-481：`const` 同样播种——不可重赋值不是跳过理由：`const s: string = u`
+ * （`u: any` / `unknown` / `yield` 初值）时声明注解是**唯一**类型证据，跳过
+ * 让绑定退回初始化器域（check 发 `any`、dts 发 `unknown`，消费方 TS2322 假
+ * 红；同文件 `let` 对照正确）。`$declDomain` 只取声明域的 shape，初始化器的
+ * term / pred 原样保留 ⇒ 字面量初始化器（`const n: number = 1`）逐位不变。
  *
  * 注解映射节点优先、文本兜底（`absTypeForTsAnnotation`），两路共用文件级
  * 注解环境工厂。
  */
 function declaredDomainSourceOf(
   id: unknown,
-  kind: string,
   opts: TranspileOptions,
 ): string | undefined {
-  if (kind === "const") return undefined;
   const ann = id as { nudoTypeText?: string; nudoTypeNode?: unknown } | undefined;
   if (!ann?.nudoTypeText && ann?.nudoTypeNode === undefined) return undefined;
   const env = opts.source ? sameFileAnnotationEnv(opts.source) : undefined;
@@ -1010,7 +1014,7 @@ function emitVariableDeclaration(
           // Bug 133：NamedEvaluation——`var K = class {}` 以绑定名为类名
           withClassNameHint(opts, d.init, d.id.name),
         );
-        const declSrc = declaredDomainSourceOf(d.id, stmt.kind, opts);
+        const declSrc = declaredDomainSourceOf(d.id, opts);
         const init = recInit(
           // Bug 164：@nudo:as 是**类型覆盖**——原 init **仍求值**
           // （副作用 + throws 域保留），本次绑定的值取断言值。
@@ -1038,7 +1042,7 @@ function emitVariableDeclaration(
             withClassNameHint(opts, d.init, d.id.name),
           )
         : "$lit(void 0)";
-      const declSrc = d.init ? declaredDomainSourceOf(d.id, stmt.kind, opts) : undefined;
+      const declSrc = d.init ? declaredDomainSourceOf(d.id, opts) : undefined;
       const init = recInit(
         // Bug 164：@nudo:as 是**类型覆盖**——原 init **仍求值**
         // （副作用 + throws 域保留），本次绑定的值取断言值。

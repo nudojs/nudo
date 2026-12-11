@@ -286,3 +286,209 @@ export function orLen(a: string | undefined, b: string): number { return (a || b
     expect(sigOf(r, "upperA")).not.toMatch(/throws/);
   });
 });
+
+describe("const 守卫别名（TS 4.4 aliased conditions）", () => {
+  const ALIAS_SRC = `export function inline(x: string | number): string {
+  if (typeof x === "string") return x.toUpperCase();
+  return String(x);
+}
+export function aliased(x: string | number): string {
+  const ok = typeof x === "string";
+  if (ok) return x.toUpperCase();
+  return String(x);
+}
+export function aliasedNeg(x: string | number): string {
+  const bad = typeof x !== "string";
+  if (bad) return String(x);
+  return x.toUpperCase();
+}
+export function aliasedNull(o: { a: number } | null): number {
+  const has = o !== null;
+  if (has) return o.a;
+  return 0;
+}
+`;
+
+  it("typeof / 取反 / nullish 别名按初始化式收窄（零 L2，返回域精确）", () => {
+    const r = checkSource("/t/alias-guard.ts", ALIAS_SRC, pTrue);
+    expect(r.summary.errors).toBe(0);
+    expect(l2Count(r, "aliased")).toBe(0);
+    expect(l2Count(r, "aliasedNeg")).toBe(0);
+    expect(l2Count(r, "aliasedNull")).toBe(0);
+    expect(sigOf(r, "aliased")).toBe("string");
+    expect(sigOf(r, "aliasedNeg")).toBe("string");
+    expect(sigOf(r, "aliasedNull")).toBe("number");
+  });
+
+  it("取反别名 / 复合别名 / 别名链同样生效", () => {
+    const r = checkSource(
+      "/t/alias-guard-chain.ts",
+      `export function neg(x: string | number): string {
+  const ok = typeof x === "string";
+  if (!ok) return String(x);
+  return x.toUpperCase();
+}
+export function compound(x: string | number): string {
+  const ok = typeof x === "string";
+  if (ok && x.length > 0) return x.toUpperCase();
+  return String(x);
+}
+export function chain(x: string | number): string {
+  const ok = typeof x === "string";
+  const notOk = !ok;
+  if (notOk) return String(x);
+  return x.toUpperCase();
+}
+type U = { kind: "a"; a: number } | { kind: "b"; b: string };
+export function aliasedDisc(x: U): number {
+  const isA = x.kind === "a";
+  if (isA) return x.a;
+  return 0;
+}
+`,
+      pTrue,
+    );
+    expect(r.summary.errors).toBe(0);
+    expect(l2Count(r, "neg")).toBe(0);
+    expect(l2Count(r, "compound")).toBe(0);
+    expect(l2Count(r, "chain")).toBe(0);
+    expect(l2Count(r, "aliasedDisc")).toBe(0);
+    expect(sigOf(r, "aliasedDisc")).toBe("number");
+  });
+
+  it("控制组：let 别名 / 初始化式目标被重写 ⇒ 不展开（仍记 L2）", () => {
+    const r = checkSource(
+      "/t/alias-guard-control.ts",
+      `export function aliasedLet(x: string | number): string {
+  let ok = typeof x === "string";
+  if (ok) return x.toUpperCase();
+  return String(x);
+}
+export function aliasedWritten(x: string | number): string {
+  const ok = typeof x === "string";
+  x = 5;
+  if (ok) return x.toUpperCase();
+  return String(x);
+}
+`,
+      pTrue,
+    );
+    expect(l2Count(r, "aliasedLet")).toBe(1);
+    expect(l2Count(r, "aliasedWritten")).toBe(1);
+  });
+
+  it("函数边界重置：内层同名形参不得被外层别名事实剪影", () => {
+    const r = checkSource(
+      "/t/alias-guard-boundary.ts",
+      `export function boundary(x: string | number): string {
+  const ok = typeof x === "string";
+  function inner(x: string | number): number {
+    if (ok) return x.length;
+    return 0;
+  }
+  if (ok) return x.toUpperCase();
+  return String(inner(x));
+}
+`,
+      pTrue,
+    );
+    // 内层形参 x 是另一个符号 ⇒ 外层 `ok` 的事实不适用：x.length 仍可能抛
+    expect(l2Count(r, "boundary")).toBe(1);
+  });
+});
+
+describe("typeof object/function 对 any 的事实臂收窄", () => {
+  it("object 事实臂（null 先剪）：in / 成员读 / Object.keys 零 L2", () => {
+    const r = checkSource(
+      "/t/typeof-shape.ts",
+      `export function inAfterObjectAndNull(o: any): boolean {
+  if (typeof o === "object" && o !== null) return "x" in o;
+  return false;
+}
+export function memberAfterObjectAndNull(o: any): number {
+  if (o !== null && typeof o === "object") return o.length;
+  return 0;
+}
+export function keysAfterObjectAndNull(o: any): number {
+  if (typeof o === "object" && o !== null) return Object.keys(o).length;
+  return 0;
+}
+export function nameAfterFunctionGuard(o: any): string {
+  if (typeof o === "function") return o.name;
+  return "";
+}
+`,
+      pTrue,
+    );
+    expect(r.summary.errors).toBe(0);
+    expect(l2Count(r, "inAfterObjectAndNull")).toBe(0);
+    expect(l2Count(r, "memberAfterObjectAndNull")).toBe(0);
+    expect(l2Count(r, "keysAfterObjectAndNull")).toBe(0);
+    expect(l2Count(r, "nameAfterFunctionGuard")).toBe(0);
+    expect(sigOf(r, "nameAfterFunctionGuard")).toBe("string");
+  });
+
+  it("控制组：object 事实臂未剪 null 时 `in` 仍可能抛", () => {
+    const r = checkSource(
+      "/t/typeof-object-null.ts",
+      `export function inAfterObjectNoNull(o: any): boolean {
+  if (typeof o === "object") return "x" in o;
+  return false;
+}
+`,
+      pTrue,
+    );
+    expect(l2Count(r, "inAfterObjectNoNull")).toBe(1);
+  });
+});
+
+describe("`as any` 是加宽，不是替换已知域", () => {
+  it("已知域上的 any 断言成员读不记假 L2，返回域保留", () => {
+    const r = checkSource(
+      "/t/as-any.ts",
+      `export function keep(o: { a: number }): number { return o.a; }
+export function cast1(o: { a: number }): number { return (o as any).a; }
+export function cast2(o: { a: number }): any { const x = o as any; return x.a; }
+`,
+      pTrue,
+    );
+    expect(r.summary.errors).toBe(0);
+    expect(l2Count(r, "cast1")).toBe(0);
+    expect(l2Count(r, "cast2")).toBe(0);
+    expect(sigOf(r, "cast1")).toBe("number");
+    expect(sigOf(r, "cast2")).toBe("number");
+  });
+
+  it("控制组：真可能抛的 any 成员读仍报（不得把 any 断言变成免检）", () => {
+    const r = checkSource(
+      "/t/as-any-control.ts",
+      `export function undefCast(): number { return (undefined as any).x; }
+export function declaredAny(o: any): number { return o.x; }
+`,
+      pTrue,
+    );
+    expect(l2Count(r, "undefCast")).toBe(1);
+    expect(l2Count(r, "declaredAny")).toBe(1);
+  });
+});
+
+describe("表达式臂（三元 / &&）的 `in` 与成员 typeof 守卫", () => {
+  it("三元 / && 臂走 typeNarrowCallOf：零 L2、返回域不污染", () => {
+    const r = checkSource(
+      "/t/expr-guard.ts",
+      `export function inTernary(x: { a: number } | { b: string }): number { return "a" in x ? x.a : 0; }
+export function inStringTernary(x: { a: number } | { b: string }): string { return "a" in x ? String(x.a) : x.b; }
+export function memberTernary(x: { m: string | number }): string { return typeof x.m === "string" ? x.m.toUpperCase() : "n"; }
+export function inAnd(x: { a: number } | { b: string }): number { return "a" in x && x.a > 0 ? x.a : 0; }
+`,
+      pTrue,
+    );
+    expect(r.summary.errors).toBe(0);
+    expect(l2Count(r, "inStringTernary")).toBe(0);
+    expect(l2Count(r, "memberTernary")).toBe(0);
+    expect(l2Count(r, "inAnd")).toBe(0);
+    expect(sigOf(r, "inTernary")).toBe("number");
+    expect(sigOf(r, "inStringTernary")).toBe("string");
+    expect(sigOf(r, "memberTernary")).toBe("string");
+  });
+});

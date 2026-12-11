@@ -6,6 +6,7 @@ import {
   isStrLitNode,
   memberGuardTarget,
   nullishRemoveCallOf,
+  resolveAliasedGuardTest,
   typeofTargetOf,
   type NullishGuard,
 } from "./predicates-nullish.ts";
@@ -223,6 +224,13 @@ export function typeGuardOf(test: unknown): TypeGuard | undefined {
     callee?: unknown;
     arguments?: unknown;
   };
+  // BUG-425：测试式（或其取反）是 const 守卫别名 ⇒ 按初始化式提取
+  // （`const ok = typeof x === "string"; if (ok)`）。
+  const aliased = resolveAliasedGuardTest(test);
+  if (aliased !== undefined) {
+    const g = typeGuardOf(aliased);
+    if (g) return g;
+  }
   // `!isStr(x)` / `!(typeof o.v === "string")`：事实臂对调
   if (t?.type === "UnaryExpression" && t.operator === "!") {
     const g = typeGuardOf(t.argument);
@@ -301,7 +309,11 @@ export function typeGuardsOf(test: unknown): TypeGuard[] {
 
 /** nullish 守卫的臂 thunk 剪影运行时助手调用串（按粒度/成员形态分发） */
 
-function typeNarrowCallOf(g: TypeGuard, keep: boolean): string {
+/** 类型守卫的窄化调用（按守卫形态分发：`Array.isArray` / `instanceof` /
+ *  `in` / 成员 `typeof` / 裸标识符 `typeof`）。语句臂与表达式臂（三元 /
+ *  `&&` / `||` 的简单 $fork 路径）共用——表达式臂此前硬编码
+ *  `$narrowTypeOf(name, typeOf, keep)`，`inKey` / `memberKey` 被整条丢弃。 */
+export function typeNarrowCallOf(g: TypeGuard, keep: boolean): string {
   if (g.arrayCheck === true) {
     return `$narrowArray(${g.name}, ${keep})`;
   }

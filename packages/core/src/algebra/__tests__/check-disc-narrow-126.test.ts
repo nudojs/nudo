@@ -220,3 +220,45 @@ describe("接线与运行时单元", () => {
     expect(out).not.toContain("$narrowMemberEq(");
   });
 });
+
+describe("判别等值：字面量槽（term 判据）", () => {
+  it("本地判别联合：事实臂按 term 判 only ⇒ 返回域精确、零 L2", () => {
+    const r = checkSource(
+      "/t/disc-lit-slot.ts",
+      `type U = { kind: "a"; a: number } | { kind: "b"; b: string };
+export function disc(x: U): number {
+  if (x.kind === "a") return x.a;
+  return 0;
+}
+export function mayThrow(x: U): string {
+  if (x.kind === "a") return String(x.a);
+  return x.b;
+}
+export function sw(x: U): number {
+  switch (x.kind) { case "a": return x.a; default: return 0; }
+}
+`,
+      pTrue,
+    );
+    expect(r.summary.errors).toBe(0);
+    expect(sigOf(r, "disc")).toBe("number");
+    expect(sigOf(r, "mayThrow")).not.toMatch(/throws/);
+    expect(l2Count(r, "mayThrow")).toBe(0);
+    expect(sigOf(r, "sw")).toBe("number");
+  });
+
+  it("本地 as const 对象联合（无注解）：同样按字面量槽剪除", () => {
+    const r = checkSource(
+      "/t/disc-lit-local.ts",
+      `export function f(): number {
+  const x = Math.random() < 0.5 ? ({ kind: "a", a: 1 } as const) : ({ kind: "b", b: "s" } as const);
+  if (x.kind === "a") return x.a;
+  return 0;
+}
+`,
+      pTrue,
+    );
+    expect(r.summary.errors).toBe(0);
+    expect(sigOf(r, "f")).toBe("1 | 0");
+  });
+});

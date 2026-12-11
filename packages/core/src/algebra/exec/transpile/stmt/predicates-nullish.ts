@@ -29,6 +29,67 @@ export const TYPEOF_NAMES = new Set([
   "undefined", "object", "boolean", "number", "string", "function", "symbol", "bigint",
 ]);
 
+// ---------------------------------------------------------------------------
+// BUG-425：`const` 守卫别名（TS 4.4 aliased conditions）
+//
+// `const ok = typeof x === "string"; if (ok)`：测试式是**标识符**，提取器
+// 只看别名自身 ⇒ 真正的守卫目标 `x` 完全没剪（`x.toUpperCase()` 仍按未剪
+// 联合记假 may-throw）。`const` 绑定不可重赋值 ⇒ 初值事实在整个作用域恒定，
+// 把「别名 → 初始化式」表交给提取器即可复用既有 nullish / typeof / 判别式
+// 通道，零新运行时算子。
+//
+// 表由语句走查器（fn-body.ts 的 transpileFnBodyStmts）按语句顺序设置/恢复：
+// 嵌套块继承；函数体边界不继承（形参/闭包写语义不同，且 TS 的窄化不跨函数
+// 边界）。登记条件（const、无写、守卫条件形态）在走查器侧。
+// ---------------------------------------------------------------------------
+
+/** 当前可见的 const 守卫别名 → 初始化式 */
+let guardAliasInits: ReadonlyMap<string, unknown> | undefined;
+
+/** 设置别名表（走查器在发射每条语句前调用；保存/恢复由同一走查器负责） */
+export function setGuardAliasInits(m: ReadonlyMap<string, unknown> | undefined): void {
+  guardAliasInits = m;
+}
+
+/** 当前别名表快照（嵌套走查器保存/恢复用） */
+export function guardAliasInitsOf(): ReadonlyMap<string, unknown> | undefined {
+  return guardAliasInits;
+}
+
+/**
+ * 测试式（或其取反）是 const 守卫别名 ⇒ 返回它的初始化式（`!别名` 返回
+ * `!<初值>`；链式别名逐层解开）。不是别名 ⇒ undefined（提取器走旧路径）。
+ */
+export function resolveAliasedGuardTest(test: unknown): unknown {
+  const map = guardAliasInits;
+  if (!map || map.size === 0) return undefined;
+  const seen = new Set<string>();
+  let expr: unknown = test;
+  let flips = 0;
+  let resolved = false;
+  for (;;) {
+    const e = expr as { type?: string; operator?: string; argument?: unknown; name?: string };
+    if (e?.type === "UnaryExpression" && e.operator === "!") {
+      flips++;
+      expr = e.argument;
+      continue;
+    }
+    if (e?.type === "Identifier" && typeof e.name === "string" && map.has(e.name)) {
+      if (seen.has(e.name)) return undefined; // 环（`const a = b; const b = a`）
+      seen.add(e.name);
+      expr = map.get(e.name);
+      resolved = true;
+      continue;
+    }
+    break;
+  }
+  if (!resolved) return undefined;
+  for (let i = 0; i < flips; i++) {
+    expr = { type: "UnaryExpression", operator: "!", prefix: true, argument: expr };
+  }
+  return expr;
+}
+
 export const isStrLitNode = (n: unknown): n is { value: string } => {
   const t = n as { type?: string; value?: unknown };
   return t?.type === "StringLiteral" && typeof t.value === "string";
@@ -161,6 +222,14 @@ export function nullishGuardOf(
     argument?: { type?: string; name?: string };
     name?: string;
   };
+  // BUG-425：测试式（或其取反）是 const 守卫别名 ⇒ 按初始化式提取事实
+  // （`const has = o !== null; if (has)`）；初值提取不到 nullish 事实时回落
+  // 到别名自身的真值事实（布尔别名，无害）。
+  const aliased = resolveAliasedGuardTest(test);
+  if (aliased !== undefined) {
+    const g = nullishGuardOf(aliased, undefinedIsIntrinsic);
+    if (g) return g;
+  }
   if (t?.type === "LogicalExpression") return compositeNullishGuardOf(t, undefinedIsIntrinsic);
   if (t?.type === "UnaryExpression" && t.operator === "!" && t.argument?.type === "Identifier" && t.argument.name) {
     return { name: t.argument.name, arm: "alt", grain: "nullish" };

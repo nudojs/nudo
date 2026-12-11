@@ -22,7 +22,7 @@ import type { Abs, Shape } from "../../abs.ts";
 import { abs, bool, boolLit, isNumPrim, numLit, strLit, isAbsLike, withProvenance, provenanceOf, type Provenance } from "../../abs.ts";
 import { lit, termEquals } from "../../term.ts";
 import { pTrue, and, ne, implies, REL_COMPLEMENT_OPS, type Pred, type PrimName } from "../../pred.ts";
-import { migrateNullProto, type ObjShape } from "../../objects.ts";
+import { migrateNullProto, markKeySetOpenAbs, type ObjShape } from "../../objects.ts";
 import { refineAbsForRelTrue, isNonNaN } from "../../arithmetic.ts";
 import { OBJECT_PROTO_METHOD_NAMES, migrateInvariants } from "../../builtins.ts";
 import { accessorTable, migrateAccessors } from "../../accessors.ts";
@@ -498,26 +498,28 @@ export function $narrowTypeOf(a: Abs, typeOf: string, keep: boolean, memberKey?:
   if (a.shape.k !== "sum") {
     // 单形态：判定的 typeof 与守卫一致（或补集臂判不一致但值本就单一）
     // 无可剪；不一致属臂不可达，原样返回（保守）。
-    // issue #105 / BUG-275：any / unknown 在事实臂（keep=true）可健全窄化为
-    // 对应 prim——typeof v === "string" 的真臂里 v 必是 string，exec/test
-    // 等 ToString 强转面不再记假 may-throw。补集臂（keep=false）不可表示
-    // （"非 string" 覆盖其余全域），保留原值；object/function/undefined 无
-    // 单一 Abs 可表（null/数组/函数各有形态），同样保留。
+    // issue #105 / BUG-275 / BUG-433：any / unknown 在事实臂（keep=true）可
+    // 健全窄化为该 typeof 名的可表示形态——typeof v === "string" 的真臂里 v
+    // 必是 string，exec/test 等 ToString 强转面不再记假 may-throw；
+    // `typeof o === "object"` 的真臂是「对象 | null」（`typeof null ===
+    // "object"`），`"function"` 的真臂是可调用形态 ⇒ `in` / 成员读 /
+    // Object.keys 不再按裸 any 记 may-throw。补集臂（keep=false）不可表示
+    // （"非 string" 覆盖其余全域），保留原值；undefined 无可表形态，同样保留。
     if (keep && (a.shape.k === "any" || a.shape.k === "unknown")) {
-      const p = primShapeOfTypeOf(typeOf);
-      if (p) return abs(p, a.term, a.pred, a.conf);
+      const narrowed = tokenNarrowOfTypeOf(a, typeOf);
+      if (narrowed) return narrowed;
     }
     return a;
   }
   return filterSumMembers(a, (m) => {
     const t = typeofOfMember(m);
     if (t === undefined) {
-      // BUG-275：sum 内 unknown 令牌在事实臂窄化为对应 prim（事实成立的
-      // 路径上它必是该 prim）。any 成员按既有口径两侧保留（issue #105 的
-      // 「不可判成员两侧都保留」契约不变）。
+      // BUG-275：sum 内 unknown 令牌在事实臂窄化为该 typeof 名的可表示形态
+      // （事实成立的路径上它必是该形态）。any 成员按既有口径两侧保留
+      // （issue #105 的「不可判成员两侧都保留」契约不变）。
       if (keep && m.shape.k === "unknown") {
-        const p = primShapeOfTypeOf(typeOf);
-        if (p) return abs(p, m.term, m.pred, m.conf);
+        const narrowed = tokenNarrowOfTypeOf(m, typeOf);
+        if (narrowed) return narrowed;
       }
       return m;
     }
@@ -632,8 +634,14 @@ function memberEqClass(m: Abs, key: string, litAbs: Abs, value: string | number 
     if (!leqAbs(shapeOnly(litAbs.shape), shapeOnly(slotValue.shape)).ok) return "never";
     const t = slotValue.term;
     const p = slotValue.pred;
-    if (!t || !p || p.op === "true") return "may";
     const litTerm = lit(value);
+    // BUG-419：字面量槽（`kind: "a"` 声明 / `as const` 对象 / 本地字面量联合）
+    // 的判别事实由 **term** 直接给出，pred 恒为 true ⇒ 只读 pred 会把确定槽
+    // 判成 "may"，判别等值守卫退化成空操作（非命中成员的属性读污染 unknown
+    // / 记假 may-throw）。term 是字面量时按值分类：相等 ⇒ only（补集臂可剪），
+    // 不等 ⇒ never（事实臂可剪）；NaN 与自身不等 ⇒ never（`x.k === NaN` 恒假）。
+    if (t?.op === "lit") return litRefutesEq(t.value, value) ? "never" : "only";
+    if (!t || !p || p.op === "true") return "may";
     if (implies(p, { op: "eq", a: t, b: litTerm })) return "only";
     if (implies(p, { op: "ne", a: t, b: litTerm })) return "never";
     // implies 的字符串/布尔 diseq 盲区：eq(t, litV) 合取事实逐字面量排除
@@ -731,6 +739,43 @@ function primShapeOfTypeOf(typeOf: string): { k: "prim"; type: PrimName } | unde
     default:
       return undefined;
   }
+}
+
+/**
+ * any / unknown 令牌在 `typeof v === T` **事实臂**的窄化目标（issue #105 /
+ * BUG-275 / BUG-433）。undefined = 该 typeof 名没有可健全表示的形态（补集臂
+ * 与未列举名保留原值）。
+ *
+ * - prim 名 → 对应 prim shape（term / pred / conf 原样保留）；
+ * - `"object"` → **「对象 | null」**：`typeof null === "object"`，事实臂必须
+ *   保留 null（`"x" in null` 原生抛 ⇒ 单用 `typeof o === "object"` 时该记的
+ *   真抛不漏）；随后 `o !== null` / `o &&` 剥掉 null 臂，`in` / 成员读 /
+ *   `Object.keys` 就不再按裸 any 记 may-throw（BUG-433 的门禁假红）。
+ * - `"function"` → 可调用形态：元数未知 ⇒ 单一 rest 位（必选元数 0），无
+ *   `ctor` facet（可构造性未知）；`o.name` / `o.call` 等成员读不再记抛。
+ * - `"undefined"` / `"symbol"`… 无单一可表形态 ⇒ undefined（原样保留）。
+ */
+function tokenNarrowOfTypeOf(a: Abs, typeOf: string): Abs | undefined {
+  const prim = primShapeOfTypeOf(typeOf);
+  if (prim) return abs(prim, a.term, a.pred, a.conf);
+  if (typeOf === "object") {
+    // 开放对象成员必须带「自有键集不完备」标记（与 `o: object` 声明域同款）：
+    // `typeof o === "object"` 不给任何键集事实，`Object.keys` / values /
+    // entries / for-in 家族据此折 partial，不得折 exact 空元组（自信错值）。
+    const obj = markKeySetOpenAbs(
+      abs({ k: "obj", slots: {}, open: true }, undefined, undefined, a.conf),
+    );
+    return abs(
+      { k: "sum", members: [obj, abs({ k: "unknown" }, lit(null), undefined, "exact")] },
+      a.term,
+      a.pred,
+      a.conf,
+    );
+  }
+  if (typeOf === "function") {
+    return abs({ k: "fn", params: ["...args"] }, a.term, a.pred, a.conf);
+  }
+  return undefined;
 }
 
 /** `??` / `??=` 测试：确定非 nullish → false；lit nullish → true；否则抽象 boolean */

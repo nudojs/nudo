@@ -5,6 +5,7 @@
  */
 import { matchRelIdentLit, matchRelIdentLitComposite } from "../../../arithmetic.ts";
 import { narrowArmShadowWrap, type ArmShadowBinding } from "./narrow-arm.ts";
+import { resolveAliasedGuardTest } from "./predicates-nullish.ts";
 
 export type RelGuard = {
   /** 被守卫的标识符 */
@@ -46,6 +47,13 @@ export type RelGuard = {
 };
 
 export function relGuardOf(test: unknown): RelGuard | undefined {
+  // BUG-425：测试式（或其取反）是 const 守卫别名 ⇒ 按初始化式提取
+  // （`const pos = x > 0; if (pos)`）。
+  const aliased = resolveAliasedGuardTest(test);
+  if (aliased !== undefined) {
+    const g = relGuardOf(aliased);
+    if (g) return g;
+  }
   // 单一关系式优先（行为逐字不变）；复合式（合取）才走复合匹配。
   return matchRelIdentLit(test) ?? matchRelIdentLitComposite(test);
 }
@@ -137,6 +145,10 @@ export function narrowRelNegationArmThunk(
  * `isNonNaN` 判定（缺证据原样返回，Bug 1115 的假绿红线不变）。
  */
 export function relGuardComplementFactsOf(test: unknown): RelGuard[] {
+  // BUG-425：const 守卫别名 ⇒ 补集事实按初始化式提取（NaN 面由
+  // `$refineRelComplement` 的 `isNonNaN` 证据门裁剪，口径不变）。
+  const aliased = resolveAliasedGuardTest(test);
+  if (aliased !== undefined) return relGuardComplementFactsOf(aliased);
   const single = matchRelIdentLit(test);
   if (single) return [single];
   return flattenBareRelDisjuncts(test) ?? [];

@@ -95,6 +95,8 @@ export function transpileAssignmentExpr(
         const identFork = (targetSrc: string): string => {
           if (op === "||=") {
             // truthy → keep left；falsy → rhs
+            // BUG-466：保留臂（左值真值）必须排除左值的 falsy 成员——
+            // `let v = s; v ||= "x"; return v.length` 里 keep 臂的 v 是真值
             return transpileShortCircuitExpr(opts, {
               alwaysNodes: [],
               alwaysSrc: targetSrc,

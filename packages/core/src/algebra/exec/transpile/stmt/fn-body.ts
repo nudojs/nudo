@@ -38,6 +38,8 @@ import {
   relGuardComplementFactsOf,
   nanGuardOf,
   type NanGuard,
+  guardAliasInitsOf,
+  setGuardAliasInits,
   narrowRelArmThunk,
   narrowRelNegationArmThunk,
   narrowRelComplementArmThunk,
@@ -161,6 +163,164 @@ export function filterWrittenAliases(
   }
   if (!out) return aliases;
   return out.size > 0 ? out : undefined;
+}
+
+/**
+ * BUG-425：`const` 守卫别名（TS 4.4 aliased conditions）——本层语句对
+ * 「别名 → 初始化式」表的增量（与 NaN 别名表同款走查/继承口径）。
+ *
+ * `const ok = typeof x === "string"; if (ok)`：测试式是**标识符**，提取器
+ * 只按别名自身的真值处理 ⇒ 真正的守卫目标 `x` 完全没剪（`x` 的成员读 /
+ * 字符串方法仍按未剪联合记假 may-throw）。`const` 不可重赋值 ⇒ 初值事实在
+ * 作用域内恒定；登记后守卫提取器按初始化式提取事实
+ * （`resolveAliasedGuardTest`，见 predicates-nullish.ts）。
+ *
+ * 登记门（宁缺毋假）：
+ * - 只登记本层 `const` + 单标识符 declarator（解构 = 多初始化式，不登记）；
+ * - 初始化式必须是**守卫条件形态**（typeof / nullish / `in` / instanceof /
+ *   等值 / 关系 / `!` 取反 / `&&`·`||` 复合）——普通值别名（`const v =
+ *   o.x`）不登记：那类测试靠别名自身的真值剪影，不能被替换掉；
+ * - 别名名或初始化式引用的名字在本层有自由写 ⇒ 不登记（事实已失效）；
+ * - 任何同名声明（任意 kind / 解构 / 函数 / 类）删除已有别名。
+ *
+ * 常态（无 const 声明）直接返回基表同一引用——守卫-free 代码零额外分配。
+ */
+export function guardAliasesAfterStmt(
+  stmt: Statement,
+  base: ReadonlyMap<string, unknown> | undefined,
+  writtenOf: () => ReadonlySet<string>,
+): ReadonlyMap<string, unknown> | undefined {
+  const outer = stmt as {
+    type?: string;
+    declaration?: unknown;
+    id?: { type?: string; name?: string } | null;
+    kind?: string;
+    declarations?: Array<{ id?: unknown; init?: unknown }>;
+  };
+  // `export const ok = …` / `export function …`：按内部声明处理
+  const s =
+    (outer.type === "ExportNamedDeclaration" || outer.type === "ExportDefaultDeclaration") &&
+    outer.declaration &&
+    typeof outer.declaration === "object"
+      ? (outer.declaration as typeof outer)
+      : outer;
+  if (
+    (s.type === "FunctionDeclaration" || s.type === "ClassDeclaration") &&
+    s.id?.type === "Identifier" &&
+    s.id.name &&
+    base?.has(s.id.name)
+  ) {
+    const next = new Map(base);
+    next.delete(s.id.name);
+    return next;
+  }
+  if (s.type !== "VariableDeclaration") return base;
+  const decls = Array.isArray(s.declarations) ? s.declarations : [];
+  let next: Map<string, unknown> | undefined;
+  const drop = (name: string): void => {
+    if (!base?.has(name)) return;
+    next ??= new Map(base);
+    next.delete(name);
+  };
+  for (const d of decls) {
+    const id = d?.id as { type?: string; name?: string } | undefined;
+    if (id?.type === "Identifier" && id.name) drop(id.name);
+    else if (id && typeof id === "object") {
+      const names = new Set<string>();
+      collectPatternNames(id, names);
+      for (const n of names) drop(n);
+    }
+  }
+  if (s.kind === "const") {
+    for (const d of decls) {
+      const id = d?.id as { type?: string; name?: string } | undefined;
+      if (id?.type !== "Identifier" || !id.name || !d.init) continue;
+      if (!isGuardConditionInit(d.init, base)) continue;
+      const written = writtenOf();
+      if (written.has(id.name)) continue;
+      let stale = false;
+      for (const r of identNamesOf(d.init)) {
+        if (written.has(r)) {
+          stale = true;
+          break;
+        }
+      }
+      if (stale) continue;
+      next ??= new Map(base ?? []);
+      next.set(id.name, d.init);
+    }
+  }
+  return next ?? base;
+}
+
+/** 守卫条件形态的初始化式（const 别名只对这些形态展开）；`aliases` 用于
+ *  识别**链式别名**（`const notOk = !ok`，ok 已登记） */
+function isGuardConditionInit(
+  init: unknown,
+  aliases: ReadonlyMap<string, unknown> | undefined,
+): boolean {
+  const n = init as
+    | {
+        type?: string;
+        operator?: string;
+        argument?: unknown;
+        left?: unknown;
+        right?: unknown;
+      }
+    | null
+    | undefined;
+  if (!n || typeof n !== "object") return false;
+  if (n.type === "Identifier") return typeof (n as { name?: string }).name === "string" && aliases?.has((n as { name: string }).name) === true;
+  if (n.type === "UnaryExpression") return n.operator === "!" && isGuardConditionInit(n.argument, aliases);
+  if (n.type === "LogicalExpression") {
+    if (n.operator !== "&&" && n.operator !== "||") return false;
+    return isGuardConditionInit(n.left, aliases) || isGuardConditionInit(n.right, aliases);
+  }
+  if (n.type !== "BinaryExpression") return false;
+  switch (n.operator) {
+    case "===":
+    case "!==":
+    case "==":
+    case "!=":
+    case "in":
+    case "instanceof":
+    case ">":
+    case ">=":
+    case "<":
+    case "<=":
+      return true;
+    default:
+      return false;
+  }
+}
+
+/** 初始化式里出现的全部标识符名（保守超集：属性名 / 键名也收——多收只让
+ *  登记更保守，不会漏掉真写） */
+function identNamesOf(node: unknown, acc: Set<string> = new Set()): Set<string> {
+  if (!node || typeof node !== "object") return acc;
+  if (Array.isArray(node)) {
+    for (const c of node) identNamesOf(c, acc);
+    return acc;
+  }
+  const n = node as { type?: string; name?: string; [k: string]: unknown };
+  if (n.type === "Identifier" && typeof n.name === "string") acc.add(n.name);
+  for (const key of Object.keys(n)) {
+    if (ALIAS_SCAN_SKIP.has(key)) continue;
+    const v = n[key];
+    if (v && typeof v === "object") identNamesOf(v, acc);
+  }
+  return acc;
+}
+
+/** 语句表逐句推进的守卫别名表（早退提升分支按 head 前缀取当前表用） */
+export function guardAliasesBefore(
+  stmts: readonly Statement[],
+  base: ReadonlyMap<string, unknown> | undefined,
+  writtenOf: () => ReadonlySet<string>,
+): ReadonlyMap<string, unknown> | undefined {
+  let aliases = base;
+  for (const s of stmts) aliases = guardAliasesAfterStmt(s, aliases, writtenOf);
+  return aliases;
 }
 
 /**
@@ -374,7 +534,28 @@ function flattenEarlyReturnBlocks(stmts: readonly Statement[]): Statement[] {
   return out;
 }
 
+/**
+ * BUG-425：守卫别名表是模块级状态——本层走查结束（**含提前 return**）必须
+ * 恢复到调用方进入时的表，否则会泄漏到同层的后续语句 / 下一个文件。
+ */
 export function transpileFnBodyStmts(
+  stmtsIn: Statement[],
+  depth: number,
+  opts: TranspileOptions,
+  /** 函数/方法体边界（var 提升层）：skip = 参数模式名（宿主签名/prologue
+   *  已绑定，不得再提升重复声明）。嵌套块（transpileBlockAsThunk）不传——
+   * var 已在函数级提升，块内按 hoistedVarNames 改发赋值（Bug 21）。 */
+  varScope?: { skip: ReadonlySet<string> },
+): string {
+  const savedGuardAliases = guardAliasInitsOf();
+  try {
+    return transpileFnBodyStmtsInner(stmtsIn, depth, opts, varScope);
+  } finally {
+    setGuardAliasInits(savedGuardAliases);
+  }
+}
+
+function transpileFnBodyStmtsInner(
   stmtsIn: Statement[],
   depth: number,
   opts: TranspileOptions,
@@ -544,6 +725,23 @@ export function transpileFnBodyStmts(
     inheritedNanAliases && inheritedNanAliases.size
       ? filterWrittenAliases(inheritedNanAliases, writtenOf())
       : inheritedNanAliases;
+  // BUG-425：const 守卫别名表——嵌套块继承外层；**函数体边界**（varScope）
+  // 重置（形参/闭包写语义不同，且 TS 的别名窄化不跨函数边界）。
+  const baseGuardAliases = varScope ? undefined : guardAliasInitsOf();
+  if (varScope) setGuardAliasInits(undefined);
+  const emitWithGuardAliases = (
+    s: Statement,
+    o: TranspileOptions,
+    aliases: ReadonlyMap<string, unknown> | undefined,
+  ): string => {
+    const saved = guardAliasInitsOf();
+    setGuardAliasInits(aliases);
+    try {
+      return emitStmtWithAcc(s, o);
+    } finally {
+      setGuardAliasInits(saved);
+    }
+  };
   for (let i = 0; i < stmts.length; i++) {
     const stmt = stmts[i]!;
     if (stmt.type !== "IfStatement" || stmt.alternate != null) continue;
@@ -551,6 +749,8 @@ export function transpileFnBodyStmts(
     const rest = stmts.slice(i + 1);
     if (rest.length === 0) continue;
     const headStmts = stmts.slice(0, i);
+    // BUG-425：head 内声明的 const 守卫别名（early 测试式按 head 末态提取）
+    const headGuardAliases = guardAliasesBefore(headStmts, baseGuardAliases, writtenOf);
     const headHasConst = hasVariableDeclaration(headStmts);
     const aliasesBefore = headHasConst
       ? nanAliasesBefore(
@@ -575,15 +775,17 @@ export function transpileFnBodyStmts(
               writtenOf,
             );
             const base = pre ? { ...scopedOpts, nanAliases: pre } : scopedOpts;
-            const extra = fnAccByStmt.get(s);
-            return transpileStatement(
+            return emitWithGuardAliases(
               s,
-              depth,
-              extra ? { ...base, forkAccessors: extra } : base,
+              base,
+              guardAliasesBefore(headStmts.slice(0, j), baseGuardAliases, writtenOf),
             );
           })
           .join("\n")
-      : headStmts.map((s) => emitStmtWithAcc(s, scopedOpts)).join("\n");
+      : headStmts.map((s) => emitWithGuardAliases(s, scopedOpts, baseGuardAliases)).join("\n");
+    // 测试式与臂 thunk 都在 head 末态的别名表下发射（cons / alt 体递归走查器
+    // 继承同一表，块内声明的别名在自己的层里推进）。
+    setGuardAliasInits(headGuardAliases);
     const test = emitTranspileExpression(stmt.test, armOpts);
     // P0.1：早退提升同样必须隔离臂间 mutator/普通绑定
     const consEmit = collectForkBindingNamesForEmitDetailed([stmt.consequent], scopedOpts);
@@ -766,16 +968,18 @@ export function transpileFnBodyStmts(
   let emitted: string;
   if (baseNanAliases || hasVariableDeclaration(stmts)) {
     let nanAliases = baseNanAliases;
+    let guardAliases = baseGuardAliases;
     emitted = stmts
       .map((s) => {
         const stepOpts = nanAliases ? { ...scopedOpts, nanAliases } : scopedOpts;
-        const out = emitStmtWithAcc(s, stepOpts);
+        const out = emitWithGuardAliases(s, stepOpts, guardAliases);
         nanAliases = nanAliasesAfterStmt(
           s,
           nanAliases,
           scopedOpts.shadowedIntrinsics,
           writtenOf,
         );
+        guardAliases = guardAliasesAfterStmt(s, guardAliases, writtenOf);
         return out;
       })
       .join("\n");

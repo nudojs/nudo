@@ -13,6 +13,7 @@ import {
   abs,
   num,
   litValue,
+  anyAbs,
 } from "@nudojs/core";
 import { v, lit } from "../term.ts";
 import { gt } from "../pred.ts";
@@ -92,5 +93,21 @@ describe("Φ-native B: scope isolation", () => {
   it("literal test still folds without Φ", () => {
     const src = `export function g() { if (1 > 2) return 1; return 2; }`;
     expect(litValue(call(src, "g", []))).toEqual({ ok: true, value: 2 });
+  });
+});
+
+describe("局部 const 声明注解进声明域", () => {
+  it("const s: string = u（u 为 any）的绑定域取声明注解", () => {
+    const r = call(`export function f(u: any) { const s: string = u; return s; }`, "f", [
+      anyAbs,
+    ]);
+    expect(formatAbs(r)).toMatch(/^string\b/);
+  });
+
+  it("let 同写法（对照：通道本来可用）", () => {
+    const r = call(`export function f(u: any) { let s: string = u; return s; }`, "f", [
+      anyAbs,
+    ]);
+    expect(formatAbs(r)).toMatch(/^string\b/);
   });
 });
