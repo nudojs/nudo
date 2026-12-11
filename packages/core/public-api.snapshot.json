@@ -1259,6 +1259,8 @@
       "$refineRel",
       "$refineRelComplement",
       "$regex",
+      "$removeFalsy",
+      "$removeMemberFalsy",
       "$removeMemberNullish",
       "$removeNull",
       "$removeNullish",

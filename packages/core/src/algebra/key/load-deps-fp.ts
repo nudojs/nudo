@@ -429,12 +429,30 @@ export function loadModuleDepsFingerprint(
   /** ambient 绑定资格（缺省 = 允许） */
   const ambientAllowed = opts?.ambientAllowed;
   /**
+   * 同源探测口（见下方 BFS 的 real）：只读内容，throw 当作「不是它」。走**推测性**
+   * loader（调用方给了就用）——候选是「可能不是它」的读：读失败不得记成依赖
+   * 不可读（依赖源码已在手，读不出来的候选不可能是它）。
+   */
+  const probe = (spec: string, from: string): string | undefined =>
+    tryLoadDeps(opts?.ambientLoadModule ?? loadModule, spec, from).src;
+  /**
    * 根自身也可能是说明符拼出的虚拟路径（跨文件被调方当 generalize 入口时，
    * `fromFile` 是 `lib.js`，源码在手）⇒ 与队列节点同一判据：与源码同源的 TS
    * 候选是真实文件，后续跳、侧车闭包都从它出发，否则被调方旁边的
    * `lib.nudo.ts` 不进指纹、`lib.ts` 里的 `./util.js` 按 JS 语义落到并存的
    * `util.js`（求值面读的是 `util.ts`）。
+   *
+   * 只在「换基址会影响什么」时读盘：有 import 要从它出发，或根的 ambient 侧车
+   * 可能绑定。都没有（autoBind 关 + 无 import）时不探测——此前无条件探测，
+   * autoBind:false 下探测读失败被记录型 loader 收口成 `nudo:module-unreadable`
+   * （门禁假红），也违反「autoBind 关 ⇒ 不探测 ambient 侧车」。
    */
+  const rootSidecar = sidecarPathOf(fromFile);
+  const rootMatters =
+    ambientAllowed === undefined ||
+    ambientAllowed(rootSidecar) ||
+    extractAllLoadSpecs(source, fromFile).length > 0;
+  const rootFile = rootMatters ? resolveSidecarBase(fromFile, source, probe) : fromFile;
   for (const spec of extractAllLoadSpecs(source, rootFile)) queue.push({ spec, from: rootFile });
 
   const finish = (): LoadDepsFingerprint => {

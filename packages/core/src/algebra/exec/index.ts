@@ -13,7 +13,7 @@ export {
   $loopReturn, $lt, $mod, $mul, $ne, $neLoose, $neg, $narrowArray, $narrowIn, $narrowInstanceof, $narrowMemberEq, $narrowTypeOf, $not, $nullishTest, $newTarget,
   $obj, $objAccessor, $objAccessorKey, $objRest, $pow, $pushLoopExit, $rawThis, $regex, $refineRel,
   $refineRelComplement, $refineNotNaN,
-  $removeMemberNullish, $removeNull, $removeNullish, $removeUndefined, $rethrowIfNudoReturn, $set, $setProto, $shl, $shr, $spread, $sub, $switch, $throw,
+  $removeFalsy, $removeMemberFalsy, $removeMemberNullish, $removeNull, $removeNullish, $removeUndefined, $rethrowIfNudoReturn, $set, $setProto, $shl, $shr, $spread, $sub, $switch, $throw,
   $throwConstAssign, $throwFreeArguments,
   $toNumber, $toNumeric, $toStr, $tpl, $updateAdd, $updateSub, $tryCurrentMark, $tryDetachSoftCatch, $tryDigestSoftCatch,
   $tryDiscardSoft, $tryMark, $tryOrphanSoft, $tryPopMark,

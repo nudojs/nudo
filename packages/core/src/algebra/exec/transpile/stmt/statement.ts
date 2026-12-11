@@ -83,6 +83,7 @@ import {
   typeGuardOf,
   typeGuardsOf,
   discriminantGuardsOf,
+  discriminantComplementOf,
   narrowDiscriminantArmThunks,
   relGuardOf,
   relGuardOfNegation,
@@ -1179,6 +1180,9 @@ function emitIfStatement(
   // 不得应用到复合测试式（否则假红）。
   const consTypeGuards = typeGuardsOf(stmt.test).filter((g) => g.arm === "cons");
   const dguards = discriminantGuardsOf(stmt.test);
+  // 补集臂（`else` / 无 else 的后续路径）：整个测试式恰是一条成员判别等值时成立
+  // 它的否定 ⇒ 剪掉槽值恰为该字面量的成员。
+  const dComplement = discriminantComplementOf(stmt.test);
   // 关系守卫（Bug 1）：`if (x >= 0)` 真臂 x 影子重绑带界 Abs——
   // 裸 `return x` 不再丢守卫事实（return-constraint gate 假阳根因）
   const rguard = relGuardOf(stmt.test);
@@ -1195,6 +1199,7 @@ function emitIfStatement(
         dguards,
         "cons",
         recvSet,
+        dComplement,
       ),
       rguard,
       "cons",
@@ -1220,6 +1225,7 @@ function emitIfStatement(
                 dguards,
                 "alt",
                 recvSet,
+                dComplement,
               ),
               // 否定臂事实（issue #185）：`if (!(A ∧ …)) … else <这里>` 的 else
               // 臂成立 `A ∧ …`（`!` 为假）⇒ 各关系合取项一并接上（裸关系补集

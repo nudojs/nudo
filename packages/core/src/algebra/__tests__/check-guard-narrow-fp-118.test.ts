@@ -395,6 +395,22 @@ export function aliasedWritten(x: string | number): string {
     // 内层形参 x 是另一个符号 ⇒ 外层 `ok` 的事实不适用：x.length 仍可能抛
     expect(l2Count(r, "boundary")).toBe(1);
   });
+
+  it("模块顶层的 const 守卫别名同样展开（与函数体同构的顺序链）", () => {
+    const r = checkSource(
+      "/t/alias-guard-module.ts",
+      `let x: string | number = Date.now() % 2 ? "a" : 1;
+const ok = typeof x === "string";
+let top: string | number = "t";
+if (ok) { top = x.toUpperCase(); } else { top = String(x); }
+export function readTop(): string | number { return top; }
+`,
+      pTrue,
+    );
+    // 改前顶层 `if (ok)` 不展开 ⇒ `x.toUpperCase()` 在 string | number 上记模块级 may-throw
+    expect(r.summary.errors).toBe(0);
+    expect(sigOf(r, "readTop")).toBe("string");
+  });
 });
 
 describe("typeof object/function 对 any 的事实臂收窄", () => {
@@ -490,5 +506,26 @@ export function inAnd(x: { a: number } | { b: string }): number { return "a" in 
     expect(sigOf(r, "inTernary")).toBe("number");
     expect(sigOf(r, "inStringTernary")).toBe("string");
     expect(sigOf(r, "memberTernary")).toBe("string");
+    // 合取测试式的类型事实进真臂（此前 `typeGuardOf` 对 `A && B` 给 undefined
+    // ⇒ 真臂一条事实都没有 ⇒ `x.a` 退 unknown）
+    expect(sigOf(r, "inAnd")).toBe("number");
+  });
+
+  it("合取测试式的类型事实在带绑定的 fork 路径上同样生效；假臂不拿任何一条（整体为假时无法断定是哪一项不成立）", () => {
+    const r = checkSource(
+      "/t/expr-guard-bound.ts",
+      `export function bound(x: { a: number } | { b: string }, y: number): number { let r = 0; if ("a" in x && x.a > 0) { r = x.a + y; } return r; }
+export function forkTernary(x: { a: number } | { b: string }, y: number): number { let r = y; const picked = "a" in x && x.a > 0 ? (r = x.a, true) : false; return picked ? r : 0; }
+export function altOfCompound(x: { a?: number } | { b?: string }): number { return "a" in x && x.a !== undefined ? x.a + 1 : 0; }
+`,
+      pTrue,
+    );
+    expect(r.summary.errors).toBe(0);
+    expect(sigOf(r, "bound")).toBe("number");
+    expect(sigOf(r, "forkTernary")).toBe("number");
+    expect(l2Count(r, "forkTernary")).toBe(0);
+    // 假臂：`x.a` 在 `a` 可选的联合上读 undefined（宽容读），不抛、不并入 unknown
+    expect(l2Count(r, "altOfCompound")).toBe(0);
+    expect(sigOf(r, "altOfCompound")).not.toMatch(/unknown/);
   });
 });

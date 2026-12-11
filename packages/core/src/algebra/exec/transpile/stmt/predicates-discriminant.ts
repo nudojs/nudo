@@ -85,42 +85,67 @@ export function discriminantGuardsOf(test: unknown): DiscriminantGuard[] {
   return g ? [g] : [];
 }
 
-/** 判别等值守卫臂 thunk 的剪影包装（issue #126）：`((x) => THUNK)
- *  ($narrowMemberEq(x, key, value, true))`——事实臂内按守卫链式窄化（同名
- *  多键交集），异名各一影子参数。只应用 arm 匹配的守卫；任一匹配守卫名在
- *  fork 绑定集（臂内写/快照重绑）→ 全部跳过（与 nullish/typeof 剪影同一
- *  跳过口径，宁缺毋假）。keep 恒 true：守卫 arm 即「key === value」事实臂，
- *  成员过滤语义（剪 never 成员）由 $narrowMemberEq 内部裁定。 */
+/**
+ * 整个测试式**恰好**是一条成员判别等值（`x.key === lit` / `!==`，可经 const 守卫
+ * 别名）时的补集事实来源：另一臂成立它的否定。复合测试式（`A && B`、`A || B`、
+ * 取反）不给补集——整体为假 / 为真时无法断定是哪一段不成立 / 成立。
+ */
+export function discriminantComplementOf(test: unknown): DiscriminantGuard | undefined {
+  const g = discriminantGuardOf(test);
+  return g !== undefined && g.key !== undefined ? g : undefined;
+}
+
+/**
+ * 判别等值守卫臂 thunk 的剪影包装（issue #126）：`((x) => THUNK)
+ * ($narrowMemberEq(x, key, value, true))`——事实臂内按守卫链式窄化（同名
+ * 多键交集），异名各一影子参数。只应用 arm 匹配的守卫；任一匹配守卫名在
+ * fork 绑定集（臂内写/快照重绑）→ 全部跳过（与 nullish/typeof 剪影同一
+ * 跳过口径，宁缺毋假）。事实臂 keep 恒 true：守卫 arm 即「key === value」
+ * 成立的臂，成员过滤语义（剪 never 成员）由 $narrowMemberEq 内部裁定。
+ *
+ * `complement`（{@link discriminantComplementOf}）给了且它的成立臂不是当前臂
+ * ⇒ 当前臂成立 `x.key !== value` ⇒ 追加 `$narrowMemberEq(x, key, value, false)`
+ * 剪掉「槽值恰为该字面量」的成员（`if (x.kind === "a") return a; return x.b`
+ * 的后续路径、`else` 臂、三元的另一臂、`!==` 守卫的真臂）。只剪字面量槽
+ * 成员，any / unknown / 开放对象成员保留。
+ */
 export function narrowDiscriminantArmThunks(
   thunk: string,
   guards: readonly DiscriminantGuard[] | undefined | null,
   arm: "cons" | "alt",
   forkBindingNames: ReadonlySet<string> | readonly string[],
+  complement?: DiscriminantGuard,
 ): string {
-  if (!guards || guards.length === 0) return thunk;
-  const matching = guards.filter((g) => g.arm === arm);
+  const matching = (guards ?? []).filter((g) => g.arm === arm);
+  const comp =
+    complement !== undefined && complement.key !== undefined && complement.arm !== arm
+      ? complement
+      : undefined;
+  if (matching.length === 0 && comp === undefined) return thunk;
   const byName = new Map<string, DiscriminantGuard[]>();
   for (const g of matching) {
     const list = byName.get(g.name) ?? [];
     if (!list.some((x) => x.key === g.key && x.value === g.value)) list.push(g);
     byName.set(g.name, list);
   }
-  return narrowArmShadowWrap(
-    thunk,
-    [...byName.keys()].map((name) => ({
+  const shadowArgs = [...byName.keys()].map((name) => ({
+    name,
+    arg: (byName.get(name) ?? []).reduce(
+      (acc, g) =>
+        g.key === undefined
+          ? // BUG-391：`k === "a"` 事实臂 ⇒ k 必为字面量 "a"。
+            `$lit(${JSON.stringify(g.value)})`
+          : `$narrowMemberEq(${acc}, ${JSON.stringify(g.key)}, ${JSON.stringify(g.value)}, true)`,
       name,
-      arg: (byName.get(name) ?? []).reduce(
-        (acc, g) =>
-          g.key === undefined
-            ? // BUG-391：`k === "a"` 事实臂 ⇒ k 必为字面量 "a"。
-              `$lit(${JSON.stringify(g.value)})`
-            : `$narrowMemberEq(${acc}, ${JSON.stringify(g.key)}, ${JSON.stringify(g.value)}, true)`,
-        name,
-      ),
-    })),
-    forkBindingNames,
-    "multi",
-  );
+    ),
+  }));
+  if (comp !== undefined) {
+    shadowArgs.push({
+      name: comp.name,
+      arg: `$narrowMemberEq(${comp.name}, ${JSON.stringify(comp.key)}, ${JSON.stringify(comp.value)}, false)`,
+    });
+  }
+  return narrowArmShadowWrap(thunk, shadowArgs, forkBindingNames, "multi");
 }
 
 // --- switch case 标签窄化（Bug 184） ---------------------------------------

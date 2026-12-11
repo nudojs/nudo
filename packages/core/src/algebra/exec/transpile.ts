@@ -24,7 +24,9 @@ import {
   filterWrittenAliases,
   hasVariableDeclaration,
   nanAliasesAfterStmt,
+  guardAliasesAfterStmt,
 } from "./transpile/stmt/fn-body.ts";
+import { guardAliasInitsOf, setGuardAliasInits } from "./transpile/stmt/predicates-nullish.ts";
 
 export type { TranspileOptions, TranspileMeta } from "./transpile/types.ts";
 export {
@@ -291,23 +293,31 @@ function emitModuleUnit(
   if (moduleNanAliases && moduleNanAliases.size) {
     moduleNanAliases = filterWrittenAliases(moduleNanAliases, moduleWrittenOf());
   }
-  if (moduleHasVarDecl || moduleNanAliases) {
+  // 模块顶层 const 守卫别名（与函数体同构的顺序链）：`const ok = typeof x === "string";
+  // if (ok) {…}` 在顶层同样展开。模块是最外层作用域 ⇒ 表从空开始、循环后还原
+  // （不得泄漏到别的转译单元）；嵌套函数体按 fn-body.ts 的边界口径自己重置。
+  let moduleGuardAliases: ReadonlyMap<string, unknown> | undefined;
+  const savedGuardAliases = guardAliasInitsOf();
+  try {
     for (const stmt of emitBody) {
       const stepOpts = moduleNanAliases
         ? { ...scopedOpts, nanAliases: moduleNanAliases }
         : scopedOpts;
+      setGuardAliasInits(moduleGuardAliases);
       lines.push(transpileStatement(stmt, 0, stepOpts));
-      moduleNanAliases = nanAliasesAfterStmt(
-        stmt,
-        moduleNanAliases,
-        scopedOpts.shadowedIntrinsics,
-        moduleWrittenOf,
-      );
+      // NaN 别名链与改前同口径：有变量声明（别名可能在后续语句里诞生）或已继承别名时推进
+      if (moduleHasVarDecl || moduleNanAliases) {
+        moduleNanAliases = nanAliasesAfterStmt(
+          stmt,
+          moduleNanAliases,
+          scopedOpts.shadowedIntrinsics,
+          moduleWrittenOf,
+        );
+      }
+      moduleGuardAliases = guardAliasesAfterStmt(stmt, moduleGuardAliases, moduleWrittenOf);
     }
-  } else {
-    for (const stmt of emitBody) {
-      lines.push(transpileStatement(stmt, 0, scopedOpts));
-    }
+  } finally {
+    setGuardAliasInits(savedGuardAliases);
   }
   // 无语句模块（纯类型文件）不产生 body：`[...header, body].join` 里空串
   // 自带一个换行分隔符，再喂 "\n" 会多出一个空行（无冲突 ⇒ 产物逐字不变）。

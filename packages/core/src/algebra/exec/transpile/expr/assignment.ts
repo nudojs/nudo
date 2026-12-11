@@ -97,11 +97,13 @@ export function transpileAssignmentExpr(
             // truthy → keep left；falsy → rhs
             // BUG-466：保留臂（左值真值）必须排除左值的 falsy 成员——
             // `let v = s; v ||= "x"; return v.length` 里 keep 臂的 v 是真值
+            // ⇒ 非 falsy（`""` / `0` / `false` / `NaN` 与 nullish 一并剪除）。
             return transpileShortCircuitExpr(opts, {
               alwaysNodes: [],
               alwaysSrc: targetSrc,
               consSrc: "__test",
               consNodes: [],
+              consOf: (leftRef) => `$removeFalsy(${leftRef})`,
               altSrc: right,
               altNodes: [rNode],
             });
@@ -161,17 +163,23 @@ export function transpileAssignmentExpr(
             ...(rootName ? { extraBindingNames: [rootName] } : {}),
           };
           // 保留原值臂（不触发原生 [[Set]]）只做**类型面**写回：重建根 Abs
-          // 的槽值（$removeMemberNullish 不派发 setter / 不读 getter）。
+          // 的槽值（$removeMemberNullish / $removeMemberFalsy 不派发 setter /
+          // 不读 getter）。`||=` 的保留臂是「左值真值」事实 ⇒ 非 falsy；
+          // `??=` 的是「非 nullish」事实。
           const keepOf = (valSrc: string): string =>
             keepNarrow
-              ? `((${keepNarrow.root} = $removeMemberNullish(${keepNarrow.root}, ${JSON.stringify(keepNarrow.key)})), ${valSrc})`
+              ? op === "||="
+                ? `((${keepNarrow.root} = $removeMemberFalsy($removeFalsy(${keepNarrow.root}), ${JSON.stringify(keepNarrow.key)})), ${valSrc})`
+                : `((${keepNarrow.root} = $removeMemberNullish(${keepNarrow.root}, ${JSON.stringify(keepNarrow.key)})), ${valSrc})`
               : valSrc;
           if (op === "||=") {
-            // truthy → 保留原值（**不写**）；falsy → 写 right
+            // truthy → 保留原值（**不写**）；falsy → 写 right。保留臂读到的
+            // 成员值同为真值 ⇒ 剥 falsy。
             return transpileShortCircuitExpr(opts, {
               ...common,
-              consSrc: keepOf("__test"),
+              consSrc: "__test",
               consNodes: [],
+              consOf: (leftRef) => keepOf(`$removeFalsy(${leftRef})`),
               altSrc: writeArm(right),
               altNodes: [rNode],
             });

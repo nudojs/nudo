@@ -7,20 +7,23 @@ export type NullishGuard = {
   /** 该标识符可证非 nullish（指定粒度）的臂 */
   arm: "cons" | "alt";
   /**
-   * 剪除粒度（Bug 3）：nullish = null+undefined（`p == null`、`!p`、复合
+   * 剪除粒度（Bug 3）：nullish = null+undefined（`p == null`、复合
    * `p === null || p === undefined` 的否定臂）；null = 仅 null（严格
    * `p === null` 的假值臂——`null === undefined` 为 false，臂内 p 仍可能
    * undefined）；undefined = 仅 undefined（`typeof u === "undefined"` /
    * 严格 `u === undefined` 的假值臂——`typeof null === "object"`，臂内
-   * u 仍可能 null）。
+   * u 仍可能 null）；truthy = 裸真值守卫（`p` / `!p` / `o.p` / `(p = f())`
+   * 的真值臂）——p 必为真值 ⇒ 非 falsy（比非 nullish 强：`0` / `""` /
+   * `false` 一并剪除，重绑走 `$removeFalsy`）。
    */
-  grain?: "nullish" | "null" | "undefined";
+  grain?: "nullish" | "null" | "undefined" | "truthy";
   /**
    * 单层成员真值守卫（issue #118）：`o.p` / `o?.p` 真值守卫——真值 ⇒ 基名
    * 非 nullish（真值访问未抛）且槽 p 的值非 nullish、槽必在场。臂内基名
    * 重绑为 $removeMemberNullish($removeNullish(o), key)（optional 摘除 +
-   * 槽值剥 nullish）。只做单层；嵌套路径不识别；计算键仅数值字面量
-   * （issue #136 (b)，`m[1]` 下标槽键即 String(i)）。
+   * 槽值剥 nullish）；裸真值守卫（grain truthy）重绑为
+   * $removeMemberFalsy($removeFalsy(o), key)。只做单层；嵌套路径不识别；
+   * 计算键仅数值字面量（issue #136 (b)，`m[1]` 下标槽键即 String(i)）。
    */
   memberKey?: string;
 };
@@ -232,25 +235,25 @@ export function nullishGuardOf(
   }
   if (t?.type === "LogicalExpression") return compositeNullishGuardOf(t, undefinedIsIntrinsic);
   if (t?.type === "UnaryExpression" && t.operator === "!" && t.argument?.type === "Identifier" && t.argument.name) {
-    return { name: t.argument.name, arm: "alt", grain: "nullish" };
+    return { name: t.argument.name, arm: "alt", grain: "truthy" };
   }
   // `!o.p` / `!o?.p`：测试假值臂 ⇒ 成员真值（issue #118）
   if (t?.type === "UnaryExpression" && t.operator === "!") {
     const m = memberGuardTarget(t.argument);
-    if (m) return { name: m.name, arm: "alt", grain: "nullish", memberKey: m.key };
+    if (m) return { name: m.name, arm: "alt", grain: "truthy", memberKey: m.key };
     // `!(m = f())`：测试假值臂 ⇒ 赋值结果真值（issue #118 v3）
     const a = assignGuardTarget(t.argument);
-    if (a) return { name: a, arm: "alt", grain: "nullish" };
+    if (a) return { name: a, arm: "alt", grain: "truthy" };
   }
   if (t?.type === "Identifier" && t.name) {
-    return { name: t.name, arm: "cons", grain: "nullish" };
+    return { name: t.name, arm: "cons", grain: "truthy" };
   }
   // 裸 `o.p` / `o?.p`：测试真值臂 ⇒ 成员真值（issue #118）
   const bare = memberGuardTarget(t);
-  if (bare) return { name: bare.name, arm: "cons", grain: "nullish", memberKey: bare.key };
+  if (bare) return { name: bare.name, arm: "cons", grain: "truthy", memberKey: bare.key };
   // 裸 `(m = f())`：测试真值臂 ⇒ 赋值结果真值（issue #118 v3）
   const bareAssign = assignGuardTarget(t);
-  if (bareAssign) return { name: bareAssign, arm: "cons", grain: "nullish" };
+  if (bareAssign) return { name: bareAssign, arm: "cons", grain: "truthy" };
   if (t?.type !== "BinaryExpression") return undefined;
   const op = t.operator;
   if (op !== "===" && op !== "!==" && op !== "==" && op !== "!=") return undefined;
@@ -334,12 +337,16 @@ function compositeNullishGuardOf(
   const rg = r && r.arm === wantArm ? r : undefined;
   if (lg && rg) {
     if (lg.name !== rg.name) return undefined;
-    const g1 = lg.grain === "null" || lg.grain === "undefined" ? lg.grain : null;
-    const g2 = rg.grain === "null" || rg.grain === "undefined" ? rg.grain : null;
+    const g1 = lg.grain ?? "nullish";
+    const g2 = rg.grain ?? "nullish";
+    // 两事实在该臂同时成立 ⇒ 取强者：truthy（非 falsy）> nullish > 单一粒度；
+    // 单一粒度的合取取并（覆盖两粒度 → nullish）
     const grain =
-      g1 === null || g2 === null
-        ? "nullish"
-        : mergeGrain(g1, g2);
+      g1 === "truthy" || g2 === "truthy"
+        ? "truthy"
+        : g1 === "nullish" || g2 === "nullish"
+          ? "nullish"
+          : mergeGrain(g1, g2);
     // 成员事实取并集可表的部分：不同键只保留第一侧（sound 子集）
     const memberKey = lg.memberKey ?? rg.memberKey;
     return { name: lg.name, arm: wantArm, grain, ...(memberKey !== undefined ? { memberKey } : {}) };
@@ -358,8 +365,13 @@ function mergeGuardInto(list: NullishGuard[], g: NullishGuard): void {
   }
   const grainA = prev.grain ?? "nullish";
   const grainB = g.grain ?? "nullish";
-  if (grainA !== grainB) prev.grain = "nullish";
+  if (grainA !== grainB) prev.grain = strongerGrain(grainA, grainB);
   if (prev.memberKey === undefined && g.memberKey !== undefined) prev.memberKey = g.memberKey;
+}
+
+/** 同臂同时成立、粒度相异的两个事实取强者：truthy > 其余；null / undefined 与 nullish 相遇 ⇒ nullish。 */
+function strongerGrain(a: NonNullable<NullishGuard["grain"]>, b: NonNullable<NullishGuard["grain"]>): NonNullable<NullishGuard["grain"]> {
+  return a === "truthy" || b === "truthy" ? "truthy" : "nullish";
 }
 
 /** 方法调用接收者的静态路径（issue #136 (c)）：callee 为普通
@@ -473,7 +485,7 @@ function appendReceiverGuards(test: unknown, out: NullishGuard[]): void {
     }
     const grainA = prev.grain ?? "nullish";
     const grainB = f.grain ?? "nullish";
-    if (grainA !== grainB) prev.grain = "nullish";
+    if (grainA !== grainB) prev.grain = strongerGrain(grainA, grainB);
     if (prev.memberKey === undefined && f.memberKey !== undefined) prev.memberKey = f.memberKey;
   }
 }
@@ -523,6 +535,13 @@ export function nullishGuardsOf(test: unknown, undefinedIsIntrinsic = true): Nul
  */
 
 export function nullishRemoveCallOf(guard: NullishGuard): string {
+  if (guard.grain === "truthy") {
+    // 裸真值守卫：真值 ⇒ 非 falsy（比非 nullish 强；`x ? x.toUpperCase() : ""`
+    // 在 `string | 0 | undefined` 上不再记 number 接收者的假 TypeError）
+    return guard.memberKey !== undefined
+      ? `$removeMemberFalsy($removeFalsy(${guard.name}), ${JSON.stringify(guard.memberKey)})`
+      : `$removeFalsy(${guard.name})`;
+  }
   if (guard.memberKey !== undefined) {
     // 成员真值守卫（issue #118）：真值访问未抛 ⇒ 基名非 nullish（$removeNullish
     // 先行），槽值再剥 nullish（$removeMemberNullish 同时摘 optional 标记）

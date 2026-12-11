@@ -32,6 +32,7 @@ import {
   nullishGuardsOf,
   typeGuardOf,
   discriminantGuardsOf,
+  discriminantComplementOf,
   narrowDiscriminantArmThunks,
   relGuardOf,
   relGuardOfNegation,
@@ -825,6 +826,9 @@ function transpileFnBodyStmtsInner(
     const earlyGuards = nullishGuardsOf(stmt.test, scopedOpts.shadowedIntrinsics?.has("undefined") !== true);
     const earlyTGuard = typeGuardOf(stmt.test);
     const earlyDGuards = discriminantGuardsOf(stmt.test);
+    // 后续路径（测试为假）成立整个测试式的否定：恰是一条成员判别等值时剪掉
+    // 槽值恰为该字面量的成员（`if (x.kind === "a") return …; return x.b`）。
+    const earlyDComplement = discriminantComplementOf(stmt.test);
     // 关系守卫（Bug 1）：早退提升路径与 IfStatement 分叉路径同口径——
     // cons 臂裸 `return x` 携带守卫界（缺省时 return-constraint 假阳）
     const earlyRGuard = relGuardOf(stmt.test);
@@ -850,6 +854,7 @@ function transpileFnBodyStmtsInner(
           earlyDGuards,
           "cons",
           recvSet,
+          earlyDComplement,
         ),
         earlyRGuard,
         "cons",
@@ -920,6 +925,7 @@ function transpileFnBodyStmtsInner(
             earlyDGuards,
             "alt",
             recvSet,
+            earlyDComplement,
           ),
           relGuardOfNegation(stmt.test),
           recvSet,

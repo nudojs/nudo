@@ -2617,7 +2617,8 @@ export declare const dv: number;
 export const bad: Hidden = 1 as any;
 `);
     expect(dts).toContain("export declare const n: 1;");
-    expect(dts).toContain("export declare const bad: unknown;");
+    // `1 as any` 在已知域上是加宽而不是抹成 any ⇒ 回落到的观测类型是 number
+    expect(dts).toContain("export declare const bad: number;");
     expect(dts).toContain("nudo:dropped-type-annotation bad: Hidden");
   });
 

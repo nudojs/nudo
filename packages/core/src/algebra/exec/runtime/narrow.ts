@@ -137,6 +137,26 @@ export function $removeUndefined(a: Abs): Abs {
 }
 
 /**
+ * 真值守卫臂剪影：`if (x)` / 三元的真值臂、`x || y` / `x ||= y` 的保留臂里 x
+ * 必为真值 ⇒ 剥离确定 falsy 的成员（`false` / `0` / `""` / `NaN` / `0n` /
+ * null / undefined）。`$removeNullish` 是它的健全子集（只剥 nullish）：此前
+ * `x ? x.toUpperCase() : ""` 在 `x: string | 0 | undefined` 上记假 TypeError
+ * （number 接收者）。整体确定 falsy ⇒ 原样返回（臂不可达的保守近似，与
+ * `$removeNullish` 同口径）；混合域（`number` / `string` / `boolean`）的 falsy
+ * 部分表达不了 ⇒ 整域保留（sound 上界；布尔域也不收成 `true`——join 不做
+ * 子吸收，会打出 `true | boolean | undefined` 这种冗余联合）。
+ */
+export function $removeFalsy(a: Abs): Abs {
+  if (!isAbsLike(a)) return a;
+  if (isFalsyLitAbs(a)) return a;
+  if (definitelyTruthyShape(a.shape)) return a;
+  if (a.shape.k === "sum") {
+    return filterSumMembers(a, (m) => (isFalsyLitAbs(m) ? null : m));
+  }
+  return a;
+}
+
+/**
  * 成员真值守卫臂剪影（issue #118 / #129）：`if (o.p)` 真值臂 / `if (!o.p)`
  * 假值臂 / `o?.p` 真值守卫里，槽 p 的值必为真值 ⇒ 非 nullish 且槽必在场——
  * 重建 obj slots：槽值过与 $removeNullish 同款成员剥离，并摘除 optional
@@ -156,10 +176,47 @@ export function $removeUndefined(a: Abs): Abs {
  * $narrowMemberEq 同口径）。
  */
 export function $removeMemberNullish(a: Abs, key: string): Abs {
+  return removeMemberTruthy(a, key, {
+    definitelyEmpty: definitelyNullishAbs,
+    narrowValue: (value) => {
+      if (!definitelyNotNullishShape(value.shape) && value.shape.k === "sum") {
+        const members = (value.shape as { members: Abs[] }).members;
+        const kept = members.filter((x) => !isNullishLitAbs(x));
+        if (kept.length > 0 && kept.length < members.length) {
+          return kept.length === 1 ? kept[0]! : { ...value, shape: { k: "sum" as const, members: kept } };
+        }
+      }
+      return value;
+    },
+  });
+}
+
+/**
+ * 成员真值守卫臂剪影的**真值**版：`$removeFalsy` 的槽内对应物。`if (o.p)` /
+ * `o.p ||= x` / `o.p || x` 的真值臂里槽 p 的值必为真值 ⇒ 剥确定 falsy 的槽值
+ * 成员（`false` / `0` / `""` / `NaN` / nullish…）、摘 optional（真值 ⇒ 在场）。
+ * 缺席 / getter / 不可判的保留规则与 `$removeMemberNullish` 同一份
+ * （`memberSlotTruthyRefine`）；槽值整体确定 falsy 的成员在真值守卫下不可达
+ * ⇒ 剪除。保守臂（假值 = 左值 falsy）没有对应的「只留 falsy」算子：保留整个
+ * 左值域是 sound 上界。
+ */
+export function $removeMemberFalsy(a: Abs, key: string): Abs {
+  return removeMemberTruthy(a, key, { definitelyEmpty: definitelyFalsyAbs, narrowValue: $removeFalsy });
+}
+
+/** 槽值真值守卫的剪除口径：`$removeMemberNullish`（非 nullish）与 `$removeMemberFalsy`（非 falsy）共用一份容器分发。 */
+type MemberTruthyStrategy = {
+  /** 槽值整体确定为假（该键无 getter 时真值守卫下必 falsy） */
+  definitelyEmpty: (value: Abs) => boolean;
+  /** 槽值的真值精化；返回原引用 = 无变化 */
+  narrowValue: (value: Abs) => Abs;
+};
+
+function removeMemberTruthy(a: Abs, key: string, st: MemberTruthyStrategy): Abs {
   if (!isAbsLike(a)) return a;
   if (a.shape.k === "sum") {
     return filterSumMembers(a, (m) => {
-      const r = memberSlotTruthyRefine(m, key);
+      const r = memberSlotTruthyRefine(m, key, st);
       if (r.kind === "prune") return null;
       if (r.kind === "keep") return m;
       const sh = m.shape as ObjShape;
@@ -175,8 +232,8 @@ export function $removeMemberNullish(a: Abs, key: string): Abs {
   if (a.shape.k !== "obj") return a;
   const slots = (a.shape as ObjShape).slots;
   if (!Object.prototype.hasOwnProperty.call(slots, key)) return a;
-  const r = memberSlotTruthyRefine(a, key);
-  // 纯 nullish 槽在单 obj 上无「臂不可达」可表 → 保守原样（与 #118 口径一致）
+  const r = memberSlotTruthyRefine(a, key, st);
+  // 槽值整体为假的槽在单 obj 上无「臂不可达」可表 → 保守原样（与 #118 口径一致）
   if (r.kind !== "refine") return a;
   const next: Abs = { ...a, shape: { ...a.shape, slots: { ...slots, [key]: r.slot } } };
   migrateAccessors(a, next);
@@ -193,6 +250,44 @@ function definitelyNullishAbs(a: Abs): boolean {
     return members.length > 0 && members.every((m) => isNullishLitAbs(m));
   }
   return false;
+}
+
+/** 字面量成员确定 falsy：`false` / `0` / `-0` / `NaN` / `""` / `0n` / null / undefined。 */
+function isFalsyLitAbs(a: Abs): boolean {
+  const t = a.term;
+  if (!t || t.op !== "lit") return false;
+  const v = t.value as unknown;
+  if (typeof v === "bigint") return v === 0n;
+  return v === null || v === undefined || v === false || v === 0 || v === "" || (typeof v === "number" && Number.isNaN(v));
+}
+
+/** 槽值整体确定 falsy（falsy lit / 全 falsy-lit 成员的 sum） */
+function definitelyFalsyAbs(a: Abs): boolean {
+  if (isFalsyLitAbs(a)) return true;
+  if (a.shape.k === "sum") {
+    const members = (a.shape as { members: Abs[] }).members;
+    return members.length > 0 && members.every((m) => isFalsyLitAbs(m));
+  }
+  return false;
+}
+
+/** shape 在 JS 上一定 truthy（对象 / 函数 / symbol；sum 要求全成员）。 */
+function definitelyTruthyShape(s: Shape): boolean {
+  switch (s.k) {
+    case "obj":
+    case "arr":
+    case "tuple":
+    case "fn":
+    case "brand":
+    case "eff":
+      return true;
+    case "prim":
+      return s.type === "symbol";
+    case "sum":
+      return s.members.every((m) => definitelyTruthyShape(m.shape));
+    default:
+      return false;
+  }
 }
 
 /** 单成员 key 槽真值守卫分类（issue #129）：
@@ -212,7 +307,7 @@ type MemberSlotRefine =
   | { kind: "keep" }
   | { kind: "refine"; slot: { value: Abs; readonly?: boolean } };
 
-function memberSlotTruthyRefine(m: Abs, key: string): MemberSlotRefine {
+function memberSlotTruthyRefine(m: Abs, key: string, st: MemberTruthyStrategy): MemberSlotRefine {
   if (m.shape.k !== "obj") return { kind: "keep" };
   const slots = (m.shape as ObjShape).slots;
   if (!Object.prototype.hasOwnProperty.call(slots, key)) {
@@ -231,15 +326,8 @@ function memberSlotTruthyRefine(m: Abs, key: string): MemberSlotRefine {
   // undefined（与占位口径一致）→ 照常按槽值分类
   if (accessorTable.get(m)?.get(key)?.get) return { kind: "keep" };
   const slot = slots[key]!;
-  if (definitelyNullishAbs(slot.value)) return { kind: "prune" };
-  let value = slot.value;
-  if (!definitelyNotNullishShape(value.shape) && value.shape.k === "sum") {
-    const members = (value.shape as { members: Abs[] }).members;
-    const kept = members.filter((x) => !isNullishLitAbs(x));
-    if (kept.length > 0 && kept.length < members.length) {
-      value = kept.length === 1 ? kept[0]! : { ...value, shape: { k: "sum" as const, members: kept } };
-    }
-  }
+  if (st.definitelyEmpty(slot.value)) return { kind: "prune" };
+  const value = st.narrowValue(slot.value);
   if (value === slot.value && !slot.optional) return { kind: "keep" };
   const next: { value: Abs; optional?: boolean; readonly?: boolean } = { ...slot, value };
   delete next.optional;

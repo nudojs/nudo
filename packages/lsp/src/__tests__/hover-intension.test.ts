@@ -583,10 +583,10 @@ export const astNode = union(
     expect(member!.linkedText).toBe(
       "`node: `[astNode](" + shapesUri + "#L2)",
     );
-    // L4 C9 = 早退守卫之后的裸引用——窄化为 astNode
+    // L4 C9 = 判别等值守卫之后的裸引用——窄化为补集臂（Literal 臂已早退）
     const after = getHoverAtPosition(f, MAIN, 4, 9, undefined, { loadModule });
     expect(after).not.toBeNull();
-    expect(after!.typeText).toBe("node: astNode");
+    expect(after!.typeText).toBe('node: {\n  type: "Identifier",\n  name: string,\n}');
     cleanup();
   });
 
@@ -628,7 +628,7 @@ export const astNode = union(
     cleanup();
   });
 
-  it("|| 组 then 分支窄化为匹配臂联合；else 分支不窄化", () => {
+  it("|| 组 then 分支窄化为匹配臂联合；else 分支窄化为补集臂（可空保留）", () => {
     const { f, loadModule, cleanup } = setup();
     const mainOr = [
       "export function literal(node) {",
@@ -658,11 +658,13 @@ export const astNode = union(
       "",
     ].join("\n");
     writeFileSync(f, mainElse, "utf-8");
-    // L5 C11 = else 分支裸 node——否定形态有界跳过，
-    // 保持声明形态（无 !node 守卫——可空正确）
+    // L5 C11 = else 分支裸 node——判别等值的补集臂（Literal 臂剔除）；
+    // 无 !node 守卫 ⇒ 可空保留
     const elseHover = getHoverAtPosition(f, mainElse, 5, 11, undefined, { loadModule });
     expect(elseHover).not.toBeNull();
-    expect(elseHover!.typeText).toBe("node: nullable(astNode)");
+    expect(elseHover!.typeText).toBe(
+      'node: {\n  type: "Identifier",\n  name: string,\n}\n| null\n| undefined',
+    );
     cleanup();
   });
 
@@ -753,11 +755,10 @@ export const astNode = union(
     expect(ret!.typeText).toBe("string");
     expect(ret!.abs).toBe(ret!.typeText);
     // L5 ` return q ? q.value.cooked : null;`——return 起始 col 2；
-    // 三元 join：cooked: string 与 null
+    // q 是对象形态（恒真）⇒ 三元 null 臂不可达，只剩 cooked: string
     const ret5 = getHoverAtPosition(f, MAIN, 5, 2, undefined, { loadModule });
     expect(ret5).not.toBeNull();
-    expect(ret5!.typeText).toContain("string");
-    expect(ret5!.typeText).toContain("null");
+    expect(ret5!.typeText).toBe("string");
     cleanup();
   });
 
@@ -765,10 +766,13 @@ export const astNode = union(
     const { f, loadModule, cleanup } = setup();
     // L4 ` const q = node.quasis?.[0];`——`?.`（col 24）与 `[0]`（col 26）
     // 都不在任何标识符跨距内：最小 span 候选 = OptionalMemberExpression
-    // （起始键 = node 值读记录）→ 整体 union（pretty 按臂断行）
+    // （起始键 = node 值读记录）→ node 已窄化为补集臂（TemplateLiteral），
+    // quasis 元素形态（pretty 按臂断行）
     const optChain = getHoverAtPosition(f, MAIN, 4, 24, undefined, { loadModule });
     expect(optChain).not.toBeNull();
-    expect(optChain!.typeText).toMatch(/^\{\n  type: "Literal",\n  value: string,\n\}\n\| \{/);
+    expect(optChain!.typeText).toMatch(
+      /^\{\n  type: "TemplateLiteral",\n  quasis: \{\n    value: \{\n      cooked: …,\n    \},\n  \}\[\],\n\}$/,
+    );
     const index = getHoverAtPosition(f, MAIN, 4, 26, undefined, { loadModule });
     expect(index).not.toBeNull();
     expect(index!.typeText).toContain('"TemplateLiteral"');

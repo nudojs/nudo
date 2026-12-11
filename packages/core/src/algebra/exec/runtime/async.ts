@@ -1610,6 +1610,8 @@ export {
   $narrowTypeOf,
   $nullishTest,
   $refineRel,
+  $removeFalsy,
+  $removeMemberFalsy,
   $removeMemberNullish,
   $removeNull,
   $removeNullish,

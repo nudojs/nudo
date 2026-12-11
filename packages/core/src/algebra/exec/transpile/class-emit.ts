@@ -38,7 +38,7 @@ import {
 import { emitTranspileExpression } from "./transpile-dispatch.ts";
 import { transpileFnBodyStmts, emitFnBlockBody, paramNamesOf } from "./stmt.ts";
 import { asyncBodyPlan } from "./async-plan.ts";
-import { TS_SIDECAR_KEYS } from "../../contract/ts-sidecar-keys.ts";
+import { carryTsSidecars } from "../../contract/ts-sidecar-keys.ts";
 import { quotedObjectKey } from "../../format/codegen-escape.ts";
 import {
   absTypeForTsAnnotation,
@@ -235,16 +235,7 @@ function scopePrivateNames(node: unknown, scope: string): unknown {
   // 旁路字段是**不可枚举**的，Object.keys 看不见；私有名作用域化是深拷贝，
   // 必须显式搬运，否则类字段 / 返回注解文本在副本里丢失（BUG-414）。
   // 键名单源在 ts-sidecar-keys（与 strip-types 的写入面同一张表）。
-  for (const k of TS_SIDECAR_KEYS) {
-    if (!(k in src)) continue;
-    Object.defineProperty(out, k, {
-      value: src[k],
-      enumerable: false,
-      configurable: true,
-      writable: true,
-    });
-  }
-  return out;
+  return carryTsSidecars(src, out);
 }
 
 /**

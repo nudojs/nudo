@@ -27,7 +27,7 @@ import {abs, num, str, anyAbs, unknown, numLit, type Abs} from "../abs.ts";
 import {objOf} from "../objects.ts";
 import {lit} from "../term.ts";
 import {cmp} from "../arithmetic.ts";
-import {$removeNull, $removeUndefined, $narrowIn, $narrowTypeOf} from "../exec/runtime/async.ts";
+import {$removeFalsy, $removeMemberFalsy, $removeNull, $removeUndefined, $narrowIn, $narrowTypeOf} from "../exec/runtime/async.ts";
 import {runWithMayThrowSession, setMayThrowCollector, type MayThrowEffect} from "../diagnostics/may-throw.ts";
 import {nullishGuardOf, typeGuardOf} from "../exec/transpile/stmt/predicates.ts";
 
@@ -315,6 +315,29 @@ describe("守卫剪影运行时助手", () => {
     const fnNarrow = $narrowTypeOf(anyAbs, "function", true)!;
     expect(fnNarrow).not.toBe(anyAbs);
     expect(fnNarrow.shape.k).toBe("fn");
+  });
+
+  it("$removeFalsy / $removeMemberFalsy：真值臂剥确定 falsy 的成员，混合域保留，可选槽摘 optional", () => {
+    expect(formatAbs($removeFalsy(sumOf([str(), numLit(0), numLit(1)])))).toMatch(/^string \| 1\b/);
+    // 混合域的 falsy 部分表达不了 ⇒ 原引用透传；整体确定 falsy ⇒ 原样（臂不可达的保守近似）
+    const mixed = sumOf([str(), num()]);
+    expect($removeFalsy(mixed)).toBe(mixed);
+    const zero = numLit(0);
+    expect($removeFalsy(zero)).toBe(zero);
+    // 成员：可选槽的 falsy 成员剥掉、optional 摘除（真值 ⇒ 在场）
+    const refined = $removeMemberFalsy(
+      objOf({ n: { value: sumOf([numLit(0), numLit(2)]), optional: true } }),
+      "n",
+    );
+    const slot = refined.shape.k === "obj" ? refined.shape.slots["n"] : undefined;
+    expect(slot?.optional).toBeUndefined();
+    expect(formatAbs(slot!.value)).toMatch(/^2\b/);
+    // 槽值整体确定 falsy 的联合成员在真值守卫下不可达 ⇒ 剪除
+    const pruned = $removeMemberFalsy(
+      sumOf([objOf({ k: { value: numLit(0) } }), objOf({ k: { value: num() } })]),
+      "k",
+    );
+    expect(formatAbs(pruned)).toMatch(/^\{ k: number \}/);
   });
 
   it("守卫识别：nullishGuardOf 粒度 / typeGuardOf 臂", () => {

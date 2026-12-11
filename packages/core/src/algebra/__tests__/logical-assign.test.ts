@@ -57,3 +57,41 @@ export function memberKeep(o: { a?: string }): number { o.a ||= "x"; return o.a.
     expect(sigOf(r, "nullishNormalize")).toBe("string");
   });
 });
+
+describe("真值守卫臂排除确定 falsy 的成员", () => {
+  const SRC = `
+export function keepOr(s: string | false): string { let v = s; v ||= "x"; return v; }
+export function memberOr(o: { s?: string | false }): string { o.s ||= "d"; return o.s; }
+export function orExpr(o: { s?: string | 0 }): string { return o.s || "d"; }
+export function keepOrValue(s: string | false): string { let v = s; return (v ||= "x") + "!"; }
+export function ternary(x: string | 0 | undefined): string { return x ? x.toUpperCase() : ""; }
+export function memberTernary(o: { s?: string | false }): string { return o.s ? o.s : "d"; }
+export function ifGuard(x: 0 | 1 | undefined): number { if (x) return x + 1; return 0; }
+export function notGuard(x: string | 0 | undefined): string { if (!x) return "f"; return x.toUpperCase(); }
+export function implicitElse(x: 0 | 1 | undefined): number { if (!x) return -1; return x + 1; }
+export function afterIf(o: { n?: number | false }): number { if (o.n) return o.n + 1; return 0; }
+export function looseNullish(x: string | 0 | null): number { return x != null ? x.length : -1; }
+`;
+
+  it("||= / || 的保留臂与三元、if 的真值臂剪掉 0 / \"\" / false / nullish", () => {
+    const r = checkSource("/t/truthy-arm-falsy.ts", SRC, pTrue);
+    expect(r.summary.errors).toBe(0);
+    expect(sigOf(r, "keepOr")).toBe("string");
+    expect(sigOf(r, "memberOr")).toBe("string");
+    expect(sigOf(r, "orExpr")).toBe("string");
+    expect(sigOf(r, "keepOrValue")).toBe("string");
+    expect(sigOf(r, "ternary")).toBe("string");
+    expect(sigOf(r, "memberTernary")).toBe("string");
+    expect(sigOf(r, "ifGuard")).toBe("2 | 0");
+    expect(sigOf(r, "notGuard")).toBe("string");
+    // 缺 else 的隐式臂同样拿到「测试为假 ⇒ x 真值」的事实
+    expect(sigOf(r, "implicitElse")).toBe("-1 | 2");
+    expect(sigOf(r, "afterIf")).toBe("number");
+  });
+
+  it("宽松 nullish 比较（!= null）只剥 nullish，不按真值剪", () => {
+    const r = checkSource("/t/truthy-arm-loose.ts", SRC, pTrue);
+    // `0` 留在 x 里 ⇒ `x.length` 仍有 number 上的 undefined 臂
+    expect(sigOf(r, "looseNullish")).toBe("number | undefined | -1");
+  });
+});

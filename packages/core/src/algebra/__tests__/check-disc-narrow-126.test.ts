@@ -262,3 +262,85 @@ export function sw(x: U): number {
     expect(sigOf(r, "f")).toBe("1 | 0");
   });
 });
+
+describe("判别等值：补集臂", () => {
+  // `x.key === lit` 的另一臂成立 `x.key !== lit` ⇒ 剪掉槽值恰为 lit 的成员。
+  // 只有整个测试式恰是一条成员判别等值（可经 const 守卫别名）时才有补集。
+  const HEAD = `type U = { kind: "a"; a: number } | { kind: "b"; b: string };\n`;
+  const check = (body: string): ReturnType<typeof checkSource> =>
+    checkSource("/t/disc-complement.ts", `${HEAD}${body}`, pTrue);
+
+  it("无 else 的 if 早退：后续路径的成员读精确（不再并入 unknown）", () => {
+    const r = check(
+      `export function fall(x: U): string { if (x.kind === "a") return "x"; return x.b; }
+export function earlyThrow(x: U): string { if (x.kind === "a") throw new Error("a"); return x.b; }
+`,
+    );
+    expect(sigOf(r, "fall")).toBe("string");
+    expect(l2Count(r, "fall")).toBe(0);
+    // 后续路径 x.b 精确；唯一的 L2 是显式 throw 本身
+    expect(sigOf(r, "earlyThrow")).toBe("string throws Error");
+    expect(l2Count(r, "earlyThrow")).toBe(1);
+  });
+
+  it("else 臂 / 三元两臂 / const 守卫别名同口径", () => {
+    const r = check(
+      `export function elseArm(x: U): string { if (x.kind === "a") return String(x.a); else return x.b; }
+export function ternary(x: U): string { return x.kind === "a" ? String(x.a) : x.b; }
+export function aliased(x: U): string { const isA = x.kind === "a"; if (isA) return "x"; return x.b; }
+`,
+    );
+    for (const name of ["elseArm", "ternary", "aliased"]) {
+      expect(sigOf(r, name), name).toBe("string");
+      expect(l2Count(r, name), name).toBe(0);
+    }
+    expect(r.summary.errors).toBe(0);
+  });
+
+  it("`!==` 守卫的真臂剪掉字面量成员（此前这条臂完全没有窄化）", () => {
+    const r = check(
+      `export function neg(x: U): string { if (x.kind !== "a") return x.b; return "x"; }
+export function ternaryNe(x: U): string { return x.kind !== "a" ? x.b : "x"; }
+`,
+    );
+    expect(sigOf(r, "neg")).toBe("string");
+    expect(sigOf(r, "ternaryNe")).toBe("string");
+    expect(r.summary.errors).toBe(0);
+  });
+
+  it("`&&` / `||` 的两臂都由左值真假进入：左值是成员判别等值时另一臂拿到补集", () => {
+    const r = check(
+      `export function orRight(x: U): string | boolean { return x.kind === "a" || x.b; }
+export function andRight(x: U): string | boolean { return x.kind === "a" && String(x.a); }
+`,
+    );
+    expect(sigOf(r, "orRight")).toBe("boolean | string");
+    expect(sigOf(r, "andRight")).toBe("string | boolean");
+    expect(r.summary.errors).toBe(0);
+  });
+
+  it("链式判别：逐臂剪除后剩余成员精确；非字面量判别域的成员保留", () => {
+    const r = checkSource(
+      "/t/disc-complement-chain.ts",
+      `type V = { kind: "a"; a: number } | { kind: "b"; b: string } | { kind: "c"; c: boolean };
+type OpenKind = { kind: "a"; a: number } | { kind: string; b: string };
+export function chain(x: V): string { if (x.kind === "a") return "A"; if (x.kind === "b") return x.b; return String(x.c); }
+export function openKind(x: OpenKind): string { if (x.kind === "a") return "A"; return x.b; }
+`,
+      pTrue,
+    );
+    expect(sigOf(r, "chain")).toBe("string");
+    expect(sigOf(r, "openKind")).toBe("string");
+    expect(r.summary.errors).toBe(0);
+  });
+
+  it("一变量对照：复合测试式不给补集（`A && B` 为假时无法断定是哪一段不成立）", () => {
+    const r = check(
+      `export function compound(x: U): string { if (x.kind === "a" && x.a > 0) return "pos"; return x.kind === "b" ? x.b : "nonpos"; }
+`,
+    );
+    // 后续路径 x 仍是完整联合：不因为 `x.kind === "a"` 出现在合取里就剪掉 a 成员
+    expect(sigOf(r, "compound")).toBe("string");
+    expect(r.summary.errors).toBe(0);
+  });
+});

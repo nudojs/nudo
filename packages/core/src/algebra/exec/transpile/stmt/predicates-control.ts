@@ -4,6 +4,7 @@
  */
 import type { Statement, Node } from "@babel/types";
 import { indent } from "../helpers.ts";
+import { carryTsSidecars } from "../../../contract/ts-sidecar-keys.ts";
 
 export function stmtCompletesControl(stmt: Statement | undefined | null): boolean {
   if (!stmt) return false;
@@ -193,7 +194,9 @@ export function completeElseChain(ifStmt: Statement, tail: Statement[]): Stateme
 }
 
 export function completeElseChains(stmts: Statement[]): Statement[] {
-  const out = stmts.map((s) => ({ ...s }) as unknown as Statement);
+  // 浅拷贝带不走不可枚举的类型旁路（函数声明的返回注解 / 类型谓词文本）
+  // ⇒ 逐句显式搬运，否则嵌套声明的签名戳与谓词声明在补全后丢失。
+  const out = stmts.map((s) => carryTsSidecars(s, { ...s }) as unknown as Statement);
   for (let i = 0; i < out.length; i++) {
     const stmt = out[i]!;
     if (stmt.type !== "IfStatement") continue;

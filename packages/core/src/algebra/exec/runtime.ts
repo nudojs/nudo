@@ -170,6 +170,8 @@ export {
   $refineRel,
   $refineRelComplement,
   $refineNotNaN,
+  $removeFalsy,
+  $removeMemberFalsy,
   $removeMemberNullish,
   $removeNull,
   $removeNullish,
