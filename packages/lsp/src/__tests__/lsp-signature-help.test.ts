@@ -8,7 +8,17 @@ import { join } from "node:path";
 import { getCompletionsAtPosition } from "../lsp-surface/completions.ts";
 import { createNudoServer } from "../server.ts";
 import { createMockConnection, waitForDiagnostics, withLspServer } from "./helpers.ts";
-import { absFunction, num, relationFn, shapeOnlyFn, str, formatShape, type Abs } from "@nudojs/core";
+import {
+  absFunction,
+  num,
+  relationFn,
+  shapeOnlyFn,
+  str,
+  formatShape,
+  checkSource,
+  pTrue,
+  type Abs,
+} from "@nudojs/core";
 import { buildSignatureHelp } from "../signature-help.ts";
 import { parse } from "@nudojs/parser";
 import { findEnclosingCall } from "../server-ide.ts";
@@ -1079,6 +1089,197 @@ export function use() {
       expect(res?.signatures?.[0]?.label).toContain("K");
       expect(res?.signatures?.[0]?.parameters?.length).toBeGreaterThanOrEqual(2);
       expect(res?.activeParameter).toBe(1);
+    });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// signatureHelp：成员表达式被调者（`this.m(` / `实例.m(` / `obj.m(`）与 check /
+// codeLens 同源——给出声明域完整签名。改前：`this.m(` → null（无弹窗）、
+// `c.m(` → parameters: [] +「signature not inferred」、`obj.m(` →
+// `(step: any) => unknown`，而同一 server 的 codeLens 与 `nudo check` 都有
+// `(step: number) => number`。
+// ---------------------------------------------------------------------------
+describe("signatureHelp：成员被调者给出与 check / codeLens 同源的完整签名", () => {
+  type Help = {
+    signatures?: Array<{
+      label: string;
+      parameters?: Array<{ label: string }>;
+      documentation?: { value: string } | string;
+    }>;
+    activeParameter?: number;
+  } | null;
+  const docOf = (h: Help): string => {
+    const d = h?.signatures?.[0]?.documentation;
+    return typeof d === "string" ? d : (d?.value ?? "");
+  };
+  /** 光标落在 `(` 之后（该行里 needle 的第一次出现）。 */
+  const at = (
+    req: (method: string) => (params: unknown) => unknown,
+    uri: string,
+    lines: string[],
+    line: number,
+    needle: string,
+    offset = 0,
+  ): Help =>
+    req("textDocument/signatureHelp")({
+      textDocument: { uri },
+      position: { line, character: lines[line]!.indexOf(needle) + needle.length + offset },
+    }) as Help;
+
+  const M2 = `export class Counter {
+  count: number = 0;
+  bump(step: number): number {
+    this.count = this.count + step;
+    return this.count;
+  }
+  twice(step: number): number {
+    return this.bump(10);
+  }
+}
+export const obj = {
+  bump(step: number): number { return step * 2; },
+};
+export const c = new Counter();
+export const fromC = c.bump(3);
+export const objRes = obj.bump(4);
+`;
+
+  it("`this.bump(` / `c.bump(` 给出类方法签名（与 `nudo check` 的签名面同源）；codeLens 面不变", async () => {
+    await withLspServer({ "m2.ts": M2 }, async ({ req, uri, dir }) => {
+      const lines = M2.split("\n");
+      // 同源基准：`nudo check` 报告的声明域签名 `Counter.bump(step: number) => number`
+      const sig = checkSource(join(dir, "m2.ts"), M2, pTrue, {}).signatures.find(
+        (s) => s.name === "Counter.bump",
+      )!;
+      const expected = `(${sig.params
+        .map((p, i) => `${p}: ${sig.paramTypes?.[i]}`)
+        .join(", ")}) => ${sig.display}`;
+      expect(expected).toBe("(step: number) => number");
+      for (const [line, needle] of [
+        [7, "this.bump("],
+        [14, "c.bump("],
+      ] as const) {
+        const help = at(req, uri("m2.ts"), lines, line, needle);
+        expect(help?.signatures?.[0]?.label, needle).toBe(expected);
+        expect(help?.signatures?.[0]?.parameters?.map((p) => p.label), needle).toEqual([
+          "step: number",
+        ]);
+        expect(help?.activeParameter, needle).toBe(0);
+        expect(docOf(help), needle).toContain("Counter.bump");
+      }
+      // codeLens 面逐项不变（成员被调者的弹窗不得改动它）
+      const lenses = req("textDocument/codeLens")({
+        textDocument: { uri: uri("m2.ts") },
+        position: { line: 0, character: 0 },
+      }) as Array<{ command?: { title?: string }; title?: string }>;
+      expect(lenses.map((l) => l.command?.title ?? l.title)).toEqual([
+        "● contract / imp",
+        "⚡ persist contract",
+        "⚡ draft contract",
+        "● contract / imp",
+        "⚡ persist contract",
+        "⚡ draft contract",
+        "entry@L7  (number) => 10",
+        "call@L15  (3) => 3",
+        "call@L16  (4) => 8",
+      ]);
+    });
+  });
+
+  it("`obj.bump(` 的形参类型来自声明注解（改前 `(step: any) => unknown`）", async () => {
+    await withLspServer({ "m2.ts": M2 }, async ({ req, uri }) => {
+      const help = at(req, uri("m2.ts"), M2.split("\n"), 15, "obj.bump(");
+      expect(help?.signatures?.[0]?.label).toBe("(step: number) => unknown");
+      expect(help?.signatures?.[0]?.parameters?.map((p) => p.label)).toEqual([
+        "step: number",
+      ]);
+      expect(help?.activeParameter).toBe(0);
+    });
+  });
+
+  it("多参成员调用：activeParameter 跟随光标；类字段箭头函数里的 `this.m(` 同样有弹窗", async () => {
+    const SRC = `export class Calc {
+  base: number = 1;
+  add(a: number, b: number): number {
+    return a + b;
+  }
+  total(): number {
+    return this.add(1, 2);
+  }
+  doubled = (n: number): number => this.add(n, n) * 2;
+}
+`;
+    await withLspServer({ "calc.ts": SRC }, async ({ req, uri }) => {
+      const lines = SRC.split("\n");
+      const first = at(req, uri("calc.ts"), lines, 6, "this.add(");
+      expect(first?.signatures?.[0]?.label).toBe("(a: number, b: number) => number");
+      expect(first?.signatures?.[0]?.parameters?.map((p) => p.label)).toEqual([
+        "a: number",
+        "b: number",
+      ]);
+      expect(first?.activeParameter).toBe(0);
+      expect(at(req, uri("calc.ts"), lines, 6, "this.add(1, ")?.activeParameter).toBe(1);
+      const inField = at(req, uri("calc.ts"), lines, 8, "this.add(");
+      expect(inField?.signatures?.[0]?.label).toBe("(a: number, b: number) => number");
+      expect(inField?.activeParameter).toBe(0);
+    });
+  });
+
+  it("`static` 成员体里的 `this.m(` 与实例方法同名：给静态方法的形参（改前安成实例方法的签名）", async () => {
+    const SRC = `export class C {
+  static m(x: number): string {
+    return "s" + x;
+  }
+  m(x: string): number {
+    return 1;
+  }
+  static useStatic(): string {
+    return this.m(1);
+  }
+  useInst(): number {
+    return this.m("a");
+  }
+}
+`;
+    await withLspServer({ "co.ts": SRC }, async ({ req, uri }) => {
+      const lines = SRC.split("\n");
+      const stat = at(req, uri("co.ts"), lines, 8, "this.m(");
+      expect(stat?.signatures?.[0]?.parameters?.map((p) => p.label)).toEqual(["x: number"]);
+      expect(docOf(stat)).toContain("C.static.m");
+      // 实例方法体里的同名调用照旧是实例方法的签名
+      const inst = at(req, uri("co.ts"), lines, 11, "this.m(");
+      expect(inst?.signatures?.[0]?.label).toBe("(x: string) => 1");
+      expect(docOf(inst)).toContain("C.m");
+    });
+  });
+
+  it("负控制：解析不到的成员被调者不得借用同名顶层函数；裸标识符弹窗照旧", async () => {
+    const LIB = `export class Lib {
+  bump(step: number): number {
+    return step;
+  }
+}
+`;
+    const MAIN = `import { Lib } from "./lib.ts";
+export function bump(name: string): string {
+  return name;
+}
+export const lib = new Lib();
+export const r = lib.bump(3);
+export const s = bump("x");
+`;
+    await withLspServer({ "lib.ts": LIB, "main.ts": MAIN }, async ({ req, uri }) => {
+      const lines = MAIN.split("\n");
+      const member = at(req, uri("main.ts"), lines, 5, "lib.bump(");
+      expect(member).not.toBeNull();
+      // 跨模块类在本文件解析不出成员签名 ⇒ 退化面，不得把顶层 bump(name: string)
+      // 当成 lib.bump 的签名
+      expect(member?.signatures?.[0]?.label).not.toContain("name: string");
+      // 裸标识符面：顶层函数的声明域签名不变
+      expect(at(req, uri("main.ts"), lines, 6, "bump(")?.signatures?.[0]?.label).toBe(
+        "(name: string) => string",
+      );
     });
   });
 });

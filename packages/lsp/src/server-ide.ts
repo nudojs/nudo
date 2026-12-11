@@ -46,7 +46,9 @@ import {
   buildDegradedSignatureHelp,
   calleeDisplayName,
   calleeMemberPath,
+  memberCalleeNames,
   memberSlotAbs,
+  type CalleeMemberPath,
 } from "./signature-help.ts";
 import {
   getCachedOrAnalyze,
@@ -773,9 +775,13 @@ export function attachSignatureHelp(deps: IdeDeps): void {
       const callInfo = findEnclosingCall(ast, line, column);
       if (!callInfo) return null;
 
-      // 被调者解析（4 形态，同一份源码给同一份签名）：
+      // 被调者解析（同一份源码给同一份签名）：
       //  ① 裸标识符 → 同源绑定面（getAbsAtPosition：模块级绑定 / import 本地名）
-      //  ② 成员表达式 `obj.method(…)` → 接收者 Abs 沿形状**逐段下钻**（Bug 720）
+      //  ② 成员表达式 `obj.method(…)` / `this.method(…)`（与 ① 同序）：
+      //     绑定面**完整**（带返回位、形参类型齐或零参）⇒ 采信；空壳 ⇒
+      //     **声明域** generalizeFromAst（与 hover / check 同源；类方法 / 对象
+      //     字面量方法的形参类型与返回域只有这里有全），miss 才拿空壳兜底
+      //     （沿接收者 Abs 形状逐段下钻，Bug 720 的绑定面）
       //  ③ ①② miss → **AST 定位回落** generalizeFromAst（与 hover 面同源）：
       //     `export default function defFn`（Bug 985）与函数体内的局部 callee
       //     （Bug 986）都不在模块级绑定表里 ⇒ 绑定面必然 miss。
@@ -783,13 +789,53 @@ export function attachSignatureHelp(deps: IdeDeps): void {
       const callee = callInfo.callee ?? null;
       const memberPath = calleeMemberPath(callee);
       if (memberPath) {
-        const memberAbs = resolveMemberCalleeAbs(
+        // 接收者的绑定 Abs（`this` 没有绑定 Abs ⇒ undefined）：绑定面下钻的
+        // 起点 + 声明域候选名的 brand 名，**只解析一次**。
+        const base = memberPath.thisReceiver
+          ? undefined
+          : getAbsAtPosition(
+              filePath,
+              source,
+              memberPath.receiverLine,
+              memberPath.receiverCol,
+              cases,
+              { result, ast },
+            );
+        const memberAbs = resolveMemberCalleeAbs(memberPath, base);
+        // 绑定面完整（与裸标识符分支同款的两道闸：非 arity-only、非观测面
+        // 空壳）⇒ 采信。零参成员（`helper.zero(` 的 `() => 42`）落在这一档：
+        // 让位声明域会退成 `() => unknown`，而裸标识符对照是 `() => 42`。
+        if (
+          memberAbs &&
+          memberAbs.shape.k === "fn" &&
+          !isArityOnlyFnAbs(memberAbs) &&
+          !isObservationOnlyFnAbs(memberAbs)
+        ) {
+          const help = buildSignatureHelp(memberAbs, callInfo.currentParamIndex);
+          if (help) return help;
+        }
+        // 空壳 ⇒ 声明域。此前成员被调者整体进不了这条通道（入口闸只收裸
+        // 标识符）⇒ 类实例 Abs 没有方法槽表 ⇒ `this.bump(` 无弹窗、`c.bump(`
+        // 空参数表、`obj.bump(` 形参丢成 any。候选名按**接收者**定（`c.bump`
+        // ⇒ `Counter.bump`、`this.bump` ⇒ `<所属类>.bump`、`obj.bump` ⇒
+        // `obj.bump`）⇒ `nudo check` 的 `Counter.bump(step: number) => number`
+        // 原样进弹窗。
+        const poly = resolveCalleePolyFn(
           filePath,
           source,
-          cases,
-          { result, ast },
-          memberPath,
+          callee,
+          ast,
+          activeLoadModule,
+          {
+            path: memberPath,
+            receiver: {
+              thisOwner: callInfo.thisOwner,
+              thisStatic: callInfo.thisStatic,
+            },
+          },
         );
+        if (poly) return buildSignatureHelpFromPolyFn(poly, callInfo.currentParamIndex);
+        // 空壳兜底（声明域 miss：跨模块 / 动态键 …）。
         // BUG-056：成员分支缺裸标识符分支已有的 arity-only 闸 ⇒ 采信「调用点
         // 观测过的 fn Abs」（对象字面量方法槽在模块初始化求值中被
         // `helper.twice(3)` 观测过 ⇒ `returnType = 6` 而 `paramTypes` 仍空）
@@ -887,35 +933,26 @@ function hideObservedReturnType<T extends { shape: { k: string } }>(a: T): T {
 
 /**
  * 成员被调者的 Abs（`obj.method` / `a.b.c`）：接收者 Abs → 沿形状逐段下钻。
- * 接收者用**同源绑定面**解析（模块级绑定 / import 本地名）⇒ 与成员补全面
- * （completions 的 getCompletionsForAbs）同一条下钻口径。
+ * 接收者 Abs 由调用方给出（声明域候选也要用它取 brand 名 ⇒ 只解析一次）；
+ * 接收者解析不出 ⇒ null。
  */
 function resolveMemberCalleeAbs(
-  filePath: string,
-  source: string,
-  cases: Map<string, number> | undefined,
-  reuse: { result: ReturnType<typeof getCachedOrAnalyze>; ast: File },
-  path: { segments: string[]; receiverLine: number; receiverCol: number },
+  path: CalleeMemberPath,
+  receiverAbs: Abs | null | undefined,
 ): Abs | null {
-  let cur = getAbsAtPosition(
-    filePath,
-    source,
-    path.receiverLine,
-    path.receiverCol,
-    cases,
-    reuse,
-  );
+  let cur: Abs | null | undefined = receiverAbs;
   for (let i = 1; i < path.segments.length; i++) {
     cur = memberSlotAbs(cur, path.segments[i]!) ?? null;
     if (!cur) return null;
   }
-  return cur;
+  return cur ?? null;
 }
 
 /**
- * AST 定位回落：`generalizeFromAst`（hover 面同源）——按**声明**找被调者，
+ * AST 定位：`generalizeFromAst`（hover 面同源）——按**声明**找被调者，
  * 与模块级绑定表的键口径无关 ⇒ `export default function defFn` 与函数体内的
- * 局部 callee 都能解析（Bug 985 / 986）。
+ * 局部 callee 都能解析（Bug 985 / 986）；成员被调者按接收者定的声明域名
+ * 逐个试（`memberCalleeNames`，先解析得出者用）。
  */
 function resolveCalleePolyFn(
   filePath: string,
@@ -923,8 +960,17 @@ function resolveCalleePolyFn(
   callee: Node | null,
   ast: File,
   loadModule: LoadModule,
+  member?: {
+    path: CalleeMemberPath;
+    receiver: { brand?: string; thisOwner?: string; thisStatic?: boolean };
+  },
 ): PolyFn | undefined {
-  if (!callee || callee.type !== "Identifier") return undefined;
+  const names = member
+    ? memberCalleeNames(member.path, member.receiver)
+    : callee?.type === "Identifier"
+      ? [callee.name]
+      : [];
+  if (names.length === 0) return undefined;
   try {
     // BUG-028：signatureHelp 的 generalize 装配必须与 hover / check 同源。
     // 缺 modules ⇒ 跨模块被调者全绑 unknown；缺 inject ⇒ @nudo:mock /
@@ -938,16 +984,20 @@ function resolveCalleePolyFn(
       inject = undefined; // 语法非法的编辑中间态 ⇒ 空注入，不拖垮签名面
     }
     const autoBind = contractConfig(findProjectConfig(dirname(filePath))?.config).autoBind;
-    return generalizeFromAst(callee.name, source, {
-      file: ast,
-      refine: {
-        fromFile: filePath,
-        loadModule,
-        ...(autoBind === false ? { autoBind: false } : {}),
-      },
-      ...(analysisModules ? { modules: analysisModules } : {}),
-      ...(inject && Object.keys(inject).length > 0 ? { inject } : {}),
-    });
+    for (const name of names) {
+      const poly = generalizeFromAst(name, source, {
+        file: ast,
+        refine: {
+          fromFile: filePath,
+          loadModule,
+          ...(autoBind === false ? { autoBind: false } : {}),
+        },
+        ...(analysisModules ? { modules: analysisModules } : {}),
+        ...(inject && Object.keys(inject).length > 0 ? { inject } : {}),
+      });
+      if (poly) return poly;
+    }
+    return undefined;
   } catch {
     // fail-closed：泛化失败 → 无签名面（调用方降级）
     return undefined;
@@ -977,6 +1027,9 @@ export function findEnclosingCall(
   currentParamIndex: number;
   /** 被调者节点（裸标识符 / 成员表达式）——签名面据此解析被调者 */
   callee?: Node;
+  /** 被调者是 `this.<key>` 时：`this` 的词法所属名（类名 / 对象字面量绑定名） */
+  thisOwner?: string;
+  thisStatic?: boolean;
 } | null {
   const traverseFn = traverseEsm();
   if (typeof traverseFn !== "function") return null;
@@ -985,11 +1038,13 @@ export function findEnclosingCall(
     calleeCol: number;
     currentParamIndex: number;
     callee?: Node;
+    thisOwner?: string;
+    thisStatic?: boolean;
   } | null = null;
   // BUG-144：`new K(1, |)` 的 AST 是 NewExpression（不是 CallExpression）。
   // 两种节点同带 `callee` / `arguments` / `loc`，签名面也同源（check 的
   // `K(a,b) => K`）⇒ 同一游标判定，不得只扫普通调用。
-  const visitCall = (node: CallExpression | NewExpression): void => {
+  const visitCall = (node: CallExpression | NewExpression, path: AstPath): void => {
     const loc = node.loc;
     const calleeLoc = node.callee?.loc;
     if (!loc || !calleeLoc) return;
@@ -1000,26 +1055,96 @@ export function findEnclosingCall(
     if (!contains) return;
     // 命中后**继续下降**：内层调用也要参与竞争（取最内层）
     if (result && !isInnererCall(node, result.callee)) return;
+    const callee = node.callee as Node;
+    const thisMember =
+      (callee.type === "MemberExpression" || callee.type === "OptionalMemberExpression") &&
+      callee.object.type === "ThisExpression";
+    // `this.m(…)`：所属名在这唯一一次遍历里顺带取（调用点的祖先链）——
+    // 签名面据此拼声明域名 `Owner.m`。
+    const owner = thisMember ? thisOwnerOf(path) : undefined;
     result = {
       calleeLine: calleeLoc.start.line,
       calleeCol: calleeLoc.start.column,
       currentParamIndex: currentParamIndexOf(node, line, column),
-      callee: node.callee,
+      callee,
+      ...(owner ? { thisOwner: owner.name, thisStatic: owner.isStatic } : {}),
     };
   };
   try {
     traverseFn(ast, {
       CallExpression(path) {
-        visitCall(path.node);
+        visitCall(path.node, path);
       },
       NewExpression(path) {
-        visitCall(path.node);
+        visitCall(path.node, path);
       },
     });
   } catch {
     return null;
   }
   return result;
+}
+
+/** traverse 回调里的路径（只取签名面用到的结构） */
+type AstPath = { node: Node; parentPath: AstPath | null };
+
+/**
+ * `this` 的词法所属（`this.m(…)` 的声明域名前缀 + 所在成员是否 `static`）：
+ * 沿调用点的祖先链上溯——类体 ⇒ 类名（`ClassDeclaration` / `ClassExpression`
+ * 的 id；匿名类表达式取持有它的变量名）；对象字面量方法 ⇒ 持有该字面量的
+ * 具名绑定（`const o = { m() { this.n() } }` ⇒ `o`）。遇到普通 function
+ * （`this` 被重新绑定，不再是方法接收者）⇒ undefined。
+ *
+ * `isStatic`：最近一层类成员（方法 / 字段）带 `static` ⇒ `this` 是类本身。
+ */
+function thisOwnerOf(path: AstPath): { name: string; isStatic: boolean } | undefined {
+  let isStatic = false;
+  for (let p = path.parentPath; p; p = p.parentPath) {
+    const node = p.node;
+    if (
+      node.type === "ClassMethod" ||
+      node.type === "ClassPrivateMethod" ||
+      node.type === "ClassProperty" ||
+      node.type === "ClassPrivateProperty"
+    ) {
+      isStatic = (node as unknown as { static?: boolean }).static === true;
+    }
+    if (node.type === "ClassBody") {
+      const owner = p.parentPath?.node;
+      if (owner?.type !== "ClassDeclaration" && owner?.type !== "ClassExpression") return undefined;
+      const name = owner.id?.name ?? assignedBindingName(p.parentPath);
+      return name === undefined ? undefined : { name, isStatic };
+    }
+    if (node.type === "ObjectMethod") {
+      const name = objectLiteralBindingName(p.parentPath);
+      return name === undefined ? undefined : { name, isStatic: false };
+    }
+    if (node.type === "FunctionDeclaration" || node.type === "FunctionExpression") return undefined;
+  }
+  return undefined;
+}
+
+/**
+ * 对象字面量的具名绑定名：`const o = {…}` / `o = {…}` ⇒ `o`；嵌套属性
+ * （`const o = { p: { m() { this.n() } } }`）上溯到顶层字面量 ⇒ 同样是 `o`
+ * （与声明域命名 `owner.key` 一致：嵌套方法的绑定名也是 `o.n`）。
+ */
+function objectLiteralBindingName(objectPath: AstPath | null | undefined): string | undefined {
+  for (let p = objectPath?.parentPath; p; p = p.parentPath) {
+    const node = p.node;
+    if (node.type === "VariableDeclarator" && node.id.type === "Identifier") return node.id.name;
+    if (node.type === "AssignmentExpression" && node.left.type === "Identifier") return node.left.name;
+    if (node.type !== "ObjectProperty" && node.type !== "ObjectExpression") return undefined;
+  }
+  return undefined;
+}
+
+/** 值所属的具名绑定（`const K = class {…}` / `K = class {…}` ⇒ `K`） */
+function assignedBindingName(valuePath: AstPath | null | undefined): string | undefined {
+  const node = valuePath?.parentPath?.node;
+  if (node?.type === "VariableDeclarator" && node.id.type === "Identifier") return node.id.name;
+  if (node?.type === "AssignmentExpression" && node.left.type === "Identifier") return node.left.name;
+  return undefined;
 }
 
 /**

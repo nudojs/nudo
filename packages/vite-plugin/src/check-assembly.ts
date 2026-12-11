@@ -84,6 +84,7 @@ import {
   contractConfig,
   checkConfig,
   configIgnoreThrows,
+  checkSourceWithEvalGate,
   collectSkipReturns,
   collectEnvNames,
   buildEvalInjection,
@@ -94,7 +95,6 @@ import {
 import { absolutizeEnvSpec } from "@nudojs/service/evaluator";
 import { dirname } from "node:path";
 import {
-  checkSource,
   parseSource,
   pTrue,
   type RunTranspiledOptions,
@@ -202,7 +202,11 @@ export function assembleCheckOutcome(id: string, code: string): CheckProjection 
     const gate = checkConfig(projConfig);
     const ignoreThrows = configIgnoreThrows(projConfig);
     const inject = buildViteCheckInjection(id, code);
-    const report = checkSource(id, code, pTrue, {
+    // fail-closed 入口（service `checkSourceWithEvalGate`）：模块装载失败（含只在
+    // 求值期暴露的 TDZ / 未定义全局）折成 error 级 `nudo:module-throw` /
+    // `nudo:internal`——与 CLI `nudo check` / LSP 同一份折叠（此前插件面不装
+    // collector ⇒ 同一文件 CLI 红、`vite build` 绿）。
+    const report = checkSourceWithEvalGate(id, code, pTrue, {
       loadModule,
       fromFile: id,
       ...(autoBind === false ? { autoBind: false } : {}),
@@ -217,7 +221,7 @@ export function assembleCheckOutcome(id: string, code: string): CheckProjection 
       ...(Object.keys(inject).length > 0
         ? { modules: inject.modules as never, inject }
         : {}),
-    });
+    }).report;
     return {
       diagnostics: report.issues
         // info **不**在此处砍掉（Bug 779）：噪声档取舍归

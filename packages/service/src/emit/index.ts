@@ -115,9 +115,13 @@ export { isDeclaredReturnPublished } from "./dts-signature.ts";
 // ─── Case（debug 见证 / CaseJson / case 注入，非接口产品） ───────────
 export {
   serializeCaseJson,
+  finalizeCaseJson,
+  caseJsonFailureEnvelope,
   type CaseJson,
   type CaseJsonCase,
   type CaseJsonFunction,
+  type CaseJsonEnvelope,
+  type CaseJsonPathError,
 } from "./case-json.ts";
 
 export {

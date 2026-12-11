@@ -9,10 +9,8 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import type { Command } from "commander";
 import {
-  formatAbs,
   resetGeneralizeMemo,
   serializeCheckJsonMulti,
-  type Abs,
   type CheckJson,
   type GitlabCodeQualityIssue,
 } from "@nudojs/core";
@@ -20,9 +18,9 @@ import {
   analyzeFile,
   clearAbsModuleCache,
   defaultLoadModule,
+  formatWhatIfResult,
   injectBindings,
   USAGE_ERROR_CODE,
-  type AnalysisResult,
   type CallRecord,
 } from "@nudojs/service";
 import {
@@ -320,41 +318,6 @@ function usageErrorExit(
   process.exitCode = envelope.ok ? 0 : 1;
 }
 
-/**
- * Bug 405：`--target` 指向的名字 ⇒ 类型串（`--what-if` 早退分支专用）。
- *
- * 顶层绑定 Abs 的 fn 形状**没有 returnType**（只有 `{ k: "fn", params: [...] }`）
- * ⇒ `formatAbs` 打出 `() => ?`——`?` 既不是合法 TS 类型也不是 Nudo 的类型
- * 记号（坏渲染 / 误导输出）。同一函数的**签名表**走的是另一条面
- * （`result.functions` / `combinedAbs`）⇒ 同一个函数在签名表里是
- * `useRaw() => 3`、在 `--target` 里却是 `() => ?`（两条面互相矛盾）。
- *
- * 修法（路线 ①）：命中**函数名** ⇒ 从 `result.functions` 取该函数的
- * `combinedAbs`（真实返回域）补进绑定 fn 形状缺失的 returnType 再渲染；
- * 取不到（非函数 / 无 combinedAbs）才回落到 `result.bindings`。
- *
- * 返回槽**不带 term**：term 是引擎内部抽象变量名（`len#N`）⇒ 不进用户面
- * 文本（签名表口径：`formatShape` 不带 `= term`）。
- */
-function whatIfTargetType(result: AnalysisResult, name: string): string {
-  const returnAbs = result.functions.find((f) => f.name === name)?.combinedAbs;
-  const bindingAbs = result.bindings.get(name)?.abs;
-  if (returnAbs && bindingAbs && bindingAbs.shape.k === "fn") {
-    const returnSlot: Abs = {
-      shape: returnAbs.shape,
-      ...(returnAbs.pred !== undefined ? { pred: returnAbs.pred } : {}),
-      conf: returnAbs.conf,
-    };
-    return formatAbs({
-      ...bindingAbs,
-      shape: { ...bindingAbs.shape, returnType: returnSlot },
-    });
-  }
-  if (bindingAbs) return formatAbs(bindingAbs);
-  if (returnAbs) return formatAbs(returnAbs);
-  return "unknown";
-}
-
 export function registerCheckCommand(program: Command): void {
   program
     .command("check")
@@ -578,16 +541,8 @@ export function registerCheckCommand(program: Command): void {
           const original = readFileSync(file, "utf-8");
           const { source, applied, unapplied } = injectBindings(original, bindings);
           const result = analyzeFile(file, source, undefined, undefined, defaultLoadModule);
-          const typeStr = whatIfTargetType(result, opts.target);
-          const notes: string[] = [];
-          if (applied.length > 0) notes.push(`Bindings applied: ${applied.join(", ")}`);
-          if (unapplied.length > 0) {
-            notes.push(
-              `Bindings not applied (no injectable top-level variable declaration; @nudo:as does not apply to functions/classes): ${unapplied.join(", ")}`,
-            );
-          }
-          console.log(`Type of "${opts.target}": ${typeStr}`);
-          for (const n of notes) console.log(n);
+          // 回答文本与 agent `nudo/whatIf` 同一实现（service 的 formatWhatIfResult）
+          console.log(formatWhatIfResult(opts.target, result, applied, unapplied));
           return;
         }
         // 63b：**分析目标闸门**错误（路径不存在 / 空目录 / 非分析目标）——

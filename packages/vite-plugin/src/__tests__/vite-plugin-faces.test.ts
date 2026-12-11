@@ -3641,3 +3641,117 @@ async function reported(id: string): Promise<string[]> {
 
 
 });
+
+// ---------------------------------------------------------------------------
+// 模块求值失败（只在求值期暴露）的 fail-closed 闸门：vite 插件面与 CLI / LSP
+// 同源
+// ---------------------------------------------------------------------------
+describe("模块求值失败在 vite 插件面上屏（与 CLI / LSP 同一份闸门）", () => {
+  /**
+   * CLI `nudo check` 对装载期抛错的文件判红（error 级 `nudo:module-throw`），
+   * vite 插件的 check 面此前跑**裸** `checkSource`、不读 eval 回落通道 ⇒ 同一
+   * 文件构建期零诊断（CI 红 / 构建绿）。
+   *
+   * 修法：插件 check 面改走 service 的 fail-closed 入口 `checkSourceWithEvalGate`
+   * （与 CLI / LSP / agent 同一份折叠）。
+   *
+   * 钉：TDZ 文件 ⇒ check 面 1 条 error 级 `nudo:module-throw`；插件 transform
+   * 渲染一条带码的 error 行；同进程同键连调不丢（client / SSR 双环境各
+   * transform 一遍、整文件 memo 命中轮同样成立）；未定义全局 ⇒ 2 条。
+   */
+
+  // TDZ：没有 throw 语句、静态面看不到，只有求值才暴露
+  const TDZ = `export const obj = {
+  short: short,
+};
+const short = 5;
+export const arrow = (x: number): number => x * 2;
+`;
+  // 未定义全局：静态面 1 条（module initializer always throws）+ 求值面 1 条
+  const UNDEFINED_GLOBAL = `export const v = missingGlobal;
+
+export function g(): number {
+  return 1;
+}
+`;
+  const CLEAN = `export const obj = {
+  short: 5,
+};
+export const arrow = (x: number): number => x * 2;
+`;
+  type Diag = { code?: string; severity?: string; message?: string };
+  const gateOf = (ds: ReadonlyArray<Diag>): Diag[] =>
+    ds.filter((d) => d.code === "nudo:module-throw");
+  const gateFace = (id: string, code: string): Array<[string | undefined, string | undefined]> =>
+    gateOf(assembleCheckOutcome(id, code).diagnostics as Diag[]).map((d) => [d.severity, d.message]);
+
+  /** 插件 transform 的渲染面（warn / info 通道；error 通道不应被闸门触发） */
+  async function rendered(id: string, code: string): Promise<string[]> {
+    const plugin = nudoPlugin();
+    const lines: string[] = [];
+    const ctx = {
+      warn: (m: string) => lines.push(`warn:${m}`),
+      error: (m: string) => {
+        lines.push(`error:${m}`);
+      },
+      info: (m: string) => lines.push(`info:${m}`),
+    };
+    type TransformFn = (this: unknown, code: string, id: string) => Promise<unknown>;
+    const hook = plugin.transform as { handler?: unknown } | unknown;
+    const transform = (
+      typeof hook === "function" ? hook : (hook as { handler: unknown }).handler
+    ) as TransformFn;
+    await transform.call(ctx, code, id);
+    return lines;
+  }
+
+  it("TDZ：check 面 1 条 error 级 nudo:module-throw；同进程同键连调三轮不丢（改前第一轮之后 0 条）", () => {
+    const dir = mkdtempSync(join(tmpdir(), "nudo-vite-gate-"));
+    try {
+      const id = join(dir, "h6.ts");
+      writeFileSync(id, TDZ, "utf-8");
+      const first = gateFace(id, TDZ);
+      expect(first).toEqual([
+        ["error", expect.stringContaining("Cannot access 'short' before initialization")],
+      ]);
+      // 整文件 memo 命中轮：闸门是求值的属性，不随命中丢失
+      expect(gateFace(id, TDZ)).toEqual(first);
+      expect(gateFace(id, TDZ)).toEqual(first);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("TDZ：插件 transform 渲染一条带码的 error 行（无源位置 ⇒ 不编造位置）", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "nudo-vite-gate-render-"));
+    try {
+      const id = join(dir, "h6.ts");
+      writeFileSync(id, TDZ, "utf-8");
+      const lines = await rendered(id, TDZ);
+      const gateLines = lines.filter((m) => m.includes("(nudo:module-throw)"));
+      expect(gateLines).toHaveLength(1);
+      expect(gateLines[0]).toMatch(/^warn:\[nudo\] \S+ error: \S+ — module evaluation failed: Cannot access 'short' before initialization \(the module throws while loading\) · the module could not be evaluated — its top-level code throws \(the gate could not decide this file\); fix the reported cause \(nudo:module-throw\)$/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("未定义全局：静态 1 条 + 求值 1 条 = 2 条；负控制：正常文件零 nudo:module-throw", () => {
+    const dir = mkdtempSync(join(tmpdir(), "nudo-vite-gate-m2-"));
+    try {
+      const id = join(dir, "m2.ts");
+      writeFileSync(id, UNDEFINED_GLOBAL, "utf-8");
+      const gate = gateFace(id, UNDEFINED_GLOBAL);
+      expect(gate.map(([severity]) => severity)).toEqual(["error", "error"]);
+      expect(gate.map(([, message]) => message)).toEqual([
+        expect.stringContaining("module initializer always throws ReferenceError"),
+        expect.stringContaining("module evaluation failed: missingGlobal is not defined"),
+      ]);
+      const clean = join(dir, "h7.ts");
+      writeFileSync(clean, CLEAN, "utf-8");
+      expect(gateFace(clean, CLEAN)).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

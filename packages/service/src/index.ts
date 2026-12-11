@@ -88,9 +88,10 @@ export {
   type Matcher,
 } from "./glob.ts";
 
-// AI3：what-if 绑定注入（CLI / LSP 同构；emit 的 contract 面再导出）
+// AI3：what-if（CLI / LSP 同构；emit 的 contract 面再导出注入面）
 export {
   injectBindings,
+  formatWhatIfResult,
   typeExprToDirective,
   type TypeBinding,
 } from "./what-if.ts";
@@ -276,13 +277,23 @@ export {
   envUnresolvedIssues,
   collectCheckSupplementIssues,
   ENV_UNRESOLVED_CODE,
+  // 求值期失败的 fail-closed 折叠（checkSource 的宿主入口；诊断文本单一实现）
+  ANALYSIS_FAILED_PREFIX,
+  isGateFatalEvalFallback,
+  collectEvalGateFailures,
+  foldEvalGateFailures,
+  checkSourceWithEvalGate,
   type Summarized,
   type MockFromError,
   type CheckSupplementOptions,
+  type CheckGateResult,
 } from "./check-issues.ts";
 export {
   buildTestReport,
   formatTestReport,
+  formatAssertionsBlock,
+  analyzeFileForTest,
+  analysisErrorCountOf,
   ENTRY_CONTRACT_NOTE,
   SYMBOLIC_BUDGET_NOTE,
   type CaseTestOutcome,

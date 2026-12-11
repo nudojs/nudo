@@ -18,14 +18,29 @@
  *   （Bug 950 第三态：**无法判定** ⇒ 既不是失败，也不是空洞通过）；
  * - 期望判定走 service 的**值级谓词**判定（`caseExpectedSatisfied`）——
  *   与分析面同口径（裸 leqAbs 不做值级判定会让 `number().gt(0)` 恒假红）。
+ *
+ * `nudo test` 的**分析入口**（{@link analyzeFileForTest}）与断言块文本
+ * （{@link formatAssertionsBlock}）也在这里 ⇒ CLI `nudo test` 与 agent
+ * `nudo/test` 从分析到信封走同一条实现（信封本体见 `emit/case-json.ts`）。
  */
-import { formatShape, type Abs } from "@nudojs/core";
+import {
+  formatShape,
+  setEvalFallbackCollector,
+  type Abs,
+  type EvalFallback,
+} from "@nudojs/core";
+import { runWithCollectorScope } from "@nudojs/core/internal";
 import {
   caseExpectedSatisfied,
   formatExpected,
   inferenceFailed,
 } from "./analyzer-orchestrate-uncached-cases.ts";
 import type { AnalysisResult, CaseResult } from "./analyzer.ts";
+import { analyzeFileAsync } from "./analyzer-orchestrate.ts";
+import type { AlsoSynthesizeCases, AnalyzeLoadModule } from "./analyzer-types.ts";
+import { foldEvalGateFailures } from "./check-issues.ts";
+import type { CallRecord } from "./evaluator/call-record.ts";
+import { collectEvalReplacements } from "./eval-run.ts";
 
 export type CaseTestOutcome = {
   fn: string;
@@ -286,15 +301,13 @@ export function buildTestReport(
   };
 }
 
-export function formatTestReport(r: TestReport): string {
+/**
+ * `assertions` 段（汇总行 + 逐条结局）——CLI `nudo test` 报告与 agent
+ * `nudo/test` 文本面的**同一段**文本（`✗ 0 passed · 2 failed · 0 unchecked`
+ * 这一行是两面共同的胜负判读行）。
+ */
+export function formatAssertionsBlock(r: TestReport): string[] {
   const lines: string[] = [];
-  lines.push(`nudo test  ${r.file}`);
-  lines.push("");
-  if (r.caseLines.length > 0) {
-    for (const ln of r.caseLines) lines.push(ln);
-  } else {
-    lines.push("No functions found to analyze.");
-  }
   const declared = r.outcomes.filter((o) => !o.synthetic);
   const syntheticCount = r.outcomes.length - declared.length;
   lines.push("assertions");
@@ -327,6 +340,19 @@ export function formatTestReport(r: TestReport): string {
       lines.push(`         actual:   ${o.actual}`);
     }
   }
+  return lines;
+}
+
+export function formatTestReport(r: TestReport): string {
+  const lines: string[] = [];
+  lines.push(`nudo test  ${r.file}`);
+  lines.push("");
+  if (r.caseLines.length > 0) {
+    for (const ln of r.caseLines) lines.push(ln);
+  } else {
+    lines.push("No functions found to analyze.");
+  }
+  lines.push(...formatAssertionsBlock(r));
   // 精度悬崖提示（DX）：报告含 call@symbolic（超预算调用点折出的符号化聚合
   // 见证）⇒ 报告尾一条 actionable 提示（SYMBOLIC_BUDGET_NOTE）——只进展示
   // 面，不进断言计数、不影响退出码（合成见证本就不判失败）。
@@ -335,4 +361,98 @@ export function formatTestReport(r: TestReport): string {
     lines.push(SYMBOLIC_BUDGET_NOTE);
   }
   return lines.join("\n");
+}
+
+/**
+ * 分析诊断里的 error 级条目数——`nudo test` 信封 `summary.errors` 与胜负判定的
+ * 同一来源（BUG-014：error 级分析诊断必须挡 exit，与 check / health 同口径）。
+ */
+export function analysisErrorCountOf(result: AnalysisResult): number {
+  return result.diagnostics.filter((d) => d.severity === "error").length;
+}
+
+/**
+ * `nudo test` 的分析入口——CLI `nudo test` 与 agent `nudo/test` 的**同一条**
+ * 分析路径（信封里的 `diagnostics` / `summary.errors` / `ok` 从这里同源）。
+ *
+ * 在 `analyzeFileAsync` 之上补两段只有 test 面才有的诊断：
+ * 1. **模块级求值失败**（引擎 `internal` 回落 = 生成模块编译失败 / 求值抛
+ *    内部错误，BUG-014）：模块全部导出丢失 ⇒ 观察面只拿到编造的
+ *    `entry@… => unknown` synthetic case ⇒「0 passed · 0 failed」+ exit 0 的
+ *    **假绿**。现在产出一条 **error 级诊断**（与 check 面同码 `nudo:internal`、
+ *    同文案）⇒ 观察面可见、胜负判红。只收 `internal`：`unsupported:*` 是
+ *    能力边界、`module-throw` 是程序自身抛（调用期由 throws 面承载）⇒ 收
+ *    进来就是假红。
+ * 2. 行内指令（`@nudo:as` / `@nudo:replace`）的文法诊断（warning）：它们由
+ *    `collectEvalReplacements` 写进调用方自备的数组，不在分析面
+ *    `result.diagnostics` 里（check / LSP 走 check-issues 的补充通道）。
+ *
+ * 语法 / 装配错误原样上抛（CLI 面转结构化语法错出口）。collector 在
+ * `analyzeFileAsync` 开作用域**之前**装：作用域进入时快照当前 collector ⇒
+ * await 窗口内交错的另一次分析各开各的 store，互不串台。
+ */
+export async function analyzeFileForTest(
+  filePath: string,
+  source: string,
+  opts: {
+    /** `--from` 采集的跨文件调用点证据 */
+    from?: CallRecord[];
+    /** buffer-aware 装载器（LSP）；缺省磁盘 */
+    loadModule?: AnalyzeLoadModule;
+    /** --both-paths：带 @nudo:case 的函数同轮也走合成路径（教学对比面） */
+    alsoSynthesizeCases?: AlsoSynthesizeCases;
+  } = {},
+): Promise<AnalysisResult> {
+  const engineFailures: EvalFallback[] = [];
+  // collector 装在**本次分析自己的作用域**里（先开作用域、再装）：slot 的
+  // `set` 写最内层 store ⇒ 进程级 fallback 不被碰 ⇒ await 窗口内交错的另一次
+  // 分析（LSP 编辑器诊断 / 并发的 agent 调用）各开各的 store，互不串台，也
+  // 不需要 finally 卸载。`analyzeFileAsync` 嵌套进来是幂等的（共享本 store）。
+  const result = await runWithCollectorScope(async () => {
+    setEvalFallbackCollector((f) => {
+      if (f.reason === "internal") engineFailures.push(f);
+    });
+    // --both-paths：第 7 参 —— 带 @nudo:case 的函数同轮也进合成路径
+    // （directive case 与 call@/entry@ 同报；默认互斥，limitations §3.2.1）
+    return analyzeFileAsync(
+      filePath,
+      source,
+      undefined,
+      opts.from,
+      opts.loadModule,
+      "all",
+      opts.alsoSynthesizeCases,
+    );
+  });
+  const extra: AnalysisResult["diagnostics"] = [];
+  const inlineDiags: Array<{ code: string; message: string; at?: { line: number; column: number } }> = [];
+  try {
+    collectEvalReplacements(source, { diags: inlineDiags });
+  } catch {
+    /* 解析失败由分析面自行报错，不在此造诊断 */
+  }
+  for (const d of inlineDiags) {
+    const at = { line: d.at?.line ?? 0, column: d.at?.column ?? 0 };
+    extra.push({
+      range: { start: at, end: at },
+      severity: "warning",
+      code: d.code,
+      message: d.message,
+      suggestions: ["Fix the directive syntax (see docs/reference/diagnostics.md)"],
+    });
+  }
+  // 与 check 一致：同一原因被多个求值通道各记一条 ⇒ 文案去重，条数如实报
+  // 回落**总**数（文案与 check 面的 `nudo:internal` 折叠同一实现）。
+  for (const issue of foldEvalGateFailures(filePath, engineFailures).issues) {
+    extra.push({
+      range: { start: { line: 0, column: 0 }, end: { line: 0, column: 0 } },
+      severity: "error",
+      code: issue.code,
+      message: issue.message,
+      suggestions: [
+        "the module could not be evaluated (engine internal failure) — the observed cases are NOT trustworthy; fix the reported cause, or report it as an engine bug together with the tested source file",
+      ],
+    });
+  }
+  return extra.length > 0 ? { ...result, diagnostics: [...result.diagnostics, ...extra] } : result;
 }

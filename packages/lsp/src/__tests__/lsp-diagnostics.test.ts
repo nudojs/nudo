@@ -1112,16 +1112,70 @@ async function published(dir: string, name: string, src: string): Promise<LspDia
 }
 
 
-  it("模块求值失败 ⇒ 发布一条 error 级 nudo:module-throw（与 CLI exit ≠ 0 同结论）", async () => {
+  it("模块求值失败 ⇒ 发布 error 级 nudo:module-throw（静态面 + 求值面各一条，与 CLI check --json 同两条）", async () => {
     const dir = project();
     const diags = await published(dir, "f.js", BROKEN_SRC);
     const fatal = diags.filter((d) => d.code === "nudo:module-throw");
-    expect(fatal).toHaveLength(1);
-    expect(fatal[0]!.severity).toBe(DiagnosticSeverity.Error);
-    expect(String(fatal[0]!.message)).toContain("always throws ReferenceError");
-    expect(String(fatal[0]!.message)).toContain("cannot be imported");
-    // 无源位置：不得编造第 1 行（装载期失败定位不到某一行）
-    expect(fatal[0]!.range.start.line).toBe(0);
+    // CLI `nudo check --json` 对同一文件给 2 条：静态面（模块初始化必抛）+
+    // 求值面（fail-closed 闸门）。此前 IDE 面只有静态那条（改前 1）。
+    expect(fatal).toHaveLength(2);
+    const staticFace = fatal.find((d) => String(d.message).includes("always throws ReferenceError"));
+    const evalFace = fatal.find((d) => String(d.message).includes("module evaluation failed"));
+    expect(staticFace, JSON.stringify(fatal.map((d) => d.message))).toBeDefined();
+    expect(evalFace, JSON.stringify(fatal.map((d) => d.message))).toBeDefined();
+    for (const d of fatal) {
+      expect(d.severity).toBe(DiagnosticSeverity.Error);
+      // 无源位置：不得编造第 1 行（装载期失败定位不到某一行）
+      expect(d.range.start.line).toBe(0);
+    }
+    expect(String(staticFace!.message)).toContain("cannot be imported");
+    expect(String(evalFace!.message)).toContain("undefinedGlobalAtTopLevel is not defined");
+  });
+
+  it("只有求值才暴露的 TDZ：didOpen → didChange → 还原，每一轮发布都保留闸门（改前 1 → 0，IDE 红→绿）", async () => {
+    // 上面的 BROKEN_SRC 有「模块初始化必抛」的静态面兜底；TDZ 没有任何 throw
+    // 语句，只有真求值才暴露 ⇒ 走 fail-closed 闸门（eval 回落）。整文件 memo
+    // 命中轮（同文本重 validate / 仅注释变更 / 改回原文）同样成立。
+    const dir = project();
+    const file = join(dir, "h6.ts");
+    const uri = `file://${file}`;
+    const src = `export const obj = {
+  short: short,
+};
+const short = 5;
+export const arrow = (x: number): number => x * 2;
+`;
+    writeFileSync(file, src, "utf-8");
+    clearValidationState();
+    const mock = createMockConnection();
+    createNudoServer(mock as unknown as never);
+    const publishes = () =>
+      (mock.sentDiagnostics as Array<{ uri: string; diagnostics: LspDiagnostic[] }>).filter(
+        (p) => p.uri === uri,
+      );
+    const gateCount = (p: { diagnostics: LspDiagnostic[] }): number =>
+      p.diagnostics.filter((d) => d.code === "nudo:module-throw").length;
+    mock.notifications.get("textDocument/didOpen")!({
+      textDocument: { uri, languageId: "typescript", version: 1, text: src },
+    });
+    await waitForDiagnostics(mock, uri, { code: "nudo:module-throw" });
+    const edits: Array<[number, string]> = [
+      [2, src],
+      [3, `${src}// note\n`],
+      [4, src],
+    ];
+    for (const [version, text] of edits) {
+      const before = publishes().length;
+      mock.notifications.get("textDocument/didChange")!({
+        textDocument: { uri, version },
+        contentChanges: [{ text }],
+      });
+      await waitForValue(() => publishes().length, (n) => n > before);
+    }
+    expect(publishes().map(gateCount)).toEqual([1, 1, 1, 1]);
+    const gate = publishes()[0]!.diagnostics.find((d) => d.code === "nudo:module-throw")!;
+    expect(gate.severity).toBe(DiagnosticSeverity.Error);
+    expect(String(gate.message)).toContain("Cannot access 'short' before initialization");
   });
 
   it("负控制：正常文件不报 nudo:module-throw", async () => {

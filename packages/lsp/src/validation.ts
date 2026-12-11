@@ -37,6 +37,7 @@ import {
   getSessionCacheLimits,
   isProjectConfigPath,
   isNudoTargetPath,
+  checkSourceWithEvalGate,
   SYNTAX_ERROR_CODE,
   type AnalysisResult,
   type Diagnostic as JsDiagnostic,
@@ -57,7 +58,7 @@ import { preloadPathEnvs } from "@nudojs/service/evaluator";
 import { buildLspInjection } from "./agent-tools.ts";
 
 export { filterDiagnosticsByLevel, diagnosticsLevelForFile };
-import { checkSource, parseSource, pTrue, evictGeneralizeMemoForPaths, evictCheckSourceMemoForPaths, extractNudoImports, isNodeModulesPath, sidecarPathOf, type AbsModuleExports, type CheckIssue } from "@nudojs/core";
+import { parseSource, pTrue, evictGeneralizeMemoForPaths, evictCheckSourceMemoForPaths, extractNudoImports, isNodeModulesPath, sidecarPathOf, type AbsModuleExports, type CheckIssue } from "@nudojs/core";
 import { parse } from "@nudojs/parser";
 import { DIAG, extractAllLoadSpecs, hashSource, loadModuleDepsFingerprint, resolveDepPath, runWithCollectorScope, sidecarSpecsOf, stablePathKey, stripStringsKeepComments } from "@nudojs/core/internal";
 import type { File } from "@babel/types";
@@ -1146,7 +1147,11 @@ export function checkToLspDiagnostics(
     // 模块图随 buffer-aware loadModule 装配（未保存 buffer 的依赖改动对
     // 门禁面可见）；无 loader 的调用方保持纯磁盘装载。
     const inject = buildLspInjection(filePath, source, loadModule);
-    const report = checkSource(filePath, source, pTrue, {
+    // fail-closed 入口（service `checkSourceWithEvalGate`）：模块装载失败（含只在
+    // 求值期暴露的 TDZ / 未定义全局）折成 error 级 `nudo:module-throw` /
+    // `nudo:internal`——与 CLI `nudo check` / vite 插件同一份折叠（此前本面不装
+    // collector ⇒ 同一文件 CLI 红 / IDE 零诊断）。
+    const report = checkSourceWithEvalGate(filePath, source, pTrue, {
       loadModule: loadModule ?? defaultLoadModule,
       fromFile: filePath,
       ...(autoBind === false ? { autoBind: false } : {}),
@@ -1161,7 +1166,7 @@ export function checkToLspDiagnostics(
       ...(Object.keys(inject).length > 0
         ? { modules: inject.modules as never, inject }
         : {}),
-    });
+    }).report;
     const issues: CheckIssue[] = [...report.issues];
     // **补充诊断通道**（BUG-262）：指令文法 / mock 装载 / env 未解析三条旁路
     // 通道与 CLI / agent 工具面共用 service 的**同一份**实现

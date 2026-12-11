@@ -3,8 +3,11 @@
  * - AGENT_TOOL_SOURCES 表钉住共享数据源
  * - check ↔ checkSource+serializeCheckJson（CLI --json 同构）
  * - hover ↔ getHoverAtPosition + contractTierOf（CodeLens 同源）
- * - test ↔ analyzeFileAsync + buildTestReport + serializeCaseJson
+ * - test ↔ analyzeFileForTest + buildTestReport + finalizeCaseJson（CLI `nudo test --json`
+ *   同一份信封：`ok` / `summary.errors` / `assertions`）
  * - contract ↔ contractSurface + formatContractSurfaceLine
+ * - whatIf ↔ formatWhatIfResult（CLI `check --what-if` 同一段文本）
+ * - check / LSP 诊断面的 fail-closed 闸门 ↔ checkSourceWithEvalGate（CLI 同一条折叠）
  * - whatIf / suggestCase 真注入 / 真分析，不旁路
  * - autoBind：项目配置 AND 客户端（客户端不能打开已关闭项）
  */
@@ -17,8 +20,9 @@ import {
   formatContractSurfaceLine,
   serializeCaseJson,
 } from "@nudojs/service/emit";
-import { getHoverAtPosition } from "../lsp-surface.ts";
 import { analyzeFile } from "@nudojs/service";
+import { getHoverAtPosition } from "../lsp-surface.ts";
+import { checkToLspDiagnostics } from "../validation.ts";
 import {
   checkSource,
   serializeCheckJson,
@@ -299,5 +303,182 @@ describe("E5 resolveProjectAutoBind", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// agent test 的胜负信封与 CLI `nudo test` 同源
+// ---------------------------------------------------------------------------
+describe("agent test 的胜负信封与 CLI nudo test 同源", () => {
+  // 通过文件：无失败见证、无 error 级分析诊断（CLI exit 0）
+  const PASSING = `export function add(a: number, b: number): number {
+  return a + b;
+}
+
+// @nudo:case "one" (1, 2) => 3
+`;
+  // 两个失败见证 + 一个 entry-only 函数
+  const FAILING = `export function add(a: number, b: number): number {
+  return a + b;
+}
+
+// @nudo:case "one" (1, 2) => 3
+// @nudo:case "two" (2, 2) => 4
+
+export function bad(a: number): number {
+  return a;
+}
+
+// @nudo:case "wrong" (1) => 2
+`;
+  const runJson = async (source: string) => {
+    const r = await testTool(
+      { file: "/t/e5/t.ts", source, format: "json" },
+      { readFile: () => source },
+    );
+    return { isError: r.isError, json: JSON.parse(r.content[0]!.text) };
+  };
+
+  it("失败见证：format:json 面 ok:false + summary.errors，且 isError:true（改前 ok 缺失、isError 不置位）", async () => {
+    const { isError, json } = await runJson(FAILING);
+    expect(json.ok).toBe(false);
+    expect(json.summary.errors).toBe(2);
+    expect(json.assertions).toEqual({ passed: 0, failed: 2, unchecked: 0 });
+    expect(isError).toBe(true);
+  });
+
+  it("通过见证：ok:true + summary.errors:0，不置 isError", async () => {
+    const { isError, json } = await runJson(PASSING);
+    expect(json.ok).toBe(true);
+    expect(json.summary.errors).toBe(0);
+    expect(json.assertions.failed).toBe(0);
+    expect(isError).not.toBe(true);
+  });
+
+  it("缺省面：人类摘要带 CLI 同一段断言文本；JSON 尾段与 format:json 面逐键一致", async () => {
+    const r = await testTool({ file: "/t/e5/t.ts", source: FAILING }, { readFile: () => FAILING });
+    expect(r.isError).toBe(true);
+    const text = r.content[0]!.text;
+    expect(text).toContain("✗ 0 passed · 2 failed · 0 unchecked");
+    const start = text.indexOf("{\n  \"version\"");
+    expect(start).toBeGreaterThan(0);
+    const embedded = JSON.parse(text.slice(start));
+    const { json } = await runJson(FAILING);
+    expect(Object.keys(embedded)).toEqual(Object.keys(json));
+    expect(embedded).toEqual(json);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// agent whatIf 文本与 CLI `check --what-if` 同源
+// ---------------------------------------------------------------------------
+describe("agent whatIf 文本与 CLI --what-if 同源", () => {
+  const WI = `export const answer = 42;
+export const name = "nudo";
+
+export function add(a: number, b: number): number {
+  return a + b;
+}
+
+export const arrow = (v: string): string => v.toUpperCase();
+`;
+  const run = (target: string, name: string, type: string) =>
+    whatIf(
+      { file: "/t/e5/wi.ts", bindings: [{ name, type }], target, source: WI },
+      { readFile: () => WI },
+    );
+
+  it("模块级函数渲染返回类型（改前 `(a, b) => ?`）；文本与 CLI --what-if 逐字一致", async () => {
+    // CLI：check wi.ts --what-if answer:1 --target add
+    expect((await run("add", "answer", "1")).content[0]!.text).toBe(
+      'Type of "add": (a, b) => number  #exact\nBindings applied: answer: 1',
+    );
+    // CLI：check wi.ts --what-if answer:string --target arrow
+    expect((await run("arrow", "answer", "string")).content[0]!.text).toBe(
+      'Type of "arrow": (string) => string  #exact\nBindings applied: answer: string',
+    );
+    // 审计原始复现形态：不带绑定（改前 `Type of "add": (a, b) => ?  #exact`）
+    const bare = await whatIf({ file: "/t/e5/wi.ts", target: "add", source: WI }, { readFile: () => WI });
+    expect(bare.content[0]!.text).toBe('Type of "add": (a, b) => number  #exact');
+    // CLI：check wi.ts --what-if zzz:1 --target add（绑定注不进去 ⇒ 「not applied」行照出）
+    expect((await run("add", "zzz", "1")).content[0]!.text).toBe(
+      'Type of "add": (a, b) => number  #exact\nBindings not applied (no injectable top-level variable declaration; @nudo:as does not apply to functions/classes): zzz',
+    );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 模块求值失败的 fail-closed 闸门：LSP 诊断面与 agent check 同源
+// ---------------------------------------------------------------------------
+describe("模块求值失败的 fail-closed 闸门：LSP 诊断与 agent check 同源", () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "nudo-e5-gate-"));
+  });
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  // TDZ：没有 throw 语句、静态面看不到，只有求值才暴露
+  const TDZ = `export const obj = {
+  short: short,
+};
+const short = 5;
+export const arrow = (x: number): number => x * 2;
+`;
+  // 未定义全局：静态面 1 条（module initializer always throws）+ 求值面 1 条
+  const UNDEFINED_GLOBAL = `export const v = missingGlobal;
+
+export function g(): number {
+  return 1;
+}
+`;
+  type Issue = { code?: string; message?: string; suggestion?: string };
+  /** LSP Diagnostic 的 `code` 是 `string | number`；agent / CLI issue 的是 `string` */
+  const gateOf = <T extends { code?: string | number }>(xs: readonly T[]): T[] =>
+    xs.filter((x) => x.code === "nudo:module-throw");
+  const lspGate = (file: string, src: string) => gateOf(checkToLspDiagnostics(file, src));
+  const agentCheck = (file: string, src: string) => {
+    const r = checkTool({ file, source: src, format: "json" }, { readFile: () => src });
+    const json = JSON.parse(r.content[0]!.text);
+    return {
+      ok: json.ok as boolean,
+      errors: json.summary.errors as number,
+      issues: gateOf(json.issues as Issue[]),
+    };
+  };
+
+  it("TDZ：LSP 诊断面 1 条 error（改前零诊断）；agent check ok:false + 1 error，与 LSP 同一条消息", () => {
+    const file = join(dir, "h6.ts");
+    writeFileSync(file, TDZ, "utf-8");
+    const lsp = lspGate(file, TDZ);
+    expect(lsp).toHaveLength(1);
+    expect(lsp[0]!.severity).toBe(1);
+    expect(String(lsp[0]!.message)).toContain("Cannot access 'short' before initialization");
+    const agent = agentCheck(file, TDZ);
+    expect(agent.ok).toBe(false);
+    expect(agent.errors).toBe(1);
+    expect(agent.issues).toHaveLength(1);
+    // 同源：LSP 文本 = agent/CLI 的 message + suggestion
+    expect(String(lsp[0]!.message)).toBe(
+      `${agent.issues[0]!.message} · ${agent.issues[0]!.suggestion}`,
+    );
+  });
+
+  it("未定义全局：两个面都是 2 条（静态 1 + 求值 1；改前只有静态那条）", () => {
+    const file = join(dir, "m2.ts");
+    writeFileSync(file, UNDEFINED_GLOBAL, "utf-8");
+    expect(lspGate(file, UNDEFINED_GLOBAL)).toHaveLength(2);
+    const agent = agentCheck(file, UNDEFINED_GLOBAL);
+    expect(agent.ok).toBe(false);
+    expect(agent.errors).toBe(2);
+    expect(agent.issues).toHaveLength(2);
+  });
+
+  it("同进程同键第二次调用：memo 命中轮闸门不丢（改前 1 → 0）", () => {
+    const file = join(dir, "h6.ts");
+    writeFileSync(file, TDZ, "utf-8");
+    expect([1, 2, 3].map(() => lspGate(file, TDZ).length)).toEqual([1, 1, 1]);
+    expect([1, 2, 3].map(() => agentCheck(file, TDZ).issues.length)).toEqual([1, 1, 1]);
   });
 });

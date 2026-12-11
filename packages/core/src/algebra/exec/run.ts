@@ -1122,6 +1122,12 @@ export function setEvalFallbackCollector(
   evalFallbackCollectorSlot.set(collector);
 }
 
+/** 当前回落 collector（无则 null）。整文件 memo 的链式 collector 用它把事件
+ *  转发给上一层（CLI 整窗 / service 闸门窗口不丢事件）。 */
+export function getEvalFallbackCollector(): ((f: EvalFallback) => void) | null {
+  return evalFallbackCollectorSlot.get();
+}
+
 /** 表达式级求值（scan 的 case 字面量实参等静态求值面）：编译单表达式经
  *  eval 运行时执行。bindings：表达式自由标识符 → Abs（调用方按绑定表注入）。
  *  编译失败抛错（调用方按需 catch）。 */

@@ -4,6 +4,7 @@ import {
   resetCheckSourceMemo,
   evictCheckSourceMemoForPaths,
   resetGeneralizeMemo,
+  setEvalFallbackCollector,
   pTrue,
 } from "../index.ts";
 import { STD_NUDO_SRC, withStdImport } from "./nudo-constraints.ts";
@@ -109,5 +110,97 @@ if (needsPositive(-1)) {}
     // 第二轮完整重扫后仍是同样的 n 条（容量内 ⇒ 顺序重扫不逐出）
     for (let i = 0; i < n; i++) checkSource(`/t/f${i}.js`, SIMPLE, pTrue, {});
     expect(checkMemoSize()).toBe(n);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 整文件 memo 条目携带求值回落，命中时重放——fail-closed 闸门（nudo:module-throw）
+// 在命中路径同样成立：回落是求值的属性，不是「谁先调谁倒霉」的装配顺序。
+// ---------------------------------------------------------------------------
+describe("checkSource memo：条目携带求值回落，命中时重放", () => {
+  // 装载期抛错（TDZ）让引擎无法裁决该文件：每个顶层入口的求值各回落一次 ⇒
+  // 本轮多条 gateFatal 回落（宿主 stderr `×n` 的 n 就来自事件条数）。
+  const TDZ = `export const a = b + 1;
+const b = 2;
+export function f(x) {
+  return x;
+}
+`;
+  type Fallback = { reason: string; gateFatal?: boolean; message?: string };
+  const isGateFatal = (f: Fallback): boolean => f.reason === "module-throw" && f.gateFatal === true;
+  const collect = (fn: () => unknown): Fallback[] => {
+    const seen: Fallback[] = [];
+    setEvalFallbackCollector((f) => seen.push(f));
+    try {
+      fn();
+    } finally {
+      setEvalFallbackCollector(null);
+    }
+    return seen;
+  };
+
+  it("同键第二次调用换新 collector 仍收到全部回落（改前：命中轮不求值 ⇒ 0 条）", () => {
+    const file = "/t/gate/tdz.js";
+    const first = collect(() => checkSource(file, TDZ, pTrue, {}));
+    expect(first.length).toBeGreaterThan(1);
+    expect(first.every(isGateFatal)).toBe(true);
+    const second = collect(() => checkSource(file, TDZ, pTrue, {}));
+    // 一条不少、顺序不变 ⇒ 宿主按事件条数印出的 `×n` 在命中轮保持
+    expect(second).toEqual(first);
+  });
+
+  it("裸 checkSource（不装 collector）先 prime memo ⇒ 装 collector 的一方首次调用就收到回落", () => {
+    const file = "/t/gate/primed.js";
+    checkSource(file, TDZ, pTrue, {});
+    const seen = collect(() => checkSource(file, TDZ, pTrue, {}));
+    expect(seen.length).toBeGreaterThan(1);
+    expect(seen.every(isGateFatal)).toBe(true);
+  });
+
+  it("上一层 collector 抛错不打断分析也不丢记录；重放逐条独立", () => {
+    const file = "/t/gate/throwing.js";
+    setEvalFallbackCollector(() => {
+      throw new Error("collector boom");
+    });
+    try {
+      checkSource(file, TDZ, pTrue, {});
+    } finally {
+      setEvalFallbackCollector(null);
+    }
+    let calls = 0;
+    let delivered = 0;
+    setEvalFallbackCollector(() => {
+      calls++;
+      if (calls % 2 === 1) throw new Error("collector boom");
+      delivered++;
+    });
+    try {
+      checkSource(file, TDZ, pTrue, {});
+    } finally {
+      setEvalFallbackCollector(null);
+    }
+    // 奇数条抛错后偶数条照常送达 ⇒ 单条 collector 抛错不打断后续重放
+    expect(calls).toBeGreaterThan(1);
+    expect(delivered).toBe(Math.floor(calls / 2));
+  });
+
+  it("无 collector 的裸消费方不变：报告相同、不外露重放载荷、health 计数不在命中轮重复累计", async () => {
+    const { getEvalFallbackStats } = await import("@nudojs/core/internal");
+    const file = "/t/gate/bare.js";
+    const first = checkSource(file, TDZ, pTrue, {});
+    expect(first.issues.length).toBeGreaterThan(0);
+    const before = getEvalFallbackStats();
+    const hit = checkSource(file, TDZ, pTrue, {});
+    expect(getEvalFallbackStats()).toEqual(before);
+    expect(hit).toEqual(first);
+    expect(Object.getOwnPropertySymbols(hit)).toEqual([]);
+    // 装了 collector 也不改变报告本身（重放载荷只挂在 memo 条目上）
+    let underCollector: ReturnType<typeof checkSource> | undefined;
+    const seen = collect(() => {
+      underCollector = checkSource(file, TDZ, pTrue, {});
+    });
+    expect(seen.length).toBeGreaterThan(0);
+    expect(underCollector).toEqual(first);
+    expect(Object.getOwnPropertySymbols(underCollector!)).toEqual([]);
   });
 });

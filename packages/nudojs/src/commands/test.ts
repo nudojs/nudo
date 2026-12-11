@@ -8,11 +8,16 @@ import type { Command } from "commander";
 import {
   insertGeneratedCaseDirectives,
   unifiedDiff,
+  caseJsonFailureEnvelope,
+  finalizeCaseJson,
+  serializeCaseJson,
+  type CaseJsonEnvelope,
+  type CaseJsonPathError,
   type EmitResult,
 } from "@nudojs/service/emit";
 import {
-  analyzeFileAsync,
-  collectEvalReplacements,
+  analysisErrorCountOf,
+  analyzeFileForTest,
   getPathEnvLoadErrors,
   SYNTAX_ERROR_CODE,
   USAGE_ERROR_CODE,
@@ -20,26 +25,17 @@ import {
   type AnalysisResult,
   type CallRecord,
 } from "@nudojs/service";
-import {
-  setEvalFallbackCollector,
-  type EvalFallback,
-} from "@nudojs/core";
-import { DIAG } from "@nudojs/core/internal";
 import { ENV_UNRESOLVED_CODE } from "../check-json-map.ts";
+import { DIAG } from "@nudojs/core/internal";
 import { paint, paintOne } from "../ui.ts";
 import { buildTestReport, entryContractNoteFns, formatTestReport } from "../run-test.ts";
-import {
-  ANALYSIS_FAILED_PREFIX,
-  formatSyntaxErrorBlock,
-  syntaxErrorInfo,
-} from "./check-report.ts";
+import { formatSyntaxErrorBlock, syntaxErrorInfo } from "./check-report.ts";
 import {
   applyCapabilitiesOption,
   attachTargetErrors,
   collectExternalRecords,
   collectTargets,
   emitJsonDoc,
-  pathErrorEntry,
   reportPathErrors,
   startWatch,
   reemitUpdate,
@@ -56,76 +52,18 @@ import {
 // test — 逐 case 调用点真值 + 可选断言
 // ---------------------------------------------------------------------------
 
-/**
- * test 面机器面（`--json`）的失败条目（Bug 957 / 650）。
+/*
+ * test 面机器面（`--json`）的信封——**CLI 与 agent `nudo/test` 同一份构造器**
+ * （service 的 `caseJsonFailureEnvelope` / `finalizeCaseJson`）：失败信封
+ * （路径错误 / 用法错误 / 语法错共用一条，Bug 957 / 650）与成功信封都带
+ * `ok` 与 `summary.errors`（Bug 108：`.ok` 不得只在失败时消失）。
  *
- * **本地定义**：不改 `shared.ts` 的 `PathError["code"]` 联合（那是别的片的
- * 文件）⇒ 这里用**本地约定**的机器码（照抄 check 面
- * `GateFlagsChannel.syntaxPathErrors` 的范式）：
- * - `"syntax-error"`：解析/装配阶段的语法错（与 check 面同码同义）；
- * - `"nudo:usage-error"`：用法错误（旗标组合 / 缺路径）——**与 check /
- *   contract 同码**（Bug 1087：改前 test 面是 `"usage-error"` ⇒ 同一类错误
- *   在三个动词产出**不同的机器码** ⇒ 消费者要为 test 单独维护一张码表）。
- *
- * `PathError`（shared）逐字满足本形状 ⇒ 路径错误可直接并入同一信封。
+ * 失败条目的机器码：`"syntax-error"`（解析/装配阶段的语法错，与 check 面
+ * 同码同义）、`"nudo:usage-error"`（用法错误——与 check / contract 同码，
+ * Bug 1087：改前 test 面是 `"usage-error"` ⇒ 同一类错误在三个动词产出
+ * **不同的机器码**）。`PathError`（shared）逐字满足条目形状 ⇒ 路径错误
+ * 可直接并入同一信封。
  */
-type TestFailure = {
-  path: string;
-  code: string;
-  message: string;
-  suggestion: string;
-};
-
-/**
- * CaseJson 失败信封（`--json` 机器面）——**路径错误 / 用法错误 / 语法错
- * 共用这一条**（Bug 957）：形状与既有「路径错误」信封逐字同构
- * （version / file / summary / functions / diagnostics / assertions /
- * pathErrors）⇒ `--json` 下绝不出现「空 stdout + 非零 exit」。
- *
- * 63b：**新增可选** `targetErrors[]`（分析目标闸门错误的**精确**子集）——
- * `pathErrors[]` 字段名 + 内容 + 顺序**逐字不变**（既有机器消费者零影响）；
- * `--from` 路径错误**不**进 `targetErrors[]`；无闸门错误 ⇒ 该字段**不出现**。
- */
-function failureEnvelope(
-  file: string,
-  failures: TestFailure[],
-  targetErrors?: TestFailure[],
-): Record<string, unknown> {
-  // Bug 108：失败信封是另一份手写形状，此前**没有** `ok`，`summary` 也没有
-  // `errors` ⇒ 机器面 `.ok` 恰好只在失败时消失（undefined），按
-  // `ok === false` 或 schema 校验的 CI 消费方判据失效。与 `check` / `health`
-  // 同口径：任何 --json 失败信封都带 `ok:false`，且 error 计数键在成功 /
-  // 失败两面同形（BUG-014 的成功分支显式补 `json.ok` + `summary.errors`）。
-  return {
-    version: 1,
-    ok: false,
-    file,
-    summary: {
-      functions: 0,
-      externalFunctions: 0,
-      cases: 0,
-      diagnostics: 0,
-      // BUG-373：`targetErrors` 是 `failures` 的**精确子集**（shared.ts 的闸门
-      // 错误同时留在 pathErrors）⇒ 不得重复计数。
-      errors: failures.length,
-      // 与 check --json 同口径的消歧字段。
-      pathErrors: failures.length,
-    },
-    functions: [],
-    diagnostics: [],
-    assertions: { passed: 0, failed: 0, unchecked: 0 },
-    pathErrors: failures.map((e) => ({
-      path: e.path,
-      code: e.code,
-      message: e.message,
-      suggestion: e.suggestion,
-    })),
-    // 63b：闸门错误的精确入口（`--from` 路径错误不在其中）
-    ...(targetErrors && targetErrors.length > 0
-      ? { targetErrors: targetErrors.map(pathErrorEntry) }
-      : {}),
-  };
-}
 
 /**
  * 用法错误出口（Bug 957）。
@@ -146,7 +84,7 @@ function usageError(
   }
   console.log(
     JSON.stringify(
-      failureEnvelope("", [
+      caseJsonFailureEnvelope("", [
         {
           path: "",
           code: USAGE_ERROR_CODE,
@@ -174,7 +112,7 @@ function syntaxErrorExit(
 ): void {
   if (json) {
     emitJsonDoc(
-      failureEnvelope(filePath, [
+      caseJsonFailureEnvelope(filePath, [
         {
           path: filePath,
           code: SYNTAX_ERROR_CODE,
@@ -193,23 +131,13 @@ function syntaxErrorExit(
 
 /** 分析结果 / 语法错的二分返回（Bug 650：解析失败不再上浮到顶层 catch）。 */
 type AnalysisOutcome =
-  | { ok: true; result: AnalysisResult; evalFailures: EvalFallback[] }
+  | { ok: true; result: AnalysisResult }
   | { ok: false; syntax: { line: number; column: number; essence: string } };
 
 /**
- * `nudo test` 的分析入口：与 check 面同款收集**引擎内部回落**（BUG-014）。
- *
- * 模块级求值失败（`internal` 回落 = 生成模块编译失败 / 求值抛内部错误）⇒
- * 该模块**全部导出丢失** ⇒ 观察面只拿到编造的 `entry@… => unknown` synthetic
- * case ⇒ 「0 passed · 0 failed · 0 unchecked」+ exit 0 ⇒ **假绿**。
- * CLI `check` / `health` 都按 Bug 1145 硬化过（「模块级求值失败必须红」），
- * `test` 漏了：从不安装 `setEvalFallbackCollector` ⇒ 内部回落**不可观测**。
- *
- * 只收 `internal`（`unsupported:*` 是能力边界、`module-throw` 是程序自身抛
- * ⇒ 收进来就是假红，与 check 同一分档）。
- *
- * collector 是**进程级单槽** ⇒ 本函数内装、`finally` 卸（否则下一文件的
- * 回落会被记到本文件名下）。
+ * `nudo test` 的 CLI 侧分析出口：分析本体走 service 的 `analyzeFileForTest`
+ * （与 agent `nudo/test` 同一条路径——模块级求值失败的 error 级诊断、行内
+ * 指令文法 warning 都在那里并入），这里只负责语法错的**结构化出口**。
  */
 async function analyzeForTest(
   filePath: string,
@@ -217,31 +145,14 @@ async function analyzeForTest(
   from: CallRecord[] | undefined,
   alsoSynthesizeCases?: AlsoSynthesizeCases,
 ): Promise<AnalysisOutcome> {
-  const evalFailures: EvalFallback[] = [];
-  setEvalFallbackCollector((f: EvalFallback) => {
-    if (f.reason === "internal") evalFailures.push(f);
-  });
   try {
-    // --both-paths：第 7 参 —— 带 @nudo:case 的函数同轮也进合成路径
-    // （directive case 与 call@/entry@ 同报；默认互斥，limitations §3.2.1）
-    const result = await analyzeFileAsync(
-      filePath,
-      source,
-      undefined,
-      from,
-      undefined,
-      "all",
-      alsoSynthesizeCases,
-    );
-    return { ok: true, result, evalFailures };
+    return { ok: true, result: await analyzeFileForTest(filePath, source, { from, alsoSynthesizeCases }) };
   } catch (err) {
     // 语法错 ⇒ 结构化出口（人类面块 / --json 面 pathErrors）；
     // 非语法类失败（装配失败等）**行为不变**：继续上浮到顶层 catch。
     const syntax = syntaxErrorInfo(err);
     if (!syntax) throw err;
     return { ok: false, syntax };
-  } finally {
-    setEvalFallbackCollector(null);
   }
 }
 
@@ -253,12 +164,12 @@ async function runTest(
     json?: boolean;
     abs?: boolean;
     /** --json 面：路径错误并入 CaseJson（ok↔exit 同源的 test 面） */
-    pathErrors?: TestFailure[];
+    pathErrors?: CaseJsonPathError[];
     /**
      * 63b：--json 面的**分析目标闸门**错误（路径不存在 / 空目录 / 非分析目标）
      * ——`pathErrors[]` 里的**精确子集**（`--from` 路径错误不在其中）。
      */
-    targetErrors?: TestFailure[];
+    targetErrors?: CaseJsonPathError[];
     /** env-unresolved 告警去重表（同 baseDir 多文件只报一次；批轮/watch 轮由调用方持有） */
     envErrorSeen?: Set<string>;
     /**
@@ -286,7 +197,7 @@ async function runTest(
         "check the path exists and is readable (file permissions / IO); fix the path or grant access, then re-run",
     };
     if (opts.json) {
-      emitJsonDoc(failureEnvelope(filePath, [pathError], opts.targetErrors), opts.jsonLines === true);
+      emitJsonDoc(caseJsonFailureEnvelope(filePath, [pathError], opts.targetErrors), opts.jsonLines === true);
     } else {
       reportPathErrors([pathError]);
     }
@@ -300,73 +211,12 @@ async function runTest(
     syntaxErrorExit(filePath, source, analysis.syntax, opts.json, opts.jsonLines === true);
     return;
   }
+  // 行内指令（`@nudo:as` / `@nudo:replace`）的文法 warning 与模块级求值失败的
+  // error 级诊断（BUG-014）由 `analyzeFileForTest` 并入（与 agent `nudo/test`
+  // 同一条路径）。
   let result = analysis.result;
-  // Bug 85：行内指令（`@nudo:as` / `@nudo:replace`）**不在**
-  // `extractDirectives(ast, { diags })` 的覆盖范围内——它们由
-  // `collectEvalReplacements` 抽取，诊断写进调用方自备的 diags 数组。
-  // 分析面 `result.diagnostics` 里天然只有函数级指令族 ⇒ 写错的注入指令
-  // 在 test 面整类静默（check / LSP 走 check-issues.ts 的补充通道会报
-  // warning）。这里按同一通道补齐，并把 parser 已给出的 at 位置带上。
-  const inlineDiags: Array<{
-    code: string;
-    message: string;
-    at?: { line: number; column: number };
-  }> = [];
-  try {
-    collectEvalReplacements(source, { diags: inlineDiags });
-  } catch {
-    /* 解析失败由分析面自行报错，不在此造诊断 */
-  }
-  if (inlineDiags.length > 0) {
-    result = {
-      ...result,
-      diagnostics: [
-        ...result.diagnostics,
-        ...inlineDiags.map((d) => {
-          const at = { line: d.at?.line ?? 0, column: d.at?.column ?? 0 };
-          return {
-            range: { start: at, end: at },
-            severity: "warning" as const,
-            code: d.code,
-            message: d.message,
-            suggestions: ["Fix the directive syntax (see docs/reference/diagnostics.md)"],
-          };
-        }),
-      ],
-    };
-  }
-  // BUG-014：模块级求值失败（引擎 `internal` 回落）⇒ 与 check 面同源的
-  // **error 级诊断**（同码 `nudo:internal`、同文案前缀）⇒ 观察面可见、退出码
-  // 判红（不再「0 passed · 0 failed · 0 unchecked」+ exit 0 的假绿）。
-  // 与 check 一致：同一原因被多个求值通道各记一条 ⇒ 文案去重，条数如实报
-  // 回落**总**数。
-  if (analysis.evalFailures.length > 0) {
-    const detail = [...new Set(analysis.evalFailures.map((f) => f.message))].join("; ");
-    result = {
-      ...result,
-      diagnostics: [
-        ...result.diagnostics,
-        {
-          range: {
-            start: { line: 0, column: 0 },
-            end: { line: 0, column: 0 },
-          },
-          severity: "error",
-          code: DIAG.internal,
-          message:
-            `${ANALYSIS_FAILED_PREFIX} (engine internal fallback ×${analysis.evalFailures.length}): ` +
-            `${filePath} — ${detail}`,
-          suggestions: [
-            "the module could not be evaluated (engine internal failure) — the observed cases are NOT trustworthy; fix the reported cause, or report it as an engine bug together with the tested source file",
-          ],
-        },
-      ],
-    };
-  }
   /** 分析诊断里的 error 级条目（BUG-014：必须挡退出码——与 check / health 同口径） */
-  const analysisErrorCount = result.diagnostics.filter(
-    (d) => d.severity === "error",
-  ).length;
+  const analysisErrorCount = analysisErrorCountOf(result);
 
   let emitOut: EmitResult | undefined;
   /** BUG-119：update 链**净删除**的生成态见证（汇总必须如实报出） */
@@ -393,42 +243,25 @@ async function runTest(
       return;
     }
     const report = buildTestReport(filePath, result);
-    const { serializeCaseJson } = await import("@nudojs/service/emit");
-    const json = serializeCaseJson(result, filePath) as Record<string, unknown>;
-    json.assertions = {
-      passed: report.passed,
-      failed: report.failed,
-      unchecked: report.unchecked,
-    };
+    // 信封（assertions → pathErrors → ok → summary.errors）与 agent `nudo/test`
+    // 同一份构造器（service 的 `finalizeCaseJson`）。
     const pathErrors = opts.pathErrors ?? [];
-    if (pathErrors.length > 0) {
-      json.pathErrors = pathErrors.map((e) => ({
-        path: e.path,
-        code: e.code,
-        message: e.message,
-        suggestion: e.suggestion,
-      }));
-    }
-    // 63b：**新增可选** `targetErrors[]`（分析目标闸门错误的精确子集）——
+    // 63b：**可选** `targetErrors[]`（分析目标闸门错误的精确子集）——
     // `pathErrors[]` 逐字不变；无闸门错误 ⇒ 该字段不出现。
     const targetErrors = opts.targetErrors ?? [];
     // BUG-014：error 级分析诊断（含模块求值失败）也挡 exit —— 与 check /
-    // health 的「模块级求值失败必须红」同口径；`--json` 面同时补 `ok` 与
+    // health 的「模块级求值失败必须红」同口径；`--json` 面同时带 `ok` 与
     // error 计数（CI 消费方不必解析 diagnostics[] 才能发现失败）。
-    const ok = report.failed === 0 && pathErrors.length === 0 && analysisErrorCount === 0;
-    json.ok = ok;
-    json.summary = {
-      ...((json.summary as Record<string, unknown> | undefined) ?? {}),
-      errors: analysisErrorCount,
-    };
+    const json: CaseJsonEnvelope = finalizeCaseJson(
+      serializeCaseJson(result, filePath),
+      report,
+      pathErrors,
+      analysisErrorCount,
+    );
     // 63：watch 面 ⇒ **JSON Lines**（一行一份完整 JSON 文档）；非 watch
     // 面 ⇒ 一份 pretty 文档（既有形态，逐字不变）。
     emitJsonDoc(attachTargetErrors(json, targetErrors), opts.jsonLines === true);
-    if (report.failed > 0 || pathErrors.length > 0 || analysisErrorCount > 0) {
-      process.exitCode = 1;
-    } else {
-      process.exitCode = 0;
-    }
+    process.exitCode = json.ok ? 0 : 1;
   } else if (opts.abs) {
     // 观察面仍走 abs，但声明断言失败必须可见 + 挡 exit（design §1.3 / §0）
     const report = buildTestReport(displayPathOf(filePath), result);
@@ -669,7 +502,7 @@ export function registerTestCommand(program: Command): void {
           // （改前落 pretty 多行文档 ⇒ 逐行 `JSON.parse` 的消费者在第一行
           // 就炸，且同一 flag 组合的 stdout 形态随路径是否可解析而变）。
           // 非 watch 面**逐字不变**（仍是一份 pretty 文档）。
-          emitJsonDoc(failureEnvelope(file, allPathErrors, targetErrors), opts.watch === true);
+          emitJsonDoc(caseJsonFailureEnvelope(file, allPathErrors, targetErrors), opts.watch === true);
           process.exitCode = 1;
           return;
         }

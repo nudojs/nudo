@@ -1,6 +1,7 @@
 /**
- * AI3 — what-if 绑定注入（CLI 与 LSP 同构）。
- * 把 `{name, type}` 注入为 `@nudo:as`，供 analyzeFile 观察 target 推断。
+ * AI3 — what-if（CLI `check --what-if` 与 LSP `nudo/whatIf` 同构）：
+ * 把 `{name, type}` 注入为 `@nudo:as`（`injectBindings`），供 analyzeFile 观察
+ * target 推断；回答文本由 `formatWhatIfResult` 渲染。
  *
  * 不变量：注入的类型表达式要么**按原样**表达，要么**明说**降级成了 `unknown`；
  * 认不出的名字（`Date` / `T.Foo` …）不静默洗成 `any()`（`any()` 与 `unknown`
@@ -8,10 +9,68 @@
  * 藏起来，并让 `applied` 回显说谎）。
  */
 import { parse, programBody, getDeclaratorId } from "@nudojs/parser";
-import { CONSTRAINT_EXPR_RE } from "@nudojs/core";
+import { CONSTRAINT_EXPR_RE, formatAbs, type Abs } from "@nudojs/core";
 import type { File, Statement, VariableDeclaration } from "@babel/types";
+import type { AnalysisResult } from "./analyzer.ts";
 
 export type TypeBinding = { name: string; type: string };
+
+/**
+ * what-if 目标 `name` ⇒ 类型串（CLI `check --what-if --target` 与 agent
+ * `nudo/whatIf` 的**同一个**渲染）。
+ *
+ * 顶层绑定 Abs 的 fn 形状**没有 returnType**（只有 `{ k: "fn", params: [...] }`）
+ * ⇒ 裸 `formatAbs` 打出 `(a, b) => ?`——`?` 既不是合法 TS 类型也不是 Nudo 的
+ * 类型记号（坏渲染 / 误导输出）。同一函数的**签名表**走的是另一条面
+ * （`result.functions` / `combinedAbs`）⇒ 同一个函数在签名表里是
+ * `useRaw() => 3`、在 what-if 里却是 `() => ?`（两条面互相矛盾）。
+ *
+ * 命中**函数名** ⇒ 从 `result.functions` 取该函数的 `combinedAbs`（真实返回
+ * 域）补进绑定 fn 形状缺失的 returnType 再渲染；取不到（非函数 / 无
+ * combinedAbs）才回落到 `result.bindings`。
+ *
+ * 返回槽**不带 term**：term 是引擎内部抽象变量名（`len#N`）⇒ 不进用户面
+ * 文本（签名表口径：`formatShape` 不带 `= term`）。
+ */
+export function whatIfTargetType(result: AnalysisResult, name: string): string {
+  const returnAbs = result.functions.find((f) => f.name === name)?.combinedAbs;
+  const bindingAbs = result.bindings.get(name)?.abs;
+  if (returnAbs && bindingAbs && bindingAbs.shape.k === "fn") {
+    const returnSlot: Abs = {
+      shape: returnAbs.shape,
+      ...(returnAbs.pred !== undefined ? { pred: returnAbs.pred } : {}),
+      conf: returnAbs.conf,
+    };
+    return formatAbs({
+      ...bindingAbs,
+      shape: { ...bindingAbs.shape, returnType: returnSlot },
+    });
+  }
+  if (bindingAbs) return formatAbs(bindingAbs);
+  if (returnAbs) return formatAbs(returnAbs);
+  return "unknown";
+}
+
+/**
+ * what-if 的完整回答文本：`Type of "<target>": <type>` + 绑定回显行
+ * （`Bindings applied: …` / `Bindings not applied (…): …`）。CLI 与 agent
+ * 两面逐字同源。
+ */
+export function formatWhatIfResult(
+  target: string,
+  result: AnalysisResult,
+  applied: readonly string[],
+  unapplied: readonly string[],
+): string {
+  const lines = [`Type of "${target}": ${whatIfTargetType(result, target)}`];
+  if (applied.length > 0) lines.push(`Bindings applied: ${applied.join(", ")}`);
+  if (unapplied.length > 0) {
+    lines.push(
+      `Bindings not applied (no injectable top-level variable declaration; @nudo:as does not apply to functions/classes): ${unapplied.join(", ")}`,
+    );
+  }
+  return lines.join("\n");
+}
 
 /**
  * 顶层 `|` 切分；字符串内不切。
