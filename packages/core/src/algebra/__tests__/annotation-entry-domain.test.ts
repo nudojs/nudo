@@ -7,8 +7,9 @@
  * - 构造签名函数类型（`new (x: number) => A`）⇒ `new C(…)` 不是对普通函数 `new`；
  * - 迭代协议注解（`Iterable<T>` / `Iterator<T>` / `AsyncIterable<T>`）⇒ 注解可解析。
  *
- * 每条带一变量对照（确实该报的同形输入仍然上屏），证明诊断通道没有被整体关掉。
- * 缺陷编号只出现在 it 标题的 provenance。
+ * 后半段是注解折叠层对 TS 合法写法的补齐（对象类型的协议成员与构造签名、
+ * 宿主全局类型 / 值、内建品牌、断言），每族同样带一变量对照。
+ * 缺陷编号只出现在早期用例 it 标题的 provenance。
  */
 import { describe, it, expect, beforeEach } from "vitest";
 import { checkSource, resetCheckSourceMemo, pTrue } from "../index.ts";
@@ -308,5 +309,286 @@ describe("包的命名空间导出面", () => {
     });
     expect(r.issues.map((i) => i.code)).toContain("nudo:annotation-unresolved");
     expect(sigOf(r, "f")).toBe("f(o: any) => any");
+  });
+});
+
+describe("对象类型里的迭代协议成员", () => {
+  const SRC = `interface NumIter { [Symbol.iterator](): Iterator<number> }
+interface AsyncNums { [Symbol.asyncIterator](): AsyncIterator<number> }
+interface Base { [Symbol.iterator](): Iterator<number> }
+interface Derived extends Base { count: number }
+interface NextOnly { next(): { value: number, done: boolean } }
+export function sum(xs: NumIter): number { let s = 0; for (const x of xs) s += x; return s; }
+export async function sumAsync(xs: AsyncNums): Promise<number> { let s = 0; for await (const x of xs) s += x; return s; }
+export function sumInline(xs: { [Symbol.iterator](): Iterator<number> }): number { let s = 0; for (const x of xs) s += x; return s; }
+export function sumDerived(xs: Derived): number { let s = 0; for (const x of xs) s += x; return s; }
+export function sumNextOnly(xs: NextOnly): number { let s = 0; for (const x of xs) s += x; return s; }
+`;
+
+  it("接口里的计算 symbol 成员（`[Symbol.iterator](): Iterator<number>`）进注解面：协议方法可调用，入口签名带上它", () => {
+    const r = checkSource(FILE, SRC, pTrue);
+    expect(sigOf(r, "sum")).toBe(
+      'sum(xs: { "@@iterator": () => { next: () => ?, "@@iterator": () => …cycle } }) => number',
+    );
+    expect(sigOf(r, "sumInline")).toBe(
+      'sumInline(xs: { "@@iterator": () => { next: () => ?, "@@iterator": () => …cycle } }) => number',
+    );
+  });
+
+  it("协议方法的返回类型是元素域：`for…of` 元素 = number（返回位 number，零诊断）；`[Symbol.asyncIterator]` 同款管 `for await`", () => {
+    const r = checkSource(FILE, SRC, pTrue);
+    for (const name of ["sum", "sumInline", "sumAsync"]) expect(codesOf(r, name), name).toEqual([]);
+    expect(sigOf(r, "sumAsync")).toBe(
+      'sumAsync(xs: { "@@asyncIterator": () => { next: () => ?, "@@iterator": () => …cycle } }) => promise<number>',
+    );
+    expect(r.issues.map((i) => i.code)).not.toContain("nudo:annotation-unresolved");
+  });
+
+  it("基类型里的协议成员经 `extends` 进入口域：派生接口自有槽与迭代面并存", () => {
+    const r = checkSource(FILE, SRC, pTrue);
+    expect(sigOf(r, "sumDerived")).toBe(
+      'sumDerived(xs: { "@@iterator": () => { next: () => ?, "@@iterator": () => …cycle }, count: number }) => number',
+    );
+    expect(codesOf(r, "sumDerived")).toEqual([]);
+  });
+
+  it("一变量对照：只声明 `next()` 的对象类型不是可迭代值——`for…of` 仍记 `nudo:entry-may-throw`（TypeError）", () => {
+    const r = checkSource(FILE, SRC, pTrue);
+    expect(codesOf(r, "sumNextOnly")).toEqual(["nudo:entry-may-throw"]);
+    expect(sigOf(r, "sumNextOnly")).toBe(
+      "sumNextOnly(xs: { next: () => { value: number, done: boolean } }) => number | string throws TypeError",
+    );
+  });
+});
+
+describe("可迭代 lib 泛型的元素实参", () => {
+  const SRC = `export function sumGen(g: Generator<number>): number { let s = 0; for (const x of g) s += x; return s; }
+export function spreadGen(g: Generator<number>): number[] { return [...g]; }
+export async function sumAsyncGen(g: AsyncGenerator<number>): Promise<number> { let s = 0; for await (const x of g) s += x; return s; }
+export function joinTokens(t: DOMTokenList): string { let s = ""; for (const x of t) s += x; return s; }
+export function sumBareGen(g: Generator): number { let s = 0; for (const x of g) s += x; return s; }
+`;
+
+  it("`Generator<number>` / `AsyncGenerator<number>`：for-of / spread / for-await 的元素域取类型实参", () => {
+    const r = checkSource(FILE, SRC, pTrue);
+    expect(sigOf(r, "sumGen")).toBe("sumGen(g: {  }) => number");
+    expect(sigOf(r, "spreadGen")).toBe("spreadGen(g: {  }) => number[]");
+    expect(sigOf(r, "sumAsyncGen")).toBe("sumAsyncGen(g: {  }) => promise<number>");
+    expect(codesOf(r, "sumGen")).toEqual([]);
+    expect(codesOf(r, "spreadGen")).toEqual([]);
+    expect(codesOf(r, "sumAsyncGen")).toEqual([]);
+  });
+
+  it("元素类型在 lib 里写死的 DOM 集合（`DOMTokenList` 产出 string）按名表取；裸名 `Generator` 没有实参 ⇒ 元素域 unknown（不记 may-throw）", () => {
+    const r = checkSource(FILE, SRC, pTrue);
+    expect(sigOf(r, "joinTokens")).toBe("joinTokens(t: {  }) => string");
+    expect(sigOf(r, "sumBareGen")).toBe("sumBareGen(g: {  }) => number | string");
+    expect(r.issues.map((i) => i.code)).not.toContain("nudo:entry-may-throw");
+  });
+});
+
+describe("对象类型里的构造签名", () => {
+  const SRC = `export interface Maker { new (x: number): { m(): string } }
+export interface Both { (x: number): string; new (x: number): { m(): number }; readonly tag: string }
+export interface CallOnly { (x: number): string }
+export function make(c: Maker): string { return new c(1).m(); }
+export function bare(c: Maker): string { return c(1); }
+export function use(b: Both): string { return b(1) + b.tag + String(new b(2).m()); }
+export function newCallOnly(c: CallOnly): string { return new c(1); }
+`;
+
+  it("接口里的 `new (x: number): T` 是构造签名：`new c(1).m()` 实例化出 T，入口签名发布构造签名的形参表", () => {
+    const r = checkSource(FILE, SRC, pTrue);
+    expect(sigOf(r, "make")).toBe("make(c: (number) => { m: () => string }) => string");
+    expect(codesOf(r, "make")).toEqual([]);
+  });
+
+  it("只有构造签名的值不带 `new` 调用定抛 TypeError（`never`），不像普通调用签名那样假绿", () => {
+    const r = checkSource(FILE, SRC, pTrue);
+    expect(codesOf(r, "bare")).toEqual(["nudo:entry-may-throw"]);
+    expect(sigOf(r, "bare")).toBe("bare(c: (number) => { m: () => string }) => never throws TypeError");
+  });
+
+  it("调用签名与构造签名并存：各自按自己的签名实例化（`b(1)` string、`new b(2).m()` number），其它成员照常", () => {
+    const r = checkSource(FILE, SRC, pTrue);
+    expect(sigOf(r, "use")).toBe("use(b: (number) => string) => string");
+    expect(codesOf(r, "use")).toEqual([]);
+  });
+
+  it("构造签名的形参表只发布类型位（可选 / rest 标记不进标签，与构造类型语法同口径）", () => {
+    const r = checkSource(
+      FILE,
+      `export function opt(c: { new (x?: number, ...rest: string[]): void }): number { return 1; }\n`,
+      pTrue,
+    );
+    expect(sigOf(r, "opt")).toBe("opt(c: (number, string[]) => undefined) => 1");
+    expect(codesOf(r, "opt")).toEqual([]);
+  });
+
+  it("一变量对照：只有调用签名的值上 `new` 定抛 TypeError（调用签名不隐含可构造）", () => {
+    const r = checkSource(FILE, SRC, pTrue);
+    expect(codesOf(r, "newCallOnly")).toEqual(["nudo:entry-may-throw"]);
+    expect(sigOf(r, "newCallOnly")).toBe("newCallOnly(c: (number) => string) => never throws TypeError");
+  });
+});
+
+describe("宿主全局类型注解", () => {
+  const SRC = `export function len(u: Uint8Array): number { return u.length; }
+export function at(u: Uint8Array, i: number): number { return u[i] ?? 0; }
+export function bufLen(b: ArrayBuffer): number { return b.byteLength; }
+export function viewLen(v: DataView): number { return v.byteLength; }
+export function urlHref(u: URL): string { return u.href; }
+export function errMsg(e: TypeError): string { return e.message; }
+export function el(e: HTMLElement): number { return 1; }
+export function mystery(x: Uint9Array): number { return x.length; }
+`;
+
+  it("TS lib 里有品牌的宿主类（TypedArray / ArrayBuffer / DataView / URL / Error 子类）按品牌实例进入口域：标准数据槽是抽象域，成员读不再退 any", () => {
+    const r = checkSource(FILE, SRC, pTrue);
+    expect(sigOf(r, "len")).toBe("len(u: Uint8Array) => number");
+    expect(sigOf(r, "at")).toBe("at(u: Uint8Array, i: number) => number");
+    expect(sigOf(r, "bufLen")).toBe("bufLen(b: ArrayBuffer) => number");
+    expect(sigOf(r, "viewLen")).toBe("viewLen(v: DataView) => number");
+    expect(sigOf(r, "urlHref")).toBe("urlHref(u: URL) => string");
+    expect(sigOf(r, "errMsg")).toBe("errMsg(e: TypeError) => string");
+    // 整份报告里唯一的解析失败来自对照函数 `mystery`（见下）。
+    expect(r.issues.filter((i) => i.code === "nudo:annotation-unresolved").map((i) => i.message)).toEqual([
+      "mystery: unresolved type annotation (entry domain falls back to any)",
+    ]);
+    for (const name of ["len", "at", "bufLen", "viewLen", "urlHref", "errMsg"]) {
+      expect(codesOf(r, name), name).toEqual([]);
+    }
+  });
+
+  it("lib 里没有运行期模型的接口（`HTMLElement`）是开放对象：成员读 unknown，但注解可解析、入口不记 may-throw", () => {
+    const r = checkSource(FILE, SRC, pTrue);
+    expect(sigOf(r, "el")).toBe("el(e: {  }) => 1");
+    expect(codesOf(r, "el")).toEqual([]);
+  });
+
+  it("实例面由构造器自建的宿主类（`TextEncoder`）同样给品牌实例：`encoding` 是 string 域，`encode` 返回 Uint8Array，`encodeInto` 返回读 / 写的字数", () => {
+    const r = checkSource(
+      FILE,
+      `export function encLen(e: TextEncoder): number { return e.encoding.length; }
+export function encByteLen(e: TextEncoder, s: string): number { return e.encode(s).length; }
+export function encEmpty(e: TextEncoder): number { return e.encode().length; }
+export function encInto(e: TextEncoder, s: string, out: Uint8Array): number { return e.encodeInto(s, out).written; }
+`,
+      pTrue,
+    );
+    expect(sigOf(r, "encLen")).toBe("encLen(e: TextEncoder) => number");
+    expect(sigOf(r, "encByteLen")).toBe("encByteLen(e: TextEncoder, s: string) => number");
+    // `encode(input?)` 的入参可省：原生 `encode()` 返回空 Uint8Array。
+    expect(sigOf(r, "encEmpty")).toBe("encEmpty(e: TextEncoder) => number");
+    expect(sigOf(r, "encInto")).toBe("encInto(e: TextEncoder, s: string, out: Uint8Array) => number");
+    expect(
+      r.issues.filter((i) => i.fn !== undefined && ["encLen", "encByteLen", "encEmpty", "encInto"].includes(i.fn)),
+    ).toEqual([]);
+  });
+
+  it("TypedArray 注解面的 spread 与 for-of 元素域对称：`[...u]` 折 `number[]`（此前委托内层 obj 落 unknown[]）", () => {
+    const r = checkSource(
+      FILE,
+      `export function spreadU(u: Uint8Array): number[] { return [...u]; }
+export function sumU(u: Uint8Array): number { let s = 0; for (const x of u) s += x; return s; }
+`,
+      pTrue,
+    );
+    expect(sigOf(r, "spreadU")).toBe("spreadU(u: Uint8Array) => number[]");
+    expect(sigOf(r, "sumU")).toBe("sumU(u: Uint8Array) => number");
+    expect(codesOf(r, "spreadU")).toEqual([]);
+  });
+
+  it("一变量对照：TS lib 里不存在的类型名（`Uint9Array`）仍然解析失败——形参退 any 并上屏 `nudo:annotation-unresolved`", () => {
+    const r = checkSource(FILE, SRC, pTrue);
+    expect(r.issues.some((i) => i.code === "nudo:annotation-unresolved" && i.message.includes("mystery"))).toBe(
+      true,
+    );
+    expect(sigOf(r, "mystery")).toBe("mystery(x: any) => any throws TypeError");
+  });
+});
+
+describe("宿主全局值的 typeof 注解", () => {
+  const SRC = `export function tag(c: typeof console, m: string): string { return m; }
+export function parse(f: typeof parseInt, s: string): number { return 1; }
+export function missing(x: typeof notDeclared): number { return 1; }
+`;
+
+  const unresolvedOf = (r: Report): string[] =>
+    r.issues.filter((i) => i.code === "nudo:annotation-unresolved").map((i) => i.message);
+
+  it("`typeof console` / `typeof parseInt` 不再判「注解不可解析」：对象值是开放对象，函数值是 any", () => {
+    const r = checkSource(FILE, SRC, pTrue);
+    expect(sigOf(r, "tag")).toBe("tag(c: {  }, m: string) => string");
+    expect(sigOf(r, "parse")).toBe("parse(f: any, s: string) => 1");
+    // 整份报告只剩 `missing` 那一条（见对照用例）。
+    expect(unresolvedOf(r)).toEqual(["missing: unresolved type annotation (entry domain falls back to any)"]);
+  });
+
+  it("一变量对照：`typeof <本模块与宿主都没声明的名字>` 仍解析失败", () => {
+    const r = checkSource(FILE, SRC, pTrue);
+    expect(sigOf(r, "missing")).toBe("missing(x: any) => 1");
+    expect(unresolvedOf(r)).toHaveLength(1);
+  });
+});
+
+describe("内建构造器注解的品牌面", () => {
+  const SRC = `export function matchParam(s: string, r: RegExp): string[] { return s.match(r) ?? []; }
+export function replaceParam(s: string, r: RegExp): string { return s.replace(r, "x"); }
+export function replaceAllParam(s: string, r: RegExp): string { return s.replaceAll(r, "x"); }
+export function splitParam(s: string, r: RegExp): string[] { return s.split(r); }
+export function searchParam(s: string, r: RegExp): number { return s.search(r); }
+export function execParam(s: string, r: RegExp): string | undefined { return r.exec(s)?.[0]; }
+export function matchAllParam(s: string, r: RegExp): string[] { return [...s.matchAll(r)].map((m) => m[0]); }
+`;
+
+  it("`r: RegExp` 形参是 RegExp 品牌：字符串方法的 pattern 闸门认得它，match / replace / replaceAll / split / search 不记 may-throw", () => {
+    const r = checkSource(FILE, SRC, pTrue);
+    expect(sigOf(r, "matchParam")).toBe("matchParam(s: string, r: RegExp) => [] | (string | undefined)[]");
+    expect(sigOf(r, "replaceParam")).toBe("replaceParam(s: string, r: RegExp) => string");
+    expect(sigOf(r, "replaceAllParam")).toBe("replaceAllParam(s: string, r: RegExp) => string");
+    expect(sigOf(r, "splitParam")).toBe("splitParam(s: string, r: RegExp) => string[]");
+    expect(sigOf(r, "searchParam")).toBe("searchParam(s: string, r: RegExp) => number");
+    expect(sigOf(r, "execParam")).toBe("execParam(s: string, r: RegExp) => undefined | unknown");
+    for (const name of ["matchParam", "replaceParam", "replaceAllParam", "splitParam", "searchParam", "execParam"]) {
+      expect(codesOf(r, name), name).toEqual([]);
+    }
+  });
+
+  it("对照：`s.matchAll(r)` 对 flags 不可知的正则仍记 may-throw（不带 `g` 的正则原生抛 TypeError）", () => {
+    const r = checkSource(FILE, SRC, pTrue);
+    expect(codesOf(r, "matchAllParam")).toEqual(["nudo:entry-may-throw"]);
+    expect(sigOf(r, "matchAllParam")).toBe("matchAllParam(s: string, r: RegExp) => unknown[] throws TypeError");
+  });
+});
+
+describe("断言与模板字面量注解", () => {
+  it("`const c = { a: 1 } as const` 经 `typeof c` 进入口域：形参是 `{ a: 1 }`（断言不截断值类型证据）", () => {
+    const r = checkSource(
+      FILE,
+      "export const c = { a: 1 } as const;\nexport function use(x: typeof c): number { return x.a; }\n",
+      pTrue,
+    );
+    expect(sigOf(r, "use")).toBe("use(x: { a: 1 }) => 1");
+    expect(r.issues.map((i) => i.code)).not.toContain("nudo:annotation-unresolved");
+  });
+
+  it("`satisfies` 同样不截断：`typeof c` 取初始化式的值类型", () => {
+    const r = checkSource(
+      FILE,
+      "type Cfg = { a: number };\nexport const c = { a: 1 } satisfies Cfg;\nexport function use(x: typeof c): number { return x.a; }\n",
+      pTrue,
+    );
+    expect(sigOf(r, "use")).toBe("use(x: { a: 1 }) => 1");
+  });
+
+  it("模板字面量类型注解（`` `u${number}` ``）按 string 域进入口域（Abs 没有字符串模式维度；设计限制见 docs/design/limitations.md）", () => {
+    const r = checkSource(
+      FILE,
+      "export function takeTemplate(x: `u${number}`): number { return x.length; }\n",
+      pTrue,
+    );
+    expect(sigOf(r, "takeTemplate")).toBe("takeTemplate(x: string) => number");
+    expect(r.issues.map((i) => i.code)).not.toContain("nudo:annotation-unresolved");
   });
 });

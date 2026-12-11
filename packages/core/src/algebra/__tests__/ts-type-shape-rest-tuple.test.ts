@@ -10,7 +10,7 @@
  * 非法的单值形态 `...string`）。
  */
 import { describe, it, expect } from "vitest";
-import { absShapeForTsTypeText } from "../contract/ts-type-shape.ts";
+import { absShapeForTsTypeText, absTypeForTsTypeText } from "../contract/ts-type-shape.ts";
 import { formatShape } from "../format/format.ts";
 import { abs, num, type Abs } from "../abs.ts";
 import { checkSource, pTrue } from "../index.ts";
@@ -171,5 +171,68 @@ export function last(t: Tail) { return t[t.length - 1]; }
     // `len`：t[1] 是 `string | undefined`（与声明 `s: string | undefined` 的成员读
     // 同款：可能缺席位不得被吞成 exact string）
     expect(sig("len")).toContain("throws TypeError");
+  });
+});
+
+describe("注解面的协议成员与构造签名", () => {
+  const typed = (text: string): Abs | undefined => absTypeForTsTypeText(text);
+  const elementDomain = (text: string): string | undefined => {
+    const carried = typed(text)?.facets?.genElements;
+    return carried === undefined ? undefined : formatShape(carried[0]!);
+  };
+
+  it("对象类型的 `[Symbol.iterator](): Iterator<T>` / `[Symbol.asyncIterator]()` 进 Shape，元素域携带在 `facets.genElements` 上", () => {
+    expect(shaped("{ [Symbol.iterator](): Iterator<number> }")).toBe(
+      '{ "@@iterator": () => { next: () => ?, "@@iterator": () => …cycle } }',
+    );
+    expect(elementDomain("{ [Symbol.iterator](): Iterator<number> }")).toBe("number");
+    expect(elementDomain("{ [Symbol.asyncIterator](): AsyncIterator<string> }")).toBe("string");
+    // 同时声明两者（`AsyncIterableIterator`）⇒ 元素域取并。
+    expect(elementDomain("{ [Symbol.iterator](): Iterator<number>; [Symbol.asyncIterator](): AsyncIterator<string> }")).toBe(
+      "number | string",
+    );
+    // 只声明 `next()`：迭代器面，不是可迭代值 ⇒ 不携带元素域。
+    expect(shaped("{ next(): { value: number, done: boolean } }")).toBe(
+      "{ next: () => { value: number, done: boolean } }",
+    );
+    expect(elementDomain("{ next(): { value: number, done: boolean } }")).toBeUndefined();
+  });
+
+  it("内建可迭代泛型经同一条链携带元素域：实参就是元素（`Generator<number>`），lib 里写死的元素按名解析（`DOMTokenList` ⇒ string）", () => {
+    expect(elementDomain("Iterable<number>")).toBe("number");
+    expect(elementDomain("Generator<number>")).toBe("number");
+    expect(elementDomain("AsyncGenerator<number>")).toBe("number");
+    expect(elementDomain("DOMTokenList")).toBe("string");
+    // 裸名 `Generator`：可迭代，但元素域不可知。
+    expect(elementDomain("Generator")).toBe("unknown");
+  });
+
+  it("构造签名是 fn 形状且不带裸调用面（`facets.callable = false`）；与调用签名并存时按调用签名发布", () => {
+    const ctor = typed("new (x: number) => string")!;
+    expect(formatShape(abs(ctor.shape, undefined, undefined, "exact"))).toBe("(number) => string");
+    expect(ctor.facets?.callable).toBe(false);
+    const both = typed("{ (x: number): string; new (x: number): string }")!;
+    expect(formatShape(abs(both.shape, undefined, undefined, "exact"))).toBe("(number) => string");
+    expect(both.facets?.callable).toBeUndefined();
+  });
+
+  it("TS lib 里有品牌的宿主类型映射成品牌实例（含构造器自建实例面的 `TextEncoder`）；没有运行期模型的接口是开放对象；lib 外的名字仍映射失败", () => {
+    expect(typed("RegExp")?.shape).toMatchObject({ k: "brand", name: "RegExp" });
+    expect(typed("Uint8Array")?.shape).toMatchObject({ k: "brand", name: "Uint8Array" });
+    expect(typed("TypeError")?.shape).toMatchObject({ k: "brand", name: "TypeError" });
+    expect(typed("TextEncoder")?.shape).toMatchObject({ k: "brand", name: "TextEncoder" });
+    expect(shaped("HTMLElement")).toBe("{  }");
+    expect(typed("Uint9Array")).toBeUndefined();
+  });
+
+  it("`typeof <宿主全局值>`：对象值是开放对象，函数值是 any；谁都没声明的名字映射失败", () => {
+    expect(shaped("typeof console")).toBe("{  }");
+    expect(shaped("typeof parseInt")).toBe("any");
+    expect(typed("typeof notDeclaredAnywhere")).toBeUndefined();
+  });
+
+  it("模板字面量类型按 string 域映射（Abs 没有字符串模式维度）", () => {
+    expect(shaped("`u${number}`")).toBe("string");
+    expect(shaped("`a${string | number}b`")).toBe("string");
   });
 });

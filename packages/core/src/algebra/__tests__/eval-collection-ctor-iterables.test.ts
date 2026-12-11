@@ -21,7 +21,8 @@
 import { describe, it, expect } from "vitest";
 import { checkSource } from "../check/check.ts";
 import { anyAbs, litValue, type Abs } from "../abs.ts";
-import { formatAbs } from "../format/format.ts";
+import { formatAbs, formatShape } from "../format/format.ts";
+import { absTypeForTsTypeText } from "../contract/ts-type-shape.ts";
 import { $lit } from "../exec/runtime/state.ts";
 import {
   runWithMayThrowSession,
@@ -226,6 +227,59 @@ describe("L2 gate —— 抽象实参记 may TypeError", () => {
     const r = evalSrc(`export function f() { return new Map([null]).size; }`, "f", []);
     expect(throwsTypeError(call(`export function f() { return new Map([null]).size; }`).throws)).toBe(true);
     expect(r.effects).not.toContain("TypeError");
+  });
+});
+
+describe("声明式迭代协议面的元素域", () => {
+  const declared = (text: string): Abs => absTypeForTsTypeText(text)!;
+  const shapeOf = (r: { result?: unknown }): string => formatShape(r.result as Abs);
+
+  it("`Iterable<T>` 注解面没有具体元素：for-of / spread 的元素域取声明的类型实参，长度不可知 ⇒ 不折成定长元组", () => {
+    const xs = declared("Iterable<number>");
+    expect(shapeOf(call(`export function f(xs) { let n = 0; for (const x of xs) n += x; return n; }`, "f", [xs]))).toBe(
+      "number",
+    );
+    expect(shapeOf(call(`export function f(xs) { return [...xs]; }`, "f", [xs]))).toBe("number[]");
+    const strs = declared("Iterable<string>");
+    expect(
+      shapeOf(call(`export function f(xs) { let s = ""; for (const x of xs) s += x; return s; }`, "f", [strs])),
+    ).toBe("string");
+  });
+
+  it("`for await` 同源：`AsyncIterable<number>` 的元素域是 number（返回位与 spread）", () => {
+    const xs = declared("AsyncIterable<number>");
+    expect(
+      shapeOf(call(`export async function f(xs) { let n = 0; for await (const x of xs) n += x; return n; }`, "f", [xs])),
+    ).toBe("promise<number>");
+    expect(shapeOf(call(`export async function f(xs) { return [...xs]; }`, "f", [xs]))).toBe("promise<number[]>");
+  });
+
+  it("集合构造器消费声明面：`new Map(xs)` / `new Set(xs)` 的条目不可知——size 是 number、读成员是 unknown、判存在是 boolean", () => {
+    const pairs = declared("Iterable<[string, number]>");
+    expect(shapeOf(call(`export function f(xs) { return new Map(xs).size; }`, "f", [pairs]))).toBe("number");
+    expect(shapeOf(call(`export function f(xs) { return new Map(xs).get("a"); }`, "f", [pairs]))).toBe("unknown");
+    const nums = declared("Iterable<number>");
+    expect(shapeOf(call(`export function f(xs) { return new Set(xs).size; }`, "f", [nums]))).toBe("number");
+    expect(shapeOf(call(`export function f(xs) { return new Set(xs).has(1); }`, "f", [nums]))).toBe("boolean");
+  });
+
+  it("Map / Set 自己的条目表路径不变：按实际条目迭代", () => {
+    expect(shapeOf(call(`export function f() { const m = new Map([["a", 1]]); return [...m]; }`))).toBe('[["a", 1]]');
+    expect(
+      shapeOf(call(`export function f() { const m = new Map([["a", 1], ["b", 2]]); let n = 0; for (const [k, v] of m) n += v; return n; }`)),
+    ).toBe("3");
+    expect(shapeOf(call(`export function f() { return [...new Set([1, 2, 3])]; }`))).toBe("[1, 2, 3]");
+  });
+
+  it("生成器对象不读声明域：已消费的生成器 spread 出的是实际余下元素", () => {
+    expect(
+      shapeOf(call(`export function f() { function* g() { yield 1; } const it = g(); it.next(); return [...it]; }`)),
+    ).toBe("[]");
+    expect(
+      shapeOf(
+        call(`export function f() { function* g() { yield 1; yield 2; } const it = g(); it.next(); return [...it]; }`),
+      ),
+    ).toBe("[2]");
   });
 });
 

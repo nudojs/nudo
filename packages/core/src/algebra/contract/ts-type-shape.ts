@@ -48,8 +48,23 @@ import type {
 import { abs, withProvenance, type Abs, type Shape } from "../abs.ts";
 import { absFunction, relationFn } from "../abs-fn.ts";
 import { abstractSeqIteratorAbs } from "../builtins/error/iterator.ts";
-import { noBody } from "../builtins/shared.ts";
+import { evalRegExpCtor } from "../builtins/regexp.ts";
+import { noBody, TYPED_ARRAY_ELEMENT } from "../builtins/shared.ts";
+import { setPropFlags } from "../builtins/invariants.ts";
+import { HOST_GLOBAL_SNAPSHOT } from "../exec/capabilities.ts";
 import { $call } from "../exec/call.ts";
+import { BUILTIN_BRAND_ACCESSORS, BUILTIN_BRAND_METHODS } from "../exec/runtime/brand-tables.ts";
+import { $newTarget } from "../exec/runtime/state.ts";
+import { instantiateReturn } from "../hof.ts";
+import {
+  LIB_GLOBAL_ASYNC_ITERABLE_ELEMENTS,
+  LIB_GLOBAL_ASYNC_ITERABLE_TYPES,
+  LIB_GLOBAL_ITERABLE_ELEMENTS,
+  LIB_GLOBAL_ITERABLE_TYPES,
+  LIB_GLOBAL_OBJECT_TYPES,
+  LIB_GLOBAL_OBJECT_VALUES,
+  LIB_GLOBAL_VALUES,
+} from "./lib-global-types.generated.ts";
 import { noteAbsTruncation } from "../call-budget.ts";
 import { BoundedLruMap } from "../key/lru-map.ts";
 import { absShapeKey } from "../objects.ts";
@@ -453,15 +468,19 @@ function joinAbsList(list: Abs[]): Abs {
     : abs({ k: "sum", members: unique }, undefined, undefined, "exact");
 }
 
-/** 内建类型名的实例面（无泛型实参 / 非泛型内建）。 */
+/**
+ * 内建类型名的实例面（无泛型实参 / 非泛型内建）——**只放手写模型**。
+ *
+ * TS lib 里其余的全局类型走 {@link libGlobalTypeAbs}（生成的名表），排在
+ * 具名声明之后：`Request` / `Response` 这类与 DOM 类型同名的导入类型必须先
+ * 解析到自己的声明，不能被 lib 名表抢成开放对象。
+ */
 function builtinTypeAbs(name: string): Abs | undefined {
   const any = absOf({ k: "any" });
   const str = absOf({ k: "prim", type: "string" });
   const num = absOf({ k: "prim", type: "number" });
-  const bool = absOf({ k: "prim", type: "boolean" });
   const undef = nullishAbs(undefined);
   const fn0 = (ret: Abs): Abs => relationFn([], ret, { params: [] });
-  const fn1 = (arg: Abs, ret: Abs): Abs => relationFn([arg], ret, { params: ["value"] });
   switch (name) {
     case "Date":
       return absOf({
@@ -483,19 +502,12 @@ function builtinTypeAbs(name: string): Abs | undefined {
         },
       });
     case "RegExp":
-      return absOf({
-        k: "obj",
-        open: true,
-        slots: {
-          source: { value: str },
-          flags: { value: str },
-          global: { value: bool },
-          ignoreCase: { value: bool },
-          multiline: { value: bool },
-          test: { value: fn1(str, bool) },
-          exec: { value: fn1(str, joinAbsList([any, nullishAbs(null)])) },
-        },
-      });
+      // RegExp 品牌（与 `new RegExp(<抽象 pattern>)` 同一构造点）：字符串
+      // match / replace / split 的参数臂认 `isRegExpBrandAbs`，原型方法表
+      // （test / exec / toString …）与槽位（source / flags / lastIndex + 标志
+      // getter）随之命中。此前是结构对象：接收者上调 `.test` 能看到，但
+      // 字符串方法的参数臂不认它 ⇒ 合法的 `s.match(r)` 记假 TypeError。
+      return evalRegExpCtor([str]);
     case "Error":
       return absOf({
         k: "obj",
@@ -525,6 +537,233 @@ function builtinTypeAbs(name: string): Abs | undefined {
     default:
       return undefined;
   }
+}
+
+/**
+ * TS lib 全局类型的兜底（{@link builtinTypeAbs} 的手写模型与具名声明都没
+ * 接住的名字）：名表（{@link LIB_GLOBAL_OBJECT_TYPES}，由 TS lib 声明生成）
+ * 里有 ⇒ 实例面恒为对象，映射成**对象**而不是回落 any。
+ *
+ * - 运行期已有品牌模型的宿主类（TypedArray 家族 / ArrayBuffer / DataView /
+ *   URL …：品牌成员表按名命中；TextEncoder：构造器自建实例面）⇒ 品牌实例
+ *   （{@link hostBrandInstanceOf}），方法 / 访问器 / 迭代面直接复用；
+ * - 可迭代的 lib 类型（`NodeList` / `Headers` / `FormData` …）⇒ 开放对象 +
+ *   迭代协议面：`for…of` / spread 是它们的合法用法，只给开放对象会被记成
+ *   「可能抛 TypeError」；元素域按名表的配方读（{@link libIterableElementOf}：
+ *   `Generator<number>` ⇒ `number`，配不出 ⇒ unknown）；
+ * - 其余 ⇒ 开放对象：成员读 = unknown，不吸收任何值域，不记「注解不可解析」。
+ *
+ * 回落 any 的代价是整个入口域失去约束（dts / check / hover 五面同时失真，
+ * 与同一份产物里的注解原文自相矛盾）。名表外的名字（用户拼错的类型、带调用
+ * 签名的回调接口）照旧由调用方回落——lib 里确有其名的对象类型才认。
+ *
+ * `args`：已映射的类型实参（`undefined` = 裸名引用）；只用于元素域配方，
+ * 非迭代类型的类型实参在 Abs 面没有承载位。
+ */
+function libGlobalTypeAbs(
+  name: string,
+  args: readonly Abs[] | undefined,
+  source: string | undefined,
+  allowNullish: boolean,
+): Abs | undefined {
+  if (!LIB_GLOBAL_OBJECT_TYPES.has(name)) return undefined;
+  // 运行期已有品牌模型的宿主类（TypedArray / ArrayBuffer / DataView / URL …）⇒ 品牌实例。
+  if (isHostBrandClass(name)) {
+    return hostBrandInstanceOf(name) ?? openObjAbs();
+  }
+  const slots: ObjSlots = {};
+  if (LIB_GLOBAL_ITERABLE_TYPES.has(name)) {
+    slots["@@iterator"] = {
+      value: seqIteratorMethod(libIterableElementOf(LIB_GLOBAL_ITERABLE_ELEMENTS.get(name), args, source, allowNullish)),
+      symbolKey: true,
+    };
+  }
+  if (LIB_GLOBAL_ASYNC_ITERABLE_TYPES.has(name)) {
+    slots["@@asyncIterator"] = {
+      value: seqIteratorMethod(
+        libIterableElementOf(LIB_GLOBAL_ASYNC_ITERABLE_ELEMENTS.get(name), args, source, allowNullish),
+      ),
+      symbolKey: true,
+    };
+  }
+  return assembleObjAbs(slots, undefined);
+}
+
+/**
+ * 可迭代 lib 类型的元素域配方（{@link LIB_GLOBAL_ITERABLE_ELEMENTS}）→ Abs：
+ * 数字 = 本类型的第 N 个类型实参（裸名引用没有实参 ⇒ unknown）；字符串 =
+ * 元素的类型文本（`string` 关键字或 `Node` 这样的类型名），按文本走同一条
+ * 节点映射链——关键字与类型引用各归其位，模块里同名的具名声明优先。
+ */
+function libIterableElementOf(
+  recipe: number | string | undefined,
+  args: readonly Abs[] | undefined,
+  source: string | undefined,
+  allowNullish: boolean,
+): Abs {
+  if (recipe === undefined) return absOf({ k: "unknown" });
+  if (typeof recipe === "number") return args?.[recipe] ?? absOf({ k: "unknown" });
+  const parsed = tsTypeNodeOfText(recipe);
+  return parsed.node ? (mapTsTypeNode(parsed.node, parsed.source, allowNullish) ?? absOf({ k: "unknown" })) : absOf({ k: "unknown" });
+}
+
+function openObjAbs(): Abs {
+  return assembleObjAbs({}, undefined);
+}
+
+/**
+ * 运行期实例面不在品牌方法 / 访问器表里、由构造器自建的宿主类
+ * （`exec/class/construct.ts` 的 `new TextEncoder()`）：注解面按名同样给品牌
+ * 实例，成员读复用构造器实例面的那几个数据槽。
+ */
+const HOST_BRAND_SELF_BUILT: ReadonlySet<string> = new Set(["TextEncoder"]);
+
+/**
+ * 运行期有实例模型的宿主类：品牌方法 / 访问器表命中（TypedArray 家族 /
+ * ArrayBuffer / DataView / URL …），或实例面由构造器自建（{@link
+ * HOST_BRAND_SELF_BUILT}）。两类在注解面都给品牌实例。
+ */
+function isHostBrandClass(name: string): boolean {
+  return (
+    BUILTIN_BRAND_METHODS[name] !== undefined ||
+    BUILTIN_BRAND_ACCESSORS[name] !== undefined ||
+    TYPED_ARRAY_ELEMENT[name] !== undefined ||
+    HOST_BRAND_SELF_BUILT.has(name)
+  );
+}
+
+/** 注解面抽象原语域（域已知、值不可知；置信度与其它注解面同为 exact：类型就是声明的那个）。 */
+function domainAbs(type: "number" | "string" | "boolean"): Abs {
+  return absOf({ k: "prim", type });
+}
+
+/** Error 子类名（注解面按 Error 实例面建模的家族成员；`Error` 本体在手写内建表里）。 */
+const ERROR_SUBCLASS_NAMES: ReadonlySet<string> = new Set([
+  "AggregateError",
+  "EvalError",
+  "RangeError",
+  "ReferenceError",
+  "SyntaxError",
+  "TypeError",
+  "URIError",
+]);
+
+/**
+ * 宿主品牌的**注解面实例**（=「该类型的任意实例」）：方法 / 访问器面由运行期
+ * 品牌表按品牌名提供，这里只声明任意实例都保证的标准公开数据槽——值不可知
+ * ⇒ 抽象域，不冒充任何具体值；内层对象开放（未声明的成员读 = unknown）。
+ *
+ * 槽位与构造器的**抽象实参形态**同款（`new Uint8Array(n)` / `new ArrayBuffer(n)`
+ * / `new DataView(buf)` 在 `n` / `buf` 抽象时落的就是这些槽），品牌方法面
+ * （越界判定 / 切片 / 访问器）据此按「长度不可知」口径工作。区别只在：注解
+ * 面没有实参可校验，不经过构造器的实参检查，也不记任何诊断。
+ *
+ * 没有声明任何数据槽的品牌（条目表不可知的 `URLSearchParams`、弱目标不在
+ * 分析域的 `WeakRef` / `FinalizationRegistry`）⇒ 空内层，读取面按 unknown 口径。
+ */
+function hostBrandInstanceOf(name: string): Abs | undefined {
+  const inner = (slots: ObjSlots): Abs => absOf({ k: "obj", slots, open: true });
+  const brand = (brandName: string, slots: ObjSlots): Abs =>
+    absOf({ k: "brand", name: brandName, shape: inner(slots) });
+  const num = (): Abs => domainAbs("number");
+  const str = (): Abs => domainAbs("string");
+  if (TYPED_ARRAY_ELEMENT[name] !== undefined) {
+    // 自有数据属性、不可枚举（原生同：`Object.keys(u)` / for-in 保持空）。
+    const taInner = inner({ length: { value: num() }, byteOffset: { value: num() } });
+    setPropFlags(taInner, "length", { enumerable: false });
+    setPropFlags(taInner, "byteOffset", { enumerable: false });
+    return absOf({ k: "brand", name, shape: taInner });
+  }
+  switch (name) {
+    case "ArrayBuffer":
+      return brand(name, {
+        byteLength: { value: num() },
+        maxByteLength: { value: num() },
+        resizable: { value: domainAbs("boolean") },
+      });
+    case "SharedArrayBuffer":
+      return brand(name, {
+        byteLength: { value: num() },
+        maxByteLength: { value: num() },
+        growable: { value: domainAbs("boolean") },
+      });
+    case "DataView":
+      return brand(name, { byteOffset: { value: num() }, byteLength: { value: num() } });
+    case "URL": {
+      // WHATWG URL 的组件槽（全部 string）+ 恒带的 searchParams（条目表不可知）。
+      const slots: ObjSlots = {};
+      for (const key of [
+        "href",
+        "origin",
+        "protocol",
+        "host",
+        "hostname",
+        "pathname",
+        "search",
+        "hash",
+        "port",
+        "username",
+        "password",
+      ]) {
+        slots[key] = { value: str() };
+      }
+      slots.searchParams = { value: hostBrandInstanceOf("URLSearchParams")! };
+      return brand(name, slots);
+    }
+    case "TextDecoder":
+      return brand(name, { encoding: { value: str() } });
+    case "TextEncoder":
+      // 三个标准数据槽（与 `exec/class/construct.ts` 的 `makeTextEncoderAbs()` 同名
+      // 成员）：注解面是「任意实例」⇒ `encoding` 按声明的 string 域发布；`encode`
+      // 返回长度未知的 Uint8Array（入参可省，原生返回空数组）；`encodeInto` 对
+      // 目标的原地写入不在注解面建模，只发布声明的返回形状（读 / 写的字数）。
+      return brand(name, {
+        encoding: { value: str() },
+        encode: {
+          value: relationFn([str()], hostBrandInstanceOf("Uint8Array")!, { params: ["input?"] }),
+        },
+        encodeInto: {
+          value: relationFn(
+            [str(), hostBrandInstanceOf("Uint8Array")!],
+            inner({
+              read: { value: num() },
+              written: { value: num() },
+            }),
+            { params: ["source", "destination"] },
+          ),
+        },
+      });
+    case "URLSearchParams":
+    case "WeakRef":
+    case "FinalizationRegistry":
+      return brand(name, {});
+    default:
+      // Error 子类：`name` / `message` / `stack` 都是实例上可改写、可缺省的普通
+      // 属性 ⇒ string 域（不冒充品牌名 / 不假设 stack 必有）。
+      if (!ERROR_SUBCLASS_NAMES.has(name)) return undefined;
+      const slots: ObjSlots = {
+        name: { value: str() },
+        message: { value: str() },
+        stack: { value: joinAbsList([str(), nullishAbs(undefined)]) },
+      };
+      if (name === "AggregateError") slots.errors = { value: absOf({ k: "arr", element: absOf({ k: "any" }) }) };
+      return brand(name, slots);
+  }
+}
+
+/**
+ * 宿主全局值引用 `typeof <名>` 的域（本模块没有同名值声明时才轮到它）。
+ *
+ * TS lib 的对象值（`console` / `document` / `navigator` / `Math` … 与固有的
+ * `globalThis`，见 {@link LIB_GLOBAL_OBJECT_VALUES}）⇒ 开放对象；其余宿主值
+ * （函数 / 构造器 / 纯量，以及 lib 里没有声明的运行时宿主全局，如 `process`）
+ * ⇒ any——引擎没有它们的 ambient 类型，但注解**不是**不可解析：不再落
+ * 「注解不可解析」。函数 / 构造器不能映射成对象：对象被调是确定 TypeError，
+ * 比无约束的 any 更糟。
+ */
+function libValueTypeAbs(name: string): Abs | undefined {
+  if (LIB_GLOBAL_OBJECT_VALUES.has(name)) return absOf({ k: "obj", slots: {}, open: true });
+  return LIB_GLOBAL_VALUES.has(name) || HOST_GLOBAL_SNAPSHOT.includes(name) ? absOf({ k: "any" }) : undefined;
 }
 
 /**
@@ -1182,10 +1421,34 @@ function staticValueTypeText(node: Record<string, unknown> | undefined): string 
     }
     case "TSAsExpression":
     case "TSSatisfiesExpression":
+    case "TSNonNullExpression":
       return staticValueTypeText(node.expression as Record<string, unknown> | undefined);
     default:
       return undefined;
   }
+}
+
+/** 剥掉类型断言包裹（`as` / `satisfies` / 非空 `!`）：结构上看被包裹的初始化式。 */
+function unwrapTypeAssertion(
+  node: Record<string, unknown> | undefined,
+): Record<string, unknown> | undefined {
+  let cur = node;
+  while (
+    cur?.type === "TSAsExpression" ||
+    cur?.type === "TSSatisfiesExpression" ||
+    cur?.type === "TSNonNullExpression"
+  ) {
+    cur = cur.expression as Record<string, unknown> | undefined;
+  }
+  return cur;
+}
+
+/** `as const` 断言（Babel：`TSAsExpression`，类型位是名为 `const` 的类型引用）。 */
+function isConstAssertion(node: AstNode): boolean {
+  if (node.type !== "TSAsExpression") return false;
+  const ann = node.typeAnnotation as AstNode | undefined;
+  const name = ann?.type === "TSTypeReference" ? (ann.typeName as AstNode | undefined) : undefined;
+  return name?.type === "Identifier" && name.name === "const";
 }
 
 /**
@@ -1194,8 +1457,14 @@ function staticValueTypeText(node: Record<string, unknown> | undefined): string 
  *
  * 成员逐个静态化，产出恒为合法类型文本：静态化不了类型的成员（shorthand /
  * spread / 方法 / 调用结果 …）不进文本，消费方的开放对象覆盖其未知面。
+ *
+ * 类型断言包裹（`as const` / `as T` / `satisfies T` / 非空 `!`）：源码切片
+ * 不是类型文本，按断言语义取——`as const` 递归收成只读字面量（成员带
+ * `readonly`，数组是 `readonly` 元组）；`as T` 取断言类型原文（它就是值的
+ * 类型）；`satisfies T` / `!` 不改变表达式自身的类型 ⇒ 取内层。此前这类
+ * 初始化式整条不进值类型表 ⇒ `typeof x` 注解回落观测。
  */
-function literalValueTypeText(node: AstNode, source: string): string | undefined {
+function literalValueTypeText(node: AstNode, source: string, asConst = false): string | undefined {
   const slice = (): string => source.slice(node.start, node.end);
   switch (node.type) {
     case "StringLiteral":
@@ -1209,18 +1478,25 @@ function literalValueTypeText(node: AstNode, source: string): string | undefined
     case "ArrayExpression": {
       const els = (node.elements as Array<AstNode | null | undefined> | undefined) ?? [];
       if (els.some((e) => !e)) return undefined;
-      const parts = els.map((e) => literalValueTypeText(e!, source));
-      return parts.every((p) => p !== undefined) ? `[${parts.join(", ")}]` : undefined;
+      const parts = els.map((e) => literalValueTypeText(e!, source, asConst));
+      return parts.every((p) => p !== undefined) ? `${asConst ? "readonly " : ""}[${parts.join(", ")}]` : undefined;
     }
     case "ObjectExpression": {
       const parts: string[] = [];
       for (const raw of (node.properties as AstNode[] | undefined) ?? []) {
         if (raw.type !== "ObjectProperty" || raw.computed === true) continue;
         const key = classMemberKeyText(raw.key as AstNode | undefined);
-        const value = literalValueTypeText(raw.value as AstNode, source);
-        if (key && value) parts.push(`${key}: ${value}`);
+        const value = literalValueTypeText(raw.value as AstNode, source, asConst);
+        if (key && value) parts.push(`${asConst ? "readonly " : ""}${key}: ${value}`);
       }
       return `{ ${parts.join("; ")} }`;
+    }
+    case "TSAsExpression":
+    case "TSSatisfiesExpression":
+    case "TSNonNullExpression": {
+      if (isConstAssertion(node)) return literalValueTypeText(node.expression as AstNode, source, true);
+      if (node.type === "TSAsExpression") return nodeTextOf(source, node.typeAnnotation as AstNode | undefined);
+      return literalValueTypeText(node.expression as AstNode, source, asConst);
     }
     default:
       return undefined;
@@ -1229,12 +1505,13 @@ function literalValueTypeText(node: AstNode, source: string): string | undefined
 
 /** 对象字面量的 dotted 值类型表：`cfg.port` / `cfg.nested.on`。 */
 function collectDottedValueTypes(
-  init: Record<string, unknown>,
+  init: Record<string, unknown> | undefined,
   prefix: string,
   out: Map<string, string>,
 ): void {
-  if (init.type !== "ObjectExpression") return;
-  for (const raw of (init.properties as Array<Record<string, unknown>> | undefined) ?? []) {
+  const inner = unwrapTypeAssertion(init);
+  if (inner?.type !== "ObjectExpression") return;
+  for (const raw of (inner.properties as Array<Record<string, unknown>> | undefined) ?? []) {
     if (raw.type !== "ObjectProperty" || raw.computed === true) continue;
     const key = raw.key as Record<string, unknown> | undefined;
     const name =
@@ -1247,9 +1524,23 @@ function collectDottedValueTypes(
     const value = raw.value as Record<string, unknown> | undefined;
     const text = staticValueTypeText(value);
     if (text) out.set(`${prefix}.${name}`, text);
-    if (value?.type === "ObjectExpression") collectDottedValueTypes(value, `${prefix}.${name}`, out);
+    collectDottedValueTypes(value, `${prefix}.${name}`, out);
   }
 }
+
+/**
+ * 逐成员静态化成类型文本的初始化式：对象 / 数组 / 模板的源码切片带非类型
+ * 语法（方法体、shorthand、`…${…}…`），类型断言包裹（`as const` / `as T` /
+ * `satisfies T` / `!`）按断言语义取——都走 {@link literalValueTypeText}。
+ */
+const STATIC_VALUE_INIT_TYPES: ReadonlySet<string> = new Set([
+  "ObjectExpression",
+  "ArrayExpression",
+  "TemplateLiteral",
+  "TSAsExpression",
+  "TSSatisfiesExpression",
+  "TSNonNullExpression",
+]);
 
 /**
  * 同文件顶层**值**声明 → 类型文本（`typeof X` 入口注解用）。
@@ -1261,6 +1552,18 @@ export function valueTypeTextsForSource(source: string): ReadonlyMap<string, str
   return sourceTypeTablesOf(source).valueTexts;
 }
 
+/** 进值类型表的初始化式：静态化的种类，加源码切片本身就是类型文本的字面量 / 函数 / 类。 */
+const VALUE_INIT_TYPES: ReadonlySet<string> = new Set([
+  ...STATIC_VALUE_INIT_TYPES,
+  "StringLiteral",
+  "NumericLiteral",
+  "BooleanLiteral",
+  "BigIntLiteral",
+  "ArrowFunctionExpression",
+  "FunctionExpression",
+  "ClassExpression",
+]);
+
 function collectValueTexts(body: Array<Record<string, unknown>>, source: string, out: Map<string, string>): void {
   for (const raw of body) {
     const stmt = declStmtOf(raw);
@@ -1270,31 +1573,15 @@ function collectValueTexts(body: Array<Record<string, unknown>>, source: string,
         const init = d.init as { start?: number; end?: number; type?: string } | undefined;
         if (id?.type !== "Identifier" || typeof id.name !== "string" || !init) continue;
         if (typeof init.start !== "number" || typeof init.end !== "number") continue;
-        const ok = new Set([
-          "ObjectExpression",
-          "ArrayExpression",
-          "StringLiteral",
-          "NumericLiteral",
-          "BooleanLiteral",
-          "BigIntLiteral",
-          "TemplateLiteral",
-          "ArrowFunctionExpression",
-          "FunctionExpression",
-          "ClassExpression",
-        ]);
-        if (!init.type || !ok.has(init.type)) continue;
-        // 对象 / 数组 / 模板的源码切片带非类型语法（方法体、shorthand、`…${…}…`）：
-        // 逐成员静态化成合法类型文本，静态化不了的成员不进文本。
-        const text =
-          init.type === "ObjectExpression" || init.type === "ArrayExpression" || init.type === "TemplateLiteral"
-            ? literalValueTypeText(init as AstNode, source)
-            : source.slice(init.start, init.end);
+        if (!init.type || !VALUE_INIT_TYPES.has(init.type)) continue;
+        const text = STATIC_VALUE_INIT_TYPES.has(init.type)
+          ? literalValueTypeText(init as AstNode, source)
+          : source.slice(init.start, init.end);
         if (text !== undefined) out.set(id.name, text);
         // BUG-500：`typeof cfg.port` 的 dotted path 也要进表；顶层整对象
         // 文本只覆盖 `typeof cfg`，成员路径会 miss ⇒ 入口回落 any。
-        if (init.type === "ObjectExpression") {
-          collectDottedValueTypes(init as Record<string, unknown>, id.name, out);
-        }
+        const value = unwrapTypeAssertion(init as Record<string, unknown>);
+        if (value?.type === "ObjectExpression") collectDottedValueTypes(value, id.name, out);
       }
     } else if (stmt.type === "FunctionDeclaration") {
       const id = stmt.id as { name?: string } | undefined;
@@ -1577,25 +1864,28 @@ export function sameFileAnnotationEnv(source: string, base?: AnnotationEnv): Ann
   return env;
 }
 
+type FnShape = Extract<Shape, { k: "fn" }>;
+
 /** 对象类型成员的单点模型：成员节点分类后的中间形态，由 `objectAbsOfMembers` 单点消费。 */
 type ObjectMember =
   | { kind: "property"; key: string; value: Abs; optional?: boolean; readonly?: boolean }
   | { kind: "method"; key: string; value: Abs; optional?: boolean }
   | { kind: "get" | "set"; key: string; value: Abs }
-  | { kind: "call"; value: Abs }
-  | { kind: "construct"; value: Abs }
+  | { kind: "call"; shape: FnShape }
+  | { kind: "construct"; shape: FnShape }
   | { kind: "index"; key: Abs; value: Abs };
 
 /**
  * {@link ObjectMember} 列表 → Abs。有调用 / 构造签名时发布 fn 形状（带
- * `slots`），否则发布开放 obj；访问器 getter 优先，仅 setter 时用参数域。
+ * `slots`，见 {@link callFnAbs} / {@link constructFnAbs}），否则经
+ * {@link assembleObjAbs} 发布开放 obj；访问器 getter 优先，仅 setter 时用参数域。
  */
 function objectAbsOfMembers(members: readonly ObjectMember[]): Abs {
   const slots: Record<string, { value: Abs; optional?: boolean; readonly?: boolean }> = emptySlots();
   const getterKeys = new Set<string>();
   let index: Extract<Shape, { k: "obj" }>["index"];
-  let call: Abs | undefined;
-  let construct: Abs | undefined;
+  let call: FnShape | undefined;
+  let construct: FnShape | undefined;
   for (const m of members) {
     switch (m.kind) {
       case "property":
@@ -1620,15 +1910,23 @@ function objectAbsOfMembers(members: readonly ObjectMember[]): Abs {
         index = { key: m.key, value: m.value };
         break;
       case "call":
-        call ??= m.value;
+        call ??= m.shape;
         break;
       case "construct":
-        construct ??= m.value;
+        construct ??= m.shape;
         break;
     }
   }
-  const sig = call ?? construct;
-  if (sig?.shape.k === "fn") {
+  if (construct === undefined) {
+    return call === undefined ? assembleObjAbs(slots, index) : callFnAbs(call, slots);
+  }
+  return constructFnAbs(construct, slots, call);
+}
+
+type ObjSlots = Extract<Shape, { k: "obj" }>["slots"];
+type ObjIndex = Extract<Shape, { k: "obj" }>["index"];
+
+/**
  * **无原型槽表**（Bug 490；与 `constraint.ts` 的 `shape()` / `projection.ts` 的
  * `projectObj` 同一惯例）：槽键来自用户写的成员名，普通对象上
  * `slots["__proto__"] = …` 命中 `Object.prototype.__proto__` 的**原型 setter**
@@ -1642,26 +1940,144 @@ function emptySlots(): ObjSlots {
 }
 
 /**
-    const s = sig.shape;
-    const paramTypes = s.paramTypes ?? [];
-    const returnType = s.returnType ?? absOf({ k: "any" });
-    const fnAbs = absFunction(
-      [...s.params],
-      { relation: { paramTypes, returnType } },
-      {
-        paramTypes,
-        returnType,
-        ...(Object.keys(slots).length > 0 ? { slots } : {}),
-        ctor: call === undefined && construct !== undefined,
-        conf: "path",
-      },
-    );
-    // 构造签名只保证 `new` 面；裸调用面的判据留给 call 路径（不在 fn 上
-    // 写 `facets.callable = false`：`$new` 的 fn 分支也走 `$call`，会把
-    // 合法 `new C(1)` 误判成裸调用）。
-    return fnAbs;
+ * 对象成员 → Abs 的**唯一收口**（类型字面量 / 接口 / 交叉合并共用）：对象面
+ * 恒为开放对象；声明了迭代协议方法（`[Symbol.iterator](): Iterator<T>` /
+ * `[Symbol.asyncIterator]()`）时再从方法返回类型推出元素域，作为随值携带的
+ * **元素域代表**（`facets.genElements`）——只声明元素域、不声明基数：for-of /
+ * spread / for-await 按单代表消费，不会把长度未知的序列折成定长。
+ */
+function assembleObjAbs(slots: ObjSlots, index: ObjIndex): Abs {
+  const out = absOf({ k: "obj", slots, ...(index ? { index } : {}), open: true });
+  const el = protocolElementOf(slots);
+  if (el !== undefined) out.facets = { ...(out.facets ?? {}), genElements: [el] };
+  return out;
+}
+
+/**
+ * 调用签名 → fn 形状（带静态成员槽）。`ctor: false`：`new C()` 对只有调用签名
+ * 的值定抛 TypeError（与原生一致）。
+ */
+function callFnAbs(shape: FnShape, slots: ObjSlots): Abs {
+  const paramTypes = shape.paramTypes ?? [];
+  const returnType = shape.returnType ?? absOf({ k: "any" });
+  return absFunction(
+    [...shape.params],
+    { relation: { paramTypes, returnType } },
+    {
+      paramTypes,
+      returnType,
+      ...(Object.keys(slots).length > 0 ? { slots } : {}),
+      ctor: false,
+      conf: "path",
+    },
+  );
+}
+
+/**
+ * 构造签名 → fn 形状：实例化按 `new.target` 分流——带 `new` 走构造签名的实例化；
+ * 不带 `new` 时有调用签名就走调用签名，没有就抛 TypeError（原生对只有
+ * [[Construct]] 的值裸调定抛）。此前构造签名与调用签名同形发布，`C(1)` 这类
+ * 确定抛的调用假绿，`new C(1)` 走 `$call` 回退。
+ *
+ * 没有调用签名时在 fn 上写 `facets.callable = false`：它是「无 `new` 的 [[Call]]
+ * 定抛」的权威承载位，`$call` 入口据此判类值调用；`$new` 的 apply 臂不经那道门。
+ */
+function constructFnAbs(construct: FnShape, slots: ObjSlots | undefined, call: FnShape | undefined): Abs {
+  const source = (sig: FnShape): Abs => {
+    const paramTypes = sig.paramTypes ?? [];
+    const returnType = sig.returnType ?? absOf({ k: "any" });
+    return absFunction([...sig.params], { relation: { paramTypes, returnType } }, { paramTypes, returnType });
+  };
+  const ctorSource = source(construct);
+  const callSource = call === undefined ? undefined : source(call);
+  // 发布的调用面：有调用签名用调用签名，否则用构造签名的形参表（`new C(…)` 的实参面）。
+  const paramTypes = (call ?? construct).paramTypes ?? [];
+  const returnType = (call ?? construct).returnType ?? absOf({ k: "any" });
+  const fn = absFunction(
+    [...(call ?? construct).params],
+    {
+      relation: { paramTypes, returnType },
+      apply: (args: Abs[]): Abs =>
+        instantiateReturn(isViaNew() || callSource === undefined ? ctorSource : callSource, args),
+    },
+    {
+      paramTypes,
+      returnType,
+      ...(slots && Object.keys(slots).length > 0 ? { slots } : {}),
+      ctor: true,
+      conf: "path",
+    },
+  );
+  if (call === undefined) fn.facets = { ...(fn.facets ?? {}), callable: false };
+  return fn;
+}
+
+/** `apply` 是否在 `$new` 的构造帧里（普通调用面已清空 new.target ⇒ undefined 字面量）。 */
+function isViaNew(): boolean {
+  const nt = $newTarget();
+  return !(nt.term?.op === "lit" && nt.term.value === undefined);
+}
+
+/**
+ * 迭代协议方法 → 元素域：`@@iterator()` / `@@asyncIterator()` 的返回类型是
+ * 迭代器面 ⇒ `next()` 结果的 `value`；同时声明两者（`AsyncIterableIterator`）取并。
+ * 不是迭代器面（没声明协议 / 返回类型映射不了）⇒ undefined——此时对象只是
+ * 「可能可迭代」，原生调用确实可能抛 TypeError，交给迭代消费守卫去记。
+ */
+function protocolElementOf(slots: ObjSlots): Abs | undefined {
+  const sync = iteratorYieldOf(fnReturnTypeOf(slots["@@iterator"]?.value));
+  const async = iteratorYieldOf(fnReturnTypeOf(slots["@@asyncIterator"]?.value));
+  if (sync === undefined) return async;
+  if (async === undefined) return sync;
+  return joinAbsList([sync, async]);
+}
+
+function fnReturnTypeOf(fn: Abs | undefined): Abs | undefined {
+  return fn?.shape.k === "fn" ? fn.shape.returnType : undefined;
+}
+
+/**
+ * 迭代器面 → 它产出的元素域：
+ * - 携带了元素域代表的迭代器（`Iterator<T>` 注解面：`facets.genElements`）；
+ * - 结构迭代器：`next()` 结果类型的 `value`。
+ */
+function iteratorYieldOf(it: Abs | undefined): Abs | undefined {
+  const s = it?.shape;
+  if (!s) return undefined;
+  if (s.k === "eff" && s.eff === "promise") return iteratorYieldOf(s.inner);
+  const carried = it.facets?.genElements;
+  if (carried && carried.length > 0) return joinAbsList(carried);
+  if (s.k !== "obj") return undefined;
+  return yieldValueOf(fnReturnTypeOf(s.slots.next?.value));
+}
+
+/** `next()` 结果类型 → 元素域：`{ value: T, done: boolean }` ⇒ T。 */
+function yieldValueOf(res: Abs | undefined): Abs | undefined {
+  const s = res?.shape;
+  if (!s) return undefined;
+  if (s.k === "eff" && s.eff === "promise") return yieldValueOf(s.inner);
+  if (s.k === "sum") {
+    // `IteratorResult<T, TReturn>` 一类的联合：`done: true` 的变体不产出元素。
+    const live = s.members.filter((m) => !isDoneVariant(m));
+    if (live.length === 0) return undefined;
+    const els: Abs[] = [];
+    for (const m of live) {
+      const el = yieldValueOf(m);
+      if (el === undefined) return undefined;
+      els.push(el);
+    }
+    return joinAbsList(els);
   }
-  return absOf({ k: "obj", slots, ...(index ? { index } : {}), open: true });
+  if (s.k !== "obj") return undefined;
+  const value = s.slots.value;
+  if (!value) return undefined;
+  // `value?: T`：缺省即 undefined。
+  return value.optional ? joinAbsList([value.value, nullishAbs(undefined)]) : value.value;
+}
+
+function isDoneVariant(res: Abs): boolean {
+  const done = res.shape.k === "obj" ? res.shape.slots.done?.value : undefined;
+  return done?.term?.op === "lit" && done.term.value === true;
 }
 
 /**
@@ -1736,14 +2152,13 @@ function indexedAccessAbsOf(base: Abs, idx: Abs): Abs | undefined {
 
 /** 对象成员的顺序合并（后者覆盖同名槽）：接口继承、交叉类型两层共用。 */
 function mergedObjAbsOf(shapes: readonly Extract<Shape, { k: "obj" }>[]): Abs {
-  const slots: Extract<Shape, { k: "obj" }>["slots"] = {};
-  let index: Extract<Shape, { k: "obj" }>["index"];
   const slots: ObjSlots = emptySlots();
+  let index: ObjIndex;
   for (const s of shapes) {
     Object.assign(slots, s.slots);
     if (s.index) index = s.index;
   }
-  return absOf({ k: "obj", slots, ...(index ? { index } : {}), open: true });
+  return assembleObjAbs(slots, index);
 }
 
 /**
@@ -1888,16 +2303,11 @@ function tsNodeFnBare(
   if (!ps) return undefined;
   const ret = tsNodeReturnOf(returnType, source, allowNullish);
   if (!ret) return undefined;
-  if (ctor) {
-    return absFunction(
-      ps.names,
-      { relation: { paramTypes: ps.types, returnType: ret } },
-      { paramTypes: ps.types, returnType: ret, ctor: true, conf: "path" },
-    );
-  }
-  return relationFn(ps.types, ret, {
-    params: ps.names.map((n, i) => (ps.optional[i] ? `${n}?` : n)),
-  });
+  // 构造类型（`new (x) => A`）只有 [[Construct]] 面。展示沿用构造签名的口径：
+  // 裸形参名（只发布类型位），可选 / rest 标记不进标签。
+  if (!ctor) return relationFn(ps.types, ret, { params: ps.names.map((n, i) => (ps.optional[i] ? `${n}?` : n)) });
+  const shape = relationFn(ps.types, ret, { params: ps.names }).shape;
+  return shape.k === "fn" ? constructFnAbs(shape, undefined, undefined) : undefined;
 }
 
 /**
@@ -1940,7 +2350,8 @@ function tsNodeMemberOf(
   if (member.type === "TSCallSignatureDeclaration" || member.type === "TSConstructSignatureDeclaration") {
     const ctor = member.type === "TSConstructSignatureDeclaration";
     const fn = tsNodeFn(member.params, member.returnType, member.typeParameters, source, allowNullish, ctor);
-    return fn ? { kind: ctor ? "construct" : "call", value: fn } : undefined;
+    const shape = fn?.shape;
+    return shape?.k === "fn" ? { kind: ctor ? "construct" : "call", shape } : undefined;
   }
   if (member.type === "TSMethodSignature") {
     const key = tsNodeKeyOf(member.key, member.computed);
@@ -1990,14 +2401,12 @@ function tsNodeObjectAbs(
   return objectAbsOfMembers(parsed);
 }
 
-/** 基接口成员在前、自有成员在后（同名槽自有覆盖）；非对象基跳过。 */
+/** 基接口成员在前、自有成员在后（同名槽自有覆盖）；非对象 / 不可映射的基跳过。 */
 function mergeBasesUnderOwn(own: Abs, bases: readonly Abs[]): Abs {
   const ownShape = own.shape;
-  if (ownShape.k === "fn") return own;
   if (ownShape.k !== "obj") return own;
-  const slots: Extract<Shape, { k: "obj" }>["slots"] = {};
-  let index: Extract<Shape, { k: "obj" }>["index"];
   const slots: ObjSlots = emptySlots();
+  let index: ObjIndex;
   for (const b of bases) {
     const bs = b.shape;
     if (bs.k !== "obj") continue;
@@ -2006,7 +2415,7 @@ function mergeBasesUnderOwn(own: Abs, bases: readonly Abs[]): Abs {
   }
   Object.assign(slots, ownShape.slots);
   if (ownShape.index) index = ownShape.index;
-  return absOf({ k: "obj", slots, ...(index ? { index } : {}), open: true });
+  return assembleObjAbs(slots, index);
 }
 
 /** 基接口成员在前、自有成员在后（同名槽自有覆盖）；非对象 / 不可映射的基跳过。 */
@@ -2015,7 +2424,6 @@ function tsNodeInterfaceAbs(
   source: string | undefined,
   allowNullish: boolean,
 ): Abs | undefined {
-  const env = activeAnnotationEnv;
   const bases: Abs[] = [];
   for (const h of node.extends ?? []) {
     const name =
@@ -2025,49 +2433,41 @@ function tsNodeInterfaceAbs(
     if (!name) continue;
     const args = tsNodeTypeArgsOf(h.typeArguments, source, allowNullish);
     if (args === null) continue;
-    const base = mapNamedTypeOf(
-      name,
-      env?.namedTypeNodes?.get(name),
-      args,
-      env?.namedTypes?.get(name),
-      source,
-      allowNullish,
-    );
+    // 基类型与 `TSTypeReference` 走同一条解析链：`interface NumSeq extends
+    // Iterable<number>` 的基是 lib 泛型，不是本模块的具名声明。
+    const base = mapTypeReferenceOf(name, args, source, allowNullish);
     if (base) bases.push(base);
   }
   return mergeBasesUnderOwn(tsNodeObjectAbs(node.body.body, source, allowNullish), bases);
 }
 
+/** 协议方法的注解面模型：每次调用产出元素域为 `el` 的抽象序列迭代器（长度不可知）。 */
+function seqIteratorMethod(el: Abs): Abs {
+  return absFunction(
+    [],
+    { body: noBody, apply: (): Abs => abstractSeqIteratorAbs(el) },
+    { ctor: false, paramTypes: [], returnType: abstractSeqIteratorAbs(el) },
+  );
+}
+
 /**
  * 迭代协议泛型（`Iterable<T>` / `Iterator<T>` / `AsyncIterable<T>` …）的域：
  * 名字 + **已映射**的元素域。名字不认识 ⇒ undefined（调用方继续试具名声明）。
+ * 可迭代面经 {@link assembleObjAbs} 携带元素域代表；迭代器面本身就是登记过
+ * 元素域的抽象序列迭代器。
  */
 function tsNodeIteratorGeneric(name: string, el: Abs): Abs | undefined {
-  const iteratorMethod = (): Abs =>
-    absFunction(
-      [],
-      { body: noBody, apply: (): Abs => abstractSeqIteratorAbs(el) },
-      { ctor: false, paramTypes: [], returnType: abstractSeqIteratorAbs(el) },
-    );
   switch (name) {
     case "Iterable":
     case "ReadonlyIterable":
-      return absOf({
-        k: "obj",
-        open: true,
-        slots: { "@@iterator": { value: iteratorMethod(), symbolKey: true } },
-      });
+      return assembleObjAbs({ "@@iterator": { value: seqIteratorMethod(el), symbolKey: true } }, undefined);
     case "Iterator":
     case "IterableIterator":
     case "AsyncIterator":
     case "AsyncIterableIterator":
       return abstractSeqIteratorAbs(el);
     case "AsyncIterable":
-      return absOf({
-        k: "obj",
-        open: true,
-        slots: { "@@asyncIterator": { value: iteratorMethod(), symbolKey: true } },
-      });
+      return assembleObjAbs({ "@@asyncIterator": { value: seqIteratorMethod(el), symbolKey: true } }, undefined);
     default:
       return undefined;
   }
@@ -2675,6 +3075,41 @@ function mapTsTypeNode(
 }
 
 /**
+ * 类型名引用 → Abs（`TSTypeReference` 与接口基类型共用的**唯一解析链**）。
+ *
+ * 顺序：类型参数 / 内建绑定 → 内建类型（都不接类型实参）→ 内建泛型（名字 +
+ * 已映射的实参）→ 数组 → 迭代协议泛型 → 具名声明（节点优先、文本兜底）→ TS
+ * lib 全局类型名表（{@link libGlobalTypeAbs}，末端兜底：与 DOM 类型同名的
+ * 导入类型必须先解析到自己的声明）。
+ *
+ * `args`：`undefined` = 没有实参；非空数组 = 已映射的实参（任一实参不可映射
+ * 时调用方已按「整条不映射」返回）。按裸名查 `builtinTypeAbs` 会丢掉全部
+ * 实参，带实参的引用不走它。
+ */
+function mapTypeReferenceOf(
+  name: string,
+  args: readonly Abs[] | undefined,
+  source: string | undefined,
+  allowNullish: boolean,
+): Abs | undefined {
+  const env = activeAnnotationEnv;
+  if (args === undefined) {
+    const bound = env?.typeParams?.get(name) ?? env?.builtins?.get(name) ?? builtinTypeAbs(name);
+    if (bound) return bound;
+  }
+  const [first] = args ?? [];
+  return (
+    builtinGenericAbsOf(name, args ?? []) ??
+    ((name === "Array" || name === "ReadonlyArray") && args?.length === 1
+      ? abs({ k: "arr", element: first! }, undefined, undefined, "exact")
+      : undefined) ??
+    tsNodeIteratorGeneric(name, first ?? absOf({ k: "any" })) ??
+    mapNamedTypeOf(name, env?.namedTypeNodes?.get(name), args, env?.namedTypes?.get(name), source, allowNullish) ??
+    libGlobalTypeAbs(name, args, source, allowNullish)
+  );
+}
+
+/**
  * 节点折叠：类型节点 → Abs（`TSType` 全种类 + 具名声明的**穷尽**分派）。
  *
  * - **明确不支持**的臂（条件 / infer / intrinsic）返回 undefined，不回落文本：
@@ -2697,25 +3132,9 @@ function foldTsTypeNode(
     case "TSTypeReference": {
       const name = tsNodeQualifiedName(node.typeName);
       if (!name) return undefined;
-      const env = activeAnnotationEnv;
       const args = tsNodeTypeArgsOf(node.typeArguments, source, allowNullish);
       if (args === null) return undefined;
-      // 顺序：类型参数 / 内建绑定 → 内建类型（都不接类型实参）。
-      if (args === undefined) {
-        const bound = env?.typeParams?.get(name) ?? env?.builtins?.get(name) ?? builtinTypeAbs(name);
-        if (bound) return bound;
-      }
-      const [first] = args ?? [];
-      // 内建泛型（名字 + 已映射的实参）→ 迭代协议泛型 → 具名声明（节点优先、文本兜底）。
-      // 按裸名查 `builtinTypeAbs` 会丢掉全部实参，带实参的引用不走它。
-      return (
-        builtinGenericAbsOf(name, args ?? []) ??
-        ((name === "Array" || name === "ReadonlyArray") && args?.length === 1
-          ? abs({ k: "arr", element: first! }, undefined, undefined, "exact")
-          : undefined) ??
-        tsNodeIteratorGeneric(name, first ?? absOf({ k: "any" })) ??
-        mapNamedTypeOf(name, env?.namedTypeNodes?.get(name), args, env?.namedTypes?.get(name), source, allowNullish)
-      );
+      return mapTypeReferenceOf(name, args, source, allowNullish);
     }
     case "TSUnionType": {
       const members = node.types.map((m) => mapTsTypeNode(m, source, allowNullish));
@@ -2775,9 +3194,10 @@ function foldTsTypeNode(
       // `typeof import("spec").T` 的被查询实体就是 inline import 类型。
       if (node.exprName.type === "TSImportType") return mapImportTypeOf(node.exprName, source, allowNullish);
       const name = tsNodeQualifiedName(node.exprName);
-      const text = name === undefined ? undefined : activeAnnotationEnv?.valueTypes?.get(name);
-      if (name === undefined || text === undefined) return undefined;
-      return mapNamedTypeOf(name, undefined, undefined, text, source, allowNullish);
+      if (name === undefined) return undefined;
+      // 顺序：本模块值声明（函数 / 类 / const / 导入绑定）→ 宿主全局值。
+      const text = activeAnnotationEnv?.valueTypes?.get(name);
+      return text === undefined ? libValueTypeAbs(name) : mapNamedTypeOf(name, undefined, undefined, text, source, allowNullish);
     }
     case "TSImportType":
       return mapImportTypeOf(node, source, allowNullish);

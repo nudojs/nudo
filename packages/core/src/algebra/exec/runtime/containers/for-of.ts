@@ -48,6 +48,7 @@ import {
 import { noteLoopTruncation } from "../../../call-budget.ts";
 import { markLiveContainer } from "./obj.ts";
 import { markDomainShared } from "../../../len-sharing.ts";
+import { genElementsOf } from "./elems.ts";
 import {
   DEFAULT_MAX_LOOP_ITERS,
   LOOP_TRUNCATION_LABEL,
@@ -346,8 +347,10 @@ function forOfUnrolled(
     ? // Bug 141：async generator（**生成器对象**，只有 @@asyncIterator 槽）——
       // 元素域走**元素侧表**，与同步 generator 同口径（此前落 asyncOnly 的
       // unknown 快路径 ⇒ for-await 元素域退 unknown，累加值精度回退）。
-      // 非生成器的仅异步可迭代对象元素域不可静态刻画 → 仍折 unknown。
-      (genDrainViewOf(iterable) ? elemsOf(iterable).map(awaitElem) : [unknown])
+      // 非生成器的仅异步可迭代对象：随值携带元素域代表（`AsyncIterable<T>`
+      // 注解面 / 声明了 `[Symbol.asyncIterator]()` 的协议面）⇒ 单代表；元素域
+      // 不可静态刻画的仍折 unknown。
+      (genDrainViewOf(iterable) ? elemsOf(iterable) : (genElementsOf(iterable) ?? [unknown])).map(awaitElem)
     : forAwait
       ? // Bug 34：for-await 消费生成器同样重放体内延迟异常（规范同步迭代器
         // 回退路径，元素逐项 await）

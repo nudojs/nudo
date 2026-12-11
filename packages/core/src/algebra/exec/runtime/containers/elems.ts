@@ -94,6 +94,26 @@ export function $yieldStarElems(a: Abs): { els: Abs[]; lengthKnown: boolean } {
 
 
 /**
+ * Abs 随值携带的**元素域代表**（`facets.genElements`）：长度未知的序列——
+ * 注解 `Map<K,V>` / `Set<T>` 的 obj 模型、迭代协议注解（`Iterable<T>` /
+ * `AsyncIterable<T>`、用户声明的协议面）、长度未知的序列迭代器。
+ *
+ * 只声明元素域、不声明基数：消费点把它当**单代表**（与抽象 arr 的
+ * `[element]` 同口径），不得折成定长序列，也不得先落用户迭代器协议（协议
+ * 采集会把「本轮走到 done」误当精确长度）。元素消费的三处（`elemsOf` /
+ * `iterableElementDomain` / for-await 的仅异步可迭代快路径）都读它。
+ *
+ * 生成器对象不在此列：它们的 `genElements` 只是 dts 投影源，元素消费走 drain
+ * 侧表（已耗尽 ⇒ 无元素），重放会违反「生成器只消费一次」。
+ */
+export function genElementsOf(a: Abs): Abs[] | undefined {
+  const f = a.facets;
+  if (!f?.genElements || f.genElements.length === 0) return undefined;
+  if (f.brand === "Generator" || f.brand === "AsyncGenerator") return undefined;
+  return f.genElements;
+}
+
+/**
  * TypedArray brand 的**精确**迭代元素序列：长度槽可判且内层索引槽齐备时
  * 逐槽取值（`[...new Uint8Array([1,2])]` → [1,2]）；任一位不可判 → undefined
  * （调用方退元素域单代表，不得折半精确元组）。
@@ -109,13 +129,12 @@ export function elemsOf(a: Abs): Abs[] {
   }
   // #175 残留：arr 元素域分发标记（len-sharing.ts——跨读不保证同值）
   if (a.shape.k === "arr") return [markDomainShared(a.shape.element)];
-  // BUG-401：注解 `Map<K,V>` / `Set<T>` 的 obj 模型携带集合身份 facet
-  // （方法面保留 obj，元素域由 genElements 承载）——长度不可知，不能先过
+  // BUG-401：长度未知的序列（注解 `Map<K,V>` / `Set<T>` 的 obj 模型、迭代协议
+  // 注解 `Iterable<T>` / 用户声明的协议面）携带元素域代表 facet——方法面保留
+  // obj，元素域由 genElements 承载；长度不可知，不能先过
   // `iterableExactElements`（它按协议故意返回 null）。
-  if (a.facets?.brand === "Map" || a.facets?.brand === "Set") {
-    const els = a.facets.genElements;
-    if (els && els.length > 0) return els;
-  }
+  const carried = genElementsOf(a);
+  if (carried) return carried;
   // 集合代表表（基数未知 / 元素可能碰撞）：表长不是真实条目数 ⇒ 同抽象
   // arr 臂只给单代表元素域（域共享），长度由消费点的 unbounded 出口承接。
   // 元素域取条目表的联合——brand 内层 `{}` 不承载元素。
