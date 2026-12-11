@@ -271,7 +271,7 @@ absToTSType(a: Abs): string
 generateDts(result: AnalysisResult): string
 ```
 
-根据分析结果生成 TypeScript 声明内容（`.d.ts`）。产出带真实参数名、推断返回类型和 JSDoc 注释的 `declare function` 签名。
+根据分析结果生成 TypeScript 声明内容（`.d.ts`）——**nudo 推断**通道。产出带真实参数名、推断返回类型和 JSDoc 注释的 `declare function` 签名。JavaScript 输入走的就是这条通道（CLI 的 `nudo export --format dts`）；TypeScript 输入（`.ts` / `.mts` / `.cts`）的声明文本来自 TypeScript 编译器的声明发射，nudo 只把 `@throws` 证据叠成 JSDoc（见 [`--dts-authority`](./cli-reference.md#nudo-export)）。
 
 ---
 
@@ -281,7 +281,7 @@ generateDts(result: AnalysisResult): string
 generateFunctionDtsLines(fn: FunctionAnalysis): string[]
 ```
 
-[`generateDts`](#generatedts) 的按函数切片——JSDoc 加一行 `export declare function`。CLI 的 `nudo export --format dts` 与 `generateDts` 共用本函数，两条路径的声明输出字节级一致。无用例的函数不产出（或仅 `combined` 已知时产出一行 rest-args 的 `(...args: unknown[])` 声明）；`noDeclaration` 函数（CJS `exports.X = fn`）不产出，只留在 check/test JSON 输出中。
+[`generateDts`](#generatedts) 的按函数切片——JSDoc 加一行 `export declare function`。在 nudo 推断通道上，CLI 的 `nudo export --format dts` 与 `generateDts` 共用本函数，两条路径的声明输出字节级一致；默认 `--dts-authority auto` 下的 TypeScript 输入不经过本函数，除非回落（原因会打印：`typescript` 解析不到、CommonJS 风格的输入、或 nudo 认不出的导出面）。无用例的函数不产出（或仅 `combined` 已知时产出一行 rest-args 的 `(...args: unknown[])` 声明）；`noDeclaration` 函数（CJS `exports.X = fn`）不产出，只留在 check/test JSON 输出中。
 
 ---
 
@@ -631,6 +631,7 @@ type SymbolTable = {
 | <a id="analysis_abi"></a>`ANALYSIS_ABI` | const | 带包版本：升级 @nudojs/* 后旧 CheckJson 不得继续命中。 | `const ANALYSIS_ABI` |
 | <a id="analysisconfig"></a>`analysisConfig` | fn | 归一化 `nudo.analysis`。默认 mode=exports（A1：无指令但有 export/侧车的文件 进 IDE 分析；`all` / `directives` 需显式配置）。 | `analysisConfig(config: NudoConfig \| null \| undefined): AnalysisConfig` |
 | <a id="analysisconfig"></a>`AnalysisConfig` | type | — | `AnalysisConfig = { include: string[]; exclude: string[]; mode: AnalysisMode; diagnostics: DiagnosticsLevel; callSiteBudget: number; evalM...` |
+| <a id="analysiserrorcountof"></a>`analysisErrorCountOf` | fn | 分析诊断里的 error 级条目数——`nudo test` 信封 `summary.errors` 与胜负判定的 同一来源（BUG-014：error 级分析诊断必须挡 exit，与 check / health 同口径）。 | `analysisErrorCountOf(result: AnalysisResult): number` |
 | <a id="analysisfilecachekey"></a>`analysisFileCacheKey` | fn | — | `analysisFileCacheKey( filePath: string, source: string, activeCases?: Map<string, number>, externalCallRecords?: CallRecord[], analysisCfg?: { mode: string; evalMissingSlot: string; callSiteBudget: number; diagnostics: string; maxForks?: number; }, loadModule?: AnalyzeLoadModule, projectEnvNames?: string[], autoBind?: boolean, caseMode: DirectiveCaseMode = "all", alsoSynthesizeCases?: AlsoSynthesizeCases, )` |
 | <a id="analysismode"></a>`AnalysisMode` | type | — | `AnalysisMode = "directives" \| "exports" \| "all"` |
 | <a id="analysisresult"></a>`AnalysisResult` | type | — | `AnalysisResult = { functions: FunctionAnalysis[]; diagnostics: Diagnostic[]; bindings: Map<string, BindingInfo>; nodeAbsMap: Map<Node, Ab...` |
@@ -639,6 +640,7 @@ type SymbolTable = {
 | <a id="analyzefile"></a>`analyzeFile` | fn | 整文件分析。同 (path, source, cases, external) 命中 memo → O(1)。 | `analyzeFile( filePath: string, source: string, activeCases?: Map<string, number>, externalCallRecords?: CallRecord[], loadModule?: AnalyzeLoadModule, caseMode: DirectiveCaseMode = "all", alsoSynthesizeCases?: AlsoSynthesizeCases, ): AnalysisResult` |
 | <a id="analyzefileasync"></a>`analyzeFileAsync` | fn | Async entry to analyzeFile: preloads path-based env files (`/// @nudo:env ./nudo-harvest-node.ts`) via dynamic import — impossible synchronously in ESM — then runs the sync analysis, which picks the preloaded factories up from the env-loader cache. | `analyzeFileAsync( filePath: string, source: string, activeCases?: Map<string, number>, externalCallRecords?: CallRecord[], loadModule?: AnalyzeLoadModule, caseMode: DirectiveCaseMode = "all", alsoSynthesizeCases?: AlsoSynthesizeCases, ): Promise<AnalysisResult>` |
 | <a id="analyzefileasyncwithevalfailures"></a>`analyzeFileAsyncWithEvalFailures` | fn | &#123;@link analyzeFileAsync&#125; 的观测面版本（1145）：env 预载 + 同步分析 + **按文件**的引擎内部回落观测。 | `analyzeFileAsyncWithEvalFailures( filePath: string, source: string, activeCases?: Map<string, number>, externalCallRecords?: CallRecord[], loadModule?: AnalyzeLoadModule, caseMode: DirectiveCaseMode = "all", alsoSynthesizeCases?: AlsoSynthesizeCases, ): Promise<{ analysis: AnalysisResult; evalFailures: FileEvalFailure[] }>` |
+| <a id="analyzefilefortest"></a>`analyzeFileForTest` | fn | `nudo test` 的分析入口——CLI `nudo test` 与 agent `nudo/test` 的**同一条** 分析路径（信封里的 `diagnostics` / `summary.errors` / `ok` 从这里同源）。 | `analyzeFileForTest( filePath: string, source: string, opts: { from?: CallRecord[]; loadModule?: AnalyzeLoadModule; alsoSynthesizeCases?: AlsoSynthesizeCases; } = {}, ): Promise<AnalysisResult>` |
 | <a id="analyzefilewithevalfailures"></a>`analyzeFileWithEvalFailures` | fn | 分析一个文件 + 观测**该文件**的引擎内部回落（1145 观测面）。 | `analyzeFileWithEvalFailures( filePath: string, source: string, activeCases?: Map<string, number>, externalCallRecords?: CallRecord[], loadModule?: AnalyzeLoadModule, caseMode: DirectiveCaseMode = "all", alsoSynthesizeCases?: AlsoSynthesizeCases, )` |
 | <a id="annotationenvforfile"></a>`annotationEnvForFile` | fn | service 侧**文件级注解环境工厂**（入口注解解析的唯一拼装点）。 | `annotationEnvForFile( source: string, filePath?: string, fnName?: string, ): AnnotationEnv` |
 | <a id="anondefaultlocalname"></a>`anonDefaultLocalName` | fn | 匿名默认导出在**产物**里的本地名：`_default`，已被产物模块作用域里的别的 声明占用（`taken`）时加 `_1` / `_2` … 后缀（tsc 同一约定）。 | `anonDefaultLocalName(taken: ReadonlySet<string>): string` |
@@ -659,14 +661,19 @@ type SymbolTable = {
 | <a id="callsiterecords"></a>`CallsiteRecords` | type | 采集结果：记录 + 路径错误（两者必须分开呈现）。 | `CallsiteRecords = { records: CallRecord[]; errors: Array<{ path: string; message: string }>; }` |
 | <a id="caseexpectedsatisfied"></a>`caseExpectedSatisfied` | fn | 实际值是否满足期望（结构面 leqAbs + 对象槽字面量严格面 + 值面谓词）。 | `caseExpectedSatisfied(actual: Abs, expected: Abs): boolean` |
 | <a id="casehint"></a>`CaseHint` | type | — | `CaseHint = { line: number; label: string; ok: boolean; }` |
-| <a id="casejson"></a>`CaseJson` | type | — | `CaseJson = { version: 1; file: string; summary: { functions: number; externalFunctions: number; cases: number; diagnostics: number; }; fu...` |
+| <a id="casejson"></a>`CaseJson` | type | — | `CaseJson = { version: 1; file: string; summary: { functions: number; externalFunctions: number; cases: number; diagnostics: number; error...` |
 | <a id="casejsoncase"></a>`CaseJsonCase` | type | — | `CaseJsonCase = { name: string; args: string[]; result: string; throws: string \| null; source: string \| null; aggregatedFrom?: number; arg...` |
+| <a id="casejsonenvelope"></a>`CaseJsonEnvelope` | type | 带胜负判定的 CaseJson 信封（`nudo test --json` 的完整形状）。 | `CaseJsonEnvelope = CaseJson & { ok: boolean }` |
+| <a id="casejsonfailureenvelope"></a>`caseJsonFailureEnvelope` | fn | `nudo test --json` 的**失败信封**（路径 / 用法 / 语法错共用一条）：与既有 「路径错误」信封逐字同构（version / ok / file / summary / functions / diagnostics / assertions / pathErrors）⇒ `--json` 下绝不出现「空 stdout + 非零 exit」，且带 `ok:false` 与 `summary.errors`（Bug 108）。 | `caseJsonFailureEnvelope( file: string, failures: readonly CaseJsonPathError[], targetErrors?: readonly CaseJsonPathError[], ): CaseJsonEnvelope` |
 | <a id="casejsonfunction"></a>`CaseJsonFunction` | type | — | `CaseJsonFunction = { name: string; loc: SourceLocation; entryOnly: boolean; noDeclaration?: boolean; cases: CaseJsonCase[]; combined?: st...` |
+| <a id="casejsonpatherror"></a>`CaseJsonPathError` | type | 信封里的路径错误条目（`pathErrors[]` / `targetErrors[]` 的元素形状）。 | `CaseJsonPathError = { path: string; code: string; message: string; suggestion: string; }` |
 | <a id="caseresult"></a>`CaseResult` | type | — | `CaseResult = { name: string; argAbs: Abs[]; abs: Abs; throwsAbs: Abs; throwLoc?: SourceLocation; source?: "directive" \| "callsite"; expec...` |
 | <a id="casetestoutcome"></a>`CaseTestOutcome` | type | — | `CaseTestOutcome = { fn: string; caseName: string; ok: boolean; unchecked: boolean; uncheckedReason?: "no-expectation" \| "inference-failed...` |
 | <a id="checkcachekey"></a>`checkCacheKey` | fn | check 报告键：abi + 相对路径 + 源码 sha + autoBind + **侧车 sha** + **@nudo:import / 传递契约依赖内容 sha**（依赖变更必须 miss）。 | `checkCacheKey( filePath: string, source: string, opts: { autoBind: boolean; projectDir?: string; sidecarContent?: string \| null; depContents?: Array<{ path: string; content: string \| null }>; projectEnvNames?: string[]; analysisCfg?: { mode?: string; evalMissingSlot?: string; callSiteBudget?: number; entryThrows?: string; ignoreThrows?: string; maxForks?: number; }; }, ): string` |
 | <a id="checkconfig"></a>`checkConfig` | fn | package.json#nudo 键 → 执法选项 | `checkConfig(config: NudoConfig \| null \| undefined): CheckConfig` |
 | <a id="checkconfig"></a>`CheckConfig` | type | — | `CheckConfig = { entryThrows: "error" \| "warning" \| "off"; ignoreThrows: string[]; }` |
+| <a id="checkgateresult"></a>`CheckGateResult` | type | &#123;@link checkSourceWithEvalGate&#125; 的返回形状。 | `CheckGateResult = { report: CheckReport; evalFailures: EvalFallback[]; lines: string[]; }` |
+| <a id="checksourcewithevalgate"></a>`checkSourceWithEvalGate` | fn | `checkSource` 的 fail-closed 入口：**所有宿主**（LSP 编辑器诊断 / agent `nudo/check` / vite 插件 / CLI）的 `checkSource` 调用都应走它——模块装载 失败（含只有求值才暴露的 TDZ / 未定义全局等）自动折成 error 级诊断， 不再依赖某个调用点「恰好先装过 collector」。 | `checkSourceWithEvalGate( filePath: string, source: string, phi: Phi = pTrue, opts: CheckOptions = {}, ): CheckGateResult` |
 | <a id="checksupplementoptions"></a>`CheckSupplementOptions` | type | 补充诊断通道的采集选项。 | `CheckSupplementOptions = { modules?: Record<string, unknown>; loadModule?: LoadModule; }` |
 | <a id="classmemberentrypartsof"></a>`classMemberEntryPartsOf` | fn | 类成员入口名 `Class.member` 的拆解（`Class.method` 入口在 check / dts / 契约 / guard / zod / standard 各面都按 `<owner>.<member>` 登记）。`member` 允许 well-known symbol 槽键（`Bag.@@iterator`）：core 入口表把 `[Symbol.iterator]()` 类方法定名为引擎槽键投影 `@@X`。 | `classMemberEntryPartsOf( name: string, )` |
 | <a id="clearabsmodulecache"></a>`clearAbsModuleCache` | fn | — | `clearAbsModuleCache(): void` |
@@ -685,6 +692,7 @@ type SymbolTable = {
 | <a id="collectenvmodules"></a>`collectEnvModules` | fn | Bug 282：env 模块是 **CJS 互操作**模块——Node 的 `node:fs` 的默认导出就是 模块对象本身（具名导出挂在它上面）⇒ ESM **默认导入** （`import fs from "node:fs"`）必须绑到**命名空间**。 | `collectEnvModules(envNames: string[]): Record<string, AbsModuleExports>` |
 | <a id="collectenvnames"></a>`collectEnvNames` | fn | — | `collectEnvNames(filePath: string, source: string, includeProject: boolean): string[]` |
 | <a id="collectevaldiagnostics"></a>`collectEvalDiagnostics` | fn | 静态收集 求值引擎诊断。 | `collectEvalDiagnostics( source: string, extraKnown?: Iterable<string>, filename?: string, ): EvalDiagnostics` |
+| <a id="collectevalgatefailures"></a>`collectEvalGateFailures` | fn | 在一段**同步**求值窗口内观测闸门失败：装 collector → 跑 `run` → 还原。 | `collectEvalGateFailures<T>(run: () => T)` |
 | <a id="collectevalreplacements"></a>`collectEvalReplacements` | fn | 收集 @nudo:replace + @nudo:as → transpile 注入表。 | `collectEvalReplacements( source: string, opts?: { diags?: DirectiveDiag[] }, ): EvalReplacements` |
 | <a id="collectloaddepcontents"></a>`collectLoadDepContents` | fn | — | `collectLoadDepContents( filePath: string, source: string, loadModule: (spec: string, fromFile: string) => string \| undefined, )` |
 | <a id="collectmissingexportissues"></a>`collectMissingExportIssues` | fn | named import / re-export 缺名 → missing-export issue。 | `collectMissingExportIssues( source: string, modules: Record<string, AbsModuleExports>, fromFile: string, ast?: (filename?: string) => File, ): AbsModuleLoadIssue[]` |
@@ -779,8 +787,11 @@ type SymbolTable = {
 | <a id="extractnudoimportspecs"></a>`extractNudoImportSpecs` | fn | 从源码提取 `@nudo:import` / `@nudo:import * as` 的 specifier | `extractNudoImportSpecs(source: string): string[]` |
 | <a id="fileevalfailure"></a>`FileEvalFailure` | type | 闸门**无法裁决该文件**的引擎回落的**按文件**观测结果。 | `FileEvalFailure = { file: string; reason: string; message: string; }` |
 | <a id="filterdiagnosticsbylevel"></a>`filterDiagnosticsByLevel` | fn | 按 analysis.diagnostics 档过滤 evaluator/check **显示路径**诊断。 | `filterDiagnosticsByLevel<T extends { severity: string; code?: string }>( diags: T[], level: DiagnosticsLevel, ): T[]` |
+| <a id="finalizecasejson"></a>`finalizeCaseJson` | fn | 给 case 报告本体补齐 `nudo test --json` 信封的其余字段——**CLI `nudo test --json` 与 agent `nudo/test` 的同一个构造器**： `assertions`（断言汇总）→ `pathErrors[]`（仅有错误时出现）→ `ok` → `summary.errors`（error 级分析诊断条数；成功 / 失败两面同形）。 | `finalizeCaseJson( json: CaseJson, report: TestReport, pathErrors: readonly CaseJsonPathError[], analysisErrors: number, ): CaseJsonEnvelope` |
 | <a id="findowningpackage"></a>`findOwningPackage` | fn | Nearest package.json walking up from the file's directory. | `findOwningPackage( fromFile: string, )` |
 | <a id="findprojectconfig"></a>`findProjectConfig` | fn | — | `findProjectConfig( startDir: string, )` |
+| <a id="foldevalgatefailures"></a>`foldEvalGateFailures` | fn | 闸门失败 → 诊断 + 人类面行（两个通道分开发诊断；**标签 ≠ 可见性**）： - `internal`（引擎 / 宿主边界违约）⇒ `nudo:internal` + 「报引擎 bug」文案； - 装载期逃逸的用户代码异常（`gateFatal === true`）⇒ `nudo:module-throw` + 指向**用户代码**的文案（不得让用户去报引擎 bug），同样 fail-closed。 | `foldEvalGateFailures( filePath: string, failures: readonly EvalFallback[], )` |
+| <a id="formatassertionsblock"></a>`formatAssertionsBlock` | fn | `assertions` 段（汇总行 + 逐条结局）——CLI `nudo test` 报告与 agent `nudo/test` 文本面的**同一段**文本（`✗ 0 passed · 2 failed · 0 unchecked` 这一行是两面共同的胜负判读行）。 | `formatAssertionsBlock(r: TestReport): string[]` |
 | <a id="formatcontractsurfaceline"></a>`formatContractSurfaceLine` | fn | 单条 contract 打印行（CLI runContract 与 LSP agent 面共用） | `formatContractSurfaceLine(e: ContractSurfaceEntry): string` |
 | <a id="formatderivedsection"></a>`formatDerivedSection` | fn | 组装生成段（组合式 + import + prelude）。 | `formatDerivedSection( row: DerivedExport, opts: { rootSidecarDir: string; targetSidecarDir: string; takenNames?: Iterable<string>; }, )` |
 | <a id="formatdraftmodule"></a>`formatDraftModule` | fn | 草稿模块文本（人读 + 可复制到 *.nudo.js / *.nudo.ts） | `formatDraftModule( filePath: string, entries: ContractDraftEntry[], sidecarPath?: string, throwsHints?: readonly string[], ): string` |
@@ -789,6 +800,7 @@ type SymbolTable = {
 | <a id="formatexpected"></a>`formatExpected` | fn | 期望值的可读文本（带谓词）：`number (> 0)` / `{ n: number (> 0) }`。 | `formatExpected(expected: Abs): string` |
 | <a id="formatpatherrortext"></a>`formatPathErrorText` | fn | 路径错误的**非 JSON 面**文案（CLI 的 usage error 面同口径）： 一行原因 + 一行 `fix:` 提示。 | `formatPathErrorText(errors: PathError[]): string` |
 | <a id="formattestreport"></a>`formatTestReport` | fn | — | `formatTestReport(r: TestReport): string` |
+| <a id="formatwhatifresult"></a>`formatWhatIfResult` | fn | what-if 的完整回答文本：`Type of "<target>": <type>` + 绑定回显行 （`Bindings applied: …` / `Bindings not applied (…): …`）。CLI 与 agent 两面逐字同源。 | `formatWhatIfResult( target: string, result: AnalysisResult, applied: readonly string[], unapplied: readonly string[], ): string` |
 | <a id="functionanalysis"></a>`FunctionAnalysis` | type | — | `FunctionAnalysis = { name: string; loc: SourceLocation; paramNames: string[]; formals?: FormalParam[]; declaredReturnType?: string; decla...` |
 | <a id="generatedts"></a>`generateDts` | fn | — | `generateDts(result: AnalysisResult): string` |
 | <a id="generatefunctiondtslines"></a>`generateFunctionDtsLines` | fn | — | `generateFunctionDtsLines( fn: FunctionAnalysis, contract?: DtsContractFace, ): string[]` |
@@ -810,6 +822,7 @@ type SymbolTable = {
 | <a id="insertgeneratedcasedirectives"></a>`insertGeneratedCaseDirectives` | fn | 把 analysis 中的合成 case（source === "callsite"）固化为源码指令： 1. | `insertGeneratedCaseDirectives( source: string, analysis: AnalysisResult, opts: InsertCaseOptions = {}, ): EmitResult` |
 | <a id="isdeclaredreturnpublished"></a>`isDeclaredReturnPublished` | fn | 返回注解是否**按声明发布**（非类型谓词、引用的类型名在产物里全部可解析、 没有缺必填类型实参的裸泛型引用）。 | `isDeclaredReturnPublished( fn: FunctionAnalysis, ctx?: DtsProjectionCtx, ): boolean` |
 | <a id="isenvtemplatepath"></a>`isEnvTemplatePath` | fn | watch 门禁：env 模板变更必须可被接收（即便扩展名不进 isNudoTargetPath） | `isEnvTemplatePath(path: string): boolean` |
+| <a id="isgatefatalevalfallback"></a>`isGateFatalEvalFallback` | fn | 一条回落是否让闸门**无法裁决该文件**（必须 fail-closed）。 | `isGateFatalEvalFallback(f: EvalFallback): boolean` |
 | <a id="isnudotargetpath"></a>`isNudoTargetPath` | fn | nudo 推断目标文件判定（纯扩展名规则，路径无需存在）。 | `isNudoTargetPath(path: string): boolean` |
 | <a id="isprojectconfigpath"></a>`isProjectConfigPath` | fn | — | `isProjectConfigPath(path: string): boolean` |
 | <a id="isruntimeglobalctorname"></a>`isRuntimeGlobalCtorName` | fn | brand 名能否用 `z.instanceof(<name>)` 表达（须是运行时全局构造器名）。 | `isRuntimeGlobalCtorName(name: string): boolean` |
@@ -834,6 +847,7 @@ type SymbolTable = {
 | <a id="moduleexports"></a>`ModuleExports` | type | — | `ModuleExports = { path: string; named: Map<string, string>; defaultExport?: string; source: string; poly: Map<string, PolyFn>; }` |
 | <a id="modulegraphcache"></a>`ModuleGraphCache` | type | mtime 边缓存：key 为文件路径，edges 为已抽取的相对 import 边（与 buildModuleGraph 返回语义一致）。 | `ModuleGraphCache = Map<string, { mtimeMs: number; size: number; edges: string[] }>` |
 | <a id="modulereaderror"></a>`ModuleReadError` | fn | 路径 stat 或文件读失败（EACCES / EMFILE / ESTALE / EIO …）。 | `ModuleReadError extends Error { readonly code: string; readonly path: string; constructor(path: string, cause: unknown) { const code = (c...` |
+| <a id="moduleresolvecandidates"></a>`moduleResolveCandidates` | fn | 统一候选表：spec + 引用方文件 → 依次尝试的路径。 | `moduleResolveCandidates( spec: string, fromFile: string, mode?: ModuleLoadMode, ): string[]` |
 | <a id="normalizerealpath"></a>`normalizeRealPath` | fn | — | `normalizeRealPath(p: string): string` |
 | <a id="normposixpath"></a>`normPosixPath` | fn | posix 化（`\` → `/`）——等值比较前先统一分隔符 | `normPosixPath(p: string): string` |
 | <a id="noteenvpathdeps"></a>`noteEnvPathDeps` | fn | 源码里的 path-based load specs 解析为绝对路径后登记反向边 | `noteEnvPathDeps(sourcePath: string, source: string): void` |

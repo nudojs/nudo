@@ -83,6 +83,8 @@ Constraint gate on **Abs** (type-as-computation). Same contract as CLI `nudo che
 
 Whole-file case report — same data as CLI `nudo test --json`. Prefer CLI `nudo check` / `nudo test` for CI; this tool name is legacy and maps to the test/check observation faces.
 
+`ok` / `summary.errors` come from the same envelope constructor as the CLI. A failing case or an error-level diagnostic (a module that fails to evaluate included) makes the result `isError: true`; the text form then carries the CLI's assertion line (`✗ 0 passed · 2 failed · 0 unchecked`).
+
 **Arguments:**
 
 | Name | Type | Description |

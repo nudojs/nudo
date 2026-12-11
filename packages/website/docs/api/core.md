@@ -285,7 +285,7 @@ Product-face inventory from `packages/core/PUBLIC_API.md` §2, grouped by subsec
 | <a id="number"></a>`number` | fn | `@nudo:contract` builder grammar (structural conjunction: shape∧shape / array∧array / union∧union / fn∧fn — ABS-11) | `number(): ConstraintBuilder` |
 | <a id="numlit"></a>`numLit` | fn | literal Abs; `litValue` → `LitValueResult` tagged (`&#123;ok:true,value&#125;\ | `numLit(value: number): Abs` |
 | <a id="obj"></a>`obj` | fn | term / shape builders | `obj( slots: Record<string, { value: Abs; optional?: boolean }>, ): Abs` |
-| <a id="objshape"></a>`ObjShape` | type | Abs = shape × term × pred × conf; `LiteralValue` 含 bigint | `ObjShape = { k: "obj"; slots: Record<string, Slot>; index?: { key: Abs; value: Abs }; open?: boolean; }` |
+| <a id="objshape"></a>`ObjShape` | type | Abs = shape × term × pred × conf; `LiteralValue` 含 bigint | `ObjShape = { k: "obj"; slots: Record<string, Slot>; index?: { key: Abs; value: Abs; fromWrite?: boolean }; open?: boolean; }` |
 | <a id="parseenvpayload"></a>`parseEnvPayload` | fn | single-source `@nudo:` directive grammar (see `docs/design/directive-scope.md`) | `parseEnvPayload(payload: string): string[]` |
 | <a id="parsemockmodulepayload"></a>`parseMockModulePayload` | fn | single-source `@nudo:` directive grammar (see `docs/design/directive-scope.md`) | `parseMockModulePayload(payload: string): MockModuleRecord \| undefined` |
 | <a id="parsenudoimportpayload"></a>`parseNudoImportPayload` | fn | single-source `@nudo:` directive grammar (see `docs/design/directive-scope.md`) | `parseNudoImportPayload( payload: string, ): NudoImportRecord` |
@@ -634,7 +634,7 @@ Product-face inventory from `packages/core/PUBLIC_API.md` §2, grouped by subsec
 | <a id="object_proto_method_names"></a>`OBJECT_PROTO_METHOD_NAMES` | const | — | `const OBJECT_PROTO_METHOD_NAMES` |
 | <a id="objectprotobrand"></a>`objectProtoBrand` | fn | Object.prototype 单例（$get(Object, "prototype") 与 host Object.prototype 共用）。 | `objectProtoBrand(): Abs` |
 | <a id="objectprotomethodabs"></a>`objectProtoMethodAbs` | fn | Object.prototype.X 一等函数（bindThis：call/apply 把 receiver 注入首参） | `objectProtoMethodAbs(name: string): Abs` |
-| <a id="objof"></a>`objOf` | fn | — | `objOf( slots: Record<string, Slot>, opts?: { index?: { key: Abs; value: Abs }; open?: boolean }, ): Abs` |
+| <a id="objof"></a>`objOf` | fn | — | `objOf( slots: Record<string, Slot>, opts?: { index?: { key: Abs; value: Abs; fromWrite?: boolean }; open?: boolean }, ): Abs` |
 | <a id="omit"></a>`omit` | fn | omit(c, keys)：shape 去字段；非 shape throw（lazy 包装先解一层）。 | `omit( c: NudoConstraint \| ConstraintBuilder, keys: string[], ): ConstraintBuilder` |
 | <a id="or"></a>`or` | fn | — | `or(...preds: Pred[]): Pred` |
 | <a id="partial"></a>`partial` | fn | partial(c)：shape 全字段变可选；非 shape throw（lazy 包装先解一层）。 | `partial(c: NudoConstraint \| ConstraintBuilder): ConstraintBuilder` |
@@ -660,7 +660,7 @@ Product-face inventory from `packages/core/PUBLIC_API.md` §2, grouped by subsec
 | <a id="purefnnameof"></a>`pureFnNameOf` | fn | 读纯函数标记（Abs impl 或对象属性 `_memoize`） | `pureFnNameOf(fn: unknown): string \| undefined` |
 | <a id="pushcollectionarm"></a>`pushCollectionArm` | fn | — | `pushCollectionArm(): void` |
 | <a id="pushloopexit"></a>`pushLoopExit` | fn | — | `pushLoopExit(v: Abs): void` |
-| <a id="pushthrowexit"></a>`pushThrowExit` | fn | — | `pushThrowExit(v: Abs): void` |
+| <a id="pushthrowexit"></a>`pushThrowExit` | fn | throw 出口是「这个作用域可能抛出的值的**集合**」——同一载荷在合并时本来就去重 （makeSum 按结构键）。逐轮循环里对同一 nullish 联合成员的写 / 调用每轮都推一个 TypeError（`@changesets/cli` 的 `git-tag.mjs` 冷分析 35 s：延展到 1024 轮 ⇒ 数千个相同载荷，函数边界 `joinThrowExits` 逐个 pairwise `joinAbs`，80% 在去重键 计算）⇒ 入栈前在**当前 try 窗口**内判重。 | `pushThrowExit(v: Abs): void` |
 | <a id="queuepromisemicro"></a>`queuePromiseMicro` | fn | — | `queuePromiseMicro(task: () => void): void` |
 | <a id="refinediag"></a>`RefineDiag` | type | refine 侧车加载诊断（severity 由消费方按 code 定档，形状对齐 Issue 子集） | `RefineDiag = { code: string; message: string; file?: string; line?: number; column?: number; }` |
 | <a id="refinediagcount"></a>`refineDiagCount` | fn | 当前诊断累计序号（since 锚） | `refineDiagCount(): number` |
