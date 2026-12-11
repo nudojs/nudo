@@ -2,7 +2,17 @@
  * Promise 构造 / then 链 / 静态方法 + micro 队列
  */
 import type { Abs } from "../abs.ts";
-import { abs, litValue, numLit, strLit, boolLit, bigintLit, unknown, never } from "../abs.ts";
+import {
+  abs,
+  litValue,
+  numLit,
+  strLit,
+  boolLit,
+  bigintLit,
+  unknown,
+  never,
+  withProvenance,
+} from "../abs.ts";
 import { joinAbs, objOf, getSlot, type ObjShape } from "../objects.ts";
 import { isMapAbs, isSetAbs } from "../collections.ts";
 import { applyCallbackValue, undefAbs, asAbs, instantiateReturn } from "../hof.ts";
@@ -1807,7 +1817,18 @@ function joinOf(values: Abs[]): Abs {
  * - 非 promise 元素 / 状态未知 → 两臂并集（非 promise 元素是既有钉测试
  *   eval-namespace-statics-wave11 钉住的「status 两态并集 + value/reason
  *   双槽」口径；状态未知时两臂都可能）
+ *
+ * allSettled 的 `status` 判别字面量是**内建契约的类型级事实**（TS lib 的
+ * `PromiseSettledResult` 声明 `status: "fulfilled"` / `"rejected"`），不是一次
+ * 运行时观测 ⇒ 打 `declared` 来源：产物面的返回位 widen 只拓宽观测（fresh）
+ * 字面量，声明 / 断言来源保真。否则 `status` 被拓宽成 `string`，消费方按
+ * `status` 判别收窄失效（`r.value` TS2339 假红）——与 check 面、tsc 都矛盾。
  */
+function settledStatus(...states: ("fulfilled" | "rejected")[]): Abs {
+  const [first, ...rest] = states.map((s) => withProvenance(strLit(s), "declared"));
+  return withProvenance(rest.reduce((x, y) => joinAbs(x, y), first!), "declared");
+}
+
 function settledEntry(el: Abs): Abs {
   const s = elementSettle(el);
   if (isPromiseEff(el)) {
@@ -1815,7 +1836,7 @@ function settledEntry(el: Abs): Abs {
       {
         k: "obj",
         slots: {
-          status: { value: strLit("fulfilled") },
+          status: { value: settledStatus("fulfilled") },
           value: { value: s.value },
         },
       },
@@ -1827,7 +1848,7 @@ function settledEntry(el: Abs): Abs {
       {
         k: "obj",
         slots: {
-          status: { value: strLit("rejected") },
+          status: { value: settledStatus("rejected") },
           reason: { value: s.reason ?? unknown },
         },
       },
@@ -1843,7 +1864,7 @@ function settledEntry(el: Abs): Abs {
     {
       k: "obj",
       slots: {
-        status: { value: joinAbs(strLit("fulfilled"), strLit("rejected")) },
+        status: { value: settledStatus("fulfilled", "rejected") },
         value: { value: s.value },
       },
     },
@@ -1855,7 +1876,7 @@ function settledEntry(el: Abs): Abs {
     {
       k: "obj",
       slots: {
-        status: { value: strLit("rejected") },
+        status: { value: settledStatus("rejected") },
         reason: { value: unknown },
       },
     },

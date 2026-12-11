@@ -553,7 +553,10 @@ nonGeneric();
     expect(dts).toContain("export declare function makeG(): { v: number };");
     expect(dts).not.toContain("makeG(): G;");
     expect(dts).toContain("export declare function makeA(): { v: number };");
-    expect(dts).toContain('export declare function makeP(): { v: (x: unknown) => unknown };');
+    // `P` 是带必填形参的裸泛型引用 ⇒ 注解不采用，回落观测；观测值里的成员函数
+    // 值 `{ v: (x) => String(x) }` 按函数体补出返回位（`x` 无注解 ⇒ unknown，
+    // `P` 的约束不参与实例化）
+    expect(dts).toContain('export declare function makeP(): { v: (x: unknown) => string };');
     // 裸名合法（全部形参带默认值 / 非泛型）⇒ 照原文发布
     expect(dts).toContain("export declare function makeH(): H;");
     expect(dts).toContain("export declare function nonGeneric(): NG;");

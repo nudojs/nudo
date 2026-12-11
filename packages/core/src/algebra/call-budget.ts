@@ -286,11 +286,46 @@ export function createCallBudget(config: CallBudgetLimits): CallBudget {
   };
 }
 
-/** A 路径（抽象调用 enterCall）预算实例 */
-const _aBudget = createCallBudget({
+/**
+ * A 路径（抽象调用 enterCall）预算实例。
+ * `let` 而非 `const`：同步隔离试算期间换成一次性实例（见
+ * {@link swapAbsCallBudget}）。
+ */
+let _aBudget = createCallBudget({
   maxDepth: MAX_CALL_DEPTH,
   maxCalls: MAX_TOTAL_CALLS,
 });
+
+/**
+ * **同步隔离试算专用**的逃生口：把 A 实例临时换成调用方自带的实例，返回
+ * 恢复函数（调用方在 `finally` 里调）。
+ *
+ * 只给「观测必须整体回滚」的试算用（exec/calls.ts 的 runWithIsolatedCallBudget
+ * ——值通道返回位试算：调用是合成的，宿主诊断 / budget 块都不得知道它跑过）。
+ * **普通调用方不得使用**：它不是绕开预算的入口，换进来的实例照样要带
+ * depth/calls 上限；也不是 `@nudo:budget` 的替代（抬上限走
+ * withAbsCallBudgetOverride）。
+ *
+ * 两个硬约束：
+ * - **同步**：A 实例是模块级可变全局，swap 到 restore 之间不得 `await` / 让出
+ *   事件循环——交错进来的另一条分析会用到这次试算的一次性实例。
+ * - restore 必须在 `finally`：body 抛出（含 NudoThrow）也要还原。
+ *
+ * 恢复函数同时回滚联合宽度观测（`_unionTruncNoted` / `_maxUnionWidth`）——
+ * 它是本模块里唯一不被 {@link withSpeculativeEvalObservability} 覆盖的
+ * 观测位（循环 / fork 旗标与计数由那边回滚）。
+ */
+export function swapAbsCallBudget(instance: CallBudget): () => void {
+  const prevBudget = _aBudget;
+  const prevUnionNoted = _unionTruncNoted;
+  const prevUnionWidth = _maxUnionWidth;
+  _aBudget = instance;
+  return () => {
+    _aBudget = prevBudget;
+    _unionTruncNoted = prevUnionNoted;
+    _maxUnionWidth = prevUnionWidth;
+  };
+}
 
 /** A2：预算/截断快照（check --json / health 上屏） */
 export type AbsBudgetStats = {

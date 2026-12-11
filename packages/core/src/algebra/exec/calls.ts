@@ -30,6 +30,8 @@ import {
   resetEvalForkCount,
   noteHostEffectBlocked,
   registerEvalCallBudgetProbe,
+  swapAbsCallBudget,
+  getAbsCallBudgetStats,
   withSpeculativeEvalObservability,
 } from "../call-budget.ts";
 import {
@@ -824,6 +826,59 @@ export function runEvalCallBudgetTrial<R>(
     clearPureMemo();
   }
   return { result, budgetTruncated };
+}
+
+/**
+ * **观测整体回滚**的同步试算（调用方：fn-return-trial.ts 的值通道返回位
+ * 试算——调用是合成的，源码里没有这个调用点，被丢弃时函数值保持原样）。
+ *
+ * 与 {@link runEvalCallBudgetTrial} 的分工：那边撞预算 = 这次求值被放弃的
+ * 原因，「被截断」这个事实必须回到宿主预算面；这边的试算只是**旁证**，
+ * 宿主的诊断 / budget 块都不得知道它跑过 ⇒ A、B 两个预算实例都换成一次性
+ * 实例（默认上限，不是旋钮），共享观测面由
+ * {@link withSpeculativeEvalObservability} 与 A 实例恢复函数回滚，
+ * **不向宿主预算面重新记账**。返回的 `truncated` 只用于调用方的那一个
+ * 决定（截断 ⇒ 不采纳结果），不进任何报告。
+ *
+ * **只接受同步 body**：A 实例是模块级可变全局（见 swapAbsCallBudget），
+ * swap 到 restore 之间一旦让出事件循环，交错进来的另一条分析就会用到这次
+ * 试算的一次性实例。body 抛出（含 NudoThrow）原样上抛，两个实例与观测面
+ * 照样还原。
+ *
+ * 截断的试算连带清 pure memo（口径同 runEvalCallBudgetTrial）：被截断的
+ * 内层调用会把宽于真实求值的结果记进 memo，留着就是陈旧值。
+ */
+export function runWithIsolatedCallBudget<R>(body: () => R): { result: R; truncated: boolean } {
+  const outerBudget = evalBudget;
+  const outerSessionDepth = evalBudgetSessionDepth;
+  const restoreAbsBudget = swapAbsCallBudget(
+    createCallBudget({ maxDepth: MAX_CALL_DEPTH, maxCalls: MAX_TOTAL_CALLS }),
+  );
+  evalBudget = createCallBudget({ maxDepth: MAX_EVAL_CALL_DEPTH, maxCalls: MAX_EVAL_TOTAL_CALLS });
+  evalBudgetSessionDepth = 0;
+  let result!: R;
+  let truncated = false;
+  try {
+    result = withSpeculativeEvalObservability(() => {
+      const host = getAbsCallBudgetStats();
+      const out = body();
+      const st = getAbsCallBudgetStats();
+      // 两个一次性实例的旗标 + 共享旗标的**增量**（宿主此前已 latch 的不算）
+      truncated =
+        st.callTruncated ||
+        st.evalCallTruncated ||
+        (st.forkTruncated && !host.forkTruncated) ||
+        (st.loopTruncated && !host.loopTruncated) ||
+        (st.unionTruncated && !host.unionTruncated);
+      return out;
+    });
+  } finally {
+    evalBudget = outerBudget;
+    evalBudgetSessionDepth = outerSessionDepth;
+    restoreAbsBudget();
+  }
+  if (truncated) clearPureMemo();
+  return { result, truncated };
 }
 
 /**

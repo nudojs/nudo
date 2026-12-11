@@ -3424,6 +3424,308 @@ export function take(x: HiddenI): number { return x.a; }
   });
 });
 
+/**
+ * 值通道函数值：返回位置上的闭包 / 具名函数引用 / 对象成员函数。创建它们的
+ * 函数值带形参位（源码注解）但不带返回位——返回位只在**被调用**时由观测落账；
+ * 工厂函数自己被调用时只创建闭包、不调它 ⇒ 返回位没有证据 ⇒ 发布
+ * `(x: number) => unknown`。
+ *
+ * 判据（与 tsc 声明输出逐条同形）：nudo 对同一份源码的模块面 dts 里每条导出
+ * 声明与 `tsc --declaration --emitDeclarationOnly` 的文本一致（`retNamed` 的
+ * `typeof inner` 按内联签名发布）；消费端 `tsc --noEmit --strict` 只剩实参类型
+ * 错的那一条。
+ */
+describe("值通道函数值的返回位进 dts（与 tsc 声明同形）", () => {
+  const SRC = `export function makeAdder(n: number) { return (x: number) => x + n; }
+export function makeAdderAnnot(n: number): (x: number) => number { return (x) => x + n; }
+export function makeAdderArrowAnn(n: number) { return (x: number): number => x + n; }
+function inner(x: number): number { return x + 1; }
+export function retNamed() { return inner; }
+export function retParam(f: (x: number) => string) { return f; }
+export function makeObj(n: number) { return { add: (x: number) => x + n }; }
+export const adderConst = (n: number) => (x: number): number => x + n;
+export function closureCapture() { let count: number = 0; return () => { count += 1; return count; }; }
+export function retAnonFnExpr() { return function (x: number): number { return x * 2; }; }
+`;
+
+  const CONSUMER = `import { makeAdder, makeAdderArrowAnn, retNamed, makeObj, closureCapture, adderConst } from "./lib";
+const f = makeAdder(1);
+export const n1: number = f(1);
+f("wrong");
+const g = makeAdderArrowAnn(1);
+export const n2: number = g(1);
+const named = retNamed();
+export const n3: number = named(1);
+const obj = makeObj(1);
+export const n4: number = obj.add(1);
+const c = closureCapture();
+export const n5: number = c();
+const ac = adderConst(2);
+export const n6: number = ac(3);
+`;
+
+  /** nudo 模块面 dts（CLI export --format dts 的产品面投影链） */
+  function nudoDts(source: string, path: string): string {
+    const result = analyzeFile(path, source);
+    const surface = dtsModuleSurface(source);
+    const entries = result.functions
+      .filter((fn) => !fn.noDeclaration)
+      .map((fn) => ({ fn, projection: projectFunctionDts(fn, undefined, surface) }));
+    const values = new Map<string, Abs>();
+    for (const [name, info] of result.bindings) values.set(name, info.abs);
+    return projectModuleDts(surface, entries, { values }).lines.join("\n");
+  }
+
+  /**
+   * 声明文本 → 顶层声明语句：去 JSDoc、折空白、对象类型折成一行并去成员尾
+   * 分号（tsc 多行、nudo 单行，是同一类型）。花括号 / 圆括号里的分号是类型
+   * 成员分隔，不是语句结束。
+   */
+  function statements(dts: string): string[] {
+    const text = dts.replace(/\/\*\*[\s\S]*?\*\//g, "").replace(/\s+/g, " ");
+    const out: string[] = [];
+    let depth = 0;
+    let start = 0;
+    for (let i = 0; i < text.length; i++) {
+      const ch = text[i];
+      if (ch === "{" || ch === "(") depth++;
+      else if (ch === "}" || ch === ")") depth--;
+      else if (ch === ";" && depth === 0) {
+        const s = text
+          .slice(start, i)
+          .trim()
+          .replace(/\{\s*/g, "{ ")
+          .replace(/;\s*\}/g, " }")
+          .replace(/\s*\}/g, " }");
+        if (s !== "" && s !== "export {}" && s !== "export { }") out.push(s);
+        start = i + 1;
+      }
+    }
+    return out;
+  }
+
+  /** 顶层声明语句的名字（`export declare const n` / `declare function inner` / `declare class C`） */
+  const declName = (s: string): string => {
+    const m = /^(?:export\s+)?(?:declare\s+)?(?:function|const|let|class|enum)\s+([A-Za-z_$][\w$]*)/.exec(s);
+    return m?.[1] ?? s;
+  };
+  const byName = (lines: readonly string[]): Map<string, string> =>
+    new Map(lines.map((l) => [declName(l), l]));
+  /** `function f(A): R`（含 `declare function`）→ `(A) => R`（tsc 的 `typeof f` 按内联签名发布时的同形文本） */
+  const inlineFn = (fnDecl: string): string => {
+    const m = /^(?:export\s+)?(?:declare\s+)?function\s+[\w$]+(\(.*?\))(?::\s*(.+))?$/.exec(fnDecl);
+    return m === null ? fnDecl : `(${m[1]!.slice(1, -1)})${m[2] ? ` => ${m[2]}` : ""}`;
+  };
+
+  it("九条导出声明与 tsc 声明输出逐条同形；`typeof inner` 发布成内联签名", () => {
+    const tscDecl = Object.values(tscDeclaration({ "lib.ts": SRC }))[0]!;
+    const tscBy = byName(statements(tscDecl));
+    const nudoLines = statements(nudoDts(SRC, "/test/fn-value-channel.ts"));
+    // 模块面按「函数声明在前、值声明在后」合成（`adderConst` 是 const）⇒ 比名字集合
+    expect([...nudoLines.map(declName)].sort()).toEqual(
+      [
+        "makeAdder",
+        "makeAdderAnnot",
+        "makeAdderArrowAnn",
+        "retNamed",
+        "retParam",
+        "makeObj",
+        "adderConst",
+        "closureCapture",
+        "retAnonFnExpr",
+      ].sort(),
+    );
+    const nudoBy = byName(nudoLines);
+    for (const name of [
+      "makeAdder",
+      "makeAdderAnnot",
+      "makeAdderArrowAnn",
+      "retParam",
+      "makeObj",
+      "adderConst",
+      "closureCapture",
+      "retAnonFnExpr",
+    ]) {
+      expect(nudoBy.get(name), name).toBe(tscBy.get(name));
+    }
+    // tsc：`export declare function retNamed(): typeof inner;`（`typeof inner` 按内联签名发布）
+    expect(nudoBy.get("retNamed")).toBe(
+      `export declare function retNamed(): ${inlineFn(tscBy.get("inner")!)}`,
+    );
+    for (const line of nudoLines) expect(line, line).not.toContain("=> unknown");
+  });
+
+  it("消费端 tsc --noEmit --strict 只剩实参类型错的一条（TS2345）", () => {
+    const check = tscNoEmit({ "lib.d.ts": nudoDts(SRC, "/test/fn-value-channel.ts"), "use.ts": CONSUMER });
+    expect(check.ok).toBe(false);
+    const codes = [...check.stderr.matchAll(/error (TS\d+)/g)].map((m) => m[1]);
+    expect(codes).toEqual(["TS2345"]);
+    expect(check.stderr).toMatch(/use\.ts\(4,3\): error TS2345/);
+  });
+});
+
+/**
+ * 入口见证按声明的形参域求值之后的产物面：类方法（构造器声明实参 / 继承 /
+ * 无返回）、`Promise.allSettled` 的判别字面量、`export default <本地函数>`。
+ * 判据同上：模块面 dts 自身可被 `tsc --strict` 编译，消费端按 tsc 对同一份源码
+ * 的判法通过。
+ */
+describe("入口见证的返回位进 dts（类方法 / allSettled 判别字面量 / default 导出）", () => {
+  /**
+   * 模块面 dts（与 CLI export --format dts 同一条投影链）：导出面 = 具名导出 +
+   * 导出类的成员入口（类方法条目带 `noDeclaration`，但类面的返回位取自它们）。
+   */
+  function dtsOf(source: string, path: string): string {
+    const result = analyzeFile(path, source);
+    const surface = dtsModuleSurface(source);
+    const entryNames = localNamedExports(source);
+    const onExportFace = (name: string): boolean => {
+      if (entryNames.has(name) || name === "default") return true;
+      const parts = classMemberEntryPartsOf(name);
+      return parts !== undefined && entryNames.has(parts.owner);
+    };
+    const entries = result.functions
+      .filter((fn) => fn.cases.length > 0 && onExportFace(fn.name))
+      .map((fn) => ({ fn, projection: projectFunctionDts(fn, undefined, surface) }));
+    const values = new Map<string, Abs>();
+    for (const [name, info] of result.bindings) values.set(name, info.abs);
+    return projectModuleDts(surface, entries, { values }).lines.join("\n");
+  }
+  /** `export declare class N … { … }` 的类体（夹具里的类体不含嵌套花括号） */
+  const classBody = (dts: string, name: string): string =>
+    new RegExp(`export declare class ${name}\\b[^{]*\\{([^}]*)\\}`).exec(dts)?.[1] ?? "";
+  const NO_BANNER = /^\/\/ nudo:/;
+
+  it("类方法见证用构造器的声明实参播种：读构造形参 / 继承方法的返回位与 tsc 同形，子类方法不再覆写成 unknown", () => {
+    const SRC = `export class I {
+  constructor(public x: number) {}
+  m(): number { return this.x; }
+  n() { return this.m() + 1; }
+  s() { return this.x + 1; }
+}
+export class BaseE { constructor(public x: number) {} m() { return this.x; } }
+export class SubE extends BaseE { constructor(x: number) { super(x); } n() { return this.m() + 1; } }
+`;
+    const dts = dtsOf(SRC, "/test/class-method-domain.ts");
+    // 构造形参 `x` 按声明域 number 求值（此前用 any 播种 ⇒ `this.m() + 1` 是 number | string）
+    const i = classBody(dts, "I");
+    // tsc 对同一份源码的声明里这三个方法的返回位都是 number
+    const tsDecl = Object.values(tscDeclaration({ "lib.ts": SRC }))[0]!;
+    for (const sig of ["m(): number;", "n(): number;", "s(): number;"]) {
+      expect(tsDecl, sig).toContain(sig);
+      expect(i, sig).toContain(sig);
+    }
+    expect(i).not.toContain("| string");
+    // 继承方法 `SubE.m` 是基类声明的方法（此前子类覆写成 `m(): unknown` ⇒ 产物 TS2416）
+    const subE = classBody(dts, "SubE");
+    expect(subE).toContain("m(): number;");
+    expect(subE).toContain("n(): number;");
+    expect(subE).not.toContain("unknown");
+    // 产物自编译（TS2416 不再出现）+ 消费端
+    const self = tscNoEmit({ "lib.d.ts": dts });
+    expect(self.stderr, self.stderr).toBe("");
+    const check = tscNoEmit({
+      "lib.d.ts": dts,
+      "use.ts":
+        'import { I, SubE } from "./lib";\n' +
+        "const i = new I(1);\n" +
+        "export const a: number = i.n();\n" +
+        "export const b: number = i.s();\n" +
+        "export const c: number = new SubE(1).m();\n" +
+        "export const d: number = new SubE(1).n();\n",
+    });
+    expect(check.ok, check.stderr).toBe(true);
+  });
+
+  it("无返回 / `return undefined` 的类方法发布 undefined（与同体的模块级函数一致），不再塌成 unknown", () => {
+    const SRC = `export function noRet() {}
+export function retUndef() { return undefined; }
+export class Z {
+  noRet() {}
+  retUndef() { return undefined; }
+  explicitVoid(): void {}
+}
+`;
+    const dts = dtsOf(SRC, "/test/class-method-undefined.ts");
+    expect(dts).toContain("export declare function noRet(): undefined;");
+    expect(dts).toContain("export declare function retUndef(): undefined;");
+    const z = classBody(dts, "Z");
+    expect(z).toContain("noRet(): undefined;");
+    expect(z).toContain("retUndef(): undefined;");
+    expect(z).toContain("explicitVoid(): void;");
+    expect(z).not.toContain("unknown");
+    const check = tscNoEmit({
+      "lib.d.ts": dts,
+      "use.ts":
+        'import { Z, noRet, retUndef } from "./lib";\n' +
+        "export const a: void = new Z().noRet();\n" +
+        "export const b: undefined = new Z().retUndef();\n" +
+        "export const c: void = noRet();\n" +
+        "export const d: undefined = retUndef();\n",
+    });
+    expect(check.ok, check.stderr).toBe(true);
+  });
+
+  it("`Promise.allSettled` 结果的 `status` 字面量进 dts；消费方按 status 收窄后读 value / reason", () => {
+    const SRC = `export function settled(x: number) {
+  return Promise.allSettled([Promise.resolve(x), Promise.reject(new Error("e"))]);
+}
+`;
+    const dts = dtsOf(SRC, "/test/all-settled-status.ts");
+    expect(dts).toContain('Promise<[{ status: "fulfilled"; value: number }, { status: "rejected"; reason: Error }]>;');
+    expect(dts).not.toContain("status: string");
+    const check = tscNoEmit({
+      "lib.d.ts": dts,
+      "use.ts":
+        'import { settled } from "./lib";\n' +
+        "export async function use(): Promise<number> {\n" +
+        "  const rs = await settled(1);\n" +
+        "  let total = 0;\n" +
+        "  for (const r of rs) {\n" +
+        '    if (r.status === "fulfilled") total += r.value;\n' +
+        "  }\n" +
+        "  return total;\n" +
+        "}\n",
+    });
+    expect(check.ok, check.stderr).toBe(true);
+  });
+
+  it("`export default <本地函数>` 解析到本地实现：发布函数自己的签名，不再是 unknown", () => {
+    const SRC = `const arrow = (x: number) => x + 1;
+export default arrow;
+`;
+    const dts = dtsOf(SRC, "/test/default-local-arrow.ts");
+    // 声明行（JSDoc 与降级台账之外）：发布函数自己的签名——形参与返回位都取本地实现
+    const decls = dts
+      .replace(/\/\*\*[^]*?\*\//g, "")
+      .split("\n")
+      .filter((l) => l.trim() !== "" && !NO_BANNER.test(l));
+    expect(decls).toEqual(["export default function arrow(x: number): number;"]);
+    const check = tscNoEmit({
+      "lib.d.ts": dts,
+      "use.ts": 'import arrow from "./lib";\nconst n: number = arrow(1);\nexport { n };\n',
+    });
+    expect(check.ok, check.stderr).toBe(true);
+  });
+
+  it("声明来源容器的成员字面量随声明发布：注解对象的槽不按观测拓宽（与 tsc 同形）", () => {
+    const SRC = `export function pass(p: { s: "x" | "y" }) { return p; }
+`;
+    // 返回位是声明域里的值（`p` 的类型来自注解），槽不是一次调用的观测快照
+    // ⇒ 声明上下文传给成员，`{ s: "x" | "y" }` 不塌成 `{ s: string }`。
+    const dts = dtsOf(SRC, "/test/declared-container.ts");
+    expect(dts).toContain('export declare function pass(p: { s: "x" | "y" }): { s: "x" | "y" };');
+    expect(dts).not.toContain("s: string");
+    const tsDecl = Object.values(tscDeclaration({ "lib.ts": SRC }))[0]!;
+    expect(tsDecl).toContain('s: "x" | "y";');
+    const check = tscNoEmit({
+      "lib.d.ts": dts,
+      "use.ts": 'import { pass } from "./lib";\nexport const v: "x" | "y" = pass({ s: "x" }).s;\n',
+    });
+    expect(check.ok, check.stderr).toBe(true);
+  });
+});
+
 // ---------------------------------------------------------------------------
 // JS 输入的 dts 类面：子类字段重声明 / 基类提供的槽 / 函数体类表达式 / symbol 方法
 // ---------------------------------------------------------------------------

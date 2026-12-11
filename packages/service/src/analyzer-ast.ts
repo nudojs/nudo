@@ -133,6 +133,72 @@ export function resolveFunctionNode(node: Node): Node {
   return node;
 }
 
+/** 嵌套函数边界：`return` 属于这**一个**函数，不计入外层函数。 */
+const NESTED_FUNCTION_TYPES: ReadonlySet<string> = new Set([
+  "FunctionDeclaration",
+  "FunctionExpression",
+  "ArrowFunctionExpression",
+  "ObjectMethod",
+  "ClassMethod",
+  "ClassPrivateMethod",
+]);
+
+/** 走查跳过的非子节点键：位置 / 词法面 / 解析器附加面 / 剥除旁路 */
+const NON_CHILD_KEYS: ReadonlySet<string> = new Set([
+  "loc",
+  "start",
+  "end",
+  "tokens",
+  "extra",
+  "errors",
+  "comments",
+  "leadingComments",
+  "trailingComments",
+  "innerComments",
+]);
+
+/**
+ * tsc 的「无返回值函数」判据：函数**自身**函数体里没有任何 `return <表达式>`
+ * ——裸 `return;` 与走到末尾都算「无」；嵌套的函数 / 箭头 / 方法 / 回调里的
+ * `return` 属于那一个函数，不计。tsc 对这类函数推断的返回类型是 `void`
+ * （写了 `return undefined` 才是 `undefined`）。
+ *
+ * 不适用的形态一律 false：表达式体箭头（整个表达式就是返回值）、生成器、
+ * 构造器、没有函数体的节点（TS 重载 / ambient）。
+ */
+export function fnBodyReturnsNoValue(fnNode: Node): boolean {
+  const fn = resolveFunctionNode(fnNode);
+  const raw = fn as Node & {
+    body?: Node | null;
+    generator?: boolean;
+    kind?: string;
+  };
+  if (raw.generator === true || raw.kind === "constructor") return false;
+  const body = raw.body;
+  if (!body || body.type !== "BlockStatement") return false;
+  let found = false;
+  const visit = (n: unknown): void => {
+    if (found || !n || typeof n !== "object") return;
+    const node = n as { type?: string; argument?: unknown; [k: string]: unknown };
+    if (node.type === "ReturnStatement" && node.argument != null) {
+      found = true;
+      return;
+    }
+    if (node.type !== undefined && NESTED_FUNCTION_TYPES.has(node.type)) return;
+    for (const key of Object.keys(node)) {
+      if (NON_CHILD_KEYS.has(key) || key.startsWith("nudo")) continue;
+      const v = node[key];
+      if (Array.isArray(v)) {
+        for (const item of v) visit(item);
+      } else {
+        visit(v);
+      }
+    }
+  };
+  visit(body);
+  return !found;
+}
+
 /** 函数声明名的标识符定位（无 id 的箭头函数回退声明节点）——诊断高亮
  *  应落函数名 token，而非 function 关键字 / 参数表起点 */
 export function fnNameLoc(node: Node, fallback: SourceLocation): SourceLocation {
@@ -223,6 +289,37 @@ export function collectUnnamedExportMembers(ast: Node): readonly UnnamedExportMe
 /** 类名入口（`class` / `class-value`）：`new C()` 面，不是函数。 */
 export function isClassNameEntry(form: EntryInfo["form"]): boolean {
   return form === "class" || form === "class-value";
+}
+
+/**
+ * 类名入口的类节点（`ClassDeclaration` / `ClassExpression`）：裸声明、
+ * `export class` / `export default class` / `export const C = class {…}` /
+ * `class C{}; export { C }` / 匿名默认导出类（入口名 `default`）——「哪个
+ * 名字是哪个类」只在语义索引的入口表里裁定（与 check 面的类入口同源）。
+ * 入口表里没有（依赖模块的类 / 非顶层类）⇒ undefined。
+ */
+export function classNodeOfName(ast: Node, clsName: string): Node | undefined {
+  if (ast.type !== "File") return undefined;
+  const entry = buildSemanticIndex(ast).entryInfos.find(
+    (e) => e.name === clsName && isClassNameEntry(e.form),
+  );
+  const node = entry?.node as Node | undefined;
+  return node?.type === "ClassDeclaration" || node?.type === "ClassExpression" ? node : undefined;
+}
+
+/**
+ * 类的显式构造器方法节点（类体里 `kind === "constructor"` 的 `ClassMethod`）。
+ * 无显式构造器 ⇒ undefined（默认构造器无参）。
+ */
+export function classConstructorNodeOf(clsNode: Node | undefined): Node | undefined {
+  const body = clsNode?.type === "ClassDeclaration" || clsNode?.type === "ClassExpression"
+    ? (clsNode.body as { body?: unknown[] } | undefined)?.body
+    : undefined;
+  for (const m of body ?? []) {
+    const mem = m as Node & { kind?: string };
+    if (mem.type === "ClassMethod" && mem.kind === "constructor") return mem;
+  }
+  return undefined;
 }
 
 /**

@@ -86,11 +86,10 @@ export declare function gen(): Generator<number, undefined, unknown>;
  */
 export declare function tpl(x: number): \`id-\${number}\`;
 /**
- * Case: entry@L3 ("a" | "b") => "a" | "b"
  * @param x - "a" | "b"
- * @returns string
+ * @returns "a" | "b"
  */
-export declare function literal(x: "a" | "b"): string;
+export declare function literal(x: "a" | "b"): "a" | "b";
 "
 `;
 

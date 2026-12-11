@@ -818,6 +818,23 @@ export function textUnionUndefined(t: string): string {
   return t.includes("=>") ? `(${t}) | undefined` : `${t} | undefined`;
 }
 
+/**
+ * JS 输入的「无返回值函数」返回位：tsc 对函数体里没有任何 `return <表达式>`
+ * 的函数推断 `void`（`FunctionAnalysis.returnsNoValue`），而不是 `undefined`——
+ * 两者不可互换（子类 `noRet(): void {}` 对着基类声明的 `undefined` 吃
+ * TS2416；`const u: undefined = noRet()` 反向假绿）。async 同规则
+ * （`Promise<void>`）。
+ *
+ * 只作用于**观测 / 推断**出的返回位，且返回域恰为 `undefined`：契约返回位
+ * 与源码注解（`: void` / `: undefined`）是声明，在调用方之前就已定稿；返回域
+ * 是联合、`never`（必抛）或任何别的类型 ⇒ 原样。
+ */
+export function voidAwareReturnText(text: string, fn: Pick<FunctionAnalysis, "returnsNoValue">): string {
+  if (fn.returnsNoValue !== true) return text;
+  if (text === "undefined") return "void";
+  return text === "Promise<undefined>" ? "Promise<void>" : text;
+}
+
 export function computeMainSignature(
   fn: FunctionAnalysis,
   contract?: DtsContractFace,
@@ -1017,9 +1034,12 @@ export function computeMainSignature(
       ? contractReturnTSType(contract.return, typeVars)
       : (predicateReturn ??
         declaredReturn ??
-        (hofReturn && isNoInfoType(observedReturnType.replace(/\[\]$/, ""))
-          ? absToTSTypeIr(hofReturn, typeVars)
-          : observedReturnType));
+        voidAwareReturnText(
+          hofReturn && isNoInfoType(observedReturnType.replace(/\[\]$/, ""))
+            ? absToTSTypeIr(hofReturn, typeVars)
+            : observedReturnType,
+          fn,
+        ));
   // ABS-03：可达性过滤（与 contractOnlySignature 同源）
   // 可达性只看**类型文本**（paramTypes / returnType）——形参名不是类型引用
   const typeParams = reachableTypeParams(typeVars, [...paramTypes, returnType]);
@@ -1215,15 +1235,51 @@ export function computeHofSignature(
     retAbs?.term?.op === "var" && retAbs.term.id.startsWith("B:")
       ? solveHofBetaFromParamAnnotation(fn, retAbs, ctx)
       : undefined;
-  const returnType =
-    tsDeclaredReturn(fn, ctx) ??
-    betaReturn ??
-    (retAbs ? absToTSTypeIr(retAbs, typeVars) : "unknown");
+  // 幻影类型参数：推导变元（α / B:param——源码里没有对应类型形参声明）只落在
+  // 返回位，没有任何**已发布形参类型**绑定它 ⇒ 不是调用方能指定的类型参数，
+  // 不发布 `<A1>`。它标记的是「源码声明为 any / unknown 的形参流出的未知域」
+  // ⇒ 返回位回落 any（TS：`T | any` ≡ `any`，顶层联合含这种成员即 any）。
+  const declaredReturn = tsDeclaredReturn(fn, ctx);
+  const boundNames = new Set<string>([
+    ...ctxTypeParamNames(ctx),
+    ...reachableTypeParams(typeVars, paramTypes),
+  ]);
+  // 声明返回注解是权威：它点名的变元是声明自己的类型形参（注解可发布性已保证
+  // 名字可解析），不随观测域一起判幻影。
+  if (declaredReturn !== undefined) {
+    const mentioned = typeNamesMentioned(declaredReturn);
+    for (const n of mentioned === undefined ? typeVars.values() : mentioned) boundNames.add(n);
+  }
+  const phantom = new Set(
+    [...typeVars].filter(([, n]) => !boundNames.has(n)).map(([id]) => id),
+  );
+  const renderVars = new Map(typeVars);
+  for (const id of phantom) renderVars.set(id, "any");
+  const returnType = voidAwareReturnText(
+    declaredReturn ??
+      betaReturn ??
+      (retAbs
+        ? phantomUnionIsAny(retAbs, phantom)
+          ? "any"
+          : absToTSTypeIr(retAbs, renderVars)
+        : "unknown"),
+    fn,
+  );
   // ABS-14 PR4a：free 变元全量发射会留下悬空类型参数（entry-only
   // processItems 的 A2 从未被任何形参/返回位引用）。按签名文本过滤，
   // 与契约面 reachableTypeParams 同口径；投影单向，不改 Abs 分析结果。
-  const reachable = reachableTypeParams(typeVars, [...paramTypes, returnType]);
+  const published = new Map([...typeVars].filter(([id]) => !phantom.has(id)));
+  const reachable = reachableTypeParams(published, [...paramTypes, returnType]);
   return { typeParams: reachable, params, paramNames, paramTypes, returnType };
+}
+
+/** 顶层联合的某个成员本身就是幻影变元（`number | A_phantom`）⇒ 整个返回位是 any */
+function phantomUnionIsAny(retAbs: Abs, phantom: Set<string>): boolean {
+  if (phantom.size === 0) return false;
+  const members = retAbs.shape.k === "sum" ? retAbs.shape.members : [retAbs];
+  return members.some(
+    (m) => m.shape.k === "any" && m.term?.op === "var" && phantom.has(m.term.id),
+  );
 }
 
 /** projectFunctionDts 的返回面：声明行 + 主签名参数位（unknown = 无证据） */

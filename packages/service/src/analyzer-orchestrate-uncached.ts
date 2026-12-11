@@ -6,7 +6,7 @@
  *   - analyzer-orchestrate-uncached-modules.ts  模块图组装（dep 指纹 / 整文件求值 / eval 静态诊断）
  *   - analyzer-orchestrate-uncached-cases.ts    case 合成 + entry 分析（@nudo:case / call@ / entry@）
  */
-import { entryThisReceiverTypeTextOf } from "@nudojs/core/internal";
+import { entryThisReceiverTypeTextOf, parseModeFor } from "@nudojs/core/internal";
 import { realpathSync } from "node:fs";
 import { resolve, dirname } from "node:path";
 import type { Node } from "@babel/types";
@@ -93,6 +93,7 @@ import {
   extractParamNames,
   extractReturnAnnotation,
   resolveFunctionNode,
+  fnBodyReturnsNoValue,
   fnNameLoc,
   collectTopLevelFunctions,
   collectUnnamedExportMembers,
@@ -130,6 +131,10 @@ import {
   synthesizeCallSiteCases,
   evaluateEntryCase,
   evaluateThrowsOnly,
+  flushFnReturnTrials,
+  hasPendingFnReturnTrials,
+  registerFnReturnTrials,
+  deferUntilFnReturnTrials,
   type UncachedCaseEnv,
 } from "./analyzer-orchestrate-uncached-cases.ts";
 import { enforceSharedWriteBoundary } from "./shared-write-boundary.ts";
@@ -606,6 +611,11 @@ export function analyzeFileUncachedInner(
   // 函数级 throws 证据只补给导出函数（非导出函数没有入口面）。
   const exportedFnNames = localNamedExports(source, filePath);
 
+  // JS 输入才走 tsc 的 `void` 推断（见 FunctionAnalysis.returnsNoValue）：TS 输入
+  // 的 nudo 推断是 legacy 通道，产物逐字节不变。
+  const jsInput = parseModeFor(filePath) === "js";
+  const returnsNoValueOf = (node: Node): boolean => jsInput && fnBodyReturnsNoValue(node);
+
   // 合成阶段（entry@/call@）会就地改 analysis ⇒ 逐函数快照必须等它跑完再写，
   // 否则命中回放的是一份**没有合成见证**的半成品（BUG-184：LSP 里先跑一次
   // codeLens 就把后续 nudo/contract 的见证降级成 unknown）。
@@ -656,6 +666,7 @@ export function analyzeFileUncachedInner(
       ...(formals.length > 0 ? { formals } : {}),
       ...(declaredReturnType ? { declaredReturnType } : {}),
       ...(declaredReturnAbs ? { declaredReturnAbs } : {}),
+      ...(returnsNoValueOf(fn.node) ? { returnsNoValue: true } : {}),
       ...(thisReceiverType ? { thisReceiverType } : {}),
       cases: [],
     };
@@ -855,10 +866,16 @@ export function analyzeFileUncachedInner(
     // skip：combinedAbs 已是声明面，case 结果不回写——case 是运行时见证，
     // 不参与面合成（skip 的语义 = 声明面即产品面，#176）
     if (!skipped && analysis.cases.length > 0) {
-      analysis.combinedAbs = collapseAbsLits(
-        analysis.cases.map((c) => c.abs),
-        COLLAPSE_LITERAL_THRESHOLD,
-      );
+      const collapseCases = (): Abs =>
+        collapseAbsLits(analysis.cases.map((c) => c.abs), COLLAPSE_LITERAL_THRESHOLD);
+      analysis.combinedAbs = collapseCases();
+      // 见证里有待补全的函数值（返回位置的闭包 / 具名函数引用）⇒ dts 读的
+      // 聚合在补全之后重算
+      if (hasPendingFnReturnTrials(caseEnv, analysis.cases.map((c) => c.abs))) {
+        deferUntilFnReturnTrials(caseEnv, analysis, undefined, () => {
+          analysis.combinedAbs = collapseCases();
+        });
+      }
     }
 
     // hof 泛型快照是推断面产物（dts 泛型投影源）——skip 函数不采集
@@ -907,6 +924,7 @@ export function analyzeFileUncachedInner(
       ...(synthFormals.length > 0 ? { formals: synthFormals } : {}),
       ...(synthReturnAnnotation ? { declaredReturnType: synthReturnAnnotation } : {}),
       ...(synthReturnAbs ? { declaredReturnAbs: synthReturnAbs } : {}),
+      ...(returnsNoValueOf(node) ? { returnsNoValue: true } : {}),
       ...(synthThisReceiverType ? { thisReceiverType: synthThisReceiverType } : {}),
       cases: [],
     };
@@ -1094,6 +1112,18 @@ export function analyzeFileUncachedInner(
       pendingWrite.caseHints.push(...caseHints.slice(hStart));
       pendingWrite.callRecords.push(...callRecords.slice(cStart));
     }
+  }
+
+  // 值通道函数值（返回位置的闭包 / 具名函数引用）的返回位补全：本文件的全部
+  // 求值已结束，此刻合成调用改动的模块状态没有求值能再观察到。必须在逐函数
+  // 快照落盘**之前**——刷新改的就是快照里的对象，刷新新落的诊断也要进各自
+  // 函数的快照（否则命中回放的那一轮少这几条）。
+  // 模块值通道（`export const add5 = makeAdder(5)` / 对象字面量成员）没有漏斗
+  // 登记 ⇒ 绑定表的 Abs 在这里补登记。
+  for (const b of bindings.values()) registerFnReturnTrials(b.abs, caseEnv);
+  for (const d of flushFnReturnTrials(caseEnv)) {
+    const pendingWrite = d.owner === undefined ? undefined : pendingFnWritesByAnalysis.get(d.owner);
+    if (pendingWrite) pendingWrite.diagnostics.push(...d.diags);
   }
 
   // 逐函数快照统一落盘（合成之后）。cloneFunctionAnalysis 在**此刻**取，

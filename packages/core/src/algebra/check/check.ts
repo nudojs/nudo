@@ -72,7 +72,10 @@ import {
 import {
   assumeConsumed,
   invariantConsumed,
+  noteAssumeConsumed,
+  noteInvariantConsumed,
   resetAssumeConsumed,
+  type ConsumedInvariantSpec,
 } from "../assume-ledger.ts";
 import { extractFn, generalizeFromAst } from "../generalize.ts";
 import {
@@ -154,6 +157,7 @@ import { withAssumePremises } from "../exec/runtime.ts";
 import { withInvariantSpecs } from "../exec/runtime/state.ts";
 import type { InvariantSpec } from "../exec/runtime/invariant-apply.ts";
 import { setEvalAssignCollector, setEvalCallCollector, type EvalCallRecord } from "../exec/calls.ts";
+import { createFnReturnTrials, type FnDeclaredArgs } from "../exec/fn-return-trial.ts";
 import {
   filterGateThrows,
   isThrowsIgnored,
@@ -816,6 +820,30 @@ function isTrueUnknownAbs(a: Abs | undefined): boolean {
 }
 
 /**
+ * 在指定的引理账本下跑一段判定。账本是**函数级**动态状态（函数循环里每个
+ * 入口求值前清账；返回后置判定的 Φ 侧会就地读写）⇒ 推迟到循环之后的判定
+ * 重跑前要装回那个函数的账本，跑完还原外层。账本只进归因
+ * （nudo:assume-relied / nudo:invariant-relied），不影响任何判定结论。
+ */
+function withAssumeLedger<R>(
+  ledger: { assume: readonly Pred[]; invariant: readonly ConsumedInvariantSpec[] },
+  body: () => R,
+): R {
+  const load = (l: typeof ledger): void => {
+    resetAssumeConsumed();
+    for (const p of l.assume) noteAssumeConsumed(p);
+    for (const s of l.invariant) noteInvariantConsumed(s);
+  };
+  const saved = { assume: [...assumeConsumed()], invariant: [...invariantConsumed()] };
+  load(ledger);
+  try {
+    return body();
+  } finally {
+    load(saved);
+  }
+}
+
+/**
  * L2 入口 may-throw 的**申报建议**：`@nudo:throws <kind 集合>`。
  *
  * BUG-128：旧口径只取 `remaining[0].kind` ⇒ 剩余效果 kind 不唯一时（显式
@@ -1118,6 +1146,58 @@ function checkSourceInner(
   >();
   /** 已对 return 后置报过违例的函数——调用点对账跳过，避免同文双计 */
   const returnViolated = new Set<string>();
+  // 值通道函数值（`return (x) => …`）的返回位：源码里可能没有调用点 ⇒ 签名
+  // 行只能发布 `?`。按声明形参域对它做一次合成调用补全返回位
+  // （exec/fn-return-trial.ts）。合成调用执行的是真函数体、会改动闭包捕获的
+  // 模块级状态，而模块实例被本文件各次求值共享 ⇒ 试算统一推迟到**全部求值
+  // 结束之后**（flushFnReturnTrials）；在此之前，凡是「判的是值 / 文本与值
+  // 绑定」的消费点都先占位，补全后重算并原位写回：
+  // - 签名行 / detail（formatSigCached 按 Abs 身份缓存，先格式化会留下带
+  //   `?` 的陈旧条目，被后续命中 generalize memo 的 checkSource 复用）；
+  // - entry-may-throw 的 actual 签名行；
+  // - handwritten 返回后置判定（leq 的 fn 分支：返回位未知的函数值 ⊭ 带
+  //   返回位的目标 ⇒ 判早了必红）。
+  // 宿主函数门面（`return inner`）只有名字 + 元数：声明域取同名人选入口的
+  // 形参域（generalize 自己的域，与签名行同源）。
+  const entryFns = new Map<string, PolyFn>();
+  const fnTrials = createFnReturnTrials({
+    declaredArgsOf: (name, arity): FnDeclaredArgs | undefined => {
+      const g = name === undefined ? undefined : entryFns.get(name);
+      if (g === undefined || g.typeParams.length < arity) return undefined;
+      return {
+        args: g.typeParams.map((t) => t.value),
+        names:
+          g.formals && g.formals.length > 0 ? formalParamSignatureNames(g.formals) : g.params,
+      };
+    },
+  });
+  /** 返回位待补的值（各入口的返回 Abs）：flush 时补全 */
+  const fnTrialValues: Abs[] = [];
+  /** flush 后重算的文本（签名行 / detail / entry-may-throw 的 actual 行） */
+  const fnTrialTextRefreshers: (() => void)[] = [];
+  /**
+   * 推迟的返回后置判定。`after` = 占位锚（判定本该插在它后面的那条 issue）：
+   * flush 时按锚原位写回——同一个锚上多次写回时接在上一次的尾条之后。
+   */
+  const fnTrialReturnChecks: {
+    name: string;
+    after: CheckIssue | undefined;
+    run: () => CheckIssue[];
+  }[] = [];
+  /** 返回后置判定被推迟的函数：调用点对账让位给它（入口级判定在补全后跑） */
+  const fnTrialPendingReturnChecks = new Set<string>();
+  const flushFnReturnTrials = (): void => {
+    for (const value of fnTrialValues) fnTrials.complete(value);
+    for (const refresh of fnTrialTextRefreshers) refresh();
+    const tail = new Map<CheckIssue | undefined, CheckIssue | undefined>();
+    for (const check of fnTrialReturnChecks) {
+      const produced = check.run();
+      if (produced.some((i) => i.severity === "error")) returnViolated.add(check.name);
+      const after = tail.has(check.after) ? tail.get(check.after) : check.after;
+      issues.splice(after === undefined ? 0 : issues.indexOf(after) + 1, 0, ...produced);
+      tail.set(check.after, produced.length > 0 ? produced[produced.length - 1] : after);
+    }
+  };
   // generalize L0 用调用方原始 loadModule 身份；opts 可能是 per-call I/O wrapper
   const refineLoad = identityOpts.loadModule ?? opts.loadModule;
   const refineFrom = identityOpts.fromFile ?? opts.fromFile ?? filePath;
@@ -1231,9 +1311,9 @@ function checkSourceInner(
     gateDisplay: string,
     remaining: readonly MayThrowEffect[],
     actual: string,
-  ): void => {
+  ): CheckIssue => {
     const loc = findFnLoc(file, name);
-    issues.push({
+    const issue: CheckIssue = {
       severity: entryThrowsMode === "warning" ? "warning" : "error",
       code: DIAG.entryMayThrow,
       message: `${name} (export): may throw ${gateDisplay}`,
@@ -1245,7 +1325,9 @@ function checkSourceInner(
       fn: name,
       ...(loc.line !== undefined ? { line: loc.line } : {}),
       ...(loc.column !== undefined ? { column: loc.column } : {}),
-    });
+    };
+    issues.push(issue);
+    return issue;
   };
   // Bug 363：赋值记录收集器的**作用域窗口**必须包住**函数体求值**。
   // 旧窗口只包模块顶层求值，而函数体在 generalize（下面的函数循环里）就求过
@@ -1476,8 +1558,9 @@ function checkSourceInner(
       const remaining = filterGateThrows(effects, declared, ignoreThrows);
       const gateDisplay = formatThrowsAbs(mayThrowEffectsToAbs(remaining));
       if (gateDisplay && remaining.length > 0) {
-        pushEntryMayThrowIssue(name, gateDisplay, remaining,
-          formatEntrySigLine(name, g, gateDisplay, declaredReturn));
+        const sigLine = (): string => formatEntrySigLine(name, g, gateDisplay, declaredReturn);
+        const issue = pushEntryMayThrowIssue(name, gateDisplay, remaining, sigLine());
+        if (fnTrials.hasPending(g.symbolic)) fnTrialTextRefreshers.push(() => { issue.actual = sigLine(); });
       }
     } else if (isEntry) {
       // 展示层仍上屏 throws（off 只关执法，不藏事实）
@@ -1485,15 +1568,27 @@ function checkSourceInner(
       throwsDisplay = formatThrowsAbs(mayThrowEffectsToAbs(effects));
     }
 
-    // L0 命中时 symbolic 是稳定对象：格式化结果可 WeakMap 复用
-    const fmt = formatSigCached(g.symbolic, name);
+    entryFns.set(name, g);
+    // 返回位待补 ⇒ 现在不格式化（formatSigCached 按 Abs 身份缓存）：签名行
+    // 先按占位入表，flush 后重算（见 flushFnReturnTrials）。L0 命中时 symbolic
+    // 是稳定对象：格式化结果可 WeakMap 复用
+    const pendingTrial = fnTrials.hasPending(g.symbolic);
     // design §2：无约束 = any（缺 value 或真 any）；真 unknown = 引擎债，不得伪装成 any。
     // 截断的声明域印注解原文——与签名行 / actual 行同源（formatEntryParamType）。
     const paramTypes = g.typeParams.map((_, i) => formatEntryParamType(g, i));
     // 返回位同一条截断规则：声明返回域截断 ⇒ 注解替代串（returnType，报告面
-    // 据此不再重渲 abs）；未截断时即 fmt.display。
+    // 据此不再重渲 abs）；未截断时即格式化的 display。
     const returnType = declaredReturnTypeOf(g, declaredReturn);
-    const returnDisplay = returnType ?? fmt.display;
+    const signatureFace = (f: { display: string; detail: string }): { display: string; detail: string } => {
+      const ret = declaredReturnTypeOf(g, declaredReturn) ?? f.display;
+      return {
+        display: throwsDisplay ? `${ret} throws ${throwsDisplay}` : ret,
+        detail: f.detail,
+      };
+    };
+    const face = pendingTrial
+      ? { display: "", detail: "" }
+      : signatureFace(formatSigCached(g.symbolic, name));
     signatures.push({
       name,
       // 解构形参展示 `{ grade, findings }`，不落 `_p0`（#64：契约要上屏）
@@ -1504,15 +1599,22 @@ function checkSourceInner(
       paramTypes,
       ...(returnType !== undefined ? { returnType } : {}),
       abs: g.symbolic,
-      display: throwsDisplay
-        ? `${returnDisplay} throws ${throwsDisplay}`
-        : returnDisplay,
-      detail: fmt.detail,
+      display: face.display,
+      detail: face.detail,
       conf: g.symbolic.conf,
       ...(throwsDisplay ? { throws: throwsDisplay } : {}),
       ...(g.contractSource !== undefined ? { contract: g.contractSource } : {}),
       ...(isEntry ? { entry: true } : {}),
     });
+    if (pendingTrial) {
+      const sig = signatures[signatures.length - 1]!;
+      fnTrialValues.push(g.symbolic);
+      fnTrialTextRefreshers.push(() => {
+        const f = signatureFace(formatSigCached(g.symbolic, name));
+        sig.display = f.display;
+        sig.detail = f.detail;
+      });
+    }
 
     // 注解解析单层：有源码注解但映射失败 ⇒ 入口域回落 any 是**已知精度
     // 损失**，不是无约束。把名字打到诊断面，避免用户把 any 当成声明结果。
@@ -1683,12 +1785,9 @@ function checkSourceInner(
               }),
             )
           : undefined;
-        const retIssues = checkReturnConstraint(
-          name,
-          display,
-          eff.returns.constraint,
-          g.symbolic,
-          {
+        const returns = eff.returns;
+        const checkReturn = (): CheckIssue[] =>
+          checkReturnConstraint(name, display, returns.constraint, g.symbolic, {
             // #369 / #372：issue 构造处带函数声明位置
             loc: findFnLoc(file, name),
             source: contractSource,
@@ -1705,10 +1804,26 @@ function checkSourceInner(
             phi: assumePhi?.phi,
             phiPremises: assumePhi?.premises,
             ...(eff.binders ? { binders: new Map(Object.entries(eff.binders)) } : {}),
-          },
-        );
-        if (retIssues.some((i) => i.severity === "error")) returnViolated.add(name);
-        issues.push(...retIssues);
+          });
+        if (pendingTrial) {
+          // 判的是返回值本身 ⇒ 推迟到返回位补全之后。引理账本是函数级动态
+          // 状态（下一函数入口清账；Φ 侧判定会就地读写）⇒ 这里先存下本函数的
+          // 账本，重判时装回
+          const ledger = {
+            assume: [...assumeConsumed()],
+            invariant: [...invariantConsumed()],
+          };
+          fnTrialReturnChecks.push({
+            name,
+            after: issues[issues.length - 1],
+            run: () => withAssumeLedger(ledger, checkReturn),
+          });
+          fnTrialPendingReturnChecks.add(name);
+        } else {
+          const retIssues = checkReturn();
+          if (retIssues.some((i) => i.severity === "error")) returnViolated.add(name);
+          issues.push(...retIssues);
+        }
       }
       // T10a drift 候选：**落盘的 `@generated` 段**（不是「有效契约的来源」）。
       //
@@ -2035,7 +2150,7 @@ function checkSourceInner(
     for (const rec of callRecords) {
       const rc = returnContracts.get(rec.fnName);
       if (!rc) continue;
-      if (returnViolated.has(rec.fnName)) continue;
+      if (returnViolated.has(rec.fnName) || fnTrialPendingReturnChecks.has(rec.fnName)) continue;
       const k = `${rec.fnName}\0${formatAbs(rec.result)}`;
       if (seenRet.has(k)) continue;
       seenRet.add(k);
@@ -2141,6 +2256,13 @@ function checkSourceInner(
         `review the loop: if '${inv.name}' is a real loop-carried bound, declare @nudo:invariant explicitly — observed extremes are one-sided evidence and never participate in proofs`,
     });
   }
+
+  // 值通道函数值的返回位补全放在**全部求值与判定之后**（入口 / 顶层执行态 /
+  // 字面量调用点 / drift 今日域重算 / case 对账 / 赋值对账都已结束）：合成调用
+  // 执行的是真函数体，会改动闭包捕获的模块级状态与它触及的值——此后既没有
+  // 求值能观察到这次改动，也没有判定会读到改动之前的占位（见
+  // flushFnReturnTrials 处的说明）。
+  flushFnReturnTrials();
 
   const errors = issues.filter((i) => i.severity === "error").length;
   const warnings = issues.filter((i) => i.severity === "warning").length;
