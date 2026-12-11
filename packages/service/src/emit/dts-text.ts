@@ -9,6 +9,7 @@ import {
   formatObjectKey,
   isJsBindingIdent,
   toJsBindingIdent,
+  WELL_KNOWN_SYMBOLS,
 } from "@nudojs/core/internal";
 
 /**
@@ -45,6 +46,41 @@ export function sanitizeParamName(name: string, index: number): string {
 /** 对象字面量键：ident / 规范数字键可裸写，其余 JSON 引号（与 schema formatJsObjectKey 同口径）。 */
 export function formatPropKey(k: string): string {
   return formatObjectKey(k);
+}
+
+/**
+ * 类成员键的声明文本：符号键还原成 `[Symbol.iterator]` 括号形态，其余与对象键
+ * 同口径（ident / 数字 / JSON 引号）。
+ *
+ * 名单来自 core（`WELL_KNOWN_SYMBOLS`）：入口表把 `[Symbol.X]` 类方法定名为
+ * `@@X`，这里是同一个键的 TS 写法——`symbolKey` 且 `@@X` 在名单里 ⇒
+ * `[Symbol.X]`，否则按普通键写（名单外的 `@@…` 是引擎内部槽，不进类体）。
+ * 对象键面（`dts-type.ts`）的名单是同一份的镜像，测试钉住逐项相等。
+ */
+export function memberKeyText(name: string, symbolKey?: boolean): string {
+  if (symbolKey === true) {
+    const sym = WELL_KNOWN_SYMBOLS.get(name);
+    if (sym !== undefined) return `[${sym}]`;
+  }
+  return formatPropKey(name);
+}
+
+/**
+ * 类成员入口名 `Class.member` 的拆解（`Class.method` 入口在 check / dts / 契约 /
+ * guard / zod / standard 各面都按 `<owner>.<member>` 登记）。`member` 允许
+ * well-known symbol 槽键（`Bag.@@iterator`）：core 入口表把 `[Symbol.iterator]()`
+ * 类方法定名为引擎槽键投影 `@@X`。
+ *
+ * 这是「入口名是不是类成员、属于哪个类」的**唯一实现**——dts 成员投影、CLI
+ * `export` 的产品面闸门（dts / guard / zod / standard 共用）、导出面外的本地
+ * 函数表、tsc 权威下的 throws 证据叠加都经它。各面各抄一份正则的话，新成员
+ * 形态（如 `@@X`）会在一部分面被静默丢掉。
+ */
+export function classMemberEntryPartsOf(
+  name: string,
+): { owner: string; member: string } | undefined {
+  const m = /^([A-Za-z_$][\w$]*)\.(?:@@)?[A-Za-z_$][\w$]*$/.exec(name);
+  return m === null ? undefined : { owner: m[1]!, member: name.slice(m[1]!.length + 1) };
 }
 
 /**

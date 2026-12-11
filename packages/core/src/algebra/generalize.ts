@@ -68,6 +68,7 @@ import { isNudoThrow } from "./exec/nudo-throw.ts";
 import { makeSymbolicRestAbs } from "./exec/runtime/containers.ts";
 import { resolveExportSlotCall } from "./contract/export-slot.ts";
 import { buildSemanticIndex, type EntryForm } from "./scan/semantic-index.ts";
+import { memberKeyNameOf } from "./scan/member-keys.ts";
 import { absTypeForTsAnnotation, sameFileAnnotationEnv, type AnnotationEnv, type AnnotationEnvArg } from "./contract/ts-type-shape.ts";
 
 /**
@@ -565,24 +566,21 @@ function ctorFormalsOf(
 /**
  * 类成员键名（Bug 105）：Identifier（非计算）/ 字符串字面量 / 数字字面量 /
  * **静态计算字面键**（`["mk"]`）都返回稳定名；动态计算键（`[k]`）无稳定名
- * ⇒ undefined。语义索引的入口表与 `scan/scan-named-exports.ts` 的导出键都按这一
- * 口径定名（两边的表曾因只认 Identifier 而把字符串/数字键方法整类丢弃 ⇒
- * 无签名、无 L2、侧车契约零执法）。
+ * ⇒ undefined；类方法的 well-known symbol 键 `[Symbol.X]` ⇒ 引擎槽键投影
+ * `@@X`。
+ *
+ * 「类成员叫什么」只有一份实现（`scan/member-keys.ts` 的 `memberKeyNameOf`）：
+ * 语义索引的入口表、`classMethodIsStatic`（值域类方法桥与证据域桥共用）、
+ * `extractFn` 的类方法表、对象方法表都经它定名。这里只做一行委托——另写一份
+ * 的话，`[Symbol.iterator]` 在入口表里有名字、在这里却查不到 ⇒ 静态/实例判定
+ * 落空、值域桥取不到方法体。
  */
 function classMemberKeyOf(mem: {
+  type?: string;
   key?: { type?: string; name?: string; value?: unknown } | undefined;
   computed?: boolean;
 }): string | undefined {
-  const k = mem.key;
-  if (!k) return undefined;
-  if (k.type === "Identifier") {
-    // computed Identifier 是变量键（`[k]()`），不是稳定名
-    return mem.computed === true || typeof k.name !== "string" ? undefined : k.name;
-  }
-  const v = k.value;
-  if (typeof v === "string") return v;
-  if (typeof v === "number") return String(v);
-  return undefined;
+  return memberKeyNameOf(mem);
 }
 
 /** 类体成员是否为可登记的方法（跳过 ctor / getter / setter / 字段） */

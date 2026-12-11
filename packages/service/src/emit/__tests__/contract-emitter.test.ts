@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { emitContract } from "../contract-emitter.ts";
 import { effectiveContract, numLit, strLit, abs as makeAbs, parseSource } from "@nudojs/core";
+import { defaultLoadModule } from "../../load-module.ts";
 
 let dir: string;
 
@@ -421,5 +422,26 @@ export function p07(x: number) { return x > 1; }
     expect(sidecar).toContain("export const p02 = fn({  }, number());");
     expect(sidecar).toContain("export const p03 = fn({  }, number());");
     expect(sidecar).toContain("export const p07 = fn({  }, boolean());");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 生成文本里的对象键
+// ---------------------------------------------------------------------------
+describe("emit 文本里的 __proto__ 字段", () => {
+  it("返回位 shape 的 __proto__ 字段写成计算键；落盘后重读义务仍在", async () => {
+    // 改前生成文本是裸键 `__proto__: shape({ … })`：侧车求值时在宿主对象字面量
+    // 里落 Object.prototype 的原型 setter ⇒ 字段从约束里消失（义务静默丢失）。
+    const src = `export function make(x) {\n  return { own: 1, ["__proto__"]: { z: 2 } };\n}\n`;
+    const file = join(dir, "make.js");
+    writeFileSync(file, src);
+    const r = await emitContract(file, { fnNames: ["make"], mode: "add" });
+    expect(r.written).toEqual(["make"]);
+    const sidecar = readFileSync(join(dir, "make.nudo.js"), "utf-8");
+    expect(sidecar).toContain(`shape({ own: lit(1), ["__proto__"]: shape({ z: lit(2) }) })`);
+    const eff = effectiveContract(src, "make", { loadModule: defaultLoadModule, fromFile: file });
+    expect(eff?.source).toBe("generated");
+    const fields = eff?.returns?.constraint.fields;
+    expect(Object.keys(fields ?? {})).toEqual(["own", "__proto__"]);
   });
 });

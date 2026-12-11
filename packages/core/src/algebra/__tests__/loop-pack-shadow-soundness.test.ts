@@ -157,4 +157,29 @@ describe("loop pack/unpack exclusion × shadowing", () => {
     expect(entryThrows.every((i) => !String(i.message).includes("ReferenceError"))).toBe(true);
     expect(entryThrows.length).toBeGreaterThan(0);
   });
+
+  it("循环携带的绑定名叫 __proto__：pack 表仍带该键（改前解包读回 Object.prototype）", () => {
+    // 原生（node 实测）：countProto([1,2,3]) → 6。pack 源是
+    // `$obj({ "<绑定名>": $copy(…) })`——带引号的 "__proto__": <Abs> 在宿主
+    // 对象字面量里是原型 setter（不建自有属性）⇒ 该绑定从 pack 表丢键。
+    const rep = checkSource(
+      "loop-pack-proto.js",
+      `export function count(xs) {
+  let total = 0;
+  for (const x of xs) { total = total + x; }
+  return total;
+}
+export function countProto(xs) {
+  let __proto__ = 0;
+  for (const x of xs) { __proto__ = __proto__ + x; }
+  return __proto__;
+}
+`,
+    );
+    const disp = (n: string) => rep.signatures.find((x) => x.name === n)?.display;
+    expect(disp("countProto")).toBe(disp("count"));
+    expect(disp("count")).toContain("number");
+    expect(disp("countProto")).toContain("number | string");
+    expect(disp("countProto")).not.toContain("Object.prototype");
+  });
 });

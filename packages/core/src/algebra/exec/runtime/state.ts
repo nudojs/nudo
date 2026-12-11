@@ -127,7 +127,9 @@ export function confPartial(a: Abs): Abs {
  */
 export function confPartialPacked(a: Abs): Abs {
   if (a.shape.k !== "obj") return confPartial(a);
-  const slots: Record<string, { value: Abs }> = {};
+  // 键是循环携带的绑定名：`__proto__` 直赋普通对象会落 Object.prototype 的原型
+  // setter（槽位丢失、解包读回 Object.prototype）⇒ null 原型表
+  const slots: Record<string, { value: Abs }> = Object.create(null);
   for (const [k, slot] of Object.entries(a.shape.slots)) {
     slots[k] = { value: confPartial(slot.value) };
   }

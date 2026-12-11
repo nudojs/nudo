@@ -12,10 +12,9 @@ import {
   classFieldDeclLines,
   classMethodDeclLines,
   fieldPrefix,
-  memberKeyText,
   staticFieldPrefix,
 } from "./dts-class-emit.ts";
-import { paramDeclOf } from "./dts-text.ts";
+import { memberKeyText, paramDeclOf } from "./dts-text.ts";
 import {
   scanClassSurface,
   superTypeArgsText,
@@ -571,6 +570,62 @@ function buildModuleSurface(
           addClass(d);
         }
       }
+    }
+  }
+
+  /**
+   * 函数体里的具名类声明 / 类表达式（`export function Mixin() { return class
+   * Extra { … } }`）。类表达式自身的 id 只在类体内可见、不是模块作用域的绑定
+   * ⇒ `moduleClasses` 里没有它；但实例 / 类值 brand 会经返回值流进导出面——
+   * 类表里没有这个名字，返回位就降级 `unknown` + `nudo:unresolved-class` 台账。
+   * 登记进类表（不导出）：被 brand 引用时才发射 `declare class`（与本地类的
+   * 引用闭包同口径）。两类不登记：与模块作用域的绑定同名（brand 名分不出是
+   * 哪一个）；同名出现在多个函数体里（各自是不同的类）。
+   */
+  const FUNCTION_LIKE_TYPES = new Set([
+    "FunctionDeclaration",
+    "FunctionExpression",
+    "ArrowFunctionExpression",
+    "ObjectMethod",
+    "ClassMethod",
+    "ClassPrivateMethod",
+  ]);
+  const moduleScopeNames = semanticIndex?.scopeBindings.get("m");
+  if (/\bclass\b/.test(source)) {
+    const innerClasses = new Map<string, SurfaceNode>();
+    const ambiguous = new Set<string>();
+    const visit = (node: unknown, inFunction: boolean): void => {
+      if (node === null || typeof node !== "object") return;
+      if (Array.isArray(node)) {
+        for (const item of node) visit(item, inFunction);
+        return;
+      }
+      const type = (node as { type?: unknown }).type;
+      if (typeof type !== "string") return;
+      if (inFunction && (type === "ClassExpression" || type === "ClassDeclaration")) {
+        const name = surfaceName((node as { id?: SurfaceNode }).id);
+        if (
+          name !== undefined &&
+          !classDecls.has(name) &&
+          moduleScopeNames?.has(name) !== true
+        ) {
+          if (innerClasses.has(name)) ambiguous.add(name);
+          else innerClasses.set(name, node as SurfaceNode);
+        }
+      }
+      const nested = inFunction || FUNCTION_LIKE_TYPES.has(type);
+      for (const [key, value] of Object.entries(node)) {
+        // 位置 / 附加 / 注释不是语法节点
+        if (key === "loc" || key === "start" || key === "end" || key === "extra") continue;
+        if (key === "comments" || key === "tokens" || key.endsWith("Comments")) continue;
+        visit(value, nested);
+      }
+    };
+    visit(body, false);
+    for (const name of ambiguous) innerClasses.delete(name);
+    for (const [name, decl] of innerClasses) {
+      classDecls.set(name, decl);
+      if (decl.type === "ClassExpression") classExpressions.add(name);
     }
   }
 

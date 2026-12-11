@@ -2024,6 +2024,16 @@ export class Square extends Shape {
   name(): string { return "square"; }
 }
 `;
+  /** 子类没实现抽象成员：源文件自身过不了 strict，nudo 推断的声明同样不成立 —— 闸门样本 */
+  const SHAPES_UNIMPLEMENTED_TS = `export abstract class Shape {
+  abstract area: number;
+  abstract name(): string;
+}
+export class Square extends Shape {
+  name(): string { return "square"; }
+}
+`;
+  /** nudo 推断的 `Square` 没有实现 `area` ⇒ 声明在 strict 模式下不成立 */
   const SHAPES_INVALID_LINE =
     "nudo:dts-invalid shapes.d.ts(1,22): TS2515: Non-abstract class 'Square' does not implement inherited abstract member area from class 'Shape'.";
   const GATE_FIX_LINE =
@@ -2132,6 +2142,7 @@ export class Square extends Shape {
   });
 
   it("有效性闸门不过：--out 不落盘该文件、exit 1、stderr 逐条 nudo:dts-invalid；stdout 模式照样打印文本但同样 exit 1；--json 报逐条诊断", () => {
+    const dir = tsProject({ "shapes.ts": SHAPES_UNIMPLEMENTED_TS });
     const blockedStderr =
       "dts authority: nudo — requested by --dts-authority nudo\n" +
       `${SHAPES_INVALID_LINE}\n${GATE_FIX_LINE}\n`;
@@ -2166,7 +2177,23 @@ export class Square extends Shape {
     });
   });
 
+  it("子类用字段重声明实现了抽象成员：nudo 推断的声明带着这个字段，过闸门并落盘", () => {
+    const dir = tsProject({ "shapes.ts": SHAPES_TS });
+    const r = exportDts(dir, "shapes.ts", "--dts-authority", "nudo", "--out", "out");
+    expect(r.status).toBe(0);
+    expect(r.stdout).toBe("wrote out/shapes.d.ts\n");
+    expect(r.stderr).toBe("dts authority: nudo — requested by --dts-authority nudo\n");
+    const dts = readFileSync(join(dir, "out", "shapes.d.ts"), "utf-8");
+    expect(dts).toContain("export declare class Square extends Shape {\n");
+    // 继承名字过滤只丢基类自己的字段：子类重声明的 `area` 留在 `Square` 上
+    expect(dts).toContain("  name(): string;\n  area: number;\n}");
+    const viaJson = exportDts(dir, "shapes.ts", "--dts-authority", "nudo", "--json");
+    expect(viaJson.status).toBe(0);
+    expect(jsonOf(viaJson).dtsValidity).toEqual({ ok: true, diagnostics: [] });
+  });
+
   it("--dts-gate off：闸门关闭，nudo 推断的声明照样落盘（带台账）、exit 0", () => {
+    const dir = tsProject({ "shapes.ts": SHAPES_UNIMPLEMENTED_TS });
     const r = exportDts(dir, "shapes.ts", "--dts-authority", "nudo", "--dts-gate", "off", "--out", "out");
     expect(r.status).toBe(0);
     expect(r.stdout).toBe("wrote out/shapes.d.ts\n");

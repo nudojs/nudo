@@ -22,7 +22,11 @@ import {
 } from "@nudojs/core";
 import { parse } from "@nudojs/parser";
 import { analyzeFileAsync, type CaseResult, type FunctionAnalysis } from "@nudojs/service";
-import { dtsModuleSurface, isRuntimeGlobalCtorName } from "@nudojs/service/emit";
+import {
+  classMemberEntryPartsOf,
+  dtsModuleSurface,
+  isRuntimeGlobalCtorName,
+} from "@nudojs/service/emit";
 import {
   SCHEMA_DIALECTS,
   normalizeDialect,
@@ -618,6 +622,7 @@ async function runExport(
       const localFunctions = new Map<string, FunctionAnalysis>();
       for (const fn of result.functions) {
         if (onExportFace(fn.name)) continue;
+        if (classMemberEntryPartsOf(fn.name) !== undefined) continue;
         localFunctions.set(fn.name, fn);
       }
       const mod = dtsModuleChunk(dtsSurface, dtsEntries, {

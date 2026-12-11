@@ -278,6 +278,10 @@ export { keySetIncompleteAbs, markKeySetOpenAbs } from "./algebra/objects.ts";
 // JS Error 家族构造器名（service 补全近似表 builtin-prototype 的错误类
 // 判定复用；此前 8 名复刻 BUILTIN_ERROR_CLASSES 靠"保持同步"注释互钉）
 export { ERROR_CTOR_NAMES } from "./algebra/diagnostics/error-names.ts";
+// TS 有成员语法的 well-known symbol 名单（引擎槽键投影 `@@X` ↔ `Symbol.X`）：入口表
+// 定名（memberKeyNameOf）与 service dts 面的成员键还原共用这一份——两边各维护
+// 一份的话，同一个方法在 check 面有名字、在 dts 面却还原不回 `[Symbol.iterator]`。
+export { WELL_KNOWN_SYMBOLS } from "./algebra/scan/member-keys.ts";
 // ADR 0001 绑定索引层：经 internal 供 service / lsp 消费；`.` 产品面不泄漏
 // （见 kernel-merge.md「绑定索引层」）。入口表（entries / entryInfos，含
 // `exported` 导出事实）是 check / service 分析面的唯一入口来源。

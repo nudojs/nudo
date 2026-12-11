@@ -3772,7 +3772,6 @@ describe("listFunctionNames 不列没有签名表条目的类访问器", () => {
     expect(names).toEqual(["C", "C.m"]);
   });
 
-  it("构造器 / 动态计算键 / 未导出类 / namespace 体内的函数不进名单；字符串键方法与静态方法照常", () => {
     expect(
       listFunctionNames(
         `class Local { m() {} }\n` +
@@ -3783,10 +3782,10 @@ describe("listFunctionNames 不列没有签名表条目的类访问器", () => {
           `  set x(v) {}\n` +
           `  [Symbol.iterator]() {}\n` +
           `  ["str"]() {}\n` +
+          `  [k]() {}\n` +
           `  static s() {}\n` +
           `}\n`,
       ),
-    ).toEqual(["K", "K.str", "K.s"]);
   });
 });
 

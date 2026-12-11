@@ -5,6 +5,7 @@
  */
 import { describe, it, expect } from "vitest";
 import {
+  type NudoConstraint,
   number,
   string,
   boolean,
@@ -26,6 +27,8 @@ import {
 } from "../constraint.ts";
 import { predToString } from "../pred.ts";
 import { leqAbs } from "../leq.ts";
+import { formatConstraint } from "../contract/contract.ts";
+import { execNudoModule } from "../refine.ts";
 
 function inst(c: Parameters<typeof instantiateConstraint>[0], name: string): string {
   return predToString(instantiateConstraint(c, name));
@@ -445,3 +448,21 @@ describe("throws 通配 token（BUG-120）", () => {
     expect(() => fn({}, any(), { throws: "*" })).not.toThrow();
   });
 });
+
+
+  it("契约展示文本把 __proto__ 写成计算键：文本回读后义务不丢（改前：裸键在宿主字面量里落原型 setter，字段消失）", () => {
+    const text = formatConstraint(shape({ own: number(), ["__proto__"]: shape({ z: number() }) }));
+    expect(text).toBe('shape({ own: number(), ["__proto__"]: shape({ z: number() }) })');
+    const reloaded = execNudoModule(`export const c = ${text};`)["c"] as NudoConstraint;
+    expect(Object.keys(reloaded.fields ?? {})).toEqual(["own", "__proto__"]);
+    expect(formatConstraint(reloaded)).toBe(text);
+  });
+
+  it("fn 形参名 __proto__ 同样是计算键；合法标识符键（Unicode / 保留字）的文本逐字节不变", () => {
+    expect(formatConstraint(fn({ ["__proto__"]: number(), x: string() }))).toBe(
+      'fn({ ["__proto__"]: number(), x: string() })',
+    );
+    expect(
+      formatConstraint(shape({ id: number(), 计算: string(), class: boolean() })),
+    ).toBe("shape({ id: number(), 计算: string(), class: boolean() })");
+  });

@@ -5,8 +5,9 @@
  * 注入，避免组装层反向依赖 generator 的投影上下文。
  */
 import type { Abs } from "@nudojs/core";
-import { abs as makeAbs, lookupObjAccessor, parseSource } from "@nudojs/core";
+import { abs as makeAbs, isErrorCtorName, lookupObjAccessor, parseSource } from "@nudojs/core";
 import {
+  absTypeForTsTypeText,
   isJsBindingIdent,
   tsTypeParamsOfText,
   tsTypeRefsOfNode,
@@ -421,10 +422,13 @@ export function projectModuleDtsInner(
     // C() }` 这种零实参内部构造会把 `x` 钉成 `undefined`，与构造器签名自相矛盾。
     // 因而 brand 只作兜底（补源码里看不到的槽，如方法内赋值）。
     const cls = surface?.classes.get(className);
+    /** 本类源码面自己声明的字段名（子类重声明基类字段 ⇒ 保留，类型以子类为准） */
+    const ownNames = new Set<string>();
     for (const f of cls?.instanceFields ?? []) {
       if (seen.has(f.name)) continue;
       if (memberNames.has(f.name)) continue; // 与实例方法同名 ⇒ 方法是权威
       seen.add(f.name);
+      ownNames.add(f.name);
       out.push(f);
     }
     // brand 兜底（分析面观测到的、源码声明面没有的槽）
@@ -433,14 +437,12 @@ export function projectModuleDtsInner(
       seen.add(f.name);
       out.push(f);
     }
-    // 继承来的字段不再重复声明（TS2416：子类属性类型必须与基类兼容）
+    // 继承来的字段不再重复声明（TS2416：子类属性类型必须与基类兼容）。
+    // 本类自己重声明的字段不在此列（TS 允许收窄基类字段，声明照发）。
     const superName = cls?.superClass;
-    const inherited = new Set<string>();
-    if (superName) {
-      for (const f of fieldsOf(superName)) inherited.add(f.name);
-    }
+    const inherited = baseFieldNames(superName, surface, fieldsOf);
     resolving.delete(className);
-    const filtered = out.filter((f) => !inherited.has(f.name));
+    const filtered = out.filter((f) => ownNames.has(f.name) || !inherited.has(f.name));
     classFields.set(className, filtered);
     return filtered;
   };
@@ -895,7 +897,13 @@ function overlayObjectFnAnnotations(
   // 注解判据的作用域（模块面的名字；这里叠加的都是**模块级**值的成员函数，
   // 没有外层类型形参）
   const scope = moduleAnnotationScope(surface);
-  const slots: Record<string, (typeof a.shape.slots)[string]> = { ...a.shape.slots };
+  // 槽表按用户成员名键控 ⇒ 无原型表（族内统一写法）。本函数的写入面只改
+  // **既有**键（spread 拷贝已把 `__proto__` 建成自有数据属性，裸写不会落进
+  // 原型 setter）；无原型表让「新增键」写入与既有键同形，不依赖这一前提。
+  const slots: Record<string, (typeof a.shape.slots)[string]> = Object.assign(
+    Object.create(null),
+    a.shape.slots,
+  );
   const paramAnnotations = new Map<string, Array<string | undefined>>();
   // BUG-235：本函数会造**新 Abs 身份**，而访问器侧表按对象身份键控 ⇒ 新对象
   // 再也查不到 getter，下游 `slotAbsOf` 落回 `$lit(void 0)` 占位槽，把 getter
@@ -1028,6 +1036,34 @@ function overlayObjectFnAnnotations(
   };
 }
 
+/**
+ * 子类类体不重复声明的基类**声明面**字段名。
+ *
+ * - 基类在模块面里（本地类）⇒ 它的类体字段（递归；含它自己重声明的字段）；
+ * - 基类不在模块面、但实例结构已知（`extends Error` 这类全局构造器没有
+ *   源码面）⇒ 类型文本映射出的实例槽名。Error 家族（`TypeError` …）的声明面
+ *   同 `Error`——引擎按 `isErrorCtorName` 同口径给实例嫁接 stack / message /
+ *   name 槽，这些是基类构造器装的自有属性，不是子类声明的字段；
+ * - 其余（源码读不到的导入类）⇒ 事实不可知，不筛。
+ */
+function baseFieldNames(
+  superName: string | undefined,
+  surface: DtsModuleSurface | undefined,
+  fieldsOf: (className: string) => DtsClassFieldSurface[],
+): Set<string> {
+  const inherited = new Set<string>();
+  if (!superName || !surface) return inherited;
+  if (surface.classes.has(superName)) {
+    for (const f of fieldsOf(superName)) inherited.add(f.name);
+    return inherited;
+  }
+  const base = absTypeForTsTypeText(isErrorCtorName(superName) ? "Error" : superName);
+  if (base?.shape.k === "obj") {
+    for (const k of Object.keys(base.shape.slots)) inherited.add(k);
+  }
+  return inherited;
+}
+
 /** brand 实例形状 → 字段声明（排除方法名——方法进类体，不进字段） */
 
 function brandFieldLines(
@@ -1037,11 +1073,17 @@ function brandFieldLines(
   if (!brand) return [];
   const brandShape = brand.shape;
   if (brandShape.k !== "brand") return [];
+  // 构造器形 brand（类值）的内层形状是构造器函数对象（`name` / `length` …），
+  // 不是实例形状 ⇒ 不给类体提供字段。
+  if (brandShape.ctor === true) return [];
   const instance = brandShape.shape;
   if (instance.shape.k !== "obj") return [];
   const out: Array<{ name: string; type: string }> = [];
   for (const [k, slot] of Object.entries(instance.shape.slots)) {
     if (methodNames.has(k)) continue;
+    // 引擎标记的继承槽（原型链解析来的，如 Error 家族的 `name`）由基类声明：
+    // 不是本类声明的字段，不进子类类体。
+    if (slot.inherited === true) continue;
     // Bug 240：私有字段（`#x`）是 internal 槽 ⇒ 不是用户可见属性 ⇒ 不进类体
     // （与 core 三面同判据）。
     if (isHiddenInternalSlot(k, slot)) continue;

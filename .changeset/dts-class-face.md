@@ -1,0 +1,15 @@
+---
+"@nudojs/core": patch
+"@nudojs/service": patch
+"nudojs": patch
+---
+
+`nudo check` and the declarations that nudo infers (`nudo export --format dts` for a JavaScript input, and for a TypeScript input under `--dts-authority nudo`) now cover five class-face gaps: a subclass field that redeclares a base field, a well-known-symbol method, a class declared inside a function body, a function that returns a class value, and a subclass of `Error`.
+
+- A well-known-symbol method is an entry: `[Symbol.iterator]() { … }` in an exported class `Bag` is named `Bag.@@iterator` and gets a signature row from its body (`Bag.@@iterator() => …`) instead of the `nudo:unnamed-entry` info. In the declarations it is published as `[Symbol.iterator](): <observed return type>` — `IterableIterator<unknown>` for a method that returns an array iterator; it was `unknown` — so `for (const x of new Bag())` compiles. A TypeScript method with a return annotation is published verbatim. The named symbols are the 13 well-known symbols of the ES2015–ES2020 libraries (`iterator`, `asyncIterator`, `toStringTag`, `toPrimitive`, `hasInstance`, `isConcatSpreadable`, `match`, `matchAll`, `replace`, `search`, `species`, `split`, `unscopables`).
+- A subclass field that redeclares a base field stays in the subclass body with its own type: `class Narrow extends Base { value = 1 }` publishes `value: number;` in `Narrow`. The field was deleted from the subclass, so a consumer's `const n: number = new Narrow(true).value` was reported TS2322.
+- A class declared inside a function body is part of the module: `export function Mixin() { return class Extra extends Base { extra() { return 1; } } }` publishes `Mixin(): typeof Extra` and a `declare class Extra …`; it was `Mixin(): unknown` with a `nudo:unresolved-class Extra` note. `export const M = Mixin()` publishes `M: typeof Extra`. A name that is also a module-level binding, or that is declared in two function bodies, stays `unknown` with the note.
+- A function that returns a class value publishes `typeof <Class>`: `function makeV() { return Extra; }` publishes `makeV(): typeof Extra` (it was the instance type `Extra`), so `new (makeV())()` compiles.
+- A subclass of `Error` declares only its own slots: `class Fail extends Error { constructor(message, code) { super(message); this.code = code; } }` publishes `constructor(message: unknown, code: unknown); code: unknown;` and no longer redeclares `stack`, `name` and `message`. It published `stack: string`, so a consumer's `const s: string = fail().stack` compiled although `Error.stack` is `string | undefined`; it is now reported TS2322, as it is for `const e: Error = fail()`.
+
+Unchanged: for a TypeScript input under the default `--dts-authority auto` the declaration text comes from the TypeScript compiler and is byte-for-byte the same. The element type of an iterator returned by a well-known-symbol method is still `unknown`, and a method under `[Symbol.dispose]` / `[Symbol.asyncDispose]` / `[Symbol.metadata]` is still not named.

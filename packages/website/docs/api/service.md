@@ -668,6 +668,7 @@ Includes the `@nudojs/service` (`src/index.ts`) face and public emit faces re-ex
 | <a id="checkconfig"></a>`checkConfig` | fn | package.json#nudo 键 → 执法选项 | `checkConfig(config: NudoConfig \| null \| undefined): CheckConfig` |
 | <a id="checkconfig"></a>`CheckConfig` | type | — | `CheckConfig = { entryThrows: "error" \| "warning" \| "off"; ignoreThrows: string[]; }` |
 | <a id="checksupplementoptions"></a>`CheckSupplementOptions` | type | 补充诊断通道的采集选项。 | `CheckSupplementOptions = { modules?: Record<string, unknown>; loadModule?: LoadModule; }` |
+| <a id="classmemberentrypartsof"></a>`classMemberEntryPartsOf` | fn | 类成员入口名 `Class.member` 的拆解（`Class.method` 入口在 check / dts / 契约 / guard / zod / standard 各面都按 `<owner>.<member>` 登记）。`member` 允许 well-known symbol 槽键（`Bag.@@iterator`）：core 入口表把 `[Symbol.iterator]()` 类方法定名为引擎槽键投影 `@@X`。 | `classMemberEntryPartsOf( name: string, )` |
 | <a id="clearabsmodulecache"></a>`clearAbsModuleCache` | fn | — | `clearAbsModuleCache(): void` |
 | <a id="clearanalysisfilecache"></a>`clearAnalysisFileCache` | fn | — | `clearAnalysisFileCache(): void` |
 | <a id="clearanalysissessioncaches"></a>`clearAnalysisSessionCaches` | fn | 清空全部会话级分析缓存（service + core）。 | `clearAnalysisSessionCaches(): void` |

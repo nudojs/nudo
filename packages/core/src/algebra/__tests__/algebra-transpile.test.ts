@@ -5683,6 +5683,23 @@ export function probe(): number { return 1; }`,
     expect(twice.split("const M = (() =>").length - 1).toBe(1);
     expect(call("export namespace M { export const a = 1; }\nexport namespace M { export const b = 2; }\nexport function probe() { return 1; }", "probe").result.shape.k).not.toBe("never");
   });
+
+  it("namespace 的导出名为 __proto__：外部值读 N.__proto__.a 读到该导出（改前落 Object.prototype）", () => {
+    // tsc 产物（typescript.transpileModule + node 实测）：`N.__proto__ = { a: 1 };`
+    // ——走 Object.prototype setter **设原型**：N.__proto__.a = 1、
+    // Object.keys(N).length = 2、hasOwn(N, "__proto__") = false。
+    // 引擎按声明面语义把导出建成**自有键**：值读一致；keys / hasOwn 与 tsc
+    // 产物有意偏离（3 / true），不在本钉断言内。
+    const src = `export namespace N {
+  export const __proto__ = { a: 1 };
+  export function use() { return __proto__.a; }
+}
+export function protoRead() { return N.__proto__.a; }
+export function protoUse() { return N.use(); }`;
+    const r = checkSource("/t/ns-proto.ts", src, pTrue, stdOpts);
+    expect(sigOf(r, "protoRead")).toBe("1");
+    expect(sigOf(r, "protoUse")).toBe("1");
+  });
 });
 
 // ---------------------------------------------------------------------------

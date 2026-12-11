@@ -310,7 +310,9 @@ function bindNamespace(modules: RunTranspiledOptions["modules"], spec: string): 
   if (!mod) return unknown;
   if (!mod.named) return unknown;
   const named = mod.named;
-  const slots: Record<string, { value: Abs }> = {};
+  // 键是被导入模块的导出名：`__proto__` 直赋普通对象会落 Object.prototype 的原型
+  // setter（导出从命名空间对象丢失）⇒ null 原型表（同 confPartialPacked）
+  const slots: Record<string, { value: Abs }> = Object.create(null);
   const liveSlot = (read: () => Abs): { value: Abs } => {
     const slot = {} as { value: Abs };
     Object.defineProperty(slot, "value", { get: read });

@@ -1421,6 +1421,7 @@
       "TYPE_EXPANSION_BUDGET_LABEL",
       "TYPE_RECURSION_LABEL_PREFIX",
       "UNION_TRUNCATION_LABEL",
+      "WELL_KNOWN_SYMBOLS",
       "abortDerivationSession",
       "absLit",
       "absNumLit",

@@ -42,7 +42,8 @@ function mergeGrowth(a: GrowthTree, b: GrowthTree): GrowthTree {
   if (a === null) return b;
   if (b === null) return a;
   if ("slots" in a && "slots" in b) {
-    const slots: Record<string, GrowthTree> = { ...a.slots };
+    // 键是绑定名 / 对象键：`__proto__` 直赋或 spread 进普通对象会落原型 setter ⇒ null 原型表
+    const slots: Record<string, GrowthTree> = Object.assign(Object.create(null), a.slots);
     for (const [k, g] of Object.entries(b.slots)) slots[k] = mergeGrowth(slots[k] ?? null, g);
     return { slots };
   }
@@ -120,7 +121,8 @@ function diffGrowth(acc: Abs, next: Abs): GrowthTree {
   const ns = next.shape;
   if (as.k === "obj" && ns.k === "obj") {
     let any = false;
-    const slots: Record<string, GrowthTree> = {};
+    // 键是绑定名 / 对象键：`__proto__` 直赋普通对象会落原型 setter ⇒ null 原型表
+    const slots: Record<string, GrowthTree> = Object.create(null);
     for (const [k, slot] of Object.entries(ns.slots)) {
       const prev = as.slots[k];
       // 新键 = 增长；既有键递归
@@ -346,7 +348,8 @@ function domainTop(v: Abs): Abs {
   } else if (s.k === "arr") {
     top = abs({ k: "arr", element: domainTop(s.element) }, undefined, undefined, v.conf);
   } else if (s.k === "obj") {
-    const slots: typeof s.slots = {};
+    // 键是绑定名 / 对象键：`__proto__` 直赋普通对象会落原型 setter ⇒ null 原型表
+    const slots: typeof s.slots = Object.create(null);
     for (const [k, slot] of Object.entries(s.slots)) slots[k] = { ...slot, value: domainTop(slot.value) };
     top = abs({ ...s, slots, open: true }, undefined, undefined, v.conf);
   } else {
@@ -377,7 +380,8 @@ function normalizeForWiden(v: Abs, g: GrowthTree): Abs {
   if (g === true || !("slots" in g)) return target;
   const ts = target.shape;
   if (ts.k !== "obj") return target;
-  const slots: typeof ts.slots = {};
+  // 键是绑定名 / 对象键：`__proto__` 直赋普通对象会落原型 setter ⇒ null 原型表
+  const slots: typeof ts.slots = Object.create(null);
   for (const [k, slot] of Object.entries(ts.slots)) {
     const gi = g.slots[k];
     slots[k] = gi === undefined ? slot : { ...slot, value: normalizeForWiden(slot.value, gi) };
@@ -391,7 +395,8 @@ function widenWithPath(v: Abs, g: GrowthTree): Abs {
   if (g === true) return domainTop(v);
   const s = v.shape;
   if ("slots" in g && s.k === "obj") {
-    const slots: typeof s.slots = {};
+    // 键是绑定名 / 对象键：`__proto__` 直赋普通对象会落原型 setter ⇒ null 原型表
+    const slots: typeof s.slots = Object.create(null);
     for (const [k, slot] of Object.entries(s.slots)) {
       const gi = g.slots[k];
       slots[k] = gi === undefined ? slot : { ...slot, value: widenWithPath(slot.value, gi) };
@@ -435,7 +440,8 @@ function collapseArrSums(v: Abs): Abs {
   }
   if (s.k === "obj") {
     let changed = false;
-    const slots: typeof s.slots = {};
+    // 键是绑定名 / 对象键：`__proto__` 直赋普通对象会落原型 setter ⇒ null 原型表
+    const slots: typeof s.slots = Object.create(null);
     for (const [k, slot] of Object.entries(s.slots)) {
       const w = collapseArrSums(slot.value);
       if (w !== slot.value) changed = true;

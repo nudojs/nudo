@@ -317,6 +317,15 @@ function dtsTypeOfAbsInner(a: Abs, opts: DtsTypeOpts): DtsType {
         return { kind: "unknown" };
       }
       const scope = opts.brandScope;
+      // 构造器形 brand（类值本身，不是实例）⇒ `typeof <类名>`：发布成裸类名会被
+      // 消费方当成实例类型（`new makeV()` 报 TS2351）。名字在产物里可解析才发；
+      // 构造器类型自己带类型形参，不补实例形的占位实参。
+      if (
+        a.shape.ctor === true &&
+        (scope === undefined || scope.names.has(name) || opts.runtimeGlobalCtor?.(name) === true)
+      ) {
+        return { kind: "named", text: `typeof ${name}` };
+      }
       if (scope === undefined) return { kind: "named", text: name };
       if (scope.names.has(name)) {
         const fillers = scope.requiredArgFillers.get(name);

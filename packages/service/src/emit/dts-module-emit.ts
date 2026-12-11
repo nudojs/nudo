@@ -7,7 +7,7 @@
 import { isJsBindingIdent } from "@nudojs/core/internal";
 import type { DtsModuleSurface } from "./dts-ir.ts";
 import { exportNameRepr } from "./export-binding.ts";
-import { dtsIdentifier } from "./dts-text.ts";
+import { dtsIdentifier, memberKeyText } from "./dts-text.ts";
 
 /**
  * 匿名默认导出的**普查名**（`export default {…}` / `42` / 匿名 function / class）：
@@ -81,7 +81,7 @@ type DtsExportExtra = { exportNameRepr: string };
 export type DtsExportForm =
   | { kind: "none" }
   | { kind: "named"; exportName: string; extras?: DtsExportExtra[] }
-  | { kind: "member"; memberName: string }
+  | { kind: "member"; memberName: string; symbolKey?: boolean }
   | { kind: "default"; localName: string; extras?: DtsExportExtra[] }
   /**
    * BUG-008：CJS `module.exports = <单值>`。运行期 `require()` 拿到的就是那个
@@ -246,7 +246,8 @@ export function dtsExportDeclaration(
         ...dtsExtraExportLines(form.exportName, form.extras),
       ];
     case "member":
-      return [`${form.memberName}${signature};`];
+      // 符号键成员（`@@iterator`）写成 `[Symbol.iterator](…)`（`memberKeyText`）
+      return [`${memberKeyText(form.memberName, form.symbolKey)}${signature};`];
     case "default":
       if (form.localName) {
         return [

@@ -13,6 +13,7 @@ import type {
   DtsCtorSignatureSurface,
   DtsModuleSurface,
 } from "./dts-ir.ts";
+import { memberKeyText } from "./dts-text.ts";
 import { tsAnnotationTypeText } from "../ts-annotation.ts";
 import {
   annotationVerdict,
@@ -968,7 +969,9 @@ export function inheritedMemberViews(
       const ret = m.returnType ?? m.annotationReturnType ?? m.observedReturnType ?? "unknown";
       sourceEntries.push({
         member: m.name,
-        lines: [`${m.name}${m.optional === true ? "?" : ""}${m.typeParams ?? ""}(${params}): ${ret};`],
+        lines: [
+          `${memberKeyText(m.name, m.symbolKey)}${m.optional === true ? "?" : ""}${m.typeParams ?? ""}(${params}): ${ret};`,
+        ],
       });
     }
     for (const entry of [...analysisEntries, ...sourceEntries]) {

@@ -34,6 +34,7 @@ import { litKeyString, termEquals, termToString } from "../term.ts";
 import { parseSource } from "../parse-source.ts";
 import { hashSource } from "../key/hash-source.ts";
 import { identBoundaryRegex } from "../format/code-text.ts";
+import { contractKeyTextOf } from "../format/codegen-escape.ts";
 import { isNodeModulesPath, resolveDepPath, sidecarPathOf } from "./sidecar-path.ts";
 // 诊断 side-channel 共享原语（与 refine 通道同一实现，leaf 无环）
 import { createScopedDiagChannel } from "../diagnostics/diag-channel.ts";
@@ -522,10 +523,27 @@ function reportOrphanSidecarExports(
 function isNestedConstraintBag(v: unknown): boolean {
   if (typeof v !== "object" || v === null || Array.isArray(v)) return false;
   try {
-    return Object.keys(v).some((k) => isNudoConstraint((v as Record<string, unknown>)[k]));
+    // Reflect.ownKeys 而非 Object.keys：只有 well-known symbol 键成员的袋
+    // （`{ [Symbol.iterator]: fn(…) }`）也是袋——否则类条目把它当「非约束导出」报错
+    return Reflect.ownKeys(v).some((k) => isNudoConstraint((v as Record<PropertyKey, unknown>)[k]));
   } catch {
     return false;
   }
+}
+
+/**
+ * 类名袋里取方法成员。字符串键按原文直查；`@@X`（well-known symbol 键方法，
+ * 键名见 WELL_KNOWN_SYMBOLS）另认作者能写的两种键：文本键 `"@@X"` 与真
+ * symbol 键 `[Symbol.X]`。symbol 键只经 WELL_KNOWN_SYMBOLS 对上名字——不按
+ * description 猜（`Symbol("iterator")` 不是 `Symbol.iterator`）。
+ */
+function bagMethodOf(bag: object, method: string): unknown {
+  if (Object.hasOwn(bag, method)) return (bag as Record<string, unknown>)[method];
+  const wellKnown = WELL_KNOWN_SYMBOLS.get(method);
+  if (wellKnown === undefined) return undefined;
+  const sym: unknown = Reflect.get(globalThis.Symbol, wellKnown.slice("Symbol.".length));
+  if (typeof sym !== "symbol" || !Object.hasOwn(bag, sym)) return undefined;
+  return (bag as Record<PropertyKey, unknown>)[sym];
 }
 
 /**
@@ -733,26 +751,37 @@ function loadSidecarBinding(
       bindingKey = `${cls}_${method}`;
       bindingLabel = `${cls}_${method}`;
     }
+    const bag = cls !== undefined && Object.hasOwn(exports, cls) ? (exports[cls] as unknown) : undefined;
     if (binding === undefined) {
-      const bag = Object.hasOwn(exports, cls!) ? (exports[cls!] as Record<string, unknown> | undefined) : undefined;
       if (bag && typeof bag === "object" && !isNudoConstraint(bag)) {
-        binding = Object.hasOwn(bag, method!) ? bag[method!] : undefined;
+        binding = bagMethodOf(bag, method!);
         // 嵌套对象袋：侧车里真实存在的导出是 `cls`（袋本身），方法在袋内
         bindingLabel = binding === undefined ? undefined : cls;
         // 嵌套对象袋形态无静态 fn() 登记（init 非 fn 调用）→ paramTexts 查不到，消费端回落 pred
       }
     }
     // 侧车键近失配：只有裸 `method` 而目标是 `Class.method`——报而非静默不绑
-    if (
-      binding === undefined &&
-      method !== undefined &&
-      Object.hasOwn(exports, method)
-    ) {
-      collectDiag({
-        code: DIAG.contractLoad,
-        message: `sidecar key '${method}' does not bind '${fnName}' — use '${cls}.${method}', '${cls}_${method}', or a class-named bag: export const ${cls} = { ${method}: … }`,
-        file: sidecarPath,
-      });
+    if (binding === undefined && method !== undefined) {
+      const inBag = (key: PropertyKey): boolean =>
+        bag !== undefined && bag !== null && typeof bag === "object" && Object.hasOwn(bag, key);
+      if (method.startsWith("@@")) {
+        // well-known symbol 键方法：裸短名（`iterator`）不是 `@@iterator` /
+        // `[Symbol.iterator]`——点名两种能绑的键写法
+        const bare = method.slice(2);
+        if (Object.hasOwn(exports, bare) || inBag(bare)) {
+          collectDiag({
+            code: DIAG.contractLoad,
+            message: `sidecar key '${bare}' does not bind '${fnName}' — well-known symbol methods take the text key "${method}" or the symbol key [${WELL_KNOWN_SYMBOLS.get(method)}]: export const ${cls} = { "${method}": … }`,
+            file: sidecarPath,
+          });
+        }
+      } else if (Object.hasOwn(exports, method)) {
+        collectDiag({
+          code: DIAG.contractLoad,
+          message: `sidecar key '${method}' does not bind '${fnName}' — use '${cls}.${method}', '${cls}_${method}', or a class-named bag: export const ${cls} = { ${contractKeyTextOf(method)}: … }`,
+          file: sidecarPath,
+        });
+      }
     }
   }
   if (binding === undefined) return { ok: false };
@@ -1613,7 +1642,7 @@ function fmtConstraint(c: NudoConstraint, depth: number = LAZY_DISPLAY_DEPTH): s
   if (c.fn) {
     const args = [
       `{ ${Object.entries(c.fn.params)
-        .map(([k, v]) => `${k}: ${fmtConstraint(v, depth)}`)
+        .map(([k, v]) => `${contractKeyTextOf(k)}: ${fmtConstraint(v, depth)}`)
         .join(", ")} }`,
     ];
     if (c.fn.returns !== undefined) args.push(fmtConstraint(c.fn.returns, depth));
@@ -1627,7 +1656,7 @@ function fmtConstraint(c: NudoConstraint, depth: number = LAZY_DISPLAY_DEPTH): s
   if (c.fields) {
     const fs = Object.entries(c.fields).map(([k, f]) => {
       const opt = f.optional || f.constraint.isOptional ? "?" : "";
-      return `${k}${opt}: ${fmtConstraint(f.constraint, depth)}`;
+      return `${contractKeyTextOf(k)}${opt}: ${fmtConstraint(f.constraint, depth)}`;
     });
     return withChain(`shape({ ${fs.join(", ")} })`);
   }

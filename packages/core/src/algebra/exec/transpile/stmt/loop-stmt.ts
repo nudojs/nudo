@@ -45,6 +45,7 @@ import {
 } from "../helpers.ts";
 import { aliasWriteNames, aliasesWithout, filterWrittenAliases } from "./fn-body.ts";
 import { HOST_INTRINSIC_SET } from "../intrinsics.ts";
+import { quotedObjectKey } from "../../../format/codegen-escape.ts";
 import { emitDestructure, emitForkAccessors } from "../emit.ts";
 import { emitTranspileExpression } from "../transpile-dispatch.ts";
 import { extractForInitName } from "./block.ts";
@@ -103,7 +104,9 @@ function memberHeadRootName(m: Node): string | null {
  */
 function packSrcOf(names: readonly string[], opts: TranspileOptions): string {
   const memo = internalTmpName("__packCopyMemo", opts);
-  return `((${memo}) => $obj({ ${names.map((n) => `${JSON.stringify(n)}: $copy(${n}, ${memo})`).join(", ")} }))(new WeakMap())`;
+  // 键是用户的绑定名：`__proto__` 必须走计算键（带引号的 "__proto__": <Abs> 在
+  // 宿主对象字面量里是原型 setter ⇒ 该绑定从 pack 表丢键，解包读回 Object.prototype）
+  return `((${memo}) => $obj({ ${names.map((n) => `${quotedObjectKey(n)}: $copy(${n}, ${memo})`).join(", ")} }))(new WeakMap())`;
 }
 
 /** 循环 unpack 源：从 pack 槽逐名读回（不复制——pack 已是本轮私有副本）。 */

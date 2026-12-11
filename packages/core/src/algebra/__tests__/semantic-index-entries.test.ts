@@ -621,6 +621,51 @@ export namespace N { export const o = { [k]: function () {} }; export class K { 
     expect(indexOf(`export class C { f = function () {}; }`).entries).toEqual(["C"]);
   });
 
+  it("类方法的计算键 `[Symbol.X]`（well-known symbol）按引擎槽键投影 `@@X` 定名：实例 / 静态 / 继承方法都是入口（不是无名导出成员）；对象成员按裸键登记，符号键仍不定名；名单外的 `Symbol.xxx` 与别的写法也不定名", () => {
+    const src = `export class Bag {
+  [Symbol.iterator]() { return 1; }
+  static [Symbol.hasInstance](x) { return false; }
+  m() {}
+  [Symbol.nope]() {}
+  [Symbol["iterator"]]() {}
+}
+class Base { [Symbol.asyncIterator]() {} }
+export class Sub extends Base {}
+export const api = { [Symbol.iterator]() {}, size() {} };`;
+    const idx = indexOf(src);
+    expect(idx.entries).toEqual([
+      "Bag", "Sub", "Bag.m", "size", "Bag.@@iterator", "Bag.@@hasInstance", "Sub.@@asyncIterator",
+    ]);
+    expect(idx.entryInfos.filter((e) => e.name.includes("@@")).map((e) => `${e.name}:${e.form}:${e.exported}`))
+      .toEqual([
+        "Bag.@@iterator:class-method:true",
+        "Bag.@@hasInstance:class-method:true",
+        "Sub.@@asyncIterator:class-method:true",
+      ]);
+    // 入口节点是方法自己的节点（继承方法的节点在基类上）
+    const iter = idx.entryInfos.find((e) => e.name === "Bag.@@iterator")!;
+    expect(src.slice(startOf(iter.node)).startsWith("[Symbol.iterator]()")).toBe(true);
+    // 对象成员按**裸键名**登记：`@@iterator` 会与导出槽 / 别的对象的同类方法撞名
+    // ⇒ 不定名（仍是无名导出成员，照旧上屏）。名单外的 `Symbol.xxx`（用户符号 /
+    // 不存在的属性）与带计算属性访问的写法同理。
+    const keyText = (u: (typeof idx.unnamedExportMembers)[number], text: string) =>
+      text.slice(startOf(u.keyNode), (u.keyNode as { end: number }).end);
+    expect(idx.unnamedExportMembers.map((u) => [u.owner, keyText(u, src)])).toEqual([
+      ["Bag", "Symbol.nope"],
+      ["Bag", 'Symbol["iterator"]'],
+      ["api", "Symbol.iterator"],
+    ]);
+    const cjs = `module.exports = { [Symbol.iterator]() {}, size() {} };`;
+    const cjsIdx = indexOf(cjs);
+    expect(cjsIdx.entries).toEqual(["size"]);
+    expect(cjsIdx.unnamedExportMembers.map((u) => [u.owner, keyText(u, cjs)])).toEqual([
+      ["default", "Symbol.iterator"],
+    ]);
+    expect([...cjsIdx.exportSlotInfos.keys()]).toEqual(["size"]);
+    expect(indexOf(`export class C { [Symbol.iterator] = 1; get [Symbol.iterator]() { return 1; } }`).entries)
+      .toEqual(["C"]);
+  });
+
   it("无体 overload 声明（类型层语句）在索引之前已被剥除：实现函数 / 实现方法是入口节点，声明不成为入口；导出事实来自实现自己的 export（TS2383：重载签名与实现同导出性）", () => {
     const src = `export function pick(x: string): number;
 export function pick(x: number): string;

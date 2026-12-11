@@ -1898,3 +1898,61 @@ const SRC = `export class K { run(n) { return n + 1; } }\n`;
     expect(r.issues.filter((i) => i.code === "nudo:contract-load")).toEqual([]);
   });
 });
+
+/** 类名袋里的 well-known symbol 键方法（引擎登记名 `Bag.@@iterator`） */
+describe("类名袋里的 well-known symbol 键方法", () => {
+  // `@@` 不是绑定名字符 ⇒ 这类方法没有可写的平铺键；侧车只能用**类名袋**，
+  // 袋键有两种合法写法：字符串 `"@@iterator"`（草稿发射的形态）/ 计算键
+  // `[Symbol.iterator]`（手写的自然形态）。加载器只认 well-known 名单里的
+  // symbol——不按描述符猜任意 `Symbol.xxx`。
+  const SYM_SRC = `export class Bag { xs = [1, 2]; [Symbol.iterator]() { return this.xs[Symbol.iterator](); } }\n`;
+  const load = (sidecar: string, src: string = SYM_SRC) => {
+    const { loadModule } = makeFiles({
+      "/t/Bag.nudo.js": `import { fn, number, string } from '@nudojs/core';\n${sidecar}`,
+    });
+    const opts = { loadModule, fromFile: "/t/Bag.js" };
+    return {
+      report: checkSource("/t/Bag.js", src, pTrue, opts),
+      eff: (fnName: string) => effectiveContract(src, fnName, { ...opts, autoBind: true }),
+    };
+  };
+
+  it("袋键 `[Symbol.iterator]` 绑到 Bag.@@iterator；只有 symbol 键成员的袋仍按袋处理（类条目不报 contract-load）", () => {
+    const { report, eff } = load(`export const Bag = { [Symbol.iterator]: fn({}) };`);
+    expect(report.issues.filter((i) => i.code === "nudo:contract-load")).toEqual([]);
+    expect(eff("Bag.@@iterator")?.source).toBe("handwritten");
+  });
+
+  it("袋键 \"@@iterator\"（草稿形态）同样绑到 Bag.@@iterator", () => {
+    const { report, eff } = load(`export const Bag = { "@@iterator": fn({}) };`);
+    expect(report.issues.filter((i) => i.code === "nudo:contract-load")).toEqual([]);
+    expect(eff("Bag.@@iterator")?.source).toBe("handwritten");
+  });
+
+  it("`__iterator` 字符串方法与 `[Symbol.iterator]` 方法各绑各的（不互相顶替）", () => {
+    const src = `export class Bag { __iterator(a) { return a; } [Symbol.iterator]() { return 1; } }\n`;
+    const { report, eff } = load(
+      `export const Bag = { __iterator: fn({ a: number() }), "@@iterator": fn({ b: string() }) };`,
+      src,
+    );
+    expect(report.issues.filter((i) => i.code === "nudo:contract-load")).toEqual([]);
+    expect(eff("Bag.__iterator")?.params.map((p) => p.param)).toEqual(["a"]);
+    expect(eff("Bag.@@iterator")?.params.map((p) => p.param)).toEqual(["b"]);
+  });
+
+  it("近失配：袋里写裸 `iterator` 不绑定，诊断点名 `\"@@iterator\"` / `[Symbol.iterator]` 两种写法", () => {
+    const { report, eff } = load(`export const Bag = { iterator: fn({}) };`);
+    expect(eff("Bag.@@iterator")).toBeUndefined();
+    const nearMiss = report.issues.filter((i) => i.code === "nudo:contract-load");
+    expect(nearMiss.length).toBe(1);
+    expect(nearMiss[0]!.message).toContain("does not bind 'Bag.@@iterator'");
+    expect(nearMiss[0]!.message).toContain('"@@iterator"');
+    expect(nearMiss[0]!.message).toContain("[Symbol.iterator]");
+  });
+
+  it("对照：袋里没有该键时照旧不绑定、零 contract-load", () => {
+    const { report, eff } = load(`export const Bag = { size: fn({}) };`);
+    expect(eff("Bag.@@iterator")).toBeUndefined();
+    expect(report.issues.filter((i) => i.code === "nudo:contract-load")).toEqual([]);
+  });
+});

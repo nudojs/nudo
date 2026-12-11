@@ -7,7 +7,6 @@
  */
 import { leqAbs } from "@nudojs/core";
 import { absTypeForTsTypeText, sanitizeCommentText } from "@nudojs/core/internal";
-import { WELL_KNOWN_SYMBOLS } from "./dts-type.ts";
 import { droppedAnnotationLine } from "./dts-annotation-text.ts";
 import type {
   DtsClassFieldSurface,
@@ -16,7 +15,11 @@ import type {
 } from "./dts-ir.ts";
 import { exportNameRepr } from "./export-binding.ts";
 import { ANON_DEFAULT_CENSUS, anonDefaultLocalName } from "./dts-module-emit.ts";
-import { formatPropKey, paramDeclOf, splitTopLevel } from "./dts-text.ts";
+import {
+  memberKeyText,
+  paramDeclOf,
+  splitTopLevel,
+} from "./dts-text.ts";
 
 /**
  * 静态字段修饰符前缀（BUG-041）：`static` 必须排在 `readonly` 之前
@@ -89,18 +92,6 @@ export function analysisLineParamNames(line: string): string[] | undefined {
   const inner = line.slice(open + 1, close).trim();
   if (inner === "") return [];
   return splitTopLevel(inner, ",").map(paramBaseName);
-}
-
-/**
- * 类成员键的声明文本：符号键还原成 `[Symbol.iterator]` 括号形态（BUG-216），
- * 其余与对象键同口径（ident / 数字 / JSON 引号）。
- */
-export function memberKeyText(name: string, symbolKey?: boolean): string {
-  if (symbolKey === true) {
-    const sym = WELL_KNOWN_SYMBOLS.get(name);
-    if (sym !== undefined) return `[${sym}]`;
-  }
-  return formatPropKey(name);
 }
 
 /**
@@ -262,7 +253,10 @@ export function dtsClassDeclaration(
     methodNames.add(m.name);
     const parts = [m.accessibility ?? "", m.isAbstract ? "abstract" : ""].filter(Boolean);
     const prefix = parts.length > 0 ? `${parts.join(" ")} ` : "";
-    body.push(...classMethodDeclLines(m, { prefix }));
+    // 返回位：声明注解 → 源码注解证据（BUG-156）→ 方法体观测 → unknown（与
+    // 继承视图 staticSurface 同一条链）
+    const ret = m.returnType ?? m.annotationReturnType ?? m.observedReturnType ?? "unknown";
+    body.push(...classMethodDeclLines({ ...m, returnType: ret }, { prefix }));
   }
   const analysisReturnOf = (name: string, params: readonly string[]): string | undefined => {
     const entry = memberList.find((m) => m.member === name);

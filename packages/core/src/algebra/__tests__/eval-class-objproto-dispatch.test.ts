@@ -20,8 +20,11 @@
  * 挂祖先时 false）；用户同名方法覆写照常分派。
  */
 import {describe, it, expect} from "vitest";
+import {runTranspiled} from "@nudojs/core";
 import {formatShape} from "../format/format.ts";
 import {checkSource} from "../check/check.ts";
+import {getEvalClass} from "../exec/class-registry.ts";
+import {transpileSource} from "../exec/transpile.ts";
 import {call, val, isNever} from "./eval-helpers.ts";
 import {l2Count, sigOf} from "./nudo-constraints.ts";
 
@@ -145,5 +148,93 @@ describe("L2 假阳（nudo:entry-may-throw）消除", () => {
     );
     expect(sig).not.toBe("(missing)");
     expect(sig).not.toContain("throws");
+  });
+});
+
+describe("成员名为 __proto__ 的类成员（自有属性，遮住 Object.prototype 访问器）", () => {
+  // 原生（node 实测）：类的方法 / 静态方法 / 访问器 / 字段都用定义属性语义落成
+  // 自有属性，`__proto__` 这个名字不例外 ⇒ 读值是成员自己；没有该成员时
+  // `c.__proto__` 才是 [[Prototype]]。
+  const KEY_FORMS = ["__proto__", '["__proto__"]'] as const;
+  const out = (body: string) => val(`export function f() { ${body} }`);
+
+  it("实例方法：spec 记录含该键；值读是函数、调用得方法返回（字符串键 / 计算键）", () => {
+    for (const key of KEY_FORMS) {
+      runTranspiled(`export class ProtoInst { ${key}(x) { return x.length; } }`, { mode: "analyze" });
+      expect(Object.keys(getEvalClass("ProtoInst")?.methods ?? {}), key).toContain("__proto__");
+      expect(Object.keys(getEvalClass("ProtoInst")?.methodParams ?? {}), key).toContain("__proto__");
+      expect(out(`class C { ${key}(x) { return x.length; } } return typeof new C().__proto__;`), key)
+        .toEqual({ ok: true, value: "function" });
+      expect(out(`class C { ${key}(x) { return x.length; } } return new C().__proto__("abc");`), key)
+        .toEqual({ ok: true, value: 3 });
+      expect(out(`class C { ${key}(x) { return x.length; } } return new C()["__proto__"]("abcd");`), key)
+        .toEqual({ ok: true, value: 4 });
+    }
+  });
+
+  it("静态方法：C.__proto__ 是该方法（不再落到 Function.prototype）", () => {
+    for (const key of KEY_FORMS) {
+      runTranspiled(`export class ProtoStatic { static ${key}(x) { return x.length; } }`, { mode: "analyze" });
+      expect(Object.keys(getEvalClass("ProtoStatic")?.staticMethods ?? {}), key).toContain("__proto__");
+      expect(out(`class C { static ${key}(x) { return x.length; } } return typeof C.__proto__;`), key)
+        .toEqual({ ok: true, value: "function" });
+      expect(out(`class C { static ${key}(x) { return x.length; } } return C.__proto__("abc");`), key)
+        .toEqual({ ok: true, value: 3 });
+    }
+  });
+
+  it("访问器：get / set __proto__ 走类访问器；实例的原型仍是类原型", () => {
+    for (const key of KEY_FORMS) {
+      runTranspiled(
+        `export class ProtoAcc { v = 0; get ${key}() { return this.v; } set ${key}(n) { this.v = n * 2; } }`,
+        { mode: "analyze" },
+      );
+      expect(Object.keys(getEvalClass("ProtoAcc")?.accessors ?? {}), key).toContain("__proto__");
+      expect(
+        out(`class C { v = 0; get ${key}() { return this.v; } set ${key}(n) { this.v = n * 2; } } const c = new C(); c.__proto__ = 3; return c.__proto__;`),
+        key,
+      ).toEqual({ ok: true, value: 6 });
+      expect(
+        out(`class C { v = 0; get ${key}() { return this.v; } } return Object.getPrototypeOf(new C()) === C.prototype;`),
+        key,
+      ).toEqual({ ok: true, value: true });
+    }
+  });
+
+  it("实例字段：读回字段值，原型仍是类原型", () => {
+    for (const key of KEY_FORMS) {
+      expect(out(`class C { ${key} = 5; } return new C().__proto__;`), key)
+        .toEqual({ ok: true, value: 5 });
+      expect(out(`class C { ${key} = 5; } return Object.getPrototypeOf(new C()) === C.prototype;`), key)
+        .toEqual({ ok: true, value: true });
+    }
+  });
+
+  it("动态计算键（const k = 字面量）换名后保住键：__proto__ 不滞留合成名，toString 走用户方法", () => {
+    // rekey 表读若用 `in`（普通对象原型链）或写回用 Object.assign（[[Set]]），
+    // Object.prototype 同名键会吞掉换名结果：方法停在 __ck0 / 落回内建。
+    expect(shape(`const k = "__proto__"; export function f() { class C { [k](x) { return x.length; } } return new C()["__proto__"]("abc"); }`))
+      .toBe("3");
+    expect(val(`const k = "__proto__"; export function f() { class C { [k](x) { return x.length; } } return new C()["__proto__"]("abc"); }`))
+      .toEqual({ ok: true, value: 3 });
+    expect(val(`const k = "toString"; export function f() { class C { [k]() { return "C!"; } } return new C().toString(); }`))
+      .toEqual({ ok: true, value: "C!" });
+    runTranspiled(`const k = "__proto__"; export class C { [k](x) { return x.length; } }`, { mode: "analyze" });
+    expect(Object.keys(getEvalClass("C")?.methods ?? {})).toEqual(["__proto__"]);
+  });
+
+  it("对照：没有该成员名时 __proto__ 仍是 [[Prototype]]；其它键的记录键文本照旧带引号", () => {
+    expect(out(`class C { m() {} } return typeof new C().__proto__;`)).toEqual({ ok: true, value: "object" });
+    expect(out(`class C { m() {} } return new C().__proto__ === C.prototype;`)).toEqual({ ok: true, value: true });
+    const spec = transpileSource(
+      `export class C { m(x) { return x; } static s() {} get g() { return 1; } static f = 1; }`,
+      { runtimeImport: null },
+    );
+    expect(spec).toContain(`"m": (__this, x) => {`);
+    expect(spec).toMatch(/\n\s+"s": \(/);
+    expect(spec).toContain(`"g": {`);
+    expect(spec).toContain(`"f": `);
+    expect(spec).toContain(`"m": ["x"]`);
+    expect(spec).not.toContain('["__proto__"]');
   });
 });

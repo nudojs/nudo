@@ -117,6 +117,7 @@ import {
   thisCarrierOf,
 } from "../helpers.ts";
 import { UNDEF_LIT } from "../intrinsics.ts";
+import { quotedObjectKey } from "../../../format/codegen-escape.ts";
 import { NudoUnsupportedError } from "../../unsupported.ts";
 import {
   emitStmtWritebackRebinds,
@@ -252,7 +253,11 @@ function emitNamespace(
       add(stmt.id.name, stmt.id.name);
     }
   }
-  const entries = [...exported].map(([e, l]) => `${JSON.stringify(e)}: ${l}`).join(", ");
+  // 导出名是用户名字：`__proto__` 走计算键（带引号的 "__proto__": <Abs> 是原型
+  // setter ⇒ 导出丢失）。口径说明：tsc 对同名导出发 `N.__proto__ = v`（设原型、
+  // 非自有键）；这里按声明面语义建**自有键**——值读 `N.__proto__` 一致，
+  // `Object.keys` / hasOwn 与 tsc 产物有意偏离。
+  const entries = [...exported].map(([e, l]) => `${quotedObjectKey(e)}: ${l}`).join(", ");
   return `${pad}const ${name} = (() => {\n${lines.join("\n")}\n${inner}return $obj({ ${entries} });\n${pad}})();`;
 }
 

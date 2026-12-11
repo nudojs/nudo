@@ -15,6 +15,7 @@ import { describe, it, expect } from "vitest";
 import { parseSource } from "../parse-source.ts";
 import { checkSource, pTrue, formatCheckReport } from "../index.ts";
 import { buildSemanticIndex } from "../scan/semantic-index.ts";
+import { classMethodIsStatic, generalizeFromAst } from "../generalize.ts";
 import { findFnLoc, declaredReturnTextOf } from "../check/check-signatures.ts";
 import { unnamedEntryTexts } from "../check/check-report.ts";
 
@@ -168,6 +169,58 @@ export default class extends B { m(): number { return 1; } }`;
     expect(signatureNamesOf(src)).toEqual(["default", "default.m", "default.bm"]);
     expect(issueLinesOf(src, "anon-default-class.ts")).toEqual([
       "default.bm nudo:entry-may-throw",
+    ]);
+  });
+
+  it("well-known symbol 键的类方法按 `@@X` 登记：实例 / 静态 / 继承方法的签名都取到自己的方法体（值域桥与证据域桥同名），同名 static + 实例仍是实例占位；会抛的实例 symbol 方法照报 nudo:entry-may-throw", () => {
+    const src = `export class Bag {
+  xs = [1, 2];
+  [Symbol.iterator]() { return this.xs[Symbol.iterator](); }
+  static [Symbol.toStringTag]() { return "static-tag"; }
+  [Symbol.toStringTag]() { return "bag"; }
+  static [Symbol.species]() { return "static-species"; }
+  [Symbol.species]() { return 7; }
+  static [Symbol.match](s) { return false; }
+}
+class Base { [Symbol.asyncIterator](): never { throw new Error("x"); } }
+export class Sub extends Base {}
+export class Boom { [Symbol.iterator](): never { throw new Error("boom"); } }`;
+    const file = parseSource(src);
+    expect(signatureNamesOf(src)).toEqual([
+      "Bag", "Sub", "Boom", "Bag.@@iterator", "Bag.@@toStringTag", "Bag.@@species", "Bag.@@match",
+      "Sub.@@asyncIterator", "Boom.@@iterator",
+    ]);
+    // 静态 / 实例判定读的是入口表里同一个名字：判不出 ⇒ 按静态走 ⇒ 实例方法在
+    // 类值上查不到 ⇒ 签名退 never（假抛）；继承的 symbol 方法沿 superClass 链找到。
+    expect(classMethodIsStatic(file, "Bag", "@@iterator")).toBe(false);
+    expect(classMethodIsStatic(file, "Bag", "@@match")).toBe(true);
+    expect(classMethodIsStatic(file, "Bag", "@@species")).toBe(false);
+    expect(classMethodIsStatic(file, "Bag", "@@nope")).toBeUndefined();
+    expect(classMethodIsStatic(file, "Sub", "@@asyncIterator")).toBe(false);
+    // 值域桥（generalize 的类方法表）按同名取到方法体
+    const g = generalizeFromAst("Bag.@@iterator", src);
+    expect(g?.params).toEqual([]);
+    const report = checkSource("/t/precision/symbol-method.js", src, pTrue, {});
+    expect(report.signatures.map((s) => s.name)).toEqual(signatureNamesOf(src));
+    // 签名行（人类面口径）
+    const sigLines = formatCheckReport(report).split("\n").filter((l) => /^ {2}\S.*\) => /.test(l));
+    expect(sigLines).toEqual([
+      "  Bag() => Bag",
+      "  Sub() => Sub",
+      "  Boom() => Boom",
+      '  Bag.@@iterator() => { next: () => ?, "@@iterator": () => …cycle, toArray: () => ?, map: () => ?, filter: () => ?, take: () => ?, drop: () => ?, flatMap: () => ?, reduce: () => ?, forEach: () => ?, some: () => ?, every: () => ?, find: () => ? }',
+      '  Bag.@@toStringTag() => "bag"',
+      "  Bag.@@species() => 7",
+      "  Bag.@@match(s: any) => false",
+      "  Sub.@@asyncIterator() => never  throws Error",
+      "  Boom.@@iterator() => never  throws Error",
+    ]);
+    // Bug 51：同名 static + 实例 ⇒ 实例占位（不是 static 的返回值 "static-tag" / "static-species"）
+    expect(sigLines.join("\n")).not.toContain("static-");
+    // 证据域桥同名 ⇒ 会抛的实例 symbol 方法（own / 继承）进 L2 执法
+    expect(report.issues.map((i) => `${i.fn} ${i.code}`)).toEqual([
+      "Sub.@@asyncIterator nudo:entry-may-throw",
+      "Boom.@@iterator nudo:entry-may-throw",
     ]);
   });
 

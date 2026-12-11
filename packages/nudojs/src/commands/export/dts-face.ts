@@ -11,6 +11,7 @@ import {
   type EffectiveContract,
 } from "@nudojs/core";
 import {
+  classMemberEntryPartsOf,
   projectFunctionDts,
   projectModuleDts,
   type DtsContractFace,
@@ -35,13 +36,14 @@ export type DtsFaceEntry = {
 
 /**
  * 导出面裁剪谓词：名字在导出面（导出名 / `default` / `Class.member` 的 Class
- * 前缀在导出面）⇒ 进 .d.ts。
+ * 前缀在导出面）⇒ 进 .d.ts。`Class.member` 的拆解（含 well-known symbol 槽键
+ * `Class.@@iterator`）只有一个实现：service 的 `classMemberEntryPartsOf`。
  */
 export function exportFacePredicate(entryNames: ReadonlySet<string>): (name: string) => boolean {
   return (name: string): boolean => {
     if (entryNames.has(name) || name === "default") return true;
-    const m = /^([A-Za-z_$][\w$]*)\.[A-Za-z_$][\w$]*$/.exec(name);
-    return m !== null && entryNames.has(m[1]!);
+    const parts = classMemberEntryPartsOf(name);
+    return parts !== undefined && entryNames.has(parts.owner);
   };
 }
 

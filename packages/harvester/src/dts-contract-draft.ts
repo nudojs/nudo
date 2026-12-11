@@ -226,20 +226,6 @@ function memberKeyOrNote(
   return undefined;
 }
 
-/**
- * 对象字面量里的**键**（shape 字段 / enum 成员 / namespace 成员）——
- * 必须产出**合法 JavaScript**（Bug 834）。
- *
- * - 带引号 / 连字符的键（`"content-type"`）⇒ JSON 引号串（`formatObjectKey`）；
- * - `__proto__` ⇒ **计算属性名**：对象字面量里的 `__proto__: v`（即便写成
- *   `"__proto__"` 带引号）也会触发 `[[SetPrototypeOf]]` ⇒ 该成员从字面量里
- *   消失、字面量的原型还被改写（与收割面 `emitKey` 同口径）。
- */
-function draftKey(key: string): string {
-  if (key === "__proto__") return `["__proto__"]`;
-  return formatObjectKey(key);
-}
-
 /** 裸字面量不能链式 `.optional()` ⇒ 用 union(字面量, undefined) 包一层 */
 function optionalize(d: Dsl): string {
   // 字面量本身就是 `undefined` 时不必写两遍
@@ -420,7 +406,7 @@ function recordDsl(args: readonly ts.TypeNode[], ctx: DraftCtx): Dsl {
   const val = args[1] ? typeToDsl(args[1], child(ctx)) : undefined;
   const keys = literalKeys(args[0]);
   if (keys && keys.length > 0 && val) {
-    const fields = keys.map((k) => `${draftKey(k)}: ${val.dsl}`);
+    const fields = keys.map((k) => `${formatObjectKey(k)}: ${val.dsl}`);
     return { dsl: `shape({ ${fields.join(", ")} })`, modeled: val.modeled };
   }
   // 值域在 DSL 里**无法**落到实现（shape 只有具名字段）⇒ 如实降级 + 标注，
@@ -614,7 +600,7 @@ function memberToField(m: ts.TypeElement, ctx: DraftCtx): string | undefined {
     if (key === undefined) return undefined;
     const d = typeToDsl(m.type, child(ctx)) ?? { dsl: "any()", modeled: false };
     const v = m.questionToken ? optionalize(d) : d.dsl;
-    return `${draftKey(key)}: ${v}`;
+    return `${formatObjectKey(key)}: ${v}`;
   }
   if (ts.isMethodSignature(m)) {
     // 方法签名成员**必须保留**（丢了就悄悄放宽了契约）——Bug 945
@@ -622,7 +608,7 @@ function memberToField(m: ts.TypeElement, ctx: DraftCtx): string | undefined {
     if (key === undefined) return undefined;
     const d = fnSignatureDsl(m.parameters, m.type, ctx);
     const v = m.questionToken ? optionalize(d) : d.dsl;
-    return `${draftKey(key)}: ${v}`;
+    return `${formatObjectKey(key)}: ${v}`;
   }
   if (ts.isIndexSignatureDeclaration(m)) {
     ctx.notes.push("index signature member is not modeled (the contract DSL has no index signature)");
@@ -900,13 +886,13 @@ function namespaceMemberField(stmt: ts.Statement, ctx: DraftCtx): string | undef
       if (d.type) {
         const t = typeToDsl(d.type, child(ctx));
         if (!t) continue;
-        fields.push(`${draftKey(name)}: ${t.dsl}`);
+        fields.push(`${formatObjectKey(name)}: ${t.dsl}`);
         continue;
       }
       const init = d.initializer;
       if (init && (ts.isStringLiteral(init) || ts.isNumericLiteral(init))) {
         const raw = ts.isStringLiteral(init) ? JSON.stringify(init.text) : init.text;
-        fields.push(`${draftKey(name)}: ${raw}`);
+        fields.push(`${formatObjectKey(name)}: ${raw}`);
         continue;
       }
       ctx.notes.push(`namespace member '${name}' has no inferable value type`);
@@ -917,13 +903,13 @@ function namespaceMemberField(stmt: ts.Statement, ctx: DraftCtx): string | undef
     const name = pickName(stmt);
     if (!name) return undefined;
     const d = fnSignatureDsl(stmt.parameters, stmt.type, ctx);
-    return `${draftKey(name)}: ${d.dsl}`;
+    return `${formatObjectKey(name)}: ${d.dsl}`;
   }
   if (ts.isEnumDeclaration(stmt)) {
     const name = pickName(stmt);
     if (!name) return undefined;
     const inner = enumShape(stmt, ctx);
-    return `${draftKey(name)}: ${inner}`;
+    return `${formatObjectKey(name)}: ${inner}`;
   }
   if (ts.isModuleDeclaration(stmt)) {
     const name = pickName(stmt);
@@ -933,7 +919,7 @@ function namespaceMemberField(stmt: ts.Statement, ctx: DraftCtx): string | undef
       const f = namespaceMemberField(inner, ctx);
       if (f) fields.push(f);
     }
-    return `${draftKey(name)}: shape({ ${fields.join(", ")} })`;
+    return `${formatObjectKey(name)}: shape({ ${fields.join(", ")} })`;
   }
   return undefined;
 }
@@ -950,7 +936,7 @@ function enumShape(decl: ts.EnumDeclaration, ctx: DraftCtx): string {
     }
     const value = enumMemberValue(m, counter, ctx);
     if (value === undefined) continue;
-    fields.push(`${draftKey(key)}: ${value}`);
+    fields.push(`${formatObjectKey(key)}: ${value}`);
   }
   return fields.length === 0 ? "shape({})" : `shape({ ${fields.join(", ")} })`;
 }

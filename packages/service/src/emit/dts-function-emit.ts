@@ -41,7 +41,7 @@ import {
   overloadExportGlue,
   type DtsExportForm,
 } from "./dts-module-emit.ts";
-import { dtsIdentifier } from "./dts-text.ts";
+import { classMemberEntryPartsOf, dtsIdentifier } from "./dts-text.ts";
 import {
   dtsReturnWidenOf,
   renderDtsSignature,
@@ -148,29 +148,32 @@ export function projectFunctionDtsInner(
   // 名字（那是凭空造导出；#494 的清洗只让它可解析，不让它正确）。
   // 成员声明进类体，类声明由模块面合成（一次一类）。
   //
+  // 成员可以是 well-known symbol 槽键（`Bag.@@iterator` ⇔ 源码
+  // `[Symbol.iterator]()`）：core 入口表定得了名，这里就按类成员投影，声明行
+  // 由 `memberKeyText` 还原成 `[Symbol.iterator](…)`。
+  //
   // **无模块面时保持历史口径**（`C_m` 模块级投影，#494 回归钉）：类声明必须
   // 一次一类（同一类多个方法 ⇒ 多份 `declare class C` ⇒ TS2300），只有模块面
   // 合成能保证。导出面感知的投影需要模块面（导出名 / 类 / 再导出）。
-  const memberMatch = /^([A-Za-z_$][\w$]*)\.([A-Za-z_$][\w$]*)$/.exec(fn.name);
-  if (fn.noDeclaration && memberMatch && surface) {
-    const className = memberMatch[1]!;
-    const member = memberMatch[2]!;
-    const memberFn: FunctionAnalysis = { ...fn, name: member, noDeclaration: false };
+  const memberParts = classMemberEntryPartsOf(fn.name);
+  if (fn.noDeclaration && memberParts && surface) {
+    const memberFn: FunctionAnalysis = { ...fn, name: memberParts.member, noDeclaration: false };
     const decl = dtsFunctionDeclaration(memberFn, contract, {
       kind: "member",
-      memberName: member,
+      memberName: memberParts.member,
+      symbolKey: memberParts.member.startsWith("@@"),
     }, ctx);
     return {
       lines: [],
       params: decl.params,
-      classMember: { className, member, lines: decl.lines },
+      classMember: { className: memberParts.owner, member: memberParts.member, lines: decl.lines },
     };
   }
   let emitFn = fn;
   if (fn.noDeclaration) {
     // 无模块面：类方法沿用历史 `Class_method` 投影（#494）；其余绑定形态
     // （default / CJS 槽 / export list）按导出名声明（Bug 514）。
-    if (!memberMatch) {
+    if (!memberParts) {
       const form = dtsExportForm(fn.name, surface);
       if (form.kind === "none") return { lines: [], params: [] };
       const decl = dtsFunctionDeclaration(fn, contract, form, ctx);
@@ -180,7 +183,13 @@ export function projectFunctionDtsInner(
         exportName: dtsFormExportName(form),
       };
     }
-    emitFn = { ...fn, name: `${memberMatch[1]}_${memberMatch[2]}`, noDeclaration: false };
+    // 无模块面：symbol 槽键成员没有模块级写法（`Class_@@m` 不是声明名）⇒ 不发。
+    if (memberParts.member.startsWith("@@")) return { lines: [], params: [] };
+    emitFn = {
+      ...fn,
+      name: `${memberParts.owner}_${memberParts.member}`,
+      noDeclaration: false,
+    };
   }
 
   // 导出形态（模块面优先；无模块面 ⇒ 普查名即导出名）
