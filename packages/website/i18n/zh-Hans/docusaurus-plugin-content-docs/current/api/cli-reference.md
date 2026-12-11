@@ -314,6 +314,9 @@ nudo export <path> [--format dts|guard|schema|standard|all] [--dialect zod] [--o
 | `--format` | `dts`（默认）\| `guard` \| `schema` \| `standard` \| `all` |
 | `--dialect` | schema dialect；当前为 `zod`。仅对 `schema` / `all` 有意义 |
 | `--out <dir>` | 把产物写入该目录，而非 stdout |
+| `--dts-authority <auto\|tsc\|nudo>` | `dts` / `all` 的声明文本来源（默认 `auto`）。`auto`：TypeScript 输入（`.ts` / `.mts` / `.cts`）⇒ TypeScript 编译器的声明发射（沿用最近的 `tsconfig.json`：编译选项与它包含的声明文件），按导出面裁剪（没有任何导出声明引用的声明、以及裁剪后不再被引用的 import 被剔除），nudo 证据（`@throws`）以 JSDoc 叠加；JavaScript 输入 ⇒ nudo 推断，不变。`tsc` / `nudo` 强制走单一通道。TS 家族输入仍由 nudo 推断即**回落**：stderr 打 `dts authority: nudo — <原因>`，`--out` 产物多一行台账（见下） |
+| `--dts-gate <on\|off>` | TS 家族输入由 nudo 推断出的 `.d.ts` 的有效性闸门（默认 `on`）：进程内按 TypeScript strict 模式、沿用最近 `tsconfig.json` 的类型口径（`lib` / `types` / `paths` 与它包含的声明文件）自编译；工程配置自身的错误不拦。有 error 时 `--out` 不落这份 `.d.ts`（其余产物面照写），每条 error 以 `nudo:dts-invalid <file>(l,c): TSxxxx: …` 上屏，退出码 `1`；stdout 模式照常打印文本。`off` 关闭闸门。源文件本身有类型错误时，tsc 发射的声明文本也过同一道门（编译器会把没解析的名字写进声明），`fix:` 行如实点名它是 tsc 发射的产物而非 nudo 推断的。从输入文件所在目录解析不到 `typescript` 时闸门跳过并给提示。JavaScript 输入完全不加载 `typescript` |
+| `--json` | 机器面，替代文本产物：`{ file, format, dtsAuthority, dtsAuthorityReason?, dtsValidity?, written? }`。`dtsAuthority` 为 `tsc` 或 `nudo`；`dtsAuthorityReason` 只在回落时出现；`dtsValidity` 为 `{ ok, diagnostics }` 或 `{ skipped, diagnostics: [] }`；`written` 列出 `--out` 下写出的文件。不带 `--out` 时只对 `--format dts` 有效（其余格式的文本不进文档）；带 `--out` 时对每种格式都适用 |
 
 **格式：**
 
@@ -329,6 +332,7 @@ nudo export <path> [--format dts|guard|schema|standard|all] [--dialect zod] [--o
 
 `.d.ts` / schema 是 Abs 的单向有损投影。export 不接受 `--watch`。
 
+
 **示例：**
 
 ```bash
@@ -343,7 +347,7 @@ nudo export src/api.js --format all --out dist
 | 码 | 含义 |
 |----|------|
 | `0` | 成功 |
-| `1` | 用法 / IO 错误 |
+| `1` | 用法 / IO 错误；也包括 dts 有效性闸门拒绝了 nudo 推断的 `.d.ts`（仅 TS 家族输入） |
 
 ---
 
