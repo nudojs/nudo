@@ -1,5 +1,39 @@
 # @nudojs/env
 
+## 0.5.16
+
+### Patch Changes
+
+- Updated dependencies [2188497]
+- Updated dependencies [6bdd498]
+- Updated dependencies [735d8a2]
+- Updated dependencies [13098e4]
+- Updated dependencies [eec666e]
+- Updated dependencies [c61806d]
+- Updated dependencies [4a98fb7]
+- Updated dependencies [58f5fbb]
+- Updated dependencies [5dd1553]
+- Updated dependencies [f1df15e]
+- Updated dependencies [6b8dc6c]
+- Updated dependencies [6e69c74]
+- Updated dependencies [d83167d]
+- Updated dependencies [ef75829]
+- Updated dependencies [696ad05]
+- Updated dependencies [8445ff1]
+- Updated dependencies [a6045b1]
+- Updated dependencies [6839828]
+- Updated dependencies [e4ea7fd]
+- Updated dependencies [5dd1553]
+- Updated dependencies [69dd128]
+- Updated dependencies [e13ccbd]
+- Updated dependencies [a9bea82]
+- Updated dependencies [01ddab6]
+- Updated dependencies [65744cf]
+- Updated dependencies [5e6a661]
+- Updated dependencies [db4d876]
+- Updated dependencies [eec666e]
+  - @nudojs/core@1.22.0
+
 ## 0.5.15
 
 ### Patch Changes

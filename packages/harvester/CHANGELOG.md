@@ -1,5 +1,73 @@
 # @nudojs/harvester
 
+## 0.6.8
+
+### Patch Changes
+
+- 735d8a2: `nudo check` and `export --format dts` on a file that imports `typescript` complete in about 19 s / 2.7 GB instead of being killed for running out of memory.
+  
+  - A harvested interface instance now carries its identity on the brand shape: `qid` (package, namespace chain and declaration name) and `args` (the type arguments). Only the `instanceFor` exit that produces a materialized instance attaches them; the recursion-guard (open) form and brands derived later do not. `harvestDts`, `harvestPackage` and the harvest-to-abs entry accept `pkgName`, which is part of `qid`.
+  - Keys no longer expand the members of such a brand. `absShapeKey`, `confDigest` and the union dedupe suffix render it as `b:"<qid>"<argument keys>`. The key used to walk the members once per reference path, so an instance referenced from several members of another instance (`server.Project ⇄ ProjectService ⇄ ScriptInfo`) produced a key that grew exponentially. This is the same expansion as the generic-instance cache key fixed in the previous patch, at its remaining call sites.
+  - `substAbs` and `renameAbs` carry `args` through, so `f<T>(…): Box<T>` still substitutes inside the members. A type argument whose skeleton holds none of the substituted variables is carried by reference instead of being deep-copied; the copy walked the whole harvested graph once per instantiation (18 s and 2.4 GB allocated on the reproduction).
+  - An identity key is only sound while two objects with the same key also have the same members. That holds for the instances the harvester caches (one object per identity) and for copies at the moment they are made (`$copy` for fork and loop snapshots, `substAbs` / `renameAbs`, generalize snapshots). A later in-place write to a copy or to its source would fork them while the key stayed equal, and the fork join collapsed the two arm states into one (`if (c) { box.meta.note = "A" } else { box.meta.note = "B" }; return box.meta.note` was reported as `"A"`). Every copy site now registers the identity subtree of both source and copy, and every in-place write drops the identity of the enclosing brands along that registration. A brand without identity is keyed structurally again, as before this change.
+  - Key twins also arise without any copy site: the disk cache is by value, so an instance referenced from several places is read back as several same-key objects, and the in-process harvest cache is keyed by `fromDir::pkg`, so one package harvested from two directories yields two sets. Every identity brand is therefore registered when the harvested environment leaves the harvester (`harvestDts`) and after a disk read (`materializeHarvestJson`), after which the same in-place write keeps the duplicates distinct. Cost on the reproduction: 20.0–20.5 s / 2.67 GB (about 0.4 s more than without it); reading a 38 MB cache entry costs 0.18 s more.
+  - Generic alias instantiations (`type Wrap<T> = Box<T>` used as `Wrap<number>`) are structural copies without identity. With identity they would be key-twins of the materialized `Box<number>` instance, and the harvester cannot register every alias copy. Their key expands only the alias's own members, with materialized instances as leaves.
+  - Disk cache: serialized brands carry `qid` / `args`, and `HARVEST_DISK_ABI` is 16, so entries written by earlier versions are harvested again once. An environment whose serialized form would exceed 4,194,304 nodes is not written. The serialized form is still by value: for `typescript` the write took 65 s and then ran out of memory, so that package is now harvested fresh on every run (about 3 s). A bounded serialized form is tracked in the root-cause plan (`docs/design/plans/2026-11-24-root-cause-eradication.md` §2.2).
+  - Package JS is evaluated best-effort. A bare package's JS entry (and its relative dependencies) now records a load failure as non-fatal, and the importer falls back to the package's declared types (`bareSpecToAbsModules`) when evaluation throws; package JS above 256 KB of source (`NUDO_JS_EVAL_MAX_CHARS`) is not evaluated at all and falls back the same way. Only when neither the JS evaluation nor the declarations yield anything does the analysis stay fail-closed. A file importing `vitest` (whose dist chunk reads `self` at top level) is now analyzed instead of failing outright, and `packages/service/src/emit/__tests__/dts-tsc.ts` drops from 20.0-20.5 s / 2.67 GB to 11.0-11.2 s / 1.48 GB because the 315 KB chunk is no longer transpiled and evaluated.
+  - A harvested environment is shared mutable state across analyses. Writing a member of a cached instance mutates the cached object (`if (c) box.meta.note = "A"`), so a later analysis in the same process used to see the earlier file's writes (`readIt()` returned `"A"` instead of `string | undefined`). Cached environments now mark their identity brands as shared; the first in-place write bumps a shared-write epoch; and every analysis entry drops the session caches (evaluation, module graph, harvest, node, subpath, path env, memos) when the epoch changed, before reading them. No writes, no cost. The LSP's per-document diagnostic cache is not covered.
+- a6045b1: Residuals, second pass: the vacuous-loop exit rule is narrowed to break arms (the shipped rule dropped concrete exits past iteration 8 and missed throws), a sum member's throw becomes an exit instead of aborting the whole read/call, the deps disk cache is path-independent and bounded, and a module whose top-level evaluation is aborted now says why.
+  
+  - `@nudojs/core`: `while (true)` / `for (;;)` loops only stop at the abstract iteration budget when the body has an abstract **break** arm. Return / continue / throw arms extend to the concrete bound again, so a concrete exit past the window stays exact: `for (;;) { i++; if (x) return "early"; if (i > 50) break; }` gives `51 | "early"` where the shipped rule pinned `8 | "early"` and dropped every throw after iteration 8. Any budget cut of a vacuous loop now calls `markInterrupted` on both wideners, so a slot that starts growing after the window is not pinned to its early value (`let j = 0; for (;;) { if (x) break; i++; if (i > 20) j++; }` no longer reports `j = 0`).
+  - `@nudojs/core`: the extension phase stops at the first iteration that writes a Map under an unknown key — the abstract state grows without bound, and every fork end replays the shadow channel (`import-meta-resolve`'s `getPackageScopeConfig` shape: 1024 appends per row, quadratic replays). Measured: the `@changesets/cli` file stays under a second, and a fixture that used to run 102 forks now cuts at 18.
+  - `@nudojs/core`: a throw on one member path of a sum receiver / callee is a throw exit (try/catch absorbs it; the function's `throws` face carries the payload) instead of aborting the whole read or call. `n.a` with `n: undefined | { a: 1 }` returns `1` with `throws TypeError` (`never throws TypeError` before); a call through a function union whose other member always throws still returns the non-throwing member's value and reports both payloads. A top-level `n.a` no longer aborts the module load, so the file keeps its exports and signatures.
+  - `@nudojs/service`: module evaluation (dependency graph + root module body) runs its soft may-throw effects in their own session (`runTranspiled` is the single choke point), so a top-level effect (`const v = n.a`) stays with the module instead of being recorded as an entry may-throw of whichever function triggered the module (re)load — `nudo:entry-may-throw` on an unrelated export said `property 'a' on undefined`.
+  - `@nudojs/service`: new `nudo:module-eval-aborted` (warning) — the analyzer reports when the engine's top-level evaluation was aborted by a modeled throw, with the payload type as the cause. Before, a module aborted this way just showed `unknown` signatures with no diagnostic (`nudo:module-throw` only fires on a syntactically unconditional top-level `throw`; native exceptions already had the load-failure channel). When the syntactic gate already reports `nudo:module-throw` for the same file, `nudo check` does not repeat the fact as a warning.
+  - `@nudojs/harvester`: deps cache keys are relative to the package root — `HARVEST_DISK_ABI` + package + version + `maxFiles` + a hash over the `.d.ts` closure labelled by package-relative path. The same package at the same version is a hit from any checkout, worktree or project; entries written with absolute labels become unreachable and age out.
+  - `@nudojs/harvester`: the deps cache is capped (`NUDO_DEPS_CACHE_MAX_MB`, default 256 MiB; non-positive / non-numeric values fall back to the default). After each write the oldest entries (mtime) are evicted until the directory fits; the entry just written is never evicted. The directory scan is memoized per root, so warm runs do not stat the whole tree on every write. A local 4,718-entry / 529 MB cache shrinks to the cap on the next write.
+  - Tests: the vacuous-loop block pins native semantics (`number` for a widened exit, `51 | "early"` for the return arm, `51` + `RangeError` for the throw arm, the growth cut at a fork count ≤ 3× the abstract budget) with fork-count probes; each rule was mutation-checked (disabling the break rule, the widening, the growth cut, or restoring the previous "stop on any abstract exit" rule each fails the intended test). The harvester tests cover the cross-directory hit and the FIFO eviction, and the suite points `NUDO_DEPS_CACHE_DIR` at a repo-local cache instead of leaking into the user's `~/.cache`.
+- 69dd128: Follow-up on the root-cause eradication plan's residuals: analysis stays consistent when a previous analysis writes into a harvested value, the loop and union budgets hold where they were bypassed, and the declaration face of chunked packages resolves.
+  
+  - A write to a value that came from a package's declarations (`box.meta.note = "A"`) no longer leaks into the next analysis in the same process: the session caches are dropped at the next entry (`nudo check`, the module graph behind LSP hover / diagnostics / code actions, agent tools), and the LSP's per-document cache follows the same boundary. Before, a later `readIt() => box.meta.note` observed `"A"` while the same file analyzed alone gave `string | undefined`.
+  - `while (true)` / `for (;;)` loops whose only exits run through abstract conditions (`if (x) break; …`) stop at the abstract iteration budget instead of the concrete one. Single-file analysis of `@changesets/cli`'s `getCommitFunctions.mjs` went from 131 s (24M shadow-table appends) to under 1 s; concrete-exit forever loops and counted loops still unroll to their concrete bound.
+  - A binary operation over two wide unions now stops at the union width bound and reports `nudo:union-truncated` instead of constructing a wider union (256 × 256 members measured 64 010 results). `semver`'s `trim-comparator-whitespace.js` went from 9.4 s to 1.3 s; results at or under the bound are unchanged.
+  - The declaration harvester follows `.js`-suffixed relative specifiers to their `.d.ts` files (`./chunks/config.d.HASH.js` → `./chunks/config.d.HASH.d.ts`), so packages that ship declarations in chunks (vitest 5) expose their hooks (`afterAll`, `beforeEach`, `describe`, …) on the d.ts face; the closure used to hold the entry file alone.
+- 8d0dc9f: Harvesting a declaration file with mutually recursive interfaces no longer exhausts memory in the generic-instance cache key.
+  
+  - `instanceFor` keyed its instantiation cache by `absShapeKey` of the type arguments. That key expands a shape by path, so a type argument that is a shared DAG (one cached instance referenced from several members) produced a key that grew exponentially with the number of fork levels. `harvestPackage("typescript")` — where `server.Project ⇄ ProjectService ⇄ ScriptInfo` share cached instances — exceeded 2 GB and was killed. This was the third unguarded call site of the same key; the signature fingerprint and the union key already had guards.
+  - Type arguments with at most `MAX_JOIN_PATHS` (256) paths keep the exact structural key, so existing cache hits are byte-identical. Larger arguments are keyed by a bounded digest plus object identity: a cached instance is the same object, so it still hits; a freshly built structural type has a different identity and costs one more expansion. A deeper digest was rejected because two large types that agree on their first nodes would collapse into one instance (`Box<A>` published as `Box<B>`).
+  - On the reproduction, `harvestPackage("typescript")` completes in about 2.6 s / 117 MB instead of the 2 GB OOM. Analyzing a file that imports `typescript` end to end is still not bounded: the serialized harvest and the engine-side sum keys expand the same DAG by value and by path. That is tracked in the root-cause plan (`docs/design/plans/2026-11-24-root-cause-eradication.md` §2.2).
+- Updated dependencies [2188497]
+- Updated dependencies [6bdd498]
+- Updated dependencies [735d8a2]
+- Updated dependencies [13098e4]
+- Updated dependencies [eec666e]
+- Updated dependencies [c61806d]
+- Updated dependencies [4a98fb7]
+- Updated dependencies [58f5fbb]
+- Updated dependencies [5dd1553]
+- Updated dependencies [f1df15e]
+- Updated dependencies [6b8dc6c]
+- Updated dependencies [6e69c74]
+- Updated dependencies [d83167d]
+- Updated dependencies [ef75829]
+- Updated dependencies [696ad05]
+- Updated dependencies [8445ff1]
+- Updated dependencies [a6045b1]
+- Updated dependencies [6839828]
+- Updated dependencies [e4ea7fd]
+- Updated dependencies [5dd1553]
+- Updated dependencies [69dd128]
+- Updated dependencies [e13ccbd]
+- Updated dependencies [a9bea82]
+- Updated dependencies [01ddab6]
+- Updated dependencies [65744cf]
+- Updated dependencies [5e6a661]
+- Updated dependencies [db4d876]
+- Updated dependencies [eec666e]
+  - @nudojs/core@1.22.0
+  - @nudojs/parser@1.5.16
+  - @nudojs/env@0.5.16
+
 ## 0.6.7
 
 ### Patch Changes
