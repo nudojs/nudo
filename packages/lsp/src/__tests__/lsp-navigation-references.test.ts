@@ -12,6 +12,7 @@ import {
   buildRenameEdits,
   renameNameConflicts,
   renameTargetFromAst,
+  resolveRelativeModule,
   type LocMeta,
 } from "../symbols.ts";
 
@@ -19,7 +20,7 @@ import {
 const metaOf = (ref: { loc: unknown }): LocMeta => ref.loc as LocMeta;
 import { createNudoServer } from "../server.ts";
 import { createMockConnection, withLspServer, waitForDiagnostics } from "./helpers.ts";
-import { startLspWithFiles, locationsOf, editsOf, type LspHarness } from "./lsp-harness-navigation.ts";
+import { startLspWithFiles, locationsOf, editsOf, type LspEdit, type LspHarness } from "./lsp-harness-navigation.ts";
 
 
 // ---------------------------------------------------------------------------
@@ -1751,5 +1752,337 @@ export function use() {
       }),
     );
     expect(defs).toEqual([]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 类型位置的导入符号可导航（import type / 仅类型使用的普通 import / 接口 / 类型别名 / 枚举）
+// ---------------------------------------------------------------------------
+describe("类型位置的导入符号可导航", () => {
+  /**
+   * 导入进来的符号只出现在类型位置（`c: Cls`、`import type { Cls }`、接口 / 类型别名 /
+   * 枚举）时，LSP 的 definition / references / prepareRename / rename 一律答「没有」：
+   * 导航面读的是剥除 TS 之后的树，这些 import 语句与用法位在那棵树上不存在。
+   * 改后：导航面读保留 TS 节点的树 ⇒ 与值用法**同一结果**（TS 的语义里绑定名与
+   * 用法位置无关）。
+   * 原生 oracle：真 LSP server 驱动四个请求。
+   */
+  const DEP = `export class Cls {
+  m(): number {
+    return 1;
+  }
+}
+export function fn(x: number): number {
+  return x;
+}
+export interface Ifc {
+  a: number;
+}
+export type Ty = string;
+export enum En {
+  A,
+  B,
+}
+`;
+  /** 对照：Cls 用作值 */
+  const U_VALUE = `import { Cls } from "./dep";
+export function u(): number {
+  return new Cls().m();
+}
+`;
+  /** 普通 import，Cls 只在类型位置 */
+  const U_TYPEONLY = `import { Cls } from "./dep";
+export function u(c: Cls): number {
+  return c.m();
+}
+`;
+  /** 显式 import type */
+  const U_EXPLICIT = `import type { Cls } from "./dep";
+export function u(c: Cls): number {
+  return c.m();
+}
+`;
+  /** 同一条 import 语句：Cls 只在类型位置、fn 在值位置 */
+  const U_MIXED = `import { Cls, fn } from "./dep";
+export function u(c: Cls): number {
+  return fn(c.m());
+}
+`;
+  const U_IFC = `import { Ifc } from "./dep";
+export function u(x: Ifc): number {
+  return x.a;
+}
+`;
+  const U_TY = `import { Ty } from "./dep";
+export function u(x: Ty): number {
+  return x.length;
+}
+`;
+  const U_ENUM = `import { En } from "./dep";
+export function u(x: En): number {
+  return x;
+}
+`;
+  const FILES: Record<string, string> = {
+    "dep.ts": DEP,
+    "u_value.ts": U_VALUE,
+    "u_typeonly.ts": U_TYPEONLY,
+    "u_explicit.ts": U_EXPLICIT,
+    "u_mixed.ts": U_MIXED,
+    "u_ifc.ts": U_IFC,
+    "u_ty.ts": U_TY,
+    "u_enum.ts": U_ENUM,
+  };
+  const span = (file: string, line: number, character: number, endCharacter: number) => ({
+    file,
+    line,
+    character,
+    endLine: line,
+    endCharacter,
+  });
+  const at = (uri: string, line: number, character: number) => ({
+    textDocument: { uri },
+    position: { line, character },
+  });
+  const editKey = (edits: LspEdit[]) =>
+    edits.map((e) => `${e.file}:${e.line}:${e.character}-${e.endCharacter}=${e.newText}`).sort();
+
+  it("definition：import 说明符与类型注解里的用法位都跳到导出方声明，与值用法同一结果", async () => {
+    const h = await startLspWithFiles(FILES);
+    try {
+      const def = (file: string, line: number, character: number) =>
+        locationsOf(h.req("textDocument/definition", at(h.uri(file), line, character)));
+      // 值用法（对照）
+      const ownImport = span("u_value.ts", 0, 9, 12);
+      expect(def("u_value.ts", 0, 9)).toEqual([span("dep.ts", 0, 13, 16), ownImport]);
+      expect(def("u_value.ts", 2, 13)).toEqual([span("dep.ts", 0, 13, 16), ownImport]);
+      // 普通 import + 仅类型使用
+      expect(def("u_typeonly.ts", 0, 9)).toEqual([span("dep.ts", 0, 13, 16), span("u_typeonly.ts", 0, 9, 12)]);
+      expect(def("u_typeonly.ts", 1, 21)).toEqual([span("dep.ts", 0, 13, 16), span("u_typeonly.ts", 0, 9, 12)]);
+      // import type
+      expect(def("u_explicit.ts", 0, 14)).toEqual([span("dep.ts", 0, 13, 16), span("u_explicit.ts", 0, 14, 17)]);
+      expect(def("u_explicit.ts", 1, 21)).toEqual([span("dep.ts", 0, 13, 16), span("u_explicit.ts", 0, 14, 17)]);
+      // 同一条 import 语句里的两种用法
+      expect(def("u_mixed.ts", 0, 9)).toEqual([span("dep.ts", 0, 13, 16), span("u_mixed.ts", 0, 9, 12)]);
+      expect(def("u_mixed.ts", 1, 21)).toEqual([span("dep.ts", 0, 13, 16), span("u_mixed.ts", 0, 9, 12)]);
+      expect(def("u_mixed.ts", 0, 14)).toEqual([span("dep.ts", 5, 16, 18), span("u_mixed.ts", 0, 14, 16)]);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it("references：声明 / import 说明符 / 类型位用法三处都在", async () => {
+    const h = await startLspWithFiles(FILES);
+    try {
+      // 其它 importer 也在工作区里 ⇒ 只看声明文件与本文件
+      const ownRefs = (file: string, line: number, character: number) =>
+        locationsOf(
+          h.req("textDocument/references", { ...at(h.uri(file), line, character), context: { includeDeclaration: true } }),
+        )
+          .filter((r) => r.file === "dep.ts" || r.file === file)
+          .map((r) => span(r.file, r.line, r.character, r.endCharacter));
+      const typeOnly = [
+        span("dep.ts", 0, 13, 16),
+        span("u_typeonly.ts", 0, 9, 12),
+        span("u_typeonly.ts", 1, 21, 24),
+      ];
+      expect(ownRefs("u_typeonly.ts", 0, 9)).toEqual(typeOnly);
+      expect(ownRefs("u_typeonly.ts", 1, 21)).toEqual(typeOnly);
+      expect(ownRefs("u_value.ts", 2, 13)).toEqual([
+        span("dep.ts", 0, 13, 16),
+        span("u_value.ts", 0, 9, 12),
+        span("u_value.ts", 2, 13, 16),
+      ]);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it("prepareRename / rename：类型位可改名，编辑集覆盖所有 importer 的类型位，与从值位发起同一编辑集", async () => {
+    const h = await startLspWithFiles(FILES);
+    try {
+      const renameAt = (file: string, line: number, character: number) =>
+        editKey(editsOf(h.req("textDocument/rename", { ...at(h.uri(file), line, character), newName: "Zed" })));
+      const fromTypeUse = renameAt("u_typeonly.ts", 1, 21);
+      // 声明 + 每个 importer 的 import 说明符与类型位用法（u_value 里是值用法）
+      expect(fromTypeUse).toEqual([
+        "dep.ts:0:13-16=Zed",
+        "u_explicit.ts:0:14-17=Zed",
+        "u_explicit.ts:1:21-24=Zed",
+        "u_mixed.ts:0:9-12=Zed",
+        "u_mixed.ts:1:21-24=Zed",
+        "u_typeonly.ts:0:9-12=Zed",
+        "u_typeonly.ts:1:21-24=Zed",
+        "u_value.ts:0:9-12=Zed",
+        "u_value.ts:2:13-16=Zed",
+      ]);
+      expect(renameAt("u_value.ts", 2, 13)).toEqual(fromTypeUse);
+      expect(renameAt("u_explicit.ts", 0, 14)).toEqual(fromTypeUse);
+      expect(h.req("textDocument/prepareRename", at(h.uri("u_typeonly.ts"), 1, 21))).toEqual({
+        range: { start: { line: 1, character: 21 }, end: { line: 1, character: 24 } },
+        placeholder: "Cls",
+      });
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it("接口 / 类型别名 / 枚举：跳到各自的声明位并可改名", async () => {
+    const h = await startLspWithFiles(FILES);
+    try {
+      const def = (file: string, line: number, character: number) =>
+        locationsOf(h.req("textDocument/definition", at(h.uri(file), line, character)));
+      const renameAt = (file: string, line: number, character: number) =>
+        editKey(editsOf(h.req("textDocument/rename", { ...at(h.uri(file), line, character), newName: "Zed" })));
+      expect(def("u_ifc.ts", 1, 21)).toEqual([span("dep.ts", 8, 17, 20), span("u_ifc.ts", 0, 9, 12)]);
+      expect(def("u_ty.ts", 1, 21)).toEqual([span("dep.ts", 11, 12, 14), span("u_ty.ts", 0, 9, 11)]);
+      expect(def("u_enum.ts", 1, 21)).toEqual([span("dep.ts", 12, 12, 14), span("u_enum.ts", 0, 9, 11)]);
+      expect(renameAt("u_ifc.ts", 1, 21)).toEqual(["dep.ts:8:17-20=Zed", "u_ifc.ts:0:9-12=Zed", "u_ifc.ts:1:21-24=Zed"]);
+      expect(renameAt("u_ty.ts", 1, 21)).toEqual(["dep.ts:11:12-14=Zed", "u_ty.ts:0:9-11=Zed", "u_ty.ts:1:21-23=Zed"]);
+      expect(renameAt("u_enum.ts", 1, 21)).toEqual(["dep.ts:12:12-14=Zed", "u_enum.ts:0:9-11=Zed", "u_enum.ts:1:21-23=Zed"]);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it("TS 的非名字位（接口成员键 / 枚举成员名 / 枚举成员访问）没有定义、不可改名，不触发同名绑定兜底", async () => {
+    const SRC = `export interface Shape {
+  x: number;
+}
+enum Color {
+  Red = 1,
+}
+const x = 1;
+export function paint(c: Color): number {
+  return c === Color.Red ? x : 2;
+}
+`;
+    const h = await startLspWithFiles({ "keys.ts": SRC });
+    try {
+      const face = (line: number, character: number) => ({
+        def: locationsOf(h.req("textDocument/definition", at(h.uri("keys.ts"), line, character))),
+        refs: locationsOf(
+          h.req("textDocument/references", { ...at(h.uri("keys.ts"), line, character), context: { includeDeclaration: true } }),
+        ),
+        prep: h.req("textDocument/prepareRename", at(h.uri("keys.ts"), line, character)),
+      });
+      // 接口成员键 `x`：模块里另有 `const x`，不得跳过去
+      expect(face(1, 2)).toEqual({ def: [], refs: [], prep: null });
+      // 枚举成员名、`Color.Red` 的 Red
+      expect(face(4, 2)).toEqual({ def: [], refs: [], prep: null });
+      expect(face(8, 21)).toEqual({ def: [], refs: [], prep: null });
+      // 枚举名本身（注解位 / 接收者位）照常导航与改名
+      const decl = span("keys.ts", 3, 5, 10);
+      expect(locationsOf(h.req("textDocument/definition", at(h.uri("keys.ts"), 7, 25)))).toEqual([decl]);
+      expect(locationsOf(h.req("textDocument/definition", at(h.uri("keys.ts"), 8, 16)))).toEqual([decl]);
+      expect(
+        editsOf(h.req("textDocument/rename", { ...at(h.uri("keys.ts"), 8, 16), newName: "Zed" })),
+      ).toEqual([
+        { file: "keys.ts", line: 3, character: 5, endLine: 3, endCharacter: 10, newText: "Zed" },
+        { file: "keys.ts", line: 7, character: 25, endLine: 7, endCharacter: 30, newText: "Zed" },
+        { file: "keys.ts", line: 8, character: 15, endLine: 8, endCharacter: 20, newText: "Zed" },
+      ]);
+    } finally {
+      h.cleanup();
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// LSP 模块解析认得 NodeNext 说明符
+// ---------------------------------------------------------------------------
+describe("LSP 模块解析认得 NodeNext 说明符", () => {
+  /**
+   * TS 工程里 `import { shared } from "./dep.js"` 指向 `dep.ts`（宿主 loader 按改写表把
+   * `.js` 改回 `.ts`），LSP 的 `resolveRelativeModule` 只按字面拼路径 ⇒ `dep.js` 盘上
+   * 不存在 ⇒ definition / references / rename 在这类说明符上断链。
+   * 改后：候选表先走与宿主 loader **同一份**改写表，再走原有的字面候选 ⇒ `./dep.js`
+   * 与无扩展名的 `./dep` 结果一致。
+   * 原生 oracle：真 LSP server 驱动四个请求。
+   */
+  const DEP = `export function shared(): number {
+  return 1;
+}
+`;
+  const MAIN_JS = `import { shared } from "./dep.js";
+export function main(): number {
+  return shared();
+}
+`;
+  const MAIN_NOEXT = `import { shared } from "./dep";
+export function main(): number {
+  return shared();
+}
+`;
+  const SETUP = { "dep.ts": DEP, "main_js.ts": MAIN_JS, "main_noext.ts": MAIN_NOEXT };
+  const at = (uri: string, line: number, character: number) => ({
+    textDocument: { uri },
+    position: { line, character },
+  });
+  const editKey = (edits: LspEdit[]) =>
+    edits.map((e) => `${e.file}:${e.line}:${e.character}-${e.endCharacter}=${e.newText}`).sort();
+
+  it("协议面（真 server）：`./dep.js` 与 `./dep` 的四个请求结果逐字一致", async () => {
+    const h = await startLspWithFiles(SETUP);
+    try {
+      const norm =
+        (self: string, other: string) =>
+        <T extends { file: string }>(items: T[]): T[] =>
+          items.map((item) => ({ ...item, file: item.file === self ? "self" : item.file === other ? "other" : item.file }));
+      const face = (self: string, other: string) => {
+        const rename = norm(self, other);
+        const pos = (line: number, character: number) => at(h.uri(self), line, character);
+        return {
+          def: rename(locationsOf(h.req("textDocument/definition", pos(0, 9)))),
+          refs: rename(
+            locationsOf(h.req("textDocument/references", { ...pos(2, 9), context: { includeDeclaration: true } })),
+          ),
+          prep: h.req("textDocument/prepareRename", pos(2, 9)),
+          ren: editKey(rename(editsOf(h.req("textDocument/rename", { ...pos(2, 9), newName: "Zed" })))),
+        };
+      };
+      const viaJs = face("main_js.ts", "main_noext.ts");
+      expect(viaJs).toEqual(face("main_noext.ts", "main_js.ts"));
+      expect(viaJs.def).toEqual([
+        { file: "dep.ts", line: 0, character: 16, endLine: 0, endCharacter: 22 },
+        { file: "self", line: 0, character: 9, endLine: 0, endCharacter: 15 },
+      ]);
+      // references 是工作区口径 ⇒ 另一个 importer 的两处也在
+      expect(viaJs.refs).toEqual([
+        { file: "dep.ts", line: 0, character: 16, endLine: 0, endCharacter: 22 },
+        { file: "self", line: 0, character: 9, endLine: 0, endCharacter: 15 },
+        { file: "self", line: 2, character: 9, endLine: 2, endCharacter: 15 },
+        { file: "other", line: 0, character: 9, endLine: 0, endCharacter: 15 },
+        { file: "other", line: 2, character: 9, endLine: 2, endCharacter: 15 },
+      ]);
+      expect(viaJs.prep).toEqual({
+        range: { start: { line: 2, character: 9 }, end: { line: 2, character: 15 } },
+        placeholder: "shared",
+      });
+      expect(viaJs.ren).toEqual([
+        "dep.ts:0:16-22=Zed",
+        "other:0:9-15=Zed",
+        "other:2:9-15=Zed",
+        "self:0:9-15=Zed",
+        "self:2:9-15=Zed",
+      ]);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it("resolveRelativeModule：TS 引用方的 `./dep.js` 落到 dep.ts；`.js` 引用方与找不到的目标保持原行为", async () => {
+    const h = await startLspWithFiles(SETUP);
+    try {
+      const rr = (spec: string, from: string) => resolveRelativeModule(spec, join(h.dir, from));
+      expect(rr("./dep.js", "main_js.ts")).toBe(join(h.dir, "dep.ts"));
+      expect(rr("./dep", "main_noext.ts")).toBe(join(h.dir, "dep.ts"));
+      // `.js` 引用方按 Node 语义不改写到 `.ts` 源；无扩展名的字面候选不变
+      expect(rr("./dep.js", "main.js")).toBeUndefined();
+      expect(rr("./dep", "main.js")).toBe(join(h.dir, "dep.ts"));
+      expect(rr("./missing", "main_js.ts")).toBeUndefined();
+    } finally {
+      h.cleanup();
+    }
   });
 });

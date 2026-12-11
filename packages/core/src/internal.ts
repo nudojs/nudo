@@ -123,6 +123,9 @@ export {
   beginDepFingerprintEpoch, endDepFingerprintEpoch,
   normPath, resolveDepPath, sidecarSpecsOf, stablePathKey, stablePathKeyGraph
 } from "./algebra/key/load-deps-fp.ts";
+// TS NodeNext「声明相对说明符」改写表（service 运行时模块加载 / 类型注解解析与
+// core 侧车基址共用同一份：同一 specifier 在三个面必须命中同一个文件）
+export { nodeNextSpecRewrites } from "./algebra/contract/module-specifier.ts";
 export {
   // DESIGN-003：sidecar 契约身份=导出名；emit 层据此把 `export { _c as class }`
   // 的本地名归一到导出名（engine machinery——产品面走 localNamedExports）

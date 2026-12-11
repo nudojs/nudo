@@ -1543,6 +1543,7 @@
       "namedTypeNodesForSource",
       "namedTypeTextsForSource",
       "nodeModuleCapability",
+      "nodeNextSpecRewrites",
       "normPath",
       "noteAbsTruncation",
       "noteAnyMemberMayThrow",

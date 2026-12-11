@@ -1535,6 +1535,111 @@ export function h() {
 });
 
 // ---------------------------------------------------------------------------
+// 改名冲突校验看得到只在类型位置出现的名字
+// ---------------------------------------------------------------------------
+describe("改名冲突校验看得到只在类型位置出现的名字", () => {
+  /**
+   * rename 的新名冲突校验逐文件重解析编辑集里的文件；解析走的是剥除 TS 的树 ⇒
+   * 接口 / 类型别名 / `import type` / 类型注解里的名字在校验用的树上不存在：
+   * ① 被改的符号只在类型位被引用 ⇒ 该文件里的编辑位定位不到 ⇒ 校验被静默跳过；
+   * ② 新名只与某个 importer 的**类型声明**撞名 ⇒ 看不见 ⇒ 放行 ⇒ 应用后
+   * `Duplicate identifier`。
+   * 改后：校验与导航面同一棵保留 TS 节点的树。
+   * 原生 oracle：真 LSP server 驱动 `textDocument/rename`。
+   */
+  const CDEP = `export interface Cls {
+  a: number;
+}
+`;
+  /** importer：`Cls` 只在类型位（import type + 注解）；模块作用域另有 `interface Kls` */
+  const CMAIN_COLLIDE = `import type { Cls } from "./cdep.js";
+export function u(c: Cls): number {
+  return c.a;
+}
+interface Kls {
+  b: string;
+}
+`;
+  /** 对照：唯一差异 = 没有那个 `interface Kls` */
+  const CMAIN_OK = `import type { Cls } from "./cdep.js";
+export function u(c: Cls): number {
+  return c.a;
+}
+`;
+  /** 不导入 Cls 的旁观者：它的 `interface Kls` 不在本次改名的编辑集里 */
+  const BYSTANDER = `interface Kls {
+  c: boolean;
+}
+`;
+  type Edit = { range: { start: { line: number; character: number } }; newText: string };
+  type RenameResult = { changes?: Record<string, Edit[]> } | null;
+
+  const rename =
+    (req: (method: string) => (params: unknown) => unknown, uri: (name: string) => string) =>
+    (file: string, line: number, character: number, newName: string) =>
+      req("textDocument/rename")({ textDocument: { uri: uri(file) }, position: { line, character }, newName }) as RenameResult;
+  /** 编辑集拍平成 [文件名, 行, 列, 新名]（与 changes 的键序无关） */
+  const flat = (res: RenameResult) =>
+    Object.entries(res?.changes ?? {})
+      .flatMap(([u, edits]) => edits.map((e) => [basename(u), e.range.start.line, e.range.start.character, e.newText]))
+      .sort();
+
+  it("只在类型位被引用的符号可改名，编辑集含声明 / import type 说明符 / 注解位", async () => {
+    await withLspServer({ "cdep.ts": CDEP, "cmain.ts": CMAIN_OK }, async ({ req, uri }) => {
+      const doRename = rename(req, uri);
+      const fromTypeUse = flat(doRename("cmain.ts", 1, 21, "Zed"));
+      expect(fromTypeUse).toEqual([
+        ["cdep.ts", 0, 17, "Zed"],
+        ["cmain.ts", 0, 14, "Zed"],
+        ["cmain.ts", 1, 21, "Zed"],
+      ]);
+      expect(flat(doRename("cmain.ts", 0, 14, "Zed"))).toEqual(fromTypeUse);
+    });
+  });
+
+  it("新名与 importer 里只在类型位存在的声明撞名 ⇒ 拒绝改名（从类型用法位、import 说明符、声明位发起都拒绝）", async () => {
+    await withLspServer({ "cdep.ts": CDEP, "cmain.ts": CMAIN_COLLIDE }, async ({ req, uri }) => {
+      const doRename = rename(req, uri);
+      expect(doRename("cmain.ts", 1, 21, "Kls")).toBeNull();
+      expect(doRename("cmain.ts", 0, 14, "Kls")).toBeNull();
+      expect(doRename("cdep.ts", 0, 17, "Kls")).toBeNull();
+    });
+  });
+
+  it("对照：同名声明只在不受本次改名影响的文件里 ⇒ 不算冲突", async () => {
+    await withLspServer({ "cdep.ts": CDEP, "cmain.ts": CMAIN_OK, "other.ts": BYSTANDER }, async ({ req, uri }) => {
+      const res = rename(req, uri)("cdep.ts", 0, 17, "Kls");
+      expect(flat(res)).toEqual([
+        ["cdep.ts", 0, 17, "Kls"],
+        ["cmain.ts", 0, 14, "Kls"],
+        ["cmain.ts", 1, 21, "Kls"],
+      ]);
+    });
+  });
+
+  it("值符号改名：新名与 importer 的类型声明撞名 ⇒ 拒绝", async () => {
+    const LIB = `export const shared = 1;\n`;
+    const THIRD = `import { shared } from "./lib.js";
+
+type Mode = string;
+
+export function h() {
+  return shared;
+}
+`;
+    await withLspServer({ "lib.ts": LIB, "third.ts": THIRD }, async ({ req, uri }) => {
+      expect(rename(req, uri)("lib.ts", 0, 13, "Mode")).toBeNull();
+      // 同名位置换成不冲突的名字 ⇒ 正常产出三处编辑
+      expect(flat(rename(req, uri)("lib.ts", 0, 13, "Zed"))).toEqual([
+        ["lib.ts", 0, 13, "Zed"],
+        ["third.ts", 0, 9, "Zed"],
+        ["third.ts", 5, 9, "Zed"],
+      ]);
+    });
+  });
+});
+
+// ---------------------------------------------------------------------------
 // re-export barrel：references / definition / rename 不得在中转处断链
 // ---------------------------------------------------------------------------
 describe("re-export barrel 的导航与改名面", () => {

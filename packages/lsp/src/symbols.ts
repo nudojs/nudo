@@ -2,8 +2,9 @@
  * 文档符号 + 跨文件导航（definition / references / rename）。
  * 本文件只做 AST 静态扫描；fs 解析走 service 的相对路径规则。
  */
-import type { Node, File, Identifier, FunctionDeclaration, FunctionExpression, ArrowFunctionExpression, ClassDeclaration, ClassMethod, ObjectMethod, TSDeclareMethod } from "@babel/types";
+import type { Node, File, Identifier, FunctionDeclaration, FunctionExpression, ArrowFunctionExpression, ClassDeclaration, ClassMethod, ObjectMethod, TSDeclareMethod, TSDeclareFunction } from "@babel/types";
 import traverse from "@babel/traverse";
+import type { NodePath } from "@babel/traverse";
 import { traverseEsm } from "./traverse-esm.ts";
 import {
   parse,
@@ -24,7 +25,7 @@ import type { SymbolInfo, ReferenceInfo, SymbolTable, SourceLocation } from "@nu
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { sidecarPathOf } from "@nudojs/core";
-import { buildSemanticIndex, type SemanticIndex } from "@nudojs/core/internal";
+import { buildSemanticIndex, nodeNextSpecRewrites, type SemanticIndex } from "@nudojs/core/internal";
 
 type IndexSymbol = ReturnType<typeof buildSemanticIndex>["symbols"] extends ReadonlyMap<
   unknown,
@@ -37,15 +38,62 @@ type IndexSymbolId = IndexSymbol["id"];
 /** 索引成员访问事实（F4）。 */
 type MemberAccess = SemanticIndex["memberAccesses"][number];
 
+/**
+ * 标识符**只盖名字**的写出宽度（码元）。Babel 把类型注解连同可选 `?` / 确定赋值
+ * `!` 一起算进 Identifier 的 `loc.end`（BUG-066）⇒ 按整段 loc 取范围，rename
+ * 会把 `n: number` 整段换成新名。保留 TS 节点的树上注解节点恰好从 `?` / `!` /
+ * `:` 起算 ⇒ 写出宽度 = 两个 `start` 之差，对 `\uXXXX` 转义写法同样精确（名字
+ * 的解码长度不参与，不必读源码）。`w - name.length === 1` 只可能是 `!`：转义
+ * 写法一个字符至少多 3 个码元（`\u{61}`）。
+ *
+ * 剥除的树上标识符没有注解节点 ⇒ `undefined`（调用方保持整段跨度）。
+ */
+function identifierNameWidth(node: Node): number | undefined {
+  if (node.type !== "Identifier") return undefined;
+  const annotation = node.typeAnnotation;
+  if (!annotation || typeof node.start !== "number" || typeof annotation.start !== "number") return undefined;
+  const written = annotation.start - node.start - (node.optional ? 1 : 0);
+  const nameOnly = written - node.name.length === 1 ? written - 1 : written;
+  return nameOnly > 0 ? nameOnly : undefined;
+}
+
+/**
+ * 节点的源码范围。标识符只盖**名字本身**（见 {@link identifierNameWidth}）：
+ * 定义 / 引用的 range、rename 的编辑范围、光标命中判定都从这里取 ⇒ 同一口径。
+ */
 function locFromNode(node: Node): SourceLocation {
+  const loc = node.loc;
+  const start = { line: loc?.start.line ?? 1, column: loc?.start.column ?? 0 };
+  const nameWidth = identifierNameWidth(node);
   return {
-    start: { line: node.loc?.start.line ?? 1, column: node.loc?.start.column ?? 0 },
-    end: { line: node.loc?.end.line ?? 1, column: node.loc?.end.column ?? 0 },
+    start,
+    end: nameWidth === undefined
+      ? { line: loc?.end.line ?? 1, column: loc?.end.column ?? 0 }
+      : { line: start.line, column: start.column + nameWidth },
   };
 }
 
 function traverseFn(): typeof traverse {
   return traverseEsm();
+}
+
+/**
+ * 导航 / 符号面的**唯一**解析入口：保留 TS 节点的树。
+ *
+ * 类型注解里的名字（`c: Cls` 的 `Cls`）、`import type`、接口 / 类型别名 / 枚举 /
+ * 类型形参声明都只在保留的树上存在——definition / references / rename / rename
+ * 新名冲突校验 / documentSymbol / workspaceSymbol 读的是源码里写出的名字位置。
+ * 协议面（server-navigation）与本文件的绑定面都走这里：同一份源码在会话缓存里
+ * 只有这一棵保留 TS 节点的树（一个请求内各面拿到的是同一个对象），选项要调整
+ * 只改这一处。
+ *
+ * ⚠ **不传文件名**：文件名会把 `.js` 切到纯 JS 插件集、`.cjs` 切到 script 模式，
+ * 而方法面与入口面读的剥除树按 ts 模式解析 ⇒ 同一请求里两棵树不再同源。
+ *
+ * 方法面（方法键 / 同源成员访问在两种树上同形）仍读剥除树，逐字不变。
+ */
+export function parseForNavigation(source: string): File {
+  return parse(source, { keepTs: true });
 }
 
 // ---------------------------------------------------------------------------
@@ -100,8 +148,8 @@ function metaOf(loc: SourceLocation | undefined): LocMeta {
 
 /** 标识符在源码里的列跨度（跨行 / 无 loc ⇒ undefined） */
 function srcWidthOf(node: Node | null | undefined): number | undefined {
-  const loc = node?.loc;
-  if (!loc) return undefined;
+  if (!node?.loc) return undefined;
+  const loc = locFromNode(node);
   if (loc.start.line !== loc.end.line) return undefined;
   return loc.end.column - loc.start.column;
 }
@@ -200,6 +248,18 @@ export function isBindingIdentifier(path: {
         return parent.type === "ObjectProperty" && parent.shorthand === true;
       }
       return true;
+    case "TSPropertySignature":
+    case "TSMethodSignature":
+      // 接口的成员键（非 computed）是属性名，不是绑定
+      return !(isSelf(parent.key) && parent.computed !== true);
+    case "TSEnumMember":
+      // 枚举成员名不是绑定（成员访问 `En.A` 走属性，不是本地名字）
+      return !isSelf((parent as { id?: Node }).id);
+    case "TSNamedTupleMember":
+      return !isSelf((parent as { label?: Node }).label);
+    case "TSImportType":
+      // `import("…").X` 的限定名是外部模块的导出名
+      return !isSelf((parent as { qualifier?: Node }).qualifier);
     case "PrivateName":
       // 私有成员（`#name`）：**不是**普通绑定。
       // 它的身份是 `#name`（带 `#`），由符号表按「类作用域 + `#` 前缀」单独
@@ -255,6 +315,11 @@ const DEFINITION_KINDS: Readonly<Record<string, SymbolInfo["kind"]>> = {
   "private-method": "function",
   class: "class",
   classExpr: "class",
+  // TS 声明（保留 TS 节点的 AST 上才有）：类型声明按最接近的定义种类投影
+  interface: "class",
+  typeAlias: "class",
+  enum: "class",
+  typeParam: "parameter",
 };
 
 /**
@@ -391,8 +456,8 @@ export function buildSymbolTable(ast: Node, uri: string): SymbolTable {
 
 /** `node` 的源码区间是否覆盖光标位 `at`（含右端点：光标停在名字末尾也算命中）。 */
 function nodeCoversAt(node: Node | undefined, at: { line: number; column: number }): boolean {
-  const loc = node?.loc;
-  if (!loc) return false;
+  if (!node?.loc) return false;
+  const loc = locFromNode(node);
   return loc.start.line === at.line && loc.start.column <= at.column && loc.end.column >= at.column;
 }
 
@@ -879,7 +944,7 @@ export function renameTargetAt(
 ): RenameTarget | { error: string } | null {
   let ast: Node;
   try {
-    ast = parse(source);
+    ast = parseForNavigation(source);
   } catch {
     return { error: "parse error" };
   }
@@ -919,8 +984,9 @@ export function renameTargetFromAst(
   try {
     traverseFn()(ast, {
       Identifier(path) {
-        const loc = path.node.loc;
-        if (!loc) return;
+        if (!path.node.loc) return;
+        // 命中范围只盖名字本身（带类型注解的标识符 loc 含注解，见 locFromNode）
+        const loc = locFromNode(path.node);
         const parent = path.parent as
           | (Node & {
               type: string;
@@ -1546,32 +1612,53 @@ export function findReferences(
   });
 }
 
-export function findIdentifierAtPosition(ast: Node, line: number, column: number): string | null {
+/**
+ * TS 的**非名字位**：有标识符文本、但没有可导航的绑定——接口的成员键
+ * （`interface I { x: number }` 的 `x`）、枚举成员名、具名元组的标签、
+ * `import("…").X` 的限定名。按名字去查，只会撞上同名的无关绑定 ⇒ 导航面
+ * 在这些位上应当答「没有定义」。
+ */
+function isTsNonNameIdentifier(path: NodePath): boolean {
+  const parent = path.parent as (Node & { computed?: boolean }) | null;
+  if (parent === null) return false;
+  const key = path.key;
+  return (
+    ((parent.type === "TSPropertySignature" || parent.type === "TSMethodSignature") &&
+      key === "key" &&
+      parent.computed !== true) ||
+    (parent.type === "TSEnumMember" && key === "id") ||
+    (parent.type === "TSNamedTupleMember" && key === "label") ||
+    (parent.type === "TSImportType" && key === "qualifier")
+  );
+}
+
+/**
+ * `nonName`（出参，可选）：命中的标识符是否 TS 非名字位
+ * （{@link isTsNonNameIdentifier}）——与名字取自**同一次**遍历。
+ */
+export function findIdentifierAtPosition(
+  ast: Node,
+  line: number,
+  column: number,
+  nonName?: { value: boolean },
+): string | null {
+  // 命中范围取**只盖名字**的那一段（{@link nodeCoversAt}）：保留 TS 节点的树上
+  // 带类型注解的标识符（`c: Cls` 的 `c`）整段 loc 连注解一起算 ⇒ 按整段判，
+  // 光标停在注解里的类型名上会先命中被注解的那个形参。
   let found: string | null = null;
   try {
     traverseFn()(ast, {
       // 私有成员（`#name`）：身份 = `#name`（带 `#`）⇒ 光标落在 `#` 上也算命中
       PrivateName(path) {
-        const loc = path.node.loc;
-        if (!loc) return;
-        if (
-          loc.start.line === line &&
-          loc.start.column <= column &&
-          loc.end.column >= column
-        ) {
+        if (nodeCoversAt(path.node, { line, column })) {
           found = `#${path.node.id.name}`;
           path.stop();
         }
       },
       Identifier(path) {
-        const loc = path.node.loc;
-        if (!loc) return;
-        if (
-          loc.start.line === line &&
-          loc.start.column <= column &&
-          loc.end.column >= column
-        ) {
+        if (nodeCoversAt(path.node, { line, column })) {
           found = path.node.name;
+          if (nonName) nonName.value = isTsNonNameIdentifier(path);
           path.stop();
         }
       },
@@ -1603,6 +1690,9 @@ export const SymbolKind = {
   Method: 6,
   Property: 7,
   Constant: 14,
+  Enum: 10,
+  Interface: 11,
+  EnumMember: 22,
 } as const;
 
 function rangeOfLoc(loc: SourceLocation) {
@@ -1727,7 +1817,8 @@ export function documentSymbols(ast: Node, source?: string): DocumentSymbolItem[
     | ArrowFunctionExpression
     | ClassMethod
     | ObjectMethod
-    | TSDeclareMethod;
+    | TSDeclareMethod
+    | TSDeclareFunction;
   const pushFn = (
     fnNode: FnLike,
     idNode: Identifier | null | undefined,
@@ -1770,12 +1861,114 @@ export function documentSymbols(ast: Node, source?: string): DocumentSymbolItem[
       }];
     });
 
+  /** 字面量名 / 标识符名的名字文本（计算键 ⇒ `undefined`）。 */
+  const writtenName = (id: Node | null | undefined): string | undefined => {
+    if (!id) return undefined;
+    if (id.type === "Identifier") return id.name;
+    if (id.type === "StringLiteral" || id.type === "NumericLiteral") return String(id.value);
+    return undefined;
+  };
+
+  /**
+   * TS 声明（保留 TS 节点的树上才有）→ DocumentSymbol：枚举 / 接口 / 类型别名。
+   * 剥除树上 `export enum` 被 parser 折成没有 `loc` 的 `export var`（零宽范围、
+   * 种类错），接口 / 类型别名整条消失 ⇒ 大纲与 `workspace/symbol` 都查不到。
+   * 枚举成员、接口的属性 / 方法签名作为 children；`range` 覆盖声明本身
+   * （不含 `export`），`selectionRange` 落在声明的名字上。
+   *
+   * @returns 是否已处理（调用方据此跳过值面分支）。
+   */
+  const pushTsDeclaration = (decl: Node, exported: boolean): boolean => {
+    if (decl.type === "TSDeclareFunction") {
+      // 重载签名与实现声明同名 ⇒ 只发实现那条（实现缺席时发第一条签名）；
+      // 重载签名在剥除树上不存在 ⇒ 这一条只影响保留 TS 节点的树。
+      const fnName = (decl as { id?: Identifier | null }).id?.name;
+      if (!fnName || !overloadOnlyNames.has(fnName)) return false;
+      overloadOnlyNames.delete(fnName);
+      pushFn(decl as TSDeclareFunction, decl.id as Identifier, exported);
+      return true;
+    }
+    const kind =
+      decl.type === "TSEnumDeclaration"
+        ? SymbolKind.Enum
+        : decl.type === "TSInterfaceDeclaration"
+          ? SymbolKind.Interface
+          : decl.type === "TSTypeAliasDeclaration"
+            ? // 类型别名没有专属种类：与接口同归 Interface（tsserver 同口径）
+              SymbolKind.Interface
+            : undefined;
+    if (kind === undefined) return false;
+    const id = (decl as { id?: Identifier | null }).id;
+    if (!id) return false;
+    const name = id.name;
+    const tag = exported || isSpecExported(name) ? "export " : "";
+    // 枚举成员挂在 `body.members`（TSEnumBody），接口成员签名挂在 `body.body`
+    const members = ((decl as { body?: { members?: Node[] } | null }).body?.members ?? []) as Node[];
+    const signatures = (decl as { body?: { body?: Node[] } | null }).body?.body ?? [];
+    const children: DocumentSymbolItem[] =
+      decl.type === "TSEnumDeclaration"
+        ? members.flatMap((m) => {
+            const memberId = (m as { id?: Node | null }).id;
+            const memberName = writtenName(memberId);
+            return memberId && memberName
+              ? [{
+                  name: memberName,
+                  kind: SymbolKind.EnumMember,
+                  range: rangeOfNode(m),
+                  selectionRange: rangeOfNode(memberId),
+                }]
+              : [];
+          })
+        : signatures.flatMap((m) => {
+            if (m.type !== "TSPropertySignature" && m.type !== "TSMethodSignature") return [];
+            const key = (m as { key?: Node }).key;
+            const memberName = (m as { computed?: boolean }).computed === true ? undefined : writtenName(key);
+            return key && memberName
+              ? [{
+                  name: memberName,
+                  kind: m.type === "TSMethodSignature" ? SymbolKind.Method : SymbolKind.Property,
+                  range: rangeOfNode(m),
+                  selectionRange: rangeOfNode(key),
+                }]
+              : [];
+          });
+    out.push({
+      name,
+      detail:
+        decl.type === "TSEnumDeclaration"
+          ? `${tag}${(decl as { const?: boolean }).const === true ? "const " : ""}enum`
+          : decl.type === "TSInterfaceDeclaration"
+            ? `${tag}interface`
+            : `${tag}type`,
+      kind,
+      range: rangeOfNode(decl),
+      selectionRange: rangeOfNode(id),
+      children: children.length ? children : undefined,
+    });
+    emitSpecExports(name, kind, []);
+    return true;
+  };
+  /**
+   * 重载签名的候选名：顶层**没有同名实现声明**的 `function f(…);` 签名
+   * （实现缺席的声明只在 `declare` / `.d.ts` 形态下合法）。
+   */
+  const overloadOnlyNames = new Set<string>();
+  const implementedFnNames = new Set<string>();
+  for (const stmt of body) {
+    const { declaration: decl } = unwrapExport(stmt);
+    if (!decl) continue;
+    if (decl.type === "FunctionDeclaration" && decl.id) implementedFnNames.add(decl.id.name);
+    else if (decl.type === "TSDeclareFunction" && decl.id) overloadOnlyNames.add(decl.id.name);
+  }
+  for (const fnName of implementedFnNames) overloadOnlyNames.delete(fnName);
+
   /**
    * `export default …`：默认导出必须在大纲里出现。
    * 匿名 `export default function () {}` / `export default <arrow>` 也要出项
    * （名字取 `default`；有名时取函数名）。
    */
   const pushDefaultExport = (decl: Node): void => {
+    if (pushTsDeclaration(decl, true)) return;
     if (decl.type === "FunctionDeclaration") {
       pushFn(decl, decl.id, true, "default");
       return;
@@ -1844,6 +2037,7 @@ export function documentSymbols(ast: Node, source?: string): DocumentSymbolItem[
       continue;
     }
     const { declaration: decl, exported } = unwrapExport(stmt);
+    if (pushTsDeclaration(decl, exported)) continue;
 
     if (decl.type === "FunctionDeclaration") {
       pushFn(decl, decl.id, exported || isSpecExported(decl.id?.name ?? ""));
@@ -2186,11 +2380,21 @@ function findEdgeAt(
   return null;
 }
 
-/** 相对说明符 → 绝对文件路径（扩展名规则与 service 一致） */
+/**
+ * 相对说明符 → 绝对文件路径。
+ *
+ * TS 源里的 NodeNext 说明符（`import … from "./lib.js"` 指的是 `lib.ts` 源）先按
+ * core 的改写表 `nodeNextSpecRewrites` 回到源后缀再探盘——与 service 的模块
+ * 加载 / 类型注解解析、core 的侧车基址是**同一张表**（同一说明符在 CLI 与
+ * LSP 各面必须命中同一个文件）。改写文件不存在时回落既有候选表（原样 /
+ * 补扩展名 / 目录索引），不改任何旧行为；无扩展名说明符走原有候选表不变。
+ */
 export function resolveRelativeModule(spec: string, fromFile: string): string | undefined {
   if (!spec.startsWith(".") && !spec.startsWith("/")) return undefined;
-  const base = resolve(dirname(fromFile), spec);
+  const dir = dirname(fromFile);
+  const base = resolve(dir, spec);
   for (const cand of [
+    ...nodeNextSpecRewrites(spec, fromFile).map((s) => resolve(dir, s)),
     base,
     `${base}.js`,
     `${base}.cjs`,
@@ -2247,15 +2451,50 @@ export function readSourceWith(
 }
 
 /**
+ * TS 类型声明的导出定义种类。槽表（`exportSlotInfos`）只收值面导出，
+ * `export interface I` / `export type T`（以及它们的默认导出形态）在这里直接
+ * 按声明节点认；`export enum E` 槽表有登记，但种类要按枚举报，不能落成变量。
+ */
+const TS_EXPORT_DECL_KINDS: Readonly<Record<string, "interface" | "type" | "enum">> = {
+  TSInterfaceDeclaration: "interface",
+  TSTypeAliasDeclaration: "type",
+  TSEnumDeclaration: "enum",
+};
+
+/** 导出定义的种类：{@link SymbolInfo} 的定义种类加 TS 声明种类。 */
+export type ExportDefinitionKind = SymbolInfo["kind"] | "interface" | "type" | "enum";
+
+/**
+ * 在模块体里找**以 `exportName` 对外导出的 TS 声明**（声明节点 + 种类）。
+ * `export default interface D {}` 的导出名是 `default`、声明名是 `D`。
+ */
+function tsExportDeclaration(
+  ast: Node,
+  exportName: string,
+): { node: Node; kind: "interface" | "type" | "enum" } | null {
+  for (const stmt of programBody(ast)) {
+    const decl = (stmt as { declaration?: Node | null }).declaration ?? null;
+    if (!decl) continue;
+    const kind = TS_EXPORT_DECL_KINDS[decl.type];
+    if (!kind) continue;
+    const id = (decl as { id?: Node | null }).id;
+    if (!id || typeof (id as { name?: unknown }).name !== "string") continue;
+    const name = (id as { name: string }).name;
+    const isDefaultExport = stmt.type === "ExportDefaultDeclaration";
+    if (isDefaultExport ? exportName !== "default" : exportName !== name) continue;
+    return { node: id, kind };
+  }
+  return null;
+}
+
+/**
  * 在目标文件里找具名/default 导出的定义位置。
  *
  * `export { a } from "./m"`（re-export）**不是**本地 export list：它把本模块的
  * 导出名接到目标模块的导出名上 ⇒ 查定义必须跟到目标模块（fromFile 用于解析
  * 相对说明符；缺省时无法解析相对路径 ⇒ re-export 只能跳过）。
  *
- * ⚠ **本地名 / 导出名是两个身份**（Bug 1066）：`export { hidden as visible }`
- * 里 `hidden`（本地绑定）与 `visible`（对外的导出名）必须分开 ⇒ 别名导出
- * 额外返回 `exportName`（导出名）与 `exportLoc`（导出说明符的**导出侧**）。
+ * TS 声明种类：`interface` / `type` / `enum`（接口、类型别名、枚举的导出）。
  */
 export function findExportDefinition(
   targetSource: string,
@@ -2264,7 +2503,7 @@ export function findExportDefinition(
   sourceProvider?: SourceProvider,
 ): {
   name: string;
-  kind: SymbolInfo["kind"];
+  kind: ExportDefinitionKind;
   loc: SourceLocation;
   exportName?: string;
   exportLoc?: SourceLocation;
@@ -2273,9 +2512,15 @@ export function findExportDefinition(
 } | null {
   let ast: Node;
   try {
-    ast = parse(targetSource);
+    ast = parseForNavigation(targetSource);
   } catch {
     return null;
+  }
+  // TS 类型声明先于槽表：`export enum E` 槽表里有登记但只是值面的一条，
+  // `export interface I` / `export type T` 槽表里根本没有。
+  const tsDecl = tsExportDeclaration(ast, exportName);
+  if (tsDecl) {
+    return { name: (tsDecl.node as { name: string }).name, kind: tsDecl.kind, loc: locFromNode(tsDecl.node) };
   }
   const index = buildSemanticIndex(ast as unknown as File);
   const info = index.exportSlotInfos.get(exportName);
@@ -2305,12 +2550,17 @@ export function findExportDefinition(
   if (!sym) return null;
   const decl = index.declarations.get(sym.id);
   if (!decl) return null;
-  const kind: SymbolInfo["kind"] =
+  const kind: ExportDefinitionKind =
     sym.kind === "function"
       ? "function"
       : sym.kind === "class" || sym.kind === "classExpr"
         ? "class"
-        : "variable";
+        : sym.kind === "interface" || sym.kind === "typeAlias" || sym.kind === "enum"
+          ? // `export { I as J }` 这类经 export list 对外的类型声明
+            sym.kind === "typeAlias"
+            ? "type"
+            : sym.kind
+          : "variable";
   const base = { name: sym.name, kind, loc: locFromNode(decl) };
   if (info.slot !== info.local && info.exportedNode) {
     return {
@@ -2336,7 +2586,7 @@ export function resolveExportOrigin(
 ): {
   filePath: string;
   name: string;
-  kind: SymbolInfo["kind"];
+  kind: ExportDefinitionKind;
   loc: SourceLocation;
   exportName?: string;
   exportLoc?: SourceLocation;
@@ -2407,7 +2657,7 @@ export function findCrossFileDefinition(
 ): { filePath: string; loc: SourceLocation; name: string } | null {
   let ast: Node;
   try {
-    ast = parse(source);
+    ast = parseForNavigation(source);
   } catch {
     return null;
   }
@@ -2526,7 +2776,7 @@ export function findCrossFileReferences(
     if (src === undefined) continue;
     let ast: Node;
     try {
-      ast = parse(src);
+      ast = parseForNavigation(src);
     } catch {
       continue;
     }
@@ -2624,7 +2874,7 @@ function exportedNamesIn(
   const src = readSourceWith(sourceProvider, definingFile);
   if (src === undefined) return [localName];
   try {
-    const names = exportedNamesOfLocal(parse(src), localName);
+    const names = exportedNamesOfLocal(parseForNavigation(src), localName);
     return names.length > 0 ? names : [localName];
   } catch {
     return [localName];
@@ -2907,7 +3157,7 @@ export function resolveDefinitionLocations(
   } = {},
 ): Array<{ filePath: string; loc: SourceLocation; name: string }> {
   const out: Array<{ filePath: string; loc: SourceLocation; name: string }> = [];
-  const ast = parse(source);
+  const ast = parseForNavigation(source);
   // 方法面（方法键不是绑定 ⇒ 先问方法面；判据与协议面同源）
   if (options.at) {
     const methodTarget = methodTargetAt(ast, options.at.line, options.at.column);
@@ -2989,7 +3239,7 @@ function exportNameDeclarationAt(
 ): { filePath: string; loc: SourceLocation; name: string } | null {
   let ast: Node;
   try {
-    ast = parse(source);
+    ast = parseForNavigation(source);
   } catch {
     return null;
   }
@@ -3092,7 +3342,7 @@ export function resolveReferences(
   } = {},
 ): ReferenceInfo[] {
   const includeDecl = options.includeDeclaration !== false;
-  const ast = parse(source);
+  const ast = parseForNavigation(source);
   // 方法面优先（方法键不是绑定 ⇒ 绑定面查不到）
   if (options.at) {
     const methodTarget = methodTargetAt(ast, options.at.line, options.at.column);
@@ -3265,7 +3515,7 @@ function referencesOfExportedSymbol(
   const defSource = readSourceWith(opts.sourceProvider, declFile) ?? "";
   let defAst: Node | null = null;
   try {
-    defAst = parse(defSource);
+    defAst = parseForNavigation(defSource);
   } catch {
     defAst = null;
   }
@@ -3348,6 +3598,10 @@ export function exportedNamesOfLocal(ast: Node, name: string): string[] {
         const d: Node = stmt.declaration;
         if (d.type === "FunctionDeclaration" && d.id?.name === name) out.push(name);
         if (d.type === "ClassDeclaration" && d.id?.name === name) out.push(name);
+        // TS 类型声明（`export interface I` / `export type T` / `export enum E`）
+        if (TS_EXPORT_DECL_KINDS[d.type] && (d as { id?: Identifier | null }).id?.name === name) {
+          out.push(name);
+        }
         if (d.type === "VariableDeclaration") {
           for (const dec of getDeclarations(d)) {
             const id = getDeclaratorId(dec);
@@ -3371,6 +3625,9 @@ export function exportedNamesOfLocal(ast: Node, name: string): string[] {
       const d: Node = stmt.declaration;
       if (fnOrClassIdName(d) === name) out.push("default");
       if (d?.type === "Identifier" && d.name === name) out.push("default");
+      if (TS_EXPORT_DECL_KINDS[d?.type ?? ""] && (d as { id?: Identifier | null }).id?.name === name) {
+        out.push("default");
+      }
     }
   }
   return out;
@@ -3397,6 +3654,10 @@ function directExportNamesOfLocal(ast: Node, name: string): string[] {
         const d: Node = stmt.declaration;
         if (d.type === "FunctionDeclaration" && d.id?.name === name) push(name);
         if (d.type === "ClassDeclaration" && d.id?.name === name) push(name);
+        // TS 类型声明（`export interface I` / `export type T` / `export enum E`）
+        if (TS_EXPORT_DECL_KINDS[d.type] && (d as { id?: Identifier | null }).id?.name === name) {
+          push(name);
+        }
         if (d.type === "VariableDeclaration") {
           for (const dec of getDeclarations(d)) {
             const id = getDeclaratorId(dec);
@@ -3422,6 +3683,9 @@ function directExportNamesOfLocal(ast: Node, name: string): string[] {
       const d: Node = stmt.declaration;
       if (fnOrClassIdName(d) === name) push("default");
       if (d?.type === "Identifier" && d.name === name) push("default");
+      if (TS_EXPORT_DECL_KINDS[d?.type ?? ""] && (d as { id?: Identifier | null }).id?.name === name) {
+        push("default");
+      }
     }
   }
   return out;

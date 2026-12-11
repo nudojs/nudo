@@ -6,8 +6,14 @@
  * ——Abs 仍是唯一类型表示（AGENT.md:9 / kernel-merge.md）。
  *
  * 阶段 0 范围（ADR §10 决议 5）：仅 ESM / CJS 主路径的导出槽与入口形态；
- * namespace 体内的入口形态、`.ts` 参数属性留阶段 1。经
+ * namespace 体内的入口形态留阶段 1。经
  * `@nudojs/core/internal` 供 `check` / service / LSP 只读。
+ *
+ * TS 与绑定面：入口面 / 导出槽面只认值语义，剥除 AST 与保留 TS 节点的 AST
+ * （`parseSource(…, { keepTs: true })`）逐字一致。绑定面（符号 / 作用域 / 出现位）
+ * 在保留 TS 节点的 AST 上**多出**类型声明的绑定（接口 / 类型别名 / 枚举 / 类型
+ * 形参 / 签名形参，见 {@link SymbolKind}），类型位置与值位置的名字各按可引用
+ * 的种类解析（见 resolveName）；剥除 AST 上这些节点不存在，绑定面逐字不变。
  *
  * 绑定面（{@link SemanticIndex.symbols} / {@link SemanticIndex.scopes} /
  * {@link SemanticIndex.occurrences}）与 Babel traverse 的作用域模型同形（见
@@ -44,12 +50,19 @@ export type EntryId = string;
  * 的名字只在自身内部可见，登记在表达式自己的作用域（`functionExpr` /
  * `classExpr`）。私有成员名是类作用域里的绑定（`private-method` /
  * `private-property`），名字带 `#`。
+ *
+ * TS 声明（只在保留 TS 节点的 AST 上出现，剥除 AST 结构上没有这些声明）：
+ * `interface` / `typeAlias` / `enum` 是**类型声明**——只在类型位置被引用
+ * （{@link NameOccurrence} 的解析按出现位置分类型 / 值两侧，见
+ * TYPE_CAPABLE_KINDS）；`typeParam` 是类型形参 / `infer U` / 映射类型的 `K`
+ * （`<T>` 的 T）：声明在声明体 / 签名自己的作用域里，只在类型位置可见。
  */
 export type SymbolKind =
   | "const" | "let" | "var" | "param" | "catch" | "loop" | "import" | "reexport"
   | "function" | "functionExpr" | "class" | "classExpr"
   | "private-method" | "private-property"
-  | "method" | "value";
+  | "method" | "value"
+  | "interface" | "typeAlias" | "enum" | "typeParam";
 
 export interface SymbolInfo {
   readonly id: SymbolId;
@@ -519,7 +532,7 @@ const SCOPE_TYPES = new Set([
  * 声明仍以裸名到达模块边界）。
  */
 const MODULE_BOUNDARY_TYPES = new Set([
-  ...FUNCTION_TYPES, ...FOR_TYPES, "BlockStatement", "CatchClause",
+  ...FUNCTION_TYPES, ...FOR_TYPES, ...DECLARE_FUNCTION_TYPES, "BlockStatement", "CatchClause",
 ]);
 /** 私有成员声明 → 符号种类（key 是 PrivateName 时才登记）。 */
 const PRIVATE_MEMBER_KINDS = new Map<string, SymbolKind>([
@@ -530,6 +543,60 @@ const PRIVATE_MEMBER_KINDS = new Map<string, SymbolKind>([
 /** 成员键的宿主：非 computed 的键是属性名，不是名字出现位。 */
 const MEMBER_KEY_TYPES = new Set([
   ...MEMBER_KEY_PARENTS, "ClassPrivateProperty", "TSDeclareMethod",
+  "TSPropertySignature", "TSMethodSignature",
+]);
+/** TS 声明节点 → 符号种类（语句列表里的声明登记，见 collectDeclarations）。 */
+const TS_DECLARATION_KINDS = new Map<string, SymbolKind>([
+  ["TSInterfaceDeclaration", "interface"],
+  ["TSTypeAliasDeclaration", "typeAlias"],
+  ["TSEnumDeclaration", "enum"],
+  ["TSDeclareFunction", "function"],
+]);
+/**
+ * 自带作用域的**类型签名**（Babel 8：形参表是 `params`，索引签名是
+ * `parameters`）。签名里的形参名与类型形参只在自己内部可见：`type F =
+ * (x: T) => void` 的 x 是签名自己的名字，不是外层 x 的引用。
+ */
+const TS_SIGNATURE_TYPES = new Set([
+  "TSFunctionType", "TSMethodSignature", "TSCallSignatureDeclaration",
+  "TSConstructSignatureDeclaration", "TSDeclareMethod", "TSIndexSignature",
+]);
+/** 自带类型形参作用域的类型声明：接口 / 类型别名的 `<T>`、映射类型的 `K`。 */
+const TS_TYPE_SCOPE_TYPES = new Set(["TSInterfaceDeclaration", "TSTypeAliasDeclaration", "TSMappedType"]);
+/**
+ * 名字出现位落在**类型位置**的两种来源：
+ * - 挂在这些键下的子树：注解 / 返回类型 / 类型形参表 / 类型实参 / 接口的
+ *   `extends` / 类的 `implements`；
+ * - 类型语法节点（`TS_TYPE_SYNTAX`）的全部子树——它们只会出现在上面这些键下，
+ *   嵌套 deeper 的类型节点按节点种类续接，不必逐个键枚举。
+ */
+const TYPE_ENTRY_KEYS = new Set([
+  "typeAnnotation", "returnType", "typeParameters", "typeArguments", "superTypeArguments",
+  "extends", "implements",
+]);
+const TS_TYPE_SYNTAX = new Set([
+  "TSTypeAnnotation", "TSTypeReference", "TSQualifiedName", "TSUnionType", "TSIntersectionType",
+  "TSMappedType", "TSConditionalType", "TSInferType", "TSIndexedAccessType", "TSArrayType",
+  "TSTupleType", "TSNamedTupleMember", "TSOptionalType", "TSRestType", "TSParenthesizedType",
+  "TSTypeOperator", "TSTypeLiteral", "TSTypePredicate", "TSTypeParameterDeclaration",
+  "TSTypeParameterInstantiation", "TSTypeQuery", "TSInterfaceBody", "TSInterfaceHeritage",
+  "TSClassImplements", "TSExpressionWithTypeArguments", "TSTypeParameter", "TSPropertySignature",
+  ...TS_SIGNATURE_TYPES, ...TS_TYPE_SCOPE_TYPES,
+]);
+/**
+ * 类型语法里**回到值位置**的键：`typeof x` 的 x 是值引用（`TSTypeQuery.exprName`）。
+ * 类型语法节点的其余子键全是类型位置。
+ */
+const TS_VALUE_POSITION_KEYS = new Set(["exprName"]);
+/** 类型声明种类：只能在类型位置被引用（值位置的名字不得解析到它们）。 */
+const TYPE_ONLY_KINDS = new Set<SymbolKind | undefined>(["interface", "typeAlias", "typeParam"]);
+/**
+ * 类型位置可引用的种类：类型声明 + 两侧都可用的种类（类 / 枚举 / 导入）。
+ * 其余值种类（`const` / 函数 / 形参 …）作类型用是 TS 错误；类型位置找不到可引用
+ * 种类时才退回它们（宽松：导航面宁可多认一个引用，不漏）。
+ */
+const TYPE_CAPABLE_KINDS = new Set<SymbolKind | undefined>([
+  "interface", "typeAlias", "typeParam", "enum", "class", "classExpr", "import",
 ]);
 const IMPORT_SPECIFIER_TYPES = new Set([
   "ImportSpecifier", "ImportDefaultSpecifier", "ImportNamespaceSpecifier",
@@ -638,6 +705,11 @@ function bindingNamesOf(raw: unknown, out: BindingName[], form: BindingForm = "p
     bindingNamesOf(raw.left, out, form);
     return;
   }
+  // TS 参数属性（`constructor(private x: T)`）：绑定是里面的形参
+  if (raw.type === "TSParameterProperty") {
+    bindingNamesOf(raw.parameter, out, form);
+    return;
+  }
   if (raw.type === "ObjectPattern" && Array.isArray(raw.properties)) {
     for (const p of raw.properties) {
       if (!isNode(p)) continue;
@@ -675,6 +747,9 @@ function isNameOccurrence(
     return parent.computed === true ||
       (parentType === "ObjectProperty" && parent.shorthand === true && parent.value === self);
   }
+  // TS：枚举成员名 / `import("…").X` 的限定名是声明名 / 外部名，不是本地名字出现位
+  if (parentKey === "id" && parentType === "TSEnumMember") return false;
+  if (parentKey === "qualifier" && parentType === "TSImportType") return false;
   if (parentType === "ExportSpecifier" || IMPORT_SPECIFIER_TYPES.has(parentType)) {
     return parentKey === "local";
   }
@@ -688,9 +763,18 @@ function isNameOccurrence(
  * - 块语句只在**不**直接挂在函数 / catch 下时才开：函数体、catch 体的声明属于
  *   函数 / catch 自己的作用域；
  * - 解构模式只在直接作形参 / catch 形参时才开。
+ *
+ * 保留 TS 节点的 AST 另有三类作用域（类型名只在类型位置可见，但同样是按作用域
+ * 链解析的绑定）：接口 / 类型别名 / 映射类型（`TS_TYPE_SCOPE_TYPES`）、类型签名
+ * （`TS_SIGNATURE_TYPES`：函数类型与各种签名的形参）、`declare function` /
+ * 重载签名（`DECLARE_FUNCTION_TYPES`）。对入口面透明（不在
+ * MODULE_BOUNDARY_TYPES 里，见 childFrame）。
  */
 function opensScope(type: string, parentType: string): boolean {
-  if (SCOPE_TYPES.has(type)) return true;
+  if (
+    SCOPE_TYPES.has(type) || TS_SIGNATURE_TYPES.has(type) || TS_TYPE_SCOPE_TYPES.has(type) ||
+    DECLARE_FUNCTION_TYPES.has(type)
+  ) return true;
   if (type === "BlockStatement") {
     return !FUNCTION_TYPES.has(parentType) && parentType !== "CatchClause";
   }
@@ -704,7 +788,10 @@ function opensScope(type: string, parentType: string): boolean {
  * 判别式。
  */
 function usesParentScope(parentType: string, parentKey: string): boolean {
-  if ((parentType === "FunctionDeclaration" || parentType === "ClassDeclaration") && parentKey === "id") {
+  if (
+    (parentType === "FunctionDeclaration" || parentType === "ClassDeclaration" ||
+      parentType === "TSDeclareFunction") && parentKey === "id"
+  ) {
     return true;
   }
   if (METHOD_TYPES.has(parentType)) return parentKey === "key" || parentKey === "decorators";
@@ -1327,6 +1414,24 @@ function buildIndex(file: File): SemanticIndex {
   }
 
   /**
+   * 类型形参表（`TSTypeParameterDeclaration` 的 `params`，或单个 `TSTypeParameter`
+   * 数组）里的每个名字登记进 `frame`。在**进入**声明 / 签名节点时一次登记全部
+   * 形参：约束可以引用排在后面的形参（`<T extends U, U>`），而形参表在子节点序
+   * 里排在形参之后。
+   */
+  function declareTypeParams(typeParameters: unknown, frame: Frame): void {
+    const list = isNode(typeParameters) && Array.isArray(typeParameters.params)
+      ? typeParameters.params
+      : typeParameters;
+    if (!Array.isArray(list)) return;
+    for (const p of list) {
+      if (!isNode(p) || p.type !== "TSTypeParameter" || !isNode(p.name)) continue;
+      const nm = nameOf(p.name);
+      if (nm) declare(frame, nm, p.name, "typeParam");
+    }
+  }
+
+  /**
    * 私有成员名登记为**类作用域**的绑定（`#x`，带 `#`）：在类节点处一次登记
    * 全部成员，类体内的用点可以先于成员出现。
    */
@@ -1352,14 +1457,28 @@ function buildIndex(file: File): SemanticIndex {
     return id;
   }
 
-  function resolveName(frame: Frame, name: string): SymbolId | undefined {
-    let cur: Frame | undefined = frame;
-    while (cur) {
-      const hit = cur.bindings.get(name);
-      if (hit) return hit;
-      cur = cur.parent;
+  /**
+   * 作用域链上的名字解析。`typePosition` = 出现位在类型位置：按作用域链找第一个
+   * **可按类型引用**的声明（接口 / 类型别名 / 类型形参 / 类 / 枚举 / 导入），
+   * 中间层上只能当值用的同名绑定不算；值位置则跳过只能当类型用的声明（接口 /
+   * 类型别名 / 类型形参）。整条链上没有合适种类时退回普通解析（首个绑定）。
+   * 剥除 AST 上没有类型声明种类 ⇒ 两种位置都是逐字相同的首个绑定。
+   */
+  function resolveName(frame: Frame, name: string, typePosition = false): SymbolId | undefined {
+    let plain: SymbolId | undefined;
+    for (let cur: Frame | undefined = frame; cur; cur = cur.parent) {
+      const first = cur.bindings.get(name);
+      if (first === undefined) continue;
+      if (plain === undefined) plain = first;
+      const ids = scopeBindings.get(cur.uid)?.get(name);
+      if (ids === undefined) return first;
+      const capable = ids.find((id) => {
+        const kind = symbols.get(id)?.kind;
+        return typePosition ? TYPE_CAPABLE_KINDS.has(kind) : !TYPE_ONLY_KINDS.has(kind);
+      });
+      if (capable !== undefined) return capable;
     }
-    return undefined;
+    return plain;
   }
 
   function localOrSynthetic(frame: Frame, node: AnyNode, slotName: string): SymbolId {
@@ -1464,6 +1583,18 @@ function buildIndex(file: File): SemanticIndex {
           const nm = nameOf(d.id);
           if (nm) declare(frame, nm, d.id, d.type === "FunctionDeclaration" ? "function" : "class");
         }
+        // `export default interface X {}`（接口可以默认导出）
+        const tsKind = TS_DECLARATION_KINDS.get(d.type ?? "");
+        if (tsKind !== undefined && isNode(d.id)) {
+          const nm = nameOf(d.id);
+          if (nm) declare(frame, nm, d.id, tsKind);
+        }
+      } else if (isNode(n) && TS_DECLARATION_KINDS.has(n.type ?? "") && isNode(n.id)) {
+        // TS 声明（接口 / 类型别名 / 枚举 / `declare function`）与值声明同一张绑定表：
+        // 重载签名与实现各自是一个符号、同名同作用域（一个「家族」），引用按家族归集
+        const nm = nameOf(n.id);
+        const tsKind = TS_DECLARATION_KINDS.get(n.type ?? "") as SymbolKind;
+        if (nm) declare(frame, nm, n.id, tsKind);
       }
     }
   }
@@ -1759,10 +1890,12 @@ function buildIndex(file: File): SemanticIndex {
    * `ctx` 是出现位上下文（见 {@link NameOccurrence.parentType} /
    * {@link NameOccurrence.privateName}）。
    */
-  function recordOccurrence(node: AnyNode, name: string, frame: Frame, ctx: OccurrenceContext): void {
+  function recordOccurrence(
+    node: AnyNode, name: string, frame: Frame, ctx: OccurrenceContext, inType = false,
+  ): void {
     const declaredId = declaredIds.get(node);
     if (declaredId !== undefined) stampDeclared(node);
-    const id = declaredId ?? resolveName(frame, name);
+    const id = declaredId ?? resolveName(frame, name, inType);
     const parent = ctx.parent;
     const shorthand = parent?.type === "ObjectProperty" && parent.shorthand === true && parent.value === node;
     occurrences.push({
@@ -1791,6 +1924,7 @@ function buildIndex(file: File): SemanticIndex {
 
   function visit(
     node: AnyNode, frame: Frame, parentType: string, parentKey: string, parentNode?: AnyNode,
+    inType = false,
   ): void {
     const type = node.type ?? "";
     const start = startOf(node);
@@ -1842,11 +1976,16 @@ function buildIndex(file: File): SemanticIndex {
             declare(frame, nm, node.id, "function");
           }
         }
+        declareTypeParams(node.typeParameters, nextFrame);
         declareParams(node.params, nextFrame);
         const body = isNode(node.body) ? node.body : undefined;
         if (body?.type === "BlockStatement" && Array.isArray(body.body)) {
           collectDeclarations(body.body, nextFrame);
         }
+      } else if (DECLARE_FUNCTION_TYPES.has(type)) {
+        // `declare function f(…)` / 重载签名：形参只在这条签名里可见
+        declareTypeParams(node.typeParameters, nextFrame);
+        declareParams(node.params, nextFrame);
       } else if (CLASS_TYPES.has(type)) {
         if (type === "ClassExpression") {
           if (isNode(node.id)) {
@@ -1859,7 +1998,23 @@ function buildIndex(file: File): SemanticIndex {
             declare(frame, nm, node.id, "class");
           }
         }
+        declareTypeParams(node.typeParameters, nextFrame);
         declarePrivateMembers(node, nextFrame);
+      } else if (TS_SIGNATURE_TYPES.has(type)) {
+        // 类型签名（函数类型 / 接口成员 / 调用 / 构造 / 索引签名）：形参名与类型
+        // 形参是签名自己的名字（Babel 8：形参表 `params`，索引签名 `parameters`）
+        declareTypeParams(node.typeParameters, nextFrame);
+        declareParams(Array.isArray(node.params) ? node.params : node.parameters, nextFrame);
+      } else if (TS_TYPE_SCOPE_TYPES.has(type)) {
+        if (type === "TSMappedType") {
+          // `[K in keyof T]`：K 只在这个映射类型里可见
+          if (isNode(node.key)) {
+            const nm = nameOf(node.key);
+            if (nm) declare(nextFrame, nm, node.key, "typeParam");
+          }
+        } else {
+          declareTypeParams(node.typeParameters, nextFrame);
+        }
       } else if (type === "CatchClause") {
         declareParams([node.param], nextFrame, "catch");
         // catch 体不是独立作用域：体里的声明属于 catch 自己的作用域
@@ -1935,17 +2090,20 @@ function buildIndex(file: File): SemanticIndex {
     // ⇒ 声明位被访问之前先给形参编号。
     if (type === "ClassPrivateMethod") stampParams(node.params);
 
+    if (type === "TSInferType") {
+      // `infer U`：U 登记在所在类型声明的作用域里（条件类型自己不开作用域）
+      declareTypeParams(isNode(node.typeParameter) ? [node.typeParameter] : undefined, frame);
+    }
+
     if (type === "Identifier") {
       const nm = nameOf(node);
       if (nm && isNameOccurrence(node, parentNode, parentType, parentKey)) {
         recordOccurrence(node, nm, frame, {
           parentType, parentKey, ...(parentNode ? { parent: parentNode } : {}),
-        });
+        }, inType);
       }
-      // 早退路径（Identifier 无子节点）同样还原入口面定位
-      topStmt = outerStmt;
-      namespaceDepth = outerDepth;
-      return;
+      // 保留 TS 节点的 AST 上标识符带类型注解子树（`x: T` 的 T 是名字出现位）
+      // ⇒ 不早退，落到下方统一的子节点遍历；`topStmt` / `namespaceDepth` 在尾部还原
     }
 
     if (type === "PrivateName") {
@@ -2225,7 +2383,14 @@ function buildIndex(file: File): SemanticIndex {
     }
 
     for (const child of childrenOf(node)) {
-      visit(child.node, usesParentScope(type, child.key) ? frame : nextFrame, type, child.key, node);
+      // 类型位置：注解 / 返回类型 / 形参表 / 类型实参 / extends / implements 之下，
+      // 或类型语法节点之内（`typeof x` 的 x 除外，是值引用）
+      const childInType = TYPE_ENTRY_KEYS.has(child.key) ||
+        (inType && TS_TYPE_SYNTAX.has(type) && !TS_VALUE_POSITION_KEYS.has(child.key));
+      visit(
+        child.node, usesParentScope(type, child.key) ? frame : nextFrame, type, child.key, node,
+        childInType,
+      );
     }
     topStmt = outerStmt;
     namespaceDepth = outerDepth;

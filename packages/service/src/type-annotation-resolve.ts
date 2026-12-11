@@ -13,8 +13,7 @@
  */
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
-import { importedTypesForSource, type ImportedTypeTables } from "@nudojs/core/internal";
-import { nodeNextSpecRewrites } from "./module-specifier-rewrites.ts";
+import { importedTypesForSource, nodeNextSpecRewrites, type ImportedTypeTables } from "@nudojs/core/internal";
 
 const TYPE_EXTS = [".ts", ".tsx", ".d.ts", ".mts", ".cts"];
 const INDEX_NAMES = ["index.d.ts", "index.ts", "index.tsx"];
@@ -121,7 +120,7 @@ export function importedTypeTablesFor(source: string, filePath: string): Importe
 
 function fileWithExts(raw: string, fromFile?: string): string | undefined {
   // `import type { T } from "./types.js"` 是 NodeNext / bundler 的常见写法；
-  // 与运行时加载共用同一份改写表（`module-specifier-rewrites.ts`），否则同一
+  // 与运行时加载共用同一份改写表（core `contract/module-specifier.ts`），否则同一
   // specifier 可能在求值面与注解面解析到不同文件。
   const candidates = [raw, ...(fromFile ? nodeNextSpecRewrites(raw, fromFile) : [])];
   for (const ext of TYPE_EXTS) candidates.push(`${raw}${ext}`);

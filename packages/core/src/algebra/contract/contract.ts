@@ -35,9 +35,12 @@ import { parseSource } from "../parse-source.ts";
 import { hashSource } from "../key/hash-source.ts";
 import { identBoundaryRegex } from "../format/code-text.ts";
 import { contractKeyTextOf } from "../format/codegen-escape.ts";
-import { isNodeModulesPath, resolveDepPath, sidecarPathOf } from "./sidecar-path.ts";
+import { WELL_KNOWN_SYMBOLS, memberKeyNameOf } from "../scan/member-keys.ts";
+import { buildSemanticIndex } from "../scan/semantic-index.ts";
+import { isNodeModulesPath, resolveDepPath, resolveSidecarBase, sidecarPathOf } from "./sidecar-path.ts";
 // 诊断 side-channel 共享原语（与 refine 通道同一实现，leaf 无环）
 import { createScopedDiagChannel } from "../diagnostics/diag-channel.ts";
+import { AsyncLocalStorage } from "node:async_hooks";
 import {
   createScopedSlot,
   registerCollectorScopeParticipant,
@@ -326,6 +329,41 @@ function noteSidecarLoadFailure(sidecarPath: string, reason: string): boolean {
   if (sidecarLoadFailures.has(key)) return false;
   sidecarLoadFailures.set(key, reason);
   return true;
+}
+
+/**
+ * 侧车基址解析的**按轮**记忆化：同一次分析里 (loader, 文件, 源码) 的基址只
+ * 探测一次。侧车绑定是**逐函数**问的（每个导出函数各问一次「你有这个名字吗」），
+ * 而基址与函数无关——不记忆则 `.js` 文件每个函数都重付一遍 TS 候选探测，
+ * loader 调用数随函数数线性放大（指纹 BFS 提出逐函数循环的同一约束）。
+ * 轮内文件不变 ⇒ 同一轮的探测结果恒等；作用域外（一次性脚本 / 直接 API
+ * 调用）没有失效时机 ⇒ 不记忆。
+ */
+const sidecarBaseMemo = new AsyncLocalStorage<
+  WeakMap<
+    (spec: string, fromFile: string) => string | undefined,
+    Map<string, { src: string; base: string }>
+  >
+>();
+registerCollectorScopeParticipant((body) => sidecarBaseMemo.run(new WeakMap(), body));
+
+function sidecarBaseOf(
+  fromFile: string,
+  source: string,
+  loadModule: (spec: string, fromFile: string) => string | undefined,
+): string {
+  const byLoader = sidecarBaseMemo.getStore();
+  if (!byLoader) return resolveSidecarBase(fromFile, source, loadModule);
+  let byFile = byLoader.get(loadModule);
+  if (!byFile) {
+    byFile = new Map();
+    byLoader.set(loadModule, byFile);
+  }
+  const hit = byFile.get(fromFile);
+  if (hit && hit.src === source) return hit.base;
+  const base = resolveSidecarBase(fromFile, source, loadModule);
+  byFile.set(fromFile, { src: source, base });
+  return base;
 }
 
 /**
@@ -625,9 +663,13 @@ function loadSidecarBinding(
 ): SidecarBinding {
   const { loadModule, fromFile, autoBind, projectDir } = opts;
   if (!loadModule || !fromFile) return { ok: false };
-  const sidecarPath = sidecarPathOf(fromFile);
-  if (!sidecarAutoBindAllowed(sidecarPath, autoBind, projectDir)) return { ok: false };
   if (!localNamedExports(source).has(fnName)) return { ok: false };
+  // 侧车按**宿主 loader 真正命中的文件**派生，不按说明符拼出的路径：TS 工程里
+  // `import { f } from "./lib.js"` 的依赖路径是 `lib.js`（盘上没有），宿主改写回
+  // `lib.ts` 才命中 ⇒ 侧车在 `lib.nudo.ts`，按虚拟路径派生只会去找 `lib.nudo.js`
+  // （永远 miss，契约静默失效）。同源判据见 resolveSidecarBase。
+  const sidecarPath = sidecarPathOf(sidecarBaseOf(fromFile, source, loadModule));
+  if (!sidecarAutoBindAllowed(sidecarPath, autoBind, projectDir)) return { ok: false };
   const spec = `./${sidecarPath.slice(sidecarPath.lastIndexOf("/") + 1)}`;
   // 读失败（EACCES/EMFILE/…）≠「无侧车」：前者必须报 nudo:contract-load，
   // 否则约束静默回落 any；后者（undefined）是 auto-bind 的常态，保持静默。

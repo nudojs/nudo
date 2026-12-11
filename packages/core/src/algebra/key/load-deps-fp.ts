@@ -16,7 +16,7 @@ import {
 import { hashSource } from "./hash-source.ts";
 import { stableAnalyzeKeySource } from "./stable-source-key.ts";
 import { parseSource } from "../parse-source.ts";
-import { normPath, resolveDepPath, sidecarPathOf, stablePathKey, stablePathKeyGraph } from "../contract/sidecar-path.ts";
+import { normPath, resolveDepPath, resolveSidecarBase, sidecarPathOf, stablePathKey, stablePathKeyGraph } from "../contract/sidecar-path.ts";
 
 // 单一定义在 sidecar-path.ts（leaf）；此处 re-export 维持公共导出面稳定
 export { normPath, resolveDepPath, stablePathKey, stablePathKeyGraph };
@@ -405,9 +405,7 @@ export function loadModuleDepsFingerprint(
   /** gating 会询问的根侧车（顺序 = 吸收顺序；去重） */
   const gatedSidecars: string[] = [];
   const gatedSidecarSet = new Set<string>();
-  const queue: Array<{ spec: string; from: string }> = extractAllLoadSpecs(source, fromFile).map(
-    (spec) => ({ spec, from: fromFile }),
-  );
+  const queue: Array<{ spec: string; from: string }> = [];
   let n = 0;
   let truncated = false;
   let readError = false;
@@ -430,6 +428,14 @@ export function loadModuleDepsFingerprint(
   };
   /** ambient 绑定资格（缺省 = 允许） */
   const ambientAllowed = opts?.ambientAllowed;
+  /**
+   * 根自身也可能是说明符拼出的虚拟路径（跨文件被调方当 generalize 入口时，
+   * `fromFile` 是 `lib.js`，源码在手）⇒ 与队列节点同一判据：与源码同源的 TS
+   * 候选是真实文件，后续跳、侧车闭包都从它出发，否则被调方旁边的
+   * `lib.nudo.ts` 不进指纹、`lib.ts` 里的 `./util.js` 按 JS 语义落到并存的
+   * `util.js`（求值面读的是 `util.ts`）。
+   */
+  for (const spec of extractAllLoadSpecs(source, rootFile)) queue.push({ spec, from: rootFile });
 
   const finish = (): LoadDepsFingerprint => {
     parts.sort();
@@ -500,14 +506,20 @@ export function loadModuleDepsFingerprint(
       seen.add(path);
       n++;
       const src = ambientLoad(cur.spec, cur.from).src;
+      // 同主 BFS 的 real：TS 侧车里 `./util.nudo.js` 形态的兄弟侧车可能由宿主
+      // 改写回 `util.nudo.ts` 才命中。探测走 ambientLoad 的同一 loader。
+      const real = src === undefined
+        ? path
+        : resolveSidecarBase(path, src, (s, f) =>
+          tryLoadDeps(opts?.ambientLoadModule ?? loadModule, s, f).src);
       const stableSrc = src === undefined ? undefined : stableContent(src);
-      parts.push(`sidecar:${path}=${stableSrc === undefined ? "miss" : hashSource(stableSrc)}`);
-      paths.push(path);
-      contents.push({ path, content: stableSrc ?? null });
+      parts.push(`sidecar:${real}=${stableSrc === undefined ? "miss" : hashSource(stableSrc)}`);
+      paths.push(real);
+      contents.push({ path: real, content: stableSrc ?? null });
       if (src === undefined) continue;
       for (const next of sidecarSpecsOf(src)) {
-        const nextPath = resolveDepPath(path, next);
-        if (!seen.has(nextPath)) sidecarQueue.push({ spec: next, from: path });
+        const nextPath = resolveDepPath(real, next);
+        if (!seen.has(nextPath)) sidecarQueue.push({ spec: next, from: real });
       }
     }
   };
@@ -523,19 +535,28 @@ export function loadModuleDepsFingerprint(
     seen.add(path);
     n++;
     const src = load(cur.spec, cur.from).src;
+    // 依赖的真实文件（TS 工程的 `./lib.js` 由宿主改写回 `lib.ts` 才命中，说明符
+    // 拼出的 path 是虚拟路径）：后续跳、侧车闭包与逐出索引都按它——与
+    // contract.ts 的侧车基址同一判据，否则被调方旁边的 `lib.nudo.ts` 不进指纹，
+    // 编辑后整文件 memo 陈旧命中。后续跳同理从真实文件出发：求值面读的是 TS
+    // 语义链（`lib.ts` 里的 `./util.js` 落到 `util.ts`），按虚拟路径走第二跳会
+    // 捡到原地发射时并存的 `util.js`，改 `util.ts` 不逐出。同源探测用同一 loader；
+    // 候选读失败不升级成 readError（依赖源码已在手，读不出的候选不可能是它，
+    // 分析面也不看它）。
+    const real = src === undefined ? path : resolveSidecarBase(path, src, probe);
     const stableSrc = src === undefined ? undefined : stableContent(src);
-    parts.push(`${path}=${stableSrc === undefined ? "miss" : hashSource(stableSrc)}`);
-    paths.push(path);
-    contents.push({ path, content: stableSrc ?? null });
+    parts.push(`${real}=${stableSrc === undefined ? "miss" : hashSource(stableSrc)}`);
+    paths.push(real);
+    contents.push({ path: real, content: stableSrc ?? null });
     if (src === undefined) continue;
-    for (const next of extractAllLoadSpecs(src, path)) {
-      const nextPath = resolveDepPath(path, next);
-      if (!seen.has(nextPath)) queue.push({ spec: next, from: path });
+    for (const next of extractAllLoadSpecs(src, real)) {
+      const nextPath = resolveDepPath(real, next);
+      if (!seen.has(nextPath)) queue.push({ spec: next, from: real });
     }
     // 依赖文件的 ambient 侧车也进指纹与逐出索引（跨文件被调会绑定它）
-    absorbSidecarClosure(path);
+    absorbSidecarClosure(real);
   }
   // fromFile 自身的侧车闭包（侧车被显式 import 时主 BFS 已覆盖，seen 命中跳过）
-  absorbSidecarClosure(fromFile);
+  absorbSidecarClosure(rootFile);
   return finish();
 }
