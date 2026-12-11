@@ -37,6 +37,7 @@
 | `gate-major.mjs` | major 版本发布门禁（保存基线 / 校验基线 / for-publish） | `.github/workflows/release.yml`、`ci:version`、`ci:publish` |
 | `gen-api-docs.mjs` | API docs 骨架生成（标记块注入，不覆盖手写正文） | `docs:gen` |
 | `gen-llms.mjs` | 构建后 llms.txt 生态（路由旁挂 `.md` + `llms-full.txt`） | `packages/website/package.json` 的 `postbuild` |
+| `gen-lib-global-types.mjs` | TS lib 全局名表 → `contract/lib-global-types.generated.ts`（`--check` 核对产物未漂移） | `lint:hygiene` |
 | `gen-releases.mjs` | CHANGELOG → 站点 Releases 页 + 版本表注入 | `docs:gen`、`ci:version` |
 | `host-parity.ts` | 宿主间对账矩阵：同一份夹具在 CLI / LSP / agent / vite 四个 dist 上必须同结论（无基线，任一偏离即红） | `host:parity`（`ci.yml`） |
 | `lib/corpus.mjs` | 真实包语料清单单源 | `scan-real-packages.ts`、`check-corpus-freshness.mjs` |
