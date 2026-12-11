@@ -47,7 +47,10 @@ export {
   enterCall, exitCall, getAbsCallBudgetStats, getEvalForkBudgetLimit,
   getEvalForkCount, noteAbsTruncation, noteEvalForkTruncation, noteHostEffectBlocked,
   resetAbsCallBudget, resetEvalForkBudget, setAbsTruncationCollector,
-  setEvalForkBudgetLimit, stableCallId, truncatedAbs, withFnBudgetOverride
+  setEvalForkBudgetLimit, stableCallId, truncatedAbs, withFnBudgetOverride,
+  // 试算观测隔离（可能被丢弃的探测调用不得在共享观测面留账；service 的
+  // 值通道签名补全用它包合成调用）
+  withSpeculativeEvalObservability
 } from "./algebra/call-budget.ts";
 export {
   // budget 归因段构建器（check / health 两面共用，#health-budget 单一实现）
@@ -126,6 +129,13 @@ export {
 // TS NodeNext「声明相对说明符」改写表（service 运行时模块加载 / 类型注解解析与
 // core 侧车基址共用同一份：同一 specifier 在三个面必须命中同一个文件）
 export { nodeNextSpecRewrites } from "./algebra/contract/module-specifier.ts";
+// 「输入是不是 JavaScript」的唯一判据（service 的分析编排据此只在 JS 输入上置
+// dts 渲染所需的 AST 事实）。
+export { parseModeFor } from "./algebra/parse-source.ts";
+// 函数返回位试算（438：check 面与 service 的签名补全漏斗共用同一份判定）
+export {
+  createFnReturnTrials, type FnDeclaredArgs, type FnReturnTrialOptions, type FnReturnTrials,
+} from "./algebra/exec/fn-return-trial.ts";
 export {
   // DESIGN-003：sidecar 契约身份=导出名；emit 层据此把 `export { _c as class }`
   // 的本地名归一到导出名（engine machinery——产品面走 localNamedExports）

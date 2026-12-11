@@ -532,6 +532,8 @@ const SCOPE_TYPES = new Set([
  * 静态块、namespace 体、形参模式虽然开作用域，对入口面是透明的（它们体内的
  * 声明仍以裸名到达模块边界）。
  */
+/** `declare function` / 重载签名：有形参、类型形参与返回类型，没有函数体。 */
+const DECLARE_FUNCTION_TYPES = new Set(["TSDeclareFunction"]);
 const MODULE_BOUNDARY_TYPES = new Set([
   ...FUNCTION_TYPES, ...FOR_TYPES, ...DECLARE_FUNCTION_TYPES, "BlockStatement", "CatchClause",
 ]);

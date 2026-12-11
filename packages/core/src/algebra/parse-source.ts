@@ -59,7 +59,7 @@ type ParsePlugin =
   | "jsx"
   | "decoratorAutoAccessors"
   | "decorators";
-type ParseMode = "ts" | "js";
+export type ParseMode = "ts" | "js";
 const PLUGINS_BY_MODE: Record<ParseMode, readonly ParsePlugin[]> = {
   // Bug 376：TS 4.9 `accessor` 与 TS 5 标准装饰器都是合法 TS，Babel 默认
   // 不开启对应插件 ⇒ 整文件硬解析失败。标准装饰器（非 legacy）与 tsc 5+
@@ -79,7 +79,13 @@ function withoutJsx(plugins: readonly ParsePlugin[]): ParsePlugin[] {
   return plugins.filter((p) => p !== "jsx");
 }
 
-function parseModeFor(filename: string | undefined): ParseMode {
+/**
+ * 文件的解析模式：`.js` / `.mjs` / `.cjs` / `.jsx`（大小写不敏感）是 `"js"`，其余
+ * （含没有文件名）是 `"ts"`。这是仓内「输入是不是 JavaScript」的**唯一**判据——
+ * dts 投影面按它决定 nudo 推断通道要不要做 JS 专属的渲染（如无返回值函数的
+ * `void`）；TS 输入的 legacy 通道因此逐字节不变。
+ */
+export function parseModeFor(filename: string | undefined): ParseMode {
   if (!filename) return "ts";
   const lower = filename.toLowerCase();
   return lower.endsWith(".js") ||
