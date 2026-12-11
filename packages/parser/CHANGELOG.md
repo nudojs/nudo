@@ -1,6 +1,53 @@
 # @nudojs/parser
 
 
+## 1.5.16
+
+### Patch Changes
+
+- 5e6a661: Module specifiers are resolved by one table on every face, and the LSP symbol and navigation faces read the AST that keeps TypeScript nodes.
+  
+  - `@nudojs/core`: the NodeNext specifier rewrites (`.js` → `.ts` / `.tsx` / `.d.ts`, `.mjs` → `.mts`, `.cjs` → `.cts`, `.jsx` → `.tsx` / `.ts`) live in one leaf module (`algebra/contract/module-specifier.ts`, exported as `nodeNextSpecRewrites` on `@nudojs/core/internal`). The service's runtime module loader and annotation resolution used to keep a private copy of it; the dependency sidecar path had none.
+  - `@nudojs/core`: a cross-file sidecar is looked up next to the source file the host loader actually hit, not next to the specifier string. In a TS project `import { add } from "./lib.js"` (and `"./lib"`) loads `lib.ts`, but the dependency path derived from the specifier was `lib.js` — a file that does not exist — so the sidecar was derived as `lib.nudo.js` and `lib.nudo.ts` beside the callee was never loaded. A call that violated the handwritten precondition passed `nudo check` (exit 0) while the same directory with the literal specifier `"./lib.ts"` reported it. The base is now the TS candidate whose source is identical to the loaded dependency source (`resolveSidecarBase`). When no candidate matches, the path is the real file: a `.js` source with a `.nudo.js` sidecar behaves exactly as before, and where `lib.js` and `lib.ts` coexist the loader's hit decides which sidecar applies.
+  - `@nudojs/core`: the semantic index covers the binding face on an AST that keeps TypeScript nodes. `interface`, `type`, `enum` and type parameters are bindings (`SymbolKind` gains `interface`, `typeAlias`, `enum`, `typeParam`; `declare function` and overload signatures are `function`), a type-position occurrence resolves to a declaration that can be used as a type and a value position skips type-only declarations, signature parameters and type parameters open their own scopes, and enum member names, non-computed interface member keys and the qualifier of `import("…").X` are declaration names rather than name occurrences. On a stripped AST these nodes do not exist and the index is unchanged.
+  - `@nudojs/parser`: `parse(source, { keepTs: true })` returns the tree with TypeScript nodes kept (annotations, interfaces, type aliases, enums, overload signatures) for read-only consumers; it is shared through the session AST cache alongside the stripped tree of the same source.
+  - `@nudojs/service`: `load-module.ts` and `type-annotation-resolve.ts` take the rewrite table from core; the private `module-specifier-rewrites.ts` is removed.
+  - `@nudojs/lsp`: definition, references, prepareRename and rename work for an imported name that only occurs in type positions — a `c: Cls` annotation, `import type { Cls }`, an interface, a type alias, an enum — and return the same result as a value use. Positions that are not names (an interface member key, an enum member name, the member of `Color.Red`) no longer answer at all, instead of falling through to an unrelated binding of the same name.
+  - `@nudojs/lsp`: a rename is checked for conflicts against every file it edits, including the files where the name occurs only in type positions. A new name that collides with a type-only declaration in another file is rejected, where it used to produce an edit set that fails with `Duplicate identifier`.
+  - `@nudojs/lsp`: `resolveRelativeModule` tries the NodeNext rewrites before the literal candidates. `import { shared } from "./dep.js"` in a `.ts` file resolves to `dep.ts` for definition / references / rename, as the extensionless `./dep` already did. A `.js` importer keeps Node's semantics: its `./dep.js` is not rewritten to a `.ts` source.
+  - `@nudojs/lsp`: `textDocument/documentSymbol` and `workspace/symbol` list TypeScript declarations. An `export enum` was a zero-width `Variable` at `0:0` and `interface` / `type` were absent. They are now `Enum` (10, members as children), `Interface` (11, member signatures as children; a type alias is `Interface` too), each with the declaration's range and its name as the selection range. A `declare function` without an implementation is listed with the signature's own range; with one, only the implementation is listed.
+  
+  Tests: `packages/core/src/algebra/__tests__/sidecar-load.test.ts` ("跨文件侧车", including the dependency fingerprint that follows the same file, so an edit to `lib.nudo.ts` or to a second-hop `util.ts` reached through `lib.ts` invalidates cached reports), `packages/lsp/src/__tests__/lsp-symbols.test.ts` ("TS 声明进大纲与工作区符号"), `lsp-navigation-references.test.ts` ("类型位置的导入符号可导航", "LSP 模块解析认得 NodeNext 说明符"), `lsp-navigation-rename-edges.test.ts` ("改名冲突校验看得到只在类型位置出现的名字") and `packages/nudojs/src/__tests__/check-sidecar-read-error.e2e.test.ts` ("check 跨文件侧车").
+- Updated dependencies [2188497]
+- Updated dependencies [6bdd498]
+- Updated dependencies [735d8a2]
+- Updated dependencies [13098e4]
+- Updated dependencies [eec666e]
+- Updated dependencies [c61806d]
+- Updated dependencies [4a98fb7]
+- Updated dependencies [58f5fbb]
+- Updated dependencies [5dd1553]
+- Updated dependencies [f1df15e]
+- Updated dependencies [6b8dc6c]
+- Updated dependencies [6e69c74]
+- Updated dependencies [d83167d]
+- Updated dependencies [ef75829]
+- Updated dependencies [696ad05]
+- Updated dependencies [8445ff1]
+- Updated dependencies [a6045b1]
+- Updated dependencies [6839828]
+- Updated dependencies [e4ea7fd]
+- Updated dependencies [5dd1553]
+- Updated dependencies [69dd128]
+- Updated dependencies [e13ccbd]
+- Updated dependencies [a9bea82]
+- Updated dependencies [01ddab6]
+- Updated dependencies [65744cf]
+- Updated dependencies [5e6a661]
+- Updated dependencies [db4d876]
+- Updated dependencies [eec666e]
+  - @nudojs/core@1.22.0
+
 ## 1.5.15
 
 ### Patch Changes
