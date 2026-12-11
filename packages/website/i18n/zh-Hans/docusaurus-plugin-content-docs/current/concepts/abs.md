@@ -69,9 +69,13 @@ number[]            // 抽象元素
 `fn` 携带参数名（或 `paramTypes`/`returnType` 签名）；`eff` 包装异步效应，小写渲染：
 
 ```text
-load: (id) => ?                      // 函数值，结果尚未精确
-promise<{ id: 7, name: "u7" }>       // 异步结果
+load: (id) => promise<{ id: 1 | 9999 | any, name: "u1" | "u9999" | string }>   // 函数值（对象字面量里的箭头成员）：参数名 + 返回位
+promise<{ id: 7, name: "u7" }>                                             // 异步结果（eff），小写
 ```
+
+两行都是
+[`docs/examples/mini-repo/user-service.js`](https://github.com/nudojs/nudo/blob/main/docs/examples/mini-repo/user-service.js)
+的真实输出（`check` 签名 / `test:cli` case），由示例门禁钉住。
 
 ### 联合
 

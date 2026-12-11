@@ -69,9 +69,13 @@ number[]            // abstract element
 `fn` carries parameter names (or a `paramTypes`/`returnType` signature); `eff` wraps async effects and renders lowercase:
 
 ```text
-load: (id) => ?                      // function value, result not yet precise
-promise<{ id: 7, name: "u7" }>       // async result
+load: (id) => promise<{ id: 1 | 9999 | any, name: "u1" | "u9999" | string }>   // function value (arrow member): parameter names + return slot
+promise<{ id: 7, name: "u7" }>                                             // async result (eff), lowercase
 ```
+
+Both lines are real output for
+[`docs/examples/mini-repo/user-service.js`](https://github.com/nudojs/nudo/blob/main/docs/examples/mini-repo/user-service.js)
+(`check` signatures / `test:cli` case) and are pinned by the examples gate.
 
 ### Unions
 

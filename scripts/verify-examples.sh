@@ -447,7 +447,15 @@ pin 'pnpm run test:cli docs/examples/algebra/sample.js' \
 pin 'pnpm run check docs/examples/mini-repo/user-service.js' \
   '1 error' \
   'sumAges(ages: any) => number | string  throws TypeError' \
-  'createService() => { store: MemoryStore, load: (id) => ? }'
+  'createService() => { store: MemoryStore, load: (id) => promise<{ id: 1 | 9999 | any, name: "u1" | "u9999" | string }> }'
+# 文档里引用这一行输出的地方与上面的钉同进退（输出一变 ⇒ 一起红，不会各自漂移）：
+# 示例目录的说明 + 网站 Abs 概念页的插图（EN / zh 镜像）。
+pin_file docs/examples/mini-repo/README.md \
+  'createService() => { store: MemoryStore, load: (id) => promise<{ id: 1 | 9999 | any, name: "u1" | "u9999" | string }> }'
+pin_file packages/website/docs/concepts/abs.md \
+  'load: (id) => promise<{ id: 1 | 9999 | any, name: "u1" | "u9999" | string }>'
+pin_file packages/website/i18n/zh-Hans/docusaurus-plugin-content-docs/current/concepts/abs.md \
+  'load: (id) => promise<{ id: 1 | 9999 | any, name: "u1" | "u9999" | string }>'
 pin 'pnpm run test:cli docs/examples/mini-repo/user-service.js' \
   'debug "ages"  ([10, 20, 30]) => 60' \
   '(7) => promise<{ id: 7, name: "u7" }>' '(4) => 5' \

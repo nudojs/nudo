@@ -24,8 +24,10 @@ user-service 的 `check` 行现在 exit 1：L2 entry-may-throw（`sumAges` 无�
   （旧文档曾写 `entry@ … unknown`：那是遗留展示口径，已废弃。）
 - `store.js`：class 方法经 analyzer 枚举——**会**产生 `MemoryStore.set` / `MemoryStore.get`
   的 `entry@` case（无调用点），**不是**「No functions with @nudo:case directives found.」。
-- `user-service.js`：`check` signatures 含 `createService() => { store: MemoryStore, load: (id) => ? }`——
-  `MemoryStore` 形状经 import 图进入服务对象。`normalizeId` 可能带 `nudo:unknown-inference`
+- `user-service.js`：`check` signatures 含
+  `createService() => { store: MemoryStore, load: (id) => promise<{ id: 1 | 9999 | any, name: "u1" | "u9999" | string }> }`——
+  `MemoryStore` 形状经 import 图进入服务对象；`load` 是对象字面量里的箭头函数（函数值），返回位取自
+  函数体，与入口行 `fetchUser(id: any) => promise<{…}>` 同形。`normalizeId` 可能带 `nudo:unknown-inference`
   warning（真 unknown 返回 = 引擎债，不是 L2）。`sumAges` 报 L2 `entry-may-throw`：
   无约束 `ages` 实参可能非数组（提升建模不消除危险——design §3.3）。
 
