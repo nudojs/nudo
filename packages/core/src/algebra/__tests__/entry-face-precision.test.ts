@@ -419,17 +419,20 @@ it("类方法的行号 = 方法成员行", () => {
 
 it("对象成员的 opaque-result 也带行号（人类面 L 前缀）", () => {
   // opaque-result 的 push 点此前不取位置 ⇒ 对象成员 / 方法面印 `[INFO m]`。
+  // 具名对象方法现在以宿主对象为接收者可判（不再 opaque）；计算键方法的键不是
+  // 字面量成员名 ⇒ 仍然 opaque——用它钉行号。
   const file = "/t/precision/opaque-member.ts";
-  const src = `export const api = {
-  m(x) {
+  const src = `const k = "m";
+export const api = {
+  [k](x) {
     return x + 1;
   },
 };
 `;
   const report = checkSource(file, src, pTrue, {});
   const issue = report.issues.find((i) => i.code === "nudo:opaque-result" && i.fn === "m");
-  expect(issue?.line).toBe(2);
-  expect(formatCheckReport(report)).toContain("[INFO L2 m]");
+  expect(issue?.line).toBe(3);
+  expect(formatCheckReport(report)).toContain("[INFO L3 m]");
 });
 
 it("解构绑定 / CJS 槽的函数值能读到返回注解（截断的返回位印注解原文）", () => {

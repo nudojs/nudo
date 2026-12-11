@@ -408,6 +408,15 @@ export function buildEntryDomain(
       }
       init ??= defaultParamInitDomainOf(file, fnName, f.name);
       if (init !== undefined) domainAbs = markEntryDomainAbs(init);
+    } else if (f.kind === "pattern" && f.tsType === undefined && f.tsTypeNode === undefined) {
+      // 无注解的解构形参带默认值（`{ a, b } = {} as Opts` / `{ a = 1 } = {}`）：初始化式
+      // 即 TS 推断的形参类型（与标识符默认形参同口径）。此前只认 `Identifier` 左值 ⇒
+      // 整个模式退 any ⇒ 体内 `a` / `b` 的读记假 may-throw。keepTs AST 优先（断言类型
+      // 只在那里），调用方给的形参节点兜底（CJS 函数表达式没有可重新 parse 的作用域）。
+      const declaredPattern =
+        patternDefaultEntryDomainOf(fnParamNodesOf(keepTsAstOf(source), fnName)[f.index], f, env, source, term) ??
+        patternDefaultEntryDomainOf(paramNodes[f.index], f, env, source, term);
+      if (declaredPattern !== undefined) domainAbs = declaredPattern;
     }
     const declaredProvenance = provenanceOf(domainAbs);
     const optionalAbs = withOptionalUndefined(domainAbs, f);
@@ -1877,6 +1886,102 @@ function defaultParamInitDomainOf(
   return undefined;
 }
 
+type PatternDefaultNode = {
+  type?: string;
+  left?: {
+    type?: string;
+    properties?: Array<{
+      type?: string;
+      computed?: boolean;
+      key?: { type?: string; name?: string; value?: unknown };
+      value?: { type?: string; right?: unknown };
+    }>;
+  };
+  right?: unknown;
+};
+
+/**
+ * 解构形参默认初始化式的**断言类型**：`{} as Opts` / `<Opts>{}` / `{} satisfies Opts` 取断言
+ * 类型（TS 推断的初始化式类型就是它）；`x!` 取内层；不是断言 ⇒ undefined。
+ */
+function patternAssertedDomainOf(right: unknown, env: AnnotationEnvArg, source: string): Abs | undefined {
+  const n = right as { type?: string; expression?: unknown; typeAnnotation?: unknown } | undefined;
+  switch (n?.type) {
+    case "TSAsExpression":
+    case "TSTypeAssertion":
+    case "TSSatisfiesExpression":
+      return absTypeForTsAnnotation({ text: undefined, node: n.typeAnnotation }, env, source);
+    case "TSNonNullExpression":
+      return patternAssertedDomainOf(n.expression, env, source);
+    default:
+      return undefined;
+  }
+}
+
+/**
+ * 模式内字段默认值（`{ a = 1 }`）的域：断言取断言类型；对象 / 数组 / 字面量按默认值字面量、
+ * 按可变绑定拓宽（与标识符默认形参同口径）。其余（引用 / 调用）不猜 ⇒ undefined。
+ */
+function patternInitDomainOf(right: unknown, env: AnnotationEnvArg, source: string): Abs | undefined {
+  const asserted = patternAssertedDomainOf(right, env, source);
+  if (asserted !== undefined) return asserted;
+  const init = defaultEntryAbsOf(right);
+  return init === undefined ? undefined : widenForAssign(init);
+}
+
+/**
+ * 无注解解构形参带默认值的**入口域**（BUG-246 的 pattern 分支）。
+ *
+ * 整个模式的域 = 初始化式的域：断言类型走与注解同一条入口映射（path 置信、declared
+ * 来源、开放键集），字面量按默认值口径打入口域标记。模式内的字段默认值（`{ a = 1 }`）
+ * 补成对应成员的域：初始化式里没有该成员时，该槽 optional、域 = 默认值拓宽后的域
+ * （省略时取默认值，不是 undefined）。
+ * 不是 `AssignmentPattern` / 初始化式不可静态求值 ⇒ undefined（保持 any，不猜）。
+ */
+function patternDefaultEntryDomainOf(
+  paramNode: unknown,
+  formal: Extract<FormalParam, { kind: "pattern" }>,
+  env: AnnotationEnvArg,
+  source: string,
+  term?: Term,
+): Abs | undefined {
+  const ap = paramNode as PatternDefaultNode | undefined;
+  if (ap?.type !== "AssignmentPattern") return undefined;
+  if (ap.left?.type !== "ObjectPattern" && ap.left?.type !== "ArrayPattern") return undefined;
+  const asserted = patternAssertedDomainOf(ap.right, env, source);
+  let base: Abs | undefined;
+  if (asserted !== undefined) {
+    // 断言类型与注解走同一条入口映射（path 置信、declared 来源、开放键集）
+    base = entryAbsOfMapped(asserted, term);
+  } else {
+    const literal = defaultEntryAbsOf(ap.right);
+    if (literal !== undefined) base = markEntryDomainAbs(widenForAssign(literal));
+  }
+  if (base === undefined) return undefined;
+  if (base.shape.k !== "obj" || ap.left?.type !== "ObjectPattern") return base;
+  const slots = { ...base.shape.slots };
+  let merged = false;
+  for (const prop of ap.left.properties ?? []) {
+    if (prop.type !== "ObjectProperty" || prop.computed === true) continue;
+    const k = prop.key;
+    const name =
+      k?.type === "Identifier"
+        ? k.name
+        : typeof k?.value === "string" || typeof k?.value === "number"
+          ? String(k.value)
+          : undefined;
+    if (name === undefined || slots[name] !== undefined) continue;
+    // ObjectProperty 的 value 是 AssignmentPattern ⇔ 该字段带默认值
+    if (prop.value?.type !== "AssignmentPattern") continue;
+    const def = patternInitDomainOf(prop.value.right, env, source);
+    if (def === undefined) continue;
+    slots[name] = { value: def, optional: true };
+    merged = true;
+  }
+  if (!merged) return base;
+  return markEntryDomainAbs({ ...base, shape: { ...base.shape, slots } });
+}
+
 /**
  * BUG-240：rest 形参的符号实参（引用面 `$restBind` 的直通协议）。
  *
@@ -1942,12 +2047,22 @@ function typeParamEnvOf(source: string, fnName: string): ReadonlyMap<string, Abs
   if (hit) return hit;
   const env = new Map<string, Abs>();
   const ast = keepTsAstOf(source);
-  let best: { depth: number; node: unknown } | undefined;
+  let best: { depth: number; node: unknown; owner?: string } | undefined;
   for (const s of listFnDirectiveScopes(ast)) {
     if (s.name !== fnName) continue;
     const depth = s.depth ?? 0;
-    if (best === undefined || depth < best.depth) best = { depth, node: s.node };
+    if (best === undefined || depth < best.depth) best = { depth, node: s.node, owner: s.owner };
   }
+  // 类级类型参数先铺：成员 / 构造器入口（scope 带 owner = 类名）取外层类的 `<T>`；
+  // 类入口本身（fnName 就是类名，类不 push 函数 scope）直接取类的 `<T>`。方法自有的
+  // `<U>` 后铺 ⇒ 同名以方法自有为准（与词法遮蔽同序）。此前只读 scope 节点自己的
+  // typeParameters ⇒ `class Box<T> { mT(f: (t: T) => T) }` 的 `T` 不在表里 ⇒ 整条注解
+  // 回落 any + 假 nudo:annotation-unresolved / 假 TypeError。
+  const classParams = typeParamEntriesOf(
+    classTypeParamNodesOf(ast, best?.owner ?? (best === undefined ? fnName : undefined)),
+    source,
+  );
+  for (const [name, value] of classParams) env.set(name, value);
   const params = (best?.node as {
     typeParameters?: {
       params?: Array<{
@@ -1983,6 +2098,18 @@ type TsTypeParamNode = {
   name?: string | { name?: string };
   constraint?: { start?: number; end?: number };
 };
+
+/** 类声明的类型参数节点（`class Box<T>`）；类入口 / 成员入口的类型参数环境用。 */
+function classTypeParamNodesOf(
+  ast: ReturnType<typeof babelParse>,
+  className: string | undefined,
+): readonly TsTypeParamNode[] | undefined {
+  if (className === undefined) return undefined;
+  const cls = buildSemanticIndex(ast as never).moduleClasses.get(className) as
+    | { typeParameters?: { params?: readonly TsTypeParamNode[] } }
+    | undefined;
+  return cls?.typeParameters?.params;
+}
 
 /** keepTs 树上的函数声明 / 重载签名（有体 = 实现，无体 = 重载）。 */
 type TsFnSignatureNode = {
@@ -2396,6 +2523,140 @@ export function entryThisReceiverTypeTextOf(
   return finish(read(keepTsAstOf(source)));
 }
 
+/**
+ * ESM 对象字面量成员所在的**导出槽**：`export const obj = { m() {…} }` ⇒ `obj`；
+ * `export default {…}` ⇒ `default`；不是任何导出对象字面量的直接成员 ⇒ undefined。
+ * 成员判据与 {@link objectMethodHostAbsOf} 同一条（方法 / 函数值属性）。
+ */
+function esmObjectMemberSlotOf(fileAst: ReturnType<typeof babelParse>, fnName: string): string | undefined {
+  type Decl = {
+    type?: string;
+    id?: { type?: string; name?: string };
+    init?: { type?: string } | null;
+    declaration?: { type?: string; declarations?: Decl[] } | null;
+  };
+  const hasMember = (node: { type?: string } | null | undefined): boolean => {
+    if (node?.type !== "ObjectExpression") return false;
+    const props = (node as { properties?: unknown[] }).properties ?? [];
+    for (const raw of props) {
+      const p = raw as { type?: string; key?: { type?: string; name?: string; value?: unknown }; value?: { type?: string } };
+      const k = p.key;
+      const name =
+        k?.type === "Identifier"
+          ? k.name
+          : typeof k?.value === "string" || typeof k?.value === "number"
+            ? String(k.value)
+            : undefined;
+      if (name !== fnName) continue;
+      if (
+        p.type === "ObjectMethod" ||
+        ((p.type === "ObjectProperty" || p.type === "Property") &&
+          (p.value?.type === "FunctionExpression" || p.value?.type === "ArrowFunctionExpression"))
+      ) {
+        return true;
+      }
+    }
+    return false;
+  };
+  for (const raw of fileAst.program.body as unknown[]) {
+    const stmt = raw as Decl;
+    const decl = stmt.declaration;
+    if (!decl) continue;
+    if (stmt.type === "ExportDefaultDeclaration") {
+      if (decl.type === "ObjectExpression" && hasMember(decl as unknown as { type?: string })) return "default";
+      continue;
+    }
+    if (stmt.type !== "ExportNamedDeclaration" || decl.type !== "VariableDeclaration") continue;
+    for (const d of decl.declarations ?? []) {
+      if (d.id?.type === "Identifier" && typeof d.id.name === "string" && hasMember(d.init)) return d.id.name;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * 对象字面量方法的入口接收者：方法是某个对象字面量的直接成员（`export const obj =
+ * { start(d) {…} }` / `module.exports = {…}` / `exports.x = {…}`）时，返回宿主对象
+ * 字面量的 Abs；不是 ⇒ undefined（旧行为）。
+ *
+ * - 字面量属性按可变绑定拓宽（`name: "svc"` ⇒ string，与 tsc 对对象属性的类型一致）；
+ * - 方法 / 函数值属性给函数形态（形参个数照声明，返回位未知）；
+ * - 其余属性（引用 / 调用 / 计算键 / spread）不猜：对象保持键集开放 ⇒ 读到 unknown，
+ *   不伪造成员域，也不产生假抛。
+ * 同名方法多处出现时取文档序**最后一个**（与函数体登记 `env.fns.set` 的覆盖序一致）。
+ */
+function objectMethodHostAbsOf(fileAst: ReturnType<typeof babelParse>, fnName: string): Abs | undefined {
+  type ObjMember = {
+    type?: string;
+    computed?: boolean;
+    key?: { type?: string; name?: string; value?: unknown };
+    value?: { type?: string; params?: unknown[] };
+  };
+  const isMethodMember = (p: ObjMember): p is ObjMember & { params?: unknown[] } =>
+    p.type === "ObjectMethod" ||
+    ((p.type === "ObjectProperty" || p.type === "Property") &&
+      (p.value?.type === "FunctionExpression" || p.value?.type === "ArrowFunctionExpression"));
+  const keyName = (k: ObjMember["key"]): string | undefined =>
+    k?.type === "Identifier"
+      ? k.name
+      : typeof k?.value === "string" || typeof k?.value === "number"
+        ? String(k.value)
+        : undefined;
+  let host: { properties?: unknown[] } | undefined;
+  const visit = (node: unknown): void => {
+    if (!node || typeof node !== "object") return;
+    if (Array.isArray(node)) {
+      for (const item of node) visit(item);
+      return;
+    }
+    const n = node as { type?: string; properties?: unknown[] };
+    if (n.type === "ObjectExpression") {
+      for (const raw of n.properties ?? []) {
+        const p = raw as ObjMember;
+        if (isMethodMember(p) && keyName(p.key) === fnName) host = n;
+      }
+    }
+    for (const [key, value] of Object.entries(node as Record<string, unknown>)) {
+      if (
+        key === "loc" ||
+        key === "extra" ||
+        key === "leadingComments" ||
+        key === "trailingComments" ||
+        key === "innerComments" ||
+        key === "comments" ||
+        key === "tokens"
+      ) {
+        continue;
+      }
+      if (value !== null && typeof value === "object") visit(value);
+    }
+  };
+  visit(fileAst.program);
+  if (!host) return undefined;
+  const slots: Record<string, { value: Abs }> = {};
+  for (const raw of host.properties ?? []) {
+    const p = raw as ObjMember;
+    const name = keyName(p.key);
+    if (name === undefined || p.computed === true) continue;
+    if (isMethodMember(p)) {
+      const paramCount = (p.params ?? p.value?.params ?? []).length;
+      slots[name] = {
+        value: absFunction(
+          Array.from({ length: paramCount }, (_, i) => `_a${i}`),
+          { apply: () => unknown },
+          { ctor: false, returnType: unknown },
+        ),
+      };
+      continue;
+    }
+    if (p.type === "ObjectProperty" || p.type === "Property") {
+      const literal = defaultEntryAbsOf(p.value);
+      if (literal !== undefined) slots[name] = { value: widenForAssign(literal) };
+    }
+  }
+  return annotationAbsOf({ k: "obj", slots, open: true });
+}
+
 export function entryThisReceiverOf(
   source: string,
   fnName: string,
@@ -2420,7 +2681,8 @@ export function entryThisReceiverOf(
     nudoTypeNode?: unknown;
     typeAnnotation?: { typeAnnotation?: { start?: number; end?: number } };
   };
-  const params = fnParamNodesOf(fileAst ?? babelParse(source), fnName) as ThisNode[];
+  const ast = fileAst ?? babelParse(source);
+  const params = fnParamNodesOf(ast, fnName) as ThisNode[];
   let node = params.find((p) => p?.type === "Identifier" && p.name === "this");
   let typeText = node?.nudoTypeText;
   let annNode: unknown = node?.nudoTypeNode;
@@ -2439,7 +2701,12 @@ export function entryThisReceiverOf(
       annNode = ann;
     }
   }
-  if (!node) return finish(undefined);
+  if (!node) {
+    // 无 `this:` 注解：对象字面量方法的接收者是宿主对象字面量。入口按裸调用求值时
+    // 没有 `$invoke` 注入 receiver ⇒ `this.name` 不可判 ⇒ 返回位退 unknown（三个面
+    // 三个结论）；类方法由类发射绑实例，不在此列。
+    return finish(objectMethodHostAbsOf(ast, fnName));
+  }
   // 注解映射节点优先（同文件具名声明经注解环境工厂解析）；映射不到才走
   // 具名 interface / type alias 的**成员面**（方法与属性槽；整条声明映射不到
   // ——带类型参数、含条件类型等——时逐成员兜底，映射不到的成员落 any）
@@ -2974,7 +3241,13 @@ function generalizeFromAstUncached(
           // 类方法桥：模块导出表取类 Abs → $new（构造参数按形参注解）→ $invoke。
           // 构造器抛 ⇒ 裸实例兜底（Bug 1093）：共享实现在 bridge-instance.ts；
           // 值域不传 isolate（证据域 check-may-throw 传 runWithMayThrowSession）。
-          const [clsName, methodName] = fnName.split(".", 2);
+          // `C.static.m` 是静态方法与实例方法同名时的消歧名（指令侧同口径）⇒ 类名
+          // 取第一段、方法名去掉中段的 `static.`；`C.m` 照旧。此前 `split(".", 2)`
+          // 把方法名切成 `static` ⇒ 查不到 ⇒ 返回位退 unknown。
+          const dotAt = fnName.indexOf(".");
+          const clsName = dotAt > 0 ? fnName.slice(0, dotAt) : fnName;
+          const memberPath = dotAt > 0 ? fnName.slice(dotAt + 1) : "";
+          const methodName = memberPath.startsWith("static.") ? memberPath.slice("static.".length) : memberPath;
           // Bug 489 同源：`export default class C {…}` 的类只挂在 default 槽 ⇒
           // 按类名查表落空 ⇒ 方法签名退成 unknown。同一套导出槽兜底。
           const clsSlot = resolveExportSlotCall(fileAst, clsName ?? "", evalRun);
@@ -2986,7 +3259,11 @@ function generalizeFromAstUncached(
             // 实例桥（$new + $invoke）查不到 ⇒ 方法体被当必抛 ⇒ 签名折 never
             // （底类型，并吞掉 may-throw 证据）。判不出 → 静态（与证据域
             // check-may-throw.ts 同口径；helper 两处共用）。
+            // 消歧名 `C.static.m` 点名的是静态方法：不走 Bug 51 的「同名时实例方法
+            // 占位」口径（那条只管普查名 `C.m`），否则返回位取自实例方法。
+            const explicitStatic = memberPath.startsWith("static.");
             const isStatic =
+              explicitStatic ||
               classMethodIsStatic(fileAst, clsName ?? "", methodName ?? "") !== false;
             if (isStatic) {
               try {
@@ -3033,7 +3310,12 @@ function generalizeFromAstUncached(
           // （具名 default 导出 → default 槽；CJS 对象字面量 → 成员桥）。
           // 查表落空会让签名退成 unknown + 一条指向错误的 nudo:opaque-result。
           const slot = resolveExportSlotCall(fileAst, fnName, evalRun);
-          if (!slot) return undefined;
+          // ESM 对象字面量成员（`export const obj = { m() {…} }` / `export default {…}`）：
+          // 成员不是独立导出 ⇒ 挂在导出对象上，`$invoke` 以该对象为接收者（`this`
+          // 绑到宿主）。此前没有这一臂 ⇒ 查表落空 ⇒ `this.name` 不可判 ⇒ 签名退
+          // unknown + nudo:opaque-result。
+          const memberHost = slot ? undefined : esmObjectMemberSlotOf(fileAst, fnName);
+          if (!slot && (memberHost === undefined || !Object.hasOwn(evalRun, memberHost))) return undefined;
           // 提升形状预绑定到实参（同具名槽口径）
           const evalArgs = args.map((a, i) => {
             const shape = promoteScan.promotedShapes.get(params[i]!);
@@ -3042,6 +3324,19 @@ function generalizeFromAstUncached(
             }
             return a;
           });
+          if (memberHost !== undefined) {
+            const hostAbs = evalRun[memberHost];
+            if (!isAbsLike(hostAbs)) return undefined;
+            try {
+              return withExecPhi(phi, () => $invoke(hostAbs as Abs, fnName, evalArgs));
+            } catch (e) {
+              // 成员体必抛 ⇒ 返回位 never（与类方法桥同口径；不落进外层 catch
+              // 被谎报成推断失败）。
+              if (isNudoThrow(e)) return never;
+              throw e;
+            }
+          }
+          if (!slot) return undefined;
           if (slot.kind === "cjs-member") {
             // CJS：module.exports = { f: fn } —— 成员挂在 default 槽这个对象上
             const d = evalRun[slot.key];
@@ -3409,6 +3704,18 @@ export function buildArgsFromAssume(
       defaultAst ??= babelParse(source);
       const init = defaultParamInitDomainOf(defaultAst, fnName, formal.name);
       if (init !== undefined) return markEntryDomainAbs(init);
+    }
+    // 同源：无注解的解构形参带默认值（`{ a, b } = {} as Opts`）在 `--abs` 观察面
+    // 也取初始化式的域，不得退 any。
+    if (formal?.tsType === undefined && formal.tsTypeNode === undefined && formal?.kind === "pattern") {
+      const init = patternDefaultEntryDomainOf(
+        fnParamNodesOf(keepTsAstOf(source), fnName)[formal.index],
+        formal,
+        annotationEnv,
+        source,
+        termVar(p),
+      );
+      if (init !== undefined) return init;
     }
     return withOptionalUndefined(
       annotationAbsForText(formal?.tsType, termVar(p), annotationEnv, formal?.tsTypeNode, source),

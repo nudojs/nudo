@@ -1245,6 +1245,9 @@ export const objRes = obj.bump(4);
     await withLspServer({ "co.ts": SRC }, async ({ req, uri }) => {
       const lines = SRC.split("\n");
       const stat = at(req, uri("co.ts"), lines, 8, "this.m(");
+      // 形参与返回位都取静态方法（改前返回位是 unknown：类方法桥把 `C.static.m`
+      // 拆成类 `C` + 方法 `static`，查不到就退 unknown）
+      expect(stat?.signatures?.[0]?.label).toBe("(x: number) => string");
       expect(stat?.signatures?.[0]?.parameters?.map((p) => p.label)).toEqual(["x: number"]);
       expect(docOf(stat)).toContain("C.static.m");
       // 实例方法体里的同名调用照旧是实例方法的签名

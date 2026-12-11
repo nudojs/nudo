@@ -592,3 +592,110 @@ describe("断言与模板字面量注解", () => {
     expect(r.issues.map((i) => i.code)).not.toContain("nudo:annotation-unresolved");
   });
 });
+
+describe("类级类型参数、解构默认值与对象方法接收者的入口域", () => {
+  it("泛型类成员与构造器的注解能引用类级 `<T>`：入口域含 T、零诊断（此前整条注解回落 any）", () => {
+    const r = checkSource(
+      FILE,
+      `export class Box<T> {
+  constructor(public v: T) {}
+  mT(f: (t: T) => T): T { return f(this.v); }
+  mU<U>(f: (u: U) => U, u: U): U { return f(u); }
+  both<U>(f: (t: T) => U): U { return f(this.v); }
+}
+`,
+      pTrue,
+    );
+    expect(r.ok).toBe(true);
+    expect(r.issues.map((i) => i.code)).not.toContain("nudo:annotation-unresolved");
+    // 类级 T 进成员环境；方法自有 <U> 保留；两者并存
+    expect(sigOf(r, "Box.mT")).toBe("Box.mT(f: (tp:T) => tp:T) => any");
+    expect(sigOf(r, "Box.mU")).toBe("Box.mU(f: (tp:U) => tp:U, u: U) => U");
+    expect(sigOf(r, "Box.both")).toBe("Box.both(f: (tp:T) => tp:U) => U");
+    // 类入口（构造器）同样取类的 <T>
+    expect(sigOf(r, "Box")).toBe("Box(v: T) => Box");
+  });
+
+  it("一变量对照：类级 `<T>` 只对该类的成员可见——无关函数引用 T 仍然解析失败（形参退 any）", () => {
+    const r = checkSource(
+      FILE,
+      `class Box<T> { m(f: (t: T) => T): T { return f; } }
+export function other(f: (t: T) => T): T { return f; }
+`,
+      pTrue,
+    );
+    expect(r.issues.map((i) => i.code)).toContain("nudo:annotation-unresolved");
+    expect(sigOf(r, "other")).toBe("other(f: any) => any");
+  });
+
+  it("无注解的解构形参带默认值（`{ a, b } = {} as Opts`）：入口域取断言类型，与带注解的写法逐字相同，体内读 a / b 不记 may-throw", () => {
+    const r = checkSource(
+      FILE,
+      `export interface Opts { a?: number; b?: string }
+export function defPat({ a, b } = {} as Opts): number { return (a ?? 0) + (b ?? "").length; }
+export function defPatTyped({ a, b }: Opts = {}): number { return (a ?? 0) + (b ?? "").length; }
+export function defId(o: Opts = {} as Opts): number { return (o.a ?? 0) + (o.b ?? "").length; }
+`,
+      pTrue,
+    );
+    expect(r.ok).toBe(true);
+    expect(sigOf(r, "defPat")).toBe("defPat({ a, b }: { a?: number, b?: string }) => number");
+    expect(sigOf(r, "defPat").replace("defPat(", "(")).toBe(sigOf(r, "defPatTyped").replace("defPatTyped(", "("));
+    expect(codesOf(r, "defPat")).not.toContain("nudo:entry-may-throw");
+    // 一变量对照：标识符默认形参（既有行为）不变
+    expect(sigOf(r, "defId")).toBe("defId(o: { a?: number, b?: string }) => number");
+  });
+
+  it("模式内的字段默认值补成对应成员的域（`{ a = 1, b = \"x\" } = {}`）：成员 optional、域取默认值拓宽后的类型", () => {
+    const r = checkSource(
+      FILE,
+      `export function f({ a = 1, b = "x" } = {}): number { return a + b.length; }\n`,
+      pTrue,
+    );
+    expect(r.ok).toBe(true);
+    expect(sigOf(r, "f")).toBe("f({ a, b }: { a?: number, b?: string }) => number");
+  });
+
+  it("一变量对照：初始化式不可静态求值（引用）时解构形参仍是 any，不发明域", () => {
+    const r = checkSource(
+      FILE,
+      `const base = {};\nexport function f({ a } = base): number { return (a ?? 0) + 1; }\n`,
+      pTrue,
+    );
+    expect(r.signatures.find((s) => s.name === "f")?.paramTypes?.[0]).toBe("any");
+  });
+
+  it("对象字面量方法的入口以宿主对象为接收者：`this.name` 可判，返回位不再退 unknown（具名导出与 default 导出同口径）", () => {
+    const named = checkSource(
+      FILE,
+      `export const obj = {
+  name: "svc",
+  port: 8080,
+  start(delay: number) { return \`\${this.name}:\${delay}\`; },
+  stop() { return this.name; },
+};
+`,
+      pTrue,
+    );
+    expect(named.ok).toBe(true);
+    expect(sigOf(named, "start")).toBe("start(delay: number) => string");
+    expect(sigOf(named, "stop")).toBe('stop() => "svc"');
+    expect(named.issues.map((i) => i.code)).not.toContain("nudo:opaque-result");
+    const defaultExport = checkSource(
+      FILE,
+      `export default { name: "d", stop() { return this.name; } };\n`,
+      pTrue,
+    );
+    expect(sigOf(defaultExport, "stop")).toBe('stop() => "d"');
+  });
+
+  it("一变量对照：不是对象字面量成员的函数，裸 `this` 仍无接收者（同文件里有对象方法也不串）", () => {
+    const r = checkSource(
+      FILE,
+      `export const obj = { name: "svc", m() { return this.name; } };\nexport function loose() { return this.name; }\n`,
+      pTrue,
+    );
+    expect(sigOf(r, "loose")).toBe("loose() => never throws TypeError");
+    expect(sigOf(r, "m")).toBe('m() => "svc"');
+  });
+});
