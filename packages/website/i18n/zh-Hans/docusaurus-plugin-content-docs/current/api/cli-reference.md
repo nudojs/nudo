@@ -332,6 +332,7 @@ nudo export <path> [--format dts|guard|schema|standard|all] [--dialect zod] [--o
 
 `.d.ts` / schema 是 Abs 的单向有损投影。export 不接受 `--watch`。
 
+**dts 权威台账。** `--format dts` / `all` 对 TS 家族输入回落到 nudo 推断时，`--out` 写出的文件在 `// nudo-export-module:` marker 行之后带 `// nudo:dts-authority nudo — <原因>`；stdout 模式只在 stderr 报同一原因（`dts authority: nudo — <原因>`），文本照原样打印，所以 `--dts-authority nudo` 打出的就是切换权威之前 nudo 推断的结果。原因：`requested by --dts-authority nudo` · `typescript not resolvable` · `commonjs-style typescript input`（TypeScript 文件里的 `module.exports = …` / `exports.name = …`）· `export surface not recognized by nudo: <names>` · `emit failed: …`（没有可信的声明发射，例如源码有语法错误）· `javascript input`（对 JavaScript 文件请求 `tsc`）。`auto` 下的 JavaScript 输入不加载 `typescript`、不留台账——输出逐字节不变。`typescript` 是可选的 peer 依赖：先从被分析文件所在目录解析（项目自带的编译器），解析不到再从 nudojs 自身的安装位置解析；包在但加载失败按 `typescript not resolvable` 处理，不会换用别处的那份。
 
 **示例：**
 

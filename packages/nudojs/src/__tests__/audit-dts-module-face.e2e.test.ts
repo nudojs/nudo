@@ -3,6 +3,10 @@
  *
  * 八条 bug 同一根因：模块面各子路径（类型镜像 / default 槽 / 再导出 /
  * namespace）各自实现，缺分支就整条丢失。这里逐条钉住「产物里必须写出来」。
+ *
+ * 通道：夹具是 TS 输入，默认 `--dts-authority auto` 的声明文本来自 tsc（D1）；
+ * 本套件钉的是 nudo 模块面投影本身（显式 `nudo` 与回落路径仍走它）⇒ 显式
+ * `--dts-authority nudo`。
  */
 import { describe, it, expect, afterAll } from "vitest";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -23,7 +27,7 @@ function fixture(files: Record<string, string>): string {
 }
 
 function dts(dir: string, file: string): string {
-  const r = runCliTsx(["export", "--format", "dts", join(dir, file)]);
+  const r = runCliTsx(["export", "--format", "dts", "--dts-authority", "nudo", join(dir, file)]);
   expect(r.status).toBe(0);
   return r.stdout;
 }

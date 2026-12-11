@@ -332,6 +332,7 @@ Schema projections carry Abs pred fidelity when expressible (`gt/ge/lt/le`, `int
 
 `.d.ts` / schema projections are one-way, lossy views of Abs. Export does not take `--watch`.
 
+**dts authority ledger.** When `--format dts` / `all` falls back to nudo inference for a TypeScript-family input, the file written by `--out` carries `// nudo:dts-authority nudo — <reason>` right after the `// nudo-export-module:` marker line; stdout mode reports the same reason on stderr (`dts authority: nudo — <reason>`) and prints the text unchanged, so `--dts-authority nudo` prints exactly what nudo inferred before the authority switch. Reasons: `requested by --dts-authority nudo` · `typescript not resolvable` · `commonjs-style typescript input` (`module.exports = …` / `exports.name = …` in a TypeScript file) · `export surface not recognized by nudo: <names>` · `emit failed: …` (no trustworthy declaration emit, e.g. a syntax error) · `javascript input` (`tsc` requested for a JavaScript file). A JavaScript input under `auto` loads no `typescript` and leaves no ledger — its output is byte-identical. `typescript` is an optional peer dependency: it is resolved from the analyzed file's directory first (the project's own compiler), then from nudojs's own installation; a `typescript` package that is present but fails to load counts as `typescript not resolvable` and is not replaced by another copy.
 
 **Examples:**
 

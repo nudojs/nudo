@@ -181,10 +181,13 @@ describe("export dts — 模块级全局增强面（declare global / ambient nam
         ``,
       ].join("\n"),
     });
-    const r = runCliTsx(["export", "aug.ts", "--format", "dts"], { cwd: dir });
+    // 夹具是 TS 输入：默认 `auto` 的声明文本来自 tsc（D1），而 tsc 不发射**未被导出
+    // 声明引用**的本地 ambient namespace（`declare namespace NodeJS {…}` 整块省略）。
+    // 本钉的是 nudo 推断通道的整块镜像 ⇒ 显式 `--dts-authority nudo`。
+    const r = runCliTsx(["export", "aug.ts", "--format", "dts", "--dts-authority", "nudo"], { cwd: dir });
     expect(r.status).toBe(0);
     // 裸 TSModuleDeclaration（global 增强）不是导出名 ⇒ 旧实现整块丢弃。
-    // 这里必须原样镜像（tsc `--declaration` 同口径），成员多寡不影响整块落地。
+    // 这里必须原样镜像，成员多寡不影响整块落地。
     expect(r.stdout).toContain("declare global {");
     expect(r.stdout).toContain("interface Window {");
     expect(r.stdout).toContain("nudoProbe: string;");

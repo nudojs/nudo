@@ -7,6 +7,11 @@
  * 在一起：任何一面单独漂移（比如守卫还按单次调用的观测字面量校验）都会红。
  *
  * 四个面共用一份夹具、各跑一次 CLI；按场景分 `it` 断言。
+ *
+ * 通道：夹具是 TS 输入，默认 `--dts-authority auto` 的 dts 文本来自 tsc（D1）——
+ * tsc 照抄源码注解（`ghost(): Missing` 原样发射 ⇒ 有效性闸门 exit 1），不经过
+ * 这里的「注解可按原文发布」判据。本套件钉的是 nudo 四个面对返回位来源的同一条
+ * 判据 ⇒ dts 面显式 `--dts-authority nudo`（显式 `nudo` 与回落路径仍走它）。
  */
 import { describe, it, expect, afterAll } from "vitest";
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
@@ -42,7 +47,10 @@ function faces(key: string, src: string, extra: Record<string, string> = {}): Fa
   writeFileSync(file, src, "utf-8");
   const out = {} as Faces;
   for (const format of FORMATS) {
-    const r = runCli(["export", file, "--format", format]);
+    const r = runCli([
+      "export", file, "--format", format,
+      ...(format === "dts" ? ["--dts-authority", "nudo"] : []),
+    ]);
     expect(r.status, `${format} 面 exit ${r.status}：${r.stderr}`).toBe(0);
     out[format] = r.stdout;
   }

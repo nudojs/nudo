@@ -1988,6 +1988,9 @@ interface Priv {
   pad: number;
 }
 `;
+  /** nudo 推断通道的 dts 文本：`--dts-authority nudo` 必须逐字节相同。
+   *  `makeAdder` 的 `entry@L5` 不再罗列 `Case:` 行：函数值的返回位现在取自它的函数体
+   *  （`(x: number) => number`），与主签名同形 ⇒ 按「无信息损失的 case 不罗列」略去 */
   const ADDER_LEGACY_DTS = `interface Priv {
   pad: number;
 }
@@ -2064,6 +2067,7 @@ export class Square extends Shape {
     expect(r.stderr).toBe("dts authority: tsc\n");
   });
 
+  it("--dts-authority nudo：stdout 是 nudo 推断通道的文本（逐字节钉住），stderr 报原因", () => {
     const dir = tsProject({ "adder.ts": ADDER_TS });
     const r = exportDts(dir, "adder.ts", "--dts-authority", "nudo");
     expect(r.status).toBe(0);
@@ -2116,8 +2120,23 @@ export class Square extends Shape {
     expect(forced.stderr).toContain("dts authority: nudo — javascript input\n");
   });
 
+  it("目标文件所在目录解析不到 typescript（文件在任何 node 项目之外）：从 nudojs 自身的位置解析，仍是 tsc 权威", () => {
+    const dir = tmpProject("nudo-dts-authority-", { "adder.ts": ADDER_TS });
+    const r = exportDts(dir, "adder.ts");
+    expect(r.status).toBe(0);
+    expect(r.stdout).toBe(`${ADDER_TSC_DTS}\n`);
+    expect(r.stderr).toBe("dts authority: tsc\n");
+  });
+
+  it("项目自带的 typescript 损坏（包在、加载抛错）：不换用别处的那份——回落 nudo 推断、--out 的产物在模块 marker 之后落台账、闸门跳过并提示", () => {
     const dir = tmpProject("nudo-dts-authority-", { "adder.ts": ADDER_TS });
     writeSrcTsconfig(dir);
+    mkdirSync(join(dir, "node_modules", "typescript"), { recursive: true });
+    writeFileSync(
+      join(dir, "node_modules", "typescript", "package.json"),
+      JSON.stringify({ name: "typescript", main: "index.js" }),
+    );
+    writeFileSync(join(dir, "node_modules", "typescript", "index.js"), "throw new Error('broken typescript install');\n");
     const viaJson = exportDts(dir, "adder.ts", "--json");
     expect(viaJson.status).toBe(0);
     expect(jsonOf(viaJson)).toEqual({
