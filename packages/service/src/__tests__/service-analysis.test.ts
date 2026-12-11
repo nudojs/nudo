@@ -4,7 +4,7 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { readFileSync, mkdtempSync, writeFileSync, rmSync, mkdirSync } from "node:fs";
 import { analyzeFile, collectCallRecords, analyzeFileAsync as analyzeFileAsync_____analyzer_ts } from "../analyzer.ts";
-import { litValue, numLit, type Abs, formatShape, resetCheckSourceMemo, resetGeneralizeMemo, resetNudoModuleExecCache, resetParseSourceCache, abs, strLit } from "@nudojs/core";
+import { litValue, numLit, type Abs, formatShape, resetCheckSourceMemo, resetGeneralizeMemo, resetNudoModuleExecCache, resetParseSourceCache, abs, strLit, constraintToEntryAbs, number } from "@nudojs/core";
 import { withTmpProject, writeTmpFile, tmpProject } from "./tmp-project.ts";
 import { synthesizeExternalFunctions, dedupeCallRecords } from "../analyzer-diagnose.ts";
 import { MAX_RECORD_TYPE_NODES, neverAbs, type CallRecord } from "../evaluator/call-record.ts";
@@ -15,7 +15,7 @@ import { resetAbsCallBudget } from "@nudojs/core/internal";
 import { analyzeFileAsync } from "@nudojs/service";
 import { clearEvalCache } from "../eval-run.ts";
 import { clearAbsModuleCache } from "../abs-modules-graph.ts";
-import { disambiguateCallsiteNames, callsiteCaseName, caseExpectedSatisfied } from "../analyzer-orchestrate-uncached-cases.ts";
+import { disambiguateCallsiteNames, callsiteCaseName, caseExpectedSatisfied, stripNestedSlotPreds } from "../analyzer-orchestrate-uncached-cases.ts";
 import { collectCallRecords as collectCallRecords_____analyzer_orchestrate_calls_ts, } from "../analyzer-orchestrate-calls.ts";
 import { injectBindings, typeExprToDirective } from "../what-if.ts";
 import type { Diagnostic } from "../analyzer-types.ts";
@@ -587,6 +587,26 @@ infiniteDec(5);
     expect(clean.diagnostics.map((x) => x.code)).not.toContain("nudo:loop-truncated");
     expect(clean.diagnostics.map((x) => x.code)).not.toContain("nudo:recursion-truncated");
   });
+
+  // 类型注解里的递归类型展开到层数上限：是截断，但**不是**调用截断——test 面
+  // 报专用码，措辞与 check 面（core check.ts 的同名分支）同款，不指向抬预算。
+  const RECURSIVE_TYPE = `interface Tree { value: number; children: Tree[] }
+export function depth(t: Tree): number { return t.value; }
+depth({ value: 1, children: [] });
+`;
+  it("递归类型注解展开到界：test 面一条 info 专用码，不冒充递归截断", async () => {
+    const dir = tmpProject("nudo-type-expansion-");
+    const file = join(dir, "tree.ts");
+    writeFileSync(file, RECURSIVE_TYPE);
+    const result = await analyzeFileAsync(file, RECURSIVE_TYPE);
+    const cuts = result.diagnostics.filter((d) => d.code === "nudo:type-expansion-truncated");
+    expect(cuts).toHaveLength(1);
+    expect(cuts[0]!.severity).toBe("info");
+    expect(cuts[0]!.message).toContain("Recursive type 'Tree' was unfolded up to its depth bound");
+    expect(cuts[0]!.range.start.line).toBeGreaterThanOrEqual(1);
+    expect(cuts[0]!.suggestions?.join(" ")).not.toContain("@nudo:budget calls");
+    expect(result.diagnostics.some((x) => x.code === "nudo:recursion-truncated")).toBe(false);
+  });
 }
 });
 
@@ -1030,6 +1050,43 @@ describe("caseExpectedSatisfied 的严格变体（消费侧单测）", () => {
     expect(caseExpectedSatisfied(nested, parseCaseArgExpr("shape({ a: shape({ b: lit(2) }) })", 0))).toBe(false);
     expect(caseExpectedSatisfied(objA1, parseCaseArgExpr("shape({ a: lit(1) })", 0))).toBe(true);
     expect(caseExpectedSatisfied(objA1, parseCaseArgExpr("shape({ a: number() })", 0))).toBe(true);
+  });
+  it("__proto__ 槽按成员执法：类型不符不被结构比较放过，谓词满足时放行", () => {
+    const slotTable = (entries: Record<string, Abs>) => {
+      const slots: Record<string, { value: Abs }> = Object.create(null);
+      for (const [k, v] of Object.entries(entries)) slots[k] = { value: v };
+      return slots;
+    };
+    const expected = abs(
+      {
+        k: "obj",
+        slots: slotTable({
+          own: constraintToEntryAbs(number().gt(0), "own"),
+          ["__proto__"]: constraintToEntryAbs(number(), "m"),
+        }),
+      },
+      undefined,
+      undefined,
+      "exact",
+    );
+    const wrong = abs(
+      { k: "obj", slots: slotTable({ own: numLit(1), ["__proto__"]: strLit("x") }) },
+      undefined,
+      undefined,
+      "exact",
+    );
+    const ok = abs(
+      { k: "obj", slots: slotTable({ own: numLit(1), ["__proto__"]: numLit(2) }) },
+      undefined,
+      undefined,
+      "exact",
+    );
+    expect(caseExpectedSatisfied(wrong, expected)).toBe(false);
+    expect(caseExpectedSatisfied(ok, expected)).toBe(true);
+    const stripped = stripNestedSlotPreds(expected);
+    expect(
+      Object.hasOwn((stripped.shape as { slots: Record<string, unknown> }).slots, "__proto__"),
+    ).toBe(true);
   });
 });
 });

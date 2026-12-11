@@ -131,6 +131,7 @@ Off by default — a forged cache report could hide violations, so enable it onl
 | `NUDO_CACHE_MAX_FNS` | Session LRU `maxFns` | `1024` | Same rules as above. |
 | `NUDO_CACHE_MAX_EVALRUNS` | Session LRU `maxEvalRuns` | `32` | Same rules as above. |
 | `NUDO_DEPS_CACHE_DIR` | Cross-project `@types` harvest cache root | `~/.cache/nudo/deps` | Path, or `off` / `0` to disable the deps layer. Fail-open; see [Performance](../guides/performance.md). |
+| `NUDO_DEPS_CACHE_MAX_MB` | Deps cache size cap | `256` | Size in MiB; any other value falls back to the default. After each write the oldest entries are evicted (FIFO by mtime) until the directory fits; the entry just written is never evicted. |
 | `NUDO_HARVEST_NODE` | `@types/node` harvest | enabled | `off` disables harvesting Node APIs (explicit skip, not a silent fallback). |
 | `NUDO_DRAFT_FORCE` | Write guard for contract drafts | unset | `1` allows `contract --draft --write` (and the agent draft-write tool) when no project root is found for the file, **and** allows `contract --from-dts --write` to overwrite an existing **machine-generated** draft that differs. A **hand-edited** draft is never overwritten. |
 
@@ -145,6 +146,6 @@ The general order is **CLI flag > environment variable > `package.json#nudo` > d
 | `maxForks` | `NUDO_MAX_FORKS` > `nudo.analysis.maxForks` > 5000 (no CLI flag). |
 | `sessionCache.*` | Explicit host API (`setSessionCacheLimits`) > `NUDO_CACHE_MAX_*` > `nudo.sessionCache.*` > default. |
 | Disk cache | `nudo.cache` (any explicit value, even `false`) > `NUDO_CACHE_DIR` (only when the key is unset) > off. |
-| `NUDO_DEPS_CACHE_DIR` / `NUDO_HARVEST_NODE` / `NUDO_DRAFT_FORCE` | Env-only knobs; no `package.json` counterpart. |
+| `NUDO_DEPS_CACHE_DIR` / `NUDO_DEPS_CACHE_MAX_MB` / `NUDO_HARVEST_NODE` / `NUDO_DRAFT_FORCE` | Env-only knobs; no `package.json` counterpart. |
 
 Config lookup itself (`findProjectConfig`) is keyed by the analyzed file's location, so different packages in one monorepo can sit under different configs by giving each its own `nudo`-bearing `package.json`.

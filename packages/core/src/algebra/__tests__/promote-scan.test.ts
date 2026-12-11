@@ -8,6 +8,7 @@ import { describe, it, expect } from "vitest";
 import { parseSource } from "../parse-source.ts";
 import { scanPromotions } from "../promote-scan.ts";
 import { abs } from "../abs.ts";
+import { v as termVar } from "../term.ts";
 
 function scan(src: string, fnName = "f") {
   const file = parseSource(src);
@@ -48,6 +49,48 @@ describe("promote-scan: for-of iteratee", () => {
   it("for-of over any param promotes to arr", () => {
     const r = scan(`function f(items) { let s = 0; for (const x of items) s += x; return s; }`);
     expect(r.promotedShapes.get("items")?.k).toBe("arr");
+  });
+
+  it("loop var takes the element domain of the iterated param, not the param's own α", () => {
+    // `xs: T[]`：形参位 α 是 A1，元素域是 T ⇒ 循环变量的应用点实参是 T
+    const file = parseSource(`function f(xs, cb) { for (const v of xs) cb(v); return xs; }`);
+    const decl = (file.program.body as Array<{ type: string; id?: { name?: string } | null; body: never }>).find(
+      (s) => s.type === "FunctionDeclaration" && s.id?.name === "f",
+    )!;
+    const initial = new Map([
+      [
+        "xs",
+        abs(
+          { k: "arr", element: abs({ k: "any" }, termVar("T"), undefined, "path") },
+          termVar("A1"),
+          undefined,
+          "exact",
+        ) as never,
+      ],
+      ["cb", abs({ k: "any" }, termVar("A2"), undefined, "path") as never],
+    ]);
+    const r = scanPromotions(decl.body, ["xs", "cb"], ["A1", "A2"], initial);
+    const cb = r.fnRels.get("cb")?.abs.shape as { paramTypes?: Array<{ term?: { id?: string } }> };
+    expect(cb.paramTypes?.[0]?.term?.id).toBe("T");
+  });
+
+  it("loop var over a param whose array has no symbolic element gets a fresh α", () => {
+    // `xs: number[]`：元素没有符号域 ⇒ 循环变量不得复用形参位 α A1
+    const file = parseSource(`function f(xs, cb) { for (const v of xs) cb(v); return xs; }`);
+    const decl = (file.program.body as Array<{ type: string; id?: { name?: string } | null; body: never }>).find(
+      (s) => s.type === "FunctionDeclaration" && s.id?.name === "f",
+    )!;
+    const initial = new Map([
+      [
+        "xs",
+        abs({ k: "arr", element: abs({ k: "prim", type: "number" }, undefined, undefined, "exact") }, undefined, undefined, "exact") as never,
+      ],
+      ["cb", abs({ k: "any" }, termVar("A2"), undefined, "path") as never],
+    ]);
+    const r = scanPromotions(decl.body, ["xs", "cb"], ["A1", "A2"], initial);
+    const cb = r.fnRels.get("cb")?.abs.shape as { paramTypes?: Array<{ term?: { id?: string; op?: string } }> };
+    expect(cb.paramTypes?.[0]?.term?.id).not.toBe("A1");
+    expect(cb.paramTypes?.[0]?.term?.op).toBe("var");
   });
 });
 

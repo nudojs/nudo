@@ -547,3 +547,20 @@ BUG-1149 SRC_D2         old=[f] indexed=[f,g] ON codes=[nudo:opaque-result]   �
 **对外行为补充**（并入 changeset）：第 1 条 ⇒「CJS 单值 + 导出类型」不再切
 `export =`；第 2 条 ⇒ 无注解 getter 在多返回时从「首个 return 的类型」变 `unknown`；
 第 6 条 ⇒ 与结论无关的 `capability-denied` 从 `nudo check` 上屏面消失。
+
+## 21. 后续状态（2026-11-28）
+
+本节只记录前文哪些表述已被后续切片取代；实施细节不在此保留（证据在测试 /
+changeset / git）。现行未闭环项见 `plans/2026-11-24-root-cause-eradication.md` §2。
+
+- **§15 决策 3 已取代**（「service `collectTopLevelFunctions` 提供节点，索引只有名字，
+  不能替换」）：索引 `entryInfos` 现带节点 / 语句 / 13 种入口形态与结构化 `exported`
+  字段，是可调用入口的唯一来源；service 的 `collectTopLevelFunctions` 是读索引的薄
+  适配层。
+- **§16「不删孪生扫描器、删除归阶段 3」已完成**：`listTopFunctions` /
+  `listClassEntryNames` / `SUPPLEMENTARY_ENTRY_FORMS` 已从 `./internal` 面删除，形态
+  标签由结构字段取代（新增入口形态不再需要同时补标签）。
+- **§1 引用的 `scan-top-functions.ts:7` 注释与 §12 文件清单里的 `scan-top-functions.ts`**：
+  该文件已删除。
+- **LSP 本地符号面**（`buildSymbolTable` / `documentSymbols`）改读索引新增的事实
+  （声明序 / 作用域链 / 出现位 / 导出说明符），不再自带作用域遍历。

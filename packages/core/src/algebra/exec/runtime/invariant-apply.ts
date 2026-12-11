@@ -128,7 +128,17 @@ function drill(v: Abs, path: InvariantSpec["path"], spec: InvariantSpec): Abs {
         if (w !== e) changed = true;
         return w;
       });
-      return changed ? abs({ ...s, elements }, undefined, undefined, v.conf) : v;
+      // `[*]` 覆盖尾域（rest 元组的变长位同样是元素）
+      const tail = s.rest === undefined ? undefined : drill(s.rest, rest, spec);
+      if (tail !== s.rest) changed = true;
+      if (!changed) return v;
+      // 定长元组不写 rest 键（形状与改前逐字节一致）
+      return abs(
+        s.rest === undefined ? { ...s, elements } : { ...s, elements, rest: tail },
+        undefined,
+        undefined,
+        v.conf,
+      );
     }
     if (s.k === "sum") {
       let changed = false;

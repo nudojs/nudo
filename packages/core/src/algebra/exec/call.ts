@@ -32,6 +32,7 @@ import {
   presentCallResultFace,
 } from "../contract/contract-face.ts";
 import { pushThrowExit, peekThrowExitsSince, throwExitsMark, withNewTargetReset, undef, callAtFunctionBoundary } from "./runtime/state.ts";
+import { evalSumMembers } from "./runtime/sum-parts.ts";
 import {
   callBudgetKey,
   enterCall,
@@ -92,11 +93,11 @@ export function $call(fn: Abs, args: Abs[], thisVal?: Abs): Abs {
 }
 
 function $callInner(fn: Abs, args: Abs[], thisVal?: Abs): Abs {
-  // 函数 union：对每个 member 同序求值后 join（member 各自走面采用）
+  // 函数 union：对每个 member 同序求值后 join（member 各自走面采用）。成员
+  // 路径上的抛出记 throw 出口、值只 join 未抛成员——见 evalSumMembers。
   if (fn?.shape?.k === "sum") {
-    const results = fn.shape.members.map((m) => $call(m, args, thisVal));
-    if (results.every((r) => r.shape.k === "unknown")) return unknown;
-    return results.reduce((a, b) => joinAbs(a, b));
+    const joined = evalSumMembers(fn.shape.members, (m) => $call(m, args, thisVal));
+    return joined.shape.k === "unknown" ? unknown : joined;
   }
   // #123 fix B：callee 声明契约 → 调用边界采用契约面。参数位仅替换无信息
   // 实参（any / 非 lit unknown），返回位按 presentCallResultFace 呈现。

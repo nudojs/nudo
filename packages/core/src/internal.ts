@@ -16,8 +16,13 @@ export { isPointConstraint, widenObservationAbs } from "./algebra/widen-observat
 
 // BUG-034：类成员表（实例 / 静态分面）——LSP 成员补全与 check 的成员面同源
 export { localClassMemberTable } from "./algebra/scan/scan-call-graph.ts";
-export { defaultExportLocalName } from "./algebra/scan/scan-top-functions.ts";
-export { literalConstValuesOf, memberKeyNameOf } from "./algebra/scan/member-keys.ts";
+// BUG-013：默认导出的本地名（跨文件调用记录 targetExport ↔ 入口名对账；nudojs / service 用）
+export { defaultExportLocalName } from "./algebra/scan/scan.ts";
+
+// 身份键 × 就地写（brand-key-by-identity）：收割产物离开收割器前登记身份子树
+// （内存收割 / 磁盘读回共用）；别名实例化副本不带身份；共享写代数供会话缓存失效判定。
+export { tagIdentitySubtrees, getSharedWriteEpoch, markSharedIdentityBrands } from "./algebra/abs.ts";
+export { substAbsDroppingIdentity } from "./algebra/hof.ts";
 
 // leak / budgets / memo keys
 export {
@@ -36,12 +41,16 @@ export {
 } from "./algebra/contract/projection-budget.ts";
 export {
   type AbsBudgetStats, FORK_TRUNCATION_LABEL, HOST_EFFECT_LABEL_PREFIX, MAX_EVAL_TOTAL_FORKS,
-  MAX_CALL_DEPTH, MAX_TOTAL_CALLS, PROMISE_MICRO_ERROR_LABEL, PROMISE_MICRO_OVERFLOW_LABEL,
+  MAX_CALL_DEPTH, MAX_TOTAL_CALLS, MAX_UNION_WIDTH, PROMISE_MICRO_ERROR_LABEL, PROMISE_MICRO_OVERFLOW_LABEL,
+  UNION_TRUNCATION_LABEL,
   bumpEvalForkBudget, callBudgetKey,
   enterCall, exitCall, getAbsCallBudgetStats, getEvalForkBudgetLimit,
   getEvalForkCount, noteAbsTruncation, noteEvalForkTruncation, noteHostEffectBlocked,
   resetAbsCallBudget, resetEvalForkBudget, setAbsTruncationCollector,
-  setEvalForkBudgetLimit, stableCallId, truncatedAbs, withFnBudgetOverride
+  setEvalForkBudgetLimit, stableCallId, truncatedAbs, withFnBudgetOverride,
+  // 试算观测隔离（可能被丢弃的探测调用不得在共享观测面留账；service 的
+  // 值通道签名补全用它包合成调用）
+  withSpeculativeEvalObservability
 } from "./algebra/call-budget.ts";
 export {
   // budget 归因段构建器（check / health 两面共用，#health-budget 单一实现）
@@ -58,6 +67,10 @@ export {
   // 截断 suggestion 具体修值单源（core check 面 + service analyzer 截断臂
   // 共用——analyz器面不得手写第二份公式）
   suggestedForkCeiling, suggestedDepthCeiling, suggestedCallsCeiling,
+  // 联合宽度截断的 issue 文案单源（core check 面 + service analyzer 截断臂共用）
+  unionTruncationTexts,
+  // 无名导出成员（nudo:unnamed-entry）的 issue 文案单源（core check 面 + service 分析面共用）
+  unnamedEntryTexts,
 } from "./algebra/check/check-report.ts";
 export {
   MAX_PROMISE_MICROS, getPromiseMicrosLength
@@ -113,6 +126,16 @@ export {
   beginDepFingerprintEpoch, endDepFingerprintEpoch,
   normPath, resolveDepPath, sidecarSpecsOf, stablePathKey, stablePathKeyGraph
 } from "./algebra/key/load-deps-fp.ts";
+// TS NodeNext「声明相对说明符」改写表（service 运行时模块加载 / 类型注解解析与
+// core 侧车基址共用同一份：同一 specifier 在三个面必须命中同一个文件）
+export { nodeNextSpecRewrites } from "./algebra/contract/module-specifier.ts";
+// 「输入是不是 JavaScript」的唯一判据（service 的分析编排据此只在 JS 输入上置
+// dts 渲染所需的 AST 事实）。
+export { parseModeFor } from "./algebra/parse-source.ts";
+// 函数返回位试算（438：check 面与 service 的签名补全漏斗共用同一份判定）
+export {
+  createFnReturnTrials, type FnDeclaredArgs, type FnReturnTrialOptions, type FnReturnTrials,
+} from "./algebra/exec/fn-return-trial.ts";
 export {
   // DESIGN-003：sidecar 契约身份=导出名；emit 层据此把 `export { _c as class }`
   // 的本地名归一到导出名（engine machinery——产品面走 localNamedExports）
@@ -140,7 +163,7 @@ export {
   viewTemplateParts
 } from "./algebra/template.ts";
 export {
-  denoteGuard
+  denoteGuard, hasPropertyByOwner, hasPropertyClause
 } from "./algebra/denote.ts";
 export {
   escapeTemplateTypeFixed, formatObjectKey, isJsBindingIdent, isJsIdent,
@@ -153,7 +176,7 @@ export {
 // scan extras used by service (rest of scan stays check-internal)
 export {
   type InjectedDomainEvidenceOpts, type InjectedDomainRecord,
-  checkInjectedDomainEvidence, listTopFunctions
+  checkInjectedDomainEvidence
 } from "./algebra/scan/scan.ts";
 
 // evaluator collectors (not the $op runtime)
@@ -169,6 +192,10 @@ export {
 export {
   type EvalFallbackStats, getEvalFallbackStats, resetEvalFallbackStats
 } from "./algebra/exec/run.ts";
+export {
+  type ModuleInitCallThrow,
+  setModuleInitThrowCollector,
+} from "./algebra/diagnostics/module-init.ts";
 export {
   type EvalMemberDiag, OBJECT_PROTO_NAMES, anyMemberResult,
   definitelyUncallableMember, getAbsOrigin, isEvalMissingSlotEnabled,
@@ -230,16 +257,31 @@ export {
   absTypeForTsAnnotation,
   absTypeForTsTypeNode,
   absTypeForTsTypeText,
+  // 类型注解展开到界的截断标签：check 面（core）与分析器面（service）各自把
+  // 标签映射成 nudo:type-expansion-truncated，文案单源在两个同名分支
+  TYPE_EXPANSION_BUDGET_LABEL,
+  TYPE_RECURSION_LABEL_PREFIX,
   importedTypesForSource,
   namedTypeNodesForSource,
   namedTypeTextsForSource,
   sameFileAnnotationEnv,
   valueTypeTextsForSource,
-  resolveNamedTypeText,
-  splitTypeArgs,
   type AnnotationEnv,
   type ImportedTypeTables,
 } from "./algebra/contract/ts-type-shape.ts";
+// 类型注解的引用分析（结构面单点）：service dts 面「注解在产物里立不立得住」
+// 的判定（不可解析名 ⇒ dropped 台账；裸泛型引用 ⇒ 回落）与类型形参事实消费。
+// 此前 service 侧靠正则抓标识符 + 手工遮蔽，限定名 / 注解自带类型形参即漂移。
+export {
+  tsTypeParamsOfNode,
+  tsTypeParamsOfText,
+  tsTypeRefsOfNode,
+  tsTypeRefsOfText,
+  tsTypeRefSpansOfText,
+  type TsTypeParamInfo,
+  type TsTypeRefs,
+  type TsTypeRefSpan,
+} from "./algebra/contract/ts-type-refs.ts";
 // check 签名面的形参类型文本（`nudo check` 与 lsp hover 的形参行同口径；
 // 此前 LSP 侧留同公式拷贝 formatEntryParamShapeLike 靠手工同步）
 export { formatEntryParamShape } from "./algebra/check/check-signatures.ts";
@@ -249,15 +291,27 @@ export { keySetIncompleteAbs, markKeySetOpenAbs } from "./algebra/objects.ts";
 // JS Error 家族构造器名（service 补全近似表 builtin-prototype 的错误类
 // 判定复用；此前 8 名复刻 BUILTIN_ERROR_CLASSES 靠"保持同步"注释互钉）
 export { ERROR_CTOR_NAMES } from "./algebra/diagnostics/error-names.ts";
+// TS 有成员语法的 well-known symbol 名单（引擎槽键投影 `@@X` ↔ `Symbol.X`）：入口表
+// 定名（memberKeyNameOf）与 service dts 面的成员键还原共用这一份——两边各维护
+// 一份的话，同一个方法在 check 面有名字、在 dts 面却还原不回 `[Symbol.iterator]`。
+export { WELL_KNOWN_SYMBOLS } from "./algebra/scan/member-keys.ts";
 // ADR 0001 绑定索引层：经 internal 供 service / lsp 消费；`.` 产品面不泄漏
-// （见 kernel-merge.md「绑定索引层」）。阶段 1 切片 1 只暴露最小只读面。
+// （见 kernel-merge.md「绑定索引层」）。入口表（entries / entryInfos，含
+// `exported` 导出事实）是 check / service 分析面的唯一入口来源。
 export {
   buildSemanticIndex,
+  NO_LOCAL,
+  type BindingForm,
   type EntryForm,
   type EntryInfo,
-  SUPPLEMENTARY_ENTRY_FORMS,
+  type ExportSlotInfo,
+  type ExportSpecifierInfo,
+  type LocalBinding,
+  type NameOccurrence,
+  type ScopeInfo,
   type SemanticIndex,
   type SymbolId,
+  type UnnamedExportMember,
 } from "./algebra/scan/semantic-index.ts";
 // ADR 0001 阶段 1 切片 4.1：Evidence 只读面 + 发布门影子双读。
 // 仍经 internal 通道；`.` 产品面不泄漏（§10 决议 3）。

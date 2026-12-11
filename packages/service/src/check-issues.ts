@@ -25,10 +25,26 @@
  * 逐字口径是三面共用的事实；mock 装载失败的 suggestion 按**错误种类**细分
  * （重复声明 / 导出名缺失 / 表达式解析失败 / 文件缺失，见
  * {@link mockFromErrorSuggestion}）。
+ *
+ * 第四条旁路通道是**求值期失败**（模块装载失败 ⇒ 闸门无法裁决该文件）：
+ * core 的回落只在装了 collector 的窗口里可见，`checkSource` 的返回值里没有
+ * ⇒ 本模块同时是那条 fail-closed 折叠的落点（{@link checkSourceWithEvalGate}
+ * / {@link foldEvalGateFailures}）——此前只有 CLI `nudo check` 的调用点手工
+ * 装过，LSP 诊断 / agent `nudo/check` / vite 插件三个面对「只有求值才暴露」
+ * 的顶层失败（TDZ 等）一律零 error。
  */
 import { existsSync } from "node:fs";
 import { dirname, isAbsolute, resolve as resolvePath } from "node:path";
-import { type CheckIssue } from "@nudojs/core";
+import {
+  checkSource,
+  pTrue,
+  setEvalFallbackCollector,
+  type CheckIssue,
+  type CheckOptions,
+  type CheckReport,
+  type EvalFallback,
+  type Phi,
+} from "@nudojs/core";
 import { DIAG } from "@nudojs/core/internal";
 import {
   extractDirectives,
@@ -387,4 +403,157 @@ export function collectCheckSupplementIssues(
   if (mockFromErrors.length > 0) issues.push(...mockFromErrorIssues(mockFromErrors));
   issues.push(...envUnresolvedIssues(filePath, source));
   return issues;
+}
+
+// ════════════════════════════════════════════════════════════════════════
+// 求值期失败（闸门无法裁决该文件）—— fail-closed 的唯一实现
+// -----------------------------------------------------------------------
+
+/**
+ * `nudo:internal` 分析失败诊断的 message 前缀。
+ *
+ * CLI 面识别「分析失败 ⇒ 闸门未能判定」的**唯一**判据：`nudo:internal`
+ * 这个码本身还被 core 的 assign 通道降级路径占用（severity **warning**，
+ * message 形如 `assign channel check failed: …`）⇒ 不得用「码相同」当判据
+ * （否则把那条 warning 误判成分析失败 ⇒ 缓存不回写 ⇒ 性能退化）。
+ */
+export const ANALYSIS_FAILED_PREFIX = "analysis failed: module evaluation failed";
+
+/**
+ * 一条回落是否让闸门**无法裁决该文件**（必须 fail-closed）。
+ *
+ * core 的回落两维（`packages/core/src/algebra/exec/run.ts` 的 `evalFallbackOf`
+ * / `gateFatalOf`）：
+ * - **标签（谁的责任）**：`unsupported:*`（能力边界）/ `module-throw`（程序
+ *   自身抛）/ `internal`（引擎 / 宿主边界自身违约）；
+ * - **可见性（闸门能不能裁决）**：`gateFatal` —— 装载期逃逸 ⇒ 该模块装载
+ *   失败（导出全丢）⇒ 闸门看不到任何入口 ⇒ 零诊断 + exit 0 ⇒ **闸门假绿**。
+ *
+ * ⇒ 进失败信号的是**可见性**，不是标签：`internal` 恒进；`module-throw`
+ * 仅**装载期**逃逸时进（调用期的逃逸由该次调用的 throws 面承载）；
+ * `unsupported:*`（能力边界）**不进**（不得大面积假红）。
+ *
+ * 唯一判据：CLI `nudo check` / `--fix`、LSP / vite 的 `checkSourceWithEvalGate`
+ * 与观测面 `analyzeFileWithEvalFailures` 都调它。
+ */
+export function isGateFatalEvalFallback(f: EvalFallback): boolean {
+  return f.reason === "internal" || f.gateFatal === true;
+}
+
+/** 本模块当前装着的闸门 collector 的缓冲（嵌套时用于还原上一层）。 */
+let activeGateFailures: EvalFallback[] | null = null;
+
+/**
+ * 在一段**同步**求值窗口内观测闸门失败：装 collector → 跑 `run` → 还原。
+ *
+ * ⚠ `run` 必须同步：collector 是「作用域内的单槽 / 无作用域 = 进程级单槽」
+ * （core 的 `setEvalFallbackCollector`），跨 await 安装会盖掉并发分析的观察者。
+ * 窗口内若替换掉了**非本模块**装的外层 collector（如 CLI 整窗 collector），
+ * 还原后它不再生效 ⇒ 那种调用方必须把外层已收的作为 `evalFailures` 自己拼接
+ * （`runCheck` 即此形态）。
+ */
+export function collectEvalGateFailures<T>(run: () => T): { value: T; evalFailures: EvalFallback[] } {
+  const evalFailures: EvalFallback[] = [];
+  const outer = activeGateFailures;
+  activeGateFailures = evalFailures;
+  setEvalFallbackCollector((f) => {
+    if (isGateFatalEvalFallback(f)) evalFailures.push(f);
+  });
+  try {
+    return { value: run(), evalFailures };
+  } finally {
+    activeGateFailures = outer;
+    // 还原本模块装的上一层 collector；没有 ⇒ 卸掉（回落按窗口归因，不串台）
+    setEvalFallbackCollector(
+      outer
+        ? (f) => {
+            if (isGateFatalEvalFallback(f)) outer.push(f);
+          }
+        : null,
+    );
+  }
+}
+
+/**
+ * 闸门失败 → 诊断 + 人类面行（两个通道分开发诊断；**标签 ≠ 可见性**）：
+ * - `internal`（引擎 / 宿主边界违约）⇒ `nudo:internal` + 「报引擎 bug」文案；
+ * - 装载期逃逸的用户代码异常（`gateFatal === true`）⇒ `nudo:module-throw`
+ *   + 指向**用户代码**的文案（不得让用户去报引擎 bug），同样 fail-closed。
+ *
+ * 人类面行（`lines`）走 stderr（`--json` 面的 stdout 是机器契约，不得混入
+ * 自由文本）。同一原因会被多个求值通道各记一条 ⇒ 文案去重（条数仍如实报
+ * 回落**总**数）。无失败 ⇒ 两个数组都为空（宿主不必再判空合并）。
+ */
+export function foldEvalGateFailures(
+  filePath: string,
+  failures: readonly EvalFallback[],
+): { issues: CheckIssue[]; lines: string[] } {
+  const issues: CheckIssue[] = [];
+  const lines: string[] = [];
+  const engineFailures = failures.filter((f) => f.reason === "internal");
+  const loadThrows = failures.filter((f) => f.reason !== "internal");
+  if (engineFailures.length > 0) {
+    const detail = [...new Set(engineFailures.map((f) => f.message))].join("; ");
+    issues.push({
+      severity: "error",
+      code: DIAG.internal,
+      message: `${ANALYSIS_FAILED_PREFIX} (engine internal fallback ×${engineFailures.length}): ${filePath} — ${detail}`,
+      suggestion:
+        "the module could not be evaluated (engine internal failure) — the gate could not decide this file; fix the reported cause, or report it as an engine bug together with the checked source file",
+    });
+    lines.push(
+      `error: analysis failed for ${filePath}: module evaluation failed (engine internal fallback ×${engineFailures.length}) — ${detail}`,
+    );
+  }
+  if (loadThrows.length > 0) {
+    const detail = [...new Set(loadThrows.map((f) => f.message))].join("; ");
+    issues.push({
+      severity: "error",
+      code: DIAG.moduleThrow,
+      message: `${filePath} — module evaluation failed: ${detail} (the module throws while loading)`,
+      suggestion:
+        "the module could not be evaluated — its top-level code throws (the gate could not decide this file); fix the reported cause",
+    });
+    lines.push(
+      `error: analysis failed for ${filePath}: module evaluation failed ×${loadThrows.length} — ${detail}`,
+    );
+  }
+  return { issues, lines };
+}
+
+/** {@link checkSourceWithEvalGate} 的返回形状。 */
+export type CheckGateResult = {
+  /** 已并入闸门失败诊断的 check 报告 */
+  report: CheckReport;
+  /** 本次 `checkSource` 窗口内观测到的闸门失败（全量，未去重） */
+  evalFailures: EvalFallback[];
+  /** 人类面失败行（宿主自行决定走 stderr / 日志） */
+  lines: string[];
+};
+
+/**
+ * `checkSource` 的 fail-closed 入口：**所有宿主**（LSP 编辑器诊断 / agent
+ * `nudo/check` / vite 插件 / CLI）的 `checkSource` 调用都应走它——模块装载
+ * 失败（含只有求值才暴露的 TDZ / 未定义全局等）自动折成 error 级诊断，
+ * 不再依赖某个调用点「恰好先装过 collector」。
+ *
+ * memo 命中同样有效：core 的整文件 memo 条目携带本轮求值回落，命中时逐条
+ * 重放给当前 collector（`check-issues` 的闸门在重复 validate / 被别的消费方
+ * 抢先 prime 时同样成立）——回落是求值的属性，不依赖调用顺序。
+ */
+export function checkSourceWithEvalGate(
+  filePath: string,
+  source: string,
+  phi: Phi = pTrue,
+  opts: CheckOptions = {},
+): CheckGateResult {
+  const { value: report, evalFailures } = collectEvalGateFailures(() =>
+    checkSource(filePath, source, phi, opts),
+  );
+  const folded = foldEvalGateFailures(filePath, evalFailures);
+  return {
+    report: folded.issues.length > 0 ? mergeCheckIssues(report, folded.issues) : report,
+    evalFailures,
+    lines: folded.lines,
+  };
 }

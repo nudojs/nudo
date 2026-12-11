@@ -18,6 +18,8 @@ import {
   buildCaseDirective,
   serializeCaseArg,
   serializeCaseJson,
+  caseJsonFailureEnvelope,
+  finalizeCaseJson,
   contractSurface,
   draftContract,
   emitContract,
@@ -31,7 +33,7 @@ import {
   unifiedDiff,
   type EmitContractResult,
   type EmitDerivedResult,
-  type CaseJson,
+  type CaseJsonEnvelope,
 } from "@nudojs/service/emit";
 import { getHoverAtPosition, getCasesForFile, type HoverContractOpts } from "./lsp-surface.ts";
 import { sanitizeErrorMessage } from "./sanitize.ts";
@@ -39,7 +41,10 @@ import { configIgnoreThrows } from "./gate-config.ts";
 import {
   analyzeFile,
   analyzeFileAsync,
+  analyzeFileForTest,
+  analysisErrorCountOf,
   buildEvalInjection,
+  checkSourceWithEvalGate,
   defaultLoadModule,
   findProjectConfig,
   contractConfig,
@@ -53,6 +58,8 @@ import {
   mergeCheckIssues,
   collectCheckSupplementIssues,
   buildTestReport,
+  formatAssertionsBlock,
+  formatWhatIfResult,
   pathNotFoundError,
   targetPathError,
   formatPathErrorText,
@@ -67,9 +74,7 @@ import {
   classMemberKeyName,
 } from "@nudojs/parser";
 import {
-  formatAbs,
   formatShape,
-  checkSource,
   serializeCheckJson,
   pTrue,
   formatContractTierLine,
@@ -409,6 +414,12 @@ export type CheckToolParams = {
 export function buildLspInjection(
   filePath: string,
   source: string,
+  /**
+   * 宿主模块加载器（server 注入的 buffer-aware loadModule）：未保存 buffer 里的
+   * **依赖改动**经它进入注入包的模块图（`inject.modules`）与 `@nudo:mock-module`
+   * 覆盖。缺省不传 ⇒ 纯磁盘装载（既有调用方行为不变）。
+   */
+  loadModule?: (spec: string, fromFile: string) => string | undefined,
 ): RunTranspiledOptions {
   // env 名单：文件级 `@nudo:env`（文本扫描，不 parse ⇒ 语法错文件也不炸）
   // ∪ 项目级 package.json#nudo.env —— 与 CLI `allEnvNames` 同口径。
@@ -434,12 +445,15 @@ export function buildLspInjection(
   // （BUG-227）/ mock-module 覆盖 / mock seeds / env 全局 / as / replace 全在
   // 里面）。解析策略 = parser 的宽松 `parse`（与 migrate verify / health 同款）。
   // D1 指令文法诊断传 `[]`：本面原本就丢，保持现状（见函数头注）。
+  // loadModule：只在调用方持有宿主 loader 时转发（未保存 buffer 的依赖改动
+  // 进模块图）；无 loader 的调用方保持纯磁盘装载。
   const { inject } = buildEvalInjection(
     filePath,
     source,
     envNames,
     [],
     (_filePath, src) => parse(src),
+    loadModule,
   );
   return inject;
 }
@@ -510,14 +524,27 @@ export function checkTool(
     // 模块图（与 checkToLspDiagnostics 同源）：缺图时跨模块
     // 调用塌缩 unknown → nudo:unproven-return 假红（CLI/LSP
     // 同文件干净，agent 面分叉——E5 同源契约）
-    const analysisModules = evalAnalysisModules(filePath, source);
+    const analysisModules = evalAnalysisModules(
+      filePath,
+      source,
+      params.loadModule ?? deps.loadModule,
+    );
     const loadModule = params.loadModule ?? deps.loadModule ?? defaultLoadModule;
     // 注入装配（Bug 785）：与 CLI `buildCheckInjection` 同源 —— 行内指令
     // （`@nudo:as` / `@nudo:replace`）+ `@nudo:mock` + env 全局必须进包，
     // 否则 IDE 与 CLI 对同一文件给出**相反**的门禁结论（IDE 假红：
-    // 用户声明过 `raw` 是 number，IDE 仍按 string 判 `raw.toFixed` 不存在）。
-    const inject = buildLspInjection(filePath, source);
-    const report = checkSource(filePath, source, pTrue, {
+    // IDE 假红：用户声明过 `raw` 是 number，IDE 仍按 string 判 `raw.toFixed` 不存在）。
+    // 模块图随宿主 loader 装配：未保存 buffer 里的依赖改动对 check 面可见。
+    const inject = buildLspInjection(
+      filePath,
+      source,
+      params.loadModule ?? deps.loadModule,
+    );
+    // fail-closed 入口（service `checkSourceWithEvalGate`）：模块装载失败折成
+    // error 级 `nudo:module-throw` / `nudo:internal`——与 CLI `nudo check` /
+    // LSP 编辑器诊断 / vite 插件同一份折叠（此前 agent 面不装 collector ⇒
+    // 同一文件 CLI FAILED / agent「nudo check OK」）。
+    const report = checkSourceWithEvalGate(filePath, source, pTrue, {
       loadModule,
       fromFile: filePath,
       ...(analysisModules ? { modules: analysisModules } : {}),
@@ -527,7 +554,7 @@ export function checkTool(
       entryThrows: cCfg.entryThrows,
       ...(ignoreThrows.length > 0 ? { ignoreThrows } : {}),
       skips: collectSkipReturns(source),
-    });
+    }).report;
     // 分析器通道（BUG-235）：模块缺失 / 装配失败 / contract 家族诊断由
     // `analyzeFile` 产出 —— `checkSource` **看不到**它们 ⇒ 缺模块（原生必炸）
     // 的文件在 agent 面假绿（「nudo check OK」），而 CLI 与 LSP 编辑器面都判红。
@@ -699,12 +726,20 @@ export function hoverTool(
     const autoBind = resolveProjectAutoBind(filePath, params.autoBind);
     // 模块图（与 LSP hover 同源）：缺图时跨模块调用塌缩
     // unknown（intension `(_p0: A1) => unknown`——E5 同源契约）
-    const analysisModules = evalAnalysisModules(filePath, source);
+    const analysisModules = evalAnalysisModules(
+      filePath,
+      source,
+      params.loadModule ?? deps.loadModule,
+    );
     // 注入装配（Bug 786）：行内指令 / @nudo:mock / env 全局缺席 ⇒ 推导链
     // 塌缩 unknown（Nudo 词汇里 = 「推断失败」）而 CLI 面显示 number。
     // 传递协议：inject 随 opts 进 hover 的 generalizeFromAst（hover.ts 由
     // 片 C 接线：`HoverContractOpts.inject`），随 opts 进 collectAbsInlays。
-    const inject = buildLspInjection(filePath, source);
+    const inject = buildLspInjection(
+      filePath,
+      source,
+      params.loadModule ?? deps.loadModule,
+    );
     const hoverOpts: HoverContractOpts & { inject?: RunTranspiledOptions } = {
       loadModule,
       ...(autoBind === false ? { autoBind: false } : {}),
@@ -790,6 +825,11 @@ export type TestToolParams = {
  * 字符串数组一律**工具错误**。
  *
  * **路径错误通道（Bug 956）**：路径不可用 ⇒ 结构化 `pathErrors[]`。
+ *
+ * **胜负判定（与 CLI 同一份信封）**：`ok` / `summary.errors` 由 service 的
+ * `finalizeCaseJson` 写入（CLI `nudo test --json` 调同一个构造器）；失败
+ * （断言失败或 error 级分析诊断，含模块求值失败）⇒ 两个面都 `isError: true`，
+ * 人类摘要带与 CLI 文本面同一段断言文本（`✗ 0 passed · 2 failed`）。
  */
 export async function testTool(
   params: TestToolParams,
@@ -821,25 +861,23 @@ export async function testTool(
     // 分析走**异步**入口（Bug 993，族 25 收口接线）：同步 `analyzeFile` 不预载
     // path 型 env ⇒ 工具输出随「同一进程里谁先被调用过」变，且分析缓存键只有
     // env 文件内容、没有预载状态 ⇒ 陈旧结果被喂给后续调用。
-    const result = await analyzeFileAsync(
-      filePath,
-      source,
-      undefined,
-      undefined,
-      params.loadModule ?? deps.loadModule ?? defaultLoadModule,
-      "all",
-    );
-    let json = serializeCaseJson(result, filePath);
-    // 断言汇总（Bug 754）：与 CLI `nudo test --json` 同口径并入
+    // 入口本体与 CLI `nudo test` 同一份（service 的 `analyzeFileForTest`）：行内
+    // 指令文法 warning、模块级求值失败的 error 级诊断（BUG-014）在那里并入
+    // ⇒ `diagnostics` / `ok` / `summary.errors` 与 CLI 同源。
+    const result = await analyzeFileForTest(filePath, source, {
+      loadModule: params.loadModule ?? deps.loadModule ?? defaultLoadModule,
+    });
+    // 断言汇总（Bug 754）+ 胜负判定（`ok` / `summary.errors`）：与 CLI
+    // `nudo test --json` **同一份**信封构造器（service 的 `finalizeCaseJson`）
+    // ——此前 agent 面只补到 `assertions` 为止 ⇒ 失败被编码成 `ok: undefined`
+    // ⇒ 按 `ok === false` 判定的消费方判成成功。
     const report = buildTestReport(filePath, result);
-    json = {
-      ...json,
-      assertions: {
-        passed: report.passed,
-        failed: report.failed,
-        unchecked: report.unchecked,
-      },
-    };
+    let json: CaseJsonEnvelope = finalizeCaseJson(
+      serializeCaseJson(result, filePath),
+      report,
+      [],
+      analysisErrorCountOf(result),
+    );
     // 过滤（Bug 761）：summary.cases 与 payload 同源（外部 case 也计入）
     if (Array.isArray(params.functions) && params.functions.length > 0) {
       const keep = new Set(params.functions);
@@ -859,8 +897,12 @@ export async function testTool(
       };
       json = { ...json, functions: filtered, summary } as typeof json;
     }
+    // 失败必须与成功**可区分**（两个面共用同一份判据）：断言失败 / error 级
+    // 分析诊断 ⇒ `isError: true`（只看传输层标志的 MCP 客户端也能发现）。
+    const failed = !json.ok;
     if (params.format === "json") {
-      return textResult(JSON.stringify(json, null, 2));
+      const text = JSON.stringify(json, null, 2);
+      return failed ? toolError(text) : textResult(text);
     }
     const lines: string[] = [
       `nudo test  ${json.file}`,
@@ -902,9 +944,15 @@ export async function testTool(
         }
       }
     }
+    // 断言段（与 CLI `nudo test` 文本面同一段文本——`✗ 0 passed · 2 failed`）：
+    // 此前人类摘要里没有胜负判读行 ⇒ 失败的见证在文本面上不可见。
+    lines.push("");
+    lines.push(...formatAssertionsBlock(report));
+    // 缺省面 = 人类摘要 + 完整 CaseJson（`ok` / `summary.errors` 在 JSON 里）
     lines.push("");
     lines.push(JSON.stringify(json, null, 2));
-    return textResult(lines.join("\n"));
+    const text = lines.join("\n");
+    return failed ? toolError(text) : textResult(text);
   } catch (err) {
     return analysisError(err, deps);
   }
@@ -913,8 +961,9 @@ export async function testTool(
 /**
  * 路径错误 → agent test 工具返回体（Bug 956 / 770）。
  *
- * `format:"json"`：**CaseJson 信封**（与 CLI `nudo test --json` 对同一路径
- * 不可用时的产物同构——含 `assertions` 与 `pathErrors[]`）；文本面：一行
+ * `format:"json"`：**CaseJson 失败信封**（与 CLI `nudo test --json` 对同一路径
+ * 不可用时的产物**同一份构造器**——service 的 `caseJsonFailureEnvelope`，含
+ * `ok:false` / `summary.errors` / `assertions` / `pathErrors[]`）；文本面：一行
  * 原因 + `fix:` 提示。两种面都走 `toolError`（`isError: true`）。
  */
 function testPathErrorResult(
@@ -922,23 +971,7 @@ function testPathErrorResult(
   format: "text" | "json" | undefined,
 ): AgentToolResult {
   if (format === "json") {
-    const envelope: CaseJson = {
-      version: 1,
-      file: error.path,
-      summary: { functions: 0, externalFunctions: 0, cases: 0, diagnostics: 0 },
-      functions: [],
-      diagnostics: [],
-      assertions: { passed: 0, failed: 0, unchecked: 0 },
-      pathErrors: [
-        {
-          path: error.path,
-          code: error.code,
-          message: error.message,
-          suggestion: error.suggestion,
-        },
-      ],
-    };
-    return toolError(JSON.stringify(envelope, null, 2));
+    return toolError(JSON.stringify(caseJsonFailureEnvelope(error.path, [error]), null, 2));
   }
   return toolError(formatPathErrorText([error]));
 }
@@ -1042,18 +1075,10 @@ export async function whatIf(
       undefined,
       params.loadModule ?? deps.loadModule ?? defaultLoadModule,
     );
-    const binding = result.bindings.get(target);
-    // 无损 Abs
-    const typeStr = binding ? formatAbs(binding.abs) : "unknown";
-
-    const notes: string[] = [];
-    if (applied.length > 0) notes.push(`Bindings applied: ${applied.join(", ")}`);
-    if (unapplied.length > 0) {
-      notes.push(`Bindings not applied (no injectable top-level variable declaration; @nudo:as does not apply to functions/classes): ${unapplied.join(", ")}`);
-    }
-    return textResult(
-      `Type of "${target}": ${typeStr}${notes.length > 0 ? `\n${notes.join("\n")}` : ""}`,
-    );
+    // 回答文本与 CLI `check --what-if --target` 同一实现（service 的
+    // `formatWhatIfResult`）——此前这里裸 `formatAbs(binding.abs)` ⇒ 模块级函数
+    // 的绑定 Abs 没有 returnType ⇒ 打出 `(a, b) => ?`，而 CLI 是 `(a, b) => number`。
+    return textResult(formatWhatIfResult(target, result, applied, unapplied));
   } catch (err) {
     return analysisError(err, deps);
   }
@@ -2136,7 +2161,7 @@ function topLevelFunctionSlots(source: string): Array<{ name: string; line: numb
   for (const stmt of programBody(ast)) {
     const line = stmt.loc?.start?.line;
     if (typeof line !== "number") continue;
-    // export default：有名取本地名，匿名取 "default"（与 core listTopFunctions 同口径）
+    // export default：有名取本地名，匿名取 "default"（与语义索引入口表同口径）
     if (stmt.type === "ExportDefaultDeclaration") {
       const decl = stmt.declaration;
       if (!decl) continue;

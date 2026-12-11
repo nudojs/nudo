@@ -17,7 +17,7 @@
 
 import { existsSync, statSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { harvestDts, type HarvestedEnv } from "./harvest-dts.ts";
+import { harvestDts, markHarvestedEnvShared, type HarvestedEnv } from "./harvest-dts.ts";
 import { createEnvironment, type Abs } from "@nudojs/core";
 import { defineEnv as defineNodeEnv } from "@nudojs/env/node";
 import { defineEnv as defineEsEnv } from "@nudojs/env/es";
@@ -30,6 +30,7 @@ import {
 } from "./harvest-disk.ts";
 import {
   harvestCacheKey,
+  harvestEnvWithinDiskBudget,
   materializeHarvestJson,
   serializeHarvestJson,
 } from "./harvest-json.ts";
@@ -243,9 +244,9 @@ export function harvestNodeTypes(
     return result;
   }
 
-  // B2 磁盘层：HarvestJson 跨会话复用（键含 dts 内容哈希）
+  // B2 磁盘层：HarvestJson 跨会话复用（键含 dts 内容哈希，路径按包根相对化）
   const diskRoot = depsCacheRoot();
-  const dtsHash = dtsClosureHash(dts);
+  const dtsHash = dtsClosureHash(dts, root);
   const pkgVersion = readPkgVersion(root);
   const diskKey = harvestCacheKey("@types/node", {
     dtsHash,
@@ -270,20 +271,22 @@ export function harvestNodeTypes(
         stats,
         cached: true,
       };
+      markHarvestedEnvShared(env);
       nodeHarvestCache.set(key, result);
       return result;
     }
   }
 
   try {
-    const env = harvestDts(dts, { maxMs });
+    const env = harvestDts(dts, { maxMs, pkgName: "@types/node" });
     const stats: HarvestNodeStats = {
       files: env.stats.files,
       symbols: env.stats.symbols,
       skipped: env.stats.skipped,
       ...(env.stats.degraded !== undefined ? { degraded: env.stats.degraded } : {}),
     };
-    if (diskRoot) {
+    // 落盘预算同 harvestPackageWithDisk：超限整包不落盘（冷 / 热同口径）
+    if (diskRoot && harvestEnvWithinDiskBudget(env)) {
       writeHarvestDisk(
         diskRoot,
         diskKey,
@@ -302,6 +305,7 @@ export function harvestNodeTypes(
       stats,
       cached: false,
     };
+    markHarvestedEnvShared(env);
     nodeHarvestCache.set(key, result);
     return result;
   } catch (e) {

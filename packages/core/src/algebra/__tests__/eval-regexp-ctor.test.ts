@@ -13,6 +13,14 @@
  */
 import { describe, it, expect } from "vitest";
 import { runTranspiled, callTranspiledExportFull, litValue } from "@nudojs/core";
+import { abs, type Abs } from "../abs.ts";
+import { absTypeForTsTypeText } from "../contract/ts-type-shape.ts";
+import { formatShape } from "../format/format.ts";
+import {
+  runWithMayThrowSession,
+  setMayThrowCollector,
+  type MayThrowEffect,
+} from "../diagnostics/may-throw.ts";
 import { call, isNever, throwsError } from "./eval-helpers.ts";
 
 describe("evaluator new RegExp invalid args throw", () => {
@@ -57,6 +65,44 @@ describe("evaluator new RegExp literal folding", () => {
     const exports = runTranspiled(src, { mode: "analyze" });
     const p = { shape: { k: "prim", type: "string" }, conf: "path" } as never;
     expect(litValue(callTranspiledExportFull(exports, "f", [p]).result)).toEqual({ ok: false });
+  });
+});
+
+describe("RegExp 形参注解的品牌面", () => {
+  const effectOf = (src: string): { value: string; effects: string[] } => {
+    const effects: MayThrowEffect[] = [];
+    let result: { result?: unknown } = {};
+    const str = abs({ k: "prim", type: "string" }, undefined, undefined, "path");
+    runWithMayThrowSession(() => {
+      setMayThrowCollector((e) => effects.push(e));
+      try {
+        result = call(src, "f", [absTypeForTsTypeText("RegExp")!, str]);
+      } catch {
+        /* 定抛走异常通道：效果面为空 */
+      }
+    });
+    setMayThrowCollector(null);
+    return { value: formatShape(result.result as Abs), effects: [...new Set(effects.map((e) => e.kind))] };
+  };
+
+  it("注解出的 `RegExp` 是品牌：split / replace / search / match 的 pattern 闸门认得它，不记 TypeError 效果", () => {
+    expect(effectOf(`export function f(r, s) { return s.split(r); }`)).toEqual({ value: "string[]", effects: [] });
+    expect(effectOf(`export function f(r, s) { return s.replace(r, "x"); }`)).toEqual({ value: "string", effects: [] });
+    expect(effectOf(`export function f(r, s) { return s.search(r); }`)).toEqual({ value: "number", effects: [] });
+    expect(effectOf(`export function f(r, s) { return s.match(r) ?? []; }`)).toEqual({
+      value: "[] | (string | undefined)[]",
+      effects: [],
+    });
+  });
+
+  it("自身成员按品牌读：source / flags 是 string，test 折 boolean", () => {
+    expect(effectOf(`export function f(r, s) { return r.source; }`)).toEqual({ value: "string", effects: [] });
+    expect(effectOf(`export function f(r, s) { return r.flags; }`)).toEqual({ value: "string", effects: [] });
+    expect(effectOf(`export function f(r, s) { return r.test(s); }`)).toEqual({ value: "boolean", effects: [] });
+  });
+
+  it("对照：flags 不可知的正则上 `matchAll` 仍记 TypeError（不带 `g` 的正则原生抛）", () => {
+    expect(effectOf(`export function f(r, s) { return s.matchAll(r); }`).effects).toEqual(["TypeError"]);
   });
 });
 

@@ -38,9 +38,12 @@ import {
   extractDeclaredThrows,
   unknown as absUnknown,
   $invoke,
+  $get,
   $new,
   getEvalClass,
   contractDiagCount,
+  type ContractDiag,
+  type EvalClassSpec,
   literalMeetsConstraint,
   litValue,
   collectAbsFreeVars,
@@ -48,9 +51,9 @@ import {
   substPred,
   takeContractDiagsSince,
   type EffectiveContract,
-  type ContractDiag,
   type NudoConstraint,
   type Pred,
+  type Shape,
   type Term,
   type TypeofName,
 } from "@nudojs/core";
@@ -80,7 +83,9 @@ import { findProjectConfig, contractConfig, analysisConfig } from "./evaluator/c
 import { defaultLoadModule } from "./load-module.ts";
 import {
   buildEntryDomain,
+  createFnReturnTrials,
   entryThisReceiverOf,
+  type FnReturnTrials,
 } from "@nudojs/core/internal";
 import { tryEvalCall, tryEvalCallFull, tryRunEval } from "./eval-run.ts";
 import {
@@ -95,7 +100,14 @@ import {
   absIsBetter,
 } from "./analyzer-abs-eval.ts";
 import { COLLAPSE_LITERAL_THRESHOLD, dedupeCallRecords } from "./analyzer-diagnose.ts";
-import { extractFormals, extractParamNames, resolveFunctionNode } from "./analyzer-ast.ts";
+import {
+  collectTopLevelFunctions,
+  extractFormals,
+  extractParamNames,
+  resolveFunctionNode,
+  classNodeOfName,
+  classConstructorNodeOf,
+} from "./analyzer-ast.ts";
 import { annotationEnvForFile } from "./ts-annotation.ts";
 import type {
   AnalyzeLoadModule,
@@ -153,6 +165,11 @@ export type UncachedCaseEnv = {
    * ⇒ 两侧共用同一份 memo：谁先算谁算，后手复用（诊断也只报一次）。
    */
   effectiveContractMemo?: Map<string, EffectiveContractMemo>;
+  /**
+   * 值通道函数值的返回位补全会话（见 `flushFnReturnTrials`）：各漏斗登记待补全
+   * 的见证值，orchestrate 在全部求值结束后统一补全。
+   */
+  fnReturnTrials?: FnReturnTrialQueue;
 };
 
 /**
@@ -451,11 +468,12 @@ function expectedStructurallySatisfied(actual: Abs, expected: Abs): boolean {
  * 剔除**槽上**（及更深层）的谓词，保留顶层谓词与结构。
  * 仅用于结构面 `leqAbs`；值级执法见 `expectedSlotPredicatesHold`。
  */
-function stripNestedSlotPreds(abs: Abs, depth = 0): Abs {
+export function stripNestedSlotPreds(abs: Abs, depth = 0): Abs {
   if (depth > 16) return abs;
   const s = abs.shape;
   if (s.k !== "obj") return abs;
-  const slots: typeof s.slots = {};
+  // 槽表无原型：__proto__ 键不落原型 setter
+  const slots: typeof s.slots = Object.create(null);
   let changed = false;
   for (const [k, slot] of Object.entries(s.slots)) {
     const v = slot.value;
@@ -743,13 +761,288 @@ function isAbsolutePath(p: string): boolean {
 }
 
 /**
+ * 引擎的 `undefined` 值：`unknown` 形状 + `lit` term（引擎没有独立的 undef
+ * 形状）。它是一个**确定的返回值**，与「求值没给出值域」的 bare unknown
+ * 只差一个 term。
+ */
+function isUndefinedLiteralAbs(a: Abs): boolean {
+  return a.shape.k === "unknown" && a.term?.op === "lit" && a.term.value === undefined;
+}
+
+/** bare unknown：`unknown` 形状且没有 term ⇒ 求值没有给出值域（推断失败 / 不透明）。 */
+function isBareUnknownAbs(a: Abs): boolean {
+  return a.shape.k === "unknown" && !a.term;
+}
+
+/**
+ * 弱未知：bare unknown **或** `undefined` 值。只给「这次求值有没有给出可用的
+ * 值域」取保守口径的位置用（指令见证 / 重求值闸门 / 聚合见证）；入口兜底
+ * 与类方法派发认 `undefined` 值为有效结果。
+ */
+function isWeakUnknownAbs(a: Abs): boolean {
+  return a.shape.k === "unknown" && (!a.term || isUndefinedLiteralAbs(a));
+}
+
+/**
+ * 本地名 → 导出槽的入口求值：`export default f` / `export { f as default }` /
+ * `export { f as g }` 的入口名是**本地名**，而求值导出表的键是**导出槽名**
+ * ⇒ 按入口名（及其 assignedName 回退名）求值都落空。这里按 core 的导出槽
+ * 解析器（`resolveExportSlotCall`，与 check 面同一实现）把本地名换成槽名再
+ * 派发一次；解析不到 / 槽不在导出表 ⇒ undefined（调用方继续既有回落）。
+ *
+ * mock 仍按**本地名**的作用域选（同名 `@nudo:mock` 各归各函数）：先选出本
+ * 函数那一份再交 tryEvalCallFull（作用域选择幂等）。
+ */
+function entryCallViaExportSlot(
+  source: string,
+  filePath: string,
+  localName: string,
+  args: Abs[],
+  opts: {
+    envNames?: string[];
+    mocks?: Record<string, Abs>;
+    loadModule?: AnalyzeLoadModule;
+    depKey?: string | null;
+    thisArg?: Abs;
+  },
+): ReturnType<typeof tryEvalCallFull> {
+  let exports: Record<string, unknown> | undefined;
+  try {
+    exports = tryRunEval(source, filePath, {
+      envNames: opts.envNames,
+      ...(opts.mocks ? { mocks: opts.mocks } : {}),
+      ...(opts.loadModule ? { loadModule: opts.loadModule } : {}),
+      ...(opts.depKey !== undefined ? { depKey: opts.depKey } : {}),
+    })?.exports;
+  } catch {
+    return undefined;
+  }
+  if (!exports) return undefined;
+  const slot = resolveExportSlotCall(parseSource(source), localName, exports);
+  // cjs-member 形态（`module.exports = { m }` 的成员）由 tryEvalCallFull 自己派发。
+  if (slot === undefined || slot.kind === "cjs-member") return undefined;
+  return tryEvalCallFull(source, filePath, slot.key, args, {
+    envNames: opts.envNames,
+    mocks: opts.mocks,
+    collectMemberDiags: true,
+    collectCalls: true,
+    ...(opts.thisArg ? { thisArg: opts.thisArg } : {}),
+    ...(opts.loadModule ? { loadModule: opts.loadModule } : {}),
+    depKey: opts.depKey,
+  });
+}
+
+/**
+ * 类构造器的入口实参 = 构造器形参的**声明域**（`.ts` 的形参注解 / 无注解
+ * 默认值的初始化式 / `?` 位的 `undefined` 臂 / rest），与函数入口的 entry@
+ * 实参、core 桥的构造实参同走 `buildEntryDomain` 这一个入口域实现。
+ *
+ * 恒 `any` 播种会让参数属性失域（`this.x = x` 写进 any）⇒ 读构造器参数的
+ * 方法退成 `number | string` / `unknown`，而同一份源码的 check 面与 tsc
+ * 都是 `number`。类在本文件入口表里查不到（依赖模块的类 / 非顶层类）⇒
+ * undefined，调用方回落 any 播种。
+ */
+function ctorArgAbsListOf(
+  source: string,
+  filePath: string | undefined,
+  clsName: string,
+): Abs[] | undefined {
+  const clsNode = classNodeOfName(parseSource(source), clsName);
+  if (!clsNode) return undefined;
+  const ctorNode = classConstructorNodeOf(clsNode);
+  if (!ctorNode) return [];
+  return buildEntryDomain(clsName, source, extractFormals(ctorNode, source), {
+    paramNodes: (ctorNode as { params?: unknown[] }).params,
+    annotationEnv: annotationEnvForFile(source, filePath),
+  }).args;
+}
+
+// ---------------------------------------------------------------------------
+// 值通道 fn Abs 的签名补全
+//
+// 返回位置 / 对象成员里的函数表达式（`return (x) => x + n`）与具名函数引用
+// （`return inner`）是**值通道**里的函数值：转译出的闭包（`$fnVal`）只带
+// 源码注解给出的形参面，模块函数声明在值位置是宿主函数门面（只有元数）⇒
+// 都没有返回位 ⇒ dts 的 fn 分支只能发布 `(x: number) => unknown` /
+// `(arg0: unknown) => unknown`。
+//
+// 补全的实现与 `nudo check` 同源：core 的 `createFnReturnTrials`（按声明的
+// 形参域对这个函数值做一次合成调用，返回值域打 `observed` 来源就地写进 fn
+// shape 的 `returnType`——与调用出口 `refineFnReturnType` 同一口径）。本文件
+// 只负责两件事：声明域从哪来、什么时候做。
+//
+// **什么时候做：本文件全部求值结束之后**（orchestrate 末尾 flush）。合成调用
+// 执行的是真函数体，闭包捕获的模块级状态会被它改动；落在求值之间的话，后面
+// 入口 / 指令见证读到的就是被改过的状态（同一份源码的见证随补全漂移，带期望
+// 的 `@nudo:case` 甚至会假红）。
+//
+// **代价：落账面上凡是由见证 Abs 派生的东西都要在补全之后重算。** 各漏斗在
+// 落账处登记刷新闭包（无损 Abs 文本 / 聚合结构 / 期望判定）；刷新里新落的
+// 诊断按登记时的位置插回（输出顺序 = 源码顺序）。
+// ---------------------------------------------------------------------------
+
+/** 一次文件分析的返回位补全会话（orchestrate 末尾 flush，见文件头）。 */
+export type FnReturnTrialQueue = {
+  trials: FnReturnTrials;
+  /** 待补全的见证值（按 Abs 身份去重；flush 按登记顺序补全） */
+  values: Abs[];
+  /** `values` 的身份索引（`hasPendingFnReturnTrials` 按身份查） */
+  valueIds: WeakSet<object>;
+  /**
+   * 补全之后要重算的落账面。`refresh` 就地改它登记的对象（Abs 文本 / 聚合
+   * 结构 / 提示标签），新落的诊断推进 `env.diagnostics` 后由 flush 截下来、
+   * 插回登记时的位置（补全发生在所有落账之后，不插回去就排到文件末尾）。
+   * `owner` 是这段落账面所属的函数：新落的诊断要进它的逐函数快照（否则命中
+   * 回放的那一轮少这几条）。
+   */
+  deferred: {
+    refresh: () => void;
+    owner: FunctionAnalysis | undefined;
+    diagAnchor: { at: number; after: Diagnostic | undefined } | undefined;
+  }[];
+};
+
+/** 诊断数组的插入锚：当时的长度 + 最后一条（flush 时按对象身份重定位）。 */
+function diagAnchorOf(diagnostics: readonly Diagnostic[]): {
+  at: number;
+  after: Diagnostic | undefined;
+} {
+  return { at: diagnostics.length, after: diagnostics[diagnostics.length - 1] };
+}
+
+function fnReturnTrialQueueOf(env: UncachedCaseEnv): FnReturnTrialQueue {
+  let q = env.fnReturnTrials;
+  if (q === undefined) {
+    q = {
+      trials: createFnReturnTrials({
+        // 宿主函数门面（`return inner`：只有名字 + 元数）的声明域 = 同名顶层
+        // 函数的入口域（与 entry@ / 构造实参同走 buildEntryDomain）
+        declaredArgsOf: (name, arity) => {
+          if (name === undefined) return undefined;
+          const node = fnSigTopLevelFnNode(env.source, name);
+          if (!node) return undefined;
+          const declared = entryArgAbsListOf(node, env.source, name, env.filePath);
+          return declared.length < arity
+            ? undefined
+            : { args: declared.slice(0, arity), names: extractParamNames(node) };
+        },
+      }),
+      values: [],
+      valueIds: new WeakSet<object>(),
+      deferred: [],
+    };
+    env.fnReturnTrials = q;
+  }
+  return q;
+}
+
+/**
+ * 登记一条见证值：它里面的值通道函数值在本文件全部求值结束后补全返回位。
+ * 返回它是否确有待补的函数值——落账处据此把由这个值派生的文本 / 判定推迟到
+ * 补全之后（`deferUntilFnReturnTrials`）。
+ */
+export function registerFnReturnTrials(a: Abs | undefined, env: UncachedCaseEnv): boolean {
+  if (!a) return false;
+  const q = fnReturnTrialQueueOf(env);
+  if (!q.trials.hasPending(a)) return false;
+  if (!q.valueIds.has(a)) {
+    q.valueIds.add(a);
+    q.values.push(a);
+  }
+  return true;
+}
+
+/** 这些值里是否有登记过的待补全值（同一条 Abs 身份）。 */
+export function hasPendingFnReturnTrials(
+  env: UncachedCaseEnv,
+  values: readonly (Abs | undefined)[],
+): boolean {
+  const q = env.fnReturnTrials;
+  return q !== undefined && values.some((v) => v !== undefined && q.valueIds.has(v));
+}
+
+/**
+ * 把一段落账面推迟到补全之后重算（就地改登记时的对象）。`refresh` 若落诊断，
+ * 用 `diagAnchorOf(diagnostics)` 给出插入锚。
+ */
+export function deferUntilFnReturnTrials(
+  env: UncachedCaseEnv,
+  owner: FunctionAnalysis | undefined,
+  diagAnchor: { at: number; after: Diagnostic | undefined } | undefined,
+  refresh: () => void,
+): void {
+  fnReturnTrialQueueOf(env).deferred.push({ refresh, owner, diagAnchor });
+}
+
+/** 补全后新落的诊断及其所属函数（orchestrate 并进该函数的逐函数快照）。 */
+export type FnReturnTrialDiags = { owner: FunctionAnalysis | undefined; diags: Diagnostic[] };
+
+/**
+ * 补全本文件登记的全部见证值，再重算推迟的落账面；返回刷新新落的诊断。
+ * 调用点唯一：orchestrate 末尾、全部求值结束之后、逐函数快照落盘之前
+ * （快照按对象身份带诊断 / 提示——刷新后的对象必须就是快照里的对象）。
+ */
+export function flushFnReturnTrials(env: UncachedCaseEnv): FnReturnTrialDiags[] {
+  const q = env.fnReturnTrials;
+  if (q === undefined) return [];
+  const diagnostics = env.diagnostics;
+  const produced: FnReturnTrialDiags[] = [];
+  /** 每个锚点后已插回的条数（同一锚的多段刷新按登记顺序依次排在其后） */
+  const insertedAfter = new Map<Diagnostic, number>();
+  for (const v of q.values) q.trials.complete(v);
+  for (const d of q.deferred) {
+    const before = diagnostics.length;
+    d.refresh();
+    const list = diagnostics.splice(before);
+    if (list.length === 0) continue;
+    produced.push({ owner: d.owner, diags: list });
+    // 插回登记时的位置：按前一条诊断的对象身份重定位（期间可能有诊断被撤掉，
+    // 下标会漂）；锚点不在了才退回登记时的下标
+    const after = d.diagAnchor?.after;
+    let at = d.diagAnchor?.at ?? diagnostics.length;
+    if (after !== undefined) {
+      const i = diagnostics.indexOf(after);
+      if (i >= 0) {
+        at = i + 1 + (insertedAfter.get(after) ?? 0);
+        insertedAfter.set(after, at - i - 1 + list.length);
+      }
+    }
+    diagnostics.splice(Math.min(at, diagnostics.length), 0, ...list);
+  }
+  return produced;
+}
+
+let topLevelFnNodeCache: { source: string; fns: Map<string, Node> } | undefined;
+
+/** 本文件顶层函数声明 / 函数值常量的函数节点（按名；别名槽与成员不算）。 */
+function fnSigTopLevelFnNode(source: string, name: string): Node | undefined {
+  if (topLevelFnNodeCache?.source !== source) {
+    const fns = new Map<string, Node>();
+    for (const entry of collectTopLevelFunctions(parseSource(source))) {
+      if (entry.noDeclaration || entry.name.includes(".")) continue;
+      const node = resolveFunctionNode(entry.node);
+      if (
+        node.type === "FunctionDeclaration" ||
+        node.type === "FunctionExpression" ||
+        node.type === "ArrowFunctionExpression"
+      ) {
+        if (!fns.has(entry.name)) fns.set(entry.name, node);
+      }
+    }
+    topLevelFnNodeCache = { source, fns };
+  }
+  return topLevelFnNodeCache.fns.get(name);
+}
+
+/**
  * 类方法（`C.m`）的见证派发。
  *
  * 源码里没有名为 `C.m` 的可调用表达式 ⇒ 以点号名调用必然失败 ⇒ 见证结果
- * 恒 unknown ⇒ 任何期望都必假红。这里按「类 Abs → $new（构造参数 any，
- * 入口无约束口径）→ 原型方法槽 $invoke」链直接派发见证调用；静态方法走
- * 「类 Abs → $invoke（静态槽）」。判不出（类不可见/派发失败）时返回
- * undefined，由调用方回落既有 unknown 路径（诚实：判不了就说判不了）。
+ * 恒 unknown ⇒ 任何期望都必假红。这里按「类 Abs → $new（构造实参 = 构造器
+ * 形参的声明域，见 ctorArgAbsListOf）→ 原型方法槽 $invoke」链直接派发见证
+ * 调用；静态方法走「类 Abs → $invoke（静态槽）」。判不出（类不可见 / 派发
+ * 失败）时返回 undefined，由调用方回落既有 unknown 路径（诚实：判不了就说
+ * 判不了）。
  */
 function evalClassMethodWitness(
   source: string,
@@ -800,23 +1093,42 @@ function evalClassMethodWitness(
   }
   if (!clsAbs) return undefined;
   const spec = getEvalClass(clsName);
+  // 沿 superClass 链取成员（注册表按 own 记；`extends null` / 宿主父类到链尾止）。
+  const chain: EvalClassSpec[] = [];
+  for (let s: EvalClassSpec | undefined = spec; s && !chain.includes(s); ) {
+    chain.push(s);
+    s = s.superSpec ?? (s.superName ? getEvalClass(s.superName) : undefined);
+  }
+  // getter 入口（访问器普查名 `C.prop`）：返回位是**读属性**的结果 ⇒ `$get`
+  // 而不是 `$invoke`（setter 不是入口）。继承读由 `$get` 自己走原型链。
+  const has = (pick: (s: EvalClassSpec) => boolean): boolean => chain.some(pick);
+  const getter = has((s) => Boolean(s.accessors?.[methodName]?.get) || Boolean(s.staticAccessors?.[methodName]?.get));
   const dispatch = (recv: Abs): Abs | undefined => {
     try {
-      const r = $invoke(recv, methodName, args);
-      if (!r || r.shape.k === "unknown" || r.shape.k === "never") return undefined;
+      const r = getter ? $get(recv, methodName) : $invoke(recv, methodName, args);
+      // 失败 = bare unknown（求值没给出值域）或 never（抛；本派发没有 throws
+      // 通道）。`undefined` 值（unknown 形状 + lit term）是**确定的返回值**：
+      // 无返回 / `return undefined` 的方法与模块级函数同发布 `undefined`——
+      // 此前按 `shape.k === "unknown"` 一并丢弃 ⇒ 回落 bare unknown ⇒ dts 发
+      // `unknown`（消费方 `const v: void = z.noRet()` 假红）。
+      if (!r || isBareUnknownAbs(r) || r.shape.k === "never") return undefined;
       return r;
     } catch {
       return undefined;
     }
   };
-  // 静态方法：类 Abs 上的静态槽（注册表命中 staticMethods 时优先）。
-  if (spec?.staticMethods?.[methodName] && !spec?.methods?.[methodName]) {
-    return dispatch(clsAbs);
-  }
-  // 实例方法：类 Abs → $new → 原型方法槽。构造参数按入口口径 any。
+  // 静态成员：类 Abs 上的静态槽（链上有静态方法 / 静态 getter 且没有同名实例
+  // 成员时优先——与 check 面 `classMethodIsStatic` 的链上口径一致，否则继承的
+  // 静态成员在实例接收者上读成 `undefined`，两面不同源）。
+  const staticOwn = has((s) => Boolean(s.staticMethods?.[methodName]) || Boolean(s.staticAccessors?.[methodName]?.get));
+  const instanceOwn = has((s) => Boolean(s.methods?.[methodName]) || Boolean(s.accessors?.[methodName]?.get));
+  if (staticOwn && !instanceOwn) return dispatch(clsAbs);
+  // 实例方法：类 Abs → $new → 原型方法槽。构造实参 = 构造器形参的声明域；
+  // 类节点查不到时按元数回落 any 播种。
   const ctorArity = Math.max(0, (spec?.ctor?.length ?? 1) - 1);
+  const ctorArgs = ctorArgAbsListOf(source, filePath, clsName);
   try {
-    const inst = $new(clsAbs, Array.from({ length: ctorArity }, () => anyAbs));
+    const inst = $new(clsAbs, ctorArgs ?? Array.from({ length: ctorArity }, () => anyAbs));
     const r = dispatch(inst);
     if (r) return r;
   } catch {
@@ -935,10 +1247,7 @@ export function evaluateCaseDirectives(
           },
         );
         const res = evalFull?.result;
-        const weakUnknown =
-          !!res &&
-          res.shape.k === "unknown" &&
-          (!res.term || (res.term.op === "lit" && res.term.value === undefined));
+        const weakUnknown = !!res && isWeakUnknownAbs(res);
         const evalOk = !!res && (evalHosted || (!weakUnknown && res.conf !== "opaque"));
         if (evalOk && evalFull) {
           caseAbs = evalFull.result;
@@ -984,12 +1293,10 @@ export function evaluateCaseDirectives(
             caseArgsAbs,
             filePath,
             mockSeedsToAbsMocks(seeds),
+            undefined,
+            loadModule,
           );
-          const weak =
-            !!absFull &&
-            absFull.result.shape.k === "unknown" &&
-            (!absFull.result.term ||
-              (absFull.result.term.op === "lit" && absFull.result.term.value === undefined));
+          const weak = !!absFull && isWeakUnknownAbs(absFull.result);
           const absOk =
             !!absFull &&
             !weak &&
@@ -1029,49 +1336,74 @@ export function evaluateCaseDirectives(
           : directive.expected,
         source: "directive",
       };
+      // 值通道函数值（返回位置的闭包 / 具名函数引用）的返回位在本文件全部
+      // 求值结束后才补全 ⇒ 由这个值派生的落账面（无损 Abs 文本 / 见证标签 /
+      // 期望判定）先按现值落账，补全后重算
+      const pendingTrial = registerFnReturnTrials(caseAbs, env);
       tryAttachIntension(caseEntry, source, fn.name);
       attachAbsToIntension(caseEntry, caseAbs, fn.name);
+      if (pendingTrial) {
+        deferUntilFnReturnTrials(env, analysis, undefined, () =>
+          attachAbsToIntension(caseEntry, caseAbs, fn.name),
+        );
+      }
       analysis.cases.push(caseEntry);
 
       if (directive.commentLine) {
-        const hasThrow = caseThrowsAbs.shape.k !== "never";
-        const resultStr = caseAbs.shape.k !== "never" ? formatShape(caseAbs) : "";
-        const throwStr = hasThrow ? `throws ${formatShape(caseThrowsAbs)}` : "";
-        const label = [resultStr, throwStr].filter(Boolean).join(" ");
-        const hintLabel = `=> ${label}`;
+        const commentLine = directive.commentLine;
+        const labelOf = (): string => {
+          const resultStr = caseAbs.shape.k !== "never" ? formatShape(caseAbs) : "";
+          const throwStr =
+            caseThrowsAbs.shape.k !== "never" ? `throws ${formatShape(caseThrowsAbs)}` : "";
+          return [resultStr, throwStr].filter(Boolean).join(" ");
+        };
 
-        let ok = true;
-        if (directive.expected) {
-          // 值级判定（谓词面）+ 结构判定：number().gt(0) 这类期望不再恒假红
-          ok = caseExpectedSatisfied(caseAbs, directive.expected);
-          // Bug 950 第三态：引擎**未能推断**实测值（实测 Abs 是 `unknown` /
-          // `conf === "opaque"`）⇒ **无法判定**，不是「类型不匹配」
-          // ⇒ 记 INFO（与 check 面同事实的 `nudo:opaque-result` 同严重度），
-          // **不发** `nudo:case-expected` error。
-          // 报告面（`run-test.ts` / `service/test-report.ts`）同步把这类记为
-          // `unchecked`（不置红）⇒ 两侧口径一致。
-          //
-          // ⚠ 判据必须在 `ok` **之外**：期望写成 `any()` 时 `caseExpectedSatisfied`
-          // 会借 core `leqAbs` 的「目标放宽 ⇒ 通过」捷径返回 true ⇒ 若只看 `!ok`，
-          // 这一支就不会触发 ⇒ 分析面会**静默**，与报告面的 `unchecked` 分叉。
-          if (inferenceFailed(caseAbs)) {
-            diagnostics.push({
-              range: { start: { line: directive.commentLine, column: 0 }, end: { line: directive.commentLine, column: 999 } },
-              severity: "info",
-              message: `debug "${directive.name}": the engine could not infer the actual value (got ${formatShape(caseAbs)}) — cannot judge the declared expectation ${formatExpected(directive.expected)}`,
-              code: DIAG.opaqueResult,
-            });
-          } else if (!ok) {
-            diagnostics.push({
-              range: { start: { line: directive.commentLine, column: 0 }, end: { line: directive.commentLine, column: 999 } },
-              severity: "error",
-              message: `debug "${directive.name}": expected ${formatExpected(directive.expected)}, got ${formatShape(caseAbs)}. The inferred return type does not match the expected type declared in the @nudo:case witness`,
-              code: DIAG.caseExpected,
-            });
+        const judge = (): boolean => {
+          let ok = true;
+          if (directive.expected) {
+            // 值级判定（谓词面）+ 结构判定：number().gt(0) 这类期望不再恒假红
+            ok = caseExpectedSatisfied(caseAbs, directive.expected);
+            // Bug 950 第三态：引擎**未能推断**实测值（实测 Abs 是 `unknown` /
+            // `conf === "opaque"`）⇒ **无法判定**，不是「类型不匹配」
+            // ⇒ 记 INFO（与 check 面同事实的 `nudo:opaque-result` 同严重度），
+            // **不发** `nudo:case-expected` error。
+            // 报告面（`run-test.ts` / `service/test-report.ts`）同步把这类记为
+            // `unchecked`（不置红）⇒ 两侧口径一致。
+            //
+            // ⚠ 判据必须在 `ok` **之外**：期望写成 `any()` 时 `caseExpectedSatisfied`
+            // 会借 core `leqAbs` 的「目标放宽 ⇒ 通过」捷径返回 true ⇒ 若只看 `!ok`，
+            // 这一支就不会触发 ⇒ 分析面会**静默**，与报告面的 `unchecked` 分叉。
+            if (inferenceFailed(caseAbs)) {
+              diagnostics.push({
+                range: { start: { line: commentLine, column: 0 }, end: { line: commentLine, column: 999 } },
+                severity: "info",
+                message: `debug "${directive.name}": the engine could not infer the actual value (got ${formatShape(caseAbs)}) — cannot judge the declared expectation ${formatExpected(directive.expected)}`,
+                code: DIAG.opaqueResult,
+              });
+            } else if (!ok) {
+              diagnostics.push({
+                range: { start: { line: commentLine, column: 0 }, end: { line: commentLine, column: 999 } },
+                severity: "error",
+                message: `debug "${directive.name}": expected ${formatExpected(directive.expected)}, got ${formatShape(caseAbs)}. The inferred return type does not match the expected type declared in the @nudo:case witness`,
+                code: DIAG.caseExpected,
+              });
+            }
           }
-        }
+          return ok;
+        };
 
-        caseHints.push({ line: directive.commentLine, label: hintLabel, ok });
+        // 见证标签与期望判定都由 caseAbs 派生 ⇒ 待补全时按现值先落账，补全后
+        // 就地重算（对象就是提示台账与逐函数快照里的那一个）
+        const hint: CaseHint = { line: commentLine, label: `=> ${labelOf()}`, ok: true };
+        if (pendingTrial) {
+          deferUntilFnReturnTrials(env, analysis, diagAnchorOf(diagnostics), () => {
+            hint.label = `=> ${labelOf()}`;
+            hint.ok = judge();
+          });
+        } else {
+          hint.ok = judge();
+        }
+        caseHints.push(hint);
       }
 
       const isActive = ci === Math.min(activeCaseIdx, caseDirectives.length - 1);
@@ -1214,7 +1546,7 @@ export function synthesizeCallSiteCases(
         let absRaw: Abs | undefined;
         let absResult: Abs | undefined;
         if (rec.resultAbs.shape.k !== "never" && rec.argAbs.length > 0) {
-          absRaw = tryEvalAbsRaw(source, candidate.name, rec.argAbs, filePath, mockSeedsToAbsMocks(seeds));
+          absRaw = tryEvalAbsRaw(source, candidate.name, rec.argAbs, filePath, mockSeedsToAbsMocks(seeds), undefined, loadModule);
           if (absRaw) {
             if (absIsBetter(absRaw, rec.resultAbs)) {
               absResult = absRaw;
@@ -1229,6 +1561,9 @@ export function synthesizeCallSiteCases(
         // 观测值是**调用现场语境**下的真值；重求值跑在**被分析文件语境**里
         // （模块状态不同 ⇒ 值可能不同），不得越过闸门覆盖观测值。
         const caseAbs = absResult ?? rec.resultAbs;
+        // 值通道函数值（返回位置的闭包 / 具名函数引用）的返回位在本文件全部
+        // 求值结束后才补全 ⇒ 无损 Abs 文本先按现值落账，补全后重算
+        const pendingTrial = registerFnReturnTrials(caseAbs, env);
         const caseResult: CaseResult = {
           name: caseNames[idx]!,
           argAbs: [...rec.argAbs],
@@ -1241,6 +1576,11 @@ export function synthesizeCallSiteCases(
         // 「观测值已足够精确」时用**目标语境**的值覆盖**现场语境**的观测值
         // （模块状态不同时值不同 ⇒ 报告出的调用点真值与实际调用结果矛盾）。
         if (absRaw) attachAbsToIntension(caseResult, caseAbs, candidate.name);
+        if (pendingTrial && absRaw) {
+          deferUntilFnReturnTrials(env, candidate.analysis, undefined, () =>
+            attachAbsToIntension(caseResult, caseAbs, candidate.name),
+          );
+        }
         // 单一见证名只出现一次（Bug 170）：外部调用点可能被两条合成路径各自
         // 变成 case（已固化的 directive 见证 + 主候选循环的 callsite 见证）
         // ⇒ 台账里同名两条、人类面打印两遍、`summary.cases` 重复计数。
@@ -1254,7 +1594,7 @@ export function synthesizeCallSiteCases(
       // 排除不声明覆盖，sound；全部不可求值时不产 symbolic case（诚实）。
       const remaining = ordered
         .slice(callSiteBudget)
-        .filter((rec) => !rec.argAbs.some((a) => a.shape.k === "unknown" && !a.term));
+        .filter((rec) => !rec.argAbs.some((a) => isBareUnknownAbs(a)));
       if (remaining.length > 0 && candidate.node) {
         const fnNode = resolveFunctionNode(candidate.node);
         const paramCount = extractParamNames(fnNode).length;
@@ -1278,7 +1618,7 @@ export function synthesizeCallSiteCases(
               depKey: fnDepSeg,
             },
           );
-          if (evalSym && (evalHosted || !(evalSym.shape.k === "unknown" && !evalSym.term))) {
+          if (evalSym && (evalHosted || !isBareUnknownAbs(evalSym))) {
             symAbs = evalSym;
           }
         }
@@ -1289,15 +1629,15 @@ export function synthesizeCallSiteCases(
             widenedArgsAbs,
             filePath,
             mockSeedsToAbsMocks(seeds),
+            undefined,
+            loadModule,
           );
-          const weak =
-            !!absTry &&
-            absTry.shape.k === "unknown" &&
-            (!absTry.term || (absTry.term.op === "lit" && absTry.term.value === undefined));
+          const weak = !!absTry && isWeakUnknownAbs(absTry);
           if (absTry && !weak && absTry.shape.k !== "never" && absTry.conf !== "opaque") {
             symAbs = absTry;
           }
         }
+        const pendingTrial = registerFnReturnTrials(symAbs, env);
         const symCase: CaseResult = {
           name: "call@symbolic",
           argAbs: widenedArgsAbs,
@@ -1311,6 +1651,11 @@ export function synthesizeCallSiteCases(
         };
         tryAttachIntension(symCase, source, candidate.name);
         if (symAbs) attachAbsToIntension(symCase, symAbs, candidate.name);
+        if (pendingTrial && symAbs) {
+          deferUntilFnReturnTrials(env, candidate.analysis, undefined, () =>
+            attachAbsToIntension(symCase, symAbs, candidate.name),
+          );
+        }
         if (!candidate.analysis.cases.some((c) => c.name === symCase.name)) {
           candidate.analysis.cases.push(symCase);
         }
@@ -1318,10 +1663,17 @@ export function synthesizeCallSiteCases(
       // Combined covers every observed call site (not just the retained
       // cases), so a large set of same-base literal results collapses to
       // the widened base type instead of a 20-literal union.
-      candidate.analysis.combinedAbs = collapseAbsLits(
-        records.map((r) => r.resultAbs),
-        COLLAPSE_LITERAL_THRESHOLD,
-      );
+      // dts 读的是 combinedAbs ⇒ 全部记录的函数值返回位都要带上补全结果：值先
+      // 登记，聚合在补全之后重算
+      for (const rec of records) registerFnReturnTrials(rec.resultAbs, env);
+      const collapseRecords = (): Abs =>
+        collapseAbsLits(records.map((r) => r.resultAbs), COLLAPSE_LITERAL_THRESHOLD);
+      candidate.analysis.combinedAbs = collapseRecords();
+      if (hasPendingFnReturnTrials(env, records.map((r) => r.resultAbs))) {
+        deferUntilFnReturnTrials(env, candidate.analysis, undefined, () => {
+          candidate.analysis.combinedAbs = collapseRecords();
+        });
+      }
 }
 
 /**
@@ -1415,6 +1767,17 @@ export function evaluateEntryCase(env: UncachedCaseEnv, candidate: SynthCandidat
                 ...(loadModule ? { loadModule } : {}),
                 depKey: fnDepSeg,
               })
+            : undefined) ??
+          // 入口名是本地名、导出槽名是另一个名字（`export default f` /
+          // `export { f as g }`）：按导出槽解析器换槽名再派发一次。
+          (filePath
+            ? entryCallViaExportSlot(source, filePath, candidate.analysis.name, argAbsEntry, {
+                envNames,
+                mocks: mockScopeSelected(mockSeedsToAbsMocks(seeds), candidate.analysis.name),
+                ...(entryThisArg ? { thisArg: entryThisArg } : {}),
+                ...(loadModule ? { loadModule } : {}),
+                depKey: fnDepSeg,
+              })
             : undefined);
         if (evalEntryFull?.memberDiags?.length) {
           for (const d of evalEntryFull.memberDiags) {
@@ -1430,7 +1793,7 @@ export function evaluateEntryCase(env: UncachedCaseEnv, candidate: SynthCandidat
           }
         }
         const evalEntry = evalEntryFull?.result;
-        if (evalEntry && (evalHosted || !(evalEntry.shape.k === "unknown" && !evalEntry.term))) {
+        if (evalEntry && (evalHosted || !isBareUnknownAbs(evalEntry))) {
           entryAbs = evalEntry;
           if (evalEntryFull?.throws) entryThrowsAbs = evalEntryFull.throws;
         }
@@ -1458,7 +1821,7 @@ export function evaluateEntryCase(env: UncachedCaseEnv, candidate: SynthCandidat
           entryAbs = absUnknown;
           entryThrowsAbs = makeAbsVal({ k: "never" }, undefined, undefined, "exact");
         } else {
-          const absEntry = tryEvalEntryAbs(source, candidate.analysis.name, argAbsEntry, filePath, seeds.seedVars, candidate.assignedName);
+          const absEntry = tryEvalEntryAbs(source, candidate.analysis.name, argAbsEntry, filePath, seeds.seedVars, candidate.assignedName, loadModule);
           if (absEntry) {
             // 任何成功求值（含 any 入参透传）都不回落 unknown（design §2）
             entryAbs = absEntry;
@@ -1503,8 +1866,12 @@ export function evaluateEntryCase(env: UncachedCaseEnv, candidate: SynthCandidat
     const hasRestFormal = (fnNode ? extractFormals(fnNode, env.source) : []).some((f) => f.kind === "rest");
     const entryWitnessAbs =
       hasRestFormal && entryAbs && entryAbs.conf === "exact"
-        ? { ...entryAbs, conf: "partial" as const }
-        : entryAbs;
+      ? { ...entryAbs, conf: "partial" as const }
+      : entryAbs;
+    // 值通道函数值（返回位置的闭包 / 具名函数引用）的返回位在本文件全部求值
+    // 结束后才补全 ⇒ 无损 Abs 文本先按现值落账，补全后重算（combinedAbs 就是
+    // entryWitnessAbs 本身，就地补全即可见）
+    const pendingTrial = registerFnReturnTrials(entryWitnessAbs, env);
     const caseResult: CaseResult = {
       name: `entry@L${candidate.analysis.loc.start.line}`,
       argAbs: argAbsEntry,
@@ -1514,6 +1881,11 @@ export function evaluateEntryCase(env: UncachedCaseEnv, candidate: SynthCandidat
     // display 来自 generalize；attachAbs 补无损 abs 字段（后写覆盖 abs/conf）
     tryAttachIntension(caseResult, source, candidate.analysis.name);
     attachAbsToIntension(caseResult, entryWitnessAbs, candidate.analysis.name);
+    if (pendingTrial) {
+      deferUntilFnReturnTrials(env, candidate.analysis, undefined, () =>
+        attachAbsToIntension(caseResult, entryWitnessAbs, candidate.analysis.name),
+      );
+    }
     candidate.analysis.cases.push(caseResult);
     candidate.analysis.entryOnly = true;
     candidate.analysis.combinedAbs = entryWitnessAbs;

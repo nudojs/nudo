@@ -170,10 +170,11 @@ See also [Language Semantics — mock boundary](../concepts/semantics.md#mock-bo
 | <a id="barespectoabsmodules"></a>`bareSpecToAbsModules` | fn | 裸说明符 → Abs 导出表（走 harvest 缓存） | `bareSpecToAbsModules( spec: string, fromFile: string, ): AbsModuleExports \| undefined` |
 | <a id="clearharvestcache"></a>`clearHarvestCache` | fn | — | `clearHarvestCache(): void` |
 | <a id="clearnodeharvestcache"></a>`clearNodeHarvestCache` | fn | Clear the in-process @types/node harvest cache. | `clearNodeHarvestCache(): void` |
+| <a id="clearsubpathcache"></a>`clearSubpathCache` | fn | 会话缓存失效用：共享收割对象被就地写后，子路径导出表同样不得复用 | `clearSubpathCache(): void` |
 | <a id="collectbarepackages"></a>`collectBarePackages` | fn | — | `collectBarePackages(source: string): string[]` |
 | <a id="collectdtsfromentry"></a>`collectDtsFromEntry` | fn | 从入口 .d.ts 沿 reference path / 相对 import 做 BFS 收集。 | `collectDtsFromEntry(entry: string, maxFiles = 200): string[]` |
 | <a id="depscacheroot"></a>`depsCacheRoot` | fn | 依赖包层缓存根（跨项目）；off/0 关闭 | `depsCacheRoot(): string \| undefined` |
-| <a id="dtsclosurehash"></a>`dtsClosureHash` | fn | dts 闭包内容哈希（覆盖每个实际读到的文件，不只入口）；读故障语义见 dtsClosureHashDetailed | `dtsClosureHash(files: string[]): string` |
+| <a id="dtsclosurehash"></a>`dtsClosureHash` | fn | dts 闭包内容哈希（覆盖每个实际读到的文件，不只入口）；读故障语义见 dtsClosureHashDetailed | `dtsClosureHash(files: string[], root?: string): string` |
 | <a id="dtscontractdraft"></a>`DtsContractDraft` | type | — | `DtsContractDraft = { label: string; files: string[]; exports: DtsExportDraft[]; draftSource: string; stats: { files: number; exports: num...` |
 | <a id="dtsexportdraft"></a>`DtsExportDraft` | type | — | `DtsExportDraft = { name: string; dsl?: string; note?: string; kind: "function" \| "value" \| "class" \| "other"; partial?: boolean; }` |
 | <a id="dtspathtocontractdraft"></a>`dtsPathToContractDraft` | fn | 目录/文件入口：内部解析 .d.ts 列表。 | `dtsPathToContractDraft( path: string, label?: string, ): DtsContractDraft` |
@@ -187,7 +188,7 @@ See also [Language Semantics — mock boundary](../concepts/semantics.md#mock-bo
 | <a id="harvest_node_default_max_files"></a>`HARVEST_NODE_DEFAULT_MAX_FILES` | const | IDE-startup budgets for @types/node harvest. | `const HARVEST_NODE_DEFAULT_MAX_FILES` |
 | <a id="harvest_node_default_max_ms"></a>`HARVEST_NODE_DEFAULT_MAX_MS` | const | — | `const HARVEST_NODE_DEFAULT_MAX_MS` |
 | <a id="harvestcachekey"></a>`harvestCacheKey` | fn | L2 键：pkg + version + knobs + dtsClosureHash（相对化；content-addressable） | `harvestCacheKey( pkg: string, meta: { dtsHash: string; maxFiles: number; pkgVersion?: string }, ): string` |
-| <a id="harvestdts"></a>`harvestDts` | fn | — | `harvestDts( files: string[], opts?: { maxFileBytes?: number; maxMs?: number }, ): HarvestedEnv` |
+| <a id="harvestdts"></a>`harvestDts` | fn | — | `harvestDts( files: string[], opts?: { maxFileBytes?: number; maxMs?: number; pkgName?: string }, ): HarvestedEnv` |
 | <a id="harvestedenv"></a>`HarvestedEnv` | type | Harvested env：Abs 原生（与 EnvDefinition 同形）。 | `HarvestedEnv = { globals: Record<string, Abs>; modules: Record<string, Record<string, Abs>>; stats: { files: number; symbols: number; ski...` |
 | <a id="harvestedvaluetoabs"></a>`harvestedValueToAbs` | fn | 单个 Abs 导出 → 可调用 mock（fn 槽按 relation α 替换，或返回声明返回类型） | `harvestedValueToAbs(a: Abs): Abs` |
 | <a id="harvestjson"></a>`HarvestJson` | type | — | `HarvestJson = { v: 1; pkg: string; pkgVersion?: string; knobs: { maxFiles: number; abi: string }; dtsHash: string; modules: Record<string...` |

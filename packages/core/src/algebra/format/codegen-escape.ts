@@ -84,6 +84,17 @@ export function toJsBindingIdent(name: string, used?: Set<string>): string {
 }
 
 /**
+ * 宿主对象字面量里的原型 setter 键（唯一例外键）。判据是键的**字符串值**，
+ * 不看写法：裸 `__proto__: v` 与带引号的 `"__proto__": v` 在 v 是对象 / null
+ * 时都设字面量的 [[Prototype]]，不建自有属性；只有计算键 `["__proto__"]: v`
+ * 恒建自有数据属性。生成代码里凡是「键文本由名字拼出来」的对象字面量
+ * （{@link formatObjectKey} / {@link quotedObjectKey}）都只认这一处判断。
+ */
+function isProtoSetterKey(k: string): boolean {
+  return k === "__proto__";
+}
+
+/**
  * Object-literal / type-member key: bare ident or canonical integer,
  * otherwise JSON-quoted. Leading-zero digit keys (`01`) stay quoted — bare
  * `01` is a SyntaxError in modules/TS.
@@ -94,10 +105,33 @@ export function toJsBindingIdent(name: string, used?: Set<string>): string {
  * —— 计算键是普通自有属性。
  */
 export function formatObjectKey(k: string): string {
-  if (k === "__proto__") return `["${k}"]`;
+  if (isProtoSetterKey(k)) return `["${k}"]`;
   if (JS_IDENT.test(k)) return k;
   if (JS_CANONICAL_INT.test(k)) return k;
   return JSON.stringify(k);
+}
+
+/**
+ * 恒为**带引号字符串键**的对象字面量键文本（普通键与 `JSON.stringify(k)`
+ * 逐字节相同——给「产物被钉成带引号形态」的表用：类 spec 记录表、循环
+ * pack 表、namespace 导出表）。`__proto__` 与 {@link formatObjectKey} 同一
+ * 例外：带引号写法同样是原型 setter ⇒ 计算键。
+ */
+export function quotedObjectKey(k: string): string {
+  return isProtoSetterKey(k) ? `["${k}"]` : JSON.stringify(k);
+}
+
+/**
+ * 约束构建器调用文本（`shape({ … })` / `fn({ … })` 的字段 / 形参表）里的键。
+ * 这段文本会被**原样落盘再求值**（`--emit` 生成段、草稿、诊断里回显的 DSL），
+ * 键写法必须既合法又保有该键：
+ * - 标识符（含 Unicode 与保留字）原样裸写——既有产物逐字节不变；
+ * - 其余按 {@link formatObjectKey}：`__proto__` 计算键（裸键 / 带引号键在
+ *   宿主字面量里是原型 setter ⇒ 字段从约束里消失，义务静默丢失）、规范整数
+ *   裸写、别的 JSON 引号。
+ */
+export function contractKeyTextOf(k: string): string {
+  return JS_BINDING_IDENT.test(k) && !isProtoSetterKey(k) ? k : formatObjectKey(k);
 }
 
 /**

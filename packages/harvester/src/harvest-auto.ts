@@ -8,6 +8,7 @@ import type { Abs } from "@nudojs/core";
 import { BoundedLruMap, collectDependencySpecs } from "@nudojs/core/internal";
 import { harvestPackage, type PackageHarvest } from "./harvest-package.ts";
 import { harvestPackageWithDisk } from "./harvest-disk.ts";
+import { markHarvestedEnvShared } from "./harvest-dts.ts";
 
 /**
  * Node builtin module names (with or without `node:` prefix). Bare imports of
@@ -77,6 +78,7 @@ export function harvestPackageCached(pkg: string, fromDir: string): PackageHarve
     return null;
   }
   // 只有确定终态（成功 / 确定 miss：包不存在或无 dts）才进缓存
+  if (result) markHarvestedEnvShared(result.env);
   harvestCache.set(key, result);
   return result;
 }

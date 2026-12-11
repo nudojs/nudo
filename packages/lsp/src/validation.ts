@@ -15,7 +15,10 @@ import {
   buildModuleGraph,
   computeDirtySet,
   defaultLoadModule,
+  moduleResolveCandidates,
   clearAnalysisSessionCaches,
+  enforceSharedWriteBoundary,
+  onAnalysisSessionCachesCleared,
   clearPathEnvCaches,
   evictAbsModuleCacheFiles,
   evictEvalCacheForFiles,
@@ -35,6 +38,7 @@ import {
   getSessionCacheLimits,
   isProjectConfigPath,
   isNudoTargetPath,
+  checkSourceWithEvalGate,
   SYNTAX_ERROR_CODE,
   type AnalysisResult,
   type Diagnostic as JsDiagnostic,
@@ -55,7 +59,7 @@ import { preloadPathEnvs } from "@nudojs/service/evaluator";
 import { buildLspInjection } from "./agent-tools.ts";
 
 export { filterDiagnosticsByLevel, diagnosticsLevelForFile };
-import { checkSource, parseSource, pTrue, evictGeneralizeMemoForPaths, evictCheckSourceMemoForPaths, extractNudoImports, isNodeModulesPath, sidecarPathOf, type AbsModuleExports, type CheckIssue } from "@nudojs/core";
+import { parseSource, pTrue, evictGeneralizeMemoForPaths, evictCheckSourceMemoForPaths, extractNudoImports, isNodeModulesPath, sidecarPathOf, type AbsModuleExports, type CheckIssue } from "@nudojs/core";
 import { parse } from "@nudojs/parser";
 import { DIAG, extractAllLoadSpecs, hashSource, loadModuleDepsFingerprint, resolveDepPath, runWithCollectorScope, sidecarSpecsOf, stablePathKey, stripStringsKeepComments } from "@nudojs/core/internal";
 import type { File } from "@babel/types";
@@ -131,6 +135,11 @@ export const analysisCache = new Map<
     lineLengths?: number[];
   }
 >();
+// 会话缓存一清（共享写边界 / 项目配置变更 / 测试重置），条目整体失效：条目里的活 Abs
+// （result.bindings / nodeAbsMap / combinedAbs）引用的就是会被就地改写的收割单例，
+// 留着就是陈旧世界。图结构类会话表（knownFiles / nudoDepParents / moduleGraphCache）
+// 不含 Abs，不动。
+onAnalysisSessionCachesCleared(() => analysisCache.clear());
 
 function casesFingerprint(cases?: Map<string, number>): string {
   if (!cases || cases.size === 0) return "-";
@@ -415,8 +424,8 @@ export async function handleNudoDepFileChanged(
   deps.onProjectConfigChanged?.();
   if (isProjectConfigPath(p)) {
     // analysis.mode / autoBind / nudo.env / diagnostics 档变更：与 CLI watch 同口径 force full
+    // （analysisCache 由 onAnalysisSessionCachesCleared 监听一并清空）
     clearAnalysisSessionCaches();
-    analysisCache.clear();
     const open = deps.listOpenDocuments?.() ?? [];
     for (const doc of open) {
       const fp = uriToFilePath(doc.uri);
@@ -504,12 +513,12 @@ export async function handleNudoDepFileChanged(
 /** Test hook — resets module-level session state. */
 export function clearValidationState(): void {
   knownFiles.clear();
-  analysisCache.clear();
   nudoDepParents.clear();
   moduleGraphCache.clear();
   validateGeneration.clear();
   // service+core 会话 memo 全清（evaluator / analysis-file / fn-analysis /
-  // abs-module / generalize L0 / check 整文件 / nudo-module exec）
+  // abs-module / generalize L0 / check 整文件 / nudo-module exec）；analysisCache
+  // 由 onAnalysisSessionCachesCleared 监听随之清空
   clearAnalysisSessionCaches();
 }
 
@@ -595,6 +604,9 @@ export function getCachedOrAnalyze(
   activeCases?: Map<string, number>,
   loadModule?: (spec: string, fromFile: string) => string | undefined,
 ): AnalysisResult {
+  // 共享写边界：上一轮（任何文档的分析 / check 装配）就地写了缓存收割单例 ⇒ 旧条目的
+  // 活 Abs 已是陈旧世界——先让 service 丢弃会话缓存（本表的条目随之被清），再读。
+  enforceSharedWriteBoundary();
   const key = cacheKey(filePath);
   // 版本 + activeCases 指纹同时命中才复用：case 切换不 bump 文档 version，
   // 漏掉 casesHash 会把上一 case 的分析结果/lens 原样吐回（B2）
@@ -699,6 +711,9 @@ export function getCachedCheckDiags(
   /** G7：错误脱敏根（LSP server 注入 workspaceRoots） */
   workspaceRoots?: string[],
 ): LspDiagnostic[] {
+  // 同 getCachedOrAnalyze：条目级读之前先过共享写边界——未命中的重算走
+  // checkToLspDiagnostics → evalAbsModuleGraph，读的是 service 会话缓存
+  enforceSharedWriteBoundary();
   const key = cacheKey(filePath);
   const entry = lruRefresh(analysisCache, key);
   const fp = sourceFingerprint(source);
@@ -916,10 +931,15 @@ export function makeBufferAwareLoadModule(
     try {
       // 只在解析结果等于候选路径时用 buffer；禁止「任意 .nudo.js spec → 父侧车」
       // （否则 @nudo:import ./std.nudo.js 会串到打开中的 lib.nudo.js）
+      // 候选表与磁盘装载同源（service `moduleResolveCandidates`：NodeNext 改写在前 +
+      // 按引用方模块形态的扩展名 / index 表）。此前这里是一张手写表（'' / .js / .mjs /
+      // .ts）⇒ 说明符写 `./lib.js` 而未保存的是 `lib.ts`、或未保存的 `.cjs` / `.tsx`
+      // buffer，门禁面看磁盘、签名面看 buffer 之外又多一类「buffer 读不到」的分叉。
+      // `.nudo.*` 不是装载器的磁盘候选，只留给 buffer 面（侧车过渡态，行为不变）。
       const candidates: string[] = [];
       if (spec.startsWith(".")) {
         const abs = resolvePath(dirname(fromFile), spec);
-        candidates.push(abs, `${abs}.js`, `${abs}.mjs`, `${abs}.ts`);
+        candidates.push(...moduleResolveCandidates(spec, fromFile));
         if (!/\.(js|mjs|ts)$/.test(abs)) {
           candidates.push(`${abs}.nudo.js`, `${abs}.nudo.ts`);
         }
@@ -950,6 +970,11 @@ export function makeBufferAwareLoadModule(
  * `evalAbsModuleGraph` 走 abs-modules-graph 内容缓存（stat 自愈失效），
  * 同一 (source, deps) 重复调用廉价。
  *
+ * `loadModule`：server 注入的 buffer-aware loader——未保存 buffer 里的**依赖
+ * 改动**进图（本表是 hover / 补全 / inlay / 签名面 `modules` 的来源，且
+ * `modules` 优先于 `inject.modules`，故与 `buildLspInjection` 必须同 loader，
+ * 否则同一请求里门禁面看 buffer、签名面看磁盘）。缺省不传 ⇒ 纯磁盘装载。
+ *
  * **检出环不再丢弃整张依赖图**（BUG-090）：旧实现 `cycle → undefined`
  * 自称「与 CLI hasCycle 分支同语义」，但 **CLI 早已废弃该分支**（Bug 456：
  * 「检出环就丢图」⇒ 环内 import 全部落空 ⇒ 环内函数恒 unknown；引擎已能
@@ -961,9 +986,12 @@ export function makeBufferAwareLoadModule(
 export function evalAnalysisModules(
   filePath: string,
   source: string,
+  loadModule?: (spec: string, fromFile: string) => string | undefined,
 ): Record<string, AbsModuleExports | Record<string, unknown>> | undefined {
   try {
-    const graph = evalAbsModuleGraph(source, filePath);
+    const graph = evalAbsModuleGraph(source, filePath, {
+      ...(loadModule ? { loadModule } : {}),
+    });
     return Object.keys(graph.modules).length > 0 ? graph.modules : undefined;
   } catch {
     return undefined;
@@ -1116,14 +1144,20 @@ export function checkToLspDiagnostics(
     // `"TypeError"` / `["TypeError,RangeError"]` 静默丢成空表 ⇒ CLI 绿 / IDE 红）。
     const ignoreThrows = configIgnoreThrows(proj?.config);
     // 模块图：缺图时跨模块调用 unknown → unproven-return 假红（CLI 有图同文件绿）
-    const analysisModules = evalAnalysisModules(filePath, source);
+    const analysisModules = evalAnalysisModules(filePath, source, loadModule);
     // Bug 634：注入包（modules + mocks + env 全局 + replace/as）——与 CLI
     // `buildCheckInjection` 同源同口径（`buildLspInjection` 是本包的唯一
     // 装配点，agent 工具面复用同一份）。此前本面只传 `modules` ⇒
     // `@nudo:mock` / `@nudo:as` / `@nudo:replace` / env 全局**全部缺席**
     // ⇒ 被 mock 掉的依赖退化成未知全局 ⇒ 报 `nudo:entry-may-throw`（假红）。
-    const inject = buildLspInjection(filePath, source);
-    const report = checkSource(filePath, source, pTrue, {
+    // 模块图随 buffer-aware loadModule 装配（未保存 buffer 的依赖改动对
+    // 门禁面可见）；无 loader 的调用方保持纯磁盘装载。
+    const inject = buildLspInjection(filePath, source, loadModule);
+    // fail-closed 入口（service `checkSourceWithEvalGate`）：模块装载失败（含只在
+    // 求值期暴露的 TDZ / 未定义全局）折成 error 级 `nudo:module-throw` /
+    // `nudo:internal`——与 CLI `nudo check` / vite 插件同一份折叠（此前本面不装
+    // collector ⇒ 同一文件 CLI 红 / IDE 零诊断）。
+    const report = checkSourceWithEvalGate(filePath, source, pTrue, {
       loadModule: loadModule ?? defaultLoadModule,
       fromFile: filePath,
       ...(autoBind === false ? { autoBind: false } : {}),
@@ -1138,7 +1172,7 @@ export function checkToLspDiagnostics(
       ...(Object.keys(inject).length > 0
         ? { modules: inject.modules as never, inject }
         : {}),
-    });
+    }).report;
     const issues: CheckIssue[] = [...report.issues];
     // **补充诊断通道**（BUG-262）：指令文法 / mock 装载 / env 未解析三条旁路
     // 通道与 CLI / agent 工具面共用 service 的**同一份**实现
@@ -1324,6 +1358,9 @@ export async function validateText(
   // 的 preload await 与发布前检查）——交错 validate 各开各的 store，
   // await 窗口不再互相偷诊断/collector（runWithCollectorScope 见 core）。
   return runWithCollectorScope(async () => {
+    // 共享写边界：读 prev 条目 / analyzeFileAsync 之前先丢弃被上一轮就地写污染的
+    // 会话缓存与本表条目（getCachedOrAnalyze 同口径）
+    enforceSharedWriteBoundary();
     // A8：编辑风暴取消——同文件新一轮 validate 启动后，旧 await 不得发布陈旧诊断
     const key = cacheKey(filePath);
     const gen = bumpValidateGeneration(key);

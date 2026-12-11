@@ -17,14 +17,15 @@ export type NullishGuard = {
   /** 该标识符可证非 nullish（指定粒度）的臂 */
   arm: "cons" | "alt";
   /**
-   * 剪除粒度（Bug 3）：nullish = null+undefined（`p == null`、`!p`、复合
+   * 剪除粒度（Bug 3）：nullish = null+undefined（`p == null`、复合
    * `p === null || p === undefined` 的否定臂）；null = 仅 null（严格
    * `p === null` 的假值臂——`null === undefined` 为 false，臂内 p 仍可能
    * undefined）；undefined = 仅 undefined（`typeof u === "undefined"` /
    * 严格 `u === undefined` 的假值臂——`typeof null === "object"`，臂内
-   * u 仍可能 null）。
+   * u 仍可能 null）；truthy = 裸真值守卫（`p` / `!p` / `o.p` / `(p = f())`
+   * 的真值臂，重绑走 `$removeFalsy` / `$removeMemberFalsy`）。
    */
-  grain?: "nullish" | "null" | "undefined";
+  grain?: "nullish" | "null" | "undefined" | "truthy";
   /**
    * 单层成员真值守卫（issue #118）：`o.p` / `o?.p` 真值守卫——真值 ⇒ 基名
    * 非 nullish（真值访问未抛）且槽 p 的值非 nullish、槽必在场。臂内基名

@@ -1,64 +1,29 @@
 /**
- * 顶层函数普查对拍：service `collectTopLevelFunctions` × 语义索引入口表。
+ * 入口面等价钉：service `collectTopLevelFunctions` × 语义索引入口表。
  *
- * `check` 的入口表只读语义索引（core `buildSemanticIndex(ast).entryInfos`）。
- * service 的函数普查（dts / export / test 面的入口来源）是另一套规则：两侧对
- * 「什么算入口」的裁定不同（见下表，双向都有独有项），外加**返回形状**的结构性
- * 差异（对象属性成员 service 取函数值节点、索引取属性节点；`assignedName` 是
- * service 独有概念）、**重复**（service 不去重）与**顺序**（service 把类方法统一
- * 追加在末尾，索引在类声明处登记；只在类与函数交错的源上出现）⇒ 改读索引会改
- * service 产物（丢 S3–S5、多出 I3 / I6 等），不是等价替换，无法让 service 逐项
- * 同序改读索引。所以保留各自实现，由本测试把分歧**双向钉死**：任何一侧的普查
- * 规则变化都必须在这里显式更新，不得静默漂移。
+ * 「什么算模块入口」只在语义索引入口表（core `buildSemanticIndex(ast).entryInfos`，
+ * `check` 的签名面也只读它）一处裁定；service 的顶层函数面（dts / export / test /
+ * contract 的入口来源）是它在分析面上的投影（`analyzer-ast.ts` 只做形状适配，
+ * 没有登记规则）。本套件钉住：
  *
- * 断言口径（两个方向都断言，失败信息 = 文件 + 两侧多出的名字集）：
- * - 合成夹具（覆盖全部入口形态）：两侧名字序列各自逐项等于钉住值（含顺序与
- *   重复），且 `索引 − service` / `service − 索引` 恰等于夹具声明的差异清单。
- * - `docs/examples` 语料（仓库根从 `import.meta.url` 推，不依赖 cwd）：除类名
- *   入口（索引登记类导出入口，函数普查只收函数）外，两侧名字集合一致。
+ * - 等价：合成夹具（覆盖全部入口形态）与 `docs/examples` 语料（仓库根从
+ *   `import.meta.url` 推，不依赖 cwd）上，service 的名字序列 = 入口表里
+ *   **可分析的函数入口**的登记序。不投影的两类：类名入口（`class` /
+ *   `class-value` 是 `new C()` 面，不是函数）与无法解析到可调用声明的
+ *   别名槽（右值是普通值绑定，如 `const n = 5; exports.num = n`——没有自己的
+ *   函数节点，也没有可分析签名）。可调用别名（`exports.greet = boom`）按声明
+ *   形态登记，正常投影。入口表按名唯一 ⇒ service 面同名只出现一次。
+ * - 裁定（每条一个行为钉，修前必红）：见 RULINGS；`GUARDS` 是裁定的边界对照
+ *   （修前修后同值）。
  *
- * 已知差异——索引登记、service 不登记。归类：〔口径〕check 入口表专用的入口
- * 形态（旧普查面同样没有，或函数普查本就只收函数）；〔service 缺陷〕旧普查面 /
- * 索引能给对的名字，service 没给：
- *   I1 类名：`class` / `class-value` 形态（`export class C`、`export const C = class`、
- *      `export { C }`、`export default C`、匿名 `export default class`、CJS 类槽）。
- *      〔口径〕函数普查只收函数。
- *   I2 实例导出的类方法：`export const svc = new Svc()` ⇒ `Svc.m`。
- *      〔service 缺陷〕旧普查面有。
- *   I3 CJS 类的方法：`module.exports = class C { m() {} }` ⇒ `C.m`。〔口径〕
- *   I4 右值不是函数字面量 / 不在顶层语句位置的 CJS 槽：`exports.greet = boom`、
- *      `if (c) exports.cond = fn` ⇒ `greet` / `cond`（`cjs-slot`）。〔口径〕
- *   I5 字符串计算键的 CJS 槽：`exports["quoted"] = fn` ⇒ `quoted`。
- *      〔service 缺陷〕即 S1 的另一面。
- *   I6 解构绑定到函数值：`const { a } = { a: () => 1 }`（未导出也登记，
- *      `destructured`）。〔口径〕
- *   I7 模板字面量键：对象 `{ [\`tpl\`]() {} }`、类 `class C { [\`m\`() {} }`。
- *      〔口径〕
- *   I8 常量计算键的对象成员：`{ [k]: fn }`（`const k = "computed"`）⇒ `computed`
- *      （配 S2）。〔service 缺陷〕旧普查面有。
- * 已知差异——service 登记、索引不登记：
- *   S1 `exports["quoted"] = fn` ⇒ `default`。〔service 缺陷〕槽名求值不中时回退。
- *   S2 `{ [k]: fn }` ⇒ 键上的标识符名 `k`。〔service 缺陷〕
- *   S3 匿名默认导出类的继承方法：`export default class extends B {}` ⇒ `default.bm`。
- *      〔索引缺口〕旧普查面同样没有。
- *   S4 `export const { b: bb } = { b: fn }` ⇒ `b`。〔service 缺陷〕真实绑定是 `bb`；
- *      索引对重命名的解构绑定也没登记（〔索引缺口〕）。
- *   S5 `obj.method = fn` 赋值链的属性名：`stub.returns = fn` ⇒ `returns`。
- *      〔口径〕service 独有规则，check 入口表从来没有。
- * 重复：同名成员两侧都可能重复出现（service 不去重，索引只登记一次）。
+ * 断言口径：失败信息 = 场景 + 两侧序列；语料逐文件给出 service 与入口表的差异。
  */
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { parse } from "@nudojs/parser";
-import {
-  buildSemanticIndex,
-  SUPPLEMENTARY_ENTRY_FORMS,
-  type EntryForm,
-  type EntryInfo,
-  type SemanticIndex,
-} from "@nudojs/core/internal";
+import { buildSemanticIndex, type EntryForm, type EntryInfo, type SemanticIndex } from "@nudojs/core/internal";
 import { collectTopLevelFunctions } from "../analyzer-ast.ts";
 
 const repoRoot = fileURLToPath(new URL("../../../../", import.meta.url));
@@ -71,8 +36,8 @@ const exampleFiles: readonly string[] = readdirSync(join(repoRoot, "docs/example
   .sort()
   .map((p) => join(examplesDir, p));
 
-/** 旧函数普查面同样登记的形态（索引独有形态见 `SUPPLEMENTARY_ENTRY_FORMS`）。 */
-const CENSUS_ENTRY_FORMS = [
+/** 形态联合的全体成员（编译期与 `EntryForm` 互钉；新形态必须在这里归类）。 */
+const ALL_ENTRY_FORMS = [
   "function",
   "function-value",
   "default-function",
@@ -80,34 +45,31 @@ const CENSUS_ENTRY_FORMS = [
   "class",
   "class-method",
   "object-member",
-] as const satisfies readonly EntryForm[];
-
-/** 形态联合的全体成员（编译期与 `EntryForm` 互钉）。 */
-const ALL_ENTRY_FORMS = [
-  ...CENSUS_ENTRY_FORMS,
   "cjs-slot",
   "class-value",
   "class-value-method",
   "destructured",
   "object-member-indirect",
   "object-member-collision",
-  "template-key",
 ] as const satisfies readonly EntryForm[];
 type UnlistedForm = Exclude<EntryForm, (typeof ALL_ENTRY_FORMS)[number]>;
 const noUnlistedForm: UnlistedForm extends never ? true : never = true;
+
+const CLASS_ENTRY_FORMS: readonly EntryForm[] = ["class", "class-value"];
+const isClassNameEntry = (e: EntryInfo): boolean => CLASS_ENTRY_FORMS.includes(e.form);
+/** 别名槽：CJS 出口槽的右值是引用且解析不到可调用声明（节点仍是标识符）。 */
+const isAliasSlot = (e: EntryInfo): boolean =>
+  e.form === "cjs-slot" && e.node.type !== "FunctionExpression" && e.node.type !== "ArrowFunctionExpression";
+/** 入口表里可分析的函数入口（类名入口与别名槽除外），登记序。 */
+const analyzableEntries = (index: SemanticIndex): EntryInfo[] =>
+  index.entryInfos.filter((e) => !isClassNameEntry(e) && !isAliasSlot(e));
 
 interface CensusPin {
   /** 场景。 */
   title: string;
   source: string;
-  /** service `collectTopLevelFunctions` 的名字序列（含顺序与重复）。 */
-  service: readonly string[];
-  /** 语义索引 `entries`（登记序）。 */
-  index: readonly string[];
-  /** 索引登记、service 不登记（原因编号见文件头）。 */
-  indexOnly?: readonly string[];
-  /** service 登记、索引不登记（原因编号见文件头）。 */
-  serviceOnly?: readonly string[];
+  /** service 顶层函数面的名字序列（含顺序）。 */
+  names: readonly string[];
 }
 
 const PINS: readonly CensusPin[] = [
@@ -120,14 +82,12 @@ export const c = function (): number { return 4; };
 const d = function named(): number { return 5; };
 let e = () => 6;
 export default function main(): number { return 7; }`,
-    service: ["a", "inner", "b", "c", "d", "e", "main"],
-    index: ["a", "inner", "b", "c", "d", "e", "main"],
+    names: ["a", "inner", "b", "c", "d", "e", "main"],
   },
   {
     title: "匿名默认导出函数",
     source: `export default function (): number { return 1; }`,
-    service: ["default"],
-    index: ["default"],
+    names: ["default"],
   },
   {
     title: "导出类：实例 / 静态 / 继承 / 说明符 / 默认导出 / 类表达式",
@@ -141,30 +101,21 @@ export { Spec };
 class Def { m(): number { return 1; } }
 export default Def;
 export class Same { static x(): number { return 1; } x(): number { return 2; } }`,
-    service: ["D.own", "D.base", "D.sbase", "Spec.m", "Def.m", "Same.x", "E.em"],
-    // D / Same / E / Spec / Def = I1；Hidden.run = I2；Same.x 两侧都只留实例方法
-    index: [
-      "D", "Same", "D.own", "E", "E.em", "Spec", "Spec.m", "Def", "Def.m", "Same.x",
-      "D.base", "D.sbase", "Hidden.run",
-    ],
-    indexOnly: ["D", "Same", "E", "Spec", "Def", "Hidden.run"],
+    // 类名（D / Same / E / Spec / Def）不投影；Same.x 两侧都只留实例方法；
+    // 顺序 = 入口表登记序（own 成员先登记，继承成员后补；继承的 getter 同理）
+    names: ["D.own", "E.em", "Spec.m", "Def.m", "Same.x", "D.base", "D.sbase", "D.g", "Hidden.run"],
   },
   {
     title: "具名默认导出类",
     source: `class B2 { m(): number { return 1; } }
 export default class G extends B2 { gm(): number { return 1; } }`,
-    service: ["G.gm", "G.m"],
-    index: ["G", "G.gm", "G.m"],
-    indexOnly: ["G"], // I1
+    names: ["G.gm", "G.m"],
   },
   {
     title: "匿名默认导出类的继承方法",
     source: `class B { bm(): number { return 1; } }
 export default class extends B { m(): number { return 1; } }`,
-    service: ["default.m", "default.bm"],
-    index: ["default", "default.m"],
-    indexOnly: ["default"], // I1
-    serviceOnly: ["default.bm"], // S3
+    names: ["default.m", "default.bm"],
   },
   {
     title: "对象字面量导出：方法 / 属性函数 / 字符串与数字键 / 展开覆盖",
@@ -176,8 +127,8 @@ export { local };
 export default { dm(): number { return 1; } };
 const late = { lm(): number { return 9; } };
 export { late as local2 };`,
-    service: ["m", "f", "g", "str", "7", "other", "extra", "lm", "dm", "lm"],
-    index: ["m", "f", "g", "str", "7", "other", "extra", "lm", "dm"],
+    // 入口表按名唯一 ⇒ 第二个 lm（late 的成员）不再重复出现
+    names: ["m", "f", "g", "str", "7", "other", "extra", "lm", "dm"],
   },
   {
     title: "与模块级绑定同名的对象成员键",
@@ -186,8 +137,7 @@ function list(): number { return 1; }
 class get {}
 const ok = 1;
 export const api = { ping() {}, list() {}, get() {}, ok() {}, fine() {} };`,
-    service: ["list", "ping", "list", "get", "ok", "fine"],
-    index: ["list", "ping", "get", "ok", "fine"],
+    names: ["list", "ping", "get", "ok", "fine"],
   },
   {
     title: "模板字面量键 / 计算键的常量绑定",
@@ -198,19 +148,13 @@ const withTmpl = { [\`tm\`]() {} };
 export { withTmpl };
 class C { [\`m\`]() {} ["s"]() {} [k]() {} }
 export { C };`,
-    service: ["k", "C.s", "C.computed"],
-    index: ["C", "C.m", "C.s", "tpl", "tm", "computed", "C.computed"],
-    // C = I1；C.m / tpl / tm = I7；computed = I8
-    indexOnly: ["C", "C.m", "tpl", "tm", "computed"],
-    serviceOnly: ["k"], // S2
+    // 键的写法不进形态：const 计算键 / 模板字面量键都按键值登记
+    names: ["C.m", "C.s", "tpl", "tm", "computed", "C.computed"],
   },
   {
     title: "字符串计算键的 CJS 槽",
     source: `exports["quoted"] = function () { return 2; };`,
-    service: ["default"],
-    index: ["quoted"],
-    indexOnly: ["quoted"], // I5
-    serviceOnly: ["default"], // S1
+    names: ["quoted"],
   },
   {
     title: "CJS 槽与对象导出",
@@ -224,10 +168,9 @@ exports.notFn = 42;
 if (c) exports.cond = function () {};
 module.exports = { m() {}, f: function () {}, g: () => 1, n: 1, get acc() {}, "s": function () {} };
 module.exports = class {};`,
-    service: ["boom", "fn", "arrow", "slot", "m", "f", "g", "s"],
-    // greet / cond = I4；default（匿名类）= I1
-    index: ["boom", "greet", "fn", "arrow", "slot", "cond", "default", "m", "f", "g", "s"],
-    indexOnly: ["greet", "cond", "default"],
+    // greet 的右值是模块级函数声明 ⇒ 按声明形态投影（与 check 入口面同源）；
+    // cond 的右值是函数值 ⇒ 投影
+    names: ["boom", "greet", "fn", "arrow", "slot", "cond", "m", "f", "g", "s"],
   },
   {
     title: "CJS 命名类 / 类槽",
@@ -235,39 +178,113 @@ module.exports = class {};`,
 exports.K = class { m() {} };
 const L = class { lm() {} };
 exports.L = L;`,
-    service: [],
-    // C / K / L / default = I1；C.m / K.m / L.lm = I3
-    index: ["L", "C", "C.m", "K", "K.m", "L.lm", "default"],
-    indexOnly: ["L", "C", "C.m", "K", "K.m", "L.lm", "default"],
+    names: ["C.m", "K.m", "L.lm"],
   },
   {
     title: "解构声明绑定到函数值",
     source: `export const { a, b: bb } = { a: () => 1, b: function () {} };
 export const [x, y] = [() => 1, 2];
 const { c } = { c: () => 1 };`,
-    service: ["a", "b"],
-    index: ["a", "x", "c"],
-    indexOnly: ["x", "c"], // I6
-    serviceOnly: ["b"], // S4
+    // 名字是绑定名（bb 不是属性名 b）；y 绑定到非函数值 ⇒ 不是入口
+    names: ["a", "bb", "x", "c"],
   },
   {
     title: "多声明符里的类表达式 / 对象 / 实例导出",
     source: `class Hidden { m(): number { return 1; } }
 export const f1 = () => 1, f2 = function () {}, o1 = { m() {} }, C1 = class { m() {} }, s1 = new Hidden();`,
-    service: ["f1", "f2", "m", "C1.m"],
-    index: ["f1", "f2", "C1", "C1.m", "m", "Hidden.m"],
-    indexOnly: ["C1", "Hidden.m"], // I1 / I2
+    names: ["f1", "f2", "C1.m", "m", "Hidden.m"],
   },
   {
     title: "obj.method = fn 赋值链",
     source: `stub.returns = function () { return 1; };`,
-    service: ["returns"],
-    index: [],
-    serviceOnly: ["returns"], // S5
+    names: [],
+  },
+  {
+    title: "赋值链的多个出口槽 / 导出基类的继承方法",
+    source: `exports.a = exports.b = function (): number { return 2; };
+export class A { v(): number { return 1; } }
+export class B extends A {}`,
+    names: ["a", "b", "A.v", "B.v"],
   },
 ];
 
-function census(source: string): { service: string[]; index: SemanticIndex } {
+/**
+ * 裁定钉：每条对应一个曾让 service 面与 `check` 面互相矛盾的入口裁定，
+ * 断言的是 service 面对单一源码片段的名字序列——每条修前都不等于钉住值。
+ */
+const RULINGS: readonly CensusPin[] = [
+  {
+    title: "实例导出的类方法进入口面",
+    source: `class Hidden { run(): number { return 1; } }
+export const svc = new Hidden();`,
+    names: ["Hidden.run"],
+  },
+  {
+    title: "字符串计算键的 CJS 槽按槽名登记（不再是 default）",
+    source: `exports["quoted"] = function (): number { return 2; };`,
+    names: ["quoted"],
+  },
+  {
+    title: "const 计算键的对象成员按键值登记（不再是键上的标识符名）",
+    source: `const k = "computed";
+export const o2 = { [k](): number { return 1; } };`,
+    names: ["computed"],
+  },
+  {
+    title: "条件赋值的 CJS 槽按槽名登记",
+    source: `if (c) exports.cond = function (): number { return 1; };`,
+    names: ["cond"],
+  },
+  {
+    title: "改名的解构绑定按绑定名登记（不再是属性名）",
+    source: `export const { b: bb } = { b: (): number => 1 };`,
+    names: ["bb"],
+  },
+  {
+    title: "obj.method = fn 赋值链不是模块入口",
+    // stub 不是出口对象（exports / module.exports）：赋给它的函数到不了模块
+    // 边界，`nudo check` 的入口表从来没有它。
+    source: `stub.returns = function (): number { return 1; };`,
+    names: [],
+  },
+  {
+    title: "CJS 类槽的方法进入口面",
+    source: `module.exports = class C { m(): number { return 1; } };`,
+    names: ["C.m"],
+  },
+  {
+    title: "解构到的函数值与本地函数值同一条规则",
+    source: `const { a } = { a: (): number => 1 };`,
+    names: ["a"],
+  },
+  {
+    title: "模板字面量键的对象成员按键值登记",
+    source: `const withTmpl = { [\`tm\`](): number { return 1; } };
+export { withTmpl };`,
+    names: ["tm"],
+  },
+  {
+    title: "赋值链的出口槽按链的值登记（不再是链上非出口槽目标的成员名）",
+    // 旧 service 普查取链上第一个稳定的名字（internals.clone ⇒ clone）；运行时
+    // module.exports 拿到的是链的值 ⇒ 与 `module.exports = fn` 同名（default）
+    source: `module.exports = internals.clone = function (): number { return 1; };`,
+    names: ["default"],
+  },
+];
+
+/** 裁定的边界对照（修前修后同值）：入口只到模块边界为止。 */
+const GUARDS: readonly CensusPin[] = [
+  {
+    title: "未导出的实例不是模块入口",
+    source: `class Hidden { run(): number { return 1; } }
+const svc = new Hidden();`,
+    names: [],
+  },
+];
+
+const ALL_PINS: readonly CensusPin[] = [...PINS, ...RULINGS, ...GUARDS];
+
+function faces(source: string): { service: string[]; index: SemanticIndex } {
   const ast = parse(source, { filename: "census.ts" });
   return {
     service: collectTopLevelFunctions(ast).map((f) => f.name),
@@ -275,65 +292,42 @@ function census(source: string): { service: string[]; index: SemanticIndex } {
   };
 }
 
-/** 两侧普查的名字集差异（索引 → service / service → 索引），带文件标签。 */
-function divergence(
-  label: string,
-  service: readonly string[],
-  index: SemanticIndex,
-): { indexOnly: EntryInfo[]; serviceOnly: string[]; text: string } {
-  const serviceSet = new Set(service);
-  const indexSet = new Set<string>(index.entries);
-  const indexOnly = index.entryInfos.filter((e) => !serviceSet.has(e.name));
-  const serviceOnly = [...new Set(service.filter((n) => !indexSet.has(n)))];
-  return {
-    indexOnly,
-    serviceOnly,
-    text:
-      `${label} 索引→service 多出 [${indexOnly.map((e) => `${e.name}(${e.form})`).join(", ")}]` +
-      `；service→索引 多出 [${serviceOnly.join(", ")}]`,
-  };
-}
+const sameSequence = (a: readonly string[], b: readonly string[]): boolean => a.join("\u0000") === b.join("\u0000");
 
-const isClassNameEntry = (e: EntryInfo): boolean => e.form === "class" || e.form === "class-value";
-
-describe("顶层函数普查对拍", () => {
-  it.each(PINS)("$title：两侧序列与差异清单逐项等于钉住值", (pin) => {
-    const { service, index } = census(pin.source);
-    expect(service, "service 普查序列").toEqual([...pin.service]);
-    expect([...index.entries], "索引入口表序列").toEqual([...pin.index]);
-    const d = divergence(pin.title, service, index);
-    expect(d.indexOnly.map((e) => e.name), `${pin.title} 索引→service`).toEqual([
-      ...(pin.indexOnly ?? []),
-    ]);
-    expect(d.serviceOnly, `${pin.title} service→索引`).toEqual([...(pin.serviceOnly ?? [])]);
+describe("入口面等价：service 顶层函数面 = 语义索引入口表的函数入口", () => {
+  it.each(ALL_PINS)("$title：service 名字序列逐项等于钉住值", (pin) => {
+    expect(faces(pin.source).service, pin.title).toEqual([...pin.names]);
   });
 
-  it("形态清单与索引导出互钉：旧普查形态之外恰是索引独有形态", () => {
-    const supplementary = ALL_ENTRY_FORMS.filter(
-      (f) => !(CENSUS_ENTRY_FORMS as readonly EntryForm[]).includes(f),
-    );
-    expect(supplementary).toEqual([...SUPPLEMENTARY_ENTRY_FORMS]);
-    expect(noUnlistedForm).toBe(true);
+  it.each(ALL_PINS)("$title：service 名字序列 = 入口表的可分析函数入口", (pin) => {
+    const { service, index } = faces(pin.source);
+    const expected = analyzableEntries(index).map((e) => e.name);
+    expect(
+      sameSequence(service, expected),
+      `${pin.title}\nservice = [${service.join(", ")}]\n入口表 = [${expected.join(", ")}]`,
+    ).toBe(true);
   });
 
   it("夹具覆盖全部入口形态", () => {
+    expect(noUnlistedForm).toBe(true);
     const seen = new Set<EntryForm>();
-    for (const pin of PINS) {
-      for (const e of census(pin.source).index.entryInfos) seen.add(e.form);
+    for (const pin of ALL_PINS) {
+      for (const e of faces(pin.source).index.entryInfos) seen.add(e.form);
     }
     expect(ALL_ENTRY_FORMS.filter((f) => !seen.has(f))).toEqual([]);
+    expect([...seen].filter((f) => !(ALL_ENTRY_FORMS as readonly EntryForm[]).includes(f))).toEqual([]);
   });
 
-  it("docs/examples 语料：除类名入口外，索引 → service / service → 索引两侧名字集合一致", () => {
+  it("docs/examples 语料：service 名字序列 = 入口表的可分析函数入口", () => {
     expect(exampleFiles.length).toBeGreaterThan(0);
     const drift: string[] = [];
     for (const file of exampleFiles) {
-      const { service, index } = census(readFileSync(file, "utf8"));
-      const d = divergence(file.slice(examplesDir.length + 1), service, index);
-      // 类名入口（索引登记类导出入口，函数普查只收函数）是唯一允许的差异
-      const classNameOnly = d.indexOnly.every(isClassNameEntry);
-      if (!classNameOnly || d.serviceOnly.length > 0) drift.push(d.text);
+      const { service, index } = faces(readFileSync(file, "utf8"));
+      const expected = analyzableEntries(index).map((e) => e.name);
+      if (!sameSequence(service, expected)) {
+        drift.push(`${file.slice(examplesDir.length + 1)}：service = [${service.join(", ")}]；入口表 = [${expected.join(", ")}]`);
+      }
     }
-    expect(drift, "docs/examples 两侧普查分歧").toEqual([]);
+    expect(drift, "docs/examples 两面分歧").toEqual([]);
   });
 });

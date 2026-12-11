@@ -34,9 +34,13 @@ import { litKeyString, termEquals, termToString } from "../term.ts";
 import { parseSource } from "../parse-source.ts";
 import { hashSource } from "../key/hash-source.ts";
 import { identBoundaryRegex } from "../format/code-text.ts";
-import { isNodeModulesPath, resolveDepPath, sidecarPathOf } from "./sidecar-path.ts";
+import { contractKeyTextOf } from "../format/codegen-escape.ts";
+import { WELL_KNOWN_SYMBOLS, memberKeyNameOf } from "../scan/member-keys.ts";
+import { buildSemanticIndex } from "../scan/semantic-index.ts";
+import { isNodeModulesPath, resolveDepPath, resolveSidecarBase, sidecarPathOf } from "./sidecar-path.ts";
 // 诊断 side-channel 共享原语（与 refine 通道同一实现，leaf 无环）
 import { createScopedDiagChannel } from "../diagnostics/diag-channel.ts";
+import { AsyncLocalStorage } from "node:async_hooks";
 import {
   createScopedSlot,
   registerCollectorScopeParticipant,
@@ -328,6 +332,41 @@ function noteSidecarLoadFailure(sidecarPath: string, reason: string): boolean {
 }
 
 /**
+ * 侧车基址解析的**按轮**记忆化：同一次分析里 (loader, 文件, 源码) 的基址只
+ * 探测一次。侧车绑定是**逐函数**问的（每个导出函数各问一次「你有这个名字吗」），
+ * 而基址与函数无关——不记忆则 `.js` 文件每个函数都重付一遍 TS 候选探测，
+ * loader 调用数随函数数线性放大（指纹 BFS 提出逐函数循环的同一约束）。
+ * 轮内文件不变 ⇒ 同一轮的探测结果恒等；作用域外（一次性脚本 / 直接 API
+ * 调用）没有失效时机 ⇒ 不记忆。
+ */
+const sidecarBaseMemo = new AsyncLocalStorage<
+  WeakMap<
+    (spec: string, fromFile: string) => string | undefined,
+    Map<string, { src: string; base: string }>
+  >
+>();
+registerCollectorScopeParticipant((body) => sidecarBaseMemo.run(new WeakMap(), body));
+
+function sidecarBaseOf(
+  fromFile: string,
+  source: string,
+  loadModule: (spec: string, fromFile: string) => string | undefined,
+): string {
+  const byLoader = sidecarBaseMemo.getStore();
+  if (!byLoader) return resolveSidecarBase(fromFile, source, loadModule);
+  let byFile = byLoader.get(loadModule);
+  if (!byFile) {
+    byFile = new Map();
+    byLoader.set(loadModule, byFile);
+  }
+  const hit = byFile.get(fromFile);
+  if (hit && hit.src === source) return hit.base;
+  const base = resolveSidecarBase(fromFile, source, loadModule);
+  byFile.set(fromFile, { src: source, base });
+  return base;
+}
+
+/**
  * 已上报的侧车环签名（Bug 334：同一物理环只报一次）。
  * 作用域化：交错分析不得互相清掉对方的去重表（与失败去重表同口径）。
  */
@@ -347,6 +386,8 @@ export function resetSidecarLoadFailureCache(): void {
   sidecarCycleSlot.get().clear();
   // 侧车孤儿导出扫描的「已扫描」表（每个侧车每次分析只扫一遍）
   sidecarOrphanScanSlot.get().clear();
+  // 只有 setter 的访问器契约扫描的「已扫描」表（同口径）
+  sidecarSetterScanSlot.get().clear();
 }
 
 /** 环签名：同一物理环 = 同一链文本（两条通道的 message 只差前缀） */
@@ -438,6 +479,94 @@ function looksLikeTypo(a: string, b: string): boolean {
 }
 
 /**
+ * 源码里**只有 setter** 的类访问器（类名 → 成员名集合）：类体里带 `set`、没有同键
+ * `get` 的成员。只看模块顶层类（侧车键按类名定位）。
+ */
+function setterOnlyAccessorsOf(source: string): Map<string, Set<string>> {
+  const out = new Map<string, Set<string>>();
+  for (const [cls, node] of buildSemanticIndex(parseSource(source)).moduleClasses) {
+    const getters = new Set<string>();
+    const setters = new Set<string>();
+    for (const m of (node as { body?: { body?: unknown[] } }).body?.body ?? []) {
+      const mem = m as { type?: string; kind?: string } | null;
+      if (
+        !mem ||
+        (mem.type !== "ClassMethod" && mem.type !== "MethodDefinition" && mem.type !== "ClassPrivateMethod")
+      ) {
+        continue;
+      }
+      const key = memberKeyNameOf(mem);
+      if (key === undefined) continue;
+      if (mem.kind === "get") getters.add(key);
+      else if (mem.kind === "set") setters.add(key);
+    }
+    const only = [...setters].filter((k) => !getters.has(k));
+    if (only.length > 0) out.set(cls, new Set(only));
+  }
+  return out;
+}
+
+const sidecarSetterScanSlot = createScopedSlot<Set<string>>(() => new Set());
+registerCollectorScopeParticipant((body) => sidecarSetterScanSlot.runScoped(body));
+
+/**
+ * 侧车契约指向 **只有 setter** 的访问器（不得静默）：类 getter 是函数入口、setter
+ * 不是（与 getter 共用属性名，拆不出第二个侧车键）⇒ 这类契约绑不到任何入口、
+ * 永不执法。两种侧车写法都点名：扁平键 `Class_member`、类名袋
+ * `Class = { member: fn(…) }`。info 级（不是门禁失败）：普查面没有这个入口是
+ * 明确的能力边界。每个侧车每次分析只扫一遍（与孤儿导出扫描同口径）。
+ */
+function reportSetterOnlyAccessorContracts(
+  sidecarSrc: string,
+  scNames: ReadonlySet<string> | undefined,
+  sidecarPath: string,
+  spec: string,
+  source: string,
+  loadModule: EffectiveContractOpts["loadModule"],
+): void {
+  const setterOnly = setterOnlyAccessorsOf(source);
+  if (setterOnly.size === 0 || !scNames || scNames.size === 0) return;
+  const scanned = sidecarSetterScanSlot.get();
+  if (scanned.has(sidecarPath)) return;
+  scanned.add(sidecarPath);
+  const report = (cls: string, member: string): void => {
+    collectDiag({
+      code: DIAG.contractSetterOnly,
+      message: `sidecar '${spec}' constrains '${cls}.${member}', a setter-only accessor — setters are not entries (a getter is), so this contract is not enforced`,
+      file: sidecarPath,
+    });
+  };
+  // 类名袋成员要读到袋本身 ⇒ 复用绑定通道的 exec 缓存（失败由绑定通道报）
+  let exports: Record<string, unknown> | undefined;
+  const bagOf = (cls: string): Record<string, unknown> | undefined => {
+    exports ??= (() => {
+      try {
+        return execNudoModule(sidecarSrc, { loadModule, fromFile: sidecarPath });
+      } catch {
+        return undefined;
+      }
+    })();
+    if (!exports || !Object.hasOwn(exports, cls)) return undefined;
+    const bag = exports[cls];
+    return typeof bag === "object" && bag !== null && !isNudoConstraint(bag)
+      ? (bag as Record<string, unknown>)
+      : undefined;
+  };
+  for (const [cls, members] of setterOnly) {
+    for (const member of members) {
+      if (scNames.has(`${cls}_${member}`)) {
+        report(cls, member);
+        continue;
+      }
+      if (!scNames.has(cls)) continue;
+      const bag = bagOf(cls);
+      const v = bag !== undefined && Object.hasOwn(bag, member) ? bag[member] : undefined;
+      if (isNudoConstraint(v) && v.fn) report(cls, member);
+    }
+  }
+}
+
+/**
  * 侧车孤儿导出扫描（Bug 339）：侧车里有、源码里没人认领的 **fn() 契约** ⇒
  * 该契约被**静默丢弃**（签名退化成 any、dts 类型错、门禁冒假红且修复提示
  * 指向错误方向）。绑定是「拉取式」的（每个源码函数去问侧车「你叫这个名字
@@ -522,10 +651,27 @@ function reportOrphanSidecarExports(
 function isNestedConstraintBag(v: unknown): boolean {
   if (typeof v !== "object" || v === null || Array.isArray(v)) return false;
   try {
-    return Object.keys(v).some((k) => isNudoConstraint((v as Record<string, unknown>)[k]));
+    // Reflect.ownKeys 而非 Object.keys：只有 well-known symbol 键成员的袋
+    // （`{ [Symbol.iterator]: fn(…) }`）也是袋——否则类条目把它当「非约束导出」报错
+    return Reflect.ownKeys(v).some((k) => isNudoConstraint((v as Record<PropertyKey, unknown>)[k]));
   } catch {
     return false;
   }
+}
+
+/**
+ * 类名袋里取方法成员。字符串键按原文直查；`@@X`（well-known symbol 键方法，
+ * 键名见 WELL_KNOWN_SYMBOLS）另认作者能写的两种键：文本键 `"@@X"` 与真
+ * symbol 键 `[Symbol.X]`。symbol 键只经 WELL_KNOWN_SYMBOLS 对上名字——不按
+ * description 猜（`Symbol("iterator")` 不是 `Symbol.iterator`）。
+ */
+function bagMethodOf(bag: object, method: string): unknown {
+  if (Object.hasOwn(bag, method)) return (bag as Record<string, unknown>)[method];
+  const wellKnown = WELL_KNOWN_SYMBOLS.get(method);
+  if (wellKnown === undefined) return undefined;
+  const sym: unknown = Reflect.get(globalThis.Symbol, wellKnown.slice("Symbol.".length));
+  if (typeof sym !== "symbol" || !Object.hasOwn(bag, sym)) return undefined;
+  return (bag as Record<PropertyKey, unknown>)[sym];
 }
 
 /**
@@ -607,9 +753,13 @@ function loadSidecarBinding(
 ): SidecarBinding {
   const { loadModule, fromFile, autoBind, projectDir } = opts;
   if (!loadModule || !fromFile) return { ok: false };
-  const sidecarPath = sidecarPathOf(fromFile);
-  if (!sidecarAutoBindAllowed(sidecarPath, autoBind, projectDir)) return { ok: false };
   if (!localNamedExports(source).has(fnName)) return { ok: false };
+  // 侧车按**宿主 loader 真正命中的文件**派生，不按说明符拼出的路径：TS 工程里
+  // `import { f } from "./lib.js"` 的依赖路径是 `lib.js`（盘上没有），宿主改写回
+  // `lib.ts` 才命中 ⇒ 侧车在 `lib.nudo.ts`，按虚拟路径派生只会去找 `lib.nudo.js`
+  // （永远 miss，契约静默失效）。同源判据见 resolveSidecarBase。
+  const sidecarPath = sidecarPathOf(sidecarBaseOf(fromFile, source, loadModule));
+  if (!sidecarAutoBindAllowed(sidecarPath, autoBind, projectDir)) return { ok: false };
   const spec = `./${sidecarPath.slice(sidecarPath.lastIndexOf("/") + 1)}`;
   // 读失败（EACCES/EMFILE/…）≠「无侧车」：前者必须报 nudo:contract-load，
   // 否则约束静默回落 any；后者（undefined）是 auto-bind 的常态，保持静默。
@@ -634,6 +784,8 @@ function loadSidecarBinding(
   // #64：侧车只绑定部分源导出时，无关导出不得各自上报同一加载失败。
   // 先按导出名静态过滤；exec 失败也按 (路径, 原因) 去重，措辞不点名函数。
   const scNames = sidecarExportNames(sidecarSrc);
+  // 只有 setter 的访问器上的侧车契约绑不到入口（不执法）⇒ info 点名（每个侧车一次）
+  reportSetterOnlyAccessorContracts(sidecarSrc, scNames, sidecarPath, spec, source, loadModule);
   if (!sidecarMayBind(scNames, fnName, source)) {
     // 侧车里没有这个名字的绑定 ⇒ 顺手扫一遍孤儿导出（Bug 339：名字打错的
     // 契约在这里被静默丢弃，签名退化成 any 且修复提示指向错误方向）。
@@ -733,26 +885,37 @@ function loadSidecarBinding(
       bindingKey = `${cls}_${method}`;
       bindingLabel = `${cls}_${method}`;
     }
+    const bag = cls !== undefined && Object.hasOwn(exports, cls) ? (exports[cls] as unknown) : undefined;
     if (binding === undefined) {
-      const bag = Object.hasOwn(exports, cls!) ? (exports[cls!] as Record<string, unknown> | undefined) : undefined;
       if (bag && typeof bag === "object" && !isNudoConstraint(bag)) {
-        binding = Object.hasOwn(bag, method!) ? bag[method!] : undefined;
+        binding = bagMethodOf(bag, method!);
         // 嵌套对象袋：侧车里真实存在的导出是 `cls`（袋本身），方法在袋内
         bindingLabel = binding === undefined ? undefined : cls;
         // 嵌套对象袋形态无静态 fn() 登记（init 非 fn 调用）→ paramTexts 查不到，消费端回落 pred
       }
     }
     // 侧车键近失配：只有裸 `method` 而目标是 `Class.method`——报而非静默不绑
-    if (
-      binding === undefined &&
-      method !== undefined &&
-      Object.hasOwn(exports, method)
-    ) {
-      collectDiag({
-        code: DIAG.contractLoad,
-        message: `sidecar key '${method}' does not bind '${fnName}' — use '${cls}.${method}', '${cls}_${method}', or a class-named bag: export const ${cls} = { ${method}: … }`,
-        file: sidecarPath,
-      });
+    if (binding === undefined && method !== undefined) {
+      const inBag = (key: PropertyKey): boolean =>
+        bag !== undefined && bag !== null && typeof bag === "object" && Object.hasOwn(bag, key);
+      if (method.startsWith("@@")) {
+        // well-known symbol 键方法：裸短名（`iterator`）不是 `@@iterator` /
+        // `[Symbol.iterator]`——点名两种能绑的键写法
+        const bare = method.slice(2);
+        if (Object.hasOwn(exports, bare) || inBag(bare)) {
+          collectDiag({
+            code: DIAG.contractLoad,
+            message: `sidecar key '${bare}' does not bind '${fnName}' — well-known symbol methods take the text key "${method}" or the symbol key [${WELL_KNOWN_SYMBOLS.get(method)}]: export const ${cls} = { "${method}": … }`,
+            file: sidecarPath,
+          });
+        }
+      } else if (Object.hasOwn(exports, method)) {
+        collectDiag({
+          code: DIAG.contractLoad,
+          message: `sidecar key '${method}' does not bind '${fnName}' — use '${cls}.${method}', '${cls}_${method}', or a class-named bag: export const ${cls} = { ${contractKeyTextOf(method)}: … }`,
+          file: sidecarPath,
+        });
+      }
     }
   }
   if (binding === undefined) return { ok: false };
@@ -1613,7 +1776,7 @@ function fmtConstraint(c: NudoConstraint, depth: number = LAZY_DISPLAY_DEPTH): s
   if (c.fn) {
     const args = [
       `{ ${Object.entries(c.fn.params)
-        .map(([k, v]) => `${k}: ${fmtConstraint(v, depth)}`)
+        .map(([k, v]) => `${contractKeyTextOf(k)}: ${fmtConstraint(v, depth)}`)
         .join(", ")} }`,
     ];
     if (c.fn.returns !== undefined) args.push(fmtConstraint(c.fn.returns, depth));
@@ -1627,7 +1790,7 @@ function fmtConstraint(c: NudoConstraint, depth: number = LAZY_DISPLAY_DEPTH): s
   if (c.fields) {
     const fs = Object.entries(c.fields).map(([k, f]) => {
       const opt = f.optional || f.constraint.isOptional ? "?" : "";
-      return `${k}${opt}: ${fmtConstraint(f.constraint, depth)}`;
+      return `${contractKeyTextOf(k)}${opt}: ${fmtConstraint(f.constraint, depth)}`;
     });
     return withChain(`shape({ ${fs.join(", ")} })`);
   }

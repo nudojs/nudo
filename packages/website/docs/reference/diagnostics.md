@@ -150,6 +150,16 @@ Exported function has **no contract root** (no handwritten / generated sidecar o
 
 Context: [Observation → draft](../guides/contract.md#observation--draft-logic-first) · [Contract diagnostics](../guides/check.md#contract-diagnostics)
 
+### `nudo:contract-setter-only` {#nudo-contract-setter-only}
+
+```text
+[WARNING] sidecar './acct.nudo.js' constrains 'Acct.limit', a setter-only accessor — setters are not entries (a getter is), so this contract is not enforced  (nudo:contract-setter-only)
+```
+
+A sidecar (`*.nudo.js`) declares a contract for a class accessor that **only has a setter** — flat key `Class_member` or class bag `Class = { member: fn(…) }`. Class accessors enter the function census through their **getter** (`Class.member`: zero parameters, return position = the getter body), so the signature face, the `Case:` line and the contract all bind to the getter. A setter shares the property name with its getter and is not an entry, so this contract binds to nothing and is never checked. **Warning** — does not gate exit. Fix: constrain the getter's return value instead (add a `get member()` and keep the key on it), or remove the key.
+
+Context: [Contract diagnostics](../guides/check.md#contract-diagnostics)
+
 ### `nudo:dual-entry` {#nudo-dual-entry}
 
 ```text
@@ -213,6 +223,26 @@ export function getName(user) {
 
 Context: [L2 — entry throws](../guides/check.md#l2--entry-throws) · [@nudo:throws](../concepts/directives.md#nudothrows--declare-intentional-throws)
 
+### `nudo:unnamed-entry` {#nudo-unnamed-entry}
+
+| | |
+|--|--|
+| **Meaning** | A function exported under a key nudo cannot name statically is **not an entry**: it gets no signature and no L2 may-throw check |
+| **Layer** | info — tells you a callable is invisible to `nudo check`, not that it is wrong |
+| **Display** | `default: function member under a dynamic key ([k]) is not an entry — no signature and no L2 may-throw check` |
+
+```text
+const k = cond ? "a" : "b"; // a value, not a literal
+module.exports = { [k]: function (n) { return n + 1; } };
+// ^ 1 info: nudo:unnamed-entry — `nudo check` reports 0 fn for this file
+```
+
+A key is nameable when it is a string / number literal, a template literal without expressions, or an identifier bound to such a literal (`const k = "a"`). Any other computed key — a conditional, a function call, a value computed at runtime — is dynamic. Before this diagnostic the file reported `OK · 0 fn` with nothing pointing at the missing entry. One info per member; `fn` is the owner (the export slot, the exported object, or `exports`).
+
+**Fix options:** use a literal key or a `const` bound to a string literal, or export the function under a static name.
+
+Context: [nudo check](../guides/check.md#what-it-checks)
+
 ### `nudo:module-throw` {#nudo-module-throw}
 
 | | |
@@ -246,6 +276,76 @@ if throwing at load is intended, `--ignore-throws <Kind>` (the reported kind) or
 module, not per entry.
 
 Context: [L2 — entry throws](../guides/check.md#l2--entry-throws)
+
+### `nudo:module-eval-aborted` {#nudo-module-eval-aborted}
+
+| | |
+|--|--|
+| **Meaning** | The engine's evaluation of the module's top-level code was **aborted by a throw**, so every export degraded to `unknown` |
+| **Layer** | warning — explains the `unknown`; does not gate |
+| **Display** | `top-level evaluation aborted — <file> throws TypeError while the engine ran its top-level code; exports could not be evaluated, so signatures fall back to unknown` |
+
+```text
+import { suite } from "runner";
+suite("math");                    // ← top-level call: evaluation stops here
+export function add(a, b) { … }   // signature reported as unknown — not analysed
+```
+
+`nudo:module-throw` only reports a throw it can prove **syntactically** (an
+unconditional top-level `throw` statement). This code names the rest of the same
+state: the engine hit a throw while running the module's top-level code — a
+definite throw in a top-level statement (`const v = undefined.a`), or a throw
+inside a function the top-level code calls (a dependency whose lifecycle state
+the engine does not model: a test runner that assigns its runner *after* its own
+module body). Exports are lost either way; before this code existed the file
+just showed `unknown` signatures with no reason given.
+
+**Why a warning:** the engine cannot tell a real load-time throw from one caused
+by its own approximation of the runtime, so it states the fact without failing
+the gate. A syntactically proven throw is still `nudo:module-throw` (error); a
+native exception escaping user code is still reported as a load failure (error).
+
+**Fix:** if the top-level code really throws on load, fix the cause or move the
+work behind an exported function. If it only throws under the engine (a runtime
+the engine cannot model), mock that dependency for analysis — `@nudo:mock` /
+`@nudo:mock-module` — so the top-level code can run.
+
+Context: [L2 — entry throws](../guides/check.md#l2--entry-throws) · [`nudo:module-throw`](#nudo-module-throw)
+
+### `nudo:top-level-call-throws` {#nudo-top-level-call-throws}
+
+| | |
+|--|--|
+| **Meaning** | A function from an imported module **threw while the module was initialising**; the engine treated the throw as environment-dependent, continued loading, and returns `unknown` for that call |
+| **Layer** | warning — names the call site; does not gate |
+| **Display** | `top-level call may throw — <file> describe() at L5 threw TypeError while the module was initialising (the engine cannot model that runtime); evaluation continued with an unknown result instead of failing the load` |
+
+```text
+import { describe, it } from "vitest";
+describe("math", () => { … });   // ← runner lifecycle not modelled: TypeError inside describe
+export function add(a, b) { return a + b; }   // stays analysable
+```
+
+Test runners, bundlers and frameworks initialise a module and *then* let their own
+lifecycle code assign the state their API reads (`runner` in vitest). The engine
+loads the dependency and immediately evaluates this file, so `describe()` looks
+like a **definite** throw — before this code existed the whole module was declared
+unloadable, every export degraded to `unknown`, and no diagnostic explained it
+(see [`nudo:module-eval-aborted`](#nudo-module-eval-aborted)).
+
+The rule is identity-based: only a call that **directly** invokes a value from an
+injected module table during module initialisation is absorbed. A definite throw in
+your own top-level code and a syntactically unconditional `throw` are unaffected
+(`nudo:module-throw`, `nudo:module-eval-aborted` still apply). A `try` in the
+module body around the call does not see the absorbed throw — the call evaluates
+to `unknown` instead of entering the `catch` (the engine cannot observe a native
+`catch` frame at module scope); `try` frames inside called functions are respected.
+
+**Fix:** if the call really throws on load, fix the cause. If it throws only under
+the engine, mock the dependency for analysis (`@nudo:mock` / `@nudo:mock-module`),
+and the call site will evaluate normally.
+
+Context: [L2 — entry throws](../guides/check.md#l2--entry-throws) · [`nudo:module-eval-aborted`](#nudo-module-eval-aborted)
 
 ## Engine debt / observation
 
@@ -341,9 +441,21 @@ Branch-expansion budget (`$fork` total count) hit; affected results widened. **I
 
 Context: [Analysis budgets](../guides/performance.md#analysis-budgets)
 
+### `nudo:union-truncated` {#nudo-union-truncated}
+
+A single value's union of possible values grew past the width bound (more than 256 distinct members); the whole union was widened to `unknown#opaque` (budget). Typical source: code where every level of recursion or nesting doubles the set of possible results — a visitor that recurses into every key of an object, or string folding over a tree of concatenations — while the fork and call budgets are still far from their limits. **Info.** The width bound is a hard stop — `@nudo:budget` does not apply. Narrow the value earlier (early return, a constraint, or `@nudo:case`) — non-blocking.
+
+Context: [Analysis budgets](../guides/performance.md#analysis-budgets)
+
 ### `nudo:loop-truncated` {#nudo-loop-truncated}
 
 A loop's exit condition stayed concrete-true past the iteration budget (abstract unroll cap 8, concrete extension cap 1024 — e.g. an unbounded `while (i < n)` with concrete `i`/`n`); the loop state was widened (bounded, not exact). **Info.** This is a *loop* iteration budget, not the call budget — `@nudo:budget calls=…/depth=…` cannot lift it. Make the bound data-dependent (abstract) or pin the result with `@nudo:case` / `@nudo:contract` — non-blocking.
+
+Context: [Analysis budgets](../guides/performance.md#analysis-budgets)
+
+### `nudo:type-expansion-truncated` {#nudo-type-expansion-truncated}
+
+A type annotation names a type that the engine unfolds structurally, and the unfolding hit a bound: a recursive type reached its unrolling limit (the message names the declaration — `Recursive type 'Abs' was unfolded up to its depth bound`), or the annotation exceeded the expansion budget (nesting depth 32, 128 nodes per declaration, 32768 nodes per annotation). Positions past the bound in the declared domain are widened to `any` (bounded, not exact). **Info.** This is a *type-expansion* bound, not the call budget — `@nudo:budget calls=…/depth=…` cannot lift it. Pin the domain with `@nudo:contract`, or accept the bounded unfolding — non-blocking.
 
 Context: [Analysis budgets](../guides/performance.md#analysis-budgets)
 
@@ -512,7 +624,7 @@ Module load chain too deep (depth N > M max): a.js -> b.js -> …
 (loading truncated, deeper modules typed as unknown)
 ```
 
-**Fix:** the chain exceeds the loader depth budget — flatten re-export hops or raise the budget.
+**Only when the embedder sets a depth limit.** The CLI and the language server do not bound load-chain depth: a chain is followed to its end and only an import cycle stops loading (reported as `nudo:module-cycle`). This diagnostic appears when a host passes `AbsGraphOptions.maxDepth` to `evalAbsModuleGraph`; the limit is the host's, so there is no project-level setting to raise. Why the default is unbounded: a chain's depth is the longest path *from one entry* to a module, not a property of the module. With a bound, whether a module is typed precisely or as `unknown` depends on which file was checked first in the same process. **Warning.**
 
 Context: [nudo check](../guides/check.md#what-it-checks)
 

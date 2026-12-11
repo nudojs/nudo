@@ -51,6 +51,14 @@ export const DIAG = {
    */
   moduleThrow: "nudo:module-throw",
   noSignature: "nudo:no-signature",
+  /**
+   * 导出可达对象 / 类上**键不能静态定名**的可调用成员（`{ [k]: fn }` /
+   * `exports[k] = fn` / `class C { [k]() {} }`）：入口表按名登记 ⇒ 它没有
+   * 入口名、不在入口表里（没有签名、不做 L2 may-throw 检查）。info，非门禁
+   * 失败——它只陈述「这个成员没被分析」。不是 `nudo:no-signature`：那个码
+   * 承诺的 L2 入口回退在这里不存在（根本没有入口）。
+   */
+  unnamedEntry: "nudo:unnamed-entry",
   // --- 求值精度 / 截断归因 ---
   builtinUnknown: "nudo:builtin-unknown",
   /**
@@ -67,6 +75,17 @@ export const DIAG = {
   promiseMicroError: "nudo:promise-micro-error",
   promiseMicroTruncated: "nudo:promise-micro-truncated",
   recursionTruncated: "nudo:recursion-truncated",
+  /**
+   * 类型注解里的具名类型展开到界（递归类型的层数上限 / 展开的深度与规模预算）：
+   * 截断处的声明域显式放宽为 any。不是调用截断——`@nudo:budget` 抬不动。
+   */
+  typeExpansionTruncated: "nudo:type-expansion-truncated",
+  /**
+   * 单个值域的联合（可能值集合）超过宽度上限（MAX_UNION_WIDTH）：整个联合
+   * 放宽为 unknown#opaque。fork / 调用 / 循环预算管的是「展开多少次」，这个
+   * 管「一个值能有多宽」——不是 `@nudo:budget` 能抬的。
+   */
+  unionTruncated: "nudo:union-truncated",
   unknownInference: "nudo:unknown-inference",
   /** 形参/返回注解有源码文本，但解析器无法映射成 Abs（回落 any）。 */
   annotationUnresolved: "nudo:annotation-unresolved",
@@ -88,6 +107,7 @@ export const DIAG = {
   contractNameClash: "nudo:contract-name-clash",
   contractNotProjectable: "nudo:contract-not-projectable",
   contractParamMismatch: "nudo:contract-param-mismatch",
+  contractSetterOnly: "nudo:contract-setter-only",
   contractUnderivable: "nudo:contract-underivable",
   // --- 模块 / env 加载 ---
   envHarvestConflict: "nudo:env-harvest-conflict",
@@ -110,6 +130,25 @@ export const DIAG = {
    * 只是内容不是合法 JSON ⇒ 取不到任何值。
    */
   jsonInvalid: "nudo:json-invalid",
+  /**
+   * 被分析文件的**顶层求值被抛出中止**：根模块体在求值期抛出（顶层代码的
+   * 确定抛，或顶层直调的函数抛出），而 `nudo:module-throw` 的句法证据
+   * （顶层无条件 `throw`）判不到这个形态 ⇒ 导出全丢、全文件签名降 unknown，
+   * 此前没有任何诊断说明原因。warning：引擎分不清「程序真的在加载期抛」
+   * 与「宿主近似（未建模的运行时环境）造成的抛」——只显式陈述「为什么这个
+   * 文件全是 unknown」，不挡门禁；句法上的必抛仍由 `nudo:module-throw`
+   * （error，fail-closed）把关，用户代码的原生异常走装载期 fail-closed 通道。
+   */
+  moduleEvalAborted: "nudo:module-eval-aborted",
+  /**
+   * 模块初始化期**直调注入模块表的函数**抛出（环境相关）：被调方可能只是
+   * 需要引擎没建模的运行时环境（`import { suite } from "vitest"; suite("x")`
+   * → 引擎里 `runner` 尚未由 runner 生命周期赋值 ⇒ 确定 TypeError）。
+   * 引擎吸收这次抛（结果折 unknown、继续装载）并在此点名调用点，而不是把
+   * 整个模块判成「装载失败」。warning：不挡门禁——句法必抛仍是
+   * `nudo:module-throw`（error），其余中止形态是 `nudo:module-eval-aborted`。
+   */
+  topLevelCallThrows: "nudo:top-level-call-throws",
   // --- 宿主面（LSP / CLI pathErrors 信封） ---
   internal: "nudo:internal",
   /**
@@ -151,6 +190,7 @@ export const CHECK_FACE_DIAG_CODES: readonly DiagCode[] = [
   // contract 家族
   DIAG.contractDomainExceeds,
   DIAG.contractEntryOnly,
+  DIAG.contractSetterOnly,
   // 引擎内部异常的最低限度可观测面（makeSameFileFaceResolver 的
   // `#face-resolve-error:` 标签映射，check.ts）：agent 面不得吞掉引擎 bug
   DIAG.internal,
@@ -161,6 +201,12 @@ export const CHECK_FACE_DIAG_CODES: readonly DiagCode[] = [
   DIAG.moduleDepth,
   DIAG.jsonInvalid,
   DIAG.exportsUnresolved,
+  // 顶层求值被抛出中止的成因（warning）：全文件签名降 unknown 的「为什么」——
+  // check / agent 面不得吞掉
+  DIAG.moduleEvalAborted,
+  // 模块初始化期直调依赖函数抛出的调用点（warning）：吸收后仍要让读者看到
+  // 「哪一行、什么载荷」（vitest 类测试文件的 `describe()`/`suite()`）
+  DIAG.topLevelCallThrows,
   // env 家族（Bug 1038）
   DIAG.envHarvestConflict,
   // 能力档（BUG-026）：strict 档下被拒的宿主全局 / 内置模块是 unknown 的**成因**。

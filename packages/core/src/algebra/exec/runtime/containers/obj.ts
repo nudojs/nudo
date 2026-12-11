@@ -15,7 +15,15 @@
  *   被调用（副作用发生），rest 槽落 getter 的**返回值**（非占位 undefined）。
  */
 import type { Abs, Shape } from "../../../abs.ts";
-import { abs, cloneAbsFacets, confJoin, litValue, unknown, isAbsLike } from "../../../abs.ts";
+import {
+  abs,
+  confJoin,
+  litValue,
+  unknown,
+  isAbsLike,
+  noteInPlaceWrite,
+  tagIdentitySubtreePair,
+} from "../../../abs.ts";
 import {
   joinAbs,
   objOf,
@@ -28,9 +36,10 @@ import {
   getSlot,
   setSlot,
   setProtoAbs,
+  isNullProtoObj,
+  getInstanceProto,
   markKeySetOpenAbs,
 } from "../../../objects.ts";
-import { getFnImpl, attachFnImpl } from "../../../abs-fn.ts";
 import {
   migrateInvariants,
   enumOwnKeys,
@@ -42,15 +51,17 @@ import {
 import { TYPED_ARRAY_ELEMENT } from "../../../builtins/shared.ts";
 import { typedArrayEnumKeyView } from "../../../builtins/object/enum-entries.ts";
 import { errorTypeAbs, recordMayThrow } from "../../may-throw.ts";
+import { evalSumMembers } from "../sum-parts.ts";
 import { getEvalClass, classInstanceInnerOf, carryClassSpec } from "../../class-registry.ts";
 import { classNameOfValue, markClassValue } from "../../../class-mark.ts";
+import { carryFnImpl } from "../../../abs-fn.ts";
 import { markFreshInstance, migrateFreshInstance } from "../../../key/instance-id.ts";
 import {
   NudoThrow,
   clearStaleTermPred,
   asAbsVal,
 } from "../state.ts";
-import { evalClassChain } from "../members.ts";
+import { evalClassChain, migrateReplacedProto, setReplacedProto } from "../members.ts";
 import { migrateAccessors, accessorTable } from "../../../accessors.ts";
 import { copyMatchIterTables } from "../../match-iter.ts";
 import { slotKeyOfSymbolAbs } from "../symbol-key.ts";
@@ -232,6 +243,7 @@ export function $syncLive(joined: Abs, current: Abs): Abs {
   root.term = joined.term;
   root.pred = joined.pred;
   root.conf = joined.conf;
+  noteInPlaceWrite(root);
   return joined;
 }
 
@@ -269,7 +281,7 @@ function copyWithMemo(a: Abs, memo: WeakMap<object, Abs>): Abs {
     for (const el of s.elements) elements.push(copyWithMemo(el, memo));
     // rest 槽必须随快照迁移（与 hof snapshotAbs 同口径），否则副本丢尾段
     if (s.rest) (next.shape as Extract<Shape, { k: "tuple" }>).rest = copyWithMemo(s.rest, memo);
-    if (a.facets !== undefined) next.facets = cloneAbsFacets(a.facets);
+    if (a.facets !== undefined) next.facets = a.facets;
     migrateInvariants(a, next);
     return next;
   }
@@ -277,13 +289,24 @@ function copyWithMemo(a: Abs, memo: WeakMap<object, Abs>): Abs {
     const next = abs({ k: "arr", element: unknown }, a.term, a.pred, a.conf);
     memo.set(a, next);
     (next.shape as Extract<Shape, { k: "arr" }>).element = copyWithMemo(s.element, memo);
-    if (a.facets !== undefined) next.facets = cloneAbsFacets(a.facets);
+    if (a.facets !== undefined) next.facets = a.facets;
     migrateInvariants(a, next);
     return next;
   }
   if (s.k === "obj") {
     const slots: Record<string, Slot> = {};
-    const next = objOf(slots, { open: s.open });
+    // 内联 objOf + abs：objOf 只是 `{ shape:{k,slots[,open]}, conf:"exact" }`，
+    // 随后本分支把 term/pred/conf 逐个补回。直接构造省掉一次调用、一个
+    // opts 对象与三次属性写（obj 副本 1036 万次）。pred 的 `op === "true"`
+    // 归一化与 abs() 同口径。
+    const shape: Extract<Shape, { k: "obj" }> = { k: "obj", slots };
+    if (s.open) shape.open = true;
+    const next: Abs = {
+      shape,
+      term: a.term,
+      pred: a.pred && a.pred.op !== "true" ? a.pred : undefined,
+      conf: a.conf,
+    };
     memo.set(a, next);
     // `Object.keys`（own + enumerable）+ 下标取值，而不是 `Object.entries`：
     // 每次 obj 副本少分配一个 [k, v] 数组（ABS-17 夹具 N=800 实测 obj 槽共写
@@ -295,25 +318,33 @@ function copyWithMemo(a: Abs, memo: WeakMap<object, Abs>): Abs {
     for (const k of keys) {
       const v = s.slots[k]!;
       const vv = v.value;
-      setSlot(slots, k, { ...v, value: isLeafShape(vv.shape) ? vv : copyWithMemo(vv, memo) });
+      // setSlot 的内联版（本文件热点：每节点每槽一次调用；用 setSlot 会
+      // 白付 22M 次函数调用）。`__proto__` 仍需 defineProperty——裸赋值会
+      // 改槽表原型而不是建自有键。
+      const slotCopy = { ...v, value: isLeafShape(vv.shape) ? vv : copyWithMemo(vv, memo) };
+      if (k === "__proto__") {
+        Object.defineProperty(slots, k, {
+          value: slotCopy, enumerable: true, writable: true, configurable: true,
+        });
+      } else {
+        slots[k] = slotCopy;
+      }
     }
     if (s.index) {
       (next.shape as Extract<Shape, { k: "obj" }>).index = {
         key: copyWithMemo(s.index.key, memo),
         value: copyWithMemo(s.index.value, memo),
+        ...(s.index.fromWrite ? { fromWrite: true } : {}),
       };
     }
-    next.conf = a.conf;
     // term/pred 随快照迁移（与 tuple/arr/sum/eff 分支及 snapshotAbs 同口径；
     // objOf 不带项位——此前 obj 副本丢项，导出桥 $copy 实参后递归各层的
     // callBudgetKey 指纹全坍缩成同键，父帧/子帧误判 cycle 截断 → unknown
-    // 污染（issue #120 的 lazy 递归模板实测暴露）。
-    next.term = a.term;
-    next.pred = a.pred;
+    // 污染（issue #120 的 lazy 递归模板实测暴露）。上面构造已带上。
     // 观察面 facet（provenance / 集合身份 / 生成器元素域）随快照整包搬运。
     // 导出桥的实参隔离走本函数；丢 facets 会让 `[...m]` 的 Map 身份在
     // 被调函数内消失（BUG-401）。
-    if (a.facets !== undefined) next.facets = cloneAbsFacets(a.facets);
+    if (a.facets !== undefined) next.facets = a.facets;
     migrateAccessors(a, next);
     migrateInvariants(a, next);
     migrateNullProto(a, next);
@@ -331,12 +362,26 @@ function copyWithMemo(a: Abs, memo: WeakMap<object, Abs>): Abs {
      * impl / 槽面所有权是身份侧表，副本必须继承：否则臂内调用退化
      * unknown、臂内再写 expando 静默丢弃。term/pred/conf 同其它分支。
      */
-    const shape: Extract<Shape, { k: "fn" }> = { ...s, params: [...s.params] };
-    const next = abs(shape, a.term, a.pred, a.conf);
+    // params / optionalParams 是**构造后只读**的字符串/布尔表（全引擎无就地
+    // 写点：只有读取与逐元素比较，见 objects.ts:1113、hof.ts:834、leq.ts:70），
+    // 快照可直接共享该数组——每 fn 节点省一次数组分配。可写面只有槽表
+    // （下面单独复制）与 impl（abs-fn 侧表）。
+    const shape: Extract<Shape, { k: "fn" }> = { ...s };
+    // 内联 abs：省掉一次调用（fn 副本 1490 万次）；pred 归一化同 abs 口径。
+    const next: Abs = {
+      shape,
+      term: a.term,
+      pred: a.pred && a.pred.op !== "true" ? a.pred : undefined,
+      conf: a.conf,
+    };
     memo.set(a, next);
-    if (s.paramTypes) shape.paramTypes = s.paramTypes.map((t) => copyWithMemo(t, memo));
+    if (s.paramTypes) {
+      const ps = s.paramTypes;
+      const out = new Array<Abs>(ps.length);
+      for (let i = 0; i < ps.length; i++) out[i] = copyWithMemo(ps[i]!, memo);
+      shape.paramTypes = out;
+    }
     if (s.returnType) shape.returnType = copyWithMemo(s.returnType, memo);
-    if (s.optionalParams) shape.optionalParams = [...s.optionalParams];
     if (s.slots) {
       const slots: NonNullable<Extract<Shape, { k: "fn" }>["slots"]> = {};
       // 同 obj 分支：Object.keys（own-only）+ 叶子槽直接复用，避免 [k, v]
@@ -344,15 +389,25 @@ function copyWithMemo(a: Abs, memo: WeakMap<object, Abs>): Abs {
       for (const k of Object.keys(s.slots)) {
         const slot = s.slots[k]!;
         const vv = slot.value;
-        setSlot(slots, k, { ...slot, value: isLeafShape(vv.shape) ? vv : copyWithMemo(vv, memo) });
+        const slotCopy = { ...slot, value: isLeafShape(vv.shape) ? vv : copyWithMemo(vv, memo) };
+        if (k === "__proto__") {
+          Object.defineProperty(slots, k, {
+            value: slotCopy, enumerable: true, writable: true, configurable: true,
+          });
+        } else {
+          slots[k] = slotCopy;
+        }
       }
       shape.slots = slots;
     }
-    const impl = getFnImpl(a);
-    if (impl) attachFnImpl(next, impl);
-    if (a.facets !== undefined) next.facets = cloneAbsFacets(a.facets);
+    // impl 的主存位在 Abs 对象（abs-fn.ts FN_IMPL）：`{ ...s }` 已把 shape
+    // 上的镜像 symbol 带过来，carryFnImpl 在下面兜底 shape 被替换过的源。
+    if (a.facets !== undefined) next.facets = a.facets;
     migrateUserFnSlots(a, next);
     migrateInvariants(a, next);
+    // impl 在 Abs 对象的 symbol 上（shape 整体替换不丢）；shape 展开已带
+    // 镜像时零成本，只有源 shape 被替换过的 fn 才写副本对象一次。
+    carryFnImpl(a, next);
     // 侧表身份不得随副本丢失：null-proto 标记（`f.__proto__` 读 undefined）
     // 与新鲜实例 id（strictEq 对不创建事件折 false）。
     migrateNullProto(a, next);
@@ -365,16 +420,20 @@ function copyWithMemo(a: Abs, memo: WeakMap<object, Abs>): Abs {
     const next = abs({ ...s, shape: unknown }, a.term, a.pred, a.conf);
     memo.set(a, next);
     (next.shape as Extract<Shape, { k: "brand" }>).shape = copyWithMemo(s.shape, memo);
+    // 身份键 × 就地写：副本可独立于源被改 ⇒ 源与副本各登记身份子树（abs.ts）
+    if (s.qid !== undefined) tagIdentitySubtreePair(s, next.shape as Extract<Shape, { k: "brand" }>);
     const clsName = classNameOfValue(a as object);
     if (clsName) markClassValue(next as object, clsName);
     // BUG-172：类规格随值携带——快照副本必须继承（否则 fork 臂里的实例
     // 退回裸名回表，跨模块同名类再次串味）。
     carryClassSpec(a, next);
-    if (a.facets !== undefined) next.facets = cloneAbsFacets(a.facets);
+    if (a.facets !== undefined) next.facets = a.facets;
     migrateInvariants(a, next);
     // 新鲜实例 id 随快照迁移（fork 副本 = 同一次创建事件）：否则
     // `a === new C()` 从 false 退化成 unknown（同 fn 分支的缺口）。
     migrateFreshInstance(a, next);
+    // 运行期换过的 [[Prototype]] 随快照迁移（fork 臂里的换原型读面）
+    migrateReplacedProto(a, next);
     // RegExpMatchIterator brand：匹配项侧表随副本迁移
     copyMatchIterTables(a, next);
     return next;
@@ -386,7 +445,7 @@ function copyWithMemo(a: Abs, memo: WeakMap<object, Abs>): Abs {
     memo.set(a, next);
     (next.shape as Extract<Shape, { k: "eff" }>).inner = copyWithMemo(s.inner, memo);
     if (s.rejected) (next.shape as Extract<Shape, { k: "eff" }>).rejected = copyWithMemo(s.rejected, memo);
-    if (a.facets !== undefined) next.facets = cloneAbsFacets(a.facets);
+    if (a.facets !== undefined) next.facets = a.facets;
     migrateInvariants(a, next);
     return next;
   }
@@ -394,7 +453,7 @@ function copyWithMemo(a: Abs, memo: WeakMap<object, Abs>): Abs {
     const next = abs({ k: "sum", members: [] }, a.term, a.pred, a.conf);
     memo.set(a, next);
     (next.shape as Extract<Shape, { k: "sum" }>).members = s.members.map((m) => copyWithMemo(m, memo));
-    if (a.facets !== undefined) next.facets = cloneAbsFacets(a.facets);
+    if (a.facets !== undefined) next.facets = a.facets;
     // 所有可能挂 extState/propFlags 的形状都必须迁移不变性侧表（与
     // tuple/arr/obj/fn/brand 同口径）：入口声明域标记（objects.ts 的
     // markEntryDomainAbs）就挂在 sum 上——fork/调用边界快照丢标记会把
@@ -426,6 +485,18 @@ export function $obj(slots: Record<string, Abs>): Abs {
 export function $setProto(o: Abs, proto: Abs): Abs {
   const next = setProtoAbs(o, proto);
   if (next !== o) clearStaleTermPred(o);
+  // brand 接收者（类实例 / X.prototype）：记下运行期换成的原型，读取面据此
+  // 把继承面切到「换成的原型 → 它自己的原型链」。setProtoAbs 对原始值字面量
+  // 原样返回（原生 setter 忽略该值）、对不可变目标拒绝改原型 ⇒ 只有真的
+  // 改成了才记（判据取改后侧表：null → 标记，对象 / 抽象 → 记录的原型）。
+  if (o.shape.k === "brand" && classNameOfValue(o as object) !== o.shape.name) {
+    const pv = litValue(proto);
+    if (pv.ok && pv.value === null) {
+      if (isNullProtoObj(next)) setReplacedProto(o, null);
+    } else if (!(pv.ok && typeof pv.value !== "object")) {
+      if (getInstanceProto(next) === proto) setReplacedProto(o, proto);
+    }
+  }
   return next;
 }
 
@@ -543,10 +614,11 @@ export function $spread(a: Abs, b: Abs): Abs {
  *  TypeError（"Cannot destructure 'null' as it is null"）。rest-only 模式
  *  （`const {...r} = X`）此前只发 $objRest 不发 $get，接收者从不校验。
  *  - nullish 字面量 → hard NudoThrow（tier 1；键路径经 $get 同口径）
- *  - any / sum 含 nullish 或 any 臂 → may TypeError（tier 2；值域投影不变）
+ *  - any → may TypeError（tier 2；值域投影不变）
  *  - 非 nullish prim（含字符串/number/symbol/bigint）→ 原生 ToObject 装箱，
  *    CopyDataProperties 全量（node 实测 `const {...r} = "ab"` → {"0":"a","1":"b"}）
- *  unknown 是引擎 fail-closed 令牌，不记（与 $call 同口径，避免 L2 假报）。 */
+ *  unknown 是引擎 fail-closed 令牌，不记（与 $call 同口径，避免 L2 假报）。
+ *  sum 由 `$objRest` 的 sum 分支逐成员派发（每成员的守卫即本函数），不到这里。 */
 function objRestGuard(o: Abs): void {
   const arm = (x: Abs): "nullish" | "may" | "total" => {
     if (isNullishAbs(x)) return "nullish";
@@ -554,20 +626,6 @@ function objRestGuard(o: Abs): void {
     if (k === "any") return "may";
     return "total";
   };
-  if (o.shape.k === "sum") {
-    let may = false;
-    for (const m of o.shape.members) {
-      const a = arm(m);
-      if (a === "nullish" || a === "may") may = true;
-    }
-    if (may) {
-      recordMayThrow({
-        kind: "TypeError",
-        cause: "object rest destructuring of possibly nullish receiver",
-      });
-    }
-    return;
-  }
   const a = arm(o);
   if (a === "nullish") throw new NudoThrow(errorTypeAbs("TypeError"));
   if (a === "may") {
@@ -585,12 +643,16 @@ function objRestGuard(o: Abs): void {
  */
 export function $objRest(o: Abs, keys: Array<string | Abs>): Abs {
   o = asAbsVal(o);
-  objRestGuard(o);
   if (o.shape.k === "sum") {
-    // DEC-006：空 sum 成员 join 无单位元——不得裸 reduce
-    const parts = o.shape.members.map((m) => $objRest(m, keys));
-    return parts.length ? parts.reduce((a, b) => joinAbs(a, b)) : unknown;
+    // sum 接收者（替代路径的并）：成员逐一解构 rest 后 join。成员解构的抛
+    // （nullish 成员原生 TypeError："Cannot destructure 'undefined'"）是
+    // **throw 出口**——try/catch 可吸收、函数边界并入 throws；值只 join 未抛
+    // 成员；全成员都抛 ⇒ 确定抛（口径同 evalSumMembers）。此前 sum 先过
+    // 聚合守卫（只记软 may-throw）再逐成员直调：nullish 成员的硬抛冒泡出
+    // `$objRest` ⇒ 另一臂的 rest 值整个丢失。
+    return evalSumMembers(o.shape.members, (m) => $objRest(m, keys));
   }
+  objRestGuard(o);
   if (!isObj(o)) {
     // any 解构 rest：无约束对象面（open），不是 unknown
     if (o.shape.k === "any") {

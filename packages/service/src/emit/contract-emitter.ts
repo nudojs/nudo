@@ -864,9 +864,10 @@ type FunctionProjection = { dsl?: string; noEvidence?: boolean };
  * 任一有证据位 joinThenProject 落空 → undefined（not-projectable，不产垃圾）。
  */
 /** 递归去掉 pred 层（类型仍可投影时的保守退化；关系式已有其它面承载） */
-function withoutPreds(a: Abs): Abs {
+export function withoutPreds(a: Abs): Abs {
   if (a.shape.k === "obj") {
-    const slots: Record<string, { value: Abs; optional?: boolean }> = {};
+    // 槽表无原型：__proto__ 键不落原型 setter
+    const slots: Record<string, { value: Abs; optional?: boolean }> = Object.create(null);
     for (const [key, slot] of Object.entries(a.shape.slots)) {
       slots[key] = {
         value: withoutPreds(slot.value),

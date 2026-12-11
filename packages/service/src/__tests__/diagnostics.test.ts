@@ -1,4 +1,7 @@
 import { describe, it, expect } from "vitest";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { analyzeFile } from "../analyzer.ts";
 
 describe("Diagnostic error codes and suggestions", () => {
@@ -56,5 +59,72 @@ function fn(x) {
     const mockDiag = result.diagnostics.find(d => d.code === "nudo:mock-invalid");
     expect(mockDiag).toBeDefined();
     expect(mockDiag!.suggestions).toBeDefined();
+  });
+
+  it("顶层求值被抛出中止 ⇒ nudo:module-eval-aborted（warning，带成因）", () => {
+    // 顶层确定抛（`undefined.a`）：导出全丢、全文件降 unknown —— 这个「为什么」
+    // 此前没有任何诊断（模块存在、语法合法、无顶层 throw 语句 ⇒ 各通道都沉默）。
+    const source = `const v = undefined.a;
+export function id(x) { return x; }
+`;
+    const result = analyzeFile("test.js", source);
+    const aborted = result.diagnostics.find((d) => d.code === "nudo:module-eval-aborted");
+    expect(aborted).toBeDefined();
+    expect(aborted!.severity).toBe("warning");
+    expect(aborted!.message).toContain("throws TypeError");
+  });
+
+  it("模块顶层的可能抛不中止装载，也不记到函数入口名下", () => {
+    // sum 接收者的分支抛（`n.a`，n: undefined | { a: 1 }）在顶层：模块仍然
+    // 装载（导出表可用），且这个装载期效果不属于 `id` 的入口效果。
+    const source = `const n = Math.random() > 0.5 ? undefined : { a: 1 };
+const v = n.a;
+export function id(x) { return x; }
+`;
+    const result = analyzeFile("top-level-may-throw.js", source);
+    expect(result.diagnostics.some((d) => d.code === "nudo:module-eval-aborted")).toBe(false);
+    const id = result.functions.find((f) => f.name === "id");
+    expect(id).toBeDefined();
+    // 入口 throws 面不得混入装载期成因（`property 'a' on undefined`）
+    expect(id!.entryThrowsAbs?.shape.k ?? "never").toBe("never");
+  });
+
+  it("模块初始化期直调依赖函数抛出：吸收后点名调用点（nudo:top-level-call-throws）", () => {
+    // 真实的 vitest 形态：依赖导出的函数读它自己的生命周期状态
+    // （`let runner; export function init() { return runner.config }`）——
+    // 引擎按「先装载依赖、紧接本文件」求值 ⇒ 顶层 `init()` 看起来确定抛。
+    const dir = mkdtempSync(join(tmpdir(), "nudo-top-call-throws-"));
+    try {
+      mkdirSync(join(dir, "node_modules", "dep"), { recursive: true });
+      writeFileSync(
+        join(dir, "node_modules", "dep", "package.json"),
+        JSON.stringify({ name: "dep", type: "module", main: "index.js" }),
+        "utf-8",
+      );
+      writeFileSync(
+        join(dir, "node_modules", "dep", "index.js"),
+        `let runner;
+export function init() { return runner.config; }
+`,
+        "utf-8",
+      );
+      const file = join(dir, "demo.test.js");
+      const source = `import { init } from "dep";
+init();
+export function add(a, b) { return a + b; }
+`;
+      writeFileSync(file, source, "utf-8");
+      const result = analyzeFile(file, source);
+      const warning = result.diagnostics.find((d) => d.code === "nudo:top-level-call-throws");
+      expect(warning).toBeDefined();
+      expect(warning!.severity).toBe("warning");
+      expect(warning!.message).toContain("init()");
+      expect(warning!.message).toContain("TypeError");
+      // 模块照常装载：不再是「全文件 unknown」的中止态
+      expect(result.diagnostics.some((d) => d.code === "nudo:module-eval-aborted")).toBe(false);
+      expect(result.functions.some((f) => f.name === "add")).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

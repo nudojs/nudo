@@ -13,6 +13,8 @@
  * - host 产物无 import/export 语句，且 meta 名字面与 run 表一致。
  */
 import {describe, it, expect} from "vitest";
+import {spawnSync} from "node:child_process";
+import {join} from "node:path";
 import {parse as babelParse} from "@babel/parser";
 
 import {runTranspiled, callTranspiledExportFull} from "../run.ts";
@@ -165,6 +167,192 @@ export function read() { return value; }
     );
     expect(callNum(run, "read")).toEqual({ ok: true, value: 9 });
     expect(callNum(run, "read")).toEqual({ ok: true, value: 9 });
+  });
+
+  it("刷新成本与变化的绑定成正比：依赖导出未变的调用边界不重读导出表；变化后只重读该绑定", () => {
+    // 依赖 = 求值得到的 run 表（导出槽是 getter）；导出表 getter 按 service
+    // evalExportsToModuleExports 的口径转发到 run 表并计数。
+    const dep = runTranspiled(
+      `export let n = 1;
+export let m = 10;
+export function set(v) { n = v; }
+`,
+      { mode: "analyze" },
+    );
+    const reads = { n: 0, m: 0, set: 0 };
+    const named: Record<string, Abs> = {};
+    for (const k of Object.keys(dep)) {
+      if (k === "m") {
+        // 数据槽（宿主手写 / CJS 合并 / env 表形态：无从廉价探测）
+        Object.defineProperty(named, k, { enumerable: true, configurable: true, writable: true, value: dep.m });
+        continue;
+      }
+      Object.defineProperty(named, k, {
+        enumerable: true,
+        configurable: true,
+        get: () => {
+          reads[k as keyof typeof reads]++;
+          return dep[k] as Abs;
+        },
+      });
+    }
+    const run = runTranspiled(
+      `import { n, m, set } from "./dep.js";
+export function readN() { return n; }
+export function readM() { return m; }
+export function bump(v) { set(v); }
+`,
+      { modules: { "./dep.js": { named } } },
+    );
+    // 初绑：每个绑定读一次
+    expect(reads).toEqual({ n: 1, m: 0, set: 1 });
+    expect(callNum(run, "readN")).toEqual({ ok: true, value: 1 });
+    expect(callNum(run, "readN")).toEqual({ ok: true, value: 1 });
+    expect(callNum(run, "readM")).toEqual({ ok: true, value: 10 });
+    // 三个调用边界（入口 + 出口各一次刷新时机）：依赖导出未变 ⇒ 零重读
+    expect(reads).toEqual({ n: 1, m: 0, set: 1 });
+    callNum(run, "bump", [num(5)]);
+    // 调用期间发生的变异由**下一次模块入口**的刷新拾取：n 变了 ⇒ 恰好重读 n
+    // 一次；m / set 未变不重读
+    expect(callNum(run, "readN")).toEqual({ ok: true, value: 5 });
+    expect(reads).toEqual({ n: 2, m: 0, set: 1 });
+    expect(callNum(run, "readN")).toEqual({ ok: true, value: 5 });
+    expect(reads).toEqual({ n: 2, m: 0, set: 1 });
+    // 宿主整体替换数据槽（run-export-names 口径）仍被下一次刷新拾取
+    Object.defineProperty(named, "m", { enumerable: true, configurable: true, value: num(11) });
+    expect(callNum(run, "readM")).toEqual({ ok: true, value: 11 });
+  });
+
+  it("再导出链的探测读落在链根槽：轮询不读中途导出表，依赖内部变异后只重读变化的绑定", () => {
+    const util = runTranspiled(`export let n = 1;\nexport function set(v) { n = v; }\n`, {
+      mode: "analyze",
+    });
+    const namedOf = (run: Record<string, unknown>): Record<string, Abs> => {
+      const named: Record<string, Abs> = {};
+      for (const k of Object.keys(run)) {
+        Object.defineProperty(named, k, { enumerable: true, configurable: true, get: () => run[k] as Abs });
+      }
+      return named;
+    };
+    const mid = runTranspiled(`export { n as num, set } from "./util.js";\n`, {
+      modules: { "./util.js": { named: namedOf(util) } },
+    });
+    let midReads = 0;
+    const midNamed: Record<string, Abs> = {};
+    for (const k of Object.keys(mid)) {
+      Object.defineProperty(midNamed, k, {
+        enumerable: true,
+        configurable: true,
+        get: () => {
+          midReads++;
+          return mid[k] as Abs;
+        },
+      });
+    }
+    const run = runTranspiled(
+      `import { num, set } from "./mid.js";
+export function read() { return num; }
+export function bump(v) { set(v); }
+`,
+      { modules: { "./mid.js": { named: midNamed } } },
+    );
+    // 初绑经 mid 读到 util（两次初绑：num / set）
+    expect(midReads).toBe(2);
+    expect(callNum(run, "read")).toEqual({ ok: true, value: 1 });
+    // 探测读是链根（util 的 n）而非再导出 getter：调用边界的轮询不读 mid 导出表
+    expect(midReads).toBe(2);
+    expect(callNum(run, "read")).toEqual({ ok: true, value: 1 });
+    expect(midReads).toBe(2);
+    callNum(run, "bump", [num(7)]);
+    expect(callNum(run, "read")).toEqual({ ok: true, value: 7 });
+    // 根源变化：只重读 num（经 mid 一次；set 未变不重读）
+    expect(midReads).toBe(3);
+  });
+
+  it("依赖装载中（占位导出表缺名）的绑定在依赖求值完成后由下一次调用入口对齐", () => {
+    const dep: AbsModuleExports = { named: {} };
+    const run = runTranspiled(
+      `import { n } from "./dep.js";
+export function read() { return n; }
+`,
+      { modules: { "./dep.js": dep } },
+    );
+    expect(callNum(run, "read")).toEqual({ ok: false });
+    // 依赖求值完成：占位表回填（另一模块的求值出口 = 装载纪元推进）
+    runTranspiled(`export const other = 1;\n`, { mode: "analyze" });
+    Object.defineProperty(dep.named, "n", {
+      enumerable: true,
+      configurable: true,
+      get: () => num(42),
+    });
+    expect(callNum(run, "read")).toEqual({ ok: true, value: 42 });
+    expect(callNum(run, "read")).toEqual({ ok: true, value: 42 });
+  });
+
+  it("import 本地名与运行时算子同名（卫生占位）：刷新写回与绑定声明是同一个绑定", () => {
+    const dep = runTranspiled(`export let n = 1;\nexport function set(v) { n = v; }\n`, {
+      mode: "analyze",
+    });
+    const named: Record<string, Abs> = {};
+    for (const k of Object.keys(dep)) {
+      Object.defineProperty(named, k, { enumerable: true, configurable: true, get: () => dep[k] as Abs });
+    }
+    const run = runTranspiled(
+      `import { n as $add, set } from "./dep.js";
+export function read() { return $add + 1; }
+export function bump(v) { set(v); }
+`,
+      { modules: { "./dep.js": { named } } },
+    );
+    expect(callNum(run, "read")).toEqual({ ok: true, value: 2 });
+    callNum(run, "bump", [num(4)]);
+    expect(callNum(run, "read")).toEqual({ ok: true, value: 5 });
+  });
+
+  it("刷新状态由 run 结果强持有：跨 job 边界 + GC 后仍刷新（模块域变量保不住 new Function 体的 let）", () => {
+    // 必须子进程（--expose-gc）+ 真 job 边界：同一同步 job 内 WeakRef 目标被
+    // keep-alive 掩盖，vitest 进程内证伪不了「持有方已死」。改前（模块域变量
+    // `__nudoRefreshKeep` 持有 + 弱注册表）：表随模块体栈帧消失，GC 后 refresh
+    // 找不到持有者 ⇒ 绑定停在快照（read 仍为 1）。
+    const execTs = new URL("../run.ts", import.meta.url);
+    const script = `
+const { runTranspiled, callTranspiledExportFull } = await import(${JSON.stringify(execTs.href)});
+const { abs, litValue } = await import(${JSON.stringify(new URL("../abs.ts", execTs).href)});
+const { pTrue } = await import(${JSON.stringify(new URL("../pred.ts", execTs).href)});
+const num = (v) => abs({ k: "prim", type: "number" }, { op: "lit", value: v }, pTrue, "exact");
+const callNum = (run, name, args = []) => litValue(callTranspiledExportFull(run, name, args).result);
+const dep = runTranspiled("export let n = 1;\\nexport function set(v) { n = v; }\\n", { mode: "analyze" });
+const named = {};
+for (const k of Object.keys(dep)) {
+  Object.defineProperty(named, k, { enumerable: true, configurable: true, get: () => dep[k] });
+}
+const run = runTranspiled(
+  'import { n, set } from "./dep.js";\\nexport function read() { return n; }\\nexport function bump(v) { set(v); }\\n',
+  { modules: { "./dep.js": { named } } },
+);
+const tick = () => new Promise((r) => setTimeout(r, 5));
+const first = callNum(run, "read");
+for (let i = 0; i < 20; i++) {
+  // 无关重活：冲刷寄存器 / 栈上的残留指针，让 GC 真回收「无强持有」的表
+  const junk = runTranspiled("export function f(a) { let s = 0; for (let k = 0; k < 3; k++) s += a * k; return () => s; }\\n", { mode: "analyze" });
+  callNum(junk, "f", [num(i)]);
+  JSON.parse(JSON.stringify({ a: Array.from({ length: 2000 }, (_, j) => j) }));
+  await tick();
+  global.gc();
+}
+callNum(run, "bump", [num(5)]);
+console.log(JSON.stringify({ first, last: callNum(run, "read") }));
+`;
+    const res = spawnSync(
+      process.execPath,
+      ["--expose-gc", "--import", "tsx", "--input-type=module", "--eval", script],
+      { encoding: "utf8", cwd: join(import.meta.dirname, "..", "..", "..", ".."), timeout: 120_000 },
+    );
+    expect(res.status, `subprocess stderr: ${res.stderr}`).toBe(0);
+    expect(JSON.parse(res.stdout)).toEqual({
+      first: { ok: true, value: 1 },
+      last: { ok: true, value: 5 },
+    });
   });
 });
 

@@ -344,10 +344,19 @@ function evalArrayFrom(args: Abs[]): Abs {
   }
   if (k === "tuple") {
     const els = a0.shape.elements;
-    if (els.length === 0) return abs({ k: "arr", element: unknown }, undefined, undefined, "path");
-    let el = mapOne(els[0]!, numLit(0));
-    for (let i = 1; i < els.length; i++) el = joinAbs(el, mapOne(els[i]!, numLit(i)));
-    return abs({ k: "arr", element: el }, undefined, undefined, "path");
+    const rest = a0.shape.rest;
+    if (els.length === 0 && rest === undefined) {
+      return abs({ k: "arr", element: unknown }, undefined, undefined, "path");
+    }
+    // rest 元组：尾段逐元素映射——单代表元（域共享）+ 未知下标
+    const parts = els.map((e, i) => mapOne(e, numLit(i)));
+    if (rest !== undefined) parts.push(mapOne(markDomainShared(rest), idxOrDrop()));
+    return abs(
+      { k: "arr", element: parts.reduce((x, y) => joinAbs(x, y)) },
+      undefined,
+      undefined,
+      "path",
+    );
   }
   if (k === "prim" && (a0.shape as { type: string }).type === "string") {
     const svR = litValue(a0);
@@ -612,7 +621,13 @@ export function evalArrayStatic(name: string, args: Abs[]): Abs | undefined {
       const inner =
         sync.shape.k === "tuple"
           ? abs(
-              { k: "tuple", elements: sync.shape.elements.map(mark) },
+              {
+                k: "tuple",
+                elements: sync.shape.elements.map(mark),
+                ...(sync.shape.rest !== undefined
+                  ? { rest: unwrapEl(markDomainShared(sync.shape.rest)) }
+                  : {}),
+              },
               undefined,
               undefined,
               "path",
@@ -645,8 +660,12 @@ export function validateJoinElements(recv: Abs): void {
   const s = recv.shape;
   const isTuple = s.k === "tuple";
   const holes = isTuple ? (s as { holes?: number[] }).holes ?? [] : [];
+  // rest 元组的尾域同样可能是 symbol ⇒ 并入校验（下标在前缀之后，不是 hole）
   const els = isTuple
-    ? (s as { elements: Abs[] }).elements
+    ? [
+        ...(s as { elements: Abs[] }).elements,
+        ...((s as { rest?: Abs }).rest !== undefined ? [(s as { rest: Abs }).rest] : []),
+      ]
     : s.k === "arr"
       ? [s.element]
       : [];
@@ -702,6 +721,13 @@ export function tupleJoinParts(
     if (v === null || v === undefined) parts.push("");
     else if (typeof v === "object") return undefined;
     else parts.push(String(v));
+  }
+  // rest 元组：尾段长度未知 ⇒ 串不可折叠（前缀里的 symbol 已按 onSymbol 处置）
+  if (s.rest !== undefined) {
+    if (onSymbol === "throw" && isSymbolAbs(s.rest)) {
+      throw new NudoThrow(errorTypeAbs("TypeError"));
+    }
+    return undefined;
   }
   return parts;
 }

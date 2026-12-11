@@ -63,8 +63,8 @@ describe("A2 残余 · declare class 类值挂 callable:false", () => {
     expect(harvestSigToAbs(sig).facets?.callable).toBe(false);
   });
 
-  it("重建点 3：完整 serialize / materialize 往返保留槽位（ABI v15）", () => {
-    expect(HARVEST_DISK_ABI).toBe("nudo-harvest-disk-v15");
+  it("重建点 3：完整 serialize / materialize 往返保留槽位（ABI v16）", () => {
+    expect(HARVEST_DISK_ABI).toBe("nudo-harvest-disk-v16");
     const a = classValue();
     const env = { globals: { C: a }, modules: {}, stats: { files: 1, symbols: 1, skipped: 0 } };
     const json = serializeHarvestJson("pkg", env, { dtsHash: "h", maxFiles: 12 });

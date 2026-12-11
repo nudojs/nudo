@@ -51,6 +51,16 @@ describe("匿名 default 声明的 stdout 平铺是合法 ambient 形态", () =>
   ] as const)("匿名 %s 形态也正确分配合成名", (_name, dts, expected) => {
     expect(dtsStdout(dts)).toContain(expected);
   });
+
+  it("段内已有顶层 `_default`（真实导出）时合成名让位：`declare function _default_1` + `export { _default_1 as default }`", () => {
+    const out = dtsStdout(
+      "export declare function _default(): number;\nexport default function (): string;",
+    );
+    expect(out).toContain("export declare function _default(): number;");
+    expect(out).toContain("declare function _default_1(): string;");
+    expect(out).toContain("export { _default_1 as default };");
+    expect(out).not.toContain("export { _default as default };");
+  });
 });
 
 describe("对照组 — 既有形态不回归", () => {

@@ -19,6 +19,8 @@ import {
   fnBodyHasOwnArguments,
   indent,
   collectForkBindingNames,
+  collectForkBindingNamesForEmit,
+  withForkShadowNames,
   paramDisplayNames,
   nativeParamArity,
   fnKindOf,
@@ -36,12 +38,26 @@ import {
 import { emitTranspileExpression } from "./transpile-dispatch.ts";
 import { transpileFnBodyStmts, emitFnBlockBody, paramNamesOf } from "./stmt.ts";
 import { asyncBodyPlan } from "./async-plan.ts";
-import { TS_SIDECAR_KEYS } from "../../contract/ts-sidecar-keys.ts";
+import { carryTsSidecars } from "../../contract/ts-sidecar-keys.ts";
+import { quotedObjectKey } from "../../format/codegen-escape.ts";
 import {
   absTypeForTsAnnotation,
   entryAbsLiteralSourceOf,
   sameFileAnnotationEnv,
 } from "../../contract/ts-type-shape.ts";
+
+/**
+ * spec 记录表的**键文本**：带引号的字符串键（普通类的产物逐字节不变）。
+ *
+ * `__proto__` 例外：记录表是宿主对象字面量，值是对象时（方法 / 访问器表 /
+ * 形参表 / 静态字段初始化值）带引号的 `"__proto__":` 设的是**原型**而不是
+ * 自有属性 ⇒ 该成员从 `spec.methods` 等记录里静默缺席，读面落到
+ * Object.prototype 访问器语义（`typeof e.__proto__` 折 "object"、调用折
+ * unknown）。判据与例外写法只有一处实现（quotedObjectKey）。
+ */
+function specKeyText(key: string): string {
+  return quotedObjectKey(key);
+}
 
 /**
  * BUG-414：类字段声明注解 → `$declDomain(<declaredAbs>, init)` 的第一实参。
@@ -219,16 +235,7 @@ function scopePrivateNames(node: unknown, scope: string): unknown {
   // 旁路字段是**不可枚举**的，Object.keys 看不见；私有名作用域化是深拷贝，
   // 必须显式搬运，否则类字段 / 返回注解文本在副本里丢失（BUG-414）。
   // 键名单源在 ts-sidecar-keys（与 strip-types 的写入面同一张表）。
-  for (const k of TS_SIDECAR_KEYS) {
-    if (!(k in src)) continue;
-    Object.defineProperty(out, k, {
-      value: src[k],
-      enumerable: false,
-      configurable: true,
-      writable: true,
-    });
-  }
-  return out;
+  return carryTsSidecars(src, out);
 }
 
 /**
@@ -550,11 +557,11 @@ export function classSpecOf(
         }
         // Bug 142：静态字段与静态块同表（类体源码序）
         if (keyR && "name" in keyR) {
-          staticParts.push(`${indent(depth + 2)}${JSON.stringify(keyR.name)}: ${initSrc},`);
+          staticParts.push(`${indent(depth + 2)}${specKeyText(keyR.name)}: ${initSrc},`);
         } else if (keyR && "computed" in keyR) {
           const synth = `__ck${ckSeq++}`;
-          staticParts.push(`${indent(depth + 2)}${JSON.stringify(synth)}: ${initSrc},`);
-          computedKeyParts.push(`${indent(depth + 2)}${JSON.stringify(synth)}: ${keyR.computed},`);
+          staticParts.push(`${indent(depth + 2)}${specKeyText(synth)}: ${initSrc},`);
+          computedKeyParts.push(`${indent(depth + 2)}${specKeyText(synth)}: ${keyR.computed},`);
         }
         // 无名键（解析异常）：无表达式可发射，跳过
         continue;
@@ -588,7 +595,7 @@ export function classSpecOf(
         instanceFieldParts.push(
           `${indent(depth + 2)}{ name: ${JSON.stringify(synth)}, init: ${initSrc} },`,
         );
-        computedKeyParts.push(`${indent(depth + 2)}${JSON.stringify(synth)}: ${keyR.computed},`);
+        computedKeyParts.push(`${indent(depth + 2)}${specKeyText(synth)}: ${keyR.computed},`);
       }
       continue;
     }
@@ -672,7 +679,9 @@ export function classSpecOf(
           implicitReturn: false,
           varParams: accVarParams,
         });
-        const aliasNames = collectForkBindingNames(accBody).filter((n) => !accVarParams.has(n));
+        const aliasNames = collectForkBindingNamesForEmit(accBody ? [accBody] : [], withForkShadowNames(opts, accVarParams)).filter(
+          (n) => !accVarParams.has(n),
+        );
         // N3：setter 形参带默认值/解构——经 __nudoArgs 槽统一绑定（与
         // emitParamBindingFromArgs 同机制）：原生 `o.s = undefined` 触发默认值
         //（此前默认值静默丢弃折 undefined），解构 setter 参此前成自由标识符
@@ -690,7 +699,7 @@ export function classSpecOf(
       }
       target.set(mname, def);
       if (computedKeySrc) {
-        computedKeyParts.push(`${indent(depth + 2)}${JSON.stringify(mname)}: ${computedKeySrc},`);
+        computedKeyParts.push(`${indent(depth + 2)}${specKeyText(mname)}: ${computedKeySrc},`);
       }
       continue;
     }
@@ -814,14 +823,14 @@ export function classSpecOf(
       }
       staticMethodParts.push(
         // R5：__this 首参 = 类值（接收者）——与实例方法 __this 载体同构
-        `${indent(depth + 3)}${JSON.stringify(mname)}: (${thisSlot}, ${bindFromArgs ? `...${margsName}` : paramList}) => {`,
+        `${indent(depth + 3)}${specKeyText(mname)}: (${thisSlot}, ${bindFromArgs ? `...${margsName}` : paramList}) => {`,
         ...wrapAsyncMethodBody(bodyStmts, staticAsync, cmAsyncGen, depth),
         `${indent(depth + 3)}},`,
       );
       staticMethodParamEntries.push([mname, paramDisplayNames(m.params)]);
       staticMethodKindEntries.push([mname, (fnKindOf(m) ?? "function")]);
       if (computedKeySrc) {
-        computedKeyParts.push(`${indent(depth + 2)}${JSON.stringify(mname)}: ${computedKeySrc},`);
+        computedKeyParts.push(`${indent(depth + 2)}${specKeyText(mname)}: ${computedKeySrc},`);
       }
       continue;
     }
@@ -837,7 +846,7 @@ export function classSpecOf(
     } else if (m.async === true && m.generator !== true) {
       // Bug 141：async generator 方法不进 $async（原生返 AsyncGenerator 本身）
       methodParts.push(
-        `${indent(depth + 3)}${JSON.stringify(mname)}: (${thisSlot}, ${bindFromArgs ? `...${margsName}` : paramList}) => {`,
+        `${indent(depth + 3)}${specKeyText(mname)}: (${thisSlot}, ${bindFromArgs ? `...${margsName}` : paramList}) => {`,
         ...wrapAsyncMethodBody(bodyStmts, true, cmAsyncGen, depth),
         `${indent(depth + 3)}},`,
       );
@@ -845,7 +854,7 @@ export function classSpecOf(
       methodKindEntries.push([mname, (fnKindOf(m) ?? "function")]);
     } else {
       methodParts.push(
-        `${indent(depth + 3)}${JSON.stringify(mname)}: (${thisSlot}, ${bindFromArgs ? `...${margsName}` : paramList}) => {`,
+        `${indent(depth + 3)}${specKeyText(mname)}: (${thisSlot}, ${bindFromArgs ? `...${margsName}` : paramList}) => {`,
         bodyStmts,
         `${indent(depth + 3)}},`,
       );
@@ -853,7 +862,7 @@ export function classSpecOf(
       methodKindEntries.push([mname, (fnKindOf(m) ?? "function")]);
     }
     if (computedKeySrc) {
-      computedKeyParts.push(`${indent(depth + 2)}${JSON.stringify(mname)}: ${computedKeySrc},`);
+      computedKeyParts.push(`${indent(depth + 2)}${specKeyText(mname)}: ${computedKeySrc},`);
     }
   }
 
@@ -868,7 +877,7 @@ export function classSpecOf(
     if (!entries.length) return;
     specLines.push(`${indent(depth + 2)}${header}: {`);
     for (const [k, v] of entries) {
-      specLines.push(`${indent(depth + 3)}${JSON.stringify(k)}: ${render(v)},`);
+      specLines.push(`${indent(depth + 3)}${specKeyText(k)}: ${render(v)},`);
     }
     specLines.push(`${indent(depth + 2)}},`);
   };
@@ -884,7 +893,7 @@ export function classSpecOf(
       const members: string[] = [];
       if (def.get) members.push(`${indent(depth + 4)}get: ${def.get},`);
       if (def.set) members.push(`${indent(depth + 4)}set: ${def.set},`);
-      accParts.push(`${indent(depth + 3)}${JSON.stringify(k)}: {`, ...members, `${indent(depth + 3)}},`);
+      accParts.push(`${indent(depth + 3)}${specKeyText(k)}: {`, ...members, `${indent(depth + 3)}},`);
     }
     specLines.push(`${indent(depth + 2)}${header}: {`, ...accParts, `${indent(depth + 2)}},`);
   };

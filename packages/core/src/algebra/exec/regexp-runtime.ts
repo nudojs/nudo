@@ -2,7 +2,7 @@
  * RegExp brand 执行面（leaf-ish）：从 class.ts 拆出，避免巨型文件。
  */
 import type { Abs } from "../abs.ts";
-import { abs, litValue, boolLit, strLit, numLit, num, str, unknown, isAbsLike } from "../abs.ts";
+import { abs, litValue, boolLit, strLit, numLit, num, str, unknown, isAbsLike, noteInPlaceWrite } from "../abs.ts";
 import { absFunction } from "../abs-fn.ts";
 import { isObj, objOf, joinAbs, type Slot } from "../objects.ts";
 import { undefAbs, applyCallbackAbs, validateCallableArg } from "../hof.ts";
@@ -69,6 +69,7 @@ function setLastIndexInPlace(re: Abs, lastIndex: number): Abs {
   } else {
     inner.shape.slots["lastIndex"] = { value: numLit(lastIndex) };
   }
+  noteInPlaceWrite(inner);
   return re;
 }
 
@@ -184,6 +185,7 @@ function applyCompiledInPlace(re: Abs, next: Abs | undefined): Abs {
   for (const [k, slot] of Object.entries(nextInner.shape.slots)) {
     inner.shape.slots[k] = slot;
   }
+  noteInPlaceWrite(inner);
   return re;
 }
 

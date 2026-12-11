@@ -186,7 +186,18 @@ export function collectDtsFromEntry(entry: string, maxFiles = 200): string[] {
     }
     for (const match of text.matchAll(RELATIVE_FROM_REGEX)) {
       const base = resolve(dir, match[1]!);
-      for (const candidate of [`${base}.d.ts`, join(base, "index.d.ts")]) {
+      // 声明引用里的 `.js` 说明符指向同名 `.d.ts`（tsc 的
+      // `rewriteRelativeImportExtensions` 形态：`./chunks/x.d.HASH.js` ↔
+      // `./chunks/x.d.HASH.d.ts`）。不映射就只收到入口一个文件——vitest 5
+      // 的公开面全是 `export { b7 as afterAll } from './chunks/…js'`，
+      // 入口单独入表 ⇒ 每个 hook 声明都缺席（afterAll 解析不出）。
+      const stem = base.replace(/\.(js|mjs|cjs)$/, "");
+      for (const candidate of [
+        `${base}.d.ts`,
+        `${stem}.d.ts`,
+        join(base, "index.d.ts"),
+        join(stem, "index.d.ts"),
+      ]) {
         if (existsSync(candidate)) {
           queue.push(candidate);
           break;
@@ -221,7 +232,7 @@ export function harvestPackage(
   if (dtsFiles.length === 0) {
     return { error: `no .d.ts under ${root}` };
   }
-  const env = harvestDts(dtsFiles);
+  const env = harvestDts(dtsFiles, { pkgName: pkg });
   if (fails.count > 0) env.stats.skipped += fails.count;
   return { pkg, root, dtsFiles, env };
 }

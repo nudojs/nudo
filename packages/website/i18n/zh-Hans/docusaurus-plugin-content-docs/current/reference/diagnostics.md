@@ -150,6 +150,16 @@ Context: [固化生成段](../guides/contract.md#固化生成段) · [契约诊�
 
 Context: [观察层 → 草稿](../guides/contract.md#观察层--草稿逻辑优先) · [契约诊断](../guides/check.md#契约诊断)
 
+### `nudo:contract-setter-only` {#nudo-contract-setter-only}
+
+```text
+[WARNING] sidecar './acct.nudo.js' constrains 'Acct.limit', a setter-only accessor — setters are not entries (a getter is), so this contract is not enforced  (nudo:contract-setter-only)
+```
+
+侧车（`*.nudo.js`）给一个**只有 setter** 的类访问器写了契约——扁平键 `Class_member` 或类名袋 `Class = { member: fn(…) }`。类访问器通过 **getter** 进入函数普查（`Class.member`：零形参，返回位 = getter 体），所以签名面、`Case:` 行和契约都绑在 getter 上；setter 与 getter 共用属性名、不是入口 ⇒ 这条契约绑不到任何入口，永远不会被检查。**Warning** —— 不挡 exit。修复：改为约束 getter 的返回值（补一个 `get member()`、键留在它上面），或删掉这个键。
+
+Context: [契约诊断](../guides/check.md#契约诊断)
+
 ### `nudo:dual-entry` {#nudo-dual-entry}
 
 ```text
@@ -213,6 +223,26 @@ export function getName(user) {
 
 Context: [L2 —— 入口 throws](../guides/check.md#l2--entry-throws) · [@nudo:throws](../concepts/directives.md#nudothrows--declare-intentional-throws)
 
+### `nudo:unnamed-entry` {#nudo-unnamed-entry}
+
+| | |
+|--|--|
+| **含义** | 以 nudo 无法静态命名的键导出的函数**不是入口**：拿不到签名，也没有 L2 may-throw 检查 |
+| **层** | info —— 说明有一个可调用成员对 `nudo check` 不可见，不是说它错了 |
+| **展示** | `default: function member under a dynamic key ([k]) is not an entry — no signature and no L2 may-throw check` |
+
+```text
+const k = cond ? "a" : "b"; // 是一个值，不是字面量
+module.exports = { [k]: function (n) { return n + 1; } };
+// ^ 1 条 info：nudo:unnamed-entry —— `nudo check` 对这个文件报 0 fn
+```
+
+可命名的键：字符串 / 数字字面量、无表达式的模板字面量、绑定到这类字面量的标识符（`const k = "a"`）。其余计算键——三元、函数调用、运行时才算出的值——都是动态的。在这条诊断之前，这种文件报 `OK · 0 fn`，没有任何信号指向缺失的入口。每个成员一条 info；`fn` 是所属者（导出槽、导出对象或 `exports`）。
+
+**修复选项：** 用字面量键，或绑定到字符串字面量的 `const`，或者以静态名直接导出该函数。
+
+Context: [nudo check](../guides/check.md#what-it-checks)
+
 ### `nudo:module-throw` {#nudo-module-throw}
 
 | | |
@@ -241,6 +271,67 @@ export function f() { return 1; }   // 模块永远不可导入：装载即抛
 / `package.json#nudo.check.entryThrows`。每个模块**一条**诊断，不按入口重复。
 
 Context: [L2 —— 入口 throws](../guides/check.md#l2--entry-throws)
+
+### `nudo:module-eval-aborted` {#nudo-module-eval-aborted}
+
+| | |
+|--|--|
+| **含义** | 引擎求值模块顶层代码时**被抛出中止** ⇒ 全部导出退化成 `unknown` |
+| **层** | warning —— 解释 `unknown` 的成因；不挡门禁 |
+| **展示** | `top-level evaluation aborted — <file> throws TypeError while the engine ran its top-level code; exports could not be evaluated, so signatures fall back to unknown` |
+
+```text
+import { suite } from "runner";
+suite("math");                    // ← 顶层调用：求值在这里中止
+export function add(a, b) { … }   // 签名报成 unknown —— 没被分析
+```
+
+`nudo:module-throw` 只报它能用**句法**证明的抛（顶层无条件 `throw` 语句）。
+本码点名同一状态的其余形态：引擎跑模块顶层代码时撞上抛出——顶层语句里的
+确定抛（`const v = undefined.a`），或顶层代码调用的函数内部抛出（依赖的生命
+周期状态引擎没建模：测试运行器在**自己的模块体之后**才赋值 runner）。两种
+情况导出都丢；此码出现之前，这个文件只显示 `unknown` 签名，不给任何原因。
+
+**为什么是 warning：** 引擎分不清「程序真的在加载期抛」与「引擎对运行时的
+近似造成的抛」，所以只陈述事实、不打红门禁。句法证明的抛仍是
+`nudo:module-throw`（error）；用户代码逃逸的原生异常仍按装载失败上报（error）。
+
+**修复：** 若顶层代码在加载期真的会抛，修掉成因，或把工作挪到导出函数后面。
+若它只在引擎下抛（运行时引擎建模不了），给分析 mock 掉那个依赖 ——
+`@nudo:mock` / `@nudo:mock-module` —— 让顶层代码跑得下去。
+
+Context: [L2 —— 入口 throws](../guides/check.md#l2--entry-throws) · [`nudo:module-throw`](#nudo-module-throw)
+
+### `nudo:top-level-call-throws` {#nudo-top-level-call-throws}
+
+| | |
+|--|--|
+| **含义** | 模块初始化期**直调导入模块的函数**抛出；引擎按环境相关处理：继续装载，该调用结果折 `unknown` |
+| **层** | warning —— 点名调用点；不挡门禁 |
+| **展示** | `top-level call may throw — <file> describe() at L5 threw TypeError while the module was initialising (the engine cannot model that runtime); evaluation continued with an unknown result instead of failing the load` |
+
+```text
+import { describe, it } from "vitest";
+describe("math", () => { … });   // ← runner 生命周期没建模：describe 内部 TypeError
+export function add(a, b) { return a + b; }   // 仍然可分析
+```
+
+测试运行器 / 打包器 / 框架先把模块装载起来，**之后**再由自己的生命周期代码
+赋值它们 API 读取的状态（vitest 的 `runner`）。引擎按「先装载依赖、紧接求值本
+文件」跑，于是 `describe()` 看起来是**确定**抛——此码之前整个模块被判成不可
+装载、全部导出降 `unknown`，且没有任何诊断解释（见
+[`nudo:module-eval-aborted`](#nudo-module-eval-aborted)）。
+
+判据按**被调者身份**：只有「模块初始化期直调注入模块表里的值」才吸收。你自己
+顶层代码的确定抛、句法上无条件的 `throw` 不受影响（`nudo:module-throw`、
+`nudo:module-eval-aborted` 照旧）。模块体里包住该调用的 `try` 看不到这次被吸收
+的抛——调用折 `unknown`，`catch` 分支不执行（引擎在模块作用域观察不到原生
+`catch` 帧）；被调**函数体内**的 `try` 帧照常生效。
+
+**修复：** 若调用在装载期真的会抛，修掉成因；若只在引擎下抛，给分析 mock 掉
+那个依赖（`@nudo:mock` / `@nudo:mock-module`），调用点就会正常求值。
+
+Context: [L2 —— 入口 throws](../guides/check.md#l2--entry-throws) · [`nudo:module-eval-aborted`](#nudo-module-eval-aborted)
 
 ## 引擎债 / 观察
 
@@ -339,6 +430,18 @@ Context: [分析预算](../guides/performance.md#分析预算)
 ### `nudo:loop-truncated` {#nudo-loop-truncated}
 
 循环的退出条件越过迭代预算仍保持具体真（抽象展开上限 8、具体延展上限 1024——如 `while (i < n)` 的 `i`/`n` 都是具体值且不终止）；循环状态被拓宽（有界、非 exact）。**info**。这是**循环迭代预算**，不是调用预算——`@nudo:budget calls=…/depth=…` 抬不动。让上界依赖数据（抽象化）或用 `@nudo:case` / `@nudo:contract` 钉住结果——非阻塞。
+
+Context: [分析预算](../guides/performance.md#分析预算)
+
+### `nudo:union-truncated` {#nudo-union-truncated}
+
+单个值的可能值联合超过宽度上限（不同成员超过 256 个）；整个联合被放宽为 `unknown#opaque`（预算）。典型来源：每深一层就把可能结果的集合翻一倍的代码——对对象的每个键都递归进去的访问器、在一棵拼接树上做字符串折叠——此时 fork 预算与调用预算都远未到顶。**info**。宽度上限是硬上限——`@nudo:budget` 抬不动。更早地收窄该值（提前返回、约束或 `@nudo:case`）——非阻塞。
+
+Context: [分析预算](../guides/performance.md#分析预算)
+
+### `nudo:type-expansion-truncated` {#nudo-type-expansion-truncated}
+
+类型注解引用的类型被引擎按结构展开时触及上限：递归类型到达层数上限（message 点名该声明——`Recursive type 'Abs' was unfolded up to its depth bound`），或注解超出展开预算（嵌套深度 32、单个声明 128 个节点、单条注解 32768 个节点）。声明域中越过上限的位置被放宽为 `any`（有界、非 exact）。**info**。这是**类型展开上限**，不是调用预算——`@nudo:budget calls=…/depth=…` 抬不动。用 `@nudo:contract` 钉住该域，或接受有界展开——非阻塞。
 
 Context: [分析预算](../guides/performance.md#分析预算)
 
@@ -507,7 +610,7 @@ Module load chain too deep (depth N > M max): a.js -> b.js -> …
 (loading truncated, deeper modules typed as unknown)
 ```
 
-**修复：** 链超过装载深度预算——扁平化 re-export 跳数或调高预算。
+**仅当宿主自己设了深度上限时出现。** CLI 与语言服务器不限制装载链深度：链会走到头，只有 import 环才会终止装载（报为 `nudo:module-cycle`）。本诊断在宿主向 `evalAbsModuleGraph` 传入 `AbsGraphOptions.maxDepth` 时出现；上限是宿主设的，没有可以调高的项目级配置。缺省不截断的原因：链的深度是**某个入口到该模块的最长路径**，不是模块自身的属性——有上限时，一个模块是被精确求值还是退化成 `unknown`，取决于同一进程里先检查了哪个文件。**warning**。
 
 Context: [nudo check](../guides/check.md#what-it-checks)
 

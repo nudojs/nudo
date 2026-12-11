@@ -5,16 +5,16 @@
  * 不依赖 Abs 投影上下文；`dtsModuleSurface` 仍负责模块级导出绑定表。
  */
 import { parseSource } from "@nudojs/core";
-import { buildSemanticIndex } from "@nudojs/core/internal";
-import { isJsBindingIdent } from "@nudojs/core/internal";
-import { isRuntimeGlobalCtorName } from "./schema-generator.ts";
+import { buildSemanticIndex, tsTypeParamsOfNode } from "@nudojs/core/internal";
+import type { TsTypeParamInfo } from "@nudojs/core/internal";
+import { isJsBindingIdent, stablePathKey } from "@nudojs/core/internal";
 import {
+  classFieldDeclLines,
   classMethodDeclLines,
   fieldPrefix,
-  memberKeyText,
   staticFieldPrefix,
 } from "./dts-class-emit.ts";
-import { paramDeclOf } from "./dts-text.ts";
+import { memberKeyText, paramDeclOf } from "./dts-text.ts";
 import {
   scanClassSurface,
   superTypeArgsText,
@@ -45,13 +45,20 @@ import {
   surfaceSlice,
   type SurfaceNode,
 } from "./dts-surface-utils.ts";
-import { TS_TYPE_TOKENS } from "./dts-annotation-text.ts";
+import { moduleAnnotationScope, namespaceMemberScope } from "./dts-annotation-text.ts";
 import {
+  ANON_DEFAULT_CENSUS,
   ambientFunctionDeclarationText,
   dtsExportNamesOf,
 } from "./dts-module-emit.ts";
 import { exportNameRepr } from "./export-binding.ts";
-import type { DtsImportSurface, DtsModuleSurface } from "./dts-ir.ts";
+import { defaultLoadModule, resolveModuleFile, type LoadModule } from "../load-module.ts";
+import type {
+  DtsImportSurface,
+  DtsLocalDeclarationSurface,
+  DtsModuleSurface,
+  DtsModuleSurfaceOptions,
+} from "./dts-ir.ts";
 
 /** 形参的类型注解文本（`: T`；无注解 ⇒ 空串） */
 function surfaceParamType(source: string, n: SurfaceNode | undefined): string {
@@ -95,7 +102,7 @@ function surfaceNamespaceParam(
 function namespaceClassLines(decl: SurfaceNode, source: string): string[] {
   const name = surfaceName(decl.id as SurfaceNode | undefined);
   if (!name) return [];
-  const scanned = scanClassSurface(decl, () => true, source);
+  const scanned = scanClassSurface(decl, namespaceMemberScope, source, undefined, name);
   const lines: string[] = [];
   // BUG-031：`export class C extends Base` 的 extends 子句此前整条丢掉 ⇒
   // 消费方拿不到基类成员（TS2339），产物与源码形态不符。类型形参同理。
@@ -136,9 +143,7 @@ function namespaceClassLines(decl: SurfaceNode, source: string): string[] {
     lines.push(...classMethodDeclLines(m, { static: true, prefix }));
   }
   for (const f of scanned.staticFields ?? []) {
-    lines.push(
-      `${staticFieldPrefix(f)}${memberKeyText(f.name, f.symbolKey)}${f.optional ? "?" : ""}: ${f.type};`,
-    );
+    lines.push(...classFieldDeclLines(f, staticFieldPrefix(f)));
   }
   for (const a of scanned.accessors ?? []) {
     const st = a.isStatic ? "static " : "";
@@ -150,9 +155,7 @@ function namespaceClassLines(decl: SurfaceNode, source: string): string[] {
     );
   }
   for (const f of scanned.instanceFields ?? []) {
-    lines.push(
-      `${fieldPrefix(f)}${memberKeyText(f.name, f.symbolKey)}${f.optional ? "?" : ""}: ${f.type};`,
-    );
+    lines.push(...classFieldDeclLines(f, fieldPrefix(f)));
   }
   const header =
     superName !== undefined
@@ -256,6 +259,89 @@ function namespaceMemberLines(
   }
 }
 
+/**
+ * namespace 体里算**成员**的声明节点：`export` 的声明本体；ambient 体
+ * （`declare namespace`）的成员在 TS 里隐式导出 ⇒ 全收（BUG-462）。普通
+ * namespace 仍只收 `export` 成员。成员行（`namespaceMembersOf`）与成员的
+ * 类型形参事实（`noteNamespaceTypeParams`）共用这一份规则。
+ */
+function namespaceMemberStatements(
+  decl: SurfaceNode,
+  index?: ReturnType<typeof buildSemanticIndex>,
+): SurfaceNode[] {
+  const body = decl.body as SurfaceNode | undefined;
+  const ambient = (decl as { declare?: boolean }).declare === true;
+  const indexedNodes =
+    index && typeof decl.start === "number"
+      ? index.namespaceBodyNodes.get(decl.start)
+      : undefined;
+  const stmts =
+    (indexedNodes as SurfaceNode[] | undefined) ?? (body?.body as SurfaceNode[] | undefined) ?? [];
+  const out: SurfaceNode[] = [];
+  for (const stmt of stmts) {
+    if (stmt.type === "ExportNamedDeclaration") {
+      const d = stmt.declaration as SurfaceNode | null | undefined;
+      if (d) out.push(d);
+      continue;
+    }
+    if (ambient) out.push(stmt as SurfaceNode);
+  }
+  return out;
+}
+
+/**
+ * namespace 声明的路径名：`namespace N` → `N`；`namespace A.B`（Babel 记
+ * `TSQualifiedName` id）→ `A.B`；非绑定名（`declare module "pkg"`）⇒ undefined。
+ */
+function namespacePathOf(id: SurfaceNode | undefined): string | undefined {
+  if (!id) return undefined;
+  if (id.type === "TSQualifiedName") {
+    const left = namespacePathOf(id.left as SurfaceNode | undefined);
+    const right = namespacePathOf(id.right as SurfaceNode | undefined);
+    return left && right ? `${left}.${right}` : undefined;
+  }
+  return surfaceName(id);
+}
+
+/**
+ * namespace 成员里**类型声明**的类型形参事实（`N.Box` / `A.B.T`）：按完整路径
+ * 登记（`register`），注解写 `(): N.Box` 而声明是 `interface Box<T>` 时，
+ * `declaredTypeParamsOf` 走与本地 `class Box<T>` 同一条「缺必填类型实参」规则
+ * （TS2314 ⇒ dropped 台账）。没有类型形参的成员不登记（与非泛型声明同口径：
+ * 事实未知 / 不缺实参 ⇒ 不拦）。`namespace A.B { … }` 的尾段挂在嵌套
+ * `TSModuleDeclaration` 上，路径随之延长。
+ */
+function noteNamespaceTypeParams(
+  decl: SurfaceNode,
+  source: string,
+  index: ReturnType<typeof buildSemanticIndex> | undefined,
+  path: string,
+  register: (key: string, params: readonly TsTypeParamInfo[]) => void,
+): void {
+  const body = decl.body as SurfaceNode | undefined;
+  if (body?.type === "TSModuleDeclaration") {
+    const nested = namespacePathOf(body.id as SurfaceNode | undefined);
+    if (nested) noteNamespaceTypeParams(body, source, index, `${path}.${nested}`, register);
+    return;
+  }
+  for (const d of namespaceMemberStatements(decl, index)) {
+    const name = namespacePathOf(d.id as SurfaceNode | undefined);
+    if (!name) continue;
+    if (d.type === "TSModuleDeclaration") {
+      noteNamespaceTypeParams(d, source, index, `${path}.${name}`, register);
+      continue;
+    }
+    if (
+      d.type === "TSInterfaceDeclaration" ||
+      d.type === "TSTypeAliasDeclaration" ||
+      d.type === "ClassDeclaration"
+    ) {
+      const params = tsTypeParamsOfNode(d, source);
+      if (params !== undefined && params.length > 0) register(`${path}.${name}`, params);
+    }
+  }
+}
+
 /** namespace 体 → 成员行（`namespace A.B` 的尾段挂在嵌套 TSModuleDeclaration 上） */
 export function namespaceMembersOf(
   decl: SurfaceNode,
@@ -272,22 +358,7 @@ export function namespaceMembersOf(
       `}`,
     ];
   }
-  const out: string[] = [];
-  // BUG-462：ambient namespace（`declare namespace`）的成员在 TS 里隐式导出；
-  // 普通 namespace 仍只收 `export` 成员。
-  const ambient = (decl as { declare?: boolean }).declare === true;
-  const indexedNodes =
-    index && typeof decl.start === "number"
-      ? index.namespaceBodyNodes.get(decl.start)
-      : undefined;
-  for (const stmt of (indexedNodes as SurfaceNode[] | undefined) ?? (body?.body as SurfaceNode[] | undefined) ?? []) {
-    if (stmt.type === "ExportNamedDeclaration") {
-      out.push(...namespaceMemberLines(stmt.declaration as SurfaceNode | null | undefined, source));
-      continue;
-    }
-    if (ambient) out.push(...namespaceMemberLines(stmt as SurfaceNode, source));
-  }
-  return out;
+  return namespaceMemberStatements(decl, index).flatMap((d) => namespaceMemberLines(d, source));
 }
 
 /**
@@ -296,11 +367,51 @@ export function namespaceMembersOf(
  * 与 core 侧车的 `localNamedExports` 同源同口径（同一 AST 扫描），但**多**给
  * 两样东西：导出名 → 本地绑定的**映射**（别名导出要按导出名声明）与再导出
  * 语句（dts 要复现再导出面）。
+ *
+ * `filePath`：`source` 所在文件。注解引用到的**导入**声明是否带必填类型形参
+ * （`(): Box` 而 `Box` 来自 `class Box<T>` 的别的模块），只能读那个模块的
+ * 导出面——给出路径才能读（`importedSurfaceOf`）；没给 ⇒ 导入的形参事实
+ * 不可知，裸引用按原文发布。
+ *
+ * `opts.loadModule`：模块文本加载器。LSP 注入宿主 loader（未保存缓冲区感知）
+ * 后，依赖改动不必先落盘；缺省 `defaultLoadModule`（读磁盘，行为不变）。
+ * 再导出链沿 `resolveModuleFile` 得到的解析路径逐层下探，每层携带已访问集合
+ * 与深度余量：命中已访问 / 超深 ⇒ `undefined`（事实不可知，不抛、不猜）。
  */
-export function dtsModuleSurface(source: string): DtsModuleSurface {
+export function dtsModuleSurface(
+  source: string,
+  filePath?: string,
+  opts?: DtsModuleSurfaceOptions,
+): DtsModuleSurface {
+  return buildModuleSurface(source, filePath, {
+    loadModule: opts?.loadModule ?? defaultLoadModule,
+    visited: filePath === undefined ? new Set<string>() : new Set([stablePathKey(filePath)]),
+    depth: 0,
+  });
+}
+
+/** 再导出 / 导入链的最大下探深度（超过 ⇒ 事实不可知）。 */
+const MAX_SURFACE_DEPTH = 16;
+
+/** 模块面递归装载的上下文：跨层访问集与深度余量不进入逐层 `importedSurfaceOf` memo。 */
+interface DtsSurfaceBuildContext {
+  readonly loadModule: LoadModule;
+  /** 本链已访问模块的解析路径（`stablePathKey` 归一） */
+  readonly visited: ReadonlySet<string>;
+  /** 已跨出的导入跳数 */
+  readonly depth: number;
+}
+
+function buildModuleSurface(
+  source: string,
+  filePath: string | undefined,
+  ctx: DtsSurfaceBuildContext,
+): DtsModuleSurface {
   const surface: DtsModuleSurface = {
     exportBindings: new Map(),
     reexports: [],
+    reexportBindings: new Map(),
+    starReexportSpecifiers: [],
     classes: new Map(),
     imports: new Map(),
     values: new Map(),
@@ -314,6 +425,36 @@ export function dtsModuleSurface(source: string): DtsModuleSurface {
     namespaceImports: new Map(),
     functionOverloads: new Map(),
   };
+  if (filePath !== undefined) {
+    /** 说明符 → 被导入模块的导出面（`undefined` = 读不到 / 包说明符 / 已访问 / 超深） */
+    const imported = new Map<string, DtsModuleSurface | undefined>();
+    surface.importedSurfaceOf = (specifier: string): DtsModuleSurface | undefined => {
+      if (imported.has(specifier)) return imported.get(specifier);
+      let target: DtsModuleSurface | undefined;
+      if (ctx.depth < MAX_SURFACE_DEPTH) {
+        const text = ctx.loadModule(specifier, filePath);
+        if (text !== undefined) {
+          const targetPath = resolveModuleFile(specifier, filePath);
+          if (targetPath === undefined) {
+            // 自定义 loader 服务的虚拟文件：本层可读、下一跳无解析路径 ⇒ 不再往下跳
+            target = buildModuleSurface(text, undefined, { ...ctx, depth: ctx.depth + 1 });
+          } else {
+            // 访问集按解析路径（stablePathKey 归一）判环；命中 ⇒ 事实不可知
+            const key = stablePathKey(targetPath);
+            if (!ctx.visited.has(key)) {
+              target = buildModuleSurface(text, targetPath, {
+                loadModule: ctx.loadModule,
+                visited: new Set([...ctx.visited, key]),
+                depth: ctx.depth + 1,
+              });
+            }
+          }
+        }
+      }
+      imported.set(specifier, target);
+      return target;
+    };
+  }
   /** BUG-008：`module.exports = <单值>` 的目标（`""` = 匿名右值）；见 surface.exportEquals */
   let exportEqualsCandidate: string | undefined;
   let ast: { program: { body: SurfaceNode[] } };
@@ -347,9 +488,22 @@ export function dtsModuleSurface(source: string): DtsModuleSurface {
    * Bug 62：CJS 值导出登记 `surface.values`（此前只 `bind` ⇒ 导出名表有、
    * 值声明表没有 ⇒ dts 面整体缺席；值-only 模块还触发 export 命令空产物早退）。
    * 类型取初始化器形状（分析面对 CJS 赋值没有绑定 Abs 可用）。
+   *
+   * 值侧是**模块级标识符**（`module.exports = { lit: fn }` /
+   * `exports.value = shared`）：类型文本发布 `typeof <本地名>`，由引用闭包补
+   * `declare function fn` / `declare const shared`；导入名同理走
+   * `import type { … }`（消费方按类型查询使用）。此前落成 `unknown`，消费方
+   * 直接 TS18046；标识符解析不到模块级绑定（全局名 / 未声明名）时保持原口径。
    */
   const noteCjsValue = (name: string, init: SurfaceNode | undefined): void => {
     if (!name || surface.values.has(name)) return;
+    if (init?.type === "Identifier") {
+      const local = surfaceName(init);
+      if (local && semanticIndex?.scopeBindings.get("m")?.has(local) === true) {
+        surface.values.set(name, { kind: "const", initTypeText: `typeof ${local}` });
+        return;
+      }
+    }
     surface.values.set(name, { kind: "const", typeText: valueTypeTextOfInit(init, source) });
   };
 
@@ -380,31 +534,128 @@ export function dtsModuleSurface(source: string): DtsModuleSurface {
       }
     }
   };
-  for (const stmt of body) {
-    if (stmt.type === "ClassDeclaration") {
-      addClass(stmt);
-      continue;
+  if (semanticIndex) {
+    // 单源：类绑定表就是语义索引的模块顶层类表（`class C` / `ClassExpression`
+    // 绑定 / 匿名 `export default class` 的普查名 default），与 check 入口面、
+    // 构造器形参域、方法静态判定读同一个查询。块内 `var C = class {…}` 按 var
+    // 作用域在表里——文本边界（Program.body）与语义边界的差异不在这里重犯；
+    // 块内 let / const 的类表达式不在表里（块作用域绑定）。
+    for (const [name, node] of semanticIndex.moduleClasses) {
+      addClass(node as SurfaceNode, name);
     }
-    if (stmt.type === "VariableDeclaration") {
-      scanVarDeclsForClassExpr(stmt);
-      continue;
-    }
-    if (stmt.type === "ExportNamedDeclaration") {
-      const d = stmt.declaration as SurfaceNode | null | undefined;
-      if (d?.type === "VariableDeclaration") scanVarDeclsForClassExpr(d);
-      else addClass(d);
-      continue;
-    }
-    if (stmt.type === "ExportDefaultDeclaration") {
-      const d = stmt.declaration as SurfaceNode | null | undefined;
-      // Bug 12：匿名 `export default class { … }` 没有 id ⇒ 注册到普查名
-      // "default" 上（类方法普查名是 `default.m`），让类声明面能合成它。
-      if (d?.type === "ClassDeclaration" && !surfaceName(d.id as SurfaceNode | undefined)) {
-        if (!classDecls.has("default")) classDecls.set("default", d);
-      } else {
-        addClass(d);
+  } else {
+    // 索引不可用（非 File 形态的 AST）⇒ 兼容回退：只扫 Program.body。
+    for (const stmt of body) {
+      if (stmt.type === "ClassDeclaration") {
+        addClass(stmt);
+        continue;
+      }
+      if (stmt.type === "VariableDeclaration") {
+        scanVarDeclsForClassExpr(stmt);
+        continue;
+      }
+      if (stmt.type === "ExportNamedDeclaration") {
+        const d = stmt.declaration as SurfaceNode | null | undefined;
+        if (d?.type === "VariableDeclaration") scanVarDeclsForClassExpr(d);
+        else addClass(d);
+        continue;
+      }
+      if (stmt.type === "ExportDefaultDeclaration") {
+        const d = stmt.declaration as SurfaceNode | null | undefined;
+        // Bug 12：匿名 `export default class { … }` 没有 id ⇒ 注册到普查名
+        // "default" 上（类方法普查名是 `default.m`），让类声明面能合成它。
+        if (d?.type === "ClassDeclaration" && !surfaceName(d.id as SurfaceNode | undefined)) {
+          if (!classDecls.has("default")) classDecls.set("default", d);
+        } else {
+          addClass(d);
+        }
       }
     }
+  }
+
+  /**
+   * 函数体里的具名类声明 / 类表达式（`export function Mixin() { return class
+   * Extra { … } }`）。类表达式自身的 id 只在类体内可见、不是模块作用域的绑定
+   * ⇒ `moduleClasses` 里没有它；但实例 / 类值 brand 会经返回值流进导出面——
+   * 类表里没有这个名字，返回位就降级 `unknown` + `nudo:unresolved-class` 台账。
+   * 登记进类表（不导出）：被 brand 引用时才发射 `declare class`（与本地类的
+   * 引用闭包同口径）。两类不登记：与模块作用域的绑定同名（brand 名分不出是
+   * 哪一个）；同名出现在多个函数体里（各自是不同的类）。
+   */
+  const FUNCTION_LIKE_TYPES = new Set([
+    "FunctionDeclaration",
+    "FunctionExpression",
+    "ArrowFunctionExpression",
+    "ObjectMethod",
+    "ClassMethod",
+    "ClassPrivateMethod",
+  ]);
+  const moduleScopeNames = semanticIndex?.scopeBindings.get("m");
+  if (/\bclass\b/.test(source)) {
+    const innerClasses = new Map<string, SurfaceNode>();
+    const ambiguous = new Set<string>();
+    const visit = (node: unknown, inFunction: boolean): void => {
+      if (node === null || typeof node !== "object") return;
+      if (Array.isArray(node)) {
+        for (const item of node) visit(item, inFunction);
+        return;
+      }
+      const type = (node as { type?: unknown }).type;
+      if (typeof type !== "string") return;
+      if (inFunction && (type === "ClassExpression" || type === "ClassDeclaration")) {
+        const name = surfaceName((node as { id?: SurfaceNode }).id);
+        if (
+          name !== undefined &&
+          !classDecls.has(name) &&
+          moduleScopeNames?.has(name) !== true
+        ) {
+          if (innerClasses.has(name)) ambiguous.add(name);
+          else innerClasses.set(name, node as SurfaceNode);
+        }
+      }
+      const nested = inFunction || FUNCTION_LIKE_TYPES.has(type);
+      for (const [key, value] of Object.entries(node)) {
+        // 位置 / 附加 / 注释不是语法节点
+        if (key === "loc" || key === "start" || key === "end" || key === "extra") continue;
+        if (key === "comments" || key === "tokens" || key.endsWith("Comments")) continue;
+        visit(value, nested);
+      }
+    };
+    visit(body, false);
+    for (const name of ambiguous) innerClasses.delete(name);
+    for (const [name, decl] of innerClasses) {
+      classDecls.set(name, decl);
+      if (decl.type === "ClassExpression") classExpressions.add(name);
+    }
+  }
+
+  /**
+   * `declare global { … }`（全局增强）：裸 `TSModuleDeclaration`，`kind: "global"`
+   * 或无 id 名——不是绑定，不进任何路径命名空间。
+   */
+  const isGlobalAugmentation = (n: SurfaceNode): boolean =>
+    n.kind === "global" ||
+    n.global === true ||
+    (n.declare === true && surfaceName(n.id as SurfaceNode | undefined) === "global");
+  /**
+   * 声明的类型形参事实（本地名 → 形参表）。类在这里登记；接口 / 别名 / 函数在
+   * 各自的扫描处登记。注解里的裸引用（`(): Box` 而 `class Box<T>`）缺不缺必填
+   * 实参、brand 的裸类名补什么占位实参，都按它判。
+   */
+  const declaredTypeParams = new Map<string, readonly TsTypeParamInfo[]>();
+  surface.declaredTypeParams = declaredTypeParams;
+  for (const [id, decl] of classDecls) {
+    const params = tsTypeParamsOfNode(decl, source);
+    if (params !== undefined && params.length > 0) declaredTypeParams.set(id, params);
+  }
+  // namespace 成员的类型声明按完整路径登记（`N.Box` / `A.B.T`）：导出的与未导出的
+  // namespace 块都登记——注解 `(): N.Box` 的裸引用要到声明处看形参（TS2314）。
+  // `declare global` / `declare module "pkg"`（非绑定名）不在路径命名空间里，跳过。
+  for (const stmt of body) {
+    const d = (stmt.declaration as SurfaceNode | null | undefined) ?? stmt;
+    if (d.type !== "TSModuleDeclaration" || isGlobalAugmentation(d)) continue;
+    const path = namespacePathOf(d.id as SurfaceNode | undefined);
+    if (path) noteNamespaceTypeParams(d, source, semanticIndex, path, (k, p) => declaredTypeParams.set(k, p));
   }
 
   // ── 导入面（Bug 233：brand 类名来自别的模块 ⇒ 产物里要能解析那个名字）──
@@ -478,9 +729,15 @@ export function dtsModuleSurface(source: string): DtsModuleSurface {
       const typeKw = stmt.exportKind === "type" ? "type " : "";
       if (ns) {
         surface.reexports.push(`export ${typeKw}* as ${exportNameRepr(ns)} from ${src};`);
+        // 事实层：`export * as ns from` 是整面命名空间映射（查询按剩余路径下沉）
+        surface.reexportBindings!.set(ns, {
+          specifier: String(from?.value ?? ""),
+          importedName: "*",
+        });
         void 0;
       } else {
         surface.reexports.push(`export ${typeKw}* from ${src};`);
+        surface.starReexportSpecifiers!.push(String(from?.value ?? ""));
       }
       continue;
     }
@@ -510,6 +767,10 @@ export function dtsModuleSurface(source: string): DtsModuleSurface {
             surface.reexports.push(
               `export ${stmtTypeOnly ? "type " : ""}* as ${exportNameRepr(ns)} from ${src};`,
             );
+            surface.reexportBindings!.set(ns, {
+              specifier: String(from.value ?? ""),
+              importedName: "*",
+            });
             void 0;
             continue;
           }
@@ -517,6 +778,11 @@ export function dtsModuleSurface(source: string): DtsModuleSurface {
           const local = surfaceName(spec.local as SurfaceNode | undefined);
           const exported = surfaceName(spec.exported as SurfaceNode | undefined);
           if (!exported) continue;
+          // 事实层：`export { X as Y } from` 的导出名 Y 的事实来自来源模块的 X
+          surface.reexportBindings!.set(exported, {
+            specifier: String(from.value ?? ""),
+            importedName: local ?? exported,
+          });
           void 0;
           // Bug 30：导出名 / 本地名都走 exportNameRepr（字符串名 `a-b` ⇒ `"a-b"`）。
           const localRepr = exportNameRepr(local ?? exported);
@@ -668,22 +934,33 @@ export function dtsModuleSurface(source: string): DtsModuleSurface {
         const name = surfaceName(decl.id as SurfaceNode | undefined);
         const text = surfaceSlice(source, stmt);
         if (text) surface.typeDeclarations!.push(text);
-        if (name) surface.typeNames!.add(name);
+        if (name) {
+          surface.typeNames!.add(name);
+          const params = tsTypeParamsOfNode(decl, source);
+          if (params !== undefined && params.length > 0) declaredTypeParams.set(name, params);
+        }
         continue;
       }
       // Bug 20：非函数 / 非标识符的 `export default <表达式>`（42 / "x" /
-      // {…} / fac()）从 dts 模块面整体消失 ⇒ 登记一条合成值绑定 `_default`。
+      // {…} / fac()）从 dts 模块面整体消失 ⇒ 登记一条匿名默认导出值。
       //
       // BUG-009：类型必须走 `valueTypeTextOfInit`（对象逐成员 / 数组按元素
       // join）——`classFieldTypeOfInit` 只给宽类型 `object` / `unknown[]`，
       // 消费方 `cfg.a` 直接 TS2339。与 CJS `module.exports = {…}` 同口径。
-      if (!surface.values.has("_default")) {
+      //
+      // 普查名 "default" 与匿名默认函数 / 类同口径（保留字 ⇒ 不会与模块里的
+      // 真实绑定撞名：`function _default() {}` + `export default {…}` 的
+      // `_default` 是私有函数，不是默认导出）。导出槽表的 default 槽对匿名导出
+      // 不带本地名（`NO_LOCAL`）⇒ 导出名在这里绑到普查名上；产物里承载它的
+      // 本地名由值声明面按模块作用域占用表合成（`anonDefaultLocalName`）。
+      if (!surface.values.has(ANON_DEFAULT_CENSUS)) {
         const literal = literalTypeTextOfInit(decl);
-        surface.values.set("_default", {
+        surface.values.set(ANON_DEFAULT_CENSUS, {
           kind: "const",
           typeText: literal ?? valueTypeTextOfInit(decl, source),
           ...(literal !== undefined ? { literalConst: true } : {}),
         });
+        surface.exportBindings.set(ANON_DEFAULT_CENSUS, ANON_DEFAULT_CENSUS);
       }
       void 0;
       continue;
@@ -1010,7 +1287,10 @@ export function dtsModuleSurface(source: string): DtsModuleSurface {
     if (text) surface.typeDeclarations!.push(text);
     // BUG-005：类型名要进「产物里可解析」的名字面（形参 / 字段注解可引用它）。
     const name = surfaceName(decl.id as SurfaceNode | undefined);
-    if (name) surface.typeNames!.add(name);
+    if (!name) return;
+    surface.typeNames!.add(name);
+    const params = tsTypeParamsOfNode(decl, source);
+    if (params !== undefined && params.length > 0) declaredTypeParams.set(name, params);
   };
   for (const stmt of body) {
     if (stmt.type === "TSInterfaceDeclaration" || stmt.type === "TSTypeAliasDeclaration") {
@@ -1024,6 +1304,62 @@ export function dtsModuleSurface(source: string): DtsModuleSurface {
       }
     }
   }
+
+  // ── BUG-461：未导出的模块局部声明（引用闭包的候选集）──
+  // tsc `--declaration` 不被导出面限制：被已发射声明引用到的模块局部声明会
+  // 带进产物。声明事实已散落在 `values` / `classes` / `typeDeclarations`，
+  // 这里登记**未导出**的那部分 + ambient 原文（`declare const/let/var`、
+  // `declare class`），由装配期闭包按引用补发。
+  // 其它种类不重复登记：`declare function` 已由 BUG-175 原文镜像进
+  // `typeDeclarations`；`enum`（含非导出 / ambient）在 `values` 里且由非导出
+  // enum 通道发射（BUG-453）。
+  const localDeclarations = new Map<string, DtsLocalDeclarationSurface>();
+  for (const stmt of body) {
+    const inner =
+      stmt.type === "ExportNamedDeclaration"
+        ? (stmt.declaration as SurfaceNode | null | undefined)
+        : undefined;
+    const decl = inner ?? stmt;
+    if (decl === null || decl === undefined) continue;
+    if (decl.type === "VariableDeclaration" && decl.declare === true) {
+      const locals: string[] = [];
+      let exported = false;
+      for (const d of (decl.declarations as SurfaceNode[] | undefined) ?? []) {
+        for (const id of patternBindingNames(d.id as SurfaceNode | undefined)) {
+          if (dtsExportNamesOf(surface, id).length > 0) exported = true;
+          else locals.push(id);
+        }
+      }
+      // 一条语句里混有导出绑定（`declare const a: number, b: string; export { a }`）
+      // ⇒ 原文镜像会与导出通道的 `export declare const a` 撞 TS2300；改成逐名合成
+      const text = exported ? undefined : surfaceSlice(source, stmt);
+      for (const id of locals) {
+        localDeclarations.set(id, {
+          kind: "ambient",
+          ...(text !== undefined ? { text } : {}),
+        });
+      }
+      continue;
+    }
+    if (decl.type === "ClassDeclaration" && decl.declare === true) {
+      const name = surfaceName(decl.id as SurfaceNode | undefined);
+      if (!name || dtsExportNamesOf(surface, name).length > 0) continue;
+      const text = surfaceSlice(source, stmt);
+      localDeclarations.set(name, {
+        kind: "ambient",
+        ...(text !== undefined ? { text } : {}),
+      });
+    }
+  }
+  // 非导出的真实类（`class Base { … }`）不是值声明面的事实，但同样只在被
+  // 引用时补（BUG-168 的 `declare class` 通道）。
+  for (const [local, decl] of classDecls) {
+    if (localDeclarations.has(local)) continue;
+    if (decl.type !== "ClassDeclaration") continue; // 类表达式是值，不是类型名
+    if (dtsExportNamesOf(surface, local).length > 0) continue;
+    localDeclarations.set(local, { kind: "class" });
+  }
+  surface.localDeclarations = localDeclarations;
 
   // BUG-217：类型声明的局部导出别名 → `export { I as IA };` / `export type { … };`。
   // 只补**类型名**：函数 / 类 / 值 / namespace 的别名由各自发射通道补
@@ -1064,15 +1400,48 @@ export function dtsModuleSurface(source: string): DtsModuleSurface {
   // 是同形事实）⇒ 这里同口径原文镜像。`declare namespace NodeJS { … }` 这类
   // ambient 命名空间增强同样是裸 `TSModuleDeclaration`（`declare: true`），
   // 同一条通道落地（否则整块丢；成员多寡不影响，切的是整条语句）。
-  const isGlobalAugmentation = (n: SurfaceNode): boolean =>
-    n.kind === "global" ||
-    n.global === true ||
-    (n.declare === true && surfaceName(n.id as SurfaceNode | undefined) === "global");
   for (const stmt of body) {
     if (stmt.type !== "TSModuleDeclaration") continue;
     if (!isGlobalAugmentation(stmt) && stmt.declare !== true) continue;
     const text = surfaceSlice(source, stmt);
     if (text) surface.typeDeclarations!.push(text);
+  }
+
+  // ── namespace 根：未导出的 `namespace N { … }` / ambient `declare namespace N { … }` ──
+  // 注解写 `(): N.T` 时根是 `N`：它要在产物里可解析，产物里就得有 `N` 的声明。
+  // 导出的 namespace 在导出名表扫描处登记；这里补另外两种——
+  // - 未导出：成员按源码形态镜像（与导出的同一渲染），但**只在被引用时**发射
+  //   （`projectModuleDtsInner`）；
+  // - ambient（`declare namespace`）：原文已镜像进 `typeDeclarations`，发射通道
+  //   跳过（`ambient`）。
+  // `namespace A.B { … }` 的 AST 是嵌套声明，根 `A` 的成员就是 `export namespace B`；
+  // `declare module "pkg"`（字符串名）不是绑定，不登记。
+  for (const stmt of body) {
+    if (stmt.type !== "TSModuleDeclaration" || isGlobalAugmentation(stmt)) continue;
+    if ((stmt.id as SurfaceNode | undefined)?.type !== "Identifier") continue;
+    const id = surfaceName(stmt.id as SurfaceNode | undefined);
+    if (!id) continue;
+    if (stmt.declare === true) {
+      if (!surface.namespaces!.has(id)) surface.namespaces!.set(id, { members: [], ambient: true });
+      continue;
+    }
+    const members = namespaceMembersOf(stmt, source, semanticIndex);
+    const prev = surface.namespaces!.get(id);
+    if (prev === undefined) surface.namespaces!.set(id, { members });
+    // 声明合并：与已登记的导出块合并成员（保持源码序）
+    else if (prev.ambient !== true) surface.namespaces!.set(id, { members: [...prev.members, ...members] });
+  }
+
+  // ── BUG-190：同模块 `enum` 的类型名也是产物里的**可解析类型** ──
+  // `dtsValueDeclarations` 会为导出 enum 发 `declare enum Color { … }`，但
+  // 「注解里的名字在产物里是否可解析」的判据只登记 interface / type 别名
+  // ⇒ `paint(c: Color)` 被误判成「type not declared in this module」整条丢弃
+  // （形参 / 字段回落 unknown，返回位靠声明注解回落）。两张清单同源：
+  // **所有** enum 都会被 `dtsValueDeclarations` 发射（导出 enum 带 export；
+  // 非导出 enum 发模块局部 `declare enum`，见 BUG-453），因此都可解析。
+  // 必须在类面扫描之前登记（类字段注解用同一判据）。
+  for (const [local, value] of surface.values) {
+    if (value.kind === "enum") surface.typeNames!.add(local);
   }
 
   // BUG-008：只有「这个值就是模块本身」时才是 `export =`。
@@ -1089,16 +1458,86 @@ export function dtsModuleSurface(source: string): DtsModuleSurface {
     /^\s*export\b/.test(t),
   );
   /**
-   * 注解原文在产物里是否可解析（值声明 / CJS 函数成员共用；与类字段 /
-   * 形参同一判据，落实在此处是因为 `typeNames` 已扫描完毕）。
+   * 名字的类型形参事实查询（类型空间）。顺序：本地声明（含 namespace 成员的
+   * 完整路径）→ 导出别名 → 导入 → 具名再导出 → `export *`。被导入模块的
+   * 模块面同样实现本查询 ⇒ 再导出链一路走到声明处；环 / 深度超限在装载层
+   * 已截断（`importedSurfaceOf` 给 `undefined`）⇒ 事实不可知，不猜。
+   *
+   * `export *` 不传递 default；本地 / 显式导出优先于星再导出——本地有同名
+   * 声明（哪怕没有类型形参）就是「非泛型」的肯定事实。相比之下，导出槽
+   * `""` 表示该导出名由来源模块直接再导出（`export { X } from …` 不产生
+   * 本地绑定），此时跳过本地直查、沿再导出链走。
    */
-  const isResolvableValueType = (name: string, valuePosition?: boolean): boolean =>
-    TS_TYPE_TOKENS.has(name) ||
-    isRuntimeGlobalCtorName(name) ||
-    classDecls.has(name) ||
-    imports.has(name) ||
+  const hasLocalDeclaration = (name: string): boolean =>
+    declaredTypeParams.has(name) ||
     surface.typeNames!.has(name) ||
-    (valuePosition === true && surface.valueNames!.has(name));
+    classDecls.has(name) ||
+    surface.classes.has(name) ||
+    surface.values.has(name) ||
+    surface.namespaces!.has(name) ||
+    surface.functionOverloads!.has(name);
+  surface.declaredTypeParamsOf = (name: string) => {
+    const dot = name.indexOf(".");
+    const suffix = dot > 0 ? name.slice(dot) : "";
+    const rawRoot = dot > 0 ? name.slice(0, dot) : name;
+    const slot = surface.exportBindings.get(rawRoot);
+    // 槽位 `""` 一般表示「导出名由来源模块直接再导出」（`export { X } from …`），
+    // 但 `default` 的 `""` 是匿名默认类（`export default class<T>`，无本地绑定名，
+    // 事实按普查名 "default" 登记）⇒ 仍要查本地表。
+    const sourceReexport = slot === "" && rawRoot !== "default";
+    const localRoot = slot !== undefined && slot !== "" ? slot : rawRoot;
+    if (!sourceReexport) {
+      const own = declaredTypeParams.get(name);
+      if (own !== undefined) return own;
+      const aliased = localRoot + suffix;
+      if (aliased !== name) {
+        const local = declaredTypeParams.get(aliased);
+        if (local !== undefined) return local;
+      }
+    }
+    // namespace 导入根（`M.Triple` / `M.D.Deep`）
+    if (dot > 0) {
+      const nsSpecifier = surface.namespaceImports?.get(localRoot);
+      if (nsSpecifier !== undefined) {
+        return surface.importedSurfaceOf?.(nsSpecifier)?.declaredTypeParamsOf?.(
+          (localRoot + suffix).slice(localRoot.length + 1),
+        );
+      }
+    }
+    // 具名导入（`import { X as Y }` 的本地名 Y 与导出名 X 都登记在 imports）
+    const imp = surface.imports?.get(localRoot);
+    if (imp !== undefined) {
+      const importedName = imp.kind === "default" ? "default" : imp.importedName ?? localRoot;
+      return surface.importedSurfaceOf?.(imp.specifier)?.declaredTypeParamsOf?.(
+        importedName + suffix,
+      );
+    }
+    // 具名再导出（`export { X as Y } from …`；`*` = `export * as Y from …`）
+    const re = surface.reexportBindings?.get(rawRoot);
+    if (re !== undefined) {
+      const next = re.importedName === "*" ? suffix.slice(1) : re.importedName + suffix;
+      return next === ""
+        ? undefined
+        : surface.importedSurfaceOf?.(re.specifier)?.declaredTypeParamsOf?.(next);
+    }
+    // 本地声明（含未导出）优先于星再导出：同名本地绑定就是「非泛型」事实
+    if (hasLocalDeclaration(localRoot)) return undefined;
+    // `export *`：传递全部具名导出，不传递 default
+    if (rawRoot !== "default") {
+      for (const specifier of surface.starReexportSpecifiers ?? []) {
+        const facts = surface.importedSurfaceOf?.(specifier)?.declaredTypeParamsOf?.(
+          rawRoot + suffix,
+        );
+        if (facts !== undefined) return facts;
+      }
+    }
+    return undefined;
+  };
+  /**
+   * 函数对象成员声明的注解判据（值声明 / CJS 函数成员共用）：模块面的名字 +
+   * 本地类（`surface.classes` 此时还没落位，传扫描中的 `classDecls`）。
+   */
+  const memberScope = moduleAnnotationScope(surface, classDecls);
   /**
    * BUG-110：`module.exports = f` 之后 `f.version = …` / `f.helper = function…`
    * 是**函数对象上的成员写**。TS 的可调用模块用声明合并表达：
@@ -1124,16 +1563,12 @@ export function dtsModuleSurface(source: string): DtsModuleSurface {
         const rawParams = (init.params as SurfaceNode[] | undefined) ?? [];
         const params = surfaceParamNames(rawParams)
           .map((p, i) =>
-            paramDeclOf(
-              p,
-              i,
-              safeFieldTypeAnnotation(nodeAnnotationText(rawParams[i], source), isResolvableValueType),
-            ),
+            paramDeclOf(p, i, safeFieldTypeAnnotation(nodeAnnotationText(rawParams[i], source), memberScope)),
           )
           .join(", ");
         // 成员函数的返回注解同样保真（`f.helper = function (x: number): number`）
         const ret =
-          safeFieldTypeAnnotation(nodeAnnotationText(init, source), isResolvableValueType) ??
+          safeFieldTypeAnnotation(nodeAnnotationText(init, source), memberScope) ??
           "unknown";
         out.push(`function ${name}(${params}): ${ret};`);
       } else {
@@ -1161,6 +1596,8 @@ export function dtsModuleSurface(source: string): DtsModuleSurface {
   const noteTypeParams = (key: string, fnNode: SurfaceNode | undefined): void => {
     const text = typeParamClauseText(fnNode?.typeParameters as SurfaceNode | undefined, source);
     if (text) surface.typeParamClauses!.set(key, text);
+    const params = fnNode === undefined ? undefined : tsTypeParamsOfNode(fnNode, source);
+    if (params !== undefined && params.length > 0) declaredTypeParams.set(key, params);
   };
   // BUG-193：形参默认值的类型证据（普查名 → 逐位类型文本）
   const noteParamDefaults = (key: string, fnNode: SurfaceNode | undefined): void => {
@@ -1219,41 +1656,10 @@ export function dtsModuleSurface(source: string): DtsModuleSurface {
     }
   }
 
-  // ── BUG-190：同模块 `enum` 的类型名也是产物里的**可解析类型** ──
-  // `dtsValueDeclarations` 会为导出 enum 发 `declare enum Color { … }`，但
-  // 「注解里的名字在产物里是否可解析」的判据只登记 interface / type 别名
-  // ⇒ `paint(c: Color)` 被误判成「type not declared in this module」整条丢弃
-  // （形参 / 字段回落 unknown，返回位靠声明注解回落）。两张清单同源：
-  // **所有** enum 都会被 `dtsValueDeclarations` 发射（导出 enum 带 export；
-  // 非导出 enum 发模块局部 `declare enum`，见 BUG-453），因此都可解析。
-  // 必须在类面扫描之前登记（类字段注解用同一判据）。
-  for (const [local, value] of surface.values) {
-    if (value.kind !== "enum") continue;
-    surface.typeNames!.add(local);
-  }
-
   // ── 类面（导出名 + 成员） ──
-  // 可解析判据：本地类 / 已 import 的名字 / TS 全局构造器名（与 `brandTSType`
-  // 同一口径）——只在这种名字上放行 `extends`。
-  // Bug 49：namespace 限定名 `NS.Base` 的根名是命名空间导入 ⇒ 也算可解析
-  // （`projectModuleDtsInner` 会补 `import * as NS`）。
-  const isResolvableName = (name: string, valuePosition?: boolean): boolean => {
-    if (name.includes(".")) {
-      const root = name.split(".")[0]!;
-      return surface.namespaceImports!.has(root) || imports.has(root);
-    }
-    // BUG-005：本地 interface / type 别名同样可解析（会被原文镜像进产物）。
-    // TS 内建 token（`number` / `string` / 联合里的 `null` …）必须先放行——
-    // 这个判据同时服务**字段注解**，漏掉它任何 `x: number` 都会被丢。
-    return (
-      TS_TYPE_TOKENS.has(name) ||
-      classDecls.has(name) ||
-      imports.has(name) ||
-      isRuntimeGlobalCtorName(name) ||
-      surface.typeNames?.has(name) === true ||
-      (valuePosition === true && surface.valueNames!.has(name))
-    );
-  };
+  // 类成员注解的可解析判据 = 模块面的名字（本地类 / import / 本地 interface·
+  // type / enum / namespace 根 / TS 内建名；`typeof x` 另看值命名空间），
+  // 类成员位再叠加所在类与方法自己的类型形参（`scanClassSurface`）。
   for (const [local, decl] of classDecls) {
     const classSymbolId =
       semanticIndex && typeof decl.start === "number"
@@ -1264,9 +1670,10 @@ export function dtsModuleSurface(source: string): DtsModuleSurface {
       : undefined;
     const scanned = scanClassSurface(
       decl,
-      isResolvableName,
+      moduleAnnotationScope(surface, classDecls),
       source,
       memberNodes as SurfaceNode[] | undefined,
+      local,
     );
     // BUG-193：类方法的默认值证据挂到模块面（分析面签名 `C.m` 的形参位兜底）
     for (const m of [...scanned.instanceMethods, ...scanned.staticMethods]) {

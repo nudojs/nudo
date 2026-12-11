@@ -21,7 +21,6 @@ import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } 
 import { parseJsonText } from "./read-json.ts";
 import { generate } from "@babel/generator";
 import { parseSource, stripTypes, sidecarPathOf } from "@nudojs/core";
-import type { EvalFallback } from "@nudojs/core";
 import { draftContract, writeContractDraft } from "@nudojs/service/emit";
 import { buildEvalInjection, writeFileAtomic, type MockFromError } from "@nudojs/service";
 
@@ -126,6 +125,8 @@ export type VerifyResult = {
    * - `no-files`：目标目录里没有可分析文件（空集 ≠ 验过了）
    * - `not-a-target`：目标文件不是分析目标（侧车 / .d.ts / JSX）
    * - `syntax-error`：语法错（解析失败）
+   * - `product-syntax-error`：`.ts` 源剥除后的产物不是合法 JavaScript（装饰器 /
+   *   自动访问器等 strip 不降级的运行时语法）——strip 对同一文件同样拒绝写盘
    * - `analysis-error`：分析/注入装配失败
    * - `not-found`：该位置参数不存在（BUG-081：只作废这一行，其余目标照常验证）
    */
@@ -2571,6 +2572,201 @@ type StripOutcome = StripPlan | StripFileFailure;
 const STRIP_FAILURE_CODE = "syntax-error";
 
 /**
+ * strip / verify 的**产物不可解析**码（机器面）：`.ts` 源剥除后的文本不是合法
+ * JavaScript。剥除器只剥类型、不做编译变换——装饰器、自动访问器 `accessor x`、
+ * `export =` 等运行时语法原样进产物 ⇒ `node --check` 直接 SyntaxError。
+ * 与 `syntax-error`（**源**解析失败）区分：源没问题，是产物有问题。
+ */
+const STRIP_PRODUCT_SYNTAX_CODE = "product-syntax-error";
+
+/** 类成员节点（修饰符可能残留在上面） */
+const CLASS_MEMBER_TYPES = new Set([
+  "ClassProperty",
+  "ClassMethod",
+  "ClassPrivateProperty",
+  "ClassPrivateMethod",
+  "ClassAccessorProperty",
+  "TSAbstractClassProperty",
+  "TSAbstractMethodDefinition",
+]);
+
+/** 残留即「产物不是纯 JS」的类成员修饰符 */
+const MEMBER_MODIFIER_FLAGS = ["accessibility", "readonly", "abstract", "override"] as const;
+
+/**
+ * TS-only 的**模块出口语句**（Bug 446）。
+ *
+ * 这两个 Babel 节点类型在**纯 JS 源码里永不出现**（`export =` / `export as
+ * namespace` 是 TS 语法）⇒ 判据零误伤。
+ */
+const TS_ONLY_EXIT_STATEMENTS = new Set(["TSExportAssignment", "TSNamespaceExportDeclaration"]);
+
+/**
+ * TS-only 的**模块级**构造（Bug 050）：剥完仍然是 TS 语法 ⇒ 产物 Node 解析不了。
+ *
+ * - `TSModuleDeclaration`：非 `declare` 的 `namespace N { … }`——剥除器**刻意
+ *   保留**它（有运行时语义），但 `export namespace N {}` 不是合法 JS；
+ * - `TSImportEqualsDeclaration`：`import x = require("…")`——TS-only 导入语法，
+ *   剥除器同样保留。
+ *
+ * `declare namespace` / `declare module` 已经在剥除阶段删掉（环境声明无运行时
+ * 语义）⇒ 这里只会在**真残留**时命中 ⇒ 零误伤。
+ */
+const TS_ONLY_MODULE_STATEMENTS = new Map<string, string>([
+  ["TSModuleDeclaration", "non-declare namespace (TS-only syntax: `namespace N { … }`)"],
+  ["TSImportEqualsDeclaration", "TS-only `import x = require(…)`"],
+]);
+
+const DECORATOR_LEFTOVER = "decorator ('@dec' — not lowered by strip; compile with a decorator transform first)";
+const AUTO_ACCESSOR_LEFTOVER = "auto-accessor property ('accessor x' — not lowered by strip)";
+
+/**
+ * 剥除之后仍然残留的 **TS-only** 构造（= 产物里会出现的 TS 语法）。
+ *
+ * 覆盖（族 12 扩围）：
+ * - Bug 672：`private` / `public` / `protected` / `readonly` 类成员修饰符 +
+ *   构造器参数属性；
+ * - Bug 446：`export =` / `export as namespace` 两条 TS-only 出口语句；
+ * - Bug 447：类成员的 `x!`（definite）与 `y?` / `m?()`（optional）；
+ * - Bug 448：TS 的 `this` 形参；
+ * - Bug 050：非 `declare` 的 `namespace N { … }` 与 `import x = require(…)`
+ *   ——剥除器**刻意保留**它们（见 core 的「已知不处理」清单），但产物不是
+ *   合法 JavaScript（`node --check` 直接 SyntaxError）；
+ * - 装饰器与自动访问器：剥除器对这两种节点**没有任何处理**（不降级、不删除）
+ *   ⇒ `@dec` / `accessor` 关键字原样进产物。tsc 会把它们降级（`__decorate` /
+ *   `#x_accessor_storage`），strip 的产品约束是「只剥类型」⇒ 拒绝迁移并给出
+ *   可操作的 note，不猜发射形态。
+ *
+ * ⚠ **零误伤论证**（判据写粗 ⇒ 把合法 JS 拦下来 ⇒ 迁移被卡住）：
+ * 1. `TSParameterProperty` / `TSExportAssignment` / `TSNamespaceExportDeclaration` /
+ *    `Decorator` / `ClassAccessorProperty`—— Babel 只在 TS 语法下产出这些节点
+ *    类型（JS 的装饰器与自动访问器尚无运行时支持：`node --check` 拒绝）⇒
+ *    纯 JS 源码零命中；
+ * 2. 类成员的 `definite` / `optional` —— Babel 只在 TS 语法下给类成员节点置
+ *    这两个字段（JS 类成员没有 `x!` / `y?`）⇒ 纯 JS 源码零命中；⚠ 只按
+ *    **类成员节点族**判定（`CLASS_MEMBER_TYPES`），绝不碰表达式节点自己的
+ *    `optional`（`a?.b` 的 `OptionalMemberExpression` 是合法 JS）；
+ * 3. `this` 形参 —— 判据只看**形参数组**里的 `Identifier("this")`；`this` 在
+ *    strict 与 sloppy 下都**不是合法形参名**（`function f(this) {}` 是
+ *    SyntaxError）⇒ 纯 JS 源码零命中；函数体里的 `this` **表达式**不在
+ *    形参数组里 ⇒ 不受影响。
+ *
+ * ⚠ **不拦**的形态：值位置的「类型专用导入」（Bug 445）—— 它是**合法 JS
+ * 语法**（只是链接期可能失败）⇒ 语法闸门拦不住；那一形态由 `nudo check`
+ * 的 `nudo:missing-export` 抓（诊断面），不在本闸门重复实现。
+ */
+function tsOnlyConstructs(ast: unknown, out: string[] = [], seen = new Set<object>()): string[] {
+  if (!ast || typeof ast !== "object") return out;
+  if (seen.has(ast)) return out;
+  seen.add(ast);
+  if (Array.isArray(ast)) {
+    for (const item of ast) tsOnlyConstructs(item, out, seen);
+    return out;
+  }
+  const node = ast as Record<string, unknown>;
+  const type = typeof node.type === "string" ? node.type : undefined;
+  if (type === "Decorator") {
+    out.push(DECORATOR_LEFTOVER);
+  } else if (type === "ClassAccessorProperty") {
+    out.push(AUTO_ACCESSOR_LEFTOVER);
+  } else if (type === "TSParameterProperty") {
+    out.push("constructor parameter property");
+  } else if (type === "VariableDeclarator" && node.definite === true) {
+    // BUG-136：`let a!: number` 的 `!` 只应在剥除阶段消失；若仍残留 ⇒ 产物
+    // 不是合法 JS，闸门必须拦住（不能 `wrote` + exit 0 落一份 Node 拒绝的文件）。
+    out.push("variable definite assignment assertion ('let a!: T')");
+  } else if (type && TS_ONLY_MODULE_STATEMENTS.has(type)) {
+    out.push(TS_ONLY_MODULE_STATEMENTS.get(type)!);
+  } else if (type && TS_ONLY_EXIT_STATEMENTS.has(type)) {
+    out.push(
+      type === "TSExportAssignment"
+        ? "TS-only `export =` statement"
+        : "TS-only `export as namespace` statement",
+    );
+  } else if (type && CLASS_MEMBER_TYPES.has(type)) {
+    for (const flag of MEMBER_MODIFIER_FLAGS) {
+      const value = node[flag];
+      if (value === true || (typeof value === "string" && value.length > 0)) {
+        out.push(`class member modifier '${flag === "readonly" ? "readonly" : value}'`);
+        break;
+      }
+    }
+    // Bug 447：`x!`（definite）与 `y?` / `m?()`（optional）是**另外两个**
+    // AST 字段 ⇒ 原样打印就不是合法 JS。
+    if (node.definite === true) {
+      out.push("class member definite assignment assertion ('x!')");
+    }
+    if (node.optional === true) {
+      out.push("class member optional marker ('y?' / 'm?()')");
+    }
+  }
+  // Bug 448：TS 的 `this` 形参 —— Babel 把它表示成「一个名叫 this 的
+  // Identifier」；它留在形参位 ⇒ 产物 `function f(this, a)` Node 加载不了。
+  const params = node.params;
+  if (Array.isArray(params)) {
+    for (const p of params) {
+      const rec = p as { type?: string; name?: string } | null;
+      if (rec?.type === "Identifier" && rec.name === "this") {
+        out.push("TS-only `this` parameter");
+        break;
+      }
+    }
+  }
+  for (const key of Object.keys(node)) {
+    if (
+      key === "loc" ||
+      key === "extra" ||
+      key === "leadingComments" ||
+      key === "trailingComments" ||
+      key === "innerComments" ||
+      key === "comments" ||
+      key === "tokens"
+    ) {
+      continue;
+    }
+    tsOnlyConstructs(node[key], out, seen);
+  }
+  return out;
+}
+
+/**
+ * 产物闸门（Bug 672）：`.ts` 源剥除之后仍然不是合法 JavaScript ⇒ 返回带文件名的
+ * 失败文本；可迁移 ⇒ `undefined`。strip（写盘之前）与 verify（退役流程里唯一的
+ * 行为验证步骤）共用——同一个文件不允许「strip 写出去的 .js Node 加载不了，
+ * verify 却对同一份源报 OK」。
+ *
+ * 两层，都落在**产物**上：
+ * 1. 已知的 TS-only 残留（`tsOnlyConstructs`，判据用剥除之后的 AST）⇒ 可操作的
+ *    标签。真源修好之后自动放行（不会误拦已可降级的构造）。
+ * 2. 兜底：把产物文本按 JavaScript 解析（`parseSource(code, { filename })`，
+ *    `.js` 不带 TS 插件 ⇒ 残留的 TS 语法直接 SyntaxError）。新出现的、第 1 层
+ *    还不认识的残留形态在这一层 fail-closed，不会「写出即坏 + exit 0」。
+ *
+ * `product` 已算好时直接复用（strip）；verify 传 `undefined` 现算。
+ */
+function stripProductDefect(source: string, file: string, outFile: string, product?: string): string | undefined {
+  const found = [...new Set(tsOnlyConstructs(parseSource(source)))];
+  if (found.length > 0) {
+    return `the emitted .js would still contain TypeScript syntax (${found.join("; ")}) — Node cannot parse it`;
+  }
+  let code = product;
+  if (code === undefined) {
+    try {
+      code = stripTsToJs(source, { filePath: file }).code;
+    } catch {
+      return undefined; // 源本身的解析失败由调用方各自的路径报（syntax-error）
+    }
+  }
+  try {
+    parseSource(code, { filename: outFile });
+  } catch (err) {
+    const first = (err as Error).message.split("\n")[0];
+    return `the emitted .js is not parsable as JavaScript: ${outFile}: ${first} — strip removes types only (no compile transforms); build TypeScript-only runtime syntax with tsc first and migrate the emitted .js`;
+  }
+  return undefined;
+}
+
+/**
  * 「这一批因别的文件失败而**没有**写盘」的注记（写盘模式下有失败时挂在
  * 成功行上）——防止调用方把「计划成功」误读成「已写盘」。
  */
@@ -2701,6 +2897,11 @@ function makeStripPlan(file: string, outFile: string, sidecar: boolean): StripOu
       code: STRIP_FAILURE_CODE,
       error: `parse failed: ${file}: ${(err as Error).message}`,
     };
+  }
+  // 产物闸门：剥完不是合法 JavaScript ⇒ 降级成一行失败（写盘之前 ⇒ 整批零写盘）。
+  const defect = stripProductDefect(source, file, outFile, code);
+  if (defect !== undefined) {
+    return { kind: "failure", file, outFile, code: STRIP_PRODUCT_SYNTAX_CODE, error: defect };
   }
   if (!sidecar && ext === ".cts") {
     notes.push(
@@ -3089,16 +3290,15 @@ export async function migrateVerify(
   opts: { withTsc?: boolean; root?: string; json?: boolean } = {},
 ): Promise<VerifyResult[]> {
   const { checkSource, formatCheckReport, pTrue, extractFileEnvNames } = await import("@nudojs/core");
-  const { setEvalFallbackCollector } = await import("@nudojs/core");
-  const { DIAG } = await import("@nudojs/core/internal");
-  const { ANALYSIS_FAILED_PREFIX } = await import("./commands/check-report.ts");
   const {
     analyzeFileAsync,
     checkConfig,
+    collectEvalGateFailures,
     collectSkipReturns,
     defaultLoadModule,
     directiveDiagIssues,
     findProjectConfig,
+    foldEvalGateFailures,
     contractConfig,
     mergeCheckIssues,
     mockFromErrorIssues,
@@ -3202,6 +3402,23 @@ export async function migrateVerify(
         });
         continue;
       }
+      // 产物自检：verify 是退役流程里唯一的行为验证步骤 ⇒ 必须对**计划产物**
+      // （剥除后的 .js）做一次可解析性检查。strip 对同一个文件拒绝写盘时，verify
+      // 不能对这份源报 OK（两处闸门同时假绿 ⇒ 退役后装上的门禁是坏的）。
+      if (isStripSource(file)) {
+        const defect = stripProductDefect(source, file, productPathOf(file));
+        if (defect !== undefined) {
+          results.push({
+            file: relative(process.cwd(), file),
+            nudoOk: false,
+            nudoSummary: "0 error · 0 warning · 0 fn",
+            code: STRIP_PRODUCT_SYNTAX_CODE,
+            error: defect,
+            fix: "strip removes types only: build TypeScript-only runtime syntax (decorators, auto-accessors) with tsc first, then migrate the emitted .js",
+          });
+          continue;
+        }
+      }
       const proj = findProjectConfig(dirname(file));
       const cCfg = checkConfig(proj?.config);
       // 门禁档与 nudo check 同源（CLI 旗标 > pkg entryThrows > pkg profile > 默认）
@@ -3258,22 +3475,11 @@ export async function migrateVerify(
       } catch {
         /* 分析器通道失败不得拖垮 verify（诊断面降级，不造门禁） */
       }
-      // Bug 061：**模块级求值失败**（引擎 internal 回落）必须 fail-closed。
-      //
-      // collector 是**进程级单槽**（core 的 `setEvalFallbackCollector`）⇒
-      // 必须在 `checkSource` **之前**装、`之后**立刻卸**（分析器通道
-      // `analyzeFileAsync` 自己装过又摘掉 ⇒ verify 自己的求值此前**无
-      // 观察者** ⇒ 回落被静默吞掉 ⇒ verify 判绿而 check 判红）。
-      //
-      // 只收 `internal`（引擎内部缺陷）：`unsupported:*`（能力边界）与
-      // `module-throw`（程序自身抛，可被 catch 吸收）**不是**闸门失败。
-      const evalFailures: EvalFallback[] = [];
-      setEvalFallbackCollector((f: EvalFallback) => {
-        if (f.reason === "internal") evalFailures.push(f);
-      });
-      let report: ReturnType<typeof checkSource>;
-      try {
-        report = checkSource(file, source, pTrue, {
+      // 求值期回落（引擎内部缺陷 / 装载期抛）的收集与折叠走 service 的同一份实现
+      // （`nudo check` / LSP / vite 都是它）：此前 verify 自己装 collector 且只认
+      // `internal` ⇒ 装载期抛在 check 面是 error、在 verify 面被放过。
+      const { value: checked, evalFailures } = collectEvalGateFailures(() =>
+        checkSource(file, source, pTrue, {
           loadModule: defaultLoadModule,
           fromFile: file,
           ...(autoBind === false ? { autoBind: false } : {}),
@@ -3286,27 +3492,13 @@ export async function migrateVerify(
             : {}),
           // 与 nudo check 同源：@nudo:skip 的函数不评估 body（verify 的 ok 必须等于 check）
           skips: collectSkipReturns(source),
-        });
-      } finally {
-        // 求值阶段结束 ⇒ 卸掉本文件的回落 collector（下一文件重新装 ⇒
-        // 回落**按文件**归因，不串台）。
-        setEvalFallbackCollector(null);
-      }
-      // 模块级求值失败 ⇒ 该模块**全部导出丢失** ⇒ 闸门看不到任何入口 ⇒
-      // 零诊断 + exit 0（**假绿**）⇒ 现在产出一条 **error 级**诊断
-      // （与 `nudo check` 同码 `nudo:internal`、同 severity ⇒ 两面同结论）。
-      if (evalFailures.length > 0) {
-        const detail = [...new Set(evalFailures.map((f) => f.message))].join("; ");
-        report = mergeCheckIssues(report, [
-          {
-            severity: "error",
-            code: DIAG.internal,
-            message: `${ANALYSIS_FAILED_PREFIX} (engine internal fallback ×${evalFailures.length}): ${file} — ${detail}`,
-            suggestion:
-              "the module could not be evaluated (engine internal failure) — the gate could not decide this file; fix the reported cause, or report it as an engine bug together with the checked source file",
-          },
-        ]);
-      }
+        }),
+      );
+      let report: ReturnType<typeof checkSource> = checked;
+      // 模块求值失败 ⇒ 该模块的导出面不可信 ⇒ 闸门没能判定 ⇒ error 级诊断
+      // （与 `nudo check` 同码、同 severity ⇒ 两面同结论）。
+      const evalGate = foldEvalGateFailures(file, evalFailures);
+      if (evalGate.issues.length > 0) report = mergeCheckIssues(report, evalGate.issues);
       // D1 指令文法诊断 + mock 解析失败 + contract 家族诊断（与 check 同口径并入）
       if (dirDiags.length > 0) {
         report = mergeCheckIssues(report, directiveDiagIssues(dirDiags));

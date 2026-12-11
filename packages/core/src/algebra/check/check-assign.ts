@@ -74,7 +74,13 @@ export function widenForAssign(a: Abs): Abs {
         k: "obj",
         slots,
         ...(s.index
-          ? { index: { key: s.index.key, value: widenForAssign(s.index.value) } }
+          ? {
+              index: {
+                key: s.index.key,
+                value: widenForAssign(s.index.value),
+                ...(s.index.fromWrite ? { fromWrite: true } : {}),
+              },
+            }
           : {}),
         ...(s.open ? { open: true } : {}),
       },

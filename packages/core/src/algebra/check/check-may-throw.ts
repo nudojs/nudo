@@ -42,9 +42,9 @@ import type { Phi } from "../pred.ts";
 import { pTrue } from "../pred.ts";
 import { formatShape } from "../format/format.ts";
 import type { PolyFn } from "../generalize.ts";
-import { classMethodIsStatic, ctorParamAbsArgs, entryEvalArgsOf, entrySelfReferenceCount, entryThisReceiverOf, injectForFunctionScope } from "../generalize.ts";
+import { classMemberIsGetter, classMethodIsStatic, ctorParamAbsArgs, entryEvalArgsOf, entrySelfReferenceCount, entryThisReceiverOf, injectForFunctionScope } from "../generalize.ts";
 import type { CheckOptions } from "./check-types.ts";
-import { $invoke, $new, withExecPhi } from "../exec/index.ts";
+import { $get, $invoke, $new, withExecPhi } from "../exec/index.ts";
 import { currentEvalRoundEpoch } from "../collector-scope.ts";
 import { stablePathKey } from "../contract/sidecar-path.ts";
 import { $staticInvoke } from "../exec/class/this-member.ts";
@@ -400,6 +400,10 @@ export function evalThrowsOutcome(
         // 与既有口径同）。静态桥对实例方法只会折 unknown（不抛）⇒
         // 实例方法此前永远拿不到 throws 证据。
         if (classMethodIsStatic(file, clsName ?? "", methodName ?? "") === false) {
+          const read = (inst: Abs): Abs =>
+            classMemberIsGetter(file, clsName ?? "", methodName ?? "")
+              ? $get(inst, methodName ?? "")
+              : $invoke(inst, methodName ?? "", args);
           return {
             kind: "analyzed",
             result: invokeAsThrows(() => {
@@ -414,13 +418,20 @@ export function evalThrowsOutcome(
                 // 返回声明域，不记假 `nudo:entry-may-throw`（与值域同口径）。
                 { file, source },
               );
-              return $invoke(inst, methodName ?? "", args);
+              return read(inst);
             }, phi),
           };
         }
         return {
           kind: "analyzed",
-          result: invokeAsThrows(() => $staticInvoke(clsAbs, methodName ?? "", args), phi),
+          result: invokeAsThrows(
+            () =>
+              // getter 入口：返回位是读属性的结果（与值域桥同口径），不是调用
+              classMemberIsGetter(file, clsName ?? "", methodName ?? "", true)
+                ? $get(clsAbs, methodName ?? "")
+                : $staticInvoke(clsAbs, methodName ?? "", args),
+            phi,
+          ),
         };
       }
       return { kind: "absent" };
@@ -736,8 +747,9 @@ function classMethodEntryNodes(
 /**
  * CJS 入口形态的执行节点（`exports.f = …` / `module.exports = { f: … }`）。
  *
- * 入口集合由 `scan-named-exports.ts` 枚举（`cjsPropName` / `module.exports`
- * 对象属性）；这里只把**已枚举的**名字映射到源码节点——不新造入口。任意
+ * 入口集合由语义索引导出事实枚举（`scan-named-exports.ts` 的
+ * `localNamedExports` 投影：CJS 出口槽 / `module.exports` 对象属性）；这里只把
+ * **已枚举的**名字映射到源码节点——不新造入口。任意
  * 表达式右值（模块顶层求值）**不**归因（模块顶层口径另案）。
  */
 function cjsEntryNodes(

@@ -233,7 +233,7 @@ Per-result work is bounded as well: a single `AnalysisResult` caps synthesized p
 
 ### Evaluation guards
 
-Validation shares the evaluator with the CLI, and module loading there is guarded so pathological imports degrade to diagnostics instead of hangs: an import cycle produces a `nudo:module-cycle` warning naming the full cycle chain (bindings inside the cycle resolve to their partially evaluated types — evaluation is not aborted); a load chain deeper than 16 modules produces a `nudo:module-depth` warning and truncates the tail to `unknown` stubs; a missing `import`/`require`/`@nudo:mock-module` target surfaces as a `nudo:module-missing` error listing the resolved candidate paths.
+Validation shares the evaluator with the CLI, and module loading there is guarded so pathological imports degrade to diagnostics instead of hangs: an import cycle produces a `nudo:module-cycle` warning naming the full cycle chain (bindings inside the cycle resolve to their partially evaluated types — evaluation is not aborted); a load chain is followed to its end — load-chain depth is not bounded (a bound makes a module's precision depend on which file was checked first in the process; cycles are what stop loading); a missing `import`/`require`/`@nudo:mock-module` target surfaces as a `nudo:module-missing` error listing the resolved candidate paths.
 
 ### `interFileDependencies: false`
 

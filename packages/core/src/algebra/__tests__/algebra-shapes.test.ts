@@ -22,7 +22,17 @@ import { $call, clearPureMemo } from "../exec/call.ts";
 import { clearPureCallMemo } from "../exec/calls.ts";
 import { checkSource as checkSource___nudojs_core, pTrue as pTrue___nudojs_core, resetCheckSourceMemo as resetCheckSourceMemo___nudojs_core, resetGeneralizeMemo as resetGeneralizeMemo___nudojs_core } from "@nudojs/core";
 import { formatShape } from "../format/format.ts";
-import { listTopFunctions } from "../scan/scan.ts";
+import { parseSource } from "../parse-source.ts";
+import { buildSemanticIndex } from "../scan/semantic-index.ts";
+
+/**
+ * 函数入口名（登记序）：语义索引入口表里由函数 / 方法承载的入口（类本体入口
+ * `class` / `class-value` 是 `new C()` 面，不在其中）。
+ */
+const entryNames = (src: string): string[] =>
+  buildSemanticIndex(parseSource(src)).entryInfos
+    .filter((e) => e.form !== "class" && e.form !== "class-value")
+    .map((e) => e.name);
 
 // ---------------------------------------------------------------------------
 // own 属性遮蔽原型方法
@@ -1956,7 +1966,7 @@ describe("静态与实例同名：普查名不得重复", () => {
  * 类里 `m`（实例）与 `m`（静态）得到**同一个名字** ⇒ 按名字索引的签名表里两条记录
  * **互相顶替**（形参取自一个、返回值取自另一个 ⇒ 半真半假的签名）。
  *
- * 修法（`scan-top-functions.ts` 的 `collectClassMethods`）：同名时**只登记实例
+ * 修法（语义索引入口表的类方法登记）：同名时**只登记实例
  * 方法**。⚠ 不能给静态方法另起一个普查名 —— 方法体也按 `Class.method` 这个键
  * 登记（`generalize.ts` 的 `env.fns`），另起名字会查不到方法体 ⇒ 凭空造出 L2 入口
  * may-throw 假红。service 侧 `analyzer-ast.ts` 的 `collectClassMethods` 同口径。
@@ -1988,12 +1998,12 @@ const DIFF_NAME = `export class C {
 
   it("同名 ⇒ 普查名只出现一次（静态方法不另起名）；不同名 ⇒ 两个都在（静态方法仍是入口可见的）；同名 ⇒ check 签名面只有一条 C.m（不再两条互相顶替）；同名 ⇒ 实例方法的返回值不被静态方法顶替（native \"inst\"）；不同名 ⇒ 两条签名都在（对照）", () => {
   {
-    const names = listTopFunctions(SAME_NAME);
+    const names = entryNames(SAME_NAME);
     expect(names).toEqual(["C.m"]);
     expect(new Set(names).size).toBe(names.length);
   }
   {
-    expect(listTopFunctions(DIFF_NAME)).toEqual(["C.m", "C.n"]);
+    expect(entryNames(DIFF_NAME)).toEqual(["C.m", "C.n"]);
   }
   {
     const r = issuesOf(SAME_NAME, "/t/b437/k.js");
@@ -2192,9 +2202,8 @@ describe("CJS 普查名取导出槽名，不取内层函数 id", () => {
  * `nudo check` 的签名表里**导出符号整个消失**（只剩内层名）、`nudo contract
  * --draft` 报 0 个可草拟导出 ⇒ CLI 各面互相矛盾。
  *
- * 根因：`scan-top-functions.ts` 的 `pushFnFromInit` 写的是 `r.id?.name ?? fallbackName`
- * （内层 id 优先）；service 侧 `analyzer-ast.ts` 的 `namedFnExprId(fn) ??
- * assignmentChainName(expr)` 同。
+ * 根因：当时的函数普查写的是 `r.id?.name ?? fallbackName`（内层 id 优先）；
+ * service 侧当时的普查同。两边现都读语义索引入口表。
  *
  * 修法：**导出槽名优先**（`fallbackName ?? r.id?.name`）—— 内层 id 不是导出槽名，
  * 取它会让侧车契约（键 = 导出槽名）整个查不到。
@@ -2225,13 +2234,13 @@ const OBJ_LITERAL = `module.exports = {
 
   it("成员赋值 + 具名函数表达式 ⇒ 普查名是导出槽名；成员赋值 + 匿名函数表达式 ⇒ 普查名是导出槽名（对照）；对象字面量成员 + 具名函数表达式 ⇒ 普查名是导出槽名（键名）；侧车契约按导出槽名绑定 ⇒ 契约义务真的执法（不假绿）", () => {
   {
-    expect(listTopFunctions(NAMED_FN_EXPR)).toEqual(["greet"]);
+    expect(entryNames(NAMED_FN_EXPR)).toEqual(["greet"]);
   }
   {
-    expect(listTopFunctions(ANON_FN_EXPR)).toEqual(["greet"]);
+    expect(entryNames(ANON_FN_EXPR)).toEqual(["greet"]);
   }
   {
-    expect(listTopFunctions(OBJ_LITERAL)).toEqual(["greet"]);
+    expect(entryNames(OBJ_LITERAL)).toEqual(["greet"]);
   }
   {
     // 侧车 `greet` 槽上的契约：返回 number() —— 实现返回 "hi" ⇒ 违例

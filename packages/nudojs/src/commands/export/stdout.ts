@@ -25,6 +25,7 @@
  * import，避免「stdout 改名规则」与「落盘改名规则」分叉。
  */
 
+import { anonDefaultLocalName } from "@nudojs/service/emit";
 import { uniqueSegmentName, type ArtifactDialect } from "./io.ts";
 
 /** 待上屏的投影面产物。 */
@@ -439,9 +440,6 @@ const DEFAULT_EXPORT_DECL = /^export default (function|class)\s+([A-Za-z_$][A-Za
  */
 const ANON_DEFAULT_DECL = /^export default (function|class)(\*)?\s*(?=\(|<|\{|extends|implements)/;
 
-/** 匿名 default 在普通 `.ts` 模块里的合成绑定名（与 dts 生成器对匿名类的命名一致）。 */
-const ANON_DEFAULT_NAME = "_default";
-
 /**
  * dts 段 → **普通模块作用域**的合法形态（BUG-074 / Bug 12B）。
  *
@@ -454,8 +452,11 @@ const ANON_DEFAULT_NAME = "_default";
  * 改写成 ambient 形态（`export default declare` 不是合法 TS，故拆两步）：
  * - `export default function f(…)` ⇒ `declare function f(…)` + `export { f as default };`
  * - `export default class C {…}`  ⇒ `declare class C {…}`  + `export { C as default };`
- * - **匿名**（`export default function (…): T;`）⇒ 分配合成名 `_default`：
+ * - **匿名**（`export default function (…): T;`）⇒ 分配合成名（基准 `_default`，
+ *   与 dts 生成器对匿名类 / 值的命名一致；段内已有同名顶层声明时加 `_1` / `_2` …）：
  *   `declare function _default(…): T;` + `export { _default as default };`
+ *   ——`export function _default() {}` + 匿名 default 函数不得都落成 `_default`
+ *   （重复声明，且默认导出指向那个真实导出的函数）。
  *
  * 匿名形态**只在 stdout 平铺面**改写；`--out` 的 `.d.ts` 产物仍保留匿名发射
  * 形态（`export default function (): T;` 在声明文件里合法），core-bug-435 /
@@ -467,11 +468,13 @@ const ANON_DEFAULT_NAME = "_default";
 function ambientizeDtsSegment(text: string): string {
   const lines = text.split("\n");
   const defaultNames: string[] = [];
+  /** 段内顶层标识符（匿名 default 的合成名不得与之撞）；首个匿名形态出现时才扫。 */
+  let taken: Set<string> | undefined;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!;
     const m = DEFAULT_EXPORT_DECL.exec(line);
     // `class extends B {…}` 的 `extends` 会被上面的具名正则当成绑定名
-    // （它是合法标识符但绝不是类名）⇒ 必须落到匿名分支分配 `_default`。
+    // （它是合法标识符但绝不是类名）⇒ 必须落到匿名分支分配合成名。
     if (m && m[2] !== "extends" && m[2] !== "implements") {
       lines[i] = `declare ${m[1]} ${m[2]}${line.slice(m[0].length)}`;
       defaultNames.push(m[2]!);
@@ -484,8 +487,11 @@ function ambientizeDtsSegment(text: string): string {
     // `_defaultextends`；`(…)` / `<T>` / `{` 直接相接即可。
     const sep = /^[A-Za-z_$]/.test(rest) ? " " : "";
     const star = anon[2] ? "*" : ""; // generator：`function* _default(…)`
-    lines[i] = `declare ${anon[1]}${star} ${ANON_DEFAULT_NAME}${sep}${rest}`;
-    defaultNames.push(ANON_DEFAULT_NAME);
+    taken ??= new Set(segmentIdentifiers(text).map((ident) => ident.name));
+    const name = anonDefaultLocalName(taken);
+    taken.add(name);
+    lines[i] = `declare ${anon[1]}${star} ${name}${sep}${rest}`;
+    defaultNames.push(name);
   }
   if (defaultNames.length === 0) return text;
   return [...lines, ...defaultNames.map((n) => `export { ${n} as default };`)].join("\n");

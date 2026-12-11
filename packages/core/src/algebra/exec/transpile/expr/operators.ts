@@ -27,7 +27,7 @@ import type {
   SequenceExpression,
 } from "@babel/types";
 import type { TranspileOptions } from "../types.ts";
-import { nullishGuardsOf, typeGuardOf, discriminantGuardsOf, relGuardOf, relGuardOfNegation, relGuardComplementFactsOf, nanGuardOf } from "../stmt/predicates.ts";
+import { nullishGuardsOf, typeGuardOf, typeGuardsOf, discriminantGuardsOf, discriminantComplementOf, relGuardOf, relGuardOfNegation, relGuardComplementFactsOf, nanGuardOf } from "../stmt/predicates.ts";
 import { isExpression, privateNameKeySrc, isConstAssignTarget, internalTmpName, internalTmpNameSet } from "../helpers.ts";
 import { BIN_OPS } from "../ops.ts";
 import { NudoUnsupportedError } from "../../unsupported.ts";
@@ -118,6 +118,9 @@ export function transpileOperatorExpr(
             narrowGuards: leftGuards.filter((g) => g.arm === "cons"),
             typeGuard: andTypeGuard,
             discGuards: leftDiscGuards.filter((g) => g.arm === "cons"),
+            // 两臂都由「左值真 / 假」进入 ⇒ 左值恰是一条成员判别等值时另一臂
+            // 成立它的否定
+            discComplement: discriminantComplementOf(expr.left),
             // 关系守卫（issue #185）：右操作数在 left 为真下求值 ⇒ left 的
             // 关系合取项全部成立（`x >= 1 && (y >= 2 ? x + y : …)` 的右臂
             // 拿到 x 的界；补集/假臂不可用，见 narrowRelArmThunk）
@@ -126,17 +129,19 @@ export function transpileOperatorExpr(
         : transpileShortCircuitExpr(opts, {
             alwaysNodes: [lNode],
             alwaysSrc: l,
-            // BUG-395：`||` 的真臂由「左值 truthy」进入 ⇒ 左值必非 nullish。
+            // `||` 的真臂由「左值 truthy」进入 ⇒ 左值必非 falsy。
             // 直接沿用左值会把 undefined/null 臂带进结果域（
-            // `(a || b).length` 假 may-throw、dts `string | undefined`）。
+            // `(a || b).length` 假 may-throw、dts `string | undefined`），
+            // `0` / `""` / `false` 等 falsy 成员同理不可达。
             consSrc: "__test",
-            consOf: (leftRef) => `$removeNullish(${leftRef})`,
+            consOf: (leftRef) => `$removeFalsy(${leftRef})`,
             consNodes: [],
             altSrc: r,
             altNodes: [rNode],
             narrowGuards: leftGuards.filter((g) => g.arm === "alt"),
             typeGuard: andTypeGuard,
             discGuards: leftDiscGuards.filter((g) => g.arm === "alt"),
+            discComplement: discriminantComplementOf(expr.left),
             // 否定臂事实（issue #185）：`!(A ∧ …)` 为假 ⇒ 各关系合取项为真
             // ⇒ `||` 右臂（left 假值路径）接得上（裸关系补集仍不可用）
             altRelGuard: relGuardOfNegation(expr.left),
@@ -162,7 +167,11 @@ export function transpileOperatorExpr(
         // 判别等值守卫（issue #126）：`node.type === 'TL' ? node.quasis[0] : null`
         narrowGuards: nullishGuardsOf(expr.test, opts.shadowedIntrinsics?.has("undefined") !== true),
         typeGuard: typeGuardOf(expr.test),
+        // 合取测试式（`"a" in x && x.a > 0 ? …`）的每条类型事实都进真臂
+        typeGuards: typeGuardsOf(expr.test),
         discGuards: discriminantGuardsOf(expr.test),
+        // 另一臂成立测试式的否定：恰是一条成员判别等值时剪掉字面量槽成员
+        discComplement: discriminantComplementOf(expr.test),
         // 关系守卫（Bug 1）：`x >= 0 ? x : 0` 事实臂影子重绑
         relGuard: relGuardOf(expr.test),
         // 否定臂事实（issue #185）：`!(A ∧ …) ? 3 : x + y` 的 else 臂成立

@@ -161,6 +161,40 @@ const CJS = [
 });
 
 // ---------------------------------------------------------------------------
+// sloppy 源的 nullish 目标写与删
+// ---------------------------------------------------------------------------
+describe("sloppy 源的 nullish 目标写与删：原生不分严格模式一律 TypeError", () => {
+/**
+ * `let o; o.a = 1` / `o["a"] = 1` / `delete o.a` 在**非严格**函数体里同样抛
+ * TypeError（node 实测）——与「不可变目标的写」（sloppy 静默失败，见上一组）
+ * 不同类。改前 nullish 目标也走严格写门 ⇒ sloppy 源下抛 NudoSilentWrite 被吞成
+ * 静默：确定抛漏报，sum 接收者上连对象臂的写也跟着丢。
+ */
+
+  const SLOPPY_NULLISH = [
+    `function nullishWrite() { let o; o.a = 1; return o; }`,
+    `function nullishIndexWrite() { let o; o["a"] = 1; return o; }`,
+    `function nullishDelete() { let o; delete o.a; return 1; }`,
+    `function nullishSumWrite(c) { let o; if (c) o = { a: 1 }; o.a = 2; return o; }`,
+    `module.exports = { nullishWrite, nullishIndexWrite, nullishDelete, nullishSumWrite };`,
+  ].join("\n");
+
+  it("非 sum 的 nullish 目标：写 / 下标写 / 删除都是确定抛（改前 sloppy 下静默）", () => {
+    for (const fn of ["nullishWrite", "nullishIndexWrite", "nullishDelete"]) {
+      const r = call(SLOPPY_NULLISH, fn);
+      expect(isNever(r.result), fn).toBe(true);
+      expect(throwsError(r.throws, "TypeError"), fn).toBe(true);
+    }
+  });
+
+  it("sum 接收者：对象臂就地写成功，nullish 臂的抛进 throws 面", () => {
+    const r = call(SLOPPY_NULLISH, "nullishSumWrite", [abs({ k: "any" }, undefined, undefined, "path")]);
+    expect(r.result.shape.k).toBe("obj");
+    expect(throwsError(r.throws, "TypeError")).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------
 // 函数内 const 实参不再静默跳过
 // ---------------------------------------------------------------------------
 describe("函数内 const 实参不再静默跳过", () => {
@@ -1734,7 +1768,7 @@ describe("再导出链不被未导出的同名本地函数短路", () => {
  * 短路 ⇒ 被再导出的函数的契约静默失效 ⇒ 真实违约不报（L1 门禁假绿）。
  *
  * 根因：`resolveExportSource` 的短路判据是「源码里出现过这个名字」
- * （listTopFunctions 含**未导出**的本地函数）⇒ 未导出的本地函数被误判成
+ * （当时的函数普查含**未导出**的本地函数）⇒ 未导出的本地函数被误判成
  * 「该导出名由本模块定义」⇒ 再导出链从不再往下跳。
  * ESM 规则：未导出的本地绑定对模块导出表没有任何影响。
  *

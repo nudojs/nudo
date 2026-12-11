@@ -1048,9 +1048,9 @@ function execSidecar(
   }
 
   const returnObj = exportPairs
-    .map((p) =>
-      p.key === p.expr ? p.key : `${JSON.stringify(p.key)}: ${p.expr}`,
-    )
+    // 非简写键一律计算键：裸 `"__proto__": v` 落 Object.prototype 的原型
+    // setter（别名导出 `export { c as "__proto__" }` 从侧车出口表丢失）。
+    .map((p) => (p.key === p.expr ? p.key : `[${JSON.stringify(p.key)}]: ${p.expr}`))
     .join(", ");
   // Bug 338 / 356：注入名不得占用**侧车自身的顶层作用域**。
   // 旧口径把 15 个构建器名当 `new Function` 的**形参**——侧车里的

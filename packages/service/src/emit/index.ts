@@ -58,6 +58,8 @@ export {
 
 // ─── DTS / Schema / Guard（外延投影，单向） ─────────────────────────
 export { dtsModuleSurface } from "./dts-surface-module.ts";
+export { anonDefaultLocalName } from "./dts-module-emit.ts";
+export { classMemberEntryPartsOf } from "./dts-text.ts";
 export {
   generateDts,
   generateFunctionDtsLines,
@@ -71,6 +73,7 @@ export {
 export type {
   DtsClassSurface,
   DtsModuleSurface,
+  DtsModuleSurfaceOptions,
   DtsValueSurface,
 } from "./dts-ir.ts";
 
@@ -112,9 +115,13 @@ export { isDeclaredReturnPublished } from "./dts-signature.ts";
 // ─── Case（debug 见证 / CaseJson / case 注入，非接口产品） ───────────
 export {
   serializeCaseJson,
+  finalizeCaseJson,
+  caseJsonFailureEnvelope,
   type CaseJson,
   type CaseJsonCase,
   type CaseJsonFunction,
+  type CaseJsonEnvelope,
+  type CaseJsonPathError,
 } from "./case-json.ts";
 
 export {

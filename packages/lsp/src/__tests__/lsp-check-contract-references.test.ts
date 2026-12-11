@@ -689,11 +689,16 @@ describe("codeLens 标题与 CLI nudo test 见证行逐字符同形", () => {
 
 
 
-/** `tmp/repro//half.js` 逐字内容 */
+/**
+ * 原 fixture 是 `tmp/repro//half.js` 的逐字内容（含顶层 `f(undefined);`）。
+ * 顶层调用会在装载期确定抛（`undefined.a`）⇒ 模块装载中止、导出全丢；
+ * 那条 `=> unknown   throws TypeError` 见证此前靠**装载期效果被记到入口名下**
+ * 才出现（假归因，见 `nudo:module-eval-aborted`）。throws 见证只该来自入口
+ * 求值本身（`x: any` 的成员链）⇒ 去掉顶层调用。
+ */
 const HALF_SRC = `export function f(x) {
   return x.a.b;
 }
-f(undefined);
 `;
 
 
@@ -734,12 +739,13 @@ f(undefined);
         );
       }
 
-      // ③ throws 分支的绝对形态：`=> unknown` 与 `throws TypeError` 之间 3 空格
+      // ③ throws 分支的绝对形态：结果面与 `throws TypeError` 之间 3 空格。
+      // 入口求值 `x: any` 的成员链 ⇒ `=> any   throws TypeError`。
       const throwsLens = lenses.find((l) => l.title.includes("throws"));
       expect(throwsLens, `没有 throws 见证：${JSON.stringify(titles)}`).toBeDefined();
-      expect(throwsLens!.title).toContain("=> unknown   throws TypeError");
+      expect(throwsLens!.title).toContain("=> any   throws TypeError");
       // 改前是 2 空格 ⇒ 这条断言把形态钉死（不靠两面互相自证）
-      expect(throwsLens!.title).not.toContain("unknown  throws");
+      expect(throwsLens!.title).not.toContain("any  throws");
       // lens 标题不带容器缩进；报告行 = 2 空格 + 标题
       expect(throwsLens!.title.startsWith("entry@")).toBe(true);
       expect(report.caseLines).toContain(`  ${throwsLens!.title}`);

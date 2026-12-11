@@ -2016,12 +2016,13 @@ describe("instanceof-proto-chain", () => {
       expect(v(wrap(body)), body).not.toEqual({ ok: true, value: true });
       expect(shapeOf(wrap(body)), body).toBe("boolean");
     }
+    // `Object.setPrototypeOf(f, {})` 之后原型链上没有 F.prototype ⇒ `f instanceof F`
+    // 确定为 false（原生 false；此前只能给抽象 boolean）。
     const replaceProto = `function F(){} const f=new F(); Object.setPrototypeOf(f,{}); return f instanceof F;`;
-    expect(v(wrap(replaceProto))).not.toEqual({ ok: true, value: true });
-    expect(shapeOf(wrap(replaceProto))).toBe("boolean");
+    expect(v(wrap(replaceProto))).toEqual({ ok: true, value: false });
+    // 原型换成普通对象 ⇒ 原型链仍到 Object.prototype ⇒ `g instanceof Object` 确定为 true
     const newInstanceObject = `function F(){} F.prototype={}; const g=new F(); return g instanceof Object;`;
-    expect(v(wrap(newInstanceObject))).not.toEqual({ ok: true, value: true });
-    expect(shapeOf(wrap(newInstanceObject))).toBe("boolean");
+    expect(v(wrap(newInstanceObject))).toEqual({ ok: true, value: true });
     expect(threw(wrap(`function F(){} const f=new F(); F.prototype=5; return f instanceof F;`), "TypeError")).toBe(true);
   }
 call("export function f() { delete Array.prototype.push; delete Array.prototype.join; delete Map.prototype.get; delete String.prototype.toUpperCase; delete Number.prototype.toFixed; delete Object.prototype.toString; return 1; }", "f");{
@@ -2038,8 +2039,7 @@ call("export function f() { delete Array.prototype.push; delete Array.prototype.
     expect(V(`function F(){} F.prototype={}; const g=new F(); return g instanceof F;`)).toEqual({ ok: true, value: true });
     expect(threw(wrap(`function F(){} const f=new F(); F.prototype=null; return f instanceof F;`), "TypeError")).toBe(true);
     const r = call(wrap(`function F(){} const f=new F(); Object.setPrototypeOf(f,{}); return f instanceof F;`), "f");
-    expect(litValue(r.result)).not.toEqual({ ok: true, value: true });
-    expect(litValue(r.result)).not.toEqual({ ok: true, value: false });
+    expect(litValue(r.result)).toEqual({ ok: true, value: false });
     expect(V(`function F(){ return 7; } F.prototype={}; return F();`)).toEqual({ ok: true, value: 7 });
   }
 });

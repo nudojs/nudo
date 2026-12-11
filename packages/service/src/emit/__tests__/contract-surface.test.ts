@@ -8,8 +8,8 @@ import { describe, it, expect, afterAll } from "vitest";
 import { mkdtempSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
-import { contractSurface } from "../contract-surface.ts";
-import { numLit, strLit, abs as makeAbs } from "@nudojs/core";
+import { contractSurface, encodeConstraint, decodeConstraint } from "../contract-surface.ts";
+import { numLit, strLit, abs as makeAbs, number, shape, fn } from "@nudojs/core";
 
 const dirs: string[] = [];
 afterAll(() => {
@@ -165,5 +165,33 @@ describe("contractSurface", () => {
     expect(scale).toBeDefined();
     expect(scale!.source).toBe("implicit");
     expect(scale!.params[0]!.display).toBe('42 | "a"');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 编解码的字段/形参名表按自定义键收键
+// ---------------------------------------------------------------------------
+describe("契约编解码保留 __proto__ 键", () => {
+  it("encode / decode 的 fields 与 fn.params 都把 __proto__ 作为自有数据键保留", () => {
+    const c = shape({
+      own: number(),
+      ["__proto__"]: shape({ z: number() }),
+      cb: fn({ ["__proto__"]: number() }, number()),
+    });
+    const codec = { nodes: [], thunkIndex: new Map() };
+    const enc = encodeConstraint(c, codec);
+    const fields = enc.fields as Record<string, { constraint: unknown }>;
+    expect(Object.keys(fields)).toContain("__proto__");
+    expect(Object.getPrototypeOf(fields)).toBeNull();
+    const cbFn = (fields.cb as { constraint: { fn: { params: Record<string, unknown> } } })
+      .constraint.fn;
+    expect(Object.keys(cbFn.params)).toContain("__proto__");
+    expect(Object.getPrototypeOf(cbFn.params)).toBeNull();
+    const dec = decodeConstraint(enc, codec.nodes);
+    expect(Object.keys(dec.fields!)).toContain("__proto__");
+    expect(Object.getPrototypeOf(dec.fields!)).toBeNull();
+    const decFn = dec.fields!.cb!.constraint.fn!;
+    expect(Object.keys(decFn.params)).toContain("__proto__");
+    expect(Object.getPrototypeOf(decFn.params)).toBeNull();
   });
 });

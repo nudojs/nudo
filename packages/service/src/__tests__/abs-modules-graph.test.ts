@@ -1,7 +1,7 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { join } from "node:path";
-import { evalAbsModuleGraph, collectAbsBindingsFromGraph } from "@nudojs/service";
-import { runTranspiled, callTranspiledExportFull, litValue, numLit, type Abs } from "@nudojs/core";
+import { evalAbsModuleGraph, collectAbsBindingsFromGraph, analyzeFileWithEvalFailures } from "@nudojs/service";
+import { runTranspiled, callTranspiledExportFull, litValue, absToString, numLit, type Abs } from "@nudojs/core";
 import { tmpProject as makeTmpProject } from "./tmp-project.ts";
 
 /** 求值引擎驱动：runTranspiled（注入模块图）+ 导出调用（取代 analyzeFn 的求值面） */
@@ -237,5 +237,59 @@ export { x };
     // 私有函数不在导出面（Object.keys），但绑定面按源码形参表转成 fn Abs
     expect(add!.shape.k).toBe("fn");
     expect((add!.shape as { params?: string[] }).params).toEqual(["a", "b"]);
+  });
+});
+
+describe("package JS entry: throw / size budget fall back to the declared types", () => {
+  const main = `import { probe } from "probe-lib";
+export function run() { return probe(); }
+`;
+  /** probe-lib：JS 与 .d.ts 给出可区分的返回字面量 */
+  function probeLib(js: string): Record<string, string> {
+    return {
+      "node_modules/probe-lib/package.json": JSON.stringify({
+        name: "probe-lib",
+        version: "1.0.0",
+        main: "index.js",
+        types: "index.d.ts",
+      }),
+      "node_modules/probe-lib/index.js": js,
+      "node_modules/probe-lib/index.d.ts": `export declare function probe(): "dts";\n`,
+      "main.js": main,
+    };
+  }
+  function runProbe(dir: string) {
+    const { modules } = evalAbsModuleGraph(main, join(dir, "main.js"));
+    const run = runTranspiled(main, { mode: "analyze", modules: modules as never });
+    return callTranspiledExportFull(run, "run", []).result;
+  }
+
+  it("a package whose JS entry throws at top level falls back to its .d.ts (and is not gate-fatal)", () => {
+    // `self` 是编译产物里的自由名（new Function 全局作用域）⇒ 原生 ReferenceError，
+    // 与 `vitest` 发行 chunk 的顶层副作用同形态
+    const files = probeLib(`export const x = self.missing;\nexport function probe() { return "js"; }\n`);
+    // 先分析（会话模块缓存此时为空——先跑直连探针会喂 `absModuleCache`，
+    // 第二次就不再有装载期求值，fatal 标志面观测不到）
+    const analyzed = tmpProject(files);
+    const { analysis, evalFailures } = analyzeFileWithEvalFailures(join(analyzed, "main.js"), main);
+    expect(evalFailures).toEqual([]);
+    expect(absToString(analysis.functions[0]!.combinedAbs!)).toContain("dts");
+    // 独立目录：不经上一段分析的模块缓存（缓存按绝对路径键控）
+    expect(litValue(runProbe(tmpProject(files)))).toEqual({ ok: true, value: "dts" });
+  });
+
+  it("a package JS entry above the evaluation budget falls back to its .d.ts", () => {
+    vi.stubEnv("NUDO_JS_EVAL_MAX_CHARS", "512");
+    try {
+      const dir = tmpProject(probeLib(`/* ${"x".repeat(4096)} */\nexport function probe() { return "js"; }\n`));
+      expect(litValue(runProbe(dir))).toEqual({ ok: true, value: "dts" });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("under the budget the JS entry still wins (small package policy unchanged)", () => {
+    const dir = tmpProject(probeLib(`export function probe() { return "js"; }\n`));
+    expect(litValue(runProbe(dir))).toEqual({ ok: true, value: "js" });
   });
 });

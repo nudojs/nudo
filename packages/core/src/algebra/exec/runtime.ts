@@ -8,6 +8,7 @@
  */
 export {
   $fnKindStamp,
+  $fnSigStamp,
   $fnVal,
   $absVal,
   $catchReturn,
@@ -169,6 +170,8 @@ export {
   $refineRel,
   $refineRelComplement,
   $refineNotNaN,
+  $removeFalsy,
+  $removeMemberFalsy,
   $removeMemberNullish,
   $removeNull,
   $removeNullish,

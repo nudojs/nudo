@@ -72,7 +72,9 @@ import { errorTypeAbs, recordMayThrow } from "../../exec/may-throw.ts";
 import { lookupObjAccessor, accessorTable } from "../../accessors.ts";
 import { absFunction } from "../../abs-fn.ts";
 import { isSymbolAbs } from "../symbol.ts";
-import { boolPrim, str, isPrimLike, noBody, typedArrayElementOf } from "../shared.ts";
+import { boolPrim, numPrim, str, isPrimLike, noBody, typedArrayElementOf } from "../shared.ts";
+import { markDomainShared } from "../../len-sharing.ts";
+import { tupleWidenElement } from "../../exec/runtime/containers/tuple-view.ts";
 import {
   getPropFlags,
   markExtState,
@@ -88,8 +90,8 @@ import { isErrorCtorName } from "../error.ts";
 import { isRegExpBrandAbs } from "../regexp.ts";
 // Bug 124：Object.* 的 Proxy 对象级陷阱前置派发（deleteProperty 在 $del/
 // $delRes；此处 getPrototypeOf/setPrototypeOf/preventExtensions/defineProperty）
-import { proxyBooleanTrap, proxyGetProtoTrap, protoBrandOwnMember } from "../../exec/runtime/members.ts";
-import { $get } from "../../exec/runtime/containers.ts";
+import { proxyBooleanTrap, proxyGetProtoTrap, protoBrandOwnMember, replacedProtoValueOf } from "../../exec/runtime/members.ts";
+import { $get, $setProto } from "../../exec/runtime/containers.ts";
 
 import {
   applyPropertyDescriptor,
@@ -196,6 +198,27 @@ function keySetIncomplete(o: Abs): boolean {
 }
 
 /**
+ * obj 接收者的索引签名值域（`shape.index.value`，如 `Record<string, number>`
+ * 的 number）。
+ *
+ * 索引签名存在 ⇒ 自有键集**无界**（任意字符串键都合法）⇒ values / entries
+ * 只能折 partial，不得折 exact / 字面量元组，元素值域还必须并入签名值域。
+ * 判据**不能**只看 keySetIncomplete：声明域播种的 Abs（`let x: Record<string,
+ * number>` 的 `$declDomain`）带 index 但不带该标记，只看标记会走 exact 空
+ * 元组分支（自信的确切错值：native `Object.values(x)` 可非空）。
+ */
+function objIndexValue(a: Abs): Abs | undefined {
+  return a.shape.k === "obj" ? (a.shape as ObjShape).index?.value : undefined;
+}
+
+/** values / entries 折 partial 的元素值域：已知槽值域 ∪ 索引签名值域；空 ⇒ unknown */
+function enumOpenValueDomain(vals: Abs[], indexValue: Abs | undefined): Abs {
+  const parts = indexValue !== undefined ? [...vals, indexValue] : vals;
+  if (parts.length === 0) return unknown;
+  return parts.reduce((x, y) => joinAbs(x, y));
+}
+
+/**
  * Bug 291：不变性（freeze / seal）作用时的**自有键**集合 + 标志落点。
  * - obj：槽表键（internal 私有槽剔除——非自有属性）
  * - tuple：下标键（+ "length"）
@@ -215,6 +238,8 @@ function integrityOwnKeys(o: Abs): { target: Abs; keys: string[] } | undefined {
     };
   }
   if (s.k === "tuple") {
+    // rest 元组：尾段键（"n"..）不可枚举 ⇒ 键集不可判
+    if ((s as { rest?: Abs }).rest !== undefined) return undefined;
     const holes = (s as { holes?: number[] }).holes ?? [];
     const keys = (s as { elements: Abs[] }).elements
       .map((_, i) => String(i))
@@ -860,6 +885,15 @@ function inheritedProtoSlots(proto: Abs): Record<string, { value: Abs; inherited
             validateDescriptorObject(el, "Object.create");
             if (base !== undefined) base = applyPropertyDescriptor(base, String(i), el);
           });
+          // rest 元组：尾段元素同样逐一经 ToPropertyDescriptor（单代表元）；
+          // 落键 "n".. 未知 ⇒ 基对象开放
+          const propsRest = (props.shape as { rest?: Abs }).rest;
+          if (propsRest !== undefined) {
+            validateDescriptorObject(markDomainShared(propsRest), "Object.create");
+            if (base !== undefined && base.shape.k === "obj") {
+              base = abs({ ...base.shape, open: true }, base.term, base.pred, base.conf);
+            }
+          }
         } else if (props.term?.op === "lit" && typeof props.term.value === "string") {
           // Bug 23：字符串字面量 props——非空串装箱后 "0".."n-1" 全是单字符
           // string（非对象）→ ToPropertyDescriptor 定抛；空串零可枚举键，
@@ -980,6 +1014,10 @@ function inheritedProtoSlots(proto: Abs): Record<string, { value: Abs; inherited
         return abs({ k: "tuple", elements: keys }, undefined, undefined, "exact");
       }
       if (a0?.shape.k === "tuple") {
+        // rest 元组：尾段下标未知 ⇒ 字符串域（"0".. 前缀 + 任意数字串）
+        if ((a0.shape as { rest?: Abs }).rest !== undefined) {
+          return abs({ k: "arr", element: str("path") }, undefined, undefined, "partial");
+        }
         // 数组：索引键（hole 槽无键；defineProperty 记下的 enumerable:false
         // 下标同样剔除——Bug 86）
         const holes = (a0.shape as { holes?: number[] }).holes ?? [];
@@ -1059,6 +1097,18 @@ function inheritedProtoSlots(proto: Abs): Record<string, { value: Abs; inherited
         // Bug 57：[[Get]] 语义——访问器 getter 求值（直接读占位槽会折
         // undefined/unknown）
         const vals = enumKeys(slots, a0).map((k) => readProperty(a0, k));
+        // 索引签名 ⇒ 键集无界（判据见 objIndexValue）：不得折 exact / 字面量
+        // 元组；值域 = 已知槽值域 ∪ 签名值域（`Record<string, number>` ⇒
+        // number[]，此前折 exact []）。
+        const idxVal = objIndexValue(a0);
+        if (idxVal !== undefined) {
+          return abs(
+            { k: "arr", element: enumOpenValueDomain(vals, idxVal) },
+            undefined,
+            undefined,
+            "partial",
+          );
+        }
         // Bug 326：自有键集不完备 ⇒ 诚实 partial（此前 exact 空元组 =
         // 自信的确切错值，native values = [[1,2]]）。
         // BUG-365：但已声明槽的值域仍要投影——参数注解的封闭对象
@@ -1067,11 +1117,8 @@ function inheritedProtoSlots(proto: Abs): Record<string, { value: Abs; inherited
         // 不得整条退 unknown（那会让 dts 发 `unknown[]`、guard 恒真）。
         // 无已知槽时才真正无信息（unknown）。
         if (keySetIncomplete(a0)) {
-          if (vals.length === 0) {
-            return abs({ k: "arr", element: unknown }, undefined, undefined, "partial");
-          }
           return abs(
-            { k: "arr", element: vals.reduce((x, y) => joinAbs(x, y)) },
+            { k: "arr", element: enumOpenValueDomain(vals, undefined) },
             undefined,
             undefined,
             "partial",
@@ -1081,6 +1128,15 @@ function inheritedProtoSlots(proto: Abs): Record<string, { value: Abs; inherited
       }
       if (a0?.shape.k === "tuple") {
         const holes = (a0.shape as { holes?: number[] }).holes ?? [];
+        // rest 元组：尾段长度未知 ⇒ arr（元素域 = 前缀 ∪ 尾域）
+        if ((a0.shape as { rest?: Abs }).rest !== undefined) {
+          return abs(
+            { k: "arr", element: tupleWidenElement(a0.shape) },
+            undefined,
+            undefined,
+            a0.conf,
+          );
+        }
         // Bug 86：enumerable:false 下标键剔除（与 keys 同口径）
         return abs(
           {
@@ -1160,29 +1216,28 @@ function inheritedProtoSlots(proto: Abs): Record<string, { value: Abs; inherited
       if (a0?.shape.k === "obj") {
         const os = a0.shape as { slots: Record<string, { value: Abs }> };
         const slots = os.slots;
-        // Bug 57：[[Get]] 语义——访问器 getter 求值
-        const entries = enumKeys(slots, a0).map((k) =>
-          abs({ k: "tuple", elements: [strLit(k), readProperty(a0, k)] }, undefined, undefined, "exact"),
-        );
+        // Bug 57：[[Get]] 语义——访问器 getter 求值（每条目恰一次）
+        const keys = enumKeys(slots, a0);
+        const vals = keys.map((k) => readProperty(a0, k));
+        // 索引签名 ⇒ 键集无界（判据见 objIndexValue）：不得折 exact / 字面量
+        // 元组；值域 = 已知槽值域 ∪ 签名值域。
         // Bug 326：自有键集不完备 ⇒ 诚实 partial（此前 exact 空元组 =
         // 自信的确切错值，native entries = [["[object Object]",[1,2]]]）。
         // BUG-365：同 values——已声明槽的条目域仍要投影（`[string,
         // string | number][]`），不得把值域整条退 unknown。无已知槽时
-        // 保留 `[string, unknown]` 的诚实面。
-        if (keySetIncomplete(a0)) {
-          // 元素域 = 单个 [string, 槽值域 join] 元组——不得发成各槽元组的
-          // 联合：dts 的同构元组拓宽会把 `["a", number] | ["b", string]`
-          // 里的齐次臂折成 `string[]`（产物 `([string, number] | string[])[]`）。
-          // 键域恒 string（自有可枚举字符串键），值域 = 已知槽值域 join；
-          // 无已知槽时保留 unknown 的诚实面。
-          const vals = entries.map((e) => (e.shape.k === "tuple" ? e.shape.elements[1]! : unknown));
+        // 保留 unknown 的诚实面。
+        const idxVal = objIndexValue(a0);
+        if (idxVal !== undefined || keySetIncomplete(a0)) {
+          // 元素域 = 单个 [string, 槽值域 ∪ 签名值域] 元组——不得发成各槽
+          // 元组的联合：dts 的同构元组拓宽会把 `["a", number] | ["b",
+          // string]` 里的齐次臂折成 `string[]`（产物
+          // `([string, number] | string[])[]`）。
+          // 键域恒 string（自有可枚举字符串键）；无已知槽且无签名值时保留
+          // unknown 的诚实面。
           const element = abs(
             {
               k: "tuple",
-              elements: [
-                str("path"),
-                vals.length > 0 ? vals.reduce((x, y) => joinAbs(x, y)) : unknown,
-              ],
+              elements: [str("path"), enumOpenValueDomain(vals, idxVal)],
             },
             undefined,
             undefined,
@@ -1190,10 +1245,28 @@ function inheritedProtoSlots(proto: Abs): Record<string, { value: Abs; inherited
           );
           return abs({ k: "arr", element }, undefined, undefined, "partial");
         }
+        const entries = keys.map((k, i) =>
+          abs(
+            { k: "tuple", elements: [strLit(k), vals[i]!] },
+            undefined,
+            undefined,
+            "exact",
+          ),
+        );
         return abs({ k: "tuple", elements: entries }, undefined, undefined, "exact");
       }
       if (a0?.shape.k === "tuple") {
         const holes = (a0.shape as { holes?: number[] }).holes ?? [];
+        // rest 元组：尾段长度未知 ⇒ arr（元素 = [string, 前缀 ∪ 尾域]）
+        if ((a0.shape as { rest?: Abs }).rest !== undefined) {
+          const element = abs(
+            { k: "tuple", elements: [str("path"), tupleWidenElement(a0.shape)] },
+            undefined,
+            undefined,
+            "partial",
+          );
+          return abs({ k: "arr", element }, undefined, undefined, "partial");
+        }
         // Bug 86：enumerable:false 下标键剔除（与 keys 同口径）
         const entries = a0.shape.elements
           .map((el, i) => ({ el, i }))
@@ -1397,6 +1470,10 @@ function inheritedProtoSlots(proto: Abs): Record<string, { value: Abs; inherited
         if (trapR === "opaque") return unknown;
         if (trapR !== undefined) return trapR;
       }
+      // 运行期换过原型（`.__proto__ = …` / setPrototypeOf）→ 换成的原型
+      // （null → null 字面量）；否则 protoOfRecv 靶原型
+      const replAbs = replacedProtoValueOf(a0);
+      if (replAbs !== undefined) return replAbs;
       // 具体原型带 constructor 槽（.constructor.name 链可解）；不可判保持 unknown
       return protoOfRecv(a0);
     }
@@ -1464,7 +1541,8 @@ function inheritedProtoSlots(proto: Abs): Record<string, { value: Abs; inherited
       if (!protoChangeAllowed(t0, p0)) {
         throw new NudoThrow(errorTypeAbs("TypeError"));
       }
-      return setProtoAbs(t0, p0);
+      // brand 接收者的换原型记录（读取面据此切换继承面）走 $setProto 单一入口
+      return $setProto(t0, p0);
     }
     case "assign": {
       // 单一实现（descriptor.ts 的 performObjectAssign）：obj/tuple/brand
@@ -1790,7 +1868,8 @@ function inheritedProtoSlots(proto: Abs): Record<string, { value: Abs; inherited
           (key) => (os.slots[key] as { symbolKey?: boolean })?.symbolKey === true,
         );
       }
-      if (a0.shape.k === "tuple") {
+      // rest 元组：尾段键未知 ⇒ 键集不可判，落通用开放面
+      if (a0.shape.k === "tuple" && a0.shape.rest === undefined) {
         const holes = (a0.shape as { holes?: number[] }).holes ?? [];
         // Bug 221：空洞下标**不是**自有属性（OwnPropertyKeys 不含它）——
         // 不得凭空造一条 `{ value: undefined, … }` 描述符；与同引擎的
@@ -2140,6 +2219,9 @@ function inheritedProtoSlots(proto: Abs): Record<string, { value: Abs; inherited
             "exact",
           );
         }
+      } else if (a0.shape.k === "tuple" && a0.shape.rest !== undefined) {
+        // rest 元组：尾段下标未知 ⇒ 字符串域
+        return abs({ k: "arr", element: str("path") }, undefined, undefined, "partial");
       } else if (a0.shape.k === "tuple") {
         const holes = (a0.shape as { holes?: number[] }).holes ?? [];
         const names = a0.shape.elements
@@ -2411,12 +2493,14 @@ function inheritedProtoSlots(proto: Abs): Record<string, { value: Abs; inherited
       }
       if (a0.shape.k === "tuple" && key !== undefined) {
         const holes = (a0.shape as { holes?: number[] }).holes ?? [];
+        const rest = a0.shape.rest;
         // Bug 291：冻结/密封后的键级标志（flags 表记在 tuple 自身）
         const tFlags = getPropFlags(a0)?.get(key);
         if (key === "length") {
-          // 数组 length：writable:true、不可枚举、不可配置（node 实测）
+          // 数组 length：writable:true、不可枚举、不可配置（node 实测）；
+          // rest 元组长度 = 前缀 + 未知尾段条数
           return mkDesc(
-            numLit(a0.shape.elements.length),
+            rest !== undefined ? numPrim("partial") : numLit(a0.shape.elements.length),
             tFlags?.writable !== false,
             false,
             false,
@@ -2435,6 +2519,8 @@ function inheritedProtoSlots(proto: Abs): Record<string, { value: Abs; inherited
               tFlags?.configurable !== false,
             );
           }
+          // rest 元组：下标 ≥ 前缀长度的键可能在场（尾段长度未知）
+          if (rest !== undefined && idx >= a0.shape.elements.length) return maybeDesc();
           return undefAbs();
         }
         return maybeDesc();

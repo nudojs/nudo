@@ -11,6 +11,7 @@ export { asyncIterabilityKind, iterabilityKind } from "./iterability.ts";
 export { guardIterable } from "./iterable-guard.ts";
 export {
   builtinExactIterableElems,
+  collectionTableInexact,
   iterableElementDomain,
   iterableExactElements,
   iterableExpandElements,

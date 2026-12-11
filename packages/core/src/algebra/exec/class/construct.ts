@@ -557,7 +557,7 @@ export function applyInstanceFields(spec: EvalClassSpec, thisVal: Abs): Abs {
  */
 function arraySubclassInner(built: Abs): Abs {
   const slots: Record<string, Slot> = {};
-  if (built.shape.k === "tuple") {
+  if (built.shape.k === "tuple" && built.shape.rest === undefined) {
     const holes = built.shape.holes;
     built.shape.elements.forEach((el, i) => {
       // 空洞（`new Array(3)`）原生不是自有属性 ⇒ 不建下标槽
@@ -565,6 +565,18 @@ function arraySubclassInner(built: Abs): Abs {
       slots[String(i)] = { value: el };
     });
     slots.length = { value: numLit(built.shape.elements.length) };
+  } else if (built.shape.k === "tuple" && built.shape.rest !== undefined) {
+    // rest 元组：尾段长度未知 ⇒ 长度不可判（保守 number 域），下标值域 =
+    // 尾域（前缀槽仍精确）
+    const holes = built.shape.holes;
+    built.shape.elements.forEach((el, i) => {
+      if (holes?.includes(i)) return;
+      slots[String(i)] = { value: el };
+    });
+    slots.length = { value: numPrim("partial") };
+    const inner = objOf(slots, { index: { key: unknown, value: built.shape.rest } });
+    markArrayView(inner);
+    return inner;
   } else if (built.shape.k === "arr") {
     // 抽象长度（`Array(len)` 的 len 非常量）：长度不可判（保守 number 域），
     // 下标值域 = 元素域（视图的索引读面）。

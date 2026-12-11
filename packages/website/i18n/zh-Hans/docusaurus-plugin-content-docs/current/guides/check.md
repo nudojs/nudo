@@ -83,6 +83,7 @@ onboarding
 - **`unknown` 表示推导失败**（引擎债）—— 绝不是无约束入口参数的默认值。
 - 存在 throws 时必须上屏。
 - `[ERROR L# name]` —— `L#` 是违规调用/声明的**行号**，不是契约层（L1/L2 才是层；`L#` 是位置）。
+- 签名文本是 **Abs 记法，不是 TypeScript 语法**：`promise<T>` 是 Promise 效应（`T` 是 await 后的值），`{ getTime: () => number }` 列对象成员，精确数值保留 JS 写法（`NaN` / `Infinity` / `-0`）。TypeScript 声明看 `nudo export --format dts`。
 
 ## 检查什么 {#what-it-checks}
 
@@ -105,6 +106,7 @@ onboarding
 | `nudo:contract-domain-exceeds` | L1 | error | 经 `--from` 注入的调用记录 ⊄ 手写契约域 |
 | `nudo:contract-drift` | L1 | warning | 固化 `@generated` 段 ≠ 今日重算契约（`nudo health` 亦上浮；不挡 exit） |
 | `nudo:contract-entry-only` | L1 | info | 导出无契约根且无调用点域（仅合成 `entry@`）—— 覆盖缺口，不是门禁失败 |
+| `nudo:contract-setter-only` | L1 | warning | 侧车契约指向只有 setter 的类访问器 —— setter 不是入口（getter 才是），该契约不会被执法；不挡 exit |
 | `nudo:dual-entry` | L1 | info | browser/node 双入口：调用点记录不跨文件 —— 分析只观察一个入口变体 |
 | `nudo:contract-emit-denied` | L1 | warning | `contract --emit` 目标在 `package.json#nudo.contract.emit` 允许列表之外 —— 跳过写入 |
 | `nudo:contract-multi-declarator` | L1 | warning | `@generated` 段被手工合并成多声明导出 —— 原样保留 |
@@ -118,6 +120,7 @@ onboarding
 | `nudo:opaque-result` | 引擎 | info | 求值返回 opaque / 无信息 Abs |
 | `nudo:recursion-truncated` | 引擎 | info | 递归求值被截断 —— `reason: cycle`（同抽象实参在栈上；预算解不开）或 `depth`/`calls`（预算用尽） |
 | `nudo:loop-truncated` | 引擎 | info | 循环退出条件越过迭代预算仍具体真；循环状态拓宽（不是调用预算） |
+| `nudo:type-expansion-truncated` | 引擎 | info | 类型注解触及类型展开上限（递归类型展开到层数上限，或展开预算用尽）；越过上限的声明域放宽为 `any`（不是调用预算） |
 | `nudo:fork-truncated` | 引擎 | info | 分支展开（`$fork`）预算用尽；结果拓宽 |
 | `nudo:host-effect-blocked` | 引擎 | info | 宿主副作用函数（`fetch` / 定时器等）分析期不真实执行 —— 结果拓宽为 `unknown#opaque`。用 `@nudo:mock` / `@nudo:env` 打桩 |
 | `nudo:internal` | 引擎 | error | 该文件的检查闸门**没能跑完**（引擎内部回落 —— 例如模块求值失败）⇒ 该文件的导出**无法被验证** ⇒ **fail-closed**：`nudo check` 以非零码退出、`nudo health` 报 `Result: FAIL`。与 `nudo:unsupported:*`（能力边界）、`nudo:opaque-result`（推断精度）都不是一回事 |

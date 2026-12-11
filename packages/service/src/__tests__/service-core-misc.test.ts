@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { emitDerivedFromRoot } from "../emit/contract-derivation-emit.ts";
 import { emitContract } from "../emit/contract-emitter.ts";
-import { resetAbsCallBudget, resetEvalForkBudget, listTopFunctions } from "@nudojs/core/internal";
+import { resetAbsCallBudget, resetEvalForkBudget, unnamedEntryTexts } from "@nudojs/core/internal";
 import { analyzeFileWithEvalFailures } from "../analyzer-orchestrate.ts";
 import { tmpProject, withTmpProject, writeTmpFile } from "./tmp-project.ts";
 import { collectTopLevelFunctions } from "../analyzer-ast.ts";
@@ -1190,9 +1190,9 @@ describe("export const/let/var f = fn 进普查", () => {
  * 回归钉 —— service 面**顶层函数普查**
  * （`collectTopLevelFunctions`）的导出形态覆盖 + 入口求值的**导出槽**解析。
  *
- * 三条同源：service 面的普查比 core 面（`listTopFunctions`）窄 ⇒
- * `nudo check` 看得见的函数，`nudo test` / `export` / `contract` / `health`
- * 看不见（或看不见返回值）——两个面互相矛盾。
+ * 三条同源：当时 service 面的普查比 core 面窄 ⇒ `nudo check` 看得见的函数，
+ * `nudo test` / `export` / `contract` / `health` 看不见（或看不见返回值）——
+ * 两个面互相矛盾。两面现读同一份语义索引入口表。
  *
  * 469：`export const f = fn` —— ExportNamedDeclaration 分支只收
  * FunctionDeclaration，不收 VariableDeclaration 的声明符 ⇒ 普查 0 项。
@@ -1305,7 +1305,7 @@ describe("具名 default 导出按 default 槽回退求值", () => {
 });
 
 describe("module.exports = { f: fn } 的成员函数进普查", () => {
-  it("对象字面量的成员函数逐个收（key 名 = 导出槽名）；对象方法简写（ObjectMethod）进普查；导出槽名优先于命名函数表达式的自有 id（Bug 997，与 core listTopFunctions 同口径）；getter / setter 不是可调用入口，不进普查；非函数成员不进普查；分析面看得见该函数", () => {
+  it("对象字面量的成员函数逐个收（key 名 = 导出槽名）；对象方法简写（ObjectMethod）进普查；导出槽名优先于命名函数表达式的自有 id（Bug 997，与 check 入口面同一份入口表）；getter / setter 不是可调用入口，不进普查；非函数成员不进普查；分析面看得见该函数", () => {
   {
   resetAllAnalysisCaches();
 
@@ -1357,49 +1357,82 @@ describe("module.exports = { f: fn } 的成员函数进普查", () => {
   }
 });
 
+describe("动态键成员是显式的无名导出成员（nudo:unnamed-entry）", () => {
+  it("导出可达对象上键不能静态定名的可调用成员：不进普查，分析面上屏一条 info（range = 键节点，文案与 check 面同源 unnamedEntryTexts）；字面量键 / const 计算键成员是入口，不报；非函数成员 / 未导出对象不报", () => {
+  {
+  resetAllAnalysisCaches();
+
+
+    const source = `const k = process.env.X;\nmodule.exports = { [k]: function (n) { return n + 1; }, fixed() { return 1; } };`;
+    const result = analyzeFile_____analyzer_ts("/test/unnamed-entry.js", source)!;
+    expect(result.functions.map((f) => f.name)).toEqual(["fixed"]);
+    const issues = result.diagnostics.filter((d) => d.code === "nudo:unnamed-entry");
+    expect(issues).toHaveLength(1);
+    expect(issues[0]!.severity).toBe("info");
+    expect(issues[0]!.message).toBe(unnamedEntryTexts("default").message);
+    expect(issues[0]!.suggestions).toEqual([unnamedEntryTexts("default").suggestion]);
+    expect(issues[0]!.range.start).toEqual({ line: 2, column: source.indexOf("[k]") - source.indexOf("\n") });
+  }
+  for (const source of [
+    'module.exports = { a: function (n) { return n + 1; } };',
+    'const k = "a";\nmodule.exports = { [k]: function (n) { return n + 1; } };',
+    'const k = process.env.X;\nmodule.exports = { [k]: 42, m() { return 1; } };',
+    'const k = process.env.X;\nconst hidden = { [k]: function () {} };',
+  ]) {
+  resetAllAnalysisCaches();
+
+
+    expect(
+      analyzeFile_____analyzer_ts("/test/unnamed-entry-ctl.js", source)!.diagnostics
+        .map((d) => d.code),
+    ).not.toContain("nudo:unnamed-entry");
+  }
+  });
+});
+
 
 
 
 
 });
 
-describe("普查口径与 core listTopFunctions 对齐（check 面不与 service 面打架）", () => {
-  const fixtures: Record<string, string> = {
-    "fn 声明": "function f() { return 1; }",
-    "const 箭头": "const f = () => 1;",
-    "具名导出": "export function f() { return 1; }",
-    "导出 const 箭头": "export const f = () => 1;",
-    "导出 const 函数表达式": "export const f = function () { return 1; };",
-    "导出 let": "export let f = () => 1;",
-    "导出 var": "export var f = () => 1;",
-    "导出多声明符": "export const a = () => 1, b = () => 2;",
-    "具名 default": "export default function f() { return 1; }",
-    "匿名 default": "export default function () { return 1; }",
-    "default 箭头": "export default () => 1;",
-    "CJS exports.f": "exports.f = function () { return 1; };",
-    "CJS module.exports.f": "module.exports.f = function () { return 1; };",
-    "CJS 对象字面量": "module.exports = { f: function () { return 1; } };",
-    "CJS 对象字面量（具名函数表达式）": "module.exports = { f: function named() { return 1; } };",
-    "CJS 对象字面量（箭头）": "module.exports = { f: () => 1 };",
-    "CJS 对象方法": "module.exports = { f() { return 1; } };",
-    "导出 class": "export class C { m() { return 1; } }",
-    "default class": "export default class C { m() { return 1; } }",
+describe("service 入口面按导出形态登记（与 check 入口面同一份入口表）", () => {
+  /** 标签 → [源码, 期望入口名] */
+  const fixtures: Record<string, [source: string, expected: string[]]> = {
+    "fn 声明": ["function f() { return 1; }", ["f"]],
+    "const 箭头": ["const f = () => 1;", ["f"]],
+    "具名导出": ["export function f() { return 1; }", ["f"]],
+    "导出 const 箭头": ["export const f = () => 1;", ["f"]],
+    "导出 const 函数表达式": ["export const f = function () { return 1; };", ["f"]],
+    "导出 let": ["export let f = () => 1;", ["f"]],
+    "导出 var": ["export var f = () => 1;", ["f"]],
+    "导出多声明符": ["export const a = () => 1, b = () => 2;", ["a", "b"]],
+    "具名 default": ["export default function f() { return 1; }", ["f"]],
+    "匿名 default": ["export default function () { return 1; }", ["default"]],
+    "default 箭头": ["export default () => 1;", ["default"]],
+    "CJS exports.f": ["exports.f = function () { return 1; };", ["f"]],
+    "CJS module.exports.f": ["module.exports.f = function () { return 1; };", ["f"]],
+    "CJS 对象字面量": ["module.exports = { f: function () { return 1; } };", ["f"]],
+    "CJS 对象字面量（具名函数表达式）": ["module.exports = { f: function named() { return 1; } };", ["f"]],
+    "CJS 对象字面量（箭头）": ["module.exports = { f: () => 1 };", ["f"]],
+    "CJS 对象方法": ["module.exports = { f() { return 1; } };", ["f"]],
+    "导出 class": ["export class C { m() { return 1; } }", ["C.m"]],
+    "default class": ["export default class C { m() { return 1; } }", ["C.m"]],
   };
 
-  for (const [label, source] of Object.entries(fixtures)) {
-    it(`${label}：两面普查名一致`, () => {
-      expect(censusNames(source).sort()).toEqual([...listTopFunctions(source)].sort());
+  for (const [label, [source, expected]] of Object.entries(fixtures)) {
+    it(`${label}：入口名符合期望`, () => {
+      expect(censusNames(source).sort()).toEqual(expected);
     });
   }
 
-  it("getter 形态：两面都不收（Bug 996 已收口）；匿名 module.exports = fn：两面都按 default 登记（Bug 6 后 core 侧不再漏）", () => {
+  it("getter 形态不收（Bug 996 已收口）；匿名 module.exports = fn 按 default 登记（Bug 6 后不再漏）", () => {
   {
   resetAllAnalysisCaches();
 
 
-    // core scan-top-functions.ts 的 ObjectMethod 分支已按 kind 过滤
-    // （getter/setter 不是可调用入口）⇒ 两面口径一致（无差异）。
-    expect(listTopFunctions("module.exports = { get g() { return 1; } };")).toEqual([]);
+    // 语义索引入口表的 ObjectMethod 分支按 kind 过滤
+    // （getter/setter 不是可调用入口）。
     expect(censusNames("module.exports = { get g() { return 1; } };")).toEqual([]);
   }
   {
@@ -1407,9 +1440,8 @@ describe("普查口径与 core listTopFunctions 对齐（check 面不与 service
 
 
     // CJS 默认导出形态（`module.exports = fn`）此前不在 L2 入口表 ⇒
-    // 假绿。修复后 core 普查面与 service 面同口径登记 `default`。
+    // 假绿。修复后登记 `default`。
     expect(censusNames("module.exports = function () { return 1; };")).toEqual(["default"]);
-    expect(listTopFunctions("module.exports = function () { return 1; };")).toEqual(["default"]);
   }
 });
 

@@ -22,7 +22,7 @@ import type { Abs, Shape } from "../../abs.ts";
 import { abs, bool, boolLit, isNumPrim, numLit, strLit, isAbsLike, withProvenance, provenanceOf, type Provenance } from "../../abs.ts";
 import { lit, termEquals } from "../../term.ts";
 import { pTrue, and, ne, implies, REL_COMPLEMENT_OPS, type Pred, type PrimName } from "../../pred.ts";
-import { migrateNullProto, type ObjShape } from "../../objects.ts";
+import { migrateNullProto, markKeySetOpenAbs, type ObjShape } from "../../objects.ts";
 import { refineAbsForRelTrue, isNonNaN } from "../../arithmetic.ts";
 import { OBJECT_PROTO_METHOD_NAMES, migrateInvariants } from "../../builtins.ts";
 import { accessorTable, migrateAccessors } from "../../accessors.ts";
@@ -137,6 +137,26 @@ export function $removeUndefined(a: Abs): Abs {
 }
 
 /**
+ * 真值守卫臂剪影：`if (x)` / 三元的真值臂、`x || y` / `x ||= y` 的保留臂里 x
+ * 必为真值 ⇒ 剥离确定 falsy 的成员（`false` / `0` / `""` / `NaN` / `0n` /
+ * null / undefined）。`$removeNullish` 是它的健全子集（只剥 nullish）：此前
+ * `x ? x.toUpperCase() : ""` 在 `x: string | 0 | undefined` 上记假 TypeError
+ * （number 接收者）。整体确定 falsy ⇒ 原样返回（臂不可达的保守近似，与
+ * `$removeNullish` 同口径）；混合域（`number` / `string` / `boolean`）的 falsy
+ * 部分表达不了 ⇒ 整域保留（sound 上界；布尔域也不收成 `true`——join 不做
+ * 子吸收，会打出 `true | boolean | undefined` 这种冗余联合）。
+ */
+export function $removeFalsy(a: Abs): Abs {
+  if (!isAbsLike(a)) return a;
+  if (isFalsyLitAbs(a)) return a;
+  if (definitelyTruthyShape(a.shape)) return a;
+  if (a.shape.k === "sum") {
+    return filterSumMembers(a, (m) => (isFalsyLitAbs(m) ? null : m));
+  }
+  return a;
+}
+
+/**
  * 成员真值守卫臂剪影（issue #118 / #129）：`if (o.p)` 真值臂 / `if (!o.p)`
  * 假值臂 / `o?.p` 真值守卫里，槽 p 的值必为真值 ⇒ 非 nullish 且槽必在场——
  * 重建 obj slots：槽值过与 $removeNullish 同款成员剥离，并摘除 optional
@@ -156,10 +176,47 @@ export function $removeUndefined(a: Abs): Abs {
  * $narrowMemberEq 同口径）。
  */
 export function $removeMemberNullish(a: Abs, key: string): Abs {
+  return removeMemberTruthy(a, key, {
+    definitelyEmpty: definitelyNullishAbs,
+    narrowValue: (value) => {
+      if (!definitelyNotNullishShape(value.shape) && value.shape.k === "sum") {
+        const members = (value.shape as { members: Abs[] }).members;
+        const kept = members.filter((x) => !isNullishLitAbs(x));
+        if (kept.length > 0 && kept.length < members.length) {
+          return kept.length === 1 ? kept[0]! : { ...value, shape: { k: "sum" as const, members: kept } };
+        }
+      }
+      return value;
+    },
+  });
+}
+
+/**
+ * 成员真值守卫臂剪影的**真值**版：`$removeFalsy` 的槽内对应物。`if (o.p)` /
+ * `o.p ||= x` / `o.p || x` 的真值臂里槽 p 的值必为真值 ⇒ 剥确定 falsy 的槽值
+ * 成员（`false` / `0` / `""` / `NaN` / nullish…）、摘 optional（真值 ⇒ 在场）。
+ * 缺席 / getter / 不可判的保留规则与 `$removeMemberNullish` 同一份
+ * （`memberSlotTruthyRefine`）；槽值整体确定 falsy 的成员在真值守卫下不可达
+ * ⇒ 剪除。保守臂（假值 = 左值 falsy）没有对应的「只留 falsy」算子：保留整个
+ * 左值域是 sound 上界。
+ */
+export function $removeMemberFalsy(a: Abs, key: string): Abs {
+  return removeMemberTruthy(a, key, { definitelyEmpty: definitelyFalsyAbs, narrowValue: $removeFalsy });
+}
+
+/** 槽值真值守卫的剪除口径：`$removeMemberNullish`（非 nullish）与 `$removeMemberFalsy`（非 falsy）共用一份容器分发。 */
+type MemberTruthyStrategy = {
+  /** 槽值整体确定为假（该键无 getter 时真值守卫下必 falsy） */
+  definitelyEmpty: (value: Abs) => boolean;
+  /** 槽值的真值精化；返回原引用 = 无变化 */
+  narrowValue: (value: Abs) => Abs;
+};
+
+function removeMemberTruthy(a: Abs, key: string, st: MemberTruthyStrategy): Abs {
   if (!isAbsLike(a)) return a;
   if (a.shape.k === "sum") {
     return filterSumMembers(a, (m) => {
-      const r = memberSlotTruthyRefine(m, key);
+      const r = memberSlotTruthyRefine(m, key, st);
       if (r.kind === "prune") return null;
       if (r.kind === "keep") return m;
       const sh = m.shape as ObjShape;
@@ -175,8 +232,8 @@ export function $removeMemberNullish(a: Abs, key: string): Abs {
   if (a.shape.k !== "obj") return a;
   const slots = (a.shape as ObjShape).slots;
   if (!Object.prototype.hasOwnProperty.call(slots, key)) return a;
-  const r = memberSlotTruthyRefine(a, key);
-  // 纯 nullish 槽在单 obj 上无「臂不可达」可表 → 保守原样（与 #118 口径一致）
+  const r = memberSlotTruthyRefine(a, key, st);
+  // 槽值整体为假的槽在单 obj 上无「臂不可达」可表 → 保守原样（与 #118 口径一致）
   if (r.kind !== "refine") return a;
   const next: Abs = { ...a, shape: { ...a.shape, slots: { ...slots, [key]: r.slot } } };
   migrateAccessors(a, next);
@@ -193,6 +250,44 @@ function definitelyNullishAbs(a: Abs): boolean {
     return members.length > 0 && members.every((m) => isNullishLitAbs(m));
   }
   return false;
+}
+
+/** 字面量成员确定 falsy：`false` / `0` / `-0` / `NaN` / `""` / `0n` / null / undefined。 */
+function isFalsyLitAbs(a: Abs): boolean {
+  const t = a.term;
+  if (!t || t.op !== "lit") return false;
+  const v = t.value as unknown;
+  if (typeof v === "bigint") return v === 0n;
+  return v === null || v === undefined || v === false || v === 0 || v === "" || (typeof v === "number" && Number.isNaN(v));
+}
+
+/** 槽值整体确定 falsy（falsy lit / 全 falsy-lit 成员的 sum） */
+function definitelyFalsyAbs(a: Abs): boolean {
+  if (isFalsyLitAbs(a)) return true;
+  if (a.shape.k === "sum") {
+    const members = (a.shape as { members: Abs[] }).members;
+    return members.length > 0 && members.every((m) => isFalsyLitAbs(m));
+  }
+  return false;
+}
+
+/** shape 在 JS 上一定 truthy（对象 / 函数 / symbol；sum 要求全成员）。 */
+function definitelyTruthyShape(s: Shape): boolean {
+  switch (s.k) {
+    case "obj":
+    case "arr":
+    case "tuple":
+    case "fn":
+    case "brand":
+    case "eff":
+      return true;
+    case "prim":
+      return s.type === "symbol";
+    case "sum":
+      return s.members.every((m) => definitelyTruthyShape(m.shape));
+    default:
+      return false;
+  }
 }
 
 /** 单成员 key 槽真值守卫分类（issue #129）：
@@ -212,7 +307,7 @@ type MemberSlotRefine =
   | { kind: "keep" }
   | { kind: "refine"; slot: { value: Abs; readonly?: boolean } };
 
-function memberSlotTruthyRefine(m: Abs, key: string): MemberSlotRefine {
+function memberSlotTruthyRefine(m: Abs, key: string, st: MemberTruthyStrategy): MemberSlotRefine {
   if (m.shape.k !== "obj") return { kind: "keep" };
   const slots = (m.shape as ObjShape).slots;
   if (!Object.prototype.hasOwnProperty.call(slots, key)) {
@@ -231,15 +326,8 @@ function memberSlotTruthyRefine(m: Abs, key: string): MemberSlotRefine {
   // undefined（与占位口径一致）→ 照常按槽值分类
   if (accessorTable.get(m)?.get(key)?.get) return { kind: "keep" };
   const slot = slots[key]!;
-  if (definitelyNullishAbs(slot.value)) return { kind: "prune" };
-  let value = slot.value;
-  if (!definitelyNotNullishShape(value.shape) && value.shape.k === "sum") {
-    const members = (value.shape as { members: Abs[] }).members;
-    const kept = members.filter((x) => !isNullishLitAbs(x));
-    if (kept.length > 0 && kept.length < members.length) {
-      value = kept.length === 1 ? kept[0]! : { ...value, shape: { k: "sum" as const, members: kept } };
-    }
-  }
+  if (st.definitelyEmpty(slot.value)) return { kind: "prune" };
+  const value = st.narrowValue(slot.value);
   if (value === slot.value && !slot.optional) return { kind: "keep" };
   const next: { value: Abs; optional?: boolean; readonly?: boolean } = { ...slot, value };
   delete next.optional;
@@ -498,26 +586,28 @@ export function $narrowTypeOf(a: Abs, typeOf: string, keep: boolean, memberKey?:
   if (a.shape.k !== "sum") {
     // 单形态：判定的 typeof 与守卫一致（或补集臂判不一致但值本就单一）
     // 无可剪；不一致属臂不可达，原样返回（保守）。
-    // issue #105 / BUG-275：any / unknown 在事实臂（keep=true）可健全窄化为
-    // 对应 prim——typeof v === "string" 的真臂里 v 必是 string，exec/test
-    // 等 ToString 强转面不再记假 may-throw。补集臂（keep=false）不可表示
-    // （"非 string" 覆盖其余全域），保留原值；object/function/undefined 无
-    // 单一 Abs 可表（null/数组/函数各有形态），同样保留。
+    // issue #105 / BUG-275 / BUG-433：any / unknown 在事实臂（keep=true）可
+    // 健全窄化为该 typeof 名的可表示形态——typeof v === "string" 的真臂里 v
+    // 必是 string，exec/test 等 ToString 强转面不再记假 may-throw；
+    // `typeof o === "object"` 的真臂是「对象 | null」（`typeof null ===
+    // "object"`），`"function"` 的真臂是可调用形态 ⇒ `in` / 成员读 /
+    // Object.keys 不再按裸 any 记 may-throw。补集臂（keep=false）不可表示
+    // （"非 string" 覆盖其余全域），保留原值；undefined 无可表形态，同样保留。
     if (keep && (a.shape.k === "any" || a.shape.k === "unknown")) {
-      const p = primShapeOfTypeOf(typeOf);
-      if (p) return abs(p, a.term, a.pred, a.conf);
+      const narrowed = tokenNarrowOfTypeOf(a, typeOf);
+      if (narrowed) return narrowed;
     }
     return a;
   }
   return filterSumMembers(a, (m) => {
     const t = typeofOfMember(m);
     if (t === undefined) {
-      // BUG-275：sum 内 unknown 令牌在事实臂窄化为对应 prim（事实成立的
-      // 路径上它必是该 prim）。any 成员按既有口径两侧保留（issue #105 的
-      // 「不可判成员两侧都保留」契约不变）。
+      // BUG-275：sum 内 unknown 令牌在事实臂窄化为该 typeof 名的可表示形态
+      // （事实成立的路径上它必是该形态）。any 成员按既有口径两侧保留
+      // （issue #105 的「不可判成员两侧都保留」契约不变）。
       if (keep && m.shape.k === "unknown") {
-        const p = primShapeOfTypeOf(typeOf);
-        if (p) return abs(p, m.term, m.pred, m.conf);
+        const narrowed = tokenNarrowOfTypeOf(m, typeOf);
+        if (narrowed) return narrowed;
       }
       return m;
     }
@@ -535,10 +625,25 @@ export function $narrowTypeOf(a: Abs, typeOf: string, keep: boolean, memberKey?:
  * 只精化 number prim：any 的真臂还含 bigint（`10n >= 0` 为真）与
  * ToPrimitive 对象面，refineAbsForRelTrue 的 number|string 并集会
  * 凭空排除 bigint → 假证明；any/unknown 保持原样（宁缺毋假）。
+ *
+ * `k` 可为 **Abs**（项界，`i < xs.length`）：此时只挂 `op(a.term, k.term)`
+ * 关系 pred，不做数值域折叠——长度项界本身是抽象的，由同源 `.length`
+ * 消费方（arr 下标读的 `lenTermOf`）解释。
  */
-export function $refineRel(a: Abs, op: "gt" | "ge" | "lt" | "le", k: number): Abs {
+export function $refineRel(a: Abs, op: "gt" | "ge" | "lt" | "le", k: number | Abs): Abs {
   if (!isAbsLike(a)) return a;
   if (a.term?.op === "lit" || !isNumPrim(a) || !a.term) return a;
+  if (typeof k !== "number") {
+    // 项界事实（`i < xs.length` 的合取项）：比较对侧是**项**（长度项）而
+    // 非字面量 ⇒ 只挂项间关系 pred（事实臂），不做数值域折叠——长度界
+    // 本身可能抽象（仅 `.length` 同源 term 的消费方能对上，如 arr 下标
+    // 读）。非 number prim / 缺项一律原样（宁缺毋假）。
+    const bt = isAbsLike(k) ? k.term : undefined;
+    if (!bt) return a;
+    const rel = { op, a: a.term, b: bt } as Pred;
+    const pred = a.pred && a.pred.op !== "true" ? and(a.pred, rel) : rel;
+    return { ...a, pred };
+  }
   return refineAbsForRelTrue(a, op, k);
 }
 
@@ -617,8 +722,14 @@ function memberEqClass(m: Abs, key: string, litAbs: Abs, value: string | number 
     if (!leqAbs(shapeOnly(litAbs.shape), shapeOnly(slotValue.shape)).ok) return "never";
     const t = slotValue.term;
     const p = slotValue.pred;
-    if (!t || !p || p.op === "true") return "may";
     const litTerm = lit(value);
+    // BUG-419：字面量槽（`kind: "a"` 声明 / `as const` 对象 / 本地字面量联合）
+    // 的判别事实由 **term** 直接给出，pred 恒为 true ⇒ 只读 pred 会把确定槽
+    // 判成 "may"，判别等值守卫退化成空操作（非命中成员的属性读污染 unknown
+    // / 记假 may-throw）。term 是字面量时按值分类：相等 ⇒ only（补集臂可剪），
+    // 不等 ⇒ never（事实臂可剪）；NaN 与自身不等 ⇒ never（`x.k === NaN` 恒假）。
+    if (t?.op === "lit") return litRefutesEq(t.value, value) ? "never" : "only";
+    if (!t || !p || p.op === "true") return "may";
     if (implies(p, { op: "eq", a: t, b: litTerm })) return "only";
     if (implies(p, { op: "ne", a: t, b: litTerm })) return "never";
     // implies 的字符串/布尔 diseq 盲区：eq(t, litV) 合取事实逐字面量排除
@@ -716,6 +827,43 @@ function primShapeOfTypeOf(typeOf: string): { k: "prim"; type: PrimName } | unde
     default:
       return undefined;
   }
+}
+
+/**
+ * any / unknown 令牌在 `typeof v === T` **事实臂**的窄化目标（issue #105 /
+ * BUG-275 / BUG-433）。undefined = 该 typeof 名没有可健全表示的形态（补集臂
+ * 与未列举名保留原值）。
+ *
+ * - prim 名 → 对应 prim shape（term / pred / conf 原样保留）；
+ * - `"object"` → **「对象 | null」**：`typeof null === "object"`，事实臂必须
+ *   保留 null（`"x" in null` 原生抛 ⇒ 单用 `typeof o === "object"` 时该记的
+ *   真抛不漏）；随后 `o !== null` / `o &&` 剥掉 null 臂，`in` / 成员读 /
+ *   `Object.keys` 就不再按裸 any 记 may-throw（BUG-433 的门禁假红）。
+ * - `"function"` → 可调用形态：元数未知 ⇒ 单一 rest 位（必选元数 0），无
+ *   `ctor` facet（可构造性未知）；`o.name` / `o.call` 等成员读不再记抛。
+ * - `"undefined"` / `"symbol"`… 无单一可表形态 ⇒ undefined（原样保留）。
+ */
+function tokenNarrowOfTypeOf(a: Abs, typeOf: string): Abs | undefined {
+  const prim = primShapeOfTypeOf(typeOf);
+  if (prim) return abs(prim, a.term, a.pred, a.conf);
+  if (typeOf === "object") {
+    // 开放对象成员必须带「自有键集不完备」标记（与 `o: object` 声明域同款）：
+    // `typeof o === "object"` 不给任何键集事实，`Object.keys` / values /
+    // entries / for-in 家族据此折 partial，不得折 exact 空元组（自信错值）。
+    const obj = markKeySetOpenAbs(
+      abs({ k: "obj", slots: {}, open: true }, undefined, undefined, a.conf),
+    );
+    return abs(
+      { k: "sum", members: [obj, abs({ k: "unknown" }, lit(null), undefined, "exact")] },
+      a.term,
+      a.pred,
+      a.conf,
+    );
+  }
+  if (typeOf === "function") {
+    return abs({ k: "fn", params: ["...args"] }, a.term, a.pred, a.conf);
+  }
+  return undefined;
 }
 
 /** `??` / `??=` 测试：确定非 nullish → false；lit nullish → true；否则抽象 boolean */

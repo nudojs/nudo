@@ -42,7 +42,9 @@ export type Shape =
       /** 槽形与 objects.ts Slot 同构（含 Bug 84 internal 私有槽标记 /
        *  Bug 73 symbolKey 计算符号键标记 / Bug 66 inherited 原型链解析槽） */
       slots: Record<string, { value: Abs; optional?: boolean; readonly?: boolean; internal?: boolean; symbolKey?: boolean; inherited?: boolean }>;
-      index?: { key: Abs; value: Abs };
+      /** `fromWrite`：索引域来自计算键**写**累积（非声明索引签名）⇒ 只有被写过的键
+       *  保证存在，任意键读要并 undefined（见 `$idxSet` / 读面 / objects.ts ObjShape）。 */
+      index?: { key: Abs; value: Abs; fromWrite?: boolean };
       open?: boolean;
       /**
        * 「数组视图」facet：引擎按 obj 形状建模（自有下标槽 "0".."n-1" +
@@ -106,7 +108,28 @@ export type Shape =
        */
       overloads?: FnOverload[];
     }
-  | { k: "brand"; name: string; shape: Abs; ctor?: true; tv?: number }
+  | {
+      k: "brand";
+      name: string;
+      shape: Abs;
+      ctor?: true;
+      tv?: number;
+      /**
+       * 声明面 brand 的**身份**（只有收割出口的物化态带）：`qid` = 包 + 命名空间链 +
+       * 声明名，`args` = 结构化类型实参。带 `qid` 时 `absKey` 只按 `qid` + `args`
+       * 取键、**不展开成员面**——成员面是共享 DAG，按路径展开的键长 = 引用路径数
+       * （递归簇上指数级）。
+       *
+       * 不变量：①只有原型带。递归守卫的 open 态与一切**派生** brand 不带：
+       * 不可变重建的副本显式构造 `{ k: "brand", name, shape }` 即自动摘除；
+       * 实例面的**原地写**（`$set`）调用 `clearBrandIdentity` 摘除——否则
+       * 「写了 / 没写」的两份副本同键，fork 的 join 会把臂间差异并掉。
+       * ②`name` 不动：它是展示名、名义 leq 的比较键、内建 / 类值的匹配键。
+       * ③`args` 是 Abs 字段：α 替换必须替换它，否则不同实参的实例同键。
+       */
+      qid?: string;
+      args?: Abs[];
+    }
   // rejected（Bug 36）：promise 的拒绝通道——携带已知拒绝 reason。inner 为
   // never 时表示确定拒绝（fulfilled 臂不可能）；inner 非 never 时两臂均可能
   //（executor fork 一臂 resolve 一臂 reject）。generator 不使用该槽。
@@ -257,6 +280,279 @@ export type Abs = {
  */
 export function isAbsLike(v: unknown): v is Abs {
   return typeof v === "object" && v !== null && "shape" in v && "conf" in v;
+}
+
+/**
+ * 摘除声明面 brand 的身份（**原地写之后**调用）。带 `qid` 的 brand 按身份取键；
+ * 原地写入成员后若仍同键，fork 两臂「写了 / 没写」的副本会在 join 里被并成
+ * 一个成员（臂间差异静默丢失）。摘除后该 brand 回到按结构取键。
+ */
+export function clearBrandIdentity(s: Extract<Shape, { k: "brand" }>): void {
+  delete s.qid;
+  delete s.args;
+}
+
+// ---------------------------------------------------------------------------
+// 身份键 × 就地写：健全性登记
+//
+// 带 `qid` 的 brand 按身份取键 ⇒ 键相等的两个对象必须**成员面也相等**。收割缓存的
+// 单例天然满足；**副本**（fork / pack 快照 `$copy`、α 替换 / 改名、generalize 快照）
+// 生成时逐点相等，之后任一侧的就地写都会让它们分叉——键看不见，`makeSum` 去重与
+// 各类按键 memo 会把两个不同的成员面并成一个。规则：副本生成点给**源与副本**各登记
+// 一次「身份子树」（`tagIdentitySubtreePair`）；此后子树里任何就地写
+// （`noteInPlaceWrite`）沿 owner / 外围链摘掉 `qid` / `args`——摘掉的品牌退回结构键
+// （精确、可能慢，与修前同口径）。从未被复制的单例没有分叉对象：不登记，写也不摘。
+// ---------------------------------------------------------------------------
+
+type BrandShape = Extract<Shape, { k: "brand" }>;
+
+// 第一个登记直接存对象（常见情形零分配）；其余才升级成数组。
+/** 结构节点 → 把它算进成员面的 brand shape（拷贝共享子图时可多于一个） */
+const identityOwner = new WeakMap<Abs, object>();
+const identityOwnerMore = new WeakMap<Abs, object[]>();
+/** brand shape → 成员面**按引用**指向它的外围 brand shape（内层被改 ⇒ 外围内容也变） */
+const brandOuter = new WeakMap<object, object>();
+const brandOuterMore = new WeakMap<object, object[]>();
+/** 已登记过的 brand shape：自己的结构子树只走一次 */
+const identityTagged = new WeakSet<object>();
+
+function addIdentityOwner(node: Abs, brand: object): void {
+  const first = identityOwner.get(node);
+  if (first === undefined) {
+    identityOwner.set(node, brand);
+    return;
+  }
+  if (first === brand) return;
+  const more = identityOwnerMore.get(node);
+  if (more === undefined) identityOwnerMore.set(node, [brand]);
+  else if (!more.includes(brand)) more.push(brand);
+}
+
+function addBrandOuter(inner: object, outer: object): void {
+  const first = brandOuter.get(inner);
+  if (first === undefined) {
+    brandOuter.set(inner, outer);
+    return;
+  }
+  if (first === outer) return;
+  const more = brandOuterMore.get(inner);
+  if (more === undefined) brandOuterMore.set(inner, [outer]);
+  else if (!more.includes(outer)) more.push(outer);
+}
+
+/** 取出并清空 `inner` 的外围登记（沿链摘过之后不必再留） */
+function takeBrandOuters(inner: object): object[] | undefined {
+  const first = brandOuter.get(inner);
+  if (first === undefined) return undefined;
+  brandOuter.delete(inner);
+  const more = brandOuterMore.get(inner);
+  if (more === undefined) return [first];
+  brandOuterMore.delete(inner);
+  return [first, ...more];
+}
+
+/** 副本生成点：源与副本各登记一次身份子树 */
+export function tagIdentitySubtreePair(src: BrandShape, copy: BrandShape): void {
+  tagIdentitySubtree(src);
+  tagIdentitySubtree(copy);
+}
+
+/**
+ * 登记 brand 的「身份子树」：
+ * - 成员面里的结构节点以本 brand 为 owner；**不带身份的内层 brand**（open 态、派生
+ *   件）的成员面是本 brand 结构键的一部分 ⇒ brand 节点与它的内层一并登记、继续下钻；
+ * - **带身份的内层 brand** 是叶子：只把本 brand 记为它的外围，不下钻（它自己的子树
+ *   由它自己的登记负责；它被改 ⇒ 沿外围链把本 brand 的身份一并摘掉）。
+ *
+ * 不跨越身份 brand 边界 ⇒ 代价 = 本 brand 自己的结构节点数。fn 的 relation 面不可
+ * 就地改，不登记。prim / never / any / unknown 是不可变叶子，不登记。
+ */
+export function tagIdentitySubtree(brand: BrandShape): void {
+  if (identityTagged.has(brand)) return;
+  identityTagged.add(brand);
+  const seen = new Set<Abs>();
+  const stack: Abs[] = [brand.shape];
+  while (stack.length > 0) {
+    const a = stack.pop()!;
+    if (seen.has(a)) continue;
+    seen.add(a);
+    const s = a.shape;
+    if (s.k === "brand") {
+      addIdentityOwner(a, brand);
+      if (s.qid !== undefined) addBrandOuter(s, brand);
+      else stack.push(s.shape);
+      continue;
+    }
+    if (s.k === "prim" || s.k === "never" || s.k === "any" || s.k === "unknown") continue;
+    addIdentityOwner(a, brand);
+    pushShapeChildren(s, stack);
+  }
+}
+
+function pushShapeChildren(s: Shape, out: Abs[]): void {
+  switch (s.k) {
+    case "arr":
+      out.push(s.element);
+      break;
+    case "tuple":
+      out.push(...s.elements);
+      if (s.rest !== undefined) out.push(s.rest);
+      break;
+    case "obj":
+      for (const slot of Object.values(s.slots)) out.push(slot.value);
+      if (s.index !== undefined) {
+        out.push(s.index.key);
+        out.push(s.index.value);
+      }
+      break;
+    case "fn":
+      if (s.paramTypes !== undefined) out.push(...s.paramTypes);
+      if (s.returnType !== undefined) out.push(s.returnType);
+      for (const slot of Object.values(s.slots ?? {})) out.push(slot.value);
+      for (const o of s.overloads ?? []) {
+        out.push(...o.paramTypes);
+        out.push(o.returnType);
+      }
+      break;
+    case "sum":
+      out.push(...s.members);
+      break;
+    case "eff":
+      out.push(s.inner);
+      if (s.rejected !== undefined) out.push(s.rejected);
+      break;
+    default:
+      break;
+  }
+}
+
+/**
+ * 环境级登记：`instances` 里每个带身份的 brand 各登记一次身份子树。收割器在 env 离开
+ * 之前调（内存收割传实例缓存、磁盘读回传物化出的 brand）——副本点的登记只覆盖「经
+ * 副本产生」的孪生；按值序列化读回、同一个包从不同目录各收割一次，都会产出**不经
+ * 副本点**的同键对象，只有这里能把「身份 ⇒ 已登记」补成对整张图成立。
+ *
+ * 返回登记过的 brand shape：调用方可据此把它们标成**跨分析共享**（`markSharedIdentityBrands`）。
+ *
+ * 代价：每个 brand 走一遍自己的结构子树，每个结构节点一次登记（不可变叶子 prim /
+ * never / any / unknown 不登记）。pred 里引用的 Abs 不遍历（pred 是不可变 facet）。
+ */
+export function tagIdentitySubtrees(instances: Iterable<Abs>): BrandShape[] {
+  const tagged: BrandShape[] = [];
+  for (const a of instances) {
+    const s = a.shape;
+    if (s.k === "brand" && s.qid !== undefined) {
+      tagIdentitySubtree(s);
+      tagged.push(s);
+    }
+  }
+  return tagged;
+}
+
+// ---------------------------------------------------------------------------
+// 共享写代数
+//
+// 缓存 env（`harvestPackageCached` / `harvestNodeTypes`）会把同一批 Abs 交给**多次
+// 分析**复用。引擎的引用语义让 `$set` 就地改成员面 ⇒ 一旦某次分析写了缓存 env 的
+// 身份 brand，后续分析看到的就不再是声明面的 pristine 值（跨文件污染；实测：
+// `w.ts` 写 `box.meta.note` 后同进程 `r2.ts` 读到 `"A"`，单独分析是
+// `string | undefined`）。这里只记「世界变了」：共享 brand 首次被就地写 ⇒ 递增
+// 代数；会话级缓存按代数判定失效（插入时记代数，命中时比对 / 分析边界处丢弃）。
+// ---------------------------------------------------------------------------
+
+const sharedIdentityBrands = new WeakSet<object>();
+let sharedWriteEpoch = 0;
+
+/** 共享写代数：单调递增；相等 ⇒ 自该时刻起没有共享收割对象被就地写过 */
+export function getSharedWriteEpoch(): number {
+  return sharedWriteEpoch;
+}
+
+/** 登记「这些 brand 属于跨分析复用的缓存 env」（同一 brand 重复登记无害） */
+export function markSharedIdentityBrands(brands: Iterable<object>): void {
+  for (const b of brands) sharedIdentityBrands.add(b);
+}
+
+function dropIdentityAbove(s: BrandShape): void {
+  // 共享（缓存 env）的成员面被就地写 ⇒ 世界变了：递增代数让会话缓存失效
+  // （见 abs.ts「共享写代数」）。一次性：同一 brand 后续写不再重复递增。
+  if (sharedIdentityBrands.has(s)) {
+    sharedIdentityBrands.delete(s);
+    sharedWriteEpoch++;
+  }
+  if (s.qid === undefined && !brandOuter.has(s)) return;
+  clearBrandIdentity(s);
+  const outers = takeBrandOuters(s);
+  if (outers !== undefined) for (const outer of outers) dropIdentityAbove(outer as BrandShape);
+}
+
+/**
+ * 就地写屏障：`node` 的成员面（或 brand 自身）被原地改写之后调用。`clearStaleTermPred`
+ * / `writeInPlace` 是容器就地写的统一收口，屏障挂在那里；不经这两个入口的就地写
+ * （RegExp 内层槽）自行调用。热路径：无登记的节点只付一次 WeakMap 查询、零分配。
+ */
+export function noteInPlaceWrite(node: Abs): void {
+  const first = identityOwner.get(node);
+  if (first !== undefined) {
+    dropIdentityAbove(first as BrandShape);
+    const more = identityOwnerMore.get(node);
+    if (more !== undefined) for (const s of more) dropIdentityAbove(s as BrandShape);
+  }
+  if (node.shape.k === "brand") dropIdentityAbove(node.shape);
+}
+
+/**
+ * Abs 的**骨架**里是否含 `has` 认的 α 变元：term（含 app 嵌套）、非 brand 结构、
+ * 嵌套 brand 的实参链。**不下钻 brand 的成员面**——成员面可达整张收割图，按值
+ * 走一遍 = O(可达节点) × 实例数。小接口的成员只经实参才带 α，所以骨架足够判定；
+ * 无 `qid` 的 brand（用户类 / 派生件 / open 态）与 fn（relation 可能持 α）保守视为含有。
+ */
+export function absSkeletonHasVar(
+  a: Abs,
+  has: (id: string) => boolean,
+  seen: Set<Abs> = new Set(),
+): boolean {
+  if (seen.has(a)) return false;
+  seen.add(a);
+  if (a.term !== undefined && termSkeletonHasVar(a.term, has)) return true;
+  const s = a.shape;
+  switch (s.k) {
+    case "brand":
+      return s.qid === undefined || (s.args ?? []).some((x) => absSkeletonHasVar(x, has, seen));
+    case "fn":
+      return true;
+    case "arr":
+      return absSkeletonHasVar(s.element, has, seen);
+    case "tuple":
+      return (
+        s.elements.some((e) => absSkeletonHasVar(e, has, seen)) ||
+        (s.rest !== undefined && absSkeletonHasVar(s.rest, has, seen))
+      );
+    case "obj": {
+      for (const slot of Object.values(s.slots)) {
+        if (absSkeletonHasVar(slot.value, has, seen)) return true;
+      }
+      return (
+        s.index !== undefined &&
+        (absSkeletonHasVar(s.index.key, has, seen) || absSkeletonHasVar(s.index.value, has, seen))
+      );
+    }
+    case "sum":
+      return s.members.some((m) => absSkeletonHasVar(m, has, seen));
+    case "eff":
+      return (
+        absSkeletonHasVar(s.inner, has, seen) ||
+        (s.rejected !== undefined && absSkeletonHasVar(s.rejected, has, seen))
+      );
+    default:
+      return false;
+  }
+}
+
+function termSkeletonHasVar(t: Term, has: (id: string) => boolean): boolean {
+  if (t.op === "var") return has(t.id);
+  if (t.op === "app") return t.args.some((x) => termSkeletonHasVar(x, has));
+  return false;
 }
 
 // --- 工厂 ---

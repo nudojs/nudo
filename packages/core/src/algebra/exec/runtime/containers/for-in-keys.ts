@@ -29,6 +29,7 @@ import {
   classChainHasHole,
   classChainLinks,
   evalClassChain,
+  instanceReplacedProto,
 } from "../../runtime/members.ts";
 import { protoBrandForSpec } from "../../../builtins/ctor.ts";
 import { typedArrayEnumKeyView } from "../../../builtins/object/enum-entries.ts";
@@ -136,6 +137,10 @@ export function $forInKeys(o: Abs): Abs {
     return $arr([...intKeys, ...strKeys].map((k) => $lit(k)));
   }
   if (shape.k === "tuple") {
+    if (shape.rest !== undefined) {
+      // rest 元组：尾段下标未知（"0".. 前缀 + 任意数字串）⇒ 字符串域
+      return abs({ k: "arr", element: str() }, undefined, undefined, "partial");
+    }
     const idxs: number[] = [];
     for (let i = 0; i < shape.elements.length; i++) {
       if (shape.holes?.includes(i)) continue;
@@ -232,6 +237,22 @@ export function $forInKeys(o: Abs): Abs {
  * 按 Bug 18 口径降级为抽象字符串键数组。
  */
 function brandProtoEnumerableKeys(brandName: string, recv: Abs): string[] | undefined {
+  // 运行期换过原型（`.__proto__ = …` / setPrototypeOf）：null ⇒ 链上零可枚举
+  // 键（只剩自有键）；换成对象 / 抽象 ⇒ 它的可枚举键（闭 obj 沿其链精确，
+  // 开放 / 抽象 ⇒ 不可判定）
+  const repl = instanceReplacedProto(recv);
+  if (repl === null) return [];
+  if (repl !== undefined) {
+    const pk = $forInKeys(repl);
+    if (pk.shape.k !== "tuple") return undefined;
+    const out: string[] = [];
+    for (const el of pk.shape.elements) {
+      const v = litValue(el);
+      if (!v.ok || typeof v.value !== "string") return undefined;
+      out.push(v.value);
+    }
+    return out;
+  }
   // 实例原型被显式改过 → 链不再是类注册表那条 ⇒ 不可判定
   if (getProtoAbs(recv) !== undefined) return undefined;
   // 链洞（未注册父名）⇒ 可能漏掉中间层的可枚举键

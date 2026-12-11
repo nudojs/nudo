@@ -9,18 +9,18 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import type { Command } from "commander";
 import {
-  formatAbs,
+  resetGeneralizeMemo,
   serializeCheckJsonMulti,
-  type Abs,
   type CheckJson,
   type GitlabCodeQualityIssue,
 } from "@nudojs/core";
 import {
   analyzeFile,
+  clearAbsModuleCache,
   defaultLoadModule,
+  formatWhatIfResult,
   injectBindings,
   USAGE_ERROR_CODE,
-  type AnalysisResult,
   type CallRecord,
 } from "@nudojs/service";
 import {
@@ -318,41 +318,6 @@ function usageErrorExit(
   process.exitCode = envelope.ok ? 0 : 1;
 }
 
-/**
- * Bug 405：`--target` 指向的名字 ⇒ 类型串（`--what-if` 早退分支专用）。
- *
- * 顶层绑定 Abs 的 fn 形状**没有 returnType**（只有 `{ k: "fn", params: [...] }`）
- * ⇒ `formatAbs` 打出 `() => ?`——`?` 既不是合法 TS 类型也不是 Nudo 的类型
- * 记号（坏渲染 / 误导输出）。同一函数的**签名表**走的是另一条面
- * （`result.functions` / `combinedAbs`）⇒ 同一个函数在签名表里是
- * `useRaw() => 3`、在 `--target` 里却是 `() => ?`（两条面互相矛盾）。
- *
- * 修法（路线 ①）：命中**函数名** ⇒ 从 `result.functions` 取该函数的
- * `combinedAbs`（真实返回域）补进绑定 fn 形状缺失的 returnType 再渲染；
- * 取不到（非函数 / 无 combinedAbs）才回落到 `result.bindings`。
- *
- * 返回槽**不带 term**：term 是引擎内部抽象变量名（`len#N`）⇒ 不进用户面
- * 文本（签名表口径：`formatShape` 不带 `= term`）。
- */
-function whatIfTargetType(result: AnalysisResult, name: string): string {
-  const returnAbs = result.functions.find((f) => f.name === name)?.combinedAbs;
-  const bindingAbs = result.bindings.get(name)?.abs;
-  if (returnAbs && bindingAbs && bindingAbs.shape.k === "fn") {
-    const returnSlot: Abs = {
-      shape: returnAbs.shape,
-      ...(returnAbs.pred !== undefined ? { pred: returnAbs.pred } : {}),
-      conf: returnAbs.conf,
-    };
-    return formatAbs({
-      ...bindingAbs,
-      shape: { ...bindingAbs.shape, returnType: returnSlot },
-    });
-  }
-  if (bindingAbs) return formatAbs(bindingAbs);
-  if (returnAbs) return formatAbs(returnAbs);
-  return "unknown";
-}
-
 export function registerCheckCommand(program: Command): void {
   program
     .command("check")
@@ -576,16 +541,8 @@ export function registerCheckCommand(program: Command): void {
           const original = readFileSync(file, "utf-8");
           const { source, applied, unapplied } = injectBindings(original, bindings);
           const result = analyzeFile(file, source, undefined, undefined, defaultLoadModule);
-          const typeStr = whatIfTargetType(result, opts.target);
-          const notes: string[] = [];
-          if (applied.length > 0) notes.push(`Bindings applied: ${applied.join(", ")}`);
-          if (unapplied.length > 0) {
-            notes.push(
-              `Bindings not applied (no injectable top-level variable declaration; @nudo:as does not apply to functions/classes): ${unapplied.join(", ")}`,
-            );
-          }
-          console.log(`Type of "${opts.target}": ${typeStr}`);
-          for (const n of notes) console.log(n);
+          // 回答文本与 agent `nudo/whatIf` 同一实现（service 的 formatWhatIfResult）
+          console.log(formatWhatIfResult(opts.target, result, applied, unapplied));
           return;
         }
         // 63b：**分析目标闸门**错误（路径不存在 / 空目录 / 非分析目标）——
@@ -779,8 +736,24 @@ export function registerCheckCommand(program: Command): void {
           // 注入装配失败跨文件聚合（单文件 ok:true 的降级分析 + 失败态
           // 必须让信封 exit 红，不能被 envelope.ok 覆盖成假绿）
           const gateFlags: GateFlagsChannel = {};
-          for (const t of targets) {
-            await runCheck(t, { ...shared, json: true, jsonCollect: collected, gateFlags });
+          // 多目标预算遥测确定性（§2.4）：同进程里前一个目标装载过的模块实例
+          // （absModuleCache）与 generalize L0（同一依赖函数被后一个目标的
+          // 跨文件调用点扫描命中 ⇒ 跳过求值 fork）都会被下一个目标复用 ⇒
+          // `budget.forks` 与单独跑不同。每次复位后实测与单跑逐位一致
+          // （rt.ts + body-fn.ts：48776 vs 48776）。目标之间复位分析会话，
+          // 让每个目标从与单跑相同的空缓存出发；单目标 / watch 不复位
+          // （watch 跨轮复用是其增量语义）。
+          for (let i = 0; i < targets.length; i++) {
+            if (i > 0) {
+              clearAbsModuleCache();
+              resetGeneralizeMemo();
+            }
+            await runCheck(targets[i]!, {
+              ...shared,
+              json: true,
+              jsonCollect: collected,
+              gateFlags,
+            });
           }
           const syntaxErrors = gateFlags.syntaxPathErrors ?? [];
           if (targets.length > 1 || allPathErrors.length > 0 || syntaxErrors.length > 0) {
@@ -853,13 +826,26 @@ export function registerCheckCommand(program: Command): void {
           const rowsCollect: GitlabCodeQualityIssue[] = [
             ...ciRowsForHardErrors(targetErrors, workspaceRootOf()),
           ];
-          for (const t of targets) {
-            await runCheck(t, { ...shared, gitlabRowsCollect: rowsCollect });
+          for (let i = 0; i < targets.length; i++) {
+            // 预算遥测确定性：与 --json 多目标同口径（见上方注释）——每个
+            // 目标不得复用上一个目标装载的模块会话 / generalize 结果。
+            if (i > 0) {
+              clearAbsModuleCache();
+              resetGeneralizeMemo();
+            }
+            await runCheck(targets[i]!, { ...shared, gitlabRowsCollect: rowsCollect });
           }
           console.log(JSON.stringify(rowsCollect, null, 2));
           return;
         }
-        for (const t of targets) await runOne(t);
+        for (let i = 0; i < targets.length; i++) {
+          // 预算遥测确定性：与 --json 多目标同口径（见上方注释）
+          if (i > 0) {
+            clearAbsModuleCache();
+            resetGeneralizeMemo();
+          }
+          await runOne(targets[i]!);
+        }
         // #9 缓存 opt-in：批量（多路径/目录）check 跑完且磁盘缓存未启用 →
         // stderr 一行提示（人类面；--json/--gitlab/--gha 面不创建探针，天然不打）
         if (probe && multiPath && !probe.cacheEnabled) {

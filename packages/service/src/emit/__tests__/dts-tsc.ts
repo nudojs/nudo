@@ -90,12 +90,15 @@ export function tscNoEmit(
 }
 
 /**
- * 单文件夹具：与 `tsc --noEmit --strict --skipLibCheck --ignoreConfig` 同口径
- * （`skipLibCheck` 是既有单文件 helper 的口径，保持不动）。默认 `.d.ts`；
+ * 单文件夹具：`tsc --noEmit --strict --ignoreConfig`。默认 `.d.ts`；
  * 守卫产物等 `.ts` 源显式给 `fileName`。
+ *
+ * **不得开 `skipLibCheck`**：它跳过对声明文件的检查（根文件是 `.d.ts` 时连
+ * 被测文件本身一起跳过）⇒ 「产物自编译」断言恒真。回归钉见
+ * `dts-type-precedence.test.ts` 的「harness 检查 .d.ts 本身」用例。
  */
 export function tscNoEmitSingle(source: string, fileName = "mod.d.ts"): TscResult {
-  return tscNoEmit({ [fileName]: source }, { skipLibCheck: true });
+  return tscNoEmit({ [fileName]: source }, { skipLibCheck: false });
 }
 
 /**

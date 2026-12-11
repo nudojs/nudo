@@ -14,6 +14,7 @@ import {
   computeConstScope,
   copyConstScope,
   finalizerBits,
+  unionForkShadowNames,
 } from "../helpers.ts";
 import {
   emitDestructure,
@@ -280,7 +281,9 @@ export function emitTryStatement(
   const catchOpts: TranspileOptions = {
     ...opts,
     // catch 形参是本作用域新绑定：同名 NaN 守卫别名不得进入（`catch (ok)`
-    // 的 ok 不是外层的 boolean 别名）
+    // 的 ok 不是外层的 boolean 别名）；fork 快照的源名解析面同理——被调方
+    // 写同名外层绑定时会被形参遮蔽 ⇒ 发射端 fail-closed。
+    forkShadowNames: unionForkShadowNames(opts.forkShadowNames, catchShadow),
     nanAliases: aliasesWithout(opts.nanAliases, catchShadow),
     yieldTryCtx: (opts.yieldTryCtx ?? 0) | finBits,
     ...(activeFinals !== undefined ? { yieldFinalizers: activeFinals } : {}),

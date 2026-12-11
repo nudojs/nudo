@@ -19,6 +19,7 @@ import {
   parseFailureDiagnostic,
   type LspDiagnostic,
 } from "../validation.ts";
+import { whatIf } from "../agent-tools.ts";
 
 const repoRoot = fileURLToPath(new URL("../../../../", import.meta.url));
 const tsxBin = join(repoRoot, "node_modules/.bin/tsx");
@@ -36,6 +37,8 @@ type CliIssue = {
   severity?: "error" | "warning" | "info";
   line?: number;
   column?: number;
+  message?: string;
+  suggestion?: string;
 };
 type CliJson = {
   issues?: CliIssue[];
@@ -126,6 +129,124 @@ describe("CLI check --json ↔ LSP check 诊断面", () => {
 
       expect(cli.pathErrors?.[0]?.code).toBe("syntax-error");
       expect(lsp.code).toBe("syntax-error");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+});
+
+// ---------------------------------------------------------------------------
+// 模块求值失败的 fail-closed 闸门：CLI `check --json` ↔ LSP 诊断（同一份折叠）
+// ---------------------------------------------------------------------------
+describe("模块求值失败：CLI check --json 与 LSP 诊断同一条闸门", () => {
+  // TDZ：没有 throw 语句、静态面看不到，只有求值才暴露 ⇒ 1 条（求值面）
+  const TDZ = `export const obj = {
+  short: short,
+};
+const short = 5;
+export const arrow = (x: number): number => x * 2;
+`;
+  // 未定义全局：静态面 1 条（module initializer always throws）+ 求值面 1 条
+  const UNDEFINED_GLOBAL = `export const v = missingGlobal;
+
+export function g(): number {
+  return 1;
+}
+`;
+  const cases: Array<[string, string, number]> = [
+    ["TDZ", TDZ, 1],
+    ["未定义全局", UNDEFINED_GLOBAL, 2],
+  ];
+
+  for (const [label, src, expected] of cases) {
+    it(`${label}：CLI 与 LSP 同 code / severity / 条数（${expected} 条 nudo:module-throw），消息同源`, () => {
+      const dir = mkdtempSync(join(tmpdir(), "nudo-diag-parity-gate-"));
+      try {
+        const file = join(dir, "fx.ts");
+        writeFileSync(file, src, "utf-8");
+
+        const cli = (runCliJson(dir, "fx.ts").issues ?? []).filter(
+          (i) => i.code === "nudo:module-throw",
+        );
+        expect(cli).toHaveLength(expected);
+        expect(cli.every((i) => i.severity === "error")).toBe(true);
+
+        const lsp = checkToLspDiagnostics(file, src).filter(
+          (d) => d.code === "nudo:module-throw",
+        );
+        expect(lsp).toHaveLength(expected);
+        for (const d of lsp) {
+          expect(lspSeverity(d)).toBe("error");
+          // 同源：LSP 文本以 CLI 的 message 起头、以 CLI 的 suggestion 收尾
+          // （静态面中间还有 actual / expected 两段）
+          const twin = cli.find(
+            (i) => typeof i.message === "string" && String(d.message).startsWith(i.message),
+          );
+          expect(twin, String(d.message)).toBeDefined();
+          expect(String(d.message).startsWith(twin!.message!)).toBe(true);
+          expect(String(d.message).endsWith(twin!.suggestion!)).toBe(true);
+        }
+        // 求值面（fail-closed 闸门）：LSP 文本 = CLI 的 message + ` · ` + suggestion
+        const gate = lsp.find((d) => String(d.message).includes("module evaluation failed"));
+        const gateTwin = cli.find((i) => i.message?.includes("module evaluation failed"));
+        expect(gate, JSON.stringify(lsp.map((d) => d.message))).toBeDefined();
+        expect(String(gate!.message)).toBe(`${gateTwin!.message} · ${gateTwin!.suggestion}`);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }, 60_000);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// agent whatIf ↔ CLI `check --what-if`：文本逐字一致
+// ---------------------------------------------------------------------------
+describe("agent whatIf 与 CLI check --what-if 文本一致", () => {
+  const WI = `export const answer = 42;
+export const name = "nudo";
+
+export function add(a: number, b: number): number {
+  return a + b;
+}
+
+export const arrow = (v: string): string => v.toUpperCase();
+`;
+
+  it("模块级函数：同一绑定注入下两面的文本相同（改前 agent 面是 `(a, b) => ?`）", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "nudo-diag-parity-whatif-"));
+    try {
+      const file = join(dir, "wi.ts");
+      writeFileSync(file, WI, "utf-8");
+      const r = spawnSync(
+        tsxBin,
+        [cliEntry, "check", "wi.ts", "--what-if", "answer:1", "--target", "add"],
+        { cwd: dir, encoding: "utf8", env: CLI_ENV },
+      );
+      const cliText = (r.stdout ?? "").trimEnd();
+      expect(cliText).toBe(
+        'Type of "add": (a, b) => number  #exact\nBindings applied: answer: 1',
+      );
+      const agent = await whatIf(
+        { file, bindings: [{ name: "answer", type: "1" }], target: "add", source: WI },
+        { readFile: () => WI },
+      );
+      expect(agent.content[0]!.text).toBe(cliText);
+
+      // 审计原始复现形态：`--what-if zzz:1`（注不进去的绑定）⇒ 「not applied」行
+      const r2 = spawnSync(
+        tsxBin,
+        [cliEntry, "check", "wi.ts", "--what-if", "zzz:1", "--target", "arrow"],
+        { cwd: dir, encoding: "utf8", env: CLI_ENV },
+      );
+      const cliText2 = (r2.stdout ?? "").trimEnd();
+      expect(cliText2).toBe(
+        'Type of "arrow": (string) => string  #exact\nBindings not applied (no injectable top-level variable declaration; @nudo:as does not apply to functions/classes): zzz',
+      );
+      const agent2 = await whatIf(
+        { file, bindings: [{ name: "zzz", type: "1" }], target: "arrow", source: WI },
+        { readFile: () => WI },
+      );
+      expect(agent2.content[0]!.text).toBe(cliText2);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

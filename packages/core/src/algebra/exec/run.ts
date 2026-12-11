@@ -40,14 +40,35 @@ import { type AbsModuleExports, namespaceAbsOf, defaultImportBindingOf } from ".
 import { formatAbs } from "../format/format.ts";
 import { transpileModule, transpileExpression } from "./transpile.ts";
 import { shadowedIntrinsicsOf } from "./transpile/helpers.ts";
-import { RUNTIME_IMPORT_RE } from "./transpile/runtime-import.ts";
+import {
+  parseOpRenameMarker,
+  RUNTIME_IMPORT_RE,
+  splitOpRenameMarker,
+} from "./transpile/runtime-import.ts";
 import { HOST_INTRINSIC_NAMES, HOST_INTRINSIC_SET } from "./transpile/intrinsics.ts";
 import { NAMESPACE_GLOBALS } from "./runtime/containers.ts";
 import { NudoUnsupportedError } from "./unsupported.ts";
 import { drainClassCollisions, beginClassEpoch } from "./class-registry.ts";
-import { noteModuleEntry, registerLiveImportRefresh, refreshLiveImports } from "./live-imports.ts";
-import { errorTypeAbs, throwPayloadOf } from "./may-throw.ts";
+import {
+  type ImportProbe,
+  type ImportSlotTable,
+  addImportSlot,
+  beginImportObserve,
+  endImportObserve,
+  holdImportSlots,
+  liveExportGetter,
+  newImportSlotTable,
+  noteModuleEntry,
+  noteModuleLoad,
+  refreshLiveImports,
+} from "./live-imports.ts";
+import { errorTypeAbs, throwPayloadOf, runWithMayThrowSession } from "./may-throw.ts";
 import { drainPromiseMicros, errorBrandAbs } from "../builtins.ts";
+import {
+  enterModuleInit,
+  exitModuleInit,
+  markInjectedModuleValue,
+} from "../diagnostics/module-init.ts";
 import { sourceHasCjsExports, sourceHasEsmSyntax, sourceIsStrict } from "../format/code-text.ts";
 import { isNudoThrow, isNudoReturn, $isForkExit, runWithLoopExits, takeLoopExits, takeThrowExits, asAbsVal, withNewTargetReset, NudoThrow } from "./runtime.ts";
 import { $call } from "./call.ts";
@@ -99,6 +120,14 @@ export type RunTranspiledOptions = {
    * 失败时**重试一次**（关闭生成器路径）⇒ 模块至少编译得出来 ⇒ 导出可见。
    */
   disableAsyncGen?: boolean;
+  /**
+   * 装载期失败是否让**闸门**无法裁决（fail-closed）。缺省 true：根文件求值
+   * 失败 ⇒ 该文件导出全丢 ⇒ 必须红。**依赖**的求值有回落来源（裸包 → harvest
+   * 声明面）时由调用方置 false：失败仍计数（`_fbModuleThrow` / collector 观测
+   * 面），但不让整文件失败——`vitest` 这类发行 chunk 的顶层副作用（引用宿主
+   * 缺失的 `self`）不该把 import 它的每个文件判死。
+   */
+  loadFailureFatal?: boolean;
 };
 
 /**
@@ -157,34 +186,120 @@ export { RUNTIME_IMPORT_RE };
  * 标识符调用走 `$callNamed`（Abs 分支 → `$call(fn, args)`，exec/calls.ts:769），
  * `new` 走 `$new`（Abs 分支 → exec/class/declare.ts:565）。JS wrapper 只在
  * 「宿主 JS 侧需要一个真函数」时才有意义，本路径没有这种需求。
+ *
+ * 读取单一路径（readImportBinding）：初绑与刷新（live-imports.ts）都经它读
+ * 依赖导出表 ⇒ 同一绑定在任何时刻口径一致。读时开观察窗（beginImportObserve）：
+ * 窗内**第一条**导出槽原始读就是该绑定值的根源槽——直接导出即依赖 run 表槽
+ * 本身；再导出 getter（`export { a as b } from …` 发射为
+ * `() => __nudoBindImport(…)`）在窗内嵌套开自己的窗、下探到链根，各窗取
+ * 自己段的第一条，外层窗的第一条就是整条链的根。
  */
-function bindImport(
+function readImportBinding(
   modules: RunTranspiledOptions["modules"],
   spec: string,
   name: string,
-): unknown {
+): ImportProbe {
   const mod = modules?.[spec] as AbsModuleExports | undefined;
-  if (!mod) return unknown;
+  if (!mod) return NO_MODULE_PROBE;
   if (name === "default") {
     // Bug 282：默认导入的绑定值走 core 单一事实源（defaultImportBindingOf）——
     // CJS 互操作模块（env 模块：node:fs…）的 default = **模块对象本身**
     // （= 命名空间）⇒ 与同一模块的命名空间导入给出同一个类型；用户模块缺
     // default ⇒ 仍是 unknown（Bug 990 口径，不得回退到命名空间）。
-    const d = defaultImportBindingOf(mod);
-    if (typeof d === "function") return d;
-    return d as Abs;
+    if (!Object.hasOwn(mod, "default")) {
+      // 无自有 default 槽：互操作命名空间（live 名集，绑定后无需逐次刷新）
+      // 或 unknown（absent：装载中的占位表可能回填 default）。
+      const d = defaultImportBindingOf(mod);
+      markInjectedModuleValue(d);
+      return { value: d, probe: undefined, raw: undefined, absent: d === unknown, fixed: true };
+    }
+    const o = observedRead(() => defaultImportBindingOf(mod));
+    return { value: o.value, probe: o.probe, raw: o.raw, absent: false, fixed: false };
   }
   const named = (mod as AbsModuleExports).named;
-  const v = named?.[name];
-  if (v === undefined) {
-    const rec = (mod as Record<string, unknown>)[name];
-    if (typeof rec === "function") return rec;
-    // 缺名：unknown Abs（非 JS undefined）——re-export 走 __nudoExport 时留槽
-    return unknown;
+  const o = observedRead(() => named?.[name]);
+  if (o.value !== undefined) return { value: o.value, probe: o.probe, raw: o.raw, absent: false, fixed: false };
+  const rec = (mod as Record<string, unknown>)[name];
+  if (typeof rec === "function") {
+    markInjectedModuleValue(rec);
+    return { value: rec, probe: undefined, raw: undefined, absent: false, fixed: false };
   }
-  if (typeof v === "function") return v;
-  return v as Abs;
+  // 缺名：unknown Abs（非 JS undefined）——re-export 走 __nudoExport 时留槽。
+  // 导出表存在而无此名 ⇒ absent（依赖装载中的空占位表 / 环内未回填）。
+  return {
+    value: unknown,
+    probe: undefined,
+    raw: undefined,
+    absent: named !== undefined && !Object.hasOwn(named, name),
+    fixed: false,
+  };
 }
+
+/** 窗内读一次的结果：值 + 根源槽（probe / raw）。 */
+type ObservedRead = { value: unknown; probe: (() => unknown) | undefined; raw: unknown };
+
+/** 在观察窗内读模块导出表。窗口必须在读取抛出时同样关闭（finally 对称）：
+ *  泄漏的窗口会让此后所有导出槽读都记进日志。 */
+function observedRead(read: () => unknown): ObservedRead {
+  const mark = beginImportObserve();
+  let closed = false;
+  try {
+    const value = read();
+    // 依赖模块提供的值：身份标记供模块初始化期跨模块抛出的环境相关判定。
+    markInjectedModuleValue(value);
+    const o = endImportObserve(mark);
+    closed = true;
+    return { value, probe: o.probe, raw: o.raw };
+  } finally {
+    if (!closed) endImportObserve(mark);
+  }
+}
+
+/** 无模块表项：值 unknown、无从探测、不记 absent（表项不会事后出现）。 */
+const NO_MODULE_PROBE: ImportProbe = {
+  value: unknown,
+  probe: undefined,
+  raw: undefined,
+  absent: false,
+  fixed: false,
+};
+
+/** `import * as ns` / 互操作 default 的读取：值是 live 命名空间，导出名集在
+ *  首次非空时固定（ESM link-time 名集）；空表 / 无模块 ⇒ absent。 */
+function readNamespaceBinding(
+  modules: RunTranspiledOptions["modules"],
+  spec: string,
+): ImportProbe {
+  const mod = modules?.[spec] as AbsModuleExports | undefined;
+  const named = mod?.named;
+  const empty =
+    named === undefined || (Object.keys(named).length === 0 && mod?.default === undefined);
+  return { value: bindNamespace(modules, spec), probe: undefined, raw: undefined, absent: empty, fixed: true };
+}
+
+/**
+ * import 绑定的初绑（生成码 `let x = __nudoBindImport(spec, name, setter)` /
+ * `let ns = __nudoBindNamespace(spec, setter)`）：登记一个刷新 slot 并返回
+ * 绑定值。`setter` 写回模块作用域的 import 绑定；无 setter（副作用 import
+ * `void __nudoBindNamespace(spec)`、再导出 getter 里的读取）不登记。
+ */
+function bindImportSlot(
+  state: ImportSlotState,
+  read: () => ImportProbe,
+  setter: ((v: unknown) => void) | undefined,
+): unknown {
+  const p = read();
+  if (setter === undefined) return p.value;
+  return addImportSlot((state.table ??= newImportSlotTable()), read, setter, p);
+}
+
+/**
+ * 一次模块求值的 import 刷新面：slot 表（首个带 setter 的绑定时惰性建）。模块
+ * 体返回后由 run 结果（导出表）强持有并注册进弱引用注册表（Bug 456 口径，
+ * 见 live-imports.ts 文件头）。不经 runTranspiledInner 的低层单元（直接
+ * transpileStatement）的绑定仍进本求值的表，只是不注册（不刷新）。
+ */
+type ImportSlotState = { table: ImportSlotTable | undefined };
 
 /** `import * as ns`：整命名空间（named + default 槽）→ Abs 对象。
  *  ESM namespace 对象成员是 live binding（Bug ②）：`const N = U; mut(); N.x`
@@ -195,7 +310,9 @@ function bindNamespace(modules: RunTranspiledOptions["modules"], spec: string): 
   if (!mod) return unknown;
   if (!mod.named) return unknown;
   const named = mod.named;
-  const slots: Record<string, { value: Abs }> = {};
+  // 键是被导入模块的导出名：`__proto__` 直赋普通对象会落 Object.prototype 的原型
+  // setter（导出从命名空间对象丢失）⇒ null 原型表（同 confPartialPacked）
+  const slots: Record<string, { value: Abs }> = Object.create(null);
   const liveSlot = (read: () => Abs): { value: Abs } => {
     const slot = {} as { value: Abs };
     Object.defineProperty(slot, "value", { get: read });
@@ -405,7 +522,6 @@ export const NUDO_HOST_ARG_NAMES: readonly string[] = [
   "__nudoModules",
   "__nudoBindImport",
   "__nudoBindNamespace",
-  "__nudoRegisterImportRefresh",
   "__nudoReplaces",
   "__nudoRequire",
   "__nudoRequireOptional",
@@ -414,6 +530,7 @@ export const NUDO_HOST_ARG_NAMES: readonly string[] = [
   "__nudoExportLazy",
   "__nudoExportStar",
   "__nudoExports",
+  "__nudoLiveExport",
 ];
 
 /**
@@ -453,9 +570,19 @@ export function runTranspiled(
   // 导出桥 re-entry）零开销复用外层 store。无外层宿主时行为 = fallback。
   return runWithCollectorScope(() => {
     enterEvalCallBudgetSession(); // 宿主入口：最外层重置；嵌套导出桥继承外层预算
+    // 模块装载期的 soft may-throw 效果（顶层 `const v = n.a`、`JSON.parse(cfg)`
+    // …）属于**模块**，不属于触发装载的那次函数求值。入口 throws 证据面
+    // （check-may-throw 的 session + collector）、generalize 与 service 的
+    // entry 求值都会在收集域里首跑（memo 未命中）根模块——不隔离就把顶层
+    // 成因记到那个函数名下（假 `nudo:entry-may-throw`，文案是别处的）。
+    // 单一收口点：所有宿主（CLI / LSP / agent / test）都经本函数装载模块。
+    // 与实例桥同口径（内层 collector = null）；硬抛照常冒泡，装载失败仍由
+    // 调用方 fail-closed。
+    const evalModuleIsolated = (o: RunTranspiledOptions): Record<string, unknown> =>
+      runWithMayThrowSession(() => runTranspiledInner(source, o));
     try {
       try {
-        return runTranspiledInner(source, opts);
+        return evalModuleIsolated(opts);
       } catch (e) {
         // Bug 1139（安全网）：**生成器模式编译失败**（`new Function` 抛
         // SyntaxError：`yield` 落进了嵌套箭头）⇒ 关闭 asyncGen **重试一次**
@@ -468,7 +595,7 @@ export function runTranspiled(
         //
         // 只在**首次**尝试（未关闭 asyncGen）时重试 ⇒ 不会无限递归。
         if (e instanceof SyntaxError && !opts.disableAsyncGen) {
-          return runTranspiledInner(source, { ...opts, disableAsyncGen: true });
+          return evalModuleIsolated({ ...opts, disableAsyncGen: true });
         }
         throw e;
       }
@@ -542,6 +669,13 @@ function runTranspiledInner(
   });
   let js = transpiled.code;
   const meta = transpiled.meta;
+  // 算子名卫生（transpile/hygiene.ts）：转译产物在用户声明与运行时算子同名
+  // 时把算子改成 gensym，改名表随代码以标记行传递（rt.ts 据此改 `new Function`
+  // 形参名）。本函数拼进**同一宿主单元**的片段（CJS 预置 / 顶层 this 绑定 /
+  // cjs 合并）也按 canonical 名写算子引用 ⇒ 必须走同一张表，否则 `$obj` /
+  // `$get` / `$lit` 被改名时这些片段引用的是不存在的绑定。
+  const opRenames = parseOpRenameMarker(transpiled.code);
+  const opOf = (name: string): string => opRenames.get(name) ?? name;
   // 文件口味（strict 前缀 / 顶层 this 的 ESM 值）：meta.isEsm 是 AST 口径，
   // 但 meta 基于**已剥除 TS 的 AST** —— `import type` / `export type` 在剥除
   // 后不留节点，而 .ts 源码因它们**仍是模块**（strict、顶层 this === undefined）。
@@ -613,16 +747,21 @@ function runTranspiledInner(
   // 调用期缺失 = 抛（原生 MODULE_NOT_FOUND ⇒ catch 臂是活代码）。
   let moduleLoading = true;
   const hostArgNames = NUDO_HOST_ARG_NAMES;
+  // 本模块求值的 import 刷新面（见 bindImportSlot / ImportSlotState）
+  const importSlotState: ImportSlotState = { table: undefined };
   const hostArgs = hostArgNames.map((n) => {
     if (n === "__nudoModules") return modules;
     if (n === "__nudoBindImport") {
-      return (spec: string, name: string) => bindImport(modules, spec, name);
+      return (spec: string, name: string, setter?: (v: unknown) => void) =>
+        bindImportSlot(
+          importSlotState,
+          () => readImportBinding(modules, spec, name),
+          setter,
+        );
     }
     if (n === "__nudoBindNamespace") {
-      return (spec: string) => bindNamespace(modules, spec);
-    }
-    if (n === "__nudoRegisterImportRefresh") {
-      return (fn: () => void) => registerLiveImportRefresh(fn);
+      return (spec: string, setter?: (v: unknown) => void) =>
+        bindImportSlot(importSlotState, () => readNamespaceBinding(modules, spec), setter);
     }
     if (n === "__nudoReplaces") return allInject;
     if (n === "__nudoRequire") {
@@ -675,6 +814,12 @@ function runTranspiledInner(
       };
     }
     if (n === "__nudoExports") return dynExports;
+    if (n === "__nudoLiveExport") {
+      // ESM live binding 的可观察面：导出槽 getter 经 live 包装，import 绑定
+      // 读取（readImportBinding）据此拿到依赖导出槽的原始读作探测读
+      // （live-imports.ts 观察窗）。
+      return (get: () => unknown) => liveExportGetter(get);
+    }
     return rtAllBindings()[n];
   });
 
@@ -700,12 +845,10 @@ function runTranspiledInner(
     // new Function SyntaxError ⇒ 整文件求值失败（fail-closed unknown ⇒
     // L2 门禁绿灯 exit 0）。口径：**模块级绑定优先**——撞名的注入跳过
     // （import 绑定的 mock 已在发射期改写为读 __nudoEnv 值，此处不再二次
-    // 注入；用户自己声明的同名顶层绑定胜出）。占用名 = 源顶层声明 / import
-    // 本地名 / CJS 前导 + 发射器条件绑定的 refresh keep 变量 + 上方已拼入的
-    // @nudo:replace / @nudo:as 注入绑定。
+    // （用户自己声明的同名顶层绑定胜出）。占用名 = 源顶层声明 / import 本地
+    // 名 / CJS 前导 + 上方已拼入的 @nudo:replace / @nudo:as 注入绑定。
     const occupied = new Set<string>([
       ...meta.declaredNames,
-      "__nudoRefreshKeep",
       ...injectNames,
     ]);
     // Bug 254：**绑定名合法性**是第二道门（与撞名同族、同一个拼接点）。
@@ -730,13 +873,13 @@ function runTranspiledInner(
     // Bug 277：顶层 this === module.exports（Node CJS 语义）——本绑定与
     // exports 同一对象（$set 写槽就地改 ⇒ `this.x = v` 对 module.exports
     // 可见，与原生一致）。
-    js = `let exports = $obj({});\nlet module = $obj({ exports });\nconst __nudoCjsOrig = exports;\nlet ${CJS_THIS_BIND} = exports;\n${js}`;
+    js = `let exports = ${opOf("$obj")}({});\nlet module = ${opOf("$obj")}({ exports });\nconst __nudoCjsOrig = exports;\nlet ${CJS_THIS_BIND} = exports;\n${js}`;
   } else if (usesCjsThis) {
     // 无 exports/module 面的源：顶层 this 仍按文件口味取值——纯 ESM ⇒
     // undefined（原生 ESM 顶层 this 就是 undefined ⇒ `this.x = v` 抛）；
     // 非 ESM（Node `.js` 默认 CJS）⇒ module.exports 的初始形态（空对象）
     // ⇒ `this.x = v` 不再定抛。
-    js = `let ${CJS_THIS_BIND} = ${isEsmSource ? "$lit(void 0)" : "$obj({})"};\n${js}`;
+    js = `let ${CJS_THIS_BIND} = ${isEsmSource ? `${opOf("$lit")}(void 0)` : `${opOf("$obj")}({})`};\n${js}`;
   }
 
   // 动态导出（specifier/re-export/star/default）先展开，静态声明名后写。
@@ -744,7 +887,7 @@ function runTranspiledInner(
   // （ESM 早错保证 decl/specifier 不重名，star×star 按源序后者覆盖——
   // 与 collectAbsExports 顺序口径一致）。
   const cjsMerge = hasCjsExports
-    ? `(() => { const me = $get(module, "exports"); if (me !== __nudoCjsOrig && me && typeof me === "object" && "shape" in me) { return { default: me, [Symbol.for("nudo.cjsMain")]: true }; } const out = {}; if (__nudoCjsOrig && __nudoCjsOrig.shape && __nudoCjsOrig.shape.k === "obj") { for (const k of Object.keys(__nudoCjsOrig.shape.slots)) out[k] = __nudoCjsOrig.shape.slots[k].value; } return out; })()`
+    ? `(() => { const me = ${opOf("$get")}(module, "exports"); if (me !== __nudoCjsOrig && me && typeof me === "object" && "shape" in me) { return { default: me, [Symbol.for("nudo.cjsMain")]: true }; } const out = {}; if (__nudoCjsOrig && __nudoCjsOrig.shape && __nudoCjsOrig.shape.k === "obj") { for (const k of Object.keys(__nudoCjsOrig.shape.slots)) out[k] = __nudoCjsOrig.shape.slots[k].value; } return out; })()`
     : usesCjsThis
       // 只用顶层 this 的 CJS 源：顶层 this === module.exports ⇒ 其槽即导出面
       ? `(() => { const out = {}; if (${CJS_THIS_BIND} && ${CJS_THIS_BIND}.shape && ${CJS_THIS_BIND}.shape.k === "obj") { for (const k of Object.keys(${CJS_THIS_BIND}.shape.slots)) out[k] = ${CJS_THIS_BIND}.shape.slots[k].value; } return out; })()`
@@ -820,7 +963,7 @@ function runTranspiledInner(
         ]),
     "    const __nudoD = Object.getOwnPropertyDescriptor(__nudoExports, __nudoK);",
     "    if (__nudoD && __nudoD.enumerable) {",
-    "      if (__nudoD.get) __nudoSlot(__nudoK, __nudoD.get);",
+    "      if (__nudoD.get) __nudoSlot(__nudoK, __nudoLiveExport(__nudoD.get));",
     ...(hiddenFnNames.length === 0
       ? ["      else Object.defineProperty(__nudoRet, __nudoK, __nudoD);"]
       : [
@@ -832,7 +975,9 @@ function runTranspiledInner(
     "    }",
     "  }",
     `  Object.assign(__nudoRet, ${cjsMerge});`,
-    ...staticExportSlots.map((n) => `  __nudoSlot(${JSON.stringify(n)}, () => ${n});`),
+    ...staticExportSlots.map(
+      (n) => `  __nudoSlot(${JSON.stringify(n)}, __nudoLiveExport(() => ${n}));`,
+    ),
     "  return __nudoRet;",
     "})();",
   ].join("\n");
@@ -854,20 +999,31 @@ function runTranspiledInner(
   // 补发前缀；否则块级函数声明走 Annex B 提升（原生 ReferenceError 被折成
   // total）。
   const strictPrefix = sourceStrict ? `"use strict";\n` : "";
-  // Bug 82：源 strictness 同时送进 Abs 层写门（此前只喂宿主 `"use strict"`
-  // 前缀 ⇒ 写门恒按 strict，sloppy 源不可变写被误判确定 TypeError）。
-  setWriteStrict(sourceStrict);
+  // 先编译、后置写门：编译失败（SyntaxError）不得把本模块的 strictness 留在
+  // 进程级写门上（上一个模块的口径要原样留给调用方）。
   const fn = compileRuntimeModuleUnit<Record<string, unknown>>(
     `${strictPrefix}${js}\n${ret}`,
     hostArgNames,
   );
+  // Bug 82：源 strictness 同时送进 Abs 层写门（此前只喂宿主 `"use strict"`
+  // 前缀 ⇒ 写门恒按 strict，sloppy 源不可变写被误判确定 TypeError）。
+  setWriteStrict(sourceStrict);
   setEvalBindingSink(bindings);
   // BUG-026：开新求值 epoch——同名类碰撞只在
   // 本 run 内判定（跨 run 重注册是常态，
   // last-wins 覆盖语义见 class-registry.ts）
   beginClassEpoch();
   try {
-    const result = fn(...runtimeModuleArgValues(), ...hostArgs) as Record<string, unknown>;
+    // 模块初始化期标记：`$callNamed` 据此把「顶层直调依赖函数」的建模内抛按
+    // 环境相关处理（身份标记在 `bindImports` / `liveExportGetter` 读取漏斗上，
+    // 见 diagnostics/module-init.ts）。
+    let result: Record<string, unknown>;
+    enterModuleInit();
+    try {
+      result = fn(...runtimeModuleArgValues(), ...hostArgs) as Record<string, unknown>;
+    } finally {
+      exitModuleInit();
+    }
     // 私有顶层函数进**绑定表**（LSP completion / collectAbsBindingsFromGraph）：
     // 它们既不在导出面（Object.keys）也不走 $recordBinding（只记录 const/let）。
     // 只补**非枚举**名——导出面同名 re-export / CJS 合并等枚举名不重复登记
@@ -881,6 +1037,9 @@ function runTranspiledInner(
       }
     }
     runBindings.set(result, bindings);
+    // import 刷新 slot 表由本 run 结果强持有（模块体返回后才有稳定的持有方；
+    // 见 live-imports.ts 文件头「存活口径」）
+    if (importSlotState.table !== undefined) holdImportSlots(result, importSlotState.table);
     // Bug 82：把本模块 strictness 记在导出表上（非枚举 Symbol）——
     // callTranspiledExportFull 调用导出函数体时据此恢复写门口径。
     try {
@@ -892,6 +1051,8 @@ function runTranspiledInner(
   } finally {
     // 模块装载完成 ⇒ 之后的 require 缺失按**调用期**语义抛（Bug 276）
     moduleLoading = false;
+    // 本模块的导出表就此定型（环内先求值的一侧绑定到的占位表现已回填）
+    noteModuleLoad();
     setEvalBindingSink(null);
     // 每次求值出口排空微队列：模块级 Promise.then 不得窜到后续文件的调用窗口
     drainPromiseMicros();
@@ -961,6 +1122,12 @@ export function setEvalFallbackCollector(
   evalFallbackCollectorSlot.set(collector);
 }
 
+/** 当前回落 collector（无则 null）。整文件 memo 的链式 collector 用它把事件
+ *  转发给上一层（CLI 整窗 / service 闸门窗口不丢事件）。 */
+export function getEvalFallbackCollector(): ((f: EvalFallback) => void) | null {
+  return evalFallbackCollectorSlot.get();
+}
+
 /** 表达式级求值（scan 的 case 字面量实参等静态求值面）：编译单表达式经
  *  eval 运行时执行。bindings：表达式自由标识符 → Abs（调用方按绑定表注入）。
  *  编译失败抛错（调用方按需 catch）。 */
@@ -975,15 +1142,26 @@ export function evalExprAbs(
   //   同样遮蔽——此前只按 bindings 键判定 ⇒ 表达式体内的 undefined 仍折
   //   $lit(void 0)（原生读的是形参/局部绑定）。
   // 判据见 helpers.ts 的 shadowedIntrinsicsOf（声明扫描 ∪ extra 名）。
-  const shadowedIntrinsics = shadowedIntrinsicsOf(expr, new Set(Object.keys(bindings)));
-  const src = transpileExpression(expr, shadowedIntrinsics ? { shadowedIntrinsics } : {});
+  // 同一份键也是本宿主单元的**形参**（compileRuntimeUnit 的 extraNames）⇒
+  // 必须进算子名卫生的词形面（userIdents）：键与运行时算子同名（`$add` /
+  // `$get` …）时是重复形参（strict 下 SyntaxError），卫生通道据此给算子走
+  // gensym（transpile/hygiene.ts）。
+  const bindingNames = new Set(Object.keys(bindings));
+  const shadowedIntrinsics = shadowedIntrinsicsOf(expr, bindingNames);
+  const src = transpileExpression(
+    expr,
+    shadowedIntrinsics ? { shadowedIntrinsics, userIdents: bindingNames } : { userIdents: bindingNames },
+  );
   // 运行时符号由 compileRuntimeUnit 以形参注入 ⇒ 单元不拼运行时 import 行
   // （宿主编译单元一律无 import/export 语句）。
-  const js = [
-    // Bug 116：case 实参等单表达式面同模块体 ESM 语义——strict 前缀
-    `"use strict";`,
-    `return (${src});`,
-  ].join("\n");
+  // 算子卫生改名标记行必须落在编译单元的**行首**（parseOpRenameMarker 按 `^`
+  // 匹配）：表达式产物把标记写在首行，这里提到 `return (` 之前——留在括号里
+  // 则形参名不改 ⇒ 与同名绑定键重复形参（strict 下 SyntaxError）。
+  const { marker: opRenameMarker, rest: exprCode } = splitOpRenameMarker(src);
+  // Bug 116：case 实参等单表达式面同模块体 ESM 语义——strict 前缀
+  const js = opRenameMarker
+    ? [`"use strict";`, opRenameMarker, `return (${exprCode});`].join("\n")
+    : [`"use strict";`, `return (${src});`].join("\n");
   const factory = compileRuntimeUnit<Abs>(js, Object.keys(bindings));
   return factory(...runtimeArgValues(), ...Object.values(bindings));
 }
@@ -1120,8 +1298,10 @@ export function tryRunTranspiled(
   try {
     return runTranspiled(source, opts);
   } catch (e) {
-    // **模块装载期**失败 ⇒ 该模块导出全丢 ⇒ 闸门无法裁决该文件（fail-closed）
-    noteEvalFallback(e, "module", { loadFailure: true });
+    // **模块装载期**失败 ⇒ 该模块导出全丢 ⇒ 闸门无法裁决该文件（fail-closed）。
+    // 依赖侧有回落来源时调用方置 loadFailureFatal=false：失败仍计数、可观测，
+    // 但由调用方决定整文件是否失败（见 RunTranspiledOptions.loadFailureFatal）。
+    noteEvalFallback(e, "module", { loadFailure: opts.loadFailureFatal !== false });
     return undefined;
   }
 }
@@ -1150,12 +1330,14 @@ export function tryRunTranspiledDetailed(
   try {
     return { run: runTranspiled(source, opts) };
   } catch (e) {
-    // **模块装载期**失败 ⇒ 导出全丢 ⇒ 闸门无法裁决该文件（fail-closed）
-    noteEvalFallback(e, "module", { loadFailure: true });
+    // **模块装载期**失败 ⇒ 导出全丢 ⇒ 闸门无法裁决该文件（fail-closed；依赖侧
+    // 有回落来源时 loadFailureFatal=false，见 RunTranspiledOptions）
+    const loadFailure = opts.loadFailureFatal !== false;
+    noteEvalFallback(e, "module", { loadFailure });
     return {
       fallback: {
         ...evalFallbackOf(e, "module"),
-        gateFatal: gateFatalOf(e, "module", true),
+        gateFatal: gateFatalOf(e, "module", loadFailure),
       },
     };
   }
@@ -1276,7 +1458,39 @@ function callTargetOf(
   return Object.hasOwn(exports, name) ? exports[name] : undefined;
 }
 
+/**
+ * 导出调用入口的**异常边界**：目标解析（导出槽 getter / 分析面 thunk 读模块
+ * 绑定）、对象方法宿主扫描（`Object.values(exports)` 逐槽读 getter）、实参
+ * 收形（asAbsVal / $copy）与结果后处理都在被守护的 invoke **之外**——这里的
+ * 宿主异常（生成码里的未绑定引用、Abs 结构不合约…）属于**引擎边界**：既不是
+ * 用户程序抛（没有用户语义在执行），也不是「原生必抛」。此前裸逃逸出
+ * callTranspiledExportFull，越过 checkSource 的诊断收口（裸异常 + 会话态
+ * 悬挂）。统一按引擎回落结算：noteEvalFallback（origin engine ⇒ internal +
+ * gateFatal）+ result=unknown（不谎称 never）+ throws=载荷。
+ *
+ * 结算在新一帧 `runWithLoopExits` 里做：入口若已记下 loop/throw exit，由本帧
+ * 结清，不得留到调用方那一帧（`$call` 导出桥内调用时就是被调方自己的帧）。
+ * 正常路径只有一层 try（无帧开销）。
+ */
 function callTranspiledExportFullInner(
+  exports: Record<string, unknown>,
+  name: string,
+  args: Abs[],
+  opts?: { phi?: Phi; shareArgs?: boolean; preferLocal?: boolean; thisArg?: Abs },
+): TranspiledCallResult {
+  try {
+    return resolveExportCall(exports, name, args, opts);
+  } catch (e) {
+    return runWithLoopExits(() => exportCallFailure(e, EXPORT_CALL_BOUNDARY_POLICY));
+  }
+}
+
+const EXPORT_CALL_BOUNDARY_POLICY: ExportCallPolicy = {
+  referenceErrorIsFallback: true,
+  fallbackOrigin: "engine",
+};
+
+function resolveExportCall(
   exports: Record<string, unknown>,
   name: string,
   args: Abs[],
@@ -1386,25 +1600,14 @@ function callTranspiledExportFullInner(
  * - 正常返回：先 `drainPromiseMicros()`（同步返回值算完后跑 then/catch 回调），
  *   再经 asAbsVal 收形（宿主裸值 → Abs），`joinControlExits` join 早退 exits，
  *   最后 `onNormal(joined.result)`（Abs fn 分支的 returnType 观测回填）；
- * - `NudoReturn` → 返回值（与 exits join）；`NudoThrow` → result=never + throws=载荷；
- * - 原生 ReferenceError → result=never + throws=ReferenceError（`referenceErrorIsFallback`
- *   时按引擎回落处理：见选项）；
- * - 其余原生异常 → `noteEvalFallback(e)`（D6-A canary，不静默吞）+ result=unknown
- *   （fail-closed，不谎称 never）+ throws=throwPayloadOf(e)。
- *
- * 每个出口（正常 / NudoReturn / NudoThrow / 原生异常）都先排空微队列，与旧
- * 两份骨架逐路径一致。
+ * - 异常出口统一走 {@link exportCallFailure}（`policy` 决定 ReferenceError
+ *   的归类与回落来源）。
  */
 function runExportCallGuarded(
   invoke: () => unknown,
-  opts?: {
+  opts?: ExportCallPolicy & {
     /** 正常出口 join 后、返回前（Abs fn 分支的 fn.returnType 观测回填） */
     onNormal?: (r: Abs) => void;
-    /** Abs fn 分支：$call 冒出的原生 ReferenceError 按引擎回落处理
-     *  （noteEvalFallback + unknown），而非 JS 导出分支的「原生必抛」never */
-    referenceErrorIsFallback?: boolean;
-    /** 回落来源（默认 module = transpiled 用户代码；host = 宿主函数边界） */
-    fallbackOrigin?: EvalFallbackOrigin;
   },
 ): TranspiledCallResult {
   return runWithLoopExits(() => {
@@ -1419,35 +1622,61 @@ function runExportCallGuarded(
       opts?.onNormal?.(joined.result);
       return joined;
     } catch (e) {
-      drainPromiseMicros();
-      // C2.1：循环体 $loopReturn → 函数返回值（与 exits join）
-      if (isNudoReturn(e)) {
-        return joinControlExits(e.absValue);
-      }
-      if (isNudoThrow(e)) {
-        // 全臂 throw：兄弟 throw 已在 throwExits；与早退 exits 一并考虑
-        const result = joinLoopExits(never);
-        const throws = joinThrowExits(e.absValue);
-        return { result, throws };
-      }
-      // 原生 ReferenceError：class TDZ / 未声明引用——原生必抛，记入 throws
-      if (!opts?.referenceErrorIsFallback && e instanceof ReferenceError) {
-        return {
-          result: joinLoopExits(never),
-          throws: joinThrowExits(errorTypeAbs("ReferenceError")),
-        };
-      }
-      // 其余原生异常（TypeError/RangeError/栈溢出/引擎缺陷…）也必须进 throws 域：
-      // 折成「… + throws=never」会假报「保证不抛」（L2 entry-may-throw 假阴性）。
-      // result 保持 fail-closed unknown（不谎称 never）。
-      // D6-A canary：与 tryRunTranspiled 同口径记 internal 回落（不静默吞）。
-      noteEvalFallback(e, opts?.fallbackOrigin);
-      return {
-        result: joinLoopExits(unknown),
-        throws: joinThrowExits(throwPayloadOf(e)),
-      };
+      return exportCallFailure(e, opts);
     }
   });
+}
+
+/** 导出调用异常策略（{@link exportCallFailure}）。 */
+type ExportCallPolicy = {
+  /** 原生 ReferenceError 按引擎回落处理（noteEvalFallback + unknown），而非
+   *  JS 导出分支的「原生必抛」never */
+  referenceErrorIsFallback?: boolean;
+  /** 回落来源（默认 module = transpiled 用户代码；host = 宿主函数边界；
+   *  engine = 引擎边界） */
+  fallbackOrigin?: EvalFallbackOrigin;
+};
+
+/**
+ * 导出调用的**单一**异常结算（JS 函数导出 / 一等 fn Abs 导出 / 入口边界
+ * 共用——不得各自长回一份）：
+ * - `NudoReturn` → 返回值（与 exits join）；`NudoThrow` → result=never + throws=载荷；
+ * - 原生 ReferenceError → result=never + throws=ReferenceError（`referenceErrorIsFallback`
+ *   时按引擎回落处理：见选项）；
+ * - 其余原生异常 → `noteEvalFallback(e)`（D6-A canary，不静默吞）+ result=unknown
+ *   （fail-closed，不谎称 never）+ throws=throwPayloadOf(e)。
+ *
+ * 每个出口都先排空微队列（与旧两份骨架逐路径一致）。调用方负责提供
+ * loop/throw exit 的作用域帧（`runWithLoopExits`）——本函数结算时会 take。
+ */
+function exportCallFailure(e: unknown, policy?: ExportCallPolicy): TranspiledCallResult {
+  drainPromiseMicros();
+  // C2.1：循环体 $loopReturn → 函数返回值（与 exits join）
+  if (isNudoReturn(e)) {
+    return joinControlExits(e.absValue);
+  }
+  if (isNudoThrow(e)) {
+    // 全臂 throw：兄弟 throw 已在 throwExits；与早退 exits 一并考虑
+    const result = joinLoopExits(never);
+    const throws = joinThrowExits(e.absValue);
+    return { result, throws };
+  }
+  // 原生 ReferenceError：class TDZ / 未声明引用——原生必抛，记入 throws
+  if (!policy?.referenceErrorIsFallback && e instanceof ReferenceError) {
+    return {
+      result: joinLoopExits(never),
+      throws: joinThrowExits(errorTypeAbs("ReferenceError")),
+    };
+  }
+  // 其余原生异常（TypeError/RangeError/栈溢出/引擎缺陷…）也必须进 throws 域：
+  // 折成「… + throws=never」会假报「保证不抛」（L2 entry-may-throw 假阴性）。
+  // result 保持 fail-closed unknown（不谎称 never）。
+  // D6-A canary：与 tryRunTranspiled 同口径记回落（不静默吞）。
+  noteEvalFallback(e, policy?.fallbackOrigin);
+  return {
+    result: joinLoopExits(unknown),
+    throws: joinThrowExits(throwPayloadOf(e)),
+  };
 }
 
 function joinLoopExits(normal: Abs): Abs {
@@ -1459,7 +1688,9 @@ function joinLoopExits(normal: Abs): Abs {
 function joinThrowExits(base: Abs | undefined): Abs {
   const exits = takeThrowExits();
   let t = base;
-  for (const x of exits) t = t ? joinAbs(t, x) : x;
+  // 逐个合并共享同一份去重键缓存：每个载荷的键只算一次（出口多时不再逐轮重算）
+  const keyCache = exits.length > 1 ? new Map<Abs, string>() : undefined;
+  for (const x of exits) t = t ? joinAbs(t, x, keyCache) : x;
   return t ?? never;
 }
 

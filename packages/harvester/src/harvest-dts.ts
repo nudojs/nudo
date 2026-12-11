@@ -2,6 +2,7 @@ import { readFileSync, statSync } from "node:fs";
 import ts from "typescript";
 import {
   type Abs,
+  type Shape,
   type Slot,
   abs as makeAbs,
   lit as termLit,
@@ -15,7 +16,12 @@ import {
   absShapeKey,
   termToString,
 } from "@nudojs/core";
-import { absLit } from "@nudojs/core/internal";
+import {
+  tagIdentitySubtrees,
+  markSharedIdentityBrands,
+  substAbsDroppingIdentity,
+  absLit,
+} from "@nudojs/core/internal";
 
 /**
  * Harvested env：Abs 原生（与 EnvDefinition 同形）。
@@ -78,6 +84,8 @@ interface HarvestContext {
   /** simple name → class declaration (runtime values, for `export { X }` re-exports) */
   classes: Map<string, ts.ClassDeclaration>;
   instanceCache: Map<string, Abs>;
+  /** 被收割的包名（`harvestPackage` 传入；直接 `harvestDts` 为空串）——进声明面 brand 的身份 */
+  pkgName: string;
   expanding: Set<string>;
   /** 当前签名作用域内的泛型形参名（T/U…）→ 映射为 var Abs */
   typeParams: Set<string>;
@@ -361,15 +369,37 @@ function collectTypeVars(roots: readonly Abs[]): Set<string> {
 // Public API
 // ---------------------------------------------------------------------------
 
+/** env → 它的身份 brand（env 级登记副产品；缓存 env 据此做「共享写」标记） */
+const envIdentityBrands = new WeakMap<HarvestedEnv, Extract<Shape, { k: "brand" }>[]>();
+
+/** 登记 env 的身份 brand（`harvestDts` / `materializeHarvestJson` 内部用） */
+export function registerHarvestedEnvBrands(
+  env: HarvestedEnv,
+  brands: Extract<Shape, { k: "brand" }>[],
+): void {
+  if (brands.length > 0) envIdentityBrands.set(env, brands);
+}
+
+/**
+ * 把缓存 env 标成**跨分析共享**（`harvestPackageCached` / `harvestNodeTypes` 调）：
+ * 它的身份 brand 被就地写 ⇒ core 递增共享写代数 ⇒ 会话缓存据此失效，后续分析重新
+ * 物化 pristine 副本（见 core abs.ts「共享写代数」）。
+ */
+export function markHarvestedEnvShared(env: HarvestedEnv): void {
+  const brands = envIdentityBrands.get(env);
+  if (brands !== undefined) markSharedIdentityBrands(brands);
+}
+
 export function harvestDts(
   files: string[],
-  opts?: { maxFileBytes?: number; maxMs?: number },
+  opts?: { maxFileBytes?: number; maxMs?: number; pkgName?: string },
 ): HarvestedEnv {
   const maxBytes = opts?.maxFileBytes ?? 1_500_000;
   const deadline = opts?.maxMs !== undefined ? Date.now() + opts.maxMs : undefined;
   const ctx: HarvestContext = {
     globals: {},
     modules: {},
+    pkgName: opts?.pkgName ?? "",
     interfaces: new Map(),
     qualifiedInterfaces: new Map(),
     aliases: new Map(),
@@ -425,11 +455,13 @@ export function harvestDts(
     skipped: ctx.skipped,
   };
   if (ctx.degraded > 0) stats.degraded = ctx.degraded;
-  return {
-    globals: ctx.globals,
-    modules: ctx.modules,
-    stats,
-  };
+  // 身份键 × 就地写：env 离开收割器之前，实例缓存里每个带身份的 brand 登记身份子树
+  // （磁盘读回在 `materializeHarvestJson` 同口径）。副本点的登记只覆盖经副本产生的孪生；
+  // 同一个包从不同目录各收割一次会产出不经副本点的同键对象。brand 列表留存给缓存 env
+  // 的「共享写」标记（`markHarvestedEnvShared`）。
+  const env: HarvestedEnv = { globals: ctx.globals, modules: ctx.modules, stats };
+  registerHarvestedEnvBrands(env, tagIdentitySubtrees(ctx.instanceCache.values()));
+  return env;
 }
 
 export function emitEnvModule(env: HarvestedEnv, pkgName: string): string {
@@ -1920,10 +1952,34 @@ function sigFingerprint(paramTypes: readonly Abs[], returnType: Abs): string {
   return `harv(${paramTypes.map((p) => boundedAbsKey(p)).join(",")})=>${boundedAbsKey(returnType)}`;
 }
 
-/** Abs 指纹（结构 + α term 身份）——泛型实例化缓存键用 */
+/**
+ * Abs 指纹（结构 + α term 身份）——泛型实例化缓存键用。
+ *
+ * 大类型实参不走 `absShapeKey`：它按键**路径**展开共享 DAG（见
+ * `boundedAbsKey`），键长随分叉层数指数增长——`typescript.d.ts` 的
+ * `server.Project` 族（`Project` ⇄ `ProjectService` ⇄ `ScriptInfo` 互相引用，
+ * 经 instanceCache 共享同一批对象）在 `instanceFor` 的缓存键上撑到数 GB、
+ * 进程 OOM。Bug 213 给签名指纹与并集各加过护栏，这里是第三个漏网点。
+ *
+ * 口径：路径数 ≤ MAX_JOIN_PATHS 的实参保持精确结构键（既有命中面逐字不变）；
+ * 超限的实参用有界摘要 + **对象身份**——缓存命中的实例是同一个对象 ⇒ 同键；
+ * 新造的结构类型身份不同 ⇒ 不命中，只多展开一次。不用「更深的有界摘要」：
+ * 两个大类型在前若干节点上一致就会串型（Box<A> 折成 Box<B>），静默错型。
+ */
+const bigArgIds = new WeakMap<Abs, number>();
+let nextBigArgId = 1;
 function absFingerprint(a: Abs): string {
-  const key = absShapeKey(a);
   const term = a.term && a.term.op !== "lit" ? termToString(a.term) : "";
+  const termPart = term ? `#${term}` : "";
+  if (absPathCost(a, MAX_JOIN_PATHS, new Set<Abs>()) > MAX_JOIN_PATHS) {
+    let id = bigArgIds.get(a);
+    if (id === undefined) {
+      id = nextBigArgId++;
+      bigArgIds.set(a, id);
+    }
+    return `${boundedAbsKey(a)}#obj${id}${termPart}`;
+  }
+  const key = absShapeKey(a);
   return term ? `${key}#${term}` : key;
 }
 
@@ -2111,6 +2167,16 @@ function collectIfaceEntries(
   return out;
 }
 
+/**
+ * 声明面 brand 的身份：包 + 命名空间链 + 声明名。与 `instanceFor` 的缓存键同口径
+ * （`ns:<链>:<名>`）——同一缓存键 ⇒ 同一个 Abs 对象 ⇒ 同一身份；身份只进 `absKey`
+ * （成员面不进键），不进展示（`name`）与名义 leq。
+ */
+function qualifiedTypeId(ctx: HarvestContext, key: string, refNs?: readonly string[]): string {
+  const nsTag = refNs && refNs.length > 0 ? `ns:${refNs.join(".")}:` : "";
+  return `${ctx.pkgName}::${nsTag}${key}`;
+}
+
 function instanceFor(
   ctx: HarvestContext,
   key: string,
@@ -2224,7 +2290,7 @@ function instanceFor(
       ? absBrandOpen(decl.name?.text ?? key)
       : absBrand(decl.name?.text ?? key, properties);
     // 仅小接口做 α 实例化；LoDashStatic/Chain 等巨型接口 substAbs 会 OOM
-    if (effective.length > 0 && Object.keys(properties).length <= 40) {
+    if (!opaque && effective.length > 0 && Object.keys(properties).length <= 40) {
       const map = new Map<string, Abs>();
       const tps = decls[0]!.typeParameters ?? [];
       tps.forEach((tp, i) => {
@@ -2232,6 +2298,17 @@ function instanceFor(
         if (arg) map.set(tp.name.text, arg);
       });
       if (map.size > 0) value = substAbs(value, map);
+    }
+    // 声明面身份：物化态带 (qid, args) ⇒ `absKey` 只按身份取键、不展开成员面（共享
+    // DAG 上按路径展开 = 指数级）。open 态不带——它与物化态必须不同键，否则
+    // `makeSum` 去重会把 open 态并进物化态（或反之）。**在 α 实例化之后挂**：`args`
+    // 是 `effective`，实参不引用本接口自己的类型参数，替换对它无事可做；先挂再替换
+    // 会让 `substAbs` 把随手丢弃的替换前 brand 与副本各登记一遍身份子树（每次实例化
+    // 两遍，白付）。
+    if (!opaque) {
+      const brand = value.shape as { qid?: string; args?: Abs[] };
+      brand.qid = qualifiedTypeId(ctx, key, refNs);
+      brand.args = effective;
     }
     ctx.instanceCache.set(argKey, value);
     return value;
@@ -2826,7 +2903,9 @@ function mapAliasWithArgs(
         mapType(ctx, arg, depth + 1, bindings),
       );
     });
-    return map.size > 0 ? substAbs(body, map) : body;
+    // 副本不带身份：别名副本与同名同实参的物化态单例互为同键孪生，收割侧无法逐个
+    // 登记身份子树（见 `substAbsDroppingIdentity`）；副本退回结构键，键仍有界。
+    return map.size > 0 ? substAbsDroppingIdentity(body, map) : body;
   } finally {
     ctx.typeParams = savedTp;
   }

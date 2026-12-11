@@ -102,6 +102,84 @@ export const readFile = (p: string): string => fs.readFileSync(p, "utf-8");
 });
 
 // ---------------------------------------------------------------------------
+// strip 不降级的运行时语法（装饰器 / 自动访问器）
+// ---------------------------------------------------------------------------
+describe("strip 不得写出带装饰器或自动访问器的 .js", () => {
+/**
+ * 剥除器对 `Decorator` / `ClassAccessorProperty` 没有任何处理（不降级、不删除）
+ * ⇒ `@dec` / `accessor` 原样进产物，`node --check` 直接 SyntaxError；旧闸门的
+ * 判据表里没有这两项 ⇒ `writeStatus: "written"` + exit 0（写出即坏）。
+ *
+ * 期望：写盘**之前**检出并拒绝（库面 `stripProductDefect`），提示里点名该构造；
+ * `migrate verify` 对同一文件同结论（不能一个红一个 OK）。
+ */
+  const dirs: string[] = [];
+  afterAll(() => {
+    for (const d of dirs) rmSync(d, { recursive: true, force: true });
+  });
+  function dirOf(files: Record<string, string>): string {
+    const dir = mkdtempSync(join(tmpdir(), "nudo-mig-runtime-syntax-"));
+    dirs.push(dir);
+    writeFileSync(join(dir, "package.json"), '{ "name": "rts", "type": "module" }\n', "utf-8");
+    for (const [name, content] of Object.entries(files)) {
+      writeFileSync(join(dir, name), content, "utf-8");
+    }
+    return dir;
+  }
+  const DECORATOR = `function dec(): PropertyDecorator {
+  return () => {};
+}
+export class A {
+  @dec()
+  m(): number {
+    return 1;
+  }
+}
+`;
+  const ACCESSOR = `export class B {
+  accessor x: number = 1;
+}
+`;
+
+  it("类成员装饰器 ⇒ 拒绝写盘 + exit 1（提示里点名 decorator）", () => {
+    const dir = dirOf({ "dec.ts": DECORATOR });
+    const r = runCliTsx(["migrate", "strip", "--write", dir]);
+    expect(r.status).toBe(1);
+    expect(`${r.stdout}${r.stderr}`).toContain("decorator");
+    expect(existsSync(join(dir, "dec.js"))).toBe(false);
+    expect(readFileSync(join(dir, "dec.ts"), "utf-8")).toBe(DECORATOR);
+  });
+
+  it("自动访问器 `accessor x` ⇒ 拒绝写盘 + exit 1（提示里点名 accessor）", () => {
+    const dir = dirOf({ "acc.ts": ACCESSOR });
+    const r = runCliTsx(["migrate", "strip", "--write", dir]);
+    expect(r.status).toBe(1);
+    expect(`${r.stdout}${r.stderr}`).toContain("accessor");
+    expect(existsSync(join(dir, "acc.js"))).toBe(false);
+  });
+
+  it("--json：失败信封的 pathErrors 带文件名，同批好文件也不落盘、没有 written 行", () => {
+    const dir = dirOf({
+      "dec.ts": DECORATOR,
+      "ok.ts": "export const twice = (n: number): number => n * 2;\n",
+    });
+    const r = runCliTsx(["migrate", "strip", "--write", "--json", dir]);
+    expect(r.status).toBe(1);
+    const env = JSON.parse(r.stdout) as Array<{
+      ok?: boolean;
+      results?: Array<{ outFile: string; writeStatus?: string }>;
+      pathErrors?: Array<{ path: string; message: string }>;
+    }>;
+    expect(env[0]!.ok).toBe(false);
+    expect(env[0]!.pathErrors?.[0]?.path).toContain("dec.ts");
+    expect(env[0]!.pathErrors?.[0]?.message).toContain("decorator");
+    // 原子性：好文件零写盘，机器面不得出现 written
+    expect(env[0]!.results?.some((row) => row.writeStatus === "written")).toBe(false);
+    expect(existsSync(join(dir, "ok.js"))).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------
 // strip 产物被 check 跳过（发布物零覆盖 ⇒ 假绿）
 // ---------------------------------------------------------------------------
 describe("strip 产物被 check 跳过（发布物零覆盖 ⇒ 假绿）", () => {

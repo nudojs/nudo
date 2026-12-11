@@ -41,6 +41,11 @@ const entry = (body: string): RegExp => new RegExp(`^(?:${body})${AVOID_SUFFIX}$
 const KNOWN_INTERNAL_NAMES: ReadonlyArray<readonly [RegExp, string, string]> = [
   // ---- emit.ts：fork 协议分配器 forkTmpNames（b）----
   [entry("__fk\\d+(_set)?_.+"), "__fk1_set_x", "emit.ts forkTmpNames（__fk<i>_<绑定名> / __fk<i>_set_<绑定名>）"],
+  [
+    entry("__nudoAcc\\d+_.+"),
+    "__nudoAcc0_n",
+    "emit.ts emitForkAccessors（遮蔽边界外侧的访问器 `[() => n, (v) => { n = v; }]`）",
+  ],
   [entry("__cont|__fkT|__fkR|__fkCons|__fkArmMemo|__fkCopyMemo"), "__fkT", "emit.ts forkTmpNames 单例（cont/test/result/构造臂/memo）"],
   // ---- emit.ts：switch 协议分配器 switchTmpNames（b）----
   // 注意臂 set 标志是 `__sw${i}set_${n}`（set 前**无**下划线——与 fork 族

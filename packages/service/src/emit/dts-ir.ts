@@ -8,6 +8,9 @@
  *
  * 这不是完整 IR；后续 module / class / return 面按同一方向迁移。
  */
+import type { TsTypeParamInfo } from "@nudojs/core/internal";
+import type { LoadModule } from "../load-module.ts";
+import type { DroppedAnnotation } from "./dts-annotation-text.ts";
 
 /** 参数位（渲染前的中间形态）。 */
 export type DtsParam = {
@@ -178,6 +181,30 @@ export interface DtsNamespaceSurface {
   exportNames?: string[];
   /** 成员声明行 */
   members: string[];
+  /**
+   * 裸 `declare namespace X { … }`：声明原文已镜像进 `typeDeclarations`
+   * （名字只登记给注解解析用）⇒ 成员发射通道跳过。
+   */
+  ambient?: boolean;
+}
+
+/**
+ * 未导出的模块局部声明（BUG-461）：引用闭包按「产品文本引用了谁」补发。
+ *
+ * tsc `--declaration` 不被导出面限制：**被已发射声明引用到的**模块局部声明
+ * 会带进产物（`declare const brand: unique symbol` 被 interface 的计算键
+ * 引用 ⇒ 保留）。`surface.values` / `surface.classes` 已有类型事实，这里补
+ * 两样东西：① 声明原文（ambient 声明逐字镜像，避免注解 → Abs → 文本的
+ * 有损往返）；② 「这是未导出声明」的可枚举面（闭包只补这里登记的条目）。
+ */
+export interface DtsLocalDeclarationSurface {
+  /**
+   * `ambient`：源码就是 `declare const/let/var` / `declare class`（`text` 是
+   * 声明原文）；`class`：顶层非导出真实类（走 `declare class` 渲染通道）。
+   */
+  kind: "ambient" | "class";
+  /** `declare` 声明原文（含 `;`）；非 ambient / 切不出原文 ⇒ undefined */
+  text?: string;
 }
 
 /**
@@ -208,6 +235,12 @@ export interface DtsClassFieldSurface {
   isAbstract?: boolean;
   /** well-known symbol 键（`[Symbol.iterator]` ⇒ `@@iterator`）；发射还原括号形态 */
   symbolKey?: boolean;
+  /**
+   * 源码写了、但按原文立不住的字段注解（台账条目，见 `dts-annotation-text.ts`）：
+   * `type` 是回落类型（初始化器形状 / `unknown`），发射时在该字段声明前落
+   * `nudo:dropped-type-annotation` 行——与返回位同一份台账。
+   */
+  droppedAnnotation?: DroppedAnnotation;
 }
 
 /** 类方法声明面（实例 / static 共用）。 */
@@ -280,10 +313,29 @@ export interface DtsClassSurface extends DtsClassMemberSurface {
   isExpression?: boolean;
 }
 
+/**
+ * `dtsModuleSurface` 的装载选项。
+ *
+ * `loadModule`：模块文本加载器（与 service `LoadModule` 同签名）。缺省
+ * `defaultLoadModule`（读磁盘）；LSP 注入宿主 loader（未保存缓冲区感知）
+ * 后，依赖改动不必先落盘。
+ */
+export interface DtsModuleSurfaceOptions {
+  loadModule?: LoadModule;
+}
+
 /** 模块导出面（导出名 → 本地绑定 + 类 / 值 / namespace / 导入）。 */
 export interface DtsModuleSurface {
   exportBindings: Map<string, string>;
   reexports: string[];
+  /**
+   * 具名再导出（`export { X as Y } from "…"`）：导出名 → 来源说明符 + 来源
+   * 模块里的原名。`importedName: "*"` 表示 `export * as Y from "…"`（整面
+   * 命名空间映射，查询时按限定名的剩余路径下沉）。
+   */
+  reexportBindings?: Map<string, { specifier: string; importedName: string }>;
+  /** `export * from "…"` 的来源说明符（按源码序；不传递 default）。 */
+  starReexportSpecifiers?: string[];
   typeOnlyExportBindings?: Map<string, string>;
   classes: Map<string, DtsClassSurface>;
   imports?: Map<string, DtsImportSurface>;
@@ -297,8 +349,31 @@ export interface DtsModuleSurface {
   typeParamClauses?: Map<string, string>;
   paramDefaults?: Map<string, Array<string | undefined>>;
   namespaceImports?: Map<string, string>;
+  /**
+   * 未导出模块局部声明（本地名 → 声明面事实）。引用闭包的候选集：只有被
+   * 产品文本引用到的条目才补发（tsc `--declaration` 同口径）。
+   */
+  localDeclarations?: Map<string, DtsLocalDeclarationSurface>;
   exportEquals?: {
     readonly local: string;
     members?: string[];
   };
+  /**
+   * 相对说明符 → 被导入模块的导出面（源码可读时才有；裸包名 / 读不到 /
+   * 已访问 / 超深 ⇒ undefined）。装载器可注入（`DtsModuleSurfaceOptions`），
+   * 被导入模块的解析路径作为下一跳的 `fromFile` ⇒ 再导出链可继续下探。
+   */
+  importedSurfaceOf?: (specifier: string) => DtsModuleSurface | undefined;
+  /**
+   * 带类型形参的本地声明（类 / 接口 / 类型别名 / 函数）→ 形参事实。
+   * 稀疏：没有形参的声明不入表。判据是「裸引用该类型是否缺必填类型实参」。
+   */
+  declaredTypeParams?: Map<string, readonly TsTypeParamInfo[]>;
+  /**
+   * 类型形参事实查询（类型空间）：本地声明 → 导出别名 → 导入 → 具名再导出
+   * → `export *` 链。被导入模块的模块面同样实现本查询 ⇒ 再导出链一路走到
+   * 声明处；环 / 深度超限在装载层截断（事实不可知 ⇒ undefined，不猜）。
+   * 名字是限定名（`N.Box` / `M.T.Deep`）时按根解析。
+   */
+  declaredTypeParamsOf?: (name: string) => readonly TsTypeParamInfo[] | undefined;
 }

@@ -83,6 +83,8 @@ description: "Agent API —— 语言服务器内的 nudo.* 命令：check（Abs
 
 全文件用例报告 —— 数据与 CLI `nudo test --json` 一致。CI 优先 CLI `nudo check` / `nudo test`；本工具名为遗留，映射到 test/check 观察面。
 
+`ok` / `summary.errors` 与 CLI 走同一个信封构造器。断言失败或出现 error 级诊断（含模块求值失败）时结果置 `isError: true`；此时文本面带 CLI 同一段断言行（`✗ 0 passed · 2 failed · 0 unchecked`）。
+
 **参数：**
 
 | 名称 | 类型 | 描述 |

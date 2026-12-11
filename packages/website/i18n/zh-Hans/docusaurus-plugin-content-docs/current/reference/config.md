@@ -131,6 +131,7 @@ VS Code 设置 `nudo.inlayHints.parameters`（Zed 对应 `language-servers.nudo.
 | `NUDO_CACHE_MAX_FNS` | 会话 LRU `maxFns` | `1024` | 规则同上。 |
 | `NUDO_CACHE_MAX_EVALRUNS` | 会话 LRU `maxEvalRuns` | `32` | 规则同上。 |
 | `NUDO_DEPS_CACHE_DIR` | 跨项目 `@types` harvest 缓存根 | `~/.cache/nudo/deps` | 路径，或 `off` / `0` 关闭 deps 层。fail-open；见[性能](../guides/performance.md)。 |
+| `NUDO_DEPS_CACHE_MAX_MB` | deps 缓存体积上限 | `256` | 单位 MiB；其它取值回落默认。每次写盘后按 mtime 从旧到新淘汰（FIFO）直到目录回到上限内；刚写入的条目不淘汰。 |
 | `NUDO_HARVEST_NODE` | `@types/node` harvest | 开启 | `off` 关闭 Node API harvest（显式跳过，不是静默回退）。 |
 | `NUDO_DRAFT_FORCE` | 契约草稿写盘守卫 | 未设置 | `1` 允许在找不到项目根时执行 `contract --draft --write`（及 agent 草稿写盘工具），**并**允许 `contract --from-dts --write` 覆盖内容不同的既有**机器原稿**。**人工改过的草稿永不覆盖**。 |
 
@@ -145,6 +146,6 @@ VS Code 设置 `nudo.inlayHints.parameters`（Zed 对应 `language-servers.nudo.
 | `maxForks` | `NUDO_MAX_FORKS` > `nudo.analysis.maxForks` > 5000（无 CLI 旗标）。 |
 | `sessionCache.*` | 显式宿主 API（`setSessionCacheLimits`）> `NUDO_CACHE_MAX_*` > `nudo.sessionCache.*` > 默认。 |
 | 磁盘缓存 | `nudo.cache`（任何显式值，含 `false`）> `NUDO_CACHE_DIR`（仅键未设置时）> 关。 |
-| `NUDO_DEPS_CACHE_DIR` / `NUDO_HARVEST_NODE` / `NUDO_DRAFT_FORCE` | 纯环境变量旋钮；没有 `package.json` 对应键。 |
+| `NUDO_DEPS_CACHE_DIR` / `NUDO_DEPS_CACHE_MAX_MB` / `NUDO_HARVEST_NODE` / `NUDO_DRAFT_FORCE` | 纯环境变量旋钮；没有 `package.json` 对应键。 |
 
 配置查找本身（`findProjectConfig`）以被分析文件的位置为锚点，因此同一 monorepo 里给不同子包各自放带 `nudo` 键的 `package.json` 即可让它们使用不同配置。

@@ -489,6 +489,7 @@ const richAbs = (): Abs =>
             "exact",
           ),
         },
+        toString: { value: num(), optional: true },
       },
     },
     undefined,

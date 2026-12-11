@@ -2,7 +2,8 @@
  * 引擎精度残余验证：
  * T5 成员/类方法调用点收集 → call@ 合成
  * T6 类方法 derivation 根走类方法桥（不再 fail-closed 跳过）
- * T7 方法槽 returnType 在首次调用后填入（展示不再恒 `() => ?`）
+ * T7 方法槽 returnType：已调用的由观测落账；未调用的（源码里没有调用点的
+ *    对象成员函数）由函数体试算补全——展示不再出现 `() => ?`
  */
 import { describe, it, expect } from "vitest";
 import { deriveFromRoot } from "@nudojs/service/emit";
@@ -121,8 +122,8 @@ export class Adder {
   });
 });
 
-describe("T7 method slot returnType after first call", () => {
-  it("called method slot fills returnType; uncalled stays () => ?", () => {
+describe("T7 method slot returnType（已调用：观测落账；未调用：按函数体试算补全）", () => {
+  it("called method slot fills returnType; uncalled method slot is completed from its body", () => {
     const src = `
 function createCounter() {
   let count = 0;
@@ -141,12 +142,12 @@ export function use() {
     const use = r.functions.find((f) => f.name === "use");
     const call = use?.cases.find((c) => c.name.startsWith("call@") || c.name.startsWith("entry@"));
     const display = call ? formatAbs(call.abs) : "NO_CASE";
-    console.log("T7 display:", display);
     // 已调用的 increment 不再是 `() => ?`
     expect(display).not.toMatch(/increment: \(\) => \?/);
     expect(display).toMatch(/increment: \(\) => /);
-    // 未调用的 getCount 仍诚实显示 `() => ?`（未调用前无 returnType）
-    expect(display).toMatch(/getCount: \(\) => \?/);
+    // 未调用的 getCount 由函数体试算补出返回位（试算排在全部求值之后：
+    // use 里那次 increment 已落账 ⇒ 读到的是 1），不再发布 `?`
+    expect(display).toBe("{ increment: () => 1, getCount: () => 1 }  #exact");
   });
 
   it("both methods fill once both are called", () => {
@@ -174,7 +175,7 @@ export function use() {
     expect(display).not.toMatch(/getCount: \(\) => \?/);
   });
 
-  it("uncalled method with formals shows param names (not fake zero-arity)", () => {
+  it("uncalled method with formals shows param names and a completed return slot", () => {
     const src = `
 function make() {
   return {
@@ -188,11 +189,11 @@ export function use() { const o = make(); return o; }
     const use = r.functions.find((f) => f.name === "use");
     const call = use?.cases.find((c) => c.name.startsWith("call@") || c.name.startsWith("entry@"));
     const display = call ? formatAbs(call.abs) : "NO_CASE";
-    console.log("T7 display formals:", display);
-    // 有形参 → 展示形参名；returnType 仍诚实 `?`
-    expect(display).toMatch(/add: \(n\) => \?/);
-    // 真零参仍 `() => ?`（诚实）
-    expect(display).toMatch(/tag: \(\) => \?/);
+    // 有形参 → 展示形参名；返回位按函数体试算补全（`n` 无约束 ⇒ `n + 1` 是
+    // number | string），不再发布 `?`
+    expect(display).toMatch(/add: \(n\) => number \| string/);
+    expect(display).not.toMatch(/\?/);
+    expect(display).toMatch(/tag: \(\) => 1/);
   });
 
   it("uncalled class method extract shows param names", () => {

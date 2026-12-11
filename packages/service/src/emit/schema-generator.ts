@@ -13,7 +13,12 @@
 
 import type { Abs, NudoConstraint, Pred, Term } from "@nudojs/core";
 import { absToConstraint, isIntFlag, joinAbs, predToString, provenanceOf } from "@nudojs/core";
-import { formatObjectKey, toJsBindingIdent, ProjectionBudget } from "@nudojs/core/internal";
+import {
+  formatObjectKey,
+  hasPropertyClause,
+  toJsBindingIdent,
+  ProjectionBudget,
+} from "@nudojs/core/internal";
 import { widenAbsPrim } from "../evaluator/call-record.ts";
 import { sanitizeLineCommentText } from "./line-comment.ts";
 import { isHiddenInternalSlot, isInvisibleObjSlot } from "./internal-slot.ts";
@@ -1277,12 +1282,14 @@ function renderZod(node: SchemaNode): { source: string; dropped: string[] } {
         };
       }
       // BUG-156：zod v4 在 shape 阶段对 `__proto__` **整条跳过**
-      // （`if (key === "__proto__") continue;`）⇒ 声明的必填字段**从不被校验**
-      // ⇒ 违约值被静默放行（假绿），而 dts / guard / standard 三面都要求它。
-      // 故把该槽剔出 shape，改用 `.superRefine()` 显式校验**自有数据属性**。
-      const protoSlots: Array<{ key: string; node: SchemaNode; optional?: boolean }> = [];
+      // （`if (key === "__proto__") continue;`）⇒ 该槽不能交给 `z.object` 校验
+      // （交给它的后果 = 声明的必填字段**从不被校验**，违约值被静默放行）。
+      // 它的存在性 + 值校验与成员名键的在场子句一起，在下面的 `z.preprocess`
+      // 回调里对**原始输入**做（挂 refinement 在 `z.object` 之后是错的：那里收到
+      // 的是解析后的输出，该键不在 shape 里 ⇒ 输出上永远没有它 ⇒ 必填槽恒报
+      // required，连规范真值也拒）。
       const entries = node.slots
-        .filter((slot) => (slot.key === "__proto__" ? (protoSlots.push(slot), false) : true))
+        .filter((slot) => slot.key !== "__proto__")
         .map((slot) => {
           const inner = renderZod(slot.node);
           dropped.push(...inner.dropped);
@@ -1293,58 +1300,96 @@ function renderZod(node: SchemaNode): { source: string; dropped: string[] } {
         .join(", ");
       let source = `z.object({ ${entries} })`;
       if (indexInner !== undefined) source += `.catchall(${indexInner.value})`;
-      // BUG-096：键存在性口径三面统一 —— 规则是「自有属性 或 原型链上的键，
-      // 但 `Object.prototype` 自身的成员（污染键 `toString` / `valueOf` /
-      // `constructor` / `hasOwnProperty` …）不算在场」。guard 面
-      // （core `denote.ts` 的 `hasPropertyClause`）与 standard 面
-      // （`standard-schema.ts` 的 `hasProperty` / `__nudoHasProperty`）都按
-      // 这条子句判；`z.object` 原生按 `in` 判在场（含 Object.prototype 成员）
-      // ⇒ 槽名撞污染键时 zod 比另两面**松**（`Object.create({ toString: "s" })`
-      // 被放行）。这里用 `.superRefine` 补上同一条子句 ⇒ 三面逐值同裁决。
+      // 键存在性口径三面单源（core `denote.ts` 的 `hasPropertyClause`，按**属性
+      // 归属**判定：自有属性或更近的原型 ⇒ 在场；owner 是 `Object.prototype`
+      // 自身 ⇒ 缺席）。guard 面 / standard 面内联同一条子句；`z.object` 原生按
+      // `in` 判在场（含 Object.prototype 成员）⇒ 槽名撞成员名时 zod 比另两面
+      // **松**（`{}` 会被按原型成员放行）。这里用 `z.preprocess` 补上同一条
+      // 子句 ⇒ 三面逐值同裁决。
       //
-      // 只对**必填**的污染键槽补：其余键 `!(k in Object.prototype)` ⇒ 子句
-      // 退化成 `k in value`（即 zod 原生判据），无需额外代码。
+      // 必填的成员名键槽补显式子句（缺席 ⇒ required）；**可选**成员名键槽缺席
+      // 合法，补不了「缺席报错」这条子句，但 zod 的可选分支仍按 `key in input`
+      // 判在场：键只继承自 `Object.prototype` 时它拿继承成员去按值校验 ⇒ `{}`
+      // 假红。故产物再把内层 `z.object` 看到的 `in` 判据换成本回调里同一份归属
+      // 规则（Proxy 的 `has` 陷阱只改写名字撞 `Object.prototype` 成员的键、内联
+      // `hasPropertyClause`，其余键 = 原生 `in`；`get` 用
+      // `Reflect.get(target, key)` 转发 ⇒ 值读取与原对象同口径：更近原型上的
+      // 自有值照常生效、访问器的 `this` 仍是原对象；不复制、不丢描述符）。其余键子句退化成
+      // `k in value`（即 zod 原生判据），无需额外代码。`__proto__` 槽（必填 /
+      // 可选）必须补：zod 根本不看它——必填且缺席 ⇒ required；在场的值交给该槽
+      // 自己的 zod 节点校验。必填成员名槽已有显式子句 ⇒ 不再包 Proxy（否则内层
+      // 对同一路径再报一条 nonoptional，重复噪声）。
       //
-      // BUG-050：该子句必须校验**原始输入**。`.superRefine` 挂在 `z.object`
-      // 之后收到的是解析后的输出——zod 已把 `in` 命中的继承值物化成自有属性
-      // ⇒ `Object.hasOwn(value, k)` 恒真、子句成为死代码。改用
-      // `z.preprocess`（在解析前执行；内层 schema 的输出类型不变）：
-      // `Object.create({ toString: "s" })` 仍按原型键放行，`{}` 被拒。
-      const requiredChecks: string[] = [];
+      // BUG-050：子句必须校验**原始输入**。挂在 `z.object` 之后的 refinement
+      // 收到的是解析后的输出——zod 已把 `in` 命中的继承值物化成自有属性 ⇒
+      // 存在性子句成为死代码。`z.preprocess` 在解析前执行；代价是产物的
+      // `z.input` 变 `unknown`（`z.output` 不变）。
+      //
+      // 一次报全：zod 的 pipe 在 transform 阶段出过问题后**不再跑**内层 schema
+      // （`ctx.addIssue({ …, continue: true })` 也不改这一点——zod 4.6.7 实测）
+      // ⇒ `{}` 只报 `required`，内层本该报出的其它键问题被吞。故这里的子句报过
+      // 问题后，把内层 schema 对同一原始输入的问题**转报**出来（成功路径零成本）。
+      // 回调要引用内层 schema ⇒ 用带默认值的形参把 `z.object(...)` 绑给 `inner`
+      // （形参类型由默认值推断 ⇒ 产物仍是合法 JS，类型也不丢）。转报的问题抄成
+      // 普通对象（`{ ...issue }`）：zod 把 `addIssue` 的形参声明成带索引签名的
+      // 原始 issue 联合，解析后的 issue 是接口、没有隐式索引签名 ⇒ 直接传 TS2345。
+      // 可选成员名键槽的 `in` 判据修正（见上）。只在这些槽存在时包 Proxy：必填
+      // 成员名槽的裁决已由显式子句覆盖、`__proto__` 槽的裁决不看 `in` ⇒ 其余
+      // 形态的产物逐字不变。
+      const optionalMemberName = node.slots.some(
+        (slot) =>
+          slot.key !== "__proto__" && slot.optional && Object.hasOwn(Object.prototype, slot.key),
+      );
+      const checks: string[] = [];
       for (const slot of node.slots) {
-        if (slot.optional) continue;
-        if (!Object.hasOwn(Object.prototype, slot.key)) continue;
+        const isProto = slot.key === "__proto__";
+        if (!isProto && (slot.optional || !Object.hasOwn(Object.prototype, slot.key))) continue;
         const k = JSON.stringify(slot.key);
-        requiredChecks.push(
-          `    if (!(Object.hasOwn(value, ${k}) || (${k} in value && !Object.hasOwn(Object.prototype, ${k})))) {\n` +
-            `      ctx.addIssue({ code: "custom", message: "required", path: [${k}] });\n` +
-            `    }`,
-        );
-      }
-      for (const slot of protoSlots) {
+        const present = hasPropertyClause("value", k);
+        const required = `      failed = true; ctx.addIssue({ code: "custom", message: "required", path: [${k}] });\n`;
+        if (!isProto) {
+          checks.push(`    if (!${present}) {\n${required}    }`);
+          continue;
+        }
         const inner = renderZod(slot.node);
         dropped.push(...inner.dropped);
         dropped.push(
-          `__proto__: zod v4 skips this key in object shapes ⇒ validated via .superRefine (own data property only)`,
+          "__proto__: zod v4 skips this key in object shapes ⇒ presence + value validated on the raw input in z.preprocess; the parsed output does not carry this key (z.input is unknown, z.output unchanged)",
         );
-        source +=
-          `\n  .superRefine((value, ctx) => {\n` +
-          `    const desc = Object.getOwnPropertyDescriptor(value, "__proto__");\n` +
-          (slot.optional
-            ? `    if (!desc) return;\n`
-            : `    if (!desc) { ctx.addIssue({ code: "custom", message: "required", path: ["__proto__"] }); return; }\n`) +
-          `    const parsed = (${inner.source}).safeParse(desc.value);\n` +
-          `    if (!parsed.success) ctx.addIssue({ code: "custom", message: parsed.error.issues.map((i) => i.message).join("; ") || "invalid", path: ["__proto__"] });\n` +
-          `  })`;
+        // `Reflect.get`（≡ `value[k]`，含继承读）：preprocess 回调的 `value` 在 TS 里
+        // 收窄成 `{}`，下标读一个具体键会 TS7053。
+        const valueCheck =
+          `      const parsed = (${inner.source}).safeParse(Reflect.get(value, ${k}));\n` +
+          "      if (!parsed.success) {\n" +
+          `        failed = true; ctx.addIssue({ code: "custom", message: parsed.error.issues.map((i) => i.message).join("; ") || "invalid", path: [${k}] });\n` +
+          "      }\n";
+        checks.push(
+          slot.optional
+            ? `    if (${present}) {\n${valueCheck}    }`
+            : `    if (!${present}) {\n${required}    } else {\n${valueCheck}    }`,
+        );
       }
-      if (requiredChecks.length > 0) {
+      if (checks.length > 0 || optionalMemberName) {
+        const block = [...checks];
+        if (optionalMemberName) {
+          block.push(
+            `    value = new Proxy(value, { has(target, key) { return Object.hasOwn(Object.prototype, key) ? ${hasPropertyClause("target", "key")} : Reflect.has(target, key); }, get(target, key) { return Reflect.get(target, key); } });`,
+          );
+        }
         source =
-          `z.preprocess((value, ctx) => {\n` +
-          `  if (value !== null && typeof value === "object") {\n` +
-          requiredChecks.join("\n") +
-          `\n  }\n` +
-          `  return value;\n` +
-          `}, ${source})`;
+          `((inner = ${source}) => z.preprocess((value${checks.length > 0 ? ", ctx" : ""}) => {\n` +
+          (checks.length > 0 ? "  let failed = false;\n" : "") +
+          '  if (value !== null && typeof value === "object") {\n' +
+          block.join("\n") +
+          "\n  }\n" +
+          (checks.length > 0
+            ? "  if (failed) {\n" +
+              "    const result = inner.safeParse(value);\n" +
+              "    if (!result.success) for (const issue of result.error.issues) ctx.addIssue({ ...issue });\n" +
+              "  }\n"
+            : "") +
+          "  return value;\n" +
+          "}, inner))()";
       }
       return { source, dropped };
     }

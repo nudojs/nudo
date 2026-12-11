@@ -15,8 +15,15 @@
  *   （Bug 551）——入参可能是 bigint / 循环结构 / 带抛错 getter 的对象，消息
  *   构造与取值都必须不抛。
  * - **与 zod 面同判据**：元组定长（Bug 522）、brand 的 `instanceof`（531）、
- *   `fn` 的 `typeof`（535）、对象键存在性的 HasProperty 语义（549）——
- *   同一个 Abs 在两个方言里不得给出相反裁决。
+ *   `fn` 的 `typeof`（535）、对象键存在性（549）——同一个 Abs 在两个方言里不得
+ *   给出相反裁决。
+ * - **键存在性单源在 core**（BUG-096）：必填槽在场按**属性归属**判定——沿原型
+ *   链找到键的实际 owner，自有属性或更近的原型（`Date` 实例、用户原型上的同名
+ *   键）⇒ 在场；owner 是 `Object.prototype` 自身（或根本没有 owner）⇒ 缺席
+ *   （原型污染不是真实槽；`{}` 的 `toString` 判 required）。本文件不持有自己的
+ *   拷贝：库函数 `checkNode` 直接调 core 的 `hasPropertyByOwner`，产物里的
+ *   `__nudoHasProperty` 内联 core `hasPropertyClause` 的同一份子句文本（guard 面
+ *   / zod 面内联的也是它）。
  * - **产物可编译**：产物后缀是 `.ts` ⇒ helper / 局部量必须自带类型标注，
  *   否则 strict 工程里 TS7006 / TS7005 / TS7034 一片红（Bug 519 / 989）。
  * - **字面量保真**：节点序列化**不走 JSON**（JSON 无非有限数表示、bigint 直接
@@ -30,6 +37,7 @@
  */
 
 import type { Abs, FormalParam } from "@nudojs/core";
+import { hasPropertyByOwner, hasPropertyClause } from "@nudojs/core/internal";
 import { sanitizeLineCommentText } from "./line-comment.ts";
 import {
   absToSchemaNode,
@@ -117,27 +125,6 @@ function describeValue(value: unknown): string {
   } catch {
     return "<unserializable>";
   }
-}
-
-/**
- * 键存在性（HasProperty 语义）：原型链上的**用户**键算「在场」，但
- * `Object.prototype` 自身的成员（污染键 `toString` / `constructor` /
- * `valueOf` …）**不算**在场（原型污染不是真实槽）。
- *
- * BUG-096：这条规则是**三面唯一口径**（此前注释自称与 zod 同口径，实测
- * `Object.create({ toString: "s" })` 被 zod 放行 ⇒ 注释与实现不符）：
- * - guard 面 = core `denote.ts` 的 `hasPropertyClause`（逐字等价子句）；
- * - standard 面 = 本函数 / 产物里的 `__nudoHasProperty`；
- * - zod 面 = `schema-generator.ts` 给**必填污染键槽**补的 `.superRefine`
- *   （`z.object` 原生用 `key in data`，含 Object.prototype 成员）。
- *
- * `Object.create({ c: 1 })` 有 `c`（用户原型键 ⇒ 在场，与 zod / TS 结构类型
- * 同裁决）；`{}` 的 `toString` 不算在场（三面都判 required）。
- */
-function hasProperty(obj: Record<string, unknown>, key: string): boolean {
-  if (Object.hasOwn(obj, key)) return true;
-  if (!(key in obj)) return false;
-  return !Object.hasOwn(Object.prototype, key);
 }
 
 function checkPrimRefinements(
@@ -278,10 +265,10 @@ function checkNode(
         const rec = value as Record<string, unknown>;
         for (const slot of node.slots) {
           const key = slot.key;
-          // 键存在性：HasProperty 语义（用户原型上的真实键算「在场」）**减去**
-          // Object.prototype 自身的污染键（Bug 549 / BUG-096）——与 guard 面
-          // 的「存在性子句」、zod 面的 `.superRefine` 三面同判据（见 hasProperty）
-          if (!hasProperty(rec, key)) {
+          // 键存在性：按属性归属判定（自有属性或更近的原型 ⇒ 在场；owner 是
+          // Object.prototype 自身 ⇒ 缺席，Bug 549 / BUG-096）——直接调 core 的
+          // 单源判定，与 guard 面 / zod 面内联的子句文本同规则
+          if (!hasPropertyByOwner(rec, key)) {
             if (!slot.optional) pushIssue(issues, [...path, key], "required");
             continue;
           }
@@ -442,12 +429,12 @@ function __nudoDescribe(v: unknown): string {
     return "<unserializable>";
   }
 }
-// 键存在性：原型链上的用户键算「在场」，Object.prototype 自身的成员不算
-// （BUG-096：与产物里的 __nudoCheck 逐字同口径 + guard 面 / zod 面同规则）
+// 键存在性：按属性归属判定（自有属性或更近的原型 ⇒ 在场；owner 是
+// Object.prototype 自身 ⇒ 缺席）——产物 helper 对所有键统一内联 core 的
+// hasPropertyClause 归属游走子句（非成员名键上它与 in 运算符等价）；库函数版
+// checkNode 直接调 core 的 hasPropertyByOwner
 function __nudoHasProperty(o: Record<string, unknown>, key: string): boolean {
-  if (Object.hasOwn(o, key)) return true;
-  if (!(key in o)) return false;
-  return !Object.hasOwn(Object.prototype, key);
+  return ${hasPropertyClause("o", "key")};
 }
 function __nudoCheck(node: NudoSchemaNode, value: unknown, path: (string | number)[], issues: NudoIssue[]): void {
   function push(msg: string): void {
@@ -533,8 +520,9 @@ function __nudoCheck(node: NudoSchemaNode, value: unknown, path: (string | numbe
       const rec = value as Record<string, unknown>;
       for (const slot of node.slots) {
         const key = slot.key;
-        // 键存在性：HasProperty 语义（用户原型上的真实键算在场）减去
-        // Object.prototype 的污染键（两份实现须同口径）
+        // 键存在性：按属性归属判定（自有属性或更近的原型 ⇒ 在场；owner 是
+        // Object.prototype 自身 ⇒ 缺席）——__nudoHasProperty 内联的是 core
+        // 单源子句，与库函数版 checkNode 同裁决
         if (!__nudoHasProperty(rec, key)) {
           if (!slot.optional) { path.push(key); push("required"); path.pop(); }
           continue;

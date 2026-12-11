@@ -42,8 +42,7 @@ import type { Node } from "@babel/types";
  * 基础发射态：转译单元级的配置 / 开关 / 共享计数器袋。
  *
  * 这些字段描述「本次转译**作为一个单元**怎么发射」，不随语句 / 作用域边界
- * 重算（hostImportRefresh 的 `done` 位除外——它是发射过程中的游标，但仍属
- * 单元级状态，由 transpileFile 创建）。
+ * 重算（单元级状态由 transpileFile 创建并跨语句线程化）。
  */
 export interface BaseEmitOpts {
   /**
@@ -76,12 +75,11 @@ export interface BaseEmitOpts {
    */
   mode?: "exec" | "analyze";
   /**
-   * @internal host target 的 live import refresh 发射状态（transpileFile
-   * 创建并跨语句线程化）：`binds` 是全量刷新赋值文本（按源序，已排除
-   * mock），`done` 标记注册行是否已随首个「产生绑定」的 import 语句发射。
-   * 直接调用 `transpileStatement` 的低层单元不传 ⇒ 不发射注册行。
+   * @internal host target 的模块单元标记（transpileFile 创建并跨语句线程
+   * 化）：有值 ⇒ import 绑定随初绑交出刷新 setter（宿主据此登记刷新
+   * slot）。直接调用 `transpileStatement` 的低层单元不传 ⇒ 不发 setter。
    */
-  hostImportRefresh?: { readonly binds: readonly string[]; done: boolean };
+  hostImportRefresh?: true;
   maxLoopIters?: number;
   /** 宽松全局：标识符调用 callee 未声明 → undefined（$callNamed 保守
    *  unknown），模块不因 ReferenceError 中断——调用点发现的 exec 采集用
@@ -316,6 +314,46 @@ export interface FlowCtx {
    */
   aliasGroups?: ReadonlyArray<readonly string[]>;
   /**
+   * 本作用域可解析的**命名函数**表（名 → FunctionDeclaration 节点）。
+   *
+   * fork / 循环 pack 的快照集合按「臂内自由写」收集；`if (x) bump()` 里
+   * `bump` 体写外层绑定，臂内语句本身看不到这次写 ⇒ 写会漏进兄弟臂
+   * （`let n = 0; function set() { n = 5 } if (x) set(); return n` 折成
+   * `5 #exact`，原生 `0 | 5`）。该表让收集器沿被调函数展开自由写（传递、
+   * 环截断、展开预算 64）。作用域边界（函数体 / 模块顶层）计算：
+   * 继承外层表、扣除本层遮蔽名、并入本层（含嵌套块，止步于嵌套函数体）
+   * 的函数声明。被调用方遮蔽的名字不加入快照（发射端只能按源名快照 —
+   * 那是**另一个**绑定）。
+   */
+  scopeFns?: ReadonlyMap<string, unknown>;
+  /**
+   * fork 语句所在作用域链上的**词法重声明**名（形参 + 本层/外层语句块声明；
+   * 含函数体顶层声明——被调方写它时快照解析到的是本层绑定，而声明在本层
+   * 之外的被调写的是外层绑定）。fork 快照按源名解析：**声明在本层之外的**
+   * 被调写的名字落在此集内 ⇒ 写无法隔离 ⇒ 发射端 fail-closed（见
+   * `collectForkBindingNamesForEmit`）。
+   */
+  forkShadowNames?: ReadonlySet<string>;
+  /**
+   * 本作用域边界**自有**函数表的键（`function` 声明 / 函数值绑定 / 别名 /
+   * 对象字面量成员键）。与 `forkShadowNames` 配合：自有被调写的名字与快照
+   * 同源（sound），不参与 fail-closed 判定。
+   */
+  forkOwnFnNames?: ReadonlySet<string>;
+  /**
+   * 边界访问器表：名字 → **此处可见**的访问器变量列表（`[() => n, (v) => { n = v; }]`）。
+   * 在遮蔽边界**外侧**生成、逐层累积；fork 站点为「仅经被调展开写到」的名字
+   * 追加每个可见访问器一个槽（不知道被调函数到底写哪一层绑定 ⇒ 全收，sound）。
+   * 无访问器时零发射（产物与引入访问器前逐字相同）。
+   */
+  forkAccessors?: ReadonlyMap<string, readonly string[]>;
+  /**
+   * **严格外层作用域**声明过的名字（当前作用域之外）。用于判定遮蔽边界是否
+   * 真的遮蔽了外层同名绑定——外层根本无同名绑定时不生成访问器（`() => n`
+   * 会 ReferenceError），也不把它当作可隔离的写。
+   */
+  declaredOuter?: ReadonlySet<string>;
+  /**
    * 本作用域已提升到函数体顶部的 var 名（Bug 21）：块内 `var x = init`
    * 改发赋值 `x = init`（绑定由顶部 `let x = $lit(void 0)` 提供）。
    * 函数/方法体边界由 transpileFnBodyStmts 重算替换。
@@ -445,6 +483,8 @@ export type StmtEmitState = {
   forInRecvSeq: number;
   /** for 主路径循环变量捕获槽序号（`__nudoLv{n}`） */
   forLoopVarSeq: number;
+  /** 边界访问器名序号（`__nudoAcc{n}_<名字>`）——同层兄弟边界不撞名 */
+  forkAccSeq: number;
 };
 
 /**

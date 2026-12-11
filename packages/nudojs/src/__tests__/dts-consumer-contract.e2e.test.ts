@@ -14,6 +14,10 @@
  * 覆盖通道：abstract / 无体方法的源码面形参、构造器 rest、对象字面量成员
  * 函数、类方法返回位（注解证据），外加一条**反向对照**（普通方法的形参不得
  * 被放宽成 `unknown`）。
+ *
+ * 通道：夹具是 TS 源文件，但差分的是 **nudo 推断**出来的声明（JS 输入、以及
+ * TS 输入在显式 `--dts-authority nudo` / 回落路径上都走它）；默认 `auto` 下 TS
+ * 输入的文本来自 tsc（D1），差分就成了 tsc 对 tsc ⇒ 生成时显式 `nudo`。
  */
 import { describe, it, expect, afterAll } from "vitest";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -318,7 +322,7 @@ describe("dts 产物面的消费方差分", () => {
     for (const fixture of FIXTURES) {
       const srcPath = join(dir, `${fixture.name}.ts`);
       writeFileSync(srcPath, fixture.source, "utf-8");
-      const run = runCli(["export", srcPath, "--format", "dts", "--out", out]);
+      const run = runCli(["export", srcPath, "--format", "dts", "--dts-authority", "nudo", "--out", out]);
       expect(run.status, `export failed for ${fixture.name}:\n${run.stderr}`).toBe(0);
       const dts = readFileSync(join(out, `${fixture.name}.d.ts`), "utf-8");
       for (const want of fixture.expectDts) {

@@ -19,6 +19,7 @@ import type { Abs } from "../abs.ts";
 import { abs, confJoin, isNumPrim, isBigPrim, isStrPrim } from "../abs.ts";
 import { absShapeKey } from "../objects.ts";
 import { recordMayThrow } from "../diagnostics/may-throw.ts";
+import { MAX_UNION_WIDTH, noteUnionWidthTruncation, truncatedAbs } from "../call-budget.ts";
 import { noteAbstractArithMayThrow } from "./coerce.ts";
 
 /**
@@ -32,6 +33,17 @@ import { noteAbstractArithMayThrow } from "./coerce.ts";
  * `combine`（可选）：成员结果的**合成口径**。缺省 = 原样收成 `sum` 形状
  * （数值面口径：`2 * (cond ? 20 : 55)` ⇒ `40 | 110`，逐臂对账）。
  * 字符串面（族 09 · Bug 402）传 `joinValues` 口径 —— 见 `addsub.ts` 的调用点。
+ *
+ * **联合宽度上限**（与 `makeSum` 同一纪律：「一个值能有多宽」是硬预算，
+ * `@nudo:budget` 抬不动）：去重后的成员数越过 `MAX_UNION_WIDTH` 即停。
+ * 此前分发路径直接 `abs({k:"sum", members})` 绕过了上限——宽联合 × 宽联合
+ * 实测产出 64 010 个成员（256×256 次成员求值 + 结构键，
+ * semver `trim-comparator-whitespace.js` 单文件 9.4 s）。到上限以内的
+ * 结果逐字节不变（首现序去重）；越限：数值面整体放宽 `unknown#opaque` 并
+ * 上报 `nudo:union-truncated`；字符串面（`combine`）先按到顶的前缀合成——
+ * 合成出非 sum（即 `joinValues` 的同 prim 收拢 ⇒ `string`）即用它（string
+ * 侧 `+` 任何 ToPrimitive 成功的值恒 string，声域不变），仍是 sum ⇒ 同一
+ * 放宽。
  */
 export function distributeSumBinOp(
   op: "+" | "-" | "*" | "/" | "%",
@@ -42,18 +54,34 @@ export function distributeSumBinOp(
   combine?: (members: Abs[]) => Abs,
 ): Abs | undefined {
   if (a.shape.k !== "sum" && b.shape.k !== "sum") return undefined;
-  const parts: Abs[] = [];
+  const seen = new Set<string>();
+  const uniq: Abs[] = [];
   const as = a.shape.k === "sum" ? a.shape.members : [a];
   const bs = b.shape.k === "sum" ? b.shape.members : [b];
-  for (const x of as) {
+  let over = false;
+  outer: for (const x of as) {
     for (const y of bs) {
       const r = eval2(x, y, phi);
       if (r.shape.k === "never") continue;
-      if (r.shape.k === "sum") parts.push(...r.shape.members);
-      else parts.push(r);
+      const ms = r.shape.k === "sum" ? r.shape.members : [r];
+      for (const m of ms) {
+        const key = absShapeKey(m);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        if (uniq.length === MAX_UNION_WIDTH) {
+          over = true;
+          break outer;
+        }
+        uniq.push(m);
+      }
     }
   }
-  const uniq = dedupAbsMembers(parts);
+  if (over) {
+    const folded = combine?.(uniq);
+    if (folded !== undefined && folded.shape.k !== "sum") return folded;
+    noteUnionWidthTruncation(MAX_UNION_WIDTH + 1);
+    return truncatedAbs();
+  }
   const term =
     a.term && b.term ? simplifyTerm(app(op, [a.term, b.term])) : undefined;
   if (uniq.length === 0) {
@@ -64,18 +92,6 @@ export function distributeSumBinOp(
   }
   if (combine) return combine(uniq);
   return abs({ k: "sum", members: uniq }, term, undefined, "partial");
-}
-
-function dedupAbsMembers(ms: Abs[]): Abs[] {
-  const seen = new Set<string>();
-  const out: Abs[] = [];
-  for (const m of ms) {
-    const key = absShapeKey(m);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push(m);
-  }
-  return out;
 }
 
 export function strLitResult(s: string): Abs {

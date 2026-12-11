@@ -930,6 +930,107 @@ function byFile(stdout: string): Record<string, Sig[]> {
 
 
 // ---------------------------------------------------------------------------
+// 多目标 check 的预算遥测必须与单独 check 该目标一致
+// ---------------------------------------------------------------------------
+describe("多目标 check 的预算遥测与单独 check 一致", () => {
+/**
+ * 同一进程里先检查过别的文件，后一个目标的 `--json` `budget.forks` 会变小：
+ * 前一个目标装载的模块实例与 generalize L0 结果被后一个目标复用（跨文件
+ * 调用点扫描命中同一依赖函数的泛化结果 ⇒ 跳过求值 fork）⇒ 同一个文件的
+ * 预算取决于「它是第几个目标」。修法：多目标循环在目标之间复位模块会话与
+ * generalize L0（单目标 / watch 不复位）。本钉同时约束诊断面：复位不得改变
+ * 本目标的 error/warning/info 计数或 issues 内容。
+ */
+  const dirs: string[] = [];
+  afterAll(() => {
+    for (const d of dirs) rmSync(d, { recursive: true, force: true });
+  });
+
+  function fixture(): string {
+    const dir = mkdtempSync(join(tmpdir(), "nudo-budget-"));
+    dirs.push(dir);
+    writeFileSync(
+      join(dir, "dep.js"),
+      [
+        "export function branchy(x) {",
+        "  if (x > 10) return x + 1;",
+        "  if (x > 0) return x - 1;",
+        "  return 0;",
+        "}",
+        "",
+      ].join("\n"),
+      "utf-8",
+    );
+    writeFileSync(
+      join(dir, "a.js"),
+      [
+        'import { branchy } from "./dep.js";',
+        "export function a() {",
+        "  return branchy(5);",
+        "}",
+        "",
+      ].join("\n"),
+      "utf-8",
+    );
+    writeFileSync(
+      join(dir, "b.js"),
+      [
+        'import { branchy } from "./dep.js";',
+        "export function b() {",
+        "  return branchy(7);",
+        "}",
+        "",
+      ].join("\n"),
+      "utf-8",
+    );
+    return dir;
+  }
+
+  it("多目标里每个目标的 budget 都与其单跑逐字相等；诊断计数不变", { timeout: 120_000 }, () => {
+    const dir = fixture();
+    const run = (files: string[]) =>
+      runCliTsx(["check", ...files.map((f) => join(dir, f)), "--json"]);
+    const aloneA = run(["a.js"]);
+    const aloneB = run(["b.js"]);
+    expect(aloneA.status).toBe(0);
+    expect(aloneB.status).toBe(0);
+    const multi = run(["a.js", "b.js"]);
+    expect(multi.status).toBe(0);
+
+    type Report = {
+      file: string;
+      budget?: {
+        forks: number;
+        truncated: boolean;
+        calls: number;
+        reasons: string[];
+      };
+      summary: {
+        errors: number;
+        warnings: number;
+        infos: number;
+        functions: number;
+      };
+    };
+    const multiDoc = JSON.parse(multi.stdout) as { reports?: Report[] };
+    expect(multiDoc.reports).toHaveLength(2);
+    const first = multiDoc.reports![0]!;
+    const second = multiDoc.reports![1]!;
+    const singleA = JSON.parse(aloneA.stdout) as Report;
+    const singleB = JSON.parse(aloneB.stdout) as Report;
+    expect(basename(first.file)).toBe("a.js");
+    expect(basename(second.file)).toBe("b.js");
+    // 不变量：多目标里每个目标的预算遥测 = 该目标单跑（不是「第几个目标」的函数）
+    expect(first.budget).toEqual(singleA.budget);
+    expect(second.budget).toEqual(singleB.budget);
+    // 复位不得改诊断内容（error/warning/info 计数）
+    expect(first.summary).toEqual(singleA.summary);
+    expect(second.summary).toEqual(singleB.summary);
+  });
+});
+
+
+// ---------------------------------------------------------------------------
 // export — 部分契约的形参合流（族 17 · S1 · ）
 // ---------------------------------------------------------------------------
 describe("export — 部分契约的形参合流（族 17 · S1 · ）", () => {

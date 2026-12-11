@@ -9,6 +9,7 @@
 
 import { formatAbs, formatShape, type Abs } from "@nudojs/core";
 import type { AnalysisResult, CaseResult, FunctionAnalysis, SourceLocation } from "../analyzer.ts";
+import type { TestReport } from "../test-report.ts";
 
 export type CaseJsonCase = {
   name: string;
@@ -52,6 +53,10 @@ export type CaseJson = {
     externalFunctions: number;
     cases: number;
     diagnostics: number;
+    /** error 级诊断条数（信封的胜负计数；见 `ok`） */
+    errors?: number;
+    /** 与 check --json 同口径的消歧字段（失败信封：`pathErrors[]` 的条数） */
+    pathErrors?: number;
   };
   functions: CaseJsonFunction[];
   externalFunctions?: Array<{
@@ -85,13 +90,28 @@ export type CaseJson = {
    * 路径错误（additive）——CLI 的 `nudo test --json` 对「路径不可用」给
    * 结构化信封；agent 工具面此前只给裸 ENOENT 文本（Bug 956）。
    */
-  pathErrors?: Array<{
-    path: string;
-    code: string;
-    message: string;
-    suggestion?: string;
-  }>;
+  pathErrors?: CaseJsonPathError[];
+  /**
+   * 胜负判定（additive）——成功 / 失败两面**同形**：任何 `nudo test --json`
+   * 信封都带 `ok`（Bug 108：此前 `.ok` 恰好只在失败时消失 ⇒ 按
+   * `ok === false` 判定的消费方失效）。由 {@link finalizeCaseJson} /
+   * {@link caseJsonFailureEnvelope} 写入。
+   */
+  ok?: boolean;
+  /** 分析目标闸门错误的精确子集（additive；无闸门错误 ⇒ 不出现） */
+  targetErrors?: CaseJsonPathError[];
 };
+
+/** 信封里的路径错误条目（`pathErrors[]` / `targetErrors[]` 的元素形状）。 */
+export type CaseJsonPathError = {
+  path: string;
+  code: string;
+  message: string;
+  suggestion: string;
+};
+
+/** 带胜负判定的 CaseJson 信封（`nudo test --json` 的完整形状）。 */
+export type CaseJsonEnvelope = CaseJson & { ok: boolean };
 
 function mapCase(c: CaseResult): CaseJsonCase {
   const out: CaseJsonCase = {
@@ -185,4 +205,106 @@ export function serializeCaseJson(
   };
   if (external) json.externalFunctions = external;
   return json;
+}
+
+/** `pathErrors[]` / `targetErrors[]` 的条目（四字段逐字透传）。 */
+function pathErrorEntries(errors: readonly CaseJsonPathError[]): CaseJsonPathError[] {
+  return errors.map((e) => ({
+    path: e.path,
+    code: e.code,
+    message: e.message,
+    suggestion: e.suggestion,
+  }));
+}
+
+/**
+ * `nudo test --json` 信封的**胜负判定**（唯一实现）：
+ * 断言无失败、无路径错误、分析诊断无 error 级条目（BUG-014：模块求值
+ * 失败等 error 级诊断也挡 exit——与 check / health 的「模块级求值失败必须
+ * 红」同口径）。
+ */
+function caseJsonOk(input: {
+  failed: number;
+  pathErrorCount: number;
+  analysisErrors: number;
+}): boolean {
+  return input.failed === 0 && input.pathErrorCount === 0 && input.analysisErrors === 0;
+}
+
+/**
+ * 给 case 报告本体补齐 `nudo test --json` 信封的其余字段——**CLI `nudo test
+ * --json` 与 agent `nudo/test` 的同一个构造器**：
+ * `assertions`（断言汇总）→ `pathErrors[]`（仅有错误时出现）→ `ok` →
+ * `summary.errors`（error 级分析诊断条数；成功 / 失败两面同形）。
+ *
+ * 键的追加顺序是机器面契约的一部分（既有消费方按序读）⇒ 两个宿主都必须
+ * 走这里，不得各自再手写一份（agent 面此前缺 `ok` / `summary.errors` ⇒
+ * 失败被编码成 `undefined`，按 `ok === false` 判定的消费方判成成功）。
+ */
+export function finalizeCaseJson(
+  json: CaseJson,
+  report: TestReport,
+  pathErrors: readonly CaseJsonPathError[],
+  analysisErrors: number,
+): CaseJsonEnvelope {
+  const base: CaseJson = {
+    ...json,
+    assertions: {
+      passed: report.passed,
+      failed: report.failed,
+      unchecked: report.unchecked,
+    },
+  };
+  // 键序 = 既有 CLI 信封的追加序（assertions → pathErrors → ok →
+  // summary.errors）；`--json` 的字节面是机器消费方的契约。
+  if (pathErrors.length > 0) base.pathErrors = pathErrorEntries(pathErrors);
+  const out: CaseJsonEnvelope = {
+    ...base,
+    ok: caseJsonOk({
+      failed: report.failed,
+      pathErrorCount: pathErrors.length,
+      analysisErrors,
+    }),
+  };
+  out.summary = { ...out.summary, errors: analysisErrors };
+  return out;
+}
+
+/**
+ * `nudo test --json` 的**失败信封**（路径 / 用法 / 语法错共用一条）：与既有
+ * 「路径错误」信封逐字同构（version / ok / file / summary / functions /
+ * diagnostics / assertions / pathErrors）⇒ `--json` 下绝不出现「空 stdout +
+ * 非零 exit」，且带 `ok:false` 与 `summary.errors`（Bug 108）。
+ *
+ * `targetErrors[]`（可选）= 分析目标闸门错误的**精确子集**（`--from` 路径
+ * 错误不在其中）；无闸门错误 ⇒ 该字段**不出现**。
+ */
+export function caseJsonFailureEnvelope(
+  file: string,
+  failures: readonly CaseJsonPathError[],
+  targetErrors?: readonly CaseJsonPathError[],
+): CaseJsonEnvelope {
+  return {
+    version: 1,
+    ok: false,
+    file,
+    summary: {
+      functions: 0,
+      externalFunctions: 0,
+      cases: 0,
+      diagnostics: 0,
+      // `targetErrors` 是 `failures` 的**精确子集**（闸门错误同时留在
+      // pathErrors）⇒ 不得重复计数。
+      errors: failures.length,
+      // 与 check --json 同口径的消歧字段。
+      pathErrors: failures.length,
+    },
+    functions: [],
+    diagnostics: [],
+    assertions: { passed: 0, failed: 0, unchecked: 0 },
+    pathErrors: pathErrorEntries(failures),
+    ...(targetErrors && targetErrors.length > 0
+      ? { targetErrors: pathErrorEntries(targetErrors) }
+      : {}),
+  };
 }

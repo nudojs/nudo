@@ -184,17 +184,23 @@ function caller(y) { return uncalled(y); }
   });
 
   it("CJS export forms", () => {
+    // 赋值链：出口槽（module.exports）拿到的是链的值 ⇒ 入口名是 default；
+    // 链上不是出口槽的目标（internals.clone）不是模块入口
     const chained = analyzeFile("/test/cjs-clone.js", `const internals = {};\nmodule.exports = internals.clone = function (obj, options = {}) { return obj; };\n`);
-    const clone = chained.functions.find((f) => f.name === "clone")!;
-    expect(clone.paramNames).toEqual(["obj", "options"]);
-    expect(clone.noDeclaration).toBe(true);
-    expect(clone.entryOnly).toBe(true);
-    expect(clone.cases).toHaveLength(1);
+    expect(chained.functions.map((f) => f.name)).toEqual(["default"]);
+    const chainedDefault = chained.functions.find((f) => f.name === "default")!;
+    expect(chainedDefault.paramNames).toEqual(["obj", "options"]);
+    expect(chainedDefault.noDeclaration).toBe(true);
+    expect(chainedDefault.entryOnly).toBe(true);
+    expect(chainedDefault.cases).toHaveLength(1);
     // BUG-246：`options = {}` 的默认值参与入口域（TS 推断为空对象），
     // 不再是「默认值被忽略 ⇒ any」。
-    expect(clone.cases[0]!.argAbs.map((a) => formatShape(a))).toEqual(["any", "{  }"]);
-    expect(clone.cases[0]!.name).toMatch(/^entry@L\d+$/);
-    expect(formatShape(clone.cases[0]!.abs)).toBe("unknown");
+    expect(chainedDefault.cases[0]!.argAbs.map((a) => formatShape(a))).toEqual(["any", "{  }"]);
+    expect(chainedDefault.cases[0]!.name).toMatch(/^entry@L\d+$/);
+    // 入口名 = 裸 `module.exports = fn` 的入口名 ⇒ entry@ 真求值：`return obj`
+    // 的 obj 是入口域形参（any）。旧普查名 clone 不是模块绑定，entry@ 按名
+    // 未命中 ⇒ 占位 unknown（同一函数换个挂法结果就变）。
+    expect(formatShape(chainedDefault.cases[0]!.abs)).toBe("any");
 
     const named = analyzeFile("/test/cjs-default.js", `module.exports = function (solo) { return solo; };\nmodule.exports.pick = function (which) { return which; };\n`);
     expect(named.functions.map((f) => f.name)).toEqual(expect.arrayContaining(["default", "pick"]));

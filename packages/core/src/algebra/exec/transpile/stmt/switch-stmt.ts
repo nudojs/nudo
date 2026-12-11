@@ -17,6 +17,7 @@ import {
 import {
   indent,
   collectForkBindingNames,
+  collectForkBindingNamesForEmit,
   stmtEmitStateOf,
   internalTmpName,
   internalTmpNameSet,
@@ -139,9 +140,11 @@ export function emitSwitchStatement(
     inLoop: (opts.inLoop ?? 0) + 1,
     inSwitchArm: true,
   };
+  // 协议在 **switch 语句外** 快照：case 级声明在臂内遮蔽，不参与本协议的绑定
+  // 解析（臂内自己的 fork 由各自边界判定）⇒ 只用本边界的 `opts.forkShadowNames`。
   const recvSet = new Set<string>([
-    ...merged.flatMap((a) => collectForkBindingNames(...a.stmts)),
-    ...collectForkBindingNames(stmt.discriminant as Node),
+    ...merged.flatMap((a) => collectForkBindingNamesForEmit(a.stmts, opts)),
+    ...collectForkBindingNamesForEmit([stmt.discriminant as Node], opts),
   ]);
   const names = expandAliasNames(recvSet, opts);
   // 源有 default 则每臂一槽；无 default 时多一个「no-match=快照」槽

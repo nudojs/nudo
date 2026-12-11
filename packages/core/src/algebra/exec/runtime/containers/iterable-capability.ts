@@ -10,6 +10,7 @@ import { $lit } from "../state.ts";
 import { anyMemberResult } from "../../member-diag.ts";
 import { getEvalClass } from "../../class-registry.ts";
 import {
+  collectionExactLen,
   isMapAbs,
   isSetAbs,
   mapEntriesAbs,
@@ -25,6 +26,8 @@ import {
   matchIterElements,
 } from "../../match-iter.ts";
 import { abstractSeqElementOf } from "../../../builtins/error/iterator.ts";
+import { TYPED_ARRAY_ELEMENT } from "../../../builtins/shared.ts";
+import { genElementsOf } from "./elems.ts";
 import { urlSearchParamsEntriesOf } from "../../../builtins/error/web.ts";
 import {
   USER_ITER_MAX_STEPS,
@@ -33,9 +36,10 @@ import {
 } from "./user-iterator.ts";
 
 export function iterableExpandElements(x: Abs): Abs[] | null {
-  // BUG-401：注解 Map/Set 的 obj 模型长度未知（元素域只在 genElements）——
-  // 不得被用户迭代器协议误当精确序列。
-  if (x.facets?.brand === "Map" || x.facets?.brand === "Set") return null;
+  // BUG-401：长度未知的序列（元素域只在 genElements 代表里：注解 Map/Set 的
+  // obj 模型、迭代协议注解、长度未知的序列迭代器）——不得被用户迭代器协议
+  // 误当精确序列。
+  if (genElementsOf(x)) return null;
   if (isSetAbs(x)) return setElementsAbs(x);
   if (isMapAbs(x)) return mapEntriesAbs(x);
   // BUG-125：URLSearchParams 自身可迭代（@@iterator === entries）——
@@ -65,7 +69,8 @@ export function iterableExpandElements(x: Abs): Abs[] | null {
   // 内层 tuple 精确展开（裸 tuple 已被 $concat 顶部 tuple×tuple 分支
   // 吸收，此处只经 brand delegation 到达）：[...t1, ...brandT2] 保持
   // tuple 形状，元素域与长度均精确（此前折 arr）。
-  if (x.shape.k === "tuple") return [...x.shape.elements];
+  // rest 元组长度未知 ⇒ 不是精确序列（调用方走元素域单代表）
+  if (x.shape.k === "tuple") return x.shape.rest !== undefined ? null : [...x.shape.elements];
   return null;
 }
 
@@ -80,6 +85,12 @@ export function iterableElementDomain(x: Abs, expanded: Abs[] | null): Abs {
   if (x?.shape?.k === "any") return anyMemberResult();
   if (x?.shape?.k === "tuple") {
     const els = x.shape.elements;
+    // rest 元组：尾域并入元素域
+    if (x.shape.rest !== undefined) {
+      return els.length
+        ? [...els, x.shape.rest].reduce((u, y) => joinAbs(u, y))
+        : x.shape.rest;
+    }
     // 空 tuple spread 不贡献元素 → never；join(never, any) = any
     return els.length
       ? els.reduce((u, y) => joinAbs(u, y))
@@ -94,24 +105,44 @@ export function iterableElementDomain(x: Abs, expanded: Abs[] | null): Abs {
   // arr 元素域 = 单代表元素（顶层 arr 已被函数首部分支吸收，此臂只服务
   // brand delegation 的内层）
   if (x?.shape?.k === "arr") return x.shape.element;
-  // brand 结构面在内层（issue #147）：[...Array<T> brand] 元素域 = 内层
+  // TypedArray brand：元素域 = 族的元素域（长度不可知不影响域）；此前直接委托
+  // 内层 obj ⇒ `[...u]`（spread 走元素域而非精确展开）落 unknown[]，与 for-of
+  // 折 number 不对称。与 `elemsOf` 的非精确回退同口径（那里也只按族判）。
+  // 其余 brand 的结构面在内层（issue #147）：[...Array<T> brand] 元素域 = 内层
   // arr 元素，不再折 unknown（Set/Map/match-iter brand 在 expand 按名命中）。
   // expanded 在此必为 null（顶部 if (expanded) 已返回）——显式传 null。
-  if (x?.shape?.k === "brand") return iterableElementDomain(x.shape.shape, null);
-  // BUG-401：注解 Map/Set 的 obj 模型 + 长度未知迭代器——只贡献**元素域**
-  // 单代表，不声明长度（`$concat` 得 arr，不能折成定长 tuple）。
-  if (x?.facets?.brand === "Map" || x?.facets?.brand === "Set") {
-    const els = x.facets.genElements;
-    if (els && els.length > 0) return els.reduce((u, y) => joinAbs(u, y));
+  if (x?.shape?.k === "brand") {
+    const elem = TYPED_ARRAY_ELEMENT[(x.shape as { name?: string }).name ?? ""];
+    if (elem !== undefined) return abs({ k: "prim", type: elem }, undefined, undefined, "path");
+    return iterableElementDomain(x.shape.shape, null);
   }
+  // BUG-401：长度未知的序列（注解 Map/Set 的 obj 模型、迭代协议注解、长度未知
+  // 迭代器）——只贡献**元素域**单代表，不声明长度（`$concat` 得 arr，不能折成
+  // 定长 tuple）。
+  const carried = genElementsOf(x);
+  if (carried) return carried.reduce((u, y) => joinAbs(u, y));
   const ase = abstractSeqElementOf(x);
   if (ase !== undefined) return ase;
   return unknown;
 }
 
+/**
+ * 集合条目表（brand Set / Map）是否只是**代表表**：基数未知（构造源抽象）
+ * 或元素可能碰撞时表长不是真实条目数 ⇒ 不是精确序列。精确表
+ * （`new Set([1, 2, 3])`、`set.add(3)` 之后基数仍确切的表）不受影响。
+ *
+ * 这是「条目表能否当精确序列」的**单一判据**：elemsOf / $yieldStarElems /
+ * $concat / $arrRest / Array.from 都只经 {@link iterableExactElements}
+ * （或本谓词）提问，不各自按容器种类写死。
+ */
+export function collectionTableInexact(x: Abs): boolean {
+  return (isSetAbs(x) || isMapAbs(x)) && collectionExactLen(x) === undefined;
+}
+
 /** 只有长度确定的容器才允许走精确展开（否则 tuple 形会假装长度）。 */
 export function iterableExactElements(x: Abs): Abs[] | null {
-  if (x.facets?.brand === "Map" || x.facets?.brand === "Set") return null;
+  if (genElementsOf(x)) return null;
+  if (collectionTableInexact(x)) return null;
   if (
     isSetAbs(x) ||
     isMapAbs(x) ||
@@ -124,8 +155,9 @@ export function iterableExactElements(x: Abs): Abs[] | null {
   // 模型上，不能先落用户迭代器协议的 truncated 兜底）。
   const builtinEls = builtinExactIterableElems(x);
   if (builtinEls) return builtinEls;
-  // 内层 / 裸 tuple 是精确序列（[...brandTuple] 保持 tuple 形状）。
-  if (x.shape.k === "tuple") return [...x.shape.elements];
+  // 内层 / 裸 tuple 是精确序列（[...brandTuple] 保持 tuple 形状）；rest
+  // 元组长度未知 ⇒ null（元素域单代表，不得折定长元组）。
+  if (x.shape.k === "tuple") return x.shape.rest !== undefined ? null : [...x.shape.elements];
   // 字面量字符串按 code point 精确展开（$arrRest 的 `const [a,...r] = "ab"`
   // 走这里；$concat 在进入能力函数前已特判字符串）。抽象字符串长度不可知 ⇒
   // 仍返回 null，由调用方走元素域。

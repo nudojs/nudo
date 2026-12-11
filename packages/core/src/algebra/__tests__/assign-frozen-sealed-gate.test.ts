@@ -26,7 +26,9 @@
  */
 import { describe, it, expect } from "vitest";
 import { abs, numLit, anyAbs, litValue, type Abs } from "../abs.ts";
-import { call, val, throwsError, effects } from "./eval-helpers.ts";
+import { call, val, throwsError, effects, resetEngineCaches } from "./eval-helpers.ts";
+import { formatAbs } from "../format/format.ts";
+import { checkSource } from "../check/check.ts";
 import { $objAccessor } from "../accessors.ts";
 import { markExtState } from "../builtins/invariants.ts";
 import { performObjectAssign } from "../builtins/object/descriptor.ts";
@@ -491,6 +493,139 @@ describe("Object.assign × sealed/nonext brand 目标：新自有键 ⇒ TypeErr
     const brand = brandTarget(inner, "D3UnitOpenBrand");
     markExtState(brand, "sealed");
     expect(() => performObjectAssign([brand, objSource("maybe", numLit(1))])).not.toThrow();
+  });
+});
+
+/**
+ * 函数目标的自有用户槽（expando）。函数声明在转译产物里是宿主函数（非 Abs）：
+ * 写面（`$set` 赋值写臂 / Object.assign 写臂）、读回落、`delete` 落的是**同一张
+ * 稳定门面**槽面（`asAbsVal`）；函数表达式本就是 fn 形 Abs，两者同结论。
+ */
+describe("Object.assign × 函数目标：函数也是对象（自有用户槽的写 / 读 / 删）", () => {
+  // `call()` 结果的展示串（去掉 `#exact` / `#partial` 精度后缀）；strict ⇒ ESM 源
+  const disp = (body: string, strict = false) =>
+    formatAbs(call(strict ? `export function f() { ${body} }` : `function f() { ${body} }`).result).replace(
+      /\s+#\w+$/,
+      "",
+    );
+  const show = (body: string) => disp(body);
+  const sigs = (src: string, names: string[]) => {
+    resetEngineCaches();
+    const r = checkSource("/t/fn-expando.js", src);
+    return names.map((n) => r.signatures.find((s) => s.name === n)?.display);
+  };
+
+  it("Object.assign(g, { tag: \"x\" }).tag ⇒ \"x\"（此前函数目标没有写臂，tag 丢失）", () => {
+    expect(show(`function g() {} return Object.assign(g, { tag: "x" }).tag;`)).toBe('"x"');
+  });
+
+  it("函数表达式目标同口径；second-class 面（const oa = Object.assign）同口径", () => {
+    expect(show(`const e = function () {}; return Object.assign(e, { tag: "x" }).tag;`)).toBe('"x"');
+    expect(show(`function g() {} const oa = Object.assign; oa(g, { tag: "y" }); return g.tag;`)).toBe('"y"');
+  });
+
+  it("赋值写臂 g.a = 1; return g.a ⇒ 1；别名写 al.a = 1 后 g.a 可见", () => {
+    expect(show(`function g() {} g.a = 1; return g.a;`)).toBe("1");
+    expect(show(`function g() {} const al = g; al.a = 1; return g.a;`)).toBe("1");
+  });
+
+  it("未写入的 expando（h.nope）⇒ unknown（不折精确 undefined）", () => {
+    expect(show(`function h() {} return h.nope;`)).toBe("unknown");
+  });
+
+  it("expando 写不污染内建名：g.name / g.length / typeof g 原样", () => {
+    expect(show(`function g() {} Object.assign(g, { tag: "x" }); g.a = 1; return [g.name, g.length, typeof g];`)).toBe(
+      '["g", 0, "function"]',
+    );
+  });
+
+  it("调用仍走原函数：twice.c = 1 后 twice(21) ⇒ 42", () => {
+    expect(show(`function twice(x) { return x * 2; } twice.c = 1; return twice(21);`)).toBe("42");
+  });
+
+  it("一变量对照（顶层写 / 函数体内写 / if 臂内写）：对象、函数表达式、函数声明三形同口径", () => {
+    const got = sigs(
+      `
+      function g() {}
+      const e = function () {};
+      const o = {};
+      const c = Math.random() > 0.5;
+      o.t = 1; e.t = 1; g.t = 1;
+      export function objTop() { return o.t; }
+      export function exprTop() { return e.t; }
+      export function declTop() { return g.t; }
+      export function objInFn() { o.f = 1; return o.f; }
+      export function exprInFn() { e.f = 1; return e.f; }
+      export function declInFn() { g.f = 1; return g.f; }
+      export function objIf() { if (c) o.i = 1; return o.i; }
+      export function exprIf() { if (c) e.i = 1; return e.i; }
+      export function declIf() { if (c) g.i = 1; return g.i; }
+      `,
+      ["objTop", "exprTop", "declTop", "objInFn", "exprInFn", "declInFn", "objIf", "exprIf", "declIf"],
+    );
+    // 顶层 / 函数体内：确定写 ⇒ 1。if 臂：条件写不折必然——对象缺席读 undefined，
+    // 函数缺席读 unknown（「不存在的 expando」函数面既有口径）。
+    expect(got).toEqual([
+      "1", "1", "1",
+      "1", "1", "1",
+      "1 | undefined", "1 | unknown", "1 | unknown",
+    ]);
+  });
+
+  it("跨入口可见：set(){ g.a = 1 } read(){ g.a } ⇒ 1——与模块级 let / 对象同口径的既有语义（非函数特有）", () => {
+    expect(
+      sigs(
+        `
+        let n = 0;
+        const o = {};
+        function g() {}
+        export function set() { n = 5; o.a = 5; g.a = 5; }
+        export function readN() { return n; }
+        export function readO() { return o.a; }
+        export function readG() { return g.a; }
+        `,
+        ["readN", "readO", "readG"],
+      ),
+    ).toEqual(["5", "5", "5"]);
+  });
+
+  it("delete 删槽：g.a = 1; delete g.a; return g.a ⇒ unknown（不是 1）——函数表达式 / 函数声明 / Object.assign 写入同结论", () => {
+    expect(show(`const q = function () {}; q.a = 1; delete q.a; return q.a;`)).toBe("unknown");
+    expect(show(`function d() {} d.a = 1; delete d.a; return d.a;`)).toBe("unknown");
+    expect(show(`function d() {} Object.assign(d, { a: 1 }); delete d.a; return d.a;`)).toBe("unknown");
+  });
+
+  it("delete 表达式值：有键 / 无键都是 true", () => {
+    expect(show(`function d() {} d.b = 1; const r = delete d.b; return [r, d.b];`)).toBe("[true, unknown]");
+    expect(show(`const q = function () {}; q.a = 1; const r = delete q.a; return [r, q.a];`)).toBe("[true, unknown]");
+    expect(show(`function d() {} return delete d.nope;`)).toBe("true");
+    expect(show(`const q = function () {}; return delete q.nope;`)).toBe("true");
+  });
+
+  it("一变量对照：不 delete 时 g.a 仍是 1；对象臂 o.a = 1; delete o.a; return o.a 仍是 undefined", () => {
+    expect(show(`const q = function () {}; q.a = 1; return q.a;`)).toBe("1");
+    expect(show(`const p = {}; p.a = 1; delete p.a; return p.a;`)).toBe("undefined");
+  });
+
+  it("不变性门与对象 / 函数表达式同口径：strict 源下 frozen / sealed 函数的赋值写与 Object.assign 新键定抛 TypeError", () => {
+    const strictThrows = (body: string) =>
+      throwsError(call(`export function f() { ${body} }`).throws, "TypeError");
+    expect(strictThrows(`function g() {} Object.freeze(g); g.a = 1; return g.a;`)).toBe(true);
+    expect(strictThrows(`function g() {} Object.freeze(g); Object.assign(g, { a: 1 }); return g.a;`)).toBe(true);
+    expect(strictThrows(`function g() {} Object.seal(g); g.a = 1; return g.a;`)).toBe(true);
+  });
+
+  it("frozen / sealed 函数上 delete 自有键 ⇒ 抛（与对象臂、函数表达式臂同结论）；sealed 后既有键仍可改写", () => {
+    const threw = (body: string) =>
+      disp(`${body} try { delete g.a; return "no-throw"; } catch (e) { return "threw"; }`, true);
+    expect(threw(`function g() {} g.a = 1; Object.freeze(g);`)).toBe('"threw"');
+    expect(threw(`function g() {} g.a = 1; Object.seal(g);`)).toBe('"threw"');
+    expect(show(`function g() {} g.a = 1; Object.seal(g); g.a = 2; return g.a;`)).toBe("2");
+  });
+
+  it("sloppy 源静默拒绝：冻结函数上的写不落地（读回仍是写入前的值，不是新值）", () => {
+    expect(show(`function g() {} Object.assign(g, { a: 1 }); Object.freeze(g); g.a = 2; return g.a;`)).toBe("1");
+    expect(show(`function g() {} Object.freeze(g); g.a = 1; return g.a;`)).toBe("unknown");
   });
 });
 

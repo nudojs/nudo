@@ -15,11 +15,16 @@ import { pTrue, predToString } from "../pred.ts";
 import { hashSource } from "../key/hash-source.ts";
 import { mkdtempSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join,  } from "node:path";
+import { join, dirname, extname } from "node:path";
 import { makeFiles } from "./nudo-constraints.ts";
 import { runWithCollectorScope } from "../collector-scope.ts";
 import { resetEngineCaches } from "./eval-helpers.ts";
-import { sidecarPathOf } from "../contract/sidecar-path.ts";
+import { resolveSidecarBase, sidecarPathOf } from "../contract/sidecar-path.ts";
+import {
+  nodeNextSpecRewrites,
+  posixExtname,
+  tsSourceCandidatesOf,
+} from "../contract/module-specifier.ts";
 
 const SIDECAR_PATH_CASES = [
   ["/p/api.d.ts", "/p/api.nudo.ts"],
@@ -978,6 +983,300 @@ function codes(r: { issues: { code: string }[] }): string[] {
 });
 
 // ---------------------------------------------------------------------------
+// TS 工程的跨文件侧车：`./lib.js` / `./lib` 说明符的侧车基址
+// ---------------------------------------------------------------------------
+describe("跨文件侧车：说明符是 ./lib.js / ./lib 时按宿主命中的 TS 源绑定 lib.nudo.ts", () => {
+/**
+ * TS 工程的常态写法是 `import { add } from "./lib.js"`（NodeNext）或 `"./lib"`
+ * ——宿主 loader 把说明符改写回 `lib.ts` 才命中，但由说明符拼出的依赖路径是
+ * `lib.js`（盘上没有）。按它派生侧车只会去找 `lib.nudo.js` ⇒ 被调方旁边的
+ * `lib.nudo.ts` 永远不被加载，违反手写前置条件的调用点零诊断（门禁假绿）。
+ * 同目录只把说明符换成字面 `"./lib.ts"` 就照报。
+ *
+ * 判据：与字面 `.ts` 说明符**同结果**——
+ * - 只有真违例（expected 来自 TS 侧车），零 contract-load / contract-syntax；
+ * - `.js` 源配 `.nudo.js` 侧车的 JS 工程逐字不变（同源探测全 miss ⇒ 原路径）；
+ * - `lib.js` 与 `lib.ts` 并存（原地 tsc 发射）时谁是被调方由 loader 决定：
+ *   命中 `lib.ts` ⇒ `lib.nudo.ts`，命中 `lib.js` ⇒ `lib.nudo.js`；
+ * - TS 源旁边的 `lib.nudo.js`（写错了后缀）不再被 `.js` 说明符单独捡到；
+ * - 真实基址的侧车读失败照旧响亮（nudo:contract-load 点名 lib.nudo.ts）；
+ * - 依赖侧车进调用方指纹：改侧车后整文件 memo 不陈旧命中。
+ */
+
+const TS_LIB = `export function add(a, b) { return a + b; }\n`;
+const TS_LIB_NUDO =
+  `import { fn, number } from "@nudojs/core";\n` +
+  `export const add = fn({ a: number().gt(0), b: number() }, number());\n`;
+const TS_LIB_NUDO_RELAXED =
+  `import { fn, number } from "@nudojs/core";\n` +
+  `export const add = fn({ a: number().gt(-5), b: number() }, number());\n`;
+/** 并存对照里的 `.js` 源：正文必须与 `lib.ts` 不同（同源判据按源码逐字比） */
+const JS_LIB = `export function add(a, b) { return a + b; }\n`;
+const JS_LIB_NUDO =
+  `import { fn, number } from "@nudojs/core";\n` +
+  `export const add = fn({ a: number().gt(0), b: number() }, number());\n`;
+/** 并存对照里 `lib.nudo.js` 的契约：约束 b（与 TS 侧车的 a > 0 可区分） */
+const JS_DUAL_NUDO =
+  `import { fn, number } from "@nudojs/core";\n` +
+  `export const add = fn({ a: number(), b: number().gt(0) }, number());\n`;
+
+type ProjectLoader = (spec: string, from: string) => string | undefined;
+
+/**
+ * 宿主 loader（候选序与 service load-module 同形）：`tsImporter` 时 NodeNext
+ * 改写候选在前；无后缀说明符补 `.js` / `.mjs` / `.ts`。
+ */
+function makeProject(files: Record<string, string>, tsImporter: boolean): ProjectLoader {
+  const { resolve } = makeFiles(files);
+  return (spec, from) => {
+    const bare = /\.(js|jsx|mjs|cjs)$/.test(spec) ? [] : [".js", ".mjs", ".ts"];
+    const cands = [
+      ...(tsImporter ? nodeNextSpecRewrites(spec, from) : []),
+      spec,
+      ...bare.map((ext) => `${spec}${ext}`),
+    ];
+    for (const cand of cands) {
+      const hit = files[resolve(from, cand)];
+      if (hit !== undefined) return hit;
+    }
+    return undefined;
+  };
+}
+
+function family(r: { issues: { code: string }[] }): string[] {
+  return r.issues
+    .map((i) => i.code)
+    .filter((c) => c.startsWith("nudo:contract") || c === "nudo:constraint-violated");
+}
+
+/** 干净引擎状态下检查一个调用方（memo / exec 缓存 / 失败去重全部复位） */
+function freshCheck(entry: string, caller: string, loader: ProjectLoader) {
+  resetCheckSourceMemo();
+  resetGeneralizeMemo();
+  resetNudoModuleExecCache();
+  resetSidecarLoadFailureCache();
+  takeRefineDiags();
+  takeContractDiags();
+  return checkSource(entry, caller, pTrue, { loadModule: loader, fromFile: entry });
+}
+
+/** 契约族里唯一的违例诊断（没有 ⇒ undefined） */
+function violationOf(r: { issues: { code: string; expected?: string; actual?: string }[] }) {
+  const violated = r.issues.filter((i) => i.code === "nudo:constraint-violated");
+  expect(violated.length).toBeLessThanOrEqual(1);
+  return violated[0];
+}
+
+const CALLER_NEG_A = `import { add } from "./lib.js";\nexport function bad() { return add(-1, 2); }\n`;
+
+  it.each(["./lib.js", "./lib", "./lib.ts"])(
+    "TS 工程：说明符 %s ⇒ 违例照报且零装载诊断（与字面 .ts 同结果）",
+    (spec) => {
+      const files: Record<string, string> = { "/t/lib.ts": TS_LIB, "/t/lib.nudo.ts": TS_LIB_NUDO };
+      const caller = `import { add } from "${spec}";\nexport function bad() { return add(-1, 2); }\n`;
+      const r = freshCheck("/t/use.ts", caller, makeProject(files, true));
+      expect(violationOf(r)?.expected).toBe("a > 0");
+      expect(violationOf(r)?.actual).toContain("-1");
+      expect(family(r)).toEqual(["nudo:constraint-violated"]);
+    },
+  );
+
+  it("JS 工程逐字不变：.js 源配 .nudo.js 侧车（JS 引用方 / TS 引用方都是）", () => {
+    const files: Record<string, string> = { "/t/lib.js": JS_LIB, "/t/lib.nudo.js": JS_LIB_NUDO };
+    for (const [entry, tsImporter] of [
+      ["/t/use.js", false],
+      ["/t/use.ts", true],
+    ] as const) {
+      const r = freshCheck(entry, CALLER_NEG_A, makeProject(files, tsImporter));
+      expect(violationOf(r)?.expected).toBe("a > 0");
+      expect(family(r)).toEqual(["nudo:constraint-violated"]);
+    }
+  });
+
+  it("lib.js 与 lib.ts 并存（原地 tsc 发射）：谁是被调方由 loader 决定——命中 lib.ts 绑 lib.nudo.ts，命中 lib.js 绑 lib.nudo.js", () => {
+    const files: Record<string, string> = {
+      "/t/lib.js": `export function add(a, b) { return a + b; }\n`,
+      "/t/lib.nudo.js": JS_DUAL_NUDO,
+      "/t/lib.ts": `export function add(a, b) { return (a + b) * 1; }\n`,
+      "/t/lib.nudo.ts": TS_LIB_NUDO,
+    };
+    const caller = `import { add } from "./lib.js";\nexport function bad() { return add(-1, -2); }\n`;
+    const asTs = freshCheck("/t/use.ts", caller, makeProject(files, true));
+    expect(violationOf(asTs)?.expected).toBe("a > 0");
+    expect(family(asTs)).toEqual(["nudo:constraint-violated"]);
+    const asJs = freshCheck("/t/use.ts", caller, makeProject(files, false));
+    expect(violationOf(asJs)?.expected).toBe("b > 0");
+    expect(family(asJs)).toEqual(["nudo:constraint-violated"]);
+  });
+
+  it("TS 源旁边只有 lib.nudo.js（侧车后缀写错）：.js 说明符与字面 .ts 说明符同结果（都不绑定）", () => {
+    const files: Record<string, string> = { "/t/lib.ts": TS_LIB, "/t/lib.nudo.js": JS_LIB_NUDO };
+    const loader = makeProject(files, true);
+    const viaJs = freshCheck("/t/use.ts", CALLER_NEG_A, loader);
+    const viaTs = freshCheck(
+      "/t/use.ts",
+      `import { add } from "./lib.ts";\nexport function bad() { return add(-1, 2); }\n`,
+      loader,
+    );
+    expect(family(viaJs)).toEqual([]);
+    expect(family(viaJs)).toEqual(family(viaTs));
+  });
+
+  it("真实基址的侧车读失败照旧响亮：nudo:contract-load 点名 lib.nudo.ts", () => {
+    const files: Record<string, string> = { "/t/lib.ts": TS_LIB };
+    const base = makeProject(files, true);
+    const loader: ProjectLoader = (spec, from) => {
+      if (spec === "./lib.nudo.ts") throw new Error("EACCES: permission denied, open '/t/lib.nudo.ts'");
+      return base(spec, from);
+    };
+    const r = freshCheck("/t/use.ts", CALLER_NEG_A, loader);
+    const loads = r.issues.filter((i) => i.code === "nudo:contract-load");
+    expect(loads).toHaveLength(1);
+    expect(loads[0]!.message).toContain("./lib.nudo.ts");
+    expect(violationOf(r)).toBeUndefined();
+  });
+
+  it("依赖的 TS 侧车进调用方指纹与逐出索引；改侧车后整文件 memo 不陈旧命中", () => {
+    const files: Record<string, string> = { "/t/lib.ts": TS_LIB, "/t/lib.nudo.ts": TS_LIB_NUDO };
+    const loader = makeProject(files, true);
+    const fp = loadModuleDepsFingerprint(CALLER_NEG_A, loader, "/t/use.ts");
+    expect(fp.truncated).toBe(false);
+    expect(fp.paths).toContain("/t/lib.ts");
+    expect(fp.paths).toContain("/t/lib.nudo.ts");
+    expect(fp.paths).not.toContain("/t/lib.js");
+    expect(fp.fp).toContain(`/t/lib.ts=${hashSource(TS_LIB)}`);
+    expect(fp.fp).toContain(`sidecar:/t/lib.nudo.ts=${hashSource(TS_LIB_NUDO)}`);
+
+    // 整文件 memo 的键含依赖指纹：侧车放宽后同一调用方必须重算（不复播旧违例）
+    const first = freshCheck("/t/use.ts", CALLER_NEG_A, loader);
+    expect(violationOf(first)?.expected).toBe("a > 0");
+    files["/t/lib.nudo.ts"] = TS_LIB_NUDO_RELAXED;
+    const second = checkSource("/t/use.ts", CALLER_NEG_A, pTrue, {
+      loadModule: loader,
+      fromFile: "/t/use.ts",
+    });
+    expect(violationOf(second)).toBeUndefined();
+    expect(family(second)).toEqual([]);
+  });
+
+  it("依赖指纹的第二跳也按宿主命中的真实文件走：lib.ts 里的 ./util.js 落到 util.ts，不是并存的 util.js", () => {
+    const LIB = `import { g } from "./util.js";\nexport function f(x) {\n  return g(x);\n}\n`;
+    const UTIL_TS = `export function g(x) {\n  return x + 1;\n}\n`;
+    const UTIL_JS = `export function g(x) {\n  return x + 100;\n}\n`;
+    // 原地 tsc 发射：lib.js 与 lib.ts 同源、util.js 与 util.ts 内容不同
+    const files: Record<string, string> = {
+      "/t/lib.ts": LIB,
+      "/t/lib.js": LIB,
+      "/t/util.ts": UTIL_TS,
+      "/t/util.js": UTIL_JS,
+    };
+    const loader = makeProject(files, true);
+    const fp = loadModuleDepsFingerprint(`import { f } from "./lib.js";\n`, loader, "/t/use.ts");
+    expect(fp.truncated).toBe(false);
+    // 求值面读的是 TS 语义链（use.ts → lib.ts → util.ts）：指纹必须覆盖它读到的文件，
+    // 按说明符拼出的虚拟路径走第二跳会把并存的 util.js 当依赖（改 util.ts 不逐出）
+    expect(fp.fp).toContain(`/t/lib.ts=${hashSource(LIB)}`);
+    expect(fp.fp).toContain(`/t/util.ts=${hashSource(UTIL_TS)}`);
+    expect(fp.fp).not.toContain("/t/util.js=");
+    expect(fp.paths).toContain("/t/util.ts");
+  });
+
+  it("依赖指纹的根是虚拟路径时也按真实文件走：与字面 ./lib.ts 入口的指纹逐字相同", () => {
+    const LIB = `import { g } from "./util.js";\nexport function f(x) {\n  return g(x);\n}\n`;
+    const LIB_NUDO = `import { fn, number } from "@nudojs/core";\nexport const f = fn({ x: number() }, number());\n`;
+    const UTIL_TS = `export function g(x) {\n  return x + 1;\n}\n`;
+    const files: Record<string, string> = {
+      "/t/lib.ts": LIB,
+      "/t/lib.nudo.ts": LIB_NUDO,
+      "/t/util.ts": UTIL_TS,
+      "/t/util.js": `export function g(x) {\n  return x + 100;\n}\n`,
+    };
+    const loader = makeProject(files, true);
+    // 跨文件被调方当 generalize 入口：fromFile 是说明符拼出的虚拟路径（盘上没有 lib.js）
+    const virtual = loadModuleDepsFingerprint(LIB, loader, "/t/lib.js");
+    const literal = loadModuleDepsFingerprint(LIB, loader, "/t/lib.ts");
+    expect(virtual.fp).toBe(literal.fp);
+    expect(virtual.fp).toContain(`sidecar:/t/lib.nudo.ts=${hashSource(LIB_NUDO)}`);
+    expect(virtual.fp).toContain(`/t/util.ts=${hashSource(UTIL_TS)}`);
+    expect(virtual.fp).not.toContain("/t/util.js=");
+  });
+});
+
+describe("tsSourceCandidatesOf / posixExtname", () => {
+  it.each([
+    ["/p/lib.js", ["/p/lib.ts", "/p/lib.tsx", "/p/lib.d.ts"]],
+    ["/p/lib.jsx", ["/p/lib.tsx", "/p/lib.ts"]],
+    ["/p/lib.mjs", ["/p/lib.mts"]],
+    ["/p/lib.cjs", ["/p/lib.cts"]],
+    ["/p/lib", ["/p/lib.ts", "/p/lib.tsx", "/p/lib.d.ts", "/p/lib.mts", "/p/lib.cts"]],
+    ["lib", ["lib.ts", "lib.tsx", "lib.d.ts", "lib.mts", "lib.cts"]],
+    ["/p/lib.ts", []],
+    ["/p/lib.d.ts", []],
+    ["/p/package.json", []],
+    ["/p/.eslintrc", []],
+  ])("依赖路径 %s 的 TS 源候选 → %j", (file, expected) => {
+    expect(tsSourceCandidatesOf(file)).toEqual(expected);
+  });
+
+  it.each([
+    "/a/b.ts",
+    "b.TS",
+    "a..ts",
+    "a.ts.",
+    ".ts",
+    "a/.ts",
+    "a.b.c",
+    "a",
+    "",
+    "dir/",
+    "x.JSX",
+    "C:\\work\\main.ts",
+  ])("posixExtname(%j) 与 node:path.extname 逐字一致", (p) => {
+    expect(posixExtname(p)).toBe(extname(p));
+  });
+
+  it.each([
+    ["/a/main.ts", "./lib.js", ["./lib.ts", "./lib.tsx", "./lib.d.ts"]],
+    ["/a/main.tsx", "./lib.jsx", ["./lib.tsx", "./lib.ts"]],
+    ["/a/main.mts", "./lib.mjs", ["./lib.mts"]],
+    ["/a/main.cts", "./lib.cjs", ["./lib.cts"]],
+    ["/a/main.js", "./lib.js", []],
+    ["/a/main.ts", "./lib.ts", []],
+    ["/a/main.ts", "./lib", []],
+  ])("nodeNextSpecRewrites(%s, %s) → %j", (fromFile, spec, expected) => {
+    expect(nodeNextSpecRewrites(spec, fromFile)).toEqual(expected);
+  });
+});
+
+describe("resolveSidecarBase", () => {
+  const DEP = "export const add = (a, b) => a + b;\n";
+  /** 盘面 loader：只认表里的文件，其余 miss */
+  const diskOf =
+    (files: Record<string, string>) =>
+    (spec: string, from: string): string | undefined =>
+      files[join(dirname(from), spec).replace(/\\/g, "/")];
+
+  it("`./lib.js` 说明符拼出的依赖路径：与依赖源码同源的 TS 候选是侧车基址", () => {
+    expect(resolveSidecarBase("/p/lib.js", DEP, diskOf({ "/p/lib.ts": DEP }))).toBe("/p/lib.ts");
+    expect(resolveSidecarBase("/p/lib", DEP, diskOf({ "/p/lib.ts": DEP }))).toBe("/p/lib.ts");
+  });
+
+  it("候选不存在 / 源码不同 ⇒ 原路径就是真实文件", () => {
+    expect(resolveSidecarBase("/p/lib.js", DEP, diskOf({}))).toBe("/p/lib.js");
+    expect(
+      resolveSidecarBase("/p/lib.js", DEP, diskOf({ "/p/lib.ts": "export const add = 1;\n" })),
+    ).toBe("/p/lib.js");
+    expect(resolveSidecarBase("/p/lib.ts", DEP, diskOf({}))).toBe("/p/lib.ts");
+  });
+
+  it("loader 分不清文件（对每个候选名应答同一份源码）⇒ 同源不是证据，保持原路径", () => {
+    const loose = (): string | undefined => DEP;
+    expect(resolveSidecarBase("/p/lib.js", DEP, loose)).toBe("/p/lib.js");
+    expect(resolveSidecarBase("/p/lib", DEP, loose)).toBe("/p/lib");
+  });
+});
+
+// ---------------------------------------------------------------------------
 // 依赖侧车失败的归因
 // ---------------------------------------------------------------------------
 describe("依赖侧车失败的归因", () => {
@@ -1896,5 +2195,63 @@ const SRC = `export class K { run(n) { return n + 1; } }\n`;
     });
     const r = checkSource("/t/K.js", SRC, pTrue, { loadModule, fromFile: "/t/K.js" });
     expect(r.issues.filter((i) => i.code === "nudo:contract-load")).toEqual([]);
+  });
+});
+
+/** 类名袋里的 well-known symbol 键方法（引擎登记名 `Bag.@@iterator`） */
+describe("类名袋里的 well-known symbol 键方法", () => {
+  // `@@` 不是绑定名字符 ⇒ 这类方法没有可写的平铺键；侧车只能用**类名袋**，
+  // 袋键有两种合法写法：字符串 `"@@iterator"`（草稿发射的形态）/ 计算键
+  // `[Symbol.iterator]`（手写的自然形态）。加载器只认 well-known 名单里的
+  // symbol——不按描述符猜任意 `Symbol.xxx`。
+  const SYM_SRC = `export class Bag { xs = [1, 2]; [Symbol.iterator]() { return this.xs[Symbol.iterator](); } }\n`;
+  const load = (sidecar: string, src: string = SYM_SRC) => {
+    const { loadModule } = makeFiles({
+      "/t/Bag.nudo.js": `import { fn, number, string } from '@nudojs/core';\n${sidecar}`,
+    });
+    const opts = { loadModule, fromFile: "/t/Bag.js" };
+    return {
+      report: checkSource("/t/Bag.js", src, pTrue, opts),
+      eff: (fnName: string) => effectiveContract(src, fnName, { ...opts, autoBind: true }),
+    };
+  };
+
+  it("袋键 `[Symbol.iterator]` 绑到 Bag.@@iterator；只有 symbol 键成员的袋仍按袋处理（类条目不报 contract-load）", () => {
+    const { report, eff } = load(`export const Bag = { [Symbol.iterator]: fn({}) };`);
+    expect(report.issues.filter((i) => i.code === "nudo:contract-load")).toEqual([]);
+    expect(eff("Bag.@@iterator")?.source).toBe("handwritten");
+  });
+
+  it("袋键 \"@@iterator\"（草稿形态）同样绑到 Bag.@@iterator", () => {
+    const { report, eff } = load(`export const Bag = { "@@iterator": fn({}) };`);
+    expect(report.issues.filter((i) => i.code === "nudo:contract-load")).toEqual([]);
+    expect(eff("Bag.@@iterator")?.source).toBe("handwritten");
+  });
+
+  it("`__iterator` 字符串方法与 `[Symbol.iterator]` 方法各绑各的（不互相顶替）", () => {
+    const src = `export class Bag { __iterator(a) { return a; } [Symbol.iterator]() { return 1; } }\n`;
+    const { report, eff } = load(
+      `export const Bag = { __iterator: fn({ a: number() }), "@@iterator": fn({ b: string() }) };`,
+      src,
+    );
+    expect(report.issues.filter((i) => i.code === "nudo:contract-load")).toEqual([]);
+    expect(eff("Bag.__iterator")?.params.map((p) => p.param)).toEqual(["a"]);
+    expect(eff("Bag.@@iterator")?.params.map((p) => p.param)).toEqual(["b"]);
+  });
+
+  it("近失配：袋里写裸 `iterator` 不绑定，诊断点名 `\"@@iterator\"` / `[Symbol.iterator]` 两种写法", () => {
+    const { report, eff } = load(`export const Bag = { iterator: fn({}) };`);
+    expect(eff("Bag.@@iterator")).toBeUndefined();
+    const nearMiss = report.issues.filter((i) => i.code === "nudo:contract-load");
+    expect(nearMiss.length).toBe(1);
+    expect(nearMiss[0]!.message).toContain("does not bind 'Bag.@@iterator'");
+    expect(nearMiss[0]!.message).toContain('"@@iterator"');
+    expect(nearMiss[0]!.message).toContain("[Symbol.iterator]");
+  });
+
+  it("对照：袋里没有该键时照旧不绑定、零 contract-load", () => {
+    const { report, eff } = load(`export const Bag = { size: fn({}) };`);
+    expect(eff("Bag.@@iterator")).toBeUndefined();
+    expect(report.issues.filter((i) => i.code === "nudo:contract-load")).toEqual([]);
   });
 });

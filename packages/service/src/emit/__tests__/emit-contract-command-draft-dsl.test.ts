@@ -40,4 +40,9 @@ describe("toDraftBuilderDsl 嵌套 shape 可选位", () => {
     expect(dsl).toContain("a: union(number(), string()).optional()");
     expect(dsl).toContain("b: number()");
   });
+
+  it("计算键上的可选标记（[\"__proto__\"]?: T）同样改写成 `.optional()`", () => {
+    const dsl = toDraftBuilderDsl(`shape({ ["__proto__"]?: number(), x: string() })`);
+    expect(dsl).toBe(`shape({ ["__proto__"]: number().optional(), x: string() })`);
+  });
 });

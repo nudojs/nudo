@@ -14,6 +14,7 @@ export const FS_INPUT_TARGETS = [
   "packages/core/src/algebra/__tests__/check-mini-repo.test.ts",
   "packages/env/src/__tests__/env-node-surface-oracle.test.ts",
   "packages/service/src/__tests__/entry-census-parity.test.ts",
+  "packages/core/src/algebra/__tests__/generated-unit-scope-gate.test.ts",
 ];
 
 /** @param {string} rel repo-relative path */

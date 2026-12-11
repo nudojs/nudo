@@ -306,7 +306,7 @@ type Lens = {
       expect(titles).toContain("⚡ draft contract");
 
       const contract = lenses.find((l) => l.command?.title === "● contract / imp")!;
-      // 契约身份 = 本地名（core listTopFunctions / localNamedExports 同口径）
+      // 契约身份 = 本地名（core 入口表 / localNamedExports 同口径）
       expect(contract.command?.arguments?.[1]).toBe("compute");
       // lens 落在函数声明行（1-based 行 1 ⇒ 0-based 行 0）
       expect(contract.range.start.line).toBe(0);

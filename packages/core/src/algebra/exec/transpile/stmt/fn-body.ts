@@ -32,12 +32,15 @@ import {
   nullishGuardsOf,
   typeGuardOf,
   discriminantGuardsOf,
+  discriminantComplementOf,
   narrowDiscriminantArmThunks,
   relGuardOf,
   relGuardOfNegation,
   relGuardComplementFactsOf,
   nanGuardOf,
   type NanGuard,
+  guardAliasInitsOf,
+  setGuardAliasInits,
   narrowRelArmThunk,
   narrowRelNegationArmThunk,
   narrowRelComplementArmThunk,
@@ -47,6 +50,13 @@ import {
   isExpression,
   indent,
   collectForkBindingNames,
+  collectForkBindingNamesForEmit,
+  collectForkBindingNamesForEmitDetailed,
+  boundaryForkAccessorNames,
+  unionNameSets,
+  unionForkShadowNames,
+  collectFunctionDecls,
+  mergeScopeFns,
   collectPatternNames,
   collectScopeShadowNames,
   collectVarHoistNames,
@@ -59,10 +69,19 @@ import {
   shadowedIntrinsicsOf,
   expandAliasNames,
 } from "../helpers.ts";
-import { emitStmtWritebackRebinds, forkArmThunkExpr, forkBindingDecls, forkJoinBindings, forkTmpNames } from "../emit.ts";
+import {
+  emitStmtWritebackRebinds,
+  forkArmThunkExpr,
+  forkBindingDecls,
+  forkJoinBindings,
+  forkTmpNames,
+  forkSlotSpecs,
+  emitForkAccessors,
+  type ForkSlotSpec,
+} from "../emit.ts";
 import { emitTranspileExpression } from "../transpile-dispatch.ts";
-import { finalizeOpHygiene, prepareOpHygiene } from "../hygiene.ts";
-import { transpileStatement } from "./statement.ts";
+import { finalizeOpHygiene, prepareOpHygiene, withOpHygieneOpts } from "../hygiene.ts";
+import { fnSigStampHoistLines, transpileStatement } from "./statement.ts";
 import { transpileBlockAsThunk } from "./block.ts";
 /** AST 扫描跳过的元数据键（避免把 loc/comments 当节点递归） */
 const ALIAS_SCAN_SKIP = new Set([
@@ -145,6 +164,164 @@ export function filterWrittenAliases(
   }
   if (!out) return aliases;
   return out.size > 0 ? out : undefined;
+}
+
+/**
+ * BUG-425：`const` 守卫别名（TS 4.4 aliased conditions）——本层语句对
+ * 「别名 → 初始化式」表的增量（与 NaN 别名表同款走查/继承口径）。
+ *
+ * `const ok = typeof x === "string"; if (ok)`：测试式是**标识符**，提取器
+ * 只按别名自身的真值处理 ⇒ 真正的守卫目标 `x` 完全没剪（`x` 的成员读 /
+ * 字符串方法仍按未剪联合记假 may-throw）。`const` 不可重赋值 ⇒ 初值事实在
+ * 作用域内恒定；登记后守卫提取器按初始化式提取事实
+ * （`resolveAliasedGuardTest`，见 predicates-nullish.ts）。
+ *
+ * 登记门（宁缺毋假）：
+ * - 只登记本层 `const` + 单标识符 declarator（解构 = 多初始化式，不登记）；
+ * - 初始化式必须是**守卫条件形态**（typeof / nullish / `in` / instanceof /
+ *   等值 / 关系 / `!` 取反 / `&&`·`||` 复合）——普通值别名（`const v =
+ *   o.x`）不登记：那类测试靠别名自身的真值剪影，不能被替换掉；
+ * - 别名名或初始化式引用的名字在本层有自由写 ⇒ 不登记（事实已失效）；
+ * - 任何同名声明（任意 kind / 解构 / 函数 / 类）删除已有别名。
+ *
+ * 常态（无 const 声明）直接返回基表同一引用——守卫-free 代码零额外分配。
+ */
+export function guardAliasesAfterStmt(
+  stmt: Statement,
+  base: ReadonlyMap<string, unknown> | undefined,
+  writtenOf: () => ReadonlySet<string>,
+): ReadonlyMap<string, unknown> | undefined {
+  const outer = stmt as {
+    type?: string;
+    declaration?: unknown;
+    id?: { type?: string; name?: string } | null;
+    kind?: string;
+    declarations?: Array<{ id?: unknown; init?: unknown }>;
+  };
+  // `export const ok = …` / `export function …`：按内部声明处理
+  const s =
+    (outer.type === "ExportNamedDeclaration" || outer.type === "ExportDefaultDeclaration") &&
+    outer.declaration &&
+    typeof outer.declaration === "object"
+      ? (outer.declaration as typeof outer)
+      : outer;
+  if (
+    (s.type === "FunctionDeclaration" || s.type === "ClassDeclaration") &&
+    s.id?.type === "Identifier" &&
+    s.id.name &&
+    base?.has(s.id.name)
+  ) {
+    const next = new Map(base);
+    next.delete(s.id.name);
+    return next;
+  }
+  if (s.type !== "VariableDeclaration") return base;
+  const decls = Array.isArray(s.declarations) ? s.declarations : [];
+  let next: Map<string, unknown> | undefined;
+  const drop = (name: string): void => {
+    if (!base?.has(name)) return;
+    next ??= new Map(base);
+    next.delete(name);
+  };
+  for (const d of decls) {
+    const id = d?.id as { type?: string; name?: string } | undefined;
+    if (id?.type === "Identifier" && id.name) drop(id.name);
+    else if (id && typeof id === "object") {
+      const names = new Set<string>();
+      collectPatternNames(id, names);
+      for (const n of names) drop(n);
+    }
+  }
+  if (s.kind === "const") {
+    for (const d of decls) {
+      const id = d?.id as { type?: string; name?: string } | undefined;
+      if (id?.type !== "Identifier" || !id.name || !d.init) continue;
+      if (!isGuardConditionInit(d.init, base)) continue;
+      const written = writtenOf();
+      if (written.has(id.name)) continue;
+      let stale = false;
+      for (const r of identNamesOf(d.init)) {
+        if (written.has(r)) {
+          stale = true;
+          break;
+        }
+      }
+      if (stale) continue;
+      next ??= new Map(base ?? []);
+      next.set(id.name, d.init);
+    }
+  }
+  return next ?? base;
+}
+
+/** 守卫条件形态的初始化式（const 别名只对这些形态展开）；`aliases` 用于
+ *  识别**链式别名**（`const notOk = !ok`，ok 已登记） */
+function isGuardConditionInit(
+  init: unknown,
+  aliases: ReadonlyMap<string, unknown> | undefined,
+): boolean {
+  const n = init as
+    | {
+        type?: string;
+        operator?: string;
+        argument?: unknown;
+        left?: unknown;
+        right?: unknown;
+      }
+    | null
+    | undefined;
+  if (!n || typeof n !== "object") return false;
+  if (n.type === "Identifier") return typeof (n as { name?: string }).name === "string" && aliases?.has((n as { name: string }).name) === true;
+  if (n.type === "UnaryExpression") return n.operator === "!" && isGuardConditionInit(n.argument, aliases);
+  if (n.type === "LogicalExpression") {
+    if (n.operator !== "&&" && n.operator !== "||") return false;
+    return isGuardConditionInit(n.left, aliases) || isGuardConditionInit(n.right, aliases);
+  }
+  if (n.type !== "BinaryExpression") return false;
+  switch (n.operator) {
+    case "===":
+    case "!==":
+    case "==":
+    case "!=":
+    case "in":
+    case "instanceof":
+    case ">":
+    case ">=":
+    case "<":
+    case "<=":
+      return true;
+    default:
+      return false;
+  }
+}
+
+/** 初始化式里出现的全部标识符名（保守超集：属性名 / 键名也收——多收只让
+ *  登记更保守，不会漏掉真写） */
+function identNamesOf(node: unknown, acc: Set<string> = new Set()): Set<string> {
+  if (!node || typeof node !== "object") return acc;
+  if (Array.isArray(node)) {
+    for (const c of node) identNamesOf(c, acc);
+    return acc;
+  }
+  const n = node as { type?: string; name?: string; [k: string]: unknown };
+  if (n.type === "Identifier" && typeof n.name === "string") acc.add(n.name);
+  for (const key of Object.keys(n)) {
+    if (ALIAS_SCAN_SKIP.has(key)) continue;
+    const v = n[key];
+    if (v && typeof v === "object") identNamesOf(v, acc);
+  }
+  return acc;
+}
+
+/** 语句表逐句推进的守卫别名表（早退提升分支按 head 前缀取当前表用） */
+export function guardAliasesBefore(
+  stmts: readonly Statement[],
+  base: ReadonlyMap<string, unknown> | undefined,
+  writtenOf: () => ReadonlySet<string>,
+): ReadonlyMap<string, unknown> | undefined {
+  let aliases = base;
+  for (const s of stmts) aliases = guardAliasesAfterStmt(s, aliases, writtenOf);
+  return aliases;
 }
 
 /**
@@ -272,6 +449,10 @@ export function emitFnBlockBody(
  * 「可构造性未知」may 档 + 假 brand 值域）。标记提升到所在
  * 语句列表顶部；早退拆分时 head 声明标记在外层、rest 声明
  * 标记由递归调用在 thunk 内各自提升（声明本身也在 thunk 内）。
+ *
+ * BUG-496：同位再提升**签名戳**（带源码注解的函数声明各一行，排在
+ * `__nudoNonCtor` 行之后）——与标记同一位置语义、同一拆分口径；无标记且
+ * 无戳 ⇒ ""（产物逐字节不变）。
  */
 /** 参数模式名集（var 提升边界扣除：宿主签名/prologue 已绑定） */
 export function paramNamesOf(params: Node[]): ReadonlySet<string> {
@@ -280,7 +461,7 @@ export function paramNamesOf(params: Node[]): ReadonlySet<string> {
   return acc;
 }
 
-function hoistNonCtorMarkers(stmts: Statement[], depth: number): string {
+function hoistNonCtorMarkers(stmts: Statement[], depth: number, opts: TranspileOptions): string {
   const names: string[] = [];
   for (const s of stmts) {
     if (
@@ -291,9 +472,11 @@ function hoistNonCtorMarkers(stmts: Statement[], depth: number): string {
       names.push(s.id.name);
     }
   }
-  if (names.length === 0) return "";
+  // 两个清单都算完再判空：只有戳没有标记时也要发射
+  const sigLines = fnSigStampHoistLines(stmts, depth, opts);
+  if (names.length === 0) return sigLines === "" ? "" : `${sigLines}\n`;
   const pad = indent(depth);
-  return names.map((n) => `${pad}${n}.__nudoNonCtor = 1;`).join("\n") + "\n";
+  return names.map((n) => `${pad}${n}.__nudoNonCtor = 1;`).join("\n") + (sigLines === "" ? "" : `\n${sigLines}`) + "\n";
 }
 
 /**
@@ -352,7 +535,28 @@ function flattenEarlyReturnBlocks(stmts: readonly Statement[]): Statement[] {
   return out;
 }
 
+/**
+ * BUG-425：守卫别名表是模块级状态——本层走查结束（**含提前 return**）必须
+ * 恢复到调用方进入时的表，否则会泄漏到同层的后续语句 / 下一个文件。
+ */
 export function transpileFnBodyStmts(
+  stmtsIn: Statement[],
+  depth: number,
+  opts: TranspileOptions,
+  /** 函数/方法体边界（var 提升层）：skip = 参数模式名（宿主签名/prologue
+   *  已绑定，不得再提升重复声明）。嵌套块（transpileBlockAsThunk）不传——
+   * var 已在函数级提升，块内按 hoistedVarNames 改发赋值（Bug 21）。 */
+  varScope?: { skip: ReadonlySet<string> },
+): string {
+  const savedGuardAliases = guardAliasInitsOf();
+  try {
+    return transpileFnBodyStmtsInner(stmtsIn, depth, opts, varScope);
+  } finally {
+    setGuardAliasInits(savedGuardAliases);
+  }
+}
+
+function transpileFnBodyStmtsInner(
   stmtsIn: Statement[],
   depth: number,
   opts: TranspileOptions,
@@ -458,9 +662,22 @@ export function transpileFnBodyStmts(
   const shadowNames = collectScopeShadowNames(stmts);
   if (varScope) for (const n of varScope.skip) shadowNames.add(n);
   const aliasGroups = mergeAliasGroups(opts.aliasGroups, ownAliasGroups, shadowNames);
+  const declaredOuterNext = unionNameSets(varOpts.declaredOuter, shadowNames);
   const scopedOpts: TranspileOptions = {
     ...varOpts,
     constNames: computeConstScope(stmts, varOpts.constNames),
+    // fork 臂内被调命名函数的自由写解析面（见 types.ts 的 scopeFns）：本层
+    // 函数声明并入、形参/本层词法名遮蔽的名字从表里扣除。
+    scopeFns: mergeScopeFns(varOpts.scopeFns, stmts, shadowNames),
+    // fork 快照的源名解析面：本边界声明（函数体 = 形参 + 顶层声明；嵌套块 =
+    // 块内声明）∪ 闭包继承的外层边界声明。被调方（本层函数表之外的）写的
+    // 名字落在此集内 ⇒ 快照解析到另一个绑定 ⇒ 发射端 fail-closed；本层函数
+    // 表自有的被调写的名字与快照同源，不参与判定（`forkOwnFnNames`）。
+    forkShadowNames: unionForkShadowNames(varOpts.forkShadowNames, shadowNames),
+    forkOwnFnNames: new Set(collectFunctionDecls(stmts).keys()),
+    // 严格外层作用域声明名（本边界**外**）：遮蔽边界生成访问器的安全门
+    // ——外层无同名绑定时 `() => n` 是 ReferenceError。
+    ...(declaredOuterNext !== undefined ? { declaredOuter: declaredOuterNext } : {}),
     ...(anchorNodes ? { anchorDeclNodes: anchorNodes } : {}),
     // **总是覆写**（含空数组）：`aliasGroups` 是**本层已裁决**的结果（继承
     // 组已按本层遮蔽名过滤 + 本层自有组）——条件展开（`aliasGroups.length
@@ -468,6 +685,35 @@ export function transpileFnBodyStmts(
     // 本层遮蔽的成员仍被当成同一绑定 ⇒ 复制/重绑了不同绑定 ⇒ 别名身份
     // 断开（自信错值）。恒覆写保证「本层看到的组」= 本层算出的组。
     aliasGroups,
+  };
+  // **嵌套函数体边界的访问器**（计划 §2.6）：函数体自己声明（含形参）的名字里，
+  // 「外层确有同名绑定」且「函数体里的 fork 臂经被调展开写到」的那些 ⇒ 在该
+  // 函数**被声明的那张语句表顶部**声明访问器 `[() => n, (v) => { n = v; }]`。
+  // 不能紧贴函数声明：`function` 提升 ⇒ 同表更早的语句就可能调用它，`const`
+  // 访问器会 TDZ ReferenceError。零需求时零发射（产物逐字不变）。
+  let fnAccPrelude = "";
+  const fnAccByStmt = new Map<Statement, ReadonlyMap<string, readonly string[]>>();
+  if (declaredOuterNext !== undefined && declaredOuterNext.size > 0) {
+    for (const st of stmts) {
+      if (st.type !== "FunctionDeclaration") continue;
+      const bodyStmts = st.body.body;
+      const decl = collectScopeShadowNames(bodyStmts);
+      for (const prm of st.params) collectPatternNames(prm, decl);
+      if (decl.size === 0) continue;
+      const needed = boundaryForkAccessorNames(decl, bodyStmts, {
+        scopeFns: mergeScopeFns(scopedOpts.scopeFns, bodyStmts, decl),
+        declaredOuter: declaredOuterNext,
+      });
+      if (needed.length === 0) continue;
+      const acc = emitForkAccessors(needed, indent(depth), scopedOpts);
+      if (acc.lines.length === 0) continue;
+      fnAccPrelude += acc.lines.join("\n") + "\n";
+      fnAccByStmt.set(st, acc.forkAccessors);
+    }
+  }
+  const emitStmtWithAcc = (st: Statement, o: TranspileOptions): string => {
+    const extra = fnAccByStmt.get(st);
+    return transpileStatement(st, depth, extra ? { ...o, forkAccessors: extra } : o);
   };
   // NaN 守卫别名（`const/let/var ok = Number.isNaN(x)`）：本层按语句顺序
   // 维护；写集只在需要时懒算一次（整层语句的赋值 / for-of·in 左值，含嵌套
@@ -480,6 +726,23 @@ export function transpileFnBodyStmts(
     inheritedNanAliases && inheritedNanAliases.size
       ? filterWrittenAliases(inheritedNanAliases, writtenOf())
       : inheritedNanAliases;
+  // BUG-425：const 守卫别名表——嵌套块继承外层；**函数体边界**（varScope）
+  // 重置（形参/闭包写语义不同，且 TS 的别名窄化不跨函数边界）。
+  const baseGuardAliases = varScope ? undefined : guardAliasInitsOf();
+  if (varScope) setGuardAliasInits(undefined);
+  const emitWithGuardAliases = (
+    s: Statement,
+    o: TranspileOptions,
+    aliases: ReadonlyMap<string, unknown> | undefined,
+  ): string => {
+    const saved = guardAliasInitsOf();
+    setGuardAliasInits(aliases);
+    try {
+      return emitStmtWithAcc(s, o);
+    } finally {
+      setGuardAliasInits(saved);
+    }
+  };
   for (let i = 0; i < stmts.length; i++) {
     const stmt = stmts[i]!;
     if (stmt.type !== "IfStatement" || stmt.alternate != null) continue;
@@ -487,6 +750,8 @@ export function transpileFnBodyStmts(
     const rest = stmts.slice(i + 1);
     if (rest.length === 0) continue;
     const headStmts = stmts.slice(0, i);
+    // BUG-425：head 内声明的 const 守卫别名（early 测试式按 head 末态提取）
+    const headGuardAliases = guardAliasesBefore(headStmts, baseGuardAliases, writtenOf);
     const headHasConst = hasVariableDeclaration(headStmts);
     const aliasesBefore = headHasConst
       ? nanAliasesBefore(
@@ -510,22 +775,37 @@ export function transpileFnBodyStmts(
               scopedOpts.shadowedIntrinsics,
               writtenOf,
             );
-            return transpileStatement(
+            const base = pre ? { ...scopedOpts, nanAliases: pre } : scopedOpts;
+            return emitWithGuardAliases(
               s,
-              depth,
-              pre ? { ...scopedOpts, nanAliases: pre } : scopedOpts,
+              base,
+              guardAliasesBefore(headStmts.slice(0, j), baseGuardAliases, writtenOf),
             );
           })
           .join("\n")
-      : headStmts.map((s) => transpileStatement(s, depth, scopedOpts)).join("\n");
+      : headStmts.map((s) => emitWithGuardAliases(s, scopedOpts, baseGuardAliases)).join("\n");
+    // 测试式与臂 thunk 都在 head 末态的别名表下发射（cons / alt 体递归走查器
+    // 继承同一表，块内声明的别名在自己的层里推进）。
+    setGuardAliasInits(headGuardAliases);
     const test = emitTranspileExpression(stmt.test, armOpts);
     // P0.1：早退提升同样必须隔离臂间 mutator/普通绑定
+    const consEmit = collectForkBindingNamesForEmitDetailed([stmt.consequent], scopedOpts);
+    const testEmit = collectForkBindingNamesForEmitDetailed([stmt.test], scopedOpts);
+    const restEmit = collectForkBindingNamesForEmitDetailed(rest, scopedOpts);
     const recvSet = new Set<string>([
-      ...collectForkBindingNames(stmt.consequent),
-      ...collectForkBindingNames(stmt.test),
-      ...collectForkBindingNames(...rest),
+      ...consEmit.names,
+      ...testEmit.names,
+      ...restEmit.names,
     ]);
+    /** **仅经被调展开**写到的名字——边界访问器槽的候选面 */
+    const calleeNames = [
+      ...consEmit.calleeNames,
+      ...testEmit.calleeNames,
+      ...restEmit.calleeNames,
+    ];
     const names = expandAliasNames(recvSet, scopedOpts);
+    // 协议槽 = 普通名槽（不变）+ 访问器槽（仅经被调展开、且有可见访问器）
+    const slots: ForkSlotSpec[] = forkSlotSpecs(names, calleeNames, scopedOpts.forkAccessors);
     const pad = indent(depth);
     const padIn = indent(depth + 1);
     // 与 IfStatement 同协议：set-flag 哨兵 + forkJoinBindings
@@ -533,7 +813,7 @@ export function transpileFnBodyStmts(
     // `__cont` / 结果载体 `__fkR`）**避开用户标识符**——写死名会遮蔽用户
     // 同名绑定（自信错值 ⇒ 闸门假绿）。分配器与声明点（`forkBindingDecls`）
     // 同源 ⇒ 「成对一致」。
-    const fk = forkTmpNames(names, scopedOpts);
+    const fk = forkTmpNames(slots, scopedOpts);
     const testRebinds = emitStmtWritebackRebinds(stmt.test as Node, scopedOpts, pad);
     // Bug 2：早退提升路径同样做守卫剪影——rest 在测试假值臂内执行，守卫名
     // 以 $removeNullish/$narrowTypeOf 影子重绑后，`const t = p.major` 类
@@ -546,6 +826,9 @@ export function transpileFnBodyStmts(
     const earlyGuards = nullishGuardsOf(stmt.test, scopedOpts.shadowedIntrinsics?.has("undefined") !== true);
     const earlyTGuard = typeGuardOf(stmt.test);
     const earlyDGuards = discriminantGuardsOf(stmt.test);
+    // 后续路径（测试为假）成立整个测试式的否定：恰是一条成员判别等值时剪掉
+    // 槽值恰为该字面量的成员（`if (x.kind === "a") return …; return x.b`）。
+    const earlyDComplement = discriminantComplementOf(stmt.test);
     // 关系守卫（Bug 1）：早退提升路径与 IfStatement 分叉路径同口径——
     // cons 臂裸 `return x` 携带守卫界（缺省时 return-constraint 假阳）
     const earlyRGuard = relGuardOf(stmt.test);
@@ -571,6 +854,7 @@ export function transpileFnBodyStmts(
           earlyDGuards,
           "cons",
           recvSet,
+          earlyDComplement,
         ),
         earlyRGuard,
         "cons",
@@ -605,7 +889,7 @@ export function transpileFnBodyStmts(
     const consMarked = inCtrl
       ? `() => { ${fkConsName} = true; return (${consNarrowed})(); }`
       : consNarrowed;
-    const cons = forkArmThunkExpr(consMarked, 0, names, padIn, scopedOpts);
+    const cons = forkArmThunkExpr(consMarked, 0, slots, padIn, scopedOpts);
     const altBody = transpileFnBodyStmts(rest, depth + 1, {
       ...armOpts,
       inLoop: inCtrl ? (opts.inLoop ?? 0) + 1 : opts.inLoop,
@@ -641,6 +925,7 @@ export function transpileFnBodyStmts(
             earlyDGuards,
             "alt",
             recvSet,
+            earlyDComplement,
           ),
           relGuardOfNegation(stmt.test),
           recvSet,
@@ -658,8 +943,8 @@ export function transpileFnBodyStmts(
       "alt",
       recvSet,
     );
-    const alt = forkArmThunkExpr(altNarrowed, 1, names, padIn, scopedOpts);
-    const applyJoin = names.length ? forkJoinBindings(names, pad, scopedOpts).join("\n") : "";
+    const alt = forkArmThunkExpr(altNarrowed, 1, slots, padIn, scopedOpts);
+    const applyJoin = names.length ? forkJoinBindings(slots, pad, scopedOpts).join("\n") : "";
     if (names.length === 0) {
       const promoted = [
         ...testRebinds,
@@ -668,12 +953,12 @@ export function transpileFnBodyStmts(
           ? `${pad}const ${fk.result} = $fork(${test}, ${cons}, ${alt});\n${pad}if (${fkConsName}) $loopReturn(${fk.result});`
           : `${pad}return $fork(${test}, ${cons}, ${alt});`,
       ].join("\n");
-      return (varHoist.length ? varHoist.join("\n") + "\n" : "") + hoistNonCtorMarkers(stmts.slice(0, i), depth) + (head ? `${head}\n${promoted}` : promoted);
+      return (varHoist.length ? varHoist.join("\n") + "\n" : "") + fnAccPrelude + hoistNonCtorMarkers(stmts.slice(0, i), depth, scopedOpts) + (head ? `${head}\n${promoted}` : promoted);
     }
     const promoted = [
       `${pad}{`,
       ...testRebinds,
-      ...forkBindingDecls(names, padIn, scopedOpts),
+      ...forkBindingDecls(slots, padIn, scopedOpts),
       ...(inCtrl ? [`${padIn}let ${fkConsName} = false;`] : []),
       `${padIn}const ${fk.result} = $fork(${test}, ${cons}, ${alt});`,
       applyJoin.split("\n").map((l) => l.replace(/^\s*/, padIn)).join("\n"),
@@ -682,30 +967,32 @@ export function transpileFnBodyStmts(
         : `${padIn}return ${fk.result};`,
       `${pad}}`,
     ].join("\n");
-    return (varHoist.length ? varHoist.join("\n") + "\n" : "") + hoistNonCtorMarkers(stmts.slice(0, i), depth) + (head ? `${head}\n${promoted}` : promoted);
+    return (varHoist.length ? varHoist.join("\n") + "\n" : "") + fnAccPrelude + hoistNonCtorMarkers(stmts.slice(0, i), depth, scopedOpts) + (head ? `${head}\n${promoted}` : promoted);
   }
   // 逐句发射：NaN 守卫别名按语句顺序累积（只在本层；嵌套块经 opts 继承）。
   // 无继承别名且本层无 const 声明时走旧路径（产物 / 分配量与改前一致）。
   let emitted: string;
   if (baseNanAliases || hasVariableDeclaration(stmts)) {
     let nanAliases = baseNanAliases;
+    let guardAliases = baseGuardAliases;
     emitted = stmts
       .map((s) => {
         const stepOpts = nanAliases ? { ...scopedOpts, nanAliases } : scopedOpts;
-        const out = transpileStatement(s, depth, stepOpts);
+        const out = emitWithGuardAliases(s, stepOpts, guardAliases);
         nanAliases = nanAliasesAfterStmt(
           s,
           nanAliases,
           scopedOpts.shadowedIntrinsics,
           writtenOf,
         );
+        guardAliases = guardAliasesAfterStmt(s, guardAliases, writtenOf);
         return out;
       })
       .join("\n");
   } else {
-    emitted = stmts.map((s) => transpileStatement(s, depth, scopedOpts)).join("\n");
+    emitted = stmts.map((s) => emitStmtWithAcc(s, scopedOpts)).join("\n");
   }
-  return (varHoist.length ? varHoist.join("\n") + "\n" : "") + hoistNonCtorMarkers(stmts, depth) + emitted;
+  return (varHoist.length ? varHoist.join("\n") + "\n" : "") + fnAccPrelude + hoistNonCtorMarkers(stmts, depth, scopedOpts) + emitted;
 }
 
 /**
@@ -759,6 +1046,7 @@ export function transpileBodyNode(node: Node, opts: TranspileOptions): string {
   // 无冲突时不改名（产物逐字不变）；有冲突时生成名换成 gensym，宿主侧按
   // 改名表行（rt.ts）同名注入。源 AST 是共享缓存对象 ⇒ 发射后必须还原。
   const hygiene = prepareOpHygiene(node, unitOpts, "body");
+  unitOpts = withOpHygieneOpts(unitOpts, hygiene);
   try {
     if (isExpression(node as { type: string })) {
       return finalizeOpHygiene(

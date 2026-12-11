@@ -101,6 +101,12 @@ function transpileAssertionOps(expr: Expression, ops: readonly NudoAssertionOp[]
     // `as T` / `<T>x`：映射不到（具名类 / 泛型实例 / 不可序列化 Abs）⇒ 保留
     // 内层值（与旧解包口径一致，不伪造声明域）。
     const mapped = absTypeForTsAnnotation({ text: op.text, node: op.node }, env, opts.source);
+    // BUG-413：`as any` 是**加宽**（对值不加任何约束），不是把已知域替换成
+    // 无约束域——`$declDomain(any, inner)` 把 shape 换成 any 后，内层已知的
+    // 结构证据全部丢失 ⇒ 成员读 / `in` 一律走 `noteAnyMemberMayThrow` 记假
+    // may-throw（`({ a: 1 } as any).a` 实际不会抛）。断言域为 any 时不发射
+    // 声明域包装，保留内层值域（与「映射不到 ⇒ 保留内层值」同口径）。
+    if (mapped?.shape?.k === "any") continue;
     const literal = entryAbsLiteralSourceOf(mapped);
     if (literal === undefined) continue;
     // 内层仍求值（副作用 / throws 域保留）：声明域取 `$declDomain` 的

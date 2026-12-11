@@ -19,7 +19,14 @@ import {
   absToZodSchemaModule,
   projectAbsToSchema,
 } from "../schema-generator.ts";
-import { undefLit, tupleSparse, tupleDense, tupleMulti } from "./fixtures.ts";
+import { absToStandardSchema, validateSchemaNode } from "../standard-schema.ts";
+import { undefLit, tupleSparse, tupleDense, tupleMulti, loadGeneratedModule } from "./fixtures.ts";
+import { denoteGuard, hasPropertyClause } from "@nudojs/core/internal";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import ts from "typescript";
+import { tscNoEmit } from "./dts-tsc.ts";
+import { z } from "zod";
 
 const arrOf = (element: Abs): Abs => abs({ k: "arr", element }, undefined, undefined, "exact");
 const unionOf = (...members: Abs[]): Abs => abs({ k: "sum", members }, undefined, undefined, "exact");
@@ -288,5 +295,214 @@ describe("eqLit 通道 tagged 化 + 非有限界不投影（S6-004）", () => {
     const a = numWith(eq(v("x"), lit(undefined)));
     const { source } = absToZodSchemaModule({ out: a });
     expect(source).toContain("z.undefined()");
+  });
+});
+
+describe("必填键在场按属性归属判定：guard / standard / zod 三面对同一组实参同裁决", () => {
+/**
+ * 槽键与 `Object.prototype` 成员同名（`valueOf` / `toString` / `hasOwnProperty` …）
+ * 时，三面的「键在场」判据此前按**名字**把键一律判为缺席 ⇒ `Date` 实例、用户
+ * 原型上的同名键被报 `required`（假红）。现按**属性归属**判定：沿原型链找到键
+ * 的实际 owner——`Object.prototype` 自身（或根本没有 owner）⇒ 缺席；自有属性或
+ * 更近的原型 ⇒ 在场。规则单源在 core：子句文本 `hasPropertyClause`（三份产物
+ * 内联同一份）+ 运行期判定 `hasPropertyByOwner`（standard 库函数面直接调用）。
+ *
+ * zod 面：产物当**代码**跑在 devDependency 的真实 zod 上（不用回调捕获桩——桩
+ * 测不到真解析：内层 `z.object` 会不会补报、preprocess 的问题会不会让内层整个
+ * 不跑，都只有真宿主说了算），与 guard / standard 对同一组实参比在场裁决。
+ */
+
+  const fnSlot = (): Abs => abs({ k: "fn", params: [] }, undefined, undefined, "exact");
+  /** 参数对象 `{ d: <单必填函数槽> }` */
+  const argsOf = (key: string): Abs => obj({ d: { value: obj({ [key]: { value: fnSlot() } }) } });
+  /** 参数对象 `{ d: { getTime(), valueOf() } }`（`Date` 的已知槽投影） */
+  const dateArgs = (): Abs =>
+    obj({ d: { value: obj({ getTime: { value: fnSlot() }, valueOf: { value: fnSlot() } }) } });
+
+  type IssueLike = { code?: string; message: string; path?: ReadonlyArray<PropertyKey> };
+
+  /** 在场裁决：无 issue ⇒ "OK"；有 `required` ⇒ "required <路径末段>"；其余 ⇒ "type" */
+  const presence = (issues: ReadonlyArray<IssueLike>): string => {
+    const required = issues.filter((i) => i.message === "required");
+    if (required.length > 0) return `required ${String(required[0]!.path?.at(-1))}`;
+    return issues.length === 0 ? "OK" : "type";
+  };
+  const guardOk = (a: Abs, value: unknown): string =>
+    new Function("data", `return ${denoteGuard(a, "data")};`)(value) ? "OK" : "rejected";
+
+  /** 真执行 zod 产物：产物源码当**代码**跑，`z` 传 devDependency 的真实 zod */
+  const generatedZod = async (a: Abs): Promise<z.ZodType> => {
+    const mod = (await loadGeneratedModule(
+      `export default (z) => (${absToSchemaSource(a)});`,
+    )) as unknown as { default: (runtime: typeof z) => z.ZodType };
+    return mod.default(z);
+  };
+  const zodPresence = async (a: Abs, value: unknown): Promise<string> => {
+    const parsed = (await generatedZod(a)).safeParse(value);
+    return presence(parsed.success ? [] : parsed.error.issues);
+  };
+  const zodIssues = async (a: Abs, value: unknown): Promise<Array<{ code: string; message: string; path: PropertyKey[] }>> => {
+    const parsed = (await generatedZod(a)).safeParse(value);
+    return parsed.success ? [] : (parsed.error.issues as Array<{ code: string; message: string; path: PropertyKey[] }>);
+  };
+
+  const date = (): unknown => ({ d: new Date(0) });
+  const empty = (): unknown => ({ d: {} });
+  /** [格标签, Abs, 实参, 期望在场裁决] —— 与 `nudo export` 产物的运行期矩阵同一组格 */
+  const ROWS: ReadonlyArray<readonly [string, Abs, () => unknown, string]> = [
+    ["stamp2({d:new Date(0)})", dateArgs(), date, "OK"],
+    ["shape({d:new Date(0)})", argsOf("getTime"), date, "OK"],
+    ["val2({d:new Date(0)})", argsOf("valueOf"), date, "OK"],
+    ["val2({d:{valueOf(){return 1}}})", argsOf("valueOf"), () => ({ d: { valueOf: () => 1 } }), "OK"],
+    [
+      "val2({d:Object.create({valueOf(){return 1}})})",
+      argsOf("valueOf"),
+      () => ({ d: Object.create({ valueOf: () => 1 }) }),
+      "OK",
+    ],
+    ["val2({d:{}})", argsOf("valueOf"), empty, "required valueOf"],
+    ["toS({d:new Date(0)})", argsOf("toString"), date, "OK"],
+    ["toS({d:{}})", argsOf("toString"), empty, "required toString"],
+    [
+      "hasOwn({d:Object.create({hasOwnProperty(){return true}})})",
+      argsOf("hasOwnProperty"),
+      () => ({ d: Object.create({ hasOwnProperty: () => true }) }),
+      "OK",
+    ],
+    ["hasOwn({d:{}})", argsOf("hasOwnProperty"), empty, "required hasOwnProperty"],
+  ];
+
+  it("逐格同裁决：guard / standard 库函数 / standard 产物 / 真 zod 产物对同一组实参给出同一在场结论（Date 与用户原型上的同名键算在场；{} 报 required）", async () => {
+    for (const [label, a, makeValue, expected] of ROWS) {
+      const value = makeValue();
+      const { node } = absToSchemaNode(a);
+      const product = await loadGeneratedModule(absToStandardSchema(a, { name: "t" }).source);
+      const verdict = {
+        guard: guardOk(a, value),
+        stdlib: presence(validateSchemaNode(node, value).issues ?? []),
+        product: presence(product.t!["~standard"].validate(value).issues ?? []),
+        zod: await zodPresence(a, value),
+      };
+      expect({ label, ...verdict }, label).toEqual({
+        label,
+        guard: expected === "OK" ? "OK" : "rejected",
+        stdlib: expected,
+        product: expected,
+        zod: expected,
+      });
+    }
+  });
+
+  it("非成员名键（getTime）不补 zod 子句、产物保持裸 z.object（zod 原生 in 判据与归属判据等价）；成员名键（valueOf）的子句只对对象求值：nullish 不进子句、原样交给内层 schema 报错", async () => {
+    expect(absToSchemaSource(argsOf("getTime"))).not.toContain("z.preprocess(");
+    for (const nullish of [null, undefined]) {
+      expect((await zodIssues(argsOf("valueOf"), nullish)).map((i) => i.code)).toEqual(["invalid_type"]);
+    }
+  });
+
+  it("可选成员名键槽：产物把内层 z.object 的 `in` 判据改成同一条归属子句（Proxy has 陷阱；zod 原生会把继承自 Object.prototype 的同名成员当成在场值去校验 ⇒ 可选槽假红）；必填槽保持显式 required 子句、不重复包 Proxy", async () => {
+    const optionalSlot = (): Abs =>
+      abs(
+        { k: "obj", slots: { toString: { value: fnSlot(), optional: true } } },
+        undefined,
+        undefined,
+        "exact",
+      );
+    const optionalSource = absToSchemaSource(optionalSlot());
+    expect(optionalSource.match(/z\.preprocess\(/g)).toHaveLength(1);
+    expect(optionalSource).toContain(
+      `value = new Proxy(value, { has(target, key) { return Object.hasOwn(Object.prototype, key) ? ${hasPropertyClause("target", "key")} : Reflect.has(target, key); }, get(target, key) { return Reflect.get(target, key); } });`,
+    );
+    // 值读取的 this 仍是原对象（更近原型的访问器按 `this === 输入对象` 判定）：
+    // `get` 必须用 `Reflect.get(target, key)` 转发，否则 zod 读到的是 proxy 当
+    // this ⇒ 与 guard / standard 的 `data[k]` 口径分裂、可选槽按值假红。
+    const getterShape = (): Abs =>
+      abs(
+        { k: "obj", slots: { toString: { value: num(), optional: true } } },
+        undefined,
+        undefined,
+        "exact",
+      );
+    let input: object;
+    const getterProto = Object.defineProperty({}, "toString", {
+      get(this: object) {
+        return this === input ? 5 : "wrong-receiver";
+      },
+      enumerable: true,
+      configurable: true,
+    });
+    input = Object.create(getterProto);
+    expect(await zodPresence(getterShape(), input)).toBe("OK");
+    // 必填成员名槽：显式 required 子句已覆盖在场判定 ⇒ 不再包 Proxy（否则内层会
+    // 对同一路径再报一条 nonoptional，重复噪声）
+    expect(absToSchemaSource(argsOf("valueOf"))).not.toContain("new Proxy(");
+    expect(absToSchemaSource(argsOf("valueOf"))).toContain(hasPropertyClause("value", '"valueOf"'));
+  });
+
+  it("可选成员名键槽的 zod 产物（Proxy 包装）在 tsc --strict 下 0 诊断：ProxyHandler 形参由上下文推断、typeof 收窄后可赋 Proxy、Reflect 调用不越 strict", () => {
+    const shape = (): Abs =>
+      abs(
+        { k: "obj", slots: { toString: { value: num(), optional: true }, size: { value: num() } } },
+        undefined,
+        undefined,
+        "exact",
+      );
+    const { source } = absToZodSchemaModule({ t: shape() });
+    expect(source).toContain("new Proxy(");
+    const zodDir = resolve(dirname(fileURLToPath(import.meta.url)), "../../../node_modules/zod");
+    const check = tscNoEmit(
+      { "product.ts": source },
+      {
+        skipLibCheck: true,
+        types: [],
+        paths: { zod: [zodDir] },
+        module: ts.ModuleKind.ESNext,
+        moduleResolution: ts.ModuleResolutionKind.Bundler,
+        target: ts.ScriptTarget.ES2022,
+      },
+    );
+    expect(check.stderr).toBe("");
+  });
+
+  it("__proto__ 槽并入同一个 z.preprocess 回调（与成员名键的在场子句是同一个回调）：在场判据 = hasPropertyClause（三面同一条子句，不再另写只认自有数据属性的分支）；在场时用该槽自己的 zod 节点校验原始输入上的值；产物不再有 .superRefine", async () => {
+    // 对象字面量里的 `__proto__:` 设的是原型而不是自有槽 ⇒ 用 defineProperty 建自有槽
+    const slots = { own: { value: numLit(2) } } as Record<string, { value: Abs; optional?: boolean }>;
+    Object.defineProperty(slots, "__proto__", {
+      value: { value: numLit(9) },
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    });
+    const protoOnly = obj(slots);
+    const source = absToSchemaSource(protoOnly);
+    expect(source).toContain("z.preprocess(");
+    expect(source).not.toContain(".superRefine(");
+    // 无「非 __proto__ 的成员名键槽」⇒ 不包 Proxy（产物与改前逐字一致，只多入在
+    // 场子句的那条既有路径）
+    expect(source).not.toContain("new Proxy(");
+    expect(source).toContain(`if (!${hasPropertyClause("value", '"__proto__"')}) {`);
+    expect(source).toContain('.safeParse(Reflect.get(value, "__proto__"))');
+    // 真 zod：规范真值过；{} ⇒ __proto__ required 与 own 缺失一次报全；值错 ⇒ invalid
+    expect(await zodPresence(protoOnly, JSON.parse('{"__proto__": 9, "own": 2}'))).toBe("OK");
+    expect(await zodPresence(protoOnly, {})).toBe("required __proto__");
+    expect((await zodIssues(protoOnly, {})).map((i) => i.path)).toContainEqual(["own"]);
+    expect(await zodPresence(protoOnly, JSON.parse('{"__proto__": 1, "own": 2}'))).toBe("type");
+
+    // 目标是 null 原型对象 ⇒ `__proto__` 落成自有数据属性（不会被 setter 吞掉）
+    const both = Object.create(null) as Record<string, { value: Abs; optional?: boolean }>;
+    Object.assign(both, slots);
+    Object.assign(both, { valueOf: { value: fnSlot() } });
+    const mixed = obj(both);
+    const mixedSource = absToSchemaSource(mixed);
+    // 与成员名键槽并存 ⇒ 仍是**一个**回调，两份子句都在里面
+    expect(mixedSource.match(/z\.preprocess\(/g)).toHaveLength(1);
+    expect(mixedSource).toContain(hasPropertyClause("value", '"__proto__"'));
+    expect(mixedSource).toContain(hasPropertyClause("value", '"valueOf"'));
+    // {}：__proto__ 与 valueOf 都报缺席；own 缺失由内层 z.object 报出（一次报全）
+    expect((await zodIssues(mixed, {})).map((i) => [i.message, i.path])).toEqual([
+      ["required", ["__proto__"]],
+      ["required", ["valueOf"]],
+      [expect.any(String), ["own"]],
+    ]);
   });
 });

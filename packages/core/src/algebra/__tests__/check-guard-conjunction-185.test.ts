@@ -18,7 +18,7 @@
  */
 import { describe, it, expect } from "vitest";
 import { checkSource, pTrue } from "../index.ts";
-import { sidecarOpts } from "./nudo-constraints.ts";
+import { sidecarOpts, l2Count, sigOf } from "./nudo-constraints.ts";
 import { call } from "./eval-helpers.ts";
 import { numVar } from "../abs.ts";
 import { numericBounds } from "../arithmetic.ts";
@@ -141,5 +141,72 @@ function h(x, y) { if (!(x >= 1 && (y = y - 10) > -999)) { return 3; } else { re
       (i) => i.code === "nudo:unproven-return" || i.code === "nudo:constraint-violated",
     );
     expect(diags).not.toHaveLength(0);
+  });
+});
+
+/**
+ * arr 符号下标读的界内证明：`i ≥ 0 ∧ i < xs.length` 同时可得时读元素域
+ * （TS `noUncheckedIndexedAccess off` 的 `xs[i]: T` 口径），不再并入 OOB
+ * undefined marker；缺任一事实保持旧行为（`element ∪ marker`）。
+ *
+ * 两个事实的来源必须是既有通道：下界经 `numericBounds`（i 自身 pred ∪ Φ），
+ * 上界经 Φ / i.pred 里与 `.length` 读**同源**的长度项（`lenTermOf`）。
+ * 就地变异后旧长度项被作废 ⇒ 事实对不上 ⇒ 回落 OOB。
+ */
+describe("arr 符号下标读：界内守卫（i≥0 ∧ i<xs.length）不报假 may-throw", () => {
+  const F = "/t/arr-index-inbounds.js";
+  const check = (src: string) => checkSource(F, src, pTrue);
+
+  it("合取守卫 g：xs[i].length 折元素域 number，零 entry-may-throw", () => {
+    const r = check(
+      `export function g(xs: string[], i: number) { if (i >= 0 && i < xs.length) return xs[i].length; return 0; }`,
+    );
+    expect(l2Count(r)).toBe(0);
+    expect(sigOf(r, "g")).toBe("number | 0");
+  });
+
+  it("等价写法（长度在左）：xs.length > i && i >= 0 同口径", () => {
+    const r = check(
+      `export function g2(xs: string[], i: number) { if (xs.length > i && i >= 0) return xs[i].length; return 0; }`,
+    );
+    expect(l2Count(r)).toBe(0);
+    expect(sigOf(r, "g2")).toBe("number | 0");
+  });
+
+  it("嵌套 if（两个事实都在 Φ）：i >= 0 与 i < xs.length 分居两层同样证得", () => {
+    const r = check(
+      `export function n(xs: string[], i: number) { if (i >= 0) { if (i < xs.length) return xs[i].length; } return 0; }`,
+    );
+    expect(l2Count(r)).toBe(0);
+    expect(sigOf(r, "n")).toBe("0 | number");
+  });
+
+  it("单守卫 i < xs.length 仍报（负下标）：原生 i=-1 ⇒ xs[-1] undefined", () => {
+    // 只有上界没有 i≥0：`xs[-1]` 是 expando 键，读出 undefined ⇒ .length 定抛。
+    // 值域含界内臂的 number（i≥0 且界内时 xs[i] 是 string ⇒ .length 是 number）；
+    // 越界 / 负下标臂的抛进 throws 面，不再是「整个 .length 读恒抛」。
+    const r = check(
+      `export function g1(xs: string[], i: number) { if (i < xs.length) return xs[i].length; return 0; }`,
+    );
+    expect(l2Count(r, "g1")).toBe(1);
+    expect(sigOf(r, "g1")).toBe("number | 0 throws TypeError");
+  });
+
+  it("守卫后 push：旧长度项作废，xs[i] 不沿用守卫事实", () => {
+    const r = check(
+      `export function gp(xs: string[], i: number) { if (i >= 0 && i < xs.length) { xs.push("x"); return xs[i].length; } return 0; }`,
+    );
+    expect(l2Count(r, "gp")).toBe(1);
+  });
+
+  it("守卫后 length 写 / 下标写 / delete：同样不复用旧长度项事实", () => {
+    const r = check(
+      `export function gl(xs: string[], i: number) { if (i >= 0 && i < xs.length) { xs.length = 0; return xs[i].length; } return 0; }
+export function gw(xs: string[], i: number) { if (i >= 0 && i < xs.length) { xs[i] = "z"; return xs[i].length; } return 0; }
+export function gd(xs: string[], i: number) { if (i >= 0 && i < xs.length) { delete xs[i]; return xs[i].length; } return 0; }`,
+    );
+    expect(l2Count(r, "gl")).toBe(1);
+    expect(l2Count(r, "gw")).toBe(1);
+    expect(l2Count(r, "gd")).toBe(1);
   });
 });

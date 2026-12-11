@@ -19,9 +19,10 @@ The evaluator (transpile → `new Function`) executes real Abs algebra over your
 | Total calls (function entries) | 20,000 | — | `nudo:recursion-truncated` |
 | Call depth | 64 | — | `nudo:recursion-truncated` |
 | Branch expansions (`$fork` total) | 5,000 | `NUDO_MAX_FORKS` / `package.json#nudo.analysis.maxForks` | `nudo:fork-truncated` |
+| Union width (distinct possible values of one value) | 256 | — | `nudo:union-truncated` |
 | Call sites merged per function | 3 | `package.json#nudo.analysis.callSiteBudget` (1–64) | over-budget sites fold symbolically → `#widened` |
 
-Only the fork budget is adjustable (`NUDO_MAX_FORKS` env wins over `nudo.analysis.maxForks`; invalid values fall back to the default). Total calls and call depth are hard stops — restructure the code instead.
+Only the fork budget is adjustable (`NUDO_MAX_FORKS` env wins over `nudo.analysis.maxForks`; invalid values fall back to the default). Total calls, call depth and union width are hard stops — restructure the code instead.
 
 ### When truncation fires — and what to do
 
@@ -96,7 +97,7 @@ For **untrusted runners where you still want the cache**: opt in to per-entry HM
 
 ### The dependency layer (default ON)
 
-A separate cross-project cache at `~/.cache/nudo/deps` (override: `NUDO_DEPS_CACHE_DIR`; `off` / `0` disables) stores `@types` harvest **signature projections** — pure JSON, never Abs bodies. It is on by default, fail-open, and shared across projects. This is where the biggest repeat-analysis win lives.
+A separate cross-project cache at `~/.cache/nudo/deps` (override: `NUDO_DEPS_CACHE_DIR`; `off` / `0` disables) stores `@types` harvest **signature projections** — pure JSON, never Abs bodies. It is on by default, fail-open, and shared across projects. This is where the biggest repeat-analysis win lives. Keys are content-addressed (ABI + package name/version + `maxFiles` + a hash over the `.d.ts` closure, each file labelled relative to the package root), so the same package at the same version is a hit from any checkout, worktree or project. The directory is capped at `NUDO_DEPS_CACHE_MAX_MB` (default 256 MiB): after each write the oldest entries are evicted until it fits.
 
 ## What the cache does not accelerate
 
@@ -188,6 +189,7 @@ Separate lever from the disk cache above: every Nudo process keeps in-memory LRU
 | Enable the project disk cache | `package.json#nudo.cache: true` (→ `.nudo/cache`) |
 | Custom cache directory | `nudo.cache: ".nudo-cache"` or `NUDO_CACHE_DIR=/abs/path` |
 | Disable the deps cache | `NUDO_DEPS_CACHE_DIR=off` |
+| Cap the deps cache size | `NUDO_DEPS_CACHE_MAX_MB=256` |
 | Cap the in-process session caches | `package.json#nudo.sessionCache.*` / `NUDO_CACHE_MAX_FILES` · `NUDO_CACHE_MAX_FNS` · `NUDO_CACHE_MAX_EVALRUNS` |
 
 For the full config table — every `package.json#nudo` key and `NUDO_*` variable — see the [configuration reference](../reference/config.md).

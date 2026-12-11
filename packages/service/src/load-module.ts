@@ -13,8 +13,7 @@
 
 import { statSync, readFileSync, existsSync } from "node:fs";
 import { dirname, resolve, join, extname } from "node:path";
-import { BoundedLruMap } from "@nudojs/core/internal";
-import { nodeNextSpecRewrites } from "./module-specifier-rewrites.ts";
+import { BoundedLruMap, nodeNextSpecRewrites } from "@nudojs/core/internal";
 
 export type LoadModule = (spec: string, fromFile: string) => string | undefined;
 

@@ -11,7 +11,7 @@ import { assertImplies } from "../postcondition.ts";
 import { takeRefineDiags } from "../refine.ts";
 import { takeContractDiags } from "../contract/contract.ts";
 import { formatShape as formatShape_____format_format_ts } from "../format/format.ts";
-import { abs as abs___nudojs_core, anyAbs as anyAbs___nudojs_core, undefAbs, numLit as numLit___nudojs_core, strLit as strLit___nudojs_core, litValue, collectionExactLen, makeMapAbs, makeSetAbs, mapHasEntry, mapSizeAbs, setHasEntry, setSizeAbs, type Abs as Abs___nudojs_core, formatShape as formatShape___nudojs_core, mapDeleteEntry, mapEntriesAbs, mapSetEntry, mapValuesAbs, } from "@nudojs/core";
+import { abs as abs___nudojs_core, anyAbs as anyAbs___nudojs_core, undefAbs, numLit as numLit___nudojs_core, strLit as strLit___nudojs_core, litValue, collectionExactLen, makeMapAbs, makeSetAbs, mapHasEntry, mapSizeAbs, setHasEntry, setSizeAbs, type Abs as Abs___nudojs_core, formatShape as formatShape___nudojs_core, mapDeleteEntry, mapEntriesAbs, mapGetEntry, mapSetEntry, mapValuesAbs, setAddEntry, collectionElementJoin, joinAbs, makeSum, } from "@nudojs/core";
 import { objOf, joinObjects } from "../objects.ts";
 import { invokeArrMethod } from "../exec/class/invoke-arr.ts";
 import { isMatchArrayView } from "../builtins/regexp.ts";
@@ -21,7 +21,18 @@ import { resetGeneralizeMemo, generalizeFromAst } from "../generalize.ts";
 import { formalParamsFromNodes, formalParamSignatureNames, locateContractParam } from "../format/param-surface.ts";
 import { runTranspiled, callTranspiledExportFull } from "../exec/run.ts";
 import { runWithMayThrowSession, setMayThrowCollector, type MayThrowEffect } from "../diagnostics/may-throw.ts";
-import { listTopFunctions } from "../scan/scan.ts";
+import { parseSource } from "../parse-source.ts";
+import { SHADOW_BUDGET } from "../collections.ts";
+import { buildSemanticIndex } from "../scan/semantic-index.ts";
+
+/**
+ * 函数入口名（登记序）：语义索引入口表里由函数 / 方法承载的入口（类本体入口
+ * `class` / `class-value` 是 `new C()` 面，不在其中）。
+ */
+const entryNames = (src: string): string[] =>
+  buildSemanticIndex(parseSource(src)).entryInfos
+    .filter((e) => e.form !== "class" && e.form !== "class-value")
+    .map((e) => e.name);
 
 // ---------------------------------------------------------------------------
 // shape 槽位 / 数组元素的长度界执法
@@ -2902,11 +2913,11 @@ describe("CJS getter / setter 不是可调用入口", () => {
  * `nudo:entry-may-throw`**（假红，exit 1）⇒ 而 dts / health 面（service 普查）
  * 根本没有这个导出 ⇒ **两面矛盾**。
  *
- * 根因：`scan-top-functions.ts` 的 CJS 对象字面量收集段只看 `prop2.type`，**不看
- * `prop2.kind`** ⇒ getter / setter（不是可调用入口）进了普查。
+ * 根因：当时的 CJS 对象字面量收集段（已并入语义索引入口表）只看 `prop2.type`，
+ * **不看 `prop2.kind`** ⇒ getter / setter（不是可调用入口）进了入口表。
  *
- * 修法：收集段排除 `kind === "get" / "set"`（与 service 侧 `analyzer-ast.ts`
- * 的 `module.exports = { … }` 分支同口径 —— 那边本来就判 `prop.kind !== "method"`）。
+ * 修法：收集段排除 `kind === "get" / "set"`（入口表与 service 分析面读同一
+ * 份入口表）。
  */
 
 
@@ -2936,13 +2947,13 @@ const PLAIN_METHOD = `module.exports = {
 
   it("getter 不进普查；setter 不进普查；普通方法仍进普查（对照）；getter ⇒ check 不造假的入口 may-throw（无 error）；setter ⇒ check 不造假的入口 may-throw（无 error）", () => {
   {
-    expect(listTopFunctions(GETTER)).toEqual([]);
+    expect(entryNames(GETTER)).toEqual([]);
   }
   {
-    expect(listTopFunctions(SETTER)).toEqual([]);
+    expect(entryNames(SETTER)).toEqual([]);
   }
   {
-    expect(listTopFunctions(PLAIN_METHOD)).toEqual(["f"]);
+    expect(entryNames(PLAIN_METHOD)).toEqual(["f"]);
   }
   {
     const r = issuesOf(GETTER, "/t/b996/getter.js");
@@ -2960,4 +2971,147 @@ const PLAIN_METHOD = `module.exports = {
 
 
 
+});
+
+// ---------------------------------------------------------------------------
+// 列表折叠（joinValuesFold）与未知键 shadow 通道的有界化
+// ---------------------------------------------------------------------------
+describe("集合折叠：结构去重不丢、异值不并、宽度与通道上限", () => {
+  const lit = (v: number): Abs___nudojs_core => numLit___nudojs_core(v);
+  const membersOf = (a: Abs___nudojs_core): Abs___nudojs_core[] => {
+    const sh = a.shape as { k: string; members?: Abs___nudojs_core[] };
+    return sh.k === "sum" ? (sh.members ?? []) : [a];
+  };
+
+  it("结构相同的成员折叠后合并为一个（去重仍在）", () => {
+    const a = lit(1);
+    const b = lit(1);
+    expect(a).not.toBe(b);
+    const sum = makeSum(a, b);
+    expect(sum.shape.k).toBe("prim");
+    expect(litValue(sum)).toEqual({ ok: true, value: 1 });
+    // 反复加入同值不再扩张成员表
+    let acc: Abs___nudojs_core = lit(1);
+    for (let i = 0; i < 20; i++) acc = joinAbs(acc, lit(1));
+    expect(membersOf(acc)).toHaveLength(1);
+  });
+
+  it("结构不同的成员不会被合并（1 与 2 / 同型不同槽值）", () => {
+    const sum = joinAbs(lit(1), lit(2));
+    expect(membersOf(sum)).toHaveLength(2);
+    const text = formatShape___nudojs_core(sum);
+    expect(text).toContain("1");
+    expect(text).toContain("2");
+    // 对象：同键不同槽值 → 槽位联合，不塌成单值
+    const o1 = objOf({ a: { value: lit(1) } });
+    const o2 = objOf({ a: { value: lit(2) } });
+    const joined = joinAbs(o1, o2);
+    const jtext = formatShape___nudojs_core(joined);
+    expect(jtext).toContain("1");
+    expect(jtext).toContain("2");
+  });
+
+  it("集合折叠与逐个 joinAbs 同值；恰好 MAX_UNION_WIDTH 不截断，多一个整体放宽", () => {
+    // 元组元素：join 时逐臂保留为 sum 成员（obj 会并槽、同 prim 字面量会收 path）
+    const tupleLit = (i: number): Abs___nudojs_core =>
+      abs_____index_ts({ k: "tuple", elements: [lit(i)] }, undefined, undefined, "exact");
+    const s = makeSetAbs();
+    for (let i = 0; i < 256; i++) setAddEntry(s, tupleLit(i));
+    const folded = collectionElementJoin(s);
+    const manual = Array.from({ length: 256 }, (_, i) => tupleLit(i)).reduce((x, y) => joinAbs(x, y));
+    expect(formatShape___nudojs_core(folded)).toBe(formatShape___nudojs_core(manual));
+    expect(membersOf(folded)).toHaveLength(256);
+
+    const over = makeSetAbs();
+    for (let i = 0; i < 257; i++) setAddEntry(over, tupleLit(i));
+    const wide = collectionElementJoin(over);
+    expect(wide.shape).toEqual({ k: "unknown" });
+    expect(wide.conf).toBe("opaque");
+  });
+
+  it("未知键通道有界：预算内逐条保留，超限后去重代表条目且 get 值域不变", () => {
+    const one = lit(1);
+    const two = lit(2);
+    // 预算内：逐次写入逐条保留（逐字节一致的前提）
+    const small = makeMapAbs();
+    for (let i = 0; i < 8; i++) mapSetEntry(small, undefined, one);
+    expect(mapValuesAbs(small)).toHaveLength(8);
+
+    const big = makeMapAbs();
+    for (let i = 0; i < 200_000; i++) mapSetEntry(big, undefined, i % 2 === 0 ? one : two);
+    const stored = mapValuesAbs(big);
+    expect(stored.length).toBeGreaterThanOrEqual(2);
+    expect(stored.length).toBeLessThan(1000);
+    const got = mapGetEntry(big, undefined);
+    const gtext = formatShape___nudojs_core(got);
+    expect(gtext).toContain("1");
+    expect(gtext).toContain("2");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 未知键通道超限：不丢值，整体放宽为 unknown（上近似）
+// ---------------------------------------------------------------------------
+describe("shadow 通道超限：全新值不得被丢弃", () => {
+  it("代表数满员后再来全新身份 → 通道放宽为 unknown；重复的同一对象只去重不放宽", () => {
+    const m = makeMapAbs();
+    let last: Abs___nudojs_core = numLit___nudojs_core(0);
+    for (let i = 0; i < SHADOW_BUDGET; i++) {
+      last = numLit___nudojs_core(i);
+      mapSetEntry(m, undefined, last);
+    }
+    // 同一 Abs 对象重复写：join 幂等，只去重，不触发放宽
+    mapSetEntry(m, undefined, last);
+    expect(mapGetEntry(m, undefined).shape.k).not.toBe("unknown");
+    // 全新身份：不能丢值 → 上近似为 unknown（旧实现会静默丢掉它，返回不含它的精确联合）
+    const fresh = numLit___nudojs_core(SHADOW_BUDGET);
+    mapSetEntry(m, undefined, fresh);
+    const got = mapGetEntry(m, undefined);
+    expect(got.shape).toEqual({ k: "unknown" });
+    // values 代表条目同样带上 unknown（值域上界），不只是已存代表
+    expect(mapValuesAbs(m).some((v) => v.shape.k === "unknown")).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 解构模式的名字表按自有键收键
+// ---------------------------------------------------------------------------
+describe("解构里的 __proto__ 源键", () => {
+  it("propKey / boundIndex 是可查的自有键表，不落原型 setter", () => {
+    const objectNode = {
+      type: "ObjectPattern",
+      properties: [
+        {
+          type: "ObjectProperty",
+          key: { type: "Identifier", name: "own" },
+          value: { type: "Identifier", name: "own" },
+        },
+        {
+          type: "ObjectProperty",
+          key: { type: "StringLiteral", value: "__proto__" },
+          value: { type: "Identifier", name: "pv" },
+        },
+      ],
+    };
+    const ofObj = formalParamsFromNodes([objectNode] as never)[0]!;
+    if (ofObj.kind !== "pattern") throw new Error("expected pattern");
+    expect(ofObj.bound).toEqual(["own", "__proto__", "pv"]);
+    expect(Object.getPrototypeOf(ofObj.propKey)).toBeNull();
+    expect(Object.hasOwn(ofObj.propKey, "__proto__")).toBe(true);
+    expect(ofObj.propKey["__proto__"]).toBe("__proto__");
+    expect(ofObj.propKey.pv).toBe("__proto__");
+    const arrayNode = {
+      type: "ArrayPattern",
+      elements: [
+        { type: "Identifier", name: "__proto__" },
+        { type: "Identifier", name: "y" },
+      ],
+    };
+    const ofArr = formalParamsFromNodes([arrayNode] as never)[0]!;
+    if (ofArr.kind !== "pattern") throw new Error("expected pattern");
+    expect(Object.getPrototypeOf(ofArr.boundIndex!)).toBeNull();
+    expect(Object.hasOwn(ofArr.boundIndex!, "__proto__")).toBe(true);
+    expect(ofArr.boundIndex!["__proto__"]).toBe(0);
+    expect(ofArr.boundIndex!.y).toBe(1);
+  });
 });

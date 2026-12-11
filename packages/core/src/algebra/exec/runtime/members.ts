@@ -25,6 +25,7 @@ import { extStateOf, getPropFlags, isObjectProtoBrand, objectProtoBrand, protoOf
 // barrel（本分片不改 algebra/builtins.ts 的导出面）。
 import { protoBrandForSpec, protoBrandSpecOf } from "../../builtins/ctor.ts";
 import { errorTypeAbs, recordMayThrow } from "../may-throw.ts";
+import { evalSumMembers, evalSumMembersInPlace } from "./sum-parts.ts";
 import { TYPED_ARRAY_ELEMENT } from "../../builtins/shared.ts";
 import { OBJECT_PROTO_NAMES, arrayProtoMemberForKey } from "../member-diag.ts";
 import { $call } from "../call.ts";
@@ -32,11 +33,15 @@ import { proxyPartsOf, proxyTrapOf } from "../match-iter.ts";
 // 族 57 · 第 6 条 ②：符号键的**槽寻址键**（well-known → "@@X"；用户符号 →
 // "@@sym#<身份 id>"）——普通对象面的符号槽寻址单一事实源（片 W7 建）。
 import { symbolSlotKeyOf } from "./containers/symbol-slot.ts";
+// 宿主函数的用户槽写目标（稳定门面；delete 与 $set 写臂 / 读回落同一张槽面）：
+// 与下方 guarded-entry 同属既有成环面，引用全在函数体内延迟解引用。
+import { hostFnWriteTarget } from "./containers/member.ts";
 // guardedPrologueEntry（Bug 219 序言短路工厂）：加载序安全——本文件经
 // guarded-entry → containers/member.ts 成环，但环上对 members.ts 的引用
 // 全在函数体内延迟解引用（member.ts 头注释「延迟解析」口径），工厂与
 // $in/$del/$delRes 全是运行期调用。
 import { guardedPrologueEntry } from "./containers/guarded-entry.ts";
+import { invalidateLenTerm } from "./containers/tuple-view.ts";
 import { arrayLengthIsNonConfigurable } from "./array-length.ts";
 import { getEvalClass, lookupClassValue, BUILTIN_ERROR_SUPER, fnProtoOf, isFnProtoAbs, carryClassSpec, markKnownEmptyInstanceCtor, classSpecOfAbs, type EvalClassSpec } from "../class-registry.ts";
 import { classNameOfValue, markClassValue } from "../../class-mark.ts";
@@ -256,14 +261,17 @@ function enforceProxyHasInvariant(proxy: Abs, key: string): void {
  * guardedPrologueEntry 工厂（containers/guarded-entry.ts，Bug 219）。
  */
 function mapSumReceiver(members: Abs[], cause: string, f: (m: Abs) => Abs): Abs {
-  const parts = members.map((m) => {
+  // 成员抛（prim 接收者的 `'a' in 5` / `delete never.x` 都是硬 NudoThrow）是
+  // **throw 出口**，不中止整个分派：try/catch 可吸收、函数边界并入 throws，
+  // 值只 join 未抛成员；全成员都抛 ⇒ 确定抛（口径同 evalSumMembers）。
+  // nullish 成员仍按 GET 口径折 may-throw + boolean（守卫分支只走非空侧）。
+  return evalSumMembers(members, (m) => {
     if (isNullishLitAbs(m)) {
       recordMayThrow({ kind: "TypeError", cause });
       return bool();
     }
     return f(m);
   });
-  return parts.length ? parts.reduce((a, b) => joinAbs(a, b)) : unknown;
 }
 
 /**
@@ -302,6 +310,36 @@ export const $in: (key: Abs, o: Abs) => Abs = guardedPrologueEntry(
   },
   inInner,
 );
+
+/**
+ * `in` / 成员读沿运行期换过的原型委托的**步进预算**——换原型可成环
+ * （`a.__proto__ = b; b.__proto__ = a` 在引擎侧无写门拦截）⇒ 委托递归
+ * 不得无界；超限折保守值（boolean / unknown）。
+ */
+let replacedProtoSteps = 0;
+
+/**
+ * `X.prototype` brand 的**自有**成员（物理挂在原型对象上的面：类方法 /
+ * 访问器 / constructor / defineProperty 装上的数据槽）。`in` 的自有面判定
+ * 不能只靠 brand 内层 obj 槽——类方法/访问器在规格表里。
+ */
+function brandPrototypeOwnMember(o: Abs, keyStr: string): boolean {
+  const sh = o.shape;
+  if (sh.k !== "brand") return false;
+  const spec = protoBrandSpecOf(o) ?? classSpecOfAbs(o);
+  if (spec) {
+    if (spec.methods !== undefined && Object.hasOwn(spec.methods, keyStr)) return true;
+    if (spec.accessors !== undefined && Object.hasOwn(spec.accessors, keyStr)) return true;
+    // 类的原型对象自有 constructor（值 = 类值本身）
+    if (keyStr === "constructor") return true;
+  }
+  const inner = sh.shape;
+  if (inner.shape.k === "obj") {
+    const slot = getSlot(inner.shape.slots, keyStr);
+    if (slot && !slot.optional) return true;
+  }
+  return false;
+}
 
 function inInner(key: Abs, o: Abs): Abs {
   // any（无约束值）可能是 prim/nullish → may TypeError。接收者效应与键形态
@@ -344,6 +382,8 @@ function inInner(key: Abs, o: Abs): Abs {
     const idx = canonicalArrayIndex(kv);
     if (idx !== undefined) {
       if (o.shape.holes?.includes(idx)) return boolLit(false);
+      // rest 元组前缀之外的位：尾段长度未知 ⇒ 可能存在
+      if (o.shape.rest !== undefined && idx >= o.shape.elements.length) return bool();
       return boolLit(idx < o.shape.elements.length);
     }
     // Bug 15：tuple 原型链 Array.prototype → Object.prototype——非下标键
@@ -418,7 +458,7 @@ function inInner(key: Abs, o: Abs): Abs {
     // 实例面不适用；类值是函数：Function.prototype 名（call/apply/bind…）
     // 原生恒在。链洞（mock/桥接父名）→ 不可判 → boolean。
     if (o.shape.k === "brand" && classNameOfValue(o as object) === o.shape.name) {
-      if (classValueHasStatic(o.shape.name, keyStr)) return boolLit(true);
+      if (classValueHasStatic(o.shape.name, keyStr, symSlotKey !== undefined)) return boolLit(true);
       const sup = builtinSuperCtorOf(o.shape.name);
       if (sup) {
         try {
@@ -429,6 +469,31 @@ function inInner(key: Abs, o: Abs): Abs {
       }
       if (classChainHasHole(o.shape.name)) return bool();
       return boolLit(OBJECT_PROTO_NAMES.has(keyStr) || FUNCTION_PROTO_NAMES.has(keyStr));
+    }
+    // brand 接收者（实例 / X.prototype）的 [[Prototype]] 被运行期换过
+    // （`.__proto__ = …` / setPrototypeOf）：原生 HasProperty 沿「换成的原型
+    // → 它自己的原型链」——类链方法 / 内建表 / Object.prototype 回落都不在
+    // 链上；null ⇒ 只剩自有属性（已在上面判过）。类值接收者不在此列（静态
+    // 面沿构造器链）。换原型可成环 ⇒ 步进预算。
+    const replProto =
+      o.shape.k === "brand" && !(classNameOfValue(o as object) === o.shape.name)
+        ? replacedProtoOf(o)
+        : undefined;
+    if (replProto !== undefined) {
+      // 原型对象 brand 的自有成员不随 [[Prototype]] 更换而消失
+      // （`"m" in G.prototype`：m 物理挂在 G.prototype 上）；实例面自有
+      // 属性已在上方槽位判过。
+      if (o.shape.k === "brand" && o.shape.name.endsWith(".prototype") && brandPrototypeOwnMember(o, keyStr)) {
+        return boolLit(true);
+      }
+      if (replProto === null) return boolLit(false);
+      if (replacedProtoSteps >= 16) return bool();
+      replacedProtoSteps++;
+      try {
+        return inInner(key, replProto);
+      } finally {
+        replacedProtoSteps--;
+      }
     }
     // class 实例：原型链上的方法/访问器/内建 brand 方法
     if (
@@ -496,6 +561,56 @@ export function brandHasProtoMember(
   // 提供接收者的绑定身份）。constructor/__proto__ 由此处恒 miss。
   if (chainProtoSlotOf(brandName, key, 0, startSpec, startProto) !== undefined) return true;
   return false;
+}
+
+/**
+ * brand 接收者 [[Prototype]] 的**运行期改写**（`.__proto__ = …` 赋值 /
+ * Object.setPrototypeOf——写入口统一在 containers/obj.ts 的 `$setProto`）：
+ * 换成的原型；`null` = 无原型。
+ *
+ * 与 instanceProtoTable（objects.ts——**构造期**捕获，`new` 收尾时整写）
+ * 分表：构造器体内的换原型（`this.__proto__ = p`）必须活过构造期捕获。
+ * 读取面（成员读 / 调用 / in / instanceof / getPrototypeOf / for-in）据此
+ * 把继承面从「类链 + 内建表 + Object.prototype 回落」切到「换成的原型 →
+ * 它自己的原型链」（null ⇒ 只剩自有属性）。未经 `$setProto` 的 null 改写
+ * （Reflect.setPrototypeOf）由 null-proto 标记兜底。
+ */
+const replacedProtoTable = new WeakMap<object, Abs | null>();
+
+/** 记 brand 接收者运行期换成的原型（null = 原型被置空） */
+export function setReplacedProto(o: Abs, proto: Abs | null): void {
+  replacedProtoTable.set(o as object, proto);
+}
+
+/** brand 接收者运行期换成的原型；undefined = 未换过（继承面沿类链） */
+export function replacedProtoOf(o: Abs): Abs | null | undefined {
+  const hit = replacedProtoTable.get(o as object);
+  if (hit !== undefined) return hit;
+  return isNullProtoObj(o) ? null : undefined;
+}
+
+/**
+ * **实例**（非类值 / 非 `X.prototype` 原型对象）且 [[Prototype]] 被运行期
+ * 换过 ⇒ 换成的原型；undefined = 走既有类链继承面。
+ */
+export function instanceReplacedProto(o: Abs): Abs | null | undefined {
+  const sh = o.shape;
+  if (sh.k !== "brand" || sh.name.endsWith(".prototype")) return undefined;
+  if (classNameOfValue(o as object) === sh.name) return undefined;
+  return replacedProtoOf(o);
+}
+
+/** 快照副本继承运行期换原型记录（与 migrateNullProto 同口径） */
+export function migrateReplacedProto(from: Abs, to: Abs): void {
+  const hit = replacedProtoTable.get(from as object);
+  if (hit !== undefined) replacedProtoTable.set(to as object, hit);
+}
+
+/** 运行期换成的原型的**值面** Abs（null → null 字面量）；undefined = 未换过 */
+export function replacedProtoValueOf(o: Abs): Abs | undefined {
+  const repl = replacedProtoOf(o);
+  if (repl === undefined) return undefined;
+  return repl ?? $lit(null);
 }
 
 /**
@@ -747,14 +862,24 @@ export function chainHasOpaqueFnParent(startName: string): boolean {
  * 静态访问器（spec 表——静态方法不落槽）+ 沿链祖先类值自有槽（声明静态
  * 字段 + 动态写 A.y=…）。实例方法/访问器不在类值链上（挂 X.prototype，
  * `"m" in B` 原生 false）——与 brandHasProtoMember 的实例面互补。
+ *
+ * 祖先是 **fn 形类值**（函数表达式 / 函数声明门面——经伪父名
+ * `__nudoFnParentN` 入链）时，其自有用户槽同样经静态继承链可见
+ * （`Foo.k = 5; class B extends Foo {}` ⇒ `"k" in B` 原生 true）；此前只读
+ * brand 形祖先的内层 obj 槽 ⇒ fn 形祖先的槽被跳过、链又已闭合 ⇒ 折出
+ * wrong-exact false。symbol 键槽只对真 symbol 键可见（与 $in 的 obj 臂同口径）。
  */
-export function classValueHasStatic(startName: string, key: string): boolean {
+export function classValueHasStatic(startName: string, key: string, symbolKey = false): boolean {
   let level = 0;
   for (const n of evalClassChain(startName)) {
     const spec = getEvalClass(n);
     if (spec?.staticMethods?.[key] || spec?.staticAccessors?.[key]) return true;
     if (level++ > 0) {
       const anc = lookupClassValue(n);
+      if (anc?.shape.k === "fn" && anc.shape.slots !== undefined) {
+        const slot = getSlot(anc.shape.slots, key) as Slot | undefined;
+        if (slot && !slot.optional && (symbolKey || slot.symbolKey !== true)) return true;
+      }
       const inner = anc && anc.shape.k === "brand" ? anc.shape.shape : undefined;
       if (inner?.shape.k === "obj" && getSlot(inner.shape.slots, key)) return true;
       if (!spec) break; // 链洞：槽面止步（宿主通道由调用方处理）
@@ -1142,6 +1267,14 @@ type ProtoStep =
 function protoStepOf(cur: Abs): ProtoStep {
   if (isObjectProtoBrand(cur)) return { kind: "end" };
   const sh = cur.shape;
+  // brand 接收者（实例 / X.prototype）的 [[Prototype]] 被运行期换过 ⇒ 换成的
+  // 原型就是它的 [[Prototype]]（null ⇒ 链终结）——先于类链名义步进
+  if (sh.k === "brand") {
+    const repl = replacedProtoOf(cur);
+    if (repl !== undefined) {
+      return repl === null ? { kind: "end" } : { kind: "next", proto: repl };
+    }
+  }
   if (sh.k === "brand" && sh.name.endsWith(".prototype")) {
     const owner = sh.name.slice(0, -".prototype".length);
     // BUG-188：原型 brand 随身份携带规格 ⇒ 父原型按 superSpec 身份取
@@ -1164,7 +1297,28 @@ function protoStepOf(cur: Abs): ProtoStep {
   // fn 原型对象（fnProtoOf；函数声明 / 表达式 / 空体类表达式）——原生
   // [[Prototype]] 恒 Object.prototype ⇒ 链可继续走一步。
   if (isFnProtoAbs(cur)) return { kind: "next", proto: objectProtoBrand() };
+  // 普通 obj：已建模的 [[Prototype]]（setPrototypeOf / `__proto__` 赋值 /
+  // Object.create 记录）优先；null 标记 ⇒ 链终结；开放 obj（链未跟踪）⇒
+  // 不可判；闭 obj 的 [[Prototype]] 恒 Object.prototype。
+  if (sh.k === "obj") {
+    const rec = getProtoAbs(cur);
+    if (rec !== undefined) return { kind: "next", proto: rec };
+    if (isNullProtoObj(cur)) return { kind: "end" };
+    if (sh.open) return { kind: "unknown" };
+    return { kind: "next", proto: objectProtoBrand() };
+  }
   return { kind: "unknown" };
+}
+
+/**
+ * `protoStepOf` 的对外一步：返回 [[Prototype]]；"end" = 链以 null 终结；
+ * undefined = 链不可判（同 instanceof 走链口径）。
+ */
+export function protoChainStepOf(cur: Abs): Abs | "end" | undefined {
+  const step = protoStepOf(cur);
+  if (step.kind === "end") return "end";
+  if (step.kind === "next") return step.proto;
+  return undefined;
 }
 
 /**
@@ -1193,7 +1347,10 @@ function instanceofByProtoChain(left: Abs, rightName: string, rightVal?: Abs): A
   const canonicalLhs = lhsSpec ? protoBrandForSpec(lhsSpec) : protoBrandAbs(brandName);
   const canonicalRhs = rhs.canonical;
   const rec = getInstanceProto(left);
-  const lhsChanged = rec !== undefined && rec !== canonicalLhs;
+  // 运行期换过原型（`.__proto__ = …` / setPrototypeOf）：换后原型优先于
+  // 构造期捕获（构造器体内换的原型被 `new` 收尾的捕获整写覆盖过）
+  const replaced = replacedProtoOf(left);
+  const lhsChanged = replaced !== undefined || (rec !== undefined && rec !== canonicalLhs);
   const rhsChanged = rhs.proto !== canonicalRhs;
   if (!lhsChanged && !rhsChanged) return undefined;
   // 原型被换成非对象：原生 OrdinaryHasInstance 定抛 TypeError
@@ -1201,7 +1358,9 @@ function instanceofByProtoChain(left: Abs, rightName: string, rightVal?: Abs): A
   if (isDefinitelyNonObjectAbs(rhs.proto)) {
     throw new NudoThrow(errorTypeAbs("TypeError"));
   }
-  let cur: Abs | undefined = rec ?? canonicalLhs;
+  // [[Prototype]] 被置空：链从 null 起步 ⇒ 恒 false（精确）
+  if (replaced === null) return boolLit(false);
+  let cur: Abs | undefined = replaced ?? rec ?? canonicalLhs;
   let depth = 0;
   while (cur !== undefined && depth++ < 32) {
     if (cur === rhs.proto) return boolLit(true);
@@ -1484,7 +1643,7 @@ export function $classExpr(name?: string): Abs {
  * unknown + sum 逐成员分派）统一经 guardedPrologueEntry 工厂
  * （containers/guarded-entry.ts；与 $in/$del 同款）。
  */
-export const $delRes: (o: Abs, _key: Abs) => Abs = guardedPrologueEntry(
+const $delResHost: (o: Abs, _key: Abs) => Abs = guardedPrologueEntry(
   0,
   // Bug 219：非 Abs 宿主接收者 ⇒ 删除结果不可判（unknown），不得读 .shape 炸宿主
   () => unknown,
@@ -1508,6 +1667,19 @@ export const $delRes: (o: Abs, _key: Abs) => Abs = guardedPrologueEntry(
   },
   delResInner,
 );
+
+/**
+ * delete 族接收者归一：转译的宿主函数（真实 JS 函数、非 Abs）→ 稳定门面
+ * （containers/member.ts 的 hostFnWriteTarget）——函数声明的 expando 删除与
+ * `$get` 读回落 / `$set` 写臂落同一张槽面。宿主全局函数不承载用户槽 ⇒
+ * 维持原样透传（各入口的 fail-closed 口径不变）。
+ */
+function delReceiver(o: Abs): Abs {
+  return typeof o === "function" ? (hostFnWriteTarget(o as Function) ?? o) : o;
+}
+
+/** `delete o[k]` 表达式值通道（入口同 $delResHost；宿主函数接收者先归一）。 */
+export const $delRes: (o: Abs, _key: Abs) => Abs = (o, key) => $delResHost(delReceiver(o), key);
 
 function delResInner(o: Abs, _key: Abs): Abs {
   const st = extStateOf(o);
@@ -1584,24 +1756,30 @@ function delResInner(o: Abs, _key: Abs): Abs {
  * `o = $del(o, k)` 重绑回原值）+ sum 逐成员递归）统一经
  * guardedPrologueEntry 工厂（containers/guarded-entry.ts）。
  */
-export const $del: (o: Abs, key: Abs) => Abs = guardedPrologueEntry(
+const $delHost: (o: Abs, key: Abs) => Abs = guardedPrologueEntry(
   0,
   // Bug 219：非 Abs 宿主接收者 ⇒ 删除是自赋值 no-op（写回通道
   // `o = $del(o, k)` 重绑回原值），不得读 .shape 炸宿主
   (o) => o as Abs,
   (o, [, key]) => {
+    // nullish 目标：原生 `delete undefined.a` **不分严格模式**一律 TypeError
+    // （与 $delRes 序言同口径）——此前不判 nullish ⇒ 静默 no-op（漏报）。
+    if (isNullishLitAbs(o)) throw new NudoThrow(errorTypeAbs("TypeError"));
     if (o.shape.k === "sum") {
-      return abs(
-        { k: "sum", members: o.shape.members.map((m) => $del(m, key!)) },
-        undefined,
-        undefined,
-        "partial",
-      );
+      // sum 接收者（替代路径的并）：成员逐一删后 join。成员删的抛（nullish /
+      // prim 成员的硬 TypeError）是 **throw 出口**（try/catch 可吸收、函数边界
+      // 并入 throws），值只 join 未抛成员；全成员都抛 ⇒ 确定抛（口径同
+      // evalSumMembers）。此前成员硬抛冒泡出 `$del` ⇒ 写回通道整条中断、
+      // 另一臂的删除结果丢失。
+      return evalSumMembersInPlace(o, (m) => $del(m, key!));
     }
     return undefined;
   },
   delInner,
 );
+
+/** `delete o[k]` 写回通道（入口同 $delHost；宿主函数接收者先归一）。 */
+export const $del: (o: Abs, key: Abs) => Abs = (o, key) => $delHost(delReceiver(o), key);
 
 function delInner(o: Abs, key: Abs): Abs {
   // ToPropertyKey：null/undefined/boolean → "null"/"undefined"/"true"
@@ -1671,6 +1849,21 @@ function delInner(o: Abs, key: Abs): Abs {
     clearStaleTermPred(o);
     return o;
   }
+  if (o.shape.k === "fn") {
+    // 函数对象的自有**用户槽**（expando；函数表达式与函数声明的门面同口径）：
+    // delete 删槽——此前 fn 形状落到末尾原样返回 ⇒ 槽删不掉（`f.a = 1;
+    // delete f.a; f.a` 读回 1），而 delete 表达式值通道已折 true。
+    // 无此槽 ⇒ 原样返回（原生 `delete f.nope` 是 true）。内建键（name / length /
+    // prototype / call / apply / bind）不在此建模：读面不走槽（name / length 由
+    // 形状给出、prototype 驻留侧表），删槽无从表达 ⇒ 维持原样返回。
+    if (keyStr === undefined || FUNCTION_PROTO_NAMES.has(keyStr)) return o;
+    if (getPropFlags(o)?.get(keyStr)?.configurable === false) throwStrictWrite();
+    if (o.shape.slots === undefined || !getSlot(o.shape.slots, keyStr)) return o;
+    // 就地删槽（引用语义：别名同步；const 绑定的函数表达式不重绑）
+    delete o.shape.slots[keyStr];
+    clearStaleTermPred(o);
+    return o;
+  }
   if (o.shape.k === "tuple") {
     const idx = canonicalArrayIndex(keyStr);
     if (idx === undefined || idx >= o.shape.elements.length) return o; // 越界 delete 不影响数组
@@ -1686,6 +1879,9 @@ function delInner(o: Abs, key: Abs): Abs {
       element: joinAbs(o.shape.element, $lit(undefined)),
     };
     o.conf = "partial";
+    // 删除留下 hole（读回 undefined）且 length 面证据可能失配 ⇒ 旧长度项
+    // 事实（守卫 / Φ）不得复用。
+    invalidateLenTerm(o);
     clearStaleTermPred(o);
     return o;
   }

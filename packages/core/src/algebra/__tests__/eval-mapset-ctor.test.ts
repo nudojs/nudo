@@ -11,7 +11,9 @@
  * ast-eval（evalNewCtor）同判定折 unknown（THROW 域口径）。
  */
 import { describe, it, expect } from "vitest";
-import { litValue } from "@nudojs/core";
+import { litValue, type Abs } from "@nudojs/core";
+import { formatShape } from "../format/format.ts";
+import { absTypeForTsTypeText } from "../contract/ts-type-shape.ts";
 import { call, isNever } from "./eval-helpers.ts";
 
 function throwsTypeError(t: unknown): boolean {
@@ -88,5 +90,28 @@ describe("evaluator Set/Map constructors", () => {
     expect(litValue(call(`export function f() { return new Map([[1,2],[1,3]]).get(1); }`).result)).toEqual({ ok: true, value: 3 });
     expect(litValue(call(`export function f() { return new Map([[1,2],[1,3]]).size; }`).result)).toEqual({ ok: true, value: 1 });
     expect(litValue(call(`export function f() { return new Map([['a',1]]).get('a'); }`).result)).toEqual({ ok: true, value: 1 });
+  });
+
+  it("抽象键条目是代表条目：展开 / keys() 是键域数组（不折定长元组、键不丢成 unknown）；字面量键条目表仍折精确元组", () => {
+    const str = absTypeForTsTypeText("string")!;
+    const num = absTypeForTsTypeText("number")!;
+    const shapeOf = (r: { result?: unknown }): string => formatShape(r.result as Abs);
+    expect(shapeOf(call(`export function f(k, v) { return [...new Map([[k, v]])]; }`, "f", [str, num]))).toBe(
+      "[string, number][]",
+    );
+    expect(shapeOf(call(`export function f(k) { const m = new Map(); m.set(k, 1); return [...m]; }`, "f", [str]))).toBe(
+      "[string, 1][]",
+    );
+    expect(shapeOf(call(`export function f(k) { const m = new Map(); m.set(k, 1); return [...m.keys()]; }`, "f", [str]))).toBe(
+      "string[]",
+    );
+    expect(shapeOf(call(`export function f() { return [...new Map([["a", 1]])]; }`))).toBe('[["a", 1]]');
+    expect(
+      shapeOf(call(`export function f() { const m = new Map<string, number>(); m.set("a", 1); m.set("b", 2); return [...m]; }`)),
+    ).toBe('[["a", 1], ["b", 2]]');
+    // get 的值域不变：命中 1 与缺席 undefined
+    expect(shapeOf(call(`export function f(k) { const m = new Map(); m.set(k, 1); return m.get(k); }`, "f", [str]))).toBe(
+      "1 | undefined",
+    );
   });
 });

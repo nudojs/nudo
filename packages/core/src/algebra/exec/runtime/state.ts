@@ -26,7 +26,7 @@
  *   builtins/object/descriptor.ts（enforceProxyOwnKeysInvariant）。
  */
 import type { Abs } from "../../abs.ts";
-import { abs, litValue, strLit, unknown, isAbsLike, withProvenance } from "../../abs.ts";
+import { abs, litValue, strLit, unknown, isAbsLike, withProvenance, noteInPlaceWrite } from "../../abs.ts";
 import "../../term.ts";
 import { pTrue } from "../../pred.ts";
 import { registerSymbolMeta } from "../../key/symbol-id.ts";
@@ -52,10 +52,12 @@ export {
 export {
   $absVal,
   $fnKindStamp,
+  $fnSigStamp,
   $fnVal,
   asAbsVal,
   callAtFunctionBoundary,
   hostFnKindOf,
+  hostFnSigOf,
   noBody,
 } from "./host-bridge.ts";
 export type { FnKind } from "./host-bridge.ts";
@@ -97,13 +99,18 @@ export function writeInPlace(target: Abs, next: Abs): Abs {
   target.conf = next.conf;
   target.term = undefined;
   target.pred = undefined;
+  noteInPlaceWrite(target);
   return target;
 }
 
-/** 调用方已直接改 shape 时的 term/pred 清理 */
+/**
+ * 调用方已直接改 shape 时的 term/pred 清理。容器就地写的统一收口：带身份的
+ * brand 的成员面在原地变化 ⇒ 身份键不再可信，这里顺带摘身份（`noteInPlaceWrite`）。
+ */
 export function clearStaleTermPred(v: Abs): void {
   v.term = undefined;
   v.pred = undefined;
+  noteInPlaceWrite(v);
 }
 
 /**
@@ -122,7 +129,9 @@ export function confPartial(a: Abs): Abs {
  */
 export function confPartialPacked(a: Abs): Abs {
   if (a.shape.k !== "obj") return confPartial(a);
-  const slots: Record<string, { value: Abs }> = {};
+  // 键是循环携带的绑定名：`__proto__` 直赋普通对象会落 Object.prototype 的原型
+  // setter（槽位丢失、解包读回 Object.prototype）⇒ null 原型表
+  const slots: Record<string, { value: Abs }> = Object.create(null);
   for (const [k, slot] of Object.entries(a.shape.slots)) {
     slots[k] = { value: confPartial(slot.value) };
   }
@@ -184,6 +193,18 @@ export class NudoSilentWrite extends Error {}
  */
 export function throwStrictWrite(): never {
   if (!isWriteStrict()) throw new NudoSilentWrite();
+  throw new NudoThrow(errorTypeAbs("TypeError"));
+}
+
+/**
+ * null / undefined 目标的属性写、下标写、删除：原生**不分严格模式**一律
+ * TypeError（`o.a = 1` / `o[k] = 1` / `delete o.a`，o 为 nullish——sloppy 同抛；
+ * 实测 node：非严格函数体里 `let o; o.a = 1` / `delete o.a` 均抛）。与
+ * throwStrictWrite 分开：后者是「不可变目标」的写（frozen / sealed /
+ * getter-only / writable:false），sloppy 才静默失败。nullish 走它会在 sloppy
+ * 源下抛 NudoSilentWrite ⇒ 确定抛被吞成静默。
+ */
+export function throwNullishWrite(): never {
   throw new NudoThrow(errorTypeAbs("TypeError"));
 }
 

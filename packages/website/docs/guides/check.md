@@ -83,6 +83,7 @@ The `onboarding` block is printed only when the whole run is pristine — zero `
 - **`unknown` means inference failed** (engine debt) — never the default for unconstrained entry params.
 - Throws always appear on the signature line when present.
 - `[ERROR L# name]` — `L#` is the **line number** of the offending call/declaration, not a contract layer (L1/L2 are the layers; `L#` is a location).
+- Signature text is **Abs notation, not TypeScript syntax**: `promise<T>` is the promise effect (`T` is the awaited value), `{ getTime: () => number }` lists object members, and exact numbers keep their JS spelling (`NaN` / `Infinity` / `-0`). The TypeScript declaration is `nudo export --format dts`.
 
 ## What it checks
 
@@ -105,6 +106,7 @@ The `onboarding` block is printed only when the whole run is pristine — zero `
 | `nudo:contract-domain-exceeds` | L1 | error | Call records injected via `--from` ⊄ the handwritten contract domain |
 | `nudo:contract-drift` | L1 | warning | Persisted `@generated` segment ≠ today's recomputed contract (also surfaced by `nudo health`; does not gate exit) |
 | `nudo:contract-entry-only` | L1 | info | Export has no contract root and no call-site domain (only synthesized `entry@`) — coverage gap, not a gate failure |
+| `nudo:contract-setter-only` | L1 | warning | A sidecar contract targets a setter-only class accessor — setters are not entries (a getter is), so the contract is not enforced; does not gate exit |
 | `nudo:dual-entry` | L1 | info | Browser/node dual entrypoints: call-site records do not cross files — analysis observes only one entry variant |
 | `nudo:contract-emit-denied` | L1 | warning | `contract --emit` target outside the `package.json#nudo.contract.emit` allowlist — write skipped |
 | `nudo:contract-multi-declarator` | L1 | warning | `@generated` section hand-merged into one multi-declarator export — kept verbatim |
@@ -118,6 +120,7 @@ The `onboarding` block is printed only when the whole run is pristine — zero `
 | `nudo:opaque-result` | engine | info | Evaluation returned opaque / uninformative Abs |
 | `nudo:recursion-truncated` | engine | info | Recursive evaluation cut short — `reason: cycle` (same abstract args on stack; a budget cannot lift it) or `depth`/`calls` (budget ran out) |
 | `nudo:loop-truncated` | engine | info | Loop exit condition stayed concrete-true past the iteration budget; loop state widened (not the call budget) |
+| `nudo:type-expansion-truncated` | engine | info | A type annotation hit a type-expansion bound (a recursive type unfolded to its depth limit, or the expansion budget); the declared domain past the bound widened to `any` (not the call budget) |
 | `nudo:fork-truncated` | engine | info | Branch-expansion (`$fork`) budget hit; result widened |
 | `nudo:host-effect-blocked` | engine | info | Host side-effect function (`fetch` / timers / …) not executed during analysis — result widened to `unknown#opaque`. Mock with `@nudo:mock` / `@nudo:env` |
 | `nudo:internal` | engine | error | The check gate could **not** run to completion for this file (engine internal fallback — e.g. the module failed to evaluate) ⇒ the file's exports could not be verified ⇒ **fail-closed**: `nudo check` exits non-zero and `nudo health` reports `Result: FAIL`. Distinct from `nudo:unsupported:*` (capability boundary) and from `nudo:opaque-result` (inference precision) |

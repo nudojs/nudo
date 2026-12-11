@@ -803,7 +803,8 @@ export function fn(
   // 说明缺参，**不把宿主原文**（"Cannot convert undefined or null to object"）
   // 泄进产品诊断；`fn(42)` 也不再静默变成 `fn({})`（契约被悄悄削弱 = 假绿）。
   const fields = requireFieldsObject("fn", params);
-  const normalized: Record<string, NudoConstraint> = {};
+  // 形参表无原型：__proto__ 键不落原型 setter
+  const normalized: Record<string, NudoConstraint> = Object.create(null);
   for (const [k, v] of Object.entries(fields)) {
     normalized[k] = asNestedConstraint(v, `fn param '${k}'`);
   }
@@ -974,7 +975,8 @@ function andTwo(a: NudoConstraint, b: NudoConstraint): NudoConstraint {
     if (a.fn && b.fn) {
       assertNoPrimOnStructure(a, "fn");
       assertNoPrimOnStructure(b, "fn");
-      const params: Record<string, NudoConstraint> = {};
+      // 形参表无原型：__proto__ 键不落原型 setter
+      const params: Record<string, NudoConstraint> = Object.create(null);
       for (const [k, v] of Object.entries(a.fn.params)) params[k] = v;
       for (const [k, v] of Object.entries(b.fn.params)) {
         params[k] = params[k] === undefined ? v : andTwo(params[k]!, v);
@@ -1711,7 +1713,8 @@ function constraintToEntryAbsOn(
   // binder：本槽位的项重锚到 binder 的稳定项（同一别名跨槽共享域）
   const at = c0.binder !== undefined ? binderTerm(c0.binder) : t;
   if (c.fields) {
-    const slots: Record<string, { value: Abs; optional?: boolean }> = {};
+    // 槽表无原型：__proto__ 键不落原型 setter
+    const slots: Record<string, { value: Abs; optional?: boolean }> = Object.create(null);
     for (const [key, field] of Object.entries(c.fields)) {
       // lazy 字段预算耗尽 → 缺席槽（整键不发；不伪造 undefined 值槽）——
       // 与手写有限层模板同语义：缺席键读出 undefined，守卫递归干净剪枝
@@ -1856,7 +1859,8 @@ function constraintOnTermAbs(
     return constraintOnTermAbs(derefConstraint(c), at, depth - 1, binders);
   }
   if (c.fields) {
-    const slots: Record<string, { value: Abs; optional?: boolean }> = {};
+    // 槽表无原型：__proto__ 键不落原型 setter
+    const slots: Record<string, { value: Abs; optional?: boolean }> = Object.create(null);
     for (const [key, field] of Object.entries(c.fields)) {
       // lazy 字段预算耗尽 → 缺席槽（同 constraintToEntryAbs）
       if (field.constraint.lazy && depth <= 0) continue;

@@ -144,9 +144,11 @@ export const RUNTIME_IMPORT_NAMES: readonly string[] = [
   "$refineRel",
   "$refineRelComplement",
   "$refineNotNaN",
+  "$removeFalsy",
   "$removeNullish",
   "$removeNull",
   "$removeUndefined",
+  "$removeMemberFalsy",
   "$removeMemberNullish",
   "$narrowArray",
   "$narrowIn",
@@ -184,6 +186,7 @@ export const RUNTIME_IMPORT_NAMES: readonly string[] = [
   "$yieldStar",
   "$tpl",
   "$fnKindStamp",
+  "$fnSigStamp",
 ];
 
 /** 转译单元的缺省运行时说明符（meta.runtimeImportName / import 行共用）。 */
@@ -220,12 +223,29 @@ export function runtimeImportOf(
  * 通道，故改名表随代码走一行注释（ESM 产物里同形，是合法注释）。
  *
  * 形态：`//@nudo-op-renames {"$call":"$call$1"}`（单行、JSON 对象、键序按
- * 字典序 ⇒ 同源同产物）。无改名时不发（产物逐字不变）。
+ * 字典序 ⇒ 同源同产物）。无改名时不发（产物逐字不变）。**必须落在编译单元
+ * 的行首**（{@link parseOpRenameMarker} 按 `^` 匹配）——拼装编译单元的调用方
+ * 若把产物嵌进行内，须先用 {@link splitOpRenameMarker} 把标记行提到行首。
  */
+export const OP_RENAME_MARKER_PREFIX = "//@nudo-op-renames ";
+
 export function opRenameMarkerOf(renames: ReadonlyMap<string, string>): string {
   const obj: Record<string, string> = {};
   for (const key of [...renames.keys()].sort()) obj[key] = renames.get(key)!;
-  return `//@nudo-op-renames ${JSON.stringify(obj)}`;
+  return `${OP_RENAME_MARKER_PREFIX}${JSON.stringify(obj)}`;
+}
+
+/**
+ * 把「标记行 + 产物」拆开：`code` 以标记行开头 ⇒ `{ marker, rest }`（rest 不含
+ * 该行）；否则 `{ marker: "", rest: code }`。供把表达式产物嵌进 `return (…)`
+ * 的编译单元使用（标记不能留在括号里）。
+ */
+export function splitOpRenameMarker(code: string): { marker: string; rest: string } {
+  if (!code.startsWith(OP_RENAME_MARKER_PREFIX)) return { marker: "", rest: code };
+  const nl = code.indexOf("\n");
+  return nl === -1
+    ? { marker: code, rest: "" }
+    : { marker: code.slice(0, nl), rest: code.slice(nl + 1) };
 }
 
 /** 解析 {@link opRenameMarkerOf} 的行；无标记 ⇒ 空表。 */

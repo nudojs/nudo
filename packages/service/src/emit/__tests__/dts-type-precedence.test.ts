@@ -57,6 +57,14 @@ function expectExactType(actual: string, expected: string, label: string): void 
 }
 
 describe("dts 类型 IR 优先级矩阵", () => {
+  it("harness 检查 `.d.ts` 本身：skipLibCheck 不得把被测文件一起跳过", () => {
+    // 回归：tscNoEmitSingle 曾固定 skipLibCheck: true ⇒ 以 `.d.ts` 为根时
+    // tsc 跳过整份文件，产物自编译断言恒真（任何内部 TS2304 都看不到）。
+    const broken = tscNoEmitSingle("declare const x: NoSuchType;\n");
+    expect(broken.ok).toBe(false);
+    expect(broken.stderr).toContain("TS2552");
+  });
+
   it("array：union / fn / intersection 元素都加括号", () => {
     const union = mk({ k: "arr", element: joinAbs(num(), str()) });
     const fnArr = mk({ k: "arr", element: fn(["x"], [num()], str()) });
@@ -325,11 +333,23 @@ describe("dts 类型 IR 优先级矩阵", () => {
         }),
       ],
     ];
+    const combos: Array<{ label: string; text: string }> = [];
     for (const [name, atom] of atoms) {
       for (const [ctx, wrap] of contexts) {
-        const text = renderDtsType(wrap(atom));
-        expectValidType(text, `${name} in ${ctx}`);
+        combos.push({ label: `${name} in ${ctx}`, text: renderDtsType(wrap(atom)) });
       }
+    }
+    // 一个 program 装全部组合：关掉 skipLibCheck 后每个 program 都要检查全部
+    // lib（209 个 program 会超时）；一个 program 同时解析 209 条类型别名。
+    const batch = tscNoEmitSingle(
+      combos.map((c, i) => `export type T${i} = ${c.text};`).join("\n") + "\n",
+      "matrix.ts",
+    );
+    if (!batch.ok) {
+      // 批跑红：逐条重跑，给出「哪个 atom × context」的红（慢路径只在红时走）。
+      for (const c of combos) expectValidType(c.text, c.label);
+      // 逐条都过（不应发生，如 lib 级诊断）仍要红：保留批跑诊断。
+      expect(batch.ok, batch.stderr).toBe(true);
     }
   });
 

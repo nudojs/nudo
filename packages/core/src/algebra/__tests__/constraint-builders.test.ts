@@ -5,6 +5,7 @@
  */
 import { describe, it, expect } from "vitest";
 import {
+  type NudoConstraint,
   number,
   string,
   boolean,
@@ -26,6 +27,10 @@ import {
 } from "../constraint.ts";
 import { predToString } from "../pred.ts";
 import { leqAbs } from "../leq.ts";
+import { formatShape } from "../format/format.ts";
+import { formatConstraint } from "../contract/contract.ts";
+import { execNudoModule } from "../refine.ts";
+import type { Abs } from "../abs.ts";
 
 function inst(c: Parameters<typeof instantiateConstraint>[0], name: string): string {
   return predToString(instantiateConstraint(c, name));
@@ -443,5 +448,55 @@ describe("throws 通配 token（BUG-120）", () => {
   it('"any" 不是通配 —— fn() 显式报错（与 @nudo:throws 同口径）', () => {
     expect(() => fn({}, any(), { throws: "any" })).toThrow(/"any" is not a throws kind/);
     expect(() => fn({}, any(), { throws: "*" })).not.toThrow();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 形状字段表按成员名收键
+// ---------------------------------------------------------------------------
+describe("形状字段名 __proto__ 的入口投影", () => {
+  it("入口位与值位的槽表都把 __proto__ 作为自有数据键保留（不落原型 setter）", () => {
+    const c = shape({
+      own: number(),
+      ["__proto__"]: shape({ z: number() }),
+    });
+    const entry = constraintToEntryAbs(c, "p");
+    const slots = (entry.shape as { k: "obj"; slots: Record<string, { value: Abs }> }).slots;
+    expect(Object.getPrototypeOf(slots)).toBeNull();
+    expect(Object.keys(slots)).toEqual(["own", "__proto__"]);
+    expect(formatShape(entry)).toBe("{ own: number, __proto__: { z: number } }");
+    // 值位：嵌套 shape 的槽表同样无原型（`__proto__` 是成员名而非原型）
+    const nested = (slots["__proto__"]!.value.shape as { k: "obj"; slots: Record<string, { value: Abs }> })
+      .slots;
+    expect(Object.getPrototypeOf(nested)).toBeNull();
+    expect(Object.keys(nested)).toEqual(["z"]);
+  });
+
+  it("契约展示文本把 __proto__ 写成计算键：文本回读后义务不丢（改前：裸键在宿主字面量里落原型 setter，字段消失）", () => {
+    const text = formatConstraint(shape({ own: number(), ["__proto__"]: shape({ z: number() }) }));
+    expect(text).toBe('shape({ own: number(), ["__proto__"]: shape({ z: number() }) })');
+    const reloaded = execNudoModule(`export const c = ${text};`)["c"] as NudoConstraint;
+    expect(Object.keys(reloaded.fields ?? {})).toEqual(["own", "__proto__"]);
+    expect(formatConstraint(reloaded)).toBe(text);
+  });
+
+  it("fn 形参名 __proto__ 同样是计算键；合法标识符键（Unicode / 保留字）的文本逐字节不变", () => {
+    expect(formatConstraint(fn({ ["__proto__"]: number(), x: string() }))).toBe(
+      'fn({ ["__proto__"]: number(), x: string() })',
+    );
+    expect(
+      formatConstraint(shape({ id: number(), 计算: string(), class: boolean() })),
+    ).toBe("shape({ id: number(), 计算: string(), class: boolean() })");
+  });
+});
+
+describe("fn 形参名的合取合并", () => {
+  it("两个 fn 契约合并时 __proto__ 形参按自有键保留", () => {
+    const merged = andC(
+      fn({ ["__proto__"]: number() }),
+      fn({ ["__proto__"]: number().gt(0) }),
+    );
+    const reqs = fnConstraintToEntryReqs(merged as never);
+    expect(reqs.map((r) => r.param)).toEqual(["__proto__"]);
   });
 });

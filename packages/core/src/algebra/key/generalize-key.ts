@@ -5,7 +5,7 @@
  * generalize 侧需要的能力：α-rename、自由变元收集、instantiate 记忆键。
  */
 import type { Abs, Shape } from "../abs.ts";
-import { cloneAbsFacets } from "../abs.ts";
+import { absSkeletonHasVar, cloneAbsFacets, tagIdentitySubtreePair } from "../abs.ts";
 import type { Term } from "../term.ts";
 import { v as termVar } from "../term.ts";
 import type { Pred, Phi } from "../pred.ts";
@@ -163,9 +163,17 @@ export function renameShape(s: Shape, map: VarRename): Shape {
     case "unknown":
     case "prim":
       return s;
-    case "brand":
-      // 全字段 spread（ctor / tv 等 facet 不因 α 改名丢失）
-      return { ...s, shape: renameAbs(s.shape, map) };
+    case "brand": {
+      // 全字段 spread（ctor / tv / qid 等 facet 不因 α 改名丢失）；`args` 是 Abs
+      // 字段——骨架含被改名的 α 才改名，其余按引用携带（不深拷整张收割图）。
+      const out: Shape = { ...s, shape: renameAbs(s.shape, map) };
+      if (s.args !== undefined) {
+        out.args = s.args.map((a) => (absSkeletonHasVar(a, (id) => map.has(id)) ? renameAbs(a, map) : a));
+      }
+      // 身份键 × 就地写：改名副本可独立于源被改 ⇒ 源与副本各登记身份子树（abs.ts）
+      if (s.qid !== undefined) tagIdentitySubtreePair(s, out as Extract<Shape, { k: "brand" }>);
+      return out;
+    }
     case "eff": {
       const out: Shape = { ...s, inner: renameAbs(s.inner, map) };
       // rejected 通道（Bug 36）同样承载 Abs——必须递归改名
@@ -214,7 +222,11 @@ export function renameShape(s: Shape, map: VarRename): Shape {
       }
       const out: Shape = { ...s, slots };
       if (s.index) {
-        out.index = { key: renameAbs(s.index.key, map), value: renameAbs(s.index.value, map) };
+        out.index = {
+          key: renameAbs(s.index.key, map),
+          value: renameAbs(s.index.value, map),
+          ...(s.index.fromWrite ? { fromWrite: true } : {}),
+        };
       }
       return out;
     }

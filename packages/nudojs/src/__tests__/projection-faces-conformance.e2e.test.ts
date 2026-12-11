@@ -23,7 +23,9 @@ describe("export 产物面的返回 widen 模式传播", () => {
     try {
       writeSrcTsconfig(dir);
       writeFileSync(join(dir, "lib.ts"), SOURCE, "utf-8");
-      const r = runCliTsx(["export", "lib.ts", "--format", "all"], { cwd: dir });
+      // 夹具是 TS 输入：默认 `auto` 的 dts 文本来自 tsc（D1，多行格式），本钉的是
+      // nudo 推断通道三面同源的 widen 模式 ⇒ 显式 `--dts-authority nudo`
+      const r = runCliTsx(["export", "lib.ts", "--format", "all", "--dts-authority", "nudo"], { cwd: dir });
       expect(r.status, r.stderr).toBe(0);
 
       // dts

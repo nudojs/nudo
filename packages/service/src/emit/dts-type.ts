@@ -149,8 +149,10 @@ export type DtsTypeOpts = {
   typeVars?: ReadonlyMap<string, string>;
   /** 对象方法返回注解原文（应用在返回位；源码声明优先） */
   objectFnReturnOverrides?: ReadonlyMap<string, string>;
-  /** symbol 方法的返回注解原文（无 Abs 返回位时兜底） */
+  /** symbol 方法的返回注解原文（发布契约：按原文上屏，不经 Abs 往返） */
   symbolReturnOverrides?: ReadonlyMap<string, string>;
+  /** 对象成员函数里由源码注解填入的形参原文（成员键 → 形参位；源码声明优先） */
+  objectFnParamOverrides?: ReadonlyMap<string, ReadonlyArray<string | undefined>>;
   /** 用户符号键的源码名队列（按出现序消费，`{ [tag]: 1 }` ⇒ `[tag]`） */
   userSymbolKeys?: string[];
   /** 无法表达而丢弃的成员（符号键无源码名等）；调用方落台账。 */
@@ -315,6 +317,15 @@ function dtsTypeOfAbsInner(a: Abs, opts: DtsTypeOpts): DtsType {
         return { kind: "unknown" };
       }
       const scope = opts.brandScope;
+      // 构造器形 brand（类值本身，不是实例）⇒ `typeof <类名>`：发布成裸类名会被
+      // 消费方当成实例类型（`new makeV()` 报 TS2351）。名字在产物里可解析才发；
+      // 构造器类型自己带类型形参，不补实例形的占位实参。
+      if (
+        a.shape.ctor === true &&
+        (scope === undefined || scope.names.has(name) || opts.runtimeGlobalCtor?.(name) === true)
+      ) {
+        return { kind: "named", text: `typeof ${name}` };
+      }
       if (scope === undefined) return { kind: "named", text: name };
       if (scope.names.has(name)) {
         const fillers = scope.requiredArgFillers.get(name);
@@ -356,7 +367,17 @@ function dtsTypeOfAbsInner(a: Abs, opts: DtsTypeOpts): DtsType {
       const returnType = a.shape.returnType
         ? dtsTypeOfAbs(a.shape.returnType, opts)
         : ({ kind: "unknown" } as const);
-      return { kind: "fn", params, returnType };
+      const fnType: DtsType = { kind: "fn", params, returnType };
+      // BUG-483：函数值的自有成员（expando / 类型字面量的调用签名 + 成员）发布成
+      // `(签名) & { 成员 }`——此前只发调用签名，`Object.assign(f, { tag })` 后的
+      // `f.tag` 在消费方 TS2339。无可发布成员 ⇒ 纯函数类型（产物与改前一致）。
+      const memberSlots = fnMemberSlotsOf(a, a.shape.slots, opts);
+      return memberSlots === undefined
+        ? fnType
+        : {
+            kind: "intersection",
+            members: [{ kind: "group", inner: fnType }, { kind: "object", slots: memberSlots }],
+          };
     }
     case "sum":
       return { kind: "union", members: a.shape.members.map((m) => dtsTypeOfAbs(m, opts)) };
@@ -432,6 +453,56 @@ function dtsTypeOfAbsInner(a: Abs, opts: DtsTypeOpts): DtsType {
   }
 }
 
+/**
+ * 函数实例的原生自有**不可枚举**属性（`prototype` 替换在门面上以物理槽承载）：
+ * 不是 expando，TS 函数类型不发布。
+ */
+const FN_NON_ENUMERABLE_OWN_KEYS = new Set(["length", "name", "prototype"]);
+
+/**
+ * 函数值的自有可枚举字符串键成员（BUG-483：`Object.assign(f, { tag })` /
+ * `f.tag = v` 的 expando；类型字面量的调用签名 + 成员）→ IR 对象槽。
+ * 槽文本与 obj 臂同一实现（{@link objectSlotOf}：internal / symbol 键同判据）；
+ * 无可发布成员 ⇒ undefined（纯函数类型）。
+ */
+function fnMemberSlotsOf(
+  a: Abs,
+  slots: Record<string, { value: Abs; optional?: boolean; readonly?: boolean }> | undefined,
+  opts: DtsTypeOpts,
+): DtsObjectSlot[] | undefined {
+  if (slots === undefined) return undefined;
+  let out: DtsObjectSlot[] | undefined;
+  for (const [k, slot] of Object.entries(slots)) {
+    if (FN_NON_ENUMERABLE_OWN_KEYS.has(k)) continue;
+    const s = objectSlotOf(a, k, slot, opts);
+    if (s === null) continue;
+    (out ??= []).push(s);
+  }
+  return out;
+}
+
+/**
+ * 声明形态函数（`declare function f(…)`）的自有成员：函数声明本身不带成员，
+ * TS 的落地形态是声明合并 `declare namespace f { … }`（tsc 对 `f.tag = …` 的
+ * 声明输出同形 `var tag: string;`）。成员判据与 fn 臂同一实现
+ * （{@link fnMemberSlotsOf}）；namespace 成员只能以标识符命名 ⇒ symbol 键 /
+ * 引号键跳过。无可发布成员 ⇒ undefined。
+ */
+export function fnNamespaceMemberLines(a: Abs, opts: DtsTypeOpts): string[] | undefined {
+  if (a.shape.k !== "fn") return undefined;
+  const slots = fnMemberSlotsOf(a, a.shape.slots, opts);
+  if (slots === undefined) return undefined;
+  let out: string[] | undefined;
+  for (const s of slots) {
+    if (s.symbol === true || !isJsBindingIdent(s.key)) continue;
+    const t: DtsType = s.optional
+      ? { kind: "union", members: [s.type, { kind: "literal", text: "undefined" }] }
+      : s.type;
+    (out ??= []).push(`  var ${s.key}: ${renderDtsType(t)};`);
+  }
+  return out;
+}
+
 /** 与 dts-generator 的形参名清洗同口径（非法标识符 → argN）。 */
 function sanitizeFnParam(name: string, index: number): string {
   let optional = false;
@@ -469,15 +540,16 @@ function objectSlotOf(
       return null;
     }
     if (slot.value.shape.k === "fn") {
-      const fromAbs = slot.value.shape.returnType
-        ? dtsTypeOfAbs(slot.value.shape.returnType, opts)
-        : undefined;
+      // 与字符串键成员同一口径（BUG-271）：源码返回注解是发布契约，按**原文**
+      // 上屏，不经「注解 → Abs → 文本」的有损往返——`Iterator<number>` 的
+      // 结构化映射渲染回来是 `IterableIterator<unknown>`。无注解才渲染 Abs。
       const override = opts.symbolReturnOverrides?.get(k);
       const ret =
-        fromAbs ??
-        (override !== undefined
+        override !== undefined
           ? { kind: "annotated" as const, text: override }
-          : { kind: "unknown" as const });
+          : slot.value.shape.returnType
+            ? dtsTypeOfAbs(slot.value.shape.returnType, opts)
+            : { kind: "unknown" as const };
       return { key: sym, symbol: true, type: { kind: "fn", params: [], returnType: ret } };
     }
     return { key: sym, symbol: true, type: dtsTypeOfAbs(slot.value, opts) };
@@ -499,10 +571,35 @@ function objectSlotOf(
   }
   let t = contractLiteralDtsType(source) ?? dtsTypeOfAbs(source, opts);
   if (t.kind === "fn") {
+    // 形参位由源码注解填入的，按原文发布（不经 Abs 往返）
+    const paramOverride = opts.objectFnParamOverrides?.get(k);
+    if (paramOverride !== undefined) {
+      t = {
+        ...t,
+        params: t.params.map((p, i) => {
+          const text = paramOverride[i];
+          return text === undefined ? p : { ...p, type: { kind: "annotated" as const, text } };
+        }),
+      };
+    }
     const override = opts.objectFnReturnOverrides?.get(k);
     if (override !== undefined) {
       t = { ...t, returnType: { kind: "annotated", text: override } };
     }
+  }
+  // 可选槽的键名撞 Object.prototype 成员名：TS 给 `{}` / 类型字面量 / 非泛型接口安上
+  // 该成员的表观类型（函数），并把它算作「有该属性」⇒ 只写值域时，键缺席（运行期
+  // 合法）的实参在类型层报 TS2345。TS 没有「仅自有属性」的表达方式 ⇒ 并上
+  // `Function` 收下各成员的表观类型（`() => string` / `(v: PropertyKey) => boolean`
+  // / `Function`；零参签名收不下后两种）。判据与键在场子句同一张表，不另列名单。
+  // 已经是顶类型（unknown / 截断标记）的不并。
+  if (
+    flags.optional === true &&
+    t.kind !== "unknown" &&
+    t.kind !== "truncated" &&
+    Object.hasOwn(Object.prototype, k)
+  ) {
+    t = { kind: "union", members: [t, { kind: "named", text: "Function" }] };
   }
   return { key: formatObjectKey(k), type: t, ...flags };
 }

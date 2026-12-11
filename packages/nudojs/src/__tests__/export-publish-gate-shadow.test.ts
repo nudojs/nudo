@@ -5,15 +5,25 @@
  * 「申报」的真值只来自契约解析本身（签名面 provenance 或契约面诊断），
  * 不读源码字符串、不按阻断码表反推。
  *
- * 本文件同时钉住 （`contract-syntax` 此前 exit 0、零上屏）。
+ * 本文件同时钉住 （`contract-syntax` 此前 exit 0、零上屏），以及 dts 有效性闸门
+ * 的裁决（`judgeDtsValidity`：通过 / 拦下 / 三种跳过）。
  */
 import { describe, it, expect, afterEach } from "vitest";
+import * as ts from "typescript";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { DIAG, setPublishGateShadow, takePublishGateShadow } from "@nudojs/core/internal";
 import type { AnalysisResult } from "@nudojs/service";
+import { tmpProject } from "./helpers/tmp-project.ts";
 import {
   collectExportDiagnostics,
   EXPORT_BLOCKING_CODES,
 } from "../commands/export/diagnostics.ts";
+import {
+  DTS_GATE_SKIPPED,
+  dtsValidityFileName,
+  judgeDtsValidity,
+} from "../commands/export/dts-validity.ts";
 
 /** 无契约申报：纯推导。 */
 const PLAIN = `export function f(n) { return n; }`;
@@ -141,5 +151,191 @@ describe("ADR 0001 阶段 1 · 影子双读不改结论", () => {
     expect(after.blocking).toBe(before.blocking);
     expect(after.contractLoad).toEqual(before.contractLoad);
     expect(after.conflicts).toEqual(before.conflicts);
+  });
+});
+
+describe("judgeDtsValidity", () => {
+  /** 自编译文件只存在于内存（虚拟工程，向上没有 tsconfig / node_modules） */
+  const SOURCE = "/nudo-virtual-project/src/x.ts";
+  const GATE_FILE = dtsValidityFileName(SOURCE);
+  const FIX_LINE =
+    "fix: the nudo-inferred .d.ts does not compile under TypeScript strict mode and is not published; fix the declaration errors above, or pass --dts-gate off to publish it anyway";
+  const identity = (p: string): string => p;
+
+  it("自编译 0 error ⇒ 通过：无 stderr、不拦", () => {
+    expect(
+      judgeDtsValidity("export declare function add(a: number): number;\n", SOURCE, true, ts, identity),
+    ).toEqual({ report: { ok: true, diagnostics: [] }, stderrLines: [], blocked: false });
+  });
+
+  it("strict 模式下的声明错误 ⇒ 不通过：stderr 逐条 nudo:dts-invalid <file>(l,c): TSxxxx: … + fix 行，拦下发布", () => {
+    const text = [
+      "export declare abstract class Shape {",
+      "    abstract area(): number;",
+      "}",
+      "export declare class Square extends Shape {",
+      "    side: number;",
+      "}",
+      "",
+    ].join("\n");
+    const message =
+      "Non-abstract class 'Square' does not implement inherited abstract member area from class 'Shape'.";
+    const verdict = judgeDtsValidity(text, SOURCE, true, ts, identity);
+    expect(verdict.report).toEqual({
+      ok: false,
+      diagnostics: [{ line: 4, column: 22, code: "TS2515", message }],
+    });
+    expect(verdict.stderrLines).toEqual([
+      `nudo:dts-invalid ${GATE_FILE}(4,22): TS2515: ${message}`,
+      FIX_LINE,
+    ]);
+    expect(verdict.blocked).toBe(true);
+  });
+
+  it("上屏的文件名过显示路径回调（相对工程根）", () => {
+    const verdict = judgeDtsValidity(
+      "export declare const a: Missing;\n",
+      SOURCE,
+      true,
+      ts,
+      (p) => `proj/${p.slice(p.lastIndexOf("/") + 1)}`,
+    );
+    expect(verdict.stderrLines[0]).toBe("nudo:dts-invalid proj/x.d.ts(1,25): TS2304: Cannot find name 'Missing'.");
+  });
+
+  it("兄弟模块没有声明文件（模块解析类错误）不是这份产物的有效性问题 ⇒ 不拦", () => {
+    const text = 'import { A } from "./missing.js";\nexport declare const a: A;\n';
+    expect(judgeDtsValidity(text, SOURCE, true, ts, identity)).toEqual({
+      report: { ok: true, diagnostics: [] },
+      stderrLines: [],
+      blocked: false,
+    });
+  });
+
+  it("--dts-gate off ⇒ 关闭：报告带 skipped、不跑自编译（typescript 缺席也不要紧）、无 stderr", () => {
+    expect(judgeDtsValidity("export declare class ;\n", SOURCE, false, undefined, identity)).toEqual(
+      {
+        report: { skipped: DTS_GATE_SKIPPED.disabled, diagnostics: [] },
+        stderrLines: [],
+        blocked: false,
+      },
+    );
+  });
+
+  it("typescript 解析不到 ⇒ 跳过（stderr 一条 note）、不拦", () => {
+    expect(judgeDtsValidity("export declare const a: 1;\n", SOURCE, true, undefined, identity)).toEqual(
+      {
+        report: { skipped: DTS_GATE_SKIPPED.typescriptUnresolvable, diagnostics: [] },
+        stderrLines: [
+          `note: dts validity gate skipped — ${DTS_GATE_SKIPPED.typescriptUnresolvable}`,
+        ],
+        blocked: false,
+      },
+    );
+  });
+
+  it("自编译文件名 = 源文件旁的同 stem 声明", () => {
+    expect(dtsValidityFileName("/p/src/a.ts")).toBe("/p/src/a.d.ts");
+    expect(dtsValidityFileName("/p/src/a.mjs")).toBe("/p/src/a.d.ts");
+    expect(dtsValidityFileName("/p/src/a.d.ts")).toBe("/p/src/a.d.ts");
+  });
+
+  it("口径跟目标文件所在工程：最近 tsconfig 命中的全局声明进程序 ⇒ 工程里合法的类型引用不被误拦", () => {
+    const dir = tmpProject("nudo-dts-gate-project-", {
+      "tsconfig.json": JSON.stringify({
+        compilerOptions: { strict: true, noEmit: true },
+        include: ["."],
+      }),
+      "src/globals.d.ts": 'declare type AppEnv = "dev" | "prod";\n',
+      "src/app.ts": 'export function env(): AppEnv { return "dev"; }\n',
+    });
+    // 同一份文本：没有工程口径时 AppEnv 是未定义名字（TS2304）
+    expect(
+      judgeDtsValidity("export declare function env(): AppEnv;\n", SOURCE, true, ts, identity).report,
+    ).toMatchObject({ ok: false });
+    expect(
+      judgeDtsValidity(
+        "export declare function env(): AppEnv;\n",
+        join(dir, "src", "app.ts"),
+        true,
+        ts,
+        identity,
+      ),
+    ).toEqual({ report: { ok: true, diagnostics: [] }, stderrLines: [], blocked: false });
+  });
+
+  it("工程配置自身的错误（引用没装的 @types 包）不是这份产物的有效性问题 ⇒ 不拦", () => {
+    const dir = tmpProject("nudo-dts-gate-config-error-", {
+      "tsconfig.json": JSON.stringify({
+        compilerOptions: { strict: true, noEmit: true, types: ["not-an-installed-types-package"] },
+        include: ["."],
+      }),
+      "src/app.ts": "export const a = 1;\n",
+    });
+    expect(
+      judgeDtsValidity("export declare const a: 1;\n", join(dir, "src", "app.ts"), true, ts, identity),
+    ).toEqual({ report: { ok: true, diagnostics: [] }, stderrLines: [], blocked: false });
+  });
+
+  it("tsconfig 的 types 指名工程自己安装的 `@types` 包：契约里的类型能用上，不被当成未定义名字", () => {
+    const dir = tmpProject("nudo-dts-gate-types-", {
+      "tsconfig.json": JSON.stringify({
+        compilerOptions: { strict: true, noEmit: true, types: ["nudo-fake-types"] },
+        include: ["."],
+      }),
+      "src/app.ts": 'export function env(): NudoFake.T { return "dev"; }\n',
+    });
+    // 类型根 = <工程>/node_modules/@types（tsconfig 所在目录起算，不是进程 cwd）
+    const pkg = join(dir, "node_modules", "@types", "nudo-fake-types");
+    mkdirSync(pkg, { recursive: true });
+    writeFileSync(
+      join(pkg, "package.json"),
+      JSON.stringify({ name: "@types/nudo-fake-types", version: "1.0.0" }),
+    );
+    writeFileSync(join(pkg, "index.d.ts"), "declare namespace NudoFake {\n    type T = string;\n}\n");
+    const text = "export declare function env(): NudoFake.T;\n";
+    // 同一份文本：没有工程口径时 NudoFake 是未定义名字（TS2503）
+    expect(judgeDtsValidity(text, SOURCE, true, ts, identity).report).toMatchObject({ ok: false });
+    expect(
+      judgeDtsValidity(text, join(dir, "src", "app.ts"), true, ts, identity),
+    ).toEqual({ report: { ok: true, diagnostics: [] }, stderrLines: [], blocked: false });
+  });
+
+  it("同一道门也裁决 tsc 的声明文本（源有类型错误时）：fix 行点名产物来源是 tsc 发射的", () => {
+    const verdict = judgeDtsValidity(
+      "export declare function f(): Missing;\n",
+      SOURCE,
+      true,
+      ts,
+      (p) => `proj/${p.slice(p.lastIndexOf("/") + 1)}`,
+      "the tsc-emitted .d.ts",
+    );
+    expect(verdict.stderrLines).toEqual([
+      "nudo:dts-invalid proj/x.d.ts(1,30): TS2304: Cannot find name 'Missing'.",
+      "fix: the tsc-emitted .d.ts does not compile under TypeScript strict mode and is not published; fix the declaration errors above, or pass --dts-gate off to publish it anyway",
+    ]);
+    expect(verdict.blocked).toBe(true);
+  });
+
+  it("strict 强制：tsconfig 关掉 strict 也按 strict 检查", () => {
+    const dir = tmpProject("nudo-dts-gate-lax-", {
+      "tsconfig.json": JSON.stringify({
+        compilerOptions: { strict: false, noEmit: true },
+        include: ["."],
+      }),
+      "src/app.ts": "export function f(x): void {}\n",
+    });
+    const verdict = judgeDtsValidity(
+      "export declare function f(x): void;\n",
+      join(dir, "src", "app.ts"),
+      true,
+      ts,
+      identity,
+    );
+    expect(verdict.report).toEqual({
+      ok: false,
+      diagnostics: [{ line: 1, column: 27, code: "TS7006", message: "Parameter 'x' implicitly has an 'any' type." }],
+    });
+    expect(verdict.blocked).toBe(true);
   });
 });

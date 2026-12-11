@@ -20,6 +20,9 @@ import {
 import { execNudoModule, takeRefineDiags } from "../refine.ts";
 import { isNudoConstraint, number, string, litC as lit, union, fn, shape, array } from "../constraint.ts";
 import { makeFiles } from "./nudo-constraints.ts";
+import { parseSource } from "../parse-source.ts";
+import { checkSource, pTrue } from "../index.ts";
+import { buildSemanticIndex, type EntryForm } from "../scan/semantic-index.ts";
 
 const STD = `
 import { number, lit } from "@nudojs/core";
@@ -56,7 +59,215 @@ describe("sidecarPathOf", () => {
   });
 });
 
+/**
+ * 形态表：`localNamedExports`（语义索引导出事实的投影）认的全部导出形态，每个
+ * 形态一条夹具。期望集 = 索引事实（`exportSlotInfos` / `entryInfos` /
+ * `exportedObjectMembers`）+ namespace 运行时成员的保留分支
+ * （`namespace` / `namespace-nested` / `namespace-module-kw`）。
+ * 收敛时按裁决翻转的行（旧扫描器输出是错的）：
+ * - 索引多出的事实（旧 ⊊ 索引）：const 计算键 / 无表达式模板键
+ *   （`class-computed-const-key` / `class-template-key` / `const-object-numeric-template-keys` /
+ *   `const-object-computed-const-key` / `default-object-computed-const-key` /
+ *   `cjs-exports-computed-template`）、继承方法（`class-inherits-*`）、`let` 类表达式的
+ *   方法（`export-list-let-class-expr` / `default-ident-let-class-expr`）、解构导出
+ *   （`const-destructure`）、`let` 对象的成员（`list-let-object`）、CJS 槽对象 /
+ *   标识符对象的成员（`cjs-exports-object` / `cjs-ident-noncallable`）、`module.exports =
+ *   class` 的方法（`cjs-class-anon` / `cjs-class-named`）、`exports.default`
+ *   （`cjs-exports-dot-default` / `cjs-object-default-method`）、非语句位 / 复合赋值 /
+ *   赋值链的槽赋值（`cjs-nested` / `cjs-assign-not-eq` / `cjs-chain` /
+ *   `cjs-chain-exports-tail`）；
+ * - 旧扫描器的缺陷（旧 ⊋ 索引）：裸 `exports = …` 不是导出（`cjs-bare-exports-*`）、
+ *   `module["exports"].x`（`cjs-module-exports-string-prop`）、CJS 对象的值名 /
+ *   键变量名（`cjs-object-default-key` / `cjs-object-numeric-key` /
+ *   `cjs-object-template-key` / `cjs-object-computed-*-key` / `cjs-object-dynamic-method`）。
+ */
+const EXPORT_FORMS: ReadonlyArray<readonly [string, string, string[]]> = [
+  ["fn", "export function f(a) { return a; }", ["f"]],
+  ["fn-default-named", "export default function f(a) { return a; }", ["default", "f"]],
+  ["fn-default-anon-decl", "export default function (a) { return a; }", ["default"]],
+  ["fn-default-arrow", "export default (a) => a;", ["default"]],
+  ["fn-default-fnexpr", "export default function (a) { return a; };", ["default"]],
+  ["class", "export class C { m(a) {} static s() {} get g() { return 1; } set g(v) {} constructor() {} #p() {} }", ["C", "C.g", "C.m", "C.s"]],
+  ["class-string-key", "export class C { \"m\"() {} \"1\"() {} }", ["C", "C.1", "C.m"]],
+  ["class-numeric-key", "export class C { 1() {} }", ["C", "C.1"]],
+  ["class-computed-literal-key", "export class C { [\"mk\"]() {} [1]() {} }", ["C", "C.1", "C.mk"]],
+  ["class-computed-const-key", "const k = \"dyn\"; export class C { [k]() {} }", ["C", "C.dyn"]],
+  ["class-computed-dynamic-key", "let k = \"dyn\"; export class C { [k]() {} }", ["C"]],
+  ["class-template-key", "export class C { [`m`]() {} [`t${1}`]() {} }", ["C", "C.m"]],
+  ["class-inherits-local", "class Base { bm() {} } export class D extends Base { dm() {} }", ["D", "D.bm", "D.dm"]],
+  ["class-inherits-exported", "export class Base { bm() {} } export class D extends Base { dm() {} }", ["Base", "Base.bm", "D", "D.bm", "D.dm"]],
+  ["class-inherits-let-expr", "let Base = class { bm() {} }; export class D extends Base { dm() {} }", ["D", "D.bm", "D.dm"]],
+  ["class-inherits-const-expr", "const Base = class { bm() {} }; export class D extends Base { dm() {} }", ["D", "D.bm", "D.dm"]],
+  ["class-inherits-cycle", "class A extends B { am() {} } class B extends A { bm() {} } export class D extends A {}", ["D", "D.am", "D.bm"]],
+  ["class-default-named", "export default class C { m() {} }", ["C", "C.m", "default"]],
+  ["class-default-anon", "export default class { m() {} static s() {} }", ["default", "default.m", "default.s"]],
+  ["class-static-instance-same-key", "export class C { m() {} static m() {} }", ["C", "C.m"]],
+  ["const-fn", "export const f = (a) => a;", ["f"]],
+  ["const-fn-named-expr", "export const f = function g(a) { return a; };", ["f"]],
+  ["let-fn", "export let f = (a) => a;", ["f"]],
+  ["unexported-var", "var f = (a) => a;", []],
+  ["const-class-expr", "export const C = class D { m() {} };", ["C", "C.m"]],
+  ["export-list-class-expr", "const C = class D { m() {} }; export { C };", ["C", "C.m"]],
+  ["export-list-let-class-expr", "let C = class D { m() {} }; export { C };", ["C", "C.m"]],
+  ["const-object-callable", "export const api = { m(a) {}, n: function (a) {}, arrow: (a) => a };", ["api", "arrow", "m", "n"]],
+  ["const-object-noncallable", "export const pkg = { version: \"1.0\", name: \"x\", nested: { y: 1 } };", ["name", "nested", "pkg", "version"]],
+  ["const-object-accessors", "export const api = { get g() { return 1; }, set s(v) {}, m() {} };", ["api", "m"]],
+  ["const-object-numeric-template-keys", "export const api = { 1: () => 1, [`t`]: () => 2, 'a-b': () => 3 };", ["1", "a-b", "api", "t"]],
+  ["const-object-computed-const-key", "const k = \"dyn\"; export const api = { [k]: () => 1 };", ["api", "dyn"]],
+  ["const-object-computed-dynamic-key", "let k = \"dyn\"; export const api = { [k]: () => 1 };", ["api"]],
+  ["const-object-spread-const", "const base = { bm() {}, bv: 1 }; export const api = { ...base, m() {} };", ["api", "bm", "bv", "m"]],
+  ["const-object-spread-let", "let base = { stale() {} }; export const api = { ...base, m() {} };", ["api", "m"]],
+  ["const-object-spread-inline", "export const api = { ...{ bm() {}, bv: 1 }, m() {} };", ["api", "bm", "bv", "m"]],
+  ["const-object-last-wins", "const base = { m() {} }; export const api = { ...base, get m() { return 1; } };", ["api"]],
+  ["const-object-last-wins-reverse", "const base = { get m() { return 1; } }; export const api = { ...base, m() {} };", ["api", "m"]],
+  ["const-object-collision", "function greet() {} export const api = { greet };", ["api", "greet"]],
+  ["const-object-dynamic-key", "let k = \"dyn\"; export const api = { [k]: () => 1, m() {} };", ["api", "m"]],
+  ["const-destructure", "export const { a, b } = obj;", ["a", "b"]],
+  ["const-multiple", "export const a = 1, b = () => 2, c = class { m() {} };", ["a", "b", "c", "c.m"]],
+  ["enum", "export enum E { A, B }", ["E"]],
+  ["const-enum", "export const enum E { A }", ["E"]],
+  ["declare-fn", "export declare function f(a: number): void;", []],
+  ["declare-const", "export declare const x: number;", []],
+  ["declare-class", "export declare class C { m(): void; }", []],
+  ["abstract-class", "export abstract class C { abstract m(): void; }", ["C"]],
+  ["interface", "export interface I { m(): void; }", []],
+  ["type-alias", "export type T = string;", []],
+  ["namespace", "export namespace NS { export const x = 1; export function f() {} export class C {} export enum E { A } export interface I {} export type T = string; const hidden = 1; function hf() {} }", ["NS", "NS.C", "NS.E", "NS.f", "NS.x"]],
+  ["namespace-nested", "export namespace A { export namespace B { export const y = 2; } export const x = 1; }", ["A", "A.B", "A.B.y", "A.x"]],
+  ["namespace-dotted", "export namespace A.B { export const y = 2; }", []],
+  ["namespace-module-kw", "export module NS { export const x = 1; }", ["NS", "NS.x"]],
+  ["namespace-declare", "export declare namespace NS { export const x: number; }", []],
+  ["namespace-not-exported", "namespace NS { export const x = 1; } export { NS };", ["NS"]],
+  ["ts-overload", "export function f(a: string): void; export function f(a: number): void; export function f(a: any) {}", ["f"]],
+  ["list-plain", "function f() {} export { f };", ["f"]],
+  ["list-alias", "function f() {} export { f as g };", ["f", "g"]],
+  ["list-alias-string", "function f() {} export { f as \"a-b\" };", ["a-b", "f"]],
+  ["list-as-default", "function f() {} export { f as default };", ["default", "f"]],
+  ["list-as-default-object", "const api = { m() {} }; export { api as default };", ["api", "default", "m"]],
+  ["list-as-default-class", "class C { m() {} } export { C as default };", ["C", "C.m", "default"]],
+  ["list-class", "class C { m() {} } export { C };", ["C", "C.m"]],
+  ["list-object", "const api = { m() {} }; export { api };", ["api", "m"]],
+  ["list-object-noncallable", "const pkg = { version: \"1\" }; export { pkg };", ["pkg", "version"]],
+  ["list-let-object", "let api = { m() {} }; export { api };", ["api", "m"]],
+  ["list-imported", "import { x } from \"m\"; export { x };", []],
+  ["list-imported-alias", "import { x } from \"m\"; export { x as y };", []],
+  ["list-type-only", "type T = string; export { type T };", []],
+  ["list-multiple", "function f() {} class C { m() {} } export { f, C as D };", ["C", "C.m", "D", "f"]],
+  ["list-reserved-word-string", "function f() {} export { f as \"class\" };", ["class", "f"]],
+  ["reexport-list-from", "export { a, b as c } from \"m\";", []],
+  ["reexport-star", "export * from \"m\";", []],
+  ["reexport-star-as-ns", "export * as ns from \"m\";", ["ns"]],
+  ["reexport-default-from", "export { default as X } from \"m\";", []],
+  ["reexport-star-as-ns-and-list", "export * as ns from \"m\"; export { a } from \"n\";", ["ns"]],
+  ["default-ident-fn", "function f() {} export default f;", ["default", "f"]],
+  ["default-ident-class", "class C { m() {} } export default C;", ["C", "C.m", "default"]],
+  ["default-ident-class-expr", "const C = class { m() {} }; export default C;", ["C", "C.m", "default"]],
+  ["default-ident-let-class-expr", "let C = class { m() {} }; export default C;", ["C", "C.m", "default"]],
+  ["default-ident-object", "const api = { m() {} }; export default api;", ["api", "default", "m"]],
+  ["default-ident-object-noncallable", "const pkg = { version: \"1\" }; export default pkg;", ["default", "pkg", "version"]],
+  ["default-ident-imported", "import x from \"m\"; export default x;", ["default"]],
+  ["default-object", "export default { m() {}, version: \"1\", get g() { return 1; } };", ["default", "m", "version"]],
+  ["default-object-spread", "const base = { bm() {}, bv: 1 }; export default { ...base, m() {} };", ["bm", "bv", "default", "m"]],
+  ["default-object-collision", "function greet() {} export default { greet };", ["default", "greet"]],
+  ["default-object-computed-const-key", "const k = \"dyn\"; export default { [k]: () => 1 };", ["default", "dyn"]],
+  ["default-literal", "export default 42;", ["default"]],
+  ["default-call", "export default create();", ["default"]],
+  ["default-interface", "export default interface I { m(): void; }", []],
+  ["default-paren-ident", "function f() {} export default (f);", ["default", "f"]],
+  ["cjs-exports-dot", "exports.a = function () {};", ["a"]],
+  ["cjs-module-exports-dot", "module.exports.a = function () {};", ["a"]],
+  ["cjs-exports-computed-string", "exports[\"a-b\"] = function () {};", ["a-b"]],
+  ["cjs-exports-computed-number", "exports[1] = function () {};", ["1"]],
+  ["cjs-exports-computed-template", "exports[`a`] = function () {};", ["a"]],
+  ["cjs-exports-computed-dynamic", "let k = \"a\"; exports[k] = function () {};", []],
+  ["cjs-exports-computed-const", "const k = \"a\"; exports[k] = function () {};", []],
+  ["cjs-exports-dot-default", "exports.default = function () {};", ["default"]],
+  ["cjs-module-exports-computed", "module.exports[\"a\"] = function () {};", ["a"]],
+  ["cjs-module-exports-string-prop", "module[\"exports\"].a = function () {};", []],
+  ["cjs-module-exports-optional", "module.exports?.a = function () {};", []],
+  ["cjs-deep", "module.exports.a.b = function () {};", []],
+  ["cjs-nested", "if (c) exports.x = function () {};", ["x"]],
+  ["cjs-in-fn", "function init() { exports.x = function () {}; }", []],
+  ["cjs-object", "module.exports = { a: 1, m() {}, \"a-b\": 2, version: \"1\" };", ["a", "a-b", "m", "version"]],
+  ["cjs-object-default-key", "module.exports = { default: fn };", ["default"]],
+  ["cjs-object-numeric-key", "module.exports = { 1: fn };", ["1"]],
+  ["cjs-object-computed-dynamic-key", "let k = \"a\"; module.exports = { [k]: fn };", []],
+  ["cjs-object-computed-const-key", "const k = \"a\"; module.exports = { [k]: fn };", ["a"]],
+  ["cjs-object-computed-literal-key", "module.exports = { [\"k\"]: fn };", ["k"]],
+  ["cjs-object-template-key", "module.exports = { [`t`]: fn };", ["t"]],
+  ["cjs-object-default-method", "module.exports = { default() {} };", ["default"]],
+  ["cjs-object-dynamic-method", "let k = \"a\"; module.exports = { [k]() {} };", []],
+  ["cjs-object-accessors", "module.exports = { get g() { return 1; }, set s(v) {}, m() {} };", ["g", "m", "s"]],
+  ["cjs-object-spread-const", "const base = { bm() {}, bv: 1 }; module.exports = { ...base, m() {} };", ["bm", "bv", "m"]],
+  ["cjs-object-spread-let", "let base = { stale() {} }; module.exports = { ...base, m() {} };", ["m"]],
+  ["cjs-object-spread-inline", "module.exports = { ...{ bm() {}, bv: 1 }, m() {} };", ["bm", "bv", "m"]],
+  ["cjs-object-last-wins", "const base = { m() {} }; module.exports = { ...base, get m() { return 1; } };", ["m"]],
+  ["cjs-object-collision", "function greet() {} module.exports = { greet };", ["greet"]],
+  ["cjs-object-shorthand", "function fn() {} module.exports = { fn };", ["fn"]],
+  ["cjs-exports-object", "exports.a = { m() {} };", ["a", "m"]],
+  ["cjs-ident", "function f() {} module.exports = f;", ["f"]],
+  ["cjs-ident-imported", "const f = require(\"m\"); module.exports = f;", ["f"]],
+  ["cjs-ident-esm-imported", "import f from \"m\"; module.exports = f;", []],
+  ["cjs-ident-noncallable", "const pkg = { version: \"1\" }; module.exports = pkg;", ["pkg", "version"]],
+  ["cjs-fn-anon", "module.exports = function () {};", ["default"]],
+  ["cjs-fn-named", "module.exports = function getName() {};", ["default", "getName"]],
+  ["cjs-arrow", "module.exports = () => 1;", ["default"]],
+  ["cjs-class-anon", "module.exports = class { m() {} };", ["default", "default.m"]],
+  ["cjs-class-named", "module.exports = class C { m() {} };", ["C", "C.m", "default"]],
+  ["cjs-chain", "module.exports = internals.clone = fn;", ["default"]],
+  ["cjs-chain-exports-tail", "module.exports = exports.a = fn;", ["a", "default"]],
+  ["cjs-bare-exports-object", "exports = { a: 1, m() {} };", []],
+  ["cjs-bare-exports-ident", "function f() {} exports = f;", []],
+  ["cjs-bare-exports-fn", "exports = function getName() {};", []],
+  ["cjs-assign-not-eq", "module.exports += 1; exports.a ||= fn;", ["a"]],
+  ["cjs-object-assign", "Object.assign(module.exports, { a: 1 }); Object.assign(exports, { b: 2 });", []],
+  ["cjs-mixed-esm", "export function esm() {} module.exports.cjs = function () {};", ["cjs", "esm"]],
+  ["cjs-multiple", "exports.a = 1; exports.b = 2; module.exports.c = 3;", ["a", "b", "c"]],
+  ["cjs-override-order", "exports.a = 1; module.exports = { b: 2 };", ["a", "b"]],
+];
+
 describe("localNamedExports", () => {
+  describe("形态表：每个导出形态的现行输出（对拍基线）", () => {
+    for (const [name, src, expected] of EXPORT_FORMS) {
+      it(name, () => {
+        expect([...localNamedExports(src)].sort()).toEqual(expected);
+      });
+    }
+  });
+
+  it("namespace 运行时成员键来自索引：只收导出的运行时值", () => {
+    const src = `export namespace NS {
+  export const x = 1;
+  export function f() {}
+  export class C {}
+  export enum E { A }
+  export interface I { m(): void; }
+  export type T = string;
+  const hidden = 1;
+  function hf() {}
+}`;
+    expect([...(buildSemanticIndex(parseSource(src)).namespaceMembers.get("NS") ?? [])].sort())
+      .toEqual(["NS.C", "NS.E", "NS.f", "NS.x"]);
+    expect([...localNamedExports(src)].sort()).toEqual(["NS", "NS.C", "NS.E", "NS.f", "NS.x"]);
+  });
+
+  it("namespace 运行时成员键：嵌套展平、点号名与 export 列表不登记成员", () => {
+    const nested = `export namespace A {
+  export namespace B { export const y = 2; }
+  export const x = 1;
+}`;
+    expect([...(buildSemanticIndex(parseSource(nested)).namespaceMembers.get("A") ?? [])].sort())
+      .toEqual(["A.B", "A.B.y", "A.x"]);
+
+    const dotted = `namespace A.B { export const y = 2; }`;
+    expect([...buildSemanticIndex(parseSource(dotted)).namespaceMembers]).toEqual([]);
+    expect([...localNamedExports(dotted)]).toEqual([]);
+
+    const listed = `namespace NS { export const x = 1; } export { NS };`;
+    expect(buildSemanticIndex(parseSource(listed)).namespaceMembers.has("NS")).toBe(false);
+    expect([...localNamedExports(listed)]).toEqual(["NS"]);
+  });
+
   it("collects declaration forms and local export lists", () => {
     const src = `
 export function f() {}
@@ -100,6 +311,121 @@ function neg(x) { return -x; }
 module.exports = neg;
 `;
     expect(localNamedExports(single).has("neg")).toBe(true);
+  });
+
+  /**
+   * 导出名表是**侧车绑定键集合**：口径是绑定在各时刻可能是什么形状，不猜
+   * 当前值。`let` / `var` 绑定在模块顶层语句位的 `id = {…}` 重赋值字面量与
+   * 初始字面量的键取并集；`const` 重赋值运行时必抛 ⇒ 不收；属性写
+   * （`o.c = fn`）不改绑定值 ⇒ 不新增键；入口表（可调用成员）只读初始
+   * 字面量，本事实不扩入口。
+   */
+  it("top-level let reassignment: member keys are unioned into the export-name table", () => {
+    const src = `let o = { a: (x: number) => x + 1 };
+o = { b: (x: number) => x + 1 };
+export { o };`;
+    const index = buildSemanticIndex(parseSource(src));
+    expect([...localNamedExports(src)].sort()).toEqual(["a", "b", "o"]);
+    expect([...index.exportedObjectMembers.values()]).toEqual([["a", "b"]]);
+    // 入口表只认初始字面量的可调用成员（不因导出名表并集新增）
+    expect(index.entryInfos.map((e) => [e.name, e.form]))
+      .toEqual([["a", "object-member-indirect"]]);
+  });
+
+  it("top-level var reassignment is collected; nested block assignment is not", () => {
+    const src = `var o = { a: 1 };
+if (flag) { o = { nested: 2 }; }
+o = { b: 2 };
+export { o };`;
+    expect([...localNamedExports(src)].sort()).toEqual(["a", "b", "o"]);
+  });
+
+  it("reassigned literal expands spread sources with last-wins keys", () => {
+    const src = `const base = { bm() {}, bv: 1 };
+let api = { am() {} };
+api = { ...base, bm: 2, c: 3 };
+export { api };`;
+    expect([...localNamedExports(src)].sort()).toEqual(["am", "api", "bm", "bv", "c"]);
+  });
+
+  it("const reassignment, non-object right sides, and property writes add no keys", () => {
+    const constSrc = `const o = { a: 1 };
+o = { b: 2 };
+export { o };`;
+    expect([...localNamedExports(constSrc)].sort()).toEqual(["a", "o"]);
+
+    const callSrc = `let o = { a: 1 };
+o = make();
+export { o };`;
+    expect([...localNamedExports(callSrc)].sort()).toEqual(["a", "o"]);
+
+    const propSrc = `const o = { a: 1 };
+o.c = () => 1;
+export { o };`;
+    expect([...localNamedExports(propSrc)].sort()).toEqual(["a", "o"]);
+  });
+});
+
+/**
+ * CJS 值侧的模块级标识符：「引用 → 声明」。
+ *
+ * 右值是标识符时，槽名 / 成员键的登记必须是**声明侧**的事实（形态 / 节点 /
+ * 语句），否则 check 的签名面与 service 的 dts 面都拿不到可分析节点：
+ * - `module.exports = { [k]: fn }`（const 计算键）与 `{ lit: fn }` 的成员按
+ *   fn 的函数声明登记（槽表与入口表同一份 spread / 定名口径）；
+ * - `exports.lit = fn` 的别名槽同理（此前只有引用节点 ⇒ 假 entry-may-throw）；
+ * - 非函数绑定（`exports.num = n`）没有可调用声明 ⇒ 仍是 cjs-slot 引用，
+ *   不得变成可调用入口（check 的签名数不变）。
+ */
+describe("CJS 值侧标识符：引用 → 声明", () => {
+  const entryFormsOf = (src: string): readonly EntryForm[] =>
+    buildSemanticIndex(parseSource(src)).entryInfos.map((e) => e.form);
+
+  it("`{ [k]: fn }`：计算键成员按声明形态登记，check 签名按槽名 a", () => {
+    const src = `const k = "a";
+function fn(x: number): number { return x + 1; }
+module.exports = { [k]: fn };
+`;
+    const idx = buildSemanticIndex(parseSource(src));
+    const info = idx.entryInfos.find((e) => e.name === "a");
+    expect(info).toBeDefined();
+    expect(info!.form).toBe("function");
+    expect(info!.node.type).toBe("FunctionDeclaration");
+    expect(info!.exported).toBe(true);
+    expect(idx.cjsObjectExportMembers).toEqual(["a"]);
+    const report = checkSource("/t/cjs-computed-member.ts", src, pTrue, {});
+    expect(report.signatures.map((s) => s.name)).toEqual(["fn", "a"]);
+  });
+
+  it("`exports.lit = fn`：别名槽取声明签名，不再假报 nudo:entry-may-throw", () => {
+    const src = `function fn(x: number): number { return x + 1; }
+exports.lit = fn;
+`;
+    expect(buildSemanticIndex(parseSource(src)).entryInfos.find((e) => e.name === "lit")!.form)
+      .toBe("function");
+    const report = checkSource("/t/cjs-alias-literal.ts", src, pTrue, {});
+    expect(report.signatures.map((s) => s.name)).toEqual(["fn", "lit"]);
+    expect(report.issues.map((i) => i.code)).not.toContain("nudo:entry-may-throw");
+  });
+
+  it("非函数绑定 `exports.num = n` 不是可调用入口：check 的签名 / 函数数不变", () => {
+    const src = `const n = 5;
+exports.num = n;
+`;
+    expect(entryFormsOf(src)).toEqual(["cjs-slot"]);
+    const report = checkSource("/t/cjs-num-alias.ts", src, pTrue, {});
+    expect(report.signatures).toEqual([]);
+    expect(report.summary.functions).toBe(0);
+  });
+
+  it("槽表与入口表同源：导出事实为真的入口名集合 = 导出槽名集合", () => {
+    const src = `function fn(x: number): number { return x; }
+module.exports = { lit: fn };
+`;
+    const idx = buildSemanticIndex(parseSource(src));
+    const slotNames = [...idx.exportSlotInfos.keys()].sort();
+    const exportedEntryNames = idx.entryInfos.filter((e) => e.exported).map((e) => e.name).sort();
+    expect(exportedEntryNames).toEqual(slotNames);
   });
 });
 
@@ -305,6 +631,19 @@ export const add2 = fn({ x: number().lt(99) });
     });
     const r = effectiveContract(src, "add2", { loadModule, fromFile: "/t/add.js" });
     expect(r).toBeDefined();
+    expect(formatConstraint(r!.params[0]!.constraint)).toBe("number().int()");
+  });
+
+  it("binds a sidecar export aliased to a non-identifier name (export { c as \"__proto__\" }): the sidecar's exit table keeps it as a computed key", () => {
+    const src = `function helper(x) {\n  return x;\n}\nexport { helper as "__proto__" };\n`;
+    const { loadModule } = makeFiles({
+      "/t/add.nudo.js": `const c = fn({ x: number().int() });\nexport { c as "__proto__" };\n`,
+    });
+    // 出口表若写成裸 `"__proto__": c`，落的是 Object.prototype 的原型 setter ⇒
+    // 自有属性读不到 ⇒ 契约静默丢失
+    const r = effectiveContract(src, "__proto__", { loadModule, fromFile: "/t/add.js" });
+    expect(r).toBeDefined();
+    expect(r!.source).toBe("handwritten");
     expect(formatConstraint(r!.params[0]!.constraint)).toBe("number().int()");
   });
 

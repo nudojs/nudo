@@ -655,7 +655,9 @@ describe("check 通道的无位置 issue 不再被伪造成 :1:0", () => {
  *
  * 根因（`check-assembly.ts`）：`const line = i.line ?? 1;` ⇒ core 产出的
  * **无位置** check issue（`nudo:module-unreadable`「依赖模块存在但不可读」/
- * `nudo:internal` / `nudo:opaque-result` …）被兜底成第 1 行。
+ * `nudo:internal` / `nudo:annotation-unresolved` …）被兜底成第 1 行。
+ * （`nudo:opaque-result` 自批次 4（696ad058）起**带入口 decl 位置**，不再
+ * 是无位置 issue——它的位置面见下方 `nudo:opaque-result` 那一段。）
  *
  * 三面不一致：
  * - 本包 `report.ts` 的 `renderLocation` 契约明写「**不编造**第 1 行
@@ -693,12 +695,19 @@ function transformOf(plugin: Plugin) {
 }
 
 /**
- * 依赖模块**存在但不可解析** ⇒ core 产出 `nudo:opaque-result`（**不带 `line`**
- * 的 check issue；core 侧 `checkSource` 的 issue 面同样无 `line`）。
+ * 依赖模块**存在但不可解析** ⇒ core 产出 `nudo:opaque-result`——自批次 4
+ * （696ad058）起**带入口 decl 位置**（`findEntryDecl` 不再按入口形态过滤），
+ * 因此**不是**无位置夹具：无位置面用 `UNRESOLVED`（`nudo:annotation-unresolved`）。
  */
 const OPAQUE = `import { y } from "./nope.js";
 export function useY() {
   return y;
+}
+`;
+
+/** 注解解析失败 ⇒ `nudo:annotation-unresolved`（**不带 `line`** 的 check issue）。 */
+const UNRESOLVED = `export function f(o: NoSuchType): unknown {
+  return o;
 }
 `;
 
@@ -718,17 +727,17 @@ function projectWithVerboseDiagnostics(dir: string): void {
 }
 
 
-  it("无 `line` 的 check issue ⇒ range 用占位 0（不是编造的 1）；插件层：无位置的 check issue 渲染为「无位置」（不含 :1:0 / :0:0）；有真位置的 check issue 仍渲染 :line:col（不回归）", async () => {
+  it("无 `line` 的 check issue ⇒ range 用占位 0（不是编造的 1）；插件层：无位置的 check issue 渲染为「无位置」（不含 :1:0 / :0:0）；带入口位置的 `nudo:opaque-result` 位置不丢；有真位置的 check issue 仍渲染 :line:col（不回归）", async () => {
   {
     const dir = mkdtempSync(join(tmpdir(), "nudo-vite-1089-"));
     try {
-      const id = join(dir, "entry.js");
-      writeFileSync(id, OPAQUE, "utf-8");
-      const out = assembleCheckOutcome(id, OPAQUE);
-      const opaque = out.diagnostics.find((d) => d.code === "nudo:opaque-result");
-      expect(opaque, JSON.stringify(out.diagnostics)).toBeDefined();
-      expect(opaque!.range.start.line).toBe(0);
-      expect(opaque!.range.start.column).toBe(0);
+      const id = join(dir, "entry.ts");
+      writeFileSync(id, UNRESOLVED, "utf-8");
+      const out = assembleCheckOutcome(id, UNRESOLVED);
+      const issue = out.diagnostics.find((d) => d.code === "nudo:annotation-unresolved");
+      expect(issue, JSON.stringify(out.diagnostics)).toBeDefined();
+      expect(issue!.range.start.line).toBe(0);
+      expect(issue!.range.start.column).toBe(0);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -737,8 +746,8 @@ function projectWithVerboseDiagnostics(dir: string): void {
     const dir = mkdtempSync(join(tmpdir(), "nudo-vite-1089-render-"));
     try {
       projectWithVerboseDiagnostics(dir);
-      const id = join(dir, "entry.js");
-      writeFileSync(id, OPAQUE, "utf-8");
+      const id = join(dir, "entry.ts");
+      writeFileSync(id, UNRESOLVED, "utf-8");
 
       const plugin = nudoPlugin();
       const warns: string[] = [];
@@ -747,14 +756,29 @@ function projectWithVerboseDiagnostics(dir: string): void {
         error: (m: string) => warns.push(String(m)),
         info: (m: string) => warns.push(String(m)),
       };
-      await transformOf(plugin).call(ctx, OPAQUE, id);
+      await transformOf(plugin).call(ctx, UNRESOLVED, id);
 
-      const opaqueMsg = warns.find((m) => m.includes("nudo:opaque-result"));
-      expect(opaqueMsg, JSON.stringify(warns)).toBeDefined();
+      const noPos = warns.find((m) => m.includes("nudo:annotation-unresolved"));
+      expect(noPos, JSON.stringify(warns)).toBeDefined();
       // 无源位置 ⇒ 整段位置省略（既不写编造的 :1:0，也不写越界的 :0:0）
-      expect(opaqueMsg).not.toContain(":1:0");
-      expect(opaqueMsg).not.toContain(":0:0");
-      expect(opaqueMsg).toMatch(/^\[nudo\] \S+ info: /);
+      expect(noPos).not.toContain(":1:0");
+      expect(noPos).not.toContain(":0:0");
+      expect(noPos).toMatch(/^\[nudo\] \S+ warning: /);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+  {
+    const dir = mkdtempSync(join(tmpdir(), "nudo-vite-1089-opaque-"));
+    try {
+      const id = join(dir, "entry.js");
+      writeFileSync(id, OPAQUE, "utf-8");
+      const out = assembleCheckOutcome(id, OPAQUE);
+      const opaque = out.diagnostics.find((d) => d.code === "nudo:opaque-result");
+      expect(opaque, JSON.stringify(out.diagnostics)).toBeDefined();
+      // 批次 4（696ad058）：opaque-result 带入口 decl 位置（`useY` 在 0 基第 2 行）
+      expect(opaque!.range.start.line).toBe(2);
+      expect(opaque!.range.start.column).toBe(7);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -1564,6 +1588,46 @@ const UNMOCKED_SRC = `export function g() {
 }
 `;
 
+
+/** mock 的 from 指向缺失文件：CLI 的补充诊断通道报 `nudo:module-missing`（error），构建期必须同结论 */
+const MOCK_FROM_MISSING_SRC = `// @nudo:mock fs from "./definitely-missing-mock-file.js"
+export function useFs() {
+  return fs;
+}
+`;
+
+  it("check 面并入补充诊断通道：mock 的 from 指向缺失文件 ⇒ 构建期报 nudo:module-missing（与 CLI 同结论，改前零诊断）；负控制：合法 mock 不产这条", async () => {
+  {
+    const dir = mkdtempSync(join(tmpdir(), "nudo-vite-supplement-"));
+    try {
+      const file = join(dir, "fs.js");
+      writeFileSync(file, MOCK_FROM_MISSING_SRC, "utf-8");
+      const plugin = nudoPlugin();
+      const warnFn = vi.fn();
+      const errorFn = vi.fn();
+      await transformOf(plugin).call({ warn: warnFn, error: errorFn }, MOCK_FROM_MISSING_SRC, file);
+      const msgs = [...warnFn.mock.calls, ...errorFn.mock.calls].map((c) => String(c[0])).join("\n");
+      expect(msgs).toContain("nudo:module-missing");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+  {
+    const dir = mkdtempSync(join(tmpdir(), "nudo-vite-supplement-ok-"));
+    try {
+      const file = join(dir, "ok.js");
+      writeFileSync(file, MOCKED_SRC, "utf-8");
+      const plugin = nudoPlugin();
+      const warnFn = vi.fn();
+      const errorFn = vi.fn();
+      await transformOf(plugin).call({ warn: warnFn, error: errorFn }, MOCKED_SRC, file);
+      const msgs = [...warnFn.mock.calls, ...errorFn.mock.calls].map((c) => String(c[0])).join("\n");
+      expect(msgs).not.toContain("nudo:module-missing");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
 
   it("@nudo:mock 覆盖的依赖不得再报 nudo:entry-may-throw（与 CLI 同口径：绿）；负控制：没有 mock 的入口仍报 nudo:entry-may-throw（门禁未被关掉）", async () => {
   {
@@ -3616,4 +3680,118 @@ async function reported(id: string): Promise<string[]> {
 });
 
 
+});
+
+// ---------------------------------------------------------------------------
+// 模块求值失败（只在求值期暴露）的 fail-closed 闸门：vite 插件面与 CLI / LSP
+// 同源
+// ---------------------------------------------------------------------------
+describe("模块求值失败在 vite 插件面上屏（与 CLI / LSP 同一份闸门）", () => {
+  /**
+   * CLI `nudo check` 对装载期抛错的文件判红（error 级 `nudo:module-throw`），
+   * vite 插件的 check 面此前跑**裸** `checkSource`、不读 eval 回落通道 ⇒ 同一
+   * 文件构建期零诊断（CI 红 / 构建绿）。
+   *
+   * 修法：插件 check 面改走 service 的 fail-closed 入口 `checkSourceWithEvalGate`
+   * （与 CLI / LSP / agent 同一份折叠）。
+   *
+   * 钉：TDZ 文件 ⇒ check 面 1 条 error 级 `nudo:module-throw`；插件 transform
+   * 渲染一条带码的 error 行；同进程同键连调不丢（client / SSR 双环境各
+   * transform 一遍、整文件 memo 命中轮同样成立）；未定义全局 ⇒ 2 条。
+   */
+
+  // TDZ：没有 throw 语句、静态面看不到，只有求值才暴露
+  const TDZ = `export const obj = {
+  short: short,
+};
+const short = 5;
+export const arrow = (x: number): number => x * 2;
+`;
+  // 未定义全局：静态面 1 条（module initializer always throws）+ 求值面 1 条
+  const UNDEFINED_GLOBAL = `export const v = missingGlobal;
+
+export function g(): number {
+  return 1;
+}
+`;
+  const CLEAN = `export const obj = {
+  short: 5,
+};
+export const arrow = (x: number): number => x * 2;
+`;
+  type Diag = { code?: string; severity?: string; message?: string };
+  const gateOf = (ds: ReadonlyArray<Diag>): Diag[] =>
+    ds.filter((d) => d.code === "nudo:module-throw");
+  const gateFace = (id: string, code: string): Array<[string | undefined, string | undefined]> =>
+    gateOf(assembleCheckOutcome(id, code).diagnostics as Diag[]).map((d) => [d.severity, d.message]);
+
+  /** 插件 transform 的渲染面（warn / info 通道；error 通道不应被闸门触发） */
+  async function rendered(id: string, code: string): Promise<string[]> {
+    const plugin = nudoPlugin();
+    const lines: string[] = [];
+    const ctx = {
+      warn: (m: string) => lines.push(`warn:${m}`),
+      error: (m: string) => {
+        lines.push(`error:${m}`);
+      },
+      info: (m: string) => lines.push(`info:${m}`),
+    };
+    type TransformFn = (this: unknown, code: string, id: string) => Promise<unknown>;
+    const hook = plugin.transform as { handler?: unknown } | unknown;
+    const transform = (
+      typeof hook === "function" ? hook : (hook as { handler: unknown }).handler
+    ) as TransformFn;
+    await transform.call(ctx, code, id);
+    return lines;
+  }
+
+  it("TDZ：check 面 1 条 error 级 nudo:module-throw；同进程同键连调三轮不丢（改前第一轮之后 0 条）", () => {
+    const dir = mkdtempSync(join(tmpdir(), "nudo-vite-gate-"));
+    try {
+      const id = join(dir, "h6.ts");
+      writeFileSync(id, TDZ, "utf-8");
+      const first = gateFace(id, TDZ);
+      expect(first).toEqual([
+        ["error", expect.stringContaining("Cannot access 'short' before initialization")],
+      ]);
+      // 整文件 memo 命中轮：闸门是求值的属性，不随命中丢失
+      expect(gateFace(id, TDZ)).toEqual(first);
+      expect(gateFace(id, TDZ)).toEqual(first);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("TDZ：插件 transform 渲染一条带码的 error 行（无源位置 ⇒ 不编造位置）", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "nudo-vite-gate-render-"));
+    try {
+      const id = join(dir, "h6.ts");
+      writeFileSync(id, TDZ, "utf-8");
+      const lines = await rendered(id, TDZ);
+      const gateLines = lines.filter((m) => m.includes("(nudo:module-throw)"));
+      expect(gateLines).toHaveLength(1);
+      expect(gateLines[0]).toMatch(/^warn:\[nudo\] \S+ error: \S+ — module evaluation failed: Cannot access 'short' before initialization \(the module throws while loading\) · the module could not be evaluated — its top-level code throws \(the gate could not decide this file\); fix the reported cause \(nudo:module-throw\)$/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("未定义全局：静态 1 条 + 求值 1 条 = 2 条；负控制：正常文件零 nudo:module-throw", () => {
+    const dir = mkdtempSync(join(tmpdir(), "nudo-vite-gate-m2-"));
+    try {
+      const id = join(dir, "m2.ts");
+      writeFileSync(id, UNDEFINED_GLOBAL, "utf-8");
+      const gate = gateFace(id, UNDEFINED_GLOBAL);
+      expect(gate.map(([severity]) => severity)).toEqual(["error", "error"]);
+      expect(gate.map(([, message]) => message)).toEqual([
+        expect.stringContaining("module initializer always throws ReferenceError"),
+        expect.stringContaining("module evaluation failed: missingGlobal is not defined"),
+      ]);
+      const clean = join(dir, "h7.ts");
+      writeFileSync(clean, CLEAN, "utf-8");
+      expect(gateFace(clean, CLEAN)).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

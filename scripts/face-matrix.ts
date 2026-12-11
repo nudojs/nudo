@@ -35,11 +35,22 @@ const TSC_FLAGS = ["--ignoreConfig", "--strict", "--target", "es2022", "--lib", 
 type Case = {
   name: string;
   src: string;
+  /** 源文件后缀；缺省 `.ts`。`.js` 输入走 nudo 推断通道（dts 权威切换不碰它）。 */
+  ext?: "js";
   check?: string[];
   checkNot?: string[];
   /** `nudo check --json` 的 issues[].code 必须全部出现（degraded 上屏）。 */
   checkIssues?: string[];
+  /** `nudo check --json` 的 issues[].code 不得出现（一变量对照里「修好的那一半」的阴性判据）。 */
+  checkIssuesNot?: string[];
   dts?: string[];
+  /** `nudo export --format dts` 的额外面参数（钉 legacy 通道：`--dts-authority nudo`）。 */
+  dtsArgs?: string[];
+  /**
+   * export 必须**拒绝落盘**：exit ≠ 0 且输出含这些子串（有效性闸门——源文件自身有类型错误时
+   * tsc 发射的声明不编译）。给出时自编译 / 消费方编译两面跳过。
+   */
+  dtsRejected?: string[];
   oracle?: false;
 };
 
@@ -92,9 +103,11 @@ export = api;` },
   { name: "namespace-merge", dts: ["function a(): number;", "function b(): number;"],
     src: `export namespace N { export function a(): number; }
 export namespace N { export function b(): number; }` },
-  { name: "namespace-literal", dts: ["export const v: 1;", "export const s: \"x\";"], oracle: false,
+  // TS 输入的 dts 面在 `--dts-authority auto` 下是 tsc 的声明文本：此前这三条钉的是 nudo 推断
+  // 通道的渲染（`oracle: false`），权威切换后按 tsc 文本钉，并回到 oracle 的语料漂移检查。
+  { name: "namespace-literal", dts: ["const v = 1;", "const s = \"x\";"],
     src: `export namespace N { export const v = 1; export const s = "x"; }` },
-  { name: "bigint-literal", dts: ["b: 10n;"], oracle: false,
+  { name: "bigint-literal", dts: ["export declare const b = 10n;"],
     src: `export const b = 10n;` },
   { name: "non-exported-enum", dts: ["declare enum E {", "f(): E;"],
     src: `enum E { A }
@@ -173,7 +186,7 @@ export namespace N {
   #v = 0;
   get value() { return this.#v; }
 }` },
-  { name: "nested-object-method-annotation", dts: ["nested: { inner: { fn: (x: number) => string } };", "deep: { a: { b: { fn: (x: number) => string } } };"], oracle: false,
+  { name: "nested-object-method-annotation", dts: ["nested: { inner: { fn(x: number): string; }; };", "deep: { a: { b: { fn(x: number): string; }; }; };"],
     src: `export const nested = { inner: { fn(x: number): string { return String(x); } } };
 export const deep = { a: { b: { fn(x: number): string { return String(x); } } } };` },
   { name: "array-of-function-return", dts: ["fns(): Array<(x: number) => string>;"],
@@ -195,9 +208,311 @@ export function make(c: Ctor): string { return new c(1).m(); }` },
 export const o10 = { [k]: (x: number): string => String(x) };
 export const o10b = { ["dyn"]: (x: number): string => String(x) };
 export const o11 = { [1]: (x: number): string => String(x) };` },
+
+  // ─── 一变量对照（dts 权威 / 宿主同源 / 注解折叠 / 入口域 / 守卫收窄）────────────
+  // 每一对「修好的构造」与「仍然降级的对照」只差一个变量：前者用 checkIssuesNot 钉
+  // 「不再产那条诊断」，后者用 checkIssues 钉「降级路径仍然诚实」。TS 输入的 dts 面在
+  // `--dts-authority auto` 下就是 tsc 的声明文本；legacy 通道与 JS 输入各自单钉一条。
+
+  // 类级类型参数：成员 / 构造器的注解能引用 <T>；类外引用 T 仍是解析失败（且 tsc 发射的
+  // 声明不编译 ⇒ 有效性闸门拒绝落盘）。
+  { name: "class-type-param-entry",
+    check: ["Box(v: T) => Box", "Box.mT(f: (tp:T) => tp:T) => any", "Box.mU(f: (tp:U) => tp:U, u: U) => U", "Box.both(f: (tp:T) => tp:U) => U"],
+    checkIssuesNot: ["nudo:annotation-unresolved"],
+    dts: ["mT(f: (t: T) => T): T;", "mU<U>(f: (u: U) => U, u: U): U;", "both<U>(f: (t: T) => U): U;"],
+    src: `export class Box<T> {
+  constructor(public v: T) {}
+  mT(f: (t: T) => T): T { return f(this.v); }
+  mU<U>(f: (u: U) => U, u: U): U { return f(u); }
+  both<U>(f: (t: T) => U): U { return f(this.v); }
+}` },
+  { name: "class-type-param-out-of-scope",
+    check: ["other(f: any) => any"],
+    checkIssues: ["nudo:annotation-unresolved"],
+    dtsRejected: ["nudo:dts-invalid", "TS2304: Cannot find name 'T'"],
+    src: `export function other(f: (t: T) => T): T { return f; }` },
+
+  // 解构形参的默认值 / 字段默认值补成入口域。
+  { name: "destructured-param-default",
+    check: [
+      "defPat({ a, b }: { a?: number, b?: string }) => number",
+      "defPatTyped({ a, b }: { a?: number, b?: string }) => number",
+      "defId(o: { a?: number, b?: string }) => number",
+      "fieldDefaults({ a, b }: { a?: number, b?: string }) => number",
+    ],
+    checkIssuesNot: ["nudo:entry-may-throw"],
+    dts: [
+      "export declare function defPat({ a, b }?: Opts): number;",
+      "export declare function fieldDefaults({ a, b }?: { a?: number | undefined; b?: string | undefined; }): number;",
+    ],
+    src: `export interface Opts { a?: number; b?: string }
+export function defPat({ a, b } = {} as Opts): number { return (a ?? 0) + (b ?? "").length; }
+export function defPatTyped({ a, b }: Opts = {}): number { return (a ?? 0) + (b ?? "").length; }
+export function defId(o: Opts = {} as Opts): number { return (o.a ?? 0) + (o.b ?? "").length; }
+export function fieldDefaults({ a = 1, b = "x" } = {}): number { return a + b.length; }` },
+
+  // 对象字面量方法以宿主对象为接收者；对照：裸函数里的 this 没有接收者。
+  { name: "object-method-this-receiver",
+    check: ["start(delay: number) => string", "stop() => \"svc\""],
+    checkIssuesNot: ["nudo:opaque-result", "nudo:entry-may-throw"],
+    dts: ["export declare const obj: { name: string; port: number; start(delay: number): string; stop(): string; };"],
+    src: `export const obj = {
+  name: "svc",
+  port: 8080,
+  start(delay: number) { return \`\${this.name}:\${delay}\`; },
+  stop() { return this.name; },
+};` },
+  { name: "bare-this-function",
+    check: ["loose() => never throws TypeError", "m() => \"svc\""],
+    checkIssues: ["nudo:entry-may-throw"],
+    dts: ["export declare function loose(): any;"],
+    src: `export const obj = { name: "svc", m() { return this.name; } };
+export function loose() { return this.name; }` },
+
+  // 对象类型里的迭代协议成员：元素域取协议方法的类型实参；对照：只有 next() 不可迭代。
+  { name: "interface-symbol-member",
+    check: [
+      "sum(xs: { \"@@iterator\": () => { next: () => ?, \"@@iterator\": () => …cycle } }) => number",
+      "sumAsync(xs: { \"@@asyncIterator\": () => { next: () => ?, \"@@iterator\": () => …cycle } }) => promise<number>",
+      "sumInline(xs: { \"@@iterator\": () => { next: () => ?, \"@@iterator\": () => …cycle } }) => number",
+      "sumDerived(xs: { \"@@iterator\": () => { next: () => ?, \"@@iterator\": () => …cycle }, count: number }) => number",
+    ],
+    checkIssuesNot: ["nudo:annotation-unresolved", "nudo:entry-may-throw"],
+    dts: [
+      "export declare function sum(xs: NumIter): number;",
+      "export declare function sumAsync(xs: AsyncNums): Promise<number>;",
+      "export declare function sumInline(xs: { [Symbol.iterator](): Iterator<number>; }): number;",
+      "export declare function sumDerived(xs: Derived): number;",
+    ],
+    src: `interface NumIter { [Symbol.iterator](): Iterator<number> }
+interface AsyncNums { [Symbol.asyncIterator](): AsyncIterator<number> }
+interface Base { [Symbol.iterator](): Iterator<number> }
+interface Derived extends Base { count: number }
+export function sum(xs: NumIter): number { let s = 0; for (const x of xs) s += x; return s; }
+export async function sumAsync(xs: AsyncNums): Promise<number> { let s = 0; for await (const x of xs) s += x; return s; }
+export function sumInline(xs: { [Symbol.iterator](): Iterator<number> }): number { let s = 0; for (const x of xs) s += x; return s; }
+export function sumDerived(xs: Derived): number { let s = 0; for (const x of xs) s += x; return s; }` },
+  { name: "iterator-without-protocol",
+    check: ["sumNextOnly(xs: { next: () => { value: number, done: boolean } }) => number | string throws TypeError"],
+    checkIssues: ["nudo:entry-may-throw"],
+    dts: ["export declare function sumNextOnly(xs: NextOnly): number;"],
+    src: `interface NextOnly { next(): { value: number, done: boolean } }
+export function sumNextOnly(xs: NextOnly): number { let s = 0; for (const x of xs) s += x; return s; }` },
+
+  // 对象类型里的构造签名：new 按构造签名实例化；对照：只有构造签名的值不带 new 调用定抛。
+  { name: "interface-construct-signature",
+    check: ["make(c: (number) => { m: () => string }) => string", "use(b: (number) => string) => string"],
+    checkNot: ["never", "throws TypeError"],
+    dts: ["export declare function make(c: Maker): string;", "export declare function use(b: Both): string;"],
+    src: `export interface Maker { new (x: number): { m(): string } }
+export interface Both { (x: number): string; new (x: number): { m(): number }; readonly tag: string }
+export function make(c: Maker): string { return new c(1).m(); }
+export function use(b: Both): string { return b(1) + b.tag + String(new b(2).m()); }` },
+  { name: "construct-only-called-without-new",
+    check: [
+      "bare(c: (number) => { m: () => string }) => never throws TypeError",
+      "newCallOnly(c: (number) => string) => never throws TypeError",
+    ],
+    checkIssues: ["nudo:entry-may-throw"],
+    dts: ["export declare function bare(c: Maker): string;", "export declare function newCallOnly(c: CallOnly): string;"],
+    src: `export interface Maker { new (x: number): { m(): string } }
+export interface CallOnly { (x: number): string }
+export function bare(c: Maker): string { return c(1); }
+export function newCallOnly(c: CallOnly): string { return new c(1); }` },
+
+  // TS lib 全局名按生成表进注解面；对照：lib 里没有的名字仍解析失败。
+  { name: "host-global-brand-annotation",
+    check: ["len(u: Uint8Array) => number", "at(u: Uint8Array, i: number) => number", "bufLen(b: ArrayBuffer) => number", "viewLen(v: DataView) => number", "urlHref(u: URL) => string", "errMsg(e: TypeError) => string", "el(e: {  }) => 1"],
+    checkIssuesNot: ["nudo:annotation-unresolved", "nudo:entry-may-throw"],
+    dts: ["export declare function len(u: Uint8Array): number;", "export declare function errMsg(e: TypeError): string;", "export declare function el(e: HTMLElement): number;"],
+    src: `export function len(u: Uint8Array): number { return u.length; }
+export function at(u: Uint8Array, i: number): number { return u[i] ?? 0; }
+export function bufLen(b: ArrayBuffer): number { return b.byteLength; }
+export function viewLen(v: DataView): number { return v.byteLength; }
+export function urlHref(u: URL): string { return u.href; }
+export function errMsg(e: TypeError): string { return e.message; }
+export function el(e: HTMLElement): number { return 1; }` },
+  { name: "unknown-global-type-name",
+    check: ["mystery(x: any) => any throws TypeError"],
+    checkIssues: ["nudo:annotation-unresolved", "nudo:entry-may-throw"],
+    dtsRejected: ["nudo:dts-invalid", "TS2552: Cannot find name 'Uint9Array'"],
+    src: `export function mystery(x: Uint9Array): number { return x.length; }` },
+
+  // RegExp 形参是品牌：字符串方法的 pattern 闸门认得；对照：matchAll 对 flags 不可知仍可能抛。
+  { name: "regexp-param-brand",
+    check: ["matchParam(s: string, r: RegExp) => [] | (string | undefined)[]", "replaceParam(s: string, r: RegExp) => string", "replaceAllParam(s: string, r: RegExp) => string", "splitParam(s: string, r: RegExp) => string[]", "searchParam(s: string, r: RegExp) => number", "execParam(s: string, r: RegExp) => undefined | unknown"],
+    checkIssuesNot: ["nudo:entry-may-throw"],
+    dts: ["export declare function splitParam(s: string, r: RegExp): string[];", "export declare function execParam(s: string, r: RegExp): string | undefined;"],
+    src: `export function matchParam(s: string, r: RegExp): string[] { return s.match(r) ?? []; }
+export function replaceParam(s: string, r: RegExp): string { return s.replace(r, "x"); }
+export function replaceAllParam(s: string, r: RegExp): string { return s.replaceAll(r, "x"); }
+export function splitParam(s: string, r: RegExp): string[] { return s.split(r); }
+export function searchParam(s: string, r: RegExp): number { return s.search(r); }
+export function execParam(s: string, r: RegExp): string | undefined { return r.exec(s)?.[0]; }` },
+  { name: "regexp-match-all-flags",
+    check: ["matchAllParam(s: string, r: RegExp) => unknown[] throws TypeError"],
+    checkIssues: ["nudo:entry-may-throw"],
+    dts: ["export declare function matchAllParam(s: string, r: RegExp): string[];"],
+    src: `export function matchAllParam(s: string, r: RegExp): string[] { return [...s.matchAll(r)].map((m) => m[0]); }` },
+
+  // 断言不截断值类型证据：typeof 取初始化式的值类型。
+  { name: "as-const-typeof-annotation",
+    check: ["use(x: { a: 1 }) => 1"],
+    checkIssuesNot: ["nudo:annotation-unresolved"],
+    dts: ["export declare const c: { readonly a: 1; };", "export declare function use(x: typeof c): number;"],
+    src: `export const c = { a: 1 } as const;
+export function use(x: typeof c): number { return x.a; }` },
+  { name: "satisfies-typeof-annotation",
+    check: ["use(x: { a: 1 }) => 1"],
+    checkIssuesNot: ["nudo:annotation-unresolved"],
+    dts: ["export declare const c: { a: number; };", "export declare function use(x: typeof c): number;"],
+    src: `type Cfg = { a: number };
+export const c = { a: 1 } satisfies Cfg;
+export function use(x: typeof c): number { return x.a; }` },
+  { name: "template-literal-annotation",
+    check: ["takeTemplate(x: string) => number"],
+    checkIssuesNot: ["nudo:annotation-unresolved"],
+    dts: ["export declare function takeTemplate(x: \`u\${number}\`): number;"],
+    src: `export function takeTemplate(x: \`u\${number}\`): number { return x.length; }` },
+
+  // 迭代协议注解：for…of / spread / for await 的元素域取类型实参，长度不可知。
+  { name: "iterable-annotation",
+    check: ["sumIt(xs: {  }) => number", "spreadIt(xs: {  }) => string[]", "asyncSumIt(xs: {  }) => promise<number>"],
+    checkIssuesNot: ["nudo:annotation-unresolved", "nudo:entry-may-throw"],
+    dts: [
+      "export declare function sumIt(xs: Iterable<number>): number;",
+      "export declare function spreadIt(xs: Iterable<string>): string[];",
+      "export declare function asyncSumIt(xs: AsyncIterable<number>): Promise<number>;",
+    ],
+    src: `export function sumIt(xs: Iterable<number>): number {
+  let s = 0;
+  for (const x of xs) s += x;
+  return s;
+}
+export function spreadIt(xs: Iterable<string>): string[] {
+  return [...xs];
+}
+export async function asyncSumIt(xs: AsyncIterable<number>): Promise<number> {
+  let s = 0;
+  for await (const x of xs) s += x;
+  return s;
+}` },
+
+  // const 守卫别名按初始化式收窄；对照：let 别名 / 目标被重写 ⇒ 不展开（仍诚实报 L2）。
+  { name: "const-guard-alias",
+    check: ["aliased(x: string | number) => string", "aliasedNeg(x: string | number) => string", "aliasedNull(o: { a: number } | null) => number"],
+    checkIssuesNot: ["nudo:entry-may-throw"],
+    dts: ["export declare function aliased(x: string | number): string;", "export declare function aliasedNull(o: { a: number; } | null): number;"],
+    src: `export function inline(x: string | number): string {
+  if (typeof x === "string") return x.toUpperCase();
+  return String(x);
+}
+export function aliased(x: string | number): string {
+  const ok = typeof x === "string";
+  if (ok) return x.toUpperCase();
+  return String(x);
+}
+export function aliasedNeg(x: string | number): string {
+  const bad = typeof x !== "string";
+  if (bad) return String(x);
+  return x.toUpperCase();
+}
+export function aliasedNull(o: { a: number } | null): number {
+  const has = o !== null;
+  if (has) return o.a;
+  return 0;
+}` },
+  { name: "let-guard-alias",
+    check: ["aliasedLet(x: string | number) => string throws TypeError", "aliasedWritten(x: string | number) => unknown | \"5\" throws TypeError"],
+    checkIssues: ["nudo:entry-may-throw"],
+    dts: ["export declare function aliasedLet(x: string | number): string;"],
+    src: `export function aliasedLet(x: string | number): string {
+  let ok = typeof x === "string";
+  if (ok) return x.toUpperCase();
+  return String(x);
+}
+export function aliasedWritten(x: string | number): string {
+  const ok = typeof x === "string";
+  x = 5;
+  if (ok) return x.toUpperCase();
+  return String(x);
+}` },
+
+  // `as any` 是加宽不是替换已知域；对照：真可能抛的 any 成员读仍报。
+  { name: "as-any-on-known-domain",
+    check: ["keep(o: { a: number }) => number", "cast1(o: { a: number }) => number", "cast2(o: { a: number }) => number"],
+    checkIssuesNot: ["nudo:entry-may-throw"],
+    dts: ["export declare function cast2(o: { a: number; }): any;"],
+    src: `export function keep(o: { a: number }): number { return o.a; }
+export function cast1(o: { a: number }): number { return (o as any).a; }
+export function cast2(o: { a: number }): any { const x = o as any; return x.a; }` },
+  { name: "as-any-may-throw",
+    check: ["undefCast() => never throws TypeError", "declaredAny(o: any) => any throws TypeError"],
+    checkIssues: ["nudo:entry-may-throw"],
+    dts: ["export declare function declaredAny(o: any): number;"],
+    src: `export function undefCast(): number { return (undefined as any).x; }
+export function declaredAny(o: any): number { return o.x; }` },
+
+  { name: "expression-arm-guard",
+    check: ["inTernary(x: { a: number } | { b: string }) => number", "inStringTernary(x: { a: number } | { b: string }) => string", "memberTernary(x: { m: string | number }) => string"],
+    checkIssuesNot: ["nudo:entry-may-throw"],
+    dts: ["export declare function inTernary(x: { a: number; } | { b: string; }): number;"],
+    src: `export function inTernary(x: { a: number } | { b: string }): number { return "a" in x ? x.a : 0; }
+export function inStringTernary(x: { a: number } | { b: string }): string { return "a" in x ? String(x.a) : x.b; }
+export function memberTernary(x: { m: string | number }): string { return typeof x.m === "string" ? x.m.toUpperCase() : "n"; }
+export function inAnd(x: { a: number } | { b: string }): number { return "a" in x && x.a > 0 ? x.a : 0; }` },
+  { name: "typeof-object-fact-arm",
+    check: ["inAfterObjectAndNull(o: any) => boolean", "keysAfterObjectAndNull(o: any) => number | 0", "nameAfterFunctionGuard(o: any) => string"],
+    checkIssuesNot: ["nudo:entry-may-throw"],
+    dts: ["export declare function nameAfterFunctionGuard(o: any): string;"],
+    src: `export function inAfterObjectAndNull(o: any): boolean {
+  if (typeof o === "object" && o !== null) return "x" in o;
+  return false;
+}
+export function memberAfterObjectAndNull(o: any): number {
+  if (o !== null && typeof o === "object") return o.length;
+  return 0;
+}
+export function keysAfterObjectAndNull(o: any): number {
+  if (typeof o === "object" && o !== null) return Object.keys(o).length;
+  return 0;
+}
+export function nameAfterFunctionGuard(o: any): string {
+  if (typeof o === "function") return o.name;
+  return "";
+}` },
+  { name: "discriminant-literal-slot",
+    check: ["disc(x: { kind: \"a\", a: number } | { kind: \"b\", b: string }) => number", "sw(x: { kind: \"a\", a: number } | { kind: \"b\", b: string }) => number"],
+    checkIssuesNot: ["nudo:entry-may-throw"],
+    dts: ["export declare function sw(x: U): number;"],
+    src: `type U = { kind: "a"; a: number } | { kind: "b"; b: string };
+export function disc(x: U): number {
+  if (x.kind === "a") return x.a;
+  return 0;
+}
+export function mayThrow(x: U): string {
+  if (x.kind === "a") return String(x.a);
+  return x.b;
+}
+export function sw(x: U): number {
+  switch (x.kind) { case "a": return x.a; default: return 0; }
+}` },
+
+  // legacy 通道：显式 nudo 权威的 dts 产物带台账行，仍是 nudo 推断文本（只保留、不扩展）。
+  { name: "dts-authority-nudo", dtsArgs: ["--dts-authority", "nudo"], oracle: false,
+    dts: ["// nudo:dts-authority nudo — requested by --dts-authority nudo", "Case: entry@L3", "export declare function pick(e: Ext): string;"],
+    src: `interface Base { id: number }
+interface Ext extends Base { role: string }
+export function pick(e: Ext): string { return e.role; }` },
+  // JS 输入不经过 dts 权威：仍是 nudo 推断文本。
+  { name: "js-input-nudo-inferred", ext: "js", oracle: false,
+    check: ["add(a: any, b: any) => number | string throws TypeError", "greet(name: any) => string throws TypeError"],
+    dts: ["export declare function add(a: unknown, b: unknown): number | string;", "export declare function greet(name: unknown): string;"],
+    src: `export function add(a, b) { return a + b; }
+export function greet(name) { return \`hi \${name}\`; }` },
 ];
 
-type FailCode = "check-mismatch" | "dts-mismatch" | "dts-self-compile" | "consumer-compile" | "cli-error";
+type FailCode = "check-mismatch" | "dts-mismatch" | "dts-gate" | "dts-self-compile" | "consumer-compile" | "cli-error";
 type FaceName = "check" | "dts" | "dts-self-compile" | "consumer-compile";
 type FaceResult = { status: "pass" | "fail" | "skip"; detail?: string };
 type CaseResult = {
@@ -239,7 +554,7 @@ type CheckJson = {
 };
 
 const checkCache = new Map<string, { text?: string; issues?: string[]; error?: string }>();
-const dtsCache = new Map<string, { dts?: string; error?: string }>();
+const dtsCache = new Map<string, { dts?: string; rejected?: string; exit?: number | null; error?: string }>();
 const tscCache = new Map<string, { ok: boolean; output: string }>();
 
 /** 签名文本 = 名字 + 形参类型 + 返回面（display/abs），供 expectCheck 子串匹配。 */
@@ -272,24 +587,24 @@ function checkFace(source: string, fixture: string): { text?: string; issues?: s
   return out;
 }
 
-function dtsFace(source: string, fixture: string, outDir: string): { dts?: string; error?: string } {
-  const hit = dtsCache.get(source);
+function dtsFace(c: Case, fixture: string, outDir: string): { dts?: string; rejected?: string; exit?: number | null; error?: string } {
+  const hit = dtsCache.get(c.name);
   if (hit) return hit;
   rmSync(outDir, { recursive: true, force: true });
   mkdirSync(outDir, { recursive: true });
-  const res = runCli(["export", fixture, "--format", "dts", "--out", outDir]);
-  let out: { dts?: string; error?: string };
+  const res = runCli(["export", fixture, "--format", "dts", "--out", outDir, ...(c.dtsArgs ?? [])]);
+  let out: { dts?: string; rejected?: string; exit?: number | null; error?: string };
   if (res.error) {
-    out = { error: res.error };
+    out = { error: res.error, exit: res.status };
   } else if (res.status !== 0) {
-    out = { error: `export exit ${res.status}: ${tail(res.stderr || res.stdout)}` };
+    out = { rejected: sanitize(`${res.stderr}${res.stdout}`.trim()), exit: res.status };
   } else {
     const files = readdirSync(outDir).filter((f) => f.endsWith(".d.ts")).sort();
     out = files.length === 0
-      ? { error: "export wrote no .d.ts" }
-      : { dts: files.map((f) => readFileSync(join(outDir, f), "utf8")).join("\n") };
+      ? { error: "export wrote no .d.ts", exit: res.status }
+      : { dts: files.map((f) => readFileSync(join(outDir, f), "utf8")).join("\n"), exit: res.status };
   }
-  dtsCache.set(source, out);
+  dtsCache.set(c.name, out);
   return out;
 }
 
@@ -342,7 +657,7 @@ function runCase(c: Case, fixture: string): CaseResult {
   const reasons = new Set<FailCode>();
   const observations: CaseResult["observations"] = {};
 
-  if (c.check || c.checkIssues?.length) {
+  if (c.check || c.checkIssues?.length || c.checkIssuesNot?.length) {
     const res = checkFace(c.src, fixture);
     if (res.error) {
       faces.check = { status: "fail", detail: res.error };
@@ -354,17 +669,33 @@ function runCase(c: Case, fixture: string): CaseResult {
       const absentIssues = (c.checkIssues ?? []).filter(
         (code) => !(res.issues ?? []).includes(code),
       );
+      const presentIssues = (c.checkIssuesNot ?? []).filter((code) => (res.issues ?? []).includes(code));
       const bad = [
         ...gone.map((s) => `missing: ${s}`),
         ...forbidden.map((s) => `forbidden: ${s}`),
         ...absentIssues.map((s) => `missing issue: ${s}`),
+        ...presentIssues.map((s) => `forbidden issue: ${s}`),
       ];
       faces.check = bad.length > 0 ? { status: "fail", detail: bad.join(" | ") } : { status: "pass" };
       if (bad.length > 0) reasons.add("check-mismatch");
     }
   }
 
-  const exported = dtsFace(c.src, fixture, join(TMP, "out", c.name));
+  const exported = dtsFace(c, fixture, join(TMP, "out", c.name));
+  if (c.dtsRejected) {
+    // 有效性闸门：拒绝落盘才是对的结论（exit ≠ 0 + 指定归因行）；产物两面无从谈起。
+    const text = exported.error ?? exported.rejected ?? "";
+    const gone = missing(text, c.dtsRejected);
+    const refused = exported.error === undefined && exported.exit !== 0 && exported.exit !== null;
+    const bad = [
+      ...(refused ? [] : [`export did not refuse (exit ${exported.exit ?? "n/a"}): ${tail(text) || exported.error || ""}`]),
+      ...gone.map((s) => `missing: ${s}`),
+    ];
+    faces.dts = bad.length > 0 ? { status: "fail", detail: bad.join(" | ") } : { status: "pass" };
+    if (bad.length > 0) reasons.add(exported.error ? "cli-error" : "dts-gate");
+    observations.dts = text;
+    return { name: c.name, faces, reasons: [...reasons].sort(), observations };
+  }
   if (exported.error) {
     faces.dts = { status: "fail", detail: exported.error };
     reasons.add("cli-error");
@@ -375,7 +706,8 @@ function runCase(c: Case, fixture: string): CaseResult {
       const gone = missing(dts, c.dts);
       faces.dts = gone.length > 0 ? { status: "fail", detail: `missing: ${gone.join(" | ")}` } : { status: "pass" };
       if (gone.length > 0) reasons.add("dts-mismatch");
-      observations.oracle = oracleFace(c.name, fixture);
+      // oracle 是 tsc 对**源文件**的声明发射：legacy 通道（dtsArgs）与 JS 输入没有可比对象。
+      if (!c.dtsArgs && !c.ext) observations.oracle = oracleFace(c.name, fixture);
     }
     const self = selfCompile(c.name, dts);
     observations["dts-self-compile"] = self.output;
@@ -420,6 +752,7 @@ function writeBaseline(results: readonly CaseResult[]): void {
 const FACE_OF: Record<FailCode, FaceName> = {
   "check-mismatch": "check",
   "dts-mismatch": "dts",
+  "dts-gate": "dts",
   "dts-self-compile": "dts-self-compile",
   "consumer-compile": "consumer-compile",
   "cli-error": "check",
@@ -443,16 +776,17 @@ function main(): number {
   TMP = mkdtempSync(join(tmpdir(), "nudo-face-matrix-"));
   const srcDir = join(TMP, "src");
   mkdirSync(srcDir, { recursive: true });
-  for (const c of CASES) writeFileSync(join(srcDir, `${c.name}.ts`), c.src);
+  const fixtureOf = (c: Case): string => join(srcDir, `${c.name}.${c.ext ?? "ts"}`);
+  for (const c of CASES) writeFileSync(fixtureOf(c), c.src);
 
   const results: CaseResult[] = [];
-  for (const c of CASES) results.push(runCase(c, join(srcDir, `${c.name}.ts`)));
+  for (const c of CASES) results.push(runCase(c, fixtureOf(c)));
 
   // expectDts 必须能在 tsc oracle 里找到，否则是语料漂移（只告警，不判失败）。
   const warnings: string[] = [];
   for (let i = 0; i < CASES.length; i += 1) {
     const oracle = results[i].observations.oracle;
-    if (!CASES[i].dts || !oracle || CASES[i].oracle === false) continue;
+    if (!CASES[i].dts || CASES[i].oracle === false || !oracle) continue;
     const gone = missing(oracle, CASES[i].dts!);
     if (gone.length > 0) warnings.push(`${CASES[i].name}: expectDts absent from tsc oracle: ${gone.join(" | ")}`);
   }

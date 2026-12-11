@@ -6,7 +6,7 @@
  *   - analyzer-orchestrate-uncached-modules.ts  模块图组装（dep 指纹 / 整文件求值 / eval 静态诊断）
  *   - analyzer-orchestrate-uncached-cases.ts    case 合成 + entry 分析（@nudo:case / call@ / entry@）
  */
-import { entryThisReceiverTypeTextOf } from "@nudojs/core/internal";
+import { entryThisReceiverTypeTextOf, parseModeFor } from "@nudojs/core/internal";
 import { realpathSync } from "node:fs";
 import { resolve, dirname } from "node:path";
 import type { Node } from "@babel/types";
@@ -28,10 +28,15 @@ import {
   runWithEvalMissingSlot,
   fnFingerprints,
   setAbsTruncationCollector,
+  TYPE_EXPANSION_BUDGET_LABEL,
+  TYPE_RECURSION_LABEL_PREFIX,
+  UNION_TRUNCATION_LABEL,
   defaultExportLocalName,
   suggestedCallsCeiling,
   suggestedDepthCeiling,
   suggestedForkCeiling,
+  unionTruncationTexts,
+  unnamedEntryTexts,
   hashSource,
   stableAnalyzeKeySource,
 } from "@nudojs/core/internal";
@@ -61,6 +66,7 @@ import {
   collectEnvGlobals,
   pathEnvContentFingerprint,
   mockSeedFingerprint,
+  runWithEvalGraphScope,
   setEnvHarvestConflictCollector,
   type EnvHarvestConflict,
 } from "./eval-run.ts";
@@ -87,8 +93,10 @@ import {
   extractParamNames,
   extractReturnAnnotation,
   resolveFunctionNode,
+  fnBodyReturnsNoValue,
   fnNameLoc,
   collectTopLevelFunctions,
+  collectUnnamedExportMembers,
   findSingleModuleExportsFunction,
   collectBindings,
   buildNodeTypeMap,
@@ -123,8 +131,13 @@ import {
   synthesizeCallSiteCases,
   evaluateEntryCase,
   evaluateThrowsOnly,
+  flushFnReturnTrials,
+  hasPendingFnReturnTrials,
+  registerFnReturnTrials,
+  deferUntilFnReturnTrials,
   type UncachedCaseEnv,
 } from "./analyzer-orchestrate-uncached-cases.ts";
+import { enforceSharedWriteBoundary } from "./shared-write-boundary.ts";
 
 /**
  * case 实参是否**全是字面量** ⇒ 该 case 是**点观测**（返回值也只是那个点，
@@ -192,18 +205,25 @@ export function analyzeFileUncached(
   caseMode: DirectiveCaseMode = "all",
   alsoSynthesizeCases?: AlsoSynthesizeCases,
 ): AnalysisResult {
+  // 共享写边界（推荐 3）：上一轮把缓存 env 的身份 brand 就地写了 ⇒ 先丢弃会话缓存，
+  // 再读（模块图 / eval / harvest 都会命中它们）。代数没变 ⇒ 零成本。
+  enforceSharedWriteBoundary();
   // C0.5：per-analysis 作用域（ALS），禁止分析间 flag 粘滞 / 并发串档
   const projectConfig = findProjectConfig(dirname(filePath));
   const missingSlotOn = analysisConfig(projectConfig?.config).evalMissingSlot === "warning";
+  // 模块图作用域与 missing-slot 同生命周期（一次分析的同步执行）：逐入口的
+  // tryRunEval 复用同一张依赖图（runWithEvalGraphScope 不变量）。
   return runWithEvalMissingSlot(missingSlotOn, () =>
-    analyzeFileUncachedInner(
-      filePath,
-      source,
-      activeCases,
-      externalCallRecords,
-      loadModule,
-      caseMode,
-      alsoSynthesizeCases,
+    runWithEvalGraphScope(() =>
+      analyzeFileUncachedInner(
+        filePath,
+        source,
+        activeCases,
+        externalCallRecords,
+        loadModule,
+        caseMode,
+        alsoSynthesizeCases,
+      ),
     ),
   );
 }
@@ -591,6 +611,11 @@ export function analyzeFileUncachedInner(
   // 函数级 throws 证据只补给导出函数（非导出函数没有入口面）。
   const exportedFnNames = localNamedExports(source, filePath);
 
+  // JS 输入才走 tsc 的 `void` 推断（见 FunctionAnalysis.returnsNoValue）：TS 输入
+  // 的 nudo 推断是 legacy 通道，产物逐字节不变。
+  const jsInput = parseModeFor(filePath) === "js";
+  const returnsNoValueOf = (node: Node): boolean => jsInput && fnBodyReturnsNoValue(node);
+
   // 合成阶段（entry@/call@）会就地改 analysis ⇒ 逐函数快照必须等它跑完再写，
   // 否则命中回放的是一份**没有合成见证**的半成品（BUG-184：LSP 里先跑一次
   // codeLens 就把后续 nudo/contract 的见证降级成 unknown）。
@@ -641,6 +666,7 @@ export function analyzeFileUncachedInner(
       ...(formals.length > 0 ? { formals } : {}),
       ...(declaredReturnType ? { declaredReturnType } : {}),
       ...(declaredReturnAbs ? { declaredReturnAbs } : {}),
+      ...(returnsNoValueOf(fn.node) ? { returnsNoValue: true } : {}),
       ...(thisReceiverType ? { thisReceiverType } : {}),
       cases: [],
     };
@@ -840,10 +866,16 @@ export function analyzeFileUncachedInner(
     // skip：combinedAbs 已是声明面，case 结果不回写——case 是运行时见证，
     // 不参与面合成（skip 的语义 = 声明面即产品面，#176）
     if (!skipped && analysis.cases.length > 0) {
-      analysis.combinedAbs = collapseAbsLits(
-        analysis.cases.map((c) => c.abs),
-        COLLAPSE_LITERAL_THRESHOLD,
-      );
+      const collapseCases = (): Abs =>
+        collapseAbsLits(analysis.cases.map((c) => c.abs), COLLAPSE_LITERAL_THRESHOLD);
+      analysis.combinedAbs = collapseCases();
+      // 见证里有待补全的函数值（返回位置的闭包 / 具名函数引用）⇒ dts 读的
+      // 聚合在补全之后重算
+      if (hasPendingFnReturnTrials(caseEnv, analysis.cases.map((c) => c.abs))) {
+        deferUntilFnReturnTrials(caseEnv, analysis, undefined, () => {
+          analysis.combinedAbs = collapseCases();
+        });
+      }
     }
 
     // hof 泛型快照是推断面产物（dts 泛型投影源）——skip 函数不采集
@@ -892,6 +924,7 @@ export function analyzeFileUncachedInner(
       ...(synthFormals.length > 0 ? { formals: synthFormals } : {}),
       ...(synthReturnAnnotation ? { declaredReturnType: synthReturnAnnotation } : {}),
       ...(synthReturnAbs ? { declaredReturnAbs: synthReturnAbs } : {}),
+      ...(returnsNoValueOf(node) ? { returnsNoValue: true } : {}),
       ...(synthThisReceiverType ? { thisReceiverType: synthThisReceiverType } : {}),
       cases: [],
     };
@@ -1081,6 +1114,18 @@ export function analyzeFileUncachedInner(
     }
   }
 
+  // 值通道函数值（返回位置的闭包 / 具名函数引用）的返回位补全：本文件的全部
+  // 求值已结束，此刻合成调用改动的模块状态没有求值能再观察到。必须在逐函数
+  // 快照落盘**之前**——刷新改的就是快照里的对象，刷新新落的诊断也要进各自
+  // 函数的快照（否则命中回放的那一轮少这几条）。
+  // 模块值通道（`export const add5 = makeAdder(5)` / 对象字面量成员）没有漏斗
+  // 登记 ⇒ 绑定表的 Abs 在这里补登记。
+  for (const b of bindings.values()) registerFnReturnTrials(b.abs, caseEnv);
+  for (const d of flushFnReturnTrials(caseEnv)) {
+    const pendingWrite = d.owner === undefined ? undefined : pendingFnWritesByAnalysis.get(d.owner);
+    if (pendingWrite) pendingWrite.diagnostics.push(...d.diags);
+  }
+
   // 逐函数快照统一落盘（合成之后）。cloneFunctionAnalysis 在**此刻**取，
   // analysis.cases / combinedAbs 已含 entry@/call@ 合成产物。
   //
@@ -1167,6 +1212,20 @@ export function analyzeFileUncachedInner(
     diagnostics.push(issue);
   }
 
+  // nudo:unnamed-entry：导出可达对象 / 类上键不能静态定名的可调用成员——
+  // 没有入口名 ⇒ 不在入口表里（没有签名、没有函数级分析）。与 core check 面
+  // 同码同级，文案单源 unnamedEntryTexts；一条成员一条，range = 键节点。
+  for (const m of collectUnnamedExportMembers(ast)) {
+    const texts = unnamedEntryTexts(m.owner);
+    diagnostics.push({
+      range: locFromNode(m.keyNode as Node),
+      severity: "info",
+      message: texts.message,
+      code: DIAG.unnamedEntry,
+      suggestions: [texts.suggestion],
+    });
+  }
+
   // ABS-04：默认互斥（@nudo:case × call@/entry@）的可发现性提示——
   // 有指令 case 的函数若同时存在调用点记录，默认只报指令面；把函数名
   // 交出去让 CLI 提示 `--both-paths`（不改变默认输出，只加一行指引）。
@@ -1219,7 +1278,8 @@ export function analyzeFileUncachedInner(
  * 锚点：截断 label 就是被求值函数名 ⇒ 能对上本文件函数时锚在声明处；整轮
  * 标签（fork 预算）锚文件首行（1 基——0 不是合法行号，会顺着 --json /
  * GitLab / GHA 流出去）。其余 `#` 前缀标签（宿主副作用 / promise 微队列 /
- * Math 折叠 / 循环迭代）各有专用码与专用通道，不在此冒充「递归截断」。
+ * Math 折叠 / 循环迭代 / 类型注解展开）各有专用码与专用通道，不在此冒充
+ * 「递归截断」。
  */
 function truncationDiagnostics(
   truncations: ReadonlyMap<string, ReadonlySet<string>>,
@@ -1251,6 +1311,20 @@ function truncationDiagnostics(
       });
       continue;
     }
+    // 联合宽度截断：不是某个函数的递归，也不是 fork / 调用预算（文案单源
+    // unionTruncationTexts，与 core check 面同一段文字）
+    if (label === UNION_TRUNCATION_LABEL) {
+      const stats = getAbsCallBudgetStats();
+      const texts = unionTruncationTexts(stats.unions, stats.maxUnions);
+      issues.push({
+        range,
+        severity: "info",
+        message: texts.message,
+        code: DIAG.unionTruncated,
+        suggestions: [texts.suggestion],
+      });
+      continue;
+    }
     // #158 后续：循环迭代预算**不是**递归、也不是调用预算 —— `@nudo:budget
     // calls=/depth=` 抬不动（两段 maxIters/MAX_CONCRETE_LOOP_ITERS），必须专用
     // 文案，否则用户按 suggestion 抬预算而截断照旧（与 core check 面同码同级
@@ -1264,6 +1338,35 @@ function truncationDiagnostics(
         code: DIAG.loopTruncated,
         suggestions: [
           "optional: restructure so the exit condition becomes abstract (data-dependent) within a few iterations, or pin the result with @nudo:case / @nudo:contract — non-blocking",
+        ],
+      });
+      continue;
+    }
+    // 类型注解的具名类型展开到界：不是调用截断——`@nudo:budget` 抬不动，
+    // 必须专用码与专用文案（与 core check 面同码同级同措辞，见
+    // algebra/check/check.ts 的同名分支）。
+    if (label === TYPE_EXPANSION_BUDGET_LABEL) {
+      issues.push({
+        range,
+        severity: "info",
+        message:
+          "A type annotation exceeded the type-expansion budget (depth or size); affected positions in the declared domain were widened to any (bounded, not exact)",
+        code: DIAG.typeExpansionTruncated,
+        suggestions: [
+          "optional: simplify the annotation (fewer nested generics / smaller recursive types) or pin the domain with @nudo:contract — non-blocking",
+        ],
+      });
+      continue;
+    }
+    if (label.startsWith(TYPE_RECURSION_LABEL_PREFIX)) {
+      const declName = label.slice(TYPE_RECURSION_LABEL_PREFIX.length);
+      issues.push({
+        range,
+        severity: "info",
+        message: `Recursive type '${declName}' was unfolded up to its depth bound; the frontier was widened to any (bounded, not exact)`,
+        code: DIAG.typeExpansionTruncated,
+        suggestions: [
+          "optional: pin the domain with @nudo:contract, or accept the bounded unfolding — raising @nudo:budget will not change this",
         ],
       });
       continue;

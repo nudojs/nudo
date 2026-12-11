@@ -9,7 +9,7 @@
  * （arr(string) + partial），不钉标记位本身。
  */
 import { describe, it, expect, beforeEach } from "vitest";
-import { str, litValue, type Abs } from "../abs.ts";
+import { str, strLit, num, litValue, type Abs } from "../abs.ts";
 import { call, resetEngineCaches } from "./eval-helpers.ts";
 import { keySetIncompleteAbs } from "../objects.ts";
 
@@ -141,5 +141,170 @@ describe("对象字面量抽象计算键与 Object.assign 的键集不完备面"
       "f",
     ).result;
     expect(tupleKeys(after)).toEqual(["z", "a"]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 索引签名槽（shape.index.value）：`index` 存在 ⇒ 键集无界 ⇒ values /
+// entries 永不折 exact / 字面量元组，元素值域 = 已知槽值域 ∪ 签名值域。
+// 判据不能只看键集不完备标记：声明域播种（`let x: Record<string, number>`）
+// 带 index 但不带标记，只看标记此前折 exact 空元组（自信的确切错值）。
+// ---------------------------------------------------------------------------
+
+/** arr 结果的元素域（非 arr ⇒ undefined） */
+function arrElement(a: Abs): Abs | undefined {
+  return a.shape.k === "arr" ? (a.shape as { element: Abs }).element : undefined;
+}
+
+/** tuple 结果的元素（非 tuple ⇒ undefined） */
+function tupleParts(a: Abs): Abs[] | undefined {
+  return a.shape.k === "tuple" ? (a.shape as { elements: Abs[] }).elements : undefined;
+}
+
+/** prim 的 type（非 prim ⇒ undefined） */
+function primTypeOf(a: Abs | undefined): string | undefined {
+  return a?.shape.k === "prim" ? (a.shape as { type?: string }).type : undefined;
+}
+
+/** 值域里的字符串字面量（按字典序；非字面量成员忽略） */
+function stringLitsOf(a: Abs | undefined): string[] {
+  if (!a) return [];
+  const members = a.shape.k === "sum" ? (a.shape as { members: Abs[] }).members : [a];
+  const out: string[] = [];
+  for (const m of members) {
+    const v = litValue(m);
+    if (v.ok && typeof v.value === "string") out.push(v.value);
+  }
+  return out.sort();
+}
+
+describe("索引签名槽（shape.index.value）与键家族值域投影", () => {
+  it("抽象计算键的对象字面量：Object.entries 元素值域取签名值域（不是 unknown）；Object.values 同域；两者仍 partial", () => {
+    const ent = call(
+      `export function f(k, v) { return Object.entries({ [k]: v }); }`,
+      "f",
+      [str(), str()],
+    ).result;
+    expect(ent.shape.k).toBe("arr");
+    expect(ent.conf).toBe("partial");
+    const el = tupleParts(arrElement(ent)!);
+    expect(el).toHaveLength(2);
+    expect(primTypeOf(el![0])).toBe("string");
+    expect(primTypeOf(el![1])).toBe("string");
+    expect(el![1]!.shape.k).not.toBe("unknown");
+
+    const vals = call(
+      `export function f(k, v) { return Object.values({ [k]: v }); }`,
+      "f",
+      [str(), str()],
+    ).result;
+    expect(vals.shape.k).toBe("arr");
+    expect(vals.conf).toBe("partial");
+    expect(primTypeOf(arrElement(vals))).toBe("string");
+  });
+
+  it("固定槽 + 抽象键：条目值域 = 固定槽值域 ∪ 签名值域（改前只剩固定槽）", () => {
+    const ent = call(
+      `export function f(k, v) { return Object.entries({ fixed: "x", [k]: v }); }`,
+      "f",
+      [str(), strLit("b")],
+    ).result;
+    expect(ent.shape.k).toBe("arr");
+    expect(ent.conf).toBe("partial");
+    const el = tupleParts(arrElement(ent)!);
+    expect(el).toHaveLength(2);
+    expect(stringLitsOf(el![1])).toEqual(["b", "x"]);
+  });
+
+  it("`o[k]=v` 的抽象键写记录签名值域：Object.values 元素域 = v 的值域（改前 unknown）；entries 同域", () => {
+    const vals = call(
+      `export function f(k, v) { const o = {}; o[k] = v; return Object.values(o); }`,
+      "f",
+      [str(), num()],
+    ).result;
+    expect(vals.shape.k).toBe("arr");
+    expect(vals.conf).toBe("partial");
+    expect(primTypeOf(arrElement(vals))).toBe("number");
+
+    const ent = call(
+      `export function f(k, v) { const o = {}; o[k] = v; return Object.entries(o); }`,
+      "f",
+      [str(), num()],
+    ).result;
+    expect(ent.shape.k).toBe("arr");
+    expect(ent.conf).toBe("partial");
+    expect(primTypeOf(tupleParts(arrElement(ent)!)?.[1])).toBe("number");
+  });
+
+  it("声明域播种的索引签名（`let x: Record<string, number>`）不再折 exact 空元组：values ⇒ number[] partial、entries ⇒ [string, number][] partial", () => {
+    const vals = call(
+      `export function f() { let x: Record<string, number> = {}; return Object.values(x); }`,
+      "f",
+    ).result;
+    expect(vals.shape.k).toBe("arr");
+    expect(vals.conf).toBe("partial");
+    expect(primTypeOf(arrElement(vals))).toBe("number");
+
+    const ent = call(
+      `export function f() { let x: Record<string, number> = {}; return Object.entries(x); }`,
+      "f",
+    ).result;
+    expect(ent.shape.k).toBe("arr");
+    expect(ent.conf).toBe("partial");
+    expect(primTypeOf(tupleParts(arrElement(ent)!)?.[1])).toBe("number");
+  });
+
+  it("索引签名存在时固定槽 getter 仍按 [[Get]] 求值恰一次，取值并入元素域", () => {
+    const calls = call(
+      `export function f(k) { let n = 0; const o = { get a(){ n++; return n; }, [k]: "s" }; Object.values(o); return n; }`,
+      "f",
+      [str()],
+    ).result;
+    expect(litValue(calls)).toEqual({ ok: true, value: 1 });
+
+    const vals = call(
+      `export function f(k) { const o = { get a(){ return "g"; }, [k]: "s" }; return Object.values(o); }`,
+      "f",
+      [str()],
+    ).result;
+    expect(stringLitsOf(arrElement(vals))).toEqual(["g", "s"]);
+  });
+
+  it("写累积的索引域：任意键读并 undefined；声明索引签名保持存在语义（不并）", () => {
+    const weak = call(
+      `export function f(k) { const o = {}; o[k] = 1; return o[k]; }`,
+      "f",
+      [str()],
+    ).result;
+    expect(weak.shape.k).toBe("sum");
+    const members = (weak.shape as { members: Abs[] }).members;
+    expect(
+      members.some((m) => {
+        const v = litValue(m);
+        return v.ok && v.value === undefined;
+      }),
+    ).toBe(true);
+
+    const declared = call(
+      `export function f(k) { let x: Record<string, number> = {}; return x[k]; }`,
+      "f",
+      [str()],
+    ).result;
+    expect(primTypeOf(declared)).toBe("number");
+  });
+
+  it("对照：无索引签名的封闭对象输出不变（exact 元组）", () => {
+    const ent = call(`export function f() { return Object.entries({ a: 1 }); }`, "f").result;
+    expect(ent.shape.k).toBe("tuple");
+    expect(ent.conf).toBe("exact");
+    const inner = tupleParts(ent)![0]!;
+    const parts = tupleParts(inner)!;
+    expect(litValue(parts[0]!)).toEqual({ ok: true, value: "a" });
+    expect(litValue(parts[1]!)).toEqual({ ok: true, value: 1 });
+
+    const vals = call(`export function f() { return Object.values({ a: 1 }); }`, "f").result;
+    expect(vals.shape.k).toBe("tuple");
+    expect(vals.conf).toBe("exact");
+    expect(litValue(tupleParts(vals)![0]!)).toEqual({ ok: true, value: 1 });
   });
 });

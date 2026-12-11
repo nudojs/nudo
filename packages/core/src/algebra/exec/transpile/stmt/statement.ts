@@ -83,6 +83,7 @@ import {
   typeGuardOf,
   typeGuardsOf,
   discriminantGuardsOf,
+  discriminantComplementOf,
   narrowDiscriminantArmThunks,
   relGuardOf,
   relGuardOfNegation,
@@ -101,16 +102,25 @@ import {
   getFnFacets,
   indent,
   collectForkBindingNames,
+  collectForkBindingNamesForEmit,
+  collectForkBindingNamesForEmitDetailed,
+  boundaryForkAccessorNames,
+  unionNameSets,
+  mergeScopeFns,
+  collectScopeShadowNames,
   collectPatternNames,
   withClassNameHint,
   userIdentInfoOf,
   bumpDestrTmpSeq,
   stmtEmitStateOf,
   internalTmpName,
+  paramDisplayNames,
+  paramOptionalFlags,
   expandAliasNames,
   thisCarrierOf,
 } from "../helpers.ts";
 import { UNDEF_LIT } from "../intrinsics.ts";
+import { quotedObjectKey } from "../../../format/codegen-escape.ts";
 import { NudoUnsupportedError } from "../../unsupported.ts";
 import {
   emitStmtWritebackRebinds,
@@ -120,6 +130,9 @@ import {
   forkJoinBindings,
   forkTmpNames,
   forkArmThunkExpr,
+  forkSlotSpecs,
+  emitForkAccessors,
+  type ForkSlotSpec,
   genOuterFreeWriteNames,
   genFreeWriteWrap,
   genSuspendTail,
@@ -131,6 +144,8 @@ import {
   sameFileAnnotationEnv,
 } from "../../../contract/ts-type-shape.ts";
 import { paramNamesOf, transpileFnBodyStmts } from "./fn-body.ts";
+// BUG-496：函数声明的签名戳与表达式面（$fnVal）共用同一份注解源码序列化
+import { fnTypeOptsSrc } from "../expr/function.ts";
 // Bug 174：形参默认值里的 `this` 判定（声明面与表达式面共用同一实现）
 import { asyncBodyPlan } from "../async-plan.ts";
 import { transpileBlockAsThunk } from "./block.ts";
@@ -243,7 +258,11 @@ function emitNamespace(
       add(stmt.id.name, stmt.id.name);
     }
   }
-  const entries = [...exported].map(([e, l]) => `${JSON.stringify(e)}: ${l}`).join(", ");
+  // 导出名是用户名字：`__proto__` 走计算键（带引号的 "__proto__": <Abs> 是原型
+  // setter ⇒ 导出丢失）。口径说明：tsc 对同名导出发 `N.__proto__ = v`（设原型、
+  // 非自有键）；这里按声明面语义建**自有键**——值读 `N.__proto__` 一致，
+  // `Object.keys` / hasOwn 与 tsc 产物有意偏离。
+  const entries = [...exported].map(([e, l]) => `${quotedObjectKey(e)}: ${l}`).join(", ");
   return `${pad}const ${name} = (() => {\n${lines.join("\n")}\n${inner}return $obj({ ${entries} });\n${pad}})();`;
 }
 
@@ -308,8 +327,29 @@ export function transpileStatement(stmt: Statement, depth: number, opts: Transpi
       return emitForStatement(stmt, depth, opts);
     case "BlockStatement": {
       // 真块级作用域：同名 let/const 遮蔽外层，不得摊平成重复 let 声明
-      const body = transpileFnBodyStmts(stmt.body, depth + 1, opts);
-      return `${pad}{\n${body}\n${pad}}`;
+      //
+      // fork 遮蔽边界（计划 §2.6）：块自己声明、且外层确有同名绑定的名字，
+      // 若被「块子树里的 fork 臂经被调展开写到」⇒ 在块**外侧**（本语句位）
+      // 生成访问器 `[() => n, (v) => { n = v; }]`，块内的 fork 站点经它读写
+      // 边界外的那个绑定（按源名快照只会取到块内的另一个绑定）。
+      const declared = collectScopeShadowNames(stmt.body);
+      let innerOpts = opts;
+      let prelude = "";
+      if (declared.size > 0) {
+        const accNames = boundaryForkAccessorNames(declared, stmt.body, {
+          scopeFns: mergeScopeFns(opts.scopeFns, stmt.body, declared),
+          declaredOuter: opts.declaredOuter,
+        });
+        const acc = emitForkAccessors(accNames, pad, opts);
+        if (acc.lines.length > 0) prelude = `${acc.lines.join("\n")}\n`;
+        innerOpts = {
+          ...opts,
+          forkAccessors: acc.forkAccessors,
+          declaredOuter: unionNameSets(opts.declaredOuter, declared) ?? new Set(),
+        };
+      }
+      const body = transpileFnBodyStmts(stmt.body, depth + 1, innerOpts);
+      return `${prelude}${pad}{\n${body}\n${pad}}`;
     }
     case "SwitchStatement":
       return emitSwitchStatement(stmt, depth, opts);
@@ -424,6 +464,100 @@ export function transpileStatement(stmt: Statement, depth: number, opts: Transpi
         stmt.loc ? { line: stmt.loc.start.line, column: stmt.loc.start.column } : undefined,
       );
   }
+}
+
+/**
+ * BUG-496：提升戳在语句表的**任何语句之前**急切构造事实对象 ⇒ 必须是无自由
+ * 标识符的纯数据（模块 / 函数体里晚声明的同名绑定会让自由标识符撞 TDZ）。
+ * `entryAbsLiteralSourceOf` 产物里唯一的自由标识符形态是非有限数（`NaN` /
+ * `Infinity` / `-Infinity`，全局读点）⇒ 改写成等值的算术字面量（`0/0` / `1/0`，
+ * 与 `$lit(0/0)` 同款）。JSON 串（键名 / 字符串字面量类型）里的同名文本不动。
+ */
+function fnSigSrcCloseNonFinite(src: string): string {
+  let out = "";
+  for (let i = 0; i < src.length; ) {
+    const ch = src[i]!;
+    if (ch === '"') {
+      // JSON.stringify 产物：转义恰为一个反斜杠 + 一个字符
+      let j = i + 1;
+      while (j < src.length && src[j] !== '"') j += src[j] === "\\" ? 2 : 1;
+      out += src.slice(i, j + 1);
+      i = j + 1;
+      continue;
+    }
+    const m = (ch === "N" || ch === "I") && !/[\w$]/.test(src[i - 1] ?? "") ? /^(?:NaN|Infinity)(?![\w$])/.exec(src.slice(i)) : null;
+    if (m) {
+      out += m[0] === "NaN" ? "(0/0)" : "(1/0)";
+      i += m[0].length;
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
+  return out;
+}
+
+/**
+ * 函数声明的签名戳调用源码（BUG-496）：
+ * `$fnSigStamp(name, { params, paramTypes, returnType, optionalParams });`
+ *
+ * 函数声明转译后是宿主函数：`asAbsVal` 建门面时源码注解已不可恢复（只剩
+ * `fn.length` / `fn.name`）⇒ 值位置的声明函数（别名 / `bind` 结果 / dts 常量
+ * 形态）退成 `(arg0: unknown) => unknown`。戳把声明的形参名 / 形参域 / 返回域
+ * （与 `$fnVal` 同一份 `fnTypeOptsSrc`）作为纯数据事实交给运行时旁表。
+ *
+ * 无源码注解 ⇒ ""（不发射 ⇒ 产物逐字节不变）。
+ */
+function fnSigStampSrc(
+  fn: { id?: { name: string } | null; params?: Node[]; nudoReturnTypeText?: string; nudoReturnTypeNode?: unknown },
+  opts: TranspileOptions,
+): string {
+  if (!fn.id) return "";
+  const typeOpts = fnTypeOptsSrc(fn, opts);
+  if (typeOpts === "") return "";
+  const params = fn.params ?? [];
+  const names = paramDisplayNames(params).map((p) => JSON.stringify(p)).join(", ");
+  const facts = fnSigSrcCloseNonFinite(`${typeOpts}optionalParams: [${paramOptionalFlags(params).join(", ")}]`);
+  return `$fnSigStamp(${fn.id.name}, { params: [${names}], ${facts} });`;
+}
+
+/** 语句表直接子语句里的具名函数声明（含 `export` 包装 / `export default`）。 */
+function hoistableFnDeclOf(s: Statement): FunctionDeclaration | undefined {
+  const decl =
+    s.type === "ExportNamedDeclaration" || s.type === "ExportDefaultDeclaration"
+      ? (s as { declaration: unknown }).declaration
+      : s;
+  const d = decl as { type?: string; id?: { name: string } | null; params?: Node[]; nudoReturnTypeText?: string; nudoReturnTypeNode?: unknown } | null;
+  // re-export（`export { a } from "m"`）的 declaration 是 null / undefined
+  return d != null && d.type === "FunctionDeclaration" && d.id ? (d as unknown as FunctionDeclaration) : undefined;
+}
+
+/**
+ * 语句表顶部的签名戳行（BUG-496）——签名的**唯一**发射位：
+ * - 函数声明原生提升 ⇒ 「先用后声明」布局里值位置的函数在读到声明之前就得
+ *   是完整签名 ⇒ 戳必须在语句表的任何语句之前执行（与 `__nudoNonCtor`
+ *   标记同位提升到表顶）；
+ * - 戳按**函数值**键控，只能落在声明创建的那个函数对象上：声明位的戳晚于
+ *   同表在先语句对同名的重赋值（`f = other; … function f() {}`）⇒ 会把
+ *   `f` 的签名盖到 `other` 上（自信的错签名），所以不发声明位；
+ * - 模块体逐语句发射（transpile.ts 前言）与函数体语句表
+ *   （hoistNonCtorMarkers）各调一次；块 / 循环体 / switch 臂 / try 块都是
+ *   thunk 体 ⇒ 同走函数体入口。无戳 ⇒ ""。
+ */
+export function fnSigStampHoistLines(
+  stmts: readonly Statement[],
+  depth: number,
+  opts: TranspileOptions,
+): string {
+  const pad = indent(depth);
+  const lines: string[] = [];
+  for (const s of stmts) {
+    const fn = hoistableFnDeclOf(s);
+    if (!fn) continue;
+    const src = fnSigStampSrc(fn, opts);
+    if (src !== "") lines.push(pad + src);
+  }
+  return lines.join("\n");
 }
 
 function emitFunctionDeclaration(
@@ -800,18 +934,22 @@ function emitExpressionStatement(
  * `let x: string | number = 1; x = "abcd"` 的 assign 对账把 `1` 当 existing
  * shape，合法重赋值记 `nudo:assign-mismatch`（假红、exit 1）。
  *
- * 注解不可映射（具名类 / 泛型实例 …）或无注解 / `const`（不可重赋值）⇒
- * undefined（保持旧行为，不伪造声明域）。
+ * 注解不可映射（具名类 / 泛型实例 …）或无注解 ⇒ undefined（保持旧行为，
+ * 不伪造声明域）。
+ *
+ * BUG-481：`const` 同样播种——不可重赋值不是跳过理由：`const s: string = u`
+ * （`u: any` / `unknown` / `yield` 初值）时声明注解是**唯一**类型证据，跳过
+ * 让绑定退回初始化器域（check 发 `any`、dts 发 `unknown`，消费方 TS2322 假
+ * 红；同文件 `let` 对照正确）。`$declDomain` 只取声明域的 shape，初始化器的
+ * term / pred 原样保留 ⇒ 字面量初始化器（`const n: number = 1`）逐位不变。
  *
  * 注解映射节点优先、文本兜底（`absTypeForTsAnnotation`），两路共用文件级
  * 注解环境工厂。
  */
 function declaredDomainSourceOf(
   id: unknown,
-  kind: string,
   opts: TranspileOptions,
 ): string | undefined {
-  if (kind === "const") return undefined;
   const ann = id as { nudoTypeText?: string; nudoTypeNode?: unknown } | undefined;
   if (!ann?.nudoTypeText && ann?.nudoTypeNode === undefined) return undefined;
   const env = opts.source ? sameFileAnnotationEnv(opts.source) : undefined;
@@ -877,7 +1015,7 @@ function emitVariableDeclaration(
           // Bug 133：NamedEvaluation——`var K = class {}` 以绑定名为类名
           withClassNameHint(opts, d.init, d.id.name),
         );
-        const declSrc = declaredDomainSourceOf(d.id, stmt.kind, opts);
+        const declSrc = declaredDomainSourceOf(d.id, opts);
         const init = recInit(
           // Bug 164：@nudo:as 是**类型覆盖**——原 init **仍求值**
           // （副作用 + throws 域保留），本次绑定的值取断言值。
@@ -905,7 +1043,7 @@ function emitVariableDeclaration(
             withClassNameHint(opts, d.init, d.id.name),
           )
         : "$lit(void 0)";
-      const declSrc = d.init ? declaredDomainSourceOf(d.id, stmt.kind, opts) : undefined;
+      const declSrc = d.init ? declaredDomainSourceOf(d.id, opts) : undefined;
       const init = recInit(
         // Bug 164：@nudo:as 是**类型覆盖**——原 init **仍求值**
         // （副作用 + throws 域保留），本次绑定的值取断言值。
@@ -993,17 +1131,23 @@ function emitIfStatement(
   const pad = indent(depth);
   const test = emitTranspileExpression(stmt.test, opts);
   // 抽象分支：普通绑定 + 数组 mutator + 对象写根 都要 snapshot/join
-  const recvSet = new Set<string>([
-    ...collectForkBindingNames(stmt.consequent),
-    ...collectForkBindingNames(stmt.alternate),
-  ]);
+  // 协议在 **if 语句外** 快照：臂内块声明不参与本协议的绑定解析（臂内自己的
+  // fork 由块边界自行判定）⇒ 只用本边界的 `opts.forkShadowNames`。
+  const consEmit = collectForkBindingNamesForEmitDetailed([stmt.consequent], opts);
+  const altEmit = collectForkBindingNamesForEmitDetailed([stmt.alternate], opts);
+  const recvSet = new Set<string>([...consEmit.names, ...altEmit.names]);
+  /** **仅经被调展开**写到的名字——边界访问器槽的候选面 */
+  const calleeNames = [...consEmit.calleeNames, ...altEmit.calleeNames];
   const testRebinds = emitStmtWritebackRebinds(stmt.test as Node, opts, pad);
   // 关系守卫剪影的跳过集：臂内写（recvSet）∪ **测试自身写**——测试里的
   // `(y = f(), …)` 会改掉被守卫绑定，影子参数会吞掉这次写（宁缺毋假；
   // 无写时与原口径逐字相同）。issue #185 的异名事实集把该风险面扩大到了
   // 全部合取名，故单独收此跳过集（快照/join 仍只用 recvSet）。
-  const narrowSkip = new Set<string>([...recvSet, ...collectForkBindingNames(stmt.test)]);
+  const narrowSkip = new Set<string>([...recvSet, ...collectForkBindingNamesForEmit([stmt.test], opts)]);
   const names = expandAliasNames(recvSet, opts);
+  // 协议槽 = 普通名槽（不变）+ 访问器槽（仅经被调展开、且有可见访问器）。
+  // 无访问器时 `slots` 与 `names` 逐项相同 ⇒ 产物逐字不变。
+  const slots: ForkSlotSpec[] = forkSlotSpecs(names, calleeNames, opts.forkAccessors);
   const padIn = indent(depth + 1);
   // 块级作用域：同一函数内多个 if 都改 errors 时，__fk0_* 不得重复声明
   const padDecl = names.length > 0 ? padIn : pad;
@@ -1011,7 +1155,7 @@ function emitIfStatement(
   // `__cont` / 测试载体 `__fkT` / 结果载体 `__fkR`）**避开用户标识符**
   // ——写死名会遮蔽用户同名绑定（自信错值 ⇒ 闸门假绿）。分配器与声明点
   // （`forkBindingDecls`）同源 ⇒ 「成对一致」。
-  const fk = forkTmpNames(names, opts);
+  const fk = forkTmpNames(slots, opts);
   const consRaw = transpileBlockAsThunk(stmt.consequent, depth, {
     ...opts,
     conditionalFlow: (opts.conditionalFlow ?? 0) + 1,
@@ -1036,6 +1180,9 @@ function emitIfStatement(
   // 不得应用到复合测试式（否则假红）。
   const consTypeGuards = typeGuardsOf(stmt.test).filter((g) => g.arm === "cons");
   const dguards = discriminantGuardsOf(stmt.test);
+  // 补集臂（`else` / 无 else 的后续路径）：整个测试式恰是一条成员判别等值时成立
+  // 它的否定 ⇒ 剪掉槽值恰为该字面量的成员。
+  const dComplement = discriminantComplementOf(stmt.test);
   // 关系守卫（Bug 1）：`if (x >= 0)` 真臂 x 影子重绑带界 Abs——
   // 裸 `return x` 不再丢守卫事实（return-constraint gate 假阳根因）
   const rguard = relGuardOf(stmt.test);
@@ -1052,6 +1199,7 @@ function emitIfStatement(
         dguards,
         "cons",
         recvSet,
+        dComplement,
       ),
       rguard,
       "cons",
@@ -1077,6 +1225,7 @@ function emitIfStatement(
                 dguards,
                 "alt",
                 recvSet,
+                dComplement,
               ),
               // 否定臂事实（issue #185）：`if (!(A ∧ …)) … else <这里>` 的 else
               // 臂成立 `A ∧ …`（`!` 为假）⇒ 各关系合取项一并接上（裸关系补集
@@ -1094,7 +1243,7 @@ function emitIfStatement(
           "alt",
           narrowSkip,
         );
-  const cons = forkArmThunkExpr(consNarrowed, 0, names, padIn, opts);
+  const cons = forkArmThunkExpr(consNarrowed, 0, slots, padIn, opts);
   // 缺 else：names 空时**省略** $fork 第三参（不得发裸 undefined 哨兵——
   // 那是标识符，被遮蔽后会把 Abs 当 alternate 函数传进去）；有 fork 绑定时
   // 需要真 alternate 参与 join，折 UNDEF_LIT。
@@ -1112,7 +1261,7 @@ function emitIfStatement(
             )
           : altNarrowed,
         1,
-        names,
+        slots,
         padIn,
         opts,
       )
@@ -1127,11 +1276,11 @@ function emitIfStatement(
     ? [
         `${padDecl}const ${fk.test} = (${test});`,
         ...testRebinds,
-        ...forkBindingDecls(names, padDecl, opts),
+        ...forkBindingDecls(slots, padDecl, opts),
       ]
     : testRebinds;
   const applyJoin = names.length
-    ? forkJoinBindings(names, padDecl, opts).join("\n")
+    ? forkJoinBindings(slots, padDecl, opts).join("\n")
     : "";
   // 有 fork 绑定（快照基线）时测试已落 __fkT；否则测试仍是 $fork 的实参
   const testRef = names.length > 0 ? fk.test : test;

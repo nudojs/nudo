@@ -3,6 +3,8 @@
  */
 import { describe, it, expect, afterAll } from "vitest";
 import { localNamedExports, abs, boolLit, numLit, type Abs, obj, num, formatShape, str, objOf, checkSource, pTrue } from "@nudojs/core";
+import { denoteGuard, hasPropertyClause } from "@nudojs/core/internal";
+import { z } from "zod";
 import { analyzeFile, type CaseResult } from "@nudojs/service";
 import type { AnalysisResult, FunctionAnalysis } from "../../analyzer-types.ts";
 import { dtsModuleSurface, projectFunctionDts, projectModuleDts, generateDts } from "../dts-generator.ts";
@@ -168,9 +170,9 @@ describe("dts 面：静态与实例同名 ⇒ 类体里不重复声明成员", (
 /**
  * dts 面的**回归钉**（service 侧）。
  *
- * core 侧的类方法普查名不再让**静态方法与实例方法同名**时共用一个名字
- * （`scan-top-functions.ts` 的 `collectClassMethods`；service 侧
- * `analyzer-ast.ts` 同口径）⇒ `analysis.functions` 里不再有两条 `C.m` ⇒
+ * core 侧的类方法入口名不再让**静态方法与实例方法同名**时共用一个名字
+ * （语义索引入口表的类方法登记；service 侧入口面读同一份表）⇒
+ * `analysis.functions` 里不再有两条 `C.m` ⇒
  * dts 类体里也不该再出现**重复的实例成员声明**。
  *
  * dts 的正确形态（族 14/15 已把静态方法投影成 `static m(...)`）：
@@ -293,18 +295,23 @@ describe("zod 必须真的校验 __proto__ 槽", () => {
 /**
  * zod 产物面把 `__proto__` 槽发布成**必填字段**，但 **zod v4 在 shape
  * 阶段整条跳过该键**（`if (key === "__proto__") continue;`）⇒ 声明的字段**从不被
- * 校验** ⇒ 违约值被静默放行（假绿）+ 与 dts / guard / standard 四面矛盾 +
- * 零 dropped 台账。
+ * 校验** ⇒ 违约值被静默放行（假绿）+ 与 dts / guard / standard 四面矛盾。
  *
- * 修法：把 `__proto__` 槽剔出 `z.object` 的 shape，改用 `.superRefine()` 显式校验
- * **自有数据属性**（`Object.getOwnPropertyDescriptor`）——原型链上的同名 accessor
- * 不算在场（`JSON.parse('{"__proto__": …}')` 建的是自有数据属性）。
- * 不可表达这一损失必须进 `dropped`（有损投影必须可观测）。
+ * 曾经的修法（`.superRefine()` 校验自有数据属性）是同一个错的另一面：refinement
+ * 挂在 `z.object` 之后，收到的是**解析后的输出**——该键不在 shape 里 ⇒ 输出上永远
+ * 没有它 ⇒ 产物对必填 `__proto__` 槽**恒报 required**，连规范真值
+ * （`JSON.parse('{"__proto__": …}')` 建的自有数据属性）也拒，而 guard / standard
+ * 接受。旧钉只钉源码文本 + 库函数，从没执行过 zod 产物，所以看不见。
+ *
+ * 现法：该槽的**存在性 + 值校验**并入 `z.preprocess` 回调（校验**原始输入**），与
+ * 「槽名撞 Object.prototype 成员名」的在场子句是同一个回调；在场判据走三面单源的
+ * `hasPropertyClause`（按**属性归属**，不再另写一份「只认自有数据属性」）。类型
+ * 影响：`z.preprocess` 让产物的 `z.input` 变 `unknown`（`z.output` 不变，且不含
+ * 该键）⇒ 进 `dropped` 台账（有损投影必须可观测）。
+ *
+ * 本套件把 zod 产物当**代码**跑在 devDependency 的真实 zod 上，并与 guard /
+ * standard 对同一组输入钉成一张对照。
  */
-
-
-
-
 
 /** `{ __proto__: { z: 9 }, own: 2 }`（JSON.parse 口径：自有数据属性） */
 const protoObj = (optionalProto = false): Abs => {
@@ -333,56 +340,264 @@ const missing = (): Record<string, unknown> => ({ own: 2 });
 const wrongValue = (): Record<string, unknown> => JSON.parse('{"__proto__": {"z": 1}, "own": 2}');
 
 
-  it("shape 里不再出现 __proto__ 键（zod v4 会跳过它 ⇒ 声明了也不校验）；用 .superRefine 校验自有数据属性（缺键 ⇒ required）；值校验走内层 schema 的 safeParse（不是整条放行）；optional 槽：缺席不报错，但值错了仍报错；台账留痕：__proto__ 的降级进 dropped（不得静默假绿）；standard 面（同一份 Abs）要求自有 __proto__：真值过、缺键/错值不过；负控制：普通对象不受影响（", () => {
-  {
-    const source = absToSchemaSource(protoObj());
-    expect(source).not.toContain('["__proto__"]:');
-    expect(source).toContain("Object.getOwnPropertyDescriptor(value, \"__proto__\")");
-  }
-  {
-    const source = absToSchemaSource(protoObj());
-    expect(source).toContain(".superRefine(");
-    expect(source).toContain('code: "custom"');
-    expect(source).toContain('path: ["__proto__"]');
-    expect(source).toContain('message: "required"');
-  }
-  {
-    const source = absToSchemaSource(protoObj());
-    expect(source).toContain(".safeParse(desc.value)");
-    expect(source).toContain("if (!parsed.success) ctx.addIssue(");
-  }
-  {
-    const source = absToSchemaSource(protoObj(true));
-    expect(source).not.toContain('message: "required"');
-    expect(source).toContain("if (!desc) return;");
-    expect(source).toContain("if (!parsed.success) ctx.addIssue(");
-  }
-  {
-    // 这条损失发生在**渲染层**（节点 → zod 源码）⇒ 台账从 `projectAbsToSchema` 取
-    const { dropped } = projectAbsToSchema(protoObj());
-    expect(dropped.join("\n")).toContain("__proto__");
-    expect(dropped.join("\n")).toContain("superRefine");
-  }
-  {
-    const { node } = absToSchemaNode(protoObj());
-    expect(validateSchemaNode(node, realValue()).issues).toBeUndefined();
-    expect(validateSchemaNode(node, missing()).issues?.length).toBeGreaterThan(0);
-    expect(validateSchemaNode(node, wrongValue()).issues?.length).toBeGreaterThan(0);
-  }
-  {
-    const plain = abs({ k: "obj", slots: { a: { value: boolLit(true) } } }, undefined, undefined, "exact");
-    const source = absToSchemaSource(plain);
-    expect(source).toBe("z.object({ a: z.literal(true) })");
-    expect(source).not.toContain("superRefine");
-  }
-});
+  it("shape 里不再出现 __proto__ 键（zod v4 会跳过它 ⇒ 声明了也不校验）；存在性与值校验都在 z.preprocess 回调里对原始输入做：在场判据 = 三面单源子句 hasPropertyClause，缺键 ⇒ required，值校验走该槽 zod 节点的 safeParse；没有挂在解析输出上的 .superRefine；optional 槽：缺席不报错，在场时值错仍报错；台账留痕：__proto__ 的降级进 dropped（不得静默假绿）；standard 库函数面（同一份 Abs）：真值过、缺键/错值不过；负控制：普通对象不受影响", () => {
+    {
+      const source = absToSchemaSource(protoObj());
+      expect(source).not.toContain('["__proto__"]:');
+      expect(source).toContain("z.preprocess(");
+      expect(source).not.toContain(".superRefine(");
+    }
+    {
+      // 在场判据：与 guard / standard 产物内联的是同一条子句（core `hasPropertyClause`）
+      const source = absToSchemaSource(protoObj());
+      const presence = hasPropertyClause("value", '"__proto__"');
+      expect(source).toContain(`if (!${presence}) {`);
+      expect(source).toContain('{ code: "custom", message: "required", path: ["__proto__"] }');
+    }
+    {
+      // 值校验：读**原始输入**上的该槽，交给该槽自己的 zod 节点；失败报到该键的 path
+      const source = absToSchemaSource(protoObj());
+      expect(source).toContain('.safeParse(Reflect.get(value, "__proto__"))');
+      expect(source).toContain("parsed.error.issues");
+      expect(source).toContain('path: ["__proto__"]');
+      // 一次报全：preprocess 报过问题后，把内层 schema 对同一输入的问题也转报出来
+      expect(source).toContain("inner.safeParse(value)");
+    }
+    {
+      // optional 槽：在场才校验值；不报 required
+      const source = absToSchemaSource(protoObj(true));
+      expect(source).not.toContain('message: "required"');
+      expect(source).toContain(`if (${hasPropertyClause("value", '"__proto__"')}) {`);
+      expect(source).toContain('.safeParse(Reflect.get(value, "__proto__"))');
+    }
+    {
+      // 这条损失发生在**渲染层**（节点 → zod 源码）⇒ 台账从 `projectAbsToSchema` 取
+      const { dropped } = projectAbsToSchema(protoObj());
+      expect(dropped.join("\n")).toContain("__proto__");
+      expect(dropped.join("\n")).toContain("z.preprocess");
+      expect(dropped.join("\n")).not.toContain("superRefine");
+    }
+    {
+      const { node } = absToSchemaNode(protoObj());
+      expect(validateSchemaNode(node, realValue()).issues).toBeUndefined();
+      expect(validateSchemaNode(node, missing()).issues?.length).toBeGreaterThan(0);
+      expect(validateSchemaNode(node, wrongValue()).issues?.length).toBeGreaterThan(0);
+    }
+    {
+      const plain = abs({ k: "obj", slots: { a: { value: boolLit(true) } } }, undefined, undefined, "exact");
+      const source = absToSchemaSource(plain);
+      expect(source).toBe("z.object({ a: z.literal(true) })");
+      expect(source).not.toContain("superRefine");
+    }
+  });
 
+  /** 真执行 zod 产物：产物源码当**代码**跑，`z` 传 devDependency 的真实 zod */
+  const generatedZod = async (a: Abs): Promise<z.ZodType> => {
+    const mod = (await loadGeneratedModule(
+      `export default (z) => (${absToSchemaSource(a)});`,
+    )) as unknown as { default: (runtime: typeof z) => z.ZodType };
+    return mod.default(z);
+  };
+  /** 被 issue 点到的顶层键（去重排序）；没有 issue ⇒ "OK" */
+  const flagged = (issues: ReadonlyArray<{ path?: ReadonlyArray<PropertyKey> }> | undefined): string => {
+    if (issues === undefined || issues.length === 0) return "OK";
+    return [...new Set(issues.map((i) => String(i.path?.[0])))].sort().join(",");
+  };
+  const guardAccepts = (a: Abs, value: unknown): boolean =>
+    (new Function("data", `return ${denoteGuard(a, "data")};`) as (v: unknown) => boolean)(value);
 
+  it("三面对照（真 zod 产物 vs guard vs standard 库函数 / 产物）对同一组输入同裁决：规范真值（自有数据属性）三面都过；缺 __proto__ / 值错 ⇒ __proto__ 被点到；{} ⇒ __proto__ 与 own 一次报全；optional 槽缺席 ⇒ 过；更近的原型自有该键 ⇒ 三面同过；字面量 { __proto__: … } 设的是原型、没有自有槽 ⇒ 缺键", async () => {
+    const ROWS: ReadonlyArray<readonly [string, Abs, () => unknown, string]> = [
+      ["规范真值：自有数据属性（JSON.parse）", protoObj(), realValue, "OK"],
+      ["两个字段都缺：{}", protoObj(), () => ({}), "__proto__,own"],
+      ["缺 __proto__", protoObj(), missing, "__proto__"],
+      ["__proto__ 值错", protoObj(), wrongValue, "__proto__"],
+      ["可选槽缺席", protoObj(true), missing, "OK"],
+      ["更近的原型自有该键", protoObj(), () => Object.create(realValue()), "OK"],
+      [
+        "字面量陷阱：{ __proto__: {z: 9}, own: 2 }",
+        protoObj(),
+        () => ({ __proto__: { z: 9 }, own: 2 } as object),
+        "__proto__",
+      ],
+    ];
+    for (const [label, a, makeValue, expected] of ROWS) {
+      const value = makeValue();
+      const schema = await generatedZod(a);
+      const { node } = absToSchemaNode(a);
+      const product = await loadGeneratedModule(absToStandardSchema(a, { name: "t" }).source);
+      const parsed = schema.safeParse(value);
+      expect(
+        {
+          label,
+          guard: guardAccepts(a, value),
+          standard: flagged(validateSchemaNode(node, value).issues),
+          product: flagged(product.t!["~standard"].validate(value).issues),
+          zod: flagged(parsed.success ? undefined : parsed.error.issues),
+        },
+        label,
+      ).toEqual({
+        label,
+        guard: expected === "OK",
+        standard: expected,
+        product: expected,
+        zod: expected,
+      });
+    }
+    // 一次报全：preprocess 报出 __proto__ 缺席后，内层 z.object 自己的问题（own 缺失）也在
+    const issues = (await generatedZod(protoObj())).safeParse({}).error?.issues ?? [];
+    expect(issues.filter((i) => i.message === "required").map((i) => i.path)).toEqual([["__proto__"]]);
+    expect(issues.map((i) => i.path)).toContainEqual(["own"]);
+  });
 
+/**
+ * 成员名键的**可选**槽是同一道在场判据的另一半：zod 原生按 `key in input`
+ * 判在场 ⇒ 键只继承自 `Object.prototype` 时，可选槽的 `.optional()` 分支
+ * 看到「在场」并拿继承成员（如 `toString` 的函数）去按值校验 ⇒ `{}` 假红，
+ * 而 guard / standard 按属性归属判缺席 ⇒ 过。必填槽早在同一个回调里有显式
+ * required 子句，可选槽缺席合法 ⇒ 没有可补的子句，只能把内层 `z.object`
+ * 看到的 `in` 判据改成同一条归属规则（产物里的 Proxy `has` 陷阱内联
+ * `hasPropertyClause`；`get` 用 `Reflect.get(target, key)` 转发 ⇒ 值读取仍按
+ * 原对象，更近原型上的自有值与访问器的 `this` 都与 guard / standard 同口径）。
+ */
+  it("成员名键的可选性三面同裁决（真 zod 产物 vs guard vs standard 库函数 / 产物）：可选槽缺席（键只继承自 Object.prototype）⇒ 三面同过；自有 / 更近原型上的同名键照常按值校验；必填槽同一张表", async () => {
+    const memberShape = (optional: boolean): Abs => {
+      const slots: Record<string, { value: Abs; optional?: boolean }> = {
+        toString: { value: num(), ...(optional ? { optional: true } : {}) },
+      };
+      return abs({ k: "obj", slots }, undefined, undefined, "exact");
+    };
+    // 值读取的接收者：更近原型上的访问器按 `this === 输入对象` 判定 —— guard /
+    // standard 直接读 `data[k]`（this = 输入对象），zod 面经 Proxy 转发时必须同口径
+    let accessorInput: object;
+    const closerProtoGetter = (): unknown => {
+      const proto = Object.defineProperty({}, "toString", {
+        get(this: object) {
+          return this === accessorInput ? 5 : "wrong-receiver";
+        },
+        enumerable: true,
+        configurable: true,
+      });
+      accessorInput = Object.create(proto);
+      return accessorInput;
+    };
+    const ROWS: ReadonlyArray<readonly [string, boolean, () => unknown, string]> = [
+      ["可选槽：{}（键只继承自 Object.prototype）", true, () => ({}), "OK"],
+      ["可选槽：自有合法值", true, () => ({ toString: 5 }), "OK"],
+      ["可选槽：自有非法值", true, () => ({ toString: "x" }), "toString"],
+      ["可选槽：更近的原型自有该键", true, () => Object.create({ toString: 5 }), "OK"],
+      ["可选槽：更近原型的访问器（this 必须是输入对象）", true, closerProtoGetter, "OK"],
+      ["可选槽：冻结的 {}（键只继承自 Object.prototype）", true, () => Object.freeze({}), "OK"],
+      ["可选槽：冻结的自有合法值", true, () => Object.freeze({ toString: 5 }), "OK"],
+      ["可选槽：冻结的实例，更近原型自有该键", true, () => Object.freeze(Object.create({ toString: 5 })), "OK"],
+      ["必填槽：{}", false, () => ({}), "toString"],
+      ["必填槽：自有合法值", false, () => ({ toString: 5 }), "OK"],
+      ["必填槽：自有非法值", false, () => ({ toString: "x" }), "toString"],
+      ["必填槽：更近的原型自有该键", false, () => Object.create({ toString: 5 }), "OK"],
+      ["必填槽：更近原型的访问器（this 必须是输入对象）", false, closerProtoGetter, "OK"],
+    ];
+    for (const [label, optional, makeValue, expected] of ROWS) {
+      const a = memberShape(optional);
+      const value = makeValue();
+      const { node } = absToSchemaNode(a);
+      const product = await loadGeneratedModule(absToStandardSchema(a, { name: "t" }).source);
+      const parsed = (await generatedZod(a)).safeParse(value);
+      expect(
+        {
+          label,
+          guard: guardAccepts(a, value),
+          standard: flagged(validateSchemaNode(node, value).issues),
+          product: flagged(product.t!["~standard"].validate(value).issues),
+          zod: flagged(parsed.success ? undefined : parsed.error.issues),
+        },
+        label,
+      ).toEqual({
+        label,
+        guard: expected === "OK",
+        standard: expected,
+        product: expected,
+        zod: expected,
+      });
+    }
+  });
 
-
-
-
+/**
+ * 同一道在场判据进 **dts 面**：运行期三面都放行「键只继承自 Object.prototype」
+ * 的对象（上一条矩阵），TS 却把 `{}` / 类型字面量 / 非泛型接口的**表观成员**
+ * （`toString: () => string` 等）算作「有该属性」⇒ 只写值域时这些实参吃
+ * TS2345（类型层假红，声明在类型层几乎不可用）。TS 没有「仅自有属性」的
+ * 表达方式 ⇒ 可选成员名键槽的类型并上 `Function`：Object.prototype 各成员的
+ * 表观类型都是函数，但形态不同（`() => string` / `(v: PropertyKey) => boolean`
+ * / `constructor` 的 `Function`）——零参签名 `(() => unknown)` 收不下后两种。
+ * 判据与键在场子句同一张表（`Object.hasOwn(Object.prototype, key)`），不另列
+ * 名单。类型比运行期宽出「自有键是函数值」这一种输入；必填槽与非成员名键不变。
+ */
+  it("成员名键的可选槽进 dts 面（真 tsc）：键只继承自 Object.prototype 的实参（{} / 类型字面量 / 接口）可赋值，与三面的运行期裁决同口径；Object.prototype 的每个成员名都如此；非法值仍报类型错误（不放宽成 unknown）；必填槽与非成员名键的可选槽渲染不变", () => {
+    const typeOf = (slots: Record<string, { value: Abs; optional?: boolean }>): string =>
+      absToTSType(abs({ k: "obj", slots }, undefined, undefined, "exact"));
+    // 成员名键 `key` 的可选槽（数值域）+ 必填 `size`（带必填键 ⇒ 不是弱类型，实参只按 `key` 判）
+    const memberType = (key: string): string => {
+      // 槽表无原型：`__proto__` 键不落原型 setter
+      const slots: Record<string, { value: Abs; optional?: boolean }> = Object.create(null);
+      slots[key] = { value: num(), optional: true };
+      slots.size = { value: num() };
+      return typeOf(slots);
+    };
+    const sized = typeOf({ toString: { value: num(), optional: true }, size: { value: num() } });
+    const bare = typeOf({ toString: { value: num(), optional: true } });
+    const lib =
+      "export declare function take(value: " + sized + "): void;\n" +
+      "export declare function takeBare(value: " + bare + "): void;\n";
+    const header = 'import { take, takeBare } from "./lib.js";';
+    const accepted = tscNoEmit({
+      "lib.d.ts": lib,
+      "use.ts": [
+        header,
+        "const a: { size: number } = { size: 1 };",
+        "take(a);",
+        "interface Sized { size: number }",
+        "take({ size: 1 } as Sized);",
+        "take({ toString: 5, size: 1 });",
+        "declare const empty: {};",
+        "takeBare(empty);",
+        "takeBare({});",
+      ].join("\n"),
+    });
+    expect(accepted.stderr).toBe("");
+    // 表观类型的形态因成员而异（零参 / 带参 / Function / any）⇒ Object.prototype 的
+    // 每个成员名各渲染一份，同一张表逐个过
+    const names = Object.getOwnPropertyNames(Object.prototype);
+    const every = tscNoEmit({
+      "lib.d.ts": names
+        .map((k, i) => "export declare function take" + i + "(value: " + memberType(k) + "): void;")
+        .join("\n"),
+      "use.ts": [
+        "import { " + names.map((_, i) => "take" + i).join(", ") + ' } from "./lib.js";',
+        "const a: { size: number } = { size: 1 };",
+        ...names.map((_, i) => "take" + i + "(a);"),
+      ].join("\n"),
+    });
+    expect(every.stderr).toBe("");
+    const rejected = tscNoEmit({
+      "lib.d.ts": lib,
+      "use.ts": [
+        header,
+        'take({ toString: "x", size: 1 });',
+        'takeBare({ toString: "x" });',
+      ].join("\n"),
+    });
+    expect(rejected.ok).toBe(false);
+    // 新鲜对象字面量上的属性类型不符报 TS2322（落在属性位，不是实参位的 TS2345）
+    expect(rejected.stderr.match(/error TS\d+/g)).toHaveLength(2);
+    expect(rejected.stderr).toContain(
+      "Type 'string' is not assignable to type 'number | Function | undefined'",
+    );
+    expect(sized).toBe("{ toString?: (number | Function); size: number }");
+    // 必填槽：缺键在运行期本来就不合法 ⇒ 不并函数臂
+    expect(typeOf({ toString: { value: num() } })).toBe("{ toString: number }");
+    // 非成员名键的可选槽：TS 不给普通对象安表观成员 ⇒ 渲染不变
+    expect(typeOf({ note: { value: str(), optional: true } })).toBe("{ note?: string }");
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -1250,9 +1465,9 @@ describe("—— dts 槽位可选性", () => {
 const objOf = (slots: Record<string, { value: Abs; optional?: boolean }>): Abs =>
   abs({ k: "obj", slots }, undefined, undefined, "exact");
 
-/** tsc --noEmit --strict 实测（产物面必须真能编译；本块沿用既有 skipLibCheck 口径） */
-const tscNoEmitSkipLib = (files: Record<string, string>) =>
-  tscNoEmit(files, { skipLibCheck: true });
+/** tsc --noEmit --strict 实测（产物面必须真能编译；**不得** skipLibCheck：`.d.ts` 根会被整份跳过） */
+const tscNoEmitChecked = (files: Record<string, string>) =>
+  tscNoEmit(files, { skipLibCheck: false });
 
 describe("— dts 槽位可选性", () => {
   it("optional 槽渲染成 TS 可选属性 `k?: T`（不再是 `k: T | undefined`）；负控制：必填槽仍是必填（不误伤 `k: T`）；两层嵌套的 optional 槽同样带 `?`（任意深度成立）；消费方省略可选键不再吃 TS2345 / TS2741（改前：键被声明为必需）；负控制：必填键缺失仍报 TS2345（可选性投影不得放宽必填键）", () => {
@@ -1272,7 +1487,7 @@ describe("— dts 槽位可选性", () => {
   }
   {
     const dts = "export declare function f(o: { id?: number }): number;\n";
-    const check = tscNoEmitSkipLib({
+    const check = tscNoEmitChecked({
       "mod.d.ts": dts,
       // 契约 / zod / standard / check 四个面都放行 `{ o: {} }`
       "use.ts": 'import { f } from "./mod.js";\nexport const r = f({});\n',
@@ -1281,7 +1496,7 @@ describe("— dts 槽位可选性", () => {
   }
   {
     const dts = "export declare function f(o: { id: number }): number;\n";
-    const check = tscNoEmitSkipLib({
+    const check = tscNoEmitChecked({
       "mod.d.ts": dts,
       "use.ts": 'import { f } from "./mod.js";\nexport const r = f({});\n',
     });

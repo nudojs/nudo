@@ -167,6 +167,12 @@ jobs:
         if: steps.ts.outputs.ts_changed == 'true'
         run: pnpm run face:matrix
 
+      # 宿主间对账（宿主同源）：同一份夹具在 CLI / LSP / agent / vite 四个发布产物上
+      # 必须同结论。没有基线——一致是不变量，任一宿主偏离即红。
+      - name: Host parity matrix
+        if: steps.ts.outputs.ts_changed == 'true'
+        run: pnpm run host:parity
+
       # Diff 面门禁（加法成本）：源码净增 / 新增源码或测试文件超出
       # scripts/check-diff-face.mjs 的 BUDGET ⇒ PR body 的任务书小节必须非空
       # （模板 .github/PULL_REQUEST_TEMPLATE.md，门禁直接读它取标题）。

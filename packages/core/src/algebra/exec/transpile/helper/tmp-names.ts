@@ -190,6 +190,7 @@ export function newStmtEmitState(): StmtEmitState {
     curSwitchBreakLabel: null,
     forInRecvSeq: 0,
     forLoopVarSeq: 0,
+    forkAccSeq: 0,
   };
 }
 

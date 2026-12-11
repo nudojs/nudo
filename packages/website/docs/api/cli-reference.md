@@ -314,6 +314,9 @@ nudo export <path> [--format dts|guard|schema|standard|all] [--dialect zod] [--o
 | `--format` | `dts` (default) \| `guard` \| `schema` \| `standard` \| `all` |
 | `--dialect` | Schema dialect; currently `zod`. Valid with `schema` / `all` |
 | `--out <dir>` | Write artifacts under this directory instead of stdout |
+| `--dts-authority <auto\|tsc\|nudo>` | Source of the declaration text for `dts` / `all` (default `auto`). `auto`: TypeScript input (`.ts` / `.mts` / `.cts`) ⇒ TypeScript compiler declaration emit (the nearest `tsconfig.json` is honored: its compiler options and the declaration files it includes), cropped to the export surface (a declaration that nothing exported references is dropped, along with imports nothing kept references), with nudo evidence (`@throws`) overlaid as JSDoc; JavaScript input ⇒ nudo inference, unchanged. `tsc` / `nudo` force one channel. A TypeScript-family input that nudo infers anyway is a **fallback**: stderr says `dts authority: nudo — <reason>` and `--out` adds a ledger line (see below) |
+| `--dts-gate <on\|off>` | Validity gate for the `.d.ts` nudo infers from a TypeScript-family input (default `on`): the text is compiled in-process under TypeScript strict mode, in the type context of the nearest `tsconfig.json` (its `lib` / `types` / `paths` and the declaration files it includes); errors of the project configuration itself do not block. On errors `--out` does not write the `.d.ts` (other faces are still written), each error is printed as `nudo:dts-invalid <file>(l,c): TSxxxx: …`, and the exit code is `1`; stdout mode still prints the text. `off` disables the gate. When the source file itself has type errors, the tsc-emitted declarations go through the same gate (the compiler writes unresolved names into the declaration); the `fix:` line then names them as tsc-emitted rather than nudo-inferred. When `typescript` cannot be resolved from the input's directory the gate is skipped with a note. JavaScript input never loads `typescript` |
+| `--json` | Machine face instead of the text products: `{ file, format, dtsAuthority, dtsAuthorityReason?, dtsValidity?, written? }`. `dtsAuthority` is `tsc` or `nudo`; `dtsAuthorityReason` is present only for a fallback; `dtsValidity` is `{ ok, diagnostics }` or `{ skipped, diagnostics: [] }`; `written` lists the files written under `--out`. Without `--out` it is valid for `--format dts` only (the other formats' text does not go into the document); with `--out` it applies to every format |
 
 **Formats:**
 
@@ -329,6 +332,8 @@ Schema projections carry Abs pred fidelity when expressible (`gt/ge/lt/le`, `int
 
 `.d.ts` / schema projections are one-way, lossy views of Abs. Export does not take `--watch`.
 
+**dts authority ledger.** When `--format dts` / `all` falls back to nudo inference for a TypeScript-family input, the file written by `--out` carries `// nudo:dts-authority nudo — <reason>` right after the `// nudo-export-module:` marker line; stdout mode reports the same reason on stderr (`dts authority: nudo — <reason>`) and prints the text unchanged, so `--dts-authority nudo` prints exactly what nudo inferred before the authority switch. Reasons: `requested by --dts-authority nudo` · `typescript not resolvable` · `commonjs-style typescript input` (`module.exports = …` / `exports.name = …` in a TypeScript file) · `export surface not recognized by nudo: <names>` · `emit failed: …` (no trustworthy declaration emit, e.g. a syntax error) · `javascript input` (`tsc` requested for a JavaScript file). A JavaScript input under `auto` loads no `typescript` and leaves no ledger — its output is byte-identical. `typescript` is an optional peer dependency: it is resolved from the analyzed file's directory first (the project's own compiler), then from nudojs's own installation; a `typescript` package that is present but fails to load counts as `typescript not resolvable` and is not replaced by another copy.
+
 **Examples:**
 
 ```bash
@@ -343,7 +348,7 @@ nudo export src/api.js --format all --out dist
 | Code | Meaning |
 |------|---------|
 | `0` | Success |
-| `1` | Usage / IO errors |
+| `1` | Usage / IO errors; also when the dts validity gate rejects a nudo-inferred `.d.ts` (TypeScript-family input only) |
 
 ---
 

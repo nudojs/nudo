@@ -25,9 +25,14 @@ import {
   MATH_FOLD_ERROR_LABEL,
   PROMISE_MICRO_OVERFLOW_LABEL,
   PROMISE_MICRO_ERROR_LABEL,
+  UNION_TRUNCATION_LABEL,
   type AbsTruncationReason,
 } from "../call-budget.ts";
 import { LOOP_TRUNCATION_LABEL } from "../exec/runtime/loop-budget.ts";
+import {
+  TYPE_EXPANSION_BUDGET_LABEL,
+  TYPE_RECURSION_LABEL_PREFIX,
+} from "../contract/ts-type-shape.ts";
 import type { AbsAssignRecord, AbsCallRecord } from "../ast-records.ts";
 import { leqAbs } from "../leq.ts";
 import {
@@ -67,7 +72,10 @@ import {
 import {
   assumeConsumed,
   invariantConsumed,
+  noteAssumeConsumed,
+  noteInvariantConsumed,
   resetAssumeConsumed,
+  type ConsumedInvariantSpec,
 } from "../assume-ledger.ts";
 import { extractFn, generalizeFromAst } from "../generalize.ts";
 import {
@@ -106,15 +114,16 @@ import {
   suggestedCallsCeiling,
   suggestedDepthCeiling,
   suggestedForkCeiling,
+  unionTruncationTexts,
+  unnamedEntryTexts,
 } from "./check-report.ts";
 import type { PolyFn } from "../generalize.ts";
 import { scanLiteralCalls } from "../scan/scan.ts";
 // Bug 1096：**类导出入口**（`new C()`）是真实的 L2 入口——构造器必抛必须能
 // 归因到它（否则构造器证据被丢弃 ⇒ 闸门假绿）。入口表本身读语义索引
-// （唯一来源）；这里只取「名字在源码里有类声明面」的判据（synthetic 分支
-// 决定是否给签名行）。
-import { listClassEntryNames } from "../scan/scan-top-functions.ts";
-import { buildSemanticIndex, SUPPLEMENTARY_ENTRY_FORMS } from "../scan/semantic-index.ts";
+// （唯一来源；类入口名 = 入口表的 `class` 形态）；这里只取「名字在源码里
+// 有类声明面」的判据（synthetic 分支决定是否给签名行）。
+import { buildSemanticIndex } from "../scan/semantic-index.ts";
 import {
   contractDriftIssues,
   type DriftCandidate,
@@ -123,7 +132,9 @@ import {
   estimateEntryParamCount,
   isDefaultExportName,
   formatEntrySigLine,
-  formatEntryParamShape,
+  formatEntryParamType,
+  declaredReturnTypeOf,
+  declaredReturnTextOf,
   findFnLoc,
   formatSigCached,
 } from "./check-signatures.ts";
@@ -141,11 +152,15 @@ import {
   tryRunTranspiledDetailed,
   callTranspiledExportFull,
   bindingsOf,
+  getEvalFallbackCollector,
+  setEvalFallbackCollector,
+  type EvalFallback,
 } from "../exec/run.ts";
 import { withAssumePremises } from "../exec/runtime.ts";
 import { withInvariantSpecs } from "../exec/runtime/state.ts";
 import type { InvariantSpec } from "../exec/runtime/invariant-apply.ts";
 import { setEvalAssignCollector, setEvalCallCollector, type EvalCallRecord } from "../exec/calls.ts";
+import { createFnReturnTrials, type FnDeclaredArgs } from "../exec/fn-return-trial.ts";
 import {
   filterGateThrows,
   isThrowsIgnored,
@@ -168,6 +183,45 @@ import {
   checkMemoSet,
 } from "./check-memo.ts";
 
+/**
+ * 整文件 memo 条目上挂的「本轮求值回落」（symbol 属性：`cloneCheckReport` 按字段
+ * 复制 ⇒ 外界永远拿不到它，只有 memo 条目本身持有）。
+ *
+ * 为什么需要：fail-closed 闸门（`nudo:module-throw`，装载期抛错让引擎无法
+ * 裁决该文件）靠的是 eval 回落 collector **事件**；memo 命中路径不求值 ⇒
+ * 没有事件 ⇒ 同进程同键第二次调用（LSP 重复 validate / 被 hover 抢先 prime）
+ * 闸门静默失效（IDE 红→绿）。
+ *
+ * 健全性前提：memo 命中 = 源码 + 依赖指纹全同 ⇒ 本轮求值确定 ⇒ 产生同一批
+ * 回落；依赖变了键就变、自然 miss 重新求值。回落是**求值的属性**，不是
+ * 「谁先调谁倒霉」的装配顺序。
+ */
+const MEMO_EVAL_FALLBACKS: unique symbol = Symbol("nudo.memoEvalFallbacks");
+type MemoEntryReport = CheckReport & { [MEMO_EVAL_FALLBACKS]?: EvalFallback[] };
+
+/** miss 路径：把本轮窗口内记到的回落挂到 memo 条目上（无回落不占位）。 */
+function stashMemoEvalFallbacks(report: CheckReport, fallbacks: EvalFallback[]): void {
+  if (fallbacks.length === 0) return;
+  (report as MemoEntryReport)[MEMO_EVAL_FALLBACKS] = fallbacks;
+}
+
+/** hit 路径：把条目上的回落逐条重放给**当前** collector（只调 collector、
+ *  不动 _fb* 计数——命中轮 health 指标与改前一致；无 collector 则不重放，
+ *  裸消费方逐字节不变）。单条 collector 抛错不得打断后续重放（口径同
+ *  noteEvalFallback）。 */
+function replayMemoEvalFallbacks(hit: CheckReport): void {
+  const stashed = (hit as MemoEntryReport)[MEMO_EVAL_FALLBACKS];
+  const collector = getEvalFallbackCollector();
+  if (!stashed || !collector) return;
+  for (const f of stashed) {
+    try {
+      collector(f);
+    } catch {
+      // collector 不得打断分析
+    }
+  }
+}
+
 // ---------------------------------------------------------------------------
 // 公共入口（CheckOptions / checkSource）
 // ---------------------------------------------------------------------------
@@ -187,6 +241,8 @@ import {
  * - entry 结果 partial/opaque → info
  *
  * 默认 Φ（pTrue）走整文件 memo：同 source + deps + loadModule 身份 → O(1)。
+ * memo 命中不求值，但会把条目上记的求值回落重放给当前 eval 回落 collector
+ * （fail-closed 闸门在命中路径同样成立；见 `MEMO_EVAL_FALLBACKS`）。
  */
 export function checkSource(
   filePath: string,
@@ -312,6 +368,7 @@ function checkSourceInScope(
     if (hit) {
       takeRefineDiagsSince(refineSince);
       takeContractDiagsSince(contractSince);
+      replayMemoEvalFallbacks(hit);
       return cloneCheckReport(hit);
     }
   }
@@ -322,16 +379,10 @@ function checkSourceInScope(
   const file = parse(source);
   // ADR 0001 阶段 3：索引是唯一入口面（登记序 = 签名序）。下游
   // （scanLiteralCalls / scanCaseInconsistency）的形参是可变数组类型 ⇒
-  // 传副本，索引缓存里的那张表不外流。
+  // 传副本，索引缓存里的那张表不外流。导出事实与类入口名在执法循环处
+  // 按需读同一份缓存索引。
   const index = buildSemanticIndex(file);
   const names: string[] = [...index.entries];
-  // D1：只有索引**独有规则**登记的名字才是新的导出槽形态（BUG-002 的
-  // `exports.greet = boom`、匿名默认导出类、迟绑定对象导出……）。
-  // 整个 names 含顶层非导出函数声明，全量并入会让内部函数的 any 操作被
-  // 当导出入口执法（check-recall-gold 17 条假红）⇒ 只传索引独有形态。
-  const addedNames = index.entryInfos
-    .filter((e) => SUPPLEMENTARY_ENTRY_FORMS.has(e.form))
-    .map((e) => e.name);
 
   // 侧车路径登记进 memo 依赖：`*.nudo.js` 变更后定向逐出
   const memoPaths =
@@ -348,6 +399,15 @@ function checkSourceInScope(
     const reasons = truncated.get(label) ?? new Set<AbsTruncationReason>();
     if (reason) reasons.add(reason);
     truncated.set(label, reasons);
+  });
+  // 链式回落 collector：记录本轮全部 eval 回落（挂到 memo 条目）+ 转发给
+  // 上一层（CLI 整窗 / service 闸门窗口照常收到事件，不丢不重）。先记录
+  // 后转发：上一层抛错也不丢记录。
+  const prevEvalCollector = getEvalFallbackCollector();
+  const evalFallbacks: EvalFallback[] = [];
+  setEvalFallbackCollector((f) => {
+    evalFallbacks.push(f);
+    prevEvalCollector?.(f);
   });
   try {
     // #123 fix B：调用边界契约面——同文件按名 resolver（$callNamed 消费）+
@@ -372,7 +432,6 @@ function checkSourceInScope(
         opts,
         depsFp,
         sidecarFp,
-        addedNames,
       );
       // 侧车诊断 side-channel 收口：nudo:contract-load / contract-cycle 等
       // 不再静默（同源重复收集按 code+message 去重）。用 since 锚避免窃取
@@ -403,6 +462,7 @@ function checkSourceInScope(
       }
       // 读失败轮不写 memo（键与「真不存在」轮同形 ⇒ 会互为陈旧命中）
       if (memoKey && loadReadFailures.length === 0) {
+        stashMemoEvalFallbacks(report, evalFallbacks);
         checkMemoSet(memoKey, report, memoPaths);
       }
       return cloneCheckReport(report);
@@ -410,6 +470,7 @@ function checkSourceInScope(
       setContractFaceResolver(prevFaceResolver);
     }
   } finally {
+    setEvalFallbackCollector(prevEvalCollector);
     setAbsTruncationCollector(prevTrunc);
   }
 }
@@ -676,10 +737,14 @@ function sidecarDiagIssues(
     const k = `${d.code}\0${d.message}`;
     if (seen.has(k)) continue;
     seen.add(k);
+    // 只有 setter 的访问器上的侧车契约绑不到入口（不执法）：warning——能力边界要
+    // 点名，但不挡门禁（entry-only 是 info；这里用户写下的契约确实没被检查）。
     const severity =
-      d.code === DIAG.contractSyntax || d.code === DIAG.directiveSyntax
+      d.code === DIAG.contractSetterOnly
         ? ("warning" as const)
-        : ("error" as const);
+        : d.code === DIAG.contractSyntax || d.code === DIAG.directiveSyntax
+          ? ("warning" as const)
+          : ("error" as const);
     out.push({
       severity,
       code: d.code,
@@ -812,6 +877,30 @@ function isTrueUnknownAbs(a: Abs | undefined): boolean {
   }
   if (a.shape.k === "sum") return a.shape.members.some((m) => isTrueUnknownAbs(m));
   return false;
+}
+
+/**
+ * 在指定的引理账本下跑一段判定。账本是**函数级**动态状态（函数循环里每个
+ * 入口求值前清账；返回后置判定的 Φ 侧会就地读写）⇒ 推迟到循环之后的判定
+ * 重跑前要装回那个函数的账本，跑完还原外层。账本只进归因
+ * （nudo:assume-relied / nudo:invariant-relied），不影响任何判定结论。
+ */
+function withAssumeLedger<R>(
+  ledger: { assume: readonly Pred[]; invariant: readonly ConsumedInvariantSpec[] },
+  body: () => R,
+): R {
+  const load = (l: typeof ledger): void => {
+    resetAssumeConsumed();
+    for (const p of l.assume) noteAssumeConsumed(p);
+    for (const s of l.invariant) noteInvariantConsumed(s);
+  };
+  const saved = { assume: [...assumeConsumed()], invariant: [...invariantConsumed()] };
+  load(ledger);
+  try {
+    return body();
+  } finally {
+    load(saved);
+  }
 }
 
 /**
@@ -1058,18 +1147,38 @@ function checkSourceInner(
   identityOpts: CheckOptions = opts,
   depsFp?: LoadDepsFingerprint,
   sidecarFp?: string,
-  addedNames: readonly string[] = [],
 ): CheckReport {
   // 整文件一次判定，避免 per-function includes 全文扫
   // 指令住注释：字符串里的 `@nudo:contract` 不是契约来源
   const hasRefineDirective = stripStringsKeepComments(source).includes("@nudo:contract");
   // L2：模块边界入口表（export / default / CJS exports）— 只执法这些函数；
-  // ambient 侧车同名绑定与入口表同源（localNamedExports），复用同一次 parse
-  // ADR 0001 D1：把索引相对旧普查面新增的导出槽形态并入门禁候选。
-  // 这些名字在签名面可见却不执法（假绿）；**不并整个 names**——它含顶层
-  // 非导出函数声明，全量并入会把内部函数的 any 操作当导出入口判红。
+  // ambient 侧车同名绑定与入口表同源（localNamedExports），复用同一次 parse。
+  // 入口表的导出事实（ADR 0001 D1）并入门禁候选：这些名字在签名面可见，
+  // 不并入就不执法（假绿）。**不并整个 names**——它含顶层非导出函数声明，
+  // 全量并入会把内部函数的 any 操作当导出入口判红。
   // 合并而非替换：localNamedExports 还含常量等非函数导出，既有口径不变。
-  const entryNames = new Set<string>([...localNamedExports(source), ...addedNames]);
+  const entryInfos = buildSemanticIndex(file).entryInfos;
+  const entryNames = new Set<string>([
+    ...localNamedExports(source),
+    ...entryInfos.filter((e) => e.exported).map((e) => e.name),
+  ]);
+  // 导出可达对象 / 类上键不能静态定名的可调用成员：没有入口名 ⇒ 不在入口表
+  // （没有签名、不做 L2）。索引显式列出（unnamedExportMembers），这里上屏
+  // nudo:unnamed-entry——不静默丢。一条成员一条；fn = 所属导出槽名，位置 = 键节点。
+  for (const m of buildSemanticIndex(file).unnamedExportMembers) {
+    const texts = unnamedEntryTexts(m.owner);
+    const start = (m.keyNode as { loc?: { start?: { line?: number; column?: number } } }).loc
+      ?.start;
+    issues.push({
+      severity: "info",
+      code: DIAG.unnamedEntry,
+      message: texts.message,
+      suggestion: texts.suggestion,
+      fn: m.owner,
+      ...(start?.line !== undefined ? { line: start.line } : {}),
+      ...(start?.column !== undefined ? { column: start.column } : {}),
+    });
+  }
   const exportedNames = sidecarFp !== undefined ? entryNames : undefined;
   const entryThrowsMode = opts.entryThrows ?? "error";
   const ignoreThrows = opts.ignoreThrows;
@@ -1097,6 +1206,58 @@ function checkSourceInner(
   >();
   /** 已对 return 后置报过违例的函数——调用点对账跳过，避免同文双计 */
   const returnViolated = new Set<string>();
+  // 值通道函数值（`return (x) => …`）的返回位：源码里可能没有调用点 ⇒ 签名
+  // 行只能发布 `?`。按声明形参域对它做一次合成调用补全返回位
+  // （exec/fn-return-trial.ts）。合成调用执行的是真函数体、会改动闭包捕获的
+  // 模块级状态，而模块实例被本文件各次求值共享 ⇒ 试算统一推迟到**全部求值
+  // 结束之后**（flushFnReturnTrials）；在此之前，凡是「判的是值 / 文本与值
+  // 绑定」的消费点都先占位，补全后重算并原位写回：
+  // - 签名行 / detail（formatSigCached 按 Abs 身份缓存，先格式化会留下带
+  //   `?` 的陈旧条目，被后续命中 generalize memo 的 checkSource 复用）；
+  // - entry-may-throw 的 actual 签名行；
+  // - handwritten 返回后置判定（leq 的 fn 分支：返回位未知的函数值 ⊭ 带
+  //   返回位的目标 ⇒ 判早了必红）。
+  // 宿主函数门面（`return inner`）只有名字 + 元数：声明域取同名人选入口的
+  // 形参域（generalize 自己的域，与签名行同源）。
+  const entryFns = new Map<string, PolyFn>();
+  const fnTrials = createFnReturnTrials({
+    declaredArgsOf: (name, arity): FnDeclaredArgs | undefined => {
+      const g = name === undefined ? undefined : entryFns.get(name);
+      if (g === undefined || g.typeParams.length < arity) return undefined;
+      return {
+        args: g.typeParams.map((t) => t.value),
+        names:
+          g.formals && g.formals.length > 0 ? formalParamSignatureNames(g.formals) : g.params,
+      };
+    },
+  });
+  /** 返回位待补的值（各入口的返回 Abs）：flush 时补全 */
+  const fnTrialValues: Abs[] = [];
+  /** flush 后重算的文本（签名行 / detail / entry-may-throw 的 actual 行） */
+  const fnTrialTextRefreshers: (() => void)[] = [];
+  /**
+   * 推迟的返回后置判定。`after` = 占位锚（判定本该插在它后面的那条 issue）：
+   * flush 时按锚原位写回——同一个锚上多次写回时接在上一次的尾条之后。
+   */
+  const fnTrialReturnChecks: {
+    name: string;
+    after: CheckIssue | undefined;
+    run: () => CheckIssue[];
+  }[] = [];
+  /** 返回后置判定被推迟的函数：调用点对账让位给它（入口级判定在补全后跑） */
+  const fnTrialPendingReturnChecks = new Set<string>();
+  const flushFnReturnTrials = (): void => {
+    for (const value of fnTrialValues) fnTrials.complete(value);
+    for (const refresh of fnTrialTextRefreshers) refresh();
+    const tail = new Map<CheckIssue | undefined, CheckIssue | undefined>();
+    for (const check of fnTrialReturnChecks) {
+      const produced = check.run();
+      if (produced.some((i) => i.severity === "error")) returnViolated.add(check.name);
+      const after = tail.has(check.after) ? tail.get(check.after) : check.after;
+      issues.splice(after === undefined ? 0 : issues.indexOf(after) + 1, 0, ...produced);
+      tail.set(check.after, produced.length > 0 ? produced[produced.length - 1] : after);
+    }
+  };
   // generalize L0 用调用方原始 loadModule 身份；opts 可能是 per-call I/O wrapper
   const refineLoad = identityOpts.loadModule ?? opts.loadModule;
   const refineFrom = identityOpts.fromFile ?? opts.fromFile ?? filePath;
@@ -1210,9 +1371,9 @@ function checkSourceInner(
     gateDisplay: string,
     remaining: readonly MayThrowEffect[],
     actual: string,
-  ): void => {
+  ): CheckIssue => {
     const loc = findFnLoc(file, name);
-    issues.push({
+    const issue: CheckIssue = {
       severity: entryThrowsMode === "warning" ? "warning" : "error",
       code: DIAG.entryMayThrow,
       message: `${name} (export): may throw ${gateDisplay}`,
@@ -1224,7 +1385,9 @@ function checkSourceInner(
       fn: name,
       ...(loc.line !== undefined ? { line: loc.line } : {}),
       ...(loc.column !== undefined ? { column: loc.column } : {}),
-    });
+    };
+    issues.push(issue);
+    return issue;
   };
   // Bug 363：赋值记录收集器的**作用域窗口**必须包住**函数体求值**。
   // 旧窗口只包模块顶层求值，而函数体在 generalize（下面的函数循环里）就求过
@@ -1255,8 +1418,9 @@ function checkSourceInner(
   // fail-closed：记录通道唯一源 = B（EvalCallRecord/$assignRecord）
   const bCalls: EvalCallRecord[] = [];
   const prevCall = setEvalCallCollector((r) => bCalls.push(r));
-  // 签名行的「有声明面」判据（见 synthetic 分支）：类入口名一次算好。
-  const localClassEntries = new Set(listClassEntryNames(source, file));
+  // 签名行的「有声明面」判据（见 synthetic 分支）：类入口名一次算好
+  //（入口表的 `class` 形态 = 以类声明名导出的类）。
+  const localClassEntries = new Set(entryInfos.filter((e) => e.form === "class").map((e) => e.name));
   for (const name of names) {
     // #152：@nudo:assume 校验 + 入口前提种子（无 assume → undefined，零行为变化）
     const assumePhi = assumePremisesPhiOf(name, source, file, issues);
@@ -1444,6 +1608,8 @@ function checkSourceInner(
       (name.includes(".") && entryNames.has(name));
     // L2 入口 throws：any/nullish 危险操作的效果（design-cli-semantics §3）
     let throwsDisplay: string | undefined;
+    // 声明返回注解原文：返回域落在类型展开截断位时替代展开上屏（与形参位同源）
+    const declaredReturn = declaredReturnTextOf(file, name);
     if (isEntry && entryThrowsMode !== "off") {
       const effects = runSeeded(() => collectEntryMayThrows(source, name, g, file, phi, opts));
       // 展示层始终上屏未过滤 throws（门禁过滤 ≠ 藏事实）
@@ -1452,8 +1618,9 @@ function checkSourceInner(
       const remaining = filterGateThrows(effects, declared, ignoreThrows);
       const gateDisplay = formatThrowsAbs(mayThrowEffectsToAbs(remaining));
       if (gateDisplay && remaining.length > 0) {
-        pushEntryMayThrowIssue(name, gateDisplay, remaining,
-          formatEntrySigLine(name, g, gateDisplay));
+        const sigLine = (): string => formatEntrySigLine(name, g, gateDisplay, declaredReturn);
+        const issue = pushEntryMayThrowIssue(name, gateDisplay, remaining, sigLine());
+        if (fnTrials.hasPending(g.symbolic)) fnTrialTextRefreshers.push(() => { issue.actual = sigLine(); });
       }
     } else if (isEntry) {
       // 展示层仍上屏 throws（off 只关执法，不藏事实）
@@ -1461,16 +1628,27 @@ function checkSourceInner(
       throwsDisplay = formatThrowsAbs(mayThrowEffectsToAbs(effects));
     }
 
-    // L0 命中时 symbolic 是稳定对象：格式化结果可 WeakMap 复用
-    const fmt = formatSigCached(g.symbolic, name);
-    // design §2：无约束 = any（缺 value 或真 any）；真 unknown = 引擎债，不得伪装成 any
-    const paramTypes = g.typeParams.map((t) => {
-      if (!t.value) return "any";
-      // BUG-388：独立 nullish 注解（`x: undefined` / `null` / `void`）的
-      // Abs 是 unknown shape + lit term；交给 formatEntryParamShape 区分
-      // 「nullish 字面量」与「真 unknown」（此前早退恒印 unknown）。
-      return formatEntryParamShape(t.value);
-    });
+    entryFns.set(name, g);
+    // 返回位待补 ⇒ 现在不格式化（formatSigCached 按 Abs 身份缓存）：签名行
+    // 先按占位入表，flush 后重算（见 flushFnReturnTrials）。L0 命中时 symbolic
+    // 是稳定对象：格式化结果可 WeakMap 复用
+    const pendingTrial = fnTrials.hasPending(g.symbolic);
+    // design §2：无约束 = any（缺 value 或真 any）；真 unknown = 引擎债，不得伪装成 any。
+    // 截断的声明域印注解原文——与签名行 / actual 行同源（formatEntryParamType）。
+    const paramTypes = g.typeParams.map((_, i) => formatEntryParamType(g, i));
+    // 返回位同一条截断规则：声明返回域截断 ⇒ 注解替代串（returnType，报告面
+    // 据此不再重渲 abs）；未截断时即格式化的 display。
+    const returnType = declaredReturnTypeOf(g, declaredReturn);
+    const signatureFace = (f: { display: string; detail: string }): { display: string; detail: string } => {
+      const ret = declaredReturnTypeOf(g, declaredReturn) ?? f.display;
+      return {
+        display: throwsDisplay ? `${ret} throws ${throwsDisplay}` : ret,
+        detail: f.detail,
+      };
+    };
+    const face = pendingTrial
+      ? { display: "", detail: "" }
+      : signatureFace(formatSigCached(g.symbolic, name));
     signatures.push({
       name,
       // 解构形参展示 `{ grade, findings }`，不落 `_p0`（#64：契约要上屏）
@@ -1479,16 +1657,24 @@ function checkSourceInner(
           ? formalParamSignatureNames(g.formals)
           : g.params,
       paramTypes,
+      ...(returnType !== undefined ? { returnType } : {}),
       abs: g.symbolic,
-      display: throwsDisplay
-        ? `${fmt.display} throws ${throwsDisplay}`
-        : fmt.display,
-      detail: fmt.detail,
+      display: face.display,
+      detail: face.detail,
       conf: g.symbolic.conf,
       ...(throwsDisplay ? { throws: throwsDisplay } : {}),
       ...(g.contractSource !== undefined ? { contract: g.contractSource } : {}),
       ...(isEntry ? { entry: true } : {}),
     });
+    if (pendingTrial) {
+      const sig = signatures[signatures.length - 1]!;
+      fnTrialValues.push(g.symbolic);
+      fnTrialTextRefreshers.push(() => {
+        const f = signatureFace(formatSigCached(g.symbolic, name));
+        sig.display = f.display;
+        sig.detail = f.detail;
+      });
+    }
 
     // 注解解析单层：有源码注解但映射失败 ⇒ 入口域回落 any 是**已知精度
     // 损失**，不是无约束。把名字打到诊断面，避免用户把 any 当成声明结果。
@@ -1659,12 +1845,9 @@ function checkSourceInner(
               }),
             )
           : undefined;
-        const retIssues = checkReturnConstraint(
-          name,
-          display,
-          eff.returns.constraint,
-          g.symbolic,
-          {
+        const returns = eff.returns;
+        const checkReturn = (): CheckIssue[] =>
+          checkReturnConstraint(name, display, returns.constraint, g.symbolic, {
             // #369 / #372：issue 构造处带函数声明位置
             loc: findFnLoc(file, name),
             source: contractSource,
@@ -1681,10 +1864,26 @@ function checkSourceInner(
             phi: assumePhi?.phi,
             phiPremises: assumePhi?.premises,
             ...(eff.binders ? { binders: new Map(Object.entries(eff.binders)) } : {}),
-          },
-        );
-        if (retIssues.some((i) => i.severity === "error")) returnViolated.add(name);
-        issues.push(...retIssues);
+          });
+        if (pendingTrial) {
+          // 判的是返回值本身 ⇒ 推迟到返回位补全之后。引理账本是函数级动态
+          // 状态（下一函数入口清账；Φ 侧判定会就地读写）⇒ 这里先存下本函数的
+          // 账本，重判时装回
+          const ledger = {
+            assume: [...assumeConsumed()],
+            invariant: [...invariantConsumed()],
+          };
+          fnTrialReturnChecks.push({
+            name,
+            after: issues[issues.length - 1],
+            run: () => withAssumeLedger(ledger, checkReturn),
+          });
+          fnTrialPendingReturnChecks.add(name);
+        } else {
+          const retIssues = checkReturn();
+          if (retIssues.some((i) => i.severity === "error")) returnViolated.add(name);
+          issues.push(...retIssues);
+        }
       }
       // T10a drift 候选：**落盘的 `@generated` 段**（不是「有效契约的来源」）。
       //
@@ -1718,12 +1917,15 @@ function checkSourceInner(
     // 「推断失败了」），不是「conf=opaque，加个 @nudo:case 或调用点」（把用户
     // 引向错误方向）。
     if (g.symbolic.conf === "opaque" && !truncated.has(name) && !g.envGated) {
+      const loc = findFnLoc(file, name);
       issues.push({
         severity: "info",
         code: DIAG.opaqueResult,
         message: `${name}(...): conf=opaque (path not covered, or native)`,
         suggestion: opaqueEnvHint ? OPAQUE_ENV_HINT : OPAQUE_EVIDENCE_HINT,
         fn: name,
+        ...(loc.line !== undefined ? { line: loc.line } : {}),
+        ...(loc.column !== undefined ? { column: loc.column } : {}),
       });
     }
   }
@@ -1740,6 +1942,18 @@ function checkSourceInner(
         code: DIAG.forkTruncated,
         message: `Branch expansion was truncated (fork budget); affected results widened to unknown#opaque (budget)`,
         suggestion: `fix: package.json#nudo.analysis.maxForks=${forksFix} (observed ${observedForks} forks this run), or @nudo:budget forks=${forksFix} on the function — non-blocking`,
+      });
+      continue;
+    }
+    // 联合宽度截断：不是某个函数的递归，也不是 fork / 调用预算——专用文案
+    if (label === UNION_TRUNCATION_LABEL) {
+      const stats = getAbsCallBudgetStats();
+      const texts = unionTruncationTexts(stats.unions, stats.maxUnions);
+      issues.push({
+        severity: "info",
+        code: DIAG.unionTruncated,
+        message: texts.message,
+        suggestion: texts.suggestion,
       });
       continue;
     }
@@ -1819,9 +2033,36 @@ function checkSourceInner(
       });
       continue;
     }
+    // 类型注解的具名类型展开到界（contract/ts-type-shape.ts 的环守卫与展开
+    // 预算）：不是调用截断——`@nudo:budget` 抬不动，必须专用码与专用文案
+    // （与 service 分析器面同码同级同措辞，见 analyzer-orchestrate-uncached.ts
+    // 的同名分支）。
+    if (label === TYPE_EXPANSION_BUDGET_LABEL) {
+      issues.push({
+        severity: "info",
+        code: DIAG.typeExpansionTruncated,
+        message:
+          "A type annotation exceeded the type-expansion budget (depth or size); affected positions in the declared domain were widened to any (bounded, not exact)",
+        suggestion:
+          "optional: simplify the annotation (fewer nested generics / smaller recursive types) or pin the domain with @nudo:contract — non-blocking",
+      });
+      continue;
+    }
+    if (label.startsWith(TYPE_RECURSION_LABEL_PREFIX)) {
+      const declName = label.slice(TYPE_RECURSION_LABEL_PREFIX.length);
+      issues.push({
+        severity: "info",
+        code: DIAG.typeExpansionTruncated,
+        message: `Recursive type '${declName}' was unfolded up to its depth bound; the frontier was widened to any (bounded, not exact)`,
+        suggestion:
+          "optional: pin the domain with @nudo:contract, or accept the bounded unfolding — raising @nudo:budget will not change this",
+      });
+      continue;
+    }
     // 调用截断归因（#158）：全是 cycle → 「调用环」文案（抬预算无效）；
     // 否则按 depth/calls 指明可抬的预算维。到达此处的都是调用截断标签
-    // （fork/promise/math/host-effect/loop/face-resolve 已分流），reasons 非空。
+    // （fork/promise/math/host-effect/loop/face-resolve/type-expansion 已分流），
+    // reasons 非空。
     const allCycle = reasons.size > 0 && [...reasons].every((r) => r === "cycle");
     const depth = reasons.has("depth");
     const calls = reasons.has("calls");
@@ -1969,7 +2210,7 @@ function checkSourceInner(
     for (const rec of callRecords) {
       const rc = returnContracts.get(rec.fnName);
       if (!rc) continue;
-      if (returnViolated.has(rec.fnName)) continue;
+      if (returnViolated.has(rec.fnName) || fnTrialPendingReturnChecks.has(rec.fnName)) continue;
       const k = `${rec.fnName}\0${formatAbs(rec.result)}`;
       if (seenRet.has(k)) continue;
       seenRet.add(k);
@@ -2075,6 +2316,13 @@ function checkSourceInner(
         `review the loop: if '${inv.name}' is a real loop-carried bound, declare @nudo:invariant explicitly — observed extremes are one-sided evidence and never participate in proofs`,
     });
   }
+
+  // 值通道函数值的返回位补全放在**全部求值与判定之后**（入口 / 顶层执行态 /
+  // 字面量调用点 / drift 今日域重算 / case 对账 / 赋值对账都已结束）：合成调用
+  // 执行的是真函数体，会改动闭包捕获的模块级状态与它触及的值——此后既没有
+  // 求值能观察到这次改动，也没有判定会读到改动之前的占位（见
+  // flushFnReturnTrials 处的说明）。
+  flushFnReturnTrials();
 
   const errors = issues.filter((i) => i.severity === "error").length;
   const warnings = issues.filter((i) => i.severity === "warning").length;

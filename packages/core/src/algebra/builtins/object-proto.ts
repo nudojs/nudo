@@ -122,6 +122,8 @@ function hasOwnDecision(recv: Abs, key: string): Abs {
     const idx = canonicalArrayIndex(key);
     if (idx !== undefined) {
       if (s.holes?.includes(idx)) return boolLit(false);
+      // rest 尾段位可能存在
+      if (s.rest !== undefined && idx >= s.elements.length) return boolPrimB();
       return boolLit(idx < s.elements.length);
     }
     return boolLit(false);

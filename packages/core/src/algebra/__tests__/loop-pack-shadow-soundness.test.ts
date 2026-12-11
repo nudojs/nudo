@@ -141,12 +141,12 @@ describe("loop pack/unpack exclusion × shadowing", () => {
     expect(String(f4!.throws)).not.toContain("ReferenceError");
     const sel = rep91.signatures.find((s) => s.name === "selectedByFiles");
     expect(sel).toBeTruthy();
-    // 体内 `continue`（抽象条件 fork 的 continue 臂冒泡）打断代表
-    // 迭代——「先跑任意次（selected 可被置 true）再 continue」的域不可
-    // 观测，出口按打断宽化到全域 boolean（sound：native ∈ {true,false}；
-    // #91 的回归面是 ReferenceError——仍不得出现）
-    expect(sel!.display).toBe("boolean throws TypeError");
-    expect(sel!.conf).toBe("widened");
+    // 体内 `continue`（抽象条件 fork 的 continue 臂）——§2.4 方案 B 后该臂
+    // 的臂端态并入下一轮迭代头与出口 join（不再是「整条打断 + 盲宽化」），
+    // 出口即 native 的真值域 `true | false`（selected 只在这两个字面量上取值）。
+    // #91 的回归面是 ReferenceError——仍不得出现。
+    expect(sel!.display).toBe("true | false throws TypeError");
+    expect(sel!.conf).toBe("exact");
     expect(String(sel!.throws)).toContain("TypeError");
     expect(String(sel!.throws)).not.toContain("ReferenceError");
     const entryThrows = rep91.issues.filter(
@@ -156,5 +156,30 @@ describe("loop pack/unpack exclusion × shadowing", () => {
     // #91 的回归面是 ReferenceError——不得再出现。
     expect(entryThrows.every((i) => !String(i.message).includes("ReferenceError"))).toBe(true);
     expect(entryThrows.length).toBeGreaterThan(0);
+  });
+
+  it("循环携带的绑定名叫 __proto__：pack 表仍带该键（改前解包读回 Object.prototype）", () => {
+    // 原生（node 实测）：countProto([1,2,3]) → 6。pack 源是
+    // `$obj({ "<绑定名>": $copy(…) })`——带引号的 "__proto__": <Abs> 在宿主
+    // 对象字面量里是原型 setter（不建自有属性）⇒ 该绑定从 pack 表丢键。
+    const rep = checkSource(
+      "loop-pack-proto.js",
+      `export function count(xs) {
+  let total = 0;
+  for (const x of xs) { total = total + x; }
+  return total;
+}
+export function countProto(xs) {
+  let __proto__ = 0;
+  for (const x of xs) { __proto__ = __proto__ + x; }
+  return __proto__;
+}
+`,
+    );
+    const disp = (n: string) => rep.signatures.find((x) => x.name === n)?.display;
+    expect(disp("countProto")).toBe(disp("count"));
+    expect(disp("count")).toContain("number");
+    expect(disp("countProto")).toContain("number | string");
+    expect(disp("countProto")).not.toContain("Object.prototype");
   });
 });

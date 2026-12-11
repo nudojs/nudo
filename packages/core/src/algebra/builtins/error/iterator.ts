@@ -866,6 +866,10 @@ export function collectionIteratorAbs(els: Abs[], live?: CollectionLiveEntries):
  *
  * 表不干净（shadow / maybeAbsent）⇒ 无 live 视图 ⇒ 回落快照口径（同样
  * 走 project 投影）。
+ *
+ * 代表表（基数未知 / 元素可能碰撞）：条目数不是真实长度 ⇒ 不得登记成
+ * 「长度确切」的静态侧表（spread / toArray / next 链会折出假精确条目数）；
+ * 同抽象序列口径（BUG-364）给**单代表元素域**迭代器，长度未知。
  */
 export function collectionIteratorFor(
   recv: Abs,
@@ -885,6 +889,11 @@ export function collectionIteratorFor(
     }
     return mode === "entries" ? setEntryTuple(e) : e;
   };
+  const projected = entries.map(project);
+  // 条目表是精确序列还是代表表只问 collectionExactLen（单一判据）
+  if (collectionExactLen(recv) === undefined) {
+    return abstractSeqIteratorAbs(collectionJoinOrUnknown(projected));
+  }
   // live 视图与快照**同口径投影**：live 视图的 take/takeAll/rest 都先过
   // project（否则 live 分支给的是原始条目 ⇒ next().value 投影错配）。
   const raw = collectionLiveEntries(recv);
@@ -898,7 +907,12 @@ export function collectionIteratorFor(
         rest: (): Abs[] => raw.rest().map(project),
       }
     : undefined;
-  return collectionIteratorAbs(entries.map(project), live);
+  return collectionIteratorAbs(projected, live);
+}
+
+/** 条目域联合（空表无单位元 ⇒ unknown，与 collectionElementJoin 同口径） */
+function collectionJoinOrUnknown(els: Abs[]): Abs {
+  return els.length === 0 ? unknown : els.reduce((u, e) => joinAbs(u, e));
 }
 
 /**

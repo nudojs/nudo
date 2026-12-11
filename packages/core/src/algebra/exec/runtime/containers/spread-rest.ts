@@ -7,18 +7,14 @@ import type { Abs } from "../../../abs.ts";
 import { abs, anyAbs, confJoin, litValue, unknown } from "../../../abs.ts";
 import { $lit, asAbsVal } from "../state.ts";
 import { $arr, tupleOrWiden, drainTupleOrWiden } from "./arr-make.ts";
+import { concatTupleShapes } from "./tuple-view.ts";
 import { joinAbs } from "../../../objects.ts";
 import {
   shouldWidenArrayLiteral,
   widenedArrayConf,
   TUPLE_MATERIALIZE_CAP,
 } from "../../../containers.ts";
-import {
-  isMapAbs,
-  isSetAbs,
-  mapEntriesAbs,
-  setElementsAbs,
-} from "../../../collections.ts";
+import { isMapAbs, isSetAbs } from "../../../collections.ts";
 import {
   drainGenElements,
   genDrainViewOf,
@@ -69,9 +65,20 @@ export function $arrRest(a: Abs, start: number): Abs {
     return $arrRest(a.shape.shape, start);
   }
   // Bug 82：Set/Map rest 解构——同源侧表切片（`const [...all] = new Set(…)`
-  // 此前落尾 unknown，all.length 假不可判；Map 条目是 [k, v] 元组）
-  if (isSetAbs(a)) return tupleOrWiden(setElementsAbs(a).slice(start), a.conf);
-  if (isMapAbs(a)) return tupleOrWiden(mapEntriesAbs(a).slice(start), a.conf);
+  // 此前落尾 unknown，all.length 假不可判；Map 条目是 [k, v] 元组）。
+  // 条目表是不是精确序列只问 iterableExactElements（代表表 ⇒ null）：
+  // 代表表的 rest 长度不可知 ⇒ 元素域数组（同抽象 arr 臂），不得切片折
+  // 定长 tuple。
+  if (isSetAbs(a) || isMapAbs(a)) {
+    const table = iterableExactElements(a);
+    if (table) return tupleOrWiden(table.slice(start), a.conf);
+    return abs(
+      { k: "arr", element: iterableElementDomain(a, iterableExpandElements(a)) },
+      undefined,
+      undefined,
+      "path",
+    );
+  }
   if (a.shape.k === "sum") {
     // DEC-006：空 sum 成员 join 无单位元——不得裸 reduce
     const parts = a.shape.members.map((m) => $arrRest(m, start));
@@ -124,7 +131,9 @@ export function $concat(a: Abs, b: Abs): Abs {
   const as = a.shape;
   const bs = b.shape;
   if (as.k === "tuple" && bs.k === "tuple") {
-    return tupleOrWiden([...as.elements, ...bs.elements], confJoin(a.conf, b.conf));
+    // rest 元组：尾域随拼接迁移（左带尾域 ⇒ 右侧全部并入左尾域；否则右尾域）
+    const cs = concatTupleShapes(as, bs);
+    return tupleOrWiden(cs.elements, confJoin(a.conf, b.conf), cs.rest);
   }
   // 剩余：至少一侧非 tuple/arr/string 字面量。
   // 迭代性守卫对齐共享分类器（iterabilityKind/guardIterable，与 $elems /
@@ -143,13 +152,20 @@ export function $concat(a: Abs, b: Abs): Abs {
   const expand = iterableExpandElements;
   const sideEl = iterableElementDomain;
   const exactEls = iterableExactElements;
+  // 精确序列为 null（长度未知）的一侧只贡献元素域，不得折定长 tuple。
+  // 域仍从同一个展开源取：集合代表表的 expand 是条目表本身（只拿 brand
+  // 会落内层 `{}` ⇒ unknown[]）；genElements 代表的 expand 为 null，由
+  // sideEl 读 facet。
+  const domainOf = (x: Abs, exact: Abs[] | null): Abs => sideEl(x, exact ?? expand(x));
   // 一侧是抽象数组（arr）：spread 语义按元素并入（元素 join），
   // 不得整体嵌为单元素——字面量链超 cap 降级为 arr 后继续吸收后续元素也走此分支。
   // 非 arr/tuple 侧也按**元素域**取（`[...m, ...xs]` 的 m 是 iterable）——
   // 直接拿接收者本身会把整个对象当元素（[...m] 折 arr<Map>）。
-  if (as.k === "arr" || bs.k === "arr") {
-    const ea: Abs = as.k === "arr" || as.k === "tuple" ? sideEl(a, null) : sideEl(a, exactEls(a));
-    const eb: Abs = bs.k === "arr" || bs.k === "tuple" ? sideEl(b, null) : sideEl(b, exactEls(b));
+  // rest 元组（长度未知）与抽象数组同口径：元素域并入，结果 arr
+  const restTuple = (s: { k: string; rest?: Abs }): boolean => s.k === "tuple" && s.rest !== undefined;
+  if (as.k === "arr" || bs.k === "arr" || restTuple(as) || restTuple(bs)) {
+    const ea: Abs = as.k === "arr" || as.k === "tuple" ? sideEl(a, null) : domainOf(a, exactEls(a));
+    const eb: Abs = bs.k === "arr" || bs.k === "tuple" ? sideEl(b, null) : domainOf(b, exactEls(b));
     return abs({ k: "arr", element: joinAbs(ea, eb) }, undefined, undefined, "path");
   }
   if (as.k === "tuple") {
@@ -164,7 +180,7 @@ export function $concat(a: Abs, b: Abs): Abs {
     }
     // b 可能可迭代：spread 并入的是 b 的元素而非 b 本身。
     // any 的元素域是 any（无约束），不是 unknown（引擎债）。
-    const bEl = sideEl(b, be);
+    const bEl = domainOf(b, be);
     return abs(
       { k: "arr", element: [...as.elements, bEl].reduce((x, y) => joinAbs(x, y)) },
       undefined,
@@ -183,7 +199,7 @@ export function $concat(a: Abs, b: Abs): Abs {
   }
   // 双侧皆非精确容器：元素 join（any → any；空 tuple 不贡献元素）
   return abs(
-    { k: "arr", element: joinAbs(sideEl(a, ae), sideEl(b, expand(b))) },
+    { k: "arr", element: joinAbs(domainOf(a, ae), domainOf(b, exactEls(b))) },
     undefined,
     undefined,
     "path",

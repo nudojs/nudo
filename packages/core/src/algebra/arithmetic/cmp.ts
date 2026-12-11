@@ -334,6 +334,68 @@ function conjunctsOf(test: unknown): unknown[] {
  */
 type RelOp = "gt" | "ge" | "lt" | "le";
 
+/** 关系算子（`> >= < <=`）→ 内部关系名；非关系算子 undefined。 */
+function relOpOf(op: string | undefined): RelOp | undefined {
+  return op === ">"
+    ? "gt"
+    : op === ">="
+      ? "ge"
+      : op === "<"
+        ? "lt"
+        : op === "<="
+          ? "le"
+          : undefined;
+}
+
+/** 关系翻转（`recv.length > i` ⇔ `i < recv.length`）。 */
+const FLIP_REL: Record<RelOp, RelOp> = { gt: "lt", ge: "le", lt: "gt", le: "ge" };
+
+/** 合取项的「项界」事实：`ident op recv.length`（name 在左归一后的关系）。 */
+export type RelLenFact = { name: string; op: RelOp; receiver: string };
+
+/**
+ * `ident < ident.length` 形态的关系项（`>` / `>=` / `<` / `<=` 皆可，
+ * 左归一为「name 与 recv.length 的关系」）。
+ *
+ * 只识**裸标识符接收者**的非计算 `.length`：影子绑定要发出 `$len(recv)`，
+ * 接收者表达式必须能原样作为标识符引用（`o.arr.length` / `f().length`
+ * 不求值两次，宁缺毋假）。
+ */
+export function matchRelIdentLength(test: unknown): RelLenFact | undefined {
+  const t = test as {
+    type?: string;
+    operator?: string;
+    left?: unknown;
+    right?: unknown;
+  };
+  if (t?.type !== "BinaryExpression") return undefined;
+  const rel = relOpOf(t.operator);
+  if (!rel) return undefined;
+  const lenReceiverOf = (n: unknown): string | undefined => {
+    const m = n as {
+      type?: string;
+      computed?: boolean;
+      object?: { type?: string; name?: string };
+      property?: { type?: string; name?: string };
+    };
+    if (m?.type !== "MemberExpression" || m.computed !== false) return undefined;
+    if (m.object?.type !== "Identifier" || typeof m.object.name !== "string") return undefined;
+    if (m.property?.type !== "Identifier" || m.property.name !== "length") return undefined;
+    return m.object.name;
+  };
+  const left = t.left as { type?: string; name?: string } | undefined;
+  const right = t.right as { type?: string; name?: string } | undefined;
+  if (left?.type === "Identifier" && typeof left.name === "string") {
+    const receiver = lenReceiverOf(right);
+    if (receiver !== undefined) return { name: left.name, op: rel, receiver };
+  }
+  if (right?.type === "Identifier" && typeof right.name === "string") {
+    const receiver = lenReceiverOf(left);
+    if (receiver !== undefined) return { name: right.name, op: FLIP_REL[rel], receiver };
+  }
+  return undefined;
+}
+
 /**
  * **复合**关系式（合取）的关系匹配（族 60 · 第 4 条）。
  *
@@ -374,6 +436,8 @@ export function matchRelIdentLitComposite(
   extra?: Array<{ op: RelOp; k: number }>;
   /** 其余被守卫变量的界（异名合取项；只用于事实臂） */
   others?: Array<{ name: string; op: RelOp; k: number }>;
+  /** 合取项的「项界」事实（`i < xs.length`）——影子绑定 $refineRel(i, op, $len(recv)) */
+  lenBounds?: RelLenFact[];
 } | undefined {
   const parts = conjunctsOf(test);
   // 合取项 < 2 ⇒ 不是复合式（单一关系式走 matchRelIdentLit —— 行为不变）
@@ -381,7 +445,10 @@ export function matchRelIdentLitComposite(
   // 同名合取项按关系分组（每组取**最紧**的界）；不同名各自成组
   const byName = new Map<string, Map<RelOp, number>>();
   const nameOrder: string[] = [];
+  const lenBounds: RelLenFact[] = [];
   for (const part of parts) {
+    const lenFact = matchRelIdentLength(part);
+    if (lenFact) lenBounds.push(lenFact);
     const m = matchRelIdentLit(part);
     if (!m) continue;
     let byOp = byName.get(m.name);
@@ -419,6 +486,7 @@ export function matchRelIdentLitComposite(
     composite: true,
     ...(extra.length > 0 ? { extra } : {}),
     ...(others.length > 0 ? { others } : {}),
+    ...(lenBounds.length > 0 ? { lenBounds } : {}),
   };
 }
 

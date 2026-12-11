@@ -57,9 +57,11 @@ import {
 import {
   DIAG,
   exportedNameOfLocal,
+  formatObjectKey,
   formatThrowsAbs,
   isJsBindingIdent,
   toJsBindingIdent,
+  WELL_KNOWN_SYMBOLS,
 } from "@nudojs/core/internal";
 import type { Node } from "@babel/types";
 import { analyzeFileAsync, type FunctionAnalysis } from "../analyzer.ts";
@@ -245,7 +247,7 @@ function caseEvidence(fn: FunctionAnalysis): {
  * 去掉纯 eq-lit 字面量约束（lit(21) / union of lits）→ 只保留类型/形状；
  * bounds/shape 保留（有指导意义）。返回 widened 约束；无实质类型信息则 undefined。
  */
-function widenDraftConstraint(c: NudoConstraint): NudoConstraint | undefined {
+export function widenDraftConstraint(c: NudoConstraint): NudoConstraint | undefined {
   const stripEqLits = <T extends { op: string; b?: { op?: string } }>(preds: readonly T[]): T[] =>
     preds.filter((p) => !(p.op === "eq" && p.b?.op === "lit"));
   if (c.members && c.members.length > 0) {
@@ -271,7 +273,9 @@ function widenDraftConstraint(c: NudoConstraint): NudoConstraint | undefined {
     } as NudoConstraint;
   }
   if (c.fields) {
-    const fields: Record<string, { constraint: NudoConstraint; optional?: boolean }> = {};
+    // 字段表无原型：__proto__ 键不落原型 setter
+    const fields: Record<string, { constraint: NudoConstraint; optional?: boolean }> =
+      Object.create(null);
     for (const [k, f] of Object.entries(c.fields)) {
       const w = widenDraftConstraint(f.constraint);
       if (!w) continue;
@@ -449,9 +453,10 @@ function inferredReturnDomain(
 }
 
 /** 去掉 pred 层（界是草稿自己的建议，比对只看**类型**覆盖） */
-function stripPreds(a: Abs): Abs {
+export function stripPreds(a: Abs): Abs {
   if (a.shape.k === "obj") {
-    const slots: Record<string, { value: Abs; optional?: boolean }> = {};
+    // 槽表无原型：__proto__ 键不落原型 setter
+    const slots: Record<string, { value: Abs; optional?: boolean }> = Object.create(null);
     for (const [k, s] of Object.entries(a.shape.slots)) {
       slots[k] = { value: stripPreds(s.value), ...(s.optional ? { optional: true } : {}) };
     }
@@ -464,7 +469,7 @@ function stripPreds(a: Abs): Abs {
  * 义务的**类型**是否覆盖给定 Abs 域（`domain ⊑ obligation`）。
  * 只比类型：界的部分是草稿建议，不是被否证的事实。
  */
-function typeCovers(c: NudoConstraint, domain: Abs): boolean {
+export function typeCovers(c: NudoConstraint, domain: Abs): boolean {
   try {
     return leqAbs(domain, stripPreds(constraintToEntryAbs(c, "ret"))).ok;
   } catch {
@@ -627,7 +632,8 @@ function fieldValueEnd(s: string, start: number): number {
 /** 把 `k?: T` 改写成 `k: T.optional()`；T 内层的 `?:` 递归改写（边界按括号配平）。 */
 function rewriteOptionalFields(s: string): string {
   // sticky：从当前索引处起匹配（等价于 ^，但无需反复 slice）；局部实例避免递归共享 lastIndex。
-  const optField = /([A-Za-z_$][\w$]*)\?\s*:\s*/y;
+  // 键形态：标识符，或带引号的计算键（`["__proto__"]`——原型 setter 键只能这么写）。
+  const optField = /([A-Za-z_$][\w$]*|\["(?:[^"\\\n]|\\.)*"\])\?\s*:\s*/y;
   let out = "";
   let i = 0;
   while (i < s.length) {
@@ -1136,12 +1142,17 @@ export function formatDraftModule(
     lines.push("");
   }
 
-  for (const e of draftable) {
-    const identity = e.identity ?? e.fn;
-    // 绑定名：身份可作绑定就用身份；否则（保留字 / 与 builder import 撞名）走别名
-    const binding = draftBindingName(identity, (n) => importNames.has(n) || exportUsed.has(n));
-    exportUsed.add(binding);
-    const keyNote = identity === e.fn ? "" : `  (sidecar key: ${sanitizeLineCommentText(identity)})`;
+  // well-known symbol 键的类方法（`Class.@@iterator`）不平铺：`@@` 不是绑定名字符
+  // （平铺身份经 toJsBindingIdent 折成 `Class___iterator`，`@@i` 与 `__i` 两个方法
+  // 会撞成同一个键），袋里的裸键 `@@iterator:` 也不是合法 JS ⇒ 同一类的方法进
+  // **类名袋**的文本键形态。加载器对袋成员认 `"@@X"` 与 `[Symbol.X]` 两种键。
+  const bagClassOf = (fnName: string): string | undefined => {
+    const dot = fnName.indexOf(".");
+    if (dot <= 0 || !fnName.slice(dot + 1).startsWith("@@")) return undefined;
+    return WELL_KNOWN_SYMBOLS.has(fnName.slice(dot + 1)) ? fnName.slice(0, dot) : undefined;
+  };
+  /** 单条目的注释行：头行 + 未投影 / 对照位说明 + 可选的内联建议 */
+  const pushEntryNotes = (e: ContractDraftEntry, keyNote: string, suggestedStmts: readonly string[]): void => {
     lines.push(
       `// ${sanitizeLineCommentText(`${e.fn} — param: ${e.paramEvidence}, return: ${e.returnEvidence}`)}${keyNote}`,
     );
@@ -1161,20 +1172,66 @@ export function formatDraftModule(
     } else if (e.returnEvidence === "symbolic") {
       lines.push(`//   returns: ${sanitizeLineCommentText(e.returns?.display ?? "")} (symbolic)`);
     }
-    const suggested = suggestedBodyDsl(e.params, e.returns, e.throws);
-    if (suggested !== undefined) {
-      // 内联建议行：去 `// ` 即合法侧车绑定语句（绑定名/别名与下方 export 行一致）
+    if (suggestedStmts.length > 0) {
+      // 内联建议行：去 `// ` 即合法侧车语句（绑定名 / 别名 / 袋键与下方语句一致）
       lines.push("// suggested (uncomment to accept — body-read, not a contract):");
-      for (const stmt of draftExportStmt(binding, identity, sanitizeLineCommentText(suggested))) {
-        lines.push(`// ${stmt}`);
-      }
+      for (const stmt of suggestedStmts) lines.push(`// ${stmt}`);
     }
+  };
+  const taken = (n: string): boolean => importNames.has(n) || exportUsed.has(n);
+  const emittedBags = new Set<string>();
+  for (const e of draftable) {
+    const bagCls = bagClassOf(e.fn);
+    if (bagCls !== undefined) {
+      if (emittedBags.has(bagCls)) continue;
+      emittedBags.add(bagCls);
+      // 一类的全部 symbol 键方法一个袋（绝不产生两个同名导出），落在该类首个条目处
+      const methods = draftable
+        .filter((m) => bagClassOf(m.fn) === bagCls)
+        .map((m) => ({ entry: m, method: m.fn.slice(bagCls.length + 1) }));
+      const binding = draftBindingName(bagCls, taken);
+      exportUsed.add(binding);
+      for (const { entry, method } of methods) {
+        const suggested = suggestedBodyDsl(entry.params, entry.returns, entry.throws);
+        pushEntryNotes(
+          entry,
+          `  (bag export: ${sanitizeLineCommentText(binding)})`,
+          suggested === undefined ? [] : [`"${method}": ${sanitizeLineCommentText(suggested)},`],
+        );
+      }
+      const bagDsl =
+        methods.length === 1
+          ? `{ "${methods[0]!.method}": ${methods[0]!.entry.dsl} }`
+          : `{\n${methods.map(({ entry, method }) => `  "${method}": ${entry.dsl},`).join("\n")}\n}`;
+      for (const stmt of draftExportStmt(binding, bagCls, bagDsl)) lines.push(stmt);
+      // 提示：同一个袋的 symbol 键写法（`[Symbol.X]`）与成员访问写法（`Class[Symbol.X]`）
+      const symbolKeys = methods.map(({ method }) => `[${WELL_KNOWN_SYMBOLS.get(method)}]`);
+      const many = methods.length > 1;
+      const asMember = symbolKeys.map((k) => "`" + `${bagCls}${k}` + "`").join(" / ");
+      const bagForm = symbolKeys.map((k) => `${k}: …`).join(", ");
+      lines.push(
+        `//   sidecar key${many ? "s" : ""} may also be written as ${asMember} / a class-named bag with the symbol key${many ? "s" : ""}: export const ${bagCls} = { ${bagForm} }`,
+      );
+      lines.push("");
+      continue;
+    }
+    const identity = e.identity ?? e.fn;
+    // 绑定名：身份可作绑定就用身份；否则（保留字 / 与 builder import 撞名）走别名
+    const binding = draftBindingName(identity, taken);
+    exportUsed.add(binding);
+    const keyNote = identity === e.fn ? "" : `  (sidecar key: ${sanitizeLineCommentText(identity)})`;
+    const suggested = suggestedBodyDsl(e.params, e.returns, e.throws);
+    pushEntryNotes(
+      e,
+      keyNote,
+      suggested === undefined ? [] : draftExportStmt(binding, identity, sanitizeLineCommentText(suggested)),
+    );
     for (const stmt of draftExportStmt(binding, identity, e.dsl!)) {
       lines.push(stmt);
     }
     if (e.fn.includes(".")) {
       lines.push(
-        `//   sidecar key may also be written as \`${sanitizeLineCommentText(e.fn)}\` / a class-named bag: export const ${sanitizeLineCommentText(e.fn.split(".")[0] ?? "")} = { ${sanitizeLineCommentText(e.fn.split(".")[1] ?? "")}: … }`,
+        `//   sidecar key may also be written as \`${sanitizeLineCommentText(e.fn)}\` / a class-named bag: export const ${sanitizeLineCommentText(e.fn.split(".")[0] ?? "")} = { ${sanitizeLineCommentText(formatObjectKey(e.fn.split(".")[1] ?? ""))}: … }`,
       );
     }
     lines.push("");

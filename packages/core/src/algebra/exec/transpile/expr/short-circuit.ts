@@ -21,6 +21,8 @@ import type { DiscriminantGuard, NullishGuard, TypeGuard, RelGuard, NanGuard } f
 import {
   narrowNullishArmThunks,
   narrowTypeArmThunk,
+  narrowTypeArmThunks,
+  typeNarrowCallOf,
   nullishRemoveCallOf,
   narrowDiscriminantArmThunks,
   narrowRelArmThunk,
@@ -28,7 +30,7 @@ import {
   narrowRelComplementArmThunk,
   narrowNotNaNArmThunk,
 } from "../stmt/predicates.ts";
-import { collectForkBindingNames, expandAliasNames, internalTmpNameSet } from "../helpers.ts";
+import { collectForkBindingNames, collectForkBindingNamesForEmit, expandAliasNames, internalTmpNameSet } from "../helpers.ts";
 import { emitStmtWritebackRebinds, forkArmThunk, forkBindingDecls, forkJoinBindings } from "../emit.ts";
 
 /**
@@ -106,8 +108,14 @@ export function transpileShortCircuitExpr(opts: TranspileOptions, parts: {
   narrowGuards?: readonly NullishGuard[];
   /** typeof 类型守卫（Bug 23）：两臂分别绑匹配成员 / 补集 */
   typeGuard?: TypeGuard;
+  /** `&&` 合取测试式的全部 cons 类型事实（整体为真时各项都成立）——只进 cons 臂；
+   *  alt 臂仍只看单条 `typeGuard`（整体为假时无法断定是哪一项不成立） */
+  typeGuards?: readonly TypeGuard[];
   /** 判别等值守卫（issue #126）：事实臂内 $narrowMemberEq 剪 union 成员 */
   discGuards?: readonly DiscriminantGuard[];
+  /** 整个测试式（`&&` / `||` 则是左操作数）恰是一条成员判别等值时的补集事实来源：
+   *  另一臂成立它的否定 ⇒ 剪掉槽值恰为该字面量的成员 */
+  discComplement?: DiscriminantGuard;
   /** 关系守卫（Bug 1）：事实臂内 $refineRel 影子重绑（`x >= 0 ? x : 0`） */
   relGuard?: RelGuard;
   /** 否定臂关系事实（issue #185）：`!(A ∧ …)` 为假 ⇒ 各关系项为真——
@@ -133,10 +141,10 @@ export function transpileShortCircuitExpr(opts: TranspileOptions, parts: {
   // 用户标识符恰好叫 `__test` 时会被误判成哨兵 ⇒ 自信错值）。
   const consIsSentinel = parts.consSrc === TEST_SENTINEL && parts.consNodes.length === 0;
   const altIsSentinel = parts.altSrc === TEST_SENTINEL && parts.altNodes.length === 0;
-  const alwaysNames = new Set<string>(collectForkBindingNames(...parts.alwaysNodes));
+  const alwaysNames = new Set<string>(collectForkBindingNamesForEmit(parts.alwaysNodes, opts));
   const branchNames = new Set<string>(alwaysNames);
-  for (const n of parts.consNodes) for (const id of collectForkBindingNames(n)) branchNames.add(id);
-  for (const n of parts.altNodes) for (const id of collectForkBindingNames(n)) branchNames.add(id);
+  for (const n of parts.consNodes) for (const id of collectForkBindingNamesForEmit([n], opts)) branchNames.add(id);
+  for (const n of parts.altNodes) for (const id of collectForkBindingNamesForEmit([n], opts)) branchNames.add(id);
   // 臂内写回的绑定（逻辑赋值的写回根等）——必须进 fork 绑定-join 协议，
   // 否则臂内的写会泄漏到 fork 之后的绑定（两臂都跑时后跑臂覆盖先跑臂）。
   for (const n of parts.extraBindingNames ?? []) branchNames.add(n);
@@ -191,17 +199,23 @@ export function transpileShortCircuitExpr(opts: TranspileOptions, parts: {
     };
     consExpr = applyGuards(consExpr, "cons");
     altExpr = applyGuards(altExpr, "alt");
+    // 类型守卫形态分发与 stmt.ts IfStatement 同源（typeNarrowCallOf：
+    // `in` / 成员 typeof / instanceof / Array.isArray / 裸 typeof）。
+    // BUG-499：此处曾硬编码 `$narrowTypeOf(name, typeOf, keep)` ⇒
+    // `"a" in x ? …` 与 `typeof x.m === "string" ? …` 的 inKey / memberKey
+    // 被整条丢弃（合法 TS 记假 may-throw、返回位污染 unknown）。
+    // cons 臂：合取测试式的每条类型事实都成立（`"a" in x && x.a > 0 ? x.a : 0`
+    // 的真臂此前一条都拿不到 ⇒ `x.a` 退 unknown）；alt 臂只认单条守卫的补集。
+    for (const tg of parts.typeGuards ?? (parts.typeGuard ? [parts.typeGuard] : [])) {
+      consExpr = `((${tg.name}) => (${consExpr}))(${typeNarrowCallOf(tg, tg.arm === "cons")})`;
+    }
     if (parts.typeGuard) {
-      const g = parts.typeGuard;
-      const apply = (src: string, arm: "cons" | "alt"): string =>
-        `((${g.name}) => (${src}))($narrowTypeOf(${g.name}, ${JSON.stringify(g.typeOf)}, ${arm === g.arm}))`;
-      consExpr = apply(consExpr, "cons");
-      altExpr = apply(altExpr, "alt");
+      altExpr = `((${parts.typeGuard.name}) => (${altExpr}))(${typeNarrowCallOf(parts.typeGuard, parts.typeGuard.arm === "alt")})`;
     }
     // 判别等值守卫（issue #126）：事实臂内 union 成员剪影（与 stmt.ts
     // IfStatement 同源；此路径无 mutator 绑定，只需按臂过滤）
     const applyDisc = (src: string, arm: "cons" | "alt"): string =>
-      narrowDiscriminantArmThunks(src, parts.discGuards, arm, []);
+      narrowDiscriminantArmThunks(src, parts.discGuards, arm, [], parts.discComplement);
     consExpr = applyDisc(consExpr, "cons");
     altExpr = applyDisc(altExpr, "alt");
     // 关系守卫（Bug 1）：事实臂影子重绑（与 stmt.ts IfStatement 同源）
@@ -247,6 +261,7 @@ export function transpileShortCircuitExpr(opts: TranspileOptions, parts: {
         parts.discGuards,
         "cons",
         names,
+        parts.discComplement,
       ),
       parts.relGuard,
       "cons",
@@ -264,6 +279,7 @@ export function transpileShortCircuitExpr(opts: TranspileOptions, parts: {
           parts.discGuards,
           "alt",
           names,
+          parts.discComplement,
         ),
         parts.altRelGuard,
         names,
@@ -280,7 +296,7 @@ export function transpileShortCircuitExpr(opts: TranspileOptions, parts: {
     `  const ${testName} = (${parts.alwaysSrc});`,
     ...alwaysRebinds.map((l) => `  ${l}`),
     ...(names.length ? forkBindingDecls(names, "  ", opts) : []),
-    `  const ${rName} = $fork(${forkTest}, ${narrowTypeArmThunk(consFinal, parts.typeGuard, "cons", names)}, ${narrowTypeArmThunk(altFinal, parts.typeGuard, "alt", names)});`,
+    `  const ${rName} = $fork(${forkTest}, ${narrowTypeArmThunks(consFinal, parts.typeGuards ?? (parts.typeGuard ? [parts.typeGuard] : []), "cons", names)}, ${narrowTypeArmThunk(altFinal, parts.typeGuard, "alt", names)});`,
     ...forkJoinBindings(names, "  ", opts),
     `  return ${rName};`,
     `})()`,

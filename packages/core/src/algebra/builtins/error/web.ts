@@ -31,6 +31,7 @@ import { callAtFunctionBoundary } from "../../exec/runtime/state.ts";
 
 import { isNullishLit } from "./error-family.ts";
 import { noteBoxedCtorArg } from "./boxed.ts";
+import { markDomainShared } from "../../len-sharing.ts";
 
 /** URL brand：解析成功携带宿主精确组件槽（Bug 29 补 7 组件——hostname/
  *  pathname/search/hash/port/username/password，与 href/origin/protocol 同口径）。
@@ -617,7 +618,11 @@ export function makeUrlSearchParamsAbs(init: Abs | undefined): Abs {
   }
   if (init.shape.k === "tuple") {
     const entries: UrlSearchParamsEntry[] = [];
-    for (const el of init.shape.elements) {
+    // rest 尾段：代表元同样过 pair 校验（可能存在），但不计入完整表
+    const fixed = init.shape.elements;
+    const items =
+      init.shape.rest === undefined ? fixed : [...fixed, markDomainShared(init.shape.rest)];
+    for (const [i, el] of items.entries()) {
       // 元素必须是 [name,value] 二元组：prim 恒非 entry（node: (["a"]) TypeError）
       if (el.shape.k === "prim") throw new NudoThrow(errorTypeAbs("TypeError"));
       if (el.shape.k === "tuple") {
@@ -630,7 +635,13 @@ export function makeUrlSearchParamsAbs(init: Abs | undefined): Abs {
         // 两侧均为字符串字面量 ⇒ 条目表可精确推出
         const nv = litValue(el.shape.elements[0]);
         const vv = litValue(el.shape.elements[1]);
-        if (nv.ok && typeof nv.value === "string" && vv.ok && typeof vv.value === "string") {
+        if (
+          i < fixed.length &&
+          nv.ok &&
+          typeof nv.value === "string" &&
+          vv.ok &&
+          typeof vv.value === "string"
+        ) {
           entries.push([nv.value, vv.value]);
         }
         continue;
@@ -652,9 +663,9 @@ export function makeUrlSearchParamsAbs(init: Abs | undefined): Abs {
       });
     }
     // 条目数与元素数一致 ⇒ 每个 pair 都是字符串字面量 ⇒ 表**完整**（exact）；
-    // 否则（抽象 pair 元素）表不可知 ⇒ unknown。
+    // 否则（抽象 pair 元素 / rest 尾段条目不可知）表不可知 ⇒ unknown。
     return urlSearchParamsBrandAbs(
-      entries.length === init.shape.elements.length ? entries : undefined,
+      init.shape.rest === undefined && entries.length === fixed.length ? entries : undefined,
     );
   }
   if (init.shape.k === "obj") {

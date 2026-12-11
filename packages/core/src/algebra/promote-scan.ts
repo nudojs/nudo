@@ -123,6 +123,14 @@ function promoteAsArr(ctx: Ctx, name: string, loc?: { line: number; column: numb
   promoteShape(ctx, name, { k: "arr", element }, loc);
 }
 
+/** 形参当前数组形状的符号元素域（arr 且元素带 var term）；其余 ⇒ undefined */
+function elementTermOfParam(ctx: Ctx, name: string): Term | undefined {
+  const cur = ctx.shapes.get(name);
+  const s = cur?.shape;
+  if (s?.k !== "arr") return undefined;
+  return s.element.term?.op === "var" ? s.element.term : undefined;
+}
+
 /** 挂载点②：形参直接调用 → fn(paramTypes=α(arg), returnType=B:param) */
 function promoteAsFn(ctx: Ctx, name: string, args: Node[], loc?: { line: number; column: number }): void {
   if (!ctx.params.has(name)) return;
@@ -257,7 +265,13 @@ function visit(node: Node | null | undefined, ctx: Ctx): void {
         if (bind) {
           bindName = bind;
           saved = ctx.localTerms.get(bind);
-          ctx.localTerms.set(bind, termVar(ctx.paramTermId.get((right as { name: string }).name)!));
+          // 循环变量域 = 右端形参**提升后形状的元素域**（不是形参自身的 α）：
+          // any/unknown 形参的提升元素就是其 α ⇒ 与旧口径同值；声明了元素域的
+          // 数组形参（`xs: T[]` 的形参位 α 不是元素）⇒ 取元素 term，没有符号
+          // 元素（`number[]`）⇒ 不绑定，循环变量的应用点实参走 fresh α。
+          const elementTerm = elementTermOfParam(ctx, (right as { name: string }).name);
+          if (elementTerm) ctx.localTerms.set(bind, elementTerm);
+          else ctx.localTerms.delete(bind);
         }
       }
       // 手动遍历子节点（body 内 direct-call 可见循环变量绑定），不落 generic walk

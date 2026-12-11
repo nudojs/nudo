@@ -201,6 +201,45 @@ function findAttachedJsDoc(
 }
 
 /**
+ * 把一行 JSDoc tag（形如 ` * @nudo:throws TypeError`）落进声明的**附着** JSDoc：
+ * - 无附着 JSDoc：在 `insertAt` 行之前插入完整 JSDoc 块；
+ * - 单行 JSDoc：展开成块再追加（tag 不会落到 `/**` 之前）；
+ * - 多行 JSDoc：在收尾标记所在行之前插入（注释内部 ⇒ 文件仍可解析）。
+ * 函数级指令（`@nudo:budget` / `@nudo:throws`）只被声明上方附着的 JSDoc 采信，
+ * 所以已有 JSDoc 时必须落进同一个块——在它上面另起一个块会让原 JSDoc 里的
+ * 指令脱附。任何情况下都**不**产出裸 tag（无注释外壳）。
+ */
+function insertJsDocTag(
+  lines: string[],
+  doc: { open: number; close: number } | undefined,
+  tag: string,
+  insertAt: number,
+): TextEdit[] {
+  if (!doc) {
+    return [
+      { startLine: insertAt, startCol: 0, endLine: insertAt, endCol: 0, newText: `/**\n${tag}\n */\n` },
+    ];
+  }
+  if (doc.open === doc.close) {
+    const t = lines[doc.open]!;
+    const openIdx = t.indexOf("/**");
+    const closeIdx = t.indexOf("*/");
+    const inner = t.slice(openIdx + 3, closeIdx).trim();
+    const innerLine = inner ? ` * ${inner}\n` : "";
+    return [
+      {
+        startLine: doc.open,
+        startCol: 0,
+        endLine: doc.open,
+        endCol: t.length,
+        newText: `/**\n${innerLine}${tag}\n */`,
+      },
+    ];
+  }
+  return [{ startLine: doc.close, startCol: 0, endLine: doc.close, endCol: 0, newText: `${tag}\n` }];
+}
+
+/**
  * 在函数 JSDoc 里插入一行 `@nudo:throws <Kind>`（已存在则不重复）。
  *
  * 插入点必须落在**注释内部**（Bug 513）：
@@ -225,51 +264,7 @@ export function addThrowsAnnotation(
   for (let i = scanFrom; i < scanTo; i++) {
     if (lines[i]!.includes(`@nudo:throws ${kindSafe}`)) return { edits: [] };
   }
-  if (doc) {
-    if (doc.open === doc.close) {
-      // 单行 JSDoc：展开成块，避免 tag 被插到 `/**` 之前
-      const t = lines[doc.open]!;
-      const openIdx = t.indexOf("/**");
-      const closeIdx = t.indexOf("*/");
-      const inner = t.slice(openIdx + 3, closeIdx).trim();
-      const innerLine = inner ? ` * ${inner}\n` : "";
-      return {
-        edits: [
-          {
-            startLine: doc.open,
-            startCol: 0,
-            endLine: doc.open,
-            endCol: t.length,
-            newText: `/**\n${innerLine}${tag}\n */`,
-          },
-        ],
-      };
-    }
-    // 多行 JSDoc：在 `*/` 行之前插入 tag（注释内部 ⇒ 文件仍可解析）
-    return {
-      edits: [
-        {
-          startLine: doc.close,
-          startCol: 0,
-          endLine: doc.close,
-          endCol: 0,
-          newText: `${tag}\n`,
-        },
-      ],
-    };
-  }
-  // 无 JSDoc：在声明前插入完整块
-  return {
-    edits: [
-      {
-        startLine: decl,
-        startCol: 0,
-        endLine: decl,
-        endCol: 0,
-        newText: `/**\n${tag}\n */\n`,
-      },
-    ],
-  };
+  return { edits: insertJsDocTag(lines, doc, tag, decl) };
 }
 
 /**
@@ -478,18 +473,17 @@ export function addBudgetAnnotation(
   const lines = source.split("\n");
   const start = findFnDeclStart(lines, fnName);
   if (start < 0) return undefined;
-  if (source.includes(`@nudo:budget`)) return { edits: [] };
-  return {
-    edits: [
-      {
-        startLine: start,
-        startCol: 0,
-        endLine: start,
-        endCol: 0,
-        newText: `/**\n * @nudo:budget ${budget}\n */\n`,
-      },
-    ],
-  };
+  const decl = findFnDeclLine(source, fnName);
+  const doc = findAttachedJsDoc(lines, decl);
+  // 幂等判据只看**该声明附着**的 JSDoc（函数级指令只被声明上方附着的 JSDoc
+  // 采信，见文件头注）。此前是全文 `includes`：同文件任一函数已有
+  // @nudo:budget，另一个函数的调整就退化成空编辑（标题承诺修复、落盘 0 处）。
+  if (doc) {
+    for (let i = doc.open; i <= doc.close; i += 1) {
+      if (lines[i]!.includes("@nudo:budget")) return { edits: [] };
+    }
+  }
+  return { edits: insertJsDocTag(lines, doc, ` * @nudo:budget ${budget}`, start) };
 }
 
 /**
@@ -998,7 +992,9 @@ export function materializeAction(input: MaterializeInput): QuickfixPlan | undef
   ) {
     const dims = budgetDimsForReason(input.reason);
     const r = addBudgetAnnotation(source, fn, dims);
-    if (!r) return undefined;
+    // 该函数已带 @nudo:budget ⇒ 抬预算不是待办动作：不下发带标题的空编辑
+    // （落盘 0 处改动却显示「已修复」）。
+    if (!r || r.edits.length === 0) return undefined;
     return {
       titleKind: "adjust",
       title: `${titlePrefix("adjust")} Add @nudo:budget ${dims} on ${fn}`,

@@ -19,6 +19,7 @@ import {
   findSidecarContractDefinition,
   isLocalAliasSymbol,
   isMemberAccessAt,
+  parseForNavigation,
   resolveDefinition,
   resolveDefinitionLocations,
   resolveReferences,
@@ -253,9 +254,14 @@ export function attachNavigation(deps: NavigationDeps): void {
     const line = params.position.line + 1;
     const column = params.position.character;
     try {
-      const ast = parse(source);
-      const identAtPos = findIdentifierAtPosition(ast, line, column);
-      if (!identAtPos) return null;
+      // 导航 / 符号面的唯一解析入口（保留 TS 节点的树）：类型注解里的名字、
+      // `import type`、接口 / 类型别名 / 枚举声明只有在这棵树上存在；本请求
+      // 后续各面拿到的都是会话缓存里的同一个对象。
+      const ast = parseForNavigation(source);
+      const nonName = { value: false };
+      const identAtPos = findIdentifierAtPosition(ast, line, column, nonName);
+      // TS 的非名字位（接口成员键 / 枚举成员名 …）没有可导航的绑定
+      if (!identAtPos || nonName.value) return null;
       return { source, filePath, line, column, ast, identAtPos };
     } catch {
       return null;
@@ -278,7 +284,7 @@ connection.onDocumentSymbol((params) => {
   const valueSet = dsCaps?.symbolKind?.valueSet;
 
   try {
-    const ast = parse(document.getText());
+    const ast = parseForNavigation(document.getText());
     if (!hierarchical) {
       // 客户端不支持层级式 ⇒ 回**扁平协议**（`SymbolInformation[]`：
       // `location` 而非 `range` / `selectionRange` / `children`；层级关系用
@@ -359,7 +365,8 @@ connection.onWorkspaceSymbol((params) => {
     }
     if (source === undefined) continue;
     try {
-      const ast = parse(source);
+      // 保留 TS 节点的树：接口 / 类型别名 / 枚举也是可搜索的符号
+      const ast = parseForNavigation(source);
       const uri = doc?.uri ?? filePathToUri(filePath);
       // **递归下钻** `children` 并**扁平化**（Bug 745）：`documentSymbols` 把
       // 类成员放在 `children` 里 ⇒ 只取顶层 ⇒ 类方法 / 类属性**永远**不进
@@ -556,7 +563,7 @@ connection.onRenameRequest((params) => {
     if (def && def.filePath !== filePath) {
       try {
         const defSrc = sourceProvider(def.filePath) ?? readFileSync(def.filePath, "utf-8");
-        const defAst = parse(defSrc);
+        const defAst = parseForNavigation(defSrc);
         const defTarget = renameTargetFromAst(
           defAst,
           def.loc.start.line,
@@ -659,7 +666,9 @@ function renameConflictsAcrossEdits(
     let ast: ReturnType<typeof parse>;
     try {
       const src = sourceProvider(fp) ?? readFileSync(fp, "utf-8");
-      ast = parse(src);
+      // 保留 TS 节点的树：编辑位可能只在类型位置（`c: Cls` 的 `Cls`），
+      // 剥除树上那个位置没有标识符 ⇒ 冲突校验会被静默跳过。
+      ast = parseForNavigation(src);
     } catch {
       continue; // 读不出 / 解析不了 ⇒ 该文件不在可校验范围（编辑集本就只含可读文件）
     }

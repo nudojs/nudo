@@ -2,6 +2,7 @@
  * 侧车/依赖路径纯函数（leaf 模块：零依赖，供 load-deps-fp / contract /
  * refine / LSP 共享单一定义——历史上三份内联拷贝已各自漂移过）。
  */
+import { tsSourceCandidatesOf } from "./module-specifier.ts";
 
 export function normPath(p: string): string {
   return p.replace(/\\/g, "/");
@@ -117,4 +118,49 @@ export function sidecarPathOf(file: string): string {
   if (f.endsWith(".mts")) return declBase(f.slice(0, -4)) + ".nudo.ts";
   if (f.endsWith(".ts")) return declBase(f.slice(0, -3)) + ".nudo.ts";
   return withExt(f, ".nudo.js");
+}
+
+/**
+ * 依赖的**侧车基址** = 宿主 loader 真正命中的那个源文件（`depSource` 是它的
+ * 源码，调用方手里已有，这里不重读）。
+ *
+ * TS 工程里 `import { add } from "./lib.js"` / `"./lib"` 由宿主 loader 按改写表
+ * 改回 `lib.ts` 才命中，而由说明符拼出的依赖路径仍是 `lib.js`（**虚拟路径**：
+ * 盘上没有这个文件）⇒ 直接派生侧车得到 `lib.nudo.js`，被调方旁边的
+ * `lib.nudo.ts` 永远不被加载，契约静默失效、违例假绿。判据不能是「TS 候选存在」
+ * ——原地 `tsc` 发射的工程里 `lib.js` 与 `lib.ts` 并存是常态，谁是被调方取决于
+ * 引用方与包的模块格式；唯一可靠的口径是**同源**：候选文件的源码与手头这份
+ * 被调方源码逐字相同。
+ *
+ * - **恰好一个** TS 候选同源 ⇒ 它就是基址；
+ * - 没有候选同源（或都不存在）⇒ 原路径就是真实文件（JS 工程的 `.js` 依赖 / 无候选）；
+ * - **不止一个**候选同源 ⇒ 没有证据说明哪一个被命中：真实工程里两个 TS 候选
+ *   逐字同源不会发生，出现即是 loader 分不清文件（按名字片段应答的桩、虚拟
+ *   模块表）⇒ 同源不是证据，保持原路径——否则虚拟路径进指纹的逐出索引，
+ *   真实依赖文件变更时不再逐出。
+ *
+ * 候选探测读失败不算依赖读失败：依赖源码已在手，读不出来的候选不可能是它。
+ */
+export function resolveSidecarBase(
+  depFile: string,
+  depSource: string,
+  loadModule: (spec: string, fromFile: string) => string | undefined,
+): string {
+  const candidates = tsSourceCandidatesOf(depFile);
+  if (candidates.length === 0) return depFile;
+  const f = normPath(depFile);
+  const dir = f.slice(0, f.lastIndexOf("/") + 1);
+  let hit: string | undefined;
+  for (const cand of candidates) {
+    let probe: string | undefined;
+    try {
+      probe = loadModule(`./${cand.slice(dir.length)}`, f);
+    } catch {
+      continue;
+    }
+    if (probe !== depSource) continue;
+    if (hit !== undefined) return depFile;
+    hit = cand;
+  }
+  return hit ?? depFile;
 }

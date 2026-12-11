@@ -1,0 +1,82 @@
+/**
+ * 模块初始化期**跨模块调用**抛出的观察面（计划 §2.6 · 批 3）。
+ *
+ * 环境相关性的判据：模块体顶层**直接调用注入模块表里的函数**时，被调方的
+ * 抛出可能只是「引擎没建模的运行时环境」——典型：`import { suite } from
+ * "vitest"; suite("x")`。真实 vitest 在 runner 生命周期里先赋值 `runner` 再跑
+ * 测试文件，引擎按「先装载依赖、紧接装载本文件」求值 ⇒ `validateTags(
+ * runner.config)` 在引擎眼里是**确定** TypeError ⇒ 此前整个模块装载中止、
+ * 导出全丢、全文件 unknown。
+ *
+ * 口径（与计划一致）：
+ * - 只在 `$callNamed` 直调**依赖模块提供的值**时生效（用户代码自己的确定抛、
+ *   被调方内部再调用户代码的抛不在此面——判据是**被调者身份**）；
+ * - 调用点处于**用户 try 帧内**时不吸收（用户 catch 本来会接住它）；
+ * - 吸收 = 结果折 `unknown` + 抛出载荷进 throw 出口 + 记录一条
+ *   `ModuleInitCallThrow`（宿主映射为 `nudo:top-level-call-throws` warning）。
+ *
+ * 身份标记**在读取模块导出值的漏斗上**做（`bindImports` 的绑定读、
+ * `liveExportGetter` 的 live 读）——值本来就被读出来，标记零额外读成本；
+ * 早期实现遍历模块表会被再导出表的 live getter 计入刷新成本（既有断言按
+ * 「一次绑定一次读」钉死）。
+ */
+import { createScopedSlot } from "../collector-scope.ts";
+
+/** 依赖模块提供的值（函数 / Abs fn 等）身份（单调标记） */
+const injectedModuleValues = new WeakSet<object>();
+
+/** 标记一个从模块导出表读出的值（基本量无需标记：调用位只认可调用者） */
+export function markInjectedModuleValue(value: unknown): void {
+  if ((typeof value === "object" && value !== null) || typeof value === "function") {
+    injectedModuleValues.add(value as object);
+  }
+}
+
+export function isInjectedModuleValue(value: unknown): boolean {
+  return (
+    (typeof value === "function" || (typeof value === "object" && value !== null)) &&
+    injectedModuleValues.has(value as object)
+  );
+}
+
+/** 模块体执行期（runTranspiledInner 的 `fn(...)`）：同步段计数 */
+let moduleInitDepth = 0;
+
+export function enterModuleInit(): void {
+  moduleInitDepth++;
+}
+
+export function exitModuleInit(): void {
+  moduleInitDepth--;
+}
+
+export function isModuleInit(): boolean {
+  return moduleInitDepth > 0;
+}
+
+/** 一次「顶层直调依赖函数抛出、按环境相关继续」的记录（诊断面） */
+export type ModuleInitCallThrow = {
+  /** 被调名（源码标识符） */
+  name: string;
+  /** 调用点（1 基行 / 0 基列；缺省 = 无位置） */
+  line?: number;
+  column?: number;
+  /** 抛出载荷展示（`TypeError` / `RangeError | TypeError`） */
+  cause: string;
+};
+
+const throwCollectorSlot = createScopedSlot<((t: ModuleInitCallThrow) => void) | null>(() => null);
+
+export function setModuleInitThrowCollector(
+  collector: ((t: ModuleInitCallThrow) => void) | null,
+): void {
+  throwCollectorSlot.set(collector);
+}
+
+export function noteModuleInitCallThrow(t: ModuleInitCallThrow): void {
+  try {
+    throwCollectorSlot.get()?.(t);
+  } catch {
+    /* 诊断不得打断求值 */
+  }
+}

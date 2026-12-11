@@ -37,14 +37,36 @@ import {
   filterAliasGroups,
   computeConstScope,
   copyConstScope,
+  boundaryForkAccessorNames,
+  mergeScopeFns,
+  collectScopeShadowNames,
+  collectFunctionDecls,
   isConstAssignTarget,
 } from "../helpers.ts";
 import { aliasWriteNames, aliasesWithout, filterWrittenAliases } from "./fn-body.ts";
 import { HOST_INTRINSIC_SET } from "../intrinsics.ts";
-import { emitDestructure } from "../emit.ts";
+import { quotedObjectKey } from "../../../format/codegen-escape.ts";
+import { emitDestructure, emitForkAccessors } from "../emit.ts";
 import { emitTranspileExpression } from "../transpile-dispatch.ts";
 import { extractForInitName } from "./block.ts";
 import { transpileStatement, undefinedIsIntrinsicOf } from "./statement.ts";
+
+/**
+ * 恒真字面量测试（`while (true)` / `for (;;)` / `for (; 1; …)`）：循环的出口
+ * 只能在体内（break / continue / return）。这类循环发射 `vacuousTest` 标记——
+ * 体的出口走过抽象臂之后，循环驱动按**抽象迭代预算**收口，不再把同一组抽象
+ * 出口延展到具体硬上限（见 runtime/control.ts 的边界门）。
+ */
+function isConstantTrueTest(test: Node | null | undefined): boolean {
+  if (!test) return true;
+  if (test.type === "BooleanLiteral") return (test as { value: boolean }).value === true;
+  if (test.type === "NumericLiteral") {
+    const v = (test as { value: number }).value;
+    return v !== 0 && !Number.isNaN(v);
+  }
+  if (test.type === "StringLiteral") return (test as { value: string }).value.length > 0;
+  return false;
+}
 
 /** Bug 98：for-in 接收者重读是否无副作用——标识符 / 非计算成员链
  *  （o、o.sub、o.a.b）。其余形态（调用、计算键、三元/短路等）经
@@ -82,7 +104,9 @@ function memberHeadRootName(m: Node): string | null {
  */
 function packSrcOf(names: readonly string[], opts: TranspileOptions): string {
   const memo = internalTmpName("__packCopyMemo", opts);
-  return `((${memo}) => $obj({ ${names.map((n) => `${JSON.stringify(n)}: $copy(${n}, ${memo})`).join(", ")} }))(new WeakMap())`;
+  // 键是用户的绑定名：`__proto__` 必须走计算键（带引号的 "__proto__": <Abs> 在
+  // 宿主对象字面量里是原型 setter ⇒ 该绑定从 pack 表丢键，解包读回 Object.prototype）
+  return `((${memo}) => $obj({ ${names.map((n) => `${quotedObjectKey(n)}: $copy(${n}, ${memo})`).join(", ")} }))(new WeakMap())`;
 }
 
 /** 循环 unpack 源：从 pack 槽逐名读回（不复制——pack 已是本轮私有副本）。 */
@@ -209,6 +233,12 @@ function loopBodyOptsOf(
   return {
     ...opts,
     nanAliases: loopAliases,
+    // 体语句被**摊平**进回调 ⇒ 体是本层作用域：本层函数声明才是「自有被调」
+    // （其余同名函数表项都是继承的 —— 继承被调写到本层同名绑定时不可隔离）。
+    forkOwnFnNames:
+      body.type === "BlockStatement"
+        ? new Set(collectFunctionDecls(body.body).keys())
+        : opts.forkOwnFnNames,
     inLoop: (opts.inLoop ?? 0) + 1,
     loopLabel: undefined, // 标签属于本循环；体 opts 不得传给嵌套循环
     // Bug 173：循环体**不是** switch 臂——无标签 break 属于本循环
@@ -304,7 +334,34 @@ function stepUpdateSrc(name: string, operator: string | undefined, isConst: bool
   return isConst ? `($throwConstAssign(), ${assign})` : assign;
 }
 
-export function emitForStatement(
+/**
+ * 循环体是**块作用域**（体语句被摊平进 `$for` / `$whileSeq` 的回调，`{}` 不再
+ * 单独发射 ⇒ 体本层的 `let/const/class/function` 与回调同作用域）：体自己声明、
+ * 外层确有同名绑定、且体内 fork 臂经被调展开写到 ⇒ 在**循环语句外侧**生成
+ * 访问器（体内按源名快照只会取到体局部的另一个绑定）。零需求时零发射。
+ */
+function withLoopBodyAccessors(
+  body: Statement | null | undefined,
+  depth: number,
+  opts: TranspileOptions,
+): { prelude: string; opts: TranspileOptions } {
+  if (!body || body.type !== "BlockStatement") return { prelude: "", opts };
+  const decl = collectScopeShadowNames(body.body);
+  if (decl.size === 0) return { prelude: "", opts };
+  const needed = boundaryForkAccessorNames(decl, body.body, {
+    scopeFns: mergeScopeFns(opts.scopeFns, body.body, decl),
+    declaredOuter: opts.declaredOuter,
+  });
+  if (needed.length === 0) return { prelude: "", opts };
+  const acc = emitForkAccessors(needed, indent(depth), opts);
+  if (acc.lines.length === 0) return { prelude: "", opts };
+  return {
+    prelude: acc.lines.join("\n") + "\n",
+    opts: { ...opts, forkAccessors: acc.forkAccessors },
+  };
+}
+
+function emitForStatementInner(
   stmt: ForStatement,
   depth: number,
   opts: TranspileOptions,
@@ -344,6 +401,7 @@ export function emitForStatement(
     );
     const fallbackOpts: TranspileOptions =
       fallbackConsts === opts.constNames ? opts : { ...opts, constNames: fallbackConsts };
+    const forever = isConstantTrueTest(stmt.test);
     const testSrc = stmt.test ? emitTranspileExpression(stmt.test, fallbackOpts) : "$lit(true)";
     // 步进表达式只取副作用（写真实绑定）；状态线程是合成计数器。
     // i++/i-- 的后置值语义会丢自增写回（步进闭包内无语句级 rebind pass），
@@ -391,13 +449,13 @@ export function emitForStatement(
     const packSrc = names.length === 0 ? null : packSrcOf(names, opts);
     const unpackSrc = names.length === 0 ? null : unpackSrcOf(names);
     const optsSrc = (() => {
-      const extra = opts.loopLabel ? `label: ${JSON.stringify(opts.loopLabel)}` : "";
-      if (!extra) return packSrc && unpackSrc
-        ? `, { pack: () => ${packSrc}, unpack: ${unpackSrc} }`
-        : "";
-      return packSrc && unpackSrc
-        ? `, { pack: () => ${packSrc}, unpack: ${unpackSrc}, ${extra} }`
-        : `, { ${extra} }`;
+      const extra = [
+        opts.loopLabel ? `label: ${JSON.stringify(opts.loopLabel)}` : "",
+        forever ? "vacuousTest: true" : "",
+      ].filter(Boolean).join(", ");
+      const packPart = packSrc && unpackSrc ? `pack: () => ${packSrc}, unpack: ${unpackSrc}` : "";
+      const body = [packPart, extra].filter(Boolean).join(", ");
+      return body ? `, { ${body} }` : "";
     })();
     // Bug 1159：$for 的状态线程形参名在**用户表达式的作用域里**（测试
     // thunk / 体 thunk 都直接内联用户源码）⇒ 写死 `__n` 会遮蔽用户同名
@@ -509,11 +567,13 @@ export function emitForStatement(
   // 同款修法（internalTmpName：撞名则加 `_k` 后缀；无碰撞时原名返回
   // ⇒ 产物逐字不变）。
   const loopVarSlot = internalTmpName(`__nudoLv${stmtEmitStateOf(opts).forLoopVarSeq++}`, opts);
+  const forever = isConstantTrueTest(stmt.test);
   const optsSrc = (() => {
     const parts: string[] = [];
     if (packSrc && unpackSrc) parts.push(`pack: () => ${packSrc}`, `unpack: ${unpackSrc}`);
     parts.push(`loopVar: () => ${loopVarSlot}`);
     if (opts.loopLabel) parts.push(`label: ${JSON.stringify(opts.loopLabel)}`);
+    if (forever) parts.push("vacuousTest: true");
     return `, { ${parts.join(", ")} }`;
   })();
   // 体的 finally 捕获循环变量的最新写（continue / break 抛出信号时也跑到）
@@ -541,7 +601,7 @@ export function emitForStatement(
   ].join("\n");
 }
 
-export function emitForInStatement(
+function emitForInStatementInner(
   stmt: ForInStatement | ForOfStatement,
   depth: number,
   opts: TranspileOptions,
@@ -797,7 +857,7 @@ export function emitForInStatement(
   ].join("\n");
 }
 
-export function emitWhileStatement(
+function emitWhileStatementInner(
   stmt: WhileStatement,
   depth: number,
   opts: TranspileOptions,
@@ -843,7 +903,14 @@ export function emitWhileStatement(
   const loopGuards = loopBodyGuardsOf(stmt.test, bodyLocalDecls, bodyWrites, undefined, undefinedIsIntrinsicOf(opts));
   const names = expandAliasNames([...assigned].filter((n) => !HOST_INTRINSIC_SET.has(n) && !bodyLocalDecls.has(n)), opts);
   const bodyNarrowed = narrowLoopBody(body, loopGuards, depth, names);
-  const loopOpts = opts.loopLabel ? `label: ${JSON.stringify(opts.loopLabel)}` : "";
+  // 恒真测试（`while (true)` / `while (1)`）发 vacuousTest 标记；测试 thunk 文本不变
+  const forever = isConstantTrueTest(stmt.test);
+  const loopOpts = [
+    opts.loopLabel ? `label: ${JSON.stringify(opts.loopLabel)}` : "",
+    forever ? "vacuousTest: true" : "",
+  ]
+    .filter(Boolean)
+    .join(", ");
   if (names.length === 0) {
     return [
       `${pad}// while → $whileSeq (bounded, max=${max})`,
@@ -862,7 +929,7 @@ export function emitWhileStatement(
   ].join("\n");
 }
 
-export function emitDoWhileStatement(
+function emitDoWhileStatementInner(
   stmt: DoWhileStatement,
   depth: number,
   opts: TranspileOptions,
@@ -908,7 +975,15 @@ export function emitDoWhileStatement(
   const innerBody = narrowLoopBody(bodyStmts, loopGuards, depth, names);
   const packSrc = names.length === 0 ? null : packSrcOf(names, opts);
   const unpackSrc = names.length === 0 ? null : unpackSrcOf(names);
-  const loopOpts = opts.loopLabel ? `label: ${JSON.stringify(opts.loopLabel)}` : "";
+  // 恒真测试（`do … while (true)`）与 while / for 同口径：首轮恒真，后续轮次
+  // 也恒真 ⇒ 体里的抽象出口不该把体拖到具体硬上限（同 vacuousTest 契约）。
+  const dwForever = isConstantTrueTest(stmt.test);
+  const loopOpts = [
+    opts.loopLabel ? `label: ${JSON.stringify(opts.loopLabel)}` : "",
+    dwForever ? "vacuousTest: true" : "",
+  ]
+    .filter(Boolean)
+    .join(", ");
   const optsSrc =
     packSrc && unpackSrc
       ? `, { pack: () => ${packSrc}, unpack: ${unpackSrc}${loopOpts ? `, ${loopOpts}` : ""} }`
@@ -944,4 +1019,40 @@ export function emitDoWhileStatement(
     `${indent(depth + 1)}}, ${max}${optsSrc});`,
     `${pad}}`,
   ].join("\n");
+}
+
+export function emitForStatement(
+  stmt: ForStatement,
+  depth: number,
+  opts: TranspileOptions,
+): string {
+  const lb = withLoopBodyAccessors(stmt.body, depth, opts);
+  return lb.prelude + emitForStatementInner(stmt, depth, lb.opts);
+}
+
+export function emitForInStatement(
+  stmt: ForInStatement | ForOfStatement,
+  depth: number,
+  opts: TranspileOptions,
+): string {
+  const lb = withLoopBodyAccessors(stmt.body, depth, opts);
+  return lb.prelude + emitForInStatementInner(stmt, depth, lb.opts);
+}
+
+export function emitWhileStatement(
+  stmt: WhileStatement,
+  depth: number,
+  opts: TranspileOptions,
+): string {
+  const lb = withLoopBodyAccessors(stmt.body, depth, opts);
+  return lb.prelude + emitWhileStatementInner(stmt, depth, lb.opts);
+}
+
+export function emitDoWhileStatement(
+  stmt: DoWhileStatement,
+  depth: number,
+  opts: TranspileOptions,
+): string {
+  const lb = withLoopBodyAccessors(stmt.body, depth, opts);
+  return lb.prelude + emitDoWhileStatementInner(stmt, depth, lb.opts);
 }

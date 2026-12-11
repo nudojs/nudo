@@ -75,6 +75,17 @@ export type FunctionAnalysis = {
   declaredReturnType?: string;
   /** 声明返回注解的 Abs（分析期解析；校验器返回位的定义域） */
   declaredReturnAbs?: Abs;
+  /**
+   * JS 输入的「无返回值函数」：函数**自身**函数体里没有任何 `return <表达式>`
+   * （裸 `return;` / 走到末尾都算无；嵌套函数 / 箭头 / 回调里的 `return` 不计；
+   * 构造器 / 生成器 / 表达式体箭头不适用）。tsc 对这类函数推断的返回类型是
+   * `void` 而不是 `undefined`——dts 返回位在观测域恰为 `undefined` 时据此发
+   * `void`（async ⇒ `Promise<void>`，见 `dts-signature.ts` 的 `voidAwareReturnText`）。
+   *
+   * 只在**确实是无返回值函数**时为 `true`，其余留空（不要默认填 `false`）。
+   * TS 输入（nudo 推断的 legacy 通道，产物逐字节不变）不置位。
+   */
+  returnsNoValue?: boolean;
   /** BUG-133：自由函数 `this: T` 接收者注解原文（dts 子句） */
   thisReceiverType?: string;
   cases: CaseResult[];

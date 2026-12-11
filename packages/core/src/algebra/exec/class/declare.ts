@@ -251,7 +251,10 @@ export function $class(
       // Bug 142：保序重建——synth → 真名的重挂不得打乱记录序（静态元素按
       // 表序执行：静态块与静态字段交错；重命名后置到表尾会丢类体源码序）。
       // 口径不变：真名已被占用则不重命名（保留 synth 名）；抽象键摘除。
-      const out: Record<string, unknown> = {};
+      // out 必须无原型：`"__proto__" in {}` 恒真（Object.prototype 访问器）会让
+      // 折叠成 `__proto__` 的计算键永远留在合成名上，且 `out["__proto__"] = v`
+      // 在普通对象上改的是原型。
+      const out: Record<string, unknown> = Object.create(null);
       for (const [k, v] of Object.entries(rec)) {
         if (drops.has(k)) continue;
         const real = renames.get(k);

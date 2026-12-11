@@ -28,7 +28,7 @@ import {
   trimFnAnalysisCache,
 } from "./fn-analysis-cache.ts";
 import { clearPathEnvCaches } from "./evaluator/env-loader.ts";
-import { clearHarvestCache, clearNodeHarvestCache } from "@nudojs/harvester";
+import { clearHarvestCache, clearNodeHarvestCache, clearSubpathCache } from "@nudojs/harvester";
 import { evictProjectConfigMemo } from "./evaluator/config.ts";
 import {
   getSessionCacheLimits,
@@ -68,6 +68,8 @@ export function clearAnalysisSessionCaches(): void {
   clearEvalCache(); // cascades analysis-file + fn-analysis
   clearAbsModuleCache();
   clearPathEnvCaches();
+  // 子路径导出表（harvest-to-abs 的 32 条 LRU）由缓存 env 派生，随 harvest 缓存一并丢弃
+  clearSubpathCache();
   // harvest 进程内缓存与宿主会话同生命周期（此前 clearHarvestCache/
   // clearNodeHarvestCache 全仓只有测试调用，中途安装/变更 @types 不可见）：
   // harvest-auto 的 pkg walk 缓存（含 null 占位）与 harvest-node 的
@@ -82,6 +84,23 @@ export function clearAnalysisSessionCaches(): void {
   // pure memo 同会话生命周期（防 LSP 长会话无界膨胀）
   clearPureMemo();
   clearPureCallMemo();
+  // 宿主的派生缓存（LSP analysisCache 等）与本层同生命周期
+  for (const listener of sessionCacheClearListeners) listener();
+}
+
+/**
+ * 会话缓存清空的监听器——`clearAnalysisSessionCaches` 的每次调用（共享写边界、
+ * 项目配置变更、宿主显式清空）都通知。持有**派生数据**的宿主据此同步丢弃：
+ * LSP 按文档 analysisCache 条目里的活 Abs（bindings / nodeAbsMap）引用的就是会被
+ * 就地改写的收割单例。返回取消函数。
+ */
+const sessionCacheClearListeners = new Set<() => void>();
+
+export function onAnalysisSessionCachesCleared(listener: () => void): () => void {
+  sessionCacheClearListeners.add(listener);
+  return () => {
+    sessionCacheClearListeners.delete(listener);
+  };
 }
 
 /**

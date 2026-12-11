@@ -34,6 +34,8 @@ import {
   nativeParamArity,
   methodBindNames,
   collectForkBindingNames,
+  collectForkBindingNamesForEmit,
+  withForkShadowNames,
   withClassNameHint,
   fnKindSrc,
   getFnFacets,
@@ -231,7 +233,7 @@ export function transpileObjectExpr(
                       implicitReturn: false,
                       varParams: omVarParams,
                     }),
-                    collectForkBindingNames(prop.body).filter((n) => !omVarParams.has(n)),
+                    collectForkBindingNamesForEmit([prop.body], withForkShadowNames(opts, omVarParams)).filter((n) => !omVarParams.has(n)),
                     1,
                     [
                       // Bug 151：setter 的 arguments 长度 = 1（原生 setter 形参 1 个）

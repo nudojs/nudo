@@ -18,7 +18,8 @@ afterAll(() => {
 
 function tscNoEmit(file: string): { ok: boolean; stderr: string } {
   try {
-    execFileSync(process.execPath, [tscBin, "--noEmit", "--strict", "--skipLibCheck", "--ignoreConfig", file], {
+    // 根文件是生成的 `sample.d.ts` ⇒ **不得** --skipLibCheck（会把被测文件整份跳过）。
+    execFileSync(process.execPath, [tscBin, "--noEmit", "--strict", "--ignoreConfig", file], {
       encoding: "utf-8",
       stdio: ["ignore", "pipe", "pipe"],
     });

@@ -42,20 +42,19 @@ import type {
 
 import {
   collectForkBindingNames,
+  collectForkBindingNamesScoped,
   collectPatternNames,
   collectVarHoistNames,
 } from "./helpers.ts";
 import { isRuntimeOpName } from "./runtime-import.ts";
 
-/** 簿记调用（host 发射产物；非副作用，保留——live import 注册剥离会让
- *  analyze 模式丢失绑定刷新）。 */
+/** 簿记调用（host 发射产物；非副作用，保留）。 */
 const BOOKKEEPING_CALLS: ReadonlySet<string> = new Set([
   "__nudoExport",
   "__nudoExportLazy",
   "__nudoExportStar",
   "__nudoRecordBinding",
   "__nudoRecordAssign",
-  "__nudoRegisterImportRefresh",
 ]);
 
 /** 源形态危险全局裸调用（生成形态同样是未声明名的 `$callNamed`）。 */
@@ -75,11 +74,12 @@ const DANGEROUS_GLOBAL_CALLS: ReadonlySet<string> = new Set([
  */
 export function analyzeTopLevelStatements(
   body: readonly Statement[],
+  scopeFns?: ReadonlyMap<string, unknown>,
 ): Statement[] {
   const declared = collectAnalyzeDeclared(body);
   const out: Statement[] = [];
   for (const stmt of body) {
-    if (!shouldStripAnalyzeStatement(stmt, declared)) {
+    if (!shouldStripAnalyzeStatement(stmt, declared, scopeFns)) {
       out.push(stmt);
       continue;
     }
@@ -151,6 +151,7 @@ function addStatementDeclared(stmt: Statement, out: Set<string>): void {
 function shouldStripAnalyzeStatement(
   stmt: Statement,
   declared: ReadonlySet<string>,
+  scopeFns?: ReadonlyMap<string, unknown>,
 ): boolean {
   switch (stmt.type) {
     case "ExpressionStatement":
@@ -159,12 +160,13 @@ function shouldStripAnalyzeStatement(
     case "WhileStatement":
       return true;
     case "IfStatement":
-      // 与 emitIfStatement 的块包装判据同源：臂内有自由绑定写 ⇒ 生成
-      // BlockStatement（旧 post-pass 保留整块）；无 ⇒ 生成裸 `$fork(...)`
-      // 表达式语句（旧 post-pass 剥）。
+      // 与 emitIfStatement 的块包装判据同源：臂内有自由绑定写（含**臂内被调
+      // 命名函数**的写，见 collectForkBindingNamesScoped）⇒ 生成 BlockStatement
+      //（旧 post-pass 保留整块）；无 ⇒ 生成裸 `$fork(...)` 表达式语句（旧
+      // post-pass 剥）。
       return (
-        collectForkBindingNames(stmt.consequent).length === 0 &&
-        collectForkBindingNames(stmt.alternate).length === 0
+        collectForkBindingNamesScoped([stmt.consequent], scopeFns).length === 0 &&
+        collectForkBindingNamesScoped([stmt.alternate], scopeFns).length === 0
       );
     case "LabeledStatement":
       // 标签循环在发射期标签并入内层（无包装语句）：`for` / `while` 直接

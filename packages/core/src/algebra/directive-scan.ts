@@ -207,7 +207,8 @@ function classInstanceKeys(body: readonly unknown[]): Set<string> {
       static?: boolean;
     };
     if (mem.type !== "ClassMethod" && mem.type !== "ClassPrivateMethod") continue;
-    if (mem.kind && mem.kind !== "method") continue; // ctor / get / set
+    // ctor / setter 不是入口；getter 是（普查名 `C.balance`，与入口表同口径）
+    if (mem.kind && mem.kind !== "method" && mem.kind !== "get") continue;
     if (mem.static === true) continue;
     const k = keyNameOf(mem.key);
     if (k) keys.add(k);
@@ -407,10 +408,10 @@ function listFnDirectiveScopesUncached(file: File): FnDirectiveScope[] {
           // class 自身不是函数站点，但要递归 body
         }
         const body = (n.body as { body?: unknown[] })?.body ?? [];
-        // Bug 425：static 与实例**同名** ⇒ scope 名必须区分。族 11 的普查口径
-        // （`scan-top-functions.ts` 的 `collectClassMethods`）是「同名时只登记
-        // **实例**方法」⇒ 指令侧同口径：实例方法保名 `C.m`，静态方法改名
-        // `C.static.m`（类里没有同名实例方法时静态方法仍是 `C.m`——与普查面同名）。
+        // Bug 425：static 与实例**同名** ⇒ scope 名必须区分。族 11 的入口表口径
+        // （语义索引入口表的类方法登记）是「同名时只登记**实例**方法」⇒
+        // 指令侧同口径：实例方法保名 `C.m`，静态方法改名
+        // `C.static.m`（类里没有同名实例方法时静态方法仍是 `C.m`——与入口表同名）。
         const instanceKeys = classInstanceKeys(body);
         for (const m of body) {
           visit(m as Node, { owner: cname, depth: ctx.depth ?? 0, instanceKeys });
@@ -724,8 +725,8 @@ export function findFnDirectiveScope(
     if (!best || (s.depth ?? 0) < (best.depth ?? 0)) best = s;
   }
   if (best !== undefined) return best;
-  // BUG-138：对象字面量方法在两条通道里名字不同——普查面
-  // （`scan-top-functions` 的 `objectMethodKeys`）按**成员键**推裸名 `m`，
+  // BUG-138：对象字面量方法在两条通道里名字不同——入口表面
+  // （语义索引入口表的对象成员登记）按**成员键**登记裸名 `m`，
   // 指令面按 `${owner}.${key}` 建 scope（`api.m`）⇒ 按裸名查恒不命中 ⇒
   // `@nudo:contract` / `@nudo:throws` 整段静默消失（同一注释块里的
   // `@nudo:case` 却按 `api.m` 生效）。裸名未命中时回退到**唯一**的「顶层

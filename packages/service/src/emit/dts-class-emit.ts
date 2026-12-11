@@ -7,14 +7,19 @@
  */
 import { leqAbs } from "@nudojs/core";
 import { absTypeForTsTypeText, sanitizeCommentText } from "@nudojs/core/internal";
-import { WELL_KNOWN_SYMBOLS } from "./dts-type.ts";
+import { droppedAnnotationLine } from "./dts-annotation-text.ts";
 import type {
   DtsClassFieldSurface,
   DtsClassMethodSurface,
   DtsClassSurface,
 } from "./dts-ir.ts";
 import { exportNameRepr } from "./export-binding.ts";
-import { formatPropKey, paramDeclOf, splitTopLevel } from "./dts-text.ts";
+import { ANON_DEFAULT_CENSUS, anonDefaultLocalName } from "./dts-module-emit.ts";
+import {
+  memberKeyText,
+  paramDeclOf,
+  splitTopLevel,
+} from "./dts-text.ts";
 
 /**
  * 静态字段修饰符前缀（BUG-041）：`static` 必须排在 `readonly` 之前
@@ -90,18 +95,6 @@ export function analysisLineParamNames(line: string): string[] | undefined {
 }
 
 /**
- * 类成员键的声明文本：符号键还原成 `[Symbol.iterator]` 括号形态（BUG-216），
- * 其余与对象键同口径（ident / 数字 / JSON 引号）。
- */
-export function memberKeyText(name: string, symbolKey?: boolean): string {
-  if (symbolKey === true) {
-    const sym = WELL_KNOWN_SYMBOLS.get(name);
-    if (sym !== undefined) return `[${sym}]`;
-  }
-  return formatPropKey(name);
-}
-
-/**
  * 类方法声明行（BUG-175 / BUG-215 / BUG-216）：有 `overloads` ⇒ 只发声明集
  * （不发实现），否则发单条签名；`?` / 符号键 / 类型形参子句逐条保留。
  */
@@ -119,6 +112,16 @@ export function classMethodDeclLines(
       .join(", ");
     return `${prefix}${st}${key}${sig.typeParams ?? ""}(${params}): ${sig.returnType ?? "unknown"};`;
   });
+}
+
+/**
+ * 类字段声明行：字段面上挂着不可发布的源码注解（`droppedAnnotation`）时，先落
+ * 台账行再落声明（与返回位同一份台账：`// nudo:dropped-type-annotation C.x: Hidden
+ * (field type) — …`，声明里的类型是回落结果）。
+ */
+export function classFieldDeclLines(f: DtsClassFieldSurface, prefix: string): string[] {
+  const decl = `${prefix}${memberKeyText(f.name, f.symbolKey)}${f.optional ? "?" : ""}: ${f.type};`;
+  return f.droppedAnnotation === undefined ? [decl] : [droppedAnnotationLine(f.droppedAnnotation), decl];
 }
 
 /**
@@ -150,7 +153,14 @@ export function refineObservedReturn(
   return members.includes(annotationEvidence) ? annotationEvidence : observed;
 }
 
-/** 类声明行（导出形态 + 类型形参 + 超类 + 构造器 + 方法 + 字段 + 修饰符） */
+/**
+ * 类声明行（导出形态 + 类型形参 + 超类 + 构造器 + 方法 + 字段 + 修饰符）。
+ *
+ * `className` 是普查名：匿名默认导出类（`export default class {…}`）的普查名是
+ * {@link ANON_DEFAULT_CENSUS}，源码里没有本地名 ⇒ 产物里的类名按
+ * `takenNames`（产物模块作用域里已占用的名字，见 {@link dtsModuleScopeNames}）
+ * 合成，不与模块里的真实绑定撞名。
+ */
 export function dtsClassDeclaration(
   className: string,
   cls: DtsClassSurface | undefined,
@@ -162,9 +172,16 @@ export function dtsClassDeclaration(
     string,
     { lines?: string[]; accessibility?: "private" | "protected" | "public" }
   > = new Map(),
+  takenNames: ReadonlySet<string> = new Set(),
 ): string[] {
   const body: string[] = [];
   const methodNames = new Set<string>();
+  // 访问器不是方法：分析面把 getter 登记成零形参入口（普查名 `C.prop`），声明
+  // 只发 `get` / `set` 行（下方 accessors 循环）。这里不发方法声明（方法 + 同名
+  // 访问器 = 重复成员，产物自身编译不过），只把该入口的 JSDoc（Case / Contract
+  // 叠加）挪到 `get` 行上。
+  const accessorNames = new Set((cls?.accessors ?? []).map((a) => a.name));
+  const accessorDocs = new Map<string, string[]>();
   if (cls?.hasPrivateIdentifier) body.push("#private;");
   for (const idx of cls?.indexSignatures ?? []) body.push(idx);
   if (cls?.ctorOverloads !== undefined && cls.ctorOverloads.length > 0) {
@@ -216,6 +233,15 @@ export function dtsClassDeclaration(
     );
   };
   for (const m of memberList) {
+    if (accessorNames.has(m.member)) {
+      // 入口行 = 前导 JSDoc 块（`/**` … `*/`）+ 签名行；只留 JSDoc。行元素可能是
+      // 多行串（与方法循环的 `split("\n")` 同口径拆开，类体缩进逐行加）。
+      const docEnd = m.lines.findIndex((l) => l.trim().endsWith("*/"));
+      if (docEnd !== -1) {
+        accessorDocs.set(m.member, m.lines.slice(0, docEnd + 1).flatMap((l) => l.split("\n")));
+      }
+      continue;
+    }
     if (staticOnly.has(m.member)) continue;
     methodNames.add(m.member);
     const own = instanceSurface.find((x) => x.name === m.member);
@@ -242,7 +268,10 @@ export function dtsClassDeclaration(
     methodNames.add(m.name);
     const parts = [m.accessibility ?? "", m.isAbstract ? "abstract" : ""].filter(Boolean);
     const prefix = parts.length > 0 ? `${parts.join(" ")} ` : "";
-    body.push(...classMethodDeclLines(m, { prefix }));
+    // 返回位：声明注解 → 源码注解证据（BUG-156）→ 方法体观测 → unknown（与
+    // 继承视图 staticSurface 同一条链）
+    const ret = m.returnType ?? m.annotationReturnType ?? m.observedReturnType ?? "unknown";
+    body.push(...classMethodDeclLines({ ...m, returnType: ret }, { prefix }));
   }
   const analysisReturnOf = (name: string, params: readonly string[]): string | undefined => {
     const entry = memberList.find((m) => m.member === name);
@@ -276,26 +305,22 @@ export function dtsClassDeclaration(
     body.push(...classMethodDeclLines({ ...m, returnType: ret }, { static: true, prefix }));
   }
   for (const f of cls?.staticFields ?? []) {
-    body.push(
-      `${staticFieldPrefix(f)}${memberKeyText(f.name, f.symbolKey)}${f.optional ? "?" : ""}: ${f.type};`,
-    );
+    body.push(...classFieldDeclLines(f, staticFieldPrefix(f)));
   }
   for (const a of cls?.accessors ?? []) {
     const acc = a.accessibility ? `${a.accessibility} ` : "";
     const st = a.isStatic ? "static " : "";
     const ab = a.isAbstract ? "abstract " : "";
     const key = memberKeyText(a.name, a.symbolKey);
-    body.push(
-      a.kind === "get"
-        ? `${acc}${st}${ab}get ${key}(): ${a.type};`
-        : `${acc}${st}${ab}set ${key}(v: ${a.type});`,
-    );
+    if (a.kind === "get") {
+      body.push(...(accessorDocs.get(a.name) ?? []), `${acc}${st}${ab}get ${key}(): ${a.type};`);
+    } else {
+      body.push(`${acc}${st}${ab}set ${key}(v: ${a.type});`);
+    }
   }
   for (const f of fields) {
     if (methodNames.has(f.name)) continue;
-    body.push(
-      `${fieldPrefix(f)}${memberKeyText(f.name, f.symbolKey)}${f.optional ? "?" : ""}: ${f.type};`,
-    );
+    body.push(...classFieldDeclLines(f, fieldPrefix(f)));
   }
   const typeParams = cls?.typeParams ?? [];
   const typeParamsText =
@@ -304,7 +329,8 @@ export function dtsClassDeclaration(
     body.length > 0
       ? `\n${body.map((l) => (l.trim() === "" ? l : `  ${l}`)).join("\n")}\n`
       : "";
-  const declaredName = className === "default" ? "_default" : className;
+  const declaredName =
+    className === ANON_DEFAULT_CENSUS ? anonDefaultLocalName(takenNames) : className;
   const superExpr = cls?.superExpressionText;
   const baseName = `__nudo_base_${declaredName}`;
   const degradedSuper = superText === "" && superExpr !== undefined;

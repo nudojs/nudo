@@ -12,7 +12,15 @@ import { $objAccessor, lookupObjAccessor, migrateAccessors } from "./accessors.t
 import { getFnImpl, isAbsApplyResult } from "./abs-fn.ts";
 import { recordMayThrow, formatThrowsAbs, errorTypeAbs } from "./diagnostics/may-throw.ts";
 import { NudoThrow } from "./diagnostics/nudo-throw.ts";
-import { enterCall, exitCall, callBudgetKey, stableCallId, truncatedAbs } from "./call-budget.ts";
+import {
+  MAX_UNION_WIDTH,
+  enterCall,
+  exitCall,
+  callBudgetKey,
+  noteUnionWidthTruncation,
+  stableCallId,
+  truncatedAbs,
+} from "./call-budget.ts";
 import { classInstanceInnerOf, getEvalClass } from "./exec/class-registry.ts";
 
 /**
@@ -380,13 +388,15 @@ export function propertyKeyOf(a: Abs | undefined): string | undefined {
 export type ObjShape = {
   k: "obj";
   slots: Record<string, Slot>;
-  index?: { key: Abs; value: Abs };
+  /** `fromWrite`：索引域来自计算键**写**累积（非声明索引签名）⇒ 只有被写过
+   *  的键保证存在，任意键读要并 undefined（见 `$idxSet` / 读面）。 */
+  index?: { key: Abs; value: Abs; fromWrite?: boolean };
   open?: boolean;
 };
 
 export function objOf(
   slots: Record<string, Slot>,
-  opts?: { index?: { key: Abs; value: Abs }; open?: boolean },
+  opts?: { index?: { key: Abs; value: Abs; fromWrite?: boolean }; open?: boolean },
 ): Abs {
   const shape: ObjShape = { k: "obj", slots };
   if (opts?.index) shape.index = opts.index;
@@ -772,8 +782,15 @@ function evalGetterDomain(get: (t: Abs) => Abs, recv: Abs): Abs {
   }
 }
 
-/** 值级 join：同型双字面量保留为枚举 sum；其余 prim 同型收成 path */
-export function joinValues(a: Abs, b: Abs): Abs {
+/** 值级 join：同型双字面量保留为枚举 sum；其余 prim 同型收成 path。
+ *
+ * `keyCache`：一次列表折叠内的去重键缓存（见 {@link joinValuesFold}）；
+ * 缺省 = 每次算完整结构键。仅当本步不可能执行用户闭包时调用方才传它。 */
+export function joinValues(
+  a: Abs,
+  b: Abs,
+  keyCache?: Map<Abs, string>,
+): Abs {
   if (a.shape.k === "never") return b;
   if (b.shape.k === "never") return a;
 
@@ -797,28 +814,61 @@ export function joinValues(a: Abs, b: Abs): Abs {
       if (nanA || nanB) {
         return abs(a.shape, undefined, undefined, confJoin(confJoin(a.conf, b.conf), "path"));
       }
-      return makeSum(a, b);
+      return makeSum(a, b, keyCache);
     }
     // 同 prim 但带 pred 证据（min/max 界等）：收成 bare path 会丢界，
     // 条件返回 `return 0; return clamp(n)` 证不出后置。保留 sum 逐臂对账。
     const hasPred = (x: Abs): boolean => !!x.pred && x.pred.op !== "true";
     if (hasPred(a) || hasPred(b)) {
-      return makeSum(a, b);
+      return makeSum(a, b, keyCache);
     }
     return abs(a.shape, undefined, undefined, confJoin(confJoin(a.conf, b.conf), "path"));
   }
 
-  return makeSum(a, b);
+  return makeSum(a, b, keyCache);
 }
 
-export function makeSum(a: Abs, b: Abs): Abs {
-  const members = flattenSum([a, b]);
+/** 联合成员收拢宽度：同一种 prim 的成员超过它即收成该 prim 的 path 域
+ *  （字面量枚举与符号项同口径；见 makeSum 的两处收拢）。 */
+const SUM_MEMBER_COLLAPSE_WIDTH = 16;
+
+export function makeSum(
+  a: Abs,
+  b: Abs,
+  keyCache?: Map<Abs, string>,
+): Abs {
+  // 同一对象自并 = 自身：flattenSum([a, a]) 去重后恰好剩 a（非 sum 形态；
+  // sum 形态需重建满宽联合，保持旧路径）。跳过两次完整结构键。
+  if (a === b && a.shape.k !== "sum") return a;
+  // 过长的**同一种 prim** 联合（不分字面量 / 符号项）先于去重收成该 prim 的
+  // path 域。与下面「同 prim 字面量」收拢同一纪律，但先于 flattenSum：
+  // 宽联合的结构键去重按成员逐次整棵展开（8 层嵌套循环的抽象出口 join 实测
+  // 228 成员 × ~550 字符），且收起后成员不再回流到 `cursor++` 之类的一元算术
+  // （分发对 228 个成员各算一次）。成员非 sum 是 flattenSum 不变量 ⇒ 一跳判定。
+  if (a.shape.k === "sum" || b.shape.k === "sum") {
+    const m1 = a.shape.k === "sum" ? a.shape.members : [a];
+    const m2 = b.shape.k === "sum" ? b.shape.members : [b];
+    if (m1.length + m2.length > SUM_MEMBER_COLLAPSE_WIDTH) {
+      const first = m1[0]!;
+      let samePrim = first.shape.k === "prim";
+      if (samePrim) {
+        const type = (first.shape as { type: string }).type;
+        const allOfType = (ms: Abs[]): boolean =>
+          ms.every(
+            (m) => m.shape.k === "prim" && (m.shape as { type: string }).type === type,
+          );
+        if (!allOfType(m1) || !allOfType(m2)) samePrim = false;
+      }
+      if (samePrim) return abs(first.shape, undefined, undefined, "path");
+    }
+  }
+  const members = flattenSum([a, b], keyCache);
   // 构造器不变量：sum 不得空 members。双空（或 flatten 后为空）折 never
   //——下游分发 helper 对 members.map(...).reduce 无初值会抛宿主 TypeError。
   if (members.length === 0) return never;
   if (members.length === 1) return members[0]!;
   // 过长同 prim 字面量枚举收成 path，避免 sum 成员爆炸（循环 unroll / reduce）
-  if (members.length > 16) {
+  if (members.length > SUM_MEMBER_COLLAPSE_WIDTH) {
     const first = members[0]!;
     const samePrimLit =
       first.shape.k === "prim" &&
@@ -833,13 +883,21 @@ export function makeSum(a: Abs, b: Abs): Abs {
       return abs(first.shape, undefined, undefined, "path");
     }
   }
+  // 联合宽度上限：成员各不相同的宽联合超过 MAX_UNION_WIDTH 个 ⇒ 整体放宽为
+  // unknown#opaque（fail-closed，与 fork 截断同一形态）并上报
+  // nudo:union-truncated。同 prim 字面量枚举已在上面收成 path；此前这里没有
+  // 上限，指数增长的联合一路涨到宿主 `push(...members)` 的实参上限才停。
+  if (members.length > MAX_UNION_WIDTH) {
+    noteUnionWidthTruncation(members.length);
+    return truncatedAbs();
+  }
   return {
     shape: { k: "sum", members },
     conf: confJoin(a.conf, b.conf),
   };
 }
 
-function flattenSum(xs: Abs[]): Abs[] {
+function flattenSum(xs: Abs[], keyCache?: Map<Abs, string>): Abs[] {
   const out: Abs[] = [];
   for (const x of xs) {
     if (x.shape.k === "sum") out.push(...x.shape.members);
@@ -851,15 +909,28 @@ function flattenSum(xs: Abs[]): Abs[] {
   // （`cond ? (() => 1) : (() => 2)` 调用结果不是 single exact）。
   // 注：absShapeKey 保持纯结构契约（env-loader 的「同一声明」去重依赖
   // 结构相等），实现身份只在 makeSum 去重面生效。
+  // keyCache（仅列表折叠内提供）：同一 Abs 对象复用已算出的键——折叠里
+  // 同一值会作为「累积结果 / 下一元素」反复出现，重算整棵结构键是纯浪费。
   const seen = new Set<string>();
   const deduped: Abs[] = [];
   for (const x of out) {
-    const key = sumDedupeKey(x);
+    const key = keyCache ? cachedSumDedupeKey(x, keyCache) : sumDedupeKey(x);
     if (seen.has(key)) continue;
     seen.add(key);
     deduped.push(x);
   }
   return deduped;
+}
+
+/** 折叠内去重键：按 Abs 对象身份复用（键只在该次折叠内有效；调用方保证
+ *  此期间操作数不被原地修改——只有两侧 obj 的 join 步会执行用户 getter，
+ *  该步不使用缓存且步前清空）。 */
+function cachedSumDedupeKey(a: Abs, keyCache: Map<Abs, string>): string {
+  const hit = keyCache.get(a);
+  if (hit !== undefined) return hit;
+  const key = sumDedupeKey(a);
+  keyCache.set(a, key);
+  return key;
 }
 
 /** makeSum 去重键：结构键 + 递归的 fn 实现身份与 conf。
@@ -920,12 +991,18 @@ function identitySuffix(a: Abs, seen: Set<object> = new Set()): string {
           out += `|o:${k}${identitySuffix(s.slots[k]!.value, seen)}`;
         }
         if (s.index) {
-          out += `|ik:${identitySuffix(s.index.key, seen)}|iv:${identitySuffix(s.index.value, seen)}`;
+          out += `|ik:${identitySuffix(s.index.key, seen)}|iv:${identitySuffix(s.index.value, seen)}${s.index.fromWrite ? "|iw" : ""}`;
         }
         break;
       }
       case "brand":
-        out += identitySuffix(s.shape, seen);
+        // 收割产物（带 qid）按身份取键 ⇒ 去重键的附加面同口径：成员面是共享 DAG，
+        // 按路径展开 = 指数级（同 absKey）。实参是小值，照常进。
+        if (s.qid !== undefined) {
+          out += `|q|a:${(s.args ?? []).map((x) => identitySuffix(x, seen)).join(",")}`;
+        } else {
+          out += identitySuffix(s.shape, seen);
+        }
         break;
       case "eff": {
         out += identitySuffix(s.inner, seen);
@@ -1054,10 +1131,14 @@ function sameFnSlots(
  * 函数 join：签名并（重载），禁止 (A|C)→(B|D)。
  * 同名同参且**可观察元数据全同** → 同一值（折叠成 a）；否则 sum。
  */
-export function joinFunctions(a: Abs, b: Abs): Abs {
+export function joinFunctions(
+  a: Abs,
+  b: Abs,
+  keyCache?: Map<Abs, string>,
+): Abs {
   const sa = a.shape;
   const sb = b.shape;
-  if (sa.k !== "fn" || sb.k !== "fn") return makeSum(a, b);
+  if (sa.k !== "fn" || sb.k !== "fn") return makeSum(a, b, keyCache);
   const an = sa.name;
   const bn = sb.name;
   if (an && an === bn) {
@@ -1068,10 +1149,10 @@ export function joinFunctions(a: Abs, b: Abs): Abs {
       // 函数实现身份同样必须相同：同名同参不同函数体（不同 impl）不是同一值
       return getFnImpl(a) === getFnImpl(b) && sameFnObservables(sa, sb)
         ? a
-        : makeSum(a, b);
+        : makeSum(a, b, keyCache);
     }
   }
-  return makeSum(a, b);
+  return makeSum(a, b, keyCache);
 }
 
 /** 简短 shape 标签（join 路径注释用；不递归展开深层结构） */
@@ -1194,8 +1275,16 @@ function sameShapeJoinNote(a: Abs, b: Abs): string | undefined {
   return undefined;
 }
 
-/** 通用 join：分派到对象/函数/值 */
-export function joinAbs(a: Abs, b: Abs): Abs {
+/** 通用 join：分派到对象/函数/值。
+ *
+ * `keyCache`：一次列表折叠内的去重键缓存（见 {@link joinValuesFold}）。
+ * **两侧都是 obj 的步不得传**——joinObjects 会经 evalGetterDomain 执行
+ * 用户 getter（可能原地改后续元素），键缓存随步失效；缺省 = 每次算完整键。 */
+export function joinAbs(
+  a: Abs,
+  b: Abs,
+  keyCache?: Map<Abs, string>,
+): Abs {
   // 单一出口：所有分支的结果统一过 inheritJoinFacets（槽位容器只在两侧
   // 一致时继承）。never 吸收直接返回非空一侧本身，其槽位随之保留。
   let out: Abs;
@@ -1209,14 +1298,43 @@ export function joinAbs(a: Abs, b: Abs): Abs {
     if (annotated !== joined) migrateAccessors(joined, annotated);
     out = annotated;
   } else if (a.shape.k === "fn" && b.shape.k === "fn") {
-    out = annotateJoinPath(a, b, joinFunctions(a, b));
+    out = annotateJoinPath(a, b, joinFunctions(a, b, keyCache));
   } else {
-    const result = joinValues(a, b);
+    const result = joinValues(a, b, keyCache);
     // 推导图打点：任一侧有标签时结果挂 join 边（工件聚合；check 分轨不依赖）
     noteDerivationJoin([a, b], result);
     out = annotateJoinPath(a, b, result);
   }
   return inheritJoinFacets(a, b, out);
+}
+
+/**
+ * 列表 join 折叠：语义与 `els.reduce((x, y) => joinAbs(x, y))` **逐字节一致**
+ * （同一顺序、同一中间结果与 pathNote），但在本次折叠内复用每个 Abs 对象的
+ * 去重键（`sumDedupeKey`）。
+ *
+ * 为什么：Map/Set 元素并这类调用点会把同一批值反复折进累积联合；每次都从
+ * 头走一遍整棵结构键是 O(K²) 的纯重复工作（实测 in-repo 分析里占半数以上
+ * CPU）。缓存的生命周期严格限于本函数，不跨调用 ⇒ 不存在陈旧键。
+ *
+ * 失效纪律：唯一会在 join 期间执行用户闭包的分支是「两侧 obj」的
+ * `joinObjects`（`evalGetterDomain` 调 getter）。该步**不传缓存且步前清空**
+ * （getter 可能原地修改后续元素的 Abs）；其余步只读操作数。
+ */
+export function joinValuesFold(els: Abs[]): Abs | undefined {
+  if (els.length === 0) return undefined;
+  let acc = els[0]!;
+  const keyCache = new Map<Abs, string>();
+  for (let i = 1; i < els.length; i++) {
+    const x = els[i]!;
+    if (isObj(acc) && isObj(x)) {
+      keyCache.clear();
+      acc = joinAbs(acc, x);
+    } else {
+      acc = joinAbs(acc, x, keyCache);
+    }
+  }
+  return acc;
 }
 
 // --- Object.create(null) 无原型标记 ---
@@ -1359,4 +1477,71 @@ export function markEntryDomainAbs(o: Abs): Abs {
 /** 该 Abs 是否来自入口声明域（形参 / 构造器形参 / `--abs` 实参） */
 export function isEntryDomainAbs(o: Abs | undefined): boolean {
   return !!o && getPropFlags(o)?.has(ENTRY_DOMAIN_MARK) === true;
+}
+
+// ---------------------------------------------------------------------------
+// 执行臂合并标记（`$join` 产物 → 「这个 union 的成员是**实际执行路径**上
+// 的值」）
+//
+// fork / switch / try 的绑定合并经 `$join` 产出 union：每个成员都是某条臂
+// 真实跑出来的值 ⇒ nullish 臂上的方法读/调用原生定抛（`let o; if (x) o =
+// { m(){} }; o.m()` 的 falsy 臂 `undefined.m` → TypeError）。这与「类型层
+// 可选性」派生的 undefined 臂（optional 槽读 `node.name` / 正则捕获组
+// `m[1]`）不同：后者的 undefined 臂是守卫事实的原料（issue #136，union
+// 派发不建模抛）。两者在 Abs 层同形，差别只在构造点 ⇒ 在 `$join` 打标。
+// ---------------------------------------------------------------------------
+
+/** 「执行臂合并」标记位（prop flags 侧表键——不进槽表，对枚举面零副作用） */
+const ARM_UNION_MARK = "@@nudoArmUnion";
+
+/** 标记 `$join` 产出的 union（成员的 nullish 臂是实际执行路径上的值）。
+ *  消费方（union 接收者的方法调用）只在 **nullish 成员**上读这个标记 ⇒ 没有
+ *  nullish 成员就不写侧表：`$join` 是 fork / 循环出口 join 的热点，
+ *  `setPropFlags` 每次克隆整张 flags Map，不能挂在每次 sum 产出上。 */
+export function markArmUnionAbs(o: Abs): Abs {
+  if (o.shape.k !== "sum") return o;
+  let hasNullish = false;
+  for (const m of o.shape.members) {
+    const t = m.term;
+    if (t?.op === "lit" && (t.value === null || t.value === undefined)) {
+      hasNullish = true;
+      break;
+    }
+  }
+  if (!hasNullish) return o;
+  setPropFlags(o, ARM_UNION_MARK, {
+    writable: false,
+    enumerable: false,
+    configurable: false,
+  });
+  return o;
+}
+
+/** 该 Abs 是否是执行臂合并产出的 union */
+export function isArmUnionAbs(o: Abs | undefined): boolean {
+  return !!o && getPropFlags(o)?.has(ARM_UNION_MARK) === true;
+}
+
+// ---------------------------------------------------------------------------
+// 写累积索引域（`shape.index.fromWrite`）的读投影
+// ---------------------------------------------------------------------------
+
+/** 缺失键的 Abs（prim undefined；`$get` 侧用 state 的 `undef()`，同一语义面）。 */
+const INDEX_ABSENT: Abs = abs({ k: "unknown" }, { op: "lit", value: undefined }, undefined, "exact");
+
+/** 读投影缓存（按值域 Abs 身份；joinAbs 纯函数 ⇒ memo 安全）。热路径：
+ *  同一索引域被反复读（动态键缓存对象）。 */
+const fromWriteReadCache = new WeakMap<Abs, Abs>();
+
+/**
+ * 写累积索引域（`fromWrite`）的**任意键读**投影：只有被写过的键保证存在 ⇒
+ * 读结果并 undefined。声明索引签名（`Record<K,V>` / envObj / fromEntries
+ * 声明面）不走本函数（保持「键按类型存在」语义）。
+ */
+export function fromWriteIndexReadValue(value: Abs): Abs {
+  const hit = fromWriteReadCache.get(value);
+  if (hit !== undefined) return hit;
+  const out = joinAbs(value, INDEX_ABSENT);
+  fromWriteReadCache.set(value, out);
+  return out;
 }

@@ -85,7 +85,8 @@ L2 harvest 落地形态（与实现对齐）：
 | 落地范围 | `@types/node`（`harvest-node.ts` B2）+ 通用包 harvest（`harvestPackageWithDisk`）；`harvest-json.ts` / `harvest-disk.ts` |
 | 默认 | **开**——harvest 路径自动读写盘（区别于 L1 CheckJson 默认关） |
 | 位置 | `~/.cache/nudo/deps`；`NUDO_DEPS_CACHE_DIR` 覆盖；`off`/`0` 关闭 |
-| 键 | `HARVEST_DISK_ABI` + pkg + pkgVersion + knobs(`maxFiles`) + `dtsClosureHash`（每个实际读到的 `.d.ts` 内容 sha256）→ `sha256Hex` |
+| 体积上限 | `NUDO_DEPS_CACHE_MAX_MB`（默认 256 MiB）；写盘后按 FIFO（mtime 最旧优先）淘汰到上限内，刚写的条目不淘汰 |
+| 键 | `HARVEST_DISK_ABI` + pkg + pkgVersion + knobs(`maxFiles`) + `dtsClosureHash`（每个实际读到的 `.d.ts`：相对包根的路径标签 + 内容 sha256，按标签排序）→ `sha256Hex`；与检出目录无关，同版本包跨项目 / worktree 命中 |
 | 值 | `HarvestJson` 签名投影（modules/globals → `HarvestSig`）；读回 `materializeHarvestJson` → mock Abs 导出表（丢 pred/conf） |
 | 降级链（B2） | 磁盘 miss / harvest 失败 / `@types/node` 缺失 → 手写 `@nudojs/env` node 面，结果标 **`degraded: true`**；重叠处手写 wins（`mergeHarvestUnderEnv`） |
 | 进程内缓存 | 成功 + 终态失败（`not-found`/`no-dts`/`failed`）都进 L0 Map，防重试风暴；`disabled`（`NUDO_HARVEST_NODE=off`）**从不缓存** |

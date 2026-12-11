@@ -4,6 +4,8 @@
  * 与 parser.parse 同插件集 + 统一 TS 剥除。
  *
  * 进程内 LRU：同一 source 字符串只 parse 一次（check / generalize / eval 共享）。
+ * 条目有两种：剥除 AST（缺省）与 keepTs AST（`shared: true`，只读消费方声明），
+ * 同一源码的两棵树以键上的 `keepTs` 标记区分。
  *
  * `opts.filename`（可选）：**知道扩展名**的调用方（如 check 面）传文件名 ⇒
  * 解析插件集按扩展名选（`.js` 不开 typescript 插件——Bug 633）。缺省 = 旧行为。
@@ -16,14 +18,24 @@ import type { File } from "@babel/types";
 import { lowerCjsExportAssignments, stripTypes } from "../strip-types.ts";
 
 /**
- * 会话内 AST 缓存上限。key 是完整 source——碰撞安全（SameValueZero），
- * 但每个条目都钉住一份源码文本，故 cap 必须远小于「随便缓存」：
- * 16 × 1MB ≈ 16MB 源码 key 上界（File 本体另计）。
+ * 会话内 AST 缓存上限。key 是完整 source 字符串——碰撞安全（SameValueZero），
+ * 但每个条目都钉住一份源码文本，故按**源码字符总量**封顶：32M 字符
+ * （≈ 32 × 1MB；File 本体另计），条数另设 512 的硬上限（防海量小片段）。
+ *
+ * 每个带 TS 注解的文件占**两个**条目：剥除 AST（分析面）与 keepTs AST
+ * （注解表 / 导入类型引用，`shared: true`）。只按条数封顶（曾为 16 项）在
+ * 一个依赖图就有七八十个模块的工程上持续抖动：同一模块的几次解析互相淘汰，
+ * 命中率的上界由「图里的文件数」决定；上限只够一种形态时（256 项对 173 个
+ * 文件）第二种形态一进来就把剥除条目挤出去重解析——descriptor.ts 实测
+ * 剥除解析 300 → 441 次。
  */
-const MAX_AST_CACHE = 16;
+const MAX_AST_CACHE_CHARS = 32_000_000;
+const MAX_AST_CACHE_ENTRIES = 512;
 /** Skip caching sources whose text alone would dominate session memory. */
 const MAX_AST_SOURCE_CHARS = 1_000_000;
 const astCache = new Map<string, File>();
+/** 缓存里全部键的字符数（键 = 前缀 + 完整源码）。 */
+let astCacheChars = 0;
 
 /**
  * 解析插件集（**按文件扩展名**选）。
@@ -47,7 +59,7 @@ type ParsePlugin =
   | "jsx"
   | "decoratorAutoAccessors"
   | "decorators";
-type ParseMode = "ts" | "js";
+export type ParseMode = "ts" | "js";
 const PLUGINS_BY_MODE: Record<ParseMode, readonly ParsePlugin[]> = {
   // Bug 376：TS 4.9 `accessor` 与 TS 5 标准装饰器都是合法 TS，Babel 默认
   // 不开启对应插件 ⇒ 整文件硬解析失败。标准装饰器（非 legacy）与 tsc 5+
@@ -67,7 +79,13 @@ function withoutJsx(plugins: readonly ParsePlugin[]): ParsePlugin[] {
   return plugins.filter((p) => p !== "jsx");
 }
 
-function parseModeFor(filename: string | undefined): ParseMode {
+/**
+ * 文件的解析模式：`.js` / `.mjs` / `.cjs` / `.jsx`（大小写不敏感）是 `"js"`，其余
+ * （含没有文件名）是 `"ts"`。这是仓内「输入是不是 JavaScript」的**唯一**判据——
+ * dts 投影面按它决定 nudo 推断通道要不要做 JS 专属的渲染（如无返回值函数的
+ * `void`）；TS 输入的 legacy 通道因此逐字节不变。
+ */
+export function parseModeFor(filename: string | undefined): ParseMode {
   if (!filename) return "ts";
   const lower = filename.toLowerCase();
   return lower.endsWith(".js") ||
@@ -80,6 +98,7 @@ function parseModeFor(filename: string | undefined): ParseMode {
 
 export function resetParseSourceCache(): void {
   astCache.clear();
+  astCacheChars = 0;
 }
 
 export function getParseSourceCacheSize(): number {
@@ -271,8 +290,28 @@ function maskCommentsAndStrings(source: string): string {
  * 写法同样是合法 ESM。
  */
 type SourceType = "module" | "script";
-function sourceTypeFor(filename: string | undefined, source: string): SourceType {
+
+/**
+ * 文件名对 sourceType 的全部影响，归结为三类（与源码无关）：`.cjs` / `.cts`
+ * 恒 CJS，`.mjs` / `.mts` 恒 ESM，其余由源码标记决定。
+ *
+ * AST 缓存键用类别，不用 `sourceTypeFor` 的结果：后者每次调用都要对整段源码
+ * 做一次等长掩码，缓存命中时也付（`nudo check` 自身耗时的约两成）。同一
+ * （插件模式, 类别, 源码）下 sourceType 恒相同 ⇒ 缓存项对同类别的任何文件名
+ * 都成立。
+ */
+type ExtClass = "cjs" | "mjs" | "other";
+function extClassFor(filename: string | undefined): ExtClass {
   const lower = (filename ?? "").toLowerCase();
+  return lower.endsWith(".cjs") || lower.endsWith(".cts")
+    ? "cjs"
+    : lower.endsWith(".mjs") || lower.endsWith(".mts")
+      ? "mjs"
+      : "other";
+}
+
+function sourceTypeFor(filename: string | undefined, source: string): SourceType {
+  const ext = extClassFor(filename);
   const code = maskCommentsAndStrings(source);
   // ESM 语法（含 `import.meta`）显式优先——`.cts` / `.cjs` 里也常写
   // `export function …`（tsc 会降级成 CJS 产物，nudo 的门禁同样按模块解析）。
@@ -283,8 +322,8 @@ function sourceTypeFor(filename: string | undefined, source: string): SourceType
   if (/(?<![\w$.])import\b(?!\s*[(:])/.test(code) || /(?<![\w$.])export\b(?!:)/.test(code)) {
     return "module";
   }
-  if (lower.endsWith(".cjs") || lower.endsWith(".cts")) return "script";
-  if (lower.endsWith(".mjs") || lower.endsWith(".mts")) return "module";
+  if (ext === "cjs") return "script";
+  if (ext === "mjs") return "module";
   return /\bmodule\.exports\b|\bexports\.[A-Za-z_$]|\brequire\s*\(/.test(code)
     ? "script"
     : "module";
@@ -352,21 +391,40 @@ function parseUncached(
   return stripTypes(ast, source, { exportAssignment: "cjs" });
 }
 
-export function parseSource(
-  source: string,
-  opts?: { errorRecovery?: boolean; keepTs?: boolean; filename?: string },
-): File {
-  // keepTs 与 errorRecovery 同属兜底/特殊路径，不进缓存（缓存条目是剥除后的 AST）
-  if (opts?.keepTs === true || opts?.errorRecovery === true) {
+/** `parseSource` 的选项。 */
+export type ParseSourceOptions = {
+  errorRecovery?: boolean;
+  keepTs?: boolean;
+  filename?: string;
+  /**
+   * keepTs AST **进会话缓存**：调用方承诺只读使用（不就地改写节点），与同源
+   * 的剥除 AST 并存（缓存键带 `keepTs` 标记）。
+   *
+   * 剥除 AST 的全部消费方都只读 ⇒ 缺省缓存。keepTs 的消费方里有发射面的就地
+   * 改写（migrate 的 `stripTsToJs` 对解析结果直接 `stripTypes`），共享一棵树会
+   * 被改坏 ⇒ keepTs 缺省不缓存，由只读的消费方显式声明；合成片段
+   * （`type __t = <text>;`，调用方自带 memo）也不声明——进 LRU 只会挤掉真实
+   * 文件的条目。errorRecovery 恒不缓存，与本项无关。
+   */
+  shared?: boolean;
+};
+
+export function parseSource(source: string, opts?: ParseSourceOptions): File {
+  // errorRecovery 是兜底路径，不进缓存；keepTs 只在调用方声明只读（shared）时共享
+  if (opts?.errorRecovery === true || (opts?.keepTs === true && opts?.shared !== true)) {
     return parseUncached(source, opts);
   }
   if (source.length > MAX_AST_SOURCE_CHARS) {
     return parseUncached(source, opts);
   }
-  // 缓存键必须含**插件模式 + 模块类型**：同一段源码在 `.js`（无 typescript
-  // 插件）与 `.ts`（有）下是两棵不同的 AST，在 ESM / CJS 下也是 ⇒ 只按
-  // source 做键会让两棵树串味。
-  const key = `${parseModeFor(opts?.filename)}:${sourceTypeFor(opts?.filename, source)}\u0000${source}`;
+  // 缓存键必须含**插件模式 + 模块类型的来源类别**：同一段源码在 `.js`（无
+  // typescript 插件）与 `.ts`（有）下是两棵不同的 AST，`.cjs` 与 `.mjs` 下
+  // 也是 ⇒ 只按 source 做键会让两棵树串味。类别之外（`.js` / `.ts` …）的
+  // module / script 由源码标记决定，同一段源码恒同值，不必进键（见
+  // `extClassFor`）。keepTs 与剥除是两棵树（剥除就地变异）⇒ 键带标记。
+  const key = `${parseModeFor(opts?.filename)}:${extClassFor(opts?.filename)}${
+    opts?.keepTs === true ? ":keepTs" : ""
+  }\u0000${source}`;
   const hit = astCache.get(key);
   if (hit !== undefined) {
     astCache.delete(key);
@@ -374,10 +432,13 @@ export function parseSource(
     return hit;
   }
   const ast = parseUncached(source, opts);
-  if (astCache.size >= MAX_AST_CACHE) {
-    const oldest = astCache.keys().next().value;
-    if (oldest !== undefined) astCache.delete(oldest);
-  }
   astCache.set(key, ast);
+  astCacheChars += key.length;
+  while (astCache.size > MAX_AST_CACHE_ENTRIES || astCacheChars > MAX_AST_CACHE_CHARS) {
+    const oldest = astCache.keys().next().value;
+    if (oldest === undefined) break;
+    astCache.delete(oldest);
+    astCacheChars -= oldest.length;
+  }
   return ast;
 }

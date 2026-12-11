@@ -16,6 +16,7 @@ import {
   listFnDirectiveScopes,
   pTrue,
   parseSource,
+  resetGeneralizeMemo,
   setEvalFallbackCollector,
   sidecarPathOf,
   type CheckAction,
@@ -35,6 +36,8 @@ import {
   buildEvalInjection,
   checkCacheKey,
   checkConfig,
+  clearAbsModuleCache,
+  collectEvalGateFailures,
   collectEvalReplacements,
   collectLoadDepContents,
   collectSkipReturns,
@@ -43,6 +46,7 @@ import {
   DiskCache,
   findProjectConfig,
   contractConfig,
+  foldEvalGateFailures,
   mergeCheckIssues,
   mockFromErrorIssues,
   openDiskCache,
@@ -73,7 +77,6 @@ import {
   emitHardErrorCiAnnotations,
   formatSyntaxErrorBlock,
   syntaxErrorInfo,
-  ANALYSIS_FAILED_PREFIX,
   type CiHardError,
 } from "./check-report.ts";
 import {
@@ -1133,22 +1136,31 @@ export async function runCheck(file: string, opts: RunCheckOptions = {}): Promis
     );
     // 分析输入装配**单源**（checkSourceOptions）——`--fix` 面走同一构造
     // （Bug 640：两条命令喂给分析器的输入集必须一致）。
+    //
+    // 求值期失败的观测走 service 的共享窗口（`collectEvalGateFailures`，与 LSP /
+    // vite 的 `checkSourceWithEvalGate` 同一判据）：窗口内它接管 collector，
+    // 外层整窗 collector 此前收到的（注入装配 / 分析器通道）仍在 `evalFailures`
+    // 里 ⇒ 两段拼接后由下方 `foldEvalGateFailures` 一次性折叠。
     checkPhaseStart = performance.now();
-    report = checkSource(
-      filePath,
-      source,
-      pTrue,
-      checkSourceOptions({
+    const gate = collectEvalGateFailures(() =>
+      checkSource(
         filePath,
         source,
-        autoBind: cache.autoBind,
-        projectDir: cache.proj?.projectDir,
-        entryThrows: cache.entryThrows,
-        ignoreThrows: cache.ignoreThrows,
-        inject,
-        from: externalAbsRecords,
-      }),
+        pTrue,
+        checkSourceOptions({
+          filePath,
+          source,
+          autoBind: cache.autoBind,
+          projectDir: cache.proj?.projectDir,
+          entryThrows: cache.entryThrows,
+          ignoreThrows: cache.ignoreThrows,
+          inject,
+          from: externalAbsRecords,
+        }),
+      ),
     );
+    report = gate.value;
+    evalFailures.push(...gate.evalFailures);
     markCheckPhase("checkSource");
     // D1: 指令文法诊断（nudo:directive-syntax）并入 check 报告
     if (dirDiags.length > 0) {
@@ -1159,57 +1171,20 @@ export async function runCheck(file: string, opts: RunCheckOptions = {}): Promis
   // 回落**按文件**归因，不串台）。
   setEvalFallbackCollector(null);
 
-  // 1145：**模块级求值失败 ⇒ 闸门 fail-closed**（不得静默放绿）。
-  //
-  // `internal` 回落 = 引擎内部缺陷（生成模块编译失败 / 求值抛内部错误）⇒
-  // 该模块**全部导出丢失** ⇒ 闸门看不到任何入口 ⇒ 零诊断 + exit 0
-  // （**假绿**：合法代码与违约代码都判绿）。现在产出一条 **error 级**诊断
-  // ⇒ 报告 ok:false ⇒ exit 1（人类面 / --json 面同源，退出码由 ok 单一决定）。
-  //
-  // 诊断码 = `nudo:internal`（**已注册**码，语义正合："Internal analysis/check
-  // failure surfaced as a diagnostic (check gate could not run to completion)"）
-  // ⇒ 不新增第二套码表。机器面判据：`issues[].code === "nudo:internal"`
-  // 且 `severity === "error"`。
-  // 两条通道分开发诊断（**标签 ≠ 可见性**，BUG-073 + BUG-072）：
-  // - `internal`（引擎/宿主边界违约）⇒ `nudo:internal` + 「报引擎 bug」文案；
-  // - **装载期逃逸的用户代码异常**（标签 `module-throw`、`gateFatal === true`）⇒
-  //   `nudo:module-throw` + 指向**用户代码**的文案（BUG-073：不得让用户去报
-  //   引擎 bug），但同样 fail-closed（BUG-072：模块装载失败不得判绿）。
-  const engineFailures = evalFailures.filter((f) => f.reason === "internal");
-  const loadThrows = evalFailures.filter((f) => f.reason !== "internal");
-  if (engineFailures.length > 0) {
-    // 同一原因会被多个求值通道各记一条（模块图 / 分析器 / checkSource）⇒
-    // 文案去重（条数仍如实报回落**总**数）。
-    const detail = [...new Set(engineFailures.map((f) => f.message))].join("; ");
-    const issue: CheckIssue = {
-      severity: "error",
-      code: DIAG.internal,
-      message: `${ANALYSIS_FAILED_PREFIX} (engine internal fallback ×${engineFailures.length}): ${filePath} — ${detail}`,
-      suggestion:
-        "the module could not be evaluated (engine internal failure) — the gate could not decide this file; fix the reported cause, or report it as an engine bug together with the checked source file",
-    };
-    report = mergeCheckIssues(report, [issue]);
-    // 人类面：明确的失败行（哪个文件 + 什么原因）——走 stderr（--json 面的
-    // stdout 是机器契约，不得混入自由文本；与「注入装配失败」同一通道）。
-    console.error(
-      `error: analysis failed for ${filePath}: module evaluation failed (engine internal fallback ×${engineFailures.length}) — ${detail}`,
-    );
+  // 1145：**模块级求值失败 ⇒ 闸门 fail-closed**（不得静默放绿）——诊断文本与
+  // 人类面行由 service 的 `foldEvalGateFailures` 单一实现（LSP 诊断 / agent
+  // `nudo/check` / vite 插件经 `checkSourceWithEvalGate` 走同一份）：
+  // - `internal` 回落 = 引擎内部缺陷 ⇒ 该模块**全部导出丢失** ⇒ 闸门看不到
+  //   任何入口 ⇒ 零诊断 + exit 0（**假绿**）⇒ `nudo:internal` error；
+  // - 装载期逃逸的用户代码异常（`gateFatal === true`）⇒ `nudo:module-throw`
+  //   error（**标签 ≠ 可见性**，BUG-073 + BUG-072）。
+  // 两条都 ⇒ 报告 ok:false ⇒ exit 1（退出码由 ok 单一决定）；人类面行走
+  // stderr（`--json` 面的 stdout 是机器契约，不得混入自由文本）。
+  const evalGate = foldEvalGateFailures(filePath, evalFailures);
+  if (evalGate.issues.length > 0) {
+    report = mergeCheckIssues(report, evalGate.issues);
+    for (const line of evalGate.lines) console.error(line);
     // #1 指纹：分析失败是非 L2 error（不得触发 onboarding 块）
-    if (opts.batchProbe) opts.batchProbe.nonL2Error = true;
-  }
-  if (loadThrows.length > 0) {
-    const detail = [...new Set(loadThrows.map((f) => f.message))].join("; ");
-    const issue: CheckIssue = {
-      severity: "error",
-      code: DIAG.moduleThrow,
-      message: `${filePath} — module evaluation failed: ${detail} (the module throws while loading)`,
-      suggestion:
-        "the module could not be evaluated — its top-level code throws (the gate could not decide this file); fix the reported cause",
-    };
-    report = mergeCheckIssues(report, [issue]);
-    console.error(
-      `error: analysis failed for ${filePath}: module evaluation failed ×${loadThrows.length} — ${detail}`,
-    );
     if (opts.batchProbe) opts.batchProbe.nonL2Error = true;
   }
 
@@ -1276,10 +1251,16 @@ export async function runCheck(file: string, opts: RunCheckOptions = {}): Promis
   // 项目配置」（三者都在磁盘缓存键里）⇒ 命中轮从缓存读回同一结论，
   // 既不重复求值也不会陈旧。
   if (domainIssues.length > 0) {
+    // `nudo:module-throw`（句法证据：顶层无条件 throw）已经把「模块不可导入、
+    // 导出全丢」说清楚了 ⇒ 同一事实不再叠一条 `nudo:module-eval-aborted`
+    // （warning；成因面保留给没有句法门禁的消费方：`nudo test` / agent 面）。
+    const moduleThrowReported = report.issues.some((i) => i.code === DIAG.moduleThrow);
     // BUG-026 精确化：`capability-denied` 只在**它确实造成**推断失败时上屏
     // （同报告内存在 `nudo:unknown-inference`）。否则每个 `module.exports = …`
     // 文件都会因引擎对 `module` 全局的 deny 出现与结论无关的 warning。
-    const gatedDomainIssues = dropUnexplainedCapabilityDenied(domainIssues, report.issues);
+    const gatedDomainIssues = dropUnexplainedCapabilityDenied(domainIssues, report.issues).filter(
+      (i) => !(moduleThrowReported && i.code === DIAG.moduleEvalAborted),
+    );
     // 白名单扩容后，分析器通道与 check 面的 mock 通道可能报**同一事实**
     // （`@nudo:mock fs from "..."` 的文件缺失 ⇒ mock 通道一条 +
     // 模块图通道一条，同码同文）⇒ 追加前先按（code, message）去重。
@@ -1389,7 +1370,14 @@ export async function runCheckFix(opts: {
   // BUG-067：拒绝落盘的侧车写（同侧车路径被兄弟模块共享）
   let refusedSidecarWrites = 0;
 
-  for (const file of opts.targets) {
+  for (const [targetIndex, file] of opts.targets.entries()) {
+    // 预算遥测确定性（§2.4）：与 plain check 多目标同口径——目标之间复位
+    // 模块会话与 generalize L0，否则后一个目标复用前一个目标装载过的模块
+    // 实例 / 依赖函数泛化结果，预算观测与单独跑不同。
+    if (targetIndex > 0) {
+      clearAbsModuleCache();
+      resetGeneralizeMemo();
+    }
     let source: string;
     try {
       source = readFileSync(file, "utf-8");
@@ -1437,36 +1425,34 @@ export async function runCheckFix(opts: {
     }
     // 1145：模块级求值失败（引擎内部回落）——与 plain check **同口径**
     // fail-closed（否则「check 红 / --fix 绿」的方向又回来了：模块求值失败
-    // ⇒ 零诊断 ⇒ --fix 面判绿，而 plain check 判红）。
-    const evalFailures: EvalFallback[] = [];
-    setEvalFallbackCollector((f: EvalFallback) => {
-      if (f.reason === "internal" || f.gateFatal === true) evalFailures.push(f);
-    });
+    // ⇒ 零诊断 ⇒ --fix 面判绿，而 plain check 判红）。观测窗口与 plain check /
+    // LSP / vite 同一实现（service 的 `collectEvalGateFailures` ⇒ 同一判据）；
+    // --fix 面**不**折进报告（before/after 的诊断码集合只含可被 fix 改变的码），
+    // 只上屏 + 计残余 error。
     let report: CheckReport;
-    try {
-      report = mergeCheckIssues(
-        checkSource(
-          file,
+    const { value: rawReport, evalFailures } = collectEvalGateFailures(() =>
+      checkSource(
+        file,
+        source,
+        pTrue,
+        checkSourceOptions({
+          filePath: file,
           source,
-          pTrue,
-          checkSourceOptions({
-            filePath: file,
-            source,
-            autoBind,
-            projectDir: proj?.projectDir,
-            entryThrows,
-            ignoreThrows,
-            inject,
-          }),
-        ),
-        // mock 装配失败（`@nudo:mock name from "path"` 解析失败）——plain check
-        // 把它们并进报告（nudo:module-missing / nudo:mock-load-failed）⇒
-        // --fix 面必须同样计入，否则「check 红 / --fix 绿」的方向又回来了。
-        mockIssues,
-      );
-    } finally {
-      setEvalFallbackCollector(null);
-    }
+          autoBind,
+          projectDir: proj?.projectDir,
+          entryThrows,
+          ignoreThrows,
+          inject,
+        }),
+      ),
+    );
+    report = mergeCheckIssues(
+      rawReport,
+      // mock 装配失败（`@nudo:mock name from "path"` 解析失败）——plain check
+      // 把它们并进报告（nudo:module-missing / nudo:mock-load-failed）⇒
+      // --fix 面必须同样计入，否则「check 红 / --fix 绿」的方向又回来了。
+      mockIssues,
+    );
     if (evalFailures.length > 0) {
       const detail = [...new Set(evalFailures.map((f) => f.message))].join("; ");
       console.error(

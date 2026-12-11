@@ -5,12 +5,13 @@
  */
 import { describe, it, expect, afterAll } from "vitest";
 import { abs, obj, strLit, type Abs, gt, lit, v, numLit, eq, app, bool, boolLit, num, str, never, unknown, and, ge, le } from "@nudojs/core";
-import { denoteGuard } from "@nudojs/core/internal";
+import { denoteGuard, hasPropertyByOwner, hasPropertyClause } from "@nudojs/core/internal";
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { runInNewContext } from "node:vm";
 
 /** 本仓 devDependency 的 tsc 入口（`pnpm exec tsc` 每次多付 ~0.7s）。 */
 const tscBin = createRequire(import.meta.url).resolve("typescript/bin/tsc");
@@ -754,4 +755,234 @@ it.each(CASES)("$name", ({ abs: a, accept, reject, canBeTautology, guardContains
   if (guardContains) expect(guard).toContain(guardContains);
   if (guardEquals) expect(guard).toBe(guardEquals);
 });
+});
+
+// ---------------------------------------------------------------------------
+// 键在场按属性归属判定：更近原型上的 Object.prototype 成员名算在场
+// ---------------------------------------------------------------------------
+describe("键在场按属性归属判定：更近原型上的 Object.prototype 成员名算在场", () => {
+/**
+ * 必填槽的「键在场」子句此前按**名字**排除 `Object.prototype` 成员：键名是
+ * `valueOf` / `toString` / `hasOwnProperty` … 时，不论属性实际归属谁，一律判
+ * 「缺必填键」⇒ 守卫对 `Date` 实例、用户原型上的同名键恒假（假红）——
+ * `Date.prototype.valueOf` 覆写了 `Object.prototype.valueOf`，键真实存在。
+ *
+ * 判据改为按**属性归属**：沿原型链找到键的实际 owner——owner 是
+ * `Object.prototype` 自身（或根本没有 owner）⇒ 缺席；自有属性或更近的原型
+ * ⇒ 在场。规则单源在 core `denote.ts`（子句文本 `hasPropertyClause` 供 guard /
+ * zod / standard 产物内联；运行期判定 `hasPropertyByOwner` 供 standard 库函数面
+ * 直接调用）。
+ *
+ * 本钉覆盖：① guard 面的运行期接受集（逐格）；② 嵌套槽同口径；③ 边界逐格
+ * 不变（nullish / 数组 / null 原型 / 跨 realm）；④ 两份形态逐键逐值同裁决。
+ */
+
+/** 单必填槽（函数值域）的 obj Abs */
+const slotObj = (key: string): Abs =>
+  abs(
+    {
+      k: "obj",
+      slots: { [key]: { value: abs({ k: "fn", params: [] }, undefined, undefined, "exact") } },
+    },
+    undefined,
+    undefined,
+    "exact",
+  );
+
+/** 把守卫表达式当运行时函数跑 */
+const runner = (g: string): ((v: unknown) => boolean) =>
+  new Function("data", `return ${g};`) as (v: unknown) => boolean;
+
+class WithValueOf {
+  valueOf(): number {
+    return 1;
+  }
+}
+
+const userProtoValueOf = (): object => Object.create({ valueOf(): number { return 1; } });
+
+const PRESENCE_CASES: ReadonlyArray<readonly [string, string, unknown, boolean]> = [
+  ["valueOf", "Date 实例（Date.prototype 覆写）", new Date(0), true],
+  ["valueOf", "自有属性", { valueOf(): number { return 1; } }, true],
+  ["valueOf", "用户原型键", userProtoValueOf(), true],
+  ["valueOf", "隔一层的用户原型键", Object.create(userProtoValueOf()), true],
+  ["valueOf", "类原型方法", new WithValueOf(), true],
+  ["valueOf", "{}（落在 Object.prototype 自身）", {}, false],
+  ["toString", "Date 实例（Date.prototype 覆写）", new Date(0), true],
+  ["toString", "{}（落在 Object.prototype 自身）", {}, false],
+  ["hasOwnProperty", "用户原型键", Object.create({ hasOwnProperty(): boolean { return true; } }), true],
+  ["hasOwnProperty", "{}（落在 Object.prototype 自身）", {}, false],
+  ["getTime", "Date 实例（非 Object.prototype 成员名，对照）", new Date(0), true],
+  ["getTime", "{}（真缺键，对照）", {}, false],
+];
+
+  it("逐格：Date 的 valueOf / toString、自有属性、用户原型键、类原型方法 ⇒ 接受；{}（键落在 Object.prototype 自身）⇒ 拒绝；非成员名键（getTime）对照不变", () => {
+    for (const [key, label, value, expected] of PRESENCE_CASES) {
+      const verdict = runner(denoteGuard(slotObj(key), "data"))(value);
+      expect({ label, verdict }, label).toEqual({ label, verdict: expected });
+    }
+  });
+
+  it("嵌套槽同口径：{ d: { valueOf(): number } } 接受 { d: new Date(0) } / { d: Object.create({ valueOf(){…} }) }，拒绝 { d: {} }；{ d: { getTime(): number, valueOf(): number } }（Date 的已知槽）接受 { d: new Date(0) }", () => {
+    const fn = (): Abs => abs({ k: "fn", params: [] }, undefined, undefined, "exact");
+    const args = (inner: Record<string, { value: Abs }>): Abs =>
+      obj({ d: { value: obj(inner) } });
+    const val2 = runner(denoteGuard(args({ valueOf: { value: fn() } }), "data"));
+    expect(val2({ d: new Date(0) })).toBe(true);
+    expect(val2({ d: userProtoValueOf() })).toBe(true);
+    expect(val2({ d: {} })).toBe(false);
+    const stamp2 = runner(denoteGuard(args({ getTime: { value: fn() }, valueOf: { value: fn() } }), "data"));
+    expect(stamp2({ d: new Date(0) })).toBe(true);
+  });
+
+  it("边界逐格不变：null / undefined 被拒不抛；数组被拒；Object.create(null) 无键 ⇒ 缺席、自有键 ⇒ 在场；跨 realm 的普通对象（另一个 Object.prototype）⇒ 缺席；在场但值域不符仍按值域拒绝；值域不限时用户原型上的同名键只看在场", () => {
+    const check = runner(denoteGuard(slotObj("valueOf"), "data"));
+    expect(check(null)).toBe(false);
+    expect(check(undefined)).toBe(false);
+    expect(check([])).toBe(false);
+    expect(check(Object.create(null))).toBe(false);
+    const nullProtoOwn = Object.create(null) as Record<string, unknown>;
+    nullProtoOwn.valueOf = (): number => 1;
+    expect(check(nullProtoOwn)).toBe(true);
+    expect(check(runInNewContext("({})"))).toBe(false);
+    // 在场但值域不符 ⇒ 仍按值域拒绝（归属判定只管「键在不在」）
+    expect(check(Object.create({ valueOf: "not a function" }))).toBe(false);
+    // 值域 unknown ⇒ 守卫只剩头部判据 + 存在性子句：用户原型上的非函数值算在场
+    const presenceOnly = runner(
+      denoteGuard(
+        abs({ k: "obj", slots: { valueOf: { value: unknown } } }, undefined, undefined, "exact"),
+        "data",
+      ),
+    );
+    expect(presenceOnly(Object.create({ valueOf: "s" }))).toBe(true);
+    expect(presenceOnly({})).toBe(false);
+  });
+
+  it("单源不漂移：子句文本编译后的裁决 ≡ 运行期判定 hasPropertyByOwner ≡ guard 面的存在性子句（非成员名键走短子句）——逐键逐值相同", () => {
+    class NullRooted {
+      valueOf(): number {
+        return 1;
+      }
+    }
+    Object.setPrototypeOf(NullRooted.prototype, null);
+    const nullProtoOwn = Object.create(null) as Record<string, unknown>;
+    nullProtoOwn.valueOf = (): number => 1;
+    const values: unknown[] = [
+      new Date(0),
+      {},
+      Object.create(null),
+      nullProtoOwn,
+      userProtoValueOf(),
+      Object.create(userProtoValueOf()),
+      new WithValueOf(),
+      Object.create({ valueOf: "s", a: 1, "0": 1 }),
+      Object.create({ getTime: (): number => 1 }),
+      [],
+      (): void => {},
+      "x",
+      1,
+      runInNewContext("({})"),
+      new NullRooted(),
+    ];
+    const isPlainObject = (v: unknown): boolean => typeof v === "object" && v !== null && !Array.isArray(v);
+    const keys = ["valueOf", "toString", "constructor", "hasOwnProperty", "__proto__", "getTime", "a", "0", "@@iterator"];
+    for (const key of keys) {
+      const walk = new Function("data", `return ${hasPropertyClause("data", JSON.stringify(key))};`) as (
+        v: unknown,
+      ) => boolean;
+      // guard 面：值域 unknown ⇒ 守卫 = 头部判据 + 存在性子句
+      const guard = runner(
+        denoteGuard(
+          abs({ k: "obj", slots: { [key]: { value: unknown } } }, undefined, undefined, "exact"),
+          "data",
+        ),
+      );
+      for (const value of values) {
+        const cell = { key, value: Object.prototype.toString.call(value) };
+        const expected = hasPropertyByOwner(value as object, key);
+        expect({ ...cell, walk: walk(value) }, `${key} on ${cell.value}`).toEqual({ ...cell, walk: expected });
+        if (isPlainObject(value)) {
+          expect({ ...cell, guard: guard(value) }, `${key} on ${cell.value}`).toEqual({ ...cell, guard: expected });
+        }
+      }
+    }
+  });
+
+  it("子句文本：非成员名键的 guard 子句保持短子句（guard 产物的逐字钉不动）；成员名键的 guard 子句 = hasPropertyClause 的「自有属性 || 归属游走 IIFE」，自有属性命中即短路（不游走原型链）；nullish 进子句的既有行为（抛 TypeError）不变", () => {
+    const presenceGuard = (key: string): string =>
+      denoteGuard(
+        abs({ k: "obj", slots: { [key]: { value: unknown } } }, undefined, undefined, "exact"),
+        "data",
+      );
+    const head = 'typeof data === "object" && data !== null && !Array.isArray(data) && ';
+    expect(presenceGuard("getTime")).toBe(
+      `${head}(Object.hasOwn(data, "getTime") || ("getTime" in data && !Object.hasOwn(Object.prototype, "getTime")))`,
+    );
+    expect(presenceGuard("0")).toBe(
+      `${head}(Object.hasOwn(data, "0") || ("0" in data && !Object.hasOwn(Object.prototype, "0")))`,
+    );
+    const clause = hasPropertyClause("data", '"valueOf"');
+    expect(clause).toBe(
+      '(Object.hasOwn(data, "valueOf") || ((p) => { p = Object.getPrototypeOf(p); while (p !== null && !Object.hasOwn(p, "valueOf")) p = Object.getPrototypeOf(p); return p !== null && !(Object.getPrototypeOf(p) === null && Object.hasOwn(Object.prototype, "valueOf")); })(data))',
+    );
+    expect(presenceGuard("valueOf")).toBe(`${head}${clause}`);
+    // 自有属性命中：不游走原型链——getPrototypeOf 陷阱抛错的 Proxy 也照样判在场
+    const hostile = new Proxy(
+      { valueOf: (): number => 1 },
+      {
+        getPrototypeOf: () => {
+          throw new Error("must not walk the prototype chain");
+        },
+      },
+    );
+    const judge = new Function("data", `return ${clause};`) as (v: unknown) => boolean;
+    expect(judge(hostile)).toBe(true);
+    // nullish 的既有行为不变（各面由头部判据先拦，子句自身仍抛 TypeError）
+    for (const nullish of [null, undefined]) {
+      expect(() => judge(nullish)).toThrow(TypeError);
+      expect(() => hasPropertyByOwner(nullish as unknown as object, "valueOf")).toThrow(TypeError);
+    }
+    // v 的求值次数：自有属性命中 1 次（短路）；继承命中才进 IIFE ⇒ 2 次（与改前短子句相同）
+    const probe = new Function(
+      "data",
+      `let reads = 0; const probe = { get v() { reads += 1; return data; } }; return [${hasPropertyClause("probe.v", '"valueOf"')}, reads];`,
+    ) as (v: unknown) => [boolean, number];
+    expect(probe({ valueOf: (): number => 1 })).toEqual([true, 1]);
+    expect(probe(new Date(0))).toEqual([true, 2]);
+    expect(probe({})).toEqual([false, 2]);
+  });
+
+  it("可选的同名槽：缺键按归属判定 ⇒ 放行（缺键读到的是 Object.prototype 成员，不是 undefined）；在场时值照旧校验；非成员名的可选槽子句逐字不变", () => {
+    const optionalObj = (key: string): Abs => {
+      // 对象字面量里的 `__proto__:` 设的是原型而不是自有槽 ⇒ 用无原型对象建槽表
+      const slots = Object.create(null) as Record<string, { value: Abs; optional?: boolean }>;
+      slots[key] = { value: numLit(3), optional: true };
+      return abs({ k: "obj", slots }, undefined, undefined, "exact");
+    };
+    for (const key of ["valueOf", "__proto__", "toString"]) {
+      const guard = runner(denoteGuard(optionalObj(key), "data"));
+      expect(guard({}), `${key} 缺键`).toBe(true);
+      expect(guard({ [key]: undefined }), `${key} 显式 undefined`).toBe(true);
+      expect(guard({ [key]: 3 }), `${key} 在场且值对`).toBe(true);
+      expect(guard({ [key]: 4 }), `${key} 在场但值错`).toBe(false);
+      // 缺自有槽，但更近的原型上有同名键 ⇒ 在场，按值校验
+      expect(guard(Object.create({ [key]: 4 })), `${key} 更近原型上的同名键值错`).toBe(false);
+      expect(guard(Object.create({ [key]: 3 })), `${key} 更近原型上的同名键值对`).toBe(true);
+    }
+    // 子句文本：成员名键 =「归属上缺席 || 读到 undefined || 值子句」
+    expect(denoteGuard(optionalObj("valueOf"), "data")).toBe(
+      'typeof data === "object" && data !== null && !Array.isArray(data) && ' +
+        `(!${hasPropertyClause("data", '"valueOf"')} || data["valueOf"] === undefined || data["valueOf"] === 3)`,
+    );
+    // 非成员名的可选槽：子句不变（既有逐字钉不动）
+    const plain = abs(
+      { k: "obj", slots: { b: { value: numLit(3), optional: true } } },
+      undefined,
+      undefined,
+      "exact",
+    );
+    expect(denoteGuard(plain, "data")).toBe(
+      'typeof data === "object" && data !== null && !Array.isArray(data) && (data.b === undefined || data.b === 3)',
+    );
+  });
 });

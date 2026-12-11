@@ -7,7 +7,50 @@
 import { isJsBindingIdent } from "@nudojs/core/internal";
 import type { DtsModuleSurface } from "./dts-ir.ts";
 import { exportNameRepr } from "./export-binding.ts";
-import { dtsIdentifier } from "./dts-text.ts";
+import { dtsIdentifier, memberKeyText } from "./dts-text.ts";
+
+/**
+ * 匿名默认导出的**普查名**（`export default {…}` / `42` / 匿名 function / class）：
+ * 源码里没有本地名，模块面用这个名字登记它。保留字 ⇒ 不会与模块里的任何真实
+ * 绑定同名（`function _default() {}` 是另一个绑定，不是默认导出）。
+ */
+export const ANON_DEFAULT_CENSUS = "default";
+
+/**
+ * 匿名默认导出在**产物**里的本地名：`_default`，已被产物模块作用域里的别的
+ * 声明占用（`taken`）时加 `_1` / `_2` … 后缀（tsc 同一约定）。
+ *
+ * 匿名默认导出的值 / 类 / 平铺面的函数在源码里没有本地名，产物里的名字是发射
+ * 面合成的——不得与模块里的真实绑定同名，否则产物把私有绑定发布成 default
+ * （或重复声明）。`taken` = 产物模块作用域里已占用的名字。
+ */
+export function anonDefaultLocalName(taken: ReadonlySet<string>): string {
+  const base = "_default";
+  if (!taken.has(base)) return base;
+  let n = 1;
+  while (taken.has(`${base}_${n}`)) n++;
+  return `${base}_${n}`;
+}
+
+/**
+ * 产物模块作用域里已占用的名字：模块面登记的全部声明（类 / 值 / enum / namespace /
+ * import 绑定 / 类型名 / 导出槽表里的本地名）+ 已发射的函数声明名。合成本地名
+ * （{@link anonDefaultLocalName}）不得与之撞。
+ */
+export function dtsModuleScopeNames(
+  surface: DtsModuleSurface,
+  declaredFunctions: ReadonlySet<string>,
+): Set<string> {
+  return new Set<string>([
+    ...declaredFunctions,
+    ...surface.classes.keys(),
+    ...(surface.imports?.keys() ?? []),
+    ...surface.values.keys(),
+    ...(surface.namespaces?.keys() ?? []),
+    ...surface.exportBindings.values(),
+    ...(surface.typeNames ?? []),
+  ]);
+}
 
 /**
  * 本地名 → 全部导出名（源码序）。
@@ -38,7 +81,7 @@ type DtsExportExtra = { exportNameRepr: string };
 export type DtsExportForm =
   | { kind: "none" }
   | { kind: "named"; exportName: string; extras?: DtsExportExtra[] }
-  | { kind: "member"; memberName: string }
+  | { kind: "member"; memberName: string; symbolKey?: boolean }
   | { kind: "default"; localName: string; extras?: DtsExportExtra[] }
   /**
    * BUG-008：CJS `module.exports = <单值>`。运行期 `require()` 拿到的就是那个
@@ -203,7 +246,8 @@ export function dtsExportDeclaration(
         ...dtsExtraExportLines(form.exportName, form.extras),
       ];
     case "member":
-      return [`${form.memberName}${signature};`];
+      // 符号键成员（`@@iterator`）写成 `[Symbol.iterator](…)`（`memberKeyText`）
+      return [`${memberKeyText(form.memberName, form.symbolKey)}${signature};`];
     case "default":
       if (form.localName) {
         return [

@@ -99,17 +99,22 @@ export function memberSlotAbs(base: Abs | null | undefined, key: string): Abs | 
   }
 }
 
-/** 成员表达式的下钻路径：`a.b.c` → ["a","b","c"]；裸标识符 / 非成员 → null */
+/**
+ * 成员表达式的下钻路径：`a.b.c` → ["a","b","c"]；`this.m` → ["this","m"]；
+ * 裸标识符 / 非成员 → null。
+ */
 export type CalleeMemberPath = {
-  /** 下钻路径（`a.b.c` → ["a","b","c"]） */
+  /** 下钻路径（`a.b.c` → ["a","b","c"]；`this.m` → ["this","m"]） */
   segments: string[];
-  /** 接收者（最左标识符）位置：1-based 行 / 0-based 列 */
+  /** 接收者（最左标识符 / `this`）位置：1-based 行 / 0-based 列 */
   receiverLine: number;
   receiverCol: number;
+  /** 接收者是 `this`（`this.m(…)`）：`segments[0]` 的 `"this"` 不是绑定名 */
+  thisReceiver: boolean;
 };
 
 /**
- * 被调者的成员路径（`obj.method` / `a.b.c`）；裸标识符 → null。
+ * 被调者的成员路径（`obj.method` / `a.b.c` / `this.method`）；裸标识符 → null。
  * 计算属性（`obj["m"]`）只认**字面量键**；动态键（`obj[k]`）不可静态下钻。
  */
 export function calleeMemberPath(callee: Node | null | undefined): CalleeMemberPath | null {
@@ -120,11 +125,29 @@ export function calleeMemberPath(callee: Node | null | undefined): CalleeMemberP
   const segments: string[] = [];
   let cur: Node = callee;
   for (;;) {
+    if (cur.type === "ThisExpression") {
+      // `this.m(…)`：`this` 不是绑定名，但接收者位置可定位 ⇒ 至少能走
+      // 降级面（`this.m(…)`），而不是整个响应 `null`（无弹窗）。
+      segments.unshift("this");
+      const loc = cur.loc;
+      if (!loc) return null;
+      return {
+        segments,
+        receiverLine: loc.start.line,
+        receiverCol: loc.start.column,
+        thisReceiver: true,
+      };
+    }
     if (cur.type === "Identifier") {
       segments.unshift(cur.name);
       const loc = cur.loc;
       if (!loc) return null;
-      return { segments, receiverLine: loc.start.line, receiverCol: loc.start.column };
+      return {
+        segments,
+        receiverLine: loc.start.line,
+        receiverCol: loc.start.column,
+        thisReceiver: false,
+      };
     }
     if (cur.type !== "MemberExpression" && cur.type !== "OptionalMemberExpression") return null;
     const key = memberKeyOf(cur);
@@ -132,6 +155,41 @@ export function calleeMemberPath(callee: Node | null | undefined): CalleeMemberP
     segments.unshift(key);
     cur = (cur as unknown as { object: Node }).object;
   }
+}
+
+/**
+ * 成员被调者的**声明域名候选**（按优先级排列，先解析得出者用）——命名口径与
+ * hover / check 的 `generalizeFromAst` 同一套：类方法 = `Class.method`（实例
+ * 接收者的 brand 名 / `this` 的词法所属类），对象字面量方法 = `owner.key`
+ * （`owner` = 持有对象字面量的具名绑定，嵌套路径取首段）。
+ *
+ * 只列**按接收者定得住**的名字：接收者是类实例 / `this` 时**不**回落裸方法名
+ * —— 同文件的无关函数恰好同名时，那会把别人的签名安到这次调用上。
+ */
+export function memberCalleeNames(
+  path: CalleeMemberPath,
+  receiver: { brand?: string; thisOwner?: string; thisStatic?: boolean },
+): string[] {
+  const key = path.segments[path.segments.length - 1]!;
+  const out: string[] = [];
+  if (path.segments.length === 2) {
+    if (path.thisReceiver) {
+      if (receiver.thisOwner) {
+        // `static` 成员体里的 `this.m(…)`：静态 / 实例方法同名时，静态方法的
+        // 声明域名是 `Owner.static.m`（Bug 425），不同名时仍是 `Owner.m` ⇒
+        // 两个候选都列、先试带 static 的——只列 `Owner.m` 会把实例方法的
+        // 签名安到静态调用上。
+        if (receiver.thisStatic) out.push(`${receiver.thisOwner}.static.${key}`);
+        out.push(`${receiver.thisOwner}.${key}`);
+      }
+      return out;
+    }
+    if (receiver.brand) return [`${receiver.brand}.${key}`];
+  }
+  out.push(`${path.segments[0]}.${key}`);
+  const asWritten = path.segments.join(".");
+  if (asWritten !== out[0]) out.push(asWritten);
+  return out;
 }
 
 /** 被调者的展示名：裸标识符 → 名字；成员 → `a.b.c`；其余 → undefined */

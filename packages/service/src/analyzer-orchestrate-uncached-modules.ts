@@ -8,12 +8,16 @@ import {
   DIAG,
   loadModuleDepsFingerprint,
   hashSource,
+  setModuleInitThrowCollector,
   type EvalMemberDiag,
+  type ModuleInitCallThrow,
 } from "@nudojs/core/internal";
 import type { FileDirective } from "@nudojs/parser";
 import {
   composeEvalModules,
   tryRunEval,
+  runWithRootLoadFailureSink,
+  type RootEvalFailure,
   collectEnvGlobals,
   type ComposedEvalModules,
 } from "./eval-run.ts";
@@ -171,13 +175,74 @@ export function assembleModuleGraph(args: {
       /* 组装失败不在此诊断：tryRunEval 内部自行重试组装；再失败由其
          catch fail-closed（noteEvalFallback module loadFailure → undefined） */
     }
-    const evalRun = tryRunEval(source, filePath, {
-      envNames,
-      mocks: mockSeedsToAbsMocks(seeds),
-      ...(loadModule ? { loadModule } : {}),
-      depKey: fnDepSeg,
-      ...(composed ? { composed } : {}),
-    });
+    // 顶层求值被抛出中止 ⇒ 明确诊断（成因面经作用域化 sink 取得）。原生异常
+    // 走装载期 fail-closed 通道（gateFatal ⇒ 宿主侧 error），这里只报建模内抛
+    // ——那个通道此前**不报**、文件只剩 unknown 签名。
+    let aborted: RootEvalFailure | undefined;
+    // 模块初始化期直调依赖函数抛出的调用点（引擎吸收后照常装载）——这是
+    // 「为什么这里的结果是 unknown」的可见面（vitest 类测试文件的顶层
+    // `describe()` / `suite()`）。装载只跑一次（成功入 memo）⇒ 记录一次。
+    const moduleInitThrows: ModuleInitCallThrow[] = [];
+    const evalRun = runWithRootLoadFailureSink(
+      (f) => {
+        if (f.modeled && f.filePath === filePath) aborted ??= f;
+      },
+      () => {
+        setModuleInitThrowCollector((t) => moduleInitThrows.push(t));
+        try {
+          return tryRunEval(source, filePath, {
+            envNames,
+            mocks: mockSeedsToAbsMocks(seeds),
+            ...(loadModule ? { loadModule } : {}),
+            depKey: fnDepSeg,
+            ...(composed ? { composed } : {}),
+          });
+        } finally {
+          setModuleInitThrowCollector(null);
+        }
+      },
+    );
+    const seenCallThrows = new Set<string>();
+    for (const t of moduleInitThrows) {
+      const key = `${t.name}\u0000${t.line ?? 0}\u0000${t.column ?? 0}\u0000${t.cause}`;
+      if (seenCallThrows.has(key)) continue;
+      seenCallThrows.add(key);
+      const at = t.line !== undefined ? ` at L${t.line}` : "";
+      diagnostics.push({
+        range:
+          t.line !== undefined
+            ? {
+                start: { line: t.line, column: t.column ?? 0 },
+                end: { line: t.line, column: t.column ?? 0 },
+              }
+            : { start: { line: 0, column: 0 }, end: { line: 0, column: 0 } },
+        severity: "warning",
+        code: DIAG.topLevelCallThrows,
+        message:
+          `top-level call may throw — ${filePath} ${t.name}()${at} threw ${t.cause} while the module was initialising ` +
+          `(the engine cannot model that runtime); evaluation continued with an unknown result instead of failing the load`,
+        suggestions: [
+          "if the call really throws while the module loads, fix the cause (or move the work behind an exported function)",
+          "if it only throws under the engine (a runtime the engine cannot model), mock that dependency for analysis: @nudo:mock / @nudo:mock-module",
+        ],
+      });
+    }
+    if (aborted) {
+      diagnostics.push({
+        // 无源位置：service 的占位约定（与 internalEvalFailureDiagnostic 同款）——
+        // 装载期抛出没有可指的源码位置。
+        range: { start: { line: 0, column: 0 }, end: { line: 0, column: 0 } },
+        severity: "warning",
+        code: DIAG.moduleEvalAborted,
+        message:
+          `top-level evaluation aborted — ${filePath} ${aborted.message} while the engine ran its top-level code; ` +
+          `exports could not be evaluated, so signatures fall back to unknown`,
+        suggestions: [
+          "if the top-level code really throws on load, fix the cause or move the work behind an exported function",
+          "if it only throws under the engine (a runtime the engine cannot model), mock that dependency for analysis: @nudo:mock / @nudo:mock-module",
+        ],
+      });
+    }
     if (evalRun) {
       evalHosted = true;
       if (evalRun.memberDiags?.length) {

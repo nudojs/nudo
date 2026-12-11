@@ -815,3 +815,172 @@ describe("barrel 引用集覆盖入口目录下的闭合消费方", () => {
     }
   });
 });
+
+// ---------------------------------------------------------------------------
+// TS 声明（enum / interface / type / declare function）进大纲与工作区符号
+// ---------------------------------------------------------------------------
+describe("TS 声明进大纲与工作区符号", () => {
+  /**
+   * LSP `documentSymbol` 把 `export enum` 发成**零宽**（`0:0-0:0`）的 `export var`，
+   * `interface` / `type` 在大纲与 `workspace/symbol` 里完全不存在：符号面读的是
+   * 剥除 TS 之后的树（枚举被折成合成的 `export var`、接口与类型别名整条删除）。
+   * 改后：符号面读保留 TS 节点的树 ⇒ 枚举 / 接口 / 类型别名各自是一条位置正确的
+   * 符号（种类 Enum / Interface），枚举成员与接口成员签名是 children。
+   * 原生 oracle：真 LSP server 驱动 `textDocument/documentSymbol` 与 `workspace/symbol`。
+   */
+  const TYPES = `export enum Color {
+  Red = 1,
+  Green,
+}
+export interface Shape {
+  x: number;
+}
+export type Id = string;
+export function paint(c: Color): number {
+  return c === Color.Red ? 1 : 2;
+}
+`;
+
+  type Span = { start: { line: number; character: number }; end: { line: number; character: number } };
+  type DocSymbol = { name: string; detail?: string; kind: number; range: Span; selectionRange: Span; children?: DocSymbol[] };
+  type WsSymbol = {
+    name: string;
+    kind: number;
+    containerName?: string;
+    location: { uri: string; range: Span };
+  };
+
+  it("协议面（真 server）：枚举 / 接口 / 类型别名各是一条位置正确的符号，普通函数不变", async () => {
+    await withLspServer({ "types.ts": TYPES }, async ({ req, uri }) => {
+      const syms = req("textDocument/documentSymbol")({ textDocument: { uri: uri("types.ts") } }) as DocSymbol[];
+      expect(syms).toEqual([
+        {
+          name: "Color",
+          detail: "export enum",
+          kind: 10,
+          range: { start: { line: 0, character: 7 }, end: { line: 3, character: 1 } },
+          selectionRange: { start: { line: 0, character: 12 }, end: { line: 0, character: 17 } },
+          children: [
+            {
+              name: "Red",
+              kind: 22,
+              range: { start: { line: 1, character: 2 }, end: { line: 1, character: 9 } },
+              selectionRange: { start: { line: 1, character: 2 }, end: { line: 1, character: 5 } },
+            },
+            {
+              name: "Green",
+              kind: 22,
+              range: { start: { line: 2, character: 2 }, end: { line: 2, character: 7 } },
+              selectionRange: { start: { line: 2, character: 2 }, end: { line: 2, character: 7 } },
+            },
+          ],
+        },
+        {
+          name: "Shape",
+          detail: "export interface",
+          kind: 11,
+          range: { start: { line: 4, character: 7 }, end: { line: 6, character: 1 } },
+          selectionRange: { start: { line: 4, character: 17 }, end: { line: 4, character: 22 } },
+          children: [
+            {
+              name: "x",
+              kind: 7,
+              range: { start: { line: 5, character: 2 }, end: { line: 5, character: 12 } },
+              selectionRange: { start: { line: 5, character: 2 }, end: { line: 5, character: 3 } },
+            },
+          ],
+        },
+        {
+          name: "Id",
+          detail: "export type",
+          kind: 11,
+          range: { start: { line: 7, character: 7 }, end: { line: 7, character: 24 } },
+          selectionRange: { start: { line: 7, character: 12 }, end: { line: 7, character: 14 } },
+        },
+        {
+          name: "paint",
+          detail: "(c) export",
+          kind: 12,
+          range: { start: { line: 8, character: 7 }, end: { line: 10, character: 1 } },
+          selectionRange: { start: { line: 8, character: 16 }, end: { line: 8, character: 21 } },
+        },
+      ]);
+    });
+  });
+
+  it("协议面（真 server）：workspace/symbol 搜得到接口 / 类型别名 / 枚举及其成员", async () => {
+    await withLspServer({ "types.ts": TYPES }, async ({ req, uri }) => {
+      const hit = (query: string) => req("workspace/symbol")({ query }) as WsSymbol[];
+      expect(hit("Shape")).toEqual([
+        { name: "Shape", kind: 11, detail: "export interface", location: { uri: uri("types.ts"), range: { start: { line: 4, character: 17 }, end: { line: 4, character: 22 } } } },
+      ]);
+      expect(hit("Id")).toEqual([
+        { name: "Id", kind: 11, detail: "export type", location: { uri: uri("types.ts"), range: { start: { line: 7, character: 12 }, end: { line: 7, character: 14 } } } },
+      ]);
+      expect(hit("Color")).toEqual([
+        { name: "Color", kind: 10, detail: "export enum", location: { uri: uri("types.ts"), range: { start: { line: 0, character: 12 }, end: { line: 0, character: 17 } } } },
+      ]);
+      // 枚举成员随 children 下钻，containerName 是所属枚举
+      expect(hit("Green")).toEqual([
+        { name: "Green", kind: 22, location: { uri: uri("types.ts"), range: { start: { line: 2, character: 2 }, end: { line: 2, character: 7 } } }, containerName: "Color" },
+      ]);
+    });
+  });
+
+  it("协议面（扁平能力）：层级关系用 containerName 表达，枚举成员挂在枚举下", async () => {
+    await withLspServerCapabilities(
+      { "types.ts": TYPES },
+      { textDocument: { documentSymbol: { hierarchicalDocumentSymbolSupport: false } } },
+      async ({ req, uri }) => {
+        const syms = req("textDocument/documentSymbol")({ textDocument: { uri: uri("types.ts") } }) as Array<{
+          name: string;
+          kind: number;
+          containerName?: string;
+          location: { uri: string; range: Span };
+        }>;
+        expect(syms.map((s) => [s.name, s.kind, s.containerName ?? null])).toEqual([
+          ["Color", 10, null],
+          ["Red", 22, "Color"],
+          ["Green", 22, "Color"],
+          ["Shape", 11, null],
+          ["x", 7, "Shape"],
+          ["Id", 11, null],
+          ["paint", 12, null],
+        ]);
+        expect(syms[1]!.location).toEqual({
+          uri: uri("types.ts"),
+          range: { start: { line: 1, character: 2 }, end: { line: 1, character: 9 } },
+        });
+      },
+    );
+  });
+
+  it("findExportDefinition：按声明种类分派（enum / interface / type / function）", () => {
+    const loc = (line: number, column: number, endColumn: number) => ({ start: { line, column }, end: { line, column: endColumn } });
+    expect(findExportDefinition(TYPES, "Color")).toEqual({ name: "Color", kind: "enum", loc: loc(1, 12, 17) });
+    expect(findExportDefinition(TYPES, "Shape")).toEqual({ name: "Shape", kind: "interface", loc: loc(5, 17, 22) });
+    expect(findExportDefinition(TYPES, "Id")).toEqual({ name: "Id", kind: "type", loc: loc(8, 12, 14) });
+    expect(findExportDefinition(TYPES, "paint")).toEqual({ name: "paint", kind: "function", loc: loc(9, 16, 21) });
+  });
+
+  it("重载签名与 declare function：有同名实现时只发实现，实现缺席时发签名本身", async () => {
+    const SRC = `declare function only(a: string): void;
+export declare function g(): void;
+export function gImpl(x: number): number {
+  return x;
+}
+function gImpl(a: string): number;
+`;
+    await withLspServer({ "over.ts": SRC }, async ({ req, uri }) => {
+      const syms = req("textDocument/documentSymbol")({ textDocument: { uri: uri("over.ts") } }) as DocSymbol[];
+      expect(syms.map((s) => [s.name, s.detail])).toEqual([
+        ["only", "(a)"],
+        ["g", "() export"],
+        ["gImpl", "(x) export"],
+      ]);
+      // 声明签名有真实跨度（不是回落到文件头的零宽）
+      expect(syms[0]!.range).toEqual({ start: { line: 0, character: 0 }, end: { line: 0, character: 39 } });
+      expect(syms[0]!.selectionRange).toEqual({ start: { line: 0, character: 17 }, end: { line: 0, character: 21 } });
+    });
+  });
+});

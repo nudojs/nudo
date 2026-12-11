@@ -233,10 +233,13 @@ function jsonStringifyTotal(a: Abs, seen: Set<object> = new Set()): boolean {
     return t !== "bigint" && t !== "symbol"; // symbol → OMIT；bigint 已定抛
   }
   if (s.k === "tuple") {
-    if ((s as { rest?: Abs }).rest) return false;
     if (seen.has(a as object)) return false; // 环 → 原生定抛 cyclic TypeError
     seen.add(a as object);
-    return s.elements.every((el) => jsonStringifyTotal(el, seen));
+    // rest 元组：总性 = 前缀逐位 ∪ 尾域（尾段元素都取自尾域）
+    return (
+      s.elements.every((el) => jsonStringifyTotal(el, seen)) &&
+      (s.rest === undefined || jsonStringifyTotal(s.rest, seen))
+    );
   }
   if (s.k === "arr") return jsonStringifyTotal((s as { element: Abs }).element, seen);
   if (s.k === "brand") {

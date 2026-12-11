@@ -10,6 +10,10 @@ const coverageGate = process.env.NUDO_COVERAGE_THRESHOLDS !== "off";
 export default defineConfig({
   test: {
     include: ["packages/*/src/**/*.test.ts", "packages/*/tests/**/*.test.ts"],
+    // 系统临时目录的祖先里若有别人的 package.json，夹具会被当成那个包的成员 /
+    // 继承它的 nudo 配置 / 被 `nudo init` 写回它。worker 启动前把 TMPDIR 换成
+    // 干净的私有目录；无污染时零动作。理由与口径见脚本头注释。
+    globalSetup: ["./scripts/vitest-global-setup.ts"],
     // CI 的 --changed <base> 走模块图选测试；模块图看不到的读取面分两类：
     //   1. 全局配置/依赖（package.json / lockfile / vitest 配置）→ 本列表；
     //   2. 仓库级 fs 读取（docs / website / root scripts / benchmark /

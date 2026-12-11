@@ -12,7 +12,7 @@ import {parseSource} from "../parse-source.ts";
 import {emptyEnv} from "../ast-env.ts";
 import {bindImports, collectAbsExports, namespaceAbsOf, type AbsModuleExports} from "../abs-modules.ts";
 import {localNamedExports} from "../contract/contract.ts";
-import {runTranspiled, transpileSource, callTranspiledExportFull, litValue} from "@nudojs/core";
+import {runTranspiled, transpileSource, callTranspiledExportFull, litValue, numLit} from "@nudojs/core";
 import {abs, num, unknown} from "../abs.ts";
 import {v} from "../term.ts";
 import {definitelyUncallableMember} from "../exec/member-diag.ts";
@@ -148,5 +148,26 @@ describe("export * as ns via runTranspiled modules table (re-export slot)", () =
     expect(ns.shape.k).toBe("obj");
     expect(ns.shape.open).toBe(true);
     expect(ns.shape.slots.a).toBeDefined();
+  });
+});
+
+describe("import * as N 且被导入模块的导出名含 __proto__", () => {
+  it("命名空间对象把 __proto__ 当自有导出键（改前：直赋普通对象表 ⇒ 落原型 setter，导出丢失）", () => {
+    const mod: AbsModuleExports = {
+      named: {
+        ["__proto__"]: abs({ k: "obj", slots: { a: { value: numLit(1) } } }, undefined, undefined, "exact"),
+        own: numLit(2),
+      },
+    };
+    const r = runTranspiled(
+      `import * as N from "./m.js";\n` +
+        "export const protoRead = N.__proto__.a;\n" +
+        "export const own = N.own;\n" +
+        "export const keys = Object.keys(N).length;",
+      { mode: "analyze", modules: { "./m.js": mod } },
+    );
+    expect(litValue(r.protoRead as never)).toEqual({ ok: true, value: 1 });
+    expect(litValue(r.own as never)).toEqual({ ok: true, value: 2 });
+    expect(litValue(r.keys as never)).toEqual({ ok: true, value: 2 });
   });
 });

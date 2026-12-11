@@ -356,10 +356,10 @@ pin 'pnpm run nudo -- contract --from-dts docs/examples/retire-real/before/src/a
 # 「无声降精度」或「精确却报 opaque」，这正是精度回归信号。
 LOGGER='pnpm run check docs/examples/retire-debug/after/src/logger.js'
 pin "$LOGGER" 'OK' '0 error' 'createLogger' 'logHello'
-pin_implies "$LOGGER" 'createLogger(namespace: any) => unknown' '[INFO createLogger]'
-pin_implies "$LOGGER" '[INFO createLogger]' 'createLogger(namespace: any) => unknown'
-pin_implies "$LOGGER" 'logHello(name: any) => unknown' '[INFO logHello]'
-pin_implies "$LOGGER" '[INFO logHello]' 'logHello(name: any) => unknown'
+pin_implies "$LOGGER" 'createLogger(namespace: any) => unknown' '[INFO L10 createLogger]'
+pin_implies "$LOGGER" '[INFO L10 createLogger]' 'createLogger(namespace: any) => unknown'
+pin_implies "$LOGGER" 'logHello(name: any) => unknown' '[INFO L14 logHello]'
+pin_implies "$LOGGER" '[INFO L14 logHello]' 'logHello(name: any) => unknown'
 pin 'pnpm run nudo -- contract --from-dts docs/examples/retire-debug/before/src/logger.ts' \
   'fn({ namespace: string() }, any())' 'fn({ name: string() }, any())'
 pin 'pnpm run nudo -- migrate status docs/examples/retire-debug/before/package.json' \
@@ -447,7 +447,15 @@ pin 'pnpm run test:cli docs/examples/algebra/sample.js' \
 pin 'pnpm run check docs/examples/mini-repo/user-service.js' \
   '1 error' \
   'sumAges(ages: any) => number | string  throws TypeError' \
-  'createService() => { store: MemoryStore, load: (id) => ? }'
+  'createService() => { store: MemoryStore, load: (id) => promise<{ id: 1 | 9999 | any, name: "u1" | "u9999" | string }> }'
+# 文档里引用这一行输出的地方与上面的钉同进退（输出一变 ⇒ 一起红，不会各自漂移）：
+# 示例目录的说明 + 网站 Abs 概念页的插图（EN / zh 镜像）。
+pin_file docs/examples/mini-repo/README.md \
+  'createService() => { store: MemoryStore, load: (id) => promise<{ id: 1 | 9999 | any, name: "u1" | "u9999" | string }> }'
+pin_file packages/website/docs/concepts/abs.md \
+  'load: (id) => promise<{ id: 1 | 9999 | any, name: "u1" | "u9999" | string }>'
+pin_file packages/website/i18n/zh-Hans/docusaurus-plugin-content-docs/current/concepts/abs.md \
+  'load: (id) => promise<{ id: 1 | 9999 | any, name: "u1" | "u9999" | string }>'
 pin 'pnpm run test:cli docs/examples/mini-repo/user-service.js' \
   'debug "ages"  ([10, 20, 30]) => 60' \
   '(7) => promise<{ id: 7, name: "u7" }>' '(4) => 5' \

@@ -181,13 +181,25 @@ function denoteShape(a: Abs, v: string, budget: ProjectionBudget, arrayLike = fa
         const inner = denoteGuardB(slotAbs, access, budget);
         if (slot.optional) {
           // 可选槽本就允许缺键 ⇒ 不产存在性子句（standard 面同口径）。
-          if (inner !== "true") checks.push(`(${access} === undefined || ${inner})`);
+          if (inner !== "true") {
+            // 槽名撞 `Object.prototype` 成员名（含 `__proto__`）时，缺键读到的是
+            // **原型成员**而不是 undefined ⇒ `access === undefined` 放行不了缺键，
+            // 值子句拿原型成员去比 ⇒ 缺键的可选槽被拒（假红）。先按属性归属判
+            // 缺键（同 `guardPresenceClause` 的规则）：缺 ⇒ 放行。非成员名键缺键
+            // 恒读 undefined ⇒ 保持原子句（guard 产物的逐字钉不动）。
+            checks.push(
+              Object.hasOwn(Object.prototype, key)
+                ? `(!${hasPropertyClause(v, JSON.stringify(key))} || ${access} === undefined || ${inner})`
+                : `(${access} === undefined || ${inner})`,
+            );
+          }
         } else {
           // Bug 409 / 410：必填槽的**存在性**必须是**独立子句**。
           // ① 内层守卫为 "true"（`any()` / `unknown`）时值子句整条消失 ⇒
           //    存在性一并消失；② 值域含 `undefined` 时 `v.a === undefined`
           //    对「缺键」与「显式 undefined」**同形** ⇒ 缺键对象被放行。
-          checks.push(hasPropertyClause(v, key));
+          // 子句按属性归属判在场（`Date` 实例、用户原型上的同名键算在场）。
+          checks.push(guardPresenceClause(v, key));
           if (inner !== "true") checks.push(inner);
         }
       }
@@ -421,27 +433,82 @@ function predAsJs(p: Pred, v: string, a: Abs): string {
 }
 
 /**
- * Bug 409 / 410：键的**存在性**子句（必填槽）。
+ * Bug 409 / 410：必填槽的**存在性**子句——按**属性归属**判在场（三面唯一规则）。
  *
- * 口径 = **三面唯一规则**（BUG-096）：HasProperty 语义（原型链上的**用户**键
- * 算在场）**减去** `Object.prototype` 自身的成员（污染键 `constructor` /
- * `toString` / `valueOf` … 不算在场）。三面逐条同判据：
- * - guard 面 = 本函数；
- * - standard 面 = `standard-schema.ts` 的 `hasProperty` / 产物里的
- *   `__nudoHasProperty`（逐字等价）；
- * - zod 面 = `schema-generator.ts` 给**必填污染键槽**补的 `.superRefine`
- *   （`z.object` 原生按 `in` 判在场、含 Object.prototype 成员 ⇒ 不补就比
- *   另两面松：`Object.create({ toString: "s" })` 会被放行）。
+ * 规则：
+ * - 自有属性 ⇒ 在场（不游走原型链）；
+ * - 否则从原型起找键的实际 owner：没有 owner ⇒ 缺席；owner 是链根、且键名是
+ *   `Object.prototype` 的成员名 ⇒ 缺席（原型污染不是真实槽）；其余 owner
+ *   （`Date.prototype.valueOf`、用户原型上的同名键）⇒ 在场。
+ *
+ * 此前按**名字**排除 `Object.prototype` 成员 ⇒ `{ valueOf(): number }` 对 `Date`
+ * 实例恒报 `required`（假红）。
+ *
+ * 「owner 是 `Object.prototype` 自身」按**结构**判（链根 + 持有该键名），不按
+ * 身份（`!== Object.prototype`）：别的 realm 的 `Object.prototype` 同样判缺席，
+ * 否则跨 realm 的 `{}` 会被按原型成员放行。代价：以 null 为根的用户原型上的
+ * 成员名键（`class C extends null { valueOf() {} }`）仍判缺席（保守拒绝，与
+ * 改前一致）。
+ *
+ * 三面同源（不各写一份）：guard 面、zod 面与 standard 面的产物都内联
+ * `hasPropertyClause` 的子句文本——guard 面按槽键字面量；zod 面在
+ * `schema-generator.ts` 的 `z.preprocess` 回调里给**必填**成员名键槽补显式
+ * required 子句、并给**可选**成员名键槽套一层 Proxy（`has` 陷阱以运行期
+ * `target` / `key` 内联同一条子句，把 `z.object` 原生的 `in` 判据换成归属
+ * 规则（其余键保持原生 `in`）；`get` 仍走原对象）；standard 面的产物 helper 内联同一份子句，库函数
+ * `checkNode` 直接调 `hasPropertyByOwner`。其余键的 `in` 与本规则等价，不补。
  *
  * 必须是**独立子句**：值子句不能反推存在性——值域含 `undefined` 时
  * `v.a === undefined` 对「缺键」与「显式 undefined」同形。
  *
- * ⚠ 子句文本被 guard 产物钉住（`eval-bug-191-*` / `eval-bug-240-*` 逐字断言），
- * 改口径要连带改那两处与 zod / standard 面。
+ * nullish `v` 由各面的头部判据先拦；子句与运行期判定对 nullish 的既有行为不变
+ * （`Object.hasOwn(nullish, k)` 抛 TypeError，不新增也不吞掉抛错路径）。
  */
-function hasPropertyClause(v: string, key: string): string {
+
+/**
+ * 归属游走的后半段（`v` 自身没有该键时）：`hasPropertyClause` 的 IIFE 体与
+ * `hasPropertyByOwner` 函数体的后三条语句逐字同形（前一条「自有属性 ⇒ 在场」
+ * 是子句的第一个析取支）；两者的漂移由 denote-guard 套件逐键逐值对拍。
+ */
+const OWNER_WALK = (p: string, k: string): string =>
+  `${p} = Object.getPrototypeOf(${p}); ` +
+  `while (${p} !== null && !Object.hasOwn(${p}, ${k})) ${p} = Object.getPrototypeOf(${p}); ` +
+  `return ${p} !== null && !(Object.getPrototypeOf(${p}) === null && Object.hasOwn(Object.prototype, ${k}));`;
+
+/**
+ * 键在场的**运行期**判定（standard 库函数面 `checkNode` 直接调用）——与
+ * `hasPropertyClause` 同裁决（语句逐字同形）。
+ */
+export function hasPropertyByOwner(v: object, key: string): boolean {
+  let p = v;
+  if (Object.hasOwn(p, key)) return true;
+  p = Object.getPrototypeOf(p);
+  while (p !== null && !Object.hasOwn(p, key)) p = Object.getPrototypeOf(p);
+  return p !== null && !(Object.getPrototypeOf(p) === null && Object.hasOwn(Object.prototype, key));
+}
+
+/**
+ * 键在场子句的文本形态（guard / zod / standard 产物内联；整体自带括号）：
+ * `(自有属性 || 归属游走 IIFE)`——自有属性命中即短路（不游走原型链）；继承命中
+ * 才游走（`v` 此时第二次求值，与改前短子句的求值次数相同）。`v` 与 `k` 都是
+ * JS 表达式文本——`k` 传槽键字面量（`JSON.stringify`）或产物里的运行期形参名。
+ */
+export function hasPropertyClause(v: string, k: string): string {
+  return `(Object.hasOwn(${v}, ${k}) || ((p) => { ${OWNER_WALK("p", k)} })(${v}))`;
+}
+
+/**
+ * guard 面的存在性子句（槽键是生成期字面量）。非 `Object.prototype` 成员名 ⇒
+ * 短子句（≡ `k in v`，与本规则同裁决）——guard 产物的逐字钉
+ * （`eval-bug-191-*` / `eval-bug-240-*`）不动；成员名键 ⇒ 归属游走子句。生成期
+ * 按本 realm 的 `Object.prototype` 判定（与上面方括号取值同一谓词）。
+ */
+function guardPresenceClause(v: string, key: string): string {
   const k = JSON.stringify(key);
-  return `(Object.hasOwn(${v}, ${k}) || (${k} in ${v} && !Object.hasOwn(Object.prototype, ${k})))`;
+  if (!Object.hasOwn(Object.prototype, key)) {
+    return `(Object.hasOwn(${v}, ${k}) || (${k} in ${v} && !Object.hasOwn(Object.prototype, ${k})))`;
+  }
+  return hasPropertyClause(v, k);
 }
 
 /**
