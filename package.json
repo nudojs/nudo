@@ -12,6 +12,7 @@
     "lint:hygiene": "node scripts/check-hygiene.mjs && node scripts/check-aliases.mjs && node scripts/gen-lib-global-types.mjs --check && node scripts/check-core-subdomains.mjs && node scripts/check-changeset-notes.mjs && node scripts/check-fs-input-tests.mjs && node scripts/check-test-names.mjs && node scripts/check-test-structure.mjs",
     "check:diff-face": "node scripts/check-diff-face.mjs",
     "face:matrix": "tsx scripts/face-matrix.ts",
+    "host:parity": "tsx scripts/host-parity.ts",
     "nudo": "tsx packages/nudojs/src/index.ts",
     "check": "tsx packages/nudojs/src/index.ts check",
     "test:cli": "tsx packages/nudojs/src/index.ts test",
