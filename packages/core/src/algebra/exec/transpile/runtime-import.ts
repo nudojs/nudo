@@ -184,6 +184,7 @@ export const RUNTIME_IMPORT_NAMES: readonly string[] = [
   "$yieldStar",
   "$tpl",
   "$fnKindStamp",
+  "$fnSigStamp",
 ];
 
 /** 转译单元的缺省运行时说明符（meta.runtimeImportName / import 行共用）。 */

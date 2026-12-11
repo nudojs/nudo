@@ -8,6 +8,7 @@
  */
 export {
   $fnKindStamp,
+  $fnSigStamp,
   $fnVal,
   $absVal,
   $catchReturn,

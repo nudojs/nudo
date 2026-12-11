@@ -21,11 +21,12 @@ import {
   collectUserIterElems,
 } from "./user-iterator.ts";
 import { abstractSeqElementOf } from "../../../builtins/error/iterator.ts";
-import { isMapAbs, isSetAbs } from "../../../collections.ts";
+import { collectionElementJoin, isMapAbs, isSetAbs } from "../../../collections.ts";
 import { anyMemberResult } from "../../member-diag.ts";
 import { markDomainShared } from "../../../len-sharing.ts";
 import { TYPED_ARRAY_ELEMENT } from "../../../builtins/shared.ts";
 import { guardIterable, iterableExactElements } from "./iterate.ts";
+import { collectionTableInexact } from "./iterable-capability.ts";
 
 export function $elems(a: Abs): Abs[] {
   guardIterable(a, "iteration");
@@ -36,7 +37,8 @@ export function $elems(a: Abs): Abs[] {
 /** yield* 委托展开（Bug 82）：迭代性守卫与元素列表同 $elems，另报长度
  *  可知性——tuple / 字符串 prim / Set / Map / match-iter 是全量精确展开
  *  （元素个数确定）；arr / any / obj / brand / sum 等给单代表元素，
- *  长度不可判（收集器不得以 exact 元组出货）。 */
+ *  长度不可判（收集器不得以 exact 元组出货）。集合条目表的长度可知性
+ *  不按容器种类写死：代表表（基数未知 / 元素可能碰撞）同 arr。 */
 export function $yieldStarElems(a: Abs): { els: Abs[]; lengthKnown: boolean } {
   // any 接收者的元素域是 any（无约束），不是 unknown（引擎债）——与
   // $concat sideEl 同口径（`[...x]`（x:any）→ any[]）。但可迭代性守卫
@@ -58,8 +60,7 @@ export function $yieldStarElems(a: Abs): { els: Abs[]; lengthKnown: boolean } {
     s.k === "tuple" ||
     s.k === "never" ||
     (s.k === "prim" && s.type === "string") ||
-    isSetAbs(a) ||
-    isMapAbs(a) ||
+    ((isSetAbs(a) || isMapAbs(a)) && !collectionTableInexact(a)) ||
     matchIterElements(a) !== undefined ||
     genDrainViewOf(a) !== undefined;
   return { els, lengthKnown };
@@ -115,6 +116,10 @@ export function elemsOf(a: Abs): Abs[] {
     const els = a.facets.genElements;
     if (els && els.length > 0) return els;
   }
+  // 集合代表表（基数未知 / 元素可能碰撞）：表长不是真实条目数 ⇒ 同抽象
+  // arr 臂只给单代表元素域（域共享），长度由消费点的 unbounded 出口承接。
+  // 元素域取条目表的联合——brand 内层 `{}` 不承载元素。
+  if (collectionTableInexact(a)) return [markDomainShared(collectionElementJoin(a))];
   // Set/Map、URLSearchParams、boxed String、生成器消费视图、match 迭代器、
   // 字面量字符串、已走完的用户 iterable、TypedArray、brand 内层 tuple ——
   // 精确序列只有一个来源。

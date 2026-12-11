@@ -228,3 +228,76 @@ describe("L2 gate —— 抽象实参记 may TypeError", () => {
     expect(r.effects).not.toContain("TypeError");
   });
 });
+
+describe("集合条目表：精确表 vs 代表表（基数只由表标记判定）", () => {
+  const declared = (text: string): Abs => absTypeForTsTypeText(text)!;
+  const shapeOf = (r: { result?: unknown }): string => formatShape(r.result as Abs);
+  const nums = (): Abs => declared("number[]");
+
+  it("代表表（抽象数组建的 Set）：展开 / 数组字面量拼接 / 解构 / 迭代器视图都按元素域数组出货，不折定长元组", () => {
+    const xs = nums();
+    expect(shapeOf(call(`export function f(xs) { return [...new Set(xs)]; }`, "f", [xs]))).toBe("number[]");
+    expect(shapeOf(call(`export function f(xs) { return [0, ...new Set(xs)]; }`, "f", [xs]))).toBe("number[]");
+    expect(shapeOf(call(`export function f(xs) { return [...new Set(xs), 0]; }`, "f", [xs]))).toBe("number[]");
+    expect(shapeOf(call(`export function f(xs) { return [...new Set(xs)].length; }`, "f", [xs]))).toBe("number");
+    expect(shapeOf(call(`export function f(xs) { return [...new Set(xs).values()]; }`, "f", [xs]))).toBe("number[]");
+    expect(
+      shapeOf(call(`export function f(xs) { return [...new Set(xs)[Symbol.iterator]()]; }`, "f", [xs])),
+    ).toBe("number[]");
+    expect(shapeOf(call(`export function f(xs) { const [a, ...r] = new Set(xs); return r; }`, "f", [xs]))).toBe(
+      "number[]",
+    );
+  });
+
+  it("代表表的解构与抽象数组逐位同形（长度未知 ⇒ 不折 1 元组、不折 undefined）", () => {
+    const xs = nums();
+    const body = "const [a, second] = @; return second;";
+    const viaSet = shapeOf(
+      call(`export function f(xs) { ${body.replace("@", "new Set(xs)")} }`, "f", [xs]),
+    );
+    const viaArr = shapeOf(call(`export function f(xs) { ${body.replace("@", "xs")} }`, "f", [xs]));
+    expect(viaSet).toBe(viaArr);
+    expect(viaSet).toBe("number");
+    for (const stmt of ["const [a] = @; return a;", "const [a, ...r] = @; return r;", "const [...all] = @; return all;"]) {
+      const set = shapeOf(call(`export function f(xs) { ${stmt.replace("@", "new Set(xs)")} }`, "f", [xs]));
+      const arr = shapeOf(call(`export function f(xs) { ${stmt.replace("@", "xs")} }`, "f", [xs]));
+      expect(set, stmt).toBe(arr);
+    }
+  });
+
+  it("精确表逐字不变：字面量元组建的 Set / 显式 add 的已知条目 / 迭代器视图的 next 序列", () => {
+    expect(shapeOf(call(`export function f() { return [...new Set([1, 2, 3])]; }`))).toBe("[1, 2, 3]");
+    expect(shapeOf(call(`export function f() { return [...new Set([9])]; }`))).toBe("[9]");
+    expect(shapeOf(call(`export function f() { return [...new Set([1, 2])].length; }`))).toBe("2");
+    expect(
+      shapeOf(call(`export function f() { const s = new Set<number>(); s.add(1); s.add(2); return [...s]; }`)),
+    ).toBe("[1, 2]");
+    expect(shapeOf(call(`export function f() { return [...new Set([1, 2]).values()]; }`))).toBe("[1, 2]");
+    expect(shapeOf(call(`export function f() { return [...new Set([1, 2])[Symbol.iterator]()]; }`))).toBe("[1, 2]");
+    expect(
+      shapeOf(call(`export function f() { const it = new Set([1, 2]).values(); it.next(); return it.next().value; }`)),
+    ).toBe("2");
+    expect(
+      shapeOf(
+        call(`export function f() { const it = new Set([1, 2]).values(); it.next(); it.next(); return it.next().value; }`),
+      ),
+    ).toBe("undefined");
+    // 注解面：条目不可知 ⇒ 同样是元素域数组
+    const annotated = declared("Set<number>");
+    expect(shapeOf(call(`export function f(s) { return [...s]; }`, "f", [annotated]))).toBe("number[]");
+  });
+
+  it("元素可能同值的条目表：size / 展开长度不折确定值；不同值类的基数与字面量去重仍精确", () => {
+    const tup = declared("[string, string]");
+    expect(shapeOf(call(`export function f(t) { return new Set(t).size; }`, "f", [tup]))).toBe("number");
+    expect(shapeOf(call(`export function f(t) { return [...new Set(t)]; }`, "f", [tup]))).toBe("string[]");
+    expect(shapeOf(call(`export function f(s) { return new Set([s]).size; }`, "f", [declared("string")]))).toBe("1");
+    expect(shapeOf(call(`export function f(s) { return new Set([1, s]).size; }`, "f", [declared("string")]))).toBe("2");
+    // any 形参是逐绑定铸造的 Abs：两个绑定原生可能是同一个值
+    expect(shapeOf(call(`export function f(x, y) { return new Set([x, y]).size; }`, "f", [anyAbs, anyAbs]))).toBe(
+      "number",
+    );
+    expect(shapeOf(call(`export function f() { return new Set([1, 1]).size; }`))).toBe("1");
+    expect(shapeOf(call(`export function f() { return [...new Set(["a", "a"])]; }`))).toBe('["a"]');
+  });
+});

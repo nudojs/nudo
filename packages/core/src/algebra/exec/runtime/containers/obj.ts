@@ -36,6 +36,8 @@ import {
   getSlot,
   setSlot,
   setProtoAbs,
+  isNullProtoObj,
+  getInstanceProto,
   markKeySetOpenAbs,
 } from "../../../objects.ts";
 import {
@@ -59,7 +61,7 @@ import {
   clearStaleTermPred,
   asAbsVal,
 } from "../state.ts";
-import { evalClassChain } from "../members.ts";
+import { evalClassChain, migrateReplacedProto, setReplacedProto } from "../members.ts";
 import { migrateAccessors, accessorTable } from "../../../accessors.ts";
 import { copyMatchIterTables } from "../../match-iter.ts";
 import { slotKeyOfSymbolAbs } from "../symbol-key.ts";
@@ -430,6 +432,8 @@ function copyWithMemo(a: Abs, memo: WeakMap<object, Abs>): Abs {
     // 新鲜实例 id 随快照迁移（fork 副本 = 同一次创建事件）：否则
     // `a === new C()` 从 false 退化成 unknown（同 fn 分支的缺口）。
     migrateFreshInstance(a, next);
+    // 运行期换过的 [[Prototype]] 随快照迁移（fork 臂里的换原型读面）
+    migrateReplacedProto(a, next);
     // RegExpMatchIterator brand：匹配项侧表随副本迁移
     copyMatchIterTables(a, next);
     return next;
@@ -481,6 +485,18 @@ export function $obj(slots: Record<string, Abs>): Abs {
 export function $setProto(o: Abs, proto: Abs): Abs {
   const next = setProtoAbs(o, proto);
   if (next !== o) clearStaleTermPred(o);
+  // brand 接收者（类实例 / X.prototype）：记下运行期换成的原型，读取面据此
+  // 把继承面切到「换成的原型 → 它自己的原型链」。setProtoAbs 对原始值字面量
+  // 原样返回（原生 setter 忽略该值）、对不可变目标拒绝改原型 ⇒ 只有真的
+  // 改成了才记（判据取改后侧表：null → 标记，对象 / 抽象 → 记录的原型）。
+  if (o.shape.k === "brand" && classNameOfValue(o as object) !== o.shape.name) {
+    const pv = litValue(proto);
+    if (pv.ok && pv.value === null) {
+      if (isNullProtoObj(next)) setReplacedProto(o, null);
+    } else if (!(pv.ok && typeof pv.value !== "object")) {
+      if (getInstanceProto(next) === proto) setReplacedProto(o, proto);
+    }
+  }
   return next;
 }
 

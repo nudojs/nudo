@@ -52,10 +52,12 @@ export {
 export {
   $absVal,
   $fnKindStamp,
+  $fnSigStamp,
   $fnVal,
   asAbsVal,
   callAtFunctionBoundary,
   hostFnKindOf,
+  hostFnSigOf,
   noBody,
 } from "./host-bridge.ts";
 export type { FnKind } from "./host-bridge.ts";

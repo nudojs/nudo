@@ -142,12 +142,12 @@ describe("generator terminal return value survives to the first done:true", () =
     expect(noRet.value).toBe(true);
   });
 
-  it("控制组：yield* 委托表达式值仍保守 unknown（既有口径，Bug 82 注释）", () => {
+  it("yield* 委托表达式值 = 被委托生成器的完成值（不再保守 unknown）", () => {
     const r = evalSrc(
       `export function f() { function* inner() { return 42; } function* outer() { const v = yield* inner(); yield v; } return [...outer()]; }`,
       "f",
     );
-    expect(r.value).toContain("unknown");
+    expect(r.value).toBe("[42]");
   });
 });
 

@@ -78,7 +78,7 @@ import {
 } from "../emit.ts";
 import { emitTranspileExpression } from "../transpile-dispatch.ts";
 import { finalizeOpHygiene, prepareOpHygiene, withOpHygieneOpts } from "../hygiene.ts";
-import { transpileStatement } from "./statement.ts";
+import { fnSigStampHoistLines, transpileStatement } from "./statement.ts";
 import { transpileBlockAsThunk } from "./block.ts";
 /** AST 扫描跳过的元数据键（避免把 loc/comments 当节点递归） */
 const ALIAS_SCAN_SKIP = new Set([
@@ -288,6 +288,10 @@ export function emitFnBlockBody(
  * 「可构造性未知」may 档 + 假 brand 值域）。标记提升到所在
  * 语句列表顶部；早退拆分时 head 声明标记在外层、rest 声明
  * 标记由递归调用在 thunk 内各自提升（声明本身也在 thunk 内）。
+ *
+ * BUG-496：同位再提升**签名戳**（带源码注解的函数声明各一行，排在
+ * `__nudoNonCtor` 行之后）——与标记同一位置语义、同一拆分口径；无标记且
+ * 无戳 ⇒ ""（产物逐字节不变）。
  */
 /** 参数模式名集（var 提升边界扣除：宿主签名/prologue 已绑定） */
 export function paramNamesOf(params: Node[]): ReadonlySet<string> {
@@ -296,7 +300,7 @@ export function paramNamesOf(params: Node[]): ReadonlySet<string> {
   return acc;
 }
 
-function hoistNonCtorMarkers(stmts: Statement[], depth: number): string {
+function hoistNonCtorMarkers(stmts: Statement[], depth: number, opts: TranspileOptions): string {
   const names: string[] = [];
   for (const s of stmts) {
     if (
@@ -307,9 +311,11 @@ function hoistNonCtorMarkers(stmts: Statement[], depth: number): string {
       names.push(s.id.name);
     }
   }
-  if (names.length === 0) return "";
+  // 两个清单都算完再判空：只有戳没有标记时也要发射
+  const sigLines = fnSigStampHoistLines(stmts, depth, opts);
+  if (names.length === 0) return sigLines === "" ? "" : `${sigLines}\n`;
   const pad = indent(depth);
-  return names.map((n) => `${pad}${n}.__nudoNonCtor = 1;`).join("\n") + "\n";
+  return names.map((n) => `${pad}${n}.__nudoNonCtor = 1;`).join("\n") + (sigLines === "" ? "" : `\n${sigLines}`) + "\n";
 }
 
 /**
@@ -739,7 +745,7 @@ export function transpileFnBodyStmts(
           ? `${pad}const ${fk.result} = $fork(${test}, ${cons}, ${alt});\n${pad}if (${fkConsName}) $loopReturn(${fk.result});`
           : `${pad}return $fork(${test}, ${cons}, ${alt});`,
       ].join("\n");
-      return (varHoist.length ? varHoist.join("\n") + "\n" : "") + fnAccPrelude + hoistNonCtorMarkers(stmts.slice(0, i), depth) + (head ? `${head}\n${promoted}` : promoted);
+      return (varHoist.length ? varHoist.join("\n") + "\n" : "") + fnAccPrelude + hoistNonCtorMarkers(stmts.slice(0, i), depth, scopedOpts) + (head ? `${head}\n${promoted}` : promoted);
     }
     const promoted = [
       `${pad}{`,
@@ -753,7 +759,7 @@ export function transpileFnBodyStmts(
         : `${padIn}return ${fk.result};`,
       `${pad}}`,
     ].join("\n");
-    return (varHoist.length ? varHoist.join("\n") + "\n" : "") + fnAccPrelude + hoistNonCtorMarkers(stmts.slice(0, i), depth) + (head ? `${head}\n${promoted}` : promoted);
+    return (varHoist.length ? varHoist.join("\n") + "\n" : "") + fnAccPrelude + hoistNonCtorMarkers(stmts.slice(0, i), depth, scopedOpts) + (head ? `${head}\n${promoted}` : promoted);
   }
   // 逐句发射：NaN 守卫别名按语句顺序累积（只在本层；嵌套块经 opts 继承）。
   // 无继承别名且本层无 const 声明时走旧路径（产物 / 分配量与改前一致）。
@@ -776,7 +782,7 @@ export function transpileFnBodyStmts(
   } else {
     emitted = stmts.map((s) => emitStmtWithAcc(s, scopedOpts)).join("\n");
   }
-  return (varHoist.length ? varHoist.join("\n") + "\n" : "") + fnAccPrelude + hoistNonCtorMarkers(stmts, depth) + emitted;
+  return (varHoist.length ? varHoist.join("\n") + "\n" : "") + fnAccPrelude + hoistNonCtorMarkers(stmts, depth, scopedOpts) + emitted;
 }
 
 /**

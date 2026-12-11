@@ -15,6 +15,7 @@
 import type { File, Expression, Statement, Node } from "@babel/types";
 import { parseSource } from "../parse-source.ts";
 import { transpileStatement } from "./transpile/stmt.ts";
+import { fnSigStampHoistLines } from "./transpile/stmt/statement.ts";
 import type { TranspileMeta, TranspileOptions } from "./transpile/types.ts";
 import { computeTranspileMeta } from "./transpile/meta.ts";
 import { analyzeTopLevelStatements } from "./transpile/analyze-strip.ts";
@@ -275,6 +276,11 @@ function emitModuleUnit(
   header.push(``);
   const lines: string[] = [];
   if (varHoistLine) lines.push(varHoistLine);
+  // BUG-496：模块顶层带注解函数声明的签名戳提升到语句表顶部（函数声明原生
+  // 提升 ⇒ 先用后声明布局里值位置的函数在读到声明位之前就要完整签名）。
+  // 模块体逐语句发射、不经 transpileFnBodyStmts ⇒ 提升位在这里；无戳不 push。
+  const sigHoistLines = fnSigStampHoistLines(emitBody, 0, scopedOpts);
+  if (sigHoistLines !== "") lines.push(sigHoistLines);
   // 模块顶层 NaN 守卫别名：与函数体同构的顺序链（模块体逐语句发射）。
   // 无变量声明且无继承别名时走旧路径（产物 / 分配量与改前一致）。
   const moduleHasVarDecl = hasVariableDeclaration(emitBody);

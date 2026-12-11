@@ -77,7 +77,8 @@
  */
 
 import type { Abs } from "../../abs.ts";
-import { abs, litValue, strLit, boolLit, numLit, unknown, confJoin, str } from "../../abs.ts";
+import { abs, litValue, strLit, boolLit, numLit, unknown, confJoin, str, anyAbs } from "../../abs.ts";
+import { relationFn } from "../../abs-fn.ts";
 import {
   joinAbs,
   objOf,
@@ -89,6 +90,8 @@ import {
   isNullProtoObj,
   markKeySetOpenAbs,
   keySetIncompleteAbs,
+  markUserFnSlots,
+  isUserFnSlotOwner,
   type ObjShape,
 } from "../../objects.ts";
 import { undefAbs } from "../../hof.ts";
@@ -1063,17 +1066,29 @@ export function mkPropDescAbs(
   );
 }
 
-/** Bug 8：键不可判 / 槽开放时的 descriptor | undefined 保守并（gOPD(s) 共用） */
+/**
+ * 键不可判 / 槽开放时的描述符保守模型（gOPD 共用）：与 TS lib 的
+ * `PropertyDescriptor` 同形——成员**全 optional** 的数据 / 访问器并集
+ * （`value?: any`、`writable?` / `enumerable?` / `configurable?: boolean`、
+ * `get?(): any`、`set?(v: any): void`）。原生 gOPD 对访问器属性返回的正是
+ * `{ get, set, enumerable, configurable }`（没有 value / writable）⇒ 数据槽
+ * 不能必填；`value` 是 `any`——`unknown` 是有语义的引擎债令牌，不出现在
+ * 内建模型里。键可能不存在 ⇒ 与 undefined 取并。精确分支（数据属性
+ * mkPropDescAbs / 访问器 accessorPropDescAbs）保持 exact 形态，可赋给本模型。
+ */
 export function maybePropDescAbs(): Abs {
+  const acc = descriptorAccessorFns();
   return joinAbs(
     abs(
       {
         k: "obj",
         slots: {
-          value: { value: unknown },
-          writable: { value: boolPrim() },
-          enumerable: { value: boolPrim() },
-          configurable: { value: boolPrim() },
+          value: { value: anyAbs, optional: true },
+          writable: { value: boolPrim(), optional: true },
+          enumerable: { value: boolPrim(), optional: true },
+          configurable: { value: boolPrim(), optional: true },
+          get: { value: acc.get, optional: true },
+          set: { value: acc.set, optional: true },
         },
         open: true,
       },
@@ -1083,6 +1098,16 @@ export function maybePropDescAbs(): Abs {
     ),
     undefAbs(),
   );
+}
+
+/** 描述符访问器槽的函数形态（`get?(): any` / `set?(v: any): void`；惰性单例） */
+let descriptorAccessorFnsCache: { get: Abs; set: Abs } | undefined;
+function descriptorAccessorFns(): { get: Abs; set: Abs } {
+  descriptorAccessorFnsCache ??= {
+    get: relationFn([], anyAbs, { params: [] }),
+    set: relationFn([anyAbs], undefAbs(), { params: ["v"] }),
+  };
+  return descriptorAccessorFnsCache;
 }
 
 /**
@@ -1728,6 +1753,80 @@ function assignBrandFromSlots(
   assignIntoBrandInner(target, entries, st);
 }
 
+/** fn（函数对象）目标 × obj 源：函数也是对象——源的可枚举自有键逐个 [[Set]]
+ *  进函数的自有槽面（值走源 [[Get]]，getter 求值）。 */
+function assignFnFromObj(
+  target: Abs,
+  src: Abs,
+  st: "nonext" | "sealed" | "frozen" | undefined,
+): void {
+  const ss = src.shape as ObjShape;
+  const entries = enumOwnKeys(src, ss.slots).map(
+    (k) => [k, readProperty(src, k), ss.slots[k]?.symbolKey === true] as [string, Abs, boolean],
+  );
+  assignFnFromEntries(target, entries, st);
+}
+
+/**
+ * fn（函数对象）目标 × 已知键源：函数也是对象——源的可枚举自有键经 [[Set]]
+ * 落进函数的自有槽面（与 `$set` 的 fn 臂 / `getFnMember` 读面同一槽面，
+ * `f.tag` 读回、Object.keys 投影同源）。
+ *
+ * 写门与 `$set` 的 fn 臂（setFnMember）同规则：frozen 函数的自有数据属性
+ * 不可写且不可扩展 ⇒ 除 setter 派发外任何键 TypeError（原生
+ * `Object.assign(Object.freeze(f), {x: 1})` 抛）；sealed / nonext 的新键
+ * TypeError；defineProperty 的不可写键 TypeError。出生自带槽面的内建
+ * dual-facet fn（env 静态面）不归求值引擎所有 ⇒ 不就地改（跨 run 复用，只读）。
+ */
+function assignFnFromEntries(
+  target: Abs,
+  entries: ReadonlyArray<readonly [string, Abs] | readonly [string, Abs, boolean]>,
+  st: "nonext" | "sealed" | "frozen" | undefined,
+): void {
+  if (target.shape.k !== "fn") return;
+  for (const entry of entries) {
+    const [k, v] = entry;
+    const plan = classifyAssignSet(target, k, v);
+    if (plan.act === "setter") {
+      plan.set(target, v);
+      continue;
+    }
+    // "__proto__" setter 对原始值静默忽略（原生同）
+    if (plan.act === "ignore") continue;
+    if (plan.act === "open") {
+      if (st === "frozen") {
+        recordMayThrow({
+          kind: "TypeError",
+          cause: "Object.assign to frozen target may write a non-writable property",
+        });
+      } else {
+        markKeySetOpenAbs(target);
+      }
+      continue;
+    }
+    if (plan.act === "proto") {
+      setProtoAbs(target, plan.proto);
+      continue;
+    }
+    // "write"（新建键 / 不可写数据属性）| "throw"
+    if (st === "frozen") throwAssignTypeError();
+    if (plan.act === "throw") throwAssignTypeError();
+    const own = target.shape.slots !== undefined && getSlot(target.shape.slots, k) !== undefined;
+    if ((st === "sealed" || st === "nonext") && !own) throwAssignTypeError();
+    if (own && getPropFlags(target)?.get(k)?.writable === false) throwAssignTypeError();
+    if (target.shape.slots === undefined) {
+      target.shape = { ...target.shape, slots: {} };
+      markUserFnSlots(target);
+    }
+    if (!isUserFnSlotOwner(target)) continue;
+    // 槽位形态与 `$set` 的 fn 臂（setFnMember）一致：fn 形状的槽表类型不带
+    // symbolKey 标记位。
+    setSlot(target.shape.slots!, k, { value: v });
+    target.conf = confJoin(target.conf, v.conf);
+    clearStaleTermPred(target);
+  }
+}
+
 /**
  * frozen 原型对象（brand）目标：数据属性不可写 + 不可扩展 ⇒ 除 setter
  * 派发外任何键写都失败（原生 TypeError）。
@@ -1900,8 +1999,11 @@ export function performObjectAssign(args: Abs[]): Abs {
       } else if (acc.shape.k === "brand" && acc.shape.shape.shape.k === "obj") {
         // Bug 200/S4：原型对象目标 → 写引擎持有的内层 obj（就地）
         assignBrandFromObj(acc, src, st);
+      } else if (acc.shape.k === "fn") {
+        // 函数对象目标：源键写进函数自有槽面（就地，原生返回同一函数）
+        assignFnFromObj(acc, src, st);
       } else if (st === "frozen") {
-        // 无写臂的 frozen 目标形状（arr / fn / 非 obj 内层的 brand…）：
+        // 无写臂的 frozen 目标形状（arr / 非 obj 内层的 brand…）：
         // 键集已知非空 ⇒ 任何 [[Set]] 都失败（原生 TypeError）
         throwAssignTypeError();
       }
@@ -1956,6 +2058,12 @@ export function performObjectAssign(args: Abs[]): Abs {
       }
     } else if (acc.shape.k === "brand" && acc.shape.shape.shape.k === "obj") {
       assignBrandFromSlots(acc, srcSlots, st);
+    } else if (acc.shape.k === "fn") {
+      assignFnFromEntries(
+        acc,
+        Object.entries(srcSlots).map(([k, s]) => [k, s.value] as [string, Abs]),
+        st,
+      );
     } else if (st === "frozen") {
       // 同上一臂：无写臂的 frozen 目标形状 + 非空已知键集 ⇒ TypeError
       throwAssignTypeError();

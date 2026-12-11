@@ -61,8 +61,12 @@ export function asAbsVal(v: unknown): Abs {
     // 真、`Object.isFrozen(g)` 恒定）⇒ 门面必须稳定。
     const cached = hostFnAbsCache.get(v as object);
     if (cached) return cached;
+    // BUG-496：转译侧记下的**签名戳**（声明的源码注解）——有戳则形参名 /
+    // 声明域 / 返回域 / 可省略位都取戳（与声明签名面同源）；无戳退回
+    // fn.length → argN（与 analyzer 的 extractParamNames 回退口径一致）。
+    const sig = hostFnSigRegistry.get(v as object);
     const n = Math.max(0, v.length);
-    const params = Array.from({ length: n }, (_, i) => `arg${i}`);
+    const params = sig?.params ?? Array.from({ length: n }, (_, i) => `arg${i}`);
     // Bug 9：宿主 generator/async 函数/箭头不可 new——可构造性 facet 进 shape
     const ctor = hostFnCtorFacet(v);
     // Bug 325：宿主函数的**种类**戳（async / generator / async-generator）——
@@ -79,6 +83,8 @@ export function asAbsVal(v: unknown): Abs {
         body: noBody,
         // Bug 325：种类戳进 impl（标签面读 impl.fnKind）
         ...(hostKind !== undefined ? { fnKind: hostKind } : {}),
+        // BUG-496：签名戳的逐位可省略标记（与 $fnVal 的 optionalParams 同载体）
+        ...(sig?.optionalParams !== undefined ? { optionalParams: sig.optionalParams } : {}),
         // 与 $fnVal / $callNamed 同边界：callee 的 NudoReturn 不得冒泡成 caller。
         // Bug 26：宿主全局函数值经桥分派（evalGlobalFn / 字面量守卫执行），
         // 非宿主全局（转译泄漏的普通函数）保持 Abs 实参直调。
@@ -97,7 +103,11 @@ export function asAbsVal(v: unknown): Abs {
         ...(ctor !== undefined ? { ctor } : {}),
         ...(fnName !== undefined ? { name: fnName } : {}),
         length: v.length,
-      },
+        // BUG-496：声明域 / 返回域随戳进 shape（值位置的函数别名 / bind 结果
+        // / dts 投影读得到源码签名）
+        ...(sig?.paramTypes !== undefined ? { paramTypes: sig.paramTypes } : {}),
+        ...(sig?.returnType !== undefined ? { returnType: sig.returnType } : {}),
+      }
     );
     hostFnAbsCache.set(v as object, a);
     return a;
@@ -147,6 +157,58 @@ export function $fnKindStamp(fn: unknown, kind: string): void {
 export function hostFnKindOf(fn: unknown): FnKind | undefined {
   if (typeof fn !== "function") return undefined;
   return hostFnKindRegistry.get(fn as object);
+}
+
+/** 函数签名戳（BUG-496）：转译侧从函数声明的源码注解记下的纯数据事实。 */
+type FnSigStamp = {
+  /** 展示形参名（含默认 / rest 形态；与声明签名面同一来源） */
+  params: string[];
+  /** 形参声明域（逐位；任一形参有注解时，未注解位是 any） */
+  paramTypes?: Abs[];
+  /** 返回声明域（无返回注解 ⇒ 缺省） */
+  returnType?: Abs;
+  /** 逐位可省略标记（默认形参 / `?` / rest） */
+  optionalParams?: boolean[];
+};
+
+/**
+ * 宿主函数 → **签名戳**的旁表（BUG-496）。
+ *
+ * 函数**声明**转译后是宿主函数：`asAbsVal` 建门面时只能从宿主侧反推
+ * `fn.length`（⇒ `arg0…`）与 `fn.name`，源码注解（`function f(x: number):
+ * number`）全丢 ⇒ 值位置的 `f`（别名 / `f.bind(null)` 的结果签名 / dts 的
+ * 常量形态）退成 `(arg0: unknown) => unknown`。转译侧在声明处（与函数体 /
+ * 模块顶部的提升位）显式戳一次，`asAbsVal` 建门面时读旁表。
+ *
+ * 旁表按**宿主函数对象**键控（WeakMap ⇒ 不泄漏宿主引用；没有名字键 ⇒
+ * 同名的新函数值拿到的是自己的戳，也不存在跨分析的残留）。
+ */
+const hostFnSigRegistry = new WeakMap<object, FnSigStamp>();
+
+/** 宿主函数的签名戳（无戳 ⇒ undefined ⇒ 门面按 fn.length → argN 建） */
+export function hostFnSigOf(fn: unknown): FnSigStamp | undefined {
+  if (typeof fn !== "function") return undefined;
+  return hostFnSigRegistry.get(fn as object);
+}
+
+/** transpile 生成代码用：给宿主函数打签名戳（BUG-496）。 */
+export function $fnSigStamp(fn: unknown, sig: FnSigStamp): void {
+  if (typeof fn !== "function" || !sig) return;
+  // 无可记事实（只有名字）⇒ 不入表：门面保持 fn.length → argN 的旧口径
+  if (sig.paramTypes === undefined && sig.returnType === undefined) return;
+  hostFnSigRegistry.set(fn as object, sig);
+  // 戳**晚于**首次建 Abs（先用后声明且不在提升位的语句表）⇒ 已缓存的门面
+  // 就地补戳（无返回注解的戳不带返回域 ⇒ 不动门面已有的返回位）
+  const existing = hostFnAbsCache.get(fn as object);
+  if (existing && existing.shape.k === "fn") {
+    const s = existing.shape;
+    s.params = sig.params;
+    if (sig.paramTypes !== undefined) s.paramTypes = sig.paramTypes;
+    if (sig.returnType !== undefined) s.returnType = sig.returnType;
+    if (sig.optionalParams !== undefined) s.optionalParams = sig.optionalParams;
+    const impl = getFnImpl(existing);
+    if (impl && sig.optionalParams !== undefined) impl.optionalParams = sig.optionalParams;
+  }
 }
 
 /** transpile 侧收形入口（instanceof RHS 值等）：host 裸值 / Abs → Abs。

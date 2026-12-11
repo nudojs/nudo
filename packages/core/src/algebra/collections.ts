@@ -109,6 +109,8 @@ class ShadowList implements Iterable<Abs> {
   }
 }
 const EMPTY_SHADOW = new ShadowList(null, 0, undefined, 0);
+/** 键不可知的 shadow 条目的键位（条目迭代投影 `[unknown, v]`） */
+const unkKey: Abs = abs({ k: "unknown" }, undefined, undefined, "partial");
 
 /**
  * shadow 通道条目上限。`new Map()` 在源里只出现一次、却被抽象执行里每个
@@ -133,6 +135,14 @@ type MapTable = {
   shadowSeen?: ShadowSeen;
   /** 去重后代表数再次满员且来了全新身份 → 通道整体放宽为 unknown（上近似） */
   shadowWidened?: boolean;
+  /**
+   * shadow 条目的键（与 shadowValues 同序同长）：抽象键写入保留键 Abs，
+   * 条目迭代的键域不再丢成 unknown；键不可知的位置记 unknown 键单例
+   * （{@link unkKey}）。缺省 = 迄今全部键不可知（不为全 unknown 的链分配）。
+   */
+  shadowKeys?: ShadowList;
+  /** 身份去重丢弃的写入所带的键（并入各 shadow 条目的键域，键域不因去重丢失） */
+  shadowKeyExtra?: Abs;
   /**
    * Bug 88：身份键条目（同一非字面量值——对象/函数/brand/any 绑定——
    * 重复写不重复计数）。键不可字面量化但有可判身份（identKeyOf），
@@ -162,6 +172,15 @@ type SetTable = {
   maybeAbsent?: true | Set<LitKey>;
   /** BUG-230：同 MapTable.cardinalityUnknown（elements 只是代表元素） */
   cardinalityUnknown?: true;
+  /**
+   * 表内两个元素可能 SameValueZero 相等（抽象值与同值类的其它元素）⇒
+   * `elements.length` 只是真实基数的上界。membership 事实仍然确切
+   * （has 照折），只有基数不确切（size / 展开长度）。
+   */
+  elementsMayCollide?: true;
+  /** 碰撞判定的增量摘要（见 noteSetCollide）：全部元素 / 其中抽象元素的值类掩码 */
+  collideAll?: number;
+  collideAbs?: number;
 };
 
 const mapTables = new WeakMap<object, MapTable>();
@@ -174,6 +193,15 @@ let armOverlays: (ArmOverlay | null)[] = [];
 
 export function pushCollectionArm(): void {
   armOverlays.push(null);
+}
+
+/**
+ * 当前是否处在 `$fork` / `$switch` 的**抽象分支臂**内（臂可能不执行）。
+ * 臂内的写只对臂内可见——与臂隔离无关的侧表（如宿主函数门面的用户槽，
+ * 见 containers/member.ts 的 `setHostMember`）据此决定写落原对象还是落快照副本。
+ */
+export function inForkArmScope(): boolean {
+  return armOverlays.length > 0;
 }
 
 export function popCollectionArm(): ArmOverlay | undefined {
@@ -196,6 +224,8 @@ function cloneMapTable(t: MapTable): MapTable {
     shadowValues: t.shadowValues,
     shadowSeen: t.shadowSeen ? new Set(t.shadowSeen) : undefined,
     shadowWidened: t.shadowWidened,
+    shadowKeys: t.shadowKeys,
+    shadowKeyExtra: t.shadowKeyExtra,
     identEntries: t.identEntries.map((e) => ({ ...e })),
     // 序条目是不可变记录：浅拷贝即可（ident 键 Abs 的身份语义要求共享引用）
     order: [...t.order],
@@ -208,20 +238,28 @@ function cloneSetTable(t: SetTable): SetTable {
   return {
     elements: [...t.elements],
     cardinalityUnknown: t.cardinalityUnknown,
+    elementsMayCollide: t.elementsMayCollide,
+    collideAll: t.collideAll,
+    collideAbs: t.collideAbs,
     maybeAbsent:
       t.maybeAbsent instanceof Set ? new Set(t.maybeAbsent) : t.maybeAbsent,
   };
 }
 
 /** 未知键写入：追加（折叠惰性，读到才算，结果与 joinAll 同序同值）。
- *  达到 {@link SHADOW_BUDGET} 后进入身份去重模式（见 enterShadowBudget）。 */
-function pushShadowValue(t: MapTable, v: Abs): void {
+ *  达到 {@link SHADOW_BUDGET} 后进入身份去重模式（见 enterShadowBudget）。
+ *  `key` 是该写入的键 Abs（缺省 / unknown 键 ⇒ 键不可知）：与值同序留在
+ *  shadowKeys，只供条目迭代投影键域——get / has / size 只读值链，口径不变。 */
+function pushShadowValue(t: MapTable, v: Abs, key: Abs = unkKey): void {
   // 已放宽为 unknown：上近似已覆盖任何后续值，不再追加
   if (t.shadowWidened) return;
   const seen = t.shadowSeen;
   if (seen) {
     // 同一 Abs 对象重复写：join 幂等，跳过不改变值域
-    if (seen.has(v)) return;
+    if (seen.has(v)) {
+      noteShadowKeyExtra(t, key);
+      return;
+    }
     // 去重后的代表数再次满员又来了全新身份：不得丢值 → 通道整体放宽为
     // unknown（与 MAX_UNION_WIDTH 同一纪律：超限上近似，不截断值集）
     if (t.shadowValues.length >= SHADOW_BUDGET) {
@@ -230,23 +268,57 @@ function pushShadowValue(t: MapTable, v: Abs): void {
     }
     seen.add(v);
     t.shadowValues = t.shadowValues.append(v);
+    t.shadowKeys = appendShadowKey(t.shadowKeys, key, t.shadowValues.length - 1);
     return;
   }
   t.shadowValues = t.shadowValues.append(v);
+  t.shadowKeys = appendShadowKey(t.shadowKeys, key, t.shadowValues.length - 1);
   if (t.shadowValues.length >= SHADOW_BUDGET) enterShadowBudget(t);
+}
+
+/** shadow 键链追加：键全部不可知的表不分配链；首个可判键到达时补齐 unknown 前缀 */
+function appendShadowKey(
+  keys: ShadowList | undefined,
+  key: Abs,
+  index: number,
+): ShadowList | undefined {
+  if (key === unkKey) return keys?.append(key);
+  return (keys ?? unknownKeys(index)).append(key);
+}
+
+function unknownKeys(n: number): ShadowList {
+  let list = EMPTY_SHADOW;
+  for (let i = 0; i < n; i++) list = list.append(unkKey);
+  return list;
+}
+
+/** 去重丢弃的写入的键并入键域上界（值已有代表，键仍可能出现在真实条目里） */
+function noteShadowKeyExtra(t: MapTable, key: Abs): void {
+  if (key === unkKey) return;
+  t.shadowKeyExtra = t.shadowKeyExtra ? joinAbs(t.shadowKeyExtra, key) : key;
 }
 
 /** 通道达上限：按引用身份去重重建，并启用后续写入的身份判定。
  *  新序列首次被读时按去重后的顺序折叠——join 只依赖顺序，同值合并后结果同值。 */
 function enterShadowBudget(t: MapTable): void {
   const ids = new Set<Abs>();
+  const vs = t.shadowValues.materialize();
+  const ks = t.shadowKeys?.materialize();
   let list = EMPTY_SHADOW;
-  for (const v of t.shadowValues.materialize()) {
-    if (ids.has(v)) continue;
+  let keys: ShadowList | undefined;
+  for (let i = 0; i < vs.length; i++) {
+    const v = vs[i]!;
+    const key = ks?.[i] ?? unkKey;
+    if (ids.has(v)) {
+      noteShadowKeyExtra(t, key);
+      continue;
+    }
     ids.add(v);
     list = list.append(v);
+    keys = appendShadowKey(keys, key, list.length - 1);
   }
   t.shadowValues = list;
+  t.shadowKeys = keys;
   t.shadowSeen = ids;
 }
 
@@ -266,6 +338,110 @@ function setAbsentKey(t: SetTable | undefined, k: LitKey): boolean {
 function setAnyAbsent(t: SetTable | undefined): boolean {
   if (!t) return false;
   return t.maybeAbsent === true || (t.maybeAbsent instanceof Set && t.maybeAbsent.size > 0);
+}
+
+// ---------------------------------------------------------------------------
+// Set 基数：元素可能碰撞
+//
+// `elements` 是去重后的条目表，但去重只认字面量（SameValueZero）与身份键。
+// 抽象值（prim 域 / 域共享代表 / any / sum）彼此、与同值类的其它元素都可能
+// 是同一个具体值：`new Set([s1, s2])` 的 size 是 1 或 2，`elements.length`
+// 只是上界。此时 membership 事实仍然确切（has 照折），基数不确切。
+//
+// 判定按值类（位掩码）做：只有同值类的两个元素才可能相等；特定值（字面量 /
+// 引用身份键）彼此恒不等，只与既有的抽象元素碰撞；any / unknown 与任何元素
+// 都可能同值。摘要增量维护（入表 O(1)），元素集变化（删除 / fork 合并）时
+// 整体重建。
+// ---------------------------------------------------------------------------
+
+const COLLIDE_STRING = 1 << 0;
+const COLLIDE_NUMBER = 1 << 1;
+const COLLIDE_BOOLEAN = 1 << 2;
+const COLLIDE_BIGINT = 1 << 3;
+const COLLIDE_SYMBOL = 1 << 4;
+const COLLIDE_REF = 1 << 5;
+const COLLIDE_ANY = (1 << 6) - 1;
+
+/** 抽象元素可能落入的值类（位掩码）；never 无值类 */
+function collideMask(a: Abs): number {
+  const k = a.shape.k;
+  if (k === "any" || k === "unknown") return COLLIDE_ANY;
+  if (k === "sum") {
+    let m = 0;
+    for (const mem of a.shape.members) m |= collideMask(mem);
+    return m;
+  }
+  if (k === "prim") {
+    switch (a.shape.type) {
+      case "string":
+        return COLLIDE_STRING;
+      case "number":
+        return COLLIDE_NUMBER;
+      case "boolean":
+        return COLLIDE_BOOLEAN;
+      case "bigint":
+        return COLLIDE_BIGINT;
+      case "symbol":
+        return COLLIDE_SYMBOL;
+      default:
+        return 0;
+    }
+  }
+  if (k === "never") return 0;
+  // obj / arr / tuple / fn / brand / eff：域共享代表值只可能与另一个引用相等
+  return COLLIDE_REF;
+}
+
+/** 元素入表后登记碰撞（去重之后调用） */
+function noteSetCollide(t: SetTable, el: Abs): void {
+  if (t.elementsMayCollide) return;
+  const m = collideMask(el);
+  if (m === 0) return;
+  const all = t.collideAll ?? 0;
+  // any / unknown 无值类约束，可能与**任何**其它元素同值——Bug 88 的绑定级
+  // 身份键只保证「同绑定去重」，不保证两个绑定恒不等 ⇒ 开放元素对后续
+  // 元素一律按抽象元素登记（进 collideAbs），自身入表时表非空即碰撞
+  if (m & (t.collideAbs ?? 0)) t.elementsMayCollide = true;
+  if (isLitKey(litKeyOf(el)) || identKeyOf(el) !== undefined) {
+    if (m === COLLIDE_ANY) {
+      if (all !== 0) t.elementsMayCollide = true;
+      t.collideAbs = (t.collideAbs ?? 0) | m;
+    }
+  } else {
+    if (m & all) t.elementsMayCollide = true;
+    t.collideAbs = (t.collideAbs ?? 0) | m;
+  }
+  t.collideAll = all | m;
+}
+
+/** 元素集变化后按当前表重建碰撞摘要 */
+function reindexSetCollide(t: SetTable): void {
+  delete t.elementsMayCollide;
+  delete t.collideAll;
+  delete t.collideAbs;
+  for (const el of t.elements) noteSetCollide(t, el);
+}
+
+/**
+ * 条目表的 membership 事实是否确切：代表表（cardinalityUnknown）、fork 后
+ * 不确定（maybeAbsent / Map shadow）⇒ 否。基数另有独立口径——Set 元素可能
+ * 碰撞时 membership 确切而基数不确切，见 {@link collectionExactLen}。
+ */
+function membersExact(c: Abs): boolean {
+  if (isSetAbs(c)) {
+    const t = setTableForRead(c);
+    return !!t && !t.cardinalityUnknown && !setAnyAbsent(t);
+  }
+  if (isMapAbs(c)) {
+    const t = mapTableForRead(c);
+    return (
+      !!t &&
+      !t.cardinalityUnknown &&
+      t.shadowValues.length === 0 &&
+      !(t.maybeAbsent && t.maybeAbsent.size > 0)
+    );
+  }
+  return false;
 }
 
 /**
@@ -368,7 +544,11 @@ export function endCollectionFork(arms: Array<ArmOverlay | undefined | null>): v
           merged.byLit.set(k, prev ? joinAbs(prev, v) : v);
           keyArms.set(k, (keyArms.get(k) ?? 0) + 1);
         }
-        for (const sv of t.shadowValues) pushShadowValue(merged, sv);
+        // shadow 条目连同键一起重放（各臂的键域随并集保留）
+        const sKeys = t.shadowKeys?.materialize();
+        let si = 0;
+        for (const sv of t.shadowValues) pushShadowValue(merged, sv, sKeys?.[si++] ?? unkKey);
+        if (t.shadowKeyExtra) noteShadowKeyExtra(merged, t.shadowKeyExtra);
         for (const e of t.identEntries) {
           const ik = refIdentKeyOf(e.key) ?? (e.key as object);
           const prev = identArms.get(ik);
@@ -390,7 +570,7 @@ export function endCollectionFork(arms: Array<ArmOverlay | undefined | null>): v
       for (const k of forcedAbsent) merged.maybeAbsent!.add(k);
       for (const e of identArms.values()) {
         if (e.count >= perArm.length) merged.identEntries.push({ key: e.key, value: e.value });
-        else pushShadowValue(merged, e.value);
+        else pushShadowValue(merged, e.value, e.key);
       }
       // BUG-260：合并插入序——按臂序首次出现（跨臂顺序本身是抽象并集）
       const litOrdered = new Set<LitKey>();
@@ -482,7 +662,7 @@ export function endCollectionFork(arms: Array<ArmOverlay | undefined | null>): v
           if (count < perArm.length) wholeUncertain = true;
         }
       }
-      commitSet(id, {
+      const mergedSet: SetTable = {
         elements: mergedEls,
         // BUG-230：任一臂的元素表是代表表 ⇒ 合并结果基数仍不可知
         cardinalityUnknown: perArm.some((t) => t.cardinalityUnknown) ? true : undefined,
@@ -491,7 +671,10 @@ export function endCollectionFork(arms: Array<ArmOverlay | undefined | null>): v
           : maybeKeys.size > 0
             ? maybeKeys
             : undefined,
-      });
+      };
+      // 元素可能碰撞 ⇒ 基数上界（跨臂并入的抽象元素之间同样可能相等）
+      reindexSetCollide(mergedSet);
+      commitSet(id, mergedSet);
     }
   }
 }
@@ -635,11 +818,13 @@ function elementsFrom(iterable: Abs | undefined): ElementsFrom {
   if (typeof sv === "string") {
     return { els: [...sv].map((c) => strLit(c)), exact: true };
   }
-  // Set/Map 拷贝：条目表（Map 条目是 [k,v] 元组）；基数随源表是否确切
+  // Set/Map 拷贝：条目表（Map 条目是 [k,v] 元组）；基数随源表是否确切。
+  // Set 源只问 membership：源元素可能碰撞时拷贝仍是一张确切的成员表
+  // （碰撞标记由 makeSetAbs 逐元素重建），has 精度不因拷贝丢失
   if (isSetAbs(iterable)) {
     return {
       els: [...setElementsAbs(iterable)],
-      exact: collectionExactLen(iterable) !== undefined,
+      exact: membersExact(iterable),
     };
   }
   if (isMapAbs(iterable)) {
@@ -934,6 +1119,7 @@ export function makeSetAbs(iterable?: Abs): Abs {
       }
     }
     table.elements.push(el);
+    noteSetCollide(table, el);
   }
   setTables.set(s as object, table);
   return s;
@@ -1066,7 +1252,7 @@ function mapTableSet(t: MapTable, key: Abs, value: Abs): void {
     return;
   }
   noteUnknownKeyMapWrite();
-  pushShadowValue(t, value);
+  pushShadowValue(t, value, key);
 }
 
 /** BUG-260：删除字面量键的插入序记录（SameValueZero 对齐 byLit 键语义） */
@@ -1136,7 +1322,7 @@ export function mapDeleteEntry(mapAbs: Abs, key: Abs | undefined): Abs {
   // 抽象键（any/unknown/域共享/prim 域）：可能删掉任一已知键——字面量键
   // maybeAbsent；身份条目降级 shadow（不降级会让 get/has/keys 假精确）
   if (t.byLit.size > 0) t.maybeAbsent = new Set(t.byLit.keys());
-  for (const e of t.identEntries) pushShadowValue(t, e.value);
+  for (const e of t.identEntries) pushShadowValue(t, e.value, e.key);
   t.identEntries.length = 0;
   // BUG-260：身份条目已无位置可言（键未知）→ 序里只留字面量键
   t.order = t.order.filter((o) => o.kind === "lit");
@@ -1155,6 +1341,8 @@ export function mapClearEntries(mapAbs: Abs): Abs {
   t.shadowValues = EMPTY_SHADOW;
   delete t.shadowSeen;
   delete t.shadowWidened;
+  delete t.shadowKeys;
+  delete t.shadowKeyExtra;
   t.identEntries.length = 0;
   t.order.length = 0;
   delete t.maybeAbsent;
@@ -1366,11 +1554,16 @@ export function mapEntriesAbs(mapAbs: Abs): Abs[] {
       ),
     );
   }
-  const unkKey = abs({ k: "unknown" }, undefined, undefined, "partial");
+  // shadow 条目：键取写入时留下的键 Abs（抽象键的值域）；键不可知的位置
+  // 是 unknown；被身份去重丢弃的键并入每个条目的键域
+  const sKeys = t.shadowKeys?.materialize();
+  const extraKey = t.shadowKeyExtra;
+  let si = 0;
   for (const v of t.shadowValues) {
+    const key = sKeys?.[si++] ?? unkKey;
     entries.push(
       abs(
-        { k: "tuple", elements: [unkKey, v] },
+        { k: "tuple", elements: [extraKey ? joinAbs(key, extraKey) : key, v] },
         undefined,
         undefined,
         "partial",
@@ -1420,6 +1613,7 @@ export function setAddEntry(setAbs: Abs, value: Abs): Abs {
     return setAbs;
   }
   t.elements.push(value);
+  noteSetCollide(t, value);
   return setAbs;
 }
 
@@ -1437,6 +1631,7 @@ export function setDeleteEntry(setAbs: Abs, value: Abs): Abs {
     els.some((el) => !isLitKey(litKeyOf(el)) && refIdentKeyOf(el) === undefined);
   if (isLitKey(lk)) {
     t.elements = t.elements.filter((el) => !sameValueZeroKey(litKeyOf(el), lk));
+    reindexSetCollide(t);
     // Bug 88：引用级身份元素是特定引用 ≠ 被删字面量——不构成「可能删掉了它」
     if (hasAbstract(t.elements)) t.maybeAbsent = true;
     else delete t.maybeAbsent;
@@ -1446,6 +1641,7 @@ export function setDeleteEntry(setAbs: Abs, value: Abs): Abs {
     if (ik !== undefined) {
       const before = t.elements.length;
       t.elements = t.elements.filter((el) => identKeyOf(el) !== ik);
+      reindexSetCollide(t);
       const removed = t.elements.length < before;
       const abstractLeft = hasAbstract(t.elements);
       if (abstractLeft) t.maybeAbsent = true;
@@ -1466,6 +1662,9 @@ export function setClearEntries(setAbs: Abs): Abs {
   const t = setTableForWrite(setAbs);
   t.elements = [];
   delete t.maybeAbsent;
+  delete t.elementsMayCollide;
+  delete t.collideAll;
+  delete t.collideAbs;
   // clear() 之后容器确定为空（原生 s.clear(); s.size === 0）
   delete t.cardinalityUnknown;
   return undefAbs();
@@ -1520,7 +1719,8 @@ export function setSizeAbs(setAbs: Abs): Abs {
   const t = setTableForRead(setAbs);
   // 任一字面 key 不确定或整表不确定 → size 不能 exact
   // BUG-230：代表元素表（cardinalityUnknown）的元素数不是真实基数 → path number
-  if (!t || t.cardinalityUnknown || setAnyAbsent(t)) {
+  // 元素可能碰撞：元素数只是基数的上界 → 同样 path number
+  if (!t || t.cardinalityUnknown || t.elementsMayCollide || setAnyAbsent(t)) {
     return abs({ k: "prim", type: "number" }, undefined, undefined, "path");
   }
   return abs(
@@ -1539,19 +1739,20 @@ export function setElementsAbs(setAbs: Abs): Abs[] {
 /**
  * Bug 28：ES2025 Set 方法族值域折叠（union/intersection/difference/
  * symmetricDifference/isSubsetOf/isSupersetOf/isDisjointFrom）。
- * 前提：receiver 与实参（Set/Map brand）均持有确切条目表
- * （collectionExactLen 定义；无表 / maybeAbsent / shadow 不折，调用方先过
+ * 前提：receiver 与实参（Set/Map brand）均持有 membership 确切的条目表
+ * （membersExact：无表 / maybeAbsent / shadow 不折，调用方先过
  * enforceSetMethodArg 校验面）。Map 实参语义是键域（GetSetRecord 迭代
  * other.keys()，条目值不参与——node 实测 set.union(map) = 元素 ∪ map 键）。
  * union 恒折（元素并，SameValueZero 字面量去重，抽象元素可能重复——
- * 表域口径）；其余运算与 is* 谓词仅在双方元素全字面量（SameValueZero
- * 成员判定可判）时折，否则返回 undefined（集合运算诚实 unknown / is*
- * 抽象 boolean 由调用方兜底）。
+ * 表域口径；元素可能碰撞的 receiver 照折，结果表的碰撞标记由 makeSetAbs
+ * 重建，size 自然不折精确）；其余运算与 is* 谓词仅在双方元素全字面量
+ * （SameValueZero 成员判定可判）时折，否则返回 undefined（集合运算诚实
+ * unknown / is* 抽象 boolean 由调用方兜底）。
  */
 export function setMethodFold(recv: Abs, method: string, arg: Abs): Abs | undefined {
-  if (collectionExactLen(recv) === undefined) return undefined;
+  if (!membersExact(recv)) return undefined;
   if (!isSetAbs(arg) && !isMapAbs(arg)) return undefined;
-  if (collectionExactLen(arg) === undefined) return undefined;
+  if (!membersExact(arg)) return undefined;
   const recvEls = setElementsAbs(recv);
   const argEls = isSetAbs(arg) ? setElementsAbs(arg) : mapKeysAbs(arg);
   if (method === "union") {
@@ -1616,6 +1817,11 @@ export function setMethodFold(recv: Abs, method: string, arg: Abs): Abs | undefi
 /**
  * 确切条目数：Set 无 maybeAbsent / Map 无 shadow+maybeAbsent 时返回长度；
  * 否则 undefined（for-of 不得假装有界）。
+ * Set 元素可能碰撞（elementsMayCollide）时长度只是上界 ⇒ 同样 undefined——
+ * 条目表是「精确序列」还是「代表表」由本函数这一处判定，消费面只问它、
+ * 不按容器种类写死：展开 / rest / yield* / 解构经
+ * `collectionTableInexact`（iterable-capability.ts）与迭代检查
+ * （iter-check.ts）问它；flatMap / live 视图直接问它。
  */
 export function collectionExactLen(c: Abs): number | undefined {
   if (isSetAbs(c)) {
@@ -1623,6 +1829,7 @@ export function collectionExactLen(c: Abs): number | undefined {
     if (!t) return undefined;
     // BUG-230：代表元素表 ⇒ 长度不可知（for-of/Array.from 不得假装有界）
     if (t.cardinalityUnknown) return undefined;
+    if (t.elementsMayCollide) return undefined;
     if (t.maybeAbsent === true || (t.maybeAbsent instanceof Set && t.maybeAbsent.size > 0)) {
       return undefined;
     }

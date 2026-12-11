@@ -113,6 +113,8 @@ import {
   bumpDestrTmpSeq,
   stmtEmitStateOf,
   internalTmpName,
+  paramDisplayNames,
+  paramOptionalFlags,
   expandAliasNames,
   thisCarrierOf,
 } from "../helpers.ts";
@@ -141,6 +143,8 @@ import {
   sameFileAnnotationEnv,
 } from "../../../contract/ts-type-shape.ts";
 import { paramNamesOf, transpileFnBodyStmts } from "./fn-body.ts";
+// BUG-496：函数声明的签名戳与表达式面（$fnVal）共用同一份注解源码序列化
+import { fnTypeOptsSrc } from "../expr/function.ts";
 // Bug 174：形参默认值里的 `this` 判定（声明面与表达式面共用同一实现）
 import { asyncBodyPlan } from "../async-plan.ts";
 import { transpileBlockAsThunk } from "./block.ts";
@@ -459,6 +463,100 @@ export function transpileStatement(stmt: Statement, depth: number, opts: Transpi
         stmt.loc ? { line: stmt.loc.start.line, column: stmt.loc.start.column } : undefined,
       );
   }
+}
+
+/**
+ * BUG-496：提升戳在语句表的**任何语句之前**急切构造事实对象 ⇒ 必须是无自由
+ * 标识符的纯数据（模块 / 函数体里晚声明的同名绑定会让自由标识符撞 TDZ）。
+ * `entryAbsLiteralSourceOf` 产物里唯一的自由标识符形态是非有限数（`NaN` /
+ * `Infinity` / `-Infinity`，全局读点）⇒ 改写成等值的算术字面量（`0/0` / `1/0`，
+ * 与 `$lit(0/0)` 同款）。JSON 串（键名 / 字符串字面量类型）里的同名文本不动。
+ */
+function fnSigSrcCloseNonFinite(src: string): string {
+  let out = "";
+  for (let i = 0; i < src.length; ) {
+    const ch = src[i]!;
+    if (ch === '"') {
+      // JSON.stringify 产物：转义恰为一个反斜杠 + 一个字符
+      let j = i + 1;
+      while (j < src.length && src[j] !== '"') j += src[j] === "\\" ? 2 : 1;
+      out += src.slice(i, j + 1);
+      i = j + 1;
+      continue;
+    }
+    const m = (ch === "N" || ch === "I") && !/[\w$]/.test(src[i - 1] ?? "") ? /^(?:NaN|Infinity)(?![\w$])/.exec(src.slice(i)) : null;
+    if (m) {
+      out += m[0] === "NaN" ? "(0/0)" : "(1/0)";
+      i += m[0].length;
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
+  return out;
+}
+
+/**
+ * 函数声明的签名戳调用源码（BUG-496）：
+ * `$fnSigStamp(name, { params, paramTypes, returnType, optionalParams });`
+ *
+ * 函数声明转译后是宿主函数：`asAbsVal` 建门面时源码注解已不可恢复（只剩
+ * `fn.length` / `fn.name`）⇒ 值位置的声明函数（别名 / `bind` 结果 / dts 常量
+ * 形态）退成 `(arg0: unknown) => unknown`。戳把声明的形参名 / 形参域 / 返回域
+ * （与 `$fnVal` 同一份 `fnTypeOptsSrc`）作为纯数据事实交给运行时旁表。
+ *
+ * 无源码注解 ⇒ ""（不发射 ⇒ 产物逐字节不变）。
+ */
+function fnSigStampSrc(
+  fn: { id?: { name: string } | null; params?: Node[]; nudoReturnTypeText?: string; nudoReturnTypeNode?: unknown },
+  opts: TranspileOptions,
+): string {
+  if (!fn.id) return "";
+  const typeOpts = fnTypeOptsSrc(fn, opts);
+  if (typeOpts === "") return "";
+  const params = fn.params ?? [];
+  const names = paramDisplayNames(params).map((p) => JSON.stringify(p)).join(", ");
+  const facts = fnSigSrcCloseNonFinite(`${typeOpts}optionalParams: [${paramOptionalFlags(params).join(", ")}]`);
+  return `$fnSigStamp(${fn.id.name}, { params: [${names}], ${facts} });`;
+}
+
+/** 语句表直接子语句里的具名函数声明（含 `export` 包装 / `export default`）。 */
+function hoistableFnDeclOf(s: Statement): FunctionDeclaration | undefined {
+  const decl =
+    s.type === "ExportNamedDeclaration" || s.type === "ExportDefaultDeclaration"
+      ? (s as { declaration: unknown }).declaration
+      : s;
+  const d = decl as { type?: string; id?: { name: string } | null; params?: Node[]; nudoReturnTypeText?: string; nudoReturnTypeNode?: unknown } | null;
+  // re-export（`export { a } from "m"`）的 declaration 是 null / undefined
+  return d != null && d.type === "FunctionDeclaration" && d.id ? (d as unknown as FunctionDeclaration) : undefined;
+}
+
+/**
+ * 语句表顶部的签名戳行（BUG-496）——签名的**唯一**发射位：
+ * - 函数声明原生提升 ⇒ 「先用后声明」布局里值位置的函数在读到声明之前就得
+ *   是完整签名 ⇒ 戳必须在语句表的任何语句之前执行（与 `__nudoNonCtor`
+ *   标记同位提升到表顶）；
+ * - 戳按**函数值**键控，只能落在声明创建的那个函数对象上：声明位的戳晚于
+ *   同表在先语句对同名的重赋值（`f = other; … function f() {}`）⇒ 会把
+ *   `f` 的签名盖到 `other` 上（自信的错签名），所以不发声明位；
+ * - 模块体逐语句发射（transpile.ts 前言）与函数体语句表
+ *   （hoistNonCtorMarkers）各调一次；块 / 循环体 / switch 臂 / try 块都是
+ *   thunk 体 ⇒ 同走函数体入口。无戳 ⇒ ""。
+ */
+export function fnSigStampHoistLines(
+  stmts: readonly Statement[],
+  depth: number,
+  opts: TranspileOptions,
+): string {
+  const pad = indent(depth);
+  const lines: string[] = [];
+  for (const s of stmts) {
+    const fn = hoistableFnDeclOf(s);
+    if (!fn) continue;
+    const src = fnSigStampSrc(fn, opts);
+    if (src !== "") lines.push(pad + src);
+  }
+  return lines.join("\n");
 }
 
 function emitFunctionDeclaration(

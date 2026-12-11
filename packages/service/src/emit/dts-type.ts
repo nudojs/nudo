@@ -367,7 +367,17 @@ function dtsTypeOfAbsInner(a: Abs, opts: DtsTypeOpts): DtsType {
       const returnType = a.shape.returnType
         ? dtsTypeOfAbs(a.shape.returnType, opts)
         : ({ kind: "unknown" } as const);
-      return { kind: "fn", params, returnType };
+      const fnType: DtsType = { kind: "fn", params, returnType };
+      // BUG-483：函数值的自有成员（expando / 类型字面量的调用签名 + 成员）发布成
+      // `(签名) & { 成员 }`——此前只发调用签名，`Object.assign(f, { tag })` 后的
+      // `f.tag` 在消费方 TS2339。无可发布成员 ⇒ 纯函数类型（产物与改前一致）。
+      const memberSlots = fnMemberSlotsOf(a, a.shape.slots, opts);
+      return memberSlots === undefined
+        ? fnType
+        : {
+            kind: "intersection",
+            members: [{ kind: "group", inner: fnType }, { kind: "object", slots: memberSlots }],
+          };
     }
     case "sum":
       return { kind: "union", members: a.shape.members.map((m) => dtsTypeOfAbs(m, opts)) };
@@ -441,6 +451,56 @@ function dtsTypeOfAbsInner(a: Abs, opts: DtsTypeOpts): DtsType {
       return exhaustive;
     }
   }
+}
+
+/**
+ * 函数实例的原生自有**不可枚举**属性（`prototype` 替换在门面上以物理槽承载）：
+ * 不是 expando，TS 函数类型不发布。
+ */
+const FN_NON_ENUMERABLE_OWN_KEYS = new Set(["length", "name", "prototype"]);
+
+/**
+ * 函数值的自有可枚举字符串键成员（BUG-483：`Object.assign(f, { tag })` /
+ * `f.tag = v` 的 expando；类型字面量的调用签名 + 成员）→ IR 对象槽。
+ * 槽文本与 obj 臂同一实现（{@link objectSlotOf}：internal / symbol 键同判据）；
+ * 无可发布成员 ⇒ undefined（纯函数类型）。
+ */
+function fnMemberSlotsOf(
+  a: Abs,
+  slots: Record<string, { value: Abs; optional?: boolean; readonly?: boolean }> | undefined,
+  opts: DtsTypeOpts,
+): DtsObjectSlot[] | undefined {
+  if (slots === undefined) return undefined;
+  let out: DtsObjectSlot[] | undefined;
+  for (const [k, slot] of Object.entries(slots)) {
+    if (FN_NON_ENUMERABLE_OWN_KEYS.has(k)) continue;
+    const s = objectSlotOf(a, k, slot, opts);
+    if (s === null) continue;
+    (out ??= []).push(s);
+  }
+  return out;
+}
+
+/**
+ * 声明形态函数（`declare function f(…)`）的自有成员：函数声明本身不带成员，
+ * TS 的落地形态是声明合并 `declare namespace f { … }`（tsc 对 `f.tag = …` 的
+ * 声明输出同形 `var tag: string;`）。成员判据与 fn 臂同一实现
+ * （{@link fnMemberSlotsOf}）；namespace 成员只能以标识符命名 ⇒ symbol 键 /
+ * 引号键跳过。无可发布成员 ⇒ undefined。
+ */
+export function fnNamespaceMemberLines(a: Abs, opts: DtsTypeOpts): string[] | undefined {
+  if (a.shape.k !== "fn") return undefined;
+  const slots = fnMemberSlotsOf(a, a.shape.slots, opts);
+  if (slots === undefined) return undefined;
+  let out: string[] | undefined;
+  for (const s of slots) {
+    if (s.symbol === true || !isJsBindingIdent(s.key)) continue;
+    const t: DtsType = s.optional
+      ? { kind: "union", members: [s.type, { kind: "literal", text: "undefined" }] }
+      : s.type;
+    (out ??= []).push(`  var ${s.key}: ${renderDtsType(t)};`);
+  }
+  return out;
 }
 
 /** 与 dts-generator 的形参名清洗同口径（非法标识符 → argN）。 */

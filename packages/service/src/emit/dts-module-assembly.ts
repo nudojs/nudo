@@ -17,11 +17,11 @@ import type { TsTypeRefs } from "@nudojs/core/internal";
 import type { FunctionAnalysis } from "../analyzer.ts";
 import { projectFunctionDts } from "./dts-function-emit.ts";
 import { isRuntimeGlobalCtorName } from "./schema-generator.ts";
-import { absToTSTypeIr, withDtsContext } from "./dts-context.ts";
+import { absToTSTypeIr, fnNamespaceMemberLinesIr, withDtsContext } from "./dts-context.ts";
 import { exportNameRepr } from "./export-binding.ts";
 import { dtsClassDeclaration } from "./dts-class-emit.ts";
 import { dtsValueDeclarations } from "./dts-value-emit.ts";
-import { dtsExportNamesOf, dtsModuleScopeNames } from "./dts-module-emit.ts";
+import { dtsExportForm, dtsExportNamesOf, dtsModuleScopeNames } from "./dts-module-emit.ts";
 import { brandScopeOf } from "./dts-brand-scope.ts";
 import { BRAND_TYPE_ALIASES, BUILTIN_GENERIC_BRANDS } from "./dts-type.ts";
 import {
@@ -237,6 +237,57 @@ export function projectModuleDtsInner(
       members.set(projection.classMember.className, list);
     } else {
       lines.push(...projection.lines);
+      // BUG-483：函数值的自有成员（`f.tag = …` / `Object.assign(f, …)`）在声明形态下
+      // 用声明合并落地（`declare namespace f { … }`，tsc 同形）——函数声明本身不带
+      // 成员，消费方 `f.tag` 是 TS2339。无可发布成员 ⇒ 不发（产物逐字节不变）。
+      // 导位与函数声明同一判据（`dtsExportForm` 的 named 形态自带 `export`；别名 /
+      // `export =` 形态引用同一个合并符号，不带 `export`）。合成不了的两处落台账、
+      // 不静默丢：匿名默认导出没有可合并的本地名；源码已声明同名 namespace /
+      // `export =` 的成员镜像已是权威（再合成一份同名成员是 TS2300）。
+      const fnValue = values?.get(fn.name);
+      if (fnValue?.shape.k === "fn" && projection.lines.length > 0) {
+        const form = dtsExportForm(fn.name, surface);
+        const members = fnNamespaceMemberLinesIr(widenModuleValueAbs(fnValue));
+        if (members !== undefined && form.kind !== "none" && form.kind !== "member") {
+          const local = form.kind === "named" ? form.exportName : form.localName;
+          const keys = members.map((m) => /var ([\w$]+): /.exec(m)![1]!);
+          const mirrored =
+            surface?.namespaces?.get(local)?.members ??
+            (form.kind === "exportEquals" ? surface?.exportEquals?.members : undefined);
+          if (!isJsBindingIdent(local)) {
+            lines.push(
+              `// nudo:dropped-type-member ${fn.name} — own members of the function value (${keys.join(", ")}) are not in its declaration form: the anonymous default export has no local name to merge with`,
+            );
+          } else if (mirrored !== undefined) {
+            const declared = new Set(
+              mirrored.map((m) => /(?:const|let|var|function|class)\s+([\w$]+)/.exec(m)?.[1]),
+            );
+            const undeclared = keys.filter((k) => !declared.has(k));
+            if (undeclared.length > 0) {
+              lines.push(
+                `// nudo:dropped-type-member ${undeclared.map((k) => `${local}.${k}`).join(", ")} — the source declares a namespace named ${local}; these observed members are not declared there`,
+              );
+            }
+          } else {
+            // TS2652：与 namespace 合并的声明不能自带默认导出 ⇒ 同 tsc 的形态
+            // `declare function base(…)` + `export default base;`。
+            if (form.kind === "default") {
+              for (let i = lines.length - projection.lines.length; i < lines.length; i++) {
+                const l = lines[i]!;
+                if (l.startsWith(`export default function ${local}`)) {
+                  lines[i] = `declare function ${l.slice("export default function ".length)}`;
+                }
+              }
+            }
+            lines.push(
+              `${form.kind === "named" ? "export " : ""}declare namespace ${dtsIdentifier(local)} {`,
+              ...members,
+              "}",
+            );
+            if (form.kind === "default") lines.push(`export default ${dtsIdentifier(local)};`);
+          }
+        }
+      }
     }
     params.push(...projection.params);
     for (const n of projection.typeRefs ?? []) annotationRefs.add(n);

@@ -1551,10 +1551,12 @@ export function $yield(
 /** yield* v（Bug 82）：委托迭代 ≠ yield v——GetIterator 校验先行（$elems
  *  同分类器：非可迭代接收者 definite/may TypeError，生成器体内按 $gen
  *  迭代期语义由外层帧吸收），**元素**逐个压入收集器（此前把整个可迭代值
- *  压一次）；表达式值 = 内层迭代器的 return 值（生成器 return / 自定义
- *  iterator 的 done 值，不可判）→ 保守 unknown。长度不可判的接收者
- *  （arr/any/…）单代表元素过近似并入 + bumpGenPathSensitive 压 conf
- *  （mergeArmYields 同口径，禁 exact 元组出货）。 */
+ *  压一次）；表达式值 = 被委托迭代器的**完成值**（原生 TReturn）——生成器
+ *  对象的完成值域由 facets.genReturn 承载，正常跑完的路径取它；非生成器
+ *  委托（数组 / 自定义迭代器 / 注解 obj 模型）无完成值模型 ⇒ 保守 unknown。
+ *  提前 `.return(v)` 的转发值走 genDelegationStack / genReturnAtOf 通道，
+ *  不经本返回值。长度不可判的接收者（arr/any/…）单代表元素过近似并入 +
+ *  bumpGenPathSensitive 压 conf（mergeArmYields 同口径，禁 exact 元组出货）。 */
 export function $yieldStar(
   v: unknown,
   tryCtx = 0,
@@ -1584,6 +1586,14 @@ export function $yieldStar(
     // 由 collectGenBody 的 delegations 守卫整帧禁用，此处只保时间轴对齐）
     noteGenSuspendPoint(els.length);
     if (!lengthKnown) bumpGenPathSensitive();
+  }
+  const facets = a.facets;
+  if (
+    facets &&
+    (facets.brand === "Generator" || facets.brand === "AsyncGenerator") &&
+    facets.genReturn
+  ) {
+    return facets.genReturn;
   }
   return unknown;
 }

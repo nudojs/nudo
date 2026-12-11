@@ -3,7 +3,13 @@
  *
  * 从 iterate.ts 抽出；依赖 iterate 的可迭代性守卫与内建精确条目表。
  */
-import { builtinExactIterableElems, guardIterable } from "./iterate.ts";
+import { builtinExactIterableElems, guardIterable, $arrRest } from "./iterate.ts";
+import {
+  collectionElementJoin,
+  collectionExactLen,
+  isMapAbs,
+  isSetAbs,
+} from "../../../collections.ts";
 import type { Abs } from "../../../abs.ts";
 import { litValue, strLit, unknown } from "../../../abs.ts";
 import {
@@ -40,6 +46,18 @@ export function $iterCheck(a: unknown, maxElements?: number): UserIterReader | n
         rest: (i: number): Abs => $arr(urlSpEls.slice(i)),
       };
     }
+  }
+  // 集合代表表（Set/Map brand：基数未知 / 元素可能碰撞）只声明元素域——
+  // 表长不是真实长度，用户协议采集会把代表表当精确序列（`const [a, second]
+  // = new Set(xs)` 折 undefined、`const [a, ...r]` 折 `[]`，均 wrong-exact）。
+  // 与不精确数组臂同口径：任意位的读值都是元素域，rest 退元素域数组
+  // （$arrRest 同一判据）。精确表不进本臂，仍走下方既有路径。
+  if ((isSetAbs(v) || isMapAbs(v)) && collectionExactLen(v) === undefined) {
+    const domain = collectionElementJoin(v);
+    return {
+      get: (): Abs => domain,
+      rest: (i: number): Abs => $arrRest(v, i),
+    };
   }
   const r = collectUserIterElems(
     v,

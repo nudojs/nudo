@@ -7,7 +7,7 @@ import { dtsModuleSurface, projectFunctionDts, projectModuleDts, generateDts, ty
 import { absToDtsTypeText as absToTSType, WELL_KNOWN_SYMBOLS } from "../dts-type.ts";
 import { WELL_KNOWN_SYMBOLS as CORE_WELL_KNOWN_SYMBOLS } from "@nudojs/core/internal";
 import { classMemberEntryPartsOf, memberKeyText } from "../dts-text.ts";
-import { tscNoEmit } from "./dts-tsc.ts";
+import { tscDeclaration, tscNoEmit } from "./dts-tsc.ts";
 import { substituteTypeParams } from "../dts-surface-class.ts";
 import { analyzeFile } from "@nudojs/service";
 import type { AnalysisResult, FunctionAnalysis } from "../../analyzer-types.ts";
@@ -3727,5 +3727,195 @@ export const x = new (makeE())();
 `,
       ),
     ).toEqual(["TS2351"]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 函数值的自有成员 → 模块面（CLI `export --format dts` 的投影链）
+// ---------------------------------------------------------------------------
+describe("导出的函数值带自有成员（expando）", () => {
+  /**
+   * CLI nudo 推断通道的投影链：导出面裁剪 → 逐函数投影 → 模块面合成（函数声明
+   * + 值声明）。`tweakValues` 让调用方改写分析绑定（构造源码写不出的形态）。
+   */
+  function cliDts(
+    source: string,
+    path = "/test/fn-expando.ts",
+    tweakValues?: (values: Map<string, Abs>) => void,
+  ): string {
+    const result = analyzeFile(path, source);
+    const surface = dtsModuleSurface(source, path);
+    const entryNames = new Set(localNamedExports(source));
+    const onExportFace = (name: string): boolean => entryNames.has(name) || name === "default";
+    const entries = result.functions
+      .filter((fn) => fn.cases.length > 0 && onExportFace(fn.name))
+      .map((fn) => ({ fn, projection: projectFunctionDts(fn, undefined, surface) }));
+    const values = new Map<string, Abs>();
+    for (const [name, info] of result.bindings) values.set(name, info.abs);
+    tweakValues?.(values);
+    return projectModuleDts(surface, entries, { values }).lines.join("\n");
+  }
+
+  /** `lib.d.ts` + 消费方 `use.ts`（import 自 `./lib`）过 strict 编译：error 级诊断码 */
+  const errorCodes = (dts: string, use: string): string[] => {
+    const check = tscNoEmit({ "lib.d.ts": dts, "use.ts": use });
+    return [...check.stderr.matchAll(/error (TS\d+)/g)].map((m) => m[1]!);
+  };
+
+  /** 去 JSDoc、去空模块标记、折空白（tsc 多行与 nudo 单行缩进是同一声明） */
+  const norm = (dts: string): string =>
+    dts
+      .replace(/\/\*\*[\s\S]*?\*\//g, "")
+      .replace(/export \{\};/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+
+  /** 函数值 Abs 加一个自有成员槽 */
+  const withMember = (f: Abs, key: string, value: Abs): Abs =>
+    f.shape.k === "fn" ? { ...f, shape: { ...f.shape, slots: { ...f.shape.slots, [key]: { value } } } } : f;
+
+  it("Object.assign(函数, 对象) 的导出常量发布成 `(签名) & { 成员 }`；成员可读可写", () => {
+    const dts = cliDts(
+      ['export function base(): number { return 1; }', 'export const fn = Object.assign(base, { tag: "x" });', ""].join(
+        "\n",
+      ),
+    );
+    expect(dts).toContain("export declare function base(): number;");
+    // 成员槽的字面量与对象槽同口径拓宽（`"x"` → string；tsc 同形：`typeof base & { tag: string }`）
+    expect(dts).toContain("export declare const fn: (() => number) & { tag: string };");
+    expect(
+      errorCodes(
+        dts,
+        [
+          'import { fn } from "./lib";',
+          "const t: string = fn.tag;",
+          'fn.tag = "y";',
+          "const n: number = fn();",
+          "export { t, n };",
+          "",
+        ].join("\n"),
+      ),
+    ).toEqual([]);
+  });
+
+  it("函数声明带自有成员：`declare namespace` 声明合并（与 tsc 声明输出同形）；成员可读可写", () => {
+    const SOURCE = [
+      "export function base(): number { return 1; }",
+      'base.tag = "x";',
+      "base.helper = (x: number): string => String(x);",
+      "",
+    ].join("\n");
+    const dts = cliDts(SOURCE);
+    // 声明形态的函数声明本身不带成员 ⇒ 与 tsc 同形，用声明合并落地
+    expect(
+      norm(dts),
+      "tsc --declaration 对同一源码：declare function base + declare namespace base",
+    ).toBe(norm(Object.values(tscDeclaration({ "lib.ts": SOURCE }))[0]!));
+    expect(dts).toContain(
+      [
+        "export declare function base(): number;",
+        "export declare namespace base {",
+        "  var tag: string;",
+        "  var helper: (x: number) => string;",
+        "}",
+      ].join("\n"),
+    );
+    // 成员函数的形参 / 返回注解按源码发布；赋值成员拓宽（`"x"` → string）
+    expect(
+      errorCodes(
+        dts,
+        [
+          'import { base } from "./lib";',
+          "const t: string = base.tag;",
+          'base.tag = "y";',
+          "const s: string = base.helper(2);",
+          "const n: number = base();",
+          "export { t, s, n };",
+          "",
+        ].join("\n"),
+      ),
+    ).toEqual([]);
+  });
+
+  it("别名导出 / 默认导出的函数带自有成员：合并符号跟着导出走", () => {
+    const alias = cliDts(
+      ['function local(): string { return "l"; }', "local.n = 1;", "export { local as loc };", ""].join("\n"),
+    );
+    expect(alias).toContain(["declare namespace local {", "  var n: number;", "}"].join("\n"));
+    expect(alias).toContain("export { local as loc };");
+    expect(errorCodes(alias, 'import { loc } from "./lib";\nconst n: number = loc.n;\nconst s: string = loc();\nexport { n, s };\n')).toEqual([]);
+
+    const dflt = cliDts(["export default function base(): number { return 1; }", 'base.tag = "x";', ""].join("\n"));
+    // TS2652：与 namespace 合并的声明不能自带默认导出 ⇒ tsc 同形 `export default base;`
+    expect(dflt).toContain(
+      [
+        "declare function base(): number;",
+        "declare namespace base {",
+        "  var tag: string;",
+        "}",
+        "export default base;",
+      ].join("\n"),
+    );
+    expect(dflt).not.toContain("export default function base");
+    expect(errorCodes(dflt, 'import base from "./lib";\nconst t: string = base.tag;\nconst n: number = base();\nexport { t, n };\n')).toEqual([]);
+  });
+
+  it("函数没有自有成员：不合成 namespace，声明与导出语句原样", () => {
+    const plain = cliDts(
+      "export function base(): number { return 1; }\nexport function take(f: (x: number) => string) { return f; }\n",
+    );
+    expect(plain).toBe(
+      [
+        "/**",
+        " * Case: entry@L1 () => 1",
+        " * @returns number",
+        " */",
+        "export declare function base(): number;",
+        "/**",
+        " * @param f - (x: number) => string",
+        " * @returns (x: number) => string",
+        " */",
+        "export declare function take(f: (x: number) => string): (x: number) => string;",
+      ].join("\n"),
+    );
+    // 默认导出的函数声明同理（不改写成 `declare function` + `export default`）
+    const anon = cliDts("export default function (): number { return 1; }\n");
+    expect(anon).toContain("export default function (): number;");
+    expect(anon).not.toContain("namespace");
+    const named = cliDts("export default function base(): number { return 1; }\n");
+    expect(named).toContain("export default function base(): number;");
+    expect(named).not.toContain("namespace");
+    expect(named).not.toContain("export default base;");
+  });
+
+  it("匿名默认导出的函数值带自有成员：没有可合并的本地名 ⇒ 落台账，不合成 namespace", () => {
+    const g = analyzeFile("/test/fn-expando-g.ts", "export function g(): number { return 1; }").bindings.get("g")!.abs;
+    const dts = cliDts("export default function (): number { return 1; }\n", "/test/fn-expando.ts", (values) => {
+      values.set("default", withMember(g, "tag", str()));
+    });
+    expect(dts).toContain("export default function (): number;");
+    expect(dts).not.toContain("declare namespace default");
+    expect(dts).toContain(
+      "// nudo:dropped-type-member default — own members of the function value (tag) are not in its declaration form: the anonymous default export has no local name to merge with",
+    );
+  });
+
+  it("源码已声明同名 namespace：镜像是权威、不合成第二个；没在那里声明的观测成员落台账", () => {
+    const dts = cliDts(
+      [
+        "export function f(): number { return 1; }",
+        'f.tag = "x";',
+        "f.n = 1;",
+        'export namespace f { export const tag: string = "y"; }',
+        "",
+      ].join("\n"),
+    );
+    expect(dts.match(/namespace f \{/g)).toHaveLength(1);
+    expect(dts).toContain("export declare namespace f {\n  export const tag: string;\n}");
+    expect(dts).toContain(
+      "// nudo:dropped-type-member f.n — the source declares a namespace named f; these observed members are not declared there",
+    );
+    // 同名成员只声明一次（无 TS2300）；消费端成员可读
+    expect(errorCodes(dts, 'import { f } from "./lib";\nconst t: string = f.tag;\nconst n: number = f();\nexport { t, n };\n')).toEqual([]);
   });
 });

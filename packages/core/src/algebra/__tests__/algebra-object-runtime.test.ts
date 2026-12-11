@@ -356,7 +356,31 @@ const wrap = (body: string): string => `export function f() { ${body} }`;
   {
     expect(lit(wrap('return Object.getOwnPropertyDescriptor({a:1},"a").value;'))).toBe(1);
   }
-});
+  });
+
+  it("抽象接收者的描述符是 PropertyDescriptor 形（value / get / set 全可缺）：访问器检测 d?.get 与数值读取 d.value.toFixed() 不再折 unknown；Object / Reflect 两条入口同结论", () => {
+    const r = checkSource(
+      "/t/desc-abstract-receiver.ts",
+      `
+export function gOPD(o: object, k: string) { return Object.getOwnPropertyDescriptor(o, k); }
+export function rGOPD(o: object, k: string) { return Reflect.getOwnPropertyDescriptor(o, k); }
+export function dGet(o: object) { const d = Object.getOwnPropertyDescriptor(o, "a"); return d?.get; }
+export function dValue(o: object) { const d = Object.getOwnPropertyDescriptor(o, "a"); if (d) { return d.value.toFixed(); } }
+`,
+    );
+    const display = (name: string) => r.signatures.find((s) => s.name === name)?.display;
+    const descriptor = "{ value?: any, writable?: boolean, enumerable?: boolean, configurable?: boolean, get?: () => any, set?: (any) => undefined } | undefined";
+    expect(display("gOPD")).toBe(descriptor);
+    expect(display("rGOPD")).toBe(descriptor);
+    expect(display("dGet")).toBe("undefined | (() => any)");
+    expect(display("dValue")).toBe("undefined | unknown");
+    expect(r.issues.map((i) => i.code)).not.toContain("nudo:unknown-inference");
+    // 具体接收者仍折精确描述符；访问器属性的 get 是函数
+    expect(lit(wrap('return Object.getOwnPropertyDescriptor({ a: 1 }, "nope");'))).toBe(undefined);
+    expect(
+      lit(wrap('return typeof Object.getOwnPropertyDescriptor({ get a() { return 1; } }, "a").get;')),
+    ).toBe("function");
+  });
 
 
 

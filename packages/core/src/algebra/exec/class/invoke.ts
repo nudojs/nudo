@@ -19,14 +19,14 @@
 import type { Abs } from "../../abs.ts";
 import { abs, unknown, litValue, strLit, isAbsLike } from "../../abs.ts";
 import { joinAbs, getSlot, propertyKeyOf, getInstanceProto, isEntryDomainAbs, isArmUnionAbs } from "../../objects.ts";
-import { TYPED_ARRAY_CALLBACK_METHODS, builtinSuperCtorOf, brandHasProtoMember, classChainHasHole, classChainLinks, evalClassChain, isBuiltinProtoName, BUILTIN_BRAND_METHODS, ITERABLE_BRANDS, chainProtoSlotOf, findStaticClassAccessor } from "../runtime/members.ts";
+import { TYPED_ARRAY_CALLBACK_METHODS, builtinSuperCtorOf, brandHasProtoMember, classChainHasHole, classChainLinks, evalClassChain, isBuiltinProtoName, BUILTIN_BRAND_METHODS, ITERABLE_BRANDS, chainProtoSlotOf, findStaticClassAccessor, instanceReplacedProto } from "../runtime/members.ts";
 import { typedArrayElementOf } from "../../builtins/shared.ts";
 import { markDomainShared } from "../../len-sharing.ts";
 import { typedArrayEnumKeyView } from "../../builtins/object/enum-entries.ts";
 import { MAX_CONCRETE_LOOP_ITERS } from "../runtime/loop-budget.ts";
 import { $get, namespaceNameOf, callAtFunctionBoundary } from "../runtime.ts";
 import { accessorReadDomain } from "../../accessors.ts";
-import { withNewTargetReset, undef, asAbsVal } from "../runtime/state.ts";
+import { withNewTargetReset, undef, asAbsVal, hostFnSigOf } from "../runtime/state.ts";
 import { $call, routeApplyThrows } from "../call.ts";
 import { callHostGlobalFn } from "../calls.ts";
 import { getFnImpl, absFunction, hostFnCtorFacet, isAbsApplyResult } from "../../abs-fn.ts";
@@ -547,11 +547,47 @@ function invokeCallApplyBind(
       }
     }
     if (typeof fnVal === "function") {
+      // BUG-496：声明带源码注解 ⇒ 门面形参名是真名（签名戳）；无戳时门面是
+      // fn.length → argN 的占位 ⇒ 沿用 `_a{i}`（产物形态逐字不变）
+      const sig = hostFnSigOf(fnVal);
+      if (sig !== undefined) return sig.params.slice(boundCount);
       const arity = (fnVal as { length?: number }).length ?? 0;
       const rem = Math.max(0, arity - boundCount);
       return Array.from({ length: rem }, (_, i) => `_a${boundCount + i}`);
     }
     return ["_rest"];
+  };
+  /** bind 产物的签名面拆成两路：impl 面（impl 构造参数）与 shape 面（absFunction opts） */
+  type BoundFnSig = {
+    impl: { optionalParams?: boolean[] };
+    opts: Parameters<typeof absFunction>[2];
+  };
+  /**
+   * bind 产物的签名面：原生 bind 只**前移**已绑定实参 ⇒ 目标 fn 形态的
+   * paramTypes / optionalParams 按已绑定个数切片、returnType 原样保留、
+   * length 扣减。此前产物只带 params + apply 钩子 ⇒ 返回位丢失，dts 发
+   * `(_a0: unknown) => unknown`（tsc 为 `typeof f` / `() => number`）。
+   * 宿主函数经稳定门面（asAbsVal）取形态；门面 / 目标没带签名 ⇒ 空对象
+   * （产物形态逐字不变，不发明签名）。length 只在目标原生 length 已知时
+   * 给出（rest / 默认参目标的 length 本就不可判）。
+   */
+  const boundFnSig = (fnVal: unknown, boundCount: number): BoundFnSig => {
+    const none: BoundFnSig = { impl: {}, opts: {} };
+    if (!isAbsLike(fnVal) && typeof fnVal !== "function") return none;
+    const s = asAbsVal(fnVal).shape;
+    if (s.k !== "fn") return none;
+    const impl = getFnImpl(asAbsVal(fnVal));
+    const optionalParams = impl?.optionalParams ?? s.optionalParams;
+    const targetLength = impl?.length;
+    return {
+      // 逐位可省略标记住 impl（absFunction 落到 shape），与 $fnVal 同位
+      impl: optionalParams ? { optionalParams: optionalParams.slice(boundCount) } : {},
+      opts: {
+        ...(s.paramTypes ? { paramTypes: s.paramTypes.slice(boundCount) } : {}),
+        ...(s.returnType ? { returnType: s.returnType } : {}),
+        ...(targetLength !== undefined ? { length: Math.max(0, targetLength - boundCount) } : {}),
+      },
+    };
   };
   if (typeof thisVal === "function") {
     const fn = thisVal as (...a: Abs[]) => Abs;
@@ -586,9 +622,11 @@ function invokeCallApplyBind(
     const bound = args.slice(1);
     // Bug 9：bind 产物可构造性随目标（目标可构造 → bound 可构造）
     const hostFacet = hostFnCtorFacet(thisVal);
+    const hostBoundSig = boundFnSig(thisVal, bound.length);
     const hostBoundFn = absFunction(
       boundFnParams(thisVal, bound.length),
       {
+        ...hostBoundSig.impl,
         apply: (callArgs) => {
           // Bug 26：宿主全局 bind 产物同样经桥（boundThis 宿主全局原生忽略）
           const allArgs = [...bound, ...callArgs];
@@ -601,7 +639,10 @@ function invokeCallApplyBind(
           );
         },
       },
-      hostFacet !== undefined ? { ctor: hostFacet } : undefined,
+      {
+        ...(hostFacet !== undefined ? { ctor: hostFacet } : {}),
+        ...hostBoundSig.opts,
+      },
     );
     // Bug 253：bind 产物的 [[Construct]]——原生 `new (f.bind(thisArg,
     // ...bound))()` 走**目标的 [[Construct]]**：以 newTarget.prototype 建
@@ -661,9 +702,11 @@ function invokeCallApplyBind(
       const tShape = (thisVal as Abs).shape;
       const boundCtor =
         tShape.k === "fn" ? tShape.ctor : tShape.k === "brand" ? true : undefined;
+      const absBoundSig = boundFnSig(thisVal, bound.length);
       const absBoundFn = absFunction(
         boundFnParams(thisVal, bound.length),
         {
+          ...absBoundSig.impl,
           apply: (callArgs) => {
             const allArgs = [...bound, ...callArgs];
             return noteIndirectCall(
@@ -673,7 +716,10 @@ function invokeCallApplyBind(
             );
           },
         },
-        boundCtor !== undefined ? { ctor: boundCtor } : undefined,
+        {
+          ...(boundCtor !== undefined ? { ctor: boundCtor } : {}),
+          ...absBoundSig.opts,
+        },
       );
       // Bug 253：bind 产物的 [[Construct]]（同宿主函数臂——facet 走 declare.ts
       // 的模块级 WeakMap 侧表）：原生 new bound() 造的是**目标**的实例
@@ -1152,6 +1198,12 @@ function invokeBrandReceiver(
   const s = thisVal.shape;
   if (s.k !== "brand" || !s.name) return undefined;
   const brandName = s.name;
+  // 实例 [[Prototype]] 被运行期换过（`.__proto__ = …` / setPrototypeOf）：
+  // 原生方法查找沿换后的原型链——类注册表方法 / 内建方法表 / @@iterator /
+  // 装箱面都不在链上。交回通用槽位面：自有可调用值经 $get 派发，缺席由
+  // invokeUnresolvedMember 的 callSiteHasNoCallableTarget 判（换后原型为
+  // null ⇒ 定抛 TypeError）。
+  if (instanceReplacedProto(thisVal) !== undefined) return undefined;
   // Bug 22：装箱 brand（new String/Number/Boolean / Object(prim)）实例方法
   // → 拆箱 [[PrimitiveValue]] 后走 prim 方法面（charAt/toFixed/… 的字面量
   // 折叠与抽象臂全复用；valueOf/toString 原生语义即包装原始值的同名方法）
@@ -1716,6 +1768,13 @@ function callSiteHasNoCallableTarget(recv: Abs, method: string, readValue: Abs):
   if (brandName === undefined) return false;
   // 类值接收者（A.m()）走静态派发面——不在此判定
   if (classNameOfValue(recv as object) === brandName) return false;
+  // 实例 [[Prototype]] 被运行期换过（`.__proto__ = …` / setPrototypeOf）：
+  // 类链方法 / 内建表 / Object.prototype 回落都不在链上。换后原型为 null ⇒
+  // 只剩自有面（自有可调用值已由 invokePropertyValue 派发，走到这里即缺席）
+  // ⇒ 原生 TypeError；换后原型是对象 / 抽象 ⇒ 读值确定不可调用（undefined
+  // 字面量 / 非函数字面量）才定抛。
+  const replProto = instanceReplacedProto(recv);
+  if (replProto !== undefined) return isDefinitelyNotCallableValue(readValue);
   // 非注册类（内建 brand / 宿主桥接类）→ 原型面不完备，缺席不可证
   if (getEvalClass(brandName) === undefined) return false;
   // 继承链每一环都得是注册用户类（链上有内建父类 / 链洞 → 缺席不可证）

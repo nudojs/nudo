@@ -565,3 +565,41 @@ describe("dts dropped 成员台账", () => {
     expect(text).toContain("declare const x: Record<string, never>;");
   });
 });
+
+// ---------------------------------------------------------------------------
+// 函数值的自有成员 → 产物面（expando / 类型字面量的调用签名 + 成员）
+// ---------------------------------------------------------------------------
+describe("函数值的自有成员进 dts", () => {
+  const fnWith = (
+    slots: Record<string, { value: Abs; optional?: boolean; readonly?: boolean }>,
+  ): Abs => abs({ k: "fn", params: [], returnType: num(), slots }, undefined, undefined, "exact");
+  const withTag = fnWith({ tag: { value: str() } });
+
+  it("无 expando 的函数仍是纯函数类型（空槽表 / prototype 物理槽 / length·name 不是成员）", () => {
+    expect(absToTSType(fnAbs([], num()))).toBe("() => number");
+    expect(absToTSType(fnWith({}))).toBe("() => number");
+    expect(
+      absToTSType(
+        fnWith({ prototype: { value: objOf({}) }, length: { value: numLit(0) }, name: { value: strLit("f") } }),
+      ),
+    ).toBe("() => number");
+  });
+
+  it("expando 成员发布成 `(签名) & { 成员 }`；可选 / readonly 标记与对象槽同口径", () => {
+    expect(absToTSType(fnWith({ tag: { value: strLit("x") }, n: { value: num(), optional: true } }))).toBe(
+      '(() => number) & { tag: "x"; n?: number }',
+    );
+    expect(absToTSType(fnWith({ fixed: { value: num(), readonly: true } }))).toBe(
+      "(() => number) & { readonly fixed: number }",
+    );
+  });
+
+  it("TS 优先级：数组元素 / 元组 rest / 可选槽位上的带成员函数加括号；联合成员不加", () => {
+    expect(absToTSType(arrOf(withTag))).toBe("((() => number) & { tag: string })[]");
+    expect(absToTSType(tupleOf([numLit(1)], withTag))).toBe("[1, ...((() => number) & { tag: string })[]]");
+    expect(absToTSType(objOf({ cb: { value: withTag, optional: true } }))).toBe(
+      "{ cb?: (() => number) & { tag: string } }",
+    );
+    expect(absToTSType(unionOf(nullLit(), withTag))).toBe("null | (() => number) & { tag: string }");
+  });
+});

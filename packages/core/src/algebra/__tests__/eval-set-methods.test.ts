@@ -213,9 +213,16 @@ describe("union/difference/intersection/symmetricDifference 折叠", () => {
     expect(shapeK(r2.result)).toBe("prim");
     expect((r2.result!.shape as { type?: string }).type).toBe("boolean");
     expect(r2.result!.term?.op).not.toBe("lit");
-    // 抽象元素：union 恒折（表域口径——抽象元素计独立成员）
-    expect(val(`export function f(x) { return new Set([x]).union(new Set([1])).size; }`, [anyAbs]))
-      .toEqual({ ok: true, value: 2 });
+    // 抽象元素：union 恒折；但抽象元素可能与另一集合的字面量同值 ⇒ 基数只是
+    // 上界，size 折 number 域（不折确定 2）
+    const rU = call(
+      `export function f(x) { return new Set([x]).union(new Set([1])).size; }`,
+      "f",
+      [anyAbs],
+    );
+    expect(shapeK(rU.result)).toBe("prim");
+    expect((rU.result!.shape as { type?: string }).type).toBe("number");
+    expect(rU.result!.term?.op).not.toBe("lit");
     // 抽象元素：intersection 成员判定不可判 → 诚实 unknown
     const r3 = call(`export function f(x) { return new Set([x]).intersection(new Set([1])); }`, "f", [anyAbs]);
     expect(shapeK(r3.result)).toBe("unknown");

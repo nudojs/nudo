@@ -90,8 +90,8 @@ import { isErrorCtorName } from "../error.ts";
 import { isRegExpBrandAbs } from "../regexp.ts";
 // Bug 124：Object.* 的 Proxy 对象级陷阱前置派发（deleteProperty 在 $del/
 // $delRes；此处 getPrototypeOf/setPrototypeOf/preventExtensions/defineProperty）
-import { proxyBooleanTrap, proxyGetProtoTrap, protoBrandOwnMember } from "../../exec/runtime/members.ts";
-import { $get } from "../../exec/runtime/containers.ts";
+import { proxyBooleanTrap, proxyGetProtoTrap, protoBrandOwnMember, replacedProtoValueOf } from "../../exec/runtime/members.ts";
+import { $get, $setProto } from "../../exec/runtime/containers.ts";
 
 import {
   applyPropertyDescriptor,
@@ -1470,6 +1470,10 @@ function inheritedProtoSlots(proto: Abs): Record<string, { value: Abs; inherited
         if (trapR === "opaque") return unknown;
         if (trapR !== undefined) return trapR;
       }
+      // 运行期换过原型（`.__proto__ = …` / setPrototypeOf）→ 换成的原型
+      // （null → null 字面量）；否则 protoOfRecv 靶原型
+      const replAbs = replacedProtoValueOf(a0);
+      if (replAbs !== undefined) return replAbs;
       // 具体原型带 constructor 槽（.constructor.name 链可解）；不可判保持 unknown
       return protoOfRecv(a0);
     }
@@ -1537,7 +1541,8 @@ function inheritedProtoSlots(proto: Abs): Record<string, { value: Abs; inherited
       if (!protoChangeAllowed(t0, p0)) {
         throw new NudoThrow(errorTypeAbs("TypeError"));
       }
-      return setProtoAbs(t0, p0);
+      // brand 接收者的换原型记录（读取面据此切换继承面）走 $setProto 单一入口
+      return $setProto(t0, p0);
     }
     case "assign": {
       // 单一实现（descriptor.ts 的 performObjectAssign）：obj/tuple/brand

@@ -73,8 +73,13 @@ export function paramNamesOfFn(params: Node[]): ReadonlySet<string> {
  *
  * 注解映射节点优先、文本兜底（`absTypeForTsAnnotation`），两路共用文件级
  * 注解环境工厂。
+ *
+ * 产物形态（BUG-496 的声明面签名戳共用）：`paramTypes: [ … ], ` /
+ * `returnType: …, ` 两段，值是 {@link entryAbsLiteralSourceOf} 的纯数据字面量
+ * （字符串 / 布尔 / 数 / bigint / 数组 / 普通对象）；唯一的自由标识符形态是
+ * 非有限数（`NaN` / `Infinity` / `-Infinity`）。
  */
-function fnTypeOptsSrc(
+export function fnTypeOptsSrc(
   fn: { params?: Node[]; nudoReturnTypeText?: string; nudoReturnTypeNode?: unknown },
   opts: TranspileOptions,
 ): string {

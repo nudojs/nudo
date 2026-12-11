@@ -6,7 +6,7 @@ export {
   $assumeAnchor,
   $async, $await, $bitand, $bitnot, $bitor, $bitxor,
   $catchReturn, $catchVal, $classExpr, $declDomain, $collectionForEach, $concat, $copy, $syncLive, $del, $delRes,
-  $div, $dynamicImport, $elems, $eq, $eqLoose, $fnKindStamp, $fnVal, $for, $forInKeys,
+  $div, $dynamicImport, $elems, $eq, $eqLoose, $fnKindStamp, $fnSigStamp, $fnVal, $for, $forInKeys,
   $forOf, $fork, $ge, $gen, $get, $gt, $idx, $idxSet, $iterCheck,
   $importMeta, $in, $instanceof, $instanceofNonIdent, $isBreakTo,
   $isForkExit, $rebindable, $join, $le, $len, $lit, $litTruth, $loopBreak, $loopContinue,
