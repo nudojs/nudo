@@ -38,10 +38,12 @@ import {
   extractDeclaredThrows,
   unknown as absUnknown,
   $invoke,
+  $get,
   $new,
   getEvalClass,
   contractDiagCount,
   type ContractDiag,
+  type EvalClassSpec,
   literalMeetsConstraint,
   litValue,
   collectAbsFreeVars,
@@ -1091,9 +1093,19 @@ function evalClassMethodWitness(
   }
   if (!clsAbs) return undefined;
   const spec = getEvalClass(clsName);
+  // 沿 superClass 链取成员（注册表按 own 记；`extends null` / 宿主父类到链尾止）。
+  const chain: EvalClassSpec[] = [];
+  for (let s: EvalClassSpec | undefined = spec; s && !chain.includes(s); ) {
+    chain.push(s);
+    s = s.superSpec ?? (s.superName ? getEvalClass(s.superName) : undefined);
+  }
+  // getter 入口（访问器普查名 `C.prop`）：返回位是**读属性**的结果 ⇒ `$get`
+  // 而不是 `$invoke`（setter 不是入口）。继承读由 `$get` 自己走原型链。
+  const has = (pick: (s: EvalClassSpec) => boolean): boolean => chain.some(pick);
+  const getter = has((s) => Boolean(s.accessors?.[methodName]?.get) || Boolean(s.staticAccessors?.[methodName]?.get));
   const dispatch = (recv: Abs): Abs | undefined => {
     try {
-      const r = $invoke(recv, methodName, args);
+      const r = getter ? $get(recv, methodName) : $invoke(recv, methodName, args);
       // 失败 = bare unknown（求值没给出值域）或 never（抛；本派发没有 throws
       // 通道）。`undefined` 值（unknown 形状 + lit term）是**确定的返回值**：
       // 无返回 / `return undefined` 的方法与模块级函数同发布 `undefined`——
@@ -1105,10 +1117,12 @@ function evalClassMethodWitness(
       return undefined;
     }
   };
-  // 静态方法：类 Abs 上的静态槽（注册表命中 staticMethods 时优先）。
-  if (spec?.staticMethods?.[methodName] && !spec?.methods?.[methodName]) {
-    return dispatch(clsAbs);
-  }
+  // 静态成员：类 Abs 上的静态槽（链上有静态方法 / 静态 getter 且没有同名实例
+  // 成员时优先——与 check 面 `classMethodIsStatic` 的链上口径一致，否则继承的
+  // 静态成员在实例接收者上读成 `undefined`，两面不同源）。
+  const staticOwn = has((s) => Boolean(s.staticMethods?.[methodName]) || Boolean(s.staticAccessors?.[methodName]?.get));
+  const instanceOwn = has((s) => Boolean(s.methods?.[methodName]) || Boolean(s.accessors?.[methodName]?.get));
+  if (staticOwn && !instanceOwn) return dispatch(clsAbs);
   // 实例方法：类 Abs → $new → 原型方法槽。构造实参 = 构造器形参的声明域；
   // 类节点查不到时按元数回落 any 播种。
   const ctorArity = Math.max(0, (spec?.ctor?.length ?? 1) - 1);

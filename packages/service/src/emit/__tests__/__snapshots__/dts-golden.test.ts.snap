@@ -38,6 +38,11 @@ exports[`dts golden — 删除旧渲染器前的基线 > classes-generics 1`] = 
  */
 export declare function Base_get(): unknown;
 /**
+ * Case: entry@L4 () => 1
+ * @returns number
+ */
+export declare function Impl_value(): number;
+/**
  * @param x - number
  * @returns number
  */

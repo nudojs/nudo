@@ -218,12 +218,17 @@ export function checkIssuesFromDiagnostics(
       const isEntryOnly = d.code === DIAG.contractEntryOnly;
       // BUG-389：`nudo-unreachable` 是 info 档（观察面提示，不挡门禁）。
       const isInfo = isEntryOnly || d.code === DIAG.unreachable;
+      // 只有 setter 的访问器上的侧车契约（绑不到入口、不执法）：warning——与 check 面
+      // `sidecarDiagIssues` 同级（能力边界要点名，但不挡门禁）。
+      const isSetterOnly = d.code === DIAG.contractSetterOnly;
       return {
         severity: isInfo
           ? ("info" as const)
-          : d.severity === "error"
-            ? ("error" as const)
-            : ("warning" as const),
+          : isSetterOnly
+            ? ("warning" as const)
+            : d.severity === "error"
+              ? ("error" as const)
+              : ("warning" as const),
         code: d.code,
         message: d.message,
         line: d.range.start.line,
@@ -648,6 +653,14 @@ export function actionsForIssue(i: {
           kind: "emit",
           command: "nudo contract --emit",
           label: "refresh the @generated segment",
+        },
+      ];
+    case DIAG.contractSetterOnly:
+      return [
+        {
+          kind: "info",
+          label:
+            "constrain the getter's return value instead (add `get member()` and keep the key on it), or remove the key — a setter is not an entry",
         },
       ];
     case DIAG.dualEntry:

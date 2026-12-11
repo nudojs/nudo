@@ -386,6 +386,8 @@ export function resetSidecarLoadFailureCache(): void {
   sidecarCycleSlot.get().clear();
   // 侧车孤儿导出扫描的「已扫描」表（每个侧车每次分析只扫一遍）
   sidecarOrphanScanSlot.get().clear();
+  // 只有 setter 的访问器契约扫描的「已扫描」表（同口径）
+  sidecarSetterScanSlot.get().clear();
 }
 
 /** 环签名：同一物理环 = 同一链文本（两条通道的 message 只差前缀） */
@@ -474,6 +476,94 @@ function looksLikeTypo(a: string, b: string): boolean {
     }
   }
   return prev[b.length]! <= 1;
+}
+
+/**
+ * 源码里**只有 setter** 的类访问器（类名 → 成员名集合）：类体里带 `set`、没有同键
+ * `get` 的成员。只看模块顶层类（侧车键按类名定位）。
+ */
+function setterOnlyAccessorsOf(source: string): Map<string, Set<string>> {
+  const out = new Map<string, Set<string>>();
+  for (const [cls, node] of buildSemanticIndex(parseSource(source)).moduleClasses) {
+    const getters = new Set<string>();
+    const setters = new Set<string>();
+    for (const m of (node as { body?: { body?: unknown[] } }).body?.body ?? []) {
+      const mem = m as { type?: string; kind?: string } | null;
+      if (
+        !mem ||
+        (mem.type !== "ClassMethod" && mem.type !== "MethodDefinition" && mem.type !== "ClassPrivateMethod")
+      ) {
+        continue;
+      }
+      const key = memberKeyNameOf(mem);
+      if (key === undefined) continue;
+      if (mem.kind === "get") getters.add(key);
+      else if (mem.kind === "set") setters.add(key);
+    }
+    const only = [...setters].filter((k) => !getters.has(k));
+    if (only.length > 0) out.set(cls, new Set(only));
+  }
+  return out;
+}
+
+const sidecarSetterScanSlot = createScopedSlot<Set<string>>(() => new Set());
+registerCollectorScopeParticipant((body) => sidecarSetterScanSlot.runScoped(body));
+
+/**
+ * 侧车契约指向 **只有 setter** 的访问器（不得静默）：类 getter 是函数入口、setter
+ * 不是（与 getter 共用属性名，拆不出第二个侧车键）⇒ 这类契约绑不到任何入口、
+ * 永不执法。两种侧车写法都点名：扁平键 `Class_member`、类名袋
+ * `Class = { member: fn(…) }`。info 级（不是门禁失败）：普查面没有这个入口是
+ * 明确的能力边界。每个侧车每次分析只扫一遍（与孤儿导出扫描同口径）。
+ */
+function reportSetterOnlyAccessorContracts(
+  sidecarSrc: string,
+  scNames: ReadonlySet<string> | undefined,
+  sidecarPath: string,
+  spec: string,
+  source: string,
+  loadModule: EffectiveContractOpts["loadModule"],
+): void {
+  const setterOnly = setterOnlyAccessorsOf(source);
+  if (setterOnly.size === 0 || !scNames || scNames.size === 0) return;
+  const scanned = sidecarSetterScanSlot.get();
+  if (scanned.has(sidecarPath)) return;
+  scanned.add(sidecarPath);
+  const report = (cls: string, member: string): void => {
+    collectDiag({
+      code: DIAG.contractSetterOnly,
+      message: `sidecar '${spec}' constrains '${cls}.${member}', a setter-only accessor — setters are not entries (a getter is), so this contract is not enforced`,
+      file: sidecarPath,
+    });
+  };
+  // 类名袋成员要读到袋本身 ⇒ 复用绑定通道的 exec 缓存（失败由绑定通道报）
+  let exports: Record<string, unknown> | undefined;
+  const bagOf = (cls: string): Record<string, unknown> | undefined => {
+    exports ??= (() => {
+      try {
+        return execNudoModule(sidecarSrc, { loadModule, fromFile: sidecarPath });
+      } catch {
+        return undefined;
+      }
+    })();
+    if (!exports || !Object.hasOwn(exports, cls)) return undefined;
+    const bag = exports[cls];
+    return typeof bag === "object" && bag !== null && !isNudoConstraint(bag)
+      ? (bag as Record<string, unknown>)
+      : undefined;
+  };
+  for (const [cls, members] of setterOnly) {
+    for (const member of members) {
+      if (scNames.has(`${cls}_${member}`)) {
+        report(cls, member);
+        continue;
+      }
+      if (!scNames.has(cls)) continue;
+      const bag = bagOf(cls);
+      const v = bag !== undefined && Object.hasOwn(bag, member) ? bag[member] : undefined;
+      if (isNudoConstraint(v) && v.fn) report(cls, member);
+    }
+  }
 }
 
 /**
@@ -694,6 +784,8 @@ function loadSidecarBinding(
   // #64：侧车只绑定部分源导出时，无关导出不得各自上报同一加载失败。
   // 先按导出名静态过滤；exec 失败也按 (路径, 原因) 去重，措辞不点名函数。
   const scNames = sidecarExportNames(sidecarSrc);
+  // 只有 setter 的访问器上的侧车契约绑不到入口（不执法）⇒ info 点名（每个侧车一次）
+  reportSetterOnlyAccessorContracts(sidecarSrc, scNames, sidecarPath, spec, source, loadModule);
   if (!sidecarMayBind(scNames, fnName, source)) {
     // 侧车里没有这个名字的绑定 ⇒ 顺手扫一遍孤儿导出（Bug 339：名字打错的
     // 契约在这里被静默丢弃，签名退化成 any 且修复提示指向错误方向）。

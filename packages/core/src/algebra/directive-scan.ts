@@ -207,7 +207,8 @@ function classInstanceKeys(body: readonly unknown[]): Set<string> {
       static?: boolean;
     };
     if (mem.type !== "ClassMethod" && mem.type !== "ClassPrivateMethod") continue;
-    if (mem.kind && mem.kind !== "method") continue; // ctor / get / set
+    // ctor / setter 不是入口；getter 是（普查名 `C.balance`，与入口表同口径）
+    if (mem.kind && mem.kind !== "method" && mem.kind !== "get") continue;
     if (mem.static === true) continue;
     const k = keyNameOf(mem.key);
     if (k) keys.add(k);

@@ -61,7 +61,7 @@ import { currentEvalRoundEpoch } from "./collector-scope.ts";
 import { scanPromotions } from "./promote-scan.ts";
 import { tryRunTranspiled, callTranspiledExportFull, runTranspiledOptionsMemoKey, noteEvalFallback, type RunTranspiledOptions } from "./exec/run.ts";
 import { freeIdentifiers } from "./exec/body-fn.ts";
-import { withExecPhi } from "./exec/runtime.ts";
+import { $get, withExecPhi } from "./exec/runtime.ts";
 import { asAbsVal, currentAssumePremises, currentInvariantSpecs, litAbsFromJs } from "./exec/runtime/state.ts";
 import { $invoke, $staticInvoke } from "./exec/class.ts";
 import { isNudoThrow } from "./exec/nudo-throw.ts";
@@ -592,7 +592,7 @@ function classMemberKeyOf(mem: {
   return memberKeyNameOf(mem);
 }
 
-/** 类体成员是否为可登记的方法（跳过 ctor / getter / setter / 字段） */
+/** 类体成员是否为可登记的函数入口（方法 / getter；跳过 ctor / setter / 字段） */
 function isRegistrableClassMethod(mem: {
   type?: string;
   kind?: string;
@@ -604,7 +604,64 @@ function isRegistrableClassMethod(mem: {
   ) {
     return false;
   }
-  return !mem.kind || mem.kind === "method";
+  return !mem.kind || mem.kind === "method" || mem.kind === "get";
+}
+
+/**
+ * 类入口是否 getter（按**源码类声明**；own 优先、沿 superClass 链）。getter 入口
+ * 的返回位是**读属性**的结果：值域桥（本文件 runCore）与证据域桥
+ * （check-may-throw.ts）对它发 `$get` 而不是 `$invoke`——helper 两处共用。
+ * 同名静态 / 实例成员并存时按普查名口径取实例（Bug 51）；消歧名
+ * `C.static.m`（`explicitStatic`）点名静态成员。
+ */
+export function classMemberIsGetter(
+  file: ReturnType<typeof babelParse> | undefined,
+  clsName: string,
+  methodName: string,
+  explicitStatic = false,
+): boolean {
+  if (!file) return false;
+  type ClassNode = {
+    body?: { body?: unknown[] };
+    superClass?: { type?: string; name?: string };
+  };
+  const classes = buildSemanticIndex(file).moduleClasses as ReadonlyMap<string, ClassNode>;
+  const visited = new Set<string>();
+  let curName: string | undefined = clsName;
+  while (curName && !visited.has(curName)) {
+    visited.add(curName);
+    const cur = classes.get(curName);
+    if (!cur) break;
+    let instGetter = false;
+    let instAny = false;
+    let statGetter = false;
+    let statAny = false;
+    for (const m of cur.body?.body ?? []) {
+      const mem = m as {
+        type?: string;
+        kind?: string;
+        static?: boolean;
+        computed?: boolean;
+        key?: { type?: string; name?: string; value?: unknown };
+      };
+      if (!isRegistrableClassMethod(mem)) continue;
+      if (classMemberKeyOf(mem) !== methodName) continue;
+      if (mem.static === true) {
+        statAny = true;
+        if (mem.kind === "get") statGetter = true;
+      } else {
+        instAny = true;
+        if (mem.kind === "get") instGetter = true;
+      }
+    }
+    if (instAny || statAny) {
+      if (explicitStatic) return statGetter;
+      return instAny ? instGetter : statGetter;
+    }
+    const sc = cur.superClass;
+    curName = sc?.type === "Identifier" && typeof sc.name === "string" ? sc.name : undefined;
+  }
+  return false;
 }
 
 /**
@@ -3265,9 +3322,14 @@ function generalizeFromAstUncached(
             const isStatic =
               explicitStatic ||
               classMethodIsStatic(fileAst, clsName ?? "", methodName ?? "") !== false;
+            // getter 入口的返回位是读属性的结果：`$get`（实例桥按构造器形参域造
+            // 接收者，与类方法桥同口径），不是 `$invoke`。
+            const isGetter = classMemberIsGetter(fileAst, clsName ?? "", methodName ?? "", explicitStatic);
             if (isStatic) {
               try {
-                return withExecPhi(phi, () => $staticInvoke(clsAbs as Abs, methodName ?? "", args));
+                return withExecPhi(phi, () => (isGetter
+                  ? $get(clsAbs as Abs, methodName ?? "")
+                  : $staticInvoke(clsAbs as Abs, methodName ?? "", args)));
               } catch (e) {
                 if (isNudoThrow(e)) return never;
                 throw e;
@@ -3284,7 +3346,9 @@ function generalizeFromAstUncached(
               { file: fileAst, source },
             );
             try {
-              return withExecPhi(phi, () => $invoke(inst, methodName ?? "", args));
+              return withExecPhi(phi, () => (isGetter
+                ? $get(inst, methodName ?? "")
+                : $invoke(inst, methodName ?? "", args)));
             } catch (e) {
               // Bug 379：方法体**必抛** ⇒ 返回位 never（与顶层导出同口径：
               // callTranspiledExportFull 对 NudoThrow 折 result=never）。

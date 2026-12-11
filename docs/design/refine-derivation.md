@@ -99,6 +99,7 @@
 - LSP **open-buffer** 侧车真值：**已落地**（`makeBufferAwareLoadModule` buffer 优先于磁盘，validate/hover/agent 同源；见 `sidecar-lsp.test.ts`）。
 - `.nudo/cache` 跨会话隐式契约缓存：L1 部分 + L2 harvest 磁盘（`harvest-disk.ts`）；用户契约文件与引擎缓存严格分离。
 - `nudo:contract-entry-only`（导出无根且无域）：**已落地**（analyzeFile entry@ 合成时 info；无手写/生成契约且无调用点域）。
+- `nudo:contract-setter-only`（侧车键指向只有 setter 的类访问器）：**已落地**（2026-12-11；类 getter 是入口、setter 不是 ⇒ 这类契约绑不到入口，check 面报 warning 点名，不挡 exit）。
 - 工件 join 后组合式：**已恢复**（多调用点同 root 纯 shift → `union(shift…)`；仍展开式 = 含 join/opaque 链）。
 - 形参名对齐 / class 方法侧车键：param-mismatch 已执法；`Class.method` 近失配（裸 `method`）报 load 提示。嵌套 pattern 名仍走 mismatch。
 

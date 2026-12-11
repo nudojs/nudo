@@ -662,7 +662,11 @@ export const api = { [Symbol.iterator]() {}, size() {} };`;
       ["default", "Symbol.iterator"],
     ]);
     expect([...cjsIdx.exportSlotInfos.keys()]).toEqual(["size"]);
+    // `[Symbol.iterator]` 作为类字段不是入口；同键的 getter 是（与其余键同规则：按
+    // 引擎槽键投影 `@@iterator`），setter 不是。
     expect(indexOf(`export class C { [Symbol.iterator] = 1; get [Symbol.iterator]() { return 1; } }`).entries)
+      .toEqual(["C", "C.@@iterator"]);
+    expect(indexOf(`export class C { [Symbol.iterator] = 1; set [Symbol.iterator](v) {} }`).entries)
       .toEqual(["C"]);
   });
 

@@ -176,6 +176,12 @@ export function dtsClassDeclaration(
 ): string[] {
   const body: string[] = [];
   const methodNames = new Set<string>();
+  // 访问器不是方法：分析面把 getter 登记成零形参入口（普查名 `C.prop`），声明
+  // 只发 `get` / `set` 行（下方 accessors 循环）。这里不发方法声明（方法 + 同名
+  // 访问器 = 重复成员，产物自身编译不过），只把该入口的 JSDoc（Case / Contract
+  // 叠加）挪到 `get` 行上。
+  const accessorNames = new Set((cls?.accessors ?? []).map((a) => a.name));
+  const accessorDocs = new Map<string, string[]>();
   if (cls?.hasPrivateIdentifier) body.push("#private;");
   for (const idx of cls?.indexSignatures ?? []) body.push(idx);
   if (cls?.ctorOverloads !== undefined && cls.ctorOverloads.length > 0) {
@@ -227,6 +233,15 @@ export function dtsClassDeclaration(
     );
   };
   for (const m of memberList) {
+    if (accessorNames.has(m.member)) {
+      // 入口行 = 前导 JSDoc 块（`/**` … `*/`）+ 签名行；只留 JSDoc。行元素可能是
+      // 多行串（与方法循环的 `split("\n")` 同口径拆开，类体缩进逐行加）。
+      const docEnd = m.lines.findIndex((l) => l.trim().endsWith("*/"));
+      if (docEnd !== -1) {
+        accessorDocs.set(m.member, m.lines.slice(0, docEnd + 1).flatMap((l) => l.split("\n")));
+      }
+      continue;
+    }
     if (staticOnly.has(m.member)) continue;
     methodNames.add(m.member);
     const own = instanceSurface.find((x) => x.name === m.member);
@@ -297,11 +312,11 @@ export function dtsClassDeclaration(
     const st = a.isStatic ? "static " : "";
     const ab = a.isAbstract ? "abstract " : "";
     const key = memberKeyText(a.name, a.symbolKey);
-    body.push(
-      a.kind === "get"
-        ? `${acc}${st}${ab}get ${key}(): ${a.type};`
-        : `${acc}${st}${ab}set ${key}(v: ${a.type});`,
-    );
+    if (a.kind === "get") {
+      body.push(...(accessorDocs.get(a.name) ?? []), `${acc}${st}${ab}get ${key}(): ${a.type};`);
+    } else {
+      body.push(`${acc}${st}${ab}set ${key}(v: ${a.type});`);
+    }
   }
   for (const f of fields) {
     if (methodNames.has(f.name)) continue;

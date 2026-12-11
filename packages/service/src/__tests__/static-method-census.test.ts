@@ -50,9 +50,9 @@ describe("static class methods are part of the function census", () => {
     expect(names).toContain("Util.b");
   });
 
-  it("the constructor and accessors are NOT collected as entry functions", () => {
-    // 构造器 / getter / setter 不是「入口可见的函数」⇒ 不进入口面
-    // （与 core 入口表同一份语义索引）。
+  it("the constructor and the setter are NOT collected as entry functions; the getter is (zero params)", () => {
+    // 构造器 / setter 不是「入口可见的函数」⇒ 不进入口面；getter 是（普查名
+    // `Owner.key`，与 core 入口表同一份语义索引）。
     const names = fns(`
       export class Util {
         constructor(x) { this.x = x; }
@@ -63,6 +63,6 @@ describe("static class methods are part of the function census", () => {
     `);
     expect(names).toContain("Util.helper");
     expect(names.filter((n) => n.includes("constructor"))).toEqual([]);
-    expect(names.filter((n) => n.includes("value"))).toEqual([]);
+    expect(names.filter((n) => n.includes("value"))).toEqual(["Util.value"]);
   });
 });

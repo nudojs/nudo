@@ -312,7 +312,8 @@ export type EntryForm =
    * 方法面经类方法触发器登记的类方法（`C.m`）。触发器：导出类声明、
    * `export const C = class {…}`、实例导出 `export const svc = new Svc()`、
    * `export { C }`、`export default C`；方法集含计算键、TSDeclareMethod 与
-   * 沿 superClass 链的继承方法。
+   * 沿 superClass 链的继承方法。getter 同样登记（名字 `Owner.key`、零形参，
+   * 返回位取 getter 体）；setter 不是入口。
    */
   | "class-method"
   /**
@@ -1621,7 +1622,12 @@ function buildIndex(file: File): SemanticIndex {
       table.nodes.set(keyName, m as unknown as Node);
       if (m.type === "ClassProperty" || m.type === "PropertyDefinition" || m.type === "ClassAccessorProperty") {
         (isStatic ? table.staticMembers : table.ownFields).push(keyName);
-      } else if (kind === "get" || kind === "set") {
+      } else if (kind === "get") {
+        // getter 是函数入口（名字 `Owner.key`、零形参、返回位取 getter 体）⇒ 进入口
+        // 键表；setter 不进（与 getter 共用属性名，拆不出第二个侧车键）。
+        table.accessors.push(keyName);
+        table.keys.push(keyName);
+      } else if (kind === "set") {
         table.accessors.push(keyName);
       } else if (m.type === "ClassMethod" || m.type === "MethodDefinition" ||
         m.type === "ObjectMethod" || m.type === "ClassPrivateMethod") {
@@ -1660,7 +1666,18 @@ function buildIndex(file: File): SemanticIndex {
     if (body && Array.isArray(body.body)) {
       classBodyNodes.set(ownerId, body.body.filter(isNode) as unknown as Node[]);
     }
-    const memberOf = (key: string): AnyNode => (table.nodes.get(key) ?? decl) as unknown as AnyNode;
+    const memberOf = (key: string): AnyNode => {
+      const node = table.nodes.get(key) as AnyNode | undefined;
+      // get / set 成对时入口节点取 getter（入口的函数体来源）；成员表按后写覆盖，
+      // 声明在后的 setter 不得顶掉它
+      if (node?.kind === "set") {
+        const getter = (body?.body as AnyNode[] | undefined)?.find(
+          (m) => isNode(m) && m.kind === "get" && staticKeyOf(m.key, m.computed === true) === key,
+        );
+        if (getter) return getter as AnyNode;
+      }
+      return (node ?? decl) as unknown as AnyNode;
+    };
     const def: ClassDef = {
       cname, symbolId: ownerId, node: decl, stmt: topStmt,
       keys: [...new Set(table.keys)].map((key) => ({ key, node: memberOf(key) })),
@@ -1798,14 +1815,14 @@ function buildIndex(file: File): SemanticIndex {
   }
 
   /**
-   * 类 own 方法里键不能静态定名的（含无体的 TSDeclareMethod；构造器 / 访问器
-   * 不是入口，也不报）。类属性（字段）不是入口口径，即便绑到函数值 ⇒ 不记。
+   * 类 own 方法 / getter 里键不能静态定名的（含无体的 TSDeclareMethod；构造器 /
+   * setter 不是入口，也不报）。类属性（字段）不是入口口径，即便绑到函数值 ⇒ 不记。
    */
   function recordUnnamedClassMembers(def: ClassDef, owner: string): void {
     const body = isNode(def.node.body) ? def.node.body : undefined;
     for (const m of (body?.body ?? []) as AnyNode[]) {
       if (!isNode(m) || (m.type !== "ClassMethod" && m.type !== "TSDeclareMethod")) continue;
-      if (typeof m.kind === "string" && m.kind !== "method") continue;
+      if (typeof m.kind === "string" && m.kind !== "method" && m.kind !== "get") continue;
       if (entryKeyOf(m) !== undefined || !isNode(m.key)) continue;
       unnamedExportMembers.push({ node: m as unknown as Node, keyNode: m.key as unknown as Node, owner });
     }
@@ -2755,16 +2772,20 @@ function buildIndex(file: File): SemanticIndex {
 
   /**
    * 类入口的值节点：同名静态 / 实例成员并存时取实例（入口面只登记实例方法，
-   * 与 `classMethodsOf` 同口径）；否则用成员表里的声明节点。
+   * 与 `classMethodsOf` 同口径）；否则用成员表里的声明节点。实例侧 get / set
+   * 成对时取 getter（setter 不是入口）。
    */
   function instanceMemberOf(def: ClassDef, key: string, fallback: AnyNode): AnyNode {
     const cls = def.node;
     const classBody = isNode(cls.body) && Array.isArray(cls.body.body) ? cls.body.body : [];
+    let instance: AnyNode | undefined;
     for (const m of classBody) {
       if (!isNode(m) || m.static === true) continue;
-      if (staticKeyOf(m.key, m.computed === true) === key) return m;
+      if (staticKeyOf(m.key, m.computed === true) !== key) continue;
+      if (m.kind === "get") return m as AnyNode;
+      instance ??= m as AnyNode;
     }
-    return fallback;
+    return instance ?? fallback;
   }
 
   /**
@@ -2810,9 +2831,10 @@ function buildIndex(file: File): SemanticIndex {
   }
 
   /**
-   * 类的完整方法集（按登记顺序）：own 方法（含 BUG-385 计算键、
+   * 类的完整函数入口集（按登记顺序）：own 方法与 getter（含 BUG-385 计算键、
    * TSDeclareMethod）→ 沿 superClass 链的继承方法（Bug 64，子类 own 覆盖同名）
-   * → 同名静态 / 实例方法只留实例（Bug 437）。
+   * → 同名静态 / 实例成员只留实例（Bug 437）。setter 不是函数入口（与 getter
+   * 共用属性名）。
    */
   function classMethodsOf(def: ClassDef): MemberRef[] {
     interface Method extends MemberRef {
@@ -2824,7 +2846,7 @@ function buildIndex(file: File): SemanticIndex {
         if (!isNode(m)) continue;
         if (m.type !== "MethodDefinition" && m.type !== "ClassMethod" &&
           m.type !== "TSDeclareMethod") continue;
-        if (m.kind && m.kind !== "method") continue;
+        if (m.kind && m.kind !== "method" && m.kind !== "get") continue;
         const key = memberKeyNameOf(m, literalConsts);
         if (key) out.push({ key, node: m, isStatic: m.static === true });
       }

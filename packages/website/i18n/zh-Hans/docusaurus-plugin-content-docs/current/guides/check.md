@@ -83,6 +83,7 @@ onboarding
 - **`unknown` 表示推导失败**（引擎债）—— 绝不是无约束入口参数的默认值。
 - 存在 throws 时必须上屏。
 - `[ERROR L# name]` —— `L#` 是违规调用/声明的**行号**，不是契约层（L1/L2 才是层；`L#` 是位置）。
+- 签名文本是 **Abs 记法，不是 TypeScript 语法**：`promise<T>` 是 Promise 效应（`T` 是 await 后的值），`{ getTime: () => number }` 列对象成员，精确数值保留 JS 写法（`NaN` / `Infinity` / `-0`）。TypeScript 声明看 `nudo export --format dts`。
 
 ## 检查什么 {#what-it-checks}
 
@@ -105,6 +106,7 @@ onboarding
 | `nudo:contract-domain-exceeds` | L1 | error | 经 `--from` 注入的调用记录 ⊄ 手写契约域 |
 | `nudo:contract-drift` | L1 | warning | 固化 `@generated` 段 ≠ 今日重算契约（`nudo health` 亦上浮；不挡 exit） |
 | `nudo:contract-entry-only` | L1 | info | 导出无契约根且无调用点域（仅合成 `entry@`）—— 覆盖缺口，不是门禁失败 |
+| `nudo:contract-setter-only` | L1 | warning | 侧车契约指向只有 setter 的类访问器 —— setter 不是入口（getter 才是），该契约不会被执法；不挡 exit |
 | `nudo:dual-entry` | L1 | info | browser/node 双入口：调用点记录不跨文件 —— 分析只观察一个入口变体 |
 | `nudo:contract-emit-denied` | L1 | warning | `contract --emit` 目标在 `package.json#nudo.contract.emit` 允许列表之外 —— 跳过写入 |
 | `nudo:contract-multi-declarator` | L1 | warning | `@generated` 段被手工合并成多声明导出 —— 原样保留 |

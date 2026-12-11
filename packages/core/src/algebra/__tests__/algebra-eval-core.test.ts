@@ -3764,14 +3764,15 @@ describe("parse-source 模块类型按掩码源码判定（注释 / 字符串 / 
   });
 });
 
-describe("listFunctionNames 不列没有签名表条目的类访问器", () => {
-  it("get/set 不进名单（签名面只有构造器面与方法）；负控：普通方法仍在名单", () => {
+describe("listFunctionNames 把类 getter 列为入口", () => {
+  it("get 进名单（get / set 成对只占一个键）；set 不进；负控：普通方法仍在名单", () => {
     const names = listFunctionNames(
       `export class C {\n  get x() { return 1; }\n  set x(v) {}\n  m() { return 2; }\n}\n`,
     );
-    expect(names).toEqual(["C", "C.m"]);
+    expect(names).toEqual(["C", "C.x", "C.m"]);
   });
 
+  it("构造器 / setter / 动态计算键 / 未导出类 / namespace 体内的函数不进名单；字符串键、静态方法与 well-known symbol 键方法照常", () => {
     expect(
       listFunctionNames(
         `class Local { m() {} }\n` +
@@ -3786,6 +3787,7 @@ describe("listFunctionNames 不列没有签名表条目的类访问器", () => {
           `  static s() {}\n` +
           `}\n`,
       ),
+    ).toEqual(["K", "K.x", "K.str", "K.s", "K.@@iterator"]);
   });
 });
 

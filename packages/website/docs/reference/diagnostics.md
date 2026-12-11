@@ -150,6 +150,16 @@ Exported function has **no contract root** (no handwritten / generated sidecar o
 
 Context: [Observation → draft](../guides/contract.md#observation--draft-logic-first) · [Contract diagnostics](../guides/check.md#contract-diagnostics)
 
+### `nudo:contract-setter-only` {#nudo-contract-setter-only}
+
+```text
+[WARNING] sidecar './acct.nudo.js' constrains 'Acct.limit', a setter-only accessor — setters are not entries (a getter is), so this contract is not enforced  (nudo:contract-setter-only)
+```
+
+A sidecar (`*.nudo.js`) declares a contract for a class accessor that **only has a setter** — flat key `Class_member` or class bag `Class = { member: fn(…) }`. Class accessors enter the function census through their **getter** (`Class.member`: zero parameters, return position = the getter body), so the signature face, the `Case:` line and the contract all bind to the getter. A setter shares the property name with its getter and is not an entry, so this contract binds to nothing and is never checked. **Warning** — does not gate exit. Fix: constrain the getter's return value instead (add a `get member()` and keep the key on it), or remove the key.
+
+Context: [Contract diagnostics](../guides/check.md#contract-diagnostics)
+
 ### `nudo:dual-entry` {#nudo-dual-entry}
 
 ```text

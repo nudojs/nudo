@@ -150,6 +150,16 @@ Context: [固化生成段](../guides/contract.md#固化生成段) · [契约诊�
 
 Context: [观察层 → 草稿](../guides/contract.md#观察层--草稿逻辑优先) · [契约诊断](../guides/check.md#契约诊断)
 
+### `nudo:contract-setter-only` {#nudo-contract-setter-only}
+
+```text
+[WARNING] sidecar './acct.nudo.js' constrains 'Acct.limit', a setter-only accessor — setters are not entries (a getter is), so this contract is not enforced  (nudo:contract-setter-only)
+```
+
+侧车（`*.nudo.js`）给一个**只有 setter** 的类访问器写了契约——扁平键 `Class_member` 或类名袋 `Class = { member: fn(…) }`。类访问器通过 **getter** 进入函数普查（`Class.member`：零形参，返回位 = getter 体），所以签名面、`Case:` 行和契约都绑在 getter 上；setter 与 getter 共用属性名、不是入口 ⇒ 这条契约绑不到任何入口，永远不会被检查。**Warning** —— 不挡 exit。修复：改为约束 getter 的返回值（补一个 `get member()`、键留在它上面），或删掉这个键。
+
+Context: [契约诊断](../guides/check.md#契约诊断)
+
 ### `nudo:dual-entry` {#nudo-dual-entry}
 
 ```text

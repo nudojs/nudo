@@ -2,7 +2,7 @@
  * 模块套件：dts 投影面（声明形态 × 可编译性 × 负控制）。
  */
 import { describe, it, expect } from "vitest";
-import { abs, num, objOf, type Abs, localNamedExports, str, lit, v } from "@nudojs/core";
+import { abs, num, objOf, type Abs, localNamedExports, str, lit, v, formatAbs } from "@nudojs/core";
 import { dtsModuleSurface, projectFunctionDts, projectModuleDts, generateDts, type DtsContractFace } from "../dts-generator.ts";
 import { absToDtsTypeText as absToTSType, WELL_KNOWN_SYMBOLS } from "../dts-type.ts";
 import { WELL_KNOWN_SYMBOLS as CORE_WELL_KNOWN_SYMBOLS } from "@nudojs/core/internal";
@@ -382,6 +382,56 @@ describe("static 字段与 getter/setter 进产物", () => {
     expect(check.ok, check.stderr).toBe(true);
   }
 });
+
+  it("getter 进普查后的产物：每个访问器只发一条声明（不发同名方法）；getter 入口的 Case 叠加挂在 get 行；继承的 getter 不在子类里重发；产物过 tsc", () => {
+    const SRC2 = `export class A {
+  get double() { return 7; }
+  set double(v) {}
+  static get tag() { return "t"; }
+  m() { return 1; }
+}
+export class B extends A {
+  get own() { return "x"; }
+}
+`;
+    const dts = moduleDts(SRC2);
+    // 改前（getter 进普查、声明面未收口）：getter 入口被当成零形参方法再发一遍
+    // ⇒ `double(): number;` 与 `get double(): number;` 并存 = 重复成员，产物自身
+    // 编译不过。
+    expect(dts).not.toMatch(/^ {2}double\(/m);
+    expect(dts).not.toMatch(/^ {2}tag\(/m);
+    expect(dts.match(/get double\(\): number;/g)).toHaveLength(1);
+    expect(dts).toContain("set double(v: unknown);");
+    expect(dts).toContain("static get tag(): string;");
+    // Case 叠加挂在 getter 行上（不是方法行）
+    expect(dts).toMatch(/Case: entry@L2 \(\) => 7\n(?:[^\n]*\n)*? {2}get double\(\): number;/);
+    expect(dts).toMatch(/Case: entry@L4 \(\) => "t"\n(?:[^\n]*\n)*? {2}static get tag\(\): string;/);
+    // 子类：继承的 getter / 静态 getter 由 `extends` 带来，不重发；own getter 带 Case
+    const b = dts.slice(dts.indexOf("export declare class B"));
+    expect(b).not.toMatch(/double|tag/);
+    expect(b).toMatch(/Case: entry@L8 \(\) => "x"\n(?:[^\n]*\n)*? {2}get own\(\): string;/);
+    const check = tscNoEmit({
+      "mod.d.ts": dts,
+      "use.ts":
+        'import { A, B } from "./mod.js";\nexport const p: number = new A().double;\nexport const q: string = A.tag;\nexport const r: string = new B().double + new B().own;\n',
+    });
+    expect(check.ok, check.stderr).toBe(true);
+  });
+
+  it("分析面：getter 是零实参入口 case，结果 = getter 体的返回值；setter 不产生 case", () => {
+    const result = analyzeFile("/test/getter-entry.js", `export class Acct {
+  set balance(v) { this.v = v; }
+  get balance() { return "not-a-number"; }
+}
+`);
+    const names = result.functions.map((f) => f.name);
+    expect(names).toContain("Acct.balance");
+    expect(names.filter((n) => n.startsWith("Acct."))).toEqual(["Acct.balance"]);
+    const c = result.functions.find((f) => f.name === "Acct.balance")!.cases[0]!;
+    expect(c.name).toBe("entry@L3");
+    expect(c.argAbs).toEqual([]);
+    expect(formatAbs(c.abs)).toBe('"not-a-number"  #exact');
+  });
 
 });
 

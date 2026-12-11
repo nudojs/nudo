@@ -102,8 +102,8 @@ class Def { m(): number { return 1; } }
 export default Def;
 export class Same { static x(): number { return 1; } x(): number { return 2; } }`,
     // 类名（D / Same / E / Spec / Def）不投影；Same.x 两侧都只留实例方法；
-    // 顺序 = 入口表登记序（own 成员先登记，继承方法后补）
-    names: ["D.own", "E.em", "Spec.m", "Def.m", "Same.x", "D.base", "D.sbase", "Hidden.run"],
+    // 顺序 = 入口表登记序（own 成员先登记，继承成员后补；继承的 getter 同理）
+    names: ["D.own", "E.em", "Spec.m", "Def.m", "Same.x", "D.base", "D.sbase", "D.g", "Hidden.run"],
   },
   {
     title: "具名默认导出类",

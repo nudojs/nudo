@@ -737,10 +737,14 @@ function sidecarDiagIssues(
     const k = `${d.code}\0${d.message}`;
     if (seen.has(k)) continue;
     seen.add(k);
+    // 只有 setter 的访问器上的侧车契约绑不到入口（不执法）：warning——能力边界要
+    // 点名，但不挡门禁（entry-only 是 info；这里用户写下的契约确实没被检查）。
     const severity =
-      d.code === DIAG.contractSyntax || d.code === DIAG.directiveSyntax
+      d.code === DIAG.contractSetterOnly
         ? ("warning" as const)
-        : ("error" as const);
+        : d.code === DIAG.contractSyntax || d.code === DIAG.directiveSyntax
+          ? ("warning" as const)
+          : ("error" as const);
     out.push({
       severity,
       code: d.code,

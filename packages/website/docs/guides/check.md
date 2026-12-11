@@ -83,6 +83,7 @@ The `onboarding` block is printed only when the whole run is pristine — zero `
 - **`unknown` means inference failed** (engine debt) — never the default for unconstrained entry params.
 - Throws always appear on the signature line when present.
 - `[ERROR L# name]` — `L#` is the **line number** of the offending call/declaration, not a contract layer (L1/L2 are the layers; `L#` is a location).
+- Signature text is **Abs notation, not TypeScript syntax**: `promise<T>` is the promise effect (`T` is the awaited value), `{ getTime: () => number }` lists object members, and exact numbers keep their JS spelling (`NaN` / `Infinity` / `-0`). The TypeScript declaration is `nudo export --format dts`.
 
 ## What it checks
 
@@ -105,6 +106,7 @@ The `onboarding` block is printed only when the whole run is pristine — zero `
 | `nudo:contract-domain-exceeds` | L1 | error | Call records injected via `--from` ⊄ the handwritten contract domain |
 | `nudo:contract-drift` | L1 | warning | Persisted `@generated` segment ≠ today's recomputed contract (also surfaced by `nudo health`; does not gate exit) |
 | `nudo:contract-entry-only` | L1 | info | Export has no contract root and no call-site domain (only synthesized `entry@`) — coverage gap, not a gate failure |
+| `nudo:contract-setter-only` | L1 | warning | A sidecar contract targets a setter-only class accessor — setters are not entries (a getter is), so the contract is not enforced; does not gate exit |
 | `nudo:dual-entry` | L1 | info | Browser/node dual entrypoints: call-site records do not cross files — analysis observes only one entry variant |
 | `nudo:contract-emit-denied` | L1 | warning | `contract --emit` target outside the `package.json#nudo.contract.emit` allowlist — write skipped |
 | `nudo:contract-multi-declarator` | L1 | warning | `@generated` section hand-merged into one multi-declarator export — kept verbatim |

@@ -107,6 +107,7 @@ export const DIAG = {
   contractNameClash: "nudo:contract-name-clash",
   contractNotProjectable: "nudo:contract-not-projectable",
   contractParamMismatch: "nudo:contract-param-mismatch",
+  contractSetterOnly: "nudo:contract-setter-only",
   contractUnderivable: "nudo:contract-underivable",
   // --- 模块 / env 加载 ---
   envHarvestConflict: "nudo:env-harvest-conflict",
@@ -189,6 +190,7 @@ export const CHECK_FACE_DIAG_CODES: readonly DiagCode[] = [
   // contract 家族
   DIAG.contractDomainExceeds,
   DIAG.contractEntryOnly,
+  DIAG.contractSetterOnly,
   // 引擎内部异常的最低限度可观测面（makeSameFileFaceResolver 的
   // `#face-resolve-error:` 标签映射，check.ts）：agent 面不得吞掉引擎 bug
   DIAG.internal,

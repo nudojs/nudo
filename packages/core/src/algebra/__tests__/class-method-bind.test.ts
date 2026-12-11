@@ -1,8 +1,9 @@
 import { describe, it, expect } from "vitest";
 import { parseSource } from "../parse-source.ts";
 import { buildSemanticIndex } from "../scan/semantic-index.ts";
-import { localNamedExports, effectiveContract, formatConstraint } from "../contract/contract.ts";
+import { localNamedExports, effectiveContract, formatConstraint, contractDiagCount, takeContractDiagsSince } from "../contract/contract.ts";
 import { generalizeFromAst } from "../generalize.ts";
+import { checkSource, pTrue } from "../index.ts";
 import "../constraint.ts";
 import { makeFiles } from "./nudo-constraints.ts";
 
@@ -84,7 +85,8 @@ export { Local as Public };
     expect(names).toContain("Foo.bar");
     // static methods are consumer-visible entry keys (design §3.2)
     expect(names.filter((n) => n.includes("make"))).toEqual(["Foo.make"]);
-    expect(names.filter((n) => n.includes("hidden"))).toEqual([]);
+    // getter 是入口（普查名 `Owner.key`）；setter / 构造器不是
+    expect(names.filter((n) => n.includes("hidden"))).toEqual(["Foo.hidden"]);
   });
 
   it("入口表 includes Class.method for export default Foo", () => {
@@ -309,5 +311,80 @@ describe("C4.2 sidecar binding for class methods", () => {
       fromFile: "/t/store.js",
     });
     expect(r).toBeUndefined();
+  });
+});
+
+/**
+ * 类 getter 是函数入口（普查名 `Owner.key`、零形参；返回位 = **读属性**的结果，
+ * 不是调用的结果）：入口表、签名面、侧车绑定三处同口径。setter 不是入口
+ * （与 getter 共用属性名，拆不出第二个侧车键）。
+ */
+describe("class getter entries", () => {
+  // setter 写在 getter 之前：入口节点必须仍是 getter（成员表按后写覆盖）
+  const ACCT = `
+export class Acct {
+  #bal = 0;
+  set balance(v) { this.#bal = v; }
+  get balance() { return "not-a-number"; }
+  static get tag() { return 7; }
+  deposit(n) { return this.#bal + n; }
+}
+`;
+
+  it("入口表 lists each getter once; the entry node is the getter, not the setter declared first", () => {
+    expect(entryNames(ACCT)).toEqual(["Acct.balance", "Acct.tag", "Acct.deposit"]);
+    const entry = buildSemanticIndex(parseSource(ACCT)).entryInfos.find((e) => e.name === "Acct.balance");
+    expect(entry?.node.type).toBe("ClassMethod");
+    expect((entry?.node as { kind?: string } | undefined)?.kind).toBe("get");
+  });
+
+  it("签名面：getter 零形参，返回位取 getter 体（实例 / 静态）；setter 不出现", () => {
+    const sigs = checkSource("/t/acct.js", ACCT, pTrue, {}).signatures;
+    const byName = new Map(sigs.map((s) => [s.name, s]));
+    expect(byName.get("Acct.balance")?.params).toEqual([]);
+    expect(byName.get("Acct.balance")?.display).toBe('"not-a-number"');
+    expect(byName.get("Acct.tag")?.params).toEqual([]);
+    expect(byName.get("Acct.tag")?.display).toBe("7");
+    expect(sigs.some((s) => s.name.includes("set"))).toBe(false);
+  });
+
+  it("sidecar binds a getter: class bag form and flat key form", () => {
+    const bag = makeFiles({
+      "/t/acct.nudo.js": `export const Acct = { balance: fn({}, number()) };`,
+    });
+    expect(
+      effectiveContract(ACCT, "Acct.balance", { loadModule: bag.loadModule, fromFile: "/t/acct.js" }),
+    ).toBeDefined();
+    const flat = makeFiles({
+      "/t/acct.nudo.js": `export const Acct_balance = fn({}, number());`,
+    });
+    expect(
+      effectiveContract(ACCT, "Acct.balance", { loadModule: flat.loadModule, fromFile: "/t/acct.js" }),
+    ).toBeDefined();
+  });
+
+  it("a sidecar contract on a setter-only accessor is reported once per sidecar (nudo:contract-setter-only); flat key and class bag forms", () => {
+    const SRC = `export class P {\n  #v = 0;\n  set limit(v) { this.#v = v; }\n  get g() { return 1; }\n}\n`;
+    // 「每个侧车只扫一遍」按侧车路径去重 ⇒ 两种写法各用自己的文件名
+    for (const [file, sidecar] of [
+      ["/t/p.js", `export const P_limit = fn({ v: number() });`],
+      ["/t/q.js", `export const P = { limit: fn({ v: number() }) };`],
+    ] as const) {
+      const { loadModule } = makeFiles({ [file.replace(/\.js$/, ".nudo.js")]: sidecar });
+      const since = contractDiagCount();
+      // 两个入口各触发一次侧车加载 ⇒ 同一侧车只报一条
+      effectiveContract(SRC, "P.g", { loadModule, fromFile: file });
+      effectiveContract(SRC, "P", { loadModule, fromFile: file });
+      const hits = takeContractDiagsSince(since).filter((d) => d.code === "nudo:contract-setter-only");
+      expect(hits).toHaveLength(1);
+      expect(hits[0]!.message).toContain("constrains 'P.limit', a setter-only accessor");
+    }
+    // 负控：侧车不指向 setter-only 访问器（键是 getter `g`）⇒ 不报。路径独立于上面的扫描去重表
+    const paired = makeFiles({
+      "/t/r.nudo.js": `export const P = { g: fn({}, number()) };`,
+    });
+    const since = contractDiagCount();
+    effectiveContract(SRC, "P.g", { loadModule: paired.loadModule, fromFile: "/t/r.js" });
+    expect(takeContractDiagsSince(since).filter((d) => d.code === "nudo:contract-setter-only")).toEqual([]);
   });
 });

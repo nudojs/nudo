@@ -876,6 +876,10 @@ export function inheritedStaticNamesOf(
     const cls = surface?.classes.get(base);
     if (!cls) break;
     for (const m of cls.staticMethods ?? []) out.add(m.name);
+    // 静态访问器同理（普查把继承的静态 getter 也登记在子类名下）
+    for (const a of cls.accessors ?? []) {
+      if (a.isStatic) out.add(a.name);
+    }
     base = cls.superClass;
   }
   return out;
@@ -943,6 +947,7 @@ export function inheritedMemberViews(
   const ownNames = new Set(
     [...(own.instanceMethods ?? []), ...(own.staticMethods ?? [])].map((m) => m.name),
   );
+  for (const a of own.accessors ?? []) ownNames.add(a.name);
   let cur = own.superClass;
   if (cur === undefined) return out;
   let subst = new Map<string, string>();
@@ -952,6 +957,13 @@ export function inheritedMemberViews(
   while (cur !== undefined) {
     const base = surface.classes.get(cur);
     if (!base) break;
+    // 访问器不是方法：基类的 `get` / `set` 行由基类声明自带（未导出基类也在
+    // 产物里按本地类声明），子类不得把它重发成方法声明。分析面把继承的
+    // getter 也登记在子类名下（普查名 `C.prop`）⇒ 这里登记成「不得重发」。
+    for (const a of base.accessors ?? []) {
+      if (a.isStatic || ownNames.has(a.name) || out.has(a.name)) continue;
+      out.set(a.name, {});
+    }
     // BUG-386：未导出基类不在分析面普查表里（`members` 只收导出类）⇒
     // 从**源码面**（surface.classes 的方法签名）补继承视图。已导出的基类
     // 仍优先用分析面行（含观测收窄的证据）。
