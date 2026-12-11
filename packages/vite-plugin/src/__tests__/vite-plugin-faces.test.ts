@@ -1589,6 +1589,46 @@ const UNMOCKED_SRC = `export function g() {
 `;
 
 
+/** mock 的 from 指向缺失文件：CLI 的补充诊断通道报 `nudo:module-missing`（error），构建期必须同结论 */
+const MOCK_FROM_MISSING_SRC = `// @nudo:mock fs from "./definitely-missing-mock-file.js"
+export function useFs() {
+  return fs;
+}
+`;
+
+  it("check 面并入补充诊断通道：mock 的 from 指向缺失文件 ⇒ 构建期报 nudo:module-missing（与 CLI 同结论，改前零诊断）；负控制：合法 mock 不产这条", async () => {
+  {
+    const dir = mkdtempSync(join(tmpdir(), "nudo-vite-supplement-"));
+    try {
+      const file = join(dir, "fs.js");
+      writeFileSync(file, MOCK_FROM_MISSING_SRC, "utf-8");
+      const plugin = nudoPlugin();
+      const warnFn = vi.fn();
+      const errorFn = vi.fn();
+      await transformOf(plugin).call({ warn: warnFn, error: errorFn }, MOCK_FROM_MISSING_SRC, file);
+      const msgs = [...warnFn.mock.calls, ...errorFn.mock.calls].map((c) => String(c[0])).join("\n");
+      expect(msgs).toContain("nudo:module-missing");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+  {
+    const dir = mkdtempSync(join(tmpdir(), "nudo-vite-supplement-ok-"));
+    try {
+      const file = join(dir, "ok.js");
+      writeFileSync(file, MOCKED_SRC, "utf-8");
+      const plugin = nudoPlugin();
+      const warnFn = vi.fn();
+      const errorFn = vi.fn();
+      await transformOf(plugin).call({ warn: warnFn, error: errorFn }, MOCKED_SRC, file);
+      const msgs = [...warnFn.mock.calls, ...errorFn.mock.calls].map((c) => String(c[0])).join("\n");
+      expect(msgs).not.toContain("nudo:module-missing");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
   it("@nudo:mock 覆盖的依赖不得再报 nudo:entry-may-throw（与 CLI 同口径：绿）；负控制：没有 mock 的入口仍报 nudo:entry-may-throw（门禁未被关掉）", async () => {
   {
     const dir = mkdtempSync(join(tmpdir(), "nudo-vite-bug-634-"));

@@ -39,7 +39,8 @@ import { generalizeFromAst, type PolyFn, type Abs } from "@nudojs/core";
 import { collectAbsInlays } from "@nudojs/core/internal";
 import { parse } from "@nudojs/parser";
 import { traverseEsm } from "./traverse-esm.ts";
-import type { CallExpression, File, NewExpression, Node } from "@babel/types";
+import { parseForNavigation } from "./symbols.ts";
+import type { CallExpression, File, Identifier, NewExpression, Node } from "@babel/types";
 import {
   buildSignatureHelp,
   buildSignatureHelpFromPolyFn,
@@ -829,6 +830,19 @@ export function attachSignatureHelp(deps: IdeDeps): void {
           {
             path: memberPath,
             receiver: {
+              // 接收者 Abs 是 brand ⇒ 用它；是注解映射出的结构（`c: Counter` 形参 /
+              // `const c: Counter`）⇒ 用注解里的类型名（否则候选名退成 `c.bump` ⇒ 降级弹窗）
+              brand:
+                base?.shape.k === "brand"
+                  ? base.shape.name
+                  : memberPath.segments.length === 2
+                    ? annotatedReceiverType(
+                        source,
+                        memberPath.segments[0]!,
+                        memberPath.receiverLine,
+                        memberPath.receiverCol,
+                      )
+                    : undefined,
               thisOwner: callInfo.thisOwner,
               thisStatic: callInfo.thisStatic,
             },
@@ -1029,6 +1043,7 @@ export function findEnclosingCall(
   callee?: Node;
   /** 被调者是 `this.<key>` 时：`this` 的词法所属名（类名 / 对象字面量绑定名） */
   thisOwner?: string;
+  /** 被调者是 `this.<key>` 写在 `static` 成员体里（`this` 是类本身）：同名静态 / 实例方法分流 */
   thisStatic?: boolean;
 } | null {
   const traverseFn = traverseEsm();
@@ -1083,6 +1098,113 @@ export function findEnclosingCall(
     return null;
   }
   return result;
+}
+
+/** 标识符的类型注解是裸类型名（`c: Counter`）时它的名字；联合 / 泛型实参 / 限定名 ⇒ undefined */
+function annotationTypeName(id: Node): string | undefined {
+  const ann = (id as { typeAnnotation?: { typeAnnotation?: Node } }).typeAnnotation?.typeAnnotation;
+  if (ann?.type !== "TSTypeReference") return undefined;
+  const typeName = (ann as { typeName?: Node }).typeName;
+  return typeName?.type === "Identifier" ? (typeName as { name: string }).name : undefined;
+}
+
+/** 带形参表的函数形态（普通函数 / 箭头 / 对象方法 / 类方法） */
+function isParamsOwner(type: string): boolean {
+  return (
+    type === "FunctionDeclaration" ||
+    type === "FunctionExpression" ||
+    type === "ArrowFunctionExpression" ||
+    type === "ObjectMethod" ||
+    type === "ClassMethod" ||
+    type === "ClassPrivateMethod"
+  );
+}
+
+/** 形参节点绑定的标识符（裸名 / 默认值 / TS 形参属性）；解构模式 ⇒ undefined */
+function bindingIdentifierOf(param: Node): Identifier | undefined {
+  if (param.type === "Identifier") return param as Identifier;
+  if (param.type === "AssignmentPattern" && param.left.type === "Identifier") {
+    return param.left as Identifier;
+  }
+  if (param.type === "TSParameterProperty") {
+    const inner = (param as unknown as { parameter?: Node }).parameter;
+    if (inner?.type === "Identifier") return inner as Identifier;
+    if (inner?.type === "AssignmentPattern" && inner.left.type === "Identifier") {
+      return inner.left as Identifier;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * 成员被调者的接收者绑定**声明处的类型注解名**（`c.m(…)` 的 `c`）：
+ * - 形参：声明了同名形参的函数里**最内层**的那个（`function use(c: Counter)`；内层
+ *   重新声明同名形参即遮蔽外层）；
+ * - 变量：该位置之前最近的同名带注解声明（`const c: Counter`）。
+ * 注解只在保留 TS 节点的树上 ⇒ 走 `parseForNavigation`。接收者 Abs 是注解映射出的
+ * 结构（没有 brand）⇒ 声明域候选名只能从这里定（`Counter.m`）。
+ */
+function annotatedReceiverType(
+  source: string,
+  receiverName: string,
+  line: number,
+  column: number,
+): string | undefined {
+  const traverseFn = traverseEsm();
+  if (typeof traverseFn !== "function") return undefined;
+  let ast: Node;
+  try {
+    ast = parseForNavigation(source);
+  } catch {
+    return undefined; // 语法非法的编辑中间态 ⇒ 没有注解名（调用方走其余候选）
+  }
+  const contains = (loc: Node["loc"]): boolean =>
+    !!loc &&
+    (loc.start.line < line || (loc.start.line === line && loc.start.column <= column)) &&
+    (loc.end.line > line || (loc.end.line === line && loc.end.column >= column));
+  const isAfter = (loc: Node["loc"]): boolean =>
+    !loc || loc.start.line > line || (loc.start.line === line && loc.start.column > column);
+  let paramHit: { name: string | undefined; loc: { line: number; column: number } } | undefined;
+  const visitFn = (node: Node): void => {
+    if (!isParamsOwner(node.type) || !contains(node.loc)) return;
+    for (const param of (node as { params?: Node[] }).params ?? []) {
+      const id = bindingIdentifierOf(param);
+      if (id?.name !== receiverName) continue;
+      const start = node.loc!.start;
+      // 最内层优先：起点更靠后的函数后声明 ⇒ 遮蔽外层
+      if (paramHit && (paramHit.loc.line > start.line || (paramHit.loc.line === start.line && paramHit.loc.column > start.column))) {
+        return;
+      }
+      paramHit = { name: annotationTypeName(id), loc: { line: start.line, column: start.column } };
+      return;
+    }
+  };
+  const vars: Array<{ typeName: string; line: number; column: number }> = [];
+  const visitOwner = (path: AstPath): void => visitFn(path.node);
+  try {
+    traverseFn(ast, {
+      FunctionDeclaration: visitOwner,
+      FunctionExpression: visitOwner,
+      ArrowFunctionExpression: visitOwner,
+      ObjectMethod: visitOwner,
+      ClassMethod: visitOwner,
+      ClassPrivateMethod: visitOwner,
+      VariableDeclarator(path) {
+        const id = path.node.id;
+        if (id.type !== "Identifier" || id.name !== receiverName || isAfter(id.loc)) return;
+        const typeName = annotationTypeName(id);
+        if (typeName !== undefined) vars.push({ typeName, line: id.loc!.start.line, column: id.loc!.start.column });
+      },
+    });
+  } catch {
+    return undefined;
+  }
+  if (paramHit) return paramHit.name;
+  let best: (typeof vars)[number] | undefined;
+  for (const v of vars) {
+    if (!best || v.line > best.line || (v.line === best.line && v.column >= best.column)) best = v;
+  }
+  return best?.typeName;
 }
 
 /** traverse 回调里的路径（只取签名面用到的结构） */

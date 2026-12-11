@@ -15,6 +15,7 @@ import {
   buildModuleGraph,
   computeDirtySet,
   defaultLoadModule,
+  moduleResolveCandidates,
   clearAnalysisSessionCaches,
   enforceSharedWriteBoundary,
   onAnalysisSessionCachesCleared,
@@ -930,10 +931,15 @@ export function makeBufferAwareLoadModule(
     try {
       // 只在解析结果等于候选路径时用 buffer；禁止「任意 .nudo.js spec → 父侧车」
       // （否则 @nudo:import ./std.nudo.js 会串到打开中的 lib.nudo.js）
+      // 候选表与磁盘装载同源（service `moduleResolveCandidates`：NodeNext 改写在前 +
+      // 按引用方模块形态的扩展名 / index 表）。此前这里是一张手写表（'' / .js / .mjs /
+      // .ts）⇒ 说明符写 `./lib.js` 而未保存的是 `lib.ts`、或未保存的 `.cjs` / `.tsx`
+      // buffer，门禁面看磁盘、签名面看 buffer 之外又多一类「buffer 读不到」的分叉。
+      // `.nudo.*` 不是装载器的磁盘候选，只留给 buffer 面（侧车过渡态，行为不变）。
       const candidates: string[] = [];
       if (spec.startsWith(".")) {
         const abs = resolvePath(dirname(fromFile), spec);
-        candidates.push(abs, `${abs}.js`, `${abs}.mjs`, `${abs}.ts`);
+        candidates.push(...moduleResolveCandidates(spec, fromFile));
         if (!/\.(js|mjs|ts)$/.test(abs)) {
           candidates.push(`${abs}.nudo.js`, `${abs}.nudo.ts`);
         }

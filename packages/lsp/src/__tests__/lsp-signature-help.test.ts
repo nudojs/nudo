@@ -1198,6 +1198,45 @@ export const objRes = obj.bump(4);
     });
   });
 
+  it("接收者是带类注解的形参 / 变量（`c: Counter` / `let held: Counter`）：按注解里的类名取声明域签名（改前降级成 `c.bump(…)`）", async () => {
+    // `held` 声明时没有初值、调用点在函数体里（绑定面下钻不出 `bump` 槽）⇒ 只能靠注解名定位声明域
+    const SRC = `export class Counter {
+  bump(step: number): number {
+    return step;
+  }
+}
+export function use(c: Counter): number {
+  return c.bump(2);
+}
+export let held: Counter;
+export function init(): void {
+  held = new Counter();
+}
+export function later(): number {
+  return held.bump(3);
+}
+export function nested(): number {
+  const make = (c: Counter): number => c.bump(4);
+  return make(new Counter());
+}
+`;
+    await withLspServer({ "m3.ts": SRC }, async ({ req, uri }) => {
+      const lines = SRC.split("\n");
+      for (const [line, needle] of [
+        [6, "c.bump("],
+        [13, "held.bump("],
+        [16, "c.bump("],
+      ] as const) {
+        const help = at(req, uri("m3.ts"), lines, line, needle);
+        expect(help?.signatures?.[0]?.label, needle).toBe("(step: number) => number");
+        expect(help?.signatures?.[0]?.parameters?.map((p) => p.label), needle).toEqual([
+          "step: number",
+        ]);
+        expect(docOf(help), needle).toContain("Counter.bump");
+      }
+    });
+  });
+
   it("多参成员调用：activeParameter 跟随光标；类字段箭头函数里的 `this.m(` 同样有弹窗", async () => {
     const SRC = `export class Calc {
   base: number = 1;

@@ -86,6 +86,7 @@ import {
   configIgnoreThrows,
   checkSourceWithEvalGate,
   collectSkipReturns,
+  collectCheckSupplementIssues,
   collectEnvNames,
   buildEvalInjection,
   type Diagnostic,
@@ -93,6 +94,7 @@ import {
 // env 说明符绝对化（项目级按**项目根**、文件级按**文件目录**）——与 CLI
 // `assembleEnvs` / LSP / health 同款；service 侧唯一事实源。
 import { absolutizeEnvSpec } from "@nudojs/service/evaluator";
+import { DIAG } from "@nudojs/core/internal";
 import { dirname } from "node:path";
 import {
   parseSource,
@@ -222,8 +224,32 @@ export function assembleCheckOutcome(id: string, code: string): CheckProjection 
         ? { modules: inject.modules as never, inject }
         : {}),
     }).report;
+    // 补充诊断通道（指令文法 / mock 装载失败 / env 未解析）：与 CLI / LSP 编辑器面 /
+    // agent 工具面共用 service 的同一份实现（`collectCheckSupplementIssues`）。此前本面
+    // 不并入 ⇒ `@nudo:mock … from "./missing.js"` 这类装载失败 `nudo check` 红、
+    // `vite build` 零诊断。同一事实两通道同文时按 (code, message) 去重（与 CLI
+    // `dedupeAgainstIssues` 同键）。
+    let issues = report.issues;
+    try {
+      const seen = new Set(issues.map((i) => `${i.code}\u0000${i.message}`));
+      const extra = collectCheckSupplementIssues(id, code, {
+        ...(Object.keys(inject).length > 0 ? { modules: inject.modules as never } : {}),
+        loadModule,
+      }).filter((i) => {
+        // env 未解析不从这里发：构建期的 env 诊断由分析器通道负责（与 LSP 编辑器面
+        // 同款取舍——否则同一事实报两遍，且 service 那份不按本文件的 env 名单收窄）。
+        if (i.code === DIAG.envUnresolved) return false;
+        const key = `${i.code}\u0000${i.message}`;
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
+      if (extra.length > 0) issues = [...issues, ...extra];
+    } catch {
+      /* 补充通道降级：不造诊断（与 CLI / LSP 同口径） */
+    }
     return {
-      diagnostics: report.issues
+      diagnostics: issues
         // info **不**在此处砍掉（Bug 779）：噪声档取舍归
         // `filterDiagnosticsByLevel`（`verbose` 才放行 info；`default`/
         // `errors`/`off` 各自过滤）。先砍 info ⇒ 档位过滤器永远看不到 info

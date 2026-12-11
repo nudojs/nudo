@@ -203,6 +203,11 @@ const lspTraverseAllowlist = {
   },
   "packages/lsp/src/server-ide.ts": {
     findEnclosingCall: 1,
+    // Signature help: the type annotation of a member callee's receiver binding
+    // (`c: Counter`). Param-scope containment is cursor hit-testing, and the
+    // annotation nodes exist only on the keepTs tree — the index records no
+    // position for them.
+    annotatedReceiverType: 1,
   },
   "packages/lsp/src/sidecar-insert.ts": {
     findFnContractInsertPos: 1,

@@ -98,6 +98,7 @@ export {
 export {
   defaultLoadModule,
   safeLoadModule,
+  moduleResolveCandidates,
   ModuleReadError,
   type LoadModule,
 } from "./load-module.ts";
