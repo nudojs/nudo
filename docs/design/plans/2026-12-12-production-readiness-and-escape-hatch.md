@@ -1,0 +1,90 @@
+# 生产就绪收敛、局部逃生舱与 JS dts 纯化计划（2026-12-12）
+
+> **状态**：现行（实施中）。
+> **背景**：`tmp/bug-report.md` 96 条开放条目（`BUG-509..637`，2026-11-24/25 审计自 HEAD `46c6d115`，高 50 / 中高 34 / 中 12）在 `886c1618`（v1.9.8）上的复核表明：TS `.d.ts` 权威切换（D1）与 `SemanticIndex` 收敛已绕过/闭合约三成，但崩溃/OOM、入口状态串扰、校验器错码、闭对象 env 缺槽假红与边缘语法静默跳过仍大量存活。
+> **上游**：[dts 权威切换与宿主同源计划](./2026-12-05-dts-authority-and-host-parity.md)（D1–D5）与 [根因根除计划](./2026-11-24-root-cause-eradication.md)（Phase 0–4）。
+> **纪律**：不按 bug 编号逐条打补丁；同一根因只修一次；不支持语法显式局部降级、禁止静默跳过；新增测试并入既有文件（`check:diff-face` `newTestFiles = 0`），标题与文件名不带缺陷编号。
+
+## 0. 核心决策
+
+1. **P0 止血先行**：先清零当前 HEAD 存活的崩溃（`format.ts`）、2 行递归 OOM（`generalize.ts`）、轮内模块活状态串扰（`generalize.ts`）、校验器生成错误正则 / 占位名泄漏（`standard-schema.ts` / `contract-face.ts`）与高频门禁假红/假绿（`json.ts` / `collections.ts` / `case-arg.ts` / `init.ts`）。`nudo health` 只收大仓内存一项：「装载期必抛的模块 health 报 OK」**不是缺陷**——`cli-semantics.md` 把 health 定义为「分析错误 + 固化漂移」，产品裁决归 `nudo check`；`run.ts` 的 `gateFatalOf` 对 `NudoThrow` 按设计返回 `false`（`cli-check-contract-and-gates.e2e.test.ts` 的 health 用例钉住该口径）。
+2. **边缘语法局部逃生舱（两层闭环）**：
+   - **自动局部降级**：将 `NudoUnsupportedError` 的爆炸半径从「整模块连坐」收窄到「函数 / 方法 / 类成员 / 顶层声明」局部，发射 `$unknown()` 并统一落诊断 `nudo:unsupported-syntax`；把 `using`/`await using`、`accessor`、装饰器、声明合并 `namespace`/合并 `enum` 等高成本边缘语法显式归入不支持清单，消灭静默假绿与 `exact undefined`。
+   - **显式逃生指令**：`@nudo:skip [=> T]`（及侧车 `{ skip: true }` / `{ opaque: true }`）下沉到转译期直接 stub，绕过原体转译与递归 OOM；新增语句/块级纯替换逃生 `// @nudo:opaque => T`（不转译、不求值原语句），与保留副作用求值的 `@nudo:as` / `@nudo:replace` 正交分层。
+3. **JS 推断通道 `.d.ts` 纯化（删除多余 TS 表面胶水）**：
+   - **TS 输入（`.ts/.tsx/.mts/.cts`）**：`.d.ts` 唯一权威 = `tsc`；无法解析 `typescript` 或发射失败时 fail-closed 报错引导，不再维护手写 TS 表面镜像。`--dts-authority nudo` 退化为纯 `Abs` 观测通道（同 JS 口径），不再承诺还原 `namespace` / `enum` / 重载 / 泛型约束 / TS 注解原文。
+   - **JS 输入（`.js/.mjs/.cjs`）**：收敛为纯粹的 `Abs` + `SemanticIndex` → 最小合法 `.d.ts`，删除 `dts-surface-enum.ts` / `dts-annotation-text.ts` 等纯 TS 表面模块并大幅瘦身 `dts-surface-{module,class,value}.ts` / `dts-signature.ts` / `dts-module-assembly.ts`（目标将 `service/src/emit/dts-*.ts` 从 10.8k 行压至 ≤ 6k 行）。
+4. **数据驱动 `env` 对账 + 校验器自洽门禁**：
+   - `packages/env` 中随宿主演化的对象（`process`、`process.release`、`EventEmitter` 等）改为开放兜底（已建模槽精确、未建模槽回落 `unknown` 而非 `exact undefined`），并以 `scripts/check-env-surface.mjs` 接入 `lint:hygiene` 自动与当前 Node 运行时及 `lib.dom.d.ts` 对账。
+   - 校验器面（`guard` / `zod` / `standard`）先标注 experimental 并拆出独立 `validator-policy`，以 `scripts/validator-roundtrip.ts` 门禁验证「真实运行期值 100% 通过 + 变异非法值 100% 拒收」。
+5. **Fork 臂动态被调写隔离的务实收口**：短期不重写整核为 store-passing，改为在不可静态追踪的被调写命中外层可变绑定时触发局部 `nudo:unsupported-syntax` 降级，消灭自信错值。
+
+## 1. 阶段与收口口径
+
+| 阶段 | 范围 | 收口口径 | 状态 |
+|---|---|---|---|
+| **Phase 0 · P0 止血** | 间接/箭头递归 OOM、`formatShapeInner` `lit(undefined)` 崩溃、入口间模块活状态隔离、`standard` 正则转义、`_p0` 占位名、`json.ts` symbol 判据、`collections.ts` 抽象 string、case 解析失败独立哨兵、`health` 大仓内存界、`init` 配置值校验（`module-throw` 不进 health 失败判据，见 §0.1） | 全部项落既有单测/e2e，核心 0 崩溃、0 OOM、导出顺序无关；0.6 根治三处内存/纯度缺陷（宿主全局写隔离、类注册表弱持有、异步分析边界宏任务让出清 `WeakRef` kept-alive + 字节预算冷释放）：`packages/service/src`（314 文件）4 GB 堆由 OOM exit 134 降至峰值 RSS 3580 MB，与 6 GB 无预算基线（6715 MB）stdout 逐字一致（残留：冷释放重建耗时偏高，wall 979 s；`emit/__tests__` 单文件瞬时峰值与仅类型导出误报留后续） | 已完成（Wave 1） |
+| **Phase 1 · 局部逃生舱** | 函数/方法/类成员/顶层声明级 `NudoUnsupportedError` 隔离；显式不支持清单（`using`、`accessor`、装饰器、合并 `namespace`/`enum`）；`nudo:unsupported-syntax` 诊断与 `degraded` 计数；`@nudo:skip` + 侧车 `{ opaque }` 下沉转译期；语句/块级 `// @nudo:opaque => T` | 单处不支持语法不再连坐整文件；静默跳过清零；`@nudo:skip` 跳过转译与求值 | 待启动（Wave 2） |
+| **Phase 2 · JS dts 纯化** | TS 权威 fail-closed 口径锁定；删除 `dts-surface-enum.ts` / `dts-annotation-text.ts`；瘦身 `dts-surface-{module,class,value}` / `dts-signature` / `dts-module-assembly`；收口 JS 核心缺陷（纯 JS barrel 导出、迭代器 `next` 误判、成员调用 `o.run()` 裸名归因、观测 Map/Set 泛型参数、`dts-ir` 统一参数渲染）；迁移旧 `--dts-authority nudo` TS 钉 | `service/src/emit/dts-*.ts` ≤ 6,000 行；JS 通道经 `--dts-gate on` 自编译零错；`face:matrix` 绿 | 待启动（Wave 2） |
+| **Phase 3 · env 对账与校验器自洽** | 3.1 `packages/env` `process`/`EventEmitter`/Web 补齐 + 开放兜底 + `scripts/check-env-surface.mjs` 进 `lint:hygiene`；3.2 校验器面拆独立 `validator-policy` + `scripts/validator-roundtrip.ts` 往返门禁 + experimental 标注 | `check-env-surface` 绿；`validator-roundtrip` 合法 100% 通过、变异 100% 拒收 | 3.1 已完成（Wave 1）；3.2 待启动（Wave 2） |
+| **Phase 4 · 内核收口与生产准入** | Fork 臂动态被调写局部降级收口；文档同步（`limitations.md` / `diagnostics.md` / `directives.md` / `export` 参考页）；全套门禁验收 | 满足 §3 生产准入红线 | 待启动（Wave 3） |
+
+## 2. 并发切片与文件归属
+
+### Wave 1（Phase 0 + Phase 3.1，文件 100% 互斥）
+
+| 切片 | 归属文件 | 不触碰 |
+|---|---|---|
+| `W1CoreGeneralize` | `packages/core/src/algebra/generalize.ts` + core 既有递归/预算/求值测试 | `format.ts` / `builtins/` / `collections.ts` / 非 core 包 |
+| `W1CoreBuiltinsFormat` | `packages/core/src/algebra/format/format.ts`、`builtins/json.ts`、`collections.ts` + core 既有对应测试 | `generalize.ts` / 非 core 包 |
+| `W1CaseAndValidatorP0` | `packages/parser/src/directives/case-arg.ts`、`packages/service/src/analyzer-orchestrate-uncached-cases.ts`、`packages/service/src/emit/standard-schema.ts`、`packages/nudojs/src/commands/export/contract-face.ts` + 各自既有测试 | `packages/core/**` / `health.ts` / `init.ts` / `env` |
+| `W1CliOpsHealthInit` | `packages/nudojs/src/commands/{health,init}.ts` + nudojs 既有 health/init 测试 | `packages/core/**` / `packages/service/**` / `commands/export*` / `env` |
+| `W1EnvSurface` | `packages/env/src/{node,web,abs-helpers}.ts`、`packages/env/src/__tests__/*`、新 `scripts/check-env-surface.mjs` | 根 `package.json`（主控集成接线）/ 其它包 |
+
+### Wave 2（Phase 1 + Phase 2 + Phase 3.2）
+
+- `W2EscapeHatch`：`core/algebra/exec/transpile/**`、`core/algebra/diagnostics/diag-codes.ts`、`core/algebra/check/check.ts`、`parser/src/directives/**`
+- `W2JsDtsPurify`：`service/src/emit/dts-*.ts`、`service/src/analyzer-abs-eval.ts`、`nudojs/src/commands/export.ts`、`nudojs/src/commands/export/{dts-authority,dts-face,dts-validity}.ts`
+- `W2ValidatorRoundtrip`：`service/src/emit/{guard-generator,schema-generator,standard-schema,projection-policy}.ts`、`nudojs/src/commands/export/{contract-face,guard-face,zod-face,standard-face}.ts`、新 `scripts/validator-roundtrip.ts`
+
+## 3. 生产准入红线（Go / No-Go）
+
+- **稳定性**：仓内自检 + 12 个 OSS 包 + 递归/边界用例 0 崩溃、0 OOM（`nudo health` 仓根默认堆可跑完）。
+- **门禁可信度**：`check-recall-gold` 1.0/1.0；OSS 真实包 0 FP；`check-env-surface` 绿；未支持语法 0 静默吞错。
+- **多宿主一致**：`host:parity` 绿。
+- **`.d.ts` 产物**：TS 输入 100% `tsc` 权威；JS 输入 `--dts-gate on` 100% 自编译通过；`service/src/emit/dts-*.ts` ≤ 6,000 行。
+- **校验器产物**：`validator-roundtrip` 合法 100% 通过 + 非法 100% 拒收；未达标前文档保持 `experimental`。
+
+## 4. 验证配方
+
+```bash
+pnpm run build
+pnpm run lint && pnpm run lint:tests
+pnpm run lint:hygiene
+pnpm run face:matrix
+pnpm run host:parity
+pnpm run verify:examples
+pnpm exec vitest run --changed HEAD --maxWorkers=4
+```
+
+## 5. 待决策（Wave 1 集成期发现）
+
+**宿主对象缺未建模成员时：闭对象（现状）、开放兜底、还是按宿主名字集闭合。** `packages/env` 的宿主对象缺一个成员时，现在读成 `exact undefined`、调用判确定抛 `TypeError`（`nudo check` exit 1）。这对拼写错误是真阳性；对「宿主实有、模型没收」的成员是假红。仓库有明确的负控钉（`packages/env/src/__tests__/env-host-stdlib.test.ts` 的「宿主没有的成员仍被判『确定缺失』（表没被改成全放行）」），所以「一律开放」是产品取舍，不能当修复顺手做。Wave 1 只按计划把 `process` / `process.release` / `EventEmitter` 实例 / 观察器实例改为开放，其余保持闭对象。
+
+仍为假红的实测（源码态 CLI，2026-12-12，成员均为宿主实有）：
+
+| 对象 | 成员 | 现状 |
+|---|---|---|
+| `document` | `evaluate` | 读 `undefined`；调用 `never throws TypeError` |
+| `navigator`（web 与 node） | `deviceMemory`、`javaEnabled()` | 同上 |
+| `navigator.clipboard` | `read()` | `never throws TypeError` |
+| `history` / `location` | `scrollRestoration` / `ancestorOrigins` | 读 `undefined` |
+| `new Event("x")` | `composedPath()` | `never throws TypeError` |
+
+三个口径：
+
+- **A · 闭对象（现状）**：未建模 ⇒ `undefined` / 确定抛。抓住拼写错误；宿主实有成员假红，靠逐个补槽。
+- **B · 开放兜底**：未建模 ⇒ `unknown` + `nudo:unknown-inference`（warning）。没有假红；拼写错误降级成 warning。
+- **C · 按宿主名字集闭合（建议）**：Node 全局 / 模块 / 原型取运行中的宿主，DOM 取 `lib.dom.d.ts`（与 `scripts/gen-lib-global-types.mjs` 同一套编译器 API 读取）。名字在宿主实有集里而模型未收录 ⇒ `unknown`；不在 ⇒ `undefined`，拼写错误仍确定抛。需要给宿主对象承载名字集（可参照 `facets.protoOwnKeys` 的可选槽位范式），并评估它进入结构键的成本。
+
+未定案前不扩大开放范围；`scripts/check-env-surface.mjs` 只对已开放的几个对象断言开放。
