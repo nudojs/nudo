@@ -1,7 +1,8 @@
 /** node env 高频面：模块导出、签名/品牌、fs vs fs/promises、URL 折叠。 */
 import { describe, it, expect } from "vitest";
+import { EventEmitter } from "node:events";
 import { defineEnv } from "../node.ts";
-import { formatShape, getFnImpl, absOnly, litValue, strLit, requiredFnArity } from "@nudojs/core";
+import { formatShape, getFnImpl, absOnly, litValue, strLit, requiredFnArity, checkSource, pTrue, $get } from "@nudojs/core";
 import type { Abs } from "@nudojs/core";
 
 const lookupModule = (env: ReturnType<typeof defineEnv>, mod: string): Record<string, Abs> => {
@@ -224,5 +225,205 @@ describe("node env 高频面", () => {
     const invalid = absOnly(toPath.apply!([strLit("not-a-url")]));
     expect(invalid).toBeTruthy();
     expect(litValue(invalid).ok).toBe(false);
+  });
+});
+
+describe("EventEmitter 实例面与 process 的 emitter 面同源", () => {
+  const env = defineEnv();
+  const processGlobal = env.globals.process!;
+  const eeCtor = lookupModule(env, "events").EventEmitter!;
+  const eeInstance = (eeCtor.shape as { returnType: Abs }).returnType;
+  /** EventEmitter.prototype 的公开方法（宿主 oracle；去掉 constructor / `_` 私有槽） */
+  const eeProtoMethods = Object.getOwnPropertyNames(EventEmitter.prototype).filter(
+    (name) => name !== "constructor" && !name.startsWith("_"),
+  );
+
+  const innerOf = (a: Abs): Abs =>
+    a.shape.k === "brand" ? ((a.shape as { shape?: Abs }).shape ?? a) : a;
+  const openFlag = (a: Abs): boolean | undefined => {
+    const inner = innerOf(a);
+    return inner.shape.k === "obj" ? (inner.shape as { open?: boolean }).open : undefined;
+  };
+
+  it("brand 与 process 都覆盖宿主全部公开方法，且五类返回域精确", () => {
+    expect(eeProtoMethods.length).toBeGreaterThanOrEqual(15);
+    for (const method of eeProtoMethods) {
+      const onBrand = walk(eeInstance, method);
+      const onProcess = walk(processGlobal, method);
+      expect(onBrand, `EventEmitter.${method}`).toBeTruthy();
+      expect(onProcess, `process.${method}`).toBeTruthy();
+      expect(onBrand!.shape.k, `EventEmitter.${method}`).toBe("fn");
+      expect(onProcess!.shape.k, `process.${method}`).toBe("fn");
+    }
+    for (const method of ["setMaxListeners", "prependListener", "prependOnceListener"]) {
+      expect(shapeOf(walk(eeInstance, method)), `EventEmitter.${method}`).toContain("EventEmitter");
+      expect(shapeOf(walk(processGlobal, method)), `process.${method}`).toContain("EventEmitter");
+    }
+    for (const method of ["getMaxListeners", "listenerCount"]) {
+      expect(shapeOf(walk(eeInstance, method)), `EventEmitter.${method}`).toContain("number");
+      expect(shapeOf(walk(processGlobal, method)), `process.${method}`).toContain("number");
+    }
+    for (const method of ["rawListeners", "listeners"]) {
+      expect(shapeOf(walk(eeInstance, method)), `EventEmitter.${method}`).toContain("[]");
+      expect(shapeOf(walk(processGlobal, method)), `process.${method}`).toContain("[]");
+    }
+  });
+
+  it("实例面与 process 是开放对象：未建模成员读 unknown 而不是 exact undefined", () => {
+    expect(openFlag(processGlobal), "process").toBe(true);
+    expect(openFlag(eeInstance), "EventEmitter instance").toBe(true);
+    expect(openFlag(walk(processGlobal, "release")!), "process.release").toBe(true);
+    expect(formatShape($get(processGlobal, "unmodeledFutureMember"))).toBe("unknown");
+    expect(formatShape($get(eeInstance, "unmodeledFutureEmitterMethod"))).toBe("unknown");
+    expect(formatShape($get(walk(processGlobal, "release")!, "unmodeledFutureReleaseField"))).toBe("unknown");
+  });
+
+  it("引擎：process 的 emitter 方法不再折 may-throw TypeError", () => {
+    let seq = 0;
+    const check = (src: string) => {
+      seq += 1;
+      return checkSource(`/t/env-w1-ee-${seq}.js`, `/// @nudo:env node\n${src}`, pTrue, {
+        inject: { envGlobals: env.globals },
+      });
+    };
+    const r = check(`
+      export function listenerCount(){ return process.listenerCount("x"); }
+      export function removeAll(){ return process.removeAllListeners(); }
+      export function setMax(){ return process.setMaxListeners(10); }
+      export function prepend(){ return process.prependListener("x", () => {}); }
+      export function raw(){ return process.rawListeners("x"); }
+      export function reportTypeof(){ return typeof process.report; }
+      export function reportTruthy(){ return process.report ? "yes" : "no"; }
+      export function future(){ return process.unmodeledFutureMember; }
+      export function futureTypeof(){ return typeof process.unmodeledFutureMember; }
+    `);
+    expect(r.issues.filter((i) => i.code === "nudo:entry-may-throw")).toEqual([]);
+    expect(r.issues.filter((i) => i.severity === "error")).toEqual([]);
+    const byName = new Map(r.signatures.map((s) => [s.name, s.display]));
+    expect(byName.get("listenerCount")).toMatch(/^number\b/);
+    expect(byName.get("setMax")).toMatch(/^EventEmitter\b/);
+    expect(byName.get("raw")).toContain("CallbackFn");
+    expect(byName.get("reportTypeof")).toBe('"object"');
+    expect(byName.get("reportTruthy")).toBe('"yes"');
+    expect(byName.get("future")).toBe("unknown");
+    expect(byName.get("futureTypeof")).toBe("string");
+  });
+});
+
+describe("process 补齐宿主稳定成员与发行信息", () => {
+  const env = defineEnv();
+  const processGlobal = env.globals.process!;
+  const host = process as unknown as Record<string, unknown>;
+
+  it("宿主 oracle：报告 / 配置 / 权限 / 发行信息成员在运行时存在", () => {
+    for (const name of [
+      "report",
+      "config",
+      "allowedNodeEnvironmentFlags",
+      "debugPort",
+      "sourceMapsEnabled",
+      "threadCpuUsage",
+      "hasUncaughtExceptionCaptureCallback",
+      "setSourceMapsEnabled",
+      "finalization",
+      "moduleLoadList",
+    ] as const) {
+      expect(host[name], `host process.${name}`).toBeDefined();
+    }
+    for (const name of ["report", "config", "allowedNodeEnvironmentFlags", "finalization"] as const) {
+      expect(typeof host[name], `host process.${name}`).toBe("object");
+    }
+    expect(typeof process.release).toBe("object");
+    expect(typeof process.release.name).toBe("string");
+    if (process.platform !== "win32") {
+      for (const name of ["getuid", "geteuid", "getgid", "getegid", "getgroups"] as const) {
+        expect(typeof host[name], `host process.${name}`).toBe("function");
+      }
+    }
+  });
+
+  it("env：函数槽位与 report / config / flags / release 成员面", () => {
+    for (const name of [
+      "setSourceMapsEnabled",
+      "threadCpuUsage",
+      "hasUncaughtExceptionCaptureCallback",
+      "setUncaughtExceptionCaptureCallback",
+      "addUncaughtExceptionCaptureCallback",
+      "getuid",
+      "geteuid",
+      "getgid",
+      "getegid",
+      "getgroups",
+      "setuid",
+      "seteuid",
+      "setgid",
+      "setegid",
+      "setgroups",
+      "initgroups",
+      "unref",
+      "ref",
+      "reallyExit",
+      "openStdin",
+    ] as const) {
+      expect(shapeOf(walk(processGlobal, name)), `process.${name}`).toContain("=>");
+    }
+    expect(shapeOf(walk(processGlobal, "debugPort")), "process.debugPort").toContain("number");
+    expect(shapeOf(walk(processGlobal, "sourceMapsEnabled")), "process.sourceMapsEnabled").toContain("bool");
+    expect(shapeOf(walk(processGlobal, "moduleLoadList")), "process.moduleLoadList").toContain("string[]");
+
+    const report = walk(processGlobal, "report")!;
+    expect(report.shape.k).toBe("obj");
+    for (const name of ["getReport", "writeReport", "directory", "filename", "compact"] as const) {
+      expect(walk(processGlobal, "report", name), `process.report.${name}`).toBeTruthy();
+    }
+    expect(shapeOf(walk(processGlobal, "report", "getReport"))).toContain("=>");
+
+    const config = walk(processGlobal, "config")!;
+    expect(config.shape.k).toBe("obj");
+    expect(formatShape(walk(processGlobal, "config", "variables")!)).toContain("[k: string]");
+    expect(shapeOf(walk(processGlobal, "allowedNodeEnvironmentFlags", "has"))).toContain("=>");
+    expect(shapeOf(walk(processGlobal, "allowedNodeEnvironmentFlags", "size"))).toContain("number");
+
+    const usage = (walk(processGlobal, "threadCpuUsage")!.shape as { returnType?: Abs }).returnType;
+    expect(usage, "threadCpuUsage return").toBeTruthy();
+    expect(shapeOf(walk(usage!, "user"))).toContain("number");
+    expect(shapeOf(walk(usage!, "system"))).toContain("number");
+
+    for (const name of ["name", "sourceUrl", "headersUrl"] as const) {
+      expect(shapeOf(walk(processGlobal, "release", name)), `release.${name}`).toContain("string");
+    }
+    for (const name of ["lts", "libUrl"] as const) {
+      expect(shapeOf(walk(processGlobal, "release", name)), `release.${name}`).toContain("undefined");
+    }
+  });
+
+  it("引擎：四条宿主调用与发行信息读取零 error / 零 may-throw", () => {
+    let seq = 0;
+    const r = checkSource(
+      `/t/env-w1-process-${(seq += 1)}.js`,
+      `/// @nudo:env node
+      export function report(){ return process.report.getReport(); }
+      export function config(){ return process.config.variables; }
+      export function uid(){ return process.getuid(); }
+      export function flags(){ return process.allowedNodeEnvironmentFlags.has("--inspect"); }
+      export function release(){ return process.release.sourceUrl; }
+      export function lts(){ return process.release.lts; }
+      export function maps(){ return process.sourceMapsEnabled; }
+      export function usage(){ return process.threadCpuUsage().user; }
+      `,
+      pTrue,
+      { inject: { envGlobals: env.globals } },
+    );
+    expect(r.issues.filter((i) => i.severity === "error")).toEqual([]);
+    expect(r.issues.filter((i) => i.code === "nudo:entry-may-throw")).toEqual([]);
+    const byName = new Map(r.signatures.map((s) => [s.name, s.display]));
+    expect(byName.get("report"), "report.getReport").toContain("[k: string]");
+    expect(byName.get("config"), "config.variables").toContain("[k: string]");
+    expect(byName.get("uid"), "getuid").toMatch(/^number\b/);
+    expect(byName.get("flags"), "allowedNodeEnvironmentFlags.has").toMatch(/^boolean\b/);
+    expect(byName.get("release"), "release.sourceUrl").toBe("string");
+    expect(byName.get("lts"), "release.lts").toBe("string | undefined");
+    expect(byName.get("maps"), "sourceMapsEnabled").toMatch(/^boolean\b/);
+    expect(byName.get("usage"), "threadCpuUsage().user").toMatch(/^number\b/);
   });
 });

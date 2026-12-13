@@ -5,6 +5,7 @@ import { describe, it, expect } from "vitest";
 import { defineEnv } from "../web.ts";
 import { formatShape, litValue, getFnImpl, absOnly, strLit } from "@nudojs/core";
 import type { Abs } from "@nudojs/core";
+import { checkWeb } from "./env-helpers-globals.ts";
 
 type Env = ReturnType<typeof defineEnv>;
 
@@ -105,5 +106,63 @@ describe("web env", () => {
     for (const name of ["atob", "btoa", "TextEncoder", "TextDecoder", "structuredClone"]) {
       expect(env.globals[name], `${name} must not be declared`).toBeUndefined();
     }
+  });
+});
+
+describe("web env 的标准观察器与 Notification", () => {
+  const env = defineEnv();
+  const isOpenBrand = (a: Abs): boolean => {
+    const inner = a.shape.k === "brand" ? (a.shape as { shape?: Abs }).shape : undefined;
+    return !!inner && inner.shape.k === "obj" && (inner.shape as { open?: boolean }).open === true;
+  };
+
+  it("四个全局已声明为可构造器，实例面成员齐备且是开放对象", () => {
+    for (const name of ["MutationObserver", "ResizeObserver", "ReportingObserver", "Notification"] as const) {
+      const ctor = globalOf(env, name);
+      expect(ctor.shape.k, name).toBe("fn");
+      expect((ctor.shape as { ctor?: boolean }).ctor, name).toBe(true);
+      expect((ctor.shape as { returnType?: Abs }).returnType?.shape.k, name).toBe("brand");
+      expect(isOpenBrand(instanceOf(ctor)), `${name} instance`).toBe(true);
+    }
+
+    const mutation = instanceOf(globalOf(env, "MutationObserver"));
+    for (const name of ["observe", "disconnect", "takeRecords"]) {
+      expect(shapeOf(walk(mutation, name), `MutationObserver.${name}`)).toContain("=>");
+    }
+    const resize = instanceOf(globalOf(env, "ResizeObserver"));
+    for (const name of ["observe", "unobserve", "disconnect"]) {
+      expect(shapeOf(walk(resize, name), `ResizeObserver.${name}`)).toContain("=>");
+    }
+    const reporting = instanceOf(globalOf(env, "ReportingObserver"));
+    for (const name of ["observe", "disconnect", "takeRecords"]) {
+      expect(shapeOf(walk(reporting, name), `ReportingObserver.${name}`)).toContain("=>");
+    }
+    const notification = instanceOf(globalOf(env, "Notification"));
+    for (const name of ["close", "addEventListener", "removeEventListener", "dispatchEvent"]) {
+      expect(shapeOf(walk(notification, name), `Notification.${name}`)).toContain("=>");
+    }
+    expect(shapeOf(walk(notification, "title"), "Notification.title")).toContain("string");
+    expect(shapeOf(walk(notification, "silent"), "Notification.silent")).toContain("bool");
+    expect(shapeOf(staticSlot(globalOf(env, "Notification"), "permission"), "Notification.permission")).toContain("string");
+    expect(shapeOf(staticSlot(globalOf(env, "Notification"), "requestPermission"), "Notification.requestPermission")).toContain("=>");
+  });
+
+  it("引擎：构造与调用零 ReferenceError / 零 may-throw", () => {
+    const out = checkWeb(`
+      export function observeMutations() { const mo = new MutationObserver(() => {}); mo.observe(document.body); return mo; }
+      export function observeResize() { const ro = new ResizeObserver(() => {}); ro.observe(document.body); return ro; }
+      export function report() { const ro = new ReportingObserver(() => {}); ro.observe(); return ro.takeRecords(); }
+      export function notify() { return new Notification("x"); }
+      export function permission() { return [Notification.permission, Notification.requestPermission()]; }
+      export function closeIt() { return new Notification("x").close(); }
+    `);
+    expect(out.errorCodes).toEqual([]);
+    expect(out.throwBrands).toEqual([]);
+    expect(out.issues.filter((i) => /ReferenceError/.test(i.message))).toEqual([]);
+    const byName = new Map(out.signatures.map((s) => [s.name, s.display]));
+    expect(byName.get("observeMutations")).toContain("MutationObserver");
+    expect(byName.get("observeResize")).toContain("ResizeObserver");
+    expect(byName.get("notify")).toContain("Notification");
+    expect(byName.get("closeIt")).toBe("undefined");
   });
 });

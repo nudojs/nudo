@@ -11,6 +11,7 @@ import {
   errBrand,
   nullLit,
   objAbs,
+  openObjAbs,
   promiseOf,
   tupleOf,
   undef,
@@ -296,11 +297,59 @@ export function defineEnv(): EnvDefinition {
     removeEventListener: envFn([prim.str(), prim.unknown], undef()),
   }));
 
-  const IntersectionObserverInstance = brandOf("IntersectionObserver", objAbs({
+  const IntersectionObserverInstance = brandOf("IntersectionObserver", openObjAbs({
     observe: envFn([prim.unknown], undef()),
     unobserve: envFn([prim.unknown], undef()),
     disconnect: envFn([], undef()),
     takeRecords: envFn([], arrOf(prim.unknown)),
+  }));
+
+  /**
+   * 其余 lib.dom 标准观察器实例面（Mutation / Resize / Reporting）。
+   *
+   * 与 IntersectionObserver 同口径：构造器 + 实例槽表，实例是**开放**
+   * 对象（观察器规范可能新增方法；未建模成员读 unknown，而不是
+   * 「确定不存在」）。
+   */
+  const MutationObserverInstance = brandOf("MutationObserver", openObjAbs({
+    observe: envFn([prim.unknown, prim.unknown], undef(), undefined, { params: ["target", "options?"] }),
+    disconnect: envFn([], undef()),
+    takeRecords: envFn([], arrOf(brandOf("MutationRecord"))),
+  }));
+
+  const ResizeObserverInstance = brandOf("ResizeObserver", openObjAbs({
+    observe: envFn([prim.unknown, prim.unknown], undef(), undefined, { params: ["target", "options?"] }),
+    unobserve: envFn([prim.unknown], undef()),
+    disconnect: envFn([], undef()),
+  }));
+
+  const ReportingObserverInstance = brandOf("ReportingObserver", openObjAbs({
+    observe: envFn([], undef()),
+    disconnect: envFn([], undef()),
+    takeRecords: envFn([], arrOf(brandOf("Report"))),
+  }));
+
+  /** Notification：构造器 + 实例面 + 静态 permission / requestPermission。 */
+  const NotificationInstance = brandOf("Notification", openObjAbs({
+    title: prim.str(),
+    body: prim.str(),
+    icon: prim.str(),
+    image: prim.str(),
+    badge: prim.str(),
+    lang: prim.str(),
+    dir: prim.str(),
+    tag: prim.str(),
+    data: prim.unknown,
+    silent: prim.bool(),
+    requireInteraction: prim.bool(),
+    onclick: prim.unknown,
+    onclose: prim.unknown,
+    onerror: prim.unknown,
+    onshow: prim.unknown,
+    close: envFn([], undef()),
+    addEventListener: envFn([prim.str(), prim.unknown], undef()),
+    removeEventListener: envFn([prim.str(), prim.unknown], undef()),
+    dispatchEvent: envFn([prim.unknown], prim.bool()),
   }));
 
   const urlCtorImpl: AbsSigImpl = (args) => {
@@ -799,6 +848,26 @@ export function defineEnv(): EnvDefinition {
     matchMedia: envFn([prim.str()], prim.unknown),
     IntersectionObserver: envFn([prim.unknown], IntersectionObserverInstance, undefined, {
       name: "IntersectionObserver", ctor: true,
+    }),
+    // lib.dom 的其余标准观察器 + Notification：同为全局构造器，缺声明
+    // ⇒ `new MutationObserver(…)` 折 ReferenceError 假红。
+    MutationObserver: envFn([prim.unknown], MutationObserverInstance, undefined, {
+      name: "MutationObserver", ctor: true,
+    }),
+    ResizeObserver: envFn([prim.unknown], ResizeObserverInstance, undefined, {
+      name: "ResizeObserver", ctor: true,
+    }),
+    ReportingObserver: envFn([prim.unknown, prim.unknown], ReportingObserverInstance, undefined, {
+      params: ["callback", "options?"],
+      name: "ReportingObserver", ctor: true,
+    }),
+    Notification: envFn([prim.str(), prim.unknown], NotificationInstance, undefined, {
+      params: ["title", "options?"],
+      name: "Notification", ctor: true,
+      slots: {
+        permission: prim.str(),
+        requestPermission: envFn([prim.unknown], promiseOf(prim.str())),
+      },
     }),
     getComputedStyle: envFn([prim.unknown], prim.unknown),
     indexedDB: objAbs({
