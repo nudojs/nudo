@@ -26,7 +26,7 @@ import type { Phi, Pred } from "./pred.ts";
 import { pTrue, predToString, and } from "./pred.ts";
 import type { Abs, Shape } from "./abs.ts";
 import { abs, never, unknown, bigintLit, boolLit, isAbsLike, numLit, strLit, withProvenance, provenanceOf } from "./abs.ts";
-import { absFunction } from "./abs-fn.ts";
+import { absFunction, hostFnCtorFacet } from "./abs-fn.ts";
 import { joinAbs, markEntryDomainAbs, markKeySetOpenAbs } from "./objects.ts";
 import { leqAbs, mayBeUndefinedAbs } from "./leq.ts";
 import { widenForAssign } from "./check/check-assign.ts";
@@ -37,7 +37,12 @@ import { defaultLeakBudget, type LeakBudget } from "./diagnostics/leak.ts";
 import { formatShapeSlot } from "./format/format.ts";
 import { type RefineResolveOpts, extractFnBudget } from "./refine.ts";
 import { MAX_SAFE_CALL_DEPTH, withFnBudgetOverride } from "./call-budget.ts";
-import { withEvalBudgetOverride, runEvalCallBudgetTrial } from "./exec/calls.ts";
+import {
+  withEvalBudgetOverride,
+  runEvalCallBudgetTrial,
+  setEvalAssignCollector,
+  setEvalCallCollector,
+} from "./exec/calls.ts";
 import { LAZY_TEMPLATE_DEPTH, constraintToEntryAbs, instantiateConstraint } from "./constraint.ts";
 import {
   effectiveContract,
@@ -59,7 +64,18 @@ import { classNodeForName, instanceForMethodBridge } from "./bridge-instance.ts"
 import { snapshotAbs, undefAbs, type RelSource, type HofSite } from "./hof.ts";
 import { currentEvalRoundEpoch } from "./collector-scope.ts";
 import { scanPromotions } from "./promote-scan.ts";
-import { tryRunTranspiled, callTranspiledExportFull, runTranspiledOptionsMemoKey, noteEvalFallback, type RunTranspiledOptions } from "./exec/run.ts";
+import {
+  tryRunTranspiled,
+  callTranspiledExportFull,
+  callTranspiledExportApply,
+  isCjsMainRun,
+  runTranspiledOptionsMemoKey,
+  noteEvalFallback,
+  setEvalFallbackCollector,
+  getEvalFallbackCollector,
+  type RunTranspiledOptions,
+} from "./exec/run.ts";
+import { isEsmProgram } from "./exec/transpile/meta.ts";
 import { freeIdentifiers } from "./exec/body-fn.ts";
 import { $get, withExecPhi } from "./exec/runtime.ts";
 import { asAbsVal, currentAssumePremises, currentInvariantSpecs, litAbsFromJs } from "./exec/runtime/state.ts";
@@ -196,6 +212,26 @@ export function injectForFunctionScope(
   return scopeSelectedInject(inject, fnName, fileAst);
 }
 
+/** 入口间活状态隔离的载体（BUG-615）。 */
+type EvalRunIsolation = {
+  /**
+   * 入口身份进 memo 键：每个入口从**自己的**模块初始状态求值。否则一轮里
+   * 先求值的入口（含 L2 / 调用点探测）把模块级 `let` / 可变容器改掉后，
+   * 后求值的兄弟入口读到的是被污染的活状态 ⇒ 结果随导出顺序漂移。
+   *
+   * 同一入口的多次调用仍共用一份 run 表（`#120`：递归指纹依赖对象身份）。
+   */
+  entryKey: string;
+  /**
+   * memo **miss** 时重取模块表。共享的依赖导出表里，可变依赖（顶层
+   * `let`/被就地改写的 `const` 容器）的活状态同样跨入口泄漏；这里按入口
+   * 重建**可安全重建**的那部分（见 {@link freshMutableDepModules}）。
+   */
+  freshModules?: () =>
+    | Record<string, AbsModuleExports | Record<string, unknown>>
+    | undefined;
+};
+
 function evalRunOf(
   source: string,
   modules?: Record<string, AbsModuleExports | Record<string, unknown>>,
@@ -206,10 +242,12 @@ function evalRunOf(
    * 指纹相同 ⇒ 键里必须带作用域名，否则共用同一份模块求值结果。
    */
   scopeKey?: string,
+  isolation?: EvalRunIsolation,
 ): Record<string, unknown> | undefined {
   // 内容指纹（CLI 每次新建 inject/modules 对象时身份键会 miss）
   // BUG-056：键带**轮次前缀**（跨轮不复用活状态；整表作废会破坏轮内身份）
-  const mKey = `${currentEvalRoundEpoch()}#${source}|${scopeKey ?? ""}|${runTranspiledOptionsMemoKey({ ...(inject ?? {}), ...(modules ? { modules } : {}) })}`;
+  const isoKey = isolation === undefined ? "" : `|entry=${isolation.entryKey}`;
+  const mKey = `${currentEvalRoundEpoch()}#${source}|${scopeKey ?? ""}${isoKey}|${runTranspiledOptionsMemoKey({ ...(inject ?? {}), ...(modules ? { modules } : {}) })}`;
   // BUG-056：按轮取表（上一轮的活 `let` 状态不得跨轮复用）
   const memo = evalRunMemoForRound();
   if (memo.size >= 256) {
@@ -219,7 +257,7 @@ function evalRunOf(
   let run = memo.get(mKey);
   if (run === undefined) {
     // mode 恒为 analyze；modules 优先参数、缺则 inject.modules（与 evalAnalyzeOpts 同口径）
-    const merged = modules ?? inject?.modules;
+    const merged = isolation?.freshModules?.() ?? modules ?? inject?.modules;
     // 模块体求值的 soft may-throw 效果由 `runTranspiled` 统一隔离（见 run.ts）
     // ——装载期成因不得记到正在求值的函数名下。
     const r = tryRunTranspiled(source, {
@@ -232,6 +270,413 @@ function evalRunOf(
     memo.set(mKey, run);
   }
   return run;
+}
+
+/** 模块级可变状态扫描（入口隔离判据）。
+ *
+ *  判据只用于**是否隔离**：`false` ⇒ 跨入口共享一份活实例（只读模块保持
+ *  旧的「一轮一次编译」成本）；`true` ⇒ 每个入口各自一份（结果与导出顺序
+ *  无关）。因此误判的代价是编译次数，不是产物精度——可保守。 */
+type ModuleStateScan = {
+  /** 会被入口求值改写的模块级状态：**被写**的顶层 `let`/`var` 绑定，或
+   *  顶层 `const` 容器 + 写面。未写的 `let` 恒读到同一值 ⇒ 不必隔离。 */
+  mutable: boolean;
+  /** 顶层依赖说明符（`import` / `export … from` / `require` / `import()`） */
+  imports: string[];
+};
+
+const moduleStateScanCache = new WeakMap<object, ModuleStateScan>();
+
+/** 就地改写容器的方法（Array / Map / Set 的变异面） */
+const CONTAINER_MUTATORS: ReadonlySet<string> = new Set([
+  "push",
+  "pop",
+  "shift",
+  "unshift",
+  "splice",
+  "sort",
+  "reverse",
+  "fill",
+  "copyWithin",
+  "set",
+  "add",
+  "delete",
+  "clear",
+]);
+
+const CONTAINER_CTORS: ReadonlySet<string> = new Set(["Map", "Set", "WeakMap", "WeakSet", "Array"]);
+
+function importSourceOf(node: unknown): string | undefined {
+  const s = (node as { source?: { value?: unknown } } | undefined)?.source;
+  return typeof s?.value === "string" ? s.value : undefined;
+}
+
+/** MemberExpression 链的根标识符名（`a.b[c].d` → `a`） */
+function rootIdentifierNameOf(node: unknown): string | undefined {
+  let cur = node as { type?: string; name?: unknown; object?: unknown } | null | undefined;
+  while (cur !== null && cur !== undefined) {
+    if (cur.type === "Identifier") return typeof cur.name === "string" ? cur.name : undefined;
+    if (cur.type === "MemberExpression" || cur.type === "OptionalMemberExpression") {
+      cur = cur.object as typeof cur;
+      continue;
+    }
+    return undefined;
+  }
+  return undefined;
+}
+
+/** 静态成员名（`x.push` / `x["push"]`）；计算键非字面量 ⇒ undefined */
+function memberPropNameOf(node: unknown): string | undefined {
+  const o = node as { property?: { type?: string; name?: unknown; value?: unknown } } | undefined;
+  const p = o?.property;
+  if (p === undefined || p === null) return undefined;
+  if (p.type === "Identifier" && typeof p.name === "string") return p.name;
+  if (p.type === "StringLiteral" && typeof p.value === "string") return p.value;
+  return undefined;
+}
+
+/** 顶层 `const` 的可变容器初始化器 */
+function isContainerInit(node: unknown): boolean {
+  const o = node as { type?: string; callee?: { type?: string; name?: unknown } } | null | undefined;
+  if (o === null || o === undefined || typeof o !== "object") return false;
+  if (o.type === "ArrayExpression" || o.type === "ObjectExpression") return true;
+  if (o.type === "NewExpression" && o.callee?.type === "Identifier" && typeof o.callee.name === "string") {
+    return CONTAINER_CTORS.has(o.callee.name);
+  }
+  return false;
+}
+
+function moduleStateScanOf(fileAst: object): ModuleStateScan {
+  const hit = moduleStateScanCache.get(fileAst);
+  if (hit !== undefined) return hit;
+  const program = (fileAst as { program?: { body?: unknown } }).program;
+  const body = Array.isArray(program?.body) ? (program.body as Node[]) : [];
+  const containers = new Set<string>();
+  /** 顶层 `let`/`var` 绑定名：只有**存在写面**才让模块可变（未写的 `let`
+   *  跨入口读到的值恒定 ⇒ 无需按入口重建，保住一轮一次的编译成本）。 */
+  const writableVars = new Set<string>();
+  const imports: string[] = [];
+  let mutable = false;
+  const noteImport = (spec: string | undefined): void => {
+    imports.push(spec ?? "<dynamic>");
+  };
+  for (const stmt of body) {
+    const o = stmt as {
+      type?: string;
+      declaration?: Node;
+      kind?: string;
+      declarations?: Array<{ id?: { type?: string; name?: unknown }; init?: unknown }>;
+      source?: unknown;
+    };
+    if (o.type === "ImportDeclaration") {
+      noteImport(importSourceOf(stmt));
+      continue;
+    }
+    if (o.type === "ExportAllDeclaration") {
+      noteImport(importSourceOf(stmt));
+      continue;
+    }
+    // Babel 对非 re-export 的 ExportNamedDeclaration 置 `source: null`——
+    // 只有真源串才算依赖（否则每个 `export const/function` 都成假依赖）。
+    if (o.type === "ExportNamedDeclaration" && o.source !== null && o.source !== undefined) {
+      noteImport(importSourceOf(stmt));
+    }
+    // Babel：`export { C };` 的 `declaration` 是 **null**（不是 undefined）
+    const decl =
+      o.type === "ExportNamedDeclaration" || o.type === "ExportDefaultDeclaration" ? (o.declaration ?? stmt) : stmt;
+    if (decl === null || decl === undefined) continue;
+    const d = decl as {
+      type?: string;
+      kind?: string;
+      declarations?: Array<{ id?: { type?: string; name?: unknown }; init?: unknown }>;
+    };
+    if (d.type !== "VariableDeclaration") continue;
+    for (const v of d.declarations ?? []) {
+      // 解构声明：绑定名不可逐一声明枚举 ⇒ 保守按可变处理（避免漏掉写面）
+      if (v.id?.type !== "Identifier" || typeof v.id.name !== "string") {
+        mutable = true;
+        continue;
+      }
+      if (d.kind !== "const") {
+        writableVars.add(v.id.name);
+        continue;
+      }
+      if (isContainerInit(v.init)) containers.add(v.id.name);
+    }
+  }
+  walkAstNodes(fileAst as Node, { skipLoc: true }, (n) => {
+    const o = n as {
+      type?: string;
+      operator?: string;
+      callee?: { type?: string; name?: unknown; object?: unknown };
+      arguments?: unknown[];
+      left?: unknown;
+      argument?: unknown;
+    };
+    switch (o.type) {
+      case "AssignmentExpression": {
+        const root = rootIdentifierNameOf(o.left);
+        if (root !== undefined && (containers.has(root) || writableVars.has(root))) mutable = true;
+        break;
+      }
+      case "UpdateExpression": {
+        const root = rootIdentifierNameOf(o.argument);
+        if (root !== undefined && (containers.has(root) || writableVars.has(root))) mutable = true;
+        break;
+      }
+      case "UnaryExpression": {
+        if (o.operator !== "delete") break;
+        const root = rootIdentifierNameOf(o.argument);
+        if (root !== undefined && (containers.has(root) || writableVars.has(root))) mutable = true;
+        break;
+      }
+      case "CallExpression": {
+        const callee = o.callee;
+        if (callee?.type === "MemberExpression") {
+          const prop = memberPropNameOf(callee);
+          const root = rootIdentifierNameOf(callee.object);
+          if (root === "Object" && (prop === "assign" || prop === "defineProperty" || prop === "defineProperties")) {
+            const first = rootIdentifierNameOf(o.arguments?.[0]);
+            if (first !== undefined && containers.has(first)) mutable = true;
+          }
+          if (root !== undefined && containers.has(root) && prop !== undefined && CONTAINER_MUTATORS.has(prop)) {
+            mutable = true;
+          }
+        }
+        if (callee?.type === "Identifier" && callee.name === "require") {
+          const arg = o.arguments?.[0] as { type?: string; value?: unknown } | undefined;
+          noteImport(arg?.type === "StringLiteral" && typeof arg.value === "string" ? arg.value : undefined);
+        }
+        break;
+      }
+      case "ImportExpression":
+        noteImport(undefined);
+        break;
+    }
+  });
+  const scan: ModuleStateScan = { mutable, imports };
+  moduleStateScanCache.set(fileAst, scan);
+  return scan;
+}
+
+/**
+ * 可安全按入口重建的依赖：导出表来自**成功求值**、源码可读、模块级有可变
+ * 状态，且**自身不依赖别的模块**（无 import / require / `import()`）。
+ *
+ * 为什么限定「自包含」：重建只需重跑该模块源码，不需要第二套依赖图装配
+ * （跨模块图属于宿主 `abs-modules-graph` 的职责）。带依赖的可变模块仍共享
+ * 宿主表——那部分的不隔离由模块图的「每入口一图」负责，本文件不重复实现。
+ */
+type MutableDepPlan = {
+  epoch: number;
+  loader: unknown;
+  fromFile: string | undefined;
+  specs: string[];
+};
+
+const mutableDepPlanCache = new WeakMap<object, MutableDepPlan>();
+
+function isEvaluatedModuleExports(mod: unknown): mod is AbsModuleExports {
+  if (mod === null || typeof mod !== "object") return false;
+  const m = mod as AbsModuleExports;
+  return m.evaluated === true && m.named !== null && typeof m.named === "object";
+}
+
+function mutableDepSpecsOf(
+  modules: Record<string, AbsModuleExports | Record<string, unknown>>,
+  refine: RefineResolveOpts | undefined,
+): string[] {
+  const loader = refine?.loadModule;
+  const fromFile = refine?.fromFile;
+  if (loader === undefined || fromFile === undefined) return [];
+  const epoch = currentEvalRoundEpoch();
+  const cached = mutableDepPlanCache.get(modules);
+  if (
+    cached !== undefined &&
+    cached.epoch === epoch &&
+    cached.loader === loader &&
+    cached.fromFile === fromFile
+  ) {
+    return cached.specs;
+  }
+  const specs: string[] = [];
+  for (const [spec, mod] of Object.entries(modules)) {
+    if (!(spec.startsWith(".") || spec.startsWith("/"))) continue;
+    if (!isEvaluatedModuleExports(mod)) continue;
+    let src: string | undefined;
+    try {
+      src = loader(spec, fromFile);
+    } catch {
+      src = undefined;
+    }
+    if (src === undefined) continue;
+    let ast: ReturnType<typeof babelParse>;
+    try {
+      ast = babelParse(src);
+    } catch {
+      continue; // 非 JS 源（JSON 等）不可能有模块级活状态
+    }
+    // 带指令的依赖不重建：宿主装配面（`@nudo:as` / `@nudo:replace` /
+    // 函数级 `@nudo:mock`）是求值注入，源码重跑里没有 ⇒ 重建出的表与该依赖
+    // 在共享面上的结论会分叉。宁可保留共享表（拒绝隔离），也不能给同一
+    // 依赖两种结论。
+    if (/@nudo:[a-z-]+/.test(src)) continue;
+    const scan = moduleStateScanOf(ast);
+    if (scan.mutable && scan.imports.length === 0) specs.push(spec);
+  }
+  mutableDepPlanCache.set(modules, { epoch, loader, fromFile, specs });
+  return specs;
+}
+
+function freshMutableDepModules(
+  modules: Record<string, AbsModuleExports | Record<string, unknown>>,
+  specs: string[],
+  refine: RefineResolveOpts | undefined,
+): Record<string, AbsModuleExports | Record<string, unknown>> | undefined {
+  const loader = refine?.loadModule;
+  const fromFile = refine?.fromFile;
+  if (loader === undefined || fromFile === undefined || specs.length === 0) return undefined;
+  let out: Record<string, AbsModuleExports | Record<string, unknown>> | undefined;
+  for (const spec of specs) {
+    let src: string | undefined;
+    try {
+      src = loader(spec, fromFile);
+    } catch {
+      src = undefined;
+    }
+    if (src === undefined) continue;
+    let fresh: AbsModuleExports | undefined;
+    try {
+      fresh = moduleExportsOfSource(src);
+    } catch {
+      fresh = undefined; // 依赖源异常不得腰斩根入口的 check
+    }
+    if (fresh === undefined) continue;
+    out ??= { ...modules };
+    out[spec] = fresh;
+  }
+  return out;
+}
+
+/**
+ * 重跑**自包含**依赖源码 → 导出表（与宿主 `evalExportsToModuleExports` 同形：
+ * 函数槽桥接到该 run 的导出调用、值槽按当前值转换、`default` 保持 getter
+ * 活性）。仅用于隔离重建，故不带宿主装配面（mocks / env / 依赖图）。
+ */
+function moduleExportsOfSource(source: string): AbsModuleExports | undefined {
+  // 依赖模块体在这里**就地求值**，而入口 generalize 可能正跑在 checkSource 的
+  // 整文件记录窗口内（check.ts:1406/1420 装配 assign/call collector，
+  // runWithCollectorScope 嵌套时幂等）。不屏蔽的话依赖顶层的赋值/调用会记进
+  // 根文件的 records / bCalls ⇒ 假 structural-assign 诊断与错误调用证据。
+  const prevAssign = setEvalAssignCollector(null);
+  const prevCall = setEvalCallCollector(null);
+  const prevFallback = getEvalFallbackCollector();
+  let run: ReturnType<typeof tryRunTranspiled>;
+  try {
+    setEvalFallbackCollector(null);
+    run = tryRunTranspiled(source, { mode: "analyze", loadFailureFatal: false });
+  } finally {
+    setEvalAssignCollector(prevAssign);
+    setEvalCallCollector(prevCall);
+    setEvalFallbackCollector(prevFallback);
+  }
+  if (run === undefined) return undefined;
+  const file = babelParse(source);
+  const strict = isEsmProgram(file.program) || hasUseStrictDirective(file.program);
+  const fingerprintPrefix = `isolated:${hashSource(source)}`;
+  const named: Record<string, Abs> = {};
+  const fnBridgeMemo = new WeakMap<object, Abs>();
+  const paramTable = new Map<string, string[]>();
+  let def: Abs | undefined;
+  let defGetter: (() => unknown) | undefined;
+  const convert = (v: unknown, k: string): Abs => {
+    if (v === undefined) return undefAbs();
+    if (v === null) return abs({ k: "unknown" }, { op: "lit", value: null }, undefined, "exact");
+    if (isAbsLike(v)) return v;
+    if (typeof v === "function") {
+      const memoKey = v as object;
+      const hit = fnBridgeMemo.get(memoKey);
+      if (hit !== undefined) return hit;
+      let params = paramTable.get(k);
+      if (params === undefined) {
+        const fn = extractFn(source, k, file);
+        params =
+          fn === undefined
+            ? []
+            : fn.formals.flatMap((f) => (f.kind === "pattern" ? f.bound : [f.name]));
+        paramTable.set(k, params);
+      }
+      const ctorFacet = hostFnCtorFacet(v);
+      const bridged = absFunction(
+        params,
+        {
+          apply: callTranspiledExportApply(run, k),
+          kind: "eval-export",
+          strict,
+          fingerprint: `${fingerprintPrefix}#${k}`,
+        },
+        ctorFacet === undefined ? undefined : { ctor: ctorFacet },
+      );
+      fnBridgeMemo.set(memoKey, bridged);
+      return bridged;
+    }
+    return unknown;
+  };
+  for (const k of Object.keys(run)) {
+    const d = Object.getOwnPropertyDescriptor(run, k);
+    if (d?.get !== undefined) {
+      const resolve = d.get;
+      if (k === "default") {
+        defGetter = resolve;
+        continue;
+      }
+      Object.defineProperty(named, k, {
+        enumerable: true,
+        configurable: true,
+        get: () => convert(resolve.call(run), k),
+      });
+      continue;
+    }
+    const absVal = convert(run[k], k);
+    if (k === "default") def = absVal;
+    else named[k] = absVal;
+  }
+  const out: AbsModuleExports = { named, evaluated: true };
+  if (defGetter !== undefined) {
+    const resolve = defGetter;
+    Object.defineProperty(out, "default", {
+      enumerable: true,
+      configurable: true,
+      get: () => convert(resolve.call(run), "default"),
+    });
+  } else if (def !== undefined) {
+    out.default = def;
+  }
+  if (isCjsMainRun(run)) out.cjsMain = true;
+  return out;
+}
+
+/**
+ * 入口隔离方案。根模块有可变状态、或共享依赖表里有可安全重建的可变依赖时
+ * 启用；只读模块返回 `undefined` ⇒ 沿用「一轮共享一份活实例」（编译成本
+ * 不按入口数放大，`#120` 的轮内对象身份也保持不变）。
+ */
+function entryIsolationOf(
+  source: string,
+  fileAst: ReturnType<typeof babelParse>,
+  modules: Record<string, AbsModuleExports | Record<string, unknown>> | undefined,
+  refine: RefineResolveOpts | undefined,
+  entryKey: string,
+): EvalRunIsolation | undefined {
+  const depSpecs = modules === undefined ? [] : mutableDepSpecsOf(modules, refine);
+  const rootMutable = moduleStateScanOf(fileAst).mutable;
+  if (!rootMutable && depSpecs.length === 0) return undefined;
+  return {
+    entryKey,
+    ...(modules === undefined
+      ? {}
+      : { freshModules: () => freshMutableDepModules(modules, depSpecs, refine) }),
+  };
 }
 
 /** body 是否引用指定标识符（自递归检测；非计算 property key 不计数） */
@@ -748,7 +1193,13 @@ function classEntryPolyFn(
   },
 ): PolyFn | undefined {
   const fileAst = opts.file ?? babelParse(source);
-  const evalRun = evalRunOf(source, opts.modules, scopeSelectedInject(opts.inject, fnName, fileAst));
+  const evalRun = evalRunOf(
+    source,
+    opts.modules,
+    scopeSelectedInject(opts.inject, fnName, fileAst),
+    undefined,
+    entryIsolationOf(source, fileAst, opts.modules ?? opts.inject?.modules, undefined, fnName),
+  );
   if (!evalRun) return undefined;
   const slot = resolveExportSlotCall(fileAst, fnName, evalRun);
   // 槽位口径与类方法桥同源（export-slot.ts：cjs-member 与 named 同键取值）
@@ -804,6 +1255,23 @@ function bodyReferencesName(body: Node, name: string): boolean {
   return found;
 }
 
+/** 函数体是否引用 `names` 中的任一标识符（非计算 property key 不计数）。
+ *  识别面不依赖入口**名**：`export default (…) => fib(…)` / `export { run as go }`
+ *  的入口名与声明名不同，按名字查图会漏掉分枝递归。 */
+function bodyReferencesAnyIn(body: Node, names: ReadonlySet<string>): boolean {
+  if (names.size === 0) return false;
+  let found = false;
+  walkAstNodes(body, { skipLoc: true, skipNonComputedProperty: true }, (n) => {
+    const o = n as { type?: string; name?: unknown };
+    if (o.type === "Identifier" && typeof o.name === "string" && names.has(o.name)) {
+      found = true;
+      return true; // 早退整棵走查
+    }
+    return;
+  });
+  return found;
+}
+
 /** 函数体内对 name 的**引用次数**（非计算 property key 不计数；与
  *  {@link bodyReferencesName} 同遍历口径）。用于识别**多自引用**递归。 */
 function bodyReferenceCount(body: Node, name: string): number {
@@ -817,11 +1285,192 @@ function bodyReferenceCount(body: Node, name: string): number {
   return count;
 }
 
+/** 文件内「函数值绑定」图：每个名字 → 它绑定的函数节点。
+ *
+ *  为什么需要：求值面绕开注释只是**入口名**这一条识别口径
+ *  （`bodyReferencesName(body, fnName)`）。递归也可以藏在模块级 / 函数内的
+ *  `const` 箭头、局部 `function` 声明、命名函数表达式里——入口自己从不出现
+ *  在函数体里，但一次调用就把求值器送进无界展开（V8 堆爆、进程 exit 134，
+ *  且 `@nudo:budget` 无从生效）。图把「入口 → 局部函数值 → …」的调用链与
+ *  递归环一并算出来，供入口识别与 L2 的 term 剥离共用。 */
+type FnValueGraph = {
+  /** 名字 → 该名字的**全部**函数值绑定。同名局部助手很常见（`walk` /
+   *  `visit` / `step`），只留第一个会把分支递归的那份丢掉（实测漏检后
+   *  单次 check 40s 的无界抽象展开）。 */
+  defs: Map<string, Node[]>;
+  /** 调用后会进入**分枝**递归的名字：环内某**定义节点**对同环被调方的引用
+   *  条数之和 ≥2（`fib(n-1)+fib(n-2)`、互递归各调两次、`a→b+c` 两路各回 `a`）。
+   *  每层 >1 条递归调用 ⇒ 乘性展开（宿主 OOM）；线性环（`a→b→a` 各一次）
+   *  由既有深度预算界住。按**定义节点**分别求和（不按名字合并）：两个互不
+   *  相干、恰好同名的线性助手不得被算成分枝。 */
+  branchingInvolved: Set<string>;
+};
+
+const fnValueGraphCache = new WeakMap<object, FnValueGraph>();
+
+function isFnValueNode(n: unknown): n is Node {
+  if (n === null || typeof n !== "object") return false;
+  const t = (n as Node).type;
+  return (
+    t === "ArrowFunctionExpression" ||
+    t === "FunctionExpression" ||
+    t === "FunctionDeclaration"
+  );
+}
+
+/** 从文件 AST 构造函数值图（按 AST 身份缓存；AST 由 parseSource 的内容键
+ *  缓存复用，故同一份源码只走一遍）。 */
+function fnValueGraphOf(fileAst: object): FnValueGraph {
+  const hit = fnValueGraphCache.get(fileAst);
+  if (hit !== undefined) return hit;
+  const defs = new Map<string, Node[]>();
+  const pushDef = (name: string, node: Node): void => {
+    const list = defs.get(name);
+    if (list === undefined) defs.set(name, [node]);
+    else if (!list.includes(node)) list.push(node);
+  };
+  walkAstNodes(fileAst as Node, { skipLoc: true }, (n) => {
+    const o = n as {
+      type?: string;
+      id?: { type?: string; name?: unknown };
+      left?: { type?: string; name?: unknown };
+      init?: unknown;
+      right?: unknown;
+    };
+    if (o.type === "FunctionDeclaration" || o.type === "FunctionExpression") {
+      if (o.id?.type === "Identifier" && typeof o.id.name === "string") {
+        pushDef(o.id.name, n as Node);
+      }
+      return;
+    }
+    if (o.type === "VariableDeclarator") {
+      if (o.id?.type === "Identifier" && typeof o.id.name === "string" && isFnValueNode(o.init)) {
+        pushDef(o.id.name, o.init as Node);
+      }
+      return;
+    }
+    // `let f; f = (…) => …` / `f = function (…) {…}`（声明与赋值分离）
+    if (o.type === "AssignmentExpression") {
+      if (o.left?.type === "Identifier" && typeof o.left.name === "string" && isFnValueNode(o.right)) {
+        pushDef(o.left.name, o.right as Node);
+      }
+    }
+  });
+  // 邻接：函数**体**里引用到的其它函数值名（含自身 ⇒ 直接自递归）。
+  // 只走 body：函数节点自身的 `id` 也是 Identifier（`function fib(){}`），
+  // 走节点会把每个具名函数都当成自引用；形参/默认值不参与调用链可达性
+  //（与 {@link bodyReferencesName} 同口径）。同名绑定**分别**留出边表
+  //（分枝判据按节点求和），可达性用合并表（`walk` 的任一份都可能被调到）。
+  const nodeEdges = new Map<string, Array<Map<string, number>>>();
+  const edges = new Map<string, Map<string, number>>();
+  for (const [name, nodes] of defs) {
+    const perNode: Array<Map<string, number>> = [];
+    const merged = new Map<string, number>();
+    for (const node of nodes) {
+      const out = new Map<string, number>();
+      const fnBody = (node as { body?: Node }).body;
+      if (fnBody !== undefined) {
+        walkAstNodes(fnBody, { skipLoc: true, skipNonComputedProperty: true }, (n) => {
+          const o = n as { type?: string; name?: unknown };
+          if (o.type === "Identifier" && typeof o.name === "string" && defs.has(o.name)) {
+            out.set(o.name, (out.get(o.name) ?? 0) + 1);
+          }
+        });
+      }
+      perNode.push(out);
+      for (const [t, c] of out) merged.set(t, (merged.get(t) ?? 0) + c);
+    }
+    nodeEdges.set(name, perNode);
+    edges.set(name, merged);
+  }
+  // 可达集（显式栈，避免深链递归）；环 = 能回到自身的名字。
+  const reachMemo = new Map<string, Set<string>>();
+  const reachOf = (start: string): Set<string> => {
+    const memo = reachMemo.get(start);
+    if (memo !== undefined) return memo;
+    const seen = new Set<string>();
+    const stack = [...(edges.get(start) ?? new Map<string, number>()).keys()];
+    while (stack.length > 0) {
+      const m = stack.pop() as string;
+      if (seen.has(m)) continue;
+      seen.add(m);
+      for (const x of (edges.get(m) ?? new Map<string, number>()).keys()) {
+        if (!seen.has(x)) stack.push(x);
+      }
+    }
+    reachMemo.set(start, seen);
+    return seen;
+  };
+  const cyclic = new Set<string>();
+  for (const name of defs.keys()) {
+    if (reachOf(name).has(name)) cyclic.add(name);
+  }
+  // 分枝环源：环内某个**定义节点**对**同 SCC** 的被调方的引用条数之和 ≥2。
+  // 同 SCC 判据 = 「本节点 → target」边存在且 target 能回到本节点（可达集
+  // 含本节点）。按节点分表求和：`a→(b, c)`（`b`、`c` 各回 `a`）是两路分枝，
+  // 但单独看每条边都只有 1 次，按「单 target ≥2」判会漏（实测漏检后单次
+  // check 17s）；按名字合并又会把两个同名但互不相干的线性助手误判成分枝。
+  const branchingSources = new Set<string>();
+  for (const name of cyclic) {
+    for (const out of nodeEdges.get(name) ?? []) {
+      let recursiveRefs = 0;
+      for (const [target, count] of out) {
+        if (reachOf(target).has(name)) recursiveRefs += count;
+      }
+      if (recursiveRefs >= 2) {
+        branchingSources.add(name);
+        break;
+      }
+    }
+  }
+  const branchingInvolved = new Set<string>();
+  for (const name of defs.keys()) {
+    if (branchingSources.has(name)) {
+      branchingInvolved.add(name);
+      continue;
+    }
+    for (const m of reachOf(name)) {
+      if (branchingSources.has(m)) {
+        branchingInvolved.add(name);
+        break;
+      }
+    }
+  }
+  const graph: FnValueGraph = { defs, branchingInvolved };
+  fnValueGraphCache.set(fileAst, graph);
+  return graph;
+}
+
+/** 入口是否必须有界试算：直接自引用（任何形状），或调用链进入**分枝**递归。
+ *
+ *  分枝环（每层 >1 条递归调用）在抽象域里是乘性展开，无界求值会先把 V8 堆
+ *  吃爆再谈预算；线性互递归（`a→b→a` 各一次）没有这个放大面，仍走既有
+ *  depth/calls 预算（@nudo:budget 照常可归因）。 */
+function entryNeedsBoundedTrial(
+  source: string,
+  fnName: string,
+  fileAst: ReturnType<typeof babelParse> | undefined,
+  body: Node,
+): boolean {
+  if (fnName.includes(".")) return false;
+  if (bodyReferencesName(body, fnName)) return true;
+  const ast = fileAst ?? babelParse(source);
+  // 按**体引用**而不是入口名查图：default 导出 / 别名导出（`export { run as go }`）
+  // 的入口名不是声明名，`branchingInvolved.has(fnName)` 会漏（实测 default 匿名
+  // 箭头继承分枝递归 ⇒ 单次 check 47s 的无界抽象展开）。
+  return bodyReferencesAnyIn(body, fnValueGraphOf(ast).branchingInvolved);
+}
+
 /** BUG-248：顶层函数对**自身名**的引用次数（类方法面返回 0——方法名不在
  *  导出表，递归经 `$invoke` 而非顶层名调用）。L2 入口 may-throw 求值用：
  *  多自引用（>1）的 α 实参 term 会让求值预算键按分支指数增长、且环检测
  *  键含 term 身份 ⇒ 每层都不同 ⇒ 堆在预算生效前爆掉。剥掉 term 身份
- *  求值即恢复「同抽象实参 = 同键」的环检测语义。 */
+ *  求值即恢复「同抽象实参 = 同键」的环检测语义。
+ *
+ *  间接递归（入口调用局部递归函数值）与多自引用**同一症状**：α 实参 term
+ *  逐层变形 ⇒ 环检测失效。因此进入**分枝**递归环的入口按「多自引用」口径
+ *  返回 2 ——使 L2 剥掉 term，而不是等到堆爆。线性环（每层一条递归调用）
+ *  没有乘性放大面，仍走既有 depth/calls 预算（保持可归因的诊断）。 */
 export function entrySelfReferenceCount(
   source: string,
   fnName: string,
@@ -829,7 +1478,19 @@ export function entrySelfReferenceCount(
 ): number {
   if (fnName.includes(".")) return 0;
   const ex = extractFn(source, fnName, fileAst);
-  return ex ? bodyReferenceCount(ex.body, fnName) : 0;
+  if (!ex) return 0;
+  const direct = bodyReferenceCount(ex.body, fnName);
+  if (direct > 1) return direct;
+  // 间接递归（入口自身不引用自己，但调用链进入递归环）：term 逐层加深会让
+  // L2 环检测失效（与 BUG-248 的多自引用同病），剥掉 term 恢复环检测。
+  // 只对**分枝**环这么做：线性环（`a→b→a` 各一次）靠既有预算界即可收敛，
+  // 剥 term 反而把可归因的 depth/calls 预算截断变成 cycle（诊断退化）。
+  // 判据按**体引用**而非入口名（default / 别名导出的名字不同）。
+  const branching = bodyReferencesAnyIn(
+    ex.body,
+    fnValueGraphOf(fileAst ?? babelParse(source)).branchingInvolved,
+  );
+  return branching ? 2 : direct;
 }
 
 /** 进程内 L0：同 (source, fn, refine 指纹, budget, label) 的 generalize 结果 */
@@ -3267,7 +3928,11 @@ function generalizeFromAstUncached(
   // 在 lazy 模板深度处被环检测收住，几层即收敛，产物远精确于解释面（#120）。
   // 故自递归**不**在静态门上排除，改由 runCore 里的**有界试算**动态判定
   // （runEvalCallBudgetTrial：撞 depth/calls ⇒ 回落 fail-closed）。
-  const selfRecursive = !fnName.includes(".") && bodyReferencesName(body, fnName);
+  // 递归识别不止「入口名出现在自身函数体」：模块级 / 局部 `const` 箭头、
+  // 局部 `function` 声明、命名函数表达式都能让一次入口调用进入无界展开。
+  // 有界试算的判据 = 入口的调用链是否进入**分枝**递归环（见 fnValueGraphOf；
+  // 线性互递归由既有 depth/calls 预算界住，保持可归因诊断）。
+  const selfRecursive = entryNeedsBoundedTrial(source, fnName, fileAst, body);
   const evalEligible =
     !unresolvableImports &&
     !mockGated &&
@@ -3287,6 +3952,7 @@ function generalizeFromAstUncached(
         opts.modules,
         scopedInject,
         scopedInject === opts.inject ? undefined : fnName,
+        entryIsolationOf(source, fileAst, opts.modules ?? opts.inject?.modules, opts.refine, fnName),
       );
       // BUG-248：自递归函数的 B 路径**有界试算**（见 runEvalCallBudgetTrial）。
       // 收敛（环检测收住）⇒ 采用；撞 depth/calls ⇒ 回落 fail-closed。

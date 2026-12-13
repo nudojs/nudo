@@ -572,7 +572,21 @@ describe("Object.assign × 函数目标：函数也是对象（自有用户槽�
     ]);
   });
 
-  it("跨入口可见：set(){ g.a = 1 } read(){ g.a } ⇒ 1——与模块级 let / 对象同口径的既有语义（非函数特有）", () => {
+  it("同入口写入可见：set(){ n=5; o.a=5; g.a=5 } 三读 ⇒ [5, 5, 5]（与模块级 let / 对象同口径，非函数特有）", () => {
+    expect(
+      sigs(
+        `
+        let n = 0;
+        const o = {};
+        function g() {}
+        export function set() { n = 5; o.a = 5; g.a = 5; return [n, o.a, g.a]; }
+        `,
+        ["set"],
+      ),
+    ).toEqual(["[5, 5, 5]"]);
+  });
+
+  it("跨入口隔离：兄弟入口各自从初始状态求值，看不到 set 的写入（与模块级 let / 对象同口径）", () => {
     expect(
       sigs(
         `
@@ -586,7 +600,7 @@ describe("Object.assign × 函数目标：函数也是对象（自有用户槽�
         `,
         ["readN", "readO", "readG"],
       ),
-    ).toEqual(["5", "5", "5"]);
+    ).toEqual(["0", "undefined", "unknown"]);
   });
 
   it("delete 删槽：g.a = 1; delete g.a; return g.a ⇒ unknown（不是 1）——函数表达式 / 函数声明 / Object.assign 写入同结论", () => {

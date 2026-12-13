@@ -468,3 +468,107 @@ describe("联合宽度截断 ≠ 递归 / 调用 / fork 预算", () => {
     });
   });
 });
+
+describe("间接递归（函数值绑定）走有界求值", () => {
+  // 递归不经过入口名自身：模块级 / 局部 const 箭头、局部 function 声明、
+  // 命名函数表达式、以及不经过入口的互递归对。修复前它们绕过有界试算，
+  // 在 check / test / export 的 L2 面上无界展开（宿主 OOM / exit 134）。
+  const FORMS: Array<[string, string]> = [
+    [
+      "模块级 const 箭头",
+      `const fib = (k: number): number => (k < 2 ? k : fib(k - 1) + fib(k - 2));
+export function run(n: number): number { return fib(n); }`,
+    ],
+    [
+      "局部 const 箭头",
+      `export function run(n: number): number {
+  const fib = (k: number): number => (k < 2 ? k : fib(k - 1) + fib(k - 2));
+  return fib(n);
+}`,
+    ],
+    [
+      "局部 function 声明",
+      `export function run(n: number): number {
+  function fib(k: number): number { return k < 2 ? k : fib(k - 1) + fib(k - 2); }
+  return fib(n);
+}`,
+    ],
+    [
+      "命名函数表达式",
+      `export function run(n: number): number {
+  const fib = function f(k: number): number { return k < 2 ? k : f(k - 1) + f(k - 2); };
+  return fib(n);
+}`,
+    ],
+    [
+      "入口不在环上的分枝互递归",
+      `const even = (k: number): boolean => (k === 0 ? true : odd(k - 1));
+const odd = (k: number): boolean => (k === 0 ? false : even(k - 1) || even(k - 3));
+export function run(n: number): boolean { return even(n); }`,
+    ],
+    [
+      "同文件同名局部助手（前一个非递归）",
+      `function outer(n: number): number {
+  const walk = (k: number): number => k + 1;
+  return walk(n);
+}
+export function run(n: number): number {
+  const walk = (k: number): number => (k < 2 ? k : walk(k - 1) + walk(k - 2));
+  return walk(n);
+}`,
+    ],
+    [
+      "三路分枝互递归（每边各一次引用）",
+      `const a = (n: number): number => (n <= 0 ? 0 : b(n - 1) + c(n - 2));
+const b = (n: number): number => (n <= 0 ? 0 : a(n - 1));
+const c = (n: number): number => (n <= 0 ? 0 : a(n - 1));
+export function run(n: number): number { return a(n); }`,
+    ],
+  ];
+
+  it.each(FORMS)("%s：终止并报递归截断，budget 块自洽", (label, src) => {
+    const r = checkSource(`/t/indirect-rec/${label}/x.ts`, src, pTrue);
+    const issue = r.issues.find((i) => i.code === "nudo:recursion-truncated");
+    expect(issue).toBeDefined();
+    expect(r.budget!.truncated).toBe(true);
+    expect(r.budget!.evalCallTruncated).toBe(true);
+    // fail-closed：有界试算不伪造可收敛值
+    expect(r.signatures.find((s) => s.name === "run")?.display).toBe("unknown");
+  });
+
+  it("default / 别名导出：按体引用识别（入口名 ≠ 声明名）", () => {
+    const fib = `const fib = (k: number): number => (k < 2 ? k : fib(k - 1) + fib(k - 2));\n`;
+    // 入口名字面量是 `default` / `go`，按名字查图会漏掉 fib 的分枝递归
+    const anon = `${fib}export default (n: number): number => fib(n);`;
+    const r = checkSource("/t/indirect-rec/default-anon.js", anon, pTrue);
+    expect(r.issues.some((i) => i.code === "nudo:recursion-truncated")).toBe(true);
+    expect(r.budget!.truncated).toBe(true);
+    expect(r.signatures.find((s) => s.name === "default")?.display).toBe("unknown");
+
+    const alias = `${fib}function run(n: number): number { return fib(n); }\nexport { run as go };`;
+    const a = checkSource("/t/indirect-rec/alias.js", alias, pTrue);
+    expect(a.issues.some((i) => i.code === "nudo:recursion-truncated")).toBe(true);
+    expect(a.budget!.truncated).toBe(true);
+  });
+
+  it("@nudo:budget 抬深度/调用数后仍只按 cycle/depth/calls 截断", () => {
+    const src = `// @nudo:budget depth=8 calls=64
+const fib = (k: number): number => (k < 2 ? k : fib(k - 1) + fib(k - 2));
+export function run(n: number): number { return fib(n); }`;
+    const r = checkSource("/t/indirect-rec/budget.js", src, pTrue);
+    const issue = r.issues.find((i) => i.code === "nudo:recursion-truncated");
+    expect(issue).toBeDefined();
+    expect(["cycle", "depth", "calls"]).toContain(issue!.reason);
+    expect(r.budget!.truncated).toBe(true);
+    expect(r.ok).toBe(true);
+  });
+
+  it("非递归局部函数值不受影响：无递归截断、签名仍精确", () => {
+    const src = `const helper = (x: number): number => x + 1;
+export function run(n: number): number { return helper(n); }`;
+    const r = checkSource("/t/indirect-rec/control.js", src, pTrue);
+    expect(r.issues.some((i) => i.code === "nudo:recursion-truncated")).toBe(false);
+    expect(r.signatures.find((s) => s.name === "run")?.display).toBe("number");
+    expect(r.budget!.truncated).toBe(false);
+  });
+});
