@@ -526,6 +526,20 @@ export type TranspileMeta = {
   hasDefault: boolean;
   topLevelFnNames: string[];
   declaredNames: string[];
+  /**
+   * 本单元**会被赋值**、且不是模块级声明的标识符名：成员写的根
+   * （`process.exitCode = 1` 的 `process`）、直接赋值 / 自增、for-in·of 的非声明
+   * 左值；在赋值点已被任何外围作用域绑定（形参 / var 提升 / 块级声明 / catch
+   * 形参 / 循环头声明）的不计——带作用域链的扫描，见 meta.ts 的
+   * `collectFreeWriteTargets`（不走 fork 协议那张按节点缓存的 `collectFreeAssignedNames`）。
+   *
+   * 这些名字在产物里解析到宿主全局（未注入的 `process` 等），或原生是
+   * ReferenceError。转译产物的根重绑（`process = $set(process, …)`）、循环
+   * pack/unpack 的 `process = $get(…)`、fork 臂入口的 `process = $copy(…)` 都是
+   * 对标识符的**普通赋值** ⇒ 名字是宿主全局时就写进宿主 `globalThis`。run.ts
+   * 据此把它们作为单元内 `let`（初值 = 宿主全局本身）引入：读不变，写只落单元局部。
+   */
+  assignedFreeNames: string[];
   usesTopLevelThis: boolean;
   isEsm: boolean;
   runtimeImportName: string | null;

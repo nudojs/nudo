@@ -8,7 +8,8 @@
  *
  * Invariants:
  * - 类值/实例的 spec 挂载在 class-registry.ts 的**随值携带**侧表（WeakMap：
- *   Abs 对象身份 → 定义 spec，BUG-172）：类值在 $class 建值处 attachClassSpec，
+ *   Abs 对象身份 → 定义 spec，BUG-172）：类值在 $class 建值处 ownClassSpec（挂到值上，
+ *   注册表随之改持弱引用），
  *   brand 形状重造/快照处过户——类域重铸点统一走 rebrand.ts 的
  *   rebrandClassAbs（随值规格 + superCalled 标记集；obj.ts 快照分支在
  *   RT 域、仍直接调 carryClassSpec）。同名类跨 run last-wins
@@ -36,7 +37,7 @@ import {
   registerEvalClass,
   registerClassValue,
   markClassValue,
-  attachClassSpec,
+  ownClassSpec,
   classSpecOfAbs,
   ensureFnParentName,
   type EvalClassSpec,
@@ -337,8 +338,10 @@ export function $class(
   // 搬运 ⇒ 重铸 / 快照后的类值仍能被 isClassValueCallee 判定（旧实现靠
   // WeakMap 对象身份，跨重建点静默漏判）。
   val.facets = { ...(val.facets ?? {}), callable: false };
-  // BUG-172：规格随类值携带（成员查表按值自己的规格解析，不再裸名回表）
-  attachClassSpec(val, full);
+  // BUG-172：规格随类值携带（成员查表按值自己的规格解析，不再裸名回表）。
+  // 类值既已建好，规格归它所有：注册表改持弱引用，寿命跟随类值（缓存淘汰
+  // 后随之回收）——强注册表会让多文件分析的内存随见过的类名数线性增长。
+  ownClassSpec(full, val);
   markClassValue(val as object, name);
   // Bug 58：类值入名 → Abs 注册表——protoOfRecv 的父构造器投影按
   // superName 回取同一引用（Object.getPrototypeOf(B) === A 折 exact）

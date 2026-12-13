@@ -839,7 +839,33 @@ function runTranspiledInner(
   const mockTable = opts.mocks ?? {};
   const envInjectNames = Object.keys(envTable).filter((k) => !getEnvShadowSkipGlobals().has(k));
   const mockInjectNames = Object.keys(mockTable);
-  const injectCandidates = [...new Set([...envInjectNames, ...mockInjectNames])];
+  // 宿主纯度：本单元会写的自由标识符若是宿主全局（未注入的 `process` 等），
+  // 产物里的根重绑（`process = $set(process, …)`）、循环 pack/unpack 的
+  // `process = $get(…)`、fork 臂入口的 `process = $copy(…)` 都是对标识符的
+  // **普通赋值** ⇒ 写进宿主 `globalThis`（宿主 `process` 被换成 Abs ⇒ CLI /
+  // LSP 进程损坏）。`$rebindable` 只守成员写与 fork 归并两处；这里从源头收口：
+  // 把它作为单元内 `let`（初值 = 宿主全局本身）引入 ⇒ 读不变，写只落单元局部。
+  // 源自己声明了 `globalThis` 时初值表达式读不到宿主全局 ⇒ 不注入（保持旧行为）。
+  // `globalThis` 自身也不注入：`let globalThis = globalThis["globalThis"]` 是 TDZ
+  // 错误；对它的成员写（`globalThis.x = …`）的根重绑只是把宿主全局赋回自身。
+  const occupiedAll = new Set<string>([
+    ...meta.declaredNames,
+    ...injectNames,
+    ...envInjectNames,
+    ...mockInjectNames,
+  ]);
+  const hostWritableNames =
+    occupiedAll.has("globalThis")
+      ? []
+      : meta.assignedFreeNames.filter(
+          (k) =>
+            k !== "globalThis" &&
+            !occupiedAll.has(k) &&
+            !HOST_INTRINSIC_SET.has(k) &&
+            isValidLetBindingName(k) &&
+            k in globalThis,
+        );
+  const injectCandidates = [...new Set([...envInjectNames, ...mockInjectNames, ...hostWritableNames])];
   if (injectCandidates.length > 0) {
     // Bug 273：注入的 `let <名> = …` 与**模块级同名绑定**重复声明 ⇒
     // new Function SyntaxError ⇒ 整文件求值失败（fail-closed unknown ⇒
@@ -858,8 +884,11 @@ function runTranspiledInner(
       (k) => !occupied.has(k) && isValidLetBindingName(k),
     );
     if (injectable.length > 0) {
+      // env / mock 名取注入表；宿主全局名取宿主对象本身（见 hostWritableNames）。
+      const sourceOf = (k: string): string =>
+        envInjectNames.includes(k) || mockInjectNames.includes(k) ? "__nudoEnv" : "globalThis";
       const envBinds = injectable
-        .map((k) => `let ${k} = __nudoEnv[${JSON.stringify(k)}];`)
+        .map((k) => `let ${k} = ${sourceOf(k)}[${JSON.stringify(k)}];`)
         .join("\n");
       js = `${envBinds}\n${js}`;
     }
