@@ -59,3 +59,21 @@ describe("formatShape literal fidelity", () => {
     expect(formatShape(obj)).toBe("{ a: null }");
   });
 });
+
+describe("formatShape prim 形态携带的字面量", () => {
+  /** 外层断言（`(undefined as any) as T`）会留下 prim 形态 + lit(undefined)。 */
+  const primLit = (type: "string" | "number", value: unknown) =>
+    abs({ k: "prim", type }, lit(value as never), undefined, "exact");
+
+  it("lit(undefined) 落在 prim 上仍渲染为字符串 undefined（不得漏出 JS undefined）", () => {
+    for (const type of ["string", "number"] as const) {
+      const a = primLit(type, undefined);
+      expect(typeof formatShape(a)).toBe("string");
+      expect(formatShape(a)).toBe("undefined");
+      expect(formatAbs(a)).toBe("undefined  #exact");
+    }
+    expect(formatShape(primLit("string", null))).toBe("null");
+    expect(formatShape(primLit("string", 1))).toBe("1");
+    expect(formatShape(primLit("number", true))).toBe("true");
+  });
+});

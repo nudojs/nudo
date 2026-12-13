@@ -24,6 +24,7 @@ import { anyAbs, litValue, type Abs } from "../abs.ts";
 import { formatAbs, formatShape } from "../format/format.ts";
 import { absTypeForTsTypeText } from "../contract/ts-type-shape.ts";
 import { $lit } from "../exec/runtime/state.ts";
+import { pTrue } from "../pred.ts";
 import {
   runWithMayThrowSession,
   setMayThrowCollector,
@@ -353,5 +354,78 @@ describe("集合条目表：精确表 vs 代表表（基数只由表标记判定
     );
     expect(shapeOf(call(`export function f() { return new Set([1, 1]).size; }`))).toBe("1");
     expect(shapeOf(call(`export function f() { return [...new Set(["a", "a"])]; }`))).toBe('["a"]');
+  });
+});
+
+describe("声明式可迭代形参不误判非法（string / Set / Map / 迭代器）", () => {
+  const declared = (text: string): Abs => absTypeForTsTypeText(text)!;
+  const shapeOf = (r: { result?: unknown }): string => formatShape(r.result as Abs);
+
+  it("抽象 string 实参：new Set(a) 走字符迭代，size 是 number 且不记 may", () => {
+    const r = evalSrc(`export function f(a) { return new Set(a).size; }`, "f", [declared("string")]);
+    expect(r.value).toBe("number");
+    expect(r.throws).toBe("never");
+    expect(r.effects).toEqual([]);
+  });
+
+  it("声明面 Set<T>/Map<K,V> 实参：拷贝构造不记 may、不判 never，size 是 number", () => {
+    const s = evalSrc(`export function f(a) { return new Set(a).size; }`, "f", [declared("Set<number>")]);
+    expect(s.value).toBe("number");
+    expect(s.throws).toBe("never");
+    expect(s.effects).toEqual([]);
+    const m = evalSrc(`export function f(a) { return new Map(a).size; }`, "f", [declared("Map<string, number>")]);
+    expect(m.value).toBe("number");
+    expect(m.throws).toBe("never");
+    expect(m.effects).toEqual([]);
+    expect(
+      shapeOf(call(`export function f(a) { return new Map(a).get("a"); }`, "f", [declared("Map<string, number>")])),
+    ).toBe("unknown");
+  });
+
+  it("迭代器对象（set.values()）作构造器实参：不记 may、不判 never", () => {
+    const r = evalSrc(`export function f(a) { return new Set(a.values()).size; }`, "f", [declared("Set<number>")]);
+    expect(r.value).toBe("number");
+    expect(r.throws).toBe("never");
+    expect(r.effects).toEqual([]);
+  });
+
+  it("闭对象上的用户 @@iterator 方法判可迭代（不误抛）", () => {
+    const r = evalSrc(`export function f() { return new Set({ *[Symbol.iterator]() { yield 1; } }).size; }`, "f", []);
+    expect(r.throws).toBe("never");
+    expect(r.effects).toEqual([]);
+    expect(r.value).toBe("number");
+  });
+
+  it("负控制：真正非可迭代的实参仍确定抛 TypeError（effects 面不重复记）", () => {
+    for (const src of [
+      `export function f() { return new Set(123).size; }`,
+      `export function f() { return new Set({ a: 1 }).size; }`,
+      `export function f() { return new Map(42).size; }`,
+      `export function f() { return new Map({ a: 1 }).size; }`,
+      `export function f() { return new Set(Symbol("s")).size; }`,
+    ]) {
+      const c = call(src);
+      expect(isNever(c.result), src).toBe(true);
+      expect(throwsTypeError(c.throws), src).toBe(true);
+      expect(evalSrc(src, "f", []).effects, src).not.toContain("TypeError");
+    }
+  });
+
+  it("入口分析（TSType 节点映射）同口径：报告夹具零 issue、签名全 => number", () => {
+    const r = checkSource(
+      "/t/b586/lib.ts",
+      `export function fromStr(a: string): number { return new Set(a).size; }
+export function fromSet(a: Set<number>): number { return new Set(a).size; }
+export function fromMap(a: Map<string, number>): number { return new Set(a).size; }
+export function cloneMap(a: Map<string, number>): number { return new Map(a).size; }
+export function fromIter(a: Set<number>): number { return new Set(a.values()).size; }
+`,
+      pTrue,
+    );
+    expect(r.ok).toBe(true);
+    expect(r.issues).toEqual([]);
+    for (const fn of ["fromStr", "fromSet", "fromMap", "cloneMap", "fromIter"]) {
+      expect(r.signatures.find((s) => s.name === fn)?.display, fn).toBe("number");
+    }
   });
 });

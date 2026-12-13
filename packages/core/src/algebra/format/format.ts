@@ -170,14 +170,15 @@ const PRETTY_COMPOSITE_SHAPES = new Set(["obj", "arr", "tuple", "fn", "brand", "
 
 /**
  * 字面量值 → JS 字面量拼法（`JSON.stringify` 对 bigint **直接抛**、
- * 对 NaN / ±Infinity 印成 `null`、对 -0 抹成 `0`）——渲染面不能崩，
- * 也不能把「另一个值」印出来（Bug 361）。
+ * 对 NaN / ±Infinity 印成 `null`、对 -0 抹成 `0`、对 undefined 返回 JS
+ * `undefined` 而非字符串）——渲染面不能崩，也不能漏出非字符串值。
  */
 function formatLitValue(v: LiteralValue): string {
   if (typeof v === "bigint") return `${String(v)}n`;
   if (typeof v === "number" && !Number.isFinite(v)) return String(v);
   if (typeof v === "number" && Object.is(v, -0)) return "-0";
-  return JSON.stringify(v) ?? "undefined";
+  const s = JSON.stringify(v);
+  return s !== undefined ? s : String(v);
 }
 
 /**
@@ -222,14 +223,7 @@ function formatShapeInner(a: Abs, budget: ProjectionBudget, ind: string): string
     }
     case "prim": {
       const lvR = litValue(a);
-      const lv = lvR.ok ? lvR.value : undefined;
-      // JSON.stringify(NaN|±Infinity) is "null" — keep JS literal spelling.
-      if (typeof lv === "number" && !Number.isFinite(lv)) return String(lv);
-      // -0 与 0 可观察不同（1/x、Object.is）；JSON.stringify(-0)==="0" 会抹掉
-      if (typeof lv === "number" && Object.is(lv, -0)) return "-0";
-      // JSON.stringify(bigint) throws；按 JS 字面量拼法展示
-      if (typeof lv === "bigint") return `${String(lv)}n`;
-      if (lvR.ok) return JSON.stringify(lv);
+      if (lvR.ok) return formatLitValue(lvR.value);
       if (budget.showLits) {
         const plvs = litPredValues(a);
         if (plvs !== undefined) return formatLitValues(plvs);

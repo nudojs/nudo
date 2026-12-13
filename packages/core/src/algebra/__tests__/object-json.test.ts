@@ -29,13 +29,18 @@
 import { describe, it, expect } from "vitest";
 import { runTranspiled, callTranspiledExportFull, litValue, abs } from "@nudojs/core";
 import { runWithMayThrowSession, setMayThrowCollector, type MayThrowEffect } from "../diagnostics/may-throw.ts";
+import { absTypeForTsTypeText } from "../contract/ts-type-shape.ts";
+import { checkSource } from "../check/check.ts";
+import { pTrue } from "../pred.ts";
 import { call, isNever, throwsError, tupleEls, objSlots } from "./eval-helpers.ts";
+import { l2Count } from "./nudo-constraints.ts";
 
 const anyAbs = abs({ k: "any" }, undefined, undefined, "path");
 
-/** 源级求值（带 any 实参）：{ value, throws, effects } 三面 */
-function evalSrc(
+/** 源级求值（带显式实参 Abs）：{ value, throws, effects } 三面 */
+function evalSrcArgs(
   src: string,
+  args: unknown[],
   fnName = "f",
 ): { value: unknown; throws: unknown; effects: string[] } {
   const run = runTranspiled(src, { mode: "analyze" });
@@ -44,7 +49,7 @@ function evalSrc(
   runWithMayThrowSession(() => {
     setMayThrowCollector((e) => effects.push(e));
     try {
-      result = callTranspiledExportFull(run, fnName, [anyAbs] as never[]) as never;
+      result = callTranspiledExportFull(run, fnName, args as never[]) as never;
     } catch {
       /* 入口整抛：效果经 throws 面表达 */
     }
@@ -55,6 +60,14 @@ function evalSrc(
     throws: result.throws,
     effects: [...new Set(effects.map((e) => e.kind))],
   };
+}
+
+/** 源级求值（带 any 实参）：{ value, throws, effects } 三面 */
+function evalSrc(
+  src: string,
+  fnName = "f",
+): { value: unknown; throws: unknown; effects: string[] } {
+  return evalSrcArgs(src, [anyAbs], fnName);
 }
 
 // --- Object.setPrototypeOf ------------------------------------------
@@ -328,6 +341,45 @@ describe("JSON.stringify abstract may-throw + symbol/fn omission", () => {
     const c1 = call(`export function f() { return JSON.stringify(1n); }`);
     expect(throwsError(c1.throws, "TypeError")).toBe(true);
     expect(litValue(call(`export function f() { return JSON.stringify({ a: 1 }); }`).result)).toEqual({ ok: true, value: '{"a":1}' });
+  });
+
+  it("symbol 元素域可序列化（对象省略 / 数组 null，均不抛）；bigint 元素域仍记 may TypeError", () => {
+    const src = `export function f(xs) { return JSON.stringify(xs); }`;
+    const sym = evalSrcArgs(src, [absTypeForTsTypeText("symbol[]")!]);
+    expect(sym.effects).not.toContain("TypeError");
+    expect(isNever(sym.throws)).toBe(true);
+    expect((sym.value as { shape?: { k?: string; type?: string } }).shape).toMatchObject({
+      k: "prim",
+      type: "string",
+    });
+    const symObj = evalSrcArgs(`export function f(xs) { return JSON.stringify({ xs }); }`, [
+      absTypeForTsTypeText("symbol[]")!,
+    ]);
+    expect(symObj.effects).not.toContain("TypeError");
+    const big = evalSrcArgs(src, [absTypeForTsTypeText("bigint[]")!]);
+    expect(big.effects).toContain("TypeError");
+    expect((big.value as { shape?: { k?: string; type?: string } }).shape).toMatchObject({
+      k: "prim",
+      type: "string",
+    });
+  });
+
+  it("入口分析（TSType 节点映射）：symbol[] 形参零 issue；bigint[] 控制仍记 may TypeError", () => {
+    const sym = checkSource(
+      "/t/b576/lib.ts",
+      `export function stringifySymbols(xs: symbol[]) {\n  return JSON.stringify(xs);\n}\n`,
+      pTrue,
+    );
+    expect(sym.ok).toBe(true);
+    expect(sym.issues).toEqual([]);
+    expect(sym.signatures.find((s) => s.name === "stringifySymbols")?.display).toBe("string");
+    const ctl = checkSource(
+      "/t/b576/ctl.ts",
+      `export function stringifyBigintError(xs: bigint[]) {\n  return JSON.stringify(xs);\n}\n`,
+      pTrue,
+    );
+    expect(l2Count(ctl, "stringifyBigintError")).toBeGreaterThan(0);
+    expect(ctl.signatures.find((s) => s.name === "stringifyBigintError")?.display).toBe("string throws TypeError");
   });
 });
 
