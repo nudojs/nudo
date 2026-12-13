@@ -14,6 +14,11 @@ import { noteEnvPathDeps } from "./env-path-deps.ts";
 import { absolutizeEnvSpec, preloadPathEnvs } from "./evaluator/env-loader.ts";
 import { analysisCacheGet, analysisCacheSet } from "./analysis-file-cache.ts";
 import { enforceSharedWriteBoundary } from "./shared-write-boundary.ts";
+import {
+  isAnalysisMemoryBudgetArmed,
+  releaseAnalysisCachesUnderMemoryPressure,
+  yieldAnalysisMacrotask,
+} from "./analysis-memory-budget.ts";
 import { analysisFileCacheKey, cloneAnalysisResult } from "./analyzer-cache.ts";
 import type {
   AlsoSynthesizeCases,
@@ -63,6 +68,22 @@ async function preloadAnalysisEnvs(filePath: string, source: string): Promise<vo
 }
 
 /**
+ * 根分析边界标记：异步入口自己做过边界检查后，同步窗口内嵌套调用的同步入口
+ * （analyzeFile / analyzeFileWithEvalFailures）不再重复检查。只在本同步窗口内
+ * 为真——置位与复位之间没有 await，不会被交错的其它分析看到。
+ */
+let nestedRootAnalysis = false;
+function asNestedRootAnalysis<T>(run: () => T): T {
+  const prev = nestedRootAnalysis;
+  nestedRootAnalysis = true;
+  try {
+    return run();
+  } finally {
+    nestedRootAnalysis = prev;
+  }
+}
+
+/**
  * Async entry to analyzeFile: preloads path-based env files
  * (`/// @nudo:env ./nudo-harvest-node.ts`) via dynamic import — impossible
  * synchronously in ESM — then runs the sync analysis, which picks the
@@ -85,17 +106,24 @@ export async function analyzeFileAsync(
   // collector 作用域须在 await preloadPathEnvs 之前打开：预载触发的诊断/collector
   // 落进本次分析的 store，不与 await 窗口交错的其它分析串台（幂等：嵌套复用）。
   return runWithCollectorScope(async () => {
+    // 接了内存预算的批处理宿主：让出一个宏任务，V8 才会清 WeakRef 保活表
+    // （否则整批分析里被 WeakRef 持有过的大对象图全程保活）
+    if (isAnalysisMemoryBudgetArmed()) await yieldAnalysisMacrotask();
     // 共享写边界必须先于 env 预载（预载会读 path-env 会话缓存）
     enforceSharedWriteBoundary();
+    // 内存预算：先于 env 预载——释放不碰 path-env 缓存，但必须在读任何会话缓存之前
+    releaseAnalysisCachesUnderMemoryPressure();
     await preloadAnalysisEnvs(filePath, source);
-    return analyzeFile(
-      filePath,
-      source,
-      activeCases,
-      externalCallRecords,
-      loadModule,
-      caseMode,
-      alsoSynthesizeCases,
+    return asNestedRootAnalysis(() =>
+      analyzeFile(
+        filePath,
+        source,
+        activeCases,
+        externalCallRecords,
+        loadModule,
+        caseMode,
+        alsoSynthesizeCases,
+      ),
     );
   });
 }
@@ -166,6 +194,8 @@ export function analyzeFile(
   return runWithCollectorScope(() => {
     // 共享写边界必须先于任何会话缓存读（analysis-file / eval / abs-module / harvest）
     enforceSharedWriteBoundary();
+    // 内存预算边界（由异步入口带进来的嵌套调用已在预载前检查过）
+    if (!nestedRootAnalysis) releaseAnalysisCachesUnderMemoryPressure();
     const projectConfig = findProjectConfig(dirname(filePath));
     const cfg = analysisConfig(projectConfig?.config);
     // 项目级 env 名**绝对化**（按项目根）——与收集期（`analyzeFileUncachedInner`）
@@ -286,6 +316,7 @@ export function analyzeFileWithEvalFailures(
   /** --both-paths：带 @nudo:case 的函数同轮也走合成路径（nudo test 教学对比面） */
   alsoSynthesizeCases?: AlsoSynthesizeCases,
 ): { analysis: AnalysisResult; evalFailures: FileEvalFailure[] } {
+  if (!nestedRootAnalysis) releaseAnalysisCachesUnderMemoryPressure();
   const { value: analysis, evalFailures } = collectEvalGateFailures(() =>
     analyzeFileUncached(
       filePath,
@@ -324,16 +355,21 @@ export async function analyzeFileAsyncWithEvalFailures(
 ): Promise<{ analysis: AnalysisResult; evalFailures: FileEvalFailure[] }> {
   // collector 作用域须在 await preloadPathEnvs 之前打开（与 analyzeFileAsync 同口径）。
   return runWithCollectorScope(async () => {
+    if (isAnalysisMemoryBudgetArmed()) await yieldAnalysisMacrotask();
     enforceSharedWriteBoundary();
+    // 与 analyzeFileAsync 同口径：预算边界先于 env 预载
+    releaseAnalysisCachesUnderMemoryPressure();
     await preloadAnalysisEnvs(filePath, source);
-    return analyzeFileWithEvalFailures(
-      filePath,
-      source,
-      activeCases,
-      externalCallRecords,
-      loadModule,
-      caseMode,
-      alsoSynthesizeCases,
+    return asNestedRootAnalysis(() =>
+      analyzeFileWithEvalFailures(
+        filePath,
+        source,
+        activeCases,
+        externalCallRecords,
+        loadModule,
+        caseMode,
+        alsoSynthesizeCases,
+      ),
     );
   });
 }

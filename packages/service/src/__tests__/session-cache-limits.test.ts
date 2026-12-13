@@ -2,7 +2,24 @@
  * 会话 LRU 上限参数化：显式 set > env > package.json 层 > 默认。
  * 多项目内存封顶 / 单大仓调高。
  */
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { getHeapStatistics } from "node:v8";
+import { getParseSourceCacheSize, parseSource } from "@nudojs/core";
+import { bareSpecToAbsModules, getHarvestCacheSize } from "@nudojs/harvester";
+import {
+  analyzeFileAsync,
+  onAnalysisMemoryRelease,
+  defaultAnalysisMemoryBudgetBytes,
+  getAnalysisMemoryBudget,
+  releaseAnalysisCachesUnderMemoryPressure,
+  resetAllAnalysisCaches,
+  setAnalysisMemoryBudget,
+  type AnalysisMemoryRelease,
+} from "@nudojs/service";
+import { getAbsModuleCacheSize } from "../abs-modules-graph.ts";
+import { tmpProject, writeTmpFiles } from "./tmp-project.ts";
 import {
   getSessionCacheLimits,
   setSessionCacheLimits,
@@ -123,5 +140,170 @@ describe("session cache limits", () => {
     const l = applySessionCacheConfig({ sessionCache: { maxFiles: 3 } });
     expect(l.maxFiles).toBe(3);
     expect(getAnalysisFileCacheSize()).toBe(3);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 分析内存预算：按字节封顶会话缓存的驻留（条数上限约束不住条目大小）
+// ---------------------------------------------------------------------------
+describe("analysis memory budget", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    setAnalysisMemoryBudget(undefined);
+    resetAllAnalysisCaches();
+  });
+
+  /** 三个依赖层各留可观测的条目：收割层（d.ts → Abs）/ 模块求值层 / 解析层（AST） */
+  function primeDependencyLayers(dir: string): void {
+    writeTmpFiles(dir, {
+      "node_modules/leftpad/package.json": `{"name":"leftpad","types":"index.d.ts"}\n`,
+      "node_modules/leftpad/index.d.ts": `export declare function leftpad(s: string, n: number): string;\n`,
+      "util.js": `export function inc(x) { return x + 1; }\n`,
+      "other.js": `export function dec(x) { return x - 1; }\n`,
+      "main.js": `import { inc } from "./util.js";\nimport { dec } from "./other.js";\nexport function go(n) { return inc(dec(n)); }\n`,
+    });
+    bareSpecToAbsModules("leftpad", join(dir, "main.js"));
+    parseSource("export const probe = 1;\n");
+  }
+
+  async function analyze(dir: string, name: string) {
+    const file = join(dir, name);
+    return analyzeFileAsync(file, readFileSync(file, "utf8"));
+  }
+
+  /** 把 `process.memoryUsage().heapUsed` 钉成可控值（状态机测试不依赖真实堆） */
+  let heapUsed = 0;
+  function pinHeapUsed(): void {
+    const real = process.memoryUsage();
+    vi.spyOn(process, "memoryUsage").mockImplementation(() => ({ ...real, heapUsed }));
+  }
+
+  const kindsOf = (n: number): AnalysisMemoryRelease["kind"][] =>
+    Array.from({ length: n }, () => releaseAnalysisCachesUnderMemoryPressure().kind);
+
+  it("is off until a host wires a budget: nothing is released", async () => {
+    const dir = tmpProject("nudo-membudget-off-");
+    primeDependencyLayers(dir);
+    await analyze(dir, "main.js");
+    const before = [getParseSourceCacheSize(), getHarvestCacheSize(), getAbsModuleCacheSize()];
+    expect(before.every((n) => n > 0)).toBe(true);
+    expect(releaseAnalysisCachesUnderMemoryPressure()).toEqual({ kind: "none" });
+    expect([getParseSourceCacheSize(), getHarvestCacheSize(), getAbsModuleCacheSize()]).toEqual(before);
+  });
+
+  it("over budget: drops the parse and harvest layers, keeps the modules the last analysis used", async () => {
+    const dir = tmpProject("nudo-membudget-cold-");
+    primeDependencyLayers(dir);
+    await analyze(dir, "main.js");
+    expect(getAbsModuleCacheSize()).toBe(2);
+    setAnalysisMemoryBudget(1);
+    const seen: AnalysisMemoryRelease[] = [];
+    const off = onAnalysisMemoryRelease((r) => seen.push(r));
+    expect(releaseAnalysisCachesUnderMemoryPressure()).toMatchObject({
+      kind: "cold",
+      budgetBytes: 1,
+      evictedModules: 0,
+    });
+    off();
+    expect(getParseSourceCacheSize()).toBe(0);
+    expect(getHarvestCacheSize()).toBe(0);
+    expect(getAbsModuleCacheSize(), "util.js + other.js 都被最近一轮分析用到").toBe(2);
+    expect(seen.map((r) => r.kind)).toEqual(["cold"]);
+  });
+
+  it("evicts only the dependency modules the last analysis did not use", async () => {
+    const dir = tmpProject("nudo-membudget-generations-");
+    primeDependencyLayers(dir);
+    writeTmpFiles(dir, {
+      "again.js": `import { inc } from "./util.js";\nexport function again(n) { return inc(n); }\n`,
+      "third.js": `import { inc } from "./util.js";\nimport { dec } from "./other.js";\nexport function both(n) { return inc(dec(n)); }\n`,
+    });
+    await analyze(dir, "main.js"); // 用到 util.js + other.js
+    await analyze(dir, "again.js"); // 只用到 util.js
+    expect(getAbsModuleCacheSize()).toBe(2);
+    setAnalysisMemoryBudget(1);
+    expect(releaseAnalysisCachesUnderMemoryPressure()).toMatchObject({
+      kind: "cold",
+      evictedModules: 1,
+    });
+    expect(getAbsModuleCacheSize()).toBe(1);
+    // 被逐出的模块在下一次需要它的分析里重新求值，结论照常
+    const r = await analyze(dir, "third.js");
+    expect(getAbsModuleCacheSize()).toBe(2);
+    expect(r.diagnostics.map((d) => d.code)).not.toContain("nudo:internal");
+  });
+
+  it("releases are spaced by a cooldown of two file boundaries", () => {
+    pinHeapUsed();
+    setAnalysisMemoryBudget(1000);
+    heapUsed = 1500;
+    expect(kindsOf(3)).toEqual(["cold", "none", "none"]);
+    // 第二个窗口仍然超预算 ⇒ 升级（见下一条用例）
+    expect(kindsOf(3)).toEqual(["all", "none", "none"]);
+  });
+
+  it("a second pressured window in a row escalates to a full session reset", () => {
+    pinHeapUsed();
+    setAnalysisMemoryBudget(1000);
+    heapUsed = 1500;
+    expect(releaseAnalysisCachesUnderMemoryPressure().kind).toBe("cold");
+    expect(kindsOf(2)).toEqual(["none", "none"]);
+    // 冷释放之后活跃堆仍达预算 ⇒ 残留不在冷条目里 ⇒ 整个会话缓存清空
+    expect(releaseAnalysisCachesUnderMemoryPressure().kind).toBe("all");
+    expect(kindsOf(2)).toEqual(["none", "none"]);
+    // 全清之后窗口计数归零：下一轮又是冷释放
+    expect(releaseAnalysisCachesUnderMemoryPressure().kind).toBe("cold");
+  });
+
+  it("a boundary whose live heap is under budget starts the escalation over", () => {
+    pinHeapUsed();
+    setAnalysisMemoryBudget(1000);
+    heapUsed = 1500;
+    expect(releaseAnalysisCachesUnderMemoryPressure().kind).toBe("cold");
+    kindsOf(2);
+    heapUsed = 900; // 强制 GC 之后活跃堆落回预算之下 ⇒ 压力不持续
+    expect(releaseAnalysisCachesUnderMemoryPressure().kind).toBe("none");
+    heapUsed = 1500;
+    expect(releaseAnalysisCachesUnderMemoryPressure().kind).toBe("cold");
+  });
+
+  it("heap over budget from uncollected garbage alone releases nothing", () => {
+    const real = process.memoryUsage();
+    let reads = 0;
+    // 第 1 次读（判定前）超预算，强制 GC 之后的读数落回预算内：全是垃圾
+    vi.spyOn(process, "memoryUsage").mockImplementation(() => ({
+      ...real,
+      heapUsed: reads++ === 0 ? 1500 : 500,
+    }));
+    setAnalysisMemoryBudget(1000);
+    expect(releaseAnalysisCachesUnderMemoryPressure()).toEqual({ kind: "none" });
+    expect(reads).toBe(2);
+  });
+
+  it("an armed budget yields a macrotask turn at each async analysis boundary", async () => {
+    const dir = tmpProject("nudo-membudget-yield-");
+    writeTmpFiles(dir, { "a.js": `export function inc(x) { return x + 1; }\n` });
+    // V8 的 WeakRef 保活表要到微任务队列清空才清空：批处理宿主若只靠 await
+    // 衔接，被引擎 WeakRef 持有过的大对象图整批保活。边界上让出宏任务是回收的前提。
+    let macrotaskRan = false;
+    setImmediate(() => {
+      macrotaskRan = true;
+    });
+    setAnalysisMemoryBudget(1);
+    await analyze(dir, "a.js");
+    expect(macrotaskRan).toBe(true);
+  });
+
+  it("invalid budgets are off; the default budget is a quarter of the heap limit", () => {
+    pinHeapUsed();
+    heapUsed = Number.MAX_SAFE_INTEGER;
+    for (const bad of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+      setAnalysisMemoryBudget(bad);
+      expect(getAnalysisMemoryBudget()).toBeUndefined();
+    }
+    expect(releaseAnalysisCachesUnderMemoryPressure()).toEqual({ kind: "none" });
+    expect(defaultAnalysisMemoryBudgetBytes()).toBe(
+      Math.floor(getHeapStatistics().heap_size_limit / 4),
+    );
   });
 });

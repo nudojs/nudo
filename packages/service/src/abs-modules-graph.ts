@@ -31,6 +31,7 @@ import { resolveNpmJsEntryDetailed } from "./evaluator/resolve-npm.ts";
 import { moduleResolveCandidates, loadModuleOutcome, statFingerprint, type ModuleLoadOutcome } from "./load-module.ts";
 import { resolveEvalInjection } from "./eval-injection.ts";
 import { enforceSharedWriteBoundary } from "./shared-write-boundary.ts";
+import { analysisGeneration } from "./analysis-generation.ts";
 import { mockDirectivesToAbsSeeds, mockSeedsToAbsMocks } from "./mock-abs.ts";
 
 /**
@@ -301,6 +302,13 @@ export type AbsModuleCacheEntry = {
   exports: AbsModuleExports;
   /** 该模块子树首次求值时记录的 cycle/depth/missing；命中时重放。 */
   issues: AbsModuleLoadIssue[];
+  /**
+   * 最后一次被用到时的分析代际（analysis-generation.ts）：内存预算触发释放时
+   * 逐出「最近一代没被用过」的条目——同目录连续文件共享的依赖是热的，很久
+   * 以前分析过的文件的依赖是冷的。条数上限（512）约束不住字节量：一个包入口
+   * 条目就驻留几百 MB。
+   */
+  touchedGeneration: number;
 };
 
 /**
@@ -348,6 +356,21 @@ export function clearAbsModuleCache(): void {
 /** 键身份统一 stablePathKey（FIX-RESIDUAL-4）：跨盘符形态删除/命中一致 */
 export function evictAbsModuleCacheFiles(paths: string[]): void {
   for (const p of paths) absModuleCache.delete(stablePathKey(p));
+}
+
+/**
+ * 逐出「上次被用到早于 `since` 代」的依赖模块条目（内存预算的冷条目释放）。
+ * 命中与插入都刷新代际，所以 `since = 当前代际` 时留下的是最近一轮分析用过的
+ * 条目。返回逐出条数。
+ */
+export function evictAbsModuleCacheUntouchedSince(since: number): number {
+  let evicted = 0;
+  for (const [key, entry] of absModuleCache.entries()) {
+    if (entry.touchedGeneration >= since) continue;
+    absModuleCache.delete(key);
+    evicted++;
+  }
+  return evicted;
 }
 
 function moduleLabel(p: string): string {
@@ -1084,6 +1107,7 @@ export function evalAbsModuleGraph(
         /* 文件已删除 / loader 抛错 → 指纹失效，走 miss 重新装载 */
       }
       if (hit) {
+        shared.touchedGeneration = analysisGeneration();
         for (const iss of shared.issues) pushIssue(iss.kind, iss.label, iss.reason);
         cache.set(absPath, shared.exports);
         // via 无条件记录（装载询问对）：本轮 loader 未接手不代表后续调用
@@ -1371,6 +1395,7 @@ export function evalAbsModuleGraph(
         depFingerprints: subtree.depFingerprints,
         exports: placeholder,
         issues: issueFlow.slice(issueStart),
+        touchedGeneration: analysisGeneration(),
       });
     }
     return placeholder;

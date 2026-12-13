@@ -138,6 +138,7 @@ import {
   type UncachedCaseEnv,
 } from "./analyzer-orchestrate-uncached-cases.ts";
 import { enforceSharedWriteBoundary } from "./shared-write-boundary.ts";
+import { advanceAnalysisGeneration } from "./analysis-generation.ts";
 
 /**
  * case 实参是否**全是字面量** ⇒ 该 case 是**点观测**（返回值也只是那个点，
@@ -208,6 +209,8 @@ export function analyzeFileUncached(
   // 共享写边界（推荐 3）：上一轮把缓存 env 的身份 brand 就地写了 ⇒ 先丢弃会话缓存，
   // 再读（模块图 / eval / harvest 都会命中它们）。代数没变 ⇒ 零成本。
   enforceSharedWriteBoundary();
+  // 新一代：依赖模块条目据此分冷热（内存预算的冷条目逐出）
+  advanceAnalysisGeneration();
   // C0.5：per-analysis 作用域（ALS），禁止分析间 flag 粘滞 / 并发串档
   const projectConfig = findProjectConfig(dirname(filePath));
   const missingSlotOn = analysisConfig(projectConfig?.config).evalMissingSlot === "warning";

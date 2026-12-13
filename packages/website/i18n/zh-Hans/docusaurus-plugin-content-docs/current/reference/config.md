@@ -130,6 +130,7 @@ VS Code 设置 `nudo.inlayHints.parameters`（Zed 对应 `language-servers.nudo.
 | `NUDO_CACHE_MAX_FILES` | 会话 LRU `maxFiles` | `64` | 整数；`0` / `off` 关闭该层；钳制到 65,536。 |
 | `NUDO_CACHE_MAX_FNS` | 会话 LRU `maxFns` | `1024` | 规则同上。 |
 | `NUDO_CACHE_MAX_EVALRUNS` | 会话 LRU `maxEvalRuns` | `32` | 规则同上。 |
+| `NUDO_MEMORY_BUDGET_MB` | `nudo` CLI 的内存预算（在文件边界释放没用到的分析缓存） | V8 堆上限的四分之一 | 单位 MiB；`0` / `off` 关闭预算；其它取值回落默认。结论完全一致 —— 只是内存与速度的取舍；见[性能](../guides/performance.md)。 |
 | `NUDO_DEPS_CACHE_DIR` | 跨项目 `@types` harvest 缓存根 | `~/.cache/nudo/deps` | 路径，或 `off` / `0` 关闭 deps 层。fail-open；见[性能](../guides/performance.md)。 |
 | `NUDO_DEPS_CACHE_MAX_MB` | deps 缓存体积上限 | `256` | 单位 MiB；其它取值回落默认。每次写盘后按 mtime 从旧到新淘汰（FIFO）直到目录回到上限内；刚写入的条目不淘汰。 |
 | `NUDO_HARVEST_NODE` | `@types/node` harvest | 开启 | `off` 关闭 Node API harvest（显式跳过，不是静默回退）。 |

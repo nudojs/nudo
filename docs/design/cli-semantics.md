@@ -550,6 +550,8 @@ npx tsx scripts/scan-real-packages.ts commander
 | `nudo.check.profile` | 门禁命名档（`adoption`\|`strict`，默认 `strict`）；`adoption` ≡ L2 `entryThrows: warning`。**不吞 L1** | 分析范围 / L1 |
 | `nudo.sessionCache.*` | 会话 LRU 条数上限（多项目封内存） | 磁盘 `nudo.cache` |
 
+CLI 进程另有一条**内存预算**（env `NUDO_MEMORY_BUDGET_MB`，缺省 V8 堆上限的 1/4；`0` = 关，不是 `package.json` 键）。条数上限约束不住字节量：一个包的依赖图在解析层 / 收割层 / 包入口的模块条目上各驻留几百 MB，大仓多文件扫描此前随「见过的包」累加到 V8 堆上限 abort（exit 134）。口径：每文件分析边界判一次——堆占用低于预算直接过；否则先强制一次 V8 全量 GC，按真实活跃堆判（堆占用含未回收垃圾，可达活跃堆的两倍）。活跃堆达到预算就做**冷释放**——丢解析层 + 收割层、别的文件的整文件 memo，逐出上一轮分析没用到的依赖模块条目（同目录的后续文件仍走缓存）；下一个窗口仍超才升级为整个会话缓存清空。只影响速度，不影响结论；每次释放向 stderr 打一行。单文件分析自身的瞬时峰值不在预算管辖内。另一条同根的口径：接了预算的宿主在每个异步分析入口**让出一个宏任务**——V8 的 WeakRef 保活表要到微任务队列清空才清空，纯 `await` 衔接的批处理循环永不清空，引擎用弱引用持有的 live import 表 / pure memo / 类值连同它们钉住的模块上下文整批保活（实测 200 文件后全清缓存仍驻留 1.3 GB，让出后 0.3 GB）。实现：`packages/service/src/analysis-memory-budget.ts`。
+
 | 入口 | include/exclude | mode |
 |---|---|---|
 | CLI `nudo check/test <path>` | 忽略（点名路径） | **忽略**（用户点名即意图） |

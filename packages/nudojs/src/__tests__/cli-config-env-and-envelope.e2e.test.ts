@@ -5,10 +5,12 @@ import { describe, it, expect, afterAll } from "vitest";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync, readdirSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { getHeapStatistics } from "node:v8";
 import { runCliTsx, runCliNode as runCli } from "./helpers/run-cli.ts";
 import { findProjectConfig } from "@nudojs/service";
 import { runInit } from "../commands/init.ts";
 import { attachPathErrors } from "../check-json-map.ts";
+import { cliMemoryBudgetBytes } from "../memory-budget.ts";
 
 
 // ---------------------------------------------------------------------------
@@ -1389,6 +1391,60 @@ describe("test --json 路径错误计数（BUG-373）", () => {
       expect(env.summary.errors).toBe(1);
       expect(env.summary.pathErrors).toBe(1);
       expect(env.pathErrors).toHaveLength(1);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// NUDO_MEMORY_BUDGET_MB：多文件批处理的缓存驻留上界（按字节；条数上限约束不住）
+// ---------------------------------------------------------------------------
+describe("NUDO_MEMORY_BUDGET_MB", () => {
+  function tinyProject(): string {
+    const dir = mkdtempSync(join(tmpdir(), "nudo-membudget-"));
+    writeFileSync(join(dir, "package.json"), `{"name":"membudget","version":"0.0.0"}\n`);
+    for (const name of ["a", "b", "c", "d"]) {
+      writeFileSync(join(dir, `${name}.js`), `export function ${name}(x) { return x + 1; }\n`);
+    }
+    return dir;
+  }
+
+  it("unset = a quarter of the V8 heap limit; a positive number is the budget in MB; 0 / off disables", () => {
+    const quarter = Math.floor(getHeapStatistics().heap_size_limit / 4);
+    expect(cliMemoryBudgetBytes({})).toBe(quarter);
+    expect(cliMemoryBudgetBytes({ NUDO_MEMORY_BUDGET_MB: "512" })).toBe(512 * 1024 * 1024);
+    expect(cliMemoryBudgetBytes({ NUDO_MEMORY_BUDGET_MB: "0" })).toBeUndefined();
+    expect(cliMemoryBudgetBytes({ NUDO_MEMORY_BUDGET_MB: "off" })).toBeUndefined();
+    expect(cliMemoryBudgetBytes({ NUDO_MEMORY_BUDGET_MB: "abc" })).toBe(quarter);
+  });
+
+  it("a scan under a tiny budget reports exactly what an unbudgeted scan reports", () => {
+    const dir = tinyProject();
+    try {
+      const plain = runCli(["health", dir], { cwd: dir });
+      const squeezed = runCli(["health", dir], { cwd: dir, env: { NUDO_MEMORY_BUDGET_MB: "1" } });
+      expect(plain.status).toBe(0);
+      expect(plain.stderr).not.toContain("memory budget reached");
+
+      expect(squeezed.status).toBe(plain.status);
+      expect(squeezed.stdout).toBe(plain.stdout);
+      expect(squeezed.stderr).toContain("nudo: memory budget reached (live heap");
+      expect(squeezed.stderr).toContain("budget 1 MB)");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("the release notice stays on stderr: --json output is still a parseable envelope", () => {
+    const dir = tinyProject();
+    try {
+      const r = runCli(["health", "--json", dir], { cwd: dir, env: { NUDO_MEMORY_BUDGET_MB: "1" } });
+      expect(r.status).toBe(0);
+      const env = JSON.parse(r.stdout) as { ok: boolean; files: unknown[] };
+      expect(env.ok).toBe(true);
+      expect(env.files).toHaveLength(4);
+      expect(r.stderr).toContain("memory budget reached");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

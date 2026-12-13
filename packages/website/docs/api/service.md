@@ -633,6 +633,7 @@ Includes the `@nudojs/service` (`src/index.ts`) face and public emit faces re-ex
 | <a id="analysisconfig"></a>`AnalysisConfig` | type | — | `AnalysisConfig = { include: string[]; exclude: string[]; mode: AnalysisMode; diagnostics: DiagnosticsLevel; callSiteBudget: number; evalM...` |
 | <a id="analysiserrorcountof"></a>`analysisErrorCountOf` | fn | 分析诊断里的 error 级条目数——`nudo test` 信封 `summary.errors` 与胜负判定的 同一来源（BUG-014：error 级分析诊断必须挡 exit，与 check / health 同口径）。 | `analysisErrorCountOf(result: AnalysisResult): number` |
 | <a id="analysisfilecachekey"></a>`analysisFileCacheKey` | fn | — | `analysisFileCacheKey( filePath: string, source: string, activeCases?: Map<string, number>, externalCallRecords?: CallRecord[], analysisCfg?: { mode: string; evalMissingSlot: string; callSiteBudget: number; diagnostics: string; maxForks?: number; }, loadModule?: AnalyzeLoadModule, projectEnvNames?: string[], autoBind?: boolean, caseMode: DirectiveCaseMode = "all", alsoSynthesizeCases?: AlsoSynthesizeCases, )` |
+| <a id="analysismemoryrelease"></a>`AnalysisMemoryRelease` | type | 一次边界检查的结果：没释放 / 冷释放 / 整个会话缓存清空 | `AnalysisMemoryRelease = \| { kind: "none" } \| { kind: "cold"; heapUsedBytes: number; budgetBytes: number; evictedModules: number } \| { kin...` |
 | <a id="analysismode"></a>`AnalysisMode` | type | — | `AnalysisMode = "directives" \| "exports" \| "all"` |
 | <a id="analysisresult"></a>`AnalysisResult` | type | — | `AnalysisResult = { functions: FunctionAnalysis[]; diagnostics: Diagnostic[]; bindings: Map<string, BindingInfo>; nodeAbsMap: Map<Node, Ab...` |
 | <a id="analysissession"></a>`AnalysisSession` | type | — | `AnalysisSession = { evictForDependents(files: string[]): void; clear(): void; reset(): void; analyze( filePath: string, source: string, a...` |
@@ -722,6 +723,7 @@ Includes the `@nudojs/service` (`src/index.ts`) face and public emit faces re-ex
 | <a id="default_analysis_mode"></a>`DEFAULT_ANALYSIS_MODE` | const | ", ]; /** A1 产品默认：exports — 普通带导出的 .js 进 IDE；directives/all 需显式 | `const DEFAULT_ANALYSIS_MODE` |
 | <a id="default_session_cache_limits"></a>`DEFAULT_SESSION_CACHE_LIMITS` | const | 保守默认：多项目共存时不悄悄吃内存（大仓请显式调高） | `const DEFAULT_SESSION_CACHE_LIMITS` |
 | <a id="defaultabsloadmodule"></a>`defaultAbsLoadModule` | fn | 相对说明符 → 源码（与 defaultLoadModule 同一扩展名/入口候选表） | `defaultAbsLoadModule(spec: string, fromFile: string): string \| undefined` |
+| <a id="defaultanalysismemorybudgetbytes"></a>`defaultAnalysisMemoryBudgetBytes` | fn | 缺省预算：V8 堆上限的四分之一——留出的四分之三是单文件分析的瞬时余量 （重文件分析中途的活跃堆可达 2 GB 量级）。 | `defaultAnalysisMemoryBudgetBytes(): number` |
 | <a id="defaultloadmodule"></a>`defaultLoadModule` | fn | 默认 loadModule：相对/绝对说明符 → 源码。 | `defaultLoadModule( spec: string, fromFile: string, mode?: ModuleLoadMode, ): string \| undefined` |
 | <a id="depcontent"></a>`DepContent` | type | — | `DepContent = { path: string; content: string \| null }` |
 | <a id="derivedexport"></a>`DerivedExport` | type | — | `DerivedExport = { file: string; fn: string; paramNames: string[]; params: DerivedParam[]; returns?: { constraint: NudoConstraint; dsl: st...` |
@@ -807,6 +809,8 @@ Includes the `@nudojs/service` (`src/index.ts`) face and public emit faces re-ex
 | <a id="generateguardfunctionfromabs"></a>`generateGuardFunctionFromAbs` | fn | 守卫源码：`export function <name>(value: unknown): boolean { … }`。 | `generateGuardFunctionFromAbs(name: string, abs: Abs, used?: Set<string>): string` |
 | <a id="getabsmodulecachesize"></a>`getAbsModuleCacheSize` | fn | 测试/诊断：当前条目数（≤ ABS_MODULE_CACHE_MAX） | `getAbsModuleCacheSize(): number` |
 | <a id="getanalysisfilecachesize"></a>`getAnalysisFileCacheSize` | fn | — | `getAnalysisFileCacheSize(): number` |
+| <a id="getanalysismemorybudget"></a>`getAnalysisMemoryBudget` | fn | — | `getAnalysisMemoryBudget(): number \| undefined` |
+| <a id="getanalysismemoryreleasecount"></a>`getAnalysisMemoryReleaseCount` | fn | 进程内累计释放次数（诊断 / 测试） | `getAnalysisMemoryReleaseCount(): number` |
 | <a id="getanalysissession"></a>`getAnalysisSession` | fn | 进程内默认 AnalysisSession（LSP server / CLI watch / agent tools 共用） | `getAnalysisSession(): AnalysisSession` |
 | <a id="getenvharvestconflictcollector"></a>`getEnvHarvestConflictCollector` | fn | Read-only peek for tests / nested restore. | `getEnvHarvestConflictCollector()` |
 | <a id="getenvpathdepssize"></a>`getEnvPathDepsSize` | fn | 测试/诊断：反向依赖驻留规模 | `getEnvPathDepsSize(): number` |
@@ -853,6 +857,7 @@ Includes the `@nudojs/service` (`src/index.ts`) face and public emit faces re-ex
 | <a id="noteenvpathdeps"></a>`noteEnvPathDeps` | fn | 源码里的 path-based load specs 解析为绝对路径后登记反向边 | `noteEnvPathDeps(sourcePath: string, source: string): void` |
 | <a id="nudocacheconfig"></a>`NudoCacheConfig` | type | `nudo.cache` 的对象形态（CI 级信任面）： - `dir`：根目录（`true`/省略 → `.nudo/cache`；字符串 → 自定义根；`false` → 关闭） - `sign`：条目 HMAC 签名（默认 false）。开启时**必须**提供 env `NUDO_CACHE_KEY`（非空），否则拒绝运行（显式配置错误，不静默降级）—— 伪造的结构合法 CheckJson 会造成假绿（persistent-cache.md 的 L1 关闭理由）， 签名把「结构合法」升级为「本密钥签发」。 | `NudoCacheConfig = { dir?: boolean \| string; sign?: boolean; }` |
 | <a id="nudoconfig"></a>`NudoConfig` | type | — | `NudoConfig = { env?: string[]; mocks?: Record<string, string>; contract?: { autoBind?: boolean; emit?: string[] \| string; }; analysis?: {...` |
+| <a id="onanalysismemoryrelease"></a>`onAnalysisMemoryRelease` | fn | 每次释放后通知（CLI 把它打到 stderr）。返回取消函数 | `onAnalysisMemoryRelease( listener: (release: ReleasedAnalysisMemory) => void, )` |
 | <a id="onanalysissessioncachescleared"></a>`onAnalysisSessionCachesCleared` | fn | — | `onAnalysisSessionCachesCleared(listener: () => void)` |
 | <a id="opendiskcache"></a>`openDiskCache` | fn | 单源 DiskCache 构造：根目录（`diskCacheRoot`）+ 签名状态 （`diskCacheSignState`）一并解析。配置错误时 throw `DiskCacheSignError` （消费面：CLI check/contract/health 在 action 层预检给分面错误形态； 本函数是库面/漏检路径的 fail-closed 兜底）。 | `openDiskCache(opts: { config: NudoConfig \| null \| undefined; projectDir: string \| undefined; namespace: string; env?: NodeJS.ProcessEnv; }): DiskCache` |
 | <a id="paramcontractevidence"></a>`ParamContractEvidence` | type | 参数契约证据（quickfix 侧车发射面）： - array：参数被当数组方法接收者调用（`items.reduce(…)`）；element 为 回调元素位合成的元素契约（无证据 → array(any())） - shape：参数被成员读取（既有 body-read 字段面） - scalar：参数本体直接用法（`1 + tax` → number()）——多参函数只收窄 一个参数仍消不掉 L2（残余 may-throw 来自其余未约束位） 优先级：array &gt; shape &gt; scalar（数组方法读是最强形态证据）。 | `ParamContractEvidence = \| { kind: "array"; element?: ParamContractEvidence } \| { kind: "shape"; fields: BodyReadField[] } \| { kind: "scal...` |
@@ -870,6 +875,7 @@ Includes the `@nudojs/service` (`src/index.ts`) face and public emit faces re-ex
 | <a id="quickfixtitlekind"></a>`QuickfixTitleKind` | type | — | `QuickfixTitleKind = "fix" \| "silence" \| "review" \| "adjust" \| "scaffold"` |
 | <a id="referenceinfo"></a>`ReferenceInfo` | type | — | `ReferenceInfo = { name: string; loc: SourceLocation; uri?: string; }` |
 | <a id="relativizepath"></a>`relativizePath` | fn | 稳定逻辑根相对化（磁盘缓存路径维）：树内相对 `root`，树外取 `node_modules/<pkg>` 段、monorepo root 或 pnpm store 内容哈希； 绝对路径明文绝不进 key。 | `relativizePath(p: string, root?: string): string` |
+| <a id="releaseanalysiscachesundermemorypressure"></a>`releaseAnalysisCachesUnderMemoryPressure` | fn | 文件分析边界上的压力检查（每次整文件分析之前、读任何会话缓存之前调用； 由异步入口带进来的嵌套同步入口不调）。未接线预算 ⇒ 恒 `{ kind: "none" }`。 | `releaseAnalysisCachesUnderMemoryPressure(): AnalysisMemoryRelease` |
 | <a id="resetallanalysiscaches"></a>`resetAllAnalysisCaches` | fn | 比 clearAnalysisSessionCaches 更彻底：再丢 AST LRU（测试 / 进程复用场景） | `resetAllAnalysisCaches(): void` |
 | <a id="resetsessioncachelimitstate"></a>`resetSessionCacheLimitState` | fn | 测试：清空显式 / package.json 层（env 每次调用现读，无需重置） | `resetSessionCacheLimitState(): void` |
 | <a id="resolvemodule"></a>`resolveModule` | fn | — | `resolveModule(source: string, fromDir: string)` |
@@ -886,6 +892,7 @@ Includes the `@nudojs/service` (`src/index.ts`) face and public emit faces re-ex
 | <a id="serializecasearg"></a>`serializeCaseArg` | fn | 单个 Abs → parseCaseArgExpr 可解析回去的表达式文本；不可表达返回 null | `serializeCaseArg(a: Abs): string \| null` |
 | <a id="serializecasejson"></a>`serializeCaseJson` | fn | — | `serializeCaseJson( result: AnalysisResult, file: string, ): CaseJson` |
 | <a id="sessioncachelimits"></a>`SessionCacheLimits` | type | 会话级内存 LRU 上限（进程内，非磁盘 cache）。 | `SessionCacheLimits = { maxFiles: number; maxFns: number; maxEvalRuns: number; }` |
+| <a id="setanalysismemorybudget"></a>`setAnalysisMemoryBudget` | fn | 接线内存预算（字节）。传 undefined / 非正数 / 非有限数 = 关闭。 | `setAnalysisMemoryBudget(bytes: number \| undefined): void` |
 | <a id="setanalysissession"></a>`setAnalysisSession` | fn | 测试：替换默认 session（返回旧值以便恢复） | `setAnalysisSession(session: AnalysisSession \| undefined): AnalysisSession \| undefined` |
 | <a id="setenvharvestconflictcollector"></a>`setEnvHarvestConflictCollector` | fn | Install conflict collector; returns the previous one so nested/concurrent analyzeFile callers can save/restore (scoped fallback: inside runWithCollectorScope each analysis gets its own slot, no cross-talk). | `setEnvHarvestConflictCollector( collector: ((c: EnvHarvestConflict) => void) \| null, )` |
 | <a id="setsessioncachefromproject"></a>`setSessionCacheFromProject` | fn | package.json#nudo.sessionCache 层（findProjectConfig / 宿主接线） | `setSessionCacheFromProject(partial: PartialLimits \| null \| undefined): void` |

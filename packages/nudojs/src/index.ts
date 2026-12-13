@@ -19,6 +19,7 @@ import { registerHealthCommand } from "./commands/health.ts";
 import { registerMigrateCommand } from "./commands/migrate.ts";
 import { registerInitCommand } from "./commands/init.ts";
 import { applyCheckHelpGroups } from "./check-help-groups.ts";
+import { armCliMemoryBudget } from "./memory-budget.ts";
 
 const program = new Command();
 
@@ -60,6 +61,9 @@ registerExportCommand(program);
 registerHealthCommand(program);
 registerMigrateCommand(program);
 registerInitCommand(program);
+
+// 多文件批处理的缓存驻留上界：先于任何命令分析文件接线。
+armCliMemoryBudget();
 
 program.parseAsync(argv).catch((err: unknown) => {
   console.error(err instanceof Error ? (process.env.NUDO_DEBUG ? err.stack : err.message) : err);
