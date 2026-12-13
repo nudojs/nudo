@@ -290,6 +290,7 @@ Parses a directive type expression into an Abs — the product grammar is constr
 | <a id="identifiername"></a>`identifierName` | fn | Identifier.name only (undefined for string export names). | `identifierName(node: Node \| null \| undefined): string \| undefined` |
 | <a id="inlinedirective"></a>`InlineDirective` | type | — | `InlineDirective = AsDirective \| ReplaceDirective` |
 | <a id="instancemethod"></a>`InstanceMethod` | type | — | `InstanceMethod = { name: string; node: Node }` |
+| <a id="iscaseexpectedparsefailure"></a>`isCaseExpectedParseFailure` | fn | 判断 Abs 是否是 `@nudo:case ... => expected` 的解析失败哨兵（而非合法 `never`）。 | `isCaseExpectedParseFailure(abs: Abs): boolean` |
 | <a id="ismoduleexportsmember"></a>`isModuleExportsMember` | fn | `module.exports` / `module["exports"]` is rejected here: computed keys return false. | `isModuleExportsMember(member: Node \| null \| undefined): boolean` |
 | <a id="listfndirectivescopes"></a>`listFnDirectiveScopes` | const | — | — |
 | <a id="memberobjectname"></a>`memberObjectName` | fn | Identifier name of a non-computed member's object (e.g. | `memberObjectName(member: Node \| null \| undefined): string \| undefined` |

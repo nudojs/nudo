@@ -270,3 +270,33 @@ describe("键在场按属性归属判定（standard 面：库函数 checkNode �
     }
   });
 });
+
+describe("索引签名的键域判定（string / number 与生成产物同口径）", () => {
+  const indexed = (key: Abs): Abs =>
+    abs(
+      { k: "obj", slots: {}, index: { key, value: num() }, open: true },
+      undefined,
+      undefined,
+      "exact",
+    );
+
+  it("string 键域接受所有自有键（含 '0' / '20' / '1d'）；number 键域只接受规范非负整数串；生成的 __nudoCheck 与库函数同裁决", async () => {
+    // 库函数版 checkNode
+    const { node: strNode } = absToSchemaNode(indexed(str()));
+    expect(validateSchemaNode(strNode, { "0": 1, "20": 2, "1d": 3 }).issues).toBeUndefined();
+    const { node: numNode } = absToSchemaNode(indexed(num()));
+    expect(validateSchemaNode(numNode, { "0": 1, "1": 2, "20": 3 }).issues).toBeUndefined();
+    expect(validateSchemaNode(numNode, { "1d": 1 }).issues?.[0]?.path).toEqual(["1d"]);
+    expect(validateSchemaNode(numNode, { "01": 1 }).issues?.[0]?.path).toEqual(["01"]);
+
+    // 生成产物（内联校验器）：模板字面量里的 \d 必须真生成（改前退化成字面 d）
+    const mod = absToStandardSchemaModule({ numIdx: indexed(num()), strIdx: indexed(str()) });
+    expect(mod.source).not.toContain("[1-9]d*");
+    expect(mod.source).toContain("[1-9]\\d*");
+    const loaded = await loadGeneratedModule(mod.source);
+    expect(loaded.numIdx!["~standard"].validate({ "0": 1, "1": 2, "20": 3 }).issues).toBeUndefined();
+    expect(loaded.numIdx!["~standard"].validate({ "5d": 1 }).issues?.[0]?.path).toEqual(["5d"]);
+    expect(loaded.numIdx!["~standard"].validate({ "1d": 1 }).issues?.[0]?.path).toEqual(["1d"]);
+    expect(loaded.strIdx!["~standard"].validate({ "0": 1, "20": 2, "5d": 3 }).issues).toBeUndefined();
+  });
+});

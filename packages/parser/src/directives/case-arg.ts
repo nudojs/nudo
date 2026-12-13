@@ -517,16 +517,41 @@ function emitUnrecognizedExprDiag(expr: string, context: string): void {
 }
 
 /**
+ * 期望值解析失败哨兵标记（Symbol.for 跨包/跨加载域同一，不可枚举 ⇒ 不进 JSON / 浅拷贝 / 深度相等）。
+ *
+ * 用于把 `absParseFailure()` 产出的 `never` 与用户显式写的合法 `=> never` 区分开：
+ * 两者在 `Abs.shape` 上同为 `{ k: "never" }`，但解析失败在任何实测值（含抛错实测 `never`）
+ * 上都必须判 FAIL（fail-closed），而显式 `=> never` 保留 `never ⊑ never` 语义。
+ */
+const CASE_EXPECTED_PARSE_FAILURE_SYM = Symbol.for("nudo.caseExpectedParseFailure");
+
+/** 判断 Abs 是否是 `@nudo:case ... => expected` 的解析失败哨兵（而非合法 `never`）。 */
+export function isCaseExpectedParseFailure(abs: Abs): boolean {
+  return (
+    abs !== null &&
+    typeof abs === "object" &&
+    (abs as Record<PropertyKey, unknown>)[CASE_EXPECTED_PARSE_FAILURE_SYM] === true
+  );
+}
+
+/**
  * 断言面（`@nudo:case "…" => expected`）的解析失败表示（Bug 837 / 841）。
  *
  * 「解析失败」与「显式 unknown」必须**可区分**：
  * - 显式 unknown（`=> unknown` / `any` / `any()`）= 顶类型 ⇒ 通吃任何契约（用户主动声明）。
- * - 解析失败（`=> 2n` / `=> bogus()` / 残缺表达式）= **读不懂用户的期望**。
- * 旧实现把失败折成 unknown Abs ⇒ `leqAbs(actual, unknown)` 恒 ok ⇒ 断言空洞通过。
- * 失败表示用 never（底类型）：没有任何实际值满足它 ⇒ 断言判 FAIL（fail-closed）。
+ * - 解析失败（`=> TypeError` / `=> bogus()` / 残缺表达式）= **读不懂用户的期望**。
+ * 失败表示用带专用不可枚举 symbol 标记的 fresh `never`：与显式 `=> never` 在判定层
+ * 可区分（`isCaseExpectedParseFailure`），即使实测值也是 `never`（抛错函数）仍判 FAIL。
  */
 function absParseFailure(): Abs {
-  return absExact({ k: "never" });
+  const sentinel = absExact({ k: "never" });
+  Object.defineProperty(sentinel, CASE_EXPECTED_PARSE_FAILURE_SYM, {
+    value: true,
+    enumerable: false,
+    configurable: false,
+    writable: false,
+  });
+  return sentinel;
 }
 
 /**

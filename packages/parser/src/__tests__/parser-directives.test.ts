@@ -7,6 +7,7 @@ import { extractFileDirectives, type DirectiveDiag, extractInlineDirectives, ext
 import { formatShape, extractFileEnvNames, extractMockModuleRecords, litValue, type Abs } from "@nudojs/core";
 import { emitDirectiveDiag, runWithDirectiveDiags } from "../directives/diag.ts";
 import { parseCaseExpectedAbs, parseAbsExprDiag, parseAbsExpr } from "../directives/case-arg.ts";
+import { isCaseExpectedParseFailure } from "../index.ts";
 import { parseArrowFunctionExpr } from "../directives/expr-scan.ts";
 import { parseSinonExpr } from "../directives/mock-expr.ts";
 
@@ -312,6 +313,14 @@ describe("解析失败与显式 unknown 可区分", () => {
     expect(failure.diags[0]!.code).toBe("nudo:directive-syntax");
     expect(failure.diags[0]!.message).toContain(EXPECTED_CTX);
     expect(failure.diags[0]!.message).toContain("bogus()");
+    // 解析失败哨兵（Bug 512）：产物在判定层与显式 `=> never` 可区分——
+    // 两者 shape 都是 never，但只有失败哨兵带标记。
+    expect(isCaseExpectedParseFailure(failure.value)).toBe(true);
+    const explicitNever = withDiags(() => parseAbsExprDiag("never", EXPECTED_CTX));
+    expect(explicitNever.value.shape.k).toBe("never");
+    expect(explicitNever.diags).toHaveLength(0);
+    expect(isCaseExpectedParseFailure(explicitNever.value)).toBe(false);
+    expect(isCaseExpectedParseFailure(withDiags(() => parseAbsExprDiag("unknown", EXPECTED_CTX)).value)).toBe(false);
     for (const ctx of ["@nudo:as", "@nudo:replace", "@nudo:skip =>"]) {
       expect(withDiags(() => parseAbsExprDiag("bogus()", ctx)).value.shape.k, ctx).toBe("unknown");
     }

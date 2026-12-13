@@ -18,6 +18,7 @@ import {
   constraintToEntryAbs,
   formatConstraint,
   joinAbs,
+  litValue,
   locateContractParam,
   obj,
   type Abs,
@@ -40,9 +41,9 @@ export type ParamFace = {
   /**
    * 槽位键：zod 面对象槽键 / standard 面导出名后缀（`<fn>_<name>`）。
    *
-   * 键取**声明形参名**（剩余参数取裸名 `rest`，不带 `...`；解构形参无契约覆盖
-   * 时取求值占位 `_p0`）。点路径契约（`"card.grade"`）取路径**首段**（`card`）——
-   * 槽位键是对象属性名，点路径不是一个属性名（Bug 620）。
+   * 键取**声明形参名**（剩余参数取裸名 `rest`，不带 `...`；对象解构形参按解构
+   * 字段名发布，绝不泄漏求值占位 `_p0`）。点路径契约（`"card.grade"`）取路径
+   * **首段**（`card`）——槽位键是对象属性名，点路径不是一个属性名（Bug 620）。
    */
   name: string;
   /** 槽位 Abs（entry Abs） */
@@ -259,6 +260,48 @@ function insertPath(tree: SlotTree, path: readonly string[], leaf: Abs): void {
   node.leaf = leaf;
 }
 
+/** 从 Abs 中取直接对象槽表（`obj` 或 `brand` 包裹的 `obj`）。 */
+function unwrapObjSlots(
+  abs: Abs,
+): Record<string, { value: Abs; optional?: boolean }> | undefined {
+  if (abs.shape.k === "obj") return abs.shape.slots;
+  if (abs.shape.k === "brand" && abs.shape.shape.shape.k === "obj") {
+    return abs.shape.shape.shape.slots;
+  }
+  return undefined;
+}
+
+/**
+ * 从对象解构形参的观测 Abs 里提取可平铺的顶层属性槽：
+ * - 直接 `obj` / `brand(obj)` ⇒ 保留各槽的 `optional`；
+ * - `obj | undefined`（带默认值 / 可选注解）⇒ 剥掉 `undefined` 臂并标记 `wholeOptional: true`；
+ * - 其余不可拆形态（`any` / `unknown` / 联合等）⇒ undefined（跳过而不泄漏内部占位名）。
+ */
+function observedPatternObjSlots(
+  abs: Abs | undefined,
+): { slots: Record<string, { value: Abs; optional?: boolean }>; wholeOptional: boolean } | undefined {
+  if (!abs) return undefined;
+  const direct = unwrapObjSlots(abs);
+  if (direct) return { slots: direct, wholeOptional: false };
+  if (abs.shape.k === "sum") {
+    let sawUndef = false;
+    const nonUndef: Abs[] = [];
+    for (const m of abs.shape.members) {
+      const lv = litValue(m);
+      if (lv.ok && lv.value === undefined) {
+        sawUndef = true;
+      } else {
+        nonUndef.push(m);
+      }
+    }
+    if (sawUndef && nonUndef.length === 1) {
+      const inner = unwrapObjSlots(nonUndef[0]!);
+      if (inner) return { slots: inner, wholeOptional: true };
+    }
+  }
+  return undefined;
+}
+
 /**
  * 统一参数面：契约面与观测面**按形参合流**。
  *
@@ -349,12 +392,33 @@ export function unifiedParamFace(
         }
       }
       if (wholeIdx < 0 && fieldHits.length === 0) {
-        // 无契约覆盖 ⇒ 观测面（整个实参对象）
-        out.push({
-          name: formal.placeholder,
-          abs: observedSlotAbs(domainCases, formal.index) ?? anyEntryAbs(),
-          optional: false,
-        });
+        const observed = observedSlotAbs(domainCases, formal.index);
+        if (formal.patternKind === "array") {
+          // 数组解构无契约回落：观测元组不能按对象字段摊开，且不得泄漏求值占位 `_p0`；
+          // 使用定位器已认可的整参匿名键 `_`（避免重复冲突时不再退回占位名）。
+          if (!out.some((p) => p.name === "_")) {
+            out.push({
+              name: "_",
+              abs: observed ?? anyEntryAbs(),
+              optional: formal.optional === true,
+            });
+          }
+        } else {
+          // 对象解构无契约回落：与上方契约分支同口径——顶层键取解构字段名，绝不
+          // 把求值占位 `_p0` 发布到公共校验器面。观测为可拆对象时逐槽发布；观测
+          // 不可拆（`any` / `unknown` / 联合 / 空槽）时跳过（fail-open），不伪造占位键。
+          const unpacked = observedPatternObjSlots(observed);
+          if (unpacked) {
+            for (const [key, slot] of Object.entries(unpacked.slots)) {
+              out.push({
+                name: key,
+                abs: slot.value,
+                optional:
+                  slot.optional === true || unpacked.wholeOptional || formal.optional === true,
+              });
+            }
+          }
+        }
       }
       continue;
     }

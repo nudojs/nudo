@@ -277,13 +277,30 @@ function checkNode(
           if (rec[key] === undefined && slot.optional) continue;
           checkNode(slot.node, rec[key], [...path, key], issues);
         }
-        // BUG-253：索引签名覆盖**已知槽之外**的自有键。JS 对象的键总是
-        // 字符串；规范数字键按 number 交给 key 域校验（`[k: number]`）。
+        // 索引签名覆盖**已知槽之外**的自有键。JS 对象的键总是字符串：
+        // - 键域为 `string` ⇒ 直接按字符串校验（`"1"` / `"20"` 等均是合法字符串键）；
+        // - 键域为 `number` ⇒ 仅规范非负整数串（`/^(?:0|[1-9]\d*)$/`）转 `number` 校验，
+        //   `"5d"` / `"01"` 等非法数字键保持字符串并被拒绝；
+        // - 其余键域（如字面量 / 联合）⇒ 先按字符串尝试，不通过且为规范数字串时再按数字尝试。
         if (node.index) {
+          const keyNode = node.index.key;
           for (const key of Object.keys(rec)) {
             if (node.slots.some((s) => s.key === key)) continue;
-            const keyValue = /^(?:0|[1-9]\d*)$/.test(key) ? Number(key) : key;
-            checkNode(node.index.key, keyValue, [...path, key], issues);
+            if (keyNode.k === "prim" && keyNode.type === "string") {
+              checkNode(keyNode, key, [...path, key], issues);
+            } else if (keyNode.k === "prim" && keyNode.type === "number") {
+              const keyValue = /^(?:0|[1-9]\d*)$/.test(key) ? Number(key) : key;
+              checkNode(keyNode, keyValue, [...path, key], issues);
+            } else {
+              const keyIssues: StandardSchemaIssue[] = [];
+              checkNode(keyNode, key, [...path, key], keyIssues);
+              if (keyIssues.length > 0 && /^(?:0|[1-9]\d*)$/.test(key)) {
+                const numIssues: StandardSchemaIssue[] = [];
+                checkNode(keyNode, Number(key), [...path, key], numIssues);
+                if (numIssues.length === 0) keyIssues.length = 0;
+              }
+              for (const ki of keyIssues) issues.push(ki);
+            }
             checkNode(node.index.value, rec[key], [...path, key], issues);
           }
         }
@@ -532,13 +549,27 @@ function __nudoCheck(node: NudoSchemaNode, value: unknown, path: (string | numbe
         __nudoCheck(slot.node, rec[key], path, issues);
         path.pop();
       }
-      // BUG-253：索引签名（与库函数版逐字同口径）。
+      // 索引签名（与库函数版 checkNode 逐字同口径；模板字面量内反斜杠必须双写 \\d）。
       if (node.index) {
+        const keyNode = node.index.key;
         for (const key of Object.keys(rec)) {
           if (node.slots.some((s) => s.key === key)) continue;
-          const keyValue = /^(?:0|[1-9]\d*)$/.test(key) ? Number(key) : key;
           path.push(key);
-          __nudoCheck(node.index.key, keyValue, path, issues);
+          if (keyNode.k === "prim" && keyNode.type === "string") {
+            __nudoCheck(keyNode, key, path, issues);
+          } else if (keyNode.k === "prim" && keyNode.type === "number") {
+            const keyValue = /^(?:0|[1-9]\\d*)$/.test(key) ? Number(key) : key;
+            __nudoCheck(keyNode, keyValue, path, issues);
+          } else {
+            const keyIssues: NudoIssue[] = [];
+            __nudoCheck(keyNode, key, path, keyIssues);
+            if (keyIssues.length > 0 && /^(?:0|[1-9]\\d*)$/.test(key)) {
+              const numIssues: NudoIssue[] = [];
+              __nudoCheck(keyNode, Number(key), path, numIssues);
+              if (numIssues.length === 0) keyIssues.length = 0;
+            }
+            for (const ki of keyIssues) issues.push(ki);
+          }
           __nudoCheck(node.index.value, rec[key], path, issues);
           path.pop();
         }

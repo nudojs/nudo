@@ -2,12 +2,12 @@
  * 模块套件：service 其余 core/eval 产品语义。
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { type Abs, checkSource, resetCheckSourceMemo, resetGeneralizeMemo, resetNudoModuleExecCache, resetParseSourceCache, resetSidecarLoadFailureCache, takeContractDiags, takeRefineDiags, numLit, runTranspiled, formatShape, pTrue } from "@nudojs/core";
+import { type Abs, abs, checkSource, resetCheckSourceMemo, resetGeneralizeMemo, resetNudoModuleExecCache, resetParseSourceCache, resetSidecarLoadFailureCache, takeContractDiags, takeRefineDiags, numLit, runTranspiled, formatShape, pTrue } from "@nudojs/core";
 import { analyzeFile, resetAllAnalysisCaches } from "../index.ts";
 import { generateDts, dtsModuleSurface, projectFunctionDts, projectModuleDts } from "../emit/dts-generator.ts";
 import { absToZodSchemaModule } from "../emit/schema-generator.ts";
 import { analyzeFile as analyzeFile___nudojs_service } from "@nudojs/service";
-import { type DirectiveDiag, parse, parseCaseArgExpr } from "@nudojs/parser";
+import { type DirectiveDiag, extractDirectives, parse, parseCaseArgExpr } from "@nudojs/parser";
 import { collectEvalReplacements, resolveEvalInjection } from "../eval-injection.ts";
 import { mkdtempSync, writeFileSync, readFileSync, mkdirSync, rmSync, chmodSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -2224,6 +2224,37 @@ export function f(x) { throw new Error("boom"); }
 `;
     expect(caseExpectedCount(src)).toBe(0);
   }
+  {
+    // 解析失败的 `=> expected`（不可解析的表达式）即使实测也是 never（抛错）
+    // 也不得假绿（Bug 512：失败哨兵在 never ⊑ never 之前被拒）。
+    const src = `/**
+ * @nudo:case "t" (1) => TypeError
+ */
+export function f(x) { throw new Error("boom"); }
+`;
+    expect(caseExpectedCount(src)).toBe(1);
+    // 报告面不得印出「expected never / actual never」：期望读不懂 ⇒ 文案说明原因
+    expect(caseExpectedMessage(src)).toContain("could not be parsed");
+    expect(caseExpectedMessage(src)).not.toContain("expected never");
+  }
+  {
+    // async 导出的实测是 promise<inner>，期望文法没有 promise 构建器 ⇒
+    // 按 await 后的值判定（Bug 511：改前恒报 nudo:case-expected）。
+    const src = `/**
+ * @nudo:case "twice" (2) => 4
+ */
+export async function adouble(n) { return n * 2; }
+`;
+    expect(caseExpectedCount(src)).toBe(0);
+  }
+  {
+    const src = `/**
+ * @nudo:case "twice" (2) => 5
+ */
+export async function adouble(n) { return n * 2; }
+`;
+    expect(caseExpectedCount(src)).toBe(1);
+  }
 });
 
 
@@ -2244,6 +2275,36 @@ describe("caseExpectedSatisfied 的 never 前置条件（消费侧单测）", ()
   }
   {
     expect(caseExpectedSatisfied(one, numLit(2))).toBe(false);
+  }
+});
+
+  it("期望解析失败哨兵 ⇒ 恒不满足（实测 never 也不假绿）；显式 => never ⇒ never ⊑ never 成立；async 实测 promise<inner> ⇒ 按 await 后的值判定（期望含 eff 时保留原始实际值）", () => {
+  {
+    const expectedOf = (src: string): Abs => {
+      for (const fn of extractDirectives(parse(src), { diags: [] })) {
+        for (const d of fn.directives) {
+          if (d.kind === "case" && d.expected !== undefined) return d.expected;
+        }
+      }
+      throw new Error("no @nudo:case expected");
+    };
+    const sentinel = expectedOf(`/** @nudo:case "t" (1) => TypeError */\nexport function f(x) { return x; }\n`);
+    expect(sentinel.shape.k).toBe("never");
+    expect(caseExpectedSatisfied(neverAbs, sentinel)).toBe(false);
+    expect(caseExpectedSatisfied(one, sentinel)).toBe(false);
+    const explicitNever = expectedOf(`/** @nudo:case "t" (1) => never */\nexport function f(x) { return x; }\n`);
+    expect(caseExpectedSatisfied(neverAbs, explicitNever)).toBe(true);
+    // 展示：哨兵不是用户写下的类型 ⇒ 不渲染成 `never`；显式 `=> never` 照常
+    expect(formatExpected(sentinel)).toContain("unparseable expectation");
+    expect(formatExpected(explicitNever)).toBe("never");
+  }
+  {
+    const promised = abs({ k: "eff", eff: "promise", inner: numLit(4) }, undefined, undefined, "exact");
+    expect(caseExpectedSatisfied(promised, numLit(4))).toBe(true);
+    expect(caseExpectedSatisfied(promised, numLit(5))).toBe(false);
+    // 期望本身就是 eff（API 直传 promise 期望）⇒ 不剥壳，仍按原值判定
+    expect(caseExpectedSatisfied(promised, promised)).toBe(true);
+    expect(caseExpectedSatisfied(promised, abs({ k: "eff", eff: "promise", inner: numLit(5) }, undefined, undefined, "exact"))).toBe(false);
   }
 });
 

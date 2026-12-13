@@ -61,6 +61,7 @@ export {
   parseCaseArgExpr,
   runWithDirectiveDiags,
 } from "./directives.ts";
+export { isCaseExpectedParseFailure } from "./directives/case-arg.ts";
 
 // D5=F1：指令抽取单源 API 的产品面 re-export（实现住 core directive-scan，
 // parser 依赖 core，反向会成包环）。core/nudojs 只消费这些 API。
