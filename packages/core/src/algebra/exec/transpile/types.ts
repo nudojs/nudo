@@ -37,6 +37,7 @@
  *   计数器袋，根转译单元每次新建、跨单元不残留（同源 ⇒ 同产物）。
  */
 import type { Node } from "@babel/types";
+import type { Abs } from "../../abs.ts";
 
 /**
  * 基础发射态：转译单元级的配置 / 开关 / 共享计数器袋。
@@ -44,7 +45,56 @@ import type { Node } from "@babel/types";
  * 这些字段描述「本次转译**作为一个单元**怎么发射」，不随语句 / 作用域边界
  * 重算（单元级状态由 transpileFile 创建并跨语句线程化）。
  */
+/**
+ * 一处无法 lower 的语法（局部降级记录）。
+ *
+ * 由转译器在 `degradeUnsupported` 开启时捕获 `NudoUnsupportedError` 生成：
+ * 只降级**所在声明**（发射 `$unknown()` / 安全空壳），兄弟声明照常发射。
+ * 消费方（run.ts 的 `unsupportedRecordsOf` / check 诊断 / L2 归因）据此把
+ * 「能力边界」显式上屏，替代整模块 fail-closed 与静默跳过。
+ */
+export type UnsupportedSyntaxRecord = {
+  /** 能力边界类别（NudoUnsupportedError.reason，如 `using` / `class:accessor`） */
+  reason: string;
+  /** 声明级定位（源 1-based 行 / 0-based 列） */
+  loc?: { line: number; column: number };
+  /** 降级作用域名（函数 / 类 / 顶层声明名；无名时 undefined） */
+  scope?: string;
+  /** 原始错误文案（诊断 detail 用） */
+  message?: string;
+};
+
 export interface BaseEmitOpts {
+  /**
+   * **局部降级**开关（缺省关）：转译遇到 `NudoUnsupportedError` 时不再整
+   * 模块抛错，而是把**所在声明**替换成安全空壳（`$unknown()` / 空类 / 空
+   * 函数）并记入 `unsupportedRecords`。`runTranspiled` 在 analyze 模式缺省
+   * 开启（调用方可显式 `false` 关闭）；直接 `transpileSource` 保持严格。
+   */
+  degradeUnsupported?: boolean;
+  /** 降级记录累加器（`degradeUnsupported` 开启时由根转译单元创建） */
+  unsupportedRecords?: UnsupportedSyntaxRecord[];
+  /**
+   * `@nudo:skip` 函数名表（host 解析的声明返回 Abs；`null` = 未声明）。
+   * 命中者**不转译函数体**，直接发返回声明值的 stub（跳过递归/不支持语法）。
+   */
+  skips?: ReadonlyMap<string, Abs | null>;
+  /**
+   * 未建模语法的归因作用域名提示（类字段 / 对象方法 / 变量声明在进入
+   * 表达式发射器前已知语义归属）。匿名函数表达式降级时用它，避免落到
+   * 「无作用域 ⇒ 所有入口 fail-closed」。
+   */
+  unsupportedScopeHint?: string;
+  /**
+   * 语句级 `// @nudo:opaque` 覆盖表：承载指令的语句字符区间
+   * `[stmtStart, stmtEnd)` → 声明的值 Abs（`null` = 未声明 ⇒ `$unknown()`）。
+   * 命中语句**不转译、不求值**，直接替换为该值的表达式。
+   */
+  opaqueOverrides?: ReadonlyArray<{
+    stmtStart: number;
+    stmtEnd: number;
+    value: Abs | null;
+  }>;
   /**
    * 运行时 import 说明符。
    *
@@ -543,4 +593,10 @@ export type TranspileMeta = {
   usesTopLevelThis: boolean;
   isEsm: boolean;
   runtimeImportName: string | null;
+  /**
+   * 局部降级记录（仅 `degradeUnsupported` 开启时非空；严格转译不产生）。
+   * `runTranspiled` 以 WeakMap 挂在导出表上，check / analyzer 据此发
+   * `nudo:unsupported-syntax`。
+   */
+  unsupportedRecords?: readonly UnsupportedSyntaxRecord[];
 };

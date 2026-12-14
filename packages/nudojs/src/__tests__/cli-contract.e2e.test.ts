@@ -228,6 +228,48 @@ describe("打印面 --fn / --all 生效（不再静默忽略）", () => {
   }, 120000);
 });
 
+describe("侧车逃生标记在契约面透出：人类面行内徽章，--json 带同名字段 escape", () => {
+  let dir: string;
+  beforeAll(() => {
+    dir = mkdtempSync(join(tmpdir(), "nudo-contract-escape-"));
+    writeFileSync(join(dir, "package.json"), '{"name":"esc","version":"1.0.0","type":"module"}\n');
+    writeFileSync(
+      join(dir, "m.js"),
+      "export function f(x) { return x; }\n" +
+        "export function g(x) { return x + 1; }\n" +
+        "export function h(x) { return x; }\n" +
+        "export function plain(x) { return x; }\n",
+    );
+    writeFileSync(
+      join(dir, "m.nudo.js"),
+      "export const f = { skip: true };\nexport const g = { opaque: true };\nexport const h = { skip: true, returns: number() };\n",
+    );
+  });
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+  it("print：标记行带 [skip] / [opaque]，returns 照常；无标记的行不变", () => {
+    const r = runCliTsx(["contract", join(dir, "m.js")]);
+    expect(r.status).toBe(0);
+    const lineOf = (fn: string): string => r.stdout.split("\n").find((l) => l.includes(`  ${fn}  `)) ?? "";
+    expect(lineOf("f")).toBe("  f  [handwritten]  (x: any)  [skip]");
+    expect(lineOf("g")).toBe("  g  [handwritten]  (x: any)  [opaque]");
+    expect(lineOf("h")).toBe("  h  [handwritten]  (x: any)  [skip] → number()");
+    expect(lineOf("plain")).not.toMatch(/\[(skip|opaque)\]/);
+  }, 120000);
+
+  it("--json：带标记的条目有 escape；无标记的条目没有这个键", () => {
+    const r = runCliTsx(["contract", join(dir, "m.js"), "--json"]);
+    expect(r.status).toBe(0);
+    const entries: Array<{ fn: string; escape?: string }> = JSON.parse(r.stdout)[0].entries;
+    expect(entries.map((e) => [e.fn, e.escape, Object.hasOwn(e, "escape")])).toEqual([
+      ["f", "skip", true],
+      ["g", "opaque", true],
+      ["h", "skip", true],
+      ["plain", undefined, false],
+    ]);
+  }, 120000);
+});
+
 describe("多 .d.ts 合并草稿逐导出点名接受目标", () => {
   it("--write：beta 指向 b.d.ts 自己的模块侧车，不再只给第一个文件", () => {
     const draft = p("dts", "a.nudo.draft.ts");

@@ -1991,20 +1991,20 @@ export const n = NS.v;
       expect(warnings.join("\n")).not.toContain("[nudo]");
   }
   {
-      const dir = fixture("nudo-vite-895-deco-", {
-        "package.json": JSON.stringify({ name: "fx895deco", private: true, version: "0.0.0" }),
-        "src/main.ts": `function dec(t: unknown) { return t; }
+    const dir = fixture("nudo-vite-895-deco-", {
+      "package.json": JSON.stringify({ name: "fx895deco", private: true, version: "0.0.0" }),
+      "src/main.ts": `function dec(t: unknown) { return t; }
 @dec
 export class A { x = 1; }
 `,
-      });
-
-      const { logger, warnings } = captureWarnings();
-      const buildPromise = build({
+    });
+    const buildWith = (failOnError: boolean) => {
+      const captured = captureWarnings();
+      const promise = build({
         root: dir,
         configFile: false,
-        customLogger: logger,
-        plugins: [nudoPlugin({ failOnError: true })],
+        customLogger: captured.logger,
+        plugins: [nudoPlugin({ failOnError })],
         build: {
           minify: false,
           outDir: "dist",
@@ -2014,10 +2014,25 @@ export class A { x = 1; }
           },
         },
       });
+      return { ...captured, promise };
+    };
 
-      // TS 5 标准装饰器是合法语法（BUG-376）⇒ 解析成功，不应有兜底 warn。
-      await expect(buildPromise).resolves.toBeTruthy();
-      expect(warnings.join("\n")).not.toContain("Failed to analyze");
+    // TS 5 标准装饰器是合法语法（BUG-376）⇒ 解析成功，不应有兜底 warn。
+    // 装饰器在显式不支持清单里：类声明局部降级 + nudo:unsupported-syntax
+    // （warning），被降级的类入口保持 fail-closed（entry-may-throw，error）。
+    // 默认档（failOnError: false）诊断只 warn、不红构建。
+    const warned = buildWith(false);
+    await expect(warned.promise).resolves.toBeTruthy();
+    const text = warned.warnings.join("\n");
+    expect(text).not.toContain("Failed to analyze");
+    expect(text).toContain("nudo:unsupported-syntax");
+    expect(text).toMatch(/unsupported syntax \(decorator\)/);
+    expect(text).toContain("nudo:entry-may-throw");
+
+    // failOnError: true ⇒ error 级诊断红构建，错误信息点名未支持的语法
+    const failing = buildWith(true);
+    await expect(failing.promise).rejects.toThrow(/unsupported:decorator/);
+    expect(failing.warnings.join("\n")).not.toContain("Failed to analyze");
   }
 });
 

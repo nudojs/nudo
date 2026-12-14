@@ -90,6 +90,13 @@ export type ContractSurfaceEntry = {
   params: Array<{ name: string; display: string }>;
   returns?: string;
   /**
+   * 侧车逃生标记（`{ skip: true }` / `{ opaque: true }` / `fn(..., { skip | opaque })`）：
+   * 该函数体不参与转译求值（skip = 只跳过体；opaque = 整条声明替换）。
+   * 打印面必须留痕——否则契约面把一个「已退出推断」的函数印成普通契约，
+   * 与 check 面的 skip 签名分裂。仅标记条目带此字段（普通条目的行逐字不变）。
+   */
+  escape?: "skip" | "opaque";
+  /**
    * 契约里**不在声明形参表**中的参数（Bug 559）：单列一栏并显式标注，
    * 不再顶替形参名（形参表只有一个来源 = 声明形参表，与 `nudo check`
    * 的签名面同口径）。
@@ -186,6 +193,9 @@ const NOT_FORMAL_MARK = "(not a formal parameter)";
 export function formatContractSurfaceLine(e: ContractSurfaceEntry): string {
   const params = `(${e.params.map((p) => `${p.name}: ${p.display}`).join(", ")})`;
   let line = `  ${e.fn}  [${e.source}]  ${params}`;
+  // 逃生标记紧跟形参表（与 core 的 `() => skip → R` 同读法）：
+  // `f  [handwritten]  (x: any)  [skip] → number()`
+  if (e.escape !== undefined) line += `  [${e.escape}]`;
   if (e.returns !== undefined) line += ` → ${e.returns}`;
   if (e.extraParams && e.extraParams.length > 0) {
     const extra = e.extraParams
@@ -304,6 +314,7 @@ function effectiveEntry(
       display: displays[i]!.length > 0 ? [...new Set(displays[i]!)].join(" | ") : "any",
     })),
     returns: eff.returns ? formatConstraint(eff.returns.constraint) : undefined,
+    ...(eff.escape !== undefined ? { escape: eff.escape.kind } : {}),
     ...(extraParams.length > 0 ? { extraParams } : {}),
     // BUG-081：无解 / 不可判定的合取随条目透出（信息本就在 eff 上，只是此前
     // 在打印边界被丢掉）。
@@ -642,6 +653,12 @@ type CachedEffectiveContract = {
    * 形状与 conflict 同款，便于缓存面无损透传。
    */
   undecidable?: { params: string[]; returns?: boolean };
+  /**
+   * 侧车逃生标记（`EffectiveContract.escape`）：`kind` 直存，`returns` 位按
+   * 约束编码无损还原。缺了它热缓存会把标记条目读回成普通契约 ⇒ 冷 / 热跑
+   * 的打印面分裂（冷跑印 `[skip]`、热跑不印）。
+   */
+  escape?: { kind: "skip" | "opaque"; returns?: { constraint: EncodedConstraint } };
 };
 
 /**
@@ -652,8 +669,11 @@ type CachedEffectiveContract = {
  *
  * v4（2026-12-10）：字段名 `__proto__` 此前落原型 setter 而丢失 ⇒ 编码输出
  * 可能缺键；旧表不得当命中读（否则修复对已缓存文件不可见）。
+ *
+ * v5（2026-12-13）：行里新增 `escape`（侧车逃生标记）；旧表没有该字段，
+ * 命中会把标记条目读回成普通契约 ⇒ 整层 miss。
  */
-const IFACE_TABLE_VERSION = 4;
+const IFACE_TABLE_VERSION = 5;
 
 /** null = implicit 负缓存 */
 type ContractTableJson = {
@@ -688,6 +708,16 @@ function cachedToEffective(
     source: e.source,
     ...(e.conflict ? { conflict: e.conflict } : {}),
     ...(e.undecidable ? { undecidable: e.undecidable } : {}),
+    ...(e.escape
+      ? {
+          escape: {
+            kind: e.escape.kind,
+            ...(e.escape.returns
+              ? { returns: decodeConstraint(e.escape.returns.constraint, nodes) }
+              : {}),
+          },
+        }
+      : {}),
   };
 }
 
@@ -821,6 +851,16 @@ export async function contractSurface(
             source: eff.source,
             ...(eff.conflict ? { conflict: eff.conflict } : {}),
             ...(eff.undecidable ? { undecidable: eff.undecidable } : {}),
+            ...(eff.escape
+              ? {
+                  escape: {
+                    kind: eff.escape.kind,
+                    ...(eff.escape.returns !== undefined
+                      ? { returns: { constraint: constraintToJson(eff.escape.returns, codec) } }
+                      : {}),
+                  },
+                }
+              : {}),
           };
         } catch {
           delete freshTable.fns[fn.name];

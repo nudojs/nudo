@@ -190,7 +190,9 @@ export {
   setMayThrowCollector, throwAbsToKinds, throwsKindCovered
 } from "./algebra/exec/may-throw.ts";
 export {
-  type EvalFallbackStats, getEvalFallbackStats, resetEvalFallbackStats
+  type EvalFallbackStats, getEvalFallbackStats, resetEvalFallbackStats,
+  type UnsupportedSyntaxRecord, unsupportedRecordsOf,
+  setSourceEscapeDeriver, type SourceEscapeDerivation, type SourceEscapeDeriver
 } from "./algebra/exec/run.ts";
 export {
   type ModuleInitCallThrow,

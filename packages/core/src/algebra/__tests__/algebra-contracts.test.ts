@@ -3,14 +3,15 @@
  */
 import { describe, it, expect, beforeEach } from "vitest";
 import { checkSource, pTrue, formatGithubAnnotations, formatGitlabCodeQuality, serializeCheckJson } from "../index.ts";
+import { transpileSource } from "../exec/transpile.ts";
 import { takeRefineDiags, extractRefineReturnFromSource, extractRefinesFromSource, setRefineDiagCollector } from "../refine.ts";
-import { takeContractDiags } from "../contract/contract.ts";
+import { takeContractDiags, effectiveContract, formatEffectiveContractDisplay } from "../contract/contract.ts";
 import { makeFiles, sidecarOpts } from "./nudo-constraints.ts";
 import { resetEngineCaches } from "./eval-helpers.ts";
 import { resetCheckSourceMemo, checkSource as checkSource_____check_check_ts } from "../check/check.ts";
 import { resetGeneralizeMemo, generalizeFromAst, buildArgsFromAssume } from "../generalize.ts";
 import { assertImplies } from "../postcondition.ts";
-import { absLit } from "../abs.ts";
+import { abs, absLit } from "../abs.ts";
 import { pTrue as pTrue_____pred_ts, predToString, gtNum, geNum, type Pred } from "../pred.ts";
 import { checkSource as checkSource___nudojs_core, pTrue as pTrue___nudojs_core, resetCheckSourceMemo as resetCheckSourceMemo___nudojs_core, resetGeneralizeMemo as resetGeneralizeMemo___nudojs_core } from "@nudojs/core";
 import type { CheckIssue } from "../check/check-report.ts";
@@ -1013,5 +1014,151 @@ describe("buildArgsFromAssume — TS 形参注解播种（BUG-158）", () => {
     const src = `export function noAnn(x) { return x + 1; }`;
     const args = buildArgsFromAssume(src, "noAnn", new Set());
     expect(args[0]!.shape.k).toBe("any");
+  });
+});
+
+describe("侧车逃生标记（skip / opaque）", () => {
+  const unsupported = `export function f() { using x = null; return 1; }\nexport function safe() { return 1; }\n`;
+  const check = (src: string, files: Record<string, string>, skips?: ReadonlyMap<string, import("../abs.ts").Abs | null>) => {
+    const { loadModule } = makeFiles(files);
+    return checkSource("/t/src.js", src, pTrue, {
+      loadModule,
+      fromFile: "/t/src.js",
+      ...(skips ? { skips } : {}),
+    });
+  };
+
+  it("skip 标记只跳过该函数体：unsupported 消失，兄弟函数仍完整分析", () => {
+    const r = check(unsupported, { "/t/src.nudo.js": `export const f = { skip: true };\n` });
+    expect(r.issues.filter((i) => i.code === "nudo:unsupported-syntax")).toHaveLength(0);
+    expect(r.ok).toBe(true);
+    expect(r.signatures?.find((s) => s.name === "safe")?.display).toBe("1");
+  });
+
+  it("skip 标记的 returns 成为发布签名", () => {
+    const r = check(unsupported, {
+      "/t/src.nudo.js": `import { number } from "@nudojs/core";\nexport const f = { skip: true, returns: number() };\n`,
+    });
+    expect(r.issues.filter((i) => i.code === "nudo:unsupported-syntax")).toHaveLength(0);
+    expect(r.signatures?.find((s) => s.name === "f")?.display).toBe("number");
+  });
+
+  it("fn(..., { skip: true }) 与独立标记同义", () => {
+    const r = check(unsupported, {
+      "/t/src.nudo.js": `import { fn, number } from "@nudojs/core";\nexport const f = fn({}, number(), { skip: true });\n`,
+    });
+    expect(r.issues.filter((i) => i.code === "nudo:unsupported-syntax")).toHaveLength(0);
+    expect(r.signatures?.find((s) => s.name === "f")?.display).toBe("number");
+  });
+
+  it("opaque 标记替换整条顶层声明（不转译原初始化器）", () => {
+    const src = `export const f = () => { using x = null; return 1; };\nexport function safe() { return 1; }\n`;
+    const r = check(src, { "/t/src.nudo.js": `export const f = { opaque: true };\n` });
+    expect(r.issues.filter((i) => i.code === "nudo:unsupported-syntax")).toHaveLength(0);
+    expect(r.signatures?.find((s) => s.name === "f")?.display).toBe("unknown");
+    expect(r.signatures?.find((s) => s.name === "safe")?.display).toBe("1");
+  });
+
+  it("default 导出的 opaque 标记按整条导出语句替换", () => {
+    const src = `export default () => { using x = null; return 1; };\n`;
+    const r = check(src, { "/t/src.nudo.js": `export default { opaque: true };\n` });
+    expect(r.issues.filter((i) => i.code === "nudo:unsupported-syntax")).toHaveLength(0);
+  });
+
+  it("类成员袋里的标记只跳过该成员，且不连坐其它类的同名方法", () => {
+    const src = `export class C { m() { using x = null; return 1; } n() { return 2; } }\nexport class D { m() { return 2; } }\nexport function useD() { return new D().m(); }\n`;
+    const baseline = check(src, {});
+    expect(baseline.issues.filter((i) => i.code === "nudo:unsupported-syntax")).toHaveLength(1);
+    const r = check(src, { "/t/src.nudo.js": `export const C = { m: { skip: true } };\n` });
+    expect(r.issues.filter((i) => i.code === "nudo:unsupported-syntax")).toHaveLength(0);
+    expect(r.signatures?.find((s) => s.name === "useD")?.display).toBe("2");
+    // 限定名键只命中 C.m：直接转译时 D.m 的真实体仍在。
+    const out = transpileSource(
+      `export class A { m() { return 1; } }\nexport class B { m() { return 2; } }\n`,
+      { mode: "analyze", skips: new Map([["A.m", null]]) },
+    );
+    expect(out.match(/return \$unknown\(\)/g)).toHaveLength(1);
+    expect(out).toContain("return($lit(2))");
+  });
+
+  it("类级 skip 标记展开到成员入口：成员签名走声明面，不残留 unknown 成员读", () => {
+    const src = `function dec(t) { return t; }\n@dec\nexport class A { m() { return this.x; } static s() { return 1; } get g() { return 2; } }\n`;
+    const baseline = check(src, {});
+    expect(baseline.issues.some((i) => i.code === "nudo:unsupported-syntax")).toBe(true);
+    expect(baseline.issues.some((i) => i.code === "nudo:entry-may-throw")).toBe(true);
+    const r = check(src, { "/t/src.nudo.js": `export const A = { skip: true };\n` });
+    const display = (n: string) => r.signatures?.find((s) => s.name === n)?.display;
+    expect(display("A")).toBe("any");
+    expect(display("A.m")).toBe("any");
+    expect(display("A.s")).toBe("any");
+    expect(display("A.g")).toBe("any");
+    expect(r.issues).toEqual([]);
+  });
+
+  it("default 导出的 skip 对匿名函数与箭头形态都生效", () => {
+    const fn = check(`export default function () { using x = null; return 1; }\n`, {
+      "/t/src.nudo.js": `import { number } from "@nudojs/core";\nexport default { skip: true, returns: number() };\n`,
+    });
+    expect(fn.issues.filter((i) => i.code === "nudo:unsupported-syntax")).toHaveLength(0);
+    expect(fn.signatures?.find((s) => s.name === "default")?.display).toBe("number");
+    const arrow = check(`export default () => { using x = null; return 1; };\n`, {
+      "/t/src.nudo.js": `export default { skip: true };\n`,
+    });
+    expect(arrow.issues.filter((i) => i.code === "nudo:unsupported-syntax")).toHaveLength(0);
+  });
+
+  it("源码 skip 表优先于同名侧车标记，缺失返回位时由侧车补齐", () => {
+    const source = `export function f() { using x = null; return 1; }\n`;
+    const side = `import { number } from "@nudojs/core";\nexport const f = { skip: true, returns: number() };\n`;
+    const declared = check(
+      source,
+      { "/t/src.nudo.js": side },
+      new Map([["f", abs({ k: "prim", type: "string" }, undefined, undefined, "path")]]),
+    );
+    expect(declared.signatures?.find((s) => s.name === "f")?.display).toBe("string");
+    const filled = check(source, { "/t/src.nudo.js": side }, new Map([["f", null]]));
+    expect(filled.signatures?.find((s) => s.name === "f")?.display).toBe("number");
+  });
+
+  it("非法标记报 contract-load 且标记不生效", () => {
+    const r = check(unsupported, { "/t/src.nudo.js": `export const f = { skip: "yes" };\n` });
+    const load = r.issues.filter((i) => i.code === "nudo:contract-load");
+    expect(load).toHaveLength(1);
+    expect(load[0]!.message).toContain("skip must be true");
+    expect(r.issues.filter((i) => i.code === "nudo:unsupported-syntax")).toHaveLength(1);
+  });
+
+  it("近似打错的孤儿标记被点名，不静默丢弃", () => {
+    const r = check(`export function fetchUser() { return 1; }\n`, {
+      "/t/src.nudo.js": `export const fetchUsr = { skip: true };\n`,
+    });
+    const load = r.issues.filter((i) => i.code === "nudo:contract-load");
+    expect(load).toHaveLength(1);
+    expect(load[0]!.message).toContain("did you mean 'fetchUser'");
+  });
+
+  it("展示面：fn 携带 skip 时保留形参义务", () => {
+    const { loadModule } = makeFiles({
+      "/t/src.nudo.js": `import { fn, number } from "@nudojs/core";\nexport const f = fn({ x: number() }, number(), { skip: true });\n`,
+    });
+    const eff = effectiveContract(`export function f(x) { return x; }`, "f", {
+      loadModule,
+      fromFile: "/t/src.js",
+    });
+    expect(formatEffectiveContractDisplay(eff!)).toBe("(x: number()) => skip → number()");
+  });
+
+  it("展示面：opaque => 返回约束", () => {
+    const { loadModule } = makeFiles({
+      "/t/src.nudo.js": `// marker line\n\nexport const f = { opaque: true, returns: number() };\n`,
+    });
+    const eff = effectiveContract(`export function f() { return 1; }`, "f", {
+      loadModule,
+      fromFile: "/t/src.js",
+    });
+    expect(eff?.escape?.kind).toBe("opaque");
+    expect(eff?.escape?.returns).toBeDefined();
+    expect(eff?.sidecarLine).toBe(3);
+    expect(formatEffectiveContractDisplay(eff!)).toBe("() => opaque → number()");
   });
 });

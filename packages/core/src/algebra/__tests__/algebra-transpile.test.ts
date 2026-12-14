@@ -9,6 +9,7 @@ import { predToString, pTrue as pTrue_____pred_ts, } from "../pred.ts";
 import { sidecarOpts, makeFiles, issuesOf, sigOf, l2Count, stdOpts, withStdImport } from "./nudo-constraints.ts";
 import { anyAbs, litValue as litValue_____abs_ts, numLit, abs, absLit, num as num_____abs_ts, type Abs as Abs_____abs_ts, type Shape } from "../abs.ts";
 import { parseSource } from "../parse-source.ts";
+import { NudoUnsupportedError } from "../exec/unsupported.ts";
 import { injectForFunctionScope, generalizeFromAst, resetGeneralizeMemo } from "../generalize.ts";
 import {
   runTranspiled,
@@ -4501,8 +4502,8 @@ export function tricky(g) { return g().x++; }`;
   }
   {
     expect(effects(`export function f(g) { return g().x; }`, "f")).toContain("TypeError");
-    // 转译器拒绝 ⇒ 模块整体未求值（这正是「证据整条丢失」的根因）
-    expect(() => effects(updSrc, "f")).toThrow();
+    // 局部降级：受损入口退化为 unknown，不再整模块抛；L2 由 check 面 fail-closed
+    expect(() => effects(updSrc, "f")).not.toThrow();
   }
 });
 
@@ -5618,15 +5619,23 @@ c.m(1);
 // TS 声明合并（function / class / enum + 同名 namespace）
 // ---------------------------------------------------------------------------
 describe("TS 声明合并：同名 namespace 不得覆盖同名值绑定", () => {
-  it("transpile：function + namespace 不再发同名 const（改前 `const f = $unknown()` 与 `function f` 重复 ⇒ 产物非法）；模块可装载且 f(1) = 2", () => {
+  it("transpile：function + namespace 严格路径显式拒绝合并；降级路径不发同名 const 且保留 function f", () => {
     const merged = `export function f(x: number): number { return x + 1; }
 export namespace f { export const v = 1; }`;
-    const code = transpileSource(merged, { target: "host", runtimeImport: null, filename: "/t/m.ts" });
+    expect(() => transpileSource(merged, { target: "host", runtimeImport: null, filename: "/t/m.ts" })).toThrow(
+      NudoUnsupportedError,
+    );
+    const code = transpileSource(merged, {
+      target: "host",
+      runtimeImport: null,
+      filename: "/t/m.ts",
+      degradeUnsupported: true,
+    });
     expect(code).not.toContain("const f = $unknown()");
     expect(code).toContain("function f(x)");
   });
 
-  it("check：三形态（function / class / enum + 同名 namespace）与无 namespace 对照同判 OK，签名不回退 unknown", () => {
+  it("check：三形态（function / class / enum + 同名 namespace）显式降级，不再静默合并", () => {
     const ctl = checkSource("/t/ctl.ts", `export function merged(x: number): number { return x + 1; }`, pTrue, stdOpts);
     expect(sigOf(ctl, "merged")).toContain("number");
     expect(ctl.issues.filter((i) => i.code === "nudo:module-throw")).toEqual([]);
@@ -5639,9 +5648,12 @@ export namespace f { export const v = 1; }`,
       stdOpts,
     );
     expect(fn.issues.filter((i) => i.code === "nudo:module-throw")).toEqual([]);
-    // 与无 namespace 的对照**同签名**（不回退 unknown）
-    expect(sigOf(fn, "f")).toBe(sigOf(ctl, "merged"));
+    expect(fn.issues.some((i) => i.code === "nudo:unsupported-syntax" && i.fn === "f")).toBe(true);
+    expect(fn.summary.degraded).toBe(1);
+    expect(sigOf(fn, "f")).toContain("number");
     expect(sigOf(fn, "f")).not.toContain("unknown");
+    // 受损同名绑定 fail-closed：L2 不因降级而放行
+    expect(l2Count(fn, "f")).toBe(1);
 
     const cl = checkSource(
       "/t/cl.ts",
@@ -5652,6 +5664,7 @@ export function h(): number { return new C().n; }`,
       stdOpts,
     );
     expect(cl.issues.filter((i) => i.code === "nudo:module-throw")).toEqual([]);
+    expect(cl.issues.some((i) => i.code === "nudo:unsupported-syntax" && i.fn === "C")).toBe(true);
     expect(sigOf(cl, "h")).toBe("1");
 
     const en = checkSource(
@@ -5663,10 +5676,13 @@ export function g(): number { return E.A; }`,
       stdOpts,
     );
     expect(en.issues.filter((i) => i.code === "nudo:module-throw")).toEqual([]);
-    expect(sigOf(en, "g")).toBe("1");
+    // enum 值在合并语义下不可建模 ⇒ E 与指向它的 g 都显式退化，不静默折 1。
+    expect(en.issues.filter((i) => i.code === "nudo:unsupported-syntax").length).toBeGreaterThan(0);
+    expect(en.summary.degraded).toBeGreaterThan(0);
+    expect(sigOf(en, "g")).toContain("unknown");
   });
 
-  it("裸 namespace 发运行时对象（BUG-369）；同名 namespace 重复声明只发一次（改前：重复词法声明 ⇒ 整模块 fail-closed）", () => {
+  it("裸 namespace 发运行时对象；同名 namespace 重复声明在降级路径只发一次", () => {
     const bare = transpileSource(
       `export namespace N { export const v = 1; }`,
       { target: "host", runtimeImport: null, filename: "/t/bare.ts" },
@@ -5674,11 +5690,19 @@ export function g(): number { return E.A; }`,
     expect(bare).toContain("const N = (() =>");
     expect(bare).toContain("$obj(");
 
+    expect(() =>
+      transpileSource(
+        `export namespace M { export const a = 1; }
+export namespace M { export const b = 2; }
+export function probe(): number { return 1; }`,
+        { target: "host", runtimeImport: null, filename: "/t/twice.ts" },
+      ),
+    ).toThrow(NudoUnsupportedError);
     const twice = transpileSource(
       `export namespace M { export const a = 1; }
 export namespace M { export const b = 2; }
 export function probe(): number { return 1; }`,
-      { target: "host", runtimeImport: null, filename: "/t/twice.ts" },
+      { target: "host", runtimeImport: null, filename: "/t/twice.ts", degradeUnsupported: true },
     );
     expect(twice.split("const M = (() =>").length - 1).toBe(1);
     expect(call("export namespace M { export const a = 1; }\nexport namespace M { export const b = 2; }\nexport function probe() { return 1; }", "probe").result.shape.k).not.toBe("never");

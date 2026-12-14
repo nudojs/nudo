@@ -347,6 +347,18 @@ Context: [`any` 与 `unknown`](../concepts/limits.md#any-与-unknown) · [依赖
 
 Context: [nudo check](../guides/check.md#what-it-checks)
 
+### `nudo:unsupported-syntax` {#nudo-unsupported-syntax}
+
+```text
+unsupported syntax (using) — declaration degraded to unknown; sibling declarations were still analyzed
+```
+
+声明使用了转译 / 求值路径未建模的构造（`using` / `await using`、类 `accessor`、装饰器、合并 `namespace` / `enum` 等显式不支持形态）。整个模块不再连坐失败：只有该声明降级为 `$unknown()`，兄弟函数与导出照常完成分析、照常做 L2 throws 检查。**Warning** —— 精度边界，本身永不作为门禁失败；受影响入口在 L2 抛错分析中仍按 fail-closed 处理（`nudo:entry-may-throw`），兄弟入口照常完整分析。存在降级时，check 摘要会给出 `degraded` 计数。
+
+**修复：** 改写成已建模的形态，或用 `@nudo:skip => T` / 语句级 `// @nudo:opaque => T` 显式跳过该声明。侧车绑定的声明可用 `export const f = { skip: true }`（可带 `returns: T`）或 `{ opaque: true }` 达到同一效果。
+
+Context: [nudo check](../guides/check.md#what-it-checks) · [@nudo:skip](../concepts/directives.md#nudoskip--skip-evaluation)
+
 ### `nudo:unproven-return` {#nudo-unproven-return}
 
 Return postcondition could not be proved (any / unknown / opaque face, or a widened/bound-less arm facing a bounded obligation, or an out-of-bounds marker arm — an abstract index read like `d[m][n]` on a loop-built table joins a synthetic `undefined`; the loop-bound/length relation is lost, so neither proof nor disproof is possible). A bare widened `prim` arm still proves a bound-less prim contract (`number()` / `string()`) — the value domain is known even without term/pred evidence; only bounds (`gt(0)`, `int`, …) remain unprovable. **Warning** — inference failed to discharge the obligation; do not treat as success. Distinct from `nudo:constraint-violated` (definite violation).

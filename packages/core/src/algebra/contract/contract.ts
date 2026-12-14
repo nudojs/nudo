@@ -49,6 +49,7 @@ import {
   type NudoConstraint,
   type NudoField,
   isNudoConstraint,
+  asNestedConstraint,
   fnConstraintToEntryReqs,
   throwConstraintToKinds,
   derefConstraint,
@@ -208,6 +209,22 @@ export type EffectiveContract = {
    * fn() 导出，跨导出不复用）。缺省 = 无跨槽 binder。
    */
   binders?: Record<string, NudoConstraint>;
+  /**
+   * 侧车逃生标记（`{ skip: true }` / `{ opaque: true }` 独立导出，或
+   * `fn(..., { skip: true })` 第三参）：本条目不执法形参 / 返回义务，宿主在
+   * 转译期直接 stub 该声明；`returns`（若有）是声明的返回位。
+   */
+  escape?: SidecarEscapeMarker;
+};
+
+/**
+ * 侧车逃生标记：`skip` 只跳过函数体（保留调用与形参义务），`opaque` 把整条
+ * 声明替换为声明值（纯替换，不求值原语句）。`returns` 可选——缺省时 skip
+ * 发布 any、opaque 发布 unknown。
+ */
+export type SidecarEscapeMarker = {
+  kind: "skip" | "opaque";
+  returns?: NudoConstraint;
 };
 
 /** 路径是否落在 projectDir 内（含根本身）；分隔符归一后前缀比较 */
@@ -237,13 +254,66 @@ export function sidecarAutoBindAllowed(
   return false;
 }
 
+/**
+ * 侧车 marker 导出声明所在行（1-based；CodeLens `#L<n>` 跳转目标）。
+ * 只解析、不执行；形态无法定位 → undefined（链接只到文件，不猜行号）。
+ */
+function markerExportLineOf(src: string, name: string): number | undefined {
+  let ast: ReturnType<typeof parseSource>;
+  try {
+    ast = parseSource(src, { errorRecovery: true });
+  } catch {
+    return undefined;
+  }
+  const lineOf = (n: unknown): number | undefined => {
+    const loc = (n as { loc?: { start?: { line?: number } } }).loc;
+    const line = loc?.start?.line;
+    return typeof line === "number" ? line : undefined;
+  };
+  const nameOf = (n: unknown): string | undefined => {
+    const v = (n as { name?: unknown; value?: unknown }).name ?? (n as { value?: unknown }).value;
+    return typeof v === "string" ? v : undefined;
+  };
+  for (const raw of ast.program.body as unknown[]) {
+    const stmt = raw as {
+      type?: string;
+      declaration?: {
+        type?: string;
+        id?: unknown;
+        declarations?: Array<{ id?: unknown }>;
+      } | null;
+      specifiers?: unknown[];
+    };
+    if (stmt.type === "ExportDefaultDeclaration" && name === "default") return lineOf(stmt);
+    if (stmt.type !== "ExportNamedDeclaration") continue;
+    const decl = stmt.declaration;
+    if (decl) {
+      if (decl.type === "FunctionDeclaration" || decl.type === "ClassDeclaration") {
+        if (nameOf(decl.id) === name) return lineOf(stmt);
+      } else if (decl.type === "VariableDeclaration") {
+        for (const d of decl.declarations ?? []) {
+          const id = d.id as { type?: string; name?: string } | undefined;
+          if (id?.type === "Identifier" && id.name === name) return lineOf(stmt);
+        }
+      }
+    }
+    for (const spec of stmt.specifiers ?? []) {
+      const s = spec as { exported?: unknown; local?: unknown };
+      if (nameOf(s.exported) === name || nameOf(s.local) === name) return lineOf(stmt);
+    }
+  }
+  return undefined;
+}
+
 /** 侧车同名绑定（已过 autoBind/本地导出门）；无侧车来源 → undefined */
 type SidecarBinding =
   | {
       ok: true;
       sidecarPath: string;
       /** fn() 形态约束（Phase 1 唯一消费形态；非 fn 形态已收集诊断） */
-      constraint: NudoConstraint & { fn: NonNullable<NudoConstraint["fn"]> };
+      constraint?: NudoConstraint & { fn: NonNullable<NudoConstraint["fn"]> };
+      /** 独立标记导出 / fn opts 携带的逃生标记 */
+      escape?: SidecarEscapeMarker;
       generated: boolean;
       /** 形参表达式源码（运行时标志；派生形参未登记 → 缺席） */
       paramTexts?: SidecarParamTexts;
@@ -615,9 +685,29 @@ function reportOrphanSidecarExports(
       if (depth <= 0 || typeof x !== "object" || x === null || Array.isArray(x)) return false;
       return Object.keys(x).some((k) => {
         const v = (x as Record<string, unknown>)[k];
-        return isNudoConstraint(v) || nestedConstraint(v, depth - 1);
+        return (
+          isNudoConstraint(v) ||
+          isSidecarEscapeMarkerLike(v) ||
+          nestedConstraint(v, depth - 1)
+        );
       });
     };
+    const marker = sidecarEscapeMarkerOf(v);
+    if (marker !== undefined) {
+      const hint = srcExports.find((s) => looksLikeTypo(name, s));
+      // 合法孤儿标记按既有「只报近似打错」口径；非法标记无论是否近似都报
+      // （形态错误不得静默）。
+      if (!marker.ok || hint !== undefined) {
+        collectDiag({
+          code: DIAG.contractLoad,
+          message: marker.ok
+            ? `sidecar '${spec}' export '${name}' has no matching source function (source exports: ${srcExports.join(", ") || "(none)"}) — did you mean '${hint}'? the ${marker.marker.kind} marker is not applied`
+            : `sidecar '${spec}' export '${name}' has an invalid escape marker: ${marker.reason} — the marker is not applied`,
+          file: sidecarPath,
+        });
+      }
+      continue;
+    }
     if (!isNudoConstraint(v) || !v.fn) {
       // 非 fn 的 **Nudo 约束**（`export const findings = array(...)`）是契约库
       // 的正常条目，不是「袋」——只有普通对象才进入嵌套扫描。
@@ -653,7 +743,10 @@ function isNestedConstraintBag(v: unknown): boolean {
   try {
     // Reflect.ownKeys 而非 Object.keys：只有 well-known symbol 键成员的袋
     // （`{ [Symbol.iterator]: fn(…) }`）也是袋——否则类条目把它当「非约束导出」报错
-    return Reflect.ownKeys(v).some((k) => isNudoConstraint((v as Record<PropertyKey, unknown>)[k]));
+    return Reflect.ownKeys(v).some((k) => {
+      const member = (v as Record<PropertyKey, unknown>)[k];
+      return isNudoConstraint(member) || isSidecarEscapeMarkerLike(member);
+    });
   } catch {
     return false;
   }
@@ -744,6 +837,81 @@ function sourceEntryIsClass(source: string, fnName: string): boolean {
     if (aliasExport.get(name) === fnName) return true;
   }
   return false;
+}
+
+const SIDECAR_ESCAPE_KEYS = new Set(["skip", "opaque", "returns"]);
+
+/**
+ * 独立标记导出 `{ skip: true }` / `{ opaque: true, returns: T }` 的形态判定。
+ *
+ * 返回：
+ * - `undefined`：不是标记尝试（无 `skip` / `opaque` 自有键）——交给既有约束闸门；
+ * - `{ ok: true, marker }`：合法标记；
+ * - `{ ok: false, reason }`：疑似标记但形态非法（类型不对 / 两个 flag 同时
+ *   为真 / 未知键 / returns 不是约束）——必须报 `nudo:contract-load`，不得静默。
+ */
+function sidecarEscapeMarkerOf(
+  v: unknown,
+): { ok: true; marker: SidecarEscapeMarker } | { ok: false; reason: string } | undefined {
+  if (typeof v !== "object" || v === null || Array.isArray(v)) return undefined;
+  const rec = v as Record<string, unknown>;
+  const hasSkip = Object.hasOwn(rec, "skip");
+  const hasOpaque = Object.hasOwn(rec, "opaque");
+  if (!hasSkip && !hasOpaque) return undefined;
+  if (hasSkip && rec.skip !== true) {
+    return { ok: false, reason: `skip must be true, got ${describeMarkerValue(rec.skip)}` };
+  }
+  if (hasOpaque && rec.opaque !== true) {
+    return { ok: false, reason: `opaque must be true, got ${describeMarkerValue(rec.opaque)}` };
+  }
+  if (hasSkip && hasOpaque) {
+    return { ok: false, reason: "skip and opaque are mutually exclusive" };
+  }
+  const unknown = Object.keys(rec).filter((k) => !SIDECAR_ESCAPE_KEYS.has(k));
+  if (unknown.length > 0) {
+    return {
+      ok: false,
+      reason: `unknown key(s) ${unknown.map((k) => JSON.stringify(k)).join(", ")}; allowed keys are skip, opaque, returns`,
+    };
+  }
+  let returns: NudoConstraint | undefined;
+  if (Object.hasOwn(rec, "returns")) {
+    try {
+      returns = asNestedConstraint(rec.returns, "sidecar escape returns");
+    } catch {
+      return {
+        ok: false,
+        reason: "returns must be a Nudo constraint (number() / string() / lit(…) / …)",
+      };
+    }
+  }
+  return {
+    ok: true,
+    marker: {
+      kind: hasSkip ? "skip" : "opaque",
+      ...(returns !== undefined ? { returns } : {}),
+    },
+  };
+}
+
+/** 标记对象判定（不校验内部形态；用于袋 / 孤儿扫描的「像标记」判据）。 */
+function isSidecarEscapeMarkerLike(v: unknown): boolean {
+  return (
+    typeof v === "object" &&
+    v !== null &&
+    !Array.isArray(v) &&
+    (Object.hasOwn(v, "skip") || Object.hasOwn(v, "opaque"))
+  );
+}
+
+function describeMarkerValue(v: unknown): string {
+  if (v === undefined) return "undefined";
+  if (typeof v === "string") return JSON.stringify(v);
+  try {
+    return JSON.stringify(v);
+  } catch {
+    return String(v);
+  }
 }
 
 function loadSidecarBinding(
@@ -924,6 +1092,25 @@ function loadSidecarBinding(
   // 里找一个不存在的导出。
   const boundExport = bindingLabel ?? fnName;
   const srcFnSuffix = boundExport === fnName ? "" : ` (source function '${fnName}')`;
+  const marker = sidecarEscapeMarkerOf(binding);
+  if (marker !== undefined) {
+    if (!marker.ok) {
+      collectDiag({
+        code: DIAG.contractLoad,
+        message: `sidecar '${spec}' export '${boundExport}' has an invalid escape marker: ${marker.reason}${srcFnSuffix} — use { skip: true } / { opaque: true }, optionally with returns: <constraint>`,
+        file: sidecarPath,
+      });
+      return { ok: false };
+    }
+    const markerLine = markerExportLineOf(sidecarSrc, boundExport);
+    return {
+      ok: true,
+      sidecarPath,
+      escape: marker.marker,
+      generated: false,
+      ...(markerLine !== undefined ? { sidecarLine: markerLine } : {}),
+    };
+  }
   if (!isNudoConstraint(binding)) {
     collectDiag({
       code: DIAG.contractLoad,
@@ -961,10 +1148,19 @@ function loadSidecarBinding(
     bindingKey !== undefined
       ? lookupSidecarParamTexts(sidecarPath, hashSource(sidecarSrc), bindingKey)
       : undefined;
+  const fnEscape = binding.fn.escape;
   return {
     ok: true,
     sidecarPath,
     constraint: binding as NudoConstraint & { fn: NonNullable<NudoConstraint["fn"]> },
+    ...(fnEscape !== undefined
+      ? {
+          escape: {
+            kind: fnEscape,
+            ...(binding.fn.returns !== undefined ? { returns: binding.fn.returns } : {}),
+          },
+        }
+      : {}),
     generated: isGenerated,
     ...(info?.texts !== undefined ? { paramTexts: info.texts } : {}),
     ...(info?.line !== undefined ? { sidecarLine: info.line } : {}),
@@ -1314,6 +1510,29 @@ export function effectiveContract(
     });
   }
   const sidecarFnRaw = sidecar.ok ? sidecar.constraint : undefined;
+  const sidecarEscape = sidecar.ok ? sidecar.escape : undefined;
+  // 独立标记导出（无 fn 约束）：只携带逃生标记与（可选）声明返回位。
+  // fn(..., { skip }) 形态继续走正常契约路径（形参义务仍展示 / 执法），
+  // escape 附加在最终 EffectiveContract 上。
+  if (sidecarEscape !== undefined && sidecarFnRaw === undefined) {
+    return {
+      fnName,
+      params: [],
+      ...(sidecarEscape.returns !== undefined
+        ? { returns: { constraint: sidecarEscape.returns } }
+        : {}),
+      ...(sidecar.ok
+        ? {
+            sidecarPath: sidecar.sidecarPath,
+            ...(sidecar.sidecarLine !== undefined
+              ? { sidecarLine: sidecar.sidecarLine }
+              : {}),
+          }
+        : {}),
+      source: "handwritten",
+      escape: sidecarEscape,
+    };
+  }
   // ABS-01 fail-closed：ref 找不到同树 bind ⇒ 加载期诊断，该侧车不参与执法
   // （不得退化成 any() = 假绿）
   const unboundRefs = sidecarFnRaw ? collectUnboundRefs(sidecarFnRaw) : [];
@@ -1401,6 +1620,7 @@ export function effectiveContract(
             }
           : {}),
         source: "generated",
+        ...(sidecarEscape !== undefined ? { escape: sidecarEscape } : {}),
         ...bindersField,
         ...(generatedSegment !== undefined ? { generated: generatedSegment } : {}),
       };
@@ -1549,6 +1769,7 @@ export function effectiveContract(
         }
       : {}),
     source: "handwritten",
+    ...(sidecarEscape !== undefined ? { escape: sidecarEscape } : {}),
     ...bindersField,
     ...(conflictParams.length > 0 || conflictReturns
       ? {
@@ -1822,6 +2043,14 @@ export function formatConstraint(c: NudoConstraint): string {
 
 /** EffectiveContract → 契约展示串（与 CLI contract 打印同口径，不含函数名） */
 export function formatEffectiveContractDisplay(eff: EffectiveContract): string {
+  if (eff.escape !== undefined) {
+    const params = eff.params
+      .map((p) => `${p.param}: ${p.display ?? formatConstraint(p.constraint)}`)
+      .join(", ");
+    const retConstraint = eff.escape.returns ?? eff.returns?.constraint;
+    const ret = retConstraint !== undefined ? ` → ${formatConstraint(retConstraint)}` : "";
+    return `(${params}) => ${eff.escape.kind}${ret}`;
+  }
   // 参数契约优先展示声明形态（侧车表达式原文 / 指令约束名）——
   // 惰性联合的无损展开可达数万字符（issue #120 同源问题）；
   // 无声明形态（派生形参）→ 组合式显示（诚实降级）

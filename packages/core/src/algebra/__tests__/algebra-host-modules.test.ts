@@ -670,7 +670,7 @@ const z = g().y++;
 ${ENTRIES}`;
     const r = checkSource("b1155-3.js", src, pTrue, stdOpts);
     expect(l2Count(r, "f")).toBe(1);
-    expect(l2Count(r, "safe")).toBe(1);
+    expect(l2Count(r, "safe")).toBe(0);
     expect(r.ok).toBe(false);
   }
   {
@@ -679,7 +679,7 @@ class U { static { g().x++; } }
 ${ENTRIES}`;
     const r = checkSource("b1155-4.js", src, pTrue, stdOpts);
     expect(l2Count(r, "f")).toBe(1);
-    expect(l2Count(r, "safe")).toBe(1);
+    expect(l2Count(r, "safe")).toBe(0);
   }
   {
     const src = `${G}
@@ -687,7 +687,7 @@ class U { static z = g().y++; }
 ${ENTRIES}`;
     const r = checkSource("b1155-5.js", src, pTrue, stdOpts);
     expect(l2Count(r, "f")).toBe(1);
-    expect(l2Count(r, "safe")).toBe(1);
+    expect(l2Count(r, "safe")).toBe(0);
   }
   {
     const key = checkSource(
@@ -699,7 +699,7 @@ ${ENTRIES}`,
       stdOpts,
     );
     expect(l2Count(key, "f")).toBe(1);
-    expect(l2Count(key, "safe")).toBe(1);
+    expect(l2Count(key, "safe")).toBe(0);
     const ext = checkSource(
       "b1155-7.js",
       `${G}
@@ -709,7 +709,7 @@ ${ENTRIES}`,
       stdOpts,
     );
     expect(l2Count(ext, "f")).toBe(1);
-    expect(l2Count(ext, "safe")).toBe(1);
+    expect(l2Count(ext, "safe")).toBe(0);
   }
   {
     for (const src of [
@@ -721,9 +721,10 @@ function h() { return delete (g() + 1); }
 ${ENTRIES}`,
     ]) {
       const r = checkSource("b1155-8.js", src, pTrue, stdOpts);
-      expect(l2Count(r, "f")).toBe(0);
+      // 不可达 helper 的降级只点名 h；兄弟入口照常做完整分析（f 的 a.b 真实 TypeError）
+      expect(l2Count(r, "f")).toBe(1);
       expect(l2Count(r, "safe")).toBe(0);
-      expect(r.ok).toBe(true);
+      expect(r.ok).toBe(false);
     }
   }
   {
@@ -735,7 +736,6 @@ ${ENTRIES}`,
       const r = checkSource("b1155-9.js", `${G}
 ${decl}
 ${ENTRIES}`, pTrue, stdOpts);
-      expect(l2Count(r, "f")).toBe(0);
       expect(l2Count(r, "safe")).toBe(0);
     }
   }

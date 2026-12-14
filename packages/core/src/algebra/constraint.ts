@@ -110,6 +110,12 @@ export type NudoFnConstraint = {
   params: Record<string, NudoConstraint>;
   returns?: NudoConstraint;
   throws?: NudoConstraint;
+  /**
+   * 逃生标记（侧车 `fn(..., { skip: true })` / `{ opaque: true }`）：与独立标记
+   * 导出 `{ skip: true }` / `{ opaque: true }` 同义——宿主在转译期直接 stub
+   * 该声明，不转译、不求值原函数体；`returns` 即声明的返回位。
+   */
+  escape?: "skip" | "opaque";
 };
 
 function isConstraint(x: unknown): x is NudoConstraint {
@@ -640,7 +646,7 @@ export function litC(v: import("./term.ts").LiteralValue): ConstraintBuilder {
  * union/array/shape/fn 嵌套位接受：约束构建器，或指令文法的具体字面量
  * （5 / "hi" / true / null / undefined）。字面量归一为 litC(v) 约束。
  */
-function asNestedConstraint(x: unknown, ctx: string): NudoConstraint {
+export function asNestedConstraint(x: unknown, ctx: string): NudoConstraint {
   if (isConstraint(x)) return toPlainConstraint(x);
   if (
     x === null ||
@@ -785,19 +791,28 @@ export function constraintAdmitsNullish(
 }
 
 /**
- * fn(params, returns?, { throws? })：一等函数约束。
+ * fn(params, returns?, { throws?, skip?, opaque? })：一等函数约束。
  * Phase 1 只展示不执法：参数位 instantiate 恒真（pTrue），
  * 逐参约束经 fnConstraintToEntryReqs 消费。
  *
  * 第三实参（opts）做**形态校验**（Bug 357）：
  * - opts 必须是对象 —— 否则整条 throws 申报被静默丢弃（零诊断假红）；
  * - opts.throws 归一后必须能抽出至少一个错误名（throwConstraintToKinds 非
- *   undefined）—— 否则 throws 义务无声消失，用户已申报却仍报 may-throw。
+ *   undefined）—— 否则 throws 义务无声消失，用户已申报却仍报 may-throw；
+ * - opts.skip / opts.opaque 只接受字面 `true` 且互斥 —— 侧车逃生标记
+ *   （与独立 `{ skip: true }` / `{ opaque: true }` 导出同义），形态错必须
+ *   显式失败而不是静默丢掉逃生意图。
  */
 export function fn(
   params: Record<string, NudoConstraint | ConstraintBuilder | number | string | boolean | null | undefined>,
   returns?: NudoConstraint | ConstraintBuilder | number | string | boolean | null | undefined,
-  opts?: { throws?: NudoConstraint | ConstraintBuilder | number | string | boolean | null | undefined },
+  opts?: {
+    throws?: NudoConstraint | ConstraintBuilder | number | string | boolean | null | undefined;
+    /** 逃生标记：跳过函数体转译 / 求值（与独立标记导出同义） */
+    skip?: boolean;
+    /** 逃生标记：纯替换整条声明，不求值原语句 */
+    opaque?: boolean;
+  },
 ): ConstraintBuilder {
   // 字段表实参守卫（Bug 352 / 353 同源，Bug 1112）：缺参 / 非对象 ⇒ 点名构造器 +
   // 说明缺参，**不把宿主原文**（"Cannot convert undefined or null to object"）
@@ -824,6 +839,15 @@ export function fn(
       }
       throwsSlot = declared;
     }
+    if (opts.skip !== undefined && opts.skip !== true) {
+      throw new Error(`nudo fn(): skip must be true when present, got ${describeValue(opts.skip)}`);
+    }
+    if (opts.opaque !== undefined && opts.opaque !== true) {
+      throw new Error(`nudo fn(): opaque must be true when present, got ${describeValue(opts.opaque)}`);
+    }
+    if (opts.skip === true && opts.opaque === true) {
+      throw new Error("nudo fn(): skip and opaque are mutually exclusive");
+    }
   }
   return makeBuilder(undefined, [], {
     fn: {
@@ -832,6 +856,8 @@ export function fn(
         ? { returns: asNestedConstraint(returns, "fn return value") }
         : {}),
       ...(throwsSlot !== undefined ? { throws: throwsSlot } : {}),
+      ...(opts?.skip === true ? { escape: "skip" as const } : {}),
+      ...(opts?.opaque === true ? { escape: "opaque" as const } : {}),
     },
   });
 }
@@ -989,6 +1015,10 @@ function andTwo(a: NudoConstraint, b: NudoConstraint): NudoConstraint {
         a.fn.throws !== undefined && b.fn.throws !== undefined
           ? toPlainConstraint(union(a.fn.throws, b.fn.throws))
           : (a.fn.throws ?? b.fn.throws);
+      if (a.fn.escape !== undefined && b.fn.escape !== undefined && a.fn.escape !== b.fn.escape) {
+        throw new Error("nudo and(): conflicting fn() escape markers (skip vs opaque)");
+      }
+      const escape = a.fn.escape ?? b.fn.escape;
       return scalarAnd(
         {
           ...a,
@@ -996,6 +1026,7 @@ function andTwo(a: NudoConstraint, b: NudoConstraint): NudoConstraint {
             params,
             ...(returns !== undefined ? { returns } : {}),
             ...(throwsC !== undefined ? { throws: throwsC } : {}),
+            ...(escape !== undefined ? { escape } : {}),
           },
         },
         { ...b, fn: undefined },

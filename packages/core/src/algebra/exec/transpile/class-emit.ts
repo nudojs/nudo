@@ -38,6 +38,8 @@ import {
 import { emitTranspileExpression } from "./transpile-dispatch.ts";
 import { transpileFnBodyStmts, emitFnBlockBody, paramNamesOf } from "./stmt.ts";
 import { asyncBodyPlan } from "./async-plan.ts";
+import { NudoUnsupportedError } from "../unsupported.ts";
+import { declaredValueSource, noteUnsupported } from "./degrade.ts";
 import { carryTsSidecars } from "../../contract/ts-sidecar-keys.ts";
 import { quotedObjectKey } from "../../format/codegen-escape.ts";
 import {
@@ -248,17 +250,31 @@ export function classSpecOf(
     id?: { name: string } | null;
     body: { body: unknown[] };
     superClass?: unknown;
+    decorators?: unknown[];
   },
   depth: number,
   opts: TranspileOptions,
   /** Bug 133：NamedEvaluation 名（类表达式绑定到名字时的类名） */
   nameHint?: string,
 ): { name: string; displayName: string; specLines: string[]; staticInitLines: string[] } {
+  // 装饰器有求值顺序 / 返回值替换语义，引擎未建模 ⇒ 显式能力边界（不得
+  // 静默忽略装饰器后宣称类值精确）。degradeUnsupported 下由顶层守卫降级。
+  if (Array.isArray(stmt.decorators) && stmt.decorators.length > 0) {
+    throw new NudoUnsupportedError("decorator");
+  }
   // Bug 133：类自身的名字（`class Named {}`）优先于绑定名——原生内层名优先；
   // 匿名类表达式绑定到名字时以绑定名为类名（`const K = class {}` → "K"）；
   // 两者皆无 → 合成名（发射用；对外可见的 name 是空串——原生无名类名为 ""）。
   const name = stmt.id?.name ?? nameHint ?? "AnonymousClass";
   const displayName = stmt.id?.name ?? nameHint ?? "";
+  // `@nudo:skip`（源码）按裸方法名入表；侧车 `{ Class: { m: { skip } } }`
+  // 按限定名入表（避免 `A.m` 连坐其它类的 `m`）。裸名优先 = 源码显式意图优先。
+  const skipKeyOf = (member: string): string | undefined =>
+    opts.skips?.has(member) === true
+      ? member
+      : opts.skips?.has(`${name}.${member}`) === true
+        ? `${name}.${member}`
+        : undefined;
   // Bug 1058：arguments 槽名（`__nudoArgs`）与宿主 rest 形参名（`__margs`）
   // 避开用户标识符——撞名 ⇒ 重复词法声明 ⇒ 产物非法 JS ⇒ 整模块
   // fail-closed（导出全退化 unknown + 假 nudo:opaque-result）。
@@ -453,7 +469,77 @@ export function classSpecOf(
     yieldTryCtx: 0,
   };
 
+  // 未建模成员（装饰器 / accessor）降级为 **unknown 数据槽**：成员仍然存在，
+  // 读面得到 unknown，而不是「属性凭空消失 ⇒ exact undefined」的假精确。
+  const emitUnknownMemberSlot = (memberLike: {
+    key?: Node;
+    computed?: boolean;
+    static?: boolean;
+  }): void => {
+    const keyR = keyOf(memberLike.key, memberLike.computed === true);
+    const init = thunkOf("$unknown()", depth + 2);
+    const pushField = (keyText: string, privateSlot: boolean): void => {
+      if (memberLike.static === true) {
+        staticParts.push(`${indent(depth + 2)}${keyText}: ${init},`);
+      } else {
+        instanceFieldParts.push(
+          `${indent(depth + 2)}{ name: ${keyText}, init: ${init}${privateSlot ? ", private: true" : ""} },`,
+        );
+      }
+    };
+    if (keyR && "name" in keyR) {
+      pushField(specKeyText(keyR.name), keyR.private === true);
+      return;
+    }
+    if (keyR && "computed" in keyR) {
+      const synth = `__ck${ckSeq++}`;
+      pushField(specKeyText(synth), false);
+      computedKeyParts.push(`${indent(depth + 2)}${specKeyText(synth)}: ${keyR.computed},`);
+    }
+  };
+
+  /** 装饰器方法：成员保留为可调用方法，但体一律返回 unknown（不执行原体）。 */
+  const degradedMethodNames = new Set<string>();
   for (const m of methods) {
+    const member = m as {
+      type?: string;
+      decorators?: unknown[];
+      loc?: { start: { line: number; column: number } };
+    };
+    // 装饰器 / TS accessor（`accessor x = 1`）均有未建模的运行时语义 ⇒ 显式
+    // 能力边界（此前 accessor 在成员分派里静默 continue，字段凭空消失）。
+    const memberKey = keyOf(
+      (m as { key?: Node }).key as Parameters<typeof keyOf>[0],
+      (m as { computed?: boolean }).computed === true,
+    );
+    const memberScope =
+      memberKey && "name" in memberKey && typeof memberKey.name === "string"
+        ? memberKey.name
+        : "member";
+    if (Array.isArray(member.decorators) && member.decorators.length > 0) {
+      const err = new NudoUnsupportedError("decorator", member.loc?.start);
+      if (!noteUnsupported(opts, err, `${name}.${memberScope}`, m as unknown as Node)) throw err;
+      const dm = m as unknown as { type?: string; kind?: string };
+      if (
+        dm.type === "ClassMethod" &&
+        dm.kind !== "get" &&
+        dm.kind !== "set" &&
+        memberKey &&
+        "name" in memberKey &&
+        typeof memberKey.name === "string"
+      ) {
+        degradedMethodNames.add(memberKey.name);
+      } else {
+        emitUnknownMemberSlot(m as unknown as { key?: Node; computed?: boolean; static?: boolean });
+        continue;
+      }
+    }
+    if (member.type === "ClassAccessorProperty") {
+      const err = new NudoUnsupportedError("class:accessor", member.loc?.start);
+      if (!noteUnsupported(opts, err, `${name}.${memberScope}`, m as unknown as Node)) throw err;
+      emitUnknownMemberSlot(m as unknown as { key?: Node; computed?: boolean; static?: boolean });
+      continue;
+    }
     // Bug 77：静态块——类定义期执行（不静默丢弃）
     if (m.type === "StaticBlock") {
       // this = 类值：thisParam 直接指类名绑定（静态块内 this.t = v 的
@@ -477,7 +563,13 @@ export function classSpecOf(
       const blkBody = Array.isArray(m.body)
         ? (m.body as Statement[])
         : ((m.body as { body?: Statement[] })?.body ?? []);
-      const stmts = transpileFnBodyStmts(blkBody, depth + 3, blkOpts, { skip: new Set() });
+      let stmts: string;
+      try {
+        stmts = transpileFnBodyStmts(blkBody, depth + 3, blkOpts, { skip: new Set() });
+      } catch (e) {
+        if (!noteUnsupported(opts, e, `${name}.static`, m as unknown as Node)) throw e;
+        stmts = "";
+      }
       const selfName = stmt.id?.name;
       const blockSrc = selfName
         ? [
@@ -499,8 +591,11 @@ export function classSpecOf(
         // R5：静态字段——thunk 以类值为 this 定义期求值（原生
         // ClassFieldDefinitionEvaluation 的 receiver 是类值，this.x 读写
         // /箭头捕获随之恢复；$class 建类值后逐槽调用，源序保持）
+        const fieldKey =
+          keyR && "name" in keyR && typeof keyR.name === "string" ? keyR.name : "field";
         const fieldOpts: TranspileOptions = {
           ...methodOptsBase,
+          unsupportedScopeHint: `${name}.${fieldKey}`,
           // Bug 119：静态字段初始化器内 super 的 home object 是类自身——
           // super.<静态> 读父类构造器面。与静态方法/静态访问器 opts 同口径
           // 注入 staticSuperSrc（此前缺省落 $getSuper 实例原型链，super.x
@@ -508,9 +603,17 @@ export function classSpecOf(
           // 注入——实例 super 合法读原型链，$getSuper 已正确处理
           ...(superSrc !== null ? { staticSuperSrc: superSrc } : {}),
         };
-        const rawVsrc = m.value
-          ? emitTranspileExpression(m.value as Expression, fieldOpts)
-          : "$lit(void 0)";
+        let rawVsrc: string;
+        try {
+          rawVsrc = m.value
+            ? emitTranspileExpression(m.value as Expression, fieldOpts)
+            : "$lit(void 0)";
+        } catch (e) {
+          const fieldScope =
+            keyR && "name" in keyR && typeof keyR.name === "string" ? keyR.name : "field";
+          if (!noteUnsupported(opts, e, `${name}.${fieldScope}`, m as unknown as Node)) throw e;
+          rawVsrc = "$unknown()";
+        }
         const declaredSrc = classFieldDeclaredSource(
           m as { nudoTypeText?: string },
           fieldOpts,
@@ -568,10 +671,23 @@ export function classSpecOf(
       }
       // Bug 59：实例字段——每次构造以新实例为 this 按源序求值（此前误编为
       // 静态：定义期跑一次、错误 this、永不落实例）
-      const fieldOpts: TranspileOptions = { ...methodOptsBase };
-      const rawVsrc = m.value
-        ? emitTranspileExpression(m.value as Expression, fieldOpts)
-        : "$lit(void 0)";
+      const fieldKey =
+        keyR && "name" in keyR && typeof keyR.name === "string" ? keyR.name : "field";
+      const fieldOpts: TranspileOptions = {
+        ...methodOptsBase,
+        unsupportedScopeHint: `${name}.${fieldKey}`,
+      };
+      let rawVsrc: string;
+      try {
+        rawVsrc = m.value
+          ? emitTranspileExpression(m.value as Expression, fieldOpts)
+          : "$lit(void 0)";
+      } catch (e) {
+        const fieldScope =
+          keyR && "name" in keyR && typeof keyR.name === "string" ? keyR.name : "field";
+        if (!noteUnsupported(opts, e, `${name}.${fieldScope}`, m as unknown as Node)) throw e;
+        rawVsrc = "$unknown()";
+      }
       const declaredSrc = classFieldDeclaredSource(
         m as { nudoTypeText?: string },
         fieldOpts,
@@ -656,8 +772,23 @@ export function classSpecOf(
       const accBody = m.body as Node | undefined;
       const target = m.static ? staticAccessorDefs : accessorDefs;
       const def = target.get(mname) ?? {};
+      // `@nudo:skip`：访问器体同样绕过（getter 返回声明值 / setter 空操作，
+      // 不再进入 body 发射 ⇒ 递归/未建模语法不会连坐类）。
+      const accSkipKey = skipKeyOf(mname);
+      const accSkipSrc =
+        accSkipKey !== undefined
+          ? `${indent(depth + 3)}return ${declaredValueSource(opts.skips?.get(accSkipKey))};`
+          : undefined;
       if (m.kind === "get") {
-        const accBodyStmts = emitFnBlockBody(accBody, depth + 3, accBodyOpts, { varParams: accVarParams });
+        let accBodyStmts: string;
+        try {
+          accBodyStmts =
+            accSkipSrc ??
+            emitFnBlockBody(accBody, depth + 3, accBodyOpts, { varParams: accVarParams });
+        } catch (e) {
+          if (!noteUnsupported(opts, e, `${name}.${mname}`, m as unknown as Node)) throw e;
+          accBodyStmts = `${indent(depth + 3)}return $unknown();`;
+        }
         // Bug 151：getter 的 arguments 长度 = 0
         def.get = `(${thisSlot}) => {\n${indent(depth + 3)}let ${argsSlot} = $arguments([]);\n${accBodyStmts}\n${indent(depth + 3)}}`;
       } else {
@@ -675,10 +806,19 @@ export function classSpecOf(
         // setter thunk：内层箭头丢弃体返回值（恒返回 __this）+ 别名写接收者回收
         // （详见 emitSetterAccessorThunk；F3：裸 return 折 undefined → TypeError，
         // 别名写 + 早退 if 提升被赋值点重绑冲掉 → undefined）
-        const setBody = emitFnBlockBody(accBody, depth + 4, accBodyOpts, {
-          implicitReturn: false,
-          varParams: accVarParams,
-        });
+        let setBody: string;
+        try {
+          setBody =
+            accSkipKey !== undefined
+              ? `${indent(depth + 4)}${declaredValueSource(opts.skips?.get(accSkipKey))};`
+              : emitFnBlockBody(accBody, depth + 4, accBodyOpts, {
+                  implicitReturn: false,
+                  varParams: accVarParams,
+                });
+        } catch (e) {
+          if (!noteUnsupported(opts, e, `${name}.${mname}`, m as unknown as Node)) throw e;
+          setBody = `${indent(depth + 4)}$unknown();`;
+        }
         const aliasNames = collectForkBindingNamesForEmit(accBody ? [accBody] : [], withForkShadowNames(opts, accVarParams)).filter(
           (n) => !accVarParams.has(n),
         );
@@ -744,12 +884,26 @@ export function classSpecOf(
           asyncForAwaitGates: cmPlan!.forAwaitGates,
         }
       : bindOptsBase;
-    let bodyStmts = emitFnBlockBody(
-      m.body as Node | undefined,
-      depth + 3,
-      bindOpts,
-      { implicitReturn: !isCtor, varParams: paramNamesOf(mParamsNodes) },
-    );
+    let bodyStmts: string;
+    const methodSkipKey = !isCtor ? skipKeyOf(mname) : undefined;
+    try {
+      bodyStmts =
+        degradedMethodNames.has(mname)
+          ? `${indent(depth + 4)}return ${isCtor ? thisSlot : "$unknown()"};`
+          : methodSkipKey !== undefined
+            ? `${indent(depth + 4)}return ${declaredValueSource(opts.skips?.get(methodSkipKey))};`
+            : emitFnBlockBody(
+              m.body as Node | undefined,
+              depth + 3,
+              bindOpts,
+              { implicitReturn: !isCtor, varParams: paramNamesOf(mParamsNodes) },
+            );
+    } catch (e) {
+      // 方法体级隔离：一个方法用了未建模语法，不连坐同类其它成员/字段，
+      // 也不让类值凭空消失（构造器保留可 `new`，普通方法返回 unknown）。
+      if (!noteUnsupported(opts, e, `${name}.${mname}`, m as unknown as Node)) throw e;
+      bodyStmts = `${indent(depth + 4)}return ${isCtor ? thisSlot : "$unknown()"};`;
+    }
     if (bindFromArgs) {
       const bound = emitParamBindingFromArgs(
         mParamsNodes,

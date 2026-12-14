@@ -10,6 +10,7 @@
  */
 
 import { $invoke, runTranspiled, callTranspiledExport, callTranspiledExportFull, setEvalCallCollector, noteEvalFallback, isAbsVal, isNudoThrow, never, withExecPhi, type EvalCallRecord, type TranspiledCallResult, type Abs, type AbsModuleExports, type Phi } from "@nudojs/core";
+import { unsupportedRecordsOf, type UnsupportedSyntaxRecord } from "@nudojs/core/internal";
 import { setMemberDiagCollector, setAbsTruncationCollector, runWithCollectorScope, formatThrowsAbs, type EvalMemberDiag, stableAnalyzeKeySource } from "@nudojs/core/internal";
 import { parse, type FileDirective } from "@nudojs/parser";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -31,6 +32,7 @@ import {
   evalDepKey,
   mockSeedFingerprint,
   pathEnvContentFingerprint,
+  skipSeedFingerprint,
 } from "./eval-cache.ts";
 
 /**
@@ -72,6 +74,8 @@ export type EvalRunResult = {
   truncatedFns?: string[];
   /** 顶层 $callNamed 调用点（call@ 合成；setEvalCallCollector 采集面） */
   calls?: EvalCallRecord[];
+  /** 局部降级记录（unsupported syntax → 所在声明退化为 unknown） */
+  unsupported?: UnsupportedSyntaxRecord[];
 };
 
 /**
@@ -239,6 +243,8 @@ export function tryRunEval(
     mocks?: Record<string, Abs>;
     /** 宽松全局（调用点发现 exec 采集） */
     lenientGlobals?: boolean;
+    /** @nudo:skip 函数名表（选择性地跳过转译期函数体） */
+    skips?: ReadonlyMap<string, Abs | null>;
     /** 宿主模块加载器（虚拟 FS / 侧车）；透传图组装与 depKey，缺省 defaultLoadModule */
     loadModule?: LoadModule;
     /**
@@ -275,6 +281,7 @@ export function tryRunEval(
     const mockKey = mockSeedFingerprint(opts.mocks);
     const lenientKey = opts.lenientGlobals === true ? "1" : "0";
     const itersKey = opts.maxLoopIters === undefined ? "" : String(opts.maxLoopIters);
+    const skipKey = skipSeedFingerprint(opts.skips);
     // fresh：新建独立模块实例（不复用 memo 里的活实例）——调用面专用。
     const fresh = opts.fresh === true;
     // 尾部无 @nudo 注释不参与：comment-only 编辑命中 evaluator。
@@ -287,7 +294,7 @@ export function tryRunEval(
     // 六维键打包：读命中与写回 sameSlot 共用 evalCacheEntryMatches（单一
     // 谓词，eval-cache）——两处各留 === 链会漂移（新增维度只改一边）。
     // canCache=false（depKey=null）时读/写均不发生，此处打包无害。
-    const dims = { stableSource: stable, envKey, mockKey, depKey: depKey!, lenientKey, itersKey };
+    const dims = { stableSource: stable, envKey, mockKey, depKey: depKey!, lenientKey, itersKey, skipKey };
     /** fresh 路径复用 memo 里的组图（依赖状态共享，根模块状态独立） */
     let cachedComposed: ComposedEvalModules | undefined;
     // evalCacheGet：命中刷新 MRU（BoundedLruMap.get）
@@ -360,7 +367,7 @@ export function tryRunEval(
         // 一次 parse 两用：行内指令注入表（@nudo:as / @nudo:replace）
         // + 纯函数名（@nudo:pure）——同源同次，避免重复 parse。
         const ast = parse(source, { filename: filePath });
-        const { targets, values, asTargets, asValues } = collectEvalReplacementsFromProgram(
+        const { targets, values, asTargets, asValues, opaques } = collectEvalReplacementsFromProgram(
           ast.program,
           source,
         );
@@ -387,6 +394,8 @@ export function tryRunEval(
           replacements: targets.length ? values : undefined,
           asOverrideTargets: asTargets.length ? asTargets : undefined,
           asOverrides: asTargets.length ? asValues : undefined,
+          opaqueOverrides: opaques.length ? opaques : undefined,
+          skips: opts.skips,
           envGlobals: Object.keys(envGlobals).length ? envGlobals : undefined,
           mocks: Object.keys(mocks).length ? mocks : undefined,
           lenientGlobals: opts.lenientGlobals,
@@ -396,6 +405,7 @@ export function tryRunEval(
         // 语义）：memo 实例与 fresh 实例都带标记 ⇒ 标记与调用点解析到
         // 同一对象身份（memo 以对象身份为键）。
         applyPureMarkers(exports, pureFns);
+        const unsupported = unsupportedRecordsOf(exports);
         out = {
           exports,
           modules,
@@ -403,6 +413,7 @@ export function tryRunEval(
           moduleIssues: composed.issues.length ? composed.issues : undefined,
           truncatedFns: truncated.size ? [...truncated] : undefined,
           calls: topCalls.length ? topCalls : undefined,
+          unsupported: unsupported.length ? [...unsupported] : undefined,
         };
       } finally {
         setMemberDiagCollector(prevMember);
@@ -605,6 +616,7 @@ export function tryEvalCallFull(
         memberDiags: all.length ? all : undefined,
         moduleIssues: run.moduleIssues,
         truncatedFns: run.truncatedFns,
+        unsupported: run.unsupported,
       };
     } finally {
       if (prevCall !== undefined) setEvalCallCollector(prevCall);

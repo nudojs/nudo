@@ -70,6 +70,7 @@ import {
   callTranspiledExportApply,
   isCjsMainRun,
   runTranspiledOptionsMemoKey,
+  effectiveRunInjection,
   noteEvalFallback,
   setEvalFallbackCollector,
   getEvalFallbackCollector,
@@ -247,7 +248,16 @@ function evalRunOf(
   // 内容指纹（CLI 每次新建 inject/modules 对象时身份键会 miss）
   // BUG-056：键带**轮次前缀**（跨轮不复用活状态；整表作废会破坏轮内身份）
   const isoKey = isolation === undefined ? "" : `|entry=${isolation.entryKey}`;
-  const mKey = `${currentEvalRoundEpoch()}#${source}|${scopeKey ?? ""}${isoKey}|${runTranspiledOptionsMemoKey({ ...(inject ?? {}), ...(modules ? { modules } : {}) })}`;
+  // 键反映**实际执行**的注入包：effectiveRunInjection 按源码派生缺省的逃生舱
+  // 字段（宿主编排层注册派生器时）——派生内容必须进键，否则派生器注册变化
+  // （或源码指令变化而 fn 指纹不变）会回放陈旧表。
+  const mKey = `${currentEvalRoundEpoch()}#${source}|${scopeKey ?? ""}${isoKey}|${runTranspiledOptionsMemoKey(
+    effectiveRunInjection(source, {
+      ...(inject ?? {}),
+      mode: "analyze" as const,
+      ...(modules ? { modules } : {}),
+    }),
+  )}`;
   // BUG-056：按轮取表（上一轮的活 `let` 状态不得跨轮复用）
   const memo = evalRunMemoForRound();
   if (memo.size >= 256) {
@@ -1615,7 +1625,12 @@ function generalizeMemoKey(
     sc ?? "-",
     `${budget.maxDepth}/${budget.maxNodes}`,
     moduleMapId(opts.modules),
-    runTranspiledOptionsMemoKey(opts.inject),
+    // 实际执行的注入包（宿主显式表优先，缺省按源码派生逃生舱）——派生内容
+    // 必须进键：`generalizeSourceKeyPart` 用 per-function 指纹，管不到挂在
+    // 其它语句上的 `@nudo:opaque` / `@nudo:as` 注释。
+    runTranspiledOptionsMemoKey(
+      effectiveRunInjection(source, { ...(opts.inject ?? {}), mode: "analyze" as const }),
+    ),
   ].join("|");
   return {
     key,

@@ -91,6 +91,7 @@ const UNSUPPORTED_CODES = new Set([
   "nudo:unknown-inference",
   "nudo:host-effect-blocked",
   "nudo:mock-invalid",
+  "nudo:unsupported-syntax",
 ]);
 
 const BUDGET_CODES = new Set([
@@ -123,7 +124,7 @@ export function buildUnknownExplanations(input: ExplainInput): AnalysisExplanati
   // 1) 求值回落（转译 / 模块求值 / 引擎内部）
   for (const f of input.evalFallbacks ?? []) {
     const reason: UnknownReason =
-      f.reason === "unsupported"
+      f.reason.startsWith("unsupported:")
         ? "unsupported"
         : f.origin === "host"
           ? "unsupported"

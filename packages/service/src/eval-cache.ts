@@ -109,6 +109,19 @@ export function mockSeedFingerprint(
   return hashSource(parts.join(";"));
 }
 
+/** `@nudo:skip` 表内容指纹（skip 改变根模块转译产物 ⇒ 必须参与命中判定） */
+export function skipSeedFingerprint(
+  skips: ReadonlyMap<string, Abs | null> | undefined,
+): string {
+  if (!skips || skips.size === 0) return "";
+  const parts: string[] = [];
+  for (const name of [...skips.keys()].sort()) {
+    const a = skips.get(name);
+    parts.push(`${name}=${a ? absSeedPart(a) : "-"}`);
+  }
+  return hashSource(parts.join(";"));
+}
+
 /** 缓存键维度：lenientGlobals / maxLoopIters 透传 runTranspiled，必须参与命中判定 */
 export type EvalCacheEntry = {
   stableSource: string;
@@ -119,6 +132,8 @@ export type EvalCacheEntry = {
   lenientKey: string;
   /** maxLoopIters（""=引擎默认）——循环预算改变求值结果 */
   itersKey: string;
+  /** @nudo:skip 表内容指纹（"-"=空）——skip 改变转译期 stub */
+  skipKey?: string;
   /**
    * 已组装的模块图（依赖状态跨实例共享——与原生「同一模块实例」一致）。
    * fresh 实例复用同一张图：避免重复组图（依赖指纹复核要读盘）与
@@ -150,7 +165,8 @@ export function evalCacheEntryMatches(entry: EvalCacheEntry, dims: EvalCacheKeyD
     entry.mockKey === dims.mockKey &&
     entry.depKey === dims.depKey &&
     entry.lenientKey === dims.lenientKey &&
-    entry.itersKey === dims.itersKey
+    entry.itersKey === dims.itersKey &&
+    (entry.skipKey ?? "") === (dims.skipKey ?? "")
   );
 }
 

@@ -52,9 +52,11 @@ import {
   tryRunTranspiledDetailed,
   callTranspiledExportFull,
   runTranspiledOptionsMemoKey,
+  unsupportedRecordsOf,
   type TranspiledCallResult,
   type RunTranspiledOptions,
 } from "../exec/run.ts";
+import { defaultExportLocalName } from "../scan/scan.ts";
 import { isNudoThrow } from "../exec/nudo-throw.ts";
 import {
   errorTypeAbs,
@@ -93,7 +95,13 @@ type ParsedFile = ReturnType<typeof parseSource>;
  */
 export type ThrowsOutcome =
   | { kind: "analyzed"; result: TranspiledCallResult }
-  | { kind: "unanalyzable"; reason: string; loc?: { line: number; column: number } }
+  | {
+      kind: "unanalyzable";
+      reason: string;
+      loc?: { line: number; column: number };
+      /** true = 局部降级归因已完成（可达闭包已判），不再走整模块 fail-closed 过滤 */
+      local?: boolean;
+    }
   | { kind: "absent" };
 
 export function collectEntryMayThrows(
@@ -167,7 +175,12 @@ export function collectEntryMayThrows(
         // Bug 1153）的入口发证据；构造落在**装载期**代码里时（Bug 1155：
         // 顶层语句体 / 初始化表达式 / 类定义期面）则**所有**入口都不可判定
         // ——装载期先于任何入口执行，归属与入口可达性无关。
-        if (!unsupportedFallsInside(file, fnName, outcome.reason, outcome.loc)) return effects;
+        if (
+          outcome.local !== true &&
+          !unsupportedFallsInside(file, fnName, outcome.reason, outcome.loc)
+        ) {
+          return effects;
+        }
         effects.push({
           kind: "Error",
           cause: `entry not analyzed (${outcome.reason}) ⇒ may-throw undeterminable`,
@@ -237,7 +250,39 @@ export function evalAnalyzeOpts(opts: CheckOptions): RunTranspiledOptions {
     ...inject,
     mode: "analyze" as const,
     ...(modules ? { modules } : {}),
+    ...(opts.skips ? { skips: opts.skips } : {}),
   };
+}
+
+/**
+ * 局部降级记录是否落在入口的**执行范围**内（fail-closed 归因）。
+ *
+ * - 记录有精确作用域名（函数 / 类 / 顶层声明名）：只让同名入口（类入口含
+ *   `Class.method`）背账；可达的兄弟入口不受影响。
+ * - default 入口：按默认导出的本地名映射（无名 default ⇒ 保守背账）。
+ * - 记录无作用域名（无法定位）：保守背账（不得把不可判定当「没有」）。
+ */
+function degradedRecordFallsInside(
+  rec: { reason: string; scope?: string; loc?: { line: number; column: number } },
+  fnName: string,
+  source: string,
+  file?: ParsedFile,
+): boolean {
+  // TS-only 声明（`import x = require()` 等）不是运行时入口风险——与
+  // `unsupportedFallsInside` 的豁免同口径，保持 TS 源码零 L2 诊断。
+  if (rec.reason.startsWith("statement:TS")) return false;
+  // 精确归因：记录位置落在入口自身或入口的**可达顶层绑定**闭包内。
+  // 不套用 module-init 规则——顶层 `const z = 坏语法` 已局部降级，
+  // 不再连坐所有入口。
+  if (file && rec.loc && locReachableFromEntry(file, fnName, rec.loc)) return true;
+  const scope = rec.scope;
+  if (scope === undefined) return true;
+  if (fnName === "default") {
+    const local = defaultExportLocalName(source);
+    return local === undefined || scope === local;
+  }
+  if (scope === fnName) return true;
+  return fnName.includes(".") && scope === fnName.split(".", 1)[0];
 }
 /** 桥接调用：NudoThrow/ReferenceError → throws Abs（与 callTranspiledExportFull 同口径） */
 export function invokeAsThrows(fn: () => Abs, phi: Phi = pTrue): TranspiledCallResult {
@@ -332,6 +377,22 @@ export function evalThrowsOutcome(
     }
     exports = attempt.run;
     memo.set(runKey, exports);
+  }
+  // 局部降级（能力边界只退化了某些声明）：**受影响的入口**不可判定（fail-
+  // closed），兄弟入口照常求值。旧口径是整模块 fail-closed / 静默 skipping
+  // ⇒ 要么假绿、要么无关入口陪葬。
+  const degradedHit = unsupportedRecordsOf(exports).find((rec) =>
+    degradedRecordFallsInside(rec, fnName, source, file),
+  );
+  if (degradedHit !== undefined) {
+    return degradedHit.loc
+      ? {
+          kind: "unanalyzable",
+          reason: `unsupported:${degradedHit.reason}`,
+          loc: degradedHit.loc,
+          local: true,
+        }
+      : { kind: "unanalyzable", reason: `unsupported:${degradedHit.reason}`, local: true };
   }
   // 判定面单源（isAbsLike）：同判定面后行为差异仅限「带 shape 无 conf 的
   // 宿主对象」——正是要修的误判（宿主臂而非 Abs 臂）
@@ -1822,6 +1883,25 @@ function thrownKindOf(arg: unknown): string | undefined {
  */
 const TS_ONLY_STATEMENT_REASON_PREFIX = "unsupported:statement:TS";
 
+/** 位置是否落在入口节点自身 / 入口可达的顶层绑定（含类）跨度内。 */
+function locReachableFromEntry(
+  file: ParsedFile,
+  fnName: string,
+  loc: { line: number; column: number },
+): boolean {
+  const entryNodes = entryNodesOf(file, fnName);
+  if (!entryNodes || entryNodes.length === 0) return false;
+  for (const node of entryNodes) {
+    if (locInSpan(loc, nodeSpan(node))) return true;
+  }
+  for (const node of entryNodes) {
+    for (const reach of reachableTopBindings(file, node, { includeClasses: true })) {
+      if (locInSpan(loc, nodeSpan(reach.node))) return true;
+    }
+  }
+  return false;
+}
+
 /**
  * 被拒绝的构造是否会随**该入口**执行。
  *
@@ -1853,15 +1933,5 @@ function unsupportedFallsInside(
   ) {
     return true;
   }
-  const entryNodes = entryNodesOf(file, fnName);
-  if (!entryNodes || entryNodes.length === 0) return false;
-  for (const node of entryNodes) {
-    if (locInSpan(loc, nodeSpan(node))) return true;
-  }
-  for (const node of entryNodes) {
-    for (const reach of reachableTopBindings(file, node, { includeClasses: true })) {
-      if (locInSpan(loc, nodeSpan(reach.node))) return true;
-    }
-  }
-  return false;
+  return locReachableFromEntry(file, fnName, loc);
 }

@@ -62,6 +62,7 @@ Constraint gate on **Abs** (type-as-computation). Same contract as CLI `nudo che
 | `nudo:contract-drift` | `@generated` segment ≠ recomputed (warning) |
 | `nudo:no-signature` | No symbolic Abs signature (**warning**; L2 may still apply via entry fallback) |
 | `nudo:opaque-result` | Opaque evaluation |
+| `nudo:unsupported-syntax` | Unsupported syntax locally degraded to `unknown` (**warning**; sibling declarations stay analyzed) |
 
 **`actions[]` (additive).** Each `issues[]` entry may carry structured next steps. Agents should prefer `actions[]` over parsing `suggestion` prose:
 

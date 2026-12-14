@@ -2631,7 +2631,7 @@ function tsNodeTupleAbs(
       continue;
     }
     if (sawVariadic) tails.push(mapped);
-    else if (optional) optionals.push(mapped);
+    else if (optional) optionals.push(allowNullish ? joinAbsList([mapped, nullishAbs(undefined)]) : mapped);
     else if (optionals.length > 0) optionals.push(mapped);
     else prefix.push(mapped);
   }
@@ -2650,7 +2650,10 @@ function tsNodeTupleAbs(
     return tupleOf(prefix);
   }
   if (optionals.length > 6) {
-    const element = joinAbsList([...prefix, ...optionals, ...tails, ...variadics]);
+    // 每个可选位都带了 undefined（exactOptionalPropertyTypes:false 口径）；
+    // 元素域是并集 ⇒ 展平各可选项的 sum 后统一去重（undefined 只出现一次）。
+    const flatOptionals = optionals.flatMap((o) => (o.shape.k === "sum" ? o.shape.members : [o]));
+    const element = joinAbsList([...prefix, ...flatOptionals, ...tails, ...variadics]);
     return abs({ k: "arr", element }, undefined, undefined, "exact");
   }
   const arms: Abs[] = [];
@@ -3123,8 +3126,18 @@ function foldTsTypeNode(
   allowNullish: boolean,
 ): Abs | undefined {
   switch (node.type) {
-    case "TSTypeLiteral":
-      return tsNodeObjectAbs(node.members, source, allowNullish);
+    case "TSTypeLiteral": {
+      const out = tsNodeObjectAbs(node.members, source, allowNullish);
+      if (
+        node.members.length === 0 &&
+        out.shape.k === "obj" &&
+        Object.keys(out.shape.slots).length === 0 &&
+        !out.shape.index
+      ) {
+        out.facets = { ...(out.facets ?? {}), objKind: "empty" };
+      }
+      return out;
+    }
     case "TSInterfaceDeclaration":
       return tsNodeInterfaceAbs(node, source, allowNullish);
     case "TSTypeAliasDeclaration":
@@ -3179,8 +3192,11 @@ function foldTsTypeNode(
       return withProvenance(abs({ k: "unknown" }, undefined, undefined, "exact"), "declared");
     case "TSNeverKeyword":
       return absOf({ k: "never" });
-    case "TSObjectKeyword":
-      return absOf({ k: "obj", slots: {}, open: true });
+    case "TSObjectKeyword": {
+      const out = absOf({ k: "obj", slots: {}, open: true });
+      out.facets = { objKind: "object" };
+      return out;
+    }
     case "TSNullKeyword":
       return allowNullish ? nullishAbs(null) : undefined;
     case "TSUndefinedKeyword":

@@ -19,6 +19,7 @@ import {
   runWithDirectiveDiags,
   type ExtractDirectivesOpts,
 } from "./diag.ts";
+import { classMemberKeyName, getClassMembers } from "../ast-guards.ts";
 import { parseArrowFunctionExpr, splitTopLevelArgs } from "./expr-scan.ts";
 import { parseNudoMockExpr, parseSinonExpr } from "./mock-expr.ts";
 import type { Directive, FunctionWithDirectives } from "./types.ts";
@@ -541,4 +542,92 @@ function collectFnDirectives(ast: Node): FunctionWithDirectives[] {
  */
 export function extractDirectivesQuiet(ast: Node): FunctionWithDirectives[] {
   return extractDirectives(ast, { diags: [] });
+}
+
+/** 类声明级 `@nudo:skip` 的落点（顶层声明级逃生舱）。 */
+export type ClassSkipDirective = {
+  /** 类绑定名；匿名 `export default class {}` ⇒ `"default"` */
+  name: string;
+  /** 声明值（`=> T` / `(T)` 文法与函数 skip 同源）；未声明 ⇒ null */
+  returns: Abs | null;
+  /** 类体成员入口键（`Name.<member>`；实例/静态/getter 同口径） */
+  memberNames: string[];
+};
+
+/**
+ * 顶层类声明的 `@nudo:skip [=> T]`（含 `export` / `export default` 包装）。
+ *
+ * 类不是 `@nudo:case` / `@nudo:mock` 的指令作用域（core `listFnDirectiveScopes`
+ * 只收函数），所以 skip 需要单独落点：本抽取器与函数级 skip **共用**
+ * `parseDirectivesFromCommentTexts` 文法（同一 SKIP_REGEX + `parseSkipReturnsExpr`），
+ * 不是第二套文法。
+ *
+ * 注释挂载点按 Babel 实际行为合并**包装层与外层声明**两处（`@dec` 存在时
+ * `export @dec class` 的 JSDoc 只挂 ExportNamedDeclaration；非导出类可双挂），
+ * 与 core directive-scan 的 `mergedLeadingComments` 同口径，按区间去重。
+ *
+ * 纯查询：诊断丢弃（`runWithDirectiveDiags([])`），不污染消费方在途诊断。
+ */
+export function collectClassSkipDirectives(ast: Node): ClassSkipDirective[] {
+  const out: ClassSkipDirective[] = [];
+  if (ast.type !== "File") return out;
+  for (const stmt of ast.program.body) {
+    let decl: Node = stmt;
+    if (stmt.type === "ExportNamedDeclaration" || stmt.type === "ExportDefaultDeclaration") {
+      if (!stmt.declaration) continue;
+      decl = stmt.declaration;
+    }
+    if (decl.type !== "ClassDeclaration") continue;
+    const idName = (decl as { id?: { name?: string } }).id?.name;
+    const name = idName ?? (stmt.type === "ExportDefaultDeclaration" ? "default" : undefined);
+    if (!name) continue;
+    const comments = mergedClassLeadingComments(stmt, decl);
+    if (comments.length === 0) continue;
+    const directives = runWithDirectiveDiags([], () =>
+      parseDirectivesFromCommentTexts(
+        comments.map((c) => ({ text: c.value, startLine: c.loc?.start.line ?? 0 })),
+      ),
+    );
+    const skip = directives.find((d) => d.kind === "skip");
+    if (!skip || skip.kind !== "skip") continue;
+    out.push({ name, returns: skip.returns ?? null, memberNames: classMemberEntryNames(decl, name) });
+  }
+  return out;
+}
+
+/** 包装层 + 声明层的 leadingComments 合并（按 source 区间去重）。 */
+function mergedClassLeadingComments(host: Node, decl: Node): Comment[] {
+  const out: Comment[] = [];
+  const seen = new Set<number>();
+  const own = (decl as { leadingComments?: readonly Comment[] }).leadingComments;
+  const wrapper = host === decl ? undefined : (host as { leadingComments?: readonly Comment[] }).leadingComments;
+  for (const c of [...(own ?? []), ...(wrapper ?? [])]) {
+    const at = typeof c.start === "number" ? c.start : out.length;
+    if (seen.has(at)) continue;
+    seen.add(at);
+    out.push(c);
+  }
+  return out;
+}
+
+/**
+ * 类体成员入口键（跳过一个类 = 跳它的全部成员入口）：非计算键的方法 /
+ * getter / setter / 字段统一登记（入出口表按 `Name.member` 命名）；私有名
+ * 与计算键没有稳定入口名 ⇒ 不登记（与 check 的入口枚举同口径）。
+ */
+function classMemberEntryNames(decl: Node, clsName: string): string[] {
+  const names: string[] = [];
+  const seen = new Set<string>();
+  for (const member of getClassMembers(decl)) {
+    const m = member as { computed?: boolean; key?: { type?: string } };
+    if (m.computed === true) continue;
+    if (m.key?.type === "PrivateName") continue;
+    const key = classMemberKeyName(member);
+    if (key === undefined || key === null) continue;
+    const full = `${clsName}.${String(key)}`;
+    if (seen.has(full)) continue;
+    seen.add(full);
+    names.push(full);
+  }
+  return names;
 }

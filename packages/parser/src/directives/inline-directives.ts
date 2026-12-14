@@ -1,5 +1,5 @@
 import type { Comment, Node } from "@babel/types";
-import { CONSTRAINT_EXPR_RE } from "@nudojs/core";
+import { CONSTRAINT_EXPR_RE, type Abs } from "@nudojs/core";
 import { DIAG, findTopLevelChar, walkTopLevelChars } from "@nudojs/core/internal";
 import { absUnknown, parseAbsExprDiag } from "./case-arg.ts";
 import {
@@ -29,6 +29,13 @@ const REPLACE_BARE_RE = /^@nudo:replace[ \t]*$/;
  * 是**畸形**的 `@nudo:replace`（可显式诊断）。
  */
 const REPLACE_GLUED_RE = /^@nudo:replace[A-Za-z0-9_$]/;
+
+/**
+ * 语句级 `// @nudo:opaque [=> T]`：承载指令的**整条语句**不转译、不求值。
+ * 文法与 `@nudo:skip => T` 同族：`=> <expr>` 或 `(<expr>)` 显式声明值；
+ * 裸标签 = 声明值 unknown。
+ */
+const OPAQUE_LINE_REGEX = /^@nudo:opaque\b[ \t]*(.*)$/;
 
 /**
  * `@nudo:as` 标签（行内指令）。标签后**分隔空白可有可无**：
@@ -207,6 +214,34 @@ function collectInlineDirectivesFromComments(comments: readonly Comment[]): Inli
           continue;
         }
         results.push({ kind: "as", typeAbs: parseAbsExprDiag(unwrapOuterParens(asPayload), "@nudo:as") });
+        continue;
+      }
+
+      const opaqueMatch = line.match(OPAQUE_LINE_REGEX);
+      if (opaqueMatch) {
+        const rest = opaqueMatch[1]!.trim();
+        let typeAbs: Abs | undefined;
+        if (rest.startsWith("=>")) {
+          const expr = rest.slice(2).trim();
+          if (expr === "") {
+            emitDirectiveDiag({
+              code: DIAG.directiveSyntax,
+              message: `@nudo:opaque => requires a type expression (e.g. // @nudo:opaque => number())`,
+              at,
+            });
+          } else {
+            typeAbs = parseAbsExprDiag(expr, "@nudo:opaque =>");
+          }
+        } else if (rest.startsWith("(") && outerParensWrapAll(rest)) {
+          typeAbs = parseAbsExprDiag(rest.slice(1, -1).trim(), "@nudo:opaque (...)");
+        } else if (rest !== "") {
+          emitDirectiveDiag({
+            code: DIAG.directiveSyntax,
+            message: `Malformed @nudo:opaque payload '${rest.slice(0, 40)}' (expected // @nudo:opaque or // @nudo:opaque => <typeExpr>)`,
+            at,
+          });
+        }
+        results.push(typeAbs === undefined ? { kind: "opaque" } : { kind: "opaque", typeAbs });
         continue;
       }
 

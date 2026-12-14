@@ -96,4 +96,20 @@ needsPositive(-1);
     expect(multi.summary.errors).toBe(j1.summary.errors + j2.summary.errors);
     expect(multi.reports).toHaveLength(2);
   });
+
+  it("degraded 计数只在 >0 时出现且 multi 聚合", () => {
+    const clean = serializeCheckJson(
+      checkSource("clean.js", `export function ok(){ return 1; }`, pTrue, stdOpts),
+    );
+    expect(clean.summary.degraded).toBeUndefined();
+
+    const degraded = serializeCheckJson(
+      checkSource("bad.js", `export function bad(){ using x = foo(); }`, pTrue, stdOpts),
+    );
+    expect(degraded.summary.degraded).toBe(1);
+    expect(degraded.issues.some((i) => i.code === "nudo:unsupported-syntax")).toBe(true);
+
+    const multi = serializeCheckJsonMulti([clean, degraded]);
+    expect(multi.summary.degraded).toBe(1);
+  });
 });

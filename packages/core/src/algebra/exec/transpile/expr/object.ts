@@ -46,6 +46,7 @@ import { emitParamBindingFromArgs, genOuterFreeWriteNames, genFreeWriteWrap, gen
 import { emitTranspileExpression as transpileExpression } from "../transpile-dispatch.ts";
 import { emitFnBlockBody } from "../stmt/fn-body.ts";
 import { emitSetterAccessorThunk } from "../class-emit.ts";
+import { declaredValueSource, noteUnsupported } from "../degrade.ts";
 import { paramNamesOfFn } from "./function.ts";
 import { asyncBodyPlan } from "../async-plan.ts";
 
@@ -134,6 +135,7 @@ export function transpileObjectExpr(
         props.length = 0;
       };
       for (const prop of expr.properties) {
+        try {
         if (prop.type === "SpreadElement") {
           flushProps();
           const arg = transpileExpression(prop.argument as Expression, opts);
@@ -191,8 +193,13 @@ export function transpileObjectExpr(
             (prop as { async?: boolean }).async === true && prop.generator !== true;
           const omPlan = omAsync ? asyncBodyPlan(prop.body, opts.disableAsyncGen) : undefined;
           const omAsyncGen = omPlan !== undefined && omPlan.hasAwait && omPlan.allSafe;
+          const methodScope =
+            prop.computed
+              ? undefined
+              : (staticKeyOf(prop.key as { type?: string; name?: string; value?: unknown }) ?? undefined);
           const methodOpts: TranspileOptions = {
             ...opts,
+            ...(methodScope !== undefined ? { unsupportedScopeHint: methodScope } : {}),
             inLoop: 0,
             inTry: 0,
             // 方法体是新函数边界：return 不携带外层 if 臂退出信号
@@ -224,15 +231,24 @@ export function transpileObjectExpr(
               omFirstP?.type === "Identifier"
                 ? (bindNames[0] ?? vName)
                 : vName;
+            const omSkipName = prop.computed
+              ? null
+              : staticKeyOf(prop.key as { type?: string; name?: string; value?: unknown });
+            const omSkipBody =
+              omSkipName !== null && opts.skips?.has(omSkipName) === true
+                ? declaredValueSource(opts.skips.get(omSkipName))
+                : undefined;
             const thunkSrc =
               prop.kind === "get"
-                ? `(${thisSlot}) => {\n  let ${argsSlot} = $arguments([]);\n${emitFnBlockBody(prop.body, 1, accOpts, { varParams: omVarParams })}\n}`
+                ? `(${thisSlot}) => {\n  let ${argsSlot} = $arguments([]);\n${omSkipBody !== undefined ? `  return ${omSkipBody};` : emitFnBlockBody(prop.body, 1, accOpts, { varParams: omVarParams })}\n}`
                 : emitSetterAccessorThunk(
                     omVName,
-                    emitFnBlockBody(prop.body, 2, accOpts, {
-                      implicitReturn: false,
-                      varParams: omVarParams,
-                    }),
+                    omSkipBody !== undefined
+                      ? `  ${omSkipBody};`
+                      : emitFnBlockBody(prop.body, 2, accOpts, {
+                          implicitReturn: false,
+                          varParams: omVarParams,
+                        }),
                     collectForkBindingNamesForEmit([prop.body], withForkShadowNames(opts, omVarParams)).filter((n) => !omVarParams.has(n)),
                     1,
                     [
@@ -286,7 +302,13 @@ export function transpileObjectExpr(
             accDefs.set(regKey, def);
             continue;
           }
-          let mBodyInner = emitFnBlockBody(prop.body, 1, methodOpts, { varParams: paramNamesOfFn(prop.params as Node[]) });
+          const objSkipName = prop.computed
+            ? null
+            : staticKeyOf(prop.key as { type?: string; name?: string; value?: unknown });
+          let mBodyInner =
+            objSkipName !== null && opts.skips?.has(objSkipName) === true
+              ? `  return ${declaredValueSource(opts.skips.get(objSkipName))};`
+              : emitFnBlockBody(prop.body, 1, methodOpts, { varParams: paramNamesOfFn(prop.params as Node[]) });
           let mParams = [thisSlot, ...bindNames];
           if (omBindFromArgs) {
             const bound = emitParamBindingFromArgs(prop.params as Node[], "  ", methodOpts, argsSlot);
@@ -439,9 +461,15 @@ export function transpileObjectExpr(
               thisParam: thisSlot,
               argsBinding: feBindFromArgs ? argsSlot : undefined,
             };
-            let mBodyInner = emitFnBlockBody(fn.body, 1, methodOpts, {
-              varParams: paramNamesOfFn(fn.params as unknown as Node[]),
-            });
+            const feSkipName = prop.computed
+              ? null
+              : staticKeyOf(prop.key as { type?: string; name?: string; value?: unknown });
+            let mBodyInner =
+              feSkipName !== null && opts.skips?.has(feSkipName) === true
+                ? `  return ${declaredValueSource(opts.skips.get(feSkipName))};`
+                : emitFnBlockBody(fn.body, 1, methodOpts, {
+                    varParams: paramNamesOfFn(fn.params as unknown as Node[]),
+                  });
             let mParams = [thisSlot, ...bindNames];
             if (feBindFromArgs) {
               const bound = emitParamBindingFromArgs(fn.params as Node[], "  ", methodOpts, argsSlot);
@@ -468,11 +496,28 @@ export function transpileObjectExpr(
         const valSrc = transpileExpression(
           prop.value as Expression,
           // Bug 133：NamedEvaluation——`{ K: class {} }` 以属性键为类名
-          withClassNameHint(opts, prop.value as Node, rawKey ?? undefined),
+          {
+            ...withClassNameHint(opts, prop.value as Node, rawKey ?? undefined),
+            ...(rawKey !== null ? { unsupportedScopeHint: rawKey } : {}),
+          },
         );
         props.push(`${key}: ${valSrc}`);
         // Bug 143：同键后写覆盖先写（数据属性覆盖先写的访问器）
         accDefs.set(key, { kind: "data" });
+        } catch (e) {
+          // 单个属性/方法的未建模语法（装饰器 / accessor / using …）只降级
+          // 该属性：兄弟键仍按原语义发射（不再是丢整个对象字面量）。
+          const rawKey =
+            prop.type === "SpreadElement"
+              ? null
+              : staticKeyOf(prop.key as { type?: string; name?: string; value?: unknown });
+          if (!noteUnsupported(opts, e, rawKey ?? undefined, prop)) throw e;
+          if (rawKey !== null) {
+            const key = JSON.stringify(rawKey);
+            props.push(`${key}: $unknown()`);
+            accDefs.set(key, { kind: "data" });
+          }
+        }
       }
       flushProps();
       protoSegs.push(acc);

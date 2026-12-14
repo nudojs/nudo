@@ -5,10 +5,15 @@
  * 真实临时目录夹具（defaultLoadModule 真实读盘，与 CLI 路径一致）。
  */
 import { describe, it, expect, afterAll } from "vitest";
-import { mkdtempSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
+import { mkdtempSync, writeFileSync, mkdirSync, rmSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
-import { contractSurface, encodeConstraint, decodeConstraint } from "../contract-surface.ts";
+import {
+  contractSurface,
+  formatContractSurfaceLine,
+  encodeConstraint,
+  decodeConstraint,
+} from "../contract-surface.ts";
 import { numLit, strLit, abs as makeAbs, number, shape, fn } from "@nudojs/core";
 
 const dirs: string[] = [];
@@ -87,6 +92,61 @@ describe("contractSurface", () => {
     expect(helper!.source).toBe("implicit");
     expect(helper!.params).toEqual([{ name: "n", display: "any" }]); // 入口无约束 = any
     expect(helper!.returns).toBe("number");
+  });
+
+  it("escape 标记在冷 / 热缓存下都渲染 [skip]/[opaque]，普通契约行逐字不变", async () => {
+    const root = makeFixture({
+      "package.json": JSON.stringify({
+        name: "d",
+        type: "module",
+        private: true,
+        nudo: { cache: true },
+      }),
+      "lib.js": `
+export function f(x) {
+  return x + 1;
+}
+
+export function g() {
+  return 2;
+}
+
+export function add(a) {
+  return a + 1;
+}
+`,
+      "lib.nudo.js": `
+import { fn, number } from "@nudojs/core";
+export const f = { skip: true, returns: number() };
+export const g = { opaque: true };
+export const add = fn({ a: number() }, number());
+`,
+    });
+    const file = join(root, "lib.js");
+    const cold = await contractSurface(file);
+    const warm = await contractSurface(file);
+    // 证明热读真的来自磁盘表（否则本用例退化成冷跑两遍）
+    expect(existsSync(join(root, ".nudo", "cache"))).toBe(true);
+    for (const entries of [cold, warm]) {
+      const f = entries.find((e) => e.fn === "f");
+      const g = entries.find((e) => e.fn === "g");
+      const add = entries.find((e) => e.fn === "add");
+      expect(f).toBeDefined();
+      expect(g).toBeDefined();
+      expect(add).toBeDefined();
+      expect(f!.escape).toBe("skip");
+      expect(g!.escape).toBe("opaque");
+      expect(add!.escape).toBeUndefined();
+      expect(formatContractSurfaceLine(f!)).toBe(
+        "  f  [handwritten]  (x: any)  [skip] → number()",
+      );
+      expect(formatContractSurfaceLine(g!)).toBe("  g  [handwritten]  ()  [opaque]");
+      // 普通契约不带逃生标记 ⇒ 行与加入标记前逐字一致
+      expect(formatContractSurfaceLine(add!)).toBe(
+        "  add  [handwritten]  (a: number()) → number()",
+      );
+      expect(JSON.parse(JSON.stringify(add!))).not.toHaveProperty("escape");
+    }
   });
 
   it("generated sidecar segment reports generated source (returns optional)", async () => {

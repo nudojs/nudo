@@ -492,7 +492,7 @@ function orphanDiags(src: string): DirectiveDiag[] {
   it("单孤儿一条；孤儿+生效仍一条且文案不变；生效指令入表；两孤儿各一条", () => {
     expect(orphanDiags(ORPHAN_ONLY)).toHaveLength(1);
     expect(orphanDiags(ORPHAN_PLUS_WORKING)).toHaveLength(1);
-    expect(orphanDiags(ORPHAN_PLUS_WORKING)[0]!.message).toBe("inline directive (@nudo:as / @nudo:replace) is not attached to a statement — it has no effect");
+    expect(orphanDiags(ORPHAN_PLUS_WORKING)[0]!.message).toBe("inline directive (@nudo:as / @nudo:replace / @nudo:opaque) is not attached to a statement — it has no effect");
     expect(collectEvalReplacements_____eval_injection_ts(ORPHAN_PLUS_WORKING).asTargets).toHaveLength(1);
     expect(orphanDiags(TWO_ORPHANS)).toHaveLength(2);
   });
@@ -908,6 +908,46 @@ function signatureOf(src: string, name: string): NudoSig {
     expect(extractDirectivesQuiet(parse(C)).map((fn) => [fn.name, fn.depth])).toEqual([["f", 0], ["f", 1]]);
   });
 
+});
+
+// ---------------------------------------------------------------------------
+// @nudo:skip 类声明：类入口 + 成员入口整体跳过
+// ---------------------------------------------------------------------------
+describe("@nudo:skip 类声明展开成员入口", () => {
+/**
+ * 类声明的 skip 必须等价于「整个类体跳过」：类入口与每个具名成员入口
+ * （方法 / 访问器 / 字段）都进 skip 表，否则类绑定退化为 unknown 后成员读
+ * 落 unknown 成员面——签名 unknown + unknown-inference 噪音，被 skip 绕开的
+ * 不支持语法照旧上报 `nudo:unsupported-syntax`。
+ *
+ * 断言非永真：改前（类声明不进 skip 表）签名 A.m/A.s/A.g = unknown 且有
+ * error `nudo:entry-may-throw` / warning `nudo:unknown-inference` /
+ * `nudo:unsupported-syntax`；改后全 `any`、零 error/warning。
+ */
+  const SRC = `function dec(t) { return t; }
+/** @nudo:skip */
+@dec
+export class A { x = 1; m() { using r = foo(); return 1; } static s() { return 1; } get g() { return 2; } }
+export class B { m() { return 1; } }
+`;
+  it("类体整体跳过，成员键按所属类展开（不连坐其它类同名方法）", () => {
+    const skips = collectSkipReturns(SRC);
+    expect([...skips.keys()].sort()).toEqual(["A", "A.g", "A.m", "A.s", "A.x"]);
+    expect(skips.get("A")).toBeNull();
+    expect(skips.has("B.m")).toBe(false);
+    const report = checkSource("/tmp/class-skip.ts", SRC, undefined, {
+      fromFile: "/tmp/class-skip.ts",
+      skips,
+    });
+    expect(report.issues.filter((i) => i.severity !== "info")).toEqual([]);
+    const display = (n: string) => report.signatures.find((s) => s.name === n)?.display;
+    expect(display("A")).toBe("any");
+    expect(display("A.m")).toBe("any");
+    expect(display("A.s")).toBe("any");
+    expect(display("A.g")).toBe("any");
+    // 负控制：未跳过的兄弟类仍真实推断。
+    expect(display("B.m")).toBe("1");
+  });
 });
 
 // ---------------------------------------------------------------------------

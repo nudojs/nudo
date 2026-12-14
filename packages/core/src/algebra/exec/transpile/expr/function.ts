@@ -51,6 +51,8 @@ import { emitTranspileExpression as transpileExpression } from "../transpile-dis
 import { transpileFnBodyStmts } from "../stmt/fn-body.ts";
 import { asyncBodyPlan } from "../async-plan.ts";
 import { classSpecOf } from "../class-emit.ts";
+import { noteUnsupported } from "../degrade.ts";
+import { NudoUnsupportedError } from "../../unsupported.ts";
 import { abs } from "../../../abs.ts";
 import {
   absTypeForTsAnnotation,
@@ -175,7 +177,28 @@ function predicateOptOf(fn: {
  * 函数/类表达式族：$fnVal 一等函数（可构造性/arguments/this/rest facet）、命名函数
  * 表达式（NFE）IIFE、非空类体 $class（与类声明同机制）。
  */
+/**
+ * 函数 / 类表达式的**降级边界**：本表达式内出现未建模语法（装饰器 /
+ * accessor / `using` 闭包 …）时，只把该表达式退化为 `$unknown()`，外层
+ * 语句、兄弟属性与其余导出照常发射。严格路径原样上抛。
+ */
 export function transpileFunctionExpr(
+  expr: ClassExpression | ArrowFunctionExpression | FunctionExpression,
+  opts: TranspileOptions = {},
+): string {
+  try {
+    return transpileFunctionExprInner(expr, opts);
+  } catch (e) {
+    const idName =
+      (expr as { id?: { name?: string } | null }).id?.name ??
+      opts.unsupportedScopeHint ??
+      opts.classNameHint;
+    if (!noteUnsupported(opts, e, idName, expr)) throw e;
+    return "$unknown()";
+  }
+}
+
+export function transpileFunctionExprInner(
   expr:
     | ClassExpression
     | ArrowFunctionExpression
@@ -192,6 +215,10 @@ export function transpileFunctionExpr(
         body?: { body?: unknown[] };
       };
       const members = ce.body?.body ?? [];
+      if (Array.isArray((expr as { decorators?: unknown[] }).decorators) &&
+          (expr as { decorators?: unknown[] }).decorators!.length > 0) {
+        throw new NudoUnsupportedError("decorator");
+      }
       // Bug 154：空体快路径不得吞掉 `extends` 子句——`extends` 由 classSpecOf
       // 从 superClass 读出，快路径绕过了它 ⇒ 原型链与类注册全丢
       // （`new B() instanceof A` 折 false；`extends null` 的 TypeError 不抛）。

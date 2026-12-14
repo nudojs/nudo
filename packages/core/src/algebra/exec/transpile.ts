@@ -27,6 +27,7 @@ import {
   guardAliasesAfterStmt,
 } from "./transpile/stmt/fn-body.ts";
 import { guardAliasInitsOf, setGuardAliasInits } from "./transpile/stmt/predicates-nullish.ts";
+import { degradedTopLevelSource, noteUnsupported } from "./transpile/degrade.ts";
 
 export type { TranspileOptions, TranspileMeta } from "./transpile/types.ts";
 export {
@@ -243,8 +244,12 @@ function emitModuleUnit(
   // 保留原值绑定（成员投影仍按既有精度口径）。
   const nsMergedValueNames = moduleValueBindingNames(file.program.body);
   const nsOpaqueNames = new Set<string>();
+  // 局部降级记录（严格路径不创建、不改变任何产物字节）
+  const unsupportedRecords =
+    opts.degradeUnsupported === true ? (opts.unsupportedRecords ?? []) : undefined;
   const scopedOpts: TranspileOptions = {
     ...opts,
+    ...(unsupportedRecords ? { unsupportedRecords } : {}),
     destrTmpSeq,
     tryTmpSeq,
     stmtEmit,
@@ -304,7 +309,14 @@ function emitModuleUnit(
         ? { ...scopedOpts, nanAliases: moduleNanAliases }
         : scopedOpts;
       setGuardAliasInits(moduleGuardAliases);
-      lines.push(transpileStatement(stmt, 0, stepOpts));
+      try {
+        lines.push(transpileStatement(stmt, 0, stepOpts));
+      } catch (e) {
+        // 局部降级：能力边界只吞**本声明**（NudoUnsupportedError 且开关开）。
+        // 其余异常照旧上抛（genuine bug 不得被降级掩盖）。
+        if (!noteUnsupported(stepOpts, e, topLevelDeclName(stmt))) throw e;
+        lines.push(degradedTopLevelSource(stmt, 0, stepOpts));
+      }
       // NaN 别名链与改前同口径：有变量声明（别名可能在后续语句里诞生）或已继承别名时推进
       if (moduleHasVarDecl || moduleNanAliases) {
         moduleNanAliases = nanAliasesAfterStmt(
@@ -319,6 +331,9 @@ function emitModuleUnit(
   } finally {
     setGuardAliasInits(savedGuardAliases);
   }
+  if (meta && unsupportedRecords && unsupportedRecords.length > 0) {
+    meta.unsupportedRecords = unsupportedRecords;
+  }
   // 无语句模块（纯类型文件）不产生 body：`[...header, body].join` 里空串
   // 自带一个换行分隔符，再喂 "\n" 会多出一个空行（无冲突 ⇒ 产物逐字不变）。
   const finalized = finalizeOpHygiene(
@@ -331,6 +346,29 @@ function emitModuleUnit(
     code: (marker === "" ? "" : `${marker}\n`) + [...header, body].join("\n"),
     meta,
   };
+}
+
+/**
+ * 顶层语句的**声明名**（降级记录的 scope）：export 包装展开取内层声明；
+ * 无名的语句（表达式 / 条件 / 循环）→ undefined。
+ */
+function topLevelDeclName(stmt: Statement): string | undefined {
+  let decl: Node = stmt;
+  if (stmt.type === "ExportNamedDeclaration" && stmt.declaration) decl = stmt.declaration;
+  else if (stmt.type === "ExportDefaultDeclaration") decl = stmt.declaration;
+  if (
+    decl.type === "FunctionDeclaration" ||
+    decl.type === "ClassDeclaration" ||
+    decl.type === "TSEnumDeclaration" ||
+    decl.type === "TSModuleDeclaration"
+  ) {
+    return (decl as { id?: { type?: string; name?: string } }).id?.name;
+  }
+  if (decl.type === "VariableDeclaration") {
+    const first = decl.declarations[0]?.id;
+    return first?.type === "Identifier" ? first.name : undefined;
+  }
+  return undefined;
 }
 
 /**

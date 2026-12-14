@@ -60,6 +60,7 @@ export const FACET_SPECS = {
   genElements: { kind: "abs-list", prefix: "ge" },
   provenance: { kind: "string", prefix: "p" },
   frozen: { kind: "flag", prefix: "fr" },
+  objKind: { kind: "string", prefix: "ok" },
 } satisfies Record<keyof AbsFacets, FacetSpec>;
 
 /**

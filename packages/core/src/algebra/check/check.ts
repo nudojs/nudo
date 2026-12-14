@@ -154,6 +154,7 @@ import {
   bindingsOf,
   getEvalFallbackCollector,
   setEvalFallbackCollector,
+  unsupportedRecordsOf,
   type EvalFallback,
 } from "../exec/run.ts";
 import { withAssumePremises } from "../exec/runtime.ts";
@@ -516,6 +517,94 @@ function loadReadFailureIssues(failures: LoadReadFailure[]): CheckIssue[] {
  * （memo 钉死会把一次引擎 bug 固化成「该函数无契约」）。
  */
 const SAME_FILE_FACE_ERROR_PREFIX = "#face-resolve-error:";
+
+/** 绑定模式里的标识符名（侧车 opaque 标记定位顶层声明用；不引入 AST 依赖） */
+function patternNamesOf(id: unknown, out: Set<string>): void {
+  if (typeof id !== "object" || id === null) return;
+  const node = id as { type?: string; name?: unknown; elements?: unknown[]; properties?: unknown[]; argument?: unknown; left?: unknown };
+  if (node.type === "Identifier" && typeof node.name === "string") {
+    out.add(node.name);
+    return;
+  }
+  if (node.type === "RestElement") {
+    patternNamesOf(node.argument, out);
+    return;
+  }
+  if (node.type === "AssignmentPattern") {
+    patternNamesOf(node.left, out);
+    return;
+  }
+  if (node.type === "ArrayPattern" && Array.isArray(node.elements)) {
+    for (const e of node.elements) patternNamesOf(e, out);
+    return;
+  }
+  if (node.type === "ObjectPattern" && Array.isArray(node.properties)) {
+    for (const p of node.properties) {
+      if (typeof p !== "object" || p === null) continue;
+      const prop = p as { type?: string; value?: unknown; argument?: unknown };
+      if (prop.type === "RestElement") patternNamesOf(prop.argument, out);
+      else patternNamesOf(prop.value, out);
+    }
+  }
+}
+
+/**
+ * 顶层声明（含 export 包装）的字符区间：侧车 `{ opaque: true }` 标记按名字
+ * 定位到语句，复用既有 `@nudo:opaque` 的区间匹配器（不新增名字键分支，
+ * 避免嵌套同名声明被误替换）。
+ */
+function topLevelDeclRangeOf(
+  file: ReturnType<typeof parse>,
+  name: string,
+): { stmtStart: number; stmtEnd: number } | undefined {
+  for (const raw of file.program.body as Array<{
+    type?: string;
+    start?: number;
+    end?: number;
+    declaration?: unknown;
+    declarations?: Array<{ id?: unknown }>;
+  }>) {
+    if (typeof raw.start !== "number" || typeof raw.end !== "number") continue;
+    if (name === "default" && raw.type === "ExportDefaultDeclaration") {
+      return { stmtStart: raw.start, stmtEnd: raw.end };
+    }
+    let decl: {
+      type?: string;
+      id?: { type?: string; name?: string };
+      declarations?: Array<{ id?: unknown }>;
+    } | undefined;
+    if (
+      (raw.type === "ExportNamedDeclaration" || raw.type === "ExportDefaultDeclaration") &&
+      raw.declaration
+    ) {
+      decl = raw.declaration as typeof decl;
+    } else {
+      decl = raw as typeof decl;
+    }
+    if (!decl) continue;
+    const names = new Set<string>();
+    if (decl.type === "FunctionDeclaration" || decl.type === "ClassDeclaration") {
+      if (decl.id?.type === "Identifier" && decl.id.name) names.add(decl.id.name);
+    } else if (decl.type === "VariableDeclaration" && Array.isArray(decl.declarations)) {
+      for (const d of decl.declarations) patternNamesOf(d.id, names);
+    }
+    if (names.has(name)) return { stmtStart: raw.start, stmtEnd: raw.end };
+  }
+  return undefined;
+}
+
+/**
+ * 默认导出声明的 AST 类型（`FunctionDeclaration` / `ClassDeclaration` /
+ * 表达式如 `ArrowFunctionExpression`）；无默认导出 → undefined。
+ * 侧车 `skip` 只有函数声明能按 "default" 键注入函数体 stub；其余形态
+ * 退化为整条声明替换（opaque 语义）。
+ */
+function defaultExportDeclTypeOf(file: ReturnType<typeof parse>): string | undefined {
+  for (const raw of file.program.body as Array<{ type?: string; declaration?: { type?: string } }>) {
+    if (raw.type === "ExportDefaultDeclaration") return raw.declaration?.type;
+  }
+  return undefined;
+}
 
 function makeSameFileFaceResolver(
   opts: CheckOptions,
@@ -1327,6 +1416,97 @@ function checkSourceInner(
     });
     return { display, contractSource };
   };
+  // 侧车逃生标记 → 转译期 stub 表。源码 `@nudo:skip` 优先（显式指令 ≠ 侧车
+  // 意图冲突时保源码）；skip 按函数/方法名，opaque 按顶层声明区间（与
+  // `@nudo:opaque` 同一匹配器，避免嵌套同名声明误伤）。`@nudo:case` 求值
+  // 不走这里（显式见证必须跑真实函数体）。
+  // 类级侧车 `skip` 与源码类 skip 同口径：展开「类入口 + 成员入口」。
+  // 只跳过类名时类绑定退化为 unknown，成员读取落到「unknown 成员」面
+  // （签名 unknown + unknown-inference 噪音），与源码 `@nudo:skip` 的成
+  // 员面不一致。成员名取语义索引（class-method / class-value-method，
+  // 与入口表 / 签名面同源；计算键 / 私有名不在入口表，天然不展开）。
+  const classMemberEntryNames = (clsName: string): string[] => {
+    const isClass = entryInfos.some(
+      (e) => e.name === clsName && (e.form === "class" || e.form === "class-value"),
+    );
+    if (!isClass) return [];
+    const prefix = `${clsName}.`;
+    return entryInfos
+      .filter(
+        (e) =>
+          (e.form === "class-method" || e.form === "class-value-method") &&
+          e.name.startsWith(prefix),
+      )
+      .map((e) => e.name);
+  };
+  const sidecarSkips = new Map<string, Abs | null>();
+  const sidecarOpaques: Array<{ stmtStart: number; stmtEnd: number; value: Abs | null }> = [];
+  for (const name of names) {
+    const eff = effectiveContractCached(name);
+    const escape = eff?.escape;
+    if (!escape) continue;
+    let declared: Abs | null = null;
+    if (escape.returns !== undefined) {
+      const binders = eff?.binders ? new Map(Object.entries(eff.binders)) : undefined;
+      declared = constraintToEntryAbs(escape.returns, name, undefined, binders);
+    }
+    if (name === "default" && escape.kind === "skip") {
+      // 匿名/具名默认函数：转译期 ExportDefaultDeclaration 按 "default" 键
+      // 注入 stub（合成名也覆盖）。default 箭头/表达式没有可跳过的函数体 ⇒
+      // 退化为整条声明替换（opaque 语义），否则标记看似生效、unsupported 照旧。
+      const declType = defaultExportDeclTypeOf(file);
+      if (declType === "FunctionDeclaration") {
+        sidecarSkips.set(name, declared);
+      } else {
+        if (opts.skips?.has(name)) continue;
+        const range = topLevelDeclRangeOf(file, name);
+        if (range) sidecarOpaques.push({ ...range, value: declared });
+        else sidecarSkips.set(name, declared);
+      }
+      continue;
+    }
+    if (name.includes(".")) {
+      // Class.method：按**限定名**入表（类 emit 同时认裸名@source 与
+      // 限定名@sidecar），避免 `A.m` 的标记连坐其它类的同名方法。
+      if (!sidecarSkips.has(name)) sidecarSkips.set(name, declared);
+      continue;
+    }
+    if (escape.kind === "skip") {
+      sidecarSkips.set(name, declared);
+      // 类级 skip：成员入口一并跳过（成员没有独立声明面 ⇒ 声明值 null）。
+      for (const member of classMemberEntryNames(name)) {
+        if (!sidecarSkips.has(member)) sidecarSkips.set(member, null);
+      }
+      continue;
+    }
+    // 源码显式 @nudo:skip 优先：侧车 opaque 不得把留有源码意图的声明整条替换
+    if (opts.skips?.has(name)) continue;
+    const range = topLevelDeclRangeOf(file, name);
+    if (range) sidecarOpaques.push({ ...range, value: declared });
+    else sidecarSkips.set(name, declared);
+  }
+  const mergedSkips: ReadonlyMap<string, Abs | null> | undefined = (() => {
+    if (sidecarSkips.size === 0) return opts.skips;
+    const merged = new Map<string, Abs | null>(opts.skips ?? []);
+    for (const [k, v] of sidecarSkips) {
+      if (!merged.has(k) || merged.get(k) === null) merged.set(k, v);
+    }
+    return merged;
+  })();
+  const mergedOpaques = [
+    ...(opts.inject?.opaqueOverrides ?? []),
+    ...sidecarOpaques,
+  ];
+  const checkOpts: CheckOptions =
+    mergedOpaques.length > 0
+      ? {
+          ...opts,
+          ...(mergedSkips !== undefined ? { skips: mergedSkips } : {}),
+          inject: { ...(opts.inject ?? {}), opaqueOverrides: mergedOpaques },
+        }
+      : mergedSkips !== opts.skips
+        ? { ...opts, ...(mergedSkips !== undefined ? { skips: mergedSkips } : {}) }
+        : opts;
   /**
    * L2 **申报集合** = 源码 `@nudo:throws` ∪ 有效接口的 throws（并集口径）。
    *
@@ -1438,8 +1618,8 @@ function checkSourceInner(
     // @nudo:skip [returnsExpr]：不评估 body（host 传解析结果）。
     // 声明了返回类型 → 按声明上屏；未声明 → any（开发者主动退出推断，不是引擎债）。
     // L1 调用点义务由文件级 scan 照常执行；L2 入口 may-throw 不评估。
-    if (opts.skips?.has(name)) {
-      const declared = opts.skips.get(name) ?? null;
+    if (checkOpts.skips?.has(name)) {
+      const declared = checkOpts.skips.get(name) ?? null;
       const meta = extractFn(source, name, file);
       const params = meta?.params ?? [];
       const retAbs = declared ?? anyAbs;
@@ -1535,7 +1715,7 @@ function checkSourceInner(
         depsFp,
         sidecarFp,
         modules: opts.modules,
-        ...(opts.inject ? { inject: opts.inject } : {}),
+        ...(checkOpts.inject ? { inject: checkOpts.inject } : {}),
         ...(opts.annotationEnv ? { annotationEnv: opts.annotationEnv } : {}),
       }),
     );
@@ -1555,7 +1735,7 @@ function checkSourceInner(
           symbolic: abs({ k: "any" }, undefined, undefined, "path"),
           formals: [],
         } as unknown as PolyFn;
-        const effects = collectEntryMayThrows(source, name, synthetic, file, phi, opts);
+        const effects = collectEntryMayThrows(source, name, synthetic, file, phi, checkOpts);
         const throwsDisplayFallback = formatThrowsAbs(mayThrowEffectsToAbs(effects));
         const declared = declaredThrowsMerged(name);
         const remaining = filterGateThrows(effects, declared, ignoreThrows);
@@ -1611,7 +1791,7 @@ function checkSourceInner(
     // 声明返回注解原文：返回域落在类型展开截断位时替代展开上屏（与形参位同源）
     const declaredReturn = declaredReturnTextOf(file, name);
     if (isEntry && entryThrowsMode !== "off") {
-      const effects = runSeeded(() => collectEntryMayThrows(source, name, g, file, phi, opts));
+      const effects = runSeeded(() => collectEntryMayThrows(source, name, g, file, phi, checkOpts));
       // 展示层始终上屏未过滤 throws（门禁过滤 ≠ 藏事实）
       throwsDisplay = formatThrowsAbs(mayThrowEffectsToAbs(effects));
       const declared = declaredThrowsMerged(name);
@@ -1624,7 +1804,7 @@ function checkSourceInner(
       }
     } else if (isEntry) {
       // 展示层仍上屏 throws（off 只关执法，不藏事实）
-      const effects = runSeeded(() => collectEntryMayThrows(source, name, g, file, phi, opts));
+      const effects = runSeeded(() => collectEntryMayThrows(source, name, g, file, phi, checkOpts));
       throwsDisplay = formatThrowsAbs(mayThrowEffectsToAbs(effects));
     }
 
@@ -2112,7 +2292,8 @@ function checkSourceInner(
   // 函数循环（含 generalize 的函数体求值）结束 ⇒ 此后的记录才是**顶层执行态**
   const bodyCallCount = bCalls.length;
   let evalBindings: Map<string, unknown> | undefined;
-  const evalAnalyze = evalAnalyzeOpts(opts);
+  let unsupportedRecords: ReturnType<typeof unsupportedRecordsOf> = [];
+  const evalAnalyze = evalAnalyzeOpts(checkOpts);
   /** 模块**装载期必然抛**的句法证据（A#1）；只在 `module-throw` 回落时勘测 */
   let moduleThrow: DefiniteModuleThrow | undefined;
   try {
@@ -2124,6 +2305,7 @@ function checkSourceInner(
     if (evalRun === undefined && evalAttempt.fallback?.reason === "module-throw") {
       moduleThrow = definiteModuleThrowOf(file);
     }
+    if (evalRun !== undefined) unsupportedRecords = unsupportedRecordsOf(evalRun);
     evalBindings = evalRun ? bindingsOf(evalRun) : undefined;
     if (evalBindings) {
       for (const [k, v] of evalBindings) {
@@ -2146,6 +2328,31 @@ function checkSourceInner(
     setEvalAssignCollector(prevAssign);
     setEvalCallCollector(prevCall);
   }
+  // 局部降级上屏（nudo:unsupported-syntax，Warning）：能力边界只让步部分
+  // 声明时，引擎**仍然**分析了其余代码 —— 这不是门禁失败，但绝不能静默。
+  // 每个声明一条（同一 reason/位置只报一次）；summary.degraded 计条数。
+  {
+    const seen = new Set<string>();
+    for (const rec of unsupportedRecords) {
+      // TS-only 声明语句（`import x = require()`）在 TS 源码里是类型层
+      // 构造，运行时无对应语义 ⇒ 保持零诊断（与 L2 归因豁免同口径）。
+      if (rec.reason.startsWith("statement:TS")) continue;
+      const key = `${rec.scope ?? ""}\0${rec.reason}\0${rec.loc?.line ?? ""}:${rec.loc?.column ?? ""}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      issues.push({
+        severity: "warning",
+        code: DIAG.unsupportedSyntax,
+        message: `unsupported syntax (${rec.reason}) — declaration degraded to unknown; sibling declarations were still analyzed`,
+        ...(rec.scope ? { fn: rec.scope } : {}),
+        ...(rec.loc?.line !== undefined ? { line: rec.loc.line } : {}),
+        ...(rec.loc?.column !== undefined ? { column: rec.loc.column } : {}),
+        suggestion:
+          "rewrite the declaration in a modeled form, or mark it explicitly with `@nudo:skip => T` (functions) / `// @nudo:opaque => T` (statements)",
+      });
+    }
+  }
+
   // fail-closed：B 绑定表缺失（eval-incapable 文件）→ 无绑定表；
   // 「部分覆盖」改为「显式无信息」，与 unknown=引擎债 原则一致
   void evalBindings;
@@ -2283,6 +2490,8 @@ function checkSourceInner(
       ...(autoBind !== undefined ? { autoBind } : {}),
       ...(projectDir !== undefined ? { projectDir } : {}),
       modules: opts.modules,
+      // 显式 case 是真实函数体的见证：不注入侧车 opaque 覆盖（否则见证
+      // 看的是被替换后的声明）。
       ...(opts.inject ? { inject: opts.inject } : {}),
     }),
   );
@@ -2327,6 +2536,7 @@ function checkSourceInner(
   const errors = issues.filter((i) => i.severity === "error").length;
   const warnings = issues.filter((i) => i.severity === "warning").length;
   const infos = issues.filter((i) => i.severity === "info").length;
+  const degraded = issues.filter((i) => i.code === DIAG.unsupportedSyntax).length;
 
   // 预算块 = 全量 stats（A 计数 + B 计数/截断旗标 + cycle/reasons 归因；
   // #158：B 截断不进块会与 nudo:recursion-truncated 自相矛盾）
@@ -2336,7 +2546,13 @@ function checkSourceInner(
     issues,
     ok: errors === 0,
     signatures,
-    summary: { errors, warnings, infos, functions: signatures.length },
+    summary: {
+      errors,
+      warnings,
+      infos,
+      functions: signatures.length,
+      ...(degraded > 0 ? { degraded } : {}),
+    },
     budget: { ...budget },
   };
 }

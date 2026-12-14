@@ -1600,6 +1600,7 @@
       "setMemberDiagCollector",
       "setModuleInitThrowCollector",
       "setPublishGateShadow",
+      "setSourceEscapeDeriver",
       "sidecarSpecsOf",
       "sourceHasCjsExports",
       "sourceHasModuleDependency",
@@ -1637,6 +1638,7 @@
       "typeParamEnvForFunction",
       "unionTruncationTexts",
       "unnamedEntryTexts",
+      "unsupportedRecordsOf",
       "valueTypeTextsForSource",
       "viewTemplateParts",
       "walkTopLevelChars",
@@ -1697,6 +1699,8 @@
       "ScopedDiagChannel",
       "ScopedSlot",
       "SemanticIndex",
+      "SourceEscapeDerivation",
+      "SourceEscapeDeriver",
       "StringLiteralSpan",
       "SymbolId",
       "TemplateMeta",
@@ -1706,7 +1710,8 @@
       "TsTypeParamInfo",
       "TsTypeRefSpan",
       "TsTypeRefs",
-      "UnnamedExportMember"
+      "UnnamedExportMember",
+      "UnsupportedSyntaxRecord"
     ]
   }
 }

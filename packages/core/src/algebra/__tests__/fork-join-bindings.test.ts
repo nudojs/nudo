@@ -4,7 +4,8 @@
 import { describe, it, expect } from "vitest";
 import { litValue, anyAbs } from "@nudojs/core";
 import { callLit as call, call as callAbs } from "./eval-helpers.ts";
-import { tryRunTranspiledDetailed } from "../exec/run.ts";
+import { tryRunTranspiledDetailed, callTranspiledExportFull } from "../exec/run.ts";
+import { unsupportedRecordsOf } from "../../internal.ts";
 import { formatAbs } from "../format/format.ts";
 
 describe("short-circuit mutator fork join", () => {
@@ -192,15 +193,19 @@ describe("fork 臂内被调命名函数的写", () => {
     ).toBe("5 | 0");
   });
 
-  it("未覆盖的遮蔽边界（catch 形参）fail-closed 不出错值", () => {
+  it("未覆盖的遮蔽边界（catch 形参）局部降级为 unknown，不输出错值", () => {
     // catch 形参是新绑定、遮蔽同名外层绑定 ⇒ 快照按源名取到形参绑定；
-    // 该边界没有访问器生成 ⇒ 走能力边界通道（模块降 unknown，不输出错值）。
+    // 该边界没有访问器生成 ⇒ 受损函数退化为 unknown（兄弟声明照常），
+    // 而不是整模块 fail-closed。
     const attempt = tryRunTranspiledDetailed(
       `export function f(x) { let n = 0; function set() { n = 5; } try { throw 1; } catch (n) { if (x) { set(); } } return n; }`,
       { mode: "analyze" },
     );
-    expect(attempt.run).toBeUndefined();
-    expect(attempt.fallback?.reason).toBe("unsupported:fork-callee-shadowed:n");
+    expect(attempt.fallback).toBeUndefined();
+    expect(attempt.run).toBeDefined();
+    const run = attempt.run!;
+    expect(unsupportedRecordsOf(run).some((r) => r.reason.startsWith("fork-callee-shadowed"))).toBe(true);
+    expect(callTranspiledExportFull(run, "f", [anyAbs]).result.shape.k).toBe("unknown");
   });
 
   it("对照：遮蔽只发生在臂内（fork 作用域之外）仍精确", () => {

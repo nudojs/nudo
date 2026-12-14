@@ -219,6 +219,13 @@ export type AbsFacets = {
    * 投影面发布 `Readonly<T>` / `readonly T[]`。
    */
   frozen?: boolean;
+  /**
+   * TS `object` 关键字与空对象字面量 `{}` 的观察面区分：
+   * - `"object"`：`TSObjectKeyword`（接受所有非 null 非原语，含函数）；
+   * - `"empty"`：零成员且无索引签名的 `{}`（接受任意非 nullish 值）；
+   * - 缺省：普通对象形状。
+   */
+  objKind?: "object" | "empty";
 };
 
 /**

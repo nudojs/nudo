@@ -15,6 +15,7 @@ export {
   type MockModuleDirective,
   type AsDirective,
   type ReplaceDirective,
+  type OpaqueDirective,
   type InlineDirective,
   type FileDirective,
   type Directive,
@@ -26,6 +27,11 @@ export {
   type ExtractDirectivesOpts,
 } from "./directives/diag.ts";
 export { parseCaseArgExpr } from "./directives/case-arg.ts";
-export { extractDirectives, extractDirectivesQuiet } from "./directives/fn-directives.ts";
+export {
+  extractDirectives,
+  extractDirectivesQuiet,
+  collectClassSkipDirectives,
+  type ClassSkipDirective,
+} from "./directives/fn-directives.ts";
 export { extractInlineDirectives } from "./directives/inline-directives.ts";
 export { extractFileDirectives } from "./directives/file-directives.ts";

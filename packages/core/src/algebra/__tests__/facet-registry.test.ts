@@ -37,6 +37,7 @@ const SAMPLE: { [K in keyof AbsFacets]-?: AbsFacets[K] } = {
   genElements: [numLit(1)],
   provenance: "declared",
   frozen: true,
+  objKind: "object",
 };
 
 describe("ABS-15 · 登记表覆盖与声明序", () => {
@@ -55,6 +56,7 @@ describe("ABS-15 · 登记表覆盖与声明序", () => {
       "genElements",
       "provenance",
       "frozen",
+      "objKind",
     ]);
   });
 

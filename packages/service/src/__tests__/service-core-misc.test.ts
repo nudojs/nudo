@@ -9,6 +9,8 @@ import { absToZodSchemaModule } from "../emit/schema-generator.ts";
 import { analyzeFile as analyzeFile___nudojs_service } from "@nudojs/service";
 import { type DirectiveDiag, extractDirectives, parse, parseCaseArgExpr } from "@nudojs/parser";
 import { collectEvalReplacements, resolveEvalInjection } from "../eval-injection.ts";
+import { skipSeedFingerprint } from "../eval-cache.ts";
+import { tryRunEval } from "../eval-run.ts";
 import { mkdtempSync, writeFileSync, readFileSync, mkdirSync, rmSync, chmodSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -2310,4 +2312,36 @@ describe("caseExpectedSatisfied 的 never 前置条件（消费侧单测）", ()
 
 
 });
+});
+
+describe("语句级 @nudo:opaque 与 skip 缓存键", () => {
+  it("collectEvalReplacements 采集 opaque 的整语句区间与类型", () => {
+    const src = `// @nudo:opaque => number()\nexport const x = foo();`;
+    const reps = collectEvalReplacements(src);
+    expect(reps.opaques).toHaveLength(1);
+    expect(reps.opaques[0]!.stmtStart).toBeLessThan(reps.opaques[0]!.stmtEnd);
+    const inj = resolveEvalInjection(src);
+    expect(inj?.opaqueOverrides).toHaveLength(1);
+  });
+
+  it("skipSeedFingerprint 与插入序无关，空表归一为空串", () => {
+    expect(skipSeedFingerprint(undefined)).toBe("");
+    expect(skipSeedFingerprint(new Map())).toBe("");
+    const a = skipSeedFingerprint(new Map<string, Abs | null>([["m", numLit(1)], ["n", null]]));
+    const b = skipSeedFingerprint(new Map<string, Abs | null>([["n", null], ["m", numLit(1)]]));
+    expect(a).toBe(b);
+    expect(a).not.toBe(skipSeedFingerprint(new Map<string, Abs | null>([["m", numLit(2)], ["n", null]])));
+  });
+
+  it("tryRunEval 留档 unsupported，skip 表绕过方法体", () => {
+    const src = `export function bad(){ using x = foo(); }
+export function good(){ return 2; }`;
+    const r = tryRunEval(src, "/tmp/unsupported-degrade.ts", { mode: "analyze" });
+    expect(r?.exports && Object.keys(r.exports).sort()).toEqual(["bad", "good"]);
+    expect(r?.unsupported?.some((u) => u.reason === "using")).toBe(true);
+
+    const skips = new Map<string, Abs | null>([["bad", null]]);
+    const skipped = tryRunEval(src, "/tmp/unsupported-degrade.ts", { mode: "analyze", skips });
+    expect(skipped?.unsupported ?? []).toEqual([]);
+  });
 });

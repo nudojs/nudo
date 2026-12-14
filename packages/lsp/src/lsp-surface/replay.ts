@@ -42,6 +42,7 @@ import { preloadPathEnvs } from "@nudojs/service/evaluator";
 import {
   collectAbsBindingsFromGraph,
   collectEnvNames,
+  collectSkipReturns,
   mockDirectivesToAbsSeeds,
   type AnalysisResult,
   type LoadModule,
@@ -105,6 +106,9 @@ function replayFnAbsNodes(
       mode: "analyze",
       modules: opts.modules,
       recordPositions: true,
+      // `@nudo:skip` 的推断面口径与 check/hover 同源：被跳过函数/类的体不参与
+      // 推断（也不产生节点 Abs）——否则重放会执行 skip 本要绕开的体。
+      ...(source.includes("@nudo:skip") ? { skips: collectSkipReturns(source) } : {}),
     });
     callTranspiledExportFull(exports, opts.fnName, opts.args, {
       phi: opts.phi,
@@ -447,6 +451,8 @@ function collectEnclosingFnLocals(
       ...(modules
         ? { modules: modules as Record<string, AbsModuleExports | Record<string, unknown>> }
         : {}),
+      // 与 `replayFnAbsNodes` 同口径：skip 的函数/类体不参与推断。
+      ...(source.includes("@nudo:skip") ? { skips: collectSkipReturns(source) } : {}),
     });
     if (!Object.hasOwn(run, enc.name)) return null;
     const args = g.typeParams.map((t) => t.value);

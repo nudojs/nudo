@@ -388,7 +388,7 @@ function parseUncached(
   if (mode === "js") return ast;
   // 分析面（非发射面）：`export = X` 降级成等价的 CJS 出口（BUG-160）。
   // 发射面（migrate strip）走 stripTypes 的默认值 "drop" ⇒ 产物面零变化。
-  return stripTypes(ast, source, { exportAssignment: "cjs" });
+  return stripTypes(ast, source, { exportAssignment: "cjs", markMergedEnum: true });
 }
 
 /** `parseSource` 的选项。 */

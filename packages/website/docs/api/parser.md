@@ -147,7 +147,7 @@ type MockModuleDirective = {
 Line comments attached to an inner statement or expression:
 
 ```typescript
-type InlineDirective = AsDirective | ReplaceDirective;
+type InlineDirective = AsDirective | ReplaceDirective | OpaqueDirective;
 
 type AsDirective = {
   kind: "as";
@@ -158,6 +158,11 @@ type ReplaceDirective = {
   kind: "replace";
   targetSource: string;    // expression text to override
   typeAbs: Abs;            // replacement type
+}
+
+type OpaqueDirective = {
+  kind: "opaque";
+  typeAbs?: Abs;           // optional declared type: // @nudo:opaque => T (omitted → unknown)
 }
 ```
 
@@ -259,6 +264,8 @@ Parses a directive type expression into an Abs — the product grammar is constr
 | <a id="classinstancemethods"></a>`classInstanceMethods` | fn | Instance methods of a class-like node. | `classInstanceMethods(node: Node \| null \| undefined): InstanceMethod[]` |
 | <a id="classmemberkey"></a>`classMemberKey` | fn | Key node of a class member (for range selection). | `classMemberKey(member: Node \| null \| undefined): Node \| undefined` |
 | <a id="classmemberkeyname"></a>`classMemberKeyName` | fn | `key.name ?? key.value` on a class/object member key. | `classMemberKeyName(member: Node \| null \| undefined): string \| number \| undefined` |
+| <a id="classskipdirective"></a>`ClassSkipDirective` | type | 类声明级 `@nudo:skip` 的落点（顶层声明级逃生舱）。 | `ClassSkipDirective = { name: string; returns: Abs \| null; memberNames: string[]; }` |
+| <a id="collectclassskipdirectives"></a>`collectClassSkipDirectives` | fn | 顶层类声明的 `@nudo:skip [=> T]`（含 `export` / `export default` 包装）。 | `collectClassSkipDirectives(ast: Node): ClassSkipDirective[]` |
 | <a id="directive"></a>`Directive` | type | — | `Directive = CaseDirective \| MockDirective \| PureDirective \| SkipDirective \| SampleDirective` |
 | <a id="directivediag"></a>`DirectiveDiag` | type | 指令文法诊断。 | `DirectiveDiag = { code: string; message: string; at?: { line: number; column: number }; }` |
 | <a id="envdirective"></a>`EnvDirective` | type | — | `EnvDirective = { kind: "env"; envs: string[]; }` |
@@ -288,7 +295,7 @@ Parses a directive type expression into an Abs — the product grammar is constr
 | <a id="getexpressionstatementexpression"></a>`getExpressionStatementExpression` | fn | ExpressionStatement.expression. | `getExpressionStatementExpression( node: Node \| null \| undefined, ): Expression \| undefined` |
 | <a id="getfirstdeclaratorid"></a>`getFirstDeclaratorId` | fn | First declarator of a VariableDeclaration, narrowed to Identifier id. | `getFirstDeclaratorId(node: Node \| null \| undefined): Identifier \| undefined` |
 | <a id="identifiername"></a>`identifierName` | fn | Identifier.name only (undefined for string export names). | `identifierName(node: Node \| null \| undefined): string \| undefined` |
-| <a id="inlinedirective"></a>`InlineDirective` | type | — | `InlineDirective = AsDirective \| ReplaceDirective` |
+| <a id="inlinedirective"></a>`InlineDirective` | type | — | `InlineDirective = AsDirective \| ReplaceDirective \| OpaqueDirective` |
 | <a id="instancemethod"></a>`InstanceMethod` | type | — | `InstanceMethod = { name: string; node: Node }` |
 | <a id="iscaseexpectedparsefailure"></a>`isCaseExpectedParseFailure` | fn | 判断 Abs 是否是 `@nudo:case ... => expected` 的解析失败哨兵（而非合法 `never`）。 | `isCaseExpectedParseFailure(abs: Abs): boolean` |
 | <a id="ismoduleexportsmember"></a>`isModuleExportsMember` | fn | `module.exports` / `module["exports"]` is rejected here: computed keys return false. | `isModuleExportsMember(member: Node \| null \| undefined): boolean` |
@@ -302,6 +309,7 @@ Parses a directive type expression into an Abs — the product grammar is constr
 | <a id="mockmodulerecord"></a>`MockModuleRecord` | type | — | — |
 | <a id="nameorstringvalue"></a>`nameOrStringValue` | fn | Identifier.name, else StringLiteral.value (module string export names). | `nameOrStringValue(node: Node \| null \| undefined): string \| undefined` |
 | <a id="nudoimportrecord"></a>`NudoImportRecord` | type | — | — |
+| <a id="opaquedirective"></a>`OpaqueDirective` | type | 语句级 `// @nudo:opaque [=> T]`：整条语句不转译、不求值，替换为声明值 （`=> T` 缺席 ⇒ unknown）。与 `@nudo:skip` 的分工：skip 作用于函数声明、 opaque 作用于承载指令的**任意语句**（表达式 / 变量声明 / 分支…）。 | `OpaqueDirective = { kind: "opaque"; typeAbs?: Abs; }` |
 | <a id="paramdisplayname"></a>`paramDisplayName` | fn | Parameter display label: `name`, `...rest`, or `_`. | `paramDisplayName(param: Node \| null \| undefined): string` |
 | <a id="parse"></a>`parse` | fn | 所有权：Babel 解析与 TS 剥除的**实现**在 `@nudojs/core` （`algebra/parse-source.ts` / `strip-types.ts`）—— core 代数层 （check/scan/generalize）需要 AST 且不能反向依赖本包。本包职责是 `@nudo:` 指令抽取与 AST 卫兵；`parse()` 是宿主入口，委托 core 同一实现与 AST LRU。 | `parse( source: string, opts?: { errorRecovery?: boolean; filename?: string; keepTs?: boolean }, ): File` |
 | <a id="parsecaseargexpr"></a>`parseCaseArgExpr` | fn | case 实参 / 指令类型表达式唯一文法：约束构建器优先，其余为具体字面量、 结构字面量与箭头函数。`T.*` 文法已物理删除。 | `parseCaseArgExpr(expr: string, depth = 0): Abs` |

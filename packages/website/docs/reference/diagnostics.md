@@ -361,6 +361,18 @@ A source type annotation exists but the annotation resolver cannot map it to an 
 
 Context: [nudo check](../guides/check.md#what-it-checks)
 
+### `nudo:unsupported-syntax` {#nudo-unsupported-syntax}
+
+```text
+unsupported syntax (using) — declaration degraded to unknown; sibling declarations were still analyzed
+```
+
+A declaration uses a construct the transpile/eval path does not model (`using` / `await using`, class `accessor`, decorators, merged `namespace` / `enum`, or another explicitly unsupported form). Instead of aborting the whole module, only that declaration is degraded to `$unknown()`; sibling functions and exports keep their full analysis and L2 throw checks. **Warning** — a precision boundary, never itself a gate failure. The affected entry stays fail-closed in L2 throw analysis (`nudo:entry-may-throw`), while its siblings keep full analysis. The check summary reports a `degraded` count when any declaration was degraded.
+
+**Fix:** rewrite the construct with a modeled form, or opt the declaration out explicitly with `@nudo:skip => T` / a statement-level `// @nudo:opaque => T`. For a sidecar-bound declaration, `export const f = { skip: true }` (optionally with `returns: T`) or `{ opaque: true }` is the same opt-out.
+
+Context: [nudo check](../guides/check.md#what-it-checks) · [@nudo:skip](../concepts/directives.md#nudoskip--skip-evaluation)
+
 ### `nudo:unproven-return` {#nudo-unproven-return}
 
 Return postcondition could not be proved (any / unknown / opaque face, or a widened/bound-less arm facing a bounded obligation, or an out-of-bounds marker arm — an abstract index read like `d[m][n]` on a loop-built table joins a synthetic `undefined`; the loop-bound/length relation is lost, so neither proof nor disproof is possible). A bare widened `prim` arm still proves a bound-less prim contract (`number()` / `string()`) — the value domain is known even without term/pred evidence; only bounds (`gt(0)`, `int`, …) remain unprovable. **Warning** — inference failed to discharge the obligation; do not treat as success. Distinct from `nudo:constraint-violated` (definite violation).

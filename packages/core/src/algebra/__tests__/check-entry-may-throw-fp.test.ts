@@ -175,3 +175,19 @@ describe("已知召回损失：无约束下标的真实 TypeError 穿门（oobUn
     expect(sigOf(r, "h")).toMatch(/^1 \| 2 \| undefined\b/);
   });
 });
+
+describe("局部降级：unsupported syntax 只连坐受损入口", () => {
+  it("using 声明降级为 warning + degraded 计数，兄弟入口仍完整分析", () => {
+    const r = check(`export function bad(){ using x = foo(); }
+export function good(){ return 1; }`);
+    expect(r.summary.degraded).toBe(1);
+    const warnings = r.issues.filter((i) => i.code === "nudo:unsupported-syntax");
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]!.severity).toBe("warning");
+    expect(warnings[0]!.fn).toBe("bad");
+    expect(warnings[0]!.message).toContain("unsupported syntax (using)");
+    expect(l2Count(r, "bad")).toBeGreaterThan(0);
+    expect(l2Count(r, "good")).toBe(0);
+    expect(sigOf(r, "good")).toMatch(/^1\b/);
+  });
+});

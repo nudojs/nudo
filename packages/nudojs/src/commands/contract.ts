@@ -159,6 +159,8 @@ async function runContractPrint(
           entries: shown.map((e) => ({
             fn: e.fn,
             signature: formatContractSurfaceLine(e),
+            // 逃生标记（`skip` / `opaque`）与人类面同一来源：人类面是行内徽章
+            ...(e.escape !== undefined ? { escape: e.escape } : {}),
             // BUG-081：机器面必须带同名字段（此前冲突 / 不可判定在契约面上完全无痕）
             ...(e.conflict !== undefined ? { conflict: e.conflict } : {}),
             ...(e.undecidable !== undefined ? { undecidable: e.undecidable } : {}),
