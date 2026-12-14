@@ -896,13 +896,44 @@ type StdExport = {
 };
 
 
-  it("export --format standard：Infinity 放行、null 拒绝（不再折成 null）；export --format all：bigint 字面量契约不再让整条命令崩溃（零产物）", async () => {
+  it("export --format standard：观测 Infinity 放宽为 number 仍放行 Infinity/拒绝 null；侧车 lit(Infinity) 契约保真为 Infinity（不再折成 null）；export --format all：bigint 字面量契约不再让整条命令崩溃（零产物）", async () => {
   {
+    // 无契约观测：观测字面量按策略放宽到基类型 number（不折成 null，运行时仍放行 Infinity、拒绝 null）
+    const dir = mkdtempSync(join(tmpdir(), "nudo-standard-inf-obs-"));
+    const file = join(dir, "divzero.js");
+    writeFileSync(
+      file,
+      "export function divZero() { return 1 / 0; }\nexport function okNum() { return 42; }\n",
+      "utf-8",
+    );
+    const out = join(dir, "out");
+    const r = runCli(["export", file, "--format", "standard", "--out", out]);
+    expect(r.status).toBe(0);
+
+    const p = join(out, "divZero.nudo.standard.ts");
+    expect(existsSync(p)).toBe(true);
+    const body = readFileSync(p, "utf-8");
+    expect(body).toContain('"k":"prim","type":"number"');
+    expect(body).not.toContain('"value":null');
+
+    const mod = (await import(pathToFileURL(p).href)) as unknown as Record<string, StdExport>;
+    const validate = mod.divZeroOutput!["~standard"].validate;
+    expect(validate(Infinity).issues).toBeUndefined();
+    const nul = validate(null);
+    expect(nul.issues).toBeDefined();
+  }
+  {
+    // 侧车契约保留字面量精度：验证 Infinity 节点走保真序列化而非 JSON.stringify（修前：{"k":"lit","value":null}）
     const dir = mkdtempSync(join(tmpdir(), "nudo-standard-inf-"));
     const file = join(dir, "divzero.js");
     writeFileSync(
       file,
       "export function divZero() { return 1 / 0; }\nexport function okNum() { return 42; }\n",
+      "utf-8",
+    );
+    writeFileSync(
+      join(dir, "divzero.nudo.js"),
+      'import { fn, lit } from "@nudojs/core";\nexport const divZero = fn({}, lit(Infinity));\n',
       "utf-8",
     );
     const out = join(dir, "out");

@@ -3,7 +3,7 @@
  * （从 export 产物路径走 CLI 冒烟，不依赖 dist。）
  */
 import { describe, it, expect } from "vitest";
-import { mkdtempSync, writeFileSync, readFileSync } from "node:fs";
+import { mkdtempSync, writeFileSync, readFileSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -69,5 +69,32 @@ describe("export --format standard module is loadable", () => {
     };
     expect(pinX["~standard"].validate(42).issues).toBeUndefined();
     expect(pinX["~standard"].validate(0).issues?.length).toBeGreaterThan(0);
+  });
+
+  it("declared return annotation publishes the declared domain even when the observation is a literal", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "nudo-declared-return-"));
+    writeFileSync(
+      join(dir, "counter.ts"),
+      `export class Counter {\n  inc(): number {\n    return 1;\n  }\n}\nconst c = new Counter();\nc.inc();\n`,
+      "utf-8",
+    );
+    const out = join(dir, "out");
+    const r = runCli(["export", join(dir, "counter.ts"), "--format", "all", "--out", out]);
+    expect(r.status).toBe(0);
+
+    const schema = readFileSync(join(out, "counter.nudo.schema.zod.ts"), "utf-8");
+    expect(schema).toContain("Counter_incOutput");
+    expect(schema).toContain("Counter_incOutput = z.number()");
+    expect(schema).not.toContain("Counter_incOutput = z.literal(1)");
+
+    const standardFile = readdirSync(out).find((f) => f.endsWith(".nudo.standard.ts"));
+    expect(standardFile).toBeDefined();
+    const mod = await import(pathToFileURL(join(out, standardFile!)).href);
+    const incOut = mod.Counter_incOutput as {
+      "~standard": { validate: (v: unknown) => { issues?: unknown[] } };
+    };
+    expect(incOut["~standard"].validate(1).issues).toBeUndefined();
+    expect(incOut["~standard"].validate(42).issues).toBeUndefined();
+    expect(incOut["~standard"].validate("1").issues?.length).toBeGreaterThan(0);
   });
 });

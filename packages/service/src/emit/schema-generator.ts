@@ -11,8 +11,15 @@
  * z.unknown() 并记 dropped（Bug 233）。
  */
 
-import type { Abs, NudoConstraint, Pred, Term } from "@nudojs/core";
-import { absToConstraint, isIntFlag, joinAbs, predToString, provenanceOf } from "@nudojs/core";
+import type { Abs, NudoConstraint, Pred, Shape, Term } from "@nudojs/core";
+import {
+  absShapeKey,
+  absToConstraint,
+  isIntFlag,
+  joinAbs,
+  predToString,
+  provenanceOf,
+} from "@nudojs/core";
 import {
   formatObjectKey,
   hasPropertyClause,
@@ -69,6 +76,17 @@ export function widenUncertainLiteral(a: Abs): Abs | undefined {
 }
 
 /**
+ * 「无约束」判据：`undefined` 与字面量 `true`（`pTrue`）都是无信息谓词。
+ *
+ * 观测字面量（`numLit(1)` 等）的 `pred` 就是 `pTrue`——只认 `undefined` 会
+ * 把观测字面量当成「有谓词约束」而跳过拓宽，产物固化成 `z.literal(1)`（拒绝
+ * 同一函数自己的合法返回值 / 后续调用）。
+ */
+function unconstrained(pred: Pred | undefined): boolean {
+  return pred === undefined || pred.op === "true";
+}
+
+/**
  * BUG-213：**调用点观测聚合**出来的字面量联合 → 基类型。
  *
  * `f(s: string)` 有两个调用点 `f("a")` / `f("bb")` 时，产物面拿到的是
@@ -86,10 +104,10 @@ export function widenUncertainLiteral(a: Abs): Abs | undefined {
 function widenObservedLiteralUnion(a: Abs): Abs | undefined {
   const s = a.shape;
   if (s.k !== "sum" || s.members.length < 2) return undefined;
-  if (a.term !== undefined || a.pred !== undefined) return undefined;
+  if (a.term !== undefined || !unconstrained(a.pred)) return undefined;
   if (
     !s.members.every(
-      (m) => m.shape.k === "prim" && m.term?.op === "lit" && m.pred === undefined,
+      (m) => m.shape.k === "prim" && m.term?.op === "lit" && unconstrained(m.pred),
     )
   ) {
     return undefined;
@@ -125,23 +143,30 @@ export function widenObservedLiterals(a: Abs, memo: Map<Abs, Abs> = new Map()): 
       x.shape.k === "sum" &&
       x.shape.members.length > 1 &&
       x.shape.members.every(
-        (m) => m.shape.k === "prim" && m.term?.op === "lit" && m.pred === undefined,
+        (m) => m.shape.k === "prim" && m.term?.op === "lit" && unconstrained(m.pred),
       )
     ) {
       return x.shape.members.map(widenAbsPrim).reduce((p, q) => joinAbs(p, q));
     }
-    if (x.shape.k === "prim" && x.term?.op === "lit" && x.pred === undefined) {
+    if (x.shape.k === "prim" && x.term?.op === "lit" && unconstrained(x.pred)) {
       return widenAbsPrim(x);
     }
     return undefined;
   });
 }
 
-/** 观测 Abs 树的共享遍历：leaf 返回替代节点（undefined = 原样继续递归）。 */
+/**
+ * 观测 Abs 树的共享遍历：leaf 返回替代节点（undefined = 原样继续递归）。
+ *
+ * `finalize`（可选）在子节点重建之后处理当前节点（**就地在 `x` 上改写**
+ * `shape` / `term` / `pred` / `conf`，返回是否改写）。就地改写而非换对象，
+ * 是为了让环上的回边仍指向同一节点（换对象会让回边留在改写前的副本上）。
+ */
 function mapObservedLiteralTree(
   a: Abs,
   memo: Map<Abs, Abs>,
   widenLeaf: (x: Abs) => Abs | undefined,
+  finalize?: (x: Abs) => boolean,
 ): Abs {
   const hit = memo.get(a);
   if (hit) return hit;
@@ -161,7 +186,7 @@ function mapObservedLiteralTree(
   memo.set(a, copy);
   let changed = false;
   const child = (x: Abs): Abs => {
-    const w = mapObservedLiteralTree(x, memo, widenLeaf);
+    const w = mapObservedLiteralTree(x, memo, widenLeaf, finalize);
     if (w !== x) changed = true;
     return w;
   };
@@ -202,11 +227,78 @@ function mapObservedLiteralTree(
     default:
       break;
   }
+  if (finalize?.(copy) === true) {
+    memo.set(a, copy);
+    return copy;
+  }
   if (!changed) {
     memo.set(a, a);
     return a;
   }
   return copy;
+}
+
+/**
+ * 观测来源的**同构元组 → 数组**折叠（递归；联合里的同构数组臂归并）。
+ *
+ * 观测到的定长元组（`[1, 2]`）只是「这一次调用的数组长度」，不是函数域：
+ * 发布成 `z.tuple([z.literal(1), z.literal(2)])` / `data.length === 2` 会拒绝
+ * 同一函数自己的合法调用与后续返回值（dts 面在返回位早已拓宽成 `number[]`）。
+ * 折叠只松不紧（数组 ⊇ 元组），不制造假红。
+ *
+ * 声明 / 断言来源的子树**不折叠**（定长元组是作者申报的域）：入口处按
+ * `provenanceOf` 短路（与字面量拓宽同一判据）。空元组不折叠（渲染器的空
+ * 元组闸门按来源决定 `unknown[]` 还是 `[]`）；带洞的元组（`in` 为 false）
+ * 不是定长观测，也不折叠。
+ */
+export function collapseObservedTuples(a: Abs, memo: Map<Abs, Abs> = new Map()): Abs {
+  return mapObservedLiteralTree(a, memo, () => undefined, collapseTupleNode);
+}
+
+/** 后序折叠：同构元组 → 数组；全 `arr` 且元素基类型相同的联合 → 单个数组。 */
+function collapseTupleNode(x: Abs): boolean {
+  const s = x.shape;
+  if (s.k === "tuple") {
+    if ((s.holes?.length ?? 0) > 0) return false;
+    const els = s.elements;
+    if (els.length === 0) return false;
+    const firstKey = elementKey(els[0]!);
+    if (!els.every((e) => elementKey(e) === firstKey)) return false;
+    if (s.rest !== undefined && (!isObservedArr(s.rest) || elementKey(s.rest.shape.element) !== firstKey)) {
+      return false;
+    }
+    x.shape = { k: "arr", element: els[0]! };
+    x.term = undefined;
+    x.pred = undefined;
+    x.conf = "exact";
+    return true;
+  }
+  if (s.k === "sum") {
+    // `[1] | [1, 2]`（两个调用点观测到不同长度）⇒ `number[]`。只归并
+    // 「无 term / 无约束谓词」的纯观测臂，且元素基类型必须一致。
+    if (x.term !== undefined || !unconstrained(x.pred)) return false;
+    if (s.members.length < 2) return false;
+    const first = s.members[0]!;
+    if (!isObservedArr(first)) return false;
+    const key = elementKey(first.shape.element);
+    if (!s.members.every((m) => isObservedArr(m) && elementKey(m.shape.element) === key)) {
+      return false;
+    }
+    x.shape = { k: "arr", element: first.shape.element };
+    x.conf = "exact";
+    return true;
+  }
+  return false;
+}
+
+/** 纯观测数组臂（无 term / 无约束谓词；折叠时元素域取自它）。 */
+function isObservedArr(a: Abs): a is Abs & { shape: Extract<Shape, { k: "arr" }> } {
+  return a.shape.k === "arr" && a.term === undefined && unconstrained(a.pred);
+}
+
+function elementKey(a: Abs): string {
+  const s = a.shape;
+  return s.k === "prim" ? `prim:${s.type}` : absShapeKey(a);
 }
 
 export type SchemaDialect = "zod";
@@ -236,12 +328,26 @@ export type SchemaNode =
        * 合法键值。
        */
       index?: { key: SchemaNode; value: SchemaNode };
+      /**
+       * TS 关键字类型的对象域：`"object"`（`object` keyword：非 null 非原始
+       * 值，含数组 / 函数）或 `"empty"`（空对象字面量 `{}`：接受任意非 nullish
+       * 值）。带该字段的节点 **不走** plain-object 判据（那会把 `object` 的合法
+       * 数组 / 函数、`{}` 的合法原始值判成违规）。
+       */
+      objKind?: "object" | "empty";
     }
   // BUG-094：数组**自身**的长度界（`array(T).min(n)` / `.max(n)`）此前无处承载
   // ⇒ zod / standard 面整段丢掉长度域、guard 面保留 ⇒ 跨面矛盾 + 零台账。
   | { k: "arr"; element: SchemaNode; minLen?: number; maxLen?: number }
   | { k: "tuple"; elements: SchemaNode[]; rest?: SchemaNode }
   | { k: "union"; members: SchemaNode[] }
+  /**
+   * 声明的 `Map<K, V>` / `Set<T>`（`facets.brand` + `facets.genElements`）——
+   * 入口条目的**键值域**必须真的按容器校验（此前投影成方法槽对象：任何带
+   * `get` / `set` 方法的对象都放行，键值域整段丢失）。
+   */
+  | { k: "map"; key: SchemaNode; value: SchemaNode }
+  | { k: "set"; element: SchemaNode }
   | { k: "fn" }
   | { k: "promise"; inner: SchemaNode }
   | { k: "brand"; name: string }
@@ -732,6 +838,53 @@ function syncArrayLengthBounds(node: SchemaNode, a: Abs, dropped: string[]): Sch
 }
 
 /**
+ * 声明的 `Map<K, V>` / `Set<T>` → `{k:"map"}` / `{k:"set"}` 节点。
+ *
+ * TS 映射（`ts-type-shape.ts`）把 `Map<string, number>` 投影成方法槽对象 +
+ * `facets = {brand:"Map", genElements:[tuple[string, number]]}`。只按方法槽
+ * 投影等于把任何带 `get` / `set` 方法的对象放行，**键值域整段丢失**；这里
+ * 按容器身份 + 入口条目的键值域校验。
+ *
+ * 运行期 `new Map()` 观测走 `shape.k === "brand"`（没有类型实参，只能
+ * `z.instanceof(Map)`），不在本函数里。
+ */
+function collectionSchemaNode(
+  a: Abs,
+  budget: ProjectionBudget,
+  scope?: SchemaProjectionScope,
+): { node: SchemaNode; dropped: string[] } | undefined {
+  const brand = a.facets?.brand;
+  if (brand !== "Map" && brand !== "Set") return undefined;
+  const entry = a.facets?.genElements?.[0];
+  if (entry === undefined) return undefined;
+  const dropped: string[] = [];
+  const stop = budget.enter(a);
+  if (stop) {
+    dropped.push(`collection shape truncated (${stop}) projected as unknown`);
+    return { node: { k: "unknown" }, dropped };
+  }
+  try {
+    if (brand === "Set") {
+      const element = absToSchemaNodeB(entry, budget, scope);
+      dropped.push(...element.dropped.map((n) => `[element]: ${n}`));
+      return { node: { k: "set", element: element.node }, dropped };
+    }
+    if (entry.shape.k !== "tuple" || entry.shape.elements.length < 2) {
+      dropped.push("map entry shape not projected (expected a [key, value] tuple)");
+      return { node: { k: "unknown" }, dropped };
+    }
+    const [keyAbs, valueAbs] = entry.shape.elements as [Abs, Abs];
+    const key = absToSchemaNodeB(keyAbs, budget, scope);
+    const value = absToSchemaNodeB(valueAbs, budget, scope);
+    dropped.push(...key.dropped.map((n) => `[key]: ${n}`));
+    dropped.push(...value.dropped.map((n) => `[value]: ${n}`));
+    return { node: { k: "map", key: key.node, value: value.node }, dropped };
+  } finally {
+    budget.exit();
+  }
+}
+
+/**
  * 生成器身份在**任意层级**投影（2026-11-06 从「顶层-only」补齐）：
  * 递归槽值同样返回 `{k:"generator"}`，与 core `denoteGuardB` 的递归身份
  * 子句、standard 面 `checkNode` 的递归校验同口径 ⇒ 生成器作为对象字段时
@@ -767,6 +920,11 @@ function absToSchemaNodeB(
   const tag = generatorTagOf(a);
   if (tag) return { node: { k: "generator", tag }, dropped };
 
+  // 声明的 `Map<K, V>` / `Set<T>`（`facets.brand` + `facets.genElements` 携带
+  // 键值域）：按容器 + 键值校验，不按方法槽对象（见 `collectionSchemaNode`）。
+  const collection = collectionSchemaNode(a, budget, scope);
+  if (collection !== undefined) return collection;
+
   // lit term 优先（与 projection 一致）。NaN 必须作为**精确字面量**保留：
   // 契约 `lit(NaN)` 在 check 面判 `1` / `Infinity` 违约，投影若丢成 number
   // 域（BUG-137）⇒ zod / standard 校验器接受门禁拒绝的值。zod 用 z.nan()
@@ -782,6 +940,12 @@ function absToSchemaNodeB(
     ) {
       return { node: { k: "lit", value: v }, dropped };
     } else if (typeof v === "bigint") {
+      // 声明 / 断言来源的 `1n` 是域事实（`z.literal(1n)` / `data === 1n` 三面
+      // 同口径可表达）；观测来源的字面量按基类型发布（BUG-032），另记台账。
+      const p = provenanceOf(a);
+      if (p === "declared" || p === "asserted") {
+        return { node: { k: "lit", value: v }, dropped };
+      }
       // BUG-032：bigint 字面量保**基类型**（`z.bigint()` / `{"k":"prim","type":"bigint"}`）。
       // 退化成 `unknown` 会让 zod / standard 两个方言接受**任何**值（字符串 /
       // 对象 / 数字都行）⇒ 校验器与 guard 面（`data === 10n`）接受集不相交。
@@ -830,6 +994,10 @@ function absToSchemaNodeB(
         // （"expected object, got array"）、zod 用 `z.object` ⇒ 拒绝函数自己
         // 的返回值。与形状兜底（`absToSchemaShape` 的 obj 分支）同口径补 facet。
         ...(a.shape.view === "array" ? { arrayView: true } : {}),
+        // TS 关键字类型的对象域只活在 facets 上（core 约束投影不看 facets）：
+        // 不补这一项，`object` / `{}` 会退化成 plain-object 判据，拒绝数组 /
+        // 函数 / 原始值等合法值。判据与形状兜底同一份。
+        ...(a.facets?.objKind !== undefined ? { objKind: a.facets.objKind } : {}),
         slots: node.slots.filter((s) => {
           const slot = objSlots[s.key];
           if (!slot) return true;
@@ -898,7 +1066,8 @@ function absToSchemaShape(
       return { node: { k: "prim", type: s.type, refinements }, dropped };
     }
     case "obj": {
-      if (s.open && !s.index) {
+      const objKind = a.facets?.objKind;
+      if (s.open && !s.index && objKind === undefined) {
         dropped.push("open object not fully projected (known slots only)");
       }
       if (a.pred && a.pred.op !== "true") {
@@ -930,6 +1099,7 @@ function absToSchemaShape(
           // `z.object({...})` 校验真实数组（拒绝实现自己的返回值）。
           ...(s.view === "array" ? { arrayView: true } : {}),
           ...(indexNode !== undefined ? { index: indexNode } : {}),
+          ...(objKind !== undefined ? { objKind } : {}),
         },
         dropped,
       };
@@ -953,7 +1123,14 @@ function absToSchemaShape(
     case "tuple": {
       // BUG-252：空元组 = 一次调用的空数组观测（`return []`）⇒ `unknown[]`
       // （`z.tuple([])` 只接受长度 0，拒绝消费方 push 后的合法数组）。
-      if (s.elements.length === 0 && s.rest === undefined) {
+      // 声明 / 断言来源的空元组相反：`[]` 是作者申报的定长域 ⇒ 保真发布。
+      const p = provenanceOf(a);
+      if (
+        s.elements.length === 0 &&
+        s.rest === undefined &&
+        p !== "declared" &&
+        p !== "asserted"
+      ) {
         return { node: { k: "arr", element: { k: "unknown" } }, dropped };
       }
       // hole 槽（`in` 为 false）≠ 显式 undefined 槽。zod tuple 无空槽概念，
@@ -1002,6 +1179,23 @@ function absToSchemaShape(
       // （GeneratorFunction / AsyncGeneratorFunction / 用户类名 / X.prototype …）。
       // 降级 z.unknown()（放行不拒收）并把损失记进 dropped 台账。
       if (!isRuntimeGlobalCtorName(s.name)) {
+        // 用户类实例（`new Counter()` 观测 / 声明）：产物是独立模块，没有
+        // 用户类的运行时绑定 ⇒ `z.instanceof(Counter)` 不可表达。观测到的
+        // 内层结构是**有意义的域证据** ⇒ 按结构校验（字面量按观测拓宽，与
+        // guard 面的结构子句同口径）；内层没有可见槽时退回 `z.unknown()`
+        // 并记账（放行不拒收）。
+        const inner = s.shape;
+        const structural =
+          inner.shape.k === "obj" && hasVisibleObjSlots(inner)
+            ? absToSchemaNodeB(collapseObservedTuples(widenObservedLiterals(inner)), budget, scope)
+            : undefined;
+        if (structural !== undefined) {
+          dropped.push(
+            `${s.name}: brand identity not projected (no runtime constructor); validated structurally`,
+          );
+          dropped.push(...structural.dropped);
+          return { node: structural.node, dropped };
+        }
         dropped.push(`brand not projected (no runtime constructor): ${s.name}`);
         return { node: { k: "unknown" }, dropped };
       }
@@ -1020,6 +1214,13 @@ function absToSchemaShape(
 }
 
 // --- zod dialect ---
+
+/** 对象的**可见**槽（排除内部槽）是否非空——用户类结构兜底的可投影性判据。 */
+function hasVisibleObjSlots(a: Abs): boolean {
+  const s = a.shape;
+  if (s.k !== "obj") return false;
+  return Object.keys(s.slots).some((k) => !isInvisibleObjSlot(k, s.slots[k], s.slots));
+}
 
 /**
  * 生成模块里可直接引用的**运行时全局构造器名**。
@@ -1224,6 +1425,23 @@ function renderZod(node: SchemaNode): { source: string; dropped: string[] } {
       };
     case "obj": {
       const dropped: string[] = [];
+      // TS 关键字类型的对象域（`object` / `{}`）：zod 的 `z.object` 按
+      // plain-object 判定，会拒绝 `object` 的合法数组 / 函数与 `{}` 的合法
+      // 原始值（守卫面按 `typeof` 判定 ⇒ 两面相反）。键值域没有结构可校验
+      // （TS 映射对两者都不产生槽位 / 索引签名），直接用关键字自身的接受域。
+      // 若未来出现槽位（当前不可达），记录放弃的结构校验（不静默丢）。
+      if (node.objKind !== undefined) {
+        if (node.slots.length > 0 || node.index !== undefined || node.arrayView) {
+          dropped.push(
+            `objKind ${node.objKind} projected as keyword domain only (slots not validated)`,
+          );
+        }
+        const clause =
+          node.objKind === "object"
+            ? '((typeof v === "object" && v !== null) || typeof v === "function")'
+            : "(v !== null && v !== undefined)";
+        return { source: `z.custom((v) => ${clause})`, dropped };
+      }
       // BUG-258：**数组视图**（RegExpExecArray 等）→ `z.tuple([...])`。
       // `z.object({...})` 把真实数组按对象校验 ⇒ zod 面拒绝实现自己的返回值，
       // 而 guard / standard / dts 三面都判定它是数组。`z.tuple` 自带
@@ -1401,6 +1619,26 @@ function renderZod(node: SchemaNode): { source: string; dropped: string[] } {
       if (node.minLen !== undefined) bounds += `.min(${node.minLen})`;
       if (node.maxLen !== undefined) bounds += `.max(${node.maxLen})`;
       return { source: `z.array(${inner.source})${bounds}`, dropped: inner.dropped };
+    }
+    case "map": {
+      // 声明的 `Map<K, V>`：zod 原生 `z.map` 按 `instanceof Map` + 逐条目键值
+      // 校验（遮挡 / 无运行时绑定的问题不存在——容器是全局内建）。
+      const key = renderZod(node.key);
+      const value = renderZod(node.value);
+      return {
+        source: `z.map(${key.source}, ${value.source})`,
+        dropped: [
+          ...key.dropped.map((n) => `[key]: ${n}`),
+          ...value.dropped.map((n) => `[value]: ${n}`),
+        ],
+      };
+    }
+    case "set": {
+      const element = renderZod(node.element);
+      return {
+        source: `z.set(${element.source})`,
+        dropped: element.dropped.map((n) => `[element]: ${n}`),
+      };
     }
     case "tuple": {
       const dropped: string[] = [];

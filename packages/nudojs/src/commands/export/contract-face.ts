@@ -29,9 +29,8 @@ import {
 import { wrapPromise } from "@nudojs/core/internal";
 import {
   domainEvidenceCases,
-  isDeclaredReturnPublished,
+  validatorAbs,
   widenObservedLiterals,
-  type DtsModuleSurface,
   type ReturnWidenMode,
 } from "@nudojs/service/emit";
 import { tryEvalCall, type CaseResult, type FunctionAnalysis } from "@nudojs/service";
@@ -84,12 +83,6 @@ export type FaceContext = {
   source: string;
   /** 绝对路径（求值器的 fromFile） */
   filePath: string;
-  /**
-   * 模块面（类型名 / 类型形句子句的可解析事实）：与 dts 签发面**同一份**
-   * `dtsSurface`（export 透传，不重算）——声明返回面据此与 `.d.ts` 同口径地
-   * 决定「发布声明」还是「回落观测」。缺省时只有内建 / 全局类型名算可解析。
-   */
-  surface?: DtsModuleSurface;
   /** `@nudo:mock` 种子（与调度器同口径） */
   mocks?: Record<string, Abs>;
 };
@@ -146,7 +139,10 @@ function observedSlotAbs(cases: readonly CaseResult[], index: number): Abs | und
     .map((c) => {
       const a = c.argAbs[index];
       if (!a) return undefined;
-      return isObservationCase(c) ? widenObservedLiterals(a) : a;
+      return validatorAbs(a, {
+        position: "input",
+        evidence: isObservationCase(c) ? "observed" : "asserted",
+      });
     })
     .filter((a): a is Abs => !!a);
   if (parts.length === 0) return undefined;
@@ -199,16 +195,17 @@ function observedRestAbs(cases: readonly CaseResult[], restIndex: number): Abs |
   for (const c of cases) {
     const first = c.argAbs[restIndex];
     if (!first) continue;
-    const observed = isObservationCase(c);
+    const evidence = isObservationCase(c) ? "observed" : "asserted";
+    const inputAbs = (x: Abs): Abs => validatorAbs(x, { position: "input", evidence });
     if (isEntryWitness(c) && first.shape.k === "arr") {
       const el = first.shape.element;
-      elements.push(observed ? widenObservedLiterals(el) : el);
+      elements.push(inputAbs(el));
       restConf ??= first.conf;
       continue;
     }
     for (let i = restIndex; i < c.argAbs.length; i++) {
       const a = c.argAbs[i];
-      if (a) elements.push(observed ? widenObservedLiterals(a) : a);
+      if (a) elements.push(inputAbs(a));
     }
   }
   if (elements.length === 0) return undefined;
@@ -504,12 +501,11 @@ export type UnifiedReturnFace = {
  * - Bug 626：契约返回**投影前复核实现**——实现不满足契约时不投影契约
  *   （契约不是已证成的事实），按种子 / 声明 / 观测的次序下退（种子重算即
  *   「实现在契约域下的实际返回」，与 dts 面违约时的取法同源）。
- * - 声明返回面：返回位有**可发布**的声明注解 ⇒ 按声明域校验。可发布的判据与
- *   dts 签发面是同一个 `isDeclaredReturnPublished`（非类型谓词、引用的类型名
- *   在产物里全部可解析）⇒ `.d.ts` 发布声明的函数，守卫也按同一个返回类型验；
- *   注解不可解析（dts 已落 dropped 台账、发布观测）/ 无注解 / 声明 Abs 解析
- *   不出 ⇒ 观测面。声明是断言不是采样 ⇒ 不随观测路径拓宽（BUG-261：
- *   `function f(): "abc"` 不得发布成 `string`）。
+ * - 声明返回面：返回位有声明注解 ⇒ 按**声明域**校验（证据来源是作者申报，
+ *   不再依赖 dts 面的可发布名单——`.d.ts` 的权威是 `tsc`，validator 面只需
+ *   结构 Abs）。类型谓词（`x is T` / `asserts x`）返回的是布尔 / void，注解
+ *   的 RHS 是输入谓词而不是返回域 ⇒ 不走声明面。声明是断言不是采样 ⇒ 不随
+ *   观测路径拓宽（BUG-261：`function f(): "abc"` 不得发布成 `string`）。
  */
 export function unifiedReturnFace(
   fn: FunctionAnalysis,
@@ -538,16 +534,26 @@ export function unifiedReturnFace(
     const seeded = seedDomainReturn(fn, eff, ctx);
     if (seeded !== undefined) return { abs: seeded, widen: "none" };
   }
-  // 声明返回面。模块面就是 export 透传的那份 `dtsSurface`（与 `dtsFaceEntry`
-  // 同一个变量）⇒ 两面的可解析事实同源；类型形参按普查名查（类成员 `C.m`）。
+  // 声明返回面。声明 Abs 由分析期从注解树映射（整棵树带 `declared` 来源）。
+  // 类型谓词 / `asserts` 注解的返回域不是 RHS ⇒ 下退观测面。
   const declaredAbs = fn.declaredReturnAbs;
-  if (
-    declaredAbs !== undefined &&
-    isDeclaredReturnPublished(fn, { surface: ctx?.surface, typeParamKey: fn.name })
-  ) {
-    return { abs: declaredAbs, widen: "none" };
+  if (declaredAbs !== undefined && !isReturnOnlyPredicateText(fn.declaredReturnType)) {
+    return {
+      abs: validatorAbs(declaredAbs, { position: "output", evidence: "declared" }),
+      widen: "none",
+    };
   }
   return { abs: observedDomain, widen: observedWiden };
+}
+
+/**
+ * 返回注解是**返回位不可表达**的谓词形态？——`x is T` / `this is T` /
+ * `asserts x` 声明的返回是布尔 / void，`T` 描述的是输入谓词。
+ */
+function isReturnOnlyPredicateText(raw: string | undefined): boolean {
+  if (raw === undefined) return false;
+  const text = raw.trim();
+  return /^asserts\s/.test(text) || /^(?:[A-Za-z_$][\w$]*|this)\s+is\s/.test(text);
 }
 
 /**

@@ -13,6 +13,7 @@
     "check:diff-face": "node scripts/check-diff-face.mjs",
     "face:matrix": "tsx scripts/face-matrix.ts",
     "host:parity": "tsx scripts/host-parity.ts",
+    "validator:roundtrip": "tsx scripts/validator-roundtrip.ts",
     "nudo": "tsx packages/nudojs/src/index.ts",
     "check": "tsx packages/nudojs/src/index.ts check",
     "test:cli": "tsx packages/nudojs/src/index.ts test",

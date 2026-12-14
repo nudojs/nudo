@@ -15,7 +15,7 @@
  */
 import {
   generateGuardFunctionFromAbs,
-  projectValidatorOutput,
+  validatorAbs,
   type ReturnWidenMode,
 } from "@nudojs/service/emit";
 import type { Abs } from "@nudojs/core";
@@ -45,7 +45,7 @@ export function guardFaceChunk(
     lines.push(
       generateGuardFunctionFromAbs(
         `is${baseName}Output`,
-        projectValidatorOutput(outputAbs, widen),
+        validatorAbs(outputAbs, { position: "output", evidence: "observed", widen }),
         used,
       ),
     );

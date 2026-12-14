@@ -21,6 +21,7 @@ import { absToSchemaNode, schemaNodeToZod } from "../schema-generator.ts";
 import { absToStandardSchema } from "../standard-schema.ts";
 import { generateGuardFunctionFromAbs } from "../guard-generator.ts";
 import { loadGeneratedModule } from "./fixtures.ts";
+import { abs, numLit, strLit, withProvenance, type Abs } from "@nudojs/core";
 
 type GuardModule = Record<string, (value: unknown) => boolean>;
 
@@ -68,6 +69,19 @@ async function guardValidator(a: ReturnType<typeof projectValidatorOutput>) {
   if (!guard) throw new Error("guard export missing");
   return guard;
 }
+
+const tupleAbs = (elements: Abs[], rest?: Abs): Abs =>
+  abs({ k: "tuple", elements, ...(rest !== undefined ? { rest } : {}) }, undefined, undefined, "exact");
+
+const arrAbs = (element: Abs): Abs => abs({ k: "arr", element }, undefined, undefined, "exact");
+
+const objAbs = (slots: Record<string, Abs>): Abs =>
+  abs(
+    { k: "obj", slots: Object.fromEntries(Object.entries(slots).map(([key, value]) => [key, { value }])) },
+    undefined,
+    undefined,
+    "exact",
+  );
 
 describe("跨面投影一致性（BUG-370）", () => {
   it("observed：dts 的 number[] 与三个 validator 面同口径", async () => {
@@ -152,5 +166,71 @@ describe("跨面投影一致性（BUG-370）", () => {
     const mixed = projected("observed", SIGNATURES.mixed.output);
     expect(mixed.shape.k).toBe("tuple");
     expect(schemaNodeToZod(absToSchemaNode(mixed).node)).toContain("z.tuple(");
+  });
+});
+
+describe("validator 证据策略：观测折叠 / pTrue 采样 / 声明保形", () => {
+  it("observed：对象槽 / 联合臂 / 同构 rest 的元组递归折叠", async () => {
+    const nested = projectValidatorOutput(
+      objAbs({ xs: arrAbs(tupleAbs([numLit(1), numLit(2)])) }),
+      "observed",
+    );
+    const nestedZod = schemaNodeToZod(absToSchemaNode(nested).node);
+    expect(nestedZod).not.toContain("z.tuple(");
+    expect(nestedZod).toContain("z.array(z.array(z.number()");
+    const nestedStd = await standardValidator(nested);
+    expect(nestedStd({ xs: [[5, 6, 7], []] }).issues).toBeUndefined();
+    expect(nestedStd({ xs: [[5, 6], ["x"]] }).issues?.length).toBeGreaterThan(0);
+    const nestedGuard = await guardValidator(nested);
+    expect(nestedGuard({ xs: [[1], [2, 3]] })).toBe(true);
+    expect(nestedGuard({ xs: [[1], ["x"]] })).toBe(false);
+
+    const union = projectValidatorOutput(
+      abs(
+        { k: "sum", members: [tupleAbs([numLit(1), numLit(2)]), tupleAbs([numLit(3), numLit(4)])] },
+        undefined,
+        undefined,
+        "exact",
+      ),
+      "observed",
+    );
+    expect(union.shape.k).toBe("arr");
+    const unionZod = schemaNodeToZod(absToSchemaNode(union).node);
+    expect(unionZod).toContain("z.array(");
+    expect(unionZod).not.toContain("z.tuple(");
+    const unionStd = await standardValidator(union);
+    expect(unionStd([1, 2, 3, 4]).issues).toBeUndefined();
+    expect(unionStd(["x"]).issues?.length).toBeGreaterThan(0);
+
+    const rest = projectValidatorOutput(tupleAbs([numLit(1), numLit(2)], arrAbs(numLit(9))), "observed");
+    expect(rest.shape.k).toBe("arr");
+    const restZod = schemaNodeToZod(absToSchemaNode(rest).node);
+    expect(restZod).toContain("z.array(z.number()");
+    expect(restZod).not.toContain("z.tuple(");
+  });
+
+  it("observed：pTrue 采样字面量先拓宽再折叠（样例值不是域）", async () => {
+    const pair = projectValidatorOutput(tupleAbs([numLit(1), numLit(1)]), "observed");
+    const zod = schemaNodeToZod(absToSchemaNode(pair).node);
+    expect(zod).toContain("z.array(z.number()");
+    expect(zod).not.toContain("z.literal(1)");
+    const std = await standardValidator(pair);
+    expect(std([2, 3]).issues).toBeUndefined();
+    expect(std(["x"]).issues?.length).toBeGreaterThan(0);
+  });
+
+  it("declared 子树不被观测折叠穿透；none 只补来源不折叠", () => {
+    const declaredInner = withProvenance(tupleAbs([strLit("a"), strLit("b")]), "declared");
+    const mixed = projectValidatorOutput(
+      objAbs({ declared: declaredInner, observed: tupleAbs([numLit(1), numLit(2)]) }),
+      "observed",
+    );
+    const zod = schemaNodeToZod(absToSchemaNode(mixed).node);
+    expect(zod).toContain('z.tuple([z.literal("a"), z.literal("b")])');
+    expect(zod).toContain("z.array(z.number()");
+
+    const untaken = projectValidatorOutput(tupleAbs([numLit(1), numLit(2)]), "none");
+    expect(untaken.shape.k).toBe("tuple");
+    expect(schemaNodeToZod(absToSchemaNode(untaken).node)).toContain("z.tuple(");
   });
 });

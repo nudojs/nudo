@@ -472,7 +472,8 @@ describe("export — 数组解构形参的输入面（族 08 · S5 · ）", () =
  * - zod 入参面是**元组**（改前是对象槽）；
  * - standard 面的槽节点是**元组**；
  * - 负控制：**对象解构**的字段级契约仍摊成对象槽（既有口径不变）；
- * - 负控制：无契约的数组解构仍是观测元组（既有口径不变）。
+ * - 负控制：无契约的**同构**数组解构是观测证据，折叠为数组（zod 与 standard 一致）；
+ * - 负控制：无契约的**异构**数组解构保持观测元组（zod 与 standard 一致）。
  */
 
 
@@ -498,6 +499,10 @@ const ARRAY_SRC = `export function f7([a, b]) { return a; }
 f7([1, 2]);
 `;
 
+const ARRAY_HET_SRC = `export function f7([a, b]) { return a; }
+f7([1, "x"]);
+`;
+
 const ARRAY_SIDECAR = `import { fn, number } from "@nudojs/core";
 export const f7 = fn({ a: number() }, number());
 `;
@@ -511,7 +516,7 @@ export const f7 = fn({ a: number() }, number());
 `;
 
 
-  it("zod 入参面：数组解构 + 字段级契约 ⇒ 元组槽（改前是对象槽 `a`）；standard 面：数组解构形参的槽节点是元组；负控制：对象解构 + 字段级契约仍摊成对象槽（既有口径不变）；负控制：无契约的数组解构仍是观测元组（既有口径不变）", () => {
+  it("zod 入参面：数组解构 + 字段级契约 ⇒ 元组槽（改前是对象槽 `a`）；standard 面：数组解构形参的槽节点是元组；负控制：对象解构 + 字段级契约仍摊成对象槽（既有口径不变）；负控制：无契约的同构数组解构折叠为数组；负控制：无契约的异构数组解构保持观测元组", () => {
   {
     const dir = fixture({ "m394.js": ARRAY_SRC, "m394.nudo.js": ARRAY_SIDECAR });
     const r = runCli(["export", join(dir, "m394.js"), "--format", "schema"]);
@@ -534,11 +539,30 @@ export const f7 = fn({ a: number() }, number());
     expect(r.stdout).toContain("z.object({ a:");
   }
   {
+    // 无契约的同构数组解构是观测证据 ⇒ 按策略折叠为数组，不摊成对象槽，zod 与 standard 一致
     const dir = fixture({ "m394n.js": ARRAY_SRC });
-    const r = runCli(["export", join(dir, "m394n.js"), "--format", "schema"]);
-    expect(r.status).toBe(0);
-    expect(r.stdout).toContain("z.tuple(");
-    expect(r.stdout).not.toContain("z.object({ a:");
+    const rz = runCli(["export", join(dir, "m394n.js"), "--format", "schema"]);
+    expect(rz.status).toBe(0);
+    expect(rz.stdout).toContain("z.array(");
+    expect(rz.stdout).not.toContain("z.tuple(");
+    expect(rz.stdout).not.toContain("z.object({ a:");
+    const rs = runCli(["export", join(dir, "m394n.js"), "--format", "standard"]);
+    expect(rs.status).toBe(0);
+    expect(rs.stdout).toContain('"k":"arr"');
+    expect(rs.stdout).not.toContain('"k":"tuple"');
+    expect(rs.stdout).not.toContain('"key":"a"');
+  }
+  {
+    // 无契约的异构数组解构保持元组（不能折叠成单一元素类型数组），zod 与 standard 一致
+    const dir = fixture({ "m394h.js": ARRAY_HET_SRC });
+    const rz = runCli(["export", join(dir, "m394h.js"), "--format", "schema"]);
+    expect(rz.status).toBe(0);
+    expect(rz.stdout).toContain("z.tuple(");
+    expect(rz.stdout).not.toContain("z.object({ a:");
+    const rs = runCli(["export", join(dir, "m394h.js"), "--format", "standard"]);
+    expect(rs.status).toBe(0);
+    expect(rs.stdout).toContain('"k":"tuple"');
+    expect(rs.stdout).not.toContain('"key":"a"');
   }
 });
 

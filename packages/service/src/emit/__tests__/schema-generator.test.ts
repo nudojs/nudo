@@ -21,6 +21,7 @@ import {
 } from "../schema-generator.ts";
 import { absToStandardSchema, validateSchemaNode } from "../standard-schema.ts";
 import { undefLit, tupleSparse, tupleDense, tupleMulti, loadGeneratedModule } from "./fixtures.ts";
+import { inheritProvenanceDeep } from "../../ts-annotation.ts";
 import { denoteGuard, hasPropertyClause } from "@nudojs/core/internal";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -504,5 +505,123 @@ describe("必填键在场按属性归属判定：guard / standard / zod 三面�
       ["required", ["valueOf"]],
       [expect.any(String), ["own"]],
     ]);
+  });
+});
+
+const tupleOf = (elements: Abs[], rest?: Abs): Abs =>
+  abs({ k: "tuple", elements, ...(rest !== undefined ? { rest } : {}) }, undefined, undefined, "exact");
+
+const facetObj = (facets: Abs["facets"]): Abs => ({
+  shape: { k: "obj", slots: {} },
+  conf: "exact",
+  facets,
+});
+
+const generatedZodOf = async (a: Abs): Promise<z.ZodType> => {
+  const mod = (await loadGeneratedModule(
+    `export default (z) => (${absToSchemaSource(a)});`,
+  )) as unknown as { default: (runtime: typeof z) => z.ZodType };
+  return mod.default(z);
+};
+
+describe("声明 / 断言来源的空元组与 bigint 保真发布", () => {
+  it("空元组：声明 / 断言保 []，观测放宽为 unknown[]（联合臂逐节点判定）", () => {
+    expect(absToSchemaNode(tupleOf([])).node).toEqual({ k: "arr", element: { k: "unknown" } });
+
+    const declared = inheritProvenanceDeep(unionOf(tupleOf([]), tupleOf([num()])), "declared");
+    expect(absToSchemaNode(declared).node).toEqual({
+      k: "union",
+      members: [
+        { k: "tuple", elements: [] },
+        { k: "tuple", elements: [{ k: "prim", type: "number", refinements: [] }] },
+      ],
+    });
+
+    expect(absToSchemaNode(inheritProvenanceDeep(tupleOf([]), "asserted")).node).toEqual({
+      k: "tuple",
+      elements: [],
+    });
+  });
+
+  it("bigint 字面量：声明 / 断言保留 lit，观测按基类型发布并记台账", () => {
+    const bigLit = (value: bigint): Abs =>
+      abs({ k: "prim", type: "bigint" }, { op: "lit", value }, undefined, "exact");
+
+    expect(absToSchemaNode(inheritProvenanceDeep(bigLit(1n), "declared")).node).toEqual({
+      k: "lit",
+      value: 1n,
+    });
+    expect(absToSchemaSource(inheritProvenanceDeep(bigLit(1n), "declared"))).toContain("z.literal(1n)");
+
+    const observed = absToSchemaNode(bigLit(1n));
+    expect(observed.node).toEqual({ k: "prim", type: "bigint", refinements: [] });
+    expect(observed.dropped.join("\n")).toContain("lit bigint not projected: 1");
+  });
+});
+
+describe("Map / Set / object 关键字 / 用户类的 schema 投影", () => {
+  it("声明的 Map / Set 按容器 + 键值域投影（不按方法槽对象）", async () => {
+    const map = facetObj({ brand: "Map", genElements: [tupleOf([str(), num()])] });
+    expect(absToSchemaNode(map).node).toEqual({
+      k: "map",
+      key: { k: "prim", type: "string", refinements: [] },
+      value: { k: "prim", type: "number", refinements: [] },
+    });
+    expect(absToSchemaSource(map)).toContain("z.map(");
+    const zodMap = await generatedZodOf(map);
+    expect(zodMap.safeParse(new Map([["a", 1]])).success).toBe(true);
+    expect(zodMap.safeParse(new Map([["a", "x"]])).success).toBe(false);
+    expect(zodMap.safeParse({}).success).toBe(false);
+
+    const set = facetObj({ brand: "Set", genElements: [num()] });
+    expect(absToSchemaNode(set).node).toEqual({
+      k: "set",
+      element: { k: "prim", type: "number", refinements: [] },
+    });
+    expect(absToSchemaSource(set)).toContain("z.set(");
+    const zodSet = await generatedZodOf(set);
+    expect(zodSet.safeParse(new Set([1, 2])).success).toBe(true);
+    expect(zodSet.safeParse(new Set(["x"])).success).toBe(false);
+  });
+
+  it("object / {} 关键字走关键词判据（不按 plain-object）", async () => {
+    const objectKind = facetObj({ objKind: "object" });
+    expect(absToSchemaNode(objectKind).node).toEqual({ k: "obj", slots: [], objKind: "object" });
+    const zodObject = await generatedZodOf(objectKind);
+    for (const value of [[], {}, () => 1, new Date(0), new Map()]) {
+      expect(zodObject.safeParse(value).success, `rejected ${String(value)}`).toBe(true);
+    }
+    for (const value of [1, "x", true, null, undefined]) {
+      expect(zodObject.safeParse(value).success, `accepted ${String(value)}`).toBe(false);
+    }
+
+    const emptyKind = facetObj({ objKind: "empty" });
+    expect(absToSchemaNode(emptyKind).node).toEqual({ k: "obj", slots: [], objKind: "empty" });
+    const zodEmpty = await generatedZodOf(emptyKind);
+    for (const value of [1, "x", true, 0n, [], () => 1, Symbol("s")]) {
+      expect(zodEmpty.safeParse(value).success, `rejected ${String(value)}`).toBe(true);
+    }
+    expect(zodEmpty.safeParse(null).success).toBe(false);
+    expect(zodEmpty.safeParse(undefined).success).toBe(false);
+  });
+
+  it("用户类实例：无运行时构造器 ⇒ 按结构校验并记台账（不静默 unknown）", async () => {
+    const brand = abs(
+      { k: "brand", name: "Point", shape: obj({ x: { value: num() } }) },
+      undefined,
+      undefined,
+      "exact",
+    );
+    const projected = absToSchemaNode(brand);
+    expect(projected.node).toEqual({
+      k: "obj",
+      slots: [{ key: "x", node: { k: "prim", type: "number", refinements: [] } }],
+    });
+    expect(projected.dropped.join("\n")).toContain("Point");
+    expect(projected.dropped.join("\n")).toContain("brand identity not projected (no runtime constructor)");
+
+    const zodPoint = await generatedZodOf(brand);
+    expect(zodPoint.safeParse({ x: 1 }).success).toBe(true);
+    expect(zodPoint.safeParse({ x: "s" }).success).toBe(false);
   });
 });

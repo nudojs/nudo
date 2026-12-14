@@ -24,7 +24,7 @@
  */
 import { importedTypeTablesFor } from "./type-annotation-resolve.ts";
 import type { Abs, Shape } from "@nudojs/core";
-import { abs as makeAbsVal, anyAbs, spread, withProvenance } from "@nudojs/core";
+import { abs as makeAbsVal, anyAbs, provenanceOf, spread, withProvenance } from "@nudojs/core";
 import {
   absShapeForTsTypeText,
   absTypeForTsAnnotation,
@@ -36,6 +36,9 @@ import {
   type AnnotationEnv,
   type ImportedTypeTables,
 } from "@nudojs/core/internal";
+
+/** 证据来源标签（包根未导出 `Provenance` 类型 ⇒ 按 `provenanceOf` 的返回面取）。 */
+type Provenance = NonNullable<ReturnType<typeof provenanceOf>>;
 
 /** 跨文件四张表都空 ⇒ 不给工厂造空底表。 */
 function importedEnvOf(tables: ImportedTypeTables): AnnotationEnv | undefined {
@@ -91,11 +94,165 @@ export function declaredReturnAbsFor(
     nudoReturnTypeText?: string;
   } | undefined;
   if (!n) return undefined;
-  return absTypeForTsAnnotation(
+  const mapped = absTypeForTsAnnotation(
     { text: n.nudoReturnTypeText, node: n.nudoReturnTypeNode },
     annotationEnvForFile(source, filePath, fnName),
     source,
   );
+  // 整棵声明树打上 `declared`：子节点（对象槽 / 元组元素 / 联合成员 …）与根
+  // 同证据来源，校验器面按节点读标记（字面量拓宽、空元组 / bigint 字面量的
+  // 放行闸门）才不会把声明域里的事实当一次采样放宽。
+  return mapped === undefined ? undefined : inheritProvenanceDeep(mapped, "declared");
+}
+
+/**
+ * 递归补证据来源（**只填空缺，不覆盖已有标记**）。
+ *
+ * 节点路径的声明映射只给根 Abs 打 `provenance`，子节点没有标记 ⇒ 按「未标记 =
+ * 观测」处理的投影面把声明域里的事实当一次采样放宽（声明返回 `[]` 发布成
+ * `unknown[]`、`1n` 发布成 `bigint`、嵌套元组折成数组）。
+ *
+ * 规则：最近的有标记祖先即该节点的证据来源——子节点自带的标记（声明里混入的
+ * 观测 / 断言片段）保持不动。写时复制 + memo：无变化返回原对象、不分配；
+ * Abs 允许成环，副本先登记进 memo 再填子节点（回边拿到的是同一个副本，子
+ * 节点重建后原地写回 `shape` / `facets`）。侧表标记（键集不完备等）按 Abs
+ * 身份键控，只对**确实有变化**的节点造新 Abs。
+ *
+ * 不给入口实参用（{@link tsAnnotationArgAbs} 是引擎入口域的输入，嵌套标记会
+ * 改变引擎与 dts 的输出）；缺省的根标记取 `a` 自己的（未标记 ⇒ 原样返回）。
+ */
+export function inheritProvenanceDeep(a: Abs, root?: Provenance): Abs {
+  const base = root ?? provenanceOf(a);
+  return base === undefined ? a : fillProvenance(a, base, new Map());
+}
+
+function fillProvenance(a: Abs, provenance: Provenance, memo: Map<Abs, Abs>): Abs {
+  const hit = memo.get(a);
+  if (hit) return hit;
+  const tagged = provenanceOf(a) !== undefined;
+  const copy: Abs = tagged ? { ...a } : withProvenance(a, provenance);
+  memo.set(a, copy);
+  let changed = !tagged;
+  const child = (x: Abs): Abs => {
+    const filled = fillProvenance(x, provenance, memo);
+    if (filled !== x) changed = true;
+    return filled;
+  };
+  /** 容器子 Abs 逐项补标记；无变化返回原数组（不分配）。 */
+  const childList = (xs: Abs[]): Abs[] => {
+    const ys = xs.map(child);
+    return ys.some((y, i) => y !== xs[i]) ? ys : xs;
+  };
+  const s = a.shape;
+  switch (s.k) {
+    case "obj": {
+      let slots: typeof s.slots | undefined;
+      for (const [key, slot] of Object.entries(s.slots)) {
+        const value = child(slot.value);
+        if (value === slot.value) continue;
+        if (slots === undefined) slots = { ...s.slots };
+        // `__proto__` 等键必须走 defineProperty（赋值会命中原型 setter）
+        Object.defineProperty(slots, key, {
+          value: { ...slot, value },
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
+      }
+      let index: typeof s.index | undefined;
+      if (s.index) {
+        const key = child(s.index.key);
+        const value = child(s.index.value);
+        if (key !== s.index.key || value !== s.index.value) index = { ...s.index, key, value };
+      }
+      if (slots !== undefined || index !== undefined) {
+        copy.shape = { ...s, ...(slots !== undefined ? { slots } : {}), ...(index !== undefined ? { index } : {}) };
+      }
+      break;
+    }
+    case "arr": {
+      const element = child(s.element);
+      if (element !== s.element) copy.shape = { ...s, element };
+      break;
+    }
+    case "tuple": {
+      const elements = childList(s.elements);
+      const rest = s.rest === undefined ? undefined : child(s.rest);
+      if (elements !== s.elements || rest !== s.rest) {
+        copy.shape = { ...s, elements, ...(rest !== undefined ? { rest } : {}) };
+      }
+      break;
+    }
+    case "fn": {
+      const paramTypes = s.paramTypes === undefined ? undefined : childList(s.paramTypes);
+      const returnType = s.returnType === undefined ? undefined : child(s.returnType);
+      let slots: typeof s.slots | undefined;
+      if (s.slots) {
+        for (const [key, slot] of Object.entries(s.slots)) {
+          const value = child(slot.value);
+          if (value === slot.value) continue;
+          slots ??= { ...s.slots };
+          Object.defineProperty(slots, key, {
+            value: { ...slot, value },
+            enumerable: true,
+            writable: true,
+            configurable: true,
+          });
+        }
+      }
+      if (paramTypes !== s.paramTypes || returnType !== s.returnType || slots !== undefined) {
+        copy.shape = {
+          ...s,
+          ...(paramTypes !== undefined ? { paramTypes } : {}),
+          ...(returnType !== undefined ? { returnType } : {}),
+          ...(slots !== undefined ? { slots } : {}),
+        };
+      }
+      break;
+    }
+    case "brand": {
+      const args = s.args === undefined ? undefined : childList(s.args);
+      const inner = child(s.shape);
+      if (args !== s.args || inner !== s.shape) {
+        copy.shape = { ...s, shape: inner, ...(args !== undefined ? { args } : {}) };
+      }
+      break;
+    }
+    case "eff": {
+      const rejected = s.rejected === undefined ? undefined : child(s.rejected);
+      const inner = child(s.inner);
+      if (inner !== s.inner || rejected !== s.rejected) {
+        copy.shape = { ...s, inner, ...(rejected !== undefined ? { rejected } : {}) };
+      }
+      break;
+    }
+    case "sum": {
+      const members = childList(s.members);
+      if (members !== s.members) copy.shape = { ...s, members };
+      break;
+    }
+    default:
+      break;
+  }
+  const f = a.facets;
+  if (f !== undefined) {
+    const genElements = f.genElements === undefined ? undefined : childList(f.genElements);
+    const genReturn = f.genReturn === undefined ? undefined : child(f.genReturn);
+    const genNext = f.genNext === undefined ? undefined : child(f.genNext);
+    if (genElements !== f.genElements || genReturn !== f.genReturn || genNext !== f.genNext) {
+      copy.facets = {
+        ...f,
+        ...(genElements !== undefined ? { genElements } : {}),
+        ...(genReturn !== undefined ? { genReturn } : {}),
+        ...(genNext !== undefined ? { genNext } : {}),
+      };
+    }
+  }
+  if (!changed) {
+    memo.set(a, a);
+    return a;
+  }
+  return copy;
 }
 
 /**

@@ -22,8 +22,17 @@
  * ⇒ 不会 TS2304）；产物**必可编译**（strict）。
  */
 
-import type { Abs, Pred, Slot, Term } from "@nudojs/core";
-import { lookupObjAccessor, termEquals, unknown as absUnknown } from "@nudojs/core";
+import type { Abs, Pred, Shape, Slot, Term } from "@nudojs/core";
+import {
+  abs,
+  bool,
+  lookupObjAccessor,
+  num,
+  provenanceOf,
+  str,
+  termEquals,
+  unknown as absUnknown,
+} from "@nudojs/core";
 import { denoteGuard } from "@nudojs/core/internal";
 import { isInvisibleObjSlot } from "./internal-slot.ts";
 import {
@@ -121,7 +130,24 @@ function stripInvisibleSlots(a: Abs, memo: Map<Abs, Abs> = new Map()): Abs {
           configurable: true,
         });
       }
-      copy.shape = { ...s, slots };
+      // TS `object` / `{}` 关键字域：core 的 obj 形态 = plain object，直接投影
+      // 会判暗合法值违约（见 `objKindGuardShape`）。
+      const objKind = a.facets?.objKind;
+      // 声明的 `Map<K, V>` / `Set<T>`（`facets.brand` + 方法槽 obj）：core 没有
+      // 容器词汇 ⇒ 身份子句（`instanceof Map/Set`）+ 方法槽结构；入口条目的
+      // 键值域由顶层 `collectionGuardClause` 另判（嵌套位置只能表达身份）。
+      const collection = a.facets?.brand;
+      if (objKind !== undefined) {
+        copy.shape = objKindGuardShape(objKind, slots, s);
+      } else if (collection === "Map" || collection === "Set") {
+        copy.shape = {
+          k: "brand",
+          name: collection,
+          shape: abs({ k: "obj", slots, ...(s.open ? { open: true } : {}) }, undefined, undefined, "exact"),
+        };
+      } else {
+        copy.shape = { ...s, slots };
+      }
       break;
     }
     case "arr":
@@ -130,8 +156,14 @@ function stripInvisibleSlots(a: Abs, memo: Map<Abs, Abs> = new Map()): Abs {
     case "tuple":
       // BUG-252：空元组是**一次调用的空数组观测**（`return []`）⇒ 发布成
       // `unknown[]`（与 dts / zod 同口径）。`length === 0` 会拒绝消费方
-      // push 之后的合法数组。
-      if (s.elements.length === 0 && s.rest === undefined) {
+      // push 之后的合法数组。声明 / 断言来源相反：`[]` 是作者申报的定长域
+      // ⇒ 保真发布 `length === 0`。
+      if (
+        s.elements.length === 0 &&
+        s.rest === undefined &&
+        provenanceOf(a) !== "declared" &&
+        provenanceOf(a) !== "asserted"
+      ) {
         copy.shape = { k: "arr", element: absUnknown };
         break;
       }
@@ -157,6 +189,76 @@ function stripInvisibleSlots(a: Abs, memo: Map<Abs, Abs> = new Map()): Abs {
       break;
   }
   return copy;
+}
+
+/**
+ * `facets.objKind`（TS `object` / `{}` 关键字域）→ core 守卫词汇。
+ *
+ * core `denoteGuard` 的 obj 形态 = **plain object**（`typeof v === "object" &&
+ * v !== null && !Array.isArray(v)`）：`object` 关键字的合法数组 / 函数与 `{}`
+ * 的合法原始值都会被判违约 ⇒ 在投影前把关键字域展开成等价并集：
+ * - `object` = 非 null 非原始值 → plain object ∪ 数组 ∪ 函数；
+ * - `empty`（`{}`）= 非 nullish 值 → 上述 ∪ 各原始类型。
+ *
+ * 槽位（当前不可达）并入 plain-object 成员 ⇒ 不静默丢结构校验。
+ */
+function objKindGuardShape(
+  kind: "object" | "empty",
+  slots: Record<string, Slot>,
+  s: Extract<Shape, { k: "obj" }>,
+): Shape {
+  const structural = abs(
+    { k: "obj", slots, ...(s.open ? { open: true } : {}) },
+    undefined,
+    undefined,
+    "exact",
+  );
+  const members: Abs[] = [
+    structural,
+    abs({ k: "arr", element: absUnknown }, undefined, undefined, "exact"),
+    abs({ k: "fn", params: [] }, undefined, undefined, "exact"),
+  ];
+  if (kind === "empty") {
+    members.push(
+      str(),
+      num(),
+      bool(),
+      abs({ k: "prim", type: "bigint" }, undefined, undefined, "exact"),
+      abs({ k: "prim", type: "symbol" }, undefined, undefined, "exact"),
+    );
+  }
+  return { k: "sum", members };
+}
+
+/**
+ * 声明的 `Map<K, V>` / `Set<T>` 的**入口条目**守卫子句（顶层）。
+ *
+ * `denoteGuard` 没有容器词汇：身份子句（`instanceof Map/Set`，见
+ * `stripInvisibleSlots` 的 brand 变换）之外，入口的键值域必须真的逐条目校验
+ * （否则任何带 `get` / `set` 方法的对象都放行、键值域整段丢失）。嵌套位置
+ * 只能表达身份——与 zod / standard 面的节点层级一致（它们嵌套时可校验，
+ * 这是已知的面间差距，`nudo export` 的 dropped 台账另记）。
+ */
+function collectionGuardClause(a: Abs): string | undefined {
+  const brand = a.facets?.brand;
+  if (brand !== "Map" && brand !== "Set") return undefined;
+  const entry = a.facets?.genElements?.[0];
+  if (entry === undefined) return undefined;
+  const entryClause = (x: Abs, v: string): string | undefined => {
+    const clause = denoteGuard(stripInvisibleSlots(x), v);
+    return clause === "true" ? undefined : clause;
+  };
+  if (brand === "Set") {
+    const element = entryClause(entry, "__e");
+    if (element === undefined) return undefined;
+    return `((__m: any) => __m instanceof Set && Array.from(__m.values()).every((__e) => ${element}))(data)`;
+  }
+  if (entry.shape.k !== "tuple" || entry.shape.elements.length < 2) return undefined;
+  const key = entryClause(entry.shape.elements[0]!, "__k");
+  const value = entryClause(entry.shape.elements[1]!, "__v");
+  if (key === undefined && value === undefined) return undefined;
+  const both = key === undefined ? value! : value === undefined ? key : `(${key}) && (${value})`;
+  return `((__m: any) => __m instanceof Map && Array.from(__m.entries()).every((__e) => ((__k: any, __v: any) => ${both})(__e[0], __e[1])))(data)`;
 }
 
 /** 结构形态的动态对象形状（守卫读嵌套成员 ⇒ 槽位取 any）。 */
@@ -253,10 +355,17 @@ export function generateGuardFunctionFromAbs(name: string, abs: Abs, used?: Set<
   // 槽值一视同仁），此处不再单独注入 ⇒ 与 zod / standard 面同口径，也不会
   // 在产物里重复两次身份判定。
   const hasIdentity = hasIdentityClause(src);
+  // `facets.objKind`（TS `object` / `{}`）在形态层展开成「结构 ∪ 数组 ∪ 函数
+  // [+ 各原始类型]」并集 ⇒ 值的 TS 类型会是含 `unknown` 的难看并集；成员读
+  // 在 `unknown` 上不可编译。关键字域的判据只在 `typeof` / 比较上做，把 data
+  // 直接降级成 `any`（与身份子句同一处置，仅多态守卫产物受影响）。
+  const keywordDomain = hasObjKindFacet(src);
   const body0 = denoteGuard(src, "data");
   const valueType = guardValueType(src);
   // BUG-250：身份子句会收窄 `data` ⇒ 索引读报 TS7053（见 hasIdentityClause）
-  const dataDecl = hasIdentity ? `const data: any = ` : `const data = `;
+  const dataDecl =
+    hasIdentity || keywordDomain ? `const data: any = ` : `const data = `;
+  const dataValue = keywordDomain ? "value" : `value as ${valueType}`;
   // Bug 97：`Array.isArray(data)` 也是一条类型收窄（把 data 收窄成 `any[]`），
   // 即便 data 显式声明为 `: any` 也照样收窄 ⇒ 数组视图（RegExpExecArray）的
   // `index` / `input` / `groups` 读报 TS2551 / TS2339，而 `nudo export` 静默
@@ -268,14 +377,13 @@ export function generateGuardFunctionFromAbs(name: string, abs: Abs, used?: Set<
     : body0;
   // BUG-253：索引签名不在 `denoteGuard` 的槽模型里 ⇒ 顶层对象的已知槽之外
   // 仍要按键 / 值声明域校验（`{ [k: string]: number }` 必须拒绝 `{a:"x"}`）。
-  const indexClause = objIndexGuardClause(src);
-  const withIndex =
-    indexClause === undefined
-      ? body
-      : body === "true"
-        ? indexClause
-        : `(${body}) && ${indexClause}`;
-  return `export function ${safeExportIdent(name, used)}(value: unknown): boolean {\n  ${dataDecl}value as ${valueType};\n  return ${withIndex};\n}`;
+  // 声明的 `Map` / `Set` 同理：容器身份 + 入口键值域都不在槽模型里。
+  let withIndex = body;
+  for (const clause of [objIndexGuardClause(src), collectionGuardClause(src)]) {
+    if (clause === undefined) continue;
+    withIndex = withIndex === "true" ? clause : `(${withIndex}) && ${clause}`;
+  }
+  return `export function ${safeExportIdent(name, used)}(value: unknown): boolean {\n  ${dataDecl}${dataValue};\n  return ${withIndex};\n}`;
 }
 
 /**
@@ -335,6 +443,36 @@ function hasIdentityClause(a: Abs, seen: Set<Abs> = new Set()): boolean {
       );
     case "sum":
       return s.members.some((m) => hasIdentityClause(m, seen));
+    default:
+      return false;
+  }
+}
+
+/**
+ * 形态树里是否含 `facets.objKind`（TS `object` / `{}` 关键字域）——决定
+ * `data` 是否降级成 `any`（见 generateGuardFunctionFromAbs）。
+ */
+function hasObjKindFacet(a: Abs, seen: Set<Abs> = new Set()): boolean {
+  if (seen.has(a)) return false;
+  seen.add(a);
+  if (a.facets?.objKind !== undefined) return true;
+  const s = a.shape;
+  switch (s.k) {
+    case "obj":
+      return Object.values(s.slots).some((slot) => hasObjKindFacet(slot.value, seen));
+    case "arr":
+      return hasObjKindFacet(s.element, seen);
+    case "tuple":
+      return (
+        s.elements.some((el) => hasObjKindFacet(el, seen)) ||
+        (s.rest !== undefined && hasObjKindFacet(s.rest, seen))
+      );
+    case "sum":
+      return s.members.some((m) => hasObjKindFacet(m, seen));
+    case "brand":
+      return hasObjKindFacet(s.shape, seen);
+    case "eff":
+      return hasObjKindFacet(s.inner, seen);
     default:
       return false;
   }

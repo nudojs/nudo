@@ -248,12 +248,24 @@ function checkNode(
         return;
       }
       case "obj": {
-        // BUG-258：**数组视图**（RegExpExecArray 等）要求值**是数组**；普通对象
-        // 判据反过来排除数组（"expected object, got array"）⇒ 不分支会把真实
-        // 返回值判成违规（假红），而 guard / dts / zod 三面都判定它是数组。
-        // 槽仍按自有属性 / 下标读：原生 exec 结果的 0..n-1 / length / index /
-        // input / groups 全是自有属性 ⇒ 下面的逐槽判据无需改动。
-        if (node.arrayView) {
+        // TS `object` / `{}` 关键字域：关键字自身的接受域优先于 plain-object
+        // 判据（见 schema-generator 的 `objKind` 文档）；槽 / 索引照常校验。
+        if (node.objKind === "object") {
+          if (!((typeof value === "object" && value !== null) || typeof value === "function")) {
+            pushIssue(issues, path, `expected object, got ${typeOf(value)}`);
+            return;
+          }
+        } else if (node.objKind === "empty") {
+          if (value === null || value === undefined) {
+            pushIssue(issues, path, `expected non-nullish value, got ${typeOf(value)}`);
+            return;
+          }
+        } else if (node.arrayView) {
+          // BUG-258：**数组视图**（RegExpExecArray 等）要求值**是数组**；普通对象
+          // 判据反过来排除数组（"expected object, got array"）⇒ 不分支会把真实
+          // 返回值判成违规（假红），而 guard / dts / zod 三面都判定它是数组。
+          // 槽仍按自有属性 / 下标读：原生 exec 结果的 0..n-1 / length / index /
+          // input / groups 全是自有属性 ⇒ 下面的逐槽判据无需改动。
           if (!Array.isArray(value)) {
             pushIssue(issues, path, `expected array, got ${typeOf(value)}`);
             return;
@@ -359,6 +371,31 @@ function checkNode(
         }
         return;
       }
+      case "map": {
+        if (!(value instanceof Map)) {
+          pushIssue(issues, path, `expected map, got ${typeOf(value)}`);
+          return;
+        }
+        let i = 0;
+        for (const [k, v] of value) {
+          checkNode(node.key, k, [...path, i], issues);
+          checkNode(node.value, v, [...path, i], issues);
+          i++;
+        }
+        return;
+      }
+      case "set": {
+        if (!(value instanceof Set)) {
+          pushIssue(issues, path, `expected set, got ${typeOf(value)}`);
+          return;
+        }
+        let i = 0;
+        for (const entry of value) {
+          checkNode(node.element, entry, [...path, i], issues);
+          i++;
+        }
+        return;
+      }
       case "union": {
         for (const m of node.members) {
           const local: StandardSchemaIssue[] = [];
@@ -398,11 +435,15 @@ type NudoSchemaNode =
       k: "obj";
       slots: readonly NudoSlot[];
       arrayView?: boolean;
+      /** TS object / {} 关键字域（不走 plain-object 判据）。 */
+      objKind?: "object" | "empty";
       /** BUG-253：索引签名（已知槽之外的键按 key/value 声明域校验）。 */
       index?: { key: NudoSchemaNode; value: NudoSchemaNode };
     }
   | { k: "arr"; element: NudoSchemaNode; minLen?: number; maxLen?: number }
   | { k: "tuple"; elements: readonly NudoSchemaNode[]; rest?: NudoSchemaNode }
+  | { k: "map"; key: NudoSchemaNode; value: NudoSchemaNode }
+  | { k: "set"; element: NudoSchemaNode }
   | { k: "union"; members: readonly NudoSchemaNode[] }
   | { k: "promise"; inner: NudoSchemaNode }
   | { k: "brand"; name: string }
@@ -526,9 +567,14 @@ function __nudoCheck(node: NudoSchemaNode, value: unknown, path: (string | numbe
       return;
     }
     case "obj": {
-      // BUG-258：数组视图要求值是数组（普通对象判据反过来排除数组）——
-      // 与库函数版同口径。
-      if (node.arrayView) {
+      // TS object / {} 关键字域（与库函数版 checkNode 同口径）。
+      if (node.objKind === "object") {
+        if (!((typeof value === "object" && value !== null) || typeof value === "function")) { push("expected object, got " + __nudoTypeOf(value)); return; }
+      } else if (node.objKind === "empty") {
+        if (value === null || value === undefined) { push("expected non-nullish value, got " + __nudoTypeOf(value)); return; }
+      } else if (node.arrayView) {
+        // BUG-258：数组视图要求值是数组（普通对象判据反过来排除数组）——
+        // 与库函数版同口径。
         if (!Array.isArray(value)) { push("expected array, got " + __nudoTypeOf(value)); return; }
       } else if (typeof value !== "object" || value === null || Array.isArray(value)) {
         push("expected object, got " + __nudoTypeOf(value));
@@ -611,6 +657,30 @@ function __nudoCheck(node: NudoSchemaNode, value: unknown, path: (string | numbe
           __nudoCheck(node.rest, value[ri], path, issues);
           path.pop();
         }
+      }
+      return;
+    }
+    case "map": {
+      if (!(value instanceof Map)) { push("expected map, got " + __nudoTypeOf(value)); return; }
+      // 入口键值域逐条目校验（与库函数版 checkNode 同口径：path 追加条目下标）
+      let mi = 0;
+      for (const entry of value) {
+        path.push(mi);
+        __nudoCheck(node.key, entry[0], path, issues);
+        __nudoCheck(node.value, entry[1], path, issues);
+        path.pop();
+        mi++;
+      }
+      return;
+    }
+    case "set": {
+      if (!(value instanceof Set)) { push("expected set, got " + __nudoTypeOf(value)); return; }
+      let si = 0;
+      for (const entry of value) {
+        path.push(si);
+        __nudoCheck(node.element, entry, path, issues);
+        path.pop();
+        si++;
       }
       return;
     }
@@ -703,6 +773,8 @@ function schemaNodeSource(node: SchemaNode): string {
             }}`,
         )
         .join(",")}]${node.arrayView ? ',"arrayView":true' : ""}${
+        node.objKind ? `,"objKind":${JSON.stringify(node.objKind)}` : ""
+      }${
         node.index
           ? `,"index":{"key":${schemaNodeSource(node.index.key)},"value":${schemaNodeSource(node.index.value)}}`
           : ""
@@ -720,6 +792,10 @@ function schemaNodeSource(node: SchemaNode): string {
       }}`;
     case "union":
       return `{"k":"union","members":[${node.members.map(schemaNodeSource).join(",")}]}`;
+    case "map":
+      return `{"k":"map","key":${schemaNodeSource(node.key)},"value":${schemaNodeSource(node.value)}}`;
+    case "set":
+      return `{"k":"set","element":${schemaNodeSource(node.element)}}`;
     case "promise":
       return `{"k":"promise","inner":${schemaNodeSource(node.inner)}}`;
     case "brand":
