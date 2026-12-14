@@ -25,7 +25,7 @@ import { type File, type Node, type Program } from "@babel/types";
 import { bareSpecToAbsModules } from "@nudojs/harvester";
 import {
   hashSource, stablePathKey, clearLiveImportRefreshers, BoundedLruMap,
-  isEsmProgram, collectDependencySpecsWithMode, type DependencySpecEntry,
+  isEsmProgram, collectDependencySpecsWithMode, parseModeFor, type DependencySpecEntry,
 } from "@nudojs/core/internal";
 import { resolveNpmJsEntryDetailed } from "./evaluator/resolve-npm.ts";
 import { moduleResolveCandidates, loadModuleOutcome, statFingerprint, type ModuleLoadOutcome } from "./load-module.ts";
@@ -496,6 +496,7 @@ function cjsExportKey(left: MemberNodeLike | null | undefined): string | undefin
 /** 顶层语句的最小结构（只取形参表需要的字段） */
 type StmtNodeLike = {
   type?: string;
+  exportKind?: string;
   /** 标识符节点的名字（`export default <本地标识符>` 用） */
   name?: string;
   id?: { name?: string } | null;
@@ -504,6 +505,7 @@ type StmtNodeLike = {
   declarations?: Array<{ id?: { name?: string } | null; init?: StmtNodeLike | null }>;
   specifiers?: Array<{
     type?: string;
+    exportKind?: string;
     local?: { name?: string; value?: string } | null;
     exported?: { name?: string; value?: string } | null;
   }>;
@@ -538,7 +540,7 @@ function topLevelFnParams(file: Node): Map<string, string[]> {
   for (const stmt of body) {
     const decl = stmt.declaration;
     if (stmt.type === "FunctionDeclaration") record(stmt.id?.name, declaredParams(stmt));
-    if (stmt.type === "ExportNamedDeclaration") {
+    if (stmt.type === "ExportNamedDeclaration" && !isTypeExportKind(stmt.exportKind)) {
       if (decl?.type === "FunctionDeclaration") record(decl.id?.name, declaredParams(decl));
       if (decl?.type === "VariableDeclaration") {
         for (const d of decl.declarations ?? []) record(d.id?.name, declaredParams(d.init));
@@ -564,9 +566,9 @@ function topLevelFnParams(file: Node): Map<string, string[]> {
   // ② 导出名 → 声明形参：别名导出（`export { local as exported }`）与
   //    `export default <本地标识符>`——两者的导出值都是本地声明的函数。
   for (const stmt of body) {
-    if (stmt.type === "ExportNamedDeclaration" && !stmt.source) {
+    if (stmt.type === "ExportNamedDeclaration" && !isTypeExportKind(stmt.exportKind) && !stmt.source) {
       for (const sp of stmt.specifiers ?? []) {
-        if (sp.type !== "ExportSpecifier") continue;
+        if (sp.type !== "ExportSpecifier" || isTypeExportKind(sp.exportKind)) continue;
         const exported = sp.exported?.name ?? sp.exported?.value;
         const localName = sp.local?.name;
         if (!exported || !localName) continue;
@@ -745,10 +747,692 @@ export function evalExportsToModuleExports(
   return out;
 }
 
+function isTypeImportKind(kind: unknown): boolean {
+  return kind === "type" || kind === "typeof";
+}
+
+function isTypeExportKind(kind: unknown): boolean {
+  return kind === "type";
+}
+
+function hasRuntimeExport(mod: AbsModuleExports, name: string): boolean {
+  return name === "default" ? mod.default !== undefined : Object.hasOwn(mod.named, name);
+}
+
+/**
+ * 已求值 TS 模块的**纯类型导出名**侧表（`export type` / `export interface` /
+ * `export declare` / `export type { ... }` / 传递类型再导出）。
+ *
+ * 按 `AbsModuleExports` 实例身份挂载（与 `absModuleCache` 条目同生命周期：
+ * 缓存命中复用同一对象引用，逐出时随 GC 回收，不改变 `AbsModuleExports` 公共形状）。
+ */
+const moduleTypeExports = new WeakMap<AbsModuleExports, ReadonlySet<string>>();
+
+const TS_TYPE_ONLY_FIELDS = new Set([
+  "typeAnnotation",
+  "returnType",
+  "typeParameters",
+  "typeArguments",
+  "superTypeParameters",
+  "superTypeArguments",
+  "implements",
+  "predicate",
+]);
+
+const TS_TYPE_ONLY_NODES = new Set([
+  "TSTypeAliasDeclaration",
+  "TSTypeParameterDeclaration",
+  "TSTypeParameterInstantiation",
+  "TSInterfaceDeclaration",
+  "TSInterfaceBody",
+  "TSPropertySignature",
+  "TSMethodSignature",
+  "TSIndexSignature",
+  "TSCallSignatureDeclaration",
+  "TSConstructSignatureDeclaration",
+  "TSTypeAnnotation",
+  "TSTypeQuery",
+  "TSTypeReference",
+  "TSQualifiedName",
+  "TSTypeOperator",
+  "TSArrayType",
+  "TSTupleType",
+  "TSOptionalType",
+  "TSRestType",
+  "TSUnionType",
+  "TSIntersectionType",
+  "TSConditionalType",
+  "TSInferType",
+  "TSMappedType",
+  "TSIndexedAccessType",
+  "TSParenthesizedType",
+  "TSLiteralType",
+  "TSTemplateLiteralType",
+  "TSImportType",
+  "TSFunctionType",
+  "TSConstructorType",
+  "TSTypePredicate",
+  "TSNamedTupleMember",
+  "TSDeclareFunction",
+  "TSDeclareMethod",
+]);
+
+const AST_META_KEYS = new Set([
+  "loc",
+  "start",
+  "end",
+  "range",
+  "leadingComments",
+  "trailingComments",
+  "innerComments",
+  "comments",
+  "tokens",
+  "extra",
+]);
+
+type TsImportUsage = {
+  /** 运行时值位置被引用的本地标识符名（保守：未知形态按值引用记入） */
+  valueRefs: Set<string>;
+  /** TS 类型位置被引用的本地标识符名（仅收集真实类型引用，不收属性/形参声明名） */
+  typeRefs: Set<string>;
+};
+
+function rootEntityName(node: unknown): string | undefined {
+  let cur: unknown = node;
+  while (cur && typeof cur === "object") {
+    const rec = cur as Record<string, unknown>;
+    if (rec.type === "Identifier") {
+      return typeof rec.name === "string" ? rec.name : undefined;
+    }
+    if (rec.type === "TSQualifiedName") {
+      cur = rec.left;
+      continue;
+    }
+    if (rec.type === "MemberExpression" && rec.computed !== true) {
+      cur = rec.object;
+      continue;
+    }
+    return undefined;
+  }
+  return undefined;
+}
+
+/**
+ * 收集 TS 源码（keepTs AST）里本地标识符的值位置与类型位置引用。
+ *
+ * 用于判定值语法导入（`import { PathError } from "@nudojs/service"`）在 TS
+ * 中是否被 import elision 擦除：仅在「运行时值位置零引用」且「类型位置有引用」
+ * （或源模块导出纯类型）时才视为纯类型导入；只要在任意值位置被用到，仍报
+ * `nudo:missing-export`。
+ */
+function collectTsImportUsage(root: Node): TsImportUsage {
+  const valueRefs = new Set<string>();
+  const typeRefs = new Set<string>();
+
+  const collectTypeRefs = (node: unknown): void => {
+    if (Array.isArray(node)) {
+      for (const el of node) collectTypeRefs(el);
+      return;
+    }
+    if (!node || typeof node !== "object") return;
+    const rec = node as Record<string, unknown>;
+    const type = rec.type;
+    if (typeof type !== "string") return;
+
+    switch (type) {
+      case "TSTypeReference": {
+        const rootName = rootEntityName(rec.typeName);
+        if (rootName) typeRefs.add(rootName);
+        collectTypeRefs(rec.typeParameters);
+        collectTypeRefs(rec.typeArguments);
+        return;
+      }
+      case "TSTypeQuery": {
+        const rootName = rootEntityName(rec.exprName);
+        if (rootName) typeRefs.add(rootName);
+        collectTypeRefs(rec.typeArguments);
+        collectTypeRefs(rec.typeParameters);
+        return;
+      }
+      case "TSExpressionWithTypeArguments":
+      case "TSInterfaceHeritage":
+      case "TSClassImplements": {
+        const rootName = rootEntityName(rec.expression);
+        if (rootName) typeRefs.add(rootName);
+        collectTypeRefs(rec.typeParameters);
+        collectTypeRefs(rec.typeArguments);
+        return;
+      }
+      case "TSTypeAliasDeclaration":
+        collectTypeRefs(rec.typeParameters);
+        collectTypeRefs(rec.typeAnnotation);
+        return;
+      case "TSInterfaceDeclaration":
+        collectTypeRefs(rec.typeParameters);
+        collectTypeRefs(rec.extends);
+        collectTypeRefs(rec.body);
+        return;
+      case "TSPropertySignature":
+      case "TSMethodSignature":
+        if (rec.computed === true) collectTypeRefs(rec.key);
+        collectTypeRefs(rec.typeParameters);
+        collectTypeRefs(rec.parameters);
+        collectTypeRefs(rec.params);
+        collectTypeRefs(rec.typeAnnotation);
+        collectTypeRefs(rec.returnType);
+        return;
+      case "TSTypeParameter":
+        collectTypeRefs(rec.constraint);
+        collectTypeRefs(rec.default);
+        return;
+      case "TSNamedTupleMember":
+        collectTypeRefs(rec.elementType);
+        return;
+      case "TSMappedType":
+        collectTypeRefs(rec.typeParameter);
+        collectTypeRefs(rec.nameType);
+        collectTypeRefs(rec.typeAnnotation);
+        return;
+      case "TSInferType":
+        collectTypeRefs(rec.typeParameter);
+        return;
+      case "TSTypePredicate":
+        collectTypeRefs(rec.typeAnnotation);
+        return;
+      case "TSImportType":
+        collectTypeRefs(rec.typeParameters);
+        collectTypeRefs(rec.typeArguments);
+        return;
+      case "Identifier":
+        // 形参绑定（如 `(x: T) => R` 中的 `x`）：只走其自身类型注解，不把形参名当引用
+        collectTypeRefs(rec.typeAnnotation);
+        return;
+      default:
+        break;
+    }
+
+    for (const key of Object.keys(rec)) {
+      if (AST_META_KEYS.has(key)) continue;
+      const child = rec[key];
+      if (child && typeof child === "object") collectTypeRefs(child);
+    }
+  };
+
+  const collectOwnTypeRefs = (rec: Record<string, unknown>): void => {
+    for (const key of TS_TYPE_ONLY_FIELDS) {
+      const child = rec[key];
+      if (child && typeof child === "object") collectTypeRefs(child);
+    }
+  };
+
+  const visitPattern = (node: unknown): void => {
+    if (Array.isArray(node)) {
+      for (const el of node) visitPattern(el);
+      return;
+    }
+    if (!node || typeof node !== "object") return;
+    const rec = node as Record<string, unknown>;
+    collectOwnTypeRefs(rec);
+    switch (rec.type) {
+      case "Identifier":
+        return;
+      case "ObjectPattern": {
+        const props = rec.properties;
+        if (Array.isArray(props)) {
+          for (const p of props) {
+            const prop = p as Record<string, unknown>;
+            if (prop.type === "RestElement") {
+              visitPattern(prop.argument);
+              continue;
+            }
+            if (prop.computed === true) visit(prop.key);
+            visitPattern(prop.value);
+          }
+        }
+        return;
+      }
+      case "ArrayPattern": {
+        const elems = rec.elements;
+        if (Array.isArray(elems)) for (const e of elems) visitPattern(e);
+        return;
+      }
+      case "AssignmentPattern":
+        visit(rec.right);
+        visitPattern(rec.left);
+        return;
+      case "RestElement":
+        visitPattern(rec.argument);
+        return;
+      case "TSParameterProperty":
+        visitPattern(rec.parameter);
+        return;
+      default:
+        visit(node);
+    }
+  };
+
+  const visit = (node: unknown): void => {
+    if (Array.isArray(node)) {
+      for (const el of node) visit(el);
+      return;
+    }
+    if (!node || typeof node !== "object") return;
+    const rec = node as Record<string, unknown>;
+    const type = rec.type;
+    if (typeof type !== "string") return;
+
+    if (rec.declare === true || TS_TYPE_ONLY_NODES.has(type)) {
+      collectTypeRefs(node);
+      return;
+    }
+    if (
+      (type === "ClassProperty" || type === "ClassPrivateProperty") &&
+      rec.abstract === true
+    ) {
+      collectTypeRefs(node);
+      return;
+    }
+
+    collectOwnTypeRefs(rec);
+
+    switch (type) {
+      case "Identifier":
+        if (typeof rec.name === "string") valueRefs.add(rec.name);
+        return;
+      case "JSXIdentifier":
+        if (typeof rec.name === "string") valueRefs.add(rec.name);
+        return;
+      case "ImportDeclaration":
+      case "ExportAllDeclaration":
+      case "PrivateName":
+      case "MetaProperty":
+      case "JSXClosingElement":
+        return;
+      case "JSXOpeningElement": {
+        const name = rec.name as Record<string, unknown> | undefined;
+        if (name && !(name.type === "JSXIdentifier" && typeof name.name === "string" && /^[a-z]/.test(name.name))) {
+          visit(name);
+        }
+        visit(rec.attributes);
+        return;
+      }
+      case "JSXAttribute":
+        visit(rec.value);
+        return;
+      case "JSXMemberExpression":
+        visit(rec.object);
+        return;
+      case "ExportNamedDeclaration": {
+        if (isTypeExportKind(rec.exportKind)) {
+          if (!rec.source) {
+            collectTypeRefs(rec.declaration);
+            const specs = rec.specifiers;
+            if (Array.isArray(specs)) {
+              for (const s of specs) {
+                const local = (s as { local?: { name?: string } }).local?.name;
+                if (local) typeRefs.add(local);
+              }
+            }
+          }
+          return;
+        }
+        if (rec.source) {
+          visit(rec.declaration);
+          return;
+        }
+        visit(rec.declaration);
+        const specs = rec.specifiers;
+        if (Array.isArray(specs)) {
+          for (const s of specs) {
+            const sp = s as { exportKind?: string; local?: { name?: string } };
+            const local = sp.local?.name;
+            if (!local) continue;
+            if (isTypeExportKind(sp.exportKind)) typeRefs.add(local);
+            else valueRefs.add(local);
+          }
+        }
+        return;
+      }
+      case "ExportDefaultDeclaration": {
+        const decl = rec.declaration as Record<string, unknown> | undefined;
+        if (
+          isTypeExportKind(rec.exportKind) ||
+          (decl && (decl.declare === true || TS_TYPE_ONLY_NODES.has(String(decl.type ?? ""))))
+        ) {
+          collectTypeRefs(decl);
+          return;
+        }
+        visit(decl);
+        return;
+      }
+      case "VariableDeclarator":
+        visitPattern(rec.id);
+        visit(rec.init);
+        return;
+      case "FunctionDeclaration":
+      case "FunctionExpression":
+      case "ArrowFunctionExpression":
+        if (Array.isArray(rec.params)) for (const p of rec.params) visitPattern(p);
+        visit(rec.body);
+        return;
+      case "ClassDeclaration":
+      case "ClassExpression":
+        visit(rec.decorators);
+        visit(rec.superClass);
+        visit(rec.body);
+        return;
+      case "ClassMethod":
+      case "ClassPrivateMethod":
+      case "ObjectMethod":
+        visit(rec.decorators);
+        if (rec.computed === true) visit(rec.key);
+        if (Array.isArray(rec.params)) for (const p of rec.params) visitPattern(p);
+        visit(rec.body);
+        return;
+      case "ClassProperty":
+      case "ClassPrivateProperty":
+      case "ClassAccessorProperty":
+        visit(rec.decorators);
+        if (rec.computed === true) visit(rec.key);
+        visit(rec.value);
+        return;
+      case "ObjectProperty":
+        if (rec.computed === true || rec.shorthand === true) visit(rec.key);
+        visit(rec.value);
+        return;
+      case "MemberExpression":
+      case "OptionalMemberExpression":
+        visit(rec.object);
+        if (rec.computed === true) visit(rec.property);
+        return;
+      case "CatchClause":
+        visitPattern(rec.param);
+        visit(rec.body);
+        return;
+      case "LabeledStatement":
+      case "BreakStatement":
+      case "ContinueStatement":
+        visit(rec.body);
+        return;
+      case "TSEnumDeclaration": {
+        const body = rec.body as { members?: unknown[] } | undefined;
+        const members = Array.isArray(body?.members)
+          ? body.members
+          : Array.isArray(rec.members)
+            ? rec.members
+            : [];
+        for (const m of members) {
+          visit((m as { initializer?: unknown }).initializer);
+        }
+        return;
+      }
+      case "TSModuleDeclaration":
+        visit(rec.body);
+        return;
+      case "RestElement":
+      case "AssignmentPattern":
+      case "ObjectPattern":
+      case "ArrayPattern":
+      case "TSParameterProperty":
+        visitPattern(rec);
+        return;
+      default:
+        break;
+    }
+
+    for (const key of Object.keys(rec)) {
+      if (AST_META_KEYS.has(key) || TS_TYPE_ONLY_FIELDS.has(key)) continue;
+      const child = rec[key];
+      if (child && typeof child === "object") visit(child);
+    }
+  };
+
+  visit(root);
+  return { valueRefs, typeRefs };
+}
+
+function parseTsImportUsage(source: string, filename: string | undefined): TsImportUsage | null {
+  try {
+    const keepTs = parse(source, filename ? { filename, keepTs: true } : { keepTs: true });
+    return collectTsImportUsage(keepTs);
+  } catch {
+    /* 非常规源 / keepTs 解析失败 ⇒ 保守回落（不跳过缺名诊断） */
+    return null;
+  }
+}
+
+/**
+ * TS import elision 判据：值语法导入的本地名是否会被编译期擦除——
+ * 非 JS 文件、运行时值位置零引用，且（类型位置有引用，或源模块把该名导出为纯类型）。
+ * 判定为擦除 ⇒ 不报 `missing-export`，也不产生运行时绑定。
+ */
+function makeElidedTypeImport(
+  source: string,
+  fromFile: string | undefined,
+): (local: string, imported: string | undefined, mod: AbsModuleExports) => boolean {
+  if (parseModeFor(fromFile) === "js") return () => false;
+  let usage: TsImportUsage | null | undefined;
+  return (local, imported, mod) => {
+    if (usage === undefined) usage = parseTsImportUsage(source, fromFile);
+    if (!usage || usage.valueRefs.has(local)) return false;
+    if (usage.typeRefs.has(local)) return true;
+    return imported !== undefined && (moduleTypeExports.get(mod)?.has(imported) ?? false);
+  };
+}
+
+function isTypeOnlyDeclNode(decl: Record<string, unknown> | null | undefined): boolean {
+  if (!decl) return false;
+  if (decl.declare === true) return true;
+  const t = decl.type;
+  return (
+    t === "TSTypeAliasDeclaration" ||
+    t === "TSInterfaceDeclaration" ||
+    t === "TSDeclareFunction"
+  );
+}
+
+function collectDeclaredNames(decl: Record<string, unknown> | null | undefined, out: Set<string>): void {
+  if (!decl) return;
+  if (decl.type === "VariableDeclaration" && Array.isArray(decl.declarations)) {
+    for (const d of decl.declarations) {
+      const id = (d as { id?: { type?: string; name?: string } }).id;
+      if (id?.type === "Identifier" && id.name) out.add(id.name);
+    }
+    return;
+  }
+  const id = decl.id as { type?: string; name?: string } | undefined;
+  if (id?.type === "Identifier" && id.name) out.add(id.name);
+}
+
+function exportIdentName(node: { type?: string; name?: string; value?: string } | null | undefined): string | undefined {
+  if (!node) return undefined;
+  return node.type === "StringLiteral" ? node.value : node.name;
+}
+
+/**
+ * 收集 TS 模块（keepTs AST）中**仅在类型空间存在**的导出名集合。
+ * 同名值导出存在（声明合并：`export const X = ...; export type X = ...`）时
+ * 不计入纯类型导出，保证值导出语义优先。
+ */
+function collectTypeOnlyExportNames(
+  keepTsFile: Node,
+  modules: Record<string, AbsModuleExports>,
+  runtimeExports: AbsModuleExports,
+): Set<string> {
+  const out = new Set<string>();
+  const body = ((keepTsFile as { program?: { body?: unknown[] } }).program?.body ?? []) as Array<
+    Record<string, unknown>
+  >;
+
+  const localTypeDecls = new Set<string>();
+  for (const stmt of body) {
+    if (isTypeOnlyDeclNode(stmt)) {
+      collectDeclaredNames(stmt, localTypeDecls);
+      continue;
+    }
+    if (stmt.type === "ImportDeclaration") {
+      const spec = (stmt.source as { value?: unknown } | undefined)?.value;
+      const dep = typeof spec === "string" ? modules[spec] : undefined;
+      const depTypes = dep ? moduleTypeExports.get(dep) : undefined;
+      const specs = Array.isArray(stmt.specifiers) ? stmt.specifiers : [];
+      for (const rawSp of specs) {
+        const sp = rawSp as {
+          type?: string;
+          importKind?: string;
+          local?: { name?: string } | null;
+          imported?: { type?: string; name?: string; value?: string } | null;
+        };
+        const local = sp.local?.name;
+        if (!local) continue;
+        if (isTypeImportKind(stmt.importKind) || isTypeImportKind(sp.importKind)) {
+          localTypeDecls.add(local);
+          continue;
+        }
+        if (dep && depTypes) {
+          const imported =
+            sp.type === "ImportDefaultSpecifier"
+              ? "default"
+              : sp.type === "ImportSpecifier"
+                ? exportIdentName(sp.imported)
+                : undefined;
+          if (imported && !hasRuntimeExport(dep, imported) && depTypes.has(imported)) {
+            localTypeDecls.add(local);
+          }
+        }
+      }
+    }
+  }
+
+  for (const stmt of body) {
+    if (stmt.type === "ExportNamedDeclaration") {
+      const sourceSpec = (stmt.source as { value?: unknown } | undefined)?.value;
+      if (typeof sourceSpec === "string") {
+        const dep = modules[sourceSpec];
+        const depTypes = dep ? moduleTypeExports.get(dep) : undefined;
+        const specs = Array.isArray(stmt.specifiers) ? stmt.specifiers : [];
+        for (const rawSp of specs) {
+          const sp = rawSp as {
+            type?: string;
+            exportKind?: string;
+            local?: { type?: string; name?: string; value?: string } | null;
+            exported?: { type?: string; name?: string; value?: string } | null;
+          };
+          const exported = exportIdentName(sp.exported);
+          if (!exported) continue;
+          if (sp.type === "ExportNamespaceSpecifier") {
+            if (isTypeExportKind(stmt.exportKind)) out.add(exported);
+            continue;
+          }
+          if (sp.type !== "ExportSpecifier") continue;
+          if (isTypeExportKind(stmt.exportKind) || isTypeExportKind(sp.exportKind)) {
+            out.add(exported);
+            continue;
+          }
+          const local = exportIdentName(sp.local);
+          if (local && dep && !hasRuntimeExport(dep, local) && depTypes?.has(local)) {
+            out.add(exported);
+          }
+        }
+      } else {
+        const decl = stmt.declaration as Record<string, unknown> | null | undefined;
+        if (decl && (isTypeExportKind(stmt.exportKind) || isTypeOnlyDeclNode(decl))) {
+          collectDeclaredNames(decl, out);
+        }
+        const specs = Array.isArray(stmt.specifiers) ? stmt.specifiers : [];
+        for (const rawSp of specs) {
+          const sp = rawSp as {
+            type?: string;
+            exportKind?: string;
+            local?: { name?: string } | null;
+            exported?: { type?: string; name?: string; value?: string } | null;
+          };
+          if (sp.type !== "ExportSpecifier") continue;
+          const exported = exportIdentName(sp.exported);
+          const local = sp.local?.name;
+          if (!exported || !local) continue;
+          if (isTypeExportKind(stmt.exportKind) || isTypeExportKind(sp.exportKind) || localTypeDecls.has(local)) {
+            out.add(exported);
+          }
+        }
+      }
+    } else if (stmt.type === "ExportAllDeclaration") {
+      const sourceSpec = (stmt.source as { value?: unknown } | undefined)?.value;
+      const dep = typeof sourceSpec === "string" ? modules[sourceSpec] : undefined;
+      const depTypes = dep ? moduleTypeExports.get(dep) : undefined;
+      if (depTypes) {
+        for (const name of depTypes) {
+          if (name !== "default") out.add(name);
+        }
+      }
+    } else if (stmt.type === "ExportDefaultDeclaration") {
+      const decl = stmt.declaration as Record<string, unknown> | null | undefined;
+      if (
+        isTypeExportKind(stmt.exportKind) ||
+        isTypeOnlyDeclNode(decl) ||
+        (decl?.type === "Identifier" && typeof decl.name === "string" && localTypeDecls.has(decl.name))
+      ) {
+        out.add("default");
+      }
+    }
+  }
+
+  for (const name of [...out]) {
+    if (hasRuntimeExport(runtimeExports, name)) out.delete(name);
+  }
+  return out;
+}
+
+/**
+ * 剔除值语法再导出（`export { T } from "./dep.ts"`）因未带 `type` 关键字而落进
+ * 运行时导出表的伪 `unknown` 槽——仅当源模块确实将该名导出为纯类型（且无值导出）
+ * 时剔除，不触及真实缺名再导出（`export { nope } from "./m.js"` 仍保留 unknown 槽）。
+ */
+function pruneTypeOnlyReExports(
+  keepTsFile: Node,
+  modules: Record<string, AbsModuleExports>,
+  exports: AbsModuleExports,
+): void {
+  if (!exports.evaluated) return;
+  const body = ((keepTsFile as { program?: { body?: unknown[] } }).program?.body ?? []) as Array<
+    Record<string, unknown>
+  >;
+  for (const stmt of body) {
+    if (stmt.type !== "ExportNamedDeclaration" || isTypeExportKind(stmt.exportKind)) continue;
+    const sourceSpec = (stmt.source as { value?: unknown } | undefined)?.value;
+    if (typeof sourceSpec !== "string") continue;
+    const dep = modules[sourceSpec];
+    if (!dep?.evaluated) continue;
+    const depTypes = moduleTypeExports.get(dep);
+    if (!depTypes || depTypes.size === 0) continue;
+    const specs = Array.isArray(stmt.specifiers) ? stmt.specifiers : [];
+    for (const rawSp of specs) {
+      const sp = rawSp as {
+        type?: string;
+        exportKind?: string;
+        local?: { type?: string; name?: string; value?: string } | null;
+        exported?: { type?: string; name?: string; value?: string } | null;
+      };
+      if (sp.type !== "ExportSpecifier" || isTypeExportKind(sp.exportKind)) continue;
+      const local = exportIdentName(sp.local);
+      const exported = exportIdentName(sp.exported);
+      if (!local || !exported) continue;
+      if (!hasRuntimeExport(dep, local) && depTypes.has(local)) {
+        if (exported === "default") delete exports.default;
+        else delete exports.named[exported];
+      }
+    }
+  }
+}
+
 /**
  * named import / re-export 缺名 → missing-export issue。
  * zero-FP：仅当源模块导出表来自成功求值（`evaluated`）才报——fail-closed 空表 /
  * harvest stub / 缺模块不报，避免与 module-missing 叠报。
+ *
+ * TypeScript 纯类型导入/再导出（显式 `import type` / `import { type T }` /
+ * `export type { T }` / `export { type T }`，以及 TS 文件中仅在类型位置使用或
+ * 再导出纯类型的值语法形式）在编译期擦除，不产生运行时导出依赖，不报缺名；
+ * 若纯类型在运行时值位置被引用（或值导出真缺失）仍严格上报 `nudo:missing-export`。
  */
 export function collectMissingExportIssues(
   source: string,
@@ -763,6 +1447,8 @@ export function collectMissingExportIssues(
   } catch {
     return issues;
   }
+  const tsFile = parseModeFor(fromFile) !== "js";
+  const isElidedTypeImport = makeElidedTypeImport(source, fromFile);
   const from = moduleLabel(fromFile);
   const push = (spec: string, name: string, kind: "import" | "re-export") => {
     issues.push({
@@ -774,20 +1460,36 @@ export function collectMissingExportIssues(
           : `Module '${spec}' has no export '${name}' to re-export (from ${from})`,
     });
   };
-  const checkName = (spec: string, name: string, kind: "import" | "re-export") => {
+  const checkName = (
+    spec: string,
+    name: string,
+    kind: "import" | "re-export",
+    localName?: string,
+  ) => {
     const mod = modules[spec];
     // 仅成功求值的导出表才可作缺名判定（zero-FP）
     if (!mod?.evaluated) return;
     // own-property：`in` 走原型链，toString 等继承名会漏报缺名
-    const has = name === "default" ? mod.default !== undefined : Object.hasOwn(mod.named, name);
-    if (!has) push(spec, name, kind);
+    if (hasRuntimeExport(mod, name)) return;
+    if (tsFile) {
+      if (kind === "re-export") {
+        if (moduleTypeExports.get(mod)?.has(name)) return;
+      } else if (localName && isElidedTypeImport(localName, name, mod)) {
+        return;
+      }
+    }
+    push(spec, name, kind);
   };
 
   const body = ((file as { program?: { body?: unknown[] } }).program?.body ?? []) as Array<{
     type?: string;
+    importKind?: string;
+    exportKind?: string;
     source?: { value?: unknown };
     specifiers?: Array<{
       type?: string;
+      importKind?: string;
+      exportKind?: string;
       local?: { name?: string; type?: string; value?: string } | null;
       imported?: { type?: string; name?: string; value?: string } | null;
       exported?: { type?: string; name?: string; value?: string } | null;
@@ -795,23 +1497,26 @@ export function collectMissingExportIssues(
   }>;
   for (const stmt of body) {
     if (stmt.type === "ImportDeclaration" && typeof stmt.source?.value === "string") {
+      if (isTypeImportKind(stmt.importKind)) continue;
       const spec = stmt.source.value;
       for (const sp of stmt.specifiers ?? []) {
         if (sp.type === "ImportDefaultSpecifier") {
-          checkName(spec, "default", "import");
+          checkName(spec, "default", "import", sp.local?.name);
         } else if (sp.type === "ImportSpecifier") {
+          if (isTypeImportKind(sp.importKind)) continue;
           const imported =
             sp.imported?.type === "StringLiteral" ? sp.imported.value : sp.imported?.name;
-          if (imported !== undefined) checkName(spec, imported, "import");
+          if (imported !== undefined) checkName(spec, imported, "import", sp.local?.name);
         }
       }
     } else if (
       stmt.type === "ExportNamedDeclaration" &&
       typeof stmt.source?.value === "string"
     ) {
+      if (isTypeExportKind(stmt.exportKind)) continue;
       const spec = stmt.source.value;
       for (const sp of stmt.specifiers ?? []) {
-        if (sp.type !== "ExportSpecifier") continue;
+        if (sp.type !== "ExportSpecifier" || isTypeExportKind(sp.exportKind)) continue;
         const local = sp.local?.type === "StringLiteral" ? sp.local.value : sp.local?.name;
         if (local !== undefined) checkName(spec, local, "re-export");
       }
@@ -837,10 +1542,12 @@ function dropAmbiguousStarExports(
 ): void {
   const body = ((file as { program?: { body?: unknown[] } }).program?.body ?? []) as Array<{
     type?: string;
+    exportKind?: string;
     source?: { value?: unknown };
     declaration?: { type?: string; id?: { name?: string } | null; declarations?: Array<{ id?: { type?: string; name?: string } }> };
     specifiers?: Array<{
       type?: string;
+      exportKind?: string;
       local?: { type?: string; name?: string; value?: string } | null;
       exported?: { type?: string; name?: string; value?: string } | null;
     }>;
@@ -851,12 +1558,15 @@ function dropAmbiguousStarExports(
   const starSpecs: string[] = [];
   for (const stmt of body) {
     if (stmt.type === "ExportAllDeclaration") {
-      if (typeof stmt.source?.value === "string") starSpecs.push(stmt.source.value);
+      if (!isTypeExportKind(stmt.exportKind) && typeof stmt.source?.value === "string") {
+        starSpecs.push(stmt.source.value);
+      }
       continue;
     }
-    if (stmt.type !== "ExportNamedDeclaration") continue;
+    if (stmt.type !== "ExportNamedDeclaration" || isTypeExportKind(stmt.exportKind)) continue;
     for (const sp of stmt.specifiers ?? []) {
       if (sp.type !== "ExportSpecifier" && sp.type !== "ExportNamespaceSpecifier") continue;
+      if (isTypeExportKind(sp.exportKind)) continue;
       const name = sp.exported?.type === "StringLiteral" ? sp.exported.value : sp.exported?.name;
       if (name !== undefined) explicit.add(name);
     }
@@ -1311,6 +2021,17 @@ export function evalAbsModuleGraph(
         }
       }
     }
+    let depTypeExports: Set<string> | undefined;
+    if (!isJsonModulePath(absPath) && parseModeFor(absPath) !== "js" && source.includes("export")) {
+      try {
+        const keepTsFile = parse(source, { filename: absPath, keepTs: true });
+        pruneTypeOnlyReExports(keepTsFile, modules, exports);
+        const collected = collectTypeOnlyExportNames(keepTsFile, modules, exports);
+        if (collected.size > 0) depTypeExports = collected;
+      } catch {
+        /* 非常规源 keepTs 解析失败 ⇒ 不记录纯类型导出（保守，不阻断模块装载） */
+      }
+    }
     // named import / re-export 缺名（仅 evaluated 表；fail-closed 空表不报）
     for (const iss of collectMissingExportIssues(source, modules, absPath, depParse)) {
       pushIssue(iss.kind, iss.label, iss.reason);
@@ -1345,6 +2066,7 @@ export function evalAbsModuleGraph(
     if (exports.evaluated) placeholder.evaluated = true;
     // CJS `module.exports = X` 重赋值标记（require 返回 X 本身，Bug 10 回归）
     if (exports.cjsMain) placeholder.cjsMain = true;
+    if (depTypeExports) moduleTypeExports.set(placeholder, depTypeExports);
     cache.set(absPath, placeholder);
 
     // 子树内容指纹组合（DESIGN-002）：直接本地依赖的 contentHash + 各依赖
@@ -1434,29 +2156,36 @@ function importLocalBindings(
   } catch {
     return out;
   }
+  const isElidedTypeImport = makeElidedTypeImport(source, filename);
   const body = ((file as { program?: { body?: unknown[] } }).program?.body ?? []) as Array<{
     type?: string;
+    importKind?: string;
     source?: { value?: unknown };
     specifiers?: Array<{
       type?: string;
+      importKind?: string;
       local?: { name?: string } | null;
       imported?: { type?: string; name?: string; value?: string } | null;
     }>;
   }>;
   for (const stmt of body) {
     if (stmt.type !== "ImportDeclaration" || typeof stmt.source?.value !== "string") continue;
+    if (isTypeImportKind(stmt.importKind)) continue;
     const mod = modules[stmt.source.value];
     if (!mod) continue;
     for (const sp of stmt.specifiers ?? []) {
       const local = sp.local?.name;
       if (!local) continue;
       if (sp.type === "ImportNamespaceSpecifier") {
+        if (isElidedTypeImport(local, undefined, mod)) continue;
         // 命名空间（named + default 槽）→ open obj Abs（与 namespaceAbsOf 同口径）
         out.set(local, namespaceAbsOf(mod));
       } else if (sp.type === "ImportDefaultSpecifier") {
+        if (mod.default === undefined && isElidedTypeImport(local, "default", mod)) continue;
         // 缺 default 也留槽（unknown），与「从未 import」可区分
         out.set(local, mod.default ?? unknown);
       } else if (sp.type === "ImportSpecifier") {
+        if (isTypeImportKind(sp.importKind)) continue;
         const imported =
           sp.imported?.type === "StringLiteral" ? sp.imported.value : sp.imported?.name;
         if (imported === undefined) continue;
@@ -1467,6 +2196,7 @@ function importLocalBindings(
             : Object.hasOwn(mod.named, imported)
               ? mod.named[imported]
               : undefined;
+        if (absVal === undefined && isElidedTypeImport(local, imported, mod)) continue;
         out.set(local, absVal ?? unknown);
       }
     }
