@@ -30,7 +30,15 @@ import {
   narrowRelComplementArmThunk,
   narrowNotNaNArmThunk,
 } from "../stmt/predicates.ts";
-import { collectForkBindingNames, collectForkBindingNamesForEmit, expandAliasNames, internalTmpNameSet } from "../helpers.ts";
+import {
+  collectForkBindingNames,
+  collectForkBindingNamesForEmit,
+  collectForkBindingNamesForEmitDetailed,
+  assertForkDynamicWritesSafe,
+  expandAliasNames,
+  internalTmpNameSet,
+} from "../helpers.ts";
+import type { ForkBindingNames } from "../helpers.ts";
 import { emitStmtWritebackRebinds, forkArmThunk, forkBindingDecls, forkJoinBindings } from "../emit.ts";
 
 /**
@@ -141,14 +149,20 @@ export function transpileShortCircuitExpr(opts: TranspileOptions, parts: {
   // 用户标识符恰好叫 `__test` 时会被误判成哨兵 ⇒ 自信错值）。
   const consIsSentinel = parts.consSrc === TEST_SENTINEL && parts.consNodes.length === 0;
   const altIsSentinel = parts.altSrc === TEST_SENTINEL && parts.altNodes.length === 0;
+  const consEmits: ForkBindingNames[] = [];
+  for (const n of parts.consNodes) consEmits.push(collectForkBindingNamesForEmitDetailed([n], opts));
+  const altEmits: ForkBindingNames[] = [];
+  for (const n of parts.altNodes) altEmits.push(collectForkBindingNamesForEmitDetailed([n], opts));
   const alwaysNames = new Set<string>(collectForkBindingNamesForEmit(parts.alwaysNodes, opts));
   const branchNames = new Set<string>(alwaysNames);
-  for (const n of parts.consNodes) for (const id of collectForkBindingNamesForEmit([n], opts)) branchNames.add(id);
-  for (const n of parts.altNodes) for (const id of collectForkBindingNamesForEmit([n], opts)) branchNames.add(id);
+  for (const d of consEmits) for (const id of d.names) branchNames.add(id);
+  for (const d of altEmits) for (const id of d.names) branchNames.add(id);
   // 臂内写回的绑定（逻辑赋值的写回根等）——必须进 fork 绑定-join 协议，
   // 否则臂内的写会泄漏到 fork 之后的绑定（两臂都跑时后跑臂覆盖先跑臂）。
   for (const n of parts.extraBindingNames ?? []) branchNames.add(n);
   const names = expandAliasNames(branchNames, opts);
+  // 臂内不可追踪被调可能写本边界捕获的绑定（快照只覆盖 names）⇒ 局部降级。
+  assertForkDynamicWritesSafe([...consEmits, ...altEmits], names, opts);
   const alwaysRebinds: string[] = [];
   for (const n of parts.alwaysNodes) {
     alwaysRebinds.push(...emitStmtWritebackRebinds(n, opts, ""));

@@ -105,6 +105,7 @@ import {
   collectForkBindingNames,
   collectForkBindingNamesForEmit,
   collectForkBindingNamesForEmitDetailed,
+  assertForkDynamicWritesSafe,
   boundaryForkAccessorNames,
   unionNameSets,
   mergeScopeFns,
@@ -1380,6 +1381,8 @@ function emitIfStatement(
   // 全部合取名，故单独收此跳过集（快照/join 仍只用 recvSet）。
   const narrowSkip = new Set<string>([...recvSet, ...collectForkBindingNamesForEmit([stmt.test], opts)]);
   const names = expandAliasNames(recvSet, opts);
+  // 臂内不可追踪被调可能写本边界捕获的绑定（快照只覆盖 names）⇒ 局部降级。
+  assertForkDynamicWritesSafe([consEmit, altEmit], names, opts);
   // 协议槽 = 普通名槽（不变）+ 访问器槽（仅经被调展开、且有可见访问器）。
   // 无访问器时 `slots` 与 `names` 逐项相同 ⇒ 产物逐字不变。
   const slots: ForkSlotSpec[] = forkSlotSpecs(names, calleeNames, opts.forkAccessors);

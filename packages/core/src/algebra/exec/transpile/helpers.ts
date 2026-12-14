@@ -73,6 +73,9 @@ export {
   collectForkBindingNamesScoped,
   collectForkBindingNamesForEmit,
   collectForkBindingNamesForEmitDetailed,
+  assertForkDynamicWritesSafe,
+  collectEscapingCapturedMutables,
+  resolveForkCaptureScope,
   collectForkArmCalleeExpandedNames,
   boundaryForkAccessorNames,
   unionNameSets,
@@ -90,6 +93,7 @@ export {
 } from "./helper/scope-collect.ts";
 export type {
   IdentNode,
+  ForkBindingNames,
 } from "./helper/scope-collect.ts";
 
 export {

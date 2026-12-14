@@ -52,6 +52,7 @@ import {
   collectForkBindingNames,
   collectForkBindingNamesForEmit,
   collectForkBindingNamesForEmitDetailed,
+  assertForkDynamicWritesSafe,
   boundaryForkAccessorNames,
   unionNameSets,
   unionForkShadowNames,
@@ -661,6 +662,12 @@ function transpileFnBodyStmtsInner(
   const ownAliasGroups = leadingConstAliasGroups(stmts);
   const shadowNames = collectScopeShadowNames(stmts);
   if (varScope) for (const n of varScope.skip) shadowNames.add(n);
+  // 捕获隔离的遮蔽面 = 本边界自有声明。函数体边界加函数级 var 提升名（块内
+  // `var` 与参数同属本函数绑定，重声明即遮蔽外层同名捕获）；嵌套块不加
+  //（块内同名 `var` 是同一个函数绑定，不是遮蔽）。
+  const captureShadowNames = varScope
+    ? new Set<string>([...shadowNames, ...(varOpts.hoistedVarNames ?? [])])
+    : shadowNames;
   const aliasGroups = mergeAliasGroups(opts.aliasGroups, ownAliasGroups, shadowNames);
   const declaredOuterNext = unionNameSets(varOpts.declaredOuter, shadowNames);
   const scopedOpts: TranspileOptions = {
@@ -675,6 +682,15 @@ function transpileFnBodyStmtsInner(
     // 表自有的被调写的名字与快照同源，不参与判定（`forkOwnFnNames`）。
     forkShadowNames: unionForkShadowNames(varOpts.forkShadowNames, shadowNames),
     forkOwnFnNames: new Set(collectFunctionDecls(stmts).keys()),
+    // 臂站点「不可追踪被调写隔离」检查面：捕获集按作用域链**惰性**解析
+    //（臂内真出现不可追踪被调 / eval 才算，见 assertForkDynamicWritesSafe）。
+    checkDynamicCallees: true,
+    forkCaptureScope: {
+      stmts,
+      ...(varScope ? { paramNames: varScope.skip } : {}),
+      ...(varOpts.forkCaptureScope ? { parent: varOpts.forkCaptureScope } : {}),
+      shadowNames: captureShadowNames,
+    },
     // 严格外层作用域声明名（本边界**外**）：遮蔽边界生成访问器的安全门
     // ——外层无同名绑定时 `() => n` 是 ReferenceError。
     ...(declaredOuterNext !== undefined ? { declaredOuter: declaredOuterNext } : {}),
@@ -804,6 +820,9 @@ function transpileFnBodyStmtsInner(
       ...restEmit.calleeNames,
     ];
     const names = expandAliasNames(recvSet, scopedOpts);
+    // 臂内不可追踪被调可能写本边界捕获的绑定（快照只覆盖 names）⇒ 局部降级；
+    // 测试式只执行一次、写不回滚，不参与臂隔离判定。
+    assertForkDynamicWritesSafe([consEmit, restEmit], names, scopedOpts);
     // 协议槽 = 普通名槽（不变）+ 访问器槽（仅经被调展开、且有可见访问器）
     const slots: ForkSlotSpec[] = forkSlotSpecs(names, calleeNames, scopedOpts.forkAccessors);
     const pad = indent(depth);

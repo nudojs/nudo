@@ -17,7 +17,7 @@
  * 或 tryRunTranspiled 走 unsupported:* 回落，而不是精确 undefined 且无 throws。
  */
 import {describe, it, expect} from "vitest";
-import {runTranspiled, tryRunTranspiled, transpileSource, setEvalFallbackCollector, NudoUnsupportedError, callTranspiledExportFull, parseSource, formatShape, numLit, type EvalFallback} from "@nudojs/core";
+import {runTranspiled, tryRunTranspiled, transpileSource, setEvalFallbackCollector, NudoUnsupportedError, callTranspiledExportFull, parseSource, formatShape, numLit, anyAbs, type EvalFallback} from "@nudojs/core";
 import {unsupportedRecordsOf, setSourceEscapeDeriver} from "@nudojs/core/internal";
 
 function withCollector<T>(fn: () => T): { result: T | undefined; fallbacks: EvalFallback[] } {
@@ -291,5 +291,75 @@ export function good(){ return 2; }`;
     } finally {
       setSourceEscapeDeriver(undefined);
     }
+  });
+});
+
+/**
+ * fork 臂动态被调写隔离的严格 / 回落 / 逃生舱口径。
+ *
+ * 严格转译（`transpileSource`、`runTranspiled` 的 exec 模式）与既有
+ * NudoUnsupportedError 家族一致：抛错并带 reason；analyze 模式经局部降级
+ * 只把受损声明替换为 unknown，兄弟声明完整分析；显式 `@nudo:skip` 与语句级
+ * `@nudo:opaque` 仍是用户逃生舱——被覆盖的语句不进入 fork 发射，零诊断。
+ */
+describe("fork 臂动态被调写的严格 / 回落 / 逃生舱口径", () => {
+  const src = `let n = 0;
+export function set() { n = 5; }
+export function g() { return 1 + 2; }
+export function f(x, cb) { if (x) cb(); return n; }`;
+
+  it("严格 transpile / exec：NudoUnsupportedError reason=fork-dynamic-callee", () => {
+    try {
+      transpileSource(src);
+      expect.unreachable("transpile must throw");
+    } catch (e) {
+      expect(e).toBeInstanceOf(NudoUnsupportedError);
+      expect((e as NudoUnsupportedError).reason).toBe("fork-dynamic-callee");
+    }
+    try {
+      runTranspiled(src, { mode: "exec" });
+      expect.unreachable("exec must throw");
+    } catch (e) {
+      expect(e).toBeInstanceOf(NudoUnsupportedError);
+      expect((e as NudoUnsupportedError).reason).toBe("fork-dynamic-callee");
+    }
+  });
+
+  it("analyze：只降级受损声明，兄弟声明仍精确", () => {
+    const run = runTranspiled(src, { mode: "analyze" });
+    expect(unsupportedRecordsOf(run).map((r) => [r.reason, r.scope])).toEqual([
+      ["fork-dynamic-callee", "f"],
+    ]);
+    expect(callTranspiledExportFull(run, "f", [anyAbs, anyAbs]).result.shape.k).toBe("unknown");
+    expect(formatShape(callTranspiledExportFull(run, "g", []).result)).toBe("3");
+  });
+
+  it("顶层 var 降级改走赋值：不与模块 hoist let 重复声明", () => {
+    const run = runTranspiled(`var bad = (foo().x++);
+export function g() { return 7; }`, { mode: "analyze" });
+    expect(unsupportedRecordsOf(run).map((r) => [r.reason, r.scope])).toEqual([
+      ["update:++", "bad"],
+    ]);
+    expect(formatShape(callTranspiledExportFull(run, "g", []).result)).toBe("7");
+  });
+
+  it("@nudo:skip 标记跳过受损函数体：零降级记录", () => {
+    const run = runTranspiled(src, { mode: "analyze", skips: new Map([["f", null]]) });
+    expect(unsupportedRecordsOf(run)).toEqual([]);
+  });
+
+  it("语句级 @nudo:opaque 覆盖 fork 语句：零降级记录且绑定保留", () => {
+    const fn = (
+      parseSource(src).program.body.find(
+        (s) => s.type === "ExportNamedDeclaration" && (s.declaration as { id?: { name?: string } })?.id?.name === "f",
+      ) as { declaration?: { body?: { body?: Array<{ start?: number; end?: number }> } } }
+    ).declaration;
+    const target = fn?.body?.body?.[0];
+    const run = runTranspiled(src, {
+      mode: "analyze",
+      opaqueOverrides: [{ stmtStart: target!.start!, stmtEnd: target!.end!, value: null }],
+    });
+    expect(unsupportedRecordsOf(run)).toEqual([]);
+    expect(formatShape(callTranspiledExportFull(run, "f", [anyAbs, anyAbs]).result)).toBe("0");
   });
 });

@@ -104,8 +104,22 @@ export function degradedTopLevelSource(
     const names = new Set<string>();
     for (const d of decl.declarations) collectPatternNames(d.id as Node, names);
     if (names.size === 0) return `${pad}// nudo:unsupported-syntax (degraded)`;
+    const list = [...names];
+    // 顶层**非导出** `var` 已由模块顶部 hoist 行以 `let` 预声明（transpile.ts
+    // 的 varHoistLine）⇒ 这里再发 `var` 与 `let` 同名重复声明，`new Function`
+    // 直接 SyntaxError（生成器重试也救不回 ⇒ 整模块 fail-closed 丢导出）。
+    // 正常发射路径对提升名也改发赋值（statement.ts 的 hoistedVar 分支），同口径。
+    const hoisted = opts.hoistedVarNames;
+    if (
+      decl.kind === "var" &&
+      !exported &&
+      hoisted !== undefined &&
+      list.every((n) => hoisted.has(n))
+    ) {
+      return `${pad}${list.map((n) => `${n} = $unknown()`).join(", ")};`;
+    }
     // `var`：同名声明可重复（namespace / enum 合并降级后重复发射也合法）
-    return `${pad}${exportKw}var ${[...names].map((n) => `${n} = $unknown()`).join(", ")};`;
+    return `${pad}${exportKw}var ${list.map((n) => `${n} = $unknown()`).join(", ")};`;
   }
   if (target.kind === "default") {
     const name = internalTmpName("__nudoDegradedDefault", opts);

@@ -404,6 +404,33 @@ export interface FlowCtx {
    */
   declaredOuter?: ReadonlySet<string>;
   /**
+   * 逃逸写者可见、fork 臂无法回写的可变绑定（`collectEscapingCapturedMutables`）：
+   * 本边界声明的 `let`/`var`/function/class 与形参里，被**逃逸写者**（导出
+   * 函数 / 方法 / 经实参·返回流出的函数 / 逃逸函数传递调到者）写入的名字，
+   * ∪ 外层已捕获。fork 臂里的**不可追踪被调**可能写到它们 ⇒ 局部降级
+   * （`fork-dynamic-callee`）。
+   */
+  forkCapturedMutables?: ReadonlySet<string>;
+  /**
+   * 上述集合里被**当前边界**按源名重新声明的外层捕获名：外层写者写的是
+   * 外层绑定，而本边界 fork 快照按源名取到的是本层绑定 ⇒ 无法隔离。
+   */
+  forkShadowCaptured?: ReadonlySet<string>;
+  /** 本边界是否有可变局部（`let`/`var`/function/class/形参）——直接 eval 判据。 */
+  forkHasMutableLocals?: boolean;
+  /**
+   * fork 臂发射点是否做「不可追踪被调写隔离」检查。只由**臂站点**读取
+   * （if cons/alt、早退 cons/rest、switch case 臂、短路 cons/alt）；作用域
+   * 边界置 true，`expr/object.ts` / `class-emit.ts` 的别名回收站点不检查。
+   */
+  checkDynamicCallees?: boolean;
+  /**
+   * 本边界的作用域链节点（模块体 / 函数 / 方法 / 块）。捕获集**惰性**解析
+   * （`resolveForkCaptureScope`）：只有臂内真的出现不可追踪被调 / eval 时
+   * 才算——无此类臂的模块成本为零。
+   */
+  forkCaptureScope?: ForkCaptureScope;
+  /**
    * 本作用域已提升到函数体顶部的 var 名（Bug 21）：块内 `var x = init`
    * 改发赋值 `x = init`（绑定由顶部 `let x = $lit(void 0)` 提供）。
    * 函数/方法体边界由 transpileFnBodyStmts 重算替换。
@@ -414,6 +441,19 @@ export interface FlowCtx {
    * 声明语句），此类名字从提升集扣除、不发改赋值。
    */
   keepVarDecl?: boolean;
+}
+
+/**
+ * fork 捕获分析的作用域节点：`stmts` = 本边界语句表（缓存键），
+ * `paramNames` = 本边界形参名（函数/方法体），`parent` = 外层边界。
+ * 解析结果缓存**按节点对象**（每次边界新建一个节点）。
+ */
+export interface ForkCaptureScope {
+  stmts: readonly unknown[];
+  paramNames?: Iterable<string>;
+  parent?: ForkCaptureScope;
+  /** 本边界按源名重新声明的名字（遮蔽判定：外层捕获 ∩ 本层声明）。 */
+  shadowNames?: ReadonlySet<string>;
 }
 
 /**

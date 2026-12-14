@@ -258,6 +258,10 @@ function emitModuleUnit(
     // 模块顶层 fork 臂内被调命名函数（顶层 `function` / `const f = () =>`）的
     // 自由写解析面；模块是最外层作用域 ⇒ 无遮蔽扣除。
     scopeFns: moduleScopeFns,
+    // 臂站点「不可追踪被调写隔离」检查面（惰性捕获分析：只有真出现不可追踪
+    // 被调 / 直接 eval 的臂才算；见 assertForkDynamicWritesSafe）。
+    checkDynamicCallees: true,
+    forkCaptureScope: { stmts: file.program.body },
     // 模块体自身的声明是**嵌套作用域的外层**（遮蔽边界生成访问器的安全门）。
     ...(moduleShadowNames.size > 0 ? { declaredOuter: moduleShadowNames } : {}),
     // **总是覆写**（含空数组）：模块是最外层作用域边界——外层组不得漏进
