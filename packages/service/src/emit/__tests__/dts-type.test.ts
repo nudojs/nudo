@@ -226,7 +226,7 @@ describe("dts 类型 IR 快照", () => {
     expect(ir(carried)).toBe("Generator<number, string, boolean>");
   });
 
-  it("用户符号队列 / internal 槽跳过", () => {
+  it("用户符号 / internal 槽跳过", () => {
     const symObj = mk({
       k: "obj",
       slots: {
@@ -234,11 +234,7 @@ describe("dts 类型 IR 快照", () => {
         "@@sym#2": { value: str(), symbolKey: true },
       },
     } as never);
-    expect(
-      renderDtsType(
-        dtsTypeOfAbs(symObj, { userSymbolKeys: ["foo", "bar"] })!,
-      ),
-    ).toBe("{ [foo]: number; [bar]: string }");
+    expect(ir(symObj)).toBe("Record<string, never>");
 
     const privateObj = mk({
       k: "obj",
@@ -430,22 +426,6 @@ describe("dts 类型 IR 快照", () => {
     } as never);
     const obj = mk({ k: "obj", slots: { f: { value: fnSlot } } } as never);
     expect(ir(obj)).toMatchSnapshot();
-    expect(
-      renderDtsType(
-        dtsTypeOfAbs(obj, { objectFnReturnOverrides: new Map([["f", "string"]]) })!,
-      ),
-    ).toBe("{ f: (x: number) => string }");
-
-    const symFn = mk({ k: "fn", params: [], paramTypes: [] } as never);
-    const symObj = mk({
-      k: "obj",
-      slots: { "@@iterator": { value: symFn, symbolKey: true } },
-    } as never);
-    expect(
-      renderDtsType(
-        dtsTypeOfAbs(symObj, { symbolReturnOverrides: new Map([["@@iterator", "number"]]) })!,
-      ),
-    ).toBe("{ [Symbol.iterator](): number }");
   });
 
   it("未映射类型变量 ⇒ unknown（不再回落）", () => {

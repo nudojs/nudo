@@ -77,7 +77,7 @@ const DEP_SIDE = `export const g = fn({ x: number().gt(0) }, number());
   const DOMAIN = "nudo:contract-domain-exceeds";
   const DEP = "export const g = (x) => x;\n";
   const DEP_SIDE = "export const g = fn({ x: number().gt(0) }, number());\n";
-  it("ESM/CJS 命名空间带接收者限定并可归因；具名/对象方法无前缀；产品面 error", () => {
+  it("ESM/CJS 命名空间带接收者限定并可归因；具名导入保持裸名；本地对象字面量成员带接收者限定；产品面 error", () => {
     withTmpProject("nudo-b286a-", (dir) => {
       const depPath = writeTmpFile(dir, "dep.js", DEP);
       const use = writeTmpFile(dir, "use.js", 'import * as dep from "./dep.js";\ndep.g(-1);\n');
@@ -108,8 +108,14 @@ const DEP_SIDE = `export const g = fn({ x: number().gt(0) }, number());
     withTmpProject("nudo-b286d-", (dir) => {
       const use = writeTmpFile(dir, "use.js", "const o = { helper: (x) => x };\no.helper(-1);\n");
       const records = collectCallRecords(use, readFileSync(use, "utf-8"));
-      expect(records.some((r) => r.fnName === "helper")).toBe(true);
-      expect(records.some((r) => r.fnName.includes("."))).toBe(false);
+      // 本地对象字面量的成员调用按**接收者限定**记录（`o.helper`，与命名空间 /
+      // 类成员同形）；core 的前导点 `.helper` 只表示「接收者未知」。
+      const rec = records.find((r) => r.fnName === "o.helper");
+      expect(rec).toBeDefined();
+      // 非导出对象的成员不是入口 ⇒ 不落 targetExport（记录只按名字匹配）。
+      expect(rec!.targetExport).toBeUndefined();
+      expect(litValue(rec!.argAbs[0]!)).toEqual({ ok: true, value: -1 });
+      expect(records.some((r) => r.fnName === ".helper" || r.fnName === "helper")).toBe(false);
     });
     for (const src of ['import * as dep from "./dep.js";\ndep.g(-1);\n', 'const dep = require("./dep.js");\ndep.g(-1);\n']) {
       withTmpProject("nudo-b286e-", (dir) => {
@@ -123,6 +129,63 @@ const DEP_SIDE = `export const g = fn({ x: number().gt(0) }, number());
         expect(issues[0]!.severity).toBe("error");
       });
     }
+  });
+
+  it("本地对象字面量的成员调用可归因（记录名带接收者、入口名落 targetExport）；同名顶层函数不被冒充、被遮蔽的接收者不归因", () => {
+    // 正例：导出对象字面量的成员入口 `bump` —— 记录名 = 接收者本地名 +
+    // 成员名（`api.bump`），targetExport = 成员入口名（按成员值节点身份确认），
+    // 调用点据此合成 `bump` 的 call@ 见证。
+    withTmpProject("nudo-objmember-a-", (dir) => {
+      const src =
+        "export const api = { bump(step) { return step * 2; } };\nexport const v = api.bump(3);\n";
+      const file = writeTmpFile(dir, "api.js", src);
+      const records = collectCallRecords(file, src);
+      const rec = records.find((r) => r.fnName === "api.bump");
+      expect(rec).toBeDefined();
+      expect(rec!.targetExport).toBe("bump");
+      const result = analyzeFile(file, src);
+      const bump = result.functions.find((f) => f.name === "bump");
+      const call = bump?.cases.find((c) => c.name === "call@L2");
+      expect(call, "导出对象的成员入口必须拿到该调用点的 call@ 见证").toBeDefined();
+      expect(litValue(call!.abs)).toEqual({ ok: true, value: 6 });
+    });
+    // 负控制①：成员与顶层函数**同名**但值不同 —— 入口表里该名字是顶层函数，
+    // 成员值不是它 ⇒ 记录可限名（`api.run`）但不得落 targetExport，顶层
+    // `run` 不得凭空多出 call@ 见证（按名字猜会把证据挂错函数）。
+    withTmpProject("nudo-objmember-b-", (dir) => {
+      const src =
+        "function run(x) { return x + 1; }\nexport const api = { run(x) { return x * 2; } };\nexport const v = api.run(3);\n";
+      const file = writeTmpFile(dir, "api.js", src);
+      const records = collectCallRecords(file, src);
+      const rec = records.find((r) => r.fnName === "api.run");
+      expect(rec).toBeDefined();
+      expect(rec!.targetExport).toBeUndefined();
+      const result = analyzeFile(file, src);
+      const run = result.functions.find((f) => f.name === "run");
+      expect(run?.cases.some((c) => c.name.startsWith("call@"))).toBe(false);
+    });
+    // 负控制②：接收者被**形参**遮蔽（`use(o)` 的 o 不是模块级 const 对象）
+    // ⇒ 记录保持前导点（`.bump`，接收者未知），不得归因到同名导出对象成员。
+    withTmpProject("nudo-objmember-c-", (dir) => {
+      const src =
+        "export const api = { bump(step) { return step * 2; } };\nexport function use(o) { return o.bump(1); }\n";
+      const file = writeTmpFile(dir, "api.js", src);
+      const result = analyzeFile(file, src);
+      const bump = result.functions.find((f) => f.name === "bump");
+      expect(bump?.cases.some((c) => c.name.startsWith("call@"))).toBe(false);
+      expect(bump?.cases.some((c) => c.name.startsWith("entry@"))).toBe(true);
+    });
+    // 负控制③：遮蔽只影响该作用域——同文件顶层 `api.bump(3)` 仍归因，
+    // 被形参遮蔽的 `api.bump(9)` 不归因。
+    withTmpProject("nudo-objmember-d-", (dir) => {
+      const src =
+        "export const api = { bump(step) { return step * 2; } };\nexport const v = api.bump(3);\nexport function f(api) { return api.bump(9); }\n";
+      const file = writeTmpFile(dir, "api.js", src);
+      const result = analyzeFile(file, src);
+      const bump = result.functions.find((f) => f.name === "bump");
+      expect(bump?.cases.some((c) => c.name === "call@L2")).toBe(true);
+      expect(bump?.cases.some((c) => c.name === "call@L3")).toBe(false);
+    });
   });
 }
 });

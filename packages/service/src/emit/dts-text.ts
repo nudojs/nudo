@@ -154,3 +154,8 @@ export function paramDeclOf(name: string, index: number, annotation?: string): s
   }
   return safe.startsWith("...") ? `${safe}: unknown[]` : `${safe}: unknown`;
 }
+
+/** dts 类型文本的无信息域判据。 */
+export function isNoInfoType(ts: string): boolean {
+  return ts === "unknown" || ts === "any";
+}

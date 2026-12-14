@@ -3,8 +3,10 @@
  *
  * 决策（`docs/design/plans/2026-12-05-dts-authority-and-host-parity.md` D1）：
  * `nudo export --format dts|all` 对 **TS 源**输入以 `tsc --declaration`
- * （`emitDeclarationOnly`）为声明文本的唯一来源；nudo 只叠加 tsc 不知道的证据
- （throws）作 JSDoc。JS 输入与回落路径走 nudo 推断通道（现状，输出逐字节不变）。
+ * （`emitDeclarationOnly`）为声明文本的**唯一**来源；nudo 只叠加 tsc 不知道的
+ * 证据（throws）作 JSDoc。typescript 解析不到 / 声明发射失败 ⇒ **fail-closed**
+ * （不发布推断通道的 TS 产物）；显式 `--dts-authority nudo` 与 CJS 风格 TS 输入
+ * 仍是纯 Abs 观测。JS 输入完全不加载 typescript，产物逐字节不变。
  *
  * - `typescript` 是**可选 peerDependency**：惰性解析，两个根按序——先按目标文件所在
  *   目录（项目自带的 TypeScript），再按 nudojs 自身的安装位置；两处都解析不到、或
@@ -14,10 +16,11 @@
  *   被引用的 import 一并剔除；重导出、模块标记、ambient 块恒保留。tsc 导出了
  *   nudo 导出面上没有的值 ⇒ 四个产物面的导出面不再一致 ⇒ 整文件回落 nudo
  *   推断（fail-closed）。
- * - TS 家族输入走 nudo 推断（回落）时：`--out` 的产物在模块标记之后落台账
- *   `// nudo:dts-authority nudo — <原因>`，并过有效性闸门（`dts-validity.ts`）：
- *   声明在 strict 模式下（类型口径同 `tsc -p`：最近 tsconfig + 它命中的声明文件）
- *   不通过类型检查 ⇒ 不发布（exit 1）。
+ * - 显式 `--dts-authority nudo` / CJS 风格 TS 输入走推断通道时：`--out` 的产物
+ *   在模块标记之后落台账 `// nudo:dts-authority nudo — <原因>`，并过有效性闸门
+ *   （`dts-validity.ts`）：声明在 strict 模式下不通过类型检查 ⇒ 不发布（exit 1）。
+ * - `auto` / `tsc` 下 typescript 解析不到或声明发射失败 ⇒ `authority: "failed"`：
+ *   调用方上屏可操作原因并 exit 1，不悄悄发布推断产物。
  */
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
@@ -335,7 +338,9 @@ export type DtsAuthorityPlan =
       typescriptInput: boolean;
       reason?: string;
       ts?: TypescriptModule;
-    };
+    }
+  /** TS 输入的 tsc 权威不可用：fail-closed，不发布推断通道的产物。 */
+  | { authority: "failed"; reason: string };
 
 /**
  * dts 权威决策 —— **纯函数**（在分析之前：声明发射只看文件、源码与 tsconfig）。
@@ -345,9 +350,11 @@ export type DtsAuthorityPlan =
  * - **TS 家族输入**（`.ts/.mts/.cts`；能到这里的目标都过了 CLI 的分析目标
  *   闸门，`.d.ts` / sidecar / JSX 已被拒掉）：
  *   - `--dts-authority nudo`：直接走 nudo 推断，台账原因 = 用户请求；
- *   - typescript 可解析 ∧ 非 CommonJS 风格出口 ∧ 声明发射成功（源无语法错误）
- *     ⇒ tsc；
- *   - 否则走 nudo 推断并带回落原因。
+ *   - typescript 解析不到 / 声明发射失败 ⇒ `failed`（fail-closed：不发布推断
+ *     通道的 TS 产物）；
+ *   - CommonJS 风格出口（`module.exports` / `exports.x`）⇒ nudo 推断并带原因
+ *     （tsc 的声明发射产物不是本模块的导出面）；
+ *   - 其余 ⇒ tsc。
  * - `ts` 字段：解析到的 typescript 模块（有效性闸门要用），解析不到 ⇒ 缺席。
  */
 export function resolveDtsAuthority(
@@ -372,12 +379,15 @@ export function resolveDtsAuthority(
     ...(ts ? { ts } : {}),
   });
   if (requested === "nudo") return fallback(DTS_AUTHORITY_FALLBACK_REASONS.requestedNudo);
-  if (ts === undefined) return fallback(DTS_AUTHORITY_FALLBACK_REASONS.typescriptUnresolvable);
+  if (ts === undefined) {
+    return { authority: "failed", reason: DTS_AUTHORITY_FALLBACK_REASONS.typescriptUnresolvable };
+  }
+  // CJS 出口（module.exports / exports.x）不是 TS 的声明面形态：显式观测通道。
   if (hasCommonjsExportAssignments(source, file, ts)) {
     return fallback(DTS_AUTHORITY_FALLBACK_REASONS.commonjsStyleInput);
   }
   const emit = tscDeclarationsOf(file, source, ts);
-  if (!emit.ok) return fallback(emit.reason);
+  if (!emit.ok) return { authority: "failed", reason: emit.reason };
   return { authority: "tsc", ts, text: emit.text, typeErrorCount: emit.typeErrorCount };
 }
 
@@ -395,6 +405,70 @@ export function demoteForExportSurface(
     reason: `${DTS_AUTHORITY_FALLBACK_REASONS.exportSurfacePrefix} ${unselected.join(", ")}`,
     ts: plan.ts,
   };
+}
+
+/**
+ * nudo 通道上的 TS 输入里**不进产物**的导出名：TS 专有声明——顶层 `interface` /
+ * `type` 别名 / `enum` / `namespace` / `export import x = require(…)`，以及
+ * `export type { … }` 的类型再导出。
+ *
+ * nudo 通道只发布 Abs 观测得到的声明（函数 / 类 / 值 / 再导出），不还原这些
+ * 声明 ⇒ 调用方点名上屏，不让它们从 `.d.ts` 里静默消失（消费方 TS2305）。
+ * 重载集不在其内：发布为实现签名合一的那一条。
+ *
+ * 在 tsc 自己的语法树上看（与 `hasCommonjsExportAssignments` 同一办法）；
+ * 没有可用的 typescript ⇒ 空表。
+ */
+export function tsOnlyExportNames(
+  source: string,
+  file: string,
+  ts: TypescriptModule | undefined,
+): string[] {
+  if (ts === undefined) return [];
+  const parsed = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, false);
+  const isExported = (node: ts.Node): boolean =>
+    ts.canHaveModifiers(node) &&
+    ts.getModifiers(node)?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword) === true;
+  const out: string[] = [];
+  for (const node of parsed.statements) {
+    if (ts.isExportAssignment(node)) {
+      // `export = X` / `export default <表达式>`：值出口；只有 `export default
+      // interface …` / `export default type …` 是 TS 专有声明
+      const target = node.expression;
+      if (
+        !node.isExportEquals &&
+        (ts.isInterfaceDeclaration(target) || ts.isTypeAliasDeclaration(target))
+      ) {
+        out.push("default");
+      }
+      continue;
+    }
+    if (ts.isExportDeclaration(node)) {
+      // `export type { A, B as C }` 整条是类型再导出；`export { type A }` 逐名
+      const clause = node.exportClause;
+      if (clause !== undefined && ts.isNamedExports(clause)) {
+        for (const spec of clause.elements) {
+          if (node.isTypeOnly || spec.isTypeOnly) out.push(spec.name.text);
+        }
+      }
+      continue;
+    }
+    if (!isExported(node)) continue;
+    const decl = node;
+    let name: string | undefined;
+    if (
+      ts.isInterfaceDeclaration(decl) ||
+      ts.isTypeAliasDeclaration(decl) ||
+      ts.isEnumDeclaration(decl) ||
+      ts.isImportEqualsDeclaration(decl)
+    ) {
+      name = decl.name.text;
+    } else if (ts.isModuleDeclaration(decl)) {
+      name = ts.isIdentifier(decl.name) ? decl.name.text : ts.isStringLiteral(decl.name) ? decl.name.text : undefined;
+    }
+    if (name !== undefined) out.push(name);
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------------------

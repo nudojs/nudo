@@ -40,8 +40,8 @@ describe("元素域同源投影", () => {
     expect(absToTSType(g)).toBe("Generator<number>");
   });
 
-  it("无 facets 的旧 Abs ⇒ 严格 fallback 到数字槽，产物逐字不变", () => {
-    expect(absToTSType(structuralGen([numLit(3)]))).toBe("IterableIterator<number>");
+  it("只有协议槽 next 的普通对象不是迭代器：数字槽按结构字段发布", () => {
+    expect(absToTSType(structuralGen([numLit(3)]))).toBe("{ 0: 3 }");
   });
 
   it("fork 分支生成器：完整序列救回被 shape 折成 unknown 的联合", () => {
@@ -56,47 +56,5 @@ describe("元素域同源投影", () => {
     const g = structuralGen([numLit(1)]);
     g.facets = { brand: "Generator", genElements: [numLit(2)] };
     expect(absToTSType(g)).toContain("Generator<number>");
-  });
-});
-
-describe("返回注解：发布声明，冲突只出台账", () => {
-  it("declaredReturnType 透传到 FunctionAnalysis", () => {
-    const r = analyzeFile(
-      "/test/third.ts",
-      `export function* a(): Generator<number> { yield 1; }`,
-    );
-    expect(r.functions.find((f) => f.name === "a")?.declaredReturnType).toBe(
-      "Generator<number>",
-    );
-  });
-
-  it("声明与观测冲突 ⇒ 出台账，产物发布声明", () => {
-    const out = dtsOf(`export function* i(): Generator<number> { yield "s"; }`);
-    expect(out).toContain("nudo:return-annotation-mismatch i");
-    expect(out).toContain('declared element "number", observed "string"');
-    expect(out).toContain("published the declared type");
-    expect(out).toContain("function i(): Generator<number>");
-    expect(out).not.toContain("function i(): Generator<string");
-  });
-
-  it("声明与观测一致 ⇒ 无台账", () => {
-    const out = dtsOf(`export function* a(): Generator<number> { yield 1; yield 2; }`);
-    expect(out).not.toContain("return-annotation-mismatch");
-    expect(out).toContain("Generator<number");
-  });
-
-  it("窄判据：字面量联合 / 泛型 / widen 口径差异不误报", () => {
-    const out = dtsOf(
-      `export function* l(): Generator<1 | 2> { yield 1; yield 2; }
-export function* j<T>(): Generator<T> { yield 1; }`,
-    );
-    expect(out).not.toContain("return-annotation-mismatch");
-    expect(out).toContain("Generator<number");
-  });
-
-  it(".js 源 / 无返回注解 ⇒ 零影响", () => {
-    const out = dtsOf(`export function* g() { yield 1; }`, "/test/third.js");
-    expect(out).not.toContain("return-annotation-mismatch");
-    expect(out).toContain("Generator<number");
   });
 });

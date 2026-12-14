@@ -104,4 +104,25 @@ describe("entry@ 注解 Abs 的键集不完备标记", () => {
     expect(witnessOf("k0")?.shape.k).toBe("arr");
     expect(dtsText()).toMatch(/function k0\(x: any\): string\[\];/);
   });
+
+  it("注解原文的 `any` 按原文发布 `any`（含声明结构里的 any：`any[]` / `{ a: any }`）；未标注、`x: unknown`、类型参数替身仍是 `unknown`", () => {
+    // `x: any` 的声明域 Abs 是 any + provenance declared；与「未标注形参 /
+    // 观测拓宽的 any」不同，后者仍是 unknown（ABS-03 产品裁定）。
+    const src = `export function rootAny(x: any) { return x; }
+export function arrAny(x: any[]) { return x.length; }
+export function objAny(x: { a: any }) { return x.a; }
+export function unann(x) { return x; }
+export function declaredUnknown(x: unknown) { return x; }
+export function typeParam<T>(x: T) { return x; }
+`;
+    const dts = generateDts(analyzeFile("/t/any-declared.ts", src));
+    expect(dts).toMatch(/function rootAny\(x: any\)/);
+    expect(dts).toMatch(/function arrAny\(x: any\[\]\)/);
+    expect(dts).toMatch(/function objAny\(x: \{ a: any \}\)/);
+    expect(dts).toMatch(/function unann\(x: unknown\)/);
+    expect(dts).not.toMatch(/function unann\(x: any\)/);
+    expect(dts).toMatch(/function declaredUnknown\(x: unknown\)/);
+    // 无约束类型参数的替身是 any，但**不是**声明原文 ⇒ 不发布 any（不造泛型）。
+    expect(dts).toMatch(/function typeParam\(x: unknown\)/);
+  });
 });

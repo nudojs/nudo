@@ -1,14 +1,10 @@
 /**
  * 源码面（Babel AST）的通用读取工具。
  *
- * 从 `dts-generator.ts` 抽出：节点名、限定名、源码切片、注解原文与可发布性
- * 放行。函数签名投影和模块面扫描共用这些口径，避免同一 AST 事实在两处
- * 解释不同。
+ * 从 `dts-generator.ts` 抽出：节点名、限定名、源码切片。函数签名投影和模块
+ * 面扫描共用这些口径，避免同一 AST 事实在两处解释不同。
  */
-import { tsAnnotationTypeText } from "../ts-annotation.ts";
-import { WELL_KNOWN_SYMBOLS } from "./dts-type.ts";
-import { annotationVerdict, builtinAnnotationScope } from "./dts-annotation-text.ts";
-import type { AnnotationDrop, AnnotationScope } from "./dts-annotation-text.ts";
+import { WELL_KNOWN_SYMBOLS } from "@nudojs/core/internal";
 
 /** AST 节点最小形状（Babel AST 的鸭子类型——不引 @babel/types） */
 export type SurfaceNode = Record<string, unknown> & { type?: string };
@@ -120,60 +116,14 @@ export function cjsPropName(left: SurfaceNode | undefined): string | undefined {
   return surfaceName(left.property as SurfaceNode | undefined);
 }
 
-/** 源码片段（`keepTs` 的 AST 上类型注解仍在 ⇒ 直接切原文；越界 ⇒ undefined） */
+/**
+ * 源码片段（`keepTs` 的 AST 上类型注解仍在 ⇒ 直接切原文；越界 ⇒ undefined）。
+ * 用途：`extends <表达式>` 子句原文（`extends mixin(Base)` 降级台账 / 不猜）。
+ */
 export function surfaceSlice(source: string, n: SurfaceNode | undefined): string | undefined {
   const start = n?.start;
   const end = n?.end;
   if (typeof start !== "number" || typeof end !== "number") return undefined;
   const text = source.slice(start, end).trim();
   return text.length > 0 ? text : undefined;
-}
-
-/** 节点上的 TS 类型注解 → 清洗后的类型文本（`: T` 的 T）。 */
-export function nodeAnnotationText(
-  n: SurfaceNode | undefined,
-  source: string | undefined,
-): string | undefined {
-  if (!source || !n) return undefined;
-  // 字段 / 形参注解挂 `typeAnnotation`；方法 / 函数返回注解挂 `returnType`
-  // （两者都是 TSTypeAnnotation，真正的类型在 `.typeAnnotation` 上）。
-  const ann = (n.typeAnnotation ?? n.returnType) as SurfaceNode | undefined;
-  const ta = ann?.typeAnnotation as SurfaceNode | undefined;
-  const text = surfaceSlice(source, ta);
-  return text ? tsAnnotationTypeText(text) : undefined;
-}
-
-/**
- * Bug 44：字段位的类型注解只有**可按原文发布**时才放行（判据与函数签名位
- * 同一份，见 `dts-annotation-text.ts`：引用都要在产物里可解析、泛型不缺必填
- * 类型实参）。私有类型名（`Hidden` / 未导入名）落进 .d.ts 会 TS2304 ⇒ 回落
- * `unknown`（与模块级注解的安全降级同口径）。
- *
- * 给没有台账通道的位置用（访问器 / 索引签名 / `implements` / 类面扫描里的
- * 方法返回位与形参位 / 私有字段）：不可发布 = 没有可用注解，只回落不记账。
- * 类字段走 `safeValueAnnotation`（要拿 `drop` 落台账）。
- */
-export function safeFieldTypeAnnotation(
-  text: string | undefined,
-  scope: AnnotationScope = builtinAnnotationScope,
-): string | undefined {
-  if (text === undefined) return undefined;
-  return annotationVerdict(text, scope).ok ? text : undefined;
-}
-
-/**
- * BUG-130：模块级值声明注解的放行判据（与形参 / 字段同一份，见
- * `dts-annotation-text.ts`）。不可按原文发布 ⇒ 不采用（回落观测），并给出
- * 原因（台账用）；可发布 ⇒ 注解引用到、要由产物补声明的名字记进 `refs`。
- * 类字段的源码注解（`scanClassSurface`）也从这里拿 `drop` 落台账。
- */
-export function safeValueAnnotation(
-  text: string,
-  scope: AnnotationScope,
-  refs?: Set<string>,
-): { text?: string; drop?: AnnotationDrop } {
-  const verdict = annotationVerdict(text, scope);
-  if (!verdict.ok) return { drop: verdict.drop };
-  for (const name of verdict.decls) refs?.add(name);
-  return { text };
 }

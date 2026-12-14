@@ -18,9 +18,6 @@ import { widenTopLevelAbs } from "./abs-widen.ts";
 import { absToTSTypeIr } from "./dts-context.ts";
 
 export function slotAbsOf(a: Abs, k: string, fallback: Abs): Abs {
-  // BUG-167：占位槽 `unknown` = 读域**不可判**（非纯 getter / defineProperty 装的
-  // 访问器）⇒ 不得为投影执行用户 getter（分析期副作用 + 末次读被冻结成「确定值」
-  // ⇒ dts 面自信错值）；直接投影 unknown。
   if (fallback.term === undefined) return fallback;
   const acc = lookupObjAccessor(a, k);
   if (!acc?.get) return fallback;
@@ -129,8 +126,6 @@ export function widenParamAbsInner(
         }
       > = Object.create(null);
       for (const [k, slot] of Object.entries(s.slots)) {
-        // Bug 191：访问器键的槽是 `$lit(void 0)` 占位——**先**取 getter 读域
-        // 再 widen（本分支造新对象，侧表按对象身份键控，造新后读域即丢）。
         const src = slotAbsOf(a, k, slot.value);
         // 数组视图的**下标**槽承担位置语义（渲染成元组）；`index` / `input` /
         // `groups` 这类伴生槽是引擎协议字段（每次调用的读值），不参与位置
@@ -140,13 +135,7 @@ export function widenParamAbsInner(
         slots[k] = {
           value: sideSlot ? src : widenParamAbs(src, budget, keepDeclared, innerCtx),
           ...(slot.optional ? { optional: true } : {}),
-          // BUG-233：只读标记**透传**（由声明面写入，见
-          // `overlayObjectFnAnnotations`）——widen 造新槽时丢了它，getter-only
-          // 就会被发布成可写。
           ...(slot.readonly === true ? { readonly: true } : {}),
-          // Bug 240：internal / symbolKey 标记必须**透传**——widen 造新槽时丢了
-          // 标记 ⇒ 内部槽（私有字段 / 生成器协议槽）被"提权"成用户可见字段
-          // （`"#priv": number` / `"@@iterator": …`），产物面泄漏内部实现细节。
           ...(slot.internal === true ? { internal: true } : {}),
           ...(slot.symbolKey === true ? { symbolKey: true } : {}),
         };
@@ -155,11 +144,7 @@ export function widenParamAbsInner(
         {
           k: "obj",
           slots,
-          // BUG-258：数组视图 facet 必须透传——widen 造新 shape 时丢掉它 ⇒
-          // 形参位投影回对象字面量类型（`.map` TS2339）。
           ...(s.view !== undefined ? { view: s.view } : {}),
-          // BUG-383：open 对象的值域（groupBy / fromEntries 的 index 签名）
-          // 必须随 widen 透传，否则 dts 退化成空对象。
           ...(s.open === true ? { open: true } : {}),
           ...(s.index !== undefined
             ? {
@@ -218,7 +203,19 @@ export function widenParamAbsInner(
         "exact",
       );
     }
-    case "brand":
+    case "brand": {
+      // Map / Set 的元素域存放在按对象身份键控的侧表里（构造 / set 写入的
+      // 条目），widen 造新对象就会丢表 ⇒ 观测到的 `Map<string, number>` 被
+      // 发布成 `Map<unknown, unknown>`。无槽的空 brand 形态没有可拓宽的子
+      // 节点，原样返回以保留侧表。
+      const inner = s.shape.shape;
+      const emptyBrandShape =
+        inner.k === "obj" &&
+        inner.open !== true &&
+        inner.index === undefined &&
+        inner.view === undefined &&
+        Object.keys(inner.slots).length === 0;
+      if (emptyBrandShape) return a;
       // 构造器形标记跟着走：丢掉它，`export function makeV() { return Extra; }`
       // 的返回位就从 `typeof Extra`（构造器）发成实例类型 `Extra`
       return makeAbs(
@@ -232,6 +229,7 @@ export function widenParamAbsInner(
         undefined,
         "exact",
       );
+    }
     case "sum":
       return makeAbs(
         {
@@ -271,12 +269,7 @@ function inheritProvenance(m: Abs, parent: Abs): Abs {
 function isDeclaredLiteral(a: Abs): boolean {
   return a.term?.op === "lit" && isDeclaredProvenance(a);
 }
-/**
- * BUG-362：OOB 合成 undefined 臂是引擎的**内部**精度产物（`conf=partial` +
- * `lit(undefined)`），不是函数出口域。对外 dts 投影删除该臂；真实
- * `undefined`（作者 return / 缺失 return）的 term 同为 lit(undefined)，但
- * conf 不是 partial ⇒ 保留。
- */
+
 function isSyntheticOobAbs(a: Abs): boolean {
   if (provenanceOf(a) === "synthetic") return true;
   return (
@@ -312,46 +305,11 @@ function stripSyntheticOobArms(a: Abs): Abs {
   return a;
 }
 
-/**
- * 返回位拓宽：**观测值不是函数的类型**。
- *
- * 旧口径（BUG-206）只剥顶层标量字面量，依据是「返回位协变，收窄只让调用方
- * 拿到更精确的类型」。这个前提对**可变容器**不成立——观测到的元组 / 对象槽
- * 字面量是**一次调用**快照：
- * - `r1(): ["a"]` 让消费方 `r1()[1]` / `r1().push("b")` 报 TS2493 / TS2345；
- * - `r3(): { a: 1 }` 让消费方 `r3().a = 2` 报 TS2322（每次调用返回新对象）。
- *
- * `deep`（纯观测证据：call@ / entry@ 见证）⇒ 与形参位共用同一条拓宽管线
- * （`widenParamAbs`）：同构元组 → 数组、对象槽递归到基类型。
- * 作者写下的 `@nudo:case` 是**域声明**而不是观测 ⇒ 维持「嵌套精度保留」
- * （位置语义真实，字面量精度由 JSDoc 的 `Case:` 行承担）。
- *
- * BUG-209：`never` 是「这次观测抛了」的事实，不是返回类型（抛出已由独立的
- * `throws` 面表达）。把它发布成底类型会**同时**制造假红（成员访问 TS2339）
- * 与假绿（可赋给任意类型）；没有声明层证据时回到无信息域 `unknown`。
- *
- * 判别位字面量：拓宽的对象只是**观测（fresh）字面量**——TS 同样只拓宽
- * fresh 字面量类型，从声明流出的字面量类型不拓宽。声明 / 断言来源的字面量
- * （源码注解、`as T` 断言、内建契约的类型级事实如 `Promise.allSettled` 的
- * `status: "fulfilled" | "rejected"`）不是一次调用快照，是函数出口域的事实
- * ⇒ `deep` 路径保留（`isDeclaredLiteral` / `inheritProvenance`）。它们处在
- * 判别位（同名属性在各联合成员 / 元组元素里各取一个字面量）时，消费方才能
- * 按 `r.status === "fulfilled"` 收窄后读 `value` / `reason`。
- *
- * 反例（仍然拓宽，与 tsc 一致）：
- * - **观测**字面量即使在判别位也拓宽：`if (x > 0) return { s: "a" }; return { s: "b" }`
- *   ⇒ `s: string`（tsc 对函数返回位的 fresh 字面量同样拓宽成 `string`）；
- * - 观测字面量的同构元组 `[{ id: 1 }, { id: 2 }]` ⇒ `{ id: number }[]`；
- * - 内建契约的 `status` 被用户代码改写成观测值（`rs[0].status = x + ""`）
- *   ⇒ 新 Abs 没有声明来源 ⇒ 照常拓宽。
- */
 export function widenReturnAbs(a: Abs, deep: boolean): Abs {
   if (a.shape.k === "never") return unknown;
   const widened = stripSyntheticOobArms(
     deep ? widenParamAbs(a, undefined, true) : widenTopLevelAbs(a),
   );
-  // BUG-252：返回位的**空数组字面量**观测 `[]` 不能发布成 0 长元组（消费方
-  // `.push("x")` 报 TS2345 `never`）——与模块值通道同口径退化成 `unknown[]`。
   if (
     widened.shape.k === "tuple" &&
     widened.shape.elements.length === 0 &&
@@ -362,17 +320,6 @@ export function widenReturnAbs(a: Abs, deep: boolean): Abs {
   return widened;
 }
 
-/**
- * Bug 72：模块级**值绑定**通道的拓宽（与返回位 `widenObservedReturnAbs`、
- * 参数位 `widenParamAbs` 对应，但目标是可变容器的基类型形态）。
- *
- * `widenTopLevelAbs` 只拓宽顶层 prim lit ⇒ `config.retries: 3` /
- * `empty: []` / `nums: [1,2,3]` 把可写绑定说成冻结字面量，消费端对
- * `config.retries = 5` / `empty.push(1)` / `nums[0] = 9` 报 TS2322 / TS2345。
- * 复用参数位的递归 widen（同构元组 → 数组、对象槽递归到基类型），再补两处：
- * - 空元组（`const x = []`）⇒ `unknown[]`（否则 `.push` 参数恒 `never`）；
- * - 保留随值携带的 `facets`（生成器身份 / 元素域）——widen 造新 Abs 时丢了。
- */
 export function widenModuleValueAbs(a: Abs): Abs {
   const widened = widenParamAbs(a);
   let out: Abs =
@@ -388,7 +335,7 @@ export function widenModuleValueAbs(a: Abs): Abs {
       conf: "exact",
     };
   }
-  // BUG-237：**异构**元组退化成数组（元素域并集）。形参位的「异构元组保留」
+  // 异构元组按元素域并集退化。形参位的「异构元组保留」
   // 是真实的位置语义（实参要按位对上），但这里是 `export const` 的**可变
   // 数组绑定**：`[1, "a"]` 在 tsc 里是 `(string | number)[]`，发成定长
   // `[number, string]` 会让消费方的元素改写 / 越界读 / 异构替换全部假红
@@ -400,10 +347,6 @@ export function widenModuleValueAbs(a: Abs): Abs {
   return out;
 }
 
-/**
- * BUG-237：元组的元素域并集（按渲染文本去重，保持声明顺序）。
- * 洞（稀疏位）读值是 `undefined` ⇒ 域里必须含它。
- */
 function tupleElementDomain(t: { elements: Abs[]; rest?: Abs; holes?: number[] }): Abs {
   const members: Abs[] = [];
   const seen = new Set<string>();

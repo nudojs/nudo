@@ -152,29 +152,6 @@ describe("absToTSType", () => {
   }
 });
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 });
 
 describe("generateDts", () => {
@@ -488,23 +465,6 @@ function byId(q) {
   }
 });
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 });
 
 // ---------------------------------------------------------------------------
@@ -534,17 +494,7 @@ describe("入口注解证据进 dts（默认值 / 整参默认解构 / 可选形
     expect(out).toContain("noannot(a?: number): string");
     expect(out).toContain("twoDefaults(a?: number, b?: string): string");
     expect(out).not.toContain("number | string");
-  });
-
-  it("BUG-251 可选形参的返回位保留 undefined 臂（与 tsc 同宽）", () => {
-    const out = dts(
-      "/test/b251-dts.ts",
-      `export function optNum(x?: number): number | undefined { return x; }\n`,
-    );
-    expect(out).toContain("optNum(x?: number): number | undefined");
-    expect(out).not.toContain("optNum(x?: number): number;");
-  });
-});
+  });});
 
 describe("dts dropped 成员台账", () => {
   it("无源码名的用户符号成员在模块面留 dropped 注释", () => {

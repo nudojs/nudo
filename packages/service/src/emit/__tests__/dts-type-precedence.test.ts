@@ -164,7 +164,7 @@ describe("dts 类型 IR 优先级矩阵", () => {
     }
   });
 
-  it("显式节点类别：typeVar / truncated / group / annotated", () => {
+  it("显式节点类别：typeVar / truncated / group", () => {
     const typeVar = abs({ k: "any" }, { op: "var", id: "T" }, undefined, "path");
     expect(render(typeVar, { typeVars: new Map([["T", "T"]]) })).toBe("T");
 
@@ -201,9 +201,9 @@ describe("dts 类型 IR 优先级矩阵", () => {
       renderDtsType({
         kind: "fn",
         params: [{ name: "x", type: { kind: "prim", name: "number" } }],
-        returnType: { kind: "annotated", text: "string | null" },
+        returnType: { kind: "prim", name: "string" },
       }),
-    ).toBe("(x: number) => string | null");
+    ).toBe("(x: number) => string");
   });
 
   it("所有节点类别在嵌套位置都能被 tsc 解析", () => {
@@ -249,7 +249,6 @@ describe("dts 类型 IR 优先级矩阵", () => {
         { kind: "generic", name: "Array", args: [{ kind: "prim", name: "number" }] },
       ],
       ["named", { kind: "named", text: "Date" }],
-      ["annotated", { kind: "annotated", text: "string" }],
       ["truncated", { kind: "truncated", reason: "cycle" }],
       [
         "group",

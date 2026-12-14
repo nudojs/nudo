@@ -1266,8 +1266,12 @@ function invokePropertyValue(
   if (!impl || impl.kind === "protoMethod") return undefined;
   // 对象方法（ObjectMethod / 方法型 FunctionExpression）：注入 receiver
   const brand = thisVal.shape.k === "brand" ? thisVal.shape.name : undefined;
-  // 调用点收集（T5）：`Class.method` / 裸 `method`，供 call@ 合成
-  const recordName = brand ? `${brand}.${method}` : method;
+  // 调用点收集（T5）：只有**接收者身份可判定**的成员调用才带限定名。
+  // `o.run()` 的 `run` 与顶层导出 `run` 同名时，裸名会被 call@ 合成当成
+  // 对顶层函数的调用（假调用见证、假实参域）；这里记 `.run`（前导点 =
+  // 「成员调用、接收者未知」），分析面用调用点坐标（nsCallSites）补命名
+  // 空间接收者，补不上的永不匹配顶层函数名。
+  const recordName = brand ? `${brand}.${method}` : `.${method}`;
   let result: Abs = unknown;
   let threw = false;
   try {

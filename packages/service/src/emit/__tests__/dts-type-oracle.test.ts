@@ -113,7 +113,6 @@ const cases: Array<[string, DtsType, string]> = [
     "Map<string, number>",
   ],
   ["named", { kind: "named", text: "Date" }, "Date"],
-  ["annotated", { kind: "annotated", text: "string | null" }, "string | null"],
   ["truncated", { kind: "truncated", reason: "cycle" }, "/* nudo:truncated:cycle */ unknown"],
   [
     "group",

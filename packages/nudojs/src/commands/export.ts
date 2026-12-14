@@ -72,6 +72,7 @@ import {
   fitDeclarationsToModule,
   overlayNudoEvidence,
   resolveDtsAuthority,
+  tsOnlyExportNames,
   type DtsAuthorityPlan,
   type DtsAuthorityRequest,
 } from "./export/dts-authority.ts";
@@ -290,6 +291,20 @@ async function runExport(
     if (dts.json) emitJson({ message, ...jsonDtsFields() });
     else console.log(message);
   };
+  /**
+   * nudo 通道上的 TS 输入里不进产物的 TS 专有导出名（权威决策之后才有定论 ⇒
+   * 惰性求值；JS 输入 / tsc 权威恒为空表）。
+   */
+  let unpublishedTsExportsMemo: string[] | undefined;
+  const unpublishedTsExports = (): string[] => {
+    if (unpublishedTsExportsMemo === undefined) {
+      unpublishedTsExportsMemo =
+        dtsPlan?.authority === "nudo" && dtsPlan.typescriptInput
+          ? tsOnlyExportNames(source, filePath, dtsPlan.ts)
+          : [];
+    }
+    return unpublishedTsExportsMemo;
+  };
   /** dts 权威 / 有效性字段（非 dts 产物面不出现）。 */
   const jsonDtsFields = (): Record<string, unknown> => {
     if (dtsPlan === undefined) return {};
@@ -299,6 +314,7 @@ async function runExport(
         ? { dtsAuthorityReason: dtsPlan.reason }
         : {}),
       ...(dtsValidity !== undefined ? { dtsValidity } : {}),
+      ...(unpublishedTsExports().length > 0 ? { unpublishedExports: unpublishedTsExports() } : {}),
     };
   };
   let dtsPlan: DtsAuthorityPlan | undefined;
@@ -341,6 +357,22 @@ async function runExport(
       if (fitted.unselected.length > 0) dtsPlan = demoteForExportSurface(dtsPlan, fitted.unselected);
       else tscDts = fitted.text;
     }
+    // TS 输入的 tsc 权威不可用（typescript 不可解析 / 声明发射失败 / 导出面裁剪
+    // 之外的原因）：fail-closed —— 不把推断通道的产物冒充 TS 声明面发布。
+    // `--dts-authority nudo` 是显式选择观测通道，不在此列。
+    if (dtsPlan.authority === "failed") {
+      const message = `dts authority: tsc unavailable — ${dtsPlan.reason}`;
+      const action =
+        "install the `typescript` peer dependency (or run from a project that resolves it) and re-run; pass --dts-authority nudo to publish the Abs observation instead";
+      if (dts.json) {
+        emitJson({ dtsAuthority: "failed", dtsAuthorityReason: dtsPlan.reason, message, action });
+      } else {
+        console.error(message);
+        console.error(`action: ${action}`);
+      }
+      process.exitCode = 1;
+      return;
+    }
   }
   if (dtsPlan?.authority === "tsc") {
     // 源文件没有类型错误 ⇒ tsc 的声明文本由编译器自己保证自洽，闸门不跑；
@@ -358,6 +390,13 @@ async function runExport(
   } else if (dtsPlan?.reason !== undefined) {
     // 回落说明（JS 输入在 auto 下没有原因 ⇒ 不上屏，stderr 也不变）
     console.error(`dts authority: nudo — ${dtsPlan.reason}`);
+  }
+  // nudo 通道上的 TS 输入只发布 Abs 观测得到的声明：TS 专有导出不在产物里 ⇒
+  // 点名上屏（`--json` 走 `unpublishedExports` 字段），不让它们静默消失。
+  if (!dts.json && unpublishedTsExports().length > 0) {
+    console.error(
+      `note: the nudo channel publishes only what it observed; TypeScript-only exports are not in the .d.ts: ${unpublishedTsExports().join(", ")}`,
+    );
   }
 
   // case 档 "none"：与**门禁面**（check / health / migrate）同口径 —— 发布面
@@ -424,7 +463,6 @@ async function runExport(
     if (isRuntimeGlobalCtorName(name)) shadowedGlobals.add(name);
   };
   for (const name of result.bindings.keys()) noteShadowedGlobal(name);
-  for (const name of dtsSurface.classes.keys()) noteShadowedGlobal(name);
   for (const name of classNamesInSource(source)) noteShadowedGlobal(name);
   const brandScope = shadowedGlobals.size > 0 ? { shadowedGlobals } : undefined;
 
@@ -439,13 +477,12 @@ async function runExport(
     (local) => local !== "" && dtsSurface.values.has(local),
   );
   const hasClassSurface = dtsSurface.classes.size > 0;
-  // 「有可发射的 namespace」只算**导出的**：未导出的 namespace 只在被引用时
-  // 补模块局部声明（引用方已在别的面里），ambient 的原文已镜像进类型声明。
-  const hasNamespaceSurface = [...dtsSurface.exportBindings.values()].some((local) => {
-    const ns = dtsSurface.namespaces?.get(local);
-    return ns !== undefined && ns.ambient !== true;
-  });
-  const hasTypeDeclarations = (dtsSurface.typeDeclarations?.length ?? 0) > 0;
+  // 纯 barrel（`import { x } from "./y.js"; export { x };`）：没有本地函数 /
+  // 类 / 值，但导出面是导入绑定 ⇒ .d.ts 要发 `export { x } from "./y.js";`
+  // （否则整份产物被空产物早退吞掉，消费方 TS2305）。
+  const hasImportedReexport = [...dtsSurface.exportBindings.values()].some(
+    (local) => local !== "" && dtsSurface.imports?.has(local) === true,
+  );
   // tsc 权威的声明文本已在 dts 权威决策处裁到导出面（`tscDts`）：未选中的导出
   // 声明剔除、被引用的本地声明与 ambient 块保留。零条导出声明 ⇒ 空串 ⇒ 走下面
   // 既有的空产物早退（不凭空发一份只有局部声明的产物）。
@@ -454,8 +491,7 @@ async function runExport(
     (dtsSurface.reexports.length > 0 ||
       hasValueExport ||
       hasClassSurface ||
-      hasNamespaceSurface ||
-      hasTypeDeclarations ||
+      hasImportedReexport ||
       tscDts !== undefined);
   if (functions.length === 0 && !hasModuleSurface) {
     say("No analyzed functions found.");
@@ -528,13 +564,10 @@ async function runExport(
     // ⇒ 门禁与产物相反裁决，产物拒收实现自己的合法返回值。生成档不进公开
     // 面：回落分析面 Abs（真实可接受域的观测近似）。
     const eff = declared?.source === "generated" ? undefined : declared;
-    // 契约面上下文（契约域种子重算 / 违约复核需要源码与路径）。`surface`
-    // 透传上面算好的**同一份** `dtsSurface`：校验器面的返回注解可解析判据与
-    // dts 签发面（`dtsFaceEntry`）必须同源，不重算。
+    // 契约面上下文（契约域种子重算 / 违约复核需要源码与路径）。
     const faceCtx = {
       source,
       filePath,
-      surface: dtsSurface,
       ...(evalMocks ? { mocks: evalMocks } : {}),
     };
     const paramExps = arrayPatternParamFaces(fn, unifiedParamFace(fn, eff, caseResults));

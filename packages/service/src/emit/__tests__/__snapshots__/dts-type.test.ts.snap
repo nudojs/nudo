@@ -74,7 +74,7 @@ exports[`dts 类型 IR 快照 > 生成器 / 迭代器协议对象 2`] = `"Iterab
 
 exports[`dts 类型 IR 快照 > 生成器 / 迭代器协议对象 3`] = `"AsyncGenerator<number>"`;
 
-exports[`dts 类型 IR 快照 > 用户符号队列 / internal 槽跳过 1`] = `"{ a: number }"`;
+exports[`dts 类型 IR 快照 > 用户符号 / internal 槽跳过 1`] = `"{ a: number }"`;
 
 exports[`dts 类型 IR 快照 > 符号成员 / 访问器 / 数组视图伴生槽 / contract or 1`] = `"{ [Symbol.iterator](): number; [Symbol.toStringTag]: string }"`;
 

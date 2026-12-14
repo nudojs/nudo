@@ -14,7 +14,6 @@ import { abs } from "@nudojs/core";
 import { runContractDraft } from "../commands/contract-draft.ts";
 import { parseWhatIfBindings } from "../check-gate-config.ts";
 
-
 // ---------------------------------------------------------------------------
 // export — async 返回约束的 Promise 保形（族 17 · S1 · ）
 // ---------------------------------------------------------------------------
@@ -35,11 +34,6 @@ describe("export — async 返回约束的 Promise 保形（族 17 · S1 · ）"
  * 的值 ⇒ 返回面用 `wrapPromise` 包住契约返回（三个产物面同口径）。
  */
 
-
-
-
-
-
 const dirs: string[] = [];
 afterAll(() => {
   for (const d of dirs) rmSync(d, { recursive: true, force: true });
@@ -56,7 +50,6 @@ function fixture(files: Record<string, string>): string {
 
 /** 侧车约束：number 的纯数据形态 */
 const NUM = `export const num = { __nudoConstraint: true, prim: "number", preds: [] };\n`;
-
 
   it("zod 返回面保留 promise 包装；dts 面返回类型是 Promise<number>（不是 number）", () => {
   {
@@ -91,9 +84,7 @@ const NUM = `export const num = { __nudoConstraint: true, prim: "number", preds:
   }
 });
 
-
 });
-
 
 // ---------------------------------------------------------------------------
 // nudo export --out · 同 stem 模块产物不互相覆盖
@@ -107,12 +98,6 @@ describe("nudo export --out · 同 stem 模块产物不互相覆盖", () => {
  * 钉：两个不同目录下的同名模块导出到同一个 out 目录 ⇒ 两份产物都在，
  * 先导出的那份内容不被覆盖。
  */
-
-
-
-
-
-
 
   it("两个目录下的同名模块 ⇒ 两份 .d.ts 都在（先导出的不被覆盖）；同 stem 模块 ⇒ zod / guard 面同样不互相覆盖", () => {
   {
@@ -175,7 +160,6 @@ describe("nudo export --out · 同 stem 模块产物不互相覆盖", () => {
 
 });
 
-
 // ---------------------------------------------------------------------------
 // nudo export --out · 同名函数的产物不互相覆盖
 // ---------------------------------------------------------------------------
@@ -189,11 +173,6 @@ describe("nudo export --out · 同名函数的产物不互相覆盖", () => {
  * （`C.m.nudo.standard.ts` + `C.m.2.nudo.standard.ts`），先写的那份不被覆盖。
  */
 
-
-
-
-
-
 const DUP = `export class C {
   /**
    * @nudo:case "m1" (1) => 2
@@ -205,7 +184,6 @@ const DUP = `export class C {
   m(b) { return b + 2; }
 }
 `;
-
 
   it("同一文件里两个同名方法 ⇒ 两份 standard 产物都在", () => {
     const dir = mkdtempSync(join(tmpdir(), "nudo-bug-623-"));
@@ -230,7 +208,6 @@ const DUP = `export class C {
 
 });
 
-
 // ---------------------------------------------------------------------------
 // nudo export --out · 写失败提示可执行
 // ---------------------------------------------------------------------------
@@ -241,12 +218,6 @@ describe("nudo export --out · 写失败提示可执行", () => {
  *
  * 钉：写失败的提示指向**本命令**且可执行（不含 `check --out`）。
  */
-
-
-
-
-
-
 
   it("--out 指向已有文件 ⇒ 提示不再指向不存在的 check --out；目标路径是目录 ⇒ 写失败提示点名该文件且指向本命令（EISDIR 走写失败通道）", () => {
   {
@@ -293,7 +264,6 @@ describe("nudo export --out · 写失败提示可执行", () => {
 
 });
 
-
 // ---------------------------------------------------------------------------
 // 族 63b-1: check --json
 // ---------------------------------------------------------------------------
@@ -322,12 +292,6 @@ describe("b-1: check --json", () => {
  * - 无闸门错误：`targetErrors[]` 不出现 + stdout 与**改前基线逐字一致**
  * （负控；基线 = 改前实跑抓的常量）。
  */
-
-
-
-
-
-
 
 // ---------------------------------------------------------------------------
 // fixture
@@ -549,11 +513,9 @@ const GATE_TEXT_BEFORE = `Not an analysis target (need .js/.mjs/.ts, not sidecar
 fix:  pass a .js/.mjs/.ts analysis file (not .nudo.js sidecars, .d.ts decls, or .jsx/.tsx)
 `;
 
-
 // ---------------------------------------------------------------------------
 // 1. check —— pathErrors[] 逐字不变 + targetErrors[] 精确可见
 // ---------------------------------------------------------------------------
-
 
   it("分析目标闸门错误：pathErrors[] 逐字不变 + targetErrors[] 精确只装闸门错误；--from 路径错误**不**进 targetErrors[]（它是精确入口，不是副本）；闸门错误 + `--from` 错误并存：pathErrors[] 全集（顺序不变）+ targetErrors[] 只装闸门", () => {
   {
@@ -611,9 +573,6 @@ fix:  pass a .js/.mjs/.ts analysis file (not .nudo.js sidecars, .d.ts decls, or 
     ).toBe(false);
   }
 });
-
-
-
 
 // ---------------------------------------------------------------------------
 // 2. test —— 同一套口径
@@ -719,11 +678,8 @@ describe("b 负控: 无闸门错误时输出逐字不变（既有场景零影响
   }
 });
 
-
-
 });
 });
-
 
 // ---------------------------------------------------------------------------
 // test 面语法错：人类面 tsc 风格块 + --json 面 pathErrors
@@ -749,11 +705,6 @@ describe("test 面语法错：人类面 tsc 风格块 + --json 面 pathErrors", 
  * 不断言文案字面量。
  */
 
-
-
-
-
-
 const SYNTAX_ERROR_SRC = `export function broken( {
   return 1;
 }
@@ -765,7 +716,6 @@ function makeProject(): { cwd: string; file: string } {
   writeFileSync(file, SYNTAX_ERROR_SRC, "utf-8");
   return { cwd, file };
 }
-
 
   it("人类面：文件名 + 行:列 + 摘录 + ^ 指位（不再是无路径的裸 message）；--json 面：stdout 是 CaseJson 失败信封（pathErrors[{code:\"syntax-error\"}]）+ exit 1；对照面：nudo check 对同一文件给同码 pathErrors（两个 verb 机器面同形）", () => {
   {
@@ -817,10 +767,7 @@ function makeProject(): { cwd: string; file: string } {
   }
 });
 
-
-
 });
-
 
 // ---------------------------------------------------------------------------
 // --exit-on-diff 的前置校验不得嵌在 --freeze 分支内
@@ -837,11 +784,6 @@ describe("--exit-on-diff 的前置校验不得嵌在 --freeze 分支内", () => 
  * 修复：前置校验**移到分支外** ⇒ 无 `--freeze` 时也报**用法错误**
  * （与 `nudo contract --exit-on-diff` 的口径对齐）。
  */
-
-
-
-
-
 
 const SRC = `export function one() {
   return 1;
@@ -892,10 +834,8 @@ describe("-exit-on-diff 的前置校验不得嵌在 --freeze 分支内", () => {
   }
 });
 
-
 });
 });
-
 
 // ---------------------------------------------------------------------------
 // contract --json 的路径错误必须进 JSON body
@@ -913,11 +853,6 @@ describe("contract --json 的路径错误必须进 JSON body", () => {
  * 验收用例**不**断言「stdout 不是 JSON」，只断言「JSON 里有 `pathErrors[]`」
  * +「stderr **可**为空」+「exit **仍** 1」。
  */
-
-
-
-
-
 
 let dir: string;
 let lib: string;
@@ -938,13 +873,11 @@ type JsonDoc = {
   pathErrors?: { path: string; code: string; message: string; suggestion?: string }[];
 };
 
-
   it("print 形态 + 缺失路径：stdout 是合法 JSON 且带 pathErrors[] + exit 1；draft 形态 + 缺失路径：同一套 pathErrors[]（三形态统一）；全部路径都缺失（无 root）：stdout 仍是**非空**合法 JSON + pathErrors[] + exit 1；对照面：非 --json 的人类面仍在 stderr（不因 --json 消失）", () => {
   {
   dir = mkdtempSync(join(tmpdir(), "nudo-cli-661-"));
   lib = join(dir, "lib.js");
   writeFileSync(lib, "export function alpha(x) { return x; }\n", "utf-8");
-
 
     const missing = join(dir, "nope.js");
     const r = runCli(["contract", lib, missing, "--json"], { cwd: dir });
@@ -967,7 +900,6 @@ type JsonDoc = {
   lib = join(dir, "lib.js");
   writeFileSync(lib, "export function alpha(x) { return x; }\n", "utf-8");
 
-
     const missing = join(dir, "nope.js");
     const r = runCli(["contract", lib, missing, "--draft", "--json"], { cwd: dir });
     expect(r.status).toBe(1);
@@ -980,7 +912,6 @@ type JsonDoc = {
   dir = mkdtempSync(join(tmpdir(), "nudo-cli-661-"));
   lib = join(dir, "lib.js");
   writeFileSync(lib, "export function alpha(x) { return x; }\n", "utf-8");
-
 
     const missing = join(dir, "nope.js");
     const r = runCli(["contract", missing, "--json"], { cwd: dir });
@@ -995,7 +926,6 @@ type JsonDoc = {
   lib = join(dir, "lib.js");
   writeFileSync(lib, "export function alpha(x) { return x; }\n", "utf-8");
 
-
     const missing = join(dir, "nope.js");
     const r = runCli(["contract", lib, missing], { cwd: dir });
     expect(r.status).toBe(1);
@@ -1004,11 +934,7 @@ type JsonDoc = {
   }
 });
 
-
-
-
 });
-
 
 // ---------------------------------------------------------------------------
 // contract --draft --write 不得把 `..data/` 判成越出项目根
@@ -1035,12 +961,6 @@ describe("contract --draft --write 不得把 `..data/` 判成越出项目根", (
  * 走 **src** 别名 ⇒ CLI 半 + service 半**两端都是源码**）⇒ 端到端写盘；
  * ② **CLI 级**（子进程）：断言 CLI 半**不再**用那句 CLI 专属的拒写文案。
  */
-
-
-
-
-
-
 
 let dir: string;
 
@@ -1087,7 +1007,6 @@ async function runDraftInProcess(
   return { stdout: out.join("\n"), stderr: err.join("\n"), exitCode };
 }
 
-
   it("进程内：CLI 半 + service 半（都走 src）⇒ `..data/f.js` 的草稿**写出来了**；CLI 级：CLI 半**不再**用那句「is outside project root」拒写文案；负控制：同一项目根下的普通文件照常写出（不误伤）", async () => {
   {
   dir = mkdtempSync(join(tmpdir(), "nudo-cli-665-"));
@@ -1099,7 +1018,6 @@ async function runDraftInProcess(
   mkdirSync(join(dir, "..data"), { recursive: true });
   writeFileSync(join(dir, "..data", "f.js"), "export function f(x) { return x + 1; }\n", "utf-8");
   writeFileSync(join(dir, "normal.js"), "export function g(x) { return x + 1; }\n", "utf-8");
-
 
     const file = join(dir, "..data", "f.js");
 
@@ -1122,7 +1040,6 @@ async function runDraftInProcess(
   writeFileSync(join(dir, "..data", "f.js"), "export function f(x) { return x + 1; }\n", "utf-8");
   writeFileSync(join(dir, "normal.js"), "export function g(x) { return x + 1; }\n", "utf-8");
 
-
     const r = runCli(["contract", "--draft", "--write", "..data/f.js"], { cwd: dir });
 
     // 改前：stderr = "Error: '…/..data/f.js' is outside project root '…'; draft write refused"
@@ -1141,7 +1058,6 @@ async function runDraftInProcess(
   writeFileSync(join(dir, "..data", "f.js"), "export function f(x) { return x + 1; }\n", "utf-8");
   writeFileSync(join(dir, "normal.js"), "export function g(x) { return x + 1; }\n", "utf-8");
 
-
     const r = runCli(["contract", "--draft", "--write", "normal.js"], { cwd: dir });
 
     expect(r.status).toBe(0);
@@ -1156,7 +1072,6 @@ async function runDraftInProcess(
    // 1 个 CLI 子进程（tsx 冷启动）
 
 });
-
 
 // ---------------------------------------------------------------------------
 // migrate status 审计全部路径（回归钉）
@@ -1174,11 +1089,6 @@ describe("migrate status 审计全部路径（回归钉）", () => {
  * 断言**必红**（旧实现只报 pkg-a）。
  */
 
-
-
-
-
-
 const dirs: string[] = [];
 afterAll(() => {
   for (const d of dirs) rmSync(d, { recursive: true, force: true });
@@ -1194,7 +1104,6 @@ function pkgDir(name: string): string {
   );
   return dir;
 }
-
 
   it("migrate status <a> <b> ⇒ 两个包都被审计（不得只报第一个）；migrate status --json <a> <b> ⇒ 顶层数组含两个 root；单路径时行为不变（不得因多路径支持而破坏单路径）", () => {
   {
@@ -1223,10 +1132,7 @@ function pkgDir(name: string): string {
   }
 });
 
-
-
 });
-
 
 // ---------------------------------------------------------------------------
 // 目录扫描跟随符号链接
@@ -1243,12 +1149,6 @@ describe("目录扫描跟随符号链接", () => {
  * 修法：`collectNudoFiles` 跟随符号链接判定（`statSync`），目录链接按
  * realpath 防环。
  */
-
-
-
-
-
-
 
 /** L2 entry-may-throw：解引用 unconstrained 参数 */
 const BAD_SRC = `export function getName(obj) {
@@ -1319,11 +1219,8 @@ const GOOD_SRC = `export function one() {
   }
 });
 
-
-
 }
 });
-
 
 // ---------------------------------------------------------------------------
 // strip 产物必须是 Node 能解析的纯 JS
@@ -1345,12 +1242,6 @@ describe("strip 产物必须是 Node 能解析的纯 JS", () => {
  * （migrate 是一程闸门，写坏了没有回退路径）。真源修好后常规路径不再触发它，
  * 它只作为真源漏网时的兜底存在。
  */
-
-
-
-
-
-
 
 const dirs: string[] = [];
 afterAll(() => {
@@ -1376,7 +1267,6 @@ function nodeCheck(path: string): { status: number; stderr: string } {
   const r = spawnSync(process.execPath, ["--check", path], { encoding: "utf-8" });
   return { status: r.status ?? 1, stderr: r.stderr ?? "" };
 }
-
 
   it("产物必须落盘且能被 `node --check` 解析（成员修饰符已剥、参数属性已降级）；命令层闸门是**兜底**：真源修好后常规路径不再触发它（不得误拦合法产物）；对照：纯类型注解的 TS 源照常 strip（闸门不得过度拦截）", () => {
   {
@@ -1417,10 +1307,7 @@ function nodeCheck(path: string): { status: number; stderr: string } {
   }
 });
 
-
-
 });
-
 
 // ---------------------------------------------------------------------------
 // --what-if 等号 / 冒号两种写法等价
@@ -1433,12 +1320,6 @@ describe("--what-if 等号 / 冒号两种写法等价", () => {
  * 用户以为假设生效了）。修复：解析器**两种分隔符都认**（`:` 与 `=`），
  * 文档保持等号形态（ai-native-dx.md / reference/agents.md 的命令示例不变）。
  */
-
-
-
-
-
-
 
 const SRC = `const raw = 1;
 
@@ -1501,12 +1382,8 @@ describe("-what-if 等号 / 冒号两种写法等价", () => {
   }
 });
 
-
-
-
 });
 });
-
 
 // ---------------------------------------------------------------------------
 // migrate retire --all --json 顶层形状恒定（回归钉）
@@ -1522,11 +1399,6 @@ describe("migrate retire --all --json 顶层形状恒定（回归钉）", () => 
  * 反向闸（断言非永真）：把命令层换回**族 16 之前**的版本 ⇒ 「1 个包时顶层
  * 仍是数组」断言**必红**（旧实现顶层是对象，`Array.isArray` 为 false）。
  */
-
-
-
-
-
 
 const dirs: string[] = [];
 afterAll(() => {
@@ -1555,7 +1427,6 @@ function workspace(pkgCount: number): string {
   }
   return root;
 }
-
 
   it("1 个可退役包 ⇒ 顶层仍是数组（不得退化为对象）；2 个可退役包 ⇒ 顶层同样是数组（形状不随条数漂移）；两个场景的顶层形状一致（都是数组）", () => {
   {
@@ -1597,10 +1468,7 @@ function workspace(pkgCount: number): string {
   }
 });
 
-
-
 });
-
 
 // ---------------------------------------------------------------------------
 // TS enum 被合成成运行时对象（产物面 + 门禁行为）
@@ -1617,12 +1485,6 @@ describe("TS enum 被合成成运行时对象（产物面 + 门禁行为）", ()
  * ② 门禁行为正确：`.ts` 源与 `.js` 产物**都绿**，签名都是 `f() => 1`
  * （不再是 `never` + ReferenceError 的假红）。
  */
-
-
-
-
-
-
 
 const dirs: string[] = [];
 afterAll(() => {
@@ -1654,7 +1516,6 @@ function esmReadEnum(path: string): { status: number; stdout: string; stderr: st
   );
   return { status: r.status ?? 1, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
 }
-
 
   it("产物含运行时 enum 对象 ⇒ `node --check` 过且 `E.A === 1`；门禁行为正确：`.ts` 源与 `.js` 产物都绿，签名是 `f() => 1`（不再是 never）", () => {
   {
@@ -1698,9 +1559,7 @@ function esmReadEnum(path: string): { status: number; stdout: string; stderr: st
   }
 });
 
-
 });
-
 
 // ---------------------------------------------------------------------------
 // 断言判定的第三态：推导失败 ⇒ unchecked（不是失败、不是空洞通过）
@@ -1730,11 +1589,6 @@ describe("断言判定的第三态：推导失败 ⇒ unchecked（不是失败�
  * ⚠ 本钉只钉**报告面**（两个报告面的第三态是同一条口径，见 service 面的
  * 平行钉 `packages/service/src/__tests__/service--test-report-third-state.part.ts`）。
  */
-
-
-
-
-
 
 /**
  * 引擎**推不出来**的函数体（`(x.get)().a ||= 2` 不被求值器支持
@@ -1772,7 +1626,6 @@ ${body}`,
   );
   return { cwd, file };
 }
-
 
   it("推导失败 + 期望 number() ⇒ unchecked + exit 0（改前：FAIL + exit 1）；推导失败 + 期望 any() ⇒ 同样 unchecked（改前：空洞 ok「1 passed」）；诊断文本区分「无法判定」与「类型不匹配」，并指向 nudo:opaque-result 的补证据路径；--json 面：assertions = {passed: 0, failed: 0, unchecked: 1}；负控制：推导成功 + 期望不符 ⇒ 仍是 ", () => {
   {
@@ -1838,12 +1691,7 @@ ${body}`,
   }
 });
 
-
-
-
-
 });
-
 
 // ---------------------------------------------------------------------------
 // test --json 的用法错误也必须有机器可读 body
@@ -1869,11 +1717,6 @@ describe("test --json 的用法错误也必须有机器可读 body", () => {
  * 动词产出不同的机器码 ⇒ 消费者要为 test 单独维护一张码表 ⇒ 已统一为
  * `"nudo:usage-error"`（`"syntax-error"` 保持不变）。
  */
-
-
-
-
-
 
 const SRC = `export function one() {
   return 1;
@@ -1963,10 +1806,8 @@ function makeProject(): { cwd: string; file: string; other: string } {
   }
 });
 
-
 }
 });
-
 
 // ---------------------------------------------------------------------------
 // nudo export — dts 权威：TS 输入的声明文本 = tsc 声明发射 + nudo 证据 JSDoc；
@@ -1989,22 +1830,18 @@ interface Priv {
 }
 `;
   /** nudo 推断通道的 dts 文本：`--dts-authority nudo` 必须逐字节相同。
-   *  `makeAdder` 的 `entry@L5` 不再罗列 `Case:` 行：函数值的返回位现在取自它的函数体
-   *  （`(x: number) => number`），与主签名同形 ⇒ 按「无信息损失的 case 不罗列」略去 */
-  const ADDER_LEGACY_DTS = `interface Priv {
-  pad: number;
-}
-/**
+   *  TS 注解不是 JS 声明通道的证据：形参 / 返回位取观测，`interface Priv`
+   *  不发布（纯类型声明不属于 Abs 观测面）。 */
+  const ADDER_LEGACY_DTS = `/**
  * @param n - number
  * @returns (x: number) => number
  */
 export declare function makeAdder(n: number): (x: number) => number;
 /**
  * Case: entry@L9 () => { pad: 1 }
- * @returns Priv
+ * @returns { pad: number }
  */
-export declare function offset(): Priv;
-export {};
+export declare function offset(): { pad: number };
 `;
   /** tsc 的声明发射（未导出但被引用的 `Priv` 留下）+ 证据行并进既有 JSDoc */
   const ADDER_TSC_DTS = `/**
@@ -2027,20 +1864,6 @@ export class Square extends Shape {
   name(): string { return "square"; }
 }
 `;
-  /** 子类没实现抽象成员：源文件自身过不了 strict，nudo 推断的声明同样不成立 —— 闸门样本 */
-  const SHAPES_UNIMPLEMENTED_TS = `export abstract class Shape {
-  abstract area: number;
-  abstract name(): string;
-}
-export class Square extends Shape {
-  name(): string { return "square"; }
-}
-`;
-  /** nudo 推断的 `Square` 没有实现 `area` ⇒ 声明在 strict 模式下不成立 */
-  const SHAPES_INVALID_LINE =
-    "nudo:dts-invalid shapes.d.ts(1,22): TS2515: Non-abstract class 'Square' does not implement inherited abstract member area from class 'Shape'.";
-  const GATE_FIX_LINE =
-    "fix: the nudo-inferred .d.ts does not compile under TypeScript strict mode and is not published; fix the declaration errors above, or pass --dts-gate off to publish it anyway";
   const LIB_JS = `export function dbl(x) {
   return x * 2;
 }
@@ -2106,6 +1929,34 @@ export class Square extends Shape {
     });
   });
 
+  it("nudo 通道上的 TS 输入：TS 专有导出不发布但被点名（stderr + `--json` 的 unpublishedExports）；`export default interface` 不伪造默认导出值", () => {
+    const src = `export interface Opts { name: string }
+type Internal = number
+export enum Kind { A = 1 }
+export namespace NS { export const x = 1 }
+export default interface Def { ok: boolean }
+module.exports.handle = (o: Opts): string => o.name;
+`;
+    // CommonJS 风格出口 ⇒ 默认 auto 就走 nudo 通道
+    const dir = tsProject({ "cts.ts": src });
+    const r = exportDts(dir, "cts.ts");
+    expect(r.status).toBe(0);
+    expect(r.stderr).toBe(
+      "dts authority: nudo — commonjs-style typescript input\n" +
+        "note: the nudo channel publishes only what it observed; TypeScript-only exports are not in the .d.ts: Opts, Kind, NS, Def\n",
+    );
+    // 未导出的局部类型不点名；类型面的默认导出没有运行时值 ⇒ 不发 `_default`
+    expect(r.stdout).not.toContain("_default");
+    expect(r.stdout).not.toContain("as default");
+    expect(r.stdout).toContain("export declare function handle(o: { name: string }): string;");
+    const viaJson = exportDts(dir, "cts.ts", "--json");
+    expect(viaJson.status).toBe(0);
+    expect(jsonOf(viaJson)).toMatchObject({
+      dtsAuthority: "nudo",
+      unpublishedExports: ["Opts", "Kind", "NS", "Def"],
+    });
+  });
+
   it("JS 输入只有 nudo 推断：不报权威、不过闸门、`--json` 没有原因与有效性字段；显式 --dts-authority tsc ⇒ 原因 javascript input", () => {
     const dir = tsProject({ "lib.js": LIB_JS });
     const auto = exportDts(dir, "lib.js");
@@ -2128,7 +1979,7 @@ export class Square extends Shape {
     expect(r.stderr).toBe("dts authority: tsc\n");
   });
 
-  it("项目自带的 typescript 损坏（包在、加载抛错）：不换用别处的那份——回落 nudo 推断、--out 的产物在模块 marker 之后落台账、闸门跳过并提示", () => {
+  it("项目自带的 typescript 损坏（包在、加载抛错）：不换用别处的那份——fail-closed，不发布推断产物", () => {
     const dir = tmpProject("nudo-dts-authority-", { "adder.ts": ADDER_TS });
     writeSrcTsconfig(dir);
     mkdirSync(join(dir, "node_modules", "typescript"), { recursive: true });
@@ -2138,62 +1989,24 @@ export class Square extends Shape {
     );
     writeFileSync(join(dir, "node_modules", "typescript", "index.js"), "throw new Error('broken typescript install');\n");
     const viaJson = exportDts(dir, "adder.ts", "--json");
-    expect(viaJson.status).toBe(0);
+    expect(viaJson.status).toBe(1);
     expect(jsonOf(viaJson)).toEqual({
       file: "adder.ts",
       format: "dts",
-      dtsAuthority: "nudo",
+      dtsAuthority: "failed",
       dtsAuthorityReason: "typescript not resolvable",
-      dtsValidity: { skipped: "typescript not resolvable", diagnostics: [] },
+      message: "dts authority: tsc unavailable — typescript not resolvable",
+      action:
+        "install the `typescript` peer dependency (or run from a project that resolves it) and re-run; pass --dts-authority nudo to publish the Abs observation instead",
     });
-    expect(viaJson.stderr).toBe(
-      "dts authority: nudo — typescript not resolvable\n" +
-        "note: dts validity gate skipped — typescript not resolvable\n",
-    );
     const viaOut = exportDts(dir, "adder.ts", "--out", "out");
-    expect(viaOut.status).toBe(0);
-    expect(viaOut.stdout).toBe("wrote out/adder.d.ts\n");
-    const lines = readFileSync(join(dir, "out", "adder.d.ts"), "utf-8").split("\n");
-    expect(lines[0]).toMatch(/^\/\/ nudo-export-module: [^|\n]*\/adder\|makeAdder,offset$/);
-    expect(lines.slice(1).join("\n")).toBe(
-      `// nudo:dts-authority nudo — typescript not resolvable\n${ADDER_LEGACY_DTS}`,
-    );
-  });
-
-  it("有效性闸门不过：--out 不落盘该文件、exit 1、stderr 逐条 nudo:dts-invalid；stdout 模式照样打印文本但同样 exit 1；--json 报逐条诊断", () => {
-    const dir = tsProject({ "shapes.ts": SHAPES_UNIMPLEMENTED_TS });
-    const blockedStderr =
-      "dts authority: nudo — requested by --dts-authority nudo\n" +
-      `${SHAPES_INVALID_LINE}\n${GATE_FIX_LINE}\n`;
-    const viaOut = exportDts(dir, "shapes.ts", "--dts-authority", "nudo", "--out", "out");
     expect(viaOut.status).toBe(1);
     expect(viaOut.stdout).toBe("");
-    expect(viaOut.stderr).toBe(blockedStderr);
-    expect(existsSync(join(dir, "out", "shapes.d.ts"))).toBe(false);
-    const viaStdout = exportDts(dir, "shapes.ts", "--dts-authority", "nudo");
-    expect(viaStdout.status).toBe(1);
-    expect(viaStdout.stdout).toContain("export declare class Square extends Shape {");
-    expect(viaStdout.stderr).toBe(blockedStderr);
-    const viaJson = exportDts(dir, "shapes.ts", "--dts-authority", "nudo", "--json");
-    expect(viaJson.status).toBe(1);
-    expect(jsonOf(viaJson)).toEqual({
-      file: "shapes.ts",
-      format: "dts",
-      dtsAuthority: "nudo",
-      dtsAuthorityReason: "requested by --dts-authority nudo",
-      dtsValidity: {
-        ok: false,
-        diagnostics: [
-          {
-            line: 1,
-            column: 22,
-            code: "TS2515",
-            message:
-              "Non-abstract class 'Square' does not implement inherited abstract member area from class 'Shape'.",
-          },
-        ],
-      },
-    });
+    expect(viaOut.stderr).toBe(
+      "dts authority: tsc unavailable — typescript not resolvable\n" +
+        "action: install the `typescript` peer dependency (or run from a project that resolves it) and re-run; pass --dts-authority nudo to publish the Abs observation instead\n",
+    );
+    expect(existsSync(join(dir, "out", "adder.d.ts"))).toBe(false);
   });
 
   it("子类用字段重声明实现了抽象成员：nudo 推断的声明带着这个字段，过闸门并落盘", () => {
@@ -2209,20 +2022,6 @@ export class Square extends Shape {
     const viaJson = exportDts(dir, "shapes.ts", "--dts-authority", "nudo", "--json");
     expect(viaJson.status).toBe(0);
     expect(jsonOf(viaJson).dtsValidity).toEqual({ ok: true, diagnostics: [] });
-  });
-
-  it("--dts-gate off：闸门关闭，nudo 推断的声明照样落盘（带台账）、exit 0", () => {
-    const dir = tsProject({ "shapes.ts": SHAPES_UNIMPLEMENTED_TS });
-    const r = exportDts(dir, "shapes.ts", "--dts-authority", "nudo", "--dts-gate", "off", "--out", "out");
-    expect(r.status).toBe(0);
-    expect(r.stdout).toBe("wrote out/shapes.d.ts\n");
-    expect(r.stderr).toBe("dts authority: nudo — requested by --dts-authority nudo\n");
-    const lines = readFileSync(join(dir, "out", "shapes.d.ts"), "utf-8").split("\n");
-    expect(lines[0]).toMatch(/^\/\/ nudo-export-module: [^|\n]*\/shapes\|Shape,Square,Square\.name$/);
-    expect(lines[1]).toBe("// nudo:dts-authority nudo — requested by --dts-authority nudo");
-    expect(lines.slice(2).join("\n")).toContain(
-      "export declare abstract class Shape {\n  abstract name(): string;\n  abstract area: number;\n}\n",
-    );
   });
 
   it("--format all：其余产物面照常落盘；dts 产物 = 模块 marker + tsc 声明文本", () => {
@@ -2368,32 +2167,6 @@ export class Square extends Shape {
         "",
       ].join("\n"),
     );
-  });
-
-  it("闸门的类型口径锚在 tsconfig 所在目录：进程 cwd 不在工程的 node_modules 链上时，工程里合法的 NodeJS.Timeout 仍通过", () => {
-    const dir = tmpProject("nudo-dts-gate-cwd-", {
-      "tsconfig.json": JSON.stringify({
-        compilerOptions: {
-          target: "ES2022",
-          module: "ESNext",
-          moduleResolution: "bundler",
-          strict: true,
-          noEmit: true,
-          types: ["node"],
-        },
-        include: ["."],
-      }),
-      "timer.ts": "export function delay(ms: number): NodeJS.Timeout {\n  return setTimeout(() => {}, ms);\n}\n",
-    });
-    symlinkSync(join(repoRoot, "node_modules"), join(dir, "node_modules"), "dir");
-    // cwd = 夹具的上级目录（临时根）：向上没有 node_modules/@types，类型根只能来自 tsconfig
-    const r = runCli(
-      ["export", join(dir, "timer.ts"), "--format", "dts", "--dts-authority", "nudo"],
-      { cwd: dirname(dir) },
-    );
-    expect(r.status).toBe(0);
-    expect(r.stderr).toBe("dts authority: nudo — requested by --dts-authority nudo\n");
-    expect(r.stdout).toContain("export declare function delay(ms: number): NodeJS.Timeout;");
   });
 
   it("tsc 声明文本带着源文件的类型错误 ⇒ 同一道有效性闸门：拦下发布（exit 1），fix 行点名 tsc 发射的产物", () => {
