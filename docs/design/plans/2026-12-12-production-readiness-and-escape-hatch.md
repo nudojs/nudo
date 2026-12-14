@@ -1,6 +1,6 @@
 # 生产就绪收敛、局部逃生舱与 JS dts 纯化计划（2026-12-12）
 
-> **状态**：Phase 0–4 实施与门禁收口完毕（待决策项 §5 留存）。
+> **状态**：Phase 0–4 实施与门禁收口完毕；§5 待决策项已定案（C · 按宿主名字集闭合）并实施。
 > **背景**：`tmp/bug-report.md` 96 条开放条目（`BUG-509..637`，2026-11-24/25 审计自 HEAD `46c6d115`，高 50 / 中高 34 / 中 12）在 `886c1618`（v1.9.8）上的复核表明：TS `.d.ts` 权威切换（D1）与 `SemanticIndex` 收敛已绕过/闭合约三成，但崩溃/OOM、入口状态串扰、校验器错码、闭对象 env 缺槽假红与边缘语法静默跳过仍大量存活。
 > **上游**：[dts 权威切换与宿主同源计划](./2026-12-05-dts-authority-and-host-parity.md)（D1–D5）与 [根因根除计划](./2026-11-24-root-cause-eradication.md)（Phase 0–4）。
 > **纪律**：不按 bug 编号逐条打补丁；同一根因只修一次；不支持语法显式局部降级、禁止静默跳过；新增测试并入既有文件（`check:diff-face` `newTestFiles = 0`），标题与文件名不带缺陷编号。
@@ -27,7 +27,7 @@
 | **Phase 1 · 局部逃生舱** | 函数/方法/类成员/顶层声明级 `NudoUnsupportedError` 隔离；显式不支持清单（`using`、`accessor`、装饰器、合并 `namespace`/`enum`）；`nudo:unsupported-syntax` 诊断与 `degraded` 计数；`@nudo:skip` + 侧车 `{ opaque }` 下沉转译期；语句/块级 `// @nudo:opaque => T` | 单处不支持语法不再连坐整文件；静默跳过清零；`@nudo:skip` / 侧车 `{ skip / opaque }` / `// @nudo:opaque [=> T]` 跳过转译与求值；`nudo contract` 透出 `[skip]` / `[opaque]` 徽章与 `--json` `escape` 字段；补齐 core 可选元组 `undefined` 臂与 `AbsFacets.objKind` | 已完成（Wave 2） |
 | **Phase 2 · JS dts 纯化** | TS 权威 fail-closed 口径锁定；删除 `dts-surface-enum.ts` / `dts-annotation-text.ts`；瘦身 `dts-surface-{module,class,value}` / `dts-signature` / `dts-module-assembly`；收口 JS 核心缺陷（纯 JS barrel 导出、迭代器 `next` 误判、成员调用 `o.run()` 裸名归因、观测 Map/Set 泛型参数、`dts-ir` 统一参数渲染）；迁移旧 `--dts-authority nudo` TS 钉 | `service/src/emit/dts-*.ts` 压至 **5,999 行**（≤ 6,000 行，原 10,816 行）；TS 权威 fail-closed（`tsc unavailable` exit 1 不写盘）；nudo 通道点名未发布的 TS 专有导出（`unpublishedExports`）且不对 `export default interface/type` 伪造默认导出值；4 项 JS 核心缺陷全部收口 | 已完成（Wave 2） |
 | **Phase 3 · env 对账与校验器自洽** | 3.1 `packages/env` `process`/`EventEmitter`/Web 补齐 + 开放兜底 + `scripts/check-env-surface.mjs` 进 `lint:hygiene`；3.2 校验器面拆独立 `validator-policy` + `scripts/validator-roundtrip.ts` 往返门禁 + experimental 标注 | `check-env-surface` 绿；`validator:roundtrip` 11 语料族 / 200 checks / **0 分歧**并接入 CI；export 文档 EN+zh 标注 `experimental`（残留：复合结构内嵌 Map/Set 仅验身份，调用点存在时声明形参注解让位观测） | 已完成（Wave 1 + Wave 2） |
-| **Phase 4 · 内核收口与生产准入** | Fork 臂动态被调写局部降级收口；仅类型导出 `nudo:missing-export` 误报修复；文档同步（`limitations.md` / `diagnostics.md` / `directives.md` / `limits.md` / `export` 参考页）；全套门禁验收 | Fork 臂动态被调写 5 条件紧缩降级（`fork-dynamic-callee` / `fork-callee-budget` → 局部 `nudo:unsupported-syntax` warning，OSS 12 包 L1 FP = 0、31 条诚实保守告警）；`abs-modules-graph.ts` 补纯类型导出侧表与 TS import elision（`nudo health packages/nudojs/src` 132 文件 `nudo:missing-export` 归零）；设计文档与站点 EN+zh 全同步；满足 §3 生产准入红线（残留：§5 宿主对象开放口径待决策，单机 OSS 性能分包上限基线待静机刷新） | 已完成（Wave 3） |
+| **Phase 4 · 内核收口与生产准入** | Fork 臂动态被调写局部降级收口；仅类型导出 `nudo:missing-export` 误报修复；文档同步（`limitations.md` / `diagnostics.md` / `directives.md` / `limits.md` / `export` 参考页）；全套门禁验收 | Fork 臂动态被调写 5 条件紧缩降级（`fork-dynamic-callee` / `fork-callee-budget` → 局部 `nudo:unsupported-syntax` warning，OSS 12 包 L1 FP = 0、31 条诚实保守告警）；`abs-modules-graph.ts` 补纯类型导出侧表与 TS import elision（`nudo health packages/nudojs/src` 132 文件 `nudo:missing-export` 归零）；设计文档与站点 EN+zh 全同步；满足 §3 生产准入红线（§5 宿主对象按名字集闭合已实施；残留：单机 OSS 性能分包上限基线待静机刷新） | 已完成（Wave 3） |
 
 ## 2. 并发切片与文件归属
 
@@ -67,24 +67,22 @@ pnpm run verify:examples
 pnpm exec vitest run --changed HEAD --maxWorkers=4
 ```
 
-## 5. 待决策（Wave 1 集成期发现）
+## 5. 已决：宿主对象按宿主名字集闭合（原「待决策」）
 
-**宿主对象缺未建模成员时：闭对象（现状）、开放兜底、还是按宿主名字集闭合。** `packages/env` 的宿主对象缺一个成员时，现在读成 `exact undefined`、调用判确定抛 `TypeError`（`nudo check` exit 1）。这对拼写错误是真阳性；对「宿主实有、模型没收」的成员是假红。仓库有明确的负控钉（`packages/env/src/__tests__/env-host-stdlib.test.ts` 的「宿主没有的成员仍被判『确定缺失』（表没被改成全放行）」），所以「一律开放」是产品取舍，不能当修复顺手做。Wave 1 只按计划把 `process` / `process.release` / `EventEmitter` 实例 / 观察器实例改为开放，其余保持闭对象。
+2026-12-14 决策：选 **C · 按宿主名字集闭合**。此前 `packages/env` 的宿主对象缺一个成员时读成 `exact undefined`、调用判确定抛 `TypeError`——对拼写错误是真阳性，对「宿主实有、模型没收」的成员是假红。A（保持闭对象）会持续漏假红、B（一律开放兜底）把拼写错误降级成 warning，C 兼顾两者。实施口径：
 
-仍为假红的实测（源码态 CLI，2026-12-12，成员均为宿主实有）：
+- **名字集**：`scripts/gen-lib-global-types.mjs` 从安装的 `typescript` 的 `lib.dom.d.ts` 逐接口读成员（`props`；`methods` = 方法签名或取值类型可调用的属性），生成 `packages/env/src/dom-surfaces.generated.ts`（26 个接口；`--check` 挂 `lint:hygiene`，随 TypeScript 升级重生成）。
+- **承载**：`AbsFacets.hostSurface`（`{ props, methods }`，只存**未建模**的名字）——`packages/env/src/host-surface.ts` 的 `withHostSurface` 在已建模槽位之外挂表；`document`（`HTMLDocument`）/ web `navigator`（含 `clipboard`）/ `history` / `location` / `performance` / `screen` / 存储 / `crypto`（含 `subtle`）/ `Event` 实例接入。Node 的 `navigator` 取**运行中宿主**的原型链成员（`withRuntimeHostSurface`，名字集随宿主版本自动变化），与 DOM 的生成表互补。
+- **语义**：读命中名字集 ⇒ `unknown`（方法位给 unknown 签名 fn：调用不判必抛、不记 may-throw）；`in` ⇒ `true`；名字不在集里 ⇒ 维持精确 `undefined` / 确定抛（拼写错误仍是 error）。`Object.keys` / `Object.hasOwn` 不变（宿主成员在原型上，不是自有键）。
+- **结构键成本**：名字集进 `absKey`（`FACET_SPECS` 新 kind `props-methods`，前缀 `hs`；`FACET_KEY_VERSION` 不变——缺省该 facet 的 Abs 键逐字节不变）。只有携带该 facet 的少数宿主单例多出键片段，且只存未建模名字，增长有界。
+- **残余**：DOM 名字集是**生成时安装的** `lib.dom.d.ts` 快照——升级 TypeScript 后新出现的宿主成员在重新生成前仍按精确 `undefined` 处理（`--check` 保证产物与当前 TS 同步；`lib.dom` 未收录的浏览器实有成员进脚本的 `HOST_SURFACE_SUPPLEMENTS`，如 `Navigator.deviceMemory`）。Node 运行期宿主对象的名字集取自当前进程原型链，无此快照问题。非 DOM 宿主对象维持原口径：易变对象（`process` / `process.release` / `EventEmitter` 实例 / 观察器实例）开放兜底，其余按模型闭合；运行期 Node 原型对账仍由 `scripts/check-env-surface.mjs` 覆盖。
 
-| 对象 | 成员 | 现状 |
+决策前实测的假红名单（2026-12-12，源码态 CLI，成员均为宿主实有）——现已全部修复并落回归钉（`packages/env/src/__tests__/env-host-stdlib.test.ts`）：
+
+| 对象 | 成员 | 决策前 |
 |---|---|---|
 | `document` | `evaluate` | 读 `undefined`；调用 `never throws TypeError` |
-| `navigator`（web 与 node） | `deviceMemory`、`javaEnabled()` | 同上 |
+| `navigator`（web） | `deviceMemory`、`javaEnabled()` | 同上 |
 | `navigator.clipboard` | `read()` | `never throws TypeError` |
 | `history` / `location` | `scrollRestoration` / `ancestorOrigins` | 读 `undefined` |
 | `new Event("x")` | `composedPath()` | `never throws TypeError` |
-
-三个口径：
-
-- **A · 闭对象（现状）**：未建模 ⇒ `undefined` / 确定抛。抓住拼写错误；宿主实有成员假红，靠逐个补槽。
-- **B · 开放兜底**：未建模 ⇒ `unknown` + `nudo:unknown-inference`（warning）。没有假红；拼写错误降级成 warning。
-- **C · 按宿主名字集闭合（建议）**：Node 全局 / 模块 / 原型取运行中的宿主，DOM 取 `lib.dom.d.ts`（与 `scripts/gen-lib-global-types.mjs` 同一套编译器 API 读取）。名字在宿主实有集里而模型未收录 ⇒ `unknown`；不在 ⇒ `undefined`，拼写错误仍确定抛。需要给宿主对象承载名字集（可参照 `facets.protoOwnKeys` 的可选槽位范式），并评估它进入结构键的成本。
-
-未定案前不扩大开放范围；`scripts/check-env-surface.mjs` 只对已开放的几个对象断言开放。
