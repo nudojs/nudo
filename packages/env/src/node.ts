@@ -2,6 +2,7 @@
  * Node env：es globals + node 内建 modules（Abs 原生）。
  */
 
+import { withRuntimeHostSurface } from "./host-surface.ts";
 import {
   type Abs,
   type AbsApplyResult,
@@ -2538,7 +2539,10 @@ function assertRegexpPattern(
     ),
   };
   /** navigator 对象面（全局 `navigator` 与 `Navigator` 实例共用一份槽表） */
-  const navigatorObj = objAbs(navigatorSlots);
+  const navigatorObj = withRuntimeHostSurface(
+    objAbs(navigatorSlots),
+    (globalThis as { navigator?: object }).navigator,
+  );
 
   /**
    * 族 15 · BUG-125：Node 的 `crypto.getRandomValues` 只接受**整数型

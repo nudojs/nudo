@@ -17,6 +17,7 @@
  *   接收者跳过（派发按成员各读一次，预读会重复触发 getter）。
  */
 import type { Abs } from "../../abs.ts";
+import { hostSurfaceHit, hostSurfaceOfReceiver } from "../runtime/host-surface.ts";
 import { abs, unknown, litValue, strLit, isAbsLike } from "../../abs.ts";
 import { joinAbs, getSlot, propertyKeyOf, getInstanceProto, isEntryDomainAbs, isArmUnionAbs } from "../../objects.ts";
 import { TYPED_ARRAY_CALLBACK_METHODS, builtinSuperCtorOf, brandHasProtoMember, classChainHasHole, classChainLinks, evalClassChain, isBuiltinProtoName, BUILTIN_BRAND_METHODS, ITERABLE_BRANDS, chainProtoSlotOf, findStaticClassAccessor, instanceReplacedProto } from "../runtime/members.ts";
@@ -1319,6 +1320,10 @@ function invokeUnresolvedMember(
   // 代码报 L2 error（假红）。读面说在场 ⇒ 调用面不得判缺席：无法精确派发
   // 的 @@ 方法落诚实 unknown（不抛、不折 never）。
   if (method.startsWith("@@") && thisVal?.shape?.k === "brand") return unknown;
+  // §5 决策 C（宿主名字集闭合）：名字在宿主实有集里（方法位）⇒ 宿主上存在
+  // 且可调用（读面已给出 unknown 签名 fn）——不得落「闭对象 / 内建 brand
+  // 缺名定抛」；调用结果是 unknown、不判必抛、不记引擎债。
+  if (hostSurfaceHit(hostSurfaceOfReceiver(thisVal), method) === "method") return unknown;
   // 结构上确定不可调用（null-proto 缺失名 / 闭 exact 对象非 OP 名缺失 /
   // 字面量非函数槽）→ 原生 TypeError hard throw（catch 可吸收）
   if (definitelyUncallableMember(thisVal, method)) {

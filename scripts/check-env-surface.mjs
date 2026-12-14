@@ -365,11 +365,88 @@ for (const name of CORE_WEB_GLOBALS) {
   }
 }
 
+// ── 宿主名字集（§5 决策 C：按宿主名字集闭合）──────────────────────
+const hostSurfacesPath = join(repoRoot, "packages/env/src/dom-surfaces.generated.ts");
+const hostSurfacesSource = readFileSync(hostSurfacesPath, "utf8");
+
+/** 生成表里某接口某数组的名字集（生成文件形状固定，按块读取）。 */
+function hostSurfaceNames(iface, which) {
+  const start = hostSurfacesSource.indexOf(`  ${JSON.stringify(iface)}: {`);
+  if (start < 0) return undefined;
+  const end = hostSurfacesSource.indexOf("\n  },", start);
+  const block = hostSurfacesSource.slice(start, end);
+  const from = block.indexOf(`    ${which}: [`);
+  if (from < 0) return undefined;
+  const to = block.indexOf("    ],", from);
+  return new Set([...block.slice(from, to).matchAll(/"([^"]+)"/g)].map((m) => m[1]));
+}
+
+/** 决策前实测过的假红成员：名字集必须仍覆盖它们（TypeScript lib 漂移护栏）。 */
+const HOST_SURFACE_REQUIRED = [
+  ["Document", "methods", "evaluate"],
+  ["Navigator", "methods", "javaEnabled"],
+  ["Navigator", "props", "deviceMemory"],
+  ["Clipboard", "methods", "read"],
+  ["History", "props", "scrollRestoration"],
+  ["Location", "props", "ancestorOrigins"],
+  ["Event", "methods", "composedPath"],
+];
+for (const [iface, which, name] of HOST_SURFACE_REQUIRED) {
+  const names = hostSurfaceNames(iface, which);
+  if (!names || !names.has(name)) {
+    report(
+      `DOM 宿主名字集缺 ${iface}.${name}（${which}）— 运行 node scripts/gen-lib-global-types.mjs 重生成（lib 未收录的名字进脚本的 HOST_SURFACE_SUPPLEMENTS）`,
+    );
+  }
+}
+
+/** 某文件里 withHostSurface(…, "<接口名>") 的接口名集。 */
+function wrappedHostInterfaces(path) {
+  const source = readFileSync(path, "utf8");
+  const ast = parse(source, { sourceType: "module", plugins: ["typescript"] });
+  const out = new Set();
+  walk(ast, (node) => {
+    if (node.type !== "CallExpression") return;
+    if (node.callee?.type !== "Identifier" || node.callee.name !== "withHostSurface") return;
+    const arg = node.arguments?.[1];
+    if (arg?.type === "StringLiteral") out.add(arg.value);
+  });
+  return out;
+}
+
+const webWrapped = wrappedHostInterfaces(webPath);
+for (const iface of [
+  "HTMLDocument",
+  "Navigator",
+  "Clipboard",
+  "History",
+  "Location",
+  "Storage",
+  "Performance",
+  "Crypto",
+  "SubtleCrypto",
+  "Screen",
+]) {
+  if (!webWrapped.has(iface)) {
+    report(`web.ts 的宿主对象缺 withHostSurface(…, "${iface}") — 名字集闭合没挂到该对象`);
+  }
+}
+const whatwgWrapped = wrappedHostInterfaces(join(repoRoot, "packages/env/src/whatwg.ts"));
+for (const iface of ["Event", "CustomEvent", "EventTarget"]) {
+  if (!whatwgWrapped.has(iface)) {
+    report(`whatwg.ts 的 ${iface} 实例面缺 withHostSurface(…, "${iface}")`);
+  }
+}
+if (!readFileSync(nodePath, "utf8").includes("withRuntimeHostSurface(")) {
+  report("node.ts 的 navigator 缺 withRuntimeHostSurface(…) — 运行中宿主（原型链）的名字集没挂上");
+}
+
 // ── result ──────────────────────────────────────────────────────────────
 const summary =
   `env surface: EventEmitter ${eeProtoMethods.length} prototype methods, ` +
   `process ${processKeys.size} slots (release ${releaseKeys.size}), ` +
-  `web ${webKeys.size} globals (lib.dom observers ${domObserverGlobals.length})`;
+  `web ${webKeys.size} globals (lib.dom observers ${domObserverGlobals.length}), ` +
+  `host surfaces ${webWrapped.size + whatwgWrapped.size} wrapped (DOM ${hostSurfaceNames("Document", "methods").size} Document methods …)`;
 
 if (problems.length > 0) {
   console.error(`FAILED ${summary}`);

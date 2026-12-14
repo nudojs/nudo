@@ -38,6 +38,7 @@ const SAMPLE: { [K in keyof AbsFacets]-?: AbsFacets[K] } = {
   provenance: "declared",
   frozen: true,
   objKind: "object",
+  hostSurface: { props: ["deviceMemory"], methods: ["evaluate"] },
 };
 
 describe("ABS-15 · 登记表覆盖与声明序", () => {
@@ -57,12 +58,20 @@ describe("ABS-15 · 登记表覆盖与声明序", () => {
       "provenance",
       "frozen",
       "objKind",
+      "hostSurface",
     ]);
   });
 
   it("kind 词汇表固定（新增 kind 须同时实现 facetKey / cloneFacets 两端）", () => {
     const kinds = [...new Set(Object.values(FACET_SPECS).map((s) => s.kind))].sort();
-    expect(kinds).toEqual(["abs-list", "abs-ref", "flag", "string", "string-array-record"]);
+    expect(kinds).toEqual([
+      "abs-list",
+      "abs-ref",
+      "flag",
+      "props-methods",
+      "string",
+      "string-array-record",
+    ]);
   });
 });
 
@@ -76,6 +85,7 @@ describe("ABS-15 · facetKey 编码逐字节稳定", () => {
     ).toBe('v1:k:["constructor"]:["Symbol.iterator"]');
     expect(facetKey({ brand: "Generator" })).toBe('v1:b:"Generator"');
     expect(facetKey({ provenance: "declared" })).toBe('v1:p:"declared"');
+    expect(facetKey({ hostSurface: { props: ["a"], methods: ["m"] } })).toBe('v1:hs:["a"]:["m"]');
   });
 
   it("组合槽位：顺序与分隔符（声明序，不依赖对象属性插入序）", () => {
@@ -156,6 +166,15 @@ describe("ABS-15 · 等价副本按 kind 搬运", () => {
     const copy = cloneAbsFacets(src)!;
     expect(copy.genReturn).toBe(src.genReturn);
     expect(copy.genNext).toBe(src.genNext);
+  });
+
+  it("props-methods 深拷贝两个数组", () => {
+    const src: AbsFacets = { hostSurface: { props: ["a"], methods: ["m"] } };
+    const copy = cloneAbsFacets(src)!;
+    copy.hostSurface!.props.push("b");
+    copy.hostSurface!.methods.push("n");
+    expect(src.hostSurface!.props).toEqual(["a"]);
+    expect(src.hostSurface!.methods).toEqual(["m"]);
   });
 
   it("abs-list 浅拷贝数组、元素按引用共享", () => {

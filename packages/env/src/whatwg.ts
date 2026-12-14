@@ -18,6 +18,7 @@
  * 改前/改后 diff 为空。
  */
 
+import { withHostSurface } from "./host-surface.ts";
 import { type Abs } from "@nudojs/core";
 import {
   arrOf,
@@ -302,7 +303,7 @@ export function whatwgEventTargetCtorGlobal(
 ): Abs {
   return envFn(
     [],
-    brandOf("EventTarget", objAbs(whatwgEventTargetSlots(listenerArg, listenerLabels))),
+    brandOf("EventTarget", withHostSurface(objAbs(whatwgEventTargetSlots(listenerArg, listenerLabels)), "EventTarget")),
     undefined,
     { name: "EventTarget", ctor: true },
   );
@@ -316,7 +317,7 @@ export function whatwgEventTargetCtorGlobal(
 export function whatwgEventCtorGlobal(params?: string[]): Abs {
   return envFn(
     [prim.str(), prim.unknown],
-    brandOf("Event", objAbs(eventInstanceSlots())),
+    brandOf("Event", withHostSurface(objAbs(eventInstanceSlots()), "Event")),
     undefined,
     { name: "Event", ctor: true, ...(params ? { params } : {}) },
   );
@@ -329,7 +330,7 @@ export function whatwgEventCtorGlobal(params?: string[]): Abs {
 export function whatwgCustomEventCtorGlobal(params?: string[]): Abs {
   return envFn(
     [prim.str(), prim.unknown],
-    brandOf("CustomEvent", objAbs({ ...eventInstanceSlots(), detail: prim.unknown })),
+    brandOf("CustomEvent", withHostSurface(objAbs({ ...eventInstanceSlots(), detail: prim.unknown }), "CustomEvent")),
     undefined,
     { name: "CustomEvent", ctor: true, ...(params ? { params } : {}) },
   );

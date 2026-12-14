@@ -2,6 +2,7 @@
  * Web env：es globals + Fetch/URL/DOM（Abs 原生）。
  */
 
+import { withHostSurface } from "./host-surface.ts";
 import { type Abs, type AbsSigImpl, strLit, numLit } from "@nudojs/core";
 import { absStrLit } from "@nudojs/core/internal";
 import {
@@ -229,14 +230,14 @@ export function defineEnv(): EnvDefinition {
     abort: envFn([], undef()),
   }));
 
-  const Storage = objAbs({
+  const Storage = withHostSurface(objAbs({
     getItem: envFn([prim.str()], unionOf(prim.str(), nullLit())),
     setItem: envFn([prim.str(), prim.str()], undef()),
     removeItem: envFn([prim.str()], undef()),
     clear: envFn([], undef()),
     key: envFn([prim.num()], unionOf(prim.str(), nullLit())),
     length: prim.num(),
-  });
+  }), "Storage");
 
   // EventTarget / Event / CustomEvent 的构造器全局与实例面**单源在
   // whatwg.ts**（web 侧：unknown 监听器形参、无 ctor 形参标签——Bug 860
@@ -373,7 +374,7 @@ export function defineEnv(): EnvDefinition {
    * `document.location.href` 判「确定抛 TypeError」（L2 假红），而同一个文件
    * 里的 `document.title` 是绿的（列了 `title`）⇒ 系统性漏槽。
    */
-  const Location = objAbs({
+  const Location = withHostSurface(objAbs({
     href: prim.str(),
     origin: prim.str(),
     protocol: prim.str(),
@@ -389,7 +390,7 @@ export function defineEnv(): EnvDefinition {
     assign: envFn([prim.str()], undef()),
     replace: envFn([prim.str()], undef()),
     reload: envFn([], undef()),
-  });
+  }), "Location");
 
   /**
    * `PerformanceEntry` 实例面（`PerformanceMark` / `PerformanceMeasure` 共用；
@@ -541,7 +542,7 @@ export function defineEnv(): EnvDefinition {
 
     // Bug 862：document 成员表补齐（DOM 规范面）——闭 obj 缺槽 ⇒ 成员读出
     // **exact undefined** ⇒ 调用即「确定抛 TypeError」（假红）。
-    document: objAbs({
+    document: withHostSurface(objAbs({
       getElementById: envFn(
         [prim.str()],
         unionOf(prim.unknown, nullLit()),
@@ -576,14 +577,14 @@ export function defineEnv(): EnvDefinition {
       readyState: prim.str(),
       addEventListener: envFn([prim.str(), prim.unknown], undef()),
       removeEventListener: envFn([prim.str(), prim.unknown], undef()),
-    }),
+    }), "HTMLDocument"),
 
     window: prim.unknown,
     self: prim.unknown,
     // navigator 刻意不并入 whatwg.ts：两侧成员面各自补齐过（web 的 locks/
     // clipboard 带 NotAllowedError reason，node 的 navigator 面不同）——值域
     // 分叉，见 node.ts navigatorObj。
-    navigator: objAbs({
+    navigator: withHostSurface(objAbs({
       userAgent: prim.str(),
       language: prim.str(),
       languages: arrOf(prim.str()),
@@ -600,16 +601,16 @@ export function defineEnv(): EnvDefinition {
         query: envFn([], promiseOf(prim.unknown)),
         request: envFn([prim.unknown, prim.unknown], promiseOf(prim.unknown)),
       }),
-      clipboard: objAbs({
+      clipboard: withHostSurface(objAbs({
         // 族 62（Bug 890 精度）：Clipboard API 的**拒绝 reason = NotAllowedError**
         // （W3C Clipboard API：权限被拒 / 文档非 fully active ⇒ 以
         // `NotAllowedError` DOMException 拒绝）。
         readText: envFn([], promiseOf(prim.str(), errBrand("NotAllowedError"))),
         writeText: envFn([prim.str()], promiseOf(undef(), errBrand("NotAllowedError"))),
-      }),
-    }),
+      }), "Clipboard"),
+    }), "Navigator"),
     location: Location,
-    history: objAbs({
+    history: withHostSurface(objAbs({
       length: prim.num(),
       state: prim.unknown,
       back: envFn([], undef()),
@@ -623,7 +624,7 @@ export function defineEnv(): EnvDefinition {
         [prim.unknown, prim.str(), prim.str()],
         undef(),
       ),
-    }),
+    }), "History"),
 
     // Bug 860：EventTarget / Event / CustomEvent 都是构造器 ⇒ 带 ctor: true
     // （单源 whatwg.ts；web 侧监听器形参 = unknown、ctor 形参标签用 envFn
@@ -641,7 +642,7 @@ export function defineEnv(): EnvDefinition {
     // exact undefined ⇒ 调用即「确定抛 TypeError」（假红）。
     // 刻意不并入 whatwg.ts：node 侧是 perf_hooks 超集（eventLoopUtilization /
     // nodeTiming / timerify 等 node 专有面 + branded 返回），值域分叉。
-    performance: objAbs({
+    performance: withHostSurface(objAbs({
       now: envFn([], prim.num()),
       // 族 15 · BUG-149：mark / measure 返回 PerformanceMark / PerformanceMeasure
       // （宿主实测 `performance.mark("start").constructor.name ===
@@ -661,15 +662,15 @@ export function defineEnv(): EnvDefinition {
       navigation: prim.unknown,
       serverTiming: prim.unknown,
       timeOrigin: prim.num(),
-    }),
+    }), "Performance"),
 
     // crypto 刻意不并入 whatwg.ts：web 侧 subtle 是「OperationError 静态
     // reason + 调用面 ∪TypeError」（族 62 / BUG-150）的平 obj 面；node 侧
     // 是 SubtleCrypto 品牌面（族 61 webcrypto 同源）——精度口径刻意分叉。
-    crypto: objAbs({
+    crypto: withHostSurface(objAbs({
       randomUUID: envFn([], prim.str()),
       getRandomValues: envFn([prim.unknown], prim.unknown),
-      subtle: objAbs({
+      subtle: withHostSurface(objAbs({
         // 族 62（Bug 890 精度）+ 族 15（BUG-150）：静态 reason 是
         // `OperationError`（WebCrypto 规范面），**调用面** reason 放宽为
         // `OperationError ∪ TypeError`（参数非法时宿主给的是 TypeError）。
@@ -753,8 +754,8 @@ export function defineEnv(): EnvDefinition {
           prim.unknown,
           errBrand("OperationError"),
         ),
-      }),
-    }),
+      }), "SubtleCrypto"),
+    }), "Crypto"),
 
     // ── Bug 870：浏览器全局清单补齐 ──────────────────────────────
     // 未声明的名字在引擎里是**未绑定** ⇒ 读它 = ReferenceError（假红），
@@ -762,7 +763,7 @@ export function defineEnv(): EnvDefinition {
     // 以下全局在 node 宿主里不存在，但 web env 是给**浏览器代码**用的——
     // 声明它们不影响 node 路径。
     alert: envFn([prim.unknown], undef()),
-    screen: objAbs({
+    screen: withHostSurface(objAbs({
       width: prim.num(),
       height: prim.num(),
       availWidth: prim.num(),
@@ -770,7 +771,7 @@ export function defineEnv(): EnvDefinition {
       colorDepth: prim.num(),
       pixelDepth: prim.num(),
       orientation: prim.unknown,
-    }),
+    }), "Screen"),
     DOMParser: envFn([prim.unknown], DOMParserInstance, undefined, {
       name: "DOMParser", ctor: true,
     }),

@@ -226,6 +226,15 @@ export type AbsFacets = {
    * - 缺省：普通对象形状。
    */
   objKind?: "object" | "empty";
+  /**
+   * §5 决策 C（宿主名字集闭合）：宿主对象**未建模成员**的名字集（只含模型
+   * 没收录的宿主实有名字）。读命中 ⇒ `unknown`（`methods` 位给 unknown
+   * 签名 fn：调用不判必抛、不记 may-throw）；不在集里 ⇒ 精确 `undefined`
+   * （拼写错误仍确定抛）。`props` 是数据 / 访问器属性。
+   *
+   * 缺省 = 旧行为（闭对象精确缺失）。进 `absKey`（`props-methods` kind）。
+   */
+  hostSurface?: { props: string[]; methods: string[] };
 };
 
 /**

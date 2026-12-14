@@ -87,6 +87,7 @@ import {
 import { TUPLE_MATERIALIZE_CAP } from "../../../containers.ts";
 import { TYPED_ARRAY_ELEMENT } from "../../../builtins/shared.ts";
 import { proxyPartsOf, proxyTrapOf } from "../../match-iter.ts";
+import { hostMethodAbs, hostSurfaceHit } from "../host-surface.ts";
 import {
   evalNamespaceCall,
   extStateOf,
@@ -2024,6 +2025,14 @@ function getObjMember(ctx: GetCtx): Abs | undefined {
       // 不得把镜像当数据槽返回。
       if (slot.inherited !== true) return slot.value;
     }
+    // §5 决策 C（宿主名字集闭合）：名字在宿主实有集里、模型未收录 ⇒ 诚实
+    // unknown（方法位给 unknown 签名 fn：调用不判必抛、不记 may-throw）。
+    // 判定必须**先于**原型链委派：宿主成员在宿主自己的原型上，引擎的
+    // protoTable 只镜像 Object.prototype ⇒ 先委派会把宿主成员读成
+    // `Object.prototype` 的精确 undefined（假红）。不在集里才继续原型链 /
+    // 精确 undefined（拼写错误仍确定抛）。
+    const hostHit = hostSurfaceHit(o.facets?.hostSurface, key);
+    if (hostHit !== undefined) return hostHit === "method" ? hostMethodAbs() : unknown;
     // Bug 124：普通对象的原型链成员（Object.create(proto) /
     // `{ __proto__: proto }` / Object.setPrototypeOf 均已入 protoTable）——
     // 原生 [[Get]] 沿链取值：数据槽 / getter（this = receiver）/ 方法。

@@ -13,6 +13,7 @@
  * deleteProtoMethod 钩子）；delete 返回值恒 true（原生同）。
  */
 import type { Abs } from "../../abs.ts";
+import { hostSurfaceHas, hostSurfaceOfReceiver } from "./host-surface.ts";
 import { abs, bool, boolLit, litValue, strLit, unknown } from "../../abs.ts";
 import { lit } from "../../term.ts";
 
@@ -452,6 +453,8 @@ function inInner(key: Abs, o: Abs): Abs {
       }
       return boolLit(true);
     }
+    // §5 决策 C（宿主名字集闭合）：名字在宿主名字集里 ⇒ 宿主上存在（原型面）。
+    if (hostSurfaceHas(hostSurfaceOfReceiver(o), String(keyStr))) return boolLit(true);
     // N2：类值接收者——静态面（ctor [[Prototype]] 链）：自有/继承静态方法、
     // 静态访问器、祖先类值槽 + 内建父构造器宿主链。实例方法/访问器不在此
     // 链（挂 X.prototype——`"m" in B` 原生 false），brandHasProtoMember 的

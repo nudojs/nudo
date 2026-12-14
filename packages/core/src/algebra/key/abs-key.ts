@@ -282,6 +282,13 @@ export function facetKey(f: AbsFacets): string {
       case "abs-list":
         parts.push(`${spec.prefix}:${(value as Abs[]).map((e) => absKey(e)).join("|")}`);
         break;
+      case "props-methods": {
+        const rec = value as NonNullable<AbsFacets["hostSurface"]>;
+        parts.push(
+          `${spec.prefix}:${JSON.stringify(rec.props)}:${JSON.stringify(rec.methods)}`,
+        );
+        break;
+      }
       default: {
         // 新增 FacetSpec kind 未实现 ⇒ 编译期红（不得静默漏编槽位）。
         const unhandled: never = spec;
