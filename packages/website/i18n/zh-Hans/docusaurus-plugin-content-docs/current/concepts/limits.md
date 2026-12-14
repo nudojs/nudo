@@ -42,6 +42,8 @@ description: 边界与非目标 — Nudo 不宣称什么、调用点上限、求
 
 **不支持的语法只降级一个声明，不降级整个模块。** 转译/求值路径未建模的构造（`using` / `await using`、类 `accessor`、装饰器、合并的 `namespace` / `enum`）会让所在声明变成 `unknown` 并报 `nudo:unsupported-syntax`（[warning](../reference/diagnostics.md#nudo-unsupported-syntax)）——同级声明仍做完整分析与 L2 抛错检查。被降级的导出入口在 L2 上仍 fail-closed（`nudo:entry-may-throw`）；可用 `@nudo:skip => T`、`// @nudo:opaque => T` 或侧车标记 `{ skip: true }` / `{ opaque: true }` 显式逃生（[指令](../concepts/directives.md#escape-markers)）。
 
+**分支内的动态调用按局部降级处理，而不是静默跨臂泄漏写操作。** 当分叉（fork）分支内调用了不可静态追踪的被调（含直接 `eval(...)`），且至少一个被逃逸写者捕获并写入的外层可变绑定未被该分叉安全快照，或被调写集展开超出预算（64）时，所在声明会局部降级为 `unknown` 并报 `nudo:unsupported-syntax`（`fork-dynamic-callee`、`fork-dynamic-callee:eval` 或 `fork-callee-budget`），而不是静默产出错误的精确值。显式的非词法边界：通过形参或 `this` 传入的对象或数组容器的就地变异，以及非外层工厂函数内部的私有闭包状态，不在词法捕获分析覆盖范围内。
+
 Env harvest 覆盖率**不是**完备性承诺。
 
 **`/// @nudo:env <name>` 命名 env 会同时注入 `check` 与 `test` 路径。** 命名 env（`es` / `web` / `node`）注入符号面，`nudo check` 与 `nudo test` 打印一致的签名。不碰 env API 的函数不受牵连。当 env 无法解析（例如 path 型 `@nudo:env ./missing.ts`）时，只有实际引用自由标识符（env 提供的全局名）的函数 fail-closed 为 `unknown`——纯函数保持精确。

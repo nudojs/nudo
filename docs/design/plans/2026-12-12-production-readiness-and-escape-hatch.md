@@ -1,6 +1,6 @@
 # 生产就绪收敛、局部逃生舱与 JS dts 纯化计划（2026-12-12）
 
-> **状态**：现行（实施中）。
+> **状态**：Phase 0–4 实施与门禁收口完毕（待决策项 §5 留存）。
 > **背景**：`tmp/bug-report.md` 96 条开放条目（`BUG-509..637`，2026-11-24/25 审计自 HEAD `46c6d115`，高 50 / 中高 34 / 中 12）在 `886c1618`（v1.9.8）上的复核表明：TS `.d.ts` 权威切换（D1）与 `SemanticIndex` 收敛已绕过/闭合约三成，但崩溃/OOM、入口状态串扰、校验器错码、闭对象 env 缺槽假红与边缘语法静默跳过仍大量存活。
 > **上游**：[dts 权威切换与宿主同源计划](./2026-12-05-dts-authority-and-host-parity.md)（D1–D5）与 [根因根除计划](./2026-11-24-root-cause-eradication.md)（Phase 0–4）。
 > **纪律**：不按 bug 编号逐条打补丁；同一根因只修一次；不支持语法显式局部降级、禁止静默跳过；新增测试并入既有文件（`check:diff-face` `newTestFiles = 0`），标题与文件名不带缺陷编号。
@@ -27,7 +27,7 @@
 | **Phase 1 · 局部逃生舱** | 函数/方法/类成员/顶层声明级 `NudoUnsupportedError` 隔离；显式不支持清单（`using`、`accessor`、装饰器、合并 `namespace`/`enum`）；`nudo:unsupported-syntax` 诊断与 `degraded` 计数；`@nudo:skip` + 侧车 `{ opaque }` 下沉转译期；语句/块级 `// @nudo:opaque => T` | 单处不支持语法不再连坐整文件；静默跳过清零；`@nudo:skip` / 侧车 `{ skip / opaque }` / `// @nudo:opaque [=> T]` 跳过转译与求值；`nudo contract` 透出 `[skip]` / `[opaque]` 徽章与 `--json` `escape` 字段；补齐 core 可选元组 `undefined` 臂与 `AbsFacets.objKind` | 已完成（Wave 2） |
 | **Phase 2 · JS dts 纯化** | TS 权威 fail-closed 口径锁定；删除 `dts-surface-enum.ts` / `dts-annotation-text.ts`；瘦身 `dts-surface-{module,class,value}` / `dts-signature` / `dts-module-assembly`；收口 JS 核心缺陷（纯 JS barrel 导出、迭代器 `next` 误判、成员调用 `o.run()` 裸名归因、观测 Map/Set 泛型参数、`dts-ir` 统一参数渲染）；迁移旧 `--dts-authority nudo` TS 钉 | `service/src/emit/dts-*.ts` 压至 **5,999 行**（≤ 6,000 行，原 10,816 行）；TS 权威 fail-closed（`tsc unavailable` exit 1 不写盘）；nudo 通道点名未发布的 TS 专有导出（`unpublishedExports`）且不对 `export default interface/type` 伪造默认导出值；4 项 JS 核心缺陷全部收口 | 已完成（Wave 2） |
 | **Phase 3 · env 对账与校验器自洽** | 3.1 `packages/env` `process`/`EventEmitter`/Web 补齐 + 开放兜底 + `scripts/check-env-surface.mjs` 进 `lint:hygiene`；3.2 校验器面拆独立 `validator-policy` + `scripts/validator-roundtrip.ts` 往返门禁 + experimental 标注 | `check-env-surface` 绿；`validator:roundtrip` 11 语料族 / 200 checks / **0 分歧**并接入 CI；export 文档 EN+zh 标注 `experimental`（残留：复合结构内嵌 Map/Set 仅验身份，调用点存在时声明形参注解让位观测） | 已完成（Wave 1 + Wave 2） |
-| **Phase 4 · 内核收口与生产准入** | Fork 臂动态被调写局部降级收口；文档同步（`limitations.md` / `diagnostics.md` / `directives.md` / `export` 参考页）；全套门禁验收 | 满足 §3 生产准入红线 | 待启动（Wave 3） |
+| **Phase 4 · 内核收口与生产准入** | Fork 臂动态被调写局部降级收口；仅类型导出 `nudo:missing-export` 误报修复；文档同步（`limitations.md` / `diagnostics.md` / `directives.md` / `limits.md` / `export` 参考页）；全套门禁验收 | Fork 臂动态被调写 5 条件紧缩降级（`fork-dynamic-callee` / `fork-callee-budget` → 局部 `nudo:unsupported-syntax` warning，OSS 12 包 L1 FP = 0、31 条诚实保守告警）；`abs-modules-graph.ts` 补纯类型导出侧表与 TS import elision（`nudo health packages/nudojs/src` 132 文件 `nudo:missing-export` 归零）；设计文档与站点 EN+zh 全同步；满足 §3 生产准入红线（残留：§5 宿主对象开放口径待决策，单机 OSS 性能分包上限基线待静机刷新） | 已完成（Wave 3） |
 
 ## 2. 并发切片与文件归属
 

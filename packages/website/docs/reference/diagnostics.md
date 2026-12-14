@@ -367,11 +367,16 @@ Context: [nudo check](../guides/check.md#what-it-checks)
 unsupported syntax (using) — declaration degraded to unknown; sibling declarations were still analyzed
 ```
 
-A declaration uses a construct the transpile/eval path does not model (`using` / `await using`, class `accessor`, decorators, merged `namespace` / `enum`, or another explicitly unsupported form). Instead of aborting the whole module, only that declaration is degraded to `$unknown()`; sibling functions and exports keep their full analysis and L2 throw checks. **Warning** — a precision boundary, never itself a gate failure. The affected entry stays fail-closed in L2 throw analysis (`nudo:entry-may-throw`), while its siblings keep full analysis. The check summary reports a `degraded` count when any declaration was degraded.
+A declaration uses a construct the transpile/eval path does not model (`using` / `await using`, class `accessor`, decorators, merged `namespace` / `enum`, or another explicitly unsupported form), or a forked branch triggers dynamic-callee write-isolation degradation (`fork-dynamic-callee` / `fork-callee-budget`). Instead of aborting the whole module, only that declaration is degraded to `$unknown()`; sibling functions and exports keep their full analysis and L2 throw checks. **Warning** — a precision boundary, never itself a gate failure. The affected entry stays fail-closed in L2 throw analysis (`nudo:entry-may-throw`), while its siblings keep full analysis. The check summary reports a `degraded` count when any declaration was degraded.
 
-**Fix:** rewrite the construct with a modeled form, or opt the declaration out explicitly with `@nudo:skip => T` / a statement-level `// @nudo:opaque => T`. For a sidecar-bound declaration, `export const f = { skip: true }` (optionally with `returns: T`) or `{ opaque: true }` is the same opt-out.
+Fork-arm dynamic-callee reasons reported in parentheses:
 
-Context: [nudo check](../guides/check.md#what-it-checks) · [@nudo:skip](../concepts/directives.md#nudoskip--skip-evaluation)
+- **`fork-dynamic-callee`** (and **`fork-dynamic-callee:eval`** for direct `eval(...)`) — a forked branch (`if` / `switch` / short-circuit / ternary) invokes an untraceable callee while at least one enclosing outer mutable binding captured-and-written by an escaping writer is not safely snapshotted by the fork (for direct `eval(...)`, any mutable local or captured binding in scope triggers `fork-dynamic-callee:eval`). Degrades only the enclosing declaration or member instead of silently leaking writes across arms. Lexical capture analysis does not cover in-place mutation of object/array containers passed through a parameter or `this`, or private closure state inside a non-enclosing factory function.
+- **`fork-callee-budget`** — callee write-set expansion inside a forked branch exceeded the expansion budget (64). Degrades only the enclosing declaration or member so branch isolation stays fail-closed.
+
+**Fix:** rewrite the construct with a modeled form (or avoid untraceable calls mutating outer bindings inside forked branches), or opt the declaration out explicitly with `@nudo:skip => T` / a statement-level `// @nudo:opaque => T`. For a sidecar-bound declaration, `export const f = { skip: true }` (optionally with `returns: T`) or `{ opaque: true }` is the same opt-out.
+
+Context: [nudo check](../guides/check.md#what-it-checks) · [@nudo:skip](../concepts/directives.md#nudoskip--skip-evaluation) · [Evaluator gaps](../concepts/limits.md#evaluator-gaps-summary)
 
 ### `nudo:unproven-return` {#nudo-unproven-return}
 
