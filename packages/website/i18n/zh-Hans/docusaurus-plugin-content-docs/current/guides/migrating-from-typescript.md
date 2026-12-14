@@ -19,9 +19,9 @@ description: 用 nudo migrate 退役 tsc —— status → strip → verify → 
 | 运行时是 JS 的 `.ts` / 混合包 | 用 [`nudo migrate`](#path-r--retire-tsc-nudo-migrate) **退役 tsc** |
 | 混合 monorepo | **按包**迁移；仅在仍有 TS 包时短暂共存 |
 | 标注优先 `.ts` monorepo，**类型语言就是产品** | 继续用 TypeScript（Nudo 不是 `tsc` 克隆） |
-| npm 消费方要 `.d.ts` | `nudo export --format dts` 作有损投影 —— 不是第二真相源 |
+| npm 消费方要 `.d.ts` | `nudo export --format dts` —— `.ts` 输入用 TypeScript 编译器自己的发射，JS 输入是观测投影；从不是第二真相源 |
 
-Nudo 按 **JS 语义**分析。指向 `.ts` 会剥注解 —— 用 `migrate strip`，然后退役。
+Nudo 按 **JS 语义**分析。`.ts` 输入被接受——注解成为声明域并喂给 `.d.ts` 输出——但门禁仍是 Abs 蕴含，而非 `tsc` 可赋值性；退役时用 `migrate strip` 把源码还原为 JS。
 
 ## 变了什么（什么没变）
 
@@ -31,7 +31,7 @@ Nudo 按 **JS 语义**分析。指向 `.ts` 会剥注解 —— 用 `migrate str
 | CI 里 `tsc --noEmit` | CI 里 `nudo check`（成功也打印 signatures） |
 | `interface` / mapped 当义务 | 侧车 `*.nudo.js` 构造器 + 可选 `@nudo:contract` |
 | Hover 显示声明类型 | Hover / inlay 显示 Abs 事实（term / pred / conf） |
-| `.d.ts` 是模型 | `.d.ts` 是**有损导出**；Abs 是模型 |
+| `.d.ts` 是模型 | `.d.ts` 是生态产物——`.ts` 输入下是 tsc 自己的发射，其余情况是观测导出；Abs 才是模型 |
 | 重构改注解 | 重构改**证据**（调用点）和/或**契约** |
 
 **工作模式**（同一 checker）：

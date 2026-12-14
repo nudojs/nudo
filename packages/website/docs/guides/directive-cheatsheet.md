@@ -1,13 +1,13 @@
 ---
 slug: /guides/directive-cheatsheet
-description: "One-line syntax + semantics for every @nudo: directive — case, contract, mock, env, import, assume, invariant, budget, pure, skip, sample, as, replace, mock-module — plus the constraint-builder quick reference."
+description: "One-line syntax + semantics for every @nudo: directive — case, contract, mock, env, import, assume, invariant, budget, pure, skip, opaque, sample, as, replace, mock-module — plus the constraint-builder quick reference."
 ---
 
 # Directive cheatsheet
 
 One line per directive: syntax, what it does, and a link to the full reference. The authoritative page is [Directives](../concepts/directives.md) — this is the lookup card, not a replacement.
 
-**Placement in one breath:** function-scoped directives sit in the block comment directly above their function (`@nudo:case` / `@nudo:mock` / `@nudo:pure` / `@nudo:skip` / `@nudo:sample` also accept the single-line `//` form); file-level directives use triple-slash `///` at the top of the file; `@nudo:as` and `@nudo:replace` are line comments above the statement they rewrite.
+**Placement in one breath:** function-scoped directives sit in the block comment directly above their function (`@nudo:case` / `@nudo:mock` / `@nudo:pure` / `@nudo:skip` / `@nudo:sample` also accept the single-line `//` form); file-level directives use triple-slash `///` at the top of the file; `@nudo:as`, `@nudo:replace` and `@nudo:opaque` are line comments above the statement they rewrite (`@nudo:opaque` also accepts the block form).
 
 ## The five you'll write daily
 
@@ -27,7 +27,8 @@ One line per directive: syntax, what it does, and a link to the full reference. 
 | `@nudo:invariant` | `@nudo:invariant dp[*][*] >= 0` | Loop-carried bound over a param / top-level local (`[*]` and `.field` paths drill in; `>= <= > <` with a numeric constant); an axiom — tagged `nudo:invariant-relied`. | [@nudo:invariant](../concepts/directives.md#nudoinvariant--loop-invariants) |
 | `@nudo:budget` | `@nudo:budget calls=50000 depth=128` (also `forks=…`) | Raise this function's evaluation budgets (defaults: calls 20,000 · depth 64 · forks 5,000); depth is capped at the host-stack safety ceiling (192); raises only — it cannot lift call **cycles** or loop truncation. | [Budgets](./performance.md) |
 | `@nudo:pure` | `@nudo:pure` | Mark the function side-effect-free: the evaluator memoizes call results by argument Abs. | [@nudo:pure](../concepts/directives.md#nudopure--mark-pure-functions) |
-| `@nudo:skip` | `@nudo:skip` · `@nudo:skip => number()` | Skip body evaluation: the declared type (or `any`) becomes the return; parameter contracts still gate call sites. | [@nudo:skip](../concepts/directives.md#nudoskip--skip-evaluation) |
+| `@nudo:skip` | `@nudo:skip` · `@nudo:skip => number()` | Skip body analysis for this declaration: the declared type (or `any`) becomes the return and parameter contracts still gate call sites; the declaration itself stays (call sites are not stubbed). | [@nudo:skip](../concepts/directives.md#nudoskip--skip-evaluation) |
+| `@nudo:opaque` | `// @nudo:opaque` · `// @nudo:opaque => number()` | Replace the statement below with the declared value (bare = `unknown`): the original is neither transpiled nor evaluated, and callers see the declared type. Also available as a sidecar marker `{ opaque: true }`. | [@nudo:opaque](../concepts/directives.md#nudoopaque--replace-a-statement) · [sidecar markers](../concepts/directives.md#escape-markers) |
 | `@nudo:sample` | `@nudo:sample N` | Reserved no-op: parsed for compatibility, no consumer — loops are already bounded by unrolling. | [@nudo:sample](../concepts/directives.md#nudosample--loop-sampling-reserved-no-op) |
 | `@nudo:as` | `// @nudo:as shape({ port: number() })` | Override the type of the next statement's value (variable initializer / return value). | [@nudo:as](../concepts/directives.md#nudoas--type-assertion) |
 | `@nudo:replace` | `// @nudo:replace res.data array(number())` | Replace one sub-expression's type inside the next statement; multiple lines stack. | [@nudo:replace](../concepts/directives.md#nudoreplace--sub-expression-type-replacement) |

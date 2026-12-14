@@ -15,12 +15,12 @@ Nudo 的目标是：**替代 TypeScript 作为日常类型检查门禁**，而�
 
 | | TypeScript | Nudo |
 |---|---|---|
-| **主表面** | `.ts` + 类型标注 | 普通 `.js`（传入 `.ts` 时剥离类型语法） |
+| **主表面** | `.ts` + 类型标注 | 普通 `.js`（接受 `.ts`：注解成为声明域） |
 | **类型模型** | 声明式结构类型 | **Abs**（`shape × term × pred × conf`），可计算类型 |
 | **契约** | `interface` / `type` 语言 | `*.nudo.js` 构建器（`fn` / `shape` / `number().gt(0)`）+ 可选 `@nudo:contract` |
 | **推断** | 标注 + 局部推断 | 在符号 Abs 上**执行**代码（evaluator） |
 | **检查诊断** | `tsc --noEmit` | `nudo check`（Abs 上 `actual ⊭ expected`；成功亦打印 signatures） |
-| **生态出口** | `.d.ts` 即模型 | `.d.ts` 为**有损投影**（`absToTSType`），非真源 |
+| **生态出口** | `.d.ts` 即模型 | `.ts` 输入的 `.d.ts` 来自 TypeScript 编译器，`.js` 输入则是观测投影（`absToTSType`）——都不是真源 |
 | **退出对方** | — | `nudo migrate` → **`retire` tsc** |
 
 目标不是「在 JS 上书写 TS 语法」，而是：**JavaScript 保持为 JavaScript**；义务来自显式契约（L1）与 JS 运行时导出边界（L2 入口 throws）；引擎以求值推理，不引入第二套类型语言。
@@ -53,7 +53,7 @@ Microsoft 的 [TypeScript Design Goals](https://github.com/microsoft/TypeScript/
 | 约束表达 | 结构类型为主（`number`） | 可计算 Pred（`ms > 0`、返回 `> 0`） |
 | 语义来源 | 标注 + 局部推断 | 在 Abs 上执行；调用点是证据 |
 | 错误形态 | “Not assignable to type …” | `actual` / `expected` / `fix:` |
-| 真源 | 源码标注 | Abs；`.d.ts` 等为有损投影 |
+| 真源 | 源码标注 | Abs；`.ts` 输入的 `.d.ts` 是编译器自己的发射，其余情况是观测投影 |
 | 编辑路径成本 | 全程序结构类型常驻（`tsserver`） | 单文件 / 脏集 Abs 求值；内存有界 |
 | Agent 循环成本 | 叙述式诊断；全工程多轮 | 结构化 `actions[]`；门禁载荷更省（见下） |
 | 迁移成本 | — | `migrate status → strip → verify → retire` |

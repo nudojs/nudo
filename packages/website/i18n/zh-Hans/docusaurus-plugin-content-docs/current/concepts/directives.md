@@ -1,5 +1,5 @@
 ---
-description: "全部 @nudo: 指令（case、mock、pure、skip、sample、contract、assume、invariant、throws、import、env、mock-module、as、replace）的语法、约束与示例完整参考。"
+description: "全部 @nudo: 指令（case、mock、pure、skip、opaque、sample、contract、assume、invariant、throws、import、env、mock-module、as、replace）的语法、约束与示例完整参考。"
 ---
 
 # 指令系统
@@ -127,7 +127,7 @@ function add(a, b) {
 
 ## @nudo:skip — 跳过求值 {#nudoskip--skip-evaluation}
 
-跳过函数体的抽象解释：引擎不求值它，所以被跳过的函数不会产生引擎债（`nudo:unknown-inference`）噪声。没有返回类型表达式时，函数报告为 `skipped (no return type declared)`，且 `nudo check` 把它的返回值打印为 `any`（无约束——不是保留给推导失败的 `unknown`）；在指令后添加约束构造器表达式即可声明返回类型。
+跳过函数体的抽象解释：被跳过的函数不做分析，所以它不会产生引擎债（`nudo:unknown-inference`）噪声，也不会因其函数体含不支持的语法而产出 `nudo:unsupported-syntax` 降级。没有返回类型表达式时，函数报告为 `skipped (no return type declared)`，且 `nudo check` 把它的返回值打印为 `any`（无约束——不是保留给推导失败的 `unknown`）；在指令后添加约束构造器表达式即可声明返回类型。
 
 ### 语法
 
@@ -141,7 +141,8 @@ function add(a, b) {
 
 ### 范围
 
-- **不求值函数体。** 声明的类型（或 `any`）成为签名返回值；被跳过的函数体不参与入口 may-throw（L2）求值。
+- **不做函数体分析。** 声明的类型（或 `any`）成为签名返回值；被跳过的函数体不参与入口 may-throw（L2）求值，其内部的不支持语法也不针对该声明报告。
+- **声明仍留在模块里。** 被跳过的函数保留形参与调用面，调用点不会被替换成桩——同级代码照常解析该函数。若替换必须改变调用方看到的东西，用 [`@nudo:opaque`](#nudoopaque--replace-a-statement)（或侧车 `{ opaque: true }`）。
 - **形参义务保留。** `@nudo:contract` 前置条件仍会门禁调用点，形参展示仍来自手写契约——对带 `@nudo:contract x positive` 的被跳过函数 `needsPositive`，`nudo check` 报告 `needsPositive(x: number) => any`。
 - **返回契约仍被检查。** `@nudo:contract return positive` 之下的 `@nudo:skip => lit(0)` 会报告 `nudo:constraint-violated`。
 
@@ -180,6 +181,98 @@ function unannotatedHeavy(x) {
 === unannotatedHeavy ===
   skipped (declared): number
 ```
+
+模型无法转译的函数体在被跳过时没问题——指令就是显式逃生口，因此不会为它报告任何降级：
+
+```javascript
+/** @nudo:skip => number() */
+export function legacyLoad(path) {
+  using handle = open(path);
+  return 1;
+}
+```
+
+**推断输出（`nudo check`）：**
+
+```text
+  legacyLoad(path: any) => number
+```
+
+---
+
+## @nudo:opaque — 替换语句 {#nudoopaque--replace-a-statement}
+
+语句级逃生口。带指令的语句**不转译也不求值**：它被替换为持有声明值的表达式，因此模型未覆盖的构造（`using` / `await using`、类 `accessor`、装饰器、合并的 `namespace` / `enum`）可以在一个本来可分析的函数里被围起来，而函数体其余部分照常求值。这正是它与 `@nudo:skip` 的区别——后者跳过整个函数声明的分析（调用点不会被替换成桩）。
+
+### 语法
+
+```text
+// @nudo:opaque
+// @nudo:opaque => typeExpr
+// @nudo:opaque (typeExpr)
+```
+
+- **位置** —— 作为**前置**注释写在被替换语句上方：语句上一行，或形如 `/** @nudo:opaque => number() */` 的块注释。与代码写在同一行的注释是尾随注释，不生效。
+- **typeExpr**（可选）—— 语句值的类型值表达式。裸 `@nudo:opaque` 声明 `unknown`。
+- **绑定保持可见。** 声明保留绑定名与导出槽位（`export function f`、`export class C`、`export const c`、`export default function`、普通 `const`），只有值换成声明的那个。
+- **调用方看到声明值。** opaque 函数的发布返回值就是声明（裸写法 `(x: any) => unknown`，`=> number()` 则为 `(x: any) => number`），其原始函数体永不运行。
+
+### 载荷格式错误
+
+不是类型表达式的载荷会报语法警告（`nudo:directive-syntax`），语句仍按裸 opaque 生效：
+
+```text
+@nudo:opaque => requires a type expression (e.g. // @nudo:opaque => number())
+```
+
+### 示例
+
+```javascript
+export function legacyFlag(flag) {
+  // @nudo:opaque => number()
+  using handle = open("legacy");
+  return flag ? 1 : 2;
+}
+```
+
+**推断输出（`nudo check`）：**
+
+```text
+  legacyFlag(flag: any) => 1 | 2
+```
+
+---
+
+## 侧车逃生标记 {#escape-markers}
+
+同样两种逃生口也以手写**侧车标记**的形式存在——源码文件里不需要注释。`*.nudo.js` 的绑定可以是对象而不是 `fn(...)` 约束：
+
+```js
+import { number } from "@nudojs/core";
+export const f = { skip: true };
+export const g = { opaque: true };
+export const h = { skip: true, returns: number() };
+```
+
+| 标记 | 作用 | 默认发布返回值 |
+|------|------|----------------|
+| `{ skip: true }` | 声明保留其义务（形参、调用面）；其函数体不针对该声明分析 | `any` |
+| `{ opaque: true }` | 整个声明在转译期被声明值替换；原始函数体永不运行 | `unknown` |
+| `returns: <constraint>` | 为任一标记声明发布返回值 | （该标记的默认值） |
+
+- 同一绑定上 `skip` 与 `opaque` 互斥：`{ skip: true, opaque: true }` 会让契约加载失败并给出 `skip and opaque are mutually exclusive — use { skip: true } / { opaque: true }, optionally with returns: <constraint>`（`nudo:contract-load`）。
+- 类方法通过类绑定标记：`export const C = { m: { skip: true } }`。
+
+`nudo contract` 会把逃生标记印在绑定层旁边，`--json` 条目带 `"escape": "skip"` / `"escape": "opaque"`：
+
+```text
+m.js
+  f  [handwritten]  (x: any)  [skip]
+  g  [handwritten]  (x: any)  [opaque]
+  h  [handwritten]  (x: any)  [skip] → number()
+```
+
+源码形态 `@nudo:skip` / `// @nudo:opaque` 不会在 `nudo contract` 行上留下徽标——它们本来就写在源码里。
 
 ---
 
@@ -832,7 +925,8 @@ const result = a + b;
 | `@nudo:case` | `"name" (args...)` 或 `"name" (args) => type` | 调试 / `nudo test` 见证（不是契约产品） |
 | `@nudo:mock` | `name = expr` 或 `name from "path"` | Mock 外部依赖 |
 | `@nudo:pure` | （无参数） | 标记纯函数 —— 求值器按实参记忆化调用结果 |
-| `@nudo:skip` | `[=> returnsExpr]` / `[(returnsExpr)]` | 跳过求值，使用已有类型信息 |
+| `@nudo:skip` | `[=> returnsExpr]` / `[(returnsExpr)]` | 跳过该声明的函数体分析；声明的类型（或 `any`）成为返回，义务保留 |
+| `@nudo:opaque` | `[=> typeExpr]` / `[(typeExpr)]`（语句上方的行注释） | 用声明值替换语句（裸写 = `unknown`）；原始语句不转译也不求值 |
 | `@nudo:sample` | `N` | 保留的无效果指令（已解析，未消费） |
 | `@nudo:contract` | `param constraint` / `return constraint` | 源码内契约（主路径是 `*.nudo.js` 侧车自动绑定） |
 | `@nudo:assume` | `<name> <= <name>`（或 `>=`） | 声明跨变量用户引理（形参或函数体顶层局部量；公理，不被验证）——依赖它的证明带 `nudo:assume-relied` 审计标注 |

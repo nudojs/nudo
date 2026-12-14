@@ -112,18 +112,19 @@ onboarding
 | `nudo:contract-multi-declarator` | L1 | warning | `@generated` 段被手工合并成多声明导出 —— 原样保留 |
 | `nudo:contract-not-projectable` | L1 | error | 组装侧车 round-trip 重解析失败 —— 不写任何文件（引擎债） |
 | **`nudo:entry-may-throw`** | **L2** | **error**（默认） | 入口/导出函数有未消化 may-throw |
-| **`nudo:module-throw`** | **L2** | **error**（默认） | 模块顶层代码**必然抛**（句法上无条件的 `throw`）⇒ 模块永远无法被导入、未被分析 —— 所有导出都不可用。fail-closed；每模块一条；与 `nudo:internal`（引擎回落）、`nudo:unsupported:*`（能力边界）都不是一回事 |
+| **`nudo:module-throw`** | **L2** | **error**（默认） | 模块顶层代码**必然抛**（句法上无条件的 `throw`）⇒ 模块永远无法被导入、未被分析 —— 所有导出都不可用。fail-closed；每模块一条；与 `nudo:internal`（引擎回落）、`nudo:unsupported-syntax`（单个声明本地降级）都不是一回事 |
 | `nudo:may-throw` | test / L2 线索 | warning | case 路径可能抛（含内部）；L2 可升格入口 throws |
 | `nudo:unknown-inference` | 引擎债 | warning | 签名出现真 `unknown`（推导失败）—— 入口无约束参数是 `any`，不走此码 |
 | `nudo:unknown-recv` | 引擎债 | warning | `unknown` 接收者成员访问 —— **不得**替代 L2 throws 建模 |
 | `nudo:builtin-unknown` | 引擎债 | warning | API 未被 env/推理覆盖（如未建模全局）。优先 `@nudo:env` / mock |
 | `nudo:opaque-result` | 引擎 | info | 求值返回 opaque / 无信息 Abs |
+| `nudo:unsupported-syntax` | 引擎 | warning | 声明使用了模型未覆盖的语法（`using` / `await using`、类 `accessor`、装饰器、合并的 `namespace` / `enum`）——该声明降级为 `unknown`，同级声明仍被分析。可用 `@nudo:skip => T` / `// @nudo:opaque => T` 逃生 |
 | `nudo:recursion-truncated` | 引擎 | info | 递归求值被截断 —— `reason: cycle`（同抽象实参在栈上；预算解不开）或 `depth`/`calls`（预算用尽） |
 | `nudo:loop-truncated` | 引擎 | info | 循环退出条件越过迭代预算仍具体真；循环状态拓宽（不是调用预算） |
 | `nudo:type-expansion-truncated` | 引擎 | info | 类型注解触及类型展开上限（递归类型展开到层数上限，或展开预算用尽）；越过上限的声明域放宽为 `any`（不是调用预算） |
 | `nudo:fork-truncated` | 引擎 | info | 分支展开（`$fork`）预算用尽；结果拓宽 |
 | `nudo:host-effect-blocked` | 引擎 | info | 宿主副作用函数（`fetch` / 定时器等）分析期不真实执行 —— 结果拓宽为 `unknown#opaque`。用 `@nudo:mock` / `@nudo:env` 打桩 |
-| `nudo:internal` | 引擎 | error | 该文件的检查闸门**没能跑完**（引擎内部回落 —— 例如模块求值失败）⇒ 该文件的导出**无法被验证** ⇒ **fail-closed**：`nudo check` 以非零码退出、`nudo health` 报 `Result: FAIL`。与 `nudo:unsupported:*`（能力边界）、`nudo:opaque-result`（推断精度）都不是一回事 |
+| `nudo:internal` | 引擎 | error | 该文件的检查闸门**没能跑完**（引擎内部回落 —— 例如模块求值失败）⇒ 该文件的导出**无法被验证** ⇒ **fail-closed**：`nudo check` 以非零码退出、`nudo health` 报 `Result: FAIL`。与 `nudo:unsupported-syntax`（单个声明本地降级）、`nudo:opaque-result`（推断精度）都不是一回事 |
 | `nudo:no-signature` | 引擎/L1 | warning | 函数无法泛化为符号 Abs（CJS/匿名形态仍走入口 fallback 执法 L2） |
 | `nudo:no-method` | 引擎 | error（原始类型接收者）/ warning | 成员访问无法解析 —— ``Method 'x' does not exist on type 'T'``。与 `nudo:unknown-recv` 不同 |
 | `nudo:mock-invalid` | 引擎 | warning | `@nudo:mock` 表达式不是已知形态（stub/spy/mock、箭头函数、类型表达式） |

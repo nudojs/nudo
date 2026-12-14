@@ -112,18 +112,19 @@ The `onboarding` block is printed only when the whole run is pristine — zero `
 | `nudo:contract-multi-declarator` | L1 | warning | `@generated` section hand-merged into one multi-declarator export — kept verbatim |
 | `nudo:contract-not-projectable` | L1 | error | Assembled sidecar failed round-trip re-parse — nothing written (engine debt) |
 | **`nudo:entry-may-throw`** | **L2** | **error** (default) | Entry/export function has undigested may-throw |
-| **`nudo:module-throw`** | **L2** | **error** (default) | The module's top-level code always throws (syntactic unconditional `throw`) ⇒ the module can never be imported and was not analysed — every export is unavailable. Fail-closed; one per module; distinct from `nudo:internal` (engine fallback) and `nudo:unsupported:*` (capability boundary) |
+| **`nudo:module-throw`** | **L2** | **error** (default) | The module's top-level code always throws (syntactic unconditional `throw`) ⇒ the module can never be imported and was not analysed — every export is unavailable. Fail-closed; one per module; distinct from `nudo:internal` (engine fallback) and `nudo:unsupported-syntax` (a single declaration degraded locally) |
 | `nudo:may-throw` | test / L2 clue | warning | Case path may throw (internal included); L2 can elevate entry throws |
 | `nudo:unknown-inference` | engine debt | warning | True `unknown` on a signature (inference failed) — unconstrained entry params are `any`, not this code |
 | `nudo:unknown-recv` | engine debt | warning | Member access on `unknown` receiver — does **not** replace L2 throws modeling |
 | `nudo:builtin-unknown` | engine debt | warning | API not covered by env/inference (e.g. unmodeled global). Prefer `@nudo:env` / mock |
 | `nudo:opaque-result` | engine | info | Evaluation returned opaque / uninformative Abs |
+| `nudo:unsupported-syntax` | engine | warning | A declaration uses syntax the model does not cover (`using` / `await using`, class `accessor`, decorators, merged `namespace` / `enum`) — that declaration degrades to `unknown`; siblings are still analyzed. Opt out with `@nudo:skip => T` / `// @nudo:opaque => T` |
 | `nudo:recursion-truncated` | engine | info | Recursive evaluation cut short — `reason: cycle` (same abstract args on stack; a budget cannot lift it) or `depth`/`calls` (budget ran out) |
 | `nudo:loop-truncated` | engine | info | Loop exit condition stayed concrete-true past the iteration budget; loop state widened (not the call budget) |
 | `nudo:type-expansion-truncated` | engine | info | A type annotation hit a type-expansion bound (a recursive type unfolded to its depth limit, or the expansion budget); the declared domain past the bound widened to `any` (not the call budget) |
 | `nudo:fork-truncated` | engine | info | Branch-expansion (`$fork`) budget hit; result widened |
 | `nudo:host-effect-blocked` | engine | info | Host side-effect function (`fetch` / timers / …) not executed during analysis — result widened to `unknown#opaque`. Mock with `@nudo:mock` / `@nudo:env` |
-| `nudo:internal` | engine | error | The check gate could **not** run to completion for this file (engine internal fallback — e.g. the module failed to evaluate) ⇒ the file's exports could not be verified ⇒ **fail-closed**: `nudo check` exits non-zero and `nudo health` reports `Result: FAIL`. Distinct from `nudo:unsupported:*` (capability boundary) and from `nudo:opaque-result` (inference precision) |
+| `nudo:internal` | engine | error | The check gate could **not** run to completion for this file (engine internal fallback — e.g. the module failed to evaluate) ⇒ the file's exports could not be verified ⇒ **fail-closed**: `nudo check` exits non-zero and `nudo health` reports `Result: FAIL`. Distinct from `nudo:unsupported-syntax` (a single declaration degraded locally) and from `nudo:opaque-result` (inference precision) |
 | `nudo:no-signature` | engine/L1 | warning | Function could not be generalized (CJS/anon forms still get L2 via entry fallback) |
 | `nudo:no-method` | engine | error (primitive receivers) / warning | Member access cannot resolve — ``Method 'x' does not exist on type 'T'``. Distinct from `nudo:unknown-recv` |
 | `nudo:mock-invalid` | engine | warning | `@nudo:mock` expression is not a known pattern (stub/spy/mock, arrow, type expression) |
