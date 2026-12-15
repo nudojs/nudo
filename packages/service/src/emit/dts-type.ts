@@ -19,7 +19,7 @@ import {
   type Abs,
   type LiteralValue,
 } from "@nudojs/core";
-import { widenTopLevelAbs } from "./abs-widen.ts";
+import { widenTopLevelAbs } from "./semantic/widen-leaf.ts";
 import {
   escapeTemplateTypeFixed,
   formatObjectKey,

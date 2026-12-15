@@ -12,6 +12,8 @@
  * It never reads products back into Abs and defines no universal IR.
  */
 export {
+  chooseContractOnlyParamRoute,
+  chooseContractOnlyReturnRoute,
   chooseEntryRoute,
   contractFaceOf,
   contractParamsSupersedeHof,
@@ -19,6 +21,10 @@ export {
   resolveEntryEvidence,
   type AbsEvidence,
   type AbsProvenance,
+  type ContractOnlyParamRoute,
+  type ContractOnlyParamRouteInput,
+  type ContractOnlyReturnRoute,
+  type ContractOnlyReturnRouteInput,
   type ContractParam,
   type DtsContractFace,
   type EntryAbsInput,
@@ -40,6 +46,18 @@ export {
   type OptionalParamSlotInput,
   type TupleShapeView,
 } from "./decisions.ts";
+
+export {
+  contractParamFace,
+  contractReturnFace,
+  contractSeedArgs,
+  effectiveContractReturnFace,
+  observedReturnFace,
+  resolveDtsContractFace,
+  shouldSeedDtsContractReturn,
+  type FaceContext,
+  type ParamFace,
+} from "./contract-entry.ts";
 
 export {
   widenForSite,

@@ -26,6 +26,8 @@ import {
 } from "./dts-ir.ts";
 import { isNoInfoType, sanitizeParamName } from "./dts-text.ts";
 import {
+  chooseContractOnlyParamRoute,
+  chooseContractOnlyReturnRoute,
   chooseEntryRoute,
   resolveEntryAbs,
   widenForSite,
@@ -1176,15 +1178,25 @@ export function contractOnlySignature(
     const defaultType = paramDefaultType(fn, i, isRest, surface);
     const hitRender = contractParamRenderAbs(hit);
     const hofAbs = hofByParam.get(decl.name);
-    const typeStr = hitRender
-      ? contractParamType(hitRender, isRest, typeVars)
-      : hofAbs
-        ? restParamType(
-            widenForSite(substAbs(hofAbs, hofSubst), "hofParam"),
-            isRest,
-            typeVars,
-          )
-        : (defaultType ?? (isRest ? "unknown[]" : "unknown"));
+    const paramRoute = chooseContractOnlyParamRoute({
+      hasContract: hitRender !== undefined,
+      hasHof: hofAbs !== undefined,
+      hasDefault: defaultType !== undefined,
+    });
+    const typeStr =
+      paramRoute === "contract" && hitRender
+        ? contractParamType(hitRender, isRest, typeVars)
+        : paramRoute === "hof" && hofAbs
+          ? restParamType(
+              widenForSite(substAbs(hofAbs, hofSubst), "hofParam"),
+              isRest,
+              typeVars,
+            )
+          : paramRoute === "default" && defaultType !== undefined
+            ? defaultType
+            : isRest
+              ? "unknown[]"
+              : "unknown";
     // 可选性（与 computeMainSignature 同口径）：契约级 ∪ 声明级（默认值）。
     // BUG-108：契约覆盖该位时旧实现**只看契约级** ⇒ 与 standard 面互斥；
     // 声明级默认值是 JS 语义的「可省略」，契约没否决它 ⇒ 两来源取并。
@@ -1216,10 +1228,14 @@ export function contractOnlySignature(
       ? { observed: [fn.combinedAbs] }
       : {}),
   });
+  const returnRoute = chooseContractOnlyReturnRoute({
+    hasContract: returnResolution.provenance === "declared" && returnResolution.abs !== undefined,
+    hasObserved: returnResolution.abs !== undefined,
+  });
   const returnType =
-    returnResolution.provenance === "declared" && returnResolution.abs
+    returnRoute === "contract" && returnResolution.abs
       ? contractReturnTSType(returnResolution.abs, typeVars)
-      : returnResolution.abs
+      : returnRoute === "observed" && returnResolution.abs
         ? absToTSTypeIr(widenForSite(returnResolution.abs, "raw"), typeVars)
         : "unknown";
   // 可达性过滤：只发射在最终签名文本里真正出现的类型形参

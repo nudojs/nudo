@@ -11,87 +11,17 @@
  * uses `joinAbs`, and if a join throws the first observed value wins (instead of
  * aborting the projection).
  */
-import { joinAbs, type Abs } from "@nudojs/core";
-import {
-  DIAG,
-  declaredOf,
-  degradedOf,
-  observedOf,
-  resolvePublicType,
-  type DiagCode,
-  type Evidence,
+import type { Abs } from "@nudojs/core";
+// 通用入口证据优先级原语已迁至 core（internal 面）；此处只做 re-export 保持
+// service semantic 的模块导出不变，service-only 路由 / contract face 留在本文件。
+export {
+  resolveEntryAbs,
+  resolveEntryEvidence,
+  type AbsEvidence,
+  type AbsProvenance,
+  type EntryAbsInput,
+  type EntryAbsResolution,
 } from "@nudojs/core/internal";
-
-export type AbsEvidence = Evidence<Abs>;
-export type AbsProvenance = AbsEvidence["kind"];
-
-export type EntryAbsInput = {
-  /** Handwritten contract evidence (highest precedence). */
-  readonly contract?: Abs;
-  /** Annotation / declaration evidence (second declared source). */
-  readonly annotation?: Abs;
-  /** Observed Abs values (call/case evidence), joined in order. */
-  readonly observed?: readonly Abs[];
-  /** Optional path count per observed source (defaults to 1 each). */
-  readonly observedPaths?: readonly number[];
-  /** Degraded reason when neither declared nor observed evidence exists. */
-  readonly degraded?: DiagCode;
-};
-
-export type EntryAbsResolution = {
-  /** Winning lattice node, preserving Abs + provenance explicitly. */
-  readonly evidence: AbsEvidence;
-  readonly provenance: AbsProvenance;
-  /** Winning Abs; undefined only when provenance is `degraded`. */
-  readonly abs: Abs | undefined;
-};
-
-/** Legacy join fallback: on a throwing join, the first observed value wins. */
-function safeObservedJoin(fallback: Abs): (a: Abs, b: Abs) => Abs {
-  let failed = false;
-  return (a, b) => {
-    if (failed) return fallback;
-    try {
-      return joinAbs(a, b);
-    } catch {
-      failed = true;
-      return fallback;
-    }
-  };
-}
-
-/**
- * Resolve explicit `Evidence<Abs>` sources through core's precedence lattice.
- */
-export function resolveEntryEvidence(sources: readonly AbsEvidence[]): EntryAbsResolution {
-  const firstObserved = sources.find((s) => s.kind === "observed")?.value;
-  const join =
-    firstObserved === undefined ? joinAbs : safeObservedJoin(firstObserved);
-  const evidence = resolvePublicType(sources, join);
-  return {
-    evidence,
-    provenance: evidence.kind,
-    abs: evidence.kind === "degraded" ? undefined : evidence.value,
-  };
-}
-
-/**
- * Resolve a public entry Abs from declared / observed Abs inputs.
- *
- * Precedence: contract > annotation > joined observed values > degraded. The final
- * `degraded` source only applies when no declared/observed Abs was supplied.
- */
-export function resolveEntryAbs(input: EntryAbsInput): EntryAbsResolution {
-  const sources: AbsEvidence[] = [];
-  if (input.contract !== undefined) sources.push(declaredOf(input.contract, "contract"));
-  if (input.annotation !== undefined) sources.push(declaredOf(input.annotation, "annotation"));
-  const observed = input.observed ?? [];
-  for (let i = 0; i < observed.length; i++) {
-    sources.push(observedOf(observed[i]!, input.observedPaths?.[i] ?? 1));
-  }
-  sources.push(degradedOf(input.degraded ?? DIAG.unknownInference));
-  return resolveEntryEvidence(sources);
-}
 
 // ---------------------------------------------------------------------------
 // Route decisions (renderer-facing provenance)
@@ -121,6 +51,46 @@ export function chooseEntryRoute(input: EntryRouteInput): EntryRoute {
   if (input.hasRelation) return "hof";
   if (input.hasObserved) return "observed";
   return "degraded";
+}
+
+/**
+ * Contract-only param source precedence (`contractOnlySignature`):
+ * declared contract slot > HOF relation > JS default-value evidence > unknown.
+ */
+export type ContractOnlyParamRoute = "contract" | "hof" | "default" | "unknown";
+
+export type ContractOnlyParamRouteInput = {
+  readonly hasContract: boolean;
+  readonly hasHof: boolean;
+  readonly hasDefault: boolean;
+};
+
+export function chooseContractOnlyParamRoute(
+  input: ContractOnlyParamRouteInput,
+): ContractOnlyParamRoute {
+  if (input.hasContract) return "contract";
+  if (input.hasHof) return "hof";
+  if (input.hasDefault) return "default";
+  return "unknown";
+}
+
+/**
+ * Contract-only return precedence (`contractOnlySignature`): declared contract
+ * return > observed fallback (raw widen) > unknown.
+ */
+export type ContractOnlyReturnRoute = "contract" | "observed" | "unknown";
+
+export type ContractOnlyReturnRouteInput = {
+  readonly hasContract: boolean;
+  readonly hasObserved: boolean;
+};
+
+export function chooseContractOnlyReturnRoute(
+  input: ContractOnlyReturnRouteInput,
+): ContractOnlyReturnRoute {
+  if (input.hasContract) return "contract";
+  if (input.hasObserved) return "observed";
+  return "unknown";
 }
 
 /**

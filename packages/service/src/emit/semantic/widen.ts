@@ -14,14 +14,15 @@
  *   - hofReturn     → no widen (same; preserves current HOF raw-return publication)
  *   - raw           → no widen (explicit legacy raw declared/skip fallback)
  *
- * Import direction: semantic/widen → dts-widen → dts-context → dts-type. Therefore
- * `dts-type.ts` must not import this module (would close a cycle); it consumes the
- * leaf `semantic/decisions.ts` instead. `dts-widen.ts` likewise imports only the leaf.
+ * Import direction: semantic/widen → semantic/widen-rules → dts-context → dts-type
+ * → semantic/decisions + semantic/widen-leaf. Therefore `dts-type.ts` must not import
+ * this module (would close a cycle); it consumes the leaves directly. `dts-widen.ts`
+ * and `abs-widen.ts` are pure compatibility re-export shims.
  */
 import type { Abs } from "@nudojs/core";
 import { widenObservationAbs, type ProjectionBudget } from "@nudojs/core/internal";
-import { widenTopLevelAbs } from "../abs-widen.ts";
-import { widenModuleValueAbs, widenParamAbs, widenReturnAbs } from "../dts-widen.ts";
+import { widenModuleValueAbs, widenParamAbs, widenReturnAbs } from "./widen-rules.ts";
+import { widenTopLevelAbs } from "./widen-leaf.ts";
 
 export type WidenSite =
   | "observation"

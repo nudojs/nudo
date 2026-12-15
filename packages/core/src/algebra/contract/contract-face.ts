@@ -45,6 +45,11 @@ import {
 import { literalMeetsConstraint } from "../domain-membership.ts";
 import type { EffectiveContract } from "./contract.ts";
 import {
+  contractParamBindings,
+  enforcedReturnConstraint,
+  isEnforcedContract,
+} from "./decision.ts";
+import {
   createScopedSlot,
   registerCollectorScopeParticipant,
 } from "../collector-scope.ts";
@@ -243,8 +248,7 @@ export function contractFacesFromEffectiveContract(
   eff: EffectiveContract,
   paramNames: string[],
 ): FnContractFaces | undefined {
-  if (eff.source !== "handwritten") return undefined;
-  const conflictParams = eff.conflict?.params ?? [];
+  if (!isEnforcedContract(eff)) return undefined;
   // ABS-01：契约内 binder 表跨形参树 / 返回树共享（ref 可跨槽引用 bind）
   const binders = eff.binders
     ? new Map<string, NudoConstraint>(Object.entries(eff.binders))
@@ -252,18 +256,19 @@ export function contractFacesFromEffectiveContract(
   const paramFaces: Array<Abs | undefined> = [];
   const paramAnchors: string[] = [];
   let hasFace = false;
-  for (const e of eff.params) {
-    const idx = paramNames.indexOf(e.param);
-    if (idx < 0 || conflictParams.includes(e.param)) continue;
-    paramFaces[idx] = constraintToEntryAbs(e.constraint, e.param, undefined, binders);
-    paramAnchors[idx] = e.param;
+  // 不传 formals ⇒ 精确展示名命中（契约面只锚简单形参位；解构/别名的
+  // C4.1 投影仍由 generalize 自身执法路径负责）。
+  for (const e of contractParamBindings(eff, paramNames)) {
+    paramFaces[e.index] = constraintToEntryAbs(e.constraint, e.param, undefined, binders);
+    paramAnchors[e.index] = e.param;
     hasFace = true;
   }
   let returns: Abs | undefined;
   let returnsConstraint: NudoConstraint | undefined;
-  if (eff.returns && !eff.conflict?.returns) {
-    returns = constraintToEntryAbs(eff.returns.constraint, "return", undefined, binders);
-    returnsConstraint = eff.returns.constraint;
+  const returnConstraint = enforcedReturnConstraint(eff);
+  if (returnConstraint !== undefined) {
+    returns = constraintToEntryAbs(returnConstraint, "return", undefined, binders);
+    returnsConstraint = returnConstraint;
     hasFace = true;
   }
   return hasFace

@@ -39,7 +39,6 @@ import {
   contractSegmentLocs,
   extractAssumeSegs,
   extractInvariantSegs,
-  extractRefineReturnFromSource,
   fnTopLevelLocalNames,
   refineDiagCount,
   setRefineDiagCollector,
@@ -59,6 +58,12 @@ import {
   takeContractDiagsSince,
   type EffectiveContract,
 } from "../contract/contract.ts";
+import {
+  enforcedReturnConstraint,
+  isEnforcedContract,
+  resolveReturnContractDisplay,
+  unmatchedContractParams,
+} from "../contract/decision.ts";
 import {
   constraintToEntryAbs,
   type NudoConstraint,
@@ -646,27 +651,9 @@ function makeSameFileFaceResolver(
  * rest 裸名 / 嵌套点路径）之外的契约形参名 = 对不上的名字。冲突位（合取
  * 不可满足）不算对不上——它由 nudo:contract-conflict 报。
  *
- * **同文件路径与跨模块桥接路径共用这一段计算**（Bug 1023）⇒ 两边口径不再
- * 分叉：跨模块不得「一边报 mismatch 一边静默丢义务」。
+ * 同文件路径与跨模块桥接路径共用 `unmatchedContractParams`
+ * （contract/decision.ts，Bug 1023）⇒ 两边口径不再分叉。
  */
-function unmatchedContractParams(
-  eff: EffectiveContract,
-  formalDisplay: string[],
-  formals: FormalParam[],
-): string[] {
-  const contractNames = contractParamNameSet(formals);
-  const display = new Set(formalDisplay);
-  const conflictNames = new Set(eff.conflict?.params ?? []);
-  return eff.params
-    .map((p) => p.param)
-    .filter(
-      (p) =>
-        p &&
-        !display.has(p) &&
-        !contractNames.has(p) &&
-        !conflictNames.has(p),
-    );
-}
 
 /** nudo:contract-param-mismatch 诊断（同文件 / 跨模块共用文案与 severity） */
 function paramMismatchIssue(
@@ -768,7 +755,7 @@ function attachCrossModuleContractFaces(
     }
     const { faces, eff } = facesFor(depSource, depPath, name, paramNames);
     if (faces) attachContractFaces(v as object, faces);
-    if (eff?.source === "handwritten") {
+    if (isEnforcedContract(eff)) {
       const unknownParams = unmatchedContractParams(eff, paramNames, formals);
       if (unknownParams.length > 0) {
         mismatchIssues.push(
@@ -1380,10 +1367,16 @@ function checkSourceInner(
     fnName: string,
     returns: NudoConstraint,
   ): { display: string; contractSource: ReturnContractSource } => {
-    const named = extractRefineReturnFromSource(source, fnName, {
-      loadModule: refineLoad,
-      fromFile: refineFrom,
-    });
+    // 规范返回显示/来源（源码指令名优先；侧车无名单 → formatConstraint）
+    const { display, contractSource } = resolveReturnContractDisplay(
+      source,
+      fnName,
+      () => formatConstraint(returns),
+      {
+        loadModule: refineLoad,
+        fromFile: refineFrom,
+      },
+    );
     // ABS-01：依赖式返回契约（return > x）引用的名字必须是形参 / 顶层局部
     // ——跨面 fail-closed（与 @nudo:assume 同口径），不得静默退化成「证不出」
     const relNames = returns.relational ? termVarNamesOf(returns.relational.term) : [];
@@ -1403,9 +1396,6 @@ function checkSourceInner(
         });
       }
     }
-    const display = named?.name ?? formatConstraint(returns);
-    // #378：约束来源（源码指令 vs 侧车 fn() 返回槽）——文案要反映真实来源
-    const contractSource: ReturnContractSource = named ? "directive" : "sidecar";
     const binderTable = effectiveContractCached(fnName)?.binders;
     returnContracts.set(fnName, {
       display,
@@ -1665,21 +1655,16 @@ function checkSourceInner(
         ...(isEntryFn ? { entry: true } : {}),
       });
       // 返回后置照常执法：声明了返回类型就对着契约查（未声明 = any → 不猜）
-      if (
-        declared &&
-        eff &&
-        eff.source === "handwritten" &&
-        eff.returns &&
-        !eff.conflict?.returns
-      ) {
+      const skipReturnConstraint = enforcedReturnConstraint(eff);
+      if (declared && eff && skipReturnConstraint) {
         const { display, contractSource } = recordReturnContract(
           name,
-          eff.returns.constraint,
+          skipReturnConstraint,
         );
         const retIssues = checkReturnConstraint(
           name,
           display,
-          eff.returns.constraint,
+          skipReturnConstraint,
           declared,
           {
             // #369 / #372：issue 构造处带函数声明位置
@@ -1920,7 +1905,7 @@ function checkSourceInner(
     // - 返回后置仅 handwritten 执法（generated = 事实快照，drift 另行）
     if (hasRefineDirective || (exportedNames?.has(name) ?? false)) {
       const eff = effectiveContractCached(name);
-      if (eff?.source === "handwritten") {
+      if (isEnforcedContract(eff)) {
         // C4.1：契约面 = formals（默认参名 / rest 裸名 / 解构顶层绑定名）
         // 形参名对不上形参表 → nudo:contract-param-mismatch（C4.5；不再静默跳过）
         // ——与跨模块桥接路径共用 unmatchedContractParams（Bug 1023 同口径）
@@ -1995,15 +1980,11 @@ function checkSourceInner(
       }
       // 返回后置仅 handwritten 执法（generated = 事实快照，drift 另行）；
       // 返回位 conflict（合取不可满足）时跳过——矛盾契约不该误诊为函数体违例
-      if (
-        eff &&
-        eff.source === "handwritten" &&
-        eff.returns &&
-        !eff.conflict?.returns
-      ) {
+      const fnReturnConstraint = enforcedReturnConstraint(eff);
+      if (eff && fnReturnConstraint) {
         const { display, contractSource } = recordReturnContract(
           name,
-          eff.returns.constraint,
+          fnReturnConstraint,
         );
         // #367：本次证明**实际消费过**的引理（记账集 ∩ 本函数声明的合法前提）
         const consumedAssume = assumePhi
@@ -2024,9 +2005,8 @@ function checkSourceInner(
               }),
             )
           : undefined;
-        const returns = eff.returns;
         const checkReturn = (): CheckIssue[] =>
-          checkReturnConstraint(name, display, returns.constraint, g.symbolic, {
+          checkReturnConstraint(name, display, fnReturnConstraint, g.symbolic, {
             // #369 / #372：issue 构造处带函数声明位置
             loc: findFnLoc(file, name),
             source: contractSource,

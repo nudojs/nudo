@@ -8,7 +8,7 @@
  * Rules here are extracted verbatim from existing dts projection paths. They are pure
  * predicates / small Abs transforms (no rendering, no context, no I/O).
  */
-import { abs as makeAbs, provenanceOf, type Abs } from "@nudojs/core";
+import { abs as makeAbs, provenanceOf, withProvenance, type Abs } from "@nudojs/core";
 
 // ---------------------------------------------------------------------------
 // Provenance / declaration-position publication
@@ -164,4 +164,69 @@ export function optionalSlotPrototypeCollision(
     typeKind !== "truncated" &&
     Object.hasOwn(Object.prototype, key)
   );
+}
+
+// ---------------------------------------------------------------------------
+// Widen provenance / synthetic OOB decisions
+// ---------------------------------------------------------------------------
+
+/**
+ * 声明 / 断言来源的字面量标量：不是「一次观测」，字面量域必须保真。
+ */
+export function isDeclaredProvenance(a: Abs): boolean {
+  const p = provenanceOf(a);
+  return p === "declared" || p === "asserted";
+}
+
+/**
+ * 声明 / 断言来源的**字面量联合**（`k: "a" | "b"` 的形参流出）：成员是该声明
+ * 的一部分，自身不带来源标记 ⇒ 从 sum 继承（只补缺，不改写已有来源）。
+ */
+export function inheritProvenance(m: Abs, parent: Abs): Abs {
+  const p = provenanceOf(parent);
+  if (p !== "declared" && p !== "asserted") return m;
+  if (m.facets !== undefined || m.shape.k !== "prim" || m.term?.op !== "lit") return m;
+  return withProvenance(m, p);
+}
+
+/** A literal scalar carrying declared/asserted provenance. */
+export function isDeclaredLiteral(a: Abs): boolean {
+  return a.term?.op === "lit" && isDeclaredProvenance(a);
+}
+
+/** Synthetic unknown result of partial OOB indexing (`arr[i]` out of bounds). */
+export function isSyntheticOobAbs(a: Abs): boolean {
+  if (provenanceOf(a) === "synthetic") return true;
+  return (
+    a.conf === "partial" &&
+    a.shape.k === "unknown" &&
+    a.term?.op === "lit" &&
+    a.term.value === undefined
+  );
+}
+
+/** Remove synthetic OOB arms from sum/arr/tuple shapes before return widen. */
+export function stripSyntheticOobArms(a: Abs): Abs {
+  if (a.shape.k === "sum") {
+    const members = a.shape.members
+      .filter((m) => !isSyntheticOobAbs(m))
+      .map((m) => stripSyntheticOobArms(m));
+    if (members.length === 0) return a;
+    if (members.length === 1) return members[0]!;
+    return { ...a, shape: { k: "sum", members } };
+  }
+  if (a.shape.k === "arr") {
+    const element = stripSyntheticOobArms(a.shape.element);
+    return element === a.shape.element ? a : { ...a, shape: { k: "arr", element } };
+  }
+  if (a.shape.k === "tuple") {
+    let changed = false;
+    const elements = a.shape.elements.map((m) => {
+      const w = stripSyntheticOobArms(m);
+      if (w !== m) changed = true;
+      return w;
+    });
+    return changed ? { ...a, shape: { ...a.shape, elements } } : a;
+  }
+  return a;
 }

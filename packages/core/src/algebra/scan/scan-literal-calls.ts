@@ -36,13 +36,18 @@ import {
   type EffectiveContract,
   type EffectiveContractOpts,
 } from "../contract/contract.ts";
+import {
+  contractParamBindings,
+  enforcedContractOptionalIndexes,
+  isEnforcedContract,
+} from "../contract/decision.ts";
 import { generalizeFromAst, type PolyFn } from "../generalize.ts";
 import {
   loadModuleDepsFingerprint,
   type LoadDepsFingerprint,
 } from "../key/load-deps-fp.ts";
 import { checkCallSite } from "../diagnostics/diagnostics.ts";
-import { locateContractParam, withOptionalParams, type FormalParam } from "../format/param-surface.ts";
+import { withOptionalParams, type FormalParam } from "../format/param-surface.ts";
 import type { Abs } from "../abs.ts";
 import { hashSource } from "../key/hash-source.ts";
 import type { Phi, Pred } from "../pred.ts";
@@ -200,96 +205,40 @@ export function scanLiteralCalls(
     return sameFileDepsFp;
   };
 
-  /** effectiveContract → [paramIdx, RefineEntry, fieldPath?, rest?]（C4.1：解构契约带
-   *  字段投影；#137：fieldPath 为多段路径，展示用点连接串 = fieldPath.join(".")）
-   *  conflict 位跳过：契约本身不可满足时调用点不该被当成违例（§2.1 / contract.ts conflict 注释）
+  /** effectiveContract → [paramIdx, RefineEntry, fieldPath?, rest?, fieldIndex?]
+   *  （C4.1：解构契约带字段投影；#137：fieldPath 为多段路径，展示用点连接
+   *  串 = fieldPath.join(".")）。位置映射、handwritten 闸门与 conflict 过滤
+   *  统一由 contract/decision.ts 决策。
    *
-   *  Bug 400：第 4 位 = **rest 形参**标记。`locateContractParam` 明明算出了
-   *  `hit.rest`，此前在 `entries.push` 里被**丢掉** ⇒ 下游（执法侧）无从知道
-   *  「这个形参吃的是该位之后的**全部**实参」⇒ rest 形参拿到的是**首个**实参
-   *  ⇒ 合法调用被误判（「实参 1 ⊭ array 约束」）。 */
+   *  Bug 400：第 4 位 = **rest 形参**标记。`locateContractParam` 算出的
+   *  `hit.rest` 必须透传；否则 rest 形参拿到的是**首个**实参 ⇒ 合法调用
+   *  被误判（「实参 1 ⊭ array 约束」）。 */
   const contractToIndexed = (
-    ei: EffectiveContract,
+    ei: EffectiveContract | undefined,
     paramNames: string[],
     formals?: FormalParam[],
   ): Array<
     [number, RefineEntry, string[] | undefined, boolean | undefined, number | undefined]
-  > => {
-    const conflict = new Set(ei.conflict?.params ?? []);
-    const entries: Array<
-      [number, RefineEntry, string[] | undefined, boolean | undefined, number | undefined]
-    > = [];
-    for (const { param, constraint } of ei.params) {
-      if (!param || conflict.has(param)) continue;
-      const idx = paramNames.indexOf(param);
-      if (idx >= 0) {
-        // 展示名直接命中：若该位是 rest 形参（展示名带 "..." 前缀），同样标 rest
-        const fp = formals?.[idx];
-        entries.push([
-          idx,
-          { param, pred: instantiateConstraint(constraint, param), constraint },
-          undefined,
-          fp?.kind === "rest" ? true : undefined,
-          undefined,
-        ]);
-        continue;
-      }
-      // C4.1：契约名不在求值展示名里 → formals / locateContractParam
-      // （解构顶层绑定名、默认参名、rest 裸名；#137 嵌套点路径）
-      if (formals && formals.length > 0) {
-        const hit = locateContractParam(formals, param);
-        if (hit) {
-          entries.push([
-            hit.index,
-            { param, pred: instantiateConstraint(constraint, param), constraint },
-            // Bug 8：数组解构命中带 `fieldIndex`（元素下标）⇒ **不能**把
-            // `hit.field`（展示名）当对象槽路径退回；否则每个调用都投影失败
-            // ⇒ `missing field x` 假红。`fieldPath` 只对对象解构 / 点路径成立。
-            hit.fieldPath ??
-              (hit.field !== undefined && hit.fieldIndex === undefined
-                ? [hit.field]
-                : undefined),
-            hit.rest === true ? true : undefined,
-            hit.fieldIndex,
-          ]);
-        }
-      }
-    }
-    return entries;
-  };
-
-  /**
-   * BUG-197：**契约级可选位**（`constraint.isOptional`）→ 形参位次表。
-   *
-   * `.optional()` 在产物面（`nudo export --format dts` 的 `b?: number`、schema
-   * 的 `.optional()`）是「该位可省略」的**权威**来源（Bug 536 的「三来源」序：
-   * 契约级 > 实现签名）⇒ 执法面的元数检查必须同源，否则同一份契约
-   * 「产物说可省、check 说必填」⇒ TS 合法调用被判 `nudo:arg-count`（假红，
-   * BUG-197）。位次映射与 `contractToIndexed` **同一套规则**（展示名直接命中
-   * → `locateContractParam`），本地调用与跨文件调用共用本函数 ⇒ 两面同口径。
-   *
-   * §3.3 执法分档：只有 handwritten 契约执法（generated 段是事实快照、implicit
-   * 无契约）⇒ 其它来源返回空集，与 `checkReqs` 的执法面一致。
-   */
-  const contractOptionalIndexes = (
-    ei: EffectiveContract | undefined,
-    paramNames: string[],
-    formals?: FormalParam[],
-  ): ReadonlySet<number> => {
-    const optional = new Set<number>();
-    if (ei?.source !== "handwritten") return optional;
-    const conflict = new Set(ei.conflict?.params ?? []);
-    for (const { param, constraint } of ei.params) {
-      if (!param || conflict.has(param)) continue;
-      if (constraint.isOptional !== true) continue;
-      let idx = paramNames.indexOf(param);
-      if (idx < 0 && formals && formals.length > 0) {
-        idx = locateContractParam(formals, param)?.index ?? -1;
-      }
-      if (idx >= 0) optional.add(idx);
-    }
-    return optional;
-  };
+  > =>
+    contractParamBindings(ei, paramNames, formals).map(
+      (b): [
+        number,
+        RefineEntry,
+        string[] | undefined,
+        boolean | undefined,
+        number | undefined,
+      ] => [
+        b.index,
+        {
+          param: b.param,
+          pred: instantiateConstraint(b.constraint, b.param),
+          constraint: b.constraint,
+        },
+        b.fieldPath,
+        b.rest ? true : undefined,
+        b.fieldIndex,
+      ],
+    );
 
   // nudo:contract-conflict 只在 check.ts fn 级报告（权威面）：conflict 必然
   // 蕴含源文件含 @nudo:contract/@nudo:contract，fn 级门恒开且必然已报——
@@ -641,7 +590,11 @@ export function scanLiteralCalls(
       ...(opts?.projectDir !== undefined ? { projectDir: opts.projectDir } : {}),
     };
     const ownEi = effectiveContractOf(fnName, source, optsR);
-    const contractOptional = contractOptionalIndexes(ownEi, g?.params ?? [], g?.formals);
+    const contractOptional = enforcedContractOptionalIndexes(
+      ownEi,
+      g?.params ?? [],
+      g?.formals,
+    );
     out.push(
       ...checkCallSite(source, fnName, absArgs, {
         // Bug 1105：个数不可判（非字面量展开）⇒ NaN ⇒ 元数检查两个比较恒假
@@ -666,7 +619,7 @@ export function scanLiteralCalls(
 
     const paramNames = g?.params ?? [];
     // §3.3 执法分档：仅 handwritten 执法；generated 段是事实快照（drift 另报）
-    if (ownEi?.source === "handwritten") {
+    if (isEnforcedContract(ownEi)) {
       const ownFull = contractToIndexed(ownEi, paramNames, g?.formals);
       // Bug 1114：结构通道先跑 ⇒ 它报过的实参位（「实参不是 object」）传给谓词
       // 通道**让位** ⇒ 同一条违例只报一次。
@@ -706,7 +659,9 @@ export function scanLiteralCalls(
       const tg = generalizeFromAst(fwd.target, source, file ? { file } : {});
       const tParams = tg?.params ?? [];
       const tEi = effectiveContractOf(fwd.target, source, optsR);
-      const tFull = tEi?.source === "handwritten" ? contractToIndexed(tEi, tParams, tg?.formals) : [];
+      const tFull = isEnforcedContract(tEi)
+        ? contractToIndexed(tEi, tParams, tg?.formals)
+        : [];
       if (tFull.length > 0) {
         const wrapperArgOfTarget = new Map<number, number>();
         fwd.map.forEach((wrapperIdx, targetIdx) => {
@@ -807,9 +762,13 @@ export function scanLiteralCalls(
         ...(opts?.projectDir !== undefined ? { projectDir: opts.projectDir } : {}),
       };
       const ei = effectiveContractOf(ext.fnName, ext.source, eiOpts);
-      // BUG-197：契约级可选位 —— 与本地调用**共用** `contractOptionalIndexes`
+      // BUG-197：契约级可选位 —— 与本地调用**共用** `enforcedContractOptionalIndexes`
       // （同一套位次映射 + 同一 handwritten 档）⇒ 本地 / 跨文件两面同结论。
-      const contractOptional = contractOptionalIndexes(ei, paramNames, g?.formals);
+      const contractOptional = enforcedContractOptionalIndexes(
+        ei,
+        paramNames,
+        g?.formals,
+      );
       // Bug 364：调用点验证面接进产品路径（跨文件被调方）
       out.push(
         ...checkCallSite(ext.source, ext.fnName, absArgs, {
@@ -824,7 +783,7 @@ export function scanLiteralCalls(
         }),
       );
       // §3.3 执法分档：仅 handwritten 执法；generated 段不执法
-      if (ei?.source === "handwritten") {
+      if (isEnforcedContract(ei)) {
         full = contractToIndexed(ei, paramNames, g?.formals);
       }
     } catch {

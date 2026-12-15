@@ -4,29 +4,18 @@
  * dts 只发射**导出面**（export / export default / CJS exports —— 与 check entry
  * 表同源 `localNamedExports`；导出 class 的实例方法按 Class 前缀放行）。
  */
-import {
-  abs as makeAbs,
-  formatConstraint,
-  type Abs,
-  type EffectiveContract,
-} from "@nudojs/core";
+import type { Abs, EffectiveContract } from "@nudojs/core";
 import {
   classMemberEntryPartsOf,
-  contractFaceOf,
   projectFunctionDts,
   projectModuleDts,
+  resolveDtsContractFace,
   type DtsContractFace,
   type DtsFunctionProjection,
   type DtsModuleExtras,
   type DtsModuleSurface,
 } from "@nudojs/service/emit";
-import { tryEvalCall, type FunctionAnalysis } from "@nudojs/service";
-import {
-  contractParamFace,
-  contractSeedArgs,
-  effectiveContractReturnFace,
-  type ParamFace,
-} from "./contract-face.ts";
+import type { FunctionAnalysis } from "@nudojs/service";
 
 /** dts 面的逐函数条目（模块面合成用：类声明一次一类 + 再导出 + brand 类）。 */
 export type DtsFaceEntry = {
@@ -64,35 +53,13 @@ export function dtsFaceEntry(
   evalMocks: Record<string, Abs> | undefined,
   surface: DtsModuleSurface | undefined,
 ): DtsFaceEntry {
-  const contractParams: ParamFace[] = contractParamFace(eff);
-  // 契约返回面取**已复核**口径：实现违约时不投影契约（回落观测面，Bug 626）、
-  // async 时保留 `promise<…>` 包装（Bug 618）。
-  let contractReturn: Abs | undefined = effectiveContractReturnFace(fn, eff, {
+  // 契约返回面复核 / 种子回落决策在语义层（Bug 612/626/618/102/082）：
+  // CLI 只提供源码/路径/mocks 上下文，不再自行决定优先级。
+  const contractFace: DtsContractFace | undefined = resolveDtsContractFace(fn, eff, {
     source,
     filePath,
     ...(evalMocks ? { mocks: evalMocks } : {}),
   });
-  if (
-    contractReturn === undefined &&
-    contractParams.length > 0 &&
-    // BUG-102：rest 形参无法用固定实参播种（见 contract-face 的 seedDomainReturn）
-    !fn.paramNames.some((n) => n.startsWith("..."))
-  ) {
-    // BUG-082：种子按**形参位**装配（与 zod / standard 面同源：`contractSeedArgs`）
-    // —— 按名字查表在**解构形参**上恒不命中（占位名 `_p0` vs 契约名 `a`）⇒
-    // 播种全 any ⇒ .d.ts 返回 `unknown`，而 `nudo check` 对同一函数是 `=> number`。
-    // fail-closed：求值失败/不可求值 → undefined，返回位落 case 观察
-    contractReturn =
-      tryEvalCall(source, filePath, fn.name, contractSeedArgs(fn, eff), evalMocks ? { mocks: evalMocks } : {}) ??
-      undefined;
-  }
-  // ABS-03：契约原文（JSDoc 可读注记；类型面仍由 Abs 投影）。
-  // 证据面构造统一走语义决策层（declared contract face）。
-  const contractFace: DtsContractFace | undefined = contractFaceOf(
-    contractParams,
-    contractReturn,
-    eff?.returns ? formatConstraint(eff.returns.constraint) : undefined,
-  );
   const projection = projectFunctionDts(fn, contractFace, surface);
   return {
     fn,

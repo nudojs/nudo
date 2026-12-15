@@ -10,6 +10,10 @@ import {
   formatConstraint,
   type EffectiveContract,
 } from "../contract/contract.ts";
+import {
+  enforcedContractParams,
+  isEnforcedContract,
+} from "../contract/decision.ts";
 import { literalMeetsConstraint } from "../domain-membership.ts";
 import { litValue } from "../abs.ts";
 import type { Abs } from "../abs.ts";
@@ -105,10 +109,12 @@ export function checkInjectedDomainEvidence(
   }
   // §3.3 执法分档：仅手写契约执法。generated 段是事实快照（过期由
   // nudo:contract-drift 覆盖）；implicit 无契约。
-  if (!ei || ei.source !== "handwritten") return [];
+  if (!isEnforcedContract(ei)) return [];
 
   const out: CheckIssue[] = [];
-  for (const { param, constraint } of ei.params) {
+  // conflict 位（合取不可满足）与其它执法面同口径跳过，由 fn 级
+  // nudo:contract-conflict 覆盖。
+  for (const { param, constraint } of enforcedContractParams(ei)) {
     if (constraint.fields || constraint.element || constraint.fn) continue;
     const idx = opts.paramNames.indexOf(param);
     // 形参名对不上（解构/rest/改名）：证据无法归位，跳过不猜

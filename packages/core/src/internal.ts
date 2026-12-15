@@ -327,6 +327,17 @@ export {
   type ModuleForm,
   type PublicName,
 } from "./algebra/diagnostics/evidence.ts";
+// 入口证据优先级（declared > observed join > degraded）：service semantic 层
+// 曾本地定义；现为 core 共享原语，供 check / contract / service dts 面消费。
+export {
+  resolveEntryAbs,
+  resolveEntryEvidence,
+  safeObservedJoin,
+  type AbsEvidence,
+  type AbsProvenance,
+  type EntryAbsInput,
+  type EntryAbsResolution,
+} from "./algebra/contract/entry-evidence.ts";
 export {
   comparePublishGates,
   isDegradedCode,
