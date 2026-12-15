@@ -202,7 +202,7 @@ With multiple cases the signature stays single — params union and widen across
 |---|---|---|
 | `.ts` / `.mts` / `.cts`, default `auto` | TypeScript compiler (`dts authority: tsc`) | The compiler's declaration text for the export surface, verbatim — overloads stay overloads, `interface` / `enum` / `namespace` stay |
 | JavaScript, default `auto` | nudo | One observed signature per function; `any` where no evidence reaches a parameter |
-| TypeScript, `--dts-authority nudo` · CommonJS-style TS · export surface not recognized | nudo | Observed declarations only — TypeScript-only exports are left out and named on stderr (`unpublishedExports` under `--json`); overloads collapse into the observed signature(s) |
+| TypeScript, `--dts-authority nudo` · CommonJS-style TS | nudo | Observed declarations only — TypeScript-only exports are left out and named on stderr (`unpublishedExports` under `--json`); overloads collapse into the observed signature(s) |
 
 On the nudo channel the file is an **observed view**: it can be less precise than the annotations it replaces, and declarations Abs did not observe are not published. When `typescript` cannot be resolved or declaration emit fails, `auto` / `tsc` is **fail-closed** — nothing is written, exit `1`, and the `action:` line names the peer-dependency install or `--dts-authority nudo`. Full option surface: [CLI Reference](../api/cli-reference.md#nudo-export).
 

@@ -52,7 +52,7 @@
 - **稳定性**：仓内自检 + 12 个 OSS 包 + 递归/边界用例 0 崩溃、0 OOM（`nudo health` 仓根默认堆可跑完）。
 - **门禁可信度**：`check-recall-gold` 1.0/1.0；OSS 真实包 0 FP；`check-env-surface` 绿；未支持语法 0 静默吞错。
 - **多宿主一致**：`host:parity` 绿。
-- **`.d.ts` 产物**：TS 输入 100% `tsc` 权威；JS 输入 `--dts-gate on` 100% 自编译通过；`service/src/emit/dts-*.ts` ≤ 6,000 行。
+- **`.d.ts` 产物**：TS 输入 100% `tsc` 权威（导出面上有 nudo 未观测的值导出时**保留 tsc 声明**并在 `unobservedExports` 点名，不再整文件回落）；JS 输入 `--dts-gate on`（默认）由闸门机器强制 100% 自编译通过（`typescript` 不可解析时跳过 + `note:`，不污染 JS 导出）；`service/src/emit/dts-*.ts` ≤ 6,000 行。
 - **校验器产物**：`validator-roundtrip` 合法 100% 通过 + 非法 100% 拒收；未达标前文档保持 `experimental`。
 
 ## 4. 验证配方
@@ -86,3 +86,15 @@ pnpm exec vitest run --changed HEAD --maxWorkers=4
 | `navigator.clipboard` | `read()` | `never throws TypeError` |
 | `history` / `location` | `scrollRestoration` / `ancestorOrigins` | 读 `undefined` |
 | `new Event("x")` | `composedPath()` | `never throws TypeError` |
+
+## 6. 第二轮：审计复核修复（2026-12-14/15，分支 `fix-20`）
+
+`tmp/bug-report.md` 96 条对抗审计（基线 `46c6d115`）在 `370dc600` 上复核后，31 条判必须修、18 条延后、1 条按设计关闭（`BUG-525`：health 判据不含 `module-throw`）。必修项已按根因切片落地（不是按编号打补丁），并改写了以下行为契约：
+
+- **`.d.ts` 面**：`--dts-gate` 覆盖**所有 JS 输入**；TS1016 可选参数后跟必填参数的发现在 JS 类同样发布 `T | undefined`；稀疏元组洞按 `undefined` 发布（类型文本没有「空位」写法）；类计算键（字面量 const / well-known symbol / 数字键）与未导出 unique symbol const 的 `declare const` 同步补齐；`export import X = N.x` 类 TS 声明保留 tsc 文本（`unobservedExports`）。
+- **check / test 假红**：声明合并 `namespace` 的降级不再连坐 class / function 入口，读者对不可建模静态成员得 `unknown` 而不是自信错值；值语法导入的**仅类型**再导出与本地再导出在导出桥剪枝（`nudo:missing-export` 只在真缺名时报）；对象字面量泛型方法按唯一的 `owner.key` 作用域取 `<T>` 约束；入口间可变模块状态按入口隔离（`nudo test` 与 `check` 同值）。
+- **完整性谓词（562）**：`Object.isFrozen` / `isSealed` / `isExtensible` 的「无证据」三态只适用于**外部来源**值（入口参数域、env / mock 全局；`key/instance-id.ts` 的 WeakSet 侧表 + 快照副本迁移）——引擎自建对象（字面量 / 内建产物 / `new` 实例）在创建时可扩展没有被动过，保持 definite。`Object.create` 产物不再需要身份打标。
+- **文本 / validator 面**：注解扫描器（`text-scan.ts`）转义感知且非法文本回落，validator 与 check 同口径；`Record<字面量联合, V>` 发布有限槽；`keyof` 与产物面**不发布**运行期不存在的字符串 symbol 键（展示面按既有 `@@iterator` 投影契约渲染，符号槽标记不进入注解映射层）。
+- **工具链**：`strip-types --enum-merge-extend` 让后续内存 enum 块与首发块合并同一运行期对象；harvester 的 `.d.ts` ambient namespace 成员隐式导出（草稿不再是空占位），投影不出的运行时成员点名 note 并计入 `skipped`。
+
+门禁（本轮结束）：`vitest --changed HEAD --maxWorkers=4` 937 文件全绿、`lint` / `lint:tests` / `lint:hygiene` / `build` / `face:matrix`（68 cases, 0 new）/ `host:parity`（6/6）/ `validator:roundtrip`（11 族 / 200 checks / 0 分歧）/ `verify:examples` 全绿。输出串基线按新契约更新：稀疏洞渲染、`l2Count(fn)=1` 的旧钉、differential `batch7.corpus3` 的两条改进行。

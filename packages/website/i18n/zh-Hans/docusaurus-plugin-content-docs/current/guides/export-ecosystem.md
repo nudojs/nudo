@@ -202,7 +202,7 @@ export declare function createUser(input: { name: string; age: number }): { id: 
 |---|---|---|
 | `.ts` / `.mts` / `.cts`，默认 `auto` | TypeScript 编译器（`dts authority: tsc`） | 导出面的编译器声明文本，逐字保留——重载仍是重载，`interface` / `enum` / `namespace` 都在 |
 | JavaScript，默认 `auto` | nudo | 每函数一条观测签名；没有证据的参数为 `any` |
-| TypeScript，`--dts-authority nudo` · CJS 风格 TS · 导出面不可识别 | nudo | 只发布观测到的声明——TypeScript 专有导出不进入并在 stderr 点名（`--json` 下是 `unpublishedExports`）；重载收敛为观测到的签名 |
+| TypeScript，`--dts-authority nudo` · CJS 风格 TS | nudo | 只发布观测到的声明——TypeScript 专有导出不进入并在 stderr 点名（`--json` 下是 `unpublishedExports`）；重载收敛为观测到的签名 |
 
 nudo 通道的产物是**观测视图**：可能比它替代的注解更不精确，Abs 没观测到的声明不会被发布。`typescript` 解析不到或声明发射失败时，`auto` / `tsc` 是 **fail-closed**——不写任何文件、退出 `1`，`action:` 行给出安装 peer 依赖或改走 `--dts-authority nudo` 两条路。完整选项面：[CLI 参考](../api/cli-reference.md#nudo-export)。
 
