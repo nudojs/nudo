@@ -1,5 +1,33 @@
 # @nudojs/env
 
+## 0.5.17
+
+### Patch Changes
+
+- 4610f85: The Node and Web environments model host members that `nudo check` used to report as a definite throw.
+  
+  - `process` has the full `EventEmitter` method set: `process.listenerCount("x")` gives `number`; it was `never` with a definite `TypeError`. `new EventEmitter()` also has `setMaxListeners`, `getMaxListeners`, `prependListener`, `prependOnceListener` and `rawListeners`.
+  - `process` has `report`, `config`, `allowedNodeEnvironmentFlags`, `debugPort`, `sourceMapsEnabled`, `threadCpuUsage`, the uncaught-exception capture callbacks, the uid/gid group and `finalization`; `process.release` has `sourceUrl` and `headersUrl`. `process.report.getReport()`, `process.config.variables`, `process.getuid()` and `process.allowedNodeEnvironmentFlags.has(…)` are calls again instead of `never throws TypeError`.
+  - The Web environment has the `MutationObserver`, `ResizeObserver`, `ReportingObserver` and `Notification` constructors: `new MutationObserver(() => {})` gives `MutationObserver`; it was `never` with a definite `ReferenceError`.
+  - `process`, `process.release`, the `EventEmitter` instance and the observer instances are open objects. A member the environment does not model reads as `unknown` with `nudo:unknown-inference` (warning) instead of `undefined`: `process.traceDeprecation("a", "b")` gives `unknown` (it was `never throws TypeError`), `typeof process.report` is `"object"`, and `process.browser ? "browser" : "node"` keeps both arms.
+  - `scripts/check-env-surface.mjs` runs in `lint:hygiene`. It fails when `eventEmitterShape` or `process` lacks a public method of the running Node's `EventEmitter.prototype`, when one of these objects is declared closed, when `process` lacks a core member or `process.release` lacks a key of the running Node, or when `webGlobals` lacks an `*Observer` global or `Notification` declared by `lib.dom.d.ts`.
+  
+  Not changed: the other host objects (`document`, `navigator`, `performance`, `crypto.subtle`, the Node module namespaces) stay closed. A member they do not model still reads as `undefined`, and a call on it is still a definite `TypeError`.
+- 65027ed: Close modeled host objects by their real host name set (plan decision C) instead of treating every unmodeled member as definitively missing:
+  
+  - New `AbsFacets.hostSurface` facet (`props` / `methods`, registered as the `props-methods` facet kind with prefix `hs`) carrying the host member names a model does not cover. The facet enters the structural key; Abs values without it keep byte-identical keys.
+  - Reads of an unmodeled-but-real host member now yield `unknown`, and unmodeled-but-real host methods yield a callable unknown-signature function that records no deterministic `TypeError`; `in` reports `true` for those names. Names the host does not have still read as exact `undefined` / deterministically throw, so typos remain errors, and `Object.keys` / `Object.hasOwn` are unchanged (host members live on the prototype).
+  - `scripts/gen-lib-global-types.mjs` now also emits `packages/env/src/dom-surfaces.generated.ts` (26 DOM interfaces, member names split into properties and methods from the installed `lib.dom.d.ts`; `--check` guards drift in `lint:hygiene`). `packages/env` attaches the surfaces to `document`, the web `navigator` (including `clipboard`), `history`, `location`, `performance`, `screen`, storage, `crypto` (including `subtle`), and `Event` instances; the Node `navigator` derives its surface from the running host's prototype chain, and `scripts/check-env-surface.mjs` asserts the modeled wrappers and the previously false-red members.
+- Updated dependencies [16a8a14]
+- Updated dependencies [8c7e08f]
+- Updated dependencies [c42402f]
+- Updated dependencies [5886ba7]
+- Updated dependencies [5fcaaa6]
+- Updated dependencies [4201389]
+- Updated dependencies [adec041]
+- Updated dependencies [65027ed]
+  - @nudojs/core@1.22.1
+
 ## 0.5.16
 
 ### Patch Changes
