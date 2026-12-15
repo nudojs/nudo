@@ -23,6 +23,7 @@ import { join } from "node:path";
 import { effectiveContract, obj } from "@nudojs/core";
 import { analyzeFileAsync, type FunctionAnalysis } from "@nudojs/service";
 import { projectModuleDts } from "@nudojs/service/emit";
+import { absToStandardSchemaFunction } from "@nudojs/service/emit";
 import { buildEffectiveContractOptions } from "../selection.ts";
 import { unifiedParamFace, type ParamFace } from "../contract-face.ts";
 import { renderZodModule, zodInputSlots } from "../zod-face.ts";
@@ -164,5 +165,48 @@ describe("rest 槽在对象槽面上可选且只有一层数组", () => {
     const { dts } = await faceOf(ENTRY, "b.js", "g");
     expect(dts).toMatch(/export declare function g\(\.\.\.rest: (any|unknown)\[\]\)/);
     expect(dts).not.toContain("...rest?:");
+  });
+});
+
+describe("对象解构形参无契约覆盖 ⇒ 不发布求值占位 _p0", () => {
+  it("参数面按观测对象槽的字段名发布（a 可选 / b 必填）；zod / standard 入参面都不含 _p0", async () => {
+    const files = {
+      "u.ts": `export function opt4({ a = 1, b }: { a?: number; b: string }): number {
+  return a + b.length;
+}
+`,
+    };
+    const { fn, params, zod } = await faceOf(files, "u.ts", "opt4");
+    expect(params.map((p) => p.name)).toEqual(["a", "b"]);
+    expect(params[0]!.optional).toBe(true);
+    expect(params[1]!.optional).not.toBe(true);
+    expect(Object.keys(zod)).not.toContain("_p0");
+    expect(zod.a?.optional).toBe(true);
+    expect(zod.b?.optional).not.toBe(true);
+    const mod = renderZodModule({ opt4Input: obj(zod) });
+    expect(mod!.source).not.toContain("_p0");
+    expect(mod!.source).toMatch(/a: z\.number\(\)[^;]*\.optional\(\), b: z\.string\(\)/);
+    // standard 面同口径：顶层槽键是解构字段名
+    const std = absToStandardSchemaFunction({
+      fn: "opt4",
+      inputs: params.map((p) => ({ name: p.name, abs: p.abs, optional: p.optional })),
+      formals: fn.formals,
+    });
+    expect(std.source).not.toContain("_p0");
+    expect(std.source).toContain('"key":"a"');
+    expect(std.source).toContain('"key":"b"');
+  });
+
+  it("观测不可拆（无调用证据）时跳过该形参：不伪造占位键、也不发布 _p0", async () => {
+    const files = {
+      "v.js": `export function unknownShape({ b }) {
+  return b;
+}
+`,
+    };
+    const { params, zod } = await faceOf(files, "v.js", "unknownShape");
+    expect(params.map((p) => p.name)).not.toContain("_p0");
+    expect(Object.keys(zod)).not.toContain("_p0");
+    expect(params).toEqual([]);
   });
 });

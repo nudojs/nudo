@@ -34,6 +34,13 @@ import { dirname, join, resolve } from "node:path";
 import type { Command } from "commander";
 import { displayPathOf } from "./shared.ts";
 import { parseJsonText } from "../read-json.ts";
+import {
+  checkGateFromConfig,
+  invalidGateConfig,
+  invalidIgnoreThrowsConfig,
+  isEntryThrowsMode,
+  isGateProfile,
+} from "../check-gate-config.ts";
 
 /** init 写入的 adoption 基线（profile: L2 entry may-throw → warning，L1 不变） */
 const ADOPTION_BASELINE = { check: { profile: "adoption" } } as const;
@@ -161,31 +168,81 @@ function unknownKeys(value: unknown, known: ReadonlySet<string>): string[] {
 }
 
 /**
- * `nudo` 值里的拼写错误。`needsBaseline` = 没有任何**有效** check 键，且
- * 存在未知键（空对象 / 只有 env 的配置保持既有幂等语义）。
+ * `nudo` 值里的拼写与非法值检测（BUG-165 / 配置值校验）。
+ *
+ * 复用 `check-gate-config.ts` 的唯一校验器（`checkGateFromConfig` /
+ * `invalidGateConfig` / `invalidIgnoreThrowsConfig`，与 `nudo check` 同源），
+ * 使 `nudo init` 的幂等判据与 `nudo check` 加载器同口径：
+ * - 有效 `check` 键 = 键名已知 **且** 值合法（`profile` 过 `isGateProfile`、
+ *   `entryThrows` 过 `isEntryThrowsMode`、`ignoreThrows` 形态合法且非 null）；
+ * - 已知键在场但值非法（`profile: "adoptoin"` / `entryThrows: "warn"` /
+ *   `profile: null`）时不算已有有效配置 ⇒ `needsBaseline = true`；
+ * - 空对象 `{"nudo": {}}` / `{"nudo": {"check": {}}}` / 只有 `env` 等合法键的配置
+ *   无未知键、无非法值 ⇒ 保持既有幂等语义。
  */
 function configTypoOf(value: unknown): {
   unknownNudo: string[];
   unknownCheck: string[];
+  invalidCheck: { profile?: string; entryThrows?: string; ignoreThrows?: string };
   needsBaseline: boolean;
 } {
-  if (!isPlainObject(value)) return { unknownNudo: [], unknownCheck: [], needsBaseline: false };
+  if (!isPlainObject(value)) {
+    return { unknownNudo: [], unknownCheck: [], invalidCheck: {}, needsBaseline: false };
+  }
   const unknownNudo = unknownKeys(value, NUDO_CONFIG_KEYS);
   const check = value.check;
   const unknownCheck = unknownKeys(check, CHECK_CONFIG_KEYS);
+  const checkObj = isPlainObject(check) ? check : undefined;
+  const holder = checkObj ? { check: checkObj } : undefined;
+  const invalidGate = invalidGateConfig(holder);
+  const invalidIgnore = invalidIgnoreThrowsConfig(holder);
+  const invalidCheck = {
+    ...(invalidGate.profile !== undefined ? { profile: invalidGate.profile } : {}),
+    ...(invalidGate.entryThrows !== undefined ? { entryThrows: invalidGate.entryThrows } : {}),
+    ...(invalidIgnore !== undefined ? { ignoreThrows: invalidIgnore } : {}),
+  };
+  const validGate = checkGateFromConfig(holder);
+  const hasValidIgnoreThrows =
+    checkObj !== undefined &&
+    checkObj.ignoreThrows !== undefined &&
+    checkObj.ignoreThrows !== null &&
+    invalidIgnore === undefined;
   const effectiveCheck =
-    isPlainObject(check) && Object.keys(check).some((key) => CHECK_CONFIG_KEYS.has(key));
+    validGate.profile !== undefined ||
+    validGate.entryThrows !== undefined ||
+    hasValidIgnoreThrows;
+  // 已知键在场但值不合法（含 null / 非字符串：`invalidGateConfig` 把 null 当
+  // 「未设置」不报，加载器也回落默认 ⇒ 无告警但同样没有有效配置）
+  const hasInvalidPresentValue =
+    checkObj !== undefined &&
+    ((checkObj.profile !== undefined &&
+      !(typeof checkObj.profile === "string" && isGateProfile(checkObj.profile))) ||
+      (checkObj.entryThrows !== undefined &&
+        !(typeof checkObj.entryThrows === "string" && isEntryThrowsMode(checkObj.entryThrows))) ||
+      (checkObj.ignoreThrows !== undefined &&
+        checkObj.ignoreThrows !== null &&
+        invalidIgnore !== undefined));
   return {
     unknownNudo,
     unknownCheck,
-    needsBaseline: !effectiveCheck && (unknownNudo.length > 0 || unknownCheck.length > 0),
+    invalidCheck,
+    needsBaseline:
+      !effectiveCheck &&
+      (unknownNudo.length > 0 || unknownCheck.length > 0 || hasInvalidPresentValue),
   };
 }
 
-/** 在既有 nudo 值上补 adoption 基线（保留其它已知/未知键，不删除用户数据） */
+/**
+ * 在既有 nudo 值上补 adoption 基线（保留其它已知/未知键，不删除用户数据）。
+ * 若 `check.entryThrows` / `check.ignoreThrows` 为非法值，一并移除，避免它们在
+ * 后续 `nudo check` 中继续触发加载器告警或与写入的 `profile: "adoption"` 产生噪音。
+ */
 function withAdoptionBaseline(value: unknown): unknown {
   if (!isPlainObject(value)) return ADOPTION_BASELINE;
-  const check = isPlainObject(value.check) ? value.check : {};
+  const check: Record<string, unknown> = isPlainObject(value.check) ? { ...value.check } : {};
+  const invalidGate = invalidGateConfig({ check });
+  if (invalidGate.entryThrows !== undefined) delete check.entryThrows;
+  if (invalidIgnoreThrowsConfig({ check }) !== undefined) delete check.ignoreThrows;
   return { ...value, check: { ...check, ...ADOPTION_BASELINE.check } };
 }
 
@@ -568,6 +625,21 @@ export function runInit(startPath: string, io: InitIo = defaultIo): number {
     }
     for (const key of typo.unknownCheck) {
       io.err(`warning: unknown config key "nudo.check.${key}" — ignored`);
+    }
+    if (typo.invalidCheck.profile !== undefined) {
+      io.err(
+        `warning: package.json nudo.check.profile: unknown value "${typo.invalidCheck.profile}" (expected: adoption | strict)`,
+      );
+    }
+    if (typo.invalidCheck.entryThrows !== undefined) {
+      io.err(
+        `warning: package.json nudo.check.entryThrows: unknown value "${typo.invalidCheck.entryThrows}" (expected: error | warning | off)`,
+      );
+    }
+    if (typo.invalidCheck.ignoreThrows !== undefined) {
+      io.err(
+        `warning: package.json nudo.check.ignoreThrows: invalid value "${typo.invalidCheck.ignoreThrows}" (expected: a throw type name, a comma-separated string, or an array of them)`,
+      );
     }
     if (!typo.needsBaseline) {
       // 幂等：**有效**配置在场 ⇒ 只打印现状，不写盘

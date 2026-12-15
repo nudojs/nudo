@@ -31,6 +31,7 @@ import type {
   ArrayPattern,
   Expression,
   Identifier,
+  Node,
   ObjectPattern,
   RestElement,
   TSImportType,
@@ -71,6 +72,7 @@ import { absShapeKey } from "../objects.ts";
 import { parseSource } from "../parse-source.ts";
 import { lit, type Term } from "../term.ts";
 import { walkAstNodes } from "../ast-walk.ts";
+import { literalConstValuesOf, WELL_KNOWN_SYMBOLS } from "../scan/member-keys.ts";
 
 /**
  * 注解解析上下文（**单一映射层**的输入）。
@@ -953,8 +955,17 @@ function builtinGenericAbsOf(name: string, mapped: readonly Abs[]): Abs | undefi
       return abs({ ...a0.shape, slots }, a0.term, a0.pred, a0.conf);
     }
     case "Record": {
-      const k = a0 ?? str;
       const v = a1 ?? any;
+      // 字面量键联合（`Record<"a" | "b", V>`）是可枚举键集：与对象字面量类型
+      // 同口径发布**有限槽**（缺键即拒）；索引签名会把 `{ a: 1 }` / `{ b: 2 }`
+      // 判合法（键域是字面量联合，不是任意 string）。
+      const literalKeys = stringKeysOf(a0);
+      if (literalKeys) {
+        const slots: Extract<Shape, { k: "obj" }>["slots"] = emptySlots();
+        for (const key of literalKeys) slots[key] = { value: v };
+        return absOf({ k: "obj", slots, open: true });
+      }
+      const k = a0 ?? str;
       return absOf({ k: "obj", slots: {}, open: true, index: { key: k, value: v } });
     }
     default:
@@ -1034,11 +1045,45 @@ function nodeTextOf(source: string, node: AstNode | undefined): string | undefin
   return source.slice(node.start, node.end);
 }
 
-function classMemberKeyText(key: AstNode | undefined): string | undefined {
+/** 静态键文本：合法标识符裸写；其余按 JSON 字符串（类型字面量成员名的合法形态）。 */
+function staticKeyText(value: string): string {
+  return /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(value) ? value : JSON.stringify(value);
+}
+
+/**
+ * 类实例成员的**键文本**。只有能静态求值成合法类型文本的键才发布：
+ * 字符串 / 数字字面量按值；计算键 `[K]` 且 `K` 绑定到顶层字面量 `const`
+ * 按该值（`const K = "hello"` 的 `[K]` 是 `hello`）；well-known symbol
+ * 键保留 `[Symbol.X]` 语法（解析后是引擎槽键 `@@X`）。其余计算键运行期
+ * 才知道 ⇒ undefined（不猜，也不造出源码里不存在的幻影成员）。
+ */
+function classMemberKeyText(
+  key: AstNode | undefined,
+  computed: boolean,
+  literalConsts?: ReadonlyMap<string, string>,
+): string | undefined {
   if (!key) return undefined;
-  if (key.type === "Identifier") return typeof key.name === "string" ? key.name : undefined;
+  if (key.type === "Identifier") {
+    if (!computed) return typeof key.name === "string" ? key.name : undefined;
+    const value = typeof key.name === "string" ? literalConsts?.get(key.name) : undefined;
+    return value === undefined ? undefined : staticKeyText(value);
+  }
   if (key.type === "StringLiteral") return JSON.stringify(key.value);
   if (key.type === "NumericLiteral") return String(key.value);
+  if (computed && key.type === "MemberExpression") {
+    const obj = key.object as AstNode | undefined;
+    const prop = key.property as AstNode | undefined;
+    if (
+      key.computed !== true &&
+      obj?.type === "Identifier" &&
+      obj.name === "Symbol" &&
+      prop?.type === "Identifier" &&
+      typeof prop.name === "string" &&
+      WELL_KNOWN_SYMBOLS.has(`@@${prop.name}`)
+    ) {
+      return `[Symbol.${prop.name}]`;
+    }
+  }
   return undefined;
 }
 
@@ -1059,54 +1104,222 @@ function classMethodParamText(source: string, raw: AstNode): string | undefined 
   return text;
 }
 
+/** 初始化式 → 字段类型文本（缺注解时用；字面量拓宽为原语，与 tsc 的 dts 同判）。 */
+function classFieldTypeTextOf(init: AstNode | undefined): string | undefined {
+  return init === undefined ? undefined : staticValueTypeText(unwrapTypeAssertion(init));
+}
+
+/** return 表达式 → 类型文本；只认字面量 / 同类对象·数组字面量 / `this.<字段>`。 */
+function returnExprTextOf(
+  expr: AstNode,
+  fieldTexts: ReadonlyMap<string, string>,
+): string | undefined {
+  if (expr.type === "MemberExpression") {
+    const obj = expr.object as AstNode | undefined;
+    const prop = expr.property as AstNode | undefined;
+    if (
+      expr.computed !== true &&
+      obj?.type === "ThisExpression" &&
+      prop?.type === "Identifier" &&
+      typeof prop.name === "string"
+    ) {
+      return fieldTexts.get(prop.name);
+    }
+    return undefined;
+  }
+  switch (expr.type) {
+    case "NumericLiteral":
+      return "number";
+    case "StringLiteral":
+      return "string";
+    case "BooleanLiteral":
+      return "boolean";
+    case "BigIntLiteral":
+      return "bigint";
+    case "NullLiteral":
+      return "null";
+    case "TemplateLiteral":
+      return (expr.expressions as unknown[] | undefined)?.length === 0 ? "string" : undefined;
+    case "ObjectExpression":
+    case "ArrayExpression":
+      return staticValueTypeText(expr);
+    case "ConditionalExpression": {
+      const yes = returnExprTextOf(expr.consequent as AstNode, fieldTexts);
+      const no = returnExprTextOf(expr.alternate as AstNode, fieldTexts);
+      return yes !== undefined && no !== undefined ? (yes === no ? yes : `${yes} | ${no}`) : undefined;
+    }
+    case "TSAsExpression":
+    case "TSSatisfiesExpression":
+    case "TSNonNullExpression":
+      return returnExprTextOf(expr.expression as AstNode, fieldTexts);
+    default:
+      return undefined;
+  }
+}
+
 /**
- * BUG-403：类声明的**实例类型**（同文件具名类型表）。
- *
- * 只收实例成员（static 不入）；方法按对象字面量方法签名 `m(x: T): R`
- * 发布——节点折叠器直接消费该形态。继承成员暂不展开；
- * 需要基类时调用方的导入表 / 类型文本解析会另行补面。
+ * 方法体的返回类型文本：只认方法体**顶层**（不进嵌套函数 / 类）的 return
+ * 表达式，且只静态化字面量、同类对象·数组字面量与 `this.<字段>` 读（字段
+ * 类型来自同一类的成员表）。认不全 ⇒ undefined（调用方退 any，不猜）；多个
+ * 出口取去重并集（`A | B`），没有值 return ⇒ void（tsc 的 dts 同判）。
  */
-function classInstanceTypeText(source: string, stmt: AstNode): string | undefined {
+function methodReturnTextOf(
+  body: AstNode | undefined,
+  fieldTexts: ReadonlyMap<string, string>,
+): string | undefined {
+  if (!body || body.type !== "BlockStatement") return undefined;
+  const texts = new Set<string>();
+  let failed = false;
+  let sawValue = false;
+  const visit = (node: AstNode | undefined): void => {
+    if (!node || failed) return;
+    switch (node.type) {
+      case "ReturnStatement": {
+        const arg = node.argument as AstNode | undefined;
+        if (!arg) return;
+        const text = returnExprTextOf(arg, fieldTexts);
+        if (text === undefined) failed = true;
+        else {
+          sawValue = true;
+          texts.add(text);
+        }
+        return;
+      }
+      case "FunctionDeclaration":
+      case "FunctionExpression":
+      case "ArrowFunctionExpression":
+      case "ClassDeclaration":
+      case "ClassExpression":
+      case "ClassMethod":
+      case "ObjectMethod":
+        return;
+      case "BlockStatement":
+        for (const s of (node.body as AstNode[] | undefined) ?? []) visit(s);
+        return;
+      case "IfStatement":
+        visit(node.consequent as AstNode);
+        visit(node.alternate as AstNode);
+        return;
+      case "ForStatement":
+      case "ForInStatement":
+      case "ForOfStatement":
+      case "WhileStatement":
+      case "DoWhileStatement":
+        visit(node.body as AstNode);
+        return;
+      case "TryStatement":
+        visit(node.block as AstNode);
+        visit(node.handler as AstNode);
+        visit(node.finalizer as AstNode);
+        return;
+      case "CatchClause":
+        visit(node.body as AstNode);
+        return;
+      case "SwitchStatement":
+        for (const c of (node.cases as AstNode[] | undefined) ?? []) visit(c);
+        return;
+      case "SwitchCase":
+        for (const s of (node.consequent as AstNode[] | undefined) ?? []) visit(s);
+        return;
+      case "LabeledStatement":
+        visit(node.body as AstNode);
+        return;
+      default:
+        return;
+    }
+  };
+  visit(body);
+  if (failed) return undefined;
+  if (!sawValue) return "void";
+  return [...texts].join(" | ");
+}
+
+/**
+ * 类声明的实例成员文本（按声明序）：字段 / 构造器参数属性取注解或初始化式
+ * 推导；方法取注解或（保守的）方法体证据。此前缺注解一律 `any` ⇒ 入口域
+ * 丢字段 / 方法类型（`x = 1` 的类被发布成 `{ x: any }`）。
+ */
+function classInstanceMemberTexts(
+  source: string,
+  stmt: AstNode,
+  literalConsts?: ReadonlyMap<string, string>,
+): string[] {
   const body = stmt.body as { body?: AstNode[] } | undefined;
-  if (!Array.isArray(body?.body)) return undefined;
+  if (!Array.isArray(body?.body)) return [];
+  // 字段类型表要先于方法返回推导建好（`return this.<字段>` 与源码先后无关）。
+  const fieldTexts = new Map<string, string>();
+  const ctorParams = new Set<AstNode>();
+  const fieldTextOf = (m: AstNode): { key: string | undefined; text: string | undefined } => {
+    const key = classMemberKeyText(m.key as AstNode | undefined, m.computed === true, literalConsts);
+    const ann = nodeTextOf(source, m.typeAnnotation as AstNode | undefined)?.replace(/^\s*:\s*/, "");
+    return { key, text: ann ?? classFieldTypeTextOf(unwrapTypeAssertion(m.value as AstNode | undefined)) };
+  };
+  for (const m of body.body) {
+    if (m.static === true) continue;
+    if (m.type === "ClassProperty" || m.type === "ClassAccessorProperty") {
+      const { key, text } = fieldTextOf(m);
+      if (key) fieldTexts.set(key, text ?? "any");
+      continue;
+    }
+    if ((m.type === "ClassMethod" || m.type === "TSDeclareMethod") && m.kind === "constructor") {
+      for (const p of (m.params as AstNode[] | undefined) ?? []) {
+        if (p.type !== "TSParameterProperty") continue;
+        const inner = p.parameter as AstNode | undefined;
+        const name = inner && inner.type === "Identifier" ? String(inner.name) : undefined;
+        if (!name) continue;
+        const pAnn = nodeTextOf(source, inner?.typeAnnotation as AstNode | undefined)?.replace(/^\s*:\s*/, "");
+        fieldTexts.set(
+          name,
+          pAnn ?? classFieldTypeTextOf(unwrapTypeAssertion(inner?.value as AstNode | undefined)) ?? "any",
+        );
+        ctorParams.add(p);
+      }
+    }
+  }
   const members: string[] = [];
   for (const m of body.body) {
     if (m.static === true) continue;
-    const key = classMemberKeyText(m.key as AstNode | undefined);
-    if (!key) continue;
     const optional = m.optional === true ? "?" : "";
-    const ann = nodeTextOf(source, m.typeAnnotation as AstNode | undefined)?.replace(/^\s*:\s*/, "");
     if (m.type === "ClassProperty" || m.type === "ClassAccessorProperty") {
-      members.push(`${key}${optional}: ${ann ?? "any"}`);
+      const { key, text } = fieldTextOf(m);
+      if (key) members.push(`${key}${optional}: ${text ?? "any"}`);
       continue;
     }
     if (m.type === "ClassMethod" || m.type === "TSDeclareMethod") {
-      const kind = m.kind;
-      if (kind === "constructor") {
+      if (m.kind === "constructor") {
         for (const p of (m.params as AstNode[] | undefined) ?? []) {
-          if (p.type !== "TSParameterProperty") continue;
+          if (p.type !== "TSParameterProperty" || !ctorParams.has(p)) continue;
           const inner = p.parameter as AstNode | undefined;
           const name = inner && inner.type === "Identifier" ? String(inner.name) : undefined;
           if (!name) continue;
-          const pAnn = nodeTextOf(source, inner?.typeAnnotation as AstNode | undefined)?.replace(/^\s*:\s*/, "");
-          members.push(`${name}: ${pAnn ?? "any"}`);
+          members.push(`${staticKeyText(name)}: ${fieldTexts.get(name) ?? "any"}`);
         }
         continue;
       }
-      if (kind === "get") {
-        members.push(`${key}${optional}: ${ann ?? "any"}`);
+      const key = classMemberKeyText(m.key as AstNode | undefined, m.computed === true, literalConsts);
+      if (!key) continue;
+      if (m.kind === "set") continue;
+      const ann = nodeTextOf(source, m.returnType as AstNode | undefined)?.replace(/^\s*:\s*/, "");
+      // 生成器 / async 的返回面不是体内 return 的域（`Generator` / `Promise`）：
+      // 不按方法体猜，缺注解退 any。
+      const inferred =
+        m.generator === true || m.async === true
+          ? undefined
+          : methodReturnTextOf(m.body as AstNode | undefined, fieldTexts);
+      const text = ann ?? inferred ?? "any";
+      if (m.kind === "get") {
+        fieldTexts.set(key, text);
+        members.push(`${key}${optional}: ${text}`);
         continue;
       }
-      if (kind === "set") continue;
-      const ret = nodeTextOf(source, m.returnType as AstNode | undefined)?.replace(/^\s*:\s*/, "");
       const params = ((m.params as AstNode[] | undefined) ?? [])
         .map((p) => classMethodParamText(source, p))
         .filter((p): p is string => p !== undefined)
         .join(", ");
-      members.push(`${key}${optional}(${params}): ${ret ?? "any"}`);
+      members.push(`${key}${optional}(${params}): ${text}`);
     }
   }
-  return `{${members.join(";")}}`;
+  return members;
 }
 
 function enumLiteralValue(init: AstNode): string | undefined {
@@ -1248,6 +1461,21 @@ function collectNamedNodesInto(
   out: Map<string, TsTypeNode>,
   flatPrefix: string | undefined,
 ): void {
+  // 同一命名空间作用域的类名：`class C` + `interface C` 是 TS 的声明增强，
+  // 实例类型 = 类实例成员 ∪ interface 成员；节点表只放得下 interface 块且
+  // 优先于文本表 ⇒ 若登记它，合并后的实例文本永远用不上。这类名字不登记
+  // 节点（调用方按合并文本折叠）。
+  const classNames = new Set<string>();
+  for (const raw of body) {
+    const stmt = declStmtOf(raw);
+    const id = stmt.id as { name?: string } | undefined;
+    if (stmt.type === "ClassDeclaration" && id?.name) classNames.add(id.name);
+  }
+  const interfaces = new Map<string, Array<Record<string, unknown>>>();
+  const put = (name: string, node: TsTypeNode): void => {
+    out.set(`${prefix}${name}`, node);
+    if (flatPrefix !== undefined && prefix === flatPrefix) out.set(name, node);
+  };
   for (const raw of body) {
     const stmt = declStmtOf(raw);
     const namespace = namespaceNameOf(stmt);
@@ -1258,11 +1486,39 @@ function collectNamedNodesInto(
     }
     const id = stmt.id as { name?: string } | undefined;
     if (!id?.name) continue;
-    if (stmt.type === "TSInterfaceDeclaration" || stmt.type === "TSTypeAliasDeclaration") {
-      nodeOwnerSource.set(stmt, source);
-      out.set(`${prefix}${id.name}`, stmt as TsTypeNode);
-      if (flatPrefix !== undefined && prefix === flatPrefix) out.set(id.name, stmt as TsTypeNode);
+    if (stmt.type === "TSInterfaceDeclaration") {
+      const decls = interfaces.get(id.name);
+      if (decls) decls.push(stmt);
+      else interfaces.set(id.name, [stmt]);
+      continue;
     }
+    if (stmt.type === "TSTypeAliasDeclaration") {
+      nodeOwnerSource.set(stmt, source);
+      put(id.name, stmt as TsTypeNode);
+    }
+  }
+  // 同名 interface 分块是声明合并：成员取并集。单块照旧登记原节点；多块
+  // 合成一个合并节点（声明键是「属主 + 名字」，与单块节点同键）。
+  for (const [name, decls] of interfaces) {
+    if (classNames.has(name)) continue;
+    const first = decls[0]!;
+    if (decls.length === 1) {
+      nodeOwnerSource.set(first, source);
+      put(name, first as TsTypeNode);
+      continue;
+    }
+    const merged: Record<string, unknown> = {
+      ...first,
+      body: {
+        ...(first.body as Record<string, unknown> | undefined),
+        body: decls.flatMap((d) => ((d.body as { body?: unknown[] } | undefined)?.body ?? [])),
+      },
+      extends: decls.flatMap((d) => (d.extends as unknown[] | undefined) ?? []),
+      start: Math.min(...decls.map((d) => Number(d.start ?? 0))),
+      end: Math.max(...decls.map((d) => Number(d.end ?? 0))),
+    };
+    nodeOwnerSource.set(merged, source);
+    put(name, merged as TsTypeNode);
   }
 }
 
@@ -1287,7 +1543,14 @@ function collectNamedTexts(
   out: Map<string, string>,
   exportEquals: string | undefined,
 ): void {
-  collectNamedTextsInto(body, source, "", out, exportEquals === undefined ? undefined : `${exportEquals}.`);
+  collectNamedTextsInto(
+    body,
+    source,
+    "",
+    out,
+    exportEquals === undefined ? undefined : `${exportEquals}.`,
+    literalConstValuesOf(body as unknown as Node[]),
+  );
 }
 
 function collectNamedTextsInto(
@@ -1296,8 +1559,21 @@ function collectNamedTextsInto(
   prefix: string,
   out: Map<string, string>,
   flatPrefix: string | undefined,
+  literalConsts: ReadonlyMap<string, string>,
 ): void {
-  const interfaces = new Map<string, { members: string[]; bases: string[] }>();
+  type Segment =
+    | { kind: "interface"; members: string[]; bases: string[] }
+    | { kind: "class"; members: string[] };
+  // 限定名 → 按声明序的块。同名声明是 TS 的**声明合并**（interface 分块 /
+  // class + interface 增强）：成员取并集，不是后写覆盖。此前后写的块整条
+  // 替换先前的块 ⇒ 先声明块的成员从类型域里消失（入口注解的必填字段丢失）。
+  const merged = new Map<string, { short: string; segments: Segment[] }>();
+  const addSegment = (name: string, segment: Segment): void => {
+    const key = `${prefix}${name}`;
+    const existing = merged.get(key);
+    if (existing) existing.segments.push(segment);
+    else merged.set(key, { short: name, segments: [segment] });
+  };
   // 同 `collectNamedNodesInto`：限定名 + `export =` 目标命名空间的直接成员短名。
   const put = (name: string, text: string): void => {
     out.set(`${prefix}${name}`, text);
@@ -1308,7 +1584,11 @@ function collectNamedTextsInto(
     const namespace = namespaceNameOf(stmt);
     if (namespace !== undefined) {
       const inner = namespaceBodyStmts(stmt);
-      if (inner !== undefined) collectNamedTextsInto(inner, source, `${prefix}${namespace}.`, out, flatPrefix);
+      if (inner !== undefined) {
+        // 字面量常量表沿用模块顶层（namespace 外声明的 `const K` 同样作用于
+        // 类体里的计算键）。
+        collectNamedTextsInto(inner, source, `${prefix}${namespace}.`, out, flatPrefix, literalConsts);
+      }
       continue;
     }
     const type = stmt.type;
@@ -1338,7 +1618,8 @@ function collectNamedTextsInto(
           bases.push(expr.name);
         }
       }
-      interfaces.set(id.name, {
+      addSegment(id.name, {
+        kind: "interface",
         members:
           members.length > 0 ? members : [source.slice(body.start + 1, body.end - 1)].filter((s) => s.trim() !== ""),
         bases,
@@ -1349,37 +1630,42 @@ function collectNamedTextsInto(
       if (typeof ann?.start !== "number" || typeof ann.end !== "number") continue;
       put(id.name, source.slice(ann.start, ann.end));
     } else if (type === "ClassDeclaration" || type === "ClassExpression") {
-      // BUG-403：class 作为类型 = 实例结构；此前只登记 interface / type
-      // alias ⇒ `x: Cat` 直接回落 any（连 x.name 都记假 may-throw）。
-      const text = classInstanceTypeText(source, stmt as AstNode);
-      if (text) put(id.name, text);
+      // class 作为类型 = 实例结构；此前只登记 interface / type alias ⇒
+      // `x: Cat` 直接回落 any（连 x.name 都记假 may-throw）。
+      addSegment(id.name, {
+        kind: "class",
+        members: classInstanceMemberTexts(source, stmt as AstNode, literalConsts),
+      });
     } else if (type === "TSEnumDeclaration") {
-      // BUG-403：enum 作为类型 = 成员字面量联合。
+      // enum 作为类型 = 成员字面量联合。
       const text = enumTypeText(stmt as AstNode);
       if (text) put(id.name, text);
     }
   }
-  // 接口摊平：先递归基接口（同文件可后声明），再拼自身成员。环 / 未解析
-  // 基名按既有「不猜」口径跳过；不得整条丢自身成员。基名在同一命名空间
-  // 作用域里解析（跨命名空间的基类型照旧按限定名前缀钉住）。
-  const flatten = (name: string, stack: Set<string>): string | undefined => {
-    const decl = interfaces.get(name);
-    const known = out.get(`${prefix}${name}`);
-    if (!decl) return known;
-    if (stack.has(name)) return undefined;
-    stack.add(name);
-    const inherited: string[] = [];
-    for (const base of decl.bases) {
-      const text = flatten(base, stack);
-      if (!text) continue;
-      const inner = text.startsWith("{") && text.endsWith("}") ? text.slice(1, -1) : text;
-      if (inner.trim() !== "") inherited.push(inner);
+  // 合并与摊平：接口基类型先递归摊平（同文件基接口可后声明；基名也可能是
+  // 同一命名空间里先声明的类 / 别名），再按块序拼成员。环 / 未解析基名按
+  // 既有「不猜」口径跳过；不得整条丢自身成员。
+  const flatten = (qualified: string, short: string, stack: Set<string>): string | undefined => {
+    const decl = merged.get(qualified);
+    if (!decl) return out.get(qualified) ?? out.get(short);
+    if (stack.has(qualified)) return undefined;
+    stack.add(qualified);
+    const parts: string[] = [];
+    const pushMembers = (text: string | undefined): void => {
+      if (!text || !text.startsWith("{") || !text.endsWith("}")) return;
+      const inner = text.slice(1, -1);
+      if (inner.trim() !== "") parts.push(inner);
+    };
+    for (const seg of decl.segments) {
+      if (seg.kind === "interface") {
+        for (const base of seg.bases) pushMembers(flatten(`${prefix}${base}`, base, stack));
+      }
+      parts.push(...seg.members);
     }
-    stack.delete(name);
-    const own = decl.members.join(";");
-    return `{${[...inherited, own].filter((s) => s.trim() !== "").join(";")}}`;
+    stack.delete(qualified);
+    return `{${parts.filter((s) => s.trim() !== "").join(";")}}`;
   };
-  for (const name of interfaces.keys()) put(name, flatten(name, new Set()) ?? "{}");
+  for (const [qualified, decl] of merged) put(decl.short, flatten(qualified, decl.short, new Set()) ?? "{}");
 }
 
 /** 初始化式 → 可静态写出的值类型文本（`typeof cfg.port` 的 dotted 表用）。 */
@@ -1404,7 +1690,7 @@ function staticValueTypeText(node: Record<string, unknown> | undefined): string 
         if (raw.type !== "ObjectProperty" || raw.computed === true) continue;
         // 键按类型字面量合法形态写出（字符串键加引号）：裸 `utf-8: string` /
         // `@@tag: string` 不是合法成员名，解析器会拒掉整段文本。
-        const name = classMemberKeyText(raw.key as AstNode | undefined);
+        const name = classMemberKeyText(raw.key as AstNode | undefined, false);
         if (!name) continue;
         const text = staticValueTypeText(raw.value as Record<string, unknown> | undefined);
         if (text) parts.push(`${name}: ${text}`);
@@ -1485,7 +1771,7 @@ function literalValueTypeText(node: AstNode, source: string, asConst = false): s
       const parts: string[] = [];
       for (const raw of (node.properties as AstNode[] | undefined) ?? []) {
         if (raw.type !== "ObjectProperty" || raw.computed === true) continue;
-        const key = classMemberKeyText(raw.key as AstNode | undefined);
+        const key = classMemberKeyText(raw.key as AstNode | undefined, false);
         const value = literalValueTypeText(raw.value as AstNode, source, asConst);
         if (key && value) parts.push(`${asConst ? "readonly " : ""}${key}: ${value}`);
       }
@@ -1868,9 +2154,17 @@ type FnShape = Extract<Shape, { k: "fn" }>;
 
 /** 对象类型成员的单点模型：成员节点分类后的中间形态，由 `objectAbsOfMembers` 单点消费。 */
 type ObjectMember =
-  | { kind: "property"; key: string; value: Abs; optional?: boolean; readonly?: boolean }
-  | { kind: "method"; key: string; value: Abs; optional?: boolean }
-  | { kind: "get" | "set"; key: string; value: Abs }
+  | {
+      kind: "property";
+      key: string;
+      value: Abs;
+      optional?: boolean;
+      readonly?: boolean;
+      /** 键是计算 well-known symbol（`[Symbol.iterator]`）：槽是 symbol 键，不是字符串键。 */
+      symbolKey?: boolean;
+    }
+  | { kind: "method"; key: string; value: Abs; optional?: boolean; symbolKey?: boolean }
+  | { kind: "get" | "set"; key: string; value: Abs; symbolKey?: boolean }
   | { kind: "call"; shape: FnShape }
   | { kind: "construct"; shape: FnShape }
   | { kind: "index"; key: Abs; value: Abs };
@@ -1881,7 +2175,7 @@ type ObjectMember =
  * {@link assembleObjAbs} 发布开放 obj；访问器 getter 优先，仅 setter 时用参数域。
  */
 function objectAbsOfMembers(members: readonly ObjectMember[]): Abs {
-  const slots: Record<string, { value: Abs; optional?: boolean; readonly?: boolean }> = emptySlots();
+  const slots: ObjSlots = emptySlots();
   const getterKeys = new Set<string>();
   let index: Extract<Shape, { k: "obj" }>["index"];
   let call: FnShape | undefined;
@@ -1893,18 +2187,25 @@ function objectAbsOfMembers(members: readonly ObjectMember[]): Abs {
           value: m.value,
           ...(m.optional ? { optional: true } : {}),
           ...(m.readonly ? { readonly: true } : {}),
+          ...(m.symbolKey ? { symbolKey: true } : {}),
         };
         break;
       case "method":
-        slots[m.key] = { value: m.value, ...(m.optional ? { optional: true } : {}) };
+        slots[m.key] = {
+          value: m.value,
+          ...(m.optional ? { optional: true } : {}),
+          ...(m.symbolKey ? { symbolKey: true } : {}),
+        };
         break;
       case "get":
-        slots[m.key] = { value: m.value };
+        slots[m.key] = { value: m.value, ...(m.symbolKey ? { symbolKey: true } : {}) };
         getterKeys.add(m.key);
         break;
       case "set":
         // getter / 属性已经给出读域时不覆盖；仅 setter 时用参数域（best effort）。
-        if (!getterKeys.has(m.key) && !(m.key in slots)) slots[m.key] = { value: m.value };
+        if (!getterKeys.has(m.key) && !(m.key in slots)) {
+          slots[m.key] = { value: m.value, ...(m.symbolKey ? { symbolKey: true } : {}) };
+        }
         break;
       case "index":
         index = { key: m.key, value: m.value };
@@ -2364,10 +2665,19 @@ function tsNodeMemberOf(
     }
     if (member.kind === "set") {
       const ps = tsNodeParamsOf(member.params, source, allowNullish);
-      return ps && ps.types.length > 0 ? { kind: "set", key, value: ps.types[0]! } : undefined;
+      return ps && ps.types.length > 0
+        ? { kind: "set", key, value: ps.types[0]! }
+        : undefined;
     }
     const fn = tsNodeFn(member.params, member.returnType, member.typeParameters, source, allowNullish, false);
-    return fn ? { kind: "method", key, value: fn, ...(member.optional ? { optional: true } : {}) } : undefined;
+    return fn
+      ? {
+          kind: "method",
+          key,
+          value: fn,
+          ...(member.optional ? { optional: true } : {}),
+        }
+      : undefined;
   }
   if (member.type === "TSPropertySignature") {
     const key = tsNodeKeyOf(member.key, member.computed);
@@ -2631,7 +2941,7 @@ function tsNodeTupleAbs(
       continue;
     }
     if (sawVariadic) tails.push(mapped);
-    else if (optional) optionals.push(mapped);
+    else if (optional) optionals.push(allowNullish ? joinAbsList([mapped, nullishAbs(undefined)]) : mapped);
     else if (optionals.length > 0) optionals.push(mapped);
     else prefix.push(mapped);
   }
@@ -2650,7 +2960,10 @@ function tsNodeTupleAbs(
     return tupleOf(prefix);
   }
   if (optionals.length > 6) {
-    const element = joinAbsList([...prefix, ...optionals, ...tails, ...variadics]);
+    // 每个可选位都带了 undefined（exactOptionalPropertyTypes:false 口径）；
+    // 元素域是并集 ⇒ 展平各可选项的 sum 后统一去重（undefined 只出现一次）。
+    const flatOptionals = optionals.flatMap((o) => (o.shape.k === "sum" ? o.shape.members : [o]));
+    const element = joinAbsList([...prefix, ...flatOptionals, ...tails, ...variadics]);
     return abs({ k: "arr", element }, undefined, undefined, "exact");
   }
   const arms: Abs[] = [];
@@ -3123,8 +3436,18 @@ function foldTsTypeNode(
   allowNullish: boolean,
 ): Abs | undefined {
   switch (node.type) {
-    case "TSTypeLiteral":
-      return tsNodeObjectAbs(node.members, source, allowNullish);
+    case "TSTypeLiteral": {
+      const out = tsNodeObjectAbs(node.members, source, allowNullish);
+      if (
+        node.members.length === 0 &&
+        out.shape.k === "obj" &&
+        Object.keys(out.shape.slots).length === 0 &&
+        !out.shape.index
+      ) {
+        out.facets = { ...(out.facets ?? {}), objKind: "empty" };
+      }
+      return out;
+    }
     case "TSInterfaceDeclaration":
       return tsNodeInterfaceAbs(node, source, allowNullish);
     case "TSTypeAliasDeclaration":
@@ -3179,8 +3502,11 @@ function foldTsTypeNode(
       return withProvenance(abs({ k: "unknown" }, undefined, undefined, "exact"), "declared");
     case "TSNeverKeyword":
       return absOf({ k: "never" });
-    case "TSObjectKeyword":
-      return absOf({ k: "obj", slots: {}, open: true });
+    case "TSObjectKeyword": {
+      const out = absOf({ k: "obj", slots: {}, open: true });
+      out.facets = { objKind: "object" };
+      return out;
+    }
     case "TSNullKeyword":
       return allowNullish ? nullishAbs(null) : undefined;
     case "TSUndefinedKeyword":

@@ -361,6 +361,23 @@ A source type annotation exists but the annotation resolver cannot map it to an 
 
 Context: [nudo check](../guides/check.md#what-it-checks)
 
+### `nudo:unsupported-syntax` {#nudo-unsupported-syntax}
+
+```text
+unsupported syntax (using) — declaration degraded to unknown; sibling declarations were still analyzed
+```
+
+A declaration uses a construct the transpile/eval path does not model (`using` / `await using`, class `accessor`, decorators, merged `namespace` / `enum`, or another explicitly unsupported form), or a forked branch triggers dynamic-callee write-isolation degradation (`fork-dynamic-callee` / `fork-callee-budget`). Instead of aborting the whole module, only that declaration is degraded to `$unknown()`; sibling functions and exports keep their full analysis and L2 throw checks. **Warning** — a precision boundary, never itself a gate failure. The affected entry stays fail-closed in L2 throw analysis (`nudo:entry-may-throw`), while its siblings keep full analysis. The check summary reports a `degraded` count when any declaration was degraded.
+
+Fork-arm dynamic-callee reasons reported in parentheses:
+
+- **`fork-dynamic-callee`** (and **`fork-dynamic-callee:eval`** for direct `eval(...)`) — a forked branch (`if` / `switch` / short-circuit / ternary) invokes an untraceable callee while at least one enclosing outer mutable binding captured-and-written by an escaping writer is not safely snapshotted by the fork (for direct `eval(...)`, any mutable local or captured binding in scope triggers `fork-dynamic-callee:eval`). Degrades only the enclosing declaration or member instead of silently leaking writes across arms. Lexical capture analysis does not cover in-place mutation of object/array containers passed through a parameter or `this`, or private closure state inside a non-enclosing factory function.
+- **`fork-callee-budget`** — callee write-set expansion inside a forked branch exceeded the expansion budget (64). Degrades only the enclosing declaration or member so branch isolation stays fail-closed.
+
+**Fix:** rewrite the construct with a modeled form (or avoid untraceable calls mutating outer bindings inside forked branches), or opt the declaration out explicitly with `@nudo:skip => T` / a statement-level `// @nudo:opaque => T`. For a sidecar-bound declaration, `export const f = { skip: true }` (optionally with `returns: T`) or `{ opaque: true }` is the same opt-out.
+
+Context: [nudo check](../guides/check.md#what-it-checks) · [@nudo:skip](../concepts/directives.md#nudoskip--skip-evaluation) · [Evaluator gaps](../concepts/limits.md#evaluator-gaps-summary)
+
 ### `nudo:unproven-return` {#nudo-unproven-return}
 
 Return postcondition could not be proved (any / unknown / opaque face, or a widened/bound-less arm facing a bounded obligation, or an out-of-bounds marker arm — an abstract index read like `d[m][n]` on a loop-built table joins a synthetic `undefined`; the loop-bound/length relation is lost, so neither proof nor disproof is possible). A bare widened `prim` arm still proves a bound-less prim contract (`number()` / `string()`) — the value domain is known even without term/pred evidence; only bounds (`gt(0)`, `int`, …) remain unprovable. **Warning** — inference failed to discharge the obligation; do not treat as success. Distinct from `nudo:constraint-violated` (definite violation).

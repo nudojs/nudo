@@ -798,26 +798,32 @@ const WITH_THIS = `export function withThis(this: { x: number }, a: number): num
     throw new Error("no function declaration found");
   };
   const WITH_THIS = "export function withThis(this: { x: number }, a: number): number {\n  return a;\n}\n";
-  it("extractFormals/ParamNames 不含 this 且 index 重排；dts 保留 this 接收者子句；普通表原样", () => {
+  it("extractFormals/ParamNames 不含 this 且 index 重排；普通表原样（nudo dts 面不发布 TS 专有接收者子句）", () => {
     const formals = extractFormals(firstFnNode(WITH_THIS));
     expect(formals.map((f) => (f.kind === "id" ? f.name : f.kind))).toEqual(["a"]);
     expect(formals.map((f) => f.index)).toEqual([0]);
     expect(extractParamNames(firstFnNode(WITH_THIS))).toEqual(["a"]);
     const dts = generateDts(analyzeFile("/test/bug397-dts.ts", WITH_THIS));
-    expect(dts).toContain("this: { x: number }");
-    expect(dts).toContain("export declare function withThis(this: { x: number }, a:");
+    // `this:` 接收者子句是 TypeScript 专有语法：`.ts` 输入的声明权威是 tsc
+    // （`tsc --declaration` 才会发布接收者子句），nudo 通道只发布 JS 可表达
+    // 的签名——不凭空补回接收者。
+    expect(dts).not.toContain("this:");
+    expect(dts).toContain("export declare function withThis(a: number): number;");
     const plain = extractFormals(firstFnNode("export function plain(a: number, b: string): string {\n  return b;\n}\n"));
     expect(plain.map((f) => f.index)).toEqual([0, 1]);
     expect(plain.map((f) => (f.kind === "id" ? f.name : f.kind))).toEqual(["a", "b"]);
   });
 
-  it("`this : T` 的空格写法同样进入 dts 接收者子句", () => {
-    // 入口闸门用 `\bthis\s*:`（不是裸子串 "this:"）：`this : T` 是合法 TS，
-    // 旧判据漏掉空格形态 ⇒ analysis.thisReceiverType 为空 ⇒ dts 丢接收者子句。
+  it("`this : T` 的空格写法同样把 this 排除在形参表外（dts 面同样不发布接收者子句）", () => {
+    // `\bthis\s*:`（不是裸子串 "this:"）：`this : T` 是合法 TS，形参表判据
+    // 必须两种写法一致。
     const spaced = "export function withThis(this : { x: number }, a: number): number {\n  return a;\n}\n";
+    const formals = extractFormals(firstFnNode(spaced));
+    expect(formals.map((f) => (f.kind === "id" ? f.name : f.kind))).toEqual(["a"]);
+    expect(formals.map((f) => f.index)).toEqual([0]);
     const dts = generateDts(analyzeFile("/test/bug397-dts-spaced.ts", spaced));
-    expect(dts).toContain("this: { x: number }");
-    expect(dts).toContain("export declare function withThis(this: { x: number }, a:");
+    expect(dts).not.toContain("this:");
+    expect(dts).toContain("export declare function withThis(a: number): number;");
   });
 }
 });

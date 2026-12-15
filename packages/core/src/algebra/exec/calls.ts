@@ -16,7 +16,7 @@ import { callAtFunctionBoundary, $copy, asAbsVal } from "./runtime.ts";
 // 顶层注册时，state.ts 在环上可能尚未执行到其 re-export 行（与 invoke.ts
 // 的 setProtoMethodDispatch 同一加载序事故形态）。hooks 零依赖，恒可用。
 import { setHostGlobalFnCall } from "./hooks.ts";
-import { setHostGlobalCallBridge, validateCallableArg } from "../hof.ts";
+import { setHostGlobalCallBridge, undefAbs, validateCallableArg } from "../hof.ts";
 import { throwPayloadOf, recordMayThrow, errorTypeAbs } from "./may-throw.ts";
 import { NudoThrow } from "./nudo-throw.ts";
 import { pureFnNameOf, makeAbsApplyResult } from "../abs-fn.ts";
@@ -559,6 +559,25 @@ function cloneabilityOf(a: Abs, depth = 0): Cloneability {
   }
 }
 
+/**
+ * 实参不做 ToString/ToNumber 的宿主全局（按函数值身份识别，别名同样命中）。
+ *
+ * Node 的 `clearTimeout` / `clearInterval` / `clearImmediate` 只按句柄查表，
+ * 从不读取实参的原始值（node v26 实测：Symbol / 对象 / bigint / null /
+ * undefined / `valueOf`·`toString` 抛错的对象全不抛）。
+ *
+ * 为什么需要这条：兜底 `callHostGlobalLiteralOnly` 的「抽象实参 ⇒ symbol
+ * 载体可能 ToString 抛」只对**确实强转实参**的宿主函数成立（parseInt /
+ * decodeURIComponent / btoa …）；定时器清除族不做强转，套用该推理会给
+ * 「arm + clear」的常见写法发假 `nudo:entry-may-throw`（`--capabilities
+ * trusted` 下 exit 1），并把符号实参折成假确定 TypeError。
+ */
+function isNoCoercionHostFn(fn: unknown): boolean {
+  if (typeof fn !== "function") return false;
+  const g = globalThis as Record<string, unknown>;
+  return fn === g["clearTimeout"] || fn === g["clearInterval"] || fn === g["clearImmediate"];
+}
+
 /** 宿主 structuredClone 身份判定（别名 `const f = structuredClone` 也命中） */
 function isStructuredCloneHost(fn: unknown): boolean {
   if (typeof fn !== "function") return false;
@@ -585,6 +604,14 @@ function callHostGlobalLiteralOnly(
   fn: (...a: unknown[]) => unknown,
   args: Abs[],
 ): Abs {
+  // 实参**不做 ToString/ToNumber** 的宿主函数：实参形态不构成 throws 面。
+  // Node 的定时器清除族完全不读实参（node v26 实测 clearTimeout /
+  // clearInterval / clearImmediate 对 Symbol / 对象 / bigint / null /
+  // undefined / 抛错 valueOf·toString 的对象全不抛——只按句柄身份查表）
+  // ⇒ 抽象实参不是「symbol 载体可能强转抛」，symbol 实参也不是确定 TypeError。
+  // 属性路径（`globalThis.clearTimeout`）本来就按 env 声明（brandOf("Timeout")
+  // → undef）得到同一结论，这里让裸标识符兜底对齐。
+  if (isNoCoercionHostFn(fn)) return undefAbs();
   const jsArgs: unknown[] = [];
   // Bug 288：structuredClone 身份命中 ⇒ 实参按「可克隆性」分档
   const structured = isStructuredCloneHost(fn);

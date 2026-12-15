@@ -68,7 +68,7 @@ import {
   type MayThrowEffect,
   type EvalMemberDiag,
 } from "@nudojs/core/internal";
-import type { CaseDirective } from "@nudojs/parser";
+import { isCaseExpectedParseFailure, type CaseDirective } from "@nudojs/parser";
 import {
   collapseAbsLits,
   isLeakedCallRecord,
@@ -84,6 +84,7 @@ import { defaultLoadModule } from "./load-module.ts";
 import {
   buildEntryDomain,
   createFnReturnTrials,
+  defaultExportLocalName,
   entryThisReceiverOf,
   type FnReturnTrials,
 } from "@nudojs/core/internal";
@@ -389,27 +390,74 @@ export function inferenceFailed(actual: Abs): boolean {
   return actual.term?.op !== "lit";
 }
 
+/** 期望里是否显式含 `eff`（例如直接用 API 传入 `promise<T>` 期望）。 */
+function expectedContainsEff(expected: Abs): boolean {
+  if (expected.shape.k === "eff") return true;
+  if (expected.shape.k === "sum") {
+    return expected.shape.members.some((m) => m.shape.k === "eff");
+  }
+  return false;
+}
+
+/** 剥除单条 `eff promise` 外壳（JS Promise 扁平化语义，有界防环）。 */
+function unwrapPromiseAbs(a: Abs): Abs | undefined {
+  if (a.shape.k !== "eff" || a.shape.eff !== "promise") return undefined;
+  let cur: Abs = a.shape.inner;
+  for (let depth = 0; depth < 8 && cur.shape.k === "eff" && cur.shape.eff === "promise"; depth++) {
+    cur = cur.shape.inner;
+  }
+  return cur;
+}
+
+/**
+ * async 导出的 case 断言剥壳：期望文法没有 `promise(...)` 构建器，
+ * 与契约 / dts 面「返回值 = await 后的值」口径对齐——实际值为 `eff promise<inner>`
+ * （或全成员均为 `eff promise` 的 sum）且期望不是 `eff` 时，按 await 后的值判定；
+ * 展示面仍保留原始 `promise<…>`。
+ */
+function unwrapActualPromiseForExpected(actual: Abs, expected: Abs): Abs {
+  if (expectedContainsEff(expected)) return actual;
+  const direct = unwrapPromiseAbs(actual);
+  if (direct) return direct;
+  if (actual.shape.k === "sum" && actual.shape.members.length > 0) {
+    const unwrapped: Abs[] = [];
+    for (const m of actual.shape.members) {
+      const inner = unwrapPromiseAbs(m);
+      if (!inner) return actual;
+      unwrapped.push(inner);
+    }
+    return { ...actual, shape: { k: "sum", members: unwrapped } };
+  }
+  return actual;
+}
+
 /**
  * 实际值是否满足期望（结构面 leqAbs + 对象槽字面量严格面 + 值面谓词）。
  * 实际值不是字面量（unknown / 结构值）时**不**做值级判定（判不了 ⇒ 不满足）。
  *
- * Bug 649：**实测是 `never` 且期望不是 `never` ⇒ 不得判 ok**。`never` 是类型格
- * 的**底元素**（`never ⊑ 任何类型` 恒真）⇒ 抛错函数的 case 带 `=> expected` 时，
- * 结构面判定必然通过 ⇒ 断言**恒真**（假绿）：抛错函数无论期望什么都「通过」。
- * 这里加一道**前置条件**把「实测 never」拦在判定层之外。
- *
- * Bug 206：期望**本身**是 `never` 时 `never ⊑ never` 成立 ⇒ 必须可判 ok
- * （旧守卫无条件拒绝 ⇒ 报告印出两个相同的 `never` 却判 FAIL）。
+ * - **解析失败哨兵永远判 FAIL**：`absParseFailure()` 产出的哨兵虽然 shape 为
+ *   `never`，但代表「读不懂用户的期望」，必须在 `never ⊑ never` 之前直接拒绝，
+ *   避免抛错函数（实测 `never`）配无法解析的 `=> TypeError` 假绿；显式 `=> never`
+ *   不带哨兵标记，仍保留 `never ⊑ never` 语义。
+ * - **async Promise 剥壳**：实测为 `eff promise<inner>` 且期望不含 `eff` 时，
+ *   按 await 后的 `inner` 比较（与契约 / dts 面同口径）。
+ * - **底元素实测拦截**：实测是 `never`（抛错 / 不发散不出值）且期望不是 `never`
+ *   ⇒ 不得判 ok；期望也是合法 `never` ⇒ `never ⊑ never` 成立。
  *
  * ⚠ 只拦「判 ok / 不 ok」这一层——**展示形态不变**：`comparableExpected`
  * 在不满足时原样返回 expected ⇒ 期望文本（`number (> 0)` 这类谓词期望）
  * 不跟着变形（见同文件 `comparableExpected`）。
  */
 export function caseExpectedSatisfied(actual: Abs, expected: Abs): boolean {
+  if (isCaseExpectedParseFailure(expected)) return false;
+  const effectiveActual = unwrapActualPromiseForExpected(actual, expected);
   // 底元素实测（抛错 / 不发散不出值）⇒ 期望**不可能**被满足 ⇒ 不得判 ok；
   // 期望也是 never ⇒ never ⊑ never 成立，照常判定。
-  if (actual.shape.k === "never" && expected.shape.k !== "never") return false;
-  return valueLevelExpectedSatisfied(actual, expected) && expectedSlotPredicatesHold(actual, expected, 0);
+  if (effectiveActual.shape.k === "never" && expected.shape.k !== "never") return false;
+  return (
+    valueLevelExpectedSatisfied(effectiveActual, expected) &&
+    expectedSlotPredicatesHold(effectiveActual, expected, 0)
+  );
 }
 
 /** 顶层值级判定（谓词面）；结构面回退在 `expectedStructurallySatisfied`。 */
@@ -485,8 +533,17 @@ export function stripNestedSlotPreds(abs: Abs, depth = 0): Abs {
   return changed ? { ...abs, shape: { ...s, slots } } : abs;
 }
 
+/**
+ * `=> expected` 解析失败时的期望文本。哨兵的 shape 是 `never`（fail-closed：
+ * 任何实测值都不满足），但它不是用户写下的类型——按 `never` 渲染会让断言行
+ * 印出「expected never / actual never」却判 FAIL。原文由 `nudo:directive-syntax`
+ * 警告点名（「Unrecognized type expression … => expected: TypeError」）。
+ */
+export const UNPARSEABLE_EXPECTED_TEXT = "<unparseable expectation — see nudo:directive-syntax>";
+
 /** 期望值的可读文本（带谓词）：`number (> 0)` / `{ n: number (> 0) }`。 */
 export function formatExpected(expected: Abs): string {
+  if (isCaseExpectedParseFailure(expected)) return UNPARSEABLE_EXPECTED_TEXT;
   const base = formatShape(expected);
   const pred = expected.pred;
   if (!pred || pred.op === "true") {
@@ -618,9 +675,10 @@ function settleEntryOnlyCandidates(env: UncachedCaseEnv): void {
     // ⇒ 误报 entry-only / 无法固化」；本地非导出函数的入口面保持原样。
     exportNames ??= localNamedExports(env.source);
     if (!exportNames.has(name)) continue;
+    const routes = { defaultExportName: defaultExportLocalName(env.source) ?? undefined };
     const records = dedupeCallRecords(
       env.callRecords.filter(
-        (r) => !isLeakedCallRecord(r) && recordMatchesCandidate(r, name, currentModulePath),
+        (r) => !isLeakedCallRecord(r) && recordMatchesCandidate(r, name, currentModulePath, routes),
       ),
     );
     if (records.length === 0) continue;
@@ -672,21 +730,44 @@ function settleEntryOnlyCandidates(env: UncachedCaseEnv): void {
   }
 }
 
-/** 记录是否指向本文件里的候选（名字路 + 模块归属；与主流程同口径）。 */
+/**
+ * 调用记录是否指向候选 `name`：名字路（调用处可见名 / 定义处导出名）、默认
+ * 导出路（记录的导出名是 `"default"`，候选用的是本地函数名）、别名路（re-export
+ * 链上的后续导出名），可选的模块路（`module.exports = function` 单导出文件被
+ * 任意转发名调用）。模块归属（targetModule / fnModule）由调用方先判，两者正交。
+ *
+ * 见证合成（主流程 / entry-only 结算 / 已固化见证重合成）、契约执法、
+ * `--both-paths` 提示共用这一份判据——此前各持一份三支副本，默认导出分支只在
+ * 契约执法那份里 ⇒ 同一条记录执法面能归因、见证面丢弃。
+ */
+export function callRecordRoutesTo(
+  r: CallRecord,
+  name: string,
+  opts: { defaultExportName?: string; singleExportHit?: boolean } = {},
+): boolean {
+  return (
+    r.fnName === name ||
+    r.targetExport === name ||
+    (opts.defaultExportName !== undefined &&
+      opts.defaultExportName === name &&
+      r.targetExport === "default") ||
+    (r.targetAliases?.includes(name) ?? false) ||
+    (opts.singleExportHit === true && (r.fnModule !== undefined || r.targetModule !== undefined))
+  );
+}
+
+/** 记录是否指向本文件里的候选（模块归属 + 名字路；与主流程同口径）。 */
 function recordMatchesCandidate(
   r: CallRecord,
   name: string,
   currentModulePath: string,
+  routes: { defaultExportName?: string; singleExportHit?: boolean } = {},
 ): boolean {
   const targetsThisFile =
     r.targetModule === undefined ||
     normalizeModulePath(r.targetModule) === currentModulePath;
   if (!targetsThisFile) return false;
-  return (
-    r.fnName === name ||
-    r.targetExport === name ||
-    (r.targetAliases?.includes(name) ?? false)
-  );
+  return callRecordRoutesTo(r, name, routes);
 }
 
 /** 模块路径归一（realpath 对齐符号链接；读不到时回落原路径）。 */
@@ -1381,10 +1462,15 @@ export function evaluateCaseDirectives(
                 code: DIAG.opaqueResult,
               });
             } else if (!ok) {
+              // 期望解析失败 ⇒ 不是「类型不匹配」：用户写下的期望读不懂，
+              // 断言按 fail-closed 判红（见 caseExpectedSatisfied）。
+              const unparseable = isCaseExpectedParseFailure(directive.expected);
               diagnostics.push({
                 range: { start: { line: commentLine, column: 0 }, end: { line: commentLine, column: 999 } },
                 severity: "error",
-                message: `debug "${directive.name}": expected ${formatExpected(directive.expected)}, got ${formatShape(caseAbs)}. The inferred return type does not match the expected type declared in the @nudo:case witness`,
+                message: unparseable
+                  ? `debug "${directive.name}": the declared expectation could not be parsed, so the case is failed regardless of the actual value (got ${formatShape(caseAbs)})`
+                  : `debug "${directive.name}": expected ${formatExpected(directive.expected)}, got ${formatShape(caseAbs)}. The inferred return type does not match the expected type declared in the @nudo:case witness`,
                 code: DIAG.caseExpected,
               });
             }
@@ -1461,7 +1547,9 @@ function synthesizeFrozenCallSiteCases(env: UncachedCaseEnv, fn: CaseDirectiveTa
       (r) =>
         !isLeakedCallRecord(r) &&
         (normalizeModulePath(r.fnModule ?? r.targetModule ?? "") === currentModulePath) &&
-        recordMatchesCandidate(r, fn.name, currentModulePath),
+        recordMatchesCandidate(r, fn.name, currentModulePath, {
+          defaultExportName: defaultExportLocalName(env.source) ?? undefined,
+        }),
     ),
   );
   if (records.length === 0) return;

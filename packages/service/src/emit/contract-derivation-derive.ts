@@ -48,6 +48,7 @@ import {
 import { evalAbsModuleGraph } from "../abs-modules-graph.ts";
 import { isClassNameEntry } from "../analyzer-ast.ts";
 import { defaultLoadModule } from "../load-module.ts";
+import { collectSkipReturns } from "../skip-directives.ts";
 import { findProjectConfig, contractConfig } from "../evaluator/config.ts";
 
 export function extractFnConstraintSources(
@@ -676,7 +677,13 @@ function deriveOneRoot(
     // 时自动打点——无需 transpile 插桩。类方法（.名）走类方法桥
     // （与 generalize 同轨：$new + $invoke），不再 fail-closed 跳过。
     {
-      const run = runTranspiled(source, { mode: "analyze", modules });
+      const run = runTranspiled(source, {
+        mode: "analyze",
+        modules,
+        // 源级 `@nudo:skip`：被跳过函数/类的体不参与 root 推导（与 check 面
+        // 同口径；声明值由 stub 提供，推导面不应再执行 skip 要绕开的体）。
+        ...(source.includes("@nudo:skip") ? { skips: collectSkipReturns(source) } : {}),
+      });
       if (plan.fnName.includes(".")) {
         const [clsName, methodName] = plan.fnName.split(".", 2);
         const clsAbs = run[clsName ?? ""];

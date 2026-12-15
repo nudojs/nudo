@@ -38,9 +38,9 @@ export type StringLiteralScan =
 /**
  * 词法边界扫描：找**未转义**的闭合引号下标；没有则返回 -1。
  *
- * 转义感知是刻意的：`\"` 是字面量内容里的一个引号，不是闭合引号。
- * （与 `expr-scan.ts` 的 `splitTopLevelArgs` 旧口径相反——那边按「`\` 不是
- * 转义」找串尾，见 P5 协调点。）
+ * 转义感知是刻意的：`\"` 是字面量内容里的一个引号，不是闭合引号。切分层
+ * （core `text-scan.ts` 的 `splitTopLevelArgs` 等）按同一口径找串尾：两层串联
+ * 在同一段文本上，边界必须一致。
  */
 function findClosingQuote(s: string, quote: string): number {
   for (let i = 1; i < s.length; i++) {

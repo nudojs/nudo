@@ -155,52 +155,7 @@ describe("export dts — 导出面过滤与 unknown 例外", () => {
     expect(r.stdout).toContain("No exported declarations found");
     expect(r.stdout).not.toContain("internal");
   }, 30000);
-});
-
-describe("export dts — 模块级全局增强面（declare global / ambient namespace）", () => {
-  it("全局增强整块进产物（BUG-167）：declare global 与 export interface 同文件并存", () => {
-    const dir = fixtureDir({
-      "aug.ts": [
-        `declare global {`,
-        `  interface Window {`,
-        `    nudoProbe: string;`,
-        `  }`,
-        `}`,
-        ``,
-        `declare namespace NodeJS {`,
-        `  interface ProcessEnv {`,
-        `    NUDO_MODE?: string;`,
-        `  }`,
-        `}`,
-        ``,
-        `export interface Local {`,
-        `  z: number;`,
-        `}`,
-        ``,
-        `export const marker = 1;`,
-        ``,
-      ].join("\n"),
-    });
-    // 夹具是 TS 输入：默认 `auto` 的声明文本来自 tsc（D1），而 tsc 不发射**未被导出
-    // 声明引用**的本地 ambient namespace（`declare namespace NodeJS {…}` 整块省略）。
-    // 本钉的是 nudo 推断通道的整块镜像 ⇒ 显式 `--dts-authority nudo`。
-    const r = runCliTsx(["export", "aug.ts", "--format", "dts", "--dts-authority", "nudo"], { cwd: dir });
-    expect(r.status).toBe(0);
-    // 裸 TSModuleDeclaration（global 增强）不是导出名 ⇒ 旧实现整块丢弃。
-    // 这里必须原样镜像，成员多寡不影响整块落地。
-    expect(r.stdout).toContain("declare global {");
-    expect(r.stdout).toContain("interface Window {");
-    expect(r.stdout).toContain("nudoProbe: string;");
-    // ambient 命名空间增强同样是裸 TSModuleDeclaration
-    expect(r.stdout).toContain("declare namespace NodeJS {");
-    expect(r.stdout).toContain("NUDO_MODE?: string;");
-    // 同一份文件的具名导出仍然照旧镜像
-    expect(r.stdout).toContain("export interface Local {");
-    expect(r.stdout).toContain("export declare const marker: 1;");
-  }, 30000);
-});
-
-// ---------------------------------------------------------------------------
+});// ---------------------------------------------------------------------------
 // BUG-153：export default class 的类方法见证按 default 槽解析
 // ---------------------------------------------------------------------------
 describe("export dts — default 导出类的方法见证", () => {

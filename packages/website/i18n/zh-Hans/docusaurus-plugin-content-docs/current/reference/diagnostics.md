@@ -347,6 +347,23 @@ Context: [`any` 与 `unknown`](../concepts/limits.md#any-与-unknown) · [依赖
 
 Context: [nudo check](../guides/check.md#what-it-checks)
 
+### `nudo:unsupported-syntax` {#nudo-unsupported-syntax}
+
+```text
+unsupported syntax (using) — declaration degraded to unknown; sibling declarations were still analyzed
+```
+
+声明使用了转译 / 求值路径未建模的构造（`using` / `await using`、类 `accessor`、装饰器、合并 `namespace` / `enum` 等显式不支持形态），或分叉（fork）分支触发了动态被调写隔离降级（`fork-dynamic-callee` / `fork-callee-budget`）。整个模块不再连坐失败：只有该声明降级为 `$unknown()`，兄弟函数与导出照常完成分析、照常做 L2 throws 检查。**Warning** —— 精度边界，本身永不作为门禁失败；受影响入口在 L2 抛错分析中仍按 fail-closed 处理（`nudo:entry-may-throw`），兄弟入口照常完整分析。存在降级时，check 摘要会给出 `degraded` 计数。
+
+括号内报告的分叉臂动态被调原因：
+
+- **`fork-dynamic-callee`**（直接 `eval(...)` 对应 **`fork-dynamic-callee:eval`**）—— 分叉分支（`if` / `switch` / 短路 / 三元）内调用了不可静态追踪的被调，且至少一个被逃逸写者捕获并写入的外层可变绑定未被该分叉安全快照（对直接 `eval(...)`，作用域内存在任意可变局部或捕获绑定即触发 `fork-dynamic-callee:eval`）。仅降级所在声明或成员，而不静默跨臂泄漏写操作。词法捕获分析不覆盖通过形参或 `this` 传入的对象 / 数组容器的就地变异，也不覆盖非外层工厂函数内部的私有闭包状态。
+- **`fork-callee-budget`** —— 分叉分支内的被调写集展开超出预算上限（64）。仅降级所在声明或成员，使分支隔离保持 fail-closed。
+
+**修复：** 改写成已建模的形态（或避免在分叉分支内通过不可追踪调用修改外层绑定），或用 `@nudo:skip => T` / 语句级 `// @nudo:opaque => T` 显式跳过该声明。侧车绑定的声明可用 `export const f = { skip: true }`（可带 `returns: T`）或 `{ opaque: true }` 达到同一效果。
+
+Context: [nudo check](../guides/check.md#what-it-checks) · [@nudo:skip](../concepts/directives.md#nudoskip--skip-evaluation) · [求值器缺口](../concepts/limits.md#求值器缺口摘要)
+
 ### `nudo:unproven-return` {#nudo-unproven-return}
 
 Return postcondition could not be proved (any / unknown / opaque face, or a widened/bound-less arm facing a bounded obligation, or an out-of-bounds marker arm — an abstract index read like `d[m][n]` on a loop-built table joins a synthetic `undefined`; the loop-bound/length relation is lost, so neither proof nor disproof is possible). A bare widened `prim` arm still proves a bound-less prim contract (`number()` / `string()`) — the value domain is known even without term/pred evidence; only bounds (`gt(0)`, `int`, …) remain unprovable. **Warning** — inference failed to discharge the obligation; do not treat as success. Distinct from `nudo:constraint-violated` (definite violation).

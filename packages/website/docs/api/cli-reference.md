@@ -257,6 +257,8 @@ nudo contract --from-dts <paths...> [--write] [--dry-run] [--force]
 - `[generated]` — persisted `@generated` sidecar segment
 - `[implicit]` — call-site inference
 
+**Escape markers.** A handwritten sidecar binding can opt a function out of body analysis: `export const f = { skip: true }` keeps the declaration and its obligations but stops body analysis for `f`, while `export const g = { opaque: true }` replaces the declaration with the declared value at transpile time. Both accept an optional `returns: <constraint>` (defaults: `any` for `skip`, `unknown` for `opaque`); class methods are marked through the class binding (`export const C = { m: { skip: true } }`), and `skip` + `opaque` on one binding is an error (`nudo:contract-load`). Marked functions print a `[skip]` / `[opaque]` badge after the parameter list, and their `--json` entries carry `"escape": "skip"` / `"escape": "opaque"`. Source-form `@nudo:skip` / `// @nudo:opaque` produce no badge — see [Directives](../concepts/directives.md#escape-markers).
+
 **Options:**
 
 | Option | Description |
@@ -314,15 +316,15 @@ nudo export <path> [--format dts|guard|schema|standard|all] [--dialect zod] [--o
 | `--format` | `dts` (default) \| `guard` \| `schema` \| `standard` \| `all` |
 | `--dialect` | Schema dialect; currently `zod`. Valid with `schema` / `all` |
 | `--out <dir>` | Write artifacts under this directory instead of stdout |
-| `--dts-authority <auto\|tsc\|nudo>` | Source of the declaration text for `dts` / `all` (default `auto`). `auto`: TypeScript input (`.ts` / `.mts` / `.cts`) ⇒ TypeScript compiler declaration emit (the nearest `tsconfig.json` is honored: its compiler options and the declaration files it includes), cropped to the export surface (a declaration that nothing exported references is dropped, along with imports nothing kept references), with nudo evidence (`@throws`) overlaid as JSDoc; JavaScript input ⇒ nudo inference, unchanged. `tsc` / `nudo` force one channel. A TypeScript-family input that nudo infers anyway is a **fallback**: stderr says `dts authority: nudo — <reason>` and `--out` adds a ledger line (see below) |
-| `--dts-gate <on\|off>` | Validity gate for the `.d.ts` nudo infers from a TypeScript-family input (default `on`): the text is compiled in-process under TypeScript strict mode, in the type context of the nearest `tsconfig.json` (its `lib` / `types` / `paths` and the declaration files it includes); errors of the project configuration itself do not block. On errors `--out` does not write the `.d.ts` (other faces are still written), each error is printed as `nudo:dts-invalid <file>(l,c): TSxxxx: …`, and the exit code is `1`; stdout mode still prints the text. `off` disables the gate. When the source file itself has type errors, the tsc-emitted declarations go through the same gate (the compiler writes unresolved names into the declaration); the `fix:` line then names them as tsc-emitted rather than nudo-inferred. When `typescript` cannot be resolved from the input's directory the gate is skipped with a note. JavaScript input never loads `typescript` |
-| `--json` | Machine face instead of the text products: `{ file, format, dtsAuthority, dtsAuthorityReason?, dtsValidity?, written? }`. `dtsAuthority` is `tsc` or `nudo`; `dtsAuthorityReason` is present only for a fallback; `dtsValidity` is `{ ok, diagnostics }` or `{ skipped, diagnostics: [] }`; `written` lists the files written under `--out`. Without `--out` it is valid for `--format dts` only (the other formats' text does not go into the document); with `--out` it applies to every format |
+| `--dts-authority <auto\|tsc\|nudo>` | Source of the declaration text for `dts` / `all` (default `auto`). `auto`: TypeScript-family input (`.ts` / `.mts` / `.cts`) ⇒ TypeScript compiler declaration emit (the nearest `tsconfig.json` is honored: its compiler options and the declaration files it includes), cropped to the export surface (a declaration that nothing exported references is dropped, along with imports nothing kept references), with nudo evidence (`@throws`) overlaid as JSDoc; JavaScript input ⇒ nudo inference, unchanged. `tsc` / `nudo` force one channel. For a TypeScript-family input the nudo channel is the **fallback**, taken only when you ask for it (`--dts-authority nudo`), for CommonJS-style TypeScript input (`module.exports = …` / `exports.name = …`), or when the observed export surface is not recognized; it publishes only what Abs observed (no `interface` / `type` / `enum` / `namespace` / overload mirroring) and names the TypeScript-only exports it leaves out. Under `auto` / `tsc` the channel is **fail-closed**: if `typescript` cannot be resolved or declaration emit fails, nothing is written and the command exits `1` |
+| `--dts-gate <on\|off>` | Validity gate for a nudo-channel `.d.ts` (default `on`) — every JavaScript input, plus a TypeScript-family input that lands on the nudo channel (requested or CommonJS-style): the text is compiled in-process under TypeScript strict mode, in the type context of the nearest `tsconfig.json` (its `lib` / `types` / `paths` and the declaration files it includes); errors of the project configuration itself do not block. On errors `--out` does not write the `.d.ts` (other faces are still written), each error is printed as `nudo:dts-invalid <file>(l,c): TSxxxx: …`, and the exit code is `1`; stdout mode still prints the text. `off` disables the gate. When the source file itself has type errors, the tsc-emitted declarations go through the same gate (the compiler writes unresolved names into the declaration); the `fix:` line then names them as tsc-emitted rather than nudo-inferred. When `typescript` cannot be resolved from the input's directory (or from nudojs's own installation) the gate is skipped with `note: dts validity gate skipped — typescript not resolvable` and the `.d.ts` is published. A JavaScript input loads `typescript` only for this gate (when it is on and there is a `.d.ts` to check) |
+| `--json` | Machine face instead of the text products: `{ file, format, dtsAuthority, dtsAuthorityReason?, dtsValidity?, unpublishedExports?, written? }`. `dtsAuthority` is `tsc`, `nudo`, or `failed`; `dtsAuthorityReason` is present for a fallback and for a failure; `unpublishedExports` lists the TypeScript-only exports the nudo channel left out; `dtsValidity` is `{ ok, diagnostics }` or `{ skipped, diagnostics: [] }`; `written` lists the files written under `--out`. An authority failure prints `{ file, format, dtsAuthority: "failed", dtsAuthorityReason, message, action }` and exits `1`. Without `--out` it is valid for `--format dts` only (the other formats' text does not go into the document); with `--out` it applies to every format |
 
 **Formats:**
 
 | Format | Artifact |
 |--------|----------|
-| `dts` | TypeScript declarations — one widened signature per function; case precision preserved in JSDoc |
+| `dts` | TypeScript declarations — the TypeScript compiler's own emit for a TypeScript-family input (cropped to the export surface), or one observed signature per function on the nudo channel (case precision preserved in JSDoc) |
 | `guard` | Runtime type-guards (prefer lossless Abs path when available) |
 | `schema` | Zod JS module for `--dialect` (default zod) → `*.nudo.schema.<dialect>.ts` |
 | `standard` | Standard Schema v1 modules (`~standard`, vendor `nudo`) → `<fn>.nudo.standard.ts` |
@@ -330,9 +332,26 @@ nudo export <path> [--format dts|guard|schema|standard|all] [--dialect zod] [--o
 
 Schema projections carry Abs pred fidelity when expressible (`gt/ge/lt/le`, `int`, string length); symbolic preds are reported as `dropped preds` comments. `standard` enforces the same refinements at runtime via `validate` and remains a one-way projection — `nudo check` is still the CI gate.
 
-`.d.ts` / schema projections are one-way, lossy views of Abs. Export does not take `--watch`.
+Schema projections are one-way, lossy views of Abs; a nudo-channel `.d.ts` is likewise an observed view (never more precise than the annotations it replaces). A tsc-channel `.d.ts` is the compiler's own declaration text, not an Abs projection. Export does not take `--watch`.
 
-**dts authority ledger.** When `--format dts` / `all` falls back to nudo inference for a TypeScript-family input, the file written by `--out` carries `// nudo:dts-authority nudo — <reason>` right after the `// nudo-export-module:` marker line; stdout mode reports the same reason on stderr (`dts authority: nudo — <reason>`) and prints the text unchanged, so `--dts-authority nudo` prints exactly what nudo inferred before the authority switch. Reasons: `requested by --dts-authority nudo` · `typescript not resolvable` · `commonjs-style typescript input` (`module.exports = …` / `exports.name = …` in a TypeScript file) · `export surface not recognized by nudo: <names>` · `emit failed: …` (no trustworthy declaration emit, e.g. a syntax error) · `javascript input` (`tsc` requested for a JavaScript file). A JavaScript input under `auto` loads no `typescript` and leaves no ledger — its output is byte-identical. `typescript` is an optional peer dependency: it is resolved from the analyzed file's directory first (the project's own compiler), then from nudojs's own installation; a `typescript` package that is present but fails to load counts as `typescript not resolvable` and is not replaced by another copy.
+**dts authority.** `auto` on a TypeScript-family input is the **TypeScript compiler**: stderr says `dts authority: tsc`. The **nudo channel** is the TypeScript fallback — taken when you ask for it (`--dts-authority nudo`), for CommonJS-style TypeScript input (`module.exports = …` / `exports.name = …` in a TypeScript file) — and stderr says `dts authority: nudo — <reason>`. It publishes only the declarations Abs observed: TypeScript-only exports (`interface` / `type` / `enum` / `namespace` / `export =` / `export type { … }`) are left out and named on stderr, and overloads collapse into the observed signature(s). A tsc declaration with value exports nudo did not observe (TypeScript-only forms such as `export import X = N.x`) stays on the compiler channel: the `.d.ts` keeps the declaration, and `--format all` names those exports on stderr (`unobservedExports` under `--json`) because the guard / schema / standard faces do not project them. For a file whose only TypeScript-only export is an interface, the note reads
+
+```text
+note: the nudo channel publishes only what it observed; TypeScript-only exports are not in the .d.ts: Opts
+```
+
+A JavaScript input under `auto` uses the same channel without a reason (`tsc` requested for JS reports `javascript input`).
+
+**dts authority ledger.** The nudo channel that falls back for a TypeScript-family input writes `// nudo:dts-authority nudo — <reason>` right after the `// nudo-export-module:` marker line in the file written by `--out`; stdout mode reports the same reason on stderr and prints the text unchanged, so `--dts-authority nudo` prints exactly what nudo inferred before the authority switch. Reasons: `requested by --dts-authority nudo` · `commonjs-style typescript input` · `javascript input` (`tsc` requested for a JavaScript file). A JavaScript input under `auto` leaves no ledger; its declaration text is unchanged and goes through the validity gate like any nudo-channel `.d.ts`. `typescript` is an optional peer dependency: it is resolved from the analyzed file's directory first (the project's own compiler), then from nudojs's own installation; a `typescript` package that is present but fails to load counts as `typescript not resolvable` and is not replaced by another copy.
+
+**dts authority failure (fail-closed).** Under `auto` / `tsc`, a TypeScript-family input whose declaration emit cannot run fails closed — nothing is written (not even the other formats' faces), exit code `1`:
+
+```text
+dts authority: tsc unavailable — emit failed: TS1109: Expression expected.
+action: install the `typescript` peer dependency (or run from a project that resolves it) and re-run; pass --dts-authority nudo to publish the Abs observation instead
+```
+
+`emit failed: …` names the compiler message; when the peer dependency cannot be resolved the same surface reads `tsc unavailable — typescript not resolvable`. With `--json` the document is `{ file, format, dtsAuthority: "failed", dtsAuthorityReason, message, action }`. A source that has type errors but still emits is not a failure: stderr carries a `note:` line reporting the type-error count and that the declarations were emitted anyway, and the files are written.
 
 **Examples:**
 
@@ -348,7 +367,7 @@ nudo export src/api.js --format all --out dist
 | Code | Meaning |
 |------|---------|
 | `0` | Success |
-| `1` | Usage / IO errors; also when the dts validity gate rejects a nudo-inferred `.d.ts` (TypeScript-family input only) |
+| `1` | Usage / IO errors; when the dts authority fails closed (`dtsAuthority: "failed"` — nothing is written); or when the dts validity gate rejects a nudo-channel `.d.ts` |
 
 ---
 
@@ -470,7 +489,7 @@ An **explicit** `nudo init <container-root>` writes the baseline into that root 
 |---------|----------|
 | `check` | Any error-level diagnostic (L1 or non-ignored L2) |
 | `test` | Any **declared** assertion failure |
-| `contract` / `export` (read-only) | Usage / IO errors |
+| `contract` / `export` (read-only) | Usage / IO errors; `export` also: a failed dts authority (fail-closed) or a nudo-channel `.d.ts` rejected by the validity gate |
 | `contract --emit --exit-on-diff` | Would write and a diff exists |
 | `health` | Drift or analysis errors |
 | `migrate verify` | `nudo check` fails on the target |

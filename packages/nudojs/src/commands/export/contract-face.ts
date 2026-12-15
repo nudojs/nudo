@@ -18,6 +18,7 @@ import {
   constraintToEntryAbs,
   formatConstraint,
   joinAbs,
+  litValue,
   locateContractParam,
   obj,
   type Abs,
@@ -28,9 +29,8 @@ import {
 import { wrapPromise } from "@nudojs/core/internal";
 import {
   domainEvidenceCases,
-  isDeclaredReturnPublished,
+  validatorAbs,
   widenObservedLiterals,
-  type DtsModuleSurface,
   type ReturnWidenMode,
 } from "@nudojs/service/emit";
 import { tryEvalCall, type CaseResult, type FunctionAnalysis } from "@nudojs/service";
@@ -40,9 +40,9 @@ export type ParamFace = {
   /**
    * 槽位键：zod 面对象槽键 / standard 面导出名后缀（`<fn>_<name>`）。
    *
-   * 键取**声明形参名**（剩余参数取裸名 `rest`，不带 `...`；解构形参无契约覆盖
-   * 时取求值占位 `_p0`）。点路径契约（`"card.grade"`）取路径**首段**（`card`）——
-   * 槽位键是对象属性名，点路径不是一个属性名（Bug 620）。
+   * 键取**声明形参名**（剩余参数取裸名 `rest`，不带 `...`；对象解构形参按解构
+   * 字段名发布，绝不泄漏求值占位 `_p0`）。点路径契约（`"card.grade"`）取路径
+   * **首段**（`card`）——槽位键是对象属性名，点路径不是一个属性名（Bug 620）。
    */
   name: string;
   /** 槽位 Abs（entry Abs） */
@@ -83,12 +83,6 @@ export type FaceContext = {
   source: string;
   /** 绝对路径（求值器的 fromFile） */
   filePath: string;
-  /**
-   * 模块面（类型名 / 类型形句子句的可解析事实）：与 dts 签发面**同一份**
-   * `dtsSurface`（export 透传，不重算）——声明返回面据此与 `.d.ts` 同口径地
-   * 决定「发布声明」还是「回落观测」。缺省时只有内建 / 全局类型名算可解析。
-   */
-  surface?: DtsModuleSurface;
   /** `@nudo:mock` 种子（与调度器同口径） */
   mocks?: Record<string, Abs>;
 };
@@ -145,7 +139,10 @@ function observedSlotAbs(cases: readonly CaseResult[], index: number): Abs | und
     .map((c) => {
       const a = c.argAbs[index];
       if (!a) return undefined;
-      return isObservationCase(c) ? widenObservedLiterals(a) : a;
+      return validatorAbs(a, {
+        position: "input",
+        evidence: isObservationCase(c) ? "observed" : "asserted",
+      });
     })
     .filter((a): a is Abs => !!a);
   if (parts.length === 0) return undefined;
@@ -198,16 +195,17 @@ function observedRestAbs(cases: readonly CaseResult[], restIndex: number): Abs |
   for (const c of cases) {
     const first = c.argAbs[restIndex];
     if (!first) continue;
-    const observed = isObservationCase(c);
+    const evidence = isObservationCase(c) ? "observed" : "asserted";
+    const inputAbs = (x: Abs): Abs => validatorAbs(x, { position: "input", evidence });
     if (isEntryWitness(c) && first.shape.k === "arr") {
       const el = first.shape.element;
-      elements.push(observed ? widenObservedLiterals(el) : el);
+      elements.push(inputAbs(el));
       restConf ??= first.conf;
       continue;
     }
     for (let i = restIndex; i < c.argAbs.length; i++) {
       const a = c.argAbs[i];
-      if (a) elements.push(observed ? widenObservedLiterals(a) : a);
+      if (a) elements.push(inputAbs(a));
     }
   }
   if (elements.length === 0) return undefined;
@@ -257,6 +255,48 @@ function insertPath(tree: SlotTree, path: readonly string[], leaf: Abs): void {
     node = next;
   }
   node.leaf = leaf;
+}
+
+/** 从 Abs 中取直接对象槽表（`obj` 或 `brand` 包裹的 `obj`）。 */
+function unwrapObjSlots(
+  abs: Abs,
+): Record<string, { value: Abs; optional?: boolean }> | undefined {
+  if (abs.shape.k === "obj") return abs.shape.slots;
+  if (abs.shape.k === "brand" && abs.shape.shape.shape.k === "obj") {
+    return abs.shape.shape.shape.slots;
+  }
+  return undefined;
+}
+
+/**
+ * 从对象解构形参的观测 Abs 里提取可平铺的顶层属性槽：
+ * - 直接 `obj` / `brand(obj)` ⇒ 保留各槽的 `optional`；
+ * - `obj | undefined`（带默认值 / 可选注解）⇒ 剥掉 `undefined` 臂并标记 `wholeOptional: true`；
+ * - 其余不可拆形态（`any` / `unknown` / 联合等）⇒ undefined（跳过而不泄漏内部占位名）。
+ */
+function observedPatternObjSlots(
+  abs: Abs | undefined,
+): { slots: Record<string, { value: Abs; optional?: boolean }>; wholeOptional: boolean } | undefined {
+  if (!abs) return undefined;
+  const direct = unwrapObjSlots(abs);
+  if (direct) return { slots: direct, wholeOptional: false };
+  if (abs.shape.k === "sum") {
+    let sawUndef = false;
+    const nonUndef: Abs[] = [];
+    for (const m of abs.shape.members) {
+      const lv = litValue(m);
+      if (lv.ok && lv.value === undefined) {
+        sawUndef = true;
+      } else {
+        nonUndef.push(m);
+      }
+    }
+    if (sawUndef && nonUndef.length === 1) {
+      const inner = unwrapObjSlots(nonUndef[0]!);
+      if (inner) return { slots: inner, wholeOptional: true };
+    }
+  }
+  return undefined;
 }
 
 /**
@@ -349,12 +389,33 @@ export function unifiedParamFace(
         }
       }
       if (wholeIdx < 0 && fieldHits.length === 0) {
-        // 无契约覆盖 ⇒ 观测面（整个实参对象）
-        out.push({
-          name: formal.placeholder,
-          abs: observedSlotAbs(domainCases, formal.index) ?? anyEntryAbs(),
-          optional: false,
-        });
+        const observed = observedSlotAbs(domainCases, formal.index);
+        if (formal.patternKind === "array") {
+          // 数组解构无契约回落：观测元组不能按对象字段摊开，且不得泄漏求值占位 `_p0`；
+          // 使用定位器已认可的整参匿名键 `_`（避免重复冲突时不再退回占位名）。
+          if (!out.some((p) => p.name === "_")) {
+            out.push({
+              name: "_",
+              abs: observed ?? anyEntryAbs(),
+              optional: formal.optional === true,
+            });
+          }
+        } else {
+          // 对象解构无契约回落：与上方契约分支同口径——顶层键取解构字段名，绝不
+          // 把求值占位 `_p0` 发布到公共校验器面。观测为可拆对象时逐槽发布；观测
+          // 不可拆（`any` / `unknown` / 联合 / 空槽）时跳过（fail-open），不伪造占位键。
+          const unpacked = observedPatternObjSlots(observed);
+          if (unpacked) {
+            for (const [key, slot] of Object.entries(unpacked.slots)) {
+              out.push({
+                name: key,
+                abs: slot.value,
+                optional:
+                  slot.optional === true || unpacked.wholeOptional || formal.optional === true,
+              });
+            }
+          }
+        }
       }
       continue;
     }
@@ -440,12 +501,11 @@ export type UnifiedReturnFace = {
  * - Bug 626：契约返回**投影前复核实现**——实现不满足契约时不投影契约
  *   （契约不是已证成的事实），按种子 / 声明 / 观测的次序下退（种子重算即
  *   「实现在契约域下的实际返回」，与 dts 面违约时的取法同源）。
- * - 声明返回面：返回位有**可发布**的声明注解 ⇒ 按声明域校验。可发布的判据与
- *   dts 签发面是同一个 `isDeclaredReturnPublished`（非类型谓词、引用的类型名
- *   在产物里全部可解析）⇒ `.d.ts` 发布声明的函数，守卫也按同一个返回类型验；
- *   注解不可解析（dts 已落 dropped 台账、发布观测）/ 无注解 / 声明 Abs 解析
- *   不出 ⇒ 观测面。声明是断言不是采样 ⇒ 不随观测路径拓宽（BUG-261：
- *   `function f(): "abc"` 不得发布成 `string`）。
+ * - 声明返回面：返回位有声明注解 ⇒ 按**声明域**校验（证据来源是作者申报，
+ *   不再依赖 dts 面的可发布名单——`.d.ts` 的权威是 `tsc`，validator 面只需
+ *   结构 Abs）。类型谓词（`x is T` / `asserts x`）返回的是布尔 / void，注解
+ *   的 RHS 是输入谓词而不是返回域 ⇒ 不走声明面。声明是断言不是采样 ⇒ 不随
+ *   观测路径拓宽（BUG-261：`function f(): "abc"` 不得发布成 `string`）。
  */
 export function unifiedReturnFace(
   fn: FunctionAnalysis,
@@ -474,16 +534,26 @@ export function unifiedReturnFace(
     const seeded = seedDomainReturn(fn, eff, ctx);
     if (seeded !== undefined) return { abs: seeded, widen: "none" };
   }
-  // 声明返回面。模块面就是 export 透传的那份 `dtsSurface`（与 `dtsFaceEntry`
-  // 同一个变量）⇒ 两面的可解析事实同源；类型形参按普查名查（类成员 `C.m`）。
+  // 声明返回面。声明 Abs 由分析期从注解树映射（整棵树带 `declared` 来源）。
+  // 类型谓词 / `asserts` 注解的返回域不是 RHS ⇒ 下退观测面。
   const declaredAbs = fn.declaredReturnAbs;
-  if (
-    declaredAbs !== undefined &&
-    isDeclaredReturnPublished(fn, { surface: ctx?.surface, typeParamKey: fn.name })
-  ) {
-    return { abs: declaredAbs, widen: "none" };
+  if (declaredAbs !== undefined && !isReturnOnlyPredicateText(fn.declaredReturnType)) {
+    return {
+      abs: validatorAbs(declaredAbs, { position: "output", evidence: "declared" }),
+      widen: "none",
+    };
   }
   return { abs: observedDomain, widen: observedWiden };
+}
+
+/**
+ * 返回注解是**返回位不可表达**的谓词形态？——`x is T` / `this is T` /
+ * `asserts x` 声明的返回是布尔 / void，`T` 描述的是输入谓词。
+ */
+function isReturnOnlyPredicateText(raw: string | undefined): boolean {
+  if (raw === undefined) return false;
+  const text = raw.trim();
+  return /^asserts\s/.test(text) || /^(?:[A-Za-z_$][\w$]*|this)\s+is\s/.test(text);
 }
 
 /**

@@ -628,6 +628,32 @@ export function pick(opts: { d?: Def }): Def {
     expect(mod.pick({})).toEqual({ kind: "def" });
   });
 
+  it("enum 声明合并 ⇒ 后续块扩展同一个运行时对象（不重复声明、不重复导出），产物可加载且成员齐全", async () => {
+    const dir = project({
+      "src/exported.ts":
+        'export enum M { A = 1 }\nexport enum M { B = 2 }\nexport function show2(): string { return M.A + "," + M.B; }\n',
+      "src/local.ts":
+        'enum L { A = 1 }\nenum L { B = 2 }\nexport function show3(): string { return L.A + "," + L.B + "," + L[1]; }\n',
+      "src/mixed.ts": "enum X { A = 1 }\nexport enum X { B = 2 }\n",
+    });
+    const results = await migrateStrip([join(dir, "src")], { write: true, draft: false });
+    expect(results.map((r) => r.writeStatus)).toEqual(["written", "written", "written"]);
+    const exported = (await import(pathToFileURL(join(dir, "src", "exported.js")).href)) as {
+      M: Record<string, unknown>;
+      show2: () => string;
+    };
+    expect(exported.show2()).toBe("1,2");
+    expect(Object.keys(exported).sort()).toEqual(["M", "show2"]);
+    const local = (await import(pathToFileURL(join(dir, "src", "local.js")).href)) as {
+      show3: () => string;
+    };
+    expect(local.show3()).toBe("1,2,A");
+    const mixed = (await import(pathToFileURL(join(dir, "src", "mixed.js")).href)) as {
+      X: Record<string, unknown>;
+    };
+    expect(mixed.X).toEqual({ A: 1, "1": "A", B: 2, "2": "B" });
+  });
+
   it("BUG-220 类型专用本地再导出 ⇒ 整条 elide，产物可加载", async () => {
     const dir = project({
       "src/types.ts": `export interface Shape { kind: string }\n`,

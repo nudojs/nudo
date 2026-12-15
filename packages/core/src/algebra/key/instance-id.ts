@@ -22,6 +22,52 @@ import type { Abs } from "../abs.ts";
 const instanceIds = new WeakMap<object, number>();
 let instanceIdSeq = 0;
 
+/**
+ * **外部来源**对象：值由调用方 / 宿主提供，不是本次求值创建的事件——入口参数域
+ * （注解 / 约束映射出的对象）与 env / mock 全局。它们的可扩展性、既有属性标志
+ * 都取决于运行期传入的真实对象（调用方可以传一个冻结 / 密封的对象）⇒ 完整性
+ * 谓词（`Object.isFrozen` / `isSealed` / `isExtensible`）不得折 definite 值，
+ * 而引擎自己创建的对象（字面量 / 内建方法产物 / new 实例）在创建时可扩展
+ * 没有被动过（除非显式 freeze / seal / preventExtensions 落 `extState`）。
+ *
+ * 与 {@link instanceIds} 分开：身份标说「同一次创建事件」，本表说「来源在
+ * 引擎之外」——引擎创建的值不需要外部标记就能确定创建期的完整性状态。
+ */
+const externalObjects = new WeakSet<object>();
+/**
+ * 形态级外部来源：入口参数域 Abs 在符号执行里会被 `{ ...a, pred }` 类浅拷
+ * （copy 与源共享同一 `shape` 对象）——只按 Abs 身份标记会在拷贝上丢失，
+ * 完整性谓词随之错误地折 definite。形态对象共享时拷贝仍是「调用方提供的
+ * 那个对象」⇒ 判定看 `shape` 身份。真正新建的对象（字面量 / 内建产物）
+ * 都有自己的 shape，不受影响。
+ */
+const externalShapes = new WeakSet<object>();
+
+/** 标记外部来源对象（入口参数域 / env 全局）；对象值原样返回。 */
+export function markExternalObject<T extends Abs>(a: T): T {
+  if (typeof a === "object" && a !== null) {
+    externalObjects.add(a as object);
+    const shape = (a as { shape?: unknown }).shape;
+    if (typeof shape === "object" && shape !== null) externalShapes.add(shape);
+  }
+  return a;
+}
+
+export function isExternallySourced(a: Abs): boolean {
+  if (externalObjects.has(a as object)) return true;
+  const shape = a.shape;
+  return typeof shape === "object" && shape !== null && externalShapes.has(shape as object);
+}
+
+/**
+ * 快照副本的外部来源迁移：副本仍代表「调用方 / 宿主提供的那个对象」⇒
+ * 源带标记时副本与副本形态一并标记（`copyWithMemo` 为省分配用对象字面量
+ * 构副本，不走 `markExternalObject`，必须显式过户）。
+ */
+export function migrateExternalSource(from: Abs, to: Abs): void {
+  if (isExternallySourced(from)) markExternalObject(to);
+}
+
 /** 创建事件打标：调用点须确保该 Abs 是本事件新产出的对象值 */
 export function markFreshInstance(a: Abs): Abs {
   instanceIds.set(a as object, ++instanceIdSeq);
@@ -40,4 +86,6 @@ export function freshInstanceIdOf(a: Abs): number | undefined {
 export function migrateFreshInstance(from: Abs, to: Abs): void {
   const id = instanceIds.get(from as object);
   if (id !== undefined) instanceIds.set(to as object, id);
+  // 外部来源随副本过户：快照副本仍代表调用方传入的同一个对象。
+  if (externalObjects.has(from as object)) markExternalObject(to);
 }

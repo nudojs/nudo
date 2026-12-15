@@ -498,9 +498,11 @@ export function sw(x: U): number {
   switch (x.kind) { case "a": return x.a; default: return 0; }
 }` },
 
-  // legacy 通道：显式 nudo 权威的 dts 产物带台账行，仍是 nudo 推断文本（只保留、不扩展）。
+  // nudo 权威通道：`.ts` 输入显式落 nudo 权威时只发布**观测到的**声明（纯 Abs
+  // 观测通道，不镜像 interface / 注解原文）——`Ext` 投影成声明域结构；TS 专有
+  // 导出不发布，由 stderr / `--json` 的 unpublishedExports 点名。
   { name: "dts-authority-nudo", dtsArgs: ["--dts-authority", "nudo"], oracle: false,
-    dts: ["// nudo:dts-authority nudo — requested by --dts-authority nudo", "Case: entry@L3", "export declare function pick(e: Ext): string;"],
+    dts: ["// nudo:dts-authority nudo — requested by --dts-authority nudo", "@param e - { id: number; role: string }", "export declare function pick(e: { id: number; role: string }): string;"],
     src: `interface Base { id: number }
 interface Ext extends Base { role: string }
 export function pick(e: Ext): string { return e.role; }` },

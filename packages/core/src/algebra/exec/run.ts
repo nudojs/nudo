@@ -36,9 +36,12 @@ import type { Phi } from "../pred.ts";
 import { never, unknown, abs, strLit, isAbsLike } from "../abs.ts";
 import { makeAbsApplyResult, getFnImpl, type AbsApplyResult } from "../abs-fn.ts";
 import { joinAbs } from "../objects.ts";
+import { BoundedLruMap } from "../key/lru-map.ts";
 import { type AbsModuleExports, namespaceAbsOf, defaultImportBindingOf } from "../abs-modules.ts";
 import { formatAbs } from "../format/format.ts";
 import { transpileModule, transpileExpression } from "./transpile.ts";
+import type { UnsupportedSyntaxRecord } from "./transpile/types.ts";
+export type { UnsupportedSyntaxRecord } from "./transpile/types.ts";
 import { shadowedIntrinsicsOf } from "./transpile/helpers.ts";
 import {
   parseOpRenameMarker,
@@ -48,6 +51,7 @@ import {
 import { HOST_INTRINSIC_NAMES, HOST_INTRINSIC_SET } from "./transpile/intrinsics.ts";
 import { NAMESPACE_GLOBALS } from "./runtime/containers.ts";
 import { NudoUnsupportedError } from "./unsupported.ts";
+import { markExternalObject } from "../key/instance-id.ts";
 import { drainClassCollisions, beginClassEpoch } from "./class-registry.ts";
 import {
   type ImportProbe,
@@ -100,6 +104,20 @@ export type RunTranspiledOptions = {
   asOverrides?: Record<string, Abs>;
   /** @nudo:as 语句范围表（stmtStart/stmtEnd = **字符区间**，非行号） */
   asOverrideTargets?: Array<{ varName: string; stmtStart: number; stmtEnd: number }>;
+  /**
+   * 局部降级开关。缺省：`mode === "analyze"` 时为 true（能力边界只降级所在
+   * 声明，兄弟导出照常分析）；`exec` 缺省 false（严格——求值不得静默近似）。
+   * 显式 `false` 一律关闭。
+   */
+  degradeUnsupported?: boolean;
+  /** `@nudo:skip` 函数名表（声明返回 Abs；null = 未声明）→ 转译期 stub */
+  skips?: ReadonlyMap<string, Abs | null>;
+  /** 语句级 `// @nudo:opaque` 覆盖表（承载语句字符区间 → 声明值） */
+  opaqueOverrides?: Array<{
+    stmtStart: number;
+    stmtEnd: number;
+    value: Abs | null;
+  }>;
   /** @nudo:env 全局 Abs（JSON/Math/console…）→ 作用域绑定 */
   envGlobals?: Record<string, Abs>;
   /** @nudo:mock 注入值：name → Abs（mockDirectivesToAbsSeeds 产物） */
@@ -131,6 +149,173 @@ export type RunTranspiledOptions = {
 };
 
 /**
+ * 局部降级记录（`degradeUnsupported` 产物）挂在**导出表对象**上，但不改
+ * `Object.keys` / 可枚举面（导出面是消费者契约）。WeakMap 让记录随导出表
+ * 回收，不要求调用方清理。
+ */
+const unsupportedRecordsByExports = new WeakMap<
+  object,
+  readonly UnsupportedSyntaxRecord[]
+>();
+
+/** 本 run 的局部降级记录（无降级 / 非导出表对象 ⇒ 空数组）。 */
+export function unsupportedRecordsOf(
+  exports: unknown,
+): readonly UnsupportedSyntaxRecord[] {
+  if ((typeof exports !== "object" && typeof exports !== "function") || exports === null) {
+    return [];
+  }
+  return unsupportedRecordsByExports.get(exports as object) ?? [];
+}
+
+/**
+ * 源码逃生舱**派生包**：`@nudo:replace` / `@nudo:as` / `@nudo:opaque` 的注入表
+ * （与 `RunTranspiledOptions` 同名同义字段）。
+ */
+export type SourceEscapeDerivation = Pick<
+  RunTranspiledOptions,
+  | "replacementTargets"
+  | "replacements"
+  | "asOverrideTargets"
+  | "asOverrides"
+  | "opaqueOverrides"
+>;
+
+/**
+ * 源码逃生舱**派生器**（宿主编排层注册）：source → 注入表。
+ *
+ * 为什么 core 需要这把钩子：逃生舱文法住在 `@nudojs/parser`，而 core 只依赖
+ * `@babel/*`（parser 依赖 core ⇒ core 不得反向 import）。但 B 路径的入口
+ * （`generalizeFromAst` → `evalRunOf`/`runTranspiled`）在 core 内部有多个
+ * 调用方，其中若干（字面量调用点扫描、intension 附着、模块导出面探测）没有
+ * 宿主的注入包可透传 ⇒ 逃生舱在这些路径上**整体消失**：声明为 opaque 的
+ * 语句被真执行（`document` 未定义 ⇒ module-throw）、`@nudo:as` 被忽略
+ * （假精确）。派生器由 service 的 `eval-injection` 在模块加载时注册一次
+ * （`probeEvalInjection`，与根/依赖两条转译入口同一份文法）⇒ analyze 的
+ * `runTranspiled` 在调用方未给逃生舱字段时按源码自行补齐 ⇒ 所有 generalize
+ * 调用点行为一致。
+ *
+ * 口径：**派生只补缺省，不覆盖**调用方显式提供的表（宿主表已含 source
+ * 指令 + 侧车合并，优先级更高）；派生器缺省未注册 ⇒ 行为与今日逐位一致
+ * （core 独立使用 / core 自身测试不加载 service）。
+ */
+export type SourceEscapeDeriver = (source: string) => SourceEscapeDerivation | undefined;
+
+let sourceEscapeDeriver: SourceEscapeDeriver | undefined;
+
+/** 派生结果按**源码全文**缓存（同一模块在一次分析里被多次 generalize /
+ *  多次试跑）；null = 已派生出「无逃生舱」 ⇒ 不重复 parse。 */
+const sourceEscapeMemo = new BoundedLruMap<SourceEscapeDerivation | null>(128);
+
+/** 注册（或清除）源码逃生舱派生器。注册变化 ⇒ 缓存作废。 */
+export function setSourceEscapeDeriver(deriver: SourceEscapeDeriver | undefined): void {
+  if (sourceEscapeDeriver === deriver) return;
+  sourceEscapeDeriver = deriver;
+  sourceEscapeMemo.clear();
+}
+
+/** 当前注册的派生器（未注册 ⇒ undefined）。 */
+export function getSourceEscapeDeriver(): SourceEscapeDeriver | undefined {
+  return sourceEscapeDeriver;
+}
+
+/**
+ * 源码的逃生舱派生包（未注册派生器 / 派生失败 / 无指令 ⇒ undefined）。
+ * 纯查询：派生器内部异常一律吞掉（逃生舱缺失 = 今日行为，不得把宿主异常
+ * 变成模块求值失败）。
+ */
+export function derivedSourceEscapes(source: string): SourceEscapeDerivation | undefined {
+  const deriver = sourceEscapeDeriver;
+  if (!deriver) return undefined;
+  const hit = sourceEscapeMemo.get(source);
+  if (hit !== undefined) return hit ?? undefined;
+  // 快速否定：没有 `@nudo:` 文本的源码不可能含逃生舱 ⇒ 不 parse。
+  // （`@nudo:case` 等其它指令会走派生器，成本可接受；结果进 LRU。）
+  if (!source.includes("@nudo:")) {
+    sourceEscapeMemo.set(source, null);
+    return undefined;
+  }
+  let out: SourceEscapeDerivation | undefined;
+  try {
+    out = deriver(source);
+  } catch {
+    out = undefined;
+  }
+  sourceEscapeMemo.set(source, out ?? null);
+  return out;
+}
+
+/**
+ * 转译期注入包的**有效形态**：调用方表 + 源码派生表**合并**，调用方条目在
+ * 前（同一注入名 / 同一语句区间先匹配者胜），派生只补调用方没覆盖的部分。
+ * 不能用「字段非空就整表胜出」：调用方表可能只覆盖局部（侧车 `opaque` 与
+ * 源码 `@nudo:opaque` 并存时 check 面只把侧车区间拼进 `inject`），整表胜出
+ * 会让其余源码逃生舱静默消失（opaque 语句被真执行 ⇒ module-throw）。
+ *
+ * 既是 `runTranspiled` 的执行口径，也是 generalize memo 键的口径（键必须
+ * 反映**实际执行**的注入包，见 `generalizeMemoKey`）；合并顺序确定（调用方
+ * 表序 + 派生表序）⇒ 同一 (source, opts) 恒同一键。
+ */
+export function effectiveRunInjection(
+  source: string,
+  opts: RunTranspiledOptions | undefined,
+): RunTranspiledOptions {
+  const o = opts ?? {};
+  const derived = derivedSourceEscapes(source);
+  if (!derived) return o;
+  const out: RunTranspiledOptions = { ...o };
+  const targets = mergeTargetTables(
+    o.replacementTargets,
+    derived.replacementTargets,
+    (t) => `${t.target}\u0000${t.varName}\u0000${t.stmtStart ?? ""}:${t.stmtEnd ?? ""}`,
+  );
+  if (targets !== undefined) out.replacementTargets = targets;
+  const reps = mergeValueTables(o.replacements, derived.replacements);
+  if (reps !== undefined) out.replacements = reps;
+  const asTargets = mergeTargetTables(
+    o.asOverrideTargets,
+    derived.asOverrideTargets,
+    (t) => `${t.varName}\u0000${t.stmtStart}:${t.stmtEnd}`,
+  );
+  if (asTargets !== undefined) out.asOverrideTargets = asTargets;
+  const asVals = mergeValueTables(o.asOverrides, derived.asOverrides);
+  if (asVals !== undefined) out.asOverrides = asVals;
+  const opaques = mergeTargetTables(
+    o.opaqueOverrides,
+    derived.opaqueOverrides,
+    (t) => `${t.stmtStart}:${t.stmtEnd}`,
+  );
+  if (opaques !== undefined) out.opaqueOverrides = opaques;
+  return out;
+}
+
+/** 有序列合并：调用方在前；派生只追加调用方没有的键（按 `key` 判重）。 */
+function mergeTargetTables<T>(
+  caller: T[] | undefined,
+  derived: readonly T[] | undefined,
+  key: (v: T) => string,
+): T[] | undefined {
+  const base = caller ?? [];
+  if (!derived || derived.length === 0) return base.length > 0 ? base : undefined;
+  const seen = new Set(base.map(key));
+  const extra = derived.filter((d) => !seen.has(key(d)));
+  if (extra.length === 0) return base.length > 0 ? base : undefined;
+  return [...base, ...extra];
+}
+
+/** 注入名表合并：调用方值覆盖派生值（同名调用方胜）。 */
+function mergeValueTables(
+  caller: Record<string, Abs> | undefined,
+  derived: Record<string, Abs> | undefined,
+): Record<string, Abs> | undefined {
+  const dNames = derived ? Object.keys(derived) : [];
+  const cNames = caller ? Object.keys(caller) : [];
+  if (dNames.length === 0) return caller;
+  if (cNames.length === 0) return derived;
+  return { ...derived, ...caller };
+}
+
+/**
  * inject/modules **内容**指纹（memo 键）。对象身份对「每次新建同内容」
  * 的 CLI 注入不稳——同一语义的 inject 跨 checkSource 调用会 miss 缓存。
  */
@@ -152,6 +337,13 @@ export function runTranspiledOptionsMemoKey(
       } catch {
         return "?abs";
       }
+    }
+    if (v instanceof Map) {
+      // @nudo:skip / opaque 等 Map 选项：按 key 排序的内容指纹（对象身份不稳）
+      const entries = [...v.entries()]
+        .map(([k, val]) => [String(k), val] as const)
+        .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+      return `Map[${entries.map(([k, val]) => `${k}=>${fmt(val)}`).join(",")}]`;
     }
     if (Array.isArray(v)) return `[${v.map(fmt).join(",")}]`;
     const o = v as Record<string, unknown>;
@@ -509,6 +701,23 @@ export function isValidLetBindingName(name: string): boolean {
 const CJS_THIS_BIND = "__nudoCjsThis";
 
 /**
+ * `__nudoEnv` 合并表（env 全局 + `@nudo:mock`）。表里的对象值是**外部来源**
+ * （调用方 / 宿主的真实值，可能原本就冻结 / 密封）⇒ 完整性谓词
+ * （`Object.isFrozen` / `isSealed` / `isExtensible`）不折 definite 值
+ * （见 `key/instance-id.ts` 的外部来源侧表）。
+ */
+function envTableOf(opts: {
+  envGlobals?: Record<string, unknown>;
+  mocks?: Record<string, unknown>;
+}): Record<string, unknown> {
+  const table = { ...(opts.envGlobals ?? {}), ...(opts.mocks ?? {}) };
+  for (const value of Object.values(table)) {
+    if (value !== null && typeof value === "object") markExternalObject(value as never);
+  }
+  return table;
+}
+
+/**
  * 模块体宿主**注入形参名**（12 个 `__nudo*`）——单一真值。
  *
  * `compileRuntimeModuleUnit` 以本名单作为 new Function 的**形参面**，实参值
@@ -566,6 +775,11 @@ export function runTranspiled(
   source: string,
   opts: RunTranspiledOptions = {},
 ): Record<string, unknown> {
+  // 逃生舱（@nudo:replace / @nudo:as / @nudo:opaque）：调用方缺省时按源码
+  // 派生（宿主编排层注册的派生器；未注册 = 无）。与 tryRunEval 的
+  // exec/analyze 两档口径一致——source 指令在 exec 求值里同样生效。
+  // 调用方显式提供的表优先（宿主表含侧车合并，见 effectiveRunInjection）。
+  const effective = effectiveRunInjection(source, opts);
   // collector 作用域（幂等）：宿主入口包一次；嵌套（checkSource 内 /
   // 导出桥 re-entry）零开销复用外层 store。无外层宿主时行为 = fallback。
   return runWithCollectorScope(() => {
@@ -582,7 +796,7 @@ export function runTranspiled(
       runWithMayThrowSession(() => runTranspiledInner(source, o));
     try {
       try {
-        return evalModuleIsolated(opts);
+        return evalModuleIsolated(effective);
       } catch (e) {
         // Bug 1139（安全网）：**生成器模式编译失败**（`new Function` 抛
         // SyntaxError：`yield` 落进了嵌套箭头）⇒ 关闭 asyncGen **重试一次**
@@ -594,8 +808,8 @@ export function runTranspiled(
         // （合法代码与违约代码都判绿）。宁可少精确，不可整模块消失。
         //
         // 只在**首次**尝试（未关闭 asyncGen）时重试 ⇒ 不会无限递归。
-        if (e instanceof SyntaxError && !opts.disableAsyncGen) {
-          return evalModuleIsolated({ ...opts, disableAsyncGen: true });
+        if (e instanceof SyntaxError && !effective.disableAsyncGen) {
+          return evalModuleIsolated({ ...effective, disableAsyncGen: true });
         }
         throw e;
       }
@@ -659,6 +873,9 @@ function runTranspiledInner(
     source,
     replacements: opts.replacementTargets,
     asOverrides: opts.asOverrideTargets,
+    degradeUnsupported: opts.degradeUnsupported ?? opts.mode === "analyze",
+    ...(opts.skips ? { skips: opts.skips } : {}),
+    ...(opts.opaqueOverrides ? { opaqueOverrides: opts.opaqueOverrides } : {}),
     lenientGlobals: opts.lenientGlobals,
     recordPositions: opts.recordPositions,
     thisParam: CJS_THIS_BIND,
@@ -773,7 +990,7 @@ function runTranspiledInner(
     }
     // mock 与 env 同通道绑定（service eval-run 同口径）：check/generalize
     // 的 inject.mocks 若不进自由标识符作用域，函数体调用会 ReferenceError。
-    if (n === "__nudoEnv") return { ...(opts.envGlobals ?? {}), ...(opts.mocks ?? {}) };
+    if (n === "__nudoEnv") return envTableOf(opts);
     if (n === "__nudoExport") {
       return (name: string, value: unknown) => {
         dynExports[name] = value;
@@ -839,7 +1056,33 @@ function runTranspiledInner(
   const mockTable = opts.mocks ?? {};
   const envInjectNames = Object.keys(envTable).filter((k) => !getEnvShadowSkipGlobals().has(k));
   const mockInjectNames = Object.keys(mockTable);
-  const injectCandidates = [...new Set([...envInjectNames, ...mockInjectNames])];
+  // 宿主纯度：本单元会写的自由标识符若是宿主全局（未注入的 `process` 等），
+  // 产物里的根重绑（`process = $set(process, …)`）、循环 pack/unpack 的
+  // `process = $get(…)`、fork 臂入口的 `process = $copy(…)` 都是对标识符的
+  // **普通赋值** ⇒ 写进宿主 `globalThis`（宿主 `process` 被换成 Abs ⇒ CLI /
+  // LSP 进程损坏）。`$rebindable` 只守成员写与 fork 归并两处；这里从源头收口：
+  // 把它作为单元内 `let`（初值 = 宿主全局本身）引入 ⇒ 读不变，写只落单元局部。
+  // 源自己声明了 `globalThis` 时初值表达式读不到宿主全局 ⇒ 不注入（保持旧行为）。
+  // `globalThis` 自身也不注入：`let globalThis = globalThis["globalThis"]` 是 TDZ
+  // 错误；对它的成员写（`globalThis.x = …`）的根重绑只是把宿主全局赋回自身。
+  const occupiedAll = new Set<string>([
+    ...meta.declaredNames,
+    ...injectNames,
+    ...envInjectNames,
+    ...mockInjectNames,
+  ]);
+  const hostWritableNames =
+    occupiedAll.has("globalThis")
+      ? []
+      : meta.assignedFreeNames.filter(
+          (k) =>
+            k !== "globalThis" &&
+            !occupiedAll.has(k) &&
+            !HOST_INTRINSIC_SET.has(k) &&
+            isValidLetBindingName(k) &&
+            k in globalThis,
+        );
+  const injectCandidates = [...new Set([...envInjectNames, ...mockInjectNames, ...hostWritableNames])];
   if (injectCandidates.length > 0) {
     // Bug 273：注入的 `let <名> = …` 与**模块级同名绑定**重复声明 ⇒
     // new Function SyntaxError ⇒ 整文件求值失败（fail-closed unknown ⇒
@@ -858,8 +1101,11 @@ function runTranspiledInner(
       (k) => !occupied.has(k) && isValidLetBindingName(k),
     );
     if (injectable.length > 0) {
+      // env / mock 名取注入表；宿主全局名取宿主对象本身（见 hostWritableNames）。
+      const sourceOf = (k: string): string =>
+        envInjectNames.includes(k) || mockInjectNames.includes(k) ? "__nudoEnv" : "globalThis";
       const envBinds = injectable
-        .map((k) => `let ${k} = __nudoEnv[${JSON.stringify(k)}];`)
+        .map((k) => `let ${k} = ${sourceOf(k)}[${JSON.stringify(k)}];`)
         .join("\n");
       js = `${envBinds}\n${js}`;
     }
@@ -1046,6 +1292,12 @@ function runTranspiledInner(
       Object.defineProperty(result, WRITE_STRICT_META, { value: sourceStrict });
     } catch {
       /* 冻结 / Proxy 导出表：调用侧回落到当前全局口径 */
+    }
+    // 局部降级记录：随导出表（WeakMap）供 check / L2 / analyzer 归因；
+    // 不改导出面可枚举键（Object.keys 契约不变）。
+    const degraded = meta.unsupportedRecords;
+    if (degraded !== undefined && degraded.length > 0) {
+      unsupportedRecordsByExports.set(result, degraded);
     }
     return result;
   } finally {

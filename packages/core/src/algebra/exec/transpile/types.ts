@@ -37,6 +37,7 @@
  *   计数器袋，根转译单元每次新建、跨单元不残留（同源 ⇒ 同产物）。
  */
 import type { Node } from "@babel/types";
+import type { Abs } from "../../abs.ts";
 
 /**
  * 基础发射态：转译单元级的配置 / 开关 / 共享计数器袋。
@@ -44,7 +45,56 @@ import type { Node } from "@babel/types";
  * 这些字段描述「本次转译**作为一个单元**怎么发射」，不随语句 / 作用域边界
  * 重算（单元级状态由 transpileFile 创建并跨语句线程化）。
  */
+/**
+ * 一处无法 lower 的语法（局部降级记录）。
+ *
+ * 由转译器在 `degradeUnsupported` 开启时捕获 `NudoUnsupportedError` 生成：
+ * 只降级**所在声明**（发射 `$unknown()` / 安全空壳），兄弟声明照常发射。
+ * 消费方（run.ts 的 `unsupportedRecordsOf` / check 诊断 / L2 归因）据此把
+ * 「能力边界」显式上屏，替代整模块 fail-closed 与静默跳过。
+ */
+export type UnsupportedSyntaxRecord = {
+  /** 能力边界类别（NudoUnsupportedError.reason，如 `using` / `class:accessor`） */
+  reason: string;
+  /** 声明级定位（源 1-based 行 / 0-based 列） */
+  loc?: { line: number; column: number };
+  /** 降级作用域名（函数 / 类 / 顶层声明名；无名时 undefined） */
+  scope?: string;
+  /** 原始错误文案（诊断 detail 用） */
+  message?: string;
+};
+
 export interface BaseEmitOpts {
+  /**
+   * **局部降级**开关（缺省关）：转译遇到 `NudoUnsupportedError` 时不再整
+   * 模块抛错，而是把**所在声明**替换成安全空壳（`$unknown()` / 空类 / 空
+   * 函数）并记入 `unsupportedRecords`。`runTranspiled` 在 analyze 模式缺省
+   * 开启（调用方可显式 `false` 关闭）；直接 `transpileSource` 保持严格。
+   */
+  degradeUnsupported?: boolean;
+  /** 降级记录累加器（`degradeUnsupported` 开启时由根转译单元创建） */
+  unsupportedRecords?: UnsupportedSyntaxRecord[];
+  /**
+   * `@nudo:skip` 函数名表（host 解析的声明返回 Abs；`null` = 未声明）。
+   * 命中者**不转译函数体**，直接发返回声明值的 stub（跳过递归/不支持语法）。
+   */
+  skips?: ReadonlyMap<string, Abs | null>;
+  /**
+   * 未建模语法的归因作用域名提示（类字段 / 对象方法 / 变量声明在进入
+   * 表达式发射器前已知语义归属）。匿名函数表达式降级时用它，避免落到
+   * 「无作用域 ⇒ 所有入口 fail-closed」。
+   */
+  unsupportedScopeHint?: string;
+  /**
+   * 语句级 `// @nudo:opaque` 覆盖表：承载指令的语句字符区间
+   * `[stmtStart, stmtEnd)` → 声明的值 Abs（`null` = 未声明 ⇒ `$unknown()`）。
+   * 命中语句**不转译、不求值**，直接替换为该值的表达式。
+   */
+  opaqueOverrides?: ReadonlyArray<{
+    stmtStart: number;
+    stmtEnd: number;
+    value: Abs | null;
+  }>;
   /**
    * 运行时 import 说明符。
    *
@@ -172,6 +222,13 @@ export interface BaseEmitOpts {
    * 缺省（低层单元直调）⇒ 无合并信息，按旧口径发 opaque 绑定。
    */
   nsMergedValueNames?: ReadonlySet<string>;
+  /**
+   * 与 class 声明合并的 namespace 导出的成员名（类名 → 属性 / 方法名）。引擎
+   * 没有 namespace 对象模型：类规格以 `unmodeledStatics` 带着它 ⇒ 类值的静态
+   * 读 / 调用命中 ⇒ unknown（不折 exact undefined / never throws）。根单元预扫
+   * 并线程化；缺省 ⇒ 无合并信息。
+   */
+  nsMergedClassMembers?: ReadonlyMap<string, { props: readonly string[]; methods: readonly string[] }>;
   /**
    * BUG-149：本单元**已发射**过 opaque 绑定的 namespace 名（同名 namespace
    * 重复声明是 TS 允许的 namespace 合并）：只发一次 `const <名> = $unknown()`，
@@ -354,6 +411,33 @@ export interface FlowCtx {
    */
   declaredOuter?: ReadonlySet<string>;
   /**
+   * 逃逸写者可见、fork 臂无法回写的可变绑定（`collectEscapingCapturedMutables`）：
+   * 本边界声明的 `let`/`var`/function/class 与形参里，被**逃逸写者**（导出
+   * 函数 / 方法 / 经实参·返回流出的函数 / 逃逸函数传递调到者）写入的名字，
+   * ∪ 外层已捕获。fork 臂里的**不可追踪被调**可能写到它们 ⇒ 局部降级
+   * （`fork-dynamic-callee`）。
+   */
+  forkCapturedMutables?: ReadonlySet<string>;
+  /**
+   * 上述集合里被**当前边界**按源名重新声明的外层捕获名：外层写者写的是
+   * 外层绑定，而本边界 fork 快照按源名取到的是本层绑定 ⇒ 无法隔离。
+   */
+  forkShadowCaptured?: ReadonlySet<string>;
+  /** 本边界是否有可变局部（`let`/`var`/function/class/形参）——直接 eval 判据。 */
+  forkHasMutableLocals?: boolean;
+  /**
+   * fork 臂发射点是否做「不可追踪被调写隔离」检查。只由**臂站点**读取
+   * （if cons/alt、早退 cons/rest、switch case 臂、短路 cons/alt）；作用域
+   * 边界置 true，`expr/object.ts` / `class-emit.ts` 的别名回收站点不检查。
+   */
+  checkDynamicCallees?: boolean;
+  /**
+   * 本边界的作用域链节点（模块体 / 函数 / 方法 / 块）。捕获集**惰性**解析
+   * （`resolveForkCaptureScope`）：只有臂内真的出现不可追踪被调 / eval 时
+   * 才算——无此类臂的模块成本为零。
+   */
+  forkCaptureScope?: ForkCaptureScope;
+  /**
    * 本作用域已提升到函数体顶部的 var 名（Bug 21）：块内 `var x = init`
    * 改发赋值 `x = init`（绑定由顶部 `let x = $lit(void 0)` 提供）。
    * 函数/方法体边界由 transpileFnBodyStmts 重算替换。
@@ -364,6 +448,19 @@ export interface FlowCtx {
    * 声明语句），此类名字从提升集扣除、不发改赋值。
    */
   keepVarDecl?: boolean;
+}
+
+/**
+ * fork 捕获分析的作用域节点：`stmts` = 本边界语句表（缓存键），
+ * `paramNames` = 本边界形参名（函数/方法体），`parent` = 外层边界。
+ * 解析结果缓存**按节点对象**（每次边界新建一个节点）。
+ */
+export interface ForkCaptureScope {
+  stmts: readonly unknown[];
+  paramNames?: Iterable<string>;
+  parent?: ForkCaptureScope;
+  /** 本边界按源名重新声明的名字（遮蔽判定：外层捕获 ∩ 本层声明）。 */
+  shadowNames?: ReadonlySet<string>;
 }
 
 /**
@@ -526,7 +623,27 @@ export type TranspileMeta = {
   hasDefault: boolean;
   topLevelFnNames: string[];
   declaredNames: string[];
+  /**
+   * 本单元**会被赋值**、且不是模块级声明的标识符名：成员写的根
+   * （`process.exitCode = 1` 的 `process`）、直接赋值 / 自增、for-in·of 的非声明
+   * 左值；在赋值点已被任何外围作用域绑定（形参 / var 提升 / 块级声明 / catch
+   * 形参 / 循环头声明）的不计——带作用域链的扫描，见 meta.ts 的
+   * `collectFreeWriteTargets`（不走 fork 协议那张按节点缓存的 `collectFreeAssignedNames`）。
+   *
+   * 这些名字在产物里解析到宿主全局（未注入的 `process` 等），或原生是
+   * ReferenceError。转译产物的根重绑（`process = $set(process, …)`）、循环
+   * pack/unpack 的 `process = $get(…)`、fork 臂入口的 `process = $copy(…)` 都是
+   * 对标识符的**普通赋值** ⇒ 名字是宿主全局时就写进宿主 `globalThis`。run.ts
+   * 据此把它们作为单元内 `let`（初值 = 宿主全局本身）引入：读不变，写只落单元局部。
+   */
+  assignedFreeNames: string[];
   usesTopLevelThis: boolean;
   isEsm: boolean;
   runtimeImportName: string | null;
+  /**
+   * 局部降级记录（仅 `degradeUnsupported` 开启时非空；严格转译不产生）。
+   * `runTranspiled` 以 WeakMap 挂在导出表上，check / analyzer 据此发
+   * `nudo:unsupported-syntax`。
+   */
+  unsupportedRecords?: readonly UnsupportedSyntaxRecord[];
 };

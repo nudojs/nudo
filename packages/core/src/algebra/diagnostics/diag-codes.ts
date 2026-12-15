@@ -81,6 +81,11 @@ export const DIAG = {
    */
   typeExpansionTruncated: "nudo:type-expansion-truncated",
   /**
+   * 源码里的构造在转译 / 求值路径上不被建模：局部降级为 `$unknown()`，兄弟
+   * 声明照常分析。warning —— 降级是精度边界，不是契约失败。
+   */
+  unsupportedSyntax: "nudo:unsupported-syntax",
+  /**
    * 单个值域的联合（可能值集合）超过宽度上限（MAX_UNION_WIDTH）：整个联合
    * 放宽为 unknown#opaque。fork / 调用 / 循环预算管的是「展开多少次」，这个
    * 管「一个值能有多宽」——不是 `@nudo:budget` 能抬的。
@@ -214,4 +219,7 @@ export const CHECK_FACE_DIAG_CODES: readonly DiagCode[] = [
   DIAG.capabilityDenied,
   // BUG-389：分析器 info 诊断（无冒号的既有码）——check 面必须可见。
   DIAG.unreachable,
+  // 局部降级（unsupported 语法 / `@nudo:skip` 之外的显式不支持清单）：
+  // 兄弟声明照常分析，但精度边界必须可见。
+  DIAG.unsupportedSyntax,
 ];

@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { abs, num, str, objOf, type Abs } from "@nudojs/core";
 import { generateGuardFunctionFromAbs } from "../guard-generator.ts";
+import { loadGeneratedModule } from "./fixtures.ts";
 
 const arrOf = (element: Abs): Abs => abs({ k: "arr", element }, undefined, undefined, "exact");
 const unionOf = (...members: Abs[]): Abs => abs({ k: "sum", members }, undefined, undefined, "exact");
@@ -89,5 +90,64 @@ describe("索引签名守卫", () => {
     expect(numeric).toContain("^(?:0|[1-9]\\d*)$");
     const stringKey = generateGuardFunctionFromAbs("isStringIndexed", indexed(str(), num()));
     expect(stringKey).not.toContain("^(?:0|[1-9]\\d*)$");
+  });
+});
+
+const tupleOf = (elements: Abs[], rest?: Abs): Abs =>
+  abs({ k: "tuple", elements, ...(rest !== undefined ? { rest } : {}) }, undefined, undefined, "exact");
+
+const facetObj = (facets: Abs["facets"]): Abs => ({
+  shape: { k: "obj", slots: {} },
+  conf: "exact",
+  facets,
+});
+
+async function guardOf(a: Abs): Promise<(v: unknown) => boolean> {
+  const mod = (await loadGeneratedModule(
+    generateGuardFunctionFromAbs("isValue", a),
+  )) as unknown as Record<string, (v: unknown) => boolean>;
+  const guard = mod.isValue;
+  if (!guard) throw new Error("guard export missing");
+  return guard;
+}
+
+describe("object / {} 关键字与 Map / Set 容器的守卫", () => {
+  it("object 关键字放行数组 / 函数 / 对象，拒原始值与 nullish", async () => {
+    const guard = await guardOf(facetObj({ objKind: "object" }));
+    for (const value of [[], {}, () => 1, new Date(0), new Map()]) {
+      expect(guard(value), `rejected ${String(value)}`).toBe(true);
+    }
+    for (const value of [1, "x", true, null, undefined]) {
+      expect(guard(value), `accepted ${String(value)}`).toBe(false);
+    }
+  });
+
+  it("{} 关键字放行任意非 nullish 值", async () => {
+    const guard = await guardOf(facetObj({ objKind: "empty" }));
+    for (const value of [1, "x", true, 0n, [], () => 1, Symbol("s")]) {
+      expect(guard(value), `rejected ${String(value)}`).toBe(true);
+    }
+    expect(guard(null)).toBe(false);
+    expect(guard(undefined)).toBe(false);
+  });
+
+  it("Map / Set：容器身份 + 键值域（不是任意带 get/set 的对象）", async () => {
+    const mapGuard = await guardOf(facetObj({ brand: "Map", genElements: [tupleOf([str(), num()])] }));
+    expect(mapGuard(new Map([["a", 1]]))).toBe(true);
+    expect(mapGuard(new Map())).toBe(true);
+    expect(mapGuard(new Map([["a", "x"]]))).toBe(false);
+    expect(mapGuard({ get() {}, set() {} })).toBe(false);
+    expect(mapGuard(new Set())).toBe(false);
+
+    const setGuard = await guardOf(facetObj({ brand: "Set", genElements: [num()] }));
+    expect(setGuard(new Set([1, 2]))).toBe(true);
+    expect(setGuard(new Set(["x"]))).toBe(false);
+    expect(setGuard([])).toBe(false);
+  });
+
+  it("关键字域的产物值标注不引入 unknown 联合（strict 可编译）", () => {
+    expect(generateGuardFunctionFromAbs("isValue", facetObj({ objKind: "object" }))).toContain(
+      "const data: any = value;",
+    );
   });
 });

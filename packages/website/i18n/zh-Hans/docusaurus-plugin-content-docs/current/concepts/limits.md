@@ -15,7 +15,7 @@ description: 边界与非目标 — Nudo 不宣称什么、调用点上限、求
 2. **不从 body-AST 发明槽位。** 义务来自显式契约（`*.nudo.js` / `@nudo:contract`）或调用点事实 —— 绝不通过扫描函数体「必填字段」产生 check 错误。
    - **`nudo:missing-slot` 是观察，不是义务。** 打开 `analysis.evalMissingSlot: "warning"`（默认 `"off"`）时，求值实际命中已知 shape 缺字段只发 **warning** —— 绝不凭空产生 check 错误；契约仍经 `nudo:constraint-violated` 门禁。
 3. **`@nudo:case` 仅调试。** 它喂 `nudo test` / LSP 场景，不是契约产品。
-4. **`check` 只校验。** 产物（`.d.ts`、Zod、guards）来自 `nudo export` —— Abs 的单向有损投影。
+4. **`check` 只校验。** 产物（`.d.ts`、Zod、guards）来自 `nudo export`：schema / guard 面是 Abs 的单向有损投影；`.d.ts` 要么是 TypeScript 编译器自己的发射（TypeScript 输入），要么是观测投影（JS 输入）。
 5. **HOF promote ≠ check 错误。** HOF 关系的 body 用法提升是 **warning**（建议）。只有显式 refine / relation 契约才是 L1 错误。
 6. **没有观察动词。** 签名与用例从 `check` / IDE 打印；产品没有 `nudo infer` 动词。
 
@@ -39,6 +39,10 @@ description: 边界与非目标 — Nudo 不宣称什么、调用点上限、求
 ## 求值器缺口（摘要）
 
 部分构造仍会退化（形态诚实，不伪造精度）：JSX → `unknown`；`import.meta` → `{ url: string }`；`import()` → 开放模块命名空间的 `Promise`；无法判定是加法还是拼接的混合 `+` → `number | string`。优先使用[语言语义](../concepts/semantics.md)中已建模的替代。
+
+**不支持的语法只降级一个声明，不降级整个模块。** 转译/求值路径未建模的构造（`using` / `await using`、类 `accessor`、装饰器、合并的 `namespace` / `enum`）会让所在声明变成 `unknown` 并报 `nudo:unsupported-syntax`（[warning](../reference/diagnostics.md#nudo-unsupported-syntax)）——同级声明仍做完整分析与 L2 抛错检查。被降级的导出入口在 L2 上仍 fail-closed（`nudo:entry-may-throw`）；可用 `@nudo:skip => T`、`// @nudo:opaque => T` 或侧车标记 `{ skip: true }` / `{ opaque: true }` 显式逃生（[指令](../concepts/directives.md#escape-markers)）。
+
+**分支内的动态调用按局部降级处理，而不是静默跨臂泄漏写操作。** 当分叉（fork）分支内调用了不可静态追踪的被调（含直接 `eval(...)`），且至少一个被逃逸写者捕获并写入的外层可变绑定未被该分叉安全快照，或被调写集展开超出预算（64）时，所在声明会局部降级为 `unknown` 并报 `nudo:unsupported-syntax`（`fork-dynamic-callee`、`fork-dynamic-callee:eval` 或 `fork-callee-budget`），而不是静默产出错误的精确值。显式的非词法边界：通过形参或 `this` 传入的对象或数组容器的就地变异，以及非外层工厂函数内部的私有闭包状态，不在词法捕获分析覆盖范围内。
 
 Env harvest 覆盖率**不是**完备性承诺。
 

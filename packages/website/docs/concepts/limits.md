@@ -15,7 +15,7 @@ Boundaries are product discipline, not bugs. This page is the user-facing extrac
 2. **No body-AST slot invention.** Obligations come from explicit contracts (`*.nudo.js` / `@nudo:contract`) or call-site facts — never from scanning the function body for “required fields” as check errors.
    - **`nudo:missing-slot` is observation, not obligation.** With `analysis.evalMissingSlot: "warning"` (default `"off"`), evaluation that actually hits a missing field on a known shape emits a **warning** — it never invents check errors; contracts still gate through `nudo:constraint-violated`.
 3. **`@nudo:case` is debug only.** It feeds `nudo test` / LSP scenarios, not the contract product.
-4. **`check` only validates.** Artifacts (`.d.ts`, Zod, guards) come from `nudo export` — one-way, lossy projections of Abs.
+4. **`check` only validates.** Artifacts (`.d.ts`, Zod, guards) come from `nudo export`: the schema / guard faces are one-way, lossy projections of Abs, and the `.d.ts` is either the TypeScript compiler's own emit (TypeScript input) or an observed projection (JS input).
 5. **HOF promote ≠ check error.** Body-usage promotion of HOF relations is a **warning** (suggestion). Only explicit refine / relation contracts are L1 errors.
 6. **No observation verb.** Signatures and cases print from `check` / IDE; there is no `nudo infer` product verb.
 
@@ -38,6 +38,10 @@ Unconstrained entry params display as **`any`**; true **`unknown`** means infere
 ## Evaluator gaps (summary)
 
 Some constructs still degrade (with honest shapes, not false precision): JSX → `unknown`; `import.meta` → `{ url: string }`; `import()` → `Promise` of an open module namespace; mixed `+` that cannot decide number vs concat → `number | string`. Prefer the modeled alternatives in [Language semantics](../concepts/semantics.md).
+
+**Unsupported syntax degrades one declaration, not the module.** A construct the transpile/eval path does not model (`using` / `await using`, class `accessor`, decorators, merged `namespace` / `enum`) makes the containing declaration `unknown` and reports `nudo:unsupported-syntax` ([warning](../reference/diagnostics.md#nudo-unsupported-syntax)) — sibling declarations keep their full analysis and L2 throw checks. An exported degraded entry still fails L2 (`nudo:entry-may-throw`); opt a declaration out explicitly with `@nudo:skip => T`, `// @nudo:opaque => T`, or the sidecar markers `{ skip: true }` / `{ opaque: true }` ([Directives](../concepts/directives.md#escape-markers)).
+
+**Dynamic calls inside forked branches degrade locally rather than leaking writes across arms.** When a forked branch invokes an untraceable callee (including direct `eval(...)`) and at least one enclosing outer mutable binding captured-and-written by an escaping writer is not safely snapshotted by the fork — or when callee write-set expansion exceeds its budget (64) — the enclosing declaration degrades locally to `unknown` with `nudo:unsupported-syntax` (`fork-dynamic-callee`, `fork-dynamic-callee:eval`, or `fork-callee-budget`) instead of silently producing wrong exact values. Explicit non-lexical boundary: in-place mutation of object or array containers passed through a parameter or `this`, and private closure state inside a non-enclosing factory function, are not covered by lexical capture analysis.
 
 Env harvest coverage rates are **not** completeness promises.
 

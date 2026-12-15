@@ -1872,16 +1872,44 @@ function arrIndexOf(ctx: ArrCtx): Abs {
   return unknownIdx();
 }
 
-/** includes：fromIndex 需 ToIntegerOrInfinity 校验（Bug 1040）。 */
+/**
+ * includes：SameValueZero 扫描字面量元组；fromIndex 需 ToIntegerOrInfinity 校验。
+ *
+ * 与 indexOf 的**唯一**语义差是 SameValueZero（NaN 自等）与 hole 口径
+ * （indexOf 按 HasProperty 跳过 hole，includes 按 Get 读成 undefined）。
+ * 全字面量元组 + 字面量搜索值 ⇒ 精确 true/false；其余保持 boolean path。
+ */
 function arrIncludes(ctx: ArrCtx): Abs {
-  const { args } = ctx;
+  const { args, shape, isHole } = ctx;
   // Bug 1040：原生 `includes(searchElement, fromIndex)` 的 fromIndex 经
   // ToIntegerOrInfinity——bigint/symbol **确定 TypeError**
   // （node: [1,2,3].includes(0, 1n) → TypeError: Cannot convert a BigInt
   // value to a number）。此前本臂**完全不校验** fromIndex ⇒ 引擎判「不抛」
   // ⇒ L2 entry-may-throw 门禁假绿。校验口径与 indexOf 同款。
   validateIndexArg(args[1], "includes fromIndex may not be convertible to a number");
-  return abs({ k: "prim", type: "boolean" }, undefined, undefined, "partial");
+  const boolPath = abs({ k: "prim", type: "boolean" }, undefined, undefined, "partial");
+  const search = args[0];
+  if (shape.k !== "tuple" || shape.rest !== undefined) return boolPath;
+  if (search === undefined || search.term?.op !== "lit") return boolPath;
+  const sv = litValue(search);
+  if (!sv.ok) return boolPath;
+  const fromArg = toIOIArg(args[1]);
+  if (fromArg.kind === "unknown") return boolPath;
+  const els = shape.elements;
+  const len = els.length;
+  const from = fromArg.kind === "absent" ? 0 : fromArg.n;
+  const start = from < 0 ? Math.max(len + from, 0) : Math.min(from, len);
+  const sameValueZero = (a: unknown, b: unknown): boolean =>
+    a === b || (typeof a === "number" && typeof b === "number" && Number.isNaN(a) && Number.isNaN(b));
+  for (let i = start; i < len; i++) {
+    // hole：原生 Get(O, k) = undefined ⇒ **参与** SameValueZero 比较
+    const el = isHole(i) ? undefAbs() : els[i]!;
+    if (el.term?.op !== "lit") return boolPath;
+    const ev = litValue(el);
+    if (!ev.ok) return boolPath;
+    if (sameValueZero(ev.value, sv.value)) return $lit(true);
+  }
+  return $lit(false);
 }
 
 /** at：ToIntegerOrInfinity 下标；OOB → undefined。 */

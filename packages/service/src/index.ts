@@ -230,6 +230,17 @@ export {
 export { enforceSharedWriteBoundary } from "./shared-write-boundary.ts";
 
 export {
+  setAnalysisMemoryBudget,
+  getAnalysisMemoryBudget,
+  isAnalysisMemoryBudgetArmed,
+  defaultAnalysisMemoryBudgetBytes,
+  releaseAnalysisCachesUnderMemoryPressure,
+  getAnalysisMemoryReleaseCount,
+  onAnalysisMemoryRelease,
+  type AnalysisMemoryRelease,
+} from "./analysis-memory-budget.ts";
+
+export {
   getSessionCacheLimits,
   setSessionCacheLimits,
   setSessionCacheFromProject,

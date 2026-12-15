@@ -194,18 +194,130 @@ ${lines(otherValues).join("\n")}
 ]);
 `;
 
+// ─── 宿主名字集（§5 决策 C：按宿主名字集闭合）────────────────────────────
+//
+// env 建模的宿主对象挂一张「未建模成员的宿主键表」：名字在宿主实有集里、
+// 模型没收录 ⇒ 读 unknown / 方法位给 unknown 签名 fn（调用不判必抛）；不在
+// 集里 ⇒ 确定缺失（拼写错误仍确定抛）。DOM 的名字事实源 = lib.dom.d.ts。
+const HOST_SURFACE_INTERFACES = [
+  "AbortSignal",
+  "Blob",
+  "Clipboard",
+  "Crypto",
+  "CustomEvent",
+  "Document",
+  "Event",
+  "EventTarget",
+  "File",
+  "FormData",
+  "HTMLDocument",
+  "Headers",
+  "History",
+  "Location",
+  "MutationObserver",
+  "Navigator",
+  "Notification",
+  "Performance",
+  "PerformanceEntry",
+  "Request",
+  "Response",
+  "Screen",
+  "Storage",
+  "SubtleCrypto",
+  "URL",
+  "URLSearchParams",
+];
+const typeSymbols = new Map(
+  checker
+    .getSymbolsInScope(at, ts.SymbolFlags.Interface | ts.SymbolFlags.Class)
+    .map((s) => [s.name, s]),
+);
+const hostSurfaces = new Map();
+for (const name of HOST_SURFACE_INTERFACES) {
+  const sym = typeSymbols.get(name);
+  if (!sym) continue;
+  const props = [];
+  const methods = [];
+  for (const p of checker.getPropertiesOfType(checker.getDeclaredTypeOfSymbol(sym))) {
+    const member = String(p.escapedName);
+    if (member.startsWith("__@")) continue; // well-known symbol 成员不进字符串键表
+    const callable =
+      (p.flags & ts.SymbolFlags.Method) !== 0 ||
+      checker.getSignaturesOfType(checker.getTypeOfSymbolAtLocation(p, at), ts.SignatureKind.Call).length > 0;
+    (callable ? methods : props).push(member);
+  }
+  hostSurfaces.set(name, { props, methods });
+}
+
+// lib.dom.d.ts 没收、但浏览器实有的成员（TypeScript 未收录的实验 / 厂商 API）。
+// 事实源仍是宿主规范：这里只补「名字在宿主实有」的缺口，方法 / 属性分类按
+// 规范判定；新增条目必须附一句出处。
+const HOST_SURFACE_SUPPLEMENTS = {
+  Navigator: {
+    // Device Memory API（W3C）：`navigator.deviceMemory` 是只读数值属性；
+    // TypeScript 6.0.3 的 lib.dom.d.ts 未收录（Chrome / Edge 实有）。
+    props: ["deviceMemory"],
+    methods: [],
+  },
+};
+for (const [name, extra] of Object.entries(HOST_SURFACE_SUPPLEMENTS)) {
+  const base = hostSurfaces.get(name) ?? { props: [], methods: [] };
+  hostSurfaces.set(name, {
+    props: [...new Set([...base.props, ...extra.props])].sort(),
+    methods: [...new Set([...base.methods, ...extra.methods])].sort(),
+  });
+}
+
+const hostOutPath = join(repoRoot, "packages/env/src/dom-surfaces.generated.ts");
+const listLines = (names) => names.map((n) => `      ${JSON.stringify(n)},`).join("\n");
+const hostContent = `/**
+ * DOM 宿主名字集——**生成产物，不要手改**（事实源：已安装 typescript 的
+ * \`lib/lib.dom.d.ts\`，逐接口读自类型检查器）。
+ *
+ *   node scripts/gen-lib-global-types.mjs          # 重写
+ *   node scripts/gen-lib-global-types.mjs --check  # 核对（lint:hygiene）
+ *
+ * 消费方：\`./host-surface.ts\`（按宿主名字集闭合：名字在宿主实有集里、模型
+ * 未收录 ⇒ 诚实 unknown；不在集里 ⇒ 确定缺失）。\`props\` 是数据 / 访问器
+ * 属性，\`methods\` 是方法签名或取值类型可调用的属性（调用不判必抛）。
+ */
+
+export type DomHostSurface = {
+  readonly props: readonly string[];
+  readonly methods: readonly string[];
+};
+
+export const DOM_HOST_SURFACES: Readonly<Record<string, DomHostSurface>> = {
+${[...hostSurfaces]
+  .map(
+    ([name, s]) => `  ${JSON.stringify(name)}: {
+    props: [
+${listLines(s.props)}
+    ],
+    methods: [
+${listLines(s.methods)}
+    ],
+  },`,
+  )
+  .join("\n")}
+};
+`;
+
 const known = (recipes) => [...recipes.values()].filter((r) => r !== undefined).length;
-const summary = `typescript@${ts.version}: ${objectTypes.size} object types (${iterableTypes.size} iterable / ${known(iterableTypes)} with known element, ${asyncIterableTypes.size} async iterable / ${known(asyncIterableTypes)} with known element), ${objectValues.size} object values, ${otherValues.size} other values`;
+const summary = `typescript@${ts.version}: ${objectTypes.size} object types (${iterableTypes.size} iterable / ${known(iterableTypes)} with known element, ${asyncIterableTypes.size} async iterable / ${known(asyncIterableTypes)} with known element), ${objectValues.size} object values, ${otherValues.size} other values, ${hostSurfaces.size} host surfaces`;
 if (process.argv.includes("--check")) {
-  const current = readFileSync(outPath, "utf8");
-  if (current !== content) {
+  const stale = [];
+  if (readFileSync(outPath, "utf8") !== content) stale.push(outPath);
+  if (readFileSync(hostOutPath, "utf8") !== hostContent) stale.push(hostOutPath);
+  if (stale.length > 0) {
     console.error(
-      `lib global types stale: ${outPath} 与 typescript@${ts.version} 的 lib 不一致 —— 运行 node scripts/gen-lib-global-types.mjs 重写后提交。`,
+      `lib global types stale: ${stale.join(", ")} 与 typescript@${ts.version} 的 lib 不一致 —— 运行 node scripts/gen-lib-global-types.mjs 重写后提交。`,
     );
     process.exit(1);
   }
   console.log(`ok: lib global types in sync (${summary})`);
 } else {
   writeFileSync(outPath, content);
-  console.log(`wrote ${outPath} (${summary})`);
+  writeFileSync(hostOutPath, hostContent);
+  console.log(`wrote ${outPath} + ${hostOutPath} (${summary})`);
 }

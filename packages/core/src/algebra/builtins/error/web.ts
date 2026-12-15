@@ -12,20 +12,22 @@
  *   折 canonical 名；表外 ASCII 形保守 may RangeError（宿主 ICU 表有差异）；
  *   含 label 字符集外字符 → 确定 RangeError；缺省 ≡ undefined 字面量 → utf-8。
  * - URLSearchParams init 形态判定：tuple 元素非 [name,value] 二元组 / 无
- *   @@iterator 槽的闭 obj 元素 → 确定 TypeError；二元组与 record 槽值过
- *   ToString symbol 校验（noteBoxedCtorArg，boxed 域单一口径）；Map brand
- *   条目恒二元组合法；抽象 → may TypeError。
+ *   @@iterator 槽的闭 obj 元素 / symbol init → 确定 TypeError；二元组与
+ *   record 槽值过 ToString symbol 校验（noteBoxedCtorArg，boxed 域单一口径）；
+ *   Map brand 条目恒二元组合法；抽象非 symbol prim / 纯 string 值域的
+ *   Record / URLSearchParams clone / 每条臂恒 total 的 sum → 恒 total
+ *   （不记假 may）；arr / any / unknown / 其它 sum → may TypeError。
  */
 
 import type { Abs } from "../../abs.ts";
 import { abs, absLit, strLit, litValue, bool, boolLit, numLit, unknown } from "../../abs.ts";
-import { objOf, getSlot, setSlot } from "../../objects.ts";
+import { objOf, getSlot, setSlot, joinAbs } from "../../objects.ts";
 import { NudoThrow } from "../../exec/nudo-throw.ts";
 import { errorTypeAbs, recordMayThrow } from "../../exec/may-throw.ts";
 import { isSymbolAbs } from "../symbol.ts";
-import { str } from "../shared.ts";
+import { str, numPrim, mayToStringThrowOperand } from "../shared.ts";
 import { undefAbs } from "../../hof.ts";
-import { collectionIteratorAbs } from "./iterator.ts";
+import { abstractSeqIteratorAbs, collectionIteratorAbs } from "./iterator.ts";
 import { $call } from "../../exec/call.ts";
 import { callAtFunctionBoundary } from "../../exec/runtime/state.ts";
 
@@ -108,12 +110,7 @@ export function recomputeUrlAfterComponentSet(url: Abs, key: string, value: Abs)
       if (k !== key) setSlot(slots, k, { value: str("path") });
     }
     const sp = getSlot(slots, "searchParams")?.value;
-    if (sp?.shape.k === "brand" && sp.shape.name === "URLSearchParams") {
-      const spInner = sp.shape.shape;
-      if (spInner.shape.k === "obj") {
-        delete (spInner.shape as { slots: Record<string, unknown> }).slots[URL_SEARCH_PARAMS_ENTRIES_SLOT];
-      }
-    }
+    if (sp) urlSearchParamsForgetEntries(sp);
     return;
   }
   try {
@@ -348,7 +345,9 @@ export function makeTextDecoderAbs(label: Abs | undefined, options?: Abs): Abs {
  * - 字符串字面量 init → 按 WHATWG 查询串解析（宿主 `new URLSearchParams(s)`）；
  * - URL brand 的 searchParams → 由宿主 URL 的 search 组件解析；
  * - 二元组 tuple / record init → 元素/槽值均为字符串字面量时逐条给出。
- * 条目表缺席 = **值域不可知**（抽象 init / may 臂）⇒ 读取面折 unknown。
+ * 条目表缺席 = **条目内容不可知**（抽象 init / may 臂 / 抽象实参变更后）
+ * ⇒ 读面给结果类型域（get → `string | null`、has → boolean、toString →
+ * string…）：值不可知不等于类型不可知。
  *
  * 条目表存内层 obj 的 `@@entries` 槽（内部槽——原生不可枚举/不可见）。
  */
@@ -357,7 +356,7 @@ export const URL_SEARCH_PARAMS_ENTRIES_SLOT = "@@entries";
 /** URLSearchParams 条目（[name, value] 字符串对） */
 export type UrlSearchParamsEntry = [string, string];
 
-/** URLSearchParams brand：entries 缺席 = 条目表不可知（unknown 域） */
+/** URLSearchParams brand：entries 缺席 = 条目表不可知（读面给结果类型域） */
 function urlSearchParamsBrandAbs(entries?: UrlSearchParamsEntry[]): Abs {
   const slots: Record<string, { value: Abs; internal?: boolean }> = {};
   if (entries !== undefined) {
@@ -429,6 +428,24 @@ export function urlSearchParamsSizeAbs(a: Abs): Abs {
   );
 }
 
+/**
+ * 条目 → `application/x-www-form-urlencoded` 查询串（WHATWG serializer）。
+ * 宿主 `new URLSearchParams(entries).toString()` 是规范实现（空格 → `+`、
+ * 保留字与非 ASCII 百分号编码）⇒ 直接复用，避免自造编码器的偏差；与解析
+ * 方向 `parseQueryEntries` 同源（`parse → serialize` 往返逐字节一致）。
+ */
+export function serializeUrlSearchParams(entries: UrlSearchParamsEntry[]): string {
+  return new URLSearchParams(entries).toString();
+}
+
+/** 丢弃条目表（抽象实参的变更后：旧表不再可信，后续读不得保留旧值）。 */
+function urlSearchParamsForgetEntries(a: Abs): void {
+  if (a.shape.k !== "brand" || a.shape.name !== "URLSearchParams") return;
+  const inner = a.shape.shape;
+  if (inner.shape.k !== "obj") return;
+  delete (inner.shape as { slots: Record<string, unknown> }).slots[URL_SEARCH_PARAMS_ENTRIES_SLOT];
+}
+
 /** 回写 URLSearchParams 条目表（set/append/delete 变更面） */
 function urlSearchParamsSetEntries(a: Abs, entries: UrlSearchParamsEntry[]): void {
   if (a.shape.k !== "brand" || a.shape.name !== "URLSearchParams") return;
@@ -454,8 +471,11 @@ function urlSearchParamsSetEntries(a: Abs, entries: UrlSearchParamsEntry[]): voi
   );
 }
 
-/** 实参 ToString（URLSearchParams 的 name/value 强制字符串化） */
+/** 实参 ToString（URLSearchParams 的 name/value 强制字符串化）。
+ *  symbol 确定 TypeError；any / unknown / 含 symbol 成员的 union → may
+ *  （复用 `noteBoxedCtorArg("String")` 的 boxed 域单一口径）。 */
 function urlSpArgString(a: Abs | undefined): string | undefined {
+  noteBoxedCtorArg("String", a);
   if (!a) return undefined;
   const v = litValue(a);
   if (!v.ok) return undefined;
@@ -478,13 +498,17 @@ function urlSpArgString(a: Abs | undefined): string | undefined {
  * - `getAll(name)` → 全部匹配值数组（可为空）；
  * - `has(name)` → boolean；
  * - `size` → 条目数（**getter**，非方法）；
- * - `toString()` → 查询串（"a=1&b=2"）；
+ * - `toString()` → `application/x-www-form-urlencoded` 序列化查询串
+ *   （空格 → `+`、保留字百分号编码；宿主 serializer 是规范实现）；
  * - `set(name, value)` → 删同名全部条目后追加一条；`append` → 追加；
- *   `delete(name)` → 删同名全部条目，返 boolean（是否删过）；
+ *   `delete(name)` → 删同名全部条目，返 undefined（不是 boolean）；
  * - `keys/values/entries` → 迭代器（条目表精确展开）。
  *
- * 条目表**不可知**（抽象 init / may 臂）⇒ 读面折 unknown（不假精确）；
- * 实参 ToString 不可判 ⇒ 同理。
+ * 条目表**不可知**（抽象 init / may 臂 / 抽象实参变更后）⇒ 读面给**结果
+ * 类型域**（get → `string | null`、has → boolean、toString → string…），
+ * 不折低一档的 unknown：值不可知不等于类型不可知。变更面恒返 undefined
+ * （原生返回值不依赖条目表），并把条目表标记为不可知——后续读不得保留
+ * 变更前的旧值。name/value 实参先过 ToString 校验（symbol 确定 TypeError）。
  */
 export function evalUrlSearchParamsMethod(
   method: string,
@@ -495,35 +519,37 @@ export function evalUrlSearchParamsMethod(
   switch (method) {
     case "get": {
       const name = urlSpArgString(args[0]);
-      if (entries === undefined || name === undefined) return unknown;
+      if (entries === undefined || name === undefined) return joinAbs(str("path"), absLit(null));
       const hit = entries.find(([n]) => n === name);
       return hit ? strLit(hit[1]) : absLit(null);
     }
     case "getAll": {
       const name = urlSpArgString(args[0]);
-      if (entries === undefined || name === undefined) return unknown;
+      if (entries === undefined || name === undefined) {
+        return abs({ k: "arr", element: str("path") }, undefined, undefined, "path");
+      }
       const vals = entries.filter(([n]) => n === name).map(([, v]) => strLit(v));
       return abs({ k: "tuple", elements: vals }, undefined, undefined, "exact");
     }
     case "has": {
       const name = urlSpArgString(args[0]);
-      if (entries === undefined || name === undefined) return unknown;
+      if (entries === undefined || name === undefined) return bool();
       return boolLit(entries.some(([n]) => n === name));
     }
     case "size": {
-      if (entries === undefined) return unknown;
-      return numLit(entries.length);
+      return urlSearchParamsSizeAbs(recv);
     }
     case "toString": {
-      if (entries === undefined) return unknown;
-      return strLit(
-        entries.map(([n, v]) => `${n}=${v}`).join("&"),
-      );
+      if (entries === undefined) return str("path");
+      return strLit(serializeUrlSearchParams(entries));
     }
     case "set": {
       const name = urlSpArgString(args[0]);
       const value = urlSpArgString(args[1]);
-      if (entries === undefined || name === undefined || value === undefined) return unknown;
+      if (entries === undefined || name === undefined || value === undefined) {
+        urlSearchParamsForgetEntries(recv);
+        return undefAbs();
+      }
       urlSearchParamsSetEntries(recv, [
         ...entries.filter(([n]) => n !== name),
         [name, value],
@@ -533,13 +559,19 @@ export function evalUrlSearchParamsMethod(
     case "append": {
       const name = urlSpArgString(args[0]);
       const value = urlSpArgString(args[1]);
-      if (entries === undefined || name === undefined || value === undefined) return unknown;
+      if (entries === undefined || name === undefined || value === undefined) {
+        urlSearchParamsForgetEntries(recv);
+        return undefAbs();
+      }
       urlSearchParamsSetEntries(recv, [...entries, [name, value]]);
       return undefAbs();
     }
     case "delete": {
       const name = urlSpArgString(args[0]);
-      if (entries === undefined || name === undefined) return unknown;
+      if (entries === undefined || name === undefined) {
+        urlSearchParamsForgetEntries(recv);
+        return undefAbs();
+      }
       const kept = entries.filter(([n]) => n !== name);
       if (kept.length !== entries.length) urlSearchParamsSetEntries(recv, kept);
       // 原生 `URLSearchParams.prototype.delete(name)` 返 **undefined**
@@ -547,7 +579,7 @@ export function evalUrlSearchParamsMethod(
       return undefAbs();
     }
     case "sort": {
-      if (entries === undefined) return unknown;
+      if (entries === undefined) return undefAbs();
       urlSearchParamsSetEntries(
         recv,
         [...entries].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)),
@@ -578,7 +610,14 @@ export function evalUrlSearchParamsMethod(
     case "keys":
     case "values":
     case "entries": {
-      if (entries === undefined) return unknown;
+      if (entries === undefined) {
+        // 单代表元素域：keys/values → string；entries → [string, string]
+        return abstractSeqIteratorAbs(
+          method === "entries"
+            ? abs({ k: "tuple", elements: [str("path"), str("path")] }, undefined, undefined, "path")
+            : str("path"),
+        );
+      }
       const els = entries.map(([n, v]) =>
         method === "entries"
           ? abs({ k: "tuple", elements: [strLit(n), strLit(v)] }, undefined, undefined, "exact")
@@ -594,6 +633,52 @@ export function evalUrlSearchParamsMethod(
 }
 
 /**
+ * record init 的开放对象是否**恒不抛**：声明了 string 索引签名（覆盖全部
+ * 键，且不是计算键写累积面）且值域 ToString 恒 total ⇒ 无不合法值可潜伏；
+ * 值类型排除了函数 ⇒ 不可能自带 `@@iterator`（不会被当作 pair 序列逐条
+ * 校验）。`Record<string,string>` / `Record<string,number>` 等落此档。
+ */
+function urlSpRecordInitAlwaysTotal(shape: {
+  index?: { key: Abs; value: Abs; fromWrite?: boolean };
+}): boolean {
+  const idx = shape.index;
+  if (!idx || idx.fromWrite === true) return false;
+  if (idx.key.shape.k !== "prim" || (idx.key.shape as { type?: string }).type !== "string") {
+    return false;
+  }
+  return !mayToStringThrowOperand(idx.value);
+}
+
+/**
+ * init 形态是否**恒不抛**的保守判据（sum 臂用）：只有完全确定的形态才
+ * true；任何不可判（arr / Set brand / any / unknown / 抽象 pair）一律
+ * false，调用方落既有 may 臂——不得把未知当成 total。
+ */
+function urlSpInitAlwaysTotal(init: Abs | undefined): boolean {
+  if (!init || isNullishLit(init)) return true;
+  if (isSymbolAbs(init)) return false;
+  if (litValue(init).ok) return true;
+  const shape = init.shape;
+  if (shape.k === "prim") return (shape as { type?: string }).type !== "symbol";
+  if (shape.k === "sum") return shape.members.every(urlSpInitAlwaysTotal);
+  if (shape.k === "brand") return shape.name === "Map" || shape.name === "URLSearchParams";
+  if (shape.k === "obj") {
+    if (shape.open === true) return urlSpRecordInitAlwaysTotal(shape);
+    return Object.keys(shape.slots).every((k) => urlSpInitAlwaysTotal(shape.slots[k]!.value));
+  }
+  if (shape.k === "tuple") {
+    if (shape.rest !== undefined) return false;
+    return shape.elements.every(
+      (el) =>
+        el.shape.k === "tuple" &&
+        el.shape.elements.length === 2 &&
+        el.shape.elements.every(urlSpInitAlwaysTotal),
+    );
+  }
+  return false;
+}
+
+/**
  * new URLSearchParams(init?) —— init 形态判定（node ground truth：
  * ("a=1") 解析构造 / ([["a"]]) TypeError "Each query pair must be an
  * iterable [name, value] tuple" / (42) → ToString 后按查询串解析 [["42",""]]）：
@@ -601,9 +686,14 @@ export function evalUrlSearchParamsMethod(
  * - tuple 字面量元素非 [name,value] 二元组（非 tuple / 长度 ≠ 2）→ 确定
  *   TypeError；闭 obj 元素无 @@iterator 槽（非可迭代 pair，如 [{}]）→ 确定
  *   TypeError；二元组元素走 ToString symbol 校验（noteBoxedCtorArg 同口径）；
- * - 开放数组（arr）/ sum / 抽象 / Set brand → may TypeError；
- * - Map brand 条目恒二元组 → 正常构造；对象 init（record 路径）槽值走
- *   ToString symbol 校验。
+ * - Map brand 条目恒二元组 / URLSearchParams brand（原生 clone）→ 正常构造；
+ * - 抽象非 symbol prim（注解 string/number/boolean/bigint）→ ToString 恒
+ *   total，查询串内容不可知 ⇒ 条目表不可知但不记 may；
+ * - 声明 string 索引签名且值域 ToString 恒 total 的开放对象
+ *   （`Record<string,string>` 等）→ 全部值可 ToString、值类型排除函数 ⇒
+ *   不可能自带 `@@iterator` ⇒ 恒 total；
+ * - 每条臂都恒 total 的 sum → 恒 total；
+ * - 开放数组（arr）/ 其它 sum / any / unknown / Set brand → may TypeError。
  */
 export function makeUrlSearchParamsAbs(init: Abs | undefined): Abs {
   if (!init || isNullishLit(init)) return urlSearchParamsBrandAbs([]);
@@ -616,6 +706,9 @@ export function makeUrlSearchParamsAbs(init: Abs | undefined): Abs {
     const s = typeof vR.value === "string" ? vR.value : String(vR.value);
     return urlSearchParamsBrandAbs(parseQueryEntries(s));
   }
+  // 抽象非 symbol prim：ToString 恒不抛（查询串解析不校验内容），条目表
+  // 取决于运行时值 ⇒ 不可知（读面给结果类型域），但不记假 may。
+  if (init.shape.k === "prim") return urlSearchParamsBrandAbs();
   if (init.shape.k === "tuple") {
     const entries: UrlSearchParamsEntry[] = [];
     // rest 尾段：代表元同样过 pair 校验（可能存在），但不计入完整表
@@ -670,7 +763,11 @@ export function makeUrlSearchParamsAbs(init: Abs | undefined): Abs {
   }
   if (init.shape.k === "obj") {
     if (init.shape.open === true) {
-      // 开放对象：未枚举槽值可能为 symbol（ToString 抛）或携带自定义迭代
+      // 声明了 string 索引签名、值域 ToString 恒 total 的开放对象
+      // （Record<string,string> 等）：全部值可 ToString，值类型排除函数 ⇒
+      // 不可能自带自定义 @@iterator（不会被当序列逐条校验）⇒ 原生恒 total。
+      if (urlSpRecordInitAlwaysTotal(init.shape)) return urlSearchParamsBrandAbs();
+      // 其它开放对象：未枚举槽值可能为 symbol（ToString 抛）或携带自定义迭代
       recordMayThrow({
         kind: "TypeError",
         cause: "URLSearchParams record values may be symbols",
@@ -691,7 +788,16 @@ export function makeUrlSearchParamsAbs(init: Abs | undefined): Abs {
   if (init.shape.k === "brand" && init.shape.name === "Map") {
     return urlSearchParamsBrandAbs(); // 条目恒二元组
   }
-  // arr / Set brand / sum / any / unknown / 其余 brand → 保守 may TypeError
+  if (init.shape.k === "brand" && init.shape.name === "URLSearchParams") {
+    // 原生 clone：init 是 URLSearchParams ⇒ 直接拷贝其条目表（规范算法首支），
+    // 不会逐条做 pair 校验 ⇒ 恒 total。条目表未知 ⇒ 拷贝仍未知。
+    return urlSearchParamsBrandAbs(urlSearchParamsEntriesOf(init));
+  }
+  // 每条臂都恒 total 的 sum（字面量臂 / 纯 string 值域…）：取值不影响抛出面
+  if (init.shape.k === "sum" && init.shape.members.every(urlSpInitAlwaysTotal)) {
+    return urlSearchParamsBrandAbs();
+  }
+  // arr / Set brand / 其它 sum / any / unknown / 其余 brand → 保守 may TypeError
   recordMayThrow({ kind: "TypeError", cause: "URLSearchParams init may be invalid" });
   return urlSearchParamsBrandAbs();
 }

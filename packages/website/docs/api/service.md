@@ -633,6 +633,7 @@ Includes the `@nudojs/service` (`src/index.ts`) face and public emit faces re-ex
 | <a id="analysisconfig"></a>`AnalysisConfig` | type | — | `AnalysisConfig = { include: string[]; exclude: string[]; mode: AnalysisMode; diagnostics: DiagnosticsLevel; callSiteBudget: number; evalM...` |
 | <a id="analysiserrorcountof"></a>`analysisErrorCountOf` | fn | 分析诊断里的 error 级条目数——`nudo test` 信封 `summary.errors` 与胜负判定的 同一来源（BUG-014：error 级分析诊断必须挡 exit，与 check / health 同口径）。 | `analysisErrorCountOf(result: AnalysisResult): number` |
 | <a id="analysisfilecachekey"></a>`analysisFileCacheKey` | fn | — | `analysisFileCacheKey( filePath: string, source: string, activeCases?: Map<string, number>, externalCallRecords?: CallRecord[], analysisCfg?: { mode: string; evalMissingSlot: string; callSiteBudget: number; diagnostics: string; maxForks?: number; }, loadModule?: AnalyzeLoadModule, projectEnvNames?: string[], autoBind?: boolean, caseMode: DirectiveCaseMode = "all", alsoSynthesizeCases?: AlsoSynthesizeCases, )` |
+| <a id="analysismemoryrelease"></a>`AnalysisMemoryRelease` | type | 一次边界检查的结果：没释放 / 冷释放 / 整个会话缓存清空 | `AnalysisMemoryRelease = \| { kind: "none" } \| { kind: "cold"; heapUsedBytes: number; budgetBytes: number; evictedModules: number } \| { kin...` |
 | <a id="analysismode"></a>`AnalysisMode` | type | — | `AnalysisMode = "directives" \| "exports" \| "all"` |
 | <a id="analysisresult"></a>`AnalysisResult` | type | — | `AnalysisResult = { functions: FunctionAnalysis[]; diagnostics: Diagnostic[]; bindings: Map<string, BindingInfo>; nodeAbsMap: Map<Node, Ab...` |
 | <a id="analysissession"></a>`AnalysisSession` | type | — | `AnalysisSession = { evictForDependents(files: string[]): void; clear(): void; reset(): void; analyze( filePath: string, source: string, a...` |
@@ -698,7 +699,7 @@ Includes the `@nudojs/service` (`src/index.ts`) face and public emit faces re-ex
 | <a id="collectmissingexportissues"></a>`collectMissingExportIssues` | fn | named import / re-export 缺名 → missing-export issue。 | `collectMissingExportIssues( source: string, modules: Record<string, AbsModuleExports>, fromFile: string, ast?: (filename?: string) => File, ): AbsModuleLoadIssue[]` |
 | <a id="collectparambodyreadtypes"></a>`collectParamBodyReadTypes` | fn | 收集每个函数形参成员读取 + 用法推断类型。 | `collectParamBodyReadTypes(source: string): BodyReadTypes` |
 | <a id="collectparamcontracts"></a>`collectParamContracts` | fn | 收集每个函数形参的契约证据（quickfix 侧车发射面）： 数组方法接收者读 → `array(元素契约)`（元素 shape 由回调元素位 成员读合成）；纯成员读 → `shape(…)`；参数本体标量用法 → 叶子 DSL （`number()` 等）。无证据参数不进表（契约留 any 位）。 | `collectParamContracts(source: string): ParamContracts` |
-| <a id="collectskipreturns"></a>`collectSkipReturns` | fn | 每个带 `@nudo:skip` 的顶层函数 → 声明的返回 Abs；`null` = 未声明返回类型。 | `collectSkipReturns(source: string): Map<string, Abs \| null>` |
+| <a id="collectskipreturns"></a>`collectSkipReturns` | fn | 每个带 `@nudo:skip` 的顶层函数/类 → 声明的返回（类：值）Abs；`null` = 未声明类型。 | `collectSkipReturns(source: string): Map<string, Abs \| null>` |
 | <a id="collectstaticimports"></a>`collectStaticImports` | fn | 从入口文件沿静态相对 import/require 收集（仅类型事实，不是运行时加载器）。 | `collectStaticImports( entryFile: string, maxDepth = 8, ): Map<string, ModuleExports>` |
 | <a id="compileanymatcher"></a>`compileAnyMatcher` | fn | Compile a pattern list into a matcher that is true when any pattern matches. | `compileAnyMatcher(patterns: string[] \| string): Matcher` |
 | <a id="compilepattern"></a>`compilePattern` | fn | 单模式编译：无通配符（`*` / `?`）→ 字面量子串匹配；有 → 锚定正则。 | `compilePattern(pattern: string): Matcher` |
@@ -722,6 +723,7 @@ Includes the `@nudojs/service` (`src/index.ts`) face and public emit faces re-ex
 | <a id="default_analysis_mode"></a>`DEFAULT_ANALYSIS_MODE` | const | ", ]; /** A1 产品默认：exports — 普通带导出的 .js 进 IDE；directives/all 需显式 | `const DEFAULT_ANALYSIS_MODE` |
 | <a id="default_session_cache_limits"></a>`DEFAULT_SESSION_CACHE_LIMITS` | const | 保守默认：多项目共存时不悄悄吃内存（大仓请显式调高） | `const DEFAULT_SESSION_CACHE_LIMITS` |
 | <a id="defaultabsloadmodule"></a>`defaultAbsLoadModule` | fn | 相对说明符 → 源码（与 defaultLoadModule 同一扩展名/入口候选表） | `defaultAbsLoadModule(spec: string, fromFile: string): string \| undefined` |
+| <a id="defaultanalysismemorybudgetbytes"></a>`defaultAnalysisMemoryBudgetBytes` | fn | 缺省预算：V8 堆上限的四分之一——留出的四分之三是单文件分析的瞬时余量 （重文件分析中途的活跃堆可达 2 GB 量级）。 | `defaultAnalysisMemoryBudgetBytes(): number` |
 | <a id="defaultloadmodule"></a>`defaultLoadModule` | fn | 默认 loadModule：相对/绝对说明符 → 源码。 | `defaultLoadModule( spec: string, fromFile: string, mode?: ModuleLoadMode, ): string \| undefined` |
 | <a id="depcontent"></a>`DepContent` | type | — | `DepContent = { path: string; content: string \| null }` |
 | <a id="derivedexport"></a>`DerivedExport` | type | — | `DerivedExport = { file: string; fn: string; paramNames: string[]; params: DerivedParam[]; returns?: { constraint: NudoConstraint; dsl: st...` |
@@ -749,10 +751,9 @@ Includes the `@nudojs/service` (`src/index.ts`) face and public emit faces re-ex
 | <a id="dtsfunctionprojection"></a>`DtsFunctionProjection` | type | projectFunctionDts 的返回面：声明行 + 主签名参数位（unknown = 无证据） | `DtsFunctionProjection { lines: string[]; params: Array<{ name: string; type: string }>; exportName?: string; classMember?: { className: s...` |
 | <a id="dtsmoduleextras"></a>`DtsModuleExtras` | type | 模块面合成的**分析面补充证据**（函数入口之外的事实：模块级绑定 Abs）。 | `DtsModuleExtras { values?: ReadonlyMap<string, Abs>; localFunctions?: ReadonlyMap<string, FunctionAnalysis>; }` |
 | <a id="dtsmoduleprojection"></a>`DtsModuleProjection` | type | 模块面 dts 投影结果 | `DtsModuleProjection { lines: string[]; params: Array<{ name: string; type: string }>; }` |
-| <a id="dtsmodulesurface"></a>`dtsModuleSurface` | fn | 模块导出面扫描（源文件 → 导出名表 + 类面 + 再导出语句）。 | `dtsModuleSurface( source: string, filePath?: string, opts?: DtsModuleSurfaceOptions, ): DtsModuleSurface` |
-| <a id="dtsmodulesurface"></a>`DtsModuleSurface` | type | 模块导出面（导出名 → 本地绑定 + 类 / 值 / namespace / 导入）。 | `DtsModuleSurface { exportBindings: Map<string, string>; reexports: string[]; reexportBindings?: Map<string, { specifier: string; imported...` |
-| <a id="dtsmodulesurfaceoptions"></a>`DtsModuleSurfaceOptions` | type | `dtsModuleSurface` 的装载选项。 | `DtsModuleSurfaceOptions { loadModule?: LoadModule; }` |
-| <a id="dtsvaluesurface"></a>`DtsValueSurface` | type | 模块级**值声明**面（BUG-190）：`export const/let/var` 与 TS `enum`。 | `DtsValueSurface { kind: "const" \| "let" \| "var" \| "enum"; enumMembers?: Array<{ name: string; init?: string }>; constEnum?: boolean; type...` |
+| <a id="dtsmodulesurface"></a>`dtsModuleSurface` | fn | 模块导出面扫描（源文件 → 导出名表 + 类面 + 值面 + 再导出语句）。 | `dtsModuleSurface( source: string, filePath?: string, ): DtsModuleSurface` |
+| <a id="dtsmodulesurface"></a>`DtsModuleSurface` | type | 模块导出面（导出名 → 本地绑定 + 类 / 值 / 导入）。 | `DtsModuleSurface { exportBindings: Map<string, string>; reexports: string[]; reexportBindings?: Map<string, { specifier: string; imported...` |
+| <a id="dtsvaluesurface"></a>`DtsValueSurface` | type | — | `DtsValueSurface { kind: "const" \| "let" \| "var"; typeText?: string; literalConst?: boolean; uniqueSymbol?: boolean; userSymbolKeys?: stri...` |
 | <a id="emitcontract"></a>`emitContract` | fn | 单文件 emit：分析 → 逐目标投影/自检 → 组装侧车内容 →（非 dryRun）写盘。 | `emitContract( filePath: string, opts: EmitContractOpts, ): Promise<EmitContractResult>` |
 | <a id="emitcontractopts"></a>`EmitContractOpts` | type | — | `EmitContractOpts = { fnNames?: string[]; mode: "add" \| "update"; all?: boolean; dryRun?: boolean; records?: CallRecord[]; source?: string...` |
 | <a id="emitcontractresult"></a>`EmitContractResult` | type | — | `EmitContractResult = { written: string[]; skipped: Array<{ fn: string; reason: EmitContractSkipReason }>; changed: boolean; diff?: string...` |
@@ -807,6 +808,8 @@ Includes the `@nudojs/service` (`src/index.ts`) face and public emit faces re-ex
 | <a id="generateguardfunctionfromabs"></a>`generateGuardFunctionFromAbs` | fn | 守卫源码：`export function <name>(value: unknown): boolean { … }`。 | `generateGuardFunctionFromAbs(name: string, abs: Abs, used?: Set<string>): string` |
 | <a id="getabsmodulecachesize"></a>`getAbsModuleCacheSize` | fn | 测试/诊断：当前条目数（≤ ABS_MODULE_CACHE_MAX） | `getAbsModuleCacheSize(): number` |
 | <a id="getanalysisfilecachesize"></a>`getAnalysisFileCacheSize` | fn | — | `getAnalysisFileCacheSize(): number` |
+| <a id="getanalysismemorybudget"></a>`getAnalysisMemoryBudget` | fn | — | `getAnalysisMemoryBudget(): number \| undefined` |
+| <a id="getanalysismemoryreleasecount"></a>`getAnalysisMemoryReleaseCount` | fn | 进程内累计释放次数（诊断 / 测试） | `getAnalysisMemoryReleaseCount(): number` |
 | <a id="getanalysissession"></a>`getAnalysisSession` | fn | 进程内默认 AnalysisSession（LSP server / CLI watch / agent tools 共用） | `getAnalysisSession(): AnalysisSession` |
 | <a id="getenvharvestconflictcollector"></a>`getEnvHarvestConflictCollector` | fn | Read-only peek for tests / nested restore. | `getEnvHarvestConflictCollector()` |
 | <a id="getenvpathdepssize"></a>`getEnvPathDepsSize` | fn | 测试/诊断：反向依赖驻留规模 | `getEnvPathDepsSize(): number` |
@@ -820,7 +823,7 @@ Includes the `@nudojs/service` (`src/index.ts`) face and public emit faces re-ex
 | <a id="injectbindings"></a>`injectBindings` | fn | — | `injectBindings( source: string, bindings: TypeBinding[], )` |
 | <a id="insertcaseoptions"></a>`InsertCaseOptions` | type | 固化写回的宿主接线（BUG-055 / BUG-119）——全部可选： 缺省时行为与改前**逐字一致**（只认源码内指令契约、add 模式的整函数跳过）。 | `InsertCaseOptions = { filePath?: string; loadModule?: (spec: string, fromFile: string) => string \| undefined; autoBind?: boolean; project...` |
 | <a id="insertgeneratedcasedirectives"></a>`insertGeneratedCaseDirectives` | fn | 把 analysis 中的合成 case（source === "callsite"）固化为源码指令： 1. | `insertGeneratedCaseDirectives( source: string, analysis: AnalysisResult, opts: InsertCaseOptions = {}, ): EmitResult` |
-| <a id="isdeclaredreturnpublished"></a>`isDeclaredReturnPublished` | fn | 返回注解是否**按声明发布**（非类型谓词、引用的类型名在产物里全部可解析、 没有缺必填类型实参的裸泛型引用）。 | `isDeclaredReturnPublished( fn: FunctionAnalysis, ctx?: DtsProjectionCtx, ): boolean` |
+| <a id="isanalysismemorybudgetarmed"></a>`isAnalysisMemoryBudgetArmed` | fn | 是否接线了预算（宿主用它在分析边界决定是否让出宏任务） | `isAnalysisMemoryBudgetArmed(): boolean` |
 | <a id="isenvtemplatepath"></a>`isEnvTemplatePath` | fn | watch 门禁：env 模板变更必须可被接收（即便扩展名不进 isNudoTargetPath） | `isEnvTemplatePath(path: string): boolean` |
 | <a id="isgatefatalevalfallback"></a>`isGateFatalEvalFallback` | fn | 一条回落是否让闸门**无法裁决该文件**（必须 fail-closed）。 | `isGateFatalEvalFallback(f: EvalFallback): boolean` |
 | <a id="isnudotargetpath"></a>`isNudoTargetPath` | fn | nudo 推断目标文件判定（纯扩展名规则，路径无需存在）。 | `isNudoTargetPath(path: string): boolean` |
@@ -853,6 +856,7 @@ Includes the `@nudojs/service` (`src/index.ts`) face and public emit faces re-ex
 | <a id="noteenvpathdeps"></a>`noteEnvPathDeps` | fn | 源码里的 path-based load specs 解析为绝对路径后登记反向边 | `noteEnvPathDeps(sourcePath: string, source: string): void` |
 | <a id="nudocacheconfig"></a>`NudoCacheConfig` | type | `nudo.cache` 的对象形态（CI 级信任面）： - `dir`：根目录（`true`/省略 → `.nudo/cache`；字符串 → 自定义根；`false` → 关闭） - `sign`：条目 HMAC 签名（默认 false）。开启时**必须**提供 env `NUDO_CACHE_KEY`（非空），否则拒绝运行（显式配置错误，不静默降级）—— 伪造的结构合法 CheckJson 会造成假绿（persistent-cache.md 的 L1 关闭理由）， 签名把「结构合法」升级为「本密钥签发」。 | `NudoCacheConfig = { dir?: boolean \| string; sign?: boolean; }` |
 | <a id="nudoconfig"></a>`NudoConfig` | type | — | `NudoConfig = { env?: string[]; mocks?: Record<string, string>; contract?: { autoBind?: boolean; emit?: string[] \| string; }; analysis?: {...` |
+| <a id="onanalysismemoryrelease"></a>`onAnalysisMemoryRelease` | fn | 每次释放后通知（CLI 把它打到 stderr）。返回取消函数 | `onAnalysisMemoryRelease( listener: (release: ReleasedAnalysisMemory) => void, )` |
 | <a id="onanalysissessioncachescleared"></a>`onAnalysisSessionCachesCleared` | fn | — | `onAnalysisSessionCachesCleared(listener: () => void)` |
 | <a id="opendiskcache"></a>`openDiskCache` | fn | 单源 DiskCache 构造：根目录（`diskCacheRoot`）+ 签名状态 （`diskCacheSignState`）一并解析。配置错误时 throw `DiskCacheSignError` （消费面：CLI check/contract/health 在 action 层预检给分面错误形态； 本函数是库面/漏检路径的 fail-closed 兜底）。 | `openDiskCache(opts: { config: NudoConfig \| null \| undefined; projectDir: string \| undefined; namespace: string; env?: NodeJS.ProcessEnv; }): DiskCache` |
 | <a id="paramcontractevidence"></a>`ParamContractEvidence` | type | 参数契约证据（quickfix 侧车发射面）： - array：参数被当数组方法接收者调用（`items.reduce(…)`）；element 为 回调元素位合成的元素契约（无证据 → array(any())） - shape：参数被成员读取（既有 body-read 字段面） - scalar：参数本体直接用法（`1 + tax` → number()）——多参函数只收窄 一个参数仍消不掉 L2（残余 may-throw 来自其余未约束位） 优先级：array &gt; shape &gt; scalar（数组方法读是最强形态证据）。 | `ParamContractEvidence = \| { kind: "array"; element?: ParamContractEvidence } \| { kind: "shape"; fields: BodyReadField[] } \| { kind: "scal...` |
@@ -864,17 +868,16 @@ Includes the `@nudojs/service` (`src/index.ts`) face and public emit faces re-ex
 | <a id="pathnotfounderror"></a>`pathNotFoundError` | fn | 路径不存在（CLI 同口径文案）。 | `pathNotFoundError(path: string): PathError` |
 | <a id="projectconfigmemostats"></a>`projectConfigMemoStats` | fn | 诊断/测试：memo 条目数 + 实际读盘（readFileSync+JSON.parse）次数 | `projectConfigMemoStats()` |
 | <a id="projectfunctiondts"></a>`projectFunctionDts` | fn | 为单个函数生成 .d.ts 投影（JSDoc + 单一 widen 主签名）。 | `projectFunctionDts( fn: FunctionAnalysis, contract?: DtsContractFace, surface?: DtsModuleSurface, ): DtsFunctionProjection` |
-| <a id="projectmoduledts"></a>`projectModuleDts` | fn | — | `projectModuleDts( surface: DtsModuleSurface \| undefined, entries: ReadonlyArray<{ fn: FunctionAnalysis; projection: DtsFunctionProjection; contract?: DtsContractFace; }>, extras?: DtsModuleExtras, ): DtsModuleProjection` |
-| <a id="projectvalidatoroutput"></a>`projectValidatorOutput` | fn | validator 输出面（`<fn>Output`）的投影。 | `projectValidatorOutput(a: Abs, widen: ReturnWidenMode = "observed"): Abs` |
+| <a id="projectmoduledts"></a>`projectModuleDts` | fn | 模块面 dts 投影：逐函数投影 + 模块面 → 一份 .d.ts。 | `projectModuleDts( surface: DtsModuleSurface \| undefined, entries: ReadonlyArray<{ fn: FunctionAnalysis; projection: DtsFunctionProjection; contract?: DtsContractFace; }>, extras?: DtsModuleExtras, ): DtsModuleProjection` |
 | <a id="quickfixplan"></a>`QuickfixPlan` | type | — | `QuickfixPlan = { titleKind: QuickfixTitleKind; title: string; edits: TextEdit[]; sidecar?: { path: string; newText: string }; openPath?: ...` |
 | <a id="quickfixtitlekind"></a>`QuickfixTitleKind` | type | — | `QuickfixTitleKind = "fix" \| "silence" \| "review" \| "adjust" \| "scaffold"` |
 | <a id="referenceinfo"></a>`ReferenceInfo` | type | — | `ReferenceInfo = { name: string; loc: SourceLocation; uri?: string; }` |
 | <a id="relativizepath"></a>`relativizePath` | fn | 稳定逻辑根相对化（磁盘缓存路径维）：树内相对 `root`，树外取 `node_modules/<pkg>` 段、monorepo root 或 pnpm store 内容哈希； 绝对路径明文绝不进 key。 | `relativizePath(p: string, root?: string): string` |
+| <a id="releaseanalysiscachesundermemorypressure"></a>`releaseAnalysisCachesUnderMemoryPressure` | fn | 文件分析边界上的压力检查（每次整文件分析之前、读任何会话缓存之前调用； 由异步入口带进来的嵌套同步入口不调）。未接线预算 ⇒ 恒 `{ kind: "none" }`。 | `releaseAnalysisCachesUnderMemoryPressure(): AnalysisMemoryRelease` |
 | <a id="resetallanalysiscaches"></a>`resetAllAnalysisCaches` | fn | 比 clearAnalysisSessionCaches 更彻底：再丢 AST LRU（测试 / 进程复用场景） | `resetAllAnalysisCaches(): void` |
 | <a id="resetsessioncachelimitstate"></a>`resetSessionCacheLimitState` | fn | 测试：清空显式 / package.json 层（env 每次调用现读，无需重置） | `resetSessionCacheLimitState(): void` |
 | <a id="resolvemodule"></a>`resolveModule` | fn | — | `resolveModule(source: string, fromDir: string)` |
 | <a id="resolverelativespec"></a>`resolveRelativeSpec` | fn | 相对说明符 → 相对 from 文件的规范化 posix 路径；非相对说明符 → undefined | `resolveRelativeSpec(from: string, spec: string): string \| undefined` |
-| <a id="returnwidenmode"></a>`ReturnWidenMode` | type | validator 输出位的拓宽模式（与 `contract-face.ts` 的返回面来源同源）。 | `ReturnWidenMode = "observed" \| "scalar" \| "none"` |
 | <a id="rootderiveopts"></a>`RootDeriveOpts` | type | — | `RootDeriveOpts = { loadModule?: LoadModule; autoBind?: boolean; fnNames?: string[]; refreshExistingOnly?: boolean; }` |
 | <a id="rootderiveresult"></a>`RootDeriveResult` | type | — | `RootDeriveResult = { roots: string[]; derived: DerivedExport[]; hasRoot: boolean; graphError?: string; }` |
 | <a id="safeloadmodule"></a>`safeLoadModule` | fn | loadModule 容错包装：读失败当 miss，避免 I/O 错误炸穿指纹/图遍历。 | `safeLoadModule( loadModule: (spec: string, fromFile: string) => string \| undefined, spec: string, fromFile: string, ): string \| undefined` |
@@ -886,6 +889,7 @@ Includes the `@nudojs/service` (`src/index.ts`) face and public emit faces re-ex
 | <a id="serializecasearg"></a>`serializeCaseArg` | fn | 单个 Abs → parseCaseArgExpr 可解析回去的表达式文本；不可表达返回 null | `serializeCaseArg(a: Abs): string \| null` |
 | <a id="serializecasejson"></a>`serializeCaseJson` | fn | — | `serializeCaseJson( result: AnalysisResult, file: string, ): CaseJson` |
 | <a id="sessioncachelimits"></a>`SessionCacheLimits` | type | 会话级内存 LRU 上限（进程内，非磁盘 cache）。 | `SessionCacheLimits = { maxFiles: number; maxFns: number; maxEvalRuns: number; }` |
+| <a id="setanalysismemorybudget"></a>`setAnalysisMemoryBudget` | fn | 接线内存预算（字节）。传 undefined / 非正数 / 非有限数 = 关闭。 | `setAnalysisMemoryBudget(bytes: number \| undefined): void` |
 | <a id="setanalysissession"></a>`setAnalysisSession` | fn | 测试：替换默认 session（返回旧值以便恢复） | `setAnalysisSession(session: AnalysisSession \| undefined): AnalysisSession \| undefined` |
 | <a id="setenvharvestconflictcollector"></a>`setEnvHarvestConflictCollector` | fn | Install conflict collector; returns the previous one so nested/concurrent analyzeFile callers can save/restore (scoped fallback: inside runWithCollectorScope each analysis gets its own slot, no cross-talk). | `setEnvHarvestConflictCollector( collector: ((c: EnvHarvestConflict) => void) \| null, )` |
 | <a id="setsessioncachefromproject"></a>`setSessionCacheFromProject` | fn | package.json#nudo.sessionCache 层（findProjectConfig / 宿主接线） | `setSessionCacheFromProject(partial: PartialLimits \| null \| undefined): void` |
@@ -919,7 +923,7 @@ Includes the `@nudojs/service` (`src/index.ts`) face and public emit faces re-ex
 | <a id="trimfnanalysiscache"></a>`trimFnAnalysisCache` | fn | 立刻压到当前 maxFns（调低上限时收内存） | `trimFnAnalysisCache(): void` |
 | <a id="tryevalcall"></a>`tryEvalCall` | fn | 求值引擎求值具名导出（仅成功结果） | `tryEvalCall( source: string, filePath: string, fnName: string, args: Abs[], opts: { envNames?: string[]; mocks?: Record<string, Abs>; phi?: Phi; loadModule?: LoadModule; depKey?: string \| null; keepNeverThrows?: boolean; } = {}, ): Abs \| undefined` |
 | <a id="tryevalcallfull"></a>`tryEvalCallFull` | fn | 求值引擎求值具名导出（结果 + throws）；opts.collectCalls 时附带调用点记录。 | `tryEvalCallFull( source: string, filePath: string, fnName: string, args: Abs[], opts: { collectCalls?: boolean; collectMemberDiags?: boolean; envNames?: string[]; mocks?: Record<string, Abs>; phi?: Phi; thisArg?: Abs; loadModule?: LoadModule; depKey?: string \| null; } = {}, )` |
-| <a id="tryruneval"></a>`tryRunEval` | fn | 模块图 + runTranspiled（默认 analyze 模式） | `tryRunEval( source: string, filePath: string, opts: { maxLoopIters?: number; mode?: "exec" \| "analyze"; envNames?: string[]; mocks?: Record<string, Abs>; lenientGlobals?: boolean; loadModule?: LoadModule; depKey?: string \| null; composed?: ComposedEvalModules; fresh?: boolean; } = {}, ): EvalRunResult \| undefined` |
+| <a id="tryruneval"></a>`tryRunEval` | fn | 模块图 + runTranspiled（默认 analyze 模式） | `tryRunEval( source: string, filePath: string, opts: { maxLoopIters?: number; mode?: "exec" \| "analyze"; envNames?: string[]; mocks?: Record<string, Abs>; lenientGlobals?: boolean; skips?: ReadonlyMap<string, Abs \| null>; loadModule?: LoadModule; depKey?: string \| null; composed?: ComposedEvalModules; fresh?: boolean; } = {}, ): EvalRunResult \| undefined` |
 | <a id="typeannotationsourceof"></a>`typeAnnotationSourceOf` | fn | 类型声明源码解析（相对 → tsconfig paths → 包名）。 | `typeAnnotationSourceOf( spec: string, fromFile: string, ): string \| undefined` |
 | <a id="typebinding"></a>`TypeBinding` | type | — | `TypeBinding = { name: string; type: string }` |
 | <a id="typeexprtodirective"></a>`typeExprToDirective` | fn | agent 面类型表达式 → `@nudo:as` 文法（认不出的表达式落到 `unknown`） | `typeExprToDirective(expr: string): string` |

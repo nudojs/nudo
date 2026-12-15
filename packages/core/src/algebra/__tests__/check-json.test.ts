@@ -69,6 +69,20 @@ needsPositive(-1);
     expect(text).toContain("nudo contract --draft");
   });
 
+  it("prim 形态携带 lit(undefined) 的签名 display / abs 仍是字符串（人类面不崩）", () => {
+    const r = checkSource(
+      "u.ts",
+      `export function ret(): string { return (undefined as any) as string; }\n`,
+      pTrue,
+      stdOpts,
+    );
+    expect(formatCheckReport(r)).toContain("ret() => undefined");
+    const sig = serializeCheckJson(r).signatures.find((s) => s.name === "ret");
+    expect(sig).toBeDefined();
+    expect(sig!.display).toBe("undefined");
+    expect(sig!.abs).toBe("undefined  #exact");
+  });
+
   it("serializeCheckJsonMulti aggregates multi-file envelope", () => {
     const j1 = serializeCheckJson(checkSource("a.js", withStdImport(src), pTrue, stdOpts));
     const j2 = serializeCheckJson(
@@ -81,5 +95,21 @@ needsPositive(-1);
     expect(multi.summary.files).toBe(2);
     expect(multi.summary.errors).toBe(j1.summary.errors + j2.summary.errors);
     expect(multi.reports).toHaveLength(2);
+  });
+
+  it("degraded 计数只在 >0 时出现且 multi 聚合", () => {
+    const clean = serializeCheckJson(
+      checkSource("clean.js", `export function ok(){ return 1; }`, pTrue, stdOpts),
+    );
+    expect(clean.summary.degraded).toBeUndefined();
+
+    const degraded = serializeCheckJson(
+      checkSource("bad.js", `export function bad(){ using x = foo(); }`, pTrue, stdOpts),
+    );
+    expect(degraded.summary.degraded).toBe(1);
+    expect(degraded.issues.some((i) => i.code === "nudo:unsupported-syntax")).toBe(true);
+
+    const multi = serializeCheckJsonMulti([clean, degraded]);
+    expect(multi.summary.degraded).toBe(1);
   });
 });

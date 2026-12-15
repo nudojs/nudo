@@ -2727,6 +2727,9 @@ const ALLOCATOR_GATED = new Set([
   "__nudoArgs",
   "__nudoDefaultClass",
   "__nudoDefaultFn",
+  // 局部降级默认导出包装：只在 `degradeUnsupported` 的分析面出现，
+  // 端到端撞名例由 safeTmpName 门禁覆盖（同一模块至多一个默认导出）。
+  "__nudoDegradedDefault",
   "__nudoDelD",
   "__nudoFnRet",
   "__nudoRet",

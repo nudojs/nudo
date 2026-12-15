@@ -17,9 +17,10 @@
  *   接收者跳过（派发按成员各读一次，预读会重复触发 getter）。
  */
 import type { Abs } from "../../abs.ts";
-import { abs, unknown, litValue, strLit, isAbsLike } from "../../abs.ts";
-import { joinAbs, getSlot, propertyKeyOf, getInstanceProto, isEntryDomainAbs, isArmUnionAbs } from "../../objects.ts";
-import { TYPED_ARRAY_CALLBACK_METHODS, builtinSuperCtorOf, brandHasProtoMember, classChainHasHole, classChainLinks, evalClassChain, isBuiltinProtoName, BUILTIN_BRAND_METHODS, ITERABLE_BRANDS, chainProtoSlotOf, findStaticClassAccessor, instanceReplacedProto } from "../runtime/members.ts";
+import { hostSurfaceHit, hostSurfaceOfReceiver } from "../runtime/host-surface.ts";
+import { abs, unknown, litValue, strLit, numLit, isAbsLike } from "../../abs.ts";
+import { joinAbs, getSlot, objOf, propertyKeyOf, getInstanceProto, isEntryDomainAbs, isArmUnionAbs } from "../../objects.ts";
+import { TYPED_ARRAY_CALLBACK_METHODS, TYPED_ARRAY_PROTO_METHOD_NAMES, builtinSuperCtorOf, brandHasProtoMember, classChainHasHole, classChainLinks, evalClassChain, isBuiltinProtoName, BUILTIN_BRAND_METHODS, ITERABLE_BRANDS, chainProtoSlotOf, findStaticClassAccessor, instanceReplacedProto } from "../runtime/members.ts";
 import { typedArrayElementOf } from "../../builtins/shared.ts";
 import { markDomainShared } from "../../len-sharing.ts";
 import { typedArrayEnumKeyView } from "../../builtins/object/enum-entries.ts";
@@ -30,7 +31,7 @@ import { withNewTargetReset, undef, asAbsVal, hostFnSigOf } from "../runtime/sta
 import { $call, routeApplyThrows } from "../call.ts";
 import { callHostGlobalFn } from "../calls.ts";
 import { getFnImpl, absFunction, hostFnCtorFacet, isAbsApplyResult } from "../../abs-fn.ts";
-import { evalNamespaceCall, evalBuiltinInstanceMethod, isSymbolAbs, stringOfSymbol, evalPromiseMethod, boxedPrimitiveValue, sumHasPrimMember, collectionIteratorAbs, abstractSeqIteratorAbs, protoBrandAbs } from "../../builtins.ts";
+import { evalNamespaceCall, evalBuiltinInstanceMethod, isSymbolAbs, stringOfSymbol, evalPromiseMethod, boxedPrimitiveValue, sumHasPrimMember, collectionIteratorAbs, abstractSeqIteratorAbs, protoBrandAbs, setPropFlags } from "../../builtins.ts";
 import {
   validateCallableArg,
   setRawArgNormalizer,
@@ -926,13 +927,22 @@ function invokeTypedArrayCallback(
   args: Abs[],
 ): Abs | undefined {
   const taElem = typedArrayElementOf(brandName);
-  if (!taElem || !TYPED_ARRAY_CALLBACK_METHODS.has(method)) return undefined;
+  if (!taElem) return undefined;
   const taElemPrim = abs(
     { k: "prim", type: taElem },
     undefined,
     undefined,
     "exact",
   );
+  // 非回调族（slice/subarray/reverse/fill/copyWithin/sort/toReversed/
+  // toSorted/with/join/indexOf/lastIndexOf/includes/at/toString/
+  // toLocaleString/keys/values/entries）：结果面按原生语义建模——此前
+  // 直接落内建 brand 方法面（无条目）⇒ 折 unknown ⇒ `[...ta.slice(1)]` /
+  // `for (const x of ta.subarray(1))` 的迭代性不可证 ⇒ 假
+  // nudo:entry-may-throw TypeError（合法代码 exit 1）。
+  if (!TYPED_ARRAY_CALLBACK_METHODS.has(method)) {
+    return invokeTypedArrayProto(thisVal, brandName, taElemPrim, method, args);
+  }
   // Bug 100：按已知计数建视图——TA 内层 length 槽（makeTypedArrayAbs
   // 数字形态 Bug 38 / 字面量源形态 Bug 125 折入；typedArrayEnumKeyView
   // 与 keys/values/entries 同口径读）可知 → tuple 视图，invokeArrMethod
@@ -981,7 +991,193 @@ function invokeTypedArrayCallback(
       return abs({ k: "arr", element: taElemPrim }, undefined, undefined, taR.conf);
     }
   }
+  if (method === "filter") {
+    // filter 原生结果同样是**同族 TA**（不是数组）：谓词只收窄元素域，
+    // 不改变家族；此前按数组视图发 unknown[]（与 map 同源的两族口径分叉）。
+    return typedArrayResultAbs(
+      thisVal,
+      brandName,
+      taElemPrim,
+      taR,
+      new Set<Abs>([taElemPrim]),
+    );
+  }
   return taR;
+}
+
+/**
+ * %TypedArray%.prototype 非回调方法面。
+ *
+ * 结果面按原生建模，复用数组方法机器（单一事实源）：
+ * - **同族 TA**（slice / subarray / reverse / fill / copyWithin / sort /
+ *   toReversed / toSorted / with）：原生返回同族 TypedArray——按视图长度
+ *   折 tuple 视图（长度可知）或元素域 arr 视图（长度不可判），元素保持
+ *   元素 prim；接收者的字面量元素槽按身份带入视图 ⇒ slice/reverse 的
+ *   `[...]` 展开得到字面量、join/indexOf/at 可精确折叠。
+ * - **prim**（join / toString / toLocaleString → string；indexOf /
+ *   lastIndexOf → number；includes → boolean；at → 元素 ∪ undefined）。
+ * - **迭代器**（keys / values / entries）：数组机器产出的迭代器域即原生
+ *   域（number / 元素 / [number, 元素]）。
+ *
+ * `subarray` 与 `slice` 的参数/长度语义相同（原生差异只在缓冲区别名，
+ * 不建模——值域 imprecision 非 wrong-exact）。
+ *
+ * `sort` / `toSorted` 的**默认比较**是数值序（与数组的字典序不同）：
+ * 无可比较器时按字面量数值排序（仅当全部元素为有限字面量 number/bigint）
+ * 或退化为元素域，绝不套用数组字典序。
+ *
+ * 视图元素只保留**接收者派生**的值（身份在 derived 集合）：fill/with 写入
+ * 的实参不受目标元素类型收敛（Uint8Array.fill(300) 原生 44）⇒ 退化为
+ * 元素 prim，不给出自信的错值。
+ */
+function invokeTypedArrayProto(
+  thisVal: Abs,
+  brandName: string,
+  taElemPrim: Abs,
+  method: string,
+  args: Abs[],
+): Abs | undefined {
+  if (!TYPED_ARRAY_PROTO_METHOD_NAMES.has(method) || method === "set") {
+    return undefined;
+  }
+  const lenView = typedArrayEnumKeyView(thisVal);
+  const count = lenView?.k === "exact" ? lenView.count : undefined;
+  const inner =
+    thisVal.shape.k === "brand" ? (thisVal.shape as { shape: Abs }).shape : undefined;
+  const slots =
+    inner?.shape.k === "obj"
+      ? (inner.shape as { slots: Record<string, { value: Abs }> }).slots
+      : undefined;
+  const derived = new Set<Abs>();
+  const tupleView =
+    count !== undefined && count <= MAX_CONCRETE_LOOP_ITERS
+      ? abs(
+          {
+            k: "tuple",
+            elements: Array.from({ length: count }, (_, i) => {
+              const el = slots ? getSlot(slots, String(i))?.value : undefined;
+              const v = el ?? taElemPrim;
+              derived.add(v);
+              return v;
+            }),
+          },
+          undefined,
+          undefined,
+          thisVal.conf,
+        )
+      : undefined;
+  const view =
+    tupleView ?? abs({ k: "arr", element: taElemPrim }, undefined, undefined, thisVal.conf);
+  // 默认排序是数值序：不能委派数组方法（字典序）；仅可折的字面量全有限
+  // 时精确按数值比较，否则只给元素域视图（顺序不建模）。
+  if ((method === "sort" || method === "toSorted") && args.length === 0) {
+    if (view.shape.k !== "tuple") return typedArrayResultAbs(thisVal, brandName, taElemPrim, view, derived);
+    // 元素域同族（number 或 bigint）⇒ 数值序；任一元素不是有限数字字面量
+    // 时顺序不可判，只给元素域视图（不能退回数组默认的字典序）。
+    const pairs: { el: Abs; v: number | bigint }[] = [];
+    for (const el of view.shape.elements) {
+      const lv = litValue(el);
+      if (!lv.ok) return typedArrayResultAbs(thisVal, brandName, taElemPrim, view, derived);
+      const v = lv.value;
+      if (typeof v === "number") {
+        if (!Number.isFinite(v)) return typedArrayResultAbs(thisVal, brandName, taElemPrim, view, derived);
+      } else if (typeof v !== "bigint") {
+        return typedArrayResultAbs(thisVal, brandName, taElemPrim, view, derived);
+      }
+      pairs.push({ el, v });
+    }
+    const cmp = (a: number | bigint, b: number | bigint): number => {
+      if (typeof a === "number" && typeof b === "number") return a < b ? -1 : a > b ? 1 : 0;
+      if (typeof a === "bigint" && typeof b === "bigint") return a < b ? -1 : a > b ? 1 : 0;
+      return 0; // 同族元素，混合分支不可达
+    };
+    pairs.sort((a, b) => cmp(a.v, b.v));
+    const sorted = pairs.map((p) => p.el);
+    return typedArrayResultAbs(
+      thisVal,
+      brandName,
+      taElemPrim,
+      abs({ k: "tuple", elements: sorted }, undefined, undefined, view.conf),
+      derived,
+    );
+  }
+  const arrMethod = method === "subarray" ? "slice" : method;
+  const r = invokeArrMethod(view, arrMethod, args);
+  if (r === undefined) return undefined;
+  if (TA_SAME_FAMILY_RESULT.has(method)) {
+    const res = typedArrayResultAbs(thisVal, brandName, taElemPrim, r, derived);
+    // 就地变更方法改写接收者索引槽：不写回会让后续 `a[i]` 读返回变更前
+    // 的字面量（自信的错值——`a.fill(300)` 后 `a[0]` 原生 44，不写回仍报 1）。
+    if (TA_IN_PLACE_MUTATOR.has(method)) {
+      writeBackTypedArraySlots(slots, r, taElemPrim, derived);
+    }
+    return res;
+  }
+  return r;
+}
+
+/** 原生就地变更接收者元素的方法（`toReversed`/`toSorted`/`slice` 是拷贝） */
+const TA_IN_PLACE_MUTATOR: ReadonlySet<string> = new Set([
+  "reverse",
+  "fill",
+  "copyWithin",
+  "sort",
+]);
+
+/**
+ * 就地变更后回写索引槽。只写**接收者派生**的元素（身份在 derived 集合）；
+ * `fill`/`with` 写入的实参不受目标元素类型收敛（Uint8Array.fill(300) 原生
+ * 44）⇒ 退化为元素 prim，不做 ToNumber/ToBigInt + 家族回绕——宁可
+ * imprecision，不折出自信的错值。
+ */
+function writeBackTypedArraySlots(
+  slots: Record<string, { value: Abs }> | undefined,
+  r: Abs,
+  taElemPrim: Abs,
+  derived: Set<Abs>,
+): void {
+  if (!slots || r.shape.k !== "tuple" || r.shape.rest) return;
+  const els = r.shape.elements;
+  for (let i = 0; i < els.length; i++) {
+    const el = els[i]!;
+    slots[String(i)] = { value: derived.has(el) ? el : taElemPrim };
+  }
+}
+
+/** 原生返回「同族 TypedArray」的方法（`subarray` 已按 `slice` 委派） */
+const TA_SAME_FAMILY_RESULT: ReadonlySet<string> = new Set([
+  "slice",
+  "subarray",
+  "reverse",
+  "fill",
+  "copyWithin",
+  "sort",
+  "toReversed",
+  "toSorted",
+  "with",
+]);
+
+/** 数组视图结果 → 同族 TA Abs（长度槽/索引槽/字节偏移槽与构造形态同源） */
+function typedArrayResultAbs(
+  thisVal: Abs,
+  brandName: string,
+  taElemPrim: Abs,
+  r: Abs,
+  derived: Set<Abs>,
+): Abs {
+  const slots: Record<string, { value: Abs }> = { byteOffset: { value: numLit(0) } };
+  if (r.shape.k === "tuple" && !r.shape.rest) {
+    const els = r.shape.elements;
+    slots.length = { value: numLit(els.length) };
+    for (let i = 0; i < els.length; i++) {
+      const el = els[i]!;
+      slots[String(i)] = { value: derived.has(el) ? el : taElemPrim };
+    }
+  }
+  const inner = objOf(slots);
+  if (slots.length) setPropFlags(inner, "length", { enumerable: false });
+  setPropFlags(inner, "byteOffset", { enumerable: false });
+  return abs({ k: "brand", name: brandName, shape: inner }, undefined, undefined, thisVal.conf);
 }
 
 /**
@@ -1096,6 +1292,10 @@ function dispatchClassValueStatic(
     // 存在 → 落通用派发面（**不**走实例方法表）
     return undefined;
   }
+  // 声明合并的 namespace 给类值挂的未建模静态方法：成员存在但引擎没有它的体
+  // ⇒ 调用返回 unknown（不判必抛、不记 may-throw）。属性位（`D.y()`）不在此列：
+  // 原生同样 TypeError。
+  if (hostSurfaceHit(hostSurfaceOfReceiver(thisVal), method) === "method") return unknown;
   if (!CLASS_VALUE_INHERITED_NAMES.has(method)) {
     // 类值上无此成员 ⇒ 原生 `A.m is not a function` ⇒ 定抛 TypeError
     throw new NudoThrow(errorTypeAbs("TypeError"));
@@ -1266,8 +1466,12 @@ function invokePropertyValue(
   if (!impl || impl.kind === "protoMethod") return undefined;
   // 对象方法（ObjectMethod / 方法型 FunctionExpression）：注入 receiver
   const brand = thisVal.shape.k === "brand" ? thisVal.shape.name : undefined;
-  // 调用点收集（T5）：`Class.method` / 裸 `method`，供 call@ 合成
-  const recordName = brand ? `${brand}.${method}` : method;
+  // 调用点收集（T5）：只有**接收者身份可判定**的成员调用才带限定名。
+  // `o.run()` 的 `run` 与顶层导出 `run` 同名时，裸名会被 call@ 合成当成
+  // 对顶层函数的调用（假调用见证、假实参域）；这里记 `.run`（前导点 =
+  // 「成员调用、接收者未知」），分析面用调用点坐标（nsCallSites）补命名
+  // 空间接收者，补不上的永不匹配顶层函数名。
+  const recordName = brand ? `${brand}.${method}` : `.${method}`;
   let result: Abs = unknown;
   let threw = false;
   try {
@@ -1315,6 +1519,10 @@ function invokeUnresolvedMember(
   // 代码报 L2 error（假红）。读面说在场 ⇒ 调用面不得判缺席：无法精确派发
   // 的 @@ 方法落诚实 unknown（不抛、不折 never）。
   if (method.startsWith("@@") && thisVal?.shape?.k === "brand") return unknown;
+  // §5 决策 C（宿主名字集闭合）：名字在宿主实有集里（方法位）⇒ 宿主上存在
+  // 且可调用（读面已给出 unknown 签名 fn）——不得落「闭对象 / 内建 brand
+  // 缺名定抛」；调用结果是 unknown、不判必抛、不记引擎债。
+  if (hostSurfaceHit(hostSurfaceOfReceiver(thisVal), method) === "method") return unknown;
   // 结构上确定不可调用（null-proto 缺失名 / 闭 exact 对象非 OP 名缺失 /
   // 字面量非函数槽）→ 原生 TypeError hard throw（catch 可吸收）
   if (definitelyUncallableMember(thisVal, method)) {

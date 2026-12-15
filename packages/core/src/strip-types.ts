@@ -168,6 +168,20 @@ type StripOptions = {
   isTypeOnlyReExport?: (source: string, name: string) => boolean;
   /** `export = X` 的处理面（BUG-160）：见文件头 StripOptions 注释 */
   exportAssignment?: "drop" | "cjs";
+  /**
+   * **分析面专用**：在合成 enum 的声明节点上打不可枚举标记
+   * `__nudoMergedEnum`（TS enum 声明合并 + 同名 namespace）。迁移 / 发射面
+   * 不开启 ⇒ `stripTsToJs` 产物逐字节不变（标记不可枚举，打印器也看不见）。
+   */
+  markMergedEnum?: boolean;
+  /**
+   * **发射面专用**（`migrate strip`）：TS 声明合并的 enum（`enum M { A }` +
+   * `enum M { B }`）的后续块对第一个块建出的运行时对象做**扩展**
+   * （`M = (function (M) { …; return M; })(M)`），不再各发一条同名 `var`
+   * （重复声明 / 重复导出 ⇒ 产物不可加载或静默丢成员）。分析面不开启 ⇒
+   * 合并 enum 仍走 `markMergedEnum` 的局部降级，产物逐字节不变。
+   */
+  extendMergedEnums?: boolean;
 };
 
 /**
@@ -179,6 +193,15 @@ type StripOptions = {
  */
 type StripContext = {
   valueRefs: Set<string>;
+  /**
+   * TS 声明合并的 enum 名（`enum E` + `enum E` 或 `enum E` + `namespace E`）。
+   * 仅 `markMergedEnum` 开启时计算（分析面）；迁移面 opts 不传 ⇒ 产物零差异。
+   */
+  mergedEnumNames?: ReadonlySet<string>;
+  /** 本趟 pass 已合成运行时对象的 enum 名（声明合并的后续块据此改为扩展赋值） */
+  synthesizedEnums: Set<string>;
+  /** 已由 `export enum` 第一个块导出的 enum 名（后续块的包装据此不再重复导出） */
+  exportedEnums: Set<string>;
   /** 类型位置被引用的标识符名（值位置零引用、但类型位置有引用 ⇒ 类型专用） */
   typeRefs: Set<string>;
   /** 「判不准」的值引用（`export { X }` 本地再导出：X 可能是值也可能是类型） */
@@ -191,6 +214,42 @@ type StripContext = {
    */
   isTypeOnlyReExport?: (source: string, name: string) => boolean;
 };
+
+/**
+ * 顶层 TS 声明合并的 enum 名：同名 enum 重复声明，或 enum + 同名 namespace。
+ * 只扫 Program 顶层（TS 合并只发生在同一作用域的直接声明之间）。
+ */
+function mergedEnumNamesOf(ast: Node): ReadonlySet<string> {
+  const body = (ast as { program?: { body?: unknown[] } }).program?.body ?? [];
+  const enums = new Map<string, number>();
+  const namespaces = new Set<string>();
+  for (const raw of body) {
+    let stmt = raw as {
+      type?: string;
+      id?: { type?: string; name?: string; value?: string };
+      declaration?: unknown;
+    };
+    // `export enum E` / `export namespace N`：声明合并的主体在 export 包装
+    // 的**内层**（TS 合并看声明本身，不看是否导出）。
+    if (
+      (stmt.type === "ExportNamedDeclaration" || stmt.type === "ExportDefaultDeclaration") &&
+      typeof stmt.declaration === "object" &&
+      stmt.declaration !== null
+    ) {
+      stmt = stmt.declaration as typeof stmt;
+    }
+    const id = stmt.id;
+    const name = id?.type === "Identifier" ? id.name : undefined;
+    if (name === undefined) continue;
+    if (stmt.type === "TSEnumDeclaration") enums.set(name, (enums.get(name) ?? 0) + 1);
+    else if (stmt.type === "TSModuleDeclaration") namespaces.add(name);
+  }
+  const merged = new Set<string>();
+  for (const [name, count] of enums) {
+    if (count > 1 || namespaces.has(name)) merged.add(name);
+  }
+  return merged;
+}
 
 /** 类型位置的字段（值位置引用收集时整棵子树跳过） */
 const TYPE_ONLY_FIELDS = new Set([
@@ -991,6 +1050,10 @@ function synthesizeEnum(
     prevValue = undefined;
     prevKey = key;
   }
+  // TS 声明合并的**后续块**（发射面）：第一个块已建出同名运行时对象 ⇒ 本块只
+  // 对它扩展（tsc 同形：`(function (M) { … })(M || (M = {}))` 的第二趟）。
+  const extendsPrior = name !== "" && ctx.synthesizedEnums.has(name) && opts?.extendMergedEnums === true;
+  if (name !== "") ctx.synthesizedEnums.add(name);
   const iife: Record<string, unknown> = {
     type: "CallExpression",
     callee: {
@@ -1008,7 +1071,7 @@ function synthesizeEnum(
       generator: false,
       async: false,
     },
-    arguments: [{ type: "ObjectExpression", properties: [] }],
+    arguments: [extendsPrior ? { type: "Identifier", name } : { type: "ObjectExpression", properties: [] }],
     optional: false,
   };
   const decl: Record<string, unknown> = {
@@ -1022,6 +1085,11 @@ function synthesizeEnum(
       },
     ],
   };
+  // 不可枚举标记（打印器看不见）：导出包装据此识别「这是合成 enum 的声明块」
+  Object.defineProperty(decl, "__nudoEnum", { value: name });
+  // 后续块（声明合并）：同名 `var` 重复声明在 JS 里合法（同一个对象）；挂在
+  // `export enum M { … }` 包装下时若名字已导出过，由 transformNode 尾部去掉包装。
+  if (extendsPrior) Object.defineProperty(decl, "__nudoMergedEnumExt", { value: true });
   // 位置信息沿用原节点（打印器的 retainLines 需要）
   if (typeof node.start === "number") decl.start = node.start;
   if (typeof node.end === "number") decl.end = node.end;
@@ -1678,7 +1746,15 @@ function transformNode(
   // 不再被整条删除；`declare enum` 仍是环境声明 ⇒ 走下面的删除判定）。
   if (node.type === "TSEnumDeclaration" && !isTsDeclareLike(node)) {
     if (opts?.report) opts.report.enumSynthesized = true;
-    return synthesizeEnum(node, source, opts, ctx);
+    const synthesized = synthesizeEnum(node, source, opts, ctx);
+    const enumName = (node as { id?: { name?: string } }).id?.name;
+    if (
+      enumName !== undefined &&
+      ctx.mergedEnumNames?.has(enumName) === true
+    ) {
+      Object.defineProperty(synthesized, "__nudoMergedEnum", { value: true });
+    }
+    return synthesized;
   }
   // BUG-160：`export = X` 的**分析面**降级——出口名必须在分析视图里可见
   // （check 的 L1/L2 / dts / 契约绑定），而发射面仍按旧口径整条删除。
@@ -1814,6 +1890,30 @@ function transformNode(
     }
   }
 
+  // 合成 enum 的导出包装：
+  // - 第一个块（`export enum M { … }` ⇒ `export var M = …`）⇒ 记下该名已导出；
+  // - 声明合并的后续块是同名 `var` 重复声明：名字还没导出过（第一个块是
+  //   `enum M`）⇒ 包装原样保留（`export var M = (function (M) {…})(M)` 合法且
+  //   正是导出点）；已由第一个块导出 ⇒ 去掉包装只留声明（同名导出两次 ⇒
+  //   SyntaxError: Duplicate export）。
+  // `declaration` 在只有说明符的导出（`export { x }` / `export * as ns`）上是 undefined。
+  const wrapped = node.type === "ExportNamedDeclaration" ? node.declaration : undefined;
+  if (wrapped) {
+    const decl = wrapped as typeof wrapped & {
+      __nudoEnum?: unknown;
+      __nudoMergedEnumExt?: unknown;
+      declarations?: Array<{ id?: { name?: unknown } }>;
+    };
+    if (decl.__nudoMergedEnumExt === true) {
+      const name = decl.declarations?.[0]?.id?.name;
+      // 名字已由第一个块导出 ⇒ 去掉包装；否则本块就是导出点
+      if (typeof name === "string" && ctx.exportedEnums.has(name)) return decl;
+      if (typeof name === "string") ctx.exportedEnums.add(name);
+    } else if (typeof decl.__nudoEnum === "string") {
+      ctx.exportedEnums.add(decl.__nudoEnum);
+    }
+  }
+
   return unwrapExpression(node, source) ?? node;
 }
 
@@ -1835,6 +1935,9 @@ export function stripTypes<T extends Node>(ast: T, source?: string, opts?: Strip
     valueRefs,
     typeRefs,
     ambiguousRefs,
+    synthesizedEnums: new Set(),
+    exportedEnums: new Set(),
+    ...(opts?.markMergedEnum ? { mergedEnumNames: mergedEnumNamesOf(ast) } : {}),
     ...(opts?.isTypeOnlyReExport ? { isTypeOnlyReExport: opts.isTypeOnlyReExport } : {}),
   };
   // Bug 968：剥除**前后**的 `@nudo:` 指令条数比对（兜底自检）。

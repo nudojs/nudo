@@ -1499,13 +1499,13 @@ function makeAnalysis(functions: FunctionAnalysis[]): AnalysisResult {
 }
 
 
-  it("带洞的元组不可序列化（整条放弃，不静默近似）；formatShape 仍把洞渲染成空槽（观测面不受影响）；带洞的见证不被写进源码（改前会写成 [1, undefined, 3]）；真实分析器：稀疏实参的见证被放弃，源码不被改写；负控制：稠密元组照常固化（洞判据不误伤稠密元组）；负控制：显式 undefined 元素（无洞）仍可表达", () => {
+  it("带洞的元组不可序列化（整条放弃，不静默近似）；formatShape 把洞渲染成 undefined 位（发布的类型文本必须是合法 TS）；带洞的见证不被写进源码（改前会写成 [1, undefined, 3]）；真实分析器：稀疏实参的见证被放弃，源码不被改写；负控制：稠密元组照常固化（洞判据不误伤稠密元组）；负控制：显式 undefined 元素（无洞）仍可表达", () => {
   {
     expect(serializeCaseArg(sparseTuple())).toBeNull();
     expect(buildCaseDirective("call@L5", [sparseTuple()])).toBeNull();
   }
   {
-    expect(formatShape(sparseTuple())).toBe("[1, , 3]");
+    expect(formatShape(sparseTuple())).toBe("[1, undefined, 3]");
   }
   {
     const source = `export function hasIdx1(a) {

@@ -189,6 +189,38 @@ describe("负控 —— 宿主没有的成员仍被判「确定缺失」（表�
   });
 });
 
+describe("宿主名字集闭合 —— 宿主实有、模型未收录的成员不再是确定缺失", () => {
+  const HOST_ONLY: Array<[string, string]> = [
+    ["document.evaluate", 'export function f(){ return document.evaluate("//x", document, null, 0, null); }'],
+    ["navigator.javaEnabled", "export function f(){ return navigator.javaEnabled(); }"],
+    ["navigator.deviceMemory", "export function f(){ return navigator.deviceMemory; }"],
+    ["navigator.clipboard.read", "export function f(){ return navigator.clipboard.read(); }"],
+    ["history.scrollRestoration", "export function f(){ return history.scrollRestoration; }"],
+    ["location.ancestorOrigins", "export function f(){ return location.ancestorOrigins; }"],
+    ["Event.composedPath", 'export function f(){ return new Event("x").composedPath(); }'],
+  ];
+  for (const [label, src] of HOST_ONLY) {
+    it(`${label}：读 unknown / 调用不判必抛`, () => {
+      const r = checkWeb(src);
+      expect(displayOf(r), label).toBe("unknown");
+      expect(r.errorCodes, label).toEqual([]);
+      expect(r.throwBrands, label).toEqual([]);
+    });
+  }
+
+  it("只闭合宿主实有名字：拼写错误仍确定缺失；in 面同口径；已建模成员精度不变", () => {
+    const typo = checkWeb("export function f(){ return document.notARealMember; }");
+    expect(displayOf(typo)).toMatch(/^undefined/);
+    const typoCall = checkWeb("export function f(){ return document.notARealMember(); }");
+    expect(displayOf(typoCall)).toMatch(/never\s+throws\s+TypeError/);
+    expect(typoCall.errorCodes).toContain("nudo:entry-may-throw");
+    expect(displayOf(checkWeb('export function f(){ return "evaluate" in document; }'))).toBe("true");
+    expect(displayOf(checkWeb('export function f(){ return "notARealMember" in document; }'))).toBe("false");
+    expect(displayOf(checkWeb("export function f(){ return document.title; }"))).toBe("string");
+    expect(displayOf(checkWeb("export function f(){ return history.length; }"))).toBe("number");
+  });
+});
+
 describe("宿主护栏 —— 宿主实测成员名 ⊆ env 表成员名", () => {
   it("performance/navigator/crypto.subtle/Response static 的宿主成员均被覆盖", () => {
     expectHostCovered(hostProtoMembers("performance"), memberNames(nodeSlotOf("performance")), PERFORMANCE_EXCLUDED, "performance");

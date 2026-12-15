@@ -875,9 +875,23 @@ function enumMemberValue(
   return undefined;
 }
 
-/** namespace 的运行时成员 ⇒ shape 字段 */
-function namespaceMemberField(stmt: ts.Statement, ctx: DraftCtx): string | undefined {
-  if (!isExported(stmt)) return undefined;
+/** namespace 体里有运行时语义的成员种类（类型声明不在内：没有可投影的运行时面）。 */
+const NAMESPACE_RUNTIME_MEMBER_KINDS: ReadonlySet<ts.SyntaxKind> = new Set<ts.SyntaxKind>([
+  ts.SyntaxKind.VariableStatement,
+  ts.SyntaxKind.FunctionDeclaration,
+  ts.SyntaxKind.ClassDeclaration,
+  ts.SyntaxKind.EnumDeclaration,
+]);
+
+/**
+ * namespace 的运行时成员 ⇒ shape 字段。
+ *
+ * `ambient`：所在 namespace 是 ambient（`.d.ts` / `declare namespace`）⇒ 成员在 TS
+ * 里**隐式导出**（`declare namespace NS { const v: number }` 的 `NS.v` 对外可见）
+ * ⇒ 不要求 `export` 修饰符；非 ambient 的 namespace 只有显式 `export` 的成员对外。
+ */
+function namespaceMemberField(stmt: ts.Statement, ctx: DraftCtx, ambient: boolean): string | undefined {
+  if (!ambient && !isExported(stmt)) return undefined;
   if (ts.isVariableStatement(stmt)) {
     const fields: string[] = [];
     for (const d of stmt.declarationList.declarations) {
@@ -913,15 +927,51 @@ function namespaceMemberField(stmt: ts.Statement, ctx: DraftCtx): string | undef
   }
   if (ts.isModuleDeclaration(stmt)) {
     const name = pickName(stmt);
+    // 字符串名（`declare module "x"`）是 ambient 模块声明，不是 namespace 成员
     if (!name || !stmt.body || !ts.isModuleBlock(stmt.body)) return undefined;
-    const fields: string[] = [];
-    for (const inner of stmt.body.statements) {
-      const f = namespaceMemberField(inner, ctx);
-      if (f) fields.push(f);
-    }
+    const fields = namespaceMemberFields(stmt.body.statements, ctx, ambient);
     return `${formatObjectKey(name)}: shape({ ${fields.join(", ")} })`;
   }
   return undefined;
+}
+
+/**
+ * namespace 体的运行时成员 → shape 字段列表。投影不出的运行时成员（class、
+ * 静态解析不出名字的成员…）**不静默**：点名 note ⇒ 该导出计入 `skipped`
+ * （文件头纪律：不静默放宽）。类型声明成员（interface / type alias / import）
+ * 没有运行时面，不收也不记。
+ */
+function namespaceMemberFields(
+  stmts: readonly ts.Statement[],
+  ctx: DraftCtx,
+  ambient: boolean,
+): string[] {
+  const fields: string[] = [];
+  for (const inner of stmts) {
+    const field = namespaceMemberField(inner, ctx, ambient);
+    if (field !== undefined) {
+      fields.push(field);
+      continue;
+    }
+    const isRuntimeMember =
+      NAMESPACE_RUNTIME_MEMBER_KINDS.has(inner.kind) ||
+      (ts.isModuleDeclaration(inner) && ts.isIdentifier(inner.name));
+    if (!isRuntimeMember) continue;
+    if (!ambient && !isExported(inner)) continue;
+    const name = pickName(inner as ts.NamedDeclaration);
+    ctx.notes.push(
+      `namespace member '${name ?? "<anonymous>"}' (${ts.SyntaxKind[inner.kind]}) is not projected`,
+    );
+  }
+  return fields;
+}
+
+/** namespace 声明是否 ambient：`declare` 修饰符，或整个文件是声明文件（`.d.ts`）。 */
+function isAmbientNamespace(stmt: ts.ModuleDeclaration): boolean {
+  const mods = (stmt as ts.HasModifiers).modifiers;
+  if (mods?.some((m) => m.kind === ts.SyntaxKind.DeclareKeyword)) return true;
+  const file = stmt.getSourceFile();
+  return file?.isDeclarationFile === true || /\.d\.[cm]?ts$/.test(file?.fileName ?? "");
 }
 
 /** enum ⇒ 运行时对象 shape（成员值 = 字面量） */
@@ -1284,16 +1334,16 @@ function collectExports(sourceFile: ts.SourceFile): {
           );
           continue;
         }
-        const fields: string[] = [];
-        for (const inner of stmt.body.statements) {
-          const f = namespaceMemberField(inner, ctx);
-          if (f) fields.push(f);
-        }
+        const notesBefore = ctx.notes.length;
+        const fields = namespaceMemberFields(stmt.body.statements, ctx, isAmbientNamespace(stmt));
         pushScoped(
           {
             name: `${prefix}${name}`,
             dsl: fields.length > 0 ? `shape({ ${fields.join(", ")} })` : "shape({})",
             kind: "value",
+            // 成员投影途中有 note（未建模类型 / 投影不出的运行时成员）⇒ 有信息丢失
+            // ⇒ 计入 skipped
+            ...(ctx.notes.length > notesBefore ? { partial: true } : {}),
           },
           ambient,
         );

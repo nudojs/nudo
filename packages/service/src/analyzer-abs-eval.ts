@@ -28,7 +28,12 @@ import {
   type Abs,
 } from "@nudojs/core";
 import { parse } from "@nudojs/parser";
-import { sourceHasModuleDependency, sourceHasRequireCall } from "@nudojs/core/internal";
+import {
+  buildSemanticIndex,
+  sourceHasModuleDependency,
+  sourceHasRequireCall,
+  type SemanticIndex,
+} from "@nudojs/core/internal";
 import { resolveModuleFile, statFingerprint, type LoadModule } from "./load-module.ts";
 import {
   neverAbs,
@@ -179,6 +184,7 @@ export function buildAbsImportLocalMap(
       }
     }
     indexNamespaceCallSites(file, out);
+    indexLocalObjectCallSites(file, out);
   } catch {
     /* ignore */
   }
@@ -268,28 +274,253 @@ function memberNameOf(callee: {
   return undefined;
 }
 
+/** 本地对象字面量接收者的成员调用点（`o.helper(...)` 的位置 → 接收者 / 成员）。 */
+type LocalObjectCallSite = {
+  local: string;
+  member: string;
+  /** 成员值就是本文件某个入口时：该入口名（按节点身份确认，不按名字猜）。 */
+  entry?: string;
+};
+
 /**
- * Bug 286：给**命名空间成员调用**的记录名补接收者限定（`helper` → `ns.helper`）。
+ * `buildAbsImportLocalMap` 返回表 ↔ 本地对象字面量调用点索引的侧表。
+ *
+ * 不并进 `AbsImportLocal`：import 面是 service 外的公开事实
+ * （`findImportByExportName` 遍历全部值），对象字面量绑定不是 import。
+ */
+const localObjectCallSitesOf = new WeakMap<
+  Map<string, AbsImportLocal>,
+  Map<string, LocalObjectCallSite>
+>();
+
+/** Babel 节点的宽松读取面（只列本文件用到的字段）。 */
+type LooseNode = {
+  type?: string;
+  name?: string;
+  kind?: string;
+  start?: number | null;
+  computed?: boolean;
+  key?: LooseNode;
+  value?: LooseNode | string | number | boolean | null;
+  id?: LooseNode;
+  init?: LooseNode;
+  object?: LooseNode;
+  callee?: LooseNode;
+  declaration?: LooseNode;
+  declarations?: LooseNode[];
+  loc?: { start?: { line?: number; column?: number } } | null;
+  [k: string]: unknown;
+};
+
+/** 对象字面量的静态成员键 → 成员节点（访问器不是值 ⇒ 不收）。 */
+function staticObjectMembers(obj: LooseNode): Map<string, LooseNode> {
+  const out = new Map<string, LooseNode>();
+  for (const prop of (obj.properties as LooseNode[] | undefined) ?? []) {
+    if (prop.type !== "ObjectProperty" && prop.type !== "ObjectMethod") continue;
+    if (prop.type === "ObjectMethod" && (prop.kind === "get" || prop.kind === "set")) continue;
+    const key = staticMemberKeyOf(prop);
+    if (key !== undefined) out.set(key, prop);
+  }
+  return out;
+}
+
+/** 静态成员键（标识符 / 字符串字面量，含常量字符串计算键）；动态键 ⇒ undefined。 */
+function staticMemberKeyOf(prop: LooseNode): string | undefined {
+  const key = prop.key;
+  if (!key) return undefined;
+  if (key.type === "Identifier" && prop.computed !== true) return key.name;
+  if (key.type === "StringLiteral") return typeof key.value === "string" ? key.value : undefined;
+  return undefined;
+}
+
+/**
+ * 本地对象字面量接收者的**成员调用点**索引（`o.helper(...)`）。
+ *
+ * core 的成员派发面对「接收者未知」的成员调用记前导点（`.helper`，见
+ * `invokePropertyValue`），避免 `o.run()` 冒充顶层 `run()` 的调用见证。但
+ * 模块级 `const o = {…}` 的成员调用是**可归因**的：接收者标识符按语义索引
+ * 解析回**模块级 const 绑定**（参数 / 局部 / 块内同名绑定解析到别的符号 ⇒
+ * 不收），成员键静态可定名，成员值就是本文件某个入口时按**节点身份**取
+ * 入口名。
+ *
+ * 只认 `const NAME = {…}` 直接字面量（`export const` 同样展开）：`let` /
+ * `var` 可被重赋值为别的对象，接收者身份不再单一（与入口面
+ * `objectLiteralsByName` 的 const-only 口径一致）。
+ */
+function indexLocalObjectCallSites(file: File, out: Map<string, AbsImportLocal>): void {
+  /** 模块级对象字面量：本地名 → 静态成员表 */
+  const literals = new Map<string, Map<string, LooseNode>>();
+  for (const raw of file.program.body as unknown as LooseNode[]) {
+    const decl =
+      raw.type === "ExportNamedDeclaration" && raw.declaration !== undefined
+        ? raw.declaration
+        : raw;
+    if (decl.type !== "VariableDeclaration" || decl.kind !== "const") continue;
+    for (const d of decl.declarations ?? []) {
+      if (d.id?.type !== "Identifier" || d.id.name === undefined) continue;
+      if (d.init?.type !== "ObjectExpression") continue;
+      const members = staticObjectMembers(d.init);
+      if (members.size > 0) literals.set(d.id.name, members);
+    }
+  }
+  if (literals.size === 0) return;
+  const candidates: Array<{
+    key: string;
+    local: string;
+    member: string;
+    receiverStart: number;
+  }> = [];
+  const visit = (n: unknown): void => {
+    if (!n || typeof n !== "object") return;
+    const o = n as LooseNode;
+    if (o.type === "CallExpression") {
+      const callee = o.callee;
+      const receiver = callee?.object;
+      if (
+        callee?.type === "MemberExpression" &&
+        receiver?.type === "Identifier" &&
+        receiver.name !== undefined &&
+        literals.has(receiver.name)
+      ) {
+        const member = memberNameOf(callee);
+        const start = o.loc?.start;
+        if (
+          member !== undefined &&
+          start?.line !== undefined &&
+          start.column !== undefined &&
+          typeof receiver.start === "number"
+        ) {
+          candidates.push({
+            key: `${start.line}:${start.column}`,
+            local: receiver.name,
+            member,
+            receiverStart: receiver.start,
+          });
+        }
+      }
+    }
+    for (const key of Object.keys(o)) {
+      if (key === "loc" || key === "start" || key === "end" || key === "tokens") continue;
+      const v = o[key];
+      if (Array.isArray(v)) {
+        for (const item of v) visit(item);
+      } else if (v && typeof v === "object") {
+        visit(v);
+      }
+    }
+  };
+  visit(file.program);
+  if (candidates.length === 0) return;
+
+  const index = buildSemanticIndex(file);
+  const sites = new Map<string, LocalObjectCallSite>();
+  for (const c of candidates) {
+    const prop = literals.get(c.local)?.get(c.member);
+    if (!prop) continue;
+    const sym = index.refByOffset.get(c.receiverStart);
+    const info = sym === undefined ? undefined : index.symbols.get(sym);
+    // 接收者必须是**模块级 const**：被参数 / 局部 / 块内 / import 同名绑定
+    // 遮蔽时语义索引解析到别的符号（种类或作用域不同）⇒ 不归因。
+    if (info === undefined || info.kind !== "const" || info.scopeUid !== "m") continue;
+    if (info.name !== c.local) continue;
+    const entry = objectMemberEntryOf(index, c.member, prop);
+    sites.set(
+      c.key,
+      entry === undefined
+        ? { local: c.local, member: c.member }
+        : { local: c.local, member: c.member, entry },
+    );
+  }
+  if (sites.size > 0) localObjectCallSitesOf.set(out, sites);
+}
+
+/**
+ * 成员节点 → 本文件入口名（按**节点身份**）。
+ *
+ * 对象成员入口的节点是成员节点本身（ObjectMethod）或成员值节点；值是模块级
+ * 标识符引用时（`{ lit: fn }`）按声明形态登记，入口节点是**被引用声明**的
+ * 节点——同样按符号身份追到声明，不按名字匹配（同名的顶层函数可能是另一个
+ * 函数值，猜名字会把调用证据挂错入口）。
+ */
+function objectMemberEntryOf(
+  index: SemanticIndex,
+  member: string,
+  prop: LooseNode,
+): string | undefined {
+  const value = prop.value;
+  const valueNode = value !== null && typeof value === "object" ? (value as LooseNode) : undefined;
+  let decl: unknown;
+  let declaratorInit: unknown;
+  if (
+    valueNode?.type === "Identifier" &&
+    valueNode.name !== undefined &&
+    typeof valueNode.start === "number"
+  ) {
+    const sym = index.refByOffset.get(valueNode.start);
+    if (sym !== undefined) {
+      decl = index.declarations.get(sym);
+      declaratorInit = (index.declarationInits.get(sym) as LooseNode | undefined)?.init;
+    }
+  }
+  for (const e of index.entryInfos) {
+    if (e.name !== member) continue;
+    if ((e.node as unknown) === (prop as unknown)) return e.name;
+    if (valueNode !== undefined && (e.node as unknown) === (valueNode as unknown)) return e.name;
+    if (decl !== undefined && ((e.node as unknown as LooseNode).id as unknown) === decl) return e.name;
+    if (declaratorInit !== undefined && (e.node as unknown) === declaratorInit) return e.name;
+  }
+  return undefined;
+}
+
+/** 成员调用记录的限名结果（记录名 + 可归因的本地入口名）。 */
+type QualifiedMemberCall = {
+  name: string;
+  /** 本文件对象字面量成员入口名（记录 targetExport；不落 targetModule）。 */
+  entry?: string;
+};
+
+/**
+ * 给**成员调用**的记录名补接收者限定（`helper` → `ns.helper`，或成员派发面
+ * 记的 `.helper` → 接收者.成员）。
+ *
+ * 两类接收者：
+ * - **命名空间导入**（Bug 286）：`ns.helper(...)` ⇒ `ns.helper`；依据是 import
+ *   面的成员调用点索引。
+ * - **本地对象字面量**：`o.helper(...)` ⇒ `o.helper`；依据是
+ *   {@link indexLocalObjectCallSites} 的调用点索引，成员值就是本文件入口时
+ *   再给出入口名（记录 `targetExport`，供同名入口匹配调用点证据）。
  *
  * 与类成员调用（`Brand.method`）同形：接收者的**本地绑定名** + `.` + 成员名。
- * 依据 = 源码面的成员调用点索引（位置 + 成员名双对得上才补；不猜）。
- * 已带点号的记录（类方法 `Brand.method`）不动。
+ * 位置 + 成员名双对得上才补（不猜）。已带接收者限定的记录（类方法
+ * `Brand.method`）不动；前导点 `.member` 是 core 成员派发面的「接收者未知」
+ * 标记——补不上就原样返回（永不匹配顶层函数名，避免 `o.run()` 冒充 `run()`
+ * 的调用见证）。
  */
-function qualifyNamespaceMemberName(
+function qualifyMemberCallName(
   fnName: string,
   callLoc: { line: number; column: number } | undefined,
   impMap: Map<string, AbsImportLocal> | undefined,
-): string {
-  if (!impMap || !callLoc) return fnName;
-  if (fnName.includes(".")) return fnName;
+): QualifiedMemberCall {
+  if (!impMap || !callLoc) return { name: fnName };
+  const memberOnly = fnName.startsWith(".") ? fnName.slice(1) : fnName;
+  if (!fnName.startsWith(".") && fnName.includes(".")) return { name: fnName };
   const key = `${callLoc.line}:${callLoc.column}`;
   for (const [local, entry] of impMap) {
     const member = entry.nsCallSites?.get(key);
     if (member === undefined) continue;
-    if (member !== fnName) continue;
-    return `${local}.${fnName}`;
+    if (member !== memberOnly) continue;
+    return { name: `${local}.${memberOnly}` };
   }
-  return fnName;
+  // 本地对象字面量接收者：只补前导点形态（成员派发面的「接收者未知」记号）。
+  if (fnName.startsWith(".")) {
+    const site = localObjectCallSitesOf.get(impMap)?.get(key);
+    if (site !== undefined && site.member === memberOnly) {
+      return site.entry === undefined
+        ? { name: `${site.local}.${site.member}` }
+        : { name: `${site.local}.${site.member}`, entry: site.entry };
+    }
+  }
+  return { name: fnName };
 }
 
 export function resolveImportAbs(spec: string, fromFile: string): string | null {
@@ -775,7 +1006,10 @@ export function callRecordFromAbsCall(
   // （`helper`）⇒ 归因侧点号拆分永远走不到 ⇒ targetModule/targetExport 空 ⇒
   // 匹配侧整条丢弃 ⇒ error 级 nudo:contract-domain-exceeds 永不触发（假绿）。
   // 这里补**接收者限定**（`ns.helper`，与类成员调用 `Brand.method` 同形）。
-  const fnName = qualifyNamespaceMemberName(r.fnName, r.callLoc, impMap);
+  // 本地对象字面量接收者同口径；成员值就是本文件入口时记下入口名——只落
+  // targetExport（不带 targetModule：那是 import 归因面的事实）。
+  const qualified = qualifyMemberCallName(r.fnName, r.callLoc, impMap);
+  const fnName = qualified.name;
   const rec: CallRecord = {
     fnName,
     argAbs,
@@ -787,6 +1021,7 @@ export function callRecordFromAbsCall(
         : neverAbs,
     callLoc: r.callLoc,
   };
+  if (qualified.entry !== undefined) rec.targetExport = qualified.entry;
   const imp = resolveCalleeImport(fnName, impMap);
   if (imp) {
     // 归因到**真正定义该绑定的模块**（穿透再导出链）——中间 barrel 不是

@@ -918,24 +918,88 @@ function weakMapEntryKey(el: Abs): { key: Abs | undefined; keyUnknown: boolean }
   return { key: undefined, keyUnknown: true };
 }
 
+/**
+ * 对象形态的同步迭代协议分类（供集合构造器实参校验共用）：
+ * - `"iterable"`：确定带可调用的 `@@iterator` 协议槽（注解 `Set<T>` /
+ *   `Map<K, V>` / `Iterable<T>`、迭代器对象 `set.values()` / `map.entries()`、
+ *   生成器对象、手写 `{ [Symbol.iterator]() {} }`）或携带 Set/Map/Generator
+ *   品牌面（快照/重建后内部槽可能丢失）。
+ * - `"non-iterable"`：确定不可迭代——闭对象无 `@@iterator` 槽，或 `@@iterator`
+ *   槽值确定不可调用（非函数 prim / tuple / arr / nullish 字面量 / 仅构造类）。
+ * - `"may"`：开放对象无 `@@iterator` 槽、`@@iterator` 为可选槽、或槽值形态
+ *   不可判（any / unknown / sum / brand）。
+ */
+function objIterability(a: Abs): "iterable" | "non-iterable" | "may" {
+  if (a.shape.k !== "obj") return "may";
+  const iterSlot = a.shape.slots["@@iterator"];
+  if (iterSlot !== undefined) {
+    if (iterSlot.optional === true) return "may";
+    const iv = iterSlot.value;
+    if (iv.shape.k === "fn") {
+      return iv.facets?.callable === false ? "non-iterable" : "iterable";
+    }
+    if (
+      iv.shape.k === "prim" ||
+      iv.shape.k === "tuple" ||
+      iv.shape.k === "arr" ||
+      (iv.term?.op === "lit" && (iv.term.value === undefined || iv.term.value === null))
+    ) {
+      return "non-iterable";
+    }
+    return "may";
+  }
+  const brand = a.facets?.brand;
+  if (brand === "Set" || brand === "Map" || brand === "Generator") return "iterable";
+  return a.shape.open === true ? "may" : "non-iterable";
+}
+
+function isDefinitelyNonIterable(a: Abs): boolean {
+  if (a.shape.k === "prim") {
+    // 字符串（字面量与抽象）均按 code point 可迭代；
+    // 其余原语（number / boolean / symbol / bigint）恒不可迭代。
+    return a.shape.type !== "string";
+  }
+  // symbol 字面量挂 unknown 形态（shapeOfTerm），同样不可迭代
+  if (a.shape.k === "unknown" && a.term?.op === "lit" && typeof a.term.value === "symbol") {
+    return true;
+  }
+  if (a.shape.k === "obj") return objIterability(a) === "non-iterable";
+  return false;
+}
+
+function hasAbstractString(a: Abs): boolean {
+  if (a.shape.k === "prim") return a.shape.type === "string" && a.term?.op !== "lit";
+  if (a.shape.k === "sum") return a.shape.members.some(hasAbstractString);
+  return false;
+}
+
 /** Bug 8：外层 iterable「可能非可迭代」——迭代性不确定的形态记 may TypeError。
- *  Map/Set brand 自身带迭代协议（拷贝构造全定不记，避免 gate 假阳）；
- *  prim 非串臂仅 sum 成员可达（顶层已被 nonIterableLit 定抛）。 */
+ *  Map/Set brand、内层全量可迭代的 brand、以及带可调用 @@iterator 协议槽的
+ *  obj（注解 Map/Set/Iterable、迭代器对象、手写 iterable）自身带迭代协议，
+ *  不记假 may；prim 非串臂仅 sum 成员可达（顶层已被 isDefinitelyNonIterable 定抛）。 */
 function mayBeNonIterableOuter(a: Abs): boolean {
+  // nullish 字面量：集合构造器把 null / undefined 视为空容器，恒不抛
+  if (a.term?.op === "lit" && (a.term.value === null || a.term.value === undefined)) {
+    return false;
+  }
   const k = a.shape.k;
   if (k === "prim") return (a.shape as { k: "prim"; type: string }).type !== "string";
   if (k === "sum") return (a.shape as { k: "sum"; members: Abs[] }).members.some(mayBeNonIterableOuter);
   if (k === "brand") {
     const n = (a.shape as { k: "brand"; name: string }).name;
-    return n !== "Map" && n !== "Set";
+    if (n === "Map" || n === "Set") return false;
+    const inner = (a.shape as { k: "brand"; shape: Abs }).shape;
+    if (inner && !mayBeNonIterableOuter(inner) && !isDefinitelyNonIterable(inner)) return false;
+    return true;
   }
-  return k === "any" || k === "unknown" || k === "obj" || k === "fn";
+  if (k === "obj") return objIterability(a) !== "iterable";
+  return k === "any" || k === "unknown" || k === "fn";
 }
 
 /**
  * 构造器实参**确定**非法（原生 TypeError 域）：
- * - 非可迭代字面量（number/boolean/symbol/bigint、闭对象字面量、symbol
- *   字面量）→ 四个集合构造器都抛
+ * - 非可迭代值（number/boolean/symbol/bigint 原语、无 @@iterator 或 @@iterator
+ *   不可调用的闭对象、symbol 字面量）→ 四个集合构造器都抛
  * - Map/WeakMap 条目必须是对象（IsObject）：prim 条目（含字符串实参的
  *   每个字符、tuple/Set 元素）与 nullish 字面量条目 → TypeError
  *   （Bug 8：null/undefined/symbol 字面量挂 shape unknown + lit term，
@@ -957,21 +1021,7 @@ export function ctorArgDefinitelyInvalid(
   // nullish 字面量：空容器（new Set(null) 合法）
   if (iterable.term?.op === "lit" && iterable.term.value === null) return false;
   if (iterable.term?.op === "lit" && iterable.term.value === undefined) return false;
-  const nonIterableLit = (a: Abs): boolean => {
-    if (a.shape.k === "prim") {
-      const vR = litValue(a);
-      const v = vR.ok ? vR.value : undefined;
-      if (typeof v === "string") return false; // 字符串可迭代
-      return true; // number/bool/symbol/bigint 字面量不可迭代
-    }
-    // symbol 字面量挂 unknown 形态（shapeOfTerm），同样不可迭代
-    if (a.shape.k === "unknown" && a.term?.op === "lit" && typeof a.term.value === "symbol") {
-      return true;
-    }
-    if (a.shape.k === "obj" && a.shape.open !== true) return true; // 闭对象字面量
-    return false;
-  };
-  if (nonIterableLit(iterable)) return true;
+  if (isDefinitelyNonIterable(iterable)) return true;
   // Bug 8：抽象外层 iterable 可能非可迭代 → L2 gate 记 may TypeError；
   // 抽象字符串实参的字符是非 entry prim / 非弱键（空串臂合法）→ 同记
   // （Set 不查元素形态，仅非可迭代面）
@@ -980,12 +1030,7 @@ export function ctorArgDefinitelyInvalid(
       kind: "TypeError",
       cause: `new ${name}(x) iterable may be non-iterable`,
     });
-  } else if (
-    name !== "Set" &&
-    iterable.shape.k === "prim" &&
-    iterable.shape.type === "string" &&
-    iterable.term?.op !== "lit"
-  ) {
+  } else if (name !== "Set" && hasAbstractString(iterable)) {
     recordMayThrow({
       kind: "TypeError",
       cause: `new ${name}(str) char entries may be non-object or non-weak key`,
@@ -994,7 +1039,8 @@ export function ctorArgDefinitelyInvalid(
   if (name === "Set") return false;
   // Map/WeakMap/WeakSet：逐条目/元素校验（elementsFrom 与值侧同源：
   // tuple/arr/sum/字符串字面量/Set/Map 拷贝）
-  for (const el of elementsFrom(iterable).els) {
+  const fromEls = elementsFrom(iterable).els;
+  for (const el of fromEls) {
     if (name === "WeakSet") {
       const wk = classifyCanBeHeldWeakly(el);
       if (wk.k === "def") return true;
@@ -1025,6 +1071,40 @@ export function ctorArgDefinitelyInvalid(
         kind: "TypeError",
         cause: "new Map(x) iterator value may not be an entry object",
       });
+    }
+  }
+  // 声明式可迭代对象（Set<T> / Map<K,V> / Iterable<T> / set.values()）：
+  // elementsFrom 保持空表（不向 makeMapAbs 注入假条目），但 facets.genElements
+  // 携带元素域代表；基数未知（空容器合法），仅在非空臂可能非法时记 may。
+  if (fromEls.length === 0 && iterable.shape.k === "obj" && iterable.facets?.genElements) {
+    for (const el of iterable.facets.genElements) {
+      if (name === "WeakSet") {
+        if (classifyCanBeHeldWeakly(el).k !== "ok") {
+          recordMayThrow({
+            kind: "TypeError",
+            cause: "new WeakSet(x) element may not be weakly holdable",
+          });
+        }
+        continue;
+      }
+      const eo = classifyEntryObject(el);
+      if (name === "WeakMap") {
+        const { key, keyUnknown } = weakMapEntryKey(el);
+        const wk = classifyCanBeHeldWeakly(key);
+        if (eo.k !== "ok" || keyUnknown || wk.k !== "ok") {
+          recordMayThrow({
+            kind: "TypeError",
+            cause: "new WeakMap(x) entry key may not be weakly holdable",
+          });
+        }
+        continue;
+      }
+      if (eo.k !== "ok") {
+        recordMayThrow({
+          kind: "TypeError",
+          cause: "new Map(x) iterator value may not be an entry object",
+        });
+      }
     }
   }
   return false;

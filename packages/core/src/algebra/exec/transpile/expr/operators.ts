@@ -252,15 +252,27 @@ export function transpileOperatorExpr(
                   opts,
                 )
               : null;
+            // 写回在短路 arm 里执行：arm 的接收者已过 $removeNullish（可选链
+            // 走通 ⇒ 根非 nullish），故成员写回的根读同样剪枝——
+            // `$set(unionRoot, …)` 会对 nullish 成员记假 TypeError，且删除臂
+            // 写回的根值须与短路臂 join（下 bindings）。
+            const prunedPath = parentPath
+              ? { ...parentPath, rootSrc: `$removeNullish(${parentPath.rootSrc})` }
+              : null;
             const writeback =
-              parentPath && (parentPath.layers.length > 0 || parentPath.rootRebindable)
+              parentPath && prunedPath && (parentPath.layers.length > 0 || parentPath.rootRebindable)
                 ? (newParentSrc: string): string =>
                     parentPath.layers.length === 0
                       ? `${parentPath.rootTarget} = ${newParentSrc};`
-                      : `${memberWriteRootIfe(parentPath, newParentSrc)};`
+                      : `${memberWriteRootIfe(prunedPath, newParentSrc)};`
                 : undefined;
             const delSrc =
-              flat && emitDeleteChainFrom(flat.hops, 0, flat.baseSrc, writeback);
+              flat &&
+              emitDeleteChainFrom(flat.hops, 0, flat.baseSrc, {
+                opts,
+                writeback,
+                bindings: writeback && parentPath ? [parentPath.rootTarget] : [],
+              });
             if (delSrc !== undefined) return delSrc;
             // 链含 call/invoke 等不可删除中缀 → 维持 unsupported fail-closed
             throw new NudoUnsupportedError(

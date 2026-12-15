@@ -41,7 +41,12 @@ export type FacetSpec =
    * 只读投影面 `Abs[]`：键 `prefix:<absKey|absKey|…>`；副本**浅拷贝数组**、
    * 元素按引用共享。
    */
-  | { kind: "abs-list"; prefix: string };
+  | { kind: "abs-list"; prefix: string }
+  /**
+   * `{ props: string[]; methods: string[] }`（宿主名字集）：键
+   * `prefix:<JSON props>:<JSON methods>`；副本**深拷贝**两个数组。
+   */
+  | { kind: "props-methods"; prefix: string };
 
 /**
  * ABS-15 候选 2（提升规则）：**值语义进 `Shape`，派生/观察能力进 facets**。
@@ -60,6 +65,8 @@ export const FACET_SPECS = {
   genElements: { kind: "abs-list", prefix: "ge" },
   provenance: { kind: "string", prefix: "p" },
   frozen: { kind: "flag", prefix: "fr" },
+  objKind: { kind: "string", prefix: "ok" },
+  hostSurface: { kind: "props-methods", prefix: "hs" },
 } satisfies Record<keyof AbsFacets, FacetSpec>;
 
 /**
@@ -108,6 +115,13 @@ export function cloneFacets(f: AbsFacets): AbsFacets {
       case "abs-list":
         Object.assign(out, { [key]: [...(value as readonly Abs[])] });
         break;
+      case "props-methods": {
+        const rec = value as NonNullable<AbsFacets["hostSurface"]>;
+        Object.assign(out, {
+          [key]: { props: [...rec.props], methods: [...rec.methods] },
+        });
+        break;
+      }
       default: {
         // 新增 FacetSpec kind 未实现 ⇒ 编译期红（不得静默跳过搬运）。
         const unhandled: never = spec;

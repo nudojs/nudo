@@ -8,7 +8,7 @@
 import { type Abs, type EffectiveContract } from "@nudojs/core";
 import {
   absToStandardSchemaFunction,
-  projectValidatorOutput,
+  validatorAbs,
   type ReturnWidenMode,
   type SchemaProjectionScope,
 } from "@nudojs/service/emit";
@@ -52,7 +52,9 @@ export function standardFaceChunk(
   }));
   const stdReturns = effectiveContractReturnFace(fn, eff, ctx);
   const widenedOutput =
-    outputAbs === undefined ? undefined : projectValidatorOutput(outputAbs, widen);
+    outputAbs === undefined
+      ? undefined
+      : validatorAbs(outputAbs, { position: "output", evidence: "observed", widen });
   if (stdInputs.length === 0 && stdReturns === undefined && widenedOutput === undefined) {
     return undefined;
   }

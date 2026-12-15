@@ -20,7 +20,7 @@ import {
   resolveRelativeSpec,
   type QuickfixPlan,
 } from "@nudojs/service/emit";
-import { defaultLoadModule } from "@nudojs/service";
+import { collectSkipReturns, defaultLoadModule } from "@nudojs/service";
 import type { Connection, CodeAction } from "vscode-languageserver/node";
 import type { TextDocument } from "vscode-languageserver-textdocument";
 import { parse } from "@nudojs/parser";
@@ -805,6 +805,11 @@ function sidecarRelaxClearsTarget(input: {
     const r = checkSource(input.filePath, input.source, pTrue, {
       loadModule,
       fromFile: input.filePath,
+      // 源级 `@nudo:skip` 与 CLI/hover 同源：被跳过函数/类的推断面不参与本
+      // 预演（否则「放宽后诊断消失」的判定会与真实 check 面不一致）。
+      ...(input.source.includes("@nudo:skip")
+        ? { skips: collectSkipReturns(input.source) }
+        : {}),
     });
     if (r.issues.some((i) => i.code === DIAG.contractLoad)) return false;
     return !r.issues.some(
@@ -839,6 +844,9 @@ function inferredReturnSurfaceText(
     const r = checkSource(filePath, source, pTrue, {
       ...(opts?.loadModule ? { loadModule: opts.loadModule } : {}),
       fromFile: filePath,
+      ...(source.includes("@nudo:skip")
+        ? { skips: collectSkipReturns(source) }
+        : {}),
     });
     const sig = r.signatures.find((s) => s.name === fnName);
     if (!sig) return undefined;

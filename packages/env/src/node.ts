@@ -2,6 +2,7 @@
  * Node env：es globals + node 内建 modules（Abs 原生）。
  */
 
+import { withRuntimeHostSurface } from "./host-surface.ts";
 import {
   type Abs,
   type AbsApplyResult,
@@ -22,6 +23,7 @@ import {
   errBrand,
   nullLit,
   objAbs,
+  openObjAbs,
   openObjBrand,
   promiseOf,
   tupleOf,
@@ -1986,26 +1988,41 @@ function assertRegexpPattern(
     ),
   };
 
-  // EventEmitter 四件核心槽单源（EventEmitter brand 与 process 全局对象
-  // 同源；与 messagePortSlots 同款跨 brand 共享，spread 保插入序）。
-  const emitterCoreSlots = {
+  // EventEmitter 实例面单源（EventEmitter brand 与 process 全局对象同源；
+  // 与 messagePortSlots 同款跨 brand 共享，spread 保插入序）。
+  //
+  // Node 的 `process` **就是 EventEmitter 实例**，它的公开面是
+  // `EventEmitter.prototype` 全量（宿主 oracle：
+  // `Object.getOwnPropertyNames(EventEmitter.prototype)` 去掉
+  // `constructor` / `_` 私有槽后 = 本表的 15 个名字）。任何「只 spread
+  // 四件核心槽」的子集会重新引入闭对象缺槽 ⇒ `process.listenerCount(…)`
+  // 读出 exact undefined ⇒ 假 `may throw TypeError`。
+  //
+  // shape 是**开放对象**：已建模的 15 个槽位保持精确签名，未来宿主新增的
+  // EventEmitter 方法读出 `unknown`（而不是「确定不存在」）。
+  const eventEmitterSlots: Record<string, Abs | Slot> = {
     on: envFn([prim.str(), callbackFnBrand], brandOf("EventEmitter")),
     once: envFn([prim.str(), callbackFnBrand], brandOf("EventEmitter")),
     off: envFn([prim.str(), callbackFnBrand], brandOf("EventEmitter")),
     emit: envFn([prim.str(), anyParam], prim.bool(), undefined, {
       params: ["event", "...args"],
     }),
-  };
-  /** EventEmitter instance brand: on/once/emit/off at signature level. */
-  const eventEmitterShape = objAbs({
-    ...emitterCoreSlots,
     addListener: envFn([prim.str(), callbackFnBrand], brandOf("EventEmitter")),
     removeListener: envFn([prim.str(), callbackFnBrand], brandOf("EventEmitter")),
     removeAllListeners: envFn([prim.str()], brandOf("EventEmitter")),
     listeners: envFn([prim.str()], arrOf(callbackFnBrand)),
     listenerCount: envFn([prim.str()], prim.num()),
     eventNames: envFn([], arrOf(prim.str())),
-  });
+    // 宿主 EventEmitter.prototype 的其余 5 个公开方法（setMaxListeners /
+    // getMaxListeners / prependListener / prependOnceListener / rawListeners）。
+    setMaxListeners: envFn([prim.num()], brandOf("EventEmitter")),
+    getMaxListeners: envFn([], prim.num()),
+    prependListener: envFn([prim.str(), callbackFnBrand], brandOf("EventEmitter")),
+    prependOnceListener: envFn([prim.str(), callbackFnBrand], brandOf("EventEmitter")),
+    rawListeners: envFn([prim.str()], arrOf(callbackFnBrand)),
+  };
+  /** EventEmitter 实例 brand：prototype 公开面全量 + 开放键。 */
+  const eventEmitterShape = openObjAbs(eventEmitterSlots);
   const eventEmitterInstance = brandOf("EventEmitter", eventEmitterShape);
   /**
    * Constructor: `new EventEmitter()` / `new EventEmitter(options)`.
@@ -2522,7 +2539,10 @@ function assertRegexpPattern(
     ),
   };
   /** navigator 对象面（全局 `navigator` 与 `Navigator` 实例共用一份槽表） */
-  const navigatorObj = objAbs(navigatorSlots);
+  const navigatorObj = withRuntimeHostSurface(
+    objAbs(navigatorSlots),
+    (globalThis as { navigator?: object }).navigator,
+  );
 
   /**
    * 族 15 · BUG-125：Node 的 `crypto.getRandomValues` 只接受**整数型
@@ -3419,7 +3439,10 @@ function assertRegexpPattern(
   };
 
   const nodeGlobals: Record<string, Abs> = {
-    process: objAbs({
+    // process 是**开放对象**：下面的槽位是宿主核对的精确面；未建模 /
+    // 未来 Node 版本新增的成员读出 `unknown`（不是 exact undefined），
+    // 特性探测分支不会被反向折叠，调用也不会被判「确定抛 TypeError」。
+    process: openObjAbs({
       // Record<string, string | undefined> 语义：开放键 + string|undefined 值
       env: openObjBrand(
         "Record<string, string | undefined>",
@@ -3480,9 +3503,9 @@ function assertRegexpPattern(
       nextTick: envFn([callbackFnBrand], undef(), undefined, {
         params: ["callback"],
       }),
-      // Bug 876 补的真实成员之外，事件四件与 EventEmitter brand 同源
-      //（emitterCoreSlots 单源）。
-      ...emitterCoreSlots,
+      // Bug 876 补的真实成员之外，Emitter 面与 EventEmitter brand **单源**
+      //（eventEmitterSlots 全量 15 个原型方法，不是四件核心子集）。
+      ...eventEmitterSlots,
 
       // ── Bug 876：补 5 个真实成员 ──
       // emitWarning(warning, options?, type?) —— 原生签名，可选参用 `?` 标注
@@ -3505,8 +3528,17 @@ function assertRegexpPattern(
       kill: envFn([prim.num(), prim.str()], prim.bool(), undefined, {
         params: ["pid", "signal?"],
       }),
-      // release —— Node 发行信息对象
-      release: objAbs({ name: prim.str() }),
+      // release —— Node 发行信息对象。宿主恒有 name / sourceUrl /
+      // headersUrl（发行版探测的最直接入口）；lts 仅 LTS 版本有、
+      // libUrl 只在部分发行形态有 ⇒ optional 面。开放对象：未来新增的
+      // 发行字段读 unknown。
+      release: openObjAbs({
+        name: prim.str(),
+        sourceUrl: prim.str(),
+        headersUrl: prim.str(),
+        lts: unionOf(prim.str(), undef()),
+        libUrl: unionOf(prim.str(), undef()),
+      }),
       // features —— 编译期特性开关（键随构建而变 ⇒ 开放键；值域是
       // boolean | string | undefined——**不用 unknown**，否则
       // `process.features.icu` 退化成 unknown 并误报 nudo:unknown-inference）
@@ -3550,6 +3582,85 @@ function assertRegexpPattern(
         openObjBrand("Module", { key: prim.str(), value: prim.unknown }),
       ),
       constrainedMemory: envFn([], prim.num()),
+
+      // ── 宿主对账：process 的其余稳定公开成员 ──
+      // （诊断上报 / 容器降权检查 / CLI flag 探测的常用入口）。
+      // report.getReport() 的载荷结构随 Node 版本变（且含宿主环境信息）
+      // ⇒ 开放键 + unknown 值域（成员可读，但不把结构谎报成 absent）。
+      report: openObjAbs({
+        writeReport: envFn([prim.str()], prim.str(), undefined, { params: ["filename?"] }),
+        getReport: envFn([], openObjAbs({}, { key: prim.str(), value: prim.unknown })),
+        directory: prim.str(),
+        filename: prim.str(),
+        compact: prim.bool(),
+        excludeNetwork: prim.bool(),
+        signal: prim.str(),
+        reportOnFatalError: prim.bool(),
+        reportOnSignal: prim.bool(),
+        reportOnUncaughtException: prim.bool(),
+        excludeEnv: prim.bool(),
+      }),
+      // config.variables / target_defaults 的键随构建配置而异 ⇒
+      // 开放键 + unknown 值域（成员读取落到 [k: string]: unknown）。
+      config: openObjAbs({
+        variables: openObjAbs({}, { key: prim.str(), value: prim.unknown }),
+        target_defaults: openObjAbs({}, { key: prim.str(), value: prim.unknown }),
+      }),
+      // NodeEnvironmentFlagsSet：Set<string> 面（宿主原型有
+      // add/delete/clear/has/entries/forEach/size/values/keys）。
+      allowedNodeEnvironmentFlags: openObjAbs({
+        has: envFn([prim.str()], prim.bool()),
+        add: envFn([prim.str()], undef()),
+        delete: envFn([prim.str()], prim.bool()),
+        clear: envFn([], undef()),
+        entries: envFn([], arrOf(tupleOf([prim.str(), prim.str()]))),
+        keys: envFn([], arrOf(prim.str())),
+        values: envFn([], arrOf(prim.str())),
+        forEach: envFn([callbackFnBrand], undef()),
+        size: prim.num(),
+      }),
+      debugPort: prim.num(),
+      // --enable-source-maps 的运行时开关（读 boolean / 写 boolean）
+      sourceMapsEnabled: prim.bool(),
+      setSourceMapsEnabled: envFn([prim.bool()], undef()),
+      threadCpuUsage: envFn(
+        [],
+        objAbs({ user: prim.num(), system: prim.num() }),
+      ),
+      hasUncaughtExceptionCaptureCallback: envFn([], prim.bool()),
+      setUncaughtExceptionCaptureCallback: envFn([prim.unknown], undef(), undefined, {
+        params: ["fn"],
+      }),
+      addUncaughtExceptionCaptureCallback: envFn([prim.unknown], undef(), undefined, {
+        params: ["fn"],
+      }),
+      // 进程归属查询（Windows 上部分缺失 —— 声明面按 Unix 宿主，属既有的
+      // 「超前声明」口径：多声明只会少报错，不制造假红）。
+      getuid: envFn([], prim.num()),
+      geteuid: envFn([], prim.num()),
+      getgid: envFn([], prim.num()),
+      getegid: envFn([], prim.num()),
+      getgroups: envFn([], arrOf(prim.num())),
+      setuid: envFn([prim.num()], undef()),
+      seteuid: envFn([prim.num()], undef()),
+      setgid: envFn([prim.num()], undef()),
+      setegid: envFn([prim.num()], undef()),
+      setgroups: envFn([arrOf(prim.num())], undef()),
+      initgroups: envFn([prim.str(), arrOf(prim.num())], undef()),
+      unref: envFn([], undef()),
+      ref: envFn([], undef()),
+      // reallyExit(code?) 直接落 _exit —— 永不返回
+      reallyExit: envFn([prim.num()], prim.never, undefined, { params: ["code?"] }),
+      openStdin: envFn([], processReadableStream),
+      // finalization 是实验性注册表（宿主恒有 3 个方法）
+      finalization: openObjAbs({
+        register: envFn([prim.unknown, prim.unknown, prim.unknown], undef()),
+        registerBeforeExit: envFn([prim.unknown, prim.unknown, prim.unknown], undef()),
+        unregister: envFn([prim.unknown], undef()),
+      }),
+      moduleLoadList: arrOf(prim.str()),
+      // domain：domain 模块启用前宿主是 null（启用后是 Domain 实例）
+      domain: unionOf(nullLit(), openObjAbs({}, { key: prim.str(), value: prim.unknown })),
     }),
 
     // ── Bug 878：Buffer 是**构造器**（`new Buffer(size)` / `new Buffer(str)`）──

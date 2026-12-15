@@ -699,3 +699,31 @@ export function defId(o: Opts = {} as Opts): number { return (o.a ?? 0) + (o.b ?
     expect(sigOf(r, "m")).toBe('m() => "svc"');
   });
 });
+
+describe("对象字面量泛型方法的自有类型参数", () => {
+  const SRC = [
+    "export const box = { read<T extends { a: number }>(x: T): number { return x.a; } };",
+    "export const box2 = { read2(x: { a: number }): number { return x.a; } };",
+    "export function read3<T extends { a: number }>(x: T): number { return x.a; }",
+    "export const api = { idT<T>(x: T): T { return x; } };",
+    "export function top<T extends { a: number }>(x: T): number { return x.a; }",
+    "export const other = { top(x: { b: string }): string { return x.b; } };",
+    "",
+  ].join("\n");
+
+  it("裸成员名查到唯一的 `owner.key` 作用域：入口域取约束，与同签名的顶层函数声明同形，零诊断", () => {
+    const r = checkSource(FILE, SRC, pTrue);
+    expect(sigOf(r, "read3")).toBe("read3(x: T) => number");
+    expect(sigOf(r, "read")).toBe("read(x: T) => number");
+    expect(codesOf(r, "read")).toEqual([]);
+    expect(sigOf(r, "idT")).not.toMatch(/any/);
+    expect(codesOf(r, "idT")).toEqual([]);
+    expect(sigOf(r, "read2")).toBe("read2(x: { a: number }) => number");
+  });
+
+  it("有精确作用域的名字不回退：顶层 `top` 用自己的 `<T>`，不取对象方法的形参表", () => {
+    const r = checkSource(FILE, SRC, pTrue);
+    expect(sigOf(r, "top")).toBe("top(x: T) => number");
+    expect(codesOf(r, "top")).toEqual([]);
+  });
+});

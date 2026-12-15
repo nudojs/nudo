@@ -9,7 +9,7 @@ import { call, isNever, throwsError, resetEngineCaches, effects, val } from "./e
 import { tryRunTranspiledDetailed, runTranspiled, callTranspiledExportFull, type EvalFallback, setEvalFallbackCollector } from "../exec/run.ts";
 import { renameAbs } from "../key/generalize-key.ts";
 import { leqAbs } from "../leq.ts";
-import { abs, num, numLit, type Abs } from "../abs.ts";
+import { abs, bool, num, numLit, type Abs } from "../abs.ts";
 import { implies, and, gt, ge, lt, le } from "../pred.ts";
 import { lit, v, app } from "../term.ts";
 import { takeRefineDiags, extractRefinesFromSource, setRefineDiagCollector } from "../refine.ts";
@@ -20,6 +20,7 @@ import { extractNudoImportRecords, scanMalformedNudoImports } from "../directive
 import { $lit } from "../exec/runtime/state.ts";
 import { resolveExportSource } from "../scan/scan-call-graph.ts";
 import { resetCheckSourceMemo } from "../check/check.ts";
+import { transpileModule } from "../exec/transpile.ts";
 
 // ---------------------------------------------------------------------------
 // 导入绑定再绑定的六条调用形态
@@ -669,7 +670,7 @@ const z = g().y++;
 ${ENTRIES}`;
     const r = checkSource("b1155-3.js", src, pTrue, stdOpts);
     expect(l2Count(r, "f")).toBe(1);
-    expect(l2Count(r, "safe")).toBe(1);
+    expect(l2Count(r, "safe")).toBe(0);
     expect(r.ok).toBe(false);
   }
   {
@@ -678,7 +679,7 @@ class U { static { g().x++; } }
 ${ENTRIES}`;
     const r = checkSource("b1155-4.js", src, pTrue, stdOpts);
     expect(l2Count(r, "f")).toBe(1);
-    expect(l2Count(r, "safe")).toBe(1);
+    expect(l2Count(r, "safe")).toBe(0);
   }
   {
     const src = `${G}
@@ -686,7 +687,7 @@ class U { static z = g().y++; }
 ${ENTRIES}`;
     const r = checkSource("b1155-5.js", src, pTrue, stdOpts);
     expect(l2Count(r, "f")).toBe(1);
-    expect(l2Count(r, "safe")).toBe(1);
+    expect(l2Count(r, "safe")).toBe(0);
   }
   {
     const key = checkSource(
@@ -698,7 +699,7 @@ ${ENTRIES}`,
       stdOpts,
     );
     expect(l2Count(key, "f")).toBe(1);
-    expect(l2Count(key, "safe")).toBe(1);
+    expect(l2Count(key, "safe")).toBe(0);
     const ext = checkSource(
       "b1155-7.js",
       `${G}
@@ -708,7 +709,7 @@ ${ENTRIES}`,
       stdOpts,
     );
     expect(l2Count(ext, "f")).toBe(1);
-    expect(l2Count(ext, "safe")).toBe(1);
+    expect(l2Count(ext, "safe")).toBe(0);
   }
   {
     for (const src of [
@@ -720,9 +721,10 @@ function h() { return delete (g() + 1); }
 ${ENTRIES}`,
     ]) {
       const r = checkSource("b1155-8.js", src, pTrue, stdOpts);
-      expect(l2Count(r, "f")).toBe(0);
+      // 不可达 helper 的降级只点名 h；兄弟入口照常做完整分析（f 的 a.b 真实 TypeError）
+      expect(l2Count(r, "f")).toBe(1);
       expect(l2Count(r, "safe")).toBe(0);
-      expect(r.ok).toBe(true);
+      expect(r.ok).toBe(false);
     }
   }
   {
@@ -734,7 +736,6 @@ ${ENTRIES}`,
       const r = checkSource("b1155-9.js", `${G}
 ${decl}
 ${ENTRIES}`, pTrue, stdOpts);
-      expect(l2Count(r, "f")).toBe(0);
       expect(l2Count(r, "safe")).toBe(0);
     }
   }
@@ -1011,6 +1012,110 @@ export function g(){ const o = { a: 1 }; return delete o.a; }`,
 
 
 
+});
+
+// ---------------------------------------------------------------------------
+// 宿主纯度：被分析代码对宿主全局的写不得落宿主
+// ---------------------------------------------------------------------------
+/**
+ * 转译产物的根重绑（`process = $set(process, …)`）、循环 pack/unpack 的
+ * `process = $get(…)`、fork 臂入口的 `process = $copy(…)` 都是**对标识符的普通
+ * 赋值**。根是未注入的宿主全局（没声明 `@nudo:env node` 的 `process`）时，
+ * 循环体的写回把 Abs 写进宿主 `globalThis.process` ⇒ 分析进程的 `process.env` /
+ * `argv` 全丢（`nudo check` / `nudo health` / LSP 进程随之崩溃）。`$rebindable`
+ * 只守成员写与 fork 归并两处；run.ts 现把「本单元会写的宿主全局」作为单元内
+ * `let`（初值 = 宿主对象本身）引入 ⇒ 读不变，写只落单元局部。
+ *
+ * 探针用一个**临时宿主全局**：即使这条回归，测试进程的 `process` 也不受影响。
+ */
+describe("被分析代码对宿主全局的写不得落宿主", () => {
+  const PROBE = "__nudoHostPurityProbe";
+  const hostSlot = (): unknown => (globalThis as Record<string, unknown>)[PROBE];
+  const withProbe = <T>(body: (probe: { n: number }) => T): T => {
+    const probe = { n: 0 };
+    (globalThis as Record<string, unknown>)[PROBE] = probe;
+    try {
+      return body(probe);
+    } finally {
+      delete (globalThis as Record<string, unknown>)[PROBE];
+    }
+  };
+  const SHAPES: Array<[string, string]> = [
+    ["for 体内的成员写", `export function loopWrite(n: number): void { for (let i = 0; i < n; i++) { ${PROBE}.n = i; } }`],
+    ["while 体内的成员写", `export function whileWrite(n: number): void { let i = 0; while (i < n) { ${PROBE}.n = i; i++; } }`],
+    ["for-of 体内的成员写", `export function eachWrite(xs: number[]): void { for (const x of xs) { ${PROBE}.n = x; } }`],
+    ["直接赋值", `export function rebind(): void { ${PROBE} = undefined; }`],
+    ["fork 臂内的成员写", `export function armWrite(c: boolean): void { if (c) { ${PROBE}.n = 1; } }`],
+  ];
+  beforeEach(() => {
+    resetCheckSourceMemo();
+  });
+
+  it("五种形态求值并调用入口之后，宿主全局的身份与值都不变；模块级绑定上的同形写照常可见（负控）", () => {
+    withProbe((probe) => {
+      for (const [label, src] of SHAPES) {
+        const fallbacks: EvalFallback[] = [];
+        setEvalFallbackCollector((f) => fallbacks.push(f));
+        let out: Record<string, unknown>;
+        try {
+          out = runTranspiled(src, { mode: "analyze" });
+        } finally {
+          setEvalFallbackCollector(null);
+        }
+        expect(fallbacks.filter((f) => f.reason === "internal"), label).toEqual([]);
+        for (const name of Object.keys(out)) callTranspiledExportFull(out, name, [numLit(3)]);
+        expect(hostSlot(), label).toBe(probe);
+        expect(probe.n, label).toBe(0);
+      }
+      // check 面（入口走 body-fn 编译路径）同样不得写宿主。未声明 env 时宿主全局
+      // 是 unknown ⇒ 这里会带既有的保守诊断（may-throw / assign-mismatch），不断言 r.ok。
+      const r = checkSource("/t/host-purity.ts", SHAPES.map(([, s]) => s).join("\n"), pTrue);
+      expect(r.issues.some((i) => i.code === "nudo:internal")).toBe(false);
+      expect(hostSlot()).toBe(probe);
+      expect(probe.n).toBe(0);
+    });
+    const local = runTranspiled(
+      `const m = { n: 0 };\nexport function f(): number { for (let i = 0; i < 3; i++) { m.n = i; } return m.n; }`,
+      { mode: "analyze" },
+    );
+    expect(litValue(callTranspiledExportFull(local, "f", []).result)).toEqual({ ok: true, value: 2 });
+  });
+
+  it("转译元数据列出会被赋值的自由标识符；模块级声明 / 形参 / 嵌套作用域已声明的名字不在内", () => {
+    const names = (src: string): string[] => transpileModule(src).meta.assignedFreeNames;
+    expect(names(`export function f(n: number): void { for (let i = 0; i < n; i++) { process.exitCode = i; } }`)).toEqual(["process"]);
+    expect(names(`let o = {};\nexport function f(): void { o.x = 1; }`)).toEqual([]);
+    expect(names(`export function f(o: { x: number }): void { o.x = 1; }`)).toEqual([]);
+    expect(names(`export function f(): void { const process = { exitCode: 0 }; process.exitCode = 1; }`)).toEqual([]);
+    expect(names(`export function f(): void { process.env.X = "1"; process = undefined; }`)).toEqual(["process"]);
+  });
+
+  it("写 globalThis 成员不注入 let globalThis（无 TDZ）；元数据扫描不污染 fork 协议的模块状态写集缓存", () => {
+    const fallbacks: EvalFallback[] = [];
+    setEvalFallbackCollector((f) => fallbacks.push(f));
+    let out: Record<string, unknown>;
+    try {
+      out = runTranspiled(
+        `export function writeGlobal(): number { [1, 2].forEach((x) => { (globalThis as any).__nudoTdzProbe = x; }); return 1; }`,
+        { mode: "analyze" },
+      );
+    } finally {
+      setEvalFallbackCollector(null);
+    }
+    expect(fallbacks.filter((f) => f.reason === "internal")).toEqual([]);
+    expect(litValue(callTranspiledExportFull(out, "writeGlobal", []).result)).toEqual({ ok: true, value: 1 });
+    expect("__nudoTdzProbe" in globalThis).toBe(false);
+
+    // 模块级 `let m = 0` 被函数 `touch` 写、再在分支臂里调用 `touch()`：
+    // 此前 `meta` 调用共享缓存的 `collectFreeAssignedNames` 会把 `touch` 缓存成无自由写，
+    // 导致 fork 漏拍快照、臂合并塌成精确 `1` 而非 `1 | 0`。
+    const forkOut = runTranspiled(
+      `let m = 0;\nfunction touch() { m = 1; }\nexport function branch(c: boolean): number { if (c) { touch(); } return m; }`,
+      { mode: "analyze" },
+    );
+    const branchRes = callTranspiledExportFull(forkOut, "branch", [bool()]).result;
+    expect(formatShape(branchRes)).toBe("1 | 0");
+  });
 });
 
 // ---------------------------------------------------------------------------

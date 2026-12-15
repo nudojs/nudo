@@ -19,6 +19,7 @@ import type { Comment, File, Node } from "@babel/types";
 import { maskStringsKeepComments } from "./format/code-text.ts";
 import { BoundedLruMap } from "./key/lru-map.ts";
 import { parseSource } from "./parse-source.ts";
+import { literalConstValuesOf, memberKeyNameOf } from "./scan/member-keys.ts";
 
 // ---------------------------------------------------------------------------
 // 前缀 / 行清洗
@@ -197,7 +198,10 @@ function cjsExportSlotName(left: Node | null | undefined): string | undefined {
  * Bug 425：static 与实例同名时，指令 scope 名必须区分 ⇒ 需要先知道
  * 「这个类里有没有同名实例方法」。
  */
-function classInstanceKeys(body: readonly unknown[]): Set<string> {
+function classInstanceKeys(
+  body: readonly unknown[],
+  literalConsts: ReadonlyMap<string, string>,
+): Set<string> {
   const keys = new Set<string>();
   for (const m of body) {
     const mem = m as {
@@ -210,7 +214,7 @@ function classInstanceKeys(body: readonly unknown[]): Set<string> {
     // ctor / setter 不是入口；getter 是（普查名 `C.balance`，与入口表同口径）
     if (mem.kind && mem.kind !== "method" && mem.kind !== "get") continue;
     if (mem.static === true) continue;
-    const k = keyNameOf(mem.key);
+    const k = memberKeyNameOf(mem, literalConsts);
     if (k) keys.add(k);
   }
   return keys;
@@ -258,6 +262,9 @@ export function listFnDirectiveScopes(file: File): FnDirectiveScope[] {
 
 function listFnDirectiveScopesUncached(file: File): FnDirectiveScope[] {
   const out: FnDirectiveScope[] = [];
+  // 计算键的稳定实体名：`const K = "hello"` 的 `[K]()` 是 `hello`（与语义索引
+  // 入口表 / generalize 的值域桥共用同一份 `memberKeyNameOf` 口径）。
+  const literalConsts = literalConstValuesOf(file.program.body);
 
   const pushNamedFn = (
     name: string,
@@ -412,7 +419,7 @@ function listFnDirectiveScopesUncached(file: File): FnDirectiveScope[] {
         // （语义索引入口表的类方法登记）是「同名时只登记**实例**方法」⇒
         // 指令侧同口径：实例方法保名 `C.m`，静态方法改名
         // `C.static.m`（类里没有同名实例方法时静态方法仍是 `C.m`——与入口表同名）。
-        const instanceKeys = classInstanceKeys(body);
+        const instanceKeys = classInstanceKeys(body, literalConsts);
         for (const m of body) {
           visit(m as Node, { owner: cname, depth: ctx.depth ?? 0, instanceKeys });
         }
@@ -421,7 +428,7 @@ function listFnDirectiveScopesUncached(file: File): FnDirectiveScope[] {
       case "ClassMethod":
       case "ClassPrivateMethod":
       case "ObjectMethod": {
-        const key = keyNameOf(n.key);
+        const key = memberKeyNameOf(n, literalConsts);
         const owner = ctx.owner;
         // Bug 425：static 与实例同名 ⇒ 静态方法改名（`C.static.m`），实例方法
         // 保名（`C.m`）⇒ 两条 `@nudo:contract` 不再互相顶替。
@@ -441,7 +448,7 @@ function listFnDirectiveScopesUncached(file: File): FnDirectiveScope[] {
       case "ObjectProperty":
       case "ClassProperty":
       case "ClassPrivateProperty": {
-        const key = keyNameOf(n.key);
+        const key = memberKeyNameOf(n, literalConsts);
         const val = (n.value ?? n.init) as Node | null | undefined;
         if (isFnExpr(val)) {
           const owner = ctx.owner;
@@ -644,7 +651,7 @@ function listFnDirectiveScopesUncached(file: File): FnDirectiveScope[] {
       const cname = d.id?.name ?? "default";
       const body = (d.body as { body?: unknown[] })?.body ?? [];
       // Bug 425：同 `visit` 的 ClassDeclaration 分支（static / 实例同名消歧）
-      const instanceKeys = classInstanceKeys(body);
+      const instanceKeys = classInstanceKeys(body, literalConsts);
       for (const m of body) {
         visit(m as Node, { owner: cname, depth: ctx.depth ?? 0, instanceKeys });
       }

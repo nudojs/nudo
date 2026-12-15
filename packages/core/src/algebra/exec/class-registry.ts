@@ -80,6 +80,13 @@ export type EvalClassSpec = {
    */
   statics?: Record<string, Abs | ((cls: Abs) => Abs)>;
   /**
+   * 声明合并的 namespace 给类值挂的**未建模静态成员**名（只存 namespace 里声明
+   * 的名字）。引擎没有 namespace 对象模型 ⇒ 局部降级时登记；类值的静态读 /
+   * 调用 / `in` 命中 ⇒ 诚实 unknown（不得折 exact undefined / never throws），
+   * 名字集之外的缺席读取维持精确 undefined。随规格过户到类值副本。
+   */
+  unmodeledStatics?: { props: string[]; methods: string[] };
+  /**
    * Bug 59：实例字段——每次 $new 以新实例为 this 按源序求值（原生
    * InitializeInstanceElements）。name 为字面量键；key 为计算键的
    * 每次构造求值 thunk（原生计算键逐实例求值）；抽象键不可静态命名
@@ -175,7 +182,35 @@ export function carryClassSpec(from: Abs, to: Abs): Abs {
   return to;
 }
 
-const classRegistry = new Map<string, EvalClassSpec>();
+/**
+ * 注册表槽位。
+ *
+ * - `strong`：不挂在任何值上的规格——占位规格（`registerEvalClass({ name })`）、
+ *   fn 伪父规格、经公共面手写注册的规格。它们没有「所属的值」可以跟随，
+ *   必须确定性地存活（否则同一份源码的结论会随 GC 时机漂移）。
+ * - `weak`：`$class` 的真实类规格，归类值 Abs 所有（{@link ownClassSpec}）。
+ *   规格的闭包钉着整个模块求值上下文；注册表若强持有，多文件分析（CLI 扫
+ *   目录 / LSP 长会话）的内存就随「见过的类名数」线性增长——每个类各钉一份
+ *   模块图，缓存淘汰了也不释放。弱持有之后规格的寿命 = 类值的寿命：类值被
+ *   模块导出 / 闭包 / 缓存里的实例 brand 引用着就活着，缓存淘汰后随之回收。
+ *   模块被重新求值时 `$class` 会重新注册，按名查找照常命中。
+ */
+type RegistrySlot = { strong: EvalClassSpec } | { weak: WeakRef<EvalClassSpec> };
+
+const classRegistry = new Map<string, RegistrySlot>();
+
+/** 按名取**存活**的规格；弱槽位已被回收 ⇒ 连同 epoch 记录一并摘除。 */
+function liveSpecOf(name: string): EvalClassSpec | undefined {
+  const slot = classRegistry.get(name);
+  if (slot === undefined) return undefined;
+  if ("strong" in slot) return slot.strong;
+  const spec = slot.weak.deref();
+  if (spec === undefined) {
+    classRegistry.delete(name);
+    classEpochs.delete(name);
+  }
+  return spec;
+}
 /** BUG-026：注册 epoch——同名类碰撞只在同一次求值
  * run 内才是真歧义（块级作用域同名类）；跨 run 的
  * 重注册是常态（多文件顺序分析 / 文件编辑后重评估），
@@ -233,7 +268,7 @@ function specShape(spec: EvalClassSpec): string {
  * 后续版本可能将公共导出移入 /internal 面（src/internal.ts）。
  */
 export function registerEvalClass(spec: EvalClassSpec): void {
-  const prev = classRegistry.get(spec.name);
+  const prev = liveSpecOf(spec.name);
   const prevEpoch = classEpochs.get(spec.name);
   if (
     prev &&
@@ -253,12 +288,28 @@ export function registerEvalClass(spec: EvalClassSpec): void {
       next: specShape(spec),
     });
   }
-  classRegistry.set(spec.name, spec);
+  classRegistry.set(spec.name, { strong: spec });
   classEpochs.set(spec.name, classEpoch);
 }
 
 export function getEvalClass(name: string): EvalClassSpec | undefined {
-  return classRegistry.get(name);
+  return liveSpecOf(name);
+}
+
+/**
+ * 规格归 `owner` 所有：挂到值上（同 {@link attachClassSpec}），并且注册表
+ * 对它改持弱引用（见 {@link RegistrySlot}）。`$class` 建出类值后调用——
+ * 此前 `registerEvalClass(full)` 是强注册，因为静态字段初始化器以类值为 this
+ * 求值，需要「先注册、后建值」；值一建好，所有权就转移给值。
+ *
+ * 只降级「注册表里仍是这一份规格」的槽位：同名已被别的注册覆盖时不触碰。
+ */
+export function ownClassSpec(spec: EvalClassSpec, owner: Abs): void {
+  attachClassSpec(owner, spec);
+  const slot = classRegistry.get(spec.name);
+  if (slot !== undefined && "strong" in slot && slot.strong === spec) {
+    classRegistry.set(spec.name, { weak: new WeakRef(spec) });
+  }
 }
 
 /**
@@ -316,15 +367,20 @@ export function isErrorFamilyKind(kind: string): boolean {
  *  protoOfRecv 的父构造器投影按 superName 回取**同一** Abs 引用——
  *  `Object.getPrototypeOf(B) === A` 折 exact true 的前提（品牌 === 按
  *  引用恒等，不按名折叠）。与 spec 注册表同生命周期（last-wins /
- *  clearBClasses 同清）。 */
-const classValues = new Map<string, Abs>();
+ *  clearBClasses 同清）；值同样弱持有——类值钉着模块求值上下文，寿命跟随
+ *  引用它的模块导出 / 闭包 / 缓存。 */
+const classValues = new Map<string, WeakRef<Abs>>();
 
 export function registerClassValue(name: string, value: Abs): void {
-  classValues.set(name, value);
+  classValues.set(name, new WeakRef(value));
 }
 
 export function lookupClassValue(name: string): Abs | undefined {
-  return classValues.get(name);
+  const ref = classValues.get(name);
+  if (ref === undefined) return undefined;
+  const value = ref.deref();
+  if (value === undefined) classValues.delete(name);
+  return value;
 }
 
 // ---- P3b：fn 值父类身份（函数/类表达式值作 extends 目标） ------------------
@@ -411,7 +467,7 @@ export function classInstanceInnerOf(a: Abs): Abs | undefined {
   if (classNameOfValue(a as object) === s.name) return undefined;
   // BUG-172：随值携带的规格即身份——同名类被别的模块覆盖后（注册表里
   // 只剩 last-wins 那一份）实例面仍须认自己是用户类实例。
-  if (classSpecOfAbs(a) === undefined && !classRegistry.has(s.name)) return undefined;
+  if (classSpecOfAbs(a) === undefined && getEvalClass(s.name) === undefined) return undefined;
   const inner = s.shape;
   const is = inner.shape;
   if (is.k !== "obj" || is.open || is.index) return undefined;

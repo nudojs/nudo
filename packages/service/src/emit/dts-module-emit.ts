@@ -46,9 +46,7 @@ export function dtsModuleScopeNames(
     ...surface.classes.keys(),
     ...(surface.imports?.keys() ?? []),
     ...surface.values.keys(),
-    ...(surface.namespaces?.keys() ?? []),
     ...surface.exportBindings.values(),
-    ...(surface.typeNames ?? []),
   ]);
 }
 
@@ -165,63 +163,6 @@ function dtsExtraExportLines(
 ): string[] {
   if (declared === undefined) return [];
   return (extras ?? []).map((e) => `export { ${declared} as ${e.exportNameRepr} };`);
-}
-
-/**
- * BUG-175：源码里的**无体重载声明** → `.d.ts` / stdout 平铺面都能编译的
- * ambient 形态。
- *
- * `.d.ts` 里裸 `export function f(a: string): string;` 本来合法（文件级
- * ambient 上下文），但 stdout 是把同一份文本平铺进**普通 `.ts` 模块**——
- * 非 ambient 的重载签名（无实现）会与实现的 `declare` 混排成 TS2384。
- * 统一补 `declare` 后两处都是 ambient 声明。
- */
-export function ambientFunctionDeclarationText(text: string): string {
-  const t = text.trim();
-  if (/^export\s+declare\s+(async\s+)?function\b/.test(t)) return t;
-  if (/^declare\s+(async\s+)?function\b/.test(t)) return t;
-  if (/^export\s+(async\s+)?function\b/.test(t)) return t.replace(/^export\s+/, "export declare ");
-  if (/^(async\s+)?function\b/.test(t)) return `declare ${t}`;
-  return t;
-}
-
-/**
- * BUG-175：重载集已由镜像声明发射 ⇒ 实现签名只补**导出胶水**。
- *
- * 具名自导出（`export function f(…)`）的镜像行自带 `export`，无需补；
- * `export { f as g }` / default / `export =` 的导出语句原本挂在实现声明上，
- * 抑制实现后必须单独补回，否则导出面消失。
- */
-export function overloadExportGlue(
-  form: DtsExportForm,
-  declaredExported: boolean,
-): string[] {
-  switch (form.kind) {
-    case "named":
-      // 声明本身带 `export` ⇒ 已是导出面成员；否则补一条导出语句。
-      // BUG-416：named 形态同样要补 `form.extras`（重载 + `export { p as alias }`
-      // / default 的附加导出名），旧实现只在 alias / default 分支读 extras。
-      return [
-        ...(declaredExported || !isJsBindingIdent(form.exportName)
-          ? []
-          : [`export { ${form.exportName} };`]),
-        ...dtsExtraExportLines(form.exportName, form.extras),
-      ];
-    case "alias":
-      return [
-        `export { ${form.localName} as ${form.exportNameRepr} };`,
-        ...dtsExtraExportLines(form.localName, form.extras),
-      ];
-    case "default":
-      return [
-        `export { ${form.localName} as default };`,
-        ...dtsExtraExportLines(form.localName, form.extras),
-      ];
-    case "exportEquals":
-      return [`export = ${form.localName};`];
-    default:
-      return [];
-  }
 }
 
 /**

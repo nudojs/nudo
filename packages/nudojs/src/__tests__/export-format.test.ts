@@ -16,6 +16,7 @@ import {
   inMemoryProgramOptions,
   overlayNudoEvidence,
   resolveDtsAuthority,
+  tsOnlyExportNames,
 } from "../commands/export/dts-authority.ts";
 import type { EffectiveContract } from "@nudojs/core";
 import type { FunctionAnalysis } from "@nudojs/service";
@@ -121,10 +122,9 @@ describe("resolveDtsAuthority", () => {
     });
   });
 
-  it("TS 输入、typescript 解析不到 ⇒ nudo 推断 + 原因 typescript not resolvable", () => {
+  it("TS 输入、typescript 解析不到 ⇒ fail-closed（不冒充 TS 声明面）", () => {
     expect(resolveDtsAuthority(`${VIRTUAL}/add.ts`, TS_SOURCE, "auto", () => undefined)).toEqual({
-      authority: "nudo",
-      typescriptInput: true,
+      authority: "failed",
       reason: REASONS.typescriptUnresolvable,
     });
   });
@@ -179,27 +179,27 @@ describe("resolveDtsAuthority", () => {
     }
   });
 
-  it("源有语法错误 ⇒ tsc 的残缺声明不可信：nudo 推断 + 原因 emit failed: TSxxxx", () => {
+  it("源有语法错误 ⇒ tsc 的残缺声明不可信：fail-closed + 原因 emit failed: TSxxxx", () => {
     const plan = resolveDtsAuthority(
       `${VIRTUAL}/broken.ts`,
       "export function f( { return 1; }\n",
       "auto",
       realTypescript,
     );
-    expect(plan).toMatchObject({ authority: "nudo" });
-    const reason = plan.authority === "nudo" ? plan.reason : undefined;
+    expect(plan).toMatchObject({ authority: "failed" });
+    const reason = plan.authority === "failed" ? plan.reason : undefined;
     expect(reason).toMatch(/^emit failed: TS\d+: /);
   });
 
-  it("声明发射自己报 error（匿名类表达式带私有成员 ⇒ TS4094）⇒ 不再发一份残缺声明：nudo 推断 + 原因 emit failed: TS4094", () => {
+  it("声明发射自己报 error（匿名类表达式带私有成员 ⇒ TS4094）⇒ 不再发一份残缺声明：fail-closed + 原因 emit failed: TS4094", () => {
     const plan = resolveDtsAuthority(
       `${VIRTUAL}/anon.ts`,
       "export const C = class { private x = 1; };\n",
       "auto",
       realTypescript,
     );
-    expect(plan).toMatchObject({ authority: "nudo" });
-    const reason = plan.authority === "nudo" ? plan.reason : undefined;
+    expect(plan).toMatchObject({ authority: "failed" });
+    const reason = plan.authority === "failed" ? plan.reason : undefined;
     expect(reason).toMatch(/^emit failed: TS4094: /);
   });
 
@@ -274,6 +274,46 @@ describe("resolveDtsAuthority", () => {
     expect(clean.authority === "tsc" && clean.text).toBe(
       "export declare function g(x: number): number;\n",
     );
+  });
+});
+
+describe("tsOnlyExportNames", () => {
+  const FILE = "/nudo-virtual-project/src/x.ts";
+  const SRC = `export interface Pub { a: number }
+interface Priv { b: number }
+export type Alias = string;
+type Hidden = number;
+export enum En { A }
+enum Inner { B }
+export namespace Ns { export const x = 1 }
+export import Imp = require("node:util")
+export type { Pub as Renamed }
+export { type Priv as Repriv }
+export function f(x: Pub): Alias { return "s" }
+export const v = 1
+export default interface Def { ok: boolean }
+`;
+
+  it("顶层导出的 interface / type 别名 / enum / namespace / `export import =` 与类型再导出都在内；未导出的与值导出不在内", () => {
+    expect(tsOnlyExportNames(SRC, FILE, ts)).toEqual([
+      "Pub",
+      "Alias",
+      "En",
+      "Ns",
+      "Imp",
+      "Renamed",
+      "Repriv",
+      "Def",
+    ]);
+  });
+
+  it("值默认导出与 `export = X` 不算 TS 专有导出", () => {
+    expect(tsOnlyExportNames("export default { a: 1 }\n", FILE, ts)).toEqual([]);
+    expect(tsOnlyExportNames("const f = () => 1\nexport = f\n", FILE, ts)).toEqual([]);
+  });
+
+  it("没有可用的 typescript ⇒ 空表（无从扫描，不报未发布）", () => {
+    expect(tsOnlyExportNames(SRC, FILE, undefined)).toEqual([]);
   });
 });
 

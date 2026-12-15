@@ -4,7 +4,8 @@
 import { describe, it, expect } from "vitest";
 import { litValue, anyAbs } from "@nudojs/core";
 import { callLit as call, call as callAbs } from "./eval-helpers.ts";
-import { tryRunTranspiledDetailed } from "../exec/run.ts";
+import { tryRunTranspiledDetailed, callTranspiledExportFull } from "../exec/run.ts";
+import { unsupportedRecordsOf } from "../../internal.ts";
 import { formatAbs } from "../format/format.ts";
 
 describe("short-circuit mutator fork join", () => {
@@ -192,15 +193,19 @@ describe("fork 臂内被调命名函数的写", () => {
     ).toBe("5 | 0");
   });
 
-  it("未覆盖的遮蔽边界（catch 形参）fail-closed 不出错值", () => {
+  it("未覆盖的遮蔽边界（catch 形参）局部降级为 unknown，不输出错值", () => {
     // catch 形参是新绑定、遮蔽同名外层绑定 ⇒ 快照按源名取到形参绑定；
-    // 该边界没有访问器生成 ⇒ 走能力边界通道（模块降 unknown，不输出错值）。
+    // 该边界没有访问器生成 ⇒ 受损函数退化为 unknown（兄弟声明照常），
+    // 而不是整模块 fail-closed。
     const attempt = tryRunTranspiledDetailed(
       `export function f(x) { let n = 0; function set() { n = 5; } try { throw 1; } catch (n) { if (x) { set(); } } return n; }`,
       { mode: "analyze" },
     );
-    expect(attempt.run).toBeUndefined();
-    expect(attempt.fallback?.reason).toBe("unsupported:fork-callee-shadowed:n");
+    expect(attempt.fallback).toBeUndefined();
+    expect(attempt.run).toBeDefined();
+    const run = attempt.run!;
+    expect(unsupportedRecordsOf(run).some((r) => r.reason.startsWith("fork-callee-shadowed"))).toBe(true);
+    expect(callTranspiledExportFull(run, "f", [anyAbs]).result.shape.k).toBe("unknown");
   });
 
   it("对照：遮蔽只发生在臂内（fork 作用域之外）仍精确", () => {
@@ -217,5 +222,135 @@ describe("fork 臂内被调命名函数的写", () => {
         `let n = 0; function touch() { n = 5; } export function f(x) { if (x) { let n = 0; touch(); } return n; }`,
       ),
     ).toBe("5 | 0");
+  });
+});
+
+/**
+ * fork 臂动态被调写隔离。
+ *
+ * 臂内调用无法沿函数表展开的被调（参数回调、改绑后的局部函数、数组元素、
+ * 调用结果、`.bind`/`.call`、宿主高阶函数的非内联回调、构造、标签模板、
+ * 直接 `eval`）时，被调方可能经闭包写本边界**捕获**的外层可变绑定；fork
+ * 快照只覆盖臂内静态写到的名字 ⇒ 未覆盖的捕获写在臂间泄漏。此类声明
+ * 局部降级为 `unknown`（`unsupported:fork-dynamic-callee[:eval]` /
+ * `fork-callee-budget`），兄弟声明不受连坐；可追踪前向 / 纯宿主调用 /
+ * 内联回调 / 无捕获等形态保持精确（零降级）。
+ */
+describe("fork 臂动态被调写隔离", () => {
+  const GLOBAL = `let n = 0;\nexport function set() { n = 5; }\n`;
+  const shell = (arm: string): string =>
+    `${GLOBAL}export function f(x, cb) { ${arm} return n; }`;
+  const strip = (s: string): string => s.replace(/\s+#[a-z]+(\s+join\([^)]*\))?$/, "");
+  const analyze = (src: string) => {
+    const attempt = tryRunTranspiledDetailed(src, { mode: "analyze" });
+    expect(attempt.fallback, src).toBeUndefined();
+    const run = attempt.run!;
+    const reasons = unsupportedRecordsOf(run).map((r) => ({ reason: r.reason, scope: r.scope }));
+    const value = (name: string, argc: number): string =>
+      strip(formatAbs(callTranspiledExportFull(run, name, Array.from({ length: argc }, () => anyAbs)).result) ?? "");
+    return { run, reasons, value };
+  };
+
+  it("参数回调：受损声明局部降级，兄弟导出仍精确", () => {
+    const { run, reasons, value } = analyze(
+      `${GLOBAL}export function g() { return 1 + 2; }\nexport function f(x, cb) { if (x) cb(); return n; }`,
+    );
+    expect(reasons).toEqual([{ reason: "fork-dynamic-callee", scope: "f" }]);
+    expect(callTranspiledExportFull(run, "f", [anyAbs, anyAbs]).result.shape.k).toBe("unknown");
+    expect(value("g", 0)).toBe("3");
+  });
+
+  const shapes: Array<[string, string]> = [
+    ["改绑后的局部函数", "let fn = () => 0; fn = set; if (x) fn();"],
+    ["数组元素", "const fns = [set]; if (x) fns[0]();"],
+    ["调用结果", "function getFn() { return set; } if (x) getFn()();"],
+    ["bind 后的被调", "if (x) set.bind(null)();"],
+    ["call 桥接", "if (x) set.call(null);"],
+    ["宿主高阶函数的非内联回调", "if (x) [1].forEach(set);"],
+    ["类构造", "class C { constructor() { n = 5; } } if (x) new C();"],
+    ["标签模板", "if (x) set`x`;"],
+  ];
+  for (const [label, arm] of shapes) {
+    it(`不可追踪被调（${label}）局部降级为 unknown`, () => {
+      const { run, reasons } = analyze(shell(arm));
+      expect(reasons, arm).toEqual([{ reason: "fork-dynamic-callee", scope: "f" }]);
+      expect(callTranspiledExportFull(run, "f", [anyAbs, anyAbs]).result.shape.k, arm).toBe("unknown");
+    });
+  }
+
+  it("直接 eval 且有捕获可变绑定时按 :eval 归因", () => {
+    const { run, reasons } = analyze(shell(`if (x) eval("n = 7");`));
+    expect(reasons).toEqual([{ reason: "fork-dynamic-callee:eval", scope: "f" }]);
+    expect(callTranspiledExportFull(run, "f", [anyAbs, anyAbs]).result.shape.k).toBe("unknown");
+  });
+
+  it("switch / 逻辑与 / 逻辑或 / 三元臂同口径", () => {
+    const arms = [
+      `switch (x) { case 1: cb(); break; default: break; }`,
+      `x && cb();`,
+      `x || cb();`,
+      `x ? cb() : 0;`,
+    ];
+    for (const arm of arms) {
+      const { run, reasons } = analyze(shell(arm));
+      expect(reasons, arm).toEqual([{ reason: "fork-dynamic-callee", scope: "f" }]);
+      expect(callTranspiledExportFull(run, "f", [anyAbs, anyAbs]).result.shape.k, arm).toBe("unknown");
+    }
+  });
+
+  it("被调展开预算耗尽（超长函数链）按 fork-callee-budget 局部降级", () => {
+    const chain = Array.from(
+      { length: 70 },
+      (_, i) => `function f${i}() { ${i === 69 ? "set()" : `f${i + 1}()`}; }`,
+    ).join("\n");
+    const { reasons } = analyze(`${GLOBAL}${chain}\nexport function f(x) { if (x) f0(); return n; }`);
+    expect(reasons).toEqual([{ reason: "fork-callee-budget", scope: "f" }]);
+  });
+
+  it("对照：可追踪前向被调 / 纯宿主调用 / 内联回调 / 无捕获 均不降级", () => {
+    const forward = analyze(
+      `let n = 0; function touch() { n = 5; } export function f(x) { if (x) touch(); return n; }`,
+    );
+    expect(forward.reasons).toEqual([]);
+    expect(forward.value("f", 1)).toBe("5 | 0");
+
+    const safe = analyze(
+      `${GLOBAL}export function f(x) { const out = []; if (x) out.push(1); return n; }`,
+    );
+    expect(safe.reasons).toEqual([]);
+    expect(safe.value("f", 1)).toBe("0");
+
+    const forwarded = analyze(
+      `${GLOBAL}export function f(x, o) { if (x) Object.prototype.hasOwnProperty.call(o, "k"); return n; }`,
+    );
+    expect(forwarded.reasons).toEqual([]);
+    expect(forwarded.value("f", 2)).toBe("0");
+
+    const inline = analyze(
+      `${GLOBAL}export function f(x) { const a = [1, 2]; if (x) a.forEach(() => { n = n + 1; }); return n; }`,
+    );
+    expect(inline.reasons).toEqual([]);
+    expect(inline.value("f", 1)).toBe("2 | 0");
+
+    const noCapture = analyze(`export function f(x, cb) { let m = 0; if (x) cb(); return m; }`);
+    expect(noCapture.reasons).toEqual([]);
+    expect(noCapture.value("f", 2)).toBe("0");
+  });
+
+  it("对照：简写对象方法 / 可选成员被调 仍精确", () => {
+    expect(
+      analyze(`${GLOBAL}const o = { set }; export function f(x) { if (x) o.set(); return n; }`).value("f", 1),
+    ).toBe("5 | 0");
+    expect(
+      analyze(`${GLOBAL}const o = { set }; export function f(x) { if (x) o?.set(); return n; }`).value("f", 1),
+    ).toBe("5 | 0");
+  });
+
+  it("对照：捕获名被臂内静态写覆盖时不降级（快照可隔离）", () => {
+    const covered = analyze(
+      `${GLOBAL}export function f(x, cb) { switch (x) { case 1: cb(); break; default: n = 1; break; } return n; }`,
+    );
+    expect(covered.reasons).toEqual([]);
+    expect(covered.value("f", 2)).toBe("0 | 1");
   });
 });

@@ -529,3 +529,67 @@ export function altOfCompound(x: { a?: number } | { b?: string }): number { retu
     expect(sigOf(r, "altOfCompound")).not.toMatch(/unknown/);
   });
 });
+
+/**
+ * TS 5.5 的**推断类型谓词**：无返回注解时，单语句 `return x !== null` /
+ * `x !== undefined` / `typeof x === "…"`（含 `!=` 双 nullish）的简单形态按
+ * 源码事实合成谓词，与显式 `x is T` 走同一条收窄通道。复合条件 / 取反 /
+ * 显式非谓词注解（`: boolean`）保守不猜。
+ */
+const INFERRED_PREDICATES_POSITIVE = `export function isStrInfer(x: unknown) { return typeof x === "string"; }
+export function notNullInfer(x: string | null) { return x !== null; }
+export function notNullExplicit(x: string | null): x is string { return x !== null; }
+export function notUndefInfer(x: string | undefined) { return x !== undefined; }
+export function notBothInfer(x: string | null | undefined) { return x != null; }
+export function useInfer(x: unknown) { return isStrInfer(x) ? x.length : 0; }
+export function useNullInfer(x: string | null) { return notNullInfer(x) ? x.length : 0; }
+export function useNullExplicit(x: string | null) { return notNullExplicit(x) ? x.length : 0; }
+export function useUndefInfer(x: string | undefined) { return notUndefInfer(x) ? x.length : 0; }
+export function useBothInfer(x: string | null | undefined) { return notBothInfer(x) ? x.length : 0; }
+`;
+
+const INFERRED_PREDICATES_NEGATIVE = `export function eqNullIsNotPredicate(x: string | null) { return x === null; }
+export function useEqNull(x: string | null) { return eqNullIsNotPredicate(x) ? x.length : 0; }
+export function declaredBoolIsNotPredicate(x: string | null): boolean { return x !== null; }
+export function useDeclaredBool(x: string | null) { return declaredBoolIsNotPredicate(x) ? x.length : 0; }
+export function composite(x: string | null) { return x !== null && x.length > 0; }
+export function useComposite(x: string | null) { return composite(x) ? x.length : 0; }
+`;
+
+describe("inferred type predicates (TS 5.5 forms)", () => {
+  it("narrows at the call site for typeof, nullish inequality and != null initializers", () => {
+    const r = checkSource("/t/inferred-predicates.ts", INFERRED_PREDICATES_POSITIVE, pTrue);
+
+    expect(sigOf(r, "useInfer")).toBe("number | 0");
+    expect(sigOf(r, "useNullInfer")).toBe("number | 0");
+    expect(sigOf(r, "useUndefInfer")).toBe("number | 0");
+    expect(sigOf(r, "useBothInfer")).toBe("number | 0");
+    expect(sigOf(r, "useNullExplicit")).toBe("number | 0");
+    expect(l2Count(r, "useNullInfer")).toBe(0);
+    expect(l2Count(r, "useInfer")).toBe(0);
+    expect(r.summary.errors).toBe(0);
+  });
+
+  it("does not invent predicates for === null, declared boolean or composite bodies", () => {
+    const r = checkSource("/t/inferred-predicates-negative.ts", INFERRED_PREDICATES_NEGATIVE, pTrue);
+
+    expect(l2Count(r, "useEqNull")).toBe(1);
+    expect(l2Count(r, "useDeclaredBool")).toBe(1);
+    expect(l2Count(r, "useComposite")).toBe(1);
+    expect(sigOf(r, "useEqNull")).toMatch(/throws/);
+  });
+
+  it("infers the typeof form for pure JS call sites without annotations", () => {
+    const r = checkSource(
+      "/t/js-inferred-predicate.js",
+      `export function isStringInfer(x) { return typeof x === "string"; }
+export function useJsInfer(x) { return isStringInfer(x) ? x.toUpperCase() : ""; }
+`,
+      pTrue,
+    );
+
+    expect(l2Count(r, "useJsInfer")).toBe(0);
+    expect(sigOf(r, "useJsInfer")).toBe("string");
+    expect(r.summary.errors).toBe(0);
+  });
+});

@@ -1681,3 +1681,99 @@ describe("URL component setters recompute derived components（BUG-126）", () =
     ).toEqual({ ok: true, value: '["https://y.com:8080/b?r=2#h","y.com","/b","?r=2","#h"]' });
   });
 });
+
+// ---------------------------------------------------------------------------
+// URLSearchParams abstract init and x-www-form-urlencoded serialization
+// ---------------------------------------------------------------------------
+describe("URLSearchParams abstract init and x-www-form-urlencoded serialization", () => {
+  it("accepts abstract string, Record<string, string>, and URLSearchParams clone without false may-throw or unknown-inference", () => {
+    const r = checkSource(
+      "/t/usp-abstract-init.ts",
+      `
+export function qs(s: string): string | null { return new URLSearchParams(s).get("a"); }
+export function qrec(o: Record<string, string>): string | null { return new URLSearchParams(o).get("a"); }
+export function qrecLit(): string | null { return new URLSearchParams({ a: "1" }).get("a"); }
+export function qlit(): string | null { return new URLSearchParams("a=1").get("a"); }
+export function qclone(s: string): string | null {
+  const sp = new URLSearchParams(s);
+  return new URLSearchParams(sp).get("a");
+}
+`,
+      pTrue,
+    );
+    expect(l2Count(r, "qs")).toBe(0);
+    expect(l2Count(r, "qrec")).toBe(0);
+    expect(l2Count(r, "qclone")).toBe(0);
+    expect(r.issues.filter((i) => i.code === "nudo:unknown-inference")).toHaveLength(0);
+    expect(sigOf(r, "qrecLit")).toBe('"1"');
+    expect(sigOf(r, "qlit")).toBe('"1"');
+    expect(sigOf(r, "qs")).toBe("string | null");
+    expect(sigOf(r, "qrec")).toBe("string | null");
+  });
+
+  it("still reports invalid URLSearchParams init controls (symbol, non-pair tuple, open any record)", () => {
+    const r = checkSource(
+      "/t/usp-invalid-init.ts",
+      `
+export function symInit(s: symbol) { return new URLSearchParams(s).get("a"); }
+export function badObjTuple() { return new URLSearchParams([{}] as any).get("a"); }
+export function badNumTuple() { return new URLSearchParams([0] as any).get("a"); }
+export function symPair() { return new URLSearchParams([["a", Symbol("x")]] as any).get("a"); }
+export function openAnyRec(o: Record<string, any>) { return new URLSearchParams(o).get("a"); }
+`,
+      pTrue,
+    );
+    expect(l2Count(r, "symInit")).toBe(1);
+    expect(l2Count(r, "badObjTuple")).toBe(1);
+    expect(l2Count(r, "badNumTuple")).toBe(1);
+    expect(l2Count(r, "symPair")).toBe(1);
+    expect(l2Count(r, "openAnyRec")).toBe(1);
+  });
+
+  it("serializes URLSearchParams#toString and live URL sync with x-www-form-urlencoded encoding matching host", () => {
+    const src = `
+export function fromLiteral() {
+  const sp = new URLSearchParams("a=1 2");
+  return sp.toString();
+}
+export function fromSet() {
+  const sp = new URLSearchParams("a=1");
+  sp.set("k", "x y&z");
+  return sp.toString();
+}
+export function fromAppend() {
+  const sp = new URLSearchParams("");
+  sp.append("q", "a=b");
+  return sp.toString();
+}
+export function fromSpecial() {
+  const sp = new URLSearchParams();
+  sp.append("k", "a b&c=d#e%f+中");
+  return sp.toString();
+}
+export function getDecoded() {
+  const sp = new URLSearchParams("a=1 2");
+  return sp.get("a");
+}
+export function liveUrlSearch() {
+  const u = new URL("https://x.com/p");
+  u.searchParams.set("k", "x y&z");
+  return u.search;
+}
+export function mutatedAbstract(v: string) {
+  const sp = new URLSearchParams("a=1");
+  sp.set("a", v);
+  return sp.toString();
+}
+`;
+    const r = checkSource("/t/usp-serialize.ts", src, pTrue);
+    expect(sigOf(r, "fromLiteral")).toBe('"a=1+2"');
+    expect(sigOf(r, "fromSet")).toBe('"a=1&k=x+y%26z"');
+    expect(sigOf(r, "fromAppend")).toBe('"q=a%3Db"');
+    const hostSpecial = new URLSearchParams([["k", "a b&c=d#e%f+中"]]).toString();
+    expect(sigOf(r, "fromSpecial")).toBe(JSON.stringify(hostSpecial));
+    expect(sigOf(r, "getDecoded")).toBe('"1 2"');
+    expect(sigOf(r, "liveUrlSearch")).toBe('"?k=x+y%26z"');
+    expect(sigOf(r, "mutatedAbstract")).toBe("string");
+  });
+});

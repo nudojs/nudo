@@ -7,9 +7,14 @@
  */
 import {
   extStateOf,
+  isMapAbs,
+  isSetAbs,
   joinAbs,
   litValue,
   lookupObjAccessor,
+  mapEntriesAbs,
+  provenanceOf,
+  setElementsAbs,
   termEquals,
   type Abs,
   type LiteralValue,
@@ -22,7 +27,9 @@ import {
   isTemplateLike,
   ProjectionBudget,
   templatePartsOf,
+  WELL_KNOWN_SYMBOLS,
 } from "@nudojs/core/internal";
+export { WELL_KNOWN_SYMBOLS };
 import { isHiddenInternalSlot } from "./internal-slot.ts";
 
 /** 截断标记（与旧 dts 渲染器逐字一致；注释即可观测证据）。 */
@@ -33,25 +40,16 @@ const TS_TRUNC = {
   depthTpl: "/* nudo:truncated:depth */ string",
 } as const;
 
-/** 引擎的符号键投影（`"@@X"`）→ TS 符号键成员名。 */
-export const WELL_KNOWN_SYMBOLS = new Map<string, string>([
-  ["@@iterator", "Symbol.iterator"],
-  ["@@asyncIterator", "Symbol.asyncIterator"],
-  ["@@toStringTag", "Symbol.toStringTag"],
-  ["@@toPrimitive", "Symbol.toPrimitive"],
-  ["@@hasInstance", "Symbol.hasInstance"],
-  ["@@isConcatSpreadable", "Symbol.isConcatSpreadable"],
-  ["@@match", "Symbol.match"],
-  ["@@matchAll", "Symbol.matchAll"],
-  ["@@replace", "Symbol.replace"],
-  ["@@search", "Symbol.search"],
-  ["@@species", "Symbol.species"],
-  ["@@split", "Symbol.split"],
-  ["@@unscopables", "Symbol.unscopables"],
-]);
-
 /** brand 名 → TS 类型别名（Arguments 等）。 */
-export const BRAND_TYPE_ALIASES = new Map<string, string>([["Arguments", "IArguments"]]);
+export const BRAND_TYPE_ALIASES = new Map<string, string>([
+  ["Arguments", "IArguments"],
+  // 函数对象的内建 [[Class]] 标签（生成器 / async）不是 TS 类型名；发布成
+  // `Function` 比 unknown 更贴近运行时（且不进 unresolved-class 台账）。
+  ["Function", "Function"],
+  ["AsyncFunction", "Function"],
+  ["GeneratorFunction", "Function"],
+  ["AsyncGeneratorFunction", "Function"],
+]);
 
 /** 内建泛型 brand → 带占位实参的 TS 类型（TS2314 防护）。 */
 export const BUILTIN_GENERIC_BRANDS = new Map<string, string>([
@@ -91,7 +89,6 @@ export type DtsType =
   | {
       kind: "tuple";
       elements: DtsType[];
-      holes?: readonly number[];
       rest?: DtsType;
       readonly?: boolean;
     }
@@ -106,8 +103,6 @@ export type DtsType =
   | { kind: "intersection"; members: DtsType[] }
   | { kind: "generic"; name: string; args: DtsType[] }
   | { kind: "named"; text: string }
-  /** 源码注解原文（覆盖返回位；无法结构化解析） */
-  | { kind: "annotated"; text: string }
   /** 环 / 超深截断（打印合法注释标记） */
   | { kind: "truncated"; reason: "cycle" | "depth" }
   /** 需要括号的嵌套类型（数组 / rest / 可选位） */
@@ -131,6 +126,19 @@ export type DtsBrandScope = {
   requiredArgFillers: ReadonlyMap<string, readonly string[]>;
 };
 
+/** 从模块面构造 brand 作用域（本地类 + 导入绑定；JS 通道类型形参占位表恒空）。 */
+export function brandScopeOf(
+  surface: { classes: ReadonlyMap<string, unknown>; imports?: ReadonlyMap<string, unknown> } | undefined,
+): DtsBrandScope {
+  const names = new Set<string>();
+  const requiredArgFillers = new Map<string, readonly string[]>();
+  if (surface) {
+    for (const name of surface.classes.keys()) names.add(name);
+    for (const name of surface.imports?.keys() ?? []) names.add(name);
+  }
+  return { names, requiredArgFillers };
+}
+
 /** 投影面无法表达、但确实存在于源对象上的成员。 */
 export type DtsDrop = {
   /** 运行时槽键（`@@sym#0` / `Symbol.iterator` 等） */
@@ -147,13 +155,8 @@ export type DtsTypeOpts = {
   runtimeGlobalCtor?: (name: string) => boolean;
   /** 类型变量名映射（α / B:param → 稳定 TS 名） */
   typeVars?: ReadonlyMap<string, string>;
-  /** 对象方法返回注解原文（应用在返回位；源码声明优先） */
-  objectFnReturnOverrides?: ReadonlyMap<string, string>;
-  /** symbol 方法的返回注解原文（发布契约：按原文上屏，不经 Abs 往返） */
-  symbolReturnOverrides?: ReadonlyMap<string, string>;
-  /** 对象成员函数里由源码注解填入的形参原文（成员键 → 形参位；源码声明优先） */
-  objectFnParamOverrides?: ReadonlyMap<string, ReadonlyArray<string | undefined>>;
-  /** 用户符号键的源码名队列（按出现序消费，`{ [tag]: 1 }` ⇒ `[tag]`） */
+  /** 子树处于声明位置时按原文发布 `any`（见 {@link isDeclaredAnyAbs}）。 */
+  declaredAny?: boolean;
   userSymbolKeys?: string[];
   /** 无法表达而丢弃的成员（符号键无源码名等）；调用方落台账。 */
   onDrop?: (drop: DtsDrop) => void;
@@ -171,7 +174,24 @@ function iteratorDtsType(a: Abs, opts: DtsTypeOpts): DtsType | undefined {
   const carried = a.facets?.brand;
   const genBrand =
     carried === "Generator" || carried === "AsyncGenerator" ? carried : undefined;
-  if (!slots["next"] && !genBrand) return undefined;
+  // 「有 next 方法」不是迭代器证据：普通对象 `{ next() { … } }`（状态机 /
+  // 链式 API）同形。只有品牌声明或 `Symbol.iterator` / `Symbol.asyncIterator`
+  // 成员才把它归到迭代器协议；否则按普通对象成员渲染。
+  const iterSlot = slots["@@iterator"];
+  const asyncIterSlot = slots["@@asyncIterator"];
+  // 无 brand 时必须有 `next`：只有 `[Symbol.iterator]()` 的对象不是自身迭代器。
+  if (slots["next"] === undefined && genBrand === undefined) return undefined;
+  // 手工 / 旧 Abs 的生成器形态没有 symbol 槽：公开数字元素槽 + next 是证据。
+  const hasPublicIndex = Object.entries(slots).some(
+    ([k, s]) => CANONICAL_INDEX.test(k) && s.internal !== true,
+  );
+  const iteratorEvidence =
+    genBrand !== undefined ||
+    a.facets?.genElements !== undefined ||
+    hasPublicIndex ||
+    iterSlot !== undefined ||
+    asyncIterSlot !== undefined;
+  if (!iteratorEvidence) return undefined;
 
   const elems: Abs[] = a.facets?.genElements ? [...a.facets.genElements] : [];
   if (!a.facets?.genElements) {
@@ -180,16 +200,7 @@ function iteratorDtsType(a: Abs, opts: DtsTypeOpts): DtsType | undefined {
       elems.push(slot.value);
     }
   }
-  let elemType: DtsType = { kind: "unknown" };
-  if (elems.length > 0) {
-    let joined: Abs;
-    try {
-      joined = elems.reduce((x, y) => joinAbs(x, y));
-    } catch {
-      joined = elems[0]!;
-    }
-    elemType = dtsTypeOfAbs(widenTopLevelAbs(joined), opts);
-  }
+  const elemType = joinedElementType(elems, opts) ?? { kind: "unknown" };
   const tReturn = a.facets?.genReturn
     ? dtsTypeOfAbs(widenTopLevelAbs(a.facets.genReturn), opts)
     : undefined;
@@ -210,6 +221,55 @@ function iteratorDtsType(a: Abs, opts: DtsTypeOpts): DtsType | undefined {
   return { kind: "generic", name: "IterableIterator", args: [elemType] };
 }
 
+/** 元素域代表 → 拓宽后的类型节点（空集合 ⇒ undefined）。 */
+function joinedElementType(els: readonly Abs[], opts: DtsTypeOpts): DtsType | undefined {
+  if (els.length === 0) return undefined;
+  let joined: Abs;
+  try {
+    joined = els.reduce((x, y) => joinAbs(x, y));
+  } catch {
+    return { kind: "unknown" };
+  }
+  return dtsTypeOfAbs(widenTopLevelAbs(joined), opts);
+}
+
+/**
+ * 观测到的 Map / Set 实例 → 元素域泛型实参。
+ *
+ * brand 只说明「这是 Map」，元素域在 Abs 的容器侧表（构造 / 写入的字面量
+ * 条目）或 `facets.genElements`（声明的可迭代容器传入）里。没有元素证据时
+ * 返回 undefined，调用方保留 `Map<unknown, unknown>` 占位（TS2314 防护）。
+ */
+function observedCollectionGeneric(
+  name: string,
+  a: Abs,
+  opts: DtsTypeOpts,
+): DtsType | undefined {
+  if (name === "Map" || name === "ReadonlyMap") {
+    const entries = isMapAbs(a) ? mapEntriesAbs(a) : (a.facets?.genElements ?? []);
+    const keys: Abs[] = [];
+    const values: Abs[] = [];
+    for (const e of entries) {
+      if (e.shape.k !== "tuple") return undefined;
+      const k = e.shape.elements[0];
+      const v = e.shape.elements[1];
+      if (k === undefined || v === undefined) return undefined;
+      keys.push(k);
+      values.push(v);
+    }
+    const key = joinedElementType(keys, opts);
+    const value = joinedElementType(values, opts);
+    if (key === undefined || value === undefined) return undefined;
+    return { kind: "generic", name, args: [key, value] };
+  }
+  if (name === "Set" || name === "ReadonlySet") {
+    const els = isSetAbs(a) ? setElementsAbs(a) : (a.facets?.genElements ?? []);
+    const elem = joinedElementType(els, opts);
+    return elem === undefined ? undefined : { kind: "generic", name, args: [elem] };
+  }
+  return undefined;
+}
+
 /**
  * Abs → DtsType；返回 undefined = 本切片不负责，调用方回落。
  *
@@ -222,8 +282,10 @@ export function dtsTypeOfAbs(a: Abs, opts: DtsTypeOpts = {}): DtsType {
   if (stop === "cycle") return { kind: "truncated", reason: "cycle" };
   if (stop === "depth") return { kind: "truncated", reason: "depth" };
   try {
-    const out = dtsTypeOfAbsInner(a, { ...opts, budget });
-    // BUG-392：frozen 对象按 Readonly<T> 发布（数组 / 元组已在节点上 readonly）。
+    // 声明位置的 any 沿子树传播（叶子无各自 provenance，语境由声明根带出）。
+    const declared = opts.declaredAny === true || provenanceOf(a) === "declared";
+    const inner = declared === (opts.declaredAny === true) ? opts : { ...opts, declaredAny: declared };
+    const out = dtsTypeOfAbsInner(a, { ...inner, budget });
     return a.shape.k === "obj" && isFrozen(a)
       ? { kind: "generic", name: "Readonly", args: [out] }
       : out;
@@ -278,8 +340,10 @@ function dtsTypeOfAbsInner(a: Abs, opts: DtsTypeOpts): DtsType {
     case "unknown":
       return { kind: "unknown" };
     case "any":
-      // nudo any 在 TS 投影面 = unknown（ABS-03 产品裁定）。
-      return { kind: "unknown" };
+      // 声明位置 `any` 按原文发布；其余 nudo any 投影为 unknown（ABS-03）。
+      return opts.declaredAny === true && a.term?.op !== "var"
+        ? { kind: "named", text: "any" }
+        : { kind: "unknown" };
     case "prim":
       return { kind: "prim", name: a.shape.type };
     case "arr": {
@@ -296,7 +360,6 @@ function dtsTypeOfAbsInner(a: Abs, opts: DtsTypeOpts): DtsType {
       return {
         kind: "tuple",
         elements,
-        ...(a.shape.holes?.length ? { holes: [...a.shape.holes] } : {}),
         ...(rest ? { rest } : {}),
         ...(opts.readonlyValues || isFrozen(a) ? { readonly: true } : {}),
       };
@@ -311,6 +374,8 @@ function dtsTypeOfAbsInner(a: Abs, opts: DtsTypeOpts): DtsType {
       const name = a.shape.name;
       const alias = BRAND_TYPE_ALIASES.get(name);
       if (alias !== undefined) return { kind: "named", text: alias };
+      const observed = observedCollectionGeneric(name, a, opts);
+      if (observed !== undefined) return observed;
       const builtin = BUILTIN_GENERIC_BRANDS.get(name);
       if (builtin !== undefined) return { kind: "named", text: builtin };
       if (!isJsBindingIdent(name) && !/^[A-Z][A-Za-z0-9_$]*$/.test(name)) {
@@ -540,16 +605,9 @@ function objectSlotOf(
       return null;
     }
     if (slot.value.shape.k === "fn") {
-      // 与字符串键成员同一口径（BUG-271）：源码返回注解是发布契约，按**原文**
-      // 上屏，不经「注解 → Abs → 文本」的有损往返——`Iterator<number>` 的
-      // 结构化映射渲染回来是 `IterableIterator<unknown>`。无注解才渲染 Abs。
-      const override = opts.symbolReturnOverrides?.get(k);
-      const ret =
-        override !== undefined
-          ? { kind: "annotated" as const, text: override }
-          : slot.value.shape.returnType
-            ? dtsTypeOfAbs(slot.value.shape.returnType, opts)
-            : { kind: "unknown" as const };
+      const ret = slot.value.shape.returnType
+        ? dtsTypeOfAbs(slot.value.shape.returnType, opts)
+        : { kind: "unknown" as const };
       return { key: sym, symbol: true, type: { kind: "fn", params: [], returnType: ret } };
     }
     return { key: sym, symbol: true, type: dtsTypeOfAbs(slot.value, opts) };
@@ -570,29 +628,8 @@ function objectSlotOf(
     }
   }
   let t = contractLiteralDtsType(source) ?? dtsTypeOfAbs(source, opts);
-  if (t.kind === "fn") {
-    // 形参位由源码注解填入的，按原文发布（不经 Abs 往返）
-    const paramOverride = opts.objectFnParamOverrides?.get(k);
-    if (paramOverride !== undefined) {
-      t = {
-        ...t,
-        params: t.params.map((p, i) => {
-          const text = paramOverride[i];
-          return text === undefined ? p : { ...p, type: { kind: "annotated" as const, text } };
-        }),
-      };
-    }
-    const override = opts.objectFnReturnOverrides?.get(k);
-    if (override !== undefined) {
-      t = { ...t, returnType: { kind: "annotated", text: override } };
-    }
-  }
-  // 可选槽的键名撞 Object.prototype 成员名：TS 给 `{}` / 类型字面量 / 非泛型接口安上
-  // 该成员的表观类型（函数），并把它算作「有该属性」⇒ 只写值域时，键缺席（运行期
-  // 合法）的实参在类型层报 TS2345。TS 没有「仅自有属性」的表达方式 ⇒ 并上
-  // `Function` 收下各成员的表观类型（`() => string` / `(v: PropertyKey) => boolean`
-  // / `Function`；零参签名收不下后两种）。判据与键在场子句同一张表，不另列名单。
-  // 已经是顶类型（unknown / 截断标记）的不并。
+  // 可选槽键撞 Object.prototype 成员名时，TS 会算作「有该属性」并给表观函数
+  // 类型 ⇒ 并上 `Function`；顶类型不再并。
   if (
     flags.optional === true &&
     t.kind !== "unknown" &&
@@ -701,6 +738,11 @@ function literalDtsType(v: LiteralValue): DtsType {
 /** 规范数组下标（`0` / `12`；无前导零）。 */
 const CANONICAL_INDEX = /^(?:0|[1-9]\d*)$/;
 
+/** 声明位置的 `any`（`x: any`，不含类型变量 `var` term）；按原文发布而非收窄为 unknown。 */
+export function isDeclaredAnyAbs(a: Abs): boolean {
+  return a.shape.k === "any" && a.term?.op !== "var" && provenanceOf(a) === "declared";
+}
+
 /** `Object.freeze` 的冻结侧表（BUG-392 判据）。 */
 function isFrozen(a: Abs): boolean {
   return a.facets?.frozen === true || extStateOf(a) === "frozen";
@@ -727,10 +769,9 @@ export function renderDtsType(t: DtsType): string {
       return t.readonly ? `readonly ${arr}` : arr;
     }
     case "tuple": {
-      const parts = t.elements.map((el, i) => {
-        const text = renderDtsType(el);
-        return t.holes?.includes(i) ? `hole: ${text}` : text;
-      });
+      // 类型面没有「空位」写法：hole 位与显式 undefined 同形（不把内部 hole
+      // 标记写进公开声明）。
+      const parts = t.elements.map((el) => renderDtsType(el));
       if (t.rest) {
         const restText =
           t.rest.kind === "array"
@@ -784,7 +825,6 @@ export function renderDtsType(t: DtsType): string {
     case "generic":
       return `${t.name}<${t.args.map(renderDtsType).join(", ")}>`;
     case "named":
-    case "annotated":
       return t.text;
     case "truncated":
       return t.reason === "cycle" ? TS_TRUNC.cycle : TS_TRUNC.depth;

@@ -8,7 +8,10 @@
  */
 import { describe, it, expect } from "vitest";
 import { litValue } from "@nudojs/core";
-import { call, isNever, effects } from "./eval-helpers.ts";
+import { call, isNever, effects, val } from "./eval-helpers.ts";
+import { abs } from "../abs.ts";
+import { checkSource, pTrue } from "../index.ts";
+import { sigOf } from "./nudo-constraints.ts";
 
 function str(src: string) {
   return litValue(call(src, "run").result);
@@ -246,5 +249,75 @@ describe("freeze/seal 非空 TypedArray", () => {
     expect(effects(`export function f(x) { return Object.freeze(x); }`)).toContain("TypeError");
     expect(effects(`export function f(x) { return Object.seal(x); }`)).toContain("TypeError");
     expect(effects(`export function f(x) { return Object.preventExtensions(x); }`)).not.toContain("TypeError");
+  });
+});
+
+describe("integrity predicates on receivers with no creation evidence", () => {
+  /**
+   * 回归：`extState` 侧表只被 freeze / seal / preventExtensions 写入，
+   * `undefined` 的语义是「**没有证据**」而不是「可扩展」。此前把它当可扩展
+   * ⇒ 入口参数对象折 definite `false` / `false` / `true`（原生取决于调用方
+   * 传入的对象是否冻结），同一函数在 call-site 传冻结实参时给出相反值，且
+   * guard / zod / standard 把错常数当运行期义务。只有**本次求值新建**的对象
+   * （有创建事件）才能确定可扩展；不可判 ⇒ `boolean` 域（原生恒 boolean）。
+   */
+  const SRC = `
+export function paramFrozen(o: { a: number }) { return Object.isFrozen(o); }
+export function paramSealed(o: { a: number }) { return Object.isSealed(o); }
+export function paramExt(o: { a: number }) { return Object.isExtensible(o); }
+export function freshFrozen() { return Object.isFrozen({ a: 1 }); }
+export function frozenLit() { const o = Object.freeze({ a: 1 }); return Object.isFrozen(o); }
+export function freshSealed() { return Object.isSealed({ a: 1 }); }
+export function sealedLit() { const o = Object.seal({ a: 1 }); return Object.isSealed(o); }
+export function freshExt() { return Object.isExtensible({ a: 1 }); }
+export function frozenExt() { const o = Object.freeze({ a: 1 }); return Object.isExtensible(o); }
+`;
+
+  it("entry-param receivers fold boolean; freshly created and explicitly frozen/sealed literals stay definite", () => {
+    const r = checkSource("/t/integrity-three-state.ts", SRC, pTrue);
+    expect(sigOf(r, "paramFrozen")).toBe("boolean");
+    expect(sigOf(r, "paramSealed")).toBe("boolean");
+    expect(sigOf(r, "paramExt")).toBe("boolean");
+    expect(sigOf(r, "freshFrozen")).toBe("false");
+    expect(sigOf(r, "frozenLit")).toBe("true");
+    expect(sigOf(r, "freshSealed")).toBe("false");
+    expect(sigOf(r, "sealedLit")).toBe("true");
+    expect(sigOf(r, "freshExt")).toBe("true");
+    expect(sigOf(r, "frozenExt")).toBe("false");
+  });
+
+  it("untyped parameter receivers stay boolean (no definite value claim)", () => {
+    for (const m of ["isFrozen", "isSealed", "isExtensible"]) {
+      // 独立 any Abs：共享单例可能已被同文件别的用例标记过 extState
+      const r = call(`export function run(o) { return Object.${m}(o); }`, "run", [
+        abs({ k: "any" }, undefined, undefined, "path"),
+      ]);
+      expect(litValue(r.result).ok, m).toBe(false);
+      const shape = (r.result as { shape?: { k?: string; type?: string } }).shape;
+      expect(shape?.k, m).toBe("prim");
+      expect(shape?.type, m).toBe("boolean");
+    }
+  });
+
+  it("call-site receivers with known state keep returning the opposite definite arms", () => {
+    expect(
+      val(`export function f() { const o = Object.freeze({ a: 1 }); return probe(o); } function probe(x) { return Object.isFrozen(x); }`),
+    ).toEqual({ ok: true, value: true });
+    expect(
+      val(`export function f() { const o = Object.seal({ a: 1 }); return probe(o); } function probe(x) { return Object.isSealed(x); }`),
+    ).toEqual({ ok: true, value: true });
+    expect(
+      val(`export function f() { const o = Object.freeze({ a: 1 }); return probe(o); } function probe(x) { return Object.isExtensible(x); }`),
+    ).toEqual({ ok: true, value: false });
+  });
+
+  it("fresh-value and modeled-state controls unchanged (functions, empty sealed object, non-empty nonext)", () => {
+    expect(val(`export function f() { function g() {} return Object.isFrozen(g); }`)).toEqual({ ok: true, value: false });
+    expect(val(`export function f() { function g() {} return Object.isSealed(g); }`)).toEqual({ ok: true, value: false });
+    expect(val(`export function f() { return Object.isFrozen(Object.seal({})); }`)).toEqual({ ok: true, value: true });
+    expect(val(`export function f() { return Object.isSealed(Object.preventExtensions({})); }`)).toEqual({ ok: true, value: true });
+    expect(val(`export function f() { return Object.isFrozen(Object.preventExtensions({ a: 1 })); }`)).toEqual({ ok: true, value: false });
+    expect(val(`export function f() { return Object.isExtensible({ a: 1 }); }`)).toEqual({ ok: true, value: true });
+    expect(val(`export function f() { return Object.isFrozen([1, 2]); }`)).toEqual({ ok: true, value: false });
   });
 });

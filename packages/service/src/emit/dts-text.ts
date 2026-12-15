@@ -11,6 +11,7 @@ import {
   toJsBindingIdent,
   WELL_KNOWN_SYMBOLS,
 } from "@nudojs/core/internal";
+import { type DtsParam, renderDtsParams } from "./dts-ir.ts";
 
 /**
  * 函数 / 类名 → 合法 TS 绑定名。作用域名（`C.m`）不是合法标识符；保留字
@@ -57,12 +58,12 @@ export function formatPropKey(k: string): string {
  * `[Symbol.X]`，否则按普通键写（名单外的 `@@…` 是引擎内部槽，不进类体）。
  * 对象键面（`dts-type.ts`）的名单是同一份的镜像，测试钉住逐项相等。
  */
-export function memberKeyText(name: string, symbolKey?: boolean): string {
+export function memberKeyText(name: string, symbolKey?: boolean, computedKey?: boolean): string {
   if (symbolKey === true) {
     const sym = WELL_KNOWN_SYMBOLS.get(name);
     if (sym !== undefined) return `[${sym}]`;
   }
-  return formatPropKey(name);
+  return computedKey === true ? `[${name}]` : formatPropKey(name);
 }
 
 /**
@@ -136,21 +137,42 @@ export function isArrayTypeText(t: string): boolean {
 }
 
 /**
- * 构造器 / 方法形参的声明片段。
+ * 源码面（类方法 / 构造器 / `module.exports` 成员函数）的形参声明列表。
  *
  * 有注解时**原文保真**：形参注解不是「猜类型」，是声明面事实——抽象 /
- * 无体方法在分析面没有条目，源码面是唯一证据源。rest 位的注解在合法 TS 里
- * 本来就是数组类型（`...rest: number[]`），不得再追加 `[]`（`number[][]`
- * 会让消费方 `new C(1, 2, 3)` 报 TS2345）；只有注解不可用（缺 / 非数组文本）
- * 时才补 `unknown[]`。
+ * 无体方法在分析面没有条目，源码面是唯一证据源。形参名带声明级可省标记
+ * （`x?` / `...rest`，见 `surfaceParamNames`）。
+ *
+ * 可省位之后还有必填位时不得写成 `x?: T`（TS1016）⇒ 与分析面走**同一条**
+ * 规则（`renderDtsParams`）：`x: T | undefined`。rest 位的注解在合法 TS 里
+ * 本来就是数组类型（`...rest: number[]`），不得再追加 `[]`（`number[][]` 会让
+ * 消费方 `new C(1, 2, 3)` 报 TS2345）；只有注解不可用（缺 / 非数组文本）时才补。
  */
-export function paramDeclOf(name: string, index: number, annotation?: string): string {
-  const safe = sanitizeParamName(name, index);
-  if (annotation !== undefined) {
-    if (safe.startsWith("...") && !isArrayTypeText(annotation)) {
-      return `${safe}: ${annotation}[]`;
-    }
-    return `${safe}: ${annotation}`;
-  }
-  return safe.startsWith("...") ? `${safe}: unknown[]` : `${safe}: unknown`;
+export function paramDeclsOf(
+  names: readonly string[],
+  annotations?: readonly (string | undefined)[],
+): string[] {
+  return renderDtsParams(
+    names.map((name, index): DtsParam => {
+      const safe = sanitizeParamName(name, index);
+      // `renderDtsParams` 的 name 是基名，可省标记由它按位置追加
+      const optional = safe.endsWith("?");
+      const isRest = safe.startsWith("...");
+      const annotation = annotations?.[index] ?? "unknown";
+      const type = isRest && !isArrayTypeText(annotation) ? `${annotation}[]` : annotation;
+      return {
+        name: optional ? safe.slice(0, -1) : safe,
+        type,
+        optional,
+        // 顶类型上叠 `| undefined` 是冗余文本（`unknown | undefined` 即 unknown）
+        ...(isNoInfoType(type) ? { unionText: type } : {}),
+        ...(isRest ? { isRest: true } : {}),
+      };
+    }),
+  );
+}
+
+/** dts 类型文本的无信息域判据。 */
+export function isNoInfoType(ts: string): boolean {
+  return ts === "unknown" || ts === "any";
 }

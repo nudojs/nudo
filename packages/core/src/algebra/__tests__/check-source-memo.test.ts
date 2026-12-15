@@ -6,6 +6,10 @@ import {
   resetGeneralizeMemo,
   setEvalFallbackCollector,
   pTrue,
+  runTranspiled,
+  absFunction,
+  callTranspiledExportApply,
+  litValue,
 } from "../index.ts";
 import { STD_NUDO_SRC, withStdImport } from "./nudo-constraints.ts";
 import { MAX_CHECK_MEMO, checkMemoSize } from "../check/check-memo.ts";
@@ -202,5 +206,129 @@ export function f(x) {
     expect(seen.length).toBeGreaterThan(0);
     expect(underCollector).toEqual(first);
     expect(Object.getOwnPropertySymbols(underCollector!)).toEqual([]);
+  });
+});
+
+describe("入口求值状态隔离：兄弟导出不互相污染", () => {
+  /** 取签名落地值：字面量取 value，否则退回显示串（便于断言 widening）。 */
+  const litOf = (r: ReturnType<typeof checkSource>, name: string): unknown => {
+    const sig = r.signatures.find((x) => x.name === name);
+    expect(sig).toBeDefined();
+    const v = litValue(sig!.abs);
+    return v.ok ? v.value : sig!.display;
+  };
+
+  const SIB_A = `export let m = 0;
+export function one(): number { return ++m; }
+export function peek(): number { return m; }`;
+  const SIB_B = `export let m = 0;
+export function peek(): number { return m; }
+export function one(): number { return ++m; }`;
+
+  it("同文件模块级 let：每个入口从初始状态求值，声明顺序不影响结果", () => {
+    const a = checkSource("/t/iso/sib-a.js", SIB_A, pTrue, {});
+    const b = checkSource("/t/iso/sib-b.js", SIB_B, pTrue, {});
+    for (const r of [a, b]) {
+      // 原生 fresh import 语义：one() 自增到 1（返回 1），peek() 仍读初始 0
+      expect(litOf(r, "one")).toBe(1);
+      expect(litOf(r, "peek")).toBe(0);
+    }
+  });
+
+  it("可变容器：兄弟入口的就地写入不泄漏（顺序无关）", () => {
+    const C_A = `export const box = { v: 0 };
+export function inc(): number { box.v += 1; return box.v; }
+export function peek(): number { return box.v; }`;
+    const C_B = `export const box = { v: 0 };
+export function peek(): number { return box.v; }
+export function inc(): number { box.v += 1; return box.v; }`;
+    const a = checkSource("/t/iso/cnt-a.js", C_A, pTrue, {});
+    const b = checkSource("/t/iso/cnt-b.js", C_B, pTrue, {});
+    for (const r of [a, b]) {
+      expect(litOf(r, "inc")).toBe(1);
+      expect(litOf(r, "peek")).toBe(0);
+    }
+  });
+
+  it("跨模块 let：可变依赖按入口重建，读到的不是兄弟入口改写后的活状态", () => {
+    const depSrc = `export let live = 1;
+export function bump(): number { live += 1; return live; }
+export function peek(): number { return live; }`;
+    const depRun = runTranspiled(depSrc, { mode: "analyze" });
+    expect(depRun).toBeDefined();
+    const bridge = (name: string) =>
+      absFunction([], {
+        apply: callTranspiledExportApply(depRun!, name),
+        kind: "eval-export",
+        strict: true,
+        fingerprint: `iso-dep#${name}`,
+      });
+    const modules = {
+      "./dep.js": { named: { bump: bridge("bump"), peek: bridge("peek") }, evaluated: true },
+    };
+    const loadModule = (spec: string) => (spec === "./dep.js" ? depSrc : undefined);
+    const AB = `import { bump, peek } from "./dep.js";
+export function useBump(): number { return bump(); }
+export function useLive(): number { return peek(); }`;
+    const BA = `import { bump, peek } from "./dep.js";
+export function useLive(): number { return peek(); }
+export function useBump(): number { return bump(); }`;
+    const a = checkSource("/t/iso/xm-ab.js", AB, pTrue, {
+      modules,
+      loadModule,
+      fromFile: "/t/iso/xm-ab.js",
+    } as never);
+    const b = checkSource("/t/iso/xm-ba.js", BA, pTrue, {
+      modules,
+      loadModule,
+      fromFile: "/t/iso/xm-ba.js",
+    } as never);
+    for (const r of [a, b]) {
+      // 每个入口各看一份 fresh 依赖：bump 从 1 自增到 2，peek 仍读 1
+      expect(litOf(r, "useBump")).toBe(2);
+      expect(litOf(r, "useLive")).toBe(1);
+    }
+    // 共享的宿主依赖实例可能被无 loader 的 L2 面探测改写（既有路径），
+    // 但**签名面**不受其活状态影响：两轮之后重算仍是同一组值。
+    const again = checkSource("/t/iso/xm-ba.js", BA, pTrue, {
+      modules,
+      loadModule,
+      fromFile: "/t/iso/xm-ba.js",
+    } as never);
+    expect(litOf(again, "useBump")).toBe(2);
+    expect(litOf(again, "useLive")).toBe(1);
+  });
+
+  it("依赖重建不向根文件记录窗口泄漏 assign 记录", () => {
+    // 依赖顶层重新赋值 live: number = "oops"：重建时的求值若落进根文件的
+    // assign 记录窗口，会生成一条线号指向依赖的假 assign-mismatch。
+    const depSrc = `export let live: number = 1;
+export function peek(): string { return String(live); }
+live = "oops";`;
+    const depRun = runTranspiled(depSrc, { mode: "analyze" });
+    expect(depRun).toBeDefined();
+    const modules = {
+      "./dep.js": {
+        named: {
+          peek: absFunction([], {
+            apply: callTranspiledExportApply(depRun!, "peek"),
+            kind: "eval-export",
+            strict: true,
+            fingerprint: "iso-leak#peek",
+          }),
+        },
+        evaluated: true,
+      },
+    };
+    const loadModule = (spec: string) => (spec === "./dep.js" ? depSrc : undefined);
+    const root = `import { peek } from "./dep.js";
+export function useLive(): string { return peek(); }`;
+    const r = checkSource("/t/iso/leak.js", root, pTrue, {
+      modules,
+      loadModule,
+      fromFile: "/t/iso/leak.js",
+    } as never);
+    expect(r.issues.find((i) => i.code === "nudo:assign-mismatch")).toBeUndefined();
+    expect(litOf(r, "useLive")).toBe("oops");
   });
 });

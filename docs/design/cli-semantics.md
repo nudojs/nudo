@@ -93,9 +93,9 @@ assertions
 | `nudo check` | Day 0 / CI 门禁；默认打印 signatures + L2 entry may-throw |
 | `nudo test` | case 报告 + 声明断言；`--from` 注入使用处；`--freeze` 固化见证 |
 | `nudo contract` | 打印 / `--draft` / `--emit` 侧车契约；`--from` 供域证据；**`--from-dts`** 逆向 `.d.ts`/TS 注解 → `@nudo:draft`（**不执法**，审阅后复制进 `*.nudo.js` 才是 L1） |
-| `nudo export` | 一次性投影：`dts` / `guard` / `schema`（`--dialect zod`）/ `standard` / `all`；`--out` 写出目录 |
+| `nudo export` | 一次性投影：`dts` / `guard` / `schema`（`--dialect zod`）/ `standard` / `all`；`--out` 写出目录；TS 系列输入的 `dts` 权威 = TypeScript 编译器 emit（`--dts-authority auto/tsc`），nudo 通道仅在回流场景（显式请求 / CJS 风格 TS 输入）启用，tsc 声明里有 nudo 未观测到的值导出时保留 tsc 的声明（校验器面点名未投影的导出）；JS 输入与回流通道的产物都过有效性闸门（`--dts-gate`，默认 on）；`typescript` 不可解析或声明 emit 失败时 fail-closed（不落盘，exit 1） |
 | `nudo health` | 分析错误 + 固化漂移（`--from` 再固化使用处证据并报 drift；`--from` 需显式 paths——不再默认扫 cwd，无 paths 时为 usage error）；`--watch` 可选 |
-| `nudo migrate` | **替代 TS 单向门**：`status` 审计 / `strip` 剥注解 + draft 侧车 / `verify`（唯一允许双跑 tsc）/ `retire` 从 package.json 摘除 tsc 并写 `.nudo/migrate-retired.json` |
+| `nudo migrate` | **替代 TS 单向门**：`status` 审计 / `strip` 剥注解 + draft 侧车 / `verify`（唯一把 tsc 作为对照门禁双跑；`export --format dts` 只把 tsc 当声明发射器）/ `retire` 从 package.json 摘除 tsc 并写 `.nudo/migrate-retired.json` |
 
 **migrate 纪律**：产品终局是 `retire tsc`。`verify --with-tsc` 是迁移期对照，不得写成产品共存终态；`strip` 用 Nudo TS 剥除语义（enum 有风险，见 `strip-types` 注释）。
 
@@ -104,7 +104,7 @@ assertions
 | 命令 | exit 1 |
 |------|--------|
 | `nudo init` | 用法 / IO 错误（无 package.json、目标 package.json 非法 JSON、**遮蔽祖先可继承配置**、**越界写容器根**）；幂等重跑 exit 0 |
-| `export` / `contract`（只读） | 仅用法 / IO 错误 |
+| `export` / `contract`（只读） | 用法 / IO 错误；`export` 另加：dts 权威失败（fail-closed，不落盘）或 nudo 通道 `.d.ts` 未过 dts 有效性门禁 |
 | `check`（含 `--abs` / `--json`） | 任一 error 级诊断（L1 或未 ignore 的 L2）；`--abs` 是观察面，**不是**关 CI 的旁路；路径/IO/语法错也 exit 1（`--json` 下并入 `pathErrors` 且 `ok:false`；语法错人类面为 tsc 风格 `path:line:col` 块） |
 | `check --fix[ --write]` | 物化后**残余** error 级诊断 > 0（物化前的 error 不直接挡 exit——能被 [fix]/[adjust] 吃掉的已落盘计划）。**dry-run 反映磁盘未变的真实门禁状态**（计划中尚未应用的 error 仍计入残余，CI 门禁不因「可修」转绿）；`--write` 反映应用后剩余。`--fix` 与 `--json` / `--abs` / `--gha` / `--gitlab` / `--watch` / `--verbose` / `--from` / `--what-if` 组合为 usage error（物化面不与观察/机器面组合） |
 | `test`（含 `--json` / `--abs`） | 任一**声明断言**失败（合成 case / entry@ 不挡 exit） |
@@ -549,6 +549,8 @@ npx tsx scripts/scan-real-packages.ts commander
 | `nudo.check.entryThrows` | L2 入口 throws 严重级（`error`\|`warning`\|`off`） | L1 |
 | `nudo.check.profile` | 门禁命名档（`adoption`\|`strict`，默认 `strict`）；`adoption` ≡ L2 `entryThrows: warning`。**不吞 L1** | 分析范围 / L1 |
 | `nudo.sessionCache.*` | 会话 LRU 条数上限（多项目封内存） | 磁盘 `nudo.cache` |
+
+CLI 进程另有一条**内存预算**（env `NUDO_MEMORY_BUDGET_MB`，缺省 V8 堆上限的 1/4；`0` = 关，不是 `package.json` 键）。条数上限约束不住字节量：一个包的依赖图在解析层 / 收割层 / 包入口的模块条目上各驻留几百 MB，大仓多文件扫描此前随「见过的包」累加到 V8 堆上限 abort（exit 134）。口径：每文件分析边界判一次——堆占用低于预算直接过；否则先强制一次 V8 全量 GC，按真实活跃堆判（堆占用含未回收垃圾，可达活跃堆的两倍）。活跃堆达到预算就做**冷释放**——丢解析层 + 收割层、别的文件的整文件 memo，逐出上一轮分析没用到的依赖模块条目（同目录的后续文件仍走缓存）；下一个窗口仍超才升级为整个会话缓存清空。只影响速度，不影响结论；每次释放向 stderr 打一行。单文件分析自身的瞬时峰值不在预算管辖内。另一条同根的口径：接了预算的宿主在每个异步分析入口**让出一个宏任务**——V8 的 WeakRef 保活表要到微任务队列清空才清空，纯 `await` 衔接的批处理循环永不清空，引擎用弱引用持有的 live import 表 / pure memo / 类值连同它们钉住的模块上下文整批保活（实测 200 文件后全清缓存仍驻留 1.3 GB，让出后 0.3 GB）。实现：`packages/service/src/analysis-memory-budget.ts`。
 
 | 入口 | include/exclude | mode |
 |---|---|---|

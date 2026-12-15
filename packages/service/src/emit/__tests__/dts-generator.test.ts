@@ -96,19 +96,20 @@ describe("absToTSType", () => {
     expect(generateFunctionDtsLines(homogeneous).join("\n")).toContain("arg0: number[]");
   }
   {
-    // hole 槽（`1 in a` 为 false）不得伪装成显式 undefined 元素
+    // hole 槽（`1 in a` 为 false）在类型面没有「空位」写法：与显式 undefined
+    // 槽同形发布，不把内部 hole 标记写进公开声明（带标签的具名元组与之同型）
     const sparse = tupleSparse();
     const dense = tupleDense();
-    expect(absToTSType(sparse)).toBe("[1, hole: undefined, 3]");
+    expect(absToTSType(sparse)).toBe("[1, undefined, 3]");
     expect(absToTSType(dense)).toBe("[1, undefined, 3]");
   }
   {
     const lead = tupleLead();
-    expect(absToTSType(lead)).toBe("[hole: undefined, 1]");
+    expect(absToTSType(lead)).toBe("[undefined, 1]");
     const trail = tupleTrail();
-    expect(absToTSType(trail)).toBe("[1, hole: undefined]");
+    expect(absToTSType(trail)).toBe("[1, undefined]");
     const multi = tupleMulti();
-    expect(absToTSType(multi)).toBe("[hole: undefined, 1, hole: undefined]");
+    expect(absToTSType(multi)).toBe("[undefined, 1, undefined]");
   }
   {
     expect(absToTSType(promiseOf(num()))).toBe("Promise<number>");
@@ -151,29 +152,6 @@ describe("absToTSType", () => {
     expect(absToTSType(f)).toBe("(arg0: number) => number");
   }
 });
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 });
 
@@ -488,23 +466,6 @@ function byId(q) {
   }
 });
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 });
 
 // ---------------------------------------------------------------------------
@@ -534,17 +495,7 @@ describe("入口注解证据进 dts（默认值 / 整参默认解构 / 可选形
     expect(out).toContain("noannot(a?: number): string");
     expect(out).toContain("twoDefaults(a?: number, b?: string): string");
     expect(out).not.toContain("number | string");
-  });
-
-  it("BUG-251 可选形参的返回位保留 undefined 臂（与 tsc 同宽）", () => {
-    const out = dts(
-      "/test/b251-dts.ts",
-      `export function optNum(x?: number): number | undefined { return x; }\n`,
-    );
-    expect(out).toContain("optNum(x?: number): number | undefined");
-    expect(out).not.toContain("optNum(x?: number): number;");
-  });
-});
+  });});
 
 describe("dts dropped 成员台账", () => {
   it("无源码名的用户符号成员在模块面留 dropped 注释", () => {

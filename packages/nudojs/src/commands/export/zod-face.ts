@@ -7,7 +7,7 @@
 import { obj, type Abs } from "@nudojs/core";
 import {
   absToZodSchemaModule,
-  projectValidatorOutput,
+  validatorAbs,
   type ReturnWidenMode,
   type SchemaProjectionScope,
   type ZodModuleProjection,
@@ -55,7 +55,10 @@ export function zodFaceEntries(
 ): Array<[string, Abs]> {
   const entries: Array<[string, Abs]> = [[`${baseName}Input`, obj(zodInputSlots(paramExps))]];
   if (outputAbs) {
-    entries.push([`${baseName}Output`, projectValidatorOutput(outputAbs, widen)]);
+    entries.push([
+      `${baseName}Output`,
+      validatorAbs(outputAbs, { position: "output", evidence: "observed", widen }),
+    ]);
   }
   return entries;
 }

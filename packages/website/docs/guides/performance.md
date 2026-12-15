@@ -180,6 +180,14 @@ Separate lever from the disk cache above: every Nudo process keeps in-memory LRU
 - Lower the caps when several projects share one IDE/LSP process; raise them for a large monorepo to keep warm hits.
 - Orthogonal to the persistent disk cache (`nudo.cache` / `NUDO_CACHE_DIR` above): session limits die with the process and never touch disk.
 
+### Memory budget for multi-file scans
+
+The caps above bound **entry counts**, not bytes, and entries differ by three orders of magnitude: one package's dependency graph keeps a few hundred MB in the parse layer (ASTs) and the harvest layer (`.d.ts` → types) alone. Scanning a large repository therefore used to accumulate one such graph per package seen, until the V8 heap limit aborted the process (`exit 134`, no report at all).
+
+The `nudo` CLI wires a **memory budget** (a quarter of the V8 heap limit, so it scales with `--max-old-space-size`). Before each file's analysis it checks the heap; when that looks over the budget it forces a garbage collection first and decides on the **live** heap — uncollected garbage alone never triggers a release. At the budget it releases only what the last file did not use: the parse and harvest layers, the whole-file memo of previously analysed files, and dependency modules the last analysis did not touch. Files in the same directory share their dependency graph, so the next file still runs from the cache; only modules that were not evaluated yet are parsed again. If the live heap is still over the budget at the next check, the whole session cache is released so that the next file starts from a minimal base. The CLI also yields to the event loop once per file: V8 keeps the targets of `WeakRef`s alive until the microtask queue drains, and a batch loop chained with `await` alone never drains it — the module contexts and type graphs the engine holds through weak references then stayed alive for the whole scan, beyond the reach of any cache release (measured: 1.3 GB still resident after a full cache reset, 0.3 GB with the yield). Results and diagnostics are identical — this is a memory-vs-speed knob. The budget does not cover the transient peak of a single file's own analysis.
+
+`NUDO_MEMORY_BUDGET_MB` overrides the budget (`512` = 512 MiB; `0` / `off` disables the budget; any other value falls back to the default). Each release prints one line on stderr (`nudo: memory budget reached …`); stdout — including `--json` — is unaffected.
+
 ## Config summary
 
 | Want | Set |
@@ -191,6 +199,7 @@ Separate lever from the disk cache above: every Nudo process keeps in-memory LRU
 | Disable the deps cache | `NUDO_DEPS_CACHE_DIR=off` |
 | Cap the deps cache size | `NUDO_DEPS_CACHE_MAX_MB=256` |
 | Cap the in-process session caches | `package.json#nudo.sessionCache.*` / `NUDO_CACHE_MAX_FILES` · `NUDO_CACHE_MAX_FNS` · `NUDO_CACHE_MAX_EVALRUNS` |
+| Bound the memory of a multi-file scan | `NUDO_MEMORY_BUDGET_MB=2048` (default: a quarter of the V8 heap limit; `0` = off) |
 
 For the full config table — every `package.json#nudo` key and `NUDO_*` variable — see the [configuration reference](../reference/config.md).
 

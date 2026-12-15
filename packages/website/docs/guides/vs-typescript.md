@@ -15,12 +15,12 @@ Nudo is built to **replace TypeScript as the day-to-day type check gate** — no
 
 | | TypeScript | Nudo |
 |---|---|---|
-| **Primary surface** | `.ts` + type annotations | Plain `.js` (type syntax is stripped if `.ts` is passed) |
+| **Primary surface** | `.ts` + type annotations | Plain `.js` (`.ts` is accepted — annotations become declared domains) |
 | **Type model** | Declared structural types | **Abs** (`shape × term × pred × conf`) — computable types |
 | **Contracts** | `interface` / `type` language | `*.nudo.js` builders (`fn`, `shape`, `number().gt(0)`) + optional `@nudo:contract` |
 | **Inference** | Annotations + local inference | **Executing** code on symbolic Abs (evaluator) |
 | **Check / diagnostics** | `tsc --noEmit` | `nudo check` (`actual ⊭ expected` on Abs; signatures even on success) |
-| **Ecosystem exit** | `.d.ts` is the model | `.d.ts` is a **lossy projection** (`absToTSType`) — not the source of truth |
+| **Ecosystem exit** | `.d.ts` is the model | `.d.ts` comes from the TypeScript compiler for `.ts` input, and is an observed projection (`absToTSType`) for `.js` input — never the source of truth |
 | **Leaving the other tool** | — | `nudo migrate` → **`retire` tsc** |
 
 The goal is not “TypeScript syntax on JavaScript.” The goal is: **JavaScript remains JavaScript**; obligations come from explicit contracts (L1) and the JS runtime export boundary (L2 entry throws); the engine reasons by evaluation, not by a second type language.
@@ -53,7 +53,7 @@ The comparison is **developer experience and fact quality**, not file extensions
 | Constraint expression | Structural types (`number`) | Computable Pred (`ms > 0`, returns `> 0`) |
 | Semantic source | Annotations + local inference | Execution on Abs; call sites are evidence |
 | Error shape | “Not assignable to type …” | `actual` / `expected` / `fix:` |
-| Source of truth | Source annotations | Abs; `.d.ts` and similar are lossy projections |
+| Source of truth | Source annotations | Abs; the `.d.ts` is the compiler's own emit for `.ts` input, an observed projection otherwise |
 | Edit-path cost | Whole-program structural residency (`tsserver`) | Per-file / dirty-set Abs evaluation; bounded memory |
 | Agent loop cost | Prose diagnostics; full-project rounds | Structured `actions[]`; cheaper gate payloads (see below) |
 | Migration cost | — | `migrate status → strip → verify → retire` |

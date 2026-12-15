@@ -18,6 +18,8 @@ import {
   indent,
   collectForkBindingNames,
   collectForkBindingNamesForEmit,
+  collectForkBindingNamesForEmitDetailed,
+  assertForkDynamicWritesSafe,
   stmtEmitStateOf,
   internalTmpName,
   internalTmpNameSet,
@@ -142,11 +144,20 @@ export function emitSwitchStatement(
   };
   // 协议在 **switch 语句外** 快照：case 级声明在臂内遮蔽，不参与本协议的绑定
   // 解析（臂内自己的 fork 由各自边界判定）⇒ 只用本边界的 `opts.forkShadowNames`。
-  const recvSet = new Set<string>([
-    ...merged.flatMap((a) => collectForkBindingNamesForEmit(a.stmts, opts)),
-    ...collectForkBindingNamesForEmit([stmt.discriminant as Node], opts),
-  ]);
+  const armEmits = merged.map((a) => {
+    // switch 协议按源名快照、不生成访问器槽 ⇒ 保留本站点严格的遮蔽
+    // fail-closed（`fork-callee-shadowed`，不享受 forkAccessors 豁免）。
+    collectForkBindingNamesForEmit(a.stmts, opts);
+    return collectForkBindingNamesForEmitDetailed(a.stmts, opts);
+  });
+  const recvSet = new Set<string>();
+  for (const d of armEmits) for (const n of d.names) recvSet.add(n);
+  for (const n of collectForkBindingNamesForEmit([stmt.discriminant as Node], opts)) {
+    recvSet.add(n);
+  }
   const names = expandAliasNames(recvSet, opts);
+  // 臂内不可追踪被调可能写本边界捕获的绑定（快照只覆盖 names）⇒ 局部降级。
+  assertForkDynamicWritesSafe(armEmits, names, opts);
   // 源有 default 则每臂一槽；无 default 时多一个「no-match=快照」槽
   const nArms = merged.filter((a) => !a.isDefault).length + (defaultArm ? 1 : 0) + (defaultArm ? 0 : 1);
   // Bug 147：switch 臂的 break 标签——带标签的 break 信号不被外层循环

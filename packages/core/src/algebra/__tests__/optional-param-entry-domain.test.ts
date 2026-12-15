@@ -146,3 +146,58 @@ describe("TS 可选形参的入口域", () => {
     expect(declared.summary.errors).toBe(2);
   });
 });
+
+/**
+ * 默认值初始化式引用**前序形参**：入口域按前序形参已算出的 Abs 求值
+ * （`b = a` / `b = a + 1` / `b = a.toString()`），不再回落 any。
+ *
+ * 缺参探针（默认形参真置 undefined）只缺默认形参位：必填形参按入口域给
+ * 值——否则引用前序形参的初始化式会在 undefined 上求解 ⇒ 假 may-throw。
+ * `a = null.x` / `a = 1, b = a.toFixed.call(null)` 这类真必抛仍须报。
+ */
+const DEFAULTS_REFERENCING_PREVIOUS_PARAM = `export function defLit(a: number, b = 1) { return a + b; }
+export function defRef(a: number, b = a) { return a + b; }
+export function defExpr(a: number, b = a + 1) { return a + b; }
+export function defMethod(a: number, b = a.toString()) { return a + b; }
+export function defPat({ a, b } = { a: 1, b: 2 }) { return a + b; }
+`;
+
+const DEFAULT_INITIALIZERS_THAT_THROW = `export function missingChain(a = null.x) { return a; }
+export function missingCall(a = 1, b = a.toFixed.call(null)) { return b; }
+export function requiredNeverProbed(a: number) { return a.toString(); }
+`;
+
+describe("default initializers referencing a preceding parameter", () => {
+  it("takes the preceding parameter's domain for identifier, arithmetic and member-call initializers", () => {
+    const r = checkSource("/t/default-prev-param.ts", DEFAULTS_REFERENCING_PREVIOUS_PARAM, pTrue);
+
+    expect(sig(r, "defLit").paramTypes).toEqual(["number", "number"]);
+    expect(sig(r, "defRef").paramTypes).toEqual(["number", "number"]);
+    expect(sig(r, "defExpr").paramTypes).toEqual(["number", "number"]);
+    expect(sig(r, "defMethod").paramTypes).toEqual(["number", "string"]);
+    expect(sig(r, "defPat").paramTypes).toEqual(["{ a: number, b: number }"]);
+
+    expect(sig(r, "defRef").display).toBe("number");
+    expect(sig(r, "defExpr").display).toBe("number");
+    expect(sig(r, "defMethod").display).toBe("string");
+  });
+
+  it("keeps entries total when the only omitted arguments are the defaulted ones", () => {
+    const r = checkSource("/t/default-prev-param-total.ts", DEFAULTS_REFERENCING_PREVIOUS_PARAM, pTrue);
+
+    expect(l2Count(r, "defLit")).toBe(0);
+    expect(l2Count(r, "defRef")).toBe(0);
+    expect(l2Count(r, "defExpr")).toBe(0);
+    expect(l2Count(r, "defMethod")).toBe(0);
+    expect(r.summary.errors).toBe(0);
+  });
+
+  it("still reports initializers that throw when the defaulted argument is omitted", () => {
+    const r = checkSource("/t/default-throws.ts", DEFAULT_INITIALIZERS_THAT_THROW, pTrue);
+
+    expect(l2Count(r, "missingChain")).toBe(1);
+    expect(l2Count(r, "missingCall")).toBe(1);
+    // 必填形参不参与缺参探针（TS 调用契约要求提供）
+    expect(l2Count(r, "requiredNeverProbed")).toBe(0);
+  });
+});

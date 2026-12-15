@@ -147,10 +147,14 @@ const CELLS: readonly Cell[] = [
   { cat: "元组", text: "[string, number]", expect: "[string, number] #exact" },
   { cat: "元组", text: "[]", expect: "[] #exact" },
   { cat: "元组", text: "[string]", expect: "[string] #exact" },
-  { cat: "元组", text: "[string, number?]", expect: "[string] | [string, number] #exact" },
-  { cat: "元组", text: "[string, number?, boolean?]", expect: "[string] | [string, number] | [string, number, boolean] #exact" },
+  { cat: "元组", text: "[string, number?]", expect: "[string] | [string, number | undefined] #exact" },
+  {
+    cat: "元组",
+    text: "[string, number?, boolean?]",
+    expect: "[string] | [string, number | undefined] | [string, number | undefined, boolean | undefined] #exact",
+  },
   { cat: "元组", text: "[x: string, y: number]", expect: "[string, number] #exact" },
-  { cat: "元组", text: "[x: string, y?: number]", expect: "[string] | [string, number] #exact" },
+  { cat: "元组", text: "[x: string, y?: number]", expect: "[string] | [string, number | undefined] #exact" },
   { cat: "元组", text: "[string, ...number[]]", expect: "[string, ...number[]] #exact" },
   { cat: "元组", text: "[...string[]]", expect: "string[] #exact" },
   { cat: "元组", text: "[...string[], number]", expect: "(number | string)[] #exact" },
@@ -159,11 +163,23 @@ const CELLS: readonly Cell[] = [
   { cat: "元组", text: "[number, ...[string, boolean]]", expect: "[number, string, boolean] #exact" },
   { cat: "元组", text: "[...[string, ...number[]]]", expect: "[string, ...number[]] #exact" },
   { cat: "元组", text: "[string, ...number, boolean]", expect: "undefined" },
-  { cat: "元组", text: "[a: string, b?: number, ...rest: boolean[]]", expect: "[string, ...boolean[]] | [string, number, ...boolean[]] #exact" },
+  {
+    cat: "元组",
+    text: "[a: string, b?: number, ...rest: boolean[]]",
+    expect: "[string, ...boolean[]] | [string, number | undefined, ...boolean[]] #exact",
+  },
   { cat: "元组", text: "[[string, number], boolean]", expect: "[[string, number], boolean] #exact" },
   { cat: "元组", text: "Readonly<[string, number]>", expect: "undefined" },
-  { cat: "元组", text: "[a?: 1, b?: 2, c?: 3, d?: 4, e?: 5, f?: 6, g?: 7, ...number[]]", expect: "(1 | 2 | 3 | 4 | 5 | 6 | 7 | number)[] #exact" },
-  { cat: "元组", text: "[a?: 1, b?: 2, ...number[]]", expect: "[...number[]] | [1, ...number[]] | [1, 2, ...number[]] #exact" },
+  {
+    cat: "元组",
+    text: "[a?: 1, b?: 2, c?: 3, d?: 4, e?: 5, f?: 6, g?: 7, ...number[]]",
+    expect: "(1 | undefined | 2 | 3 | 4 | 5 | 6 | 7 | number)[] #exact",
+  },
+  {
+    cat: "元组",
+    text: "[a?: 1, b?: 2, ...number[]]",
+    expect: "[...number[]] | [1 | undefined, ...number[]] | [1 | undefined, 2 | undefined, ...number[]] #exact",
+  },
   { cat: "元组", text: "[...Set<string>]", expect: "undefined" },
   { cat: "元组", text: "[...number[], string[]]", expect: "(string[] | number)[] #exact" },
   { cat: "元组", text: "[x: string, y: number, z: boolean]", expect: "[string, number, boolean] #exact" },
@@ -207,8 +223,10 @@ const CELLS: readonly Cell[] = [
   { cat: "对象", text: "{ readonly a: number }", expect: "{ a: number } #exact" },
   { cat: "对象", text: "{ a: { b: { c: string } } }", expect: "{ a: { b: { c: string } } } #exact" },
   { cat: "对象", text: '{ "quoted": number }', expect: "{ quoted: number } #exact" },
+  { cat: "对象", text: '{ "a-b": number }', expect: '{ "a-b": number } #exact' },
   // 数字键 / 计算键成员。
   { cat: "对象", text: "{ 0: number }", expect: '{ "0": number } #exact' },
+  { cat: "对象", text: "{ 1: number }", expect: '{ "1": number } #exact' },
   { cat: "对象", text: "{ 0xff: number }", expect: '{ "255": number } #exact' },
   { cat: "对象", text: "{ 1_000: string }", expect: '{ "1000": string } #exact' },
   { cat: "对象", text: "{ [-1]: number }", expect: "{ } #exact" },
@@ -278,7 +296,11 @@ const CELLS: readonly Cell[] = [
   { cat: "函数类型", text: "(cb: (x: number) => void) => void", expect: "((number) => undefined) => undefined #path" },
   { cat: "函数类型", text: "(x: { a: number }) => { b: string }", expect: "({ a: number }) => { b: string } #path" },
   { cat: "函数类型", text: "(x: T) => T", envs: NAMED_ENVS },
-  { cat: "函数类型", text: "(x?: [string, number?]) => void", expect: "(x?: [string] | [string, number]) => undefined #path" },
+  {
+    cat: "函数类型",
+    text: "(x?: [string, number?]) => void",
+    expect: "(x?: [string] | [string, number | undefined]) => undefined #path",
+  },
   { cat: "函数类型", text: "(m: Map<string, number>) => void" },
   // ---- 构造器类型
   { cat: "构造器类型", text: "new (x: number) => string", expect: "(number) => string #path" },
@@ -425,7 +447,7 @@ const CELLS: readonly Cell[] = [
   { cat: "别名链", text: "WithDefault<undefined>", expect: "{ v: undefined } #exact" },
   { cat: "别名链", text: "keyof Pair<number, string>", expect: '"a" | "b" #exact' },
   { cat: "别名链", text: 'Pair<number, string>["a"]', expect: "number #exact" },
-  { cat: "别名链", text: "Cat", envs: NAMED_ENVS, expect: "{ name: any, meow: () => string } #exact", everyEnv: true },
+  { cat: "别名链", text: "Cat", envs: NAMED_ENVS, expect: "{ name: string, meow: () => string } #exact", everyEnv: true },
   { cat: "别名链", text: "Color", envs: NAMED_ENVS, expect: '0 | "g" #exact', everyEnv: true },
   { cat: "别名链", text: "CallSig", envs: NAMED_ENVS, expect: "(number) => string #path" },
   { cat: "别名链", text: "Idx", envs: NAMED_ENVS, expect: "{ [k: string]: number } #exact" },
@@ -468,7 +490,7 @@ const CELLS: readonly Cell[] = [
   { cat: "内建泛型", text: "Promise<number>", expect: "promise<number> #exact" },
   { cat: "内建泛型", text: "Promise", expect: "promise<any> #exact" },
   { cat: "内建泛型", text: "Record<string, number>", expect: "{ [k: string]: number } #exact" },
-  { cat: "内建泛型", text: 'Record<"a", number>', expect: '{ [k: "a"]: number } #exact' },
+  { cat: "内建泛型", text: 'Record<"a", number>', expect: "{ a: number } #exact" },
   { cat: "内建泛型", text: "Record<string, { a: number }>", expect: "{ [k: string]: { a: number } } #exact" },
   { cat: "内建泛型", text: "Map<string, Set<number>>" },
   { cat: "内建泛型", text: "Array<{ price: number }>", expect: "{ price: number }[] #exact" },
@@ -482,7 +504,7 @@ const CELLS: readonly Cell[] = [
   { cat: "内建泛型", text: "WeakMap<object, Set<string>>" },
   { cat: "内建泛型", text: "Promise<Map<string, number>>" },
   { cat: "内建泛型", text: "Record<string, string[]>", expect: "{ [k: string]: string[] } #exact" },
-  { cat: "内建泛型", text: "Record<'a', { get x(): number }>", expect: '{ [k: "a"]: { x: number } } #exact' },
+  { cat: "内建泛型", text: "Record<'a', { get x(): number }>", expect: "{ a: { x: number } } #exact" },
   { cat: "内建泛型", text: "Map<string, number>[]" },
   // 迭代协议泛型：迭代协议结构（元素域随实参走）。`Iterable<T>` / `AsyncIterable<T>`
   // 的迭代器方法槽带宿主实现，展示串里不列出（域里仍有该槽）。
@@ -721,5 +743,17 @@ describe("TS 类型注解映射（文本入口 ≡ 源码注解节点入口）",
       expect(absTypeForTsTypeText(text, undefined), JSON.stringify(text)).toBeUndefined();
       expect(tsTypeNodeOfText(text).node, `node ${JSON.stringify(text)}`).toBeUndefined();
     }
+  });
+
+  it("object 关键字与空对象字面量（{}）带对象种类观察面", () => {
+    const objectKeyword = absTypeForTsTypeText("object", undefined)!;
+    expect(objectKeyword.facets?.objKind).toBe("object");
+    const empty = absTypeForTsTypeText("{}", undefined)!;
+    expect(empty.facets?.objKind).toBe("empty");
+    const spacedEmpty = absTypeForTsTypeText("{ }", undefined)!;
+    expect(spacedEmpty.facets?.objKind).toBe("empty");
+    // 非空对象 / 索引签名对象不是空对象字面量。
+    expect(absTypeForTsTypeText("{ a: number }", undefined)!.facets?.objKind).toBeUndefined();
+    expect(absTypeForTsTypeText("{ [k: string]: number }", undefined)!.facets?.objKind).toBeUndefined();
   });
 });

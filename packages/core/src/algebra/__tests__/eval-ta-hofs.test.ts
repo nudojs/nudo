@@ -139,8 +139,8 @@ describe("TA HOF 返回面对齐数组 HOF 口径", () => {
     expect(shape(`export function f() { return new BigInt64Array([1n]).map((x) => x + 1n); }`)).toBe("[bigint]");
   });
 
-  it("filter → 元素域 [] | [number]（Bug 100 已知计数下 0/1 保留子序列精确）", () => {
-    expect(shape(`export function f() { return new Uint8Array([1]).filter((x) => x > 0); }`)).toBe("[] | [number]");
+  it("filter → 同族 TypedArray（原生返回新视图；元素域 number，长度不可判）", () => {
+    expect(shape(`export function f() { return new Uint8Array([1]).filter((x) => x > 0); }`)).toBe("Uint8Array");
   });
 
   it("every/some → boolean（谓词真值不可判时诚实不精确；Bug 100 已知计数下具体谓词折精确布尔）", () => {
@@ -226,7 +226,7 @@ describe("控制组与边界", () => {
     expect(s).toContain("undefined");
   });
 
-  it("非回调 TA 方法维持 unknown 口径（fill 未建模，不假抛）", () => {
+  it("非回调 TA 方法不假抛（fill 结果按同族 TA 建模）", () => {
     expect(val(`export function f() { try { new Uint8Array(8).fill(1); return "no-throw"; } catch (e) { return "caught"; } }`))
       .toEqual({ ok: true, value: "no-throw" });
   });

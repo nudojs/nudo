@@ -270,3 +270,92 @@ describe("键在场按属性归属判定（standard 面：库函数 checkNode �
     }
   });
 });
+
+describe("索引签名的键域判定（string / number 与生成产物同口径）", () => {
+  const indexed = (key: Abs): Abs =>
+    abs(
+      { k: "obj", slots: {}, index: { key, value: num() }, open: true },
+      undefined,
+      undefined,
+      "exact",
+    );
+
+  it("string 键域接受所有自有键（含 '0' / '20' / '1d'）；number 键域只接受规范非负整数串；生成的 __nudoCheck 与库函数同裁决", async () => {
+    // 库函数版 checkNode
+    const { node: strNode } = absToSchemaNode(indexed(str()));
+    expect(validateSchemaNode(strNode, { "0": 1, "20": 2, "1d": 3 }).issues).toBeUndefined();
+    const { node: numNode } = absToSchemaNode(indexed(num()));
+    expect(validateSchemaNode(numNode, { "0": 1, "1": 2, "20": 3 }).issues).toBeUndefined();
+    expect(validateSchemaNode(numNode, { "1d": 1 }).issues?.[0]?.path).toEqual(["1d"]);
+    expect(validateSchemaNode(numNode, { "01": 1 }).issues?.[0]?.path).toEqual(["01"]);
+
+    // 生成产物（内联校验器）：模板字面量里的 \d 必须真生成（改前退化成字面 d）
+    const mod = absToStandardSchemaModule({ numIdx: indexed(num()), strIdx: indexed(str()) });
+    expect(mod.source).not.toContain("[1-9]d*");
+    expect(mod.source).toContain("[1-9]\\d*");
+    const loaded = await loadGeneratedModule(mod.source);
+    expect(loaded.numIdx!["~standard"].validate({ "0": 1, "1": 2, "20": 3 }).issues).toBeUndefined();
+    expect(loaded.numIdx!["~standard"].validate({ "5d": 1 }).issues?.[0]?.path).toEqual(["5d"]);
+    expect(loaded.numIdx!["~standard"].validate({ "1d": 1 }).issues?.[0]?.path).toEqual(["1d"]);
+    expect(loaded.strIdx!["~standard"].validate({ "0": 1, "20": 2, "5d": 3 }).issues).toBeUndefined();
+  });
+});
+
+const tupleOf = (elements: Abs[], rest?: Abs): Abs =>
+  abs({ k: "tuple", elements, ...(rest !== undefined ? { rest } : {}) }, undefined, undefined, "exact");
+
+const facetObj = (facets: Abs["facets"]): Abs => ({
+  shape: { k: "obj", slots: {} },
+  conf: "exact",
+  facets,
+});
+
+describe("Map / Set / object 关键字节点的库函数与产物同裁决", () => {
+  it("map / set 节点按键值域校验（不是方法槽对象）", async () => {
+    const map = facetObj({ brand: "Map", genElements: [tupleOf([str(), num()])] });
+    const set = facetObj({ brand: "Set", genElements: [num()] });
+    const mod = absToStandardSchemaModule({ m: map, s: set });
+    const loaded = await loadGeneratedModule(mod.source);
+
+    const cells: ReadonlyArray<readonly [string, "m" | "s", Abs, unknown, boolean]> = [
+      ["map ok", "m", map, new Map([["a", 1]]), true],
+      ["map empty", "m", map, new Map(), true],
+      ["map value", "m", map, new Map([["a", "x"]]), false],
+      ["map plain-object", "m", map, {}, false],
+      ["set ok", "s", set, new Set([1, 2]), true],
+      ["set element", "s", set, new Set(["x"]), false],
+      ["set array", "s", set, [1], false],
+    ];
+    for (const [label, name, a, value, ok] of cells) {
+      const lib = validateSchemaNode(absToSchemaNode(a).node, value).issues === undefined;
+      const emitted = loaded[name]!["~standard"].validate(value).issues === undefined;
+      expect({ label, lib, emitted }, label).toEqual({ label, lib: ok, emitted: ok });
+    }
+  });
+
+  it("object / {} 关键字：库函数与内联同裁决（不按 plain-object）", async () => {
+    const objectKind = facetObj({ objKind: "object" });
+    const emptyKind = facetObj({ objKind: "empty" });
+    const mod = absToStandardSchemaModule({ o: objectKind, e: emptyKind });
+    const loaded = await loadGeneratedModule(mod.source);
+
+    const cells: ReadonlyArray<readonly [string, "o" | "e", Abs, unknown, boolean]> = [
+      ["object array", "o", objectKind, [], true],
+      ["object function", "o", objectKind, () => 1, true],
+      ["object date", "o", objectKind, new Date(0), true],
+      ["object number", "o", objectKind, 1, false],
+      ["object string", "o", objectKind, "x", false],
+      ["object null", "o", objectKind, null, false],
+      ["object undefined", "o", objectKind, undefined, false],
+      ["empty number", "e", emptyKind, 1, true],
+      ["empty bigint", "e", emptyKind, 0n, true],
+      ["empty null", "e", emptyKind, null, false],
+      ["empty undefined", "e", emptyKind, undefined, false],
+    ];
+    for (const [label, name, a, value, ok] of cells) {
+      const lib = validateSchemaNode(absToSchemaNode(a).node, value).issues === undefined;
+      const emitted = loaded[name]!["~standard"].validate(value).issues === undefined;
+      expect({ label, lib, emitted }, label).toEqual({ label, lib: ok, emitted: ok });
+    }
+  });
+});

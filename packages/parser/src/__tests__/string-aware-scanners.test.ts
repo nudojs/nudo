@@ -8,6 +8,7 @@ import { describe, it, expect } from "vitest";
 import { parse } from "../parse.ts";
 import { extractDirectives } from "../directives.ts";
 import { litValue } from "@nudojs/core";
+import { splitTopLevelArgs } from "@nudojs/core/internal";
 
 function firstCase(source: string) {
   const results = extractDirectives(parse(source));
@@ -68,5 +69,25 @@ function f(a, b) { return a; }
     expect(d.argsAbs).toHaveLength(2);
     expect(litValue(d.argsAbs[0]!)).toEqual({ ok: true, value: "a,b" });
     expect(litValue(d.argsAbs[1]!)).toEqual({ ok: true, value: 2 });
+  });
+
+  it("an escaped quote inside a string arg does not close it — the split layer agrees with the value layer", () => {
+    const d = firstCase(`
+/**
+ * @nudo:case "esc" ("a\\"b", 2) => "a\\"b2"
+ */
+function join2(s, n) { return s + n; }
+`);
+    expect(d.argsAbs).toHaveLength(2);
+    expect(litValue(d.argsAbs[0]!)).toEqual({ ok: true, value: 'a"b' });
+    expect(litValue(d.argsAbs[1]!)).toEqual({ ok: true, value: 2 });
+  });
+
+  it("escaped backslash is not an escape of the closing quote; malformed text falls back to hard quote splitting", () => {
+    expect(splitTopLevelArgs(String.raw`"a\\"`)).toEqual([String.raw`"a\\"`]);
+    expect(splitTopLevelArgs(String.raw`"a\"b", 2`)).toEqual([String.raw`"a\"b"`, "2"]);
+    // `"C:\dir\"` 不是合法 JS 字面量（`\` 吃掉了闭合引号）：转义感知会留下未闭合的串
+    // ⇒ 回落到按引号硬切，后面的实参不被吞进「串」里。
+    expect(splitTopLevelArgs(String.raw`"C:\dir\", 1`)).toEqual([String.raw`"C:\dir\"`, "1"]);
   });
 });

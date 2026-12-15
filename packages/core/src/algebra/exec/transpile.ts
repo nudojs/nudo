@@ -27,6 +27,7 @@ import {
   guardAliasesAfterStmt,
 } from "./transpile/stmt/fn-body.ts";
 import { guardAliasInitsOf, setGuardAliasInits } from "./transpile/stmt/predicates-nullish.ts";
+import { degradedTopLevelSource, noteUnsupported } from "./transpile/degrade.ts";
 
 export type { TranspileOptions, TranspileMeta } from "./transpile/types.ts";
 export {
@@ -242,9 +243,15 @@ function emitModuleUnit(
   // 合法源被判 nudo:module-throw）。名字空间自身没有对象模型 ⇒ 合并形态下
   // 保留原值绑定（成员投影仍按既有精度口径）。
   const nsMergedValueNames = moduleValueBindingNames(file.program.body);
+  // 与 class 声明合并的 namespace：成员名进类规格（与书写顺序无关的预扫）。
+  const nsMergedClassMembers = nsMergedClassMembersOf(file.program.body);
   const nsOpaqueNames = new Set<string>();
+  // 局部降级记录（严格路径不创建、不改变任何产物字节）
+  const unsupportedRecords =
+    opts.degradeUnsupported === true ? (opts.unsupportedRecords ?? []) : undefined;
   const scopedOpts: TranspileOptions = {
     ...opts,
+    ...(unsupportedRecords ? { unsupportedRecords } : {}),
     destrTmpSeq,
     tryTmpSeq,
     stmtEmit,
@@ -253,6 +260,10 @@ function emitModuleUnit(
     // 模块顶层 fork 臂内被调命名函数（顶层 `function` / `const f = () =>`）的
     // 自由写解析面；模块是最外层作用域 ⇒ 无遮蔽扣除。
     scopeFns: moduleScopeFns,
+    // 臂站点「不可追踪被调写隔离」检查面（惰性捕获分析：只有真出现不可追踪
+    // 被调 / 直接 eval 的臂才算；见 assertForkDynamicWritesSafe）。
+    checkDynamicCallees: true,
+    forkCaptureScope: { stmts: file.program.body },
     // 模块体自身的声明是**嵌套作用域的外层**（遮蔽边界生成访问器的安全门）。
     ...(moduleShadowNames.size > 0 ? { declaredOuter: moduleShadowNames } : {}),
     // **总是覆写**（含空数组）：模块是最外层作用域边界——外层组不得漏进
@@ -262,6 +273,7 @@ function emitModuleUnit(
     // 顶层函数 `export ` 前缀判据（空集也传——缺省语义是「不发 export」）
     exportedDeclNames,
     nsMergedValueNames,
+    nsMergedClassMembers,
     nsOpaqueNames,
     ...(varEmitNames.size > 0 ? { hoistedVarNames: varEmitNames } : {}),
     ...(assumeFile ? { assumeDirectiveFile: true } : {}),
@@ -304,7 +316,14 @@ function emitModuleUnit(
         ? { ...scopedOpts, nanAliases: moduleNanAliases }
         : scopedOpts;
       setGuardAliasInits(moduleGuardAliases);
-      lines.push(transpileStatement(stmt, 0, stepOpts));
+      try {
+        lines.push(transpileStatement(stmt, 0, stepOpts));
+      } catch (e) {
+        // 局部降级：能力边界只吞**本声明**（NudoUnsupportedError 且开关开）。
+        // 其余异常照旧上抛（genuine bug 不得被降级掩盖）。
+        if (!noteUnsupported(stepOpts, e, topLevelDeclName(stmt))) throw e;
+        lines.push(degradedTopLevelSource(stmt, 0, stepOpts));
+      }
       // NaN 别名链与改前同口径：有变量声明（别名可能在后续语句里诞生）或已继承别名时推进
       if (moduleHasVarDecl || moduleNanAliases) {
         moduleNanAliases = nanAliasesAfterStmt(
@@ -319,6 +338,9 @@ function emitModuleUnit(
   } finally {
     setGuardAliasInits(savedGuardAliases);
   }
+  if (meta && unsupportedRecords && unsupportedRecords.length > 0) {
+    meta.unsupportedRecords = unsupportedRecords;
+  }
   // 无语句模块（纯类型文件）不产生 body：`[...header, body].join` 里空串
   // 自带一个换行分隔符，再喂 "\n" 会多出一个空行（无冲突 ⇒ 产物逐字不变）。
   const finalized = finalizeOpHygiene(
@@ -331,6 +353,29 @@ function emitModuleUnit(
     code: (marker === "" ? "" : `${marker}\n`) + [...header, body].join("\n"),
     meta,
   };
+}
+
+/**
+ * 顶层语句的**声明名**（降级记录的 scope）：export 包装展开取内层声明；
+ * 无名的语句（表达式 / 条件 / 循环）→ undefined。
+ */
+function topLevelDeclName(stmt: Statement): string | undefined {
+  let decl: Node = stmt;
+  if (stmt.type === "ExportNamedDeclaration" && stmt.declaration) decl = stmt.declaration;
+  else if (stmt.type === "ExportDefaultDeclaration") decl = stmt.declaration;
+  if (
+    decl.type === "FunctionDeclaration" ||
+    decl.type === "ClassDeclaration" ||
+    decl.type === "TSEnumDeclaration" ||
+    decl.type === "TSModuleDeclaration"
+  ) {
+    return (decl as { id?: { type?: string; name?: string } }).id?.name;
+  }
+  if (decl.type === "VariableDeclaration") {
+    const first = decl.declarations[0]?.id;
+    return first?.type === "Identifier" ? first.name : undefined;
+  }
+  return undefined;
 }
 
 /**
@@ -361,6 +406,81 @@ function moduleValueBindingNames(body: readonly Statement[]): Set<string> {
       const id = (decl as unknown as { id?: { type?: string; name?: string } }).id;
       if (id?.type === "Identifier" && typeof id.name === "string") out.add(id.name);
     }
+  }
+  return out;
+}
+
+/**
+ * namespace 体里**导出**的成员名，按运行时种类分表：函数声明是可调用成员，其余
+ * （变量 / 类 / enum / 嵌套 namespace / `export { x }` 转出）是属性。类型声明
+ * （interface / type alias / import）没有运行时成员，不收。导出判据与
+ * statement.ts 的 emitNamespace 同口径（`ExportNamedDeclaration` 包装）。
+ */
+function namespaceExportedMembers(body: readonly unknown[]): { props: string[]; methods: string[] } {
+  const props: string[] = [];
+  const methods: string[] = [];
+  for (const raw of body) {
+    let stmt = raw as {
+      type?: string;
+      declaration?: unknown;
+      specifiers?: Array<{ type?: string; exported?: { name?: string; value?: unknown } }>;
+      id?: { name?: string };
+      declarations?: Array<{ id?: unknown }>;
+    };
+    if (stmt.type !== "ExportNamedDeclaration") continue;
+    if (!stmt.declaration) {
+      for (const spec of stmt.specifiers ?? []) {
+        const exp = spec.exported?.name ?? spec.exported?.value;
+        if (typeof exp === "string") props.push(exp);
+      }
+      continue;
+    }
+    stmt = stmt.declaration as typeof stmt;
+    if (
+      stmt.type === "ImportDeclaration" ||
+      stmt.type === "TSInterfaceDeclaration" ||
+      stmt.type === "TSTypeAliasDeclaration"
+    ) {
+      continue;
+    }
+    if (stmt.type === "FunctionDeclaration" && stmt.id?.name) methods.push(stmt.id.name);
+    else if (stmt.type === "VariableDeclaration") {
+      const names = new Set<string>();
+      for (const d of stmt.declarations ?? []) collectPatternNames(d.id as Node | undefined, names);
+      props.push(...names);
+    } else if (stmt.id?.name) props.push(stmt.id.name);
+  }
+  return { props, methods };
+}
+
+/**
+ * 与顶层 **class** 声明合并的 namespace（`class C {…} namespace C { export const y … }`）
+ * → namespace 体导出的成员名。引擎没有 namespace 对象模型：类规格带着这份名字
+ * （`unmodeledStatics`）⇒ 类值的静态读 / 调用命中 ⇒ unknown，不折 exact
+ * undefined / never throws。预扫全模块 ⇒ 与 namespace / class 的书写顺序无关。
+ */
+function nsMergedClassMembersOf(
+  body: readonly Statement[],
+): Map<string, { props: string[]; methods: string[] }> {
+  const classNames = new Set<string>();
+  for (const stmt of body) {
+    const decl = stmt.type === "ExportNamedDeclaration" ? stmt.declaration : stmt;
+    if (decl?.type === "ClassDeclaration" && decl.id) classNames.add(decl.id.name);
+  }
+  const out = new Map<string, { props: string[]; methods: string[] }>();
+  for (const stmt of body) {
+    const decl = (stmt.type === "ExportNamedDeclaration" ? stmt.declaration : stmt) as {
+      type?: string;
+      id?: { type?: string; name?: string };
+      body?: { type?: string; body?: unknown[] };
+    } | null | undefined;
+    if (decl?.type !== "TSModuleDeclaration") continue;
+    const name = decl.id?.type === "Identifier" ? decl.id.name : undefined;
+    if (!name || !classNames.has(name)) continue;
+    const members = namespaceExportedMembers(
+      decl.body?.type === "TSModuleBlock" ? decl.body.body ?? [] : [],
+    );
+    if (members.props.length > 0 || members.methods.length > 0) out.set(name, members);
   }
   return out;
 }

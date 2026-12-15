@@ -175,3 +175,49 @@ describe("已知召回损失：无约束下标的真实 TypeError 穿门（oobUn
     expect(sigOf(r, "h")).toMatch(/^1 \| 2 \| undefined\b/);
   });
 });
+
+describe("局部降级：unsupported syntax 只连坐受损入口", () => {
+  it("using 声明降级为 warning + degraded 计数，兄弟入口仍完整分析", () => {
+    const r = check(`export function bad(){ using x = foo(); }
+export function good(){ return 1; }`);
+    expect(r.summary.degraded).toBe(1);
+    const warnings = r.issues.filter((i) => i.code === "nudo:unsupported-syntax");
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]!.severity).toBe("warning");
+    expect(warnings[0]!.fn).toBe("bad");
+    expect(warnings[0]!.message).toContain("unsupported syntax (using)");
+    expect(l2Count(r, "bad")).toBeGreaterThan(0);
+    expect(l2Count(r, "good")).toBe(0);
+    expect(sigOf(r, "good")).toMatch(/^1\b/);
+  });
+});
+
+/**
+ * 入口 may-throw 必须从**该入口自己的模块初始状态**求值：兄弟入口的 L2 求值
+ * 会执行函数体（改写模块级 `let`），若共用一份活实例，后求值的入口读到的
+ * 就是被前一个入口污染的状态 ⇒ 假绿（`init()` 先被求值时 `use()` 不漏抛）。
+ */
+describe("entry may-throw starts from each entry's own module state", () => {
+  const initFirst = `let cfg: { n: number } | undefined = undefined;
+export function init(): number { cfg = { n: 1 }; return cfg.n; }
+export function use(): number { return cfg.n; }
+`;
+  const useFirst = `let cfg: { n: number } | undefined = undefined;
+export function use(): number { return cfg.n; }
+export function init(): number { cfg = { n: 1 }; return cfg.n; }
+`;
+
+  it("reports the same may-throw for both declaration orders", () => {
+    for (const [name, src] of [
+      ["initFirst", initFirst],
+      ["useFirst", useFirst],
+    ] as const) {
+      const r = checkSource(`/t/live-state-${name}.ts`, src, pTrue, stdOpts);
+      expect(l2Count(r, "use"), name).toBe(1);
+      expect(sigOf(r, "use"), name).toMatch(/throws TypeError/);
+      // 兄弟入口自身的结论不受影响
+      expect(l2Count(r, "init"), name).toBe(0);
+      expect(sigOf(r, "init"), name).toBe("1");
+    }
+  });
+});

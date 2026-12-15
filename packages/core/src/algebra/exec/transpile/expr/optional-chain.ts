@@ -18,7 +18,8 @@
  */
 import type { Expression, Node } from "@babel/types";
 import type { TranspileOptions } from "../types.ts";
-import { isExpression, internalTmpNameSet, privateNameKeyOf } from "../helpers.ts";
+import { expandAliasNames, isExpression, internalTmpNameSet, privateNameKeyOf } from "../helpers.ts";
+import { forkArmThunk, forkBindingDecls, forkJoinBindings } from "../emit.ts";
 import { REGEX_STATEFUL_NAMES } from "../ops.ts";
 import { emitTranspileExpression as transpileExpression } from "../transpile-dispatch.ts";
 import { emitArgList } from "../call-args.ts";
@@ -516,11 +517,29 @@ function delOpSrc(
   // deleteProperty 陷阱仍只经 $delRes 派发一次。
   return `(() => { const ${tmp.delP} = ${parentSrc}; const ${tmp.delK} = ${keySrc}; const ${tmp.delN} = $del(${tmp.delP}, ${tmp.delK}); const ${tmp.delR} = $delRes(${tmp.delP}, ${tmp.delK}); ${writeback(tmp.delN)} return ${tmp.delR}; })()`;
 }
+
+/** 可选链 delete 的发射上下文。 */
+export type DeleteChainEmit = {
+  opts: TranspileOptions;
+  /**
+   * 写回：新父对象 → 语句源。只在「链走通」臂里执行——该臂的接收者已过
+   * `$removeNullish`，故根读同样按剪枝口径（见 operators.ts 的构造），
+   * 不应对 union 根做裸 `$set`（假 TypeError）。
+   */
+  writeback?: (newParentSrc: string) => string;
+  /**
+   * 写回会写入的根绑定名（可重绑根）。非空 ⇒ 短路 fork 走**绑定-join
+   * 协议**（快照 + 两臂结束态 join）：`$fork` 本身只保证两臂都跑，臂内
+   * 对自由绑定的裸写会盖掉另一臂的值——`delete o?.a` 的短路臂（o 保持
+   * 原值含 undefined）与删除臂的后置域必须 join，否则返回域丢 nullish。
+   */
+  bindings?: readonly string[];
+};
 export function emitDeleteChainFrom(
   hops: ChainHop[],
   i: number,
   valSrc: string,
-  writeback?: (newParentSrc: string) => string,
+  emit: DeleteChainEmit,
 ): string | undefined {
   if (i >= hops.length) return undefined;
   const hop = hops[i]!;
@@ -528,43 +547,61 @@ export function emitDeleteChainFrom(
   // 避开用户标识符词形（登记于 flattenChain ⇒ 与读链同源同组名）。
   const tmp = tmpNamesOf(hops);
   const isLast = i === hops.length - 1;
-  const delShortCircuit = (recv: string, body: string): string =>
-    `((${tmp.delOc}) => $fork($nullishTest(${tmp.delOc}), () => $lit(true), () => ${body}))(${recv})`;
+  // 直接 const 别名伙伴同快照（`const b = o` 时只重绑 o 会断开 b 的引用）
+  const bindings = expandAliasNames(emit.bindings ?? [], emit.opts);
+  const delShortCircuit = (recv: string, body: string): string => {
+    if (bindings.length === 0) {
+      return `((${tmp.delOc}) => $fork($nullishTest(${tmp.delOc}), () => $lit(true), () => ${body}))(${recv})`;
+    }
+    // 接收者经**实参**注入（表达式位求值在 arrow 作用域之外）：嵌套可选跳
+    // 的接收者表达式引用外层 `${tmp.delOc}` 时不会被内层形参遮蔽 / 撞 TDZ。
+    return [
+      `((${tmp.delOc}) => {`,
+      ...forkBindingDecls(bindings, "  ", emit.opts),
+      `  const ${tmp.delR} = $fork($nullishTest(${tmp.delOc}), ${forkArmThunk([`return $lit(true);`], 0, bindings, emit.opts)}, ${forkArmThunk([`return (${body});`], 1, bindings, emit.opts)});`,
+      ...forkJoinBindings(bindings, "  ", emit.opts),
+      `  return ${tmp.delR};`,
+      `})(${recv})`,
+    ].join("\n");
+  };
   if (hop.kind === "get") {
     const delKey = hop.delKeySrc ?? `$lit(${hop.key})`;
     const readOpts = hop.symbolKey ? ", { symbolKey: true }" : "";
     if (isLast) {
       return hop.optional
-        ? delShortCircuit(valSrc, delOpSrc(`$removeNullish(${tmp.delOc})`, delKey, tmp, writeback))
-        : delOpSrc(valSrc, delKey, tmp, writeback);
+        ? delShortCircuit(
+            valSrc,
+            delOpSrc(`$removeNullish(${tmp.delOc})`, delKey, tmp, emit.writeback),
+          )
+        : delOpSrc(valSrc, delKey, tmp, emit.writeback);
     }
     if (hop.optional) {
       const rest = emitDeleteChainFrom(
         hops,
         i + 1,
         `$get($removeNullish(${tmp.delOc}), ${hop.key}${readOpts})`,
-        writeback,
+        emit,
       );
       return rest === undefined ? undefined : delShortCircuit(valSrc, rest);
     }
-    return emitDeleteChainFrom(hops, i + 1, `$get(${valSrc}, ${hop.key}${readOpts})`, writeback);
+    return emitDeleteChainFrom(hops, i + 1, `$get(${valSrc}, ${hop.key}${readOpts})`, emit);
   }
   if (hop.kind === "idx") {
     if (isLast) {
       return hop.optional
-        ? delShortCircuit(valSrc, delOpSrc(`$removeNullish(${tmp.delOc})`, hop.keySrc, tmp, writeback))
-        : delOpSrc(valSrc, hop.keySrc, tmp, writeback);
+        ? delShortCircuit(valSrc, delOpSrc(`$removeNullish(${tmp.delOc})`, hop.keySrc, tmp, emit.writeback))
+        : delOpSrc(valSrc, hop.keySrc, tmp, emit.writeback);
     }
     if (hop.optional) {
       const rest = emitDeleteChainFrom(
         hops,
         i + 1,
         `$idx($removeNullish(${tmp.delOc}), ${hop.keySrc})`,
-        writeback,
+        emit,
       );
       return rest === undefined ? undefined : delShortCircuit(valSrc, rest);
     }
-    return emitDeleteChainFrom(hops, i + 1, `$idx(${valSrc}, ${hop.keySrc})`, writeback);
+    return emitDeleteChainFrom(hops, i + 1, `$idx(${valSrc}, ${hop.keySrc})`, emit);
   }
   return undefined; // call/invoke/invokeKey/len 中缀：delete 目标父链不可发射
 }

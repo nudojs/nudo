@@ -230,7 +230,9 @@ function jsonStringifyTotal(a: Abs, seen: Set<object> = new Set()): boolean {
   if (s.k === "eff") return true; // Promise / 生成器对象 → "{}"，恒不抛
   if (s.k === "prim") {
     const t = (s as { type?: string }).type;
-    return t !== "bigint" && t !== "symbol"; // symbol → OMIT；bigint 已定抛
+    // ES 规范：symbol 在对象位省略、数组位折 null、顶层返 undefined，永不抛；
+    // 仅 bigint 原生定抛 TypeError。
+    return t !== "bigint";
   }
   if (s.k === "tuple") {
     if (seen.has(a as object)) return false; // 环 → 原生定抛 cyclic TypeError

@@ -130,6 +130,7 @@ Off by default — a forged cache report could hide violations, so enable it onl
 | `NUDO_CACHE_MAX_FILES` | Session LRU `maxFiles` | `64` | Integer; `0` / `off` disables the layer; clamped to 65,536. |
 | `NUDO_CACHE_MAX_FNS` | Session LRU `maxFns` | `1024` | Same rules as above. |
 | `NUDO_CACHE_MAX_EVALRUNS` | Session LRU `maxEvalRuns` | `32` | Same rules as above. |
+| `NUDO_MEMORY_BUDGET_MB` | Memory budget of the `nudo` CLI (releases unused analysis caches at file boundaries) | a quarter of the V8 heap limit | Size in MiB; `0` / `off` disables the budget; any other value falls back to the default. Results are identical — memory-vs-speed only; see [Performance](../guides/performance.md). |
 | `NUDO_DEPS_CACHE_DIR` | Cross-project `@types` harvest cache root | `~/.cache/nudo/deps` | Path, or `off` / `0` to disable the deps layer. Fail-open; see [Performance](../guides/performance.md). |
 | `NUDO_DEPS_CACHE_MAX_MB` | Deps cache size cap | `256` | Size in MiB; any other value falls back to the default. After each write the oldest entries are evicted (FIFO by mtime) until the directory fits; the entry just written is never evicted. |
 | `NUDO_HARVEST_NODE` | `@types/node` harvest | enabled | `off` disables harvesting Node APIs (explicit skip, not a silent fallback). |

@@ -6,10 +6,16 @@
  * 对 skip 的口径一致：不评估 body、退出 L1/L2 门禁。
  */
 import type { Abs } from "@nudojs/core";
-import { extractDirectivesQuiet, listFnDirectiveScopes, parse } from "@nudojs/parser";
+import {
+  collectClassSkipDirectives,
+  extractDirectivesQuiet,
+  listFnDirectiveScopes,
+  parse,
+} from "@nudojs/parser";
 
 /**
- * 每个带 `@nudo:skip` 的顶层函数 → 声明的返回 Abs；`null` = 未声明返回类型。
+ * 每个带 `@nudo:skip` 的顶层函数/类 → 声明的返回（类：值）Abs；`null` = 未声明类型。
+ * 顶层类 skip 额外展开成员入口（`A.m` → `null`）。
  * 解析失败（语法错误等）→ 空表（check 退回默认路径，不静默吞函数）。
  *
  * BUG-283：scope 名**不唯一**（同名嵌套函数）⇒ 返回表按**名字**建，因此
@@ -42,6 +48,16 @@ export function collectSkipReturns(source: string): Map<string, Abs | null> {
     if (!skip || skip.kind !== "skip") continue;
     if ((fn.depth ?? 0) !== (shallowest.get(fn.name) ?? 0)) continue;
     out.set(fn.name, skip.returns ?? null);
+  }
+  // 顶层类声明的 `@nudo:skip` = 跳过**整个类体**（与函数 skip 同口径）：
+  // 类自身入口按声明值上屏，成员入口（`A.m`）一并退出评估。函数不是类的
+  // 指令作用域（core listFnDirectiveScopes 只收函数），抽取单源在 parser
+  // 的 collectClassSkipDirectives（与函数 skip 共用同一 SKIP 文法）。
+  for (const cls of collectClassSkipDirectives(ast)) {
+    if (!out.has(cls.name)) out.set(cls.name, cls.returns);
+    for (const member of cls.memberNames) {
+      if (!out.has(member)) out.set(member, null);
+    }
   }
   return out;
 }

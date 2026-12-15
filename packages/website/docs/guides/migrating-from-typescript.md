@@ -19,9 +19,9 @@ Related: [Mental model](../getting-started/mental-model.md) · [Why Nudo](../why
 | `.ts` / mixed package whose runtime is JS | **Retire tsc** with [`nudo migrate`](#path-r--retire-tsc-nudo-migrate) |
 | Mixed monorepo, package-by-package | Migrate **per package**; temporary coexistence only while packages remain |
 | Annotation-first `.ts` monorepo where the **type language is the product** | Stay on TypeScript (Nudo is not a `tsc` clone) |
-| npm consumers need `.d.ts` | `nudo export --format dts` as a one-way projection — not a second source of truth |
+| npm consumers need `.d.ts` | `nudo export --format dts` — the TypeScript compiler's own emit for `.ts` input, an observed projection for JS input; never a second source of truth |
 
-Nudo analyzes **JS semantics**. Pointing it at `.ts` strips annotations — use `migrate strip` for that, then retire.
+Nudo analyzes **JS semantics**. `.ts` input is accepted — annotations become declared domains and feed the `.d.ts` output — but the gate stays Abs implication, not `tsc` assignability; `migrate strip` reduces the source to JS when you retire.
 
 ## What changes (and what does not)
 
@@ -31,7 +31,7 @@ Nudo analyzes **JS semantics**. Pointing it at `.ts` strips annotations — use 
 | `tsc --noEmit` in CI | `nudo check` in CI (still prints signatures on success) |
 | `interface` / mapped types as obligations | Sidecar `*.nudo.js` builders (`fn`, `shape`, `number().gt(0)`) + optional `@nudo:contract` |
 | Hover shows declared type | Hover / inlay show Abs facts (term / pred / conf) |
-| `.d.ts` is the model | `.d.ts` is a **lossy export**; Abs is the model |
+| `.d.ts` is the model | `.d.ts` is ecosystem output — tsc's own emit for `.ts` input, an observed export otherwise; Abs is the model |
 | Refactors change annotations | Refactors change **evidence** (call sites) and/or **contracts** |
 
 **Work modes** (same checker):

@@ -1477,6 +1477,7 @@
       "endDerivationSession",
       "enterCall",
       "enterEvalCallBudgetSession",
+      "entryIsolationOf",
       "entryThisReceiverOf",
       "entryThisReceiverTypeTextOf",
       "errorTypeAbs",
@@ -1600,6 +1601,7 @@
       "setMemberDiagCollector",
       "setModuleInitThrowCollector",
       "setPublishGateShadow",
+      "setSourceEscapeDeriver",
       "sidecarSpecsOf",
       "sourceHasCjsExports",
       "sourceHasModuleDependency",
@@ -1637,6 +1639,7 @@
       "typeParamEnvForFunction",
       "unionTruncationTexts",
       "unnamedEntryTexts",
+      "unsupportedRecordsOf",
       "valueTypeTextsForSource",
       "viewTemplateParts",
       "walkTopLevelChars",
@@ -1670,6 +1673,7 @@
       "EntryParamDomain",
       "EvalFallbackStats",
       "EvalMemberDiag",
+      "EvalRunIsolation",
       "Evidence",
       "ExportSlotInfo",
       "ExportSpecifierInfo",
@@ -1697,6 +1701,8 @@
       "ScopedDiagChannel",
       "ScopedSlot",
       "SemanticIndex",
+      "SourceEscapeDerivation",
+      "SourceEscapeDeriver",
       "StringLiteralSpan",
       "SymbolId",
       "TemplateMeta",
@@ -1706,7 +1712,8 @@
       "TsTypeParamInfo",
       "TsTypeRefSpan",
       "TsTypeRefs",
-      "UnnamedExportMember"
+      "UnnamedExportMember",
+      "UnsupportedSyntaxRecord"
     ]
   }
 }

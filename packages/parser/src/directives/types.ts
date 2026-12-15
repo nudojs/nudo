@@ -79,7 +79,17 @@ export type ReplaceDirective = {
   typeAbs: Abs;
 };
 
-export type InlineDirective = AsDirective | ReplaceDirective;
+/**
+ * 语句级 `// @nudo:opaque [=> T]`：整条语句不转译、不求值，替换为声明值
+ * （`=> T` 缺席 ⇒ unknown）。与 `@nudo:skip` 的分工：skip 作用于函数声明、
+ * opaque 作用于承载指令的**任意语句**（表达式 / 变量声明 / 分支…）。
+ */
+export type OpaqueDirective = {
+  kind: "opaque";
+  typeAbs?: Abs;
+};
+
+export type InlineDirective = AsDirective | ReplaceDirective | OpaqueDirective;
 
 export type FileDirective = EnvDirective | MockModuleDirective;
 

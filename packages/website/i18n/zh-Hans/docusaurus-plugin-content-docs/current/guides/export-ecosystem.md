@@ -9,7 +9,7 @@ description: "用 nudo export 桥接到生态 —— .d.ts、零依赖守卫、Z
 
 > **schema 管边界；Nudo 管内部。**
 
-`nudo check` 只做校验。产物来自 **`nudo export`** —— Abs 的单向、有损投影。Abs 保持真理源；没有任何东西把投影读回来。
+`nudo check` 只做校验。产物来自 **`nudo export`**：schema / guard 面是 Abs 的单向、有损投影，`.d.ts` 对 TypeScript 输入则是 TypeScript 编译器自己的发射。门禁的真理源仍是 Abs；没有任何东西把投影读回来。
 
 ```text
 JS 代码（+ 可选侧车契约） → Abs → nudo export → 运行时校验器 / .d.ts / schema
@@ -32,6 +32,11 @@ nudo export <path> [--format dts|guard|schema|standard|all] [--dialect zod] [--o
 | `schema` | `--dialect`（目前 `zod`）可直接 import 的 Zod 模块 → `*.nudo.schema.zod.ts` | 逐 case Abs（`call@L…` / `entry@L…`） | 自己组装 schema 模块 |
 | `standard` | [Standard Schema](https://standardschema.dev) v1 模块（`~standard`，vendor `nudo`） | 侧车 / `@nudo:contract` 契约域，否则合并调用点 Abs | 接入任何 Standard Schema 库——无需 Zod 依赖 |
 | `all` | dts + guard + schema + standard | — | 出全套 |
+
+:::caution 校验器面处于实验阶段
+
+运行时校验器面 —— `guard`、`schema`（Zod）与 `standard` —— 仍是**实验性**的：证据策略（观测 / 声明、元组折叠、容器与关键字域）仍在收敛，产物由 `scripts/validator-roundtrip.ts` 对固定语料做门禁（真实运行期值必须通过、变异非法值必须拒收）。依赖它们处理不可信输入前，请固定生成产物并重跑该门禁。
+:::
 
 ## 契约先行：从侧车生成校验器
 
@@ -109,7 +114,7 @@ createUser({ name: "Ada", age: 36 });
 nudo export src/api/inline.js --format standard --out dist
 ```
 
-调用点观测到的字面量会钉死确切值（`z.literal` / lit 节点 / `=== "Ada"` 检查）。想要契约界（`gt/ge/lt/le`、`int`、字符串长度）而不是观测字面量时，加上侧车。
+调用点观测到的字面量在 guard、zod、standard 和 dts 产物中都会放宽到基类型（`"Ada"` → `string`、`36` → `number`），因为一次调用采样不是封闭的值域。想要把确切字面量或契约界（`gt/ge/lt/le`、`int`、字符串长度）钉进导出校验器时，加上侧车。
 
 诚实边界：显式契约优先投影——侧车或 `@nudo:contract` 钉住的参数/返回与调用点无关、直接进投影。只有**完全无证据**（无契约、无调用点）的导出才回退 `entry@L…`——这些参数在 Nudo 域是 `any`（无约束），但 TS 投影面输出 **`unknown`**（TS 的 top，不是关闭检查的 `any`；2026-11-06 裁定，见 [Abs / any 与 unknown](../concepts/abs.md#any-vs-unknown)）；`nudo check` 的展示面仍打印 `any`，两个概念在那里继续区分：不做猜测（导出面与 check 面共用同一份签名数据源——契约 / 调用点证据 / `entry@` 入口兜底；`@nudo:case` 调试见证**不进**发布面）。这是 `--from` 天花板（[Limits](../concepts/limits.md#调用点发现上限)），不是推断 bug。`any`/`unknown` 的分工是产品契约（[`docs/design/cli-semantics.md`](https://github.com/nudojs/nudo/blob/main/docs/design/cli-semantics.md) §2）。
 
@@ -157,15 +162,22 @@ nudo export src/api/inline.js --format guard --out dist
 ```js verify
 // === createUser Type Guards ===
 export function iscreateUserOutput(data) {
-  return typeof data === "object" && data !== null && data.id === 123 && data.name === "Ada" && data.age === 36;
+  return (
+    typeof data === "object" &&
+    data !== null &&
+    !Array.isArray(data) &&
+    typeof data.id === "number" &&
+    typeof data.name === "string" &&
+    typeof data.age === "number"
+  );
 }
 ```
 
-把打印出的函数存进模块（`src/api/users.guard.js`）再导入。选择前用你的实际载荷形状分别测一下 guard 与 schema 两条路径；权衡点是错误信息丰富度 vs 零依赖。
+（上方为简化的 JS 视图；实际生成的 `.ts` 守卫模块还带参数/返回类型标注与自有属性判定。）把打印出的函数存进模块（`src/api/users.guard.js`）再导入。选择前用你的实际载荷形状分别测一下 guard 与 schema 两条路径；权衡点是错误信息丰富度 vs 零依赖。
 
 ## TypeScript 声明（`--format dts`）
 
-每个函数一个放宽后的签名。参数位（逆变）把字面量放宽到基类型，让调用方可以传任何兼容值；返回类型保持推断精度：
+TS 家族输入的声明文本是 **TypeScript 编译器自己的发射**（`dts authority: tsc`），按导出面裁剪。下面描述的观测投影是回落通道：JavaScript 输入、`--dts-authority nudo`、CJS 风格的 TypeScript 输入，或 nudo 无法识别的导出面。走该通道时，每个函数一个放宽后的签名。纯调用点观测到的字面量会放宽到基类型，避免把消费方钉死在某一次采样值上；逐 case 精确结果保留在 JSDoc 里：
 
 ```bash
 nudo export src/api/inline.js --format dts
@@ -175,25 +187,35 @@ nudo export src/api/inline.js --format dts
 /**
  * Case: call@L5 ({ name: "Ada"; age: 36 }) => { id: 123; name: "Ada"; age: 36 }
  * @param input - { name: string; age: number }
- * @returns { id: 123; name: "Ada"; age: 36 }
+ * @returns { id: number; name: string; age: number }
  */
-export declare function createUser(input: { name: string; age: number }): { id: 123; name: "Ada"; age: 36 };
+export declare function createUser(input: { name: string; age: number }): { id: number; name: string; age: number };
 ```
 
 多个 case 时签名仍保持单个——参数跨 case 取并集并放宽；每个 case 的精确结果保留在 `Case:` JSDoc 行里（调试用外延笔记，不是契约产品）。写 `.d.ts` 文件到目录：`nudo export <file> --format dts --out <dir>`。
 
-`dts` 投影的是**模块导出面**——只有 `export` / `export default` / CJS `exports` 绑定会出现，非导出的顶层函数保持内部。契约与调用点喂同一份签名（与 `nudo check` 同数据源）；`@nudo:case` 调试见证**不进**发布面——`nudo export` 与门禁一样以 `caseMode: "none"` 分析：**没有**契约/调用点证据的参数在 `nudo check` 展示面是 `any`，在 `.d.ts` 投影面输出 TS `unknown`（nudo any ≈ TS unknown，2026-11-06 归一）——两面同源，只是作用域不同。
+`dts` 投影的是**模块导出面**——只有 `export` / `export default` / CJS `exports` 绑定会出现，非导出的顶层函数保持内部。nudo 通道上，契约与调用点喂同一份签名（与 `nudo check` 同数据源）；`@nudo:case` 调试见证**不进**发布面——`nudo export` 与门禁一样以 `caseMode: "none"` 分析：**没有**契约/调用点证据的参数保持 `any`——正是 `nudo check` 对无约束入口参数打印的值。
+
+### 声明权威
+
+| 输入 | 通道 | `.d.ts` 内容 |
+|---|---|---|
+| `.ts` / `.mts` / `.cts`，默认 `auto` | TypeScript 编译器（`dts authority: tsc`） | 导出面的编译器声明文本，逐字保留——重载仍是重载，`interface` / `enum` / `namespace` 都在 |
+| JavaScript，默认 `auto` | nudo | 每函数一条观测签名；没有证据的参数为 `any` |
+| TypeScript，`--dts-authority nudo` · CJS 风格 TS | nudo | 只发布观测到的声明——TypeScript 专有导出不进入并在 stderr 点名（`--json` 下是 `unpublishedExports`）；重载收敛为观测到的签名 |
+
+nudo 通道的产物是**观测视图**：可能比它替代的注解更不精确，Abs 没观测到的声明不会被发布。`typescript` 解析不到或声明发射失败时，`auto` / `tsc` 是 **fail-closed**——不写任何文件、退出 `1`，`action:` 行给出安装 peer 依赖或改走 `--dts-authority nudo` 两条路。完整选项面：[CLI 参考](../api/cli-reference.md#nudo-export)。
 
 ## 校验 vs 投影
 
 | | `nudo check` | `nudo export` |
 |---|---|---|
-| 角色 | Abs 上的静态蕴含门禁 | Abs 的单向投影 |
+| 角色 | Abs 上的静态蕴含门禁 | 出货产物：tsc 自己的发射（TypeScript 输入）或观测投影（JS 输入） |
 | 方向 | 读源码 + 契约 | 写产物；没人把它们读回来 |
-| 失败形态 | L1/L2 错误退出 `1` | 仅 usage / IO 错误退出 `1` |
+| 失败形态 | L1/L2 错误退出 `1` | usage / IO 错误、dts 权威失败（fail-closed）、或 nudo 通道 `.d.ts` 被判无效时退出 `1` |
 | watch | 支持 `--watch` | 一次性出货命令 |
 
-Abs 只算一次；`check` 门禁它，`export` 出货它的视图。绝不把投影当作第二套类型语言 —— 改源码契约或代码，再重新 export。
+Abs 只算一次；`check` 门禁它，`export` 出货产物（其中视图来自 Abs，但 tsc 通道的 `.d.ts` 是编译器自己的文本）。绝不把投影当作第二套类型语言 —— 改源码契约或代码，再重新 export。
 
 ## 分工
 
@@ -242,7 +264,7 @@ jobs:
 }
 ```
 
-`export` 成功退出 `0`、usage / IO 错误退出 `1` —— 它不会重跑契约门禁。与 `check` 配对（固化了 `call@` 用例时可再加 `health`）。流水线用的机器可读事实来自 `nudo check --json` / `nudo test --json`——见 [CLI 参考](../api/cli-reference.md#nudo-check)。配方：[Recipes](./recipes.md)。
+`export` 成功退出 `0`；usage / IO 错误、dts 权威失败（不落盘）、或 nudo 通道 `.d.ts` 未过有效性闸门时退出 `1` —— 它不会重跑契约门禁。与 `check` 配对（固化了 `call@` 用例时可再加 `health`）。流水线用的机器可读事实来自 `nudo check --json` / `nudo test --json`——见 [CLI 参考](../api/cli-reference.md#nudo-check)。配方：[Recipes](./recipes.md)。
 
 ## 迁移备注
 

@@ -12,6 +12,7 @@
  * **同一张表**（Bug 473）。
  */
 import { noteEvalFallback, type Abs } from "@nudojs/core";
+import { setSourceEscapeDeriver } from "@nudojs/core/internal";
 import { parse, extractInlineDirectives, type DirectiveDiag } from "@nudojs/parser";
 import { isExpression, isStatement } from "@babel/types";
 
@@ -28,6 +29,8 @@ export type EvalReplacements = {
   /** @nudo:as 覆盖表：每条 = 承载指令的那条语句（字符区间） */
   asTargets: Array<{ varName: string; stmtStart: number; stmtEnd: number }>;
   asValues: Record<string, Abs>;
+  /** 语句级 `// @nudo:opaque [=> T]`：整条语句替换为声明值（null = unknown） */
+  opaques: Array<{ stmtStart: number; stmtEnd: number; value: Abs | null }>;
 };
 
 /**
@@ -73,7 +76,7 @@ export function collectEvalReplacements(
     // 零收集时 fail-closed 空 maps + noteEvalFallback
     // 记录（无可注入项，throw 前的 parse/访问失败
     // 不影响正确性）。
-    if (acc.targets.length > 0 || acc.asTargets.length > 0) {
+    if (acc.targets.length > 0 || acc.asTargets.length > 0 || acc.opaques.length > 0) {
       throw err;
     }
     noteEvalFallback(err);
@@ -102,11 +105,12 @@ type EvalAccum = {
   values: Record<string, Abs>;
   asTargets: EvalReplacements["asTargets"];
   asValues: Record<string, Abs>;
+  opaques: EvalReplacements["opaques"];
   i: number;
 };
 
 function newAccum(): EvalAccum {
-  return { targets: [], values: {}, asTargets: [], asValues: {}, i: 0 };
+  return { targets: [], values: {}, asTargets: [], asValues: {}, opaques: [], i: 0 };
 }
 
 /** AST 下钻收集（纯函数；异常上抛给调用方决定 fail-closed 口径） */
@@ -168,6 +172,23 @@ function collectInto(
               });
             }
           }
+        } else if (d.kind === "opaque") {
+          // 语句级 opaque：按承载语句的字符区间定位（AST 节点身份，与
+          // @nudo:as 同口径）；无位置信息的节点无处可施 ⇒ 显式诊断。
+          if (typeof node.start === "number" && typeof node.end === "number") {
+            acc.opaques.push({
+              stmtStart: node.start,
+              stmtEnd: node.end,
+              value: d.typeAbs ?? null,
+            });
+          } else {
+            opts?.diags?.push({
+              code: "nudo:directive-syntax",
+              message:
+                "@nudo:opaque is attached to a statement node without source positions — the directive has no effect",
+              ...(siteOf(node) ? { at: siteOf(node) } : {}),
+            });
+          }
         } else if (d.kind === "as") {
           const varName = `__as${acc.i++}`;
           acc.asValues[varName] = d.typeAbs;
@@ -204,7 +225,7 @@ function collectInto(
         opts.diags.push({
           code: "nudo:directive-syntax",
           message:
-            "inline directive (@nudo:as / @nudo:replace) is not attached to a statement — it has no effect",
+            "inline directive (@nudo:as / @nudo:replace / @nudo:opaque) is not attached to a statement — it has no effect",
           ...(site ? { at: site } : {}),
         });
       }
@@ -251,6 +272,7 @@ export type EvalInjection = {
   replacements?: Record<string, Abs>;
   asOverrideTargets?: Array<{ varName: string; stmtStart: number; stmtEnd: number }>;
   asOverrides?: Record<string, Abs>;
+  opaqueOverrides?: Array<{ stmtStart: number; stmtEnd: number; value: Abs | null }>;
 };
 
 /**
@@ -274,13 +296,57 @@ export type EvalInjection = {
  * `collectAbsBindingsFromGraph` 的同款转译入口。
  */
 export function resolveEvalInjection(source: string): EvalInjection | undefined {
-  const { targets, values, asTargets, asValues } = collectEvalReplacements(source);
-  if (targets.length === 0 && asTargets.length === 0) return undefined;
+  return injectionOf(collectEvalReplacements(source));
+}
+
+/**
+ * 纯查询形态（**逃生舱派生器**用）：只回注入口令表，**不**落诊断、**不**记
+ * 回落。`collectEvalReplacements` 在解析失败时会 `noteEvalFallback`——派生器
+ * 是按源码给 core 的 generalize 调用点补缺省的旁路，失败必须与「无派生」
+ * 同形，不得污染回落计数。解析失败上抛，由派生器注册边界吞掉。
+ */
+export function probeEvalInjection(source: string): EvalInjection | undefined {
+  return injectionOf(collectIntoAccum(source));
+}
+
+function collectIntoAccum(source: string): EvalAccum {
+  const acc = newAccum();
+  collectInto(acc, parse(source).program, source);
+  return acc;
+}
+
+/** 表 → 注入包（全空 ⇒ undefined：调用方据此判定「无注入」）。 */
+function injectionOf(acc: EvalReplacements): EvalInjection | undefined {
+  const { targets, values, asTargets, asValues, opaques } = acc;
+  if (targets.length === 0 && asTargets.length === 0 && opaques.length === 0) return undefined;
   return {
     ...(targets.length > 0 ? { replacementTargets: targets, replacements: values } : {}),
     ...(asTargets.length > 0 ? { asOverrideTargets: asTargets, asOverrides: asValues } : {}),
+    ...(opaques.length > 0 ? { opaqueOverrides: opaques } : {}),
   };
 }
+
+/**
+ * 进程内注册 core 的**源码逃生舱派生器**（模块加载时一次）。
+ *
+ * core 的 B 路径入口（`generalizeFromAst` → `runTranspiled`）有些调用方
+ * （字面量调用点扫描 / intension 附着 / 模块导出面探测）没有宿主注入包可
+ * 透传 ⇒ `@nudo:opaque` / `@nudo:as` / `@nudo:replace` 在这些路径上整体
+ * 消失（opaque 语句被真执行 ⇒ module-throw；`@nudo:as` 被忽略 ⇒ 假精确）。
+ * 派生器让 `runTranspiled` 在调用方缺省逃生舱字段时按源码自行补齐；调用方
+ * 显式提供的表（根/依赖转译入口的完整注入包，含侧车合并）**优先**，派生只
+ * 补缺省。文法与根/依赖两条转译入口同一份（`collectInto`），无第二套。
+ */
+setSourceEscapeDeriver((source) => {
+  // 快速否定：没有 `@nudo:` 文本的源码不可能含逃生舱。
+  if (!source.includes("@nudo:")) return undefined;
+  try {
+    return probeEvalInjection(source);
+  } catch {
+    // 解析失败 ⇒ 与「无派生」同形（逃生舱缺失 = 今日行为，不制造新的失败）。
+    return undefined;
+  }
+});
 
 /** 指令语句节点（只取本文件用到的字段） */
 type DirectiveStmtNode = {
@@ -355,7 +421,7 @@ function hasInlineDirectiveComment(node: DirectiveStmtNode): boolean {
       // 行注释 `///` 残留的单个 `/`）
       const line = (kind === "block" ? raw.replace(/^\s*\*\s?/, "") : raw.replace(/^\//, ""))
         .trim();
-      if (/^@nudo:(?:as|replace)\b/.test(line)) return true;
+      if (/^@nudo:(?:as|replace|opaque)\b/.test(line)) return true;
     }
   }
   return false;

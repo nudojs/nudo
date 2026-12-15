@@ -73,7 +73,6 @@ export {
 export type {
   DtsClassSurface,
   DtsModuleSurface,
-  DtsModuleSurfaceOptions,
   DtsValueSurface,
 } from "./dts-ir.ts";
 
@@ -91,10 +90,7 @@ export {
   type ZodModuleProjection,
 } from "./schema-generator.ts";
 
-export {
-  projectValidatorOutput,
-  type ReturnWidenMode,
-} from "./projection-policy.ts";
+export * from "./projection-policy.ts";
 
 export {
   absToStandardSchemaFunction,
@@ -108,9 +104,6 @@ export {
 export { domainEvidenceCases } from "./domain-cases.ts";
 
 export { generateGuardFunctionFromAbs } from "./guard-generator.ts";
-
-// ─── 返回注解发布判据（dts 签发面与 export 校验器面共用，两面同口径） ────
-export { isDeclaredReturnPublished } from "./dts-signature.ts";
 
 // ─── Case（debug 见证 / CaseJson / case 注入，非接口产品） ───────────
 export {

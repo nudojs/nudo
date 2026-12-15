@@ -395,6 +395,12 @@ export function $idx(
   // Bug 3：抽象字符串接收者——s[n] 值域 = 单字符 | 越界 undefined（与
   // s.at(n)/s.charAt(n) 同域），此前落末尾 unknown。
   if (a.shape.k === "prim" && (a.shape as { type?: string }).type === "string") {
+    // 具体键与成员读同源：规范数组下标保持「单字符 | 越界 undefined」；
+    // 确定的非下标字符串键（length / 原型方法 / 确定缺失）走 $get——否则
+    // `s["length"]`（字面量键走 $get）是 number 而 `const k = "length"; s[k]`
+    // 被一律并成 string | undefined，同一读法两个结论。键真正抽象时才保留
+    // `string | undefined`。
+    if (iv !== undefined && idx === undefined) return $get(a, iv, opts);
     return joinAbs(str(), undef());
   }
   return unknown;

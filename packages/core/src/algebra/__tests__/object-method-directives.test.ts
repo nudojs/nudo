@@ -11,6 +11,7 @@
  */
 import { describe, it, expect } from "vitest";
 import { checkSource, findFnDirectiveScope, fnDirectiveCommentLines, pTrue, parseSource } from "../index.ts";
+import { extractFn } from "../generalize.ts";
 import { sidecarOpts } from "./nudo-constraints.ts";
 
 const FILE = "/t/obj-method-directives.js";
@@ -88,5 +89,27 @@ export const b = {
 export function m(x){ return x; }
 `);
     expect(displayOf(src, "m")).toBe("number");
+  });
+});
+
+describe("对象字面量成员键与模块级函数同名：顶层函数优先", () => {
+  const FILE_TS = "/t/obj-key-collides.ts";
+  const SRC = [
+    "export function top(s: string): number { return s.length; }",
+    'export const api = { top(): string { return "x"; } };',
+    "",
+  ].join("\n");
+
+  it("extractFn：裸名 top 仍是顶层函数（形参表与方法体都不被对象方法覆盖）；对象方法只在 owner.key 名下", () => {
+    const fn = extractFn(SRC, "top");
+    expect(fn?.params).toEqual(["s"]);
+    expect(fn?.env.fns.get("api.top")?.params).toEqual([]);
+  });
+
+  it("check：入口 top 按顶层函数求值，不按同名对象方法的零形参表", () => {
+    const r = checkSource(FILE_TS, SRC, pTrue);
+    expect(r.signatures.map((s) => s.name)).toEqual(["top"]);
+    expect(r.signatures[0]?.display).toBe("number");
+    expect(r.issues.filter((i) => i.severity === "error")).toHaveLength(0);
   });
 });

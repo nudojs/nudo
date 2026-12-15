@@ -45,6 +45,7 @@
 | [design/plans/2026-11-15-bug-audit-fix-plan.md](./design/plans/2026-11-15-bug-audit-fix-plan.md) | **现行**：审计 34 条按根因归 8 组（D1–D8）的修复顺序与单一入口；D1（BUG-018）已交付，其余见 §1 状态 |
 | [design/plans/2026-11-24-root-cause-eradication.md](./design/plans/2026-11-24-root-cause-eradication.md) | **现行**：语法→Abs→产品面三边界的单点化（Phase 0–4 已交付主体）；未闭环项见 §2（文本解析器仍服务文本型输入、裸泛型返回、LSP 本地符号面） |
 | [design/plans/2026-12-05-dts-authority-and-host-parity.md](./design/plans/2026-12-05-dts-authority-and-host-parity.md) | **现行**：审计 58 条开放条目的处置（Phase 5–8 实施中、9–10 未开始）；决策 D1 dts 权威切换（TS 输入以 tsc 声明发射为准）、D2 宿主同源、D3 内建名单数据驱动、D4 守卫降级单一路径；TS-only 的 7 条 dts 条目转 legacy-only |
+| [design/plans/2026-12-12-production-readiness-and-escape-hatch.md](./design/plans/2026-12-12-production-readiness-and-escape-hatch.md) | **现行**：生产就绪收敛（Phase 0 P0 止血、Phase 1 局部语法逃生舱、Phase 2 JS dts 通道纯化删 TS 表面胶水、Phase 3 env 数据驱动对账与校验器往返门禁、Phase 4 Fork 降级与准入验收） |
 
 ## CI 用法与报告（非设计）
 

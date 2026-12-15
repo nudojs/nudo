@@ -128,6 +128,7 @@ export function buildEvalInjection(
     ...(reps.asTargets.length > 0
       ? { asOverrides: reps.asValues, asOverrideTargets: reps.asTargets }
       : {}),
+    ...(reps.opaques.length > 0 ? { opaqueOverrides: reps.opaques } : {}),
   };
   return { inject, mockFromErrors };
 }

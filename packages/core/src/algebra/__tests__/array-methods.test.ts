@@ -411,6 +411,56 @@ describe("flat/toReversed/toSpliced/with/concat/slice/indexOf/lastIndexOf", () =
   });
 });
 
+describe("includes folds by SameValueZero on literal tuples", () => {
+  const litOf = (src: string): unknown => {
+    const r = litValue(call(src).result as never);
+    return r.ok ? r.value : `not-literal:${formatShape(call(src).result as never)}`;
+  };
+  const shapeOf = (src: string, args: unknown[] = []): string =>
+    formatShape(call(src, args).result as never);
+
+  it("literal search over an all-literal tuple folds to exact true / false", () => {
+    expect(litOf(`export function f() { return [1, 2, 3].includes(2); }`)).toBe(true);
+    expect(litOf(`export function f() { return [1, 2, 3].includes(9); }`)).toBe(false);
+    expect(litOf(`export function f() { return ["a", "b"].includes("b"); }`)).toBe(true);
+    expect(litOf(`export function f() { return [null, undefined].includes(undefined); }`)).toBe(true);
+    expect(litOf(`export function f() { return [false, 0].includes(""); }`)).toBe(false);
+    expect(litOf(`export function f() { return [].includes(1); }`)).toBe(false);
+  });
+
+  it("fromIndex participates in the scan (absent / positive / negative / beyond length)", () => {
+    expect(litOf(`export function f() { return [1, 2, 3].includes(2, 1); }`)).toBe(true);
+    expect(litOf(`export function f() { return [1, 2, 3].includes(2, 2); }`)).toBe(false);
+    expect(litOf(`export function f() { return [1, 2, 3].includes(1, -2); }`)).toBe(false);
+    expect(litOf(`export function f() { return [1, 2, 3].includes(2, -2); }`)).toBe(true);
+    expect(litOf(`export function f() { return [1, 2, 3].includes(3, 5); }`)).toBe(false);
+    expect(litOf(`export function f() { return [1, 2, 3].includes(2, -99); }`)).toBe(true);
+    expect(litOf(`export function f() { return [1, 2, 3].includes(2, undefined); }`)).toBe(true);
+  });
+
+  it("SameValueZero: NaN matches NaN while indexOf stays -1; a hole reads as undefined", () => {
+    expect(litOf(`export function f() { return [NaN].includes(NaN); }`)).toBe(true);
+    expect(litOf(`export function f() { return [NaN].indexOf(NaN); }`)).toBe(-1);
+    expect(litOf(`export function f() { return [NaN, 1].includes(NaN, 1); }`)).toBe(false);
+    expect(litOf(`export function f() { return [,].includes(undefined); }`)).toBe(true);
+    expect(litOf(`export function f() { return [,].indexOf(undefined); }`)).toBe(-1);
+  });
+
+  it("an abstract element or abstract search stays boolean (no folded literal)", () => {
+    expect(shapeOf(`export function f(x) { return [1, x, 3].includes(2); }`, [num()])).toBe("boolean");
+    expect(shapeOf(`export function f(x) { return [1, 2, 3].includes(x); }`, [num()])).toBe("boolean");
+    expect(shapeOf(`export function f(xs) { return xs.includes(2); }`, [abs({ k: "arr", element: num() }, undefined, undefined, "exact")])).toBe("boolean");
+    const r = call(`export function f(x) { return [1, 2, 3].includes(x); }`, [num()]);
+    expect(litValue(r.result as never).ok).toBe(false);
+  });
+
+  it("an unknown-length spread stays boolean even when the literal prefix misses", () => {
+    const numArr = abs({ k: "arr", element: num() }, undefined, undefined, "exact");
+    expect(shapeOf(`export function f(xs) { return [1, 2, ...xs].includes(5); }`, [numArr])).toBe("boolean");
+    expect(shapeOf(`export function f(xs) { return xs.includes(2); }`, [numArr])).toBe("boolean");
+  });
+});
+
 describe("at index validation", () => {
   it("symbol index definite TypeError; abstract → may + conservative union", () => {
     const r = evalSrc(`export function f() { return [1, 2].at(Symbol()); }`);

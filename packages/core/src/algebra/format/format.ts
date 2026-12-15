@@ -170,14 +170,15 @@ const PRETTY_COMPOSITE_SHAPES = new Set(["obj", "arr", "tuple", "fn", "brand", "
 
 /**
  * 字面量值 → JS 字面量拼法（`JSON.stringify` 对 bigint **直接抛**、
- * 对 NaN / ±Infinity 印成 `null`、对 -0 抹成 `0`）——渲染面不能崩，
- * 也不能把「另一个值」印出来（Bug 361）。
+ * 对 NaN / ±Infinity 印成 `null`、对 -0 抹成 `0`、对 undefined 返回 JS
+ * `undefined` 而非字符串）——渲染面不能崩，也不能漏出非字符串值。
  */
 function formatLitValue(v: LiteralValue): string {
   if (typeof v === "bigint") return `${String(v)}n`;
   if (typeof v === "number" && !Number.isFinite(v)) return String(v);
   if (typeof v === "number" && Object.is(v, -0)) return "-0";
-  return JSON.stringify(v) ?? "undefined";
+  const s = JSON.stringify(v);
+  return s !== undefined ? s : String(v);
 }
 
 /**
@@ -222,14 +223,7 @@ function formatShapeInner(a: Abs, budget: ProjectionBudget, ind: string): string
     }
     case "prim": {
       const lvR = litValue(a);
-      const lv = lvR.ok ? lvR.value : undefined;
-      // JSON.stringify(NaN|±Infinity) is "null" — keep JS literal spelling.
-      if (typeof lv === "number" && !Number.isFinite(lv)) return String(lv);
-      // -0 与 0 可观察不同（1/x、Object.is）；JSON.stringify(-0)==="0" 会抹掉
-      if (typeof lv === "number" && Object.is(lv, -0)) return "-0";
-      // JSON.stringify(bigint) throws；按 JS 字面量拼法展示
-      if (typeof lv === "bigint") return `${String(lv)}n`;
-      if (lvR.ok) return JSON.stringify(lv);
+      if (lvR.ok) return formatLitValue(lvR.value);
       if (budget.showLits) {
         const plvs = litPredValues(a);
         if (plvs !== undefined) return formatLitValues(plvs);
@@ -344,10 +338,12 @@ function formatShapeInner(a: Abs, budget: ProjectionBudget, ind: string): string
         : `${el}[]`;
     }
     case "tuple": {
-      // hole 槽是稀疏空位（`1 in a` 为 false），不得渲染成 undefined 槽
+      // hole 槽是稀疏空位（`1 in a` 为 false），读出来是 undefined。类型文本里
+      // 没有「空位」这种写法（`[1, , 3]` 不是合法 TS，TS1110）⇒ 与显式
+      // undefined 槽同形发布；稀疏性只存在于值语义，不体现在类型面。
       const holes = s.holes ?? [];
       const parts = s.elements.map((el, i) =>
-        holes.includes(i) ? "" : formatShapeB(el, budget, ind),
+        holes.includes(i) ? "undefined" : formatShapeB(el, budget, ind),
       );
       if (s.rest) {
         // rest 槽是**元素域**（Shape 模型：`[A, ...B[]]` ⇒ elements:[A],

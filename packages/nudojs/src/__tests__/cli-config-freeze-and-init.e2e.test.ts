@@ -633,6 +633,80 @@ const io = { out: () => {}, err: () => {} };
   }
 });
 
+/**
+ * `nudo init` 的幂等判据必须看**值**，不只键名：`nudo.check.profile` 写成
+ * `"adoptoin"` / `entryThrows` 写成 `"warn"` 时，加载器回落 strict（`nudo check`
+ * exit 1），而旧口径 init 仍判「已有配置」⇒ 只打印 `already has a nudo config`
+ * 且一个字节不写 ⇒ 修复入口自己拒绝修复。
+ *
+ * 新口径：值非法时按**键名 typo** 同一通道处理——stderr 点名非法值与合法集，
+ * 把 adoption 基线写进去（`profile` 覆盖为 adoption；非法 `entryThrows` 删除），
+ * 使 init 之后 `nudo check` 按 adoption 通过；第二次 init 幂等（nothing written）。
+ */
+it("nudo.check.profile 值非法（adoptoin）⇒ 告警点名非法值并写 adoption 基线（保留键名 typo 通道语义）；init 之后 nudo check 按 adoption 通过；第二次 init 幂等；nudo.check.entryThrows 值非法（warn）⇒ 同样告警 + 写基线（非法值被移除）；合法值（adoption）不触发非法值告警", () => {
+  {
+    const dir = pkgDir('{ "name": "val-typo", "nudo": { "check": { "profile": "adoptoin" } } }\n');
+    writeFileSync(join(dir, "src.ts"), 'export function risky(x: number): number {\n  if (x < 0) throw new Error("negative");\n  return x;\n}\n', "utf-8");
+    const errs: string[] = [];
+    const out: string[] = [];
+    expect(runInit(dir, { out: (l) => out.push(l), err: (l) => errs.push(l) })).toBe(0);
+    const stderr = errs.join("\n");
+    expect(stderr).toContain('nudo.check.profile: unknown value "adoptoin" (expected: adoption | strict)');
+    expect(stderr).toContain("writing the adoption baseline");
+    expect(out.join("\n")).toContain("wrote adoption baseline");
+    const parsed = JSON.parse(readFileSync(join(dir, "package.json"), "utf-8")) as {
+      nudo: { check: Record<string, unknown> };
+    };
+    expect(parsed.nudo.check).toEqual({ profile: "adoption" });
+
+    // init 之后门禁按 adoption 通过（同一目录、同一 src.ts，唯一变量 = init 是否跑过）
+    const check = runCliTsx(["check", join(dir, "src.ts")]);
+    expect(check.status, `stderr=${check.stderr}`).toBe(0);
+
+    // 幂等：第二次 init 不写盘
+    const before = readFileSync(join(dir, "package.json"), "utf-8");
+    const secondOut: string[] = [];
+    expect(runInit(dir, { out: (l) => secondOut.push(l), err: () => {} })).toBe(0);
+    expect(readFileSync(join(dir, "package.json"), "utf-8")).toBe(before);
+    expect(secondOut.join("\n")).toContain("already has a nudo config — nothing written.");
+  }
+  {
+    const dir = pkgDir('{ "name": "entry-typo", "nudo": { "check": { "entryThrows": "warn" } } }\n');
+    const errs: string[] = [];
+    expect(runInit(dir, { out: () => {}, err: (l) => errs.push(l) })).toBe(0);
+    expect(errs.join("\n")).toContain(
+      'nudo.check.entryThrows: unknown value "warn" (expected: error | warning | off)',
+    );
+    const parsed = JSON.parse(readFileSync(join(dir, "package.json"), "utf-8")) as {
+      nudo: { check: Record<string, unknown> };
+    };
+    // 非法值被移除，写入的 adoption 基线生效（加载器不再回落到它）
+    expect(parsed.nudo.check).toEqual({ profile: "adoption" });
+  }
+  {
+    const before = '{ "name": "null-val", "nudo": { "check": { "profile": null } } }\n';
+    const dir = pkgDir(before);
+    const errs: string[] = [];
+    expect(runInit(dir, { out: () => {}, err: (l) => errs.push(l) })).toBe(0);
+    // null 面与 nudo check 同口径：`invalidGateConfig` 把 null 当「未设置」不告警，
+    // 但加载器同样没有有效配置 ⇒ init 仍写基线（不静默空转）
+    expect(errs.join("\n")).not.toContain("unknown value");
+    expect(errs.join("\n")).toContain("writing the adoption baseline");
+    const parsed = JSON.parse(readFileSync(join(dir, "package.json"), "utf-8")) as {
+      nudo: { check: Record<string, unknown> };
+    };
+    expect(parsed.nudo.check).toEqual({ profile: "adoption" });
+  }
+  {
+    const before = '{ "name": "ok", "nudo": { "check": { "profile": "adoption" } } }\n';
+    const dir = pkgDir(before);
+    const errs: string[] = [];
+    expect(runInit(dir, { out: () => {}, err: (l) => errs.push(l) })).toBe(0);
+    expect(errs.join("\n")).not.toContain("unknown value");
+    expect(readFileSync(join(dir, "package.json"), "utf-8")).toBe(before);
+  }
+}, 120000);
+
 
 
 

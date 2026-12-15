@@ -2,13 +2,15 @@
  * 模块套件：service 其余 core/eval 产品语义。
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { type Abs, checkSource, resetCheckSourceMemo, resetGeneralizeMemo, resetNudoModuleExecCache, resetParseSourceCache, resetSidecarLoadFailureCache, takeContractDiags, takeRefineDiags, numLit, runTranspiled, formatShape, pTrue } from "@nudojs/core";
+import { type Abs, abs, checkSource, resetCheckSourceMemo, resetGeneralizeMemo, resetNudoModuleExecCache, resetParseSourceCache, resetSidecarLoadFailureCache, takeContractDiags, takeRefineDiags, numLit, runTranspiled, formatShape, pTrue } from "@nudojs/core";
 import { analyzeFile, resetAllAnalysisCaches } from "../index.ts";
 import { generateDts, dtsModuleSurface, projectFunctionDts, projectModuleDts } from "../emit/dts-generator.ts";
 import { absToZodSchemaModule } from "../emit/schema-generator.ts";
 import { analyzeFile as analyzeFile___nudojs_service } from "@nudojs/service";
-import { type DirectiveDiag, parse, parseCaseArgExpr } from "@nudojs/parser";
+import { type DirectiveDiag, extractDirectives, parse, parseCaseArgExpr } from "@nudojs/parser";
 import { collectEvalReplacements, resolveEvalInjection } from "../eval-injection.ts";
+import { skipSeedFingerprint } from "../eval-cache.ts";
+import { tryRunEval } from "../eval-run.ts";
 import { mkdtempSync, writeFileSync, readFileSync, mkdirSync, rmSync, chmodSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -174,9 +176,9 @@ describe("类形参归一为 TS unknown（TS 投影面）", () => {
 
 const SRC = `export class Widget {\n  constructor(w, h) {\n    this.w = w;\n    this.h = h;\n  }\n  area() {\n    return this.w * this.h;\n  }\n}\n`;
 
-function classDts(): string {
-  const result = analyzeFile___nudojs_service("/test/bug003.js", SRC);
-  const surface = dtsModuleSurface(SRC);
+function classDts(src: string = SRC): string {
+  const result = analyzeFile___nudojs_service("/test/class-params.js", src);
+  const surface = dtsModuleSurface(src);
   const mod = projectModuleDts(
     surface,
     result.functions.map((fn) => ({ fn, projection: projectFunctionDts(fn, undefined, surface) })),
@@ -189,6 +191,73 @@ function classDts(): string {
     const dts = classDts();
     expect(dts).toContain("constructor(w: unknown, h: unknown);");
     expect(dts).not.toContain("constructor(w: any");
+  });
+
+  it("默认值形参后跟必填形参：构造器与 static 方法都发 `T | undefined`（产物不得违反 TS1016）", () => {
+    const dts = classDts(
+      `export class C {\n  constructor(a = 1, b) {\n    this.a = a;\n  }\n  static s(a = 1, b) {\n    return [a, b];\n  }\n}\n`,
+    );
+    expect(dts).toContain("constructor(a: number | undefined, b: unknown);");
+    expect(dts).toContain("static s(a: number | undefined, b: unknown): [number, unknown];");
+    expect(dts).not.toMatch(/\?:/);
+  });
+
+  it("尾部默认值形参仍是可省位", () => {
+    const dts = classDts(
+      `export class C {\n  constructor(a, b = 1) {\n    this.a = a;\n  }\n}\n`,
+    );
+    expect(dts).toContain("constructor(a: unknown, b?: number);");
+  });
+
+  it("模块级 unique symbol const 的类计算键保留 `[s]` 原文；数字键与字符串数字键是同一个成员", () => {
+    const dts = classDts(
+      [
+        "const priv = Symbol(\"priv\");",
+        "export const s = Symbol(\"s\");",
+        "export class C {",
+        "  [s]() { return 1; }",
+        "  [priv]() { return \"p\"; }",
+        "  m() { return 2; }",
+        "}",
+        "export class Num {",
+        "  1() { return \"one\"; }",
+        "  2(x) { return x; }",
+        "  \"3\"(x) { return x; }",
+        "}",
+        "export class Fld {",
+        "  1 = 1;",
+        "  \"2\" = 2;",
+        "}",
+        "",
+      ].join("\n"),
+    );
+    expect(dts).toContain("[s](): number;");
+    expect(dts).toContain("[priv](): string;");
+    expect(dts).not.toMatch(/^\s+(?:s|priv)\(\)/m);
+    expect(dts).toContain("1(): string;");
+    expect(dts).toContain("2(x: unknown): unknown;");
+    expect(dts).toContain("1: number;");
+    expect(dts).toContain("2: number;");
+  });
+
+  it("被产物引用的未导出 unique symbol const 补本地声明；未引用的不进产物（对象符号键与类成员计算键共用）", () => {
+    const referenced = classDts(
+      [
+        "const tag = Symbol(\"tag\");",
+        "const idle = Symbol(\"idle\");",
+        "export const s = Symbol(\"s\");",
+        "export class C {",
+        "  [tag]() { return 1; }",
+        "  [s]() { return 2; }",
+        "}",
+        "export const obj = { [tag]: 1 };",
+        "",
+      ].join("\n"),
+    );
+    expect(referenced.match(/declare const tag: unique symbol;/g)).toHaveLength(1);
+    expect(referenced).not.toContain("idle");
+    expect(referenced.match(/declare const s: unique symbol;/g)).toHaveLength(1);
+    expect(referenced).toContain("export declare const s: unique symbol;");
   });
 
 });
@@ -2224,6 +2293,37 @@ export function f(x) { throw new Error("boom"); }
 `;
     expect(caseExpectedCount(src)).toBe(0);
   }
+  {
+    // 解析失败的 `=> expected`（不可解析的表达式）即使实测也是 never（抛错）
+    // 也不得假绿（Bug 512：失败哨兵在 never ⊑ never 之前被拒）。
+    const src = `/**
+ * @nudo:case "t" (1) => TypeError
+ */
+export function f(x) { throw new Error("boom"); }
+`;
+    expect(caseExpectedCount(src)).toBe(1);
+    // 报告面不得印出「expected never / actual never」：期望读不懂 ⇒ 文案说明原因
+    expect(caseExpectedMessage(src)).toContain("could not be parsed");
+    expect(caseExpectedMessage(src)).not.toContain("expected never");
+  }
+  {
+    // async 导出的实测是 promise<inner>，期望文法没有 promise 构建器 ⇒
+    // 按 await 后的值判定（Bug 511：改前恒报 nudo:case-expected）。
+    const src = `/**
+ * @nudo:case "twice" (2) => 4
+ */
+export async function adouble(n) { return n * 2; }
+`;
+    expect(caseExpectedCount(src)).toBe(0);
+  }
+  {
+    const src = `/**
+ * @nudo:case "twice" (2) => 5
+ */
+export async function adouble(n) { return n * 2; }
+`;
+    expect(caseExpectedCount(src)).toBe(1);
+  }
 });
 
 
@@ -2247,6 +2347,68 @@ describe("caseExpectedSatisfied 的 never 前置条件（消费侧单测）", ()
   }
 });
 
+  it("期望解析失败哨兵 ⇒ 恒不满足（实测 never 也不假绿）；显式 => never ⇒ never ⊑ never 成立；async 实测 promise<inner> ⇒ 按 await 后的值判定（期望含 eff 时保留原始实际值）", () => {
+  {
+    const expectedOf = (src: string): Abs => {
+      for (const fn of extractDirectives(parse(src), { diags: [] })) {
+        for (const d of fn.directives) {
+          if (d.kind === "case" && d.expected !== undefined) return d.expected;
+        }
+      }
+      throw new Error("no @nudo:case expected");
+    };
+    const sentinel = expectedOf(`/** @nudo:case "t" (1) => TypeError */\nexport function f(x) { return x; }\n`);
+    expect(sentinel.shape.k).toBe("never");
+    expect(caseExpectedSatisfied(neverAbs, sentinel)).toBe(false);
+    expect(caseExpectedSatisfied(one, sentinel)).toBe(false);
+    const explicitNever = expectedOf(`/** @nudo:case "t" (1) => never */\nexport function f(x) { return x; }\n`);
+    expect(caseExpectedSatisfied(neverAbs, explicitNever)).toBe(true);
+    // 展示：哨兵不是用户写下的类型 ⇒ 不渲染成 `never`；显式 `=> never` 照常
+    expect(formatExpected(sentinel)).toContain("unparseable expectation");
+    expect(formatExpected(explicitNever)).toBe("never");
+  }
+  {
+    const promised = abs({ k: "eff", eff: "promise", inner: numLit(4) }, undefined, undefined, "exact");
+    expect(caseExpectedSatisfied(promised, numLit(4))).toBe(true);
+    expect(caseExpectedSatisfied(promised, numLit(5))).toBe(false);
+    // 期望本身就是 eff（API 直传 promise 期望）⇒ 不剥壳，仍按原值判定
+    expect(caseExpectedSatisfied(promised, promised)).toBe(true);
+    expect(caseExpectedSatisfied(promised, abs({ k: "eff", eff: "promise", inner: numLit(5) }, undefined, undefined, "exact"))).toBe(false);
+  }
+});
+
 
 });
+});
+
+describe("语句级 @nudo:opaque 与 skip 缓存键", () => {
+  it("collectEvalReplacements 采集 opaque 的整语句区间与类型", () => {
+    const src = `// @nudo:opaque => number()\nexport const x = foo();`;
+    const reps = collectEvalReplacements(src);
+    expect(reps.opaques).toHaveLength(1);
+    expect(reps.opaques[0]!.stmtStart).toBeLessThan(reps.opaques[0]!.stmtEnd);
+    const inj = resolveEvalInjection(src);
+    expect(inj?.opaqueOverrides).toHaveLength(1);
+  });
+
+  it("skipSeedFingerprint 与插入序无关，空表归一为空串", () => {
+    expect(skipSeedFingerprint(undefined)).toBe("");
+    expect(skipSeedFingerprint(new Map())).toBe("");
+    const a = skipSeedFingerprint(new Map<string, Abs | null>([["m", numLit(1)], ["n", null]]));
+    const b = skipSeedFingerprint(new Map<string, Abs | null>([["n", null], ["m", numLit(1)]]));
+    expect(a).toBe(b);
+    expect(a).not.toBe(skipSeedFingerprint(new Map<string, Abs | null>([["m", numLit(2)], ["n", null]])));
+  });
+
+  it("tryRunEval 留档 unsupported，skip 表绕过方法体", () => {
+    const src = `export function bad(){ using x = foo(); }
+export function good(){ return 2; }`;
+    const r = tryRunEval(src, "/tmp/unsupported-degrade.ts", { mode: "analyze" });
+    expect(r?.exports && Object.keys(r.exports).sort()).toEqual(["bad", "good"]);
+    expect(r?.unsupported?.some((u) => u.reason === "using")).toBe(true);
+
+    const skips = new Map<string, Abs | null>([["bad", null]]);
+    const skipped = tryRunEval(src, "/tmp/unsupported-degrade.ts", { mode: "analyze", skips });
+    expect(skipped?.unsupported ?? []).toEqual([]);
+  });
 });

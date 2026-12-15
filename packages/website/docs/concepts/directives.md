@@ -1,5 +1,5 @@
 ---
-description: "Syntax reference for all @nudo: directives — case, mock, pure, skip, sample, contract, assume, invariant, throws, import, env, mock-module, as, replace — with constraints and examples."
+description: "Syntax reference for all @nudo: directives — case, mock, pure, skip, opaque, sample, contract, assume, invariant, throws, import, env, mock-module, as, replace — with constraints and examples."
 ---
 
 # Directives
@@ -127,7 +127,7 @@ function add(a, b) {
 
 ## @nudo:skip — Skip Evaluation {#nudoskip--skip-evaluation}
 
-Skip abstract interpretation of the function body: the engine does not evaluate it, so a skipped function never produces engine-debt (`nudo:unknown-inference`) noise. Without a return type expression the function is reported as `skipped (no return type declared)` and `nudo check` prints its return as `any` (unconstrained — not `unknown`, which is reserved for inference failure); add a constraint-builder expression after the directive to declare one.
+Skip abstract interpretation of the function body: the skipped function is not analyzed, so it never produces engine-debt (`nudo:unknown-inference`) noise or `nudo:unsupported-syntax` degradation from what its body contains. Without a return type expression the function is reported as `skipped (no return type declared)` and `nudo check` prints its return as `any` (unconstrained — not `unknown`, which is reserved for inference failure); add a constraint-builder expression after the directive to declare one.
 
 ### Syntax
 
@@ -141,7 +141,8 @@ Skip abstract interpretation of the function body: the engine does not evaluate 
 
 ### Scope
 
-- **No body evaluation.** The declared type (or `any`) becomes the signature return; entry may-throw (L2) is not evaluated for a skipped body.
+- **No body analysis.** The declared type (or `any`) becomes the signature return; entry may-throw (L2) is not evaluated for a skipped body, and unsupported syntax inside it is not reported against the declaration.
+- **The declaration stays.** A skipped function keeps its parameters and its call surface, and call sites are not stubbed — sibling code still resolves the function. Use [`@nudo:opaque`](#nudoopaque--replace-a-statement) (or a sidecar `{ opaque: true }`) when the replacement must change what callers see.
 - **Parameter obligations stay.** `@nudo:contract` preconditions still gate call sites, and the parameter display still comes from the handwritten contract — `nudo check` reports `needsPositive(x: number) => any` for a skipped `needsPositive` with `@nudo:contract x positive`.
 - **Return contracts still checked.** `@nudo:skip => lit(0)` under `@nudo:contract return positive` reports `nudo:constraint-violated`.
 
@@ -180,6 +181,98 @@ function unannotatedHeavy(x) {
 === unannotatedHeavy ===
   skipped (declared): number
 ```
+
+A body that the model cannot transpile is fine when it is skipped — the directive is the explicit opt-out, so no degradation is reported for it:
+
+```javascript
+/** @nudo:skip => number() */
+export function legacyLoad(path) {
+  using handle = open(path);
+  return 1;
+}
+```
+
+**Inferred output (`nudo check`):**
+
+```text
+  legacyLoad(path: any) => number
+```
+
+---
+
+## @nudo:opaque — Replace a Statement {#nudoopaque--replace-a-statement}
+
+A statement-level escape hatch. The statement carrying the directive is **not transpiled or evaluated**: it is replaced by an expression holding the declared value, so a construct the model does not cover (`using` / `await using`, class `accessor`, decorators, merged `namespace` / `enum`) can be fenced off inside an otherwise analyzable function while the rest of the body keeps evaluating. This is the difference from `@nudo:skip`, which skips analysis of a whole function declaration (its call sites are not stubbed).
+
+### Syntax
+
+```text
+// @nudo:opaque
+// @nudo:opaque => typeExpr
+// @nudo:opaque (typeExpr)
+```
+
+- **Placement** — a **leading** comment on the statement it replaces: the line above the statement, or a block comment such as `/** @nudo:opaque => number() */`. A comment on the same line as the code is a trailing comment and has no effect.
+- **typeExpr** (optional) — A constraint-builder expression for the statement's value. Bare `@nudo:opaque` declares `unknown`.
+- **Bindings stay visible.** Declarations keep their binding names and export slots (`export function f`, `export class C`, `export const c`, `export default function`, plain `const`); only the value is the declared one.
+- **Callers see the declared value.** An opaque function publishes the declared return (`(x: any) => unknown` when bare, `(x: any) => number` with `=> number()`) and its original body never runs.
+
+### Malformed payload
+
+A payload that is not a type expression is reported as a syntax warning (`nudo:directive-syntax`), and the statement is still taken as bare opaque:
+
+```text
+@nudo:opaque => requires a type expression (e.g. // @nudo:opaque => number())
+```
+
+### Example
+
+```javascript
+export function legacyFlag(flag) {
+  // @nudo:opaque => number()
+  using handle = open("legacy");
+  return flag ? 1 : 2;
+}
+```
+
+**Inferred output (`nudo check`):**
+
+```text
+  legacyFlag(flag: any) => 1 | 2
+```
+
+---
+
+## Escape markers in sidecars {#escape-markers}
+
+The same two escapes exist as handwritten **sidecar markers** — no comment in the source file. A `*.nudo.js` binding may be an object instead of a `fn(...)` constraint:
+
+```js
+import { number } from "@nudojs/core";
+export const f = { skip: true };
+export const g = { opaque: true };
+export const h = { skip: true, returns: number() };
+```
+
+| Marker | Effect | Default published return |
+|--------|--------|--------------------------|
+| `{ skip: true }` | The declaration keeps its obligations (parameters, call surface); its body is not analyzed for this declaration | `any` |
+| `{ opaque: true }` | The whole declaration is replaced by the declared value at transpile time; the original body never runs | `unknown` |
+| `returns: <constraint>` | Declares the published return for either marker | (the marker default) |
+
+- `skip` and `opaque` are mutually exclusive on one binding: `{ skip: true, opaque: true }` fails the contract load with `skip and opaque are mutually exclusive — use { skip: true } / { opaque: true }, optionally with returns: <constraint>` (`nudo:contract-load`).
+- Class methods are marked through the class binding: `export const C = { m: { skip: true } }`.
+
+`nudo contract` prints the escape next to the binding layer, and `--json` entries carry `"escape": "skip"` / `"escape": "opaque"`:
+
+```text
+m.js
+  f  [handwritten]  (x: any)  [skip]
+  g  [handwritten]  (x: any)  [opaque]
+  h  [handwritten]  (x: any)  [skip] → number()
+```
+
+The source forms `@nudo:skip` / `// @nudo:opaque` leave no badge on the `nudo contract` row — they are already visible in the source.
 
 ---
 
@@ -832,7 +925,8 @@ const result = a + b;
 | `@nudo:case` | `"name" (args...)` or `"name" (args) => type` | Debug / `nudo test` witnesses (not the contract product) |
 | `@nudo:mock` | `name = expr` or `name from "path"` | Mock external dependencies |
 | `@nudo:pure` | (no args) | Mark function pure — evaluator memoizes call results by args |
-| `@nudo:skip` | `[=> returnsExpr]` / `[(returnsExpr)]` | Skip evaluation, use existing type info |
+| `@nudo:skip` | `[=> returnsExpr]` / `[(returnsExpr)]` | Skip body analysis for this declaration; the declared type (or `any`) becomes the return, obligations stay |
+| `@nudo:opaque` | `[=> typeExpr]` / `[(typeExpr)]` (line comment above a statement) | Replace a statement with the declared value (bare = `unknown`); the original is not transpiled or evaluated |
 | `@nudo:sample` | `N` | Reserved no-op (parsed, not consumed) |
 | `@nudo:contract` | `param constraint` / `return constraint` | In-source contract (main path is the `*.nudo.js` sidecar auto-binding) |
 | `@nudo:assume` | `<name> <= <name>` (or `>=`) | Declare a cross-variable user lemma over params or top-level locals (axiom, never verified) — proofs relying on it are audit-tagged `nudo:assume-relied` |

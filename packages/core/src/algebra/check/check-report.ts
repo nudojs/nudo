@@ -221,10 +221,13 @@ export function checkIssuesFromDiagnostics(
       // 只有 setter 的访问器上的侧车契约（绑不到入口、不执法）：warning——与 check 面
       // `sidecarDiagIssues` 同级（能力边界要点名，但不挡门禁）。
       const isSetterOnly = d.code === DIAG.contractSetterOnly;
+      // 局部降级是精度边界：即使分析器给了 error（gateFatal 语义不适用于
+      // unsupported 语法），check 面也按 warning 呈现。
+      const isUnsupportedSyntax = d.code === DIAG.unsupportedSyntax;
       return {
         severity: isInfo
           ? ("info" as const)
-          : isSetterOnly
+          : isSetterOnly || isUnsupportedSyntax
             ? ("warning" as const)
             : d.severity === "error"
               ? ("error" as const)
@@ -274,6 +277,8 @@ export type CheckReport = {
     warnings: number;
     infos: number;
     functions: number;
+    /** 局部降级（`nudo:unsupported-syntax`）的声明 / 成员数（addition，仅在有降级时出现） */
+    degraded?: number;
   };
   /**
    * A2 预算/截断可观测（additive）。`truncated=true` 时部分结果可能已
@@ -788,11 +793,13 @@ export function serializeCheckJsonMulti(reports: CheckJson[]): CheckJsonMulti {
   let evalDepth = 0;
   let maxEvalDepth = 0;
   const reasons = new Set<string>();
+  let degraded = 0;
   for (const r of reports) {
     summary.errors += r.summary.errors;
     summary.warnings += r.summary.warnings;
     summary.infos += r.summary.infos;
     summary.functions += r.summary.functions;
+    degraded += r.summary.degraded ?? 0;
     if (r.budget) {
       calls += r.budget.calls;
       forks += r.budget.forks;
@@ -826,6 +833,7 @@ export function serializeCheckJsonMulti(reports: CheckJson[]): CheckJsonMulti {
     summary: {
       ...summary,
       ...(budgetTruncated ? { budgetTruncated: true } : {}),
+      ...(degraded > 0 ? { degraded } : {}),
     },
     ...(budgetTruncated || reports.some((r) => r.budget)
       ? {

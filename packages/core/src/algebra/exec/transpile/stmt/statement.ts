@@ -73,6 +73,7 @@ import type {
   VariableDeclaration,
 } from "@babel/types";
 import type { TranspileOptions } from "../types.ts";
+import type { Abs } from "../../../abs.ts";
 import {
   stmtReturns,
   withImplicitReturn,
@@ -104,6 +105,7 @@ import {
   collectForkBindingNames,
   collectForkBindingNamesForEmit,
   collectForkBindingNamesForEmitDetailed,
+  assertForkDynamicWritesSafe,
   boundaryForkAccessorNames,
   unionNameSets,
   mergeScopeFns,
@@ -122,6 +124,7 @@ import {
 import { UNDEF_LIT } from "../intrinsics.ts";
 import { quotedObjectKey } from "../../../format/codegen-escape.ts";
 import { NudoUnsupportedError } from "../../unsupported.ts";
+import { declaredValueSource, noteUnsupported } from "../degrade.ts";
 import {
   emitStmtWritebackRebinds,
   emitDestructure,
@@ -271,6 +274,20 @@ export function transpileStatement(stmt: Statement, depth: number, opts: Transpi
   // typeGuardOf 的签名无 opts，按当前转译单元源码查表（parseSource 缓存）。
   setTypePredicateSource(opts.source);
   const pad = indent(depth);
+  // 语句级 `// @nudo:opaque => T`：不转译、不求值原语句，直接替换为声明值。
+  const opaque = matchOpaqueOverride(stmt, opts);
+  if (opaque !== undefined) {
+    return opaqueStatementSource(stmt, opaque, depth, opts);
+  }
+  // `using` / `await using`：TC39 显式资源管理有运行时语义，引擎未建模。
+  // 显式归入能力边界（不得静默丢弃声明）；degradeUnsupported 下只降级本声明。
+  const usingKind = usingDeclarationKindOf(stmt);
+  if (usingKind !== undefined) {
+    throw new NudoUnsupportedError(
+      usingKind,
+      stmt.loc ? { line: stmt.loc.start.line, column: stmt.loc.start.column } : undefined,
+    );
+  }
   switch (stmt.type) {
     case "ExportNamedDeclaration":
       return emitExportNamedDeclaration(stmt, depth, opts);
@@ -298,7 +315,23 @@ export function transpileStatement(stmt: Statement, depth: number, opts: Transpi
             ? internalTmpName("__nudoDefaultFn", opts)
             : internalTmpName("__nudoDefaultClass", opts));
         const named = d.id ? d : ({ ...d, id: { type: "Identifier", name } } as Statement);
-        const inner = transpileStatement(named, depth + 1, opts);
+        // 侧车 `{ skip: true }` 绑定 default：ExportDefaultDeclaration 会为
+        // 匿名函数合成名字（具名函数保留本地名），函数体 skip 表按声明名查。
+        // 把 "default" 键复刻到实际声明名上，源码同名 skip 仍优先。
+        const defaultSkip =
+          d.type === "FunctionDeclaration" &&
+          opts.skips?.has("default") === true &&
+          opts.skips.has(name) !== true;
+        const innerOpts: TranspileOptions = defaultSkip
+          ? {
+              ...opts,
+              skips: new Map([
+                ...(opts.skips ?? []),
+                [name, opts.skips?.get("default") ?? null] as const,
+              ]),
+            }
+          : opts;
+        const inner = transpileStatement(named, depth + 1, innerOpts);
         if (opts.target === "host") {
           return `${inner}\n${pad}__nudoExport("default", ${name});`;
         }
@@ -363,7 +396,25 @@ export function transpileStatement(stmt: Statement, depth: number, opts: Transpi
     case "DoWhileStatement":
       return emitDoWhileStatement(stmt, depth, opts);
     case "ClassDeclaration": {
-      return transpileClass(stmt, depth, opts);
+      // `@nudo:skip` 类声明 = 跳过**整个类体**（与函数 skip 同口径）：体
+      // 不转译（不支持语法不再进发射器 / 不再出 `nudo:unsupported-syntax`），
+      // 绑定退化为声明值（未声明 ⇒ $unknown()）。`export ` 前缀由
+      // ExportNamed/Default 包装层统一补（host target 的导出槽按源名读绑定）。
+      // 方法入口（`A.m`）的 skip 键由 host 侧 collectSkipReturns 按成员展开。
+      if (stmt.id && opts.skips?.has(stmt.id.name) === true) {
+        return `${pad}var ${stmt.id.name} = ${declaredValueSource(opts.skips.get(stmt.id.name))};`;
+      }
+      try {
+        return transpileClass(stmt, depth, opts);
+      } catch (e) {
+        if (!noteUnsupported(opts, e, stmt.id?.name, stmt)) throw e;
+        // 绑定退化为 unknown（空壳类会让 `new C().x` / `typeof C` 假精确）。
+        // `export` 前缀由 ExportNamed/Default 包装层统一补，避免
+        // `export export class`。
+        return stmt.id
+          ? `${pad}var ${stmt.id.name} = $unknown();`
+          : `${pad}// nudo:unsupported-syntax (degraded)`;
+      }
     }
     case "BreakStatement": {
       // switch 臂内无标签 break = **退出 switch**（原生语义）——发带标签的
@@ -434,24 +485,24 @@ export function transpileStatement(stmt: Statement, depth: number, opts: Transpi
         const id = (stmt as unknown as { id?: { type?: string; name?: string; value?: string } }).id;
         const name = id?.type === "Identifier" ? id.name : id?.type === "StringLiteral" ? id.value : undefined;
         if (!name) return `${pad}// <namespace skipped>`;
-        // BUG-149：TS 声明合并（`function f` / `class C` / `enum E` +
-        // 同名 `namespace`）——源里只有**一个**运行时值绑定，namespace 分支
-        // 此前无条件再发 `const <名> = $unknown()` ⇒ 与同名值重复词法声明
-        // ⇒ 产物不是合法 JS ⇒ 整模块求值失败 ⇒ 合法 TS 被判
-        // `nudo:module-throw`（签名 / case / dts 全塌 unknown）。合并形态下
-        // **不发**同名绑定：保留原值绑定（namespace 成员投影仍按既有精度
-        // 口径，不污染同名值）。
-        if (opts.nsMergedValueNames?.has(name) === true) {
-          return `${pad}// <namespace ${name}: merged with the same-name value binding>`;
+        // TS 声明合并（`function f` / `class C` / `enum E` / 同名 namespace
+        // 重复）在运行时只产生**一个**值绑定；引擎未建模其投影语义 ⇒ 显式
+        // 归入能力边界（不得静默跳过成员）。degradeUnsupported 下：同名值
+        // 绑定保留（空壳注释不发第二个绑定），其余声明照常发射。
+        if (
+          opts.nsMergedValueNames?.has(name) === true ||
+          opts.nsOpaqueNames?.has(name) === true
+        ) {
+          // 局部降级（degradeUnsupported）下本语句在顶层语句边界被降级为注释：
+          // 同名 class / function / enum 绑定照常参与分析；合并进来的 namespace
+          // 成员由类规格的 `unmodeledStatics`（transpile.ts 预扫）或宿主函数 /
+          // enum 对象的既有 unknown 读面承担，不折 exact undefined / never throws。
+          throw new NudoUnsupportedError(
+            "namespace-merge",
+            stmt.loc ? { line: stmt.loc.start.line, column: stmt.loc.start.column } : undefined,
+          );
         }
-        // 同名 namespace 重复声明（namespace 合并）同样只发一次 opaque 绑定
-        const emitted = opts.nsOpaqueNames;
-        if (emitted !== undefined) {
-          if (emitted.has(name)) {
-            return `${pad}// <namespace ${name}: merged with the same-name namespace>`;
-          }
-          emitted.add(name);
-        }
+        opts.nsOpaqueNames?.add(name);
         // BUG-369：块体 namespace 发运行时对象（导出成员挂在对象上）。
         const nsBody = (stmt as unknown as { body?: { type?: string; body?: unknown[] } }).body;
         if (nsBody?.type === "TSModuleBlock" && Array.isArray(nsBody.body)) {
@@ -560,7 +611,153 @@ export function fnSigStampHoistLines(
   return lines.join("\n");
 }
 
+/**
+ * 语句级 `@nudo:opaque` 命中面：承载指令的语句字符区间
+ * `[stmtStart, stmtEnd)`（`@nudo:as` 同口径——AST 节点身份，不是行号窗口）。
+ * `export` 包装语句的载体是外层 export 节点，内层声明按「尾端相同 + 前缀恰
+ * 是 export 引导词」匹配（Bug 635 的同一判据）。
+ */
+function matchOpaqueOverride(
+  stmt: Statement,
+  opts: TranspileOptions,
+): Abs | null | undefined {
+  const table = opts.opaqueOverrides;
+  if (!table?.length) return undefined;
+  if (typeof stmt.start !== "number" || typeof stmt.end !== "number") return undefined;
+  for (const o of table) {
+    if (o.stmtStart === stmt.start && o.stmtEnd === stmt.end) return o.value;
+    if (
+      o.stmtEnd === stmt.end &&
+      o.stmtStart < stmt.start &&
+      typeof opts.source === "string" &&
+      /^export\s+(?:default\s+)?$/.test(opts.source.slice(o.stmtStart, stmt.start))
+    ) {
+      return o.value;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * `@nudo:opaque` 的语句替换源：**保留绑定名与导出槽**（否则后续引用变成
+ * 未绑定 / 默认导出丢失），值取声明 Abs；无绑定语句退化为值表达式。
+ */
+function opaqueStatementSource(
+  stmt: Statement,
+  value: Abs | null,
+  depth: number,
+  opts: TranspileOptions,
+): string {
+  const pad = indent(depth);
+  const v = declaredValueSource(value);
+  const exportKw = opts.target !== "host" ? "export " : "";
+  const unwrap = (
+    s: Statement,
+  ): { decl: Statement; exported: boolean; kind: "named" | "default" } => {
+    if (s.type === "ExportNamedDeclaration" && s.declaration) {
+      return { decl: s.declaration as Statement, exported: true, kind: "named" };
+    }
+    if (s.type === "ExportDefaultDeclaration") {
+      return { decl: s.declaration as Statement, exported: true, kind: "default" };
+    }
+    return { decl: s, exported: false, kind: "named" };
+  };
+  const { decl, exported, kind } = unwrap(stmt);
+  const hostExport = (names: string[]): string[] =>
+    opts.target === "host"
+      ? names.map((n) => `${pad}__nudoExportLazy(${JSON.stringify(n)}, () => ${n});`)
+      : [];
+  if (decl.type === "FunctionDeclaration" && decl.id) {
+    const fn = `${pad}${exported && kind === "named" ? exportKw : ""}function ${decl.id.name}(...__nudoOpaqueArgs) { return ${v}; }`;
+    if (kind !== "default") {
+      const ex = exported ? hostExport([decl.id.name]) : [];
+      return [fn, ...ex].join("\n");
+    }
+    return opts.target === "host"
+      ? `${fn}\n${pad}__nudoExport("default", ${decl.id.name});`
+      : fn.replace(/^(\s*)function /, "$1export default function ");
+  }
+  if (decl.type === "ClassDeclaration" && decl.id) {
+    // 类声明 opaque = **值绑定**退化为声明 Abs（不定一个空壳 class：空壳是
+    // 真实可调用构造器 ⇒ 入口求值 `A()` 落宿主 TypeError「Class constructor
+    // … cannot be invoked without 'new'」⇒ 假 nudo:entry-may-throw）。
+    // 绑定 / 导出槽保留：`export var A = v;`（ESM）/ host 面补
+    // `__nudoExportLazy("A", () => A)`；默认导出走默认槽。
+    const declSrc = `${pad}${exported && kind === "named" ? exportKw : ""}var ${decl.id.name} = ${v};`;
+    if (kind !== "default") {
+      const ex = exported ? hostExport([decl.id.name]) : [];
+      return [declSrc, ...ex].join("\n");
+    }
+    return opts.target === "host"
+      ? `${declSrc}\n${pad}__nudoExport("default", ${decl.id.name});`
+      : `${declSrc}\n${pad}export default ${decl.id.name};`;
+  }
+  if (decl.type === "VariableDeclaration") {
+    const names = new Set<string>();
+    for (const d of decl.declarations) collectPatternNames(d.id as never, names);
+    if (names.size === 0) return `${pad}(${v});`;
+    const kw = exportKw && exported ? exportKw : "";
+    const declSrc = `${pad}${kw}var ${[...names].map((n) => `${n} = ${v}`).join(", ")};`;
+    const ex = exported ? hostExport([...names]) : [];
+    return [declSrc, ...ex].join("\n");
+  }
+  if (decl.type === "ReturnStatement") return `${pad}return ${v};`;
+  if (kind === "default") {
+    // 默认导出表达式：保留默认槽（原表达式不求值——opaque 的语义）。
+    return opts.target === "host"
+      ? `${pad}__nudoExport("default", ${v});`
+      : `${pad}export default ${v};`;
+  }
+  // 语句位的声明值必须是**表达式**：Abs 字面量源码是对象字面量
+  // （`{ "shape": … }`），裸发在语句位会被当**块语句**解析 ⇒
+  // `Unexpected token ':'` 击穿整模块。外层括号强制表达式位（Bug 854）。
+  return `${pad}(${v});`;
+}
+
+/** `using` / `await using` 分类：声明语句或 for-in/of 的左侧声明。 */
+function usingDeclarationKindOf(stmt: Statement): "using" | "await using" | undefined {
+  const kindOf = (n: unknown): "using" | "await using" | undefined => {
+    const k = (n as { kind?: unknown } | undefined)?.kind;
+    return k === "using" || k === "await using" ? k : undefined;
+  };
+  if ((stmt as { type?: string }).type === "UsingDeclaration") {
+    const k = kindOf(stmt);
+    return k ?? "using";
+  }
+  const k = kindOf(stmt);
+  if (k !== undefined && stmt.type === "VariableDeclaration") return k;
+  if (stmt.type === "ForOfStatement" || stmt.type === "ForInStatement") {
+    return kindOf(stmt.left);
+  }
+  return undefined;
+}
+
+/**
+ * 函数声明的**降级边界**：函数体（含嵌套箭头 / class / 不支持语法）抛
+ * `NudoUnsupportedError` 时只降级本函数——stub 保留声明名与提升语义，兄弟
+ * 声明 / 导出照常发射。严格路径（`degradeUnsupported` 未开）原样上抛。
+ */
 function emitFunctionDeclaration(
+  stmt: FunctionDeclaration,
+  depth: number,
+  opts: TranspileOptions,
+): string {
+  try {
+    return emitFunctionDeclarationInner(stmt, depth, opts);
+  } catch (e) {
+    if (!noteUnsupported(opts, e, stmt.id?.name, stmt)) throw e;
+    if (!stmt.id) return `${indent(depth)}// nudo:unsupported-syntax (degraded)`;
+    const exportKw =
+      opts.target !== "host" &&
+      depth === 0 &&
+      opts.exportedDeclNames?.has(stmt.id.name) === true
+        ? "export "
+        : "";
+    return `${indent(depth)}${exportKw}function ${stmt.id.name}(...__nudoDegradedArgs) { return $unknown(); }`;
+  }
+}
+
+function emitFunctionDeclarationInner(
   stmt: FunctionDeclaration,
   depth: number,
   opts: TranspileOptions,
@@ -580,6 +777,14 @@ function emitFunctionDeclaration(
     opts.exportedDeclNames?.has(stmt.id.name) === true
       ? "export "
       : "";
+  // `@nudo:skip [=> T]`：跳过**转译**与求值（会递归 / 含不支持语法的体不再
+  // 进入发射器）；stub 直接返回声明值（未声明 ⇒ $unknown()）。`export ` 前缀
+  // 保留（真实 ESM 产物仍合法；host target 的导出槽按源名读绑定）。
+  if (opts.skips?.has(stmt.id.name) === true) {
+    return `${pad}${exportKw}function ${stmt.id.name}(...__nudoSkippedArgs) { return ${declaredValueSource(
+      opts.skips.get(stmt.id.name),
+    )}; }`;
+  }
   // Bug 174：默认参数表达式在**本函数作用域**求值 ⇒ 其中的 `this` 是
   // **本函数自己的** this（严格模式：undefined / 调用接收者），不是外层
   // 作用域的 this。fnBodyHasThis 只扫 body ⇒ 形参默认值里的 this 不可见
@@ -958,12 +1163,37 @@ function declaredDomainSourceOf(
   );
 }
 
+/**
+ * `@nudo:skip` 的函数表达式 stub（`const f = () => …` / `let f = function …`）：
+ * 声明体不进入发射器，stub 仍是一个真函数（调用点 / 导出面形状不变），
+ * 返回值取声明的返回 Abs（缺席 ⇒ `$unknown()`）。
+ */
+function skipInitStubOf(
+  name: string,
+  init: unknown,
+  opts: TranspileOptions,
+): string | undefined {
+  if (opts.skips?.has(name) !== true) return undefined;
+  const t = (init as { type?: string } | undefined)?.type;
+  if (t !== "ArrowFunctionExpression" && t !== "FunctionExpression") return undefined;
+  return `function (...__nudoSkippedArgs) { return ${declaredValueSource(opts.skips.get(name))}; }`;
+}
+
 function emitVariableDeclaration(
   stmt: VariableDeclaration,
   depth: number,
   opts: TranspileOptions,
 ): string {
   const pad = indent(depth);
+  // TS enum 声明合并（`enum E` 重复 / `enum E` + `namespace E`）：strip 阶段
+  // 合成的运行时对象只表示**一份**投影，而引擎没有枚举对象模型 ⇒ 显式能力
+  // 边界（标记是分析面专属，迁移产物不带）。
+  if ((stmt as { __nudoMergedEnum?: unknown }).__nudoMergedEnum === true) {
+    throw new NudoUnsupportedError(
+      "enum-merge",
+      stmt.loc ? { line: stmt.loc.start.line, column: stmt.loc.start.column } : undefined,
+    );
+  }
   // const → let：成员/下标写经不可变 Abs 更新后需重绑根绑定
   // Bug 21：var 是函数作用域——名字已提升到函数体顶部（hoistedVarNames）
   // 时改发赋值（块内 var 不再退化成块级绑定；重声明合法；跨块写共享）。
@@ -1010,11 +1240,16 @@ function emitVariableDeclaration(
           }
           continue;
         }
-        const initSrc = emitTranspileExpression(
-          d.init,
-          // Bug 133：NamedEvaluation——`var K = class {}` 以绑定名为类名
-          withClassNameHint(opts, d.init, d.id.name),
-        );
+        const initSrc =
+          skipInitStubOf(d.id.name, d.init, opts) ??
+          emitTranspileExpression(
+            d.init,
+            // Bug 133：NamedEvaluation——`var K = class {}` 以绑定名为类名
+            {
+              ...withClassNameHint(opts, d.init, d.id.name),
+              unsupportedScopeHint: d.id.name,
+            },
+          );
         const declSrc = declaredDomainSourceOf(d.id, opts);
         const init = recInit(
           // Bug 164：@nudo:as 是**类型覆盖**——原 init **仍求值**
@@ -1036,12 +1271,17 @@ function emitVariableDeclaration(
         continue;
       }
       // @nudo:as：覆盖整个声明语句的 init
+      const skipped = skipInitStubOf(d.id.name, d.init, opts);
       const initSrc = d.init
-        ? emitTranspileExpression(
+        ? (skipped ??
+          emitTranspileExpression(
             d.init,
             // Bug 133：NamedEvaluation——`const K = class {}` 以绑定名为类名
-            withClassNameHint(opts, d.init, d.id.name),
-          )
+            {
+              ...withClassNameHint(opts, d.init, d.id.name),
+              unsupportedScopeHint: d.id.name,
+            },
+          ))
         : "$lit(void 0)";
       const declSrc = d.init ? declaredDomainSourceOf(d.id, opts) : undefined;
       const init = recInit(
@@ -1145,6 +1385,8 @@ function emitIfStatement(
   // 全部合取名，故单独收此跳过集（快照/join 仍只用 recvSet）。
   const narrowSkip = new Set<string>([...recvSet, ...collectForkBindingNamesForEmit([stmt.test], opts)]);
   const names = expandAliasNames(recvSet, opts);
+  // 臂内不可追踪被调可能写本边界捕获的绑定（快照只覆盖 names）⇒ 局部降级。
+  assertForkDynamicWritesSafe([consEmit, altEmit], names, opts);
   // 协议槽 = 普通名槽（不变）+ 访问器槽（仅经被调展开、且有可见访问器）。
   // 无访问器时 `slots` 与 `names` 逐项相同 ⇒ 产物逐字不变。
   const slots: ForkSlotSpec[] = forkSlotSpecs(names, calleeNames, opts.forkAccessors);

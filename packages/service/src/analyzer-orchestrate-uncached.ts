@@ -135,9 +135,11 @@ import {
   hasPendingFnReturnTrials,
   registerFnReturnTrials,
   deferUntilFnReturnTrials,
+  callRecordRoutesTo,
   type UncachedCaseEnv,
 } from "./analyzer-orchestrate-uncached-cases.ts";
 import { enforceSharedWriteBoundary } from "./shared-write-boundary.ts";
+import { advanceAnalysisGeneration } from "./analysis-generation.ts";
 
 /**
  * case 实参是否**全是字面量** ⇒ 该 case 是**点观测**（返回值也只是那个点，
@@ -208,6 +210,8 @@ export function analyzeFileUncached(
   // 共享写边界（推荐 3）：上一轮把缓存 env 的身份 brand 就地写了 ⇒ 先丢弃会话缓存，
   // 再读（模块图 / eval / harvest 都会命中它们）。代数没变 ⇒ 零成本。
   enforceSharedWriteBoundary();
+  // 新一代：依赖模块条目据此分冷热（内存预算的冷条目逐出）
+  advanceAnalysisGeneration();
   // C0.5：per-analysis 作用域（ALS），禁止分析间 flag 粘滞 / 并发串档
   const projectConfig = findProjectConfig(dirname(filePath));
   const missingSlotOn = analysisConfig(projectConfig?.config).evalMissingSlot === "warning";
@@ -966,13 +970,8 @@ export function analyzeFileUncachedInner(
   ): void => {
     if (!externalCallRecords || externalCallRecords.length === 0) return;
     const singleExportHit = singleExportFn !== null && node === singleExportFn;
-    const nameRoutes = (r: CallRecord): boolean =>
-      r.fnName === name ||
-      r.targetExport === name ||
-      // 默认导出：导出名 `"default"` ↔ 本地函数名（BUG-013）
-      (r.targetExport === "default" && defaultExportName === name) ||
-      (r.targetAliases?.includes(name) ?? false) ||
-      (singleExportHit && (r.fnModule !== undefined || r.targetModule !== undefined));
+    const routes = { defaultExportName, singleExportHit };
+    const nameRoutes = (r: CallRecord): boolean => callRecordRoutesTo(r, name, routes);
     const matchingExternal = (r: CallRecord): boolean => {
       const attributed =
         (r.fnModule !== undefined && normalizeModulePath(r.fnModule) === currentModulePath) ||
@@ -1027,19 +1026,12 @@ export function analyzeFileUncachedInner(
     // 指向本文件的记录才允许参与匹配——导出名/别名离开模块单独无意义
     // （单导出文件的 targetExport 全是 "default"，不判模块会跨文件误染，
     // 如 clone.js 的记录命中 applyToDefaults.js 的 "default" candidate）。
-    // 归属本文件（或无模块信息的本地记录）后再走三路：
-    //  1. 名字路：fnName（调用处可见名）或 targetExport（定义处导出名）
-    //  2. 别名路：re-export 链上后来出现的导出名（evaluator 的
-    //     targetAliases，如 barrel / CJS 转发 shim 下的属性名）
-    //  3. 模块路：本文件以 `module.exports = function` 单导出时直接收
-    //     ——使用方可能以任意转发名调用它；多导出文件不走模块路，
-    //     避免同文件多函数误染。
+    // 归属本文件（或无模块信息的本地记录）后再走路由（`callRecordRoutesTo`：
+    // 名字路 / 导出名路 / 默认导出路 / 别名路 / 单导出模块路——与契约执法、
+    // entry-only 结算同一份判据）。
     const singleExportHit = singleExportFn !== null && candidate.node === singleExportFn;
-    const nameRoutes = (r: CallRecord): boolean =>
-      r.fnName === candidate.name ||
-      r.targetExport === candidate.name ||
-      (r.targetAliases?.includes(candidate.name) ?? false) ||
-      (singleExportHit && (r.fnModule !== undefined || r.targetModule !== undefined));
+    const routes = { defaultExportName, singleExportHit };
+    const nameRoutes = (r: CallRecord): boolean => callRecordRoutesTo(r, candidate.name, routes);
     // 本地记录：来自本文件求值。带 targetModule 的（本文件导出被调用）
     // 判归属；无 tag 的内部调用按名字匹配（一直以来的行为）。
     const matchingLocal = (r: CallRecord): boolean => {
@@ -1232,12 +1224,10 @@ export function analyzeFileUncachedInner(
   const bothPathsHint: string[] = [];
   if (alsoSynthesizeCases === undefined && callRecords.length > 0) {
     const modulePath = normalizeModulePath(filePath);
-    // 名字路与主流程同口径（fnName / targetExport / targetAliases）；
+    // 名字路与主流程同口径（callRecordRoutesTo，含默认导出路）；
     // 模块归属只看 targetModule（缺省 = 本文件）
     const matchesName = (r: (typeof callRecords)[number], name: string): boolean =>
-      r.fnName === name ||
-      r.targetExport === name ||
-      (r.targetAliases?.includes(name) ?? false);
+      callRecordRoutesTo(r, name, { defaultExportName });
     for (const fn of functionResults) {
       if (!fn.cases.some((c) => c.source === "directive")) continue;
       const hasRecords = callRecords.some(

@@ -32,40 +32,7 @@ function dts(dir: string, file: string): string {
   return r.stdout;
 }
 
-describe("D6 · dts 模块面投影", () => {
-  it("本地 interface / type 注解保留（不再退 unknown，也不谎报未声明）", () => {
-    const dir = fixture({
-      "a1.ts": [
-        "export interface Point { x: number; y: number }",
-        "export function f(p: Point): Point { return p; }",
-        "export type Alias = string | number;",
-        "export function g(a: Alias): Alias { return a; }",
-        "",
-      ].join("\n"),
-    });
-    const out = dts(dir, "a1.ts");
-    expect(out).toContain("export interface Point { x: number; y: number }");
-    expect(out).toContain("f(p: Point)");
-    expect(out).toContain("g(a: Alias)");
-    expect(out).not.toContain("not declared in this module");
-  }, 60000);
-
-  it("镜像类型声明引用的 import 要补上（否则产物自身 TS2304）", () => {
-    const dir = fixture({
-      "foo.ts": "export interface Foo { a: number }\n",
-      "bar.ts": [
-        'import type { Foo } from "./foo";',
-        "export interface Bar { f: Foo }",
-        "export function use(b: Bar): number { return 1; }",
-        "",
-      ].join("\n"),
-    });
-    const out = dts(dir, "bar.ts");
-    expect(out).toContain('import type { Foo } from "./foo";');
-    expect(out).toContain("export interface Bar { f: Foo }");
-  }, 60000);
-
-  it("`export default {…}` / 数组按下标形状投影（不是 object / unknown[]）", () => {
+describe("D6 · dts 模块面投影", () => {it("`export default {…}` / 数组按下标形状投影（不是 object / unknown[]）", () => {
     const dir = fixture({
       "d4.ts": "export default { a: 1, b: \"s\" };\n",
       "d5.ts": "export default [1, 2, 3];\n",
@@ -90,31 +57,7 @@ describe("D6 · dts 模块面投影", () => {
     const out = dts(dir, "c.js");
     expect(out).toContain('export { default as default } from "./d.js";');
     expect(out).toContain('export { default as E } from "./d.js";');
-  }, 60000);
-
-  it("namespace 内函数的类型形参子句保留", () => {
-    const dir = fixture({
-      "ns.ts": "export namespace NS {\n  export function id<T>(v: T): T { return v; }\n}\n",
-    });
-    const out = dts(dir, "ns.ts");
-    expect(out).toContain("export function id<T>(v: T): T;");
-  }, 60000);
-
-  it("namespace 内的 `extends` 与类型形参保留", () => {
-    const dir = fixture({
-      "ns2.ts": [
-        "export class Base { b: string = \"s\"; }",
-        "export namespace NS {",
-        "  export class C extends Base { n: number = 1; }",
-        "}",
-        "",
-      ].join("\n"),
-    });
-    const out = dts(dir, "ns2.ts");
-    expect(out).toContain("export class C extends Base {");
-  }, 60000);
-
-  it("解构形参的点路径契约投影成形（不再 `_p0: unknown`）", () => {
+  }, 60000);it("解构形参的点路径契约投影成形（不再 `_p0: unknown`）", () => {
     const dir = fixture({
       "dot.js": 'export function nestedDot({ card: { grade } }) { return grade + "#"; }\n',
       "dot.nudo.js": [

@@ -1,13 +1,13 @@
 ---
 slug: /guides/directive-cheatsheet
-description: "每条 @nudo: 指令的一行语法与语义 —— case、contract、mock、env、import、assume、invariant、budget、pure、skip、sample、as、replace、mock-module —— 附约束构建器速查。"
+description: "每条 @nudo: 指令的一行语法与语义 —— case、contract、mock、env、import、assume、invariant、budget、pure、skip、opaque、sample、as、replace、mock-module —— 附约束构建器速查。"
 ---
 
 # 指令速查单
 
 每条指令一行：语法、语义、详情页链接。权威参考是[指令](../concepts/directives.md)——本页是速查卡，不是替代品。
 
-**摆放规则一句话：** 函数级指令写在紧贴函数上方的块注释里（`@nudo:case` / `@nudo:mock` / `@nudo:pure` / `@nudo:skip` / `@nudo:sample` 也接受单行 `//` 形态）；文件级指令用三斜杠 `///` 写在文件顶部；`@nudo:as` 与 `@nudo:replace` 是改写目标语句上方的行注释。
+**摆放规则一句话：** 函数级指令写在紧贴函数上方的块注释里（`@nudo:case` / `@nudo:mock` / `@nudo:pure` / `@nudo:skip` / `@nudo:sample` 也接受单行 `//` 形态）；文件级指令用三斜杠 `///` 写在文件顶部；`@nudo:as`、`@nudo:replace` 与 `@nudo:opaque` 是改写目标语句上方的行注释（`@nudo:opaque` 也接受块注释形态）。
 
 ## 常用五条
 
@@ -27,7 +27,8 @@ description: "每条 @nudo: 指令的一行语法与语义 —— case、contrac
 | `@nudo:invariant` | `@nudo:invariant dp[*][*] >= 0` | 循环携带界：参数/顶层局部上的界（`[*]`、`.field` 路径下钻；`>= <= > <` 加数字常量）；公理 —— 标记 `nudo:invariant-relied`。 | [@nudo:invariant](../concepts/directives.md#nudoinvariant--loop-invariants) |
 | `@nudo:budget` | `@nudo:budget calls=50000 depth=128`（还有 `forks=…`） | 抬高该函数的求值预算（默认：calls 20,000 · depth 64 · forks 5,000）；只抬不降 —— 抬不动调用**环**与循环截断。 | [预算](./performance.md) |
 | `@nudo:pure` | `@nudo:pure` | 标记函数无副作用：求值器按实参 Abs 记忆化调用结果。 | [@nudo:pure](../concepts/directives.md#nudopure--mark-pure-functions) |
-| `@nudo:skip` | `@nudo:skip` · `@nudo:skip => number()` | 跳过函数体求值：声明的类型（或 `any`）作为返回；参数契约仍然门禁调用点。 | [@nudo:skip](../concepts/directives.md#nudoskip--skip-evaluation) |
+| `@nudo:skip` | `@nudo:skip` · `@nudo:skip => number()` | 跳过该声明的函数体分析：声明的类型（或 `any`）成为返回，参数契约仍然门禁调用点；声明本身保留（调用点不会被替换成桩）。 | [@nudo:skip](../concepts/directives.md#nudoskip--skip-evaluation) |
+| `@nudo:opaque` | `// @nudo:opaque` · `// @nudo:opaque => number()` | 用声明值替换下方语句（裸写 = `unknown`）：原始语句既不转译也不求值，调用方看到声明类型。也可写成侧车标记 `{ opaque: true }`。 | [@nudo:opaque](../concepts/directives.md#nudoopaque--replace-a-statement) · [侧车标记](../concepts/directives.md#escape-markers) |
 | `@nudo:sample` | `@nudo:sample N` | 保留的无效果指令：仅为兼容性解析，无消费者 —— 循环已由有界展开约束。 | [@nudo:sample](../concepts/directives.md#nudosample--loop-sampling-reserved-no-op) |
 | `@nudo:as` | `// @nudo:as shape({ port: number() })` | 覆盖下一条语句的值类型（变量初始化器 / 返回值）。 | [@nudo:as](../concepts/directives.md#nudoas--type-assertion) |
 | `@nudo:replace` | `// @nudo:replace res.data array(number())` | 替换下一条语句内某个子表达式的类型；可多行叠加。 | [@nudo:replace](../concepts/directives.md#nudoreplace--sub-expression-type-replacement) |

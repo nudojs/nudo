@@ -62,6 +62,7 @@ description: "Agent API —— 语言服务器内的 nudo.* 命令：check（Abs
 | `nudo:contract-drift` | `@generated` 段 ≠ 重算结果（warning） |
 | `nudo:no-signature` | 无符号化 Abs 签名（**warning**；L2 仍可能经 entry 回退生效） |
 | `nudo:opaque-result` | 不透明求值 |
+| `nudo:unsupported-syntax` | 不支持的语法已局部降级为 `unknown`（**warning**；同文件其它声明仍正常分析） |
 
 **`actions[]`（只增字段）。** 每条 `issues[]` 可携带结构化下一步。Agent 应优先消费 `actions[]`，不要解析 `suggestion` 散文：
 

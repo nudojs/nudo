@@ -472,6 +472,18 @@ export function objAbs(entries: Record<string, Abs | Slot>): Abs {
   return objOf(slotsOf(entries));
 }
 
+/**
+ * 开放对象：已建模的槽位维持精确类型，未建模或未来新增的宿主属性读出
+ * `unknown`（而不是 `exact undefined`），避免演化宿主面触发虚假的
+ * `property … on undefined` TypeError 或把特性探测分支反向折叠。
+ */
+export function openObjAbs(
+  entries: Record<string, Abs | Slot>,
+  index?: { key: Abs; value: Abs },
+): Abs {
+  return objOf(slotsOf(entries), index ? { open: true, index } : { open: true });
+}
+
 /** 统一 prim/特殊 shape：num/str/bool/undef/nullLit 为工厂，unknown/never 为常量 */
 export const prim = {
   num,

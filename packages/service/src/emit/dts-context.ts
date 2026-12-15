@@ -1,10 +1,4 @@
-/**
- * dts 类型投影的运行时上下文与唯一渲染入口。
- *
- * 此前 5 个可变全局（brandScope / readonly / symbol 覆盖 / user symbol 队列 /
- * object fn 覆盖）分散在 generator 里；现在收成一份快照，且类 / 模块 / 值
- * 发射器只通过参数或显式注入的渲染函数消费，不再直接读全局。
- */
+/** dts 类型投影的运行时上下文与唯一渲染入口（取代旧 generator 的可变全局）。 */
 import type { Abs } from "@nudojs/core";
 import { isRuntimeGlobalCtorName } from "./schema-generator.ts";
 import {
@@ -19,11 +13,7 @@ import {
 export type DtsProjectionContext = {
   readonlyValues: boolean;
   brandScope?: DtsBrandScope;
-  symbolReturnOverrides?: ReadonlyMap<string, string>;
   userSymbolKeys?: readonly string[];
-  objectFnReturnOverrides?: ReadonlyMap<string, string>;
-  /** 对象成员函数里由源码注解填入的形参原文（成员键 → 形参位 → 文本） */
-  objectFnParamOverrides?: ReadonlyMap<string, ReadonlyArray<string | undefined>>;
   onDrop?: (drop: DtsDrop) => void;
 };
 
@@ -64,18 +54,7 @@ function contextTypeOpts(typeVars?: Map<string, string>): DtsTypeOpts {
     ...(ctx.brandScope === undefined ? {} : { brandScope: ctx.brandScope }),
     runtimeGlobalCtor: isRuntimeGlobalCtorName,
     ...(typeVars === undefined ? {} : { typeVars }),
-    ...(ctx.objectFnReturnOverrides === undefined
-      ? {}
-      : { objectFnReturnOverrides: ctx.objectFnReturnOverrides }),
-    ...(ctx.symbolReturnOverrides === undefined
-      ? {}
-      : { symbolReturnOverrides: ctx.symbolReturnOverrides }),
-    ...(ctx.objectFnParamOverrides === undefined
-      ? {}
-      : { objectFnParamOverrides: ctx.objectFnParamOverrides }),
-    ...(ctx.userSymbolKeys === undefined
-      ? {}
-      : { userSymbolKeys: [...ctx.userSymbolKeys] }),
+    ...(ctx.userSymbolKeys === undefined ? {} : { userSymbolKeys: [...ctx.userSymbolKeys] }),
     ...(ctx.onDrop === undefined ? {} : { onDrop: ctx.onDrop }),
   };
 }

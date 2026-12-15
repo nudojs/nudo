@@ -5,12 +5,38 @@ import {
   renderDtsSignature,
   type DtsParam,
 } from "../dts-ir.ts";
+import { paramDeclsOf } from "../dts-text.ts";
 
 const p = (
   name: string,
   type: string,
   extra: Partial<DtsParam> = {},
 ): DtsParam => ({ name, type, optional: false, ...extra });
+
+describe("源码面形参声明列表与分析面共用 TS1016 规则", () => {
+  it("声明级可省位（`x?`）后跟必填位 ⇒ `T | undefined`，不发 `x?: T`", () => {
+    expect(paramDeclsOf(["a?", "b"], ["number", "string"])).toEqual([
+      "a: number | undefined",
+      "b: string",
+    ]);
+  });
+
+  it("尾部可省位保持 `?`；rest 位不触发降级", () => {
+    expect(paramDeclsOf(["a", "b?"], ["number", "string"])).toEqual([
+      "a: number",
+      "b?: string",
+    ]);
+    expect(paramDeclsOf(["a?", "...rest"], ["number", "string[]"])).toEqual([
+      "a?: number",
+      "...rest: string[]",
+    ]);
+  });
+
+  it("缺注解补 unknown（顶类型不再叠 `| undefined`）；rest 注解非数组类型补 `[]`", () => {
+    expect(paramDeclsOf(["a?", "b"])).toEqual(["a: unknown", "b: unknown"]);
+    expect(paramDeclsOf(["...rest"], ["number"])).toEqual(["...rest: number[]"]);
+  });
+});
 
 describe("dts 参数 IR 打印器", () => {
   it("尾部可选位发 `?`", () => {

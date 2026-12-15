@@ -348,6 +348,11 @@ const config: Config = {
                 http: false,
                 https: false,
                 stream: false,
+                // Node-only heap budget (analysis-memory-budget): the
+                // playground never enables a budget, but the module graph
+                // imports node:v8 / node:vm.
+                v8: false,
+                vm: false,
                 util: false,
                 buffer: false,
                 events: false,

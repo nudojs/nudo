@@ -71,3 +71,41 @@ const x = 1 + 2;
     expect(none).toEqual([]);
   });
 });
+
+describe("extractInlineDirectives：@nudo:opaque", () => {
+  it("三种合法形态：arrow / 括号 / 裸标记", () => {
+    const arrow = getFirstStmtDirectives(`
+// @nudo:opaque => number()
+const x = foo();
+`);
+    expect(arrow).toHaveLength(1);
+    expect(arrow[0]!.kind).toBe("opaque");
+    if (arrow[0]!.kind === "opaque") expect(arrow[0]!.typeAbs?.shape.k).toBe("prim");
+
+    const paren = getFirstStmtDirectives(`
+// @nudo:opaque (string())
+const y = foo();
+`);
+    expect(paren[0]!.kind).toBe("opaque");
+    if (paren[0]!.kind === "opaque") expect(paren[0]!.typeAbs?.shape.k).toBe("prim");
+
+    const bare = getFirstStmtDirectives(`
+// @nudo:opaque
+const z = foo();
+`);
+    expect(bare[0]!.kind).toBe("opaque");
+    if (bare[0]!.kind === "opaque") expect(bare[0]!.typeAbs).toBeUndefined();
+  });
+
+  it("空 => 与非法 payload 显式诊断（不静默失效）", () => {
+    const emptyDiags: Array<{ code: string; message: string }> = [];
+    const ast = parse(`// @nudo:opaque =>\nconst x = foo();\n`);
+    extractInlineDirectives(ast.program.body[0]!, { diags: emptyDiags });
+    expect(emptyDiags.some((d) => d.message.includes("requires a type expression"))).toBe(true);
+
+    const badDiags: Array<{ code: string; message: string }> = [];
+    const ast2 = parse(`// @nudo:opaque bogus payload\nconst x = foo();\n`);
+    extractInlineDirectives(ast2.program.body[0]!, { diags: badDiags });
+    expect(badDiags.some((d) => d.message.includes("Malformed @nudo:opaque payload"))).toBe(true);
+  });
+});
