@@ -107,10 +107,8 @@ export {
 
 export {
   type PolyFn, type TypeParam, buildArgsFromAssume, collectAbsFreeVars,
-  entryIsolationOf,
   evictGeneralizeMemoForPaths, extractFn, generalizeFromAst,
-  getGeneralizeMemoSize, listFunctionNames, resetGeneralizeMemo,
-  type EvalRunIsolation
+  getGeneralizeMemoSize, listFunctionNames, resetGeneralizeMemo
 } from "./generalize.ts";
 
 export {
