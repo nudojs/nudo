@@ -120,7 +120,7 @@ export {
   isCapabilityDeniedNodeModule,
   nodeModuleCapability,
   setCapabilityMode,
-} from "./algebra/exec/capabilities.ts";
+} from "./algebra/state/capabilities.ts";
 export {
   type LoadDepsFingerprint, extractAllLoadSpecs, loadModuleDepsFingerprint,
   beginDepFingerprintEpoch, endDepFingerprintEpoch,

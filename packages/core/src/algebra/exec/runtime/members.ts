@@ -36,12 +36,12 @@ import { proxyPartsOf, proxyTrapOf } from "../../state/match-iter.ts";
 import { symbolSlotKeyOf } from "./containers/symbol-slot.ts";
 // 宿主函数的用户槽写目标（稳定门面；delete 与 $set 写臂 / 读回落同一张槽面）：
 // 与下方 guarded-entry 同属既有成环面，引用全在函数体内延迟解引用。
-import { hostFnWriteTarget } from "./containers/member.ts";
+import { hostFnWriteTarget } from "./containers/host-fn-write.ts";
 // guardedPrologueEntry（Bug 219 序言短路工厂）：加载序安全——本文件经
 // guarded-entry → containers/member.ts 成环，但环上对 members.ts 的引用
 // 全在函数体内延迟解引用（member.ts 头注释「延迟解析」口径），工厂与
 // $in/$del/$delRes 全是运行期调用。
-import { guardedPrologueEntry } from "./containers/guarded-entry.ts";
+import { guardedPrologueEntry } from "./containers/guarded-prologue.ts";
 import { invalidateLenTerm } from "./containers/tuple-view.ts";
 import { arrayLengthIsNonConfigurable } from "./array-length.ts";
 import { getEvalClass, lookupClassValue, BUILTIN_ERROR_SUPER, fnProtoOf, isFnProtoAbs, carryClassSpec, markKnownEmptyInstanceCtor, classSpecOfAbs, type EvalClassSpec } from "../../state/class-registry.ts";
@@ -54,7 +54,7 @@ import { $objAccessor, lookupObjAccessor, accessorTable } from "../../accessors.
 import { enforceProxyDeleteInvariant } from "../../builtins/object/descriptor.ts";
 // Bug 194：`delete X.prototype.m` 的方法注册表侧移除钩子（S8 落在
 // exec/class/declare.ts）——引擎的类方法不在原型对象的槽里，只删槽不留痕。
-import { deleteProtoMethod, bindCtorFacetOf } from "../class/declare.ts";
+import { deleteProtoMethod, bindCtorFacetOf } from "../class/facets.ts";
 // brand 静态表群已拆出到 ../../state/brand-tables.ts（纯数据表 + 纯函数叶子，不反向
 // import 本文件）；下列 re-export 维持既有 import 面，消费方零改动。
 // brandHasProtoMember 依赖本文件的 evalClassChain/chainProtoSlotOf ⇒ 留守。

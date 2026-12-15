@@ -25,7 +25,8 @@ import { typedArrayElementOf } from "../../builtins/shared.ts";
 import { markDomainShared } from "../../len-sharing.ts";
 import { typedArrayEnumKeyView } from "../../builtins/object/enum-entries.ts";
 import { MAX_CONCRETE_LOOP_ITERS } from "../runtime/loop-budget.ts";
-import { $get, namespaceNameOf } from "../runtime/containers.ts";
+import { $get } from "../runtime/containers/guarded-entry.ts";
+import { namespaceNameOf } from "../runtime/containers/member.ts";
 import { callAtFunctionBoundary } from "../../state/runtime-state.ts";
 import { accessorReadDomain } from "../../accessors.ts";
 import { withNewTargetReset, undef, asAbsVal, hostFnSigOf } from "../../state/runtime-state.ts";
@@ -37,7 +38,7 @@ import {
   validateCallableArg,
   setRawArgNormalizer,
 } from "../../hof.ts";
-import { privateNameGuard } from "../runtime/containers.ts";
+import { privateNameGuard } from "../runtime/containers/obj.ts";
 import { isUrlSpMutator, syncUrlSearchParamsParent } from "../runtime/url-live.ts";
 // setProtoMethodDispatch 的加载期注册已迁 proto-borrow.ts（借用语义域，
 // 注册点直连 hooks 叶子——不经 member.ts / containers barrel 再导出）。
@@ -69,7 +70,10 @@ import { isNullishLitAbs } from "../../surface.ts";
 import { collectSumMembers, settleSumMembers } from "../runtime/sum-parts.ts";
 import { lookupObjAccessor } from "../../accessors.ts";
 import { NudoThrow } from "../../state/runtime-state.ts";
-import { $collectionForEach } from "../runtime/containers.ts";
+import { $collectionForEach } from "../runtime/containers/collection-foreach.ts";
+import { PRIM_HOME_BRAND, isCallableValue, builtinProtoOwnSlot } from "./invoke-shared.ts";
+import { setInvokeRuntime } from "./invoke-hook.ts";
+export { PRIM_HOME_BRAND, isCallableValue, builtinProtoOwnSlot } from "./invoke-shared.ts";
 import { callAbsMethod } from "../../methods.ts";
 import {
   classNameOfValue,
@@ -1847,25 +1851,6 @@ function memberLikelyHasMethod(m: Abs, method: string): boolean {
   return false;
 }
 
-/** prim 型 home（member.ts :832 的 protoMethodValueAbs(type, key)）→ brand 名 */
-export const PRIM_HOME_BRAND: Record<string, string> = {
-  number: "Number",
-  string: "String",
-  boolean: "Boolean",
-  bigint: "BigInt",
-  symbol: "Symbol",
-};
-
-// ---------------------------------------------------------------------------
-// Bug 208：内建原型对象上的**自有写**优先于内建方法表
-// ---------------------------------------------------------------------------
-/** Abs 值是否可调用（fn 形状或挂了 impl 的宿主成员值） */
-export function isCallableValue(a: Abs): boolean {
-  if (!isAbsLike(a)) return false;
-  if (a.shape.k === "fn") return true;
-  return getFnImpl(a) !== undefined;
-}
-
 /**
  * Bug 194 S19：Abs 值是否**确定**不可调用（非「可能不可调用」）——调用面
  * 定抛 TypeError 的读面证据。
@@ -2007,15 +1992,6 @@ function callSiteHasNoCallableTarget(recv: Abs, method: string, readValue: Abs):
   return isDefinitelyNotCallableValue(readValue);
 }
 
-/** 内建原型对象（`X.prototype`）内层 obj 的自有槽取值 */
-export function builtinProtoOwnSlot(ctorName: string, method: string): Abs | undefined {
-  const pb = protoBrandAbs(ctorName);
-  const inner = pb.shape.k === "brand" ? pb.shape.shape : undefined;
-  if (inner?.shape.k !== "obj") return undefined;
-  const slot = getSlot(inner.shape.slots, method);
-  return slot && !slot.optional ? slot.value : undefined;
-}
-
 /**
  * Bug 208：接收者的**内建原型 owner** 名（实例 brand / prim 装箱类型 /
  * 闭对象 → Object / 数组 → Array / promise → Promise）——用于查内建原型
@@ -2061,3 +2037,6 @@ function builtinProtoOwnWrite(recv: Abs, method: string): Abs | undefined {
   }
   return undefined;
 }
+
+// proto-borrow 借用调用回调经 hook 回到 $invoke（初始化即注册）。
+setInvokeRuntime($invoke);

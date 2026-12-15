@@ -28,7 +28,7 @@ import { isSymbolAbs } from "../symbol.ts";
 import { str, numPrim, mayToStringThrowOperand } from "../shared.ts";
 import { undefAbs } from "../../hof.ts";
 import { abstractSeqIteratorAbs, collectionIteratorAbs } from "./iterator.ts";
-import { $call } from "../../exec/call.ts";
+import { getRuntimeBridge } from "../../state/runtime-bridge.ts";
 import { callAtFunctionBoundary } from "../../state/runtime-state.ts";
 
 import { isNullishLit } from "./error-family.ts";
@@ -602,7 +602,7 @@ export function evalUrlSearchParamsMethod(
           });
           return;
         }
-        if (cb !== undefined) $call(cb, a, thisArg);
+        if (cb !== undefined) getRuntimeBridge().$call(cb, a, thisArg);
       };
       for (const [n, v] of entries) invokeCb([strLit(v), strLit(n), recv]);
       return undefAbs();

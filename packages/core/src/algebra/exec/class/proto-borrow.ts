@@ -25,16 +25,17 @@ import { isErrorCtorName } from "../../builtins/error.ts";
 import { isNullishLitAbs } from "../../surface.ts";
 // 数组 mutator 名——发射面/执行面共享的**唯一事实源**（不得本地重抄）。
 import { ARR_MUTATORS } from "../method-names.ts";
-import { $get } from "../runtime/containers.ts";
+import { $get } from "../runtime/containers/guarded-entry.ts";
 import { $lit, NudoThrow } from "../../state/runtime-state.ts";
 import { $call } from "../call.ts";
 import { noteEvalCallRecord } from "../calls.ts";
 import { errorTypeAbs, throwPayloadOf, recordMayThrow } from "../may-throw.ts";
-import { privateNameGuard } from "../runtime/containers.ts";
+import { privateNameGuard } from "../runtime/containers/obj.ts";
 import { getEvalClass, classSpecOfAbs, classNameOfValue } from "../../state/class-registry.ts";
 import { findMethod, findStaticMethod } from "./declare.ts";
 import { invokeArrMethod } from "./invoke-arr.ts";
-import { $invoke, isCallableValue, builtinProtoOwnSlot, PRIM_HOME_BRAND } from "./invoke.ts";
+import { $invoke } from "./invoke-hook.ts";
+import { isCallableValue, builtinProtoOwnSlot, PRIM_HOME_BRAND } from "./invoke-shared.ts";
 // 直连 hooks 叶子（不经 member.ts / containers barrel）：本模块体加载期即
 // 回调本 setter——环上 member.ts 未执行到其 re-export 行时经它会拿到
 // undefined；hooks 零依赖，链接期即已可用。

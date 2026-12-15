@@ -29,7 +29,10 @@ import { registerGenElements, registerGenDeferred, registerGenDrain, genDrainVie
 import { thenableAdoption, queuePromiseMicro, registerPendingPromise, isPendingPromiseShape, onPromiseSettled, flushPromiseWaiters } from "../../builtins/promise.ts";
 import { currentYieldStack, getGenJoinOverride, getGenPathSensitive, type GenYieldCollector, setGenJoinOverride, bumpGenPathSensitive } from "./control.ts";
 import { YIELD_TRY_FINALLY, YIELD_TRY_CATCH, YIELD_FINALLY_YIELDS, YIELD_FINALLY_RETURNS, YIELD_FINALLY_THROWS, YIELD_CATCH_YIELDS, YIELD_CATCH_RETHROWS, YIELD_CATCH_THROWS, YIELD_DELEGATED_GEN } from "../yield-bits.ts";
-import { $arr, $yieldStarElems, $get } from "./containers.ts";
+import { $arr } from "./containers/arr-make.ts";
+import { $yieldStarElems } from "./containers/elems.ts";
+import { $get } from "./containers/guarded-entry.ts";
+export { generatorProtoProtocolMember } from "./generator-proto.ts";
 import { $call } from "../call.ts";
 import { loopExitsAls } from "../../state/runtime-state.ts";
 import { genReturnAtOf, registerGenReturnAt } from "./gen-return-at.ts";
@@ -1285,32 +1288,6 @@ function makeGenObject(
  * 诉求；一行调用即可）；协议槽标 **internal**——原生该方法在原型链上而非
  * 自有键 ⇒ hasOwnProperty / gOPN / 枚举面不可见（与原生一致）。
  */
-export function generatorProtoProtocolMember(name: "next" | "return" | "throw"): Abs {
-  return absFunction(
-    [],
-    {
-      body: noBody,
-      apply: (args: Abs[], thisVal?: Abs): Abs => {
-        const recv = thisVal;
-        const slot =
-          recv && recv.shape.k === "obj"
-            ? getSlot((recv.shape as ObjShape).slots, name)
-            : undefined;
-        if (slot) {
-          // 经 $call 路由（不走裸 impl.apply）——保留 throws 通道
-          // （生成器的 .throw() 定抛 / 延迟抛点在调用边界统一收口）。
-          return $call(slot.value, args, recv);
-        }
-        // 原生定抛（"called on incompatible receiver"）——不打 kind:"protoMethod"
-        // 标记（该标记会让 $invokeInner 的「属性上的可调用值」回退跳过本 apply
-        // ⇒ 原生必抛的调用被折成 unknown 且不记 may-throw ⇒ L2 门禁假绿）。
-        throw new NudoThrow(errorTypeAbs("TypeError"));
-      },
-    },
-    { ctor: false },
-  );
-}
-
 /** function* 体：收集所有 yield 值；返回带迭代器协议面的生成器对象 Abs；
  *  抽象分支时降 conf（P0-6）
  *

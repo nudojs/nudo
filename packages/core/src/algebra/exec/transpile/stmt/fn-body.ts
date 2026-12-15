@@ -82,7 +82,11 @@ import {
 } from "../emit.ts";
 import { emitTranspileExpression } from "../transpile-dispatch.ts";
 import { finalizeOpHygiene, prepareOpHygiene, withOpHygieneOpts } from "../hygiene.ts";
-import { fnSigStampHoistLines, transpileStatement } from "./statement.ts";
+import { fnSigStampHoistLines } from "./sig-stamp.ts";
+import {
+  bindTranspileFnBodyStmts,
+  emitTranspileStatement as transpileStatement,
+} from "./dispatch.ts";
 import { transpileBlockAsThunk } from "./block.ts";
 /** AST 扫描跳过的元数据键（避免把 loc/comments 当节点递归） */
 const ALIAS_SCAN_SKIP = new Set([
@@ -1081,3 +1085,6 @@ export function transpileBodyNode(node: Node, opts: TranspileOptions): string {
     hygiene.restoreAst();
   }
 }
+
+// Register leaf dispatch so block/class-emit need not import this module.
+bindTranspileFnBodyStmts(transpileFnBodyStmts);

@@ -10,6 +10,8 @@
  * - super       super 家族（$super/$invokeSuper/$getSuper/静态 super）
  * - this-member this/可选链/静态成员读写（$optionalGet/$staticInvoke/$setKey）
  */
+import "./runtime-bridge-register.ts";
+
 export {
   $class,
   $new,

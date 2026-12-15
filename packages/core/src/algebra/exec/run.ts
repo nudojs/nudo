@@ -11,8 +11,9 @@
  * analyze 的剥离在**发射期**完成：本文件不再解析生成产物做二次剥除。
  */
 
+import "./runtime-bridge-register.ts";
 import { drainPendingGens } from "../state/match-iter.ts";
-import { ALLOWED_NODE_BUILTINS, DENIED_NODE_BUILTINS } from "./capabilities.ts";
+import { ALLOWED_NODE_BUILTINS, DENIED_NODE_BUILTINS } from "../state/capabilities.ts";
 
 import {
   rtAllBindings,

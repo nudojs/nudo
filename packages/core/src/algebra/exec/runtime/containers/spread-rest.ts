@@ -26,11 +26,11 @@ import {
 } from "../../member-diag.ts";
 import {
   builtinExactIterableElems,
-  guardIterable,
   iterableElementDomain,
   iterableExpandElements,
   iterableExactElements,
-} from "./iterate.ts";
+} from "./iterable-capability.ts";
+import { guardIterable } from "./iterable-guard.ts";
 
 export function $arrRest(a: Abs, start: number): Abs {
   // Bug 22：侧表迭代物（生成器对象）rest 解构按元素切片（原 tuple 路径）

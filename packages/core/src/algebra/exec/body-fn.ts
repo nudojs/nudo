@@ -13,7 +13,7 @@ import type { Node } from "@babel/types";
 import { walkAstNodes } from "../ast-walk.ts";
 import { transpileBodyNode } from "./transpile.ts";
 import { shadowedIntrinsicsOf } from "./transpile/helpers.ts";
-import { compileRuntimeUnit, runtimeArgValues } from "./rt.ts";
+import { compileRuntimeUnit, runtimeArgValues } from "./runtime-unit.ts";
 import { noteEvalFallback } from "./fallback-stats.ts";
 
 const compiledByImpl = new WeakMap<object, (args: Abs[]) => Abs>();

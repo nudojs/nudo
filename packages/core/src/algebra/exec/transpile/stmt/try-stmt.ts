@@ -33,7 +33,7 @@ import {
   YIELD_CATCH_THROWS,
   YIELD_FINALLY_THROWS,
 } from "../../yield-bits.ts";
-import { transpileStatement } from "./statement.ts";
+import { emitTranspileStatement as transpileStatement } from "./dispatch.ts";
 
 /** 嵌套函数/方法体：其 yield/return/throw 属于自身作用域，不算 finalizer 的。 */
 function isNestedFunctionLike(n: { type?: string }): boolean {

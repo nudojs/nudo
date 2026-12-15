@@ -1,6 +1,8 @@
 // Explicit re-exports only — do not add export *. New symbols → @nudojs/core/internal
 // or an explicit list reviewed with PUBLIC_API.md + public-api.snapshot.json.
 
+import "./runtime-bridge-register.ts";
+
 export {
   $add, $absVal, $arguments, $arr, $arrMutContainer, $arrRest, $arrWithHoles, $restBind,
   $assumeAnchor,

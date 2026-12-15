@@ -20,7 +20,7 @@ import { absFunction, getFnImpl } from "../abs-fn.ts";
 import { pTrue } from "../pred.ts";
 import { defaultLeakBudget } from "../diagnostics/leak.ts";
 import { emptyEnv } from "../ast-env.ts";
-import { isNullishLitAbs } from "../surface.ts";
+import { isNullishLitAbs } from "../state/abs-predicates.ts";
 import { markFreshInstance } from "../key/instance-id.ts";
 import {
   noteAbsTruncation,

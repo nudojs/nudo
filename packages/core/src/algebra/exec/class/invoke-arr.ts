@@ -19,7 +19,7 @@ import { markLiveContainer } from "../runtime/containers/obj.ts";
 import { fromIdxAbs } from "../../builtins.ts";
 import { markDomainShared } from "../../len-sharing.ts";
 import { $lit, callAtFunctionBoundary } from "../../state/runtime-state.ts";
-import { $arrMutContainer } from "../runtime/containers.ts";
+import { $arrMutContainer, toIOI, sortTupleAbs } from "../runtime/containers/arr-methods.ts";
 import { $narrowTypeOf } from "../runtime/narrow.ts";
 import { callHostGlobalFn } from "../calls.ts";
 import { getFnImpl, fnTypePredicateOf } from "../../abs-fn.ts";
@@ -38,7 +38,7 @@ import {
   validateCallableArg,
   validateIndexArg,
 } from "../../hof.ts";
-import { toIOI, sortTupleAbs } from "../runtime/containers.ts";
+
 // Bug 270/1051：ToIntegerOrInfinity 实参的「缺省 / 显式 undefined」第三态
 // （toIOI 把两者都折成 undefined）与 splice/toSpliced 的删除窗口单一实现。
 // 类型与函数直连 arr-methods.ts（不经 containers barrel）——避免扩大 core

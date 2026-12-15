@@ -82,7 +82,6 @@ import {
 import {
   mapSizeAbs,
   setSizeAbs,
-  inForkArmScope,
 } from "../../../collections.ts";
 import { TUPLE_MATERIALIZE_CAP } from "../../../containers.ts";
 import { TYPED_ARRAY_ELEMENT } from "../../../builtins/shared.ts";
@@ -152,16 +151,19 @@ import { symbolAbsForSlotKey, hostSymbolForSlotKey } from "../symbol-key.ts";
 import { findClassAccessor, findStaticClassAccessor, BUILTIN_BRAND_METHODS, BUILTIN_BRAND_ACCESSORS, ITERABLE_BRANDS, evalClassChain, classChainLinks, builtinSuperCtorOf, chainProtoSlotOf, classChainHasHole, chainHasOpaqueFnParent, openIndexValueOf, instanceReplacedProto, replacedProtoOf, protoChainStepOf } from "../members.ts";
 // 族 58 · Bug 4：%GeneratorPrototype% 协议面方法值（next/return/throw）——
 // generator 原型对象的内层 obj 槽装配点（见 generatorProtoBrandOf）。
-import { generatorProtoProtocolMember } from "../async.ts";
+import { generatorProtoProtocolMember } from "../generator-proto.ts";
 import { protoChainSetVerdict } from "../proto-set.ts";
 import { lengthToNumber } from "../array-length.ts";
 import { lookupObjAccessor } from "../../../accessors.ts";
 import { $call } from "../../call.ts";
-import { isHostGlobalFn } from "../../calls.ts";
+
 import { evalSumMembers, evalSumMembersInPlace } from "../sum-parts.ts";
-import { privateNameGuard, $copy, $setProto } from "./obj.ts";
+import { privateNameGuard, $setProto } from "./obj.ts";
 import { widenTupleToArr } from "./arr-make.ts";
-import { $len } from "./arr-index.ts";
+import { $len } from "./len-op.ts";
+import { setMemberGetRuntime } from "./member-get-hook.ts";
+import { hostFnWriteTarget } from "./host-fn-write.ts";
+export { hostFnWriteTarget };
 import { invalidateLenTerm, tupleElementAt, tupleView } from "./tuple-view.ts";
 
 /**
@@ -2265,26 +2267,6 @@ function setSumMember({ o, key, value, opts }: SetCtx): Abs {
  *  undefined 本身），与「未命中」不可区分（会落穿读 .shape 炸宿主）。 */
 type HostSetResult = { hit: true; value: Abs } | { hit: false };
 
-/**
- * 宿主函数（转译产物里的真实 JS 函数、非 Abs）的**用户槽写目标**：
- * `asAbsVal` 的稳定门面——`$get` 的读回落、`$set` 写臂、Object.assign /
- * defineProperty 的函数目标写臂、`delete`（`$del`）落的是同一张槽面。
- *
- * 抽象分支臂内（臂可能不执行）改落门面的**快照副本**：宿主函数不是 Abs，
- * 转译层的臂入口 `$copy(宿主函数)` 原样透传 ⇒ 直接写门面会把条件写变成
- * 必然写；落副本后与绑定已持有 fn Abs 时（臂入口 `$copy` 出独立槽面）同款
- * ——臂尾 join 回 `1 | unknown`，稳定门面不被污染。
- *
- * 返回 undefined ⇒ 该接收者不承载用户槽：宿主全局函数（parseInt / fetch …）
- * 是**进程级身份**，稳定门面进程级缓存，用户槽不得落上去（与出生自带 slots 的
- * dual-facet env fn 只读同口径：跨分析复用的 Abs 原地突变会泄漏到后续分析）。
- */
-export function hostFnWriteTarget(hostFn: Function): Abs | undefined {
-  if (isHostGlobalFn(hostFn)) return undefined;
-  const facade = asAbsVal(hostFn);
-  return inForkArmScope() ? $copy(facade) : facade;
-}
-
 /** 宿主值目标：宿主函数 facade（prototype / expando 写）/ 冻结门；其余 no-op。 */
 function setHostMember({ o, key, value, opts }: SetCtx): HostSetResult {
   // DEC-006 B/C：free identifier 可能把宿主值（globalThis…）漏进来——
@@ -2980,3 +2962,6 @@ setReceiverToStringResolver((recv: Abs): Abs | undefined => {
   }
   return $get(recv, "toString", { silent: true });
 });
+
+// $len 叶子的类值 length 委托内层 $get（模块初始化即注册，求值前恒可用）。
+setMemberGetRuntime($get);

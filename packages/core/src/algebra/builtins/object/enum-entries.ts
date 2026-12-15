@@ -30,7 +30,7 @@ import type { Abs } from "../../abs.ts";
 import { litValue, numLit, strLit, unknown } from "../../abs.ts";
 import { mapEntriesAbs, setElementsAbs } from "../../collections.ts";
 import { undefAbs, applyCallbackValue, validateCallableArg } from "../../hof.ts";
-import { isNullishLitAbs } from "../../surface.ts";
+import { isNullishLitAbs } from "../../state/abs-predicates.ts";
 import { pTrue } from "../../pred.ts";
 import { defaultLeakBudget } from "../../diagnostics/leak.ts";
 import { emptyEnv } from "../../ast-env.ts";

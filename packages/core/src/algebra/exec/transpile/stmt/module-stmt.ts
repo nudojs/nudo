@@ -8,7 +8,7 @@
 import type { ExportNamedDeclaration, ImportDeclaration, Statement } from "@babel/types";
 import type { TranspileOptions } from "../types.ts";
 import { indent, collectPatternNames, internalTmpName } from "../helpers.ts";
-import { transpileStatement } from "./statement.ts";
+import { emitTranspileStatement as transpileStatement } from "./dispatch.ts";
 
 export function emitExportNamedDeclaration(
   stmt: ExportNamedDeclaration,

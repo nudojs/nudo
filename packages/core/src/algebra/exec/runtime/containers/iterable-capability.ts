@@ -10,7 +10,6 @@ import { $lit } from "../../../state/runtime-state.ts";
 import { anyMemberResult } from "../../member-diag.ts";
 import { getEvalClass } from "../../../state/class-registry.ts";
 import {
-  collectionExactLen,
   isMapAbs,
   isSetAbs,
   mapEntriesAbs,
@@ -27,7 +26,9 @@ import {
 } from "../../../state/match-iter.ts";
 import { abstractSeqElementOf } from "../../../builtins/error/iterator.ts";
 import { TYPED_ARRAY_ELEMENT } from "../../../builtins/shared.ts";
-import { genElementsOf } from "./elems.ts";
+import { genElementsOf } from "./gen-elements.ts";
+import { collectionTableInexact } from "./collection-table.ts";
+export { collectionTableInexact };
 import { urlSearchParamsEntriesOf } from "../../../builtins/error/web.ts";
 import {
   USER_ITER_MAX_STEPS,
@@ -124,19 +125,6 @@ export function iterableElementDomain(x: Abs, expanded: Abs[] | null): Abs {
   const ase = abstractSeqElementOf(x);
   if (ase !== undefined) return ase;
   return unknown;
-}
-
-/**
- * 集合条目表（brand Set / Map）是否只是**代表表**：基数未知（构造源抽象）
- * 或元素可能碰撞时表长不是真实条目数 ⇒ 不是精确序列。精确表
- * （`new Set([1, 2, 3])`、`set.add(3)` 之后基数仍确切的表）不受影响。
- *
- * 这是「条目表能否当精确序列」的**单一判据**：elemsOf / $yieldStarElems /
- * $concat / $arrRest / Array.from 都只经 {@link iterableExactElements}
- * （或本谓词）提问，不各自按容器种类写死。
- */
-export function collectionTableInexact(x: Abs): boolean {
-  return (isSetAbs(x) || isMapAbs(x)) && collectionExactLen(x) === undefined;
 }
 
 /** 只有长度确定的容器才允许走精确展开（否则 tuple 形会假装长度）。 */

@@ -12,7 +12,8 @@ import type { LiteralValue } from "../term.ts";
 import { getSlot } from "../objects.ts";
 import { NudoThrow } from "../diagnostics/nudo-throw.ts";
 import { errorTypeAbs, recordMayThrow } from "../diagnostics/may-throw.ts";
-import { boxedPrimitiveValue, isErrorCtorName } from "../builtins/error.ts";
+import { boxedPrimitiveValue } from "../state/boxed-slot.ts";
+import { isErrorCtorName } from "../diagnostics/error-names.ts";
 
 /**
  * 抽象加法：eval(a + b) —— 跟真实 JS，不无根据地假定 number。

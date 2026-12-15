@@ -14,7 +14,7 @@ import { errorTypeAbs, recordMayThrow } from "./diagnostics/may-throw.ts";
 import { pTrue } from "./pred.ts";
 import { defaultLeakBudget } from "./diagnostics/leak.ts";
 import { isSymbolAbs } from "./key/symbol-id.ts";
-import { regexParts, matchIteratorAbs, abstractMatchArrayAbs, abstractMatchArrayUnknownGroupsAbs } from "./exec/regexp-runtime.ts";
+import { getRuntimeBridge } from "./state/runtime-bridge.ts";
 import { isRegExpBrandAbs } from "./builtins/regexp.ts";
 import { mayToStringThrowOperand } from "./builtins/shared.ts";
 import {
@@ -287,7 +287,7 @@ function matchResultDomain(pattern?: Abs): Abs {
     patternText = "";
   } else if (isRegExpBrandAbs(pattern)) {
     flags = literalRegexFlags(pattern);
-    if (flags !== undefined) patternText = regexParts(pattern)?.pat;
+    if (flags !== undefined) patternText = getRuntimeBridge().regexParts(pattern)?.pat;
   } else if (pattern.shape.k === "prim" && pattern.shape.type !== "symbol") {
     // 非 RegExp 模式：RegExpCreate(ToString(pattern))，无 flags ⇒ 非 global
     flags = "";
@@ -299,11 +299,11 @@ function matchResultDomain(pattern?: Abs): Abs {
   if (flags === undefined) return conservative();
   if (flags.includes("g")) return withNull(strArr("path"));
   if (patternText !== undefined) {
-    const m = abstractMatchArrayAbs(patternText);
+    const m = getRuntimeBridge().abstractMatchArrayAbs(patternText);
     if (m) return withNull(m);
   }
   // 非 global、源文本不可判：形态仍是 RegExpMatchArray（"0" 恒 string）
-  return withNull(abstractMatchArrayUnknownGroupsAbs());
+  return withNull(getRuntimeBridge().abstractMatchArrayUnknownGroupsAbs());
 }
 
 /** RegExp brand 的**字面量** flags（不可判 → undefined；非 RegExp → undefined）。 */
@@ -334,9 +334,9 @@ function matchAllAbstractArm(args: Abs[]): Abs {
   // Bug 249：抽象臂的迭代器**同样要有协议面**（next / @@iterator /
   // @@toStringTag）——元素不可知 ⇒ matchEls = undefined（next() 的 value 折
   // unknown、done 折不可判），不注元素侧表。
-  const iter = matchIteratorAbs(undefined);
+  const iter = getRuntimeBridge().matchIteratorAbs(undefined);
   if (re && isRegExpBrandAbs(re)) {
-    const parts = regexParts(re);
+    const parts = getRuntimeBridge().regexParts(re);
     if (parts) {
       // 字面量 source/flags：无 g 定抛（与字面量路径同口径）
       if (!parts.flags.includes("g")) throw new NudoThrow(errorTypeAbs("TypeError"));

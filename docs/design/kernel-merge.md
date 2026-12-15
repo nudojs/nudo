@@ -79,17 +79,26 @@ parser ──▶ core
 - **state 子域（内核安全的运行态）**：`packages/core/src/algebra/state/**`
   收敛 exec 运行期共享态——`class-registry` / `brand-tables` / `match-iter` /
   `hooks` / `phi` / `invariant-spec` / `invariant-apply` / `exit-stacks` /
-  `host-bridge` / `lit-abs` / `runtime-state`。旧 `exec/{class-registry,
-  match-iter,hooks}.ts` 与 `exec/runtime/{state,phi,exit-stacks,host-bridge,
+  `host-bridge` / `lit-abs` / `runtime-state` / `capabilities`（宿主能力清单与
+  快照，叶子模块）。旧 `exec/{class-registry,match-iter,hooks,capabilities}.ts`
+  与 `exec/runtime/{state,phi,exit-stacks,host-bridge,
   invariant-apply,brand-tables}.ts` 仅保留纯 re-export shim（既有 import
   路径与公共导出不变）；内部消费方一律直连 `state/`。`noteEvalFallback` 与
   回落计数/collector 收敛在 `exec/fallback-stats.ts`（`body-fn` 不经 `run`）。
+- **runtime bridge（非 exec → exec 的唯一运行期通道）**：
+  `packages/core/src/algebra/state/runtime-bridge.ts` 定义 typed `RuntimeBridge` +
+  `setRuntimeBridge` / `getRuntimeBridge`，纯内核类型、零 `exec/**` 依赖；
+  `exec/runtime-bridge-register.ts` 在 evaluator 入口（`exec/index`、`run`、`rt`、
+  `class`、`runtime`）同步注册实现。builtins / arithmetic / surface / template /
+  methods / contract ts-type-shape 通过 bridge 访问迭代、容器、Proxy、正则等
+  引擎操作，不得直接 import `exec/**`。剩余非 `exec` → `exec` 引用只允许出现在
+  有意的高层分析消费者（`check/**`、`generalize.ts`、`scan/**`、`format/inlay.ts`、
+  `bridge-instance.ts`、`index.ts`）。
 - **强制边界（`scripts/check-core-deps.mjs`，接入 `pnpm run lint:hygiene`）**：
   1. `state/**` 不得 import `exec/**`（throw / may-throw 直接用
      `algebra/diagnostics/nudo-throw.ts`、`algebra/diagnostics/may-throw.ts`）；
   2. 非 `exec/**` 模块不得 import 上述已迁移的 `exec` shim 路径；
-  3. import 图 SCC 冻结基线（当前残余：引擎/kernel 互依大 SCC 与 `abs↔facet-specs`
-     类型环；只允许缩小，禁止新增环）。
+  3. algebra 相对 import 图（含 type-only）必须无环：零 SCC、零 self-import。
   throw 原语定居内核叶子 `algebra/diagnostics/nudo-throw.ts`（NudoThrow 载荷）
   与 `algebra/diagnostics/may-throw.ts`（may-throw 效果收集 / errorTypeAbs /
   L2 过滤器；依赖仅 `abs.ts`、`collector-scope.ts` 与 `state/class-registry.ts`）；
@@ -97,8 +106,9 @@ parser ──▶ core
   `exec/nudo-throw.ts`、`exec/may-throw.ts` 仅作 re-export 面保留（runtime/*、
   check*、internal.ts 既有路径不断；transpile 协议注入的 `$`op 经 `rt.ts`
   绑定表解析，与二者无关）。高层分析面（check / generalize / scan /
-  contract ts-type-shape）与 runtime-dependent builtins 的 exec 消费是保留的
-  有意边；求值器内部 `rt.ts` 的 `import * as runtime` 绑定表保留。
+  format/inlay / bridge-instance / index）的 exec 消费是保留的有意边；
+  runtime-dependent builtins 一律经 `state/runtime-bridge.ts`，不得直接 import
+  `exec/**`；求值器内部 `rt.ts` 的 `import * as runtime` 绑定表保留。
 
 ## 绑定索引层（ADR 0001 · 不是第二 IR）
 

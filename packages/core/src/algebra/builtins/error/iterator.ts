@@ -54,10 +54,7 @@ import { markFreshInstance } from "../../key/instance-id.ts";
 import { setPropFlags } from "../invariants.ts";
 import { noBody } from "../shared.ts";
 import { isMapAbs, isSetAbs, mapEntriesAbs, setElementsAbs, collectionExactLen } from "../../collections.ts";
-// BUG-114：flatMap 的 GetIteratorFlattenable 展开复用 $elems 的迭代序口径
-// （用户 iterable / 内建可迭代面单一实现）。iterate.ts 已反向 import 本模块
-// 的 collectionLiveEntries——函数级环（两侧都只在运行期调用，无模块期求值）。
-import { $elems, builtinExactIterableElems } from "../../exec/runtime/containers/iterate.ts";
+import { getRuntimeBridge } from "../../state/runtime-bridge.ts";
 
 /** Bug 23：迭代器结果对象 {value, done}（生成器对象 genIterResult 同款） */
 function iterResultAbs(value: Abs, done: boolean): Abs {
@@ -236,7 +233,7 @@ function isPrimLike(v: Abs): boolean {
 function flattenLenExact(v: Abs): boolean {
   if (v.shape.k === "tuple" || v.shape.k === "never") return true;
   if (isSetAbs(v) || isMapAbs(v)) return collectionExactLen(v) !== undefined;
-  if (builtinExactIterableElems(v) !== undefined) return true;
+  if (getRuntimeBridge().builtinExactIterableElems(v) !== undefined) return true;
   if (matchIterElements(v) !== undefined) return true;
   if (genDrainViewOf(v) !== undefined) return true;
   if (v.shape.k === "brand") return flattenLenExact(v.shape.shape);
@@ -249,7 +246,7 @@ function flattenMapped(v: Abs): { els: Abs[]; known: boolean } {
   const known = flattenLenExact(v);
   // $elems 与 spread / for-of 同口径：内建可迭代面精确展开、用户 iterable
   // 按迭代序取、不可迭代对象按 guardIterable 记定抛/可能抛。
-  return { els: $elems(v), known };
+  return { els: getRuntimeBridge().$elems(v), known };
 }
 
 /** 惰性迭代器的剩余长度判断面（终端助手 consumeRest 时已是最终状态）：

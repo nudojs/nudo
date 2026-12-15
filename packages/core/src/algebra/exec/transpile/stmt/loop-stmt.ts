@@ -49,7 +49,8 @@ import { quotedObjectKey } from "../../../format/codegen-escape.ts";
 import { emitDestructure, emitForkAccessors } from "../emit.ts";
 import { emitTranspileExpression } from "../transpile-dispatch.ts";
 import { extractForInitName } from "./block.ts";
-import { transpileStatement, undefinedIsIntrinsicOf } from "./statement.ts";
+import { emitTranspileStatement as transpileStatement } from "./dispatch.ts";
+import { undefinedIsIntrinsicOf } from "./shared.ts";
 
 /**
  * 恒真字面量测试（`while (true)` / `for (;;)` / `for (; 1; …)`）：循环的出口

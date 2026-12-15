@@ -59,17 +59,15 @@ import {
   typedArrayIterElems,
 } from "./iterate-brand-elements.ts";
 import { iteratorClose } from "./user-iterator.ts";
+import { $elems, elemsOf } from "./elems.ts";
+import { asyncIterabilityKind, iterabilityKind } from "./iterability.ts";
+import { guardIterable } from "./iterable-guard.ts";
 import {
-  $elems,
-  asyncIterabilityKind,
   builtinExactIterableElems,
-  elemsOf,
-  guardIterable,
-  iterabilityKind,
   iterableElementDomain,
   iterableExpandElements,
   iterableExactElements,
-} from "./iterate.ts";
+} from "./iterable-capability.ts";
 
 function sideIterLen(a: Abs): number | undefined {
   const mi = matchIterElements(a);

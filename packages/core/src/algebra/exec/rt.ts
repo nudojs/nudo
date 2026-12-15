@@ -1,5 +1,5 @@
 /**
- * evaluator 运行时绑定表（惰性单例）+ 编译单元脚手架。
+ * evaluator 运行时绑定表（惰性单例）+ 编译单元脚手架注册点。
  *
  * 形参/值**成对**使用，两套不可互换（两边都是 `unknown[]`：错配不会报类型
  * 错、也不会在编译期抛——每个形参只会静默绑到错误的值）：
@@ -12,9 +12,9 @@
  * 调用（extraNames 在后）——编译器会按形参个数校验实参，错配另一套值数组
  * 时直接抛错，而不是静默把每个形参绑到另一个符号。
  *
- * 从 run.ts 拆出——body-fn（$call 编译执行）与 run.ts 共用，避免
- * run → calls → call → body-fn → run 的模块初始化环（rtAll 顶层
- * spread 会在环内触发 ReferenceError）。
+ * 编译单元实现已拆到 `runtime-unit.ts`（零 exec 依赖）：body-fn 等低层
+ * 模块经它消费编译脚手架，不再反向 import 本文件（断开 call/body-fn/rt
+ * 环）。本文件加载时把绑定表 provider 注册给 runtime-unit。
  */
 import * as runtime from "./runtime.ts";
 import * as classRt from "./class.ts";
@@ -26,11 +26,9 @@ import { $call } from "./call.ts";
 // 加载期注册叶子（只存回调，零依赖）：宿主单元形参面 → 算子名卫生。
 import { setHostUnitParamFace } from "../state/hooks.ts";
 // 模块体形参面判据的单一真值源（`$` 前缀语义 → 显式表；零依赖叶子，无环）。
-import {
-  isRuntimeOpName,
-  OP_RENAME_MARKER_PREFIX,
-  parseOpRenameMarker,
-} from "./transpile/runtime-import.ts";
+import { isRuntimeOpName } from "./transpile/runtime-import.ts";
+import { setRuntimeUnitEnv } from "./runtime-unit.ts";
+import "./runtime-bridge-register.ts";
 
 let cached: Record<string, unknown> | undefined;
 
@@ -77,82 +75,12 @@ export function runtimeModuleArgValues(): unknown[] {
   return runtimeModuleArgNames().map((n) => all[n]);
 }
 
-/**
- * 给编译单元加实参个数守卫：两套 compiler × `runtime*ArgValues` 的错配在
- * 形参面数量上必然不等（全量 vs `$` 前缀），在调用点立即抛错而不是让每个
- * 形参静默绑到错误的值。值数组按 `Reflect.apply` 前转，无逐参拷贝。
- */
-function guardUnitArity<T>(
-  unit: (...vals: unknown[]) => T,
-  count: number,
-  helper: string,
-  valuesHelper: string,
-): (...vals: unknown[]) => T {
-  let verified = false;
-  return function (this: unknown): T {
-    if (!verified) {
-      if (arguments.length !== count) {
-        throw new Error(
-          `${helper}: 形参 ${count} 个，实参 ${arguments.length} 个——` +
-            `必须按 [...${valuesHelper}(), ...extraValues] 同序传入` +
-            `（错配另一套 runtime*ArgValues 会静默把每个形参绑到错误的值）`,
-        );
-      }
-      verified = true;
-    }
-    return Reflect.apply(unit, this, arguments) as T;
-  };
-}
+export { compileRuntimeUnit, compileRuntimeModuleUnit } from "./runtime-unit.ts";
 
-/**
- * 宿主单元编译：`new Function(...运行时形参, ...extraNames, code)`（全量
- * 运行时绑定面）。调用时必须配 `[...runtimeArgValues(), ...extraValues]`。
- *
- * 消费方：run.ts 的 evalExprAbs、exec/body-fn.ts 的 body 单元。
- *
- * 编译与执行分离：模块体路径的编译失败必须发生在 sink/epoch 建立之前，
- * 与重构前的「先 new Function、后 beginClassEpoch」时序一致。
- * 形参/值顺序与三处旧展开逐项一致：运行时绑定在前，extraNames 在后。
- */
-export function compileRuntimeUnit<T = unknown>(
-  code: string,
-  extraNames: readonly string[] = [],
-): (...vals: unknown[]) => T {
-  const names = [...renamedRuntimeArgNames(runtimeArgNames(), code), ...extraNames];
-  const unit = new Function(...names, code) as (...vals: unknown[]) => T;
-  return guardUnitArity(unit, names.length, "compileRuntimeUnit", "runtimeArgValues");
-}
-
-/**
- * 模块体单元编译：只注入 `$` 前缀运行时符号 + 调用方 extra。调用时必须配
- * `[...runtimeModuleArgValues(), ...extraValues]`。
- *
- * 消费方：run.ts 的模块体单元。
- */
-export function compileRuntimeModuleUnit<T = unknown>(
-  code: string,
-  extraNames: readonly string[] = [],
-): (...vals: unknown[]) => T {
-  const names = [...renamedRuntimeArgNames(runtimeModuleArgNames(), code), ...extraNames];
-  const unit = new Function(...names, code) as (...vals: unknown[]) => T;
-  return guardUnitArity(unit, names.length, "compileRuntimeModuleUnit", "runtimeModuleArgValues");
-}
-
-/**
- * BUG-164：把运行时形参名按生成码里的**卫生改名表**换成生成名。
- *
- * 转译器只在「用户代码 / 依赖里声明了同名绑定」时才改算子名（`$call` →
- * `$call$1`），并把改名表以 `//@nudo-op-renames {…}` 注释行写在生成码里
- * （见 transpile/runtime-import.ts）。本函数让 `new Function` 的形参名与
- * 生成码里的引用名一致 —— 值数组仍按**原序 / 原个数**喂（改名只动名字，
- * 不动位置），故 `runtime*ArgValues()` 与 arity 守卫都不受影响。
- *
- * 无标记（绝大多数模块）⇒ 名单逐字不变。
- */
-function renamedRuntimeArgNames(names: readonly string[], code: string): string[] {
-  const marker = code.indexOf(OP_RENAME_MARKER_PREFIX);
-  if (marker === -1) return [...names];
-  const renames = parseOpRenameMarker(code);
-  if (renames.size === 0) return [...names];
-  return names.map((n) => renames.get(n) ?? n);
-}
+// 绑定表就绪即注册 provider：body-fn 等低层模块经 runtime-unit 取用。
+setRuntimeUnitEnv({
+  runtimeArgNames,
+  runtimeArgValues,
+  runtimeModuleArgNames,
+  runtimeModuleArgValues,
+});

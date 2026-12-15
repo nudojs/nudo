@@ -75,7 +75,7 @@ import { isSymbolAbs } from "../symbol.ts";
 import { isExternallySourced } from "../../key/instance-id.ts";
 import { boolPrim, numPrim, str, isPrimLike, noBody, typedArrayElementOf } from "../shared.ts";
 import { markDomainShared } from "../../len-sharing.ts";
-import { tupleWidenElement } from "../../exec/runtime/containers/tuple-view.ts";
+import { getRuntimeBridge } from "../../state/runtime-bridge.ts";
 import {
   getPropFlags,
   markExtState,
@@ -87,13 +87,9 @@ import {
 import { classInstanceInnerOf, getEvalClass } from "../../state/class-registry.ts";
 import { classNameOfValue } from "../../class-mark.ts";
 import { protoOfRecv, objectProtoBrand } from "../ctor.ts";
-import { isErrorCtorName } from "../error.ts";
+import { isErrorCtorName } from "../../diagnostics/error-names.ts";
 import { isRegExpBrandAbs } from "../regexp.ts";
-// Bug 124：Object.* 的 Proxy 对象级陷阱前置派发（deleteProperty 在 $del/
-// $delRes；此处 getPrototypeOf/setPrototypeOf/preventExtensions/defineProperty）
-import { proxyBooleanTrap, proxyGetProtoTrap, replacedProtoValueOf } from "../../exec/runtime/members.ts";
 import { protoBrandOwnMember } from "../../state/brand-tables.ts";
-import { $get, $setProto } from "../../exec/runtime/containers.ts";
 
 import {
   applyPropertyDescriptor,
@@ -112,10 +108,6 @@ import {
 import { proxyPartsOf, proxyTrapOf } from "../../state/match-iter.ts";
 // 族 58 · Bug 321：原型 brand 的自有键集判定（单一事实源，见 members.ts）。
 import { protoOwnKeysOf } from "../../state/brand-tables.ts";
-// Bug 284：Proxy 的 isExtensible 陷阱派发需要 $call（陷阱实参 (target)，
-// this = handler）——exec/call.ts 已在本模块的依赖图内（exec/runtime/members.ts
-// 引入），此处只是显式直连。
-import { $call } from "../../exec/call.ts";
 import {
   boxedStringEnumEntries,
   builtinBrandNoEnumKeys,
@@ -354,7 +346,7 @@ function extensibilityKnown(t: Abs): boolean {
  * TypeError，引擎不抛；defineProperty 陷阱返回 false 也被吞）。
  */
 function proxySetIntegrity(o: Abs, level: "frozen" | "sealed"): void {
-  const pe = proxyBooleanTrap(o, "preventExtensions", (t) => [t]);
+  const pe = getRuntimeBridge().proxyBooleanTrap(o, "preventExtensions", (t) => [t]);
   if (pe === "opaque") {
     recordMayThrow({ kind: "TypeError", cause: "Proxy preventExtensions trap result unknown" });
     return;
@@ -394,7 +386,7 @@ function proxySetIntegrity(o: Abs, level: "frozen" | "sealed"): void {
       undefined,
       "exact",
     );
-    const dp = proxyBooleanTrap(o, "defineProperty", (t) => [t, strLit(key), desc]);
+    const dp = getRuntimeBridge().proxyBooleanTrap(o, "defineProperty", (t) => [t, strLit(key), desc]);
     if (dp === "opaque") {
       recordMayThrow({ kind: "TypeError", cause: "Proxy defineProperty trap result unknown" });
       continue;
@@ -438,7 +430,7 @@ function proxyIsExtensible(o: Abs): Abs | undefined {
     recordMayThrow({ kind: "TypeError", cause: "Proxy isExtensible trap result unknown" });
     return boolPrim();
   }
-  const r = $call(trap.fn, [parts.target], parts.handler);
+  const r = getRuntimeBridge().$call(trap.fn, [parts.target], parts.handler);
   const rv = litValue(r);
   if (!rv.ok) {
     // 抽象结果：ToBoolean 不可判 ⇒ 不变量不可判（may）⇒ 保守 boolean 域
@@ -1153,7 +1145,7 @@ function inheritedProtoSlots(proto: Abs): Record<string, { value: Abs; inherited
         // rest 元组：尾段长度未知 ⇒ arr（元素域 = 前缀 ∪ 尾域）
         if ((a0.shape as { rest?: Abs }).rest !== undefined) {
           return abs(
-            { k: "arr", element: tupleWidenElement(a0.shape) },
+            { k: "arr", element: getRuntimeBridge().tupleWidenElement(a0.shape) },
             undefined,
             undefined,
             a0.conf,
@@ -1282,7 +1274,7 @@ function inheritedProtoSlots(proto: Abs): Record<string, { value: Abs; inherited
         // rest 元组：尾段长度未知 ⇒ arr（元素 = [string, 前缀 ∪ 尾域]）
         if ((a0.shape as { rest?: Abs }).rest !== undefined) {
           const element = abs(
-            { k: "tuple", elements: [str("path"), tupleWidenElement(a0.shape)] },
+            { k: "tuple", elements: [str("path"), getRuntimeBridge().tupleWidenElement(a0.shape)] },
             undefined,
             undefined,
             "partial",
@@ -1488,13 +1480,13 @@ function inheritedProtoSlots(proto: Abs): Record<string, { value: Abs; inherited
       // Bug 124：getPrototypeOf 陷阱优先——返回陷阱结果（Object/null，非对象
       // 非 null 字面量定抛 TypeError）；absent → protoOfRecv 靶原型
       {
-        const trapR = proxyGetProtoTrap(a0!);
+        const trapR = getRuntimeBridge().proxyGetProtoTrap(a0!);
         if (trapR === "opaque") return unknown;
         if (trapR !== undefined) return trapR;
       }
       // 运行期换过原型（`.__proto__ = …` / setPrototypeOf）→ 换成的原型
       // （null → null 字面量）；否则 protoOfRecv 靶原型
-      const replAbs = replacedProtoValueOf(a0);
+      const replAbs = getRuntimeBridge().replacedProtoValueOf(a0);
       if (replAbs !== undefined) return replAbs;
       // 具体原型带 constructor 槽（.constructor.name 链可解）；不可判保持 unknown
       return protoOfRecv(a0);
@@ -1544,7 +1536,7 @@ function inheritedProtoSlots(proto: Abs): Record<string, { value: Abs; inherited
       // 定抛 TypeError、truthy 返回 target（原型设定责任在陷阱，不落侧表）；
       // opaque handler 保守返回 target 不落标记
       {
-        const trapR = proxyBooleanTrap(t0!, "setPrototypeOf", (t) => [t, p0]);
+        const trapR = getRuntimeBridge().proxyBooleanTrap(t0!, "setPrototypeOf", (t) => [t, p0]);
         if (trapR === "opaque") {
           recordMayThrow({ kind: "TypeError", cause: "Proxy setPrototypeOf trap may return falsy" });
           return t0;
@@ -1564,7 +1556,7 @@ function inheritedProtoSlots(proto: Abs): Record<string, { value: Abs; inherited
         throw new NudoThrow(errorTypeAbs("TypeError"));
       }
       // brand 接收者的换原型记录（读取面据此切换继承面）走 $setProto 单一入口
-      return $setProto(t0, p0);
+      return getRuntimeBridge().$setProto(t0, p0);
     }
     case "assign": {
       // 单一实现（descriptor.ts 的 performObjectAssign）：obj/tuple/brand
@@ -1626,7 +1618,7 @@ function inheritedProtoSlots(proto: Abs): Record<string, { value: Abs; inherited
       // 定抛 TypeError、truthy 返回 target（不落 nonext 标记）；opaque 保守
       // 返回 target 不落标记（陷阱可能在/可能 falsy → may）
       if (a0) {
-        const trapR = proxyBooleanTrap(a0, "preventExtensions", (t) => [t]);
+        const trapR = getRuntimeBridge().proxyBooleanTrap(a0, "preventExtensions", (t) => [t]);
         if (trapR === "opaque") {
           recordMayThrow({ kind: "TypeError", cause: "Proxy preventExtensions trap may return falsy" });
           return a0;
@@ -1686,7 +1678,7 @@ function inheritedProtoSlots(proto: Abs): Record<string, { value: Abs; inherited
       // 定抛 TypeError、truthy 返回 target（属性安装责任在陷阱，引擎不装
       // 槽/flags）；opaque 保守返回 target 不装
       if (a0) {
-        const trapR = proxyBooleanTrap(
+        const trapR = getRuntimeBridge().proxyBooleanTrap(
           a0,
           "defineProperty",
           (t) => [t, args[1] ?? undefAbs(), args[2] ?? undefAbs()],
@@ -2006,7 +1998,7 @@ function inheritedProtoSlots(proto: Abs): Record<string, { value: Abs; inherited
             // gOPN 面的已知自有键（RegExp 的 lastIndex / 原型 brand 的成员）
             for (const key of builtinBrandOwnKeyNames(a0) ?? []) {
               if (seen.has(key)) continue;
-              entries.push([key, $get(a0, key)]);
+              entries.push([key, getRuntimeBridge().$get(a0, key)]);
               seen.add(key);
             }
             return descSlotsOfWithAccessors(
@@ -2377,7 +2369,7 @@ function inheritedProtoSlots(proto: Abs): Record<string, { value: Abs; inherited
           return mkDesc(typeof nm === "string" && nm ? strLit(nm) : str(), false, false, true);
         }
         if (key === "length") {
-          return mkDesc($get(a0, "length"), false, false, true);
+          return mkDesc(getRuntimeBridge().$get(a0, "length"), false, false, true);
         }
         if (key === "prototype") {
           // 箭头 / 方法简写**没有** prototype 自有属性 ⇒ 无描述符
@@ -2389,7 +2381,7 @@ function inheritedProtoSlots(proto: Abs): Record<string, { value: Abs; inherited
           const isClassVal =
             classNameOfValue(a0 as object) !== undefined ||
             (a0.shape as { params?: string[] }).params?.[0] === "_rest";
-          return mkDesc($get(a0, "prototype"), !isClassVal, false, false);
+          return mkDesc(getRuntimeBridge().$get(a0, "prototype"), !isClassVal, false, false);
         }
         return maybeDesc();
       }
@@ -2456,7 +2448,7 @@ function inheritedProtoSlots(proto: Abs): Record<string, { value: Abs; inherited
           }
           // 方法：value = 与成员读面**同一函数对象**（$get 复用同一驻留
           // ——A.prototype.m === new A().m 恒 true）
-          return mkDesc($get(a0, key), true, false, true);
+          return mkDesc(getRuntimeBridge().$get(a0, key), true, false, true);
         }
       }
       // 族 58 · Bug 321/3：原型 brand（`X.prototype`）上 defineProperty 安装的

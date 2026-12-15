@@ -18,8 +18,10 @@ import {
   markKeySetOpenAbs,
 } from "../../objects.ts";
 import { builtinSuperCtorOf } from "../runtime/members.ts";
-import { $get, $set } from "../runtime/containers.ts";
-import { asAbsVal, clearStaleTermPred, NudoThrow } from "../../state/runtime-state.ts";
+import { $get, $set } from "../runtime/containers/guarded-entry.ts";
+import { isDefinitelyUndefinedAbs } from "./value-predicates.ts";
+export { isDefinitelyUndefinedAbs };
+import { asAbsVal, clearStaleTermPred } from "../../state/runtime-state.ts";
 import { withNewTargetReset } from "../../state/runtime-state.ts";
 import { $call } from "../call.ts";
 // 直连 member.ts（不经 containers barrel）：本模块体加载期即回调本 setter，
@@ -28,7 +30,7 @@ import { $call } from "../call.ts";
 import {
   noteEvalCallRecord,
 } from "../calls.ts";
-import { throwPayloadOf, errorTypeAbs } from "../may-throw.ts";
+import { throwPayloadOf } from "../may-throw.ts";
 // 共享 nullish 判定（无环：member-diag 只依赖 class-registry/may-throw/objects）
 import { isNullishAbs } from "../member-diag.ts";
 
@@ -61,15 +63,6 @@ export function $orDefault(v: Abs, dflt: () => Abs): Abs {
     return joinAbs(joined, d);
   }
   return v;
-}
-
-export function isDefinitelyUndefinedAbs(v: Abs | undefined): boolean {
-  if (!v) return false;
-  if (v.term?.op === "lit" && v.term.value === undefined) return true;
-  // unknown + lit(undefined) 的历史折叠形（tagged：.ok 且 value===undefined 才是 lit(undefined)）
-  const r = litValue(v);
-  if (v.shape.k === "unknown" && r.ok && r.value === undefined) return true;
-  return false;
 }
 
 /** 可选链 a?.b：nullish 短路为 undefined 字面量。非 nullish 臂的属性读对

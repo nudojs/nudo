@@ -6,7 +6,8 @@
 import type { Abs, Shape, Confidence } from "./abs.ts";
 import { abs, litValue, confJoin, num, numLit, bool, boolLit, strLit, bigintLit, isBigPrim } from "./abs.ts";
 import { classNameOfValue } from "./class-mark.ts";
-import { builtinCtorNameOf, hostBuiltinCtorName } from "./builtins.ts";
+import { builtinCtorNameOf, hostBuiltinCtorName } from "./builtins/ctor.ts";
+import { isNullishLitAbs } from "./state/abs-predicates.ts";
 import { symbolIdOf, isSymbolAbs as isSym, isAbstractKeySymbol } from "./key/symbol-id.ts";
 import { freshInstanceIdOf } from "./key/instance-id.ts";
 import type { LiteralValue, Term } from "./term.ts";
@@ -595,12 +596,7 @@ export function definitelyNotNullishShape(s: Shape): boolean {
   }
 }
 
-/** 仅当 term 确为 lit null/undefined 时为 true；非 lit 的 litValue===undefined 不得当 nullish */
-export function isNullishLitAbs(a: Abs): boolean {
-  const t = a.term;
-  if (!t || t.op !== "lit") return false;
-  return t.value === null || t.value === undefined;
-}
+export { isNullishLitAbs } from "./state/abs-predicates.ts";
 
 /**
  * 严格相等（Abs）：双字面量折叠；nullish 与 definitely-not-nullish → false。

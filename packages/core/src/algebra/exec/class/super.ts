@@ -14,7 +14,7 @@ import { findClassAccessor, findStaticClassAccessor } from "../runtime/members.t
 import { OBJECT_PROTO_METHOD_NAMES, objectProtoMethodAbs, builtinCtorAbs, protoOfRecv, protoBrandAbs } from "../../builtins.ts";
 // BUG-188：绑定级原型身份（类规格 → 原型 brand）直连 ctor 叶子。
 import { protoBrandForSpec } from "../../builtins/ctor.ts";
-import { $set } from "../runtime/containers.ts";
+import { $set } from "../runtime/containers/guarded-entry.ts";
 import { lookupObjAccessor } from "../../accessors.ts";
 import { $lit, asAbsVal, clearStaleTermPred } from "../../state/runtime-state.ts";
 import { withNewTargetReset, throwStrictWrite, undef } from "../../state/runtime-state.ts";

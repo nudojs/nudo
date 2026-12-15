@@ -52,8 +52,8 @@ import { abstractSeqIteratorAbs } from "../builtins/error/iterator.ts";
 import { evalRegExpCtor } from "../builtins/regexp.ts";
 import { noBody, TYPED_ARRAY_ELEMENT } from "../builtins/shared.ts";
 import { setPropFlags } from "../builtins/invariants.ts";
-import { HOST_GLOBAL_SNAPSHOT } from "../exec/capabilities.ts";
-import { $call } from "../exec/call.ts";
+import { HOST_GLOBAL_SNAPSHOT } from "../state/capabilities.ts";
+import { getRuntimeBridge } from "../state/runtime-bridge.ts";
 import { BUILTIN_BRAND_ACCESSORS, BUILTIN_BRAND_METHODS } from "../state/brand-tables.ts";
 import { $newTarget } from "../state/runtime-state.ts";
 import { instantiateReturn } from "../hof.ts";
@@ -765,7 +765,9 @@ function hostBrandInstanceOf(name: string): Abs | undefined {
  */
 function libValueTypeAbs(name: string): Abs | undefined {
   if (LIB_GLOBAL_OBJECT_VALUES.has(name)) return absOf({ k: "obj", slots: {}, open: true });
-  return LIB_GLOBAL_VALUES.has(name) || HOST_GLOBAL_SNAPSHOT.includes(name) ? absOf({ k: "any" }) : undefined;
+  return LIB_GLOBAL_VALUES.has(name) || HOST_GLOBAL_SNAPSHOT.includes(name)
+    ? absOf({ k: "any" })
+    : undefined;
 }
 
 /**
@@ -841,7 +843,7 @@ function builtinGenericAbsOf(name: string, mapped: readonly Abs[]): Abs | undefi
           // 注解集合的条目域是单代表；调用一次即可让回调的副作用进入
           // 返回位（原生多次调用的结果按抽象域 join）。
           const cb = args[0];
-          if (cb) $call(cb, cbArgs, args[1]);
+          if (cb) getRuntimeBridge().$call(cb, cbArgs, args[1]);
           return undef;
         },
       },

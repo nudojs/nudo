@@ -2,17 +2,15 @@
  * Dependency gate for packages/core/src/algebra.
  *
  * Enforces the kernel/state boundary:
- *   (a) no new import cycles (runtime import graph; current residual SCCs are
- *       frozen explicitly below — the 99-file engine/kernel SCC is the known
- *       mutual builtins↔exec dependency awaiting the semantic-convergence phase;
- *       the 2-file SCC is the type-only AbsFacets↔facet-specs edge).
- *   (b) algebra/state/** must never import algebra/exec/**.
+ *   (a) no import cycles anywhere in algebra (runtime + type-only relative
+ *       imports), including self-imports;
+ *   (b) algebra/state/** must never import algebra/exec/**;
  *   (c) non-exec modules must import moved implementations from algebra/state/,
  *       not through the compatibility re-export shims left in exec/.
  *
  *   node scripts/check-core-deps.mjs
  */
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -31,117 +29,8 @@ const MOVED_EXEC_FACADES = new Set([
   "exec/runtime/host-bridge.ts",
   "exec/runtime/invariant-apply.ts",
   "exec/runtime/brand-tables.ts",
+  "exec/capabilities.ts",
 ]);
-
-/** Frozen residual cycles (exact file lists, sorted). Lower this list; never grow it. */
-const BASELINE_CYCLIC_SCCS = [
-  [
-    "arithmetic.ts",
-    "arithmetic/addsub.ts",
-    "arithmetic/cmp.ts",
-    "arithmetic/coerce.ts",
-    "arithmetic/muldiv.ts",
-    "arithmetic/shared.ts",
-    "builtins.ts",
-    "builtins/array.ts",
-    "builtins/error.ts",
-    "builtins/error/binary.ts",
-    "builtins/error/boxed.ts",
-    "builtins/error/dispatch.ts",
-    "builtins/error/error-family.ts",
-    "builtins/error/intl.ts",
-    "builtins/error/iterator.ts",
-    "builtins/error/misc-ctor.ts",
-    "builtins/error/namespace.ts",
-    "builtins/error/web.ts",
-    "builtins/global.ts",
-    "builtins/json.ts",
-    "builtins/math.ts",
-    "builtins/number.ts",
-    "builtins/object-proto.ts",
-    "builtins/object.ts",
-    "builtins/object/descriptor.ts",
-    "builtins/object/enum-entries.ts",
-    "builtins/object/methods.ts",
-    "builtins/promise.ts",
-    "builtins/reflect.ts",
-    "builtins/string.ts",
-    "builtins/symbol.ts",
-    "contract/ts-type-shape.ts",
-    "exec/body-fn.ts",
-    "exec/call.ts",
-    "exec/calls.ts",
-    "exec/class.ts",
-    "exec/class/assign.ts",
-    "exec/class/construct.ts",
-    "exec/class/declare.ts",
-    "exec/class/invoke-arr.ts",
-    "exec/class/invoke.ts",
-    "exec/class/prim-methods.ts",
-    "exec/class/proto-borrow.ts",
-    "exec/class/super.ts",
-    "exec/class/this-member.ts",
-    "exec/rt.ts",
-    "exec/runtime.ts",
-    "exec/runtime/async.ts",
-    "exec/runtime/containers.ts",
-    "exec/runtime/containers/arr-index.ts",
-    "exec/runtime/containers/arr-make.ts",
-    "exec/runtime/containers/arr-methods.ts",
-    "exec/runtime/containers/collection-foreach.ts",
-    "exec/runtime/containers/elems.ts",
-    "exec/runtime/containers/for-in-keys.ts",
-    "exec/runtime/containers/for-of.ts",
-    "exec/runtime/containers/guarded-entry.ts",
-    "exec/runtime/containers/iter-check.ts",
-    "exec/runtime/containers/iterability.ts",
-    "exec/runtime/containers/iterable-capability.ts",
-    "exec/runtime/containers/iterable-guard.ts",
-    "exec/runtime/containers/iterate-brand-elements.ts",
-    "exec/runtime/containers/iterate.ts",
-    "exec/runtime/containers/member.ts",
-    "exec/runtime/containers/obj.ts",
-    "exec/runtime/containers/spread-rest.ts",
-    "exec/runtime/containers/template-object.ts",
-    "exec/runtime/containers/user-iterator.ts",
-    "exec/runtime/control.ts",
-    "exec/runtime/loop-exit-join.ts",
-    "exec/runtime/loop-widen.ts",
-    "exec/runtime/members.ts",
-    "exec/runtime/narrow.ts",
-    "exec/runtime/ops.ts",
-    "exec/runtime/url-live.ts",
-    "exec/transpile.ts",
-    "exec/transpile/async-plan.ts",
-    "exec/transpile/class-emit.ts",
-    "exec/transpile/degrade.ts",
-    "exec/transpile/expr.ts",
-    "exec/transpile/expr/assignment.ts",
-    "exec/transpile/expr/function.ts",
-    "exec/transpile/expr/object.ts",
-    "exec/transpile/expr/operators.ts",
-    "exec/transpile/expr/short-circuit.ts",
-    "exec/transpile/expr/transpile.ts",
-    "exec/transpile/stmt.ts",
-    "exec/transpile/stmt/block.ts",
-    "exec/transpile/stmt/fn-body.ts",
-    "exec/transpile/stmt/loop-stmt.ts",
-    "exec/transpile/stmt/module-stmt.ts",
-    "exec/transpile/stmt/predicates-rel.ts",
-    "exec/transpile/stmt/predicates.ts",
-    "exec/transpile/stmt/statement.ts",
-    "exec/transpile/stmt/switch-stmt.ts",
-    "exec/transpile/stmt/try-stmt.ts",
-    "methods.ts",
-    "surface.ts",
-    "template.ts",
-  ],
-  ["abs.ts", "key/facet-specs.ts"],
-];
-
-function isTestPath(file) {
-  return file.split(sep).includes("__tests__");
-}
 
 function walk(dir, out = []) {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -179,6 +68,7 @@ const fileSet = new Set(allFiles.map((f) => resolve(f)));
 
 const problems = [];
 const graph = new Map();
+const selfImports = [];
 
 for (const file of allFiles) {
   const absFile = resolve(file);
@@ -191,8 +81,10 @@ for (const file of allFiles) {
   graph.set(absFile, deps);
 
   const relFile = relative(algebraRoot, absFile).split(sep).join("/");
-  const inState = absFile === stateRoot || absFile.startsWith(stateRoot + sep);
+  if (deps.has(absFile)) selfImports.push(relFile);
+
   const inExec = absFile === execRoot || absFile.startsWith(execRoot + sep);
+  const inState = absFile === stateRoot || absFile.startsWith(stateRoot + sep);
   for (const spec of relativeSpecifiers(file)) {
     for (const target of resolveTargets(file, spec)) {
       const normalized = resolve(target);
@@ -252,23 +144,11 @@ for (const file of graph.keys()) {
   if (!indices.has(file)) strongConnect(file);
 }
 
-const sortCycles = (cycles) =>
-  [...cycles].map((c) => [...c].sort()).sort((a, b) => b.length - a.length || a.join("\0").localeCompare(b.join("\0")));
-const actualCycles = sortCycles(cyclic);
-const baselineCycles = sortCycles(BASELINE_CYCLIC_SCCS);
-if (JSON.stringify(actualCycles) !== JSON.stringify(baselineCycles)) {
-  const baselineKeys = new Set(baselineCycles.map((c) => c.join("\0")));
-  const actualKeys = new Set(actualCycles.map((c) => c.join("\0")));
-  for (const c of actualCycles) {
-    if (!baselineKeys.has(c.join("\0"))) {
-      problems.push(`new/changed import cycle (${c.length} files): ${c.join(", ")}`);
-    }
-  }
-  for (const c of baselineCycles) {
-    if (!actualKeys.has(c.join("\0"))) {
-      problems.push(`frozen baseline cycle dissolved/improved (${c.length} files) — shrink BASELINE_CYCLIC_SCCS: ${c.join(", ")}`);
-    }
-  }
+for (const file of selfImports.sort()) {
+  problems.push(`self import cycle: ${file}`);
+}
+for (const component of cyclic.sort((a, b) => b.length - a.length || a.join("\0").localeCompare(b.join("\0")))) {
+  problems.push(`import cycle (${component.length} files): ${component.join(", ")}`);
 }
 
 if (problems.length > 0) {
@@ -278,5 +158,5 @@ if (problems.length > 0) {
 }
 
 console.log(
-  `ok: algebra deps — state→exec 0; moved facades 0; cyclic SCCs ${actualCycles.length} (frozen baseline: ${actualCycles.map((c) => c.length).join(", ")})`,
+  `ok: algebra deps — state→exec 0; moved facades 0; cyclic SCCs 0; files ${allFiles.length}`,
 );
