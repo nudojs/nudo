@@ -18,6 +18,7 @@ import { memberKeyText } from "./dts-text.ts";
 import {
   literalConstKeysOf,
   surfaceComputedKeyName,
+  symbolConstNamesOf,
 } from "./dts-surface-keys.ts";
 import {
   classFieldType,
@@ -36,14 +37,16 @@ import {
 } from "./dts-surface-utils.ts";
 
 /**
- * 类成员键：标识符 / 静态可折的字符串计算键，以及 **well-known symbol**
+ * 类成员键：标识符 / 静态可折的字符串计算键 / 数字键，以及 **well-known symbol**
  * 计算键（`[Symbol.iterator]`）。绑定到字面量 const 的 computed 标识符有稳定
- * 名（BUG-385：`const k = "dyn"; [k]()` —— tsc 保留 `[k]`，产物发 `dyn()`）。
+ * 名（BUG-385：`const k = "dyn"; [k]()` —— tsc 保留 `[k]`，产物发 `dyn()`）；
+ * 绑定到模块级 unique symbol const 的（`const s = Symbol("s"); [s]()`）折不成
+ * 普通成员名 ⇒ 带出 `computedKey`，发射层保留 `[s]` 原文。
  */
 export function classMemberKeyOf(
   mem: SurfaceNode,
   source: string | undefined,
-): { name: string; symbolKey?: true } | undefined {
+): { name: string; symbolKey?: true; computedKey?: true } | undefined {
   if (mem.computed === true) {
     const sym = surfaceSymbolKeyName(mem.key as SurfaceNode | undefined);
     if (sym !== undefined) return { name: sym, symbolKey: true };
@@ -51,11 +54,19 @@ export function classMemberKeyOf(
     if (keyNode?.type === "Identifier" && typeof keyNode.name === "string") {
       const literal = literalConstKeysOf(source).get(keyNode.name);
       if (literal !== undefined) return { name: literal };
+      if (symbolConstNamesOf(source).has(keyNode.name)) {
+        return { name: keyNode.name, computedKey: true };
+      }
     }
     const folded = surfaceComputedKeyName(keyNode);
     return folded !== undefined ? { name: folded } : undefined;
   }
-  const name = surfaceName(mem.key as SurfaceNode | undefined);
+  const key = mem.key as SurfaceNode | undefined;
+  // 数字键（`1(): …` / `1 = 1`）：成员名是该数字的字符串形式，与 `"1"` 同一个成员
+  if (key?.type === "NumericLiteral" && typeof key.value === "number") {
+    return { name: String(key.value) };
+  }
+  const name = surfaceName(key);
   return name !== undefined ? { name } : undefined;
 }
 
@@ -103,19 +114,25 @@ export function scanClassSurface(
   const addField = (
     name: string,
     init: SurfaceNode | undefined,
-    symbolKey?: boolean,
+    flags: { symbolKey?: true; computedKey?: true } = {},
   ): void => {
     if (fieldNames.has(name)) return;
     fieldNames.add(name);
     const field: DtsClassFieldSurface = { name, type: classFieldType(init, source) };
-    if (symbolKey === true) field.symbolKey = true;
+    if (flags.symbolKey === true) field.symbolKey = true;
+    if (flags.computedKey === true) field.computedKey = true;
     instanceFields.push(field);
   };
-  const addStaticField = (name: string, init: SurfaceNode | undefined, symbolKey?: boolean): void => {
+  const addStaticField = (
+    name: string,
+    init: SurfaceNode | undefined,
+    flags: { symbolKey?: true; computedKey?: true } = {},
+  ): void => {
     if (staticFieldNames.has(name)) return;
     staticFieldNames.add(name);
     const field: DtsClassFieldSurface = { name, type: classFieldType(init, source) };
-    if (symbolKey === true) field.symbolKey = true;
+    if (flags.symbolKey === true) field.symbolKey = true;
+    if (flags.computedKey === true) field.computedKey = true;
     staticFields.push(field);
   };
   /** 类体里的 `this.<k> = <expr>`（含嵌套语句块） */
@@ -195,8 +212,12 @@ export function scanClassSurface(
       }
       const keyInfo = classMemberKeyOf(mem, source);
       if (!keyInfo) continue;
-      if (mem.static === true) addStaticField(keyInfo.name, mem.value as SurfaceNode | undefined, keyInfo.symbolKey === true);
-      else addField(keyInfo.name, mem.value as SurfaceNode | undefined, keyInfo.symbolKey === true);
+      const keyFlags = {
+        ...(keyInfo.symbolKey === true ? { symbolKey: true as const } : {}),
+        ...(keyInfo.computedKey === true ? { computedKey: true as const } : {}),
+      };
+      if (mem.static === true) addStaticField(keyInfo.name, mem.value as SurfaceNode | undefined, keyFlags);
+      else addField(keyInfo.name, mem.value as SurfaceNode | undefined, keyFlags);
       continue;
     }
     // 私有方法不发射为结构成员，但必须贡献 `#private;` 名义标记。
@@ -234,6 +255,7 @@ export function scanClassSurface(
         type: declared ?? "unknown",
         ...(mem.static === true ? { isStatic: true } : {}),
         ...(keyInfo.symbolKey === true ? { symbolKey: true } : {}),
+        ...(keyInfo.computedKey === true ? { computedKey: true } : {}),
       };
       accessors.push(accessor);
       // 无注解 getter 与同类方法 / 对象 getter 同口径——按**返回值观测**给
@@ -257,6 +279,7 @@ export function scanClassSurface(
       params,
       ...(paramDefaults !== undefined ? { paramDefaults } : {}),
       ...(keyInfo.symbolKey === true ? { symbolKey: true } : {}),
+      ...(keyInfo.computedKey === true ? { computedKey: true } : {}),
     };
     if (mem.static === true) {
       staticMethods.push(entry);
@@ -416,7 +439,7 @@ export function inheritedMemberViews(
       const ret = m.observedReturnType ?? "unknown";
       sourceEntries.push({
         member: m.name,
-        lines: [`${memberKeyText(m.name, m.symbolKey)}(${m.params.join(", ")}): ${ret};`],
+        lines: [`${memberKeyText(m.name, m.symbolKey, m.computedKey)}(${m.params.join(", ")}): ${ret};`],
       });
     }
     for (const entry of [...analysisEntries, ...sourceEntries]) {

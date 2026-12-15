@@ -13,7 +13,7 @@ import type {
 } from "./dts-ir.ts";
 import { exportNameRepr } from "./export-binding.ts";
 import { ANON_DEFAULT_CENSUS, anonDefaultLocalName } from "./dts-module-emit.ts";
-import { memberKeyText, paramDeclOf } from "./dts-text.ts";
+import { memberKeyText, paramDeclsOf } from "./dts-text.ts";
 
 /**
  * 静态字段修饰符前缀（BUG-041）：`static` 必须排在 `readonly` 之前
@@ -57,16 +57,14 @@ export function classMethodDeclLines(
 ): string[] {
   const st = opts.static === true ? "static " : "";
   const prefix = opts.prefix ?? "";
-  const key = memberKeyText(m.name, m.symbolKey);
-  const params = m.params
-    .map((p, i) => paramDeclOf(p, i, m.paramDefaults?.[i]))
-    .join(", ");
+  const key = memberKeyText(m.name, m.symbolKey, m.computedKey);
+  const params = paramDeclsOf(m.params, m.paramDefaults).join(", ");
   return [`${prefix}${st}${key}(${params}): ${m.observedReturnType ?? "unknown"};`];
 }
 
 /** 类字段声明行 */
 export function classFieldDeclLines(f: DtsClassFieldSurface, prefix: string): string[] {
-  return [`${prefix}${memberKeyText(f.name, f.symbolKey)}: ${f.type};`];
+  return [`${prefix}${memberKeyText(f.name, f.symbolKey, f.computedKey)}: ${f.type};`];
 }
 
 /**
@@ -100,9 +98,7 @@ export function dtsClassDeclaration(
   const accessorDocs = new Map<string, string[]>();
   if (cls?.hasPrivateIdentifier) body.push("#private;");
   if (cls?.ctorParams) {
-    const params = cls.ctorParams
-      .map((p, i) => paramDeclOf(p, i, cls.ctorParamTypes?.[i]))
-      .join(", ");
+    const params = paramDeclsOf(cls.ctorParams, cls.ctorParamTypes).join(", ");
     body.push(`constructor(${params});`);
   }
   const instanceSurface = cls?.instanceMethods ?? [];
@@ -168,7 +164,7 @@ export function dtsClassDeclaration(
   }
   for (const a of cls?.accessors ?? []) {
     const st = a.isStatic ? "static " : "";
-    const key = memberKeyText(a.name, a.symbolKey);
+    const key = memberKeyText(a.name, a.symbolKey, a.computedKey);
     if (a.kind === "get") {
       body.push(...(accessorDocs.get(a.name) ?? []), `${st}get ${key}(): ${a.type};`);
     } else {

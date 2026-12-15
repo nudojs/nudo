@@ -8,15 +8,15 @@
 import { parseSource } from "@nudojs/core";
 import type { SurfaceNode } from "./dts-surface-utils.ts";
 
-const literalConstKeyMemo = new Map<string, ReadonlyMap<string, string>>();
-const LITERAL_CONST_KEY_MEMO_MAX = 8;
+/** 顶层 `const x = <init>` 的初始化器节点（按源码 memo；解析失败 ⇒ 空表）。 */
+type ConstInit = SurfaceNode | undefined;
+const constInitMemo = new Map<string, ReadonlyMap<string, ConstInit>>();
+const CONST_INIT_MEMO_MAX = 8;
 
-/** 顶层 `const x = <字符串/数字字面量>` 的稳定值（BUG-385，按源码 memo）。 */
-export function literalConstKeysOf(source: string | undefined): ReadonlyMap<string, string> {
-  if (source === undefined) return new Map();
-  const hit = literalConstKeyMemo.get(source);
+function topLevelConstInitsOf(source: string): ReadonlyMap<string, ConstInit> {
+  const hit = constInitMemo.get(source);
   if (hit) return hit;
-  const out = new Map<string, string>();
+  const out = new Map<string, ConstInit>();
   try {
     const ast = parseSource(source, { errorRecovery: true, keepTs: true }) as unknown as {
       program: { body: Array<Record<string, unknown>> };
@@ -29,24 +29,55 @@ export function literalConstKeysOf(source: string | undefined): ReadonlyMap<stri
       if (stmt.type !== "VariableDeclaration" || stmt.kind !== "const") continue;
       for (const d of (stmt.declarations as Array<Record<string, unknown>> | undefined) ?? []) {
         const id = d.id as { type?: string; name?: string } | undefined;
-        const init = d.init as { type?: string; value?: unknown } | null | undefined;
-        if (id?.type !== "Identifier" || typeof id.name !== "string" || !init) continue;
-        if (init.type === "StringLiteral" && typeof init.value === "string") {
-          out.set(id.name, init.value);
-        } else if (init.type === "NumericLiteral" && typeof init.value === "number") {
-          out.set(id.name, String(init.value));
-        }
+        if (id?.type !== "Identifier" || typeof id.name !== "string") continue;
+        out.set(id.name, (d.init as SurfaceNode | null | undefined) ?? undefined);
       }
     }
   } catch {
     // 解析失败 ⇒ 空表（调用方按动态键处理）
   }
-  if (literalConstKeyMemo.size >= LITERAL_CONST_KEY_MEMO_MAX) {
-    const oldest = literalConstKeyMemo.keys().next().value;
-    if (oldest !== undefined) literalConstKeyMemo.delete(oldest);
+  if (constInitMemo.size >= CONST_INIT_MEMO_MAX) {
+    const oldest = constInitMemo.keys().next().value;
+    if (oldest !== undefined) constInitMemo.delete(oldest);
   }
-  literalConstKeyMemo.set(source, out);
+  constInitMemo.set(source, out);
   return out;
+}
+
+/** 顶层 `const x = <字符串/数字字面量>` 的稳定值（BUG-385）。 */
+export function literalConstKeysOf(source: string | undefined): ReadonlyMap<string, string> {
+  const out = new Map<string, string>();
+  if (source === undefined) return out;
+  for (const [name, init] of topLevelConstInitsOf(source)) {
+    if (init?.type === "StringLiteral" && typeof init.value === "string") {
+      out.set(name, init.value);
+    } else if (init?.type === "NumericLiteral" && typeof init.value === "number") {
+      out.set(name, String(init.value));
+    }
+  }
+  return out;
+}
+
+/**
+ * 顶层 `const x = Symbol(…)` 的名字：x 是 unique symbol。以它为键的类成员
+ * （`[x]() { … }`）在声明面保留 `[x]` 原文——symbol 键折不成普通成员名。
+ */
+export function symbolConstNamesOf(source: string | undefined): ReadonlySet<string> {
+  const out = new Set<string>();
+  if (source === undefined) return out;
+  for (const [name, init] of topLevelConstInitsOf(source)) {
+    if (isUniqueSymbolInit(init)) out.add(name);
+  }
+  return out;
+}
+
+/** `Symbol(…)` 调用：结果是 unique symbol（`Symbol.for` 返回的注册 symbol 不是）。 */
+export function isUniqueSymbolInit(init: SurfaceNode | undefined): boolean {
+  return (
+    init?.type === "CallExpression" &&
+    (init.callee as SurfaceNode | undefined)?.type === "Identifier" &&
+    (init.callee as SurfaceNode).name === "Symbol"
+  );
 }
 
 /**

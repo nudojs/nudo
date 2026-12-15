@@ -347,4 +347,30 @@ export function go() { return PathError; }
     expect(barrel?.evaluated).toBe(true);
     expect(barrel!.named.shared).toBeDefined();
   });
+
+  it("a local re-export of an imported pure type is not a runtime use: the import is elided, no missing-export", () => {
+    const dir = setup({ "dep.ts": TS_TYPE_ONLY_DEP });
+    const src = `import { PathError, val } from "./dep.ts";
+export { PathError, val };
+export function go(e: PathError) { return [e.code, val]; }
+`;
+    const r = analyze(dir, src, "index.ts");
+    expect(r.diagnostics.filter((d) => d.code === "nudo:missing-export")).toEqual([]);
+
+    clearEvalCache();
+    const binds = collectAbsBindingsFromGraph(src, join(dir, "index.ts"));
+    expect(binds.has("PathError")).toBe(false);
+    expect(binds.has("val")).toBe(true);
+  });
+
+  it("a local re-export does not excuse a genuinely missing name", () => {
+    const dir = setup({ "dep.ts": TS_TYPE_ONLY_DEP });
+    const src = `import { missingVal } from "./dep.ts";
+export { missingVal };
+`;
+    const r = analyze(dir, src, "index.ts");
+    const missing = r.diagnostics.filter((d) => d.code === "nudo:missing-export");
+    expect(missing.length).toBe(1);
+    expect(missing[0]!.message).toContain("missingVal");
+  });
 });

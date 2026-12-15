@@ -89,7 +89,6 @@ export type DtsType =
   | {
       kind: "tuple";
       elements: DtsType[];
-      holes?: readonly number[];
       rest?: DtsType;
       readonly?: boolean;
     }
@@ -361,7 +360,6 @@ function dtsTypeOfAbsInner(a: Abs, opts: DtsTypeOpts): DtsType {
       return {
         kind: "tuple",
         elements,
-        ...(a.shape.holes?.length ? { holes: [...a.shape.holes] } : {}),
         ...(rest ? { rest } : {}),
         ...(opts.readonlyValues || isFrozen(a) ? { readonly: true } : {}),
       };
@@ -771,10 +769,9 @@ export function renderDtsType(t: DtsType): string {
       return t.readonly ? `readonly ${arr}` : arr;
     }
     case "tuple": {
-      const parts = t.elements.map((el, i) => {
-        const text = renderDtsType(el);
-        return t.holes?.includes(i) ? `hole: ${text}` : text;
-      });
+      // 类型面没有「空位」写法：hole 位与显式 undefined 同形（不把内部 hole
+      // 标记写进公开声明）。
+      const parts = t.elements.map((el) => renderDtsType(el));
       if (t.rest) {
         const restText =
           t.rest.kind === "array"

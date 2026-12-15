@@ -2276,4 +2276,22 @@ describe("导出的函数值带自有成员（expando）", () => {
       ),
     ).toEqual([]);
   });
+
+  it("稀疏元组的 hole 在 dts 里是 undefined 位：不泄漏内部标记，与显式 undefined 同形", () => {
+    const source = [
+      "export function sparseTuple() {",
+      "  const a = [1, , 3];",
+      "  return a;",
+      "}",
+      "export function denseTuple() {",
+      "  const a = [1, undefined, 3];",
+      "  return a;",
+      "}",
+      "",
+    ].join("\n");
+    const dts = generateDts(analyzeFile("/test/sparse-tuple.js", source));
+    expect(dts).toContain("export declare function sparseTuple(): [number, undefined, number];");
+    expect(dts).toContain("export declare function denseTuple(): [number, undefined, number];");
+    expect(dts).not.toContain("hole:");
+  });
 });

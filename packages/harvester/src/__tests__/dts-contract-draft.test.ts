@@ -148,3 +148,62 @@ describe("formatDtsContractDraft header discipline", () => {
     expect(src).toContain("export const f = fn({ x: number() }, number())");
   });
 });
+
+describe("dtsToContractDraft：namespace 成员", () => {
+  const nsLine = (draft: string): string =>
+    draft.split("\n").find((l) => l.startsWith("export const "))!;
+
+  it("ambient（.d.ts）里成员隐式导出：不写 export 与写 export 的草稿正文逐字相等（嵌套 namespace 同理）", () => {
+    const dir = mkdtempSync(join(tmpdir(), "nudo-from-dts-ns-"));
+    dirs.push(dir);
+    const body = (exported: boolean): string => {
+      const e = exported ? "export " : "";
+      return [
+        "export declare namespace NS {",
+        `  ${e}const v: number;`,
+        `  ${e}function fn(x: string): void;`,
+        `  ${e}namespace Inner {`,
+        `    ${e}const w: string;`,
+        "  }",
+        "}",
+        "",
+      ].join("\n");
+    };
+    const amb = join(dir, "amb.d.ts");
+    const explicit = join(dir, "explicit.d.ts");
+    writeFileSync(amb, body(false), "utf-8");
+    writeFileSync(explicit, body(true), "utf-8");
+    const a = dtsToContractDraft([amb], "amb");
+    const b = dtsToContractDraft([explicit], "explicit");
+    expect(nsLine(a.draftSource)).toBe(
+      "export const NS = shape({ v: number(), fn: fn({ x: string() }, any()), Inner: shape({ w: string() }) });",
+    );
+    expect(nsLine(a.draftSource)).toBe(nsLine(b.draftSource));
+    expect(a.stats.skipped).toBe(0);
+    expect(b.stats.skipped).toBe(0);
+  });
+
+  it("投影不出的运行时成员不静默：点名成员，该导出计入 skipped；类型声明成员不算运行时成员", () => {
+    const dir = mkdtempSync(join(tmpdir(), "nudo-from-dts-ns2-"));
+    dirs.push(dir);
+    const dts = join(dir, "box.d.ts");
+    writeFileSync(
+      dts,
+      [
+        "export declare namespace Box {",
+        "  interface Tag { name: string }",
+        "  class Item { kind: string; }",
+        "  const v: number;",
+        "}",
+        "",
+      ].join("\n"),
+      "utf-8",
+    );
+    const draft = dtsToContractDraft([dts], "box");
+    expect(nsLine(draft.draftSource)).toBe("export const Box = shape({ v: number() });");
+    expect(draft.draftSource).toContain("namespace member 'Item'");
+    expect(draft.draftSource).not.toContain("namespace member 'Tag'");
+    expect(draft.exports[0]?.partial).toBe(true);
+    expect(draft.stats.skipped).toBe(1);
+  });
+});

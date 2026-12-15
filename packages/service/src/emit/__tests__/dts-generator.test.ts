@@ -96,19 +96,20 @@ describe("absToTSType", () => {
     expect(generateFunctionDtsLines(homogeneous).join("\n")).toContain("arg0: number[]");
   }
   {
-    // hole 槽（`1 in a` 为 false）不得伪装成显式 undefined 元素
+    // hole 槽（`1 in a` 为 false）在类型面没有「空位」写法：与显式 undefined
+    // 槽同形发布，不把内部 hole 标记写进公开声明（带标签的具名元组与之同型）
     const sparse = tupleSparse();
     const dense = tupleDense();
-    expect(absToTSType(sparse)).toBe("[1, hole: undefined, 3]");
+    expect(absToTSType(sparse)).toBe("[1, undefined, 3]");
     expect(absToTSType(dense)).toBe("[1, undefined, 3]");
   }
   {
     const lead = tupleLead();
-    expect(absToTSType(lead)).toBe("[hole: undefined, 1]");
+    expect(absToTSType(lead)).toBe("[undefined, 1]");
     const trail = tupleTrail();
-    expect(absToTSType(trail)).toBe("[1, hole: undefined]");
+    expect(absToTSType(trail)).toBe("[1, undefined]");
     const multi = tupleMulti();
-    expect(absToTSType(multi)).toBe("[hole: undefined, 1, hole: undefined]");
+    expect(absToTSType(multi)).toBe("[undefined, 1, undefined]");
   }
   {
     expect(absToTSType(promiseOf(num()))).toBe("Promise<number>");

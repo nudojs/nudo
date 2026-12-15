@@ -167,10 +167,11 @@ export function surfaceParamNames(params: SurfaceNode[] | undefined): string[] {
       return n ? `...${n}` : `...arg${i}`;
     }
     if (p.type === "AssignmentPattern") {
-      // Bug 71：带默认值的形参是**声明级**可省。`paramDeclOf` 经
-      // `sanitizeParamName` 会保留尾随 `?`（`x?` → `x?: unknown`），否则构造器 /
+      // Bug 71：带默认值的形参是**声明级**可省。`paramDeclsOf` 经
+      // `sanitizeParamName` 保留尾随 `?`（尾部 ⇒ `x?: unknown`），否则构造器 /
       // static 方法的默认值信息在采集期就丢了 ⇒ 消费端 `new C()` / `C.make()`
-      // 报 TS2554。
+      // 报 TS2554。之后还有必填位时同一渲染器降级成 `x: T | undefined`
+      // （TS1016）。
       const n = surfaceName(p.left as SurfaceNode | undefined);
       return `${n ?? `arg${i}`}?`;
     }

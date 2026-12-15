@@ -8,7 +8,8 @@
  */
 import { parseSource } from "@nudojs/core";
 import { buildSemanticIndex, isJsBindingIdent } from "@nudojs/core/internal";
-import { paramDeclOf } from "./dts-text.ts";
+import { paramDeclsOf } from "./dts-text.ts";
+import { isUniqueSymbolInit } from "./dts-surface-keys.ts";
 import { scanClassSurface } from "./dts-surface-class.ts";
 import {
   defaultParamTypeTexts,
@@ -434,10 +435,6 @@ export function dtsModuleSurface(
     }
   }
 
-  const isUniqueSymbolInit = (init: SurfaceNode | undefined): boolean =>
-    init?.type === "CallExpression" &&
-    (init.callee as SurfaceNode | undefined)?.type === "Identifier" &&
-    surfaceName(init.callee as SurfaceNode | undefined) === "Symbol";
   const noteValueDecl = (decl: SurfaceNode | null | undefined): void => {
     if (decl?.type !== "VariableDeclaration") return;
     const raw = String(decl.kind ?? "");
@@ -509,9 +506,7 @@ export function dtsModuleSurface(
       const init = e.right as SurfaceNode | undefined;
       if (init?.type === "FunctionExpression" || init?.type === "ArrowFunctionExpression") {
         const rawParams = (init.params as SurfaceNode[] | undefined) ?? [];
-        const params = surfaceParamNames(rawParams)
-          .map((p, i) => paramDeclOf(p, i))
-          .join(", ");
+        const params = paramDeclsOf(surfaceParamNames(rawParams)).join(", ");
         // **赋值**成员不挂字面量闸门：`f.version = "1.0"` 在 tsc 的 dts 里是
         // `let version: string`（属性赋值拓宽），只有 `const` 声明才是字面量
         // 类型（`namespace N { const v = 1 }` ⇒ `const v = 1`）。

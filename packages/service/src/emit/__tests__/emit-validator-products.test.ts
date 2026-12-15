@@ -279,3 +279,46 @@ describe("入口实参播种取默认值 / 可选 undefined 臂", () => {
     expect(schemaNodeToZod(absToSchemaNode(f.combinedAbs!).node)).toContain("undefined");
   });
 });
+
+describe("output validators follow the observed return domain", () => {
+  // 计算字符串键读（`s[k]`，k = "length"）与字面量键读（`s["length"]`）都是
+  // number 读法；输出校验器必须接受函数自己的返回值，且不能退成放行一切的
+  // 未知域（假绿）或拒收真实返回值（假红）。
+  const SRC = [
+    "export function dot(s: string): number { return s.length; }",
+    'export function litKey(s: string): number { return s["length"]; }',
+    'export function noAnn(s: string) { return s["length"]; }',
+    'export function constKey(s: string) { const k = "length"; return s[k]; }',
+  ].join("\n");
+  const fns = analyzeFile("/test/observed-string-length.ts", SRC).functions;
+
+  it("standard / guard / zod publish the number domain for string length reads", async () => {
+    for (const name of ["dot", "litKey", "noAnn", "constKey"]) {
+      const fn = fns.find((x) => x.name === name);
+      expect(fn, name).toBeDefined();
+      const { source } = absToStandardSchema(fn!.combinedAbs!, { name: `${name}_out` });
+      const mod = (await loadGeneratedModule(source)) as unknown as Record<
+        string,
+        { "~standard": { validate: (v: unknown) => { issues?: unknown[] } } }
+      >;
+      expect(mod[`${name}_out`]!["~standard"].validate(4).issues, name).toBeUndefined();
+      expect(
+        (mod[`${name}_out`]!["~standard"].validate("x").issues ?? []).length,
+        name,
+      ).toBeGreaterThan(0);
+
+      const guardName = `is${name[0]!.toUpperCase()}${name.slice(1)}Output`;
+      const guardSrc = generateGuardFunctionFromAbs(guardName, fn!.combinedAbs!);
+      const guardMod = (await loadGeneratedModule(guardSrc)) as unknown as Record<
+        string,
+        (v: unknown) => boolean
+      >;
+      expect(guardMod[guardName]!(4), name).toBe(true);
+      expect(guardMod[guardName]!("x"), name).toBe(false);
+
+      expect(schemaNodeToZod(absToSchemaNode(fn!.combinedAbs!).node), name).toContain(
+        "z.number",
+      );
+    }
+  });
+});

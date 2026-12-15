@@ -12,7 +12,7 @@ import type { FunctionAnalysis } from "../analyzer.ts";
 import { absToTSTypeIr, fnNamespaceMemberLinesIr, withDtsContext } from "./dts-context.ts";
 import { exportNameRepr } from "./export-binding.ts";
 import { dtsClassDeclaration } from "./dts-class-emit.ts";
-import { dtsValueDeclarations } from "./dts-value-emit.ts";
+import { dtsReferencedSymbolConstDecls, dtsValueDeclarations } from "./dts-value-emit.ts";
 import { dtsExportForm, dtsModuleScopeNames } from "./dts-module-emit.ts";
 import { isHiddenInternalSlot } from "./internal-slot.ts";
 import { BRAND_TYPE_ALIASES, BUILTIN_GENERIC_BRANDS, brandScopeOf } from "./dts-type.ts";
@@ -280,6 +280,11 @@ export function projectModuleDtsInner(
       withContext: withDtsContext,
     }),
   );
+  // 产物里以 `[x]` 引用的**未导出**模块级 unique symbol const（对象字面量的符号
+  // 键、类成员的计算键）⇒ 补本地声明；导入的那份由下方的 `import type` 补。
+  if (surface) {
+    lines.push(...dtsReferencedSymbolConstDecls(surface, lines.join("\n")));
+  }
 
   // BUG-384：`export =` / `module.exports = <值>` 的值目标（对象 / 原始值）
   // 也必须走 `export =` 模块形态；上面只转换了类目标。

@@ -176,9 +176,9 @@ describe("类形参归一为 TS unknown（TS 投影面）", () => {
 
 const SRC = `export class Widget {\n  constructor(w, h) {\n    this.w = w;\n    this.h = h;\n  }\n  area() {\n    return this.w * this.h;\n  }\n}\n`;
 
-function classDts(): string {
-  const result = analyzeFile___nudojs_service("/test/bug003.js", SRC);
-  const surface = dtsModuleSurface(SRC);
+function classDts(src: string = SRC): string {
+  const result = analyzeFile___nudojs_service("/test/class-params.js", src);
+  const surface = dtsModuleSurface(src);
   const mod = projectModuleDts(
     surface,
     result.functions.map((fn) => ({ fn, projection: projectFunctionDts(fn, undefined, surface) })),
@@ -191,6 +191,73 @@ function classDts(): string {
     const dts = classDts();
     expect(dts).toContain("constructor(w: unknown, h: unknown);");
     expect(dts).not.toContain("constructor(w: any");
+  });
+
+  it("默认值形参后跟必填形参：构造器与 static 方法都发 `T | undefined`（产物不得违反 TS1016）", () => {
+    const dts = classDts(
+      `export class C {\n  constructor(a = 1, b) {\n    this.a = a;\n  }\n  static s(a = 1, b) {\n    return [a, b];\n  }\n}\n`,
+    );
+    expect(dts).toContain("constructor(a: number | undefined, b: unknown);");
+    expect(dts).toContain("static s(a: number | undefined, b: unknown): [number, unknown];");
+    expect(dts).not.toMatch(/\?:/);
+  });
+
+  it("尾部默认值形参仍是可省位", () => {
+    const dts = classDts(
+      `export class C {\n  constructor(a, b = 1) {\n    this.a = a;\n  }\n}\n`,
+    );
+    expect(dts).toContain("constructor(a: unknown, b?: number);");
+  });
+
+  it("模块级 unique symbol const 的类计算键保留 `[s]` 原文；数字键与字符串数字键是同一个成员", () => {
+    const dts = classDts(
+      [
+        "const priv = Symbol(\"priv\");",
+        "export const s = Symbol(\"s\");",
+        "export class C {",
+        "  [s]() { return 1; }",
+        "  [priv]() { return \"p\"; }",
+        "  m() { return 2; }",
+        "}",
+        "export class Num {",
+        "  1() { return \"one\"; }",
+        "  2(x) { return x; }",
+        "  \"3\"(x) { return x; }",
+        "}",
+        "export class Fld {",
+        "  1 = 1;",
+        "  \"2\" = 2;",
+        "}",
+        "",
+      ].join("\n"),
+    );
+    expect(dts).toContain("[s](): number;");
+    expect(dts).toContain("[priv](): string;");
+    expect(dts).not.toMatch(/^\s+(?:s|priv)\(\)/m);
+    expect(dts).toContain("1(): string;");
+    expect(dts).toContain("2(x: unknown): unknown;");
+    expect(dts).toContain("1: number;");
+    expect(dts).toContain("2: number;");
+  });
+
+  it("被产物引用的未导出 unique symbol const 补本地声明；未引用的不进产物（对象符号键与类成员计算键共用）", () => {
+    const referenced = classDts(
+      [
+        "const tag = Symbol(\"tag\");",
+        "const idle = Symbol(\"idle\");",
+        "export const s = Symbol(\"s\");",
+        "export class C {",
+        "  [tag]() { return 1; }",
+        "  [s]() { return 2; }",
+        "}",
+        "export const obj = { [tag]: 1 };",
+        "",
+      ].join("\n"),
+    );
+    expect(referenced.match(/declare const tag: unique symbol;/g)).toHaveLength(1);
+    expect(referenced).not.toContain("idle");
+    expect(referenced.match(/declare const s: unique symbol;/g)).toHaveLength(1);
+    expect(referenced).toContain("export declare const s: unique symbol;");
   });
 
 });

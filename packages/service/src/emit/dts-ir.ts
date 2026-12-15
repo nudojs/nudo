@@ -122,6 +122,8 @@ export interface DtsClassFieldSurface {
   type: string;
   /** well-known symbol 键（`[Symbol.iterator]` ⇒ `@@iterator`）；发射还原括号形态 */
   symbolKey?: boolean;
+  /** 模块级 unique symbol const 的计算键（`[s]`）：发射保留 `[name]` 原文 */
+  computedKey?: boolean;
 }
 
 /** 类方法声明面（实例 / static 共用）。 */
@@ -133,6 +135,7 @@ export interface DtsClassMethodSurface {
   /** 方法体单条 return 的观测类型（无声明通道时用它） */
   observedReturnType?: string;
   symbolKey?: boolean;
+  computedKey?: boolean;
 }
 
 /** 访问器声明面。 */
@@ -142,6 +145,7 @@ export interface DtsClassAccessorSurface {
   type: string;
   isStatic?: boolean;
   symbolKey?: boolean;
+  computedKey?: boolean;
 }
 
 /** 类体成员面（不含导出形态）。 */

@@ -84,6 +84,7 @@ import { defaultLoadModule } from "./load-module.ts";
 import {
   buildEntryDomain,
   createFnReturnTrials,
+  defaultExportLocalName,
   entryThisReceiverOf,
   type FnReturnTrials,
 } from "@nudojs/core/internal";
@@ -674,9 +675,10 @@ function settleEntryOnlyCandidates(env: UncachedCaseEnv): void {
     // ⇒ 误报 entry-only / 无法固化」；本地非导出函数的入口面保持原样。
     exportNames ??= localNamedExports(env.source);
     if (!exportNames.has(name)) continue;
+    const routes = { defaultExportName: defaultExportLocalName(env.source) ?? undefined };
     const records = dedupeCallRecords(
       env.callRecords.filter(
-        (r) => !isLeakedCallRecord(r) && recordMatchesCandidate(r, name, currentModulePath),
+        (r) => !isLeakedCallRecord(r) && recordMatchesCandidate(r, name, currentModulePath, routes),
       ),
     );
     if (records.length === 0) continue;
@@ -728,21 +730,44 @@ function settleEntryOnlyCandidates(env: UncachedCaseEnv): void {
   }
 }
 
-/** 记录是否指向本文件里的候选（名字路 + 模块归属；与主流程同口径）。 */
+/**
+ * 调用记录是否指向候选 `name`：名字路（调用处可见名 / 定义处导出名）、默认
+ * 导出路（记录的导出名是 `"default"`，候选用的是本地函数名）、别名路（re-export
+ * 链上的后续导出名），可选的模块路（`module.exports = function` 单导出文件被
+ * 任意转发名调用）。模块归属（targetModule / fnModule）由调用方先判，两者正交。
+ *
+ * 见证合成（主流程 / entry-only 结算 / 已固化见证重合成）、契约执法、
+ * `--both-paths` 提示共用这一份判据——此前各持一份三支副本，默认导出分支只在
+ * 契约执法那份里 ⇒ 同一条记录执法面能归因、见证面丢弃。
+ */
+export function callRecordRoutesTo(
+  r: CallRecord,
+  name: string,
+  opts: { defaultExportName?: string; singleExportHit?: boolean } = {},
+): boolean {
+  return (
+    r.fnName === name ||
+    r.targetExport === name ||
+    (opts.defaultExportName !== undefined &&
+      opts.defaultExportName === name &&
+      r.targetExport === "default") ||
+    (r.targetAliases?.includes(name) ?? false) ||
+    (opts.singleExportHit === true && (r.fnModule !== undefined || r.targetModule !== undefined))
+  );
+}
+
+/** 记录是否指向本文件里的候选（模块归属 + 名字路；与主流程同口径）。 */
 function recordMatchesCandidate(
   r: CallRecord,
   name: string,
   currentModulePath: string,
+  routes: { defaultExportName?: string; singleExportHit?: boolean } = {},
 ): boolean {
   const targetsThisFile =
     r.targetModule === undefined ||
     normalizeModulePath(r.targetModule) === currentModulePath;
   if (!targetsThisFile) return false;
-  return (
-    r.fnName === name ||
-    r.targetExport === name ||
-    (r.targetAliases?.includes(name) ?? false)
-  );
+  return callRecordRoutesTo(r, name, routes);
 }
 
 /** 模块路径归一（realpath 对齐符号链接；读不到时回落原路径）。 */
@@ -1522,7 +1547,9 @@ function synthesizeFrozenCallSiteCases(env: UncachedCaseEnv, fn: CaseDirectiveTa
       (r) =>
         !isLeakedCallRecord(r) &&
         (normalizeModulePath(r.fnModule ?? r.targetModule ?? "") === currentModulePath) &&
-        recordMatchesCandidate(r, fn.name, currentModulePath),
+        recordMatchesCandidate(r, fn.name, currentModulePath, {
+          defaultExportName: defaultExportLocalName(env.source) ?? undefined,
+        }),
     ),
   );
   if (records.length === 0) return;

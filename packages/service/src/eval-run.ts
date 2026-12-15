@@ -10,6 +10,7 @@
  */
 
 import { $invoke, runTranspiled, callTranspiledExport, callTranspiledExportFull, setEvalCallCollector, noteEvalFallback, isAbsVal, isNudoThrow, never, withExecPhi, type EvalCallRecord, type TranspiledCallResult, type Abs, type AbsModuleExports, type Phi } from "@nudojs/core";
+import { entryIsolationOf } from "@nudojs/core/internal";
 import { unsupportedRecordsOf, type UnsupportedSyntaxRecord } from "@nudojs/core/internal";
 import { setMemberDiagCollector, setAbsTruncationCollector, runWithCollectorScope, formatThrowsAbs, type EvalMemberDiag, stableAnalyzeKeySource } from "@nudojs/core/internal";
 import { parse, type FileDirective } from "@nudojs/parser";
@@ -19,7 +20,7 @@ import { pathEnvPreloadFingerprint } from "./evaluator/env-loader.ts";
 import { evalAbsModuleGraph, type AbsGraphOptions, type AbsModuleLoadIssue } from "./abs-modules-graph.ts";
 import { applyMockModuleDirectives, applyMockModuleDirectivesFromSource } from "./mock-module.ts";
 import { mockScopeSelected, type FromMockError } from "./mock-abs.ts";
-import { type LoadModule } from "./load-module.ts";
+import { defaultLoadModule, type LoadModule } from "./load-module.ts";
 import { collectEvalReplacementsFromProgram } from "./eval-injection.ts";
 import { cjsObjectExportMemberNames } from "./analyzer-ast.ts";
 import { applyPureMarkers, pureFnNamesOfAst } from "./eval-pure.ts";
@@ -258,8 +259,10 @@ export function tryRunEval(
      * 新建独立模块实例（不复用 memo 里的活实例）——调用面专用。
      * memo 里的实例捕获着模块级 `let` 绑定：一次调用改写它，后续用例
      * 就会看到被污染的状态（合成 entry@ 用例之间「串味」，Bug 472）。
-     * fresh 实例只重建**根模块**（依赖模块图共享——与原生「同一依赖实例」
-     * 一致）；fresh 结果不入 memo 的 value（实例会被调用污染）。
+     * fresh 实例重建**根模块**；依赖图共享，其中**可变的自包含依赖**
+     * （模块级可写状态、无 import、无 `@nudo:` 指令）按本次调用重建
+     * （与 check 面的入口隔离同口径）；fresh 结果不入 memo 的 value
+     * （实例会被调用污染）。
      */
     fresh?: boolean;
   } = {},
@@ -363,7 +366,19 @@ export function tryRunEval(
           });
         }
         usedComposed = composed;
-        const modules = composed.modules;
+        // fresh（调用面）：可变的**自包含**依赖也按本次调用重建。只重建根模块时
+        // 依赖实例在入口之间共享 ⇒ 前一个入口改写的模块级状态留给后一个入口
+        // （`nudo test` 的 entry@ 见证随导出顺序漂移，与 check 面的入口隔离
+        // 分叉）。只读依赖照常共享（一轮一份，编译成本不按入口数放大）。
+        // 组图没有显式 loader 时按磁盘读（与 evalAbsModuleGraph 的缺省装载面一致）。
+        const modules =
+          fresh
+            ? ((entryIsolationOf(source, undefined, composed.modules as never, {
+                  loadModule: (opts.loadModule ?? defaultLoadModule) as never,
+                  fromFile: filePath,
+                }, "tryRunEval:fresh")?.freshModules?.() as never | undefined) ??
+              composed.modules)
+            : composed.modules;
         // 一次 parse 两用：行内指令注入表（@nudo:as / @nudo:replace）
         // + 纯函数名（@nudo:pure）——同源同次，避免重复 parse。
         const ast = parse(source, { filename: filePath });

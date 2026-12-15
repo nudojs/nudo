@@ -2514,3 +2514,29 @@ function reportOf(src: string): Report {
   });
 }
 });
+
+describe("默认导出的跨文件调用点见证按本地函数名归因", () => {
+  it("`import d from \"./lib.js\"; d(\"abc\")` ⇒ dflt 得到 call@ 见证、不再报 entry-only；命名导入不变", () => {
+    const dir = tmpProject("nudo-default-witness-", {
+      "lib.js": "export function named(a, b) { return a + b; }\nexport default function dflt(x) { return x; }\n",
+      "use.js":
+        'import d from "./lib.js";\nimport { named } from "./lib.js";\nexport const r = named(1, 2);\nexport const s = d("abc");\n',
+    });
+    const usePath = join(dir, "use.js");
+    const records = collectCallRecords_____analyzer_orchestrate_calls_ts(
+      usePath,
+      readFileSync(usePath, "utf-8"),
+    );
+    const libPath = join(dir, "lib.js");
+    const result = analyzeFile(libPath, readFileSync(libPath, "utf-8"), undefined, records);
+    const callsitesOf = (name: string): string[] =>
+      result.functions.find((f) => f.name === name)!.cases.filter((c) => c.source === "callsite").map((c) => c.name);
+    expect(callsitesOf("dflt")).toContain("call@use.js:L4");
+    expect(callsitesOf("named")).toContain("call@use.js:L3");
+    expect(
+      result.diagnostics.filter(
+        (d) => d.code === "nudo:contract-entry-only" && d.message.includes("export 'dflt'"),
+      ),
+    ).toHaveLength(0);
+  });
+});

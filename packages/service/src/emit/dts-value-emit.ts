@@ -82,3 +82,23 @@ export function dtsValueDeclarations(
   }
   return out;
 }
+
+/**
+ * 产物里以 `[x]` 引用、但自己没有导出声明的模块级 unique symbol const ⇒ 补一条
+ * 本地声明（`declare const x: unique symbol;`），否则消费方在该引用上 TS2304。
+ * 导出的那份已由值通道发出（`export declare const x: unique symbol;`）。
+ *
+ * 对象字面量的符号键与类成员的计算键共用这一条：引用面是整份产物文本。
+ */
+export function dtsReferencedSymbolConstDecls(
+  surface: DtsModuleSurface,
+  text: string,
+): string[] {
+  const out: string[] = [];
+  for (const [name, value] of surface.values) {
+    if (value.uniqueSymbol !== true || dtsExportNamesOf(surface, name).length > 0) continue;
+    if (!text.includes(`[${name}]`)) continue;
+    out.push(`declare const ${name}: unique symbol;`);
+  }
+  return out;
+}

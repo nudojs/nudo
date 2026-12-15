@@ -125,13 +125,13 @@ describe("absToTSType legality (E1)", () => {
     expect(check.ok, check.stderr).toBe(true);
   });
 
-  it("hole-marked tuples stay tsc-clean and distinct from undefined slots (BUG-020)", () => {
+  it("hole-marked tuples render as undefined slots, stay tsc-clean and leak no internal hole label", () => {
     const sparse = tupleSparse();
     const dense = tupleDense();
     const sparseTs = absToTSType(sparse);
-    const denseTs = absToTSType(dense);
-    expect(sparseTs).not.toBe(denseTs);
-    const check = tscNoEmit(`export type S = ${sparseTs};\nexport type D = ${denseTs};`);
+    expect(sparseTs).toBe(absToTSType(dense));
+    expect(sparseTs).not.toContain("hole");
+    const check = tscNoEmit(`export type S = ${sparseTs};`);
     expect(check.ok, check.stderr).toBe(true);
   });
 

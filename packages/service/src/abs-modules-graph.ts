@@ -1087,8 +1087,11 @@ function collectTsImportUsage(root: Node): TsImportUsage {
             const sp = s as { exportKind?: string; local?: { name?: string } };
             const local = sp.local?.name;
             if (!local) continue;
+            // 本地再导出（`import { I } from "./dep"; export { I };`）不是值使用：
+            // 它随被再导出绑定自身的种类擦除——源模块把该名导出为纯类型时整条
+            // 再导出在编译期消失，由源模块的类型导出侧表裁定（见
+            // makeElidedTypeImport）；值绑定的再导出处仍在运行时表里。
             if (isTypeExportKind(sp.exportKind)) typeRefs.add(local);
-            else valueRefs.add(local);
           }
         }
         return;
@@ -1250,6 +1253,52 @@ function exportIdentName(node: { type?: string; name?: string; value?: string } 
 }
 
 /**
+ * 值语法导入里会在编译期被擦除的本地名：显式 `type` 导入，或源模块把该名导出
+ * 为纯类型且没有同名运行时导出（`import { Shape } from "./dep.ts"` 而依赖只有
+ * `export interface Shape`）。这类本地名不产生运行时绑定；以它为目标的本地再
+ * 导出（`export { Shape };`）同样随它在编译期消失，不进运行时导出表。
+ */
+function elidedTypeImportLocals(
+  body: Array<Record<string, unknown>>,
+  modules: Record<string, AbsModuleExports>,
+): Set<string> {
+  const out = new Set<string>();
+  for (const stmt of body) {
+    if (stmt.type !== "ImportDeclaration") continue;
+    const spec = (stmt.source as { value?: unknown } | undefined)?.value;
+    const dep = typeof spec === "string" ? modules[spec] : undefined;
+    const depTypes = dep ? moduleTypeExports.get(dep) : undefined;
+    const specs = Array.isArray(stmt.specifiers) ? stmt.specifiers : [];
+    for (const rawSp of specs) {
+      const sp = rawSp as {
+        type?: string;
+        importKind?: string;
+        local?: { name?: string } | null;
+        imported?: { type?: string; name?: string; value?: string } | null;
+      };
+      const local = sp.local?.name;
+      if (!local) continue;
+      if (isTypeImportKind(stmt.importKind) || isTypeImportKind(sp.importKind)) {
+        out.add(local);
+        continue;
+      }
+      if (dep && depTypes) {
+        const imported =
+          sp.type === "ImportDefaultSpecifier"
+            ? "default"
+            : sp.type === "ImportSpecifier"
+              ? exportIdentName(sp.imported)
+              : undefined;
+        if (imported && !hasRuntimeExport(dep, imported) && depTypes.has(imported)) {
+          out.add(local);
+        }
+      }
+    }
+  }
+  return out;
+}
+
+/**
  * 收集 TS 模块（keepTs AST）中**仅在类型空间存在**的导出名集合。
  * 同名值导出存在（声明合并：`export const X = ...; export type X = ...`）时
  * 不计入纯类型导出，保证值导出语义优先。
@@ -1264,43 +1313,9 @@ function collectTypeOnlyExportNames(
     Record<string, unknown>
   >;
 
-  const localTypeDecls = new Set<string>();
+  const localTypeDecls = elidedTypeImportLocals(body, modules);
   for (const stmt of body) {
-    if (isTypeOnlyDeclNode(stmt)) {
-      collectDeclaredNames(stmt, localTypeDecls);
-      continue;
-    }
-    if (stmt.type === "ImportDeclaration") {
-      const spec = (stmt.source as { value?: unknown } | undefined)?.value;
-      const dep = typeof spec === "string" ? modules[spec] : undefined;
-      const depTypes = dep ? moduleTypeExports.get(dep) : undefined;
-      const specs = Array.isArray(stmt.specifiers) ? stmt.specifiers : [];
-      for (const rawSp of specs) {
-        const sp = rawSp as {
-          type?: string;
-          importKind?: string;
-          local?: { name?: string } | null;
-          imported?: { type?: string; name?: string; value?: string } | null;
-        };
-        const local = sp.local?.name;
-        if (!local) continue;
-        if (isTypeImportKind(stmt.importKind) || isTypeImportKind(sp.importKind)) {
-          localTypeDecls.add(local);
-          continue;
-        }
-        if (dep && depTypes) {
-          const imported =
-            sp.type === "ImportDefaultSpecifier"
-              ? "default"
-              : sp.type === "ImportSpecifier"
-                ? exportIdentName(sp.imported)
-                : undefined;
-          if (imported && !hasRuntimeExport(dep, imported) && depTypes.has(imported)) {
-            localTypeDecls.add(local);
-          }
-        }
-      }
-    }
+    if (isTypeOnlyDeclNode(stmt)) collectDeclaredNames(stmt, localTypeDecls);
   }
 
   for (const stmt of body) {
@@ -1383,9 +1398,11 @@ function collectTypeOnlyExportNames(
 }
 
 /**
- * 剔除值语法再导出（`export { T } from "./dep.ts"`）因未带 `type` 关键字而落进
- * 运行时导出表的伪 `unknown` 槽——仅当源模块确实将该名导出为纯类型（且无值导出）
- * 时剔除，不触及真实缺名再导出（`export { nope } from "./m.js"` 仍保留 unknown 槽）。
+ * 剔除值语法再导出因未带 `type` 关键字而落进运行时导出表的伪 `unknown` 槽——
+ * 仅当源模块确实将该名导出为纯类型（且无值导出）时剔除，不触及真实缺名再导出
+ * （`export { nope } from "./m.js"` 仍保留 unknown 槽）。两种写法同一口径：
+ * `export { T } from "./dep.ts"`，以及先导入再本地转出
+ * （`import { T } from "./dep.ts"; export { T };`）。
  */
 function pruneTypeOnlyReExports(
   keepTsFile: Node,
@@ -1396,10 +1413,28 @@ function pruneTypeOnlyReExports(
   const body = ((keepTsFile as { program?: { body?: unknown[] } }).program?.body ?? []) as Array<
     Record<string, unknown>
   >;
+  const elidedImports = elidedTypeImportLocals(body, modules);
   for (const stmt of body) {
     if (stmt.type !== "ExportNamedDeclaration" || isTypeExportKind(stmt.exportKind)) continue;
     const sourceSpec = (stmt.source as { value?: unknown } | undefined)?.value;
-    if (typeof sourceSpec !== "string") continue;
+    if (typeof sourceSpec !== "string") {
+      // 本地转出（无 source）：目标是被擦除的纯类型导入 ⇒ 不进运行时导出表
+      for (const rawSp of (Array.isArray(stmt.specifiers) ? stmt.specifiers : [])) {
+        const sp = rawSp as {
+          type?: string;
+          exportKind?: string;
+          local?: { name?: string } | null;
+          exported?: { type?: string; name?: string; value?: string } | null;
+        };
+        if (sp.type !== "ExportSpecifier" || isTypeExportKind(sp.exportKind)) continue;
+        const local = sp.local?.name;
+        const exported = exportIdentName(sp.exported);
+        if (!local || !exported || !elidedImports.has(local)) continue;
+        if (exported === "default") delete exports.default;
+        else delete exports.named[exported];
+      }
+      continue;
+    }
     const dep = modules[sourceSpec];
     if (!dep?.evaluated) continue;
     const depTypes = moduleTypeExports.get(dep);
@@ -2263,8 +2298,22 @@ export function collectAbsBindingsFromGraph(
         if (!out.has(name)) out.set(name, v);
       }
     }
-    // 导出名（export function/const + specifier/star/default）→ fn Abs 桥接
+    // 导出名（export function/const + specifier/star/default）→ fn Abs 桥接。
+    // 与依赖装载同口径：转出被擦除的纯类型导入的本地再导出
+    // （`import { T } from "./dep.ts"; export { T };`）不进运行时导出表，
+    // 否则它会以伪绑定出现在 bindings / hover 面。
     const exports = evalExportsToModuleExports(run, file, `eval:bindings:${filePath}`);
+    if (parseModeFor(filePath) !== "js") {
+      try {
+        pruneTypeOnlyReExports(
+          parse(source, { filename: filePath, keepTs: true }),
+          modules,
+          exports,
+        );
+      } catch {
+        /* 非常规源 keepTs 解析失败 ⇒ 不剪枝（保守，保留既有导出表） */
+      }
+    }
     for (const [name, v] of Object.entries(exports.named)) {
       if (!out.has(name)) out.set(name, v);
     }
