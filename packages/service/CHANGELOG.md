@@ -1,5 +1,78 @@
 # @nudojs/service
 
+## 1.14.1
+
+### Patch Changes
+
+- 16a8a14: Root-cause fixes from the second audit pass over the 96-item bug report (gate false reds, silent wrong values, illegal JavaScript `.d.ts` products):
+  
+  - **Validity gate covers JavaScript input**: `nudo export --format dts` now self-compiles the nudo-inferred `.d.ts` of JavaScript sources too (default `--dts-gate on`). An illegal declaration is no longer written and the exit code is `1` (`nudo:dts-invalid …`); the gate is skipped with a note when `typescript` cannot be resolved.
+  - **tsc declarations are kept when nudo does not observe an export**: a TypeScript input whose declaration contains value exports nudo did not observe (for example `export import X = N.x`) no longer falls back to the inference channel and publishes nothing. The `.d.ts` keeps the compiler's declaration, and `--format all` names the exports the validator faces do not project (`unobservedExports` under `--json`).
+  - **Legal `.d.ts` for JavaScript classes**: a defaulted parameter followed by a required parameter renders as `T | undefined` in constructors and static methods (was `a?: T, b: …`, TS1016). Methods and fields keyed by a module-level `unique symbol` const (`[s]() {}`) and numeric keys (`1() {}`, `1 = 1`) are emitted, and a referenced unexported symbol const gets its `declare const x: unique symbol;`.
+  - **Sparse tuple holes** render as `undefined` slots on the signature and `.d.ts` faces (was `[1, , 3]`, which is not a valid type, and an internal `hole:` label in `.d.ts`).
+  - **`nudo check` false reds fixed**:
+    - `URLSearchParams` built from an abstract `string` / `Record<string, string>` no longer reports a may-throw, and `URLSearchParams#toString` serializes like the host (`+`, percent-encoding).
+    - `Symbol.keyFor` on an abstract `symbol` is `string | undefined`.
+    - Bare `clearTimeout` / `clearInterval` with any handle no longer report a Symbol-coercion `TypeError`.
+    - TypedArray non-callback methods keep their element type; `Promise.all` over an array of pending promises unwraps the element types.
+    - `Object.isFrozen` / `isSealed` / `isExtensible` are three-state on receivers without creation evidence.
+    - Default-value initializers referencing prior parameters resolve; optional-chain `delete` keeps the `| undefined` arm; inferred type predicates narrow.
+    - Literal-tuple `includes` folds with SameValueZero.
+    - Default-export call-site witnesses are attributed to the local function.
+    - An object-literal method whose key collides with a top-level function no longer takes over that entry.
+    - Object-literal generic methods (`{ read<T extends { a: number }>(x: T) }`) resolve their own type parameters.
+    - Case arguments containing escaped quotes split correctly (`nudo test` no longer fails, and the contract gate sees the witness).
+  - **Declaration merging**: a namespace merged with a class / function / enum no longer marks the merged entry as unanalyzed. Namespace members read and call as `unknown` instead of exact `undefined` / `never throws TypeError`; the `nudo:unsupported-syntax` warning stays. `migrate strip` emits merged enums as one runtime object (later blocks extend it, with no duplicate `export`).
+  - **Type text and validators**: class instance type text derives from field initializers and method bodies; same-name `interface` declaration merging unions its members; computed and well-known-symbol class member keys are resolved; `Record<"a" | "b", V>` maps to a closed object type; the generated validators reject missing keys and accept real instances.
+  - **Type-only imports**: `import { I } from "./dep"; export { I };` is no longer reported as `nudo:missing-export` and leaves no runtime binding.
+  - **`nudo contract --from-dts`**: members of an ambient namespace are implicitly exported (the draft matches the explicit-`export` form); namespace members that cannot be projected are named and counted as skipped.
+- 91ab474: Bound the memory of multi-file scans. Two causes made `nudo health` / `check` over a large tree grow until the V8 heap limit aborted the process (`exit 134`, no report):
+  
+  - A batch loop chained with `await` alone never drains the microtask queue, and V8 keeps the targets of `WeakRef`s alive until it does. The module contexts and type graphs the engine holds through weak references (live import tables, pure memo instances, class values) therefore stayed alive for the whole scan, beyond the reach of any cache release — measured: 1.3 GB still resident after a full cache reset over 200 files. The `nudo` CLI now yields to the event loop once per file; with the yield the same point holds 0.3 GB.
+  - Session caches were capped by entry count only, and one package's dependency graph keeps hundreds of MB per layer. The CLI now wires a memory budget (a quarter of the V8 heap limit): before each file it checks the heap, forces a garbage collection when that looks over the budget, and at the budget releases only what the last file did not use — the parse and harvest caches, the whole-file memo of previously analysed files, and dependency modules the last analysis did not touch. Files in the same directory still share their dependency graph. Results and diagnostics are identical; each release prints one line on stderr.
+  
+  `NUDO_MEMORY_BUDGET_MB` overrides the budget (`0` disables it). Library hosts can wire the same budget through `setAnalysisMemoryBudget` / `onAnalysisMemoryRelease` from `@nudojs/service`.
+- 2f63f5c: An `@nudo:case` expectation that nudo cannot read fails the case instead of passing it, an `async` case is judged on the awaited value, and two validator products accept the values they declare.
+  
+  - An expectation that cannot be parsed fails its case on every actual value. `/** @nudo:case "typo-throws" (1) => TypeError */` on a function that throws reported `✓ 1 passed` and exit code `0`. It now reports `[FAIL] boom case "typo-throws"` with `expected: <unparseable expectation — see nudo:directive-syntax>` and exit code `1`, next to the existing `nudo:directive-syntax` warning. An explicit `=> never` on a throwing function still passes. `@nudojs/parser` exports `isCaseExpectedParseFailure(abs)` for consumers that compare expectations themselves.
+  - An `async` function's case is judged on the awaited value: `/** @nudo:case "twice" (2) => 4 */` on `export async function adouble(n) { return n * 2; }` passes. It failed with `expected 4, actual promise<4>`. The witness line still shows `promise<4>`.
+  - The `--format standard` validator checks numeric index keys with the intended rule. For `x: { [k: number]: string }` the keys `"1"` and `"20"` are accepted (they were rejected with `expected number, got string`) and `"5d"`, `"01"`, `"-1"` and `"1.5"` are rejected (`"5d"` was accepted). For `{ [k: string]: number }` every string key is accepted, `"1"` and `"1d"` included.
+  - A destructuring parameter without a contract is published by its fields. `export function opt4({ a = 1, b }: { a?: number; b: string }): number` gives `opt4Input` with the keys `a` (optional) and `b` (required): `{ b: "s" }` and `{ a: 2, b: "s" }` are accepted, `{ _p0: { b: "s" } }` and `{ b: 1 }` are rejected. The zod and standard validators used to require a `_p0` key — a name that does not occur in a call — and to reject `{ b: "s" }`.
+- 5fcaaa6: Isolate unsupported syntax locally instead of aborting whole-module analysis, and lower escape hatches to transpile time:
+  
+  - **Local degradation and `nudo:unsupported-syntax`**: unsupported expressions, statements, methods, fields, and declarations now degrade only their enclosing function, class member, or top-level binding to `unknown` while sibling functions and exports continue full analysis and L2 throw checking. Previously silent skips (`using` / `await using`, class `accessor` fields, decorators on classes/members/empty class expressions, merged `namespace`, and merged `enum`) now emit explicit `nudo:unsupported-syntax` warnings instead of silently dropping behavior.
+  - **Transpile-time `@nudo:skip`, `// @nudo:opaque [=> T]`, and sidecar escape markers**: `@nudo:skip` and sidecar `{ skip: true }` / `{ opaque: true }` (with optional `returns`) now stub targets before body transpilation, bypassing unsupported constructs and recursion without triggering `nudo:unsupported-syntax`. Statement-level `// @nudo:opaque [=> T]` replaces an entire statement without lowering or evaluating it. `nudo contract` renders `[skip]` / `[opaque]` badges and includes `escape` in `--json`.
+  - **Core annotation precision**: optional tuple elements (`[number, string?]`) include `undefined` in each tuple arm, and `AbsFacets.objKind` distinguishes `object` from `{}` for downstream consumers.
+- 4201389: Purify the nudo `.d.ts` inference channel for JavaScript and enforce fail-closed TypeScript declaration authority:
+  
+  - **Fail-closed TypeScript `.d.ts` authority**: for `.ts` / `.mts` / `.cts` inputs under `auto` or `tsc` authority, `nudo export --format dts` relies exclusively on the TypeScript compiler and exits non-zero without writing a `.d.ts` when `typescript` cannot be resolved or declaration emit fails (instead of substituting a partial TS surface mirror). Explicit `--dts-authority nudo` and CommonJS-style TypeScript inputs remain on the pure Abs observation channel, name any TypeScript-only exports omitted from the `.d.ts` (`unpublishedExports` in `--json`), and do not fabricate an anonymous default value for `export default interface` / `export default type`.
+  - **Lean JS `.d.ts` channel**: removed TS-only surface mirroring glue (`dts-surface-enum.ts`, `dts-annotation-text.ts`, namespace/type-declaration/overload mirroring, and the `nudo:dropped-type-annotation` ledger) from `@nudojs/service/emit`.
+  - **JavaScript `.d.ts` inference fixes**: pure JS barrel re-exports (`import { x } from "./a"; export { x };`) are preserved instead of exiting as empty modules; plain objects with a `next` property are no longer misclassified as `IterableIterator<unknown>`; non-class object-literal method calls (`o.run()`) no longer collide with same-named top-level exports; and observed `Map` / `Set` values emit their observed generic type arguments instead of `unknown`.
+- dd953d6: Converge runtime validator projection policy (`guard`, `zod`, `standard`) and add an end-to-end roundtrip gate:
+  
+  - **Single `validator-policy` seam**: extracted `validatorAbs` in `@nudojs/service/emit` (`validator-policy.ts`, re-exported via `projection-policy.ts`) to unify input and output widening rules across guard, zod, and Standard Schema generators.
+  - **Alignment and soundness fixes**: observation-derived homogeneous tuples now collapse recursively to arrays across nested objects/arrays/unions; `pred: pTrue` no longer blocks literal widening; declared return annotations carry `provenance: "declared"` so nested declared literals, declared empty tuples `[]`, and declared `bigint` literals are preserved; user-class brands project structurally instead of collapsing to `unknown`; `Map` / `Set` annotations validate collection identity and entries; and `object` vs `{}` validation distinguishes non-primitives from non-nullish values in both zod and both Standard Schema checker paths.
+  - **Experimental marker and roundtrip gate**: documented `guard` / `schema` / `standard` validator outputs as experimental and added `pnpm run validator:roundtrip` (`scripts/validator-roundtrip.ts`) with a ratchet baseline verifying that generated validators accept valid runtime values and reject invalid mutations. Known limits: nested `Map`/`Set` inside compound shapes currently check identity only, and declared parameter annotations yield to observed call-site evidence when call sites are present.
+- ad26852: Eliminate `nudo:missing-export` false positives on TypeScript type-only imports and re-exports:
+  
+  - Track pure type-space exports per evaluated module via a `WeakMap` side table (without altering the `AbsModuleExports` runtime shape), covering `export type` / `export interface` / `export declare` / `export type { ... }` / `export { type ... }` / `export default interface` and transitive `export *` / `export type *`.
+  - Skip explicit `importKind`/`exportKind` `"type"` and `"typeof"` specifiers in missing-export checks, local import binding synthesis, and star-export ambiguity checks.
+  - Honor TypeScript import elision for value-syntax imports (`import { SomeType } from "..."`) when the local binding has zero value-position references and is a pure type export, while continuing to report `nudo:missing-export` whenever a missing symbol or pure type is referenced as a runtime value.
+- Updated dependencies [16a8a14]
+- Updated dependencies [2f63f5c]
+- Updated dependencies [8c7e08f]
+- Updated dependencies [c42402f]
+- Updated dependencies [5886ba7]
+- Updated dependencies [4610f85]
+- Updated dependencies [5fcaaa6]
+- Updated dependencies [4201389]
+- Updated dependencies [adec041]
+- Updated dependencies [65027ed]
+  - @nudojs/core@1.22.1
+  - @nudojs/harvester@0.6.9
+  - @nudojs/parser@1.5.17
+  - @nudojs/env@0.5.17
+
 ## 1.14.0
 
 ### Minor Changes
