@@ -42,7 +42,6 @@
 | `host-parity.ts` | 宿主间对账矩阵：同一份夹具在 CLI / LSP / agent / vite 四个 dist 上必须同结论（无基线，任一偏离即红） | `host:parity`（`ci.yml`） |
 | `lib/corpus.mjs` | 真实包语料清单单源 | `scan-real-packages.ts`、`check-corpus-freshness.mjs` |
 | `lib/lsp-framing.mjs` | LSP stdio 定长切帧单源 | `packages/lsp/scripts/smoke-stdio.mjs`、`packages/vscode/scripts/smoke.mjs` |
-| `migrate-demo.sh` | `migrating-js` 指南的可运行走查 | `migrate-demo`、`docs/examples/contract-draft/README.md` |
 | `package-vitest-config.mjs` | 包内 vitest 配置的共享实现 | `packages/*/vitest.config.ts` |
 | `run-fs-input-tests.mjs` | 跑 `fs-input-tests.mjs` 清单里的测试 | `test:fs-input`（CI 增量路径） |
 | `scan-real-packages.ts` | 语料包 `nudo check` 扫描报告生成 | `docs/check-real-packages.md` |

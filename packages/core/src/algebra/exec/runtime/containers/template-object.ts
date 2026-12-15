@@ -11,9 +11,9 @@ import { absFunction } from "../../../abs-fn.ts";
 import { setSlot } from "../../../objects.ts";
 import { markExtState, setPropFlags } from "../../../builtins.ts";
 import { markMatchArrayView } from "../../../builtins/regexp.ts";
-import { registerTplElements } from "../../match-iter.ts";
+import { registerTplElements } from "../../../state/match-iter.ts";
 import { $arr } from "./arr-make.ts";
-import { $lit, noBody } from "../state.ts";
+import { $lit, noBody } from "../../../state/runtime-state.ts";
 
 export function $tpl(cooked: Array<string | undefined>, raw: string[]): Abs {
   const slots: Record<string, { value: Abs; symbolKey?: boolean }> = Object.create(null);

@@ -16,6 +16,7 @@ import {
 import { ProjectionBudget } from "@nudojs/core/internal";
 import { widenTopLevelAbs } from "./abs-widen.ts";
 import { absToTSTypeIr } from "./dts-context.ts";
+import { isCollapsibleTuple, isEmptyTupleShape } from "./semantic/decisions.ts";
 
 export function slotAbsOf(a: Abs, k: string, fallback: Abs): Abs {
   if (fallback.term === undefined) return fallback;
@@ -84,18 +85,20 @@ export function widenParamAbsInner(
       // rest 槽必须透传/并入：`[1, ...string]` 不得塌成 `number[]`（拒绝合法值）
       const widenedRest = s.rest ? widenParamAbs(s.rest, budget, keepDeclared, innerCtx) : undefined;
       const holes = s.holes;
-      const first = widened[0];
       // holes 必须透传：洞/显式 undefined 是可观察不同的（`in` / Object.keys），
       // 同构退化成 array 会把稀疏位抹平成稠密元素。
       // rest 参与同构判定：只有 rest 元素与固定位同型时才退化（`[1, ...number]` → number[]）。
       if (
-        !holes?.length &&
-        first &&
-        widened.length > 0 &&
-        widened.every((el) => absToTSTypeIr(el) === absToTSTypeIr(first)) &&
-        (!widenedRest || absToTSTypeIr(widenedRest) === absToTSTypeIr(first))
+        isCollapsibleTuple(
+          {
+            elements: widened,
+            ...(widenedRest ? { rest: widenedRest } : {}),
+            ...(holes?.length ? { holes } : {}),
+          },
+          (x, y) => absToTSTypeIr(x) === absToTSTypeIr(y),
+        )
       ) {
-        return makeAbs({ k: "arr", element: first }, undefined, undefined, "exact");
+        return makeAbs({ k: "arr", element: widened[0]! }, undefined, undefined, "exact");
       }
       return makeAbs(
         {
@@ -248,8 +251,7 @@ export function widenParamAbsInner(
 }
 
 /**
- * 声明 / 断言来源的字面量标量：不是「一次观测」，字面量域必须保真（与
- * `schema-generator.ts` 的 `widenUncertainLiteral` 同一条裁决）。
+ * 声明 / 断言来源的字面量标量：不是「一次观测」，字面量域必须保真。
  */
 function isDeclaredProvenance(a: Abs): boolean {
   const p = provenanceOf(a);
@@ -310,11 +312,7 @@ export function widenReturnAbs(a: Abs, deep: boolean): Abs {
   const widened = stripSyntheticOobArms(
     deep ? widenParamAbs(a, undefined, true) : widenTopLevelAbs(a),
   );
-  if (
-    widened.shape.k === "tuple" &&
-    widened.shape.elements.length === 0 &&
-    widened.shape.rest === undefined
-  ) {
+  if (isEmptyTupleShape(widened.shape)) {
     return { ...widened, shape: { k: "arr", element: anyAbs }, term: undefined, pred: undefined };
   }
   return widened;
@@ -326,7 +324,7 @@ export function widenModuleValueAbs(a: Abs): Abs {
     a.facets !== undefined && widened.facets === undefined
       ? { ...widened, facets: a.facets }
       : widened;
-  if (out.shape.k === "tuple" && out.shape.elements.length === 0 && !out.shape.rest) {
+  if (isEmptyTupleShape(out.shape)) {
     out = {
       ...out,
       shape: { k: "arr", element: anyAbs },

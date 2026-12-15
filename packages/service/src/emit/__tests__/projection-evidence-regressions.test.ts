@@ -6,13 +6,9 @@
  */
 import { describe, it, expect } from "vitest";
 import {
-  abs as makeAbs,
   any,
   constraintToEntryAbs,
-  joinAbs,
-  litC,
   number,
-  obj,
   shape,
   type Abs,
 } from "@nudojs/core";
@@ -24,8 +20,6 @@ import {
   type DtsContractFace,
   type DtsModuleExtras,
 } from "../dts-generator.ts";
-import { generateGuardFunctionFromAbs } from "../guard-generator.ts";
-import { absToSchemaSource } from "../schema-generator.ts";
 import { tscNoEmit } from "./dts-tsc.ts";
 
 const PATH = "/test/projection-regressions.ts";
@@ -62,14 +56,7 @@ function contractedDts(source: string, fnName: string, contract: DtsContractFace
   );
 }
 
-/** 观测字面量（调用点实参形态：term=lit，无 pred） */
-const observedLit = (value: string | number): Abs =>
-  makeAbs(
-    { k: "prim", type: typeof value === "number" ? "number" : "string" } as Abs["shape"],
-    { op: "lit", value },
-    undefined,
-    "exact",
-  );describe("契约泛型不得从槽名发明", () => {
+describe("契约泛型不得从槽名发明", () => {
   it("BUG-180 `fn({ v: any() }, any())` 不发明 `<v, return2>`，any 槽投影成 `any`；槽名与返回属性键同名也不长出 `<id extends number>`", () => {
     const anyEntry = (name: string): Abs => constraintToEntryAbs(any(), name);
     const identAny = contractedDts(
@@ -131,24 +118,5 @@ export function g1(x: number = 1) { return x; }
     });
     expect(invalid.ok).toBe(false);
     expect(invalid.stderr).toContain("TS2345");
-  });
-});describe("观测域拓宽（guard / zod）", () => {
-  it("BUG-213 调用点字面量联合必须拓宽成声明域：`fInput` 是 `z.string()`、`fOutput` 是 number 域、守卫是 `typeof number`；契约字面量不受影响", () => {
-    const inputUnion = joinAbs(observedLit("a"), observedLit("bb"));
-    const input = obj({ s: { value: inputUnion } });
-    expect(absToSchemaSource(input)).toBe("z.object({ s: z.string() })");
-
-    const outputUnion = joinAbs(observedLit(1), observedLit(2));
-    const outputSource = absToSchemaSource(outputUnion);
-    expect(outputSource).not.toContain("z.literal(1)");
-    expect(outputSource).not.toContain("z.literal(2)");
-    expect(outputSource).toContain("z.number()");
-    const guard = generateGuardFunctionFromAbs("isfOutput", outputUnion);
-    expect(guard).toContain('typeof data === "number"');
-    expect(guard).not.toContain("data === 1");
-
-    // 负控制：契约申报的字面量域（term=var + pred=eq）必须保留精度
-    const contractLiteral = constraintToEntryAbs(litC("a"), "x");
-    expect(absToSchemaSource(contractLiteral)).toContain('z.literal("a")');
   });
 });

@@ -58,7 +58,7 @@ export {
   withAssumePremises,
   withExecPhi,
   withNewTargetReset,
-} from "./runtime/state.ts";
+} from "../state/runtime-state.ts";
 export {
   $add,
   $assumeAnchor,

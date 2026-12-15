@@ -15,7 +15,7 @@ Primary surface (no observation verb):
 nudo check <path> [--json] [--abs] [--from paths…] [--ignore-throws names]
 nudo test <path> [--json] [--from paths…] [--freeze[=update]]
 nudo contract <path> [--emit] [--draft] [--write] [--fn name]
-nudo export <path> [--format dts|guard|schema|standard|all] [--dialect zod] [--out dir]
+nudo export <path> [--format dts] [--out dir]
 nudo health [paths] [--from paths…] [--json]
 ```
 

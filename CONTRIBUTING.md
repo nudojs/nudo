@@ -74,7 +74,7 @@ Also useful:
 ```bash
 pnpm run check <file>     # product gate + signatures on a sample
 pnpm run test:cli <file>  # case reports
-pnpm run nudo -- <args>   # full CLI (contract / export / health / migrate)
+pnpm run nudo -- <args>   # full CLI (contract / export / health / init)
 pnpm run lint:website     # docs site types
 ```
 
@@ -219,7 +219,7 @@ A static import scan over `packages/**/src` will flag these root `devDependencie
 
 | Dep | Real consumer | Gate that goes red when removed |
 |---|---|---|
-| `ms` | [`docs/examples/retire-real/after`](./docs/examples/retire-real/) — the fixture declares `ms` in its own `package.json` but is never installed; `resolveNpmJsEntry` walks up the directory tree and resolves to the root `node_modules/ms` | `pnpm run verify:examples` / `verify:docs` — the `retire-real` fixture's check signature degrades to `unknown` (pinned output goes red) |
+| `ms` | [`packages/harvester/src/__tests__/harvest-auto.oracle.test.ts`](./packages/harvester/src/__tests__/harvest-auto.oracle.test.ts) — the oracle test imports `ms`; resolution reaches the root `node_modules/ms` | `pnpm run test` (harvester oracle) — the import cannot resolve |
 | `semver`, `yargs`, `commander` | `benchmark/oss/packages.mts` `OSS_PACKAGES` corpus — `resolvePackageRoot` resolves package roots via `require.resolve` from `packages/core/src`, reachable only through the root `node_modules` | `pnpm run benchmark` / `benchmark:gate` — corpus packages fail to resolve |
 
 `commander` is additionally a declared dependency of `packages/nudojs` (that copy is visible); the root copy serves the benchmark corpus. Before removing any root `devDependency`, grep `docs/examples/` fixtures' `package.json` files and `benchmark/` corpora, not just `packages/**/src`.

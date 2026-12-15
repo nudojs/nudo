@@ -19,7 +19,7 @@ import type { Abs } from "../../abs.ts";
 import { unknown } from "../../abs.ts";
 import { joinAbs } from "../../objects.ts";
 import { NudoThrow, isNudoThrow } from "../../diagnostics/nudo-throw.ts";
-import { pushThrowExit } from "./exit-stacks.ts";
+import { pushThrowExit } from "../../state/exit-stacks.ts";
 
 /** 成员求值产物 + 成员抛出的载荷（settleSumMembers 的输入面）。 */
 export interface SumMemberParts<T = Abs> {

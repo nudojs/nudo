@@ -44,7 +44,7 @@ export function sanitizeParamName(name: string, index: number): string {
   return `arg${index}`;
 }
 
-/** 对象字面量键：ident / 规范数字键可裸写，其余 JSON 引号（与 schema formatJsObjectKey 同口径）。 */
+/** 对象字面量键：ident / 规范数字键可裸写，其余 JSON 引号。 */
 export function formatPropKey(k: string): string {
   return formatObjectKey(k);
 }
@@ -67,15 +67,14 @@ export function memberKeyText(name: string, symbolKey?: boolean, computedKey?: b
 }
 
 /**
- * 类成员入口名 `Class.member` 的拆解（`Class.method` 入口在 check / dts / 契约 /
- * guard / zod / standard 各面都按 `<owner>.<member>` 登记）。`member` 允许
- * well-known symbol 槽键（`Bag.@@iterator`）：core 入口表把 `[Symbol.iterator]()`
- * 类方法定名为引擎槽键投影 `@@X`。
+ * 类成员入口名 `Class.member` 的拆解（`Class.method` 入口在 check / dts / 契约
+ * 各面都按 `<owner>.<member>` 登记）。`member` 允许 well-known symbol 槽键
+ * （`Bag.@@iterator`）：core 入口表把 `[Symbol.iterator]()` 类方法定名为引擎槽键
+ * 投影 `@@X`。
  *
  * 这是「入口名是不是类成员、属于哪个类」的**唯一实现**——dts 成员投影、CLI
- * `export` 的产品面闸门（dts / guard / zod / standard 共用）、导出面外的本地
- * 函数表、tsc 权威下的 throws 证据叠加都经它。各面各抄一份正则的话，新成员
- * 形态（如 `@@X`）会在一部分面被静默丢掉。
+ * `export` 的产品面闸门、导出面外的本地函数表、tsc 权威下的 throws 证据叠加
+ * 都经它。各面各抄一份正则的话，新成员形态（如 `@@X`）会在一部分面被静默丢掉。
  */
 export function classMemberEntryPartsOf(
   name: string,
@@ -175,4 +174,32 @@ export function paramDeclsOf(
 /** dts 类型文本的无信息域判据。 */
 export function isNoInfoType(ts: string): boolean {
   return ts === "unknown" || ts === "any";
+}
+
+/**
+ * 运行时全局构造器名（品牌实例身份的 TS 全局类型名名单）。
+ *
+ * dts 产物是独立声明模块，brand 名若不在全局环境类型名内（用户类名 /
+ * `X.prototype` / `GeneratorFunction` …）不得原样引用；这些名字在 TS 里
+ * 是环境内建类型名（Date / RegExp / Error / URL …）⇒ 原样引用即可，
+ * 无需声明。
+ */
+const RUNTIME_GLOBAL_CTOR_NAME_LIST: ReadonlyArray<string> = [
+  "Array", "Object", "Function", "Boolean", "Number", "String", "Symbol", "BigInt",
+  "Date", "RegExp",
+  "Error", "EvalError", "RangeError", "ReferenceError", "SyntaxError",
+  "TypeError", "URIError", "AggregateError",
+  "Map", "Set", "WeakMap", "WeakSet", "WeakRef", "FinalizationRegistry",
+  "Promise",
+  "ArrayBuffer", "SharedArrayBuffer", "DataView",
+  "Int8Array", "Uint8Array", "Uint8ClampedArray", "Int16Array", "Uint16Array",
+  "Int32Array", "Uint32Array", "Float32Array", "Float64Array",
+  "BigInt64Array", "BigUint64Array",
+  "URL", "URLSearchParams", "TextEncoder", "TextDecoder",
+];
+const RUNTIME_GLOBAL_CTOR_NAMES: ReadonlySet<string> = new Set(RUNTIME_GLOBAL_CTOR_NAME_LIST);
+
+/** brand 名是否可作为 TS 全局类型名引用。 */
+export function isRuntimeGlobalCtorName(name: string): boolean {
+  return RUNTIME_GLOBAL_CTOR_NAMES.has(name);
 }

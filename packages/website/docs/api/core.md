@@ -4,7 +4,7 @@ description: "@nudojs/core API — the Abs type system (shape × term × pred ×
 
 # @nudojs/core
 
-The core package provides the Abs type system, operator semantics, and environment abstraction that power Nudo's abstract interpretation engine. There is a **single type system — Abs**: analysis, display, and projections (`.d.ts` / zod / guards) all consume Abs directly; there is no parallel IR.
+The core package provides the Abs type system, operator semantics, and environment abstraction that power Nudo's abstract interpretation engine. There is a **single type system — Abs**: analysis, display, and `.d.ts` projections all consume Abs directly; there is no parallel IR.
 
 ## Abs
 

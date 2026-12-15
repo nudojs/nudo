@@ -1,4 +1,4 @@
-<!-- CLI semantics: docs/design/cli-semantics.md — primary verbs check/test/contract/export/health. migrate = one-way TypeScript retirement gate (status|strip|verify|retire), not a primary verb. Harvest is not a product verb. -->
+<!-- CLI semantics: docs/design/cli-semantics.md — primary verbs check/test/contract/export/health; init is setup. Harvest is not a product verb. -->
 # Nudo
 
 > **欢迎重回 JS 世界.** — Nudo 不限制你的 JS 表达，只忠实反映中间量与结果，并提供比类型更精确的契约校验。  
@@ -11,7 +11,7 @@
 
 Nudo does not restrict how you write JavaScript. It executes your code on Abs (`shape × term × pred × conf`) so you can **faithfully observe** intermediate values and results — and **validate** them with explicit contracts sharper than ordinary TypeScript types.
 
-TypeScript sources are also accepted: annotations are stripped and the code is analyzed with plain JS semantics. Use `nudo migrate` (`status|strip|verify|retire`) to retire `tsc` one-way — dual-run only during `verify`.
+TypeScript sources are also accepted: annotations are stripped and the code is analyzed with plain JS semantics. Use `nudo export --format dts` to publish `.d.ts` declarations for consumers.
 
 ## Why Nudo?
 
@@ -26,7 +26,7 @@ TypeScript sources are also accepted: annotations are stripped and the code is a
 
 Beyond what TypeScript can express: `"0x" + id` → `` `0x${string}` ``, `"a,b,c".split(",")` → `["a", "b", "c"]`, loop sums stay literal — same Abs algebra powers `nudo check`.
 
-**Product CLI face**: primary verbs are `check` / `test` / `contract` / `export` / `health` — Day0 = `check` + `test`; Day1 = `contract` + `check`; ecosystem = `export`. `migrate` is a one-way TypeScript retirement gate (`status|strip|verify|retire`), not a primary verb. Observation is check signatures + test cases + IDE. Entry unconstrained params display as **`any`**; true **`unknown`** means inference failure.
+**Product CLI face**: primary verbs are `check` / `test` / `contract` / `export` / `health`, with `init` as the setup verb — Day0 = `check` + `test`; Day1 = `contract` + `check`; ecosystem = `export`. Observation is check signatures + test cases + IDE. Entry unconstrained params display as **`any`**; true **`unknown`** means inference failure.
 
 ## Quick Start
 
@@ -129,10 +129,9 @@ processItems(["a"], (s) => s.toUpperCase());
 
 ```bash
 nudo contract src/          # print / --draft / --emit sidecar contracts
-nudo export math.js --format dts --out dist/   # dts | guard | schema | standard | all
+nudo export math.js --format dts --out dist/   # .d.ts declarations
 nudo health src/            # analysis errors + contract drift
 nudo check src/ --watch     # watch is a flag, not a verb
-nudo migrate status src/    # TS retirement gate: status | strip | verify | retire
 ```
 
 Common flags (full matrix: [`docs/design/cli-semantics.md`](./docs/design/cli-semantics.md)):
@@ -142,7 +141,7 @@ Common flags (full matrix: [`docs/design/cli-semantics.md`](./docs/design/cli-se
 | `--from <paths…>` | inject use-site call records (`check` / `test` / `contract`) |
 | `--watch` / `-w` | re-run on change (`check` / `test`; optional on `health`) |
 | `--json` | machine-readable reports |
-| `export --format` | `dts` \| `guard` \| `schema` \| `standard` \| `all` |
+| `export --format` | `dts` (default and only format) |
 
 Ignore specific entry may-throws when intentional:
 
@@ -204,8 +203,8 @@ This is a monorepo managed with [pnpm workspaces](https://pnpm.io/workspaces).
 |---|---|---|
 | [`@nudojs/core`](./packages/core) | Abs type system (`shape × term × pred × conf`) | stable |
 | [`@nudojs/parser`](./packages/parser) | Babel-based parser and directive extraction | stable |
-| [`nudojs`](./packages/nudojs) | Product CLI (bin `nudo`): check / test / contract / export / health / migrate | stable |
-| [`@nudojs/service`](./packages/service) | Analysis core + emit products (Abs-native analysis, evaluator host API, contract/dts/schema/guard projections, session caches) | stable |
+| [`nudojs`](./packages/nudojs) | Product CLI (bin `nudo`): check / test / contract / export / health / init | stable |
+| [`@nudojs/service`](./packages/service) | Analysis core + emit products (Abs-native analysis, evaluator host API, contract/dts projections, session caches) | stable |
 | [`@nudojs/lsp`](./packages/lsp) | Language Server Protocol server, with AI-agent `executeCommand` support | stable |
 | [`@nudojs/env`](./packages/env) | Built-in API environments (ES globals, Node, Web) loaded by `@nudo:env` | growing |
 | [`@nudojs/harvester`](./packages/harvester) | Harvests `.d.ts` declarations into Nudo env modules | growing |
@@ -260,7 +259,7 @@ See [`docs/examples/`](./docs/examples/) for runnable examples.
 1. **Parse** — Babel parses your `.js` file and extracts `@nudo:` directives
 2. **Execute** — The evaluator runs each function with abstract interpretation, tracking **Abs values** through all code paths (production analysis is Abs-native via evaluator transpile+exec)
 3. **Combine** — Results from multiple cases are merged into a unified type via union simplification
-4. **Report** — `nudo check` prints signatures + gate issues; `nudo test` prints case reports; `nudo export` projects dts / guard / schema / standard
+4. **Report** — `nudo check` prints signatures + gate issues; `nudo test` prints case reports; `nudo export` projects `.d.ts` declarations
 
 ### Abs — the type system
 
@@ -277,7 +276,7 @@ With `@nudo:contract x positive`, `scale` gets the term `(x + 1)` **and** the de
 
 ### Abs projections
 
-Production analysis is **Abs-native**. Extensional TS/schema/dts projections (`formatShape`, `absToTSType`, `absToSchemaSource`) are one-way lossy views of Abs — nothing reads a projection back. Design: [`docs/design/kernel-merge.md`](./docs/design/kernel-merge.md) and the [docs site Abs page](https://nudojs.github.io/nudo/docs/concepts/abs).
+Production analysis is **Abs-native**. Extensional TS/dts projections (`formatShape`, `absToTSType`) are one-way lossy views of Abs — nothing reads a projection back. Design: [`docs/design/kernel-merge.md`](./docs/design/kernel-merge.md) and the [docs site Abs page](https://nudojs.github.io/nudo/docs/concepts/abs).
 
 ## Security
 
@@ -289,7 +288,7 @@ Nudo's analysis **executes** the code it is given: the evaluator evaluator trans
 
 This is not a sandbox: Nudo does not isolate the evaluation process. Analysis budgets only stop runaway inference; they are not a security boundary.
 
-**Scope.** `nudo check` targets **trusted** pure-JS / light-TS codebases with enumerable call sites and an API surface covered by built-in envs or mocks. Outside that scope it is a complement to `tsc`, not a drop-in replacement: native callbacks, dynamic `require` and uncovered builtins keep honest `unknown` bounds, and `migrate` still dual-runs `tsc` during `verify`. See [`docs/design/limitations.md`](./docs/design/limitations.md) §5 for the claim boundary and [`benchmark/README.md`](./benchmark/README.md) for the only three externally quotable metrics.
+**Scope.** `nudo check` targets **trusted** pure-JS / light-TS codebases with enumerable call sites and an API surface covered by built-in envs or mocks. Outside that scope it is a complement to `tsc`, not a drop-in replacement: native callbacks, dynamic `require` and uncovered builtins keep honest `unknown` bounds. See [`docs/design/limitations.md`](./docs/design/limitations.md) §5 for the claim boundary and [`benchmark/README.md`](./benchmark/README.md) for the only three externally quotable metrics.
 
 Execution model & trust boundary (source of truth): [`docs/design/kernel-merge.md`](./docs/design/kernel-merge.md)「执行模型与信任边界」.
 
@@ -315,7 +314,7 @@ pnpm run test:watch     # vitest watch mode
 pnpm run build          # Build all packages
 pnpm run check <file>   # CLI: gate + signatures
 pnpm run test:cli <file> # CLI: case reports
-pnpm run nudo -- <args> # Full CLI (contract / export / health / migrate / …)
+pnpm run nudo -- <args> # Full CLI (contract / export / health / init / …)
 pnpm run docs:dev       # Start docs dev server
 pnpm run docs:build     # Build docs for production
 ```

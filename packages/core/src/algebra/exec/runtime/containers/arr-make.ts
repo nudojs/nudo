@@ -24,7 +24,7 @@ import { markFreshInstance } from "../../../key/instance-id.ts";
 import {
   undef,
   asAbsVal,
-} from "../state.ts";
+} from "../../../state/runtime-state.ts";
 import "../members.ts";
 
 /** 容器策略单点（containers.ts）：≤cap → tuple；>cap → arr（元素 join，path）。

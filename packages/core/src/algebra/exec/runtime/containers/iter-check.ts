@@ -16,11 +16,11 @@ import {
   matchIterElements,
   replayGenDeferred,
   userIterOf,
-} from "../../match-iter.ts";
+} from "../../../state/match-iter.ts";
 import { $arr } from "./arr-make.ts";
 import { $get } from "./member.ts";
 import { $call } from "../../call.ts";
-import { asAbsVal, litTruth, undef } from "../state.ts";
+import { asAbsVal, litTruth, undef } from "../../../state/runtime-state.ts";
 import { errorTypeAbs } from "../../may-throw.ts";
 import {
   USER_ITER_MAX_STEPS,

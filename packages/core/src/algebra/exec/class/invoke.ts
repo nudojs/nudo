@@ -25,9 +25,10 @@ import { typedArrayElementOf } from "../../builtins/shared.ts";
 import { markDomainShared } from "../../len-sharing.ts";
 import { typedArrayEnumKeyView } from "../../builtins/object/enum-entries.ts";
 import { MAX_CONCRETE_LOOP_ITERS } from "../runtime/loop-budget.ts";
-import { $get, namespaceNameOf, callAtFunctionBoundary } from "../runtime.ts";
+import { $get, namespaceNameOf } from "../runtime/containers.ts";
+import { callAtFunctionBoundary } from "../../state/runtime-state.ts";
 import { accessorReadDomain } from "../../accessors.ts";
-import { withNewTargetReset, undef, asAbsVal, hostFnSigOf } from "../runtime/state.ts";
+import { withNewTargetReset, undef, asAbsVal, hostFnSigOf } from "../../state/runtime-state.ts";
 import { $call, routeApplyThrows } from "../call.ts";
 import { callHostGlobalFn } from "../calls.ts";
 import { getFnImpl, absFunction, hostFnCtorFacet, isAbsApplyResult } from "../../abs-fn.ts";
@@ -67,7 +68,8 @@ import { errorTypeAbs, throwPayloadOf, recordMayThrow } from "../may-throw.ts";
 import { isNullishLitAbs } from "../../surface.ts";
 import { collectSumMembers, settleSumMembers } from "../runtime/sum-parts.ts";
 import { lookupObjAccessor } from "../../accessors.ts";
-import { NudoThrow, $collectionForEach } from "../runtime.ts";
+import { NudoThrow } from "../../state/runtime-state.ts";
+import { $collectionForEach } from "../runtime/containers.ts";
 import { callAbsMethod } from "../../methods.ts";
 import {
   classNameOfValue,
@@ -76,7 +78,7 @@ import {
   classSpecOfAbs,
   registerEvalClass,
   fnProtoOf,
-} from "../class-registry.ts";
+} from "../../state/class-registry.ts";
 // BUG-188：绑定级原型身份（类规格 → 原型 brand）直连 ctor 叶子。
 import { protoBrandForSpec } from "../../builtins/ctor.ts";
 

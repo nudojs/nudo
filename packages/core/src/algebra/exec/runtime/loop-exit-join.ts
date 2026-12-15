@@ -26,7 +26,7 @@
 import type { Abs } from "../../abs.ts";
 import { joinAbs } from "../../objects.ts";
 import type { LoopCarriedWidener } from "./loop-widen.ts";
-import { applyExitJoinInvariants, hasInvariantSpecs } from "./invariant-apply.ts";
+import { applyExitJoinInvariants, hasInvariantSpecs } from "../../state/invariant-apply.ts";
 
 export interface LoopExitJoinOpts {
   /** 把当前绑定收成 Abs 状态（transpile 注入；pack/unpack 缺一即无操作） */

@@ -1,18 +1,18 @@
 ---
 slug: /guides/export-ecosystem
-description: "用 nudo export 桥接到生态 —— .d.ts、零依赖守卫、Zod 方言 schema、Standard Schema 校验器；带验证示例的完整走读，以及 Nudo 在哪里结束、schema 库从哪里开始。"
+description: "用 nudo export 桥接到生态 —— TypeScript 声明（.d.ts）输出：TypeScript 输入走编译器发射，JavaScript 输入走观测签名。"
 ---
 
 # Export：通向生态的桥
 
-**读完你能带走：** `nudo export` 的命令面、每种产物的验证走读（`.d.ts` / 守卫 / Zod / Standard Schema），以及一行分工。
+**读完你能带走：** `nudo export` 的命令面、JavaScript 与 TypeScript 输入的 `.d.ts` 输出走读，以及 Nudo 在哪里结束、schema 库从哪里开始。
 
 > **schema 管边界；Nudo 管内部。**
 
-`nudo check` 只做校验。产物来自 **`nudo export`**：schema / guard 面是 Abs 的单向、有损投影，`.d.ts` 对 TypeScript 输入则是 TypeScript 编译器自己的发射。门禁的真理源仍是 Abs；没有任何东西把投影读回来。
+`nudo check` 只做校验。产物来自 **`nudo export`**：它输出 TypeScript 声明文件（`.d.ts`）——TypeScript 输入走 TypeScript 编译器自己的发射，JavaScript 输入走 Abs 的单向、有损投影。门禁的真理源仍是 Abs；没有任何东西把投影读回来。
 
 ```text
-JS 代码（+ 可选侧车契约） → Abs → nudo export → 运行时校验器 / .d.ts / schema
+JS or TS code (+ optional sidecar contract) → Abs → nudo export → .d.ts declarations
 ```
 
 Export 是一次性出货命令——没有 `--watch`。
@@ -20,27 +20,18 @@ Export 是一次性出货命令——没有 `--watch`。
 ## 命令面
 
 ```bash
-nudo export <path> [--format dts|guard|schema|standard|all] [--dialect zod] [--out dir]
+nudo export <path> [--format dts] [--out dir]
 ```
 
-`--dialect zod` 作用于 `--format schema|all`。`--out dir` 写出文件；不带它时 export 打印到 stdout。Flag / 退出码契约：[CLI 参考](../api/cli-reference.md#nudo-export)。
+`--format dts` 是默认且唯一的格式。`--out dir` 写出文件；不带它时 export 打印到 stdout。Flag / 退出码契约：[CLI 参考](../api/cli-reference.md#nudo-export)。
 
 | 格式 | 产物 | 投影输入 | 何时用 |
 |---|---|---|---|
-| `dts` | TypeScript 声明（默认） | 契约与 case/调用点证据：参数放宽，返回保持精度 | JS 包给 TS 编辑器 / npm 的类型 |
-| `guard` | 零依赖 `typeof` 守卫函数 | 调用点 Abs 的 join | 内联运行时检查、零依赖 |
-| `schema` | `--dialect`（目前 `zod`）可直接 import 的 Zod 模块 → `*.nudo.schema.zod.ts` | 逐 case Abs（`call@L…` / `entry@L…`） | 自己组装 schema 模块 |
-| `standard` | [Standard Schema](https://standardschema.dev) v1 模块（`~standard`，vendor `nudo`） | 侧车 / `@nudo:contract` 契约域，否则合并调用点 Abs | 接入任何 Standard Schema 库——无需 Zod 依赖 |
-| `all` | dts + guard + schema + standard | — | 出全套 |
+| `dts` | TypeScript 声明（默认且唯一格式） | 契约与 case/调用点证据：参数放宽，返回保持精度；TypeScript 输入走编译器自己的发射 | JS 包给 TS 编辑器 / npm 的类型 |
 
-:::caution 校验器面处于实验阶段
+## 契约先行：从侧车生成声明
 
-运行时校验器面 —— `guard`、`schema`（Zod）与 `standard` —— 仍是**实验性**的：证据策略（观测 / 声明、元组折叠、容器与关键字域）仍在收敛，产物由 `scripts/validator-roundtrip.ts` 对固定语料做门禁（真实运行期值必须通过、变异非法值必须拒收）。依赖它们处理不可信输入前，请固定生成产物并重跑该门禁。
-:::
-
-## 契约先行：从侧车生成校验器
-
-最强的工作流：在侧车里声明一次域，让 `export` 从中生成运行时门禁。
+在侧车里声明一次域，再为 TypeScript 消费方导出声明：
 
 ```js verify
 // src/api/users.js
@@ -60,44 +51,17 @@ export const createUser = fn(
 ```
 
 ```bash
-nudo export src/api/users.js --format standard --out dist
-# 写入 dist/createUser.nudo.standard.ts
+nudo export src/api/users.js --format dts --out dist/types
 ```
 
-生成的模块为每个参数导出一个校验器（`<fn>_<param>`），另有返回值校验器——返回值校验器**恒叫 `<fn>Output`**，与 zod 面同名（名字不再随「有无返回契约」在 `<fn>Return` / `<fn>Output` 之间翻转）。**契约约束直接烘焙进校验器**——`age: number().ge(0)` 变成 `numBound { op: "ge", n: 0 }` 检查，`lit(42)` 契约则钉死确切值：
+发射出的声明反映契约域：`age: number().ge(0)` 约束输入形状，返回形状被保留。
 
 ```ts
-// dist/createUser.nudo.standard.ts（节选）
-// （另导出 createUserOutput —— 侧车返回 shape 校验器）
-export const createUser_input = {
-  "~standard": {
-    version: 1,
-    vendor: "nudo",
-    validate(value) {
-      const issues = [];
-      __nudoCheck({"k":"obj","slots":[
-        {"key":"name","node":{"k":"prim","type":"string","refinements":[]}},
-        {"key":"age","node":{"k":"prim","type":"number","refinements":[{"kind":"numBound","op":"ge","n":0}]}}
-      ]}, value, [], issues);
-      return issues.length ? { issues } : { value };
-    },
-  },
-} as const;
+// dist/types/users.d.ts (excerpt)
+export declare function createUser(input: { name: string; age: number }): { id: number; name: string; age: number };
 ```
 
-在任何支持 Standard Schema 的地方消费——不需要 Zod/Valibot 依赖：
-
-```js
-import { createUser_input } from "./dist/createUser.nudo.standard.js";
-
-const r = createUser_input["~standard"].validate(body);
-if (r.issues) return Response.json({ errors: r.issues }, { status: 400 });
-const user = createUser(r.value);
-```
-
-它是运行时门禁——**不是** `nudo check` 的替代品。CI 仍在 Abs 上检查同一份契约。
-
-## 证据驱动：从调用点生成校验器
+## 证据驱动：从调用点生成声明
 
 没有侧车时，export 投影**观测到的调用点 Abs 的 join**——你的代码实际传入的东西，而不是手写类型：
 
@@ -110,70 +74,9 @@ export function createUser(input) {
 createUser({ name: "Ada", age: 36 });
 ```
 
-```bash
-nudo export src/api/inline.js --format standard --out dist
-```
+调用点观测到的字面量在 `.d.ts` 产物中会放宽到基类型（`"Ada"` → `string`、`36` → `number`），因为一次调用采样不是封闭的值域。想要把确切字面量或契约界（`gt/ge/lt/le`、`int`、字符串长度）钉进导出声明时，加上侧车。
 
-调用点观测到的字面量在 guard、zod、standard 和 dts 产物中都会放宽到基类型（`"Ada"` → `string`、`36` → `number`），因为一次调用采样不是封闭的值域。想要把确切字面量或契约界（`gt/ge/lt/le`、`int`、字符串长度）钉进导出校验器时，加上侧车。
-
-诚实边界：显式契约优先投影——侧车或 `@nudo:contract` 钉住的参数/返回与调用点无关、直接进投影。只有**完全无证据**（无契约、无调用点）的导出才回退 `entry@L…`——这些参数在 Nudo 域是 `any`（无约束），但 TS 投影面输出 **`unknown`**（TS 的 top，不是关闭检查的 `any`；2026-11-06 裁定，见 [Abs / any 与 unknown](../concepts/abs.md#any-vs-unknown)）；`nudo check` 的展示面仍打印 `any`，两个概念在那里继续区分：不做猜测（导出面与 check 面共用同一份签名数据源——契约 / 调用点证据 / `entry@` 入口兜底；`@nudo:case` 调试见证**不进**发布面）。这是 `--from` 天花板（[Limits](../concepts/limits.md#调用点发现上限)），不是推断 bug。`any`/`unknown` 的分工是产品契约（[`docs/design/cli-semantics.md`](https://github.com/nudojs/nudo/blob/main/docs/design/cli-semantics.md) §2）。
-
-## Zod 方言 schema（`--format schema`）
-
-Schema 导出是**可直接 import 的 JS 模块**（`import { z } from "zod"` + `export const`），不是注释堆：
-
-```bash
-nudo export src/api/inline.js --format schema --dialect zod
-# 或直接写盘：
-nudo export src/api/inline.js --format schema --dialect zod --out dist
-# 写入 dist/inline.nudo.schema.zod.ts
-```
-
-```js
-// @generated by nudo export --format schema — dialect: zod
-// One-way lossy projection of Abs; do not edit. nudo check remains the gate.
-
-import { z } from "zod";
-
-export const createUserInput = z.object({ input: z.object({ name: z.string(), age: z.number() }) });
-
-export const createUserOutput = z.object({ id: z.number(), name: z.string(), age: z.number() });
-```
-
-每个函数导出 `<fn>Input`（命名参数构成的 `z.object`）和 `<fn>Output`。Abs 上可表达的常量数值界 / `int` / 字符串长度 pred 会被投影；不可表达的出现在 `dropped preds`。与你喜欢的 resolver 一起用：
-
-```js
-import { createUserInput } from "./inline.nudo.schema.zod";
-import { zodResolver } from "@hookform/resolvers/zod";
-const { register, handleSubmit } = useForm({ resolver: zodResolver(createUserInput) });
-```
-
-## 零依赖守卫（`--format guard`）
-
-守卫是纯 `typeof` 检查，无外部导入、无 schema 解释——每个导出函数一个，命名为 `is<Fn>Output`：
-
-```bash
-nudo export src/api/inline.js --format guard
-# 或直接写盘：
-nudo export src/api/inline.js --format guard --out dist
-# 写入 dist/inline.nudo.guard.ts
-```
-
-```js verify
-// === createUser Type Guards ===
-export function iscreateUserOutput(data) {
-  return (
-    typeof data === "object" &&
-    data !== null &&
-    !Array.isArray(data) &&
-    typeof data.id === "number" &&
-    typeof data.name === "string" &&
-    typeof data.age === "number"
-  );
-}
-```
-
-（上方为简化的 JS 视图；实际生成的 `.ts` 守卫模块还带参数/返回类型标注与自有属性判定。）把打印出的函数存进模块（`src/api/users.guard.js`）再导入。选择前用你的实际载荷形状分别测一下 guard 与 schema 两条路径；权衡点是错误信息丰富度 vs 零依赖。
+诚实边界：显式契约优先投影——侧车或 `@nudo:contract` 钉住的参数/返回与调用点无关、直接进投影。只有**完全无证据**（无契约、无调用点）的导出才回退 `entry@L…`——这些参数在 Nudo 域是 `any`（无约束），但 TS 投影面输出 **`unknown`**（TS 的 top，不是关闭检查的 `any`；2026-11-06 裁定，见 [Abs / any 与 unknown](../concepts/abs.md#any-vs-unknown)）；`nudo check` 的展示面仍打印 `any`，两个概念在那里继续区分：不做猜测（导出面与 check 面共用同一份签名数据源——契约 / 调用点证据 / `entry@` 入口兜底；`@nudo:case` 调试见证**不进**发布面）。这是 `--from` 天花板（[Limits](../concepts/limits.md)）。
 
 ## TypeScript 声明（`--format dts`）
 
@@ -210,12 +113,12 @@ nudo 通道的产物是**观测视图**：可能比它替代的注解更不精�
 
 | | `nudo check` | `nudo export` |
 |---|---|---|
-| 角色 | Abs 上的静态蕴含门禁 | 出货产物：tsc 自己的发射（TypeScript 输入）或观测投影（JS 输入） |
+| 角色 | Abs 上的静态蕴含门禁 | 出货 `.d.ts` 声明：tsc 自己的发射（TypeScript 输入）或观测投影（JS 输入） |
 | 方向 | 读源码 + 契约 | 写产物；没人把它们读回来 |
 | 失败形态 | L1/L2 错误退出 `1` | usage / IO 错误、dts 权威失败（fail-closed）、或 nudo 通道 `.d.ts` 被判无效时退出 `1` |
 | watch | 支持 `--watch` | 一次性出货命令 |
 
-Abs 只算一次；`check` 门禁它，`export` 出货产物（其中视图来自 Abs，但 tsc 通道的 `.d.ts` 是编译器自己的文本）。绝不把投影当作第二套类型语言 —— 改源码契约或代码，再重新 export。
+Abs 只算一次；`check` 门禁它，`export` 出货声明产物（其中视图来自 Abs，但 tsc 通道的 `.d.ts` 是编译器自己的文本）。绝不把投影当作第二套类型语言 —— 改源码契约或代码，再重新 export。
 
 ## 分工
 
@@ -225,17 +128,13 @@ Abs 只算一次；`check` 门禁它，`export` 出货产物（其中视图来�
 | 什么 | *进入*数据的形状 | 对*计算*结果的 Pred 义务 + 入口 throws |
 | 真理 | schema 对象 | Abs（`shape × term × pred × conf`） |
 
-它们可以组合：export **把** Abs **投影**进 schema 方言，让边界代码与 CI 对同一批事实达成一致。schema 是运行时门禁；Nudo 是静态蕴含门禁。不要把任何一方当作第二套类型语言。
-
-- **边界校验** —— 在不可信数据进入的边缘保留 Zod / ArkType / TypeBox。
-- **静态蕴含** —— 把 `nudo check` 留在内部计算（`x>0` ⇒ `x+1>1`）、L1 契约，以及 L2 入口 may-throw 上。
-- 当你希望产物能接进任何符合规范的库、又不想引入 Zod 依赖时，优先 **Standard Schema** 输出。
+把 schema 库留在不可信数据进入的边缘——`nudo export` 发射 `.d.ts` 声明，不是运行时校验器。Nudo 门禁内部计算（`x>0` ⇒ `x+1>1`）、L1 契约与 L2 入口 may-throw；schema 与 Nudo 作为两道独立门禁组合，任何一方都不是第二套类型语言。
 
 Nudo 的诚实边界（以及什么时候*不要*用它）：[竞争格局](./competitive-landscape.md)。
 
 ## CI 集成
 
-先门禁、再出货产物 —— export 在绿树上是确定性的：
+先门禁、再出货声明 —— export 在绿树上是确定性的：
 
 ```yaml
 # .github/workflows/nudo.yml
@@ -249,8 +148,8 @@ jobs:
           node-version: 22
       - run: npm i -g nudojs
       - run: npx nudojs check src/
-      - run: npx nudojs export src/api.js --format all --out dist
-      # 随你的包发布 dist/
+      - run: npx nudojs export src/api.js --format dts --out dist/types
+      # publish dist/ with your package
 ```
 
 或者把生成接进 package scripts，产出不进 review：
@@ -258,7 +157,7 @@ jobs:
 ```json
 {
   "scripts": {
-    "generate": "nudo export src/api/users.js --format standard --out src/generated",
+    "generate": "nudo export src/api/users.js --format dts --out src/generated",
     "gate": "nudo check src/"
   }
 }
@@ -266,7 +165,7 @@ jobs:
 
 `export` 成功退出 `0`；usage / IO 错误、dts 权威失败（不落盘）、或 nudo 通道 `.d.ts` 未过有效性闸门时退出 `1` —— 它不会重跑契约门禁。与 `check` 配对（固化了 `call@` 用例时可再加 `health`）。流水线用的机器可读事实来自 `nudo check --json` / `nudo test --json`——见 [CLI 参考](../api/cli-reference.md#nudo-check)。配方：[Recipes](./recipes.md)。
 
-## 迁移备注
+## 采用备注
 
 把遗留 JS 包带上 Nudo 的过程中，L2 入口 may-throw 可能很吵。命名门禁档位可以保持 L1 严格、只软化 L2：
 

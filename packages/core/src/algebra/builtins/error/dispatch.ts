@@ -51,8 +51,8 @@ import {
   classifyCanBeHeldWeakly,
 } from "../../collections.ts";
 import { undefAbs } from "../../hof.ts";
-import { NudoThrow } from "../../exec/nudo-throw.ts";
-import { errorTypeAbs, recordMayThrow } from "../../exec/may-throw.ts";
+import { NudoThrow } from "../../diagnostics/nudo-throw.ts";
+import { errorTypeAbs, recordMayThrow } from "../../diagnostics/may-throw.ts";
 import { str, numPrim, boolPrim, typedArrayElementOf } from "../shared.ts";
 import { readBrandObjSlot } from "../brand-slot.ts";
 import { makeArrayCtorAbs } from "../array.ts";

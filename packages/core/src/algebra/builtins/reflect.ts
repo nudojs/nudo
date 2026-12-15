@@ -44,8 +44,8 @@
 import type { Abs } from "../abs.ts";
 import { abs, litValue, strLit, boolLit, unknown } from "../abs.ts";
 import { joinAbs, setProtoAbs, canonicalArrayIndex, getSlot, propertyKeyOf } from "../objects.ts";
-import { NudoThrow } from "../exec/nudo-throw.ts";
-import { errorTypeAbs, recordMayThrow } from "../exec/may-throw.ts";
+import { NudoThrow } from "../diagnostics/nudo-throw.ts";
+import { errorTypeAbs, recordMayThrow } from "../diagnostics/may-throw.ts";
 import { isNullishLitAbs } from "../surface.ts";
 import { boolPrim, str } from "./shared.ts";
 import { markDomainShared } from "../len-sharing.ts";
@@ -66,13 +66,13 @@ import { $del, proxyBooleanTrap, proxyGetProtoTrap } from "../exec/runtime/membe
 import { protoChainSetVerdict } from "../exec/runtime/proto-set.ts";
 import { lookupObjAccessor, migrateAccessors } from "../accessors.ts";
 import { $set, $idxSet, $get } from "../exec/runtime/containers.ts";
-import { writeInPlace, undef, callAtFunctionBoundary, enforceProxyGetInvariant, litTruth } from "../exec/runtime/state.ts";
+import { writeInPlace, undef, callAtFunctionBoundary, enforceProxyGetInvariant, litTruth } from "../state/runtime-state.ts";
 import { $call } from "../exec/call.ts";
-import { proxyPartsOf, proxyTrapOf } from "../exec/match-iter.ts";
+import { proxyPartsOf, proxyTrapOf } from "../state/match-iter.ts";
 import { slotKeyOfSymbolAbs, symbolAbsForSlotKey } from "../exec/runtime/symbol-key.ts";
 import { isSymbolAbs } from "../key/symbol-id.ts";
 import { getFnImpl } from "../abs-fn.ts";
-import { getEvalClass } from "../exec/class-registry.ts";
+import { getEvalClass } from "../state/class-registry.ts";
 
 /** target 三档：object（确定对象）/ prim（确定非对象）/ may（可能是 prim） */
 type TargetClass = { k: "object" } | { k: "prim" } | { k: "may" };

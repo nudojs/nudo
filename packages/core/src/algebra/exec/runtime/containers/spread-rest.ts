@@ -5,7 +5,7 @@
  */
 import type { Abs } from "../../../abs.ts";
 import { abs, anyAbs, confJoin, litValue, unknown } from "../../../abs.ts";
-import { $lit, asAbsVal } from "../state.ts";
+import { $lit, asAbsVal } from "../../../state/runtime-state.ts";
 import { $arr, tupleOrWiden, drainTupleOrWiden } from "./arr-make.ts";
 import { concatTupleShapes } from "./tuple-view.ts";
 import { joinAbs } from "../../../objects.ts";
@@ -20,7 +20,7 @@ import {
   genDrainViewOf,
   matchIterElements,
   replayGenDeferred,
-} from "../../match-iter.ts";
+} from "../../../state/match-iter.ts";
 import {
   anyMemberResult,
 } from "../../member-diag.ts";

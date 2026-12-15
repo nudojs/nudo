@@ -1,7 +1,7 @@
 /**
- * 模块套件：service dts/schema/guard/standard/zod 产品面。
+ * 模块套件：service dts 产品面。
  */
-import { describe, it, expect, beforeEach, afterAll, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { analyzeFile } from "@nudojs/service";
 import { generateDts, projectFunctionDts } from "../emit/dts-generator.ts";
 import {
@@ -13,16 +13,12 @@ import {
 } from "../emit/dts-signature.ts";
 import { abs, objOf, num, type Abs, constraintToEntryAbs, litC, number, shape, string, union, checkSource, pTrue, type RunTranspiledOptions, numLit, obj, parseSource, formatShape, type FormalParam, createEnvironment } from "@nudojs/core";
 import { analyzeFile as analyzeFile_____index_ts, resetAllAnalysisCaches } from "../index.ts";
-import { absToSchemaSource, absToZodSchemaModule, projectAbsToSchema, type SchemaNode, absToSchemaNode, schemaNodeToZod } from "../emit/schema-generator.ts";
-import { absToStandardSchemaModule, validateSchemaNode, absToStandardSchemaFunction } from "../emit/standard-schema.ts";
 import type { DirectiveDiag } from "@nudojs/parser";
 import { collectEvalReplacements } from "../eval-run.ts";
 import { mkdtempSync, writeFileSync, rmSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { tscNoEmitSingle } from "../emit/__tests__/dts-tsc.ts";
-import { denoteGuard, formatThrowsAbs } from "@nudojs/core/internal";
-import { generateGuardFunctionFromAbs } from "../emit/guard-generator.ts";
+import { formatThrowsAbs } from "@nudojs/core/internal";
 import { emitContract } from "../emit/contract-emitter.ts";
 import { draftContract } from "../emit/contract-draft.ts";
 import { analyzeFile as analyzeFile_____analyzer_ts, } from "../analyzer.ts";
@@ -30,7 +26,6 @@ import { extractFormals, extractParamNames } from "../analyzer-ast.ts";
 import type { FunctionAnalysis } from "../analyzer-types.ts";
 import { isEnvTemplatePath } from "../env-path-deps.ts";
 import { tmpProject } from "./tmp-project.ts";
-import { loadGeneratedModule } from "../emit/__tests__/fixtures.ts";
 import { loadEnvs, preloadPathEnvs, getPathEnvLoadErrors, clearPathEnvCaches } from "../evaluator/env-loader.ts";
 
 // ---------------------------------------------------------------------------
@@ -95,157 +90,7 @@ describe("dts 负控制：非 getter 槽不受影响", () => {
 });
 });
 
-// ---------------------------------------------------------------------------
-// zod brand 节点不得引用无运行时值的名字
-// ---------------------------------------------------------------------------
-describe("zod brand 节点不得引用无运行时值的名字", () => {
-/**
- * `nudo export --format schema` 把**生成器的 `constructor` brand**
- * （`GeneratorFunction`）渲染成 `z.instanceof(GeneratorFunction)`：生成的 zod
- * 模块 **import 即崩**（`ReferenceError: GeneratorFunction is not defined`），
- * 整个产物作废（客户端 import 的第一行就崩，一个校验器都拿不到）。
- *
- * 根因（packages/service/src/emit/schema-generator.ts）：`case "brand"` 无条件把
- * brand **名字**当作用域内的运行时标识符插进生成源码——既不检查该名字是不是一个
- * 值，也不检查它在生成的模块里可见不可见（zod 产物只 import zod，模块里能解析的
- * 只有全局；`GeneratorFunction` 连全局都不是）。
- *
- * 修法：brand 名只有落在「运行时全局构造器」表里才允许进 `z.instanceof(...)`；
- * 其余（GeneratorFunction / AsyncGeneratorFunction / 用户类名 / `X.prototype` /
- * `Record<…>` …）降级 `z.unknown()` 并把损失记进 dropped 台账——**产物永远可 import**。
- */
 
-
-
-
-
-
-// 用例级缓存隔离：整文件分析管线背后的会话级缓存
-beforeEach(() => {
-  resetAllAnalysisCaches();
-});
-
-const brandOf = (name: string): Abs =>
-  abs({ k: "brand", name, shape: objOf({}) }, undefined, undefined, "exact");
-
-/** zod 桩：链式可调用（只为验证「模块求值期不炸」） */
-function zodStub(): unknown {
-  const stub: unknown = new Proxy(function () {} as unknown as object, {
-    get: () => stub,
-    apply: () => stub,
-  });
-  return stub;
-}
-
-/**
- * 把 zod 产物当模块求值一次（去 import / export 后 new Function 跑）。
- * 真 zod 也会在模块顶层求值 `z.instanceof(X)` 的实参 X —— X 不存在时同样抛。
- */
-function evaluateZodModule(source: string, exportNames: string[]): { ok: boolean; error?: string } {
-  const body =
-    source
-      .replace(/^import \{ z \} from "zod";$/m, "")
-      .replace(/^export const /gm, "const ") + `\nreturn { ${exportNames.join(", ")} };`;
-  try {
-    new Function("z", body)(zodStub());
-    return { ok: true };
-  } catch (err) {
-    return { ok: false, error: (err as Error).message };
-  }
-}
-
-const GENERATOR_SRC = "export function* gen() {\n  yield 1;\n}\n";
-
-function generatorOutputAbs(): Abs {
-  const result = analyzeFile_____index_ts("/t/bug233-gen.js", GENERATOR_SRC);
-  const fn = result.functions[0]!;
-  const out = fn.combinedAbs ?? fn.cases[0]?.abs;
-  if (!out) throw new Error("no output abs for generator fixture");
-  return out;
-}
-
-{
-  beforeEach(() => { resetAllAnalysisCaches(); });
-  const brandOf = (name: string): Abs => abs({ k: "brand", name, shape: objOf({}) }, undefined, undefined, "exact");
-  const zodStub = (): unknown => { const stub: unknown = new Proxy(function () {} as unknown as object, { get: () => stub, apply: () => stub }); return stub; };
-  const evaluateZodModule = (source: string, exportNames: string[]): { ok: boolean; error?: string } => {
-    const body = source.replace(/^import \{ z \} from "zod";$/m, "").replace(/^export const /gm, "const ") + `\nreturn { ${exportNames.join(", ")} };`;
-    try { new Function("z", body)(zodStub()); return { ok: true }; } catch (err) { return { ok: false, error: (err as Error).message }; }
-  };
-  const generatorOutputAbs = (): Abs => {
-    const result = analyzeFile("/t/bug233-gen.js", "export function* gen() {\n  yield 1;\n}\n");
-    const fn = result.functions[0]!;
-    const out = fn.combinedAbs ?? fn.cases[0]?.abs;
-    if (!out) throw new Error("no output abs");
-    return out;
-  };
-  it("生成器 brand 不引用 GeneratorFunction；模块可求值；非全局降级 unknown；全局仍 instanceof；standard 不受影响", () => {
-    const mod = absToZodSchemaModule({ genOutput: generatorOutputAbs() });
-    expect(mod.source).not.toMatch(/z\.instanceof\([^)]*GeneratorFunction/);
-    expect(mod.source).not.toContain("constructor");
-    expect(mod.source).not.toContain("GeneratorFunction");
-    expect(mod.dropped.some((d) => d.includes("GeneratorFunction"))).toBe(false);
-    expect(evaluateZodModule(mod.source, ["genOutput"]).ok).toBe(true);
-
-    const broken = 'import { z } from "zod";\nexport const genOutput = z.object({ constructor: z.instanceof(GeneratorFunction) });\n';
-    const brokenEval = evaluateZodModule(broken, ["genOutput"]);
-    expect(brokenEval.ok).toBe(false);
-    expect(brokenEval.error).toContain("GeneratorFunction is not defined");
-
-    for (const name of ["GeneratorFunction", "AsyncGeneratorFunction", "Widget", "Object.prototype"]) {
-      const p = projectAbsToSchema(brandOf(name));
-      expect(p.source, name).toBe("z.unknown()");
-      expect(p.dropped.some((d) => d.includes(name)), name).toBe(true);
-    }
-    expect(absToSchemaSource(brandOf("Date"))).toBe("z.instanceof(Date)");
-    expect(absToSchemaSource(brandOf("Map"))).toBe("z.instanceof(Map)");
-    expect(absToSchemaSource(brandOf("RegExp"))).toBe("z.instanceof(RegExp)");
-    expect(absToSchemaSource(num())).toContain("z.number()");
-
-    const full = absToZodSchemaModule({ genOutput: generatorOutputAbs(), d: brandOf("Date") });
-    for (const m of full.source.matchAll(/z\.instanceof\(([^)]*)\)/g)) {
-      expect(typeof (globalThis as Record<string, unknown>)[m[1]!], m[1]).toBe("function");
-    }
-    const standard = absToStandardSchemaModule({ out: brandOf("GeneratorFunction") });
-    expect(standard.source).not.toContain("z.instanceof");
-    expect(standard.source).toContain('"~standard"');
-  });
-}
-});
-
-// ---------------------------------------------------------------------------
-// standard 方言的 promise 节点不再放行一切
-// ---------------------------------------------------------------------------
-describe("standard 方言的 promise 节点不再放行一切", () => {
-/**
- * `nudo export --format standard` 的 `promise` 分支**放行一切**
- * ⇒ 非 Promise 值被校验器接受，而同一份 Abs 的 zod 面（`z.promise`）与 guard
- * 面（`data instanceof Promise`）都拒绝 ⇒ 同一 Abs 在两个方言里给出相反裁决。
- *
- * 根因：`standard-schema.ts` 的 `case "promise": return;` 把「不展开 thenable」
- * 误实现成「不做任何检查」（库函数版与内联进产物的拷贝各一处）。
- *
- * 本钉：promise 节点必须判「是不是 Promise」（值域不展开，但类型判据在）。
- */
-
-
-
-
-const promiseNode: SchemaNode = { k: "promise", inner: { k: "unknown" } };
-
-{
-  const promiseNode: SchemaNode = { k: "promise", inner: { k: "unknown" } };
-  it("非 Promise 拒绝；真 Promise 放行；unknown 仍放行一切", () => {
-    for (const bad of [42, "str", {}, null, undefined]) {
-      const r = validateSchemaNode(promiseNode, bad);
-      expect("issues" in r).toBe(true);
-      expect(r.issues?.length ?? 0).toBeGreaterThan(0);
-    }
-    expect("issues" in validateSchemaNode(promiseNode, Promise.resolve(1))).toBe(false);
-    expect("issues" in validateSchemaNode({ k: "unknown" }, 42)).toBe(false);
-  });
-}
-});
 
 // ---------------------------------------------------------------------------
 // 契约的 union 字面量域必须在 dts 面保形
@@ -301,36 +146,6 @@ function dtsOf(c: ReturnType<typeof union>): string {
 }
 });
 
-// ---------------------------------------------------------------------------
-// bigint 字面量保基类型
-// ---------------------------------------------------------------------------
-describe("bigint 字面量保基类型", () => {
-/**
- * export 的 zod / standard 两个方言把**已知的 bigint 字面量**
- * 整条降级成 `unknown`（连基类型都没保住）⇒ 校验器接受**任何**值；
- * 而 guard 面（`data === 10n`）与 dts 面（`bigint`）都保住了基类型
- * ⇒ 三面接受集不相交。
- *
- * 修法：观测路径上的 bigint 字面量保**基类型**（`z.bigint()` /
- * `{"k":"prim","type":"bigint"}`），字面量精度进 dropped 台账。
- */
-
-
-
-
-const bigintLit = (v: bigint) => abs({ k: "prim", type: "bigint" }, { op: "lit", value: v }, undefined, "exact");
-
-{
-  const bigintLit = (v: bigint) => abs({ k: "prim", type: "bigint" }, { op: "lit", value: v }, undefined, "exact");
-  it("zod 方言保 z.bigint 并记 dropped；schema 节点 prim bigint", () => {
-    const p = projectAbsToSchema(bigintLit(10n), { dialect: "zod" });
-    expect(p.source).toBe("z.bigint()");
-    expect(p.dropped.join("\n")).toContain("lit bigint not projected: 10");
-    const { node } = absToSchemaNode(bigintLit(10n));
-    expect(node).toEqual({ k: "prim", type: "bigint", refinements: [] });
-  });
-}
-});
 
 // ---------------------------------------------------------------------------
 // 残留 — @nudo:as 目标形态不支持 ⇒ 显式诊断（不许静默）
@@ -413,33 +228,6 @@ function sigOf(r: { signatures: { name: string; display: string }[] }, fn: strin
 }
 });
 
-// ---------------------------------------------------------------------------
-// zod 长度界按 UTF-16 码元
-// ---------------------------------------------------------------------------
-describe("zod 长度界按 UTF-16 码元", () => {
-/**
- * zod 面把 Abs 的长度界（**UTF-16 码元**）一对一映射成 zod v4 的
- * `.min()/.max()`（**Unicode 码点**）⇒ 含星平面字符时 zod 面与契约 / guard /
- * standard 三面裁决相反（min 假红 / max 假绿）⇒ 四面互斥。
- *
- * 修法：用 `refine` 显式按 UTF-16 长度判定，与 guard 面的 `data.length >= n`、
- * standard 面的 `strMin/strMax` 同口径。
- */
-
-
-
-
-  it("strMin/strMax 用 refine；无界仍 z.string()", () => {
-    const min = schemaNodeToZod({ k: "prim", type: "string", refinements: [{ kind: "strMin", n: 2 }] });
-    expect(min).toBe("z.string().refine((s) => s.length >= 2)");
-    expect(min).not.toContain(".min(2)");
-    const max = schemaNodeToZod({ k: "prim", type: "string", refinements: [{ kind: "strMax", n: 1 }] });
-    expect(max).toBe("z.string().refine((s) => s.length <= 1)");
-    expect(max).not.toContain(".max(1)");
-    expect(schemaNodeToZod({ k: "prim", type: "string", refinements: [] })).toBe("z.string()");
-  });
-
-});
 
 // ---------------------------------------------------------------------------
 // dts 不发布调用点观测的字面量
@@ -467,68 +255,6 @@ describe("dts 不发布调用点观测的字面量", () => {
 
 });
 
-// ---------------------------------------------------------------------------
-// 内建 brand 的 guard 产物必须过 tsc --strict
-// ---------------------------------------------------------------------------
-describe("内建 brand 的 guard 产物必须过 tsc --strict", () => {
-/**
- * guard 产物因 brand 的 `instanceof` **类型收窄**过不了
- * `tsc --noEmit --strict`（TS7053：`data["0"]` 在
- * `Uint8Array | Record<string, any>` 上不可索引）⇒ `nudo export` **exit 0、
- * 零警告**地发布不可编译的产物。
- *
- * 根因：`denote.ts` 的 brand 身份子句把 `data` 放进 `instanceof` 左操作数
- * ⇒ TS 收窄 `data`；`guard-generator.ts` 把它声明为 `Record<string, any>`。
- *
- * 本钉：内建 brand 返回形态的守卫产物必须过 `tsc --strict`，运行时语义不变。
- */
-
-
-
-
-
-
-
-
-
-const dirs: string[] = [];
-afterAll(() => {
-  for (const d of dirs) rmSync(d, { recursive: true, force: true });
-});
-
-/** `new Uint8Array([1, 2])` 的观测形态：brand + 数字下标槽 + length */
-function uint8Abs(): Abs {
-  return abs(
-    {
-      k: "brand",
-      name: "Uint8Array",
-      shape: obj({
-        "0": { value: numLit(1) },
-        "1": { value: numLit(2) },
-        length: { value: numLit(2) },
-      }),
-    },
-    undefined,
-    undefined,
-    "exact",
-  );
-}
-
-{
-  const dirs: string[] = [];
-  afterAll(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }); });
-  const uint8Abs = (): Abs => abs({ k: "brand", name: "Uint8Array", shape: obj({ "0": { value: numLit(1) }, "1": { value: numLit(2) }, length: { value: numLit(2) } }) }, undefined, undefined, "exact");
-  it("guard 产物过 tsc --strict 且运行时语义不变", () => {
-    const source = generateGuardFunctionFromAbs("isbytesOutput", uint8Abs());
-    expect(source).toContain("const data: any = value as Record<string, any>;");
-    const gate = tscNoEmitSingle(source, "lib.nudo.guard.ts");
-    expect(gate.stderr).toBe("");
-    const check = new Function("data", `return ${denoteGuard(uint8Abs(), "data")};`) as (v: unknown) => boolean;
-    expect(check(new Uint8Array([1, 2]))).toBe(true);
-    expect(check({ 0: 1, 1: 2, length: 2 })).toBe(false);
-  });
-}
-});
 
 // ---------------------------------------------------------------------------
 // core import 不得豁免 builder 声明头
@@ -1106,151 +832,8 @@ const ENV_TEMPLATE_EXTS = ["js", "mjs", "ts", "cjs", "cts", "mts"] as const;
 }
 });
 
-// ---------------------------------------------------------------------------
-// guard 导出名必须模块内去重（清洗碰撞不再产生同名导出）
-// ---------------------------------------------------------------------------
-describe("guard 导出名必须模块内去重（清洗碰撞不再产生同名导出）", () => {
-/**
- * **guard 面**的导出名只过字符清洗（`safeExportIdent(name)`）⇒
- * **没有模块内去重集合** ⇒ 两个不同的源函数清洗后同名
- * （类方法 `A.b` 与顶层函数 `A_b` ⇒ 两个 `export function isA_bOutput`）
- * ⇒ 产物在 node 下 `SyntaxError: Identifier 'isA_bOutput' has already been
- * declared`、在 tsc 下 `TS2323` / `TS2393`。
- *
- * 修法（service 侧）：`generateGuardFunctionFromAbs(name, abs, used?)` 接受
- * **模块级去重集合**（与 zod 面 `safeExportIdent(name, used)` 同一套口径：
- * `isA_bOutput` / `isA_bOutput_2`）⇒ 调用方**按模块**传同一个集合即可消歧。
- *
- * 负控制：不传 `used` 时行为与旧版一致（只清洗、不去重）——旧调用方零影响。
- */
 
 
-
-
-/** 产物里的 `export function <name>` 名字（按出现顺序）。 */
-function exportedGuardNames(source: string): string[] {
-  return [...source.matchAll(/export function (\w+)\(/g)].map((m) => m[1]!);
-}
-
-{
-  const exportedGuardNames = (source: string): string[] => [...source.matchAll(/export function (\w+)\(/g)].map((m) => m[1]!);
-  it("同 used 集合去重；不同名不受影响；不传 used 只清洗；字符清洗生效", () => {
-    const used = new Set<string>();
-    const a = generateGuardFunctionFromAbs("isA_bOutput", num(), used);
-    const b = generateGuardFunctionFromAbs("isA_bOutput", num(), used);
-    expect(exportedGuardNames(a)).toEqual(["isA_bOutput"]);
-    expect(exportedGuardNames(b)).toEqual(["isA_bOutput_2"]);
-    const names = exportedGuardNames([a, b].join("\n"));
-    expect(new Set(names).size).toBe(names.length);
-
-    const used2 = new Set<string>();
-    const c = generateGuardFunctionFromAbs("isA_bOutput", num(), used2);
-    const d = generateGuardFunctionFromAbs("isOtherOutput", num(), used2);
-    const e = generateGuardFunctionFromAbs("isA_bOutput", num(), used2);
-    expect(exportedGuardNames(c)).toEqual(["isA_bOutput"]);
-    expect(exportedGuardNames(d)).toEqual(["isOtherOutput"]);
-    expect(exportedGuardNames(e)).toEqual(["isA_bOutput_2"]);
-
-    expect(exportedGuardNames(generateGuardFunctionFromAbs("isA_bOutput", num()))).toEqual(["isA_bOutput"]);
-    expect(exportedGuardNames(generateGuardFunctionFromAbs("isA_bOutput", num()))).toEqual(["isA_bOutput"]);
-    expect(exportedGuardNames(generateGuardFunctionFromAbs("isA.bOutput", num(), new Set<string>()))).toEqual(["isA_bOutput"]);
-  });
-}
-});
-
-// ---------------------------------------------------------------------------
-// standard 返回面导出名恒为 <fn>Output（不随符号来源翻转）
-// ---------------------------------------------------------------------------
-describe("standard 返回面导出名恒为 <fn>Output（不随符号来源翻转）", () => {
-/**
- * **standard 面**的返回面导出名与**符号来源耦合**：有契约返回叫
- * `<fn>Return`，走观测叫 `<fn>Output` ⇒ 同一函数在不同源码状态下拿到**不同
- * 名字** ⇒ 下游 `import { <fn>Output } from "*.nudo.standard"` 直接报错
- * （而同一次导出的 zod 面**恒叫** `<fn>Output` ⇒ 两面同物异名）。
- *
- * 修法（service 侧）：返回面的导出名**恒为 `<fn>Output`**（与 zod 面同名同义）
- * ——名字与来源**解耦**；内容仍按「契约返回优先，否则观测返回」取值。
- */
-
-
-
-
-
-{
-  const names = (src: string) => [...src.matchAll(/export const (\w+)/g)].map((m) => m[1]!);
-  it("契约/观测/并存都恒为 <fn>Output；导出名集合相同；契约优先", async () => {
-    const fromContract = absToStandardSchemaFunction({ fn: "alpha", inputs: [{ name: "x", abs: num() }], returns: num() });
-    expect(fromContract.source).toContain("export const alphaOutput");
-    expect(fromContract.source).not.toContain("export const alphaReturn");
-    const contractMod = await loadGeneratedModule(fromContract.source);
-    expect(contractMod.alphaOutput).toBeDefined();
-
-    const fromObservation = absToStandardSchemaFunction({ fn: "alpha", inputs: [{ name: "x", abs: num() }], output: num() });
-    expect(fromObservation.source).toContain("export const alphaOutput");
-    expect(names(fromContract.source)).toEqual(names(fromObservation.source));
-    expect(names(fromContract.source)).toEqual(["alpha_x", "alphaInput", "alphaOutput"]);
-
-    const both = absToStandardSchemaFunction({ fn: "alpha", inputs: [{ name: "x", abs: num() }], returns: num(), output: num() });
-    expect([...both.source.matchAll(/export const alphaOutput/g)].length).toBe(1);
-    const bothMod = await loadGeneratedModule(both.source);
-    expect(bothMod.alphaOutput!["~standard"].validate(1).issues).toBeUndefined();
-  });
-}
-});
-
-// ---------------------------------------------------------------------------
-// standard 顶层形参的可选性必须保真（接受 undefined）
-// ---------------------------------------------------------------------------
-describe("standard 顶层形参的可选性必须保真（接受 undefined）", () => {
-/**
- * **standard 面**把契约「顶层形参的**可选性**」整条丢掉：顶层形参
- * 导出走的是**独立值节点**（不是对象槽）⇒ 结构上**无处挂 `optional`** ⇒
- * 发布的 `act_x` 校验器**运行时拒收**契约允许的 `undefined`
- * （契约 `number().optional()` ⇒ `act_x.validate(undefined)` 应通过）。
- *
- * 修法（service 侧）：
- * - `StandardSchemaFunctionSpec.inputs[].optional`（契约级可选性，同 dts 面
- * `DtsContractFace.params[].optional` 口径）——`constraintToEntryAbs` 对标量
- * 契约丢掉 `isOptional`，故必须由契约面显式带过来；
- * - 声明级可选性（默认形参 `function f(a, b = 2)`）从 `spec.formals` 派生；
- * - 可选位的整参校验器 = `T | undefined`（与 zod 面 `.optional()` 同判据），
- * `<fn>Input` 的对应槽位带 `optional`（键可缺席）。
- */
-
-
-
-
-
-/** 声明级默认形参 `function f(a, b = 2)` 的形参表面。 */
-const defaultFormals: FormalParam[] = [
-  { kind: "id", name: "a", index: 0 },
-  { kind: "default", name: "b", index: 1 },
-];
-
-{
-  const defaultFormals: FormalParam[] = [{ kind: "id", name: "a", index: 0 }, { kind: "default", name: "b", index: 1 }];
-  it("契约/声明级可选接受 undefined；Input 槽可缺席；未申报可选拒收", async () => {
-    const optional = absToStandardSchemaFunction({ fn: "act", inputs: [{ name: "x", abs: num(), optional: true }], formals: [{ kind: "id", name: "x", index: 0 }], output: num() });
-    const mod = await loadGeneratedModule(optional.source);
-    expect(mod.act_x!["~standard"].validate(undefined).issues).toBeUndefined();
-    expect(mod.act_x!["~standard"].validate(1).issues).toBeUndefined();
-    expect(mod.act_x!["~standard"].validate("hello").issues).toBeDefined();
-    expect(mod.actInput!["~standard"].validate({}).issues).toBeUndefined();
-    expect(mod.actInput!["~standard"].validate({ x: undefined }).issues).toBeUndefined();
-    expect(mod.actInput!["~standard"].validate({ x: "hello" }).issues).toBeDefined();
-
-    const declared = absToStandardSchemaFunction({ fn: "f", inputs: [{ name: "a", abs: num() }, { name: "b", abs: num() }], formals: defaultFormals, output: num() });
-    const dmod = await loadGeneratedModule(declared.source);
-    expect(dmod.f_b!["~standard"].validate(undefined).issues).toBeUndefined();
-    expect(dmod.f_a!["~standard"].validate(undefined).issues).toBeDefined();
-
-    const required = absToStandardSchemaFunction({ fn: "act", inputs: [{ name: "x", abs: num() }], formals: [{ kind: "id", name: "x", index: 0 }], output: num() });
-    const rmod = await loadGeneratedModule(required.source);
-    expect(rmod.act_x!["~standard"].validate(undefined).issues).toBeDefined();
-    expect(rmod.actInput!["~standard"].validate({}).issues).toBeDefined();
-  });
-}
-});
 
 // ---------------------------------------------------------------------------
 // defineEnv() 契约违约必须可见
@@ -1364,33 +947,13 @@ const VIOLATIONS: Array<{ name: string; src: string; expect: string }> = [
 });
 
 // ---------------------------------------------------------------------------
-// 契约字段名 __proto__：签名 / zod / dts 三个面
+// 契约字段名 __proto__：签名 / dts 两个面
 // ---------------------------------------------------------------------------
 describe("契约字段名 __proto__ 的跨面保留", () => {
   const c = shape({ own: number(), ["__proto__"]: shape({ z: number() }) });
   const entry = constraintToEntryAbs(c, "p");
-  it("签名文本 / zod 产物 / dts 形参都保留该键（不丢成原型）", () => {
+  it("签名文本 / dts 形参都保留该键（不丢成原型）", () => {
     expect(formatShape(entry)).toBe("{ own: number, __proto__: { z: number } }");
-    const mod = absToZodSchemaModule({ takeInput: entry });
-    expect(mod.source).toContain('hasOwn(value, "__proto__")');
-    const std = absToStandardSchemaModule({ takeInput: entry });
-    expect(std.source).toContain('"key":"__proto__"');
-    const guard = denoteGuard(entry, "data");
-    expect(guard).toContain('Object.hasOwn(data, "__proto__")');
-    const check = new Function("data", `return ${guard};`) as (v: unknown) => boolean;
-    // 成员名经原型链上的自有者满足（实例继承 ⇒ 在场），值位照常递归
-    const owner = (z: unknown): Record<string, unknown> => {
-      const proto: Record<string, unknown> = { own: 1 };
-      Object.defineProperty(proto, "__proto__", {
-        value: { z },
-        enumerable: true,
-        configurable: true,
-        writable: true,
-      });
-      return proto;
-    };
-    expect(check(Object.create(owner(2)))).toBe(true);
-    expect(check(Object.create(owner("x")))).toBe(false);
     const result = analyzeFile("/t/proto-face.js", "export function take(p) { return p.own; }\n");
     const fn = result.functions.find((f) => f.name === "take")!;
     const lines = projectFunctionDts(fn, {

@@ -1,0 +1,348 @@
+/**
+ * RegExpStringIterator（matchAll 结果）内容侧表。
+ * matchAll 返回迭代器**对象**（无 .length、不可下标），不是元组——
+ * 但 spread/Array.from/for-of 需要按匹配项精确展开。
+ * 形状：brand "RegExpMatchIterator"（inner 空 obj），元素挂本模块侧表；
+ * 消费端（$concat/$elems/Array.from）经 matchIterElements 读取。
+ * 独立叶子模块避免 runtime ↔ class 循环依赖。
+ */
+import type { Abs } from "../abs.ts";
+import type { MayThrowEffect } from "../diagnostics/may-throw.ts";
+import { recordMayThrow } from "../diagnostics/may-throw.ts";
+import { getSlot } from "../objects.ts";
+import { NudoThrow } from "../diagnostics/nudo-throw.ts";
+
+const tables = new WeakMap<object, Abs[]>();
+
+export function registerMatchIter(val: Abs, elements: Abs[]): void {
+  tables.set(val as object, elements);
+}
+
+/** 模板标签对象（$tpl，Bug 34 / Bug 195）的元素侧表：obj 形状 + @@iterator 槽 +
+ *  已知 cooked 元素——spread / for-of / Array.from / join 精确展开
+ *  （否则元素折 unknown，`[...s].join()` 假 may-symbol）。
+ *  Bug 195：模板对象是**冻结的数组 exotic**（原生 GetTemplateObject）⇒ 本表
+ *  是它的**元素面**（数组方法 / 展开 / for-of 都按 cooked 精确取）。 */
+const tplIterTables = new WeakMap<object, Abs[]>();
+
+export function registerTplElements(val: Abs, elements: Abs[]): void {
+  tplIterTables.set(val as object, elements);
+}
+
+/**
+ * Bug 199：用户 iterable 的**迭代器对象**侧表——元素采集（GetIterator 调
+ * `@@iterator` 拿到的迭代器）登记在此，for-of / 数组解构的**非正常退出**
+ * （break / return / throw）按规范调 `return()`（IteratorClose）时取用。
+ * 键 = 被迭代的 iterable Abs（本表只服务用户协议路径；引擎自建迭代器无
+ * `return` 槽，close 天然空转）。
+ */
+const userIterTables = new WeakMap<object, Abs>();
+
+export function registerUserIter(val: Abs, iter: Abs): void {
+  userIterTables.set(val as object, iter);
+}
+
+export function userIterOf(val: Abs): Abs | undefined {
+  return userIterTables.get(val as object);
+}
+
+/**
+ * Bug 199：用户 iterable 的**确切元素数**（迭代器报告 done 时的收集长度）——
+ * for-of 的迭代次数（原生 N 次）据此确定；未耗尽（步数上界触顶）⇒ 不登记
+ * （长度不可知 ⇒ 沿用 unbounded 单代表口径）。
+ */
+const userIterLenTables = new WeakMap<object, number>();
+
+export function registerUserIterLen(val: Abs, len: number | undefined): void {
+  if (len === undefined) userIterLenTables.delete(val as object);
+  else userIterLenTables.set(val as object, len);
+}
+
+export function userIterLenOf(val: Abs): number | undefined {
+  return userIterLenTables.get(val as object);
+}
+
+/** 生成器对象（$gen，Bug 22）元素侧表：obj 形状 + next/return/throw 方法
+ *  槽 + @@iterator——yield 元素挂本表，for-of / spread / Array.from /
+ *  yield* / 数组解构按序精确展开（迭代路径从新表示取出元素域）。 */
+const genIterTables = new WeakMap<object, Abs[]>();
+export function registerGenElements(val: Abs, elements: Abs[]): void {
+  genIterTables.set(val as object, elements);
+}
+
+/**
+ * A1 步骤 2 骨架（`docs/design/generator-laziness.md` §5.2）：生成器
+ * 「延迟体」的**触发点收口**。
+ *
+ * 当前 `$gen` 仍在**构造期**跑完整个体（eager，步骤 1 的 join 隔离口径），
+ * 本表**不注册任何触发器** ⇒ 下列 7 个读出面的 `fireGenTrigger(a)` 全是
+ * WeakMap miss 即返回，值域 / 元素面 / conf / 副作用时序**逐字不变**。
+ *
+ * 它的作用是把步骤 3「首次消费点才跑」所需的触发点**预先收口到本文件**：
+ * 所有元素面读出都经这 7 个导出函数，未来只需在 `async.ts` 的
+ * `makeGenObject` 登记一次触发器，无需改动 `iterate.ts` / `arr-index.ts` /
+ * `builtins/array.ts` / `async.ts` 的消费点。表**不导出到任何 barrel**
+ * （`src/index.ts` / `algebra/index.ts` / `exec/index.ts` / `internal.ts`
+ * 均不 re-export 本模块）⇒ 不触公共 API 冻结。
+ *
+ * 已知未覆盖旁路（步骤 3 前必须补齐）：
+ * `service/src/emit/dts-generator.ts::iteratorTSType`（直读 shape 数字下标
+ * 槽）与 `service/src/emit/internal-slot.ts::isIteratorObjectShape` —— 两者
+ * 都在 **service 包**，且 dts 在**导出时**生成、根本没有消费点 ⇒ 不是
+ * 「漏接触发点」，而是结构性不可达（见 `docs/design/generator-laziness.md`
+ * 的 2026-11-06 实证记录）。core 侧的 `next` / `return` / `throw` 三条
+ * 协议方法旁路已于 2026-11-06 补齐（生产侧仍不登记 ⇒ 零语义变化）。
+ */
+const genTriggerTables = new WeakMap<object, (target: Abs) => void>();
+
+/** 同一延迟体族的所有别名（$copy / snapshotAbs 派生）——触发任一时全部填充。 */
+const genTriggerAliases = new WeakMap<object, Abs[]>();
+
+/** 登记「该跑了」触发器（模块间可用，不进 barrel）。幂等由 fireGenTrigger 保证。 */
+export function registerGenTrigger(val: Abs, trigger: (target: Abs) => void): void {
+  genTriggerTables.set(val as object, trigger);
+  const list = genTriggerAliases.get(trigger as object) ?? [];
+  list.push(val);
+  genTriggerAliases.set(trigger as object, list);
+}
+
+/**
+ * 每个 Abs 身份只触发一次；无登记时零开销（WeakMap miss）。
+ * 导出供 `runtime/async.ts` 的协议三方法调用（模块内可用，**不进任何
+ * barrel** ⇒ 公共 API 冻结不受影响，与 `registerGenTrigger` 同口径）。
+ */
+export function fireGenTrigger(a: Abs): void {
+  const fn = genTriggerTables.get(a as object);
+  if (!fn) return;
+  genTriggerTables.delete(a as object);
+  fn(a);
+  // 副本先触发时也要把数据填回原对象（以及同族其它副本）⇒ 消费面
+  // 与 dts 元素域在任何别名上都完整；每个别名只合并一次。
+  const aliases = genTriggerAliases.get(fn as object) ?? [];
+  for (const other of aliases) {
+    if (other === a || !genTriggerTables.has(other as object)) continue;
+    genTriggerTables.delete(other as object);
+    fn(other);
+  }
+}
+
+/**
+ * A1 步骤 3（2026-11-07）：构造期只登记待跑体 ⇒ 「构造后从不消费」的函数
+ * 在求值收口时必须排空一次，否则既有 eager 值面契约（Bug 212 / 族 01
+ * 数字下标）与 dts 元素域（service 纯投影、导出期无消费点）都会退化。
+ * 已在首个消费点触发过的壳此时是 WeakMap miss，幂等无副作用。
+ */
+const pendingGenShells: Abs[] = [];
+export function notePendingGen(val: Abs): void {
+  pendingGenShells.push(val);
+}
+/** 求值入口收口：把所有尚未触发的延迟体跑完（含触发过程中新建的壳）。 */
+export function drainPendingGens(): void {
+  while (pendingGenShells.length > 0) {
+    const batch = pendingGenShells.splice(0, pendingGenShells.length);
+    for (const g of batch) fireGenTrigger(g);
+  }
+}
+
+/** 生成器消费视图（Bug 54）：迭代消费（spread / for-of / Array.from /
+ *  解构 / yield*）从当前位取剩余元素并推进生成器状态——与 next() 同步，
+ *  侧表不再从 0 重放已消费元素。drain 返回剩余快照并排空（迭代耗尽
+ *  语义）；peek 供数组解构逐项投影按消费位读（不推进）。
+ *  exact（R1b）= 剩余列表是**线性收集序列**（非路径敏感拼接）——消费端
+ *  重组数组时可越过 TUPLE_LITERAL_CAP 出 exact 元组（仅 Abs 形状面 widened
+ *  的对象无此位，退 arr join）。 */
+interface GenIterView {
+  drain: () => Abs[];
+  peek: (i: number) => Abs | undefined;
+  peekAll: () => Abs[];
+  exact?: boolean;
+}
+const genDrainTables = new WeakMap<object, GenIterView>();
+
+export function registerGenDrain(val: Abs, view: GenIterView): void {
+  genDrainTables.set(val as object, view);
+}
+
+export function drainGenElements(a: Abs): Abs[] | undefined {
+  fireGenTrigger(a);
+  const d = genDrainTables.get(a as object);
+  return d ? d.drain() : undefined;
+}
+
+/** 消费视图整体读取（R1b）：drain 前后皆可读——exact 是构造期静态事实。 */
+export function genDrainViewOf(a: Abs): GenIterView | undefined {
+  fireGenTrigger(a);
+  return genDrainTables.get(a as object);
+}
+
+/** 生成器对象的消费位视图（无条目 → undefined）：$idx 数字下标按
+ *  live 视图读（解构 `const [a] = it` 在部分消费后取当前位元素）。 */
+export function peekGenElement(a: Abs, i: number): Abs | undefined {
+  fireGenTrigger(a);
+  const d = genDrainTables.get(a as object);
+  return d ? d.peek(i) : undefined;
+}
+
+/** 生成器对象消费位判定（$idx 分派） */
+export function hasGenView(a: Abs): boolean {
+  fireGenTrigger(a);
+  return genDrainTables.has(a as object);
+}
+
+/** 消费位剩余快照（不推进）——$idx 抽象下标 join 用 */
+export function peekAllGenElements(a: Abs): Abs[] {
+  fireGenTrigger(a);
+  const d = genDrainTables.get(a as object);
+  return d ? d.peekAll() : [];
+}
+
+/** 生成器体内延迟异常（Bug 34）：$gen eager 体执行捕获的异常载荷
+ *  （definite）+ 吞帧保留的 soft may-throw 效果——延迟到消费点重放。
+ *  native：体异常属首个触达抛点的 next()（此后 done），g() 构造期不表面。 */
+export interface GenDeferred {
+  throw: Abs | undefined;
+  soft: MayThrowEffect[];
+}
+const genDeferredTables = new WeakMap<object, GenDeferred>();
+
+export function registerGenDeferred(val: Abs, deferred: GenDeferred): void {
+  genDeferredTables.set(val as object, deferred);
+}
+
+// --- Proxy 对象侧表（Bug 57/71）------------------------------------------
+// makeProxyAbs 的 brand "Proxy"（inner = target Abs）只承载靶形态；
+// target/handler 引用挂本表——get/has/set 陷阱派发（$get/$set/$in）与
+// 无陷阱回退读靶用。独立于 error.ts（leaf 模块，无环）。
+//
+// Bug 300：proxyTrapOf 的陷阱名联合补 "getOwnPropertyDescriptor"
+// （[[GetOwnProperty]]）——此前该陷阱**从不派发**（handler 提供的描述符被
+// 无视，描述符面退化成「靶面 | undefined」并定抛）。ownKeys 陷阱不走本表
+// （proxyOwnKeysTrapKeys 直读 handler 槽，见 builtins/object/descriptor.ts）。
+
+export interface ProxyParts {
+  target: Abs;
+  handler: Abs | undefined;
+}
+
+const proxyTables = new WeakMap<object, ProxyParts>();
+
+export function registerProxyParts(val: Abs, parts: ProxyParts): void {
+  proxyTables.set(val as object, parts);
+}
+
+export function proxyPartsOf(a: Abs): ProxyParts | undefined {
+  return proxyTables.get(a as object);
+}
+
+/**
+ * Proxy handler 陷阱判定（Bug 71）：GetMethod(handler, trap) 的三值投影。
+ * - fn：陷阱可调用（$call 派发，receiver = handler）
+ * - dead：有槽但不可调用（原生每次触达抛 TypeError——降级 sound）
+ * - opaque：handler 形态不可判（any/open obj…）——结果域按 unknown 近似
+ * - absent：无陷阱（回退靶语义）
+ */
+export type ProxyTrap = { k: "fn"; fn: Abs } | { k: "dead" } | { k: "opaque" } | { k: "absent" };
+
+export function proxyTrapOf(
+  handler: Abs | undefined,
+  name:
+    | "get"
+    | "has"
+    | "set"
+    // Bug 124：对象级强制陷阱（此前只接线 get/has/set 三个命名属性陷阱，
+    // deleteProperty/defineProperty/setPrototypeOf/preventExtensions/
+    // getPrototypeOf 被无视）；Bug 122 的 construct 同批入表
+    | "deleteProperty"
+    | "defineProperty"
+    | "setPrototypeOf"
+    | "preventExtensions"
+    | "getPrototypeOf"
+    | "construct"
+    // Bug 300：[[GetOwnProperty]] 陷阱（getOwnPropertyDescriptor）——此前
+    // 陷阱名并集里没有它 ⇒ 陷阱**从不派发**（handler 提供的描述符被无视，
+    // 描述符面退化成「靶面 | undefined」并定抛）。
+    | "getOwnPropertyDescriptor"
+    // Bug 279：[[Call]] 陷阱（apply）——此前陷阱名并集里没有它 ⇒ 代理调用
+    // **从不派发** apply 陷阱（陷阱副作用整体丢失）。
+    | "apply"
+    // Bug 284：[[IsExtensible]] 陷阱（isExtensible）——此前无派发点
+    // （Object.isExtensible(proxy) 恒折 true，原生必抛 TypeError）。
+    | "isExtensible"
+    // Bug 285：[[OwnPropertyKeys]] 陷阱（ownKeys）——for…in 面无视该陷阱
+    // （枚举出靶对象的键，而非陷阱返回的键）。
+    | "ownKeys",
+): ProxyTrap {
+  if (!handler) return { k: "opaque" };
+  const s = handler.shape;
+  if (s.k === "any" || s.k === "unknown" || s.k === "sum") return { k: "opaque" };
+  const objShape =
+    s.k === "obj"
+      ? s
+      : s.k === "brand" && s.shape.shape.k === "obj"
+        ? s.shape.shape
+        : undefined;
+  if (!objShape) return { k: "opaque" };
+  const slot = getSlot(objShape.slots, name);
+  if (!slot) return objShape.open ? { k: "opaque" } : { k: "absent" };
+  if (slot.optional) return { k: "opaque" };
+  const v = slot.value;
+  // undefined 字面量陷阱 ≡ 缺省（原生 GetMethod 只排除 undefined/null）
+  if (v.term?.op === "lit" && (v.term.value === undefined || v.term.value === null)) {
+    return { k: "absent" };
+  }
+  if (v.shape.k === "fn") return { k: "fn", fn: v };
+  return { k: "dead" };
+}
+
+/**
+ * $copy 快照迁移（fork/switch 臂重绑）：生成器对象经
+ * `$copy(__fkN_it)` 换新身份后，迭代元素 / 延迟异常侧表
+ * 必须随副本迁移——否则臂内消费（for-of / spread / yield*）
+ * 重放点查不到副本，definite 体异常被静默丢弃（L2 假阴）。
+ * 无条目时零开销（WeakMap miss 即返回）。
+ */
+export function copyMatchIterTables(src: Abs, dst: Abs): void {
+  const s = src as object;
+  const d = dst as object;
+  if (tables.has(s)) tables.set(d, tables.get(s)!);
+  if (tplIterTables.has(s)) tplIterTables.set(d, tplIterTables.get(s)!);
+  if (userIterTables.has(s)) userIterTables.set(d, userIterTables.get(s)!);
+  if (userIterLenTables.has(s)) userIterLenTables.set(d, userIterLenTables.get(s)!);
+  if (genIterTables.has(s)) genIterTables.set(d, genIterTables.get(s)!);
+  if (genDrainTables.has(s)) genDrainTables.set(d, genDrainTables.get(s)!);
+  if (genDeferredTables.has(s)) genDeferredTables.set(d, genDeferredTables.get(s)!);
+  // A1 步骤 2 骨架：待触发的延迟体随副本迁移（触发按身份独立、幂等）。
+  if (genTriggerTables.has(s)) {
+    const fn = genTriggerTables.get(s)!;
+    genTriggerTables.set(d, fn);
+    const list = genTriggerAliases.get(fn as object);
+    if (list) list.push(dst);
+  }
+  if (proxyTables.has(s)) proxyTables.set(d, proxyTables.get(s)!);
+}
+
+/** 消费点重放（Bug 34）：迭代路径（for-of / spread / yield* / 解构 /
+ *  Array.from）触达即——soft 效果重记进当前帧（gate 面：`yield* x`
+ *  （x:any）体内 may-throw 不再被丢弃式帧吞掉），definite 载荷抛
+ *  NudoThrow（迭代截断点）。仅构造不消费不重放（Bug 58 口径保持）。 */
+export function replayGenDeferred(a: Abs): void {
+  fireGenTrigger(a);
+  const d = genDeferredTables.get(a as object);
+  if (!d) return;
+  for (const e of d.soft) recordMayThrow(e);
+  if (d.throw !== undefined) throw new NudoThrow(d.throw);
+}
+
+export function matchIterElements(a: Abs): Abs[] | undefined {
+  fireGenTrigger(a);
+  if (a.shape.k === "obj" && a.shape.slots["@@iterator"]) {
+    const ge = genIterTables.get(a as object);
+    if (ge) return ge;
+    const els = tplIterTables.get(a as object);
+    if (els) return els;
+  }
+  if (a.shape.k !== "brand" || a.shape.name !== "RegExpMatchIterator") {
+    return undefined;
+  }
+  return tables.get(a as object);
+}

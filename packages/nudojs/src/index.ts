@@ -2,10 +2,9 @@
 /**
  * nudo CLI — 命令面按 design-cli-semantics.md §1。
  *
- * 正门：check / test / contract / export / health / migrate
+ * 正门：check / test / contract / export / health
  * 观察是 check signatures + test case 报告 + IDE，不是一级动词。
  * harvest 不是产品动词：@types 补洞走分析自动路径，env 包生成用 @nudojs/harvester。
- * migrate 是替代 TS 的单向门（status/strip/verify/retire）；双跑仅 verify。
  *
  * 本文件只做 program 注册与全局错误处理；命令实现在 commands/*.ts。
  */
@@ -16,7 +15,6 @@ import { registerTestCommand } from "./commands/test.ts";
 import { registerContractCommand } from "./commands/contract.ts";
 import { registerExportCommand } from "./commands/export.ts";
 import { registerHealthCommand } from "./commands/health.ts";
-import { registerMigrateCommand } from "./commands/migrate.ts";
 import { registerInitCommand } from "./commands/init.ts";
 import { applyCheckHelpGroups } from "./check-help-groups.ts";
 import { armCliMemoryBudget } from "./memory-budget.ts";
@@ -35,7 +33,7 @@ const argv =
 
 program
   .name("nudo")
-  .description("JavaScript types, computed — check / test / contract / export / health / migrate")
+  .description("JavaScript types, computed — check / test / contract / export / health")
   .version(formatVersionOutput())
   .addHelpText(
     "after",
@@ -44,9 +42,8 @@ Setup   nudo init [path]     (write an adoption baseline nudo config into packag
 Day 0   nudo check <path>   (signatures + L1/L2 gate)
         nudo test <path>    (every inferred case)
 Day 1   nudo contract + check
-Ecosystem  nudo export (dts / guard / schema / standard / all)
+Ecosystem  nudo export (dts)
 Ops     nudo health [paths]
-Migrate nudo migrate status|strip|verify|retire  (exit is retire tsc)
 
 No observation verb: signatures come from check, cases from test, hover from IDE.
 `,
@@ -59,7 +56,6 @@ registerTestCommand(program);
 registerContractCommand(program);
 registerExportCommand(program);
 registerHealthCommand(program);
-registerMigrateCommand(program);
 registerInitCommand(program);
 
 // 多文件批处理的缓存驻留上界：先于任何命令分析文件接线。

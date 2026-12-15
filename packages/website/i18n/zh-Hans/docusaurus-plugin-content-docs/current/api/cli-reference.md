@@ -1,5 +1,5 @@
 ---
-description: "nudo CLI 参考 —— check、test、contract、export、health、migrate 的参数、选项、输出格式与退出码。"
+description: "nudo CLI 参考 —— check、test、contract、export、health、init 的参数、选项、输出格式与退出码。"
 ---
 
 # CLI 参考
@@ -23,14 +23,13 @@ nudo check ./src/utils.js
 | [`nudo check`](#nudo-check) | 门禁契约 + 入口 throws；成功与失败都打印 signatures（CI 门禁） |
 | [`nudo test`](#nudo-test) | 报告全部推断用例；断言已声明的 `@nudo:case` 期望 |
 | [`nudo contract`](#nudo-contract) | 打印 / draft / emit 有效契约 —— `[handwritten]` / `[generated]` / `[implicit]` 分层 |
-| [`nudo export`](#nudo-export) | 把 Abs 投影为 `dts` / `guard` / `schema` / `standard` |
+| [`nudo export`](#nudo-export) | 把 Abs 投影为 `dts` 声明（唯一格式） |
 | [`nudo health`](#nudo-health) | 健康检查：分析错误、调用点固化漂移 |
-| [`nudo migrate`](#nudo-migrate) | 单向 retire-tsc 之门：`status` / `strip` / `verify` / `retire` |
 | [`nudo init`](#nudo-init) | setup：向 `package.json` 写入 adoption 基线 nudo 配置（幂等） |
 
 观察 = `check` 签名 + `test` 用例报告 + IDE hover。
 
-**观察层：** `check` / `test`。**契约层：** `contract` + `check`。**生态：** `export`。**离 tsc：** `migrate`。
+**观察层：** `check` / `test`。**契约层：** `contract` + `check`。**生态：** `export`。**Setup：** `init`。
 
 ---
 
@@ -265,7 +264,7 @@ nudo contract --from-dts <paths...> [--write] [--dry-run] [--force]
 |------|------|
 | `--emit` | 把推断域固化为侧车 `@generated` 段 |
 | `--draft` | 从已有逻辑生成可审阅契约草稿（代码优先 / 迁移） |
-| `--from-dts` | 把 TypeScript `.d.ts` / 带注解的 `.ts` 源或 npm 包类型（位置参数 `<paths...>`）逆向为可审阅的 `@nudo:draft`（`*.nudo.draft.js`）。**不执法** —— 审阅并把接受的导出复制进 `*.nudo.js` 侧车后才生效；这是 TS 退役路径上的契约步骤（[从 TypeScript 迁移](../guides/migrating-from-typescript.md)） |
+| `--from-dts` | 把 TypeScript `.d.ts` / 带注解的 `.ts` 源或 npm 包类型（位置参数 `<paths...>`）逆向为可审阅的 `@nudo:draft`（`*.nudo.draft.js`）。**不执法** —— 审阅并把接受的导出复制进 `*.nudo.js` 侧车后才生效 —— 见[从 TypeScript 迁移](../guides/migrating-from-typescript.md) |
 | `--write` | 搭配 `--draft` / `--from-dts`：写入 `*.nudo.draft.js`。搭配 `--from-dts` 时，草稿写在**源 `.d.ts` 旁边**（不是当前目录），且**内容不同的既有草稿绝不被静默覆盖** —— 命令报错并退出 `1`。 |
 | `--force` | 搭配 `--from-dts --write`：覆盖内容不同的既有**机器原稿**（与 `NUDO_DRAFT_FORCE=1` 同一逃生口）。**人工改过的草稿永不覆盖** —— 请手工合并或删掉后重新生成（exit `1`）。 |
 | `--fn <name>` | 限定单个函数（**可重复**；有手写根时可命名下游派生目标） |
@@ -303,38 +302,31 @@ nudo contract --emit lib.js --fn add2
 
 ### nudo export
 
-把 Abs 投影为生态产物。CLI 上 `.d.ts` / guard / schema 投影的**唯一**路径。
+把 Abs 投影为 TypeScript 声明文件（`.d.ts`）。export 是发布声明的**唯一** CLI 路径，`dts` 是唯一格式。
 
 ```bash
-nudo export <path> [--format dts|guard|schema|standard|all] [--dialect zod] [--out dir]
+nudo export <path> [--format dts] [--out dir]
 ```
 
 **选项：**
 
 | 选项 | 说明 |
 |------|------|
-| `--format` | `dts`（默认）\| `guard` \| `schema` \| `standard` \| `all` |
-| `--dialect` | schema dialect；当前为 `zod`。仅对 `schema` / `all` 有意义 |
+| `--format` | `dts`（默认且唯一格式） |
 | `--out <dir>` | 把产物写入该目录，而非 stdout |
-| `--dts-authority <auto\|tsc\|nudo>` | `dts` / `all` 的声明文本来源（默认 `auto`）。`auto`：TS 家族输入（`.ts` / `.mts` / `.cts`）⇒ TypeScript 编译器的声明发射（沿用最近的 `tsconfig.json`：编译选项与它包含的声明文件），按导出面裁剪（没有任何导出声明引用的声明、以及裁剪后不再被引用的 import 被剔除），nudo 证据（`@throws`）以 JSDoc 叠加；JavaScript 输入 ⇒ nudo 推断，不变。`tsc` / `nudo` 强制走单一通道。对 TS 家族输入，nudo 通道是**回落**：仅当你显式要求（`--dts-authority nudo`）、输入是 CJS 风格的 TypeScript（`module.exports = …` / `exports.name = …`）时启用；它只发布 Abs 观测到的声明（不镜像 `interface` / `type` / `enum` / `namespace` / 重载），并点名它未发布的 TypeScript 专有导出。`auto` / `tsc` 下该通道是 fail-closed：`typescript` 解析不到或声明发射失败时不写任何文件，命令 exit `1` |
-| `--dts-gate <on\|off>` | nudo 通道 `.d.ts` 的有效性闸门（默认 `on`）——包括所有 JavaScript 输入，以及落入 nudo 通道的 TS 家族输入（显式请求 / CJS 风格）：进程内按 TypeScript strict 模式、沿用最近 `tsconfig.json` 的类型口径（`lib` / `types` / `paths` 与它包含的声明文件）自编译；工程配置自身的错误不拦。有 error 时 `--out` 不落这份 `.d.ts`（其余产物面照写），每条 error 以 `nudo:dts-invalid <file>(l,c): TSxxxx: …` 上屏，退出码 `1`；stdout 模式照常打印文本。`off` 关闭闸门。源文件本身有类型错误时，tsc 发射的声明文本也过同一道门（编译器会把没解析的名字写进声明），`fix:` 行如实点名它是 tsc 发射的产物而非 nudo 推断的。从输入文件所在目录（或 nudojs 自身安装位置）解析不到 `typescript` 时闸门跳过并给 `note: dts validity gate skipped — typescript not resolvable`，`.d.ts` 照常发布。JavaScript 输入只在这道闸门上加载 `typescript`（闸门开着且有 `.d.ts` 可检时） |
-| `--json` | 机器面，替代文本产物：`{ file, format, dtsAuthority, dtsAuthorityReason?, dtsValidity?, unpublishedExports?, written? }`。`dtsAuthority` 为 `tsc`、`nudo` 或 `failed`；`dtsAuthorityReason` 在回落与失败时都出现；`unpublishedExports` 列出 nudo 通道未发布的 TypeScript 专有导出；`dtsValidity` 为 `{ ok, diagnostics }` 或 `{ skipped, diagnostics: [] }`；`written` 列出 `--out` 下写出的文件。权威失败时打印 `{ file, format, dtsAuthority: "failed", dtsAuthorityReason, message, action }` 并 exit `1`。不带 `--out` 时只对 `--format dts` 有效（其余格式的文本不进文档）；带 `--out` 时对每种格式都适用 |
+| `--dts-authority <auto\|tsc\|nudo>` | `dts` 的声明文本来源（默认 `auto`）。`auto`：TS 家族输入（`.ts` / `.mts` / `.cts`）⇒ TypeScript 编译器的声明发射（沿用最近的 `tsconfig.json`：编译选项与它包含的声明文件），按导出面裁剪（没有任何导出声明引用的声明、以及裁剪后不再被引用的 import 被剔除），nudo 证据（`@throws`）以 JSDoc 叠加；JavaScript 输入 ⇒ nudo 推断，不变。`tsc` / `nudo` 强制走单一通道。对 TS 家族输入，nudo 通道是**回落**：仅当你显式要求（`--dts-authority nudo`）、输入是 CJS 风格的 TypeScript（`module.exports = …` / `exports.name = …`）时启用；它只发布 Abs 观测到的声明（不镜像 `interface` / `type` / `enum` / `namespace` / 重载），并点名它未发布的 TypeScript 专有导出。`auto` / `tsc` 下该通道是 fail-closed：`typescript` 解析不到或声明发射失败时不写任何文件，命令 exit `1` |
+| `--dts-gate <on\|off>` | nudo 通道 `.d.ts` 的有效性闸门（默认 `on`）——包括所有 JavaScript 输入，以及落入 nudo 通道的 TS 家族输入（显式请求 / CJS 风格）：进程内按 TypeScript strict 模式、沿用最近 `tsconfig.json` 的类型口径（`lib` / `types` / `paths` 与它包含的声明文件）自编译；工程配置自身的错误不拦。有 error 时 `--out` 不落这份 `.d.ts`（不写任何产物），每条 error 以 `nudo:dts-invalid <file>(l,c): TSxxxx: …` 上屏，退出码 `1`；stdout 模式照常打印文本。`off` 关闭闸门。源文件本身有类型错误时，tsc 发射的声明文本也过同一道门（编译器会把没解析的名字写进声明），`fix:` 行如实点名它是 tsc 发射的产物而非 nudo 推断的。从输入文件所在目录（或 nudojs 自身安装位置）解析不到 `typescript` 时闸门跳过并给 `note: dts validity gate skipped — typescript not resolvable`，`.d.ts` 照常发布。JavaScript 输入只在这道闸门上加载 `typescript`（闸门开着且有 `.d.ts` 可检时） |
+| `--json` | 机器面，替代文本产物：`{ file, format, dtsAuthority, dtsAuthorityReason?, dtsValidity?, unpublishedExports?, written? }`。`dtsAuthority` 为 `tsc`、`nudo` 或 `failed`；`dtsAuthorityReason` 在回落与失败时都出现；`unpublishedExports` 列出 nudo 通道未发布的 TypeScript 专有导出；`dtsValidity` 为 `{ ok, diagnostics }` 或 `{ skipped, diagnostics: [] }`；`written` 列出 `--out` 下写出的文件。权威失败时打印 `{ file, format, dtsAuthority: "failed", dtsAuthorityReason, message, action }` 并 exit `1`。不带 `--out` 时只对 `--format dts` 有效；带 `--out` 时列出写出的文件 |
 
 **格式：**
 
 | 格式 | 产物 |
 |------|------|
 | `dts` | TypeScript 声明 —— TS 家族输入用 TypeScript 编译器自己的发射（按导出面裁剪），nudo 通道则每函数一条观测签名（case 精度保留在 JSDoc） |
-| `guard` | 运行时类型守卫（有无损 Abs 路径时优先） |
-| `schema` | `--dialect` 对应的 zod JS 模块 → `*.nudo.schema.<dialect>.ts` |
-| `standard` | Standard Schema v1 模块（`~standard`，vendor `nudo`）→ `<fn>.nudo.standard.ts` |
-| `all` | dts + guard + schema + standard |
 
-可表达的 Abs pred（`gt/ge/lt/le`、`int`、字符串长度）会进入 schema；符号 pred 落在基类型上并在 `dropped preds` 注释列出。`standard` 在运行时 `validate` 中执法同一 refinement 集合——仍是单向投影，**CI 门禁仍是 `nudo check`**。
+nudo 通道的 `.d.ts` 是 Abs 的单向有损投影（不会比它替代的注解更精确）。tsc 通道的 `.d.ts` 是编译器自己的声明文本，不是 Abs 投影。export 不接受 `--watch`。
 
-schema 是 Abs 的单向有损投影；nudo 通道的 `.d.ts` 同样是观测视图（不会比它替代的注解更精确）。tsc 通道的 `.d.ts` 是编译器自己的声明文本，不是 Abs 投影。export 不接受 `--watch`。
-
-**dts 权威。** TS 家族输入在 `auto` 下走 **TypeScript 编译器**：stderr 打 `dts authority: tsc`。**nudo 通道**是 TypeScript 的回落——仅当你显式要求（`--dts-authority nudo`）、输入是 CJS 风格的 TypeScript（TypeScript 文件里的 `module.exports = …` / `exports.name = …`）时启用——stderr 打 `dts authority: nudo — <原因>`。它只发布 Abs 观测到的声明：TypeScript 专有导出（`interface` / `type` / `enum` / `namespace` / `export =` / `export type { … }`）不进入 `.d.ts`，只在 stderr 点名；重载收敛为观测到的签名。tsc 声明里有 nudo 没观测到的值导出（如 `export import X = N.x` 这类 TypeScript 专有写法）时仍走编译器通道：`.d.ts` 保留这些声明；`--format all` 会在 stderr 点名它们（`--json` 下是 `unobservedExports`），因为 guard / schema / standard 面不投影它们。对于只有 interface 一种 TypeScript 专有导出的文件，提示为
+**dts 权威。** TS 家族输入在 `auto` 下走 **TypeScript 编译器**：stderr 打 `dts authority: tsc`。**nudo 通道**是 TypeScript 的回落——仅当你显式要求（`--dts-authority nudo`）、输入是 CJS 风格的 TypeScript（TypeScript 文件里的 `module.exports = …` / `exports.name = …`）时启用——stderr 打 `dts authority: nudo — <原因>`。它只发布 Abs 观测到的声明：TypeScript 专有导出（`interface` / `type` / `enum` / `namespace` / `export =` / `export type { … }`）不进入 `.d.ts`，只在 stderr 点名；重载收敛为观测到的签名。tsc 声明里有 nudo 没观测到的值导出（如 `export import X = N.x` 这类 TypeScript 专有写法）时仍走编译器通道：`.d.ts` 保留这些声明。对于只有 interface 一种 TypeScript 专有导出的文件，提示为
 
 ```text
 note: the nudo channel publishes only what it observed; TypeScript-only exports are not in the .d.ts: Opts
@@ -344,7 +336,7 @@ note: the nudo channel publishes only what it observed; TypeScript-only exports 
 
 **dts 权威台账。** 对 TS 家族输入回落到 nudo 通道时，`--out` 写出的文件在 `// nudo-export-module:` marker 行之后带 `// nudo:dts-authority nudo — <原因>`；stdout 模式只在 stderr 报同一原因，文本照原样打印，所以 `--dts-authority nudo` 打出的就是切换权威之前 nudo 推断的结果。原因：`requested by --dts-authority nudo` · `commonjs-style typescript input` · `javascript input`（对 JavaScript 文件请求 `tsc`）。`auto` 下的 JavaScript 输入不留台账；声明文本不变，与其它 nudo 通道 `.d.ts` 一样过有效性闸门。`typescript` 是可选的 peer 依赖：先从被分析文件所在目录解析（项目自带的编译器），解析不到再从 nudojs 自身的安装位置解析；包在但加载失败按 `typescript not resolvable` 处理，不会换用别处的那份。
 
-**dts 权威失败（fail-closed）。** `auto` / `tsc` 下，TS 家族输入的声明发射无法执行时 fail-closed——不写任何文件（连其余产物面也不写），退出码 `1`：
+**dts 权威失败（fail-closed）。** `auto` / `tsc` 下，TS 家族输入的声明发射无法执行时 fail-closed——不写任何文件，退出码 `1`：
 
 ```text
 dts authority: tsc unavailable — emit failed: TS1109: Expression expected.
@@ -356,10 +348,9 @@ action: install the `typescript` peer dependency (or run from a project that res
 **示例：**
 
 ```bash
-nudo export src/user.js --format schema --dialect zod
-nudo export src/user.js --format standard --out dist
+nudo export src/user.js --format dts
 nudo export src/user.js --format dts --out dist/types
-nudo export src/api.js --format all --out dist
+nudo export src/api.js --out dist/types
 ```
 
 **退出码：**
@@ -417,46 +408,6 @@ Result: FAIL (drift or errors found)
 
 ---
 
-### nudo migrate
-
-单向 TS 退役之门：审计 → 剥离注解 → 用 `nudo check` 门禁 → 退役 `tsc`。共存只是迁移战术，出口是 `retire`。
-
-```bash
-nudo migrate <status|strip|verify|retire> [paths...] [options]
-```
-
-| 动作 | 用途 |
-|------|------|
-| `status <pkg-or-dir>` | 审计 `.ts`/`.tsx` 数量、`tsconfig`、`typescript` 依赖、`tsc` 脚本、**workflow tsc 行**与 **blocker** |
-| `strip <paths...>` | `.ts` → `.js`（剥离类型注解；运行时不变）。默认 dry-run |
-| `verify <paths...>` | 在 JS 面上运行 `nudo check` —— retire 前必须通过 |
-| `retire <pkg-or-dir>` | 移除 `typescript` 依赖，`tsc` 脚本改写为 `nudo check`，改写 `.github/workflows` 的 tsc 行，写入 `.nudo/migrate-retired.json` |
-| `retire --all` | 仍带 `tsc` / `typescript` 的所有 workspace 包（monorepo 批量） |
-
-**选项：**
-
-| 选项 | 说明 |
-|------|------|
-| `strip --write` | 把剥离后的 `.js` 写到源文件旁（默认 dry-run 打印） |
-| `strip --no-draft` | 跳过尽力而为的侧车草稿（`--write` 时草稿默认开启） |
-| `strip --backup` | 写盘后把原 `.ts` 重命名为 `.ts.bak` |
-| `verify --with-tsc` | 同时对 `.ts` 输入跑 `tsc --noEmit` 基线（仅迁移双跑期） |
-| `retire --dry-run` | 只打印改写计划，不动 `package.json` / workflows |
-| `retire --all` | 批量处理仍带 tsc/typescript 的所有 workspace 包 |
-| `retire --no-workflows` | 保持 `.github/workflows` 不动 |
-| `--json` | 机器可读输出 |
-
-用 [`contract --from-dts`](#nudo-contract) 把注解转换为可审阅契约（`@nudo:draft` 被接受进 `*.nudo.js` 前**不**执法）。
-
-样本：[`docs/examples/migrate/`](https://github.com/nudojs/nudo/tree/main/docs/examples/migrate) · [`docs/examples/retire-real/`](https://github.com/nudojs/nudo/tree/main/docs/examples/retire-real)。走读：[从 TypeScript 迁移](../guides/migrating-from-typescript.md)。
-
-**退出码：**
-
-| 码 | 含义 |
-|----|------|
-| `0` | 动作完成（含 dry-run） |
-| `1` | 用法 / IO 错误；`verify` 随 `nudo check` 失败而失败 |
-
 ### nudo init
 
 ```text
@@ -492,5 +443,4 @@ setup 动词（对齐 `tsc` 的 `init` 命令心智）：向最近的 `package.j
 | `contract` / `export`（只读） | 用法 / IO 错误；`export` 另加：dts 权威失败（fail-closed）或 nudo 通道 `.d.ts` 未过有效性闸门 |
 | `contract --emit --exit-on-diff` | 将写盘且有 diff |
 | `health` | 漂移或分析错误 |
-| `migrate verify` | 目标上 `nudo check` 失败 |
-| `migrate`（其余） | 用法 / IO 错误 |
+| `init` | 用法 / IO 错误（找不到 `package.json`、JSON 非法、遮蔽祖先可继承配置、越界写 workspace / 容器根） |

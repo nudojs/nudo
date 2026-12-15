@@ -80,10 +80,11 @@ import {
 } from "./exec/run.ts";
 import { isEsmProgram } from "./exec/transpile/meta.ts";
 import { freeIdentifiers } from "./exec/body-fn.ts";
-import { $get, withExecPhi } from "./exec/runtime.ts";
-import { asAbsVal, currentAssumePremises, currentInvariantSpecs, litAbsFromJs } from "./exec/runtime/state.ts";
+import { $get } from "./exec/runtime/containers.ts";
+import { withExecPhi, currentAssumePremises, currentInvariantSpecs } from "./state/phi.ts";
+import { asAbsVal, litAbsFromJs } from "./state/runtime-state.ts";
 import { $invoke, $staticInvoke } from "./exec/class.ts";
-import { isNudoThrow } from "./exec/nudo-throw.ts";
+import { isNudoThrow } from "./diagnostics/nudo-throw.ts";
 import { makeSymbolicRestAbs } from "./exec/runtime/containers.ts";
 import { resolveExportSlotCall } from "./contract/export-slot.ts";
 import { buildSemanticIndex, type EntryForm } from "./scan/semantic-index.ts";

@@ -11,10 +11,7 @@ Single entry point. Grouped by scenario, independent of implementation layout.
 | [`algebra/`](./algebra/) | Types as computation (spread / HOF / reduce / mixin) |
 | [`contract-derivation/`](./contract-derivation/) | Contract tier derivation (handwritten root → generated rows) |
 | [`contract-draft/`](./contract-draft/) | Code first: reviewable contract drafts from logic |
-| [`migrate/`](./migrate/) | **Retire the tsc boilerplate package** (one-way before/after gate) |
 | [`errors/`](./errors/) | **Top-10 error faces** (Nudo real output; side-by-side: [errors-vs-typescript](../errors-vs-typescript.md)) |
-| [`retire-real/`](./retire-real/) | **Real-package `ms` retire-tsc case** (not a synthetic fixture) |
-| [`retire-debug/`](./retire-debug/) | **Real-package `debug` retire-tsc case** (visionmedia/debug) |
 
 Browse by theme on the website [Examples guide](https://nudojs.github.io/nudo/docs/guides/examples); this directory is the CI gate's source of truth (`pnpm run verify:examples`).
 
@@ -22,7 +19,7 @@ Browse by theme on the website [Examples guide](https://nudojs.github.io/nudo/do
 
 - **Day 0**: `pnpm run check <file>` (gate + signatures) · `pnpm run test:cli <file>` (per-case report)
 - **Day 1**: `pnpm run contract` / `pnpm run nudo -- contract` · keep running `check`
-- **Ecosystem**: `pnpm run export:nudo … --format dts|guard|schema|standard|all` (`--dialect zod` for schema)
+- **Ecosystem**: `pnpm run export:nudo … --format dts`
 
 ## Refinement model
 
@@ -114,14 +111,6 @@ The single-line commands in each subdirectory README and example file header are
 | `pnpm run contract --draft docs/examples/contract-draft/greet.js` | **0** | Code-first draft: callsite projection + body-read suggestions (no invented check obligations) |
 | `pnpm run check docs/examples/l2-export-any.js` | **1** | L2: export `any` member access → `nudo:entry-may-throw` |
 | `pnpm run check docs/examples/l2-export-any.js --ignore-throws TypeError` | **0** | L2 migration switch: ignoring TypeError stops gating exit |
-| `pnpm run nudo -- migrate status docs/examples/migrate/before/package.json` | **0** | migrate status: audit typescript deps / tsc scripts / `.ts` count |
-| `pnpm run nudo -- migrate strip docs/examples/migrate/before/src/math.ts` | **0** | migrate strip dry-run: `.ts` → `.js` (writes nothing) |
-| `pnpm run nudo -- migrate strip docs/examples/migrate/before/src/cart.ts` | **0** | migrate strip dry-run: cross-file cart (`type Item` stripped) |
-| `pnpm run check docs/examples/migrate/after/src/math.js` | **0** | Post-retire gate: math signatures |
-| `pnpm run check docs/examples/migrate/after/src/cart.js` | **0** | Post-retire gate: cart across files |
-| `pnpm run nudo -- migrate verify docs/examples/migrate/after/src/math.js` | **0** | migrate verify: `nudo check` passes |
-| `pnpm run nudo -- migrate retire docs/examples/migrate/before/package.json --dry-run` | **0** | migrate retire dry-run: drop typescript / tsc → nudo check (writes nothing) |
-| `pnpm run nudo -- contract --from-dts docs/examples/migrate/before/src/math.ts` | **0** | dts/TS → contract draft (`@nudo:draft`, not enforced until confirmed) |
 | `pnpm run check docs/examples/errors/01-constraint-gt.js` | **1** | Error face: `0 ⊭ ms > 0` |
 | `pnpm run check docs/examples/errors/02-shape-missing.js` | **1** | Error face: missing field u.name |
 | `pnpm run check docs/examples/errors/03-assign-missing.js` | **1** | Error face: missing slot port |
@@ -132,11 +121,5 @@ The single-line commands in each subdirectory README and example file header are
 | `pnpm run check docs/examples/errors/08-length-bound.js` | **1** | Error face: length ≥ 1 |
 | `pnpm run check docs/examples/errors/09-arg-shape.js` | **1** | Error face: missing field u.id |
 | `pnpm run check docs/examples/errors/10-fix-path.js` | **1** | Error face: dual violation + fix: contract --draft |
-| `pnpm run nudo -- migrate strip docs/examples/retire-real/before/src/age.ts` | **0** | Real package `ms`: strip dry-run |
-| `pnpm run check docs/examples/retire-real/after/src/age.js` | **0** | Real package `ms`: post-retire nudo gate |
-| `pnpm run nudo -- contract --from-dts docs/examples/retire-real/before/src/age.ts` | **0** | Real package `ms`: annotations → contract draft |
-| `pnpm run check docs/examples/retire-debug/after/src/logger.js` | **0** | Real package `debug`: post-retire nudo gate (native return honest unknown) |
-| `pnpm run nudo -- contract --from-dts docs/examples/retire-debug/before/src/logger.ts` | **0** | Real package `debug`: annotations → contract draft |
-| `pnpm run nudo -- migrate status docs/examples/retire-debug/before/package.json` | **0** | Real package `debug`: migrate status audit |
 
 > Negative-example files (check on constraints / structure / vs-ts / errors) **exit non-zero on purpose** — the reported lines are what they demonstrate.

@@ -11,12 +11,14 @@ import { evalGlobalFn, hostBuiltinCtorName } from "../builtins.ts";
 import { mayCoerceThrowOperand } from "../builtins/shared.ts";
 import { isSymbolAbs } from "../builtins/symbol.ts";
 import { $call, routeApplyThrows, clearPureMemo, joinThrowsSince } from "./call.ts";
-import { callAtFunctionBoundary, $copy, asAbsVal } from "./runtime.ts";
+import { callAtFunctionBoundary, asAbsVal } from "../state/runtime-state.ts";
+import { $copy } from "./runtime/containers.ts";
 // 环参与方直接 import hooks 叶子（不经 state.ts 再导出）：本模块加载期
 // 顶层注册时，state.ts 在环上可能尚未执行到其 re-export 行（与 invoke.ts
 // 的 setProtoMethodDispatch 同一加载序事故形态）。hooks 零依赖，恒可用。
-import { setHostGlobalFnCall } from "./hooks.ts";
-import { setHostGlobalCallBridge, undefAbs, validateCallableArg } from "../hof.ts";
+import { setHostGlobalFnCall } from "../state/hooks.ts";
+import { setHostGlobalCallBridge, snapshotAbs, undefAbs, validateCallableArg } from "../hof.ts";
+import { markFreshInstance } from "../key/instance-id.ts";
 import { throwPayloadOf, recordMayThrow, errorTypeAbs } from "./may-throw.ts";
 import { NudoThrow } from "./nudo-throw.ts";
 import { pureFnNameOf, makeAbsApplyResult } from "../abs-fn.ts";
@@ -39,7 +41,7 @@ import {
   pushCallLoc,
   popCallLoc,
 } from "./member-diag.ts";
-import { throwExitsMark, tryMarksAls, isNudoThrow, pushThrowExit } from "./runtime/state.ts";
+import { throwExitsMark, tryMarksAls, isNudoThrow, pushThrowExit } from "../state/runtime-state.ts";
 import {
   isModuleInit,
   isInjectedModuleValue,
@@ -441,7 +443,8 @@ export function collectHostGlobalFnEntryNames(): string[] {
  * decodeURIComponent / btoa …）：
  * - **可克隆形态**（普通对象 / 数组 / Date / Map / Set / RegExp /
  *   ArrayBuffer / TypedArray / 原始值）⇒ 原生**不抛** ⇒ 记抛 = **假红**
- *   （L1/L2 门禁红，而 native 不抛）；
+ *   （L1/L2 门禁红，而 native 不抛）；抽象实参的结果保留其形状 / 域
+ *   （`structuredCloneAbsOf`，BUG-517）；
  * - **不可克隆形态**（函数 / Symbol / WeakMap / WeakSet / WeakRef /
  *   Promise / generator）⇒ 原生抛 **DOMException(DataCloneError)** ⇒
  *   记 `TypeError` = **抛错类型错**（用户写不出 `@nudo:throws
@@ -560,6 +563,32 @@ function cloneabilityOf(a: Abs, depth = 0): Cloneability {
 }
 
 /**
+ * BUG-517：确定可克隆的抽象实参 ⇒ 结构化克隆结果的 Abs。
+ *
+ * 结构化克隆保存被克隆值的形状 / 域（普通对象 / 数组 / Date / Map / Set /
+ * RegExp / 原始值等），因此结果沿用实参的 Abs 域；但对象值在原生层是**新
+ * 引用**：
+ * - 形状经 `snapshotAbs` 深拷贝，后续写副本不再污染实参的槽表（共享可变
+ *   容器身份正是引擎区分副本 / 源的地方）；
+ * - 非原始值打**新鲜实例**标（`markFreshInstance`）：克隆是新的创建事件，
+ *   不得沿用源的实例 id（否则 `===` 会把源与克隆误折 same）。
+ * 原始值域（`prim` / `never` / 仅由原始值组成的 `sum`）没有引用身份，
+ * 原样沿用。
+ */
+function structuredCloneAbsOf(a: Abs, depth = 0): Abs {
+  if (lacksReferenceIdentity(a, depth)) return a;
+  return markFreshInstance(snapshotAbs(a));
+}
+
+/** 纯原始值域（prim / never / 仅由它们组成的 sum）：克隆无引用身份可言。 */
+function lacksReferenceIdentity(a: Abs, depth = 0): boolean {
+  if (depth > CLONEABILITY_MAX_DEPTH) return false;
+  const s = a.shape;
+  if (s.k === "prim" || s.k === "never") return true;
+  return s.k === "sum" && s.members.every((m) => lacksReferenceIdentity(m, depth + 1));
+}
+
+/**
  * 实参不做 ToString/ToNumber 的宿主全局（按函数值身份识别，别名同样命中）。
  *
  * Node 的 `clearTimeout` / `clearInterval` / `clearImmediate` 只按句柄查表，
@@ -598,6 +627,8 @@ function isStructuredCloneHost(fn: unknown): boolean {
  * 上面那条「symbol 载体 ⇒ may TypeError」的推理对它不成立 ⇒ 单独分档：
  * 可克隆形态**不记抛**（native 也不抛 ⇒ 原口径是假红）；不可克隆形态记
  * **DataCloneError**（宿主 DOMException 的 name，**不是 TypeError**）。
+ * BUG-517：单实参且可克隆性确定时，结果保留实参形状 / 域（新对象身份），
+ * 不再一律 unknown；可克隆性未知仍记 may-throw DataCloneError + unknown。
  */
 function callHostGlobalLiteralOnly(
   name: string,
@@ -627,7 +658,8 @@ function callHostGlobalLiteralOnly(
           jsArgs.push(lv.value);
           continue;
         }
-        // 抽象实参：Abs 不可喂宿主 ⇒ 保守 unknown；throws 面按可克隆性分档
+        // 抽象实参：Abs 不可喂宿主 ⇒ 不走宿主真执行；throws 面按可克隆性
+        // 分档，结果域见下方（可克隆时保留形状 / 域，BUG-517）
         abstractArg = true;
         const v = cloneabilityOf(a as Abs);
         cloneVerdict = mergeCloneability(cloneVerdict, v);
@@ -659,14 +691,20 @@ function callHostGlobalLiteralOnly(
     }
   }
   if (structured && abstractArg) {
-    // 可克隆形态 ⇒ **不记抛**（native 也不抛）；可克隆性未知 ⇒ 记
-    // DataCloneError（实参本身可能是函数等不可克隆形态）
+    // 可克隆性未知 ⇒ 记 DataCloneError（实参本身可能是函数等不可克隆形态），
+    // 结果保持 unknown（实参域不足以确定克隆结果）
     if (cloneVerdict === "unknown") {
       recordMayThrow({
         kind: "DataCloneError",
         cause: `${name}(...) host call may throw DataCloneError (argument may not be cloneable)`,
       });
+      return unknown;
     }
+    // BUG-517：可克隆形态 ⇒ **不记抛**（native 也不抛）。仅**单实参**的抽象
+    // 可克隆值建模克隆结果（保留原形状 / 域，新对象身份）；带 options /
+    // transfer 列表等多实参调用保持原有保守 unknown（transfer 语义未建模，
+    // 不臆造结果）。
+    if (args.length === 1) return structuredCloneAbsOf(args[0] as Abs);
     return unknown;
   }
   try {

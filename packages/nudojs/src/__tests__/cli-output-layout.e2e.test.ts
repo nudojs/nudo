@@ -2,19 +2,16 @@
  * 缺陷报告类别 08 ——「产物落盘与文件集合」8 条回归钉：
  *
  * - 无方法的类 / 纯 namespace 模块的 `export` 空产物早退
- * - `migrate strip` 把 `.ts` 与 `.cts` 映射到同一产物路径
  * - 目标越出 cwd 时 diff 头拼成 `--- a//<绝对路径>`
  * - 第二道空产物早退丢弃已组装好的 `dtsChunks`
  * - `.mjs/.mts/.cjs/.cts` 源恒写 `<stem>.d.ts`（TS 永不查）
  * - dts 相对说明符重基到**源文件**而非产物旁边的兄弟声明
- * - `standard --out` 按函数名落盘且从不回收陈旧产物
- * - `migrate verify` 目录扫描不套用「产物压掉同 stem 源」规则
  *
  * 夹具一律 `writeSrcTsconfig` ⇒ 子进程解析 `@nudojs/*` 到仓内 `src`，
  * 不测上一次构建的 dist。
  */
 import { describe, it, expect } from "vitest";
-import { mkdirSync, mkdtempSync, writeFileSync, readFileSync, existsSync, readdirSync } from "node:fs";
+import { mkdtempSync, writeFileSync, readFileSync, existsSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runCliNode as runCli, writeSrcTsconfig } from "./helpers/run-cli.ts";
@@ -69,7 +66,7 @@ describe("类别 08 · 产物落盘与文件集合", () => {
       "function inner(x) { return x + 1; }\nfunction other() { return inner(2); }\nexport const VERSION = 1;\n",
     );
     const out = join(dir, "out");
-    const r = runCli(["export", join(dir, "m.js"), "--format", "all", "--out", out]);
+    const r = runCli(["export", join(dir, "m.js"), "--format", "dts", "--out", out]);
     expect(r.status).toBe(0);
     expect(r.stdout).not.toContain("No exported declarations found");
     expect(readIfExists(join(out, "m.d.ts"))).toContain("export declare const VERSION: 1");
@@ -106,58 +103,6 @@ describe("类别 08 · 产物落盘与文件集合", () => {
     const child = readIfExists(join(types, "child.d.ts"));
     expect(child).toContain('from "./base.js"');
     expect(child).not.toContain('from "../base.js"');
-  });
-
-  it("standard 重导出后回收上一轮的陈旧 <fn>.nudo.standard.ts", () => {
-    const dir = fixture("46");
-    const lib = join(dir, "lib.js");
-    const out = join(dir, "out");
-    writeFileSync(lib, "export function alpha(x) { return x + 1; }\nexport function beta(x) { return x * 2; }\n");
-    expect(runCli(["export", lib, "--format", "all", "--out", out]).status).toBe(0);
-    expect(readdirSync(out)).toContain("beta.nudo.standard.ts");
-
-    writeFileSync(lib, "export function alpha(x) { return x + 1; }\nexport function gamma(x) { return x * 3; }\n");
-    const again = runCli(["export", lib, "--format", "all", "--out", out]);
-    expect(again.status).toBe(0);
-    expect(again.stdout).toContain("removed stale");
-    expect(readdirSync(out)).toContain("gamma.nudo.standard.ts");
-    expect(readdirSync(out)).not.toContain("beta.nudo.standard.ts");
-  });
-
-  it(".cts → .cjs（与 tsc 一致），两个模块都留在产物面", () => {
-    const dir = fixture("26");
-    writeFileSync(
-      join(dir, "index.ts"),
-      "export const a: number = 1;\nexport function fa(): number { return a; }\n",
-    );
-    writeFileSync(
-      join(dir, "index.cts"),
-      "export const b: number = 2;\nexport function fb(): number { return b; }\n",
-    );
-    const r = runCli(["migrate", "strip", dir, "--write", "--no-draft", "--json"]);
-    expect(r.status).toBe(0);
-    expect(r.stdout).toContain("index.cjs");
-    expect(r.stdout).toContain("index.js");
-    // 后写不得覆盖先写：两个模块的内容都在产物面
-    expect(readIfExists(join(dir, "index.cjs"))).toContain("b = 2");
-    expect(readIfExists(join(dir, "index.js"))).toContain("a = 1");
-  });
-
-  it("verify 的扫描集合与 nudo check . 同口径（产物压掉同 stem 源）", () => {
-    const dir = fixture("67");
-    const src = join(dir, "src");
-    mkdirSync(src, { recursive: true });
-    writeFileSync(join(src, "n.ts"), "export function setDelay(ms) { return ms.toFixed(2); }\n");
-    writeFileSync(
-      join(src, "n.js"),
-      'export function setDelay(ms) { if (typeof ms === "number") return ms.toFixed(2); return 0; }\n',
-    );
-    const r = runCli(["migrate", "verify", dir, "--json"]);
-    expect(r.status).toBe(0);
-    const rows = JSON.parse(r.stdout) as Array<{ file: string; nudoOk: boolean }>;
-    expect(rows.length).toBe(1);
-    expect(rows[0]!.file).toContain("n.js");
-    expect(rows[0]!.nudoOk).toBe(true);
   });
 
   it("越出 cwd 的目标不再产出 a//<绝对路径> 的 diff 头", () => {

@@ -13,7 +13,6 @@ import { describe, it, expect, beforeEach } from "vitest";
 import type { Abs } from "@nudojs/core";
 import { analyzeFile, resetAllAnalysisCaches } from "../index.ts";
 import { generateDts } from "../emit/dts-generator.ts";
-import { absToZodSchemaModule } from "../emit/schema-generator.ts";
 import { tsAnnotationArgAbs } from "../ts-annotation.ts";
 
 const SRC = `export function pick(x: string | null): string { return x ?? ""; }
@@ -55,11 +54,5 @@ describe("TS 注解 nullish 成员的入口 Abs", () => {
     expect(dts).toMatch(/function pick\(x: string \| null\): string;/);
     expect(dts).toMatch(/function guarded\(x: string \| null\): string;/);
     expect(dts).not.toContain("string | unknown");
-  });
-
-  it("BUG-210 zod 入参投影：nullish 成员发布成 z.union([z.string(), z.null()])，不是 z.unknown()", () => {
-    const { source } = absToZodSchemaModule({ pickInput: tsAnnotationArgAbs("string | null") });
-    expect(source).toContain("z.union([z.string(), z.null()])");
-    expect(source).not.toContain("z.unknown()");
   });
 });

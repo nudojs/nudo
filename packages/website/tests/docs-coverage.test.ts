@@ -133,14 +133,8 @@ const ZH_STRUCT_ALLOWLIST: Record<string, Array<"fences" | "urls">> = {
 // ---------------------------------------------------------------------------
 // 规则 21 allowlist：已知且已复核的 zh/en 机器面差异（须带理由）。
 // 2026-10 逐条复核后：17 条 waiver 里 15 条判为**真实漏译**并已补齐（条目已删），
-// 余下 2 条为 zh 合法多于 en 的中文补充（散文段落数天然不等 ⇒ 逐段对齐不适用）。
+// 余下 1 条为 zh 合法多于 en 的中文补充（散文段落数天然不等 ⇒ 逐段对齐不适用）。
 const ZH_MIRROR_ALLOWLIST: Record<string, Array<"blocks" | "machine" | "tokens" | "rows" | "paras">> = {
-  // cli.md 的 `nudo export` 段：zh 多两段 en 没有的中文补充（`--dialect` 当前取值范围
-  // 与「export 是一次性出货命令、不接受 `--watch`」），两段内容已对着源码核对为真
-  // （packages/nudojs/src/export-format.ts：SCHEMA_DIALECTS 仅 ["zod"]；
-  // packages/nudojs/src/commands/export.ts：只有 --format / --dialect / --out）
-  // ⇒ en 28 段 / zh 30 段，逐段索引对齐对本页不适用。
-  "guides/cli.md": ["paras"],
   // error-faces.md 的开头：zh 多一段中文专有的「深读」指引（指向仓库内中文设计笔记
   // docs/errors-vs-typescript.md，并说明它已同时是站点页面），en 无对应段落 ⇒
   // en 9 段 / zh 10 段，逐段索引对齐对本页不适用。

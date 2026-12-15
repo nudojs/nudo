@@ -14,7 +14,7 @@ import type { Abs } from "../../abs.ts";
 import { abs, unknown, litValue, strLit } from "../../abs.ts";
 import { isSymbolAbs } from "../../builtins.ts";
 import { errorTypeAbs, recordMayThrow } from "../may-throw.ts";
-import { NudoThrow } from "../runtime.ts";
+import { NudoThrow } from "../../state/runtime-state.ts";
 
 /**
  * Bug 65/107：Number/BigInt.prototype 字面量实参域表（ToIntegerOrInfinity

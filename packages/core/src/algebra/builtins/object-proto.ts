@@ -25,12 +25,12 @@ import {
 } from "../collections.ts";
 import { absFunction, getFnImpl } from "../abs-fn.ts";
 import { lookupObjAccessor } from "../accessors.ts";
-import { getEvalClass } from "../exec/class-registry.ts";
-import { protoBrandOwnMember } from "../exec/runtime/members.ts";
+import { getEvalClass } from "../state/class-registry.ts";
+import { protoBrandOwnMember } from "../state/brand-tables.ts";
 import { classNameOfValue } from "../class-mark.ts";
-import { NudoThrow } from "../exec/nudo-throw.ts";
+import { NudoThrow } from "../diagnostics/nudo-throw.ts";
 import { $call } from "../exec/call.ts";
-import { errorTypeAbs } from "../exec/may-throw.ts";
+import { errorTypeAbs } from "../diagnostics/may-throw.ts";
 import { str, boolPrim, noBody, peelBrand } from "./shared.ts";
 import { isErrorCtorName } from "./error.ts";
 import { getPropFlags, setPropFlags } from "./invariants.ts";

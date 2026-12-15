@@ -6,8 +6,7 @@
  *   参数位与返回位由契约声明，权威。
  * - 观测面（observation）：case 见证（call@/entry@）—— 无契约时的兜底。
  *
- * 本模块只做**选择**（纯口径，不产出产物面）；产物面由 zod / standard / guard / dts
- * 各面模块承担。
+ * 本模块只做**选择**（纯口径，不产出产物面）；产物面由 dts 面模块承担。
  */
 import { dirname } from "node:path";
 import {

@@ -24,7 +24,7 @@ import { leqAbs } from "./leq.ts";
 import { NudoThrow } from "./diagnostics/nudo-throw.ts";
 import { errorTypeAbs, recordMayThrow } from "./diagnostics/may-throw.ts";
 import { isSymbolAbs } from "./key/symbol-id.ts";
-import { copyMatchIterTables } from "./exec/match-iter.ts";
+import { copyMatchIterTables } from "./state/match-iter.ts";
 import type { HofSite, RelSource } from "./hof-types.ts";
 
 // --- P2 types（定义在 hof-types.ts，重导出保持稳定导入路径）---

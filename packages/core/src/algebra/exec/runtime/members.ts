@@ -30,7 +30,7 @@ import { evalSumMembers, evalSumMembersInPlace } from "./sum-parts.ts";
 import { TYPED_ARRAY_ELEMENT } from "../../builtins/shared.ts";
 import { OBJECT_PROTO_NAMES, arrayProtoMemberForKey } from "../member-diag.ts";
 import { $call } from "../call.ts";
-import { proxyPartsOf, proxyTrapOf } from "../match-iter.ts";
+import { proxyPartsOf, proxyTrapOf } from "../../state/match-iter.ts";
 // 族 57 · 第 6 条 ②：符号键的**槽寻址键**（well-known → "@@X"；用户符号 →
 // "@@sym#<身份 id>"）——普通对象面的符号槽寻址单一事实源（片 W7 建）。
 import { symbolSlotKeyOf } from "./containers/symbol-slot.ts";
@@ -44,9 +44,9 @@ import { hostFnWriteTarget } from "./containers/member.ts";
 import { guardedPrologueEntry } from "./containers/guarded-entry.ts";
 import { invalidateLenTerm } from "./containers/tuple-view.ts";
 import { arrayLengthIsNonConfigurable } from "./array-length.ts";
-import { getEvalClass, lookupClassValue, BUILTIN_ERROR_SUPER, fnProtoOf, isFnProtoAbs, carryClassSpec, markKnownEmptyInstanceCtor, classSpecOfAbs, type EvalClassSpec } from "../class-registry.ts";
+import { getEvalClass, lookupClassValue, BUILTIN_ERROR_SUPER, fnProtoOf, isFnProtoAbs, carryClassSpec, markKnownEmptyInstanceCtor, classSpecOfAbs, type EvalClassSpec } from "../../state/class-registry.ts";
 import { classNameOfValue, markClassValue } from "../../class-mark.ts";
-import { NudoThrow, noBody, throwStrictWrite, clearStaleTermPred, asAbsVal, $lit, litTruth, proxyTargetInnerObj } from "./state.ts";
+import { NudoThrow, noBody, throwStrictWrite, clearStaleTermPred, asAbsVal, $lit, litTruth, proxyTargetInnerObj } from "../../state/runtime-state.ts";
 import { $objAccessor, lookupObjAccessor, accessorTable } from "../../accessors.ts";
 // Bug 230：Proxy [[Delete]] 规范不变量的单一实现（S9 落在 builtins/object/
 // descriptor.ts）——delete 运算符路径（$delRes）接线；Reflect.deleteProperty
@@ -55,10 +55,10 @@ import { enforceProxyDeleteInvariant } from "../../builtins/object/descriptor.ts
 // Bug 194：`delete X.prototype.m` 的方法注册表侧移除钩子（S8 落在
 // exec/class/declare.ts）——引擎的类方法不在原型对象的槽里，只删槽不留痕。
 import { deleteProtoMethod, bindCtorFacetOf } from "../class/declare.ts";
-// brand 静态表群已拆出到 ./brand-tables.ts（纯数据表 + 纯函数叶子，不反向
+// brand 静态表群已拆出到 ../../state/brand-tables.ts（纯数据表 + 纯函数叶子，不反向
 // import 本文件）；下列 re-export 维持既有 import 面，消费方零改动。
 // brandHasProtoMember 依赖本文件的 evalClassChain/chainProtoSlotOf ⇒ 留守。
-import { BUILTIN_BRAND_ACCESSORS, BUILTIN_BRAND_METHODS, FUNCTION_PROTO_NAMES, PROMISE_PROTO_NAMES, ITERABLE_BRANDS } from "./brand-tables.ts";
+import { BUILTIN_BRAND_ACCESSORS, BUILTIN_BRAND_METHODS, FUNCTION_PROTO_NAMES, PROMISE_PROTO_NAMES, ITERABLE_BRANDS } from "../../state/brand-tables.ts";
 export {
   BUILTIN_BRAND_ACCESSORS,
   BUILTIN_BRAND_METHODS,
@@ -72,7 +72,7 @@ export {
   protoOwnKeysOf,
   brandLengthSlotValue,
   openIndexValueOf,
-} from "./brand-tables.ts";
+} from "../../state/brand-tables.ts";
 
 // 访问器侧表已下沉到 ../../accessors.ts（叶子模块，objects.ts join 共用）
 

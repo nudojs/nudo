@@ -20,7 +20,7 @@ import {
   unknownKeyMapWriteCount,
 } from "../../collections.ts";
 import { joinAbs, objOf } from "../../objects.ts";
-import { NudoThrow, isNudoThrow, undef, asAbsVal, litTruth, isDefinitelyTrue, isDefinitelyFalse, currentExecPhi, withExecPhi, isNudoReturn, isNudoBreak, isNudoContinue, confPartial, confPartialPacked, NudoReturn, NudoLoopSignal, withAbstractForkArm, loopExitsAls, pushThrowExit } from "./state.ts";
+import { NudoThrow, isNudoThrow, undef, asAbsVal, litTruth, isDefinitelyTrue, isDefinitelyFalse, currentExecPhi, withExecPhi, isNudoReturn, isNudoBreak, isNudoContinue, confPartial, confPartialPacked, NudoReturn, NudoLoopSignal, withAbstractForkArm, loopExitsAls, pushThrowExit } from "../../state/runtime-state.ts";
 import { $arr } from "./containers.ts";
 import {
   notePromiseExecutorFork,
@@ -345,7 +345,7 @@ export function $fork(test: Abs, consequent: () => Abs, alternate?: () => Abs): 
 export { DEFAULT_MAX_LOOP_ITERS, MAX_CONCRETE_LOOP_ITERS, LOOP_TRUNCATION_LABEL } from "./loop-budget.ts";
 import { DEFAULT_MAX_LOOP_ITERS, MAX_CONCRETE_LOOP_ITERS, LOOP_TRUNCATION_LABEL } from "./loop-budget.ts";
 import { makeLoopWidener, arrayFamilyElementDomain } from "./loop-widen.ts";
-import { applyInvariantsToPack } from "./invariant-apply.ts";
+import { applyInvariantsToPack } from "../../state/invariant-apply.ts";
 // Bug 215：出口 join 的不变式实施收口（$whileSeq 的 applyExitJoin 闭包消费）
 import { applyLoopExitJoin } from "./loop-exit-join.ts";
 

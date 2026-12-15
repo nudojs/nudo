@@ -9,7 +9,7 @@ description: "Abs —— Nudo 如何表示接近运行时的变量（shape × te
 
 Abs 可以精确到单个具体值（`42`、`"hello"`），也可以覆盖共享某些特征的*所有*值（「任意数字」「字面量 1」）。
 
-**Abs**（`shape × term × pred × conf`）是*唯一*的类型系统：可计算的值，其约束参与代数（`x > 0` ⇒ `x + 1 > 1`）。分析、inlay 展示、签名与投影（`.d.ts` / zod / guard）全部直接消费 Abs；不存在独立 IR。生产分析是 Abs 原生的——没有东西读回投影。
+**Abs**（`shape × term × pred × conf`）是*唯一*的类型系统：可计算的值，其约束参与代数（`x > 0` ⇒ `x + 1 > 1`）。分析、inlay 展示、签名与 `.d.ts` 投影全部直接消费 Abs；不存在独立 IR。生产分析是 Abs 原生的——没有东西读回投影。
 
 ## 四个组成
 
@@ -27,7 +27,7 @@ Abs 可以精确到单个具体值（`42`、`"hello"`），也可以覆盖共享
 | `partial` | 集合内容不完整 |
 | `opaque` | 无可用内容（预算截断、求值失败） |
 
-仅 `exact` / `path` 会投影进 dts / schema 细节。
+仅 `exact` / `path` 会投影进 dts 细节。
 
 ![Abs 解剖 —— shape × term × pred × conf](/img/abs-anatomy.svg)
 
@@ -103,7 +103,7 @@ number | string       // 异构联合
 
 **规则（Nudo 展示面）：** 无约束入口参数显示为 **`any`**，绝不显示为 `unknown`。CLI / `check` 签名遵循此契约。**此规则只约束 Nudo 自己的展示 / CLI 输出**，不管辖 TypeScript 声明产物。
 
-**TS 投影面（2026-11-06 裁定）：** Nudo 的 `any` 表示「任意 JS 值、无约束」，对应 TypeScript 的 **`unknown`**（top，消费方须先收窄），**不是** TS 的 `any`（关闭类型检查的逃生舱）。因此 `.d.ts` 与 zod / standard / guard 三面校验器一样，把 Nudo `any` 与 Nudo `unknown` 都投影成 TS `unknown`。`.d.ts` 里未收窄的无约束返回值触发 TS2571 是**正确的类型安全提示**，不是假红（见 Bug 544）。
+**TS 投影面（2026-11-06 裁定）：** Nudo 的 `any` 表示「任意 JS 值、无约束」，对应 TypeScript 的 **`unknown`**（top，消费方须先收窄），**不是** TS 的 `any`（关闭类型检查的逃生舱）。因此 `.d.ts` 把 Nudo `any` 与 Nudo `unknown` 都投影成 TS `unknown`。`.d.ts` 里未收窄的无约束返回值触发 TS2571 是**正确的类型安全提示**，不是假红（见 Bug 544）。
 
 ---
 

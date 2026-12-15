@@ -47,8 +47,9 @@ import {
 } from "../../builtins.ts";
 import { makeMapAbs, makeSetAbs, ctorArgDefinitelyInvalid, makeWeakCollectionAbs } from "../../collections.ts";
 import { typedArrayElementOf, numPrim } from "../../builtins/shared.ts";
-import { $set, asAbsVal, callAtFunctionBoundary, clearStaleTermPred, NudoThrow } from "../runtime.ts";
-import { pushCtorFrame, popCtorFrame, withNewTargetReset, throwStrictWrite } from "../runtime/state.ts";
+import { $set } from "../runtime/containers.ts";
+import { asAbsVal, callAtFunctionBoundary, clearStaleTermPred, NudoThrow } from "../../state/runtime-state.ts";
+import { pushCtorFrame, popCtorFrame, withNewTargetReset, throwStrictWrite } from "../../state/runtime-state.ts";
 import { $call, routeApplyThrows } from "../call.ts";
 // 直连 calls.ts（不经 barrel）：原单文件（declare.ts）拓扑中本导入伴随
 // 「模块体加载期即回调 setter」的 vite SSR barrel 再导出陷阱注释——构造期
@@ -56,7 +57,7 @@ import { $call, routeApplyThrows } from "../call.ts";
 import { evalEnterCall, evalExitCall, evalTruncatedAbs, isHostGlobalFn, blockHostSideEffect } from "../calls.ts";
 import { getFnImpl, absFunction, hostFnCtorFacet, isAbsApplyResult } from "../../abs-fn.ts";
 import { isDefinitelyUndefinedAbs } from "./this-member.ts";
-import { proxyPartsOf, proxyTrapOf } from "../match-iter.ts";
+import { proxyPartsOf, proxyTrapOf } from "../../state/match-iter.ts";
 import { errorTypeAbs, recordMayThrow } from "../may-throw.ts";
 import {
   registerEvalClass,
@@ -69,12 +70,12 @@ import {
   resolveChainSpec,
   classNameOfValue,
   type EvalClassSpec,
-} from "../class-registry.ts";
+} from "../../state/class-registry.ts";
 // BUG-188：绑定级原型身份（类规格 → 原型 brand）直连 ctor 叶子。
 import { protoBrandForSpec } from "../../builtins/ctor.ts";
 import { rebrandClassAbs } from "./rebrand.ts";
 import { ARRAY_PROTO_METHOD_NAMES } from "../member-diag.ts";
-import { getProtoMethodDispatch } from "../hooks.ts";
+import { getProtoMethodDispatch } from "../../state/hooks.ts";
 import { notePendingSuper, clearPendingSuper, superCalledFor } from "../super-access.ts";
 
 /** 类值/实例 → 定义 spec 的身份查询（BUG-172：侧表在 class-registry.ts） */

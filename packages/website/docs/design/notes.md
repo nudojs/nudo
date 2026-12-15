@@ -25,6 +25,8 @@ Architecture truth lives in the repository, not on this site: [`docs/design/`](h
 | [`nan-finite-contracts.md`](https://github.com/nudojs/nudo/blob/main/docs/design/nan-finite-contracts.md) | NaN-aware contract vocabulary (`number().finite()`) and sound relation-complement accumulation for sequential guard clauses (issue #185) | Landed (2026-11-14) |
 | [`generator-laziness.md`](https://github.com/nudojs/nudo/blob/main/docs/design/generator-laziness.md) | Generator bodies still run eagerly (Bug 212): why lazy generators are not implementable inside the current eager-snapshot model, the affected consumers, and the minimal transpile-side path to a sound over-approximation | Architecture debt (documented) |
 | [`architecture-debt.md`](https://github.com/nudojs/nudo/blob/main/docs/design/architecture-debt.md) | The 10 items blocked at the evaluation-model / `Abs`-representation layer (eager generator bodies, missing throws channel on relation/apply results, union dispatch by member name, no overload slot on fn shapes) — why they need dedicated scheduling | Architecture debt (ledger) |
+| [`semantic-decision-layer.md`](https://github.com/nudojs/nudo/blob/main/docs/design/semantic-decision-layer.md) | Projection semantic decision layer: Evidence precedence, single widen-site policy, shared tuple/optional decisions | Landed (dts slice) |
+| [`ecosystem-rebuild-roadmap.md`](https://github.com/nudojs/nudo/blob/main/docs/design/ecosystem-rebuild-roadmap.md) | Rebuild roadmap for required ecosystem faces (guard / schema / standard / migrate) on top of the semantic layer | Planned |
 
 ## Decision records
 

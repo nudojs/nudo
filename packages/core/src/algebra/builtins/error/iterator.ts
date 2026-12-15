@@ -44,11 +44,11 @@ import { undefAbs, applyCallbackValue, validateCallableArg } from "../../hof.ts"
 import { pTrue } from "../../pred.ts";
 import { emptyEnv } from "../../ast-env.ts";
 import { defaultLeakBudget } from "../../diagnostics/leak.ts";
-import { NudoThrow } from "../../exec/nudo-throw.ts";
-import { errorTypeAbs, recordMayThrow } from "../../exec/may-throw.ts";
-import { litTruth } from "../../exec/runtime/state.ts";
+import { NudoThrow } from "../../diagnostics/nudo-throw.ts";
+import { errorTypeAbs, recordMayThrow } from "../../diagnostics/may-throw.ts";
+import { litTruth } from "../../state/runtime-state.ts";
 import { TUPLE_MATERIALIZE_CAP } from "../../containers.ts";
-import { registerGenElements, registerGenDrain, matchIterElements, genDrainViewOf } from "../../exec/match-iter.ts";
+import { registerGenElements, registerGenDrain, matchIterElements, genDrainViewOf } from "../../state/match-iter.ts";
 import { absFunction } from "../../abs-fn.ts";
 import { markFreshInstance } from "../../key/instance-id.ts";
 import { setPropFlags } from "../invariants.ts";

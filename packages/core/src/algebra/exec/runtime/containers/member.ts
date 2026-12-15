@@ -86,7 +86,7 @@ import {
 } from "../../../collections.ts";
 import { TUPLE_MATERIALIZE_CAP } from "../../../containers.ts";
 import { TYPED_ARRAY_ELEMENT } from "../../../builtins/shared.ts";
-import { proxyPartsOf, proxyTrapOf } from "../../match-iter.ts";
+import { proxyPartsOf, proxyTrapOf } from "../../../state/match-iter.ts";
 import { hostMethodAbs, hostSurfaceHit, hostSurfaceOfReceiver } from "../host-surface.ts";
 import {
   evalNamespaceCall,
@@ -123,7 +123,7 @@ import { protoBrandForSpec, protoBrandSpecOf } from "../../../builtins/ctor.ts";
 import { collectionIteratorFor } from "../../../builtins/error/iterator.ts";
 import { urlSearchParamsSizeAbs, recomputeUrlAfterComponentSet } from "../../../builtins/error/web.ts";
 import { typedArrayAccessorAbs } from "../../../builtins/error/binary.ts";
-import { URL_WRITABLE_COMPONENTS } from "../brand-tables.ts";
+import { URL_WRITABLE_COMPONENTS } from "../../../state/brand-tables.ts";
 import { registerUrlSearchParamsParent } from "../url-live.ts";
 import {
   noteUnknownMemberMissing,
@@ -142,10 +142,10 @@ import {
   OBJECT_PROTO_NAMES,
 } from "../../member-diag.ts";
 import { errorTypeAbs, recordMayThrow } from "../../may-throw.ts";
-import { getEvalClass, lookupClassValue, fnProtoOf, classSpecOfAbs, carryClassSpec, type EvalClassSpec } from "../../class-registry.ts";
+import { getEvalClass, lookupClassValue, fnProtoOf, classSpecOfAbs, carryClassSpec, type EvalClassSpec } from "../../../state/class-registry.ts";
 import { classNameOfValue, markClassValue } from "../../../class-mark.ts";
 import { markFreshInstance, freshInstanceIdOf } from "../../../key/instance-id.ts";
-import { NudoThrow, undef, isOobUndef, throwStrictWrite, throwNullishWrite, NudoSilentWrite, clearStaleTermPred, asAbsVal, $lit, noBody, enforceProxyGetInvariant, hostFnKindOf } from "../state.ts";
+import { NudoThrow, undef, isOobUndef, throwStrictWrite, throwNullishWrite, NudoSilentWrite, clearStaleTermPred, asAbsVal, $lit, noBody, enforceProxyGetInvariant, hostFnKindOf } from "../../../state/runtime-state.ts";
 import { markDomainShared } from "../../../len-sharing.ts";
 import "../ops.ts";
 import { symbolAbsForSlotKey, hostSymbolForSlotKey } from "../symbol-key.ts";
@@ -758,7 +758,7 @@ function builtinSymbolMemberAbs(
  * re-export 已删（评审定案：环参与方的加载期注册必须直接 import hooks
  * 叶子，不得经再导出行中转，见 runtime-sentinel-regress 事故形态），
  * 直连是结构上唯一路径。 */
-import { getProtoMethodDispatch } from "../../hooks.ts";
+import { getProtoMethodDispatch } from "../../../state/hooks.ts";
 
 /** P2a：类方法一等值驻留侧表——按（定义类 spec, kind, 成员键）驻留。
  *  原生：静态方法挂**定义类**构造器、实例方法挂定义类 .prototype——

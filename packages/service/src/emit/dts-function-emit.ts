@@ -25,6 +25,7 @@ import {
   type DtsExportForm,
 } from "./dts-module-emit.ts";
 import { classMemberEntryPartsOf, dtsIdentifier } from "./dts-text.ts";
+import { contractParamsSupersedeHof } from "./semantic/evidence.ts";
 import {
   dtsReturnWidenOf,
   renderDtsSignature,
@@ -159,7 +160,7 @@ export function dtsFunctionDeclaration(
 ): { lines: string[]; params: Array<{ name: string; type: string }> } {
   // 手写契约参数面优先于 HOF 泛型快照：契约是用户申报的调用面；混合投影
   // （部分契约位 + 部分泛型位）会让泛型变元失去与 promoted 形参的定义关系
-  const hasContractParams = (contract?.params.length ?? 0) > 0;
+  const hasContractParams = contractParamsSupersedeHof(contract);
   const hofSig = hasContractParams ? undefined : computeHofSignature(fn);
   if (hofSig) {
     const returnType = contract?.return ? contractReturnTSType(contract.return) : hofSig.returnType;

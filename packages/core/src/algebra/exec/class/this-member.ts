@@ -18,8 +18,9 @@ import {
   markKeySetOpenAbs,
 } from "../../objects.ts";
 import { builtinSuperCtorOf } from "../runtime/members.ts";
-import { $get, $set, asAbsVal, clearStaleTermPred, NudoThrow } from "../runtime.ts";
-import { withNewTargetReset } from "../runtime/state.ts";
+import { $get, $set } from "../runtime/containers.ts";
+import { asAbsVal, clearStaleTermPred, NudoThrow } from "../../state/runtime-state.ts";
+import { withNewTargetReset } from "../../state/runtime-state.ts";
 import { $call } from "../call.ts";
 // 直连 member.ts（不经 containers barrel）：本模块体加载期即回调本 setter，
 // vite SSR 下 barrel 的 re-export 不是实例化期可用绑定（原单文件拓扑中

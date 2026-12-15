@@ -3,7 +3,7 @@
 > Status: **landed** — product CLI verbs, L2 entry-may-throw, any≠unknown display, test case reports, check JSON.
 > Primary verbs: `check` / `test` / `contract` / `export` / `health`.
 > Harvest is **not** a product verb — analysis auto-fills `@types` modules; env-package generation uses `@nudojs/harvester`.
-> Product flags: `--from`, `test --freeze`, `test --both-paths [--only]`, `export --format dts|guard|schema|standard|all` + `--dialect zod` + `export --out`.
+> Product flags: `--from`, `test --freeze`, `test --both-paths [--only]`, `export --format dts` + `export --out`.
 > Abs 架构真源：[`kernel-merge.md`](./kernel-merge.md)。
 > 限制与路线图：[`limitations.md`](./limitations.md)。
 
@@ -35,9 +35,8 @@ nudo — JavaScript types, computed
   nudo check <path> [--watch|-w]   # 门禁 + 签名表（Day 0/CI 唯一终端入口）
   nudo test <path> [--watch|-w]    # 逐 case 调用点真值 + 可选断言（debug；--both-paths 同轮对照指令/调用点见证）
   nudo contract <path>             # 契约：打印 / draft / emit 侧车契约
-  nudo export <path>               # 投影：dts | guard | schema | standard | all
+  nudo export <path>               # 投影：dts
   nudo health [paths] [--watch]    # 体检：分析错误 + 固化漂移
-  nudo migrate <action> [paths]    # 替代 TS 单向门：status|strip|verify|retire
 ```
 
 `init` 是 **setup 动词**（对齐 `tsc --init` 心智），不是一级产品动词：零配置项目首跑 `check` 全 L2 error 时，输出尾部会打印 `onboarding` 块指向 `init` / `contract --draft` / `--profile adoption`；有任一 `@nudo:*` 指令或 `package.json#nudo` 配置后即消失。门禁 exit 语义不因 onboarding 改变。
@@ -93,11 +92,8 @@ assertions
 | `nudo check` | Day 0 / CI 门禁；默认打印 signatures + L2 entry may-throw |
 | `nudo test` | case 报告 + 声明断言；`--from` 注入使用处；`--freeze` 固化见证 |
 | `nudo contract` | 打印 / `--draft` / `--emit` 侧车契约；`--from` 供域证据；**`--from-dts`** 逆向 `.d.ts`/TS 注解 → `@nudo:draft`（**不执法**，审阅后复制进 `*.nudo.js` 才是 L1） |
-| `nudo export` | 一次性投影：`dts` / `guard` / `schema`（`--dialect zod`）/ `standard` / `all`；`--out` 写出目录；TS 系列输入的 `dts` 权威 = TypeScript 编译器 emit（`--dts-authority auto/tsc`），nudo 通道仅在回流场景（显式请求 / CJS 风格 TS 输入）启用，tsc 声明里有 nudo 未观测到的值导出时保留 tsc 的声明（校验器面点名未投影的导出）；JS 输入与回流通道的产物都过有效性闸门（`--dts-gate`，默认 on）；`typescript` 不可解析或声明 emit 失败时 fail-closed（不落盘，exit 1） |
+| `nudo export` | 一次性投影：`dts`（唯一格式）；`--out` 写出目录；TS 系列输入的 `dts` 权威 = TypeScript 编译器 emit（`--dts-authority auto/tsc`），nudo 通道仅在回流场景（显式请求 / CJS 风格 TS 输入）启用，tsc 声明里有 nudo 未观测到的值导出时保留 tsc 的声明；JS 输入与回流通道的产物都过有效性闸门（`--dts-gate`，默认 on）；`typescript` 不可解析或声明 emit 失败时 fail-closed（不落盘，exit 1） |
 | `nudo health` | 分析错误 + 固化漂移（`--from` 再固化使用处证据并报 drift；`--from` 需显式 paths——不再默认扫 cwd，无 paths 时为 usage error）；`--watch` 可选 |
-| `nudo migrate` | **替代 TS 单向门**：`status` 审计 / `strip` 剥注解 + draft 侧车 / `verify`（唯一把 tsc 作为对照门禁双跑；`export --format dts` 只把 tsc 当声明发射器）/ `retire` 从 package.json 摘除 tsc 并写 `.nudo/migrate-retired.json` |
-
-**migrate 纪律**：产品终局是 `retire tsc`。`verify --with-tsc` 是迁移期对照，不得写成产品共存终态；`strip` 用 Nudo TS 剥除语义（enum 有风险，见 `strip-types` 注释）。
 
 ### 1.3 exit code 契约
 
@@ -109,8 +105,6 @@ assertions
 | `check --fix[ --write]` | 物化后**残余** error 级诊断 > 0（物化前的 error 不直接挡 exit——能被 [fix]/[adjust] 吃掉的已落盘计划）。**dry-run 反映磁盘未变的真实门禁状态**（计划中尚未应用的 error 仍计入残余，CI 门禁不因「可修」转绿）；`--write` 反映应用后剩余。`--fix` 与 `--json` / `--abs` / `--gha` / `--gitlab` / `--watch` / `--verbose` / `--from` / `--what-if` 组合为 usage error（物化面不与观察/机器面组合） |
 | `test`（含 `--json` / `--abs`） | 任一**声明断言**失败（合成 case / entry@ 不挡 exit） |
 | `health` | drift 或 analysis error；`--from` 路径错误（缺文件）也 exit 1（`--json` 下并入 `pathErrors[]` 且 `ok:false`） |
-| `migrate verify` | 任一文件 `nudo check` 不 ok（tsc 基线仅对照，不单独挡 exit） |
-| `migrate strip|retire` | 用法 / IO 错误（`retire --dry-run` 不写盘） |
 | `contract --emit --exit-on-diff` | 将写盘且有 diff（须同时 `--dry-run`；无 dry-run 时为 usage error） |
 | `test --freeze[=update] --dry-run --exit-on-diff` | 将写盘且有 diff（须同时 `--dry-run`；无 dry-run 时为 usage error） |
 
@@ -186,7 +180,7 @@ L2 `entryThrows` 解析顺序：
 - 把 `unknown` 与 `any` 在表格里并成同一格（如 `unknown`/`any` = 全集）。
 - 在 check 中对 `unknown`（失败）静默通过而不报引擎债相关诊断。
 
-**已记录例外（TS 投影面，2026-11-06 裁定）：** 上表的「无约束 ⇒ `any` / 推导失败 ⇒ `unknown`」分面**只约束 Nudo 展示 / CLI 输出**。Nudo `any` 的语义是「任意 JS 值、无约束」，在 TypeScript 里对应 **`unknown`**（top），不是 TS `any`（逃生舱）⇒ `nudo export` 的 `.d.ts` 把两者**都投影成 TS `unknown`**，与 zod / standard / guard 三面运行时校验器同口径。因此**未被调用（未观测）**的 export 参数在 `.d.ts` 里是 `unknown`，`nudo check` 的签名面仍打印 `any`；这不是两面相反裁决，而是同一 Abs 在两种语言里的忠实翻译。导出面与 check 面依旧**共用同一份签名数据源**（契约 / 调用点证据 / `entry@` 入口兜底）——**`@nudo:case` 调试见证不进导出面**（`caseMode: "none"`，与 check / LSP validate / vite 同档；见 BUG-044）。归一还让按「渲染为 unknown」触发的 stderr 点名提示覆盖主路径 ⇒ BUG-076 记录的「文档承诺 vs 实现」矛盾关闭。未收窄的 `unknown` 返回值触发 TS2571 属正确提示（Bug 544）。见 `packages/website/docs/guides/export-ecosystem.md`（en / zh-Hans 镜像同步维护）。
+**已记录例外（TS 投影面，2026-11-06 裁定）：** 上表的「无约束 ⇒ `any` / 推导失败 ⇒ `unknown`」分面**只约束 Nudo 展示 / CLI 输出**。Nudo `any` 的语义是「任意 JS 值、无约束」，在 TypeScript 里对应 **`unknown`**（top），不是 TS `any`（逃生舱）⇒ `nudo export` 的 `.d.ts` 把两者**都投影成 TS `unknown`**。因此**未被调用（未观测）**的 export 参数在 `.d.ts` 里是 `unknown`，`nudo check` 的签名面仍打印 `any`；这不是两面相反裁决，而是同一 Abs 在两种语言里的忠实翻译。导出面与 check 面依旧**共用同一份签名数据源**（契约 / 调用点证据 / `entry@` 入口兜底）——**`@nudo:case` 调试见证不进导出面**（`caseMode: "none"`，与 check / LSP validate / vite 同档；见 BUG-044）。归一还让按「渲染为 unknown」触发的 stderr 点名提示覆盖主路径 ⇒ BUG-076 记录的「文档承诺 vs 实现」矛盾关闭。未收窄的 `unknown` 返回值触发 TS2571 属正确提示（Bug 544）。见 `packages/website/docs/guides/export-ecosystem.md`（en / zh-Hans 镜像同步维护）。
 
 **允许（代数层已如此）：**
 
@@ -572,7 +566,7 @@ CLI 进程另有一条**内存预算**（env `NUDO_MEMORY_BUDGET_MB`，缺省 V8
 nudo check <path> [--watch]  Gate contracts + entry throws; print signatures (CI)
 nudo test <path> [--watch]   Report every inferred case; assert declared expectations
 nudo contract <path>         Draft / emit contracts
-nudo export <path>           Project dts / guard / schema / standard
+nudo export <path>           Project dts
 nudo health [paths]          Project health & drift
 
 Day 0   check（读签名）/ test（看 case） · Day 1   contract + check · Ecosystem   export

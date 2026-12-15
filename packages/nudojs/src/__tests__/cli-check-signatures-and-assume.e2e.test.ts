@@ -2,11 +2,10 @@
  * 模块套件：cli-check-signatures-and-assume（CLI e2e 分片；1 文件 = 1 worker）。
  */
 import { describe, it, expect, afterAll } from "vitest";
-import { mkdtempSync, rmSync, writeFileSync, readFileSync, readdirSync, mkdirSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname, basename } from "node:path";
 import { runCliTsx, repoRoot, runCliNode as runCli } from "./helpers/run-cli.ts";
-import { spawnSync } from "node:child_process";
 import { collectExternalRecords } from "../commands/shared.ts";
 import { PathError } from "@nudojs/service";
 import { tmpProject } from "./helpers/tmp-project.ts";
@@ -75,7 +74,7 @@ function dtsParamType(stdout: string): string {
 }
 
 describe("`@nudo:case` 调试见证不进发布面", () => {
-  it("dts 面：有调试见证与无证据的投影相同（形参是 unknown，不是 number）；zod / guard 面：放宽到 unknown（不再按那一次调试调用收窄）；与 nudo check 的签名同口径（发布面 = 门禁面）", () => {
+  it("dts 面：有调试见证与无证据的投影相同（形参是 unknown，不是 number）；与 nudo check 的签名同口径（发布面 = 门禁面）", () => {
   {
     const dir = fixture();
     const plain = runCliTsx(["export", join(dir, "plain.js"), "--format", "dts"]);
@@ -86,18 +85,6 @@ describe("`@nudo:case` 调试见证不进发布面", () => {
     expect(dtsParamType(withCase.stdout)).toBe(dtsParamType(plain.stdout));
     expect(dtsParamType(withCase.stdout)).toContain("unknown");
     expect(dtsParamType(withCase.stdout)).not.toContain("number");
-  }
-  {
-    const dir = fixture();
-    const plain = runCliTsx(["export", join(dir, "plain.js"), "--format", "all"]);
-    const withCase = runCliTsx(["export", join(dir, "lib.js"), "--format", "all"]);
-    expect(withCase.status).toBe(0);
-
-    expect(withCase.stdout).toContain("export const fInput = z.object({ x: z.unknown() })");
-    expect(withCase.stdout).not.toContain("x: z.number()");
-    // 与无证据的同形源一致
-    expect(withCase.stdout).toContain("export const fInput = z.object({ x: z.unknown() })");
-    expect(plain.stdout).toContain("export const fInput = z.object({ x: z.unknown() })");
   }
   {
     const dir = fixture();
@@ -165,7 +152,7 @@ function dtsSig(stdout: string): string {
 }
 
 describe("调试见证不得进入发布/打印面", () => {
-  it("dts：有 case 与无 case 逐字相同（均门禁口径 x: unknown）；schema：入参是宽松域（z.unknown），不是 case 的 z.number；guard：入参接受 string（实现允许 f(\"s\")）；`nudo contract` 打印面与 check 同口径（x: any）", () => {
+  it("dts：有 case 与无 case 逐字相同（均门禁口径 x: unknown）；`nudo contract` 打印面与 check 同口径（x: any）", () => {
   {
     const { dir, withCase, plain } = project();
     try {
@@ -173,26 +160,6 @@ describe("调试见证不得进入发布/打印面", () => {
       const b = dtsSig(runCliTsx(["export", plain, "--format", "dts"]).stdout);
       expect(a).toBe("export declare function f(x: unknown): number | string;");
       expect(a).toBe(b);
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  }
-  {
-    const { dir, withCase } = project();
-    try {
-      const out = runCliTsx(["export", withCase, "--format", "schema"]).stdout;
-      const inputLine = out.split("\n").find((l) => l.includes("fInput"))!;
-      expect(inputLine).toContain("z.unknown()");
-      expect(inputLine).not.toContain("z.number()");
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  }
-  {
-    const { dir, withCase } = project();
-    try {
-      const out = runCliTsx(["export", withCase, "--format", "guard"]).stdout;
-      expect(out).toContain(`typeof data === "string"`);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -549,48 +516,12 @@ function fixture(): string {
 }
 
 
-  it("zod / standard / guard 三面都保留 union（同一 zod 文件内 Input 与 Output 同口径）；运行时：standard 面拒绝契约违约值、接受契约允许值", () => {
+  it("dts 面保留契约 union", () => {
   {
     const dir = fixture();
-    const r = runCliTsx(["export", join(dir, "G.js"), "--format", "all"]);
+    const r = runCliTsx(["export", join(dir, "G.js"), "--format", "dts"]);
     expect(r.status).toBe(0);
-    // zod 返回面不再是 z.unknown()
-    expect(r.stdout).toMatch(/export const GOutput = z\.union\(\[/);
-    expect(r.stdout).not.toMatch(/export const GOutput = z\.unknown\(\)/);
-    // standard 节点是 union（不是 {"k":"unknown"}）
-    expect(r.stdout).toContain('"k":"union","members"');
-    // guard 不是恒真
-    expect(r.stdout).not.toMatch(/export function isGOutput\(value: unknown\): boolean \{\s*const data = value as unknown;\s*return true;/);
-    // dts 面保留 union（四面同口径）
     expect(r.stdout).toContain("kind: string; n: number } | { kind: string; s: string }");
-  }
-  {
-    const dir = fixture();
-    const out = join(dir, "out");
-    expect(runCliTsx(["export", join(dir, "G.js"), "--format", "standard", "--out", out]).status).toBe(0);
-    const name = readdirSync(out).find((f) => f.endsWith(".nudo.standard.ts"));
-    expect(name).toBeDefined();
-    const artifact = readFileSync(join(out, name!), "utf-8");
-
-    // artifact 里有类型标注 ⇒ 先剥类型再求值（node 的 strip-types）
-    writeFileSync(join(dir, "artifact.mts"), artifact, "utf-8");
-    const probe = join(dir, "probe.mjs");
-    writeFileSync(
-      probe,
-      [
-        `const m = await import(${JSON.stringify(join(dir, "artifact.mts"))});`,
-        'const v = m.GOutput["~standard"];',
-        'const bad = { kind: "z", q: 1 };',
-        'const good = { kind: "a", n: 1 };',
-        'console.log("bad", "issues" in v.validate(bad));',
-        'console.log("good", "issues" in v.validate(good));',
-        "",
-      ].join("\n"),
-      "utf-8",
-    );
-    const run = spawnSync(process.execPath, ["--experimental-strip-types", probe], { encoding: "utf8" });
-    expect(`${run.stdout}${run.stderr}`).toContain("bad true");
-    expect(`${run.stdout}${run.stderr}`).toContain("good false");
   }
 });
 
@@ -1075,25 +1006,7 @@ function fixture(files: Record<string, string>): string {
 const NUM = `export const num = { __nudoConstraint: true, prim: "number", preds: [] };\n`;
 
 
-  it("zod 入参面：契约覆盖的位 + 未覆盖的形参位都在（不丢位）；dts 面与 zod 面同口径：未覆盖的形参位在 dts 里也在", () => {
-  {
-    const dir = fixture({
-      "c605.nudo.js": NUM,
-      "partial605.js": [
-        `/// @nudo:import { num } from "./c605.nudo.js"`,
-        `/** @nudo:contract n num */`,
-        `export function f(n, other) { return n + other; }`,
-        `f(1, 2);`,
-        ``,
-      ].join("\n"),
-    });
-    const r = runCliTsx(["export", join(dir, "partial605.js"), "--format", "schema"]);
-    expect(r.status).toBe(0);
-    // 契约覆盖的位：契约 Abs
-    expect(r.stdout).toContain("n: z.number()");
-    // 未被契约覆盖的形参位：**不丢**（改前整个 `other` 位消失）
-    expect(r.stdout).toContain("other:");
-  }
+  it("dts 面：契约覆盖的位 + 未覆盖的形参位都在（不丢位）", () => {
   {
     const dir = fixture({
       "c605b.nudo.js": NUM,
@@ -1105,99 +1018,9 @@ const NUM = `export const num = { __nudoConstraint: true, prim: "number", preds:
         ``,
       ].join("\n"),
     });
-    const r = runCliTsx(["export", join(dir, "partial605b.js"), "--format", "all"]);
+    const r = runCliTsx(["export", join(dir, "partial605b.js"), "--format", "dts"]);
     expect(r.status).toBe(0);
     expect(r.stdout).toContain("export declare function f(n: number, other: number)");
-  }
-});
-
-
-});
-
-
-// ---------------------------------------------------------------------------
-// export — skip 函数的多条见证不进 Output 面（重钉 · 原 ）
-// ---------------------------------------------------------------------------
-describe("export — skip 函数的多条见证不进 Output 面（重钉 · 原 ）", () => {
-/**
- * `@nudo:skip` + 多条 case 见证时，**Output 面（返回面）不产出**：
- * 兜底只取「第 0 条断言见证」，而无断言的 case 是见证不是断言 ⇒ 兜底落空。
- *
- * 症状（改前）：两条 `@nudo:case` 见证（返回 4 / 6）的 skip 函数，zod 面只有
- * `<fn>Input`、**没有** `<fn>Output`；standard 面同样没有 Output；而**参数面**
- * 却 join 了全部见证（`z.union([z.literal(2), z.literal(3)])`）⇒ 同一函数两套口径。
- *
- * 根因（族 17 · S1）：`export/contract-face.ts` 的统一返回面兜底取
- * `fn.combinedAbs ?? asserted[0]?.abs`（**只**取第 0 条带断言的 case），而参数
- * 面走的是 `domainEvidenceCases`（join 全部域证据）。
- *
- * 修法（族 17 · S1）：返回面兜底改为 join **全部域证据见证**（与参数面同口径）。
- *
- * ⚠ **口径变更后的重钉**（本文件现行断言）：`@nudo:case` 是**调试见证**，
- * 不是契约产品（`docs/concepts/directives.md`：Cases are debug witnesses … not
- * the contract product）⇒ `nudo export` 以 `caseMode: "none"` 调分析器，
- * **发布面不消费 `@nudo:case`**。因此：
- * - 见证**不再**进 `<fn>Output` 面（也不进 `<fn>Input` 面）；
- * - 只带 `@nudo:case`、无契约的 skip 函数 ⇒ 发布面**没有** Output 校验器
- * （域证据为空 ⇒ 返回面无种子），这正是 的口径，不是 的缺陷；
- * - 见证返回值（4 / 6）**不**泄漏进产物。
- *
- * 仍钉住（与本次口径无关的真实行为）：函数**仍出现在产物**里（Input 面照常
- * 产出）、命令 exit 0。
- */
-
-
-
-
-
-
-const dirs: string[] = [];
-afterAll(() => {
-  for (const d of dirs) rmSync(d, { recursive: true, force: true });
-});
-
-function fixture(files: Record<string, string>): string {
-  const dir = mkdtempSync(join(tmpdir(), "nudo-bug-619-"));
-  dirs.push(dir);
-  for (const [name, content] of Object.entries(files)) {
-    writeFileSync(join(dir, name), content, "utf-8");
-  }
-  return dir;
-}
-
-const SKIP_CASES = [
-  `/**`,
-  ` * @nudo:skip`,
-  ` * @nudo:case "four" (2)`,
-  ` * @nudo:case "six" (3)`,
-  ` */`,
-  `export function twice(data) { return data * 2; }`,
-  ``,
-].join("\n");
-
-
-  it("zod 面：见证不进 Output 面，也不泄漏见证返回值；standard 面：同样没有 Output 校验器", () => {
-  {
-    const dir = fixture({ "skip619.js": SKIP_CASES });
-    const r = runCliTsx(["export", join(dir, "skip619.js"), "--format", "schema"]);
-    expect(r.status).toBe(0);
-    // 函数仍出现在产物里（Input 面照常产出）——与见证口径无关的真实行为
-    expect(r.stdout).toContain("twiceInput");
-    // 见证是调试见证，不进发布面 ⇒ 只带 `@nudo:case` 的 skip 函数
-    // 没有 Output 校验器（域证据为空 ⇒ 返回面无种子）
-    expect(r.stdout).not.toContain("twiceOutput");
-    // 见证返回值（4 / 6）不泄漏进产物
-    expect(r.stdout).not.toContain("z.literal(4)");
-    expect(r.stdout).not.toContain("z.literal(6)");
-  }
-  {
-    const dir = fixture({ "skip619b.js": SKIP_CASES });
-    const r = runCliTsx(["export", join(dir, "skip619b.js"), "--format", "standard"]);
-    expect(r.status).toBe(0);
-    // 函数仍出现在产物里（Input 面照常产出）
-    expect(r.stdout).toContain("twiceInput");
-    // 见证不进发布面 ⇒ 没有 Output 校验器
-    expect(r.stdout).not.toContain("twiceOutput");
   }
 });
 
@@ -1287,14 +1110,7 @@ const SIDECAR = [
 ].join("\n");
 
 
-  it("zod 入参面：点路径 ⇒ 嵌套 obj（不是字面量点号键）；dts 面保持嵌套形状（两面的节点形状一致）", () => {
-  {
-    const dir = fixture({ "dotpath620.js": SOURCE, "dotpath620.nudo.js": SIDECAR });
-    const r = runCliTsx(["export", join(dir, "dotpath620.js"), "--format", "schema"], { cwd: dir });
-    expect(r.status).toBe(0);
-    expect(r.stdout).toContain("card: z.object({ grade: z.string() })");
-    expect(r.stdout).not.toContain('"card.grade"');
-  }
+  it("dts 面保持嵌套形状（点路径契约投影成形）", () => {
   {
     const dir = fixture({ "dotpath620b.js": SOURCE, "dotpath620b.nudo.js": SIDECAR });
     const r = runCliTsx(["export", join(dir, "dotpath620b.js"), "--format", "dts"], { cwd: dir });

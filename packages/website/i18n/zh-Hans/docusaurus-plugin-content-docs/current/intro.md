@@ -47,7 +47,7 @@ issues
 
 [在 Playground 中查看](/playground)。
 
-**产品面：** **观察层**（Day 0）= `nudo check`（签名与诊断）。**契约层**（Day 1）= `nudo contract` + `nudo check`（显式契约）。生态 = `nudo export`（将 Abs 单向投影为 `.d.ts` / schema 等）。观察落在 check 签名与 IDE hover，不设独立观察动词。`nudo test` 为可选的调试用例报告。
+**产品面：** **观察层**（Day 0）= `nudo check`（签名与诊断）。**契约层**（Day 1）= `nudo contract` + `nudo check`（显式契约）。生态 = `nudo export`（将 Abs 单向投影为 `.d.ts` 声明）。观察落在 check 签名与 IDE hover，不设独立观察动词。`nudo test` 为可选的调试用例报告。
 
 ## 如何实现：执行，而非标注
 
@@ -65,7 +65,7 @@ issues
 | 你是 | 从这里开始 |
 |---------|------------|
 | 评估类型/检查门禁的 JS 工程师 | [心智模型](./getting-started/mental-model.md) → [快速开始](./getting-started/quick-start.md) → [nudo check](./guides/check.md) |
-| TypeScript 用户 | [Nudo vs TypeScript](./guides/vs-typescript.md) → [从 TS 迁移](./guides/migrating-from-typescript.md) |
+| TypeScript 用户 | [Nudo vs TypeScript](./guides/vs-typescript.md) → [TypeScript 输入](./guides/migrating-from-typescript.md) |
 | 现有 JS 包 | [迁移现有 JS](./guides/migrating-js.md) → [契约](./guides/contract.md) |
 | 自动化流水线 / 平台 | [Recipes](./guides/recipes.md) → [诊断](./reference/diagnostics.md) → [错误对照](./guides/error-faces.md) |
 | AI 编码 agent / 工具链 | [Agents](./reference/agents.md) → [Agent integration](./guides/agent-integration.md) → [API · agent](./api/agent.md) |
@@ -78,7 +78,7 @@ issues
 |-------|----------------|--------------|
 | **观察层**（Day 0） | 普通 JS + 调用点 | `check` 签名与 L2 入口 may-throw 诊断 |
 | **契约层**（Day 1） | `*.nudo.js` / `@nudo:contract` | L1 义务（`actual ⊭ expected`） |
-| **生态** | 无需额外 | `export` 投影 dts / guard / schema |
+| **生态** | 无需额外 | `export` 投影 `.d.ts` 声明 |
 | **进阶** | Abs 代数、env、mock | 字符串/数字代数、高阶函数、模块图 |
 
 ![观察层 → 契约层 → 生态](/img/day0-day1-ecosystem.svg)

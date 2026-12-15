@@ -27,7 +27,7 @@ Nudge for agents: **do not trust declarations. Run `nudo check --json`. The `act
 | Next step | `issues[].actions[]` — `draft` / `relax` / `callsite` / … + optional `command` |
 | Honesty | `any` ≠ `unknown`; **`budget.truncated`** when results widened |
 | Fast loops | Edit-path checks stay cheap vs `tsc.LS` |
-| Exit | `migrate retire` — one gate, not dual-run |
+| End state | `nudo check` — one gate, signatures always printed |
 
 ```json
 {
@@ -50,7 +50,6 @@ Primary gate: npx nudojs check <path>.
 Prefer issues[].actions[] over parsing suggestion prose.
 Do not invent body-AST obligations. @nudo:case is debug-only.
 Entry params print as any; unknown = inference failed.
-Leaving tsc: npx nudojs migrate status|strip|verify|retire (exit is retire).
 ```
 
 ## What to measure (do not debate “feels agent-friendly”)
@@ -131,11 +130,11 @@ npx nudojs contract --draft src/app.js --json    # draftSource + unified diff
 - Do **not** rewrite JS → TS “for types”.
 - Do **not** invent body-AST obligations.
 - Do **not** silence `unknown` with a fabricated `@returns`.
-- Do **not** present dual `tsc` + `nudo check` as the end state — exit is **`migrate retire`**.
+- Do **not** present dual `tsc` + `nudo check` as the end state — `nudo check` is the gate for Nudo-owned files.
 
 ## Next
 
 - [Agents](../reference/agents.md) — rules + few-shot fix pairs
 - [Error faces](./error-faces.md) — human-readable `actual ⊭ expected`
 - [Mental model](../getting-started/mental-model.md)
-- [Migrate from TypeScript](./migrating-from-typescript.md) — retire tsc
+- [Migrate from TypeScript](./migrating-from-typescript.md) — TypeScript input and adoption

@@ -11,14 +11,14 @@ import {
   mapEntriesAbs,
   setElementsAbs,
 } from "../../../collections.ts";
-import { matchIterElements } from "../../match-iter.ts";
+import { matchIterElements } from "../../../state/match-iter.ts";
 import { errorTypeAbs } from "../../may-throw.ts";
 import {
   NudoThrow,
   asAbsVal,
   callAtFunctionBoundary,
   undef,
-} from "../state.ts";
+} from "../../../state/runtime-state.ts";
 import { MAX_CONCRETE_LOOP_ITERS } from "../loop-budget.ts";
 
 

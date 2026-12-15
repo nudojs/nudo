@@ -25,7 +25,7 @@ import {
   replayGenDeferred,
   userIterLenOf,
   userIterOf,
-} from "../../match-iter.ts";
+} from "../../../state/match-iter.ts";
 import { errorTypeAbs, recordMayThrow } from "../../may-throw.ts";
 import {
   NudoThrow,
@@ -34,7 +34,7 @@ import {
   isNudoContinue,
   isNudoThrow,
   undef,
-} from "../state.ts";
+} from "../../../state/runtime-state.ts";
 import { anyMemberResult } from "../../member-diag.ts";
 import { makeLoopWidener } from "../loop-widen.ts";
 import { genReturnAtOf } from "../gen-return-at.ts";

@@ -5,13 +5,13 @@
  */
 import type { Abs } from "../../../abs.ts";
 import { abs, litValue, unknown } from "../../../abs.ts";
-import { $lit } from "../state.ts";
+import { $lit } from "../../../state/runtime-state.ts";
 import {
   drainGenElements,
   genDrainViewOf,
   matchIterElements,
   replayGenDeferred,
-} from "../../match-iter.ts";
+} from "../../../state/match-iter.ts";
 import {
   boxedStringChars,
   typedArrayIterElems,

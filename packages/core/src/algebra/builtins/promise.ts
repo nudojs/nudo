@@ -29,8 +29,8 @@ import {
 } from "../call-budget.ts";
 import { numPrim, str, boolPrim, noBody } from "./shared.ts";
 import { setPropFlags } from "./invariants.ts";
-import { NudoThrow } from "../exec/nudo-throw.ts";
-import { errorTypeAbs, recordMayThrow } from "../exec/may-throw.ts";
+import { NudoThrow } from "../diagnostics/nudo-throw.ts";
+import { errorTypeAbs, recordMayThrow } from "../diagnostics/may-throw.ts";
 
 /**
  * Bug 1126/1148：live promise 的 **pending 态**（体尚未 settle）与 **waiter

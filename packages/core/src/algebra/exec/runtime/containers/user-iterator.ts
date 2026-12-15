@@ -12,9 +12,9 @@ import {
   registerUserIterLen,
   replayGenDeferred,
   userIterOf,
-} from "../../match-iter.ts";
+} from "../../../state/match-iter.ts";
 import { getFnImpl } from "../../../abs-fn.ts";
-import { classSpecOfAbs, lookupClassValue } from "../../class-registry.ts";
+import { classSpecOfAbs, lookupClassValue } from "../../../state/class-registry.ts";
 import { $call } from "../../call.ts";
 import { $get } from "./member.ts";
 import {
@@ -23,7 +23,7 @@ import {
   litTruth,
   noBody,
   undef,
-} from "../state.ts";
+} from "../../../state/runtime-state.ts";
 import { errorTypeAbs, recordMayThrow } from "../../may-throw.ts";
 
 export const USER_ITER_MAX_STEPS = 1024;

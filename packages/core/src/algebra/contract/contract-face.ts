@@ -34,7 +34,7 @@
 import type { Abs } from "../abs.ts";
 import { litValue } from "../abs.ts";
 import { pTrue, predVars } from "../pred.ts";
-import { currentAssumePremises } from "../exec/runtime.ts";
+import { currentAssumePremises } from "../state/phi.ts";
 import { leqAbs } from "../leq.ts";
 import {
   constraintAdmitsNullish,

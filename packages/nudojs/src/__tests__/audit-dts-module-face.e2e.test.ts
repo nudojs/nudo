@@ -71,19 +71,4 @@ describe("D6 · dts 模块面投影", () => {it("`export default {…}` / 数组
     // 形参名 = 模式里写得出来的键（`card`）；嵌套形状由**类型**承载
     expect(out).toContain("({ card }: { card: { grade: string } })");
   }, 60000);
-
-  it("`<fn>Input` 的顶层键是解构字段名（不是内部占位 `_p0`）", () => {
-    const dir = fixture({
-      "e.js": "export function nestedField({ card }) { return card.grade; }\n",
-      "e.nudo.js": [
-        'import { fn, shape, string } from "@nudojs/core";',
-        "export const nestedField = fn({ card: shape({ grade: string() }) });",
-        "",
-      ].join("\n"),
-    });
-    const r = runCliTsx(["export", "--format", "schema", join(dir, "e.js")]);
-    expect(r.status).toBe(0);
-    expect(r.stdout).toContain("nestedFieldInput = z.object({ card:");
-    expect(r.stdout).not.toContain("_p0");
-  }, 60000);
 });

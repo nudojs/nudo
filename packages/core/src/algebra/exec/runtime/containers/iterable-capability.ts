@@ -6,9 +6,9 @@
 import type { Abs } from "../../../abs.ts";
 import { abs, litValue, strLit, unknown } from "../../../abs.ts";
 import { joinAbs } from "../../../objects.ts";
-import { $lit } from "../state.ts";
+import { $lit } from "../../../state/runtime-state.ts";
 import { anyMemberResult } from "../../member-diag.ts";
-import { getEvalClass } from "../../class-registry.ts";
+import { getEvalClass } from "../../../state/class-registry.ts";
 import {
   collectionExactLen,
   isMapAbs,
@@ -24,7 +24,7 @@ import {
   drainGenElements,
   genDrainViewOf,
   matchIterElements,
-} from "../../match-iter.ts";
+} from "../../../state/match-iter.ts";
 import { abstractSeqElementOf } from "../../../builtins/error/iterator.ts";
 import { TYPED_ARRAY_ELEMENT } from "../../../builtins/shared.ts";
 import { genElementsOf } from "./elems.ts";

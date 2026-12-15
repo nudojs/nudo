@@ -6,7 +6,7 @@
 import type { Abs } from "../../abs.ts";
 import { termEquals, type Term } from "../../term.ts";
 import type { Pred } from "../../pred.ts";
-import { currentAssumePremises } from "./state.ts";
+import { currentAssumePremises } from "../../state/runtime-state.ts";
 
 /**
  * issue #165：局部量引理锚定。`@nudo:assume <name> <= <name>` 从仅形参扩展到

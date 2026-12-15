@@ -3,7 +3,7 @@
  */
 import type { Abs } from "../abs.ts";
 import { abs } from "../abs.ts";
-import { getEvalClass } from "../exec/class-registry.ts";
+import { getEvalClass } from "../state/class-registry.ts";
 
 export const noBody = { type: "BlockStatement", body: [], directives: [] } as never;
 

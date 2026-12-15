@@ -6,8 +6,8 @@
 > 产品动词：`check` / `test` / `contract` / `export` / `health`。
 > 配置键：`package.json#nudo.contract.*`（`autoBind` / `emit`）。
 > 术语：全仓统一用 **contract**；仅 TypeScript `interface` 关键字、Babel AST `TSInterface*` 与历史发布记录保留旧词。
-> 相关 flags：`--from`；`test --freeze` 仅 debug 见证固化；`export --format` / `--dialect zod` / `--out`。
-> 序列化 API：`CaseJson`（test 报告面）/ `absToSchemaSource`（schema 投影）。
+> 相关 flags：`--from`；`test --freeze` 仅 debug 见证固化；`export --format dts` / `--out`。
+> 序列化 API：`CaseJson`（test 报告面）。
 
 ---
 
@@ -89,7 +89,7 @@
 11. **配置键是 `package.json#nudo.contract.*`**，不另设配置文件。
 12. **`test --freeze` 不是契约固化路径**；契约固化是 `contract --emit`。
 13. gold 门禁：`constraint-violated` 码名与语义不动；`contract-*` 只增夹具。
-14. dts / schema 是 Abs 的**单向有损投影**（`absToSchemaSource` / CaseJson 等），分析从不读回投影。
+14. dts 是 Abs 的**单向有损投影**（与 CaseJson 同属序列化面），分析从不读回投影。
 
 ---
 

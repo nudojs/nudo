@@ -90,4 +90,4 @@ fix:  nudo contract --draft
 
 `nudo check` 是唯一的门禁，签名**即使成功也打印**——未约束的入口参数显示为 `any`，真正的 `unknown` 意味着推断失败。有意的 `throw` 以 L2（`nudo:entry-may-throw`）浮出，带确切的下一步（`@nudo:throws`、guard，或第一周先软化的 `package.json` 配置）。之后收紧约束，面孔就变成值 + 谓词。
 
-完整的命令走查、before/after 代码与诊断、摩擦表：[Case study: retire tsc](/docs/guides/case-study-retire)。门本身写在 [Migrate from TypeScript](/docs/guides/migrating-from-typescript)；如果你刚接触 Nudo，从 [Quick Start](/docs/getting-started/quick-start) 开始。
+命令面与 TypeScript 输入细节写在 [Migrate from TypeScript](/docs/guides/migrating-from-typescript)；如果你刚接触 Nudo，从 [Quick Start](/docs/getting-started/quick-start) 开始。

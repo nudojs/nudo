@@ -90,4 +90,4 @@ Native or unharvested dependencies stay visible as engine debt: `ms()` and `debu
 
 `nudo check` is the only gate, and signatures print **even on success** — unconstrained entry params display as `any`, true `unknown` means inference failed. Intentional `throw`s surface as L2 (`nudo:entry-may-throw`) with the exact next step (`@nudo:throws`, guard, or a softer `package.json` setting for week one). Tighten later and the faces become value + predicate.
 
-The full command walkthrough, before/after code and diagnostics, and the friction table: [Case study: retire tsc](/docs/guides/case-study-retire). The door itself is documented in [Migrate from TypeScript](/docs/guides/migrating-from-typescript); if you are new to Nudo, start with the [Quick Start](/docs/getting-started/quick-start).
+The command surface and TypeScript-input details are documented in [Migrate from TypeScript](/docs/guides/migrating-from-typescript); if you are new to Nudo, start with the [Quick Start](/docs/getting-started/quick-start).

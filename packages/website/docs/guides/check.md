@@ -25,7 +25,7 @@ nudo check <path> [--watch|-w] [--json] [--quiet] [--verbose] [--abs]
 
 ![check validate vs export project](/img/check-vs-export.svg)
 
-*`check` validates Abs (solid); `export` projects dts/guard/schema one-way and lossy (dashed). Nothing reads a projection back.*
+*`check` validates Abs (solid); `export` projects `.d.ts` one-way and lossy (dashed). Nothing reads a projection back.*
 
 ## Default output (signatures + issues)
 

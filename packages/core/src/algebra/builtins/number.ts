@@ -5,8 +5,8 @@ import type { Abs } from "../abs.ts";
 import { abs, litValue, numLit, boolLit } from "../abs.ts";
 import { numPrim, str, boolPrim, mayCoerceThrowOperand, isBigintPrimAbs } from "./shared.ts";
 import { isSymbolAbs } from "./symbol.ts";
-import { NudoThrow } from "../exec/nudo-throw.ts";
-import { errorTypeAbs, recordMayThrow } from "../exec/may-throw.ts";
+import { NudoThrow } from "../diagnostics/nudo-throw.ts";
+import { errorTypeAbs, recordMayThrow } from "../diagnostics/may-throw.ts";
 
 /**
  * parseInt(s[, radix])：首参 ToString，radix ToInt32（截断后 0 视为未提供，越界 NaN）。

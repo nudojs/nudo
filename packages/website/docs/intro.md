@@ -47,7 +47,7 @@ issues
 
 [Open in the Playground](/playground).
 
-**Product face:** **Observation** (Day 0) = `nudo check` (signatures and diagnostics). **Contracts** (Day 1) = `nudo contract` + `nudo check` (explicit contracts). Ecosystem = `nudo export` (one-way Abs projections to `.d.ts` / schemas). Observation lives in check signatures and IDE hover — there is no separate observation verb. `nudo test` is an optional debug case reporter.
+**Product face:** **Observation** (Day 0) = `nudo check` (signatures and diagnostics). **Contracts** (Day 1) = `nudo contract` + `nudo check` (explicit contracts). Ecosystem = `nudo export` (one-way Abs projections to `.d.ts` declarations). Observation lives in check signatures and IDE hover — there is no separate observation verb. `nudo test` is an optional debug case reporter.
 
 ## How this is achieved: execution, not annotations
 
@@ -65,7 +65,7 @@ Deeper: [Abstract interpretation](./concepts/abstract-interpretation.md) · [Abs
 | You are | Start here |
 |---------|------------|
 | JS engineer evaluating a type/check gate | [Mental model](./getting-started/mental-model.md) → [Quick Start](./getting-started/quick-start.md) → [nudo check](./guides/check.md) |
-| TypeScript user | [Nudo vs TypeScript](./guides/vs-typescript.md) → [Migrate from TS](./guides/migrating-from-typescript.md) |
+| TypeScript user | [Nudo vs TypeScript](./guides/vs-typescript.md) → [TypeScript input](./guides/migrating-from-typescript.md) |
 | Existing JS package | [Migrating existing JS](./guides/migrating-js.md) → [Contracts](./guides/contract.md) |
 | Automated workflow / platform | [Recipes](./guides/recipes.md) → [Diagnostics](./reference/diagnostics.md) → [Error faces](./guides/error-faces.md) |
 | AI coding agent / tooling | [Agents](./reference/agents.md) → [Agent integration](./guides/agent-integration.md) → [API · agent](./api/agent.md) |
@@ -78,7 +78,7 @@ Non-goals: Nudo is **not** a TypeScript compiler; it does not invent required sl
 |-------|----------------|--------------|
 | **Observation** (Day 0) | Plain JS + call sites | `check` signatures and L2 entry may-throw diagnostics |
 | **Contracts** (Day 1) | `*.nudo.js` / `@nudo:contract` | L1 obligations (`actual ⊭ expected`) |
-| **Ecosystem** | nothing extra | `export` projections: dts / guard / schema |
+| **Ecosystem** | nothing extra | `export` projections: `.d.ts` declarations |
 | **Advanced** | Abs algebra, envs, mocks | String/number algebra, HOFs, module graphs |
 
 ![Observation → Contracts → Ecosystem](/img/day0-day1-ecosystem.svg)

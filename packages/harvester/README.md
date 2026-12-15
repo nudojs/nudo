@@ -12,7 +12,7 @@ Nudo is a type inference engine for JavaScript. The type system is Abs (`shape �
 
 - **Analysis auto-fill** — `@nudojs/service` harvests missing `@types` modules at analysis time; most users never call this package directly.
 - **Env-package authoring** — generate `defineEnv` sources when building custom env faces.
-- **Not a product CLI verb** — harvest is analysis-internal / env-package tooling (`nudo` primary verbs are `check` / `test` / `contract` / `export` / `health`).
+- **Not a product CLI verb** — harvest is analysis-internal / env-package tooling (`nudo` primary verbs are `check` / `test` / `contract` / `export` / `health`, with `init` as setup).
 
 Public API: `harvestDts` and `emitEnvModule`. Full reference: [website API docs](https://nudojs.github.io/nudo/docs/api/harvester) ([source](../../packages/website/docs/api/harvester.md)).
 

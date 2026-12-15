@@ -2905,6 +2905,59 @@ const NOT_CLONEABLE: Array<[string, string]> = [
     expect(throwsError(rec.throws, "TypeError"), "不得记 TypeError").toBe(false);
   });
 
+  const checkTs = (src: string) =>
+    checkSource___nudojs_core("/t/core-bug-517.ts", src, pTrue___nudojs_core, {});
+
+  it("BUG-517 抽象可克隆单实参：structuredClone 保留实参形状 / 域（不再 unknown），对象结果是新副本，零 throws", () => {
+    const cases: Array<[string, string, string, string]> = [
+      [
+        "plain object",
+        `export function f(o: { a: number }) { return structuredClone(o); }`,
+        "{ a: number }",
+        "{ a: number }",
+      ],
+      [
+        "array",
+        `export function f(xs: number[]) { return structuredClone(xs); }`,
+        "number[]",
+        "number[]",
+      ],
+      [
+        "primitive",
+        `export function f(n: number) { return structuredClone(n); }`,
+        "number",
+        "number",
+      ],
+    ];
+    for (const [name, src, param, ret] of cases) {
+      const r = checkTs(src);
+      const sig = r.signatures.find((s) => s.name === "f");
+      expect(sig?.paramTypes?.[0], name).toBe(param);
+      expect(sig?.display, name).toBe(ret);
+      expect(sig?.display, name).not.toBe("unknown");
+      expect(sig?.throws, name).toBeUndefined();
+      expect(l2Count(r, "f"), name).toBe(0);
+    }
+    // 克隆产出新引用（源与克隆是不同创建事件）；修改副本不污染源槽。
+    expect(
+      val(`export function f() { const o = { a: 1 }; return o === structuredClone(o); }`),
+    ).toEqual({ ok: true, value: false });
+    expect(
+      val(`export function f() { const o = { a: 1 }; const c = structuredClone(o); c.a = 2; return o.a; }`),
+    ).toEqual({ ok: true, value: 1 });
+  });
+
+  it("一变量对照：无约束实参（any）仍记 may-throw DataCloneError（不臆造克隆结果）", () => {
+    const r = check(`export function f(x) { return structuredClone(x); }`);
+    expect(l2Count(r, "f")).toBe(1);
+    const issue = r.issues.find((i) => i.code === "nudo:entry-may-throw");
+    expect(issue?.message).toContain("DataCloneError");
+    expect(issue?.message).not.toContain("TypeError");
+    expect(effects(`export function f(x) { return structuredClone(x); }`, "f")).toEqual([
+      "DataCloneError",
+    ]);
+  });
+
 
 
 

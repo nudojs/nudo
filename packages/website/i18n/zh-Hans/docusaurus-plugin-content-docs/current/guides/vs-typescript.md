@@ -9,7 +9,7 @@ description: Nudo 与 TypeScript 对照 — 替代发生在哪些维度、两者
 
 相关：[从 TypeScript 迁移](./migrating-from-typescript.md) · [为什么选 Nudo](../why-nudo.md) · [错误对照](./error-faces.md)。
 
-Nudo 的目标是：**替代 TypeScript 作为日常类型检查门禁**，而非复刻 TypeScript 编译器。双门并行仅是迁移期手段，出口是 `nudo migrate retire`。**现有代码是 JS 还是 TS，不是选型理由**——Nudo 可分析 TS（剥离标注后按 JS 语义），并提供 `migrate` 单向迁移。下文按竞争维度说明替代如何成立，以及引擎的范围边界。
+Nudo 的目标是：**替代 TypeScript 作为日常类型检查门禁**，而非复刻 TypeScript 编译器。双门可以在评估期共存；每个包的门禁是 `nudo check`。**现有代码是 JS 还是 TS，不是选型理由**——Nudo 直接分析 TS（剥离标注后按 JS 语义）。下文按竞争维度说明替代如何成立，以及引擎的范围边界。
 
 ## 定位
 
@@ -21,7 +21,7 @@ Nudo 的目标是：**替代 TypeScript 作为日常类型检查门禁**，而�
 | **推断** | 标注 + 局部推断 | 在符号 Abs 上**执行**代码（evaluator） |
 | **检查诊断** | `tsc --noEmit` | `nudo check`（Abs 上 `actual ⊭ expected`；成功亦打印 signatures） |
 | **生态出口** | `.d.ts` 即模型 | `.ts` 输入的 `.d.ts` 来自 TypeScript 编译器，`.js` 输入则是观测投影（`absToTSType`）——都不是真源 |
-| **退出对方** | — | `nudo migrate` → **`retire` tsc** |
+| **TypeScript 输入** | — | `nudo check` 直接分析 `.ts`（注解剥离） |
 
 目标不是「在 JS 上书写 TS 语法」，而是：**JavaScript 保持为 JavaScript**；义务来自显式契约（L1）与 JS 运行时导出边界（L2 入口 throws）；引擎以求值推理，不引入第二套类型语言。
 
@@ -56,7 +56,7 @@ Microsoft 的 [TypeScript Design Goals](https://github.com/microsoft/TypeScript/
 | 真源 | 源码标注 | Abs；`.ts` 输入的 `.d.ts` 是编译器自己的发射，其余情况是观测投影 |
 | 编辑路径成本 | 全程序结构类型常驻（`tsserver`） | 单文件 / 脏集 Abs 求值；内存有界 |
 | Agent 循环成本 | 叙述式诊断；全工程多轮 | 结构化 `actions[]`；门禁载荷更省（见下） |
-| 迁移成本 | — | `migrate status → strip → verify → retire` |
+| 采用成本 | — | 对现有 JS/TS 跑 `nudo check`；契约经 `contract --draft` / `--from-dts` |
 
 契约可以**先声明**（侧车 / `@nudo:contract`），也可从代码**生成草稿**再人工收紧；声明面比 `interface` 更精确（含数值与形状约束）。「先写类型还是先写逻辑」不是 TS 与 Nudo 的分野。
 
@@ -98,7 +98,7 @@ Nudo 一侧的性能实务——预算、截断诊断与分析缓存——见[�
 3. **declaration merging / project references 作为产品 IR**：不复刻 TypeScript 工程模型。
 4. **健全性证明**：不承诺 soundness，也不以「更严的类型系统」与 TS 正面比较。
 
-若**产品本身就是类型语言**（编写类型体操库、维护 DefinitelyTyped 式声明表面），TypeScript 是该工作的工具。对常规业务逻辑与工具包，检查门禁的终点仍是 **`nudo check` + `migrate retire`**，而不是永久双门。
+若**产品本身就是类型语言**（编写类型体操库、维护 DefinitelyTyped 式声明表面），TypeScript 是该工作的工具。对常规业务逻辑与工具包，检查门禁是 **`nudo check`**——不需要永久双门。
 
 ## 「替代 TypeScript」的具体含义
 
@@ -112,7 +112,7 @@ Nudo 一侧的性能实务——预算、截断诊断与分析缓存——见[�
 | 显式契约 | `*.nudo.js` + `@nudo:contract`；手写即 L1 义务 |
 | 生成事实 | `nudo contract --emit` → `@generated` 段（drift 记录，不静默改写义务） |
 | npm / 编辑器类型 | `nudo export --format dts` — 单向投影 |
-| **退出 tsc** | `nudo migrate status` → `strip` → `verify` → **`retire`** |
+| **TypeScript 输入** | 对 `.ts` 跑 `nudo check`（注解剥离）；`nudo contract --from-dts` 起草 `*.nudo.js` 绑定 |
 | 性能基准 | 仓库 `benchmark` + `benchmark:gate` — 同一 case 集合规模；精确回归超过 1-case 抖动、unknown / error 计数上升、逐 case 顺序劣于基线、或均值 > 3.0× 基线时失败 |
 
 **不宣称**：一键迁移任意规模的 TS monorepo；以完整结构类型为主模型；第二套 IR；与 `tsc` 逐位同语义。
@@ -148,18 +148,17 @@ needsPositive(-1);
 
 TypeScript 将意图写入签名；Nudo 将同一义务编码为**可计算**约束，并在调用点给出违例。两者皆合法；仅后者不依赖类型语言。更多形态：[错误对照](./error-faces.md)；十个可运行场景（输出已钉住）：[错误信息对照](./errors-vs-typescript.md)。
 
-## 迁移，而非永久双门
+## 逐包采用
 
-Monorepo 中按**包**迁移，随后退出：
+Monorepo 中按**包**采用：
 
 ```bash
-npx nudojs migrate status packages/tool
-npx nudojs migrate strip packages/tool/src --write
-npx nudojs migrate verify packages/tool/src
-npx nudojs migrate retire packages/tool
+npx nudojs check packages/tool/src
+npx nudojs contract --from-dts packages/tool/src/index.ts
+npx nudojs export packages/tool/src/index.ts --format dts --out packages/tool/dist/types
 ```
 
-迁移期内的短期双跑是手段，不是终态——见[共存](./coexistence.md)。产品终态是**单一门禁：`nudo check`**。
+把 Nudo 划定到它拥有的包，其余交给 `tsc`——见[共存](./coexistence.md)。Nudo 所拥有文件的唯一门禁是 **`nudo check`**。
 
 ## 相关
 

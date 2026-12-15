@@ -677,8 +677,8 @@ async function loadCheckCache(
  * 分析仍跑，但门禁红且缓存不回写）。同文件内复用同一注入对象
  * （checkSource/generalize memo 键按对象身份）。
  *
- * 装配本体是 `@nudojs/service` 的 buildEvalInjection（单一实现，与 migrate
- * verify / health 同一实现）；此处只注入 check 面的解析策略——`parseForCheck`
+ * 装配本体是 `@nudojs/service` 的 buildEvalInjection（单一实现，与 health
+ * 同一实现）；此处只注入 check 面的解析策略——`parseForCheck`
  * （按扩展名选插件，Bug 633：`.js` 里的 TS-only 语法在此**抛错** ⇒ 走语法错
  * 通道（人类面 tsc 风格块 / --json 面 pathErrors），不静默判绿）。
  */

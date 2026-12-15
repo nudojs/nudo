@@ -157,9 +157,8 @@ import {
   unsupportedRecordsOf,
   type EvalFallback,
 } from "../exec/run.ts";
-import { withAssumePremises } from "../exec/runtime.ts";
-import { withInvariantSpecs } from "../exec/runtime/state.ts";
-import type { InvariantSpec } from "../exec/runtime/invariant-apply.ts";
+import { withAssumePremises, withInvariantSpecs } from "../state/phi.ts";
+import type { InvariantSpec } from "../state/invariant-spec.ts";
 import { setEvalAssignCollector, setEvalCallCollector, type EvalCallRecord } from "../exec/calls.ts";
 import { createFnReturnTrials, type FnDeclaredArgs } from "../exec/fn-return-trial.ts";
 import {
@@ -169,7 +168,7 @@ import {
   formatThrowsAbs,
   throwsKindCovered,
   type MayThrowEffect,
-} from "../exec/may-throw.ts";
+} from "../diagnostics/may-throw.ts";
 
 // --- 整文件 CheckReport memo → check-memo.ts（对外形状经 re-export 保持不变） ---
 

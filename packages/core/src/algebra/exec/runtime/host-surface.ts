@@ -14,7 +14,7 @@
  */
 import type { Abs, AbsFacets } from "../../abs.ts";
 import { abs, unknown } from "../../abs.ts";
-import { classSpecOfAbs, getEvalClass } from "../class-registry.ts";
+import { classSpecOfAbs, getEvalClass } from "../../state/class-registry.ts";
 
 type HostSurface = NonNullable<AbsFacets["hostSurface"]>;
 

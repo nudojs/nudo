@@ -31,8 +31,8 @@
 import type { Abs } from "../abs.ts";
 import { abs, strLit, numLit, boolLit, absLit } from "../abs.ts";
 import { numPrim, str, mayCoerceThrowOperand } from "./shared.ts";
-import { NudoThrow } from "../exec/nudo-throw.ts";
-import { errorTypeAbs, recordMayThrow } from "../exec/may-throw.ts";
+import { NudoThrow } from "../diagnostics/nudo-throw.ts";
+import { errorTypeAbs, recordMayThrow } from "../diagnostics/may-throw.ts";
 import { isSymbolAbs } from "../key/symbol-id.ts";
 import { isBigintPrimAbs } from "./shared.ts";
 

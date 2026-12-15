@@ -4,7 +4,7 @@ description: "@nudojs/core API —— Abs 类型体系（shape × term × pred �
 
 # @nudojs/core
 
-core 包提供 Abs 类型体系、运算符语义以及环境抽象，是 Nudo 抽象解释引擎的核心支撑。类型体系**只有一个——Abs**：分析、展示与投影（`.d.ts` / zod / guard）全部直接消费 Abs，不存在平行 IR。
+core 包提供 Abs 类型体系、运算符语义以及环境抽象，是 Nudo 抽象解释引擎的核心支撑。类型体系**只有一个——Abs**：分析、展示与 `.d.ts` 投影全部直接消费 Abs，不存在平行 IR。
 
 ## Abs
 

@@ -165,20 +165,17 @@ const SRC = [
 const DTS_DECL = /^export declare function .*$/gm;
 
 
-  it("用户导出名在 stdout 的 dts 段保持原名（不出现 *Dts 后缀）；stdout 的 dts 段与 --out 落盘的 .d.ts 逐字相同（两条投递路径同一公开 API）", () => {
+  it("用户导出名在 stdout 保持原名（不出现 *Dts 后缀）；stdout 的 dts 段与 --out 落盘的 .d.ts 逐字相同（两条投递路径同一公开 API）", () => {
   {
     const dir = mkdtempSync(join(tmpdir(), "nudo-b028-"));
     dirs.push(dir);
     writeFileSync(join(dir, "collide.js"), SRC, "utf-8");
-    const r = runCli(["export", join(dir, "collide.js"), "--format", "all"]);
+    const r = runCli(["export", join(dir, "collide.js"), "--format", "dts"]);
     expect(r.status).toBe(0);
     expect(r.stdout).toContain("export declare function fooInput(y: unknown): unknown;");
     expect(r.stdout).toContain("export declare function fooOutput(z: unknown): unknown;");
     expect(r.stdout).not.toContain("fooInputDts");
     expect(r.stdout).not.toContain("fooOutputDts");
-    // 生成的校验器名让位（不是抢占用户导出名）
-    expect(r.stdout).toContain("export const fooInputZod");
-    expect(r.stdout).toContain("export const fooInputStandard");
   }
   {
     const dir = mkdtempSync(join(tmpdir(), "nudo-b028-parity-"));
@@ -186,9 +183,9 @@ const DTS_DECL = /^export declare function .*$/gm;
     writeFileSync(join(dir, "collide.js"), SRC, "utf-8");
     const out = join(dir, "out");
 
-    const stdout = runCli(["export", join(dir, "collide.js"), "--format", "all"]);
+    const stdout = runCli(["export", join(dir, "collide.js"), "--format", "dts"]);
     expect(stdout.status).toBe(0);
-    const written = runCli(["export", join(dir, "collide.js"), "--format", "all", "--out", out]);
+    const written = runCli(["export", join(dir, "collide.js"), "--format", "dts", "--out", out]);
     expect(written.status).toBe(0);
 
     const dtsName = readdirSync(out).find((f) => f.endsWith(".d.ts"));
@@ -497,7 +494,7 @@ function fixture(): { obj: string; dot: string } {
 }
 
 
-  it("dts 面：返回位是真类型（不是 unknown），且与 dot 形态逐字一致；zod 面：Output 是联合（不是 `z.unknown()`），且与 dot 形态逐字一致；guard 面：校验器真的校验（不是 `return true;`），且与 dot 形态逐字一致", () => {
+  it("dts 面：返回位是真类型（不是 unknown），且与 dot 形态逐字一致", () => {
   {
     const { obj, dot } = fixture();
     const o = runCli(["export", "--format", "dts", obj]);
@@ -505,24 +502,6 @@ function fixture(): { obj: string; dot: string } {
     expect(o.status).toBe(0);
     expect(o.stdout).toContain("export declare function h(x: unknown): number | string;");
     expect(o.stdout).not.toContain("): unknown;");
-    expect(o.stdout).toBe(d.stdout);
-  }
-  {
-    const { obj, dot } = fixture();
-    const o = runCli(["export", "--format", "schema", obj]);
-    const d = runCli(["export", "--format", "schema", dot]);
-    expect(o.status).toBe(0);
-    expect(o.stdout).not.toContain("hOutput = z.unknown()");
-    expect(o.stdout).toContain("z.union([");
-    expect(o.stdout).toBe(d.stdout);
-  }
-  {
-    const { obj, dot } = fixture();
-    const o = runCli(["export", "--format", "guard", obj]);
-    const d = runCli(["export", "--format", "guard", dot]);
-    expect(o.status).toBe(0);
-    expect(o.stdout).not.toContain("return true;");
-    expect(o.stdout).toContain('typeof data === "number" || typeof data === "string"');
     expect(o.stdout).toBe(d.stdout);
   }
 });
@@ -684,7 +663,7 @@ function withProject(files: Record<string, string>, fn: (dir: string) => void): 
   it("default 函数：declare function + `export { main as default }`；default 类：declare class + `export { Box as default }`；单独 --format dts 同样合法（存成 .ts 也可编译）；具名导出保持既有 `export declare function` 形态", () => {
   {
     withProject({ "defexp.js": DEFAULT_FN }, (dir) => {
-      const out = runCli(["export", join(dir, "defexp.js"), "--format", "all"]).stdout;
+      const out = runCli(["export", join(dir, "defexp.js"), "--format", "dts"]).stdout;
       expect(out).toContain("declare function main(");
       expect(out).toContain("export { main as default };");
       // `export default function` 在普通模块里没有实现 ⇒ TS2391
@@ -693,7 +672,7 @@ function withProject(files: Record<string, string>, fn: (dir: string) => void): 
   }
   {
     withProject({ "defcls.js": DEFAULT_CLASS }, (dir) => {
-      const out = runCli(["export", join(dir, "defcls.js"), "--format", "all"]).stdout;
+      const out = runCli(["export", join(dir, "defcls.js"), "--format", "dts"]).stdout;
       expect(out).toContain("declare class Box {");
       expect(out).toContain("export { Box as default };");
       expect(out).not.toMatch(/^export default class /m);
@@ -708,7 +687,7 @@ function withProject(files: Record<string, string>, fn: (dir: string) => void): 
   }
   {
     withProject({ "named.js": NAMED }, (dir) => {
-      const out = runCli(["export", join(dir, "named.js"), "--format", "all"]).stdout;
+      const out = runCli(["export", join(dir, "named.js"), "--format", "dts"]).stdout;
       expect(out).toContain("export declare function add(");
       expect(out).not.toContain("as default");
     });
@@ -1202,98 +1181,11 @@ function makeFixture(): string {
 
   it("warning 级 nudo:contract-conflict ⇒ 阻断（诊断上屏 + exit 1）", () => {
     const dir = makeFixture();
-    const r = runCli(["export", "lib.js", "--format", "all"], { cwd: dir });
+    const r = runCli(["export", "lib.js", "--format", "dts"], { cwd: dir });
     expect(r.status).toBe(1);
     expect(r.stderr).toContain("contract-conflict");
   }, 60000); // 1 个 CLI 子进程（tsx 冷启动）
 
-});
-
-// ---------------------------------------------------------------------------
-// 用户类遮蔽内建名 ⇒ 运行时产物面不得按全局构造器投影
-// ---------------------------------------------------------------------------
-describe("用户类遮蔽内建名 ⇒ 运行时产物面不得按全局构造器投影", () => {
-/**
- * `class Date { constructor(){ this.v = 1 } }` + `return new Date()` ⇒
- * zod 产物 `z.instanceof(Date)`（产物模块里 `Date` 恒解析为**全局**）⇒
- * 校验器拒收函数**唯一**的返回形态（`expected Date, received Date`）；
- * standard 面同源。dts 面（`declare class Date`）与 guard 面（结构性子句）
- * 却放行 ⇒ 四面相反裁决。
- *
- * 根因是名字→身份：brand 的 Abs 只有 `{name}`，`isRuntimeGlobalCtorName`
- * 只看名字；两个运行时产物面是独立模块，无从解析源文件的本地类。
- *
- * 钉（e2e 层：装配是否真的把模块绑定表喂进投影）：
- * - 遮蔽模块：zod 面 `z.unknown()` + 台账点名，产物里没有 `z.instanceof(Date)`；
- * - 对照模块（同一个名字、无本地类）：仍是 `z.instanceof(Date)`（不过度降级）。
- */
-const dirs: string[] = [];
-afterAll(() => {
-  for (const d of dirs) rmSync(d, { recursive: true, force: true });
-});
-
-function makeFixture(): string {
-  const dir = mkdtempSync(join(tmpdir(), "nudo-brand-shadow-"));
-  writeFileSync(join(dir, "package.json"), `{"name":"fixture","type":"module"}\n`, "utf-8");
-  // 夹具 cwd 下 `@nudojs/*` 会落到各包 dist（陈旧构建）⇒ paths 钉到仓内 src
-  writeSrcTsconfig(dir);
-  writeFileSync(
-    join(dir, "shadow.js"),
-    `class Date { constructor() { this.v = 1; } }\nexport function makeTopDate() { return new Date(); }\n`,
-    "utf-8",
-  );
-  writeFileSync(
-    join(dir, "plain.js"),
-    `export function makeGlobalDate() { return new Date(); }\n`,
-    "utf-8",
-  );
-  // `export default class Date` 与函数内的 `class Date`：两者都遮蔽同名全局，
-  // 但都不在顶层 `result.bindings` 里（后者是块级绑定）。
-  writeFileSync(
-    join(dir, "shadow-nested.js"),
-    `export default class Date { constructor() { this.v = 1; } }
-export function makeDefaultDate() { return new Date(); }
-export function makeLocalDate() {
-  class Date { constructor() { this.v = 2; } }
-  return new Date();
-}
-`,
-    "utf-8",
-  );
-  return dir;
-}
-
-  it("遮蔽 ⇒ z.unknown() + 台账；对照 ⇒ 仍 z.instanceof(Date)", () => {
-    const dir = makeFixture();
-    dirs.push(dir);
-
-    const a = runCli(["export", "shadow.js", "--format", "all", "--out", "out-a"], { cwd: dir });
-    expect(a.status).toBe(0);
-    const zodA = readFileSync(join(dir, "out-a", "shadow.nudo.schema.zod.ts"), "utf-8");
-    expect(zodA).not.toContain("z.instanceof(Date)");
-    expect(zodA).toContain("export const makeTopDateOutput = z.unknown();");
-    expect(zodA).toContain("brand shadowed by a local binding");
-
-    const b = runCli(["export", "plain.js", "--format", "all", "--out", "out-b"], { cwd: dir });
-    expect(b.status).toBe(0);
-    const zodB = readFileSync(join(dir, "out-b", "plain.nudo.schema.zod.ts"), "utf-8");
-    expect(zodB).toContain("export const makeGlobalDateOutput = z.instanceof(Date);");
-  }, 120000); // 2 个 CLI 子进程（tsx 冷启动）
-
-  it("export default class / 函数内 class 同样遮蔽 ⇒ z.unknown()（不得按全局 Date 投影）", () => {
-    const dir = makeFixture();
-    dirs.push(dir);
-
-    const r = runCli(["export", "shadow-nested.js", "--format", "all", "--out", "out-nested"], {
-      cwd: dir,
-    });
-    expect(r.status).toBe(0);
-    const zod = readFileSync(join(dir, "out-nested", "shadow-nested.nudo.schema.zod.ts"), "utf-8");
-    expect(zod).not.toContain("z.instanceof(Date)");
-    expect(zod).toContain("export const makeDefaultDateOutput = z.unknown();");
-    expect(zod).toContain("export const makeLocalDateOutput = z.unknown();");
-    expect(zod).toContain("brand shadowed by a local binding");
-  }, 120000); // 1 个 CLI 子进程（tsx 冷启动）
 });
 
 // ---------------------------------------------------------------------------
@@ -1341,18 +1233,12 @@ function makeFixture(): string {
   return dir;
 }
 
-  it("zod / standard / guard / dts 四个面的返回面都是契约域（不再是空域）", () => {
+  it("dts 返回面是契约域（不再是空域）", () => {
     const dir = makeFixture();
-    const r = runCli(["export", "obj_pos.js", "--format", "all"], { cwd: dir });
+    const r = runCli(["export", "obj_pos.js", "--format", "dts"], { cwd: dir });
     expect(r.status).toBe(0);
     const out = r.stdout;
 
-    // zod：精确到 gt(0)
-    expect(out).toContain("export const gOutput = z.number().gt(0)");
-    // standard：节点是 prim number + numBound（不是 unknown）
-    expect(out).toContain(`__nudoCheck({"k":"prim","type":"number","refinements":[{"kind":"numBound","op":"gt","n":0}]}, value, [], issues);`);
-    // guard：真的校验（不是 return true）
-    expect(out).toContain("return (typeof data === \"number\") && (data > 0);");
     // dts：返回 number（不是 unknown）
     expect(out).toContain("export declare function g(_p0: { a: number }): number;");
   }, 60000); // 1 个 CLI 子进程
@@ -1362,8 +1248,7 @@ function makeFixture(): string {
     // 契约只申报 grade；`extra` 是解构绑定但没申报 ⇒ 种子对象**开放**
     // ⇒ `extra` 读 unknown（不是 exact undefined）。旧口径下契约种子对象是
     // 闭合 obj ⇒ `return { grade, extra }` 的 extra 被折成 undefined 并发布
-    // （zod `extra: z.undefined()` / dts `extra: undefined`）⇒ 校验器只接受
-    // `extra: undefined`，而实现允许任意 `extra`。
+    // （dts `extra: undefined`）。
     writeFileSync(
       join(dir, "obj_extra.js"),
       `/// @nudo:import { pos } from "./shapes.nudo.js"
@@ -1372,15 +1257,12 @@ export function pick({ grade, extra }) { return { grade, extra }; }
 `,
       "utf-8",
     );
-    const r = runCli(["export", "obj_extra.js", "--format", "all"], { cwd: dir });
+    const r = runCli(["export", "obj_extra.js", "--format", "dts"], { cwd: dir });
     expect(r.status).toBe(0);
     const out = r.stdout;
     // 产物不得声称 extra 是 undefined（合法的 extra: 7 会被拒收）
-    expect(out).not.toContain("z.undefined()");
     expect(out).not.toContain("extra: undefined");
-    // 契约申报的键仍精确；未申报的绑定读 unknown（放行）
-    expect(out).toContain("grade: z.number().gt(0)");
-    expect(out).toContain("extra: z.unknown()");
+    // 未申报的绑定读 unknown（放行）
     expect(out).toContain("extra: unknown");
   }, 60000); // 1 个 CLI 子进程
 });
@@ -1514,7 +1396,7 @@ describe("TS `export = <local>` 的出口面与 CJS `module.exports = <local>` �
  * 的两种写法给出**相反**结论：`.cjs` 判红、`.ts` 判绿且产物为空。
  *
  * 修法是**分析视图 / 发射视图分开**：分析面把语句降级成等价的 CJS 出口，
- * 发射面（migrate strip 的产物）仍整条删除。本钉是导出面的回归钉。
+ * 发射面仍整条删除。本钉是导出面的回归钉。
  */
   const TS_EXPORT_ASSIGN = `function f(x: any) { return x.nope.deeper; }\nexport = f;\n`;
   const CJS_EXPORT_ASSIGN = `function f(x) { return x.nope.deeper; }\nmodule.exports = f;\n`;
@@ -1567,41 +1449,4 @@ describe("TS `export = <local>` 的出口面与 CJS `module.exports = <local>` �
     expect(r.stdout).not.toContain("no draftable exports");
   }
 });
-});
-
-// ---------------------------------------------------------------------------
-// 单点调用观测不是函数域（BUG-213）
-// ---------------------------------------------------------------------------
-describe("单点调用观测不发布成校验器域", () => {
-  const dirs: string[] = [];
-  afterAll(() => {
-    for (const d of dirs) rmSync(d, { recursive: true, force: true });
-  });
-
-  function fixture(source: string): string {
-    const dir = mkdtempSync(join(tmpdir(), "nudo-b213-"));
-    dirs.push(dir);
-    const lib = join(dir, "lib.ts");
-    writeFileSync(lib, source, "utf-8");
-    return lib;
-  }
-
-  it("BUG-213 一个调用点也让 guard/zod 按基类型拓宽（不锁死字面量）", () => {
-    const lib = fixture(
-      `export function f(s: string): number { return s.length; }
-export function u1() { return f("a"); }
-export function u2() { return f("bb"); }
-`,
-    );
-    const g = runCli(["export", "--format", "guard", lib]);
-    expect(g.status, g.stdout + g.stderr).toBe(0);
-    expect(g.stdout).toContain('typeof data === "number"');
-    expect(g.stdout).not.toContain("data === 1");
-    const s = runCli(["export", "--format", "schema", lib]);
-    expect(s.status, s.stdout + s.stderr).toBe(0);
-    expect(s.stdout).toContain("fInput = z.object({ s: z.string() })");
-    expect(s.stdout).not.toContain('z.literal("a")');
-    expect(s.stdout).not.toContain("z.union([z.string(), z.string()])");
-  });
-
 });

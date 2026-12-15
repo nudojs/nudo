@@ -1,7 +1,7 @@
 /**
  * CLI 命令共享工具（路径采集、watch、reemit、abs 观察面、跨文件调用点归因）。
  * eval 注入包装配本体在 `@nudojs/service` 的 `buildEvalInjection`（单一实现），
- * check / migrate / health 只注入各自的解析策略。
+ * check / health 只注入各自的解析策略。
  */
 import {
   readFileSync,
@@ -723,32 +723,28 @@ function entryKind(entry: Dirent, fullPath: string): "file" | "dir" | undefined 
 /**
  * 目录扫描的分析目标。
  *
- * **同目录同 stem 的 `.ts` 与 `.js` 是同一模块的两份副本**：`migrate strip`
- * 的产物 `.js` 与它的源 `.ts` 默认并存（源只有 `--backup` 才改名）⇒ 门禁把
- * 同一个模块分析两遍，机器面 `summary.errors` / `functions` / `files` 恰好
- * 翻倍（Bug 923）。这里按「模块」计数：同目录的 `.ts` 与 `.js` **只分析一份**
- * （一个模块 ⇒ 一次分析 ⇒ 计数不翻倍）。
+ * **同目录同 stem 的 `.ts` 与 `.js` 是同一模块的两份副本**：构建产物 `.js`
+ * 与它的源 `.ts` 并存时，门禁会把同一个模块分析两遍，机器面
+ * `summary.errors` / `functions` / `files` 恰好翻倍（Bug 923）。这里按「模块」
+ * 计数：同目录的 `.ts` 与 `.js` **只分析一份**（一个模块 ⇒ 一次分析 ⇒ 计数
+ * 不翻倍）。
  *
  * ★ **取哪一份 = 产物（发布物）胜出**（Bug 1053）：
- * - 旧规则把「取 `.ts`」**硬编码**（迁移**前**的事实源：带类型注解 ⇒ 推断更准）。
- * - 但 `migrate strip --write` **默认保留源 `.ts`** ⇒ 迁移过渡期（strip →
- *   retire 之间）目录里 `.ts` 与 `.js` **并存**是常态 ⇒ `retire` 装上的 CI
- *   门禁（`nudo check .`）查的是**退役后不再被编译的死源**，真正**发布出去
- *   的产物 `.js` 零覆盖** ⇒ **假绿**；且与 `migrate verify` 对同一包给出
- *   **相反结论**（verify 红 / check 绿）。
+ * - 旧规则把「取 `.ts`」**硬编码**（带类型注解 ⇒ 推断更准）。
+ * - 但目录里 `.ts` 与 `.js` **并存**是常态 ⇒ 门禁查的是不再被编译的源，
+ *   真正**发布出去的产物 `.js` 零覆盖** ⇒ **假绿**。
  * - 现在改成「**产物胜出**」：同目录存在同名产物 ⇒ 源被产物取代 ⇒ 门禁查
- *   **发布物**（迁移门禁必须门禁**要发布的东西**）；源单独存在时照旧分析源。
+ *   **发布物**（门禁必须门禁**要发布的东西**）；源单独存在时照旧分析源。
  *
  * **不变式**（Bug 923 仍然成立）：一个模块 ⇒ **一次**分析（计数不翻倍）。
  *
- * 映射与 `migrate strip` 的产物扩展名同口径：`.ts → .js`、`.mts → .mjs`、
- * `.cts → .cjs`（Bug 26：与 tsc / Node 解析序一致；strip 只剥类型，
- * 不做模块系统转换，故 `.cts` 产物在 strip 计划里另带一条告警）。
+ * 映射与产物扩展名同口径：`.ts → .js`、`.mts → .mjs`、`.cts → .cjs`
+ * （Bug 26：与 tsc / Node 解析序一致）。
  *
- * ⚠ **取舍**（行为变更，已写进 changeset）：同 stem 的 `.js` 若**不是** strip
+ * ⚠ **取舍**（行为变更，已写进 changeset）：同 stem 的 `.js` 若**不是**编译
  * 产物（例如手写的旧模块、或被提交进仓库的编译输出），现在被分析的是 `.js`
  * 而不是 `.ts` ⇒ 源不再被门禁覆盖。要区分「产物」与「同名的另一个模块」需要
- * strip 落一份产物清单（marker）——本次未做（见交回报告）。
+ * 落一份产物清单（marker）——本次未做（见交回报告）。
  *
  * **符号链接**（Bug 671）：链接进来的文件 / 目录**参与**分析
  * （跟随链接判定；目录链接按 realpath 防环）。
@@ -913,8 +909,7 @@ export function resolveTargets(path: string): string[] {
  * 动词过去跨 path 直接 `push` ⇒ 同一文件被完整分析 N 次、`reports[]` N 条、
  * `summary` 逐次累加；`test` 还用 `targets.length > 1` 判「`--json` 只接受
  * 单文件」⇒ 只点名了一个文件的命令行被误判成多文件（假 usage error）。
- * `migrate status` 的 `seenRoots`（Bug 668）早已确立「同一包只列一次」的
- * 口径，这里把同样的收敛装到所有一级动词的入口。
+ * 这里把「同一目标只列一次」的收敛装到所有一级动词的入口。
  */
 export function collectTargets(
   paths: readonly string[],

@@ -25,6 +25,8 @@ description: "仓库设计笔记索引——产品页背后的架构真源（Abs
 | [`nan-finite-contracts.md`](https://github.com/nudojs/nudo/blob/main/docs/design/nan-finite-contracts.md) | NaN 感知的契约词汇（`number().finite()`）与顺序守卫子句的关系补集累积（issue #185） | 已实施（2026-11-14） |
 | [`generator-laziness.md`](https://github.com/nudojs/nudo/blob/main/docs/design/generator-laziness.md) | 生成器体仍在构造期跑完（Bug 212）：为什么在现有 eager 快照模型下无法实现惰性生成器、受影响的消费面清单，以及把它变成 sound 过近似的最小转译侧路径 | 架构债（已登记） |
 | [`architecture-debt.md`](https://github.com/nudojs/nudo/blob/main/docs/design/architecture-debt.md) | 卡在求值模型 / `Abs` 表示层的 10 条欠账（生成器体 eager、relation/apply 结果缺 throws 通道、union 按成员名分派、fn 形状无 overload 承载位）——为什么它们必须单独排期 | 架构债（台账） |
+| [`semantic-decision-layer.md`](https://github.com/nudojs/nudo/blob/main/docs/design/semantic-decision-layer.md) | 投影语义决策层：Evidence 优先级、单一 widen site 策略、共享 tuple/optional 判定 | 已落地（dts 切片） |
+| [`ecosystem-rebuild-roadmap.md`](https://github.com/nudojs/nudo/blob/main/docs/design/ecosystem-rebuild-roadmap.md) | 必需生态面（guard / schema / standard / migrate）在语义层之上的重建路线 | 规划中 |
 
 ## 决策记录（ADR）
 

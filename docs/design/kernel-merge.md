@@ -74,15 +74,31 @@ parser ──▶ core
 - **algebra 无 fs/path**：模块解析、harvest、scan 在 service/cli/scripts。
 - **scripts 不进 `packages/*/src`**。
 - **core 不依赖 parser 包**（`parseSource` 用 `@babel/parser` + `stripTypes`）。
-- **内核不 import exec/**：Abs 代数是内核、exec 是引擎消费者——import 图上
-  algebra/*.ts 不得 `from "./exec/…"`。throw 原语定居内核叶子
-  `algebra/nudo-throw.ts`（NudoThrow 载荷）与 `algebra/may-throw.ts`
-  （may-throw 效果收集 / errorTypeAbs / L2 过滤器；依赖仅 `abs.ts` +
-  `node:async_hooks`）；arithmetic / surface / methods / builtins/* 直接消费
-  叶子。`exec/nudo-throw.ts`、`exec/may-throw.ts` 仅作 re-export 面保留
-  （runtime/*、check*、internal.ts 既有路径不断；transpile 协议注入的
-  `$`op 经 `rt.ts` 绑定表解析，与二者无关）。exec/→algebra/ 的正向边
-  （如 `exec/call.ts` import `objects/hof`）是引擎消费内核，保留。
+- **求值引擎位置**：exec 在 `packages/core/src/algebra/exec/**`（引擎消费者），
+  内核 Abs 代数在其上层平级模块；`exec/` 对内核/状态的正向边保留。
+- **state 子域（内核安全的运行态）**：`packages/core/src/algebra/state/**`
+  收敛 exec 运行期共享态——`class-registry` / `brand-tables` / `match-iter` /
+  `hooks` / `phi` / `invariant-spec` / `invariant-apply` / `exit-stacks` /
+  `host-bridge` / `lit-abs` / `runtime-state`。旧 `exec/{class-registry,
+  match-iter,hooks}.ts` 与 `exec/runtime/{state,phi,exit-stacks,host-bridge,
+  invariant-apply,brand-tables}.ts` 仅保留纯 re-export shim（既有 import
+  路径与公共导出不变）；内部消费方一律直连 `state/`。`noteEvalFallback` 与
+  回落计数/collector 收敛在 `exec/fallback-stats.ts`（`body-fn` 不经 `run`）。
+- **强制边界（`scripts/check-core-deps.mjs`，接入 `pnpm run lint:hygiene`）**：
+  1. `state/**` 不得 import `exec/**`（throw / may-throw 直接用
+     `algebra/diagnostics/nudo-throw.ts`、`algebra/diagnostics/may-throw.ts`）；
+  2. 非 `exec/**` 模块不得 import 上述已迁移的 `exec` shim 路径；
+  3. import 图 SCC 冻结基线（当前残余：引擎/kernel 互依大 SCC 与 `abs↔facet-specs`
+     类型环；只允许缩小，禁止新增环）。
+  throw 原语定居内核叶子 `algebra/diagnostics/nudo-throw.ts`（NudoThrow 载荷）
+  与 `algebra/diagnostics/may-throw.ts`（may-throw 效果收集 / errorTypeAbs /
+  L2 过滤器；依赖仅 `abs.ts`、`collector-scope.ts` 与 `state/class-registry.ts`）；
+  arithmetic / surface / methods / builtins/* 直接消费这两个 diagnostics 叶子。
+  `exec/nudo-throw.ts`、`exec/may-throw.ts` 仅作 re-export 面保留（runtime/*、
+  check*、internal.ts 既有路径不断；transpile 协议注入的 `$`op 经 `rt.ts`
+  绑定表解析，与二者无关）。高层分析面（check / generalize / scan /
+  contract ts-type-shape）与 runtime-dependent builtins 的 exec 消费是保留的
+  有意边；求值器内部 `rt.ts` 的 `import * as runtime` 绑定表保留。
 
 ## 绑定索引层（ADR 0001 · 不是第二 IR）
 

@@ -22,7 +22,7 @@ import { lit, termEquals } from "../../../term.ts";
 import { pTrue, ge, type Pred } from "../../../pred.ts";
 import { conjAtoms } from "../../../conj.ts";
 import { numericBounds } from "../../../arithmetic/bounds.ts";
-import { currentExecPhi } from "../phi.ts";
+import { currentExecPhi } from "../../../state/phi.ts";
 import { getFnImpl } from "../../../abs-fn.ts";
 import {
   joinAbs,
@@ -36,7 +36,7 @@ import {
 import { TUPLE_MATERIALIZE_CAP, filterResultElementOf } from "../../../containers.ts";
 import { TYPED_ARRAY_ELEMENT } from "../../../builtins/shared.ts";
 import { isSetAbs, isMapAbs, setElementsAbs, mapEntriesAbs } from "../../../collections.ts";
-import { hasGenView, peekGenElement, peekAllGenElements, proxyPartsOf, proxyTrapOf } from "../../match-iter.ts";
+import { hasGenView, peekGenElement, peekAllGenElements, proxyPartsOf, proxyTrapOf } from "../../../state/match-iter.ts";
 import {
   extStateOf,
   getPropFlags,
@@ -49,8 +49,8 @@ import {
 } from "../../member-diag.ts";
 import { errorTypeAbs, recordMayThrow } from "../../may-throw.ts";
 import { evalSumMembers, evalSumMembersInPlace, collectSumMembers, settleSumMembers } from "../sum-parts.ts";
-import { pushThrowExit } from "../exit-stacks.ts";
-import { getEvalClass } from "../../class-registry.ts";
+import { pushThrowExit } from "../../../state/exit-stacks.ts";
+import { getEvalClass } from "../../../state/class-registry.ts";
 import { classNameOfValue } from "../../../class-mark.ts";
 /** 写累积索引值域的宽度上限：超限 ⇒ 保守 unknown（对象身份键不再随写增长） */
 const MAX_INDEX_VALUE_MEMBERS = 8;
@@ -64,8 +64,8 @@ import {
   clearStaleTermPred,
   asAbsVal,
   $lit,
-} from "../state.ts";
-import { NudoSilentWrite, throwNullishWrite } from "../state.ts";
+} from "../../../state/runtime-state.ts";
+import { NudoSilentWrite, throwNullishWrite } from "../../../state/runtime-state.ts";
 import { markDomainShared, isDomainShared } from "../../../len-sharing.ts";
 import { $call } from "../../call.ts";
 import { widenTupleToArr } from "./arr-make.ts";

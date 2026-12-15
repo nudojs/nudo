@@ -1,5 +1,5 @@
 ---
-description: "@nudojs/service API —— analyzeFile/analyzeFileAsync、调用记录采集、模块图与脏集合、语义 token、.d.ts/zod/守卫生成、用例固化。"
+description: "@nudojs/service API —— analyzeFile/analyzeFileAsync、调用记录采集、模块图与脏集合、语义 token、.d.ts 生成、用例固化。"
 ---
 
 # @nudojs/service
@@ -285,61 +285,6 @@ generateFunctionDtsLines(fn: FunctionAnalysis): string[]
 
 ---
 
-## absToSchemaSource
-
-```typescript
-absToSchemaSource(a: Abs, opts?: { dialect?: SchemaDialect }): string
-projectAbsToSchema(a: Abs, opts?: { dialect?: SchemaDialect }): {
-  source: string;
-  dialect: SchemaDialect;
-  dropped: string[];
-}
-absToSchemaNode(a: Abs): { node: SchemaNode; dropped: string[] }
-```
-
-Abs → dialect schema **源码**（单向、有损）。中间层 `SchemaNode` 承载 Abs pred 可表达的 refinement（数值界、`int`、字符串长度）以及不可投影 pred 的 `dropped` 注记。默认 dialect 为 `zod`。
-
-**示例：**
-```typescript
-absToSchemaSource(numVar("x", gt(v("x"), lit(0))))
-// → "z.number().gt(0)"
-```
-
----
-
-## absToStandardSchema / absToStandardSchemaModule
-
-```typescript
-absToStandardSchema(a: Abs, opts?: { name?: string }): { source: string; dropped: string[] }
-absToStandardSchemaModule(
-  exports: Record<string, Abs>,
-  opts?: { banner?: string },
-): { source: string; dropped: string[] }
-validateSchemaNode(node: SchemaNode, value: unknown): StandardSchemaResult
-```
-
-Abs → **Standard Schema v1** 运行时模块源码（`~standard`，`vendor: "nudo"`）。零第三方校验库依赖。`validate` 与 schema dialect 投影共用同一套 SchemaNode refinement（数值界 / int / 字符串长度）。这是生态运行时路径，**不能**替代 `nudo check`。
-
-`validateSchemaNode` 是可测语义核心；生成模块内联同一套检查逻辑。
-
----
-
-## generateGuardFunctionFromAbs
-
-```typescript
-generateGuardFunctionFromAbs(name: string, abs: Abs): string
-```
-
-生成零依赖的运行时类型守卫函数字符串。生成的函数使用 `typeof`、`Array.isArray` 和属性检查进行验证。
-
-**示例：**
-```typescript
-generateGuardFunctionFromAbs("isUser", obj({ name: str() }))
-// → "function isUser(data) { ... }"
-```
-
----
-
 ## 用例固化
 
 用例固化（case emission）这组函数把合成的 `call@L` 用例写回源码文本。CLI 的 `nudo test --freeze[=update]` 只是对它们的薄封装——工作流与合并策略见 [CLI 使用指南](../guides/cli.md#nudo-test)。
@@ -622,10 +567,6 @@ type SymbolTable = {
 | <a id="absmoduledepfingerprint"></a>`AbsModuleDepFingerprint` | type | 单条本地依赖的内容指纹：解析后稳定路径 + 求值时源码的 hashSource （与 loadModuleDepsFingerprint 同一 hash 口径，DESIGN-002 不另起第二套）。 | `AbsModuleDepFingerprint = { path: string; hash: string; via?: { spec: string; fromFile: string }; }` |
 | <a id="absmodulegraphresult"></a>`AbsModuleGraphResult` | type | — | `AbsModuleGraphResult = { modules: Record<string, AbsModuleExports>; byPath: Map<string, AbsModuleExports>; issues: AbsModuleLoadIssue[]; }` |
 | <a id="absmoduleloadissue"></a>`AbsModuleLoadIssue` | type | 模块装载问题分类（求值引擎是唯一上报源；analyzer 映射诊断用） | `AbsModuleLoadIssue = { kind: \| "cycle" \| "depth" \| "missing" \| "missing-export" \| "exports-unresolved" \| "unreadable" \| "json-invalid"; l...` |
-| <a id="abstoschemanode"></a>`absToSchemaNode` | fn | Abs → SchemaNode + dropped（优先 core absToConstraint；失败则 shape 尽力） | `absToSchemaNode( a: Abs, opts?: { scope?: SchemaProjectionScope }, )` |
-| <a id="abstoschemasource"></a>`absToSchemaSource` | fn | — | `absToSchemaSource( a: Abs, opts?: { dialect?: SchemaDialect; scope?: SchemaProjectionScope }, ): string` |
-| <a id="abstostandardschemafunction"></a>`absToStandardSchemaFunction` | fn | Abs → Standard Schema v1 **函数级**模块源码（入参面 + 返回面）。 | `absToStandardSchemaFunction( spec: StandardSchemaFunctionSpec, opts?: { banner?: string; scope?: SchemaProjectionScope }, ): StandardSchemaModuleProjection` |
-| <a id="abstozodschemamodule"></a>`absToZodSchemaModule` | fn | Abs 导出表 → 可 import 的 zod JS 模块源码。 | `absToZodSchemaModule( exports: Record<string, Abs>, opts?: { banner?: string; scope?: SchemaProjectionScope }, ): ZodModuleProjection` |
 | <a id="alsosynthesizecases"></a>`AlsoSynthesizeCases` | type | `--both-paths`（`nudo test`）：对**带 @nudo:case 的函数**同轮也走合成路径 （call@/entry@），directive case 与合成 case 同轮同报（教学对比面）。 | `AlsoSynthesizeCases = boolean \| readonly string[]` |
 | <a id="ambientsourcesofsidecar"></a>`ambientSourcesOfSidecar` | fn | `lib.nudo.{js,mjs,ts}` → candidate ambient sources next to it | `ambientSourcesOfSidecar(sidecarPath: string): string[]` |
 | <a id="analysis_abi"></a>`ANALYSIS_ABI` | const | 带包版本：升级 @nudojs/* 后旧 CheckJson 不得继续命中。 | `const ANALYSIS_ABI` |
@@ -676,7 +617,7 @@ type SymbolTable = {
 | <a id="checkgateresult"></a>`CheckGateResult` | type | &#123;@link checkSourceWithEvalGate&#125; 的返回形状。 | `CheckGateResult = { report: CheckReport; evalFailures: EvalFallback[]; lines: string[]; }` |
 | <a id="checksourcewithevalgate"></a>`checkSourceWithEvalGate` | fn | `checkSource` 的 fail-closed 入口：**所有宿主**（LSP 编辑器诊断 / agent `nudo/check` / vite 插件 / CLI）的 `checkSource` 调用都应走它——模块装载 失败（含只有求值才暴露的 TDZ / 未定义全局等）自动折成 error 级诊断， 不再依赖某个调用点「恰好先装过 collector」。 | `checkSourceWithEvalGate( filePath: string, source: string, phi: Phi = pTrue, opts: CheckOptions = {}, ): CheckGateResult` |
 | <a id="checksupplementoptions"></a>`CheckSupplementOptions` | type | 补充诊断通道的采集选项。 | `CheckSupplementOptions = { modules?: Record<string, unknown>; loadModule?: LoadModule; }` |
-| <a id="classmemberentrypartsof"></a>`classMemberEntryPartsOf` | fn | 类成员入口名 `Class.member` 的拆解（`Class.method` 入口在 check / dts / 契约 / guard / zod / standard 各面都按 `<owner>.<member>` 登记）。`member` 允许 well-known symbol 槽键（`Bag.@@iterator`）：core 入口表把 `[Symbol.iterator]()` 类方法定名为引擎槽键投影 `@@X`。 | `classMemberEntryPartsOf( name: string, )` |
+| <a id="classmemberentrypartsof"></a>`classMemberEntryPartsOf` | fn | 类成员入口名 `Class.member` 的拆解（`Class.method` 入口在 check / dts / 契约 各面都按 `<owner>.<member>` 登记）。`member` 允许 well-known symbol 槽键 （`Bag.@@iterator`）：core 入口表把 `[Symbol.iterator]()` 类方法定名为引擎槽键 投影 `@@X`。 | `classMemberEntryPartsOf( name: string, )` |
 | <a id="clearabsmodulecache"></a>`clearAbsModuleCache` | fn | — | `clearAbsModuleCache(): void` |
 | <a id="clearanalysisfilecache"></a>`clearAnalysisFileCache` | fn | — | `clearAnalysisFileCache(): void` |
 | <a id="clearanalysissessioncaches"></a>`clearAnalysisSessionCaches` | fn | 清空全部会话级分析缓存（service + core）。 | `clearAnalysisSessionCaches(): void` |
@@ -743,7 +684,7 @@ type SymbolTable = {
 | <a id="diskcachesignerror"></a>`DiskCacheSignError` | fn | `nudo.cache.sign` 配置错误（`sign: true` 但 `NUDO_CACHE_KEY` 缺席/空， 或 sign 取值形状非法）。签名是安全旋钮 ⇒ **拒绝运行**（CLI 面显式报错 退出），不静默降级到未签名缓存。 | `DiskCacheSignError extends Error { constructor(message: string) { super(message); this.name = "DiskCacheSignError"; } }` |
 | <a id="diskcachesignstate"></a>`diskCacheSignState` | fn | — | `diskCacheSignState( config: NudoConfig \| null \| undefined, env: NodeJS.ProcessEnv = process.env, ): DiskCacheSignState` |
 | <a id="diskcachesignstate"></a>`DiskCacheSignState` | type | 磁盘缓存条目签名状态（B3 信任面）： - `{ kind: "off" }`：未开签名（默认）——旧未签名行为原样 - `{ kind: "on", key }`：签名开 + `NUDO_CACHE_KEY` 就绪（key = 原始密钥串， HMAC 密钥材料派生见 disk-cache.ts） - `{ kind: "error", message }`：**配置错误**——`sign: true` 但密钥缺席/空。 | `DiskCacheSignState = \| { kind: "off" } \| { kind: "on"; key: string } \| { kind: "error"; message: string }` |
-| <a id="domainevidencecases"></a>`domainEvidenceCases` | fn | 产物面（dts / zod / standard / guard）的**域证据 case**。 | `domainEvidenceCases(cases: readonly CaseResult[]): CaseResult[]` |
+| <a id="domainevidencecases"></a>`domainEvidenceCases` | fn | 产物面（dts）的**域证据 case**。 | `domainEvidenceCases(cases: readonly CaseResult[]): CaseResult[]` |
 | <a id="draftcontract"></a>`draftContract` | fn | 为单文件顶层导出生成 contract 草稿（不写盘）。 | `draftContract( filePath: string, opts: ContractDraftOpts = {}, ): Promise<ContractDraftResult>` |
 | <a id="draftevidence"></a>`DraftEvidence` | type | DraftEvidence `body` = 仅来自函数体对形参的成员读取（草稿建议，非义务）。 | `DraftEvidence = "callsite" \| "directive" \| "symbolic" \| "body" \| "none"` |
 | <a id="dtsclasssurface"></a>`DtsClassSurface` | type | 类声明面（成员面 + 导出形态）。 | `DtsClassSurface extends DtsClassMemberSurface { exportName?: string; exportNames?: string[]; isDefault: boolean; isExpression?: boolean; }` |
@@ -805,7 +746,6 @@ type SymbolTable = {
 | <a id="functionanalysis"></a>`FunctionAnalysis` | type | — | `FunctionAnalysis = { name: string; loc: SourceLocation; paramNames: string[]; formals?: FormalParam[]; declaredReturnType?: string; decla...` |
 | <a id="generatedts"></a>`generateDts` | fn | — | `generateDts(result: AnalysisResult): string` |
 | <a id="generatefunctiondtslines"></a>`generateFunctionDtsLines` | fn | — | `generateFunctionDtsLines( fn: FunctionAnalysis, contract?: DtsContractFace, ): string[]` |
-| <a id="generateguardfunctionfromabs"></a>`generateGuardFunctionFromAbs` | fn | 守卫源码：`export function <name>(value: unknown): boolean { … }`。 | `generateGuardFunctionFromAbs(name: string, abs: Abs, used?: Set<string>): string` |
 | <a id="getabsmodulecachesize"></a>`getAbsModuleCacheSize` | fn | 测试/诊断：当前条目数（≤ ABS_MODULE_CACHE_MAX） | `getAbsModuleCacheSize(): number` |
 | <a id="getanalysisfilecachesize"></a>`getAnalysisFileCacheSize` | fn | — | `getAnalysisFileCacheSize(): number` |
 | <a id="getanalysismemorybudget"></a>`getAnalysisMemoryBudget` | fn | — | `getAnalysisMemoryBudget(): number \| undefined` |
@@ -828,7 +768,6 @@ type SymbolTable = {
 | <a id="isgatefatalevalfallback"></a>`isGateFatalEvalFallback` | fn | 一条回落是否让闸门**无法裁决该文件**（必须 fail-closed）。 | `isGateFatalEvalFallback(f: EvalFallback): boolean` |
 | <a id="isnudotargetpath"></a>`isNudoTargetPath` | fn | nudo 推断目标文件判定（纯扩展名规则，路径无需存在）。 | `isNudoTargetPath(path: string): boolean` |
 | <a id="isprojectconfigpath"></a>`isProjectConfigPath` | fn | — | `isProjectConfigPath(path: string): boolean` |
-| <a id="isruntimeglobalctorname"></a>`isRuntimeGlobalCtorName` | fn | brand 名能否用 `z.instanceof(<name>)` 表达（须是运行时全局构造器名）。 | `isRuntimeGlobalCtorName(name: string): boolean` |
 | <a id="issidecarpath"></a>`isSidecarPath` | fn | Formal sidecar contracts only — drafts never ambient-bind and need not reanalyze | `isSidecarPath(path: string): boolean` |
 | <a id="iswatchrelevantpath"></a>`isWatchRelevantPath` | fn | Watch accept gate: analysis targets + sidecar/config/env-template invalidators | `isWatchRelevantPath(path: string): boolean` |
 | <a id="loadmodule"></a>`LoadModule` | type | — | `LoadModule = (spec: string, fromFile: string) => string \| undefined` |
@@ -881,11 +820,6 @@ type SymbolTable = {
 | <a id="rootderiveopts"></a>`RootDeriveOpts` | type | — | `RootDeriveOpts = { loadModule?: LoadModule; autoBind?: boolean; fnNames?: string[]; refreshExistingOnly?: boolean; }` |
 | <a id="rootderiveresult"></a>`RootDeriveResult` | type | — | `RootDeriveResult = { roots: string[]; derived: DerivedExport[]; hasRoot: boolean; graphError?: string; }` |
 | <a id="safeloadmodule"></a>`safeLoadModule` | fn | loadModule 容错包装：读失败当 miss，避免 I/O 错误炸穿指纹/图遍历。 | `safeLoadModule( loadModule: (spec: string, fromFile: string) => string \| undefined, spec: string, fromFile: string, ): string \| undefined` |
-| <a id="schemadialect"></a>`SchemaDialect` | type | — | `SchemaDialect = "zod"` |
-| <a id="schemanode"></a>`SchemaNode` | type | — | `SchemaNode = \| { k: "lit"; value: import("@nudojs/core").LiteralValue } \| { k: "prim"; type: "number" \| "string" \| "boolean" \| "bigint" \|...` |
-| <a id="schemaprojection"></a>`SchemaProjection` | type | — | `SchemaProjection = { source: string; dialect: SchemaDialect; dropped: string[]; }` |
-| <a id="schemaprojectionscope"></a>`SchemaProjectionScope` | type | 模块面作用域（BUG-051）：`shadowedGlobals` = 本模块里被用户绑定（类 / 导入 / 顶层声明）遮蔽掉的全局构造器名。 | `SchemaProjectionScope = { shadowedGlobals?: ReadonlySet<string>; }` |
-| <a id="schemarefinement"></a>`SchemaRefinement` | type | — | `SchemaRefinement = \| { kind: "numBound"; op: "gt" \| "ge" \| "lt" \| "le"; n: number } \| { kind: "int" } \| { kind: "strMin"; n: number } \| {...` |
 | <a id="serializecasearg"></a>`serializeCaseArg` | fn | 单个 Abs → parseCaseArgExpr 可解析回去的表达式文本；不可表达返回 null | `serializeCaseArg(a: Abs): string \| null` |
 | <a id="serializecasejson"></a>`serializeCaseJson` | fn | — | `serializeCaseJson( result: AnalysisResult, file: string, ): CaseJson` |
 | <a id="sessioncachelimits"></a>`SessionCacheLimits` | type | 会话级内存 LRU 上限（进程内，非磁盘 cache）。 | `SessionCacheLimits = { maxFiles: number; maxFns: number; maxEvalRuns: number; }` |
@@ -902,11 +836,6 @@ type SymbolTable = {
 | <a id="sourcelocation"></a>`SourceLocation` | type | — | `SourceLocation = { start: { line: number; column: number }; end: { line: number; column: number }; }` |
 | <a id="stablepathkey"></a>`stablePathKey` | const | — | — |
 | <a id="stablepathkeygraph"></a>`stablePathKeyGraph` | const | — | — |
-| <a id="standardschemafunctionspec"></a>`StandardSchemaFunctionSpec` | type | 标准面**函数级**装配描述（入参面 + 返回面）。 | `StandardSchemaFunctionSpec = { fn: string; inputs?: ReadonlyArray<{ name: string; abs: Abs; optional?: boolean }>; formals?: ReadonlyArra...` |
-| <a id="standardschemainputentry"></a>`StandardSchemaInputEntry` | type | 标准面入参条目：整参（`param`）或**解构形参的字段**（`field`）。 | `StandardSchemaInputEntry = \| { kind: "param"; name: string; abs: Abs; optional?: boolean } \| { kind: "field"; name: string; abs: Abs; opt...` |
-| <a id="standardschemaissue"></a>`StandardSchemaIssue` | type | — | `StandardSchemaIssue = { message: string; path?: ReadonlyArray<PropertyKey>; }` |
-| <a id="standardschemamoduleprojection"></a>`StandardSchemaModuleProjection` | type | — | `StandardSchemaModuleProjection = { source: string; dropped: string[]; }` |
-| <a id="standardschemaresult"></a>`StandardSchemaResult` | type | — | `StandardSchemaResult = \| { value: unknown; issues?: undefined } \| { issues: ReadonlyArray<StandardSchemaIssue>; value?: undefined }` |
 | <a id="stripgeneratedcasedirectives"></a>`stripGeneratedCaseDirectives` | fn | 从源码剥离所有本模块生成的 @nudo:case 指令（名字以 call@ 开头，整行删除）。 | `stripGeneratedCaseDirectives(source: string)` |
 | <a id="summarized"></a>`Summarized` | type | check 报告的最小可并入形状（`CheckReport` / `CheckJson` 都满足）。 | `Summarized = { issues: CheckIssue[]; ok: boolean; summary: { errors: number; warnings: number; infos: number; functions: number }; }` |
 | <a id="symbolic_budget_note"></a>`SYMBOLIC_BUDGET_NOTE` | const | `call@symbolic`（预算聚合见证）× actionable 提示（精度悬崖 UX）：报告里出现 `call@symbolic` = 该函数的调用点数超过了 `callSiteBudget`（默认 3， `package.json#nudo.analysis.callSiteBudget`，1–64），超预算的调用点被折进 一条宽化聚合见证（`#widened`，可解释降级）。两条恢复路径，与 check 面 `nudo:recursion-truncated` 的建议句式同构（「事实 — 动作 A or 动作 B」）： - 抬预算：`package.json#nudo.analysis.callSiteBudget`（1–64）； - 固化精确见证：`@nudo:case`（limitations §3.2.2 同款口径——递归函数的 精确见证用指令固化，不要依赖 call@：预算只保住前 N 个调用点）。 | `const SYMBOLIC_BUDGET_NOTE` |
@@ -929,9 +858,7 @@ type SymbolTable = {
 | <a id="typeexprtodirective"></a>`typeExprToDirective` | fn | agent 面类型表达式 → `@nudo:as` 文法（认不出的表达式落到 `unknown`） | `typeExprToDirective(expr: string): string` |
 | <a id="unifieddiff"></a>`unifiedDiff` | fn | — | `unifiedDiff(a: string, b: string, path: string): string` |
 | <a id="usage_error_code"></a>`USAGE_ERROR_CODE` | const | — | `const USAGE_ERROR_CODE` |
-| <a id="widenobservedliterals"></a>`widenObservedLiterals` | fn | 逐节点把**观测 Abs** 里的字面量槽拓宽成基类型（含单个字面量）。 | `widenObservedLiterals(a: Abs, memo: Map<Abs, Abs> = new Map()): Abs` |
 | <a id="writecontractdraft"></a>`writeContractDraft` | fn | 写入 `*.nudo.draft.js`（覆盖草稿文件本身；不碰正式 `*.nudo.js`）。 | `writeContractDraft( filePath: string, draftSource: string, opts: { dryRun?: boolean; projectDir?: string; entries?: ReadonlyArray<Pick<ContractDraftEntry, "dsl" \| "skipped">>; draftable?: boolean; } = {}, ): WriteDraftResult` |
 | <a id="writedraftresult"></a>`WriteDraftResult` | type | — | `WriteDraftResult = { draftPath: string; written: boolean; changed: boolean; draftable: boolean; draftSource: string; skipped?: "hand-edit...` |
 | <a id="writefileatomic"></a>`writeFileAtomic` | fn | tmp + rename 原子写（同目录 temp ⇒ 崩溃/磁盘满时目标要么旧要么新，不会 半截）。随机后缀用 `randomBytes`（不是 `Math.random`/`Date.now`）：防可 预测 tmp 路径被预置符号链接劫持。 | `writeFileAtomic(path: string, data: string): void` |
-| <a id="zodmoduleprojection"></a>`ZodModuleProjection` | type | — | `ZodModuleProjection = { source: string; dialect: SchemaDialect; dropped: string[]; }` |
 <!-- NUDO-API-SKELETON:END -->

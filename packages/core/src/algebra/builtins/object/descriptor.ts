@@ -95,8 +95,8 @@ import {
   type ObjShape,
 } from "../../objects.ts";
 import { undefAbs } from "../../hof.ts";
-import { NudoThrow } from "../../exec/nudo-throw.ts";
-import { errorTypeAbs, recordMayThrow } from "../../exec/may-throw.ts";
+import { NudoThrow } from "../../diagnostics/nudo-throw.ts";
+import { errorTypeAbs, recordMayThrow } from "../../diagnostics/may-throw.ts";
 import { $call } from "../../exec/call.ts";
 import { $objAccessor, migrateAccessors, lookupObjAccessor, accessorTable } from "../../accessors.ts";
 import { boolPrim, TYPED_ARRAY_ELEMENT, numPrim } from "../shared.ts";
@@ -111,10 +111,10 @@ import {
   enumOwnKeys,
 } from "../invariants.ts";
 import { TUPLE_MATERIALIZE_CAP } from "../../containers.ts";
-import { classInstanceInnerOf, getEvalClass } from "../../exec/class-registry.ts";
+import { classInstanceInnerOf, getEvalClass } from "../../state/class-registry.ts";
 import { typedArrayEnumKeyView } from "./enum-entries.ts";
-import { proxyPartsOf, proxyTrapOf } from "../../exec/match-iter.ts";
-import { proxyTargetInnerObj, asAbsVal, clearStaleTermPred } from "../../exec/runtime/state.ts";
+import { proxyPartsOf, proxyTrapOf } from "../../state/match-iter.ts";
+import { proxyTargetInnerObj, asAbsVal, clearStaleTermPred } from "../../state/runtime-state.ts";
 import { isSymbolAbs } from "../../key/symbol-id.ts";
 import { isNullishLitAbs } from "../../surface.ts";
 

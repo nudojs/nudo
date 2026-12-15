@@ -19,8 +19,8 @@
 import type { Abs } from "../../abs.ts";
 import { abs, strLit, numLit, litValue, boolLit, unknown } from "../../abs.ts";
 import { objOf, getSlot, type Slot } from "../../objects.ts";
-import { NudoThrow } from "../../exec/nudo-throw.ts";
-import { errorTypeAbs, recordMayThrow } from "../../exec/may-throw.ts";
+import { NudoThrow } from "../../diagnostics/nudo-throw.ts";
+import { errorTypeAbs, recordMayThrow } from "../../diagnostics/may-throw.ts";
 import { setPropFlags } from "../invariants.ts";
 import { isSymbolAbs } from "../symbol.ts";
 import { str, numPrim, boolPrim } from "../shared.ts";

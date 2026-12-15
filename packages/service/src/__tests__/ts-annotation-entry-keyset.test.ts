@@ -22,7 +22,6 @@ import { describe, it, expect, beforeEach } from "vitest";
 import type { Abs, Shape } from "@nudojs/core";
 import { analyzeFile, resetAllAnalysisCaches } from "../index.ts";
 import { generateDts } from "../emit/dts-generator.ts";
-import { absToZodSchemaModule } from "../emit/schema-generator.ts";
 
 const SRC = `export function k0(x: any) { return Object.keys(x); }
 export function k1(x: { a: number }) { return Object.keys(x); }
@@ -82,22 +81,6 @@ describe("entry@ 注解 Abs 的键集不完备标记", () => {
     expect(dts).toMatch(/function k3\(x: \{ a: number; b\?: string \}\): string\[\];/);
     expect(dts).toMatch(/function kv\(x: \{ a: number \}\): number\[\];/);
     expect(dts).toMatch(/function ke\(x: \{ a: number \}\): \[string, number\]\[\];/);
-  });
-
-  it("BUG-365 zod 产物面同步：values 输出投影成 z.array(z.number())，不是 z.array(z.unknown())", () => {
-    const v = witnessOf("kv");
-    expect(v).toBeDefined();
-    const { source } = absToZodSchemaModule({ kvOutput: v! });
-    expect(source).toMatch(/export const kvOutput = z\.array\(z\.number\(/);
-    expect(source).not.toContain("z.array(z.unknown())");
-  });
-
-  it("BUG-205 zod 产物面同步：keys 输出投影成 z.array(z.string())，不是 z.tuple([z.literal(\"a\")])", () => {
-    const k1 = witnessOf("k1");
-    expect(k1).toBeDefined();
-    const { source } = absToZodSchemaModule({ k1Output: k1! });
-    expect(source).toContain("export const k1Output = z.array(z.string());");
-    expect(source).not.toContain('z.tuple([z.literal("a")])');
   });
 
   it("BUG-205 负控制：`x: any` 与未标注入口的 keys 仍是 string[]（标记只加在开放对象注解上，不改变 any 面）", () => {

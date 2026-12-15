@@ -27,7 +27,7 @@ description: AI-native DX —— 为什么 agent 在 Nudo 上更少噪音地红�
 | 下一步 | `issues[].actions[]` —— `draft` / `relax` / `callsite` / … + 可执行 `command` |
 | 诚实 | `any` ≠ `unknown`；结果宽化时 **`budget.truncated`** |
 | 快环 | 编辑路径远快于 `tsc.LS` |
-| 出口 | `migrate retire` —— 一门禁，不双跑 |
+| 终态 | `nudo check` —— 一门禁，成功也打印签名 |
 
 ```json
 {
@@ -50,7 +50,6 @@ Primary gate: npx nudojs check <path>.
 Prefer issues[].actions[] over parsing suggestion prose.
 Do not invent body-AST obligations. @nudo:case is debug-only.
 Entry params print as any; unknown = inference failed.
-Leaving tsc: npx nudojs migrate status|strip|verify|retire (exit is retire).
 ```
 
 ## 量什么（别争「感觉更 agent-friendly」）
@@ -131,11 +130,11 @@ npx nudojs contract --draft src/app.js --json    # draftSource + unified diff
 - **不要**把 JS 改写成 TS「为了类型」。
 - **不要**发明 body-AST 义务。
 - **不要**用编造的 `@returns` 消 `unknown`。
-- **不要**把双跑写成终态 —— 出口是 **`migrate retire`**。
+- **不要**把双跑写成终态 —— `nudo check` 是 Nudo 所拥有文件的唯一门禁。
 
 ## 下一步
 
 - [Agents](../reference/agents.md) — 规则 + 少样本修复对
 - [错误对照](./error-faces.md) — 人读的 `actual ⊭ expected`
 - [心智模型](../getting-started/mental-model.md)
-- [从 TypeScript 迁移](./migrating-from-typescript.md) — 退役 tsc
+- [从 TypeScript 迁移](./migrating-from-typescript.md) — TypeScript 输入与采用

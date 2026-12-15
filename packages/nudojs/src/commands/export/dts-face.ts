@@ -12,6 +12,7 @@ import {
 } from "@nudojs/core";
 import {
   classMemberEntryPartsOf,
+  contractFaceOf,
   projectFunctionDts,
   projectModuleDts,
   type DtsContractFace,
@@ -85,17 +86,13 @@ export function dtsFaceEntry(
       tryEvalCall(source, filePath, fn.name, contractSeedArgs(fn, eff), evalMocks ? { mocks: evalMocks } : {}) ??
       undefined;
   }
-  const contractFace: DtsContractFace | undefined =
-    contractParams.length > 0 || contractReturn !== undefined
-      ? {
-          params: contractParams,
-          ...(contractReturn !== undefined ? { return: contractReturn } : {}),
-          // ABS-03：契约原文（JSDoc 可读注记；类型面仍由 Abs 投影）
-          ...(eff?.returns
-            ? { returnDisplay: formatConstraint(eff.returns.constraint) }
-            : {}),
-        }
-      : undefined;
+  // ABS-03：契约原文（JSDoc 可读注记；类型面仍由 Abs 投影）。
+  // 证据面构造统一走语义决策层（declared contract face）。
+  const contractFace: DtsContractFace | undefined = contractFaceOf(
+    contractParams,
+    contractReturn,
+    eff?.returns ? formatConstraint(eff.returns.constraint) : undefined,
+  );
   const projection = projectFunctionDts(fn, contractFace, surface);
   return {
     fn,

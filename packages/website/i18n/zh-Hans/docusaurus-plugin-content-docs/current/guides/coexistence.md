@@ -1,16 +1,16 @@
 ---
 slug: /guides/coexistence
-description: 迁移期短暂双门禁，按包推进 —— 出口是 nudo migrate retire。
+description: TS/JS 混合仓库 —— 用 nudo.analysis include/exclude 划定范围，让 tsserver 管 .ts、Nudo 管 JavaScript，并附 mode 指引。
 ---
 
 # 与 TypeScript 共存
 
-**共存是迁移战术，不是产品终态。** Nudo 与 `tsc` 只有在包还在 TS 上时才共享仓库。每个 JS 包的出口是 [`nudo migrate retire`](./migrating-from-typescript.md)。
+**共存是受支持的仓库布局。** Nudo 与 `tsc` 可以通过拆分归属共享仓库：TypeScript 管 `.ts`/`.tsx`，Nudo 分析你划定给它的 JavaScript 源码。在 `.ts` 输入上运行 Nudo 见[从 TypeScript 迁移](./migrating-from-typescript.md)。
 
-Nudo 面向 **JavaScript**（以及剥掉类型标注后的 `.ts` 源码）；对于产品*就是* TS 类型语言的包，它不替代 TypeScript 编译器。
+Nudo 面向 **JavaScript**（以及剥离后的 `.ts` 源码）。它不替代以 TS 类型语言为产品的包上的 TS 编译器。
 
-:::tip 终态
-每包一个门禁：**`nudo check`**。双跑 `tsc` + `nudo check` 只是暂时的 —— 排期 `migrate retire`。
+:::tip 归属拆分
+把 Nudo 划定到它拥有的 JS 包，把 `tsc` 留给 `.ts`；`nudo check` 是 Nudo 所分析文件的唯一门禁。
 :::
 
 ## 配方 1：JS 包用 Nudo，TS 包用 tsc

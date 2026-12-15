@@ -24,7 +24,7 @@ import {
   getEvalClass,
   lookupClassValue,
   type EvalClassSpec,
-} from "../../class-registry.ts";
+} from "../../../state/class-registry.ts";
 import {
   classChainHasHole,
   classChainLinks,
@@ -34,7 +34,7 @@ import {
 import { protoBrandForSpec } from "../../../builtins/ctor.ts";
 import { typedArrayEnumKeyView } from "../../../builtins/object/enum-entries.ts";
 import { $arr } from "./arr-make.ts";
-import { $lit } from "../state.ts";
+import { $lit } from "../../../state/runtime-state.ts";
 
 const isArrayIndexKey = (k: string): boolean => {
   const n = Number(k);

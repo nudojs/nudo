@@ -14,14 +14,14 @@ import type { Abs, Shape } from "../abs.ts";
 import { abs, litValue, numLit, strLit, boolLit, unknown, markArrayView, isArrayView } from "../abs.ts";
 import { objOf, setSlot } from "../objects.ts";
 import { undefAbs } from "../hof.ts";
-import { NudoThrow } from "../exec/nudo-throw.ts";
-import { errorTypeAbs, recordMayThrow } from "../exec/may-throw.ts";
+import { NudoThrow } from "../diagnostics/nudo-throw.ts";
+import { errorTypeAbs, recordMayThrow } from "../diagnostics/may-throw.ts";
 import { pTrue } from "../pred.ts";
 import { boolPrim, str, mayCoerceThrowOperand, noBody } from "./shared.ts";
 import { setPropFlags } from "./invariants.ts";
 import { isSymbolAbs } from "../key/symbol-id.ts";
 import { absFunction } from "../abs-fn.ts";
-import { registerTplElements } from "../exec/match-iter.ts";
+import { registerTplElements } from "../state/match-iter.ts";
 
 export function evalRegExpCtor(args: Abs[]): Abs {
   // 字面量实参真构造验证（非法 pattern/flags 硬抛）；抽象/RegExp 实例保守

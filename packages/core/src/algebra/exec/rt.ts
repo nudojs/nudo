@@ -24,7 +24,7 @@ import * as callsRt from "./calls.ts";
 import { $asyncGen } from "./runtime/async.ts";
 import { $call } from "./call.ts";
 // 加载期注册叶子（只存回调，零依赖）：宿主单元形参面 → 算子名卫生。
-import { setHostUnitParamFace } from "./hooks.ts";
+import { setHostUnitParamFace } from "../state/hooks.ts";
 // 模块体形参面判据的单一真值源（`$` 前缀语义 → 显式表；零依赖叶子，无环）。
 import {
   isRuntimeOpName,

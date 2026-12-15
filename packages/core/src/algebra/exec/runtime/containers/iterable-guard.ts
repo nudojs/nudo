@@ -1,6 +1,6 @@
 /** 迭代消费守卫：definite 非可迭代 → TypeError；may → 软效果。 */
 import type { Abs } from "../../../abs.ts";
-import { NudoThrow } from "../state.ts";
+import { NudoThrow } from "../../../state/runtime-state.ts";
 import { errorTypeAbs, recordMayThrow } from "../../may-throw.ts";
 import { iterabilityKind } from "./iterability.ts";
 

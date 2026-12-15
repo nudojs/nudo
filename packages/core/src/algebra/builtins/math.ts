@@ -20,12 +20,12 @@ import type { Pred } from "../pred.ts";
 import { and as pAnd, nextDown, nextUp } from "../pred.ts";
 import { numericBounds, isNonNaN, type NumBounds } from "../arithmetic.ts";
 import { makeSum } from "../objects.ts";
-import { currentExecPhi } from "../exec/runtime/state.ts";
+import { currentExecPhi } from "../state/runtime-state.ts";
 import { numPrim } from "./shared.ts";
 import { isBigintPrimAbs, mayToStringThrowOperand } from "./shared.ts";
 import { isSymbolAbs as isSymbolPrim } from "./symbol.ts";
-import { NudoThrow } from "../exec/nudo-throw.ts";
-import { errorTypeAbs, recordMayThrow } from "../exec/may-throw.ts";
+import { NudoThrow } from "../diagnostics/nudo-throw.ts";
+import { errorTypeAbs, recordMayThrow } from "../diagnostics/may-throw.ts";
 import { noteAbsTruncation, MATH_FOLD_ERROR_LABEL } from "../call-budget.ts";
 
 /**

@@ -19,14 +19,8 @@ import type { CheckIssue } from "../check/check-report.ts";
 import { formatShape } from "../format/format.ts";
 import { DIAG } from "./diag-codes.ts";
 
-export type Diagnostic = {
-  severity: "error" | "warning" | "info";
-  code: string;
-  message: string;
-  suggestion?: string;
-  fn?: string;
-  argIndex?: number;
-};
+import type { Diagnostic } from "./diagnostic-type.ts";
+export type { Diagnostic } from "./diagnostic-type.ts";
 
 /**
  * 检查实参是否满足「期望约束」。

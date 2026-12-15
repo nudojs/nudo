@@ -14,8 +14,10 @@ import { findClassAccessor, findStaticClassAccessor } from "../runtime/members.t
 import { OBJECT_PROTO_METHOD_NAMES, objectProtoMethodAbs, builtinCtorAbs, protoOfRecv, protoBrandAbs } from "../../builtins.ts";
 // BUG-188：绑定级原型身份（类规格 → 原型 brand）直连 ctor 叶子。
 import { protoBrandForSpec } from "../../builtins/ctor.ts";
-import { $set, $lit, asAbsVal, lookupObjAccessor, clearStaleTermPred } from "../runtime.ts";
-import { withNewTargetReset, throwStrictWrite, undef } from "../runtime/state.ts";
+import { $set } from "../runtime/containers.ts";
+import { lookupObjAccessor } from "../../accessors.ts";
+import { $lit, asAbsVal, clearStaleTermPred } from "../../state/runtime-state.ts";
+import { withNewTargetReset, throwStrictWrite, undef } from "../../state/runtime-state.ts";
 import { $call } from "../call.ts";
 import { getFnImpl } from "../../abs-fn.ts";
 import { extStateOf, getPropFlags } from "../../builtins.ts";
@@ -23,14 +25,14 @@ import { extStateOf, getPropFlags } from "../../builtins.ts";
 // vite SSR 下 barrel 的 re-export 不是实例化期可用绑定（原单文件拓扑中
 // setter 是本模块提升函数声明）。barrel 间接层会在此处拿到 undefined。
 import { errorTypeAbs } from "../may-throw.ts";
-import { NudoThrow } from "../runtime.ts";
+import { NudoThrow } from "../../state/runtime-state.ts";
 import {
   getEvalClass,
   resolveChainSpec,
   lookupClassValue,
   classSpecOfAbs,
   type EvalClassSpec,
-} from "../class-registry.ts";
+} from "../../state/class-registry.ts";
 
 import { findMethod, findStaticMethod, constructClass, applyInstanceFields, markSuperCalled, superCalledFor } from "./declare.ts";
 import { rebrandClassAbs } from "./rebrand.ts";

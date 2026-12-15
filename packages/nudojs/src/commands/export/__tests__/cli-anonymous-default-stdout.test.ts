@@ -19,10 +19,7 @@ import { stdoutChunks } from "../stdout.ts";
 /** 只投 dts 段（其余方言段为空 ⇒ 跨段改名不介入）。 */
 function dtsStdout(dts: string): string {
   return stdoutChunks({
-    standardChunks: [],
-    guardChunks: [],
     dtsChunks: [dts],
-    droppedNotes: [],
   }).join("\n");
 }
 

@@ -9,7 +9,7 @@ Code understanding, robustness, and language continuity — how those needs divi
 
 Related: [Migrate from TypeScript](./migrating-from-typescript.md) · [Why Nudo](../why-nudo.md) · [Error faces](./error-faces.md).
 
-Nudo is built to **replace TypeScript as the day-to-day type check gate** — not to reimplement the TypeScript compiler. Dual gates are a migration tactic only; the exit is `nudo migrate retire`. **Whether the tree is JS or TS today is not a selection criterion** — Nudo analyzes TypeScript (annotations stripped, JS semantics) and ships a one-way `migrate` path. The sections below compare dimensions and state engine scope, not a permanent “keep tsc” checklist.
+Nudo is built to **replace TypeScript as the day-to-day type check gate** — not to reimplement the TypeScript compiler. Dual gates can coexist while you evaluate; each package’s gate is `nudo check`. **Whether the tree is JS or TS today is not a selection criterion** — Nudo analyzes TypeScript (annotations stripped, JS semantics) directly. The sections below compare dimensions and state engine scope, not a permanent “keep tsc” checklist.
 
 ## Positioning
 
@@ -21,7 +21,7 @@ Nudo is built to **replace TypeScript as the day-to-day type check gate** — no
 | **Inference** | Annotations + local inference | **Executing** code on symbolic Abs (evaluator) |
 | **Check / diagnostics** | `tsc --noEmit` | `nudo check` (`actual ⊭ expected` on Abs; signatures even on success) |
 | **Ecosystem exit** | `.d.ts` is the model | `.d.ts` comes from the TypeScript compiler for `.ts` input, and is an observed projection (`absToTSType`) for `.js` input — never the source of truth |
-| **Leaving the other tool** | — | `nudo migrate` → **`retire` tsc** |
+| **TypeScript input** | — | `nudo check` analyzes `.ts` directly (annotations stripped) |
 
 The goal is not “TypeScript syntax on JavaScript.” The goal is: **JavaScript remains JavaScript**; obligations come from explicit contracts (L1) and the JS runtime export boundary (L2 entry throws); the engine reasons by evaluation, not by a second type language.
 
@@ -56,7 +56,7 @@ The comparison is **developer experience and fact quality**, not file extensions
 | Source of truth | Source annotations | Abs; the `.d.ts` is the compiler's own emit for `.ts` input, an observed projection otherwise |
 | Edit-path cost | Whole-program structural residency (`tsserver`) | Per-file / dirty-set Abs evaluation; bounded memory |
 | Agent loop cost | Prose diagnostics; full-project rounds | Structured `actions[]`; cheaper gate payloads (see below) |
-| Migration cost | — | `migrate status → strip → verify → retire` |
+| Adoption cost | — | `nudo check` on existing JS/TS; contracts via `contract --draft` / `--from-dts` |
 
 Contracts can be **declared first** (sidecar / `@nudo:contract`) or **drafted from code** and then tightened by hand; the declaration surface is sharper than `interface` (numeric and shape constraints). “Types first vs logic first” is not the divide between TypeScript and Nudo.
 
@@ -98,7 +98,7 @@ These are **Nudo engine non-goals** — not the same question as “should this 
 3. **Declaration merging / project references as product IR**: the TypeScript project model is not reimplemented.
 4. **Soundness proofs**: no soundness claim, and no head-to-head contest on “a stricter type system.”
 
-If **the product is the type language itself** (type-level libraries, DefinitelyTyped-style declaration surfaces), TypeScript is the tool for that work. For ordinary application and tooling packages, the check gate still ends at **`nudo check` + `migrate retire`** — not permanent dual gates.
+If **the product is the type language itself** (type-level libraries, DefinitelyTyped-style declaration surfaces), TypeScript is the tool for that work. For ordinary application and tooling packages, the check gate is **`nudo check`** — no permanent dual gates required.
 
 ## What “replace TypeScript” means here
 
@@ -112,7 +112,7 @@ For a **package**, the full replacement checklist is:
 | Explicit contracts | `*.nudo.js` + `@nudo:contract`; handwritten = L1 obligation |
 | Generated facts | `nudo contract --emit` → `@generated` segments (drift records, not silent rewrites of obligations) |
 | npm / editor types | `nudo export --format dts` — one-way projection only |
-| **Retire tsc** | `nudo migrate status` → `strip` → `verify` → **`retire`** |
+| **TypeScript input** | `nudo check` on `.ts` (annotations stripped); `nudo contract --from-dts` drafts `*.nudo.js` bindings |
 | Performance baseline | Repo `benchmark` + `benchmark:gate` — same case-set size; fail on exact regressions beyond 1-case jitter, rising unknown/error counts, per-case order worse than baseline, or average > 3.0× baseline |
 
 What is **not** claimed: one-click migration of a TS monorepo of any size; full structural typing as the primary model; a second IR; bit-for-bit `tsc` semantics.
@@ -148,18 +148,17 @@ needsPositive(-1);
 
 TypeScript encodes intent in the signature. Nudo encodes the same obligation as a **computable** constraint and reports the violating call site. Both are valid; only the latter avoids a type language. More shapes: [Error faces](./error-faces.md); ten runnable scenarios with pinned outputs: [Error catalog](./errors-vs-typescript.md).
 
-## Migration, not permanent dual gates
+## Adopting package by package
 
-In a monorepo, migrate **package by package**, then retire:
+In a monorepo, adopt **package by package**:
 
 ```bash
-npx nudojs migrate status packages/tool
-npx nudojs migrate strip packages/tool/src --write
-npx nudojs migrate verify packages/tool/src
-npx nudojs migrate retire packages/tool
+npx nudojs check packages/tool/src
+npx nudojs contract --from-dts packages/tool/src/index.ts
+npx nudojs export packages/tool/src/index.ts --format dts --out packages/tool/dist/types
 ```
 
-Short-lived dual jobs during migration are a tactic, not an end state — see [Coexistence](./coexistence.md). The product end state is **one gate: `nudo check`**.
+Scope Nudo to the packages it owns and keep `tsc` on the rest — see [Coexistence](./coexistence.md). The gate for Nudo-owned files is **one gate: `nudo check`**.
 
 ## Related
 

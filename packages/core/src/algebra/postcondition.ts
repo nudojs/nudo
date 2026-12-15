@@ -32,7 +32,7 @@ import {
   resolveRefChain,
 } from "./constraint.ts";
 import { isNullishLitAbs } from "./surface.ts";
-import { isOobUndef } from "./exec/runtime/state.ts";
+import { isOobUndef } from "./state/runtime-state.ts";
 import { literalMeetsConstraint } from "./domain-membership.ts";
 import { getSlot } from "./objects.ts";
 import { primOf } from "./leq.ts";

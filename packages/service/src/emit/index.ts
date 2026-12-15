@@ -1,10 +1,9 @@
 /**
  * `@nudojs/service/emit` — Nudo extensional emit products.
  *
- * Contract face, TypeScript `.d.ts`, schema / Standard Schema
- * projections, runtime guards, and debug case reports. These are one-way
- * renderings of Abs (plus the `nudo contract` / `nudo export` / `nudo test`
- * product surfaces); nothing here reads a projection back into Abs.
+ * Contract face, TypeScript `.d.ts` projection, and debug case reports. These
+ * are one-way renderings of Abs (plus the `nudo contract` / `nudo export` /
+ * `nudo test` product surfaces); nothing here reads a projection back into Abs.
  */
 
 // ─── Contract（侧车 / draft / emit / derive） ──────────────
@@ -56,7 +55,7 @@ export {
   type TypeBinding,
 } from "../what-if.ts";
 
-// ─── DTS / Schema / Guard（外延投影，单向） ─────────────────────────
+// ─── DTS（外延投影，单向） ───────────────────────────────────────────
 export { dtsModuleSurface } from "./dts-surface-module.ts";
 export { anonDefaultLocalName } from "./dts-module-emit.ts";
 export { classMemberEntryPartsOf } from "./dts-text.ts";
@@ -76,34 +75,37 @@ export type {
   DtsValueSurface,
 } from "./dts-ir.ts";
 
-export {
-  absToSchemaSource,
-  absToSchemaNode,
-  absToZodSchemaModule,
-  isRuntimeGlobalCtorName,
-  widenObservedLiterals,
-  type SchemaDialect,
-  type SchemaNode,
-  type SchemaProjection,
-  type SchemaProjectionScope,
-  type SchemaRefinement,
-  type ZodModuleProjection,
-} from "./schema-generator.ts";
-
-export * from "./projection-policy.ts";
-
-export {
-  absToStandardSchemaFunction,
-  type StandardSchemaFunctionSpec,
-  type StandardSchemaInputEntry,
-  type StandardSchemaIssue,
-  type StandardSchemaModuleProjection,
-  type StandardSchemaResult,
-} from "./standard-schema.ts";
-
 export { domainEvidenceCases } from "./domain-cases.ts";
 
-export { generateGuardFunctionFromAbs } from "./guard-generator.ts";
+// ─── Semantic decision layer（投影面共用的证据 / widen / tuple / optional 决策） ─
+export {
+  chooseEntryRoute,
+  contractFaceOf,
+  contractParamsSupersedeHof,
+  dropUndefinedArmAbs,
+  isCollapsibleTuple,
+  isDeclaredAnyAbs,
+  isEmptyTupleShape,
+  isOptionalParamSlot,
+  isWidenableLiteralAbs,
+  optionalContractParamRenderAbs,
+  optionalSlotPrototypeCollision,
+  publishesDeclaredAnyAbs,
+  resolveEntryAbs,
+  resolveEntryEvidence,
+  widenForSite,
+  type AbsEvidence,
+  type AbsProvenance,
+  type ContractParam,
+  type EntryAbsInput,
+  type EntryAbsResolution,
+  type EntryRoute,
+  type EntryRouteInput,
+  type OptionalParamSlotInput,
+  type TupleShapeView,
+  type WidenSite,
+  type WidenSiteOptions,
+} from "./semantic/index.ts";
 
 // ─── Case（debug 见证 / CaseJson / case 注入，非接口产品） ───────────
 export {

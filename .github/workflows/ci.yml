@@ -173,13 +173,6 @@ jobs:
         if: steps.ts.outputs.ts_changed == 'true'
         run: pnpm run host:parity
 
-      # 校验器往返门禁：zod / standard / guard 产物用真实运行期值走完整条链——
-      # 实现自己的合法值 100% 放行、变异值 100% 拒收。与 face:matrix 同为基线
-      # 棘轮（新分歧即红；基线陈旧也红，--update 只缩不涨）。
-      - name: Validator roundtrip
-        if: steps.ts.outputs.ts_changed == 'true'
-        run: pnpm run validator:roundtrip
-
       # Diff 面门禁（加法成本）：源码净增 / 新增源码或测试文件超出
       # scripts/check-diff-face.mjs 的 BUDGET ⇒ PR body 的任务书小节必须非空
       # （模板 .github/PULL_REQUEST_TEMPLATE.md，门禁直接读它取标题）。

@@ -25,7 +25,7 @@
  */
 import type { Abs } from "../../abs.ts";
 import { joinAbs } from "../../objects.ts";
-import type { NudoLoopSignal } from "./state.ts";
+import type { NudoLoopSignal } from "../../state/runtime-state.ts";
 
 /** 一条抽象臂循环信号：kind / 目标标签 / 退出瞬间的循环携带态 */
 export interface LoopLeaf {

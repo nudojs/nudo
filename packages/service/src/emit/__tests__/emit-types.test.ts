@@ -7,18 +7,14 @@ import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { generatedExportNames, numLit, abs, num, v, gt, lit, type Abs, type Pred, eq, obj, str, strLit, parseSource, execNudoModule, anyAbs, formatAbs, effectiveContract, objOf, formatConstraint, joinObjects } from "@nudojs/core";
 import { emitContract, formatEmitSummary, type EmitContractResult } from "../contract-emitter.ts";
-import { DIAG, denoteGuard } from "@nudojs/core/internal";
+import { DIAG } from "@nudojs/core/internal";
 import { materializeAction, type MaterializeInput, addThrowsAnnotation, applyTextEdits, findFnDeclStart } from "../quickfix-edits.ts";
-import { absToSchemaNode, absToSchemaSource, absToZodSchemaModule } from "../schema-generator.ts";
-import { generateGuardFunctionFromAbs } from "../guard-generator.ts";
-import { absToStandardSchema, validateSchemaNode } from "../standard-schema.ts";
-import { loadGeneratedModule } from "./fixtures.ts";
 import { deriveFromRoot, emitDerivedFromRoot } from "../contract-derivation.ts";
 import { formatContractSurfaceLine, contractSurface } from "../contract-surface.ts";
 import { generateDts, projectFunctionDts, dtsModuleSurface } from "../dts-generator.ts";
 import { absToDtsTypeText as absToTSType } from "../dts-type.ts";
 import { analyzeFile } from "@nudojs/service";
-import { tscNoEmit, tscNoEmitConfig, tscNoEmitSingle } from "./dts-tsc.ts";
+import { tscNoEmit, tscNoEmitConfig } from "./dts-tsc.ts";
 import type { FunctionAnalysis } from "../../analyzer-types.ts";
 import { parse } from "@nudojs/parser";
 import { insertGeneratedCaseDirectives } from "../case-emitter.ts";
@@ -522,157 +518,7 @@ export const f = fn({ x: number() }, nullable(number()));
 
 });
 
-// ---------------------------------------------------------------------------
-// zod 的 number prim 必须覆盖 Abs 的全部 JS number 域
-// ---------------------------------------------------------------------------
-describe("zod 的 number prim 必须覆盖 Abs 的全部 JS number 域", () => {
-/**
- * zod 方言把 Abs 的 `number` prim 投影成 `z.number()`，而
- * **zod 的 `number` 排除 NaN / ±Infinity**（Abs 的 `number` prim 域**含**它们）
- * ⇒ 导出的 schema **拒绝被导出函数自己的返回值** ⇒ 消费方假红。
- *
- * 域差（原生事实）：
- * - `typeof NaN === "number"` ⇒ Abs 的 number prim 域含 NaN
- * （standard / guard / 门禁三面同口径：门禁渲染 `nanZero() => NaN`）；
- * - zod v4 的 `z.number()` 的 parse 是
- * `typeof input === "number" && !Number.isNaN(input) && Number.isFinite(input)`
- * ⇒ 只收**有限数** ⇒ `z.number()` 是**收窄**映射（不是合法超近似）。
- *
- * 修法：zod 侧的 `number` prim（**无 refinement**）放宽成
- * 「有限数 ∪ NaN ∪ ±Infinity」。带 refinement 的 number **不放宽**
- * （`x > 5` / `Number.isInteger(x)` 已把非有限值排除 ⇒ 放宽反而是收窄）。
- *
- * 跨片不变量（**不得**破坏）：standard 面的节点形态不变（仍是
- * `{"k":"prim","type":"number"}`——S4 明确不采纳「number 加 Number.isFinite」，
- * 本片只改 **zod 渲染**，不改共享节点）。
- */
 
-
-
-
-const numWith = (pred: Pred): Abs => abs({ k: "prim", type: "number" }, { op: "var", id: "x" }, pred, "exact");
-
-
-  it("原生域前提：NaN / ±Infinity 都是 number（Abs 域含之）；无 refinement 的 number prim 渲染成放宽形态（不再收窄）；带 numBound 的 number prim 只放宽满足该界的那一端（BUG-093 收口）；共享节点形态不变（standard 面不受影响——S4 的决定）；lit NaN 的兜底投影覆盖 NaN 域（不再假红）；负控制：lit 精度的 number 仍投影成字面量（不牵连邻近形态）", () => {
-  {
-    expect(typeof NaN).toBe("number");
-    expect(typeof Infinity).toBe("number");
-    expect(typeof -Infinity).toBe("number");
-    // zod 的 z.number() 只收有限数 ⇒ 收窄
-    expect(Number.isFinite(NaN)).toBe(false);
-    expect(Number.isFinite(Infinity)).toBe(false);
-  }
-  {
-    const source = absToSchemaSource(num());
-    expect(source).not.toBe("z.number()");
-    expect(source).toContain("z.number()");
-    expect(source).toContain("z.nan()");
-    expect(source).toContain("z.literal(Infinity)");
-    expect(source).toContain("z.literal(-Infinity)");
-  }
-  {
-    // `x > 5` 对 Infinity 为真、对 -Infinity 为假 ⇒ 只放宽 +Infinity
-    // （`z.number()` 只收有限数 ⇒ 不放宽即**收窄**，见 ）。
-    expect(absToSchemaSource(numWith(gt(v("x"), lit(5))))).toBe(
-      "z.number().gt(5).or(z.literal(Infinity))",
-    );
-  }
-  {
-    const { node } = absToSchemaNode(num());
-    expect(node).toEqual({ k: "prim", type: "number", refinements: [] });
-  }
-  {
-    // BUG-137：lit(NaN) 是精确字面量 ⇒ 保真投影（z.nan()），不放宽成 number 域
-    const nanLit = abs({ k: "prim", type: "number" }, { op: "lit", value: NaN }, undefined, "exact");
-    const { node } = absToSchemaNode(nanLit);
-    expect(node).toEqual({ k: "lit", value: NaN });
-    const source = absToSchemaSource(nanLit);
-    expect(source).toBe("z.nan()");
-  }
-  {
-    const lit42 = abs({ k: "prim", type: "number" }, { op: "lit", value: 42 }, undefined, "exact");
-    expect(absToSchemaSource(lit42)).toBe("z.literal(42)");
-  }
-});
-
-
-
-
-
-
-});
-
-// ---------------------------------------------------------------------------
-// 不确信观测里的字面量不得被钉成出口域
-// ---------------------------------------------------------------------------
-describe("不确信观测里的字面量不得被钉成出口域", () => {
-/**
- * rest 形参 + 无调用点证据 ⇒ entry@ 兜底只造**一个**占位实参 ⇒
- * `xs.length` 被观测成**字面量 1** ⇒ zod / standard / guard 三个方言把返回值
- * 投影成 `literal(1)` ⇒ 导出的校验器**拒绝被导出函数自己的返回值**（而 dts
- * 面写 `number` ⇒ 四方言互相矛盾）。
- *
- * 根因分两层：
- * - **观测层（越界）**：core 的 `formalParamDisplayNames` 只给 rest 形参一个
- * 名字，不给「变长」信息；service 的 entry@ 兜底据此造**一个**实参 ⇒
- * 观测域被**假窄化**成 1。本片（schema-generator / guard-generator）是
- * **只读**边界 ⇒ 根因侧已越界上报给主 agent。
- * - **投影层（本片）**：**不确信**的观测（widened / mock / partial /
- * opaque —— 「没有证据」的占位）里的字面量**不是**出口域 ⇒ 三个方言必须
- * **放宽**到基类型，而不是逐字投影。
- *
- * 本文件钉住投影层：① 不确信置信度 ⇒ 三方言都放宽；② **确信**置信度
- * （exact）⇒ 字面量精度保留；③ 契约面（pred 通道，term 是 var）⇒ 字面量
- * 精度保留（手写契约的 `lit(42)` 不许被牵连）。
- */
-
-
-
-
-
-/** 观测到的字面量 1（形状 = number prim） */
-const observedLit = (conf: Abs["conf"]): Abs =>
-  abs({ k: "prim", type: "number" }, { op: "lit", value: 1 }, undefined, conf);
-
-
-  it("不确信置信度 ⇒ zod 放宽（不再 z.literal(1)）；不确信置信度 ⇒ standard 节点放宽（prim 而非 lit）；不确信置信度 ⇒ guard 放宽（不再 data === 1）；放宽记进 dropped 台账（损失可观测）；负控制：确信置信度（exact）⇒ 字面量精度保留；负控制：契约面（pred 通道）⇒ 字面量精度保留", () => {
-  {
-    for (const conf of ["widened", "mock", "partial", "opaque"] as const) {
-      const source = absToSchemaSource(observedLit(conf));
-      expect(source, conf).not.toBe("z.literal(1)");
-      expect(source, conf).toContain("z.number()");
-    }
-  }
-  {
-    const { node } = absToSchemaNode(observedLit("partial"));
-    expect(node).toEqual({ k: "prim", type: "number", refinements: [] });
-  }
-  {
-    const g = generateGuardFunctionFromAbs("isWithRestOutput", observedLit("opaque"));
-    expect(g).not.toContain("data === 1");
-    expect(g).toContain('typeof data === "number"');
-  }
-  {
-    const { dropped } = absToSchemaNode(observedLit("partial"));
-    expect(dropped.some((d) => d.includes("widened"))).toBe(true);
-  }
-  {
-    expect(absToSchemaSource(observedLit("exact"))).toBe("z.literal(1)");
-    expect(generateGuardFunctionFromAbs("isX", observedLit("exact"))).toContain("data === 1");
-  }
-  {
-    const contract = abs({ k: "prim", type: "number" }, { op: "var", id: "r" }, eq(v("r"), lit(42)), "exact");
-    expect(absToSchemaSource(contract)).toBe("z.literal(42)");
-    expect(generateGuardFunctionFromAbs("isY", contract)).toContain("data === 42");
-  }
-});
-
-
-
-
-
-
-});
 
 // ---------------------------------------------------------------------------
 // emit 诊断只渲染一次
@@ -741,163 +587,7 @@ const result = (issues: EmitContractResult["issues"]): EmitContractResult => ({
 
 });
 
-// ---------------------------------------------------------------------------
-// 守卫产物必须过 tsc --noEmit --strict
-// ---------------------------------------------------------------------------
-describe("守卫产物必须过 tsc --noEmit --strict", () => {
-/**
- * 生成的守卫 `.ts` **过不了 `tsc --noEmit --strict`**（TS7006
- * 隐式 any）⇒ 产物在 strict 工程里不可用。
- *
- * 根因：`guard-generator.ts` 的守卫签名**没有任何类型标注**
- * （`export function isXOutput(data) { … }`），而产物后缀是 `.ts`
- * （被工具链当 TypeScript 处理）⇒ strict 下 `data` 是隐式 any ⇒ TS7006。
- *
- * 修法：守卫签名补标注 —— 入参 `value: unknown`（守卫接受任意值，这是
- * 「类型守卫」的语义）、返回 `boolean`；体内用一个**按 Abs 形态选出的
- * 最窄类型**承接被检查值（`const data = value as <T>`）：
- * - prim / lit → 该原始类型（精确；也让 `data > 5` 这类关系谓词可编译）；
- * - 结构形态 → `Record<string, any>`（守卫读嵌套成员，槽位静态类型未跟踪）；
- * - sum → 各成员类型的并集。
- *
- * 本文件钉住：① 产物**真的**能过 `tsc --noEmit --strict`（真跑 tsc）；
- * ② 守卫的**运行时语义不变**（负控制）；③ 只用 TS 内建类型名（不引用
- * 用户类名 ⇒ 不会 TS2304）。
- */
 
-
-
-
-
-
-
-
-const dirs: string[] = [];
-afterAll(() => {
-  for (const d of dirs) rmSync(d, { recursive: true, force: true });
-});
-
-const arrOf = (element: Abs): Abs => abs({ k: "arr", element }, undefined, undefined, "exact");
-const unionOf = (...members: Abs[]): Abs => abs({ k: "sum", members }, undefined, undefined, "exact");
-const numLit = (v: number): Abs => abs({ k: "prim", type: "number" }, { op: "lit", value: v }, undefined, "exact");
-const brandOf = (name: string): Abs =>
-  abs({ k: "brand", name, shape: abs({ k: "obj", slots: {} }, undefined, undefined, "exact") }, undefined, undefined, "exact");
-
-/** 真跑 tsc --noEmit --strict（产物必须过 strict 门） */
-function tscStrict(source: string): { ok: boolean; stderr: string } {
-  return tscNoEmitSingle(source, "guard.nudo.guard.ts");
-}
-
-
-  it("守卫签名带类型标注（入参 unknown / 返回 boolean）；各类形态的守卫产物写进同一模块也能过 strict 编译；负控制：守卫的运行时语义不变（谓词文本原样）；负控制：守卫产物不引用用户类名（不会 TS2304）", () => {
-  {
-    const g = generateGuardFunctionFromAbs("isStr", str());
-    expect(g).toContain("export function isStr(value: unknown): boolean {");
-    expect(g).not.toMatch(/export function isStr\(value\)/);
-  }
-  {
-      const shapes: Array<[string, Abs]> = [
-        ["primString", str()],
-        ["primNumber", num()],
-        ["litNumber", numLit(42)],
-        ["obj", obj({ name: { value: str() }, age: { value: num() } })],
-        ["arr", arrOf(str())],
-        ["union", unionOf(str(), num())],
-        ["nestedObj", obj({ inner: { value: obj({ k: { value: num() } }) } })],
-        ["brand", brandOf("Counter")],
-      ];
-      const src = shapes.map(([label, a]) => generateGuardFunctionFromAbs(`is${label}`, a)).join("\n\n");
-      const check = tscStrict(src);
-      expect(check.ok, check.stderr).toBe(true);
-  }
-  {
-    expect(generateGuardFunctionFromAbs("isString", str())).toContain('typeof data === "string"');
-    expect(generateGuardFunctionFromAbs("isNum", num())).toContain('typeof data === "number"');
-    expect(generateGuardFunctionFromAbs("isUser", obj({ name: { value: str() } }))).toContain("data.name");
-    expect(generateGuardFunctionFromAbs("isArr", arrOf(str()))).toContain("Array.isArray(data)");
-    expect(generateGuardFunctionFromAbs("is42", numLit(42))).toContain("data === 42");
-  }
-  {
-    const g = generateGuardFunctionFromAbs("isUser", brandOf("Counter"));
-    // 口径更新（族 09 / 「brand 身份必须被投影」）：brand 的身份
-    // 判定落进产物 ⇒ 品牌名以**字符串字面量**出现（`Reflect.get(globalThis,
-    // "Counter")`），不再是「完全不出现」。但**裸标识符**（`instanceof
-    // Counter`）仍然禁止 —— 那才是 TS2304 的来源。断言改为「剥掉字符串
-    // 字面量后不得出现用户类名」⇒ 原口径的**不变量**不变（且更贴近它要防的
-    // 东西）；真正的 strict 编译门在本文件上方那条用例里（brand 形态也在其中）。
-    const withoutStringLiterals = g.replace(/"(?:[^"\\]|\\.)*"/g, '""');
-    expect(withoutStringLiterals).not.toContain("Counter");
-    expect(g).toContain("as Record<string, any>");
-  }
-});
-
-
-
-
-});
-
-// ---------------------------------------------------------------------------
-// standard 面定长元组必须校验长度
-// ---------------------------------------------------------------------------
-describe("standard 面定长元组必须校验长度", () => {
-/**
- * standard-schema 方言**不校验元组的定长**（假绿）。
- *
- * 修前：定长元组（无 rest）的校验器只按位校验 `node.elements`，从不看
- * `value.length` ⇒ `[1, "two", 3]` 被放行，而引擎（`leqAbs` 的 tuple arity
- * 判定）与 zod 面（`z.tuple`）都拒绝。
- *
- * 修后：两份实现（库函数 `checkNode` / 生成产物内联 `__nudoCheck`）都在
- * **无 rest** 时要求 `value.length === node.elements.length`。
- *
- * 负控制：带 rest 的元组仍按 rest 语义放行超长数组（不得被定长判定误伤）。
- */
-
-
-
-
-
-
-const fixedTuple = () =>
-  abs({ k: "tuple", elements: [numLit(1), strLit("two")] }, undefined, undefined, "exact");
-
-const tupleWithRest = () =>
-  abs(
-    { k: "tuple", elements: [numLit(1)], rest: numLit(2) },
-    undefined,
-    undefined,
-    "exact",
-  );
-
-
-  it("库函数版：超长 / 欠长元组被拒，等长放行；生成产物版：超长元组被拒（与库函数版同口径）；负控制：带 rest 的元组仍放行超长元素（rest 语义不回归）", async () => {
-  {
-    const { node } = absToSchemaNode(fixedTuple());
-    expect(validateSchemaNode(node, [1, "two"])).toEqual({ value: [1, "two"] });
-    const over = validateSchemaNode(node, [1, "two", 3]);
-    expect(over.issues?.[0]?.message).toContain("expected tuple of length 2");
-    const under = validateSchemaNode(node, [1]);
-    expect(under.issues?.[0]?.message).toContain("expected tuple of length 2");
-  }
-  {
-    const { source } = absToStandardSchema(fixedTuple(), { name: "pair" });
-    const mod = await loadGeneratedModule(source);
-    expect(mod.pair!["~standard"].validate([1, "two"])).toEqual({ value: [1, "two"] });
-    const over = mod.pair!["~standard"].validate([1, "two", 3]);
-    expect(over.issues?.[0]?.message).toContain("expected tuple of length 2");
-  }
-  {
-    const { node } = absToSchemaNode(tupleWithRest());
-    expect(validateSchemaNode(node, [1, 2, 2])).toEqual({ value: [1, 2, 2] });
-    const { source } = absToStandardSchema(tupleWithRest(), { name: "t" });
-    const mod = await loadGeneratedModule(source);
-    expect(mod.t!["~standard"].validate([1, 2, 2])).toEqual({ value: [1, 2, 2] });
-  }
-});
-
-
-
-});
 
 // ---------------------------------------------------------------------------
 // 多个 root 命中同一下游导出：只写一段（侧车必须是合法 ESM）
@@ -1269,63 +959,6 @@ export const add4 = fn({ x: positive }, positive);
 });
 });
 
-// ---------------------------------------------------------------------------
-// 两份实现对稀疏数组必须同口径
-// ---------------------------------------------------------------------------
-describe("两份实现对稀疏数组必须同口径", () => {
-/**
- * standard-schema 面**两份实现口径分叉**。
- *
- * 修前：库函数版 `checkNode` 的数组臂用 `value.forEach`（**跳过稀疏洞**），
- * 生成产物内联版用索引循环（**把洞当 `undefined` 报**）⇒ 同一 schema、同一
- * 数据，两个面给出**相反裁决**。
- *
- * 修后：两份实现都用索引循环（洞读作 `undefined`）——与 zod 面
- * （`z.array(z.number())` 对洞报 `received "undefined"`）和引擎把洞实体化成
- * undefined 的口径一致。
- *
- * 断言形态：**逐字相同**（两份实现的结果必须完全一致），且与 zod 同判。
- */
-
-
-
-
-
-
-const arrOfNumber = () => abs({ k: "arr", element: num() }, undefined, undefined, "exact");
-
-const sparse = (): number[] => {
-  const a: number[] = [1, 2, 3];
-  delete a[1];
-  return a;
-};
-
-
-  it("库函数版与生成产物版对稀疏洞给出逐字相同的结果；负控制：稠密数组两份实现都放行（不得把稠密数组误判成稀疏）", async () => {
-  {
-    const { node } = absToSchemaNode(arrOfNumber());
-    const { source } = absToStandardSchema(arrOfNumber(), { name: "xs" });
-    const mod = await loadGeneratedModule(source);
-
-    const lib = validateSchemaNode(node, sparse());
-    const prod = mod.xs!["~standard"].validate(sparse());
-    expect(JSON.stringify(prod)).toBe(JSON.stringify(lib));
-    // 洞读作 undefined ⇒ 元素类型不符 ⇒ 拒绝（与 zod 面同判）
-    expect(prod.issues).toBeDefined();
-    expect(prod.issues?.[0]?.path).toEqual([1]);
-    expect(prod.issues?.[0]?.message).toContain("expected number");
-  }
-  {
-    const { node } = absToSchemaNode(arrOfNumber());
-    const { source } = absToStandardSchema(arrOfNumber(), { name: "xs" });
-    const mod = await loadGeneratedModule(source);
-    expect(validateSchemaNode(node, [1, 2, 3])).toEqual({ value: [1, 2, 3] });
-    expect(mod.xs!["~standard"].validate([1, 2, 3])).toEqual({ value: [1, 2, 3] });
-  }
-});
-
-
-});
 
 // ---------------------------------------------------------------------------
 // lazy() 递归约束的磁盘缓存往返
@@ -1489,64 +1122,6 @@ async function runWithCache(
 
 });
 
-// ---------------------------------------------------------------------------
-// standard 面 fn 节点必须是函数判据
-// ---------------------------------------------------------------------------
-describe("standard 面 fn 节点必须是函数判据", () => {
-/**
- * standard 方言的 `fn` 节点是**恒真**校验器（假绿）。
- *
- * 修前：`case "fn"` 与 unknown / brand / promise 共用放行分支 ⇒ 函数型输出
- * `42` / `null` / `"str"` / `{}` 全部放行，而**同一次导出**的 zod 面
- * `z.function()` 全部拒绝 ⇒ 跨方言相反裁决。
- *
- * 修后：`fn` 节点要求 `typeof value === "function"`（不校验签名，只校验
- * 「是函数」）——与 zod 的 `z.function()` 同口径。
- *
- * 语法面同 ；`promise` 的接受集口径见 （幂等 Promise 判定）。
- */
-
-
-
-
-
-
-/** 函数型 Abs：`{k:"fn"}` 形状（参数表空）。 */
-const fnAbs = (): Abs =>
-  abs({ k: "fn", params: [] }, undefined, undefined, "exact");
-
-
-  it("库函数版：非函数被拒，函数放行；生成产物版：与 zod 面 z.function() 同判；promise 节点自 BUG-025 起拒绝裸 thenable（不再放行一切）", async () => {
-  {
-    const { node } = absToSchemaNode(fnAbs());
-    expect(validateSchemaNode(node, () => 1).issues).toBeUndefined();
-    for (const bad of [42, null, "str", {}]) {
-      const r = validateSchemaNode(node, bad);
-      expect(r.issues?.[0]?.message).toContain("expected function");
-    }
-  }
-  {
-    const { source } = absToStandardSchema(fnAbs(), { name: "makeAdderOutput" });
-    const mod = await loadGeneratedModule(source);
-    expect(mod.makeAdderOutput!["~standard"].validate((x: number) => x).issues).toBeUndefined();
-    for (const bad of [42, null, "str", {}]) {
-      const r = mod.makeAdderOutput!["~standard"].validate(bad);
-      expect(r.issues?.[0]?.message).toContain("expected function");
-    }
-  }
-  {
-    const { node } = absToSchemaNode(abs({ k: "eff", eff: "promise", inner: num() }, undefined, undefined, "exact"));
-    const thenable = { then() {} };
-    const bad = validateSchemaNode(node, thenable);
-    expect(bad.issues?.[0]?.message).toContain("expected promise");
-    const ok = validateSchemaNode(node, Promise.resolve(1));
-    expect(ok.issues).toBeUndefined();
-  }
-});
-
-
-
-});
 
 // ---------------------------------------------------------------------------
 // emit-denied 消息点名源文件路径
@@ -2147,88 +1722,6 @@ export const other = fn({ n: number().gt(0) }, boolean());
 
 });
 
-// ---------------------------------------------------------------------------
-// standard 面 validate 永不抛
-// ---------------------------------------------------------------------------
-describe("standard 面 validate 永不抛", () => {
-/**
- * standard 产物的 `~standard.validate` 在 bigint / 循环对象上**抛
- * TypeError** ⇒ 违反 Standard Schema v1「`validate` 永不抛」的协议。
- *
- * 修前：`lit` 臂的消息构造直接 `JSON.stringify(运行期入参)` ⇒ bigint 抛
- * `TypeError: Do not know how to serialize a BigInt`、循环结构抛
- * `Converting circular structure to JSON` ⇒ 永远到不了返回 `issues` 那一步。
- *
- * 修后：消息构造走**安全描述**（`describeValue` / `__nudoDescribe`：bigint →
- * `"1n"`、循环结构 → `"<unserializable>"`），且整棵校验包在 try/catch 里
- * （异常降级成一条 issue）⇒ `validate` 永远返回 Result。
- *
- * 负控制：正常值仍放行（兜底不得把合法值误拒）。
- */
-
-
-
-
-
-
-const litOne = (): Abs =>
-  abs({ k: "unknown" }, { op: "lit", value: 1 }, undefined, "exact");
-
-const circular = (): Record<string, unknown> => {
-  const o: Record<string, unknown> = {};
-  o.self = o;
-  return o;
-};
-
-/** 带抛错 getter 的对象（取值本身就会抛）。 */
-const throwingGetter = (): Record<string, unknown> => ({
-  get boom(): never {
-    throw new Error("boom");
-  },
-});
-
-
-  it("库函数版：bigint / 循环对象 / 抛错 getter 都返回 Result 而非抛异常；生成产物版：validate(bigint) / validate(循环对象) 不抛；负控制：合法值仍放行（兜底不得误拒）；负控制：numLit(42) 的消息仍是可读的类型错（不因兜底变成无信息）", async () => {
-  {
-    const { node } = absToSchemaNode(litOne());
-    for (const v of [1n, circular(), throwingGetter()]) {
-      const r = validateSchemaNode(node, v);
-      expect(r.issues).toBeDefined();
-      expect(r.issues!.length).toBeGreaterThan(0);
-    }
-  }
-  {
-    const { source } = absToStandardSchema(litOne(), { name: "fOutput" });
-    const mod = await loadGeneratedModule(source);
-    let bigintResult: { issues?: ReadonlyArray<{ message: string }> } | undefined;
-    expect(() => {
-      bigintResult = mod.fOutput!["~standard"].validate(1n);
-    }).not.toThrow();
-    expect(bigintResult?.issues?.[0]?.message).toContain("1n");
-    let circResult: { issues?: ReadonlyArray<{ message: string }> } | undefined;
-    expect(() => {
-      circResult = mod.fOutput!["~standard"].validate(circular());
-    }).not.toThrow();
-    expect(circResult?.issues?.length).toBeGreaterThan(0);
-  }
-  {
-    const { node } = absToSchemaNode(litOne());
-    expect(validateSchemaNode(node, 1)).toEqual({ value: 1 });
-    const { source } = absToStandardSchema(litOne(), { name: "fOutput" });
-    const mod = await loadGeneratedModule(source);
-    expect(mod.fOutput!["~standard"].validate(1)).toEqual({ value: 1 });
-  }
-  {
-    const { node } = absToSchemaNode(numLit(42));
-    const r = validateSchemaNode(node, "x");
-    expect(r.issues?.[0]?.message).toContain("expected 42");
-  }
-});
-
-
-
-
-});
 
 // ---------------------------------------------------------------------------
 // 导出绑定名清洗（保留字）
@@ -2294,73 +1787,6 @@ function fnOf(name: string): FunctionAnalysis {
 
 });
 
-// ---------------------------------------------------------------------------
-// 非有限数值不得被折成 null
-// ---------------------------------------------------------------------------
-describe("非有限数值不得被折成 null", () => {
-/**
- * standard 面把 `Infinity` / `-Infinity` 折成 `null`（假红 + 假绿）。
- *
- * 修前：节点里的 `Infinity` 被写成 `null` ⇒ 校验器**拒绝函数唯一可能返回的
- * 值**、**放行函数永不返回的 `null`**；报错文案还自相矛盾（「expected null,
- * got null」——`got` 是 `JSON.stringify(Infinity)` 的产物）。
- *
- * 修后（两半）：
- * - 序列化半（产物生成侧）：节点走**保真序列化**，`Infinity` / `-Infinity` /
- * `NaN` 各有对应源码文本（不是 JSON 往返）。
- * - 语义半（校验器侧，本分片）：`lit` 比较认非有限数值；消息走**安全描述**
- * ⇒ 「expected Infinity, got 0」而不是「expected null, got null」。
- *
- * 负控制：普通字面量的消息格式不变（`expected 1, got 0`）。
- */
-
-
-
-
-
-
-const litAbs = (value: number): Abs =>
-  abs({ k: "unknown" }, { op: "lit", value }, undefined, "exact");
-
-
-  it("库函数版：Infinity 放行、null / 0 拒绝，消息保真；生成产物版：Infinity 不再被折成 null；负控制：-Infinity 同样保真；普通字面量消息格式不变", async () => {
-  {
-    const { node } = absToSchemaNode(litAbs(Infinity));
-    expect(validateSchemaNode(node, Infinity).issues).toBeUndefined();
-    const nul = validateSchemaNode(node, null);
-    expect(nul.issues?.[0]?.message).toContain("expected Infinity");
-    expect(nul.issues?.[0]?.message).not.toContain("expected null");
-    const zero = validateSchemaNode(node, 0);
-    expect(zero.issues?.[0]?.message).toContain("got 0");
-  }
-  {
-    const { source } = absToStandardSchema(litAbs(Infinity), { name: "retInfOutput" });
-    // 节点文本必须保住 Infinity（不是 JSON 的 null）
-    expect(source).toContain('"value":Infinity');
-    expect(source).not.toContain('"value":null');
-    const mod = await loadGeneratedModule(source);
-    expect(mod.retInfOutput!["~standard"].validate(Infinity).issues).toBeUndefined();
-    const nul = mod.retInfOutput!["~standard"].validate(null);
-    expect(nul.issues?.[0]?.message).toContain("expected Infinity");
-    expect(nul.issues?.[0]?.message).not.toContain("expected null");
-  }
-  {
-    const { node } = absToSchemaNode(litAbs(-Infinity));
-    expect(validateSchemaNode(node, -Infinity).issues).toBeUndefined();
-    const { source } = absToStandardSchema(litAbs(-Infinity), { name: "retNegInfOutput" });
-    expect(source).toContain('"value":-Infinity');
-    const mod = await loadGeneratedModule(source);
-    expect(mod.retNegInfOutput!["~standard"].validate(-Infinity).issues).toBeUndefined();
-
-    const one = absToSchemaNode(numLit(1)).node;
-    const r = validateSchemaNode(one, 0);
-    expect(r.issues?.[0]?.message).toBe("expected 1, got 0");
-  }
-});
-
-
-
-});
 
 // ---------------------------------------------------------------------------
 // quickfix 定位按作用域（最近的同名声明）
@@ -2788,144 +2214,22 @@ export function root(x) { return bump(x + 1); }
 
 });
 
-// ---------------------------------------------------------------------------
-// 键存在性三面同口径（HasProperty − Object.prototype 自身成员）
-// ---------------------------------------------------------------------------
-describe("键存在性三面同口径（HasProperty − Object.prototype 自身成员）", () => {
-/**
- * **键存在性**口径三面分裂：zod 面（`z.object` 原生用 `key in data`，
- * 含 `Object.prototype` 成员）放行 `Object.create({ toString: "s" })`，而
- * guard / standard 面判「不在场」（减污染键）⇒ 同一个值三面结论相反。
- *
- * 修法：三面收敛到**同一条规则**——「自有属性 或 原型链上的**用户**键算在场；
- * `Object.prototype` 自身的成员（`toString` / `valueOf` / `constructor` …）不算」：
- * - guard 面 = core `denote.ts` 的 `hasPropertyClause`（子句文本被既有测试钉住）；
- * - standard 面 = `standard-schema.ts` 的 `hasProperty` / 产物 `__nudoHasProperty`；
- * - zod 面 = `schema-generator.ts` 的 `z.preprocess` 回调：必填污染键槽内联同一条
- *   子句；可选污染键槽（缺席合法）用 Proxy 的 `has` 陷阱把 `z.object` 的 `in`
- *   判据换成同一条子句（`z.object` 原生判据没有「减污染键」这一层）。
- *
- * 本钉同时锁住：两面（guard / standard）逐值同裁决 + zod 产物**真的**带上
- * 那条子句（缺了就是修前的缺陷态），且非污染键不额外加包装（不误伤）。
- */
-
-
-
-
-
-
-
-/** `{ <key>: <lit> }` 的单槽 obj Abs（必填槽） */
-function slotShape(key: string, value: string | number): Abs {
-  const primType = typeof value === "number" ? "number" : "string";
-  return abs(
-    {
-      k: "obj",
-      slots: {
-        [key]: {
-          value: abs({ k: "prim", type: primType }, { op: "lit", value }, undefined, "exact"),
-        },
-      },
-    },
-    undefined,
-    undefined,
-    "exact",
-  );
-}
-
-/** guard 面：`denoteGuard` 生成的表达式真跑 */
-function guardOf(a: Abs): (value: unknown) => boolean {
-  const expr = denoteGuard(a, "value");
-  return new Function("value", `return (${expr});`) as (v: unknown) => boolean;
-}
-
-/** standard 面（库函数） */
-function stdOk(a: Abs, value: unknown): boolean {
-  return validateSchemaNode(absToSchemaNode(a).node, value).issues === undefined;
-}
-
-
-  it("guard / standard / standard 产物 逐值同裁决：键按属性归属判在场——自有属性、用户原型上的同名键都算在场，只有落在 Object.prototype 自身的（{}）才报 required；用户原型上的非成员名键三面都算在场（HasProperty 语义）；zod 产物：必填同名键槽带上同一条存在性子句（修前完全没有）", async () => {
-  {
-    const shape = slotShape("toString", "s");
-    const guard = guardOf(shape);
-    const { source } = absToStandardSchema(shape, { name: "proto_s" });
-    const mod = await loadGeneratedModule(source);
-    const product = (v: unknown): boolean =>
-      mod.proto_s!["~standard"].validate(v).issues === undefined;
-
-    const cases: Array<[string, unknown, boolean]> = [
-      // 自有属性 ⇒ 在场 + 值合法 ⇒ 三面都接受
-      ["own", { toString: "s" }, true],
-      // 用户原型上的同名键 ⇒ 键的实际 owner 不是 Object.prototype 自身 ⇒ 在场 ⇒ 三面都接受
-      ["user-proto same-name key", Object.create({ toString: "s" }), true],
-      // 真缺键（键只落在 Object.prototype 自身）⇒ required
-      ["Object.prototype member only", {}, false],
-      // 在场但值不匹配 ⇒ 拒绝
-      ["wrong value", { toString: "x" }, false],
-    ];
-    for (const [label, value, expected] of cases) {
-      expect({ label, guard: guard(value) }, `guard/${label}`).toEqual({
-        label,
-        guard: expected,
-      });
-      expect({ label, std: stdOk(shape, value) }, `standard/${label}`).toEqual({
-        label,
-        std: expected,
-      });
-      expect({ label, product: product(value) }, `standard-product/${label}`).toEqual({
-        label,
-        product: expected,
-      });
-    }
-  }
-  {
-    const shape = slotShape("c", 1);
-    const guard = guardOf(shape);
-    const inherited = Object.create({ c: 1 }) as object;
-    expect(guard(inherited)).toBe(true);
-    expect(stdOk(shape, inherited)).toBe(true);
-    // 缺键仍 required
-    expect(guard({})).toBe(false);
-    expect(stdOk(shape, {})).toBe(false);
-  }
-  {
-    const polluted = absToSchemaSource(slotShape("toString", "s"));
-    expect(polluted).toContain(
-      `(Object.hasOwn(value, "toString") || ((p) => { p = Object.getPrototypeOf(p); while (p !== null && !Object.hasOwn(p, "toString")) p = Object.getPrototypeOf(p); return p !== null && !(Object.getPrototypeOf(p) === null && Object.hasOwn(Object.prototype, "toString")); })(value))`,
-    );
-    expect(polluted).toContain(`message: "required"`);
-    // 负控制：非污染键无需 refinement（zod 原生 `in` 判据已与另两面等价）
-    const plain = absToSchemaSource(slotShape("c", 1));
-    expect(plain).not.toContain("superRefine");
-  }
-});
-
-
-
-});
 
 // ---------------------------------------------------------------------------
-// 产物面：数组视图投影成数组（四面同判据）
+// dts 面：数组视图投影成数组
 // ---------------------------------------------------------------------------
-describe("产物面：数组视图投影成数组（四面同判据）", () => {
+describe("产物面：数组视图投影成数组", () => {
 /**
  * （产物面）—— **数组视图**（`Shape.view === "array"`，RegExpExecArray
- * 等）在四个产物面必须投影成**数组**，与具名 guard / standard 判据同口径。
+ * 等）在 dts 面必须投影成**数组**。
  *
  * 修前：数组性只活在 Shape 之外的语义里 ⇒ 产物面一律按普通对象投影：
  * - dts：`{ 0: "abc"; 1: "b"; length: 2; index: 0; … }` ⇒ 消费方 `.map` /
  * 下标元组读全报 TS2339；
- * - guard：头部要求 `!Array.isArray(v)` ⇒ **拒绝**实现自己的返回值（假红）；
- * - standard：`expected object, got array` ⇒ 拒绝真实值；
- * - zod：`z.object({...})` 同口径 ⇒ 拒绝真实值。
  *
- * 修后判据（四面同源，单一事实源 = Shape facet）：
+ * 修后判据（单一事实源 = Shape facet）：
  * - dts → 下标槽成元组、`length` 由元组隐含、其余自有槽（index / input /
- * groups）成交集里的对象部分；
- * - guard → `Array.isArray(v)`（槽判据不变：原生 exec 结果的槽全是自有属性）；
- * - standard → 库函数版与产物版都要求 `Array.isArray(value)`；
- * - zod → `z.tuple([...])`（`z.object` 换掉）。
+ * groups）成交集里的对象部分。
  *
  * 原生锚定值由 node 实测：`/a(b)c/.exec("abc")` 的 0 / 1 / length / index /
  * input / groups 全是**自有**属性，`length` 非枚举。
@@ -2953,21 +2257,8 @@ function viewAbs(): Abs {
   return a;
 }
 
-/** node 原生值（真数组 exotic，槽全是自有属性） */
-const nativeValue = (): unknown => /a(b)c/.exec("abc");
 
-/** 与原生值槽面**逐字同形**的普通对象（旧 obj 判据会放行它） */
-const lookalikeObject = (): unknown => ({
-  0: "abc",
-  1: "b",
-  length: 2,
-  index: 0,
-  input: "abc",
-  groups: undefined,
-});
-
-
-  it("形状前提：combinedAbs 是 obj 形状 + view: \"array\"；dts 面：元组 + 其余自有槽的交集（不再摊平成对象字面量类型）；guard 面：真实数组放行、同形普通对象拒绝（头部判据是 Array.isArray）；standard 面（库函数 + 产物）：接受真实数组、拒绝同形对象 / 缺槽数组；zod 面：`z.tuple([...])`（`z.object` 会把真实数组判成违规）；多见证 join：两条数组视图见证 ⇒ facet 仍在；混入", async () => {
+  it("形状前提：combinedAbs 是 obj 形状 + view: \"array\"；dts 面：元组 + 其余自有槽的交集（不再摊平成对象字面量类型）；多见证 join：两条数组视图见证 ⇒ facet 仍在；混入", () => {
   {
     const a = viewAbs();
     expect(a.shape.k).toBe("obj");
@@ -2982,41 +2273,6 @@ const lookalikeObject = (): unknown => ({
     expect(lines).toMatch(/& \{ index: 0; input: "abc"; groups: undefined \}/);
     // 修前形态（对象字面量类型）不得再出现
     expect(lines).not.toMatch(/\{ 0: "abc"; 1: "b"; length: 2/);
-  }
-  {
-    const expr = denoteGuard(viewAbs(), "value");
-    expect(expr).toContain("Array.isArray(value)");
-    expect(expr).not.toContain("!Array.isArray(value)");
-    const guard = new Function("value", `return (${expr});`) as (v: unknown) => boolean;
-    expect(guard(nativeValue())).toBe(true);
-    expect(guard(lookalikeObject())).toBe(false);
-    // 元素不对 ⇒ 拒绝（元组位判据仍在）
-    expect(guard(["abc", "z"])).toBe(false);
-    // 缺 index / input 等自有槽 ⇒ 拒绝（存在性子句仍在）
-    expect(guard(["abc", "b"])).toBe(false);
-  }
-  {
-    const a = viewAbs();
-    const ok = (v: unknown): boolean => validateSchemaNode(absToSchemaNode(a).node, v).issues === undefined;
-    expect(ok(nativeValue())).toBe(true);
-    expect(ok(lookalikeObject())).toBe(false);
-    expect(ok(["abc", "b"])).toBe(false);
-
-    const { source } = absToStandardSchema(a, { name: "m_out" });
-    // facet 必须随节点序列化进产物（丢了它产物按普通对象判据拒绝真实数组）
-    expect(source).toContain('"arrayView":true');
-    const mod = await loadGeneratedModule(source);
-    const product = (v: unknown): boolean =>
-      mod.m_out!["~standard"].validate(v).issues === undefined;
-    expect(product(nativeValue())).toBe(true);
-    expect(product(lookalikeObject())).toBe(false);
-  }
-  {
-    const { source, dropped } = absToZodSchemaModule({ mOutput: viewAbs() });
-    expect(source).toContain('z.tuple([z.literal("abc"), z.literal("b")])');
-    expect(source).not.toContain("z.object(");
-    // 非下标槽不静默丢：进台账（z.tuple 不校验它们）
-    expect(dropped.join("\n")).toContain("non-index slots not validated by z.tuple");
   }
   {
     const multi = `/**

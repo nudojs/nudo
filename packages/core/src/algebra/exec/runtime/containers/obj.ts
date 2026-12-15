@@ -52,7 +52,7 @@ import { TYPED_ARRAY_ELEMENT } from "../../../builtins/shared.ts";
 import { typedArrayEnumKeyView } from "../../../builtins/object/enum-entries.ts";
 import { errorTypeAbs, recordMayThrow } from "../../may-throw.ts";
 import { evalSumMembers } from "../sum-parts.ts";
-import { getEvalClass, classInstanceInnerOf, carryClassSpec } from "../../class-registry.ts";
+import { getEvalClass, classInstanceInnerOf, carryClassSpec } from "../../../state/class-registry.ts";
 import { classNameOfValue, markClassValue } from "../../../class-mark.ts";
 import { carryFnImpl } from "../../../abs-fn.ts";
 import { markFreshInstance, migrateExternalSource, migrateFreshInstance } from "../../../key/instance-id.ts";
@@ -60,10 +60,10 @@ import {
   NudoThrow,
   clearStaleTermPred,
   asAbsVal,
-} from "../state.ts";
+} from "../../../state/runtime-state.ts";
 import { evalClassChain, migrateReplacedProto, setReplacedProto } from "../members.ts";
 import { migrateAccessors, accessorTable } from "../../../accessors.ts";
-import { copyMatchIterTables } from "../../match-iter.ts";
+import { copyMatchIterTables } from "../../../state/match-iter.ts";
 import { slotKeyOfSymbolAbs } from "../symbol-key.ts";
 import "../../call.ts";
 

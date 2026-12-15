@@ -28,7 +28,7 @@ import { numericBounds } from "../arithmetic.ts";
 import { isNullishLitAbs } from "../surface.ts";
 import { markFreshInstance } from "../key/instance-id.ts";
 import { recordMayThrow } from "../diagnostics/may-throw.ts";
-import { matchIterElements, replayGenDeferred, drainGenElements, genDrainViewOf, userIterLenOf } from "../exec/match-iter.ts";
+import { matchIterElements, replayGenDeferred, drainGenElements, genDrainViewOf, userIterLenOf } from "../state/match-iter.ts";
 import { abstractSeqElementOf } from "./error/iterator.ts";
 import {
   iterabilityKind,
@@ -36,8 +36,8 @@ import {
   $elems,
   builtinExactIterableElems,
 } from "../exec/runtime/containers/iterate.ts";
-import { NudoThrow } from "../exec/nudo-throw.ts";
-import { errorTypeAbs } from "../exec/may-throw.ts";
+import { NudoThrow } from "../diagnostics/nudo-throw.ts";
+import { errorTypeAbs } from "../diagnostics/may-throw.ts";
 import { and, ge, lt, pTrue, type Pred } from "../pred.ts";
 import { accessorKeysOf, accessorReadDomain } from "../accessors.ts";
 import { lit, v, type Term } from "../term.ts";

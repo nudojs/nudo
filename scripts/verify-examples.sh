@@ -17,7 +17,7 @@
 #   Day0  pnpm run check      — gate + signatures (any ≠ unknown)
 #         pnpm run test:cli   — case reports (call@/entry@ + debug)
 #   Day1  pnpm run contract   — draft/emit/print sidecars
-#         pnpm run export:nudo — dts | guard | schema | standard | all
+#         pnpm run export:nudo — dts
 # This script pins current product verbs and the labels the CLI prints.
 # Do not invent golden strings that the CLI does not emit.
 #
@@ -78,31 +78,6 @@ pin_empty() {
   fi
 }
 
-# pin_implies <command> <if-string> <then-string> — if the first string appears,
-# the second must too. For environment-dependent output: either shape is fine,
-# an inconsistent pairing is not.
-pin_implies() {
-  local cmd=$1 a=$2 b=$3 f
-  f=$(outfile "$cmd")
-  if [ ! -f "$f" ]; then
-    fail=$((fail + 1))
-    printf 'FAIL  [pin] no captured output for: %s\n' "$cmd"
-    return
-  fi
-  if ! grep -qF -- "$a" "$f"; then
-    pass=$((pass + 1))
-    printf 'OK    [pin] (absent) %s\n' "$a"
-    return
-  fi
-  if grep -qF -- "$b" "$f"; then
-    pass=$((pass + 1))
-    printf 'OK    [pin] %s ⇒ %s\n' "$a" "$b"
-  else
-    fail=$((fail + 1))
-    printf 'FAIL  [pin] %s present but %s missing (output of: %s)\n' "$a" "$b" "$cmd"
-  fi
-}
-
 # pin_file <file> <fixed-string>... — every string must appear in a
 # generated artifact (e.g. the .d.ts written by `export --format dts --out`), not in
 # the command's stdout.
@@ -129,7 +104,7 @@ pin_file() {
 # Row format: | `command` | **exit** | description |
 #
 # 并行执行：矩阵行间无共享可变状态——命令全部只读（check / test:cli /
-# migrate dry-run / contract --draft 均不写仓库；analyzer 缓存为进程内
+# contract --draft 均不写仓库；analyzer 缓存为进程内
 # Map，无磁盘缓存），outfile 按 cmd 内容寻址，每行独立进程。一行
 # （expect + 目标存在性检查）作为单元并发；行结果落 per-row 日志，
 # 主进程按行序回放——输出与串行版逐字节一致（代价：结果在全部行
@@ -298,24 +273,6 @@ pin 'pnpm run check docs/examples/vs-ts/constraints/nudo.js' \
   'setDelay[ms]: argument ⊭ precondition' 'actual:   -50  #exact'
 pin_empty 'pnpm exec tsc --noEmit --strict --ignoreConfig docs/examples/vs-ts/constraints/tsc.ts'
 
-# migrate/ — public retire-tsc sample (before → after one-way door)
-pin 'pnpm run nudo -- migrate status docs/examples/migrate/before/package.json' \
-  'migrate status' 'typescript dep: yes' 'tsc scripts: typecheck, build'
-pin 'pnpm run nudo -- migrate strip docs/examples/migrate/before/src/math.ts' \
-  'dry' 'math.ts' 'math.js' 'none written'
-pin 'pnpm run nudo -- migrate strip docs/examples/migrate/before/src/cart.ts' \
-  'dry' 'cart.ts' 'cart.js'
-pin 'pnpm run check docs/examples/migrate/after/src/math.js' \
-  'lineTotal' 'applyCoupon' 'formatMoney'
-pin 'pnpm run check docs/examples/migrate/after/src/cart.js' \
-  'cartTotal' 'receipt'
-pin 'pnpm run nudo -- migrate verify docs/examples/migrate/after/src/math.js' \
-  'OK' 'math.js'
-pin 'pnpm run nudo -- migrate retire docs/examples/migrate/before/package.json --dry-run' \
-  'dry-run' 'removed typescript' 'nudo check'
-pin 'pnpm run nudo -- contract --from-dts docs/examples/migrate/before/src/math.ts' \
-  '@nudo:draft' 'NOT a sidecar contract' 'fn({ price: number(), qty: number() }, number())' 'export const lineTotal'
-
 # errors/ — top-10 Nudo error faces (see docs/errors-vs-typescript.md)
 pin 'pnpm run check docs/examples/errors/01-constraint-gt.js' \
   'constraint-violated' 'ms > 0' 'actual:   0  #exact' 'nudo contract --draft'
@@ -337,33 +294,6 @@ pin 'pnpm run check docs/examples/errors/09-arg-shape.js' \
   'missing field u.id'
 pin 'pnpm run check docs/examples/errors/10-fix-path.js' \
   'ms > 0' 'x > 0' 'nudo contract --draft'
-
-# retire-real/ — real npm dep `ms` (vercel/ms)
-pin 'pnpm run nudo -- migrate strip docs/examples/retire-real/before/src/age.ts' \
-  'dry' 'age.ts' 'age.js'
-pin 'pnpm run check docs/examples/retire-real/after/src/age.js' \
-  'formatAge' 'parseAge' '0 error'
-pin 'pnpm run nudo -- contract --from-dts docs/examples/retire-real/before/src/age.ts' \
-  'fn({ durationMs: number() }, string())' 'fn({ text: string() }, number())'
-
-# retire-debug/ — real npm dep `debug` (visionmedia/debug)
-# 返回面随宿主能否解析到真实 `debug` 包而不同：解析到 ⇒ 引擎真实求值并给出
-# 精确返回面（修复 rest 形参 const 误发射后）；解析不到 ⇒ 诚实 unknown +
-# nudo:opaque-result。两种都是 0 error。
-#
-# 不钉具体返回面（宿主解析差异，不是引擎回归），但把**一致性**钉住：
-# unknown ⟺ 对应函数的 opaque-result 说明。任一方向破缺都说明引擎在
-# 「无声降精度」或「精确却报 opaque」，这正是精度回归信号。
-LOGGER='pnpm run check docs/examples/retire-debug/after/src/logger.js'
-pin "$LOGGER" 'OK' '0 error' 'createLogger' 'logHello'
-pin_implies "$LOGGER" 'createLogger(namespace: any) => unknown' '[INFO L10 createLogger]'
-pin_implies "$LOGGER" '[INFO L10 createLogger]' 'createLogger(namespace: any) => unknown'
-pin_implies "$LOGGER" 'logHello(name: any) => unknown' '[INFO L14 logHello]'
-pin_implies "$LOGGER" '[INFO L14 logHello]' 'logHello(name: any) => unknown'
-pin 'pnpm run nudo -- contract --from-dts docs/examples/retire-debug/before/src/logger.ts' \
-  'fn({ namespace: string() }, any())' 'fn({ name: string() }, any())'
-pin 'pnpm run nudo -- migrate status docs/examples/retire-debug/before/package.json' \
-  'migrate status' 'typescript dep: yes' 'tsc scripts: typecheck'
 
 pin 'pnpm run check docs/examples/vs-ts/structure/nudo.js' \
   '2 error · 0 warning' \

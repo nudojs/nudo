@@ -13,8 +13,6 @@ import { emitContract } from "../contract-emitter.ts";
 import { sanitizeCommentText } from "@nudojs/core/internal";
 import { sanitizeLineCommentText } from "../line-comment.ts";
 import { formatDraftModule } from "../contract-draft.ts";
-import { absToZodSchemaModule } from "../schema-generator.ts";
-import { absToStandardSchemaModule } from "../standard-schema.ts";
 import { generateFunctionDtsLines } from "../dts-generator.ts";
 import type { CaseResult, FunctionAnalysis } from "../../analyzer-types.ts";
 import { defaultLoadModule } from "../../load-module.ts";
@@ -930,23 +928,6 @@ describe("行注释清洗器口径（模块私有）", () => {
 
 
 
-/** 对象 Abs（键可为任意字符串——含闭合序列） */
-function objAbs(slots: Record<string, Abs>): Abs {
-  const built: Record<string, { value: Abs }> = {};
-  for (const [k, v] of Object.entries(slots)) built[k] = { value: v };
-  return abs({ k: "obj", slots: built as never }, undefined, undefined, "exact");
-}
-
-/** 数字收窄（带不可投影 pred，用于制造 dropped 注记） */
-function numWithUnprojectable(): Abs {
-  return abs(
-    { k: "prim", type: "number" },
-    { op: "var", id: "x" },
-    { op: "gt", a: { op: "var", id: "x" }, b: { op: "var", id: "y" } },
-    "exact",
-  );
-}
-
 function fnAnalysis(cases: CaseResult[]): FunctionAnalysis {
   return {
     name: "f",
@@ -1013,29 +994,6 @@ describe("契约草案的行注释不得被转义污染", () => {
   });
 });
 
-describe("dropped 注记的行注释不得被转义污染", () => {
-  it("zod: `// ` 注记行保留闭合序列；standard-schema: `// ` 注记行保留闭合序列", () => {
-  {
-    const a = objAbs({ "a*/b": numWithUnprojectable() });
-    const { source, dropped } = absToZodSchemaModule({ out: a });
-    expect(dropped.length).toBeGreaterThan(0);
-    const noteLines = source.split("\n").filter((l) => l.startsWith("//   "));
-    expect(noteLines.length).toBeGreaterThan(0);
-    expect(noteLines.join("\n")).toContain("a*/b: pred not projected");
-    expect(noteLines.join("\n")).not.toContain("*\\/");
-  }
-  {
-    const a = objAbs({ "a*/b": numWithUnprojectable() });
-    const { source, dropped } = absToStandardSchemaModule({ out: a });
-    expect(dropped.length).toBeGreaterThan(0);
-    const noteLines = source.split("\n").filter((l) => l.includes("pred not projected"));
-    expect(noteLines.length).toBeGreaterThan(0);
-    expect(noteLines.join("\n")).toContain("a*/b: pred not projected");
-    expect(noteLines.join("\n")).not.toContain("*\\/");
-  }
-});
-
-});
 
 describe("反向闸: 块注释（JSDoc）侧仍必须转义闭合序列", () => {
   it("dts JSDoc 注释体里的闭合序列仍被转义（未被本片改动波及）", () => {

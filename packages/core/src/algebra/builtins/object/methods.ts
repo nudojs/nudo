@@ -67,8 +67,8 @@ import {
 } from "../../objects.ts";
 import { mapEntriesAbs } from "../../collections.ts";
 import { undefAbs } from "../../hof.ts";
-import { NudoThrow } from "../../exec/nudo-throw.ts";
-import { errorTypeAbs, recordMayThrow } from "../../exec/may-throw.ts";
+import { NudoThrow } from "../../diagnostics/nudo-throw.ts";
+import { errorTypeAbs, recordMayThrow } from "../../diagnostics/may-throw.ts";
 import { lookupObjAccessor, accessorTable } from "../../accessors.ts";
 import { absFunction } from "../../abs-fn.ts";
 import { isSymbolAbs } from "../symbol.ts";
@@ -84,14 +84,15 @@ import {
   isEnumerableView,
   enumOwnKeys,
 } from "../invariants.ts";
-import { classInstanceInnerOf, getEvalClass } from "../../exec/class-registry.ts";
+import { classInstanceInnerOf, getEvalClass } from "../../state/class-registry.ts";
 import { classNameOfValue } from "../../class-mark.ts";
 import { protoOfRecv, objectProtoBrand } from "../ctor.ts";
 import { isErrorCtorName } from "../error.ts";
 import { isRegExpBrandAbs } from "../regexp.ts";
 // Bug 124：Object.* 的 Proxy 对象级陷阱前置派发（deleteProperty 在 $del/
 // $delRes；此处 getPrototypeOf/setPrototypeOf/preventExtensions/defineProperty）
-import { proxyBooleanTrap, proxyGetProtoTrap, protoBrandOwnMember, replacedProtoValueOf } from "../../exec/runtime/members.ts";
+import { proxyBooleanTrap, proxyGetProtoTrap, replacedProtoValueOf } from "../../exec/runtime/members.ts";
+import { protoBrandOwnMember } from "../../state/brand-tables.ts";
 import { $get, $setProto } from "../../exec/runtime/containers.ts";
 
 import {
@@ -108,9 +109,9 @@ import {
   validateDescriptorObject,
   wellKnownSymbolSlotKey,
 } from "./descriptor.ts";
-import { proxyPartsOf, proxyTrapOf } from "../../exec/match-iter.ts";
+import { proxyPartsOf, proxyTrapOf } from "../../state/match-iter.ts";
 // 族 58 · Bug 321：原型 brand 的自有键集判定（单一事实源，见 members.ts）。
-import { protoOwnKeysOf } from "../../exec/runtime/members.ts";
+import { protoOwnKeysOf } from "../../state/brand-tables.ts";
 // Bug 284：Proxy 的 isExtensible 陷阱派发需要 $call（陷阱实参 (target)，
 // this = handler）——exec/call.ts 已在本模块的依赖图内（exec/runtime/members.ts
 // 引入），此处只是显式直连。

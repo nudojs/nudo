@@ -250,8 +250,7 @@ function withAdoptionBaseline(value: unknown): unknown {
  * 目录是否是 **workspace / 容器根**（= 它的 nudo 键会影响其下所有包）。
  *
  * 真源（不自造）：`pnpm-workspace.yaml` / `lerna.json` /
- * `package.json#workspaces`（族 16 的 `packages/nudojs/src/migrate.ts`
- * 判 workspace 根用的也是这三者）。Bug 35：常规 workspace 目录名只是
+ * `package.json#workspaces`。Bug 35：常规 workspace 目录名只是
  * 「猜」——普通仓也可能有 `services/<pkg>/package.json`，不能据此判定容器根
  * ⇒ 仅在真源信号已在场时才把它作为补充信号列出。
  */

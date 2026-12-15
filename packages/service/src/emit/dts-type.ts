@@ -31,6 +31,12 @@ import {
 } from "@nudojs/core/internal";
 export { WELL_KNOWN_SYMBOLS };
 import { isHiddenInternalSlot } from "./internal-slot.ts";
+import {
+  isDeclaredAnyAbs,
+  optionalSlotPrototypeCollision,
+  publishesDeclaredAnyAbs,
+} from "./semantic/decisions.ts";
+export { isDeclaredAnyAbs };
 
 /** 截断标记（与旧 dts 渲染器逐字一致；注释即可观测证据）。 */
 const TS_TRUNC = {
@@ -341,7 +347,7 @@ function dtsTypeOfAbsInner(a: Abs, opts: DtsTypeOpts): DtsType {
       return { kind: "unknown" };
     case "any":
       // 声明位置 `any` 按原文发布；其余 nudo any 投影为 unknown（ABS-03）。
-      return opts.declaredAny === true && a.term?.op !== "var"
+      return publishesDeclaredAnyAbs(a, opts.declaredAny === true)
         ? { kind: "named", text: "any" }
         : { kind: "unknown" };
     case "prim":
@@ -630,12 +636,7 @@ function objectSlotOf(
   let t = contractLiteralDtsType(source) ?? dtsTypeOfAbs(source, opts);
   // 可选槽键撞 Object.prototype 成员名时，TS 会算作「有该属性」并给表观函数
   // 类型 ⇒ 并上 `Function`；顶类型不再并。
-  if (
-    flags.optional === true &&
-    t.kind !== "unknown" &&
-    t.kind !== "truncated" &&
-    Object.hasOwn(Object.prototype, k)
-  ) {
+  if (optionalSlotPrototypeCollision(flags.optional === true, k, t.kind)) {
     t = { kind: "union", members: [t, { kind: "named", text: "Function" }] };
   }
   return { key: formatObjectKey(k), type: t, ...flags };
@@ -737,11 +738,6 @@ function literalDtsType(v: LiteralValue): DtsType {
 
 /** 规范数组下标（`0` / `12`；无前导零）。 */
 const CANONICAL_INDEX = /^(?:0|[1-9]\d*)$/;
-
-/** 声明位置的 `any`（`x: any`，不含类型变量 `var` term）；按原文发布而非收窄为 unknown。 */
-export function isDeclaredAnyAbs(a: Abs): boolean {
-  return a.shape.k === "any" && a.term?.op !== "var" && provenanceOf(a) === "declared";
-}
 
 /** `Object.freeze` 的冻结侧表（BUG-392 判据）。 */
 function isFrozen(a: Abs): boolean {

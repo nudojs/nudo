@@ -12,7 +12,7 @@ import { accessorReadDomain } from "./accessors.ts";
 import { isHiddenInternalSlot } from "./contract/slot-visibility.ts";
 import { safeMemberAccess } from "./format/codegen-escape.ts";
 import { ProjectionBudget } from "./contract/projection-budget.ts";
-import { getEvalClass } from "./exec/class-registry.ts";
+import { getEvalClass } from "./state/class-registry.ts";
 import { SELF } from "./constraint.ts";
 
 /**

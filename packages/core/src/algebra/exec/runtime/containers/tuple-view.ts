@@ -31,8 +31,8 @@ import { conjAtoms } from "../../../conj.ts";
 import { numericBounds } from "../../../arithmetic/bounds.ts";
 import { joinAbs } from "../../../objects.ts";
 import { isDomainShared, markDomainShared } from "../../../len-sharing.ts";
-import { currentExecPhi } from "../phi.ts";
-import { oobUndef, undef } from "../state.ts";
+import { currentExecPhi } from "../../../state/phi.ts";
+import { oobUndef, undef } from "../../../state/runtime-state.ts";
 
 export type TupleShape = Extract<Shape, { k: "tuple" }>;
 

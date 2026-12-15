@@ -16,7 +16,7 @@ import { mayToStringThrowOperand } from "../../builtins/shared.ts";
 import { NudoThrow } from "../../diagnostics/nudo-throw.ts";
 import { errorTypeAbs, recordMayThrow } from "../../diagnostics/may-throw.ts";
 import { markFreshInstance } from "../../key/instance-id.ts";
-import { asAbsVal, currentExecPhi, currentAssumePremises } from "./state.ts";
+import { asAbsVal, currentExecPhi, currentAssumePremises } from "../../state/runtime-state.ts";
 
 
 export function $unknown(): Abs {

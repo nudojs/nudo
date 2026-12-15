@@ -14,7 +14,7 @@ import { walkAstNodes } from "../ast-walk.ts";
 import { transpileBodyNode } from "./transpile.ts";
 import { shadowedIntrinsicsOf } from "./transpile/helpers.ts";
 import { compileRuntimeUnit, runtimeArgValues } from "./rt.ts";
-import { noteEvalFallback } from "./run.ts";
+import { noteEvalFallback } from "./fallback-stats.ts";
 
 const compiledByImpl = new WeakMap<object, (args: Abs[]) => Abs>();
 /** 自名注入的 Abs 按 body 对象缓存——$callNamed cycle 键（对象身份）可立即命中 */

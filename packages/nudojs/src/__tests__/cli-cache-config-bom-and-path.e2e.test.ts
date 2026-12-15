@@ -1,8 +1,8 @@
 /**
  * 分册 12 回归：package.json BOM / 入口路径 file 归因（CLI 端到端）。
  *
- * - package.json 带 UTF-8 BOM ⇒ check / init / migrate status 三面都正常，
- * 配置照常生效、init 幂等 / 写入保留 BOM、migrate 不再「package.json parse failed」。
+ * - package.json 带 UTF-8 BOM ⇒ check / init 两面都正常，
+ * 配置照常生效、init 幂等 / 写入保留 BOM。
  * - NUDO_CACHE_DIR + 双同内容文件 ⇒ --json 的 file 字段各归各文件。
  *
  * CLI 子进程 cwd 保持仓库根（runCliTsx 默认），@nudojs/* 解析到 src；目标一律
@@ -38,7 +38,7 @@ describe("package.json 带 BOM 仍正常读配置", () => {
   });
 
   it(
-    "check 应用 BOM 配置（adoption ⇒ L2 warning ⇒ ok:true），init 幂等，migrate status 不报 parse failed",
+    "check 应用 BOM 配置（adoption ⇒ L2 warning ⇒ ok:true），init 幂等",
     { timeout: 60_000 },
     () => {
       const dir = makeBomProject(true);
@@ -56,9 +56,6 @@ describe("package.json 带 BOM 仍正常读配置", () => {
       const init = runCliTsx(["init", dir], { env: NEUTRAL_ENV });
       expect(init.status).toBe(0);
       expect(init.stdout).toContain("already has a nudo config");
-
-      const status = runCliTsx(["migrate", "status", dir], { env: NEUTRAL_ENV });
-      expect(status.stdout + status.stderr).not.toContain("package.json parse failed");
     },
   );
 

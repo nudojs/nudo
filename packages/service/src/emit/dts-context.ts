@@ -1,6 +1,6 @@
 /** dts 类型投影的运行时上下文与唯一渲染入口（取代旧 generator 的可变全局）。 */
 import type { Abs } from "@nudojs/core";
-import { isRuntimeGlobalCtorName } from "./schema-generator.ts";
+import { isRuntimeGlobalCtorName } from "./dts-text.ts";
 import {
   dtsTypeOfAbs,
   fnNamespaceMemberLines,

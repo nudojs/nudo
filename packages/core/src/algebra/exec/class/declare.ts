@@ -28,7 +28,7 @@ import { abs, litValue, strLit, isAbsLike } from "../../abs.ts";
 import { objOf, getSlot, setSlot } from "../../objects.ts";
 import { hostBuiltinCtorOf } from "../runtime/members.ts";
 import { builtinCtorNameOf } from "../../builtins.ts";
-import { asAbsVal, NudoThrow } from "../runtime.ts";
+import { asAbsVal, NudoThrow } from "../../state/runtime-state.ts";
 import { $call } from "../call.ts";
 import { absFunction, hostFnCtorFacet } from "../../abs-fn.ts";
 import { errorTypeAbs, recordMayThrow } from "../may-throw.ts";
@@ -41,7 +41,7 @@ import {
   classSpecOfAbs,
   ensureFnParentName,
   type EvalClassSpec,
-} from "../class-registry.ts";
+} from "../../state/class-registry.ts";
 
 /**
  * Bug 245：派生构造器「本帧已调 super」状态（**模块级 WeakMap 侧表**）。

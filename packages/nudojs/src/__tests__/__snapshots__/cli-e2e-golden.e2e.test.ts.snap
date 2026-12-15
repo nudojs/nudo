@@ -67,16 +67,6 @@ Result: OK (uncovered function(s) are informational only)
 "
 `;
 
-exports[`migrate — status golden > status on empty dir: table + next hint + exit 0 1`] = `
-"migrate status
-
-  .
-    ts files: 0  tsx: 0  tsconfig: no  typescript dep: no
-
-next: nudo migrate strip <path>  →  verify  →  retire <pkg>
-"
-`;
-
 exports[`test — default face golden > declared @nudo:case fail: FAIL row + exit 1 1`] = `
 "nudo test  id.js
 
