@@ -5652,8 +5652,9 @@ export namespace f { export const v = 1; }`,
     expect(fn.summary.degraded).toBe(1);
     expect(sigOf(fn, "f")).toContain("number");
     expect(sigOf(fn, "f")).not.toContain("unknown");
-    // 受损同名绑定 fail-closed：L2 不因降级而放行
-    expect(l2Count(fn, "f")).toBe(1);
+    // 合并进来的 function 自身照常分析：函数体没有抛 ⇒ L2 不因 namespace 部分
+    // 降级而连坐（降级的是 namespace 的成员投影，不是这个函数体）。
+    expect(l2Count(fn, "f")).toBe(0);
 
     const cl = checkSource(
       "/t/cl.ts",
@@ -5999,5 +6000,57 @@ describe("runtime name hygiene across compile-exec units", () => {
     expect(emitted).toContain("function $add(a, b) {");
     expect(emitted).toContain("x__nudoHyg1y");
     expect(emitted).not.toContain("$addy");
+  });
+});
+
+describe("namespace 声明合并：同名值绑定照常分析，namespace 成员是未建模面", () => {
+  const SRC = [
+    "export namespace N { export const y = 2; }",
+    "export function rn(): number { return N.y; }",
+    "export class D { x = 1; }",
+    "export namespace D { export const y = 4; export function g(): number { return 5; } }",
+    "export function rd(): number { return D.y; }",
+    "export function rdg(): number { return D.g(); }",
+    "export enum E { A = 1 }",
+    "export namespace E { export const x = 6; }",
+    "export function re(): number { return E.x; }",
+    "export function fn(): number { return 7; }",
+    "export namespace fn { export const p = 8; }",
+    "export function rfn(): number { return fn.p; }",
+    "export function dx(): number { return new D().x; }",
+    "export function miss(): number { return D.nope; }",
+    "",
+  ].join("\n");
+  const displaysOf = (): Record<string, string> => {
+    const r = checkSource("/t/ns-merge.ts", SRC, pTrue);
+    return Object.fromEntries(r.signatures.map((s) => [s.name, s.display]));
+  };
+
+  it("合并的 class / function 自身照常求值，入口不判「未分析」", () => {
+    const r = checkSource("/t/ns-merge.ts", SRC, pTrue);
+    const display = Object.fromEntries(r.signatures.map((s) => [s.name, s.display]));
+    expect(display.D).toBe("D");
+    expect(display.fn).toBe("7");
+    expect(display.dx).not.toBe("undefined");
+    expect(r.issues.filter((i) => i.severity === "error")).toHaveLength(0);
+  });
+
+  it("namespace 声明的成员：读 / 调用 ⇒ unknown（不折 exact undefined / never throws）；名字集之外的缺席读取仍精确", () => {
+    const display = displaysOf();
+    expect(display.rd).toBe("unknown");
+    expect(display.rdg).toBe("unknown");
+    expect(display.re).toBe("unknown");
+    expect(display.rfn).toBe("unknown");
+    expect(display.rn).toBe("2");
+    expect(display.miss).toBe("undefined");
+  });
+
+  it("能力边界不静默：每个合并的 namespace 一条 nudo:unsupported-syntax 警告", () => {
+    const r = checkSource("/t/ns-merge.ts", SRC, pTrue);
+    const warns = r.issues.filter(
+      (i) => i.code === "nudo:unsupported-syntax" && i.message.includes("namespace-merge"),
+    );
+    expect(warns.map((w) => w.fn).sort()).toEqual(["D", "E", "fn"]);
+    expect(warns.every((w) => w.severity === "warning")).toBe(true);
   });
 });

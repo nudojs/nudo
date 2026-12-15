@@ -38,11 +38,12 @@ import { VISITOR_KEYS, type Node } from "@babel/types";
 import type { Abs } from "../abs.ts";
 import { abs, never, isAbsLike } from "../abs.ts";
 import { joinAbs } from "../objects.ts";
+import { undefAbs } from "../hof.ts";
 import type { Phi } from "../pred.ts";
 import { pTrue } from "../pred.ts";
 import { formatShape } from "../format/format.ts";
 import type { PolyFn } from "../generalize.ts";
-import { classMemberIsGetter, classMethodIsStatic, ctorParamAbsArgs, entryEvalArgsOf, entrySelfReferenceCount, entryThisReceiverOf, injectForFunctionScope } from "../generalize.ts";
+import { classMemberIsGetter, classMethodIsStatic, ctorParamAbsArgs, entryEvalArgsOf, entryIsolationOf, entrySelfReferenceCount, entryThisReceiverOf, injectForFunctionScope } from "../generalize.ts";
 import type { CheckOptions } from "./check-types.ts";
 import { $get, $invoke, $new, withExecPhi } from "../exec/index.ts";
 import { currentEvalRoundEpoch } from "../collector-scope.ts";
@@ -144,15 +145,20 @@ export function collectEntryMayThrows(
       // `nudo check` 判绿，而原生 `f1()` **必抛** TypeError（同文件的 `nudo
       // test` 空实参用例也明确报 `nudo:may-throw`）⇒ 两面结论相反。
       //
-      // 补一条**零实参**求值：这条路把每个默认形参真的置成 `undefined` ⇒
-      // 初始化器按源码顺序执行（`f4(a = 1, b = a.nope)` 里 `a` 先取 1 ⇒ `b`
-      // 不抛，与原生 `f4()` 一致）。只在**存在默认形参**时补跑（否则零实参
-      // 只是「any 的子集」⇒ 纯重复求值，白付一次预算）。
+      // 补一条**缺参**求值：把**默认形参位**真的置成 `undefined`（必填位仍
+      // 按入口域给值——TS 调用契约要求提供，且把必填位也置空会让引用前序
+      // 形参的初始化式在 undefined 上求解：`b = a.toString()` 假 may-throw）。
+      // 初始化器按源码顺序执行（`f4(a = 1, b = a.nope)` 里 `a` 先取 1 ⇒
+      // `b` 不抛，与原生 `f4()` 一致）。只在**存在默认形参**时补跑（否则只是
+      // 主路径实参的子集 ⇒ 纯重复求值，白付一次预算）。
       // 证据合并后统一去重（见函数末尾）：两趟都命中的同一条事实只留一条。
       let probe: ThrowsOutcome | undefined;
       if (g.formals?.some((f) => f.kind === "default")) {
         try {
-          probe = evalThrowsOutcome(source, fnName, [], scopedOpts, phi, file);
+          const missingArgs = evalArgs.map((a, i) =>
+            g.formals?.[i]?.kind === "default" ? undefAbs() : a,
+          );
+          probe = evalThrowsOutcome(source, fnName, missingArgs, scopedOpts, phi, file);
         } catch {
           // 缺参求值失败 ⇒ 证据缺失（与主路径同口径：不叠报 may-throw）
         }
@@ -277,6 +283,9 @@ function degradedRecordFallsInside(
   if (file && rec.loc && locReachableFromEntry(file, fnName, rec.loc)) return true;
   const scope = rec.scope;
   if (scope === undefined) return true;
+  // 声明合并的 namespace：降级的是 namespace 的成员投影（名字集 ⇒ unknown），
+  // 同名 class / function / enum 自身照常分析 ⇒ 这条记录不说明该入口未分析。
+  if (rec.reason === "namespace-merge") return false;
   if (fnName === "default") {
     const local = defaultExportLocalName(source);
     return local === undefined || scope === local;
@@ -350,7 +359,21 @@ export function evalThrowsOutcome(
   // BUG-056：键里带**调用点路径**——两个字节相同的文件（不同路径）不得共用
   // 同一份活模块实例；缺 fromFile 时只靠按轮作废（evalRunMemoForRound）。
   const pathKey = opts.fromFile ? stablePathKey(opts.fromFile) : "";
-  const runKey = `${currentEvalRoundEpoch()}#${pathKey}|${source}|${runTranspiledOptionsMemoKey(opts.inject)}|${runTranspiledOptionsMemoKey(opts.modules ? { modules: opts.modules } : undefined)}`;
+  // 入口间活状态隔离（与 generalize 入口面同口径）：根模块或可重建依赖有
+  // 模块级可变状态时，每个入口从**自己的**初始状态求值。否则先求值的入口
+  // 把 `let` 改掉后，后求值的兄弟入口读到污染状态 ⇒ may-throw 假绿 / 假红
+  // 随声明顺序漂移。只读模块不隔离（保持一轮一次的编译成本）。
+  const iso = entryIsolationOf(
+    source,
+    file,
+    opts.modules ?? opts.inject?.modules,
+    opts.loadModule === undefined
+      ? undefined
+      : { loadModule: opts.loadModule, ...(opts.fromFile ? { fromFile: opts.fromFile } : {}) },
+    fnName,
+  );
+  const isoKey = iso === undefined ? "" : `|entry=${iso.entryKey}`;
+  const runKey = `${currentEvalRoundEpoch()}#${pathKey}|${source}|${runTranspiledOptionsMemoKey(opts.inject)}|${runTranspiledOptionsMemoKey(opts.modules ? { modules: opts.modules } : undefined)}${isoKey}`;
   const memo = evalRunMemoForRound();
   if (memo.size >= MAX_EVAL_RUN_MEMO) {
     const oldest = memo.keys().next().value;
@@ -358,7 +381,10 @@ export function evalThrowsOutcome(
   }
   let exports = memo.get(runKey);
   if (exports === undefined) {
-    const attempt = tryRunTranspiledDetailed(source, evalAnalyzeOpts(opts));
+    const analyzeOpts = evalAnalyzeOpts(opts);
+    const freshModules = iso?.freshModules?.();
+    if (freshModules !== undefined) analyzeOpts.modules = freshModules;
+    const attempt = tryRunTranspiledDetailed(source, analyzeOpts);
     if (attempt.run === undefined) {
       // Bug 380：转译器拒绝构造 ⇒ 整条 L2 证据缺失 ⇒ 显式记「不可判定」。
       // 只有**能力边界**（unsupported:*）走这条：module-throw（程序自己的

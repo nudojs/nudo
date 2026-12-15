@@ -338,10 +338,12 @@ function formatShapeInner(a: Abs, budget: ProjectionBudget, ind: string): string
         : `${el}[]`;
     }
     case "tuple": {
-      // hole 槽是稀疏空位（`1 in a` 为 false），不得渲染成 undefined 槽
+      // hole 槽是稀疏空位（`1 in a` 为 false），读出来是 undefined。类型文本里
+      // 没有「空位」这种写法（`[1, , 3]` 不是合法 TS，TS1110）⇒ 与显式
+      // undefined 槽同形发布；稀疏性只存在于值语义，不体现在类型面。
       const holes = s.holes ?? [];
       const parts = s.elements.map((el, i) =>
-        holes.includes(i) ? "" : formatShapeB(el, budget, ind),
+        holes.includes(i) ? "undefined" : formatShapeB(el, budget, ind),
       );
       if (s.rest) {
         // rest 槽是**元素域**（Shape 模型：`[A, ...B[]]` ⇒ elements:[A],

@@ -372,3 +372,111 @@ describe("TypedArray binary accessors（BUG-129）", () => {
     ).toEqual({ ok: true, value: "2,7,8" });
   });
 });
+
+/**
+ * %TypedArray%.prototype 的非回调方法此前没有调用派发（invokeTypedArrayCallback
+ * 只认回调族）⇒ 结果折 unknown ⇒ `[...ta.slice(1)]` / `for (const x of
+ * ta.subarray(1))` 的迭代性不可证 ⇒ 假 nudo:entry-may-throw TypeError（合法
+ * 代码 exit 1）、join/indexOf/at 发 nudo:unknown-inference。修法：非回调方法
+ * 按原生结果面建模——同族 TA（slice/subarray/reverse/fill/copyWithin/sort/
+ * toReversed/toSorted/with，filter 同族）、prim（join/indexOf/at/includes/
+ * toString）、迭代器（keys/values/entries），复用数组方法机器。
+ */
+describe("TypedArray non-callback prototype methods", () => {
+  it("spread / for-of over same-family results: total and element-exact", () => {
+    expect(val(`export function f() { try { new Uint8Array([1, 2, 3]).slice(1); return "no-throw"; } catch (e) { return "caught"; } }`))
+      .toEqual({ ok: true, value: "no-throw" });
+    expect(val(`export function f() { return [...new Uint8Array([1, 2, 3]).slice(1)].join(","); }`))
+      .toEqual({ ok: true, value: "2,3" });
+    expect(val(`export function f() { return [...new Uint8Array([1, 2, 3]).subarray(1)].join(","); }`))
+      .toEqual({ ok: true, value: "2,3" });
+    expect(val(`export function f() { return [...new Uint8Array([1, 2]).reverse()].join(","); }`))
+      .toEqual({ ok: true, value: "2,1" });
+    expect(val(`export function f() { return [...new Uint8Array([1, 2]).toReversed()].join(","); }`))
+      .toEqual({ ok: true, value: "2,1" });
+    expect(val(`export function f() { return [...new Uint8Array([1, 2, 3]).copyWithin(0, 1)].join(","); }`))
+      .toEqual({ ok: true, value: "2,3,3" });
+    // filter 的结果个数由谓词逐元素决定（引擎不折叠计数）：消费面是元素域
+    // number（spread → number[]），不得折成 unknown / 触发假解析。
+    {
+      const spreadFilter = call(`export function f() { return [...new Uint8Array([1, 2, 3]).filter((x) => x > 1)]; }`);
+      expect(spreadFilter.result.shape.k).toBe("arr");
+      expect((spreadFilter.result.shape as { element?: { shape?: { type?: string } } }).element?.shape?.type)
+        .toBe("number");
+      expect(l2Count(check(`export function f() { let n = 0; for (const x of new Uint8Array([1, 2, 3]).filter((x) => x > 1)) n += x; return n; }`)))
+        .toBe(0);
+    }
+    expect(val(`export function f() { return [...new Uint8Array(2).fill(7)].length; }`))
+      .toEqual({ ok: true, value: 2 });
+    expect(val(`export function f() { return [...new Uint8Array([1, 2]).slice(0)].length; }`))
+      .toEqual({ ok: true, value: 2 });
+    expect(val(`export function f() { return Array.from(new Uint8Array([1, 2]).slice(1)).length; }`))
+      .toEqual({ ok: true, value: 1 });
+    expect(val(`export function f() { let n = 0; for (const x of new Uint8Array([1, 2]).slice(1)) n += x; return n; }`))
+      .toEqual({ ok: true, value: 2 });
+  });
+
+  it("prim and iterator results match the host", () => {
+    expect(val(`export function f() { return new Uint8Array([1, 2]).join("-"); }`))
+      .toEqual({ ok: true, value: "1-2" });
+    expect(val(`export function f() { return new Uint8Array([1, 2]).indexOf(2); }`))
+      .toEqual({ ok: true, value: 1 });
+    expect(val(`export function f() { return new Uint8Array([1, 2]).at(-1); }`))
+      .toEqual({ ok: true, value: 2 });
+    expect(val(`export function f() { return new Uint8Array([1, 2]).includes(2); }`))
+      .toEqual({ ok: true, value: true });
+    expect(val(`export function f() { return new Uint8Array([1, 2]).toString(); }`))
+      .toEqual({ ok: true, value: "1,2" });
+    expect(val(`export function f() { return new BigInt64Array([1n, 2n]).join("-"); }`))
+      .toEqual({ ok: true, value: "1-2" });
+    expect(val(`export function f() { let n = 0; for (const x of new Uint8Array([5, 6]).values()) n += x; return n; }`))
+      .toEqual({ ok: true, value: 11 });
+    expect(val(`export function f() { let n = 0; for (const i of new Uint8Array([5, 6]).keys()) n += i; return n; }`))
+      .toEqual({ ok: true, value: 1 });
+    expect(val(`export function f() { let n = 0; for (const [i, x] of new Uint8Array([5, 6]).entries()) n += i + x; return n; }`))
+      .toEqual({ ok: true, value: 12 });
+  });
+
+  it("default sort is numeric (not the array lexicographic order)", () => {
+    expect(val(`export function f() { return [...new Uint8Array([10, 2]).sort()].join(","); }`))
+      .toEqual({ ok: true, value: "2,10" });
+    expect(val(`export function f() { return [...new Uint8Array([10, 2]).toSorted()].join(","); }`))
+      .toEqual({ ok: true, value: "2,10" });
+    expect(val(`export function f() { return [...new Uint8Array([10, 2]).sort((a, b) => b - a)].join(","); }`))
+      .toEqual({ ok: true, value: "10,2" });
+  });
+
+  it("filter and other same-family results keep the TypedArray brand", () => {
+    for (const [method, expr] of [
+      ["filter", "new Uint8Array([1, 2]).filter((x) => x > 1)"],
+      ["slice", "new Uint8Array([1, 2]).slice(1)"],
+      ["subarray", "new Uint8Array([1, 2]).subarray(1)"],
+      ["reverse", "new Uint8Array([1, 2]).reverse()"],
+      ["copyWithin", "new Uint8Array([1, 2]).copyWithin(0, 1)"],
+      ["toReversed", "new Uint8Array([1, 2]).toReversed()"],
+      ["with", "new Uint8Array([1, 2]).with(0, 3)"],
+    ] as const) {
+      const r = call(`export function f() { return ${expr}; }`);
+      expect(r.result.shape.k, method).toBe("brand");
+      expect((r.result.shape as { name?: string }).name, method).toBe("Uint8Array");
+    }
+  });
+
+  it("in-place mutators write back sound element slots (no stale exact)", () => {
+    expect(val(`export function f() { const a = new Uint8Array([1, 2]); a.reverse(); return a[0]; }`))
+      .toEqual({ ok: true, value: 2 });
+    // 300 经 Uint8 元素转换是 44：不得折 300，也不得保留旧值 1
+    expect(val(`export function f() { const a = new Uint8Array([1, 2]); a.fill(300); return a[0]; }`))
+      .toEqual({ ok: false });
+  });
+
+  it("invalid usage still throws (controls)", () => {
+    expectThrows(`export function f() { new Uint8Array([1, 2]).with(5, 0); }`, "RangeError");
+    expect(effects(`export function f(a) { return new Uint8Array([1, 2]).filter(a); }`))
+      .toContain("TypeError");
+    expect(effects(`export function f(a) { return new Uint8Array([1, 2]).map(a); }`))
+      .toContain("TypeError");
+    expect(effects(`export function f(a) { return new Uint8Array([1, 2]).slice(a); }`))
+      .toContain("TypeError");
+  });
+});

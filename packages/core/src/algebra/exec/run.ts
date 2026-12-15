@@ -51,6 +51,7 @@ import {
 import { HOST_INTRINSIC_NAMES, HOST_INTRINSIC_SET } from "./transpile/intrinsics.ts";
 import { NAMESPACE_GLOBALS } from "./runtime/containers.ts";
 import { NudoUnsupportedError } from "./unsupported.ts";
+import { markExternalObject } from "../key/instance-id.ts";
 import { drainClassCollisions, beginClassEpoch } from "./class-registry.ts";
 import {
   type ImportProbe,
@@ -700,6 +701,23 @@ export function isValidLetBindingName(name: string): boolean {
 const CJS_THIS_BIND = "__nudoCjsThis";
 
 /**
+ * `__nudoEnv` 合并表（env 全局 + `@nudo:mock`）。表里的对象值是**外部来源**
+ * （调用方 / 宿主的真实值，可能原本就冻结 / 密封）⇒ 完整性谓词
+ * （`Object.isFrozen` / `isSealed` / `isExtensible`）不折 definite 值
+ * （见 `key/instance-id.ts` 的外部来源侧表）。
+ */
+function envTableOf(opts: {
+  envGlobals?: Record<string, unknown>;
+  mocks?: Record<string, unknown>;
+}): Record<string, unknown> {
+  const table = { ...(opts.envGlobals ?? {}), ...(opts.mocks ?? {}) };
+  for (const value of Object.values(table)) {
+    if (value !== null && typeof value === "object") markExternalObject(value as never);
+  }
+  return table;
+}
+
+/**
  * 模块体宿主**注入形参名**（12 个 `__nudo*`）——单一真值。
  *
  * `compileRuntimeModuleUnit` 以本名单作为 new Function 的**形参面**，实参值
@@ -972,7 +990,7 @@ function runTranspiledInner(
     }
     // mock 与 env 同通道绑定（service eval-run 同口径）：check/generalize
     // 的 inject.mocks 若不进自由标识符作用域，函数体调用会 ReferenceError。
-    if (n === "__nudoEnv") return { ...(opts.envGlobals ?? {}), ...(opts.mocks ?? {}) };
+    if (n === "__nudoEnv") return envTableOf(opts);
     if (n === "__nudoExport") {
       return (name: string, value: unknown) => {
         dynExports[name] = value;

@@ -72,6 +72,7 @@ import { errorTypeAbs, recordMayThrow } from "../../exec/may-throw.ts";
 import { lookupObjAccessor, accessorTable } from "../../accessors.ts";
 import { absFunction } from "../../abs-fn.ts";
 import { isSymbolAbs } from "../symbol.ts";
+import { isExternallySourced } from "../../key/instance-id.ts";
 import { boolPrim, numPrim, str, isPrimLike, noBody, typedArrayElementOf } from "../shared.ts";
 import { markDomainShared } from "../../len-sharing.ts";
 import { tupleWidenElement } from "../../exec/runtime/containers/tuple-view.ts";
@@ -305,19 +306,39 @@ function isDataProperty(o: Abs, key: string): boolean {
  * Object.preventExtensions({}))` 折 false（原生 true）、defineProperty
  * 收紧标志后再 preventExtensions 的对象也折 false（原生 true）。
  */
-function integrityTruth(t: Abs, wantFrozen: boolean): boolean {
+function integrityTruth(t: Abs, wantFrozen: boolean): boolean | undefined {
   const st = extStateOf(t);
   if (wantFrozen ? st === "frozen" : st === "sealed" || st === "frozen") return true;
-  // 仍可扩展 ⇒ 既不 sealed 也不 frozen
-  if (st === undefined) return false;
+  // extState 的 `undefined` 语义是「**没有证据**」，不是「可扩展」：只有
+  // 本次求值新建的对象（有创建事件）才能确定除显式 freeze/seal/
+  // preventExtensions 外没有被动过可扩展性；入口参数 / 宿主对象可能原本
+  // 就冻结或密封 ⇒ 折 definite false 是 wrong-definite（原生取决于调用方
+  // 传入的对象）。不可判返回 undefined，调用方发 boolean 域。
+  if (st === undefined) return extensibilityKnown(t) ? false : undefined;
   const own = integrityOwnKeys(t);
-  if (!own) return false;
+  // 自有键集不完备（open 对象）⇒ 键级判据不可判，同样不得折 definite false。
+  if (!own) return undefined;
   for (const key of own.keys) {
     const flags = getPropFlags(own.target)?.get(key);
     if (flags?.configurable !== false) return false;
     if (wantFrozen && isDataProperty(t, key) && flags?.writable !== false) return false;
   }
   return true;
+}
+
+/**
+ * 可扩展性是否可判定：**除外部来源对象外**都可判定。引擎创建的值（字面量 /
+ * 内建方法产物 / new 实例）在创建时可扩展且没有被改过（显式 freeze / seal /
+ * preventExtensions 写 `extState` 侧表，先行分支已处理）。只有调用方 / 宿主
+ * 提供的对象（入口参数域、env / mock 全局——`key/instance-id.ts` 的外部来源
+ * 侧表）可能原本就是冻结 / 密封 / 不可扩展的 ⇒ 不得折 definite。
+ * 函数值例外：引擎里的函数值只来自源码定义或宿主内建（原生恒可扩展；显式
+ * freeze 落 extState）⇒ 外部来源标记不适用于函数值。
+ */
+function extensibilityKnown(t: Abs): boolean {
+  if (t.shape.k === "fn") return true;
+  if (t.shape.k === "any" || t.shape.k === "unknown") return false;
+  return !isExternallySourced(t);
 }
 
 /**
@@ -1625,15 +1646,17 @@ function inheritedProtoSlots(proto: Abs): Record<string, { value: Abs; inherited
       if (isPrimLike(t)) return boolLit(true);
       if (!t) return boolLit(false);
       // Bug 291：平凡真判定（不可扩展 + 每个自有属性不可配置 + 数据属性
-      // 不可写）——此前只认 extState 标签
-      return boolLit(integrityTruth(t, true));
+      // 不可写）——此前只认 extState 标签。不可判 ⇒ boolean 域（原生恒 boolean）。
+      const truth = integrityTruth(t, true);
+      return truth === undefined ? boolPrim() : boolLit(truth);
     }
     case "isSealed": {
       const t = args[0];
       if (isPrimLike(t)) return boolLit(true);
       if (!t) return boolLit(false);
       // Bug 291：平凡真判定（不可扩展 + 每个自有属性不可配置）
-      return boolLit(integrityTruth(t, false));
+      const truth = integrityTruth(t, false);
+      return truth === undefined ? boolPrim() : boolLit(truth);
     }
     case "isExtensible": {
       const t = args[0];
@@ -1645,7 +1668,11 @@ function inheritedProtoSlots(proto: Abs): Record<string, { value: Abs; inherited
         const r = proxyIsExtensible(t!);
         if (r !== undefined) return r;
       }
-      return boolLit(extStateOf(t!) === undefined);
+      const st = extStateOf(t!);
+      if (st !== undefined) return boolLit(false);
+      // 无 extState：新建对象（创建事件）才能确定可扩展；入口参数 / 宿主
+      // 对象没有创建证据 ⇒ boolean 域（不得折 definite true）。
+      return extensibilityKnown(t!) ? boolLit(true) : boolPrim();
     }
     case "defineProperty": {
       // Bug 8/39：target IsObject + 描述符校验抽共享 helper（defineProperties

@@ -31,10 +31,13 @@ function denseArr() {
 }
 
 describe("array holes vs explicit undefined", () => {
-  it("formatShape distinguishes hole from undefined slot", () => {
-    expect(formatShape(sparseArr())).toBe("[1, , 3]");
+  it("formatShape renders holes as undefined slots — the type face has no hole notation", () => {
+    // 稀疏性只存在于值语义（`in` / hasOwnProperty，见本文件其余用例）；类型文本里
+    // `[1, , 3]` 不是合法 TS（TS1110）⇒ 与显式 undefined 槽同形发布。
+    expect(formatShape(sparseArr())).toBe("[1, undefined, 3]");
     expect(formatShape(denseArr())).toBe("[1, undefined, 3]");
-    expect(formatAbs(sparseArr())).toContain("[1, , 3]");
+    expect(formatAbs(sparseArr())).toContain("[1, undefined, 3]");
+    expect(formatAbs(sparseArr())).not.toContain("[1, , 3]");
   });
 
   it("absShapeKey distinguishes hole from undefined slot", () => {
@@ -51,27 +54,27 @@ describe("array holes vs explicit undefined", () => {
   it("evaluated [1,,3] keeps hole; [1, undefined, 3] does not", () => {
     const sparse = call(`export function f() { return [1,,3]; }`).result;
     const dense = call(`export function f() { return [1, undefined, 3]; }`).result;
-    expect(formatShape(sparse)).toBe("[1, , 3]");
+    expect(formatShape(sparse)).toBe("[1, undefined, 3]");
     expect(formatShape(dense)).toBe("[1, undefined, 3]");
     expect(absShapeKey(sparse)).not.toBe(absShapeKey(dense));
     expect(leqAbs(sparse, dense).ok).toBe(false);
     expect(leqAbs(dense, sparse).ok).toBe(false);
   });
 
-  it("empty middle slot rendering: leading/trailing holes", () => {
+  it("leading/trailing holes render as undefined slots", () => {
     const lead = abs(
       { k: "tuple", elements: [undefLit(), numLit(1)], holes: [0] },
       undefined,
       undefined,
       "exact",
     );
-    expect(formatShape(lead)).toBe("[, 1]");
+    expect(formatShape(lead)).toBe("[undefined, 1]");
     const trail = abs(
       { k: "tuple", elements: [numLit(1), undefLit()], holes: [1] },
       undefined,
       undefined,
       "exact",
     );
-    expect(formatShape(trail)).toBe("[1, ]");
+    expect(formatShape(trail)).toBe("[1, undefined]");
   });
 });

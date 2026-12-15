@@ -3133,14 +3133,14 @@ describe("负控制 / 精度口径", () => {
   }
   {
     // 原生：`new URLSearchParams(抽象值)` 的条目表取决于运行时值 ⇒ 引擎不可知。
-    // 口径：折 **unknown**（不是某个自信的确定值），且**不记假抛**。
+    // 口径：读取面按域（get → string | null），**不折自信字面量**、**不记假抛**。
     const r = call(
       `export function f(x) { return new URLSearchParams(x).get("a"); }`,
       "f",
       [unknownAbs],
     );
     expect(throwsError(r.throws, "TypeError")).toBe(false);
-    expect((r.result as { shape?: { k?: string } }).shape?.k).toBe("unknown");
+    expect(formatShape(r.result)).toBe("string | null");
   }
   {
     const r = call(
@@ -3149,7 +3149,7 @@ describe("负控制 / 精度口径", () => {
       [unknownAbs],
     );
     expect(throwsError(r.throws, "TypeError")).toBe(false);
-    expect((r.result as { shape?: { k?: string } }).shape?.k).toBe("unknown");
+    expect(formatShape(r.result)).toBe("string | null");
   }
 });
 

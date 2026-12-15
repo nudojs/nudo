@@ -9,7 +9,20 @@
 import { describe, it, expect } from "vitest";
 import { litValue, formatShape, anyAbs, unknown } from "@nudojs/core";
 import { runTranspiled, callTranspiledExportFull } from "../exec/run.ts";
-import { call } from "./eval-helpers.ts";
+import { call, throwsError } from "./eval-helpers.ts";
+import { abs } from "../abs.ts";
+import { checkSource, pTrue } from "../index.ts";
+import { sigOf, l2Count } from "./nudo-constraints.ts";
+
+/** 注册符号 `Symbol.for("x")` 的 Abs（经真实求值路径取得，身份即注册表项） */
+function regSym() {
+  return call(`export function f() { return Symbol.for("x"); }`).result;
+}
+
+/** fresh 符号 `Symbol("x")` 的 Abs（带 symbol 元数据的创建事件） */
+function freshSym() {
+  return call(`export function f() { return Symbol("x"); }`).result;
+}
 
 describe("Symbol.for container-literal keys intern by ToString", () => {
   it("Symbol.for([1]) === Symbol.for(\"1\")", () => {
@@ -88,5 +101,47 @@ describe("Symbol.for container-literal keys intern by ToString", () => {
     const lv = litValue(r.result);
     expect(lv.ok).toBe(false);
     expect(formatShape(r.result)).toBe("string");
+  });
+});
+
+describe("Symbol.keyFor on abstract symbol receivers", () => {
+  /**
+   * 回归：注册表未命中被一律当成「未注册 fresh symbol」⇒ `s: symbol` 注解
+   * （可能是调用方传入的 `Symbol.for(...)`）折 definite `undefined`、dts 发
+   * `(s: symbol): undefined`（消费方把 `string` 当 `undefined` 用零诊断），
+   * 而同一函数 call-site 传注册符号返回 `"x"`。抽象 `symbol` 原始值（无
+   * symbol 元数据的创建事件）⇒ `string | undefined`，与 `keyForAny` 同口径；
+   * 只有带元数据的创建事件（`Symbol("x")` 的产物）能确定未注册。
+   */
+  it("abstract symbol param folds string | undefined; registered/fresh creations stay definite", () => {
+    const src = `
+export function keyForParam(s: symbol) { return Symbol.keyFor(s); }
+export function keyForRegistered() { return Symbol.keyFor(Symbol.for("x")); }
+export function keyForFresh() { return Symbol.keyFor(Symbol("x")); }
+export function keyForAny(a: any) { return Symbol.keyFor(a); }
+`;
+    const r = checkSource("/t/key-for-abstract.ts", src, pTrue);
+    expect(sigOf(r, "keyForParam")).toBe("string | undefined");
+    expect(sigOf(r, "keyForRegistered")).toBe('"x"');
+    expect(sigOf(r, "keyForFresh")).toBe("undefined");
+    expect(sigOf(r, "keyForAny")).toBe("string | undefined throws TypeError");
+    expect(l2Count(r, "keyForParam")).toBe(0);
+  });
+
+  it("call-site receivers keep the definite arms (registered -> key, fresh -> undefined)", () => {
+    expect(litValue(call(`export function f(s) { return Symbol.keyFor(s); }`, "f", [regSym()]).result))
+      .toEqual({ ok: true, value: "x" });
+    expect(litValue(call(`export function f(s) { return Symbol.keyFor(s); }`, "f", [freshSym()]).result))
+      .toEqual({ ok: true, value: undefined });
+    // 无 symbol 元数据的抽象 prim symbol（成员读产物同族）⇒ 联合
+    const abstractSym = abs({ k: "prim", type: "symbol" }, undefined, undefined, "path");
+    const r = call(`export function f(s) { return Symbol.keyFor(s); }`, "f", [abstractSym]);
+    expect(litValue(r.result).ok).toBe(false);
+    expect(formatShape(r.result)).toBe("string | undefined");
+  });
+
+  it("non-symbol literals still throw TypeError (control)", () => {
+    expect(throwsError(call(`export function f() { return Symbol.keyFor(1); }`).throws, "TypeError")).toBe(true);
+    expect(throwsError(call(`export function f() { return Symbol.keyFor("a"); }`).throws, "TypeError")).toBe(true);
   });
 });

@@ -182,6 +182,11 @@ describe("注解面的协议成员与构造签名", () => {
   };
 
   it("对象类型的 `[Symbol.iterator](): Iterator<T>` / `[Symbol.asyncIterator]()` 进 Shape，元素域携带在 `facets.genElements` 上", () => {
+    // 协议槽是 symbol 键：在槽表里以 @@ 实体名存在（for...of 的证据），
+    // 但展示面不发布运行时不存在的字符串属性。
+    const mapped = typed("{ [Symbol.iterator](): Iterator<number> }");
+    const slots = (mapped as unknown as { shape: { slots: Record<string, unknown> } }).shape.slots;
+    expect(Object.keys(slots)).toEqual(["@@iterator"]);
     expect(shaped("{ [Symbol.iterator](): Iterator<number> }")).toBe(
       '{ "@@iterator": () => { next: () => ?, "@@iterator": () => …cycle } }',
     );

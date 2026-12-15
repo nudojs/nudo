@@ -33,6 +33,13 @@ describe("$lit sparse array case args keep holes ()", () => {
     expect(litValue(r2.result)).toEqual({ ok: true, value: 3 });
   });
 
+  it("a sparse tuple renders holes as undefined slots — the published shape text is a valid type", () => {
+    const r = call(`export function f(a) { return a; }`, "f", [1, , 3]);
+    expect(formatShape(r.result)).toBe("[1, undefined, 3]");
+    const leading = call(`export function f(a) { return a; }`, "f", [, 1]);
+    expect(formatShape(leading.result)).toBe("[undefined, 1]");
+  });
+
   it("leading hole and trailing hole both honored", () => {
     const r = call(`export function f(a) { return 0 in a; }`, "f", [, 1]);
     expect(litValue(r.result)).toEqual({ ok: true, value: false });

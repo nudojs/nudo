@@ -6,7 +6,11 @@
  */
 import { describe, it, expect, afterEach } from "vitest";
 import { runTranspiled, callTranspiledExportFull, checkSource, pTrue, strLit, $lit } from "@nudojs/core";
-import { setAbsTruncationCollector } from "@nudojs/core/internal";
+import { abs } from "../abs.ts";
+import { litValue } from "../abs.ts";
+import { effects } from "./eval-helpers.ts";
+import { l2Count, sigOf } from "./nudo-constraints.ts";
+import { setAbsTruncationCollector, setCapabilityMode } from "@nudojs/core/internal";
 
 function callFn(src: string, name: string, args: unknown[] = []) {
   const run = runTranspiled(src, { mode: "analyze" });
@@ -155,5 +159,70 @@ describe("B host side-effect guard", () => {
     // 非名单构造器不得被守卫打成 opaque unknown
     expect(r.result.shape.k).not.toBe("unknown");
     expect(r.result.conf).not.toBe("opaque");
+  });
+});
+
+/**
+ * 定时器清除族（clearTimeout / clearInterval / clearImmediate）实参不做
+ * ToString/ToNumber——node v26 实测：Symbol / 对象 / bigint / null /
+ * undefined / `valueOf`·`toString` 抛错的对象全不抛（宿主只按句柄身份查表）。
+ * 此前裸标识符走宿主全局兜底 `callHostGlobalLiteralOnly`，对**任一**抽象
+ * 实参记 may `TypeError`（cause 写 Symbol coercion），把「arm + clear」
+ * 常见写法折成假 L2（`--capabilities trusted` 下 exit 1），symbol 实参还
+ * 折成假确定 TypeError。修法：兜底按「实参不做强转」分档（函数值身份）。
+ */
+describe("timer-clear host globals do not coerce arguments", () => {
+  it("bare clear* with abstract and symbol handles: undefined, zero may-throws", () => {
+    setCapabilityMode("trusted");
+    try {
+      for (const name of ["clearTimeout", "clearInterval", "clearImmediate"]) {
+        expect(
+          effects(`export function f(x) { return ${name}(x); }`, "f"),
+          `${name} 的抽象句柄不构成 throws 面（宿主不读实参）`,
+        ).toEqual([]);
+      }
+      // symbol 实参：宿主同样不抛（此前落 isSymbolAbs 硬抛成 never）
+      expect(effects(`export function f() { return clearTimeout(Symbol("x")); }`, "f")).toEqual([]);
+      // 实参形态（bigint / 抛错 valueOf 的对象）也不得引出 may
+      expect(
+        effects(`export function f() { return clearTimeout({ valueOf() { throw new TypeError("boom"); } }); }`, "f"),
+      ).toEqual([]);
+      // 返回值面：宿主恒 undefined
+      const r = runTranspiled(`export function f(x) { return clearTimeout(x); }`, { mode: "analyze" });
+      const out = litValue(callTranspiledExportFull(r, "f", [abs({ k: "any" }, undefined, undefined, "path")]).result);
+      expect(out).toEqual({ ok: true, value: undefined });
+    } finally {
+      setCapabilityMode(undefined);
+    }
+  });
+
+  it("arm-then-clear entry face: undefined, no L2 may-throw", () => {
+    setCapabilityMode("trusted");
+    try {
+      const src = `export function armAndClear() {
+  const t = setTimeout(() => {}, 10);
+  clearTimeout(t);
+}`;
+      const rep = checkSource("/t/timer-clear.ts", src, pTrue);
+      expect(sigOf(rep, "armAndClear")).toBe("undefined");
+      expect(l2Count(rep, "armAndClear")).toBe(0);
+    } finally {
+      setCapabilityMode(undefined);
+    }
+  });
+
+  it("coercing host globals keep the may-throw gate (control)", () => {
+    setCapabilityMode("trusted");
+    try {
+      // 抽象实参做 ToString 的宿主函数：诚实 may（native Symbol 会抛）；
+      // 类构造器无权 new：native TypeError——两档都不得因新豁免被吞掉
+      expect(effects(`export function f(x) { return decodeURIComponent(x); }`, "f")).toContain("TypeError");
+      expect(effects(`export function f(x) { return TextEncoder(x); }`, "f")).toContain("TypeError");
+      // 确定环：Symbol 实参给 ToString 面 ⇒ 确定抛（throws 面，不是 may）
+      const symRun = runTranspiled(`export function f() { return encodeURIComponent(Symbol("x")); }`, { mode: "analyze" });
+      expect(callTranspiledExportFull(symRun, "f", []).result.shape.k).toBe("never");
+    } finally {
+      setCapabilityMode(undefined);
+    }
   });
 });

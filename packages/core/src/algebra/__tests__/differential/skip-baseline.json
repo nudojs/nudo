@@ -1101,8 +1101,6 @@
     ],
     "batch7.corpus3": [
       "class C{} const o=Object.create(C.prototype); return o instanceof C",
-      "const o=Object.create({p:1}); return 'p' in o",
-      "const o=Object.create({p:1}); return o.p",
       "const o=Object.create(null); return Object.assign({},o).x"
     ],
     "batch8.corpus1": [

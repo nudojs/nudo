@@ -156,7 +156,12 @@ export function evalSymbolStatic(method: string, args: Abs[]): Abs | undefined {
     // Bug 61：抽象键驻留符号原生 keyFor 恒返 key 字符串（不可判）——
     // 不得折 undefined（wrong-definite），保守抽象 string
     if (isAbstractKeySymbol(a0)) return str("path");
-    return undefLit(); // 未注册 fresh symbol → undefined
+    // 注册表未命中时 registry-miss ≠ 「未注册」：`symbol` 注解 / 成员读出的
+    // 抽象原始值可能是调用方传入的 `Symbol.for(...)` 注册符号（原生返回 key
+    // 字符串）⇒ string | undefined（与 keyForAny 同口径）。只有**带 symbol
+    // 元数据的创建事件**（`Symbol("x")` 的调用产物）能确定未注册 ⇒ undefined。
+    if (symbolIdOf(a0) !== undefined) return undefLit();
+    return joinAbs(str("path"), undefLit());
   }
   if (a0.term?.op === "lit" || a0.shape.k === "prim") {
     throw new NudoThrow(errorTypeAbs("TypeError")); // 确定非 symbol

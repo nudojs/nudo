@@ -19,6 +19,7 @@ import {
   hasUseStrictDirective,
 } from "./format/code-text.ts";
 import { listFnDirectiveScopes } from "./directive-scan.ts";
+import { markExternalObject } from "./key/instance-id.ts";
 import { VISITOR_KEYS, type Node } from "@babel/types";
 import type { Term } from "./term.ts";
 import { v as termVar } from "./term.ts";
@@ -72,6 +73,7 @@ import {
   runTranspiledOptionsMemoKey,
   effectiveRunInjection,
   noteEvalFallback,
+  evalExprAbs,
   setEvalFallbackCollector,
   getEvalFallbackCollector,
   type RunTranspiledOptions,
@@ -85,7 +87,7 @@ import { isNudoThrow } from "./exec/nudo-throw.ts";
 import { makeSymbolicRestAbs } from "./exec/runtime/containers.ts";
 import { resolveExportSlotCall } from "./contract/export-slot.ts";
 import { buildSemanticIndex, type EntryForm } from "./scan/semantic-index.ts";
-import { memberKeyNameOf } from "./scan/member-keys.ts";
+import { literalConstValuesOf, memberKeyNameOf } from "./scan/member-keys.ts";
 import { absTypeForTsAnnotation, sameFileAnnotationEnv, type AnnotationEnv, type AnnotationEnvArg } from "./contract/ts-type-shape.ts";
 
 /**
@@ -214,7 +216,7 @@ export function injectForFunctionScope(
 }
 
 /** 入口间活状态隔离的载体（BUG-615）。 */
-type EvalRunIsolation = {
+export type EvalRunIsolation = {
   /**
    * 入口身份进 memo 键：每个入口从**自己的**模块初始状态求值。否则一轮里
    * 先求值的入口（含 L2 / 调用点探测）把模块级 `let` / 可变容器改掉后，
@@ -671,15 +673,17 @@ function moduleExportsOfSource(source: string): AbsModuleExports | undefined {
  * 启用；只读模块返回 `undefined` ⇒ 沿用「一轮共享一份活实例」（编译成本
  * 不按入口数放大，`#120` 的轮内对象身份也保持不变）。
  */
-function entryIsolationOf(
+export function entryIsolationOf(
   source: string,
-  fileAst: ReturnType<typeof babelParse>,
+  fileAst: ReturnType<typeof babelParse> | undefined,
   modules: Record<string, AbsModuleExports | Record<string, unknown>> | undefined,
   refine: RefineResolveOpts | undefined,
   entryKey: string,
 ): EvalRunIsolation | undefined {
   const depSpecs = modules === undefined ? [] : mutableDepSpecsOf(modules, refine);
-  const rootMutable = moduleStateScanOf(fileAst).mutable;
+  // 无 AST 的调用方（L2 证据面无 file 时）无法证明只读 ⇒ 只按依赖表隔离；
+  // 根模块的可变性由调用方是否传 fileAst 决定。
+  const rootMutable = fileAst === undefined ? false : moduleStateScanOf(fileAst).mutable;
   if (!rootMutable && depSpecs.length === 0) return undefined;
   return {
     entryKey,
@@ -821,6 +825,9 @@ export function buildEntryDomain(
   // 重载签名声明过的位：调用面是重载签名的全集，不是实现签名（规则见该函数）
   const overloads = overloadParamDomainsOf(source, fnName, env, formals);
   const unresolved: string[] = [...(overloads?.unresolved ?? [])];
+  // 形参作用域（默认值初始化式可读前序形参；JS 默认参数按序求值）：map 回调
+  // 顺序执行，故每个形参计算时此处已含全部前序位的入口域。
+  const priorParamScope: Record<string, Abs> = {};
   const params: EntryParamDomain[] = formals.map((f, i) => {
     const term = opts.termFor?.(f, i);
     const mappedAbs =
@@ -861,7 +868,7 @@ export function buildEntryDomain(
           break;
         }
       }
-      init ??= defaultParamInitDomainOf(file, fnName, f.name);
+      init ??= defaultParamInitDomainOf(file, fnName, f.name, priorParamScope);
       if (init !== undefined) domainAbs = markEntryDomainAbs(init);
     } else if (f.kind === "pattern" && f.tsType === undefined && f.tsTypeNode === undefined) {
       // 无注解的解构形参带默认值（`{ a, b } = {} as Opts` / `{ a = 1 } = {}`）：初始化式
@@ -885,13 +892,14 @@ export function buildEntryDomain(
           ? [{ ...makeSymbolicRestAbs(), shape: restShape }]
           : symbolicRestArgsOf(f.tsType, env, f.tsTypeNode, source)
         : [domainAbs];
+    if ("name" in f && typeof f.name === "string") priorParamScope[f.name] = domainAbs;
     return {
       name: "name" in f ? f.name : f.placeholder,
       kind: f.kind,
       optional: f.optional === true,
       ...(f.tsType !== undefined ? { tsType: f.tsType } : {}),
-      abs: domainAbs,
-      evalArgs,
+      abs: markExternalSourceObjects(domainAbs),
+      evalArgs: evalArgs.map((a) => markExternalSourceObjects(a)),
     };
   });
   return {
@@ -901,6 +909,42 @@ export function buildEntryDomain(
     unresolved,
     env,
   };
+}
+
+/**
+ * 入口参数域的对象值 → **外部来源**标记（递归到对象槽 / 元组元素 / 联合臂，
+ * 深度封顶）：这些对象由调用方在运行期提供，调用方可以传冻结 / 密封的实例
+ * ⇒ 完整性谓词（`Object.isFrozen` …）不得折 definite（见 `key/instance-id.ts`）。
+ * 返回入参（原地标记），便于在构造位置内联。
+ */
+function markExternalSourceObjects(a: Abs, depth = 0): Abs {
+  if (depth > 4) return a;
+  markExternalObject(a);
+  const shape = a.shape;
+  if (shape.k === "obj") {
+    for (const slot of Object.values(shape.slots ?? {})) {
+      const v = (slot as { value?: Abs }).value;
+      if (v) markExternalSourceObjects(v, depth + 1);
+    }
+    return a;
+  }
+  if (shape.k === "tuple") {
+    for (const el of shape.elements) markExternalSourceObjects(el, depth + 1);
+    if (shape.rest) markExternalSourceObjects(shape.rest, depth + 1);
+    return a;
+  }
+  if (shape.k === "brand") {
+    markExternalSourceObjects(shape.shape, depth + 1);
+    return a;
+  }
+  if (shape.k === "sum") {
+    for (const arm of shape.members) markExternalSourceObjects(arm, depth + 1);
+    return a;
+  }
+  if (shape.k === "arr") {
+    markExternalSourceObjects(shape.element, depth + 1);
+  }
+  return a;
 }
 
 /**
@@ -1039,12 +1083,26 @@ function ctorFormalsOf(
  * 的话，`[Symbol.iterator]` 在入口表里有名字、在这里却查不到 ⇒ 静态/实例判定
  * 落空、值域桥取不到方法体。
  */
-function classMemberKeyOf(mem: {
-  type?: string;
-  key?: { type?: string; name?: string; value?: unknown } | undefined;
-  computed?: boolean;
-}): string | undefined {
-  return memberKeyNameOf(mem);
+function classMemberKeyOf(
+  mem: {
+    type?: string;
+    key?: { type?: string; name?: string; value?: unknown } | undefined;
+    computed?: boolean;
+  },
+  literalConsts?: ReadonlyMap<string, string>,
+): string | undefined {
+  return memberKeyNameOf(mem, literalConsts);
+}
+
+const moduleLiteralConstsCache = new WeakMap<object, ReadonlyMap<string, string>>();
+
+/** 模块顶层字面量 const 表（计算成员键的稳定实体名）；同一 AST 只算一次。 */
+function moduleLiteralConstsOf(file: ReturnType<typeof babelParse>): ReadonlyMap<string, string> {
+  const cached = moduleLiteralConstsCache.get(file);
+  if (cached !== undefined) return cached;
+  const consts = literalConstValuesOf(file.program.body);
+  moduleLiteralConstsCache.set(file, consts);
+  return consts;
 }
 
 /** 类体成员是否为可登记的函数入口（方法 / getter；跳过 ctor / setter / 字段） */
@@ -1100,7 +1158,7 @@ export function classMemberIsGetter(
         key?: { type?: string; name?: string; value?: unknown };
       };
       if (!isRegistrableClassMethod(mem)) continue;
-      if (classMemberKeyOf(mem) !== methodName) continue;
+      if (classMemberKeyOf(mem, file ? moduleLiteralConstsOf(file) : undefined) !== methodName) continue;
       if (mem.static === true) {
         statAny = true;
         if (mem.kind === "get") statGetter = true;
@@ -1167,7 +1225,7 @@ export function classMethodIsStatic(
         key?: { type?: string; name?: string; value?: unknown };
       };
       if (!isRegistrableClassMethod(mem)) continue;
-      const name = classMemberKeyOf(mem);
+      const name = classMemberKeyOf(mem, moduleLiteralConstsOf(file));
       if (name !== methodName) continue;
       sawAny = true;
       if (mem.static !== true) sawInstance = true;
@@ -1927,7 +1985,7 @@ export function extractFn(
           body?: Node;
         };
         if (!isRegistrableClassMethod(mm) || !mm.body) continue;
-        const k = classMemberKeyOf(mm);
+        const k = classMemberKeyOf(mm, moduleLiteralConstsOf(file));
         if (k && mm.static !== true) instanceKeys.add(k);
       }
       for (const m of body) {
@@ -1943,7 +2001,7 @@ export function extractFn(
         };
         if (!isRegistrableClassMethod(mem) || !mem.body) continue;
         // Bug 105：字符串 / 静态计算 / 数字键方法与 Identifier 键同口径
-        const keyName = classMemberKeyOf(mem);
+        const keyName = classMemberKeyOf(mem, moduleLiteralConstsOf(file));
         if (!keyName) continue;
         if (mem.static === true && instanceKeys.has(keyName)) continue;
         const fullName = `${cname}.${keyName}`;
@@ -2169,7 +2227,7 @@ export function extractFn(
         key?: { type?: string; name?: string; value?: unknown };
       };
       if (!isRegistrableClassMethod(mem)) continue;
-      const k = classMemberKeyOf(mem);
+      const k = classMemberKeyOf(mem, moduleLiteralConstsOf(file));
       if (!k) continue;
       out.push({ key: k, node: raw, isStatic: mem.static === true });
     }
@@ -2214,8 +2272,13 @@ export function extractFn(
             value?: { type?: string };
           };
           if (p.kind && p.kind !== "method") continue; // getter / setter 非入口
-          const k = classMemberKeyOf(p);
+          const k = classMemberKeyOf(p, moduleLiteralConstsOf(file));
           if (!k) continue;
+          // 成员键与模块级函数同名（`export function top` + `export const api =
+          // { top() {} }`）：顶层函数优先，对象方法不以裸名覆盖它的形参表与方法
+          // 体——它只登记在 `owner.key` 名下（下方 G2 循环），与语义索引入口表的
+          // 同名排除同一裁决。
+          if (env.fns.has(k)) continue;
           if (p.type === "ObjectMethod" || p.type === "ClassMethod") {
             registerFnNode(k, raw as never);
           } else if (p.type === "ObjectProperty" || p.type === "Property") {
@@ -2521,6 +2584,41 @@ function defaultInitAbsOf(node: unknown): Abs | undefined {
   }
 }
 
+/**
+ * 默认值初始化式的**求值面**：{@link defaultInitAbsOf} 是纯字面量读数器，
+ * 但引用前序形参的初始化式（`b = a` / `b = a + 1` / `b = a.toString()` /
+ * `b = [a]`）在 JS 里是**可求值**的——默认参数按序求值，初始化式能读到
+ * 先绑定的形参。入口域构造时前序形参的 Abs 已经算好，串成 `scope` 交给
+ * 转译求值器即可，不必在 AST 形状上打补丁（那只会把合法代码判成不可判）。
+ *
+ * 失败 / 无证据（求值抛出、unsupported、结果 unknown / any / never）⇒
+ * undefined（保持旧口径：回落 any，不猜、不造假必抛）。
+ *
+ * 结果的 top-level term / pred 不继承：`b = a` 的值域等于 `a` 的域，但形参
+ * 自己的 α 身份由调用方（termFor / markEntryDomainAbs）裁定——共享项变量会
+ * 让两个形参位在 instantiate 面坍成一个。
+ */
+function evalDefaultInitAbsOf(
+  node: unknown,
+  scope: Readonly<Record<string, Abs>> | undefined,
+): Abs | undefined {
+  if (!scope || !node || typeof (node as { type?: string }).type !== "string") return undefined;
+  const bindings = { ...scope };
+  if (Object.keys(bindings).length === 0) return undefined;
+  let r: Abs;
+  try {
+    r = evalExprAbs(node as never, bindings);
+  } catch {
+    return undefined;
+  }
+  if (r === undefined || typeof r !== "object" || r.shape === undefined) return undefined;
+  const k = r.shape.k;
+  if (k === "unknown" || k === "any" || k === "never") return undefined;
+  return r.term === undefined && r.pred === undefined
+    ? r
+    : abs(r.shape, undefined, undefined, r.conf);
+}
+
 /** 默认值初始化式 → 入口域（字面量 / 数组 / 对象；其余不猜）。 */
 function defaultEntryAbsOf(node: unknown): Abs | undefined {
   const n = node as
@@ -2605,6 +2703,8 @@ function defaultParamInitDomainOf(
   fileAst: ReturnType<typeof babelParse>,
   fnName: string,
   paramName: string,
+  /** 形参作用域：前序形参名 → 入口域（初始化式可引用它们，见 evalDefaultInitAbsOf） */
+  priorScope?: Readonly<Record<string, Abs>>,
 ): Abs | undefined {
   for (const p of fnParamNodesOf(fileAst, fnName)) {
     const ap = p as
@@ -2613,7 +2713,7 @@ function defaultParamInitDomainOf(
     if (ap?.type !== "AssignmentPattern") continue;
     const left = ap.left;
     if (left?.type !== "Identifier" || left.name !== paramName) continue;
-    const init = defaultInitAbsOf(ap.right);
+    const init = defaultInitAbsOf(ap.right) ?? evalDefaultInitAbsOf(ap.right, priorScope);
     return init ? widenForAssign(init) : undefined;
   }
   return undefined;
@@ -2781,11 +2881,24 @@ function typeParamEnvOf(source: string, fnName: string): ReadonlyMap<string, Abs
   const env = new Map<string, Abs>();
   const ast = keepTsAstOf(source);
   let best: { depth: number; node: unknown; owner?: string } | undefined;
+  // 裸成员名回退：对象方法的作用域名是 `owner.key`（`const box = { read<T…>() {} }`
+  // ⇒ `box.read`），而入口分析按裸成员名 `read` 查 ⇒ 精确名一个都没有时，回退到
+  // **唯一的** `owner.<fnName>` 作用域。同后缀多个（不同对象上的同名方法）不回退：
+  // 合并会把一个方法的 `<T>` 套给另一个（串台）。
+  let suffix: { depth: number; node: unknown; owner?: string } | undefined;
+  let suffixCount = 0;
   for (const s of listFnDirectiveScopes(ast)) {
-    if (s.name !== fnName) continue;
-    const depth = s.depth ?? 0;
-    if (best === undefined || depth < best.depth) best = { depth, node: s.node, owner: s.owner };
+    if (s.name === fnName) {
+      const depth = s.depth ?? 0;
+      if (best === undefined || depth < best.depth) best = { depth, node: s.node, owner: s.owner };
+      continue;
+    }
+    if (s.owner !== undefined && s.name === `${s.owner}.${fnName}`) {
+      suffixCount++;
+      suffix = { depth: s.depth ?? 0, node: s.node, owner: s.owner };
+    }
   }
+  if (best === undefined && suffixCount === 1) best = suffix;
   // 类级类型参数先铺：成员 / 构造器入口（scope 带 owner = 类名）取外层类的 `<T>`；
   // 类入口本身（fnName 就是类名，类不 push 函数 scope）直接取类的 `<T>`。方法自有的
   // `<U>` 后铺 ⇒ 同名以方法自有为准（与词法遮蔽同序）。此前只读 scope 节点自己的
@@ -4433,7 +4546,9 @@ export function buildArgsFromAssume(
     typeParams: typeParamEnvOf(source, fnName),
   };
   let defaultAst: ReturnType<typeof babelParse> | undefined;
-  return extracted.params.map((p, i) => {
+  // 默认值初始化式可读前序形参（--abs 观察面与签名面同源同口径）
+  const priorParamScope: Record<string, Abs> = {};
+  const one = (p: string, i: number): Abs => {
     if (assumeIds.has(p)) {
       // 界只来自用户声明（bounds）；没有声明就不写——不发明默认界。
       return abs({ k: "prim", type: "number" }, termVar(p), bounds?.get(p), "path");
@@ -4447,7 +4562,7 @@ export function buildArgsFromAssume(
     const formal = extracted.formals[i];
     if (formal?.tsType === undefined && formal?.kind === "default") {
       defaultAst ??= babelParse(source);
-      const init = defaultParamInitDomainOf(defaultAst, fnName, formal.name);
+      const init = defaultParamInitDomainOf(defaultAst, fnName, formal.name, priorParamScope);
       if (init !== undefined) return markEntryDomainAbs(init);
     }
     // 同源：无注解的解构形参带默认值（`{ a, b } = {} as Opts`）在 `--abs` 观察面
@@ -4466,5 +4581,15 @@ export function buildArgsFromAssume(
       annotationAbsForText(formal?.tsType, termVar(p), annotationEnv, formal?.tsTypeNode, source),
       formal,
     );
+  };
+  const out: Abs[] = [];
+  extracted.params.forEach((p, i) => {
+    const a = one(p, i);
+    const formal = extracted.formals[i];
+    // 解构模式没有绑定名（`pattern.placeholder` 只是占位）⇒ 不进前置作用域
+    const name = formal === undefined || formal.kind === "pattern" ? undefined : formal.name;
+    if (name !== undefined) priorParamScope[name] = a;
+    out.push(a);
   });
+  return out;
 }

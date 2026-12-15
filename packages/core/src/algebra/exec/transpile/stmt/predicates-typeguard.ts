@@ -70,7 +70,12 @@ function predicateParamIndex(fn: unknown, paramName: string): number {
 
 function addPredicateDecl(name: string, fn: unknown, map: Map<string, TypePredicateDecl>): void {
   const text = (fn as { nudoReturnTypeText?: unknown }).nudoReturnTypeText;
-  if (typeof text !== "string") return;
+  if (typeof text !== "string") {
+    // 无返回注解 ⇒ TS 5.5 的推断谓词：单语句返回的简单守卫形态。
+    const inferred = inferredPredicateOf(fn);
+    if (inferred) map.set(name, inferred);
+    return;
+  }
   // BUG-380：`asserts x is T` 的声明位是 `asserts` 前缀；调用 `assertS(x)`
   // 之后的路径可以直接把 x 窄化为 T。
   const assertsMatch = /^\s*asserts\s+([A-Za-z_$][\w$]*)\s+is\s+(.+?)\s*$/.exec(text);
@@ -83,6 +88,122 @@ function addPredicateDecl(name: string, fn: unknown, map: Map<string, TypePredic
   const paramIndex = predicateParamIndex(fn, paramName);
   if (paramIndex < 0) return;
   map.set(name, { paramIndex, typeOf, ...(assertsMatch ? { asserts: true } : {}) });
+}
+
+/** 顶层 `|` 切分（跳过 `<…>` / `(…)` / `[…]` / `{…}` 内部——泛型实参里
+ *  的 `|` 不是联合分隔符）。 */
+function unionMembersOf(text: string): string[] {
+  const out: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const c = text[i]!;
+    if (c === "<" || c === "(" || c === "[" || c === "{") depth += 1;
+    else if (c === ">" || c === ")" || c === "]" || c === "}") depth -= 1;
+    else if (c === "|" && depth === 0) {
+      out.push(text.slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  out.push(text.slice(start).trim());
+  return out;
+}
+
+/** 形参声明类型去掉 nullish 成员后的单一 typeof 目标（多于一个非 nullish
+ *  成员 / 不可映射 ⇒ undefined：谓词表只表达单一 typeof 名）。 */
+function nonNullishTargetOf(
+  paramText: string | undefined,
+  drop: "null" | "undefined" | "both",
+): string | undefined {
+  if (paramText === undefined) return undefined;
+  const rest = unionMembersOf(paramText).filter(
+    (m) =>
+      m.length > 0 &&
+      !(drop !== "undefined" && m === "null") &&
+      !(drop !== "null" && (m === "undefined" || m === "void")),
+  );
+  if (rest.length !== 1) return undefined;
+  return typeOfPredicateTarget(rest[0]!);
+}
+
+function isAsyncOrGenerator(fn: unknown): boolean {
+  const f = fn as { async?: unknown; generator?: unknown };
+  return f.async === true || f.generator === true;
+}
+
+/**
+ * 推断类型谓词（TS 5.5）：无返回注解时，只认**单语句返回**的简单守卫形态
+ * —— `x !== null` / `x !== undefined`（`!=` 同时去掉两种 nullish）与
+ * `typeof x === "…"`（含交换操作数）。`=== null` / 取反 / 合取 / 分支体一律
+ * 不猜（显式非谓词注解也不覆盖），与调用点的 `x is T` 收窄走同一条表。
+ *
+ * nullish 形态的目标类型取自形参**声明类型**去掉 nullish 后的唯一成员
+ * （无注解 / 剩多个成员 ⇒ 无法以单一 typeof 表达 ⇒ 不登记）。
+ */
+function inferredPredicateOf(fn: unknown): TypePredicateDecl | undefined {
+  const f = fn as {
+    params?: Array<{ type?: string; name?: string; nudoTypeText?: unknown }>;
+    body?: unknown;
+  };
+  const params = f.params;
+  const body = f.body as { type?: string; body?: unknown } | undefined;
+  if (!Array.isArray(params) || !body) return undefined;
+  // async / generator 的返回位不是 boolean（Promise / 迭代器）⇒ TS 不为它们
+  // 推断谓词，这里同样不登记（否则 `if (f(x))` 会在 Promise 上窄化实参）。
+  if (isAsyncOrGenerator(fn)) return undefined;
+  let expr: unknown = body;
+  if (body.type === "BlockStatement") {
+    const stmts = body.body as Array<{ type?: string; argument?: unknown }> | undefined;
+    if (!Array.isArray(stmts) || stmts.length !== 1 || stmts[0]?.type !== "ReturnStatement") {
+      return undefined;
+    }
+    expr = stmts[0]!.argument;
+  }
+  const e = expr as { type?: string; operator?: string; left?: unknown; right?: unknown } | undefined;
+  if (!e || e.type !== "BinaryExpression") return undefined;
+  const identifierNameOf = (n: unknown): string | undefined => {
+    const id = n as { type?: string; name?: string } | undefined;
+    return id?.type === "Identifier" && typeof id.name === "string" ? id.name : undefined;
+  };
+  const paramIndexNamed = (name: string): number =>
+    params.findIndex((p) => p?.type === "Identifier" && p.name === name);
+
+  if (e.operator === "===") {
+    // typeof x === "string"（两种操作数顺序都认）
+    const typeofHit = (a: unknown, b: unknown): { name: string; typeOf: string } | undefined => {
+      const ua = a as { type?: string; operator?: string; argument?: { type?: string; name?: string } } | undefined;
+      const lb = b as { type?: string; value?: unknown } | undefined;
+      if (ua?.type !== "UnaryExpression" || ua.operator !== "typeof") return undefined;
+      const target = ua.argument;
+      if (target?.type !== "Identifier" || typeof target.name !== "string") return undefined;
+      if (lb?.type !== "StringLiteral" || typeof lb.value !== "string") return undefined;
+      if (!TYPEOF_NAMES.has(lb.value)) return undefined;
+      return { name: target.name, typeOf: lb.value };
+    };
+    const hit = typeofHit(e.left, e.right) ?? typeofHit(e.right, e.left);
+    if (!hit) return undefined;
+    const idx = paramIndexNamed(hit.name);
+    return idx < 0 ? undefined : { paramIndex: idx, typeOf: hit.typeOf };
+  }
+
+  if (e.operator !== "!==" && e.operator !== "!=") return undefined;
+  const isNullLit = (n: unknown) => (n as { type?: string } | undefined)?.type === "NullLiteral";
+  const isUndefId = (n: unknown) => identifierNameOf(n) === "undefined";
+  const nullishForm = (target: unknown, guard: unknown): TypePredicateDecl | undefined => {
+    const idx = (() => {
+      const name = identifierNameOf(target);
+      return name === undefined ? -1 : paramIndexNamed(name);
+    })();
+    if (idx < 0) return undefined;
+    const drop =
+      isNullLit(guard) ? (e.operator === "!=" ? "both" : "null") : e.operator === "!=" ? "both" : "undefined";
+    const declared = params[idx]?.nudoTypeText;
+    const typeOf = nonNullishTargetOf(typeof declared === "string" ? declared : undefined, drop);
+    return typeOf === undefined ? undefined : { paramIndex: idx, typeOf };
+  };
+  if (isNullLit(e.right) || isUndefId(e.right)) return nullishForm(e.left, e.right);
+  if (isNullLit(e.left) || isUndefId(e.left)) return nullishForm(e.right, e.left);
+  return undefined;
 }
 
 /** 顶层语句 → 谓词声明（FunctionDeclaration / const fn = function|arrow）。 */

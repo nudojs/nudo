@@ -243,6 +243,8 @@ function emitModuleUnit(
   // 合法源被判 nudo:module-throw）。名字空间自身没有对象模型 ⇒ 合并形态下
   // 保留原值绑定（成员投影仍按既有精度口径）。
   const nsMergedValueNames = moduleValueBindingNames(file.program.body);
+  // 与 class 声明合并的 namespace：成员名进类规格（与书写顺序无关的预扫）。
+  const nsMergedClassMembers = nsMergedClassMembersOf(file.program.body);
   const nsOpaqueNames = new Set<string>();
   // 局部降级记录（严格路径不创建、不改变任何产物字节）
   const unsupportedRecords =
@@ -271,6 +273,7 @@ function emitModuleUnit(
     // 顶层函数 `export ` 前缀判据（空集也传——缺省语义是「不发 export」）
     exportedDeclNames,
     nsMergedValueNames,
+    nsMergedClassMembers,
     nsOpaqueNames,
     ...(varEmitNames.size > 0 ? { hoistedVarNames: varEmitNames } : {}),
     ...(assumeFile ? { assumeDirectiveFile: true } : {}),
@@ -403,6 +406,81 @@ function moduleValueBindingNames(body: readonly Statement[]): Set<string> {
       const id = (decl as unknown as { id?: { type?: string; name?: string } }).id;
       if (id?.type === "Identifier" && typeof id.name === "string") out.add(id.name);
     }
+  }
+  return out;
+}
+
+/**
+ * namespace 体里**导出**的成员名，按运行时种类分表：函数声明是可调用成员，其余
+ * （变量 / 类 / enum / 嵌套 namespace / `export { x }` 转出）是属性。类型声明
+ * （interface / type alias / import）没有运行时成员，不收。导出判据与
+ * statement.ts 的 emitNamespace 同口径（`ExportNamedDeclaration` 包装）。
+ */
+function namespaceExportedMembers(body: readonly unknown[]): { props: string[]; methods: string[] } {
+  const props: string[] = [];
+  const methods: string[] = [];
+  for (const raw of body) {
+    let stmt = raw as {
+      type?: string;
+      declaration?: unknown;
+      specifiers?: Array<{ type?: string; exported?: { name?: string; value?: unknown } }>;
+      id?: { name?: string };
+      declarations?: Array<{ id?: unknown }>;
+    };
+    if (stmt.type !== "ExportNamedDeclaration") continue;
+    if (!stmt.declaration) {
+      for (const spec of stmt.specifiers ?? []) {
+        const exp = spec.exported?.name ?? spec.exported?.value;
+        if (typeof exp === "string") props.push(exp);
+      }
+      continue;
+    }
+    stmt = stmt.declaration as typeof stmt;
+    if (
+      stmt.type === "ImportDeclaration" ||
+      stmt.type === "TSInterfaceDeclaration" ||
+      stmt.type === "TSTypeAliasDeclaration"
+    ) {
+      continue;
+    }
+    if (stmt.type === "FunctionDeclaration" && stmt.id?.name) methods.push(stmt.id.name);
+    else if (stmt.type === "VariableDeclaration") {
+      const names = new Set<string>();
+      for (const d of stmt.declarations ?? []) collectPatternNames(d.id as Node | undefined, names);
+      props.push(...names);
+    } else if (stmt.id?.name) props.push(stmt.id.name);
+  }
+  return { props, methods };
+}
+
+/**
+ * 与顶层 **class** 声明合并的 namespace（`class C {…} namespace C { export const y … }`）
+ * → namespace 体导出的成员名。引擎没有 namespace 对象模型：类规格带着这份名字
+ * （`unmodeledStatics`）⇒ 类值的静态读 / 调用命中 ⇒ unknown，不折 exact
+ * undefined / never throws。预扫全模块 ⇒ 与 namespace / class 的书写顺序无关。
+ */
+function nsMergedClassMembersOf(
+  body: readonly Statement[],
+): Map<string, { props: string[]; methods: string[] }> {
+  const classNames = new Set<string>();
+  for (const stmt of body) {
+    const decl = stmt.type === "ExportNamedDeclaration" ? stmt.declaration : stmt;
+    if (decl?.type === "ClassDeclaration" && decl.id) classNames.add(decl.id.name);
+  }
+  const out = new Map<string, { props: string[]; methods: string[] }>();
+  for (const stmt of body) {
+    const decl = (stmt.type === "ExportNamedDeclaration" ? stmt.declaration : stmt) as {
+      type?: string;
+      id?: { type?: string; name?: string };
+      body?: { type?: string; body?: unknown[] };
+    } | null | undefined;
+    if (decl?.type !== "TSModuleDeclaration") continue;
+    const name = decl.id?.type === "Identifier" ? decl.id.name : undefined;
+    if (!name || !classNames.has(name)) continue;
+    const members = namespaceExportedMembers(
+      decl.body?.type === "TSModuleBlock" ? decl.body.body ?? [] : [],
+    );
+    if (members.props.length > 0 || members.methods.length > 0) out.set(name, members);
   }
   return out;
 }

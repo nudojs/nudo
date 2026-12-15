@@ -14,6 +14,7 @@
  */
 import type { Abs, AbsFacets } from "../../abs.ts";
 import { abs, unknown } from "../../abs.ts";
+import { classSpecOfAbs, getEvalClass } from "../class-registry.ts";
 
 type HostSurface = NonNullable<AbsFacets["hostSurface"]>;
 
@@ -62,6 +63,12 @@ export function hostMethodAbs(): Abs {
 /** brand 实例的名字集在内层 obj 上（`$get(inner, …)` 委派）——取两层里的那份。 */
 export function hostSurfaceOfReceiver(o: Abs): HostSurface | undefined {
   if (o.facets?.hostSurface !== undefined) return o.facets.hostSurface;
-  if (o.shape.k === "brand") return o.shape.shape.facets?.hostSurface;
+  if (o.shape.k === "brand") {
+    const inner = o.shape.shape.facets?.hostSurface;
+    if (inner !== undefined) return inner;
+    // 类值：声明合并的 namespace 登记的未建模静态成员（随类规格过户到副本）
+    const spec = classSpecOfAbs(o) ?? getEvalClass(o.shape.name);
+    return spec?.unmodeledStatics;
+  }
   return undefined;
 }

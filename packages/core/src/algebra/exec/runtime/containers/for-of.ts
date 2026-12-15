@@ -449,20 +449,26 @@ function forOfUnrolled(
       // live 视图：每轮重读接收者当前条目表（删除的跳过、新增的进入）
       const e = liveColl.take();
       if (e === undefined) break; // 迭代耗尽（原生 done）
-      item = e;
+      // for await：同步迭代器回退路径逐项 await（promise 元素解包内层）。
+      // live 视图此前把原始条目直接交给循环体，绕过了 items 侧的 awaitElem
+      // ⇒ `for await (const x of new Set([Promise.resolve(1)]))` 的 x 仍是
+      // promise<1>。Map 的 entry tuple 不是 thenable，awaitElem 恒等。
+      item = forAwait ? awaitElem(e) : e;
     } else if (liveArr) {
       // Bug 248：live 数组——每轮重读当前长度与当前元素（原生 Array Iterator）
       const e = liveArr.take();
       if (e === undefined) {
         if (tailPending === undefined) break; // 迭代耗尽（原生 done）
-        item = tailPending; // rest 尾段代表元（域共享：与前缀元素不是同一具体值）
+        // rest 尾段代表元（域共享：与前缀元素不是同一具体值）；for await
+        // 同样逐项 await（尾段域含 promise 时解包内层）
+        item = forAwait ? awaitElem(tailPending) : tailPending;
         tailPending = undefined;
         conditional = true;
         // N5：尾段为空的出口臂（前缀耗尽后的状态直达循环后）
         enterPromiseForkArm();
         leavePromiseForkArm();
         snapExit();
-      } else item = e;
+      } else item = forAwait ? awaitElem(e) : e;
     } else {
       // Bug 220：无界代表元（元素域 join）；有界具体迭代仍逐元素取（精确）
       item = unbounded ? unboundedItem! : items.length > 0 ? items[Math.min(i, items.length - 1)]! : unknown;

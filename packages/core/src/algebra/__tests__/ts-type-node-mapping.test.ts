@@ -70,7 +70,8 @@ describe("TS 类型注解节点折叠", () => {
   it("带类型实参的内建泛型：实参随 Abs 走，不塌成裸 brand", () => {
     const pinned: ReadonlyArray<readonly [string, string]> = [
       ["Promise<string>", "promise<string> #exact"],
-      ['Record<"a", number>', '{ [k: "a"]: number } #exact'],
+      ['Record<"a", number>', "{ a: number } #exact"],
+      ['Record<"a" | "b", number>', "{ a: number, b: number } #exact"],
       ["Record<string, string[]>", "{ [k: string]: string[] } #exact"],
       ["Array<{ price: number }>", "{ price: number }[] #exact"],
       ["ReadonlyArray<string | number>", "(string | number)[] #exact"],
@@ -460,5 +461,62 @@ describe("同文件注解环境", () => {
     const shared = parseSource(src, { keepTs: true, shared: true });
     expect(shared.program.body.some((s) => s.type === "TSInterfaceDeclaration")).toBe(true);
     expect(getParseSourceCacheSize()).toBe(1);
+  });
+});
+
+describe("declaration merging and class instance evidence", () => {
+  it("joins same-name interface blocks and class augmentations instead of overwriting", () => {
+    const twoBlocks = "interface Box { a: number }\ninterface Box { b: string }";
+    expect(namedTypeTextsForSource(twoBlocks).get("Box")).toBe("{a: number;b: string}");
+    // class + interface 增强：class 成员在前，interface 块在后。
+    const augmented = "class C { a = 1 }\ninterface C { b: string }";
+    expect(namedTypeTextsForSource(augmented).get("C")).toBe("{a: number;b: string}");
+    expect(show(absTypeForTsTypeText("Box", sameFileAnnotationEnv(twoBlocks)))).toBe(
+      "{ a: number, b: string } #exact",
+    );
+    expect(show(absTypeForTsTypeText("C", sameFileAnnotationEnv(augmented)))).toBe(
+      "{ a: number, b: string } #exact",
+    );
+  });
+
+  it("derives class instance member types from initializers and method bodies", () => {
+    const src = [
+      "class C {",
+      "  x = 1;",
+      "  getX() {",
+      "    return this.x;",
+      "  }",
+      "}",
+    ].join("\n");
+    expect(namedTypeTextsForSource(src).get("C")).toBe("{x: number;getX(): number}");
+    expect(show(absTypeForTsTypeText("C", sameFileAnnotationEnv(src)))).toBe(
+      "{ x: number, getX: () => number } #exact",
+    );
+  });
+
+  it("resolves computed literal and well-known symbol keys to their member names", () => {
+    const src = [
+      'const K = "hello";',
+      "class WithComputed {",
+      "  [K](): number {",
+      "    return 42;",
+      "  }",
+      "  *[Symbol.iterator]() {",
+      "    yield 1;",
+      "  }",
+      "}",
+    ].join("\n");
+    expect(namedTypeTextsForSource(src).get("WithComputed")).toBe(
+      "{hello(): number;[Symbol.iterator](): any}",
+    );
+    const mapped = absTypeForTsTypeText("WithComputed", sameFileAnnotationEnv(src));
+    const slots = (mapped as unknown as { shape: { slots: Record<string, { symbolKey?: boolean }> } })
+      .shape.slots;
+    // 计算常量的键名是实体名 hello（不是幻影 K）；协议方法以 `@@iterator`
+    // 槽存在（`for...of` 的 iterability 证据，展示面按投影键渲染）。
+    expect(Object.keys(slots)).toEqual(["hello", "@@iterator"]);
+    expect(slots["hello"]!.symbolKey).toBeUndefined();
+    expect(slots["@@iterator"]!.symbolKey).toBeUndefined();
+    expect(show(mapped)).toBe('{ hello: () => number, "@@iterator": () => any } #exact');
   });
 });

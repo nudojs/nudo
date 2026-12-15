@@ -1053,6 +1053,12 @@ export function classSpecOf(
   };
   // P2b：始终发射（隐式构造器 0）——手写 spec（mock 等）不发射 → unknown
   specLines.push(`${indent(depth + 2)}ctorLength: ${ctorLength},`);
+  // 与 namespace 声明合并的类：namespace 体导出的成员名进规格（引擎没有
+  // namespace 对象模型）⇒ 类值的静态读 / 调用命中 ⇒ unknown。
+  const nsMembers = opts.nsMergedClassMembers?.get(name);
+  if (nsMembers !== undefined) {
+    specLines.push(`${indent(depth + 2)}unmodeledStatics: ${JSON.stringify(nsMembers)},`);
+  }
   if (superClassNode) {
     // 活引用而非名字字符串：class B extends A {} 在 A 声明前求值时
     // 触发 let TDZ ReferenceError（原生语义）；宿主全局（extends Map）按名解析。

@@ -203,6 +203,15 @@ export function $class(
     ctor: spec.ctor,
     // P2b：构造器元数通道（未记录 → 不挂键，$get 折 unknown）
     ...(spec.ctorLength !== undefined ? { ctorLength: spec.ctorLength } : {}),
+    // 声明合并的 namespace 的成员名：随规格过户到类值副本
+    ...(spec.unmodeledStatics
+      ? {
+          unmodeledStatics: {
+            props: [...spec.unmodeledStatics.props],
+            methods: [...spec.unmodeledStatics.methods],
+          },
+        }
+      : {}),
     // Bug 90：记录容器一律换 null 原型副本（见 ownRec 注释）
     methods: ownRec(spec.methods),
     methodParams: ownRec(spec.methodParams),

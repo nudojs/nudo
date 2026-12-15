@@ -55,7 +55,7 @@ import { evalSumMembers } from "../sum-parts.ts";
 import { getEvalClass, classInstanceInnerOf, carryClassSpec } from "../../class-registry.ts";
 import { classNameOfValue, markClassValue } from "../../../class-mark.ts";
 import { carryFnImpl } from "../../../abs-fn.ts";
-import { markFreshInstance, migrateFreshInstance } from "../../../key/instance-id.ts";
+import { markFreshInstance, migrateExternalSource, migrateFreshInstance } from "../../../key/instance-id.ts";
 import {
   NudoThrow,
   clearStaleTermPred,
@@ -283,6 +283,7 @@ function copyWithMemo(a: Abs, memo: WeakMap<object, Abs>): Abs {
     if (s.rest) (next.shape as Extract<Shape, { k: "tuple" }>).rest = copyWithMemo(s.rest, memo);
     if (a.facets !== undefined) next.facets = a.facets;
     migrateInvariants(a, next);
+    migrateExternalSource(a, next);
     return next;
   }
   if (s.k === "arr") {
@@ -291,6 +292,7 @@ function copyWithMemo(a: Abs, memo: WeakMap<object, Abs>): Abs {
     (next.shape as Extract<Shape, { k: "arr" }>).element = copyWithMemo(s.element, memo);
     if (a.facets !== undefined) next.facets = a.facets;
     migrateInvariants(a, next);
+    migrateExternalSource(a, next);
     return next;
   }
   if (s.k === "obj") {
@@ -352,6 +354,7 @@ function copyWithMemo(a: Abs, memo: WeakMap<object, Abs>): Abs {
     // @@iterator 槽）：侧表随副本迁移，否则臂内消费点
     // 重放查不到副本（延迟异常静默丢弃，L2 假阴）
     copyMatchIterTables(a, next);
+    migrateExternalSource(a, next);
     return next;
   }
   if (s.k === "fn") {
@@ -412,6 +415,7 @@ function copyWithMemo(a: Abs, memo: WeakMap<object, Abs>): Abs {
     // 与新鲜实例 id（strictEq 对不创建事件折 false）。
     migrateNullProto(a, next);
     migrateFreshInstance(a, next);
+    migrateExternalSource(a, next);
     return next;
   }
   if (s.k === "brand") {
@@ -436,6 +440,7 @@ function copyWithMemo(a: Abs, memo: WeakMap<object, Abs>): Abs {
     migrateReplacedProto(a, next);
     // RegExpMatchIterator brand：匹配项侧表随副本迁移
     copyMatchIterTables(a, next);
+    migrateExternalSource(a, next);
     return next;
   }
   if (s.k === "eff") {
@@ -447,6 +452,7 @@ function copyWithMemo(a: Abs, memo: WeakMap<object, Abs>): Abs {
     if (s.rejected) (next.shape as Extract<Shape, { k: "eff" }>).rejected = copyWithMemo(s.rejected, memo);
     if (a.facets !== undefined) next.facets = a.facets;
     migrateInvariants(a, next);
+    migrateExternalSource(a, next);
     return next;
   }
   if (s.k === "sum") {
@@ -459,6 +465,7 @@ function copyWithMemo(a: Abs, memo: WeakMap<object, Abs>): Abs {
     // markEntryDomainAbs）就挂在 sum 上——fork/调用边界快照丢标记会把
     // `x?: T` 的 nullish 臂重新折成「无入口 throws」（BUG-208 回退）。
     migrateInvariants(a, next);
+    migrateExternalSource(a, next);
     return next;
   }
   // prim / never / any / unknown：已在函数开头返回（不可变、不进 memo、无环）。
@@ -604,9 +611,20 @@ export function $spread(a: Abs, b: Abs): Abs {
       aa?.shape?.k === "any" ? anySpreadSrc() : aa,
       b0?.shape?.k === "any" ? anySpreadSrc() : b0,
     );
-    return base;
+    return markSpreadFresh(base);
   }
-  return spreadObj(aa, b0);
+  return markSpreadFresh(spreadObj(aa, b0));
+}
+
+/**
+ * 展开/rest 结果是**新对象**（CopyDataProperties 恒建新普通对象，除源为
+ * 忽略型原始值）⇒ 打新鲜实例标：既让 `===` 折 false，也让可扩展性判定
+ * 有创建事件证据（`Object.isFrozen({...frozen})` 原生 false——副本不继承
+ * 源的不可变等级，`spread()` 本就不迁移 extState 侧表）。非对象结果
+ * （unknown 等）不打标：那些守护了「未知」的源，不得冒充可扩展对象。
+ */
+function markSpreadFresh(r: Abs): Abs {
+  return r.shape.k === "obj" ? markFreshInstance(r) : r;
 }
 
 /** 对象解构接收者守卫（Bug 32）：原生对象解构 = ToObject(receiver) +
@@ -717,5 +735,5 @@ export function $objRest(o: Abs, keys: Array<string | Abs>): Abs {
   if (o.shape.open) openRest = true;
   const shape: Abs["shape"] = { k: "obj", slots };
   if (openRest) (shape as { open?: boolean }).open = true;
-  return { shape, conf: o.conf === "exact" ? "exact" : confJoin(o.conf, "partial") };
+  return markFreshInstance({ shape, conf: o.conf === "exact" ? "exact" : confJoin(o.conf, "partial") });
 }

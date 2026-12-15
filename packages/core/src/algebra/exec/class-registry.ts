@@ -80,6 +80,13 @@ export type EvalClassSpec = {
    */
   statics?: Record<string, Abs | ((cls: Abs) => Abs)>;
   /**
+   * 声明合并的 namespace 给类值挂的**未建模静态成员**名（只存 namespace 里声明
+   * 的名字）。引擎没有 namespace 对象模型 ⇒ 局部降级时登记；类值的静态读 /
+   * 调用 / `in` 命中 ⇒ 诚实 unknown（不得折 exact undefined / never throws），
+   * 名字集之外的缺席读取维持精确 undefined。随规格过户到类值副本。
+   */
+  unmodeledStatics?: { props: string[]; methods: string[] };
+  /**
    * Bug 59：实例字段——每次 $new 以新实例为 this 按源序求值（原生
    * InitializeInstanceElements）。name 为字面量键；key 为计算键的
    * 每次构造求值 thunk（原生计算键逐实例求值）；抽象键不可静态命名

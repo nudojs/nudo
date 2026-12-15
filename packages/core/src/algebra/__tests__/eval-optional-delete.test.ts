@@ -9,7 +9,10 @@
  */
 import { describe, it, expect } from "vitest";
 import { call } from "./eval-helpers.ts";
-import { litValue } from "../abs.ts";
+import { abs, litValue, type Abs } from "../abs.ts";
+import { joinAbs } from "../objects.ts";
+import { $lit } from "../exec/runtime/state.ts";
+import { formatShape } from "../format/format.ts";
 
 function expectVal(body: string, expected: unknown) {
   const rec = call(`export function f() {\n${body}\n}`);
@@ -54,5 +57,61 @@ describe("delete optional member actually deletes ()", () => {
   // control：普通 delete 形态不回归
   it("control：delete o.a 仍真删", () => {
     expectVal(`const o = { a: 1 }; delete o.a; return "a" in o;`, false);
+  });
+});
+
+// —— 抽象接收者：`o?.` 的两臂（链短路 / 链走通删除）都是可达后置域 ——
+// 短路臂不改根、删除臂改根：两臂的后置根必须 join，否则返回域丢 nullish
+// 成员（`delete o?.a` 在 o 为 undefined 时是 no-op，根仍是 undefined）。
+const numPrim = () => abs({ k: "prim", type: "number" }, undefined, undefined, "path");
+const optionalObj = (slots: Record<string, { value: Abs; optional?: boolean }>) =>
+  abs({ k: "obj", slots, open: true }, undefined, undefined, "path");
+const maybeUndef = (a: Abs) => joinAbs(a, $lit(void 0));
+
+function shapeOf(src: string, arg: Abs): string {
+  const rec = call(src, "f", [arg]);
+  expect(rec.throws?.shape?.k ?? "never").toBe("never");
+  return formatShape(rec.result);
+}
+
+describe("delete optional chain joins the short-circuit arm with the deleted root ()", () => {
+  it("delete o?.a keeps the nullish arm of an abstract receiver (dot form)", () => {
+    const src = `export function f(o?: { a?: number }) { delete o?.a; return o; }`;
+    expect(shapeOf(src, maybeUndef(optionalObj({ a: { value: numPrim(), optional: true } })))).toBe(
+      "{ a?: number } | undefined",
+    );
+  });
+
+  it("delete o?.[\"a\"] keeps the nullish arm (computed form)", () => {
+    const src = `export function f(o?: { a?: number }) { delete o?.["a"]; return o; }`;
+    expect(shapeOf(src, maybeUndef(optionalObj({ a: { value: numPrim(), optional: true } })))).toBe(
+      "{ a?: number } | undefined",
+    );
+  });
+
+  it("delete o?.a.b joins the untouched root with the deleted root and never throws", () => {
+    const src = `export function f(o?: { a: { b?: number } }) { delete o?.a.b; return o; }`;
+    const arg = maybeUndef(optionalObj({ a: { value: optionalObj({ b: { value: numPrim(), optional: true } }) } }));
+    expect(shapeOf(src, arg)).toBe("{ a: { b?: number } } | undefined");
+  });
+
+  // control：确定非空根不因协议扩宽（不引入假 undefined）
+  it("control: a definitely non-nullish receiver keeps its plain shape", () => {
+    const src = `export function f(o?: { a?: number }) { delete o?.a; return o; }`;
+    expect(shapeOf(src, optionalObj({ a: { value: numPrim(), optional: true } }))).toBe("{ a?: number }");
+  });
+
+  // control：确定 undefined 根短路（根保持 undefined）
+  it("control: a definitely undefined receiver stays undefined", () => {
+    const src = `export function f(o?: { a?: number }) { delete o?.a; return o; }`;
+    expect(shapeOf(src, $lit(void 0))).toBe("undefined");
+  });
+
+  // control：显式守卫已收窄分支，写回只走确定臂（与协议路径同结果）
+  it("control: an explicit if-guard narrows the delete arm", () => {
+    const src = `export function f(o?: { a?: number }) { if (o) delete o.a; return o; }`;
+    expect(shapeOf(src, maybeUndef(optionalObj({ a: { value: numPrim(), optional: true } })))).toBe(
+      "{ a?: number } | undefined",
+    );
   });
 });

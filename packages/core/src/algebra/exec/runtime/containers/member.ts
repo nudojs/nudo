@@ -87,7 +87,7 @@ import {
 import { TUPLE_MATERIALIZE_CAP } from "../../../containers.ts";
 import { TYPED_ARRAY_ELEMENT } from "../../../builtins/shared.ts";
 import { proxyPartsOf, proxyTrapOf } from "../../match-iter.ts";
-import { hostMethodAbs, hostSurfaceHit } from "../host-surface.ts";
+import { hostMethodAbs, hostSurfaceHit, hostSurfaceOfReceiver } from "../host-surface.ts";
 import {
   evalNamespaceCall,
   extStateOf,
@@ -1529,6 +1529,12 @@ function getBrandClassValueMember(ctx: GetCtx): Abs | undefined {
       }
     }
   }
+  if (key !== "name" && key !== "prototype") {
+    // 声明合并的 namespace 给类值挂的未建模静态成员：名字在集里 ⇒ 诚实 unknown
+    // （方法位给 unknown 签名 fn：调用不判必抛、不记 may-throw）。
+    const nsHit = hostSurfaceHit(hostSurfaceOfReceiver(o), key);
+    if (nsHit !== undefined) return nsHit === "method" ? hostMethodAbs() : unknown;
+  }
   // P2b：类值 length = 构造器元数（首个默认值/rest 形参前的形参数，
   // Bug 69 nativeParamArity 同口径；隐式 ctor 基类/派生恒 0——派生
   // 隐式是 constructor(...args){super(...args)}，不继承父元数）。
@@ -1827,11 +1833,18 @@ function getPrimMember(ctx: GetCtx): Abs | undefined {
       if (typeof sv === "string") return idx < sv.length ? $lit(sv[idx]!) : undef();
       return abs({ k: "prim", type: "string" }, undefined, undefined, "path");
     }
-    if (key === "length" && typeof sv === "string") return numLit(sv.length);
+    if (key === "length") {
+      // 抽象字符串接收者的 length 是确定存在的自有属性（非负整数 number）；
+      // 此前只对字面量接收者折 numLit，抽象接收者被排除在「确定缺失」之外
+      // 又无投影 ⇒ 落 genericTail 的 unknown（`s["length"]` 与 `s.length` 分叉）。
+      return typeof sv === "string"
+        ? numLit(sv.length)
+        : abs({ k: "prim", type: "number" }, undefined, undefined, "path");
+    }
     // Bug 49：String.prototype 专有方法（trim/charAt/padStart/bold/…）是
     // 可能的原型成员——不折 undef（否则 typeof "ab".trim === "undefined"
     // 错误具体值）；其余确定非下标非方法键仍 undefined（原生 s.foo）
-    if (!isPossiblyProtoMemberKey(key) && !STRING_METHODS.has(key) && key !== "length") {
+    if (!isPossiblyProtoMemberKey(key) && !STRING_METHODS.has(key)) {
       return undef();
     }
   }

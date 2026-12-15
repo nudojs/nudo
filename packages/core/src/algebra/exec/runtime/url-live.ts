@@ -16,7 +16,11 @@
 import type { Abs } from "../../abs.ts";
 import { strLit, litValue } from "../../abs.ts";
 import { getSlot, setSlot } from "../../objects.ts";
-import { urlSearchParamsEntriesOf } from "../../builtins/error/web.ts";
+import { str } from "../../builtins/shared.ts";
+import {
+  serializeUrlSearchParams,
+  urlSearchParamsEntriesOf,
+} from "../../builtins/error/web.ts";
 
 /** URLSearchParams brand → 拥有它的 URL brand（仅经 `u.searchParams` 读取时登记）。 */
 const urlParents = new WeakMap<Abs, Abs>();
@@ -38,17 +42,23 @@ export function registerUrlSearchParamsParent(sp: Abs | undefined, url: Abs): vo
 export function syncUrlSearchParamsParent(sp: Abs): void {
   const url = urlParents.get(sp);
   if (!url || url.shape.k !== "brand" || url.shape.name !== "URL") return;
-  const entries = urlSearchParamsEntriesOf(sp);
-  if (entries === undefined) return;
   const inner = url.shape.shape;
   if (inner.shape.k !== "obj") return;
   const slots = (inner.shape as { slots: Record<string, { value: Abs }> }).slots;
+  const entries = urlSearchParamsEntriesOf(sp);
+  if (entries === undefined) {
+    // 条目表不可知（抽象实参的 set/append/delete/sort 之后降级）⇒ 父 URL 的
+    // search / href 依赖未知串，不得停在变更前的旧值（自信错值）。
+    setSlot(slots, "search", { value: str("path") });
+    setSlot(slots, "href", { value: str("path") });
+    return;
+  }
   const hrefSlot = getSlot(slots, "href");
   const hashSlot = getSlot(slots, "hash");
   const oldHref = hrefSlot ? litValue(hrefSlot.value) : undefined;
   const hash = hashSlot ? litValue(hashSlot.value) : undefined;
   const hashStr = hash?.ok && typeof hash.value === "string" ? hash.value : "";
-  const query = entries.map(([n, v]) => `${n}=${v}`).join("&");
+  const query = serializeUrlSearchParams(entries);
   const search = query ? `?${query}` : "";
   setSlot(slots, "search", { value: strLit(search) });
   if (oldHref?.ok && typeof oldHref.value === "string") {

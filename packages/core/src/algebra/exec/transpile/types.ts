@@ -223,6 +223,13 @@ export interface BaseEmitOpts {
    */
   nsMergedValueNames?: ReadonlySet<string>;
   /**
+   * 与 class 声明合并的 namespace 导出的成员名（类名 → 属性 / 方法名）。引擎
+   * 没有 namespace 对象模型：类规格以 `unmodeledStatics` 带着它 ⇒ 类值的静态
+   * 读 / 调用命中 ⇒ unknown（不折 exact undefined / never throws）。根单元预扫
+   * 并线程化；缺省 ⇒ 无合并信息。
+   */
+  nsMergedClassMembers?: ReadonlyMap<string, { props: readonly string[]; methods: readonly string[] }>;
+  /**
    * BUG-149：本单元**已发射**过 opaque 绑定的 namespace 名（同名 namespace
    * 重复声明是 TS 允许的 namespace 合并）：只发一次 `const <名> = $unknown()`，
    * 否则第二条即重复词法声明 ⇒ 整模块 fail-closed。根单元新建并线程化。

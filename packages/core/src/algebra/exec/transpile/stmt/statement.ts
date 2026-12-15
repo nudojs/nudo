@@ -493,6 +493,10 @@ export function transpileStatement(stmt: Statement, depth: number, opts: Transpi
           opts.nsMergedValueNames?.has(name) === true ||
           opts.nsOpaqueNames?.has(name) === true
         ) {
+          // 局部降级（degradeUnsupported）下本语句在顶层语句边界被降级为注释：
+          // 同名 class / function / enum 绑定照常参与分析；合并进来的 namespace
+          // 成员由类规格的 `unmodeledStatics`（transpile.ts 预扫）或宿主函数 /
+          // enum 对象的既有 unknown 读面承担，不折 exact undefined / never throws。
           throw new NudoUnsupportedError(
             "namespace-merge",
             stmt.loc ? { line: stmt.loc.start.line, column: stmt.loc.start.column } : undefined,

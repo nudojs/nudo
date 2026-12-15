@@ -9,7 +9,8 @@
  * 本就单次，为 controls。
  */
 import { describe, it, expect } from "vitest";
-import { litValue } from "../abs.ts";
+import { litValue, str, type Abs } from "../abs.ts";
+import { formatShape } from "../format/format.ts";
 import { call } from "./eval-helpers.ts";
 import { diffBody } from "./differential/harness.ts";
 
@@ -70,5 +71,35 @@ describe("controls：单次求值族不回归", () => {
     expect(
       run(`export function f() { let n = 0; const o = { get a() { return n++; } }; o.a; o.a; return n; }`),
     ).toEqual({ ok: true, value: 2 });
+  });
+});
+
+describe("computed reads on a primitive string receiver agree with member reads", () => {
+  const s = str();
+  const shapeOf = (src: string, args: Abs[] = [s]): string =>
+    formatShape(call(src, "f", args).result as never);
+
+  it(`s["length"] and s.length are both number (an abstract receiver must not fall back to unknown)`, () => {
+    expect(shapeOf(`export function f(s) { return s.length; }`)).toBe("number");
+    expect(shapeOf(`export function f(s) { return s["length"]; }`)).toBe("number");
+  });
+
+  it(`const k = "length"; s[k] resolves the same fact (previously string | undefined)`, () => {
+    expect(shapeOf(`export function f(s) { const k = "length"; return s[k]; }`)).toBe("number");
+  });
+
+  it("controls: concrete indices keep the single-character domain and literal receivers stay exact", () => {
+    expect(shapeOf(`export function f(s) { return s[0]; }`)).toBe("string | undefined");
+    expect(shapeOf(`export function f() { return "abcd"["length"]; }`, [])).toBe("4");
+    expect(shapeOf(`export function f() { return "abcd"[2]; }`, [])).toBe('\u0022c\u0022');
+  });
+
+  it("a definite non-index key resolves through the member face instead of string | undefined", () => {
+    expect(shapeOf(`export function f(s) { return s[1.5]; }`)).toBe("undefined");
+    expect(shapeOf(`export function f(s) { return s["foo"]; }`)).toBe("undefined");
+  });
+
+  it("a truly abstract key keeps string | undefined (the key cannot be decided)", () => {
+    expect(shapeOf(`export function f(s, k) { return s[k]; }`, [s, str()])).toBe("string | undefined");
   });
 });

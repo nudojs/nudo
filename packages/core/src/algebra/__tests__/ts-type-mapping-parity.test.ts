@@ -447,7 +447,7 @@ const CELLS: readonly Cell[] = [
   { cat: "别名链", text: "WithDefault<undefined>", expect: "{ v: undefined } #exact" },
   { cat: "别名链", text: "keyof Pair<number, string>", expect: '"a" | "b" #exact' },
   { cat: "别名链", text: 'Pair<number, string>["a"]', expect: "number #exact" },
-  { cat: "别名链", text: "Cat", envs: NAMED_ENVS, expect: "{ name: any, meow: () => string } #exact", everyEnv: true },
+  { cat: "别名链", text: "Cat", envs: NAMED_ENVS, expect: "{ name: string, meow: () => string } #exact", everyEnv: true },
   { cat: "别名链", text: "Color", envs: NAMED_ENVS, expect: '0 | "g" #exact', everyEnv: true },
   { cat: "别名链", text: "CallSig", envs: NAMED_ENVS, expect: "(number) => string #path" },
   { cat: "别名链", text: "Idx", envs: NAMED_ENVS, expect: "{ [k: string]: number } #exact" },
@@ -490,7 +490,7 @@ const CELLS: readonly Cell[] = [
   { cat: "内建泛型", text: "Promise<number>", expect: "promise<number> #exact" },
   { cat: "内建泛型", text: "Promise", expect: "promise<any> #exact" },
   { cat: "内建泛型", text: "Record<string, number>", expect: "{ [k: string]: number } #exact" },
-  { cat: "内建泛型", text: 'Record<"a", number>', expect: '{ [k: "a"]: number } #exact' },
+  { cat: "内建泛型", text: 'Record<"a", number>', expect: "{ a: number } #exact" },
   { cat: "内建泛型", text: "Record<string, { a: number }>", expect: "{ [k: string]: { a: number } } #exact" },
   { cat: "内建泛型", text: "Map<string, Set<number>>" },
   { cat: "内建泛型", text: "Array<{ price: number }>", expect: "{ price: number }[] #exact" },
@@ -504,7 +504,7 @@ const CELLS: readonly Cell[] = [
   { cat: "内建泛型", text: "WeakMap<object, Set<string>>" },
   { cat: "内建泛型", text: "Promise<Map<string, number>>" },
   { cat: "内建泛型", text: "Record<string, string[]>", expect: "{ [k: string]: string[] } #exact" },
-  { cat: "内建泛型", text: "Record<'a', { get x(): number }>", expect: '{ [k: "a"]: { x: number } } #exact' },
+  { cat: "内建泛型", text: "Record<'a', { get x(): number }>", expect: "{ a: { x: number } } #exact" },
   { cat: "内建泛型", text: "Map<string, number>[]" },
   // 迭代协议泛型：迭代协议结构（元素域随实参走）。`Iterable<T>` / `AsyncIterable<T>`
   // 的迭代器方法槽带宿主实现，展示串里不列出（域里仍有该槽）。
