@@ -1957,18 +1957,58 @@ module.exports.handle = (o: Opts): string => o.name;
     });
   });
 
-  it("JS 输入只有 nudo 推断：不报权威、不过闸门、`--json` 没有原因与有效性字段；显式 --dts-authority tsc ⇒ 原因 javascript input", () => {
+  it("JS 输入只有 nudo 推断：不报权威台账，产物过有效性闸门（`--json` 带结论，`--dts-gate off` 跳过）；显式 --dts-authority tsc ⇒ 原因 javascript input", () => {
     const dir = tsProject({ "lib.js": LIB_JS });
     const auto = exportDts(dir, "lib.js");
     expect(auto.status).toBe(0);
     expect(auto.stdout).toContain("export declare function dbl(x: unknown): number;");
-    expect(auto.stderr).not.toMatch(/dts authority|dts validity|dts-invalid/);
+    expect(auto.stderr).not.toMatch(/dts authority|dts-invalid|dts validity/);
     const viaJson = exportDts(dir, "lib.js", "--json");
-    expect(jsonOf(viaJson)).toEqual({ file: "lib.js", format: "dts", dtsAuthority: "nudo" });
+    expect(viaJson.status).toBe(0);
+    expect(jsonOf(viaJson)).toEqual({
+      file: "lib.js",
+      format: "dts",
+      dtsAuthority: "nudo",
+      dtsValidity: { ok: true, diagnostics: [] },
+    });
+    const off = exportDts(dir, "lib.js", "--dts-gate", "off", "--json");
+    expect(off.status).toBe(0);
+    expect(jsonOf(off)).toEqual({
+      file: "lib.js",
+      format: "dts",
+      dtsAuthority: "nudo",
+      dtsValidity: { skipped: "dts gate off", diagnostics: [] },
+    });
     const forced = exportDts(dir, "lib.js", "--dts-authority", "tsc");
     expect(forced.status).toBe(0);
     expect(forced.stdout).toBe(auto.stdout);
     expect(forced.stderr).toContain("dts authority: nudo — javascript input\n");
+  });
+
+  it("JS 输入 + 项目自带的 typescript 损坏：闸门跳过并提示，产物照常发布（JS 导出不依赖 typescript）", () => {
+    const dir = tmpProject("nudo-dts-authority-", { "lib.js": LIB_JS });
+    writeSrcTsconfig(dir);
+    mkdirSync(join(dir, "node_modules", "typescript"), { recursive: true });
+    writeFileSync(
+      join(dir, "node_modules", "typescript", "package.json"),
+      JSON.stringify({ name: "typescript", main: "index.js" }),
+    );
+    writeFileSync(join(dir, "node_modules", "typescript", "index.js"), "throw new Error('broken typescript install');\n");
+    const r = exportDts(dir, "lib.js", "--out", "out");
+    expect(r.status).toBe(0);
+    expect(r.stderr.split("\n")[0]).toBe(
+      "note: dts validity gate skipped — typescript not resolvable",
+    );
+    expect(readFileSync(join(dir, "out", "lib.d.ts"), "utf-8")).toContain(
+      "export declare function dbl(x: unknown): number;",
+    );
+    const viaJson = exportDts(dir, "lib.js", "--json");
+    expect(jsonOf(viaJson)).toEqual({
+      file: "lib.js",
+      format: "dts",
+      dtsAuthority: "nudo",
+      dtsValidity: { skipped: "typescript not resolvable", diagnostics: [] },
+    });
   });
 
   it("目标文件所在目录解析不到 typescript（文件在任何 node 项目之外）：从 nudojs 自身的位置解析，仍是 tsc 权威", () => {
@@ -2191,5 +2231,83 @@ module.exports.handle = (o: Opts): string => o.name;
     expect(readFileSync(join(dir, "out-off", "f.d.ts"), "utf-8")).toContain(
       "export declare function f(): Missing;",
     );
+  });
+
+  it("JS 输入的产物在工程的真实声明下不成立 ⇒ 拦下发布（exit 1、--out 不落盘），--dts-gate off 照写", () => {
+    const dir = tsProject({
+      "lib.js": 'export { helper } from "./dep.js";\n',
+      "dep.d.ts": "export declare const other: number;\n",
+    });
+    const r = exportDts(dir, "lib.js");
+    expect(r.status).toBe(1);
+    expect(r.stdout).toBe('export { helper } from "./dep.js";\n');
+    expect(r.stderr).toContain(
+      "nudo:dts-invalid lib.d.ts(1,10): TS2305: Module '\"./dep.js\"' has no exported member 'helper'.",
+    );
+    expect(r.stderr).toContain(
+      "fix: the nudo-inferred .d.ts does not compile under TypeScript strict mode and is not published",
+    );
+    const viaOut = exportDts(dir, "lib.js", "--out", "out");
+    expect(viaOut.status).toBe(1);
+    expect(existsSync(join(dir, "out", "lib.d.ts"))).toBe(false);
+    const off = exportDts(dir, "lib.js", "--out", "out-off", "--dts-gate", "off");
+    expect(off.status).toBe(0);
+    expect(readFileSync(join(dir, "out-off", "lib.d.ts"), "utf-8")).toContain(
+      'export { helper } from "./dep.js";',
+    );
+  });
+
+  it("默认值形参后跟必填形参的 JS 类：构造器与 static 方法发 `T | undefined`（TS1016），产物自编译通过", () => {
+    const dir = tsProject({
+      "cls.js": [
+        "export class C {",
+        "  constructor(a = 1, b) {",
+        "    this.a = a;",
+        "  }",
+        "  static s(a = 1, b) {",
+        "    return [a, b];",
+        "  }",
+        "}",
+        "",
+      ].join("\n"),
+    });
+    const r = exportDts(dir, "cls.js", "--out", "out");
+    expect(r.status).toBe(0);
+    const dts = readFileSync(join(dir, "out", "cls.d.ts"), "utf-8");
+    expect(dts).toContain("constructor(a: number | undefined, b: unknown);");
+    expect(dts).toContain("static s(a: number | undefined, b: unknown): [number, unknown];");
+    expect(dts).not.toMatch(/\?:/);
+  });
+
+  it("tsc 声明里有 nudo 没观测到的值导出（`export import X = N.x`）：dts 面保留 tsc 的声明，不整文件回落；校验器面点名未投影的导出", () => {
+    const dir = tsProject({
+      "lib.ts": [
+        "export namespace N {",
+        "  export const x = 1;",
+        "  export interface I { a: number }",
+        "}",
+        "export import X = N.x;",
+        "export import A = N;",
+        "export type IA = N.I;",
+        "",
+      ].join("\n"),
+    });
+    const r = exportDts(dir, "lib.ts", "--out", "out");
+    expect(r.status).toBe(0);
+    expect(r.stderr).toBe("dts authority: tsc\n");
+    const dts = readFileSync(join(dir, "out", "lib.d.ts"), "utf-8");
+    expect(dts).toContain("export import X = N.x;");
+    expect(dts).toContain("export import A = N;");
+    expect(dts).toContain("export type IA = N.I;");
+    const all = runCli(["export", "lib.ts", "--format", "all", "--out", "out-all"], { cwd: dir });
+    expect(all.status).toBe(0);
+    expect(all.stderr).toContain(
+      "note: guard/schema/standard project only the exports nudo observed; not projected (the .d.ts keeps the tsc declarations): X, A\n",
+    );
+    const viaJson = runCli(["export", "lib.ts", "--format", "all", "--out", "out-json", "--json"], {
+      cwd: dir,
+    });
+    expect(viaJson.status).toBe(0);
+    expect(jsonOf(viaJson).unobservedExports).toEqual(["X", "A"]);
   });
 });

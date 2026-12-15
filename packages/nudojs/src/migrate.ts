@@ -2090,6 +2090,7 @@ export function stripTsToJs(
     : undefined;
   stripTypes(ast, undefined, {
     report,
+    extendMergedEnums: true,
     ...(resolveSpecifier ? { resolveSpecifier } : {}),
     ...(isTypeOnlyReExport ? { isTypeOnlyReExport } : {}),
   });

@@ -112,8 +112,6 @@ export const DTS_AUTHORITY_FALLBACK_REASONS = {
   typescriptUnresolvable: "typescript not resolvable",
   javascriptInput: "javascript input",
   commonjsStyleInput: "commonjs-style typescript input",
-  /** 前缀 + ` <名字,…>`：tsc 声明里有 nudo 导出面之外的值导出 ⇒ 整文件回落。 */
-  exportSurfacePrefix: "export surface not recognized by nudo:",
 } as const;
 
 const TYPESCRIPT_SOURCE_SUFFIX = /\.(?:ts|tsx|mts|cts)$/;
@@ -328,8 +326,8 @@ function hasCommonjsExportAssignments(
  * 权威决策：tsc（声明文本已到手）或 nudo（推断通道）。
  *
  * `typescriptInput`：输入是 TS 家族（TS 源）却走了 nudo 推断 ⇒ 这是**回落**路径
- * （落台账 + 过有效性闸门）；JS 输入恒 false（推断通道就是它唯一的通道，产物
- * 逐字节不变）。
+ * （落台账）；JS 输入恒 false（推断通道就是它唯一的通道，不落台账）。有效性
+ * 闸门对两者是同一道门（见 `commands/export.ts`）。
  */
 export type DtsAuthorityPlan =
   | { authority: "tsc"; ts: TypescriptModule; text: string; typeErrorCount: number }
@@ -345,8 +343,9 @@ export type DtsAuthorityPlan =
 /**
  * dts 权威决策 —— **纯函数**（在分析之前：声明发射只看文件、源码与 tsconfig）。
  *
- * - **JS 输入**（`.js/.jsx/.mjs/.cjs`）：只有 nudo 推断一条路 ⇒ 不加载
- *   typescript、不落台账（显式请求 `tsc` 时只说明原因）；
+ * - **JS 输入**（`.js/.jsx/.mjs/.cjs`）：只有 nudo 推断一条路 ⇒ 这里不加载
+ *   typescript、不落台账（显式请求 `tsc` 时只说明原因；有效性闸门开着时由
+ *   调用方按需解析 typescript）；
  * - **TS 家族输入**（`.ts/.mts/.cts`；能到这里的目标都过了 CLI 的分析目标
  *   闸门，`.d.ts` / sidecar / JSX 已被拒掉）：
  *   - `--dts-authority nudo`：直接走 nudo 推断，台账原因 = 用户请求；
@@ -389,22 +388,6 @@ export function resolveDtsAuthority(
   const emit = tscDeclarationsOf(file, source, ts);
   if (!emit.ok) return { authority: "failed", reason: emit.reason };
   return { authority: "tsc", ts, text: emit.text, typeErrorCount: emit.typeErrorCount };
-}
-
-/**
- * 导出面裁剪之后的降级：tsc 声明里有 nudo 导出面之外的值导出 ⇒ 四个产物面的
- * 导出面不再一致 ⇒ 整文件回落 nudo 推断（fail-closed）。
- */
-export function demoteForExportSurface(
-  plan: Extract<DtsAuthorityPlan, { authority: "tsc" }>,
-  unselected: readonly string[],
-): DtsAuthorityPlan {
-  return {
-    authority: "nudo",
-    typescriptInput: true,
-    reason: `${DTS_AUTHORITY_FALLBACK_REASONS.exportSurfacePrefix} ${unselected.join(", ")}`,
-    ts: plan.ts,
-  };
 }
 
 /**
@@ -484,8 +467,9 @@ export type FittedDeclarations = {
    */
   text: string;
   /**
-   * tsc 声明里有、nudo 导出面上没有的值导出名。非空 ⇒ 调用方整文件回落 nudo
-   * 推断（四个产物面的导出面必须一致）。
+   * tsc 声明里有、nudo 导出面上没有的值导出名（TS 专有写法，如
+   * `export import X = N.x`）。声明本身留在 `text` 里——TS 输入的声明权威是
+   * tsc；调用方据此点名校验器面（guard / schema / standard）没有投影的导出。
    */
   unselected: readonly string[];
 };

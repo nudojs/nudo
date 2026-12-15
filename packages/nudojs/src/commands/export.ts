@@ -67,9 +67,9 @@ import { printExportStdout } from "./export/stdout.ts";
 import {
   collectEntryMayThrowKinds,
   createDtsEvidence,
-  demoteForExportSurface,
   dtsThrowsNotes,
   fitDeclarationsToModule,
+  loadTypescript,
   overlayNudoEvidence,
   resolveDtsAuthority,
   tsOnlyExportNames,
@@ -88,8 +88,8 @@ import {
  * - `--dts-authority auto|tsc|nudo`（默认 auto）：TS 源输入的声明文本由
  *   TypeScript 编译器的声明发射产出（nudo 只叠加 throws 证据）；JS 输入与回落
  *   路径走 nudo 推断（`./export/dts-authority.ts`）。
- * - `--dts-gate on|off`（默认 on）：nudo 推断的 dts 文本在发布前自编译，不过 ⇒
- *   不落盘 + exit 1（`./export/dts-validity.ts`）。
+ * - `--dts-gate on|off`（默认 on）：nudo 推断的 dts 文本（JS 输入与回落的 TS
+ *   输入）在发布前自编译，不过 ⇒ 不落盘 + exit 1（`./export/dts-validity.ts`）。
  * - `--json`：stdout 出一份机器面文档（权威 / 有效性 / 落盘清单）。
  */
 export type ExportDtsOptions = {
@@ -305,6 +305,8 @@ async function runExport(
     }
     return unpublishedTsExportsMemo;
   };
+  /** tsc 声明里有、nudo 导出面上没有的值导出名（校验器面不投影它们）。 */
+  let unobservedExports: string[] = [];
   /** dts 权威 / 有效性字段（非 dts 产物面不出现）。 */
   const jsonDtsFields = (): Record<string, unknown> => {
     if (dtsPlan === undefined) return {};
@@ -314,6 +316,7 @@ async function runExport(
         ? { dtsAuthorityReason: dtsPlan.reason }
         : {}),
       ...(dtsValidity !== undefined ? { dtsValidity } : {}),
+      ...(unobservedExports.length > 0 ? { unobservedExports } : {}),
       ...(unpublishedTsExports().length > 0 ? { unpublishedExports: unpublishedTsExports() } : {}),
     };
   };
@@ -344,21 +347,23 @@ async function runExport(
   const onExportFace = exportFacePredicate(localNamedExports(source));
 
   // dts 权威面（`./export/dts-authority.ts`）：TS 源输入 ⇒ tsc 声明发射，否则
-  // nudo 推断 + 台账。决策**早于分析**（声明发射只看文件、源码与 tsconfig）；
-  // tsc 文本先裁到导出面——声明里有 nudo 导出面之外的值导出 ⇒ 整文件回落
-  // nudo 推断（四个产物面的导出面必须一致）。nudo 证据（throws JSDoc）的叠加
-  // 在导出面循环之后。
+  // nudo 推断 + 台账。决策**早于分析**（声明发射只看文件、源码与 tsconfig）。
+  // tsc 文本先裁到导出面：tsc 声明里有 nudo 导出面之外的值导出（TS 专有写法，
+  // 如 `export import X = N.x`）时 dts 面**保留 tsc 的声明**——TS 输入的声明
+  // 权威是 tsc，不因为 nudo 没观测到就把整份合法声明换成推断通道的空产物；
+  // guard / schema / standard 面只覆盖 nudo 观测到的导出，缺的名字点名上屏。
+  // nudo 证据（throws JSDoc）的叠加在导出面循环之后。
   const wantsDtsFace = format === "dts" || format === "all";
   let tscDts: string | undefined;
   if (wantsDtsFace) {
     dtsPlan = resolveDtsAuthority(filePath, source, dts.authority);
     if (dtsPlan.authority === "tsc") {
       const fitted = fitDeclarationsToModule(dtsPlan.text, onExportFace, dtsPlan.ts);
-      if (fitted.unselected.length > 0) dtsPlan = demoteForExportSurface(dtsPlan, fitted.unselected);
-      else tscDts = fitted.text;
+      tscDts = fitted.text;
+      unobservedExports = [...fitted.unselected];
     }
-    // TS 输入的 tsc 权威不可用（typescript 不可解析 / 声明发射失败 / 导出面裁剪
-    // 之外的原因）：fail-closed —— 不把推断通道的产物冒充 TS 声明面发布。
+    // TS 输入的 tsc 权威不可用（typescript 不可解析 / 声明发射失败）：
+    // fail-closed —— 不把推断通道的产物冒充 TS 声明面发布。
     // `--dts-authority nudo` 是显式选择观测通道，不在此列。
     if (dtsPlan.authority === "failed") {
       const message = `dts authority: tsc unavailable — ${dtsPlan.reason}`;
@@ -396,6 +401,14 @@ async function runExport(
   if (!dts.json && unpublishedTsExports().length > 0) {
     console.error(
       `note: the nudo channel publishes only what it observed; TypeScript-only exports are not in the .d.ts: ${unpublishedTsExports().join(", ")}`,
+    );
+  }
+  // tsc 声明里有 nudo 没观测到的值导出：dts 面保留 tsc 的声明，校验器面不投影
+  // 它们 ⇒ 点名上屏（`--json` 走 `unobservedExports` 字段），不让人以为校验器
+  // 覆盖了整个导出面。
+  if (!dts.json && format === "all" && unobservedExports.length > 0) {
+    console.error(
+      `note: guard/schema/standard project only the exports nudo observed; not projected (the .d.ts keeps the tsc declarations): ${unobservedExports.join(", ")}`,
     );
   }
 
@@ -666,18 +679,19 @@ async function runExport(
     }
   }
 
-  // 有效性闸门（`./export/dts-validity.ts`）：裁决 **TS 家族输入**的两类 dts
-  // 文本 —— nudo 推断通道的产物（回落路径），以及带着源文件类型错误的 tsc
-  // 声明文本（没解析的名字照样被写进声明）。JS 输入不过闸门（产物逐字节不变）。
-  // 不过 ⇒ `--out` 不落这一份（其余产物面照写）、exit 1；stdout 面照常打印
-  // （诊断上 stderr）。`--dts-gate off` ⇒ 关闭。
+  // 有效性闸门（`./export/dts-validity.ts`）：nudo 推断通道的 dts 文本 —— JS
+  // 输入，以及回落到 nudo 的 TS 家族输入 —— 与「带着源文件类型错误的 tsc 声明
+  // 文本」（没解析的名字照样被写进声明）是同一道门：非法产物不落盘。
+  // JS 输入平时不加载 typescript：闸门开着且有产物时才按需解析，解析不到 ⇒
+  // 跳过并提示（不拦）。不过 ⇒ `--out` 不落这一份（其余产物面照写）、exit 1；
+  // stdout 面照常打印（诊断上 stderr）。`--dts-gate off` ⇒ 关闭。
   let gateBlocked = false;
-  if (dtsPlan?.authority === "nudo" && dtsPlan.typescriptInput && dtsChunks.length > 0) {
+  if (dtsPlan?.authority === "nudo" && dtsChunks.length > 0) {
     const verdict = judgeDtsValidity(
       dtsChunks.join("\n") + "\n",
       filePath,
       dts.gate,
-      dtsPlan.ts,
+      dtsPlan.ts ?? (dts.gate ? loadTypescript(filePath) : undefined),
       displayPathOf,
     );
     dtsValidity = verdict.report;
@@ -809,7 +823,7 @@ export function registerExportCommand(program: Command): void {
     )
     .option(
       "--dts-gate <state>",
-      "Self-compile the declaration text of TypeScript sources (nudo-inferred, or tsc-emitted when the source has type errors) under TypeScript strict mode and refuse to write it on errors: on (default) | off. Applies to --format dts|all",
+      "Self-compile the nudo-inferred declaration text (JavaScript sources, and TypeScript sources on the nudo channel), plus the tsc-emitted text when the source has type errors, under TypeScript strict mode and refuse to write it on errors: on (default) | off. Skipped when typescript is not resolvable. Applies to --format dts|all",
     )
     .option(
       "--json",
