@@ -11,19 +11,34 @@ slug: /releases-history
 
 | 包 | 当前版本 |
 |----|----------|
-| `@nudojs/core` | 1.22.1 |
-| `@nudojs/service` | 1.14.1 |
-| `nudojs (CLI)` | 1.9.9 |
-| `@nudojs/parser` | 1.5.17 |
-| `@nudojs/lsp` | 1.11.1 |
-| `@nudojs/env` | 0.5.17 |
-| `@nudojs/harvester` | 0.6.9 |
-| `vite-plugin-nudo` | 0.7.10 |
-| `nudo-vscode` | 0.3.65 |
+| `@nudojs/core` | 1.23.0 |
+| `@nudojs/service` | 1.15.0 |
+| `nudojs (CLI)` | 1.10.0 |
+| `@nudojs/parser` | 1.6.0 |
+| `@nudojs/lsp` | 1.11.2 |
+| `@nudojs/env` | 0.5.18 |
+| `@nudojs/harvester` | 0.6.10 |
+| `vite-plugin-nudo` | 0.7.11 |
+| `nudo-vscode` | 0.3.66 |
 
 **按包跳转:** [`@nudojs/core`](#pkg-core) · [`@nudojs/service`](#pkg-service) · [`nudojs (CLI)`](#pkg-nudojs) · [`@nudojs/parser`](#pkg-parser) · [`@nudojs/lsp`](#pkg-lsp) · [`@nudojs/env`](#pkg-env) · [`@nudojs/harvester`](#pkg-harvester) · [`vite-plugin-nudo`](#pkg-vite-plugin) · [`nudo-vscode`](#pkg-vscode)
 
-## @nudojs/core 1.22.1 {#pkg-core}
+## @nudojs/core 1.23.0 {#pkg-core}
+
+## 1.23.0
+
+### Minor Changes
+
+- 30ea366: 在共享语义决策层上重建生态投影面，并把独立迁移工具从核心 CLI 拆出。
+  
+  - **共享语义层**：contract / entry-evidence / widen / tuple / optional 决策收口到 core/service 的共享语义模块；`@nudojs/service/emit` 导出 `resolveEntrySemantics`、`resolveEntrySemanticsForContract`、`resolveEntryAbs`、`resolveEntryEvidence`、`widenForSite` 及相关语义类型，`nudo check`、`nudo export --format dts` 与三个运行时校验器投影消费同一套决策。`@nudojs/core` 与 `@nudojs/parser` 新增 `StripOptions` 类型导出。`@nudojs/service/emit` 旧的校验器生成器（`absToSchemaSource`、`absToStandardSchemaFunction`、`generateGuardFunctionFromAbs` 及 `projection-policy` 导出）移除。
+  - **校验器投影包**：新增独立 0.x 包 `@nudojs/guard`（`projectGuard`）、`@nudojs/schema`（`projectSchema`，zod 方言）与 `@nudojs/standard`（`projectStandard`），由 `nudo export --format guard|schema|standard` 消费。投影格式支持 `--include-return on|off`（`schema` 支持 `--dialect zod`），CLI 对投影诊断 fail-closed；`--out` 写出 `<stem>.nudo.guard.js` / `<stem>.nudo.schema.js` / `<stem>.nudo.standard.js`。`nudo export --format all` 不再提供（每次调用只跑一个格式）。
+  - **独立迁移工具**：新增 `@nudojs/migrate`，提供 `nudo-migrate plan|apply|verify` CLI；`nudojs` 移除旧的 `nudo migrate` 动词（原 status/strip/verify/retire 实现退役）。默认 `nudo export --format dts` 与既有声明权威/有效性闸门口径不变。
+  
+  兼容性：运行时校验器改由独立 `@nudojs/guard` / `@nudojs/schema` / `@nudojs/standard` 包提供，`@nudojs/service/emit` 不再导出旧生成器；生成文件后缀从 `.nudo.guard.ts` / `.nudo.schema.zod.ts` / 每函数 `.nudo.standard.ts` 改为 `.nudo.guard.js` / `.nudo.schema.js` / 每源文件 `.nudo.standard.js`，请更新 import 与产物 glob；不再支持 `--format all`，每个格式单独调用 `nudo export`。TypeScript 迁出流程从 `nudo migrate status|strip|verify|retire` 改为独立 `nudo-migrate plan|apply|verify`（adoption 本身不要求迁移）。投影诊断按 fail-closed 处理：不支持的条目退出码 `1` 且不打印/不写产物（不需要返回值校验时可用 `--include-return off`）。
+
+<details>
+<summary>历史版本 (69)</summary>
 
 ## 1.22.1
 
@@ -88,9 +103,6 @@ slug: /releases-history
   - New `AbsFacets.hostSurface` facet (`props` / `methods`, registered as the `props-methods` facet kind with prefix `hs`) carrying the host member names a model does not cover. The facet enters the structural key; Abs values without it keep byte-identical keys.
   - Reads of an unmodeled-but-real host member now yield `unknown`, and unmodeled-but-real host methods yield a callable unknown-signature function that records no deterministic `TypeError`; `in` reports `true` for those names. Names the host does not have still read as exact `undefined` / deterministically throw, so typos remain errors, and `Object.keys` / `Object.hasOwn` are unchanged (host members live on the prototype).
   - `scripts/gen-lib-global-types.mjs` now also emits `packages/env/src/dom-surfaces.generated.ts` (26 DOM interfaces, member names split into properties and methods from the installed `lib.dom.d.ts`; `--check` guards drift in `lint:hygiene`). `packages/env` attaches the surfaces to `document`, the web `navigator` (including `clipboard`), `history`, `location`, `performance`, `screen`, storage, `crypto` (including `subtle`), and `Event` instances; the Node `navigator` derives its surface from the running host's prototype chain, and `scripts/check-env-surface.mjs` asserts the modeled wrappers and the previously false-red members.
-
-<details>
-<summary>历史版本 (68)</summary>
 
 ## 1.22.0
 
@@ -7623,7 +7635,30 @@ slug: /releases-history
 
 </details>
 
-## @nudojs/service 1.14.1 {#pkg-service}
+## @nudojs/service 1.15.0 {#pkg-service}
+
+## 1.15.0
+
+### Minor Changes
+
+- 30ea366: 在共享语义决策层上重建生态投影面，并把独立迁移工具从核心 CLI 拆出。
+  
+  - **共享语义层**：contract / entry-evidence / widen / tuple / optional 决策收口到 core/service 的共享语义模块；`@nudojs/service/emit` 导出 `resolveEntrySemantics`、`resolveEntrySemanticsForContract`、`resolveEntryAbs`、`resolveEntryEvidence`、`widenForSite` 及相关语义类型，`nudo check`、`nudo export --format dts` 与三个运行时校验器投影消费同一套决策。`@nudojs/core` 与 `@nudojs/parser` 新增 `StripOptions` 类型导出。`@nudojs/service/emit` 旧的校验器生成器（`absToSchemaSource`、`absToStandardSchemaFunction`、`generateGuardFunctionFromAbs` 及 `projection-policy` 导出）移除。
+  - **校验器投影包**：新增独立 0.x 包 `@nudojs/guard`（`projectGuard`）、`@nudojs/schema`（`projectSchema`，zod 方言）与 `@nudojs/standard`（`projectStandard`），由 `nudo export --format guard|schema|standard` 消费。投影格式支持 `--include-return on|off`（`schema` 支持 `--dialect zod`），CLI 对投影诊断 fail-closed；`--out` 写出 `<stem>.nudo.guard.js` / `<stem>.nudo.schema.js` / `<stem>.nudo.standard.js`。`nudo export --format all` 不再提供（每次调用只跑一个格式）。
+  - **独立迁移工具**：新增 `@nudojs/migrate`，提供 `nudo-migrate plan|apply|verify` CLI；`nudojs` 移除旧的 `nudo migrate` 动词（原 status/strip/verify/retire 实现退役）。默认 `nudo export --format dts` 与既有声明权威/有效性闸门口径不变。
+  
+  兼容性：运行时校验器改由独立 `@nudojs/guard` / `@nudojs/schema` / `@nudojs/standard` 包提供，`@nudojs/service/emit` 不再导出旧生成器；生成文件后缀从 `.nudo.guard.ts` / `.nudo.schema.zod.ts` / 每函数 `.nudo.standard.ts` 改为 `.nudo.guard.js` / `.nudo.schema.js` / 每源文件 `.nudo.standard.js`，请更新 import 与产物 glob；不再支持 `--format all`，每个格式单独调用 `nudo export`。TypeScript 迁出流程从 `nudo migrate status|strip|verify|retire` 改为独立 `nudo-migrate plan|apply|verify`（adoption 本身不要求迁移）。投影诊断按 fail-closed 处理：不支持的条目退出码 `1` 且不打印/不写产物（不需要返回值校验时可用 `--include-return off`）。
+
+### Patch Changes
+
+- Updated dependencies [30ea366]
+  - @nudojs/core@1.23.0
+  - @nudojs/parser@1.6.0
+  - @nudojs/env@0.5.18
+  - @nudojs/harvester@0.6.10
+
+<details>
+<summary>历史版本 (71)</summary>
 
 ## 1.14.1
 
@@ -7697,9 +7732,6 @@ slug: /releases-history
   - @nudojs/harvester@0.6.9
   - @nudojs/parser@1.5.17
   - @nudojs/env@0.5.17
-
-<details>
-<summary>历史版本 (70)</summary>
 
 ## 1.14.0
 
@@ -13040,7 +13072,34 @@ slug: /releases-history
 
 </details>
 
-## nudojs (CLI) 1.9.9 {#pkg-nudojs}
+## nudojs (CLI) 1.10.0 {#pkg-nudojs}
+
+## 1.10.0
+
+### Minor Changes
+
+- 30ea366: 在共享语义决策层上重建生态投影面，并把独立迁移工具从核心 CLI 拆出。
+  
+  - **共享语义层**：contract / entry-evidence / widen / tuple / optional 决策收口到 core/service 的共享语义模块；`@nudojs/service/emit` 导出 `resolveEntrySemantics`、`resolveEntrySemanticsForContract`、`resolveEntryAbs`、`resolveEntryEvidence`、`widenForSite` 及相关语义类型，`nudo check`、`nudo export --format dts` 与三个运行时校验器投影消费同一套决策。`@nudojs/core` 与 `@nudojs/parser` 新增 `StripOptions` 类型导出。`@nudojs/service/emit` 旧的校验器生成器（`absToSchemaSource`、`absToStandardSchemaFunction`、`generateGuardFunctionFromAbs` 及 `projection-policy` 导出）移除。
+  - **校验器投影包**：新增独立 0.x 包 `@nudojs/guard`（`projectGuard`）、`@nudojs/schema`（`projectSchema`，zod 方言）与 `@nudojs/standard`（`projectStandard`），由 `nudo export --format guard|schema|standard` 消费。投影格式支持 `--include-return on|off`（`schema` 支持 `--dialect zod`），CLI 对投影诊断 fail-closed；`--out` 写出 `<stem>.nudo.guard.js` / `<stem>.nudo.schema.js` / `<stem>.nudo.standard.js`。`nudo export --format all` 不再提供（每次调用只跑一个格式）。
+  - **独立迁移工具**：新增 `@nudojs/migrate`，提供 `nudo-migrate plan|apply|verify` CLI；`nudojs` 移除旧的 `nudo migrate` 动词（原 status/strip/verify/retire 实现退役）。默认 `nudo export --format dts` 与既有声明权威/有效性闸门口径不变。
+  
+  兼容性：运行时校验器改由独立 `@nudojs/guard` / `@nudojs/schema` / `@nudojs/standard` 包提供，`@nudojs/service/emit` 不再导出旧生成器；生成文件后缀从 `.nudo.guard.ts` / `.nudo.schema.zod.ts` / 每函数 `.nudo.standard.ts` 改为 `.nudo.guard.js` / `.nudo.schema.js` / 每源文件 `.nudo.standard.js`，请更新 import 与产物 glob；不再支持 `--format all`，每个格式单独调用 `nudo export`。TypeScript 迁出流程从 `nudo migrate status|strip|verify|retire` 改为独立 `nudo-migrate plan|apply|verify`（adoption 本身不要求迁移）。投影诊断按 fail-closed 处理：不支持的条目退出码 `1` 且不打印/不写产物（不需要返回值校验时可用 `--include-return off`）。
+
+### Patch Changes
+
+- Updated dependencies [30ea366]
+  - @nudojs/core@1.23.0
+  - @nudojs/service@1.15.0
+  - @nudojs/parser@1.6.0
+  - @nudojs/guard@0.2.0
+  - @nudojs/schema@0.2.0
+  - @nudojs/standard@0.2.0
+  - @nudojs/env@0.5.18
+  - @nudojs/harvester@0.6.10
+
+<details>
+<summary>历史版本 (68)</summary>
 
 ## 1.9.9
 
@@ -13114,9 +13173,6 @@ slug: /releases-history
   - @nudojs/harvester@0.6.9
   - @nudojs/parser@1.5.17
   - @nudojs/env@0.5.17
-
-<details>
-<summary>历史版本 (67)</summary>
 
 ## 1.9.8
 
@@ -17518,7 +17574,27 @@ slug: /releases-history
 
 </details>
 
-## @nudojs/parser 1.5.17 {#pkg-parser}
+## @nudojs/parser 1.6.0 {#pkg-parser}
+
+## 1.6.0
+
+### Minor Changes
+
+- 30ea366: 在共享语义决策层上重建生态投影面，并把独立迁移工具从核心 CLI 拆出。
+  
+  - **共享语义层**：contract / entry-evidence / widen / tuple / optional 决策收口到 core/service 的共享语义模块；`@nudojs/service/emit` 导出 `resolveEntrySemantics`、`resolveEntrySemanticsForContract`、`resolveEntryAbs`、`resolveEntryEvidence`、`widenForSite` 及相关语义类型，`nudo check`、`nudo export --format dts` 与三个运行时校验器投影消费同一套决策。`@nudojs/core` 与 `@nudojs/parser` 新增 `StripOptions` 类型导出。`@nudojs/service/emit` 旧的校验器生成器（`absToSchemaSource`、`absToStandardSchemaFunction`、`generateGuardFunctionFromAbs` 及 `projection-policy` 导出）移除。
+  - **校验器投影包**：新增独立 0.x 包 `@nudojs/guard`（`projectGuard`）、`@nudojs/schema`（`projectSchema`，zod 方言）与 `@nudojs/standard`（`projectStandard`），由 `nudo export --format guard|schema|standard` 消费。投影格式支持 `--include-return on|off`（`schema` 支持 `--dialect zod`），CLI 对投影诊断 fail-closed；`--out` 写出 `<stem>.nudo.guard.js` / `<stem>.nudo.schema.js` / `<stem>.nudo.standard.js`。`nudo export --format all` 不再提供（每次调用只跑一个格式）。
+  - **独立迁移工具**：新增 `@nudojs/migrate`，提供 `nudo-migrate plan|apply|verify` CLI；`nudojs` 移除旧的 `nudo migrate` 动词（原 status/strip/verify/retire 实现退役）。默认 `nudo export --format dts` 与既有声明权威/有效性闸门口径不变。
+  
+  兼容性：运行时校验器改由独立 `@nudojs/guard` / `@nudojs/schema` / `@nudojs/standard` 包提供，`@nudojs/service/emit` 不再导出旧生成器；生成文件后缀从 `.nudo.guard.ts` / `.nudo.schema.zod.ts` / 每函数 `.nudo.standard.ts` 改为 `.nudo.guard.js` / `.nudo.schema.js` / 每源文件 `.nudo.standard.js`，请更新 import 与产物 glob；不再支持 `--format all`，每个格式单独调用 `nudo export`。TypeScript 迁出流程从 `nudo migrate status|strip|verify|retire` 改为独立 `nudo-migrate plan|apply|verify`（adoption 本身不要求迁移）。投影诊断按 fail-closed 处理：不支持的条目退出码 `1` 且不打印/不写产物（不需要返回值校验时可用 `--include-return off`）。
+
+### Patch Changes
+
+- Updated dependencies [30ea366]
+  - @nudojs/core@1.23.0
+
+<details>
+<summary>历史版本 (68)</summary>
 
 ## 1.5.17
 
@@ -17544,9 +17620,6 @@ slug: /releases-history
 - Updated dependencies [adec041]
 - Updated dependencies [65027ed]
   - @nudojs/core@1.22.1
-
-<details>
-<summary>历史版本 (67)</summary>
 
 ## 1.5.16
 
@@ -19337,7 +19410,19 @@ slug: /releases-history
 
 </details>
 
-## @nudojs/lsp 1.11.1 {#pkg-lsp}
+## @nudojs/lsp 1.11.2 {#pkg-lsp}
+
+## 1.11.2
+
+### Patch Changes
+
+- Updated dependencies [30ea366]
+  - @nudojs/core@1.23.0
+  - @nudojs/service@1.15.0
+  - @nudojs/parser@1.6.0
+
+<details>
+<summary>历史版本 (72)</summary>
 
 ## 1.11.1
 
@@ -19363,9 +19448,6 @@ slug: /releases-history
   - @nudojs/core@1.22.1
   - @nudojs/service@1.14.1
   - @nudojs/parser@1.5.17
-
-<details>
-<summary>历史版本 (71)</summary>
 
 ## 1.11.0
 
@@ -22605,7 +22687,17 @@ slug: /releases-history
 
 </details>
 
-## @nudojs/env 0.5.17 {#pkg-env}
+## @nudojs/env 0.5.18 {#pkg-env}
+
+## 0.5.18
+
+### Patch Changes
+
+- Updated dependencies [30ea366]
+  - @nudojs/core@1.23.0
+
+<details>
+<summary>历史版本 (68)</summary>
 
 ## 0.5.17
 
@@ -22634,9 +22726,6 @@ slug: /releases-history
 - Updated dependencies [adec041]
 - Updated dependencies [65027ed]
   - @nudojs/core@1.22.1
-
-<details>
-<summary>历史版本 (67)</summary>
 
 ## 0.5.16
 
@@ -24187,7 +24276,19 @@ slug: /releases-history
 
 </details>
 
-## @nudojs/harvester 0.6.9 {#pkg-harvester}
+## @nudojs/harvester 0.6.10 {#pkg-harvester}
+
+## 0.6.10
+
+### Patch Changes
+
+- Updated dependencies [30ea366]
+  - @nudojs/core@1.23.0
+  - @nudojs/parser@1.6.0
+  - @nudojs/env@0.5.18
+
+<details>
+<summary>历史版本 (68)</summary>
 
 ## 0.6.9
 
@@ -24228,9 +24329,6 @@ slug: /releases-history
   - @nudojs/core@1.22.1
   - @nudojs/parser@1.5.17
   - @nudojs/env@0.5.17
-
-<details>
-<summary>历史版本 (67)</summary>
 
 ## 0.6.8
 
@@ -25945,7 +26043,18 @@ slug: /releases-history
 
 </details>
 
-## vite-plugin-nudo 0.7.10 {#pkg-vite-plugin}
+## vite-plugin-nudo 0.7.11 {#pkg-vite-plugin}
+
+## 0.7.11
+
+### Patch Changes
+
+- Updated dependencies [30ea366]
+  - @nudojs/core@1.23.0
+  - @nudojs/service@1.15.0
+
+<details>
+<summary>历史版本 (71)</summary>
 
 ## 0.7.10
 
@@ -25965,9 +26074,6 @@ slug: /releases-history
 - Updated dependencies [ad26852]
   - @nudojs/core@1.22.1
   - @nudojs/service@1.14.1
-
-<details>
-<summary>历史版本 (70)</summary>
 
 ## 0.7.9
 
