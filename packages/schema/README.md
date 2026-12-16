@@ -2,7 +2,7 @@
 
 Zod schema projection for [Nudo](https://github.com/nudojs/nudo) entries.
 
-**Experimental (0.x).** `@nudojs/schema` renders the resolved semantic-layer entry contract (`EntrySemantics`) into a zod source module. The generated module has no runtime imports — the consuming project supplies `zod`. Unsupported entries produce diagnostics and fail-closed `z.never()` stubs.
+**Experimental (0.x).** `@nudojs/schema` renders the resolved semantic-layer entry contract (`EntrySemantics`) into a zod source module. The generated module imports `zod` (`import { z } from "zod";`) and requires `zod` v4 (`zod@^4`; tested with `^4.6.7`) — the consuming project supplies that runtime dependency. `@nudojs/schema` itself is only a source renderer and does not bundle `zod`. Unsupported entries produce diagnostics and fail-closed `z.never()` stubs.
 
 ## Install
 
@@ -10,10 +10,10 @@ Zod schema projection for [Nudo](https://github.com/nudojs/nudo) entries.
 npm install @nudojs/schema
 ```
 
-`zod` is only needed by the generated schema module at runtime:
+The generated schema module needs `zod` v4 at runtime (the renderer package itself does not depend on it at runtime):
 
 ```bash
-npm install zod
+npm install zod@^4
 ```
 
 ## Usage

@@ -326,7 +326,7 @@ nudo export <path> [--format dts|guard|schema|standard] [--out dir] [--include-r
 |--------|----------|
 | `dts` | TypeScript declarations — the TypeScript compiler's own emit for a TypeScript-family input (cropped to the export surface), or one observed signature per function on the nudo channel (case precision preserved in JSDoc) |
 | `guard` | Zero-import ESM runtime validators — `validate<Ident>` / `is<Ident>` / `assert<Ident>` plus return variants (unless `--include-return off`); unsupported entries fail closed and are diagnosed |
-| `schema` | Zod ESM module — `import { z } from "zod";`, `<Ident>Args` / `<Ident>Return`; the consumer supplies the `zod` runtime; unsupported entries become `z.never()` and are diagnosed |
+| `schema` | Zod ESM module — `import { z } from "zod";`, `<Ident>Args` / `<Ident>Return`; the consumer supplies the `zod` v4 (`zod@^4`, tested with `^4.6.7`) runtime; unsupported entries become `z.never()` and are diagnosed |
 | `standard` | Zero-import ESM Standard Schema v1 objects — `<Ident>Args` / `<Ident>Return` with `~standard`; unsupported entries fail closed and are diagnosed |
 
 A nudo-channel `.d.ts` is a one-way, lossy view of Abs (never more precise than the annotations it replaces). A tsc-channel `.d.ts` is the compiler's own declaration text, not an Abs projection. Export does not take `--watch`.

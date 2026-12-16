@@ -1,0 +1,6 @@
+{
+  "version": 1,
+  "note": "validator 往返门禁的迁移棘轮：合法值必须 100% 通过、变异值必须 100% 拒收。键 = <family>/<direction>/<fn>/<kind>/<label>/<face>。",
+  "families": 12,
+  "divergences": {}
+}

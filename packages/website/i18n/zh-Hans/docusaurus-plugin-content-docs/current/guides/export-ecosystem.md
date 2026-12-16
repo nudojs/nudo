@@ -29,7 +29,7 @@ nudo export <path> [--format dts|guard|schema|standard] [--out dir] [--include-r
 |---|---|---|---|
 | `dts` | TypeScript 声明（默认） | 契约与调用点证据：参数放宽，返回保持精度；TypeScript 输入走编译器自己的发射 | JS 包给 TS 编辑器 / npm 的类型 |
 | `guard` | 零 import ESM 运行时校验器（`validate<Ident>` / `is<Ident>` / `assert<Ident>` 及返回版） | 经共享语义入口层的契约与调用点证据；仅文档化支持子集，不支持的 entry fail-closed 并产生诊断 | 不依赖校验器运行时的运行时守卫 |
-| `schema` | zod ESM 模块（`import { z } from "zod";`、`<Ident>Args` / `<Ident>Return`） | 同一语义入口层；不支持的 entry 变 `z.never()` 并产生诊断；`zod` 运行时由消费方提供 | API 边界的 zod schema |
+| `schema` | zod ESM 模块（`import { z } from "zod";`、`<Ident>Args` / `<Ident>Return`） | 同一语义入口层；不支持的 entry 变 `z.never()` 并产生诊断；`zod` v4 运行时由消费方提供（`zod@^4`，测试使用 `^4.6.7`） | API 边界的 zod schema |
 | `standard` | 零 import ESM Standard Schema v1 对象（`<Ident>Args` / `<Ident>Return` 带 `~standard`） | 同一语义入口层；不支持的 entry fail-closed 并产生诊断 | Standard Schema v1 消费方 |
 
 ## 运行时校验器（`--format guard|schema|standard`）

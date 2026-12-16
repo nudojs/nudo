@@ -21,7 +21,7 @@ import { errorTypeAbs } from "../../may-throw.ts";
 import { collectSumMembers, settleSumMembers } from "../sum-parts.ts";
 import { pushThrowExit } from "../../../state/exit-stacks.ts";
 import { classNameOfValue } from "../../../class-mark.ts";
-import { NudoThrow, undef } from "../../../state/runtime-state.ts";
+import { NudoThrow, undef, isOobUndef } from "../../../state/runtime-state.ts";
 import { lenTermOf, tupleLenAbs } from "./tuple-view.ts";
 import { brandLengthSlotValue } from "../members.ts";
 import { accessorReadDomain } from "../../../accessors.ts";
@@ -78,6 +78,9 @@ export function $len(a: Abs, opts?: { silent?: boolean }): Abs {
     }
     return unknown;
   }
+  // OOB 合成 undefined 接收者（下标读可能 miss 后的 .length）：引擎精度产物，
+  // 不记 may-throw / 不硬抛；marker 透传（与 $get / $idx 同口径，issue #98）。
+  if (isOobUndef(a)) return a;
   // Bug 3：nullish 接收者 .length 与 $get 同口径——记 throws 域并硬抛
   //（原生 null.length / undefined.length 定抛 TypeError，此前直落尾 unknown）
   if (noteNullishMemberThrows(a, "length", "property")) {

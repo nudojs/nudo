@@ -16,7 +16,7 @@ import { call } from "./eval-helpers.ts";
 // —— 端到端：侧车契约（check 门） ——————————————————————————
 
 const sidecar = `
-export const f = fn({ a: string() }, number().ge(0));
+export const f = fn({ a: string() }, nullable(number().ge(0)));
 export const g = fn({ n: number().ge(0) }, array(number().ge(0)));
 `;
 const opts = {
@@ -26,7 +26,9 @@ const opts = {
 };
 
 describe("Array.from mapFn 下标界（端到端）", () => {
-  it("dp[0][0]：抽象长度 a.length+1 → ge(0) 证得（此前 unproven-return）", () => {
+  it("dp[0][0]：抽象长度 a.length+1 → ge(0) 证得（此前 unproven-return；OOB 臂由 nullable 契约承接）", () => {
+    // arr 具体下标 dp[0] 现在并入 OOB marker（open arr 可为空）⇒ 返回域多
+    // undefined 臂；nullable 契约承接该臂，界内 number 臂的 ge(0) 仍须证得。
     const src = `export function f(a) { const dp = Array.from({length: a.length + 1}, (_, i) => [i]); return dp[0][0]; }`;
     const r = checkSource("/t/fromidx.js", src, pTrue, opts);
     expect(

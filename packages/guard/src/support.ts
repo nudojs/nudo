@@ -43,7 +43,9 @@ export type ProjectionObjSlot<R> = {
  * Output visitor for the canonical traversal. Composites receive already
  * rendered children; a visitor is only invoked when all children are supported.
  * `tuple` passes `hasRest` separately so an explicit rest schema can be
- * distinguished from an absent one.
+ * distinguished from an absent one. For `obj`, `meta.open` is analysis-only
+ * key-set completeness; runtime validators are structural like TS: every plain
+ * object shape validates declared own slots and allows extra own keys.
  */
 export type ProjectionVisitors<R> = {
   lit: (a: Abs, value: LiteralValue) => R;

@@ -7,7 +7,7 @@
  * f([ x ]: { x: number }) => never throws TypeError
  * [ERROR] f (export): may throw TypeError (nudo:entry-may-throw)
  *
- * 期望：形参域是数组 `number[]`、返回 `number`、不判必抛；`f([5])` 合法、
+ * 期望：形参域是数组 `number[]`、返回 `number | undefined`（空数组越界臂）、不判必抛；`f([5])` 合法、
  * `f([-1])` 仍报 `x > 0`（L1 不回归）。
  */
 import { describe, it, expect } from "vitest";
@@ -17,7 +17,7 @@ import { join } from "node:path";
 import { runCliNode as runCli, writeSrcTsconfig } from "./helpers/run-cli.ts";
 
 describe("类别 03 补修 · 数组解构形参签名面", () => {
-  it("签名是 number[] / 返回 number / 不判必抛，L1 元素义务照常执法", () => {
+  it("签名是 number[] / 返回 number | undefined / 不判必抛，L1 元素义务照常执法", () => {
     const dir = mkdtempSync(join(tmpdir(), "nudo-bug8-sig-"));
     writeSrcTsconfig(dir);
     writeFileSync(
@@ -48,7 +48,7 @@ describe("类别 03 补修 · 数组解构形参签名面", () => {
     const sig = d.signatures.find((s) => s.name === "f");
     expect(sig).toBeDefined();
     expect(sig!.paramTypes).toEqual(["number[]"]);
-    expect(sig!.display).toBe("number");
+    expect(sig!.display).toBe("number | undefined");
     expect(sig!.display).not.toContain("never");
     // 数组解构本身不可能抛 ⇒ 不得再报 error 级 entry-may-throw
     expect(d.issues.filter((i) => i.code === "nudo:entry-may-throw")).toHaveLength(0);

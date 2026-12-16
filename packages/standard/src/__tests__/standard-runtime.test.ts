@@ -338,7 +338,7 @@ describe("standard runtime — plain objects", () => {
     expect(accepted(validate(ret, { a: "1" }))).toBe(false);
   });
 
-  it("keeps closed empty objects key-free and open empty objects permissive", async () => {
+  it("treats empty closed/open and non-empty closed objects structurally", async () => {
     const closedAbs = abs({ k: "obj", slots: {} }, undefined, undefined, "exact");
     const closed = projectStandard([manualEntry(closedAbs, closedAbs, "closed")]);
     expect(closed.diagnostics).toEqual([]);
@@ -346,7 +346,7 @@ describe("standard runtime — plain objects", () => {
     const closedArgs = schemaOf(closedMod, "ClosedArgs");
     expect(accepted(validate(closedArgs, [{}]))).toBe(true);
     expect(accepted(validate(closedArgs, [Object.create({ inherited: 1 })]))).toBe(true);
-    expect(accepted(validate(closedArgs, [{ extra: 1 }]))).toBe(false);
+    expect(accepted(validate(closedArgs, [{ extra: 1 }]))).toBe(true);
     expect(accepted(validate(closedArgs, [null]))).toBe(false);
     expect(accepted(validate(closedArgs, [[]]))).toBe(false);
     expect(accepted(validate(schemaOf(closedMod, "ClosedReturn"), new Date()))).toBe(true);
@@ -358,8 +358,28 @@ describe("standard runtime — plain objects", () => {
     const openArgs = schemaOf(openMod, "OpenArgs");
     expect(accepted(validate(openArgs, [{}]))).toBe(true);
     expect(accepted(validate(openArgs, [{ extra: 1 }]))).toBe(true);
+    expect(accepted(validate(openArgs, [Object.create({ inherited: 1 })]))).toBe(true);
     expect(accepted(validate(openArgs, [null]))).toBe(false);
     expect(accepted(validate(openArgs, [[]]))).toBe(false);
+
+    const nonEmptyClosedAbs = abs(
+      { k: "obj", slots: { a: { value: num() } } },
+      undefined,
+      undefined,
+      "exact",
+    );
+    const nonEmptyClosed = projectStandard([
+      manualEntry(nonEmptyClosedAbs, nonEmptyClosedAbs, "nonEmptyClosed"),
+    ]);
+    expect(nonEmptyClosed.diagnostics).toEqual([]);
+    const nonEmptyMod = await loadStandard(nonEmptyClosed.code);
+    const nonEmptyArgs = schemaOf(nonEmptyMod, "NonEmptyClosedArgs");
+    expect(accepted(validate(nonEmptyArgs, [{ a: 1 }]))).toBe(true);
+    expect(accepted(validate(nonEmptyArgs, [{ a: 1, extra: true }]))).toBe(true);
+    expect(accepted(validate(nonEmptyArgs, [{ a: "1", extra: true }]))).toBe(false);
+    expect(accepted(validate(nonEmptyArgs, [{ extra: true }]))).toBe(false);
+    expect(accepted(validate(nonEmptyArgs, [null]))).toBe(false);
+    expect(accepted(validate(nonEmptyArgs, [[]]))).toBe(false);
   });
 
   it("ignores inherited properties and validates own __proto__ slots", async () => {

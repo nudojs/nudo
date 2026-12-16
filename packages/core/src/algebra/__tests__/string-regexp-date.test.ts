@@ -415,12 +415,14 @@ export function matchCap(s) { const m = s.match(/a(b)/); return m ? m[1] : ""; }
 export function matchIdx(s) { const m = s.match(/a(b)/); return m ? m.index : -1; }
 `;
 
-  it("非 global / global 的 m[0].length 都不记假 TypeError（m[0] 恒 string）", () => {
+  it("非 global / global 的 m[0].length 都不记假 TypeError（m[0] 是 string；open arr 具体下标可缺）", () => {
     const r = check(SRC);
     expect(l2Count(r, "matchFull")).toBe(0);
     expect(l2Count(r, "matchGlobal")).toBe(0);
     expect(sigOf(r, "matchFull")).toMatch(/^(number \| 0|0 \| number)$/);
-    expect(sigOf(r, "matchGlobal")).toMatch(/^(number \| 0|0 \| number)$/);
+    // global match 结果是 open arr 形（长度未建模）⇒ 具体下标 m[0] 保留
+    // 越界 undefined 臂（marker 不记 may-throw）。
+    expect(sigOf(r, "matchGlobal")).toMatch(/^(number \| undefined \| 0|0 \| number \| undefined)$/);
   });
 
   it("捕获组 m[1] 仍是 string | undefined（只有整匹配被排除）", () => {

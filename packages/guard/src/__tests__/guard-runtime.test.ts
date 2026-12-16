@@ -1,8 +1,10 @@
 import { describe, it, expect } from "vitest";
 import {
+  abs,
   constraintToEntryAbs,
   litC,
   nullable,
+  num,
   number,
   shape,
   string,
@@ -15,6 +17,7 @@ import {
   dtsModuleSurface,
   resolveEntrySemantics,
   type DtsContractFace,
+  type EntrySemantics,
 } from "@nudojs/service/emit";
 import { projectGuard, type GuardProjection } from "../index.ts";
 
@@ -37,6 +40,16 @@ function contract(
 
 const entryAbs = (c: Parameters<typeof constraintToEntryAbs>[0], name: string): Abs =>
   constraintToEntryAbs(c, name);
+
+function manualEntry(paramAbs: Abs, returnAbs: Abs, name = "f"): EntrySemantics {
+  return {
+    name,
+    signatureKind: "main",
+    params: [{ name: "x", abs: paramAbs, optional: false, rest: false, route: "observed" }],
+    returnAbs,
+    returnRoute: "observed",
+  };
+}
 
 async function projectionFor(
   source: string,
@@ -202,5 +215,46 @@ describe("guard runtime — plain objects", () => {
       expect(validation.ok).toBe(false);
       expect(validation.path).toBe("args[0].b");
     }
+  });
+
+  it("treats empty closed/open and non-empty closed objects structurally", async () => {
+    const closedAbs = abs({ k: "obj", slots: {} }, undefined, undefined, "exact");
+    const closed = projectGuard([manualEntry(closedAbs, closedAbs, "closed")]);
+    expect(closed.diagnostics).toEqual([]);
+    const closedMod = await loadGuard(closed.code);
+    expect(closedMod.isClosed({})).toBe(true);
+    expect(closedMod.isClosed(Object.create({ inherited: 1 }))).toBe(true);
+    expect(closedMod.isClosed({ extra: 1 })).toBe(true);
+    expect(closedMod.isClosed(null)).toBe(false);
+    expect(closedMod.isClosed([])).toBe(false);
+    expect(closedMod.isClosedReturn(new Date())).toBe(true);
+
+    const openAbs = abs({ k: "obj", slots: {}, open: true }, undefined, undefined, "exact");
+    const open = projectGuard([manualEntry(openAbs, openAbs, "open")]);
+    expect(open.diagnostics).toEqual([]);
+    const openMod = await loadGuard(open.code);
+    expect(openMod.isOpen({})).toBe(true);
+    expect(openMod.isOpen({ extra: 1 })).toBe(true);
+    expect(openMod.isOpen(Object.create({ inherited: 1 }))).toBe(true);
+    expect(openMod.isOpen(null)).toBe(false);
+    expect(openMod.isOpen([])).toBe(false);
+
+    const nonEmptyClosedAbs = abs(
+      { k: "obj", slots: { a: { value: num() } } },
+      undefined,
+      undefined,
+      "exact",
+    );
+    const nonEmptyClosed = projectGuard([
+      manualEntry(nonEmptyClosedAbs, nonEmptyClosedAbs, "nonEmptyClosed"),
+    ]);
+    expect(nonEmptyClosed.diagnostics).toEqual([]);
+    const nonEmptyMod = await loadGuard(nonEmptyClosed.code);
+    expect(nonEmptyMod.isNonEmptyClosed({ a: 1 })).toBe(true);
+    expect(nonEmptyMod.isNonEmptyClosed({ a: 1, extra: true })).toBe(true);
+    expect(nonEmptyMod.isNonEmptyClosed({ a: "1", extra: true })).toBe(false);
+    expect(nonEmptyMod.isNonEmptyClosed({ extra: true })).toBe(false);
+    expect(nonEmptyMod.isNonEmptyClosed(null)).toBe(false);
+    expect(nonEmptyMod.isNonEmptyClosed([])).toBe(false);
   });
 });

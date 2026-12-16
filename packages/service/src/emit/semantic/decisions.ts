@@ -333,6 +333,22 @@ function sameLiteralAbs(a: Abs, b: Abs): boolean {
   return a.term === undefined && b.term === undefined;
 }
 
+export type ContractPublicationKind = "any" | "literal" | "widened";
+
+/**
+ * Contract slot publication decision shared by text and runtime faces:
+ * declared `any` publishes verbatim, literal predicates / nullish literals publish
+ * as literals, everything else falls through to the site widen. Rest slots skip
+ * the any/literal publication branches.
+ */
+export function contractPublicationKind(a: Abs, isRest = false): ContractPublicationKind {
+  if (!isRest) {
+    if (isContractAnyAbs(a)) return "any";
+    if (contractLiteralPublishedAbs(a) !== undefined) return "literal";
+  }
+  return "widened";
+}
+
 /**
  * Contract literal publication (matches dts `contractLiteralTSType` as an Abs
  * domain): a literal predicate set / nullish literal becomes its literal Abs,

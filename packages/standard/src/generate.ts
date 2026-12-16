@@ -85,9 +85,12 @@ function renderLiteral(value: LiteralValue, a: Abs, state: RenderState): string 
 
 function renderObject(
   slots: readonly ProjectionObjSlot<string>[],
-  meta: { open: boolean },
+  _meta: { open: boolean },
   state: RenderState,
 ): string {
+  // Structural semantics: every plain object shape validates declared own
+  // slots and allows extra own keys. `meta.open` is analysis-only key-set
+  // completeness, not runtime exclusivity.
   const body: string[] = [
     `if (v === null || typeof v !== "object" || Array.isArray(v)) return __issue(path, "object", __kind(v));`,
   ];
@@ -108,11 +111,6 @@ function renderObject(
       body.push(`  if (r !== null) return r;`);
       body.push(`}`);
     }
-  }
-  if (slots.length === 0 && !meta.open) {
-    body.push(
-      `if (Object.keys(v).length !== 0) return __issue(path, "empty object", "object with keys");`,
-    );
   }
   body.push(`return null;`);
   return addChecker(state, body);

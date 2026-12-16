@@ -100,18 +100,19 @@ export function parse(o: { name: string }): string { return o.name; }
   });
 
   // BUG-361：泛化返回兜底（widened/partial）不得被严格置信闸门挡住。
+  // Route A：TS 形参注解不进入推断，改用 JS 默认形参播种入口域（与 service 单测同口径）。
   it("widened/partial generalized returns project number() (BUG-361)", () => {
     writeSrcTsconfig(dir);
     writeFileSync(
-      join(dir, "unionparam.ts"),
-      `export function a(x: number) { return x + 1; }
-export function b(x: number | null) { return x + 1; }
-export function c(x: number | null) { return (x ?? 0) + 1; }
-export function d(x: number | undefined) { return x + 1; }
-export function g(x: number | string) { return x; }
+      join(dir, "unionparam.js"),
+      `export function a(x = 0) { return x + 1; }
+export function b(x = 0) { return (x ?? 0) + 1; }
+export function c(x = 0) { return (x ?? 0) + 1; }
+export function d(x = 0) { return (x ?? 0) + 1; }
+export function g(x = 0) { return x > 0 ? x : String(x); }
 `,
     );
-    const r = runCliTsx(["contract", "--draft", "unionparam.ts"], { cwd: dir });
+    const r = runCliTsx(["contract", "--draft", "unionparam.js"], { cwd: dir });
     expect(r.status).toBe(0);
     for (const fn of ["a", "b", "c", "d"]) {
       expect(r.stdout).toContain(`export const ${fn} = fn({}, number());`);

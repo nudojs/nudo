@@ -304,7 +304,7 @@ describe("集合条目表：精确表 vs 代表表（基数只由表标记判定
     );
   });
 
-  it("代表表的解构与抽象数组逐位同形（长度未知 ⇒ 不折 1 元组、不折 undefined）", () => {
+  it("代表表的解构与抽象数组逐位同形（长度未知 ⇒ 元素域 ∪ undefined、不折定长元组）", () => {
     const xs = nums();
     const body = "const [a, second] = @; return second;";
     const viaSet = shapeOf(
@@ -312,7 +312,7 @@ describe("集合条目表：精确表 vs 代表表（基数只由表标记判定
     );
     const viaArr = shapeOf(call(`export function f(xs) { ${body.replace("@", "xs")} }`, "f", [xs]));
     expect(viaSet).toBe(viaArr);
-    expect(viaSet).toBe("number");
+    expect(viaSet).toBe("number | undefined");
     for (const stmt of ["const [a] = @; return a;", "const [a, ...r] = @; return r;", "const [...all] = @; return all;"]) {
       const set = shapeOf(call(`export function f(xs) { ${stmt.replace("@", "new Set(xs)")} }`, "f", [xs]));
       const arr = shapeOf(call(`export function f(xs) { ${stmt.replace("@", "xs")} }`, "f", [xs]));

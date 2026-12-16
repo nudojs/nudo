@@ -755,10 +755,11 @@ export const astNode = union(
     expect(ret!.typeText).toBe("string");
     expect(ret!.abs).toBe(ret!.typeText);
     // L5 ` return q ? q.value.cooked : null;`——return 起始 col 2；
-    // q 是对象形态（恒真）⇒ 三元 null 臂不可达，只剩 cooked: string
+    // quasis 是 open array，`?.[0]` 下标可越界 ⇒ q: object | undefined，
+    // undefined 走假臂 ⇒ 三元 null 臂可达，返回 string | null
     const ret5 = getHoverAtPosition(f, MAIN, 5, 2, undefined, { loadModule });
     expect(ret5).not.toBeNull();
-    expect(ret5!.typeText).toBe("string");
+    expect(ret5!.typeText).toBe("string | null");
     cleanup();
   });
 

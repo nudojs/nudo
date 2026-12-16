@@ -1,7 +1,8 @@
 /**
  * `nudo export` 诊断面 fail-closed 回归：此前被面上过滤丢掉的降级码
- * （module-throw / annotation-unresolved / type-expansion-truncated /
- * contract-cycle）现在按语义发布门上屏并按契约证据/申报档阻断。
+ * （module-throw / recursion-truncated / contract-cycle）当前按语义发布门
+ * 上屏并按契约证据/申报档阻断；Route A 下无效 TS 注解走 tsc 权威的
+ * dts-invalid 有效性闸门阻断。
  *
  * 断言面：stderr 含对应码（severity 渲染一致）、exit 1、不发布产物。
  */
@@ -43,27 +44,27 @@ throw new Error("boom");
     expect(r.stderr).toContain("fix:");
   }, 60000);
 
-  it("annotation-unresolved：warning 上屏 + 申报契约时 exit 1", () => {
+  it("dts-invalid：无效 TS 注解在 tsc 权威下有效性闸门 fail-closed", () => {
     const r = runExport(
       { "ann.ts": `${HEADER}export function f(x: Missing): Missing { return x; }\n` },
       "ann.ts",
     );
     expect(r.status, r.stdout + r.stderr).toBe(1);
-    expect(r.stderr).toContain("warning: [nudo:annotation-unresolved]");
+    expect(r.stderr).toContain("nudo:dts-invalid");
+    expect(r.stderr).toContain("Cannot find name 'Missing'");
     expect(r.stderr).toContain("fix:");
   }, 60000);
 
-  it("type-expansion-truncated：info（note）上屏 + 申报契约时 exit 1", () => {
+  it("recursion-truncated：info（note）上屏 + 申报契约时 exit 1", () => {
     const r = runExport(
       {
-        "tree.ts": `${HEADER}interface Tree { value: number; left?: Tree; right?: Tree; }
-export function walk(t: Tree): number { return t.value; }
+        "rec.js": `${HEADER}export function walk(n) { return walk(n + 1); }
 `,
       },
-      "tree.ts",
+      "rec.js",
     );
     expect(r.status, r.stdout + r.stderr).toBe(1);
-    expect(r.stderr).toContain("note: [nudo:type-expansion-truncated]");
+    expect(r.stderr).toContain("note: [nudo:recursion-truncated]");
     expect(r.stderr).toContain("fix:");
   }, 60000);
 

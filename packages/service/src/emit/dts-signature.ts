@@ -15,7 +15,6 @@ import { isJsBindingIdent, tsTypeRefsOfText } from "@nudojs/core/internal";
 import type { CaseResult, FunctionAnalysis } from "../analyzer.ts";
 import { absToTSTypeIr } from "./dts-context.ts";
 import {
-  dtsReturnWidenOf,
   renderDtsParams,
   type DtsModuleSurface,
   type DtsParam,
@@ -25,18 +24,18 @@ import { isNoInfoType, sanitizeParamName } from "./dts-text.ts";
 import {
   chooseContractOnlyParamRoute,
   chooseContractOnlyReturnRoute,
-  chooseEntryRoute,
   resolveEntryAbs,
   widenForSite,
 } from "./semantic/index.ts";
 import {
+  contractPublicationKind,
   dropUndefinedArmAbs,
   isDeclaredAnyAbs,
   isOptionalParamSlot,
   optionalContractParamRenderAbs,
   predicateLiteralValues,
-  unifyHofWithContract,
 } from "./semantic/decisions.ts";
+import { buildHofConjunction, planMainEntry, type HofConjunction } from "./semantic/entry-plan.ts";
 import {
   bindingPatternText,
   contractParamMap,
@@ -74,11 +73,6 @@ function tsTypeParamName(id: string): string {
   if (!/^[A-Za-z_$]/.test(n)) n = `T_${n}`;
   if (n.length === 0) n = "T";
   return n;
-}
-
-/** case 在参数位 i 的 Abs */
-function caseArgAbs(c: CaseResult, i: number): Abs | undefined {
-  return c.argAbs[i];
 }
 
 /** case 结果 Abs */
@@ -139,11 +133,16 @@ export function contractAnyTSType(a: Abs): string | undefined {
 }
 
 export function contractReturnTSType(a: Abs, typeVars?: Map<string, string>): string {
-  return (
-    contractAnyTSType(a) ??
-    contractLiteralTSType(a) ??
-    absToTSTypeIr(widenForSite(a, "contractReturn"), typeVars)
-  );
+  const kind = contractPublicationKind(a);
+  if (kind === "any") {
+    const anySlot = contractAnyTSType(a);
+    if (anySlot !== undefined) return anySlot;
+  }
+  if (kind === "literal") {
+    const lit = contractLiteralTSType(a);
+    if (lit !== undefined) return lit;
+  }
+  return absToTSTypeIr(widenForSite(a, "contractReturn"), typeVars);
 }
 
 export function restParamType(
@@ -188,9 +187,12 @@ export function contractParamType(
   isRest: boolean,
   typeVars?: Map<string, string>,
 ): string {
-  if (!isRest) {
+  const kind = contractPublicationKind(a, isRest);
+  if (kind === "any") {
     const anySlot = contractAnyTSType(a);
     if (anySlot !== undefined) return anySlot;
+  }
+  if (kind === "literal") {
     const lit = contractLiteralTSType(a);
     if (lit !== undefined) return lit;
   }
@@ -246,106 +248,73 @@ export function voidAwareReturnText(text: string, fn: Pick<FunctionAnalysis, "re
   return text === "Promise<undefined>" ? "Promise<void>" : text;
 }
 
+/** ABS-03 / ABS-11：契约面类型形参（契约 + 未覆盖位的 HOF 变元）。 */
+function contractTypeVarsWithHof(
+  contract: DtsContractFace | undefined,
+  hof: HofConjunction,
+): Map<string, string> {
+  if (!contract) return new Map();
+  const contractNames = new Set(contract.params.map((p) => p.name));
+  const merged: DtsContractFace = {
+    params: [
+      ...contract.params,
+      ...[...hof.hofByParam.entries()]
+        .filter(([name]) => !contractNames.has(name))
+        .map(([name, hofAbs]) => ({ name, abs: substAbs(hofAbs, hof.hofSubst) })),
+    ],
+    ...(contract.return ? { return: contract.return } : {}),
+  };
+  return contractTypeVarsOf(merged);
+}
+
+/** Observed 参数位 Abs → TS 文本（声明位置 any 吸收同位观测）。 */
+function renderObservedParamText(observedAbs: Abs | undefined, isRest: boolean): string {
+  if (observedAbs === undefined) return isRest ? "unknown[]" : "unknown";
+  if (!isRest && isDeclaredAnyAbs(observedAbs)) return "any";
+  return restParamType(observedAbs, isRest);
+}
+
 export function computeMainSignature(
   fn: FunctionAnalysis,
   contract?: DtsContractFace,
   surface?: DtsModuleSurface,
 ): MainSignature {
-  const contractByParam = contractParamMap(contract);
-  // ABS-11：契约 × HOF 关系合取（与 contractOnlySignature 同源口径）——
-  // 契约覆盖位绑定 HOF α，未覆盖位继续用 HOF 面（写契约不丢 β 链接）。
-  const hofByParam = new Map<string, Abs>();
-  for (const s of fn.hof?.entryShapes ?? []) hofByParam.set(s.param, s.abs);
-  for (const r of fn.hof?.fnRels ?? []) hofByParam.set(r.param, r.abs);
-  const hofSubst = new Map<string, Abs>();
-  for (const [name, hofAbs] of hofByParam) {
-    const c = contract?.params.find((p) => p.name === name)?.abs;
-    if (c) unifyHofWithContract(hofAbs, c, hofSubst);
-  }
-  const contractNames = new Set((contract?.params ?? []).map((p) => p.name));
-  // ABS-03：契约面类型形参（契约 + 未覆盖位的 HOF 变元）
-  const typeVars = ((): Map<string, string> => {
-    if (!contract) return new Map();
-    const merged: DtsContractFace = {
-      params: [
-        ...contract.params,
-        ...[...hofByParam.entries()]
-          .filter(([name]) => !contractNames.has(name))
-          .map(([name, hofAbs]) => ({ name, abs: substAbs(hofAbs, hofSubst) })),
-      ],
-      ...(contract.return ? { return: contract.return } : {}),
-    };
-    return contractTypeVarsOf(merged);
-  })();
-  const declared = declaredParams(fn);
-  const declaredArity = declared.length;
-  const observedArity =
-    fn.cases.length > 0 ? Math.max(...fn.cases.map((c) => c.argAbs.length)) : 0;
-  const observedMinArity =
-    fn.cases.length > 0 ? Math.min(...fn.cases.map((c) => c.argAbs.length)) : 0;
-  // Bug 506 / 516：参数表长度取**声明形参表**（case 只贡献类型证据）。
-  // - 声明形参比观测元数多 ⇒ 契约/声明申报的形参不再被静默丢弃（516）；
-  // - 声明里有 rest ⇒ rest 吞掉全部尾部实参，参数表长度 = 声明长度，
-  //   且 rest 必居末位（TS1014：剩余参数必须是最后一个）（506）。
-  const hasRest = declared.some((d) => d.isRest);
-  const arity = hasRest ? declaredArity : Math.max(declaredArity, observedArity);
+  const plan = planMainEntry(fn, contract, surface);
+  const typeVars = contractTypeVarsWithHof(contract, plan.hof);
   const slots: DtsParam[] = [];
   const paramNames: string[] = [];
   const paramTypes: string[] = [];
   const usedNames = new Set<string>();
-  for (let i = 0; i < arity; i++) {
-    const decl = declared[i];
-    const members: Abs[] = [];
-    // 域证据 case：合成证据（call@/entry@）+ **带断言**的声明 case。无断言的
-    // case 指令是见证、不是域声明 ⇒ 不参与形参位证据（Bug 511：freeze 写回
-    // 的单点见证会把形参面收窄成该点的字面量）。
-    for (const c of domainEvidenceCases(fn.cases)) {
-      if (i >= c.argAbs.length) continue;
-      const a = caseArgAbs(c, i);
-      if (a) members.push(a);
-    }
-    const isRest = decl?.isRest ?? false;
-    const rawName = decl?.name ?? getParamName(fn, i);
-    // 契约命中（手写契约 = 用户申报的调用域，权威）
-    const contractHit = lookupContractSlot(decl, rawName, contractByParam);
-    // 声明位证据优先级（自高而低）：
-    //   1. 手写契约（sidecar / @nudo:contract）—— 用户申报的调用域；
-    //   2. 形参默认值的初始值（JS 声明面证据，`f(x = 1)` ⇒ `x?: number`）；
-    //   3. case-widen —— 观测值 join + 逆变 widen（无声明时的回落）。
-    const defaultType = paramDefaultType(fn, i, isRest, surface);
-    const contractRender = contractParamRenderAbs(contractHit);
-    // 优先级：契约 > 默认值 > 具体 case 证据 > HOF 关系面。
-    // case 证据是「无信息」（unknown / any）而 HOF 有 β 链接时取 HOF——
-    // 写契约不再让未覆盖位的关系静默退化成 unknown。
-    const caseType = defaultType ?? paramTypeFromAbs(members, isRest);
-    const hofAbs = hofByParam.get(rawName) ?? hofByParam.get(decl?.name ?? "");
-    const caseNoInfo =
-      isNoInfoType(caseType.replace(/\[\]$/, "")) ||
-      (isRest && isNoInfoType(caseType.replace(/\[\]$/, "")));
-    const paramRoute = chooseEntryRoute({
-      hasContract: contractRender !== undefined,
-      hasAnnotation: defaultType !== undefined,
-      hasObserved: members.length > 0,
-      observedNoInfo: caseNoInfo,
-      hasRelation: hofAbs !== undefined,
-    });
+  for (const decision of plan.params) {
+    const {
+      index: i,
+      decl,
+      isRest,
+      rawName,
+      members,
+      contractHit,
+      contractRender,
+      defaultType,
+      observedAbs,
+      hofParamAbs,
+      route: paramRoute,
+      optional,
+    } = decision;
     const typeStr =
       paramRoute === "contract" && contractRender
         ? contractParamType(contractRender, isRest, typeVars)
-        : paramRoute === "hof" && hofAbs
-          ? restParamType(
-              widenForSite(substAbs(hofAbs, hofSubst), "hofParam"),
-              isRest,
-              typeVars,
-            )
-          : caseType;
+        : paramRoute === "hof" && hofParamAbs
+          ? restParamType(hofParamAbs, isRest, typeVars)
+          : paramRoute === "annotation" && defaultType !== undefined
+            ? defaultType
+            : renderObservedParamText(observedAbs, isRest);
     // 声明名：解构形参用**绑定模式**形态 `{ a, b }`（公共 API 声明不该出现
     // 求值占位 `_p0`；Bug 538）。键不全时回落占位名——模式形态与类型不匹配
     // 会产出不可编译的 .d.ts。
     const patternKeys = contractHit.abs ? contractHit.keys : patternObservedKeys(members);
     // 绑定被覆盖 = 契约键正好是该绑定名，或该绑定是内层路径的**中间对象**。
     const coveredBy = (b: string): boolean => {
-      const key = sourceKeyOf(decl.propKey, b);
+      const key = sourceKeyOf(decl?.propKey ?? {}, b);
       return patternKeys.includes(key) || patternKeys.some((k) => k.startsWith(`${key}.`));
     };
     const boundCovered =
@@ -381,18 +350,6 @@ export function computeMainSignature(
       }
     }
     usedNames.add(name);
-    // 可选性：契约 > 实现签名默认值 > 最短观测调用；rest 位不可选。
-    // BUG-108：契约覆盖该位时**契约级 ∪ 声明级**。rest 位不可选（TS：剩余
-    // 参数不能带 `?`）；解构位在有默认值时可选（文档签名允许 `{ a }?: T`）。
-    const optional = isOptionalParamSlot({
-      isRest,
-      isPattern: decl?.isPattern === true,
-      hasDefault: decl?.hasDefault === true,
-      contractCovered: contractHit.abs !== undefined,
-      contractOptional: contractHit.optional,
-      observedMinArity,
-      index: i,
-    });
     slots.push({
       name,
       type: typeStr,
@@ -406,48 +363,21 @@ export function computeMainSignature(
     paramTypes.push(typeStr);
   }
   const params = renderDtsParams(slots);
-  const returnResolution = resolveEntryAbs({
-    ...(contract?.return !== undefined ? { contract: contract.return } : {}),
-    ...(contract?.return === undefined
-      ? {
-          observed: fn.combinedAbs ? [fn.combinedAbs] : fn.cases.map(caseResultAbs),
-        }
-      : {}),
-  });
-  const retAbs = returnResolution.abs;
-  const declaredReturnAbs =
-    returnResolution.provenance === "declared" ? returnResolution.abs : undefined;
-  // 契约返回位权威且保形；纯观测位递归 widen；无信息时回落 HOF 关系面。
-  const hofReturn =
-    declaredReturnAbs === undefined && fn.hof?.symbolic
-      ? substAbs(fn.hof.symbolic, hofSubst)
-      : undefined;
+  const returnPlan = plan.return;
   // BUG-214 / BUG-206：只有 call@ / entry@ 见证（纯观测）时，返回 Abs 才是
   // **一次调用**的取值 ⇒ 必须递归拓宽；作者写下的 `@nudo:case` 是域声明
-  // （`source: "directive"`），维持嵌套精度。
-  const returnWiden = dtsReturnWidenOf(fn.cases);
-  const observedReturnType = retAbs
-    ? absToTSTypeIr(
-        widenForSite(retAbs, "return", { deep: returnWiden === "observed" }),
-        typeVars,
-      )
-    : "unknown";
-  const returnNoInfo = isNoInfoType(observedReturnType.replace(/\[\]$/, ""));
-  const returnRoute = chooseEntryRoute({
-    hasContract: declaredReturnAbs !== undefined,
-    hasObserved: retAbs !== undefined,
-    observedNoInfo: returnNoInfo,
-    hasRelation: hofReturn !== undefined,
-  });
+  // （`source: "directive"`），维持嵌套精度（见 planMainEntry）。
   const returnType =
-    returnRoute === "contract" && declaredReturnAbs
-      ? contractReturnTSType(declaredReturnAbs, typeVars)
-      : returnRoute === "hof" && hofReturn
-        ? voidAwareReturnText(
-            absToTSTypeIr(widenForSite(hofReturn, "hofReturn"), typeVars),
+    returnPlan.returnRoute === "contract" && returnPlan.declaredReturnAbs
+      ? contractReturnTSType(returnPlan.declaredReturnAbs, typeVars)
+      : returnPlan.returnRoute === "hof" && returnPlan.hofReturnAbs
+        ? voidAwareReturnText(absToTSTypeIr(returnPlan.hofReturnAbs, typeVars), fn)
+        : voidAwareReturnText(
+            returnPlan.observedReturnAbs
+              ? absToTSTypeIr(returnPlan.observedReturnAbs, typeVars)
+              : "unknown",
             fn,
-          )
-        : voidAwareReturnText(observedReturnType, fn);
+          );
   // ABS-03：可达性过滤（与 contractOnlySignature 同源）
   // 可达性只看**类型文本**（paramTypes / returnType）——形参名不是类型引用
   const typeParams = reachableTypeParams(typeVars, [...paramTypes, returnType]);
@@ -459,7 +389,7 @@ export function computeMainSignature(
     paramNames,
     paramTypes,
     returnType,
-    returnWiden,
+    returnWiden: returnPlan.returnWiden,
     ...(typeParams.length > 0 ? { typeParams } : {}),
     ...(constraints.size > 0 ? { constraints } : {}),
   };
@@ -798,29 +728,10 @@ export function contractOnlySignature(
   const declared = declaredParams(fn);
   // ABS-11：契约 × HOF 关系合取——契约覆盖位把 HOF α 绑定到契约子结构，
   // 未覆盖位继续用 HOF 关系面（写契约不再静默丢 β 链接）。
-  const hofByParam = new Map<string, Abs>();
-  for (const s of fn.hof?.entryShapes ?? []) hofByParam.set(s.param, s.abs);
-  for (const r of fn.hof?.fnRels ?? []) hofByParam.set(r.param, r.abs);
-  const hofSubst = new Map<string, Abs>();
-  for (const [name, hofAbs] of hofByParam) {
-    const cAbs = contract.params.find((p) => p.name === name)?.abs;
-    if (cAbs) unifyHofWithContract(hofAbs, cAbs, hofSubst);
-  }
-  const contractNames = new Set(contract.params.map((p) => p.name));
+  const hof = buildHofConjunction(fn, contract);
   // ABS-03：契约面的自由变元（`bind:<name>` 项）→ TS 类型形参；
   // ABS-11：未覆盖形参的 HOF 变元同样参与（已代入的从 substAbs 结果收集）。
-  const typeVars = ((): Map<string, string> => {
-    const merged: DtsContractFace = {
-      params: [
-        ...contract.params,
-        ...[...hofByParam.entries()]
-          .filter(([name]) => !contractNames.has(name))
-          .map(([name, hofAbs]) => ({ name, abs: substAbs(hofAbs, hofSubst) })),
-      ],
-      ...(contract.return ? { return: contract.return } : {}),
-    };
-    return contractTypeVarsOf(merged);
-  })();
+  const typeVars = contractTypeVarsWithHof(contract, hof);
   const slots: DtsParam[] = [];
   const paramNames: string[] = [];
   const paramTypes: string[] = [];
@@ -848,7 +759,7 @@ export function contractOnlySignature(
     usedNames.add(name);
     const defaultType = paramDefaultType(fn, i, isRest, surface);
     const hitRender = contractParamRenderAbs(hit);
-    const hofAbs = hofByParam.get(decl.name);
+    const hofAbs = hof.hofByParam.get(decl.name);
     const paramRoute = chooseContractOnlyParamRoute({
       hasContract: hitRender !== undefined,
       hasHof: hofAbs !== undefined,
@@ -859,7 +770,7 @@ export function contractOnlySignature(
         ? contractParamType(hitRender, isRest, typeVars)
         : paramRoute === "hof" && hofAbs
           ? restParamType(
-              widenForSite(substAbs(hofAbs, hofSubst), "hofParam"),
+              widenForSite(substAbs(hofAbs, hof.hofSubst), "hofParam"),
               isRest,
               typeVars,
             )

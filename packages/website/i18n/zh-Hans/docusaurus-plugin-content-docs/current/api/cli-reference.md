@@ -326,7 +326,7 @@ nudo export <path> [--format dts|guard|schema|standard] [--out dir] [--include-r
 |------|------|
 | `dts` | TypeScript 声明 —— TS 家族输入用 TypeScript 编译器自己的发射（按导出面裁剪），nudo 通道则每函数一条观测签名（case 精度保留在 JSDoc） |
 | `guard` | 零 import ESM 运行时校验器 —— `validate<Ident>` / `is<Ident>` / `assert<Ident>` 及返回版（除非 `--include-return off`）；不支持的 entry fail-closed 并产生诊断 |
-| `schema` | zod ESM 模块 —— `import { z } from "zod";`、`<Ident>Args` / `<Ident>Return`；`zod` 运行时由消费方提供；不支持的 entry 变 `z.never()` 并产生诊断 |
+| `schema` | zod ESM 模块 —— `import { z } from "zod";`、`<Ident>Args` / `<Ident>Return`；`zod` v4 运行时由消费方提供（`zod@^4`，测试使用 `^4.6.7`）；不支持的 entry 变 `z.never()` 并产生诊断 |
 | `standard` | 零 import ESM Standard Schema v1 对象 —— `<Ident>Args` / `<Ident>Return` 带 `~standard`；不支持的 entry fail-closed 并产生诊断 |
 
 nudo 通道的 `.d.ts` 是 Abs 的单向有损投影（不会比它替代的注解更精确）。tsc 通道的 `.d.ts` 是编译器自己的声明文本，不是 Abs 投影。export 不接受 `--watch`。

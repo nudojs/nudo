@@ -2637,7 +2637,9 @@ describe("入口域与见证面证据通道", () => {
     expect(sig(r, "dd3")?.paramTypes).toEqual(["{ a: number }"]);
     expect(sig(r, "dd3")?.display).toBe("string");
     expect(sig(r, "arrd")?.paramTypes).toEqual(['"s"[]']);
-    expect(sig(r, "arrd")?.display).toBe("1");
+    // 默认值播种的形参域是 open arr（`"s"[]`，长度未知）⇒ 解构 [x] 具体
+    // 下标读并入 OOB undefined，但 marker 不记假 may-throw（$len 透传）。
+    expect(sig(r, "arrd")?.display).toBe("1 | undefined");
     expect(l2Count(r, "dd3") + l2Count(r, "arrd")).toBe(0);
   });
 

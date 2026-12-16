@@ -28,7 +28,17 @@
 | [design/refine-derivation.md](./design/refine-derivation.md) | 契约分层推导 / 侧车 / `contract --draft`·`--emit` | 摘要 |
 | [design/hof-relations.md](./design/hof-relations.md) | HOF 关系 Abs（非 TS 泛型语言） | 摘要 |
 | [design/persistent-cache.md](./design/persistent-cache.md) | 持久化分析缓存（`.nudo/cache` / `~/.cache/nudo/deps`） | 摘要（L2 harvest 已落地） |
+| [design/cache-invalidation.md](./design/cache-invalidation.md) | 宿主缓存失效契约（进程内 session cache：内容指纹 / 子树指纹；非产品 API） | 摘要（设计契约 + 回归钉扎） |
+| [design/evaluation.md](./design/evaluation.md) | 求值引擎与集合语义（单引擎；ast-eval 已删除） | 摘要 |
+| [design/generator-laziness.md](./design/generator-laziness.md) | 生成器体惰性语义（Bug 212：步骤 1–3 已落地，全量真挂起未闭合） | 摘要（部分落地） |
+| [design/directive-scope.md](./design/directive-scope.md) | 指令作用域与抽取单源契约（函数级指令绑定最近 Function） | 现行 |
 | [design/nan-finite-contracts.md](./design/nan-finite-contracts.md) | NaN 感知的契约词汇（`number().finite()`）与关系补集累积（issue #185） | 已实施（2026-11-14；残余见文末） |
+| [design/architecture-debt.md](./design/architecture-debt.md) | A 类架构债台账（求值模型 / Abs 表示层欠账，A1–A11） | 现行台账 |
+| [design/projection-guard.md](./design/projection-guard.md) | Guard v1 投影（`@nudojs/guard`；支持矩阵、诊断、CLI 接线） | 现行（v1 已落地） |
+| [design/projection-validators.md](./design/projection-validators.md) | Schema (zod) v1 与 standard v1 投影（`@nudojs/schema` / `@nudojs/standard`；共享 guard 支持分析/遍历；migrate v1 独立包；往返门禁） | 现行（v1 已落地） |
+| [design/semantic-decision-layer.md](./design/semantic-decision-layer.md) | 语义决策层（evidence 优先级 / widen 策略 / 共享 Main-entry plan / runtime 域归一化） | 现行 |
+| [design/ecosystem-rebuild-roadmap.md](./design/ecosystem-rebuild-roadmap.md) | 生态能力重建路线（guard / schema / standard / migrate） | 现行（四者 v1 已落地） |
+| [design/release-strategy.md](./design/release-strategy.md) | 重建生态面的版本与兼容策略（living policy；独立 `@nudojs/migrate` 状态） | 现行 |
 
 ### 决策记录（ADR）
 
@@ -44,7 +54,7 @@
 | [design/plans/2026-11-09-abs-improvement-plan.md](./design/plans/2026-11-09-abs-improvement-plan.md) | **现行 backlog**（2026-11-14 生命周期清算，已交付正文删除）：开放 `ABS-16`③（worker 并行，触发条件在 §5）、`ABS-17`（写时复制，暂缓）；`ABS-13` 残余结案不做（需 CPS，见 §8）；`ABS-15` 已交付（提升规则门禁 + 键版本化）；`ABS-01`…`ABS-12` / `ABS-14` / `ABS-16`① / `ABS-18` 已交付，证据在测试 / changeset / git |
 | [design/plans/2026-11-15-bug-audit-fix-plan.md](./design/plans/2026-11-15-bug-audit-fix-plan.md) | **现行**：审计 34 条按根因归 8 组（D1–D8）的修复顺序与单一入口；D1（BUG-018）已交付，其余见 §1 状态 |
 | [design/plans/2026-11-24-root-cause-eradication.md](./design/plans/2026-11-24-root-cause-eradication.md) | **现行**：语法→Abs→产品面三边界的单点化（Phase 0–4 已交付主体）；未闭环项见 §2（文本解析器仍服务文本型输入、裸泛型返回、LSP 本地符号面） |
-| [design/plans/2026-12-05-dts-authority-and-host-parity.md](./design/plans/2026-12-05-dts-authority-and-host-parity.md) | **现行**：审计 58 条开放条目的处置（Phase 5–8 实施中、9–10 未开始）；决策 D1 dts 权威切换（TS 输入以 tsc 声明发射为准）、D2 宿主同源、D3 内建名单数据驱动、D4 守卫降级单一路径；TS-only 的 7 条 dts 条目转 legacy-only |
+| [design/plans/2026-12-05-dts-authority-and-host-parity.md](./design/plans/2026-12-05-dts-authority-and-host-parity.md) | **现行**：审计 58 条开放条目的处置（Phase 5–7、10 已交付；Phase 8 实施中，CommandRender 部分已交付；Phase 9 门禁已接线：`host:parity` + face-matrix 扩充；未闭环项见 §6）；决策 D1 dts 权威切换（TS 输入以 tsc 声明发射为准）、D2 宿主同源、D3 内建名单数据驱动、D4 守卫降级单一路径；TS-only 的 7 条 dts 条目转 legacy-only |
 | [design/plans/2026-12-12-production-readiness-and-escape-hatch.md](./design/plans/2026-12-12-production-readiness-and-escape-hatch.md) | **现行**：生产就绪收敛（Phase 0 P0 止血、Phase 1 局部语法逃生舱、Phase 2 JS dts 通道纯化删 TS 表面胶水、Phase 3 env 数据驱动对账与校验器往返门禁、Phase 4 Fork 降级与准入验收） |
 
 ## CI 用法与报告（非设计）

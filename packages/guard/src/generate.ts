@@ -167,9 +167,6 @@ function buildChecker(a: Abs, state: GenState): string {
           body.push(`}`);
         }
       }
-      if (shape.slots !== undefined && Object.keys(shape.slots).length === 0 && shape.open !== true) {
-        body.push(`if (Object.keys(v).length !== 0) return __fail(path, "empty object", "object with keys");`);
-      }
       body.push(`return null;`);
       break;
     }

@@ -65,9 +65,13 @@ describe("字面量 spread 元素域不被污染", () => {
     expect(r.value).toBe("string[]");
   });
 
-  it("级联下标读：[...xs][0] → number；[...s][0] → string", () => {
-    expect(callWith(`export function f(xs) { return [...xs][0]; }`, [arrNum]).value).toBe("number");
-    expect(callWith(`export function f(s) { return [...s][0]; }`, [strAbs]).value).toBe("string");
+  it("级联下标读：[...xs][0] → number | undefined；[...s][0] → string | undefined（open arr 下标可越界）", () => {
+    expect(callWith(`export function f(xs) { return [...xs][0]; }`, [arrNum]).value).toBe(
+      "number | undefined  #partial  join(number | unknown)",
+    );
+    expect(callWith(`export function f(s) { return [...s][0]; }`, [strAbs]).value).toBe(
+      "string | undefined  #partial  join(string | unknown)",
+    );
   });
 
   it("字面量接收者精确面不变", () => {

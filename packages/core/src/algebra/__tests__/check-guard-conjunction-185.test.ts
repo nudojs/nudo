@@ -179,23 +179,25 @@ describe("arr 符号下标读：界内守卫（i≥0 ∧ i<xs.length）不报假
     expect(sigOf(r, "n")).toBe("0 | number");
   });
 
-  it("单守卫 i < xs.length 仍报（负下标）：原生 i=-1 ⇒ xs[-1] undefined", () => {
-    // 只有上界没有 i≥0：`xs[-1]` 是 expando 键，读出 undefined ⇒ .length 定抛。
-    // 值域含界内臂的 number（i≥0 且界内时 xs[i] 是 string ⇒ .length 是 number）；
-    // 越界 / 负下标臂的抛进 throws 面，不再是「整个 .length 读恒抛」。
+  it("单守卫 i < xs.length：负下标仍进 undefined 臂（marker 按 #98 抑制 may-throw）", () => {
+    // 只有上界没有 i≥0：`xs[-1]` 是 expando 键，读出 undefined。值域必须
+    // 保留越界 undefined 臂（不能折成精确 number）；OOB marker 的下游
+    // `.length` 按 issue #98 的已知召回权衡不记 may-throw。
     const r = check(fn("g1", "if (i < xs.length) return xs[i].length; return 0;"));
-    expect(l2Count(r, "g1")).toBe(1);
-    expect(sigOf(r, "g1")).toBe("number | 0 throws TypeError");
+    expect(l2Count(r, "g1")).toBe(0);
+    expect(sigOf(r, "g1")).toBe("number | undefined | 0");
   });
 
-  it("守卫后 push：旧长度项作废，xs[i] 不沿用守卫事实", () => {
+  it("守卫后 push：旧长度项作废，xs[i] 不再折 exact 元素域", () => {
     const r = check(
       fn(
         "gp",
         `if (i >= 0 && i < xs.length) { xs.push("x"); return xs[i].length; } return 0;`,
       ),
     );
-    expect(l2Count(r, "gp")).toBe(1);
+    expect(l2Count(r, "gp")).toBe(0);
+    expect(sigOf(r, "gp")).toContain("undefined");
+    expect(sigOf(r, "gp")).toContain("1");
   });
 
   it("守卫后 length 写 / 下标写 / delete：同样不复用旧长度项事实", () => {
@@ -215,8 +217,11 @@ describe("arr 符号下标读：界内守卫（i≥0 ∧ i<xs.length）不报假
         ),
       ].join(""),
     );
-    expect(l2Count(r, "gl")).toBe(1);
-    expect(l2Count(r, "gw")).toBe(1);
+    expect(sigOf(r, "gl")).toBe("number | undefined | 0");
+    expect(sigOf(r, "gw")).toBe("number | undefined | 0");
+    expect(sigOf(r, "gd")).toBe("number | undefined | 0 throws TypeError");
+    expect(l2Count(r, "gl")).toBe(0);
+    expect(l2Count(r, "gw")).toBe(0);
     expect(l2Count(r, "gd")).toBe(1);
   });
 });

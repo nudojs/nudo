@@ -33,6 +33,7 @@ import type { AbsAssignRecord, AbsCallRecord } from "../ast-records.ts";
 import { contractSegmentLocs } from "../refine.ts";
 import { runWithCollectorScope } from "../collector-scope.ts";
 import {
+  auditSidecarContractBindings,
   formatConstraint,
   localNamedExports,
   type EffectiveContract,
@@ -327,6 +328,14 @@ function checkSourceInner(
   // generalize L0 / scan 执法 / case 对账同一开关口径
   const autoBind = opts.autoBind;
   const projectDir = opts.projectDir;
+  // 文件级侧车契约审计：即使本文件没有可调用入口（例如只导出带访问器的
+  // 对象），也要把侧车里写下但绑不到任何入口的 fn() 契约报出来（不得静默）。
+  auditSidecarContractBindings(source, {
+    loadModule: refineLoad,
+    fromFile: refineFrom,
+    ...(autoBind !== undefined ? { autoBind } : {}),
+    ...(projectDir !== undefined ? { projectDir } : {}),
+  });
   // 契约解析统一走分析会话（source/fromFile/loadModule/autoBind/projectDir/
   // 指纹全进键；重复调用命中同一会话条目，不再每调用面各自缓存）。
   const effectiveContractCached = (

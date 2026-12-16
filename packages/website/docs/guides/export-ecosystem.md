@@ -29,7 +29,7 @@ nudo export <path> [--format dts|guard|schema|standard] [--out dir] [--include-r
 |---|---|---|---|
 | `dts` | TypeScript declarations (default) | Contracts and call-site evidence: params widened, returns keep precision; TypeScript input uses the compiler's own emit | TS editors / npm types for a JS package |
 | `guard` | Zero-import ESM runtime validators (`validate<Ident>` / `is<Ident>` / `assert<Ident>` plus return variants) | Contracts and call-site evidence through the shared semantic entry layer; only the documented supported subset, unsupported entries fail closed and are diagnosed | Runtime guards without a validator dependency |
-| `schema` | Zod ESM module (`import { z } from "zod";`, `<Ident>Args` / `<Ident>Return`) | Same semantic entry layer; unsupported entries become `z.never()` and are diagnosed; the consumer supplies `zod` | Zod at the API boundary |
+| `schema` | Zod ESM module (`import { z } from "zod";`, `<Ident>Args` / `<Ident>Return`) | Same semantic entry layer; unsupported entries become `z.never()` and are diagnosed; the consumer supplies `zod` v4 (`zod@^4`, tested with `^4.6.7`) | Zod at the API boundary |
 | `standard` | Zero-import ESM Standard Schema v1 objects (`<Ident>Args` / `<Ident>Return` with `~standard`) | Same semantic entry layer; unsupported entries fail closed and are diagnosed | Standard Schema v1 consumers |
 
 ## Runtime validators (`--format guard|schema|standard`)

@@ -639,7 +639,8 @@ describe("@nudo:as 挂在解构声明上生效（覆盖按绑定名投影到各�
   return [first, second];
 }
 `;
-    expect(shapeOf(src, TUPLE_ABS)).toBe("[number, number]");
+    // open array 下标读可越界 ⇒ 解构位为元素域 ∪ undefined
+    expect(shapeOf(src, TUPLE_ABS)).toBe("[number | undefined, number | undefined]");
   }
   {
     const src = `export function f(content) {

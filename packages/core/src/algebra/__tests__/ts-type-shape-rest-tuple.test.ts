@@ -83,7 +83,8 @@ describe("TS rest 元组的 Shape 播种", () => {
     // 变长位之前的定长位保住；之后的成员并入 rest 元素域
     expect(shaped("[number, ...string[], boolean]")).toBe("[number, ...(boolean | string)[]]");
 
-    // 读位与 TS 同款并集（不是 any / unknown，也不是越界 undefined）
+    // 读位与 TS 同款并集（不是 any / unknown）；降级成 open arr 后长度未建模
+    // ⇒ 具体下标（含 t[0]）同样并入越界 undefined。
     const lead = absShapeForTsTypeText("[...string[], number]");
     if (!lead) throw new Error("unmapped leading-rest tuple");
     const r = call(
@@ -93,8 +94,8 @@ describe("TS rest 元组的 Shape 播种", () => {
     );
     const items = (r.result.shape as { elements: Abs[] }).elements;
     expect(items.slice(0, 3).map((a) => formatShape(a))).toEqual([
-      "number | string",
-      "number | string",
+      "number | string | undefined",
+      "number | string | undefined",
       "number | string | undefined",
     ]);
     expect(items[3]!.shape).toMatchObject({ k: "prim", type: "number" });

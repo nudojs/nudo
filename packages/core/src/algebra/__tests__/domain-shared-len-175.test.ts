@@ -25,7 +25,14 @@ describe("域共享 len 修复：元素域双读不折 0", () => {
       { mode: "analyze" },
     );
     const r = callTranspiledExportFull(run, "diff", [strArr("xs")]);
-    expect(r.result.shape).toEqual({ k: "prim", type: "number" });
+    // arr 具体下标读并入 OOB marker 后，减法按臂分发成多个 number 臂
+    // （undefined 参与 - 仍得 NaN number）⇒ 值域是 number 域联合。
+    const leaves =
+      r.result.shape.k === "sum"
+        ? r.result.shape.members.map((m) => m.shape)
+        : [r.result.shape];
+    expect(leaves.length).toBeGreaterThan(0);
+    for (const sh of leaves) expect(sh).toEqual({ k: "prim", type: "number" });
     // 具体可取 ["a","bb"] 得 -2 —— 假 0 是 unsound
     expect(r.result.term?.op).not.toBe("lit");
   });
@@ -51,9 +58,16 @@ describe("域共享 len 修复：元素域双读不折 0", () => {
     );
     const r = callTranspiledExportFull(run, "pairDiff", [strArr("xs")]);
     // 具体可取 ["a","bb"]：len 域 [1,2] → a[0]-a[1] = -1 —— 假 exact 0 是
-    // unsound（同一 len#N term Abs 被分发到两个下标位）
+    // unsound（同一 len#N term Abs 被分发到两个下标位）。
+    // arr 具体下标读并入 OOB marker 后，减法按臂分发成多个 number 臂
+    // （undefined 参与 - 仍得 NaN number）⇒ 值域是 number 域联合而非单 prim。
     expect(r.result.term?.op).not.toBe("lit");
-    expect(r.result.shape).toEqual({ k: "prim", type: "number" });
+    const leaves =
+      r.result.shape.k === "sum"
+        ? r.result.shape.members.map((m) => m.shape)
+        : [r.result.shape];
+    expect(leaves.length).toBeGreaterThan(0);
+    for (const sh of leaves) expect(sh).toEqual({ k: "prim", type: "number" });
   });
 });
 

@@ -1,6 +1,6 @@
 # Projection validators — schema (zod) & standard reuse plan
 
-> **状态（2026-12-16）**：**guard v1、schema（zod dialect）v1 与 standard v1 已落地并接入 CLI**：guard 在独立包 `@nudojs/guard`，schema 在独立包 `@nudojs/schema`（`projectSchema`，见下文「Schema（zod dialect）实现状态」），standard 在独立包 `@nudojs/standard`（`projectStandard`，见下文「Standard 实现状态」）；`nudo export --format guard|schema|standard` 共享同一语义入口准备与失败关闭诊断（见 [projection-guard.md](./projection-guard.md)「CLI 接入」）。**migrate 未实现**；`--format all` 未恢复；未恢复旧 `schema-generator` / `standard-schema` / `projection-policy` 文件。
+> **状态（2026-12-16）**：**guard v1、schema（zod dialect）v1 与 standard v1 已落地并接入 CLI**：guard 在独立包 `@nudojs/guard`，schema 在独立包 `@nudojs/schema`（`projectSchema`，见下文「Schema（zod dialect）实现状态」），standard 在独立包 `@nudojs/standard`（`projectStandard`，见下文「Standard 实现状态」）；`nudo export --format guard|schema|standard` 共享同一语义入口准备与失败关闭诊断（见 [projection-guard.md](./projection-guard.md)「CLI 接入」）。**migrate v1 已作为独立包 `@nudojs/migrate` 落地**（bin `nudo-migrate`，见 [ecosystem-rebuild-roadmap.md](./ecosystem-rebuild-roadmap.md) §4；不属 `nudo export --format`）；`--format all` 未恢复；未恢复旧 `schema-generator` / `standard-schema` / `projection-policy` 文件。校验器往返门禁 `pnpm run validator:roundtrip`（`scripts/validator-roundtrip.ts`，CI `Validator roundtrip`）已恢复，覆盖 guard / zod / standard 运行时正负值往返。
 > **前置**：guard v1（[projection-guard.md](./projection-guard.md)）与语义决策层（[semantic-decision-layer.md](./semantic-decision-layer.md)）。
 > **约束**：Abs 仍是唯一类型表示；渲染器只投影语义层决策，不新增第二个 IR，不读回产物。
 
@@ -40,9 +40,9 @@ EntrySemantics（已决策：route / widen / optional / rest / tuple / nullish /
   - `diagnostics`：`schema-unsupported` / `schema-invalid-entry`（`entry` / `path` / `message` 与 guard 同源同文案，由 `analyzeProjectionEntry` 产出）。
   - `entries`：`{ name, ok, ident, args, return? }` 报告；标识符与 guard 共享 `sanitizeProjectionIdent` / `allocateProjectionIdent`。
 - **复用**：支持检查、路径/诊断、环/深度上限与递归形状遍历全部来自 `@nudojs/guard` 的 `analyzeProjectionEntry` / `walkProjectionAbs`；schema 只实现 zod 输出 visitor。observed/contract 优先级、widen、tuple 折叠、optional/nullish、contract 参数绑定仍只在语义层决定。
-- **支持矩阵（v1，与 guard 同一子集）**：primitive（`number` 含 `NaN`/`±Infinity`，zod v4 的 `z.number()` 默认拒绝非有限数，故渲染为 `z.union([z.number(), z.nan(), z.literal(Infinity), z.literal(-Infinity)])`）、字面量/nullish、声明 `any`（`z.any()`）、`never`（`z.never()`）、union、数组、无洞定长/带 rest tuple、普通对象（必填自有键、可选键缺失允许/存在时校验、额外键 passthrough；空闭对象 `strictObject`、空开对象 `looseObject`、`__own` 预处理剥离继承属性并显式校验 `__proto__` 槽，避免 zod 跳过声明键）、可选/rest 参数（参数 tuple 尾部可选 `.optional()`）、返回校验。
+- **支持矩阵（v1，与 guard 同一子集）**：primitive（`number` 含 `NaN`/`±Infinity`，zod v4 的 `z.number()` 默认拒绝非有限数，故渲染为 `z.union([z.number(), z.nan(), z.literal(Infinity), z.literal(-Infinity)])`）、字面量/nullish、声明 `any`（`z.any()`）、`never`（`z.never()`）、union、数组、无洞定长/带 rest tuple、普通对象（按结构校验声明的自有槽位：必填自有键存在、可选键缺失允许/存在时校验；任意普通对象形状（空/非空、`open` 开/闭）均允许额外自有键，空对象渲染为 `looseObject({})`、非空对象 `.passthrough()`；`__own` 预处理剥离继承属性并显式校验 `__proto__` 槽，避免 zod 跳过声明键）、可选/rest 参数（参数 tuple 尾部可选 `.optional()`）、返回校验。
 - **不支持（与 guard 完全相同）：显式 error 诊断 + 该 entry fail-closed stub**：`unknown`/非声明 `any`、`fn`、`brand`、`eff`、对象 `view`/`index`/`internal`/`symbolKey`、tuple holes、环/深度 > 64、HOF/rest-args 签名、畸形字面量、空 entry 名。unsupported entry 仍导出 `<Ident>Args` / `<Ident>Return`，但值为 **`z.never()`**（精确渲染 stub；任何输入 `safeParse` 都失败），并在生成文件头注释中记录诊断；不会退化到 `z.unknown()`/`z.any()`。
-- **依赖边界**：投影包本身只做源码字符串渲染，运行时不需要安装 zod；测试用 `zod@^4.6.7` 作为 devDependency 真正执行生成产物。生成物由消费方提供 `zod` 运行时（仓库内 `@nudojs/service` 已使用同一版本）。
+- **依赖边界**：`@nudojs/schema` 本身只是源码字符串渲染器（renderer），自身不依赖 `zod` 运行时；生成产物首行 `import { z } from "zod";`，需要消费方提供 `zod` v4（`zod@^4`；仓库测试使用 `^4.6.7`）。测试以 `zod@^4.6.7` 作为 devDependency 真正执行生成产物（仓库内 `@nudojs/service` 已使用同一版本）。
 - **测试**：`packages/schema/src/__tests__/schema-runtime.test.ts`（执行生成 zod schema 的正负值、数值非有限、tuple/array、optional/nullish、rest、对象自有键/`__proto__`、import/includeReturn/命名）、`schema-conformance.test.ts`（同一 fixture 表同时对照 dts 文本、guard 与 schema 接受/拒绝）、`schema-diagnostics.test.ts`（不支持形状与 guard 诊断逐项对齐 + `z.never()` fail-closed）。
 
 ### 设计约束
@@ -63,7 +63,7 @@ EntrySemantics（已决策：route / widen / optional / rest / tuple / nullish /
   - `diagnostics`：`standard-unsupported` / `standard-invalid-entry`（`entry` / `path` / `message` 与 guard、schema 同源同文案，由 `analyzeProjectionEntry` 产出）。
   - `entries`：`{ name, ok, ident, args, return? }` 报告；标识符与 guard / schema 共享 `sanitizeProjectionIdent` / `allocateProjectionIdent`。
 - **复用**：支持检查、路径/诊断、环/深度上限与递归形状遍历全部来自 `@nudojs/guard` 的 `analyzeProjectionEntry` / `walkProjectionAbs`；standard 只实现标准接口的 checker 输出 visitor。observed/contract 优先级、widen、tuple 折叠、optional/nullish、contract 参数绑定仍只在语义层决定，渲染器不新增分支。
-- **支持矩阵（v1，与 guard / schema 同一子集）**：primitive（`number` 含 `NaN`/`±Infinity`）、字面量/nullish（非有限数字字面量与 guard/schema 一致落为完整 `number` 域）、声明 `any`、`never`、union、数组、无洞定长/带 rest tuple、普通对象（`Object.hasOwn` 自有属性：必填键存在、可选键缺失允许/存在时校验、额外键允许；空闭对象要求无键、空开对象接受任意非数组对象、`__proto__` 槽按自有属性校验）、可选/rest 参数（参数 tuple 最小/最大元数与尾部可选、rest 逐元素校验）、返回校验。
+- **支持矩阵（v1，与 guard / schema 同一子集）**：primitive（`number` 含 `NaN`/`±Infinity`）、字面量/nullish（非有限数字字面量与 guard/schema 一致落为完整 `number` 域）、声明 `any`、`never`、union、数组、无洞定长/带 rest tuple、普通对象（按结构校验声明的自有槽位：`Object.hasOwn` 必填键存在、可选键缺失允许/存在时校验；任意普通对象形状（空/非空、`open` 开/闭）均允许额外自有键；拒绝 null/数组；`__proto__` 槽按自有属性校验）、可选/rest 参数（参数 tuple 最小/最大元数与尾部可选、rest 逐元素校验）、返回校验。
 - **不支持（与 guard / schema 完全相同）：显式 error 诊断 + 该 entry fail-closed stub**：`unknown`/非声明 `any`、`fn`、`brand`、`eff`、对象 `view`/`index`/`internal`/`symbolKey`、tuple holes、环/深度 > 64、HOF/rest-args 签名、畸形字面量、空 entry 名。unsupported entry 仍导出 `<Ident>Args` / `<Ident>Return`，但 `~standard.validate` 对任何输入恒返回非空 `issues`（`never` 等价 fail-closed），并在生成文件头注释中记录诊断；不会退化成放行任何值的校验器。
 - **依赖边界**：投影包与生成产物均无运行时依赖；没有 `zod` 或其他可选运行时依赖，测试直接执行生成 ESM。
 - **测试**：`packages/standard/src/__tests__/standard-runtime.test.ts`（正负值、数值非有限、tuple/array、optional/nullish、rest、对象自有键/`__proto__`、includeReturn/命名、sync `~standard` 结构）、`standard-conformance.test.ts`（同一 fixture 表对照 dts 文本、guard 运行时与 schema 支持分类及接受/拒绝一致）、`standard-diagnostics.test.ts`（不支持形状与 guard/schema 诊断逐项对齐 + fail-closed 恒拒绝）。
@@ -82,9 +82,10 @@ EntrySemantics（已决策：route / widen / optional / rest / tuple / nullish /
 3. ✅ 落地 standard：复用 schema 骨架；同一 fixtures 断言分类一致。实现：独立包 `@nudojs/standard`（`projectStandard`，零 import 生成物，Standard Schema v1 `~standard`）。
 4. 任一面发现语义缺失（例如 literal range、Map/Set、generator brand、Date/RegExp 的运行时表达）→ 先在 `service/src/emit/semantic/` 增加共享决策/诊断并配单测，再由各渲染器消费。
 5. ✅ CLI 接线（2026-12-16）：`nudo export --format guard|schema|standard` 通过 `commands/export/projection-face.ts` 共享语义入口；`--include-return on|off`（默认 on）、schema `--dialect zod`（固定 zod，仅 schema）、`--out` 命名 `<stem>.nudo.<format>.js`、`--json` 输出 `{ file, format, dialect?, diagnostics[], entries[], written? }`；投影诊断按 error fail-closed（不发布产物、exit 1）。不提供 `--format all`；website 文档与 CLI reference 已同步。
+6. ✅ 校验器往返门禁已恢复：`pnpm run validator:roundtrip`（`scripts/validator-roundtrip.ts`，CI `Validator roundtrip`）执行 guard / zod / standard 生成产物，断言合法运行期值 100% 通过、变异非法值 100% 拒收。
 
 ## 非目标（本任务）
 
-- 不实现 migrate（CLI 接线已落地，见上）。
+- migrate 不并入 `nudo export --format`：migrate v1 已是独立包 `@nudojs/migrate`（bin `nudo-migrate`，见 [ecosystem-rebuild-roadmap.md](./ecosystem-rebuild-roadmap.md) §4），不属本投影校验器任务。
 - 不改动 guard v1 已定义的语义输入/矩阵；不把 guard 渲染器复制一份到其他包装。
 - 不恢复旧 `validator-policy.ts` / `projection-policy.ts` / `projection-roundtrip` 单体；共享行为只来自语义层与 guard 抽离后的 traversal。

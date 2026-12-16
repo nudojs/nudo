@@ -89,10 +89,12 @@ describe("issue #156：for…of + push 的元素域宽化（eval 面）", () => 
   });
 
   it("for(;;) / 计数循环同口径（control 路径不再烘焙 OOB undefined）", () => {
+    // arr 具体下标 xs[i] 可能越界（xs 可为空）⇒ 读值域并入 undefined；
+    // 这里测 control 路径的元素域 = 观测 push 域（不烘焙额外 unknown 臂）。
     const s = evalOf(
       `export function f(xs) { const out = []; for (let i = 0; i < xs.length; i++) out.push({ v: xs[i] }); return out; }`,
     );
-    expect(s).toBe("{ v: string }[]");
+    expect(s).toBe("{ v: string | undefined }[]");
   });
 
   it("obj 槽位绑定：acc.list.push(x) → { list: string[] }（顺序状态归一，不放大零元素成员）", () => {
@@ -101,7 +103,7 @@ describe("issue #156：for…of + push 的元素域宽化（eval 面）", () => 
     ).toBe("{ list: string[] }");
     expect(
       evalOf(`export function f(xs) { const acc = { list: [] }; for (let i = 0; i < xs.length; i++) acc.list.push(xs[i]); return acc; }`),
-    ).toBe("{ list: string[] }");
+    ).toBe("{ list: (string | undefined)[] }");
   });
 
   it("稳定字面量 push：元素域不取顶（1[]，原生全体为 1）", () => {
@@ -155,7 +157,7 @@ describe("issue #156 残留：参数位数组绑定的顺序状态收敛（无�
       `export function f(xs, out) { for (let i = 0; i < xs.length; i++) out.push({ v: xs[i] }); return out; }`,
       [strArrAbs, arrUnknownAbs],
     );
-    expect(s).toBe("(unknown | { v: string })[]");
+    expect(s).toBe("(unknown | { v: string | undefined })[]");
   });
 
   it("r3 while + 参数位 arr(unknown)：单臂", () => {
@@ -163,7 +165,7 @@ describe("issue #156 残留：参数位数组绑定的顺序状态收敛（无�
       `export function f(xs, out) { let i = 0; while (i < xs.length) { out.push({ v: xs[i] }); i++; } return out; }`,
       [strArrAbs, arrUnknownAbs],
     );
-    expect(s).toBe("(unknown | { v: string })[]");
+    expect(s).toBe("(unknown | { v: string | undefined })[]");
   });
 
   it("r4 本地拷贝 const acc = [...out]：同口径收敛", () => {

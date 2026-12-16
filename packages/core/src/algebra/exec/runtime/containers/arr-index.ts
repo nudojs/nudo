@@ -2,11 +2,11 @@
  * 下标读写与长度：$idx/$idxSet/$len + abstractLen。
  *
  * Invariants:
- * - 抽象下标读（arr 接收者）按元素域投影，不并入 oobUndef marker
- *   （BUG-362：TS 默认 noUncheckedIndexedAccess off ⇒ `xs[i]: T`；arr 形
- *   不建模数值空洞）。tuple 接收者长度已知，越界位仍显式读 undefined。
- *   已知规范下标仍按元素投影（split()[0] 等非空序列链不断）。
- * - arr 的具体下标读是**域分发**（xs[0]/xs[1] 同一 element Abs、不同
+ * - arr 接收者的下标读（具体或抽象）都可能越界（arr 形长度无界/可为空），
+ *   必须并入 oobUndef marker；只有 `indexProvablyInBounds` 同时证得
+ *   `i ≥ 0` 与 `i < len(a)` 时读取元素域（BUG-362 / issue #185）。tuple
+ *   接收者长度已知，越界位仍显式读 undefined。
+ * - arr 的每个下标读都是**域分发**（xs[0]/xs[1] 同一 element Abs、不同
  *   具体值）——markDomainShared 标记后 abstractLen 不 memo 共享 len#N
  *   （issue #175：否则 xs[0].length - xs[1].length 假折 0）。
  * - abstractLen memo 只对**绑定接收者**合法（跨读同 term sound）；
@@ -102,6 +102,14 @@ function indexProvablyInBounds(a: Abs, i: Abs): boolean {
     (p.op === "gt" && termEquals(p.a, lenTerm) && termEquals(p.b, it));
   if (i.pred && conjAtoms(i.pred).some(relates)) return true;
   return conjAtoms(currentExecPhi()).some(relates);
+}
+
+/** open arr 下标读值域：元素域 ∪ OOB marker（越界读得 undefined）。
+ * 元素域本身已是 `any`（无约束顶，已含 undefined）时不并入 marker：
+ * 并入会把 `any` 降成 sum（`any | undefined`），丢失 any 专属的成员/调用
+ * 诊断语义；值域无语义差别。调用方负责 markDomainShared（#175）。 */
+function joinArrIndexRead(element: Abs): Abs {
+  return element.shape.k === "any" ? element : joinAbs(element, oobUndef());
 }
 
 /** 下标读 a[i]；规范数组下标走精确投影，确定非下标键 → undefined，否则并所有元素；string[i] → 单字符 */
@@ -259,11 +267,14 @@ export function $idx(
       // （TS `noUncheckedIndexedAccess off` 的 `xs[i]: T` 口径）。
       // 缺任一事实保持 element ∪ OOB marker（负下标 / 越界仍可能）。
       if (indexProvablyInBounds(a, i)) return a.shape.element;
-      return joinAbs(a.shape.element, oobUndef());
+      return joinArrIndexRead(a.shape.element);
     }
-    // #175：具体下标读的元素投影是域分发（xs[0]/xs[1] 同一 element
-    // Abs、不同具体值）——标记后 abstractLen 不 memo 共享 len#N。
-    return markDomainShared(a.shape.element);
+    // 具体下标同样可能越界（arr 无已知长度/可为空）：元素域 ∪ OOB
+    // marker，不再假精确成元素域（`xs[0]` 读空数组得 undefined）。
+    // #175：下标读的元素投影是域分发（xs[0]/xs[1] 同一 element Abs、
+    // 不同具体值）——标记后 abstractLen 不 memo 共享 len#N。
+    const element = markDomainShared(a.shape.element);
+    return markDomainShared(joinArrIndexRead(element));
   }
   // TypedArray brand：元素域 = 元素 prim ∪ undefined（长度未建模，下标可能
   // 越界；此前落 brand 内层空 obj → exact undefined，经 + 折 exact NaN）

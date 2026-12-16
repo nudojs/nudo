@@ -1428,17 +1428,18 @@ describe("TS `export = <local>` 的出口面与 CJS `module.exports = <local>` �
   }
   {
     const { ts, cjs } = pair();
-    // 同口径比较走同一条推断通道：TS 侧显式 `--dts-authority nudo`（默认的 tsc 权威
-    // 对 `x: any` 的返回位给 `any`，比较的就是两个权威而不是两种写法）
+    // 同口径比较走同一条推断通道：TS 侧显式 `--dts-authority nudo`（Route A 下
+    // TS 注解被剥除，未约束形参与 CJS 侧同渲染 `unknown`，比较的就是两个出口面）
     const a = runCli(["export", "--format", "dts", "--dts-authority", "nudo", "--out", join(ts, "..", "out"), ts]);
     const b = runCli(["export", "--format", "dts", "--out", join(cjs, "..", "out"), cjs]);
     expect(a.status, a.stdout + a.stderr).toBe(0);
     expect(a.stdout).not.toContain("No exported declarations found");
     const dts = readFileSync(join(ts, "..", "out", "t.d.ts"), "utf-8");
-    expect(dts).toContain("declare function f(x: any): unknown;");
+    expect(dts).toContain("declare function f(x: unknown): unknown;");
     expect(dts).toContain("export = f;");
     expect(b.status, b.stdout + b.stderr).toBe(0);
     const cts = readFileSync(join(cjs, "..", "out", "t.d.cts"), "utf-8");
+    expect(cts).toContain("declare function f(x: unknown): unknown;");
     expect(cts).toContain("export = f;");
   }
   {

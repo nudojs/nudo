@@ -58,7 +58,8 @@ export const ABS14_BASELINE_CASES: readonly Abs14BaselineCase[] = [
     fnName: "first",
     source: "export function first(xs) { return xs[0]; }",
     args: () => [arrOf(numVar("q"))],
-    expectedPost: "number  = q  #path",
+    // open arr 下标读并入 OOB undefined（xs[0] 可越界）
+    expectedPost: "number | undefined  #partial  join(number | unknown)",
     covers: "数组元素域",
   },
   {

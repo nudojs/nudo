@@ -22,7 +22,8 @@ import {
 import { $arr } from "./arr-make.ts";
 import { $get } from "./member.ts";
 import { $call } from "../../call.ts";
-import { asAbsVal, litTruth, undef } from "../../../state/runtime-state.ts";
+import { joinAbs } from "../../../objects.ts";
+import { asAbsVal, litTruth, oobUndef, undef } from "../../../state/runtime-state.ts";
 import { errorTypeAbs } from "../../may-throw.ts";
 import {
   USER_ITER_MAX_STEPS,
@@ -52,12 +53,16 @@ export function $iterCheck(a: unknown, maxElements?: number): UserIterReader | n
   // 集合代表表（Set/Map brand：基数未知 / 元素可能碰撞）只声明元素域——
   // 表长不是真实长度，用户协议采集会把代表表当精确序列（`const [a, second]
   // = new Set(xs)` 折 undefined、`const [a, ...r]` 折 `[]`，均 wrong-exact）。
-  // 与不精确数组臂同口径：任意位的读值都是元素域，rest 退元素域数组
-  // （$arrRest 同一判据）。精确表不进本臂，仍走下方既有路径。
+  // 与不精确数组臂同口径：任意位的读值 = 元素域 ∪ OOB undefined（基数
+  // 未知 ⇒ 解构位可缺席），rest 退元素域数组（$arrRest 同一判据）。
+  // 精确表不进本臂，仍走下方既有路径。
   if ((isSetAbs(v) || isMapAbs(v)) && collectionExactLen(v) === undefined) {
     const domain = collectionElementJoin(v);
+    // 与 arr-index.ts joinArrIndexRead 同口径：any 已是顶，不降成 sum。
+    const read = (): Abs =>
+      domain.shape.k === "any" ? domain : joinAbs(domain, oobUndef());
     return {
-      get: (): Abs => domain,
+      get: (): Abs => read(),
       rest: (i: number): Abs => $arrRest(v, i),
     };
   }

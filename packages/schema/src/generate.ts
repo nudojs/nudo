@@ -56,13 +56,14 @@ function renderLiteral(value: LiteralValue): string {
 
 function renderObject(
   slots: readonly ProjectionObjSlot<string>[],
-  meta: { open: boolean },
+  _meta: { open: boolean },
   state: RenderState,
 ): string {
+  // Structural semantics: every plain object shape validates declared own
+  // slots and allows extra own keys. `meta.open` is analysis-only key-set
+  // completeness, not runtime exclusivity.
   if (slots.length === 0) {
-    if (meta.open) return "z.looseObject({})";
-    state.needsOwnHelper = true;
-    return "z.preprocess(__own, z.strictObject({}))";
+    return "z.looseObject({})";
   }
 
   const protoSlot = slots.find((slot) => slot.key === "__proto__");

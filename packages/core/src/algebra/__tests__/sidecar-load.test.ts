@@ -1396,6 +1396,89 @@ describe("侧车孤儿导出诊断", () => {
       r.issues.filter((i) => i.code === "nudo:contract-load" && i.message.includes("has no matching source function")),
     ).toEqual([]);
   });
+
+  it("归一化近似名（Fooo vs foo）→ error 级 contract-load 且 check 红", () => {
+    const { loadModule } = makeFiles({
+      "/t/case.nudo.js": `import { fn, number } from "@nudojs/core";\nexport const Fooo = fn({ x: number() }, number());`,
+    });
+    const r = checkSource("/t/case.js", `export function foo(x) { return x; }\n`, pTrue, {
+      loadModule,
+      fromFile: "/t/case.js",
+    });
+    const load = r.issues.filter((i) => i.code === "nudo:contract-load");
+    expect(load).toHaveLength(1);
+    expect(load[0]!.severity).toBe("error");
+    expect(load[0]!.message).toContain("'Fooo'");
+    expect(load[0]!.message).toContain("did you mean 'foo'");
+    expect(r.ok).toBe(false);
+  });
+
+  it("对象 getter 上的侧车袋成员契约绑不到入口 → error contract-load，不伪造入口/may-throw", () => {
+    const src = `export const api = { get double() { return "x"; } };\n`;
+    const { loadModule } = makeFiles({
+      "/t/accessor.nudo.js": `import { fn, number } from "@nudojs/core";\nexport const api = { double: fn({}, number()) };`,
+    });
+    const r = checkSource("/t/accessor.js", src, pTrue, {
+      loadModule,
+      fromFile: "/t/accessor.js",
+    });
+    expect(r.signatures).toEqual([]);
+    expect(r.ok).toBe(false);
+    const load = r.issues.filter((i) => i.code === "nudo:contract-load");
+    expect(load).toHaveLength(1);
+    expect(load[0]!.severity).toBe("error");
+    expect(load[0]!.message).toContain("export 'api' member 'double'");
+    expect(load[0]!.message).toContain("accessor 'api.double'");
+    expect(load[0]!.message).toContain("not enforced");
+    expect(
+      r.issues.filter((i) => i.code === "nudo:entry-may-throw" || i.code === "nudo:may-throw"),
+    ).toEqual([]);
+  });
+
+  it("远处无关的侧车 fn 导出仍按既有契约库策略静默", () => {
+    const { loadModule } = makeFiles({
+      "/t/far.nudo.js": `import { fn, number } from "@nudojs/core";\nexport const libraryHelper = fn({ x: number() }, number());`,
+    });
+    const r = checkSource("/t/far.js", `export function foo(x) { return x; }\n`, pTrue, {
+      loadModule,
+      fromFile: "/t/far.js",
+    });
+    expect(r.issues.filter((i) => i.code === "nudo:contract-load")).toEqual([]);
+    expect(r.ok).toBe(true);
+  });
+
+  it("对象方法袋成员契约不被绑定 → error 级 contract-load 并提示扁平导出（不静默）", () => {
+    const src = `export const api = { add(x) { return x + 1; } };\n`;
+    const { loadModule } = makeFiles({
+      "/t/objbag.nudo.js": `import { fn, number, string } from "@nudojs/core";\nexport const api = { add: fn({ x: string() }, number()) };`,
+    });
+    const r = checkSource("/t/objbag.js", src, pTrue, {
+      loadModule,
+      fromFile: "/t/objbag.js",
+    });
+    expect(r.ok).toBe(false);
+    const load = r.issues.filter((i) => i.code === "nudo:contract-load");
+    expect(load).toHaveLength(1);
+    expect(load[0]!.severity).toBe("error");
+    expect(load[0]!.message).toContain("export 'api' member 'add'");
+    expect(load[0]!.message).toContain("object-bag contracts bind class methods only");
+    expect(load[0]!.message).toContain("export const add = fn");
+  });
+
+  it("合法绑定保持静默：对象方法扁平键真绑定", () => {
+    const src = `export const api = { m(x) { return x; } };\n`;
+    const { loadModule } = makeFiles({
+      "/t/objmethod.nudo.js": `import { fn, number } from "@nudojs/core";\nexport const m = fn({ x: number() }, number());`,
+    });
+    const r = checkSource("/t/objmethod.js", src, pTrue, {
+      loadModule,
+      fromFile: "/t/objmethod.js",
+    });
+    expect(r.issues.filter((i) => i.code === "nudo:contract-load")).toEqual([]);
+    expect(
+      effectiveContract(src, "m", { loadModule, fromFile: "/t/objmethod.js", autoBind: true })?.source,
+    ).toBe("handwritten");
+  });
 }
 });
 

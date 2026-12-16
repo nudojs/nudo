@@ -641,6 +641,48 @@ function makeProject(): { dir: string; file: string } {
 
 
 // ---------------------------------------------------------------------------
+// 侧车契约静默丢失：未绑定的 fn() 约束 / 对象访问器契约必须让 check 红
+// ---------------------------------------------------------------------------
+describe("侧车契约静默丢失 ⇒ check 必须红（exit 1）", () => {
+  const CASES: ReadonlyArray<{ name: string; src: string; sidecar: string; msg: string }> = [
+    {
+      name: "归一化近似名 Fooo vs foo",
+      src: `export function foo(x) { return x; }\n`,
+      sidecar: `import { fn, number } from "@nudojs/core";\nexport const Fooo = fn({ x: number() }, number());\n`,
+      msg: "did you mean 'foo'",
+    },
+    {
+      name: "对象 getter 袋成员 double",
+      src: `export const api = { get double() { return "x"; } };\n`,
+      sidecar: `import { fn, number } from "@nudojs/core";\nexport const api = { double: fn({}, number()) };\n`,
+      msg: "accessor 'api.double'",
+    },
+  ];
+
+  it.each(CASES)("$name ⇒ error 级 nudo:contract-load + exit 1", ({ src, sidecar, msg }) => {
+    const dir = mkdtempSync(join(tmpdir(), "nudo-cli-sidecar-unbound-"));
+    try {
+      writeFileSync(
+        join(dir, "package.json"),
+        JSON.stringify({ name: "sidecar-unbound", private: true, type: "module" }),
+        "utf-8",
+      );
+      const file = join(dir, "a.js");
+      writeFileSync(file, src, "utf-8");
+      writeFileSync(join(dir, "a.nudo.js"), sidecar, "utf-8");
+      const r = runCliTsx(["check", file], { cwd: dir });
+      const out = `${r.stdout}\n${r.stderr}`;
+      expect(r.status).toBe(1);
+      expect(out).toContain("nudo:contract-load");
+      expect(out).toMatch(/ERROR|\[error\]|error:/i);
+      expect(out).toContain(msg);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
 // 类 getter 进入口面：针对 getter 的侧车契约被执法
 // ---------------------------------------------------------------------------
 describe("类 getter 进入口面：针对 getter 的侧车契约被执法", () => {
