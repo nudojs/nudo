@@ -7,6 +7,7 @@ import type { Abs } from "./abs.ts";
 import { abs } from "./abs.ts";
 import { litKeyString, termToString } from "./term.ts";
 import { predToString } from "./pred.ts";
+import { parseSource } from "./parse-source.ts";
 import {
   createScopedSlot,
   createScopedStateSlot,
@@ -85,11 +86,14 @@ export function withSpeculativeEvalObservability<R>(body: () => R): R {
   const forkCount = forkCountSlot.get();
   const forkObs = forkObsCountSlot.get();
   const forkNoted = forkTruncNotedSlot.get();
+  const summarySuspended = evalSummarySuspendedSlot.get();
   truncNoteQuietSlot.set(true);
+  evalSummarySuspendedSlot.set(true);
   try {
     return body();
   } finally {
     truncNoteQuietSlot.set(prevQuiet);
+    evalSummarySuspendedSlot.set(summarySuspended);
     loopTruncatedSlot.set(loopTruncated);
     forkCountSlot.set(forkCount);
     forkObsCountSlot.set(forkObs);
@@ -124,6 +128,8 @@ export type CallBudget = {
   readonly depth: number;
   /** 进入调用：cycle/超限 → 返回原因（并上报截断）；未命中 → undefined */
   enter(key: string, label: string): AbsTruncationReason | undefined;
+  /** 只读探测：同 key 现在进入会否被 cycle/depth/calls 拦截（不改任何计数/观测） */
+  wouldTruncate(key: string): AbsTruncationReason | undefined;
   exit(): void;
   /** 新执行会话：只清 depth/totalCalls/activeKeys（观测累计与上限保留） */
   resetSession(): void;
@@ -241,6 +247,15 @@ export function createCallBudget(config: CallBudgetLimits): CallBudget {
       totalCalls++;
       observedCalls++;
       return undefined;
+    },
+    wouldTruncate(key: string): AbsTruncationReason | undefined {
+      return activeKeys.includes(key)
+        ? "cycle"
+        : depth >= maxDepthLimit
+          ? "depth"
+          : totalCalls >= maxCallsLimit
+            ? "calls"
+            : undefined;
     },
     exit(): void {
       // 禁止负数：嵌套 reset 后 exit 会把 depth 打穿
@@ -454,6 +469,7 @@ export function resetAbsCallBudget(): void {
   // B 观测累计同轮生命周期（截断旗标跨执行会话 latch，宿主入口统一清）
   _evalCallProbe?.resetObservability();
   resetEvalForkBudget();
+  clearEvalSummary();
 }
 
 /**
@@ -758,6 +774,430 @@ export function enterCall(key: string, label: string): boolean {
 
 export function exitCall(): void {
   aBudgetSlot.get().budget.exit();
+}
+
+// --- 递归/HOF 有界求值摘要（per-scope；fail-closed） -------------------------
+/**
+ * 有界、健全的求值摘要缓存：
+ * - 只缓存**纯函数**的结果（显式 @nudo:pure、effectFree∧closed 回调、
+ *   或转译单元白名单静态判定的自递归纯函数），且结果只能是原语/原语和
+ *   （无可变对象身份），避免共享可变 Abs / 跳过副作用；
+ * - 键分两档：值基精确键（同值复用原 result）与参数域键（抽象原语实参，
+ *   结果经拓宽为 prim/unknown/partial 后复用；语义是上近似，不冒称精确）；
+ * - 活在 collector 作用域（publish:false）：交错分析互不串台、宿主入口
+ *   resetAbsCallBudget / resetEvalCallBudget 清账；有界 512 条 LRU；
+ * - 试算期（withSpeculativeEvalObservability）整体挂起：不得让试算结果
+ *   被摘要“救活”，也不得写入试算产物；
+ * - 环/预算守卫先于摘要：`wouldTruncate(key)` 非空时绝不走摘要，保证同 key
+ *   cycle 与 depth/calls 归因、计数与截断诊断逐字不变。
+ */
+const MAX_EVAL_SUMMARY_ENTRIES = 512;
+const evalSummarySlot = createScopedStateSlot<Map<string, Abs>>({
+  init: () => new Map(),
+  publish: false,
+});
+const evalSummarySuspendedSlot = createScopedStateSlot<boolean>({
+  init: () => false,
+  publish: false,
+});
+
+/** 摘要是否启用（试算/部分观测隔离期挂起） */
+export function isEvalSummaryEnabled(): boolean {
+  return !evalSummarySuspendedSlot.get();
+}
+
+export function getEvalSummary(key: string): Abs | undefined {
+  if (!isEvalSummaryEnabled()) return undefined;
+  const store = evalSummarySlot.get();
+  const hit = store.get(key);
+  if (hit === undefined) return undefined;
+  // LRU：命中移到队尾
+  store.delete(key);
+  store.set(key, hit);
+  return hit;
+}
+
+export function setEvalSummary(key: string, result: Abs): void {
+  if (!isEvalSummaryEnabled()) return;
+  const store = evalSummarySlot.get();
+  if (store.has(key)) store.delete(key);
+  store.set(key, result);
+  while (store.size > MAX_EVAL_SUMMARY_ENTRIES) {
+    const oldest = store.keys().next().value;
+    if (oldest === undefined) break;
+    store.delete(oldest);
+  }
+}
+
+/** 当前作用域清空摘要（宿主入口/显式 reset；不影响其它作用域） */
+export function clearEvalSummary(): void {
+  evalSummarySlot.get().clear();
+}
+
+/** 内部观测：摘要条数（测试/诊断） */
+export function getEvalSummarySize(): number {
+  return evalSummarySlot.get().size;
+}
+
+/** 摘要键：fnId + 值基精确键 / 参数域键。不可比值/域 ⇒ undefined（不缓存）。 */
+function primDomainTerm(a: Abs): string | undefined {
+  const pred = a.pred ? predToString(a.pred) : "";
+  const conf = a.conf;
+  const lit = a.term?.op === "lit" ? litKeyString(a.term.value) : "";
+  switch (a.shape.k) {
+    case "prim":
+      return `p:${a.shape.type}:${lit}|${pred}|${conf}`;
+    case "unknown":
+    case "any":
+      return `${a.shape.k}${a.term?.op === "lit" ? `:${lit}` : ""}|${pred}|${conf}`;
+    case "never":
+      return `never|${pred}|${conf}`;
+    case "sum": {
+      const parts: string[] = [];
+      for (const m of a.shape.members) {
+        if (m.shape.k === "prim" || m.shape.k === "never" || m.shape.k === "unknown" || m.shape.k === "any") {
+          const p = m.term?.op === "lit" ? litKeyString(m.term.value) : "";
+          parts.push(`${m.shape.k}:${m.shape.k === "prim" ? m.shape.type : ""}:${p}|${m.pred ? predToString(m.pred) : ""}|${m.conf}`);
+        } else return undefined;
+      }
+      return `sum[${parts.join(",")}]|${pred}|${conf}`;
+    }
+    default:
+      return undefined;
+  }
+}
+
+/** 值基精确键（同 pureValueKey 口径）；额外带 thisVal 值键。 */
+export function evalSummaryExactKey(fnId: string, args: Abs[], thisVal?: Abs, argSlice?: number): string | undefined {
+  const useArgs = argSlice !== undefined && argSlice < args.length ? args.slice(0, argSlice) : args;
+  const vk = pureValueKey(useArgs);
+  if (vk === undefined) return undefined;
+  if (thisVal === undefined) return `e|${fnId}|${vk}`;
+  const tk = pureValueKey([thisVal]);
+  return tk === undefined ? undefined : `e|${fnId}|${vk}|t=${tk}`;
+}
+
+/** 抽象原语参数域键（忽略 term 身份，保留 shape/pred/conf/lit）；不可域化 ⇒ undefined */
+export function evalSummaryDomainKey(fnId: string, args: Abs[], thisVal?: Abs): string | undefined {
+  if (thisVal !== undefined) return undefined;
+  const parts: string[] = [];
+  for (const a of args) {
+    const p = primDomainTerm(a);
+    if (p === undefined) return undefined;
+    parts.push(p);
+  }
+  return `d|${fnId}|${parts.join(";")}`;
+}
+
+/** 摘要结果拓宽：原语/原语和 → shape-only partial；unknown/any 去 term/pred；其余不缓存。 */
+export function widenEvalSummaryResult(a: Abs): Abs | undefined {
+  switch (a.shape.k) {
+    case "prim":
+      return abs({ ...a.shape }, undefined, undefined, a.conf === "opaque" ? "opaque" : "partial");
+    case "sum": {
+      const members: Abs[] = [];
+      for (const m of a.shape.members) {
+        if (m.shape.k === "prim") members.push(abs({ ...m.shape }, undefined, undefined, "partial"));
+        else if (m.shape.k === "never") members.push(m);
+        else return abs({ k: "unknown" }, undefined, undefined, "partial");
+      }
+      return members.length === 0
+        ? abs({ k: "unknown" }, undefined, undefined, "partial")
+        : abs({ k: "sum", members }, undefined, undefined, "partial");
+    }
+    case "unknown":
+    case "any":
+      return abs({ k: a.shape.k }, undefined, undefined, a.conf === "opaque" ? "opaque" : "partial");
+    default:
+      return undefined;
+  }
+}
+
+/** 精确键结果可缓存判定：仅无可变身份的原语，且非截断/降级 conf */
+export function isExactSummaryResult(a: Abs): boolean {
+  return a.shape.k === "prim" && (a.conf === "exact" || a.conf === "path" || a.conf === "widened");
+}
+
+/** 域摘要结果是否可缓存（拓宽后存在） */
+export function isDomainSummaryResult(a: Abs): boolean {
+  return a.shape.k === "prim" || a.shape.k === "sum" || a.shape.k === "unknown" || a.shape.k === "any";
+}
+
+/** A 路径摘要可用性：默认预算、非 delegate、未被环/深度/调用数拦截 */
+export function absSummaryReady(key: string): boolean {
+  if (!isEvalSummaryEnabled()) return false;
+  const st = aBudgetSlot.get();
+  if (st.delegate) return false;
+  const lim = st.budget.getLimits();
+  if (lim.maxDepth !== MAX_CALL_DEPTH || lim.maxCalls !== MAX_TOTAL_CALLS) return false;
+  return st.budget.wouldTruncate(key) === undefined;
+}
+
+/** A 路径摘要写入许可：默认预算、非 delegate */
+export function absSummaryStoreReady(): boolean {
+  if (!isEvalSummaryEnabled()) return false;
+  const st = aBudgetSlot.get();
+  if (st.delegate) return false;
+  const lim = st.budget.getLimits();
+  return lim.maxDepth === MAX_CALL_DEPTH && lim.maxCalls === MAX_TOTAL_CALLS;
+}
+
+/**
+ * 纯用户函数静态判据（转译产物白名单；失败关闭 ⇒ 不缓存）。
+ *
+ * 只接受「转译后函数体」仅含纯算子 helper / 自身 $callNamed 递归 / 本地
+ * 变量读写 / 控制流（if/try-catch/return）的函数：无成员读写、无其它调用、
+ * 无外层自由名（必须全部落在形参/体内声明/自名/白名单 helper）。这样缓存
+ * 结果不会跳过副作用、外部状态读取或抛错面。仅用于递归/回调摘要，不改变
+ * 原有求值路径（不满足即走既有预算/执行）。
+ */
+const PURE_TRANSPILED_HELPERS = new Set([
+  "$absVal", "$lit", "$fork", "$loopReturn", "$catchReturn", "$refineRel", "$refineRelComplement",
+  "$add", "$sub", "$mul", "$div", "$mod", "$pow", "$neg", "$bitnot", "$bitand", "$bitor",
+  "$bitxor", "$shl", "$shr", "$ushr", "$eq", "$ne", "$eqLoose", "$neLoose", "$lt", "$le",
+  "$gt", "$ge", "$not", "$typeof", "$toNumber", "$toNumeric", "$updateAdd", "$updateSub",
+  "$join", "$unknown",
+]);
+
+type AstRec = { type?: string; [k: string]: unknown };
+type PureCtx = { locals: Set<string>; selfName: string };
+
+function astRec(v: unknown): AstRec | undefined {
+  return v && typeof v === "object" && typeof (v as AstRec).type === "string"
+    ? (v as AstRec)
+    : undefined;
+}
+
+function astRecs(v: unknown): AstRec[] {
+  return Array.isArray(v) ? (v as unknown[]).map(astRec).filter((x): x is AstRec => x !== undefined) : [];
+}
+
+function pureFreshCtx(ctx: PureCtx): PureCtx {
+  return { locals: new Set(ctx.locals), selfName: ctx.selfName };
+}
+
+function pureNestedFn(node: AstRec, ctx: PureCtx): boolean {
+  if (node.id !== undefined && node.id !== null) return false;
+  const child = pureFreshCtx(ctx);
+  for (const p of astRecs(node.params)) {
+    if (p.type !== "Identifier" || typeof p.name !== "string") return false;
+    if (PURE_TRANSPILED_HELPERS.has(p.name) || p.name === child.selfName) return false;
+    child.locals.add(p.name);
+  }
+  const body = astRec(node.body);
+  if (!body) return false;
+  return body.type === "BlockStatement"
+    ? pureStmts(astRecs(body.body), child)
+    : pureExpr(body, child);
+}
+
+function pureSelfCall(node: AstRec, ctx: PureCtx): boolean {
+  if (ctx.selfName === "") return false;
+  const args = astRecs(node.arguments);
+  if (args.length < 3) return false;
+  const nameLit = args[0]!;
+  if (nameLit.type !== "StringLiteral" || nameLit.value !== ctx.selfName) return false;
+  const selfRef = args[1]!;
+  if (selfRef.type !== "Identifier" || selfRef.name !== ctx.selfName) return false;
+  if (ctx.locals.has(ctx.selfName)) return false;
+  const list = args[2]!;
+  if (list.type !== "ArrayExpression") return false;
+  for (const el of astRecs(list.elements)) {
+    if (!pureExpr(el, ctx)) return false;
+  }
+  for (let i = 3; i < args.length; i++) {
+    if (!pureExpr(args[i]!, ctx)) return false;
+  }
+  return true;
+}
+
+function pureCall(node: AstRec, ctx: PureCtx): boolean {
+  const callee = astRec(node.callee);
+  if (!callee) return false;
+  const args = astRecs(node.arguments);
+  if (callee.type === "Identifier" && typeof callee.name === "string") {
+    const name = callee.name;
+    if (name === "$callNamed") {
+      return pureSelfCall({ ...node, arguments: args }, ctx);
+    }
+    if (!PURE_TRANSPILED_HELPERS.has(name) || ctx.locals.has(name)) return false;
+    for (const a of args) {
+      if (!pureExpr(a, ctx)) return false;
+    }
+    return true;
+  }
+  if (callee.type === "ArrowFunctionExpression" || callee.type === "FunctionExpression") {
+    if (!pureNestedFn(callee, ctx)) return false;
+    for (const a of args) {
+      if (!pureExpr(a, ctx)) return false;
+    }
+    return true;
+  }
+  return false;
+}
+
+function pureExpr(node: AstRec, ctx: PureCtx): boolean {
+  switch (node.type) {
+    case "StringLiteral":
+    case "NumericLiteral":
+    case "BooleanLiteral":
+    case "NullLiteral":
+    case "BigIntLiteral":
+      return true;
+    case "Identifier":
+      return typeof node.name === "string" && ctx.locals.has(node.name);
+    case "CallExpression":
+      return pureCall(node, ctx);
+    case "UnaryExpression": {
+      const arg = astRec(node.argument);
+      return arg !== undefined && pureExpr(arg, ctx);
+    }
+    case "ConditionalExpression": {
+      const test = astRec(node.test);
+      const cons = astRec(node.consequent);
+      const alt = astRec(node.alternate);
+      return !!test && !!cons && !!alt && pureExpr(test, ctx) && pureExpr(cons, ctx) && pureExpr(alt, ctx);
+    }
+    case "ArrayExpression": {
+      const els = node.elements;
+      if (!Array.isArray(els)) return false;
+      for (const e of els) {
+        if (e === null) continue;
+        const er = astRec(e);
+        if (!er || !pureExpr(er, ctx)) return false;
+      }
+      return true;
+    }
+    case "ArrowFunctionExpression":
+    case "FunctionExpression":
+      return pureNestedFn(node, ctx);
+    case "AssignmentExpression": {
+      if (node.operator !== "=") return false;
+      const left = astRec(node.left);
+      const right = astRec(node.right);
+      return !!left && !!right && left.type === "Identifier" &&
+        typeof left.name === "string" && ctx.locals.has(left.name) &&
+        !PURE_TRANSPILED_HELPERS.has(left.name) && left.name !== ctx.selfName &&
+        pureExpr(right, ctx);
+    }
+    default:
+      return false;
+  }
+}
+
+function pureStmts(stmts: AstRec[], ctx: PureCtx): boolean {
+  for (const st of stmts) {
+    if (!pureStmt(st, ctx)) return false;
+  }
+  return true;
+}
+
+function pureStmt(node: AstRec, ctx: PureCtx): boolean {
+  switch (node.type) {
+    case "EmptyStatement":
+      return true;
+    case "ExpressionStatement": {
+      const e = astRec(node.expression);
+      return !!e && pureExpr(e, ctx);
+    }
+    case "ReturnStatement": {
+      const a = astRec(node.argument);
+      return a === undefined ? true : pureExpr(a, ctx);
+    }
+    case "BlockStatement":
+      return pureStmts(astRecs(node.body), pureFreshCtx(ctx));
+    case "VariableDeclaration": {
+      for (const d of astRecs(node.declarations)) {
+        const id = astRec(d.id);
+        if (!id || id.type !== "Identifier" || typeof id.name !== "string") return false;
+        if (PURE_TRANSPILED_HELPERS.has(id.name) || id.name === ctx.selfName) return false;
+        const init = astRec(d.init);
+        if (init !== undefined && !pureExpr(init, ctx)) return false;
+        ctx.locals.add(id.name);
+      }
+      return true;
+    }
+    case "IfStatement": {
+      const test = astRec(node.test);
+      const cons = astRec(node.consequent);
+      const alt = astRec(node.alternate);
+      if (!test || !cons || !pureExpr(test, ctx) || !pureStmt(cons, pureFreshCtx(ctx))) return false;
+      return alt === undefined ? true : pureStmt(alt, pureFreshCtx(ctx));
+    }
+    case "TryStatement": {
+      const block = astRec(node.block);
+      if (!block || !pureStmt(block, pureFreshCtx(ctx))) return false;
+      const handler = astRec(node.handler);
+      if (handler !== undefined) {
+        if (handler.param !== undefined && handler.param !== null) {
+          const p = astRec(handler.param);
+          if (!p || p.type !== "Identifier" || typeof p.name !== "string") return false;
+          if (PURE_TRANSPILED_HELPERS.has(p.name) || p.name === ctx.selfName) return false;
+          const hctx = pureFreshCtx(ctx);
+          hctx.locals.add(p.name);
+          const hb = astRec(handler.body);
+          if (!hb || !pureStmt(hb, hctx)) return false;
+        } else {
+          const hb = astRec(handler.body);
+          if (!hb || !pureStmt(hb, pureFreshCtx(ctx))) return false;
+        }
+      }
+      const finalizer = astRec(node.finalizer);
+      if (finalizer !== undefined && !pureStmt(finalizer, pureFreshCtx(ctx))) return false;
+      return handler !== undefined || finalizer !== undefined;
+    }
+    default:
+      return false;
+  }
+}
+
+const pureUserFnCache = new WeakMap<object, boolean>();
+
+/** 纯用户函数判定（转译产物）；失败关闭（解析失败/非纯 ⇒ false）。 */
+export function isPureUserFunction(fn: object): boolean {
+  const cached = pureUserFnCache.get(fn);
+  if (cached !== undefined) return cached;
+  let pure = false;
+  try {
+    const src = Function.prototype.toString.call(fn as (...a: never[]) => unknown);
+    if (typeof src === "string" && src.length > 0 && !src.includes("[native code]")) {
+      const file = parseSource(`(${src})`, { filename: "/nudo-summary.js" });
+      const stmt = file.program.body.length === 1 ? astRec(file.program.body[0]) : undefined;
+      const expr = stmt?.type === "ExpressionStatement" ? astRec(stmt.expression) : undefined;
+      if (
+        expr &&
+        (expr.type === "FunctionExpression" ||
+          expr.type === "ArrowFunctionExpression" ||
+          expr.type === "FunctionDeclaration")
+      ) {
+        const id = astRec(expr.id);
+        const selfName =
+          (id && id.type === "Identifier" && typeof id.name === "string" ? id.name : "") ||
+          (fn as { name?: string }).name ||
+          "";
+        pure = pureTranspiledFunctionNode(expr, selfName);
+      }
+    }
+  } catch {
+    pure = false;
+  }
+  pureUserFnCache.set(fn, pure);
+  return pure;
+}
+
+function pureTranspiledFunctionNode(root: AstRec, selfName: string): boolean {
+  if (selfName !== "" && PURE_TRANSPILED_HELPERS.has(selfName)) return false;
+  const ctx: PureCtx = { locals: new Set(), selfName };
+  for (const p of astRecs(root.params)) {
+    if (p.type !== "Identifier" || typeof p.name !== "string") return false;
+    if (PURE_TRANSPILED_HELPERS.has(p.name) || p.name === selfName) return false;
+    ctx.locals.add(p.name);
+  }
+  const body = astRec(root.body);
+  if (!body) return false;
+  return body.type === "BlockStatement"
+    ? pureStmts(astRecs(body.body), ctx)
+    : pureExpr(body, ctx);
 }
 
 // --- B $fork 总次数预算 -------------------------------------------------------

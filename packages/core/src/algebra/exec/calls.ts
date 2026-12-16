@@ -35,6 +35,16 @@ import {
   swapAbsCallBudget,
   getAbsCallBudgetStats,
   withSpeculativeEvalObservability,
+  isEvalSummaryEnabled,
+  getEvalSummary,
+  setEvalSummary,
+  clearEvalSummary,
+  evalSummaryExactKey,
+  evalSummaryDomainKey,
+  widenEvalSummaryResult,
+  isExactSummaryResult,
+  isDomainSummaryResult,
+  isPureUserFunction,
   type CallBudget,
 } from "../call-budget.ts";
 import {
@@ -42,7 +52,7 @@ import {
   pushCallLoc,
   popCallLoc,
 } from "./member-diag.ts";
-import { throwExitsMark, tryMarksAls, isNudoThrow, pushThrowExit } from "../state/runtime-state.ts";
+import { throwExitsMark, peekThrowExitsSince, tryMarksAls, isNudoThrow, pushThrowExit } from "../state/runtime-state.ts";
 import {
   isModuleInit,
   isInjectedModuleValue,
@@ -85,6 +95,7 @@ const pureCallMemo = createPureMemo();
 /** 清空 pure memo（宿主入口 / 会话缓存失效；清**全部**实例——两条调用路径） */
 export function clearPureCallMemo(): void {
   clearAllPureMemos();
+  clearEvalSummary();
 }
 
 /** 调用点 collector（作用域化：runWithCollectorScope 内各分析互不串台；
@@ -751,6 +762,7 @@ export function resetEvalCallBudget(): void {
   // pure memo 同轮生命周期（宿主入口清零，防长驻进程无界膨胀；
   // clearPureMemo 已清全部实例——两个 clear API 共享同一清理面）
   clearPureMemo();
+  clearEvalSummary();
 }
 
 /** @nudo:budget：在 run 期间抬高 B 路径 depth/calls 上限；finally 恢复 */
@@ -947,6 +959,60 @@ function evalCallBudgetKey(name: string, fn: unknown, args: Abs[]): string {
   return callBudgetKey(name, id, args);
 }
 
+/** B 摘要可用性前置：默认预算（@nudo:budget/试算不参与摘要，保持既有归因） */
+function evalSummaryBudgetActive(): boolean {
+  if (!isEvalSummaryEnabled()) return false;
+  const st = evalBudgetSlot.get();
+  if (st.delegate) return false;
+  const lim = st.budget.getLimits();
+  return lim.maxDepth === MAX_EVAL_CALL_DEPTH && lim.maxCalls === MAX_EVAL_TOTAL_CALLS;
+}
+
+function evalSummaryBudgetReady(key: string): boolean {
+  if (!evalSummaryBudgetActive()) return false;
+  return evalBudgetSlot.get().budget.wouldTruncate(key) === undefined;
+}
+
+type NamedEvalSummaryPlan = { key: string; kind: "exact" | "domain" };
+
+/**
+ * 命名调用（$callNamed 用户 JS 函数）的递归摘要计划：
+ * 仅自递归且通过转译产物纯白名单的函数；键优先值基精确键，否则抽象原语
+ * 参数域键；都不可判 → undefined（走既有预算路径）。
+ */
+function namedEvalSummaryPlan(
+  name: string,
+  fn: unknown,
+  args: Abs[],
+): NamedEvalSummaryPlan | undefined {
+  if (typeof fn !== "function") return undefined;
+  if ((fn as { name?: string }).name !== name) return undefined;
+  let src = "";
+  try {
+    src = Function.prototype.toString.call(fn);
+  } catch {
+    return undefined;
+  }
+  if (!src.includes(`$callNamed(${JSON.stringify(name)}`)) return undefined;
+  if (!isPureUserFunction(fn as object)) return undefined;
+  const id = evalStableId(fn as object);
+  const exact = evalSummaryExactKey(id, args);
+  if (exact !== undefined) return { key: exact, kind: "exact" };
+  const domain = evalSummaryDomainKey(id, args);
+  if (domain !== undefined) return { key: domain, kind: "domain" };
+  return undefined;
+}
+
+function storeNamedEvalSummary(plan: NamedEvalSummaryPlan, result: Abs): void {
+  if (!evalSummaryBudgetActive()) return;
+  if (plan.kind === "exact") {
+    if (isExactSummaryResult(result)) setEvalSummary(plan.key, result);
+  } else if (isDomainSummaryResult(result)) {
+    const widened = widenEvalSummaryResult(result);
+    if (widened !== undefined) setEvalSummary(plan.key, widened);
+  }
+}
+
 /** 进入命名调用：cycle/超限 → 不执行，返回 opaque（并上报截断）。
  *  $new 的宿主函数 [[Construct]] 体执行共用（Bug 16，递归构造深度守卫）。
  *  归因（#158）：cycle=同 name+arg 指纹已在栈上（预算抬不动），先于
@@ -1039,16 +1105,35 @@ export function $callNamed(
         // NudoThrow）；抽象实参保守 unknown + may。见 callHostGlobalLiteralOnly。
         result = callHostGlobalLiteralOnly(name, fn as (...a: unknown[]) => unknown, args);
       } else {
-        const entered = evalEnterCall(name, fn, execArgs);
-        if (!entered.ok) {
-          result = evalTruncatedAbs();
+        const plan = evalSummaryBudgetActive()
+          ? namedEvalSummaryPlan(name, fn, execArgs)
+          : undefined;
+        const budgetKey = plan ? evalCallBudgetKey(name, fn, execArgs) : undefined;
+        const summaryReady = plan !== undefined && budgetKey !== undefined
+          ? evalSummaryBudgetReady(budgetKey)
+          : false;
+        const hit = summaryReady && plan ? getEvalSummary(plan.key) : undefined;
+        if (hit !== undefined) {
+          result = hit;
         } else {
-          try {
-            // 嵌套 求值引擎函数：调用边界收 NudoReturn，不得污染 caller。
-            // #123：执行实参 = 契约面采用后（仅无信息位被声明面替换）。
-            result = callAtFunctionBoundary(() => (fn as (...a: Abs[]) => Abs)(...execArgs));
-          } finally {
-            evalExitCall();
+          const entered = evalEnterCall(name, fn, execArgs);
+          if (!entered.ok) {
+            result = evalTruncatedAbs();
+          } else {
+            try {
+              // 嵌套 求值引擎函数：调用边界收 NudoReturn，不得污染 caller。
+              // #123：执行实参 = 契约面采用后（仅无信息位被声明面替换）。
+              result = callAtFunctionBoundary(() => (fn as (...a: Abs[]) => Abs)(...execArgs));
+              if (
+                summaryReady &&
+                plan &&
+                peekThrowExitsSince(throwMark).length === 0
+              ) {
+                storeNamedEvalSummary(plan, result);
+              }
+            } finally {
+              evalExitCall();
+            }
           }
         }
       }

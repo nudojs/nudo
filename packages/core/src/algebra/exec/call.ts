@@ -39,6 +39,16 @@ import {
   exitCall,
   truncatedAbs,
   stableCallId,
+  absSummaryReady,
+  absSummaryStoreReady,
+  getEvalSummary,
+  setEvalSummary,
+  clearEvalSummary,
+  evalSummaryExactKey,
+  evalSummaryDomainKey,
+  widenEvalSummaryResult,
+  isExactSummaryResult,
+  isDomainSummaryResult,
 } from "../call-budget.ts";
 import { refreshLiveImports } from "./live-imports.ts";
 import { proxyPartsOf, proxyTrapOf } from "../state/match-iter.ts";
@@ -51,6 +61,7 @@ const pureMemo = createPureMemo();
 /** 清空 pure memo（宿主入口 / 会话缓存失效；清**全部**实例——两条调用路径） */
 export function clearPureMemo(): void {
   clearAllPureMemos();
+  clearEvalSummary();
 }
 
 /**
@@ -240,6 +251,46 @@ function callProxyAbs(proxy: Abs, args: Abs[], thisVal: Abs | undefined): Abs {
   return $call(parts.target, args, thisVal);
 }
 
+type AbsSummaryPlan = { key: string; kind: "exact" | "domain" };
+
+/**
+ * Abs 路径摘要资格（窄前提，失败关闭）：
+ * - @nudo:pure 显式纯契约；或
+ * - effectFree∧closed 的转译回调（无写、无调用、不读外层可变状态）。
+ * 仅 effectFree∧closed 可按「声明形参数」裁掉 HOF 多传的尾部实参（闭包
+ * 保证不读 arguments；rest 形参直接放弃摘要，保留全部实参）。
+ */
+function absSummarySlice(fn: Abs, impl: { effectFree?: boolean; closed?: boolean; bindThis?: boolean; pureName?: string } | undefined): number | undefined | null {
+  if (impl?.pureName) return undefined;
+  if (impl?.effectFree !== true || impl?.closed !== true || impl?.bindThis === true) return null;
+  const params = fn.shape.k === "fn" && Array.isArray(fn.shape.params) ? fn.shape.params : [];
+  if (params.some((p) => p.startsWith("..."))) return null;
+  return params.length;
+}
+
+function absSummaryPlan(
+  fnId: string,
+  args: Abs[],
+  thisVal: Abs | undefined,
+  slice: number | undefined,
+): AbsSummaryPlan | undefined {
+  const exact = evalSummaryExactKey(fnId, args, thisVal, slice);
+  if (exact !== undefined) return { key: exact, kind: "exact" };
+  const useArgs = slice !== undefined && slice < args.length ? args.slice(0, slice) : args;
+  const domain = evalSummaryDomainKey(fnId, useArgs, thisVal);
+  return domain === undefined ? undefined : { key: domain, kind: "domain" };
+}
+
+function storeAbsSummary(plan: AbsSummaryPlan, result: Abs): void {
+  if (!absSummaryStoreReady()) return;
+  if (plan.kind === "exact") {
+    if (isExactSummaryResult(result)) setEvalSummary(plan.key, result);
+  } else if (isDomainSummaryResult(result)) {
+    const widened = widenEvalSummaryResult(result);
+    if (widened !== undefined) setEvalSummary(plan.key, widened);
+  }
+}
+
 function $callDispatch(fn: Abs, args: Abs[], thisVal?: Abs): Abs {
   // Bug 46：bindThis impl 的 receiver 统一经 thisVal 通道注入（调用点
   // 正确，不再由调用方手工前插）：成员调用 $invoke 传接收者；直接调用 /
@@ -332,12 +383,24 @@ function $callDispatch(fn: Abs, args: Abs[], thisVal?: Abs): Abs {
   // apply 钩子（mock withArgs / $fnVal / 桥接导出）：按实参派发。
   // 预算键用 fn 对象身份（anon#N 会把不同同元函数误判 cycle）。
   if (impl?.apply) {
-    const key = callBudgetKey("absfn", impl.fingerprint ?? stableCallId(fn as object), args);
+    const fnId = impl.fingerprint ?? stableCallId(fn as object);
+    const key = callBudgetKey("absfn", fnId, args);
     const label = (fn.shape as { name?: string }).name ?? "anonymous";
+    const slice = absSummarySlice(fn, impl);
+    const summaryPlan = slice === null ? undefined : absSummaryPlan(fnId, args, thisVal, slice);
+    const summaryReady = summaryPlan !== undefined && absSummaryReady(key);
+    if (summaryReady && summaryPlan) {
+      const hit = getEvalSummary(summaryPlan.key);
+      if (hit !== undefined) return hit;
+    }
     if (!enterCall(key, label)) return truncatedAbs();
+    const throwMark = throwExitsMark();
     try {
       try {
         const full = normalizeApplyReturn(impl.apply(args, thisVal));
+        if (summaryReady && summaryPlan && peekThrowExitsSince(throwMark).length === 0 && full.throws.shape.k === "never") {
+          storeAbsSummary(summaryPlan, full.abs);
+        }
         if (memoEntry) pureMemo.set(memoEntry, full);
         // H1：throws 面经返回值通道统一路由（不再由各桥自行 re-throw / pushThrowExit）
         return routeApplyThrows(full.abs, full.throws);
@@ -355,8 +418,16 @@ function $callDispatch(fn: Abs, args: Abs[], thisVal?: Abs): Abs {
   // 进预算（$invoke→$call 递归、回调 $call 递归不得裸奔栈溢出）。
   const compiled = compiledBodyOf(impl);
   if (compiled) {
-    const key = callBudgetKey("absbody", impl.fingerprint ?? stableCallId(fn as object), args);
+    const fnId = impl.fingerprint ?? stableCallId(fn as object);
+    const key = callBudgetKey("absbody", fnId, args);
     const label = (fn.shape as { name?: string }).name ?? "anonymous";
+    const slice = absSummarySlice(fn, impl);
+    const summaryPlan = slice === null ? undefined : absSummaryPlan(fnId, args, thisVal, slice);
+    const summaryReady = summaryPlan !== undefined && absSummaryReady(key);
+    if (summaryReady && summaryPlan) {
+      const hit = getEvalSummary(summaryPlan.key);
+      if (hit !== undefined) return hit;
+    }
     if (!enterCall(key, label)) return truncatedAbs();
     // body 抛错与 apply 路径对齐：NudoThrow 原样 rethrow，由调用边界
     // （callAtFunctionBoundary / callTranspiledExportFull / 用户 try/catch）
@@ -371,6 +442,9 @@ function $callDispatch(fn: Abs, args: Abs[], thisVal?: Abs): Abs {
       // NudoReturn 收成返回值、帧内 exits join、throwExits 转发——
       // 与 apply 路径（callAtFunctionBoundary 包裹）同口径。
       const r = callAtFunctionBoundary(() => compiled(args));
+      if (summaryReady && summaryPlan && peekThrowExitsSince(throwMark).length === 0) {
+        storeAbsSummary(summaryPlan, r);
+      }
       // always-throw 在异常前不缓存；may-throw 捕获 throws 面入缓存。
       if (memoEntry) pureMemo.set(memoEntry, makeAbsApplyResult(r, joinThrowsSince(throwMark)));
       return r;
