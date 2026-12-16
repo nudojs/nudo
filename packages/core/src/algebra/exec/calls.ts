@@ -968,12 +968,35 @@ function evalSummaryBudgetActive(): boolean {
   return lim.maxDepth === MAX_EVAL_CALL_DEPTH && lim.maxCalls === MAX_EVAL_TOTAL_CALLS;
 }
 
-function evalSummaryBudgetReady(key: string): boolean {
-  if (!evalSummaryBudgetActive()) return false;
+/** 资格已判定为 active 后：当前预算下同 key 是否未被 cycle/depth/calls 拦截 */
+function evalSummaryBudgetReady(key: string, active: boolean): boolean {
+  if (!active) return false;
   return evalBudgetSlot.get().budget.wouldTruncate(key) === undefined;
 }
 
 type NamedEvalSummaryPlan = { key: string; kind: "exact" | "domain" };
+type NamedSummaryEligibility = { name: string; eligible: boolean };
+
+/** 命名摘要资格缓存：按 fn 对象缓存 toString/自调用/纯白名单判定结果 */
+const namedSummaryEligibilityCache = new WeakMap<object, NamedSummaryEligibility>();
+
+function isNamedSummaryEligible(fn: Function, name: string): boolean {
+  const cached = namedSummaryEligibilityCache.get(fn);
+  if (cached !== undefined && cached.name === name) return cached.eligible;
+  let eligible = false;
+  let src = "";
+  try {
+    src = Function.prototype.toString.call(fn);
+  } catch {
+    namedSummaryEligibilityCache.set(fn, { name, eligible: false });
+    return false;
+  }
+  if (src.includes(`$callNamed(${JSON.stringify(name)}`) && isPureUserFunction(fn)) {
+    eligible = true;
+  }
+  namedSummaryEligibilityCache.set(fn, { name, eligible });
+  return eligible;
+}
 
 /**
  * 命名调用（$callNamed 用户 JS 函数）的递归摘要计划：
@@ -987,14 +1010,7 @@ function namedEvalSummaryPlan(
 ): NamedEvalSummaryPlan | undefined {
   if (typeof fn !== "function") return undefined;
   if ((fn as { name?: string }).name !== name) return undefined;
-  let src = "";
-  try {
-    src = Function.prototype.toString.call(fn);
-  } catch {
-    return undefined;
-  }
-  if (!src.includes(`$callNamed(${JSON.stringify(name)}`)) return undefined;
-  if (!isPureUserFunction(fn as object)) return undefined;
+  if (!isNamedSummaryEligible(fn, name)) return undefined;
   const id = evalStableId(fn as object);
   const exact = evalSummaryExactKey(id, args);
   if (exact !== undefined) return { key: exact, kind: "exact" };
@@ -1105,12 +1121,13 @@ export function $callNamed(
         // NudoThrow）；抽象实参保守 unknown + may。见 callHostGlobalLiteralOnly。
         result = callHostGlobalLiteralOnly(name, fn as (...a: unknown[]) => unknown, args);
       } else {
-        const plan = evalSummaryBudgetActive()
+        const summaryActive = evalSummaryBudgetActive();
+        const plan = summaryActive
           ? namedEvalSummaryPlan(name, fn, execArgs)
           : undefined;
         const budgetKey = plan ? evalCallBudgetKey(name, fn, execArgs) : undefined;
         const summaryReady = plan !== undefined && budgetKey !== undefined
-          ? evalSummaryBudgetReady(budgetKey)
+          ? evalSummaryBudgetReady(budgetKey, summaryActive)
           : false;
         const hit = summaryReady && plan ? getEvalSummary(plan.key) : undefined;
         if (hit !== undefined) {

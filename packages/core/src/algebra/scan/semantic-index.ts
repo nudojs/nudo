@@ -973,12 +973,20 @@ export function buildSemanticIndex(file: File): SemanticIndex {
  * 构建（或命中同 File 的缓存）入口 / 导出轻量索引。规则与
  * {@link buildSemanticIndex} 共用同一次遍历实现，只跳过绑定面与其它重字段的
  * 收集 ⇒ 结果与完整索引的 `entries` / `entryInfos` / `unnamedExportMembers`
- * 逐项相同。纯读 AST，不改写节点、不触发求值。
+ * 逐项相同。完整索引已缓存时直接投影这三个字段，不再二次遍历 AST；入口索引
+ * 先建时仍走轻量路径，不触发完整构建。纯读 AST，不改写节点、不触发求值。
  */
 export function buildEntryExportIndex(file: File): EntryExportIndex {
   const hit = entryIndexCache.get(file);
   if (hit) return hit;
-  const built = buildIndex(file, "entry");
+  const fullHit = indexCache.get(file);
+  const built: EntryExportIndex = fullHit
+    ? {
+        entries: fullHit.entries,
+        entryInfos: fullHit.entryInfos,
+        unnamedExportMembers: fullHit.unnamedExportMembers,
+      }
+    : buildIndex(file, "entry");
   entryIndexCache.set(file, built);
   return built;
 }
@@ -1187,9 +1195,10 @@ function buildIndex(file: File, mode: "full" | "entry"): SemanticIndex | EntryEx
   const refs = new Map<NodeId, SymbolId>();
   const refByOffset = new Map<number, SymbolId>();
   const exportSlots = new Map<ExportSlot, SymbolId>();
-  const exportSlotInfos = new Map<ExportSlot, ExportSlotInfo>();
+  /** 完整索引的导出槽表；入口索引只需要边界本地名（见 collectExportSlotInfos）。 */
+  const exportSlotInfos = full ? new Map<ExportSlot, ExportSlotInfo>() : undefined;
   /** 见 {@link SemanticIndex.cjsSlotAliases}（collectExportSlotInfos 顶层语句扫描写入）。 */
-  const cjsSlotAliasesNamed = new Map<string, string>();
+  const cjsSlotAliasesNamed = full ? new Map<string, string>() : undefined;
   let cjsSlotAliasDefaultInner: string | undefined;
   let cjsSlotAliasDefaultLocal: string | undefined;
   let cjsSlotAliasDefaultLocalSeen = false;
@@ -1334,23 +1343,21 @@ function buildIndex(file: File, mode: "full" | "entry"): SemanticIndex | EntryEx
   }
 
   /**
-   * 导出槽表先于 walk 建立：入口表登记点要读「以本地绑定名到达模块边界」的
-   * 事实，而导出语句可以晚于声明（`function f() {}` 之后的 `export { f }`）。
-   * 槽表只读 programBody，不依赖 walk 状态。
-   */
-  collectExportSlotInfos();
-  /**
    * 以本地绑定名到达模块边界的名字：ESM 声明导出的绑定、`export { f as g }`
    * 的本地名、`export default f` 的 f——取导出槽表的声明侧名字。CJS 出口槽
    * 的 `local` 是槽键而不是绑定名，不在此列；`module.exports = f` 的 f 由
    * walk 的槽赋值分支补记（声明可以晚于赋值）。
    */
   const boundaryLocals = new Set<string>();
-  for (const info of exportSlotInfos.values()) {
-    if ((info.kind === "value" || info.kind === "default") && info.local) {
-      boundaryLocals.add(info.local);
-    }
-  }
+  /** 入口索引只需重复槽的首登语义（不建槽信息对象）：记已登记的槽名。 */
+  const entrySlotSeen = full ? undefined : new Set<string>();
+
+  /**
+   * 导出槽表先于 walk 建立：入口表登记点要读「以本地绑定名到达模块边界」的
+   * 事实，而导出语句可以晚于声明（`function f() {}` 之后的 `export { f }`）。
+   * 槽表只读 programBody，不依赖 walk 状态。
+   */
+  collectExportSlotInfos();
 
   /** 标识符右值解析到的模块级可调用声明（形态 / 值节点 / 顶层语句）。 */
   interface ReferencedDeclaration {
@@ -3038,14 +3045,25 @@ function buildIndex(file: File, mode: "full" | "entry"): SemanticIndex | EntryEx
       reexport?: { source: string; imported: string },
       exportedNode?: AnyNode,
     ): void => {
-      if (!slot || exportSlotInfos.has(slot)) return;
-      exportSlotInfos.set(slot, {
-        slot,
-        local: local === "" ? NO_LOCAL : (local as LocalBinding),
-        kind,
-        ...(reexport ? { source: reexport.source, imported: reexport.imported } : {}),
-        ...(exportedNode ? { exportedNode: exportedNode as unknown as Node } : {}),
-      });
+      if (!slot) return;
+      if (full) {
+        const infos = exportSlotInfos!;
+        if (infos.has(slot)) return;
+        infos.set(slot, {
+          slot,
+          local: local === "" ? NO_LOCAL : (local as LocalBinding),
+          kind,
+          ...(reexport ? { source: reexport.source, imported: reexport.imported } : {}),
+          ...(exportedNode ? { exportedNode: exportedNode as unknown as Node } : {}),
+        });
+      } else {
+        const seen = entrySlotSeen!;
+        if (seen.has(slot)) return;
+        seen.add(slot);
+      }
+      if ((kind === "value" || kind === "default") && local !== "") {
+        boundaryLocals.add(local);
+      }
     };
     const sourceText = (n: AnyNode | undefined): string | undefined =>
       n && typeof n.value === "string" ? n.value : undefined;
@@ -3098,8 +3116,8 @@ function buildIndex(file: File, mode: "full" | "entry"): SemanticIndex | EntryEx
         if (isExportsObject) {
           const slot = aliasIdentName(isNode(left.property) ? left.property : undefined);
           const local = aliasIdentName(right);
-          if (slot && local && !cjsSlotAliasesNamed.has(local)) {
-            cjsSlotAliasesNamed.set(local, slot);
+          if (slot && local && !cjsSlotAliasesNamed!.has(local)) {
+            cjsSlotAliasesNamed!.set(local, slot);
           }
         }
       }
@@ -3223,7 +3241,7 @@ function buildIndex(file: File, mode: "full" | "entry"): SemanticIndex | EntryEx
         const left = isNode(expr.left) ? expr.left : undefined;
         const right = isNode(expr.right) ? expr.right : undefined;
         if (!left || !right) continue;
-        recordCjsSlotAlias(left, right);
+        if (full) recordCjsSlotAlias(left, right);
         const prop = cjsKey(left);
         if (prop && prop !== "default") {
           add(prop, prop, "cjs");
@@ -3256,13 +3274,13 @@ function buildIndex(file: File, mode: "full" | "entry"): SemanticIndex | EntryEx
   const ownerFacts = buildOwnerFacts();
 
   return {
-    symbols, refs, refByOffset, exportSlots, exportSlotInfos, imports, declarations,
+    symbols, refs, refByOffset, exportSlots, exportSlotInfos: exportSlotInfos!, imports, declarations,
     declarationInits,
     declarationOrder, scopes, scopeBindings, occurrences, topLevelBindingDecls,
     exportSpecifiers, entries, entryInfos, unnamedExportMembers,
     cjsObjectExportMembers: [...new Set(cjsObjectExportMembers)], exportedObjectMembers,
     cjsSlotAliases: {
-      named: cjsSlotAliasesNamed,
+      named: cjsSlotAliasesNamed!,
       defaultInner: cjsSlotAliasDefaultInner,
       defaultLocal: cjsSlotAliasDefaultLocal,
     },

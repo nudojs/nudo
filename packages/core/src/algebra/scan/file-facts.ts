@@ -19,7 +19,7 @@
  */
 import type { File, Node } from "@babel/types";
 import { maskStringsKeepComments } from "../format/code-text.ts";
-import { parseModeFor } from "../parse-source.ts";
+import { filenameParseVariant } from "../parse-source.ts";
 import {
   getSourceRecord,
   invalidateSourceFacts,
@@ -57,23 +57,12 @@ function factKey(name: string): string {
 /**
  * Filename dimension that can change a parsed AST / source-derived result.
  *
- * Mirrors `parse-source.ts`'s cache-key ingredients exactly: plugin mode
- * (`parseModeFor`) plus extension class (`.cjs`/`.cts` script bias vs
- * `.mjs`/`.mts` module bias vs neutral). SourceType for the neutral class is
- * derived from source text alone, so those filenames safely share a fact.
+ * Delegates to `parse-source.ts`'s shared variant tag so cache keys and
+ * FileFacts facts always agree on plugin mode (`parseModeFor`) plus extension
+ * class (`.cjs`/`.cts` script bias vs `.mjs`/`.mts` module bias vs neutral).
  */
-function extClassOf(filename: string | undefined): "cjs" | "mjs" | "other" {
-  const lower = (filename ?? "").toLowerCase();
-  return lower.endsWith(".cjs") || lower.endsWith(".cts")
-    ? "cjs"
-    : lower.endsWith(".mjs") || lower.endsWith(".mts")
-      ? "mjs"
-      : "other";
-}
-
-/** Deterministic variant tag for facts whose value depends on `filename`. */
 export function filenameFactVariant(filename: string | undefined): string {
-  return `${parseModeFor(filename)}:${extClassOf(filename)}`;
+  return filenameParseVariant(filename);
 }
 
 // ── Generic fact accessors ──────────────────────────────────────────────────
@@ -96,7 +85,15 @@ export function peekSourceFact<T>(source: string, name: string): T | undefined {
 // AST identity → fact map. Kept in a let-binding so tests/tools can reset it.
 let astFactMaps = new WeakMap<File, Map<string, unknown>>();
 
-/** Compute-or-read an AST-derived fact keyed by Babel `File` identity. */
+/**
+ * Compute-or-read an AST-derived fact keyed by Babel `File` identity.
+ *
+ * Read-only contract: the stored value is shared by every caller for the same
+ * `File`, so callers MUST treat it as immutable (do not mutate returned
+ * arrays/maps/sets/objects). This generic layer does not deep-freeze arbitrary
+ * computed values or AST-bearing graphs; FileFacts' own binding containers are
+ * frozen at their construction sites below.
+ */
 export function getFileFact<T>(file: File, name: string, compute: () => T): T {
   let map = astFactMaps.get(file);
   if (map === undefined) {
@@ -194,28 +191,32 @@ function leadingSliceStart(stmt: Node, decl: Node): number {
 
 /** Top-level function binding (own slice per declarator; shared by fingerprint/reachability). */
 export type TopFnBinding = {
-  name: string;
-  fnNode: Node;
+  readonly name: string;
+  readonly fnNode: Node;
   /** Statement hosting this binding (Program.body direct child / export wrapper). */
-  stmt: Node;
+  readonly stmt: Node;
   /** own-slice start (first declarator includes statement leading comments). */
-  sliceStart: number;
+  readonly sliceStart: number;
   /** own-slice end (clamped by `Math.max(end, sliceStart)`). */
-  sliceEnd: number;
+  readonly sliceEnd: number;
 };
 
 export type TopLevelClassBinding = {
-  name: string;
-  node: Node;
-  stmt: Node;
+  readonly name: string;
+  readonly node: Node;
+  readonly stmt: Node;
 };
 
+/**
+ * Frozen top-level binding survey. Arrays and entry objects are frozen;
+ * AST nodes inside are shared with the `File` and intentionally NOT frozen.
+ */
 export type TopLevelBindings = {
-  fns: TopFnBinding[];
-  classes: TopLevelClassBinding[];
-  contextStmts: Node[];
+  readonly fns: readonly TopFnBinding[];
+  readonly classes: readonly TopLevelClassBinding[];
+  readonly contextStmts: readonly Node[];
   /** All top-level statements (including function declarations; execution-order survey). */
-  stmts: Node[];
+  readonly stmts: readonly Node[];
 };
 
 /**
@@ -266,11 +267,20 @@ export function topLevelBindings(file: File): TopLevelBindings {
         contextStmts.push(stmt);
       }
     }
-    return { fns, classes, contextStmts, stmts };
+    for (const fn of fns) Object.freeze(fn);
+    for (const cls of classes) Object.freeze(cls);
+    return Object.freeze({
+      fns: Object.freeze(fns),
+      classes: Object.freeze(classes),
+      contextStmts: Object.freeze(contextStmts),
+      // `stmts` aliases Program.body (AST-owned, kept unfrozen); freeze a view.
+      stmts: Object.freeze([...stmts]),
+    });
   });
 }
 
-export type TopLevelFnDecl = { fn: Node; stmt: Node };
+/** Read-only top-level declaration lookup entry (entry object is frozen). */
+export type TopLevelFnDecl = { readonly fn: Node; readonly stmt: Node };
 
 function isParamBearingFnNode(node: unknown): node is Node {
   const n = node as { type?: string; params?: unknown } | undefined;
@@ -293,13 +303,15 @@ function isParamBearingFnNode(node: unknown): node is Node {
  * methods (`C.m`) by lookup name, in Program.body source order (first wins).
  * `stmt` is the hosting top-level statement (JSDoc carrier for exports).
  */
-function topLevelFnDeclIndex(file: File): Map<string, TopLevelFnDecl> {
+function topLevelFnDeclIndex(file: File): ReadonlyMap<string, TopLevelFnDecl> {
   return getFileFact(file, FILE_FACT_KEYS.astTopLevelFnDecls, () => {
+    // The Map itself stays private to this module; only frozen entry objects
+    // escape via findTopLevelFnDecl, so callers cannot mutate cached entries.
     const index = new Map<string, TopLevelFnDecl>();
     const bindings = topLevelBindings(file);
     for (const fn of bindings.fns) {
       if (index.has(fn.name) || !isParamBearingFnNode(fn.fnNode)) continue;
-      index.set(fn.name, { fn: fn.fnNode, stmt: fn.stmt });
+      index.set(fn.name, Object.freeze({ fn: fn.fnNode, stmt: fn.stmt }));
     }
     for (const cls of bindings.classes) {
       const body =
@@ -314,7 +326,7 @@ function topLevelFnDeclIndex(file: File): Map<string, TopLevelFnDecl> {
         if (!isParamBearingFnNode(raw)) continue;
         const name = `${cls.name}.${member.key.name}`;
         if (index.has(name)) continue;
-        index.set(name, { fn: member as unknown as Node, stmt: cls.stmt });
+        index.set(name, Object.freeze({ fn: member as unknown as Node, stmt: cls.stmt }));
       }
     }
     return index;

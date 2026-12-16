@@ -8,6 +8,7 @@ import {
 import {
   SOURCE_RECORD_MAX_BYTES,
   estimateAstBytes,
+  estimateFactBytes,
   getSourceRecord,
   getSourceRecordPoolStats,
   peekSourceRecord,
@@ -113,18 +114,21 @@ describe("parseSource variants in the shared record pool", () => {
     const ast1 = parseSource(src);
     const record = getSourceRecord(src);
     record.setFact("test:extra", { a: 1 });
-    expect(record.factCount).toBe(2);
+    // AST fact + cached sourceType fact + test fact; sourceType is not an AST fact.
+    expect(record.factCount).toBe(3);
     expect(getSourceRecordPoolStats().entries).toBe(1);
     expect(getParseSourceCacheSize()).toBe(1);
 
     resetParseSourceCache();
     expect(getParseSourceCacheSize()).toBe(0);
     expect(record.hasFact("test:extra")).toBe(true);
+    expect(record.hasFact("parseSource:sourceType:v1:ts:other")).toBe(false);
     expect(record.factCount).toBe(1);
 
     const ast2 = parseSource(src);
     expect(ast2).not.toBe(ast1);
     expect(getParseSourceCacheSize()).toBe(1);
+    expect(record.factCount).toBe(3);
 
     resetSourceRecordPool();
     expect(getSourceRecordPoolStats()).toMatchObject({
@@ -200,7 +204,8 @@ describe("SourceRecord budget and unified cache ownership", () => {
     const ast = parseSource(src);
     const astBytes = estimateAstBytes(ast);
     expect(astBytes).toBeGreaterThan(src.length * 2);
-    expect(record.estimatedBytes).toBe(base + astBytes);
+    // `export` ⇒ module; the cached sourceType string is charged separately.
+    expect(record.estimatedBytes).toBe(base + astBytes + estimateFactBytes("module"));
   });
 
   it("attaches every migrated cache as facts on one retained source record", () => {

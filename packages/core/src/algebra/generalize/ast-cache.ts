@@ -1,6 +1,11 @@
 import { parseSource as babelParse } from "../parse-source.ts";
 import { VISITOR_KEYS, type Node } from "@babel/types";
 import { hasUseStrictDirective } from "../format/code-text.ts";
+import {
+  estimateAstBytes,
+  getSourceRecord,
+  invalidateSourceFacts,
+} from "../key/source-record.ts";
 
 /**
  * 严格代码区（原生 strict mode code 的**词法**面）：按 AST 对象身份缓存。
@@ -59,32 +64,31 @@ export function strictRegionsOf(file: object): Array<{ start: number; end: numbe
 }
 
 /**
- * BUG-133：**保留 TS 节点**的解析结果（按源、有界）。
+ * BUG-133：**保留 TS 节点**的解析结果（按源、挂在统一 SourceRecord fact 上）。
  *
  * stripTypes 会把 `this: T` 从运行 AST 剥掉，只有 keepTs AST 能读注解。
  * check 的每个入口都要看同一份源 ⇒ 此前每函数一次整源 reparse；本缓存让
  * {@link entryThisReceiverTypeTextOf} 与 {@link entryThisReceiverOf} **共用**
- * 同一棵 keepTs AST（分析按文件串行，4 条足够覆盖交替分析的少量源）。
+ * 同一棵 keepTs AST，并把它按 AST 估算字节计入 SourceRecord 池预算。
+ *
+ * 只读共享语义：返回的树由同源调用方共享，消费方必须只读；不走 parseSource
+ * 的共享条目（`shared: true`）以免同树在两条 fact 上重复计账，也保证
+ * {@link resetKeepTsAstCache} 能只失效本命名空间而不动默认剥除 AST 缓存。
  */
-const keepTsAstMemo = new Map<string, ReturnType<typeof babelParse>>();
-const KEEP_TS_AST_MEMO_MAX = 4;
+const KEEP_TS_AST_FACT = "generalize:keepTsAst:v1";
 
 export function keepTsAstOf(source: string): ReturnType<typeof babelParse> {
-  const hit = keepTsAstMemo.get(source);
-  if (hit !== undefined) {
-    keepTsAstMemo.delete(source); // LRU bump
-    keepTsAstMemo.set(source, hit);
-    return hit;
-  }
-  const ast = babelParse(source, { keepTs: true, filename: undefined }) as ReturnType<typeof babelParse>;
-  if (keepTsAstMemo.size >= KEEP_TS_AST_MEMO_MAX) {
-    const oldest = keepTsAstMemo.keys().next().value;
-    if (oldest !== undefined) keepTsAstMemo.delete(oldest);
-  }
-  keepTsAstMemo.set(source, ast);
-  return ast;
+  return getSourceRecord(source).getFact(
+    KEEP_TS_AST_FACT,
+    (record) =>
+      babelParse(record.source, {
+        keepTs: true,
+        filename: undefined,
+      }) as ReturnType<typeof babelParse>,
+    { sizeBytes: estimateAstBytes },
+  );
 }
 
 export function resetKeepTsAstCache(): void {
-  keepTsAstMemo.clear();
+  invalidateSourceFacts(KEEP_TS_AST_FACT);
 }

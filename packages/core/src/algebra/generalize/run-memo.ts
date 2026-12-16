@@ -3,6 +3,7 @@ import { listFnDirectiveScopes } from "../directive-scan.ts";
 import type { Abs } from "../abs.ts";
 import type { AbsModuleExports } from "../abs-modules.ts";
 import { currentEvalRoundEpoch } from "../collector-scope.ts";
+import { getSourceRecord } from "../key/source-record.ts";
 import {
   tryRunTranspiled,
   effectiveRunInjection,
@@ -173,7 +174,9 @@ export function evalRunOf(
   // 键反映**实际执行**的注入包：effectiveRunInjection 按源码派生缺省的逃生舱
   // 字段（宿主编排层注册派生器时）——派生内容必须进键，否则派生器注册变化
   // （或源码指令变化而 fn 指纹不变）会回放陈旧表。
-  const mKey = `${currentEvalRoundEpoch()}#${source}|${scopeKey ?? ""}${isoKey}|${runTranspiledOptionsMemoKey(
+  // SourceRecord 内容身份进键（不再驻留整段源码；相同内容去重、等长异内容不撞）。
+  const sourceKey = getSourceRecord(source).hash;
+  const mKey = `${currentEvalRoundEpoch()}#${sourceKey}|${scopeKey ?? ""}${isoKey}|${runTranspiledOptionsMemoKey(
     effectiveRunInjection(source, {
       ...(inject ?? {}),
       mode: "analyze" as const,

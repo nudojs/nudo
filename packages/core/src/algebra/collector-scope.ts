@@ -33,6 +33,14 @@ type ScopeFrame = {
   cells: Array<SlotCell | undefined>;
   /** 由最外层 runWithCollectorScope 打开（嵌套幂等判定） */
   active: boolean;
+  /**
+   * 顶层 runWithCollectorScope 正在按注册顺序组合 participant/状态槽时为
+   * true。此时 frame 独自拥有这次互不交错的同步 setup 链，participant 的
+   * `runScoped`（既有组合均为直接返回 `runScoped(body)`）可直接把新 cell
+   * 装进当前 frame，无需为每个 participant 复制整张 cells 表；body 开始前
+   * 清零，后续嵌套 runScoped/runFresh 仍开子 frame。
+   */
+  setup: boolean;
 };
 
 /** 全模块唯一的槽位作用域 ALS（plain 槽 / 状态槽共用） */
@@ -81,16 +89,25 @@ export function createScopedSlot<T>(init: () => T): ScopedSlot<T> {
     },
     runScoped: <R>(body: () => R) => {
       const parent = scope.getStore();
+      if (parent !== undefined && parent.setup === true) {
+        // 顶层 setup 链：当前 frame 只属于这次同步组合（body 还没开始，也
+        // 没有并发者能看见它），直接装入新 cell 等价于子 frame 复制整表，
+        // 同时保留「之前 participant 看到此前值、之后看到新值」的最近帧
+        // 语义；setup 结束后 frame 成为 body 的 frame，cell 继续有效。
+        const current = parent.cells[id];
+        parent.cells[id] = { v: current === undefined ? fallback.v : current.v };
+        return body();
+      }
       const current = parent?.cells[id];
       const cells = parent === undefined ? [] : parent.cells.slice();
       cells[id] = { v: current === undefined ? fallback.v : current.v };
-      return scope.run({ cells, active: parent?.active === true }, body);
+      return scope.run({ cells, active: parent?.active === true, setup: false }, body);
     },
     runFresh: <R>(body: () => R) => {
       const parent = scope.getStore();
       const cells = parent === undefined ? [] : parent.cells.slice();
       cells[id] = { v: init() };
-      return scope.run({ cells, active: parent?.active === true }, body);
+      return scope.run({ cells, active: parent?.active === true, setup: false }, body);
     },
   };
 }
@@ -224,13 +241,20 @@ export function runWithCollectorScope<R>(body: () => R): R {
   const frame: ScopeFrame = {
     cells: parent === undefined ? [] : parent.cells.slice(),
     active: true,
+    setup: true,
   };
   // 新的一轮分析 ⇒ 涨轮（按轮缓存据此作废，见 currentEvalRoundEpoch）
   evalRoundEpoch++;
   return scope.run(frame, () => {
     // 逆序组合：scopeEntries[0](scopeEntries[1](…(body)))——保持既有
     // 注册顺序（外层先 init，内层先 publish），状态槽与外部参与者同序。
-    let scoped: () => R = body;
+    // 真正调用 body 前关闭 setup 快速路径：此后任何嵌套 runScoped/runFresh
+    // 都重新开独立子 frame；而 body 同步启动的未 await 异步续体仍捕获本
+    // frame，上面装好的全部 cell 对其长期有效。
+    let scoped: () => R = () => {
+      frame.setup = false;
+      return body();
+    };
     for (let i = scopeEntries.length - 1; i >= 0; i--) {
       const entry = scopeEntries[i]!;
       const inner = scoped;

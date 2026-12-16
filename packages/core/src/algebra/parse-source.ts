@@ -21,6 +21,7 @@ import {
   estimateAstBytes,
   getSourceRecord,
   invalidateSourceFacts,
+  peekSourceRecord,
 } from "./key/source-record.ts";
 
 /**
@@ -33,7 +34,10 @@ import {
  * 512 封顶；现在池按记录条数 512 封顶 + 字节预算，同源多形态共享一条记录。
  */
 const MAX_AST_SOURCE_CHARS = 1_000_000;
-const AST_FACT_PREFIX = "parseSource:ast:";
+const PARSE_SOURCE_FACT_PREFIX = "parseSource:";
+const AST_FACT_PREFIX = `${PARSE_SOURCE_FACT_PREFIX}ast:`;
+/** `<prefix><parseMode>:<extClass>`; v1 versions the sourceType classifier fact. */
+const SOURCE_TYPE_FACT_PREFIX = `${PARSE_SOURCE_FACT_PREFIX}sourceType:v1:`;
 
 /**
  * 解析插件集（**按文件扩展名**选）。
@@ -95,7 +99,7 @@ export function parseModeFor(filename: string | undefined): ParseMode {
 }
 
 export function resetParseSourceCache(): void {
-  invalidateSourceFacts(AST_FACT_PREFIX);
+  invalidateSourceFacts(PARSE_SOURCE_FACT_PREFIX);
 }
 
 export function getParseSourceCacheSize(): number {
@@ -292,13 +296,14 @@ type SourceType = "module" | "script";
  * 文件名对 sourceType 的全部影响，归结为三类（与源码无关）：`.cjs` / `.cts`
  * 恒 CJS，`.mjs` / `.mts` 恒 ESM，其余由源码标记决定。
  *
- * AST 缓存键用类别，不用 `sourceTypeFor` 的结果：后者每次调用都要对整段源码
- * 做一次等长掩码，缓存命中时也付（`nudo check` 自身耗时的约两成）。同一
+ * AST 缓存键用类别，不用 `sourceTypeFor` 的结果：同一
  * （插件模式, 类别, 源码）下 sourceType 恒相同 ⇒ 缓存项对同类别的任何文件名
- * 都成立。
+ * 都成立。sourceType 本身另挂在 SourceRecord 的 fact 命名空间（按键
+ * `sourceType:v1:<插件模式>:<类别>`），同一源码的剥除 / keepTs / 注解旁路
+ * 三种 AST 形态共用一次掩码分类结果。
  */
-type ExtClass = "cjs" | "mjs" | "other";
-function extClassFor(filename: string | undefined): ExtClass {
+export type FilenameExtClass = "cjs" | "mjs" | "other";
+export function filenameExtClassFor(filename: string | undefined): FilenameExtClass {
   const lower = (filename ?? "").toLowerCase();
   return lower.endsWith(".cjs") || lower.endsWith(".cts")
     ? "cjs"
@@ -307,8 +312,16 @@ function extClassFor(filename: string | undefined): ExtClass {
       : "other";
 }
 
-function sourceTypeFor(filename: string | undefined, source: string): SourceType {
-  const ext = extClassFor(filename);
+/**
+ * Deterministic filename variant tag (`<parseMode>:<extClass>`), shared by
+ * parse-source cache keys and FileFacts filename-variant fact keys.
+ */
+export function filenameParseVariant(filename: string | undefined): string {
+  return `${parseModeFor(filename)}:${filenameExtClassFor(filename)}`;
+}
+
+function computeSourceType(filename: string | undefined, source: string): SourceType {
+  const ext = filenameExtClassFor(filename);
   const code = maskCommentsAndStrings(source);
   // ESM 语法（含 `import.meta`）显式优先——`.cts` / `.cjs` 里也常写
   // `export function …`（tsc 会降级成 CJS 产物，nudo 的门禁同样按模块解析）。
@@ -324,6 +337,20 @@ function sourceTypeFor(filename: string | undefined, source: string): SourceType
   return /\bmodule\.exports\b|\bexports\.[A-Za-z_$]|\brequire\s*\(/.test(code)
     ? "script"
     : "module";
+}
+
+/**
+ * Memoized sourceType lookup: the mask + regex classification is O(source) and
+ * otherwise repeats for every AST shape of the same source. Cache on the
+ * unified SourceRecord when the source is pooled; oversized/unpooled paths
+ * (`peekSourceRecord` misses) compute without creating a record so bypassed
+ * parses stay out of the pool.
+ */
+function sourceTypeFor(filename: string | undefined, source: string): SourceType {
+  const record = peekSourceRecord(source);
+  if (record === undefined) return computeSourceType(filename, source);
+  const key = `${SOURCE_TYPE_FACT_PREFIX}${filenameParseVariant(filename)}`;
+  return record.getFact(key, (r) => computeSourceType(filename, r.source));
 }
 
 function parseWithJsxFallback(
@@ -432,10 +459,10 @@ export function parseSource(source: string, opts?: ParseSourceOptions): File {
   // `.js`（无 typescript 插件）与 `.ts`（有）下是两棵不同的 AST，`.cjs` 与
   // `.mjs` 下也是 ⇒ 只按 source 做键会让两棵树串味。类别之外（`.js` / `.ts` …）
   // 的 module / script 由源码标记决定，同一段源码恒同值，不必进键（见
-  // `extClassFor`）。keepTs / 注解旁路与剥除是不同的树（剥除就地变异）⇒ 键带形态。
+  // `filenameExtClassFor`）。keepTs / 注解旁路与剥除是不同的树（剥除就地变异）⇒ 键带形态。
   const shape =
     opts?.keepTs === true ? "keepTs" : opts?.preserveTypeAnnotations === true ? "ann" : "stripped";
-  const key = `${AST_FACT_PREFIX}${parseModeFor(opts?.filename)}:${extClassFor(opts?.filename)}:${shape}`;
+  const key = `${AST_FACT_PREFIX}${filenameParseVariant(opts?.filename)}:${shape}`;
   const record = getSourceRecord(source);
   return record.getFact(key, (r) => parseUncached(r.source, opts), {
     sizeBytes: estimateAstBytes,

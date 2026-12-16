@@ -47,6 +47,7 @@ import { classMemberIsGetter, classMethodIsStatic, ctorParamAbsArgs, entryEvalAr
 import type { CheckOptions } from "./check-types.ts";
 import { $get, $invoke, $new, withExecPhi } from "../exec/index.ts";
 import { currentEvalRoundEpoch } from "../collector-scope.ts";
+import { getSourceRecord } from "../key/source-record.ts";
 import { stablePathKey } from "../contract/sidecar-path.ts";
 import { $staticInvoke } from "../exec/class/this-member.ts";
 import {
@@ -373,7 +374,9 @@ export function evalThrowsOutcome(
     fnName,
   );
   const isoKey = iso === undefined ? "" : `|entry=${iso.entryKey}`;
-  const runKey = `${currentEvalRoundEpoch()}#${pathKey}|${source}|${runTranspiledOptionsMemoKey(opts.inject)}|${runTranspiledOptionsMemoKey(opts.modules ? { modules: opts.modules } : undefined)}${isoKey}`;
+  // SourceRecord 内容身份代替整段源码进键（等长异内容不撞、帧内同内容复用）。
+  const sourceKey = getSourceRecord(source).hash;
+  const runKey = `${currentEvalRoundEpoch()}#${pathKey}|${sourceKey}|${runTranspiledOptionsMemoKey(opts.inject)}|${runTranspiledOptionsMemoKey(opts.modules ? { modules: opts.modules } : undefined)}${isoKey}`;
   const memo = evalRunMemoForRound();
   if (memo.size >= MAX_EVAL_RUN_MEMO) {
     const oldest = memo.keys().next().value;

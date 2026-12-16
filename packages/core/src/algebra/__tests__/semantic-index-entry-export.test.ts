@@ -6,7 +6,8 @@
  * 调用点 / 成员归属等）重字段的收集。这里逐项钉住：
  * - ESM / CJS / 函数 / 类 / 对象 / 解构 / TS keepTs 下两套结果逐项相同；
  * - 轻量对象只暴露入口 / 导出字段，不构建重字段；完整索引字段仍是普通可枚举属性；
- * - 两个缓存各自按 File 命中，`resetSemanticIndexCache` 同时清掉两套缓存。
+ * - 两个缓存各自按 File 命中，`resetSemanticIndexCache` 同时清掉两套缓存；
+ * - 完整索引已缓存时轻量索引直接投影入口字段，不再二次遍历 AST。
  */
 import { describe, it, expect } from "vitest";
 import { parseSource } from "../parse-source.ts";
@@ -88,7 +89,48 @@ describe("轻量入口 / 导出索引", () => {
       expect(light.entries).toEqual(full.entries);
       expect(light.entryInfos).toEqual(full.entryInfos);
       expect(light.unnamedExportMembers).toEqual(full.unnamedExportMembers);
+      // 直接投影完整索引的事实数组，不重建一份。
+      expect(light.entries).toBe(full.entries);
+      expect(light.entryInfos).toBe(full.entryInfos);
+      expect(light.unnamedExportMembers).toBe(full.unnamedExportMembers);
+      expect(buildEntryExportIndex(file)).toBe(light);
     }
+  });
+
+  it("完整索引已缓存时，轻量索引不再读取 AST", () => {
+    resetSemanticIndexCache();
+    let astReads = 0;
+    const file = parseSource(ESM_MIX);
+    const proxied = new Proxy(file, {
+      get(target, prop, receiver) {
+        astReads++;
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    const full = buildSemanticIndex(proxied);
+    expect(astReads).toBeGreaterThan(0);
+    astReads = 0;
+    const light = buildEntryExportIndex(proxied);
+    expect(astReads).toBe(0);
+    expect(light.entries).toBe(full.entries);
+    expect(light.entryInfos).toBe(full.entryInfos);
+    expect(light.unnamedExportMembers).toBe(full.unnamedExportMembers);
+    expect(Object.keys(light).sort()).toEqual(["entries", "entryInfos", "unnamedExportMembers"]);
+  });
+
+  it("CJS / ESM 同名槽混用时边界本地名与完整索引一致（首登槽语义）", () => {
+    resetSemanticIndexCache();
+    const file = parseSource(`function shared() { return 1; }
+exports.shared = 1;
+export { shared };
+`);
+    const light = buildEntryExportIndex(file);
+    const full = buildSemanticIndex(file);
+    expect(light.entries).toEqual(full.entries);
+    expect(light.entryInfos).toEqual(full.entryInfos);
+    expect(light.unnamedExportMembers).toEqual(full.unnamedExportMembers);
+    // `exports.shared` 先登记了槽 shared ⇒ 后来的 ESM 槽同名不把 shared 记成边界本地名。
+    expect(light.entryInfos.find((e) => e.name === "shared")?.exported).toBe(false);
   });
 
   it("轻量索引只暴露入口 / 导出字段；完整索引字段仍为可枚举普通属性", () => {

@@ -4,10 +4,28 @@ import { absFunction } from "../abs-fn.ts";
 import { widenForAssign } from "../check/check-assign.ts";
 import { annotationAbsOf } from "./annotation-domain.ts";
 import { defaultEntryAbsOf } from "./param-domains.ts";
+import {
+  estimateFactBytes,
+  getSourceRecord,
+  invalidateSourceFacts,
+} from "../key/source-record.ts";
 
-/** 对象方法入口接收者解析 memo（函数名 + 源；有界 LRU-ish）。 */
-const thisReceiverMemo = new Map<string, Abs | undefined>();
-const THIS_RECEIVER_MEMO_MAX = 64;
+/**
+ * 方法入口接收者的 memo 命名空间（SourceRecord fact，按 fnName 分键；不再把
+ * 整段源码拼进键）。有 fileAst 时按 AST 身份挂在独立 WeakMap 上以隔离解析
+ * 变体；两种形态都由 {@link clearReceiverMemos} 显式失效。
+ */
+const RECEIVER_FACT_PREFIX = "generalize:receiver:v1:";
+let astReceiverMemo = new WeakMap<object, Map<string, Abs | undefined>>();
+
+function astReceiverMemoOf(fileAst: object): Map<string, Abs | undefined> {
+  let memo = astReceiverMemo.get(fileAst);
+  if (memo === undefined) {
+    memo = new Map<string, Abs | undefined>();
+    astReceiverMemo.set(fileAst, memo);
+  }
+  return memo;
+}
 
 /**
  * ESM 对象字面量成员所在的**导出槽**：`export const obj = { m() {…} }` ⇒ `obj`；
@@ -152,20 +170,21 @@ export function entryThisReceiverOf(
   fnName: string,
   fileAst?: ReturnType<typeof babelParse>,
 ): Abs | undefined {
-  const memoKey = `${fnName}\u0000${source}`;
-  if (thisReceiverMemo.has(memoKey)) return thisReceiverMemo.get(memoKey);
-  const finish = (v: Abs | undefined): Abs | undefined => {
-    if (thisReceiverMemo.size >= THIS_RECEIVER_MEMO_MAX) {
-      const oldest = thisReceiverMemo.keys().next().value;
-      if (oldest !== undefined) thisReceiverMemo.delete(oldest);
-    }
-    thisReceiverMemo.set(memoKey, v);
-    return v;
-  };
-  const ast = fileAst ?? babelParse(source);
-  return finish(objectMethodHostAbsOf(ast, fnName));
+  if (fileAst !== undefined) {
+    const memo = astReceiverMemoOf(fileAst);
+    if (memo.has(fnName)) return memo.get(fnName);
+    const value = objectMethodHostAbsOf(fileAst, fnName);
+    memo.set(fnName, value);
+    return value;
+  }
+  return getSourceRecord(source).getFact(
+    `${RECEIVER_FACT_PREFIX}${fnName}`,
+    (record) => objectMethodHostAbsOf(babelParse(record.source), fnName),
+    { sizeBytes: estimateFactBytes },
+  );
 }
 
 export function clearReceiverMemos(): void {
-  thisReceiverMemo.clear();
+  invalidateSourceFacts(RECEIVER_FACT_PREFIX);
+  astReceiverMemo = new WeakMap();
 }

@@ -2,7 +2,7 @@
  * 统一 per-source 归属记录：一份源码文本只保留一个驻留字符串，AST / 文本扫描 /
  * 指纹 / 谓词表 / 逃生舱派生等全部挂到同一记录的惰性 fact 命名空间下。
  *
- * 记录池按内容哈希索引（碰撞时桶内按源码全内容核对），LRU 淘汰以「记录数 +
+ * 记录池按源码内容直接索引（Map 字符串相等即内容相等），LRU 淘汰以「记录数 +
  * 估算字节」双预算封顶：记录字节 = source 字符估算（UTF-16 2B/char）+ 所有
  * fact 负载估算（AST 由 `estimateAstBytes` 按节点/对象/字符串保守估计）。
  */
@@ -19,6 +19,7 @@ type SourceRecordState = {
   facts: Map<string, FactEntry>;
   sourceBytes: number;
   factBytes: number;
+  hash?: string;
   pooled: boolean;
   onBytesChange?: (delta: number) => void;
   onTouch?: () => void;
@@ -33,18 +34,26 @@ const states = new WeakMap<SourceRecord, SourceRecordState>();
 export class SourceRecord {
   /** 该内容唯一驻留的源码文本。 */
   readonly source: string;
-  /** 稳定内容身份（不含冲突保证；池内桶会按源码内容二次核对）。 */
-  readonly hash: string;
 
   constructor(source: string) {
     this.source = source;
-    this.hash = hashSource(source);
     states.set(this, {
       facts: new Map(),
       sourceBytes: source.length * 2,
       factBytes: 0,
       pooled: false,
     });
+  }
+
+  /** 稳定内容身份；仅在读取时计算，池查找不依赖它。 */
+  get hash(): string {
+    const state = stateOf(this);
+    let hash = state.hash;
+    if (hash === undefined) {
+      hash = hashSource(this.source);
+      state.hash = hash;
+    }
+    return hash;
   }
 
   /** 保守估算驻留字节（源码 + 全部 fact 负载）。 */
@@ -257,33 +266,24 @@ export function estimateAstBytes(ast: unknown): number {
 
 // ── 有界内容记录池 ──────────────────────────────────────────────────────────
 
-const recordsByHash = new Map<string, SourceRecord[]>();
+const recordsBySource = new Map<string, SourceRecord>();
 const poolOrder = new Map<SourceRecord, true>();
+let mostRecentRecord: SourceRecord | undefined;
 let poolSourceBytes = 0;
 let poolFactBytes = 0;
 let poolBytes = 0;
 
-function findByHash(source: string, hash: string): SourceRecord | undefined {
-  const bucket = recordsByHash.get(hash);
-  if (bucket === undefined) return undefined;
-  for (const record of bucket) {
-    if (record.source === source) return record;
-  }
-  return undefined;
-}
-
 function touchPooled(record: SourceRecord): void {
   if (!stateOf(record).pooled) return;
+  // Re-touching the current MRU (e.g. getSourceRecord(...).getFact/setFact) is a no-op.
+  if (mostRecentRecord === record) return;
   poolOrder.delete(record);
   poolOrder.set(record, true);
+  mostRecentRecord = record;
 }
 
-function removeFromBucket(record: SourceRecord): void {
-  const bucket = recordsByHash.get(record.hash);
-  if (bucket === undefined) return;
-  const idx = bucket.indexOf(record);
-  if (idx >= 0) bucket.splice(idx, 1);
-  if (bucket.length === 0) recordsByHash.delete(record.hash);
+function removeFromSourceIndex(record: SourceRecord): void {
+  if (recordsBySource.get(record.source) === record) recordsBySource.delete(record.source);
 }
 
 function evictRecord(record: SourceRecord): void {
@@ -292,8 +292,9 @@ function evictRecord(record: SourceRecord): void {
   state.pooled = false;
   state.onBytesChange = undefined;
   state.onTouch = undefined;
+  if (mostRecentRecord === record) mostRecentRecord = undefined;
   poolOrder.delete(record);
-  removeFromBucket(record);
+  removeFromSourceIndex(record);
   poolSourceBytes -= state.sourceBytes;
   poolFactBytes -= state.factBytes;
   poolBytes -= state.sourceBytes + state.factBytes;
@@ -324,12 +325,8 @@ function poolRecord(record: SourceRecord): void {
   };
   state.onTouch = () => touchPooled(record);
   poolOrder.set(record, true);
-  let bucket = recordsByHash.get(record.hash);
-  if (bucket === undefined) {
-    bucket = [];
-    recordsByHash.set(record.hash, bucket);
-  }
-  bucket.push(record);
+  mostRecentRecord = record;
+  recordsBySource.set(record.source, record);
   poolSourceBytes += state.sourceBytes;
   poolFactBytes += state.factBytes;
   poolBytes += state.sourceBytes + state.factBytes;
@@ -338,8 +335,7 @@ function poolRecord(record: SourceRecord): void {
 
 /** 获取（或创建）源码对应的唯一驻留记录；命中会刷新 LRU。 */
 export function getSourceRecord(source: string): SourceRecord {
-  const hash = hashSource(source);
-  const hit = findByHash(source, hash);
+  const hit = recordsBySource.get(source);
   if (hit !== undefined) {
     touchPooled(hit);
     return hit;
@@ -351,8 +347,7 @@ export function getSourceRecord(source: string): SourceRecord {
 
 /** 只读探测池中记录（不创建、不刷新 LRU）。 */
 export function peekSourceRecord(source: string): SourceRecord | undefined {
-  const hash = hashSource(source);
-  const hit = findByHash(source, hash);
+  const hit = recordsBySource.get(source);
   return hit !== undefined && stateOf(hit).pooled ? hit : undefined;
 }
 
@@ -367,7 +362,8 @@ export function resetSourceRecordPool(): void {
     state.factBytes = 0;
   }
   poolOrder.clear();
-  recordsByHash.clear();
+  recordsBySource.clear();
+  mostRecentRecord = undefined;
   poolSourceBytes = 0;
   poolFactBytes = 0;
   poolBytes = 0;

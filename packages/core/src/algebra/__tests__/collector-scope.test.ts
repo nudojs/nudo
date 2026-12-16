@@ -331,6 +331,48 @@ describe("collector 作用域：共享 frame 与状态槽生命周期", () => {
     expect(slot.get()).toBe("base");
   });
 
+  it("plain 槽：runScoped/runFresh 共享非目标槽 cell，仅目标槽隔离", () => {
+    const a = createScopedSlot<number>(() => 1);
+    const b = createScopedSlot<number>(() => 10);
+    b.set(100);
+    b.runScoped(() => {
+      b.set(200);
+      a.runScoped(() => {
+        expect(a.get()).toBe(1);
+        expect(b.get()).toBe(200);
+        a.set(2);
+        b.set(300); // 共享父 frame 的 b cell
+        expect(a.get()).toBe(2);
+        expect(b.get()).toBe(300);
+      });
+      // a 无 cell ⇒ 写 fallback；b 的共享 cell 修改保留
+      expect(a.get()).toBe(1);
+      expect(b.get()).toBe(300);
+      b.runFresh(() => {
+        expect(a.get()).toBe(1);
+        expect(b.get()).toBe(10);
+        b.set(400);
+        a.set(5);
+        expect(b.get()).toBe(400);
+      });
+      expect(b.get()).toBe(300);
+      expect(a.get()).toBe(5);
+    });
+    expect(b.get()).toBe(100);
+    expect(a.get()).toBe(5);
+
+    // runFresh 只隔离目标槽：其他槽仍共享外层已存在的 cell
+    a.runScoped(() => {
+      a.set(7);
+      b.runFresh(() => {
+        expect(a.get()).toBe(7);
+        a.set(8);
+        expect(b.get()).toBe(10);
+      });
+      expect(a.get()).toBe(8);
+    });
+  });
+
   it("plain 槽：交错 await 作用域各持自己的 frame", async () => {
     const slot = createScopedSlot<number>(() => 0);
     slot.set(0);
@@ -515,6 +557,30 @@ describe("collector 作用域：共享 frame 与状态槽生命周期", () => {
       }),
     ).toThrow("epoch-throw");
     expect(currentEvalRoundEpoch()).toBe(beforeThrow + 1);
+  });
+
+  it("外部参与者：body 同步返回后启动的异步续体仍绑定本作用域 cell", async () => {
+    externalSlot.set(0);
+    let release!: () => void;
+    const continuation = new Promise<number>((resolve) => {
+      const out = runWithCollectorScope(() => {
+        expect(externalSlot.get()).toBe(0);
+        externalSlot.set(11);
+        void (async () => {
+          await new Promise<void>((r) => {
+            release = r;
+          });
+          resolve(externalSlot.get());
+        })();
+        return "sync-return";
+      });
+      expect(out).toBe("sync-return");
+    });
+    // 顶层同步返回后 fallback 不受影响，但异步续体仍见自己的 cell
+    expect(externalSlot.get()).toBe(0);
+    release();
+    await expect(continuation).resolves.toBe(11);
+    expect(externalSlot.get()).toBe(0);
   });
 
   it("外部参与者：每个分析作用域独立 runScoped，跨 await 互不串台", async () => {

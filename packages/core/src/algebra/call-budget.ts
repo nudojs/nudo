@@ -180,6 +180,9 @@ export function createCallBudget(config: CallBudgetLimits): CallBudget {
   let depth = 0;
   let totalCalls = 0;
   let activeKeys: string[] = [];
+  // 活跃键成员查询用 Set（enter/wouldTruncate 每调用两次查栈）：
+  // 数组仍保留 LIFO push/pop，exit 弹出栈顶后同步从 Set 删除。
+  let activeKeySet = new Set<string>();
   let maxDepthLimit = defaultMaxDepth;
   let maxCallsLimit = defaultMaxCalls;
   // 观测累计（跨执行会话；宿主入口才清）
@@ -197,6 +200,7 @@ export function createCallBudget(config: CallBudgetLimits): CallBudget {
     depth = 0;
     totalCalls = 0;
     activeKeys = [];
+    activeKeySet.clear();
   };
   const resetObservability = (): void => {
     observedCalls = 0;
@@ -215,7 +219,7 @@ export function createCallBudget(config: CallBudgetLimits): CallBudget {
       return depth;
     },
     enter(key: string, label: string): AbsTruncationReason | undefined {
-      const reason: AbsTruncationReason | undefined = activeKeys.includes(key)
+      const reason: AbsTruncationReason | undefined = activeKeySet.has(key)
         ? "cycle"
         : depth >= maxDepthLimit
           ? "depth"
@@ -242,6 +246,7 @@ export function createCallBudget(config: CallBudgetLimits): CallBudget {
         return reason;
       }
       activeKeys.push(key);
+      activeKeySet.add(key);
       depth++;
       if (depth > maxDepthSeen) maxDepthSeen = depth;
       totalCalls++;
@@ -249,7 +254,7 @@ export function createCallBudget(config: CallBudgetLimits): CallBudget {
       return undefined;
     },
     wouldTruncate(key: string): AbsTruncationReason | undefined {
-      return activeKeys.includes(key)
+      return activeKeySet.has(key)
         ? "cycle"
         : depth >= maxDepthLimit
           ? "depth"
@@ -260,7 +265,10 @@ export function createCallBudget(config: CallBudgetLimits): CallBudget {
     exit(): void {
       // 禁止负数：嵌套 reset 后 exit 会把 depth 打穿
       if (depth > 0) depth--;
-      if (activeKeys.length > 0) activeKeys.pop();
+      if (activeKeys.length > 0) {
+        const top = activeKeys.pop()!;
+        activeKeySet.delete(top);
+      }
     },
     resetSession,
     resetObservability,
@@ -923,23 +931,25 @@ export function isDomainSummaryResult(a: Abs): boolean {
   return a.shape.k === "prim" || a.shape.k === "sum" || a.shape.k === "unknown" || a.shape.k === "any";
 }
 
+/** A 路径摘要资格：启用、默认预算、非 delegate ⇒ 预算实例；否则 undefined */
+function absSummaryBudget(): CallBudget | undefined {
+  if (!isEvalSummaryEnabled()) return undefined;
+  const st = aBudgetSlot.get();
+  if (st.delegate) return undefined;
+  const lim = st.budget.getLimits();
+  if (lim.maxDepth !== MAX_CALL_DEPTH || lim.maxCalls !== MAX_TOTAL_CALLS) return undefined;
+  return st.budget;
+}
+
 /** A 路径摘要可用性：默认预算、非 delegate、未被环/深度/调用数拦截 */
 export function absSummaryReady(key: string): boolean {
-  if (!isEvalSummaryEnabled()) return false;
-  const st = aBudgetSlot.get();
-  if (st.delegate) return false;
-  const lim = st.budget.getLimits();
-  if (lim.maxDepth !== MAX_CALL_DEPTH || lim.maxCalls !== MAX_TOTAL_CALLS) return false;
-  return st.budget.wouldTruncate(key) === undefined;
+  const budget = absSummaryBudget();
+  return budget !== undefined && budget.wouldTruncate(key) === undefined;
 }
 
 /** A 路径摘要写入许可：默认预算、非 delegate */
 export function absSummaryStoreReady(): boolean {
-  if (!isEvalSummaryEnabled()) return false;
-  const st = aBudgetSlot.get();
-  if (st.delegate) return false;
-  const lim = st.budget.getLimits();
-  return lim.maxDepth === MAX_CALL_DEPTH && lim.maxCalls === MAX_TOTAL_CALLS;
+  return absSummaryBudget() !== undefined;
 }
 
 /**

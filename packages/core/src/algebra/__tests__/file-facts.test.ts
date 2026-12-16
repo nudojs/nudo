@@ -326,3 +326,52 @@ describe("FileFacts filename variants and reset behavior", () => {
     expect(snapshot()).toEqual(baseline);
   });
 });
+
+describe("FileFacts filename variant and read-only boundary", () => {
+  it("preserves filenameFactVariant tags exactly", () => {
+    expect(filenameFactVariant(undefined)).toBe("ts:other");
+    expect(filenameFactVariant("/t/a.ts")).toBe("ts:other");
+    expect(filenameFactVariant("/t/a.tsx")).toBe("ts:other");
+    expect(filenameFactVariant("/t/a.js")).toBe("js:other");
+    expect(filenameFactVariant("/t/a.jsx")).toBe("js:other");
+    expect(filenameFactVariant("/t/a.cts")).toBe("ts:cjs");
+    expect(filenameFactVariant("/t/a.mts")).toBe("ts:mjs");
+    expect(filenameFactVariant("/t/a.cjs")).toBe("js:cjs");
+    expect(filenameFactVariant("/t/a.mjs")).toBe("js:mjs");
+    expect(filenameFactVariant("/T/A.CJS")).toBe("js:cjs");
+  });
+
+  it("freezes shared top-level binding containers and declaration entries", () => {
+    const src = [
+      "export function add(x) { return x; }",
+      "export const twice = (x) => x * 2;",
+      "export class Box { m(v) { return v; } }",
+      "const cfg = 1;",
+      "export { cfg };",
+    ].join("\n");
+    const file = parseSource(src);
+    const bindings = topLevelBindings(file);
+    expect(Object.isFrozen(bindings)).toBe(true);
+    expect(Object.isFrozen(bindings.fns)).toBe(true);
+    expect(Object.isFrozen(bindings.classes)).toBe(true);
+    expect(Object.isFrozen(bindings.contextStmts)).toBe(true);
+    expect(Object.isFrozen(bindings.stmts)).toBe(true);
+    for (const fn of bindings.fns) expect(Object.isFrozen(fn)).toBe(true);
+    for (const cls of bindings.classes) expect(Object.isFrozen(cls)).toBe(true);
+
+    // `stmts` is a frozen view; Program.body stays AST-owned and unfrozen, and
+    // AST nodes referenced by bindings stay shared/unfrozen (documented limit).
+    expect(bindings.stmts).not.toBe(file.program.body);
+    expect(Object.isFrozen(file.program.body)).toBe(false);
+    expect(Object.isFrozen(bindings.fns[0]!.fnNode)).toBe(false);
+
+    const found = findTopLevelFnDecl(file, "add");
+    expect(found).toBeDefined();
+    expect(Object.isFrozen(found)).toBe(true);
+    expect(Object.isFrozen(findTopLevelFnDecl(file, "Box.m"))).toBe(true);
+    expect(topLevelBindings(file)).toBe(bindings);
+
+    expect(() => (bindings.fns as unknown as unknown[]).push(null)).toThrow(TypeError);
+    expect(() => ((found as unknown as { fn?: unknown }).fn = undefined)).toThrow(TypeError);
+  });
+});

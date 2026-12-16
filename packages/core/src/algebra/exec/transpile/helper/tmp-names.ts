@@ -2,7 +2,7 @@
  * 临时名分配 / this 载体名 / 语句发射状态袋（transpile helper 叶）。
  *
  * 模块级状态全部收敛于本文件：
- * - userIdentCache（BoundedLruMap(64)：源文本 → 用户标识符信息）；
+ * - 源文本用户标识符信息（SourceRecord fact，按记录池预算计账）；
  * - DEFAULT_STMT_EMIT（非根直调兜底的共享默认袋，含可变计数器）。
  *
  * thisCarrierOf 与临时名同叶：载体名经 internalTmpName 分配（跨域调用 ⇒
@@ -10,7 +10,7 @@
  * Bug 181 / 1058 / 1059——撞名 ⇒ 重复声明 SyntaxError 或遮蔽用户绑定）。
  */
 import type { TranspileOptions, StmtEmitState } from "../types.ts";
-import { BoundedLruMap } from "../../../key/lru-map.ts";
+import { getSourceRecord } from "../../../key/source-record.ts";
 
 /**
  * Bug 181：源文本里的**用户标识符**信息（临时名避让用）。
@@ -34,14 +34,17 @@ export interface UserIdentInfo {
 const EMPTY_USER_IDENT: UserIdentInfo = { names: new Set<string>(), tmpSeqMax: -1 };
 
 /** 源文本 → 用户标识符信息（按源文本缓存：同一模块只扫一次）。
- *  有界 LRU（容量 64，与旧「满 64 整表 clear」同上限）：大仓分析后驻留
- *  可预测，且近期模块的缓存不再被整表清空重扫。 */
-const userIdentCache = new BoundedLruMap<UserIdentInfo>(64);
+ *  挂在统一 SourceRecord 的 fact 上（键只含版本前缀，不驻留整源）；驻留量由
+ *  记录池的条数/字节预算统一封顶，负载估算按词形集大小与字符串长度计。 */
+const USER_IDENT_FACT = "transpile:userIdents:v1";
 
-export function userIdentInfo(source: string | undefined): UserIdentInfo {
-  if (!source) return EMPTY_USER_IDENT;
-  const hit = userIdentCache.get(source);
-  if (hit) return hit;
+function estimateUserIdentInfoBytes(info: UserIdentInfo): number {
+  let bytes = 64 + info.names.size * 8;
+  for (const name of info.names) bytes += name.length * 2 + 24;
+  return bytes;
+}
+
+function computeUserIdentInfo(source: string): UserIdentInfo {
   const names = new Set<string>();
   const re = /[A-Za-z_$][A-Za-z0-9_$]*/g;
   let m: RegExpExecArray | null;
@@ -53,10 +56,16 @@ export function userIdentInfo(source: string | undefined): UserIdentInfo {
     const idx = Number(hitSeq[1]);
     if (idx > tmpSeqMax) tmpSeqMax = idx;
   }
-  const info: UserIdentInfo = { names, tmpSeqMax };
-  // 超限时 LRU 淘汰最旧键（BoundedLruMap 内建），不再整表 clear
-  userIdentCache.set(source, info);
-  return info;
+  return { names, tmpSeqMax };
+}
+
+export function userIdentInfo(source: string | undefined): UserIdentInfo {
+  if (!source) return EMPTY_USER_IDENT;
+  return getSourceRecord(source).getFact(
+    USER_IDENT_FACT,
+    (record) => computeUserIdentInfo(record.source),
+    { sizeBytes: estimateUserIdentInfoBytes },
+  );
 }
 
 /**

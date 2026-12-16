@@ -26,13 +26,30 @@ export type FnFp = { own: string; deps: string; nRefs: number };
 /** per-fn fingerprints live as a fact on the unified SourceRecord: the source
  *  text itself is retained once by the record pool, whose byte/entry budget
  *  covers both source and every fact payload. Large sources keep the old
- *  bypass so a fingerprint map alone never pins a huge source. */
-const FN_FP_FACT = "key:fnFingerprints";
+ *  bypass so a fingerprint map alone never pins a huge source.
+ *
+ * 同一源码文本可能对应多棵解析变体 AST（剥除 / keepTs / 注解旁路 / 不同
+ * plugin 模式）⇒ 指纹可能随 AST 形态变化（如 contextStmts 的 TS 声明）。
+ * fact 键带 per-File 变体号（弱映射分配，不驻留 AST/源码），同 File 复用、
+ * 异 File 隔离；`resetFnFpCache` 按版本前缀失效全部变体。 */
+const FN_FP_FACT_PREFIX = "key:fnFingerprints:v2:";
+const fileVariantIds = new WeakMap<File, number>();
+let nextFileVariantId = 0;
+
+function fnFpFactKey(file: File): string {
+  let id = fileVariantIds.get(file);
+  if (id === undefined) {
+    id = ++nextFileVariantId;
+    fileVariantIds.set(file, id);
+  }
+  return `${FN_FP_FACT_PREFIX}${id.toString(36)}`;
+}
+
 /** Cap on cached whole-source keys so large monorepo sessions stay bounded. */
 const MAX_FN_FP_SOURCE_CHARS = 1_000_000;
 
 export function resetFnFpCache(): void {
-  invalidateSourceFacts(FN_FP_FACT);
+  invalidateSourceFacts(FN_FP_FACT_PREFIX);
 }
 
 function estimateFnFpMapBytes(map: Map<string, FnFp>): number {
@@ -375,7 +392,7 @@ export function fnFingerprints(source: string, file: File): Map<string, FnFp> {
     return computeFnFingerprints(source, file);
   }
   return getSourceRecord(source).getFact(
-    FN_FP_FACT,
+    fnFpFactKey(file),
     (record) => computeFnFingerprints(record.source, file),
     { sizeBytes: estimateFnFpMapBytes },
   );

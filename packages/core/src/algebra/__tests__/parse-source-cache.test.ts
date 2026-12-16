@@ -4,8 +4,15 @@ import {
   resetParseSourceCache,
   getParseSourceCacheSize,
 } from "../index.ts";
+import {
+  getSourceRecord,
+  peekSourceRecord,
+  type SourceFactOptions,
+  type SourceRecord,
+} from "../key/source-record.ts";
 
 const SRC = "function add(a, b) { return a + b; }\n";
+const SOURCE_TYPE_PREFIX = "parseSource:sourceType:v1:";
 
 beforeEach(() => {
   resetParseSourceCache();
@@ -65,5 +72,131 @@ describe("parseSource AST LRU", () => {
     // errorRecovery 恒不缓存，shared 不改变这一点
     parseSource(ts, { keepTs: true, shared: true, errorRecovery: true });
     expect(getParseSourceCacheSize()).toBe(2);
+  });
+});
+
+describe("parseSource sourceType fact cache", () => {
+  it("computes sourceType once per source variant and shares it across AST shapes", () => {
+    const src = "module.exports = function f() { return 1; };\n";
+    const record = getSourceRecord(src);
+    const originalGetFact = record.getFact;
+    const callOriginal = originalGetFact.bind(record) as <T>(
+      key: string,
+      compute: (r: SourceRecord) => T,
+      opts?: SourceFactOptions<T>,
+    ) => T;
+    let sourceTypeComputes = 0;
+    record.getFact = function <T>(
+      key: string,
+      compute: (r: SourceRecord) => T,
+      opts?: SourceFactOptions<T>,
+    ): T {
+      if (!key.startsWith(SOURCE_TYPE_PREFIX)) {
+        return callOriginal(key, compute, opts);
+      }
+      return callOriginal(
+        key,
+        (r: SourceRecord) => {
+          sourceTypeComputes++;
+          return compute(r);
+        },
+        opts,
+      );
+    };
+    try {
+      const stripped = parseSource(src);
+      expect(stripped.program.sourceType).toBe("script");
+      expect(sourceTypeComputes).toBe(1);
+      expect(getParseSourceCacheSize()).toBe(1);
+      expect([...record.factKeys()].filter((k) => k.startsWith(SOURCE_TYPE_PREFIX))).toEqual([
+        `${SOURCE_TYPE_PREFIX}ts:other`,
+      ]);
+
+      // keepTs and annotated shapes reuse the cached sourceType (no re-mask).
+      parseSource(src, { keepTs: true, shared: true });
+      parseSource(src, { preserveTypeAnnotations: true });
+      expect(sourceTypeComputes).toBe(1);
+      expect(getParseSourceCacheSize()).toBe(3);
+      expect([...record.factKeys()].filter((k) => k.startsWith(SOURCE_TYPE_PREFIX))).toEqual([
+        `${SOURCE_TYPE_PREFIX}ts:other`,
+      ]);
+      // 3 AST facts + 1 sourceType fact; repeated calls add no facts.
+      expect(record.factCount).toBe(4);
+      parseSource(src, { keepTs: true, shared: true });
+      expect(record.factCount).toBe(4);
+      expect(parseSource(src, { keepTs: true, shared: true })).toBe(
+        parseSource(src, { keepTs: true, shared: true }),
+      );
+      expect(sourceTypeComputes).toBe(1);
+    } finally {
+      record.getFact = originalGetFact;
+    }
+  });
+
+  it("keys sourceType by mode/ext class and preserves extension and marker semantics", () => {
+    const marker = "module.exports = 1;\n";
+    const jsAst = parseSource(marker, { filename: "/t/a.js" });
+    const tsAst = parseSource(marker, { filename: "/t/a.ts" });
+    const cjsAst = parseSource(marker, { filename: "/t/a.cjs" });
+    const mjsAst = parseSource(marker, { filename: "/t/a.mjs" });
+    expect(jsAst.program.sourceType).toBe("script");
+    expect(tsAst.program.sourceType).toBe("script");
+    expect(cjsAst.program.sourceType).toBe("script");
+    expect(mjsAst.program.sourceType).toBe("module");
+    // Same source/mode/class filenames share both AST and sourceType facts.
+    expect(parseSource(marker, { filename: "/t/b.ts" })).toBe(tsAst);
+    expect(parseSource(marker, { filename: "/t/b.js" })).toBe(jsAst);
+    expect(parseSource(marker, { filename: "/t/b.cjs" })).toBe(cjsAst);
+    expect(parseSource(marker, { filename: "/t/b.mjs" })).toBe(mjsAst);
+    const keys = [...getSourceRecord(marker).factKeys()].filter((k) =>
+      k.startsWith(SOURCE_TYPE_PREFIX),
+    );
+    expect(keys.sort()).toEqual([
+      `${SOURCE_TYPE_PREFIX}js:cjs`,
+      `${SOURCE_TYPE_PREFIX}js:mjs`,
+      `${SOURCE_TYPE_PREFIX}js:other`,
+      `${SOURCE_TYPE_PREFIX}ts:other`,
+    ]);
+    // Only AST facts are counted by getParseSourceCacheSize (4 above).
+    expect(getParseSourceCacheSize()).toBe(4);
+
+    // Extension bias: cts/cjs force script unless ESM syntax is present;
+    // mts/mjs force module even with CJS markers.
+    expect(parseSource("exports.f = () => 1;\n", { filename: "/t/a.cts" }).program.sourceType).toBe(
+      "script",
+    );
+    expect(parseSource("const x = 1;\n", { filename: "/t/a.mts" }).program.sourceType).toBe(
+      "module",
+    );
+    expect(
+      parseSource("export function f() {}\n", { filename: "/t/a.cjs" }).program.sourceType,
+    ).toBe("module");
+
+    // Source markers ignore comments, strings and regex literals.
+    expect(
+      parseSource(`const s = "module.exports = 1; require('x')";\n`, {
+        filename: "/t/a.js",
+      }).program.sourceType,
+    ).toBe("module");
+    expect(
+      parseSource(`// module.exports = 1;\nconst x = 1;\n`, { filename: "/t/a.ts" })
+        .program.sourceType,
+    ).toBe("module");
+    expect(
+      parseSource("const re = /export\\s+default/;\nmodule.exports = re;\n", {
+        filename: "/t/a.js",
+      }).program.sourceType,
+    ).toBe("script");
+  });
+
+  it("does not create pooled sourceType facts for bypassed parses", () => {
+    expect(parseSource(SRC, { errorRecovery: true }).program.sourceType).toBe("module");
+    expect(peekSourceRecord(SRC)).toBeUndefined();
+    expect(getParseSourceCacheSize()).toBe(0);
+
+    const large = `const x = 1;\n// ${"a".repeat(1_050_000)}\n`;
+    expect(parseSource(large).program.sourceType).toBe("module");
+    expect(peekSourceRecord(large)).toBeUndefined();
+    expect(getParseSourceCacheSize()).toBe(0);
   });
 });

@@ -274,9 +274,9 @@ function absSummaryPlan(
   thisVal: Abs | undefined,
   slice: number | undefined,
 ): AbsSummaryPlan | undefined {
-  const exact = evalSummaryExactKey(fnId, args, thisVal, slice);
-  if (exact !== undefined) return { key: exact, kind: "exact" };
   const useArgs = slice !== undefined && slice < args.length ? args.slice(0, slice) : args;
+  const exact = evalSummaryExactKey(fnId, useArgs, thisVal);
+  if (exact !== undefined) return { key: exact, kind: "exact" };
   const domain = evalSummaryDomainKey(fnId, useArgs, thisVal);
   return domain === undefined ? undefined : { key: domain, kind: "domain" };
 }
@@ -386,10 +386,12 @@ function $callDispatch(fn: Abs, args: Abs[], thisVal?: Abs): Abs {
     const fnId = impl.fingerprint ?? stableCallId(fn as object);
     const key = callBudgetKey("absfn", fnId, args);
     const label = (fn.shape as { name?: string }).name ?? "anonymous";
-    const slice = absSummarySlice(fn, impl);
-    const summaryPlan = slice === null ? undefined : absSummaryPlan(fnId, args, thisVal, slice);
-    const summaryReady = summaryPlan !== undefined && absSummaryReady(key);
-    if (summaryReady && summaryPlan) {
+    let summaryPlan: AbsSummaryPlan | undefined;
+    if (absSummaryReady(key)) {
+      const slice = absSummarySlice(fn, impl);
+      if (slice !== null) summaryPlan = absSummaryPlan(fnId, args, thisVal, slice);
+    }
+    if (summaryPlan) {
       const hit = getEvalSummary(summaryPlan.key);
       if (hit !== undefined) return hit;
     }
@@ -398,7 +400,7 @@ function $callDispatch(fn: Abs, args: Abs[], thisVal?: Abs): Abs {
     try {
       try {
         const full = normalizeApplyReturn(impl.apply(args, thisVal));
-        if (summaryReady && summaryPlan && peekThrowExitsSince(throwMark).length === 0 && full.throws.shape.k === "never") {
+        if (summaryPlan && peekThrowExitsSince(throwMark).length === 0 && full.throws.shape.k === "never") {
           storeAbsSummary(summaryPlan, full.abs);
         }
         if (memoEntry) pureMemo.set(memoEntry, full);
@@ -421,10 +423,12 @@ function $callDispatch(fn: Abs, args: Abs[], thisVal?: Abs): Abs {
     const fnId = impl.fingerprint ?? stableCallId(fn as object);
     const key = callBudgetKey("absbody", fnId, args);
     const label = (fn.shape as { name?: string }).name ?? "anonymous";
-    const slice = absSummarySlice(fn, impl);
-    const summaryPlan = slice === null ? undefined : absSummaryPlan(fnId, args, thisVal, slice);
-    const summaryReady = summaryPlan !== undefined && absSummaryReady(key);
-    if (summaryReady && summaryPlan) {
+    let summaryPlan: AbsSummaryPlan | undefined;
+    if (absSummaryReady(key)) {
+      const slice = absSummarySlice(fn, impl);
+      if (slice !== null) summaryPlan = absSummaryPlan(fnId, args, thisVal, slice);
+    }
+    if (summaryPlan) {
       const hit = getEvalSummary(summaryPlan.key);
       if (hit !== undefined) return hit;
     }
@@ -442,7 +446,7 @@ function $callDispatch(fn: Abs, args: Abs[], thisVal?: Abs): Abs {
       // NudoReturn 收成返回值、帧内 exits join、throwExits 转发——
       // 与 apply 路径（callAtFunctionBoundary 包裹）同口径。
       const r = callAtFunctionBoundary(() => compiled(args));
-      if (summaryReady && summaryPlan && peekThrowExitsSince(throwMark).length === 0) {
+      if (summaryPlan && peekThrowExitsSince(throwMark).length === 0) {
         storeAbsSummary(summaryPlan, r);
       }
       // always-throw 在异常前不缓存；may-throw 捕获 throws 面入缓存。

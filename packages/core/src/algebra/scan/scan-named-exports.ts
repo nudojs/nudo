@@ -9,6 +9,7 @@
 import { parseSource } from "../parse-source.ts";
 import { getSourceRecord } from "../key/source-record.ts";
 import { buildSemanticIndex } from "./semantic-index.ts";
+import { filenameFactVariant } from "./file-facts.ts";
 
 // ---------------------------------------------------------------------------
 // 本地导出表 / 导出名查询 / 生成段识别（原 contract.ts「侧车路径 / 本地
@@ -58,8 +59,9 @@ function estimateLocalExportsBytes(set: ReadonlySet<string>): number {
  * 被反复调用，没有 memo 时每次都是整文件 reparse + strip + 建索引。
  */
 export function localNamedExports(source: string, filename?: string): Set<string> {
-  // filename 进 fact 键（parse 模式）：同一源码在 js / ts 模式下是两棵 AST。
-  const factKey = `${LOCAL_EXPORTS_FACT_PREFIX}${filename ?? ""}`;
+  // filename 归类进 fact 键（parse 模式 + 扩展名类别）：同模式的等价文件名
+  // 共享同一投影，js / ts 与 cjs / mjs 等不同解析形态不串味。
+  const factKey = `${LOCAL_EXPORTS_FACT_PREFIX}${filenameFactVariant(filename)}`;
   const cached = getSourceRecord(source).getFact(
     factKey,
     () => projectLocalNamedExports(source, filename),
