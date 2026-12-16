@@ -12,7 +12,7 @@ import { identBoundaryRegex } from "../format/code-text.ts";
 import { absWithStableTermIds } from "./check-report.ts";
 import type { PolyFn } from "../generalize.ts";
 import { formalParamSignatureNames } from "../format/param-surface.ts";
-import { buildSemanticIndex } from "../scan/semantic-index.ts";
+import { buildEntryExportIndex } from "../scan/semantic-index.ts";
 
 type ParsedFile = ReturnType<typeof parseSource>;
 
@@ -211,7 +211,7 @@ function findEntryDecl(file: ParsedFile, name: string): EntryDecl | undefined {
     // `fnNode` 只对**函数节点**（声明式 / 函数表达式 / 箭头）取该值：
     // `declaredReturnTextOf` 的返回注解旁路只认这三种节点（方法成员 / 类声明 /
     // 别名引用即便有 `loc` 也不读注解）。
-    const entry = buildSemanticIndex(file).entryInfos.find((e) => e.name === name);
+    const entry = buildEntryExportIndex(file).entryInfos.find((e) => e.name === name);
     if (entry) {
       const fnType = entry.node.type;
       return {

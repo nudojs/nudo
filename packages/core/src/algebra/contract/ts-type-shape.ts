@@ -73,35 +73,25 @@ import { parseSource } from "../parse-source.ts";
 import { lit, type Term } from "../term.ts";
 import { walkAstNodes } from "../ast-walk.ts";
 import { literalConstValuesOf, WELL_KNOWN_SYMBOLS } from "../scan/member-keys.ts";
+import { listFnDirectiveScopes } from "../directive-scan.ts";
+import { buildSemanticIndex } from "../scan/semantic-index.ts";
+import { keepTsAstOf } from "../generalize/ast-cache.ts";
+import {
+  TYPE_EXPANSION_BUDGET_LABEL,
+  TYPE_RECURSION_LABEL_PREFIX,
+  type AnnotationEnv,
+  type AnnotationEnvArg,
+  type TsTypeNode,
+} from "./ts-type-leaves.ts";
 
-/**
- * 注解解析上下文（**单一映射层**的输入）。
- *
- * 名字解析（类型参数 / 同文件声明 / 导入声明 / 内建类型 / `typeof` 值引用）
- * 全部走这张表。声明事实有两种形态：**声明节点**（interface / type alias）
- * 与**声明文本**（class / enum 的实例面、`typeof` 值、service 的导入表）——
- * 文本由 {@link tsTypeNodeOfText} 解析成类型节点，两者进同一个节点折叠器。
- * 调用方只需构造一次环境，所有嵌套位共享同一份事实，避免「顶层能解析、
- * 对象槽里的同名引用又回落 any」。
- */
-export type AnnotationEnv = {
-  typeParams?: ReadonlyMap<string, Abs>;
-  namedTypes?: ReadonlyMap<string, string>;
-  /**
-   * 具名类型声明的**结构节点**（interface / type alias，含带类型参数的声明）：
-   * 同文件声明 + 相对导入的声明。只由 `sameFileAnnotationEnv` /
-   * `importedTypesForSource` 产出，消费方不手工拼装。
-   */
-  namedTypeNodes?: ReadonlyMap<string, TsTypeNode>;
-  valueTypes?: ReadonlyMap<string, string>;
-  /** inline `import("spec").T` 的声明文本，键 = `spec#T`（service 的 fs 面外置）。 */
-  importTypes?: ReadonlyMap<string, string>;
-  /** inline `import("spec").T` 的声明节点，键与 `importTypes` 同。 */
-  importTypeNodes?: ReadonlyMap<string, TsTypeNode>;
-  builtins?: ReadonlyMap<string, Abs>;
-};
-
-export type AnnotationEnvArg = AnnotationEnv | ReadonlyMap<string, Abs> | undefined;
+// 截断标签、注解环境类型与 Abs 字面量序列化在轻量叶模块；这里重导出保持
+// 既有导入路径不变。
+export {
+  TYPE_EXPANSION_BUDGET_LABEL,
+  TYPE_RECURSION_LABEL_PREFIX,
+  entryAbsLiteralSourceOf,
+} from "./ts-type-leaves.ts";
+export type { AnnotationEnv, AnnotationEnvArg } from "./ts-type-leaves.ts";
 
 function normalizeAnnotationEnv(env: AnnotationEnvArg): AnnotationEnv | undefined {
   if (!env) return undefined;
@@ -168,17 +158,6 @@ const MAX_TYPE_RECURSION_NODES = 128;
  * 截断成带来源的 any，并上报 {@link TYPE_EXPANSION_BUDGET_LABEL}。
  */
 const MAX_TYPE_EXPANSION_NODES = 32768;
-
-/**
- * 类型展开截断的截断标签（经 `noteAbsTruncation` 进入
- * `nudo:recursion-truncated` 面）。`#` 前缀：标签空间与函数名共用——check 的
- * `budgetExplained` 按函数名查截断表，带前缀的标签不会被当成某个函数的求值
- * 截断。
- */
-/** 递归类型在剩余层数用尽处截断；后接声明名。 */
-export const TYPE_RECURSION_LABEL_PREFIX = "#type-recursion:";
-/** 声明嵌套深度 / 节点预算到顶。 */
-export const TYPE_EXPANSION_BUDGET_LABEL = "#type-expansion-budget";
 
 /**
  * 截断位的 Abs 来源标注（`pathNote`：展示信息，不进 leq / 指纹）。形状是
@@ -2533,13 +2512,6 @@ function intersectionAbsOf(members: readonly Abs[]): Abs | undefined {
 //#region 结构面：Babel TSType 节点 → Abs
 
 /**
- * 类型节点的**存储形态**：环境表（`namedTypeNodes` / `importTypeNodes`）里的
- * 节点按它存放。宽松是刻意的——合成节点（测试 / 其它解析器产物）没有
- * start/end、字段可能不全；真正的字段契约由下面节点段的严格联合把守。
- */
-type TsTypeNode = { type?: string; [key: string]: unknown };
-
-/**
  * 可投影成 Abs 的类型节点：Babel `TSType` 的**全部种类**，外加具名声明的两种
  * 语句节点（`TSInterfaceDeclaration` / `TSTypeAliasDeclaration` 不在 `TSType`
  * 联合里，由 `namedTypeNodes` 表与引用臂直接消费）。
@@ -3778,76 +3750,127 @@ export function absTypeForTsAnnotation(
 }
 
 /**
- * Abs → **可内联进转译产物**的 JS 源码（entry-only helper，BUG-265 / BUG-354）。
+ * BUG-277：函数**类型参数表** → 入口注解可用域（显式注解映射 API）。
  *
- * 断言（`x as T`）与局部声明注解（`let x: T = …`）需要在发射期把声明域作为
- * **值**注入生成代码。Abs 是纯数据（shape / term / pred / conf）——除函数
- * 载体（impl 侧表）外都可序列化。本函数按值遍历：
- * - 字符串 / 布尔 / null / number / bigint 正常渲染（bigint 带 `n`）；
- * - 数组与**普通对象**递归（`undefined` 值字段按可选语义省略）；
- * - 函数 / symbol / Map / Set / 循环引用 / 超深结构 ⇒ undefined（调用方
- *   fail-closed：保持旧的解包行为，不伪造类型）。
+ * 默认分析剥除注解、不读取本表；service 的显式注解工具链
+ * （`annotationEnvForFile`）经 `@nudojs/core/internal` 消费。放在本模块是
+ * 为了让默认 check / transpile 模块图不静态加载节点折叠器。
  *
- * 返回的源码里数字键顺序与对象字面量一致；同一 Abs 恒同一文本（确定性
- * 产物 / 差分基线依赖它）。
+ * 从 keepTs AST 的同一作用域节点取 `<T extends string>`：约束可映射 ⇒
+ * 用约束 Abs；无约束 ⇒ any（无约束类型参数 = 任意值，不是推断失败）。
+ * 名字只在本函数作用域内生效，不污染同名模块别名。
  */
-export function entryAbsLiteralSourceOf(a: Abs | undefined): string | undefined {
-  if (!a) return undefined;
-  const MAX_DEPTH = 64;
-  const active = new Set<object>();
-  const ser = (value: unknown, depth: number): string | undefined => {
-    if (depth > MAX_DEPTH) return undefined;
-    if (value === null) return "null";
-    switch (typeof value) {
-      case "string":
-        return JSON.stringify(value);
-      case "boolean":
-        return value ? "true" : "false";
-      case "number":
-        if (Number.isNaN(value)) return "NaN";
-        if (value === Infinity) return "Infinity";
-        if (value === -Infinity) return "-Infinity";
-        return String(value);
-      case "bigint":
-        return `${value}n`;
-      case "function":
-      case "symbol":
-      case "undefined":
-        return undefined;
-      default:
-        break;
+const typeParamEnvMemo = new Map<string, ReadonlyMap<string, Abs>>();
+const TYPE_PARAM_ENV_MEMO_MAX = 32;
+
+/** Babel TS 类型参数节点（Babel 8：name 是 Identifier 节点；旧版是 string）。 */
+type TsTypeParamNode = {
+  name?: string | { name?: string };
+  constraint?: { start?: number; end?: number };
+};
+
+/** 类声明的类型参数节点（`class Box<T>`）；类入口 / 成员入口的类型参数环境用。 */
+function classTypeParamNodesOf(
+  ast: ReturnType<typeof parseSource>,
+  className: string | undefined,
+): readonly TsTypeParamNode[] | undefined {
+  if (className === undefined) return undefined;
+  const cls = buildSemanticIndex(ast as never).moduleClasses.get(className) as
+    | { typeParameters?: { params?: readonly TsTypeParamNode[] } }
+    | undefined;
+  return cls?.typeParameters?.params;
+}
+
+/**
+ * 函数签名 `typeParameters` 的逐项映射：约束可映射 ⇒ 约束 Abs；无约束 ⇒
+ * any（无约束类型参数 = 任意值，不是推断失败）。类型参数名用 term 命名空间
+ * 承载（`tp:T`）：formatShape 可还原名字，但 facets 仍遵守 ABS-15（不参与
+ * 展示 / 等价）。
+ */
+function typeParamEntriesOf(
+  params: readonly TsTypeParamNode[] | undefined,
+  source: string,
+): Array<[string, Abs]> {
+  const out: Array<[string, Abs]> = [];
+  for (const p of params ?? []) {
+    const rawName = p.name;
+    const name =
+      typeof rawName === "string"
+        ? rawName
+        : typeof rawName?.name === "string"
+          ? rawName.name
+          : undefined;
+    if (!name) continue;
+    const c = p.constraint;
+    const text =
+      c && typeof c.start === "number" && typeof c.end === "number"
+        ? source.slice(c.start, c.end)
+        : undefined;
+    const base =
+      absTypeForTsAnnotation({ text, node: c }, undefined, source) ??
+      abs({ k: "any" }, undefined, undefined, "exact");
+    out.push([name, { ...base, term: { op: "var", id: `tp:${name}` } }]);
+  }
+  return out;
+}
+
+/**
+ * service 入口见证面复用同一类型参数表（`@nudojs/core/internal`）。
+ * 无显式 `<T>` ⇒ 空表（调用方按旧路径映射）。
+ */
+export function typeParamEnvForFunction(
+  source: string,
+  fnName: string,
+): ReadonlyMap<string, Abs> {
+  const key = `${fnName}\u0000${source}`;
+  const hit = typeParamEnvMemo.get(key);
+  if (hit) return hit;
+  const env = new Map<string, Abs>();
+  const ast = keepTsAstOf(source);
+  let best: { depth: number; node: unknown; owner?: string } | undefined;
+  // 裸成员名回退：对象方法的作用域名是 `owner.key`（`const box = { read<T…>() {} }`
+  // ⇒ `box.read`），而入口分析按裸成员名 `read` 查 ⇒ 精确名一个都没有时，回退到
+  // **唯一的** `owner.<fnName>` 作用域。同后缀多个（不同对象上的同名方法）不回退：
+  // 合并会把一个方法的 `<T>` 套给另一个（串台）。
+  let suffix: { depth: number; node: unknown; owner?: string } | undefined;
+  let suffixCount = 0;
+  for (const s of listFnDirectiveScopes(ast)) {
+    if (s.name === fnName) {
+      const depth = s.depth ?? 0;
+      if (best === undefined || depth < best.depth) best = { depth, node: s.node, owner: s.owner };
+      continue;
     }
-    const obj = value as Record<string, unknown>;
-    if (active.has(obj)) return undefined;
-    if (Array.isArray(obj)) {
-      active.add(obj);
-      const parts: string[] = [];
-      for (const el of obj) {
-        const s = ser(el, depth + 1);
-        if (s === undefined) {
-          active.delete(obj);
-          return undefined;
-        }
-        parts.push(s);
-      }
-      active.delete(obj);
-      return `[${parts.join(", ")}]`;
+    if (s.owner !== undefined && s.name === `${s.owner}.${fnName}`) {
+      suffixCount++;
+      suffix = { depth: s.depth ?? 0, node: s.node, owner: s.owner };
     }
-    const proto = Object.getPrototypeOf(obj);
-    if (proto !== Object.prototype && proto !== null) return undefined;
-    active.add(obj);
-    const parts: string[] = [];
-    for (const [k, v] of Object.entries(obj)) {
-      if (v === undefined) continue;
-      const s = ser(v, depth + 1);
-      if (s === undefined) {
-        active.delete(obj);
-        return undefined;
-      }
-      parts.push(`${JSON.stringify(k)}: ${s}`);
-    }
-    active.delete(obj);
-    return `{ ${parts.join(", ")} }`;
-  };
-  return ser(a, 0);
+  }
+  if (best === undefined && suffixCount === 1) best = suffix;
+  // 类级类型参数先铺：成员 / 构造器入口（scope 带 owner = 类名）取外层类的 `<T>`；
+  // 类入口本身（fnName 就是类名，类不 push 函数 scope）直接取类的 `<T>`。方法自有的
+  // `<U>` 后铺 ⇒ 同名以方法自有为准（与词法遮蔽同序）。此前只读 scope 节点自己的
+  // typeParameters ⇒ `class Box<T> { mT(f: (t: T) => T) }` 的 `T` 不在表里 ⇒ 整条注解
+  // 回落 any + 假 nudo:annotation-unresolved / 假 TypeError。
+  const classParams = typeParamEntriesOf(
+    classTypeParamNodesOf(ast, best?.owner ?? (best === undefined ? fnName : undefined)),
+    source,
+  );
+  for (const [name, value] of classParams) env.set(name, value);
+  const params = (best?.node as {
+    typeParameters?: {
+      params?: Array<{
+        // Babel 8：name 是 Identifier 节点；旧版是 string。
+        name?: string | { name?: string };
+        constraint?: { start?: number; end?: number };
+      }>;
+    };
+  } | undefined)?.typeParameters?.params;
+  const entries = typeParamEntriesOf(params, source);
+  for (const [name, value] of entries) env.set(name, value);
+  if (typeParamEnvMemo.size >= TYPE_PARAM_ENV_MEMO_MAX) {
+    const oldest = typeParamEnvMemo.keys().next().value;
+    if (oldest !== undefined) typeParamEnvMemo.delete(oldest);
+  }
+  typeParamEnvMemo.set(key, env);
+  return env;
 }

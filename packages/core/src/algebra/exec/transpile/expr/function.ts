@@ -53,8 +53,6 @@ import { asyncBodyPlan } from "../async-plan.ts";
 import { classSpecOf } from "../class-emit.ts";
 import { noteUnsupported } from "../degrade.ts";
 import { NudoUnsupportedError } from "../../unsupported.ts";
-import { fnTypeOptsSrc } from "../stmt/sig-stamp.ts";
-export { fnTypeOptsSrc } from "../stmt/sig-stamp.ts";
 /** 参数模式名集（var 提升边界扣除）——stmt.ts paramNamesOf 的 expr 侧副本 */
 export function paramNamesOfFn(params: Node[]): ReadonlySet<string> {
   const acc = new Set<string>();
@@ -82,25 +80,6 @@ export function fnParamsHaveThis(params: Node[] | undefined | null): boolean {
   if (!params || params.length === 0) return false;
   // 形参面由 getFnFacets 的一次遍历给出（与体面/arguments/effectFree/closed 同源）
   return getFnFacets({ params }).hasParamsThis;
-}
-
-/**
- * BUG-367 / BUG-382：内联回调的类型谓词声明（`(x): x is number => …`）。
- * 转译成 `$fnVal` 的 `predicate` 选项，供 filter/find 的结果域收窄。
- */
-function predicateOptOf(fn: {
-  params?: Array<{ type?: string; name?: string }>;
-  nudoReturnTypeText?: unknown;
-}): string {
-  const text = fn.nudoReturnTypeText;
-  if (typeof text !== "string") return "";
-  const m = /^\s*([A-Za-z_$][\w$]*)\s+is\s+(string|number|boolean|bigint|symbol)\s*$/.exec(text);
-  if (!m) return "";
-  const idx = (fn.params ?? []).findIndex(
-    (p) => p?.type === "Identifier" && p.name === m[1],
-  );
-  if (idx < 0) return "";
-  return `, predicate: { paramIndex: ${idx}, typeOf: ${JSON.stringify(m[2])} }`;
 }
 
 /**
@@ -328,7 +307,6 @@ export function transpileFunctionExprInner(
       // 不是宿主绑定 sig（默认参是 `_p{i}` 占位，rest 不在 sig 里）。
       // 异步 body 包 $async 保持 eff(promise) 语义（裸 JS async 会泄漏 Promise）。
       const nameList = `[${paramDisplayNames(fn.params).map((p) => JSON.stringify(p)).join(", ")}]`;
-      const typeOpts = fnTypeOptsSrc(fn, opts);
       // Bug 399：逐位「可省略」标记（默认形参 / `?` / rest）——必选元数不再靠
       // 名字后缀猜（默认形参在形参表面是**光秃秃的名字** ⇒ 被计成必选 ⇒
       // `nudo:assign-mismatch` 假红；JS 语义下 `(x = 1) => x` 可零参调用）。
@@ -365,7 +343,6 @@ export function transpileFunctionExprInner(
       // 恒假）。块体与表达式体两条路径共用本戳（表达式体只有 async 一维）。
       // kind 另被 member.ts 的 prototype 面读（generator 与 async-generator
       // 都有原生 prototype）⇒ 新值域须同步扩展。
-      const predicateSrc = predicateOptOf(fn as unknown as { params?: Array<{ type?: string; name?: string }>; nudoReturnTypeText?: unknown });
       const kindSrc = fn.generator
         ? fn.async === true
           ? `, fnKind: "async-generator"`
@@ -456,14 +433,14 @@ export function transpileFunctionExprInner(
               : `function (${argsParamParts.join(", ")}) { return $async(() => {\n${inner}\n}); }`
             : `function (${argsParamParts.join(", ")}) {\n${inner}\n}`;
           // Bug 7：hasArgs 时体内已归一缺参——钩子补齐会膨胀 arguments.length
-          return `$fnVal(${nameList}, ${wrap}, { ${typeOpts}ctor: ${fnCtor}${hasArgs ? ", padArgs: false" : ""}, length: ${fnLen}, effectFree: ${effectFree}, closed: ${closed}${predicateSrc}${kindSrc}${optionalSrc}${emptyBodySrc} })`;
+          return `$fnVal(${nameList}, ${wrap}, { ctor: ${fnCtor}${hasArgs ? ", padArgs: false" : ""}, length: ${fnLen}, effectFree: ${effectFree}, closed: ${closed}${kindSrc}${optionalSrc}${emptyBodySrc} })`;
         }
         if (fn.async && !fn.generator) {
           // Bug 201：async 体走生成器路径 ⇒ 表达式体提升进 `function*(){…}`
           //（箭头表达式体不是生成器——`yield` 会是语法错误）
-          return `$fnVal(${nameList}, (${argsParamParts.join(", ")}) => ${asyncGen ? `$asyncGen(function* () {\n${inner}\n})` : `$async(() => {\n${inner}\n})`}, { ${typeOpts}ctor: ${fnCtor}, length: ${fnLen}, effectFree: ${effectFree}, closed: ${closed}${predicateSrc}${kindSrc}${optionalSrc}${emptyBodySrc} })`;
+          return `$fnVal(${nameList}, (${argsParamParts.join(", ")}) => ${asyncGen ? `$asyncGen(function* () {\n${inner}\n})` : `$async(() => {\n${inner}\n})`}, { ctor: ${fnCtor}, length: ${fnLen}, effectFree: ${effectFree}, closed: ${closed}${kindSrc}${optionalSrc}${emptyBodySrc} })`;
         }
-        return `$fnVal(${nameList}, (${argsParamParts.join(", ")}) => {\n${inner}\n}, { ${typeOpts}ctor: ${fnCtor}, length: ${fnLen}, effectFree: ${effectFree}, closed: ${closed}${predicateSrc}${kindSrc}${optionalSrc}${emptyBodySrc} })`;
+        return `$fnVal(${nameList}, (${argsParamParts.join(", ")}) => {\n${inner}\n}, { ctor: ${fnCtor}, length: ${fnLen}, effectFree: ${effectFree}, closed: ${closed}${kindSrc}${optionalSrc}${emptyBodySrc} })`;
       }
       const bodySrc = transpileExpression(fn.body as Expression, fnBodyOpts);
       // Bug 188：表达式体的**写回**（rebinds）不得排在表达式求值之前。
@@ -509,21 +486,21 @@ export function transpileFunctionExprInner(
             ? `function (${argsParamParts.join(", ")}) {\n${genHoistPrologue.join("\n")}\n${inner}\n}`
             : `function (${argsParamParts.join(", ")}) {\n${inner}\n}`;
           // Bug 7：hasArgs 时体内已归一缺参——钩子补齐会膨胀 arguments.length
-          return `$fnVal(${nameList}, ${wrap}, { ${typeOpts}ctor: ${fnCtor}${hasArgs ? ", padArgs: false" : ""}, length: ${fnLen}, effectFree: ${effectFree}, closed: ${closed}${predicateSrc}${kindSrc}${optionalSrc}${emptyBodySrc} })`;
+          return `$fnVal(${nameList}, ${wrap}, { ctor: ${fnCtor}${hasArgs ? ", padArgs: false" : ""}, length: ${fnLen}, effectFree: ${effectFree}, closed: ${closed}${kindSrc}${optionalSrc}${emptyBodySrc} })`;
         }
-        return `$fnVal(${nameList}, (${argsParamParts.join(", ")}) => {\n${inner}\n}, { ${typeOpts}ctor: ${fnCtor}, length: ${fnLen}, effectFree: ${effectFree}, closed: ${closed}${predicateSrc}${kindSrc}${optionalSrc}${emptyBodySrc} })`;
+        return `$fnVal(${nameList}, (${argsParamParts.join(", ")}) => {\n${inner}\n}, { ctor: ${fnCtor}, length: ${fnLen}, effectFree: ${effectFree}, closed: ${closed}${kindSrc}${optionalSrc}${emptyBodySrc} })`;
       }
       // 表达式体：块体包裹跑语句级 rebind pass——`()=>n++` / `()=>a.push(1)`
       // 的写回此前静默丢失（表达式上下文无语句级扫描）
       if (rebinds.length > 0) {
         const inner = retSeq("  ").join("\n");
-        return `$fnVal(${nameList}, (${argsParamParts.join(", ")}) => {\n${inner}\n}, { ${typeOpts}ctor: ${fnCtor}, length: ${fnLen}, effectFree: ${effectFree}, closed: ${closed}${predicateSrc}${kindSrc}${optionalSrc}${emptyBodySrc} })`;
+        return `$fnVal(${nameList}, (${argsParamParts.join(", ")}) => {\n${inner}\n}, { ctor: ${fnCtor}, length: ${fnLen}, effectFree: ${effectFree}, closed: ${closed}${kindSrc}${optionalSrc}${emptyBodySrc} })`;
       }
       if (fn.async) {
         // Bug 201：生成器路径 ⇒ 表达式体提升进 `function*(){…}`
-        return `$fnVal(${nameList}, (${argsParamParts.join(", ")}) => ${asyncGen ? `$asyncGen(function* () {\nreturn ${bodySrc};\n})` : `$async(() => ${bodySrc})`}, { ${typeOpts}ctor: ${fnCtor}, length: ${fnLen}, effectFree: ${effectFree}, closed: ${closed}${predicateSrc}${kindSrc}${optionalSrc}${emptyBodySrc} })`;
+        return `$fnVal(${nameList}, (${argsParamParts.join(", ")}) => ${asyncGen ? `$asyncGen(function* () {\nreturn ${bodySrc};\n})` : `$async(() => ${bodySrc})`}, { ctor: ${fnCtor}, length: ${fnLen}, effectFree: ${effectFree}, closed: ${closed}${kindSrc}${optionalSrc}${emptyBodySrc} })`;
       }
-      return `$fnVal(${nameList}, (${argsParamParts.join(", ")}) => ${bodySrc}, { ${typeOpts}ctor: ${fnCtor}, length: ${fnLen}, effectFree: ${effectFree}, closed: ${closed}${predicateSrc}${kindSrc}${optionalSrc}${emptyBodySrc} })`;
+      return `$fnVal(${nameList}, (${argsParamParts.join(", ")}) => ${bodySrc}, { ctor: ${fnCtor}, length: ${fnLen}, effectFree: ${effectFree}, closed: ${closed}${kindSrc}${optionalSrc}${emptyBodySrc} })`;
       })();
       if (!nfeName) return fnValSrc;
       // IIFE 绑定 NFE 自身名：调用期 g 已是 fn Abs（体内引用按词法捕获）；

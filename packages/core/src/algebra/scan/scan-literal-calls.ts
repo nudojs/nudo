@@ -153,7 +153,7 @@ function scanLiteralCallsInSession(
   // 的签名列表不因本地类扩面；未契约的方法仍零诊断。
   const scanKnownFns = withLocalClassMembers(knownFns, source, file);
   const knownSet = new Set(scanKnownFns);
-  const resolve = collectCallResolvers(source, scanKnownFns, opts);
+  const resolve = collectCallResolvers(source, scanKnownFns, { ...opts, file });
   const forwards = collectForwarders(source, knownSet, resolve, file);
   const varAbs = opts?.varAbs ?? new Map<string, Abs>();
   /** fnName@line → 执行态实参表（同名同行多调用按序消费） */

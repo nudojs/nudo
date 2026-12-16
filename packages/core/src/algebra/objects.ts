@@ -733,7 +733,9 @@ export function joinObjects(a: Abs, b: Abs): Abs {
   let conf: Confidence = confJoin(a.conf, b.conf);
   // 同一访问器定义（双臂相同闭包：别名 fork / migrateAccessors 迁移产物，
   // 如循环加宽的前后帧）→ 整组迁移到 join 产物，读写继续走侧表
-  const sameDefs: Array<[string, { get?: (t: Abs) => Abs; set?: (t: Abs, v: Abs) => Abs }]> = [];
+  let sameDefs:
+    | Array<[string, { get?: (t: Abs) => Abs; set?: (t: Abs, v: Abs) => Abs }]>
+    | undefined;
   for (const k of ka) {
     const sa = a.shape.slots[k]!;
     const sb = b.shape.slots[k]!;
@@ -744,7 +746,7 @@ export function joinObjects(a: Abs, b: Abs): Abs {
     if (accA && accB && accA.get === accB.get && accA.set === accB.set) {
       // 槽位保持占位口径（in/keys 只看键存在性；读域由侧表派发）
       jv = joinValues(sa.value, sb.value);
-      sameDefs.push([k, accA]);
+      (sameDefs ??= []).push([k, accA]);
     } else {
       // 混合臂（一侧访问器、另一侧数据槽；或两臂不同访问器）：单一访问器
       // 不能代表另一臂——getter 读域按原臂接收者求值后并入数据槽（与
@@ -767,7 +769,9 @@ export function joinObjects(a: Abs, b: Abs): Abs {
     shape: { k: "obj", slots, ...(view !== undefined ? { view } : {}) },
     conf,
   };
-  for (const [k, def] of sameDefs) $objAccessor(joined, k, def.get ?? null, def.set ?? null);
+  if (sameDefs) {
+    for (const [k, def] of sameDefs) $objAccessor(joined, k, def.get ?? null, def.set ?? null);
+  }
   return joined;
 }
 
@@ -1185,6 +1189,34 @@ function shapeBrief(a: Abs): string {
   }
 }
 
+/** shapeBrief(a) === shapeBrief(b) 的零分配快速判定（共同形态直接比较字段；
+ *  跨 kind/递归形态退回 shapeBrief 全文比较，保证与旧口径逐字节一致）。 */
+function shapesBriefEqual(a: Abs, b: Abs): boolean {
+  const sa = a.shape;
+  const sb = b.shape;
+  if (sa.k === sb.k) {
+    switch (sa.k) {
+      case "never":
+      case "unknown":
+      case "any":
+      case "obj":
+      case "fn":
+        return true;
+      case "prim":
+        return sa.type === (sb as Extract<Shape, { k: "prim" }>).type;
+      case "tuple":
+        return sa.elements.length === (sb as Extract<Shape, { k: "tuple" }>).elements.length;
+      case "brand":
+        return sa.name === (sb as Extract<Shape, { k: "brand" }>).name;
+      case "eff":
+        return sa.eff === (sb as Extract<Shape, { k: "eff" }>).eff;
+      default:
+        return shapeBrief(a) === shapeBrief(b);
+    }
+  }
+  return shapeBrief(a) === shapeBrief(b);
+}
+
 /**
  * C2.4：给 join 结果挂可解释路径注释。
  * 两支同形 → 不加注；结果仍是一侧原值（never 吸收）→ 不加注。
@@ -1192,17 +1224,15 @@ function shapeBrief(a: Abs): string {
  */
 function annotateJoinPath(a: Abs, b: Abs, result: Abs): Abs {
   if (result === a || result === b) return result;
-  const sa = shapeBrief(a);
-  const sb = shapeBrief(b);
-  if (sa === sb) {
+  if (shapesBriefEqual(a, b)) {
     // 同形：无 slot/长度差则不注（避免 `[2]|[2]` 噪声）；有差则写进 note
     const extra = sameShapeJoinNote(a, b);
     if (!extra) return result;
-    const note = `join(${sa}: ${extra})`;
+    const note = `join(${shapeBrief(a)}: ${extra})`;
     if (result.pathNote === note) return result;
     return withJoinPathNote(result, note);
   }
-  const note = `join(${sa} | ${sb})`;
+  const note = `join(${shapeBrief(a)} | ${shapeBrief(b)})`;
   if (result.pathNote === note) return result;
   return withJoinPathNote(result, note);
 }
@@ -1213,11 +1243,10 @@ function annotateJoinPath(a: Abs, b: Abs, result: Abs): Abs {
  * 缺省不出现时输出与旧实现逐字节相同。
  */
 function withJoinPathNote(result: Abs, note: string): Abs {
-  return {
-    ...result,
-    ...(result.facets !== undefined ? { facets: cloneAbsFacets(result.facets) } : {}),
-    pathNote: note,
-  };
+  if (result.facets !== undefined) {
+    return { ...result, facets: cloneAbsFacets(result.facets), pathNote: note };
+  }
+  return { ...result, pathNote: note };
 }
 
 /**
@@ -1228,21 +1257,33 @@ function withJoinPathNote(result: Abs, note: string): Abs {
  */
 function inheritJoinFacets(a: Abs, b: Abs, result: Abs): Abs {
   if (result.facets !== undefined || !a.facets || !b.facets) return result;
-  if (facetKey(a.facets) !== facetKey(b.facets)) return result;
+  if (a.facets !== b.facets && facetKey(a.facets) !== facetKey(b.facets)) return result;
   result.facets = cloneAbsFacets(a.facets);
   return result;
 }
 
 function sameShapeJoinNote(a: Abs, b: Abs): string | undefined {
   if (a.shape.k === "obj" && b.shape.k === "obj") {
-    const ak = Object.keys((a.shape as { slots: Record<string, unknown> }).slots ?? {});
-    const bk = Object.keys((b.shape as { slots: Record<string, unknown> }).slots ?? {});
-    const onlyA = ak.filter((k) => !bk.includes(k));
-    const onlyB = bk.filter((k) => !ak.includes(k));
-    if (onlyA.length === 0 && onlyB.length === 0) return undefined;
+    const aslots = (a.shape as { slots?: Record<string, unknown> }).slots;
+    const bslots = (b.shape as { slots?: Record<string, unknown> }).slots;
+    let onlyA: string[] | undefined;
+    if (aslots) {
+      for (const k in aslots) {
+        if (!Object.hasOwn(aslots, k)) continue;
+        if (!bslots || !Object.hasOwn(bslots, k)) (onlyA ??= []).push(k);
+      }
+    }
+    let onlyB: string[] | undefined;
+    if (bslots) {
+      for (const k in bslots) {
+        if (!Object.hasOwn(bslots, k)) continue;
+        if (!aslots || !Object.hasOwn(aslots, k)) (onlyB ??= []).push(k);
+      }
+    }
+    if (!onlyA && !onlyB) return undefined;
     const parts: string[] = [];
-    if (onlyA.length > 0) parts.push(`+${onlyA.join(",")}`);
-    if (onlyB.length > 0) parts.push(`+${onlyB.join(",")}`);
+    if (onlyA) parts.push(`+${onlyA.join(",")}`);
+    if (onlyB) parts.push(`+${onlyB.join(",")}`);
     return parts.join(" ");
   }
   if (a.shape.k === "tuple" && b.shape.k === "tuple") {
@@ -1261,14 +1302,11 @@ function sameShapeJoinNote(a: Abs, b: Abs): string | undefined {
     return sameShapeJoinNote(ai, bi);
   }
   if (a.shape.k === "sum" && b.shape.k === "sum") {
-    const am = (a.shape as { members: Abs[] }).members
-      .map((m) => shapeBrief(m))
-      .sort()
-      .join(",");
-    const bm = (b.shape as { members: Abs[] }).members
-      .map((m) => shapeBrief(m))
-      .sort()
-      .join(",");
+    const amembers = (a.shape as { members: Abs[] }).members;
+    const bmembers = (b.shape as { members: Abs[] }).members;
+    if (amembers === bmembers) return undefined;
+    const am = amembers.map((m) => shapeBrief(m)).sort().join(",");
+    const bm = bmembers.map((m) => shapeBrief(m)).sort().join(",");
     if (am === bm) return undefined;
     return `sum ${am}|${bm}`;
   }

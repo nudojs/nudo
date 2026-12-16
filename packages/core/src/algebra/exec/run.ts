@@ -38,7 +38,7 @@ import type { Phi } from "../pred.ts";
 import { never, unknown, abs, strLit, isAbsLike } from "../abs.ts";
 import { makeAbsApplyResult, getFnImpl, type AbsApplyResult } from "../abs-fn.ts";
 import { joinAbs } from "../objects.ts";
-import { BoundedLruMap } from "../key/lru-map.ts";
+import { getSourceRecord, invalidateSourceFacts } from "../key/source-record.ts";
 import { type AbsModuleExports, namespaceAbsOf, defaultImportBindingOf } from "../abs-modules.ts";
 import { formatAbs } from "../format/format.ts";
 import { transpileModule, transpileExpression } from "./transpile.ts";
@@ -215,15 +215,15 @@ export type SourceEscapeDeriver = (source: string) => SourceEscapeDerivation | u
 
 let sourceEscapeDeriver: SourceEscapeDeriver | undefined;
 
-/** 派生结果按**源码全文**缓存（同一模块在一次分析里被多次 generalize /
- *  多次试跑）；null = 已派生出「无逃生舱」 ⇒ 不重复 parse。 */
-const sourceEscapeMemo = new BoundedLruMap<SourceEscapeDerivation | null>(128);
+/** 派生结果挂在统一 SourceRecord 的 fact 下（同一模块在一次分析里被多次
+ *  generalize / 多次试跑）；null = 已派生出「无逃生舱」 ⇒ 不重复 parse。 */
+const SOURCE_ESCAPE_FACT = "run:sourceEscape";
 
-/** 注册（或清除）源码逃生舱派生器。注册变化 ⇒ 缓存作废。 */
+/** 注册（或清除）源码逃生舱派生器。注册变化 ⇒ 已派生 fact 全部失效。 */
 export function setSourceEscapeDeriver(deriver: SourceEscapeDeriver | undefined): void {
   if (sourceEscapeDeriver === deriver) return;
   sourceEscapeDeriver = deriver;
-  sourceEscapeMemo.clear();
+  invalidateSourceFacts(SOURCE_ESCAPE_FACT);
 }
 
 /** 当前注册的派生器（未注册 ⇒ undefined）。 */
@@ -239,22 +239,20 @@ export function getSourceEscapeDeriver(): SourceEscapeDeriver | undefined {
 export function derivedSourceEscapes(source: string): SourceEscapeDerivation | undefined {
   const deriver = sourceEscapeDeriver;
   if (!deriver) return undefined;
-  const hit = sourceEscapeMemo.get(source);
-  if (hit !== undefined) return hit ?? undefined;
-  // 快速否定：没有 `@nudo:` 文本的源码不可能含逃生舱 ⇒ 不 parse。
-  // （`@nudo:case` 等其它指令会走派生器，成本可接受；结果进 LRU。）
-  if (!source.includes("@nudo:")) {
-    sourceEscapeMemo.set(source, null);
-    return undefined;
-  }
-  let out: SourceEscapeDerivation | undefined;
-  try {
-    out = deriver(source);
-  } catch {
-    out = undefined;
-  }
-  sourceEscapeMemo.set(source, out ?? null);
-  return out;
+  const hit = getSourceRecord(source).getFact<SourceEscapeDerivation | null>(
+    SOURCE_ESCAPE_FACT,
+    (record) => {
+      // 快速否定：没有 `@nudo:` 文本的源码不可能含逃生舱 ⇒ 不 parse。
+      // （`@nudo:case` 等其它指令会走派生器，成本可接受；结果进 record fact。）
+      if (!record.source.includes("@nudo:")) return null;
+      try {
+        return deriver(record.source) ?? null;
+      } catch {
+        return null;
+      }
+    },
+  );
+  return hit ?? undefined;
 }
 
 /**

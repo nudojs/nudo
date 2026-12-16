@@ -36,7 +36,7 @@ import {
 } from "../key/load-deps-fp.ts";
 import { guardLoadModule, type LoadReadFailure } from "../load-guard.ts";
 import type { Phi } from "../pred.ts";
-import { buildSemanticIndex } from "../scan/semantic-index.ts";
+import { buildEntryExportIndex } from "../scan/semantic-index.ts";
 import { DIAG } from "../diagnostics/diag-codes.ts";
 import { resetInferredInvariants } from "../diagnostics/inferred-invariants.ts";
 import {
@@ -221,7 +221,7 @@ export function makeCheckSourceScope(
     // （scanLiteralCalls / scanCaseInconsistency）的形参是可变数组类型 ⇒
     // 传副本，索引缓存里的那张表不外流。导出事实与类入口名在执法循环处
     // 按需读同一份缓存索引。
-    const index = buildSemanticIndex(file);
+    const index = buildEntryExportIndex(file);
     const names: string[] = [...index.entries];
 
     // 侧车路径登记进 memo 依赖：`*.nudo.js` 变更后定向逐出

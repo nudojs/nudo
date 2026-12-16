@@ -8,7 +8,7 @@
  */
 import type { Node, Statement } from "@babel/types";
 import type { Abs } from "../../abs.ts";
-import { entryAbsLiteralSourceOf } from "../../contract/ts-type-shape.ts";
+import { entryAbsLiteralSourceOf } from "../../contract/ts-type-leaves.ts";
 import { NudoUnsupportedError } from "../unsupported.ts";
 import type { TranspileOptions, UnsupportedSyntaxRecord } from "./types.ts";
 import { collectPatternNames, indent, internalTmpName } from "./helpers.ts";

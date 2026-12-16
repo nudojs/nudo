@@ -53,6 +53,7 @@ import { absLit, anyAbs, bigintLit, confJoin, numLit } from "../abs.ts";
 import type { Abs, Confidence } from "../abs.ts";
 import type { CheckIssue } from "../check/check-report.ts";
 import type { CallResolve } from "./scan-call-graph.ts";
+import { findTopLevelFnDecl } from "./file-facts.ts";
 import { jsDocOptionalParams, tsOptionalParams } from "../format/param-surface.ts";
 
 /**
@@ -490,51 +491,10 @@ export function findFnDecl(
   fileAst: ReturnType<typeof parse> | undefined,
   fnName: string,
 ): { fn: AstNode; stmt: AstNode } | undefined {
-  const body = fileAst?.program?.body ?? [];
-  for (const stmt of body) {
-    const s = stmt as unknown as AstNode;
-    let decl: AstNode = s;
-    if (s.type === "ExportNamedDeclaration" || s.type === "ExportDefaultDeclaration") {
-      decl = (s.declaration as unknown as AstNode) ?? s;
-    }
-    // ① 函数声明
-    if (decl.type === "FunctionDeclaration") {
-      const id = decl.id as { name?: string } | undefined;
-      if (id?.name === fnName) {
-        const p = paramsOfFnNode(decl);
-        if (p) return { fn: decl, stmt: s };
-      }
-    }
-    // ② 变量声明（箭头 / 函数表达式）
-    if (decl.type === "VariableDeclaration") {
-      const decls = (decl.declarations as AstNode[] | undefined) ?? [];
-      for (const d of decls) {
-        const did = d.id as { type?: string; name?: string } | undefined;
-        if (did?.type === "Identifier" && did.name === fnName) {
-          const p = paramsOfFnNode(d.init);
-          if (p) return { fn: d.init as AstNode, stmt: s };
-        }
-      }
-    }
-    // ③ 类方法（`C.m`）
-    if (decl.type === "ClassDeclaration") {
-      const cid = decl.id as { name?: string } | undefined;
-      const dot = fnName.indexOf(".");
-      if (!cid?.name || dot < 0) continue;
-      if (fnName.slice(0, dot) !== cid.name) continue;
-      const meth = fnName.slice(dot + 1);
-      const members = ((decl.body as { body?: unknown[] } | undefined)?.body ??
-        []) as AstNode[];
-      for (const m of members) {
-        const key = m.key as { type?: string; name?: string } | undefined;
-        if (key?.type === "Identifier" && key.name === meth) {
-          const p = paramsOfFnNode(m);
-          if (p) return { fn: m, stmt: s };
-        }
-      }
-    }
-  }
-  return undefined;
+  if (!fileAst || !fileAst.program || !Array.isArray(fileAst.program.body)) return undefined;
+  const found = findTopLevelFnDecl(fileAst, fnName);
+  if (!found) return undefined;
+  return { fn: found.fn as unknown as AstNode, stmt: found.stmt as unknown as AstNode };
 }
 
 /** 按名字找被调函数的形参节点（顶层声明扫描）——`findFnDecl` 的薄封装 */

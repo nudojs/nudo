@@ -10,7 +10,13 @@
  * 在嵌套 + await 间隔两场景下仍读到最内层正确值。
  */
 import {describe, it, expect} from "vitest";
-import {runWithCollectorScope, createScopedSlot} from "../collector-scope.ts";
+import {
+  runWithCollectorScope,
+  createScopedSlot,
+  createScopedStateSlot,
+  currentEvalRoundEpoch,
+  registerCollectorScopeParticipant,
+} from "../collector-scope.ts";
 import {createScopedDiagChannel} from "../diagnostics/diag-channel.ts";
 import {setAbsTruncationCollector, noteAbsTruncation, resetAbsCallBudget} from "../call-budget.ts";
 import {setEvalCallCollector, setEvalAssignCollector} from "../exec/calls.ts";
@@ -250,5 +256,291 @@ describe("collector 作用域：checkSource 入口", () => {
     expect(
       takeRefineDiags().filter((d) => d.message.includes("als-c-plain.nudo.js")),
     ).toEqual([]);
+  });
+});
+
+describe("collector 作用域：共享 frame 与状态槽生命周期", () => {
+  // 状态槽测试用槽（在文件收集期创建一次；每个测试显式重置 fallback）
+  let customPublished: Array<{ scope: number; fallback: number }> = [];
+  const initScopeSlot = createScopedStateSlot<number>({
+    init: () => 100,
+    initScope: (fallback) => fallback + 1,
+  });
+  const autoPublishSlot = createScopedStateSlot<number>({
+    init: () => 5,
+  });
+  const noPublishSlot = createScopedStateSlot<number>({
+    init: () => 42,
+    publish: false,
+  });
+  const customPublishSlot = createScopedStateSlot<number>({
+    init: () => 0,
+    initScope: (fallback) => fallback + 10,
+    publish: (scope, fallback) => {
+      customPublished.push({scope, fallback});
+    },
+  });
+
+  // 外部参与者路径：沿用既有 registerCollectorScopeParticipant 形态
+  const externalSlot = createScopedSlot<number>(() => 0);
+  registerCollectorScopeParticipant((body) => externalSlot.runScoped(body));
+
+  it("plain 槽：runScoped/runFresh 在 throw 与 await 后恢复，嵌套继承内层修改", async () => {
+    const slot = createScopedSlot<string>(() => "fallback");
+    slot.set("base");
+    expect(() =>
+      slot.runScoped(() => {
+        slot.set("inner");
+        throw new Error("scoped-throw");
+      }),
+    ).toThrow("scoped-throw");
+    expect(slot.get()).toBe("base");
+    expect(() =>
+      slot.runFresh(() => {
+        slot.set("fresh");
+        throw new Error("fresh-throw");
+      }),
+    ).toThrow("fresh-throw");
+    expect(slot.get()).toBe("base");
+
+    await slot.runScoped(async () => {
+      expect(slot.get()).toBe("base");
+      slot.set("async-scoped");
+      await Promise.resolve();
+      expect(slot.get()).toBe("async-scoped");
+    });
+    expect(slot.get()).toBe("base");
+
+    await slot.runFresh(async () => {
+      expect(slot.get()).toBe("fallback");
+      slot.set("async-fresh");
+      await Promise.resolve();
+      expect(slot.get()).toBe("async-fresh");
+    });
+    expect(slot.get()).toBe("base");
+
+    slot.runScoped(() => {
+      slot.set("outer");
+      slot.runScoped(() => {
+        expect(slot.get()).toBe("outer");
+        slot.set("inner");
+        expect(slot.get()).toBe("inner");
+      });
+      expect(slot.get()).toBe("outer");
+    });
+    expect(slot.get()).toBe("base");
+  });
+
+  it("plain 槽：交错 await 作用域各持自己的 frame", async () => {
+    const slot = createScopedSlot<number>(() => 0);
+    slot.set(0);
+    let resolveA!: () => void;
+    let resolveB!: () => void;
+    const pa = slot.runScoped(async () => {
+      slot.set(1);
+      await new Promise<void>((resolve) => {
+        resolveA = resolve;
+      });
+      return slot.get();
+    });
+    const pb = slot.runScoped(async () => {
+      slot.set(2);
+      await new Promise<void>((resolve) => {
+        resolveB = resolve;
+      });
+      return slot.get();
+    });
+    resolveB();
+    expect(await pb).toBe(2);
+    resolveA();
+    expect(await pa).toBe(1);
+    expect(slot.get()).toBe(0);
+  });
+
+  it("作用域存在后动态创建的槽回退 fallback（旧按槽 ALS 语义）", () => {
+    let lateGet: (() => number) | undefined;
+    runWithCollectorScope(() => {
+      const late = createScopedSlot<number>(() => 7);
+      lateGet = () => late.get();
+      expect(late.get()).toBe(7);
+      late.set(8);
+      expect(late.get()).toBe(8);
+      late.runScoped(() => {
+        expect(late.get()).toBe(8);
+        late.set(9);
+        expect(late.get()).toBe(9);
+      });
+      expect(late.get()).toBe(8);
+    });
+    expect(lateGet!()).toBe(8);
+  });
+
+  it("状态槽：顶层 initScope/publish、publish:false 跳过、自定义 publish 入参", () => {
+    initScopeSlot.set(10);
+    autoPublishSlot.set(5);
+    noPublishSlot.set(42);
+    customPublishSlot.set(0);
+    customPublished = [];
+    const result = runWithCollectorScope(() => {
+      expect(initScopeSlot.get()).toBe(11);
+      expect(autoPublishSlot.get()).toBe(5);
+      expect(noPublishSlot.get()).toBe(42);
+      expect(customPublishSlot.get()).toBe(10);
+      initScopeSlot.set(20);
+      autoPublishSlot.set(7);
+      noPublishSlot.set(99);
+      customPublishSlot.set(3);
+      return "ok";
+    });
+    expect(result).toBe("ok");
+    expect(initScopeSlot.get()).toBe(20);
+    expect(autoPublishSlot.get()).toBe(7);
+    expect(noPublishSlot.get()).toBe(42);
+    expect(customPublishSlot.get()).toBe(0);
+    expect(customPublished).toEqual([{scope: 3, fallback: 0}]);
+  });
+
+  it("状态槽：嵌套幂等不重跑 initScope；正常/throw/async settle/reject 均发布", async () => {
+    initScopeSlot.set(50);
+    const nested = runWithCollectorScope(() => {
+      expect(initScopeSlot.get()).toBe(51);
+      initScopeSlot.set(60);
+      return runWithCollectorScope(() => {
+        expect(initScopeSlot.get()).toBe(60);
+        initScopeSlot.set(61);
+        return initScopeSlot.get();
+      });
+    });
+    expect(nested).toBe(61);
+    expect(initScopeSlot.get()).toBe(61);
+
+    autoPublishSlot.set(0);
+    let syncError: unknown;
+    try {
+      runWithCollectorScope(() => {
+        autoPublishSlot.set(31);
+        throw new Error("sync-boom");
+      });
+    } catch (e) {
+      syncError = e;
+    }
+    expect((syncError as Error).message).toBe("sync-boom");
+    expect(autoPublishSlot.get()).toBe(31);
+
+    let release!: () => void;
+    const pending = runWithCollectorScope(async () => {
+      autoPublishSlot.set(21);
+      await new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      autoPublishSlot.set(22);
+      return "done";
+    });
+    // settle 前不得提前写回 fallback
+    expect(autoPublishSlot.get()).toBe(31);
+    release();
+    await expect(pending).resolves.toBe("done");
+    expect(autoPublishSlot.get()).toBe(22);
+
+    autoPublishSlot.set(0);
+    await expect(
+      runWithCollectorScope(async () => {
+        await Promise.resolve();
+        autoPublishSlot.set(32);
+        throw new Error("async-boom");
+      }),
+    ).rejects.toThrow("async-boom");
+    expect(autoPublishSlot.get()).toBe(32);
+
+    customPublishSlot.set(4);
+    customPublished = [];
+    await expect(
+      runWithCollectorScope(async () => {
+        customPublishSlot.set(9);
+        await Promise.resolve();
+        throw new Error("custom-boom");
+      }),
+    ).rejects.toThrow("custom-boom");
+    expect(customPublished).toEqual([{scope: 9, fallback: 4}]);
+  });
+
+  it("状态槽：并发 async 作用域互不串台，各自 settle 写回终态", async () => {
+    autoPublishSlot.set(0);
+    let resolveA!: () => void;
+    let resolveB!: () => void;
+    const pa = runWithCollectorScope(async () => {
+      autoPublishSlot.set(1);
+      await new Promise<void>((resolve) => {
+        resolveA = resolve;
+      });
+      return autoPublishSlot.get();
+    });
+    const pb = runWithCollectorScope(async () => {
+      autoPublishSlot.set(2);
+      await new Promise<void>((resolve) => {
+        resolveB = resolve;
+      });
+      return autoPublishSlot.get();
+    });
+    resolveB();
+    expect(await pb).toBe(2);
+    expect(autoPublishSlot.get()).toBe(2);
+    resolveA();
+    expect(await pa).toBe(1);
+    expect(autoPublishSlot.get()).toBe(1);
+  });
+
+  it("epoch：仅最外层进入 +1，嵌套与 await 后不涨；throw 仍涨", async () => {
+    const before = currentEvalRoundEpoch();
+    let outer = 0;
+    let inner = 0;
+    const result = runWithCollectorScope(() => {
+      outer = currentEvalRoundEpoch();
+      return runWithCollectorScope(async () => {
+        inner = currentEvalRoundEpoch();
+        await Promise.resolve();
+        expect(currentEvalRoundEpoch()).toBe(outer);
+        return "ok";
+      });
+    });
+    await expect(result).resolves.toBe("ok");
+    expect(outer).toBe(before + 1);
+    expect(inner).toBe(outer);
+    expect(currentEvalRoundEpoch()).toBe(outer);
+
+    const beforeThrow = currentEvalRoundEpoch();
+    expect(() =>
+      runWithCollectorScope(() => {
+        throw new Error("epoch-throw");
+      }),
+    ).toThrow("epoch-throw");
+    expect(currentEvalRoundEpoch()).toBe(beforeThrow + 1);
+  });
+
+  it("外部参与者：每个分析作用域独立 runScoped，跨 await 互不串台", async () => {
+    externalSlot.set(0);
+    let resolveA!: () => void;
+    let resolveB!: () => void;
+    const pa = runWithCollectorScope(async () => {
+      expect(externalSlot.get()).toBe(0);
+      externalSlot.set(1);
+      await new Promise<void>((resolve) => {
+        resolveA = resolve;
+      });
+      return externalSlot.get();
+    });
+    const pb = runWithCollectorScope(async () => {
+      expect(externalSlot.get()).toBe(0);
+      externalSlot.set(2);
+      await new Promise<void>((resolve) => {
+        resolveB = resolve;
+      });
+      return externalSlot.get();
+    });
+    resolveB();
+    expect(await pb).toBe(2);
+    resolveA();
+    expect(await pa).toBe(1);
+    expect(externalSlot.get()).toBe(0);
   });
 });

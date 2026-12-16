@@ -7,7 +7,7 @@ import { undefAbs } from "../hof.ts";
 import { widenForAssign } from "../check/check-assign.ts";
 import { markExternalObject } from "../key/instance-id.ts";
 import type { Term } from "../term.ts";
-import type { AnnotationEnv } from "../contract/ts-type-shape.ts";
+import type { AnnotationEnv } from "../contract/ts-type-leaves.ts";
 import { makeSymbolicRestAbs } from "../exec/runtime/containers.ts";
 import { classNodeForName } from "../bridge-instance.ts";
 import { formalParamsFromNodes, type FormalParam } from "../format/param-surface.ts";

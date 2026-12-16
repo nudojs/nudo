@@ -10,6 +10,7 @@ import { foldRequireSpecArg } from "../exec/transpile.ts";
 import { resolveDepPath } from "../key/load-deps-fp.ts";
 import { guardLoadModule } from "../load-guard.ts";
 import { localNamedExports } from "./scan-named-exports.ts";
+import { getFileFact, topLevelBindings } from "./file-facts.ts";
 
 // ---------------------------------------------------------------------------
 // 调用图收集（别名 / 对象属性 / require / 动态 import / 无条件转发）
@@ -495,6 +496,23 @@ function classMemberInfoOf(decl: object): ClassMemberInfo {
   return info;
 }
 
+type ModuleClassFact = {
+  name: string;
+  decl: { body?: { body?: unknown[] } } & object;
+  members: ClassMemberInfo;
+};
+
+/** Named top-level class declarations + own-member facts, cached per File AST. */
+function moduleClassFacts(file: ReturnType<typeof parse>): ModuleClassFact[] {
+  return getFileFact(file, "scan-call-graph:moduleClasses", () =>
+    topLevelBindings(file).classes.map((cls) => ({
+      name: cls.name,
+      decl: cls.node as unknown as ModuleClassFact["decl"],
+      members: classMemberInfoOf(cls.node),
+    })),
+  );
+}
+
 /**
  * 模块级本地类的**调用点入口名**（Bug 1156）。
  *
@@ -530,16 +548,7 @@ export function localClassMemberTable(
       return out;
     }
   }
-  for (const stmt of f.program.body) {
-    const decl = (
-      stmt.type === "ExportNamedDeclaration" || stmt.type === "ExportDefaultDeclaration"
-        ? (stmt as { declaration?: unknown }).declaration
-        : stmt
-    ) as { type?: string; id?: { name?: string } } | undefined;
-    if (decl?.type !== "ClassDeclaration") continue;
-    const cname = decl.id?.name;
-    if (!cname) continue;
-    const info = classMemberInfoOf(decl);
+  for (const { name: cname, members: info } of moduleClassFacts(f)) {
     out.set(cname, {
       instance: [...info.instance].sort(),
       static: [...info.static].filter((m) => !info.instance.has(m)).sort(),
@@ -554,16 +563,7 @@ export function localClassMemberNames(
 ): string[] {
   const f = file ?? parse(source);
   const out: string[] = [];
-  for (const stmt of f.program.body) {
-    const decl = (
-      stmt.type === "ExportNamedDeclaration" || stmt.type === "ExportDefaultDeclaration"
-        ? (stmt as { declaration?: unknown }).declaration
-        : stmt
-    ) as { type?: string; id?: { name?: string } } | undefined;
-    if (decl?.type !== "ClassDeclaration") continue;
-    const cname = decl.id?.name;
-    if (!cname) continue; // 匿名类没有可引用的本地名
-    const info = classMemberInfoOf(decl);
+  for (const { name: cname, members: info } of moduleClassFacts(f)) {
     for (const m of info.instance) out.push(`${cname}.${m}`);
     for (const m of info.static) {
       if (info.instance.has(m)) continue; // 同名 ⇒ 实例方法占位（Bug 425）
@@ -621,13 +621,19 @@ function unwrapExportDecl(stmt: unknown): unknown {
  * 同样按裸键登记）。
  */
 function exportedObjectBindingNames(file: ReturnType<typeof parse>): Set<string> {
+  return getFileFact(file, "scan-call-graph:exportedObjectBindingNames", () =>
+    computeExportedObjectBindingNames(file),
+  );
+}
+
+function computeExportedObjectBindingNames(file: ReturnType<typeof parse>): Set<string> {
   const out = new Set<string>();
   /** 顶层对象字面量绑定（`{ ...base }` 的源按名字查） */
   const topObjects = new Map<string, Record<string, unknown>>();
   /** 导出面直接出现的对象字面量（`export default {…}` / `module.exports = {…}`） */
   const literals: Array<Record<string, unknown>> = [];
 
-  for (const stmt of file.program.body) {
+  for (const stmt of topLevelBindings(file).stmts) {
     const s = stmt as {
       type?: string;
       declaration?: unknown;
@@ -786,6 +792,8 @@ function exportedClassLocalName(
   return undefined;
 }
 
+type ExportedClassFact = { className: string; members: ClassMemberInfo };
+
 /** 外部模块源码 + 导出名 → 类绑定（不是类 ⇒ undefined） */
 function classBindingOf(
   source: string,
@@ -798,16 +806,24 @@ function classBindingOf(
   } catch {
     return undefined;
   }
-  const className = exportedClassLocalName(file, exportName);
-  if (!className) return undefined;
-  const decl = findClassDecl(file, className);
-  if (!decl) return undefined;
+  const fact = getFileFact<ExportedClassFact | undefined>(
+    file,
+    `scan-call-graph:classBinding:${exportName}`,
+    () => {
+      const className = exportedClassLocalName(file, exportName);
+      if (!className) return undefined;
+      const decl = findClassDecl(file, className);
+      if (!decl) return undefined;
+      return { className, members: classMemberInfoOf(decl) };
+    },
+  );
+  if (!fact) return undefined;
   return {
     source,
     ...(fromFile ? { fromFile } : {}),
-    className,
+    className: fact.className,
     local: false,
-    members: classMemberInfoOf(decl),
+    members: fact.members,
   };
 }
 
@@ -895,41 +911,43 @@ function defaultExportLocalName(modSrc: string): string | undefined {
   } catch {
     return undefined;
   }
-  for (const stmt of file.program.body) {
-    if (stmt.type === "ExportDefaultDeclaration") {
-      const d = stmt.declaration as
-        | { type?: string; id?: { name?: string }; name?: string }
-        | null
-        | undefined;
-      if (!d) continue;
-      if (
-        (d.type === "FunctionDeclaration" || d.type === "ClassDeclaration") &&
-        typeof d.id?.name === "string"
-      ) {
-        return d.id.name;
+  return getFileFact(file, "scan-call-graph:defaultExportLocalName", () => {
+    for (const stmt of file.program.body) {
+      if (stmt.type === "ExportDefaultDeclaration") {
+        const d = stmt.declaration as
+          | { type?: string; id?: { name?: string }; name?: string }
+          | null
+          | undefined;
+        if (!d) continue;
+        if (
+          (d.type === "FunctionDeclaration" || d.type === "ClassDeclaration") &&
+          typeof d.id?.name === "string"
+        ) {
+          return d.id.name;
+        }
+        if (d.type === "Identifier" && typeof d.name === "string") return d.name;
+        continue;
       }
-      if (d.type === "Identifier" && typeof d.name === "string") return d.name;
-      continue;
-    }
-    if (stmt.type === "ExportNamedDeclaration" && !stmt.source) {
-      const specs = ((stmt as { specifiers?: unknown[] }).specifiers ?? []) as Array<
-        Record<string, unknown>
-      >;
-      for (const sp of specs) {
-        if (sp.type !== "ExportSpecifier") continue;
-        const exported = sp.exported as { type?: string; name?: string; value?: unknown } | undefined;
-        const local = sp.local as { type?: string; name?: string } | undefined;
-        const exportedName =
-          exported?.type === "Identifier"
-            ? exported.name
-            : exported && "value" in exported
-              ? String(exported.value ?? "")
-              : undefined;
-        if (exportedName === "default" && typeof local?.name === "string") return local.name;
+      if (stmt.type === "ExportNamedDeclaration" && !stmt.source) {
+        const specs = ((stmt as { specifiers?: unknown[] }).specifiers ?? []) as Array<
+          Record<string, unknown>
+        >;
+        for (const sp of specs) {
+          if (sp.type !== "ExportSpecifier") continue;
+          const exported = sp.exported as { type?: string; name?: string; value?: unknown } | undefined;
+          const local = sp.local as { type?: string; name?: string } | undefined;
+          const exportedName =
+            exported?.type === "Identifier"
+              ? exported.name
+              : exported && "value" in exported
+                ? String(exported.value ?? "")
+                : undefined;
+          if (exportedName === "default" && typeof local?.name === "string") return local.name;
+        }
       }
     }
-  }
-  return undefined;
+    return undefined;
+  });
 }
 
 /** `await import('../m')` / `import('../m')` → spec */
@@ -988,42 +1006,52 @@ export function resolveExportSource(
     // 解析失败 → fail-closed（不跟进再导出链），与旧判据同口径
     return here();
   }
-  let nextSpec: string | undefined;
-  /** 跳到下一模块时要找的本地名（export { foo as bar } → foo） */
-  let nextFnName = fnName;
-  for (const stmt of file.program.body) {
-    if (stmt.type !== "ExportNamedDeclaration" && stmt.type !== "ExportAllDeclaration") continue;
-    const src = (stmt as { source?: { type?: string; value?: unknown } }).source;
-    if (src?.type !== "StringLiteral" || typeof src.value !== "string") continue;
-    if (stmt.type === "ExportAllDeclaration") {
-      nextSpec = String(src.value);
-      break;
-    }
-    const clause = ((stmt as { specifiers?: unknown[] }).specifiers ?? []) as Array<Record<string, unknown>>;
-    for (const sp of clause) {
-      if (sp.type !== "ExportSpecifier") continue;
-      const local = sp.local as { type?: string; name?: string; value?: unknown } | undefined;
-      const exported = (sp.exported ?? sp.local) as
-        | { type?: string; name?: string; value?: unknown }
-        | undefined;
-      // 对外可见名是 exported（`export { foo as bar }` 的 bar）；
-      // 跳到源模块后要按 local 名（foo）继续找定义。
-      const exportedName =
-        exported?.type === "Identifier"
-          ? exported.name
-          : exported && "value" in exported
-            ? String(exported.value ?? "")
-            : undefined;
-      if (exportedName === fnName) {
-        nextSpec = String(src.value);
-        nextFnName =
-          local?.type === "Identifier" && local.name ? local.name : fnName;
-        break;
+  const hop = getFileFact<{ nextSpec: string; nextFnName: string } | undefined>(
+    file,
+    `scan-call-graph:reexportHop:${fnName}`,
+    () => {
+      let nextSpec: string | undefined;
+      /** 跳到下一模块时要找的本地名（export { foo as bar } → foo） */
+      let nextFnName = fnName;
+      for (const stmt of file.program.body) {
+        if (stmt.type !== "ExportNamedDeclaration" && stmt.type !== "ExportAllDeclaration") continue;
+        const src = (stmt as { source?: { type?: string; value?: unknown } }).source;
+        if (src?.type !== "StringLiteral" || typeof src.value !== "string") continue;
+        if (stmt.type === "ExportAllDeclaration") {
+          nextSpec = String(src.value);
+          break;
+        }
+        const clause = ((stmt as { specifiers?: unknown[] }).specifiers ?? []) as Array<
+          Record<string, unknown>
+        >;
+        for (const sp of clause) {
+          if (sp.type !== "ExportSpecifier") continue;
+          const local = sp.local as { type?: string; name?: string; value?: unknown } | undefined;
+          const exported = (sp.exported ?? sp.local) as
+            | { type?: string; name?: string; value?: unknown }
+            | undefined;
+          // 对外可见名是 exported（`export { foo as bar }` 的 bar）；
+          // 跳到源模块后要按 local 名（foo）继续找定义。
+          const exportedName =
+            exported?.type === "Identifier"
+              ? exported.name
+              : exported && "value" in exported
+                ? String(exported.value ?? "")
+                : undefined;
+          if (exportedName === fnName) {
+            nextSpec = String(src.value);
+            nextFnName =
+              local?.type === "Identifier" && local.name ? local.name : fnName;
+            break;
+          }
+        }
+        if (nextSpec) break;
       }
-    }
-    if (nextSpec) break;
-  }
-  if (!nextSpec) return here();
+      return nextSpec === undefined ? undefined : { nextSpec, nextFnName };
+    },
+  );
+  if (!hop) return here();
+  const { nextSpec, nextFnName } = hop;
   // 中间模块路径是下一跳解析基；首跳用 modFromFile，再跳用上一跳解析结果
   const hopFrom = modFromFile || baseFromFile;
   const next = hopFrom ? loadSpecFrom(nextSpec, hopFrom) : undefined;
@@ -1202,17 +1230,12 @@ export function collectCallResolvers(
   /** 当前走查节点所属作用域的帧（`visit` 每轮更新；`bindExternal` 用它落外部绑定） */
   let currentFrame: ScopeFrame | undefined = moduleFrame;
   /**
-   * (源码, 导出名) → 类绑定（Bug 1154）：同一模块被多次 import 时只解析一次；
-   * 不是类的导出 ⇒ undefined 记忆（不重复 parse）。
+   * 外部模块 + 导出名 → 类绑定（Bug 1154）：解析 / 绑定事实按 File 身份缓存
+   * 在 FileFacts 里（不再按完整源码建 per-call map）；同一模块被多次 import
+   * 时复用 AST 与成员表。
    */
-  const classBindingCache = new Map<string, ClassBinding | undefined>();
-  const importedClassBinding = (ref: ExternalFnRef): ClassBinding | undefined => {
-    const key = `${ref.fromFile ?? ""}\0${ref.fnName}\0${ref.source}`;
-    if (!classBindingCache.has(key)) {
-      classBindingCache.set(key, classBindingOf(ref.source, ref.fnName, ref.fromFile));
-    }
-    return classBindingCache.get(key);
-  };
+  const importedClassBinding = (ref: ExternalFnRef): ClassBinding | undefined =>
+    classBindingOf(ref.source, ref.fnName, ref.fromFile);
   /**
    * 命名空间成员 → 类绑定（Bug 1156）：`ns.K` 的类 AST 事实。
    *
@@ -1224,13 +1247,7 @@ export function collectCallResolvers(
   const namespaceClassBinding = (
     mod: ExternalFnRef,
     exportName: string,
-  ): ClassBinding | undefined => {
-    const key = `${mod.fromFile ?? ""}\0${exportName}\0${mod.source}`;
-    if (!classBindingCache.has(key)) {
-      classBindingCache.set(key, classBindingOf(mod.source, exportName, mod.fromFile));
-    }
-    return classBindingCache.get(key);
-  };
+  ): ClassBinding | undefined => classBindingOf(mod.source, exportName, mod.fromFile);
   resolveOut.namespaceClassBinding = namespaceClassBinding;
   /**
    * BUG-138：模块级**导出对象字面量**的绑定名 —— `id.name ∈ exportedBags` 且
@@ -1626,15 +1643,13 @@ export function collectCallResolvers(
    * 方法」的 AST 事实 ⇒ `L.s()` 不会被当成实例成员，`new L().m()` 不会
    * 用到静态成员。
    */
-  for (const stmt of file.program.body) {
-    const decl = unwrapExportDecl(stmt) as { type?: string; id?: { name?: string } } | undefined;
-    if (decl?.type !== "ClassDeclaration" || !decl.id?.name) continue;
-    moduleFrame.classes.set(decl.id.name, {
+  for (const cls of moduleClassFacts(file)) {
+    moduleFrame.classes.set(cls.name, {
       source,
       ...(fromFile ? { fromFile } : {}),
-      className: decl.id.name,
+      className: cls.name,
       local: true,
-      members: classMemberInfoOf(decl),
+      members: cls.members,
     });
   }
 
@@ -1645,14 +1660,10 @@ export function collectCallResolvers(
   // 的解析源）。放在 walk 之后 ⇒ 只在 `visit` 建好的帧上**加字段**，不覆盖
   // 帧里的 names / aliases / members。只收 own 实例方法（静态 / getter /
   // setter / constructor / 继承成员不解析 ⇒ 守卫假红）。
-  for (const stmt of file.program.body) {
-    const decl = unwrapExportDecl(stmt) as
-      | { type?: string; id?: { name?: string }; body?: { body?: unknown[] } }
-      | undefined;
-    if (decl?.type !== "ClassDeclaration" || !decl.id?.name) continue;
-    const cls = moduleFrame.classes.get(decl.id.name);
+  for (const clsFact of moduleClassFacts(file)) {
+    const cls = moduleFrame.classes.get(clsFact.name);
     if (!cls) continue;
-    for (const m of (decl.body?.body ?? []) as Array<Record<string, unknown>>) {
+    for (const m of (clsFact.decl.body?.body ?? []) as Array<Record<string, unknown>>) {
       if (m.type !== "ClassMethod" && m.type !== "MethodDefinition") continue;
       if (m.static === true || (m.kind ?? "method") !== "method") continue;
       const sid = scopeIdOf([""], m);

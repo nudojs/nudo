@@ -29,7 +29,6 @@ import { abs, unknown as unknownAbs } from "./abs.ts";
 import { absFunction } from "./abs-fn.ts";
 import { $new } from "./exec/class.ts";
 import { abstractMethodsOfClassNode, type NudoAbstractMethod } from "../strip-types.ts";
-import { absTypeForTsTypeText, sameFileAnnotationEnv } from "./contract/ts-type-shape.ts";
 import { buildSemanticIndex } from "./scan/semantic-index.ts";
 import type { File } from "@babel/types";
 
@@ -62,11 +61,15 @@ export function classNodeForName(file: File, clsName: string): ClassLikeNode | u
   return buildSemanticIndex(file).moduleClasses.get(clsName) as ClassLikeNode | undefined;
 }
 
-/** 抽象方法桩：调用不抛、返回声明域（与 dts 的声明面同源——同文件具名类型经注解环境解析）。 */
-function abstractMethodStubAbs(stub: NudoAbstractMethod, source?: string): Abs {
-  const ret =
-    absTypeForTsTypeText(stub.returnTypeText, source ? sameFileAnnotationEnv(source) : undefined) ??
-    unknownAbs;
+/**
+ * 抽象方法桩：调用不抛、返回声明域。
+ *
+ * Route A：默认解析剥除注解，`nudoAbstractMethods` 旁路只在显式
+ * `preserveTypeAnnotations` 时存在；这里不引入节点折叠器（默认分析模块图
+ * 不得静态加载重型注解映射）⇒ 返回域取 unknown（宽松、不伪造声明域）。
+ */
+function abstractMethodStubAbs(stub: NudoAbstractMethod): Abs {
+  const ret = unknownAbs;
   const params = Array.from({ length: stub.arity }, (_, i) => `_a${i}`);
   return absFunction(params, { apply: () => ret }, { ctor: false, returnType: ret });
 }
@@ -77,7 +80,7 @@ function abstractMethodStubAbs(stub: NudoAbstractMethod, source?: string): Abs {
  * 只补**缺失**槽（子类 / 已实现的方法不动）；实例内层不是 obj（裸实例的
  * unknown 内层）⇒ 原样返回（那里成员读本就不产假抛）。
  */
-function withAbstractMethodStubs(inst: Abs, clsNode: ClassLikeNode | undefined, source?: string): Abs {
+function withAbstractMethodStubs(inst: Abs, clsNode: ClassLikeNode | undefined): Abs {
   if (!clsNode || inst.shape.k !== "brand") return inst;
   const stubs = abstractMethodsOfClassNode(clsNode);
   if (stubs.length === 0) return inst;
@@ -87,7 +90,7 @@ function withAbstractMethodStubs(inst: Abs, clsNode: ClassLikeNode | undefined, 
   for (const stub of stubs) {
     if (inner.shape.slots[stub.name] !== undefined) continue;
     slots ??= { ...inner.shape.slots };
-    slots[stub.name] = { value: abstractMethodStubAbs(stub, source) };
+    slots[stub.name] = { value: abstractMethodStubAbs(stub) };
   }
   if (slots === undefined) return inst;
   return abs(
@@ -148,5 +151,5 @@ export function instanceForMethodBridge(
     inst = bareInstanceOf(clsAbs, clsName);
   }
   const clsNode = abstractCtx?.file ? classNodeForName(abstractCtx.file, clsName) : undefined;
-  return withAbstractMethodStubs(inst, clsNode, abstractCtx?.source);
+  return withAbstractMethodStubs(inst, clsNode);
 }

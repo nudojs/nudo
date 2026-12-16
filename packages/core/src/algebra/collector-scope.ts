@@ -10,17 +10,36 @@
  * - 每个状态点改为 `createScopedSlot` / `createScopedDiagChannel`：
  *   无作用域时读写模块级 fallback（**行为 = 今日**），公共 setter/getter
  *   签名不变；既有 save/restore 配对在作用域内同样正确（写最内层 store）。
- * - 分析入口包 `runWithCollectorScope`：最外层为每个注册的槽/通道开新
- *   store（plain 槽**继承**进入时的当前值，通道**空缓冲 + 继承观察者**），
- *   await 后自然续在原 store，交错分析各开各的，互不串台。幂等：已在
- *   作用域内（同步嵌套 / 同一异步链）直接执行 body，不重复开 store——
- *   嵌套入口（checkSource → runTranspiled → 导出桥）零额外开销地共享
- *   外层作用域，与今日嵌套共享模块全局的语义一致。
+ * - 分析入口包 `runWithCollectorScope`：最外层开一个共享 frame（槽位按 id
+ *   索引 cell，状态槽统一 initScope/publish；plain 槽**继承**进入时的当前
+ *   值，通道**空缓冲 + 继承观察者**），await 后自然续在原 frame，交错分析
+ *   各开各的，互不串台。幂等：已在作用域内（同步嵌套 / 同一异步链）直接
+ *   执行 body，不重复开 frame——嵌套入口（checkSource → runTranspiled →
+ *   导出桥）零额外开销地共享外层作用域，与今日嵌套共享模块全局的语义一致。
  *
  * 先例：algebra/may-throw.ts（runWithMayThrowSession）、exec/member-diag.ts
  * （runWithEvalMissingSlot）——本模块把该形态抽成共享原语。
  */
 import { AsyncLocalStorage } from "node:async_hooks";
+
+/**
+ * 槽位单元：frame 表按 slot id 存引用。`runScoped`/`runFresh` 只为目标槽
+ * 换新 cell（其余槽共享父 frame 的 cell 引用）——保持逐槽 ALS 时代的
+ * 「单槽隔离、其余槽照常作用于外层 store」语义，同时所有槽共享一条 ALS。
+ */
+type SlotCell = { v: unknown };
+
+type ScopeFrame = {
+  cells: Array<SlotCell | undefined>;
+  /** 由最外层 runWithCollectorScope 打开（嵌套幂等判定） */
+  active: boolean;
+};
+
+/** 全模块唯一的槽位作用域 ALS（plain 槽 / 状态槽共用） */
+const scope = new AsyncLocalStorage<ScopeFrame>();
+
+/** 动态创建的槽仍获得唯一下标；旧 frame 缺该格 ⇒ 读 fallback（旧语义）。 */
+let nextSlotId = 0;
 
 /**
  * 可 ALS 隔离的模块级可变槽。
@@ -38,16 +57,41 @@ export type ScopedSlot<T> = {
 };
 
 export function createScopedSlot<T>(init: () => T): ScopedSlot<T> {
-  const als = new AsyncLocalStorage<{ v: T }>();
-  const fallback: { v: T } = { v: init() };
-  const current = () => als.getStore() ?? fallback;
+  const id = nextSlotId++;
+  const fallback: SlotCell = { v: init() };
   return {
-    get: () => current().v,
-    set: (v: T) => {
-      current().v = v;
+    get: () => {
+      const frame = scope.getStore();
+      if (frame !== undefined) {
+        const cell = frame.cells[id];
+        if (cell !== undefined) return cell.v as T;
+      }
+      return fallback.v as T;
     },
-    runScoped: <R>(body: () => R) => als.run({ v: current().v }, body),
-    runFresh: <R>(body: () => R) => als.run({ v: init() }, body),
+    set: (v: T) => {
+      const frame = scope.getStore();
+      if (frame !== undefined) {
+        const cell = frame.cells[id];
+        if (cell !== undefined) {
+          cell.v = v;
+          return;
+        }
+      }
+      fallback.v = v;
+    },
+    runScoped: <R>(body: () => R) => {
+      const parent = scope.getStore();
+      const current = parent?.cells[id];
+      const cells = parent === undefined ? [] : parent.cells.slice();
+      cells[id] = { v: current === undefined ? fallback.v : current.v };
+      return scope.run({ cells, active: parent?.active === true }, body);
+    },
+    runFresh: <R>(body: () => R) => {
+      const parent = scope.getStore();
+      const cells = parent === undefined ? [] : parent.cells.slice();
+      cells[id] = { v: init() };
+      return scope.run({ cells, active: parent?.active === true }, body);
+    },
   };
 }
 
@@ -73,59 +117,66 @@ export type ScopedStateSpec<T> = {
   publish?: ((scopeValue: T, fallbackValue: T) => void) | false;
 };
 
+type StateSlotRecord = {
+  id: number;
+  spec: ScopedStateSpec<unknown>;
+  fallback: SlotCell;
+};
+
 export type ScopedStateSlot<T> = {
   get(): T;
   set(v: T): void;
 };
 
 export function createScopedStateSlot<T>(spec: ScopedStateSpec<T>): ScopedStateSlot<T> {
-  const als = new AsyncLocalStorage<{ v: T }>();
-  const fallback = { v: spec.init() };
-  const current = () => als.getStore() ?? fallback;
-  const slot: ScopedStateSlot<T> = {
-    get: () => current().v,
+  const id = nextSlotId++;
+  const fallback: SlotCell = { v: spec.init() };
+  // 状态槽不再各注册一条 ALS 参与者：顶层 runWithCollectorScope 按注册顺序
+  // 统一 initScope、结束时逆序 publish（见 ScopeEntry）。
+  scopeEntries.push({
+    kind: "state",
+    record: {
+      id,
+      spec: spec as unknown as ScopedStateSpec<unknown>,
+      fallback,
+    },
+  });
+  return {
+    get: () => {
+      const frame = scope.getStore();
+      if (frame !== undefined) {
+        const cell = frame.cells[id];
+        if (cell !== undefined) return cell.v as T;
+      }
+      return fallback.v as T;
+    },
     set: (v: T) => {
-      current().v = v;
+      const frame = scope.getStore();
+      if (frame !== undefined) {
+        const cell = frame.cells[id];
+        if (cell !== undefined) {
+          cell.v = v;
+          return;
+        }
+      }
+      fallback.v = v;
     },
   };
-  registerCollectorScopeParticipant(<R>(body: () => R): R => {
-    const scopeStore = { v: spec.initScope ? spec.initScope(fallback.v) : spec.init() };
-    const publish = (): void => {
-      if (spec.publish === false) return;
-      if (spec.publish) spec.publish(scopeStore.v, fallback.v);
-      else fallback.v = scopeStore.v;
-    };
-    return als.run(scopeStore, () => {
-      let out: R;
-      try {
-        out = body();
-      } catch (e) {
-        publish();
-        throw e;
-      }
-      if (out instanceof Promise) {
-        return Promise.resolve(out).then(
-          (v) => {
-            publish();
-            return v;
-          },
-          (e) => {
-            publish();
-            throw e;
-          },
-        ) as R;
-      }
-      publish();
-      return out;
-    });
-  });
-  return slot;
 }
 
-/** 作用域参与者：把 body 包进自己那条 ALS store（runWithCollectorScope 组合用） */
+/** 作用域参与者：把 body 包进作用域（runWithCollectorScope 组合用） */
 export type CollectorScopeParticipant = <R>(body: () => R) => R;
 
-const participants: CollectorScopeParticipant[] = [];
+/**
+ * 组合项：外部参与者与状态槽共享同一注册顺序表。
+ * - participant：调用方注册的包裹器（可继续跑自己的 ALS）；
+ * - state：只在顶层作用域初始化/发布，不再各占一条 ALS。
+ */
+type ScopeEntry =
+  | { kind: "participant"; enter: CollectorScopeParticipant }
+  | { kind: "state"; record: StateSlotRecord };
+
+const scopeEntries: ScopeEntry[] = [];
 
 /**
  * 注册一个作用域参与者（模块加载时调用一次）。
@@ -134,10 +185,15 @@ const participants: CollectorScopeParticipant[] = [];
 export function registerCollectorScopeParticipant(
   enter: CollectorScopeParticipant,
 ): void {
-  participants.push(enter);
+  scopeEntries.push({ kind: "participant", enter });
 }
 
-const scopeActive = new AsyncLocalStorage<boolean>();
+function publishStateSlot(record: StateSlotRecord, cell: SlotCell): void {
+  const { spec, fallback } = record;
+  if (spec.publish === false) return;
+  if (spec.publish !== undefined) spec.publish(cell.v, fallback.v);
+  else fallback.v = cell.v;
+}
 
 /**
  * 求值轮次（epoch）：**最外层** {@link runWithCollectorScope} 开新作用域时 +1。
@@ -163,16 +219,61 @@ export function currentEvalRoundEpoch(): number {
  * await 窗口内交错开启的其它作用域互不可见。
  */
 export function runWithCollectorScope<R>(body: () => R): R {
-  if (scopeActive.getStore() === true) return body();
-  // 逆序组合：participants[0](participants[1](…(body)))——各自把后续包进
-  // 自己的 ALS store，作用域标记最外层
-  let scoped: () => R = body;
-  for (let i = participants.length - 1; i >= 0; i--) {
-    const enter = participants[i]!;
-    const inner = scoped;
-    scoped = () => enter(inner);
-  }
+  const parent = scope.getStore();
+  if (parent !== undefined && parent.active) return body();
+  const frame: ScopeFrame = {
+    cells: parent === undefined ? [] : parent.cells.slice(),
+    active: true,
+  };
   // 新的一轮分析 ⇒ 涨轮（按轮缓存据此作废，见 currentEvalRoundEpoch）
   evalRoundEpoch++;
-  return scopeActive.run(true, scoped);
+  return scope.run(frame, () => {
+    // 逆序组合：scopeEntries[0](scopeEntries[1](…(body)))——保持既有
+    // 注册顺序（外层先 init，内层先 publish），状态槽与外部参与者同序。
+    let scoped: () => R = body;
+    for (let i = scopeEntries.length - 1; i >= 0; i--) {
+      const entry = scopeEntries[i]!;
+      const inner = scoped;
+      if (entry.kind === "participant") {
+        const enter = entry.enter;
+        scoped = () => enter(inner);
+      } else {
+        const record = entry.record;
+        scoped = () => {
+          const spec = record.spec;
+          const value = spec.initScope
+            ? spec.initScope(record.fallback.v)
+            : spec.init();
+          const cell: SlotCell = { v: value };
+          // 写入**当前** frame：外层参与者可能已开过子 frame，后续参与者
+          // 会复制该子 frame 的 cell 引用（状态槽仍须被内层 body 看见）。
+          const activeFrame = scope.getStore();
+          if (activeFrame !== undefined) activeFrame.cells[record.id] = cell;
+          const publish = (): void => publishStateSlot(record, cell);
+          let out: R;
+          try {
+            out = inner();
+          } catch (e) {
+            publish();
+            throw e;
+          }
+          if (out instanceof Promise) {
+            return Promise.resolve(out).then(
+              (v) => {
+                publish();
+                return v;
+              },
+              (e) => {
+                publish();
+                throw e;
+              },
+            ) as R;
+          }
+          publish();
+          return out;
+        };
+      }
+    }
+    return scoped();
+  });
 }

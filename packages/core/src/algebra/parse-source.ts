@@ -16,26 +16,24 @@
 import { parse as babelParse } from "@babel/parser";
 import type { File } from "@babel/types";
 import { lowerCjsExportAssignments, stripTypes } from "../strip-types.ts";
+import {
+  countSourceFacts,
+  estimateAstBytes,
+  getSourceRecord,
+  invalidateSourceFacts,
+} from "./key/source-record.ts";
 
 /**
- * 会话内 AST 缓存上限。key 是完整 source 字符串——碰撞安全（SameValueZero），
- * 但每个条目都钉住一份源码文本，故按**源码字符总量**封顶：32M 字符
- * （≈ 32 × 1MB；File 本体另计），条数另设 512 的硬上限（防海量小片段）。
+ * AST 条目挂在统一 SourceRecord 的 fact 命名空间下：一份源码文本只驻留一次，
+ * 记录池按「源码 + AST 估算 + fact 负载」的总字节预算与条数上限 LRU 淘汰
+ * （见 source-record.ts）。
  *
- * 每个带 TS 注解的文件占**两个**条目：剥除 AST（分析面）与 keepTs AST
- * （注解表 / 导入类型引用，`shared: true`）。只按条数封顶（曾为 16 项）在
- * 一个依赖图就有七八十个模块的工程上持续抖动：同一模块的几次解析互相淘汰，
- * 命中率的上界由「图里的文件数」决定；上限只够一种形态时（256 项对 173 个
- * 文件）第二种形态一进来就把剥除条目挤出去重解析——descriptor.ts 实测
- * 剥除解析 300 → 441 次。
+ * 每个带 TS 注解的文件在**同一条记录**上占两个 fact 条目：剥除 AST（分析面）
+ * 与 keepTs AST（注解表 / 导入类型引用，`shared: true`）。旧实现按 AST 条数
+ * 512 封顶；现在池按记录条数 512 封顶 + 字节预算，同源多形态共享一条记录。
  */
-const MAX_AST_CACHE_CHARS = 32_000_000;
-const MAX_AST_CACHE_ENTRIES = 512;
-/** Skip caching sources whose text alone would dominate session memory. */
 const MAX_AST_SOURCE_CHARS = 1_000_000;
-const astCache = new Map<string, File>();
-/** 缓存里全部键的字符数（键 = 前缀 + 完整源码）。 */
-let astCacheChars = 0;
+const AST_FACT_PREFIX = "parseSource:ast:";
 
 /**
  * 解析插件集（**按文件扩展名**选）。
@@ -97,12 +95,11 @@ export function parseModeFor(filename: string | undefined): ParseMode {
 }
 
 export function resetParseSourceCache(): void {
-  astCache.clear();
-  astCacheChars = 0;
+  invalidateSourceFacts(AST_FACT_PREFIX);
 }
 
 export function getParseSourceCacheSize(): number {
-  return astCache.size;
+  return countSourceFacts(AST_FACT_PREFIX);
 }
 
 /** `/` 在这些词之后是正则开始，否则按除法（与 code-text 同口径） */
@@ -431,28 +428,16 @@ export function parseSource(source: string, opts?: ParseSourceOptions): File {
   if (source.length > MAX_AST_SOURCE_CHARS) {
     return parseUncached(source, opts);
   }
-  // 缓存键必须含**插件模式 + 模块类型的来源类别**：同一段源码在 `.js`（无
-  // typescript 插件）与 `.ts`（有）下是两棵不同的 AST，`.cjs` 与 `.mjs` 下
-  // 也是 ⇒ 只按 source 做键会让两棵树串味。类别之外（`.js` / `.ts` …）的
-  // module / script 由源码标记决定，同一段源码恒同值，不必进键（见
-  // `extClassFor`）。keepTs 与剥除是两棵树（剥除就地变异）⇒ 键带标记。
-  const key = `${parseModeFor(opts?.filename)}:${extClassFor(opts?.filename)}${
-    opts?.keepTs === true ? ":keepTs" : opts?.preserveTypeAnnotations === true ? ":ann" : ""
-  }\u0000${source}`;
-  const hit = astCache.get(key);
-  if (hit !== undefined) {
-    astCache.delete(key);
-    astCache.set(key, hit);
-    return hit;
-  }
-  const ast = parseUncached(source, opts);
-  astCache.set(key, ast);
-  astCacheChars += key.length;
-  while (astCache.size > MAX_AST_CACHE_ENTRIES || astCacheChars > MAX_AST_CACHE_CHARS) {
-    const oldest = astCache.keys().next().value;
-    if (oldest === undefined) break;
-    astCache.delete(oldest);
-    astCacheChars -= oldest.length;
-  }
-  return ast;
+  // fact 键必须含**插件模式 + 模块类型的来源类别 + AST 形态**：同一段源码在
+  // `.js`（无 typescript 插件）与 `.ts`（有）下是两棵不同的 AST，`.cjs` 与
+  // `.mjs` 下也是 ⇒ 只按 source 做键会让两棵树串味。类别之外（`.js` / `.ts` …）
+  // 的 module / script 由源码标记决定，同一段源码恒同值，不必进键（见
+  // `extClassFor`）。keepTs / 注解旁路与剥除是不同的树（剥除就地变异）⇒ 键带形态。
+  const shape =
+    opts?.keepTs === true ? "keepTs" : opts?.preserveTypeAnnotations === true ? "ann" : "stripped";
+  const key = `${AST_FACT_PREFIX}${parseModeFor(opts?.filename)}:${extClassFor(opts?.filename)}:${shape}`;
+  const record = getSourceRecord(source);
+  return record.getFact(key, (r) => parseUncached(r.source, opts), {
+    sizeBytes: estimateAstBytes,
+  });
 }

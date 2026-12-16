@@ -1,7 +1,6 @@
 import { abs, withProvenance, type Abs, type Shape } from "../abs.ts";
 import { pTrue } from "../pred.ts";
 import { markEntryDomainAbs, markKeySetOpenAbs } from "../objects.ts";
-import { absTypeForTsAnnotation, type AnnotationEnv } from "../contract/ts-type-shape.ts";
 import type { Term } from "../term.ts";
 
 /**
@@ -44,32 +43,4 @@ export function annotationAbsOf(shape: Shape | undefined, term?: Term): Abs {
   return markEntryDomainAbs(
     markOpenObjSlots(shape === undefined ? base : withProvenance(base, "declared")),
   );
-}
-
-/**
- * 声明类型 → 入口 Abs（不可映射 / 无注解 ⇒ any）。
- *
- * 与 {@link annotationAbsOf} 的差别只在输入侧：这里直接吃 Abs 级映射
- * （{@link absTypeForTsAnnotation}，节点优先、文本兜底），因此 `null` /
- * `undefined` / `void` 的字面量精度（lit term）能带进入口域——
- * `x: string | null` 不再因为一个可空成员整条退 any（否则 check / `--json` /
- * LSP 报 any，而同一份产物的 dts 形参位仍印 `string | null`）。
- */
-export function annotationAbsForText(
-  text: string | undefined,
-  term?: Term,
-  env?: AnnotationEnv,
-  node?: unknown,
-  source?: string,
-): Abs {
-  const mapped = absTypeForTsAnnotation({ text, node }, env, source);
-  return mapped ? entryAbsOfMapped(mapped, term) : abs({ k: "any" }, term, pTrue, "path");
-}
-
-/** 已映射的声明类型 → 入口 Abs（path 置信、declared 来源、开放键集、入口域标记）。 */
-export function entryAbsOfMapped(mapped: Abs, term?: Term): Abs {
-  const base = abs(mapped.shape, mapped.term ?? term, pTrue, "path");
-  const mappedFacets = mapped.facets ? { ...base, facets: mapped.facets } : base;
-  const annotated = markOpenObjSlots(withProvenance(mappedFacets, "declared"));
-  return markEntryDomainAbs(annotated);
 }

@@ -91,6 +91,9 @@ const SKIP_KEYS = new Set([
   "extra",
 ]);
 
+/** 空引用集（只读共享；无 report 且无本地 import 时收集整趟可跳过） */
+const EMPTY_NAME_SET: ReadonlySet<string> = new Set<string>();
+
 /**
  * 剥除选项（**可选**能力；分析面不传 ⇒ 与旧版逐字一致，只有 `export =` 的
  * 分析面形态由 parse-source 显式开启，见 exportAssignment）。
@@ -192,16 +195,16 @@ export type StripOptions = {
  * `transformNode` 的两处 import 判定**同口径**。
  */
 type StripContext = {
-  valueRefs: Set<string>;
+  valueRefs: ReadonlySet<string>;
   /**
    * TS 声明合并的 enum 名（`enum E` + `enum E` 或 `enum E` + `namespace E`）。
    * 仅 `markMergedEnum` 开启时计算（分析面）；迁移面 opts 不传 ⇒ 产物零差异。
    */
   mergedEnumNames?: ReadonlySet<string>;
   /** 本趟 pass 已合成运行时对象的 enum 名（声明合并的后续块据此改为扩展赋值） */
-  synthesizedEnums: Set<string>;
+  synthesizedEnums?: Set<string>;
   /** 已由 `export enum` 第一个块导出的 enum 名（后续块的包装据此不再重复导出） */
-  exportedEnums: Set<string>;
+  exportedEnums?: Set<string>;
   /**
    * 是否把类型注解文本/节点、断言算子、抽象方法表留在 AST 的不可枚举旁路上。
    * 默认 false：分析视图等同纯 JS，类型注解只作为语法被剥除；只有显式要求
@@ -209,9 +212,9 @@ type StripContext = {
    */
   preserveTypeAnnotations: boolean;
   /** 类型位置被引用的标识符名（值位置零引用、但类型位置有引用 ⇒ 类型专用） */
-  typeRefs: Set<string>;
+  typeRefs: ReadonlySet<string>;
   /** 「判不准」的值引用（`export { X }` 本地再导出：X 可能是值也可能是类型） */
-  ambiguousRefs: Set<string>;
+  ambiguousRefs: ReadonlySet<string>;
   /**
    * 再导出的类型证明（BUG-220，由调用方提供）：`export { X } from "./m.js"`
    * 的 `X` 是**源模块**的绑定，本文件里的同名标识符证明不了它是类型
@@ -227,8 +230,8 @@ type StripContext = {
  */
 function mergedEnumNamesOf(ast: Node): ReadonlySet<string> {
   const body = (ast as { program?: { body?: unknown[] } }).program?.body ?? [];
-  const enums = new Map<string, number>();
-  const namespaces = new Set<string>();
+  let enums: Map<string, number> | undefined;
+  let namespaces: Set<string> | undefined;
   for (const raw of body) {
     let stmt = raw as {
       type?: string;
@@ -247,14 +250,18 @@ function mergedEnumNamesOf(ast: Node): ReadonlySet<string> {
     const id = stmt.id;
     const name = id?.type === "Identifier" ? id.name : undefined;
     if (name === undefined) continue;
-    if (stmt.type === "TSEnumDeclaration") enums.set(name, (enums.get(name) ?? 0) + 1);
-    else if (stmt.type === "TSModuleDeclaration") namespaces.add(name);
+    if (stmt.type === "TSEnumDeclaration") {
+      (enums ??= new Map<string, number>()).set(name, (enums.get(name) ?? 0) + 1);
+    } else if (stmt.type === "TSModuleDeclaration") {
+      (namespaces ??= new Set<string>()).add(name);
+    }
   }
-  const merged = new Set<string>();
+  if (!enums) return EMPTY_NAME_SET;
+  let merged: Set<string> | undefined;
   for (const [name, count] of enums) {
-    if (count > 1 || namespaces.has(name)) merged.add(name);
+    if (count > 1 || namespaces?.has(name) === true) (merged ??= new Set<string>()).add(name);
   }
-  return merged;
+  return merged ?? EMPTY_NAME_SET;
 }
 
 /** 类型位置的字段（值位置引用收集时整棵子树跳过） */
@@ -288,14 +295,14 @@ const COMMENT_KEYS = ["leadingComments", "trailingComments", "innerComments"] as
  * - 任何**拿不准**的位置（未知节点形态、未知字段）一律当**值引用** ⇒
  *   import 被保留（宁可产物多一条 import，也不要产物丢一个运行时绑定）。
  */
-function collectValueReferences(root: unknown): {
+function collectValueReferences(root: unknown, collectAmbiguous: boolean): {
   valueRefs: Set<string>;
   typeRefs: Set<string>;
-  ambiguousRefs: Set<string>;
+  ambiguousRefs: ReadonlySet<string>;
 } {
   const valueRefs = new Set<string>();
   const typeRefs = new Set<string>();
-  const ambiguousRefs = new Set<string>();
+  const ambiguousRefs = collectAmbiguous ? new Set<string>() : undefined;
 
   /**
    * 类型位置的引用收集（广度式）：把类型子树里的**所有**标识符记进 typeRefs。
@@ -316,7 +323,8 @@ function collectValueReferences(root: unknown): {
       if (typeof rec.name === "string") typeRefs.add(rec.name);
       return;
     }
-    for (const key of Object.keys(rec)) {
+    for (const key in rec) {
+      if (!Object.hasOwn(rec, key)) continue;
       if (key === "loc" || key === "start" || key === "end" || key === "range") continue;
       const child = rec[key];
       if (child === null || typeof child !== "object") continue;
@@ -555,7 +563,7 @@ function collectValueReferences(root: unknown): {
             const local = spec.local as { name?: string } | undefined;
             if (local && typeof local.name === "string") {
               valueRefs.add(local.name);
-              ambiguousRefs.add(local.name);
+              ambiguousRefs?.add(local.name);
             }
           }
         }
@@ -580,7 +588,8 @@ function collectValueReferences(root: unknown): {
         break;
     }
     // 通用：遍历所有对象值字段（类型位置字段 ⇒ 记进 typeRefs，不当值引用）
-    for (const key of Object.keys(rec)) {
+    for (const key in rec) {
+      if (!Object.hasOwn(rec, key)) continue;
       const child = rec[key];
       if (child === null || typeof child !== "object") continue;
       if (TYPE_ONLY_FIELDS.has(key)) {
@@ -592,7 +601,7 @@ function collectValueReferences(root: unknown): {
   };
 
   visit(root);
-  return { valueRefs, typeRefs, ambiguousRefs };
+  return { valueRefs, typeRefs, ambiguousRefs: ambiguousRefs ?? EMPTY_NAME_SET };
 }
 
 /**
@@ -855,7 +864,8 @@ function rewriteEnumMemberRefs(
     Object.assign(node, enumMemberAccess(enumName, name));
     return;
   }
-  for (const key of Object.keys(node)) {
+  for (const key in node) {
+    if (!Object.hasOwn(node, key)) continue;
     if (SKIP_KEYS.has(key)) continue;
     const child = node[key];
     if (child === null || typeof child !== "object") continue;
@@ -1058,8 +1068,11 @@ function synthesizeEnum(
   }
   // TS 声明合并的**后续块**（发射面）：第一个块已建出同名运行时对象 ⇒ 本块只
   // 对它扩展（tsc 同形：`(function (M) { … })(M || (M = {}))` 的第二趟）。
-  const extendsPrior = name !== "" && ctx.synthesizedEnums.has(name) && opts?.extendMergedEnums === true;
-  if (name !== "") ctx.synthesizedEnums.add(name);
+  const extendsPrior =
+    name !== "" && opts?.extendMergedEnums === true && ctx.synthesizedEnums?.has(name) === true;
+  if (name !== "" && opts?.extendMergedEnums === true) {
+    (ctx.synthesizedEnums ??= new Set<string>()).add(name);
+  }
   const iife: Record<string, unknown> = {
     type: "CallExpression",
     callee: {
@@ -1117,36 +1130,45 @@ function transformValue(
   ctx: StripContext,
 ): unknown {
   if (Array.isArray(value)) {
-    let changed = false;
-    const out: unknown[] = [];
+    // 惰性复制：无删改时零数组分配、原数组身份不变（一起透传的数组占多数）。
+    let out: unknown[] | undefined;
     // Bug 968：被删语句上的注释（文件级 `/// @nudo:…` 指令）随语句一起消失
     // ⇒ 剔除 REMOVE 元素时把它的 leadingComments **转挂**给下一个幸存节点。
-    let pending: unknown[] = [];
-    for (const el of value) {
+    let pending: unknown[] | undefined;
+    for (let i = 0; i < value.length; i++) {
+      const el = value[i];
       if (el === null || el === undefined) {
-        out.push(el);
+        if (out) out.push(el);
         continue;
       }
       const r = transformValue(el, source, opts, ctx);
       if (r === REMOVE) {
-        changed = true;
-        const lead = (el as { leadingComments?: unknown[] }).leadingComments;
-        if (Array.isArray(lead) && lead.length > 0) pending = pending.concat(lead);
-      } else {
-        if (r !== el) changed = true;
-        if (pending.length > 0) {
-          carryComments(r, pending, "leading");
-          pending = [];
+        if (!out) {
+          out = [];
+          for (let j = 0; j < i; j++) out.push(value[j]);
         }
-        out.push(r);
+        const lead = (el as { leadingComments?: unknown[] }).leadingComments;
+        if (Array.isArray(lead) && lead.length > 0) pending = pending ? pending.concat(lead) : lead;
+      } else {
+        if (!out && r !== el) {
+          out = [];
+          for (let j = 0; j < i; j++) out.push(value[j]);
+        }
+        if (out) {
+          if (pending) {
+            carryComments(r, pending, "leading");
+            pending = undefined;
+          }
+          out.push(r);
+        }
       }
     }
-    if (pending.length > 0 && out.length > 0) {
+    if (pending && out && out.length > 0) {
       // 被删的元素在**末尾**且没有后继 ⇒ 注释挂到最后一个幸存节点的尾部
       // （否则指令会静默消失 ⇒ 源红 / 产物绿的假绿）。
       carryComments(out[out.length - 1], pending, "trailing");
     }
-    return changed ? out : value;
+    return out ?? value;
   }
   if (typeof value !== "object" || value === null) return value;
   if (typeof (value as { type?: unknown }).type !== "string") return value;
@@ -1540,12 +1562,13 @@ function lowerConstructorParameterProperties(
   const params = ctor.params as unknown[] | undefined;
   if (!Array.isArray(params)) return;
 
-  const names: string[] = [];
-  const kept: unknown[] = [];
-  for (const p of params) {
+  let names: string[] | undefined;
+  let kept: unknown[] | undefined;
+  for (let i = 0; i < params.length; i++) {
+    const p = params[i];
     const param = p as (Node & Record<string, unknown>) | undefined;
     if (!param || typeof param !== "object") {
-      kept.push(p);
+      if (kept) kept.push(p);
       continue;
     }
     if (param.type === "TSParameterProperty") {
@@ -1565,12 +1588,17 @@ function lowerConstructorParameterProperties(
             ? (inner.left as Node & Record<string, unknown>)
             : undefined;
       if (nameNode && typeof nameNode.name === "string") {
+        if (!names) names = [];
         names.push(nameNode.name);
+        if (!kept) {
+          kept = [];
+          for (let j = 0; j < i; j++) kept.push(params[j]);
+        }
         kept.push(inner);
         continue;
       }
       // 解构模式：TS 不允许参数属性 ⇒ 保守原样保留（不生成赋值）
-      kept.push(param);
+      if (kept) kept.push(param);
       continue;
     }
     const isParamProp =
@@ -1581,12 +1609,19 @@ function lowerConstructorParameterProperties(
       delete param.accessibility;
       delete param.readonly;
       delete param.override;
-      if (param.type === "Identifier" && typeof param.name === "string") names.push(param.name);
+      if (param.type === "Identifier" && typeof param.name === "string") {
+        if (!names) names = [];
+        names.push(param.name);
+        if (!kept) {
+          kept = [];
+          for (let j = 0; j < i; j++) kept.push(params[j]);
+        }
+      }
     }
-    kept.push(p);
+    if (kept) kept.push(p);
   }
-  if (names.length === 0) return;
-  ctor.params = kept;
+  if (!names) return;
+  ctor.params = kept!;
 
   // 字段声明（BUG-155）：tsc 的 emit 是**两半**——类字段声明 `x;` + 构造器里
   // `this.x = x`。只补赋值会偏移两个可观察面：①自有属性**创建顺序**（类字段
@@ -1819,8 +1854,18 @@ function transformNode(
   // f(this, a)` ⇒ 产物 Node 加载不了）。
   const params = node.params;
   if (Array.isArray(params)) {
-    const kept = params.filter((p) => !isThisParam(p));
-    if (kept.length !== params.length) {
+    let firstThis = -1;
+    for (let i = 0; i < params.length; i++) {
+      if (isThisParam(params[i])) {
+        firstThis = i;
+        break;
+      }
+    }
+    if (firstThis >= 0) {
+      const kept = params.slice(0, firstThis);
+      for (let i = firstThis + 1; i < params.length; i++) {
+        if (!isThisParam(params[i])) kept.push(params[i]);
+      }
       node.params = kept;
       if (opts?.report) opts.report.thisParamRemoved = true;
     }
@@ -1845,17 +1890,27 @@ function transformNode(
   if (node.type === "ImportDeclaration") {
     const specs = node.specifiers as unknown as { importKind?: string; local?: { name?: string } }[];
     const localModule = isLocalModuleSource(node.source as { value?: unknown } | undefined);
-    node.specifiers = specs.filter((s) => !isTypeOnlyImportSpecifier(s, ctx, localModule)) as typeof node.specifiers;
+    let kept: { importKind?: string; local?: { name?: string } }[] | undefined;
+    for (let i = 0; i < specs.length; i++) {
+      const s = specs[i]!;
+      if (isTypeOnlyImportSpecifier(s, ctx, localModule)) {
+        if (!kept) kept = specs.slice(0, i);
+      } else if (kept) {
+        kept.push(s);
+      }
+    }
+    const nextSpecs = kept ?? specs;
+    if (kept) node.specifiers = kept as typeof node.specifiers;
     if (opts?.report) {
       // 事实回报（BUG-182：闸门**不得**绑在 localModule 上——文档与命令层
       // 的提示文案明确覆盖 package specifier，闸门绑 localModule 会让那条
       // 提示结构性不可达）。
-      if (specs.length > 0 && node.specifiers.length === 0) {
+      if (specs.length > 0 && nextSpecs.length === 0) {
         opts.report.typeOnlyImportRemoved = true;
       } else {
         // 只看**幸存**的 specifier：被剔除的显式 `type` specifier 已经消掉，
         // 不能再拿它报「判不准 ⇒ 保留」（BUG-182 的提示必须是事实）。
-        for (const s of node.specifiers as unknown as { local?: { name?: string } }[]) {
+        for (const s of nextSpecs as unknown as { local?: { name?: string } }[]) {
           const local = s.local?.name;
           if (typeof local !== "string") continue;
           if (ctx.ambiguousRefs.has(local)) {
@@ -1877,18 +1932,28 @@ function transformNode(
   } else if (node.type === "ExportNamedDeclaration") {
     if (node.specifiers) {
       const source = (node.source as { value?: unknown } | undefined)?.value;
-      node.specifiers = node.specifiers.filter(
-        (s) =>
-          (s as { exportKind?: string }).exportKind !== "type" &&
+      const specs = node.specifiers;
+      let kept: unknown[] | undefined;
+      for (let i = 0; i < specs.length; i++) {
+        const s = specs[i]!;
+        const drop =
+          (s as { exportKind?: string }).exportKind === "type" ||
           // BUG-220：与 isTypeOnlyStatement 的整条删除判定**同口径**（同一个
           // helper）——混合再导出（`export { Shape, fn } from "./m.js"`）只剔
           // 掉被证明是类型的那一项。
-          !isTypeOnlyReExportSpecifier(s as { local?: { name?: string } }, ctx, source),
-      );
+          isTypeOnlyReExportSpecifier(s as { local?: { name?: string } }, ctx, source);
+        if (drop) {
+          if (!kept) kept = specs.slice(0, i);
+        } else if (kept) {
+          kept.push(s);
+        }
+      }
+      if (kept) node.specifiers = kept as typeof node.specifiers;
     }
   }
 
-  for (const key of Object.keys(node)) {
+  for (const key in node) {
+    if (!Object.hasOwn(node, key)) continue;
     if (SKIP_KEYS.has(key)) continue;
     const child = node[key];
     if (child === null || typeof child !== "object") continue;
@@ -1918,14 +1983,47 @@ function transformNode(
     if (decl.__nudoMergedEnumExt === true) {
       const name = decl.declarations?.[0]?.id?.name;
       // 名字已由第一个块导出 ⇒ 去掉包装；否则本块就是导出点
-      if (typeof name === "string" && ctx.exportedEnums.has(name)) return decl;
-      if (typeof name === "string") ctx.exportedEnums.add(name);
+      if (typeof name === "string" && ctx.exportedEnums?.has(name) === true) return decl;
+      if (typeof name === "string") (ctx.exportedEnums ??= new Set<string>()).add(name);
     } else if (typeof decl.__nudoEnum === "string") {
-      ctx.exportedEnums.add(decl.__nudoEnum);
+      (ctx.exportedEnums ??= new Set<string>()).add(decl.__nudoEnum);
     }
   }
 
   return unwrapExpression(node, source, ctx.preserveTypeAnnotations) ?? node;
+}
+
+/**
+ * AST 的顶层（及命名空间体）是否含**本地**（相对路径）import 声明。
+ * 默认 Route A 无 report 时，引用收集只服务 Bug 445 的本地 import elision：
+ * 没有本地 import ⇒ 整趟 `collectValueReferences` 可跳过（结果零差异）。
+ * 根形态不认识时保守返回 true（照常收集）。
+ */
+function hasLocalImport(ast: Node): boolean {
+  const root = ast as { program?: { body?: unknown }; body?: unknown };
+  const body = Array.isArray(root.program?.body)
+    ? root.program.body
+    : Array.isArray(root.body)
+      ? root.body
+      : undefined;
+  if (!body) return true;
+  const scan = (stmts: unknown[]): boolean => {
+    for (const raw of stmts) {
+      const stmt = raw as {
+        type?: string;
+        source?: { value?: unknown };
+        body?: unknown;
+      } | null;
+      if (!stmt || typeof stmt !== "object") continue;
+      if (stmt.type === "ImportDeclaration" && isLocalModuleSource(stmt.source)) return true;
+      if (stmt.type === "TSModuleDeclaration") {
+        const nsBody = stmt.body as { body?: unknown } | undefined;
+        if (Array.isArray(nsBody?.body) && scan(nsBody.body)) return true;
+      }
+    }
+    return false;
+  };
+  return scan(body);
 }
 
 /**
@@ -1941,13 +2039,15 @@ function transformNode(
 export function stripTypes<T extends Node>(ast: T, source?: string, opts?: StripOptions): T {
   // Bug 445：值位置引用收集（**剥除前**算一次 ⇒ 整趟 pass 共用 ⇒
   // isTypeOnlyStatement 与 transformNode 的两处 import 判定同口径）。
-  const { valueRefs, typeRefs, ambiguousRefs } = collectValueReferences(ast);
+  const report = opts?.report;
+  const needRefs = report !== undefined || hasLocalImport(ast);
+  const { valueRefs, typeRefs, ambiguousRefs } = needRefs
+    ? collectValueReferences(ast, report !== undefined)
+    : { valueRefs: EMPTY_NAME_SET, typeRefs: EMPTY_NAME_SET, ambiguousRefs: EMPTY_NAME_SET };
   const ctx: StripContext = {
     valueRefs,
     typeRefs,
     ambiguousRefs,
-    synthesizedEnums: new Set(),
-    exportedEnums: new Set(),
     preserveTypeAnnotations: opts?.preserveTypeAnnotations === true,
     ...(opts?.markMergedEnum ? { mergedEnumNames: mergedEnumNamesOf(ast) } : {}),
     ...(opts?.isTypeOnlyReExport ? { isTypeOnlyReExport: opts.isTypeOnlyReExport } : {}),

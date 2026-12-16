@@ -16,11 +16,11 @@
  */
 
 import type { File } from "@babel/types";
-import { BoundedLruMap } from "../key/lru-map.ts";
 import { parseSource } from "../parse-source.ts";
+import { getSourceRecord, type SourceRecord } from "../key/source-record.ts";
 
 /**
- * 源级扫描结果 memo（四个字符串包装器各一个；词法扫描本身另有单源 memo）。
+ * 源级扫描结果 memo（四个字符串包装器 + 词法扫描本身）。
  *
  * 分析期同一源被多个抽取器反复整文件词法扫描：directive-scan 的
  * env / mock-module / import / malformed 各 extractor、refine /
@@ -29,22 +29,15 @@ import { parseSource } from "../parse-source.ts";
  * 次数」的 lexer 成本折成每唯一源一次（实测 semver hub-edit 路径
  * 每文件分析 ~245 次整文件扫描 → 每唯一源 1 次）。
  *
- * 有界（条数 LRU）：LSP 长驻留会话下防内存膨胀；未命中只退回
- * 全量扫描，无正确性影响。
+ * 结果挂在统一 SourceRecord 的 fact 命名空间下：不再各自按完整源码
+ * 做 key 持有重复字符串；记录池的字节预算把扫描结果 / 掩码输出一并
+ * 计入（见 source-record.ts）。
  */
-const SOURCE_SCAN_CACHE_MAX = 256;
-const stripCommentsAndStringsCache = new BoundedLruMap<string>(
-  SOURCE_SCAN_CACHE_MAX,
-);
-const stripStringsKeepCommentsCache = new BoundedLruMap<string>(
-  SOURCE_SCAN_CACHE_MAX,
-);
-const maskCommentsAndStringsCache = new BoundedLruMap<string>(
-  SOURCE_SCAN_CACHE_MAX,
-);
-const maskStringsKeepCommentsCache = new BoundedLruMap<string>(
-  SOURCE_SCAN_CACHE_MAX,
-);
+const SCAN_FACT = "codeText:scan";
+const STRIP_COMMENTS_AND_STRINGS_FACT = "codeText:stripCommentsAndStrings";
+const STRIP_STRINGS_KEEP_COMMENTS_FACT = "codeText:stripStringsKeepComments";
+const MASK_COMMENTS_AND_STRINGS_FACT = "codeText:maskCommentsAndStrings";
+const MASK_STRINGS_KEEP_COMMENTS_FACT = "codeText:maskStringsKeepComments";
 
 type TextSpan = { kind: "code" | "comment" | "string"; text: string };
 
@@ -140,23 +133,25 @@ function scanRegex(source: string, start: number): number {
   return n;
 }
 
-/**
- * 词法扫描结果的单源 memo（条数 LRU；比上面的字符串结果缓存小一个量级——
- * 一个 `ScanResult` 持有全部 span 对象）。
- *
- * 消费面有六个（strip×3 / mask×2 / scanStringLiterals），没有这层 memo 时
- * 同一源被整文件扫描 4 次以上（实测 `nudo check` 全语料里 code-text 的
- * 扫描循环占自身耗时 ~17%）。结果**只读共享**：`scanStringLiterals` 返回
- * 副本，其余消费方只遍历。
- */
-const scanSourceCache = new BoundedLruMap<ScanResult>(8);
+function estimateScanResultBytes(result: ScanResult): number {
+  let bytes = 64 + result.spans.length * 48 + result.literals.length * 40;
+  for (const span of result.spans) bytes += span.text.length * 2;
+  for (const literal of result.literals) bytes += literal.value.length * 2;
+  return bytes;
+}
 
-function scanSource(source: string): ScanResult {
-  const hit = scanSourceCache.get(source);
-  if (hit !== undefined) return hit;
-  const out = scanSourceUncached(source);
-  scanSourceCache.set(source, out);
-  return out;
+const estimateTextBytes = (text: string): number => text.length * 2 + 32;
+
+/**
+ * 词法扫描结果的单源 fact：消费面有六个（strip×3 / mask×2 /
+ * scanStringLiterals），没有这层 memo 时同一源被整文件扫描 4 次以上
+ * （实测 `nudo check` 全语料里 code-text 的扫描循环占自身耗时 ~17%）。
+ * 结果**只读共享**：`scanStringLiterals` 返回副本，其余消费方只遍历。
+ */
+function scanSource(record: SourceRecord): ScanResult {
+  return record.getFact(SCAN_FACT, (r) => scanSourceUncached(r.source), {
+    sizeBytes: estimateScanResultBytes,
+  });
 }
 
 /**
@@ -342,16 +337,19 @@ function scanSourceUncached(source: string): ScanResult {
 }
 
 export function stripCommentsAndStrings(source: string): string {
-  const hit = stripCommentsAndStringsCache.get(source);
-  if (hit !== undefined) return hit;
-  let out = "";
-  for (const span of scanSource(source).spans) {
-    if (span.kind === "code") out += span.text;
-    else if (span.kind === "comment") out += " ";
-    else out += '""';
-  }
-  stripCommentsAndStringsCache.set(source, out);
-  return out;
+  return getSourceRecord(source).getFact(
+    STRIP_COMMENTS_AND_STRINGS_FACT,
+    (record) => {
+      let out = "";
+      for (const span of scanSource(record).spans) {
+        if (span.kind === "code") out += span.text;
+        else if (span.kind === "comment") out += " ";
+        else out += '""';
+      }
+      return out;
+    },
+    { sizeBytes: estimateTextBytes },
+  );
 }
 
 /**
@@ -361,14 +359,17 @@ export function stripCommentsAndStrings(source: string): string {
  * 模板插值 `${…}` 是代码，保留。
  */
 export function stripStringsKeepComments(source: string): string {
-  const hit = stripStringsKeepCommentsCache.get(source);
-  if (hit !== undefined) return hit;
-  let out = "";
-  for (const span of scanSource(source).spans) {
-    out += span.kind === "string" ? '""' : span.text;
-  }
-  stripStringsKeepCommentsCache.set(source, out);
-  return out;
+  return getSourceRecord(source).getFact(
+    STRIP_STRINGS_KEEP_COMMENTS_FACT,
+    (record) => {
+      let out = "";
+      for (const span of scanSource(record).spans) {
+        out += span.kind === "string" ? '""' : span.text;
+      }
+      return out;
+    },
+    { sizeBytes: estimateTextBytes },
+  );
 }
 
 /**
@@ -377,15 +378,18 @@ export function stripStringsKeepComments(source: string): string {
  * 供定位/改写在**代码区**进行。
  */
 export function maskCommentsAndStrings(source: string): string {
-  const hit = maskCommentsAndStringsCache.get(source);
-  if (hit !== undefined) return hit;
-  let out = "";
-  for (const span of scanSource(source).spans) {
-    if (span.kind === "code") out += span.text;
-    else out += span.text.replace(/[^\n]/g, " ");
-  }
-  maskCommentsAndStringsCache.set(source, out);
-  return out;
+  return getSourceRecord(source).getFact(
+    MASK_COMMENTS_AND_STRINGS_FACT,
+    (record) => {
+      let out = "";
+      for (const span of scanSource(record).spans) {
+        if (span.kind === "code") out += span.text;
+        else out += span.text.replace(/[^\n]/g, " ");
+      }
+      return out;
+    },
+    { sizeBytes: estimateTextBytes },
+  );
 }
 
 /**
@@ -395,20 +399,23 @@ export function maskCommentsAndStrings(source: string): string {
  * 若夹着契约注释，注释一旦成空白会被导出前缀的空白匹配吞掉，反向扫描扫不到契约。
  */
 export function maskStringsKeepComments(source: string): string {
-  const hit = maskStringsKeepCommentsCache.get(source);
-  if (hit !== undefined) return hit;
-  let out = "";
-  for (const span of scanSource(source).spans) {
-    out += span.kind === "string" ? span.text.replace(/[^\n]/g, " ") : span.text;
-  }
-  maskStringsKeepCommentsCache.set(source, out);
-  return out;
+  return getSourceRecord(source).getFact(
+    MASK_STRINGS_KEEP_COMMENTS_FACT,
+    (record) => {
+      let out = "";
+      for (const span of scanSource(record).spans) {
+        out += span.kind === "string" ? span.text.replace(/[^\n]/g, " ") : span.text;
+      }
+      return out;
+    },
+    { sizeBytes: estimateTextBytes },
+  );
 }
 
 /** 代码区字符串/模板字面量（注释内引号不算；插值模板不报整体，正则不报） */
 export function scanStringLiterals(source: string): StringLiteralSpan[] {
   // 扫描结果按源 memo ⇒ 返回**副本**（公共面保持「调用方拿到的数组归自己」）
-  return [...scanSource(source).literals];
+  return [...scanSource(getSourceRecord(source)).literals];
 }
 
 /** 真实 `require(` 调用（忽略字符串/注释/正则；模板插值内可见） */

@@ -17,8 +17,13 @@
 
 import type { Comment, File, Node } from "@babel/types";
 import { maskStringsKeepComments } from "./format/code-text.ts";
-import { BoundedLruMap } from "./key/lru-map.ts";
 import { parseSource } from "./parse-source.ts";
+import {
+  FILE_FACT_KEYS,
+  directiveVisibleText,
+  filenameFactVariant,
+  getSourceFact,
+} from "./scan/file-facts.ts";
 import { literalConstValuesOf, memberKeyNameOf } from "./scan/member-keys.ts";
 
 // ---------------------------------------------------------------------------
@@ -794,13 +799,20 @@ export function objectBindingNames(file: File): Set<string> {
  * 与 case 扫描共用同一 scope 绑定，保证 case+contract 同时可见。
  */
 export function fnDirectiveCommentLines(source: string, fnName: string): string[] {
-  let file: File;
-  try {
-    file = parseSource(source);
-  } catch {
-    return [];
-  }
-  return findFnDirectiveScope(file, fnName)?.commentLines ?? [];
+  const lines = getSourceFact<string[] | undefined>(
+    source,
+    `${FILE_FACT_KEYS.directiveFnCommentLines}:${fnName}`,
+    (record) => {
+      let file: File;
+      try {
+        file = parseSource(record.source);
+      } catch {
+        return undefined;
+      }
+      return findFnDirectiveScope(file, fnName)?.commentLines;
+    },
+  );
+  return lines ?? [];
 }
 
 // ---------------------------------------------------------------------------
@@ -941,37 +953,6 @@ export function parseNudoImportPayload(
 /** 行注释前缀：`//` 或 `///`；排除 `////` 与 `http://` 伪起点 */
 const LINE_COMMENT_PREFIX = "(?:^|[^/:])\\/\\/\\/?";
 
-function fileDirectiveVisibleText(source: string): string {
-  // 剥字符串 + 块注释：只留 `//` / `///` 行注释可见
-  // 等长掩码（字符串→空格、块注释→空格）：下标与原文一一对应 ⇒ 位置闸门可比
-  return maskStringsKeepComments(source).replace(/\/\*[\s\S]*?\*\//g, (m) =>
-    " ".repeat(m.length),
-  );
-}
-
-/**
- * 函数体区间（顶层判定用）：文件级指令（`@nudo:env` / `@nudo:mock-module` /
- * `@nudo:import`）**不得**落在任何函数体内——函数体里的 `/// @nudo:env node`
- * 不是「本函数用 node env」，此前文本路径**只看文本不看位置** ⇒ 对**整份文件**
- * 生效（Bug 847）。
- *
- * 与 parser 的 AST 路径（`file-directives.ts` 的 `functionBodyRanges`）同口径：
- * 两条路径都用「不在函数体内」判定，顶层位置（文件头 / `export` 行 / 语句之间）
- * 一律放行。
- *
- * 解析失败（源码语法错误）⇒ 无区间 ⇒ 退化为旧行为（不闸门），不抛。
- */
-function functionBodyRanges(source: string, filename?: string): [number, number][] {
-  try {
-    return listFnDirectiveScopes(parseSource(source, filename ? { filename } : undefined)).map((scope) => [
-      scope.node.start ?? 0,
-      scope.node.end ?? 0,
-    ]);
-  } catch {
-    return [];
-  }
-}
-
 /**
  * 类体 / 对象字面量体 / 数组字面量体 / 解构模式体区间
  * （**Bug 1088 + Bug 1101 的位置闸门扩展**）。
@@ -1052,47 +1033,47 @@ export function collectNestedBodyRanges(ast: unknown): [number, number][] {
   return out;
 }
 
-function nestedBodyRanges(source: string, filename?: string): [number, number][] {
-  try {
-    return collectNestedBodyRanges(parseSource(source, filename ? { filename } : undefined));
-  } catch {
-    return [];
-  }
-}
-
-/**
- * 位置闸门区间表按源 memo（条数 LRU；区间表很小，键是源码文本）。
- *
- * `bodyGateRanges` = 一次 AST 解析 + 一次 scope 表 + 一次**全 AST 递归遍历**
- * （nestedBodyRanges）。而文件级指令的三个 extractor（`@nudo:env` /
- * `@nudo:mock-module` / `@nudo:import`）**各自**调它 ⇒ 同一源被重复走多次
- * 全 AST 遍历（实测 OSS 真包语料：directive-scan 占 `nudo check` 自身耗时
- * ~23%，其中绝大部分是这趟重复遍历）。
- *
- * 纯函数（source → 区间表）⇒ 可 memo；区间表**只读共享**（调用方只做
- * `inBodyRange` 判定）。
- */
-const BODY_GATE_RANGES_CACHE_MAX = 16;
-const bodyGateRangesCache = new BoundedLruMap<[number, number][]>(
-  BODY_GATE_RANGES_CACHE_MAX,
-);
-
 /**
  * 位置闸门的**全部**区间（函数体 + 类体 / 对象字面量体 / 数组字面量体 /
- * 解构模式体）。
+ * 解构模式体），存在统一 SourceRecord 的 fact 命名空间里（不再按源码文本
+ * 另建 LRU / 不再重复持有源码键）。
  *
  * Bug 847（函数体）+ Bug 1088（class / object 体）+ Bug 1101（array / pattern 体）
  * 三条同源洞的合流口径。
+ *
+ * 函数体区间：文件级指令（`@nudo:env` / `@nudo:mock-module` / `@nudo:import`）
+ * **不得**落在任何函数体内——函数体里的 `/// @nudo:env node` 不是「本函数用
+ * node env」，此前文本路径**只看文本不看位置** ⇒ 对**整份文件**生效
+ * （Bug 847）。与 parser 的 AST 路径（`file-directives.ts` 的
+ * `functionBodyRanges`）同口径：两条路径都用「不在函数体内」判定，顶层位置
+ * （文件头 / `export` 行 / 语句之间）一律放行。
+ *
+ * 解析失败（源码语法错误）⇒ 无区间 ⇒ 退化为旧行为（不闸门），不抛。
+ * 区间表**只读共享**（调用方只做 `inBodyRange` 判定）。
  */
+function computeBodyGateRanges(source: string, filename?: string): [number, number][] {
+  let file: File;
+  try {
+    file = parseSource(source, filename ? { filename } : undefined);
+  } catch {
+    return [];
+  }
+  const fnRanges: [number, number][] = listFnDirectiveScopes(file).map(
+    (scope): [number, number] => [scope.node.start ?? 0, scope.node.end ?? 0],
+  );
+  return [...fnRanges, ...collectNestedBodyRanges(file)];
+}
+
 function bodyGateRanges(source: string, filename?: string): [number, number][] {
-  // 缓存键含 parse 模式来源（filename）：同一源码在 js / ts 模式下是两棵
-  // 不同 AST（js 模式跳过 strip-types），区间表不得串用。
-  const key = `${filename ?? ""}\u0000${source}`;
-  const hit = bodyGateRangesCache.get(key);
-  if (hit !== undefined) return hit;
-  const out = [...functionBodyRanges(source, filename), ...nestedBodyRanges(source, filename)];
-  bodyGateRangesCache.set(key, out);
-  return out;
+  // 缓存键含 filename 的解析模式/扩展名类别（与 parseSource 缓存键同维度）：
+  // 同一源码在 js / ts 或 cjs / mjs 下是不同 AST，区间表不得串用。
+  const variant = filenameFactVariant(filename);
+  return getSourceFact(
+    source,
+    `${FILE_FACT_KEYS.directiveBodyGateRanges}:${variant}`,
+    (record) => computeBodyGateRanges(record.source, filename),
+    { sizeBytes: (ranges) => 32 + ranges.length * 16 },
+  );
 }
 
 /** 偏移是否落在某个「函数体 / 类体 / 对象字面量体 / 数组字面量体 / 解构模式体」内 */
@@ -1100,8 +1081,8 @@ function inBodyRange(ranges: [number, number][], offset: number): boolean {
   return ranges.some(([s, e]) => offset >= s && offset < e);
 }
 
-export function extractFileEnvNames(source: string, filename?: string): string[] {
-  const text = fileDirectiveVisibleText(source);
+function computeFileEnvNames(source: string, filename?: string): string[] {
+  const text = directiveVisibleText(source);
   // S4-004 同族：标签/载荷同行分隔——`\s*`/`\s+` 跨行会把非注释行的
   // `@nudo:env` 或下一行载荷粘进上一条行注释
   const re = new RegExp(`${LINE_COMMENT_PREFIX}[ \\t]*@nudo:env[ \\t]+([^\\n*]+)`, "g");
@@ -1118,8 +1099,18 @@ export function extractFileEnvNames(source: string, filename?: string): string[]
   return out;
 }
 
-export function extractMockModuleRecords(source: string, filename?: string): MockModuleRecord[] {
-  const text = fileDirectiveVisibleText(source);
+export function extractFileEnvNames(source: string, filename?: string): string[] {
+  const variant = filenameFactVariant(filename);
+  const cached = getSourceFact<string[]>(
+    source,
+    `${FILE_FACT_KEYS.directiveEnvNames}:${variant}`,
+    (record) => computeFileEnvNames(record.source, filename),
+  );
+  return cached.slice();
+}
+
+function computeMockModuleRecords(source: string, filename?: string): MockModuleRecord[] {
+  const text = directiveVisibleText(source);
   const re = new RegExp(
     `${LINE_COMMENT_PREFIX}[ \\t]*@nudo:mock-module[ \\t]+([^\\n]+)`,
     "g",
@@ -1138,6 +1129,26 @@ export function extractMockModuleRecords(source: string, filename?: string): Moc
   return out;
 }
 
+export function extractMockModuleRecords(source: string, filename?: string): MockModuleRecord[] {
+  const variant = filenameFactVariant(filename);
+  const cached = getSourceFact<MockModuleRecord[]>(
+    source,
+    `${FILE_FACT_KEYS.directiveMockModules}:${variant}`,
+    (record) => computeMockModuleRecords(record.source, filename),
+  );
+  return cached.map((rec) =>
+    rec.names === undefined
+      ? { source: rec.source, fromPath: rec.fromPath }
+      : { source: rec.source, names: [...rec.names], fromPath: rec.fromPath },
+  );
+}
+
+type RawDirectiveCommentLine = {
+  text: string;
+  inHeader: boolean;
+  kind: "line" | "block";
+};
+
 /**
  * 指令只认**注释行首**（`//` / `///` / 块注释 `*` 续行清洗后以 `@nudo:` 开头）。
  * 句中散文提及（「无 @nudo:import 同名约束时…」）不是指令。
@@ -1150,13 +1161,13 @@ export function extractMockModuleRecords(source: string, filename?: string): Moc
  * `@nudo:mock-module` 在块注释里被忽略并告警的 AST 口径**相反**）。
  * ⇒ 保留 `kind`，由消费方分档（行注释生效 / 块注释忽略并告警）。
  */
-function directiveCommentLinesRaw(
+function computeDirectiveCommentLinesRaw(
   source: string,
   filename?: string,
-): Array<{ text: string; inHeader: boolean; kind: "line" | "block" }> {
+): RawDirectiveCommentLine[] {
   // 等长掩码（字符串→空格、注释原文保留）：下标与原文一一对应 ⇒ 位置闸门可比
   const src = maskStringsKeepComments(source);
-  const out: Array<{ text: string; inHeader: boolean; kind: "line" | "block" }> = [];
+  const out: RawDirectiveCommentLine[] = [];
   // Bug 847 / Bug 1088 / Bug 1101：位置闸门——函数体 / 类体 / 对象体 /
   // 数组体 / 解构模式体里的文件级指令不再对整份文件生效
   const bodyRanges = bodyGateRanges(source, filename);
@@ -1181,6 +1192,18 @@ function directiveCommentLinesRaw(
   return out;
 }
 
+function directiveCommentLinesRaw(
+  source: string,
+  filename?: string,
+): RawDirectiveCommentLine[] {
+  const variant = filenameFactVariant(filename);
+  return getSourceFact(
+    source,
+    `${FILE_FACT_KEYS.directiveCommentLines}:${variant}`,
+    (record) => computeDirectiveCommentLinesRaw(record.source, filename),
+  );
+}
+
 /**
  * `@nudo:import` 载荷行（行首锚定 + 多行 `{ … }` 续行拼接）。
  * 散文句中提及不产出；续行只拼「未闭合 `{` 之后的同批注释行」。
@@ -1190,7 +1213,7 @@ function directiveCommentLinesRaw(
  * Bug 422：标签命中但**载荷为空**也必须产出一条载荷（空串）⇒ 畸形扫描器
  * 看得到它 ⇒ 发 `nudo:contract-syntax`（不再静默丢弃）。
  */
-function nudoImportPayloads(source: string, filename?: string): string[] {
+function computeNudoImportPayloads(source: string, filename?: string): string[] {
   const lines = directiveCommentLinesRaw(source, filename);
   const out: string[] = [];
   for (let i = 0; i < lines.length; i++) {
@@ -1236,8 +1259,16 @@ function nudoImportPayloads(source: string, filename?: string): string[] {
   return out;
 }
 
-/** `@nudo:import` 命名/namespace 记录（refine 与 load-deps 共用单源） */
-export function extractNudoImportRecords(source: string, filename?: string): NudoImportRecord[] {
+function nudoImportPayloads(source: string, filename?: string): string[] {
+  const variant = filenameFactVariant(filename);
+  return getSourceFact(
+    source,
+    `${FILE_FACT_KEYS.directiveImportPayloads}:${variant}`,
+    (record) => computeNudoImportPayloads(record.source, filename),
+  );
+}
+
+function computeNudoImportRecords(source: string, filename?: string): NudoImportRecord[] {
   const out: NudoImportRecord[] = [];
   for (const payload of nudoImportPayloads(source, filename)) {
     const rec = parseNudoImportPayload(payload);
@@ -1246,17 +1277,40 @@ export function extractNudoImportRecords(source: string, filename?: string): Nud
   return out;
 }
 
+/** `@nudo:import` 命名/namespace 记录（refine 与 load-deps 共用单源） */
+export function extractNudoImportRecords(source: string, filename?: string): NudoImportRecord[] {
+  const variant = filenameFactVariant(filename);
+  const cached = getSourceFact<NudoImportRecord[]>(
+    source,
+    `${FILE_FACT_KEYS.directiveNudoImports}:${variant}`,
+    (record) => computeNudoImportRecords(record.source, filename),
+  );
+  return cached.map((rec) => ({
+    names: [...rec.names],
+    importedOfLocal: { ...rec.importedOfLocal },
+    spec: rec.spec,
+  }));
+}
+
 /** 未识别的 `@nudo:import` 形态（default 等）——供消费方发诊断 */
 export function scanMalformedNudoImports(
   source: string,
   filename?: string,
 ): Array<"malformed-default" | "malformed"> {
-  const out: Array<"malformed-default" | "malformed"> = [];
-  for (const payload of nudoImportPayloads(source, filename)) {
-    const rec = parseNudoImportPayload(payload);
-    if (rec === "malformed-default" || rec === "malformed") out.push(rec);
-  }
-  return out;
+  const variant = filenameFactVariant(filename);
+  const cached = getSourceFact<Array<"malformed-default" | "malformed">>(
+    source,
+    `${FILE_FACT_KEYS.directiveMalformedImports}:${variant}`,
+    (record) => {
+      const out: Array<"malformed-default" | "malformed"> = [];
+      for (const payload of nudoImportPayloads(record.source, filename)) {
+        const rec = parseNudoImportPayload(payload);
+        if (rec === "malformed-default" || rec === "malformed") out.push(rec);
+      }
+      return out;
+    },
+  );
+  return cached.slice();
 }
 
 // ---------------------------------------------------------------------------

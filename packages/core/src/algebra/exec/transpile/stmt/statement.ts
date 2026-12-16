@@ -139,18 +139,9 @@ import {
   genSuspendTail,
 } from "../emit.ts";
 import { emitTranspileExpression } from "../transpile-dispatch.ts";
-import {
-  absTypeForTsAnnotation,
-  entryAbsLiteralSourceOf,
-  sameFileAnnotationEnv,
-} from "../../../contract/ts-type-shape.ts";
 import { paramNamesOf, transpileFnBodyStmts } from "./fn-body.ts";
-// BUG-496：函数声明的签名戳与表达式面（$fnVal）共用同一份注解源码序列化
-// （纯数据 leaf：不断言声明面 ↔ 表达式面模块环）。
-import { fnSigStampHoistLines } from "./sig-stamp.ts";
 import { undefinedIsIntrinsicOf } from "./shared.ts";
 import { bindTranspileStatement } from "./dispatch.ts";
-export { fnSigStampHoistLines } from "./sig-stamp.ts";
 export { undefinedIsIntrinsicOf } from "./shared.ts";
 // Bug 174：形参默认值里的 `this` 判定（声明面与表达式面共用同一实现）
 import { asyncBodyPlan } from "../async-plan.ts";
@@ -1031,39 +1022,6 @@ function emitExpressionStatement(
 }
 
 /**
- * BUG-354：局部 `let` / `var` 声明注解 → **声明域播种**的 Abs 源码
- * （`$declDomain(<declaredAbs>, init)` 的第一实参）。
- *
- * 根因：`emitVariableDeclaration` 从不读 `d.id.typeAnnotation`（剥除 pass 把
- * 注解留在 `nudoTypeText` 旁路）⇒ 绑定从初始化器的运行时值起步 ⇒
- * `let x: string | number = 1; x = "abcd"` 的 assign 对账把 `1` 当 existing
- * shape，合法重赋值记 `nudo:assign-mismatch`（假红、exit 1）。
- *
- * 注解不可映射（具名类 / 泛型实例 …）或无注解 ⇒ undefined（保持旧行为，
- * 不伪造声明域）。
- *
- * BUG-481：`const` 同样播种——不可重赋值不是跳过理由：`const s: string = u`
- * （`u: any` / `unknown` / `yield` 初值）时声明注解是**唯一**类型证据，跳过
- * 让绑定退回初始化器域（check 发 `any`、dts 发 `unknown`，消费方 TS2322 假
- * 红；同文件 `let` 对照正确）。`$declDomain` 只取声明域的 shape，初始化器的
- * term / pred 原样保留 ⇒ 字面量初始化器（`const n: number = 1`）逐位不变。
- *
- * 注解映射节点优先、文本兜底（`absTypeForTsAnnotation`），两路共用文件级
- * 注解环境工厂。
- */
-function declaredDomainSourceOf(
-  id: unknown,
-  opts: TranspileOptions,
-): string | undefined {
-  const ann = id as { nudoTypeText?: string; nudoTypeNode?: unknown } | undefined;
-  if (!ann?.nudoTypeText && ann?.nudoTypeNode === undefined) return undefined;
-  const env = opts.source ? sameFileAnnotationEnv(opts.source) : undefined;
-  return entryAbsLiteralSourceOf(
-    absTypeForTsAnnotation({ text: ann.nudoTypeText, node: ann.nudoTypeNode }, env, opts.source),
-  );
-}
-
-/**
  * `@nudo:skip` 的函数表达式 stub（`const f = () => …` / `let f = function …`）：
  * 声明体不进入发射器，stub 仍是一个真函数（调用点 / 导出面形状不变），
  * 返回值取声明的返回 Abs（缺席 ⇒ `$unknown()`）。
@@ -1150,16 +1108,12 @@ function emitVariableDeclaration(
               unsupportedScopeHint: d.id.name,
             },
           );
-        const declSrc = declaredDomainSourceOf(d.id, opts);
         const init = recInit(
           // Bug 164：@nudo:as 是**类型覆盖**——原 init **仍求值**
           // （副作用 + throws 域保留），本次绑定的值取断言值。
           asVar
             ? `((${initSrc}), ${asVar})`
-            : declSrc
-              ? // BUG-354：声明域作 assign 对账基线（初始化器保留为值证据）
-                `$declDomain(${declSrc}, ${anchorInit(initSrc)})`
-              : anchorInit(initSrc),
+            : anchorInit(initSrc),
         );
         lines.push(`${pad}${d.id.name} = ${init};`);
         if (depth === 0) {
@@ -1183,16 +1137,12 @@ function emitVariableDeclaration(
             },
           ))
         : "$lit(void 0)";
-      const declSrc = d.init ? declaredDomainSourceOf(d.id, opts) : undefined;
       const init = recInit(
         // Bug 164：@nudo:as 是**类型覆盖**——原 init **仍求值**
         // （副作用 + throws 域保留），本次绑定的值取断言值。
         asVar
           ? `((${initSrc}), ${asVar})`
-          : declSrc
-            ? // BUG-354：声明域作 assign 对账基线（初始化器保留为值证据）
-              `$declDomain(${declSrc}, ${anchorInit(initSrc)})`
-            : anchorInit(initSrc),
+          : anchorInit(initSrc),
       );
       const declKw = isVar ? "var" : kw;
       lines.push(`${pad}${declKw} ${d.id.name} = ${init};`);

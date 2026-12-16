@@ -28,7 +28,7 @@ import { LOOP_TRUNCATION_LABEL } from "../exec/runtime/loop-budget.ts";
 import {
   TYPE_EXPANSION_BUDGET_LABEL,
   TYPE_RECURSION_LABEL_PREFIX,
-} from "../contract/ts-type-shape.ts";
+} from "../contract/ts-type-leaves.ts";
 import type { AbsAssignRecord, AbsCallRecord } from "../ast-records.ts";
 import { contractSegmentLocs } from "../refine.ts";
 import { runWithCollectorScope } from "../collector-scope.ts";
@@ -88,7 +88,7 @@ import { scanLiteralCalls } from "../scan/scan.ts";
 // 归因到它（否则构造器证据被丢弃 ⇒ 闸门假绿）。入口表本身读语义索引
 // （唯一来源；类入口名 = 入口表的 `class` 形态）；这里只取「名字在源码里
 // 有类声明面」的判据（synthetic 分支决定是否给签名行）。
-import { buildSemanticIndex } from "../scan/semantic-index.ts";
+import { buildEntryExportIndex } from "../scan/semantic-index.ts";
 import {
   contractDriftIssues,
   type DriftCandidate,
@@ -218,7 +218,8 @@ function checkSourceInner(
   // 不并入就不执法（假绿）。**不并整个 names**——它含顶层非导出函数声明，
   // 全量并入会把内部函数的 any 操作当导出入口判红。
   // 合并而非替换：localNamedExports 还含常量等非函数导出，既有口径不变。
-  const entryInfos = buildSemanticIndex(file).entryInfos;
+  const entryIndex = buildEntryExportIndex(file);
+  const entryInfos = entryIndex.entryInfos;
   const entryNames = new Set<string>([
     ...localNamedExports(source),
     ...entryInfos.filter((e) => e.exported).map((e) => e.name),
@@ -226,7 +227,7 @@ function checkSourceInner(
   // 导出可达对象 / 类上键不能静态定名的可调用成员：没有入口名 ⇒ 不在入口表
   // （没有签名、不做 L2）。索引显式列出（unnamedExportMembers），这里上屏
   // nudo:unnamed-entry——不静默丢。一条成员一条；fn = 所属导出槽名，位置 = 键节点。
-  for (const m of buildSemanticIndex(file).unnamedExportMembers) {
+  for (const m of entryIndex.unnamedExportMembers) {
     const texts = unnamedEntryTexts(m.owner);
     const start = (m.keyNode as { loc?: { start?: { line?: number; column?: number } } }).loc
       ?.start;

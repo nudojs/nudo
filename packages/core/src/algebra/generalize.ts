@@ -74,10 +74,7 @@ export { extractFn } from "./generalize/extract.ts";
 
 export { generalizeFromAst } from "./generalize/generalize-from-ast.ts";
 
-export {
-  entryEvalArgsOf,
-  typeParamEnvForFunction,
-} from "./generalize/param-domains.ts";
+export { entryEvalArgsOf } from "./generalize/param-domains.ts";
 
 export { entryThisReceiverOf } from "./generalize/receiver.ts";
 

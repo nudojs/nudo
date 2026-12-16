@@ -1,5 +1,6 @@
 /** typeof / in / 用户类型谓词守卫与臂 thunk。 */
 import { parseSource } from "../../../parse-source.ts";
+import { getSourceRecord, type SourceRecord } from "../../../key/source-record.ts";
 import { isStrictIllegalBinding, narrowArmShadowWrap } from "./narrow-arm.ts";
 import {
   TYPEOF_NAMES,
@@ -38,20 +39,19 @@ export type TypeGuard = {
  *  名字在调用点按模块绑定解析，嵌套作用域的同名谓词可能被遮蔽，保守不收。 */
 type TypePredicateDecl = { paramIndex: number; typeOf: string; asserts?: boolean };
 
-/** 当前转译单元的源码（由 statement.ts 的 transpileStatement 在每个语句
- *  入口喂入）：typeGuardOf 的签名没有 opts，用户谓词声明只能按源码查表。
- *  body-fn 单元（无 source）沿用最近一次模块转译的源码——同一文件的第一个
+/** 当前转译单元的源码记录（由 statement.ts 的 transpileStatement 在每个
+ *  语句入口喂入）：typeGuardOf 的签名没有 opts，用户谓词声明只能按源码查表。
+ *  body-fn 单元（无 source）沿用最近一次模块转译的记录——同一文件的第一个
  *  body 编译必然发生在其模块转译之后；跨文件顺序由 statement 入口刷新。 */
-let typePredicateSource: string | undefined;
+let typePredicateRecord: SourceRecord | undefined;
 
-/** 源码 → 谓词表。parseSource 自带缓存（剥除 AST 保留 nudoReturnTypeText）。 */
-const typePredicateMemo = new Map<string, Map<string, TypePredicateDecl>>();
-const TYPE_PREDICATE_MEMO_MAX = 8;
+/** 记录 → 谓词表（挂在统一 SourceRecord fact 下，不再按完整源码重复持有）。 */
+const TYPE_PREDICATE_FACT = "transpile:typePredicates";
 const EMPTY_TYPE_PREDICATES: ReadonlyMap<string, TypePredicateDecl> = new Map();
 
 /** statement 入口喂入当前源码（undefined 不清空——body-fn 单元无 source）。 */
 export function setTypePredicateSource(source: string | undefined): void {
-  if (source) typePredicateSource = source;
+  if (source) typePredicateRecord = getSourceRecord(source);
 }
 
 /** 谓词目标类型文本 → typeof 名（只认 typeof 可健全表达的分类；`x is
@@ -232,27 +232,24 @@ function collectPredicateDecls(stmt: unknown, map: Map<string, TypePredicateDecl
   }
 }
 
-function typePredicatesOf(source: string | undefined): ReadonlyMap<string, TypePredicateDecl> {
-  if (!source) return EMPTY_TYPE_PREDICATES;
-  const hit = typePredicateMemo.get(source);
-  if (hit) {
-    typePredicateMemo.delete(source); // LRU bump
-    typePredicateMemo.set(source, hit);
-    return hit;
-  }
-  const map = new Map<string, TypePredicateDecl>();
+function typePredicatesOf(record: SourceRecord | undefined): ReadonlyMap<string, TypePredicateDecl> {
+  if (!record) return EMPTY_TYPE_PREDICATES;
   try {
-    const ast = parseSource(source);
-    for (const stmt of ast.program.body) collectPredicateDecls(stmt, map);
+    return record.getFact(
+      TYPE_PREDICATE_FACT,
+      (r) => {
+        const map = new Map<string, TypePredicateDecl>();
+        const ast = parseSource(r.source);
+        for (const stmt of ast.program.body) collectPredicateDecls(stmt, map);
+        return map;
+      },
+      {
+        sizeBytes: (map) => 64 + map.size * 128,
+      },
+    );
   } catch {
     return EMPTY_TYPE_PREDICATES;
   }
-  if (typePredicateMemo.size >= TYPE_PREDICATE_MEMO_MAX) {
-    const oldest = typePredicateMemo.keys().next().value;
-    if (oldest !== undefined) typePredicateMemo.delete(oldest);
-  }
-  typePredicateMemo.set(source, map);
-  return map;
 }
 
 /** 类型谓词调用事实（BUG-282）：`isStr(x)` / `isStr(o.v)` → 谓词目标事实。
@@ -263,7 +260,7 @@ function predicateCallGuardOf(t: {
 }): TypeGuard | undefined {
   const callee = t.callee as { type?: string; name?: string };
   if (callee?.type !== "Identifier" || !callee.name) return undefined;
-  const decl = typePredicatesOf(typePredicateSource).get(callee.name);
+  const decl = typePredicatesOf(typePredicateRecord).get(callee.name);
   // asserts 签名返回 void，不是布尔测试式；语句位的窄化见
   // assertionNarrowingOf。
   if (!decl || decl.asserts === true) return undefined;
@@ -306,7 +303,7 @@ export function assertionNarrowingOf(
   if (e?.type !== "CallExpression") return undefined;
   const callee = e.callee;
   if (callee?.type !== "Identifier" || !callee.name) return undefined;
-  const decl = typePredicatesOf(typePredicateSource).get(callee.name);
+  const decl = typePredicatesOf(typePredicateRecord).get(callee.name);
   if (!decl?.asserts) return undefined;
   const args = e.arguments;
   if (!Array.isArray(args)) return undefined;

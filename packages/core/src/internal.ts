@@ -268,6 +268,7 @@ export {
   absTypeForTsAnnotation,
   absTypeForTsTypeNode,
   absTypeForTsTypeText,
+  typeParamEnvForFunction,
   // 类型注解展开到界的截断标签：check 面（core）与分析器面（service）各自把
   // 标签映射成 nudo:type-expansion-truncated，文案单源在两个同名分支
   TYPE_EXPANSION_BUDGET_LABEL,
@@ -311,8 +312,10 @@ export { WELL_KNOWN_SYMBOLS } from "./algebra/scan/member-keys.ts";
 // `exported` 导出事实）是 check / service 分析面的唯一入口来源。
 export {
   buildSemanticIndex,
+  buildEntryExportIndex,
   NO_LOCAL,
   type BindingForm,
+  type EntryExportIndex,
   type EntryForm,
   type EntryInfo,
   type ExportSlotInfo,
@@ -358,7 +361,6 @@ export {
   buildEntryDomain,
   entryIsolationOf,
   entryThisReceiverOf,
-  typeParamEnvForFunction,
   type EntryDomain,
   type EntryParamDomain,
   type EvalRunIsolation,
