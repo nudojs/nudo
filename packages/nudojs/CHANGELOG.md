@@ -1,5 +1,17 @@
 # nudojs
 
+## 1.10.1
+
+### Patch Changes
+
+- 31f3f03: Load the optional `typescript` peer lazily instead of at module import: `nudo` CLI startup no longer evaluates TypeScript, and plain-JS commands (`--version`, `check`, …) work when `typescript` is not installed. `@nudojs/harvester` moves `typescript` to an optional peer dependency and resolves it on first `.d.ts` harvest; install `typescript` in projects that harvest declarations.
+- Updated dependencies [31f3f03]
+  - @nudojs/harvester@0.6.11
+  - @nudojs/service@1.15.1
+  - @nudojs/guard@0.2.1
+  - @nudojs/schema@0.2.1
+  - @nudojs/standard@0.2.1
+
 ## 1.10.0
 
 ### Minor Changes

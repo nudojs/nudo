@@ -12,26 +12,26 @@ slug: /releases-history
 
 ## @nudojs/core 1.23.0 {#pkg-core}
 
-## @nudojs/service 1.15.0 {#pkg-service}
+## @nudojs/service 1.15.1 {#pkg-service}
 
-## nudojs (CLI) 1.10.0 {#pkg-nudojs}
+## nudojs (CLI) 1.10.1 {#pkg-nudojs}
 
 ## @nudojs/parser 1.6.0 {#pkg-parser}
 
-## @nudojs/lsp 1.11.2 {#pkg-lsp}
+## @nudojs/lsp 1.11.3 {#pkg-lsp}
 
-## @nudojs/guard 0.2.0 {#pkg-guard}
+## @nudojs/guard 0.2.1 {#pkg-guard}
 
-## @nudojs/schema 0.2.0 {#pkg-schema}
+## @nudojs/schema 0.2.1 {#pkg-schema}
 
-## @nudojs/standard 0.2.0 {#pkg-standard}
+## @nudojs/standard 0.2.1 {#pkg-standard}
 
-## @nudojs/migrate 0.2.0 {#pkg-migrate}
+## @nudojs/migrate 0.2.1 {#pkg-migrate}
 
 ## @nudojs/env 0.5.18 {#pkg-env}
 
-## @nudojs/harvester 0.6.10 {#pkg-harvester}
+## @nudojs/harvester 0.6.11 {#pkg-harvester}
 
-## vite-plugin-nudo 0.7.11 {#pkg-vite-plugin}
+## vite-plugin-nudo 0.7.12 {#pkg-vite-plugin}
 
-## nudo-vscode 0.3.66 {#pkg-vscode}
+## nudo-vscode 0.3.67 {#pkg-vscode}
