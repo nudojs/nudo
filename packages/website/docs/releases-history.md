@@ -12,18 +12,18 @@ Full history (including archived older versions). Current snapshot: [Releases](.
 | Package | Current version |
 |----------|-----------------|
 | `@nudojs/core` | 1.23.0 |
-| `@nudojs/service` | 1.15.0 |
-| `nudojs (CLI)` | 1.10.0 |
+| `@nudojs/service` | 1.15.1 |
+| `nudojs (CLI)` | 1.10.1 |
 | `@nudojs/parser` | 1.6.0 |
-| `@nudojs/lsp` | 1.11.2 |
-| `@nudojs/guard` | 0.2.0 |
-| `@nudojs/schema` | 0.2.0 |
-| `@nudojs/standard` | 0.2.0 |
-| `@nudojs/migrate` | 0.2.0 |
+| `@nudojs/lsp` | 1.11.3 |
+| `@nudojs/guard` | 0.2.1 |
+| `@nudojs/schema` | 0.2.1 |
+| `@nudojs/standard` | 0.2.1 |
+| `@nudojs/migrate` | 0.2.1 |
 | `@nudojs/env` | 0.5.18 |
-| `@nudojs/harvester` | 0.6.10 |
-| `vite-plugin-nudo` | 0.7.11 |
-| `nudo-vscode` | 0.3.66 |
+| `@nudojs/harvester` | 0.6.11 |
+| `vite-plugin-nudo` | 0.7.12 |
+| `nudo-vscode` | 0.3.67 |
 
 **Jump to package:** [`@nudojs/core`](#pkg-core) · [`@nudojs/service`](#pkg-service) · [`nudojs (CLI)`](#pkg-nudojs) · [`@nudojs/parser`](#pkg-parser) · [`@nudojs/lsp`](#pkg-lsp) · [`@nudojs/guard`](#pkg-guard) · [`@nudojs/schema`](#pkg-schema) · [`@nudojs/standard`](#pkg-standard) · [`@nudojs/migrate`](#pkg-migrate) · [`@nudojs/env`](#pkg-env) · [`@nudojs/harvester`](#pkg-harvester) · [`vite-plugin-nudo`](#pkg-vite-plugin) · [`nudo-vscode`](#pkg-vscode)
 
@@ -7639,7 +7639,18 @@ Full history (including archived older versions). Current snapshot: [Releases](.
 
 </details>
 
-## @nudojs/service 1.15.0 {#pkg-service}
+## @nudojs/service 1.15.1 {#pkg-service}
+
+## 1.15.1
+
+### Patch Changes
+
+- 31f3f03: Load the optional `typescript` peer lazily instead of at module import: `nudo` CLI startup no longer evaluates TypeScript, and plain-JS commands (`--version`, `check`, …) work when `typescript` is not installed. `@nudojs/harvester` moves `typescript` to an optional peer dependency and resolves it on first `.d.ts` harvest; install `typescript` in projects that harvest declarations.
+- Updated dependencies [31f3f03]
+  - @nudojs/harvester@0.6.11
+
+<details>
+<summary>Version history (72)</summary>
 
 ## 1.15.0
 
@@ -7660,9 +7671,6 @@ Full history (including archived older versions). Current snapshot: [Releases](.
   - @nudojs/parser@1.6.0
   - @nudojs/env@0.5.18
   - @nudojs/harvester@0.6.10
-
-<details>
-<summary>Version history (71)</summary>
 
 ## 1.14.1
 
@@ -13076,7 +13084,22 @@ Full history (including archived older versions). Current snapshot: [Releases](.
 
 </details>
 
-## nudojs (CLI) 1.10.0 {#pkg-nudojs}
+## nudojs (CLI) 1.10.1 {#pkg-nudojs}
+
+## 1.10.1
+
+### Patch Changes
+
+- 31f3f03: Load the optional `typescript` peer lazily instead of at module import: `nudo` CLI startup no longer evaluates TypeScript, and plain-JS commands (`--version`, `check`, …) work when `typescript` is not installed. `@nudojs/harvester` moves `typescript` to an optional peer dependency and resolves it on first `.d.ts` harvest; install `typescript` in projects that harvest declarations.
+- Updated dependencies [31f3f03]
+  - @nudojs/harvester@0.6.11
+  - @nudojs/service@1.15.1
+  - @nudojs/guard@0.2.1
+  - @nudojs/schema@0.2.1
+  - @nudojs/standard@0.2.1
+
+<details>
+<summary>Version history (69)</summary>
 
 ## 1.10.0
 
@@ -13101,9 +13124,6 @@ Full history (including archived older versions). Current snapshot: [Releases](.
   - @nudojs/standard@0.2.0
   - @nudojs/env@0.5.18
   - @nudojs/harvester@0.6.10
-
-<details>
-<summary>Version history (68)</summary>
 
 ## 1.9.9
 
@@ -19414,7 +19434,17 @@ Full history (including archived older versions). Current snapshot: [Releases](.
 
 </details>
 
-## @nudojs/lsp 1.11.2 {#pkg-lsp}
+## @nudojs/lsp 1.11.3 {#pkg-lsp}
+
+## 1.11.3
+
+### Patch Changes
+
+- Updated dependencies [31f3f03]
+  - @nudojs/service@1.15.1
+
+<details>
+<summary>Version history (73)</summary>
 
 ## 1.11.2
 
@@ -19424,9 +19454,6 @@ Full history (including archived older versions). Current snapshot: [Releases](.
   - @nudojs/core@1.23.0
   - @nudojs/service@1.15.0
   - @nudojs/parser@1.6.0
-
-<details>
-<summary>Version history (72)</summary>
 
 ## 1.11.1
 
@@ -22691,7 +22718,17 @@ Full history (including archived older versions). Current snapshot: [Releases](.
 
 </details>
 
-## @nudojs/guard 0.2.0 {#pkg-guard}
+## @nudojs/guard 0.2.1 {#pkg-guard}
+
+## 0.2.1
+
+### Patch Changes
+
+- Updated dependencies [31f3f03]
+  - @nudojs/service@1.15.1
+
+<details>
+<summary>Version history (1)</summary>
 
 ## 0.2.0
 
@@ -22711,7 +22748,20 @@ Full history (including archived older versions). Current snapshot: [Releases](.
   - @nudojs/core@1.23.0
   - @nudojs/service@1.15.0
 
-## @nudojs/schema 0.2.0 {#pkg-schema}
+</details>
+
+## @nudojs/schema 0.2.1 {#pkg-schema}
+
+## 0.2.1
+
+### Patch Changes
+
+- Updated dependencies [31f3f03]
+  - @nudojs/service@1.15.1
+  - @nudojs/guard@0.2.1
+
+<details>
+<summary>Version history (1)</summary>
 
 ## 0.2.0
 
@@ -22732,7 +22782,20 @@ Full history (including archived older versions). Current snapshot: [Releases](.
   - @nudojs/service@1.15.0
   - @nudojs/guard@0.2.0
 
-## @nudojs/standard 0.2.0 {#pkg-standard}
+</details>
+
+## @nudojs/standard 0.2.1 {#pkg-standard}
+
+## 0.2.1
+
+### Patch Changes
+
+- Updated dependencies [31f3f03]
+  - @nudojs/service@1.15.1
+  - @nudojs/guard@0.2.1
+
+<details>
+<summary>Version history (1)</summary>
 
 ## 0.2.0
 
@@ -22753,7 +22816,19 @@ Full history (including archived older versions). Current snapshot: [Releases](.
   - @nudojs/service@1.15.0
   - @nudojs/guard@0.2.0
 
-## @nudojs/migrate 0.2.0 {#pkg-migrate}
+</details>
+
+## @nudojs/migrate 0.2.1 {#pkg-migrate}
+
+## 0.2.1
+
+### Patch Changes
+
+- Updated dependencies [31f3f03]
+  - @nudojs/service@1.15.1
+
+<details>
+<summary>Version history (1)</summary>
 
 ## 0.2.0
 
@@ -22773,6 +22848,8 @@ Full history (including archived older versions). Current snapshot: [Releases](.
   - @nudojs/core@1.23.0
   - @nudojs/service@1.15.0
   - @nudojs/parser@1.6.0
+
+</details>
 
 ## @nudojs/env 0.5.18 {#pkg-env}
 
@@ -24363,7 +24440,16 @@ Full history (including archived older versions). Current snapshot: [Releases](.
 
 </details>
 
-## @nudojs/harvester 0.6.10 {#pkg-harvester}
+## @nudojs/harvester 0.6.11 {#pkg-harvester}
+
+## 0.6.11
+
+### Patch Changes
+
+- 31f3f03: Load the optional `typescript` peer lazily instead of at module import: `nudo` CLI startup no longer evaluates TypeScript, and plain-JS commands (`--version`, `check`, …) work when `typescript` is not installed. `@nudojs/harvester` moves `typescript` to an optional peer dependency and resolves it on first `.d.ts` harvest; install `typescript` in projects that harvest declarations.
+
+<details>
+<summary>Version history (69)</summary>
 
 ## 0.6.10
 
@@ -24373,9 +24459,6 @@ Full history (including archived older versions). Current snapshot: [Releases](.
   - @nudojs/core@1.23.0
   - @nudojs/parser@1.6.0
   - @nudojs/env@0.5.18
-
-<details>
-<summary>Version history (68)</summary>
 
 ## 0.6.9
 
@@ -26130,7 +26213,17 @@ Full history (including archived older versions). Current snapshot: [Releases](.
 
 </details>
 
-## vite-plugin-nudo 0.7.11 {#pkg-vite-plugin}
+## vite-plugin-nudo 0.7.12 {#pkg-vite-plugin}
+
+## 0.7.12
+
+### Patch Changes
+
+- Updated dependencies [31f3f03]
+  - @nudojs/service@1.15.1
+
+<details>
+<summary>Version history (72)</summary>
 
 ## 0.7.11
 
@@ -26139,9 +26232,6 @@ Full history (including archived older versions). Current snapshot: [Releases](.
 - Updated dependencies [30ea366]
   - @nudojs/core@1.23.0
   - @nudojs/service@1.15.0
-
-<details>
-<summary>Version history (71)</summary>
 
 ## 0.7.10
 
