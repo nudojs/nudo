@@ -3,9 +3,11 @@
  * circular types must fail closed / stay honest — never crash or hang.
  */
 import { describe, it, expect, afterAll } from "vitest";
+import { spawnSync } from "node:child_process";
 import { rmSync, writeFileSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { harvestDts, emitEnvModule } from "../index.ts";
 import { formatShape, getFnImpl } from "@nudojs/core";
 
@@ -181,5 +183,58 @@ export declare function f(x: Rec): number;
     );
     const env = harvestDts([p]);
     expect(env.globals.Tree).toBeTruthy();
+  });
+});
+
+describe("optional typescript peer", () => {
+  it("does not resolve typescript at import time; reading .d.ts without it fails with an actionable error", () => {
+    const repoRoot = fileURLToPath(new URL("../../../../", import.meta.url));
+    const indexUrl = new URL("../index.ts", import.meta.url).href;
+    const dtsPath = writeTemp("lazy.d.ts", "export declare function f(x: number): number;\n");
+    const hookDir = mkdtempSync(join(tmpdir(), "nudo-no-ts-"));
+    dirs.push(hookDir);
+    const hook = join(hookDir, "block-typescript.mjs");
+    writeFileSync(
+      hook,
+      `import { registerHooks } from "node:module";
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier === "typescript") {
+      const err = new Error("Cannot find package 'typescript' (blocked in test)");
+      err.code = "ERR_MODULE_NOT_FOUND";
+      throw err;
+    }
+    return nextResolve(specifier, context);
+  },
+});
+`,
+      "utf-8",
+    );
+    const script = `
+const mod = await import(${JSON.stringify(indexUrl)});
+if (typeof mod.harvestDts !== "function") throw new Error("harvestDts missing");
+let message = "";
+try {
+  mod.harvestDts([${JSON.stringify(dtsPath)}]);
+} catch (error) {
+  message = String(error?.message ?? error);
+}
+if (!message.includes("optional peer dependency") || !message.includes("typescript")) {
+  throw new Error("unexpected harvest error: " + message);
+}
+console.log("ok");
+`;
+    const r = spawnSync(
+      process.execPath,
+      ["--import", "tsx", "--import", hook, "--input-type=module", "-e", script],
+      {
+        cwd: repoRoot,
+        encoding: "utf8",
+        env: { ...process.env, TSX_TSCONFIG_PATH: join(repoRoot, "tsconfig.json") },
+      },
+    );
+    expect(r.stderr).not.toContain("Cannot find module");
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout.trim()).toBe("ok");
   });
 });

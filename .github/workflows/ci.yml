@@ -31,8 +31,8 @@ concurrency:
 #   真实 npm 包 / @types 语料）只在 nightly / 手动 dispatch 执行；
 # - PR/main 门禁 = 单元 + 集成用例；本地补跑用 `pnpm run test:local --e2e`
 #   （或 `--oracle`，都可配 `--changed`）；
-# - 发布门禁因此不再覆盖 e2e/oracle——动过 CLI、进程面或 harvest/真实包精度
-#   的发布必须手动补跑。
+# - Release 发布前（stable + beta）对下载的 dist 补跑 e2e/oracle 门禁，发布
+#   产物仍覆盖慢通道（见 release.yml 的 Release gate 步骤）。
 # 快速通道细节：test / test-pr 按 git diff <since>...HEAD 选测试
 # （vitest --changed，模块图 + forceRerunTriggers 安全网，见
 # vitest.config.ts）；lint job 在无 .ts/.tsx/tsconfig/lockfile 变更时跳过三个 tsc。
@@ -313,7 +313,7 @@ jobs:
     # 仅 push：dev|ci 走 --changed 快速通道，main 全量跑（发布门禁——
     # Release 复用同 SHA 的 CI 绿结论）。
     # 2026-11-17 起本 job 排除 `*.e2e.test.ts`（进程级 CLI e2e 只在 nightly/
-    # dispatch 跑，见文件头）；动过 CLI/进程面的发布必须手动补 `test:local --e2e`。
+    # dispatch 与 Release 发布前 gate 跑，见文件头）。
     # PR 不跑本 job：test-pr 用同一批 --changed 用例做门禁（无覆盖率），
     # 用例失败它同样红，双跑只白花两个 runner 的分钟（详见文件头矩阵）。
     # 2 shard 并发压墙时；fail-fast 关闭以保留双 shard 结果。

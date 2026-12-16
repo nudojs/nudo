@@ -13,7 +13,7 @@ How Nudo packages are versioned, what counts as a breaking change, and how to fo
 > 2. **A1:** `analysis.mode` shipped default flipped `directives` → `exports` (`DEFAULT_ANALYSIS_MODE` in `@nudojs/service`). Escape hatch: `package.json#nudo.analysis.mode = "directives"` (old silence) or `"all"` (every target path). On **1.x** packages this is a **default-behavior flip that can invent diagnostics** on previously unanalyzed export-bearing files → treat as **major** in changesets/release notes unless the team ships a documented minor with the escape hatch called out.
 > 3. **CLI semantics:** primary verbs are `check` / `test` / `contract` / `export` / `health`. Observation is check signatures + test case reports + IDE hover; `watch` is `--watch` on check/test. Flags: `--from`, `test --freeze`, `export --format dts|guard|schema|standard`, `export --out`, `--include-return on|off`, `--dialect zod`, `--dts-authority auto|tsc|nudo`, `--dts-gate on|off`. Entry unconstrained params display as **`any`**; true `unknown` = inference failure. Harvest is **not** a product verb (`@types` auto-fill is analysis-internal; env-package generation uses `@nudojs/harvester`). Rebuilt validator projections (`guard` / `schema` / `standard`) are experimental pre-1.0 packages; `dts` remains the stable default — see [`docs/design/release-strategy.md`](./design/release-strategy.md).
 >
-> `@nudojs/core` / `@nudojs/service` / `nudojs` / `@nudojs/parser` / `@nudojs/lsp` are on the **stable SemVer 1.x+ line** (each package’s major may differ — see package.json). **Packages version independently; majors are not lockstep.** At time of writing the major lines differ (illustrative only — package.json is authoritative): core on 3.x, service on 5.x, nudojs on 1.x. The monorepo root version is private and is not a publish unit.
+> `@nudojs/core` / `@nudojs/service` / `nudojs` / `@nudojs/parser` / `@nudojs/lsp` are on the **stable SemVer 1.x+ line** (each package’s major may differ — see package.json). **Packages version independently; majors are not lockstep.** Exact current versions live only in each `packages/*/package.json` (and the generated website version table). The monorepo root version is private and is not a publish unit.
 >
 > **Do not pin exact versions in this policy doc.** Authoritative numbers live in each `packages/*/package.json` and the consumer-facing table in website `guides/versioning.md` (`NUDO-VERSIONS` block). This file states **lines and rules only**.
 
@@ -27,6 +27,7 @@ How Nudo packages are versioned, what counts as a breaking change, and how to fo
 | `@nudojs/guard` | pre-1.0 (0.x) | Experimental validator projection; minor may break. Release policy: [`docs/design/release-strategy.md`](./design/release-strategy.md) |
 | `@nudojs/schema` | pre-1.0 (0.x) | Experimental zod validator projection; minor may break. Release policy: [`docs/design/release-strategy.md`](./design/release-strategy.md) |
 | `@nudojs/standard` | pre-1.0 (0.x) | Experimental Standard Schema projection; minor may break. Release policy: [`docs/design/release-strategy.md`](./design/release-strategy.md) |
+| `@nudojs/migrate` | pre-1.0 (0.x) | Optional standalone TS→JS migration tool (`nudo-migrate`); minor may break. Release policy: [`docs/design/release-strategy.md`](./design/release-strategy.md) |
 | `@nudojs/env` | pre-1.0 | Minor may break. Policy authority: [Ecosystem packages](#ecosystem-packages-env--harvester) |
 | `@nudojs/harvester` | pre-1.0 | Minor may break. Policy authority: [Ecosystem packages](#ecosystem-packages-env--harvester) |
 | `vite-plugin-nudo` | pre-1.0 | Minor may break |
@@ -146,9 +147,9 @@ Migration: `old` → `new`.
 
 `release.yml` on `main`:
 
-1. `changeset version` — applies bumps + changelog entries + `scripts/bump-vscode-version.mjs`
-2. Publish via npm Trusted Publishing (environment `NPM_TOKEN`)
-3. Deploy docs / package VS Code extension (Marketplace / Open VSX)
+1. Pending changesets → `ci:version` opens/updates a Version PR (applies bumps + changelog entries + `scripts/bump-vscode-version.mjs` + `gen-releases`/`gen-api-docs`); the Version PR runs the normal CI gate.
+2. After merge (no pending changesets): wait for the same-SHA CI run to be green, run the CLI e2e + external oracle release gate against the downloaded dist, then publish via npm Trusted Publishing (environment `NPM_TOKEN`).
+3. Package/publish the VS Code extension (Marketplace / Open VSX). Docs deploy independently via `docs-deploy.yml`.
 
 Do **not** hand-edit published `CHANGELOG.md` history on `main`; fix forward with a new changeset.
 
@@ -191,7 +192,7 @@ pnpm run ci:version   # only on a throwaway branch — rewrites package.json ver
 | `CallRecord` is Abs-only (`argAbs` / `resultAbs` / `throwsAbs`) | Stop reading `argTypes` TypeValue fields |
 | Body-slot “implicit shape” obligations removed (C0) | No evidence → `any` / call-site facts. **L1** contracts from `*.nudo.js` / `@nudo:contract` / call sites; **L2** entry may-throw still gates export boundaries |
 | Interface tiers | `handwritten` = obligation · `generated` = fact + drift · `implicit` = display only |
-| **CLI verbs** | Current product surface: `check` (signatures/gate), `test` (cases), `contract` (print/draft/emit), `export` (`--format dts|guard|schema|standard`; `dts` default, no `--format all`), `health`, `init` (setup). Flags: `--from`, `test --freeze`, `export --out`, `--include-return on|off`, `--dialect zod`, `--dts-authority auto\|tsc\|nudo`, `--dts-gate on\|off`. `migrate` is not implemented in the current workspace (planned as an optional standalone tool). |
+| **CLI verbs** | Current product surface: `check` (signatures/gate), `test` (cases), `contract` (print/draft/emit), `export` (`--format dts|guard|schema|standard`; `dts` default, no `--format all`), `health`, `init` (setup). Flags: `--from`, `test --freeze`, `export --out`, `--include-return on|off`, `--dialect zod`, `--dts-authority auto\|tsc\|nudo`, `--dts-gate on\|off`. `migrate` is not a `nudo` verb; the optional standalone `nudo-migrate` tool lives in `@nudojs/migrate`. |
 | Entry display | Unconstrained params = **`any`**; `unknown` = inference failure (not the unconstrained default) |
 | L2 entry may-throw | Default **error** on export/entry undigested throws (`nudo:entry-may-throw`). Escape: `--ignore-throws TypeError` / `package.json#nudo.check.ignoreThrows` / `--entry-throws off\|warning`. Does not swallow L1. |
 

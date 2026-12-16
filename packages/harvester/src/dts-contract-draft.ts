@@ -20,7 +20,8 @@
  */
 import { readFileSync, existsSync, statSync, readdirSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import ts from "typescript";
+import type * as TS from "typescript";
+import { ts } from "./typescript-runtime.ts";
 import {
   formatObjectKey,
   isJsBindingIdent,
@@ -91,14 +92,14 @@ type Dsl = {
 
 /** 文件级符号表（`type` 别名 / `interface`）——草稿面与收割面同源解析 */
 type DtsSymbols = {
-  aliases: Map<string, ts.TypeAliasDeclaration>;
-  interfaces: Map<string, ts.InterfaceDeclaration>;
+  aliases: Map<string, TS.TypeAliasDeclaration>;
+  interfaces: Map<string, TS.InterfaceDeclaration>;
   /**
    * **限定名**桶（`A.Opts`）——短名桶不带命名空间身份 ⇒ `A.Opts` 与 `B.Opts`
    * 会互相并入（Bug 792 同款：收割面用 `qualifiedInterfaces` 分桶）。
    */
-  qualifiedAliases: Map<string, ts.TypeAliasDeclaration>;
-  qualifiedInterfaces: Map<string, ts.InterfaceDeclaration>;
+  qualifiedAliases: Map<string, TS.TypeAliasDeclaration>;
+  qualifiedInterfaces: Map<string, TS.InterfaceDeclaration>;
 };
 
 /** 投影上下文：符号表 + 备注累加器 + 深度 + 别名环保护 */
@@ -118,7 +119,7 @@ type DraftCtx = {
 type LostCounter = { n: number };
 
 function keywordDsl(
-  node: ts.TypeNode,
+  node: TS.TypeNode,
 ): { dsl: string; raw?: boolean } | { unmodeled: string } | undefined {
   switch (node.kind) {
     case ts.SyntaxKind.NumberKeyword:
@@ -154,7 +155,7 @@ function keywordDsl(
 }
 
 /** 字面量类型 → 裸字面量 DSL（`lit` 在公共 API 里不是约束构建器 ⇒ 不用） */
-function litDsl(node: ts.LiteralTypeNode): Dsl | undefined {
+function litDsl(node: TS.LiteralTypeNode): Dsl | undefined {
   const lit = node.literal;
   if (ts.isStringLiteral(lit)) return { dsl: JSON.stringify(lit.text), modeled: true, raw: true };
   if (ts.isNumericLiteral(lit)) return { dsl: lit.text, modeled: true, raw: true };
@@ -171,12 +172,12 @@ function litDsl(node: ts.LiteralTypeNode): Dsl | undefined {
   return undefined;
 }
 
-function typeRefName(node: ts.TypeReferenceNode): string {
+function typeRefName(node: TS.TypeReferenceNode): string {
   const n = node.typeName;
   if (ts.isIdentifier(n)) return n.text;
   if (ts.isQualifiedName(n)) {
     const parts: string[] = [];
-    let cur: ts.EntityName = n;
+    let cur: TS.EntityName = n;
     while (ts.isQualifiedName(cur)) {
       parts.unshift(cur.right.text);
       cur = cur.left;
@@ -201,7 +202,7 @@ function typeRefName(node: ts.TypeReferenceNode): string {
  * 不可静态判定者（`[key]` / `[foo()]`）仍返回 `undefined` ⇒ **调用方必须留 note**
  * （成员被丢 ⇒ 汇总行不许说谎）。
  */
-function memberKey(name: ts.PropertyName | undefined): string | undefined {
+function memberKey(name: TS.PropertyName | undefined): string | undefined {
   if (!name) return undefined;
   if (ts.isIdentifier(name)) return name.text;
   if (ts.isStringLiteral(name) || ts.isNumericLiteral(name)) return name.text;
@@ -216,7 +217,7 @@ function memberKey(name: ts.PropertyName | undefined): string | undefined {
  * 汇总行报「0 skipped」⇒ 丢失零信号（Bug 832 同款）。
  */
 function memberKeyOrNote(
-  name: ts.PropertyName | undefined,
+  name: TS.PropertyName | undefined,
   what: string,
   ctx: DraftCtx,
 ): string | undefined {
@@ -255,7 +256,7 @@ function constraintSlot(d: Dsl): string {
   return d.raw ? `union(${d.dsl})` : d.dsl;
 }
 
-function typeToDsl(node: ts.TypeNode | undefined, ctx: DraftCtx): Dsl | undefined {
+function typeToDsl(node: TS.TypeNode | undefined, ctx: DraftCtx): Dsl | undefined {
   if (!node) return undefined;
   if (ctx.depth > 6) {
     ctx.notes.push("type nesting too deep → any()");
@@ -315,7 +316,7 @@ function typeToDsl(node: ts.TypeNode | undefined, ctx: DraftCtx): Dsl | undefine
   if (ts.isTypeReferenceNode(node)) {
     return typeRefDsl(node, ctx);
   }
-  if (ts.isExpressionWithTypeArguments(node as unknown as ts.ExpressionWithTypeArguments)) {
+  if (ts.isExpressionWithTypeArguments(node as unknown as TS.ExpressionWithTypeArguments)) {
     ctx.notes.push("unmodeled type reference → any()");
     return { dsl: "any()", modeled: false };
   }
@@ -335,7 +336,7 @@ function typeToDsl(node: ts.TypeNode | undefined, ctx: DraftCtx): Dsl | undefine
  * 但这是**降级**（信息丢失）⇒ 如实标注（note ⇒ 该导出计入 `skipped`，
  * 汇总行不许说谎）。
  */
-function conditionalDsl(node: ts.ConditionalTypeNode, ctx: DraftCtx): Dsl {
+function conditionalDsl(node: TS.ConditionalTypeNode, ctx: DraftCtx): Dsl {
   const ext = ts.isParenthesizedTypeNode(node.extendsType)
     ? node.extendsType.type
     : node.extendsType;
@@ -382,7 +383,7 @@ function child(ctx: DraftCtx): DraftCtx {
 }
 
 /** `Record<K,V>` 的键：字面量 / 字面量联合 ⇒ 具名字段可表达 */
-function literalKeys(node: ts.TypeNode | undefined): string[] | undefined {
+function literalKeys(node: TS.TypeNode | undefined): string[] | undefined {
   if (!node) return undefined;
   if (ts.isLiteralTypeNode(node)) {
     const lit = node.literal;
@@ -402,7 +403,7 @@ function literalKeys(node: ts.TypeNode | undefined): string[] | undefined {
 }
 
 /** `Record<K,V>`：键是字面量集合 ⇒ 值域**落到实现**；否则 DSL 无索引签名 */
-function recordDsl(args: readonly ts.TypeNode[], ctx: DraftCtx): Dsl {
+function recordDsl(args: readonly TS.TypeNode[], ctx: DraftCtx): Dsl {
   const val = args[1] ? typeToDsl(args[1], child(ctx)) : undefined;
   const keys = literalKeys(args[0]);
   if (keys && keys.length > 0 && val) {
@@ -418,7 +419,7 @@ function recordDsl(args: readonly ts.TypeNode[], ctx: DraftCtx): Dsl {
 }
 
 /** `Partial<T>`：内层字段**全部**变可选（与 TS 同口径——不能比 TS 更严） */
-function partialDsl(args: readonly ts.TypeNode[], ctx: DraftCtx): Dsl {
+function partialDsl(args: readonly TS.TypeNode[], ctx: DraftCtx): Dsl {
   const inner = args[0];
   if (!inner) {
     ctx.notes.push("Partial<> without a type argument → any()");
@@ -437,7 +438,7 @@ function partialDsl(args: readonly ts.TypeNode[], ctx: DraftCtx): Dsl {
   return { dsl: `partial(${d.dsl})`, modeled: d.modeled };
 }
 
-function typeRefDsl(node: ts.TypeReferenceNode, ctx: DraftCtx): Dsl {
+function typeRefDsl(node: TS.TypeReferenceNode, ctx: DraftCtx): Dsl {
   const name = typeRefName(node);
   const args = node.typeArguments ?? [];
   if (name === "Array" || name === "ReadonlyArray" || name === "readonly") {
@@ -493,7 +494,7 @@ function typeRefDsl(node: ts.TypeReferenceNode, ctx: DraftCtx): Dsl {
  * 限定名的短名回退 ⇒ **只**认「ambient 模块块里的声明」（lodash 形态），
  * 与收割面 `interfaceDeclsOf` 的短名回退判据同口径。
  */
-function lookupInterface(name: string, ctx: DraftCtx): ts.InterfaceDeclaration | undefined {
+function lookupInterface(name: string, ctx: DraftCtx): TS.InterfaceDeclaration | undefined {
   if (!name.includes(".")) return ctx.symbols.interfaces.get(name);
   const qualified = ctx.symbols.qualifiedInterfaces.get(name);
   if (qualified) return qualified;
@@ -504,7 +505,7 @@ function lookupInterface(name: string, ctx: DraftCtx): ts.InterfaceDeclaration |
 }
 
 /** 类型引用 ⇒ 本文件声明（别名，限定名优先）——见 `lookupInterface` */
-function lookupAlias(name: string, ctx: DraftCtx): ts.TypeAliasDeclaration | undefined {
+function lookupAlias(name: string, ctx: DraftCtx): TS.TypeAliasDeclaration | undefined {
   if (!name.includes(".")) return ctx.symbols.aliases.get(name);
   const qualified = ctx.symbols.qualifiedAliases.get(name);
   if (qualified) return qualified;
@@ -515,8 +516,8 @@ function lookupAlias(name: string, ctx: DraftCtx): ts.TypeAliasDeclaration | und
 }
 
 /** 声明是否在 **ambient 模块块**里（`declare module "x" { … }`） */
-function inAmbientModuleBlock(decl: ts.Node): boolean {
-  let node: ts.Node | undefined = decl.parent;
+function inAmbientModuleBlock(decl: TS.Node): boolean {
+  let node: TS.Node | undefined = decl.parent;
   while (node) {
     if (ts.isModuleDeclaration(node) && ts.isStringLiteral(node.name)) return true;
     node = node.parent;
@@ -531,8 +532,8 @@ function inAmbientModuleBlock(decl: ts.Node): boolean {
  * 继承的基接口不在本文件符号表里 / 是递归环 ⇒ 如实标注（note ⇒ 该导出
  * 计入 `skipped`），不静默丢成员。
  */
-function interfaceMembers(iface: ts.InterfaceDeclaration, ctx: DraftCtx): ts.TypeElement[] {
-  const out: ts.TypeElement[] = [];
+function interfaceMembers(iface: TS.InterfaceDeclaration, ctx: DraftCtx): TS.TypeElement[] {
+  const out: TS.TypeElement[] = [];
   for (const clause of iface.heritageClauses ?? []) {
     if (clause.token !== ts.SyntaxKind.ExtendsKeyword) continue;
     for (const t of clause.types) {
@@ -558,7 +559,7 @@ function interfaceMembers(iface: ts.InterfaceDeclaration, ctx: DraftCtx): ts.Typ
 }
 
 /** heritage 子句里的基类型名（`Base` / `NS.Base`）——收割面同口径 */
-function heritageBaseName(t: ts.ExpressionWithTypeArguments): string | undefined {
+function heritageBaseName(t: TS.ExpressionWithTypeArguments): string | undefined {
   const expr = t.expression;
   if (ts.isIdentifier(expr)) return expr.text;
   if (
@@ -572,7 +573,7 @@ function heritageBaseName(t: ts.ExpressionWithTypeArguments): string | undefined
 }
 
 /** 类型字面量 / interface 的成员 ⇒ shape */
-function membersToShape(members: readonly ts.TypeElement[], ctx: DraftCtx): string {
+function membersToShape(members: readonly TS.TypeElement[], ctx: DraftCtx): string {
   const fields: string[] = [];
   let dropped = 0;
   for (const m of members) {
@@ -594,7 +595,7 @@ function membersToShape(members: readonly ts.TypeElement[], ctx: DraftCtx): stri
   return `shape({ ${fields.join(", ")} })`;
 }
 
-function memberToField(m: ts.TypeElement, ctx: DraftCtx): string | undefined {
+function memberToField(m: TS.TypeElement, ctx: DraftCtx): string | undefined {
   if (ts.isPropertySignature(m)) {
     const key = memberKeyOrNote(m.name, "property", ctx);
     if (key === undefined) return undefined;
@@ -646,7 +647,7 @@ type ParamSlot = {
 };
 
 function paramSlots(
-  params: readonly ts.ParameterDeclaration[],
+  params: readonly TS.ParameterDeclaration[],
   ctx: DraftCtx,
 ): ParamSlot[] {
   const out: ParamSlot[] = [];
@@ -705,7 +706,7 @@ function slotsToDsl(slots: readonly ParamSlot[]): string {
   return fields.length === 0 ? "{}" : `{ ${fields.join(", ")} }`;
 }
 
-function paramsDsl(params: readonly ts.ParameterDeclaration[], ctx: DraftCtx): string {
+function paramsDsl(params: readonly TS.ParameterDeclaration[], ctx: DraftCtx): string {
   return slotsToDsl(paramSlots(params, ctx));
 }
 
@@ -747,8 +748,8 @@ function mergeParamSlots(per: readonly ParamSlot[][]): ParamSlot[] | undefined {
 }
 
 function fnSignatureDsl(
-  params: readonly ts.ParameterDeclaration[],
-  ret: ts.TypeNode | undefined,
+  params: readonly TS.ParameterDeclaration[],
+  ret: TS.TypeNode | undefined,
   ctx: DraftCtx,
 ): Dsl {
   const p = paramsDsl(params, ctx);
@@ -761,17 +762,17 @@ function fnSignatureDsl(
   return { dsl: `fn(${p}, ${constraintSlot(r)})`, modeled: r.modeled };
 }
 
-function pickName(decl: ts.NamedDeclaration): string | undefined {
+function pickName(decl: TS.NamedDeclaration): string | undefined {
   return decl.name && ts.isIdentifier(decl.name) ? decl.name.text : undefined;
 }
 
-function isExported(stmt: ts.Node): boolean {
-  const mods = (stmt as ts.HasModifiers).modifiers;
+function isExported(stmt: TS.Node): boolean {
+  const mods = (stmt as TS.HasModifiers).modifiers;
   return mods?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword) ?? false;
 }
 
-function isDefaultExported(stmt: ts.Node): boolean {
-  const mods = (stmt as ts.HasModifiers).modifiers;
+function isDefaultExported(stmt: TS.Node): boolean {
+  const mods = (stmt as TS.HasModifiers).modifiers;
   return mods?.some((m) => m.kind === ts.SyntaxKind.DefaultKeyword) ?? false;
 }
 
@@ -785,12 +786,12 @@ function isDefaultExported(stmt: ts.Node): boolean {
  * `declare global { … }` 的 `global` **不是**命名空间（TS 侧是全局作用域）⇒
  * 不进限定名链。
  */
-function collectSymbols(sf: ts.SourceFile): DtsSymbols {
-  const aliases = new Map<string, ts.TypeAliasDeclaration>();
-  const interfaces = new Map<string, ts.InterfaceDeclaration>();
-  const qualifiedAliases = new Map<string, ts.TypeAliasDeclaration>();
-  const qualifiedInterfaces = new Map<string, ts.InterfaceDeclaration>();
-  const walk = (stmts: readonly ts.Statement[], ns: string[]): void => {
+function collectSymbols(sf: TS.SourceFile): DtsSymbols {
+  const aliases = new Map<string, TS.TypeAliasDeclaration>();
+  const interfaces = new Map<string, TS.InterfaceDeclaration>();
+  const qualifiedAliases = new Map<string, TS.TypeAliasDeclaration>();
+  const qualifiedInterfaces = new Map<string, TS.InterfaceDeclaration>();
+  const walk = (stmts: readonly TS.Statement[], ns: string[]): void => {
     for (const stmt of stmts) {
       if (ts.isTypeAliasDeclaration(stmt)) {
         if (!aliases.has(stmt.name.text)) aliases.set(stmt.name.text, stmt);
@@ -816,9 +817,9 @@ function collectSymbols(sf: ts.SourceFile): DtsSymbols {
 }
 
 /** 本地声明表（`export { x }` 的本地再导出解析用） */
-function collectLocals(stmts: readonly ts.Statement[]): Map<string, ts.Statement> {
-  const out = new Map<string, ts.Statement>();
-  const put = (name: string | undefined, stmt: ts.Statement): void => {
+function collectLocals(stmts: readonly TS.Statement[]): Map<string, TS.Statement> {
+  const out = new Map<string, TS.Statement>();
+  const put = (name: string | undefined, stmt: TS.Statement): void => {
     if (name && !out.has(name)) out.set(name, stmt);
   };
   for (const stmt of stmts) {
@@ -846,7 +847,7 @@ function takeNotes(ctx: DraftCtx): string[] {
 
 /** 枚举成员的运行时值（数字枚举自增 / 字面量初始化） */
 function enumMemberValue(
-  m: ts.EnumMember,
+  m: TS.EnumMember,
   counter: { value: number },
   ctx: DraftCtx,
 ): string | undefined {
@@ -876,12 +877,16 @@ function enumMemberValue(
 }
 
 /** namespace 体里有运行时语义的成员种类（类型声明不在内：没有可投影的运行时面）。 */
-const NAMESPACE_RUNTIME_MEMBER_KINDS: ReadonlySet<ts.SyntaxKind> = new Set<ts.SyntaxKind>([
-  ts.SyntaxKind.VariableStatement,
-  ts.SyntaxKind.FunctionDeclaration,
-  ts.SyntaxKind.ClassDeclaration,
-  ts.SyntaxKind.EnumDeclaration,
-]);
+let namespaceRuntimeMemberKinds: ReadonlySet<TS.SyntaxKind> | undefined;
+function runtimeMemberKinds(): ReadonlySet<TS.SyntaxKind> {
+  namespaceRuntimeMemberKinds ??= new Set<TS.SyntaxKind>([
+    ts.SyntaxKind.VariableStatement,
+    ts.SyntaxKind.FunctionDeclaration,
+    ts.SyntaxKind.ClassDeclaration,
+    ts.SyntaxKind.EnumDeclaration,
+  ]);
+  return namespaceRuntimeMemberKinds;
+}
 
 /**
  * namespace 的运行时成员 ⇒ shape 字段。
@@ -890,7 +895,7 @@ const NAMESPACE_RUNTIME_MEMBER_KINDS: ReadonlySet<ts.SyntaxKind> = new Set<ts.Sy
  * 里**隐式导出**（`declare namespace NS { const v: number }` 的 `NS.v` 对外可见）
  * ⇒ 不要求 `export` 修饰符；非 ambient 的 namespace 只有显式 `export` 的成员对外。
  */
-function namespaceMemberField(stmt: ts.Statement, ctx: DraftCtx, ambient: boolean): string | undefined {
+function namespaceMemberField(stmt: TS.Statement, ctx: DraftCtx, ambient: boolean): string | undefined {
   if (!ambient && !isExported(stmt)) return undefined;
   if (ts.isVariableStatement(stmt)) {
     const fields: string[] = [];
@@ -942,7 +947,7 @@ function namespaceMemberField(stmt: ts.Statement, ctx: DraftCtx, ambient: boolea
  * 没有运行时面，不收也不记。
  */
 function namespaceMemberFields(
-  stmts: readonly ts.Statement[],
+  stmts: readonly TS.Statement[],
   ctx: DraftCtx,
   ambient: boolean,
 ): string[] {
@@ -954,11 +959,11 @@ function namespaceMemberFields(
       continue;
     }
     const isRuntimeMember =
-      NAMESPACE_RUNTIME_MEMBER_KINDS.has(inner.kind) ||
+      runtimeMemberKinds().has(inner.kind) ||
       (ts.isModuleDeclaration(inner) && ts.isIdentifier(inner.name));
     if (!isRuntimeMember) continue;
     if (!ambient && !isExported(inner)) continue;
-    const name = pickName(inner as ts.NamedDeclaration);
+    const name = pickName(inner as TS.NamedDeclaration);
     ctx.notes.push(
       `namespace member '${name ?? "<anonymous>"}' (${ts.SyntaxKind[inner.kind]}) is not projected`,
     );
@@ -967,15 +972,15 @@ function namespaceMemberFields(
 }
 
 /** namespace 声明是否 ambient：`declare` 修饰符，或整个文件是声明文件（`.d.ts`）。 */
-function isAmbientNamespace(stmt: ts.ModuleDeclaration): boolean {
-  const mods = (stmt as ts.HasModifiers).modifiers;
+function isAmbientNamespace(stmt: TS.ModuleDeclaration): boolean {
+  const mods = (stmt as TS.HasModifiers).modifiers;
   if (mods?.some((m) => m.kind === ts.SyntaxKind.DeclareKeyword)) return true;
   const file = stmt.getSourceFile();
   return file?.isDeclarationFile === true || /\.d\.[cm]?ts$/.test(file?.fileName ?? "");
 }
 
 /** enum ⇒ 运行时对象 shape（成员值 = 字面量） */
-function enumShape(decl: ts.EnumDeclaration, ctx: DraftCtx): string {
+function enumShape(decl: TS.EnumDeclaration, ctx: DraftCtx): string {
   const fields: string[] = [];
   const counter = { value: 0 };
   for (const m of decl.members) {
@@ -1004,7 +1009,7 @@ function enumShape(decl: ts.EnumDeclaration, ctx: DraftCtx): string {
  * ⇒ 汇总行的 `skipped` 如实反映丢失。
  */
 function mergeOverloads(
-  decls: readonly ts.FunctionDeclaration[],
+  decls: readonly TS.FunctionDeclaration[],
   ctx: DraftCtx,
 ): {
   dsl: Dsl;
@@ -1071,7 +1076,7 @@ function mergeOverloads(
 }
 
 /** 函数声明的元数（`this` 形参不是实参位 ⇒ 不计） */
-function arityOf(d: ts.FunctionDeclaration): number {
+function arityOf(d: TS.FunctionDeclaration): number {
   let n = 0;
   for (const p of d.parameters) {
     if (p.name && ts.isIdentifier(p.name) && p.name.text === "this") continue;
@@ -1086,7 +1091,7 @@ function arityOf(d: ts.FunctionDeclaration): number {
  * 返回值里的 `lost` = **声明数 − 条目数**（被合并 / 被丢的声明数）⇒
  * 汇总行的 `skipped` 必须把它算进去（汇总行是契约的一部分）。
  */
-function collectExports(sourceFile: ts.SourceFile): {
+function collectExports(sourceFile: TS.SourceFile): {
   exports: DtsExportDraft[];
   lost: number;
 } {
@@ -1102,7 +1107,7 @@ function collectExports(sourceFile: ts.SourceFile): {
   /** 重载组：同名函数声明合并（Bug 825）——ambient 块的来源标记随组带过去 */
   const fnGroups = new Map<
     string,
-    { decls: ts.FunctionDeclaration[]; ambient: string | undefined }
+    { decls: TS.FunctionDeclaration[]; ambient: string | undefined }
   >();
   const emittedFns = new Set<string>();
 
@@ -1130,7 +1135,7 @@ function collectExports(sourceFile: ts.SourceFile): {
     push(e);
   };
 
-  const fnDecl = (stmt: ts.FunctionDeclaration, name: string, ambient: string | undefined): void => {
+  const fnDecl = (stmt: TS.FunctionDeclaration, name: string, ambient: string | undefined): void => {
     const group = fnGroups.get(name);
     if (group) group.decls.push(stmt);
     else fnGroups.set(name, { decls: [stmt], ambient });
@@ -1143,7 +1148,7 @@ function collectExports(sourceFile: ts.SourceFile): {
    * `ambient` = 外层 ambient 块的说明（undefined = 文件顶层）。
    */
   const collectStatements = (
-    stmts: readonly ts.Statement[],
+    stmts: readonly TS.Statement[],
     prefix: string,
     ambient: string | undefined,
   ): void => {
@@ -1233,7 +1238,7 @@ function collectExports(sourceFile: ts.SourceFile): {
             const mname = pickName(m);
             if (!mname) continue;
             anyMethod = true;
-            const d = fnSignatureDsl(m.parameters, (m as ts.MethodDeclaration).type, ctx);
+            const d = fnSignatureDsl(m.parameters, (m as TS.MethodDeclaration).type, ctx);
             pushScoped(
               {
                 name: `${prefix}${name}.${mname}`,
@@ -1479,7 +1484,7 @@ function collectExports(sourceFile: ts.SourceFile): {
 
 /** 本地再导出（`export { local as exported }`）⇒ 投影本地声明 */
 function projectLocal(
-  stmt: ts.Statement,
+  stmt: TS.Statement,
   localName: string,
   exported: string,
   ctx: DraftCtx,

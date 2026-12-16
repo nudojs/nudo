@@ -141,6 +141,16 @@ jobs:
           gh run download "${{ steps.cigate.outputs.run_id }}" \
             --name nudo-dist --repo "${GITHUB_REPOSITORY}" || npm run build
 
+      # 发布门禁：同一 SHA 的 CI push 车道不跑 e2e/oracle（只跑单测 + 集成），
+      # 发布前必须对下载的 dist 补跑进程级 CLI e2e 与真实包 oracle，避免
+      # CLI / harvest 回归未经门禁就发版。test:local 在 dist 已新于源码时
+      # 不会重建，直接测这份发布产物。
+      - name: Release gate — CLI e2e + external oracle
+        if: steps.csdetect.outputs.has == 'false' && steps.unpublished.outputs.any == 'true'
+        run: |
+          pnpm run test:local -- --e2e --maxWorkers=4
+          pnpm run test:local -- --oracle --maxWorkers=4
+
       # changesets/action 的 publish 输入 populate `published-packages`
       # ——后续 tag / GitHub Release 步骤依赖它；裸 `changeset publish`
       # 会让这些输出为空、步骤被静默跳过（create-github-releases=false：
@@ -407,6 +417,13 @@ jobs:
         run: |
           gh run download "${{ steps.cigate.outputs.run_id }}" \
             --name nudo-dist --repo "${GITHUB_REPOSITORY}" || npm run build
+
+      # 与 stable 同一发布门禁：CLI e2e + 外部 oracle 对同一份 dist 补跑。
+      - name: Release gate — CLI e2e + external oracle
+        if: steps.pre.outputs.active == 'true'
+        run: |
+          pnpm run test:local -- --e2e --maxWorkers=4
+          pnpm run test:local -- --oracle --maxWorkers=4
 
       # Consume pending changesets into `*-beta.n`, push with [skip ci] so we
       # do not re-enter this job; publish still runs in THIS job.

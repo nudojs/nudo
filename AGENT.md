@@ -51,7 +51,11 @@ env ─────────┼→ core
 harvester ───┘
 
 service → core, parser, env, harvester
-nudojs  → core, parser, service, harvester   (product CLI, bin `nudo`)
+guard   → core, service
+schema  → core, service, guard
+standard → core, service, guard
+migrate → core, parser, service
+nudojs  → core, parser, service, harvester, guard, schema, standard   (product CLI, bin `nudo`)
 lsp     → service, core, parser
 vite-plugin → core, service
 ```
@@ -64,6 +68,10 @@ Product CLI lives in `packages/nudojs` (published as `nudojs`, bin `nudo`). The 
 | `packages/parser` | Babel-based parser; extracts function-scoped `@nudo:` directives from JSDoc |
 | `packages/service` | Analysis core: analyzer orchestration, Abs-native evaluator, session caches |
 | `packages/service` (…/emit) | Emit products are `@nudojs/service/emit` (contract/dts/case) |
+| `packages/guard` | Zero-dependency runtime guard projection (`projectGuard`; `nudo export --format guard`) |
+| `packages/schema` | Zod schema projection (`projectSchema`; `nudo export --format schema --dialect zod`) |
+| `packages/standard` | Standard Schema v1 projection (`projectStandard`; `nudo export --format standard`) |
+| `packages/migrate` | Optional standalone TS→JS migration CLI/library (`nudo-migrate`, not a `nudo` verb) |
 | `packages/nudojs` | The `nudo` CLI (check/test/contract/export/health/init), published as `nudojs` |
 | `packages/lsp` | IDE surface (hover/completions/semantic tokens) + LSP server |
 | `packages/env` | ES / Web / Node API type definitions (`@nudojs/env`) |

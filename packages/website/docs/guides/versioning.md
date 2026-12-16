@@ -18,6 +18,8 @@ Nudo is a pnpm monorepo that publishes **per-package** versions via [changesets]
 | `nudojs` | **1.x**(1.10.0) | SemVer: breaking → major |
 | `@nudojs/parser` | **1.x**(1.6.0) | SemVer: breaking → major. 2.0.0 was published by mistake and withdrawn; the planned breaking release will land as an explicitly confirmed major (see the gate note under Changesets) |
 | `@nudojs/lsp` | **1.x**(1.11.2) | SemVer: breaking → major. Freeze inventory: `packages/lsp/PUBLIC_API.md` |
+| `@nudojs/guard` / `@nudojs/schema` / `@nudojs/standard` | 0.x(0.2.0 / 0.2.0 / 0.2.0) | Experimental validator projection; minor may break. Release policy: `docs/design/release-strategy.md` |
+| `@nudojs/migrate` | 0.x(0.2.0) | Optional standalone migration tool; minor may break |
 | `@nudojs/env` / `@nudojs/harvester` | 0.x(0.5.18 / 0.6.10) | Minor may break; pin a minor for stable IDE/CI analysis. Handwritten env wins on overlapping modules/exports (`mergeHarvestUnderEnv`) |
 | `vite-plugin-nudo` | 0.x(0.7.11) | Minor may break |
 | `nudo-vscode` | Marketplace | Follow extension release notes; align bundled lsp before packaging (`packages/vscode/RELEASE_CHECKLIST.md`) |
@@ -87,7 +89,7 @@ Versioned docs (`/docs/<version>/…` snapshots) stay **off** for the 1.x line: 
 pnpm exec changeset
 ```
 
-Pick packages + bump type, then write a short **who breaks / how to migrate** summary. CI on `main` runs `changeset version` → publish → docs/VS Code packaging.
+Pick packages + bump type, then write a short **who breaks / how to migrate** summary. On `main`, while changesets are pending the Release workflow opens a Version PR; after it merges, the workflow waits for same-SHA CI green, runs the CLI e2e + external oracle release gate against the downloaded dist, and publishes. Docs deploy independently; the VS Code extension is packaged after publish.
 
 ### Major bumps are fail-closed
 

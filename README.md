@@ -209,6 +209,7 @@ This is a monorepo managed with [pnpm workspaces](https://pnpm.io/workspaces).
 | [`@nudojs/guard`](./packages/guard) | Zero-import runtime guard projection for Nudo entries | experimental (0.x) |
 | [`@nudojs/schema`](./packages/schema) | Zod schema projection for Nudo entries | experimental (0.x) |
 | [`@nudojs/standard`](./packages/standard) | Standard Schema v1 projection for Nudo entries | experimental (0.x) |
+| [`@nudojs/migrate`](./packages/migrate) | Optional standalone TypeScript→JavaScript migration tool (`nudo-migrate`) | experimental (0.x) |
 | [`@nudojs/lsp`](./packages/lsp) | Language Server Protocol server, with AI-agent `executeCommand` support | stable |
 | [`@nudojs/env`](./packages/env) | Built-in API environments (ES globals, Node, Web) loaded by `@nudo:env` | growing |
 | [`@nudojs/harvester`](./packages/harvester) | Harvests `.d.ts` declarations into Nudo env modules | growing |
@@ -230,6 +231,7 @@ service → core, parser, env, harvester
 guard   → core, service
 schema  → core, service, guard
 standard → core, service, guard
+migrate → core, parser, service
 nudojs  → core, parser, service, harvester, guard, schema, standard (product CLI, bin `nudo`)
 lsp     → service, core, parser
 vite-plugin → core, service

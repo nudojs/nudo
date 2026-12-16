@@ -41,17 +41,18 @@ CI 车道（`NUDO_TEST_CLI=dist`，见 `.github/workflows/ci.yml` 头注）：
 - push main：全量 − e2e/oracle（发布门禁）；
 - nightly / dispatch：全量（含 e2e/oracle）+ 阈值覆盖率 + codecov。
 
-慢通道（2026-11-17 起**只在 nightly / dispatch 与本地对应车道执行**）：
+慢通道（2026-11-17 起**只在 nightly / dispatch、Release 发布前 gate 与本地对应车道执行**）：
 进程级 e2e（`*.e2e.test.ts`，53 文件 / 570 用例，每条 2–5 次 CLI spawn）与
 外部 oracle（`*.oracle.test.ts`，真实 npm 包 / `@types` 语料）。快速迭代期
 用单元 + 集成用例作 PR/main 门禁，慢通道由夜间全量兜底。e2e 命名由
 `check-test-structure` 强制（import `helpers/run-cli` 的测试文件必须叫
 `*.e2e.test.ts`）；外部 oracle 按约定命名 `*.oracle.test.ts`。
 
-代价记明：**发布门禁不再覆盖 e2e / 外部 oracle**——动过 CLI、进程面或
-harvest/真实包精度面的发布必须本地补 `pnpm run test:local --e2e` /
-`--oracle`（或加 `--changed`）。CI 侧仍有 `verify:examples` 真实跑 CLI
-示例矩阵承担一层冒烟。
+发布门禁：`release.yml` 在发布前对同 SHA 下载的 dist 补跑
+`pnpm run test:local -- --e2e --maxWorkers=4` 与
+`pnpm run test:local -- --oracle --maxWorkers=4`；本地动过 CLI、进程面或
+harvest/真实包精度面时仍建议用对应车道快速验证。CI 侧另有 `verify:examples`
+真实跑 CLI 示例矩阵承担一层冒烟。
 
 耗时用例分层（选面依据，不按文件数看）：
 

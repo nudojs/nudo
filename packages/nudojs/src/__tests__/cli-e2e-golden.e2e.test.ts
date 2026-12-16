@@ -3,10 +3,62 @@
  * 路径已归一化（fixture 目录 → <DIR>），快照只锁稳定文本面。
  */
 import { describe, it, expect } from "vitest";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, writeFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { runCliTsx as runCli, writeSrcTsconfig } from "./helpers/run-cli.ts";
+import {
+  runCliTsx as runCli,
+  writeSrcTsconfig,
+  repoRoot,
+  cliEntry,
+} from "./helpers/run-cli.ts";
+
+/**
+ * Spawn the CLI with a resolve hook that makes `typescript` unresolvable.
+ * Verifies the optional `typescript` peer is loaded lazily and plain-JS paths
+ * never require it.
+ */
+function runCliWithBlockedTypescript(args: string[]): {
+  status: number;
+  stdout: string;
+  stderr: string;
+} {
+  const hookDir = mkdtempSync(join(tmpdir(), "nudo-block-ts-"));
+  const hook = join(hookDir, "block-typescript.mjs");
+  writeFileSync(
+    hook,
+    `import { registerHooks } from "node:module";
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier === "typescript") {
+      const err = new Error("Cannot find package 'typescript' (blocked in test)");
+      err.code = "ERR_MODULE_NOT_FOUND";
+      throw err;
+    }
+    return nextResolve(specifier, context);
+  },
+});
+`,
+    "utf-8",
+  );
+  const useDist = process.env.NUDO_TEST_CLI === "dist";
+  const cliPath = useDist ? join(repoRoot, "packages/nudojs/dist/index.js") : cliEntry;
+  const nodeArgs = useDist
+    ? ["--import", hook, cliPath, ...args]
+    : ["--import", "tsx", "--import", hook, cliPath, ...args];
+  const r = spawnSync(process.execPath, nodeArgs, {
+    cwd: repoRoot,
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      NO_COLOR: "1",
+      GITHUB_ACTIONS: "false",
+      ...(useDist ? {} : { TSX_TSCONFIG_PATH: join(repoRoot, "tsconfig.json") }),
+    },
+  });
+  return { status: r.status ?? 1, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
+}
 
 /** fixture 目录绝对路径（含 /private 解析）→ <DIR>，保证跨机器快照稳定 */
 function normalize(text: string, dir: string): string {
@@ -131,5 +183,22 @@ describe("-version — shell + engine + core", () => {
     // 壳包版本与引擎版本同屏；core 可解析时也在
     expect(r.stdout).toMatch(/nudojs \d+\.\d+\.\d+/);
     expect(r.stdout).toMatch(/@nudojs\/core \d+\.\d+\.\d+/);
+  });
+
+  it("starts and checks plain JS when the optional typescript peer is unresolvable", () => {
+    const dir = mkdtempSync(join(tmpdir(), "nudo-e2e-no-ts-"));
+    writeSrcTsconfig(dir);
+    const file = writeFixture(dir, "id.js", ID_SRC);
+
+    const version = runCliWithBlockedTypescript(["--version"]);
+    expect(version.stderr).not.toContain("Cannot find package 'typescript'");
+    expect(version.status).toBe(0);
+    expect(version.stdout).toContain("nudojs ");
+
+    const check = runCliWithBlockedTypescript(["check", file]);
+    expect(check.stderr).not.toContain("Cannot find package 'typescript'");
+    expect(check.status).toBe(0);
+    expect(check.stdout).toContain("signatures");
+    expect(check.stdout).toContain("id(");
   });
 });

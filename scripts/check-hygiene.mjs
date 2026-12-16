@@ -14,11 +14,14 @@
  *   3. `console.log` in non-CLI production sources (CLI output belongs to
  *      packages/nudojs; libraries use console.error/warn or the diagnostic
  *      channel).
+ *   4. Published package inventory: every non-private workspace package ships
+ *      README.md + LICENSE and is listed in README.md, AGENT.md,
+ *      scripts/gen-releases.mjs PKGS, and docs/versioning.md.
  *
  * Scope: git-tracked .ts under packages/ (dist / node_modules excluded).
  */
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse } from "@babel/parser";
@@ -167,7 +170,41 @@ for (const rel of files) {
   }
 }
 
-// 5. Babel traverse sites in packages/lsp are a frozen allowlist.  The LSP
+// 5. Published package inventory. A package that is published but missing from
+//    the human indexes or the release generator silently drifts out of docs.
+const rootReadme = readFileSync(join(repoRoot, "README.md"), "utf8");
+const agentDoc = readFileSync(join(repoRoot, "AGENT.md"), "utf8");
+const genReleases = readFileSync(join(repoRoot, "scripts/gen-releases.mjs"), "utf8");
+const versioningDoc = readFileSync(join(repoRoot, "docs/versioning.md"), "utf8");
+for (const entry of readdirSync(join(repoRoot, "packages"), { withFileTypes: true })) {
+  if (!entry.isDirectory()) continue;
+  const pkgDir = join(repoRoot, "packages", entry.name);
+  const pkgJson = join(pkgDir, "package.json");
+  if (!existsSync(pkgJson)) continue;
+  const pkg = JSON.parse(readFileSync(pkgJson, "utf8"));
+  if (pkg.private === true) continue;
+  const rel = `packages/${entry.name}`;
+  if (!existsSync(join(pkgDir, "README.md"))) {
+    problems.push(`${rel}: published package is missing README.md`);
+  }
+  if (!existsSync(join(pkgDir, "LICENSE"))) {
+    problems.push(`${rel}: published package is missing LICENSE`);
+  }
+  if (!rootReadme.includes(`(./${rel})`)) {
+    problems.push(`${rel}: published package is missing from README.md package table`);
+  }
+  if (!agentDoc.includes(`\`${rel}\``)) {
+    problems.push(`${rel}: published package is missing from AGENT.md package table`);
+  }
+  if (!genReleases.includes(`dir: "${entry.name}"`)) {
+    problems.push(`${rel}: published package is missing from scripts/gen-releases.mjs PKGS`);
+  }
+  if (!versioningDoc.includes(`\`${pkg.name}\``)) {
+    problems.push(`${rel}: published package is missing from docs/versioning.md package policy table`);
+  }
+}
+
+// 6. Babel traverse sites in packages/lsp are a frozen allowlist.  The LSP
 //    method / rename face answers name+binding facts from SemanticIndex; Babel
 //    traversals survive only where the index deliberately records no position
 //    (cursor hit-testing, edit-range surgery) or for unrelated AST features
@@ -389,5 +426,5 @@ if (problems.length > 0) {
 }
 
 console.log(
-  `ok: hygiene clean across ${files.length} tracked .ts files (empty catch / inline harness / console.log / LSP Babel traverse allowlist)`,
+  `ok: hygiene clean across ${files.length} tracked .ts files (empty catch / inline harness / console.log / LSP Babel traverse allowlist / published package inventory)`,
 );

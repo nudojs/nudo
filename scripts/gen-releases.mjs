@@ -17,6 +17,10 @@ const PKGS = [
   { dir: "nudojs", name: "nudojs (CLI)" },
   { dir: "parser", name: "@nudojs/parser" },
   { dir: "lsp", name: "@nudojs/lsp" },
+  { dir: "guard", name: "@nudojs/guard" },
+  { dir: "schema", name: "@nudojs/schema" },
+  { dir: "standard", name: "@nudojs/standard" },
+  { dir: "migrate", name: "@nudojs/migrate" },
   { dir: "env", name: "@nudojs/env" },
   { dir: "harvester", name: "@nudojs/harvester" },
   { dir: "vite-plugin", name: "vite-plugin-nudo" },
@@ -155,6 +159,28 @@ function buildReleases(lang, mode /* "current" | "history" */) {
   return parts.join("\n");
 }
 
+function buildZhHistoryStub() {
+  const heading = "完整发布历史";
+  const parts = [
+    "---",
+    "description: 各包完整发布历史 —— 完整正文见英文页与各包 CHANGELOG；本页保留包锚点供发布记录页跳转。",
+    "slug: /releases-history",
+    "---",
+    "",
+    `# ${heading}`,
+    "",
+    GEN_NOTICE_ZH,
+    "",
+    "完整历史正文只生成一份（避免 en/zh 双份 2MB 生成物）：[Full release history](https://nudojs.github.io/nudo/docs/releases-history)。",
+    "当前版本发布说明见 [发布记录](./releases.md)；每个包的完整历史见仓库内 `packages/<pkg>/CHANGELOG.md`。",
+    "",
+  ];
+  for (const p of PKGS) {
+    parts.push(`## ${p.name} ${versionOf(p.dir)} {#pkg-${p.dir}}`, "");
+  }
+  return parts.join("\n");
+}
+
 function writeReleases() {
   writeFileSync(
     join(root, "packages/website/docs/releases.md"),
@@ -170,7 +196,7 @@ function writeReleases() {
   );
   writeFileSync(
     join(root, "packages/website/i18n/zh-Hans/docusaurus-plugin-content-docs/current/releases-history.md"),
-    buildReleases("zh", "history"),
+    buildZhHistoryStub(),
   );
 }
 
@@ -180,6 +206,8 @@ function writeReleases() {
 const RULES_EN = {
   stable: "SemVer: breaking → major",
   lsp: "SemVer: breaking → major. Freeze inventory: `packages/lsp/PUBLIC_API.md`",
+  validators: "Experimental validator projection; minor may break. Release policy: `docs/design/release-strategy.md`",
+  migrate: "Optional standalone migration tool; minor may break",
   env: "Minor may break; pin a minor for stable IDE/CI analysis. Handwritten env wins on overlapping modules/exports (`mergeHarvestUnderEnv`)",
   minor: "Minor may break",
   vscode: "Follow extension release notes; align bundled lsp before packaging (`packages/vscode/RELEASE_CHECKLIST.md`)",
@@ -187,6 +215,8 @@ const RULES_EN = {
 const RULES_ZH = {
   stable: "SemVer：破坏性 → major",
   lsp: "SemVer：破坏性 → major。冻结清单：`packages/lsp/PUBLIC_API.md`",
+  validators: "实验性校验器投影；minor 可能破坏。发布策略：`docs/design/release-strategy.md`",
+  migrate: "可选独立迁移工具；minor 可能破坏",
   env: "minor 可能破坏；为 IDE/CI 分析稳定可锁 minor。手写 env 在重叠模块/导出上 wins（`mergeHarvestUnderEnv`）",
   minor: "minor 可能破坏",
   vscode: "以扩展发行说明为准；打包前对齐 bundled lsp 版本（见 `packages/vscode/RELEASE_CHECKLIST.md`）",
@@ -194,6 +224,7 @@ const RULES_ZH = {
 
 const lineOf = (v) => (parseInt(v, 10) === 0 ? "0.x" : `${parseInt(v, 10)}.x`);
 const envVersions = `${versionOf("env")} / ${versionOf("harvester")}`;
+const validatorVersions = `${versionOf("guard")} / ${versionOf("schema")} / ${versionOf("standard")}`;
 
 function versionTable(lang) {
   const R = lang === "zh" ? RULES_ZH : RULES_EN;
@@ -211,6 +242,8 @@ function versionTable(lang) {
     `| \`nudojs\` | **${lineOf(versionOf("nudojs"))}**${ver(versionOf("nudojs"))} | ${R.stable} |`,
     `| \`@nudojs/parser\` | **${lineOf(versionOf("parser"))}**${ver(versionOf("parser"))} | ${R.stable}${lang === "zh" ? "。2.0.0 曾被误发布并整班撤回——计划中的破坏性版本将以显式确认的 major 落地（见 Changesets 节门禁说明）" : ". 2.0.0 was published by mistake and withdrawn; the planned breaking release will land as an explicitly confirmed major (see the gate note under Changesets)"} |`,
     `| \`@nudojs/lsp\` | **${lineOf(versionOf("lsp"))}**${ver(versionOf("lsp"))} | ${R.lsp} |`,
+    `| \`@nudojs/guard\` / \`@nudojs/schema\` / \`@nudojs/standard\` | 0.x${ver(validatorVersions)} | ${R.validators} |`,
+    `| \`@nudojs/migrate\` | 0.x${ver(versionOf("migrate"))} | ${R.migrate} |`,
     `| \`@nudojs/env\` / \`@nudojs/harvester\` | 0.x${ver(envVersions)} | ${R.env} |`,
     `| \`vite-plugin-nudo\` | 0.x${ver(versionOf("vite-plugin"))} | ${R.minor} |`,
     `| \`nudo-vscode\` | Marketplace | ${R.vscode} |`,

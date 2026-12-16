@@ -27,7 +27,7 @@
 | `check-diff-face.mjs` | 加法预算门禁（源码净增 / 新增源码与测试文件 + PR 任务书完整性） | `.github/workflows/ci.yml`（pull_request）、`check:diff-face` |
 | `check-external-links.mjs` | 站点外链周检（不进 PR 门禁） | `.github/workflows/docs-links.yml` |
 | `check-fs-input-tests.mjs` | 经 `fs` 读仓库级输入的测试必须登记在 `fs-input-tests.mjs` | `lint:hygiene` |
-| `check-hygiene.mjs` | 静态卫生门禁（本仓无 ESLint/Prettier，逐条显式规则） | `lint:hygiene` |
+| `check-hygiene.mjs` | 静态卫生门禁（空 catch / 测试 harness / console.log / LSP 遍历白名单 / 已发布包清单） | `lint:hygiene` |
 | `check-test-names.mjs` | 测试文件名不得带缺陷/批次编号 | `lint:hygiene` |
 | `check-test-structure.mjs` | 测试 BDD 结构门禁（describe/it 组织、空场景、重复标题） | `lint:hygiene` |
 | `ci-publish.mjs` | 发布前门禁 + OIDC 准备 + `changeset publish` | `.github/workflows/release.yml` 的 `publish-script`（`ci:publish`） |
@@ -47,7 +47,7 @@
 | `run-fs-input-tests.mjs` | 跑 `fs-input-tests.mjs` 清单里的测试 | `test:fs-input`（CI 增量路径） |
 | `scan-real-packages.ts` | 语料包 `nudo check` 扫描报告生成 | `docs/check-real-packages.md` |
 | `test-baseline.mjs` | 全仓已知失败集合按宿主固化与机器对比 | `test:baseline`（AGENT.md 验证配方） |
-| `test-local.mjs` | 本地测试快车道（`--changed` / `--fast` / `--e2e` / `--oracle`） | `test:local`（CONTRIBUTING.md） |
+| `test-local.mjs` | 本地测试快车道（`--changed` / `--fast` / `--e2e` / `--oracle`） | `test:local`（CONTRIBUTING.md）、`.github/workflows/release.yml`（发布前 e2e/oracle gate） |
 | `verify-doc-examples.sh` | 站点文档 `verify` 代码块的输出钉 | `verify:docs`（`ci.yml`） |
 | `verify-examples.sh` | `docs/examples` 命令矩阵 + 输出钉 | `verify:examples`（`ci.yml`） |
 | `verify-readme-links.mjs` | 仓库内指向站点路由的绝对链接校验（离线确定性） | `verify:links`（`ci.yml`） |

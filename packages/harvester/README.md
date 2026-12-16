@@ -22,6 +22,12 @@ Public API: `harvestDts` and `emitEnvModule`. Full reference: [website API docs]
 npm install @nudojs/harvester
 ```
 
+`typescript` (`>=5.0.0`) is an optional peer dependency: importing the package
+and JS-only analysis paths do not load it; it is resolved lazily on first `.d.ts`
+harvest (`harvestDts` / `harvestPackage` / `dtsToContractDraft`). Install it in
+projects that harvest declarations, or let analysis auto-fill resolve the
+project-local copy.
+
 ## License
 
 [MIT](https://github.com/nudojs/nudo/blob/main/LICENSE)
