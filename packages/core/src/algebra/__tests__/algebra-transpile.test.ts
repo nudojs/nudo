@@ -1648,7 +1648,7 @@ function check(src: string, file: string) {
 }
 
 
-  it("JSDoc @param {number} [x] ⇒ h() 不报元数错；JSDoc @param {string} [y=\"a\"] ⇒ 带默认值的方括号形态也算可选；TS x?: number ⇒ h() 不报元数错；TS export function h(x?: number) ⇒ 同样不报（JSDoc/TS 挂在 export 上）；负控制：必需形参少传实参仍然报元数错；负控制：JSDoc 的非方括号 @param 是必填 ⇒ 仍报元数错", () => {
+  it("JSDoc @param {number} [x] ⇒ h() 不报元数错；JSDoc @param {string} [y=\"a\"] ⇒ 带默认值的方括号形态也算可选；TS x?: number 注解默认忽略 ⇒ 与剥离 JS 同口径报元数错；TS export function h(x?: number) 同样报（注解不再提供可选位）；负控制：必需形参少传实参仍然报元数错；负控制：JSDoc 的非方括号 @param 是必填 ⇒ 仍报元数错", () => {
   {
   resetEngineCaches();
   takeRefineDiags();
@@ -1691,7 +1691,7 @@ export function caller() { return h(); }
 `,
       "/t/ts-optional.ts",
     );
-    expect(argCountIssues(r)).toBe(0);
+    expect(argCountIssues(r)).toBe(1);
   }
   {
   resetEngineCaches();
@@ -1705,7 +1705,7 @@ export function caller() { return h(); }
 `,
       "/t/ts-optional-export.ts",
     );
-    expect(argCountIssues(r)).toBe(0);
+    expect(argCountIssues(r)).toBe(1);
   }
   {
   resetEngineCaches();
@@ -4684,7 +4684,7 @@ describe("TS this-parameter is not a runtime param", () => {
     const r = checkSource("/t/lib.ts", thisParamSource, pTrue, {});
     expect(r.signatures).toHaveLength(1);
     expect(r.signatures[0]!.params).toEqual(["a"]);
-    expect(r.signatures[0]!.paramTypes).toEqual(["number"]);
+    expect(r.signatures[0]!.paramTypes).toEqual(["any"]);
   }
   {
     // `function f(this) {}` 是 JS 语法错误 ⇒ 名字是 `this` 只能是接收者标注
@@ -5636,13 +5636,13 @@ export namespace f { export const v = 1; }`;
   });
 
   it("check：三形态（function / class / enum + 同名 namespace）显式降级，不再静默合并", () => {
-    const ctl = checkSource("/t/ctl.ts", `export function merged(x: number): number { return x + 1; }`, pTrue, stdOpts);
+    const ctl = checkSource("/t/ctl.ts", `export function merged(x = 0) { return x + 1; }`, pTrue, stdOpts);
     expect(sigOf(ctl, "merged")).toContain("number");
     expect(ctl.issues.filter((i) => i.code === "nudo:module-throw")).toEqual([]);
 
     const fn = checkSource(
       "/t/fn.ts",
-      `export function f(x: number): number { return x + 1; }
+      `export function f(x = 0) { return x + 1; }
 export namespace f { export const v = 1; }`,
       pTrue,
       stdOpts,
@@ -5660,7 +5660,7 @@ export namespace f { export const v = 1; }`,
       "/t/cl.ts",
       `export class C { n = 1; }
 export namespace C { export const v = 2; }
-export function h(): number { return new C().n; }`,
+export function h() { return new C().n; }`,
       pTrue,
       stdOpts,
     );
@@ -5672,7 +5672,7 @@ export function h(): number { return new C().n; }`,
       "/t/en.ts",
       `export enum E { A = 1 }
 export namespace E { export const v = 3; }
-export function g(): number { return E.A; }`,
+export function g() { return E.A; }`,
       pTrue,
       stdOpts,
     );

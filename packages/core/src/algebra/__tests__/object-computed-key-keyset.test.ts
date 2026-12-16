@@ -236,22 +236,30 @@ describe("索引签名槽（shape.index.value）与键家族值域投影", () =>
     expect(primTypeOf(tupleParts(arrElement(ent)!)?.[1])).toBe("number");
   });
 
-  it("声明域播种的索引签名（`let x: Record<string, number>`）不再折 exact 空元组：values ⇒ number[] partial、entries ⇒ [string, number][] partial", () => {
+  it("TS 索引签名注解默认忽略（`let x: Record<string, number> = {}` ≡ 剥离 JS `let x = {}`）：values / entries 折 exact 空元组", () => {
     const vals = call(
       `export function f() { let x: Record<string, number> = {}; return Object.values(x); }`,
       "f",
     ).result;
-    expect(vals.shape.k).toBe("arr");
-    expect(vals.conf).toBe("partial");
-    expect(primTypeOf(arrElement(vals))).toBe("number");
+    const valsJs = call(
+      `export function f() { let x = {}; return Object.values(x); }`,
+      "f",
+    ).result;
+    expect(vals).toEqual(valsJs);
+    expect(vals.shape.k).toBe("tuple");
+    expect(vals.conf).toBe("exact");
 
     const ent = call(
       `export function f() { let x: Record<string, number> = {}; return Object.entries(x); }`,
       "f",
     ).result;
-    expect(ent.shape.k).toBe("arr");
-    expect(ent.conf).toBe("partial");
-    expect(primTypeOf(tupleParts(arrElement(ent)!)?.[1])).toBe("number");
+    const entJs = call(
+      `export function f() { let x = {}; return Object.entries(x); }`,
+      "f",
+    ).result;
+    expect(ent).toEqual(entJs);
+    expect(ent.shape.k).toBe("tuple");
+    expect(ent.conf).toBe("exact");
   });
 
   it("索引签名存在时固定槽 getter 仍按 [[Get]] 求值恰一次，取值并入元素域", () => {
@@ -270,7 +278,7 @@ describe("索引签名槽（shape.index.value）与键家族值域投影", () =>
     expect(stringLitsOf(arrElement(vals))).toEqual(["g", "s"]);
   });
 
-  it("写累积的索引域：任意键读并 undefined；声明索引签名保持存在语义（不并）", () => {
+  it("写累积的索引域：任意键读并 undefined；TS 声明索引签名默认忽略（与剥离 JS 同为 unknown）", () => {
     const weak = call(
       `export function f(k) { const o = {}; o[k] = 1; return o[k]; }`,
       "f",
@@ -290,7 +298,13 @@ describe("索引签名槽（shape.index.value）与键家族值域投影", () =>
       "f",
       [str()],
     ).result;
-    expect(primTypeOf(declared)).toBe("number");
+    const declaredJs = call(
+      `export function f(k) { let x = {}; return x[k]; }`,
+      "f",
+      [str()],
+    ).result;
+    expect(declared).toEqual(declaredJs);
+    expect(declared.shape.k).toBe("unknown");
   });
 
   it("对照：无索引签名的封闭对象输出不变（exact 元组）", () => {

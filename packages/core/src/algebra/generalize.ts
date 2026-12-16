@@ -79,10 +79,7 @@ export {
   typeParamEnvForFunction,
 } from "./generalize/param-domains.ts";
 
-export {
-  entryThisReceiverTypeTextOf,
-  entryThisReceiverOf,
-} from "./generalize/receiver.ts";
+export { entryThisReceiverOf } from "./generalize/receiver.ts";
 
 export {
   listFunctionNames,

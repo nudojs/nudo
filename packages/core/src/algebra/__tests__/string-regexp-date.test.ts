@@ -27,7 +27,7 @@ import {
   pTrue,
   str,
 } from "@nudojs/core";
-import { l2Count, sigOf } from "./nudo-constraints.ts";
+import { l2Count, sigOf, sidecarOpts } from "./nudo-constraints.ts";
 import {
   runWithMayThrowSession,
   setMayThrowCollector,
@@ -395,14 +395,24 @@ describe("position args ToIntegerOrInfinity validation", () => {
 // BUG-341：String.prototype.match 的抽象接收者结果域（global vs 非 global）
 // ---------------------------------------------------------------------------
 describe("String.match 抽象接收者的结果域", () => {
+  const SIDE = `export const str = string();`;
   function check(src: string) {
-    return checkSource("/t/b341.js", src, pTrue, {});
+    return checkSource(
+      "/t/b341.js",
+      src,
+      pTrue,
+      sidecarOpts("b341.nudo.js", SIDE, "/t/b341.js"),
+    );
   }
-  const SRC = `
-export function matchFull(s: string) { const m = s.match(/a(b)/); return m ? m[0].length : 0; }
-export function matchGlobal(s: string) { const m = s.match(/a/g); return m ? m[0].length : 0; }
-export function matchCap(s: string) { const m = s.match(/a(b)/); return m ? m[1] : ""; }
-export function matchIdx(s: string) { const m = s.match(/a(b)/); return m ? m.index : -1; }
+  const SRC = `/// @nudo:import { str } from "./b341.nudo.js"
+/** @nudo:contract s str */
+export function matchFull(s) { const m = s.match(/a(b)/); return m ? m[0].length : 0; }
+/** @nudo:contract s str */
+export function matchGlobal(s) { const m = s.match(/a/g); return m ? m[0].length : 0; }
+/** @nudo:contract s str */
+export function matchCap(s) { const m = s.match(/a(b)/); return m ? m[1] : ""; }
+/** @nudo:contract s str */
+export function matchIdx(s) { const m = s.match(/a(b)/); return m ? m.index : -1; }
 `;
 
   it("非 global / global 的 m[0].length 都不记假 TypeError（m[0] 恒 string）", () => {

@@ -49,7 +49,7 @@
 
 ### 1.4 未解决 / 部分
 
-只列**仍约束决策**的条目；已闭环无残余的条目见 [`../reports/limits-resolved.md`](../reports/limits-resolved.md)。
+只列**仍约束决策**的条目；已闭环无残余的条目见 [`../reports/limits-resolved.md`](../reports/limits-resolved.md)。标注「注解面」的条目仅适用于显式类型映射工具，不再作用于默认分析（见 §1.4.1）。
 
 | 项 | 状态 | 说明 |
 |----|------|------|
@@ -79,60 +79,17 @@
 | 大树分析内存预算（`nudo health`） | **默认堆有界；重建耗时与单文件瞬峰为残余** | 异步分析边界宏任务让出 + 字节级冷缓存逐出将大仓 `nudo health` 内存压在默认堆预算内（输出与无预算基线逐字一致）。**诚实残余**：冷逐出后的缓存重建显著拉长墙钟耗时（wall time）；重型 emit 测试文件仍存在较高的单文件瞬时内存峰值 |
 | 宿主对象面（按宿主名字集闭合） | **DOM 宿主对象已按名字集闭合；残余：名字集为生成时快照** | DOM 宿主对象（`document` / web `navigator`（含 `clipboard`）/ `history` / `location` / `performance` / `screen` / 存储 / `crypto`（含 `subtle`）/ `Event` 实例；Node 的 `navigator` 取运行中宿主原型链）及其它已建模宿主对象挂 `AbsFacets.hostSurface`（只存**未建模**名字，名字集由 `scripts/gen-lib-global-types.mjs` 从安装的 `lib.dom.d.ts` 生成、`--check` 挂 `lint:hygiene`）：读命中名字集 ⇒ `unknown`（方法位给 unknown 签名 fn，调用不判必抛、不记 may-throw），`in` ⇒ `true`；名字不在集里 ⇒ 精确 `undefined` / 确定抛，拼写错误仍是 error。随宿主演化的易变对象（`process` / `process.release` / `EventEmitter` 实例 / Web 观察器实例）维持开放兜底，运行期 Node 原型对账由 `scripts/check-env-surface.mjs` 覆盖。**诚实残余**：DOM 名字集是生成时安装的 TypeScript `lib.dom.d.ts` 快照——升级 TypeScript 后新出现的宿主成员在重新生成前仍按精确 `undefined` 处理（`lib.dom` 未收录的浏览器实有成员进生成脚本的显式补充表）。 |
 
-### 1.4.1 TypeScript 类型注解输入支持矩阵（单一折叠器）
+### 1.4.1 TypeScript 类型注解的默认处理（Route A）
 
-唯一映射层：`packages/core/src/algebra/contract/ts-type-shape.ts` 的 `foldTsTypeNode`（文本先经 `tsTypeNodeOfText` 解析成 Babel 类型节点，节点面与文本面共用折叠器）。支持矩阵由 `packages/core/src/algebra/__tests__/ts-type-node-mapping.test.ts` 逐节点种类钉住：编译期穷尽性（Babel `TSType["type"]` ∪ 两种具名声明节点，新增种类未分类则类型检查红）＋ 运行时代表性用例。矩阵描述的是 Abs 推断 / 入口域 / 返回声明域；TS 输入的 `.d.ts` 仍以 `tsc` 为权威（见上表 `.d.ts` 行），注解原文由 dts 面保留。
+**默认分析不读取 TS 类型注解。** `parseSource` / `stripTypes` 只剥除类型语法，不把注解文本、节点、断言算子或抽象方法表留在分析 AST 上；类型注解不进入：
 
-分类口径：
+- 入口形参域、返回声明域、重载入口域、`this: T` 接收者域、上下文类型；
+- 局部变量 / 类字段声明域、`as` / `!` 断言域、TS 类型谓词推断；
+- TS 可选形参 `?` 的可选位与 `nudo:annotation-unresolved` 诊断。
 
-- **mapped**：结构可表达，映射为 Abs（子形态不可表达时整条返回 `undefined`，见「残余静默缝」）。
-- **documented-approx**：映射为文档化近似域，不报诊断（已知精度边界，不是缺口）。
-- **unsupported-diagnosed**：不映射（`undefined`）；在入口形参 / 重载 / 返回注解位置报 warning `nudo:annotation-unresolved` 并回落（入口 any / 返回观测推断）。
-- **silent-fallback**：不报诊断的放宽 / 丢弃（现已文档化；根因在嵌套位或设计近似，见下表）。
+`.ts` 与剥除注解后的等价 `.js` 必须给出相同的 `check` / `test` / 纯 Abs `export` 结论。类型注解只在显式场景读取：`nudo contract --from-dts`（仅生成不执法的草稿）、`nudo export --format dts` 对 TS 输入的 tsc 权威通道、LSP 导航 / 局部重构读取原文。
 
-| Babel 节点种类 | 分类 | 映射结果与边界 |
-|---|---|---|
-| `TSStringKeyword` / `TSNumberKeyword` / `TSBooleanKeyword` / `TSBigIntKeyword` / `TSSymbolKeyword` / `TSAnyKeyword` / `TSUnknownKeyword` / `TSNeverKeyword` / `TSObjectKeyword` | mapped | 对应原始域；`TSObjectKeyword` → 开放空对象（`facets.objKind="object"`）；`TSUnknownKeyword` 带 `declared` 来源 |
-| `TSNullKeyword` / `TSUndefinedKeyword` / `TSVoidKeyword` | mapped | Abs 面（`allowNullish`）→ `unknown` 形状 + `lit(null/undefined)` term；Shape 面 `absShapeForTsTypeText` 按设计返回 `undefined`（调用方显式选 Abs 面） |
-| `TSLiteralType` | mapped | 字符串 / 数字 / 布尔 / bigint 字面量（含一元负号、无插值模板）；非法或不可解析的 bigint ⇒ `undefined` |
-| `TSArrayType` | mapped | `T[]` → `arr(T)` |
-| `TSTupleType` | mapped | 定长前缀 + 尾随 rest；具名 / 可选 / rest 成员保留；前导变长 / 固定后缀 `[...string[], number]` 按 documented-approx 折 `(number \| string)[]`；不可判定位置的 rest 展开 ⇒ `undefined`；可选位 > 6 折元素并集数组 |
-| `TSUnionType` | mapped | 成员逐个映射；任一成员 `undefined` ⇒ 整条 `undefined` |
-| `TSIntersectionType` | mapped | 全对象 → 合并槽；`any & X` / `X & any` → 另一侧；其余交叉形态 ⇒ `undefined` |
-| `TSFunctionType` | mapped | 形参 / 返回映射为 relation fn；自身类型参数（`<T>(x: T) => T`）在注解位绑定为 `any`（documented-approx，不猜调用点实例化）；解构形参 ⇒ 整条 `undefined` |
-| `TSConstructorType` | mapped | 构造签名 `new (…) => T`（`TSTypeParameterDeclaration` 同函数类型绑定）；其余边界同上 |
-| `TSTypeLiteral` | mapped | 对象字面量成员（属性 / 方法 / 索引 / 调用 / 构造 / get·set）→ 开放 obj；不可映射成员被丢弃（silent-fallback，开放对象覆盖其未知面） |
-| `TSInterfaceDeclaration` | mapped | 接口体成员同 `TSTypeLiteral`；`extends` 基按引用解析链合并（自有成员覆盖）；不可解析 / 非对象基被跳过（silent-fallback） |
-| `TSTypeAliasDeclaration` | mapped | 折叠别名体；体不可映射 ⇒ `undefined` |
-| `TSTypeReference` | mapped | 类型参数 → 内建绑定 → 内建泛型 / `Array` / 迭代协议泛型 → 具名声明（同文件 / 导入节点优先、文本兜底）→ TS lib 全局类型；未解析或任一类型实参不可映射 ⇒ `undefined` |
-| `TSTypeQuery` | mapped | `typeof …` 查值类型表 / 宿主全局值；`typeof import("spec").T` 走 inline import；未解析 ⇒ `undefined` |
-| `TSImportType` | mapped | `import("spec").T` 查导入表（节点 / 文本，键 `spec#T`）；指向缺失模块 / 成员或实参不可映射 ⇒ `undefined` |
-| `TSTypeOperator` | documented-approx | `keyof` 精确映射键集合（对象 / 元组 / 数组；其余操作数 ⇒ `undefined`）；`readonly` / `unique` 对 Abs 无对应维度，域不变（dts 原文保留） |
-| `TSIndexedAccessType` | mapped | 对象按字符串字面量 / 宽 string·number 取槽或索引签名；元组按数值下标 / 宽 number；数组仅 number；其余形态 ⇒ `undefined` |
-| `TSMappedType` | documented-approx | 可枚举键集逐键建槽（可选 / readonly 进槽标记）；宽键约束 → 索引签名；键约束不可枚举 / 不可映射（如未绑定类型参数）→ 开放空对象；值类型不可映射的键跳过（silent-fallback） |
-| `TSTemplateLiteralType` | documented-approx | 按 `string` 映射（Abs 无字符串模式维度；不看模式） |
-| `TSTypePredicate` | documented-approx | 仅返回位合法；按 `boolean` 映射（谓词收窄不进 Abs 注解域；dts 原文保留） |
-| `TSThisType` | documented-approx | 按 `any` 映射（Abs 无多态 `this` 维度；dts 原文保留） |
-| `TSParenthesizedType` / `TSOptionalType` / `TSRestType` | mapped | 解包到内层类型（可选 / rest 的语义由元组折叠消费；独立节点仅透传） |
-| `TSNamedTupleMember` | mapped | 取元素类型，标签不进域 |
-| `TSIntrinsicKeyword` | unsupported-diagnosed | 明确不支持 → `undefined`（入口 / 重载 / 返回报 `nudo:annotation-unresolved`） |
-| `TSConditionalType` | unsupported-diagnosed | 明确不支持 → `undefined`（同上） |
-| `TSInferType` | unsupported-diagnosed | 明确不支持 → `undefined`（同上） |
-| `TSClassImplements` / `TSInterfaceHeritage` | unsupported-diagnosed | 不是类型注解位置的类型面（Babel `TSType` 联合的防御臂）→ `undefined`；`interface extends` 由接口折叠单独处理 |
-
-**残余静默回落缝（`silent-fallback`，已文档化、当前不报诊断）**
-
-| 缝 | 行为 |
-|---|---|
-| 对象字面量 / 接口成员不可映射（条件 / infer / 未解析引用等） | 该成员不进槽，外层仍为开放对象；不报 `nudo:annotation-unresolved` |
-| `TSMappedType` 值类型不可映射 | 对应键被跳过，外层开放对象无槽；不报诊断 |
-| `TSMappedType` 键约束不可枚举 / 不可映射 | 返回开放空对象（documented-approx），不报诊断 |
-| 接口 `extends` 基不可解析或非对象 | 基成员被跳过，不报诊断 |
-| 函数类型解构形参 / 嵌套位不可映射 | 函数类型或整条外层注解向外 `undefined`；顶层入口 / 重载 / 返回有 `nudo:annotation-unresolved`，但发生在外层对象成员 / mapped 值时退化为上一行「成员丢弃」且静默 |
-| 函数类型自带类型参数绑定为 `any` | documented-approx，不报诊断 |
-| 显式逃生（`@nudo:skip` 等）上的返回注解 | 不参与返回注解诊断（声明面自行接管） |
-
-> 已实现诊断（不静默）：入口形参 / 重载注解不可映射（既有 `nudo:annotation-unresolved`，report 于 `check` 入口签名面）；返回注解不可映射（同一码 warning：service 分析诊断面 + core `check` 面向），同函数同消息跨通道按 `(code, message)` 去重，不改变任何 Abs 映射或阻断语义。嵌套成员收集器未实现：改动会触及 Abs 映射返回形状 / 公共 API，保持文档化边界而非猜测。
+内部仍保留 `packages/core/src/algebra/contract/ts-type-shape.ts` 作为显式类型映射工具（供显式调用方与内部 dts 基类建模复用），其支持边界与已知近似不再属于默认分析的输入契约；`nudo:annotation-unresolved` 保留诊断码但默认分析不发出它。
 
 ---
 

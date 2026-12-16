@@ -48,6 +48,25 @@ function check(src: string, sidecar: string = DISJOINT_SRC) {
   return checkSource("/t/disc-narrow-126.js", IMP + src, pTrue, sidecarOpts("std126", sidecar));
 }
 
+const DISC_SIDE = `
+import {string, shape, union, litC as lit, number, boolean} from "@nudojs/core";
+export const U = union(
+  shape({ kind: lit("a"), a: number() }),
+  shape({ kind: lit("b"), b: string() }),
+);
+export const V = union(
+  shape({ kind: lit("a"), a: number() }),
+  shape({ kind: lit("b"), b: string() }),
+  shape({ kind: lit("c"), c: boolean() }),
+);
+export const OpenKind = union(
+  shape({ kind: lit("a"), a: number() }),
+  shape({ kind: string(), b: string() }),
+);
+`;
+const DISC_OPTS = sidecarOpts("std126disc", DISC_SIDE);
+const DISC_IMP = `/// @nudo:import { U, V, OpenKind } from "./std126disc.nudo.js"\n`;
+
 const CONTRACT = `/**
  * @nudo:contract node nodeParam
  */
@@ -224,27 +243,36 @@ describe("接线与运行时单元", () => {
 describe("判别等值：字面量槽（term 判据）", () => {
   it("本地判别联合：事实臂按 term 判 only ⇒ 返回域精确、零 L2", () => {
     const r = checkSource(
-      "/t/disc-lit-slot.ts",
-      `type U = { kind: "a"; a: number } | { kind: "b"; b: string };
-export function disc(x: U): number {
+      "/t/disc-lit-slot.js",
+      `${DISC_IMP}/**
+ * @nudo:contract x U
+ */
+export function disc(x) {
   if (x.kind === "a") return x.a;
   return 0;
 }
-export function mayThrow(x: U): string {
+/**
+ * @nudo:contract x U
+ */
+export function mayThrow(x) {
   if (x.kind === "a") return String(x.a);
   return x.b;
 }
-export function sw(x: U): number {
+/**
+ * @nudo:contract x U
+ */
+export function sw(x) {
   switch (x.kind) { case "a": return x.a; default: return 0; }
 }
 `,
       pTrue,
+      DISC_OPTS,
     );
     expect(r.summary.errors).toBe(0);
-    expect(sigOf(r, "disc")).toBe("number");
+    expect(sigOf(r, "disc")).toBe("number | 0");
     expect(sigOf(r, "mayThrow")).not.toMatch(/throws/);
     expect(l2Count(r, "mayThrow")).toBe(0);
-    expect(sigOf(r, "sw")).toBe("number");
+    expect(sigOf(r, "sw")).toBe("number | 0");
   });
 
   it("本地 as const 对象联合（无注解）：同样按字面量槽剪除", () => {
@@ -266,17 +294,23 @@ export function sw(x: U): number {
 describe("判别等值：补集臂", () => {
   // `x.key === lit` 的另一臂成立 `x.key !== lit` ⇒ 剪掉槽值恰为 lit 的成员。
   // 只有整个测试式恰是一条成员判别等值（可经 const 守卫别名）时才有补集。
-  const HEAD = `type U = { kind: "a"; a: number } | { kind: "b"; b: string };\n`;
+  const HEAD = DISC_IMP;
   const check = (body: string): ReturnType<typeof checkSource> =>
-    checkSource("/t/disc-complement.ts", `${HEAD}${body}`, pTrue);
+    checkSource("/t/disc-complement.js", `${HEAD}${body}`, pTrue, DISC_OPTS);
 
   it("无 else 的 if 早退：后续路径的成员读精确（不再并入 unknown）", () => {
     const r = check(
-      `export function fall(x: U): string { if (x.kind === "a") return "x"; return x.b; }
-export function earlyThrow(x: U): string { if (x.kind === "a") throw new Error("a"); return x.b; }
+      `/**
+ * @nudo:contract x U
+ */
+export function fall(x) { if (x.kind === "a") return "x"; return x.b; }
+/**
+ * @nudo:contract x U
+ */
+export function earlyThrow(x) { if (x.kind === "a") throw new Error("a"); return x.b; }
 `,
     );
-    expect(sigOf(r, "fall")).toBe("string");
+    expect(sigOf(r, "fall")).toBe('"x" | string');
     expect(l2Count(r, "fall")).toBe(0);
     // 后续路径 x.b 精确；唯一的 L2 是显式 throw 本身
     expect(sigOf(r, "earlyThrow")).toBe("string throws Error");
@@ -285,13 +319,24 @@ export function earlyThrow(x: U): string { if (x.kind === "a") throw new Error("
 
   it("else 臂 / 三元两臂 / const 守卫别名同口径", () => {
     const r = check(
-      `export function elseArm(x: U): string { if (x.kind === "a") return String(x.a); else return x.b; }
-export function ternary(x: U): string { return x.kind === "a" ? String(x.a) : x.b; }
-export function aliased(x: U): string { const isA = x.kind === "a"; if (isA) return "x"; return x.b; }
+      `/**
+ * @nudo:contract x U
+ */
+export function elseArm(x) { if (x.kind === "a") return String(x.a); else return x.b; }
+/**
+ * @nudo:contract x U
+ */
+export function ternary(x) { return x.kind === "a" ? String(x.a) : x.b; }
+/**
+ * @nudo:contract x U
+ */
+export function aliased(x) { const isA = x.kind === "a"; if (isA) return "x"; return x.b; }
 `,
     );
+    expect(sigOf(r, "elseArm"), "elseArm").toBe("string");
+    expect(sigOf(r, "ternary"), "ternary").toBe("string");
+    expect(sigOf(r, "aliased"), "aliased").toBe('"x" | string');
     for (const name of ["elseArm", "ternary", "aliased"]) {
-      expect(sigOf(r, name), name).toBe("string");
       expect(l2Count(r, name), name).toBe(0);
     }
     expect(r.summary.errors).toBe(0);
@@ -299,19 +344,31 @@ export function aliased(x: U): string { const isA = x.kind === "a"; if (isA) ret
 
   it("`!==` 守卫的真臂剪掉字面量成员（此前这条臂完全没有窄化）", () => {
     const r = check(
-      `export function neg(x: U): string { if (x.kind !== "a") return x.b; return "x"; }
-export function ternaryNe(x: U): string { return x.kind !== "a" ? x.b : "x"; }
+      `/**
+ * @nudo:contract x U
+ */
+export function neg(x) { if (x.kind !== "a") return x.b; return "x"; }
+/**
+ * @nudo:contract x U
+ */
+export function ternaryNe(x) { return x.kind !== "a" ? x.b : "x"; }
 `,
     );
-    expect(sigOf(r, "neg")).toBe("string");
-    expect(sigOf(r, "ternaryNe")).toBe("string");
+    expect(sigOf(r, "neg")).toBe('string | "x"');
+    expect(sigOf(r, "ternaryNe")).toBe('string | "x"');
     expect(r.summary.errors).toBe(0);
   });
 
   it("`&&` / `||` 的两臂都由左值真假进入：左值是成员判别等值时另一臂拿到补集", () => {
     const r = check(
-      `export function orRight(x: U): string | boolean { return x.kind === "a" || x.b; }
-export function andRight(x: U): string | boolean { return x.kind === "a" && String(x.a); }
+      `/**
+ * @nudo:contract x U
+ */
+export function orRight(x) { return x.kind === "a" || x.b; }
+/**
+ * @nudo:contract x U
+ */
+export function andRight(x) { return x.kind === "a" && String(x.a); }
 `,
     );
     expect(sigOf(r, "orRight")).toBe("boolean | string");
@@ -321,26 +378,34 @@ export function andRight(x: U): string | boolean { return x.kind === "a" && Stri
 
   it("链式判别：逐臂剪除后剩余成员精确；非字面量判别域的成员保留", () => {
     const r = checkSource(
-      "/t/disc-complement-chain.ts",
-      `type V = { kind: "a"; a: number } | { kind: "b"; b: string } | { kind: "c"; c: boolean };
-type OpenKind = { kind: "a"; a: number } | { kind: string; b: string };
-export function chain(x: V): string { if (x.kind === "a") return "A"; if (x.kind === "b") return x.b; return String(x.c); }
-export function openKind(x: OpenKind): string { if (x.kind === "a") return "A"; return x.b; }
+      "/t/disc-complement-chain.js",
+      `${DISC_IMP}/**
+ * @nudo:contract x V
+ */
+export function chain(x) { if (x.kind === "a") return "A"; if (x.kind === "b") return x.b; return String(x.c); }
+/**
+ * @nudo:contract x OpenKind
+ */
+export function openKind(x) { if (x.kind === "a") return "A"; return x.b; }
 `,
       pTrue,
+      DISC_OPTS,
     );
-    expect(sigOf(r, "chain")).toBe("string");
-    expect(sigOf(r, "openKind")).toBe("string");
+    expect(sigOf(r, "chain")).toBe('"A" | string');
+    expect(sigOf(r, "openKind")).toBe('"A" | string');
     expect(r.summary.errors).toBe(0);
   });
 
   it("一变量对照：复合测试式不给补集（`A && B` 为假时无法断定是哪一段不成立）", () => {
     const r = check(
-      `export function compound(x: U): string { if (x.kind === "a" && x.a > 0) return "pos"; return x.kind === "b" ? x.b : "nonpos"; }
+      `/**
+ * @nudo:contract x U
+ */
+export function compound(x) { if (x.kind === "a" && x.a > 0) return "pos"; return x.kind === "b" ? x.b : "nonpos"; }
 `,
     );
     // 后续路径 x 仍是完整联合：不因为 `x.kind === "a"` 出现在合取里就剪掉 a 成员
-    expect(sigOf(r, "compound")).toBe("string");
+    expect(sigOf(r, "compound")).toBe('"pos" | string | "nonpos"');
     expect(r.summary.errors).toBe(0);
   });
 });

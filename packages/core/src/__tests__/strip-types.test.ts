@@ -1117,12 +1117,44 @@ describe("migrate strip: enum 字符串成员别名（BUG-105）", () => {
 });
 
 describe("类型注解节点旁路（node→Abs 单点解析的输入）", () => {
-  it("形参 / 返回 / 类字段的注解节点保留且不可枚举；AST 结构等价面不变", () => {
-    const src = `function f(a: number, { b }: { b: string }): string { return b; }
+  const src = `function f(a: number, { b }: { b: string }): string { return b; }
 class C { v: number = 0; }
 `;
+
+  it("默认剥除不保留注解旁路：形参 / 返回 / 类字段均无 tsType 旁路", () => {
     const ast = parseSource(src, { keepTs: true });
     stripTypes_____strip_types_ts(ast, src);
+    const body = ast.program.body as unknown as Array<Record<string, unknown>>;
+    const fn = body.find((n) => n.type === "FunctionDeclaration") as
+      | {
+          params: Array<Record<string, unknown>>;
+          nudoReturnTypeNode?: unknown;
+          nudoReturnTypeText?: unknown;
+        }
+      | undefined;
+    expect(fn).toBeDefined();
+    const [a, pat] = fn!.params;
+    expect(a?.nudoTypeNode).toBeUndefined();
+    expect(a?.nudoTypeText).toBeUndefined();
+    expect(pat?.nudoTypeNode).toBeUndefined();
+    expect(fn!.nudoReturnTypeNode).toBeUndefined();
+    expect(fn!.nudoReturnTypeText).toBeUndefined();
+
+    const cls = body.find((n) => n.type === "ClassDeclaration") as
+      | { body: { body: Array<Record<string, unknown>> } }
+      | undefined;
+    const prop = cls!.body.body[0]!;
+    expect(prop.nudoTypeNode).toBeUndefined();
+    expect(prop.nudoTypeText).toBeUndefined();
+
+    const formals = formalParamsFromNodes(fn!.params as never);
+    expect(formals[0]?.tsType).toBeUndefined();
+    expect((formals[0]?.tsTypeNode as { type?: string } | undefined)?.type).toBeUndefined();
+  });
+
+  it("显式 preserveTypeAnnotations 时保留形参 / 返回 / 类字段注解节点（不可枚举）；FormalParam 需显式 preserve 选项", () => {
+    const ast = parseSource(src, { keepTs: true });
+    stripTypes_____strip_types_ts(ast, src, { preserveTypeAnnotations: true });
     const body = ast.program.body as unknown as Array<Record<string, unknown>>;
     const fn = body.find((n) => n.type === "FunctionDeclaration") as
       | {
@@ -1146,8 +1178,14 @@ class C { v: number = 0; }
     const prop = cls!.body.body[0]!;
     expect((prop.nudoTypeNode as { type?: string } | undefined)?.type).toBe("TSNumberKeyword");
 
-    // 形参表面透传：FormalParam.tsTypeNode 与 tsType 同源。
-    const formals = formalParamsFromNodes(fn!.params as never);
+    // 形参表面默认不读取旁路；显式 preserve 时透传 tsTypeNode 与 tsType 同源。
+    const defaultFormals = formalParamsFromNodes(fn!.params as never);
+    expect(defaultFormals[0]?.tsType).toBeUndefined();
+    expect(defaultFormals[0]?.tsTypeNode).toBeUndefined();
+
+    const formals = formalParamsFromNodes(fn!.params as never, undefined, {
+      preserveTsAnnotations: true,
+    });
     expect((formals[0]?.tsTypeNode as { type?: string } | undefined)?.type).toBe("TSNumberKeyword");
     expect((formals[1]?.tsTypeNode as { type?: string } | undefined)?.type).toBe("TSTypeLiteral");
   });

@@ -30,8 +30,6 @@ export type PolyFn = {
    * 与 params（求值展示名）并列；检查/侧车匹配走 formals。
    */
   formals?: FormalParam[];
-  /** 有源码注解但解析器无法映射的形参（`name: text`；诊断用）。 */
-  annotationUnresolved?: string[];
   /** 与 symbolic 同源的入口求值实参（rest 展开 / 可选 / 默认值）。 */
   entryArgs?: Abs[];
   /**

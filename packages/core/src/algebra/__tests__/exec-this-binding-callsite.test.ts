@@ -139,37 +139,49 @@ describe("differential native 对照（隐式 return 体）", () => {
 
 
 /**
- * BUG-133：TS `this: T` 接收者注解被忽略——`this` 不是运行时形参（Bug 397
- * 口径正确），但入口按裸调用求值 ⇒ this = undefined ⇒ 合法 `this.area()`
- * 记 may-throw TypeError（L2 假红）+ 返回域塌 never。修复：入口求值通道
- * 携带接收者 Abs（命名 interface/type 字面量转成员槽；不可映射形态折 any
- * ——不伪造成员域也不产生假抛）。
- *
- * BUG-1071：`callTranspiledExportFull` 此前只在**宿主函数**分支传 thisArg；
- * `export const f = function(this: Area){…}` 的导出值是一等 fn Abs，走
- * `$call(fn, args)` 无接收者 ⇒ 同一假红。
+ * Route A：TS `this: T` 接收者注解被忽略——默认分析按纯 JS 语义，
+ * `this` 不是运行时形参，注解也不再提供接收者域。`.ts` 输入与剥除
+ * `this: T` 后的 `.js` 输入同签名、同门禁结果。
  */
-describe("TS this: T 接收者注解（BUG-133）", () => {
-  const src = `
+describe("TS this: T 接收者注解被忽略（Route A）", () => {
+  const TS_SRC = `
 export interface Shape { area(): number }
 export function withThis(this: Shape, x: number): number { return this.area() + x; }
 export function withoutThis(x: number): number { return x + 1; }
 `;
-  const r = checkSource("/t/this-receiver-133.ts", src, pTrue);
-  it("L2 不再假红，签名返回 number", () => {
-    expect(r.issues.filter((i) => i.code === "nudo:entry-may-throw")).toEqual([]);
-    expect(sigOf(r, "withThis")).toContain("number");
-    expect(sigOf(r, "withThis")).not.toContain("never");
-    expect(sigOf(r, "withoutThis")).toContain("number");
+  const JS_SRC = `
+export function withThis(x) { return this.area() + x; }
+export function withoutThis(x) { return x + 1; }
+`;
+
+  it("this: Shape 不再提供接收者域：L2 仍记 may-throw，签名与剥除后的 .js 一致", () => {
+    const r = checkSource("/t/this-receiver-133.ts", TS_SRC, pTrue);
+    const js = checkSource("/t/this-receiver-133.js", JS_SRC, pTrue);
+    for (const name of ["withThis", "withoutThis"]) {
+      expect(sigOf(r, name)).toBe(sigOf(js, name));
+    }
+    expect(r.issues.map((i) => `${i.fn} ${i.code}`)).toEqual(
+      js.issues.map((i) => `${i.fn} ${i.code}`),
+    );
+    expect(sigOf(r, "withThis")).toContain("never");
+    expect(r.issues.filter((i) => i.code === "nudo:entry-may-throw").map((i) => i.fn)).toEqual([
+      "withThis",
+      "withoutThis",
+    ]);
   });
 
-  it("export const f = function(this: Area){…} 同样承接接收者（BUG-1071）", () => {
+  it("export const f = function(this: Area) 同样不承接接收者（与剥除后的 .js 一致）", () => {
     const src2 = `
 export interface Area { area(): number }
 export const f = function(this: Area): number { return this.area(); };
 `;
+    const jsSrc2 = `
+export const f = function() { return this.area(); };
+`;
     const r2 = checkSource("/t/this-receiver-const-1071.ts", src2, pTrue);
-    expect(r2.issues.filter((i) => i.code === "nudo:entry-may-throw")).toEqual([]);
-    expect(sigOf(r2, "f")).not.toContain("never");
+    const js2 = checkSource("/t/this-receiver-const-1071.js", jsSrc2, pTrue);
+    expect(sigOf(r2, "f")).toBe(sigOf(js2, "f"));
+    expect(sigOf(r2, "f")).toContain("never");
+    expect(r2.issues.filter((i) => i.code === "nudo:entry-may-throw")).toHaveLength(1);
   });
 });

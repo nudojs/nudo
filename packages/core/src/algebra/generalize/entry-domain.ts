@@ -1,5 +1,5 @@
 import { parseSource as babelParse } from "../parse-source.ts";
-import { abs, provenanceOf, withProvenance, type Abs, type Shape } from "../abs.ts";
+import { abs, provenanceOf, withProvenance, type Abs } from "../abs.ts";
 import { pTrue } from "../pred.ts";
 import { joinAbs, markEntryDomainAbs } from "../objects.ts";
 import { mayBeUndefinedAbs } from "../leq.ts";
@@ -7,20 +7,15 @@ import { undefAbs } from "../hof.ts";
 import { widenForAssign } from "../check/check-assign.ts";
 import { markExternalObject } from "../key/instance-id.ts";
 import type { Term } from "../term.ts";
-import { sameFileAnnotationEnv, absTypeForTsAnnotation, type AnnotationEnv } from "../contract/ts-type-shape.ts";
+import type { AnnotationEnv } from "../contract/ts-type-shape.ts";
 import { makeSymbolicRestAbs } from "../exec/runtime/containers.ts";
 import { classNodeForName } from "../bridge-instance.ts";
 import { formalParamsFromNodes, type FormalParam } from "../format/param-surface.ts";
-import { keepTsAstOf } from "./ast-cache.ts";
-import { annotationAbsForText, entryAbsOfMapped } from "./annotation-domain.ts";
 import {
   defaultEntryAbsOf,
   defaultParamInitDomainOf,
   fnParamNodesOf,
-  overloadParamDomainsOf,
   patternDefaultEntryDomainOf,
-  symbolicRestArgsOf,
-  typeParamEnvOf,
 } from "./param-domains.ts";
 
 /** 类声明的构造器形参个数（类方法桥实例化用：无显式 ctor → 0）
@@ -70,52 +65,22 @@ export function buildEntryDomain(
   opts: {
     file?: ReturnType<typeof babelParse>;
     paramNodes?: readonly unknown[];
-    annotationEnv?: AnnotationEnv;
     termFor?: (f: FormalParam, index: number) => Term | undefined;
   } = {},
 ): EntryDomain {
-  // 文件级注解环境：同文件声明 / `typeof` 值表由工厂一次解析，调用方的导入表作底。
-  const env: AnnotationEnv = {
-    ...sameFileAnnotationEnv(source, opts.annotationEnv),
-    typeParams: typeParamEnvOf(source, fnName),
-  };
+  // 默认分析按纯 JS 语义：TS 类型注解已被剥除，不参与入口域。
+  // 入口证据只剩：默认值初始化式、解构模式的默认值、可选标记（JSDoc）。
   const file = opts.file ?? babelParse(source);
   const paramNodes = opts.paramNodes ?? fnParamNodesOf(file, fnName);
-  // 重载签名声明过的位：调用面是重载签名的全集，不是实现签名（规则见该函数）
-  const overloads = overloadParamDomainsOf(source, fnName, env, formals);
-  const unresolved: string[] = [...(overloads?.unresolved ?? [])];
   // 形参作用域（默认值初始化式可读前序形参；JS 默认参数按序求值）：map 回调
   // 顺序执行，故每个形参计算时此处已含全部前序位的入口域。
   const priorParamScope: Record<string, Abs> = {};
   const params: EntryParamDomain[] = formals.map((f, i) => {
     const term = opts.termFor?.(f, i);
-    const mappedAbs =
-      f.tsType === undefined && f.tsTypeNode === undefined
-        ? undefined
-        : absTypeForTsAnnotation({ text: f.tsType, node: f.tsTypeNode }, env, source);
-    const declared = mappedAbs
-      ? entryAbsOfMapped(mappedAbs, term)
-      : abs({ k: "any" }, term, pTrue, "path");
-    if (f.tsType !== undefined && mappedAbs === undefined) {
-      unresolved.push(`${"name" in f ? f.name : f.placeholder}: ${f.tsType}`);
-    }
-    let domainAbs = declared;
-    /** 重载声明的 rest 位 ⇒ 元素域并包成的数组域（求值实参与声明域共用） */
-    let restShape: Extract<Shape, { k: "arr" }> | undefined;
-    const overloadParts = overloads?.positions[i];
-    if (overloadParts !== undefined && overloadParts.length > 0) {
-      const union = overloadParts.reduce((x, y) => joinAbs(x, y));
-      if (f.kind === "rest") {
-        // rest 位的贡献是元素域 ⇒ 包成数组域；求值实参走 `$restBind` 直通协议（同 symbolicRestArgsOf 的数组分支）
-        restShape = { k: "arr", element: union };
-        domainAbs = entryAbsOfMapped(abs(restShape, undefined, undefined, "exact"), term);
-      } else {
-        domainAbs = entryAbsOfMapped(union, term);
-      }
-    } else if (f.kind === "default" && f.tsType === undefined) {
-      // 无注解默认形参：初始化式即 TS 推断的形参类型。先读调用方给的
-      // 形参节点（service 的 CJS 函数表达式没有可重新 parse 的声明作用域），
-      // 再回落 file AST。
+    let domainAbs = abs({ k: "any" }, term, pTrue, "path");
+    if (f.kind === "default") {
+      // 无注解默认形参：初始化式即形参域。先读调用方给的形参节点（service
+      // 的 CJS 函数表达式没有可重新 parse 的声明作用域），再回落 file AST。
       let init: Abs | undefined;
       for (const raw of paramNodes) {
         const p = raw as
@@ -129,14 +94,10 @@ export function buildEntryDomain(
       }
       init ??= defaultParamInitDomainOf(file, fnName, f.name, priorParamScope);
       if (init !== undefined) domainAbs = markEntryDomainAbs(init);
-    } else if (f.kind === "pattern" && f.tsType === undefined && f.tsTypeNode === undefined) {
-      // 无注解的解构形参带默认值（`{ a, b } = {} as Opts` / `{ a = 1 } = {}`）：初始化式
-      // 即 TS 推断的形参类型（与标识符默认形参同口径）。此前只认 `Identifier` 左值 ⇒
-      // 整个模式退 any ⇒ 体内 `a` / `b` 的读记假 may-throw。keepTs AST 优先（断言类型
-      // 只在那里），调用方给的形参节点兜底（CJS 函数表达式没有可重新 parse 的作用域）。
-      const declaredPattern =
-        patternDefaultEntryDomainOf(fnParamNodesOf(keepTsAstOf(source), fnName)[f.index], f, env, source, term) ??
-        patternDefaultEntryDomainOf(paramNodes[f.index], f, env, source, term);
+    } else if (f.kind === "pattern") {
+      // 无注解的解构形参带默认值（`{ a } = {}` / `{ a = 1 } = {}`）：初始化式
+      // 即形参域；断言类型等 TS 注解不参与。
+      const declaredPattern = patternDefaultEntryDomainOf(paramNodes[f.index], f, term);
       if (declaredPattern !== undefined) domainAbs = declaredPattern;
     }
     const declaredProvenance = provenanceOf(domainAbs);
@@ -145,18 +106,12 @@ export function buildEntryDomain(
       declaredProvenance !== undefined && optionalAbs !== domainAbs
         ? markEntryDomainAbs(withProvenance(optionalAbs, declaredProvenance))
         : optionalAbs;
-    const evalArgs =
-      f.kind === "rest"
-        ? restShape
-          ? [{ ...makeSymbolicRestAbs(), shape: restShape }]
-          : symbolicRestArgsOf(f.tsType, env, f.tsTypeNode, source)
-        : [domainAbs];
+    const evalArgs = f.kind === "rest" ? [makeSymbolicRestAbs()] : [domainAbs];
     if ("name" in f && typeof f.name === "string") priorParamScope[f.name] = domainAbs;
     return {
       name: "name" in f ? f.name : f.placeholder,
       kind: f.kind,
       optional: f.optional === true,
-      ...(f.tsType !== undefined ? { tsType: f.tsType } : {}),
       abs: markExternalSourceObjects(domainAbs),
       evalArgs: evalArgs.map((a) => markExternalSourceObjects(a)),
     };
@@ -164,9 +119,9 @@ export function buildEntryDomain(
   return {
     params,
     args: params.flatMap((p) => p.evalArgs),
-    typeParams: env.typeParams ?? new Map(),
-    unresolved,
-    env,
+    typeParams: new Map(),
+    unresolved: [],
+    env: {},
   };
 }
 
@@ -270,20 +225,14 @@ export function ctorParamDefaultDomainOf(
 export function ctorParamAbsArgs(
   fileAst: ReturnType<typeof babelParse>,
   clsName: string,
-  /** 源码文本（TS 的 `v?: T` 标记在剥除 AST 里看不到，只能从源文本判定） */
-  source?: string,
+  _source?: string,
 ): Abs[] {
-  const env: AnnotationEnv | undefined = source
-    ? { ...sameFileAnnotationEnv(source), typeParams: typeParamEnvOf(source, clsName) }
-    : undefined;
-  return ctorFormalsOf(fileAst, clsName, source).map((f) => {
+  return ctorFormalsOf(fileAst, clsName).map((f) => {
     const domainAbs =
-      f.tsType !== undefined
-        ? annotationAbsForText(f.tsType, undefined, env, f.tsTypeNode, source)
-        : f.kind === "default"
-          ? ctorParamDefaultDomainOf(fileAst, clsName, f.name) ??
-            abs({ k: "any" }, undefined, pTrue, "path")
-          : abs({ k: "any" }, undefined, pTrue, "path");
+      f.kind === "default"
+        ? ctorParamDefaultDomainOf(fileAst, clsName, f.name) ??
+          abs({ k: "any" }, undefined, pTrue, "path")
+        : abs({ k: "any" }, undefined, pTrue, "path");
     return withOptionalUndefined(domainAbs, f);
   });
 }

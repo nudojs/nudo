@@ -16,7 +16,7 @@ import { parseSource } from "../parse-source.ts";
 import { checkSource, pTrue, formatCheckReport } from "../index.ts";
 import { buildSemanticIndex } from "../scan/semantic-index.ts";
 import { classMethodIsStatic, generalizeFromAst } from "../generalize.ts";
-import { findFnLoc, declaredReturnTextOf } from "../check/check-signatures.ts";
+import { findFnLoc } from "../check/check-signatures.ts";
 import { unnamedEntryTexts } from "../check/check-report.ts";
 
 const GETTER = `module.exports = {
@@ -137,14 +137,21 @@ export function keep(): number { return 1; }`;
     expect(row?.entry).not.toBe(true);
   });
 
-  it("解构出来的函数绑定有真签名行：改名对象解构的导出绑定带形参类型", () => {
+  it("解构出来的函数绑定有真签名行：改名对象解构的导出绑定（Route A 注解不进形参域）", () => {
     const src = `export const { b: bb } = { b: (n: number) => n * 2 };`;
     expect(signatureNamesOf(src)).toEqual(["bb"]);
     const row = checkSource("/t/precision/order.ts", src, pTrue, {}).signatures.find((s) => s.name === "bb");
     expect(row?.params).toEqual(["n"]);
-    expect(row?.paramTypes).toEqual(["number"]);
-    expect(row?.display).toBe("number");
+    expect(row?.paramTypes).toEqual(["any"]);
+    expect(row?.display).toBe("number throws TypeError");
     expect(row?.entry).toBe(true);
+
+    const controlSrc = `const { b: bb } = { b: (n) => n * 2 };\nexport { bb };`;
+    const control = checkSource("/t/precision/order.ts", controlSrc, pTrue, {}).signatures.find(
+      (s) => s.name === "bb",
+    );
+    expect(row?.paramTypes).toEqual(control?.paramTypes);
+    expect(row?.display).toBe(control?.display);
   });
 
   it("解构出来的函数绑定有真签名行：数组解构的本地绑定不再报 no-signature", () => {
@@ -265,16 +272,16 @@ module.exports = { [k]: function (): never { throw new Error("x"); }, fixed() { 
   });
 
   it("块内 var 函数值：与顶层 var 的签名 / 形参域 / 诊断逐位相同（var 提升 ⇒ 入口表同一条规则，不是第二个遍历）", () => {
-    const throwing = `var f = function (a: any): number { return a.toFixed(2); };\nexport { f };`;
-    const throwingNested = `if (true) { var f = function (a: any): number { return a.toFixed(2); }; }\nexport { f };`;
+    const throwing = `var f = function (a) { return a.toFixed(2); };\nexport { f };`;
+    const throwingNested = `if (true) { var f = function (a) { return a.toFixed(2); }; }\nexport { f };`;
     expect(rowFaceOf(throwingNested)).toEqual(rowFaceOf(throwing));
     // 修复前：块内 var 不被入口表收录 ⇒ 0 fn、无诊断（check 面整个漏掉这个导出）。
     expect(rowFaceOf(throwingNested).sigs).toEqual([
       ["f", ["a"], ["any"], "any throws TypeError", "TypeError", true],
     ]);
     expect(rowFaceOf(throwingNested).issues).toEqual(["1 f nudo:entry-may-throw"]);
-    const plain = `var f = function (a: number, b = 1): number { return a + b; };\nexport { f };`;
-    const plainNested = `if (true) { var f = function (a: number, b = 1): number { return a + b; }; }\nexport { f };`;
+    const plain = `var f = function (a = 0, b = 1) { return a + b; };\nexport { f };`;
+    const plainNested = `if (true) { var f = function (a = 0, b = 1) { return a + b; }; }\nexport { f };`;
     expect(rowFaceOf(plainNested)).toEqual(rowFaceOf(plain));
     expect(rowFaceOf(plainNested).sigs).toEqual([
       ["f", ["a", "b"], ["number", "number"], "number", "", true],
@@ -282,7 +289,7 @@ module.exports = { [k]: function (): never { throw new Error("x"); }, fixed() { 
   });
 
   it("块内 var 类值：构造器形参域 / 实例方法 body / 继承方法与顶层 var 类值逐位相同（索引形态同为 class-method）", () => {
-    const body = `constructor(z: number) {} m(_p) { return _p.x; }`;
+    const body = `constructor(z = 0) {} m(_p) { return _p.x; }`;
     const top = `var K = class { ${body} };\nexport { K };`;
     const nested = `if (true) { var K = class { ${body} }; }\nexport { K };`;
     expect(rowFaceOf(nested)).toEqual(rowFaceOf(top));
@@ -315,14 +322,14 @@ module.exports = { [k]: function (): never { throw new Error("x"); }, fixed() { 
     // ⇒ 求值面给 unknown / 缺行。顶层写同样的「var 声明 + 条件重赋 undefined」得到
     // 逐位相同的结果 ⇒ 块内 var 没有引入新的行为类（该限制见 exec/run.ts 的
     // $call / callTranspiledExportFull 对联合 callee 的处理）。
-    const fnNested = `if (c) { var f = function (a: number) { return a.toFixed(2); } }\nexport { f };`;
-    const fnTopMaybe = `var f = function (a: number) { return a.toFixed(2); };\nif (c) { f = undefined; }\nexport { f };`;
+    const fnNested = `if (c) { var f = function (a = 0) { return a.toFixed(2); } }\nexport { f };`;
+    const fnTopMaybe = `var f = function (a = 0) { return a.toFixed(2); };\nif (c) { f = undefined; }\nexport { f };`;
     expect(rowFaceOf(fnNested)).toEqual(rowFaceOf(fnTopMaybe));
     expect(rowFaceOf(fnNested)).toEqual({
       sigs: [["f", ["a"], ["number"], "unknown", "", true]],
       issues: ["1 f nudo:opaque-result"],
     });
-    const clsBody = `constructor(z: number) {} m(_p) { return _p.x; }`;
+    const clsBody = `constructor(z = 0) {} m(_p) { return _p.x; }`;
     const clsNested = `if (c) { var K = class { ${clsBody} } }\nexport { K };`;
     const clsTopMaybe = `var K = class { ${clsBody} };\nif (c) { K = undefined; }\nexport { K };`;
     expect(rowFaceOf(clsNested)).toEqual(rowFaceOf(clsTopMaybe));
@@ -435,24 +442,4 @@ export const api = {
   expect(formatCheckReport(report)).toContain("[INFO L3 m]");
 });
 
-it("解构绑定 / CJS 槽的函数值能读到返回注解（截断的返回位印注解原文）", () => {
-  const src = `type Tree = { l: Tree; r: Tree; v: number };
-const { grow } = {
-  grow: (t: Tree): Tree => ({ l: t, r: t, v: 1 }),
-};
-export { grow };
-exports.boom = function (t: Tree): Tree {
-  return { l: t, r: t, v: 1 };
-};
-`;
-  const file = "/t/precision/annotated-forms.ts";
-  const ast = parseSource(src, { filename: file });
-  expect(declaredReturnTextOf(ast, "grow")).toBe("Tree");
-  expect(declaredReturnTextOf(ast, "boom")).toBe("Tree");
-  // 压缩显示：递归类型的返回域落在展开截断位 ⇒ 签名行印注解原文
-  const r = checkSource(file, src, pTrue, {});
-  const byName = new Map(r.signatures.map((s) => [s.name, s]));
-  expect(byName.get("grow")!.returnType).toBe("Tree");
-  expect(byName.get("boom")!.returnType).toBe("Tree");
-});
 });

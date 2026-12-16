@@ -21,7 +21,12 @@ import type { File } from "@babel/types";
  */
 export function parse(
   source: string,
-  opts?: { errorRecovery?: boolean; filename?: string; keepTs?: boolean },
+  opts?: {
+    errorRecovery?: boolean;
+    filename?: string;
+    keepTs?: boolean;
+    preserveTypeAnnotations?: boolean;
+  },
 ): File {
   // filename 只用于 core parseSource 的**模式选择**（`.js` 跳过 strip-types）；
   // 缺省仍是 ts 模式（向后兼容、对未知扩展名保守）。

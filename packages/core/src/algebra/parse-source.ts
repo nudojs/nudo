@@ -357,7 +357,12 @@ function parseWithJsxFallback(
 
 function parseUncached(
   source: string,
-  opts?: { errorRecovery?: boolean; keepTs?: boolean; filename?: string },
+  opts?: {
+    errorRecovery?: boolean;
+    keepTs?: boolean;
+    filename?: string;
+    preserveTypeAnnotations?: boolean;
+  },
 ): File {
   const mode = parseModeFor(opts?.filename);
   // 模块类型只算一次（掩码分类是 O(source)；parseWithJsxFallback 的重试共用）
@@ -369,8 +374,8 @@ function parseUncached(
   );
   // keepTs：保留 TS 节点（侧车 .nudo.ts 的语句级文本改写需要未剥除的
   // 区间——rewriteSidecarSource 据此切掉类型注解/声明）
-  // 剥除时把**类型注解文本**留在节点上（nudoTypeText / nudoReturnTypeText）——
-  // .ts 源的形参声明类型据此进推断（Bug 479）；纯 JS 源无注解 ⇒ 结构性 no-op。
+  // 默认剥除不保留注解旁路（Route A：分析等同纯 JS）；只有显式
+  // preserveTypeAnnotations（LSP 局部重构等）才保留注解文本 / 节点。
   //
   // **js 模式整趟跳过**：js 模式只挂 `jsx` 插件，Babel 产不出任何 TS-only
   // 节点/字段（TSAsExpression / typeAnnotation / enum / 参数属性 … 结构上
@@ -388,7 +393,11 @@ function parseUncached(
   if (mode === "js") return ast;
   // 分析面（非发射面）：`export = X` 降级成等价的 CJS 出口（BUG-160）。
   // 发射面（migrate strip）走 stripTypes 的默认值 "drop" ⇒ 产物面零变化。
-  return stripTypes(ast, source, { exportAssignment: "cjs", markMergedEnum: true });
+  return stripTypes(ast, source, {
+    exportAssignment: "cjs",
+    markMergedEnum: true,
+    preserveTypeAnnotations: opts?.preserveTypeAnnotations === true,
+  });
 }
 
 /** `parseSource` 的选项。 */
@@ -396,6 +405,11 @@ export type ParseSourceOptions = {
   errorRecovery?: boolean;
   keepTs?: boolean;
   filename?: string;
+  /**
+   * 保留 TS 类型注解旁路，供显式读取注解的消费方（如 LSP 局部改写）使用。
+   * 默认 false：分析只做语法剥除，类型注解不进入 Abs / 入口域。
+   */
+  preserveTypeAnnotations?: boolean;
   /**
    * keepTs AST **进会话缓存**：调用方承诺只读使用（不就地改写节点），与同源
    * 的剥除 AST 并存（缓存键带 `keepTs` 标记）。
@@ -423,7 +437,7 @@ export function parseSource(source: string, opts?: ParseSourceOptions): File {
   // module / script 由源码标记决定，同一段源码恒同值，不必进键（见
   // `extClassFor`）。keepTs 与剥除是两棵树（剥除就地变异）⇒ 键带标记。
   const key = `${parseModeFor(opts?.filename)}:${extClassFor(opts?.filename)}${
-    opts?.keepTs === true ? ":keepTs" : ""
+    opts?.keepTs === true ? ":keepTs" : opts?.preserveTypeAnnotations === true ? ":ann" : ""
   }\u0000${source}`;
   const hit = astCache.get(key);
   if (hit !== undefined) {

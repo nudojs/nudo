@@ -2571,39 +2571,73 @@ describe("入口域与见证面证据通道", () => {
   const check = (src: string) => checkSource("/t/entry-batch.ts", src, pTrue);
   const sig = (r: ReturnType<typeof check>, name: string) =>
     r.signatures.find((s) => s.name === name);
+  const checkTsMatchesJs = (tsSrc: string, jsSrc: string) => {
+    const ts = checkSource("/t/entry-batch.ts", tsSrc, pTrue);
+    const js = checkSource("/t/entry-batch.js", jsSrc, pTrue);
+    const face = (r: ReturnType<typeof check>) => ({
+      signatures: r.signatures.map((s) => ({
+        name: s.name,
+        display: s.display,
+        params: s.params,
+        paramTypes: s.paramTypes,
+        returnType: s.returnType,
+      })),
+      issues: r.issues.map((i) => ({
+        code: i.code,
+        severity: i.severity,
+        message: i.message,
+        fn: i.fn,
+      })),
+    });
+    expect(face(ts)).toEqual(face(js));
+    return ts;
+  };
 
-  it("BUG-239 内联对象 this: 接收者可成员读（与具名 interface 同口径）", () => {
-    const r = check(`export function inline(this: { x: number }): number { return this.x; }`);
-    expect(sig(r, "inline")?.display).toBe("number");
+  it("内联对象 this 注解默认忽略：.ts 与剥离 JS 同口径（this.x 记 TypeError）", () => {
+    const r = checkTsMatchesJs(
+      `export function inline(this: { x: number }): number { return this.x; }`,
+      `export function inline() { return this.x; }`,
+    );
+    expect(sig(r, "inline")?.display).toBe("never throws TypeError");
     expect(sig(r, "inline")?.paramTypes).toEqual([]);
-    expect(l2Count(r, "inline")).toBe(0);
+    expect(l2Count(r, "inline")).toBe(1);
   });
 
-  it("BUG-240 rest 形参入口域取声明元素域（数组 / 元组）", () => {
-    const r = check(
+  it("rest 形参入口域：TS 注解默认忽略，仍按 JS rest 形参识别（域为 any）", () => {
+    const r = checkTsMatchesJs(
       [
         `export function restUse(...x: string[]): string { return (x[0] ?? "").toUpperCase(); }`,
         `export function restTupUse(...x: [string, boolean]): string { return x[0].toUpperCase(); }`,
       ].join("\n"),
+      [
+        `export function restUse(...x) { return (x[0] ?? "").toUpperCase(); }`,
+        `export function restTupUse(...x) { return x[0].toUpperCase(); }`,
+      ].join("\n"),
     );
-    expect(sig(r, "restUse")?.paramTypes).toEqual(["string[]"]);
-    expect(sig(r, "restUse")?.display).toBe("string");
-    expect(sig(r, "restTupUse")?.paramTypes).toEqual(["[string, boolean]"]);
-    expect(sig(r, "restTupUse")?.display).toBe("string");
-    expect(l2Count(r, "restUse") + l2Count(r, "restTupUse")).toBe(0);
+    expect(sig(r, "restUse")?.params).toEqual(["...x"]);
+    expect(sig(r, "restUse")?.paramTypes).toEqual(["any"]);
+    expect(sig(r, "restUse")?.display).toBe('""');
+    expect(sig(r, "restTupUse")?.params).toEqual(["...x"]);
+    expect(sig(r, "restTupUse")?.paramTypes).toEqual(["any"]);
+    expect(sig(r, "restTupUse")?.display).toBe("any throws TypeError");
+    expect(l2Count(r, "restUse") + l2Count(r, "restTupUse")).toBe(1);
   });
 
-  it("BUG-241 解构形参的整参默认值注解读 left pattern", () => {
-    const r = check(
+  it("解构形参默认值播种（注解默认忽略）：整参默认初始化式决定入口域", () => {
+    const r = checkTsMatchesJs(
       [
         `export function dd3({ a }: { a: number } = { a: 1 }): string { return a.toFixed(); }`,
         `export function arrd([x]: [string] = ["s"]): number { return x.length; }`,
       ].join("\n"),
+      [
+        `export function dd3({ a } = { a: 1 }) { return a.toFixed(); }`,
+        `export function arrd([x] = ["s"]) { return x.length; }`,
+      ].join("\n"),
     );
     expect(sig(r, "dd3")?.paramTypes).toEqual(["{ a: number }"]);
     expect(sig(r, "dd3")?.display).toBe("string");
-    expect(sig(r, "arrd")?.paramTypes).toEqual(["[string]"]);
-    expect(sig(r, "arrd")?.display).toBe("number");
+    expect(sig(r, "arrd")?.paramTypes).toEqual(['"s"[]']);
+    expect(sig(r, "arrd")?.display).toBe("1");
     expect(l2Count(r, "dd3") + l2Count(r, "arrd")).toBe(0);
   });
 
@@ -2621,54 +2655,71 @@ describe("入口域与见证面证据通道", () => {
     expect(l2Count(r, "noannot") + l2Count(r, "twoDefaults")).toBe(0);
   });
 
-  it("BUG-259 抽象类的具体方法不因抽象钩子记假抛", () => {
-    const r = check(
+  it("抽象方法注解默认忽略：抽象钩子不再伪装成 number 返回域", () => {
+    const r = checkTsMatchesJs(
       `export abstract class A { abstract m(): number; use(): number { return this.m(); } }`,
+      `export class A { use() { return this.m(); } }`,
     );
-    expect(sig(r, "A.use")?.display).toBe("number");
-    expect(l2Count(r, "A.use")).toBe(0);
+    expect(sig(r, "A.use")?.display).toBe("never throws TypeError");
+    expect(l2Count(r, "A.use")).toBe(1);
   });
 
-  it("BUG-265 断言证据参与入口求值（as / 非空断言）", () => {
-    const r = check(
+  it("断言证据默认剥除（as / 非空断言按 JS 表达式求值）", () => {
+    const r = checkTsMatchesJs(
       [
         `export function viaAssert(v: string | number): string { return (v as string).toUpperCase(); }`,
         `export function viaNonNull(o: { x?: string }): string { return o.x!; }`,
       ].join("\n"),
+      [
+        `export function viaAssert(v) { return (v).toUpperCase(); }`,
+        `export function viaNonNull(o) { return o.x; }`,
+      ].join("\n"),
     );
-    expect(sig(r, "viaAssert")?.paramTypes).toEqual(["string | number"]);
-    expect(sig(r, "viaAssert")?.display).toBe("string");
-    expect(l2Count(r, "viaAssert")).toBe(0);
-    expect(sig(r, "viaNonNull")?.display).toBe("string");
-    expect(l2Count(r, "viaNonNull")).toBe(0);
+    expect(sig(r, "viaAssert")?.paramTypes).toEqual(["any"]);
+    expect(sig(r, "viaAssert")?.display).toBe("any throws TypeError");
+    expect(l2Count(r, "viaAssert")).toBe(1);
+    expect(sig(r, "viaNonNull")?.paramTypes).toEqual(["any"]);
+    expect(sig(r, "viaNonNull")?.display).toBe("any throws TypeError");
+    expect(l2Count(r, "viaNonNull")).toBe(1);
   });
 
-  it("BUG-354 局部 let/var 声明注解是 assign 对账的基线", () => {
-    const r = check(
+  it("局部 let/var 声明注解默认忽略：assign 对账基线来自初始化式（与剥离 JS 一致）", () => {
+    const r = checkTsMatchesJs(
       [
         `export function letAnnot1(): number { let x: string | number = 1; x = "abcd"; return x.length; }`,
         `export function varAnnot(): number { var y: string | number = 1; y = "abcd"; return y.length; }`,
         `export function objAnnot(): number { let o: { a?: number } = { a: 1 }; o = {}; return o.a ?? 0; }`,
         `export function arrAnnot(): number { let xs: (string | number)[] = [1]; xs = ["a"]; return xs.length; }`,
       ].join("\n"),
+      [
+        `export function letAnnot1() { let x = 1; x = "abcd"; return x.length; }`,
+        `export function varAnnot() { var y = 1; y = "abcd"; return y.length; }`,
+        `export function objAnnot() { let o = { a: 1 }; o = {}; return o.a ?? 0; }`,
+        `export function arrAnnot() { let xs = [1]; xs = ["a"]; return xs.length; }`,
+      ].join("\n"),
     );
-    expect(r.issues.filter((i) => i.code === "nudo:assign-mismatch")).toHaveLength(0);
+    expect(r.issues.filter((i) => i.code === "nudo:assign-mismatch")).toHaveLength(4);
   });
 
-  it("BUG-359 非直接导出类（export {C} / 类表达式）保留构造器形参表", () => {
-    const r = check(
+  it("非直接导出类（export {C} / 类表达式）：注解默认忽略但仍保留构造器形参表", () => {
+    const r = checkTsMatchesJs(
       [
         `class C { constructor(public x: number) {} m(): number { return this.x; } }`,
         `export { C };`,
         `export const C2 = class { constructor(public y: number) {} m(): number { return this.y; } };`,
       ].join("\n"),
+      [
+        `class C { constructor(x) { this.x = x; } m() { return this.x; } }`,
+        `export { C };`,
+        `export const C2 = class { constructor(y) { this.y = y; } m() { return this.y; } };`,
+      ].join("\n"),
     );
-    expect(sig(r, "C")?.paramTypes).toEqual(["number"]);
+    expect(sig(r, "C")?.paramTypes).toEqual(["any"]);
     expect(sig(r, "C")?.display).toBe("C");
-    expect(sig(r, "C.m")?.display).toBe("number");
-    expect(sig(r, "C2")?.paramTypes).toEqual(["number"]);
+    expect(sig(r, "C.m")?.display).toBe("any");
+    expect(sig(r, "C2")?.paramTypes).toEqual(["any"]);
     expect(sig(r, "C2")?.display).toBe("C2");
-    expect(sig(r, "C2.m")?.display).toBe("number");
+    expect(sig(r, "C2.m")?.display).toBe("any");
   });
 });
 

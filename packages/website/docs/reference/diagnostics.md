@@ -357,9 +357,9 @@ Context: [`any` vs `unknown`](../concepts/limits.md#any-vs-unknown) · [Dependen
 
 ### `nudo:annotation-unresolved` {#nudo-annotation-unresolved}
 
-A source type annotation exists but the annotation resolver cannot map it to an Abs; the entry domain falls back to `any`. This is a known precision loss, not an unconstrained parameter. Fix: use a supported inline form, declare the type in the same file, or make the imported type module available to analysis. **Warning**.
+> **Not emitted by default analysis (Route A).** TypeScript annotations are stripped and ignored by `nudo check` / `nudo test` / pure-Abs projections; `.ts` behaves like the equivalent stripped `.js`. This code remains reserved for explicit TypeScript-annotation mapping APIs and `contract --from-dts`-style tooling; unresolved source annotations no longer produce this warning.
 
-Context: [nudo check](../guides/check.md#what-it-checks)
+Legacy meaning: a TypeScript type annotation could not be mapped into an Abs domain; the analyzer fell back to `any` / observed inference and emitted this warning.
 
 ### `nudo:unsupported-syntax` {#nudo-unsupported-syntax}
 

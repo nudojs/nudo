@@ -205,11 +205,11 @@ describe("agent whatIf 与 CLI check --what-if 文本一致", () => {
   const WI = `export const answer = 42;
 export const name = "nudo";
 
-export function add(a: number, b: number): number {
+export function add(a = 1, b = 1) {
   return a + b;
 }
 
-export const arrow = (v: string): string => v.toUpperCase();
+export const arrow = (v = "x") => v.toUpperCase();
 `;
 
   it("模块级函数：同一绑定注入下两面的文本相同（改前 agent 面是 `(a, b) => ?`）", async () => {
@@ -240,7 +240,7 @@ export const arrow = (v: string): string => v.toUpperCase();
       );
       const cliText2 = (r2.stdout ?? "").trimEnd();
       expect(cliText2).toBe(
-        'Type of "arrow": (string) => string  #exact\nBindings not applied (no injectable top-level variable declaration; @nudo:as does not apply to functions/classes): zzz',
+        'Type of "arrow": (v) => string  #exact\nBindings not applied (no injectable top-level variable declaration; @nudo:as does not apply to functions/classes): zzz',
       );
       const agent2 = await whatIf(
         { file, bindings: [{ name: "zzz", type: "1" }], target: "arrow", source: WI },

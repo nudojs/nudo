@@ -2278,18 +2278,28 @@ describe("复合类型注解与 call/apply/bind 间接调用", () => {
     return d;
   };
 
-  it(".ts 复合类型注解（数组 / 对象 / 联合）进入口 Abs ⇒ 合法 TS 不再 L2 假红", () => {
+  it(".ts 复合类型注解不进入口 Abs：带注解源码与剥除注解后的 JS 同样报 L2，不静默提供声明域", () => {
     const d = tmp({
       "ann.ts": `export function p4(x: number[]) { return x.length; }
 export function p5(x: { a: number }) { return x.a; }
 export function p6(x: string | number) { return String(x); }
 `,
+      "ann.js": `export function p4(x) { return x.length; }
+export function p5(x) { return x.a; }
+export function p6(x) { return String(x); }
+`,
     });
     const r = runCliTsx(["check", join(d, "ann.ts")]);
-    expect(r.status, r.stdout + r.stderr).toBe(0);
-    expect(r.stdout).toContain("p4(x: number[]) => number");
-    expect(r.stdout).toContain("p5(x: { a: number }) => number");
-    expect(r.stdout).toContain("p6(x: string | number) => string");
+    const js = runCliTsx(["check", join(d, "ann.js")]);
+    expect(r.status, r.stdout + r.stderr).toBe(1);
+    expect(js.status).toBe(1);
+    expect(r.stdout).toContain("p4(x: any) => any");
+    expect(r.stdout).toContain("p5(x: any) => any");
+    expect(r.stdout).toContain("p6(x: any) => string");
+    for (const [fn, label] of [["p4", "L1"], ["p5", "L2"], ["p6", "L3"]] as const) {
+      expect(r.stdout).toContain(`[ERROR ${label} ${fn}]`);
+      expect(js.stdout).toContain(`[ERROR ${label} ${fn}]`);
+    }
   });
 
   it("f.call / f.apply / f.bind 间接调用的现场都有契约义务与见证（不再假绿）", () => {

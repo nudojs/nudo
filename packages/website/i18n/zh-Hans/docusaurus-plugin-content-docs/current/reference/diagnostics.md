@@ -343,9 +343,9 @@ Context: [`any` 与 `unknown`](../concepts/limits.md#any-与-unknown) · [依赖
 
 ### `nudo:annotation-unresolved` {#nudo-annotation-unresolved}
 
-源码里有类型注解，但解析器无法把它映射成 Abs；入口域回落 `any`。这是**已知精度损失**，不是无约束形参。修复：改用受支持的内联形态、在同一文件声明该类型，或让被导入的类型模块进入分析。**Warning**。
+> **默认分析不再发出（Route A）。** `nudo check` / `nudo test` / 纯 Abs 投影会剥除并忽略 TS 类型注解；`.ts` 与等价 `.js` 行为一致。该诊断码仅保留给显式 TypeScript 注解映射 API 与 `contract --from-dts` 类工具；未解析的源码注解不再产生此 warning。
 
-Context: [nudo check](../guides/check.md#what-it-checks)
+旧语义：TypeScript 类型注解无法映射为 Abs 域，分析回落到 `any` / 观测推断并发出 warning。详见维护者限制文档中的 §1.4.1 TypeScript 类型注解的默认处理（Route A）。
 
 ### `nudo:unsupported-syntax` {#nudo-unsupported-syntax}
 

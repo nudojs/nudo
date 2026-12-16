@@ -112,20 +112,35 @@ describe("Symbol.keyFor on abstract symbol receivers", () => {
    * 而同一函数 call-site 传注册符号返回 `"x"`。抽象 `symbol` 原始值（无
    * symbol 元数据的创建事件）⇒ `string | undefined`，与 `keyForAny` 同口径；
    * 只有带元数据的创建事件（`Symbol("x")` 的产物）能确定未注册。
+   * Route A 下入口注解不参与域：keyForParam 与剥注解的 any 形参同结论；
+   * 显式抽象 symbol 原始值的口径由下方 call-site 用例覆盖。
    */
-  it("abstract symbol param folds string | undefined; registered/fresh creations stay definite", () => {
-    const src = `
+  it("Route A：symbol 注解不参与入口域（.ts 与剥注解 .js 同结论）；registered/fresh creations stay definite", () => {
+    const annotated = `
 export function keyForParam(s: symbol) { return Symbol.keyFor(s); }
 export function keyForRegistered() { return Symbol.keyFor(Symbol.for("x")); }
 export function keyForFresh() { return Symbol.keyFor(Symbol("x")); }
 export function keyForAny(a: any) { return Symbol.keyFor(a); }
 `;
-    const r = checkSource("/t/key-for-abstract.ts", src, pTrue);
-    expect(sigOf(r, "keyForParam")).toBe("string | undefined");
-    expect(sigOf(r, "keyForRegistered")).toBe('"x"');
-    expect(sigOf(r, "keyForFresh")).toBe("undefined");
-    expect(sigOf(r, "keyForAny")).toBe("string | undefined throws TypeError");
-    expect(l2Count(r, "keyForParam")).toBe(0);
+    const stripped = `
+export function keyForParam(s) { return Symbol.keyFor(s); }
+export function keyForRegistered() { return Symbol.keyFor(Symbol.for("x")); }
+export function keyForFresh() { return Symbol.keyFor(Symbol("x")); }
+export function keyForAny(a) { return Symbol.keyFor(a); }
+`;
+    const ts = checkSource("/t/key-for-abstract.ts", annotated, pTrue);
+    const js = checkSource("/t/key-for-abstract.js", stripped, pTrue);
+    expect(ts.signatures.map((s) => [s.name, s.display, s.throws])).toEqual(
+      js.signatures.map((s) => [s.name, s.display, s.throws]),
+    );
+    expect(ts.issues.map((i) => [i.code, i.fn])).toEqual(
+      js.issues.map((i) => [i.code, i.fn]),
+    );
+    expect(sigOf(ts, "keyForParam")).toBe("string | undefined throws TypeError");
+    expect(sigOf(ts, "keyForRegistered")).toBe('"x"');
+    expect(sigOf(ts, "keyForFresh")).toBe("undefined");
+    expect(sigOf(ts, "keyForAny")).toBe("string | undefined throws TypeError");
+    expect(l2Count(ts, "keyForParam")).toBe(1);
   });
 
   it("call-site receivers keep the definite arms (registered -> key, fresh -> undefined)", () => {

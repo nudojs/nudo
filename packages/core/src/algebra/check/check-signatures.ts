@@ -12,14 +12,9 @@ import { identBoundaryRegex } from "../format/code-text.ts";
 import { absWithStableTermIds } from "./check-report.ts";
 import type { PolyFn } from "../generalize.ts";
 import { formalParamSignatureNames } from "../format/param-surface.ts";
-import { hasTypeExpansionTruncation, tsTypeNodeOfText } from "../contract/ts-type-shape.ts";
-import { TS_SIDECAR_KEY } from "../contract/ts-sidecar-keys.ts";
-import { mayBeUndefinedAbs } from "../leq.ts";
 import { buildSemanticIndex } from "../scan/semantic-index.ts";
 
 type ParsedFile = ReturnType<typeof parseSource>;
-/** `tsTypeNodeOfText` 解出的类型节点（文本入口恒为类型节点，不是声明）。 */
-type TypeTextNode = NonNullable<ReturnType<typeof tsTypeNodeOfText>["node"]>;
 
 /**
  * L0 命中的 symbolic 对象稳定：display/detail 按 (Abs 身份, 函数名) 缓存。
@@ -139,109 +134,25 @@ export function formatEntryParamShape(t: Abs): string {
 }
 
 /**
- * 「声明域落在类型展开的截断位 ⇒ 印注解原文」的**唯一**规则（形参位与返回位
- * 共用，不各有各的格式化器）。
- *
- * 形参 / 返回带注解、且域落在类型展开的上限处（递归类型的有界展开）⇒ 印
- * **注解原文**（可选位并上 `undefined`），不印截断的展开：展开已达几万字符，
- * 而截断位之后的成员本来就没了。无注解 / 未截断 ⇒ `undefined`（调用方照旧印
- * 域：字面量、谓词精化都在域里，注解原文看不到）。
- */
-function declaredOverTruncated(
-  declared: string | undefined,
-  domain: Abs,
-  optional: boolean,
-): string | undefined {
-  if (declared === undefined || !hasTypeExpansionTruncation(domain)) return undefined;
-  return optional ? `${declared} | undefined` : declared;
-}
-
-/**
  * 入口形参位的类型展示串（签名行 / may-throw 的 actual 行 / JSON `paramTypes`
  * 三处同源）。
- *
- * 截断规则见 `declaredOverTruncated`。
  */
 export function formatEntryParamType(g: PolyFn, i: number): string {
   const t = g.typeParams[i]?.value;
   // design §2：无约束 any；真 unknown 不得伪装
   if (!t) return "any";
-  const formal = g.formals?.[i];
-  return (
-    declaredOverTruncated(formal?.tsType, t, formal?.optional === true) ?? formatEntryParamShape(t)
-  );
-}
-
-/**
- * 入口**返回位**的注解替代串（与形参位同一条截断规则）：声明返回域落在类型
- * 展开的截断位 ⇒ 注解原文 ∪ 推断域的 `undefined`；无注解 / 未截断 ⇒ `undefined`
- * （调用方照旧印域）。
- *
- * 返回位的「可选」= 推断域可能 `undefined`（有不带 return 的路径）**且**注解
- * 原文自己没说：注解只写了 return 时的类型，隐式返回的 `undefined` 是域里的
- * 事实，截断掉展开后由 `| undefined` 保留；注解顶层已含 `undefined` / `void`
- * 时不重复并。
- */
-export function declaredReturnTypeOf(
-  g: PolyFn,
-  declaredReturn: string | undefined,
-): string | undefined {
-  if (declaredReturn === undefined) return undefined;
-  const optional = mayBeUndefinedAbs(g.symbolic) && !annotationAdmitsUndefined(declaredReturn);
-  return declaredOverTruncated(declaredReturn, g.symbolic, optional);
-}
-
-/**
- * 入口**返回位**的类型展示串（签名行 / may-throw 的 actual 行同源）。
- *
- * `domainDisplay`：调用方已按人类面口径渲好的域串（`formatShape(g.symbolic)`）——
- * 未截断时直接复用，不重渲。
- */
-function formatEntryReturnType(
-  g: PolyFn,
-  declaredReturn: string | undefined,
-  domainDisplay?: string,
-): string {
-  return declaredReturnTypeOf(g, declaredReturn) ?? domainDisplay ?? formatShape(g.symbolic);
-}
-
-/**
- * 注解文本自身是否已容 `undefined`：顶层联合成员（穿透括号）里的 `undefined` /
- * `void` / `any` / `unknown`。文本 → 节点走 `tsTypeNodeOfText`（唯一文本解析口；
- * 它以 `type __t = <text>;` 承载文本 ⇒ 返回的是别名声明节点）。
- */
-function annotationAdmitsUndefined(text: string): boolean {
-  const { node } = tsTypeNodeOfText(text);
-  return node !== undefined && typeNodeAdmitsUndefined(node);
-}
-
-function typeNodeAdmitsUndefined(node: TypeTextNode): boolean {
-  switch (node.type) {
-    case "TSUndefinedKeyword":
-    case "TSVoidKeyword":
-    case "TSAnyKeyword":
-    case "TSUnknownKeyword":
-      return true;
-    case "TSTypeAliasDeclaration":
-    case "TSParenthesizedType":
-      return typeNodeAdmitsUndefined(node.typeAnnotation);
-    case "TSUnionType":
-      return node.types.some(typeNodeAdmitsUndefined);
-    default:
-      return false;
-  }
+  return formatEntryParamShape(t);
 }
 
 export function formatEntrySigLine(
   name: string,
   g: PolyFn,
   throws: string,
-  declaredReturn?: string,
 ): string {
   const names =
     g.formals && g.formals.length > 0 ? formalParamSignatureNames(g.formals) : g.params;
   const ps = names.map((p, i) => `${p}: ${formatEntryParamType(g, i)}`).join(", ");
-  return `${name}(${ps}) => ${formatEntryReturnType(g, declaredReturn)}    throws ${throws}`;
+  return `${name}(${ps}) => ${formatShape(g.symbolic)}    throws ${throws}`;
 }
 
 /**
@@ -323,23 +234,6 @@ export function findFnLoc(file: ParsedFile, name: string): { line?: number; colu
   if (!found) return {};
   const st = found.locNode.loc?.start;
   return { line: st?.line, column: st?.column };
-}
-
-/**
- * 入口的**声明返回注解原文**（剥除 pass 留在函数节点上的旁路
- * `TS_SIDECAR_KEY.returnTypeText`，与形参的 `FormalParam.tsType` 同一写入面）。
- * 只读旁路、不读源码文本：没有注解 / 定位不到声明 ⇒ `undefined`（返回位照旧
- * 印域）。只认函数节点——类声明 / 别名引用上没有返回注解。
- */
-export function declaredReturnTextOf(file: ParsedFile, name: string): string | undefined {
-  const fn = findEntryDecl(file, name)?.fnNode;
-  if (fn === null || typeof fn !== "object") return undefined;
-  const isFnNode = (fn as { type?: unknown }).type;
-  if (isFnNode !== "FunctionDeclaration" && isFnNode !== "FunctionExpression" && isFnNode !== "ArrowFunctionExpression") {
-    return undefined;
-  }
-  const text = (fn as Record<string, unknown>)[TS_SIDECAR_KEY.returnTypeText];
-  return typeof text === "string" && text.trim() !== "" ? text : undefined;
 }
 
 /**

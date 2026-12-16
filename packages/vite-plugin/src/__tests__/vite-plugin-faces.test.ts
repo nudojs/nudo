@@ -697,7 +697,7 @@ function transformOf(plugin: Plugin) {
 /**
  * 依赖模块**存在但不可解析** ⇒ core 产出 `nudo:opaque-result`——自批次 4
  * （696ad058）起**带入口 decl 位置**（`findEntryDecl` 不再按入口形态过滤），
- * 因此**不是**无位置夹具：无位置面用 `UNRESOLVED`（`nudo:annotation-unresolved`）。
+ * 因此**不是**无位置夹具：无位置面用 `UNPOSITIONED`（`nudo:unknown-inference`）。
  */
 const OPAQUE = `import { y } from "./nope.js";
 export function useY() {
@@ -705,10 +705,9 @@ export function useY() {
 }
 `;
 
-/** 注解解析失败 ⇒ `nudo:annotation-unresolved`（**不带 `line`** 的 check issue）。 */
-const UNRESOLVED = `export function f(o: NoSuchType): unknown {
-  return o;
-}
+/** 真 unknown 推理失败 ⇒ `nudo:unknown-inference`（**不带 `line`** 的 check issue；
+ *  Route A 后 annotation-unresolved 不再由默认分析产生，改用仍存在的无位置诊断）。 */
+const UNPOSITIONED = `export function toBuf(s) { return Buffer.from(s); }
 `;
 
 /** 会报 `nudo:entry-may-throw` 的入口面（**带真位置**）⇒ 对照组。 */
@@ -731,10 +730,10 @@ function projectWithVerboseDiagnostics(dir: string): void {
   {
     const dir = mkdtempSync(join(tmpdir(), "nudo-vite-1089-"));
     try {
-      const id = join(dir, "entry.ts");
-      writeFileSync(id, UNRESOLVED, "utf-8");
-      const out = assembleCheckOutcome(id, UNRESOLVED);
-      const issue = out.diagnostics.find((d) => d.code === "nudo:annotation-unresolved");
+      const id = join(dir, "entry.js");
+      writeFileSync(id, UNPOSITIONED, "utf-8");
+      const out = assembleCheckOutcome(id, UNPOSITIONED);
+      const issue = out.diagnostics.find((d) => d.code === "nudo:unknown-inference");
       expect(issue, JSON.stringify(out.diagnostics)).toBeDefined();
       expect(issue!.range.start.line).toBe(0);
       expect(issue!.range.start.column).toBe(0);
@@ -746,8 +745,8 @@ function projectWithVerboseDiagnostics(dir: string): void {
     const dir = mkdtempSync(join(tmpdir(), "nudo-vite-1089-render-"));
     try {
       projectWithVerboseDiagnostics(dir);
-      const id = join(dir, "entry.ts");
-      writeFileSync(id, UNRESOLVED, "utf-8");
+      const id = join(dir, "entry.js");
+      writeFileSync(id, UNPOSITIONED, "utf-8");
 
       const plugin = nudoPlugin();
       const warns: string[] = [];
@@ -756,9 +755,9 @@ function projectWithVerboseDiagnostics(dir: string): void {
         error: (m: string) => warns.push(String(m)),
         info: (m: string) => warns.push(String(m)),
       };
-      await transformOf(plugin).call(ctx, UNRESOLVED, id);
+      await transformOf(plugin).call(ctx, UNPOSITIONED, id);
 
-      const noPos = warns.find((m) => m.includes("nudo:annotation-unresolved"));
+      const noPos = warns.find((m) => m.includes("nudo:unknown-inference"));
       expect(noPos, JSON.stringify(warns)).toBeDefined();
       // 无源位置 ⇒ 整段位置省略（既不写编造的 :1:0，也不写越界的 :0:0）
       expect(noPos).not.toContain(":1:0");

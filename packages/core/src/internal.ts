@@ -358,7 +358,6 @@ export {
   buildEntryDomain,
   entryIsolationOf,
   entryThisReceiverOf,
-  entryThisReceiverTypeTextOf,
   typeParamEnvForFunction,
   type EntryDomain,
   type EntryParamDomain,

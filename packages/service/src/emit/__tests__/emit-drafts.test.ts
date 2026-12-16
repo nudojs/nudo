@@ -1513,14 +1513,14 @@ export function add(a, b) { return a + b; }
 });
 
 describe("contract --draft — 算出来的返回值用泛化签名投影（BUG-159）", () => {
-  it("x+1 / x>1 的返回值不再显示 not projectable", async () => {
+  it("x+1 / x===1 的返回值不再显示 not projectable", async () => {
     const local = mkdtempSync(join(tmpdir(), "nudo-draft-159-"));
     try {
       const file = join(local, "calc.ts");
       writeFileSync(
         file,
-        `export function p02(x: number) { return x + 1; }
-export function p07(x: number) { return x > 1; }
+        `export function p02(x) { if (typeof x !== "number") return 0; return x + 1; }
+export function p07(x) { return x === 1; }
 `,
       );
       const r = await draftContract(file);

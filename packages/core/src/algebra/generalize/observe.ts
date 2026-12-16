@@ -1,21 +1,17 @@
 import { parseSource as babelParse } from "../parse-source.ts";
 import { abs, type Abs } from "../abs.ts";
 import { v as termVar } from "../term.ts";
-import { predToString, type Pred } from "../pred.ts";
+import { pTrue, predToString, type Pred } from "../pred.ts";
 import { formatShapeSlot } from "../format/format.ts";
-import { sameFileAnnotationEnv, type AnnotationEnv } from "../contract/ts-type-shape.ts";
 import type { RelSource } from "../hof.ts";
 import { markEntryDomainAbs } from "../objects.ts";
 import { buildSemanticIndex } from "../scan/semantic-index.ts";
-import { keepTsAstOf } from "./ast-cache.ts";
-import { annotationAbsForText } from "./annotation-domain.ts";
 import { withOptionalUndefined } from "./entry-domain.ts";
 import { extractFn } from "./extract.ts";
 import {
   defaultParamInitDomainOf,
   fnParamNodesOf,
   patternDefaultEntryDomainOf,
-  typeParamEnvOf,
 } from "./param-domains.ts";
 import type { TypeParam } from "./types.ts";
 
@@ -97,10 +93,6 @@ export function buildArgsFromAssume(
 ): Abs[] {
   const extracted = extractFn(source, fnName);
   if (!extracted) return [];
-  const annotationEnv: AnnotationEnv = {
-    ...sameFileAnnotationEnv(source),
-    typeParams: typeParamEnvOf(source, fnName),
-  };
   let defaultAst: ReturnType<typeof babelParse> | undefined;
   // 默认值初始化式可读前序形参（--abs 观察面与签名面同源同口径）
   const priorParamScope: Record<string, Abs> = {};
@@ -109,34 +101,23 @@ export function buildArgsFromAssume(
       // 界只来自用户声明（bounds）；没有声明就不写——不发明默认界。
       return abs({ k: "prim", type: "number" }, termVar(p), bounds?.get(p), "path");
     }
-    // BUG-158：`--abs` 的观察面必须与签名表 / `--json` / LSP hover 同源——
-    // 非 assume 形参的 TS 注解（`x: number`）本来就是入口域，不得一律
-    // 播种成 `any`（那会让同一函数在 `check` 与 `check --abs` 两个面
-    // 给出互斥的类型）。无注解 / 不可映射才回 any（不猜）。
-    // 与入口签名同一条域构造（nullish 精度 + 可选形参的 undefined 臂）。
-    // BUG-246：无注解默认形参取初始化式域（与签名面同源）。
     const formal = extracted.formals[i];
-    if (formal?.tsType === undefined && formal?.kind === "default") {
+    if (formal?.kind === "default") {
       defaultAst ??= babelParse(source);
       const init = defaultParamInitDomainOf(defaultAst, fnName, formal.name, priorParamScope);
       if (init !== undefined) return markEntryDomainAbs(init);
     }
-    // 同源：无注解的解构形参带默认值（`{ a, b } = {} as Opts`）在 `--abs` 观察面
-    // 也取初始化式的域，不得退 any。
-    if (formal?.tsType === undefined && formal.tsTypeNode === undefined && formal?.kind === "pattern") {
+    if (formal?.kind === "pattern") {
+      defaultAst ??= babelParse(source);
       const init = patternDefaultEntryDomainOf(
-        fnParamNodesOf(keepTsAstOf(source), fnName)[formal.index],
+        fnParamNodesOf(defaultAst, fnName)[formal.index],
         formal,
-        annotationEnv,
-        source,
         termVar(p),
       );
       if (init !== undefined) return init;
     }
-    return withOptionalUndefined(
-      annotationAbsForText(formal?.tsType, termVar(p), annotationEnv, formal?.tsTypeNode, source),
-      formal,
-    );
+    // 默认分析按纯 JS 语义：TS 类型注解不参与入口域，未约束形参为 any。
+    return withOptionalUndefined(abs({ k: "any" }, termVar(p), pTrue, "path"), formal);
   };
   const out: Abs[] = [];
   extracted.params.forEach((p, i) => {

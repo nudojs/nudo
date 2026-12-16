@@ -11,7 +11,7 @@
 
 Nudo does not restrict how you write JavaScript. It executes your code on Abs (`shape × term × pred × conf`) so you can **faithfully observe** intermediate values and results — and **validate** them with explicit contracts sharper than ordinary TypeScript types.
 
-TypeScript sources are also accepted: annotations are stripped and the code is analyzed with plain JS semantics. Use `nudo export --format dts` to publish `.d.ts` declarations for consumers (default); `--format guard|schema|standard` projects runtime validators from the same semantic layer.
+TypeScript sources are also accepted: annotations are stripped and **ignored** by analysis (no annotation-derived entry/return domains, local/class-field widening, assertions, or optional `?` — a `.ts` file behaves like the equivalent stripped `.js`); they are only read on explicit paths (`contract --from-dts` drafts, tsc declaration authority for `export --format dts`, editor display). Use `nudo export --format dts` to publish `.d.ts` declarations for consumers (default); `--format guard|schema|standard` projects runtime validators from the same semantic layer.
 
 ## Why Nudo?
 

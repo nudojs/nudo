@@ -96,18 +96,26 @@ describe("Φ-native B: scope isolation", () => {
   });
 });
 
-describe("局部 const 声明注解进声明域", () => {
-  it("const s: string = u（u 为 any）的绑定域取声明注解", () => {
+describe("局部 const/let 声明注解默认忽略（不进声明域）", () => {
+  it("const s: string = u（u 为 any）与剥离 JS 同口径：绑定域来自初始化式 u", () => {
     const r = call(`export function f(u: any) { const s: string = u; return s; }`, "f", [
       anyAbs,
     ]);
-    expect(formatAbs(r)).toMatch(/^string\b/);
+    expect(formatAbs(r)).toMatch(/^any\b/);
+    const stripped = call(`export function f(u) { const s = u; return s; }`, "f", [
+      anyAbs,
+    ]);
+    expect(formatAbs(r)).toBe(formatAbs(stripped));
   });
 
-  it("let 同写法（对照：通道本来可用）", () => {
+  it("let 同写法（同一默认语义）", () => {
     const r = call(`export function f(u: any) { let s: string = u; return s; }`, "f", [
       anyAbs,
     ]);
-    expect(formatAbs(r)).toMatch(/^string\b/);
+    expect(formatAbs(r)).toMatch(/^any\b/);
+    const stripped = call(`export function f(u) { let s = u; return s; }`, "f", [
+      anyAbs,
+    ]);
+    expect(formatAbs(r)).toBe(formatAbs(stripped));
   });
 });

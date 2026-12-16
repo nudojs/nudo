@@ -331,15 +331,15 @@ export function ref(items) {
     expect(ev?.kind).toBe("shape");
   });
 
-  it("BUG-379 源码注解的可选成员在 body-read 契约里保留 `?`", () => {
+  it("Route A：源码注解的可选标记不再进入 body-read 字段（默认分析按剥除注解的 JS 语义）", () => {
     const src = `
 export function opt(o: { a?: number; b: string }) {
   return o.a ?? o.b;
 }
 `;
     const fields = collectParamBodyReadTypes(src).get("opt")?.get("o") ?? [];
-    expect(fields.find((f) => f.field === "a")?.optional).toBe(true);
+    expect(fields.find((f) => f.field === "a")?.optional).toBeUndefined();
     expect(fields.find((f) => f.field === "b")?.optional).toBeUndefined();
-    expect(shapeDslFromFields(fields)).toContain("a?:");
+    expect(shapeDslFromFields(fields)).not.toContain("a?:");
   });
 });

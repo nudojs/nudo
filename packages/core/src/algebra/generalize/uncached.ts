@@ -15,7 +15,6 @@ import { extractFnBudget } from "../refine.ts";
 import type { LoadDepsFingerprint } from "../key/load-deps-fp.ts";
 import type { AbsModuleExports } from "../abs-modules.ts";
 import { defaultLeakBudget, type LeakBudget } from "../diagnostics/leak.ts";
-import type { AnnotationEnv } from "../contract/ts-type-shape.ts";
 import { instanceForMethodBridge } from "../bridge-instance.ts";
 import type { RunTranspiledOptions } from "../exec/run.ts";
 import { callTranspiledExportFull, noteEvalFallback } from "../exec/run.ts";
@@ -116,8 +115,6 @@ export function generalizeFromAstUncached(
     /** B run 注入包（modules/mocks/envGlobals/replacements/as）——透传
      *  runTranspiled；对象身份进 memo 键（调用方同文件内复用同一对象） */
     inject?: RunTranspiledOptions;
-    /** 宿主提供的注解解析环境（跨文件 type 声明 / 内建表）。 */
-    annotationEnv?: AnnotationEnv;
   } = {},
   /** ABS-10：跨实例摘要作用域指纹（私有通道；由 `generalizeFromAst` 判定） */
   summaryScope?: string,
@@ -173,11 +170,8 @@ export function generalizeFromAstUncached(
 
   const entryDomain = buildEntryDomain(fnName, source, formals, {
     ...(opts.file ? { file: opts.file } : {}),
-    ...(opts.annotationEnv ? { annotationEnv: opts.annotationEnv } : {}),
     termFor: (_f, i) => termVar(`${label}${i + 1}`),
   });
-  const entryAnnotationEnv = entryDomain.env;
-  const annotationUnresolved = entryDomain.unresolved;
   const typeParams: TypeParam[] = params.map((_p, i) => ({
     id: `${label}${i + 1}`,
     value: entryDomain.params[i]?.abs ?? abs({ k: "any" }, termVar(`${label}${i + 1}`), pTrue, "path"),
@@ -783,14 +777,7 @@ export function generalizeFromAstUncached(
     restIdxForArgs < 0
       ? typeParams.map((t) => t.value)
       : typeParams.flatMap((t, i) =>
-          i === restIdxForArgs
-            ? symbolicRestArgsOf(
-                formals[i]?.tsType,
-                entryDomain.env,
-                formals[i]?.tsTypeNode,
-                source,
-              )
-            : [t.value],
+          i === restIdxForArgs ? symbolicRestArgsOf() : [t.value],
         );
   const symbolic = run(
     symbolicArgs,
@@ -881,7 +868,6 @@ export function generalizeFromAstUncached(
       fnRels,
     ),
     ...(formals.length > 0 ? { formals } : {}),
-    ...(annotationUnresolved.length > 0 ? { annotationUnresolved } : {}),
     entryArgs: symbolicArgs,
     ...(entryReqs ? { entryReqs } : {}),
     ...(contractSource !== undefined ? { contractSource } : {}),

@@ -346,22 +346,13 @@ describe("dts 成员名键的可选槽保真", () => {
 });
 
 // ---------------------------------------------------------------------------
-// TS 可选形参进 dts 产物面（可省性 ≡ 源码）
+// Route A：TS 可选形参注解不产生可省性；JS 默认值仍进 dts 产物面
 // ---------------------------------------------------------------------------
-describe("TS 可选形参进 dts 产物面（可省性 ≡ 源码）", () => {
+describe("Route A：TS 可选形参注解被剥除（JS 默认值仍可选）", () => {
 /**
- * TS **可选形参** `b?: T` 的 `?` 标记在 dts 面丢失：`.d.ts` 把 `b` 印成必填
- * （消费端 **TS2554**）。
- *
- * 根因：`?` 在 strip-types 阶段就被删（不进 JS 产物），而 `FormalParam` 的
- * `kind:"id"` 位硬写 `optional: false`；`tsOptionalParams`（core）早就有正确的
- * 源码文本判据却只被字面量实参扫描使用。
- *
- * 修法：`formalParamsFromNodes(params, source)` 把 `tsOptionalParams` 的结果并进
- * `FormalParam.optional`（与 JS 默认值同一条「可省」通道）⇒ dts 的 `?` 从这
- * 一个数据源读。
- *
- * 本钉是差分口径：可省性 ≡ 源码（JS 默认值 ∪ TS `?`）。
+ * Route A：默认分析剥除全部 TS 类型注解，`.ts` 形参的 `?` 不再进入
+ * `FormalParam.optional`——与剥除注解的 `.js` 同语义（`b?: string` ⇒ 必填）。
+ * JS 默认值初始化式仍是可省性证据：`b = 2` ⇒ `b` 可选，dts 印 `b?: number`。
  */
 
 const SRC = `export function f(a: number, b?: string): string {
@@ -379,11 +370,11 @@ function formalsOf(name: string): Array<[string, boolean | undefined]> {
   return (fn.formals ?? []).map((f) => [f.kind, f.optional]);
 }
 
-  it("数据源：FormalParam.optional ≡ 源码（JS 默认值 ∪ TS `?`）；dts 面：可省位印 `?`（消费端 `f(1)` 不再 TS2554）", () => {
+  it("Route A：TS `?` 不置可选（f 的 b 必填、dts 无 `?`）；JS 默认值仍置可选（g 的 b 可选、dts 印 `b?:`）", () => {
   {
     expect(formalsOf("f")).toEqual([
       ["id", false],
-      ["id", true],
+      ["id", false],
     ]);
     expect(formalsOf("g")).toEqual([
       ["id", false],
@@ -392,10 +383,13 @@ function formalsOf(name: string): Array<[string, boolean | undefined]> {
   }
   {
     const result = analyzeFile("/test/optional-param.ts", SRC);
-    const fn = result.functions.find((x) => x.name === "f")!;
-    const lines = projectFunctionDts(fn, undefined, dtsModuleSurface(SRC)).lines.join("\n");
-    expect(lines).toMatch(/b\?:/);
-    expect(lines).not.toMatch(/b: string/);
+    const f = result.functions.find((x) => x.name === "f")!;
+    const fLines = projectFunctionDts(f, undefined, dtsModuleSurface(SRC)).lines.join("\n");
+    expect(fLines).toMatch(/f\(a: unknown, b: unknown\)/);
+    expect(fLines).not.toMatch(/b\?: string/);
+    const g = result.functions.find((x) => x.name === "g")!;
+    const gLines = projectFunctionDts(g, undefined, dtsModuleSurface(SRC)).lines.join("\n");
+    expect(gLines).toMatch(/g\(a: unknown, b\?: number\)/);
   }
 });
 
@@ -1238,63 +1232,64 @@ export const scale = fn({ x: number().gt(0), y: string() }, number());
 // ---------------------------------------------------------------------------
 // fix-16：内建下标 / 迭代器 / Object 键家族的 dts 投影
 // BUG-289 / 341 / 357 / 362 / 364 / 365 的产物面钉。
+// Route A 下夹具改用 JS 默认值初始化式提供形参域（TS 注解被剥除）。
 // ---------------------------------------------------------------------------
 describe("fix-16：内建 dts 投影（下标/迭代器/Object 键家族）", () => {
   const SRC = `
-export function idx(xs: number[], i: number) { return xs[i]; }
-export function idxStr(xs: string[], i: number) { return xs[i]; }
-export function flatN(xs: number[][]) { return xs.flat(); }
-export function flat2(xs: number[][][]) { return xs.flat(2); }
-export function valOnly(xs: string[]) { return xs.values(); }
-export function keyOnly(xs: string[]) { return xs.keys(); }
-export function entOnly(xs: string[]) { return xs.entries(); }
-export function paramVals(o: { a: number; b: string }) { return Object.values(o); }
-export function paramEnt(o: { a: number; b: string }) { return Object.entries(o); }
-export function fePairs(kv: [string, number][]): number { return Object.fromEntries(kv).a ?? 0; }
-export function matchFull(s: string) { const m = s.match(/a(b)/); return m ? m[0].length : 0; }
-export function matchGlobal(s: string) { const m = s.match(/a/g); return m ? m[0].length : 0; }
+export function idx(xs = [1], i = 0) { return xs[i]; }
+export function idxStr(xs = ["a"], i = 0) { return xs[i]; }
+export function flatN(xs = [[1]]) { return xs.flat(); }
+export function flat2(xs = [[[1]]]) { return xs.flat(2); }
+export function valOnly(xs = ["a"]) { return xs.values(); }
+export function keyOnly(xs = ["a"]) { return xs.keys(); }
+export function entOnly(xs = ["a"]) { return xs.entries(); }
+export function paramVals(o = { a: 1, b: "s" }) { return Object.values(o); }
+export function paramEnt(o = { a: 1, b: "s" }) { return Object.entries(o); }
+export function fePairs() { return Object.fromEntries([["a", 1]]).a ?? 0; }
+export function matchFull(s = "ab") { const m = s.match(/a(b)/); return m ? m[0].length : 0; }
+export function matchGlobal(s = "a") { const m = s.match(/a/g); return m ? m[0].length : 0; }
 `;
 
-  const analyzed = () => analyzeFile("/t/fix16.ts", SRC);
+  const analyzed = () => analyzeFile("/t/fix16.js", SRC);
   const dts = () => generateDts(analyzed());
 
   it("BUG-362：arr 抽象下标读发布元素类型（tsc 默认 noUncheckedIndexedAccess=off）", () => {
     const t = dts();
-    expect(t).toMatch(/function idx\(xs: number\[\], i: number\): number;/);
-    expect(t).toMatch(/function idxStr\(xs: string\[\], i: number\): string;/);
-    expect(t).not.toMatch(/function idx\(xs: number\[\], i: number\): number \| undefined;/);
+    expect(t).toMatch(/function idx\(xs\?: number\[\], i\?: number\): number;/);
+    expect(t).toMatch(/function idxStr\(xs\?: string\[\], i\?: number\): string;/);
+    expect(t).not.toMatch(/function idx\(xs\?: number\[\], i\?: number\): number \| undefined;/);
   });
 
   it("BUG-357：flat 发布展开后的元素域（T[][] → T[]；显式深度同口径）", () => {
     const t = dts();
-    expect(t).toMatch(/function flatN\(xs: number\[\]\[\]\): number\[\];/);
-    expect(t).toMatch(/function flat2\(xs: number\[\]\[\]\[\]\): number\[\];/);
+    expect(t).toMatch(/function flatN\(xs\?: number\[\]\[\]\): number\[\];/);
+    expect(t).toMatch(/function flat2\(xs\?: number\[\]\[\]\[\]\): number\[\];/);
     expect(t).not.toMatch(/\(number\[\] \| number\)\[\]/);
   });
 
   it("BUG-364：三个数组迭代器发布元素类型（不再是 IterableIterator<unknown>）", () => {
     const t = dts();
-    expect(t).toMatch(/function valOnly\(xs: string\[\]\): IterableIterator<string>;/);
-    expect(t).toMatch(/function keyOnly\(xs: string\[\]\): IterableIterator<number>;/);
-    expect(t).toMatch(/function entOnly\(xs: string\[\]\): IterableIterator<\[number, string\]>;/);
+    expect(t).toMatch(/function valOnly\(xs\?: string\[\]\): IterableIterator<string>;/);
+    expect(t).toMatch(/function keyOnly\(xs\?: string\[\]\): IterableIterator<number>;/);
+    expect(t).toMatch(/function entOnly\(xs\?: string\[\]\): IterableIterator<\[number, "a"\]>;/);
     expect(t).not.toContain("IterableIterator<unknown>");
   });
 
-  it("BUG-365：Object.values/entries 对封闭注解对象发布槽值域（不是 unknown）", () => {
+  it("BUG-365：Object.values/entries 对封闭默认对象发布槽值域（不是 unknown）", () => {
     const t = dts();
-    expect(t).toMatch(/function paramVals\(o: \{ a: number; b: string \}\): \(number \| string\)\[\];/);
-    expect(t).toMatch(/function paramEnt\(o: \{ a: number; b: string \}\): \[string, number \| string\]\[\];/);
+    expect(t).toMatch(/function paramVals\(o\?: \{ a: number; b: string \}\): \[number, string\];/);
+    expect(t).toMatch(/function paramEnt\(o\?: \{ a: number; b: string \}\): \[\[string, number\], string\[\]\];/);
     expect(t).not.toMatch(/function paramVals\([\s\S]*?\): unknown\[\];/);
   });
 
   it("BUG-289：fromEntries 的条目数组不再假 may-throw，返回位是声明值域", () => {
     const t = dts();
-    expect(t).toMatch(/function fePairs\(kv: \[string, number\]\[\]\): number;/);
+    expect(t).toMatch(/function fePairs\(\): number;/);
   });
 
   it("BUG-341：String.match 的抽象接收者发布 number（m[0] 恒 string）", () => {
     const t = dts();
-    expect(t).toMatch(/function matchFull\(s: string\): number;/);
-    expect(t).toMatch(/function matchGlobal\(s: string\): number;/);
+    expect(t).toMatch(/function matchFull\(s\?: string\): number;/);
+    expect(t).toMatch(/function matchGlobal\(s\?: string\): number;/);
   });
 });

@@ -999,21 +999,40 @@ const assumeIds = new Set(["x"]);
 
 });
 
-describe("buildArgsFromAssume — TS 形参注解播种（BUG-158）", () => {
-  it("非 assume 形参的注解成为入口 Abs（number + #path），与签名表同源", () => {
+describe("buildArgsFromAssume — Route A：TS 形参注解不播种，JS 默认值 / JSDoc 仍生效", () => {
+  it("TS 形参注解被忽略：非 assume 形参为 any（与同形 JS 同源）", () => {
     const src = `export function withAnn(x: number) { return x + 1; }`;
     const args = buildArgsFromAssume(src, "withAnn", new Set());
     expect(args).toHaveLength(1);
-    expect(args[0]!.shape.k).toBe("prim");
-    if (args[0]!.shape.k === "prim") expect(args[0]!.shape.type).toBe("number");
+    expect(args[0]!.shape.k).toBe("any");
     expect(args[0]!.conf).toBe("path");
     expect(args[0]!.term?.op).toBe("var");
   });
 
-  it("无注解形参照旧为 any（不猜）", () => {
+  it("无注解 / 无默认值的形参照旧为 any（不猜）", () => {
     const src = `export function noAnn(x) { return x + 1; }`;
     const args = buildArgsFromAssume(src, "noAnn", new Set());
     expect(args[0]!.shape.k).toBe("any");
+  });
+
+  it("JS 默认形参初始化式仍播种入口 Abs；JSDoc 可省略标记仍被识别", () => {
+    const args = buildArgsFromAssume(
+      `export function withDefault(x = 1) { return x + 1; }`,
+      "withDefault",
+      new Set(),
+    );
+    expect(args).toHaveLength(1);
+    expect(args[0]!.shape).toMatchObject({ k: "prim", type: "number" });
+
+    const r = checkSource(
+      "/t/jsd.js",
+      `/** @param {number} [x] */
+export function h(x) { return x; }
+export function caller() { return h(); }
+`,
+      pTrue,
+    );
+    expect(r.issues.filter((i) => i.code === "nudo:arg-count")).toEqual([]);
   });
 });
 

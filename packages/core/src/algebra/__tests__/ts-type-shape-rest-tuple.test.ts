@@ -154,23 +154,26 @@ describe("rest 元组读面：尾随位并入尾域（`[number, ...string[]]` �
     expect(formatShape(r.result)).toBe("number | string | undefined");
   });
 
-  it("L2 门禁：守卫入口 `guardLen` 不再报 nudo:entry-may-throw；无守卫的 `len` 是真定抛风险（原生 `len([1])` 抛）", () => {
+  it("Route A：TS 尾随 rest 元组注解被忽略，`.ts` 与剥除注解后的 `.js` 同口径（入口回落 any，三处均记 L2）", () => {
     const src = `type Tail = [number, ...string[]];
 export function len(t: Tail) { return t[1].length; }
 export function guardLen(t: Tail) { if (t.length > 1) return t[1].length; return 0; }
 export function last(t: Tail) { return t[t.length - 1]; }
 `;
+    const strippedSrc = `export function len(t) { return t[1].length; }
+export function guardLen(t) { if (t.length > 1) return t[1].length; return 0; }
+export function last(t) { return t[t.length - 1]; }
+`;
     const r = checkSource("/t/rest-tuple-reads.ts", src, pTrue);
-    const l2 = r.issues.filter((i) => i.code === "nudo:entry-may-throw").map((i) => i.fn);
-    // 守卫后位置 1 必在 ⇒ 定长 string ⇒ total
-    expect(l2).toEqual(["len"]);
-    const sig = (name: string): string | undefined =>
-      r.signatures.find((s) => s.name === name)?.display;
-    expect(sig("last")).toBe("number | string | undefined");
-    expect(sig("guardLen")).toBe("number | 0");
-    // `len`：t[1] 是 `string | undefined`（与声明 `s: string | undefined` 的成员读
-    // 同款：可能缺席位不得被吞成 exact string）
-    expect(sig("len")).toContain("throws TypeError");
+    const js = checkSource("/t/rest-tuple-reads.js", strippedSrc, pTrue);
+    const l2Of = (rep: typeof r): string[] =>
+      rep.issues.filter((i) => i.code === "nudo:entry-may-throw").map((i) => i.fn ?? "");
+    // 注解不再播种入口域：无守卫的 len 与守卫后的 guardLen / last 都落 any
+    expect(l2Of(r)).toEqual(["len", "guardLen", "last"]);
+    expect(l2Of(r)).toEqual(l2Of(js));
+    expect(r.signatures.map((s) => [s.name, s.display])).toEqual(
+      js.signatures.map((s) => [s.name, s.display]),
+    );
   });
 });
 

@@ -9,7 +9,7 @@ import { litValue as litValue___nudojs_core, formatShape as formatShape___nudojs
 import { formatShape, checkSource as checkSource_____index_ts, pTrue } from "../index.ts";
 import { enumOwnKeys, enumOwnStringKeys } from "../builtins/invariants.ts";
 import { objOf } from "../objects.ts";
-import { l2Count, sigOf } from "./nudo-constraints.ts";
+import { l2Count, sigOf, sidecarOpts as sidecarOptsOf } from "./nudo-constraints.ts";
 import { checkSource } from "../check/check.ts";
 import { hostNameAvailable } from "./builtin-coverage-registry.ts";
 import { runWithMayThrowSession, setMayThrowCollector, type MayThrowEffect } from "../diagnostics/may-throw.ts";
@@ -4454,16 +4454,34 @@ describe("负控制（区间合并的邻近形态不回归）", () => {
 // fix-16：BUG-289 Object.fromEntries 条目数组 / BUG-365 values·entries 值域
 // ---------------------------------------------------------------------------
 describe("Object.fromEntries 条目数组与键家族值域投影", () => {
-  const SRC = `
-export function feLit(): number { return Object.fromEntries([["a", 1]]).a ?? 0; }
-export function fePairs(kv: [string, number][]): number { return Object.fromEntries(kv).a ?? 0; }
-export function feRead(kv: [string, number][], k: string): number { return Object.fromEntries(kv)[k] ?? 0; }
-export function roundTrip(o: { a: number }): number { return Object.fromEntries(Object.entries(o)).a ?? 0; }
-export function paramVals(o: { a: number; b: string }) { return Object.values(o); }
-export function paramEnt(o: { a: number; b: string }) { return Object.entries(o); }
+  const SIDE = `export const kvPairs = array(shape({ 0: string(), 1: number() }));
+export const aNumber = shape({ a: number() });
+export const abValues = shape({ a: number(), b: string() });
+export const str = string();
+`;
+  const SRC = `/// @nudo:import { kvPairs, aNumber, abValues, str } from "./fix16std.nudo.js"
+/** @nudo:contract kv kvPairs */
+export function fePairs(kv) { return Object.fromEntries(kv).a ?? 0; }
+/** @nudo:contract kv kvPairs
+ * @nudo:contract k str
+ */
+export function feRead(kv, k) { return Object.fromEntries(kv)[k] ?? 0; }
+/** @nudo:contract o aNumber */
+export function roundTrip(o) { return Object.fromEntries(Object.entries(o)).a ?? 0; }
+/** @nudo:contract o abValues */
+export function paramVals(o) { return Object.values(o); }
+/** @nudo:contract o abValues */
+export function paramEnt(o) { return Object.entries(o); }
+export function feLit() { return Object.fromEntries([["a", 1]]).a ?? 0; }
 export function localVals() { const local = { a: 1, b: "s" }; return Object.values(local); }
 `;
-  const check = () => checkSource("/t/fix16obj.js", SRC, pTrue, {});
+  const check = () =>
+    checkSource(
+      "/t/fix16obj.js",
+      SRC,
+      pTrue,
+      sidecarOptsOf("fix16std.nudo.js", SIDE, "/t/fix16obj.js"),
+    );
 
   it("BUG-289：已定型条目数组不落 may-throw（fePairs / feRead / roundTrip 均 total）", () => {
     const r = check();
@@ -4492,8 +4510,8 @@ export function localVals() { const local = { a: 1, b: "s" }; return Object.valu
 
   it("BUG-365：values / entries 投影已声明槽值域（不是 unknown）", () => {
     const r = check();
-    expect(sigOf(r, "paramVals")).toBe("(number | string)[]");
-    expect(sigOf(r, "paramEnt")).toBe("[string, number | string][]");
+    expect(sigOf(r, "paramVals")).toBe("[number, string]");
+    expect(sigOf(r, "paramEnt")).toBe('[["a", number], ["b", string]]');
     // 本地字面量对照：仍是精确元组（键集封闭）
     expect(sigOf(r, "localVals")).toBe('[1, "s"]');
   });

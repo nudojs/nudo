@@ -411,21 +411,30 @@ describe("声明式可迭代形参不误判非法（string / Set / Map / 迭代�
     }
   });
 
-  it("入口分析（TSType 节点映射）同口径：报告夹具零 issue、签名全 => number", () => {
-    const r = checkSource(
-      "/t/b586/lib.ts",
-      `export function fromStr(a: string): number { return new Set(a).size; }
+  it("Route A：声明式注解不参与入口域（.ts 与剥注解 .js 同结论；显式域语义见上）", () => {
+    const annotated = `export function fromStr(a: string): number { return new Set(a).size; }
 export function fromSet(a: Set<number>): number { return new Set(a).size; }
 export function fromMap(a: Map<string, number>): number { return new Set(a).size; }
 export function cloneMap(a: Map<string, number>): number { return new Map(a).size; }
 export function fromIter(a: Set<number>): number { return new Set(a.values()).size; }
-`,
-      pTrue,
+`;
+    const stripped = `export function fromStr(a) { return new Set(a).size; }
+export function fromSet(a) { return new Set(a).size; }
+export function fromMap(a) { return new Set(a).size; }
+export function cloneMap(a) { return new Map(a).size; }
+export function fromIter(a) { return new Set(a.values()).size; }
+`;
+    const ts = checkSource("/t/b586/lib.ts", annotated, pTrue);
+    const js = checkSource("/t/b586/lib.js", stripped, pTrue);
+    expect(ts.signatures.map((s) => [s.name, s.display, s.throws])).toEqual(
+      js.signatures.map((s) => [s.name, s.display, s.throws]),
     );
-    expect(r.ok).toBe(true);
-    expect(r.issues).toEqual([]);
+    expect(ts.issues.map((i) => [i.code, i.fn])).toEqual(
+      js.issues.map((i) => [i.code, i.fn]),
+    );
     for (const fn of ["fromStr", "fromSet", "fromMap", "cloneMap", "fromIter"]) {
-      expect(r.signatures.find((s) => s.name === fn)?.display, fn).toBe("number");
+      expect(ts.signatures.find((s) => s.name === fn)?.display, fn).toBe("number throws TypeError");
+      expect(l2Count(ts, fn), fn).toBeGreaterThan(0);
     }
   });
 });

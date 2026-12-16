@@ -16,7 +16,6 @@ import {
   asAbsVal,
   absToString,
   transpileSource,
-  $lit,
   type EvalCallRecord,
 } from "../index.ts";
 
@@ -185,12 +184,14 @@ describe("bind 产物携带目标签名（形参前缀消去 / 返回类型保�
     const r = checkSource("/t/bind-sig.js", `export function f() { ${body} }`);
     return r.signatures.find((s) => s.name === "f")?.display;
   };
-  const G = `const g = (x: number, y: string): string => y;`;
+  const G = `const g = (x, y) => y;`;
 
   it("bind(null) 签名原样；bind(null, 1) 消去首参；bind(null, 1, \"b\") ⇒ 无参", () => {
-    expect(sig(`${G} return g.bind(null);`)).toBe("(number, string) => string");
-    expect(sig(`${G} return g.bind(null, 1);`)).toBe("(string) => string");
-    expect(sig(`${G} return g.bind(null, 1, "b");`)).toBe("() => string");
+    // JS 推断的目标签名（无 TS 注解）：两个形参 + 返回 string
+    const T = `const g = (x, y) => typeof y;`;
+    expect(sig(`${T} return g.bind(null);`)).toBe("(x, y) => string");
+    expect(sig(`${T} return g.bind(null, 1);`)).toBe("(y) => string");
+    expect(sig(`${T} return g.bind(null, 1, "b");`)).toBe('() => "string"');
   });
 
   it("length = 目标 length − 已绑定实参数（下限 0）", () => {
@@ -222,15 +223,11 @@ describe("bind 产物携带目标签名（形参前缀消去 / 返回类型保�
 });
 
 /**
- * 函数**声明**的源码注解随签名戳进值位置。声明转译后是宿主函数：值位置
- * （别名 / `bind` 结果 / dts 常量形态）此前只剩 `fn.length` / `fn.name` ⇒
- * `(arg0: unknown) => unknown`。戳 `$fnSigStamp(<名>, {…纯数据…})` 提升在
- * **语句表顶部**（任何语句之前执行）、按**函数值**键控——两条规定各钉一组：
- * - 先用后声明（模块顶层 / 函数体内）在读到声明之前就是完整签名；
- * - 名字被重赋值后戳不跟新值走（声明位的戳晚于在先的重赋值 ⇒ 会盖到新值上）。
+ * Route A：默认分析剥除 TS 类型注解，函数声明的注解不再生成 `$fnSigStamp`。
+ * 值位置（别名 / bind 结果 / generator / async）与剥离注解的 `.js` 同口径，
+ * 只按宿主函数的 JS 事实（length / name）建门面。
  */
-describe("函数声明的签名戳（先用后声明 / 函数体内 / 重赋值 / 提升位）", () => {
-  const NUMBER = "number #exact";
+describe("函数声明的 TS 注解默认忽略（不发射签名戳）", () => {
   /** 值位置函数的签名事实（形参名 / 形参域 / 返回域） */
   const sigOf = (v: unknown) => {
     const shape = (asAbsVal(v) as { shape: { params?: string[]; paramTypes?: Abs[]; returnType?: Abs } }).shape;
@@ -243,44 +240,45 @@ describe("函数声明的签名戳（先用后声明 / 函数体内 / 重赋值 
   const exportOf = (src: string, name: string): unknown => (runTranspiled(src) as Record<string, unknown>)[name];
   /** 转译产物的语句表（去掉说明注释 + 运行时 import 行那一段） */
   const stmtsText = (src: string): string => transpileSource(src).split("\n\n").slice(1).join("\n\n");
-  /** tuple Abs 的元素 Abs */
-  const tupleAbsEls = (v: unknown): Abs[] => (asAbsVal(v) as { shape: { elements: Abs[] } }).shape.elements;
   const stampLines = (src: string): string[] => stmtsText(src).split("\n").filter((l) => l.includes("$fnSigStamp("));
-  /**
-   * 一行里的自由标识符（对绑定的引用）。不算：JSON 串（键名 / 字符串字面量
-   * 类型 / 形参名）、字面量关键字、对象裸键名。
-   */
-  const freeIdents = (line: string): string[] => [
-    ...new Set(
-      line
-        .replace(/"(?:[^"\\]|\\.)*"/g, '""')
-        .replace(/\b(?:true|false|null|undefined)\b/g, "")
-        .replace(/(?<![\w$".])[A-Za-z_$][\w$]*\s*:(?!:)/g, "")
-        .match(/(?<![\w$.])[A-Za-z_$][\w$]*/g) ?? [],
-    ),
-  ];
 
-  const TOP_LEVEL = `export const bound = f.bind(null);
+  const TS_SRC = `export const bound = f.bind(null);
 export const alias = f;
 export function f(x: number): number { return x; }
+export function outer() {
+  const bound = inner.bind(null);
+  function inner(x: number): number { return x; }
+  return bound;
+}
+export function* gen(x: number): Generator<number> { yield x; }
+export async function af(x: number): Promise<number> { return x; }
+`;
+  const JS_SRC = `export const bound = f.bind(null);
+export const alias = f;
+export function f(x) { return x; }
+export function outer() {
+  const bound = inner.bind(null);
+  function inner(x) { return x; }
+  return bound;
+}
+export function* gen(x) { yield x; }
+export async function af(x) { return x; }
 `;
 
-  it("模块顶层先用后声明：bind 结果与别名都带声明的签名", () => {
-    expect(sigOf(exportOf(TOP_LEVEL, "bound"))).toEqual({ params: ["x"], ptypes: [NUMBER], ret: NUMBER });
-    expect(sigOf(exportOf(TOP_LEVEL, "alias"))).toEqual({ params: ["x"], ptypes: [NUMBER], ret: NUMBER });
-  });
-
-  it("戳提升在语句表顶部、先于第一条语句；运行时 import 行带算子", () => {
-    const lines = stampLines(TOP_LEVEL);
-    expect(lines).toHaveLength(1);
-    expect(lines[0]!.startsWith('$fnSigStamp(f, { params: ["x"], paramTypes: [{ "shape": { "k": "prim", "type": "number" }')).toBe(
-      true,
+  it("TS 注解默认忽略：不发射 $fnSigStamp，.ts 与剥离 JS 签名面一致（先用后声明 / 函数体内 / generator / async）", () => {
+    expect(stampLines(TS_SRC)).toEqual([]);
+    expect(transpileSource(TS_SRC)).toBe(transpileSource(JS_SRC));
+    const tsExports = runTranspiled(TS_SRC) as Record<string, unknown>;
+    const jsExports = runTranspiled(JS_SRC) as Record<string, unknown>;
+    for (const name of ["f", "bound", "alias", "gen", "af"]) {
+      expect(sigOf(tsExports[name])).toEqual(sigOf(jsExports[name]));
+    }
+    expect(sigOf(callTranspiledExportFull(runTranspiled(TS_SRC), "outer", []).result)).toEqual(
+      sigOf(callTranspiledExportFull(runTranspiled(JS_SRC), "outer", []).result),
     );
-    const stmts = stmtsText(TOP_LEVEL).split("\n");
-    expect(stmts[0]).toBe(lines[0]);
-    // 无注解 / 无声明的产物里没有任何戳（下方逐字节 golden 另钉）
-    expect(stmts.indexOf(lines[0]!)).toBeLessThan(stmts.findIndex((l) => l.startsWith("export let bound = ")));
-    expect(transpileSource(TOP_LEVEL).split("\n").find((l) => l.startsWith("import {"))).toContain("$fnSigStamp");
+    // 值位置只有宿主函数的 length / name，不带声明域 / 返回域
+    expect(sigOf(tsExports["bound"])).toEqual({ params: ["_a0"], ptypes: [], ret: undefined });
+    expect(sigOf(tsExports["alias"])).toEqual({ params: ["arg0"], ptypes: [], ret: undefined });
   });
 
   it("无注解的函数声明：不发戳，产物逐字节不变", () => {
@@ -302,98 +300,13 @@ export function f(x) { return x; }
     );
   });
 
-  it("名字被重赋值 ⇒ 戳不跟新函数值走", () => {
+  it("重赋值后不注入 TS 注解签名：仍按 JS 值观察", () => {
     const src = `function other(y) { return y; }
 f = other;
 export const q = f;
 export function f(x: number): number { return x; }
 `;
-    // `q` 的值是 `other`：形参名取自 `other.length`，没有 `f` 的形参域 / 返回域
+    // `q` 的值是 `other`：形参名取自宿主函数的 length，没有 f 的注解域
     expect(sigOf(exportOf(src, "q"))).toEqual({ params: ["arg0"], ptypes: [], ret: undefined });
-  });
-
-  it("戳按函数值键控：同进程先分析带注解的 A 再分析同名的 B，B 不带 A 的签名", () => {
-    const a = runTranspiled(`export const p = f;
-export function f(x: number): number { return x; }
-`);
-    const b = runTranspiled(`export const p = f;
-export function f(x) { return x; }
-`);
-    expect(sigOf((a as Record<string, unknown>)["p"]).ptypes).toEqual([NUMBER]);
-    // B 没有戳：门面只认得宿主函数的 length ⇒ 形参名是 `arg0`
-    expect(sigOf((b as Record<string, unknown>)["p"])).toEqual({ params: ["arg0"], ptypes: [], ret: undefined });
-  });
-
-  it("函数体内先用后声明：声明之前取到的 bind 结果已带签名", () => {
-    const ex = runTranspiled(`export function outer() {
-  const bound = inner.bind(null);
-  function inner(x: number): number { return x; }
-  return bound;
-}
-`);
-    expect(sigOf(callTranspiledExportFull(ex, "outer", []).result)).toEqual({
-      params: ["x"],
-      ptypes: [NUMBER],
-      ret: NUMBER,
-    });
-  });
-
-  it("generator / async 声明与早退拆分：戳落在真正导出的函数值上", () => {
-    const src = `export function pick(b: boolean) {
-  if (b) return 1;
-  function early(x: number): number { return x; }
-  function* gen(x: number): Generator<number> { yield x; }
-  return [early.bind(null), gen(1)];
-}
-export const it = gen(1);
-export function* gen(x: number): Generator<number> { yield x; }
-export const p = af(2);
-export async function af(x: number): Promise<number> { return x; }
-`;
-    const ex = runTranspiled(src);
-    const els = tupleAbsEls(callTranspiledExportFull(ex, "pick", [$lit(false)]).result);
-    expect(els).toHaveLength(2);
-    expect(sigOf(els[0])).toEqual({ params: ["x"], ptypes: [NUMBER], ret: NUMBER });
-    expect(absToString(els[1]!)).toContain("next: fn()");
-    expect(sigOf(exportOf(src, "gen")).ptypes).toEqual([NUMBER]);
-    expect(absToString(exportOf(src, "it") as Abs)).toContain("next: fn()");
-    expect(sigOf(exportOf(src, "af")).ptypes).toEqual([NUMBER]);
-    expect(absToString(exportOf(src, "p") as Abs)).toBe("promise<number> #path");
-  });
-
-  it("提升戳是纯数据：行上除算子与声明自身的名字外没有标识符（含非有限数字面量类型）", () => {
-    const src = `export const use = () => [h(1), w(1), d(1), q(1), r(1), t(1), u(1), c(1), z(1), g(1), a(1), inf(1), neg(1), big(1)];
-export function outer(b: boolean) {
-  const out = [];
-  { function h(a: number): number { return a; } out.push(h); }
-  if (b) { function t(a: number): number { return a; } out.push(t); }
-  try { function u(a: number): number { return a; } out.push(u); } catch (e) { function c(a: number): number { return a; } out.push(c); } finally { function z(a: number): number { return a; } out.push(z); }
-  return out;
-}
-export function run(xs: number[]) {
-  const out = [];
-  for (const x of xs) { function w(a: number): number { return a; } out.push(w); }
-  while (xs.length) { function d(a: number): number { return a; } out.push(d); break; }
-  for (let i = 0; i < 1; i++) { function q(a: number): number { return a; } out.push(q); }
-  for (const k in xs) { function r(a: number): number { return a; } out.push(r); }
-  return out;
-}
-export function* g(x: number): Generator<number> { yield x; }
-export async function a(x: number): Promise<number> { return x; }
-export function inf(x: 1e999): number { return x; }
-export function neg(x: -1e999): number { return x; }
-export function big(x: 9007199254740993n): 1n { return x; }
-`;
-    const lines = stampLines(src);
-    expect(lines.length).toBeGreaterThanOrEqual(12);
-    for (const line of lines) {
-      const name = /^\s*\$fnSigStamp\(([\w$]+), /.exec(line)?.[1];
-      expect(name, line).toBeDefined();
-      expect(freeIdents(line).sort(), line).toEqual(["$fnSigStamp", name].sort());
-    }
-    // 非有限数在 `entryAbsLiteralSourceOf` 里是全局读点（Infinity）⇒ 提升戳改成算术字面量
-    expect(lines.some((l) => l.startsWith("$fnSigStamp(inf, ") && l.includes('"value": (1/0)'))).toBe(true);
-    expect(lines.some((l) => l.startsWith("$fnSigStamp(neg, ") && l.includes('"value": -(1/0)'))).toBe(true);
-    expect(lines.some((l) => l.startsWith("$fnSigStamp(big, ") && l.includes('"value": 9007199254740993n'))).toBe(true);
   });
 });

@@ -39,10 +39,8 @@ export function locFromNode(node: Node): SourceLocation {
 /**
  * 形参表面（formal param surface）。
  *
- * Bug 479：`.ts` 源的形参带**声明类型文本**（`FormalParam.tsType`，来自剥除
- * pass 的旁路 `nudoTypeText`）⇒ 推断面（entry@ 实参）与产物面（dts 参数位）
- * 据此读回用户在源码里写下的类型。无注解（.js 源 / 未标注）⇒ 无 `tsType`
- * ⇒ 两个面都走既有路径（any / case-widen），行为不变。
+ * Route A：默认解析剥除 TS 注解且不保留旁路 ⇒ `FormalParam.tsType` 恒缺省，
+ * 形参表面与 `.js` 同形（类型注解不进入入口域或 dts 参数面）。
  */
 export function extractFormals(node: Node, source?: string): FormalParam[] {
   const fn = node.type === "ExportDefaultDeclaration" ? node.declaration : node;

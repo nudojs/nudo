@@ -122,73 +122,47 @@ describe("nudo check gate: real-world regression (slots prototype leak / guarded
 });
 
 /**
- * 签名行**返回位**与形参位同一条截断规则：声明返回域落在类型展开的截断位
- * （递归类型的有界展开）⇒ 印注解原文，不印展开。此前只有形参位压缩，返回位
- * 仍是整段有界展开（dogfood 上单行 8.6 KB）。
- *
- * Invariants:
- * - 未截断的返回位照旧印推断域；
- * - 推断域可能 `undefined` 而注解没说 ⇒ 并上 `| undefined`；注解自己已含 ⇒ 不重复；
- * - may-throw 的 `actual` 行与 signatures 行同源；其余诊断行不受影响。
+ * Route A：默认分析剥除 TS 注解——声明返回类型不再进入签名显示 / returnType，
+ * `.ts` 与剥离 JS 的推断结果一致。
  */
-describe("check 签名行返回位：截断的声明域印注解原文（与形参位同源）", () => {
-  const SRC = `type Tree = { l: Tree; r: Tree; v: number };
-function boom(): never {
-  throw new RangeError("neg");
-}
+describe("check 签名行：TS 返回注解默认忽略（与形参注解同口径）", () => {
+  const TS_SRC = `type Tree = { l: Tree; r: Tree; v: number };
 export function grow(t: Tree): Tree {
   return { l: t, r: t, v: 1 };
-}
-export function maybeGrow(t: Tree): Tree | undefined {
-  if (!t) return undefined;
-  return t;
-}
-export function implicit(t: Tree | undefined): Tree {
-  if (t) return t;
-}
-export function risky(t: Tree): Tree {
-  if (t.v < 0) boom();
-  return t;
 }
 export function plain(n: number): number {
   return n + 1;
 }
-const arrow = (t: Tree): Tree => t;
-export { arrow };
-export default (t: Tree): Tree => t;
+`;
+  const JS_SRC = `export function grow(t) {
+  return { l: t, r: t, v: 1 };
+}
+export function plain(n) {
+  return n + 1;
+}
 `;
 
-  it("截断的返回位印注解原文；未截断的照旧印域；报告行与记录同源", () => {
-    const r = checkSource("/sig-return.ts", SRC, pTrue, {});
-    const byName = new Map(r.signatures.map((s) => [s.name, s]));
-    // 形参位（既有规则）：截断 ⇒ 注解原文
-    expect(byName.get("grow")!.paramTypes).toEqual(["Tree"]);
-    // 返回位：同一规则
-    expect(byName.get("grow")!.returnType).toBe("Tree");
-    expect(byName.get("grow")!.display).toBe("Tree");
-    // 注解自己已含 undefined ⇒ 不重复并
-    expect(byName.get("maybeGrow")!.returnType).toBe("Tree | undefined");
-    // 推断域可能 undefined（有不带 return 的路径）而注解没说 ⇒ 并上
-    expect(byName.get("implicit")!.returnType).toBe("Tree | undefined");
-    // 函数表达式 / 箭头 / export default 同样定位得到声明返回注解
-    expect(byName.get("arrow")!.returnType).toBe("Tree");
-    expect(byName.get("default")!.returnType).toBe("Tree");
-    // 未截断：无 returnType，照旧印域
-    expect(byName.get("plain")!.returnType).toBeUndefined();
-    expect(byName.get("plain")!.display).toBe("number");
-    expect(byName.get("boom")!.display).toBe("never");
-
-    const lines = formatCheckReport(r).split("\n");
-    const sigLine = (name: string): string | undefined =>
-      lines.find((l) => l.startsWith(`  ${name}(`));
-    expect(sigLine("grow")).toBe("  grow(t: Tree) => Tree");
-    expect(sigLine("risky")).toBe("  risky(t: Tree) => Tree  throws RangeError");
-    expect(sigLine("plain")).toBe("  plain(n: number) => number");
-    // may-throw 的 actual 行同源
-    const mayThrow = r.issues.find((i) => i.code === "nudo:entry-may-throw");
-    expect(mayThrow?.actual).toBe("risky(t: Tree) => Tree    throws RangeError");
-    expect(lines.find((l) => l.trimStart().startsWith("actual:"))).toBe(
-      "      actual:   risky(t: Tree) => Tree    throws RangeError",
-    );
+  it("声明返回注解不进入 returnType / display；.ts 与剥离 JS 同结果", () => {
+    const face = (file: string, src: string) => {
+      const r = checkSource(file, src, pTrue, {});
+      return {
+        signatures: r.signatures.map((s) => ({
+          name: s.name,
+          display: s.display,
+          paramTypes: s.paramTypes,
+          returnType: s.returnType,
+        })),
+        issues: r.issues.map((i) => ({
+          code: i.code,
+          severity: i.severity,
+          message: i.message,
+          fn: i.fn,
+        })),
+      };
+    };
+    const ts = face("/sig-return.ts", TS_SRC);
+    const js = face("/sig-return.js", JS_SRC);
+    expect(ts).toEqual(js);
+    for (const s of ts.signatures) expect(s.returnType).toBeUndefined();
   });
 });

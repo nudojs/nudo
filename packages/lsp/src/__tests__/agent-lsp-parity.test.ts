@@ -376,11 +376,11 @@ describe("agent whatIf 文本与 CLI --what-if 同源", () => {
   const WI = `export const answer = 42;
 export const name = "nudo";
 
-export function add(a: number, b: number): number {
+export function add(a = 1, b = 1) {
   return a + b;
 }
 
-export const arrow = (v: string): string => v.toUpperCase();
+export const arrow = (v = "x") => v.toUpperCase();
 `;
   const run = (target: string, name: string, type: string) =>
     whatIf(
@@ -395,7 +395,7 @@ export const arrow = (v: string): string => v.toUpperCase();
     );
     // CLI：check wi.ts --what-if answer:string --target arrow
     expect((await run("arrow", "answer", "string")).content[0]!.text).toBe(
-      'Type of "arrow": (string) => string  #exact\nBindings applied: answer: string',
+      'Type of "arrow": (v) => string  #exact\nBindings applied: answer: string',
     );
     // 审计原始复现形态：不带绑定（改前 `Type of "add": (a, b) => ?  #exact`）
     const bare = await whatIf({ file: "/t/e5/wi.ts", target: "add", source: WI }, { readFile: () => WI });

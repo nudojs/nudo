@@ -11,7 +11,7 @@
  */
 
 import type { parseSource as parse } from "../parse-source.ts";
-import { identBoundaryRegex, stripStringsKeepComments } from "../format/code-text.ts";
+import { stripStringsKeepComments } from "../format/code-text.ts";
 import { extractFileEnvNames } from "../directive-scan.ts";
 import {
   getAbsCallBudgetStats,
@@ -28,12 +28,6 @@ import { LOOP_TRUNCATION_LABEL } from "../exec/runtime/loop-budget.ts";
 import {
   TYPE_EXPANSION_BUDGET_LABEL,
   TYPE_RECURSION_LABEL_PREFIX,
-  absTypeForTsAnnotation,
-  importedTypeRefsForSource,
-  importedTypesForSource,
-  sameFileAnnotationEnv,
-  tsTypeNodeOfText,
-  type AnnotationEnv,
 } from "../contract/ts-type-shape.ts";
 import type { AbsAssignRecord, AbsCallRecord } from "../ast-records.ts";
 import { contractSegmentLocs } from "../refine.ts";
@@ -67,7 +61,7 @@ import {
   invariantConsumed,
   resetAssumeConsumed,
 } from "../assume-ledger.ts";
-import { extractFn, generalizeFromAst, typeParamEnvForFunction } from "../generalize.ts";
+import { extractFn, generalizeFromAst } from "../generalize.ts";
 import { formalParamSignatureNames } from "../format/param-surface.ts";
 import { canSkipLiteralCallScan } from "../key/fn-fp.ts";
 import {
@@ -104,8 +98,6 @@ import {
   isDefaultExportName,
   formatEntrySigLine,
   formatEntryParamType,
-  declaredReturnTypeOf,
-  declaredReturnTextOf,
   findFnLoc,
   formatSigCached,
 } from "./check-signatures.ts";
@@ -578,33 +570,6 @@ function checkSourceInner(
   // 签名行的「有声明面」判据（见 synthetic 分支）：类入口名一次算好
   //（入口表的 `class` 形态 = 以类声明名导出的类）。
   const localClassEntries = new Set(entryInfos.filter((e) => e.form === "class").map((e) => e.name));
-  // 返回注解映射失败诊断的导入表兜底：调用方没给 annotationEnv（库内
-  // checkSource / 导出面 check 通道）时按 loadModule 拼一次同源导入表，
-  // 避免把可解析的导入类型误报成不可解析。懒建：无返回注解零成本。
-  let fallbackReturnAnnotationEnv: AnnotationEnv | undefined;
-  const returnAnnotationBaseEnv = (): AnnotationEnv | undefined => {
-    if (opts.annotationEnv !== undefined) return opts.annotationEnv;
-    if (fallbackReturnAnnotationEnv !== undefined) return fallbackReturnAnnotationEnv;
-    const loadModule = opts.loadModule;
-    if (loadModule === undefined) return undefined;
-    const fromFile = opts.fromFile ?? filePath;
-    try {
-      const tables = importedTypesForSource(source, (spec) => loadModule(spec, fromFile));
-      fallbackReturnAnnotationEnv = {
-        ...(tables.namedTexts.size > 0 || tables.namedNodes.size > 0
-          ? { namedTypes: tables.namedTexts, namedTypeNodes: tables.namedNodes }
-          : {}),
-        ...(tables.inlineTexts.size > 0 || tables.inlineNodes.size > 0
-          ? { importTypes: tables.inlineTexts, importTypeNodes: tables.inlineNodes }
-          : {}),
-      };
-    } catch {
-      // 诊断面不得因导入表装配失败打断 check：当作环境不完整（调用方缺
-      // annotationEnv 时下方不据此误报返回注解不可解析）。
-      fallbackReturnAnnotationEnv = {};
-    }
-    return fallbackReturnAnnotationEnv;
-  };
   for (const name of names) {
     // #152：@nudo:assume 校验 + 入口前提种子（无 assume → undefined，零行为变化）
     const assumePhi = assumePremisesPhiOf(name, source, file, issues);
@@ -715,7 +680,6 @@ function checkSourceInner(
         sidecarFp,
         modules: opts.modules,
         ...(checkOpts.inject ? { inject: checkOpts.inject } : {}),
-        ...(opts.annotationEnv ? { annotationEnv: opts.annotationEnv } : {}),
       }),
     );
     if (!g) {
@@ -787,49 +751,6 @@ function checkSourceInner(
       (name.includes(".") && entryNames.has(name));
     // L2 入口 throws：any/nullish 危险操作的效果（design-cli-semantics §3）
     let throwsDisplay: string | undefined;
-    // 声明返回注解原文：返回域落在类型展开截断位时替代展开上屏（与形参位同源）
-    const declaredReturn = declaredReturnTextOf(file, name);
-    if (declaredReturn !== undefined) {
-      const parsedReturn = tsTypeNodeOfText(declaredReturn, "return");
-      // 调用方没给 annotationEnv 且注解可能引用导入类型时，core 自身的 loader
-      // 兜底可能解析不到（扩展名 / tsconfig paths）⇒ 不把「解析环境不完整」
-      // 误报成「注解不可解析」；CLI check 恒带完整 annotationEnv，分析器面
-      // 另有 service 的完整导入表诊断。
-      const returnMayUseImport =
-        opts.annotationEnv === undefined &&
-        (() => {
-          const refs = importedTypeRefsForSource(source);
-          if (refs.inline.length > 0 && /\bimport\s*\(/.test(declaredReturn)) return true;
-          return [...refs.named.map((r) => r.local), ...refs.namespaces.map((r) => r.local)].some((local) =>
-            new RegExp(identBoundaryRegex(local)).test(declaredReturn),
-          );
-        })();
-      const baseEnv = opts.annotationEnv ?? (returnMayUseImport ? returnAnnotationBaseEnv() : undefined);
-      const returnEnv: AnnotationEnv = {
-        ...sameFileAnnotationEnv(source, baseEnv),
-        typeParams: typeParamEnvForFunction(source, name),
-      };
-      const mappedReturn = absTypeForTsAnnotation(
-        { text: declaredReturn, node: parsedReturn.node },
-        returnEnv,
-        source,
-      );
-      if (mappedReturn === undefined && !returnMayUseImport) {
-        const loc = findFnLoc(file, name);
-        issues.push({
-          severity: "warning",
-          code: DIAG.annotationUnresolved,
-          message: `${name}: unresolved type annotation (return domain falls back to observed inference)`,
-          actual: declaredReturn,
-          expected: "a TypeScript return type resolvable from the annotation environment",
-          suggestion:
-            "use a supported inline form, declare the type in the same file, or add its module to the analysis",
-          fn: name,
-          ...(loc.line !== undefined ? { line: loc.line } : {}),
-          ...(loc.column !== undefined ? { column: loc.column } : {}),
-        });
-      }
-    }
     if (isEntry && entryThrowsMode !== "off") {
       const effects = runSeeded(() => collectEntryMayThrows(source, name, g, file, phi, checkOpts));
       // 展示层始终上屏未过滤 throws（门禁过滤 ≠ 藏事实）
@@ -838,7 +759,7 @@ function checkSourceInner(
       const remaining = filterGateThrows(effects, declared, ignoreThrows);
       const gateDisplay = formatThrowsAbs(mayThrowEffectsToAbs(remaining));
       if (gateDisplay && remaining.length > 0) {
-        const sigLine = (): string => formatEntrySigLine(name, g, gateDisplay, declaredReturn);
+        const sigLine = (): string => formatEntrySigLine(name, g, gateDisplay);
         const issue = pushEntryMayThrowIssue(name, gateDisplay, remaining, sigLine());
         if (fnTrials.hasPending(g.symbolic)) fnTrialTextRefreshers.push(() => { issue.actual = sigLine(); });
       }
@@ -856,16 +777,10 @@ function checkSourceInner(
     // design §2：无约束 = any（缺 value 或真 any）；真 unknown = 引擎债，不得伪装成 any。
     // 截断的声明域印注解原文——与签名行 / actual 行同源（formatEntryParamType）。
     const paramTypes = g.typeParams.map((_, i) => formatEntryParamType(g, i));
-    // 返回位同一条截断规则：声明返回域截断 ⇒ 注解替代串（returnType，报告面
-    // 据此不再重渲 abs）；未截断时即格式化的 display。
-    const returnType = declaredReturnTypeOf(g, declaredReturn);
-    const signatureFace = (f: { display: string; detail: string }): { display: string; detail: string } => {
-      const ret = declaredReturnTypeOf(g, declaredReturn) ?? f.display;
-      return {
-        display: throwsDisplay ? `${ret} throws ${throwsDisplay}` : ret,
-        detail: f.detail,
-      };
-    };
+    const signatureFace = (f: { display: string; detail: string }): { display: string; detail: string } => ({
+      display: throwsDisplay ? `${f.display} throws ${throwsDisplay}` : f.display,
+      detail: f.detail,
+    });
     const face = pendingTrial
       ? { display: "", detail: "" }
       : signatureFace(formatSigCached(g.symbolic, name));
@@ -877,7 +792,6 @@ function checkSourceInner(
           ? formalParamSignatureNames(g.formals)
           : g.params,
       paramTypes,
-      ...(returnType !== undefined ? { returnType } : {}),
       abs: g.symbolic,
       display: face.display,
       detail: face.detail,
@@ -896,19 +810,6 @@ function checkSourceInner(
       });
     }
 
-    // 注解解析单层：有源码注解但映射失败 ⇒ 入口域回落 any 是**已知精度
-    // 损失**，不是无约束。把名字打到诊断面，避免用户把 any 当成声明结果。
-    if (g.annotationUnresolved && g.annotationUnresolved.length > 0) {
-      issues.push({
-        severity: "warning",
-        code: DIAG.annotationUnresolved,
-        message: `${name}: unresolved type annotation (entry domain falls back to any)`,
-        actual: g.annotationUnresolved.join(", "),
-        expected: "a TypeScript type resolvable from the annotation environment",
-        suggestion:
-          "use a supported inline form, declare the type in the same file, or add its module to the analysis",
-      });
-    }
     // 真 unknown = 推导失败（design §2 / §5）：返回位或参数位都要报引擎债。
     // **预算截断不是推导失败**：已有 nudo:recursion-truncated / fork-truncated，
     // 不得再叠 nudo:unknown-inference（否则 agent 会去修不存在的引擎债）。

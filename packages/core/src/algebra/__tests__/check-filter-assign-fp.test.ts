@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { checkSource, pTrue } from "../index.ts";
-import { sigOf } from "./nudo-constraints.ts";
+import { sigOf, sidecarOpts } from "./nudo-constraints.ts";
 import { DIAG } from "../diagnostics/diag-codes.ts";
 import { checkIssuesFromDiagnostics } from "../check/check-report.ts";
 
@@ -23,6 +23,19 @@ function errorCodes(path: string, source: string): string[] {
   const r = checkSource(path, source, pTrue, { entryThrows: "off" });
   return r.issues.filter((i) => i.severity === "error").map((i) => i.code);
 }
+
+const SIDE = `
+export const str = string();
+export const numOrStrArr = array(union(number(), string()));
+export const optNum = shape({ a: number().optional() });
+export const undef = lit(undefined);
+export const nul = lit(null);
+export const strOrUndef = union(string(), lit(undefined));
+`;
+const sideOpts = sidecarOpts("std-filter-fp", SIDE);
+const HOF_IMP = `/// @nudo:import { numOrStrArr, optNum } from "./std-filter-fp.nudo.js"\n`;
+const NULLISH_SIG_IMP = `/// @nudo:import { undef, nul, strOrUndef } from "./std-filter-fp.nudo.js"\n`;
+const PATH_IMP = `/// @nudo:import { str } from "./std-filter-fp.nudo.js"\n`;
 
 describe("check: loop push-join binding reassigned to filter result (semver shape)", () => {
   it("map(...).filter(...) reassignment must not assign-mismatch", () => {
@@ -77,31 +90,71 @@ describe("check: loop push-join binding reassigned to filter result (semver shap
 
   it("类型谓词回调 / tuple filter / keyof 下标 / 可选调用 / hasOwn 可选槽的结果域", () => {
     const r = checkSource(
-      "/t/hof-optional.ts",
-      `export function filterNums(xs: (number | string)[]) {
+      "/t/hof-optional.js",
+      `${HOF_IMP}/**
+ * @nudo:contract xs numOrStrArr
+ */
+export function filterNums(xs) {
   return xs.filter((x): x is number => typeof x === "number");
 }
-export function findNum(xs: (number | string)[]) {
+/**
+ * @nudo:contract xs numOrStrArr
+ */
+export function filterNumsStrip(xs) {
+  return xs.filter((x) => typeof x === "number");
+}
+/**
+ * @nudo:contract xs numOrStrArr
+ */
+export function findNum(xs) {
   return xs.find((x): x is number => typeof x === "number");
 }
-export function filterTuple(t: [number, string]) {
-  const kept = t.filter((x): x is number => typeof x === "number");
-  return kept[5];
+/**
+ * @nudo:contract xs numOrStrArr
+ */
+export function findNumStrip(xs) {
+  return xs.find((x) => typeof x === "number");
 }
-export function pickKey(o: { a: number; b: string }, k: keyof { a: number; b: string }) {
+export function filterTuple() {
+  const n = Math.random();
+  const s = String(Math.random());
+  const t = [n, s];
+  const kept = t.filter((x): x is number => typeof x === "number");
+  return kept[0];
+}
+export function filterTupleStrip() {
+  const n = Math.random();
+  const s = String(Math.random());
+  const t = [n, s];
+  const kept = t.filter((x) => typeof x === "number");
+  return kept[0];
+}
+export function pickKey() {
+  const o = { a: Math.random(), b: String(Math.random()) };
+  const k = Math.random() < 0.5 ? "a" : "b";
   return o[k];
 }
-export function optDirect(o: { m?: () => number }) {
+export function optDirect() {
+  const o = { m: Math.random() < 0.5 ? () => Math.random() : undefined };
   return o.m?.();
 }
-export function hasOpt(o: { a?: number }) {
+/**
+ * @nudo:contract o optNum
+ */
+export function hasOpt(o) {
   return Object.hasOwn(o, "a");
 }
 `,
       pTrue,
+      sideOpts,
     );
-    expect(sigOf(r, "filterNums")).toBe("number[]");
-    expect(sigOf(r, "findNum")).toBe("number | undefined");
+    // Route A：TS 类型谓词回调注解被忽略 ⇒ 结果域与剥除注解的 JS 一致
+    expect(sigOf(r, "filterNums")).toBe(sigOf(r, "filterNumsStrip"));
+    expect(sigOf(r, "findNum")).toBe(sigOf(r, "findNumStrip"));
+    expect(sigOf(r, "filterTuple")).toBe(sigOf(r, "filterTupleStrip"));
+
+    expect(sigOf(r, "filterNums")).toBe("(number | string)[]");
+    expect(sigOf(r, "findNum")).toBe("number | string | undefined");
     expect(sigOf(r, "filterTuple")).toMatch(/number/);
     expect(sigOf(r, "pickKey")).toBe("number | string");
     expect(sigOf(r, "optDirect")).toBe("undefined | number");
@@ -109,7 +162,7 @@ export function hasOpt(o: { a?: number }) {
     expect(r.summary.errors).toBe(0);
   });
 
-  it("局部声明注解 / new Array<T> / namespace 运行时对象", () => {
+  it("局部声明注解 / new Array<T> 被忽略（与剥除注解的 JS 同口径）；namespace 运行时对象保留", () => {
     const r = checkSource(
       "/t/decl-array-ns.ts",
       `export function local(): string { let x: string | number = 1; x = "abcd"; return x; }
@@ -123,10 +176,31 @@ export function useNS(): number { return NS.f(); }
 `,
       pTrue,
     );
-    expect(r.summary.errors).toBe(0);
+    const js = checkSource(
+      "/t/decl-array-ns.js",
+      `export function local() { let x = 1; x = "abcd"; return x; }
+export function newArr() { return new Array(3).fill(0); }
+export namespace NS {
+  export const x = 1;
+  export function f() { return 2; }
+}
+export function nsX() { return NS.x; }
+export function useNS() { return NS.f(); }
+`,
+      pTrue,
+    );
+    expect(r.signatures.map((s) => [s.name, s.paramTypes, s.display])).toEqual(
+      js.signatures.map((s) => [s.name, s.paramTypes, s.display]),
+    );
+    expect(r.issues.map((i) => `${i.severity}:${i.code}:${i.fn ?? ""}`).sort()).toEqual(
+      js.issues.map((i) => `${i.severity}:${i.code}:${i.fn ?? ""}`).sort(),
+    );
+    // 局部声明注解不再播种绑定域：`let x = 1` ⇒ x 赋值 "abcd" 报 assign-mismatch
+    expect(r.summary.errors).toBe(1);
+    expect(r.issues.map((i) => i.code)).toContain("nudo:assign-mismatch");
     expect(sigOf(r, "local")).toBe('"abcd"');
-    // type args 已播种元素域：`fill(0)` 观测到字面量 0（不再 undefined）。
-    expect(sigOf(r, "newArr")).toBe("0[]");
+    // `new Array<number>` 类型实参被忽略：length 3 的 fill(0) 得定长元组
+    expect(sigOf(r, "newArr")).toBe("[0, 0, 0]");
     expect(sigOf(r, "nsX")).toBe("1");
     expect(sigOf(r, "useNS")).toBe("2");
   });
@@ -151,16 +225,36 @@ export function useNS(): number { return NS.f(); }
     expect(sigOf(missing, "missing")).toMatch(/throws Error/);
 
     const paths = checkSource(
-      "/t/path-args.ts",
-      `/// @nudo:env node
-export function dir1(s: string): string { return require("path").dirname(s); }
-export function ext1(s: string): string { return require("path").extname(s); }
-export function norm1(s: string): string { return require("path").normalize(s); }
-export function base1(s: string): string { return require("path").basename(s); }
-export function join2(a: string, b: string): string { return require("path").join(a, b); }
-export function parseBase(s: string): string { return require("path").parse(s).base; }
+      "/t/path-args.js",
+      `${PATH_IMP}/// @nudo:env node
+/**
+ * @nudo:contract s str
+ */
+export function dir1(s) { return require("path").dirname(s); }
+/**
+ * @nudo:contract s str
+ */
+export function ext1(s) { return require("path").extname(s); }
+/**
+ * @nudo:contract s str
+ */
+export function norm1(s) { return require("path").normalize(s); }
+/**
+ * @nudo:contract s str
+ */
+export function base1(s) { return require("path").basename(s); }
+/**
+ * @nudo:contract a str
+ * @nudo:contract b str
+ */
+export function join2(a, b) { return require("path").join(a, b); }
+/**
+ * @nudo:contract s str
+ */
+export function parseBase(s) { return require("path").parse(s).base; }
 `,
       pTrue,
+      sideOpts,
     );
     expect(paths.summary.errors).toBe(0);
     for (const name of ["dir1", "ext1", "norm1", "base1", "join2", "parseBase"]) {
@@ -168,14 +262,24 @@ export function parseBase(s: string): string { return require("path").parse(s).b
     }
   });
 
-  it("独立 nullish 形参注解在签名面印 nullish 名字，不是 true unknown", () => {
+  it("独立 nullish 形参契约在签名面印 nullish 名字，不是 true unknown", () => {
     const r = checkSource(
-      "/t/nullish-sig.ts",
-      `export function u(x: undefined): void {}
-export function n(x: null): void {}
-export function un(x: string | undefined): void {}
+      "/t/nullish-sig.js",
+      `${NULLISH_SIG_IMP}/**
+ * @nudo:contract x undef
+ */
+export function u(x) {}
+/**
+ * @nudo:contract x nul
+ */
+export function n(x) {}
+/**
+ * @nudo:contract x strOrUndef
+ */
+export function un(x) {}
 `,
       pTrue,
+      sideOpts,
     );
     const sig = (name: string) => r.signatures.find((s) => s.name === name)?.paramTypes?.[0];
     expect(sig("u")).toBe("undefined");

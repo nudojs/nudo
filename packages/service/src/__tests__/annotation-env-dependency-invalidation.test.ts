@@ -67,9 +67,9 @@ afterEach(() => {
   writeFileSync(typesPath, USER_V1);
 });
 
-/** 从**剥除** AST 取函数声明节点（返回注解留在 `nudoReturnTypeNode` / `nudoReturnTypeText` 旁路）。 */
+/** 显式保留注解旁路取函数声明节点（测试 annotationEnvForFile / declaredReturnAbsFor 显式工具链）。 */
 function fnNodeOf(source: string, name: string): unknown {
-  const ast = parseSource(source) as unknown as {
+  const ast = parseSource(source, { preserveTypeAnnotations: true }) as unknown as {
     program: { body: Array<Record<string, unknown>> };
   };
   for (const stmt of ast.program.body) {

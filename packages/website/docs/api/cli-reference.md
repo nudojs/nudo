@@ -45,7 +45,7 @@ nudo check <paths...> [options]
 
 | Argument | Description |
 |----------|-------------|
-| `<paths...>` | One or more `.js`, `.mjs`, or `.ts` files or directories (scanned recursively; `.d.ts` excluded). TypeScript annotations are stripped; analysis uses JS semantics. |
+| `<paths...>` | One or more `.js`, `.mjs`, or `.ts` files or directories (scanned recursively; `.d.ts` excluded). TypeScript annotations are stripped and ignored by analysis (plain JS semantics); annotations are only read on explicit paths (`contract --from-dts`, tsc dts authority, editor display). |
 
 **Options:**
 

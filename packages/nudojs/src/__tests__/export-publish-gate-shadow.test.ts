@@ -178,7 +178,14 @@ export function area(x) { return x; }`;
   });
 
   it("annotation-unresolved（warning）上屏；申报契约时阻断，纯推导时不阻断", () => {
-    const plain = collectExportDiagnostics(makeOpts(UNRESOLVED_ANN, []));
+    // Route A：默认分析不再从源码 TS 注解产生 annotation-unresolved；这里
+    // 显式注入同形诊断，继续钉住 canonical surface 对 warning 的上屏 / 阻断口径。
+    const annDiag = {
+      severity: "warning",
+      code: DIAG.annotationUnresolved,
+      message: "f: unresolved type annotation (return domain falls back to observed inference)",
+    };
+    const plain = collectExportDiagnostics(makeOpts(UNRESOLVED_ANN, [annDiag]));
     expect(plain.entries).toContainEqual({
       code: DIAG.annotationUnresolved,
       severity: "warning",
@@ -186,13 +193,20 @@ export function area(x) { return x; }`;
     });
     expect(plain.blocking).toBe(false);
 
-    const declared = collectExportDiagnostics(makeOpts(DECLARED_WITH_UNRESOLVED, []));
+    const declared = collectExportDiagnostics(makeOpts(DECLARED_WITH_UNRESOLVED, [annDiag]));
     expect(declared.entries.map((d) => d.code)).toContain(DIAG.annotationUnresolved);
     expect(declared.blocking).toBe(true);
   });
 
   it("type-expansion-truncated（info）上屏；申报契约时阻断，纯推导时不阻断", () => {
-    const plain = collectExportDiagnostics(makeOpts(RECURSIVE_TYPE, []));
+    // Route A：类型注解不再进入默认分析的入口域，展开截断诊断由显式注入
+    // 同形诊断覆盖 canonical surface 对 info 的上屏 / 阻断口径。
+    const truncDiag = {
+      severity: "info",
+      code: DIAG.typeExpansionTruncated,
+      message: "Recursive type 'Tree' was unfolded to the expansion limit",
+    };
+    const plain = collectExportDiagnostics(makeOpts(RECURSIVE_TYPE, [truncDiag]));
     expect(plain.entries).toContainEqual({
       code: DIAG.typeExpansionTruncated,
       severity: "info",
@@ -200,7 +214,7 @@ export function area(x) { return x; }`;
     });
     expect(plain.blocking).toBe(false);
 
-    const declared = collectExportDiagnostics(makeOpts(DECLARED_WITH_RECURSIVE, []));
+    const declared = collectExportDiagnostics(makeOpts(DECLARED_WITH_RECURSIVE, [truncDiag]));
     expect(declared.entries.map((d) => d.code)).toContain(DIAG.typeExpansionTruncated);
     expect(declared.blocking).toBe(true);
   });

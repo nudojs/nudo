@@ -4113,10 +4113,9 @@ const INNER_REJECT = `async function innerRej() { await null; await null; throw 
 /**
  * 回归：`for await` 的同步迭代器回退路径**逐项 await**（规范语义），
  * live 迭代视图（tuple 字面量 / 精确 Set·Map）此前把原始条目直接交给
- * 循环体，绕过 `awaitElem` ⇒ promise 元素不拆包：签名
- * `promise<(number | promise<1>)[]>`、dts `Promise<Promise<number>[]>`，
- * 而 tsc 发 `Promise<number[]>`（消费方 `const xs: number[] = await f()`
- * 假红 TS2322）。抽象 arr 形参没有 live 视图，落到 items 侧所以一直正确。
+ * 循环体，绕过 `awaitElem` ⇒ promise 元素不拆包（同步 for-of 对照保持
+ * `[promise<1>]`）。Route A 下局部注解剥除，`const out = []` 的精确域直接
+ * 反映 await 结果：`[1]`（未拆包会是 `[promise<1>]`）。
  */
 describe("for-await over live sync iterables awaits promise elements", () => {
   /** 剥 promise 外壳（本地副本：模块级 helper 在别的块作用域里） */
@@ -4124,11 +4123,11 @@ describe("for-await over live sync iterables awaits promise elements", () => {
     a.shape.k === "eff" && a.shape.eff === "promise" ? a.shape.inner : a;
   const srcWrap = (body: string) => `export async function f() { ${body} }`;
 
-  it("tuple and exact Set element domains unwrap to number[] (dts-visible)", () => {
-    const tupleSrc = `export async function f() { const out: number[] = []; for await (const x of [Promise.resolve(1)]) out.push(x); return out; }`;
-    expect(sigOf(checkSource("/t/b601-tuple.ts", tupleSrc), "f")).toBe("promise<number[]>");
-    const setSrc = `export async function f() { const out: number[] = []; for await (const x of new Set([Promise.resolve(1)])) out.push(x); return out; }`;
-    expect(sigOf(checkSource("/t/b601-set.ts", setSrc), "f")).toBe("promise<number[]>");
+  it("tuple and exact Set element domains unwrap to awaited elements (dts-visible)", () => {
+    const tupleSrc = `export async function f() { const out = []; for await (const x of [Promise.resolve(1)]) out.push(x); return out; }`;
+    expect(sigOf(checkSource("/t/b601-tuple.js", tupleSrc), "f")).toBe("promise<[1]>");
+    const setSrc = `export async function f() { const out = []; for await (const x of new Set([Promise.resolve(1)])) out.push(x); return out; }`;
+    expect(sigOf(checkSource("/t/b601-set.js", setSrc), "f")).toBe("promise<[1]>");
   });
 
   it("the loop body sees the awaited inner literal", () => {
@@ -4155,8 +4154,19 @@ describe("for-await over live sync iterables awaits promise elements", () => {
   });
 
   it("negative controls: abstract param, sync for-of, and Map entries stay unchanged", () => {
-    const paramSrc = `export async function f(xs: Promise<number>[]) { const out: number[] = []; for await (const x of xs) out.push(x); return out; }`;
-    expect(sigOf(checkSource("/t/b601-param.ts", paramSrc), "f")).toBe("promise<number[]>");
+    const promiseAbs = call(`export function f() { return Promise.resolve(1); }`).result;
+    const promisesAbs = abs(
+      { k: "arr", element: promiseAbs },
+      undefined,
+      undefined,
+      "exact",
+    );
+    const abstr = call(
+      `export async function f(xs) { const out = []; for await (const x of xs) out.push(x); return out; }`,
+      "f",
+      [promisesAbs],
+    );
+    expect(formatShape(abstr.result)).toBe("promise<number[]>");
     // 同步 for-of 不 await（原生元素仍是 Promise）
     expect(
       sigOf(

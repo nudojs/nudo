@@ -233,35 +233,14 @@ export function depth(t: Tree): number { return t.value; }
 depth({ value: 1, children: [] });
 `;
 
-  /** 100 个自有字段的宽引用方：自身非递归，只引用分支递归类型 B。 */
-  const WIDE_REFERENCER_SRC = `interface B { l: B; r: B; v: number }
-interface A { b: B; c: B; d: B; ${Array.from({ length: 100 }, (_, k) => `p${k + 1}: number`).join("; ")} }
-export function g5(b: B) { return b.l.l.l.l.v; }
-export function f5(a: A) { return a.b.l.l.l.l.v; }
-export function g6(b: B) { return b.l.l.l.l.l.v; }
-`;
-
-  const LINEAR_RECURSION_SRC = `type L = { next: L; v: number }
-export function l7(l: L) { return l.next.next.next.next.next.next.next.v; }
-export function l8(l: L) { return l.next.next.next.next.next.next.next.next.v; }
-`;
-
-  /** 引用方自身也是递归且字段多到触顶：已知残余形态（只钉现行输出）。 */
-  const RECURSIVE_REFERENCER_SRC = `interface B { l: B; r: B; v: number }
-interface A { self: A; b: B; c: B; d: B; ${Array.from({ length: 100 }, (_, k) => `p${k + 1}: number`).join("; ")} }
-export function fw(a: A) { return a.b.l.l.l.l.v; }
-`;
-
-  it("入口形参的递归类型注解展开到层数上限 ⇒ nudo:type-expansion-truncated（info，点名声明）", () => {
+  it("默认分析忽略递归类型注解：不触发 type-expansion-truncated / recursion-truncated", () => {
     const r = checkSource("/t/tree-type.ts", RECURSIVE_TYPE_SRC, pTrue);
-    const cut = r.issues.filter((i) => i.code === "nudo:type-expansion-truncated");
-    expect(cut).toHaveLength(1);
-    expect(cut[0]!.severity).toBe("info");
-    expect(cut[0]!.message).toContain("Recursive type 'Tree' was unfolded up to its depth bound");
-    // 不是调用截断：不冒充 nudo:recursion-truncated，suggestion 不指向抬预算。
+    expect(r.issues.filter((i) => i.code === "nudo:type-expansion-truncated")).toEqual([]);
     expect(r.issues.find((i) => i.code === "nudo:recursion-truncated")).toBeUndefined();
-    expect(cut[0]!.suggestion).not.toContain("@nudo:budget calls");
-    expect(cut[0]!.suggestion).not.toContain("@nudo:budget depth");
+    expect(r.budget!.truncated).toBe(false);
+    const depth = r.signatures.find((s) => s.name === "depth");
+    expect(depth!.paramTypes).toEqual(["any"]);
+    expect(depth!.display).toBe("any throws TypeError");
   });
 
   it("非递归的类型注解不触发", () => {
@@ -276,10 +255,8 @@ valueOf({ value: 1 });
     expect(r.issues.find((i) => i.code === "nudo:type-expansion-truncated")).toBeUndefined();
   });
 
-  it("签名面：截断的声明域印注解原文；未截断的注解仍印域", () => {
-    const cut = checkSource("/t/tree-type.ts", RECURSIVE_TYPE_SRC, pTrue);
-    expect(cut.signatures[0]!.paramTypes).toEqual(["Tree"]);
-    const flat = checkSource(
+  it("签名面：TS 形参 / 返回注解默认忽略（按剥离 JS 推断，不印注解原文）", () => {
+    const r = checkSource(
       "/t/flat-lit-type.ts",
       `interface Flat { kind: "a" | "b"; value: number }
 export function valueOf(f: Flat, n?: number): number { return f.value; }
@@ -287,9 +264,8 @@ valueOf({ kind: "a", value: 1 }, 2);
 `,
       pTrue,
     );
-    // 未截断：域照旧上屏（字面量成员可见），可选位由域自己并上 undefined
-    expect(flat.signatures[0]!.paramTypes?.[0]).toContain("kind");
-    expect(flat.signatures[0]!.paramTypes?.[1]).toBe("number | undefined");
+    expect(r.signatures[0]!.paramTypes).toEqual(["any", "any"]);
+    expect(r.signatures[0]!.display).toBe("any throws TypeError");
   });
 
   it("actionsForIssue：type-expansion-truncated 是 info，不指向调用预算旋钮", () => {
@@ -297,50 +273,6 @@ valueOf({ kind: "a", value: 1 }, 2);
     expect(acts[0]!.kind).toBe("info");
     expect(acts[0]!.label).toContain("@nudo:contract");
     expect(acts[0]!.label).not.toContain("@nudo:budget calls");
-  });
-
-  it("宽的非递归引用方不再占用嵌套递归类型的层数预算", () => {
-    const r = checkSource("/t/wide-referencer.ts", WIDE_REFERENCER_SRC, pTrue);
-    const sigOf = (name: string) => r.signatures.find((s) => s.name === name)!;
-    // 同一条递归类型 B：直接入口 g5 与经 100 字段的引用方 f5 拿到同一层数。
-    expect(sigOf("g5").display).toBe("number");
-    expect(sigOf("g5").throws).toBeUndefined();
-    expect(sigOf("f5").display).toBe("number");
-    expect(sigOf("f5").throws).toBeUndefined();
-    // B 自身的层数上限不变：再深一层仍是截断位。
-    expect(sigOf("g6").display).toBe("any throws TypeError");
-    expect(sigOf("g6").throws).toBe("TypeError");
-    const mayThrow = r.issues.filter((i) => i.code === "nudo:entry-may-throw");
-    expect(mayThrow).toHaveLength(1);
-    expect(mayThrow[0]!.message).toContain("g6 (export)");
-  });
-
-  it("线性递归的 8 层展开上限不变", () => {
-    const r = checkSource("/t/linear-recursion.ts", LINEAR_RECURSION_SRC, pTrue);
-    const sigOf = (name: string) => r.signatures.find((s) => s.name === name)!;
-    expect(sigOf("l7").display).toBe("number");
-    expect(sigOf("l7").throws).toBeUndefined();
-    expect(sigOf("l8").display).toBe("any throws TypeError");
-    expect(sigOf("l8").throws).toBe("TypeError");
-  });
-
-  // 已知残余：引用方 A 自身的递归也计入它的层数预算，而 A 的自有字段已经很多，
-  // 于是 A 停在浅层，经它到达的 B 也跟着停（b.l.l.l.l.v 落到截断位）。这不是
-  // 本用例要修的行为，只钉现行输出——去掉引用方自身的递归即可走精确路径（见
-  // 上面的宽的非递归引用方用例）。
-  it("引用方自身递归且触顶：嵌套递归类型的层数跟随引用方截断", () => {
-    const r = checkSource("/t/recursive-referencer.ts", RECURSIVE_REFERENCER_SRC, pTrue);
-    const fw = r.signatures.find((s) => s.name === "fw")!;
-    expect(fw.display).toBe("any throws TypeError");
-    expect(fw.throws).toBe("TypeError");
-    const mayThrow = r.issues.filter((i) => i.code === "nudo:entry-may-throw");
-    expect(mayThrow).toHaveLength(1);
-    expect(mayThrow[0]!.message).toContain("fw (export)");
-    const truncated = r.issues
-      .filter((i) => i.code === "nudo:type-expansion-truncated")
-      .map((i) => i.message);
-    expect(truncated.some((m) => m.includes("'A'"))).toBe(true);
-    expect(truncated.some((m) => m.includes("'B'"))).toBe(true);
   });
 });
 
@@ -532,8 +464,8 @@ export function run(n: number): number { return a(n); }`,
     expect(issue).toBeDefined();
     expect(r.budget!.truncated).toBe(true);
     expect(r.budget!.evalCallTruncated).toBe(true);
-    // fail-closed：有界试算不伪造可收敛值
-    expect(r.signatures.find((s) => s.name === "run")?.display).toBe("unknown");
+    // fail-closed：有界试算不伪造可收敛值；注解默认忽略 ⇒ 入口仍带 may-throw 事实
+    expect(r.signatures.find((s) => s.name === "run")?.display).toBe("unknown throws TypeError");
   });
 
   it("default / 别名导出：按体引用识别（入口名 ≠ 声明名）", () => {
@@ -543,7 +475,7 @@ export function run(n: number): number { return a(n); }`,
     const r = checkSource("/t/indirect-rec/default-anon.js", anon, pTrue);
     expect(r.issues.some((i) => i.code === "nudo:recursion-truncated")).toBe(true);
     expect(r.budget!.truncated).toBe(true);
-    expect(r.signatures.find((s) => s.name === "default")?.display).toBe("unknown");
+    expect(r.signatures.find((s) => s.name === "default")?.display).toBe("unknown throws TypeError");
 
     const alias = `${fib}function run(n: number): number { return fib(n); }\nexport { run as go };`;
     const a = checkSource("/t/indirect-rec/alias.js", alias, pTrue);
@@ -553,8 +485,8 @@ export function run(n: number): number { return a(n); }`,
 
   it("@nudo:budget 抬深度/调用数后仍只按 cycle/depth/calls 截断", () => {
     const src = `// @nudo:budget depth=8 calls=64
-const fib = (k: number): number => (k < 2 ? k : fib(k - 1) + fib(k - 2));
-export function run(n: number): number { return fib(n); }`;
+const fib = (k = 0) => (k < 2 ? k : fib(k - 1) + fib(k - 2));
+export function run(n = 0) { return fib(n); }`;
     const r = checkSource("/t/indirect-rec/budget.js", src, pTrue);
     const issue = r.issues.find((i) => i.code === "nudo:recursion-truncated");
     expect(issue).toBeDefined();
@@ -564,8 +496,8 @@ export function run(n: number): number { return fib(n); }`;
   });
 
   it("非递归局部函数值不受影响：无递归截断、签名仍精确", () => {
-    const src = `const helper = (x: number): number => x + 1;
-export function run(n: number): number { return helper(n); }`;
+    const src = `const helper = (x = 0) => x + 1;
+export function run(n = 0) { return helper(n); }`;
     const r = checkSource("/t/indirect-rec/control.js", src, pTrue);
     expect(r.issues.some((i) => i.code === "nudo:recursion-truncated")).toBe(false);
     expect(r.signatures.find((s) => s.name === "run")?.display).toBe("number");

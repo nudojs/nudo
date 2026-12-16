@@ -38,64 +38,79 @@ function consumer(dts: string, use: string): { ok: boolean; stderr: string } {
   return tscNoEmit({ "mod.d.ts": dts, "use.ts": use });
 }
 
-const count = (text: string, re: RegExp): number => text.match(re)?.length ?? 0;describe("值位置的函数表达式注解", () => {
-  it("BUG-438 `export const f = (n: number) => (x: number): number => …`：产物保留内层形参 / 返回注解（`f(n: number): (x: number) => number`）；消费方合法调用通过、错实参报 TS2345", async () => {
-    const dts = await moduleDts(
+const count = (text: string, re: RegExp): number => text.match(re)?.length ?? 0;
+
+describe("Route A：值位置函数表达式的 TS 注解不进入 dts", () => {
+  it("BUG-438 `export const f = (n: number) => (x: number): number => …`：形参 / 返回注解被剥除，产物与去注解 JS 同口径；消费方按推断面判型", async () => {
+    const annotated = await moduleDts(
       "export const adderConst = (n: number) => (x: number): number => x + n;\n",
     );
-    expect(dts).toContain("adderConst(n: number): (x: number) => number;");
-    expect(dts).not.toContain("unknown");
+    const stripped = await moduleDts(
+      "export const adderConst = (n) => (x) => x + n;\n",
+    );
+    expect(annotated).toBe(stripped);
+    expect(annotated).toContain(
+      "export declare function adderConst(n: unknown): (x: unknown) => number | string;",
+    );
+    expect(annotated).not.toContain("n: number");
+    expect(annotated).not.toContain("x: number");
 
     const valid = consumer(
-      dts,
-      'import { adderConst } from "./mod.js";\nexport const r: number = adderConst(1)(2);\n',
+      annotated,
+      'import { adderConst } from "./mod.js";\nexport const r: number | string = adderConst(1)(2);\n',
     );
     expect(valid.ok, valid.stderr).toBe(true);
     const invalid = consumer(
-      dts,
+      annotated,
       'import { adderConst } from "./mod.js";\nadderConst(1)("oops");\n',
     );
-    expect(invalid.ok).toBe(false);
-    expect(invalid.stderr).toContain("TS2345");
-
-    // 改前产物形态：合法调用假红（TS2322）+ 错实参假绿
-    const broken = consumer(
-      "export declare function adderConst(n: number): (x: unknown) => unknown;\n",
+    // 注解不再把内层形参收窄成 number ⇒ unknown 接受错实参（不再报 TS2345）
+    expect(invalid.ok, invalid.stderr).toBe(true);
+    // 推断返回位是 number | string：按注解面曾宣称的 number 收窄则报 TS2322
+    const narrowed = consumer(
+      annotated,
       'import { adderConst } from "./mod.js";\nexport const r: number = adderConst(1)(2);\n',
     );
-    expect(broken.ok).toBe(false);
-    expect(broken.stderr).toContain("TS2322");
+    expect(narrowed.ok).toBe(false);
+    expect(narrowed.stderr).toContain("TS2322");
   });
 });
 
-describe("对象字面量计算键成员的注解", () => {
-  it("BUG-482 计算键成员（const 字面量键 `[k]` / 字符串字面量键 `[\"dyn\"]` / 数字键 `[1]`）的形参与返回注解进产物；消费方按键名调用得到 `string`、错实参报 TS2345", async () => {
-    const dts = await moduleDts(`const k = "dyn";
+describe("Route A：对象字面量计算键成员的 TS 注解不进入 dts", () => {
+  it("BUG-482 计算键成员（const 字面量键 `[k]` / 字符串字面量键 `[\"dyn\"]` / 数字键 `[1]`）的形参注解被剥除；计算键成员仍投影、按键名调用得到 `string`", async () => {
+    const annotated = await moduleDts(`const k = "dyn";
 export const o10 = { [k]: (x: number): string => String(x) };
 export const o10b = { ["dyn"]: (x: number): string => String(x) };
 export const o11 = { [1]: (x: number): string => String(x) };
 `);
-    expect(dts).toContain("o10: { dyn: (x: number) => string };");
-    expect(dts).toContain("o10b: { dyn: (x: number) => string };");
-    expect(dts).toContain("o11: { 1: (x: number) => string };");
-    expect(dts).not.toContain("unknown");
+    const stripped = await moduleDts(`const k = "dyn";
+export const o10 = { [k]: (x) => String(x) };
+export const o10b = { ["dyn"]: (x) => String(x) };
+export const o11 = { [1]: (x) => String(x) };
+`);
+    expect(annotated).toBe(stripped);
+    expect(annotated).toContain("o10: { dyn: (x: unknown) => string };");
+    expect(annotated).toContain("o10b: { dyn: (x: unknown) => string };");
+    expect(annotated).toContain("o11: { 1: (x: unknown) => string };");
+    expect(annotated).not.toContain("(x: number)");
 
     const valid = consumer(
-      dts,
+      annotated,
       'import { o10, o10b, o11 } from "./mod.js";\n' +
         "export const a: string = o10.dyn(1);\n" +
         "export const b: string = o10b.dyn(1);\n" +
         "export const c: string = o11[1](2);\n",
     );
     expect(valid.ok, valid.stderr).toBe(true);
+    // 形参注解被剥除 ⇒ 错实参不再报 TS2345
     const invalid = consumer(
-      dts,
+      annotated,
       'import { o10, o11 } from "./mod.js";\no10.dyn("oops");\no11[1]("oops");\n',
     );
-    expect(invalid.ok).toBe(false);
-    expect(count(invalid.stderr, /TS2345/g)).toBe(2);
+    expect(invalid.ok, invalid.stderr).toBe(true);
+    expect(count(invalid.stderr, /TS2345/g)).toBe(0);
 
-    // 改前产物形态：合法调用假红（TS2322）
+    // 改前产物形态（按注解发布，返回位丢失）：合法调用读 string 假红（TS2322）
     const broken = consumer(
       "export declare const o10: { dyn: (x: unknown) => unknown };\n",
       'import { o10 } from "./mod.js";\nexport const a: string = o10.dyn(1);\n',

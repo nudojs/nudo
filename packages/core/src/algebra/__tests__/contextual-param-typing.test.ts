@@ -1,10 +1,8 @@
 /**
- * 箭头 / 函数表达式的形参**上下文类型**（TS contextual typing）。
+ * Route A：默认分析忽略全部 TS 类型注解，因此也不做 TS contextual typing。
  *
- * `export const cb: Fn = (a, b) => …` 的形参自己没有注解，类型来自声明器
- * 注解（TS 语义：赋值目标的可调用类型逐位给出形参类型）。分析层此前只读
- * 形参自身的 `nudoTypeText` ⇒ 入口落 any ⇒ `a.toFixed(2)` 记 may-throw ⇒
- * `nudo:entry-may-throw` 对合法 TypeScript 假红。
+ * `export const cb: Fn = (a, b) => …` 的声明器注解不再给箭头 / 函数表达式
+ * 形参提供类型：形参保持无约束 any（与剥除注解后的同形 JS 一致）。
  */
 import { describe, it, expect } from "vitest";
 import { checkSource, pTrue } from "../index.ts";
@@ -34,40 +32,37 @@ function sig(r: ReturnType<typeof checkSource>, name: string) {
   return found!;
 }
 
-describe("箭头形参的上下文类型", () => {
-  it("BUG-232 类型别名上下文逐位给出形参类型，入口不再报 may-throw", () => {
+describe("箭头 / 函数表达式形参不做上下文类型（Route A）", () => {
+  it("类型别名上下文不注入形参类型：形参仍是 any，入口 may-throw 保留", () => {
     const r = checkSource("/t/ctx-alias.ts", ALIAS_CTX, pTrue);
 
-    expect(sig(r, "cb").paramTypes).toEqual(["number", "number"]);
-    expect(sig(r, "cb").display).toBe("number");
-    expect(l2Count(r, "cb")).toBe(0);
-    expect(r.ok).toBe(true);
+    expect(sig(r, "cb").paramTypes).toEqual(["any", "any"]);
+    expect(sig(r, "cb").display).toBe("number | string throws TypeError");
+    expect(l2Count(r, "cb")).toBe(1);
+    expect(r.ok).toBe(false);
   });
 
-  it("BUG-232 内联函数类型上下文同样生效", () => {
+  it("内联函数类型上下文同样不注入形参类型", () => {
     const r = checkSource("/t/ctx-inline.ts", INLINE_CTX, pTrue);
 
-    expect(sig(r, "withInline").paramTypes).toEqual(["number"]);
-    expect(sig(r, "withInline").display).toBe("string");
-    expect(l2Count(r, "withInline")).toBe(0);
+    expect(sig(r, "withInline").paramTypes).toEqual(["any"]);
+    expect(sig(r, "withInline").display).toBe("string throws TypeError");
+    expect(l2Count(r, "withInline")).toBe(1);
   });
 
-  it("BUG-232 负控制：无上下文类型时形参仍是 any（不凭空造类型）", () => {
+  it("负控制：无上下文类型时形参仍是 any（不凭空造类型）", () => {
     const r = checkSource("/t/ctx-none.ts", NO_CTX, pTrue);
 
     expect(sig(r, "noAnn").paramTypes).toEqual(["any"]);
     expect(l2Count(r, "noAnn")).toBe(1);
   });
 
-  it("BUG-232 负控制：泛型别名的上下文要替换类型参数，不能直接采用（仍是 any）", () => {
-    const r = checkSource("/t/ctx-generic.ts", GENERIC_CTX, pTrue);
+  it("泛型别名与自注解同样被忽略（形参始终 any）", () => {
+    const generic = checkSource("/t/ctx-generic.ts", GENERIC_CTX, pTrue);
+    expect(sig(generic, "id").paramTypes).toEqual(["any"]);
 
-    expect(sig(r, "id").paramTypes).toEqual(["any"]);
-  });
-
-  it("BUG-232 自注解优先于上下文类型", () => {
-    const r = checkSource("/t/ctx-self.ts", SELF_ANN_WINS, pTrue);
-
-    expect(sig(r, "sa").paramTypes).toEqual(["number"]);
+    const selfAnnotated = checkSource("/t/ctx-self.ts", SELF_ANN_WINS, pTrue);
+    expect(sig(selfAnnotated, "sa").paramTypes).toEqual(["any"]);
+    expect(l2Count(selfAnnotated, "sa")).toBe(1);
   });
 });

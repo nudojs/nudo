@@ -563,9 +563,9 @@ export function optionalParamNames(
 ): Set<string> {
   const decl = findFnDecl(fileAst, fnName);
   if (!decl) return new Set();
-  const out = jsDocOptionalParams([decl.stmt, decl.fn]);
-  for (const n of tsOptionalParams(paramsOfFnNode(decl.fn), source)) out.add(n);
-  return out;
+  // 只读 JSDoc 的可选声明；TS `x?: T` 属于类型注解，默认分析不读取
+  // （剥除后运行时不带可选标记，与同形 JS 一致）。
+  return jsDocOptionalParams([decl.stmt, decl.fn]);
 }
 
 /** 标量字面量节点 → Abs（数值 / 一元负号 / 字符串 / 布尔 / null）；非标量 → undefined */

@@ -7,7 +7,7 @@ description: Using Nudo with TypeScript sources — annotations are stripped and
 
 **You'll leave with:** how Nudo treats `.ts` input, when to keep or drop `tsc`, and how to publish `.d.ts` declarations for consumers.
 
-**Nudo analyzes JavaScript semantics.** `.ts` input is accepted directly: annotations are stripped at parse time, the remaining code is analyzed as JavaScript, and annotations feed the `.d.ts` export face. Adoption needs no migration step — it is ordinary `nudo check` / `nudo contract` usage. There is no `nudo migrate` command; an optional standalone `nudo-migrate` tool can mechanically retire `.ts` sources [below](#optional-nudo-migrate).
+**Nudo analyzes JavaScript semantics.** `.ts` input is accepted directly: annotations are stripped at parse time and **do not enter analysis** (no entry/return domains, local/class-field widening, assertions, type predicates, optional `?`, or overload domains) — analysis behaves the same as the equivalent stripped `.js`. Type annotations are only read on explicit paths: `nudo contract --from-dts` drafts (not enforced), `nudo export --format dts` (the TypeScript compiler's declaration authority for TS input), and editor navigation/refactor display. Adoption needs no migration step — it is ordinary `nudo check` / `nudo contract` usage. There is no `nudo migrate` command; an optional standalone `nudo-migrate` tool can mechanically retire `.ts` sources [below](#optional-nudo-migrate).
 
 Related: [Mental model](../getting-started/mental-model.md) · [Why Nudo](../why-nudo.md) · [Nudo vs TypeScript](./vs-typescript.md) · [Error faces](./error-faces.md) · [Migrating existing JS](./migrating-js.md)
 

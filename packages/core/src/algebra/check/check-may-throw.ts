@@ -116,7 +116,7 @@ export function collectEntryMayThrows(
   const effects: MayThrowEffect[] = [];
   // BUG-240：rest 位按声明类型展开（数组哨兵直通 / 元组逐位），与签名面
   // 同口径——不能把 `arr(声明域)` 当位置实参（`$restBind` 会多包一元组）。
-  const entryArgs = entryEvalArgsOf(g, source);
+  const entryArgs = entryEvalArgsOf(g);
   // BUG-248：多自引用递归（`bin(n-1)+bin(n-2)`）的 α 实参 term 逐层加深，
   // 每层预算键都不同 ⇒ 环检测失效，深展到 depth 64 时堆先爆（进程 OOM、
   // check 无输出）。L2 只关心 throws 域，term 身份不参与判定 ⇒ 剥掉 term

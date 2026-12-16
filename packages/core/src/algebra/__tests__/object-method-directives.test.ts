@@ -95,8 +95,8 @@ export function m(x){ return x; }
 describe("对象字面量成员键与模块级函数同名：顶层函数优先", () => {
   const FILE_TS = "/t/obj-key-collides.ts";
   const SRC = [
-    "export function top(s: string): number { return s.length; }",
-    'export const api = { top(): string { return "x"; } };',
+    'export function top(s = "") { return s.length; }',
+    'export const api = { top() { return "x"; } };',
     "",
   ].join("\n");
 

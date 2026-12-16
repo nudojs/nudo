@@ -6,7 +6,6 @@ import type { RunTranspiledOptions } from "../exec/run.ts";
 import { hashSource } from "../key/hash-source.ts";
 import type { LoadDepsFingerprint } from "../key/load-deps-fp.ts";
 import type { LeakBudget } from "../diagnostics/leak.ts";
-import type { AnnotationEnv } from "../contract/ts-type-shape.ts";
 import { generalizeMemoGet, generalizeMemoKey, generalizeMemoSet } from "./memo.ts";
 import { generalizeFromAstUncached } from "./uncached.ts";
 import type { PolyFn } from "./types.ts";
@@ -30,8 +29,6 @@ export function generalizeFromAst(
     /** B run 注入包（modules/mocks/envGlobals/replacements/as）——透传
      *  runTranspiled；对象身份进 memo 键（调用方同文件内复用同一对象） */
     inject?: RunTranspiledOptions;
-    /** 宿主提供的注解解析环境（跨文件 type 声明 / 内建表）。 */
-    annotationEnv?: AnnotationEnv;
   } = {},
 ): PolyFn | undefined {
   // 种子动态域（@nudo:assume / @nudo:invariant）**不进 L0 键**（键只按源码/
@@ -42,10 +39,7 @@ export function generalizeFromAst(
   // 非平凡 ⇒ 该窗口内既不读也不写 L0。
   if (
     currentAssumePremises().op !== "true" ||
-    currentInvariantSpecs().length > 0 ||
-    // 注解环境（跨文件 type 表）不进 L0 键：同一源码在不同导入上下文里
-    // 的签名不同 ⇒ 直接绕过缓存，避免第一份文件的声明泄漏给第二份。
-    opts.annotationEnv !== undefined
+    currentInvariantSpecs().length > 0
   ) {
     // ABS-10：种子窗口不写/不读跨实例摘要（折后界不得泄漏给无种子调用）
     return generalizeFromAstUncached(fnName, source, opts);

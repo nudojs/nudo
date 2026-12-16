@@ -650,7 +650,6 @@ export function collectParamBodyReadTypes(source: string): BodyReadTypes {
     const fieldsOf = new Map<string, BodyReadField[]>();
     for (const [pname, pathMap] of reads.paths) {
       const fields = fieldsFromPaths([pathMap]);
-      markOptionalFields(fields, optionalKeysForParam(fnNode, pname));
       if (fields.length > 0) fieldsOf.set(pname, fields);
     }
     if (fieldsOf.size === 0) continue;
@@ -675,9 +674,6 @@ export function collectParamContracts(source: string): ParamContracts {
     const byParam = new Map<string, ParamContractEvidence>();
     for (const pname of paramNames) {
       const ev = contractOf(reads, pname);
-      if (ev?.kind === "shape") {
-        markOptionalFields(ev.fields, optionalKeysForParam(fnNode, pname));
-      }
       if (ev !== undefined) byParam.set(pname, ev);
     }
     if (byParam.size === 0) continue;
@@ -783,32 +779,3 @@ export function shapeDslFromFields(fields: BodyReadField[]): string {
   return `shape({ ${parts.join(", ")} })`;
 }
 
-/** 注解文本顶层可选成员键（`{ a?: number; b: string }` ⇒ ["a"]）。 */
-function optionalKeysOfAnnotation(text: string | undefined): Set<string> {
-  const out = new Set<string>();
-  if (typeof text !== "string") return out;
-  const re = /(?:^|[{;,])\s*([A-Za-z_$][\w$]*)\s*\?/g;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(text)) !== null) out.add(m[1]!);
-  return out;
-}
-
-function optionalKeysForParam(
-  fnNode: unknown,
-  pname: string,
-): ReadonlySet<string> {
-  const params = (fnNode as { params?: Array<{ type?: string; name?: string; nudoTypeText?: unknown }> })
-    .params ?? [];
-  const p = params.find((x) => x.type === "Identifier" && x.name === pname);
-  return typeof p?.nudoTypeText === "string"
-    ? optionalKeysOfAnnotation(p.nudoTypeText)
-    : new Set<string>();
-}
-
-function markOptionalFields(
-  fields: BodyReadField[],
-  optional: ReadonlySet<string>,
-): void {
-  if (optional.size === 0) return;
-  for (const f of fields) if (optional.has(f.field)) f.optional = true;
-}

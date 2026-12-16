@@ -22,7 +22,7 @@
 5. **门禁只出现在带门禁语义的命令上**（exit 1）。
 6. **Debug 能力可以存在，不得占据一级 help**。
 7. **`any` 与 `unknown` 在产品语义上永不混用**（见 §2）。
-8. TS 用户心智对齐：CI 门禁对齐 `tsc --noEmit` ↔ `nudo check`。与 tsc 的差别：check **成功时仍打印 signatures**（不能静默），这是终端面上的「观察」。
+8. TS 输入按纯 JS 语义分析：类型注解在解析期剥除，默认不进入入口 Abs / 返回域 / 局部声明 / 断言 / type predicate / 可选形参 / 重载，也不产生 `nudo:annotation-unresolved`。同形 `.ts` 与剥除注解的等价 `.js` 必须给出相同的 `check` / `test` / 投影结论；注解只在显式场景读取：`nudo contract --from-dts`（草稿来源）、`nudo export --format dts` 的 tsc 权威通道、LSP 导航 / 局部重构展示原文。CI 门禁是 `nudo check` 本身，不冒充 `tsc --noEmit`；check 成功时仍打印 signatures（不能静默）。
 
 ---
 

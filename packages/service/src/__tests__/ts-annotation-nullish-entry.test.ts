@@ -1,16 +1,8 @@
 /**
- * TS 注解里的 `null` / `undefined` 必须进入 **service 的入口实参 Abs**。
- *
- * `absShapeForTsTypeText` 只产 Shape，Shape 表达不了 nullish 字面量（Abs 用
- * `unknown shape + lit term`）⇒ 旧入口播种把 `string | null` 整条退成 any：
- * entry@ 观测的返回位被放宽（dts `string | unknown`）、zod 入参 `z.unknown()`、
- * guard 恒真 —— 与同一份产物里 `@param x - string | null` 的注解原文自相矛盾；
- * 而 check 泛化面（generalize.ts）早已走 Abs 面（`absTypeForTsTypeText`）。
- *
- * 修法：service 的 `tsAnnotationArgAbs` 与 core 泛化面**同一映射链**（Abs 面）。
+ * TS 注解里的 `null` / `undefined` 在**显式工具** `tsAnnotationArgAbs` 里保留
+ * nullish 字面量成员；默认 `analyzeFile` 按 Route A 剥除注解，不播种入口域。
  */
 import { describe, it, expect, beforeEach } from "vitest";
-import type { Abs } from "@nudojs/core";
 import { analyzeFile, resetAllAnalysisCaches } from "../index.ts";
 import { generateDts } from "../emit/dts-generator.ts";
 import { tsAnnotationArgAbs } from "../ts-annotation.ts";
@@ -23,17 +15,12 @@ export function guarded(x: string | null): string {
 }
 `;
 
-function witnessOf(name: string): Abs | undefined {
-  return analyzeFile("/t/nullish.ts", SRC).functions.find((f) => f.name === name)
-    ?.combinedAbs;
-}
-
 beforeEach(() => {
   resetAllAnalysisCaches();
 });
 
-describe("TS 注解 nullish 成员的入口 Abs", () => {
-  it("BUG-210 `string | null` 保留 null 字面量成员，不再整条退 any", () => {
+describe("TS 注解 nullish 成员：显式工具保留，默认分析忽略", () => {
+  it("BUG-210 显式工具 `string | null` 保留 null 字面量成员，不整条退 any", () => {
     const a = tsAnnotationArgAbs("string | null");
     expect(a.shape.k).toBe("sum");
     const members = a.shape.k === "sum" ? a.shape.members : [];
@@ -43,16 +30,19 @@ describe("TS 注解 nullish 成员的入口 Abs", () => {
     expect(tsAnnotationArgAbs("SomeUnmappedAlias").shape.k).toBe("any");
   });
 
-  it("BUG-210 entry@ 观测返回位：`x ?? \"\"` 折 string，不再被 any 拉宽成 `string | unknown`", () => {
-    const pick = witnessOf("pick");
-    expect(pick?.shape).toMatchObject({ k: "prim", type: "string" });
-    const guarded = witnessOf("guarded");
-    expect(guarded?.shape).toMatchObject({ k: "prim", type: "string" });
-    expect(witnessOf("plain")?.shape).toMatchObject({ k: "prim", type: "string" });
-
-    const dts = generateDts(analyzeFile("/t/nullish.ts", SRC));
-    expect(dts).toMatch(/function pick\(x: string \| null\): string;/);
-    expect(dts).toMatch(/function guarded\(x: string \| null\): string;/);
-    expect(dts).not.toContain("string | unknown");
+  it("Route A：analyzeFile 不读取入口注解，entry@ 实参 any 且 dts 形参退为 unknown", () => {
+    const r = analyzeFile("/t/nullish.ts", SRC);
+    for (const name of ["pick", "plain", "guarded"]) {
+      const fn = r.functions.find((f) => f.name === name)!;
+      const entry = fn.cases.find((c) => c.name.startsWith("entry@"));
+      expect(entry, name).toBeDefined();
+      expect(entry!.argAbs[0]!.shape.k, name).toBe("any");
+    }
+    const dts = generateDts(r);
+    expect(dts).toMatch(/function pick\(x: unknown\)/);
+    expect(dts).toMatch(/function plain\(x: unknown\)/);
+    expect(dts).toMatch(/function guarded\(x: unknown\)/);
+    expect(dts).not.toContain("x: string | null");
+    expect(dts).not.toContain("function pick(x: string");
   });
 });

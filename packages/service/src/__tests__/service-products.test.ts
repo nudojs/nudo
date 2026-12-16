@@ -523,23 +523,23 @@ const WITH_THIS = `export function withThis(this: { x: number }, a: number): num
     throw new Error("no function declaration found");
   };
   const WITH_THIS = "export function withThis(this: { x: number }, a: number): number {\n  return a;\n}\n";
-  it("extractFormals/ParamNames 不含 this 且 index 重排；普通表原样（nudo dts 面不发布 TS 专有接收者子句）", () => {
+  it("extractFormals/ParamNames 不含 this 且 index 重排；普通表原样（Route A dts 也不保留 TS 注解）", () => {
     const formals = extractFormals(firstFnNode(WITH_THIS));
     expect(formals.map((f) => (f.kind === "id" ? f.name : f.kind))).toEqual(["a"]);
     expect(formals.map((f) => f.index)).toEqual([0]);
     expect(extractParamNames(firstFnNode(WITH_THIS))).toEqual(["a"]);
     const dts = generateDts(analyzeFile("/test/bug397-dts.ts", WITH_THIS));
-    // `this:` 接收者子句是 TypeScript 专有语法：`.ts` 输入的声明权威是 tsc
-    // （`tsc --declaration` 才会发布接收者子句），nudo 通道只发布 JS 可表达
-    // 的签名——不凭空补回接收者。
+    // `this:` 接收者子句是 TypeScript 专有语法；Route A 默认分析剥除全部 TS
+    // 注解 ⇒ nudo 通道不发布接收者子句，也不保留 `a: number` 注解。
     expect(dts).not.toContain("this:");
-    expect(dts).toContain("export declare function withThis(a: number): number;");
+    expect(dts).toContain("export declare function withThis(a: unknown): unknown;");
+    expect(dts).not.toContain("a: number");
     const plain = extractFormals(firstFnNode("export function plain(a: number, b: string): string {\n  return b;\n}\n"));
     expect(plain.map((f) => f.index)).toEqual([0, 1]);
     expect(plain.map((f) => (f.kind === "id" ? f.name : f.kind))).toEqual(["a", "b"]);
   });
 
-  it("`this : T` 的空格写法同样把 this 排除在形参表外（dts 面同样不发布接收者子句）", () => {
+  it("`this : T` 的空格写法同样把 this 排除在形参表外（Route A dts 同样不发布接收者子句）", () => {
     // `\bthis\s*:`（不是裸子串 "this:"）：`this : T` 是合法 TS，形参表判据
     // 必须两种写法一致。
     const spaced = "export function withThis(this : { x: number }, a: number): number {\n  return a;\n}\n";
@@ -548,39 +548,20 @@ const WITH_THIS = `export function withThis(this: { x: number }, a: number): num
     expect(formals.map((f) => f.index)).toEqual([0]);
     const dts = generateDts(analyzeFile("/test/bug397-dts-spaced.ts", spaced));
     expect(dts).not.toContain("this:");
-    expect(dts).toContain("export declare function withThis(a: number): number;");
+    expect(dts).toContain("export declare function withThis(a: unknown): unknown;");
+    expect(dts).not.toContain("a: number");
   });
 }
 });
 
 // ---------------------------------------------------------------------------
-// （service 侧）— 推断面：entry@ 实参按 TS 声明类型
+// （service 侧）— Route A：entry@ 实参忽略 TS 注解（仅契约 / 默认值生效）
 // ---------------------------------------------------------------------------
-describe("（service 侧）— 推断面：entry@ 实参按 TS 声明类型", () => {
+describe("（service 侧）— Route A：entry@ 实参忽略 TS 注解", () => {
 /**
- * （**service 侧**）回归钉：`.ts` 源的**形参类型注解**必须进
- * 推断面（entry@ 实参）与产物面（dts 形参类型）。
- *
- * 背景（`tmp/bugs/14-service-eval.md` ）：`.ts` 源里写好的
- * `a: string` 从未进入推断 —— 解析层把注解删了（core 侧已修：注解文本以
- * 旁路 `nudoTypeText` 留在 AST 上，经 `FormalParam.tsType` 带出），但
- * **service 侧还有两处没接线**（本文件钉的就是这两处）：
- *
- * 1. `analyzer-orchestrate-uncached-cases.ts` 的 entry@ 兜底评估：入口实参
- * 写死 `anyAbs` ⇒ `nudo test` 的 entry@ 实参显示 any，且合法 TypeScript
- * 拿到「参数无约束」的假红（`a.toUpperCase()` on any）。
- * 2. `emit/dts-generator.ts` 的声明位：形参类型从 case 观测值取，注解被丢掉
- * ⇒ `.d.ts` 形参退化成 `unknown`（产物比它所生成的源更弱）。
- *
- * 口径（与既有约定对齐）：
- * - **推断面**：声明类型 → Abs 形状，只映射 JS 一等类型
- * （string/number/boolean/bigint/symbol）；别名/泛型/对象类型**不映射**
- * ⇒ 回落 any（不猜）。与 core `ts-type-shape.ts` 同表。
- * - **产物面声明位优先级**：手写契约（sidecar / @nudo:contract）>
- * TS 声明注解 > case 观测值（既有口径「声明位取侧车契约」不被破坏；
- * `Case:` 行仍是观测值）。
- * - **无注解 = 无变化**：`.js` 源 / 未标注形参 ⇒ 推断面仍 any、产物面仍走
- * 既有 case-widen。
+ * Route A：默认分析剥除 TS 类型注解，`.ts` 源与 `.js` 同语义：
+ * - entry@ 入口实参不读取形参注解 ⇒ any（除非显式契约 / 默认值）；
+ * - dts 走 nudo 通道也不保留源里的 TS 注解（注解权威只在显式 tsc 路径）。
  */
 
 
@@ -625,49 +606,50 @@ const JS_UPPER = `export function upper(a) {
   const declOf = (source: string, file = "/test/bug479-service.ts"): string => generateDts(analyzeFile(file, source)).split("\n").find((l) => l.startsWith("export declare function")) ?? "";
   const TS_UPPER = "export function upper(a: string): string {\n  return a.toUpperCase();\n}\n";
   const JS_UPPER = "export function upper(a) {\n  return a.toUpperCase();\n}\n";
-  it("TS 注解映射 entry@ 实参；复合类型也进形状面（别名等仍回落 any）", () => {
+  it("TS 注解不映射 entry@ 实参：primitive / 复合类型统一按无约束 any 播种", () => {
     const upper = analyzeFile("/test/bug479-entry.ts", TS_UPPER).functions.find((f) => f.name === "upper")!;
-    expect(formatShape(entryCase(upper).argAbs[0]!)).toBe("string");
+    expect(formatShape(entryCase(upper).argAbs[0]!)).toBe("any");
     const add = analyzeFile("/test/bug479-entry2.ts", "export function add(x: number, y: number): number {\n  return x + y;\n}\n").functions.find((f) => f.name === "add")!;
-    expect(entryCase(add).argAbs.map((a) => formatShape(a))).toEqual(["number", "number"]);
+    expect(entryCase(add).argAbs.map((a) => formatShape(a))).toEqual(["any", "any"]);
     const flag = analyzeFile("/test/bug479-entry3.ts", "export function flag(b: boolean): boolean {\n  return !b;\n}\n").functions.find((f) => f.name === "flag")!;
-    expect(formatShape(entryCase(flag).argAbs[0]!)).toBe("boolean");
-    expect(formatShape(entryCase(upper).throwsAbs)).toBe("never");
-    expect(formatShape(entryCase(upper).abs)).toBe("string");
+    expect(formatShape(entryCase(flag).argAbs[0]!)).toBe("any");
+    expect(formatShape(entryCase(upper).throwsAbs)).toContain("TypeError");
+    expect(formatShape(entryCase(upper).abs)).toBe("any");
     const len = analyzeFile("/test/bug479-entry5.ts", "export function len(a: string[]): number {\n  return a.length;\n}\n").functions.find((f) => f.name === "len")!;
-    // BUG-036：数组注解不再退 any（旧口径 `string[]` 不在 5 个 primitive 表里）
-    expect(formatShape(entryCase(len).argAbs[0]!)).toBe("string[]");
+    expect(formatShape(entryCase(len).argAbs[0]!)).toBe("any");
     const alias = analyzeFile("/test/bug479-entry6.ts", "export function pick(a: Record<string, number>): number {\n  return a.x;\n}\n").functions.find((f) => f.name === "pick")!;
-    // `Record<string, number>` 是内建索引签名，不再回落 any。
-    expect(formatShape(entryCase(alias).argAbs[0]!)).toBe("{ [k: string]: number }");
+    expect(formatShape(entryCase(alias).argAbs[0]!)).toBe("any");
   });
 }
 
-describe("（service 侧）— 产物面：dts 形参保留 TS 注解", () => {
+describe("（service 侧）— 产物面：Route A dts 不保留 TS 注解", () => {
   beforeEach(() => { resetAllAnalysisCaches(); });
   const entryCase = (fn: FunctionAnalysis) => { const c = fn.cases.find((x) => x.name.startsWith("entry@")); expect(c).toBeDefined(); return c!; };
   const declOf = (source: string, file = "/test/bug479-service.ts"): string => generateDts(analyzeFile(file, source)).split("\n").find((l) => l.startsWith("export declare function")) ?? "";
   const TS_UPPER = "export function upper(a: string): string {\n  return a.toUpperCase();\n}\n";
   const JS_UPPER = "export function upper(a) {\n  return a.toUpperCase();\n}\n";
-  it("string / string[] / 多形参 / rest / JSDoc 注解保留", () => {
-    expect(declOf(TS_UPPER)).toContain("export declare function upper(a: string)");
-    expect(declOf(TS_UPPER)).not.toContain("a: unknown");
-    expect(declOf("export function len(a: string[]): number {\n  return a.length;\n}\n")).toContain("export declare function len(a: string[])");
-    expect(declOf("export function add(x: number, y: number): number {\n  return x + y;\n}\n")).toContain("export declare function add(x: number, y: number)");
-    expect(declOf("export function sum(...rest: number[]): number {\n  return rest.length;\n}\n")).toContain("...rest: number[]");
+  it("string / string[] / 多形参 / rest 注解全部退为 JS 面 unknown；显式默认值仍给出域", () => {
+    expect(declOf(TS_UPPER)).toContain("export declare function upper(a: unknown)");
+    expect(declOf(TS_UPPER)).not.toContain("a: string");
+    expect(declOf("export function len(a: string[]): number {\n  return a.length;\n}\n")).toContain("export declare function len(a: unknown)");
+    expect(declOf("export function add(x: number, y: number): number {\n  return x + y;\n}\n")).toContain("export declare function add(x: unknown, y: unknown)");
+    expect(declOf("export function sum(...rest: number[]): number {\n  return rest.length;\n}\n")).toContain("...rest: unknown[]");
     const dts = generateDts(analyzeFile("/test/bug479-jsdoc.ts", TS_UPPER));
-    expect(dts).toContain("@param a - string");
-    expect(dts).not.toContain("@param a - unknown");
+    expect(dts).toContain("@param a - unknown");
+    expect(dts).not.toContain("@param a - string");
+    expect(declOf('export function defaulted(a = "x") { return a.toUpperCase(); }\n')).toContain(
+      "export declare function defaulted(a?: string)",
+    );
   });
 });
 
-describe("（service 侧）— 负控制：既有行为不得被波及", () => {
+describe("（service 侧）— 负控制：Route A 下既有行为不得被波及", () => {
   beforeEach(() => { resetAllAnalysisCaches(); });
   const entryCase = (fn: FunctionAnalysis) => { const c = fn.cases.find((x) => x.name.startsWith("entry@")); expect(c).toBeDefined(); return c!; };
   const declOf = (source: string, file = "/test/bug479-service.ts"): string => generateDts(analyzeFile(file, source)).split("\n").find((l) => l.startsWith("export declare function")) ?? "";
   const TS_UPPER = "export function upper(a: string): string {\n  return a.toUpperCase();\n}\n";
   const JS_UPPER = "export function upper(a) {\n  return a.toUpperCase();\n}\n";
-  it("js 无注解仍 any；dts unknown；ts 未标注仍 any；契约优先于注解；无契约注解生效", () => {
+  it("js 无注解仍 any；dts unknown；ts 未标注仍 any；契约优先于被忽略的注解；无契约时注解同样被忽略", () => {
     const js = analyzeFile("/test/bug479-ctrl.js", JS_UPPER).functions.find((f) => f.name === "upper")!;
     expect(formatShape(entryCase(js).argAbs[0]!)).toBe("any");
     expect(formatShape(entryCase(js).throwsAbs)).toContain("TypeError");
@@ -679,7 +661,8 @@ describe("（service 侧）— 负控制：既有行为不得被波及", () => {
     expect(withContract).toContain("a: number");
     expect(withContract).not.toContain("a: string");
     const noContract = projectFunctionDts(fn).lines.find((l) => l.startsWith("export declare function"))!;
-    expect(noContract).toContain("a: string");
+    expect(noContract).toContain("a: unknown");
+    expect(noContract).not.toContain("a: string");
   });
 });
 });

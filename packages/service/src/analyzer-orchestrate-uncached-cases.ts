@@ -113,7 +113,6 @@ import {
   classNodeOfName,
   classConstructorNodeOf,
 } from "./analyzer-ast.ts";
-import { annotationEnvForFile } from "./ts-annotation.ts";
 import type {
   AnalyzeLoadModule,
   CaseHint,
@@ -941,7 +940,6 @@ function ctorArgAbsListOf(
   if (!ctorNode) return [];
   return buildEntryDomain(clsName, source, extractFormals(ctorNode, source), {
     paramNodes: (ctorNode as { params?: unknown[] }).params,
-    annotationEnv: annotationEnvForFile(source, filePath),
   }).args;
 }
 
@@ -1802,7 +1800,6 @@ function entryArgAbsListOf(
   const paramNodes = (fnNode as unknown as { params?: unknown[] } | undefined)?.params;
   return buildEntryDomain(fnName, source, formals, {
     paramNodes,
-    annotationEnv: annotationEnvForFile(source, filePath),
   }).args;
 }
 
@@ -1821,13 +1818,9 @@ export function evaluateEntryCase(env: UncachedCaseEnv, candidate: SynthCandidat
     const fnNode = candidate.node ? resolveFunctionNode(candidate.node) : undefined;
     // 入口无约束参数 = any（design-cli-semantics §2）；不是 unknown（推导失败）
     //
-    // Bug 479：`.ts` 源的形参带**声明类型**（剥除 pass 的旁路 `nudoTypeText`，
-    // 经 `FormalParam.tsType` 带出）⇒ 入口实参按声明类型构造 Abs，而不是一律
-    // any。效果：① `nudo test` 的 entry@ 实参显示真实类型；② 合法 TypeScript
-    // 不再因「参数无约束」产生 `a.toUpperCase()` 之类的假红（成员访问落在
-    // string 形状上 ⇒ 不抛）。
-    // 无注解（.js 源 / 未标注）或不可映射的类型（别名、泛型、对象类型）⇒
-    // 仍是 any（不猜）——与 core `ts-type-shape.ts` 同口径。
+    // Route A（纯 JS 语义）：`.ts` 形参的类型注解已被剥除且不进入入口域；
+    // 入口实参只由 JS 语义证据（默认值 / 可选 JSDoc / 契约）构造，未约束即 any。
+    // 合法 TypeScript 在 `nudo check` 中与剥除注解后的等价 JS 同结论。
     //
     // Bug 1008：rest 形参按**变长**造实参（元素未知的数组 Abs），不能按一个
     // 占位实参造——否则 `withRest(...xs){ return xs.length; }` 的兜底观测会把

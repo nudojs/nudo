@@ -42,7 +42,7 @@ function combinedOf(filePath: string, name: string) {
 describe("无调用点的类实例方法入口兜底不再回落 unknown", () => {
   const CART = `export class Cart {
   total() { return 0; }
-  add(n: number) { return n + 1; }
+  add(n = 0) { return n + 1; }
 }
 export class Used {
   twice() { return 2; }
@@ -72,14 +72,15 @@ export function useIt() { return new Used().twice(); }
     }));
 });
 
-describe("类方法见证按构造器的声明实参求值", () => {
+describe("类方法见证按构造器的形参默认域求值", () => {
+  // Route A：TS 形参注解被剥除，默认值初始化式仍是形参域证据。
   const CLS = `export class I {
-  constructor(public x: number) {}
-  m(): number { return this.x; }
+  constructor(x = 0) { this.x = x; }
+  m() { return this.x; }
   n() { return this.m() + 1; }
 }
-export class BaseE { constructor(public x: number) {} m() { return this.x; } }
-export class SubE extends BaseE { constructor(x: number) { super(x); } n() { return this.m() + 1; } }
+export class BaseE { constructor(x = 0) { this.x = x; } m() { return this.x; } }
+export class SubE extends BaseE { constructor(x = 0) { super(x); } n() { return this.m() + 1; } }
 `;
 
   it("读构造形参 / 继承方法的 combinedAbs 是 number（构造实参不用 any 播种 ⇒ 不出 number | string / unknown）", () =>
@@ -152,29 +153,26 @@ export function count(...xs) { return xs.length; }
 /**
  * 函数值的返回位（值通道闭包，如 `return (x) => x + n` 的内层）由函数体试算补全。
  *
- * 夹具成对，除闭包的 TS 返回注解外逐字相同：TRIAL 的闭包没有返回位证据（改前
- * 上屏 `?`），ANNOTATED 的闭包带 `: number`（创建时即有返回位、零试算）。两份
- * 的非试算求值同构 ⇒ 签名与预算都应逐字相同：签名相同说明试算补出的正是注解
- * 会给出的返回位；预算相同说明试算的合成调用没有落进任何预算计数。
+ * Route A：TS 类型注解默认被剥除；夹具用 JS 默认值初始化式提供 number 形参域。
+ * TRIAL 的闭包没有返回位证据（改前上屏 `?`）；ANNOTATED 仅多出 TS 返回注解，
+ * Route A 下同样被剥除 ⇒ 两份签名与预算逐字相同：说明试算补齐返回位且合成
+ * 调用没有落进任何预算计数。
  */
 const FN_VALUE_TRIAL = `let total = 0;
-export function bump(k: number) { total += k; return total; }
-export function makeAdder(n: number) {
+export function bump(k = 0) { total += k; return total; }
+export function makeAdder(n = 0) {
   let t = 0;
   for (let i = 0; i < 4; i++) t += bump(n);
-  return (x: number) => x + n + t;
+  return (x = 0) => x + n + t;
 }
-export function makeNested(a: number) {
-  return (b: number) => a + b + total;
+export function makeNested(a = 0) {
+  return (b = 0) => a + b + total;
 }
-makeAdder(1);
-makeAdder(2);
-makeNested(1);
 `;
 const FN_VALUE_ANNOTATED = FN_VALUE_TRIAL.replace(
-  "(x: number) => x + n + t",
-  "(x: number): number => x + n + t",
-).replace("(b: number) => a + b + total", "(b: number): number => a + b + total");
+  "(x = 0) => x + n + t",
+  "(x = 0): number => x + n + t",
+).replace("(b = 0) => a + b + total", "(b = 0): number => a + b + total");
 
 /** check 签名行的返回位展示（签名行 = `name(params) => display`），按入口名索引 */
 function checkDisplays(label: string, src: string): Record<string, string> {
@@ -189,13 +187,13 @@ function combinedShape(filePath: string, src: string, name: string): string {
   return formatShape(fn!.combinedAbs!);
 }
 
-describe("函数值的返回位由函数体试算补全（JS 闭包与带注解的孪生同签名）", () => {
+describe("函数值的返回位由函数体试算补全（JS 闭包与注解孪生 Route A 同签名）", () => {
   it("check 面：签名行与注解孪生逐字相同，不再出 ?", () => {
     const trial = checkDisplays("/t/fn-value-trial.ts", FN_VALUE_TRIAL);
     expect(trial).toEqual({
       bump: "number",
-      makeAdder: "(number) => number",
-      makeNested: "(number) => number",
+      makeAdder: "(x) => number",
+      makeNested: "(b) => number",
     });
     expect(trial).toEqual(checkDisplays("/t/fn-value-annotated.ts", FN_VALUE_ANNOTATED));
     // 对照组有效性：注解闭包创建时即带返回位，试算面与注解面都不再有待补位
@@ -229,15 +227,15 @@ describe("函数值的返回位由函数体试算补全（JS 闭包与带注解�
 
   // `display` 是入口的**返回位**展示（签名行 `name(params) => display`）
   it("嵌套函数值逐层下探（`() => () => …`）", () => {
-    const src = "export function makeCurried(a: number) { return (b: number) => (c: number) => a + b + c; }\n";
+    const src = "export function makeCurried(a = 0) { return (b = 0) => (c = 0) => a + b + c; }\n";
     expect(checkDisplays("/t/fn-value-curried.ts", src)).toEqual({
-      makeCurried: "(number) => (number) => number",
+      makeCurried: "(b) => (c) => number",
     });
   });
 
   it("service 面：函数值的 combinedAbs 补齐返回位", () => {
-    expect(combinedShape("/t/fn-value-svc.ts", FN_VALUE_TRIAL, "makeAdder")).toBe("(number) => number");
-    expect(combinedShape("/t/fn-value-svc.ts", FN_VALUE_TRIAL, "makeNested")).toBe("(number) => number");
+    expect(combinedShape("/t/fn-value-svc.ts", FN_VALUE_TRIAL, "makeAdder")).toBe("(x) => number");
+    expect(combinedShape("/t/fn-value-svc.ts", FN_VALUE_TRIAL, "makeNested")).toBe("(b) => number");
   });
 
   it("service 面：试算调用不进 call budget（health 的 report.budget 同源）", () => {

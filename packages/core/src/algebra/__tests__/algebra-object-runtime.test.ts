@@ -13,7 +13,7 @@ import { resetCheckSourceMemo } from "../check/check.ts";
 import { resetGeneralizeMemo } from "../generalize.ts";
 import { takeContractDiags } from "../contract/contract.ts";
 import { takeRefineDiags } from "../refine.ts";
-import { makeFiles, issuesOf, l2Count, sigOf } from "./nudo-constraints.ts";
+import { makeFiles, issuesOf, l2Count, sigOf, sidecarOpts } from "./nudo-constraints.ts";
 import { BOXED_PRIMITIVE_SLOT, makeBoxedAbs } from "../builtins/error/boxed.ts";
 import { $lit } from "../exec/runtime/state.ts";
 import type { Slot } from "../objects.ts";
@@ -359,14 +359,27 @@ const wrap = (body: string): string => `export function f() { ${body} }`;
   });
 
   it("抽象接收者的描述符是 PropertyDescriptor 形（value / get / set 全可缺）：访问器检测 d?.get 与数值读取 d.value.toFixed() 不再折 unknown；Object / Reflect 两条入口同结论", () => {
+    const SIDE = `export const objectReceiver = shape({});
+export const keyString = string();
+`;
     const r = checkSource(
       "/t/desc-abstract-receiver.ts",
-      `
-export function gOPD(o: object, k: string) { return Object.getOwnPropertyDescriptor(o, k); }
-export function rGOPD(o: object, k: string) { return Reflect.getOwnPropertyDescriptor(o, k); }
-export function dGet(o: object) { const d = Object.getOwnPropertyDescriptor(o, "a"); return d?.get; }
-export function dValue(o: object) { const d = Object.getOwnPropertyDescriptor(o, "a"); if (d) { return d.value.toFixed(); } }
+      `/// @nudo:import { objectReceiver, keyString } from "./desc-abstract.nudo.js"
+/** @nudo:contract o objectReceiver
+ * @nudo:contract k keyString
+ */
+export function gOPD(o, k) { return Object.getOwnPropertyDescriptor(o, k); }
+/** @nudo:contract o objectReceiver
+ * @nudo:contract k keyString
+ */
+export function rGOPD(o, k) { return Reflect.getOwnPropertyDescriptor(o, k); }
+/** @nudo:contract o objectReceiver */
+export function dGet(o) { const d = Object.getOwnPropertyDescriptor(o, "a"); return d?.get; }
+/** @nudo:contract o objectReceiver */
+export function dValue(o) { const d = Object.getOwnPropertyDescriptor(o, "a"); if (d) { return d.value.toFixed(); } }
 `,
+      pTrue,
+      sidecarOpts("desc-abstract.nudo.js", SIDE, "/t/desc-abstract-receiver.ts"),
     );
     const display = (name: string) => r.signatures.find((s) => s.name === name)?.display;
     const descriptor = "{ value?: any, writable?: boolean, enumerable?: boolean, configurable?: boolean, get?: () => any, set?: (any) => undefined } | undefined";
@@ -2906,25 +2919,43 @@ const NOT_CLONEABLE: Array<[string, string]> = [
   });
 
   const checkTs = (src: string) =>
-    checkSource___nudojs_core("/t/core-bug-517.ts", src, pTrue___nudojs_core, {});
+    checkSource___nudojs_core(
+      "/t/core-bug-517.ts",
+      src,
+      pTrue___nudojs_core,
+      sidecarOpts(
+        "clone.nudo.js",
+        `export const cloneObj = shape({ a: number() });
+export const cloneArr = array(number());
+export const cloneNum = number();
+`,
+        "/t/core-bug-517.ts",
+      ),
+    );
 
   it("BUG-517 抽象可克隆单实参：structuredClone 保留实参形状 / 域（不再 unknown），对象结果是新副本，零 throws", () => {
     const cases: Array<[string, string, string, string]> = [
       [
         "plain object",
-        `export function f(o: { a: number }) { return structuredClone(o); }`,
+        `/// @nudo:import { cloneObj } from "./clone.nudo.js"
+/** @nudo:contract o cloneObj */
+export function f(o) { return structuredClone(o); }`,
         "{ a: number }",
         "{ a: number }",
       ],
       [
         "array",
-        `export function f(xs: number[]) { return structuredClone(xs); }`,
+        `/// @nudo:import { cloneArr } from "./clone.nudo.js"
+/** @nudo:contract xs cloneArr */
+export function f(xs) { return structuredClone(xs); }`,
         "number[]",
         "number[]",
       ],
       [
         "primitive",
-        `export function f(n: number) { return structuredClone(n); }`,
+        `/// @nudo:import { cloneNum } from "./clone.nudo.js"
+/** @nudo:contract n cloneNum */
+export function f(n) { return structuredClone(n); }`,
         "number",
         "number",
       ],

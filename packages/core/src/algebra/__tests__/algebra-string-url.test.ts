@@ -15,7 +15,7 @@ import { makeUrlSearchParamsAbs, URL_SEARCH_PARAMS_ENTRIES_SLOT } from "../built
 import { isHiddenInternalSlot } from "../contract/slot-visibility.ts";
 import { $lit } from "../exec/runtime/state.ts";
 import type { Slot } from "../objects.ts";
-import { sigOf, l2Count } from "./nudo-constraints.ts";
+import { sigOf, l2Count, sidecarOpts } from "./nudo-constraints.ts";
 import { abs, litValue as litValue_____abs_ts, type Abs } from "../abs.ts";
 import { runWithMayThrowSession, setMayThrowCollector, type MayThrowEffect } from "../diagnostics/may-throw.ts";
 import { runTranspiled, callTranspiledExportFull } from "../exec/run.ts";
@@ -1686,20 +1686,27 @@ describe("URL component setters recompute derived components（BUG-126）", () =
 // URLSearchParams abstract init and x-www-form-urlencoded serialization
 // ---------------------------------------------------------------------------
 describe("URLSearchParams abstract init and x-www-form-urlencoded serialization", () => {
-  it("accepts abstract string, Record<string, string>, and URLSearchParams clone without false may-throw or unknown-inference", () => {
+  it("accepts abstract string, string-valued record shape, and URLSearchParams clone without false may-throw or unknown-inference", () => {
+    const SIDE = `export const str = string();
+export const rec = shape({ a: string() });
+`;
     const r = checkSource(
       "/t/usp-abstract-init.ts",
-      `
-export function qs(s: string): string | null { return new URLSearchParams(s).get("a"); }
-export function qrec(o: Record<string, string>): string | null { return new URLSearchParams(o).get("a"); }
-export function qrecLit(): string | null { return new URLSearchParams({ a: "1" }).get("a"); }
-export function qlit(): string | null { return new URLSearchParams("a=1").get("a"); }
-export function qclone(s: string): string | null {
+      `/// @nudo:import { str, rec } from "./usp-init.nudo.js"
+/** @nudo:contract s str */
+export function qs(s) { return new URLSearchParams(s).get("a"); }
+/** @nudo:contract o rec */
+export function qrec(o) { return new URLSearchParams(o).get("a"); }
+export function qrecLit() { return new URLSearchParams({ a: "1" }).get("a"); }
+export function qlit() { return new URLSearchParams("a=1").get("a"); }
+/** @nudo:contract s str */
+export function qclone(s) {
   const sp = new URLSearchParams(s);
   return new URLSearchParams(sp).get("a");
 }
 `,
       pTrue,
+      sidecarOpts("usp-init.nudo.js", SIDE, "/t/usp-abstract-init.ts"),
     );
     expect(l2Count(r, "qs")).toBe(0);
     expect(l2Count(r, "qrec")).toBe(0);
@@ -1731,7 +1738,8 @@ export function openAnyRec(o: Record<string, any>) { return new URLSearchParams(
   });
 
   it("serializes URLSearchParams#toString and live URL sync with x-www-form-urlencoded encoding matching host", () => {
-    const src = `
+    const SIDE = `export const str = string();`;
+    const src = `/// @nudo:import { str } from "./usp-serialize.nudo.js"
 export function fromLiteral() {
   const sp = new URLSearchParams("a=1 2");
   return sp.toString();
@@ -1760,13 +1768,19 @@ export function liveUrlSearch() {
   u.searchParams.set("k", "x y&z");
   return u.search;
 }
-export function mutatedAbstract(v: string) {
+/** @nudo:contract v str */
+export function mutatedAbstract(v) {
   const sp = new URLSearchParams("a=1");
   sp.set("a", v);
   return sp.toString();
 }
 `;
-    const r = checkSource("/t/usp-serialize.ts", src, pTrue);
+    const r = checkSource(
+      "/t/usp-serialize.ts",
+      src,
+      pTrue,
+      sidecarOpts("usp-serialize.nudo.js", SIDE, "/t/usp-serialize.ts"),
+    );
     expect(sigOf(r, "fromLiteral")).toBe('"a=1+2"');
     expect(sigOf(r, "fromSet")).toBe('"a=1&k=x+y%26z"');
     expect(sigOf(r, "fromAppend")).toBe('"q=a%3Db"');

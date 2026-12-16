@@ -407,11 +407,11 @@ describe("DESIGN-003 reserved-word exports (identity = exported name)", () => {
 });
 
 describe("emitContract — 算出来的返回值不再被 not-projectable（BUG-159）", () => {
-  it("x+1 / x*2 / x>1 的返回位用泛化签名兜底投影（同轮 check 是 conf:path）", async () => {
-    const src = `export function p01(x: number) { return x; }
-export function p02(x: number) { return x + 1; }
-export function p03(x: number) { return x * 2; }
-export function p07(x: number) { return x > 1; }
+  it("x+1 / x*2 / x===1 的返回位用泛化签名兜底投影（同轮 check 是 conf:path）", async () => {
+    const src = `export function p01(x) { if (typeof x !== "number") return 0; return x; }
+export function p02(x) { if (typeof x !== "number") return 0; return x + 1; }
+export function p03(x) { if (typeof x !== "number") return 0; return x * 2; }
+export function p07(x) { return x === 1; }
 `;
     const file = join(dir, "calc.ts");
     writeFileSync(file, src);

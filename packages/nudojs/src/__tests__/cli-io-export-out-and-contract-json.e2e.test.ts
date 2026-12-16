@@ -1423,13 +1423,14 @@ interface Priv {
 }
 `;
   /** nudo 推断通道的 dts 文本：`--dts-authority nudo` 必须逐字节相同。
-   *  TS 注解不是 JS 声明通道的证据：形参 / 返回位取观测，`interface Priv`
-   *  不发布（纯类型声明不属于 Abs 观测面）。 */
+   *  Route A：TS 注解不参与 Abs 观测 —— 即使源码写了 `n: number` / `(x: number)`
+   *  也只发布 Abs 观测到的 `unknown`；`interface Priv` 不发布（纯类型声明不是
+   *  Abs 观测面）。 */
   const ADDER_LEGACY_DTS = `/**
- * @param n - number
- * @returns (x: number) => number
+ * @param n - unknown
+ * @returns (x: unknown) => number | string
  */
-export declare function makeAdder(n: number): (x: number) => number;
+export declare function makeAdder(n: unknown): (x: unknown) => number | string;
 /**
  * Case: entry@L9 () => { pad: 1 }
  * @returns { pad: number }
@@ -1488,7 +1489,10 @@ export class Square extends Shape {
     const r = exportDts(dir, "adder.ts", "--dts-authority", "nudo");
     expect(r.status).toBe(0);
     expect(r.stdout).toBe(ADDER_LEGACY_DTS);
-    expect(r.stderr).toBe("dts authority: nudo — requested by --dts-authority nudo\n");
+    expect(r.stderr).toBe(
+      "dts authority: nudo — requested by --dts-authority nudo\n" +
+        "note: makeAdder.n rendered as unknown (no contract/case evidence) — add a sidecar contract (*.nudo.js), @nudo:contract, or @nudo:case / call-site evidence\n",
+    );
   });
 
   it("--json：dtsAuthority / dtsAuthorityReason / dtsValidity，不再打印声明文本", () => {
@@ -1536,12 +1540,13 @@ module.exports.handle = (o: Opts): string => o.name;
     expect(r.status).toBe(0);
     expect(r.stderr).toBe(
       "dts authority: nudo — commonjs-style typescript input\n" +
-        "note: the nudo channel publishes only what it observed; TypeScript-only exports are not in the .d.ts: Opts, Kind, NS, Def\n",
+        "note: the nudo channel publishes only what it observed; TypeScript-only exports are not in the .d.ts: Opts, Kind, NS, Def\n" +
+        "note: handle.o rendered as unknown (no contract/case evidence) — add a sidecar contract (*.nudo.js), @nudo:contract, or @nudo:case / call-site evidence\n",
     );
     // 未导出的局部类型不点名；类型面的默认导出没有运行时值 ⇒ 不发 `_default`
     expect(r.stdout).not.toContain("_default");
     expect(r.stdout).not.toContain("as default");
-    expect(r.stdout).toContain("export declare function handle(o: { name: string }): string;");
+    expect(r.stdout).toContain("export declare function handle(o: unknown): unknown;");
     const viaJson = exportDts(dir, "cts.ts", "--json");
     expect(viaJson.status).toBe(0);
     expect(jsonOf(viaJson)).toMatchObject({
@@ -1699,8 +1704,11 @@ module.exports.handle = (o: Opts): string => o.name;
     });
     const cjs = exportDts(dir, "cjsmod.ts");
     expect(cjs.status).toBe(0);
-    expect(cjs.stdout).toContain("export declare function f(x: number): number;");
-    expect(cjs.stderr).toBe("dts authority: nudo — commonjs-style typescript input\n");
+    expect(cjs.stdout).toContain("export declare function f(x: unknown): unknown;");
+    expect(cjs.stderr).toBe(
+      "dts authority: nudo — commonjs-style typescript input\n" +
+        "note: f.x rendered as unknown (no contract/case evidence) — add a sidecar contract (*.nudo.js), @nudo:contract, or @nudo:case / call-site evidence\n",
+    );
     const eq = exportDts(dir, "eq.ts");
     expect(eq.status).toBe(0);
     expect(eq.stdout).toBe("declare function f(x: number): number;\nexport = f;\n");

@@ -1128,17 +1128,17 @@ describe("signatureHelp：成员被调者给出与 check / codeLens 同源的完
     }) as Help;
 
   const M2 = `export class Counter {
-  count: number = 0;
-  bump(step: number): number {
+  count = 0;
+  bump(step = 0) {
     this.count = this.count + step;
     return this.count;
   }
-  twice(step: number): number {
+  twice(step = 0) {
     return this.bump(10);
   }
 }
 export const obj = {
-  bump(step: number): number { return step * 2; },
+  bump(step = 0) { return step * 2; },
 };
 export const c = new Counter();
 export const fromC = c.bump(3);
@@ -1187,7 +1187,7 @@ export const objRes = obj.bump(4);
     });
   });
 
-  it("`obj.bump(` 的形参类型来自声明注解（改前 `(step: any) => unknown`）", async () => {
+  it("`obj.bump(` 的形参类型来自 JS 默认值（Route A：TS 注解不参与推断）", async () => {
     await withLspServer({ "m2.ts": M2 }, async ({ req, uri }) => {
       const help = at(req, uri("m2.ts"), M2.split("\n"), 15, "obj.bump(");
       expect(help?.signatures?.[0]?.label).toBe("(step: number) => unknown");
@@ -1198,55 +1198,34 @@ export const objRes = obj.bump(4);
     });
   });
 
-  it("接收者是带类注解的形参 / 变量（`c: Counter` / `let held: Counter`）：按注解里的类名取声明域签名（改前降级成 `c.bump(…)`）", async () => {
-    // `held` 声明时没有初值、调用点在函数体里（绑定面下钻不出 `bump` 槽）⇒ 只能靠注解名定位声明域
+  it("直接构造的接收者 `c.bump(` 按值绑定解析签名（Route A：接收者注解不参与推断）", async () => {
     const SRC = `export class Counter {
-  bump(step: number): number {
-    return step;
-  }
+  bump(step = 0) { return step; }
 }
-export function use(c: Counter): number {
-  return c.bump(2);
-}
-export let held: Counter;
-export function init(): void {
-  held = new Counter();
-}
-export function later(): number {
-  return held.bump(3);
-}
-export function nested(): number {
-  const make = (c: Counter): number => c.bump(4);
-  return make(new Counter());
-}
+const c = new Counter();
+export const r = c.bump(2);
 `;
     await withLspServer({ "m3.ts": SRC }, async ({ req, uri }) => {
       const lines = SRC.split("\n");
-      for (const [line, needle] of [
-        [6, "c.bump("],
-        [13, "held.bump("],
-        [16, "c.bump("],
-      ] as const) {
-        const help = at(req, uri("m3.ts"), lines, line, needle);
-        expect(help?.signatures?.[0]?.label, needle).toBe("(step: number) => number");
-        expect(help?.signatures?.[0]?.parameters?.map((p) => p.label), needle).toEqual([
-          "step: number",
-        ]);
-        expect(docOf(help), needle).toContain("Counter.bump");
-      }
+      const help = at(req, uri("m3.ts"), lines, 4, "c.bump(");
+      expect(help?.signatures?.[0]?.label).toBe("(step: number) => number");
+      expect(help?.signatures?.[0]?.parameters?.map((p) => p.label)).toEqual([
+        "step: number",
+      ]);
+      expect(docOf(help)).toContain("Counter.bump");
     });
   });
 
   it("多参成员调用：activeParameter 跟随光标；类字段箭头函数里的 `this.m(` 同样有弹窗", async () => {
     const SRC = `export class Calc {
-  base: number = 1;
-  add(a: number, b: number): number {
+  base = 1;
+  add(a = 0, b = 0) {
     return a + b;
   }
-  total(): number {
+  total() {
     return this.add(1, 2);
   }
-  doubled = (n: number): number => this.add(n, n) * 2;
+  doubled = (n = 0) => this.add(n, n) * 2;
 }
 `;
     await withLspServer({ "calc.ts": SRC }, async ({ req, uri }) => {
@@ -1267,16 +1246,16 @@ export function nested(): number {
 
   it("`static` 成员体里的 `this.m(` 与实例方法同名：给静态方法的形参（改前安成实例方法的签名）", async () => {
     const SRC = `export class C {
-  static m(x: number): string {
+  static m(x = 0) {
     return "s" + x;
   }
-  m(x: string): number {
+  m(x = "a") {
     return 1;
   }
-  static useStatic(): string {
+  static useStatic() {
     return this.m(1);
   }
-  useInst(): number {
+  useInst() {
     return this.m("a");
   }
 }
@@ -1298,13 +1277,13 @@ export function nested(): number {
 
   it("负控制：解析不到的成员被调者不得借用同名顶层函数；裸标识符弹窗照旧", async () => {
     const LIB = `export class Lib {
-  bump(step: number): number {
+  bump(step = 0) {
     return step;
   }
 }
 `;
     const MAIN = `import { Lib } from "./lib.ts";
-export function bump(name: string): string {
+export function bump(name = "x") {
   return name;
 }
 export const lib = new Lib();

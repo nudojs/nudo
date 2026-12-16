@@ -6,9 +6,7 @@ import { pTrue } from "../pred.ts";
 import type { AbsModuleExports } from "../abs-modules.ts";
 import { resolveExportSlotCall } from "../contract/export-slot.ts";
 import { formalParamSignatureNames } from "../format/param-surface.ts";
-import { sameFileAnnotationEnv, type AnnotationEnv } from "../contract/ts-type-shape.ts";
 import type { RunTranspiledOptions } from "../exec/run.ts";
-import { annotationAbsForText } from "./annotation-domain.ts";
 import {
   ctorFormalsOf,
   ctorParamDefaultDomainOf,
@@ -17,7 +15,6 @@ import {
 import { extractFn } from "./extract.ts";
 import { entryIsolationOf } from "./isolation.ts";
 import { formatPoly } from "./observe.ts";
-import { typeParamEnvOf } from "./param-domains.ts";
 import { evalRunOf, scopeSelectedInject } from "./run-memo.ts";
 import type { PolyFn, TypeParam } from "./types.ts";
 
@@ -39,7 +36,6 @@ export function classEntryPolyFn(
     modules?: Record<string, AbsModuleExports | Record<string, unknown>>;
     inject?: RunTranspiledOptions;
     file?: ReturnType<typeof babelParse>;
-    annotationEnv?: AnnotationEnv;
   },
 ): PolyFn | undefined {
   const fileAst = opts.file ?? babelParse(source);
@@ -60,19 +56,14 @@ export function classEntryPolyFn(
   if (clsAbs.shape.k !== "brand" || clsAbs.shape.ctor !== true) return undefined;
   const formals = ctorFormalsOf(fileAst, fnName, source);
   const params = formals.length > 0 ? formalParamSignatureNames(formals) : [];
-  const annotationEnv: AnnotationEnv = {
-    ...sameFileAnnotationEnv(source, opts.annotationEnv),
-    typeParams: typeParamEnvOf(source, fnName),
-  };
   const typeParams: TypeParam[] = formals.map((f, i) => {
-    // 构造器形参的 TS 声明类型（无注解 ⇒ 默认值域 / 无约束 any，与普通入口同口径）
+    // 默认分析按纯 JS 语义：TS 类型注解不参与构造器入口域，仅默认值初始化式
+    // 仍可作为形参域证据。
     const domainAbs =
-      f.tsType !== undefined
-        ? annotationAbsForText(f.tsType, undefined, annotationEnv, f.tsTypeNode, source)
-        : f.kind === "default"
-          ? ctorParamDefaultDomainOf(fileAst, fnName, f.name) ??
-            abs({ k: "any" }, undefined, pTrue, "path")
-          : abs({ k: "any" }, undefined, pTrue, "path");
+      f.kind === "default"
+        ? ctorParamDefaultDomainOf(fileAst, fnName, f.name) ??
+          abs({ k: "any" }, undefined, pTrue, "path")
+        : abs({ k: "any" }, undefined, pTrue, "path");
     return {
       id: `A${i + 1}`,
       value: withOptionalUndefined(domainAbs, f),

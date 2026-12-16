@@ -8,8 +8,9 @@
  *   （对象属性 / 数组元素 Identifier）。嵌套 pattern 的绑定名标 `nested`，
  *   消费方可显式降级（C4.5 param-mismatch / 不执法）。
  *
- * Bug 479：`tsType` 携带**源码里的 TS 声明类型文本**（剥除 pass 留下的旁路
- * `nudoTypeText`）——`.ts` 源的形参据此不是「无约束 any」。
+ * Route A：默认分析的 `FormalParam.tsType` 恒缺省（TS 注解在解析期剥除且
+ * 不保留旁路）——`.ts` 形参与 `.js` 形参同为「无约束 any」。只有显式
+ * `preserveTsAnnotations: true`（如 LSP 局部重构）才读取旁路注解。
  *
  * Bug 388：`kind: "pattern"` 同时覆盖 `ObjectPattern` 与 `ArrayPattern`
  * ⇒ 模型层**记录模式种类**（`patternKind`），渲染层（签名面）与执法层
@@ -287,10 +288,10 @@ function collectPatternNames(
 }
 
 /**
- * Bug 479：形参的 TS 声明类型文本（剥除 pass 的旁路 `nudoTypeText`）。
- * 无注解（.js 源 / 未标注）⇒ undefined ⇒ 形参仍是「无约束 any」。
+ * 显式保留模式下，形参的 TS 声明类型文本（剥除 pass 留下的 `nudoTypeText`）。
+ * 默认分析没有任何注解旁路 ⇒ undefined（形参为无约束 any）。
  */
-function tsTypeOf(p: AstParam | undefined): { tsType?: string; tsTypeNode?: unknown } {
+function rawTsTypeOf(p: AstParam | undefined): { tsType?: string; tsTypeNode?: unknown } {
   const t = p?.nudoTypeText;
   const n = p?.nudoTypeNode;
   return {
@@ -302,7 +303,11 @@ function tsTypeOf(p: AstParam | undefined): { tsType?: string; tsTypeNode?: unkn
 export function formalParamsFromNodes(
   params: AstParam[] | undefined | null,
   source?: string,
+  opts?: { preserveTsAnnotations?: boolean },
 ): FormalParam[] {
+  const preserveTsAnnotations = opts?.preserveTsAnnotations === true;
+  const tsTypeOf = (p: AstParam | undefined): { tsType?: string; tsTypeNode?: unknown } =>
+    preserveTsAnnotations ? rawTsTypeOf(p) : {};
   const list = params ?? [];
   const out: FormalParam[] = [];
   for (const p of list) {
@@ -418,11 +423,9 @@ export function formalParamsFromNodes(
       ...tsTypeOf(p),
     });
   }
-  // BUG-169：TS 可选形参 `b?: T` 的 `?` 标记在 strip-types 阶段就被删掉
-  // （它不进 JS 产物）⇒ 只能从**源码文本**判定（与字面量实参扫描共用
-  // `tsOptionalParams` 同一判据）。接到 `optional` 之后，产物三面（dts 的
-  // `?` / standard 的可选槽 / zod 的 `.optional()`）与 core 的必选元数同源，
-  // 不再把源码合法的少实参调用判成必填（TS2554 + 运行时 required 假红）。
+  // TS 可选形参 `b?: T` 是类型注解语法：默认分析不读取（仅当显式保留注解
+  // 的模式下，才从源码文本恢复 `?` 的可选位）。
+  if (!preserveTsAnnotations) return out;
   return withOptionalParams(out, tsOptionalParams(params as unknown[] | undefined, source)) ?? out;
 }
 

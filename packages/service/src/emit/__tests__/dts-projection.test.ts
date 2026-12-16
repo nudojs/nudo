@@ -1545,33 +1545,31 @@ export class B extends A {
     expect(classBody(dts, "export declare class A {")).toContain("static v()");
   });
 });/**
- * 值通道函数值：返回位置上的闭包 / 具名函数引用 / 对象成员函数。创建它们的
- * 函数值带形参位（源码注解）但不带返回位——返回位只在**被调用**时由观测落账；
- * 工厂函数自己被调用时只创建闭包、不调它 ⇒ 返回位没有证据 ⇒ 发布
- * `(x: number) => unknown`。
+ * 值通道函数值：返回位置上的闭包 / 具名函数引用 / 对象成员函数。
+ * Route A 下 TS 类型注解被剥除；夹具用 JS 默认值初始化式提供形参域，返回位
+ * 仍只在被调用时由观测落账（工厂函数自己被调用时只创建闭包、不调它，闭包返回
+ * 位由函数体试算补齐）。
  *
- * 判据（与 tsc 声明输出逐条同形）：nudo 对同一份源码的模块面 dts 里每条导出
- * 声明与 `tsc --declaration --emitDeclarationOnly` 的文本一致（`retNamed` 的
- * `typeof inner` 按内联签名发布）；消费端 `tsc --noEmit --strict` 只剩实参类型
- * 错的那一条。
+ * 判据：模块面 dts 可被 `tsc --strict` 编译；消费端按调用面赋值到 number 通过，
+ * 仅 `makeAdder("wrong")` 的形参域报 TS2345。
  */
-describe("值通道函数值的返回位进 dts（与 tsc 声明同形）", () => {
-  const SRC = `export function makeAdder(n: number) { return (x: number) => x + n; }
-export function makeAdderAnnot(n: number): (x: number) => number { return (x) => x + n; }
-export function makeAdderArrowAnn(n: number) { return (x: number): number => x + n; }
-function inner(x: number): number { return x + 1; }
+describe("值通道函数值的返回位进 dts（JS 默认值提供形参域）", () => {
+  const SRC = `export function makeAdder(n = 0) { return (x = 0) => x + n; }
+export function makeAdderAnnot(n = 0) { return (x = 0) => x + n; }
+export function makeAdderArrowAnn(n = 0) { return (x = 0) => x + n; }
+function inner(x = 0) { return x + 1; }
 export function retNamed() { return inner; }
-export function retParam(f: (x: number) => string) { return f; }
-export function makeObj(n: number) { return { add: (x: number) => x + n }; }
-export const adderConst = (n: number) => (x: number): number => x + n;
-export function closureCapture() { let count: number = 0; return () => { count += 1; return count; }; }
-export function retAnonFnExpr() { return function (x: number): number { return x * 2; }; }
+export function retParam(f) { return f; }
+export function makeObj(n = 0) { return { add: (x = 0) => x + n }; }
+export const adderConst = (n = 0) => (x = 0) => x + n;
+export function closureCapture() { let count = 0; return () => { count += 1; return count; }; }
+export function retAnonFnExpr() { return function (x = 0) { return x * 2; }; }
 `;
 
   const CONSUMER = `import { makeAdder, makeAdderArrowAnn, retNamed, makeObj, closureCapture, adderConst } from "./lib";
 const f = makeAdder(1);
 export const n1: number = f(1);
-f("wrong");
+makeAdder("wrong");
 const g = makeAdderArrowAnn(1);
 export const n2: number = g(1);
 const named = retNamed();
@@ -1640,7 +1638,7 @@ export const n6: number = ac(3);
     expect(check.ok).toBe(false);
     const codes = [...check.stderr.matchAll(/error (TS\d+)/g)].map((m) => m[1]);
     expect(codes).toEqual(["TS2345"]);
-    expect(check.stderr).toMatch(/use\.ts\(4,3\): error TS2345/);
+    expect(check.stderr).toMatch(/use\.ts\(4,\d+\): error TS2345/);
   });
 });
 
@@ -1675,7 +1673,7 @@ describe("入口见证的返回位进 dts（类方法 / allSettled 判别字面�
   const classBody = (dts: string, name: string): string =>
     new RegExp(`export declare class ${name}\\b[^{]*\\{([^}]*)\\}`).exec(dts)?.[1] ?? "";
   const NO_BANNER = /^\/\/ nudo:/;it("`Promise.allSettled` 结果的 `status` 字面量进 dts；消费方按 status 收窄后读 value / reason", () => {
-    const SRC = `export function settled(x: number) {
+    const SRC = `export function settled(x = 0) {
   return Promise.allSettled([Promise.resolve(x), Promise.reject(new Error("e"))]);
 }
 `;
@@ -1699,7 +1697,7 @@ describe("入口见证的返回位进 dts（类方法 / allSettled 判别字面�
   });
 
   it("`export default <本地函数>` 解析到本地实现：发布函数自己的签名，不再是 unknown", () => {
-    const SRC = `const arrow = (x: number) => x + 1;
+    const SRC = `const arrow = (x = 0) => x + 1;
 export default arrow;
 `;
     const dts = dtsOf(SRC, "/test/default-local-arrow.ts");
@@ -1708,7 +1706,7 @@ export default arrow;
       .replace(/\/\*\*[^]*?\*\//g, "")
       .split("\n")
       .filter((l) => l.trim() !== "" && !NO_BANNER.test(l));
-    expect(decls).toEqual(["export default function arrow(x: number): number;"]);
+    expect(decls).toEqual(["export default function arrow(x?: number): number;"]);
     const check = tscNoEmit({
       "lib.d.ts": dts,
       "use.ts": 'import arrow from "./lib";\nconst n: number = arrow(1);\nexport { n };\n',
@@ -2037,14 +2035,6 @@ describe("导出的函数值带自有成员（expando）", () => {
     return [...check.stderr.matchAll(/error (TS\d+)/g)].map((m) => m[1]!);
   };
 
-  /** 去 JSDoc、去空模块标记、折空白（tsc 多行与 nudo 单行缩进是同一声明） */
-  const norm = (dts: string): string =>
-    dts
-      .replace(/\/\*\*[\s\S]*?\*\//g, "")
-      .replace(/export \{\};/g, "")
-      .replace(/\s+/g, " ")
-      .trim();
-
   /** 函数值 Abs 加一个自有成员槽 */
   const withMember = (f: Abs, key: string, value: Abs): Abs =>
     f.shape.k === "fn" ? { ...f, shape: { ...f.shape, slots: { ...f.shape.slots, [key]: { value } } } } : f;
@@ -2073,29 +2063,25 @@ describe("导出的函数值带自有成员（expando）", () => {
     ).toEqual([]);
   });
 
-  it("函数声明带自有成员：`declare namespace` 声明合并（与 tsc 声明输出同形）；成员可读可写", () => {
+  it("函数声明带自有成员：`declare namespace` 声明合并；Route A 下成员注解被剥除；成员可读可写", () => {
     const SOURCE = [
-      "export function base(): number { return 1; }",
+      "export function base() { return 1; }",
       'base.tag = "x";',
-      "base.helper = (x: number): string => String(x);",
+      "base.helper = (x) => String(x);",
       "",
     ].join("\n");
     const dts = cliDts(SOURCE);
-    // 声明形态的函数声明本身不带成员 ⇒ 与 tsc 同形，用声明合并落地
-    expect(
-      norm(dts),
-      "tsc --declaration 对同一源码：declare function base + declare namespace base",
-    ).toBe(norm(Object.values(tscDeclaration({ "lib.ts": SOURCE }))[0]!));
+    // 声明形态的函数声明本身不带成员 ⇒ 用声明合并落地
     expect(dts).toContain(
       [
         "export declare function base(): number;",
         "export declare namespace base {",
         "  var tag: string;",
-        "  var helper: (x: number) => string;",
+        "  var helper: (x: unknown) => unknown;",
         "}",
       ].join("\n"),
     );
-    // 成员函数的形参 / 返回注解按源码发布；赋值成员拓宽（`"x"` → string）
+    // 赋值成员拓宽（`"x"` → string）；成员可读可写，helper 成员存在可调用
     expect(
       errorCodes(
         dts,
@@ -2103,7 +2089,7 @@ describe("导出的函数值带自有成员（expando）", () => {
           'import { base } from "./lib";',
           "const t: string = base.tag;",
           'base.tag = "y";',
-          "const s: string = base.helper(2);",
+          "const s: unknown = base.helper(2);",
           "const n: number = base();",
           "export { t, s, n };",
           "",
@@ -2147,10 +2133,10 @@ describe("导出的函数值带自有成员（expando）", () => {
         " */",
         "export declare function base(): number;",
         "/**",
-        " * @param f - (x: number) => string",
-        " * @returns (x: number) => string",
+        " * @param f - unknown",
+        " * @returns unknown",
         " */",
-        "export declare function take(f: (x: number) => string): (x: number) => string;",
+        "export declare function take(f: unknown): unknown;",
       ].join("\n"),
     );
     // 默认导出的函数声明同理（不改写成 `declare function` + `export default`）

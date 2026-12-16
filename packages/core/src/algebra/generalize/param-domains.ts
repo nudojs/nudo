@@ -20,13 +20,10 @@ import { evalExprAbs } from "../exec/run.ts";
 import { makeSymbolicRestAbs } from "../exec/runtime/containers.ts";
 import {
   absTypeForTsAnnotation,
-  sameFileAnnotationEnv,
   type AnnotationEnv,
-  type AnnotationEnvArg,
 } from "../contract/ts-type-shape.ts";
 import { buildSemanticIndex } from "../scan/semantic-index.ts";
 import { keepTsAstOf } from "./ast-cache.ts";
-import { entryAbsOfMapped } from "./annotation-domain.ts";
 import type { PolyFn } from "./types.ts";
 
 /**
@@ -244,63 +241,35 @@ type PatternDefaultNode = {
 };
 
 /**
- * 解构形参默认初始化式的**断言类型**：`{} as Opts` / `<Opts>{}` / `{} satisfies Opts` 取断言
- * 类型（TS 推断的初始化式类型就是它）；`x!` 取内层；不是断言 ⇒ undefined。
+ * 模式内字段默认值（`{ a = 1 }`）的域：对象 / 数组 / 字面量按默认值字面量、
+ * 按可变绑定拓宽（与标识符默认形参同口径）。其余（引用 / 调用 / TS 断言）
+ * 不猜 ⇒ undefined。
  */
-function patternAssertedDomainOf(right: unknown, env: AnnotationEnvArg, source: string): Abs | undefined {
-  const n = right as { type?: string; expression?: unknown; typeAnnotation?: unknown } | undefined;
-  switch (n?.type) {
-    case "TSAsExpression":
-    case "TSTypeAssertion":
-    case "TSSatisfiesExpression":
-      return absTypeForTsAnnotation({ text: undefined, node: n.typeAnnotation }, env, source);
-    case "TSNonNullExpression":
-      return patternAssertedDomainOf(n.expression, env, source);
-    default:
-      return undefined;
-  }
-}
-
-/**
- * 模式内字段默认值（`{ a = 1 }`）的域：断言取断言类型；对象 / 数组 / 字面量按默认值字面量、
- * 按可变绑定拓宽（与标识符默认形参同口径）。其余（引用 / 调用）不猜 ⇒ undefined。
- */
-function patternInitDomainOf(right: unknown, env: AnnotationEnvArg, source: string): Abs | undefined {
-  const asserted = patternAssertedDomainOf(right, env, source);
-  if (asserted !== undefined) return asserted;
+function patternInitDomainOf(right: unknown): Abs | undefined {
   const init = defaultEntryAbsOf(right);
   return init === undefined ? undefined : widenForAssign(init);
 }
 
 /**
- * 无注解解构形参带默认值的**入口域**（BUG-246 的 pattern 分支）。
+ * 无注解解构形参带默认值的**入口域**（JS 语义）。
  *
- * 整个模式的域 = 初始化式的域：断言类型走与注解同一条入口映射（path 置信、declared
- * 来源、开放键集），字面量按默认值口径打入口域标记。模式内的字段默认值（`{ a = 1 }`）
- * 补成对应成员的域：初始化式里没有该成员时，该槽 optional、域 = 默认值拓宽后的域
- * （省略时取默认值，不是 undefined）。
+ * 整个模式的域 = 初始化式的域：字面量按默认值口径打入口域标记。模式内的
+ * 字段默认值（`{ a = 1 }`）补成对应成员的域：初始化式里没有该成员时，该槽
+ * optional、域 = 默认值拓宽后的域（省略时取默认值，不是 undefined）。
  * 不是 `AssignmentPattern` / 初始化式不可静态求值 ⇒ undefined（保持 any，不猜）。
+ * TS 类型注解 / 断言在默认分析里已被剥除，不参与。
  */
 export function patternDefaultEntryDomainOf(
   paramNode: unknown,
   formal: Extract<FormalParam, { kind: "pattern" }>,
-  env: AnnotationEnvArg,
-  source: string,
   term?: Term,
 ): Abs | undefined {
   const ap = paramNode as PatternDefaultNode | undefined;
   if (ap?.type !== "AssignmentPattern") return undefined;
   if (ap.left?.type !== "ObjectPattern" && ap.left?.type !== "ArrayPattern") return undefined;
-  const asserted = patternAssertedDomainOf(ap.right, env, source);
-  let base: Abs | undefined;
-  if (asserted !== undefined) {
-    // 断言类型与注解走同一条入口映射（path 置信、declared 来源、开放键集）
-    base = entryAbsOfMapped(asserted, term);
-  } else {
-    const literal = defaultEntryAbsOf(ap.right);
-    if (literal !== undefined) base = markEntryDomainAbs(widenForAssign(literal));
-  }
-  if (base === undefined) return undefined;
+  const literal = defaultEntryAbsOf(ap.right);
+  if (literal === undefined) return undefined;
+  const base = markEntryDomainAbs(widenForAssign(literal));
   if (base.shape.k !== "obj" || ap.left?.type !== "ObjectPattern") return base;
   const slots = { ...base.shape.slots };
   let merged = false;
@@ -316,7 +285,7 @@ export function patternDefaultEntryDomainOf(
     if (name === undefined || slots[name] !== undefined) continue;
     // ObjectProperty 的 value 是 AssignmentPattern ⇔ 该字段带默认值
     if (prop.value?.type !== "AssignmentPattern") continue;
-    const def = patternInitDomainOf(prop.value.right, env, source);
+    const def = patternInitDomainOf(prop.value.right);
     if (def === undefined) continue;
     slots[name] = { value: def, optional: true };
     merged = true;
@@ -326,50 +295,23 @@ export function patternDefaultEntryDomainOf(
 }
 
 /**
- * BUG-240：rest 形参的符号实参（引用面 `$restBind` 的直通协议）。
- *
- * - `...x: T[]` ⇒ 哨兵（term 标记保持，`$restBind` 直通）但元素域取 `T`；
- * - `...x: [A, B]` ⇒ 逐元素展开成多个实参（`$restBind` 的 `$arr` 折成精确
- *   元组，位置域不丢）；带 rest 尾的元组展开固定前缀 + 一个尾元素（长度只
- *   是符号近似）；
- * - 无注解 / 不可映射 ⇒ 旧哨兵 arr(any)（不猜）。
+ * rest 形参的符号实参（引用面 `$restBind` 的直通协议）：默认分析不读取
+ * TS 类型注解，rest 恒为开放数组哨兵（元素域 any、长度无上界）。
  */
-export function symbolicRestArgsOf(
-  tsType: string | undefined,
-  env: AnnotationEnvArg,
-  node?: unknown,
-  source?: string,
-): Abs[] {
-  const sentinel = makeSymbolicRestAbs();
-  const declared = absTypeForTsAnnotation({ text: tsType, node }, env, source);
-  const shape = declared?.shape;
-  if (shape?.k === "arr") return [{ ...sentinel, shape }];
-  if (shape?.k === "tuple") {
-    return shape.rest === undefined
-      ? shape.elements
-      : [...shape.elements, shape.rest];
-  }
-  return [sentinel];
+export function symbolicRestArgsOf(): Abs[] {
+  return [makeSymbolicRestAbs()];
 }
 
 /**
  * L2 入口求值实参：与签名符号执行**同口径**（BUG-240）。
- *
- * `collectEntryMayThrows` 此前直接用 `typeParams[i].value`（rest 位的值是
- * `arr(声明域)` 这个**位置实参**）⇒ `$restBind` 把它收成 `[arr(...)]` 一元
- * 组 ⇒ `x[0]` 是数组而非元素 ⇒ 合法成员调用记假 `TypeError`。这里按
- * {@link symbolicRestArgsOf} 展开（数组哨兵直通 / 元组逐位），与签名面同源。
+ * rest 位使用开放数组哨兵，其余位取当前 typeParams 的 value（契约 refine 会
+ * 替换它们，不能缓存为初始入口实参）。
  */
-export function entryEvalArgsOf(g: PolyFn, source: string): Abs[] {
-  // 从**当前** typeParams 派生（契约 refine 会替换它们的 value）；不能缓存
-  // 成 builder 的初始 entryArgs，否则侧车契约收窄的形参在 L2 面又退回 any。
+export function entryEvalArgsOf(g: PolyFn): Abs[] {
   const restIdx = g.formals?.findIndex((f) => f.kind === "rest") ?? -1;
   if (restIdx < 0 || !g.formals) return g.typeParams.map((t) => t.value);
-  const env: AnnotationEnv = { ...sameFileAnnotationEnv(source), typeParams: typeParamEnvOf(source, g.name) };
   return g.typeParams.flatMap((t, i) =>
-    i === restIdx
-      ? symbolicRestArgsOf(g.formals?.[i]?.tsType, env, g.formals?.[i]?.tsTypeNode, source)
-      : [t.value],
+    i === restIdx ? [makeSymbolicRestAbs()] : [t.value],
   );
 }
 

@@ -7,7 +7,7 @@
  *   - analyzer-orchestrate-uncached-cases.ts    case 合成 + entry 分析（@nudo:case / call@ / entry@）
  *   - analyzer-orchestrate-uncached-diagnostics.ts  求值后诊断（env harvest / 双入口 / 截断 / 匿名入口）
  */
-import { entryThisReceiverTypeTextOf, parseModeFor } from "@nudojs/core/internal";
+import { parseModeFor } from "@nudojs/core/internal";
 import { realpathSync } from "node:fs";
 import { resolve, dirname } from "node:path";
 import type { Node } from "@babel/types";
@@ -81,7 +81,6 @@ import {
   locFromNode,
   extractFormals,
   extractParamNames,
-  extractReturnAnnotation,
   resolveFunctionNode,
   fnBodyReturnsNoValue,
   fnNameLoc,
@@ -90,7 +89,6 @@ import {
   collectBindings,
   buildNodeTypeMap,
 } from "./analyzer-ast.ts";
-import { declaredReturnAbsFor } from "./ts-annotation.ts";
 import {
   validateMockDirectives,
   dedupeCallRecords,
@@ -240,19 +238,6 @@ export function analyzeFileUncachedInner(
   alsoSynthesizeCases?: AlsoSynthesizeCases,
 ): AnalysisResult {
   const ast = parse(source, { filename: filePath });
-  // BUG-133：`this: T` 接收者注解（strip 后 AST 不可见，helper 自己 keepTs）。
-  // keepTs 整源解析昂贵 ⇒ 每文件只测**一次**正则（`\bthis\s*:`：漏掉
-  // `this : T` 会让带空格注解的函数静默丢 dts 接收者子句），命中后按函数名
-  // 缓存结果；指令路径与合成路径共用同一份查询。
-  const hasThisReceiverAnnotation = /\bthis\s*:/.test(source);
-  const thisReceiverTypeCache = new Map<string, string | undefined>();
-  const thisReceiverTypeOf = (fnName: string): string | undefined => {
-    if (!hasThisReceiverAnnotation) return undefined;
-    if (thisReceiverTypeCache.has(fnName)) return thisReceiverTypeCache.get(fnName);
-    const text = entryThisReceiverTypeTextOf(source, fnName);
-    thisReceiverTypeCache.set(fnName, text);
-    return text;
-  };
   // F-3 / D1: 指令文法诊断（nudo:directive-syntax）不再静默——并入 analysis diagnostics。
   // 显式通道：诊断直接落局部数组，不碰模块级 buffer（无 seq 锚 / 在途窃取窗口）
   const dirDiags: DirectiveDiag[] = [];
@@ -623,33 +608,6 @@ export function analyzeFileUncachedInner(
   // codeLens 就把后续 nudo/contract 的见证降级成 unknown）。
   const pendingFnWrites: PendingFnCacheWrite[] = [];
   const pendingFnWritesByAnalysis = new Map<FunctionAnalysis, PendingFnCacheWrite>();
-  // 有返回注解但映射失败 ⇒ 回落观测推断；同一条声明只报一次
-  // （指令路径与合成路径共用同一节点 / 分析对象时不得双报）。
-  const reportedUnresolvedReturn = new Set<object>();
-  const reportUnresolvedReturnAnnotation = (
-    name: string,
-    node: Node,
-    analysis: FunctionAnalysis,
-  ): void => {
-    const text = analysis.declaredReturnType;
-    if (analysis.skipped || text === undefined || analysis.declaredReturnAbs !== undefined) return;
-    if (reportedUnresolvedReturn.has(node) || reportedUnresolvedReturn.has(analysis)) return;
-    reportedUnresolvedReturn.add(node);
-    reportedUnresolvedReturn.add(analysis);
-    diagnostics.push({
-      range: locFromNode(node),
-      severity: "warning",
-      message: `${name}: unresolved type annotation (return domain falls back to observed inference)`,
-      code: DIAG.annotationUnresolved,
-      data: {
-        actual: text,
-        expected: "a TypeScript return type resolvable from the annotation environment",
-      },
-      suggestions: [
-        "use a supported inline form, declare the type in the same file, or add its module to the analysis",
-      ],
-    });
-  };
   // 整份源码指纹（懒算：只有参与合成的函数才需要它进键）
   let synthScopeKeyMemo: string | undefined;
   const synthScopeKey = (): string => {
@@ -677,26 +635,15 @@ export function analyzeFileUncachedInner(
 
     const fnLoc = locFromNode(fn.node);
     const paramNames = extractParamNames(fn.node);
-    // Bug 479：形参表面（与 paramNames 同源 ⇒ 下标对齐）。`.ts` 源的形参
-    // 带**声明类型文本**（`FormalParam.tsType`）⇒ 产物面（dts 参数位）
-    // 据此保留源码里写下的类型。
+    // 形参表面（与 paramNames 同源 ⇒ 下标对齐）；默认分析按纯 JS 语义，
+    // TS 类型注解已被剥除，不进入入口域或签名。
     const formals = extractFormals(fn.node, source);
-    const declaredReturnType = extractReturnAnnotation(fn.node);
-    const declaredReturnAbs = declaredReturnType
-      ? declaredReturnAbsFor(fn.node, source, filePath, fn.name)
-      : undefined;
-    // BUG-133：`this: T` 接收者注解（strip 后 AST 不可见，helper 自己 keepTs；
-    // 每文件的 keepTs 查询经 thisReceiverTypeOf 缓存 / 正则闸门）
-    const thisReceiverType = thisReceiverTypeOf(fn.name);
     const analysis: FunctionAnalysis = {
       name: fn.name,
       loc: fnLoc,
       paramNames,
       ...(formals.length > 0 ? { formals } : {}),
-      ...(declaredReturnType ? { declaredReturnType } : {}),
-      ...(declaredReturnAbs ? { declaredReturnAbs } : {}),
       ...(returnsNoValueOf(fn.node) ? { returnsNoValue: true } : {}),
-      ...(thisReceiverType ? { thisReceiverType } : {}),
       cases: [],
     };
     // noDeclaration 分类继承顶层函数普查（类方法 / CJS 绑定等无稳定导出名
@@ -837,8 +784,6 @@ export function analyzeFileUncachedInner(
     }
 
     // 缓存未命中才走到这里 ⇒ 诊断落在本函数诊断切片内（随快照回放）。
-    reportUnresolvedReturnAnnotation(fn.name, fn.node, analysis);
-
     const sampleDirective = fn.directives.find((d) => d.kind === "sample");
     void sampleDirective; // TypeValue setSampleCount 已删
 
@@ -942,22 +887,12 @@ export function analyzeFileUncachedInner(
     // directive path above (possibly under its "<anonymous>" name).
     if (directiveFnStmts.has(stmt)) continue;
     const synthFormals = extractFormals(node, source);
-    const synthReturnAnnotation = extractReturnAnnotation(node);
-    const synthReturnAbs = synthReturnAnnotation
-      ? declaredReturnAbsFor(node, source, filePath, name)
-      : undefined;
-    const synthThisReceiverType = thisReceiverTypeOf(name);
     const analysis: FunctionAnalysis = {
       name,
       loc: locFromNode(node),
       paramNames: extractParamNames(node),
-      // Bug 479：合成路径的函数此前**不挂**形参表面 ⇒ 产物面（dts 参数位）
-      // 看不到 `.ts` 源的声明类型。形参表面与 paramNames 同源（下标对齐）。
       ...(synthFormals.length > 0 ? { formals: synthFormals } : {}),
-      ...(synthReturnAnnotation ? { declaredReturnType: synthReturnAnnotation } : {}),
-      ...(synthReturnAbs ? { declaredReturnAbs: synthReturnAbs } : {}),
       ...(returnsNoValueOf(node) ? { returnsNoValue: true } : {}),
-      ...(synthThisReceiverType ? { thisReceiverType: synthThisReceiverType } : {}),
       cases: [],
     };
     if (noDeclaration) analysis.noDeclaration = true;
@@ -1048,7 +983,6 @@ export function analyzeFileUncachedInner(
     const dStart = diagnostics.length;
     const hStart = caseHints.length;
     const cStart = callRecords.length;
-    reportUnresolvedReturnAnnotation(candidate.name, candidate.node, candidate.analysis);
     // 调用点来源有两路：本文件求值中观察到的调用，以及外部注入的
     // （使用现场文件——如测试——对本文导出函数的真实调用，CLI 经
     // --from 收集后传入）。带 targetModule 的记录先判归属：只有

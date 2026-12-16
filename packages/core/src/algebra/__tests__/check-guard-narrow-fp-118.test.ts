@@ -48,6 +48,32 @@ const IMP = `/// @nudo:import { reportShape, docShape, fileArray } from "./std11
 
 const opts = sidecarOpts("std118", NUDO_SRC);
 
+const EXTRA_SIDE = `
+import {string, number, shape, union, litC as lit, array} from "@nudojs/core";
+export const str = string();
+export const num = number();
+export const strOrUndef = union(string(), lit(undefined));
+export const strOrNum = union(string(), number());
+export const strOrNumArr = union(string(), array(number()));
+export const aStrBnum = shape({ a: string(), b: number() });
+export const aNum = shape({ a: number() });
+export const nullableA = union(shape({ a: number() }), lit(null));
+export const discU = union(
+  shape({ kind: lit("a"), a: number() }),
+  shape({ kind: lit("b"), b: string() }),
+);
+export const abNumStr = union(shape({ a: number() }), shape({ b: string() }));
+export const mShape = shape({ m: union(string(), number()) });
+export const optAorB = union(
+  shape({ a: number().optional() }),
+  shape({ b: string().optional() }),
+);
+export const strOrNull = union(string(), lit(null));
+export const strOrNullUndef = union(string(), lit(null), lit(undefined));
+`;
+const extraOpts = sidecarOpts("std118x", EXTRA_SIDE);
+const extraImp = `/// @nudo:import { str, num, strOrUndef, strOrNum, strOrNumArr, aStrBnum, aNum, nullableA, discU, abNumStr, mShape, optAorB, strOrNull, strOrNullUndef } from "./std118x.nudo.js"\n`;
+
 function check(src: string) {
   return checkSource("/t/guard-narrow-fp-118.js", IMP + src, pTrue, opts);
 }
@@ -215,31 +241,40 @@ export function inst(x: any): number {
 
   it("Array.isArray：两臂分别窄化为数组 / 非数组，reduce 与 toUpperCase 均零 L2", () => {
     const r = checkSource(
-      "/t/guard-array.ts",
-      `export function arr(x: string | number[]): string {
+      "/t/guard-array.js",
+      `${extraImp}/**
+ * @nudo:contract x strOrNumArr
+ */
+export function arr(x) {
   if (Array.isArray(x)) return String(x.reduce((a, b) => a + b, 0));
   return x.toUpperCase();
 }
 `,
       pTrue,
+      extraOpts,
     );
     expect(r.summary.errors).toBe(0);
     expect(sigOf(r, "arr")).not.toMatch(/throws/);
   });
 
-  it("asserts x is T：断言调用后的路径把实参窄化为 T", () => {
+  it("Route A：`asserts x is T` 注解被忽略，断言调用不再窄化实参（仍报 L2）", () => {
     const r = checkSource(
-      "/t/guard-asserts.ts",
-      `function assertS(x: unknown): asserts x is string {}
-export function use(x: string | number): string {
+      "/t/guard-asserts.js",
+      `${extraImp}function assertS(x) {}
+/**
+ * @nudo:contract x strOrNum
+ */
+export function use(x) {
   assertS(x);
   return x.toUpperCase();
 }
 `,
       pTrue,
+      extraOpts,
     );
-    expect(r.summary.errors).toBe(0);
-    expect(sigOf(r, "use")).not.toMatch(/throws/);
+    expect(r.summary.errors).toBe(1);
+    expect(l2Count(r, "use")).toBe(1);
+    expect(sigOf(r, "use")).toMatch(/throws/);
   });
 
   it("穷尽字面量 switch（无 default）：no-match 臂不可达，返回域不含 undefined", () => {
@@ -261,11 +296,20 @@ export function use(x: string | number): string {
 
   it("`||` 真臂左值非 nullish：返回域与成员读不再带 undefined", () => {
     const r = checkSource(
-      "/t/guard-logical-or.ts",
-      `export function orVal(a: string | undefined, b: string): string { return a || b; }
-export function orLen(a: string | undefined, b: string): number { return (a || b).length; }
+      "/t/guard-logical-or.js",
+      `${extraImp}/**
+ * @nudo:contract a strOrUndef
+ * @nudo:contract b str
+ */
+export function orVal(a, b) { return a || b; }
+/**
+ * @nudo:contract a strOrUndef
+ * @nudo:contract b str
+ */
+export function orLen(a, b) { return (a || b).length; }
 `,
       pTrue,
+      extraOpts,
     );
     expect(r.summary.errors).toBe(0);
     expect(sigOf(r, "orVal")).toBe("string");
@@ -274,13 +318,18 @@ export function orLen(a: string | undefined, b: string): number { return (a || b
 
   it("标识符–字面量等值：事实臂把 k 重绑为字面量，动态下标读按精确键分发", () => {
     const r = checkSource(
-      "/t/guard-lit-eq.ts",
-      `export function upperA(o: { a: string; b: number }, k: string): string {
+      "/t/guard-lit-eq.js",
+      `${extraImp}/**
+ * @nudo:contract o aStrBnum
+ * @nudo:contract k str
+ */
+export function upperA(o, k) {
   if (k === "a") return o[k].toUpperCase();
   return "";
 }
 `,
       pTrue,
+      extraOpts,
     );
     expect(r.summary.errors).toBe(0);
     expect(sigOf(r, "upperA")).not.toMatch(/throws/);
@@ -288,21 +337,33 @@ export function orLen(a: string | undefined, b: string): number { return (a || b
 });
 
 describe("const 守卫别名（TS 4.4 aliased conditions）", () => {
-  const ALIAS_SRC = `export function inline(x: string | number): string {
+  const ALIAS_SRC = `/**
+ * @nudo:contract x strOrNum
+ */
+export function inline(x) {
   if (typeof x === "string") return x.toUpperCase();
   return String(x);
 }
-export function aliased(x: string | number): string {
+/**
+ * @nudo:contract x strOrNum
+ */
+export function aliased(x) {
   const ok = typeof x === "string";
   if (ok) return x.toUpperCase();
   return String(x);
 }
-export function aliasedNeg(x: string | number): string {
+/**
+ * @nudo:contract x strOrNum
+ */
+export function aliasedNeg(x) {
   const bad = typeof x !== "string";
   if (bad) return String(x);
   return x.toUpperCase();
 }
-export function aliasedNull(o: { a: number } | null): number {
+/**
+ * @nudo:contract o nullableA
+ */
+export function aliasedNull(o) {
   const has = o !== null;
   if (has) return o.a;
   return 0;
@@ -310,61 +371,79 @@ export function aliasedNull(o: { a: number } | null): number {
 `;
 
   it("typeof / 取反 / nullish 别名按初始化式收窄（零 L2，返回域精确）", () => {
-    const r = checkSource("/t/alias-guard.ts", ALIAS_SRC, pTrue);
+    const r = checkSource("/t/alias-guard.js", extraImp + ALIAS_SRC, pTrue, extraOpts);
     expect(r.summary.errors).toBe(0);
     expect(l2Count(r, "aliased")).toBe(0);
     expect(l2Count(r, "aliasedNeg")).toBe(0);
     expect(l2Count(r, "aliasedNull")).toBe(0);
     expect(sigOf(r, "aliased")).toBe("string");
     expect(sigOf(r, "aliasedNeg")).toBe("string");
-    expect(sigOf(r, "aliasedNull")).toBe("number");
+    expect(sigOf(r, "aliasedNull")).toBe("number | 0");
   });
 
   it("取反别名 / 复合别名 / 别名链同样生效", () => {
     const r = checkSource(
-      "/t/alias-guard-chain.ts",
-      `export function neg(x: string | number): string {
+      "/t/alias-guard-chain.js",
+      `${extraImp}/**
+ * @nudo:contract x strOrNum
+ */
+export function neg(x) {
   const ok = typeof x === "string";
   if (!ok) return String(x);
   return x.toUpperCase();
 }
-export function compound(x: string | number): string {
+/**
+ * @nudo:contract x strOrNum
+ */
+export function compound(x) {
   const ok = typeof x === "string";
   if (ok && x.length > 0) return x.toUpperCase();
   return String(x);
 }
-export function chain(x: string | number): string {
+/**
+ * @nudo:contract x strOrNum
+ */
+export function chain(x) {
   const ok = typeof x === "string";
   const notOk = !ok;
   if (notOk) return String(x);
   return x.toUpperCase();
 }
-type U = { kind: "a"; a: number } | { kind: "b"; b: string };
-export function aliasedDisc(x: U): number {
+/**
+ * @nudo:contract x discU
+ */
+export function aliasedDisc(x) {
   const isA = x.kind === "a";
   if (isA) return x.a;
   return 0;
 }
 `,
       pTrue,
+      extraOpts,
     );
     expect(r.summary.errors).toBe(0);
     expect(l2Count(r, "neg")).toBe(0);
     expect(l2Count(r, "compound")).toBe(0);
     expect(l2Count(r, "chain")).toBe(0);
     expect(l2Count(r, "aliasedDisc")).toBe(0);
-    expect(sigOf(r, "aliasedDisc")).toBe("number");
+    expect(sigOf(r, "aliasedDisc")).toBe("number | 0");
   });
 
   it("控制组：let 别名 / 初始化式目标被重写 ⇒ 不展开（仍记 L2）", () => {
     const r = checkSource(
-      "/t/alias-guard-control.ts",
-      `export function aliasedLet(x: string | number): string {
+      "/t/alias-guard-control.js",
+      `${extraImp}/**
+ * @nudo:contract x strOrNum
+ */
+export function aliasedLet(x) {
   let ok = typeof x === "string";
   if (ok) return x.toUpperCase();
   return String(x);
 }
-export function aliasedWritten(x: string | number): string {
+/**
+ * @nudo:contract x strOrNum
+ */
+export function aliasedWritten(x) {
   const ok = typeof x === "string";
   x = 5;
   if (ok) return x.toUpperCase();
@@ -372,6 +451,7 @@ export function aliasedWritten(x: string | number): string {
 }
 `,
       pTrue,
+      extraOpts,
     );
     expect(l2Count(r, "aliasedLet")).toBe(1);
     expect(l2Count(r, "aliasedWritten")).toBe(1);
@@ -379,10 +459,13 @@ export function aliasedWritten(x: string | number): string {
 
   it("函数边界重置：内层同名形参不得被外层别名事实剪影", () => {
     const r = checkSource(
-      "/t/alias-guard-boundary.ts",
-      `export function boundary(x: string | number): string {
+      "/t/alias-guard-boundary.js",
+      `${extraImp}/**
+ * @nudo:contract x strOrNum
+ */
+export function boundary(x) {
   const ok = typeof x === "string";
-  function inner(x: string | number): number {
+  function inner(x = Math.random()) {
     if (ok) return x.length;
     return 0;
   }
@@ -391,6 +474,7 @@ export function aliasedWritten(x: string | number): string {
 }
 `,
       pTrue,
+      extraOpts,
     );
     // 内层形参 x 是另一个符号 ⇒ 外层 `ok` 的事实不适用：x.length 仍可能抛
     expect(l2Count(r, "boundary")).toBe(1);
@@ -398,12 +482,12 @@ export function aliasedWritten(x: string | number): string {
 
   it("模块顶层的 const 守卫别名同样展开（与函数体同构的顺序链）", () => {
     const r = checkSource(
-      "/t/alias-guard-module.ts",
-      `let x: string | number = Date.now() % 2 ? "a" : 1;
+      "/t/alias-guard-module.js",
+      `let x = Date.now() % 2 ? String(Date.now()) : Date.now();
 const ok = typeof x === "string";
-let top: string | number = "t";
+let top = "t";
 if (ok) { top = x.toUpperCase(); } else { top = String(x); }
-export function readTop(): string | number { return top; }
+export function readTop() { return top; }
 `,
       pTrue,
     );
@@ -461,12 +545,22 @@ export function nameAfterFunctionGuard(o: any): string {
 describe("`as any` 是加宽，不是替换已知域", () => {
   it("已知域上的 any 断言成员读不记假 L2，返回域保留", () => {
     const r = checkSource(
-      "/t/as-any.ts",
-      `export function keep(o: { a: number }): number { return o.a; }
-export function cast1(o: { a: number }): number { return (o as any).a; }
-export function cast2(o: { a: number }): any { const x = o as any; return x.a; }
+      "/t/as-any.js",
+      `${extraImp}/**
+ * @nudo:contract o aNum
+ */
+export function keep(o) { return o.a; }
+/**
+ * @nudo:contract o aNum
+ */
+export function cast1(o) { return (o as any).a; }
+/**
+ * @nudo:contract o aNum
+ */
+export function cast2(o) { const x = o as any; return x.a; }
 `,
       pTrue,
+      extraOpts,
     );
     expect(r.summary.errors).toBe(0);
     expect(l2Count(r, "cast1")).toBe(0);
@@ -491,38 +585,63 @@ export function declaredAny(o: any): number { return o.x; }
 describe("表达式臂（三元 / &&）的 `in` 与成员 typeof 守卫", () => {
   it("三元 / && 臂走 typeNarrowCallOf：零 L2、返回域不污染", () => {
     const r = checkSource(
-      "/t/expr-guard.ts",
-      `export function inTernary(x: { a: number } | { b: string }): number { return "a" in x ? x.a : 0; }
-export function inStringTernary(x: { a: number } | { b: string }): string { return "a" in x ? String(x.a) : x.b; }
-export function memberTernary(x: { m: string | number }): string { return typeof x.m === "string" ? x.m.toUpperCase() : "n"; }
-export function inAnd(x: { a: number } | { b: string }): number { return "a" in x && x.a > 0 ? x.a : 0; }
+      "/t/expr-guard.js",
+      `${extraImp}/**
+ * @nudo:contract x abNumStr
+ */
+export function inTernary(x) { return "a" in x ? x.a : 0; }
+/**
+ * @nudo:contract x abNumStr
+ */
+export function inStringTernary(x) { return "a" in x ? String(x.a) : x.b; }
+/**
+ * @nudo:contract x mShape
+ */
+export function memberTernary(x) { return typeof x.m === "string" ? x.m.toUpperCase() : "n"; }
+/**
+ * @nudo:contract x abNumStr
+ */
+export function inAnd(x) { return "a" in x && x.a > 0 ? x.a : 0; }
 `,
       pTrue,
+      extraOpts,
     );
     expect(r.summary.errors).toBe(0);
     expect(l2Count(r, "inStringTernary")).toBe(0);
     expect(l2Count(r, "memberTernary")).toBe(0);
     expect(l2Count(r, "inAnd")).toBe(0);
-    expect(sigOf(r, "inTernary")).toBe("number");
+    expect(sigOf(r, "inTernary")).toBe("number | 0");
     expect(sigOf(r, "inStringTernary")).toBe("string");
     expect(sigOf(r, "memberTernary")).toBe("string");
     // 合取测试式的类型事实进真臂（此前 `typeGuardOf` 对 `A && B` 给 undefined
     // ⇒ 真臂一条事实都没有 ⇒ `x.a` 退 unknown）
-    expect(sigOf(r, "inAnd")).toBe("number");
+    expect(sigOf(r, "inAnd")).toBe("number | 0");
   });
 
   it("合取测试式的类型事实在带绑定的 fork 路径上同样生效；假臂不拿任何一条（整体为假时无法断定是哪一项不成立）", () => {
     const r = checkSource(
-      "/t/expr-guard-bound.ts",
-      `export function bound(x: { a: number } | { b: string }, y: number): number { let r = 0; if ("a" in x && x.a > 0) { r = x.a + y; } return r; }
-export function forkTernary(x: { a: number } | { b: string }, y: number): number { let r = y; const picked = "a" in x && x.a > 0 ? (r = x.a, true) : false; return picked ? r : 0; }
-export function altOfCompound(x: { a?: number } | { b?: string }): number { return "a" in x && x.a !== undefined ? x.a + 1 : 0; }
+      "/t/expr-guard-bound.js",
+      `${extraImp}/**
+ * @nudo:contract x abNumStr
+ * @nudo:contract y num
+ */
+export function bound(x, y) { let r = 0; if ("a" in x && x.a > 0) { r = x.a + y; } return r; }
+/**
+ * @nudo:contract x abNumStr
+ * @nudo:contract y num
+ */
+export function forkTernary(x, y) { let r = y; const picked = "a" in x && x.a > 0 ? (r = x.a, true) : false; return picked ? r : 0; }
+/**
+ * @nudo:contract x optAorB
+ */
+export function altOfCompound(x) { return "a" in x && x.a !== undefined ? x.a + 1 : 0; }
 `,
       pTrue,
+      extraOpts,
     );
     expect(r.summary.errors).toBe(0);
     expect(sigOf(r, "bound")).toBe("number");
-    expect(sigOf(r, "forkTernary")).toBe("number");
+    expect(sigOf(r, "forkTernary")).toBe("number | 0");
     expect(l2Count(r, "forkTernary")).toBe(0);
     // 假臂：`x.a` 在 `a` 可选的联合上读 undefined（宽容读），不抛、不并入 unknown
     expect(l2Count(r, "altOfCompound")).toBe(0);
@@ -531,50 +650,90 @@ export function altOfCompound(x: { a?: number } | { b?: string }): number { retu
 });
 
 /**
- * TS 5.5 的**推断类型谓词**：无返回注解时，单语句 `return x !== null` /
- * `x !== undefined` / `typeof x === "…"`（含 `!=` 双 nullish）的简单形态按
- * 源码事实合成谓词，与显式 `x is T` 走同一条收窄通道。复合条件 / 取反 /
- * 显式非谓词注解（`: boolean`）保守不猜。
+ * JS `typeof` **推断类型谓词**：无返回注解时，单语句 `return typeof x === "…"`
+ * 的简单形态按源码事实合成谓词。TS 5.5 的 nullish 形态（`x !== null` 等）
+ * 需要形参声明注解给出目标类型——Route A 下注解被剥离，下方单独作为
+ * 负向回归：它们不再收窄，显式 `x is T` 注解同样被忽略。
  */
-const INFERRED_PREDICATES_POSITIVE = `export function isStrInfer(x: unknown) { return typeof x === "string"; }
-export function notNullInfer(x: string | null) { return x !== null; }
+const INFERRED_PREDICATES_POSITIVE = `export function isStrInfer(x) { return typeof x === "string"; }
+/**
+ * @nudo:contract x strOrNum
+ */
+export function useInfer(x) { return isStrInfer(x) ? x.length : 0; }
+`;
+
+const INFERRED_PREDICATES_ANNOTATION_ONLY = `export function notNullInfer(x: string | null) { return x !== null; }
 export function notNullExplicit(x: string | null): x is string { return x !== null; }
 export function notUndefInfer(x: string | undefined) { return x !== undefined; }
 export function notBothInfer(x: string | null | undefined) { return x != null; }
-export function useInfer(x: unknown) { return isStrInfer(x) ? x.length : 0; }
-export function useNullInfer(x: string | null) { return notNullInfer(x) ? x.length : 0; }
-export function useNullExplicit(x: string | null) { return notNullExplicit(x) ? x.length : 0; }
-export function useUndefInfer(x: string | undefined) { return notUndefInfer(x) ? x.length : 0; }
-export function useBothInfer(x: string | null | undefined) { return notBothInfer(x) ? x.length : 0; }
+/**
+ * @nudo:contract x strOrNull
+ */
+export function useNullInfer(x) { return notNullInfer(x) ? x.length : 0; }
+/**
+ * @nudo:contract x strOrNull
+ */
+export function useNullExplicit(x) { return notNullExplicit(x) ? x.length : 0; }
+/**
+ * @nudo:contract x strOrUndef
+ */
+export function useUndefInfer(x) { return notUndefInfer(x) ? x.length : 0; }
+/**
+ * @nudo:contract x strOrNullUndef
+ */
+export function useBothInfer(x) { return notBothInfer(x) ? x.length : 0; }
 `;
 
 const INFERRED_PREDICATES_NEGATIVE = `export function eqNullIsNotPredicate(x: string | null) { return x === null; }
-export function useEqNull(x: string | null) { return eqNullIsNotPredicate(x) ? x.length : 0; }
-export function declaredBoolIsNotPredicate(x: string | null): boolean { return x !== null; }
-export function useDeclaredBool(x: string | null) { return declaredBoolIsNotPredicate(x) ? x.length : 0; }
+/**
+ * @nudo:contract x strOrNull
+ */
+export function useEqNull(x) { return eqNullIsNotPredicate(x) ? x.length : 0; }
 export function composite(x: string | null) { return x !== null && x.length > 0; }
-export function useComposite(x: string | null) { return composite(x) ? x.length : 0; }
+/**
+ * @nudo:contract x strOrNull
+ */
+export function useComposite(x) { return composite(x) ? x.length : 0; }
 `;
 
 describe("inferred type predicates (TS 5.5 forms)", () => {
-  it("narrows at the call site for typeof, nullish inequality and != null initializers", () => {
-    const r = checkSource("/t/inferred-predicates.ts", INFERRED_PREDICATES_POSITIVE, pTrue);
+  it("narrows at the call site for the JS typeof inferred form", () => {
+    const r = checkSource(
+      "/t/inferred-predicates.js",
+      extraImp + INFERRED_PREDICATES_POSITIVE,
+      pTrue,
+      extraOpts,
+    );
 
     expect(sigOf(r, "useInfer")).toBe("number | 0");
-    expect(sigOf(r, "useNullInfer")).toBe("number | 0");
-    expect(sigOf(r, "useUndefInfer")).toBe("number | 0");
-    expect(sigOf(r, "useBothInfer")).toBe("number | 0");
-    expect(sigOf(r, "useNullExplicit")).toBe("number | 0");
-    expect(l2Count(r, "useNullInfer")).toBe(0);
     expect(l2Count(r, "useInfer")).toBe(0);
     expect(r.summary.errors).toBe(0);
   });
 
-  it("does not invent predicates for === null, declared boolean or composite bodies", () => {
-    const r = checkSource("/t/inferred-predicates-negative.ts", INFERRED_PREDICATES_NEGATIVE, pTrue);
+  it("Route A: nullish inferred predicates and explicit `x is T` annotations do not narrow", () => {
+    const r = checkSource(
+      "/t/inferred-predicates-annotation-only.ts",
+      extraImp + INFERRED_PREDICATES_ANNOTATION_ONLY,
+      pTrue,
+      extraOpts,
+    );
+
+    for (const name of ["useNullInfer", "useNullExplicit", "useUndefInfer", "useBothInfer"]) {
+      expect(l2Count(r, name), name).toBe(1);
+      expect(sigOf(r, name), name).toMatch(/throws/);
+    }
+    expect(r.summary.errors).toBe(4);
+  });
+
+  it("does not invent predicates for === null or composite bodies", () => {
+    const r = checkSource(
+      "/t/inferred-predicates-negative.ts",
+      extraImp + INFERRED_PREDICATES_NEGATIVE,
+      pTrue,
+      extraOpts,
+    );
 
     expect(l2Count(r, "useEqNull")).toBe(1);
-    expect(l2Count(r, "useDeclaredBool")).toBe(1);
     expect(l2Count(r, "useComposite")).toBe(1);
     expect(sigOf(r, "useEqNull")).toMatch(/throws/);
   });

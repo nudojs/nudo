@@ -15,7 +15,6 @@ import {
   moduleLiteralConstsOf,
   isRegistrableClassMethod,
 } from "./class-members.ts";
-import { contextualParamTypesOf, applyContextualParamTypes } from "./receiver.ts";
 
 /**
  * 入口表里由「类」承载的形态（类本体与类方法）。extractFn 的类扫描按类名 /
@@ -168,13 +167,7 @@ export function extractFn(
             body: Node;
             async?: boolean;
           };
-          let formals = formalParamsFromNodes(init.params as never, source);
-          // 形参自己没有注解时，按 TS 的**上下文类型**（声明器上的类型注解）
-          // 补齐域——`const cb: Fn = (a) => a.toFixed()` 的 a 是 number。
-          if (formals.some((f) => f.tsType === undefined)) {
-            const ctx = contextualParamTypesOf(source, d.id.name);
-            if (ctx) formals = applyContextualParamTypes(formals, ctx);
-          }
+          const formals = formalParamsFromNodes(init.params as never, source);
           env.fns.set(d.id.name, {
             params: formalParamDisplayNames(formals),
             // Bug 399：逐位「可省略」标记（默认形参 / `?` / rest）——必选元数

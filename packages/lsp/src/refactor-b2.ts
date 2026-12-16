@@ -277,7 +277,7 @@ export function inlineVariableAt(
 ): { title: string; edits: TextEdit[] } | { error: string } | null {
   let ast: Node;
   try {
-    ast = parse(source);
+    ast = parse(source, { preserveTypeAnnotations: true });
   } catch {
     return { error: "parse error" };
   }
@@ -455,7 +455,7 @@ export function makeParamOptionalAt(
 ): { title: string; edits: TextEdit[] } | { error: string } | null {
   let ast: Node;
   try {
-    ast = parse(source);
+    ast = parse(source, { preserveTypeAnnotations: true });
   } catch {
     return { error: "parse error" };
   }

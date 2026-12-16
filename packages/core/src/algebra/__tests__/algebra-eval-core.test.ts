@@ -2465,26 +2465,13 @@ const wrap = (body: string) => `export function f() { ${body} }`;
 // ---------------------------------------------------------------------------
 // .ts 形参类型注解进入推断
 // ---------------------------------------------------------------------------
-describe(".ts 形参类型注解进入推断", () => {
+describe("Route A：.ts 形参类型注解不进入推断", () => {
 /**
- * `.ts` 源的**形参类型注解**从未进入推断：剥除 pass（core 的
- * `strip-types.ts`）在解析阶段就 `delete` 掉 `typeAnnotation` ⇒ 形参一律
- * `any` ⇒ 合法 TypeScript 拿到 **`nudo:entry-may-throw` 假红**，诊断还宣称
- * 「unconstrained value」。
+ * Route A：`.ts` 形参类型注解不再进入推断。
  *
- * 修法（core 侧）：
- * - `strip-types.ts`：删注解前把**类型注解的源码文本**留在节点上
- * （`nudoTypeText`）——存字符串而非 AST 节点，AST 遍历器看不见它 ⇒
- * 分析管线语义零变化；
- * - `param-surface.ts`：`FormalParam.tsType` 带出该文本；
- * - `generalize.ts`：入口形参按声明类型建 Abs（基本类型子集）⇒ 不再是
- * 「无约束 any」。
- *
- * 本文件钉住：
- * - 正控制：`.ts` 源的形参按声明类型推断（string），且**不再**报
- * `nudo:entry-may-throw` 假红；
- * - 负控制：同形 `.js` 源**行为不变**（形参仍是 any，may-throw 仍在）；
- * - 原生 oracle 对拍（node 另起进程）：`upper("x")` 返回 "X"，不抛。
+ * 默认分析把类型注解只当语法剥除：`.ts` 输入与剥除注解后的同形 `.js`
+ * 输入给出逐位相同的签名与门禁结果（形参仍是无约束 any，may-throw 保留）。
+ * 原生 oracle 对拍（node 另起进程）：运行期 `upper("x")` 仍返回 "X"。
  */
 
 
@@ -2511,39 +2498,29 @@ const JS_SOURCE = `export function upper(a) {
 `;
 
 
-  it("形参按声明类型推断（string），不再是 any；合法 .ts 不再触发 nudo:entry-may-throw 假红；负控制：同形 .js 源行为不变（形参仍是 any，may-throw 仍在）；原生 oracle：upper('x') 返回 'X' 且不抛（node 另起进程对拍）", () => {
+  it("Route A：.ts 与剥除注解后的 .js 签名 / 门禁逐位一致（注解忽略，形参 any，may-throw 保留）", () => {
   {
   resetCheckSourceMemo();
   resetGeneralizeMemo();
 
 
-    const r = checkSource("/t/upper.ts", TS_SOURCE, pTrue);
-    const sig = r.signatures.find((s) => s.name === "upper");
-    expect(sig).toBeDefined();
-    expect(sig!.paramTypes?.[0]).toBe("string");
-    expect(sig!.display).toContain("string");
-  }
-  {
-  resetCheckSourceMemo();
-  resetGeneralizeMemo();
-
-
-    const r = checkSource("/t/upper.ts", TS_SOURCE, pTrue);
-    const throws = r.issues.filter((i) => i.code === "nudo:entry-may-throw");
-    expect(throws).toEqual([]);
-    expect(r.ok).toBe(true);
-  }
-  {
-  resetCheckSourceMemo();
-  resetGeneralizeMemo();
-
-
-    const r = checkSource("/t/upper.js", JS_SOURCE, pTrue);
-    const sig = r.signatures.find((s) => s.name === "upper");
-    expect(sig).toBeDefined();
-    expect(sig!.paramTypes?.[0]).toBe("any");
-    const throws = r.issues.filter((i) => i.code === "nudo:entry-may-throw");
-    expect(throws.length).toBe(1);
+    const tsReport = checkSource("/t/upper.ts", TS_SOURCE, pTrue);
+    const jsReport = checkSource("/t/upper.js", JS_SOURCE, pTrue);
+    for (const report of [tsReport, jsReport]) {
+      const sig = report.signatures.find((s) => s.name === "upper");
+      expect(sig).toBeDefined();
+      expect(sig!.paramTypes?.[0]).toBe("any");
+      expect(sig!.display).toBe("any throws TypeError");
+      const throws = report.issues.filter((i) => i.code === "nudo:entry-may-throw");
+      expect(throws).toHaveLength(1);
+      expect(report.ok).toBe(false);
+    }
+    expect(
+      tsReport.signatures.map((s) => [s.name, s.paramTypes, s.display]),
+    ).toEqual(jsReport.signatures.map((s) => [s.name, s.paramTypes, s.display]));
+    expect(tsReport.issues.map((i) => [i.fn, i.code])).toEqual(
+      jsReport.issues.map((i) => [i.fn, i.code]),
+    );
   }
   {
   resetCheckSourceMemo();
@@ -2572,10 +2549,6 @@ console.log(JSON.stringify({ value: upper("x") }));
     expect(res.status, `subprocess stderr: ${res.stderr}`).toBe(0);
     const native = JSON.parse(res.stdout.trim()) as { value: string };
     expect(native.value).toBe("X");
-
-    // 引擎侧。ts 源的同一函数不得报 may-throw（原生不抛）
-    const r = checkSource("/t/upper.ts", TS_SOURCE, pTrue);
-    expect(r.issues.filter((i) => i.code === "nudo:entry-may-throw")).toEqual([]);
   }
 });
 
@@ -3709,7 +3682,7 @@ const n: Cat = { name: "x", meow: () => "m" };
     });
   });
 });
-  it("复合注解端到端：合法更宽值不再判错精确（\"b\" in x 非 exact false；可选 / rest 元组 length 非 exact 2；Object.keys 不是 exact 键表，嵌套槽同口径）", () => {
+  it("Route A：复合形参注解被忽略（形参 any，键集 / 元组精度不进入口域，may-throw 保留）", () => {
     const r = checkSource(
       "/t/ts-annotations.ts",
       `export function hasB(x: { a: number }) { return "b" in x; }
@@ -3722,18 +3695,25 @@ export function nestedHasZ(x: { a: { b: number } }) { return "z" in x.a; }`,
       pTrue,
       {},
     );
-    // 改前：false / ["a"] / [] / 2 / `any throws TypeError`（错精确 + 假抛）
-    expect(sigOf(r, "hasB")).toBe("boolean");
-    // 开放对象的键集未知 ⇒ 键家族折 partial（不得是 exact ["a"]）
-    expect(sigOf(r, "keys")).toBe("string[]");
-    expect(sigOf(r, "objectKeys")).toBe("string[]");
-    expect(sigOf(r, "optionalLen")).toBe("number");
-    expect(sigOf(r, "restLen")).toBe("number");
-    // 嵌套开放对象槽同样不得折错精确（合法 {a:{b:1, c:2}}）
-    expect(sigOf(r, "nestedKeys")).not.toBe("1");
-    expect(sigOf(r, "nestedKeys")).toBe("number");
-    expect(sigOf(r, "nestedHasZ")).toBe("boolean");
-    expect(r.issues.filter((i) => i.code === "nudo:entry-may-throw")).toEqual([]);
+    // 注解不进入形参域 ⇒ 每个入口的形参都是 any，对应操作保留 may-throw
+    expect(sigOf(r, "hasB")).toBe("boolean throws TypeError");
+    expect(sigOf(r, "keys")).toBe("string[] throws TypeError");
+    expect(sigOf(r, "objectKeys")).toBe("string[] throws TypeError");
+    expect(sigOf(r, "optionalLen")).toBe("any throws TypeError");
+    expect(sigOf(r, "restLen")).toBe("any throws TypeError");
+    expect(sigOf(r, "nestedKeys")).toBe("number throws TypeError");
+    expect(sigOf(r, "nestedHasZ")).toBe("boolean throws TypeError");
+    const throws = r.issues.filter((i) => i.code === "nudo:entry-may-throw");
+    expect(throws.map((i) => i.fn)).toEqual([
+      "hasB",
+      "keys",
+      "objectKeys",
+      "optionalLen",
+      "restLen",
+      "nestedKeys",
+      "nestedHasZ",
+    ]);
+    expect(r.issues.map((i) => i.code)).not.toContain("nudo:annotation-unresolved");
   });
 
 });

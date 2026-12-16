@@ -9,7 +9,7 @@ Code understanding, robustness, and language continuity — how those needs divi
 
 Related: [Migrate from TypeScript](./migrating-from-typescript.md) · [Why Nudo](../why-nudo.md) · [Error faces](./error-faces.md).
 
-Nudo is built to **replace TypeScript as the day-to-day type check gate** — not to reimplement the TypeScript compiler. Dual gates can coexist while you evaluate; each package’s gate is `nudo check`. **Whether the tree is JS or TS today is not a selection criterion** — Nudo analyzes TypeScript (annotations stripped, JS semantics) directly. The sections below compare dimensions and state engine scope, not a permanent “keep tsc” checklist.
+Nudo is built to **replace TypeScript as the day-to-day type check gate** — not to reimplement the TypeScript compiler. Dual gates can coexist while you evaluate; each package’s gate is `nudo check`. **Whether the tree is JS or TS today is not a selection criterion** — Nudo analyzes TypeScript directly by stripping and ignoring annotations (plain JS semantics; annotations are only used by explicit paths such as `contract --from-dts`, tsc declaration emit, and editor display). The sections below compare dimensions and state engine scope, not a permanent “keep tsc” checklist.
 
 ## Positioning
 

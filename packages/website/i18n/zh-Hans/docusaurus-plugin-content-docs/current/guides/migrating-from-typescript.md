@@ -7,7 +7,7 @@ description: 在 TypeScript 源码上使用 Nudo —— 注解被剥离并按 Ja
 
 **读完你能带走：** Nudo 如何处理 `.ts` 输入、何时保留或去掉 `tsc`，以及如何为消费方发布 `.d.ts` 声明。
 
-**Nudo 按 JavaScript 语义分析。** `.ts` 输入被直接接受：注解在解析期剥离，剩余代码按 JavaScript 分析，注解喂给 `.d.ts` 导出面。采用不需要迁移步骤 —— 就是普通的 `nudo check` / `nudo contract` 用法。没有 `nudo migrate` 命令；可选的独立 `nudo-migrate` 工具可以机械地退役 `.ts` 源码（见[下文](#optional-nudo-migrate)）。
+**Nudo 按 JavaScript 语义分析。** `.ts` 输入被直接接受：注解在解析期剥离，**不进入分析**（不作为形参/返回域、局部变量/类字段声明域、断言、type predicate、可选 `?` 或重载域），行为与剥除注解后的等价 `.js` 相同。类型注解只在显式场景读取：`nudo contract --from-dts` 草稿（不执法）、`nudo export --format dts` 对 TS 输入的 TypeScript 编译器声明权威通道、编辑器导航/重构展示原文。采用不需要迁移步骤 —— 就是普通的 `nudo check` / `nudo contract` 用法。没有 `nudo migrate` 命令；可选的独立 `nudo-migrate` 工具可以机械地退役 `.ts` 源码（见[下文](#optional-nudo-migrate)）。
 
 相关：[心智模型](../getting-started/mental-model.md) · [为什么选 Nudo](../why-nudo.md) · [Nudo 与 TypeScript](./vs-typescript.md) · [错误对照](./error-faces.md) · [迁移已有 JS](./migrating-js.md)
 

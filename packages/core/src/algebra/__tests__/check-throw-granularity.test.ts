@@ -22,7 +22,7 @@
  */
 import {describe, it, expect} from "vitest";
 import {checkSource, pTrue, formatAbs, runTranspiled, callTranspiledExportFull} from "@nudojs/core";
-import {withStdImport, stdOpts, l2Count, sigOf} from "./nudo-constraints.ts";
+import {withStdImport, stdOpts, l2Count, sigOf, sidecarOpts} from "./nudo-constraints.ts";
 import {abs, num, str, anyAbs, unknown, numLit, type Abs} from "../abs.ts";
 import {objOf} from "../objects.ts";
 import {lit} from "../term.ts";
@@ -367,15 +367,29 @@ describe("守卫剪影运行时助手", () => {
 
 // --- BUG-275 / 282 / 290 / 291 / 292 / 335 / 363：守卫事实矩阵 ---------
 
-/** TS 源（形参注解直接给入口域）：与 CLI 的 `check <file>.ts` 同口径 */
+const GUARD_SIDE = `
+export const num = number();
+export const numOrStr = union(number(), string());
+export const memUnion = union(shape({ v: number() }), shape({ v: string() }));
+export const inAB = union(shape({ a: number() }), shape({ b: string() }));
+export const inABStr = union(shape({ a: string() }), shape({ b: number() }));
+export const inABoth = union(shape({ a: number() }), shape({ a: number(), b: string() }));
+export const strOrUndef = union(string(), lit(undefined));
+export const optStrShape = shape({ a: string().optional() });
+export const optNumShape = shape({ a: number().optional() });
+`;
+const GUARD_OPTS = sidecarOpts("guard-matrix", GUARD_SIDE, "/t/guard-matrix.ts");
+const GUARD_IMPORT = `/// @nudo:import { num, numOrStr, memUnion, inAB, inABStr, inABoth, strOrUndef, optStrShape, optNumShape } from "./guard-matrix.nudo.js"\n`;
+
+/** 显式契约播种的入口域（Route A：TS 形参注解不参与） */
 function checkTs(src: string) {
-  return checkSource("/t/guard-matrix.ts", src, pTrue, {});
+  return checkSource("/t/guard-matrix.ts", GUARD_IMPORT + src, pTrue, GUARD_OPTS);
 }
 
-describe("typeof 守卫收窄 unknown", () => {
+describe("typeof 守卫收窄默认入口域（Route A：unknown 注解被忽略）", () => {
   const SRC = `
-export function g1(x: unknown): string { return typeof x === "string" ? x : ""; }
-export function g2(x: unknown): number { if (typeof x === "number") { return x; } return 0; }
+export function g1(x) { return typeof x === "string" ? x : ""; }
+export function g2(x) { if (typeof x === "number") { return x; } return 0; }
 `;
 
   it("check：签名不再把 unknown 带进返回域，零 L2", () => {
@@ -395,11 +409,17 @@ export function g2(x: unknown): number { if (typeof x === "number") { return x; 
 
 describe("typeof 成员目标守卫（typeof o.v）", () => {
   const SRC = `
-export function memGuard(o: { v: number } | { v: string }): string {
+/**
+ * @nudo:contract o memUnion
+ */
+export function memGuard(o) {
   if (typeof o.v === "number") { return o.v.toFixed(); }
   return o.v;
 }
-export function plainGuard(x: number | string): string {
+/**
+ * @nudo:contract x numOrStr
+ */
+export function plainGuard(x) {
   if (typeof x === "number") { return x.toFixed(); }
   return x;
 }
@@ -435,15 +455,24 @@ export function plainGuard(x: number | string): string {
 
 describe("`in` 守卫剪 union 臂", () => {
   const SRC = `
-export function inNarrow(o: { a: number } | { b: string }): number {
+/**
+ * @nudo:contract o inAB
+ */
+export function inNarrow(o) {
   if ("a" in o) { return o.a; }
   return 0;
 }
-export function inNarrowStr(o: { a: string } | { b: number }): string {
+/**
+ * @nudo:contract o inABStr
+ */
+export function inNarrowStr(o) {
   if ("a" in o) { return String(o.a); }
   return "";
 }
-export function inNarrowBoth(o: { a: number } | { a: number; b: string }): number {
+/**
+ * @nudo:contract o inABoth
+ */
+export function inNarrowBoth(o) {
   if ("a" in o) { return o.a; }
   return 0;
 }
@@ -475,9 +504,15 @@ export function inNarrowBoth(o: { a: number } | { a: number; b: string }): numbe
 
 describe("用户定义类型谓词参与调用点收窄", () => {
   const SRC = `
-export function isStr(x: string | number): x is string { return typeof x === "string"; }
-export function useGuard(x: string | number): string { return isStr(x) ? x.toUpperCase() : ""; }
-export function useBoolOnly(x: string | number): string { return isStr(x) ? "yes" : "no"; }
+export function isStr(x) { return typeof x === "string"; }
+/**
+ * @nudo:contract x numOrStr
+ */
+export function useGuard(x) { return isStr(x) ? x.toUpperCase() : ""; }
+/**
+ * @nudo:contract x numOrStr
+ */
+export function useBoolOnly(x) { return isStr(x) ? "yes" : "no"; }
 `;
 
   it("check：isStr(x) 三元真臂把 x 收窄为 string（零 L2）", () => {
@@ -499,14 +534,20 @@ export function useBoolOnly(x: string | number): string { return isStr(x) ? "yes
 
 describe("switch (typeof x) case 臂应用 typeof 事实", () => {
   const SRC = `
-export function switchTypeof(x: string | number): string {
+/**
+ * @nudo:contract x numOrStr
+ */
+export function switchTypeof(x) {
   switch (typeof x) {
     case "string": return x.toUpperCase();
     case "number": return x.toFixed();
     default: return "";
   }
 }
-export function ifTypeof(x: string | number): string {
+/**
+ * @nudo:contract x numOrStr
+ */
+export function ifTypeof(x) {
   if (typeof x === "string") return x.toUpperCase();
   if (typeof x === "number") return x.toFixed();
   return "";
@@ -533,11 +574,26 @@ export function ifTypeof(x: string | number): string {
 
 describe("fork 隐式 else 接取反守卫", () => {
   const SRC = `
-export function identWriteThenRead(a?: string) { if (a === undefined) a = "x"; return a.length; }
-export function bangWriteThenRead(a?: string) { if (!a) a = "x"; return a.length; }
-export function memberLooseWrite(o: { a?: string }) { if (o.a == null) o.a = "x"; return o.a.length; }
-export function memberTruthyWrite(o: { a?: string }) { if (!o.a) o.a = "x"; return o.a.length; }
-export function earlyReturnControl(a?: string) { if (a === undefined) return 0; return a.length; }
+/**
+ * @nudo:contract a strOrUndef
+ */
+export function identWriteThenRead(a) { if (a === undefined) a = "x"; return a.length; }
+/**
+ * @nudo:contract a strOrUndef
+ */
+export function bangWriteThenRead(a) { if (!a) a = "x"; return a.length; }
+/**
+ * @nudo:contract o optStrShape
+ */
+export function memberLooseWrite(o) { if (o.a == null) o.a = "x"; return o.a.length; }
+/**
+ * @nudo:contract o optStrShape
+ */
+export function memberTruthyWrite(o) { if (!o.a) o.a = "x"; return o.a.length; }
+/**
+ * @nudo:contract a strOrUndef
+ */
+export function earlyReturnControl(a) { if (a === undefined) return 0; return a.length; }
 `;
 
   it("check：五形态全部 total（零 L2，返回 number）", () => {
@@ -565,18 +621,32 @@ export function earlyReturnControl(a?: string) { if (a === undefined) return 0; 
 
 describe("成员逻辑赋值写回成员槽", () => {
   const SRC = `
-export function nullishAssign(o: { a?: number }) { o.a ??= 5; return o.a; }
-export function logicalOrAssign(o: { a?: number }) { o.a ||= 5; return o.a; }
-export function logicalAndAssign(o: { a?: number }) { o.a &&= 5; return o.a; }
-export function localNullish(o: { a?: number }) { let a = o.a; a ??= 5; return a; }
+/**
+ * @nudo:contract o optNumShape
+ */
+export function nullishAssign(o) { o.a ??= 5; return o.a; }
+/**
+ * @nudo:contract o optNumShape
+ */
+export function logicalOrAssign(o) { o.a ||= 5; return o.a; }
+/**
+ * @nudo:contract o optNumShape
+ */
+export function logicalAndAssign(o) { o.a &&= 5; return o.a; }
+/**
+ * @nudo:contract o optNumShape
+ */
+export function localNullish(o) { let a = o.a; a ??= 5; return a; }
 `;
 
   it("check：??= / ||= 之后槽型为 number；&&= 保持 number | undefined", () => {
     const r = checkTs(SRC);
-    expect(sigOf(r, "nullishAssign")).toMatch(/^number\b/);
-    expect(sigOf(r, "logicalOrAssign")).toMatch(/^number\b/);
-    expect(sigOf(r, "logicalAndAssign")).toMatch(/^number \| undefined\b/);
-    expect(sigOf(r, "localNullish")).toMatch(/^number\b/);
+    for (const name of ["nullishAssign", "logicalOrAssign", "localNullish"]) {
+      expect(sigOf(r, name)).toMatch(/\bnumber\b/);
+      expect(sigOf(r, name)).not.toMatch(/\bundefined\b/);
+    }
+    expect(sigOf(r, "logicalAndAssign")).toMatch(/\bnumber\b/);
+    expect(sigOf(r, "logicalAndAssign")).toMatch(/\bundefined\b/);
   });
 
   it("运行时：空对象入口 ??= / ||= 返回 number", () => {

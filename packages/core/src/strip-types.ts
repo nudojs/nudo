@@ -52,19 +52,13 @@ import { TS_SIDECAR_KEY } from "./algebra/contract/ts-sidecar-keys.ts";
  *    typeArguments）、typeAnnotation、returnType（含 TSTypePredicate）、
  *    参数 Identifier/ObjectPattern/ArrayPattern/RestElement 上的 optional 一律 delete
  *
- * 类型注解文本旁路（Bug 479）：
- *  - 剥除 pass 原本**直接 delete** `typeAnnotation` / `returnType`——分析面
- *    （service / core check）拿到的 AST 上没有任何类型信息，`.ts` 源的形参
- *    注解永远进不了推断（形参一律 any ⇒ `nudo:entry-may-throw` 假红）。
- *  - 现在把注解的**源码文本**（"string" / "Array<number>"）留在节点上：
- *    形参 → `nudoTypeText`，返回类型 → `nudoReturnTypeText`。
- *  - 旁路字段是**不可枚举属性**（Object.defineProperty）：`Object.keys(node)`
- *    看不见它 ⇒ ① AST 结构等价断言（parser 的 directives.test.ts：「剥除后的
- *    TS 源 AST ≡ 等价 JS 源 AST」）不受影响；② 遍历器（transpile 的
- *    `Object.keys(node)` 下钻）不会下钻进 TS 节点 ⇒ 分析管线语义零变化；
- *    ③ 直接属性访问（`node.nudoTypeText`）仍可取到 ⇒ 分析面能读回声明类型。
- *  - 文本而非 kind：可承载 `Array<string>` 等复合类型；dts 面可直接回填
- *    源里的注解。
+ * 类型注解旁路（Route A，显式保留模式才写入）：
+ *  - 默认 `stripTypes` 不把注解文本 / 节点 / 断言算子 / 抽象方法表留在 AST 上：
+ *    分析视图等同纯 JS，类型注解不进入 Abs / 入口域 / 局部声明 / 断言 / 谓词。
+ *  - `preserveTypeAnnotations: true` 时把注解源码文本（"string"）留在不可枚举
+ *    旁路上（`nudoTypeText` / `nudoReturnTypeText` 等），供 LSP 局部重构等显式
+ *    消费方读取；旁路不可枚举，AST 结构等价断言与遍历器都看不到它。
+ *  - 文本而非 kind：可承载 `Array<string>` 等复合类型。
  *
  * 已知不处理（会以 unknown 求值，不崩溃）：非 declare 的 namespace（运行时语义）、
  * TSImportEqualsDeclaration（import x = require(...)）——均在 .ts 推断目标场景
@@ -160,6 +154,12 @@ export type StripOptions = {
   };
   resolveSpecifier?: (spec: string) => string | undefined;
   /**
+   * 保留类型注解旁路（`nudoTypeText` / `nudoTypeNode` / `nudoReturnType*` /
+   * `nudoAssertOps` / `nudoAbstractMethods`）供显式消费方读取。默认 false：
+   * 分析面按纯 JS 语义运行，类型注解只被剥除、不进入求值或入口域。
+   */
+  preserveTypeAnnotations?: boolean;
+  /**
    * 再导出的类型证明（BUG-220）：`(source, name) => true` 表示源模块**本地**
    * 说明符 `source` 的导出 `name` 只存在于类型空间（interface / type alias /
    * declare …）⇒ `export { name } from source` 与 tsc 的 export elision 同口径
@@ -202,6 +202,12 @@ type StripContext = {
   synthesizedEnums: Set<string>;
   /** 已由 `export enum` 第一个块导出的 enum 名（后续块的包装据此不再重复导出） */
   exportedEnums: Set<string>;
+  /**
+   * 是否把类型注解文本/节点、断言算子、抽象方法表留在 AST 的不可枚举旁路上。
+   * 默认 false：分析视图等同纯 JS，类型注解只作为语法被剥除；只有显式要求
+   * 保留注解的消费方（LSP 局部改写等）才开启。
+   */
+  preserveTypeAnnotations: boolean;
   /** 类型位置被引用的标识符名（值位置零引用、但类型位置有引用 ⇒ 类型专用） */
   typeRefs: Set<string>;
   /** 「判不准」的值引用（`export { X }` 本地再导出：X 可能是值也可能是类型） */
@@ -1387,10 +1393,11 @@ function setTypeText(node: Node & Record<string, unknown>, key: string, text: st
   setSidecar(node, key, text);
 }
 
-/** 求值器不读的类型字段：原地 delete（类型文本留旁路，见文件头） */
+/** 求值器不读的类型字段：原地 delete（显式保留模式才写类型旁路） */
 function deleteTypeSyntaxFields(
   node: Node & Record<string, unknown>,
   source: string | undefined,
+  preserveTypeAnnotations: boolean,
 ): void {
   const tp = node.typeParameters as { type?: string } | undefined;
   if (tp && typeof tp.type === "string" && tp.type.startsWith("TSTypeParameter")) {
@@ -1403,11 +1410,8 @@ function deleteTypeSyntaxFields(
     | { type?: string; params?: unknown[] }
     | undefined;
   if (taArgs && typeof taArgs.type === "string" && taArgs.type.startsWith("TSTypeParameter")) {
-    // BUG-368：调用点类型实参（`new Array<number>(n)` / `foo<string>(1)`）
-    // 的**文本**留旁路，供 Array 构造器播种元素域；字段本身仍删（产物面
-    // 不得含 TS 语法）。
     const params = taArgs.params;
-    if (source !== undefined && Array.isArray(params)) {
+    if (preserveTypeAnnotations && source !== undefined && Array.isArray(params)) {
       const texts = params
         .map((p) =>
           tsTypeText(
@@ -1422,19 +1426,21 @@ function deleteTypeSyntaxFields(
         setSidecar(node, TS_SIDECAR_KEY.typeArguments, texts);
       }
     }
-    if (Array.isArray(params)) setSidecar(node, TS_SIDECAR_KEY.typeArgumentNodes, params);
+    if (preserveTypeAnnotations && Array.isArray(params)) {
+      setSidecar(node, TS_SIDECAR_KEY.typeArgumentNodes, params);
+    }
     delete node.typeArguments;
   }
   const ta = node.typeAnnotation as
     | { type?: string; typeAnnotation?: { start?: number | null; end?: number | null } }
     | undefined;
   if (ta && ta.type === "TSTypeAnnotation") {
-    // Bug 479：类型注解文本留旁路（形参/变量/类成员的声明类型）
-    const text = tsTypeText(source, ta.typeAnnotation);
-    if (text !== undefined) setTypeText(node, TS_SIDECAR_KEY.typeText, text);
-    // 结构面：注解**节点**同时留旁路，供 node→Abs 单点解析直接消费
-    // （不经源码文本二次解析）。节点只随当前 AST 生存，不进缓存 / 不序列化。
-    if (ta.typeAnnotation) setSidecar(node, TS_SIDECAR_KEY.typeNode, ta.typeAnnotation);
+    if (preserveTypeAnnotations) {
+      // 类型注解文本 / 节点旁路只给显式保留模式（分析视图默认不读）。
+      const text = tsTypeText(source, ta.typeAnnotation);
+      if (text !== undefined) setTypeText(node, TS_SIDECAR_KEY.typeText, text);
+      if (ta.typeAnnotation) setSidecar(node, TS_SIDECAR_KEY.typeNode, ta.typeAnnotation);
+    }
     delete node.typeAnnotation;
   }
   const rt = node.returnType as
@@ -1446,14 +1452,15 @@ function deleteTypeSyntaxFields(
       }
     | undefined;
   if (rt && (rt.type === "TSTypeAnnotation" || rt.type === "TSTypePredicate")) {
-    // Bug 479：返回类型文本留旁路（TSTypePredicate 用自身区间）
-    const text =
-      rt.type === "TSTypeAnnotation"
-        ? tsTypeText(source, rt.typeAnnotation)
-        : tsTypeText(source, rt);
-    if (text !== undefined) setTypeText(node, TS_SIDECAR_KEY.returnTypeText, text);
-    const annNode = rt.type === "TSTypeAnnotation" ? rt.typeAnnotation : rt;
-    if (annNode) setSidecar(node, TS_SIDECAR_KEY.returnTypeNode, annNode);
+    if (preserveTypeAnnotations) {
+      const text =
+        rt.type === "TSTypeAnnotation"
+          ? tsTypeText(source, rt.typeAnnotation)
+          : tsTypeText(source, rt);
+      if (text !== undefined) setTypeText(node, TS_SIDECAR_KEY.returnTypeText, text);
+      const annNode = rt.type === "TSTypeAnnotation" ? rt.typeAnnotation : rt;
+      if (annNode) setSidecar(node, TS_SIDECAR_KEY.returnTypeNode, annNode);
+    }
     delete node.returnType;
   }
   // `a?: T` 的可选标记。只在这些模式节点上删：OptionalMemberExpression 等
@@ -1688,7 +1695,11 @@ export function assertionOpsOf(node: unknown): NudoAssertionOp[] | undefined {
  * （exec/transpile/expr/transpile.ts）据此还原断言域；AST 形状与产物对
  * 其它消费方零变化（旁路不可枚举，migrate strip 仍按纯 JS 发射）。
  */
-function unwrapExpression(node: Node & Record<string, unknown>, source?: string): Node | null {
+function unwrapExpression(
+  node: Node & Record<string, unknown>,
+  source?: string,
+  preserveTypeAnnotations = false,
+): Node | null {
   switch (node.type) {
     case "TSAsExpression": // 含 as const
     case "TSTypeAssertion": {
@@ -1697,14 +1708,14 @@ function unwrapExpression(node: Node & Record<string, unknown>, source?: string)
       const ann = node.typeAnnotation as Node | undefined;
       // `as const` 是冻结声明（不是类型断言）：映射器不认 `const`，别留
       // 无效证据（否则发射面回落解包，行为与本改动前一致）。
-      const text = tsTypeText(source, ann);
+      const text = preserveTypeAnnotations ? tsTypeText(source, ann) : undefined;
       if (text && text !== "const") pushAssertionOp(inner, { kind: "as", text, node: ann });
       return inner;
     }
     case "TSNonNullExpression": {
       const inner = node.expression as (Node & Record<string, unknown>) | undefined;
       if (!inner || typeof inner.type !== "string") return null;
-      pushAssertionOp(inner, { kind: "nonnull" });
+      if (preserveTypeAnnotations) pushAssertionOp(inner, { kind: "nonnull" });
       return inner;
     }
     case "TSSatisfiesExpression":
@@ -1801,7 +1812,7 @@ function transformNode(
   }
   if (isTypeOnlyStatement(node, ctx)) return REMOVE;
 
-  deleteTypeSyntaxFields(node, source);
+  deleteTypeSyntaxFields(node, source, ctx.preserveTypeAnnotations);
 
   // TS 的 `this` 形参（Bug 448）：`this` 不是合法形参名（strict / sloppy 都不
   // 允许）⇒ 必须从**形参数组**里删掉（只删 typeAnnotation 会留下 `function
@@ -1821,7 +1832,7 @@ function transformNode(
   if (node.type === "ClassDeclaration" || node.type === "ClassExpression") {
     // BUG-259：抽象方法声明随后被 isTypeOnlyDeclaration 删除 ⇒ 先留旁路表
     // （见证面桥补槽，具体方法体里的 `this.abstractHook()` 不再记假抛）。
-    recordAbstractMethods(node, source);
+    if (ctx.preserveTypeAnnotations) recordAbstractMethods(node, source);
     lowerConstructorParameterProperties(node, opts);
   }
 
@@ -1914,18 +1925,18 @@ function transformNode(
     }
   }
 
-  return unwrapExpression(node, source) ?? node;
+  return unwrapExpression(node, source, ctx.preserveTypeAnnotations) ?? node;
 }
 
 /**
  * 原地剥除 AST 中的 TS-only 语法节点/字段，返回同一棵 AST（便于链式使用）。
  * 不改写任何 loc/start/end；语句删除只影响所在数组，不重排兄弟节点。
  *
- * @param source 源码文本（可选）。给了就把**类型注解的源码文本**留在节点上
- *   （`nudoTypeText` / `nudoReturnTypeText`，见文件头）——分析面据此读回
- *   `.ts` 源的声明类型；不给（migrate 的 keepTs 路径等）则纯剥除。
- * @param opts 可选能力（见 StripOptions）：剥除事实回报 + 相对说明符改写。
- *   分析面**不传** ⇒ 行为与旧版逐字一致。
+ * @param source 源码文本（可选）。默认只用于类型 / 断言剥除；只有
+ *   `opts.preserveTypeAnnotations === true` 才把类型注解文本 / 节点留在节点旁路
+ *   （`nudoTypeText` / `nudoReturnTypeText`，显式消费方读取）。
+ * @param opts 可选能力（见 StripOptions）：剥除事实回报 + 相对说明符改写 +
+ *   `preserveTypeAnnotations` 显式保留旁路。分析面不传 preserve ⇒ 纯 JS 语义。
  */
 export function stripTypes<T extends Node>(ast: T, source?: string, opts?: StripOptions): T {
   // Bug 445：值位置引用收集（**剥除前**算一次 ⇒ 整趟 pass 共用 ⇒
@@ -1937,6 +1948,7 @@ export function stripTypes<T extends Node>(ast: T, source?: string, opts?: Strip
     ambiguousRefs,
     synthesizedEnums: new Set(),
     exportedEnums: new Set(),
+    preserveTypeAnnotations: opts?.preserveTypeAnnotations === true,
     ...(opts?.markMergedEnum ? { mergedEnumNames: mergedEnumNamesOf(ast) } : {}),
     ...(opts?.isTypeOnlyReExport ? { isTypeOnlyReExport: opts.isTypeOnlyReExport } : {}),
   };

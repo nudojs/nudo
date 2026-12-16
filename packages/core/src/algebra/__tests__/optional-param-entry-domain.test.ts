@@ -21,7 +21,7 @@
  */
 import { describe, it, expect } from "vitest";
 import { checkSource, pTrue } from "../index.ts";
-import { l2Count, sidecarOpts } from "./nudo-constraints.ts";
+import { l2Count, sidecarOpts, stdOpts, withStdImport } from "./nudo-constraints.ts";
 
 const OPTIONAL = `export function g(x?: number) { return x.toFixed(); }
 export function h(x?: string) { return x.toUpperCase(); }
@@ -30,11 +30,27 @@ export function req(x: number) { return x.toFixed(); }
 export function guarded(x?: number) { return x === undefined ? "none" : x.toFixed(); }
 `;
 
+/** 剥除 TS 注解后的等价 JS（Route A：`.ts` 与它同口径） */
+const OPTIONAL_JS = `export function g(x) { return x.toFixed(); }
+export function h(x) { return x.toUpperCase(); }
+export function k(x) { return x.toFixed(); }
+export function req(x) { return x.toFixed(); }
+export function guarded(x) { return x === undefined ? "none" : x.toFixed(); }
+`;
+
 const CLASS_OPTIONAL = `export class K {
   constructor(v?: number) { this.v = v ?? 0; }
   v: number;
   m(x?: number) { return x.toFixed(); }
   n(x?: number) { return x?.toFixed() ?? "none"; }
+}
+`;
+
+const CLASS_OPTIONAL_JS = `export class K {
+  constructor(v) { this.v = v ?? 0; }
+  v;
+  m(x) { return x.toFixed(); }
+  n(x) { return x?.toFixed() ?? "none"; }
 }
 `;
 
@@ -71,7 +87,7 @@ export function rg(content) {
 }
 `;
 
-/** 同形状，但 undefined 臂来自**入口声明**（无守卫测试式） */
+/** 同形状，但 undefined 臂只写在 TS 注解里（Route A 下注解被忽略 ⇒ 入口 any） */
 const DECLARED_DOMAIN_ONLY = `export function g(x?: number) { return x.toFixed(); }
 export function k(x: number | undefined) { return x.toFixed(); }
 `;
@@ -82,39 +98,45 @@ function sig(r: ReturnType<typeof checkSource>, name: string) {
   return found!;
 }
 
+const faceOf = (r: ReturnType<typeof checkSource>) =>
+  r.signatures.map((s) => ({ name: s.name, paramTypes: s.paramTypes, display: s.display }));
+const codesOf = (r: ReturnType<typeof checkSource>) =>
+  r.issues.map((i) => `${i.severity}:${i.code}:${i.fn ?? ""}`).sort();
+
 describe("TS 可选形参的入口域", () => {
-  it("BUG-208 `x?: T` 的入口域含 undefined，未守卫成员访问与 `T | undefined` 拼写同结论（都记 may-throw）", () => {
+  it("Route A：`x?: T` / `T | undefined` 注解被忽略，与剥除注解后的 .js 同为 any 入口域", () => {
     const r = checkSource("/t/optional-domain.ts", OPTIONAL, pTrue);
+    const js = checkSource("/t/optional-domain.js", OPTIONAL_JS, pTrue);
 
-    expect(sig(r, "g").paramTypes).toEqual(["number | undefined"]);
-    expect(sig(r, "h").paramTypes).toEqual(["string | undefined"]);
-    expect(sig(r, "k").paramTypes).toEqual(["number | undefined"]);
-
-    // 同一函数体的可选 / 显式 union 两种拼写必须给出同一结论
+    expect(faceOf(r)).toEqual(faceOf(js));
+    expect(codesOf(r)).toEqual(codesOf(js));
+    for (const name of ["g", "h", "k", "req", "guarded"]) {
+      expect(sig(r, name).paramTypes).toEqual(["any"]);
+    }
+    // 注解不再提供 undefined 臂：未守卫成员访问仍落默认 any 的 L2
     expect(l2Count(r, "g")).toBe(1);
-    expect(l2Count(r, "k")).toBe(1);
     expect(l2Count(r, "h")).toBe(1);
-
-    // 负控制：必选形参不凭空多出 undefined 臂；显式守卫后恢复 total
-    expect(sig(r, "req").paramTypes).toEqual(["number"]);
-    expect(l2Count(r, "req")).toBe(0);
-    expect(l2Count(r, "guarded")).toBe(0);
+    expect(l2Count(r, "k")).toBe(1);
+    expect(l2Count(r, "req")).toBe(1);
+    expect(l2Count(r, "guarded")).toBe(1);
   });
 
-  it("BUG-208 类方法 / 构造器形参同口径：可选域含 undefined，未守卫的成员访问记 may-throw", () => {
+  it("Route A：类方法 / 构造器可选形参注解同样被忽略（与剥除注解后的 .js 同口径）", () => {
     const r = checkSource("/t/optional-class.ts", CLASS_OPTIONAL, pTrue);
+    const js = checkSource("/t/optional-class.js", CLASS_OPTIONAL_JS, pTrue);
 
-    expect(sig(r, "K").paramTypes).toEqual(["number | undefined"]);
-    expect(sig(r, "K.m").paramTypes).toEqual(["number | undefined"]);
-    expect(sig(r, "K.n").paramTypes).toEqual(["number | undefined"]);
+    expect(faceOf(r)).toEqual(faceOf(js));
+    expect(codesOf(r)).toEqual(codesOf(js));
+    expect(sig(r, "K").paramTypes).toEqual(["any"]);
+    expect(sig(r, "K.m").paramTypes).toEqual(["any"]);
+    expect(sig(r, "K.n").paramTypes).toEqual(["any"]);
 
-    expect(l2Count(r, "K.m")).toBe(1);
-    // 构造器用 `?? 0`、K.n 用可选链 ⇒ 都保持 total
     expect(l2Count(r, "K")).toBe(0);
-    expect(l2Count(r, "K.n")).toBe(0);
+    expect(l2Count(r, "K.m")).toBe(1);
+    expect(l2Count(r, "K.n")).toBe(1);
   });
 
-  it("BUG-208 两面区分：守卫测试式里的派生槽读（node.name / m[1]）不记入口 may-throw，声明入口域（x?: T / T | undefined）记", () => {
+  it("Route A 两面区分：守卫测试式里的派生槽读（node.name / m[1]）不记入口 may-throw；TS 注解不再声明入口域（回落 any）", () => {
     // 派生成员读：接收者事实（issue #136）在 cons/alt 两臂窄化；测试式
     // 本身不把槽的 undefined 臂算成入口可能抛（否则守卫窄化回归假红）。
     const member = checkSource(
@@ -137,10 +159,10 @@ describe("TS 可选形参的入口域", () => {
     expect(index.summary.errors).toBe(0);
     expect(sig(index, "rg").display).not.toMatch(/throws/);
 
-    // 对照：同一 `prim ∪ lit undefined` 形状，但 undefined 臂来自**入口
-    // 声明**（调用方可达）⇒ 未守卫成员访问必须进 throws 域（BUG-208）。
+    // 对照：TS 注解里的 undefined 臂在 Route A 被忽略 ⇒ 入口回落 any 并记 L2。
     const declared = checkSource("/t/declared-domain-only.ts", DECLARED_DOMAIN_ONLY, pTrue);
-    expect(sig(declared, "g").paramTypes).toEqual(["number | undefined"]);
+    expect(sig(declared, "g").paramTypes).toEqual(["any"]);
+    expect(sig(declared, "k").paramTypes).toEqual(["any"]);
     expect(l2Count(declared, "g")).toBe(1);
     expect(l2Count(declared, "k")).toBe(1);
     expect(declared.summary.errors).toBe(2);
@@ -155,16 +177,17 @@ describe("TS 可选形参的入口域", () => {
  * 值——否则引用前序形参的初始化式会在 undefined 上求解 ⇒ 假 may-throw。
  * `a = null.x` / `a = 1, b = a.toFixed.call(null)` 这类真必抛仍须报。
  */
-const DEFAULTS_REFERENCING_PREVIOUS_PARAM = `export function defLit(a: number, b = 1) { return a + b; }
-export function defRef(a: number, b = a) { return a + b; }
-export function defExpr(a: number, b = a + 1) { return a + b; }
-export function defMethod(a: number, b = a.toString()) { return a + b; }
+const DEFAULTS_REFERENCING_PREVIOUS_PARAM = `export function defLit(a = 1, b = 1) { return a + b; }
+export function defRef(a = 1, b = a) { return a + b; }
+export function defExpr(a = 1, b = a + 1) { return a + b; }
+export function defMethod(a = 1, b = a.toString()) { return a + b; }
 export function defPat({ a, b } = { a: 1, b: 2 }) { return a + b; }
 `;
 
-const DEFAULT_INITIALIZERS_THAT_THROW = `export function missingChain(a = null.x) { return a; }
+const DEFAULT_INITIALIZERS_THAT_THROW = `/** @nudo:contract a num */
+export function requiredNeverProbed(a) { return a.toString(); }
+export function missingChain(a = null.x) { return a; }
 export function missingCall(a = 1, b = a.toFixed.call(null)) { return b; }
-export function requiredNeverProbed(a: number) { return a.toString(); }
 `;
 
 describe("default initializers referencing a preceding parameter", () => {
@@ -193,7 +216,12 @@ describe("default initializers referencing a preceding parameter", () => {
   });
 
   it("still reports initializers that throw when the defaulted argument is omitted", () => {
-    const r = checkSource("/t/default-throws.ts", DEFAULT_INITIALIZERS_THAT_THROW, pTrue);
+    const r = checkSource(
+      "/t/default-throws.js",
+      withStdImport(DEFAULT_INITIALIZERS_THAT_THROW),
+      pTrue,
+      stdOpts,
+    );
 
     expect(l2Count(r, "missingChain")).toBe(1);
     expect(l2Count(r, "missingCall")).toBe(1);

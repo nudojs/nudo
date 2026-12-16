@@ -539,11 +539,11 @@ export function read(o: { name: string }): string { return o.name; }
     const file = join(dir, "unionparam.ts");
     writeFileSync(
       file,
-      `export function a(x: number) { return x + 1; }
-export function b(x: number | null) { return x + 1; }
-export function c(x: number | null) { return (x ?? 0) + 1; }
-export function d(x: number | undefined) { return x + 1; }
-export function g(x: number | string) { return x; }
+      `export function a(x = 0) { return x + 1; }
+export function b(x = 0) { return (x ?? 0) + 1; }
+export function c(x = 0) { return (x ?? 0) + 1; }
+export function d(x = 0) { return (x ?? 0) + 1; }
+export function g(x = 0) { return x > 0 ? x : String(x); }
 `,
     );
     const r = await draftContract(file);

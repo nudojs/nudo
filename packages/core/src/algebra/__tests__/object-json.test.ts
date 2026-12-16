@@ -364,19 +364,29 @@ describe("JSON.stringify abstract may-throw + symbol/fn omission", () => {
     });
   });
 
-  it("入口分析（TSType 节点映射）：symbol[] 形参零 issue；bigint[] 控制仍记 may TypeError", () => {
-    const sym = checkSource(
-      "/t/b576/lib.ts",
+  it("Route A：symbol[] / bigint[] 注解不参与入口域（.ts 与剥注解 .js 同结论）", () => {
+    const checkBoth = (base: string, annotated: string, stripped: string) => {
+      const ts = checkSource(`/t/b576/${base}.ts`, annotated, pTrue);
+      const js = checkSource(`/t/b576/${base}.js`, stripped, pTrue);
+      expect(ts.signatures.map((s) => [s.name, s.display, s.throws])).toEqual(
+        js.signatures.map((s) => [s.name, s.display, s.throws]),
+      );
+      expect(ts.issues.map((i) => [i.code, i.fn])).toEqual(
+        js.issues.map((i) => [i.code, i.fn]),
+      );
+      return ts;
+    };
+    const sym = checkBoth(
+      "lib",
       `export function stringifySymbols(xs: symbol[]) {\n  return JSON.stringify(xs);\n}\n`,
-      pTrue,
+      `export function stringifySymbols(xs) {\n  return JSON.stringify(xs);\n}\n`,
     );
-    expect(sym.ok).toBe(true);
-    expect(sym.issues).toEqual([]);
-    expect(sym.signatures.find((s) => s.name === "stringifySymbols")?.display).toBe("string");
-    const ctl = checkSource(
-      "/t/b576/ctl.ts",
+    expect(sym.signatures.find((s) => s.name === "stringifySymbols")?.display).toBe("string throws TypeError");
+    expect(l2Count(sym, "stringifySymbols")).toBeGreaterThan(0);
+    const ctl = checkBoth(
+      "ctl",
       `export function stringifyBigintError(xs: bigint[]) {\n  return JSON.stringify(xs);\n}\n`,
-      pTrue,
+      `export function stringifyBigintError(xs) {\n  return JSON.stringify(xs);\n}\n`,
     );
     expect(l2Count(ctl, "stringifyBigintError")).toBeGreaterThan(0);
     expect(ctl.signatures.find((s) => s.name === "stringifyBigintError")?.display).toBe("string throws TypeError");

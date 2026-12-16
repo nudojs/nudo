@@ -52,7 +52,6 @@ import {
   openDiskCache,
   resolveModule,
   SYNTAX_ERROR_CODE,
-  annotationEnvForFile,
   type CallRecord,
   type MockFromError,
 } from "@nudojs/service";
@@ -873,7 +872,6 @@ function checkSourceOptions(inputs: CheckSourceInputs): CheckOptions {
   return {
     loadModule: defaultLoadModule,
     fromFile: filePath,
-    annotationEnv: annotationEnvForFile(source, filePath),
     ...(inputs.autoBind === false ? { autoBind: false } : {}),
     ...(inputs.projectDir ? { projectDir: inputs.projectDir } : {}),
     entryThrows: inputs.entryThrows,

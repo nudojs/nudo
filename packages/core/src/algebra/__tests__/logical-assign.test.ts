@@ -42,10 +42,10 @@ describe("||= 保留臂排除 falsy 左值（nullish 剪影）", () => {
   it("keep 臂的 v 不再带 undefined：normalize 发 string、lenAfter 零 L2", () => {
     const r = checkSource(
       "/t/logical-or-assign-keep.ts",
-      `export function normalize(s: string | undefined) { let v = s; v ||= "x"; return v; }
-export function lenAfter(s: string | undefined): number { let v = s; v ||= "x"; return v.length; }
-export function nullishNormalize(s: string | undefined) { let v = s; v ??= "x"; return v; }
-export function memberKeep(o: { a?: string }): number { o.a ||= "x"; return o.a.length; }
+      `export function normalize() { let s = Math.random() < 0.5 ? String(Math.random()) : undefined; let v = s; v ||= "x"; return v; }
+export function lenAfter() { let s = Math.random() < 0.5 ? String(Math.random()) : undefined; let v = s; v ||= "x"; return v.length; }
+export function nullishNormalize() { let s = Math.random() < 0.5 ? String(Math.random()) : undefined; let v = s; v ??= "x"; return v; }
+export function memberKeep() { const o = Math.random() < 0.5 ? { a: String(Math.random()) } : {}; o.a ||= "x"; return o.a.length; }
 `,
       pTrue,
     );
@@ -60,17 +60,17 @@ export function memberKeep(o: { a?: string }): number { o.a ||= "x"; return o.a.
 
 describe("真值守卫臂排除确定 falsy 的成员", () => {
   const SRC = `
-export function keepOr(s: string | false): string { let v = s; v ||= "x"; return v; }
-export function memberOr(o: { s?: string | false }): string { o.s ||= "d"; return o.s; }
-export function orExpr(o: { s?: string | 0 }): string { return o.s || "d"; }
-export function keepOrValue(s: string | false): string { let v = s; return (v ||= "x") + "!"; }
-export function ternary(x: string | 0 | undefined): string { return x ? x.toUpperCase() : ""; }
-export function memberTernary(o: { s?: string | false }): string { return o.s ? o.s : "d"; }
-export function ifGuard(x: 0 | 1 | undefined): number { if (x) return x + 1; return 0; }
-export function notGuard(x: string | 0 | undefined): string { if (!x) return "f"; return x.toUpperCase(); }
-export function implicitElse(x: 0 | 1 | undefined): number { if (!x) return -1; return x + 1; }
-export function afterIf(o: { n?: number | false }): number { if (o.n) return o.n + 1; return 0; }
-export function looseNullish(x: string | 0 | null): number { return x != null ? x.length : -1; }
+export function keepOr() { let s = Math.random() < 0.5 ? String(Math.random()) : false; let v = s; v ||= "x"; return v; }
+export function memberOr() { const o = Math.random() < 0.5 ? { s: String(Math.random()) } : { s: false }; o.s ||= "d"; return o.s; }
+export function orExpr() { const o = Math.random() < 0.5 ? { s: String(Math.random()) } : { s: 0 }; return o.s || "d"; }
+export function keepOrValue() { let s = Math.random() < 0.5 ? String(Math.random()) : false; let v = s; return (v ||= "x") + "!"; }
+export function ternary() { const x = Math.random() < 0.5 ? String(Math.random()) : Math.random() < 0.5 ? 0 : undefined; return x ? x.toUpperCase() : ""; }
+export function memberTernary() { const o = Math.random() < 0.5 ? { s: String(Math.random()) } : { s: false }; return o.s ? o.s : "d"; }
+export function ifGuard() { const x = Math.random() < 0.5 ? 0 : Math.random() < 0.5 ? 1 : undefined; if (x) return x + 1; return 0; }
+export function notGuard() { const x = Math.random() < 0.5 ? String(Math.random()) : Math.random() < 0.5 ? 0 : undefined; if (!x) return "f"; return x.toUpperCase(); }
+export function implicitElse() { const x = Math.random() < 0.5 ? 0 : Math.random() < 0.5 ? 1 : undefined; if (!x) return -1; return x + 1; }
+export function afterIf() { const o = Math.random() < 0.5 ? { n: Math.random() } : Math.random() < 0.5 ? { n: false } : {}; if (o.n) return o.n + 1; return 0; }
+export function looseNullish() { const x = Math.random() < 0.5 ? String(Math.random()) : Math.random() < 0.5 ? 0 : null; return x != null ? x.length : -1; }
 `;
 
   it("||= / || 的保留臂与三元、if 的真值臂剪掉 0 / \"\" / false / nullish", () => {

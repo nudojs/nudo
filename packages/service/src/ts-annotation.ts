@@ -1,25 +1,18 @@
 /**
- * Bug 479：`.ts` 源的 **TS 类型注解**（service 侧消费点）。
+ * 显式 TypeScript 类型注解映射工具（Route A 之后不再是默认分析的一部分）。
  *
- * 解析层（core `packages/core/src/strip-types.ts`）把注解的**源码文本**留在
- * AST 节点的**不可枚举**旁路上（形参 `nudoTypeText` / 返回
- * `nudoReturnTypeText`；结构节点走 `nudoTypeNode` 旁路），core 的
- * `param-surface.ts` 再经 `FormalParam.tsType` 带出。本文件把注解接到 service
- * 的两个面上：
+ * 默认的 `nudo check` / `nudo test` / 纯 Abs `nudo export` 在解析期剥除并忽略
+ * 所有 TS 类型注解（见 docs/design/limitations.md §1.4.1）；本模块只保留为
+ * 显式调用方的适配层（类型注解 → Abs 形状 / 返回域），由单元测试或显式
+ * 工具直接调用，不会被 `analyzer` / `checkSource` / CLI 默认路径消费。
  *
- * 1. **推断面**（入口 / 返回注解 → Abs）：{@link annotationEnvForFile} 是
- *    文件级注解环境的唯一拼装点（跨文件导入表 + 同文件声明 + 类型参数），
- *    映射单点是 core 的 `absTypeForTsAnnotation`（节点优先、文本兜底）——
- *    与 core 泛化面同一张表，别名 / 泛型 / 联合 / 对象类型都按它映射。
- * 2. **产物面**（dts 参数位）：声明类型文本 → TS 类型串，
- *    **保留注解原文**（源里写什么，声明位就是什么）。
- *    只放行「可安全落进 .d.ts」的文本：含注释记号（块注释 / 行注释）、换行或
- *    控制字符 ⇒ 不可放行（回落既有投影面，fail-closed）。
+ * 映射单点是 core 的 `absTypeForTsAnnotation`（节点优先、文本兜底），
+ * `annotationEnvForFile` 负责拼装文件级注解环境（跨文件导入表 + 同文件声明 +
+ * 类型参数）；`declaredReturnAbsFor` / `tsAnnotationArgAbs` 为显式映射入口。
  *
  * 不变量 / Invariants:
- * - **无注解 = 无变化**：`.js` 源 / 未标注形参 ⇒ 本文件两个入口都返回
- *   「无注解」⇒ 调用方走既有路径（推断面 any、产物面 case-widen）。
- * - **不可映射 ≠ unknown**：推断面回落的是 **any**（无约束 = 任意 JS 值），
+ * - **无注解 = 无变化**：未提供类型标注 ⇒ 映射入口返回「无注解」/ any。
+ * - **不可映射 ≠ unknown**：映射失败回落 **any**（无约束 = 任意 JS 值），
  *   不是 unknown（分析失败）——与 design-cli-semantics §2 一致。
  */
 import { importedTypeTablesFor } from "./type-annotation-resolve.ts";

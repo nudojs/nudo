@@ -398,7 +398,7 @@ module.exports = { [k]: fn };
   });
 
   it("`exports.lit = fn`：别名槽取声明签名，不再假报 nudo:entry-may-throw", () => {
-    const src = `function fn(x: number): number { return x + 1; }
+    const src = `function fn() { return 1; }
 exports.lit = fn;
 `;
     expect(buildSemanticIndex(parseSource(src)).entryInfos.find((e) => e.name === "lit")!.form)

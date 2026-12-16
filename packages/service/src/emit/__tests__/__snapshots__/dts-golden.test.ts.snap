@@ -22,10 +22,10 @@ export declare function args(): IArguments;
 
 exports[`dts golden — 删除旧渲染器前的基线 > cjs-export-equals 1`] = `
 "/**
- * @param x - number
- * @returns number
+ * @param x - unknown
+ * @returns unknown
  */
-export declare function f(x: number): number;
+export declare function f(x: unknown): unknown;
 "
 `;
 
@@ -57,20 +57,20 @@ exports[`dts golden — 删除旧渲染器前的基线 > cycle / depth truncatio
 
 exports[`dts golden — 删除旧渲染器前的基线 > fn-hof-overloads 1`] = `
 "/**
- * @param x - number
+ * @param x - unknown
  * @returns string
  */
-export declare function fn(x: number): string;
+export declare function fn(x: unknown): string;
 /**
  * @param x - unknown
  * @returns (y: unknown) => unknown
  */
 export declare function hof(x: unknown): (y: unknown) => unknown;
 /**
- * @param x - number | string
- * @returns number | string
+ * @param x - unknown
+ * @returns unknown
  */
-export declare function overloaded(x: number | string): number | string;
+export declare function overloaded(x: unknown): unknown;
 "
 `;
 
@@ -80,17 +80,16 @@ exports[`dts golden — 删除旧渲染器前的基线 > generator-template 1`] 
  */
 export declare function gen(): Generator<number, undefined, unknown>;
 /**
- * Case: entry@L2 (number) => \`id-\${number}\`
- * @param x - number
+ * Case: entry@L2 (unknown) => \`id-\${string}\`
+ * @param x - unknown
  * @returns string
  */
-export declare function tpl(x: number): string;
+export declare function tpl(x: unknown): string;
 /**
- * Case: entry@L3 ("a" | "b") => "a" | "b"
- * @param x - string
- * @returns "a" | "b"
+ * @param x - unknown
+ * @returns unknown
  */
-export declare function literal(x: string): "a" | "b";
+export declare function literal(x: unknown): unknown;
 "
 `;
 
@@ -101,10 +100,10 @@ exports[`dts golden — 删除旧渲染器前的基线 > namespace 1`] = `
 
 exports[`dts golden — 删除旧渲染器前的基线 > objects-index-view 1`] = `
 "/**
- * @param x - { a: number; b?: string }
- * @returns { a: number; b?: string }
+ * @param x - unknown
+ * @returns unknown
  */
-export declare function obj(x: { a: number; b?: string }): { a: number; b?: string };
+export declare function obj(x: unknown): unknown;
 /**
  * Case: entry@L2 () => { a: 1 }
  * @returns { a: number }
@@ -130,20 +129,20 @@ exports[`dts golden — 删除旧渲染器前的基线 > primitives-arrays-tuple
  */
 export declare function lit(): number;
 /**
- * @param p - [number, string]
- * @param rest - string[]
- * @returns [number, string]
+ * @param p - unknown
+ * @param rest - unknown
+ * @returns unknown
  */
-export declare function tuple(p: [number, string], rest: string[]): [number, string];
+export declare function tuple(p: unknown, rest: unknown): unknown;
 /**
- * @param xs - number[]
- * @returns number[]
+ * @param xs - unknown
+ * @returns unknown
  */
-export declare function arr(xs: number[]): number[];
+export declare function arr(xs: unknown): unknown;
 /**
- * @param x - number | string
- * @returns number | string
+ * @param x - unknown
+ * @returns unknown
  */
-export declare function union(x: number | string): number | string;
+export declare function union(x: unknown): unknown;
 "
 `;
