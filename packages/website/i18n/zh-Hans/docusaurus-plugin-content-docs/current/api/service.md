@@ -561,12 +561,15 @@ type SymbolTable = {
 
 | 名称 | 种类 | 说明 | 签名 |
 |------|------|------|------|
+| <a id="absallowsundefined"></a>`absAllowsUndefined` | fn | Does this Abs domain already admit the literal `undefined`? | `absAllowsUndefined(a: Abs): boolean` |
+| <a id="absevidence"></a>`AbsEvidence` | type | — | — |
 | <a id="absgraphoptions"></a>`AbsGraphOptions` | type | — | `AbsGraphOptions = { loadModule?: AbsLoadModule; seedVars?: Record<string, Abs>; seedFns?: Record<string, { params: string[]; body: Node; ...` |
 | <a id="absmockseeds"></a>`AbsMockSeeds` | type | — | `AbsMockSeeds = { seedVars: Record<string, Abs>; seedFns: Record<string, { params: string[]; body: Node; async?: boolean; fingerprint?: st...` |
 | <a id="absmodulecacheentry"></a>`AbsModuleCacheEntry` | type | 会话级依赖模块缓存条目：自身 stat 指纹 + 子树内容指纹 + 导出 + 子树装载 issue。 | `AbsModuleCacheEntry = { mtimeMs: number; size: number; contentHash: string; depFingerprints: AbsModuleDepFingerprint[]; exports: AbsModul...` |
 | <a id="absmoduledepfingerprint"></a>`AbsModuleDepFingerprint` | type | 单条本地依赖的内容指纹：解析后稳定路径 + 求值时源码的 hashSource （与 loadModuleDepsFingerprint 同一 hash 口径，DESIGN-002 不另起第二套）。 | `AbsModuleDepFingerprint = { path: string; hash: string; via?: { spec: string; fromFile: string }; }` |
 | <a id="absmodulegraphresult"></a>`AbsModuleGraphResult` | type | — | `AbsModuleGraphResult = { modules: Record<string, AbsModuleExports>; byPath: Map<string, AbsModuleExports>; issues: AbsModuleLoadIssue[]; }` |
 | <a id="absmoduleloadissue"></a>`AbsModuleLoadIssue` | type | 模块装载问题分类（求值引擎是唯一上报源；analyzer 映射诊断用） | `AbsModuleLoadIssue = { kind: \| "cycle" \| "depth" \| "missing" \| "missing-export" \| "exports-unresolved" \| "unreadable" \| "json-invalid"; l...` |
+| <a id="absprovenance"></a>`AbsProvenance` | type | — | — |
 | <a id="alsosynthesizecases"></a>`AlsoSynthesizeCases` | type | `--both-paths`（`nudo test`）：对**带 @nudo:case 的函数**同轮也走合成路径 （call@/entry@），directive case 与合成 case 同轮同报（教学对比面）。 | `AlsoSynthesizeCases = boolean \| readonly string[]` |
 | <a id="ambientsourcesofsidecar"></a>`ambientSourcesOfSidecar` | fn | `lib.nudo.{js,mjs,ts}` → candidate ambient sources next to it | `ambientSourcesOfSidecar(sidecarPath: string): string[]` |
 | <a id="analysis_abi"></a>`ANALYSIS_ABI` | const | 带包版本：升级 @nudojs/* 后旧 CheckJson 不得继续命中。 | `const ANALYSIS_ABI` |
@@ -592,6 +595,7 @@ type SymbolTable = {
 | <a id="applysessioncacheconfig"></a>`applySessionCacheConfig` | fn | 接线 package.json#nudo.sessionCache（进程内 LRU 上限）并立刻 trim。 | `applySessionCacheConfig(config: NudoConfig \| null \| undefined): SessionCacheLimits` |
 | <a id="applytextedits"></a>`applyTextEdits` | fn | 把 edits 应用到源码（按 start 从后往前） | `applyTextEdits(source: string, edits: TextEdit[]): string` |
 | <a id="bindinginfo"></a>`BindingInfo` | type | — | `BindingInfo = { abs: Abs; loc?: SourceLocation; }` |
+| <a id="bindingpatterntext"></a>`bindingPatternText` | fn | — | `bindingPatternText( decl: Pick<DeclaredParam, "patternKind" \| "bound" \| "propKey">, ): string` |
 | <a id="blankgeneratedcasedirectives"></a>`blankGeneratedCaseDirectives` | fn | 供**分析**使用的源码视图：把生成态 `call@` case 指令抹成空注释行（行数 不变）。BUG-076：混合块（手写 case + 生成见证）不参与剥离，但分析若仍把 旧见证当 directive case 读到，就不再合成当前调用点证据 ⇒ 陈旧见证永远 不刷新。写盘基源仍用 `stripGeneratedCaseDirectives` 的结果（手写块原样）。 | `blankGeneratedCaseDirectives(source: string): string` |
 | <a id="bodyreadfield"></a>`BodyReadField` | type | — | `BodyReadField = { field: string; type: string; via: string; optional?: boolean; fields?: BodyReadField[]; }` |
 | <a id="bodyreadtypes"></a>`BodyReadTypes` | type | — | `BodyReadTypes = Map<string, Map<string, BodyReadField[]>>` |
@@ -617,6 +621,9 @@ type SymbolTable = {
 | <a id="checkgateresult"></a>`CheckGateResult` | type | &#123;@link checkSourceWithEvalGate&#125; 的返回形状。 | `CheckGateResult = { report: CheckReport; evalFailures: EvalFallback[]; lines: string[]; }` |
 | <a id="checksourcewithevalgate"></a>`checkSourceWithEvalGate` | fn | `checkSource` 的 fail-closed 入口：**所有宿主**（LSP 编辑器诊断 / agent `nudo/check` / vite 插件 / CLI）的 `checkSource` 调用都应走它——模块装载 失败（含只有求值才暴露的 TDZ / 未定义全局等）自动折成 error 级诊断， 不再依赖某个调用点「恰好先装过 collector」。 | `checkSourceWithEvalGate( filePath: string, source: string, phi: Phi = pTrue, opts: CheckOptions = {}, ): CheckGateResult` |
 | <a id="checksupplementoptions"></a>`CheckSupplementOptions` | type | 补充诊断通道的采集选项。 | `CheckSupplementOptions = { modules?: Record<string, unknown>; loadModule?: LoadModule; }` |
+| <a id="choosecontractonlyparamroute"></a>`chooseContractOnlyParamRoute` | fn | — | `chooseContractOnlyParamRoute( input: ContractOnlyParamRouteInput, ): ContractOnlyParamRoute` |
+| <a id="choosecontractonlyreturnroute"></a>`chooseContractOnlyReturnRoute` | fn | — | `chooseContractOnlyReturnRoute( input: ContractOnlyReturnRouteInput, ): ContractOnlyReturnRoute` |
+| <a id="chooseentryroute"></a>`chooseEntryRoute` | fn | — | `chooseEntryRoute(input: EntryRouteInput): EntryRoute` |
 | <a id="classmemberentrypartsof"></a>`classMemberEntryPartsOf` | fn | 类成员入口名 `Class.member` 的拆解（`Class.method` 入口在 check / dts / 契约 各面都按 `<owner>.<member>` 登记）。`member` 允许 well-known symbol 槽键 （`Bag.@@iterator`）：core 入口表把 `[Symbol.iterator]()` 类方法定名为引擎槽键 投影 `@@X`。 | `classMemberEntryPartsOf( name: string, )` |
 | <a id="clearabsmodulecache"></a>`clearAbsModuleCache` | fn | — | `clearAbsModuleCache(): void` |
 | <a id="clearanalysisfilecache"></a>`clearAnalysisFileCache` | fn | — | `clearAnalysisFileCache(): void` |
@@ -638,10 +645,12 @@ type SymbolTable = {
 | <a id="collectevalreplacements"></a>`collectEvalReplacements` | fn | 收集 @nudo:replace + @nudo:as → transpile 注入表。 | `collectEvalReplacements( source: string, opts?: { diags?: DirectiveDiag[] }, ): EvalReplacements` |
 | <a id="collectloaddepcontents"></a>`collectLoadDepContents` | fn | — | `collectLoadDepContents( filePath: string, source: string, loadModule: (spec: string, fromFile: string) => string \| undefined, )` |
 | <a id="collectmissingexportissues"></a>`collectMissingExportIssues` | fn | named import / re-export 缺名 → missing-export issue。 | `collectMissingExportIssues( source: string, modules: Record<string, AbsModuleExports>, fromFile: string, ast?: (filename?: string) => File, ): AbsModuleLoadIssue[]` |
+| <a id="collectnudofiles"></a>`collectNudoFiles` | fn | 目录扫描的分析目标。 | `collectNudoFiles( dir: string, opts?: { scope?: "target" \| "watch" }, ): string[]` |
 | <a id="collectparambodyreadtypes"></a>`collectParamBodyReadTypes` | fn | 收集每个函数形参成员读取 + 用法推断类型。 | `collectParamBodyReadTypes(source: string): BodyReadTypes` |
 | <a id="collectparamcontracts"></a>`collectParamContracts` | fn | 收集每个函数形参的契约证据（quickfix 侧车发射面）： 数组方法接收者读 → `array(元素契约)`（元素 shape 由回调元素位 成员读合成）；纯成员读 → `shape(…)`；参数本体标量用法 → 叶子 DSL （`number()` 等）。无证据参数不进表（契约留 any 位）。 | `collectParamContracts(source: string): ParamContracts` |
 | <a id="collectskipreturns"></a>`collectSkipReturns` | fn | 每个带 `@nudo:skip` 的顶层函数/类 → 声明的返回（类：值）Abs；`null` = 未声明类型。 | `collectSkipReturns(source: string): Map<string, Abs \| null>` |
 | <a id="collectstaticimports"></a>`collectStaticImports` | fn | 从入口文件沿静态相对 import/require 收集（仅类型事实，不是运行时加载器）。 | `collectStaticImports( entryFile: string, maxDepth = 8, ): Map<string, ModuleExports>` |
+| <a id="collecttargets"></a>`collectTargets` | fn | 跨位置参数的目标收敛（Bug 79）：位置参数只声明「要分析哪些模块」， 同一模块只分析一遍。 | `collectTargets( paths: readonly string[], )` |
 | <a id="compileanymatcher"></a>`compileAnyMatcher` | fn | Compile a pattern list into a matcher that is true when any pattern matches. | `compileAnyMatcher(patterns: string[] \| string): Matcher` |
 | <a id="compilepattern"></a>`compilePattern` | fn | 单模式编译：无通配符（`*` / `?`）→ 字面量子串匹配；有 → 锚定正则。 | `compilePattern(pattern: string): Matcher` |
 | <a id="completionitem"></a>`CompletionItem` | type | — | `CompletionItem = { label: string; kind: "property" \| "method" \| "variable" \| "function"; detail?: string; }` |
@@ -650,6 +659,7 @@ type SymbolTable = {
 | <a id="computedirtyset"></a>`computeDirtySet` | fn | changed plus its transitive dependents (reverse-edge BFS); cycle-safe via visited. | `computeDirtySet(dependents: Map<string, Set<string>>, changedFile: string): string[]` |
 | <a id="configignorethrows"></a>`configIgnoreThrows` | fn | package.json#nudo.check.ignoreThrows 的**原始**值 → 与 CLI 同口径的列表 （679：配置面复用本解析器，不再走各面自己的严格 `string[]` 过滤—— 裸字符串 `"TypeError"` 曾被静默丢成空表 ⇒ 门禁假红）。 | `configIgnoreThrows( config: { check?: unknown } \| null \| undefined, ): string[]` |
 | <a id="constraintsourceexpr"></a>`ConstraintSourceExpr` | type | — | `ConstraintSourceExpr = { expr: string; importFrom?: string; importName?: string; }` |
+| <a id="contractanypublishedabs"></a>`contractAnyPublishedAbs` | fn | Declared contract `any` normalized to the published accept-all domain. | `contractAnyPublishedAbs(a: Abs): Abs \| undefined` |
 | <a id="contractcachekey"></a>`contractCacheKey` | fn | effectiveContract 表键（L1 Phase B，design-persistent-cache）。 | `contractCacheKey( filePath: string, source: string, opts: { autoBind: boolean; projectDir?: string; sidecarSource?: string \| undefined; depContents?: Array<{ path: string; content: string \| null }>; projectEnvNames?: string[]; }, ): string` |
 | <a id="contractconfig"></a>`contractConfig` | fn | 归一化 `nudo.contract` 配置段。 | `contractConfig(config: NudoConfig \| null \| undefined): ContractConfig` |
 | <a id="contractconfig"></a>`ContractConfig` | type | — | `ContractConfig = { autoBind: boolean; emit: string[]; }` |
@@ -657,10 +667,25 @@ type SymbolTable = {
 | <a id="contractdraftopts"></a>`ContractDraftOpts` | type | — | `ContractDraftOpts = { fnNames?: string[]; records?: CallRecord[]; loadModule?: LoadModule; autoBind?: boolean; bodyAccesses?: boolean; so...` |
 | <a id="contractdraftresult"></a>`ContractDraftResult` | type | — | `ContractDraftResult = { file: string; entries: ContractDraftEntry[]; draftSource: string; sidecarPath: string; }` |
 | <a id="contractdslof"></a>`contractDslOf` | fn | 契约证据 → constraint-builder DSL 文本（`array(shape({ … }))` 等） | `contractDslOf(ev: ParamContractEvidence): string` |
+| <a id="contractfaceof"></a>`contractFaceOf` | fn | Build a dts contract face from already-reviewed declared evidence. | `contractFaceOf( params: Array<{ name: string; abs: Abs; optional?: boolean; display?: string }>, returnAbs: Abs \| undefined, returnDisplay?: string, ): DtsContractFace \| undefined` |
+| <a id="contractliteralpublishedabs"></a>`contractLiteralPublishedAbs` | fn | Contract literal publication (matches dts `contractLiteralTSType` as an Abs domain): a literal predicate set / nullish literal becomes its literal Abs, otherwise `undefined` (caller falls back to the widen site). | `contractLiteralPublishedAbs(a: Abs): Abs \| undefined` |
+| <a id="contractonlyparamroute"></a>`ContractOnlyParamRoute` | type | Contract-only param source precedence (`contractOnlySignature`): declared contract slot &gt; HOF relation &gt; JS default-value evidence &gt; unknown. | `ContractOnlyParamRoute = "contract" \| "hof" \| "default" \| "unknown"` |
+| <a id="contractonlyparamrouteinput"></a>`ContractOnlyParamRouteInput` | type | — | `ContractOnlyParamRouteInput = { readonly hasContract: boolean; readonly hasHof: boolean; readonly hasDefault: boolean; }` |
+| <a id="contractonlyreturnroute"></a>`ContractOnlyReturnRoute` | type | Contract-only return precedence (`contractOnlySignature`): declared contract return &gt; observed fallback (raw widen) &gt; unknown. | `ContractOnlyReturnRoute = "contract" \| "observed" \| "unknown"` |
+| <a id="contractonlyreturnrouteinput"></a>`ContractOnlyReturnRouteInput` | type | — | `ContractOnlyReturnRouteInput = { readonly hasContract: boolean; readonly hasObserved: boolean; }` |
+| <a id="contractparam"></a>`ContractParam` | type | Contract param slot (Abs + optionality flag). | `ContractParam = { abs: Abs; optional?: boolean }` |
+| <a id="contractparamface"></a>`contractParamFace` | fn | 契约参数面：`eff.params` → entry Abs（无 eff / 无参数契约 = 空表）。 | `contractParamFace(eff: EffectiveContract \| undefined): ParamFace[]` |
+| <a id="contractparammap"></a>`contractParamMap` | fn | 契约参数位查找表（bare 名匹配；`...rest` 剥前缀） | `contractParamMap(contract: DtsContractFace \| undefined): Map<string, ContractParam>` |
+| <a id="contractparamssupersedehof"></a>`contractParamsSupersedeHof` | fn | A non-empty handwritten contract param face suppresses the top-level HOF generic projection (declared contract params are the authority; HOF relations still merge per-slot in `computeMainSignature`). | `contractParamsSupersedeHof( contract: Pick<DtsContractFace, "params"> \| undefined, ): boolean` |
+| <a id="contractreturnface"></a>`contractReturnFace` | fn | 契约返回面：`eff.returns` → entry Abs（无契约返回 = undefined）。 | `contractReturnFace(eff: EffectiveContract \| undefined): Abs \| undefined` |
+| <a id="contractseedargs"></a>`contractSeedArgs` | fn | 契约域种子的**实参表**（按形参位装配）——契约种子求值的唯一口径。 | `contractSeedArgs(fn: FunctionAnalysis, eff: EffectiveContract \| undefined): Abs[]` |
+| <a id="contractslot"></a>`ContractSlot` | type | 契约位查找结果 | `ContractSlot = { abs?: Abs; optional?: boolean; keys: string[]; }` |
 | <a id="contractsurface"></a>`contractSurface` | fn | 单文件 contract 表面：analyzer 推断结果给出函数清单与 implicit 展示， effectiveContract 给出契约命中（手写 &gt; 生成段）。 | `contractSurface( filePath: string, opts: ContractSurfaceOpts = {}, ): Promise<ContractSurfaceEntry[]>` |
 | <a id="contractsurfaceentry"></a>`ContractSurfaceEntry` | type | — | `ContractSurfaceEntry = { fn: string; identity?: string; kind: "export" \| "local"; source: "handwritten" \| "generated" \| "implicit"; param...` |
 | <a id="contractsurfaceopts"></a>`ContractSurfaceOpts` | type | — | `ContractSurfaceOpts = { autoBind?: boolean; loadModule?: LoadModule; records?: CallRecord[]; source?: string; diagnostics?: ContractFaceD...` |
 | <a id="currentbforkbudgetlimit"></a>`currentBForkBudgetLimit` | fn | 当前生效 fork 上限（调试/测试；与 core getEvalForkBudgetLimit 同源） | `currentBForkBudgetLimit(): number` |
+| <a id="declaredparam"></a>`DeclaredParam` | type | — | `DeclaredParam = { name: string; hasDefault: boolean; isRest: boolean; isPattern: boolean; patternKind?: "object" \| "array"; bound: string...` |
+| <a id="declaredparams"></a>`declaredParams` | fn | 声明形参表（fn.formals 优先；paramNames 兜底——旧缓存 / 合成函数无 formals） | `declaredParams(fn: FunctionAnalysis): DeclaredParam[]` |
 | <a id="default_analysis_mode"></a>`DEFAULT_ANALYSIS_MODE` | const | ", ]; /** A1 产品默认：exports — 普通带导出的 .js 进 IDE；directives/all 需显式 | `const DEFAULT_ANALYSIS_MODE` |
 | <a id="default_session_cache_limits"></a>`DEFAULT_SESSION_CACHE_LIMITS` | const | 保守默认：多项目共存时不悄悄吃内存（大仓请显式调高） | `const DEFAULT_SESSION_CACHE_LIMITS` |
 | <a id="defaultabsloadmodule"></a>`defaultAbsLoadModule` | fn | 相对说明符 → 源码（与 defaultLoadModule 同一扩展名/入口候选表） | `defaultAbsLoadModule(spec: string, fromFile: string): string \| undefined` |
@@ -687,14 +712,16 @@ type SymbolTable = {
 | <a id="domainevidencecases"></a>`domainEvidenceCases` | fn | 产物面（dts）的**域证据 case**。 | `domainEvidenceCases(cases: readonly CaseResult[]): CaseResult[]` |
 | <a id="draftcontract"></a>`draftContract` | fn | 为单文件顶层导出生成 contract 草稿（不写盘）。 | `draftContract( filePath: string, opts: ContractDraftOpts = {}, ): Promise<ContractDraftResult>` |
 | <a id="draftevidence"></a>`DraftEvidence` | type | DraftEvidence `body` = 仅来自函数体对形参的成员读取（草稿建议，非义务）。 | `DraftEvidence = "callsite" \| "directive" \| "symbolic" \| "body" \| "none"` |
+| <a id="dropundefinedarmabs"></a>`dropUndefinedArmAbs` | fn | Remove one literal `undefined` arm from a top-level union (`optional` contract slot). | `dropUndefinedArmAbs(a: Abs): Abs` |
 | <a id="dtsclasssurface"></a>`DtsClassSurface` | type | 类声明面（成员面 + 导出形态）。 | `DtsClassSurface extends DtsClassMemberSurface { exportName?: string; exportNames?: string[]; isDefault: boolean; isExpression?: boolean; }` |
-| <a id="dtscontractface"></a>`DtsContractFace` | type | 契约面证据（export CLI 从 effectiveContract 取——与 check 签名面同数据源： sidecar（*.nudo.js）∪ inline `@nudo:contract`）。 | `DtsContractFace { params: Array<{ name: string; abs: Abs; optional?: boolean; display?: string }>; return?: Abs; returnDisplay?: string; }` |
+| <a id="dtscontractface"></a>`DtsContractFace` | type | Contract param face: declared params + optional reviewed contract return + readable return display. | `DtsContractFace { params: Array<{ name: string; abs: Abs; optional?: boolean; display?: string }>; return?: Abs; returnDisplay?: string; }` |
 | <a id="dtsfunctionprojection"></a>`DtsFunctionProjection` | type | projectFunctionDts 的返回面：声明行 + 主签名参数位（unknown = 无证据） | `DtsFunctionProjection { lines: string[]; params: Array<{ name: string; type: string }>; exportName?: string; classMember?: { className: s...` |
 | <a id="dtsmoduleextras"></a>`DtsModuleExtras` | type | 模块面合成的**分析面补充证据**（函数入口之外的事实：模块级绑定 Abs）。 | `DtsModuleExtras { values?: ReadonlyMap<string, Abs>; localFunctions?: ReadonlyMap<string, FunctionAnalysis>; }` |
 | <a id="dtsmoduleprojection"></a>`DtsModuleProjection` | type | 模块面 dts 投影结果 | `DtsModuleProjection { lines: string[]; params: Array<{ name: string; type: string }>; }` |
 | <a id="dtsmodulesurface"></a>`dtsModuleSurface` | fn | 模块导出面扫描（源文件 → 导出名表 + 类面 + 值面 + 再导出语句）。 | `dtsModuleSurface( source: string, filePath?: string, ): DtsModuleSurface` |
 | <a id="dtsmodulesurface"></a>`DtsModuleSurface` | type | 模块导出面（导出名 → 本地绑定 + 类 / 值 / 导入）。 | `DtsModuleSurface { exportBindings: Map<string, string>; reexports: string[]; reexportBindings?: Map<string, { specifier: string; imported...` |
 | <a id="dtsvaluesurface"></a>`DtsValueSurface` | type | — | `DtsValueSurface { kind: "const" \| "let" \| "var"; typeText?: string; literalConst?: boolean; uniqueSymbol?: boolean; userSymbolKeys?: stri...` |
+| <a id="effectivecontractreturnface"></a>`effectiveContractReturnFace` | fn | 契约返回面（**已复核**）：dts 面消费。 | `effectiveContractReturnFace( fn: FunctionAnalysis, eff: EffectiveContract \| undefined, ctx?: FaceContext, ): Abs \| undefined` |
 | <a id="emitcontract"></a>`emitContract` | fn | 单文件 emit：分析 → 逐目标投影/自检 → 组装侧车内容 →（非 dryRun）写盘。 | `emitContract( filePath: string, opts: EmitContractOpts, ): Promise<EmitContractResult>` |
 | <a id="emitcontractopts"></a>`EmitContractOpts` | type | — | `EmitContractOpts = { fnNames?: string[]; mode: "add" \| "update"; all?: boolean; dryRun?: boolean; records?: CallRecord[]; source?: string...` |
 | <a id="emitcontractresult"></a>`EmitContractResult` | type | — | `EmitContractResult = { written: string[]; skipped: Array<{ fn: string; reason: EmitContractSkipReason }>; changed: boolean; diff?: string...` |
@@ -705,6 +732,14 @@ type SymbolTable = {
 | <a id="emitskipreason"></a>`EmitSkipReason` | type | — | `EmitSkipReason = \| "hand-written" \| "already-generated" \| "entry-only" \| "no-serializable-cases" \| "no-declaration" \| "contract-violation...` |
 | <a id="enforcesharedwriteboundary"></a>`enforceSharedWriteBoundary` | fn | — | `enforceSharedWriteBoundary(): void` |
 | <a id="entry_contract_note"></a>`ENTRY_CONTRACT_NOTE` | const | entry@ 回退 case × 有效契约的注解行：解释「check 全绿但 test 打 `(any) => any throws`」的表面矛盾——entry@ 用的是无约束入口 face， 契约作用于 check/export 面；要看到受约束的 case 就加 @nudo:case 或提供调用点。throws 显示保留（那是无约束 face 的诚实结果）。 | `const ENTRY_CONTRACT_NOTE` |
+| <a id="entryabsinput"></a>`EntryAbsInput` | type | — | — |
+| <a id="entryabsresolution"></a>`EntryAbsResolution` | type | — | — |
+| <a id="entryparamsemantics"></a>`EntryParamSemantics` | type | — | `EntryParamSemantics = { name: string; abs: Abs; optional: boolean; rest: boolean; route: EntrySemanticRoute; }` |
+| <a id="entryroute"></a>`EntryRoute` | type | Which source supplies a rendered public slot: contract &gt; annotation/default &gt; observed (when informative) &gt; HOF relation &gt; degraded. | `EntryRoute = "contract" \| "annotation" \| "observed" \| "hof" \| "degraded"` |
+| <a id="entryrouteinput"></a>`EntryRouteInput` | type | — | `EntryRouteInput = { readonly hasContract: boolean; readonly hasAnnotation?: boolean; readonly hasObserved?: boolean; readonly observedNoI...` |
+| <a id="entrysemanticroute"></a>`EntrySemanticRoute` | type | — | `EntrySemanticRoute = EntryRoute \| "default" \| "unknown"` |
+| <a id="entrysemantics"></a>`EntrySemantics` | type | — | `EntrySemantics = { name: string; signatureKind: EntrySignatureKind; params: readonly EntryParamSemantics[]; returnAbs: Abs; returnRoute: ...` |
+| <a id="entrysignaturekind"></a>`EntrySignatureKind` | type | — | `EntrySignatureKind = "main" \| "contractOnly" \| "hof" \| "restArgs"` |
 | <a id="entryvariantfacegroup"></a>`EntryVariantFaceGroup` | type | One browser/node face pair, scoped to a subpath or field source. | `EntryVariantFaceGroup = { key: string; browser: string[]; node: string[]; }` |
 | <a id="entryvariantfaces"></a>`EntryVariantFaces` | type | — | `EntryVariantFaces = { kind: "exports-conditions" \| "browser-field"; groups: Map<string, EntryVariantFaceGroup>; }` |
 | <a id="entryvariantforfile"></a>`entryVariantForFile` | fn | Dual-entry info for an analyzed file: the owning package must declare a dual group (browser + node faces resolving to different files **in the same subpath / field source**) **and** this file must be one of that group's entry targets on exactly one face. | `entryVariantForFile(filePath: string): EntryVariantInfo \| null` |
@@ -727,6 +762,7 @@ type SymbolTable = {
 | <a id="evictfnanalysiscacheforfiles"></a>`evictFnAnalysisCacheForFiles` | fn | Dependency content changed: drop every per-fn entry for these entry files. | `evictFnAnalysisCacheForFiles(files: string[]): number` |
 | <a id="evictprojectconfigmemo"></a>`evictProjectConfigMemo` | fn | 清空 findProjectConfig 目录链 memo（项目配置 watch 通道 / 测试隔离）。 | `evictProjectConfigMemo(): void` |
 | <a id="extractnudoimportspecs"></a>`extractNudoImportSpecs` | fn | 从源码提取 `@nudo:import` / `@nudo:import * as` 的 specifier | `extractNudoImportSpecs(source: string): string[]` |
+| <a id="facecontext"></a>`FaceContext` | type | 导出面上下文：契约域**种子重算**（Bug 612）与**违约复核**（Bug 626）需要源码 与绝对路径（求值器按路径解析相对 import）；返回注解的可解析判据需要模块面。 | `FaceContext = { source: string; filePath: string; mocks?: Record<string, Abs>; }` |
 | <a id="fileevalfailure"></a>`FileEvalFailure` | type | 闸门**无法裁决该文件**的引擎回落的**按文件**观测结果。 | `FileEvalFailure = { file: string; reason: string; message: string; }` |
 | <a id="filterdiagnosticsbylevel"></a>`filterDiagnosticsByLevel` | fn | 按 analysis.diagnostics 档过滤 evaluator/check **显示路径**诊断。 | `filterDiagnosticsByLevel<T extends { severity: string; code?: string }>( diags: T[], level: DiagnosticsLevel, ): T[]` |
 | <a id="finalizecasejson"></a>`finalizeCaseJson` | fn | 给 case 报告本体补齐 `nudo test --json` 信封的其余字段——**CLI `nudo test --json` 与 agent `nudo/test` 的同一个构造器**： `assertions`（断言汇总）→ `pathErrors[]`（仅有错误时出现）→ `ok` → `summary.errors`（error 级分析诊断条数；成功 / 失败两面同形）。 | `finalizeCaseJson( json: CaseJson, report: TestReport, pathErrors: readonly CaseJsonPathError[], analysisErrors: number, ): CaseJsonEnvelope` |
@@ -755,6 +791,7 @@ type SymbolTable = {
 | <a id="getenvpathdepssize"></a>`getEnvPathDepsSize` | fn | 测试/诊断：反向依赖驻留规模 | `getEnvPathDepsSize(): number` |
 | <a id="getevalcachesize"></a>`getEvalCacheSize` | fn | 测试/诊断：当前 evaluator run 缓存条目数（≤ getSessionCacheLimits().maxEvalRuns） | `getEvalCacheSize(): number` |
 | <a id="getfnanalysiscachesize"></a>`getFnAnalysisCacheSize` | fn | 测试/诊断：当前条目数（≤ getSessionCacheLimits().maxFns） | `getFnAnalysisCacheSize(): number` |
+| <a id="getparamname"></a>`getParamName` | fn | 形参展示名（无声明名时回落 `arg${index}`）。 | `getParamName(fn: FunctionAnalysis, index: number): string` |
 | <a id="getpathenvcachesizes"></a>`getPathEnvCacheSizes` | fn | 测试/诊断：path-env 驻留规模（均 ≤ 对应上限） | `getPathEnvCacheSizes()` |
 | <a id="getpathenvdepcontents"></a>`getPathEnvDepContents` | fn | 已成功预载的 path env 文件（供 check 磁盘缓存指纹纳入 sha）。 | `getPathEnvDepContents(baseDir?: string): Array<{ path: string; content: string \| null }>` |
 | <a id="getpathenvloaderrors"></a>`getPathEnvLoadErrors` | fn | path env 加载失败诊断（check/test 打印 nudo:env-unresolved warning 用）。 | `getPathEnvLoadErrors(baseDir?: string): Array<{ path: string; error: string; baseDir: string }>` |
@@ -763,15 +800,24 @@ type SymbolTable = {
 | <a id="injectbindings"></a>`injectBindings` | fn | — | `injectBindings( source: string, bindings: TypeBinding[], )` |
 | <a id="insertcaseoptions"></a>`InsertCaseOptions` | type | 固化写回的宿主接线（BUG-055 / BUG-119）——全部可选： 缺省时行为与改前**逐字一致**（只认源码内指令契约、add 模式的整函数跳过）。 | `InsertCaseOptions = { filePath?: string; loadModule?: (spec: string, fromFile: string) => string \| undefined; autoBind?: boolean; project...` |
 | <a id="insertgeneratedcasedirectives"></a>`insertGeneratedCaseDirectives` | fn | 把 analysis 中的合成 case（source === "callsite"）固化为源码指令： 1. | `insertGeneratedCaseDirectives( source: string, analysis: AnalysisResult, opts: InsertCaseOptions = {}, ): EmitResult` |
+| <a id="insertnestedslot"></a>`insertNestedSlot` | fn | — | `insertNestedSlot( slots: Record<string, { value: Abs }>, path: string[], abs: Abs, ): void` |
 | <a id="isanalysismemorybudgetarmed"></a>`isAnalysisMemoryBudgetArmed` | fn | 是否接线了预算（宿主用它在分析边界决定是否让出宏任务） | `isAnalysisMemoryBudgetArmed(): boolean` |
+| <a id="iscollapsibletuple"></a>`isCollapsibleTuple` | fn | Homogeneous tuple collapse predicate (`widenParamAbs` tuple case). | `isCollapsibleTuple( t: TupleShapeView, sameType: (a: Abs, b: Abs) => boolean, ): boolean` |
+| <a id="iscontractanyabs"></a>`isContractAnyAbs` | fn | Contract unconstrained `any` slot predicate (matches dts `contractAnyTSType`): shape `any` carrying a non-generic variable term. | `isContractAnyAbs(a: Abs): boolean` |
+| <a id="isdeclaredanyabs"></a>`isDeclaredAnyAbs` | fn | Declared `any` (annotation / contract) publishes verbatim instead of degrading to `unknown`; a type-variable `var` term is not a declared `any` (ABS-03). | `isDeclaredAnyAbs(a: Abs): boolean` |
+| <a id="isemptytupleshape"></a>`isEmptyTupleShape` | fn | An empty tuple with no rest element is published as `any[]` (return/module sites). | `isEmptyTupleShape(shape: { readonly k: string; readonly elements?: readonly Abs[]; readonly rest?: Abs; }): boolean` |
 | <a id="isenvtemplatepath"></a>`isEnvTemplatePath` | fn | watch 门禁：env 模板变更必须可被接收（即便扩展名不进 isNudoTargetPath） | `isEnvTemplatePath(path: string): boolean` |
 | <a id="isgatefatalevalfallback"></a>`isGateFatalEvalFallback` | fn | 一条回落是否让闸门**无法裁决该文件**（必须 fail-closed）。 | `isGateFatalEvalFallback(f: EvalFallback): boolean` |
+| <a id="isnoinfoabs"></a>`isNoInfoAbs` | fn | No-information projection predicate: `unknown`, non-declared `any`, or an array of no-information values. | `isNoInfoAbs(a: Abs): boolean` |
 | <a id="isnudotargetpath"></a>`isNudoTargetPath` | fn | nudo 推断目标文件判定（纯扩展名规则，路径无需存在）。 | `isNudoTargetPath(path: string): boolean` |
+| <a id="isoptionalparamslot"></a>`isOptionalParamSlot` | fn | — | `isOptionalParamSlot(input: OptionalParamSlotInput): boolean` |
 | <a id="isprojectconfigpath"></a>`isProjectConfigPath` | fn | — | `isProjectConfigPath(path: string): boolean` |
 | <a id="issidecarpath"></a>`isSidecarPath` | fn | Formal sidecar contracts only — drafts never ambient-bind and need not reanalyze | `isSidecarPath(path: string): boolean` |
 | <a id="iswatchrelevantpath"></a>`isWatchRelevantPath` | fn | Watch accept gate: analysis targets + sidecar/config/env-template invalidators | `isWatchRelevantPath(path: string): boolean` |
+| <a id="iswidenableliteralabs"></a>`isWidenableLiteralAbs` | fn | A literal scalar can be widened to its primitive base type. | `isWidenableLiteralAbs(a: Abs): boolean` |
 | <a id="loadmodule"></a>`LoadModule` | type | — | `LoadModule = (spec: string, fromFile: string) => string \| undefined` |
 | <a id="locfromnode"></a>`locFromNode` | fn | — | `locFromNode(node: Node): SourceLocation` |
+| <a id="lookupcontractslot"></a>`lookupContractSlot` | fn | — | `lookupContractSlot( decl: DeclaredParam \| undefined, rawName: string, contractByParam: Map<string, ContractParam>, ): ContractSlot` |
 | <a id="matcher"></a>`Matcher` | type | 极简 glob → RegExp 编译器（自 vite-plugin 内联实现抽取，语义不变）。 | `Matcher = (id: string) => boolean` |
 | <a id="matchesemitallowlist"></a>`matchesEmitAllowlist` | fn | 极简 glob（`**` / `*` / `?`）：相对 projectDir 匹配**源文件**绝对路径 （不是侧车路径；侧车随源文件同目录写出）。无白名单 → true。 | `matchesEmitAllowlist( absPath: string, projectDir: string \| undefined, patterns: string[], ): boolean` |
 | <a id="matchsidecarfndecl"></a>`matchSidecarFnDecl` | fn | 定位侧车里目标契约的声明起点：`export const <name> = fn(` / `<name> = fn(`。 | `matchSidecarFnDecl( sidecarSource: string, exportName: string, )` |
@@ -790,24 +836,36 @@ type SymbolTable = {
 | <a id="modulegraphcache"></a>`ModuleGraphCache` | type | mtime 边缓存：key 为文件路径，edges 为已抽取的相对 import 边（与 buildModuleGraph 返回语义一致）。 | `ModuleGraphCache = Map<string, { mtimeMs: number; size: number; edges: string[] }>` |
 | <a id="modulereaderror"></a>`ModuleReadError` | fn | 路径 stat 或文件读失败（EACCES / EMFILE / ESTALE / EIO …）。 | `ModuleReadError extends Error { readonly code: string; readonly path: string; constructor(path: string, cause: unknown) { const code = (c...` |
 | <a id="moduleresolvecandidates"></a>`moduleResolveCandidates` | fn | 统一候选表：spec + 引用方文件 → 依次尝试的路径。 | `moduleResolveCandidates( spec: string, fromFile: string, mode?: ModuleLoadMode, ): string[]` |
+| <a id="normalizeprojectionabs"></a>`normalizeProjectionAbs` | fn | — | `normalizeProjectionAbs(a: Abs): Abs` |
 | <a id="normalizerealpath"></a>`normalizeRealPath` | fn | — | `normalizeRealPath(p: string): string` |
 | <a id="normposixpath"></a>`normPosixPath` | fn | posix 化（`\` → `/`）——等值比较前先统一分隔符 | `normPosixPath(p: string): string` |
 | <a id="noteenvpathdeps"></a>`noteEnvPathDeps` | fn | 源码里的 path-based load specs 解析为绝对路径后登记反向边 | `noteEnvPathDeps(sourcePath: string, source: string): void` |
 | <a id="nudocacheconfig"></a>`NudoCacheConfig` | type | `nudo.cache` 的对象形态（CI 级信任面）： - `dir`：根目录（`true`/省略 → `.nudo/cache`；字符串 → 自定义根；`false` → 关闭） - `sign`：条目 HMAC 签名（默认 false）。开启时**必须**提供 env `NUDO_CACHE_KEY`（非空），否则拒绝运行（显式配置错误，不静默降级）—— 伪造的结构合法 CheckJson 会造成假绿（persistent-cache.md 的 L1 关闭理由）， 签名把「结构合法」升级为「本密钥签发」。 | `NudoCacheConfig = { dir?: boolean \| string; sign?: boolean; }` |
 | <a id="nudoconfig"></a>`NudoConfig` | type | — | `NudoConfig = { env?: string[]; mocks?: Record<string, string>; contract?: { autoBind?: boolean; emit?: string[] \| string; }; analysis?: {...` |
+| <a id="observedreturnface"></a>`observedReturnFace` | fn | 观测返回面（**不含契约、不含声明**）：`fn.combinedAbs` 优先，缺省回落**域证据 join**——即「实现实际返回的形态」。违约复核（Bug 626）与契约返回面的 promise 保形（Bug 618）都以它为准。 | `observedReturnFace( fn: FunctionAnalysis, caseResults: readonly CaseResult[], ): Abs \| undefined` |
 | <a id="onanalysismemoryrelease"></a>`onAnalysisMemoryRelease` | fn | 每次释放后通知（CLI 把它打到 stderr）。返回取消函数 | `onAnalysisMemoryRelease( listener: (release: ReleasedAnalysisMemory) => void, )` |
 | <a id="onanalysissessioncachescleared"></a>`onAnalysisSessionCachesCleared` | fn | — | `onAnalysisSessionCachesCleared(listener: () => void)` |
 | <a id="opendiskcache"></a>`openDiskCache` | fn | 单源 DiskCache 构造：根目录（`diskCacheRoot`）+ 签名状态 （`diskCacheSignState`）一并解析。配置错误时 throw `DiskCacheSignError` （消费面：CLI check/contract/health 在 action 层预检给分面错误形态； 本函数是库面/漏检路径的 fail-closed 兜底）。 | `openDiskCache(opts: { config: NudoConfig \| null \| undefined; projectDir: string \| undefined; namespace: string; env?: NodeJS.ProcessEnv; }): DiskCache` |
+| <a id="optionalcontractparamrenderabs"></a>`optionalContractParamRenderAbs` | fn | Contract param optionality drops the `undefined` arm before slot rendering (`hit.optional ? | `optionalContractParamRenderAbs(hit: { abs?: Abs; optional?: boolean; }): Abs \| undefined` |
+| <a id="optionalparamslotinput"></a>`OptionalParamSlotInput` | type | Param-slot optionality precedence (declared contract ∪ declared default / observed call arity). | `OptionalParamSlotInput = { readonly isRest: boolean; readonly isPattern: boolean; readonly hasDefault: boolean; readonly contractCovered:...` |
+| <a id="optionalslotprototypecollision"></a>`optionalSlotPrototypeCollision` | fn | Optional object slot whose key collides with `Object.prototype` needs a `Function` union (TS treats the inherited member as present). | `optionalSlotPrototypeCollision( optional: boolean, key: string, typeKind: string, ): boolean` |
+| <a id="optionalslotvalueabs"></a>`optionalSlotValueAbs` | fn | Runtime domain of an optional param / object slot: absent is handled by the caller's optionality flag, while an explicit `undefined` value is admitted (TS optional-property / optional-param semantics). | `optionalSlotValueAbs(a: Abs): Abs` |
 | <a id="paramcontractevidence"></a>`ParamContractEvidence` | type | 参数契约证据（quickfix 侧车发射面）： - array：参数被当数组方法接收者调用（`items.reduce(…)`）；element 为 回调元素位合成的元素契约（无证据 → array(any())） - shape：参数被成员读取（既有 body-read 字段面） - scalar：参数本体直接用法（`1 + tax` → number()）——多参函数只收窄 一个参数仍消不掉 L2（残余 may-throw 来自其余未约束位） 优先级：array &gt; shape &gt; scalar（数组方法读是最强形态证据）。 | `ParamContractEvidence = \| { kind: "array"; element?: ParamContractEvidence } \| { kind: "shape"; fields: BodyReadField[] } \| { kind: "scal...` |
 | <a id="paramcontracts"></a>`ParamContracts` | type | fnName → paramName → 契约证据（参数按声明序插入） | `ParamContracts = Map<string, Map<string, ParamContractEvidence>>` |
+| <a id="paramdefaulttype"></a>`paramDefaultType` | fn | 形参**默认值**的类型证据（`f(x = 1)` ⇒ `number`）。 | `paramDefaultType( fn: FunctionAnalysis, index: number, isRest: boolean, surface: DtsModuleSurface \| undefined, ): string \| undefined` |
+| <a id="paramface"></a>`ParamFace` | type | 契约参数面的一条：槽位键 + entry Abs + 可选性。 | `ParamFace = { name: string; abs: Abs; optional?: boolean; display?: string; }` |
 | <a id="parseignorethrows"></a>`parseIgnoreThrows` | fn | `--ignore-throws` / `package.json#nudo.check.ignoreThrows` 解析的 **单一实现**（CLI / LSP / vite-plugin 三面共享）。 | `parseIgnoreThrows(raw?: unknown): string[] \| undefined` |
 | <a id="pathenvpreloadfingerprint"></a>`pathEnvPreloadFingerprint` | fn | **预载状态**指纹（已驻留的 path env 文件：路径 + mtimeMs）。 | `pathEnvPreloadFingerprint(): string` |
 | <a id="patherror"></a>`PathError` | type | 路径错误（--json 信封的 pathErrors 面；非 JSON 面走 usage error）。 | `PathError = { path: string; code: PathErrorCode; message: string; suggestion: string; }` |
 | <a id="patherrorcode"></a>`PathErrorCode` | type | 路径错误码（与 CLI 的 `PathError` 码集一致）。 | `PathErrorCode = \| typeof DIAG.pathNotFound \| typeof DIAG.pathEmptyDir \| typeof DIAG.pathNotTarget \| typeof DIAG.pathMissingCallsite \| typ...` |
 | <a id="pathnotfounderror"></a>`pathNotFoundError` | fn | 路径不存在（CLI 同口径文案）。 | `pathNotFoundError(path: string): PathError` |
+| <a id="patternnamefrompaths"></a>`patternNameFromPaths` | fn | — | `patternNameFromPaths(paths: readonly string[]): string \| undefined` |
+| <a id="patternobservedkeys"></a>`patternObservedKeys` | fn | 解构形参的观测形状键（多 case 并集；非对象观测 ⇒ 无键信息） | `patternObservedKeys(members: Abs[]): string[]` |
+| <a id="predicateliteralvalues"></a>`predicateLiteralValues` | fn | `eq(self, lit(v))` / conjunction / disjunction → literal value set. | `predicateLiteralValues( p: Pred \| undefined, self: Term, ): LiteralValue[] \| undefined` |
 | <a id="projectconfigmemostats"></a>`projectConfigMemoStats` | fn | 诊断/测试：memo 条目数 + 实际读盘（readFileSync+JSON.parse）次数 | `projectConfigMemoStats()` |
 | <a id="projectfunctiondts"></a>`projectFunctionDts` | fn | 为单个函数生成 .d.ts 投影（JSDoc + 单一 widen 主签名）。 | `projectFunctionDts( fn: FunctionAnalysis, contract?: DtsContractFace, surface?: DtsModuleSurface, ): DtsFunctionProjection` |
 | <a id="projectmoduledts"></a>`projectModuleDts` | fn | 模块面 dts 投影：逐函数投影 + 模块面 → 一份 .d.ts。 | `projectModuleDts( surface: DtsModuleSurface \| undefined, entries: ReadonlyArray<{ fn: FunctionAnalysis; projection: DtsFunctionProjection; contract?: DtsContractFace; }>, extras?: DtsModuleExtras, ): DtsModuleProjection` |
+| <a id="publishesdeclaredanyabs"></a>`publishesDeclaredAnyAbs` | fn | Decision inside an already-known `any` shape (see `dtsTypeOfAbs` case `"any"`). | `publishesDeclaredAnyAbs(a: Abs, declaredCtx: boolean): boolean` |
 | <a id="quickfixplan"></a>`QuickfixPlan` | type | — | `QuickfixPlan = { titleKind: QuickfixTitleKind; title: string; edits: TextEdit[]; sidecar?: { path: string; newText: string }; openPath?: ...` |
 | <a id="quickfixtitlekind"></a>`QuickfixTitleKind` | type | — | `QuickfixTitleKind = "fix" \| "silence" \| "review" \| "adjust" \| "scaffold"` |
 | <a id="referenceinfo"></a>`ReferenceInfo` | type | — | `ReferenceInfo = { name: string; loc: SourceLocation; uri?: string; }` |
@@ -815,8 +873,15 @@ type SymbolTable = {
 | <a id="releaseanalysiscachesundermemorypressure"></a>`releaseAnalysisCachesUnderMemoryPressure` | fn | 文件分析边界上的压力检查（每次整文件分析之前、读任何会话缓存之前调用； 由异步入口带进来的嵌套同步入口不调）。未接线预算 ⇒ 恒 `{ kind: "none" }`。 | `releaseAnalysisCachesUnderMemoryPressure(): AnalysisMemoryRelease` |
 | <a id="resetallanalysiscaches"></a>`resetAllAnalysisCaches` | fn | 比 clearAnalysisSessionCaches 更彻底：再丢 AST LRU（测试 / 进程复用场景） | `resetAllAnalysisCaches(): void` |
 | <a id="resetsessioncachelimitstate"></a>`resetSessionCacheLimitState` | fn | 测试：清空显式 / package.json 层（env 每次调用现读，无需重置） | `resetSessionCacheLimitState(): void` |
+| <a id="resolvedtscontractface"></a>`resolveDtsContractFace` | fn | dts 契约面 resolver：声明参数面 + 已复核契约返回（Bug 626 / 618）或 契约种子重算返回（Bug 612 / 082 / 102），统一经 `contractFaceOf` 构造。 | `resolveDtsContractFace( fn: FunctionAnalysis, eff: EffectiveContract \| undefined, ctx?: FaceContext, ): DtsContractFace \| undefined` |
+| <a id="resolveentryabs"></a>`resolveEntryAbs` | const | — | — |
+| <a id="resolveentryevidence"></a>`resolveEntryEvidence` | const | — | — |
+| <a id="resolveentrysemantics"></a>`resolveEntrySemantics` | fn | Resolve one analyzed entry into guard-facing semantics. | `resolveEntrySemantics( fn: FunctionAnalysis, contract?: DtsContractFace, surface?: DtsModuleSurface, ): EntrySemantics` |
+| <a id="resolveentrysemanticsforcontract"></a>`resolveEntrySemanticsForContract` | fn | Convenience resolver that runs contract enforcement/review/seed fallback (`resolveDtsContractFace`) before entry semantics. | `resolveEntrySemanticsForContract( fn: FunctionAnalysis, eff: EffectiveContract \| undefined, ctx?: FaceContext, surface?: DtsModuleSurface, ): EntrySemantics` |
 | <a id="resolvemodule"></a>`resolveModule` | fn | — | `resolveModule(source: string, fromDir: string)` |
 | <a id="resolverelativespec"></a>`resolveRelativeSpec` | fn | 相对说明符 → 相对 from 文件的规范化 posix 路径；非相对说明符 → undefined | `resolveRelativeSpec(from: string, spec: string): string \| undefined` |
+| <a id="resolvetargetscollect"></a>`resolveTargetsCollect` | fn | 路径解析（无副作用）：返回可分析目标 + 路径错误，由调用方决定 exit/JSON 面。 | `resolveTargetsCollect(path: string)` |
+| <a id="restparambindingabs"></a>`restParamBindingAbs` | fn | Rest binding Abs: an array value if already array, else wrap the element domain. | `restParamBindingAbs(a: Abs): Abs` |
 | <a id="rootderiveopts"></a>`RootDeriveOpts` | type | — | `RootDeriveOpts = { loadModule?: LoadModule; autoBind?: boolean; fnNames?: string[]; refreshExistingOnly?: boolean; }` |
 | <a id="rootderiveresult"></a>`RootDeriveResult` | type | — | `RootDeriveResult = { roots: string[]; derived: DerivedExport[]; hasRoot: boolean; graphError?: string; }` |
 | <a id="safeloadmodule"></a>`safeLoadModule` | fn | loadModule 容错包装：读失败当 miss，避免 I/O 错误炸穿指纹/图遍历。 | `safeLoadModule( loadModule: (spec: string, fromFile: string) => string \| undefined, spec: string, fromFile: string, ): string \| undefined` |
@@ -831,6 +896,7 @@ type SymbolTable = {
 | <a id="sha256hex"></a>`sha256Hex` | fn | — | `sha256Hex(data: string \| Buffer): string` |
 | <a id="shapedslfromfields"></a>`shapeDslFromFields` | fn | `shape({ type: string(), loc: shape({ start: … }) })` 文本。 | `shapeDslFromFields(fields: BodyReadField[]): string` |
 | <a id="shouldanalyzefile"></a>`shouldAnalyzeFile` | fn | 是否应对该文件跑分析（自动路径，如 LSP validate）。 | `shouldAnalyzeFile( filePath: string, source: string \| undefined, config?: AnalysisConfig, ): boolean` |
+| <a id="shouldseeddtscontractreturn"></a>`shouldSeedDtsContractReturn` | fn | dts 面 seed fallback 条件：已复核契约返回面不可用（无返回契约或实现违约）、 契约有参数面、且不是 rest 形参（BUG-102：固定种子无法表达实参收集）。 | `shouldSeedDtsContractReturn( fn: Pick<FunctionAnalysis, "paramNames">, contractParams: readonly ParamFace[], contractReturn: Abs \| undefined, ): boolean` |
 | <a id="sidecardraftpath"></a>`sidecarDraftPath` | fn | `lib.js\|ts` → `lib.nudo.draft.js\|ts`（不进 ambient sidecar 表） | `sidecarDraftPath(filePath: string): string` |
 | <a id="sourcehasnudodirectives"></a>`sourceHasNudoDirectives` | fn | — | `hasNudoDirectives(source: string): boolean` |
 | <a id="sourcelocation"></a>`SourceLocation` | type | — | `SourceLocation = { start: { line: number; column: number }; end: { line: number; column: number }; }` |
@@ -853,11 +919,16 @@ type SymbolTable = {
 | <a id="tryevalcall"></a>`tryEvalCall` | fn | 求值引擎求值具名导出（仅成功结果） | `tryEvalCall( source: string, filePath: string, fnName: string, args: Abs[], opts: { envNames?: string[]; mocks?: Record<string, Abs>; phi?: Phi; loadModule?: LoadModule; depKey?: string \| null; keepNeverThrows?: boolean; } = {}, ): Abs \| undefined` |
 | <a id="tryevalcallfull"></a>`tryEvalCallFull` | fn | 求值引擎求值具名导出（结果 + throws）；opts.collectCalls 时附带调用点记录。 | `tryEvalCallFull( source: string, filePath: string, fnName: string, args: Abs[], opts: { collectCalls?: boolean; collectMemberDiags?: boolean; envNames?: string[]; mocks?: Record<string, Abs>; phi?: Phi; thisArg?: Abs; loadModule?: LoadModule; depKey?: string \| null; } = {}, )` |
 | <a id="tryruneval"></a>`tryRunEval` | fn | 模块图 + runTranspiled（默认 analyze 模式） | `tryRunEval( source: string, filePath: string, opts: { maxLoopIters?: number; mode?: "exec" \| "analyze"; envNames?: string[]; mocks?: Record<string, Abs>; lenientGlobals?: boolean; skips?: ReadonlyMap<string, Abs \| null>; loadModule?: LoadModule; depKey?: string \| null; composed?: ComposedEvalModules; fresh?: boolean; } = {}, ): EvalRunResult \| undefined` |
+| <a id="tupleshapeview"></a>`TupleShapeView` | type | Minimum tuple shape view needed by the homogeneous-collapse rule. | `TupleShapeView = { readonly elements: readonly Abs[]; readonly rest?: Abs; readonly holes?: readonly number[]; }` |
 | <a id="typeannotationsourceof"></a>`typeAnnotationSourceOf` | fn | 类型声明源码解析（相对 → tsconfig paths → 包名）。 | `typeAnnotationSourceOf( spec: string, fromFile: string, ): string \| undefined` |
 | <a id="typebinding"></a>`TypeBinding` | type | — | `TypeBinding = { name: string; type: string }` |
 | <a id="typeexprtodirective"></a>`typeExprToDirective` | fn | agent 面类型表达式 → `@nudo:as` 文法（认不出的表达式落到 `unknown`） | `typeExprToDirective(expr: string): string` |
 | <a id="unifieddiff"></a>`unifiedDiff` | fn | — | `unifiedDiff(a: string, b: string, path: string): string` |
+| <a id="unifyhofwithcontract"></a>`unifyHofWithContract` | fn | ABS-11：契约 × HOF 关系合取（dts 投影层，guard 入口语义共用）。 | `unifyHofWithContract( pattern: Abs, concrete: Abs, out: Map<string, Abs>, ): void` |
 | <a id="usage_error_code"></a>`USAGE_ERROR_CODE` | const | — | `const USAGE_ERROR_CODE` |
+| <a id="widenforsite"></a>`widenForSite` | fn | — | `widenForSite( abs: Abs, site: WidenSite, opts: WidenSiteOptions = {}, ): Abs` |
+| <a id="widensite"></a>`WidenSite` | type | — | `WidenSite = \| "observation" \| "param" \| "contractParam" \| "return" \| "contractReturn" \| "element" \| "module" \| "hofParam" \| "hofReturn" \|...` |
+| <a id="widensiteoptions"></a>`WidenSiteOptions` | type | — | `WidenSiteOptions = { readonly deep?: boolean; readonly budget?: ProjectionBudget; readonly keepDeclared?: boolean; readonly declaredCtx?:...` |
 | <a id="writecontractdraft"></a>`writeContractDraft` | fn | 写入 `*.nudo.draft.js`（覆盖草稿文件本身；不碰正式 `*.nudo.js`）。 | `writeContractDraft( filePath: string, draftSource: string, opts: { dryRun?: boolean; projectDir?: string; entries?: ReadonlyArray<Pick<ContractDraftEntry, "dsl" \| "skipped">>; draftable?: boolean; } = {}, ): WriteDraftResult` |
 | <a id="writedraftresult"></a>`WriteDraftResult` | type | — | `WriteDraftResult = { draftPath: string; written: boolean; changed: boolean; draftable: boolean; draftSource: string; skipped?: "hand-edit...` |
 | <a id="writefileatomic"></a>`writeFileAtomic` | fn | tmp + rename 原子写（同目录 temp ⇒ 崩溃/磁盘满时目标要么旧要么新，不会 半截）。随机后缀用 `randomBytes`（不是 `Math.random`/`Date.now`）：防可 预测 tmp 路径被预置符号链接劫持。 | `writeFileAtomic(path: string, data: string): void` |
