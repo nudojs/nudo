@@ -1,5 +1,14 @@
 # @nudojs/lsp
 
+## 1.11.2
+
+### Patch Changes
+
+- Updated dependencies [30ea366]
+  - @nudojs/core@1.23.0
+  - @nudojs/service@1.15.0
+  - @nudojs/parser@1.6.0
+
 ## 1.11.1
 
 ### Patch Changes

@@ -1,5 +1,14 @@
 # @nudojs/harvester
 
+## 0.6.10
+
+### Patch Changes
+
+- Updated dependencies [30ea366]
+  - @nudojs/core@1.23.0
+  - @nudojs/parser@1.6.0
+  - @nudojs/env@0.5.18
+
 ## 0.6.9
 
 ### Patch Changes

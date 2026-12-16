@@ -1,5 +1,12 @@
 # @nudojs/env
 
+## 0.5.18
+
+### Patch Changes
+
+- Updated dependencies [30ea366]
+  - @nudojs/core@1.23.0
+
 ## 0.5.17
 
 ### Patch Changes
