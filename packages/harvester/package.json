@@ -36,10 +36,18 @@
     "@babel/types": "^8.1.5",
     "@nudojs/core": "workspace:*",
     "@nudojs/env": "workspace:*",
-    "@nudojs/parser": "workspace:*",
-    "typescript": "^6.0.3"
+    "@nudojs/parser": "workspace:*"
   },
   "devDependencies": {
-    "@types/node": "^26.6.11"
+    "@types/node": "^26.6.11",
+    "typescript": "^6.0.3"
+  },
+  "peerDependencies": {
+    "typescript": ">=5.0.0"
+  },
+  "peerDependenciesMeta": {
+    "typescript": {
+      "optional": true
+    }
   }
 }

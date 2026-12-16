@@ -1,7 +1,7 @@
 # Nudo 文档地图
 
 `docs/` 是引擎与产品文档的单一入口。
-**设计文档全部集中在 [`docs/design/`](./design/)**；历史计划不落盘，只留 git。
+**设计文档全部集中在 [`docs/design/`](./design/)**；已交付的历史计划不落盘，只留 git（[`docs/design/plans/`](./design/plans/) 只保留仍有未闭环项的现行计划）。
 
 | 状态 | 含义 |
 |------|------|

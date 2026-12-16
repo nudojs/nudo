@@ -21,7 +21,7 @@
  *   tsx scripts/host-parity.ts            对账（任一宿主偏离 ⇒ exit 1）
  *   tsx scripts/host-parity.ts --json     机器可读摘要
  */
-import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -71,7 +71,7 @@ function parseJson(text: string): unknown {
 }
 
 class LspSession {
-  private readonly child: ChildProcess;
+  private readonly child: ChildProcessWithoutNullStreams;
   private readonly pending = new Map<
     number,
     { settle: (msg: Rpc) => void; timer: NodeJS.Timeout }
@@ -79,7 +79,7 @@ class LspSession {
   private nextId = 1;
 
   constructor() {
-    this.child = spawn(process.execPath, [SERVER, "--stdio"], { cwd: ROOT, stdio: ["pipe", "pipe", "pipe"] });
+    this.child = spawn(process.execPath, [SERVER, "--stdio"], { cwd: ROOT });
     // server 日志不进对账面（只排空管道，避免背压卡死）。
     this.child.stderr.on("data", () => {});
     this.child.stdout.on("data", createFrameReader((msg: Rpc) => this.onMessage(msg)));
@@ -433,8 +433,9 @@ async function runCase(lsp: LspSession, c: Case): Promise<CaseResult> {
       reasons.push(`${host} error codes [${errors[host].join(", ")}] ≠ cli [${errors.cli.join(", ")}]`);
     }
   }
-  if (c.expectCode && !errors.cli.some((code) => c.expectCode.test(code))) {
-    reasons.push(`cli has no error code matching ${c.expectCode} (got [${errors.cli.join(", ")}]) — fixture or gate drifted`);
+  const expectCode = c.expectCode;
+  if (expectCode && !errors.cli.some((code) => expectCode.test(code))) {
+    reasons.push(`cli has no error code matching ${expectCode} (got [${errors.cli.join(", ")}]) — fixture or gate drifted`);
   }
 
   for (const probe of c.probes ?? []) {

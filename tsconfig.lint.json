@@ -1,7 +1,8 @@
 {
   "extends": ["./tsconfig.base.json", "./tsconfig.paths.json"],
   "compilerOptions": {
-    "rootDir": "."
+    "rootDir": ".",
+    "allowJs": true
   },
   "include": [
     "packages/core/src",
@@ -16,7 +17,11 @@
     "packages/env/src",
     "packages/harvester/src",
     "packages/vscode/src",
-    "packages/migrate/src"
+    "packages/migrate/src",
+    "scripts/**/*.ts",
+    "packages/*/tsup.config.ts",
+    "packages/*/vitest.config.ts",
+    "vitest.config.ts"
   ],
   "exclude": [
     "**/__tests__",

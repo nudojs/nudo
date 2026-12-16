@@ -32,7 +32,6 @@ export default defineConfig({
   // dts uses the same src paths (types always match the bundled sources —
   // sibling dist d.ts can be stale). The emitted d.ts still keeps
   // @nudojs/* imports external: rollup marks declared deps external.
-  dts: true,
   banner: {
     js: [
       'import { createRequire as __nudoCreateRequire } from "module";',

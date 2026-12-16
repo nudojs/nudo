@@ -5,7 +5,8 @@
 
 import { existsSync, readdirSync, statSync, readFileSync } from "node:fs";
 import { join, resolve, dirname, basename } from "node:path";
-import ts from "typescript";
+import type * as TS from "typescript";
+import { ts } from "./typescript-runtime.ts";
 import { harvestDts, type HarvestedEnv } from "./harvest-dts.ts";
 import { formatShape } from "@nudojs/core";
 import { BoundedLruMap } from "@nudojs/core/internal";
@@ -275,7 +276,7 @@ export type DtsFileScan = {
 };
 
 /** 顶层声明的名字（函数/类/接口/类型/枚举/命名空间/变量） */
-function topLevelNames(stmt: ts.Statement): string[] {
+function topLevelNames(stmt: TS.Statement): string[] {
   if (ts.isFunctionDeclaration(stmt) || ts.isClassDeclaration(stmt)) {
     return stmt.name ? [stmt.name.text] : [];
   }
@@ -297,7 +298,7 @@ function topLevelNames(stmt: ts.Statement): string[] {
 }
 
 /** 顶层声明的名字（`declare global { … }` 块内） */
-function ambientNames(stmt: ts.ModuleDeclaration): string[] {
+function ambientNames(stmt: TS.ModuleDeclaration): string[] {
   const names: string[] = [];
   if (!stmt.body || !ts.isModuleBlock(stmt.body)) return names;
   for (const inner of stmt.body.statements) names.push(...topLevelNames(inner));
@@ -305,7 +306,7 @@ function ambientNames(stmt: ts.ModuleDeclaration): string[] {
 }
 
 /** 顶层声明的修饰符（export / default …） */
-function modifierKinds(stmt: ts.Statement): readonly ts.SyntaxKind[] {
+function modifierKinds(stmt: TS.Statement): readonly TS.SyntaxKind[] {
   if (!ts.canHaveModifiers(stmt)) return [];
   return (ts.getModifiers(stmt) ?? []).map((m) => m.kind);
 }
@@ -333,7 +334,7 @@ function scanDtsFile(file: string): DtsFileScan {
     if ((e as NodeJS.ErrnoException).code === "ENOENT") return emptyScan();
     return { ...emptyScan(), unreadable: true };
   }
-  let sf: ts.SourceFile;
+  let sf: TS.SourceFile;
   try {
     sf = ts.createSourceFile(file, content, ts.ScriptTarget.Latest, true);
   } catch {

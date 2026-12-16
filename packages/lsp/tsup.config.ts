@@ -24,7 +24,6 @@ export default defineConfig({
   noExternal: [/^@nudojs\//, /^vscode-languageserver/, /^vscode-languageserver-textdocument$/],
   // dts uses the same src paths so types match the bundled sources; the
   // emitted d.ts keeps @nudojs/* imports external (declared deps).
-  dts: true,
   banner: {
     js: [
       'import { createRequire as __nudoCreateRequire } from "module";',

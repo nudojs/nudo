@@ -65,5 +65,13 @@
   "devDependencies": {
     "@types/node": "^26.6.11",
     "zod": "^4.6.7"
+  },
+  "peerDependencies": {
+    "typescript": ">=5.0.0"
+  },
+  "peerDependenciesMeta": {
+    "typescript": {
+      "optional": true
+    }
   }
 }

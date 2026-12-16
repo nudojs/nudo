@@ -8,9 +8,9 @@
  * - `test:local --e2e`           只跑进程级 e2e（`*.e2e.test.ts`；可加 --changed）
  * - `test:local --oracle`        只跑外部 oracle（`*.oracle.test.ts`；可加 --changed）
  *
- * 2026-11-17 起 e2e 与外部 oracle 只在 nightly / dispatch 跑：PR/main 的测试
- * 门禁 = 单元 + 集成用例（PR 不再产覆盖率报告）。改动 CLI/进程面或
- * harvest/真实包精度时用对应车道本地补跑。
+ * 2026-11-17 起 e2e 与外部 oracle 只在 nightly / dispatch 和 Release 发布前
+ * gate 跑：PR/main 的测试门禁 = 单元 + 集成用例（PR 不再产覆盖率报告）。
+ * 改动 CLI/进程面或 harvest/真实包精度时用对应车道本地补跑。
  *
  * 通用优化：
  * 1. CLI e2e 走 `NUDO_TEST_CLI=dist`——每次 spawn 省掉 tsx 转译

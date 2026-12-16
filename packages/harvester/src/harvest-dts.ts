@@ -1,5 +1,6 @@
 import { readFileSync, statSync } from "node:fs";
-import ts from "typescript";
+import type * as TS from "typescript";
+import { ts } from "./typescript-runtime.ts";
 import {
   type Abs,
   type Shape,
@@ -40,7 +41,7 @@ export type HarvestedEnv = {
   stats: { files: number; symbols: number; skipped: number; degraded?: number };
 };
 
-type NamedTypeDecl = ts.InterfaceDeclaration | ts.ClassDeclaration;
+type NamedTypeDecl = TS.InterfaceDeclaration | TS.ClassDeclaration;
 
 /**
  * Runtime symbol collected in phase 1, materialized to an Abs in phase 2
@@ -52,11 +53,11 @@ type PendingSymbol =
    * `promoted`：该符号是**接口成员提升**的产物（值位置接口声明），不是模块/全局
    * 里的真实声明 ⇒ 它既不是模块导出、也不是全局（Bug 123 / 253）。
    */
-  | { t: "fn"; scope: Scope; name: string; decls: ts.SignatureDeclaration[]; promoted?: true }
-  | { t: "var"; scope: Scope; name: string; typeNode?: ts.TypeNode; promoted?: true }
+  | { t: "fn"; scope: Scope; name: string; decls: TS.SignatureDeclaration[]; promoted?: true }
+  | { t: "var"; scope: Scope; name: string; typeNode?: TS.TypeNode; promoted?: true }
   /** class / value-position interface re-export; `lookup` is the symbol-table name when the exported name differs */
   | { t: "value"; scope: Scope; name: string; lookup?: string }
-  | { t: "enum"; scope: Scope; name: string; decl: ts.EnumDeclaration }
+  | { t: "enum"; scope: Scope; name: string; decl: TS.EnumDeclaration }
   /**
    * 值位置接口展开（lodash `const _: _.LoDashStatic` 等）。
    * **推迟到 materialize**：interface 会跨文件 augmentation，
@@ -78,11 +79,11 @@ interface HarvestContext {
   /** dotted name ("NodeJS.Process") → declarations (merged) */
   qualifiedInterfaces: Map<string, NamedTypeDecl[]>;
   /** simple name → type alias declarations (merged) */
-  aliases: Map<string, ts.TypeAliasDeclaration[]>;
+  aliases: Map<string, TS.TypeAliasDeclaration[]>;
   /** dotted name → type alias declarations (merged) */
-  qualifiedAliases: Map<string, ts.TypeAliasDeclaration[]>;
+  qualifiedAliases: Map<string, TS.TypeAliasDeclaration[]>;
   /** simple name → class declaration (runtime values, for `export { X }` re-exports) */
-  classes: Map<string, ts.ClassDeclaration>;
+  classes: Map<string, TS.ClassDeclaration>;
   instanceCache: Map<string, Abs>;
   /** 被收割的包名（`harvestPackage` 传入；直接 `harvestDts` 为空串）——进声明面 brand 的身份 */
   pkgName: string;
@@ -610,7 +611,7 @@ function recordFor(ctx: HarvestContext, scope: Scope): Record<string, Abs> {
   return rec;
 }
 
-function collectStatements(ctx: HarvestContext, statements: readonly ts.Statement[], scope: Scope): void {
+function collectStatements(ctx: HarvestContext, statements: readonly TS.Statement[], scope: Scope): void {
   for (const stmt of statements) {
     collectStatement(ctx, stmt, scope);
   }
@@ -620,12 +621,12 @@ function collectStatements(ctx: HarvestContext, statements: readonly ts.Statemen
  * `export default …` judgment: the export name is `default`, not the local name.
  * `export = X` is an ExportAssignment (with `isExportEquals`) and never carries this modifier.
  */
-function isDefaultExportDecl(node: ts.Node): boolean {
-  const flags = ts.getCombinedModifierFlags(node as ts.Declaration);
+function isDefaultExportDecl(node: TS.Node): boolean {
+  const flags = ts.getCombinedModifierFlags(node as TS.Declaration);
   return (flags & ts.ModifierFlags.Default) !== 0;
 }
 
-function collectStatement(ctx: HarvestContext, stmt: ts.Statement, scope: Scope): void {
+function collectStatement(ctx: HarvestContext, stmt: TS.Statement, scope: Scope): void {
   if (ts.isModuleDeclaration(stmt)) {
     const body = stmt.body;
     if (!body || !ts.isModuleBlock(body)) {
@@ -904,11 +905,11 @@ function registerTypeDecl(ctx: HarvestContext, scope: Scope, name: string, decl:
  * 族 52 第 1 条：这条链同时是**引用点**的命名空间身份 ⇒ 短名解析要按它分流
  * （`A.Opts` 与 `B.Opts` 不再互相并入）。逐节点缓存（每个 AST 节点只算一次）。
  */
-function namespaceChainOf(decl: ts.Node): string[] {
+function namespaceChainOf(decl: TS.Node): string[] {
   const cached = nsChainCache.get(decl);
   if (cached) return cached;
   const chain: string[] = [];
-  let node: ts.Node | undefined = decl.parent;
+  let node: TS.Node | undefined = decl.parent;
   while (node) {
     if (ts.isModuleDeclaration(node) && ts.isIdentifier(node.name) && node.name.text !== "global") {
       chain.unshift(node.name.text);
@@ -920,7 +921,7 @@ function namespaceChainOf(decl: ts.Node): string[] {
 }
 
 /** 节点 → 命名空间链（缓存） */
-const nsChainCache = new WeakMap<ts.Node, string[]>();
+const nsChainCache = new WeakMap<TS.Node, string[]>();
 
 /**
  * 声明是否位于 **ambient 模块块**内（`declare module "x" { … }`）——模块增强的形态。
@@ -928,8 +929,8 @@ const nsChainCache = new WeakMap<ts.Node, string[]>();
  * lodash 的 `declare module "idx" { interface LoDashStatic { … } }` 就是这一形态：
  * 它以**短名**登记，却与 `_.LoDashStatic`（命名空间限定名）指同一个实体。
  */
-function inAmbientModuleBlock(decl: ts.Node): boolean {
-  let node: ts.Node | undefined = decl.parent;
+function inAmbientModuleBlock(decl: TS.Node): boolean {
+  let node: TS.Node | undefined = decl.parent;
   while (node) {
     if (ts.isModuleDeclaration(node) && ts.isStringLiteral(node.name)) return true;
     node = node.parent;
@@ -944,8 +945,8 @@ function inAmbientModuleBlock(decl: ts.Node): boolean {
  * （不是 `ts.EntityName`）⇒ 命名空间限定的基类型（`NS.Base`）是 PropertyAccess
  * 表达式 ⇒ 这里自己把点分名拼出来。
  */
-function heritageBaseName(expr: ts.ExpressionWithTypeArguments): string | undefined {
-  const text = (node: ts.Node): string | undefined => {
+function heritageBaseName(expr: TS.ExpressionWithTypeArguments): string | undefined {
+  const text = (node: TS.Node): string | undefined => {
     if (ts.isIdentifier(node)) return node.text;
     if (ts.isPropertyAccessExpression(node)) {
       const left = text(node.expression);
@@ -971,7 +972,7 @@ function heritageBaseName(expr: ts.ExpressionWithTypeArguments): string | undefi
  * 单源：草稿面（dts-contract-draft.ts `memberKey` 的计算名分支）消费本函数
  * ——两侧口径必须一致（Bug 832 在两个面各自修过一次，靠本导出收口）。
  */
-export function computedMemberName(name: ts.PropertyName | undefined): string | undefined {
+export function computedMemberName(name: TS.PropertyName | undefined): string | undefined {
   if (!name || !ts.isComputedPropertyName(name)) return undefined;
   const expr = name.expression;
   if (
@@ -1067,7 +1068,7 @@ function resolveIfaceDecls(
  */
 function interfaceDeclsOf(
   ctx: HarvestContext,
-  typeNode: ts.TypeNode | string,
+  typeNode: TS.TypeNode | string,
   /** 继承链上的名字（环保护）：`A extends B` / `B extends A` */
   chain?: Set<string>,
   /** 引用点所在命名空间链（族 52 第 1 条） */
@@ -1108,7 +1109,7 @@ function interfaceDeclsOf(
 /** TypeReference → 已登记的 interface / class 声明（simple 或 namespace-qualified） */
 function interfaceDeclOf(
   ctx: HarvestContext,
-  typeNode: ts.TypeNode,
+  typeNode: TS.TypeNode,
 ): NamedTypeDecl | undefined {
   return interfaceDeclsOf(ctx, typeNode)[0];
 }
@@ -1143,7 +1144,7 @@ function declNameKey(scope: Scope, name: string): string {
 }
 
 /** 可选属性的提升类型：`T | undefined`（与 brand 面同口径，Bug 808） */
-function optionalPropTypeNode(member: ts.PropertySignature): ts.TypeNode | undefined {
+function optionalPropTypeNode(member: TS.PropertySignature): TS.TypeNode | undefined {
   if (!member.type) return undefined;
   if (!member.questionToken) return member.type;
   return ts.factory.createUnionTypeNode([
@@ -1153,7 +1154,7 @@ function optionalPropTypeNode(member: ts.PropertySignature): ts.TypeNode | undef
 }
 
 /** 可选方法的提升类型：`(() => T) | undefined`（与 brand 面同口径，Bug 977） */
-function optionalMethodTypeNode(member: ts.MethodSignature): ts.TypeNode {
+function optionalMethodTypeNode(member: TS.MethodSignature): TS.TypeNode {
   const fn = ts.factory.createFunctionTypeNode(
     member.typeParameters,
     member.parameters,
@@ -1185,9 +1186,9 @@ function expandInterfaceAsModuleMembers(
 ): void {
   const real = realDeclNames(ctx);
   // 同名方法按 overload 集合并（brand 面的 `methodSigs` 同口径：一个名字一个槽）
-  const methods = new Map<string, ts.MethodSignature[]>();
+  const methods = new Map<string, TS.MethodSignature[]>();
   // 同名属性：后者覆盖前者（brand 面的 `properties[name] = type` 同口径）
-  const props = new Map<string, ts.PropertySignature>();
+  const props = new Map<string, TS.PropertySignature>();
   for (const iface of ifaces) {
     // Bug 807：泛型接口的成员不提升（提升路径没有类型实参 ⇒ 与 brand 面不一致）
     if ((iface.typeParameters ?? []).length > 0) continue;
@@ -1231,9 +1232,9 @@ function expandInterfaceAsModuleMembers(
   }
 }
 
-function registerAlias(ctx: HarvestContext, scope: Scope, stmt: ts.TypeAliasDeclaration): void {
+function registerAlias(ctx: HarvestContext, scope: Scope, stmt: TS.TypeAliasDeclaration): void {
   const name = stmt.name.text;
-  const push = (map: Map<string, ts.TypeAliasDeclaration[]>, key: string): void => {
+  const push = (map: Map<string, TS.TypeAliasDeclaration[]>, key: string): void => {
     const list = map.get(key);
     if (list) {
       if (!list.includes(stmt)) list.push(stmt);
@@ -1259,17 +1260,17 @@ function registerAlias(ctx: HarvestContext, scope: Scope, stmt: ts.TypeAliasDecl
 const RECURSIVE_ALIAS_MARKER = "__nudoRecursiveAlias";
 
 /** alias 声明 → 它引用的类型名（语法扫描；按声明缓存） */
-const aliasRefsCache = new WeakMap<ts.TypeAliasDeclaration, Set<string>>();
+const aliasRefsCache = new WeakMap<TS.TypeAliasDeclaration, Set<string>>();
 
 /** ctx → 已确认递归的别名名（单调增长；收集期累积） */
 const recursiveAliasCache = new WeakMap<HarvestContext, Set<string>>();
 
 /** alias 声明引用的类型名（type reference 的名字，含限定名） */
-function aliasRefNames(decl: ts.TypeAliasDeclaration): Set<string> {
+function aliasRefNames(decl: TS.TypeAliasDeclaration): Set<string> {
   const hit = aliasRefsCache.get(decl);
   if (hit) return hit;
   const out = new Set<string>();
-  const visit = (n: ts.Node | undefined): void => {
+  const visit = (n: TS.Node | undefined): void => {
     if (!n) return;
     if (ts.isTypeReferenceNode(n)) out.add(typeNameString(n.typeName));
     n.forEachChild(visit);
@@ -1369,8 +1370,8 @@ function ensureRecursiveAliasInterface(ctx: HarvestContext, name: string): void 
  * ⇒ 记 **may TypeError** ⇒ `new X()` 在 `tsc --strict` exit 0 的合法代码上
  * 被判「可能抛 TypeError」（L2 假红）。
  */
-function classValueAbs(ctx: HarvestContext, cls: ts.ClassDeclaration, key: string): Abs {
-  const ctor = (cls.members as readonly ts.ClassElement[]).find(ts.isConstructorDeclaration);
+function classValueAbs(ctx: HarvestContext, cls: TS.ClassDeclaration, key: string): Abs {
+  const ctor = (cls.members as readonly TS.ClassElement[]).find(ts.isConstructorDeclaration);
   const params: Abs[] = [];
   if (ctor) {
     for (const param of ctor.parameters) {
@@ -1401,13 +1402,13 @@ function classValueAbs(ctx: HarvestContext, cls: ts.ClassDeclaration, key: strin
  * 按实例面同款口径把 static 属性 / 方法（含重载集）/ 访问器收进类值
  * fn 形状的 slots，供 `$get` 的 dual-facet 读臂解析。
  */
-function staticSlotsFor(ctx: HarvestContext, cls: ts.ClassDeclaration): Record<string, Abs> {
+function staticSlotsFor(ctx: HarvestContext, cls: TS.ClassDeclaration): Record<string, Abs> {
   const properties: Record<string, Abs> = {};
   const methodSigs = new Map<string, Abs[]>();
   for (const member of cls.members) {
     const m = member as {
-      name?: ts.PropertyName;
-      modifiers?: readonly { kind: ts.SyntaxKind }[];
+      name?: TS.PropertyName;
+      modifiers?: readonly { kind: TS.SyntaxKind }[];
     };
     if (!m.modifiers?.some((mod) => mod.kind === ts.SyntaxKind.StaticKeyword)) continue;
     const name = memberName(m) ?? computedMemberName(m.name);
@@ -1500,7 +1501,7 @@ function mergeModuleRecords(base: Record<string, Abs>, over: Record<string, Abs>
  *
  * 与契约草稿面（`dts-contract-draft.ts` 的 enum 分支）同款：成员名 → 字面量。
  */
-function enumValueAbs(decl: ts.EnumDeclaration): Abs {
+function enumValueAbs(decl: TS.EnumDeclaration): Abs {
   const slots: Record<string, Slot> = {};
   // 下一个「隐式数值」：数字成员显式赋值后 = 该值 + 1；判不出时 = undefined
   let next: number | undefined = 0;
@@ -1871,7 +1872,7 @@ function materialize(ctx: HarvestContext): void {
  * PropertyAccessExpression），不是实体名（接口的 `extends A.B` 才是
  * QualifiedName）⇒ 这里两种形态都收，否则读 `.left` 会炸。
  */
-function typeNameString(name: ts.EntityName | ts.PropertyAccessExpression): string {
+function typeNameString(name: TS.EntityName | TS.PropertyAccessExpression): string {
   if (ts.isIdentifier(name)) return name.text;
   if (ts.isPropertyAccessExpression(name)) {
     const left = name.expression;
@@ -1882,7 +1883,7 @@ function typeNameString(name: ts.EntityName | ts.PropertyAccessExpression): stri
   return `${typeNameString(name.left)}.${name.right.text}`;
 }
 
-function memberName(node: { name?: ts.PropertyName }): string | undefined {
+function memberName(node: { name?: TS.PropertyName }): string | undefined {
   const n = node.name;
   if (!n) return undefined;
   if (ts.isIdentifier(n) || ts.isStringLiteral(n) || ts.isNumericLiteral(n)) return n.text;
@@ -2236,9 +2237,9 @@ function instanceFor(
     // 合并全部 augmentation 成员（lodash LoDashStatic 跨 common/*.d.ts）
     for (const entry of entries) {
       const d = entry.decl;
-      const members = d.members as readonly (ts.TypeElement | ts.ClassElement)[];
+      const members = d.members as readonly (TS.TypeElement | TS.ClassElement)[];
       for (const member of members) {
-        const modifiers = (member as { modifiers?: readonly { kind: ts.SyntaxKind }[] }).modifiers;
+        const modifiers = (member as { modifiers?: readonly { kind: TS.SyntaxKind }[] }).modifiers;
         if (modifiers?.some((mod) => mod.kind === ts.SyntaxKind.StaticKeyword)) continue;
         if (ts.isPropertySignature(member) || ts.isPropertyDeclaration(member)) {
           // Bug 832：计算成员名（`[Symbol.iterator]`）也要收（迭代协议）
@@ -2328,14 +2329,14 @@ function instanceFor(
  * `this` 是 JS 保留字 ⇒ 不可能有同名真形参（`function f(this) {}` 是语法错误），
  * 判据用标识符文本即可。
  */
-function isThisParameter(param: ts.ParameterDeclaration): boolean {
+function isThisParameter(param: TS.ParameterDeclaration): boolean {
   const name = param.name;
   return ts.isIdentifier(name) && name.text === "this";
 }
 
 function signatureToFnSig(
   ctx: HarvestContext,
-  sig: ts.SignatureDeclaration,
+  sig: TS.SignatureDeclaration,
   /** 外层（接口）的类型实参绑定（族 52 第 4 条：签名也在实参作用域里映射） */
   bindings?: Map<string, Abs>,
 ): Abs {
@@ -2383,7 +2384,7 @@ function signatureToFnSig(
 
 function mapTypeMembers(
   ctx: HarvestContext,
-  members: readonly ts.TypeElement[],
+  members: readonly TS.TypeElement[],
   depth: number,
   bindings?: Map<string, Abs>,
 ): { properties: Record<string, Abs>; index?: { key: Abs; value: Abs } } {
@@ -2463,7 +2464,7 @@ function mapTypeMembers(
 // ---------------------------------------------------------------------------
 
 /** 括号节点穿透（`(infer E)[]` 与 `infer E[]` 同义） */
-function stripParens(node: ts.TypeNode): ts.TypeNode {
+function stripParens(node: TS.TypeNode): TS.TypeNode {
   let n = node;
   while (ts.isParenthesizedTypeNode(n)) n = n.type;
   return n;
@@ -2480,7 +2481,7 @@ function fileSaltOf(fileName: string): string {
 }
 
 /** 作用域节点的稳定短 tag（文件盐 + 位置） */
-function scopeTagOf(scope: ts.Node): string {
+function scopeTagOf(scope: TS.Node): string {
   let file = "";
   try {
     file = scope.getSourceFile()?.fileName ?? "";
@@ -2501,11 +2502,11 @@ function scopeTagOf(scope: ts.Node): string {
  * 口径：**AST 链上最近的声明者胜**；同名若还被外层声明过（= 遮蔽），
  * 内层用**独立 id**（`T@<tag>`）⇒ 外层代入不再穿透它。
  */
-function typeParamVarId(node: ts.Node, name: string): string {
-  const scopes: ts.Node[] = [];
-  let p: ts.Node | undefined = node.parent;
+function typeParamVarId(node: TS.Node, name: string): string {
+  const scopes: TS.Node[] = [];
+  let p: TS.Node | undefined = node.parent;
   while (p) {
-    const tps = (p as { typeParameters?: readonly ts.TypeParameterDeclaration[] }).typeParameters;
+    const tps = (p as { typeParameters?: readonly TS.TypeParameterDeclaration[] }).typeParameters;
     if (tps) {
       for (const tp of tps) {
         if (tp.name.text === name) {
@@ -2532,7 +2533,7 @@ function typeParamVarId(node: ts.Node, name: string): string {
  */
 function lookupTypeParamBinding(
   bindings: Map<string, Abs> | undefined,
-  node: ts.Node,
+  node: TS.Node,
   name: string,
 ): Abs | undefined {
   if (!bindings) return undefined;
@@ -2668,7 +2669,7 @@ function attachFnSlots(fn: Abs, properties: Record<string, Abs>): Abs {
 /** `keyof T` 的键名集合（T 的成员名）；判不出时返回 undefined */
 function keyofNamesOf(
   ctx: HarvestContext,
-  node: ts.TypeNode,
+  node: TS.TypeNode,
   depth: number,
 ): string[] | undefined {
   const n = stripParens(node);
@@ -2721,7 +2722,7 @@ type TypeSide = "ok" | "unknownKeyword" | "degraded";
  *   索引访问 / 未解析的类型引用）—— 判不出时必须给 unknown（**不取支**），
  *   绝不能当 unknown 恒真（此前 `"z" extends keyof {a:1}` 恒判真 ⇒ 取错支）。
  */
-function typeSideKind(ctx: HarvestContext, node: ts.TypeNode, depth: number): TypeSide {
+function typeSideKind(ctx: HarvestContext, node: TS.TypeNode, depth: number): TypeSide {
   const n = stripParens(node);
   if (ts.isTypeOperatorNode(n)) {
     if (n.operator === ts.SyntaxKind.KeyOfKeyword) {
@@ -2771,10 +2772,10 @@ function typeSideKind(ctx: HarvestContext, node: ts.TypeNode, depth: number): Ty
  * 访问器（get/set）**不在**写集内 —— 它们的返回类型走 `mapType` 直接映射，
  * 没人消费单槽 ⇒ 写进去就是纯泄漏。
  */
-function isSignatureReturnPos(node: ts.Node): boolean {
+function isSignatureReturnPos(node: TS.Node): boolean {
   // 括号透明：`(): (T extends X ? 1 : 2)` 的返回位仍是该签名。
-  let cur: ts.Node = node;
-  let p: ts.Node | undefined = cur.parent;
+  let cur: TS.Node = node;
+  let p: TS.Node | undefined = cur.parent;
   while (p && ts.isParenthesizedTypeNode(p)) {
     cur = p;
     p = p.parent;
@@ -2784,13 +2785,13 @@ function isSignatureReturnPos(node: ts.Node): boolean {
     case ts.SyntaxKind.FunctionType:
     case ts.SyntaxKind.ConstructorType:
       // 函数类型 / 构造类型的返回面在 `.type`（构造类型的是实例面）
-      return (p as ts.FunctionTypeNode).type === cur;
+      return (p as TS.FunctionTypeNode).type === cur;
     case ts.SyntaxKind.FunctionDeclaration:
     case ts.SyntaxKind.MethodDeclaration:
     case ts.SyntaxKind.MethodSignature:
     case ts.SyntaxKind.CallSignature:
     case ts.SyntaxKind.ConstructSignature:
-      return (p as ts.SignatureDeclaration).type === cur;
+      return (p as TS.SignatureDeclaration).type === cur;
     default:
       // 形参位 / 属性位 / 访问器位 / 类型别名体 / 变量声明位 …⇒ 不是返回位
       return false;
@@ -2799,7 +2800,7 @@ function isSignatureReturnPos(node: ts.Node): boolean {
 
 function mapTypeRef(
   ctx: HarvestContext,
-  node: ts.TypeReferenceNode,
+  node: TS.TypeReferenceNode,
   depth: number,
   bindings?: Map<string, Abs>,
 ): Abs {
@@ -2881,8 +2882,8 @@ function mapTypeRef(
  */
 function mapAliasWithArgs(
   ctx: HarvestContext,
-  alias: ts.TypeAliasDeclaration,
-  args: readonly ts.TypeNode[],
+  alias: TS.TypeAliasDeclaration,
+  args: readonly TS.TypeNode[],
   depth: number,
   bindings?: Map<string, Abs>,
 ): Abs {
@@ -2915,8 +2916,8 @@ function mapAliasWithArgs(
 // Conditional types（T extends U ? X : Y / infer）
 // ---------------------------------------------------------------------------
 
-function collectInferNames(node: ts.TypeNode, out = new Set<string>()): Set<string> {
-  const visit = (n: ts.Node | undefined): void => {
+function collectInferNames(node: TS.TypeNode, out = new Set<string>()): Set<string> {
+  const visit = (n: TS.Node | undefined): void => {
     if (!n) return;
     if (ts.isParenthesizedTypeNode(n)) {
       visit(n.type); // 括号穿透（`(infer E)[]` 与 `infer E[]` 同义，Bug 798）
@@ -3094,7 +3095,7 @@ function structuralExtends(check: Abs, ext: Abs, depth: number): ExtendsResult {
  * 去掉括号就能绑 —— 同一语义只差一层括号（Bug 798）。
  */
 function matchExtendsInfer(
-  pattern: ts.TypeNode,
+  pattern: TS.TypeNode,
   actual: Abs,
   inferMap: Map<string, Abs>,
   depth = 0,
@@ -3172,7 +3173,7 @@ function matchExtendsInfer(
  */
 function mapConditionalType(
   ctx: HarvestContext,
-  node: ts.ConditionalTypeNode,
+  node: TS.ConditionalTypeNode,
   depth: number,
   bindings?: Map<string, Abs>,
 ): Abs {
@@ -3240,7 +3241,7 @@ function mapConditionalType(
  * （Bug 823：真支被 infer 变量顶替 ⇒ 返回与 TS 相反的确切字面量）。
  */
 function trueBranchIsInferVar(
-  node: ts.ConditionalTypeNode,
+  node: TS.ConditionalTypeNode,
   condMeta: { inferVar: string },
 ): boolean {
   const t = stripParens(node.trueType);
@@ -3256,7 +3257,7 @@ type CondMeta = { fromVar: string; via: "arr" | "promise"; inferVar: string; fal
 /** 识别 `T extends (infer E)[]` / `T extends Promise<infer U>` 形态 */
 function analyzeCondPattern(
   _ctx: HarvestContext,
-  node: ts.ConditionalTypeNode,
+  node: TS.ConditionalTypeNode,
   check: Abs,
 ): { fromVar: string; via: "arr" | "promise"; inferVar: string } | undefined {
   if (check.term?.op !== "var") return undefined;
@@ -3280,7 +3281,7 @@ function analyzeCondPattern(
 
 function mapType(
   ctx: HarvestContext,
-  node: ts.TypeNode | undefined,
+  node: TS.TypeNode | undefined,
   depth: number,
   bindings?: Map<string, Abs>,
 ): Abs {
