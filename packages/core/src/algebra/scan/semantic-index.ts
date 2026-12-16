@@ -160,6 +160,29 @@ export interface MemberTable {
   readonly accessors: readonly string[];
 }
 
+/**
+ * 模块顶层值声明绑定（服务绑定表的投影源；按源码遍历序）。
+ *
+ * 只收 `Program.body` 直接语句或 `export` 包装里的函数 / 类声明与变量声明符
+ * 绑定（含解构绑定：`form` 区分直接标识符 / 解构元素）；不含 import、类型
+ * 声明、namespace、块内 / 循环头声明与 `var` 提升的非顶层声明。重复同名声明
+ * 各占一条（消费方按 Map 语义覆盖）。`declaration` 是定位节点：函数 / 类声明
+ * 节点，变量为 `VariableDeclarator` 节点；`statement` 是所在顶层语句
+ * （`Program.body` 的直接子节点）。
+ */
+export interface TopLevelBindingDeclInfo {
+  readonly symbolId: SymbolId;
+  readonly name: string;
+  readonly kind: SymbolKind;
+  readonly form: BindingForm;
+  /** 绑定标识符节点（声明位）。 */
+  readonly node: Node;
+  /** 定位节点：FunctionDeclaration / ClassDeclaration / VariableDeclarator。 */
+  readonly declaration: Node;
+  /** 所在模块顶层语句（Program.body 的直接子节点）。 */
+  readonly statement: Node;
+}
+
 /** 一条 ESM import 绑定的声明事实（按本地名索引）。 */
 export interface ImportBindingInfo {
   readonly local: string;
@@ -205,6 +228,25 @@ export interface ExportSlotInfo {
   readonly imported?: string;
   /** 本地导出别名的导出侧说明符节点（`export { a as b }` 的 b）。 */
   readonly exportedNode?: Node;
+}
+
+/**
+ * CJS 出口槽的本地名跳表（顶层语句位赋值）：供 `resolveExportSlotCall` 把
+ * 本地入口名映射回导出槽，与 `exportSlotInfos`（dts 槽表）/ `entryInfos`
+ * （入口表）同源，消费方不再各自枚举 CJS 赋值形态。
+ *
+ * 口径与既有 `resolveExportSlotCall` 一致：赋值目标接受 `exports` /
+ * `module.exports`（含 `module["exports"]` 与裸 `exports` 赋值），右值必须是
+ * 裸标识符（成员赋值 / 默认本地目标）或带内层 id 的函数表达式（默认内层名）。
+ * 登记序 = 顶层语句序，每个字段取首个匹配。
+ */
+export interface CjsSlotAliases {
+  /** `exports.<slot> = <local>` / `module.exports.<slot> = <local>`：本地名 → 槽名。 */
+  readonly named: ReadonlyMap<string, string>;
+  /** `module.exports = function <inner>(){…}` 的内层 id。 */
+  readonly defaultInner: string | undefined;
+  /** `module.exports = <local>` 的本地标识符名。 */
+  readonly defaultLocal: string | undefined;
 }
 
 export interface CallSiteInfo {
@@ -413,6 +455,12 @@ export interface SemanticIndex {
   readonly scopeBindings: ReadonlyMap<string, ReadonlyMap<string, readonly SymbolId[]>>;
   /** 名字出现位（遍历序）。 */
   readonly occurrences: readonly NameOccurrence[];
+  /**
+   * 模块顶层值声明绑定（源码序，含 `export` 包装；见
+   * {@link TopLevelBindingDeclInfo}）。服务分析面的 `AnalysisResult.bindings`
+   * 从这里投影，不再另走 Program.body。
+   */
+  readonly topLevelBindingDecls: readonly TopLevelBindingDeclInfo[];
   /** 本地导出说明符（遍历序）。 */
   readonly exportSpecifiers: readonly ExportSpecifierInfo[];
   /** 入口表的名字投影（= `entryInfos.map(e => e.name)`；登记序）。 */
@@ -436,6 +484,8 @@ export interface SemanticIndex {
    * 与它是否另有一条入口登记无关。
    */
   readonly cjsObjectExportMembers: readonly string[];
+  /** CJS 出口槽的本地名跳表（见 {@link CjsSlotAliases}）。 */
+  readonly cjsSlotAliases: CjsSlotAliases;
   /**
    * 导出可达对象字面量的**最终成员键**（全部值，不只可调用成员）：对象符号 →
    * 键（spread 展开后 last-wins，首次出现序）。
@@ -1104,6 +1154,11 @@ function buildIndex(file: File): SemanticIndex {
   const refByOffset = new Map<number, SymbolId>();
   const exportSlots = new Map<ExportSlot, SymbolId>();
   const exportSlotInfos = new Map<ExportSlot, ExportSlotInfo>();
+  /** 见 {@link SemanticIndex.cjsSlotAliases}（collectExportSlotInfos 顶层语句扫描写入）。 */
+  const cjsSlotAliasesNamed = new Map<string, string>();
+  let cjsSlotAliasDefaultInner: string | undefined;
+  let cjsSlotAliasDefaultLocal: string | undefined;
+  let cjsSlotAliasDefaultLocalSeen = false;
   const imports = new Map<string, ImportBindingInfo>();
   const declarations = new Map<SymbolId, Node>();
   /** 见 {@link SemanticIndex.declarationInits}（VariableDeclarator 的绑定 → 声明符）。 */
@@ -1155,6 +1210,8 @@ function buildIndex(file: File): SemanticIndex {
   /** 见 {@link SemanticIndex.scopeBindings}（declare 是唯一写入点）。 */
   const scopeBindings = new Map<string, Map<string, SymbolId[]>>();
   const occurrences: NameOccurrence[] = [];
+  /** 见 {@link SemanticIndex.topLevelBindingDecls}。 */
+  const topLevelBindingDecls: TopLevelBindingDeclInfo[] = [];
   const exportSpecifiers: ExportSpecifierInfo[] = [];
   const seenDefs = new Set<string>();
   const rootNode = file as unknown as AnyNode;
@@ -2401,6 +2458,59 @@ function buildIndex(file: File): SemanticIndex {
       }
     }
 
+    // 顶层值声明绑定事实（见 TopLevelBindingDeclInfo）：与入口面同口径——
+    // Program.body 直接语句 / export 包装内的声明，不含块内 / 循环头 / 提升。
+    if ((type === "FunctionDeclaration" || type === "ClassDeclaration") && isNode(node.id)) {
+      const directTopDecl =
+        parentNode?.type === "Program"
+          ? topStmt === node
+          : (parentNode?.type === "ExportNamedDeclaration" ||
+              parentNode?.type === "ExportDefaultDeclaration") &&
+            topStmt === parentNode && parentNode.declaration === node;
+      if (directTopDecl) {
+        const idNode = node.id;
+        const nm = nameOf(idNode);
+        const symId = declaredIds.get(idNode);
+        if (nm && symId !== undefined && symbols.has(symId)) {
+          topLevelBindingDecls.push({
+            symbolId: symId,
+            name: nm,
+            kind: type === "FunctionDeclaration" ? "function" : "class",
+            form: "name",
+            node: idNode as unknown as Node,
+            declaration: node as unknown as Node,
+            statement: topStmt as unknown as Node,
+          });
+        }
+      }
+    } else if (type === "VariableDeclarator" && isNode(node.id)) {
+      const parentDecl = isNode(parentNode) && parentNode.type === "VariableDeclaration"
+        ? parentNode
+        : undefined;
+      if (
+        parentDecl &&
+        (topStmt === parentDecl ||
+          (topStmt.type === "ExportNamedDeclaration" && topStmt.declaration === parentDecl))
+      ) {
+        const names: FormedBindingName[] = [];
+        bindingNamesOf(node.id, names, "name");
+        for (const b of names) {
+          const symId = declaredIds.get(b.node);
+          const info = symId === undefined ? undefined : symbols.get(symId);
+          if (symId === undefined || info === undefined) continue;
+          topLevelBindingDecls.push({
+            symbolId: symId,
+            name: b.name,
+            kind: info.kind,
+            form: b.form,
+            node: b.node as unknown as Node,
+            declaration: node as unknown as Node,
+            statement: topStmt as unknown as Node,
+          });
+        }
+      }
+    }
+
     for (const child of childrenOf(node)) {
       // 类型位置：注解 / 返回类型 / 形参表 / 类型实参 / extends / implements 之下，
       // 或类型语法节点之内（`typeof x` 的 x 除外，是值引用）
@@ -2910,6 +3020,54 @@ function buildIndex(file: File): SemanticIndex {
       if (!slot || slot === "module.exports") return undefined;
       return slot.startsWith("exports.") ? slot.slice("exports.".length) : undefined;
     };
+    /**
+     * 与既有 `resolveExportSlotCall` 的标识符 / 赋值目标读法对齐（Identifier /
+     * 字符串字面量；目标接受 `exports` / `module.exports`，含 `module["exports"]`
+     * 与裸 `exports` 赋值）。别名跳表是兼容事实，不扩大也不缩小既有解析面。
+     */
+    const aliasIdentName = (n: AnyNode | undefined): string | undefined => {
+      if (!n) return undefined;
+      if (n.type === "Identifier" && typeof n.name === "string") return n.name;
+      if ((n.type === "StringLiteral" || n.type === "Literal") && typeof n.value === "string") {
+        return n.value;
+      }
+      return undefined;
+    };
+    const aliasExportsTarget = (left: AnyNode | undefined): boolean => {
+      if (!left) return false;
+      if (left.type === "Identifier") return left.name === "exports";
+      if (left.type === "MemberExpression") {
+        return aliasIdentName(isNode(left.object) ? left.object : undefined) === "module" &&
+          aliasIdentName(isNode(left.property) ? left.property : undefined) === "exports";
+      }
+      return false;
+    };
+    const recordCjsSlotAlias = (left: AnyNode, right: AnyNode): void => {
+      if (left.type === "MemberExpression" && right.type === "Identifier") {
+        const obj = isNode(left.object) ? left.object : undefined;
+        const isExportsObject = aliasIdentName(obj) === "exports" ||
+          (obj?.type === "MemberExpression" &&
+            aliasIdentName(isNode(obj.object) ? obj.object : undefined) === "module" &&
+            aliasIdentName(isNode(obj.property) ? obj.property : undefined) === "exports");
+        if (isExportsObject) {
+          const slot = aliasIdentName(isNode(left.property) ? left.property : undefined);
+          const local = aliasIdentName(right);
+          if (slot && local && !cjsSlotAliasesNamed.has(local)) {
+            cjsSlotAliasesNamed.set(local, slot);
+          }
+        }
+      }
+      if (!aliasExportsTarget(left)) return;
+      if (right.type === "Identifier") {
+        if (!cjsSlotAliasDefaultLocalSeen) {
+          cjsSlotAliasDefaultLocalSeen = true;
+          cjsSlotAliasDefaultLocal = aliasIdentName(right);
+        }
+      } else if (right.type === "FunctionExpression" || right.type === "ArrowFunctionExpression") {
+        const id = aliasIdentName(isNode(right.id) ? right.id : undefined);
+        if (id && cjsSlotAliasDefaultInner === undefined) cjsSlotAliasDefaultInner = id;
+      }
+    };
     const body = programBody;
     for (const stmt of body) {
       if (!isNode(stmt)) continue;
@@ -3019,6 +3177,7 @@ function buildIndex(file: File): SemanticIndex {
         const left = isNode(expr.left) ? expr.left : undefined;
         const right = isNode(expr.right) ? expr.right : undefined;
         if (!left || !right) continue;
+        recordCjsSlotAlias(left, right);
         const prop = cjsKey(left);
         if (prop && prop !== "default") {
           add(prop, prop, "cjs");
@@ -3049,9 +3208,14 @@ function buildIndex(file: File): SemanticIndex {
   return {
     symbols, refs, refByOffset, exportSlots, exportSlotInfos, imports, declarations,
     declarationInits,
-    declarationOrder, scopes, scopeBindings, occurrences, exportSpecifiers, entries,
-    entryInfos, unnamedExportMembers,
+    declarationOrder, scopes, scopeBindings, occurrences, topLevelBindingDecls,
+    exportSpecifiers, entries, entryInfos, unnamedExportMembers,
     cjsObjectExportMembers: [...new Set(cjsObjectExportMembers)], exportedObjectMembers,
+    cjsSlotAliases: {
+      named: cjsSlotAliasesNamed,
+      defaultInner: cjsSlotAliasDefaultInner,
+      defaultLocal: cjsSlotAliasDefaultLocal,
+    },
     members, memberNodes,
     moduleClasses: new Map([...classByName].map(([name, def]) => [name, def.node as unknown as Node])),
     classNodeIds, classBodyNodes, namespaceBodyNodes, namespaceMembers, spans, calls, memberAccesses,

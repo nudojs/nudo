@@ -1,8 +1,8 @@
 /**
- * 模块套件：CLI 契约/守卫/health 协议面。
+ * 模块套件：CLI 契约/health/导出面协议面。
  *
- * 14 个原 part/entry 的用例按命令面归并：contract 装载/冲突/参数/返回契约、
- * guard 三面一致性、health 漂移、abs 侧车。缺陷编号只保留在 it 标题。
+ * 用例按命令面归并：contract 装载/冲突/参数/返回契约、health 漂移、
+ * export 导出面闸门、abs 侧车。缺陷编号只保留在 it 标题。
  */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { mkdtempSync, readFileSync, writeFileSync, rmSync, mkdirSync, existsSync } from "node:fs";
@@ -303,8 +303,8 @@ describe("多 .d.ts 合并草稿逐导出点名接受目标", () => {
 describe("export — 契约合取不可满足时报错退出（）", () => {
 /**
  * 契约**合取不可满足**（源码 `@nudo:contract` 与同名侧车约束互相
- * 矛盾）时，export 面照样发布产物：zod 面只编码了**一半**契约（源码侧那条
- * 约束被丢掉），消费方拿到一个**永远校验不过**的输入校验器；stderr 零提示。
+ * 矛盾）时，export 面照样发布 dts 产物：产物只编码了**一半**契约（源码侧那条
+ * 约束被丢掉），与 `nudo check` 的裁决矛盾；stderr 零提示。
  *
  * 根因：export 面不看契约冲突（`nudo:contract-conflict` 只在 check 面产出）。
  *
@@ -396,13 +396,13 @@ describe("export — 有参数契约无返回契约的返回面（族 17 · S1 �
  * 有**参数契约、无返回契约**时，返回面回退到**无约束**的 `entry@`
  * 观测（缺 dts 面的种子重算）⇒ 返回位毫无信息，且与 dts / check 面矛盾。
  *
- * 症状（改前）：`@nudo:contract x num`（无返回契约）的函数，zod 面的
- * `<fn>Output` = `z.union([z.number()…, z.string()])`（**无约束入口**观测）
- * 而 dts 面（做了契约种子重算）是 `g(x: number): number` ⇒ 两个产物面矛盾，
- * 运行时校验器还会拒掉合法返回值。
+ * 症状（改前）：`@nudo:contract x num`（无返回契约）时，统一返回面直接取
+ * `fn.combinedAbs`（无约束入口观测）⇒ 返回域退成无约束观测，而不是按参数
+ * 契约种子重算出的 `g(x: number): number`。
  *
- * 根因（族 17 · S1）：`export/contract-face.ts` 的统一返回面在无返回契约时直接
- * 取 `fn.combinedAbs`（无约束入口观测），没有走 dts 面的**契约域种子重算**。
+ * 根因（族 17 · S1）：`emit/semantic/contract-entry.ts`（CLI 经
+ * `export/contract-face.ts` 兼容转出）的统一返回面在无返回契约时直接取
+ * `fn.combinedAbs`（无约束入口观测），没有走 dts 面的**契约域种子重算**。
  *
  * 修法（族 17 · S1）：无返回契约但**有参数契约**时，先用契约参数作种子重算
  * 一次返回位（与 dts 面 / check 面同一条路径），重算失败才回落观测面。
@@ -454,8 +454,8 @@ const NUM = `export const num = { __nudoConstraint: true, prim: "number", preds:
 describe("export — 侧车装载失败时报错退出（）", () => {
 /**
  * 侧车（`*.nudo.js`）装载失败时，export 面**静默降级**：契约整条
- * 丢失 ⇒ 产物面把「未申报」当「无约束」发布（zod 面落 `z.unknown()`），而
- * stderr **零提示**、exit 0 ⇒ 消费方拿到一份比「没有契约」更危险的校验器。
+ * 丢失 ⇒ 产物面把「未申报」当「无约束」发布（dts 形参/返回落 `unknown`），而
+ * stderr **零提示**、exit 0 ⇒ 产出与声明契约矛盾的声明。
  *
  * 根因：export 面不看 check 面的 `nudo:contract-load` 诊断 ⇒ 装载失败无人上屏。
  *
@@ -539,8 +539,8 @@ export function f(a) {
 describe("export — 契约形参名与形参表不匹配时报错退出（）", () => {
 /**
  * 契约形参名与声明形参表**对不上**时，export 面照样发布产物
- * （zod 面把契约位的名字原样搬进 `<fn>Input` ⇒ 消费方拿到一个**参数名与函数
- * 签名不一致**的校验器），且 stderr **一个字都没有**。
+ * （产物把契约位的名字原样发布 ⇒ 声明的参数名与函数签名不一致），且 stderr
+ * **一个字都没有**。
  *
  * 根因：export 面不看 check 面的契约一致性诊断（`nudo:contract-param-mismatch`
  * 只在 check 面产出）⇒ 契约与产物面对不上时无人上屏。
@@ -624,16 +624,9 @@ export function g(y) {
 // ---------------------------------------------------------------------------
 describe("export 面守导出面闸门（内部函数不出现在 dts 产物）", () => {
 /**
- * `nudo export --format guard` **不守导出面闸门** ⇒ 被裁剪掉的模块内部
- * 函数照样产出运行时守卫（`isinternalHelperOutput`），而同一��导出里 .d.ts 面
- * 静默没有这个函数 ⇒ 产物面互相矛盾（内部实现泄漏成对外承诺）。
- *
- * 根因：导出面过滤（`onExportFace`）此前只装在 **dts 分支**，guard 分支不裁剪。
- *
- * 修法：**导出面闸门装在循环入口**（`export/selection.ts` 的
- * `selectPublicFunctions` —— 四个产物面共用一道闸门，安装点归族 17 · S3）⇒
- * guard 分支收到的函数已是导出面函数。本片（族 17 · S2）不另装闸门，只**消费**
- * 循环入口那道闸门 ⇒ 本钉是回归钉。
+ * 导出面闸门（内部函数不出现在产物）回归钉：导出面过滤（`onExportFace`）
+ * 装在循环入口（`export/selection.ts` 的 `selectPublicFunctions`）⇒ dts
+ * 产物只含导出面函数，内部函数即使有 case 见证也不泄漏。
  *
  * runner 注：spawn 型 CLI 子进程对 @nudojs/* 的解析不经 vitest 别名 ⇒ 子进程
  * cwd 下的 tsconfig.json paths（绝对路径指向 src）保证测试面与本仓 src 一致。
@@ -925,14 +918,10 @@ afterAll(() => {
 // ---------------------------------------------------------------------------
 describe("export — 返回契约不影响参数面（回归钉）", () => {
 /**
- * `nudo export --format standard` 在「**只有返回契约**」时整份参数面
- * 丢失（standard 面一个 `<fn>_<param>` 导出都不产）⇒ 同一次导出里 zod / dts /
- * standard 三个方言的**参数个数互相矛盾**。
+ * 有返回契约 + 参数时，参数面不得被返回契约压掉：统一参数面与返回面分开，
+ * 契约返回位不能清空观测/契约参数位。
  *
- * 该缺陷已修（standard 面的参数位统一取统一参数面 `paramExps`，契约返回位不再
- * 压掉观测参数位）——本文件只补**跨方言一致性回归钉**，防止再次回退。
- *
- * 钉：zod `<fn>Input` 槽数 == dts 形参数 == standard `<fn>_<param>` 导出数。
+ * 钉：dts 形参仍保留一个参数 `a`（返回契约不压掉观测参数位）。
  */
 
 
@@ -993,13 +982,13 @@ describe("export — 返回契约投影前复核实现（族 17 · S1 · ）", (
  * 复核实现 ⇒ 产物声明一个实现**可被证否**的返回类型。
  *
  * 症状（改前）：`@nudo:contract return txt`（string）而实现返回入参（number）
- * ⇒ zod 面产出 `fOutput = z.string()`、dts 面产出
- * `export declare function f(x: number): string;`
- * —— 与实现矛盾（运行时校验器会把合法返回值判非法）。而 check 面在同一份源码
- * 上报 `nudo:constraint-violated`（返回位 ⊭ 契约）⇒ 门禁与产物面自相矛盾。
+ * ⇒ 产物声明 `export declare function f(x: number): string;` —— 与实现矛盾。
+ * 而 check 面在同一份源码上报 `nudo:constraint-violated`（返回位 ⊭ 契约）
+ * ⇒ 门禁与产物面自相矛盾。
  *
- * 根因（族 17 · S1）：`export/contract-face.ts` 的统一返回面在有返回契约时直接
- * 返回契约 Abs，**不复核实现**。
+ * 根因（族 17 · S1）：统一返回面（`emit/semantic/contract-entry.ts`，CLI 经
+ * `export/contract-face.ts` 兼容转出）在有返回契约时直接返回契约 Abs，
+ * **不复核实现**。
  *
  * 修法（族 17 · S1）：投影前复核实现（契约域种子重算 / 观测返回 vs 契约约束的
  * 决定性比较）⇒ 实现违约时**不投影契约**，回落实现实际的返回形态。

@@ -63,7 +63,7 @@
 | LSP 客户端 UI 缺口 | 跟踪表已建 | [`lsp-client-gaps.md`](./lsp-client-gaps.md)（LSP-G1…；文档同步 LSP-G5 已关） |
 | 模块顶层必抛（`module-throw`） | **已收口**（句法证据） | 顶层语句序列**无条件**执行的 `throw` ⇒ 模块永远不可导入 ⇒ error 级 `nudo:module-throw`（每模块一条；`--entry-throws off` / `--ignore-throws <Kind>` 放行）。**召回边界**：条件抛（宿主守卫）、try 内抛、以及**没有顶层 `throw` 语句**的引擎判定抛（真实包 `typescript` / `react-dom` / `vitest` 中 6 个文件如此回落，其中 react-dom 的 cjs bundle 原生可装载）**不报** —— 引擎的「必抛」混着宿主 API 近似的产物，不是关于程序的证据（判据见 `check-may-throw.ts` 的 `definiteModuleThrowOf`） |
 | 生成器体惰性（Bug 212） | **值面已闭合（2026-11-07，步骤 4）** | **2026-11-07 更新（覆盖下方历史口径）**：步骤 3（延迟体到首消费点）与步骤 4（挂起点绑定回放）均已落地 ⇒ §1.6 四行 native 值 `0` / `""` / `1` / `"a"` **全部逐点精确**；连续 `next()`、跨函数消费叠加、迭代 drain 亦精确；路径敏感 / `yield*` 委托 / 未启动生成器的 `.return()` 由 sound 守卫回退到 join。**残余**只剩「非绑定类副作用（宿主调用、may-throw 收集）时序」的全量真挂起 —— 体仍一次跑完，字面方案在本内核需 CPS 级改造（见 [`generator-laziness.md`](./generator-laziness.md) §5.4 订正与文末「步骤 4 实施记录」）。以下为 2026-11-04 步骤 1 时点的历史存档：生成器体在**构造期**就跑完 ⇒ 外层绑定被提前改写，且改成一个**在任何原生观测点都不成立**的值（引擎 `1` / 原生 `0`）。两条硬约束：① **eager 收集是值域/签名面的承重结构**（元素域与 `conf` 构造期烘进 shape ⇒ 惰性化会把 `Generator<any \| number>` 退成 `Generator<unknown>`，并降 `conf` ⇒ 冲击 L1/L2 门禁精度）；② **外层绑定的写穿在 runtime 侧无句柄可拦**（转译产物是闭包变量的裸 JS 赋值，`$assignRecord` 只观测、返回值被丢弃）⇒ 任何修法都要先有转译侧钩子。**最小修法（纯转译侧、不动公开面）**：在 `$gen` 的体外套「自由写快照 + `$join` 折回」，复用仓里已有的 `collectFreeAssignedNames` ⇒ 把「确定的错值」变成 **sound 的过近似**（`0\|1` 而非 `1`）；逐点精确需「真挂起」（另立族）。完整数据流 / 消费面清单 / 分步路径 → [`generator-laziness.md`](./generator-laziness.md)。**步骤 1 已落地（2026-11-04）**：四个 `$gen` 发射点统一「自由写快照 + `$join` 折回」（`exec/transpile/emit.ts` 的 `genOuterFreeWriteNames` / `genFreeWriteWrap`）⇒ wrong-exact 消灭（`1`→`0\|1`、`"ab"`→`""\|"ab"`、`5`→`0\|5`；元素面/`conf` 承重与「不写外层绑定」的产物**不变**）；残余 = 首个 yield 挂起点的中间值（native `1` / `"a"`）不在 join 内——需 A1 步骤 3/4（本批次明确停点；步骤 2 的触发点骨架已零回归落地，见 `generator-laziness.md`）。回归钉：`eval--generator-body-eager.part.ts`、`gen-trigger-skeleton.test.ts`、`eval-generator-cross-function-consume.test.ts`。**同类的 A 类欠账共 10 个编号**（A3 / A4 / A5 / A6 / A7 已修，A1 步骤 1 已落地）统一登记在 [`architecture-debt.md`](./architecture-debt.md)。**2026-11-05：`Abs.facets` 的 `callable` / `protoOwnKeys` / `brand` 三槽承载位已逐条启用**，无需再动 `Shape` 判别联合，`leqAbs` 既有接受集未变；三槽各自独立基线 + 全仓回归零新增失败 ⇒ 分步方案、接线明细与残余边界见台账「受控 minor 执行方案」节。**仍约束决策**的只剩一类：① **A1 步骤 3/4 真挂起**（引擎内核改造；步骤 2 的触发点骨架与协议面旁路已零回归落地，但 `conf` 可提升 / 首消费点 / 真挂起属独立成族 + 独立全仓基线；**2026-11-06 独立成族轮把停点从文档推断升级为 5 组实测**：构造期空体 ⇒ 100 失败、无元素槽 ⇒ dts 退 `Generator<unknown>`、`snapshotAbs` 副本丢补写、body thunk 是活绑定但重跑重复副作用 ⇒ 详见 `generator-laziness.md`「2026-11-06 独立成族轮」）。**已收口**：nudo any / TS unknown 的翻译口径（2026-11-06 产品裁定 ⇒ TS 投影面全局归一，dts 与 zod / standard / guard 四面同口径；nudo 展示面仍区分 any 与 unknown；BUG-076 文档矛盾关闭，Bug 544 的 TS2571 改判为正确提示）、「静态 yield 域推断 vs 接受 `Generator<unknown>` 降级」的产品拍板（2026-11-06 符号 yield 域 PoC 用 14 形态 / 0 unsound / 回填零精度损失实证关闭 ⇒ 走推断通道，降级只作失败回退；接产绑定步骤 3；退化档 `any` → `unknown` 已于 2026-11-06 第五轮归一落地，见 `generator-laziness.md`「TS 投影面归一」节；**末轮复核实测：归一后体延后仍 100 条生成器族回归 ⇒ 归一不解锁步骤 3 的值面**，步骤 3 可立项但需独立成族）、第三种静态元素域通道（`AbsFacets.genElements` 显式承载 + dts 同源投影 + 返回注解降级为一致性诊断；**⚠️ 不解锁步骤 3**，理由见 `generator-laziness.md` 「第三种已落地」节）、schema / standard / guard 生成器身份投影（2026-11-05 产品裁决「收紧是 bug、不判定为 breaking 变更」⇒ 三面按 `facets.brand` 统一收紧，按 soundness patch 发布；2026-11-06 补齐嵌套字段递归投影并实测跨 realm 判据后保留 `toStringTag` 口径；`z.instanceof` 路径仍不可行，见台账实施记录与 `emit-generator-identity-poc.test.ts`）、A2 声明/收割面确定抛（含 `HARVEST_DISK_ABI` v15）、A10 内建原型自有键集（宿主采集对拍）与用户类原型交错定义序（`EvalClassSpec.protoMemberOrder`）、A11 TReturn（`Generator<T, TReturn>`）与 TNext **保守域**（第三实参 `unknown`，与 TS 默认值等价；真实 `.next(v)` 入参域仍依赖 A1 步骤 4）  **2026-11-07 步骤 3 已落地**（触发式填充 + 求值收口排空 + 别名广播；构造点收敛为精确值、跨函数消费读到消费期绑定；**剩余仅步骤 4 真挂起**，见 `generator-laziness.md`「步骤 3 实施记录」） |
-| ADR 0001 阶段 1「索引面 ↔ service 普查面」分歧 | **迁移期，跟踪中** | `check` 面已默认切到 `SemanticIndex.entries`（ADR §16），但 service 的 `collectTopLevelFunctions` 仍是「名称 + 节点」孪生扫描器，只读对照下 BUG-016（`export default {…}` 的 `m`）、017（匿名 default 类的 `default`）、023（CJS 类的 `C` / `C.m`）、024（ESM 类表达式的 `C`）**尚未被 service 登记** ⇒ 同一文件两个面结论可能不一致。**关闭条件**：切片 4 起把 service 普查面切到同一张索引表并删孪生实现，且 `entries ∪ missing` 的 `missing` 清空；按 §10 决议 4 **不设豁免白名单**。逐字清单见 `adr-0001-semantic-index-and-evidence.md` §15 / §16 |
+| ADR 0001 入口事实单源 | **已收口（残余非索引事实源受控）** | `check` 与 service 共用 `SemanticIndex.entryInfos`（带节点 / 语句 / 13 种入口形态 / 结构化 `exported`）。service `collectTopLevelFunctions`（`packages/service/src/entry-face.ts`）是入口表的只读投影，不再自带登记规则；类名入口 / 无节点别名槽不投影。BUG-016/017/023/024 涉及的函数入口名（`m`、`default.m`、`C.m`、`K.m` / `L.lm` 等）由 `packages/service/src/__tests__/entry-census-parity.test.ts` 常驻对拍（与 `check` 同源）。`packages/service/src/emit/callable-projection.ts`（body-read-types / contract-draft）亦经 `collectTopLevelFunctions` / `entryInfosOf` 读同一入口表，旧 `walk-top-callables.ts` 已删除。**已迁入索引的绑定 / 导出槽事实**：service `collectBindings`（`analyzer-ast.ts`）投影 `SemanticIndex.topLevelBindingDecls`（经 `entry-face.ts` 的 `topLevelBindingDeclsOf`，不再遍历 `Program.body`）；core `algebra/contract/export-slot.ts` 的 `resolveExportSlotCall` 只查索引的 `exportSpecifiers` / `exportSlotInfos` / `cjsObjectExportMembers` / `cjsSlotAliases`，不再枚举 AST 导出形态。**仍保留的残余非索引 AST 最小扫描**（集中维护，不是第二个入口普查）：`entry-face.ts` 的 `findSingleModuleExportsFunction`（单条顶层 `module.exports = fn` 判定）与 `classConstructorNodeOf`（类体构造器节点最小扫描，仅接收类节点而非 `File`）。按 §10 决议 4 **不设豁免白名单**；新入口形态只在索引一处登记 |
 | `this` 类型节点（注解面） | **设计限制，不闭环** | `this` 类型节点映射为 `any`：Abs 没有多态 `this` 维度，加进去等于改 Abs 模型（ADR 0001 §3 的非目标）。dts 面的 `this` 由注解原文保留，不受影响 |
 | 模板字面量类型注解（`` `u${number}` ``） | **设计限制，不闭环** | Abs 没有字符串模式维度：注解面按 `string` 映射——`nudo check` 签名显示 `x: string`，`nudo test` 的 `@nudo:case` 实参 / 期望值都只按 `string` 判，不校验模式；dts 面由注解原文逐字保留模板字面量。闭环需要给 Abs 加模式槽并让各消费面共同读取，未做 |
 | 元组的前导变长 / 固定后缀 | **设计限制，不闭环** | Abs 元组形状是「固定前缀 + 尾部 rest」：`[...string[], number]` 无法表达，映射为 `(number \| string)[]`——这是该形状能给出的**最紧的可靠拓宽**（TS checker 对 `t[0]` / `t[t.length-1]` / `length` 的读取结果与引擎一致，只丢调用点的可赋值性检查）。精确建模需要给 Abs 加槽（非目标），不是索引或映射的缺口。`[...(string[] \| number[]), boolean]` 因「位置猜不出 ⇒ 不映射」规则落到 `any` + `nudo:annotation-unresolved`，同属该限制的边角 |
@@ -78,6 +78,61 @@
 | `.d.ts` 权威与纯 JS 推断通道 | **TS 权威 fail-closed；JS 通道纯 Abs 观测** | TS 族输入（`.ts` / `.tsx` / `.mts` / `.cts`）的 `.d.ts` 以 TypeScript 编译器（`tsc`）为唯一权威，无法解析 `typescript` 或发射失败时 fail-closed 报错退出（不写回退产物）；nudo 通道收敛为纯 Abs 观测面（服务 JS 输入与显式 `--dts-authority nudo` / 回落），不再还原 `namespace` / `enum` / 重载 / 泛型约束 / 源码注解原文，并将省略的 TS 专有导出逐一具名报出（stderr 与 `--json` 的 `unpublishedExports`）；tsc 声明里有 nudo 未观测到的值导出（如 `export import X = N.x`）时保留 tsc 的声明；JS 输入与回落通道的产物都过有效性闸门（`--dts-gate`，默认 on：非法声明不落盘、exit 1，`typescript` 解析不到时跳过并提示） |
 | 大树分析内存预算（`nudo health`） | **默认堆有界；重建耗时与单文件瞬峰为残余** | 异步分析边界宏任务让出 + 字节级冷缓存逐出将大仓 `nudo health` 内存压在默认堆预算内（输出与无预算基线逐字一致）。**诚实残余**：冷逐出后的缓存重建显著拉长墙钟耗时（wall time）；重型 emit 测试文件仍存在较高的单文件瞬时内存峰值 |
 | 宿主对象面（按宿主名字集闭合） | **DOM 宿主对象已按名字集闭合；残余：名字集为生成时快照** | DOM 宿主对象（`document` / web `navigator`（含 `clipboard`）/ `history` / `location` / `performance` / `screen` / 存储 / `crypto`（含 `subtle`）/ `Event` 实例；Node 的 `navigator` 取运行中宿主原型链）及其它已建模宿主对象挂 `AbsFacets.hostSurface`（只存**未建模**名字，名字集由 `scripts/gen-lib-global-types.mjs` 从安装的 `lib.dom.d.ts` 生成、`--check` 挂 `lint:hygiene`）：读命中名字集 ⇒ `unknown`（方法位给 unknown 签名 fn，调用不判必抛、不记 may-throw），`in` ⇒ `true`；名字不在集里 ⇒ 精确 `undefined` / 确定抛，拼写错误仍是 error。随宿主演化的易变对象（`process` / `process.release` / `EventEmitter` 实例 / Web 观察器实例）维持开放兜底，运行期 Node 原型对账由 `scripts/check-env-surface.mjs` 覆盖。**诚实残余**：DOM 名字集是生成时安装的 TypeScript `lib.dom.d.ts` 快照——升级 TypeScript 后新出现的宿主成员在重新生成前仍按精确 `undefined` 处理（`lib.dom` 未收录的浏览器实有成员进生成脚本的显式补充表）。 |
+
+### 1.4.1 TypeScript 类型注解输入支持矩阵（单一折叠器）
+
+唯一映射层：`packages/core/src/algebra/contract/ts-type-shape.ts` 的 `foldTsTypeNode`（文本先经 `tsTypeNodeOfText` 解析成 Babel 类型节点，节点面与文本面共用折叠器）。支持矩阵由 `packages/core/src/algebra/__tests__/ts-type-node-mapping.test.ts` 逐节点种类钉住：编译期穷尽性（Babel `TSType["type"]` ∪ 两种具名声明节点，新增种类未分类则类型检查红）＋ 运行时代表性用例。矩阵描述的是 Abs 推断 / 入口域 / 返回声明域；TS 输入的 `.d.ts` 仍以 `tsc` 为权威（见上表 `.d.ts` 行），注解原文由 dts 面保留。
+
+分类口径：
+
+- **mapped**：结构可表达，映射为 Abs（子形态不可表达时整条返回 `undefined`，见「残余静默缝」）。
+- **documented-approx**：映射为文档化近似域，不报诊断（已知精度边界，不是缺口）。
+- **unsupported-diagnosed**：不映射（`undefined`）；在入口形参 / 重载 / 返回注解位置报 warning `nudo:annotation-unresolved` 并回落（入口 any / 返回观测推断）。
+- **silent-fallback**：不报诊断的放宽 / 丢弃（现已文档化；根因在嵌套位或设计近似，见下表）。
+
+| Babel 节点种类 | 分类 | 映射结果与边界 |
+|---|---|---|
+| `TSStringKeyword` / `TSNumberKeyword` / `TSBooleanKeyword` / `TSBigIntKeyword` / `TSSymbolKeyword` / `TSAnyKeyword` / `TSUnknownKeyword` / `TSNeverKeyword` / `TSObjectKeyword` | mapped | 对应原始域；`TSObjectKeyword` → 开放空对象（`facets.objKind="object"`）；`TSUnknownKeyword` 带 `declared` 来源 |
+| `TSNullKeyword` / `TSUndefinedKeyword` / `TSVoidKeyword` | mapped | Abs 面（`allowNullish`）→ `unknown` 形状 + `lit(null/undefined)` term；Shape 面 `absShapeForTsTypeText` 按设计返回 `undefined`（调用方显式选 Abs 面） |
+| `TSLiteralType` | mapped | 字符串 / 数字 / 布尔 / bigint 字面量（含一元负号、无插值模板）；非法或不可解析的 bigint ⇒ `undefined` |
+| `TSArrayType` | mapped | `T[]` → `arr(T)` |
+| `TSTupleType` | mapped | 定长前缀 + 尾随 rest；具名 / 可选 / rest 成员保留；前导变长 / 固定后缀 `[...string[], number]` 按 documented-approx 折 `(number \| string)[]`；不可判定位置的 rest 展开 ⇒ `undefined`；可选位 > 6 折元素并集数组 |
+| `TSUnionType` | mapped | 成员逐个映射；任一成员 `undefined` ⇒ 整条 `undefined` |
+| `TSIntersectionType` | mapped | 全对象 → 合并槽；`any & X` / `X & any` → 另一侧；其余交叉形态 ⇒ `undefined` |
+| `TSFunctionType` | mapped | 形参 / 返回映射为 relation fn；自身类型参数（`<T>(x: T) => T`）在注解位绑定为 `any`（documented-approx，不猜调用点实例化）；解构形参 ⇒ 整条 `undefined` |
+| `TSConstructorType` | mapped | 构造签名 `new (…) => T`（`TSTypeParameterDeclaration` 同函数类型绑定）；其余边界同上 |
+| `TSTypeLiteral` | mapped | 对象字面量成员（属性 / 方法 / 索引 / 调用 / 构造 / get·set）→ 开放 obj；不可映射成员被丢弃（silent-fallback，开放对象覆盖其未知面） |
+| `TSInterfaceDeclaration` | mapped | 接口体成员同 `TSTypeLiteral`；`extends` 基按引用解析链合并（自有成员覆盖）；不可解析 / 非对象基被跳过（silent-fallback） |
+| `TSTypeAliasDeclaration` | mapped | 折叠别名体；体不可映射 ⇒ `undefined` |
+| `TSTypeReference` | mapped | 类型参数 → 内建绑定 → 内建泛型 / `Array` / 迭代协议泛型 → 具名声明（同文件 / 导入节点优先、文本兜底）→ TS lib 全局类型；未解析或任一类型实参不可映射 ⇒ `undefined` |
+| `TSTypeQuery` | mapped | `typeof …` 查值类型表 / 宿主全局值；`typeof import("spec").T` 走 inline import；未解析 ⇒ `undefined` |
+| `TSImportType` | mapped | `import("spec").T` 查导入表（节点 / 文本，键 `spec#T`）；指向缺失模块 / 成员或实参不可映射 ⇒ `undefined` |
+| `TSTypeOperator` | documented-approx | `keyof` 精确映射键集合（对象 / 元组 / 数组；其余操作数 ⇒ `undefined`）；`readonly` / `unique` 对 Abs 无对应维度，域不变（dts 原文保留） |
+| `TSIndexedAccessType` | mapped | 对象按字符串字面量 / 宽 string·number 取槽或索引签名；元组按数值下标 / 宽 number；数组仅 number；其余形态 ⇒ `undefined` |
+| `TSMappedType` | documented-approx | 可枚举键集逐键建槽（可选 / readonly 进槽标记）；宽键约束 → 索引签名；键约束不可枚举 / 不可映射（如未绑定类型参数）→ 开放空对象；值类型不可映射的键跳过（silent-fallback） |
+| `TSTemplateLiteralType` | documented-approx | 按 `string` 映射（Abs 无字符串模式维度；不看模式） |
+| `TSTypePredicate` | documented-approx | 仅返回位合法；按 `boolean` 映射（谓词收窄不进 Abs 注解域；dts 原文保留） |
+| `TSThisType` | documented-approx | 按 `any` 映射（Abs 无多态 `this` 维度；dts 原文保留） |
+| `TSParenthesizedType` / `TSOptionalType` / `TSRestType` | mapped | 解包到内层类型（可选 / rest 的语义由元组折叠消费；独立节点仅透传） |
+| `TSNamedTupleMember` | mapped | 取元素类型，标签不进域 |
+| `TSIntrinsicKeyword` | unsupported-diagnosed | 明确不支持 → `undefined`（入口 / 重载 / 返回报 `nudo:annotation-unresolved`） |
+| `TSConditionalType` | unsupported-diagnosed | 明确不支持 → `undefined`（同上） |
+| `TSInferType` | unsupported-diagnosed | 明确不支持 → `undefined`（同上） |
+| `TSClassImplements` / `TSInterfaceHeritage` | unsupported-diagnosed | 不是类型注解位置的类型面（Babel `TSType` 联合的防御臂）→ `undefined`；`interface extends` 由接口折叠单独处理 |
+
+**残余静默回落缝（`silent-fallback`，已文档化、当前不报诊断）**
+
+| 缝 | 行为 |
+|---|---|
+| 对象字面量 / 接口成员不可映射（条件 / infer / 未解析引用等） | 该成员不进槽，外层仍为开放对象；不报 `nudo:annotation-unresolved` |
+| `TSMappedType` 值类型不可映射 | 对应键被跳过，外层开放对象无槽；不报诊断 |
+| `TSMappedType` 键约束不可枚举 / 不可映射 | 返回开放空对象（documented-approx），不报诊断 |
+| 接口 `extends` 基不可解析或非对象 | 基成员被跳过，不报诊断 |
+| 函数类型解构形参 / 嵌套位不可映射 | 函数类型或整条外层注解向外 `undefined`；顶层入口 / 重载 / 返回有 `nudo:annotation-unresolved`，但发生在外层对象成员 / mapped 值时退化为上一行「成员丢弃」且静默 |
+| 函数类型自带类型参数绑定为 `any` | documented-approx，不报诊断 |
+| 显式逃生（`@nudo:skip` 等）上的返回注解 | 不参与返回注解诊断（声明面自行接管） |
+
+> 已实现诊断（不静默）：入口形参 / 重载注解不可映射（既有 `nudo:annotation-unresolved`，report 于 `check` 入口签名面）；返回注解不可映射（同一码 warning：service 分析诊断面 + core `check` 面向），同函数同消息跨通道按 `(code, message)` 去重，不改变任何 Abs 映射或阻断语义。嵌套成员收集器未实现：改动会触及 Abs 映射返回形状 / 公共 API，保持文档化边界而非猜测。
 
 ---
 

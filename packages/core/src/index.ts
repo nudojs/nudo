@@ -15,7 +15,7 @@ export {
 } from "./mock-helpers.ts";
 
 export {
-  stripTypes
+  stripTypes, type StripOptions
 } from "./strip-types.ts";
 
 export {

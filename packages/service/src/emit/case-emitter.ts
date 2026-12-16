@@ -1,9 +1,9 @@
 import {
   type Abs,
+  type EffectiveContractOpts,
   type NudoConstraint,
   type Pred,
   derefConstraint,
-  effectiveContract,
   instantiateConstraint,
   isIntFlag,
   literalMeetsConstraint,
@@ -13,6 +13,11 @@ import { ProjectionBudget } from "@nudojs/core/internal";
 import { parse, extractDirectivesQuiet } from "@nudojs/parser";
 import type { CaseDirective } from "@nudojs/parser";
 import type { AnalysisResult } from "../analyzer.ts";
+import {
+  registerServiceContractFingerprints,
+  resolveServiceContract,
+  withServiceContractSession,
+} from "../contract-session.ts";
 
 /**
  * 调用点固化（case emission）：把分析产出的合成 case（call@L* / call@symbolic）
@@ -661,16 +666,11 @@ function witnessViolation(
 function contractGuardOf(
   fn: AnalysisResult["functions"][number],
   source: string,
-  opts: InsertCaseOptions,
+  contractOpts: EffectiveContractOpts,
 ): ((args: Abs[]) => string | undefined) | undefined {
   let eff;
   try {
-    eff = effectiveContract(source, fn.name, {
-      ...(opts.loadModule ? { loadModule: opts.loadModule } : {}),
-      fromFile: opts.filePath ?? "",
-      ...(opts.autoBind !== undefined ? { autoBind: opts.autoBind } : {}),
-      ...(opts.projectDir !== undefined ? { projectDir: opts.projectDir } : {}),
-    });
+    eff = resolveServiceContract(source, fn.name, contractOpts);
   } catch {
     return undefined; // 契约读不出来 = 无闸（不得让固化崩）
   }
@@ -728,6 +728,16 @@ export function insertGeneratedCaseDirectives(
   analysis: AnalysisResult,
   opts: InsertCaseOptions = {},
 ): EmitResult {
+  return withServiceContractSession(() =>
+    insertGeneratedCaseDirectivesInSession(source, analysis, opts),
+  );
+}
+
+function insertGeneratedCaseDirectivesInSession(
+  source: string,
+  analysis: AnalysisResult,
+  opts: InsertCaseOptions,
+): EmitResult {
   const written: EmitResult["written"] = [];
   const skipped: EmitResult["skipped"] = [];
   // BOM 单独保管：对**不含 BOM** 的正文做行级编辑，写回时把 BOM 放回**文件
@@ -736,6 +746,13 @@ export function insertGeneratedCaseDirectives(
   // 「UTF-8 文本里夹了一个 U+FEFF」，#562）。
   const [bom, body] = splitBom(source);
   const existing = collectExistingCases(body);
+  const contractOpts: EffectiveContractOpts = {
+    ...(opts.loadModule ? { loadModule: opts.loadModule } : {}),
+    fromFile: opts.filePath ?? "",
+    ...(opts.autoBind !== undefined ? { autoBind: opts.autoBind } : {}),
+    ...(opts.projectDir !== undefined ? { projectDir: opts.projectDir } : {}),
+  };
+  let contractFingerprintsRegistered = false;
 
   type Edit = { line: number; column: number; directives: string[]; fn: string };
   const edits: Edit[] = [];
@@ -808,7 +825,11 @@ export function insertGeneratedCaseDirectives(
     // BUG-055：被调方**自己的手写契约**是写回的守门人。违反它的候选见证不写入
     // ——否则固化会把调用现场的违约搬进被调方，随后由 `nudo:case-inconsistency`
     // 对着被调方判红（一个本来绿色的文件被自己的 freeze 操作变成红色）。
-    const contractGuard = contractGuardOf(fn, body, opts);
+    if (!contractFingerprintsRegistered) {
+      contractFingerprintsRegistered = true;
+      registerServiceContractFingerprints(body, contractOpts);
+    }
+    const contractGuard = contractGuardOf(fn, body, contractOpts);
     for (const c of callsiteCases) {
       const sameName = existingCases.find((e) => e.name === c.name);
       if (sameName !== undefined) {

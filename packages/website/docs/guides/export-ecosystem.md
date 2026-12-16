@@ -5,14 +5,14 @@ description: "Bridge Abs to the ecosystem with nudo export — TypeScript declar
 
 # Export: bridge to the ecosystem
 
-**You'll leave with:** the `nudo export` surface, a walkthrough of `.d.ts` output for JavaScript and TypeScript input, and where Nudo ends and schema libraries begin.
+**You'll leave with:** the `nudo export` surface, a walkthrough of `.d.ts` output for JavaScript and TypeScript input, the runtime validator projections (`guard` / `schema` / `standard`), and where Nudo ends and schema libraries begin.
 
 > **Schema libraries own the boundary; Nudo owns the internals.**
 
-`nudo check` only validates. Artifacts come from **`nudo export`**: it ships TypeScript declaration files (`.d.ts`) — for TypeScript input the TypeScript compiler's own emit, for JavaScript input a one-way, lossy projection of Abs. The gate's source of truth stays Abs; nothing reads a projection back.
+`nudo check` only validates. Artifacts come from **`nudo export`**: it ships TypeScript declaration files (`.d.ts`) — for TypeScript input the TypeScript compiler's own emit, for JavaScript input a one-way, lossy projection of Abs — and optional runtime validator modules (`guard` / `schema` / `standard`) projected from the same semantic entry layer. The gate's source of truth stays Abs; nothing reads a projection back.
 
 ```text
-JS or TS code (+ optional sidecar contract) → Abs → nudo export → .d.ts declarations
+JS or TS code (+ optional sidecar contract) → Abs → nudo export → .d.ts / runtime validators
 ```
 
 Export is a one-shot shipping command — no `--watch`.
@@ -20,14 +20,23 @@ Export is a one-shot shipping command — no `--watch`.
 ## Command surface
 
 ```bash
-nudo export <path> [--format dts] [--out dir]
+nudo export <path> [--format dts|guard|schema|standard] [--out dir] [--include-return on|off] [--dialect zod] [--json]
 ```
 
-`--format dts` is the default and the only format. `--out dir` writes the files; without it, export prints to stdout. Flag/exit contract: [CLI Reference](../api/cli-reference.md#nudo-export).
+`--format dts` is the default; `guard`, `schema`, and `standard` emit runtime validators from the same semantic layer. `--out dir` writes the files; without it, export prints to stdout. Flag/exit contract: [CLI Reference](../api/cli-reference.md#nudo-export).
 
 | Format | Artifact | Inputs projected | When to use |
 |---|---|---|---|
-| `dts` | TypeScript declarations (default, only format) | Contracts and case/call-site evidence: params widened, returns keep precision; TypeScript input uses the compiler's own emit | TS editors / npm types for a JS package |
+| `dts` | TypeScript declarations (default) | Contracts and call-site evidence: params widened, returns keep precision; TypeScript input uses the compiler's own emit | TS editors / npm types for a JS package |
+| `guard` | Zero-import ESM runtime validators (`validate<Ident>` / `is<Ident>` / `assert<Ident>` plus return variants) | Contracts and call-site evidence through the shared semantic entry layer; only the documented supported subset, unsupported entries fail closed and are diagnosed | Runtime guards without a validator dependency |
+| `schema` | Zod ESM module (`import { z } from "zod";`, `<Ident>Args` / `<Ident>Return`) | Same semantic entry layer; unsupported entries become `z.never()` and are diagnosed; the consumer supplies `zod` | Zod at the API boundary |
+| `standard` | Zero-import ESM Standard Schema v1 objects (`<Ident>Args` / `<Ident>Return` with `~standard`) | Same semantic entry layer; unsupported entries fail closed and are diagnosed | Standard Schema v1 consumers |
+
+## Runtime validators (`--format guard|schema|standard`)
+
+`guard`, `schema`, and `standard` share one semantic entry preparation path with `dts`: contracts and call-site evidence are resolved once, and each projection package renders only its own syntax. `--out` names artifacts `<stem>.nudo.guard.js`, `<stem>.nudo.schema.js`, and `<stem>.nudo.standard.js`; stdout prints the same generated source module without the module marker.
+
+Any unsupported entry produces a projection diagnostic (`guard-unsupported` / `schema-unsupported` / `standard-unsupported`, or `*-invalid-entry`). The command prints diagnostics to stderr (or carries them in the `--json` document), exits `1`, and publishes no artifact — stdout stays empty and `--out` writes nothing. `--include-return off` omits return validators/schemas; `--dialect zod` is accepted only for `schema` (the dialect is fixed to `zod`). `--json` emits `{ file, format, dialect?, diagnostics[], entries[], written? }`.
 
 ## Contracts-first: declarations from your sidecar
 
@@ -113,12 +122,12 @@ On the nudo channel the file is an **observed view**: it can be less precise tha
 
 | | `nudo check` | `nudo export` |
 |---|---|---|
-| Role | Static implication gate on Abs | Ships `.d.ts` declarations: tsc's own emit (TypeScript input) or an observed projection (JS input) |
+| Role | Static implication gate on Abs | Ships `.d.ts` declarations (tsc's own emit for TypeScript input or an observed projection for JS input) and `guard` / `schema` / `standard` runtime validators |
 | Direction | Reads source + contracts | Writes artifacts; nothing reads them back |
-| Failure mode | Exit `1` on L1/L2 errors | Exit `1` on usage / IO errors, a failed dts authority (fail-closed), or a rejected nudo-channel `.d.ts` |
+| Failure mode | Exit `1` on L1/L2 errors | Exit `1` on usage / IO errors, a failed dts authority (fail-closed), a rejected nudo-channel `.d.ts`, or any projection diagnostic |
 | Watch | `--watch` supported | One-shot shipping command |
 
-Abs is computed once; `check` gates it, `export` ships declaration artifacts (views of it, except a tsc-channel `.d.ts`, which is the compiler's own text). Never treat a projection as a second type language — edit the source contract or the code, then re-export.
+Abs is computed once; `check` gates it, `export` ships projection artifacts (views of it, except a tsc-channel `.d.ts`, which is the compiler's own text). Never treat a projection as a second type language — edit the source contract or the code, then re-export.
 
 ## Division of labor
 
@@ -128,7 +137,7 @@ Abs is computed once; `check` gates it, `export` ships declaration artifacts (vi
 | What | Shape of *incoming* data | Pred obligations on *computed* results + entry throws |
 | Truth | The schema object | Abs (`shape × term × pred × conf`) |
 
-Keep schema libraries at the edge where untrusted data enters — `nudo export` emits `.d.ts` declarations, not runtime validators. Nudo gates internal computation (`x>0` ⇒ `x+1>1`), L1 contracts, and L2 entry may-throw; schemas and Nudo compose as separate gates, neither is a second type language.
+Keep schema libraries at the edge where untrusted data enters — `nudo export` can project `.d.ts` declarations and runtime validators (`guard` / `schema` / `standard`) from the same semantic layer, but they cover only the documented supported subset and fail closed with diagnostics on unsupported entries. Nudo gates internal computation (`x>0` ⇒ `x+1>1`), L1 contracts, and L2 entry may-throw; schemas and Nudo compose as separate gates, neither is a second type language.
 
 Honest limits of Nudo (and when *not* to use it): [Competitive landscape](./competitive-landscape.md).
 
@@ -163,7 +172,7 @@ Or wire generation into package scripts and keep artifacts out of review:
 }
 ```
 
-`export` exits `0` on success and `1` on usage / IO errors, a failed dts authority (nothing written), or a nudo-channel `.d.ts` the validity gate rejects — it does not re-run the contract gate. Pair it with `check` (and optionally `health` when you freeze `call@` cases). Machine-readable facts for pipelines come from `nudo check --json` / `nudo test --json` — see [CLI Reference](../api/cli-reference.md#nudo-check). Recipes: [Recipes](./recipes.md).
+`export` exits `0` on success and `1` on usage / IO errors, a failed dts authority (nothing written), a nudo-channel `.d.ts` the validity gate rejects, or any projection diagnostic (nothing printed or written) — it does not re-run the contract gate. Pair it with `check` (and optionally `health` when you freeze `call@` cases). Machine-readable facts for pipelines come from `nudo check --json` / `nudo test --json` — see [CLI Reference](../api/cli-reference.md#nudo-check). Recipes: [Recipes](./recipes.md).
 
 ## Adoption note
 

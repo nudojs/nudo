@@ -9,6 +9,7 @@ import { litKeyString, termToString } from "./term.ts";
 import { predToString } from "./pred.ts";
 import {
   createScopedSlot,
+  createScopedStateSlot,
   registerCollectorScopeParticipant,
 } from "./collector-scope.ts";
 
@@ -36,12 +37,19 @@ export const MAX_TOTAL_CALLS = 20_000;
  */
 export type AbsTruncationReason = "cycle" | "depth" | "calls";
 
-const _fnCallIds = new WeakMap<object, string>();
-let _fnCallIdSeq = 0;
+type CallIdTable = { ids: WeakMap<object, string>; seq: number };
+const callIdTableSlot = createScopedStateSlot<CallIdTable>({
+  init: () => ({ ids: new WeakMap(), seq: 0 }),
+  publish: false,
+});
 /** 本轮是否发生循环迭代预算截断（#loop-iterations；与调用预算不同轴） */
-let _loopTruncated = false;
+const loopTruncatedSlot = createScopedStateSlot<boolean>({
+  init: () => false,
+});
 /** 调用截断原因集合（A+B 经 noteAbsTruncation 单点收集；宿主入口重置） */
-let _truncReasons = new Set<AbsTruncationReason>();
+const truncReasonsSlot = createScopedStateSlot<Set<AbsTruncationReason>>({
+  init: () => new Set(),
+});
 
 /**
  * 试算期截断观测静默开关：**可能被整体丢弃**的试算（见
@@ -56,7 +64,7 @@ const truncNoteQuietSlot = createScopedSlot<boolean>(() => false);
  */
 export function noteLoopTruncation(label: string): void {
   if (truncNoteQuietSlot.get()) return;
-  _loopTruncated = true;
+  loopTruncatedSlot.set(true);
   noteAbsTruncation(label);
 }
 
@@ -73,19 +81,19 @@ export function noteLoopTruncation(label: string): void {
  */
 export function withSpeculativeEvalObservability<R>(body: () => R): R {
   const prevQuiet = truncNoteQuietSlot.get();
-  const loopTruncated = _loopTruncated;
-  const forkCount = _evalForkCount;
-  const forkObs = _evalForkObsCount;
-  const forkNoted = _evalForkTruncNoted;
+  const loopTruncated = loopTruncatedSlot.get();
+  const forkCount = forkCountSlot.get();
+  const forkObs = forkObsCountSlot.get();
+  const forkNoted = forkTruncNotedSlot.get();
   truncNoteQuietSlot.set(true);
   try {
     return body();
   } finally {
     truncNoteQuietSlot.set(prevQuiet);
-    _loopTruncated = loopTruncated;
-    _evalForkCount = forkCount;
-    _evalForkObsCount = forkObs;
-    _evalForkTruncNoted = forkNoted;
+    loopTruncatedSlot.set(loopTruncated);
+    forkCountSlot.set(forkCount);
+    forkObsCountSlot.set(forkObs);
+    forkTruncNotedSlot.set(forkNoted);
   }
 }
 
@@ -291,9 +299,25 @@ export function createCallBudget(config: CallBudgetLimits): CallBudget {
  * `let` 而非 `const`：同步隔离试算期间换成一次性实例（见
  * {@link swapAbsCallBudget}）。
  */
-let _aBudget = createCallBudget({
-  maxDepth: MAX_CALL_DEPTH,
-  maxCalls: MAX_TOTAL_CALLS,
+type ABudgetState = { budget: CallBudget; delegate: boolean };
+function freshABudgetState(limits: CallBudgetLimits): ABudgetState {
+  return { budget: createCallBudget(limits), delegate: false };
+}
+const aBudgetSlot = createScopedStateSlot<ABudgetState>({
+  init: () =>
+    freshABudgetState({
+      maxDepth: MAX_CALL_DEPTH,
+      maxCalls: MAX_TOTAL_CALLS,
+    }),
+  // 普通分析作用域以当前生效上限新建独立预算（不继承上一轮计数/观测累计，
+  // 保留作用域外 withFnBudgetOverride 设置的 limits）；显式 swap 进来的
+  // 一次性实例（delegate）则原样带入嵌套作用域——否则试算期间的
+  // callTranspiledExportFull 新开作用域会 shadow 掉试算实例，trial.stats()
+  // 永远为空。
+  initScope: (fallback) =>
+    fallback.delegate
+      ? { budget: fallback.budget, delegate: true }
+      : freshABudgetState(fallback.budget.getLimits()),
 });
 
 /**
@@ -316,14 +340,14 @@ let _aBudget = createCallBudget({
  * 观测位（循环 / fork 旗标与计数由那边回滚）。
  */
 export function swapAbsCallBudget(instance: CallBudget): () => void {
-  const prevBudget = _aBudget;
-  const prevUnionNoted = _unionTruncNoted;
-  const prevUnionWidth = _maxUnionWidth;
-  _aBudget = instance;
+  const prevBudget = aBudgetSlot.get();
+  const prevUnionNoted = unionTruncNotedSlot.get();
+  const prevUnionWidth = maxUnionWidthSlot.get();
+  aBudgetSlot.set({ budget: instance, delegate: true });
   return () => {
-    _aBudget = prevBudget;
-    _unionTruncNoted = prevUnionNoted;
-    _maxUnionWidth = prevUnionWidth;
+    aBudgetSlot.set(prevBudget);
+    unionTruncNotedSlot.set(prevUnionNoted);
+    maxUnionWidthSlot.set(prevUnionWidth);
   };
 }
 
@@ -387,29 +411,32 @@ export function registerEvalCallBudgetProbe(probe: EvalCallBudgetProbe | null): 
 
 export function getAbsCallBudgetStats(): AbsBudgetStats {
   const b = _evalCallProbe?.stats();
-  const a = _aBudget.stats();
+  const a = aBudgetSlot.get().budget.stats();
+  const loopTruncated = loopTruncatedSlot.get();
+  const forkTruncNoted = forkTruncNotedSlot.get();
+  const unionTruncNoted = unionTruncNotedSlot.get();
   return {
     calls: a.calls,
     maxCalls: a.maxCalls,
-    forks: _evalForkObsCount,
-    maxForks: _evalForkBudgetLimit,
+    forks: forkObsCountSlot.get(),
+    maxForks: evalForkBudgetLimitSlot.get(),
     callTruncated: a.callTruncated,
-    forkTruncated: _evalForkTruncNoted,
+    forkTruncated: forkTruncNoted,
     truncated:
       a.callTruncated ||
       (b?.callTruncated ?? false) ||
-      _evalForkTruncNoted ||
-      _loopTruncated ||
-      _unionTruncNoted,
+      forkTruncNoted ||
+      loopTruncated ||
+      unionTruncNoted,
     evalCalls: b?.calls ?? 0,
     maxEvalCalls: b?.maxCalls ?? MAX_TOTAL_CALLS,
     evalCallTruncated: b?.callTruncated ?? false,
     cycleTruncated: a.cycleTruncated || (b?.cycleTruncated ?? false),
-    loopTruncated: _loopTruncated,
-    unionTruncated: _unionTruncNoted,
-    unions: _maxUnionWidth,
+    loopTruncated,
+    unionTruncated: unionTruncNoted,
+    unions: maxUnionWidthSlot.get(),
     maxUnions: MAX_UNION_WIDTH,
-    reasons: [..._truncReasons].sort(),
+    reasons: [...truncReasonsSlot.get()].sort(),
     callReasons: a.reasons,
     depth: a.depth,
     maxDepth: a.maxDepth,
@@ -421,9 +448,9 @@ export function getAbsCallBudgetStats(): AbsBudgetStats {
 
 /** 宿主入口（runTranspiled / callTranspiledExportFull / check）前重置 */
 export function resetAbsCallBudget(): void {
-  _aBudget.reset();
-  _loopTruncated = false;
-  _truncReasons = new Set();
+  aBudgetSlot.get().budget.reset();
+  loopTruncatedSlot.set(false);
+  truncReasonsSlot.set(new Set());
   // B 观测累计同轮生命周期（截断旗标跨执行会话 latch，宿主入口统一清）
   _evalCallProbe?.resetObservability();
   resetEvalForkBudget();
@@ -437,16 +464,17 @@ export function withFnBudgetOverride(
   budget: { depth?: number; calls?: number; forks?: number },
   run: () => void,
 ): void {
-  const prev = _aBudget.getLimits();
-  const prevForks = _evalForkBudgetLimit;
+  const currentBudget = aBudgetSlot.get().budget;
+  const prev = currentBudget.getLimits();
+  const prevForks = evalForkBudgetLimitSlot.get();
   if (typeof budget.depth === "number" && Number.isFinite(budget.depth) && budget.depth >= 1) {
     // BUG-172：抽象预算不得抬过宿主栈安全线（否则 RangeError 早于预算守卫）。
-    _aBudget.setLimits({
+    currentBudget.setLimits({
       maxDepth: Math.min(Math.floor(budget.depth), MAX_SAFE_CALL_DEPTH),
     });
   }
   if (typeof budget.calls === "number" && Number.isFinite(budget.calls) && budget.calls >= 1) {
-    _aBudget.setLimits({ maxCalls: Math.floor(budget.calls) });
+    currentBudget.setLimits({ maxCalls: Math.floor(budget.calls) });
   }
   if (typeof budget.forks === "number" && Number.isFinite(budget.forks) && budget.forks >= 1) {
     setEvalForkBudgetLimit(Math.floor(budget.forks));
@@ -454,16 +482,17 @@ export function withFnBudgetOverride(
   try {
     run();
   } finally {
-    _aBudget.setLimits(prev);
+    aBudgetSlot.get().budget.setLimits(prev);
     setEvalForkBudgetLimit(prevForks);
   }
 }
 
 export function stableCallId(obj: object): string {
-  let id = _fnCallIds.get(obj);
+  const table = callIdTableSlot.get();
+  let id = table.ids.get(obj);
   if (id === undefined) {
-    id = `#${++_fnCallIdSeq}`;
-    _fnCallIds.set(obj, id);
+    id = `#${++table.seq}`;
+    table.ids.set(obj, id);
   }
   return id;
 }
@@ -704,13 +733,13 @@ export function setAbsTruncationCollector(
 function recordTruncReason(reason: AbsTruncationReason): void {
   // 试算期静默：结果可能被丢弃，不得在观测面留账（见 withSpeculativeEvalObservability）
   if (truncNoteQuietSlot.get()) return;
-  _truncReasons.add(reason);
+  truncReasonsSlot.get().add(reason);
 }
 
 export function noteAbsTruncation(label: string, reason?: AbsTruncationReason): void {
   // 试算期静默：结果可能被丢弃，不得在观测面留账（见 withSpeculativeEvalObservability）
   if (truncNoteQuietSlot.get()) return;
-  if (reason) _truncReasons.add(reason);
+  if (reason) truncReasonsSlot.get().add(reason);
   const absTruncCollector = absTruncCollectorSlot.get();
   if (!absTruncCollector) return;
   try {
@@ -724,11 +753,11 @@ export function noteAbsTruncation(label: string, reason?: AbsTruncationReason): 
  *  归因顺序 = 守卫顺序（本状态机内）：同指纹调用已在栈上时无论预算多深
  *  都会立即截断——报 cycle 而不是预算（#158）。 */
 export function enterCall(key: string, label: string): boolean {
-  return _aBudget.enter(key, label) === undefined;
+  return aBudgetSlot.get().budget.enter(key, label) === undefined;
 }
 
 export function exitCall(): void {
-  _aBudget.exit();
+  aBudgetSlot.get().budget.exit();
 }
 
 // --- B $fork 总次数预算 -------------------------------------------------------
@@ -748,13 +777,24 @@ export function exitCall(): void {
  */
 export const MAX_EVAL_TOTAL_FORKS = 5000;
 
-let _evalForkBudgetLimit = MAX_EVAL_TOTAL_FORKS;
-let _evalForkCount = 0;
-/** 宿主入口内跨 B 执行会话累计的 fork 次数（观测口径；会话预算计数 _evalForkCount
+/** fork 上限是宿主配置（service 启动 / package.json / env 在作用域外写入），
+ *  新分析作用域继承当前生效值；作用域内 @nudo:budget 覆盖不串台。 */
+const evalForkBudgetLimitSlot = createScopedStateSlot<number>({
+  init: () => MAX_EVAL_TOTAL_FORKS,
+  initScope: (fallback) => fallback,
+});
+const forkCountSlot = createScopedStateSlot<number>({
+  init: () => 0,
+});
+/** 宿主入口内跨 B 执行会话累计的 fork 次数（观测口径；会话预算计数 forkCountSlot
  *  每会话清零，stats 上屏必须反映整轮宿主入口而不是最后一个会话） */
-let _evalForkObsCount = 0;
+const forkObsCountSlot = createScopedStateSlot<number>({
+  init: () => 0,
+});
 /** 本轮是否已上报过 fork 截断（避免 collector 被同一轮刷屏） */
-let _evalForkTruncNoted = false;
+const forkTruncNotedSlot = createScopedStateSlot<boolean>({
+  init: () => false,
+});
 
 /**
  * 专用标签：fork 截断不是「某个递归函数被截断」，不能复用函数名 label
@@ -794,34 +834,34 @@ export function noteEvalForkTruncation(): void {
  * 返回实际生效值。core 无 IO——env/package.json 由 service 读取后 set 进来。
  */
 export function setEvalForkBudgetLimit(n: number): number {
-  if (typeof n === "number" && Number.isFinite(n) && n >= 1) {
-    _evalForkBudgetLimit = Math.floor(n);
-  } else {
-    _evalForkBudgetLimit = MAX_EVAL_TOTAL_FORKS;
-  }
-  return _evalForkBudgetLimit;
+  const next =
+    typeof n === "number" && Number.isFinite(n) && n >= 1
+      ? Math.floor(n)
+      : MAX_EVAL_TOTAL_FORKS;
+  evalForkBudgetLimitSlot.set(next);
+  return next;
 }
 
 export function getEvalForkBudgetLimit(): number {
-  return _evalForkBudgetLimit;
+  return evalForkBudgetLimitSlot.get();
 }
 
 export function getEvalForkCount(): number {
-  return _evalForkCount;
+  return forkCountSlot.get();
 }
 
 /** 会话边界（enterEvalCallBudgetSession）只清预算计数：新执行会话拿满额度；
  *  截断旗标 latch 到宿主入口（resetEvalForkBudget），否则 stats 会与已上报的
  *  nudo:fork-truncated 自相矛盾（#158 同族）。 */
 export function resetEvalForkCount(): void {
-  _evalForkCount = 0;
+  forkCountSlot.set(0);
 }
 
 /** 宿主入口前重置 fork 计数（与 resetAbsCallBudget / resetEvalCallBudget 同口径） */
 export function resetEvalForkBudget(): void {
   resetEvalForkCount();
-  _evalForkTruncNoted = false;
-  _evalForkObsCount = 0;
+  forkTruncNotedSlot.set(false);
+  forkObsCountSlot.set(0);
   resetUnionWidthBudget();
 }
 
@@ -858,31 +898,37 @@ export const MAX_UNION_WIDTH = 256;
 export const UNION_TRUNCATION_LABEL = "#union-width-budget";
 
 /** 本轮（宿主入口内）是否发生过联合宽度截断（跨执行会话 latch，入口统一清） */
-let _unionTruncNoted = false;
+const unionTruncNotedSlot = createScopedStateSlot<boolean>({
+  init: () => false,
+});
 /** 触发宽度上限时观测到的最大联合宽度（上屏归因段用） */
-let _maxUnionWidth = 0;
+const maxUnionWidthSlot = createScopedStateSlot<number>({
+  init: () => 0,
+});
 
 /** 联合超宽观测（check / service 映射 nudo:union-truncated；与调用截断同 collector 管道） */
 export function noteUnionWidthTruncation(width: number): void {
-  if (width > _maxUnionWidth) _maxUnionWidth = width;
-  if (_unionTruncNoted) return;
-  _unionTruncNoted = true;
+  if (width > maxUnionWidthSlot.get()) maxUnionWidthSlot.set(width);
+  if (unionTruncNotedSlot.get()) return;
+  unionTruncNotedSlot.set(true);
   noteAbsTruncation(UNION_TRUNCATION_LABEL);
 }
 
 /** 宿主入口前清零（与 resetEvalForkBudget 同口径；旗标 latch 到宿主入口） */
 export function resetUnionWidthBudget(): void {
-  _unionTruncNoted = false;
-  _maxUnionWidth = 0;
+  unionTruncNotedSlot.set(false);
+  maxUnionWidthSlot.set(0);
 }
 
 /** $fork 入口：超限放弃该分支（调用方返回 unknown = 最保守，安全）。 */
 export function bumpEvalForkBudget(): boolean {
   // 观测口径 = 尝试次数（与预算计数同 ++，可超 maxForks——超限量本身就是信号）
-  _evalForkObsCount++;
-  if (++_evalForkCount <= _evalForkBudgetLimit) return true;
-  if (!_evalForkTruncNoted) {
-    _evalForkTruncNoted = true;
+  forkObsCountSlot.set(forkObsCountSlot.get() + 1);
+  const next = forkCountSlot.get() + 1;
+  forkCountSlot.set(next);
+  if (next <= evalForkBudgetLimitSlot.get()) return true;
+  if (!forkTruncNotedSlot.get()) {
+    forkTruncNotedSlot.set(true);
     noteEvalForkTruncation();
   }
   return false;

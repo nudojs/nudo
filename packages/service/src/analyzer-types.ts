@@ -65,12 +65,11 @@ export type FunctionAnalysis = {
    * 源码**返回类型注解原文**（`strip-types.ts` 剥除类型时写在函数节点上的
    * `nudoReturnTypeText` 旁路，经 `extractReturnAnnotation` 读回）。
    *
-   * 声明是**发布契约**：有注解 ⇒ dts 返回位按声明发布（与 tsc
-   * `--declaration` 同口径），观测只是某几次调用的取值。注解引用了产物里
-   * 不可解析的类型名 ⇒ 落 `nudo:dropped-type-annotation` 台账并回落观测；
-   * 声明与观测互斥 ⇒ 产物不改，只落 `nudo:return-annotation-mismatch` 台账
-   * （见 `dts-signature.ts` 的 `tsDeclaredReturn` / `returnAnnotationMismatch`）。
-   * 缺省 = .js 源 / 未标注 ⇒ 零影响。
+   * 声明是**发布契约**：有注解且能解析 ⇒ dts 返回位按声明发布（与 tsc
+   * `--declaration` 同口径），观测只是某几次调用的取值。注解无法映射成 Abs
+   * （类型名不可解析 / 不支持的语法）⇒ 不发布声明域，回落观测推断，并在
+   * 分析诊断面报 `nudo:annotation-unresolved`（warning）。缺省 = .js 源 /
+   * 未标注 ⇒ 零影响。
    */
   declaredReturnType?: string;
   /** 声明返回注解的 Abs（分析期解析；校验器返回位的定义域） */

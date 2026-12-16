@@ -79,9 +79,10 @@ export function annotationEnvForFile(
 /**
  * 返回注解 → Abs（**分析期**解析，带同文件 / 导入 / inline import / 值表）。
  *
- * dts 的 `tsDeclaredReturn` 只拿到投影上下文，没有源码；把声明 Abs 在分析期
- * 算好随 `FunctionAnalysis` 带过去，才能做 declared-vs-observed 决议
- * （BUG-422 的 `keyof User` / 具名别名 / 索引访问）。
+ * 产物 / 校验面只拿得到投影上下文、没有源码；把声明 Abs 在分析期算好随
+ * `FunctionAnalysis.declaredReturnAbs` 带过去，才能做 declared-vs-observed
+ * 决议（BUG-422 的 `keyof User` / 具名别名 / 索引访问）。不可映射 ⇒ 返回
+ * undefined，由调用方回落观测推断并在分析诊断面报 `nudo:annotation-unresolved`。
  */
 export function declaredReturnAbsFor(
   node: unknown,

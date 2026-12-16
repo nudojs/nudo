@@ -82,15 +82,3 @@ export function publicName(name: string): PublicName {
 export function internalName(name: string): InternalName {
   return name as InternalName;
 }
-
-/**
- * 发布门语义判据（ADR §10 决议 2 / BUG-021）：不按诊断码枚举，而是「公开面
- * 存在 degraded **且** 用户申报过契约 ⇒ 阻断并上屏」，返回可用于上屏的码。
- */
-export function publishBlockedBy(
-  evidence: Evidence<unknown>,
-  hasDeclaredContract: boolean,
-): DiagCode | undefined {
-  if (evidence.kind === "degraded" && hasDeclaredContract) return evidence.reason;
-  return undefined;
-}

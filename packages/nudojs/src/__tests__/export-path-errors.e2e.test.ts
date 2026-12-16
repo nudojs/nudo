@@ -80,7 +80,7 @@ describe("export 路径 / IO 错误面", () => {
     expect(r.stdout).toContain("scale");
   });
 
-  it.each(["json", "zod", "ts"])(
+  it.each(["json", "zod", "ts", "all"])(
     "unknown format %s → usage error, exit 1",
     (format) => {
       const dir = mkdtempSync(join(tmpdir(), `nudo-export-fmt-${format}-`));
@@ -88,7 +88,9 @@ describe("export 路径 / IO 错误面", () => {
       writeFileSync(file, CASE_FIXTURE, "utf-8");
       const r = runCli(["export", file, "--format", format]);
       expect(r.status).toBe(1);
-      expect(r.stderr).toContain(`Unknown --format ${format}; expected dts`);
+      expect(r.stderr).toContain(
+        `Unknown --format ${format}; expected dts | guard | schema | standard`,
+      );
     },
   );
 });

@@ -3,7 +3,7 @@
 > Status: **landed** — product CLI verbs, L2 entry-may-throw, any≠unknown display, test case reports, check JSON.
 > Primary verbs: `check` / `test` / `contract` / `export` / `health`.
 > Harvest is **not** a product verb — analysis auto-fills `@types` modules; env-package generation uses `@nudojs/harvester`.
-> Product flags: `--from`, `test --freeze`, `test --both-paths [--only]`, `export --format dts` + `export --out`.
+> Product flags: `--from`, `test --freeze`, `test --both-paths [--only]`, `export --format dts|guard|schema|standard` + `export --out`, `--include-return on|off`, `--dialect zod`, `--dts-authority auto|tsc|nudo`, `--dts-gate on|off`.
 > Abs 架构真源：[`kernel-merge.md`](./kernel-merge.md)。
 > 限制与路线图：[`limitations.md`](./limitations.md)。
 
@@ -35,7 +35,7 @@ nudo — JavaScript types, computed
   nudo check <path> [--watch|-w]   # 门禁 + 签名表（Day 0/CI 唯一终端入口）
   nudo test <path> [--watch|-w]    # 逐 case 调用点真值 + 可选断言（debug；--both-paths 同轮对照指令/调用点见证）
   nudo contract <path>             # 契约：打印 / draft / emit 侧车契约
-  nudo export <path>               # 投影：dts
+  nudo export <path>               # 投影：dts | guard | schema | standard
   nudo health [paths] [--watch]    # 体检：分析错误 + 固化漂移
 ```
 
@@ -92,7 +92,7 @@ assertions
 | `nudo check` | Day 0 / CI 门禁；默认打印 signatures + L2 entry may-throw |
 | `nudo test` | case 报告 + 声明断言；`--from` 注入使用处；`--freeze` 固化见证 |
 | `nudo contract` | 打印 / `--draft` / `--emit` 侧车契约；`--from` 供域证据；**`--from-dts`** 逆向 `.d.ts`/TS 注解 → `@nudo:draft`（**不执法**，审阅后复制进 `*.nudo.js` 才是 L1） |
-| `nudo export` | 一次性投影：`dts`（唯一格式）；`--out` 写出目录；TS 系列输入的 `dts` 权威 = TypeScript 编译器 emit（`--dts-authority auto/tsc`），nudo 通道仅在回流场景（显式请求 / CJS 风格 TS 输入）启用，tsc 声明里有 nudo 未观测到的值导出时保留 tsc 的声明；JS 输入与回流通道的产物都过有效性闸门（`--dts-gate`，默认 on）；`typescript` 不可解析或声明 emit 失败时 fail-closed（不落盘，exit 1） |
+| `nudo export` | 一次性投影：`--format dts\|guard\|schema\|standard`（默认 `dts`；不提供 `--format all`）；`--out` 写出目录（`<stem>.d.ts` / `<stem>.nudo.guard.js` / `<stem>.nudo.schema.js` / `<stem>.nudo.standard.js`）；`dts`：TS 系列输入权威 = TypeScript 编译器 emit（`--dts-authority auto/tsc`），nudo 通道仅在回流场景（显式请求 / CJS 风格 TS 输入）启用，tsc 声明里有 nudo 未观测到的值导出时保留 tsc 的声明；JS 输入与回流通道的产物都过有效性闸门（`--dts-gate`，默认 on）；`typescript` 不可解析或声明 emit 失败时 fail-closed（不落盘，exit 1）；`guard` / `schema` / `standard` 共享语义入口层，`--include-return on\|off`（默认 on）仅三者有效，`schema` 仅 `--dialect zod`，不支持 entry 产生投影诊断并 fail-closed（不发布产物、exit 1） |
 | `nudo health` | 分析错误 + 固化漂移（`--from` 再固化使用处证据并报 drift；`--from` 需显式 paths——不再默认扫 cwd，无 paths 时为 usage error）；`--watch` 可选 |
 
 ### 1.3 exit code 契约
@@ -100,7 +100,7 @@ assertions
 | 命令 | exit 1 |
 |------|--------|
 | `nudo init` | 用法 / IO 错误（无 package.json、目标 package.json 非法 JSON、**遮蔽祖先可继承配置**、**越界写容器根**）；幂等重跑 exit 0 |
-| `export` / `contract`（只读） | 用法 / IO 错误；`export` 另加：dts 权威失败（fail-closed，不落盘）或 nudo 通道 `.d.ts` 未过 dts 有效性门禁 |
+| `export` / `contract`（只读） | 用法 / IO 错误；`export` 另加：dts 权威失败（fail-closed，不落盘）、nudo 通道 `.d.ts` 未过 dts 有效性门禁，或 `guard` / `schema` / `standard` 任一投影诊断（fail-closed，不发布产物） |
 | `check`（含 `--abs` / `--json`） | 任一 error 级诊断（L1 或未 ignore 的 L2）；`--abs` 是观察面，**不是**关 CI 的旁路；路径/IO/语法错也 exit 1（`--json` 下并入 `pathErrors` 且 `ok:false`；语法错人类面为 tsc 风格 `path:line:col` 块） |
 | `check --fix[ --write]` | 物化后**残余** error 级诊断 > 0（物化前的 error 不直接挡 exit——能被 [fix]/[adjust] 吃掉的已落盘计划）。**dry-run 反映磁盘未变的真实门禁状态**（计划中尚未应用的 error 仍计入残余，CI 门禁不因「可修」转绿）；`--write` 反映应用后剩余。`--fix` 与 `--json` / `--abs` / `--gha` / `--gitlab` / `--watch` / `--verbose` / `--from` / `--what-if` 组合为 usage error（物化面不与观察/机器面组合） |
 | `test`（含 `--json` / `--abs`） | 任一**声明断言**失败（合成 case / entry@ 不挡 exit） |
@@ -566,7 +566,7 @@ CLI 进程另有一条**内存预算**（env `NUDO_MEMORY_BUDGET_MB`，缺省 V8
 nudo check <path> [--watch]  Gate contracts + entry throws; print signatures (CI)
 nudo test <path> [--watch]   Report every inferred case; assert declared expectations
 nudo contract <path>         Draft / emit contracts
-nudo export <path>           Project dts
+nudo export <path>           Project types: dts | guard | schema | standard
 nudo health [paths]          Project health & drift
 
 Day 0   check（读签名）/ test（看 case） · Day 1   contract + check · Ecosystem   export

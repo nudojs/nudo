@@ -100,10 +100,10 @@ describe("契约的 union 字面量域必须在 dts 面保形", () => {
  * `export --format dts` 把**非同 prim 的字面量 union** 拓宽成基类型
  * ⇒ 发布的 `.d.ts` 允许契约违约的调用（双门禁对撞）。
  *
- * 同一次运行、同一份契约三个面三种说法：
+ * 同一次运行、同一份契约两种说法：
  * check 签名 `pick(v: lit(1) | lit("x")) => number | string`
  * dts（改前） `pick(v: number | string): number | string` ← **拓宽**
- * zod `z.union([z.literal(1), z.literal("x")])` ← 保字面量
+ * 契约 / check 面保留字面量 union `1 | "x"` ← 保字面量
  *
  * 根因：`contractLiteralTSType` **只读顶层 pred**。同 prim 字面量 union 在 Abs
  * 面上被特化成「prim + or(eq…)」，字面量在顶层 pred 里 ⇒ 保形 ✓；而**非同
@@ -111,7 +111,7 @@ describe("契约的 union 字面量域必须在 dts 面保形", () => {
  * pred 为空 ⇒ 取不到 ⇒ 落回 `absToTSType(widenTopLevelAbs(a))` ⇒ 拓宽成
  * `number | string` ⇒ 消费方 tsc 放行 `pick(99)`，运行时被 nudo 门禁判违约。
  *
- * 修法：与 zod 面**同源**——union 臂**逐成员**取字面量集后合并。
+ * 修法：与 check / 契约面**同源**——union 臂**逐成员**取字面量集后合并。
  */
 
 
@@ -468,17 +468,16 @@ f7({ a: 1, b: 2 });
 describe("（产物半）— 形参表过滤 `this` 接收者标注", () => {
 /**
  * （**产物半**，service 侧）：TS 的 `this: T` 是**接收者标注**，不是
- * 运行时形参 —— 形参表多一槽 ⇒ **四个产物面同时失真**：
- * dts 多一个形参（消费方吃 TS2554 假红）、zod 多一个字面量槽 `"this"`
- * （对每一个真实调用值报假红）、standard 多一个幽灵导出 `<fn>_this`。
+ * 运行时形参 —— 形参表多一槽 ⇒ 产物失真：dts 多一个形参（消费方吃 TS2554
+ * 假红），其它取形参表的下游面也随之错位。
  *
  * 根因分层：
  * - **模型层**（core `formalParamsFromNodes` 的 Identifier 分支）：已排除名字
- * 为 `this` 的形参；
+ *   为 `this` 的形参；
  * - **产物半**（本文件钉的）：`packages/service/src/analyzer-ast.ts` 的
- * `extractFormals` 是 service 侧**唯一的形参表入口**（dts / zod / standard /
- * case 四个产物面都从它取形参）⇒ 这里必须**兜底**过滤 `this`，并在过滤后
- * **重排 index**（index 是形参表内的位置 ⇒ 实参位靠它对齐）。
+ *   `extractFormals` 是 service 侧**唯一的形参表入口**（dts / case 等下游面
+ *   都从它取形参）⇒ 这里必须**兜底**过滤 `this`，并在过滤后
+ *   **重排 index**（index 是形参表内的位置 ⇒ 实参位靠它对齐）。
  *
  * 钉：
  * - `extractFormals` 不返回 `this` 形参、后续形参的 index 前移；
@@ -695,7 +694,7 @@ describe("dts identifier is always a legal TS identifier", () => {
  * 带 @nudo: 指令的类方法此前走**指令路径**，丢掉了顶层函数普查的
  * noDeclaration 分类 ⇒ dts 投影把作用域名 "C.m" 直接当函数名，产出
  * `export declare function C.m(x: number): unknown;`——tsc 报 TS1005 语法错，
- * 生成的 .d.ts 不可用（zod / standard / guard 三个面都清洗成 C_m*）。
+ * 生成的 .d.ts 不可用。
  *
  * 本测试锁住：
  * ① 指令路径继承 noDeclaration 分类（与非指令路径同口径）
@@ -737,7 +736,7 @@ const CLASS_METHOD_WITH_DIRECTIVE = `export class C {
 // ---------------------------------------------------------------------------
 describe("service 协议面", () => {
 /**
- * 族 54 · service **协议面**（3 条缺口）的钉。
+ * 族 54 · service **协议面**（2 条缺口）的钉。
  *
  * 第 1 条 —— env 模板族的扩展名表（`isEnvTemplatePath`）：
  * env 模板族 = `.env.<ext>` / `mock-<name>.<ext>` / `<name>.mock.<ext>`，
@@ -755,12 +754,6 @@ describe("service 协议面", () => {
  * ② **选中 case**：被选函数**不生成 `entry@` 见证**（域由选中的那条 case 声明）
  * ⇒ 函数级 throws 域在 case 台账里无处安放。
  * 修复后：证据并进该函数**已有**的见证 ⇒ 见证数不变、推断域不变（产物面不动）。
- *
- * 第 3 条 —— `migrate verify` 库面整批 abort：**缺陷不在 service 包**。
- * 取证（见报告）：`migrateVerify`（`packages/nudojs/src/migrate.ts`）**已经**
- * 逐文件隔离（同目标内部分文件语法错 ⇒ 失败文件记 `analysis-error`、成功文件
- * 照常返回）；仍整批 abort 的是同族的 `migrateStrip`（696 的库面半边）。
- * 两处都在 nudojs 包 ⇒ 不在本片（service）范围，本钉不含该例。
  */
 
 

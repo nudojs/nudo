@@ -35,6 +35,7 @@ import {
   swapAbsCallBudget,
   getAbsCallBudgetStats,
   withSpeculativeEvalObservability,
+  type CallBudget,
 } from "../call-budget.ts";
 import {
   tagAbsOrigin,
@@ -53,6 +54,7 @@ import { isHostGlobalFn } from "./host-global-fn.ts";
 export { isHostGlobalFn, collectHostGlobalFnEntryNames } from "./host-global-fn.ts";
 import {
   createScopedSlot,
+  createScopedStateSlot,
   registerCollectorScopeParticipant,
 } from "../collector-scope.ts";
 import {
@@ -144,7 +146,7 @@ export function $assignRecord(
       conditional,
       ...(paramBinding === true ? { paramBinding: true } : {}),
       // 调用方帧深度（与 EvalCallRecord.depth 同口径——局部量投影按帧过滤）
-      depth: evalBudget.depth,
+      depth: evalBudgetSlot.get().budget.depth,
     });
   } catch {
     /* collector 不得打断执行 */
@@ -197,7 +199,7 @@ export function getPosCollector(): ((r: EvalPosRecord) => void) | null {
  */
 export function $nodoPos(v: Abs, line: number, column: number): Abs {
   const collector = evalPosCollectorSlot.get();
-  if (collector && evalBudget.depth === 0) {
+  if (collector && evalBudgetSlot.get().budget.depth === 0) {
     try {
       collector({ line, column, abs: v });
     } catch {
@@ -691,38 +693,59 @@ export const MAX_EVAL_CALL_DEPTH = MAX_CALL_DEPTH;
 /** B 命名调用总调用上限——与 A 路径同值（递归×循环×分支展开的规模阀） */
 export const MAX_EVAL_TOTAL_CALLS = MAX_TOTAL_CALLS;
 
-/** B 路径预算实例（session 重置/观测累计由状态机区分）。
- *  `let` 而非 `const`：{@link runEvalCallBudgetTrial} 的试算期换成一次性实例。 */
-let evalBudget = createCallBudget({
-  maxDepth: MAX_EVAL_CALL_DEPTH,
-  maxCalls: MAX_EVAL_TOTAL_CALLS,
+/** B 路径预算实例（session 重置/观测累计由状态机区分；分析作用域隔离）。
+ *  作用域初值继承作用域外当前生效上限（withEvalBudgetOverride 包裹宿主入口
+ *  的场景），计数/观测累计按作用域重新开始；作用域结束终态写回 fallback
+ *  （作用域外 stats 读取保持单次分析语义）。显式试算实例（delegate）原样
+ *  带入嵌套作用域——否则试算体里新开的作用域会 shadow 掉它。 */
+type EvalBudgetState = { budget: CallBudget; delegate: boolean };
+function freshEvalBudgetState(limits: { maxDepth: number; maxCalls: number }): EvalBudgetState {
+  return { budget: createCallBudget(limits), delegate: false };
+}
+const evalBudgetSlot = createScopedStateSlot<EvalBudgetState>({
+  init: () =>
+    freshEvalBudgetState({
+      maxDepth: MAX_EVAL_CALL_DEPTH,
+      maxCalls: MAX_EVAL_TOTAL_CALLS,
+    }),
+  initScope: (fallback) =>
+    fallback.delegate
+      ? { budget: fallback.budget, delegate: true }
+      : freshEvalBudgetState(fallback.budget.getLimits()),
 });
 
 /** 执行会话嵌套深度：导出桥 re-entry 是被调帧，不是宿主入口 */
-let evalBudgetSessionDepth = 0;
-const evalFnCallIds = new WeakMap<object, string>();
-let evalFnCallIdSeq = 0;
+const evalBudgetSessionDepthSlot = createScopedStateSlot<number>({
+  init: () => 0,
+});
+type EvalCallIdTable = { ids: WeakMap<object, string>; seq: number };
+const evalCallIdsSlot = createScopedStateSlot<EvalCallIdTable>({
+  init: () => ({ ids: new WeakMap(), seq: 0 }),
+  publish: false,
+});
 
 // 探针注册（call-budget 反向 import 破环 → 注册式；本模块加载即生效）。
 // 观测累计跨执行会话（check --json 的 budget 块要反映整个宿主入口）。
+// 探针是静态注册钩子，本身不持每分析状态；方法读取当前作用域的预算槽。
 registerEvalCallBudgetProbe({
-  stats: () => evalBudget.stats(),
-  resetObservability: () => evalBudget.resetObservability(),
+  stats: () => evalBudgetSlot.get().budget.stats(),
+  resetObservability: () => evalBudgetSlot.get().budget.resetObservability(),
 });
 
 function evalStableId(obj: object): string {
-  let id = evalFnCallIds.get(obj);
+  const table = evalCallIdsSlot.get();
+  let id = table.ids.get(obj);
   if (id === undefined) {
-    id = `#${++evalFnCallIdSeq}`;
-    evalFnCallIds.set(obj, id);
+    id = `#${++table.seq}`;
+    table.ids.set(obj, id);
   }
   return id;
 }
 
 /** 宿主入口前强制清零（测试 / 显式 API）。执行入口请用 enterEvalCallBudgetSession。 */
 export function resetEvalCallBudget(): void {
-  evalBudget.reset();
-  evalBudgetSessionDepth = 0;
+  evalBudgetSlot.get().budget.reset();
+  evalBudgetSessionDepthSlot.set(0);
   // fork 总次数与调用预算同轮生命周期（不跨宿主入口累积）
   resetEvalForkBudget();
   // pure memo 同轮生命周期（宿主入口清零，防长驻进程无界膨胀；
@@ -735,20 +758,21 @@ export function withEvalBudgetOverride(
   budget: { depth?: number; calls?: number },
   run: () => void,
 ): void {
-  const prev = evalBudget.getLimits();
+  const currentBudget = evalBudgetSlot.get().budget;
+  const prev = currentBudget.getLimits();
   if (typeof budget.depth === "number" && Number.isFinite(budget.depth) && budget.depth >= 1) {
     // BUG-172：同 A 路径——抽象预算不得超过宿主栈安全线。
-    evalBudget.setLimits({
+    currentBudget.setLimits({
       maxDepth: Math.min(Math.floor(budget.depth), MAX_SAFE_CALL_DEPTH),
     });
   }
   if (typeof budget.calls === "number" && Number.isFinite(budget.calls) && budget.calls >= 1) {
-    evalBudget.setLimits({ maxCalls: Math.floor(budget.calls) });
+    currentBudget.setLimits({ maxCalls: Math.floor(budget.calls) });
   }
   try {
     run();
   } finally {
-    evalBudget.setLimits(prev);
+    evalBudgetSlot.get().budget.setLimits(prev);
   }
 }
 
@@ -778,11 +802,11 @@ export function runEvalCallBudgetTrial<R>(
   limits: { depth: number; calls: number },
   body: () => R,
 ): { result: R; budgetTruncated: boolean } {
-  const outerBudget = evalBudget;
-  const outerSessionDepth = evalBudgetSessionDepth;
+  const outerBudget = evalBudgetSlot.get();
+  const outerSessionDepth = evalBudgetSessionDepthSlot.get();
   const trial = createCallBudget({ maxDepth: limits.depth, maxCalls: limits.calls });
-  evalBudget = trial;
-  evalBudgetSessionDepth = 0;
+  evalBudgetSlot.set({ budget: trial, delegate: true });
+  evalBudgetSessionDepthSlot.set(0);
   let result!: R;
   let budgetTruncated = false;
   let budgetReason: "depth" | "calls" | undefined;
@@ -797,8 +821,8 @@ export function runEvalCallBudgetTrial<R>(
         ? "calls"
         : undefined;
   } finally {
-    evalBudget = outerBudget;
-    evalBudgetSessionDepth = outerSessionDepth;
+    evalBudgetSlot.set(outerBudget);
+    evalBudgetSessionDepthSlot.set(outerSessionDepth);
   }
   if (budgetTruncated) {
     // **重新记账**（根因修复）：试算是**探针**——结果被丢弃 ⇒ 调用方回落
@@ -814,7 +838,7 @@ export function runEvalCallBudgetTrial<R>(
     // 宿主预算，也不是用户能调的旋钮；@nudo:budget 覆盖期间取覆盖值）。
     // 诊断面（cycle vs 预算，#158）**不**动：归因由真正跑那条求值的路径
     // 上报，探针撞的是探针阈值、不是用户的预算。
-    if (budgetReason) outerBudget.noteTruncation(budgetReason);
+    if (budgetReason) outerBudget.budget.noteTruncation(budgetReason);
     clearPureMemo();
   }
   return { result, budgetTruncated };
@@ -841,13 +865,16 @@ export function runEvalCallBudgetTrial<R>(
  * 内层调用会把宽于真实求值的结果记进 memo，留着就是陈旧值。
  */
 export function runWithIsolatedCallBudget<R>(body: () => R): { result: R; truncated: boolean } {
-  const outerBudget = evalBudget;
-  const outerSessionDepth = evalBudgetSessionDepth;
+  const outerBudget = evalBudgetSlot.get();
+  const outerSessionDepth = evalBudgetSessionDepthSlot.get();
   const restoreAbsBudget = swapAbsCallBudget(
     createCallBudget({ maxDepth: MAX_CALL_DEPTH, maxCalls: MAX_TOTAL_CALLS }),
   );
-  evalBudget = createCallBudget({ maxDepth: MAX_EVAL_CALL_DEPTH, maxCalls: MAX_EVAL_TOTAL_CALLS });
-  evalBudgetSessionDepth = 0;
+  evalBudgetSlot.set({
+    budget: createCallBudget({ maxDepth: MAX_EVAL_CALL_DEPTH, maxCalls: MAX_EVAL_TOTAL_CALLS }),
+    delegate: true,
+  });
+  evalBudgetSessionDepthSlot.set(0);
   let result!: R;
   let truncated = false;
   try {
@@ -865,8 +892,8 @@ export function runWithIsolatedCallBudget<R>(body: () => R): { result: R; trunca
       return out;
     });
   } finally {
-    evalBudget = outerBudget;
-    evalBudgetSessionDepth = outerSessionDepth;
+    evalBudgetSlot.set(outerBudget);
+    evalBudgetSessionDepthSlot.set(outerSessionDepth);
     restoreAbsBudget();
   }
   if (truncated) clearPureMemo();
@@ -879,18 +906,19 @@ export function runWithIsolatedCallBudget<R>(body: () => R): { result: R; trunca
  * 外层帧被抹掉，$callNamed 的 evalExitCall 再把 depth 打成负数。
  */
 export function enterEvalCallBudgetSession(): void {
-  if (evalBudgetSessionDepth === 0) {
-    evalBudget.resetSession();
+  if (evalBudgetSessionDepthSlot.get() === 0) {
+    evalBudgetSlot.get().budget.resetSession();
     // 只清 fork 预算计数（新会话拿满额度）；截断旗标/观测累计 latch 到
     // 宿主入口（#158：stats 不得与已上报诊断矛盾）
     resetEvalForkCount();
   }
-  evalBudgetSessionDepth++;
+  evalBudgetSessionDepthSlot.set(evalBudgetSessionDepthSlot.get() + 1);
 }
 
 /** 退出执行会话。禁止把 sessionDepth 留在负数。 */
 export function exitEvalCallBudgetSession(): void {
-  if (evalBudgetSessionDepth > 0) evalBudgetSessionDepth--;
+  const depth = evalBudgetSessionDepthSlot.get();
+  if (depth > 0) evalBudgetSessionDepthSlot.set(depth - 1);
 }
 
 /** 预算快照（测试/诊断：断言嵌套期间 depth/keys 不被清空、depth 不为负） */
@@ -901,8 +929,8 @@ export function getEvalCallBudgetState(): {
   sessionDepth: number;
 } {
   return {
-    ...evalBudget.getState(),
-    sessionDepth: evalBudgetSessionDepth,
+    ...evalBudgetSlot.get().budget.getState(),
+    sessionDepth: evalBudgetSessionDepthSlot.get(),
   };
 }
 
@@ -925,12 +953,12 @@ function evalCallBudgetKey(name: string, fn: unknown, args: Abs[]): string {
  *  depth/calls 判定——与守卫的短路顺序一致。 */
 export function evalEnterCall(name: string, fn: unknown, args: Abs[]): { ok: boolean; key?: string } {
   const key = evalCallBudgetKey(name, fn, args);
-  if (evalBudget.enter(key, name) !== undefined) return { ok: false };
+  if (evalBudgetSlot.get().budget.enter(key, name) !== undefined) return { ok: false };
   return { ok: true, key };
 }
 
 export function evalExitCall(): void {
-  evalBudget.exit();
+  evalBudgetSlot.get().budget.exit();
 }
 
 export function $callNamed(
@@ -1088,8 +1116,8 @@ export function $callNamed(
           threw,
           // 调用方帧深度（evalEnterCall 已弹栈后记录）：0 = 最外层
           // 求值帧。递归内层帧的重入记录与顶层帧同 callLoc——局部量
-          // 投影（collectEnclosingFnLocals）按帧过滤，与 $nodoPos 同口径
-          depth: evalBudget.depth,
+          // 投影（collectEnclosingFnLocals）按帧过滤，与 $nodoPos 同口径。
+          depth: evalBudgetSlot.get().budget.depth,
         });
       } catch {
         /* collector 不得打断 */

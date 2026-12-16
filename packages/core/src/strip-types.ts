@@ -134,7 +134,7 @@ const SKIP_KEYS = new Set([
  *   `super()` 之前访问 `this` ⇒ ReferenceError；源本身即非法 TS）⇒ 产物面
  *   应当提示人工确认（Bug 1071）。
  */
-type StripOptions = {
+export type StripOptions = {
   report?: {
     enumRemoved?: boolean;
     enumSynthesized?: boolean;

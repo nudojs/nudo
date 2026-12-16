@@ -33,7 +33,7 @@ import type {
   DtsFunctionProjection,
   DtsModuleExtras,
   DtsModuleProjection,
-} from "./dts-generator.ts";
+} from "./dts-signature.ts";
 
 export function projectModuleDtsInner(
   surface: DtsModuleSurface | undefined,

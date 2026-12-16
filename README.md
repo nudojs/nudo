@@ -11,7 +11,7 @@
 
 Nudo does not restrict how you write JavaScript. It executes your code on Abs (`shape × term × pred × conf`) so you can **faithfully observe** intermediate values and results — and **validate** them with explicit contracts sharper than ordinary TypeScript types.
 
-TypeScript sources are also accepted: annotations are stripped and the code is analyzed with plain JS semantics. Use `nudo export --format dts` to publish `.d.ts` declarations for consumers.
+TypeScript sources are also accepted: annotations are stripped and the code is analyzed with plain JS semantics. Use `nudo export --format dts` to publish `.d.ts` declarations for consumers (default); `--format guard|schema|standard` projects runtime validators from the same semantic layer.
 
 ## Why Nudo?
 
@@ -129,7 +129,8 @@ processItems(["a"], (s) => s.toUpperCase());
 
 ```bash
 nudo contract src/          # print / --draft / --emit sidecar contracts
-nudo export math.js --format dts --out dist/   # .d.ts declarations
+nudo export math.js --format dts --out dist/   # .d.ts declarations (default)
+nudo export math.js --format guard --out dist/ # runtime validators (schema / standard also available)
 nudo health src/            # analysis errors + contract drift
 nudo check src/ --watch     # watch is a flag, not a verb
 ```
@@ -141,7 +142,7 @@ Common flags (full matrix: [`docs/design/cli-semantics.md`](./docs/design/cli-se
 | `--from <paths…>` | inject use-site call records (`check` / `test` / `contract`) |
 | `--watch` / `-w` | re-run on change (`check` / `test`; optional on `health`) |
 | `--json` | machine-readable reports |
-| `export --format` | `dts` (default and only format) |
+| `export --format` | `dts` (default), `guard`, `schema`, or `standard`; `schema` accepts `--dialect zod`; `--include-return on\|off` applies to the validator formats |
 
 Ignore specific entry may-throws when intentional:
 
@@ -205,6 +206,9 @@ This is a monorepo managed with [pnpm workspaces](https://pnpm.io/workspaces).
 | [`@nudojs/parser`](./packages/parser) | Babel-based parser and directive extraction | stable |
 | [`nudojs`](./packages/nudojs) | Product CLI (bin `nudo`): check / test / contract / export / health / init | stable |
 | [`@nudojs/service`](./packages/service) | Analysis core + emit products (Abs-native analysis, evaluator host API, contract/dts projections, session caches) | stable |
+| [`@nudojs/guard`](./packages/guard) | Zero-import runtime guard projection for Nudo entries | experimental (0.x) |
+| [`@nudojs/schema`](./packages/schema) | Zod schema projection for Nudo entries | experimental (0.x) |
+| [`@nudojs/standard`](./packages/standard) | Standard Schema v1 projection for Nudo entries | experimental (0.x) |
 | [`@nudojs/lsp`](./packages/lsp) | Language Server Protocol server, with AI-agent `executeCommand` support | stable |
 | [`@nudojs/env`](./packages/env) | Built-in API environments (ES globals, Node, Web) loaded by `@nudo:env` | growing |
 | [`@nudojs/harvester`](./packages/harvester) | Harvests `.d.ts` declarations into Nudo env modules | growing |
@@ -223,7 +227,10 @@ env ─────────┼→ core
 harvester ───┘
 
 service → core, parser, env, harvester
-nudojs  → core, parser, service, harvester (product CLI, bin `nudo`)
+guard   → core, service
+schema  → core, service, guard
+standard → core, service, guard
+nudojs  → core, parser, service, harvester, guard, schema, standard (product CLI, bin `nudo`)
 lsp     → service, core, parser
 vite-plugin → core, service
 ```
@@ -259,7 +266,7 @@ See [`docs/examples/`](./docs/examples/) for runnable examples.
 1. **Parse** — Babel parses your `.js` file and extracts `@nudo:` directives
 2. **Execute** — The evaluator runs each function with abstract interpretation, tracking **Abs values** through all code paths (production analysis is Abs-native via evaluator transpile+exec)
 3. **Combine** — Results from multiple cases are merged into a unified type via union simplification
-4. **Report** — `nudo check` prints signatures + gate issues; `nudo test` prints case reports; `nudo export` projects `.d.ts` declarations
+4. **Report** — `nudo check` prints signatures + gate issues; `nudo test` prints case reports; `nudo export` projects `.d.ts` declarations and runtime validators (`guard` / `schema` / `standard`)
 
 ### Abs — the type system
 

@@ -5,14 +5,14 @@ description: "用 nudo export 桥接到生态 —— TypeScript 声明（.d.ts�
 
 # Export：通向生态的桥
 
-**读完你能带走：** `nudo export` 的命令面、JavaScript 与 TypeScript 输入的 `.d.ts` 输出走读，以及 Nudo 在哪里结束、schema 库从哪里开始。
+**读完你能带走：** `nudo export` 的命令面、JavaScript 与 TypeScript 输入的 `.d.ts` 输出走读、运行时校验器投影（`guard` / `schema` / `standard`），以及 Nudo 在哪里结束、schema 库从哪里开始。
 
 > **schema 管边界；Nudo 管内部。**
 
-`nudo check` 只做校验。产物来自 **`nudo export`**：它输出 TypeScript 声明文件（`.d.ts`）——TypeScript 输入走 TypeScript 编译器自己的发射，JavaScript 输入走 Abs 的单向、有损投影。门禁的真理源仍是 Abs；没有任何东西把投影读回来。
+`nudo check` 只做校验。产物来自 **`nudo export`**：它输出 TypeScript 声明文件（`.d.ts`）——TypeScript 输入走 TypeScript 编译器自己的发射，JavaScript 输入走 Abs 的单向、有损投影——还可选输出从同一语义入口层投影出的运行时校验器模块（`guard` / `schema` / `standard`）。门禁的真理源仍是 Abs；没有任何东西把投影读回来。
 
 ```text
-JS or TS code (+ optional sidecar contract) → Abs → nudo export → .d.ts declarations
+JS or TS code (+ optional sidecar contract) → Abs → nudo export → .d.ts / runtime validators
 ```
 
 Export 是一次性出货命令——没有 `--watch`。
@@ -20,14 +20,23 @@ Export 是一次性出货命令——没有 `--watch`。
 ## 命令面
 
 ```bash
-nudo export <path> [--format dts] [--out dir]
+nudo export <path> [--format dts|guard|schema|standard] [--out dir] [--include-return on|off] [--dialect zod] [--json]
 ```
 
-`--format dts` 是默认且唯一的格式。`--out dir` 写出文件；不带它时 export 打印到 stdout。Flag / 退出码契约：[CLI 参考](../api/cli-reference.md#nudo-export)。
+`--format dts` 是默认格式；`guard`、`schema` 与 `standard` 从同一语义层输出运行时校验器。`--out dir` 写出文件；不带它时 export 打印到 stdout。Flag / 退出码契约：[CLI 参考](../api/cli-reference.md#nudo-export)。
 
 | 格式 | 产物 | 投影输入 | 何时用 |
 |---|---|---|---|
-| `dts` | TypeScript 声明（默认且唯一格式） | 契约与 case/调用点证据：参数放宽，返回保持精度；TypeScript 输入走编译器自己的发射 | JS 包给 TS 编辑器 / npm 的类型 |
+| `dts` | TypeScript 声明（默认） | 契约与调用点证据：参数放宽，返回保持精度；TypeScript 输入走编译器自己的发射 | JS 包给 TS 编辑器 / npm 的类型 |
+| `guard` | 零 import ESM 运行时校验器（`validate<Ident>` / `is<Ident>` / `assert<Ident>` 及返回版） | 经共享语义入口层的契约与调用点证据；仅文档化支持子集，不支持的 entry fail-closed 并产生诊断 | 不依赖校验器运行时的运行时守卫 |
+| `schema` | zod ESM 模块（`import { z } from "zod";`、`<Ident>Args` / `<Ident>Return`） | 同一语义入口层；不支持的 entry 变 `z.never()` 并产生诊断；`zod` 运行时由消费方提供 | API 边界的 zod schema |
+| `standard` | 零 import ESM Standard Schema v1 对象（`<Ident>Args` / `<Ident>Return` 带 `~standard`） | 同一语义入口层；不支持的 entry fail-closed 并产生诊断 | Standard Schema v1 消费方 |
+
+## 运行时校验器（`--format guard|schema|standard`）
+
+`guard`、`schema` 与 `standard` 与 `dts` 共享同一语义入口准备路径：契约与调用点证据只解析一次，各投影包只渲染自己的语法。`--out` 落盘 `<stem>.nudo.guard.js`、`<stem>.nudo.schema.js` 与 `<stem>.nudo.standard.js`；stdout 打印同一生成源码模块（不含 module marker）。
+
+任何不支持的 entry 都会产生投影诊断（`guard-unsupported` / `schema-unsupported` / `standard-unsupported`，或 `*-invalid-entry`）。命令把诊断上屏到 stderr（或放进 `--json` 文档），退出 `1`，且不发布任何产物 —— stdout 保持为空、`--out` 不写文件。`--include-return off` 省略返回校验器/schema；`--dialect zod` 仅对 `schema` 有效（dialect 固定为 `zod`）。`--json` 输出 `{ file, format, dialect?, diagnostics[], entries[], written? }`。
 
 ## 契约先行：从侧车生成声明
 
@@ -113,12 +122,12 @@ nudo 通道的产物是**观测视图**：可能比它替代的注解更不精�
 
 | | `nudo check` | `nudo export` |
 |---|---|---|
-| 角色 | Abs 上的静态蕴含门禁 | 出货 `.d.ts` 声明：tsc 自己的发射（TypeScript 输入）或观测投影（JS 输入） |
+| 角色 | Abs 上的静态蕴含门禁 | 出货 `.d.ts` 声明（TypeScript 输入走 tsc 自己的发射，JS 输入走观测投影）与 `guard` / `schema` / `standard` 运行时校验器 |
 | 方向 | 读源码 + 契约 | 写产物；没人把它们读回来 |
-| 失败形态 | L1/L2 错误退出 `1` | usage / IO 错误、dts 权威失败（fail-closed）、或 nudo 通道 `.d.ts` 被判无效时退出 `1` |
+| 失败形态 | L1/L2 错误退出 `1` | usage / IO 错误、dts 权威失败（fail-closed）、nudo 通道 `.d.ts` 被判无效、或任何投影诊断时退出 `1` |
 | watch | 支持 `--watch` | 一次性出货命令 |
 
-Abs 只算一次；`check` 门禁它，`export` 出货声明产物（其中视图来自 Abs，但 tsc 通道的 `.d.ts` 是编译器自己的文本）。绝不把投影当作第二套类型语言 —— 改源码契约或代码，再重新 export。
+Abs 只算一次；`check` 门禁它，`export` 出货投影产物（其中视图来自 Abs，但 tsc 通道的 `.d.ts` 是编译器自己的文本）。绝不把投影当作第二套类型语言 —— 改源码契约或代码，再重新 export。
 
 ## 分工
 
@@ -128,7 +137,7 @@ Abs 只算一次；`check` 门禁它，`export` 出货声明产物（其中视�
 | 什么 | *进入*数据的形状 | 对*计算*结果的 Pred 义务 + 入口 throws |
 | 真理 | schema 对象 | Abs（`shape × term × pred × conf`） |
 
-把 schema 库留在不可信数据进入的边缘——`nudo export` 发射 `.d.ts` 声明，不是运行时校验器。Nudo 门禁内部计算（`x>0` ⇒ `x+1>1`）、L1 契约与 L2 入口 may-throw；schema 与 Nudo 作为两道独立门禁组合，任何一方都不是第二套类型语言。
+把 schema 库留在不可信数据进入的边缘——`nudo export` 可以从同一语义层投影 `.d.ts` 声明与运行时校验器（`guard` / `schema` / `standard`），但它们只覆盖文档化的支持子集，不支持的 entry 会 fail-closed 并产生诊断。Nudo 门禁内部计算（`x>0` ⇒ `x+1>1`）、L1 契约与 L2 入口 may-throw；schema 与 Nudo 作为两道独立门禁组合，任何一方都不是第二套类型语言。
 
 Nudo 的诚实边界（以及什么时候*不要*用它）：[竞争格局](./competitive-landscape.md)。
 
@@ -163,7 +172,7 @@ jobs:
 }
 ```
 
-`export` 成功退出 `0`；usage / IO 错误、dts 权威失败（不落盘）、或 nudo 通道 `.d.ts` 未过有效性闸门时退出 `1` —— 它不会重跑契约门禁。与 `check` 配对（固化了 `call@` 用例时可再加 `health`）。流水线用的机器可读事实来自 `nudo check --json` / `nudo test --json`——见 [CLI 参考](../api/cli-reference.md#nudo-check)。配方：[Recipes](./recipes.md)。
+`export` 成功退出 `0`；usage / IO 错误、dts 权威失败（不落盘）、nudo 通道 `.d.ts` 未过有效性闸门、或任何投影诊断（不打印也不落盘）时退出 `1` —— 它不会重跑契约门禁。与 `check` 配对（固化了 `call@` 用例时可再加 `health`）。流水线用的机器可读事实来自 `nudo check --json` / `nudo test --json`——见 [CLI 参考](../api/cli-reference.md#nudo-check)。配方：[Recipes](./recipes.md)。
 
 ## 采用备注
 

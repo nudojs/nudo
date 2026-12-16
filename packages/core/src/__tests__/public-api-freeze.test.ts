@@ -144,7 +144,7 @@ describe("public-api freeze — export name snapshot", () => {
     );
     const algebraTypes = new Set(snap.algebra.types);
     const extraTypes = snap.core.types.filter((n) => !algebraTypes.has(n));
-    expect(new Set(extraTypes)).toEqual(new Set(["Environment", "MockHelper"]));
+    expect(new Set(extraTypes)).toEqual(new Set(["Environment", "MockHelper", "StripOptions"]));
   });
 
   it("snapshot stays sorted and duplicate-free", () => {

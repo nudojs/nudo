@@ -2,16 +2,10 @@
  * AST 辅助：函数入口（语义索引入口表的投影）/ 形参 / 定位 / 节点 Abs 表。
  * 自 analyzer.ts 机械拆出。
  */
-import type { Node, Statement, ClassDeclaration, File } from "@babel/types";
+import type { Node } from "@babel/types";
 import traverse from "@babel/traverse";
-// ADR 0001 阶段 1 · 切片 2：service 的入口面只读消费 core 的绑定索引
-// （`buildSemanticIndex` 的入口表 / CJS 对象导出成员事实）。
-// 方向 service → core/internal 已允许（kernel-merge.md「绑定索引层」）。
-import {
-  buildSemanticIndex,
-  type EntryInfo,
-  type UnnamedExportMember,
-} from "@nudojs/core/internal";
+// ADR 0001 阶段 1 · 切片 2：service 的入口面统一经 entry-face 只读消费
+// core 语义索引（方向 service → core/internal，见 kernel-merge.md「绑定索引层」）。
 import {
   type Abs,
   type Environment,
@@ -25,19 +19,15 @@ import {
   boolLit,
 } from "@nudojs/core";
 import {
-  programBody,
   getDeclarations,
   getDeclaratorInit,
   getFirstDeclaratorId,
-  getExpressionStatementExpression,
   unwrapExport,
-  asAssignmentExpression,
   fnOrClassIdLoc,
-  isModuleExportsMember,
-  methodFunctionNode,
   unwrapDefaultExport,
 } from "@nudojs/parser";
 import type { BindingInfo, SourceLocation } from "./analyzer-types.ts";
+import { topLevelBindingDeclsOf } from "./entry-face.ts";
 
 export function locFromNode(node: Node): SourceLocation {
   return {
@@ -212,221 +202,21 @@ export function fnNameLoc(node: Node, fallback: SourceLocation): SourceLocation 
   return fallback;
 }
 
-export function isFnExprValue(node: Node | null | undefined): node is Node {
-  return !!node && (node.type === "FunctionExpression" || node.type === "ArrowFunctionExpression");
-}
-
-export function namedFnExprId(node: Node): string | null {
-  return node.type === "FunctionExpression" && node.id ? node.id.name : null;
-}
-
-/** `module.exports` — the only assignment target carrying no stable name of its own. */
-export function isModuleExportsTarget(node: Node): boolean {
-  return node.type === "MemberExpression" && !node.computed && isModuleExportsMember(node);
-}
-
-/** Rightmost value of a chained assignment (`a = b = fn` → fn). */
-export function deepestAssignValue(expr: Node): Node | null {
-  let cur: Node | null | undefined = expr;
-  while (cur) {
-    const assign = asAssignmentExpression(cur);
-    if (!assign) break;
-    cur = assign.right;
-  }
-  return cur ?? null;
-}
-
-/**
- * 顶层函数入口——case 合成 / dts / export / test 面的入口来源。它是语义索引
- * 入口表（core `buildSemanticIndex(ast).entryInfos`，与 `check` 的签名面同源）在
- * service 分析面上的**投影**：「什么算入口」只在索引一处裁定，这里没有登记
- * 规则，只做形状适配：
- *
- * - 名字 / 顺序 = 入口表的登记序；入口表按名唯一 ⇒ 同名只出现一次。
- * - 类名入口（`class` / `class-value`）不是函数 ⇒ 不投影；它们的方法在入口表
- *   里是 `C.m` 项（`export const svc = new Svc()` ⇒ `Svc.m`、匿名默认导出类 ⇒
- *   `default.m`、CJS 类槽 ⇒ `C.m`），与声明式导出同类同口径。
- * - 别名槽（`exports.greet = boom`，右值是引用）没有自己的函数节点 ⇒ 不投影：
- *   boom 按它的绑定名分析，greet 不是另一个函数。
- * - `noDeclaration` 只有函数声明是 false（dts 有稳定的声明形态）；其余 true
- *   （见 FunctionAnalysis）。
- * - `assignedName` 是求值按入口名未命中时的回退名：具名 `export default function f`
- *   的导出槽 `default`、CJS 槽 / 对象属性上具名函数表达式的内层 id、对象方法
- *   的键。
- *
- * Member / class-method calls are recorded as `Class.method` / bare `method`
- * (see `$invoke` noteEvalCallRecord) and synthesize `call@` the same way.
- */
-export function collectTopLevelFunctions(
-  ast: Node,
-): { name: string; node: Node; stmt: Node; noDeclaration: boolean; assignedName?: string }[] {
-  const results: { name: string; node: Node; stmt: Node; noDeclaration: boolean; assignedName?: string }[] = [];
-  if (ast.type !== "File") return results;
-  for (const entry of buildSemanticIndex(ast).entryInfos) {
-    const node = analyzableNodeOf(entry);
-    if (!node) continue;
-    const assignedName = fallbackNameOf(entry);
-    results.push({
-      name: entry.name,
-      node,
-      stmt: entry.stmt as Node,
-      noDeclaration: entry.form !== "function",
-      ...(assignedName ? { assignedName } : {}),
-    });
-  }
-  return results;
-}
-
-/**
- * 导出可达对象 / 类上键不能静态定名的可调用成员（core 索引事实
- * `unnamedExportMembers`，与 check 面同源）：没有入口名 ⇒ 不在入口表里
- * （没有签名、没有函数级分析）。分析面据此上屏 `nudo:unnamed-entry`。
- */
-export function collectUnnamedExportMembers(ast: Node): readonly UnnamedExportMember[] {
-  return ast.type === "File" ? buildSemanticIndex(ast).unnamedExportMembers : [];
-}
-
-/** 类名入口（`class` / `class-value`）：`new C()` 面，不是函数。 */
-export function isClassNameEntry(form: EntryInfo["form"]): boolean {
-  return form === "class" || form === "class-value";
-}
-
-/**
- * 类名入口的类节点（`ClassDeclaration` / `ClassExpression`）：裸声明、
- * `export class` / `export default class` / `export const C = class {…}` /
- * `class C{}; export { C }` / 匿名默认导出类（入口名 `default`）——「哪个
- * 名字是哪个类」只在语义索引的入口表里裁定（与 check 面的类入口同源）。
- * 入口表里没有（依赖模块的类 / 非顶层类）⇒ undefined。
- */
-export function classNodeOfName(ast: Node, clsName: string): Node | undefined {
-  if (ast.type !== "File") return undefined;
-  const entry = buildSemanticIndex(ast).entryInfos.find(
-    (e) => e.name === clsName && isClassNameEntry(e.form),
-  );
-  const node = entry?.node as Node | undefined;
-  return node?.type === "ClassDeclaration" || node?.type === "ClassExpression" ? node : undefined;
-}
-
-/**
- * 类的显式构造器方法节点（类体里 `kind === "constructor"` 的 `ClassMethod`）。
- * 无显式构造器 ⇒ undefined（默认构造器无参）。
- */
-export function classConstructorNodeOf(clsNode: Node | undefined): Node | undefined {
-  const body = clsNode?.type === "ClassDeclaration" || clsNode?.type === "ClassExpression"
-    ? (clsNode.body as { body?: unknown[] } | undefined)?.body
-    : undefined;
-  for (const m of body ?? []) {
-    const mem = m as Node & { kind?: string };
-    if (mem.type === "ClassMethod" && mem.kind === "constructor") return mem;
-  }
-  return undefined;
-}
-
-/**
- * 入口在分析面上的函数节点：函数声明 / 函数值原样；对象方法取方法节点、对象
- * 属性取它的函数值；类方法取方法函数节点。类名入口与没有自己函数节点的别名槽
- * （`exports.greet = boom`）不是可分析的函数 ⇒ null。
- */
-function analyzableNodeOf(entry: EntryInfo): Node | null {
-  const node = entry.node as Node;
-  if (isClassNameEntry(entry.form)) return null;
-  switch (entry.form) {
-    case "class-method":
-    case "class-value-method":
-      return (methodFunctionNode(node) as Node | undefined) ?? null;
-    case "object-member":
-    case "object-member-indirect":
-    case "object-member-collision":
-      return node.type === "ObjectProperty" ? ((node.value as Node | undefined) ?? null) : node;
-    case "cjs-slot":
-      return isFnExprValue(node) ? node : null;
-    default:
-      return node;
-  }
-}
-
-/**
- * 求值按入口名未命中时的回退名（见 {@link collectTopLevelFunctions}）。
- * Bug 997：导出槽名优先——具名函数表达式的内层 id（`function inner()`）不是
- * 导出槽名，取它会让侧车契约整个不绑定（键查不到 ⇒ L1 门禁假绿）+ 签名表里
- * 导出符号消失；内层 id 只在它确实不同于入口名时作回退。
- */
-function fallbackNameOf(entry: EntryInfo): string | undefined {
-  const node = entry.node as Node;
-  const innerIdIfDifferent = (value: Node | null | undefined): string | undefined => {
-    const id = isFnExprValue(value) ? namedFnExprId(value) : null;
-    return id && id !== entry.name ? id : undefined;
-  };
-  switch (entry.form) {
-    case "function":
-      // 具名 default 导出（`export default function f`）：入口名 = 本地名 f，
-      // 模块的导出槽是 "default"（本地名不是导出名）
-      return entry.stmt.type === "ExportDefaultDeclaration" ? "default" : undefined;
-    case "object-member":
-    case "object-member-indirect":
-    case "object-member-collision":
-      return node.type === "ObjectMethod"
-        ? entry.name
-        : node.type === "ObjectProperty"
-          ? innerIdIfDifferent(node.value)
-          : undefined;
-    case "cjs-function":
-    case "cjs-slot":
-      return innerIdIfDifferent(node);
-    default:
-      return undefined;
-  }
-}
-
-/** The function value of the file's single `module.exports = <function>`
- * top-level assignment, when there is exactly one. Assigning module.exports
- * replaces the whole exports object, so such a file exports exactly that one
- * function and usage-site records may reach it under any re-export name —
- * matching by targetModule alone is then unambiguous. Returns null for
- * multi-export shapes (no such assignment, several, or `module.exports =
- * {...}`), where a name/alias match is still required so sibling functions
- * don't get misattributed. */
-export function findSingleModuleExportsFunction(ast: Node): Node | null {
-  if (ast.type !== "File") return null;
-  let found: Node | null = null;
-  for (const stmt of programBody(ast)) {
-    const expr = getExpressionStatementExpression(stmt);
-    if (expr?.type !== "AssignmentExpression") continue;
-    const fn = deepestAssignValue(expr);
-    if (!isFnExprValue(fn)) continue;
-    let targetsModuleExports = false;
-    let cur: Node | null | undefined = expr;
-    while (cur) {
-      const assign = asAssignmentExpression(cur);
-      if (!assign) break;
-      if (isModuleExportsTarget(assign.left as Node)) {
-        targetsModuleExports = true;
-        break;
-      }
-      cur = assign.right;
-    }
-    if (!targetsModuleExports) continue;
-    if (found) return null; // a second `module.exports = fn` → ambiguous
-    found = fn;
-  }
-  return found;
-}
-
-/**
- * CJS 对象字面量导出的**可调用成员键**（`module.exports = { h(){} }` → `{"h"}`）。
- *
- * BUG-045：这类成员既不是模块作用域绑定，也不是顶层导出槽 —— 按名取必然落空
- * （求值面 ⇒ `unknown` ⇒ dts/schema/guard 三方言一起退化，guard 变 `return true`）。
- * 入口表（{@link collectTopLevelFunctions} 的投影）与 core 的导出槽解析
- * （`algebra/contract/export-slot.ts` 的 `cjsMemberSlotsOf`）都以**成员键**为口径
- * ⇒ 求值面按同一份事实派发成员调用，三面才同源：语义索引的
- * `cjsObjectExportMembers`（spread 展开后 last-wins 的最终可调用成员，含 const
- * 计算键 / 无表达式的模板字面量键）。
- */
-export function cjsObjectExportMemberNames(ast: Node): Set<string> {
-  if (ast.type !== "File") return new Set<string>();
-  return new Set(buildSemanticIndex(ast).cjsObjectExportMembers);
-}
+// 入口 / 类 / CJS / 无名导出成员面统一经 entry-face 适配 core 语义索引；
+// 这里只保留既有导出路径（签名与顺序不变）。
+export {
+  isFnExprValue,
+  namedFnExprId,
+  isModuleExportsTarget,
+  deepestAssignValue,
+  collectTopLevelFunctions,
+  collectUnnamedExportMembers,
+  isClassNameEntry,
+  classNodeOfName,
+  classConstructorNodeOf,
+  findSingleModuleExportsFunction,
+  cjsObjectExportMemberNames,
+} from "./entry-face.ts";
 
 export function collectBindings(
   ast: Node,
@@ -435,34 +225,20 @@ export function collectBindings(
   absBinds?: Map<string, Abs>,
 ): void {
   if (ast.type !== "File") return;
-  const setBinding = (name: string, loc: SourceLocation): void => {
-    const absVal = absBinds?.get(name) ?? absUnknown;
-    bindings.set(name, {
-      abs: absVal,
-      loc,
+  // 绑定表 = 语义索引顶层值声明事实的投影（不再另行遍历 Program.body）。
+  // 既有输出口径原样保留：
+  // - 只收直接标识符绑定（解构绑定形态为 pattern / shorthand ⇒ 跳过）；
+  // - 只收直接语句与 `export` 具名声明包装（`export default` 包装的具名声明
+  //   不进表）；
+  // - 同名后写覆盖前写（Map.set 保持首次登记序）。
+  for (const decl of topLevelBindingDeclsOf(ast)) {
+    if (decl.form !== "name") continue;
+    if (decl.statement.type === "ExportDefaultDeclaration") continue;
+    bindings.set(decl.name, {
+      abs: absBinds?.get(decl.name) ?? absUnknown,
+      loc: locFromNode(decl.declaration),
     });
-  };
-  const walk = (body: Statement[]): void => {
-    for (const stmt of body) {
-      if (stmt.type === "FunctionDeclaration" && stmt.id) {
-        setBinding(stmt.id.name, locFromNode(stmt));
-      }
-      if (stmt.type === "VariableDeclaration") {
-        for (const decl of stmt.declarations) {
-          if (decl.id.type === "Identifier") {
-            setBinding(decl.id.name, locFromNode(decl));
-          }
-        }
-      }
-      if (stmt.type === "ClassDeclaration" && stmt.id) {
-        setBinding(stmt.id.name, locFromNode(stmt));
-      }
-      if (stmt.type === "ExportNamedDeclaration" && stmt.declaration) {
-        walk([stmt.declaration]);
-      }
-    }
-  };
-  walk(programBody(ast));
+  }
 }
 
 export function nullLitAbs(): Abs {

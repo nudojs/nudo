@@ -12,6 +12,8 @@ import { anonDefaultLocalName } from "@nudojs/service/emit";
 export type ExportStdoutParts = {
   /** dts 面模块块 */
   dtsChunks: readonly string[];
+  /** guard / schema / standard 生成模块（原样上屏，不加模块 marker、不改写） */
+  projectionChunks?: readonly string[];
 };
 
 /**
@@ -138,7 +140,12 @@ function ambientizeDtsSegment(text: string): string {
 
 /** 投影面文本块（有序）：每块独立上屏（各自一行尾换行）。 */
 export function stdoutChunks(parts: ExportStdoutParts): string[] {
-  return parts.dtsChunks.map(ambientizeDtsSegment);
+  const chunks = parts.dtsChunks.map(ambientizeDtsSegment);
+  for (const chunk of parts.projectionChunks ?? []) {
+    // 生成模块自带末尾换行；console.log 再补一个换行 ⇒ 先去掉一个，保持单行尾。
+    chunks.push(chunk.endsWith("\n") ? chunk.slice(0, -1) : chunk);
+  }
+  return chunks;
 }
 
 /** 投影面上屏（各块独立 `console.log`）。 */

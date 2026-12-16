@@ -22,6 +22,7 @@
 | `check-aliases.mjs` | `@nudojs/*` workspace 别名漂移门禁（`--write` 重新生成） | `lint:hygiene` |
 | `check-changeset-notes.mjs` | changeset 标注口径门禁 | `lint:hygiene` |
 | `check-core-subdomains.mjs` | `core/algebra` 顶层文件数与子域目录冻结 | `lint:hygiene` |
+| `check-service-emit-deps.mjs` | `service/src/emit` 相对导入零循环 / 零自导入门禁 | `lint:hygiene` |
 | `check-corpus-freshness.mjs` | 真实包语料安装版本 ↔ npm latest 新鲜度提醒 | `docs/check-real-packages.md` 的刷新义务 |
 | `check-diff-face.mjs` | 加法预算门禁（源码净增 / 新增源码与测试文件 + PR 任务书完整性） | `.github/workflows/ci.yml`（pull_request）、`check:diff-face` |
 | `check-external-links.mjs` | 站点外链周检（不进 PR 门禁） | `.github/workflows/docs-links.yml` |

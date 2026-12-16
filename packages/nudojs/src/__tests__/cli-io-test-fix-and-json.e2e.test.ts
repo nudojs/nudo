@@ -128,19 +128,18 @@ export function b() { return a(); }
 
 
 // ---------------------------------------------------------------------------
-// rest 参数在 zod / standard 面是**一层**数组
+// rest 参数在 dts 面是**一层**数组
 // ---------------------------------------------------------------------------
-describe("rest 参数在 zod / standard 面是**一层**数组", () => {
+describe("rest 参数在 dts 面是**一层**数组", () => {
 /**
- * `export --format all` 把 rest 参数投影成「**数组的数组**」，
- * 而 dts 面是单数组 ⇒ 同一份产物集里两个方言给出不同的接受集。
+ * rest 参数必须投影成单层数组 `...rest: unknown[]`（不是 `unknown[][]`）。
  *
- * 根因：`observedRestAbs` 按「rest 位之后每个实参一个槽」遍历 `argAbs`，但
- * 入口见证（`entry@`）把剩余参数编码成**一个数组实参** ⇒ 那个数组被当成
- * 「单个 rest 实参」再包一层。
+ * 根因：按「rest 位之后每个实参一个槽」遍历 `argAbs` 时，入口见证（`entry@`）
+ * 把剩余参数编码成**一个数组实参** ⇒ 那个数组会被当成「单个 rest 实参」
+ * 再包一层。
  *
- * 钉：zod / standard 的 rest 槽是**一层**数组（`z.array(z.unknown())` /
- * `{"k":"arr","element":{"k":"unknown"}}`），与 dts 的 `...rest: unknown[]` 同形。
+ * 钉：dts 的 rest 参数是**一层**数组（`...rest: unknown[]`），不是
+ * `...rest: unknown[][]`。
  */
 
 
@@ -852,19 +851,15 @@ export function double(x) {
 
 
 // ---------------------------------------------------------------------------
-// dropped preds 台账标题与内容同源
+// dts 面不携带 dropped preds 台账
 // ---------------------------------------------------------------------------
-describe("dropped preds 台账标题与内容同源", () => {
+describe("dts 面不携带 dropped preds 台账", () => {
 /**
- * `nudo export` 的 stdout `dropped preds` 台账恒称「not projected into
- * zod」⇒ `--format standard`（**根本没产 zod 产物**）也这么写 ⇒ 误导诊断
- * （标题与内容张冠李戴）。
+ * dts 是纯类型投影，谓词不可投影时不产 `dropped preds` 台账；`--format dts`
+ * 的 stdout 不得出现该台账。
  *
- * 机制：台账**标题**取 `effectiveDialect`（`schemaDialectOf` 不看 `_format` ⇒
- * 恒 `"zod"`），而台账**内容**来自 **standard** 面的 dropped 记录 ⇒ 不同源。
- *
- * 修法（stdout 面，S5）：台账标题按**来源面**取名（standard）——zod 模块自己
- * 的台账（模块内注释）仍由 service 侧按 zod 口径出，两处标题不再同名重复。
+ * 钉：带不可投影谓词（`finite()`）的输入用 `--format dts` 导出 ⇒ stdout
+ * 不含 `dropped preds`。
  */
 
 

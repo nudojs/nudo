@@ -7,7 +7,7 @@ import type { FunctionAnalysis } from "../analyzer.ts";
 import { sanitizeCommentText } from "@nudojs/core/internal";
 import { absToTSTypeIr } from "./dts-context.ts";
 import { isNoInfoType } from "./dts-text.ts";
-import type { DtsContractFace, MainSignature } from "./dts-generator.ts";
+import type { DtsContractFace, MainSignature } from "./dts-signature.ts";
 
 export function generateJSDoc(fn: FunctionAnalysis, sig: MainSignature): string {
   if (fn.cases.length === 0) return "";

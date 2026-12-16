@@ -20,17 +20,51 @@ import {
 } from "../commands/export/dts-authority.ts";
 import type { EffectiveContract } from "@nudojs/core";
 import type { FunctionAnalysis } from "@nudojs/service";
-import { EXPORT_FORMATS, normalizeExportFormat } from "../export-format.ts";
+import {
+  EXPORT_FORMATS,
+  normalizeExportFormat,
+  normalizeIncludeReturn,
+  normalizeSchemaDialect,
+} from "../export-format.ts";
 
 describe("normalizeExportFormat", () => {
   it.each(EXPORT_FORMATS)("accepts %s", (f) => {
     expect(normalizeExportFormat(f)).toBe(f);
   });
 
-  it.each(["", "Schema", "dts2", "alll", "json", "zod", "ts"])(
+  it.each(["", "Schema", "dts2", "alll", "all", "json", "zod", "ts"])(
     "rejects %s",
     (f) => {
       expect(normalizeExportFormat(f)).toBeUndefined();
+    },
+  );
+});
+
+describe("normalizeSchemaDialect", () => {
+  it("defaults to zod and accepts explicit zod", () => {
+    expect(normalizeSchemaDialect(undefined)).toBe("zod");
+    expect(normalizeSchemaDialect("zod")).toBe("zod");
+  });
+
+  it.each(["", "Zod", "standard", "ts", "json"])(
+    "rejects %s",
+    (f) => {
+      expect(normalizeSchemaDialect(f)).toBeUndefined();
+    },
+  );
+});
+
+describe("normalizeIncludeReturn", () => {
+  it("defaults to on and normalizes on/off", () => {
+    expect(normalizeIncludeReturn(undefined)).toBe(true);
+    expect(normalizeIncludeReturn("on")).toBe(true);
+    expect(normalizeIncludeReturn("off")).toBe(false);
+  });
+
+  it.each(["", "ON", "true", "false", "1", "yes"])(
+    "rejects %s",
+    (f) => {
+      expect(normalizeIncludeReturn(f)).toBeUndefined();
     },
   );
 });

@@ -1,0 +1,5 @@
+{
+  "name": "migrate-unsupported-jsx",
+  "private": true,
+  "type": "module"
+}

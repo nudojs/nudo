@@ -107,6 +107,19 @@ importers:
         specifier: workspace:*
         version: link:../core
 
+  packages/guard:
+    dependencies:
+      '@nudojs/core':
+        specifier: workspace:*
+        version: link:../core
+      '@nudojs/service':
+        specifier: workspace:*
+        version: link:../service
+    devDependencies:
+      '@types/node':
+        specifier: ^26.6.11
+        version: 26.6.11
+
   packages/harvester:
     dependencies:
       '@babel/types':
@@ -157,6 +170,34 @@ importers:
         specifier: ^26.6.11
         version: 26.6.11
 
+  packages/migrate:
+    dependencies:
+      '@babel/generator':
+        specifier: ^8.1.5
+        version: 8.1.5
+      '@babel/parser':
+        specifier: ^8.1.5
+        version: 8.1.5
+      '@babel/types':
+        specifier: ^8.1.5
+        version: 8.1.5
+      '@nudojs/core':
+        specifier: workspace:*
+        version: link:../core
+      '@nudojs/parser':
+        specifier: workspace:*
+        version: link:../parser
+      '@nudojs/service':
+        specifier: workspace:*
+        version: link:../service
+      commander:
+        specifier: ^15.1.0
+        version: 15.1.0
+    devDependencies:
+      '@types/node':
+        specifier: ^26.6.11
+        version: 26.6.11
+
   packages/nudojs:
     dependencies:
       '@babel/generator':
@@ -171,15 +212,24 @@ importers:
       '@nudojs/env':
         specifier: workspace:*
         version: link:../env
+      '@nudojs/guard':
+        specifier: workspace:*
+        version: link:../guard
       '@nudojs/harvester':
         specifier: workspace:*
         version: link:../harvester
       '@nudojs/parser':
         specifier: workspace:*
         version: link:../parser
+      '@nudojs/schema':
+        specifier: workspace:*
+        version: link:../schema
       '@nudojs/service':
         specifier: workspace:*
         version: link:../service
+      '@nudojs/standard':
+        specifier: workspace:*
+        version: link:../standard
       commander:
         specifier: ^15.1.0
         version: 15.1.0
@@ -199,6 +249,25 @@ importers:
       '@nudojs/core':
         specifier: workspace:*
         version: link:../core
+
+  packages/schema:
+    dependencies:
+      '@nudojs/core':
+        specifier: workspace:*
+        version: link:../core
+      '@nudojs/guard':
+        specifier: workspace:*
+        version: link:../guard
+      '@nudojs/service':
+        specifier: workspace:*
+        version: link:../service
+    devDependencies:
+      '@types/node':
+        specifier: ^26.6.11
+        version: 26.6.11
+      zod:
+        specifier: ^4.6.7
+        version: 4.6.7
 
   packages/service:
     dependencies:
@@ -227,6 +296,25 @@ importers:
       zod:
         specifier: ^4.6.7
         version: 4.6.7
+
+  packages/standard:
+    dependencies:
+      '@nudojs/core':
+        specifier: workspace:*
+        version: link:../core
+      '@nudojs/guard':
+        specifier: workspace:*
+        version: link:../guard
+      '@nudojs/service':
+        specifier: workspace:*
+        version: link:../service
+    devDependencies:
+      '@nudojs/schema':
+        specifier: workspace:*
+        version: link:../schema
+      '@types/node':
+        specifier: ^26.6.11
+        version: 26.6.11
 
   packages/vite-plugin:
     dependencies:

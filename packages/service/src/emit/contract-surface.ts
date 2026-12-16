@@ -30,7 +30,6 @@ import { dirname, resolve } from "node:path";
 import {
   contractParamNameSet,
   derefConstraint,
-  effectiveContract,
   formatConstraint,
   formatShape,
   formalParamSignatureNames,
@@ -44,6 +43,7 @@ import {
   TYPEOF_NAMES,
   type Abs,
   type EffectiveContract,
+  type EffectiveContractOpts,
   type FormalParam,
   type LiteralValue,
   type NudoConstraint,
@@ -60,6 +60,12 @@ import { type CallRecord } from "../evaluator/call-record.ts";
 import { defaultLoadModule, type LoadModule } from "../load-module.ts";
 import { findProjectConfig, contractConfig } from "../evaluator/config.ts";
 import { DiskCache, contractCacheKey, openDiskCache } from "../disk-cache.ts";
+import {
+  currentServiceContractFingerprintSeq,
+  ensureServiceContractFingerprints,
+  resolveServiceContract,
+  withServiceContractSession,
+} from "../contract-session.ts";
 import { collectLoadDepContents } from "../dep-contents.ts";
 
 /** loadModule 闭包依赖内容：contract 缓存键维度（含 ambient 侧车 / ESM import）。
@@ -733,12 +739,20 @@ export async function contractSurface(
   filePath: string,
   opts: ContractSurfaceOpts = {},
 ): Promise<ContractSurfaceEntry[]> {
+  return withServiceContractSession(() => contractSurfaceInSession(filePath, opts));
+}
+
+async function contractSurfaceInSession(
+  filePath: string,
+  opts: ContractSurfaceOpts,
+): Promise<ContractSurfaceEntry[]> {
   const abs = resolve(filePath);
   const source = opts.source ?? readFileSync(abs, "utf-8");
   const fromBuffer = opts.source !== undefined;
   // since 锚：收尾只排干本次打印自身产生的诊断——全量 take 会在 LSP 长驻
   // 进程的 await 窗口窃取在途 validateText 待消费诊断（接口/精化两通道同防）
   const contractSince = contractDiagCount();
+  const contractFpSeq = currentServiceContractFingerprintSeq();
   const refineSince = refineDiagCount();
   const proj = findProjectConfig(dirname(abs));
   const autoBind = opts.autoBind ?? contractConfig(proj?.config).autoBind;
@@ -810,13 +824,20 @@ export async function contractSurface(
   const codec: ConstraintCodec = { nodes: [], thunkIndex: new Map() };
   const useCache = cachedTable !== undefined;
 
-  const effectiveOf = (fnName: string): EffectiveContract | undefined =>
-    effectiveContract(source, fnName, {
-      loadModule,
-      fromFile: abs,
-      autoBind,
-      ...(proj?.projectDir ? { projectDir: proj.projectDir } : {}),
-    });
+  const contractOpts: EffectiveContractOpts = {
+    loadModule,
+    fromFile: abs,
+    autoBind,
+    ...(proj?.projectDir ? { projectDir: proj.projectDir } : {}),
+  };
+  let contractFingerprintsEnsured = false;
+  const effectiveOf = (fnName: string): EffectiveContract | undefined => {
+    if (!contractFingerprintsEnsured) {
+      contractFingerprintsEnsured = true;
+      ensureServiceContractFingerprints(source, contractOpts, contractFpSeq);
+    }
+    return resolveServiceContract(source, fnName, contractOpts);
+  };
 
   for (const fn of analysis.functions) {
     let eff: EffectiveContract | undefined;

@@ -12,7 +12,6 @@ import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { parse } from "@nudojs/parser";
 import {
   constraintToEntryAbs,
-  effectiveContract,
   formatConstraint,
   contractDiagCount,
   isNodeModulesPath,
@@ -50,6 +49,11 @@ import { isClassNameEntry } from "../analyzer-ast.ts";
 import { defaultLoadModule } from "../load-module.ts";
 import { collectSkipReturns } from "../skip-directives.ts";
 import { findProjectConfig, contractConfig } from "../evaluator/config.ts";
+import {
+  registerServiceContractFingerprints,
+  resolveServiceContract,
+  withServiceContractSession,
+} from "../contract-session.ts";
 
 export function extractFnConstraintSources(
   sidecarSrc: string,
@@ -305,12 +309,25 @@ export function deriveFromRoot(
   filePath: string,
   opts: RootDeriveOpts = {},
 ): RootDeriveResult {
+  return withServiceContractSession(() => deriveFromRootInSession(filePath, opts));
+}
+
+function deriveFromRootInSession(
+  filePath: string,
+  opts: RootDeriveOpts,
+): RootDeriveResult {
   const abs = resolve(filePath);
   const source = readFileSync(abs, "utf-8");
   const since = contractDiagCount();
-  const autoBind =
-    opts.autoBind ?? contractConfig(findProjectConfig(dirname(abs))?.config).autoBind;
+  const proj = findProjectConfig(dirname(abs));
+  const autoBind = opts.autoBind ?? contractConfig(proj?.config).autoBind;
   const loadModule = opts.loadModule ?? defaultLoadModule;
+  const contractOpts = {
+    loadModule,
+    fromFile: abs,
+    autoBind,
+    ...(proj?.projectDir ? { projectDir: proj.projectDir } : {}),
+  };
   const sidecarPath = sidecarPathOf(abs);
   const sidecarSrc =
     existsSync(sidecarPath) && !isNodeModulesPath(sidecarPath)
@@ -324,8 +341,11 @@ export function deriveFromRoot(
     params: Array<{ name: string; constraint: NudoConstraint; src?: ConstraintSourceExpr }>;
   }> = [];
 
+  if (fnNames.length > 0) {
+    registerServiceContractFingerprints(source, contractOpts);
+  }
   for (const fn of fnNames) {
-    const eff = effectiveContract(source, fn, { loadModule, fromFile: abs, autoBind });
+    const eff = resolveServiceContract(source, fn, contractOpts);
     if (!eff || eff.source !== "handwritten") continue;
     roots.push(fn);
     const sources = sidecarSrc

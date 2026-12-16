@@ -413,8 +413,8 @@ describe("产物面不得发布 internal 槽", () => {
  * 字段、`"@@iterator"` 是 **symbol 键**协议槽——按字符串键发布是错的）。
  * 私有字段还会进 `declare class` 的类体。
  *
- * 判据与 core 三面**同款**（`format.ts` 投影面 / `projection.ts` 约束面 /
- * `denote.ts` guard 面）：`Slot.internal` 为 true 且键**不是**规范数组下标 ⇒
+ * 判据与 core 三面**同款**（`format.ts` 投影面 / `contract/projection.ts`
+ * 约束面 / `denote.ts` guard 面）：`Slot.internal` 为 true 且键**不是**规范数组下标 ⇒
  * 该槽对属性 introspection 不可见 ⇒ 不进产物面。规范数组下标槽是例外（族 01
  * 口径：生成器的数字下标槽承载元素域）。
  *
@@ -517,9 +517,8 @@ function moduleDts(source: string, fn: unknown): string {
 // 固化的无断言见证不独占返回面
 // ---------------------------------------------------------------------------
 describe("固化的无断言见证不独占返回面", () => {
-// emit--frozen-observation-type-face.part.ts —
 // `nudo test --freeze` 固化的**无断言**见证**接管了整个函数的返回面**
-// ⇒ zod / guard / dts 全变成「单次调用点字面量」，且与 `nudo check` 自相矛盾。
+// ⇒ dts 返回面变成「单次调用点字面量」，且与 `nudo check` 自相矛盾。
 //
 // 事实（探针 tmp/probe/fix-r25-s9/engine-511.ts 实测）：
 // | 源 | combinedAbs（返回面） | cases |
@@ -534,7 +533,7 @@ describe("固化的无断言见证不独占返回面", () => {
 // entry@/call@ 合成（`SynthCandidate.domainOnly` 隔离其调用点证据），
 // 返回面由**推断域**承担 ⇒ 见证不再独占返回面。
 // - `packages/service/src/emit/domain-cases.ts`
-// 产物面（dts / zod / standard / guard）的域证据只吃「合成证据 +
+// dts 产物面的域证据只吃「合成证据 +
 // **带断言**的声明」；无断言的 case 指令是见证、不是域声明。
 // - `packages/nudojs/src/commands/export.ts`
 // `fn.combinedAbs ?? caseResults[0]?.abs` 的兜底不再拿无断言的观测值当返回面。
@@ -949,9 +948,9 @@ describe("—— dts 槽位可选性", () => {
  *
  * 症状（旧口径 `k: T | undefined`）：
  * - TS 里 `{ id: number | undefined }` 是「**键必需**、值可为 undefined」；
- * 「键可省略」只有 `k?: T` 能表达 ⇒ 投影比契约 / zod / standard / check
- * 四个面都**严**（one-way 投影不得更严 ⇒ 方向反了）。
- * - 消费方按契约/zod 放行的值（缺可选键）在 `.d.ts` 下吃 TS2345 / TS2741。
+ * 「键可省略」只有 `k?: T` 能表达 ⇒ 投影比契约 / check 面都**严**
+ * （one-way 投影不得更严 ⇒ 方向反了）。
+ * - 消费方按契约 / check 面放行的值（缺可选键）在 `.d.ts` 下吃 TS2345 / TS2741。
  * - 同一份产物内部口径相反：顶层形参用 `?`，嵌套字段不用。
  *
  * 修法：`absToTSType` 的 obj 分支把 optional 槽渲染成 `k?: T`。
@@ -984,7 +983,7 @@ describe("— dts 槽位可选性", () => {
     const dts = "export declare function f(o: { id?: number }): number;\n";
     const check = tscNoEmitChecked({
       "mod.d.ts": dts,
-      // 契约 / zod / standard / check 四个面都放行 `{ o: {} }`
+      // 契约 / check 面都放行 `{ o: {} }`
       "use.ts": 'import { f } from "./mod.js";\nexport const r = f({});\n',
     });
     expect(check.ok, check.stderr).toBe(true);

@@ -1,0 +1,5 @@
+{
+  "name": "migrate-unsupported-decorator",
+  "private": true,
+  "type": "module"
+}

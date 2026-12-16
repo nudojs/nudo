@@ -39,8 +39,11 @@ export const SRC_TSCONFIG = `${JSON.stringify(
         "@nudojs/core": [join(repoRoot, "packages/core/src")],
         "@nudojs/core/exec": [join(repoRoot, "packages/core/src/algebra/exec/index.ts")],
         "@nudojs/core/internal": [join(repoRoot, "packages/core/src/internal.ts")],
+        "@nudojs/guard": [join(repoRoot, "packages/guard/src")],
         "@nudojs/parser": [join(repoRoot, "packages/parser/src")],
+        "@nudojs/schema": [join(repoRoot, "packages/schema/src")],
         "@nudojs/service": [join(repoRoot, "packages/service/src")],
+        "@nudojs/standard": [join(repoRoot, "packages/standard/src")],
         "@nudojs/service/emit": [join(repoRoot, "packages/service/src/emit/index.ts")],
         "@nudojs/service/evaluator": [
           join(repoRoot, "packages/service/src/evaluator/evaluator-api.ts"),

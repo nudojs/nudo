@@ -34,18 +34,52 @@ export {
 } from "./evidence.ts";
 
 export {
+  absAllowsUndefined,
+  contractAnyPublishedAbs,
+  contractLiteralPublishedAbs,
   dropUndefinedArmAbs,
   isCollapsibleTuple,
+  isContractAnyAbs,
   isDeclaredAnyAbs,
   isEmptyTupleShape,
+  isNoInfoAbs,
   isOptionalParamSlot,
   isWidenableLiteralAbs,
   optionalContractParamRenderAbs,
   optionalSlotPrototypeCollision,
+  optionalSlotValueAbs,
+  predicateLiteralValues,
   publishesDeclaredAnyAbs,
+  restParamBindingAbs,
+  unifyHofWithContract,
   type OptionalParamSlotInput,
   type TupleShapeView,
 } from "./decisions.ts";
+
+export {
+  bindingPatternText,
+  contractParamMap,
+  declaredParams,
+  getParamName,
+  insertNestedSlot,
+  lookupContractSlot,
+  paramDefaultType,
+  patternNameFromPaths,
+  patternObservedKeys,
+  type ContractSlot,
+  type DeclaredParam,
+} from "./param-slots.ts";
+
+export {
+  resolveEntrySemantics,
+  resolveEntrySemanticsForContract,
+  type EntryParamSemantics,
+  type EntrySemanticRoute,
+  type EntrySemantics,
+  type EntrySignatureKind,
+} from "./entry-semantics.ts";
+
+export { normalizeProjectionAbs } from "./projection-domain.ts";
 
 export {
   contractParamFace,

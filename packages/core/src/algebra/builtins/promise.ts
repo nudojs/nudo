@@ -31,6 +31,7 @@ import { numPrim, str, boolPrim, noBody } from "./shared.ts";
 import { setPropFlags } from "./invariants.ts";
 import { NudoThrow } from "../diagnostics/nudo-throw.ts";
 import { errorTypeAbs, recordMayThrow } from "../diagnostics/may-throw.ts";
+import { createScopedStateSlot } from "../collector-scope.ts";
 
 /**
  * Bug 1126/1148：live promise 的 **pending 态**（体尚未 settle）与 **waiter
@@ -89,16 +90,6 @@ export function flushPromiseWaiters(sh: object): void {
   for (const cb of list) queuePromiseMicro(cb);
 }
 
-const promiseExecStack: number[] = [];
-
-// N1：fork 臂 = 替代路径。臂 token（parent 指针树）用于 executor settle 的
-// 路径判定——同路径（祖先链上已有 settle）顺序双 settle 是原生 first-wins
-// no-op；兄弟臂 / join 后延续的 settle 不在链上 → 独立路径首个 settle，
-// resolve/reject 通道都必须收集（不得静默丢 reject 臂 → 假确定 fulfilled）。
-const settleArmParents = new Map<number, number>();
-let settleArmCounter = 0;
-let currentSettleArm = 0;
-
 /**
  * N5：单个 executor scope 的路径面收集。arms = 本 scope 进入过的全部替代
  * 路径臂（fork/switch 臂、抽象循环条件的体臂/出口臂）；任一臂走到末端而
@@ -116,55 +107,92 @@ interface PromiseExecutorArms {
   depth: number;
 }
 
-const promiseExecArms: PromiseExecutorArms[] = [];
-// settle 事件序（token × scope 深度）——hang 快照按序切前缀
-const settleLogToken: number[] = [];
-const settleLogDepth: number[] = [];
-// N5：退出事件（fork 臂内 throw/return——延续被截断：join 后的 trailing
-// settle 不在退出路径上，只有退出点之前的路径 settle 覆盖）。clock 取
-// settleLog 长度（事件序单调）。
-const exitLogArm: number[] = [];
-const exitLogClock: number[] = [];
+/**
+ * 每分析作用域的 promise executor 路径/臂状态（栈 + token 树 + 事件序）。
+ * 顶层作用域各自独立，await 窗口内交错分析不共享路径 token / 计数。
+ */
+type PromiseExecState = {
+  execStack: number[];
+  // N1：fork 臂 = 替代路径。臂 token（parent 指针树）用于 executor settle 的
+  // 路径判定——同路径（祖先链上已有 settle）顺序双 settle 是原生 first-wins
+  // no-op；兄弟臂 / join 后延续的 settle 不在链上 → 独立路径首个 settle，
+  // resolve/reject 通道都必须收集（不得静默丢 reject 臂 → 假确定 fulfilled）。
+  settleArmParents: Map<number, number>;
+  settleArmCounter: number;
+  currentSettleArm: number;
+  execArms: PromiseExecutorArms[];
+  // settle 事件序（token × scope 深度）——hang 快照按序切前缀
+  settleLogToken: number[];
+  settleLogDepth: number[];
+  // N5：退出事件（fork 臂内 throw/return——延续被截断：join 后的 trailing
+  // settle 不在退出路径上，只有退出点之前的路径 settle 覆盖）。clock 取
+  // settleLog 长度（事件序单调）。
+  exitLogArm: number[];
+  exitLogClock: number[];
+};
+
+function createPromiseExecState(): PromiseExecState {
+  return {
+    execStack: [],
+    settleArmParents: new Map(),
+    settleArmCounter: 0,
+    currentSettleArm: 0,
+    execArms: [],
+    settleLogToken: [],
+    settleLogDepth: [],
+    exitLogArm: [],
+    exitLogClock: [],
+  };
+}
+
+const promiseExecStateSlot = createScopedStateSlot<PromiseExecState>({
+  init: createPromiseExecState,
+  publish: false,
+});
 
 function notePromiseSettle(token: number): void {
-  if (promiseExecStack.length === 0) return;
-  settleLogToken.push(token);
-  settleLogDepth.push(promiseExecStack.length);
+  const state = promiseExecStateSlot.get();
+  if (state.execStack.length === 0) return;
+  state.settleLogToken.push(token);
+  state.settleLogDepth.push(state.execStack.length);
 }
 
 /** N5：runForkArm 捕获 throw/return 时打点（executor 外零开销） */
 export function notePromiseForkExit(token: number): void {
-  if (promiseExecStack.length === 0) return;
-  exitLogArm.push(token);
-  exitLogClock.push(settleLogToken.length);
+  const state = promiseExecStateSlot.get();
+  if (state.execStack.length === 0) return;
+  state.exitLogArm.push(token);
+  state.exitLogClock.push(state.settleLogToken.length);
 }
 
 export function enterPromiseExecutorScope(): void {
-  promiseExecStack.push(0);
-  promiseExecArms.push({ arms: [], hang: null, hangSettled: null, depth: promiseExecStack.length });
+  const state = promiseExecStateSlot.get();
+  state.execStack.push(0);
+  state.execArms.push({ arms: [], hang: null, hangSettled: null, depth: state.execStack.length });
 }
 
 export function leavePromiseExecutorScope(settledArms: number[]): boolean {
-  const rec = promiseExecArms.pop() ?? null;
-  promiseExecStack.pop();
-  // 覆盖判定必须在全局 token 树清空前（外层 leave 清 settleArmParents/
-  // settle/exit 事件序——快照在 rec 内，树在模块级）
-  const unsettled = promiseArmsUnsettled(rec, settledArms);
-  if (promiseExecStack.length === 0) {
-    settleArmCounter = 0;
-    currentSettleArm = 0;
-    settleArmParents.clear();
-    settleLogToken.length = 0;
-    settleLogDepth.length = 0;
-    exitLogArm.length = 0;
-    exitLogClock.length = 0;
+  const state = promiseExecStateSlot.get();
+  const rec = state.execArms.pop() ?? null;
+  state.execStack.pop();
+  // 覆盖判定必须在 token 树清空前（外层 leave 清 settleArmParents/
+  // settle/exit 事件序——快照在 rec 内，树在作用域状态里）
+  const unsettled = promiseArmsUnsettled(state, rec, settledArms);
+  if (state.execStack.length === 0) {
+    state.settleArmCounter = 0;
+    state.currentSettleArm = 0;
+    state.settleArmParents.clear();
+    state.settleLogToken.length = 0;
+    state.settleLogDepth.length = 0;
+    state.exitLogArm.length = 0;
+    state.exitLogClock.length = 0;
   }
   return unsettled;
 }
 
 /** executor scope 是否活跃（$fork/$switch 隐式臂打点的零开销门闩） */
 export function promiseExecutorActive(): boolean {
-  return promiseExecStack.length > 0;
+  return promiseExecStateSlot.get().execStack.length > 0;
 }
 
 /**
@@ -173,16 +201,25 @@ export function promiseExecutorActive(): boolean {
  * 的 token-0 / 臂子树 settle 能证明其已 settle。executor 外零开销。
  */
 export function notePromiseExecutorHang(): void {
-  if (promiseExecStack.length === 0) return;
-  const rec = promiseExecArms[promiseExecArms.length - 1]!;
+  const state = promiseExecStateSlot.get();
+  if (state.execStack.length === 0) return;
+  const rec = state.execArms[state.execArms.length - 1]!;
   // 首个 hang 即唯一可达的悬挂点（确定性死循环之后的语句不可达）
   if (!rec.hang) {
-    rec.hang = { settleIdx: settleLogToken.length, arms: [...rec.arms], depth: promiseExecStack.length };
+    rec.hang = {
+      settleIdx: state.settleLogToken.length,
+      arms: [...rec.arms],
+      depth: state.execStack.length,
+    };
   }
 }
 
-function hangPathSettles(hang: { settleIdx: number; arms: number[]; depth: number }, scopeArms: number[]): boolean {
-  const children = armChildrenOf(scopeArms);
+function hangPathSettles(
+  state: PromiseExecState,
+  hang: { settleIdx: number; arms: number[]; depth: number },
+  scopeArms: number[],
+): boolean {
+  const children = armChildrenOf(state, scopeArms);
   const subtree = new Set<number>();
   const visit = (t: number): void => {
     subtree.add(t);
@@ -190,8 +227,8 @@ function hangPathSettles(hang: { settleIdx: number; arms: number[]; depth: numbe
   };
   for (const a of hang.arms) visit(a);
   for (let i = 0; i < hang.settleIdx; i++) {
-    if (settleLogDepth[i] !== hang.depth) continue;
-    const t = settleLogToken[i]!;
+    if (state.settleLogDepth[i] !== hang.depth) continue;
+    const t = state.settleLogToken[i]!;
     if (t === 0 || subtree.has(t)) return true;
   }
   return false;
@@ -199,10 +236,10 @@ function hangPathSettles(hang: { settleIdx: number; arms: number[]; depth: numbe
 
 /** 同 scope 臂的 children 表（parent → 臂列表；跨 scope 边不算——内层
  * executor 的 settle 不 settle 外层 promise） */
-function armChildrenOf(scopeArms: number[]): Map<number, number[]> {
+function armChildrenOf(state: PromiseExecState, scopeArms: number[]): Map<number, number[]> {
   const children = new Map<number, number[]>();
   for (const a of scopeArms) {
-    const p = settleArmParents.get(a) ?? 0;
+    const p = state.settleArmParents.get(a) ?? 0;
     const list = children.get(p);
     if (list) list.push(a);
     else children.set(p, [a]);
@@ -212,42 +249,46 @@ function armChildrenOf(scopeArms: number[]): Map<number, number[]> {
 
 /** $fork 在 executor 内发生时打点（多臂 resolve 需 join，不得 first-wins 假精确） */
 export function notePromiseExecutorFork(): void {
-  if (promiseExecStack.length > 0) {
-    promiseExecStack[promiseExecStack.length - 1]!++;
+  const state = promiseExecStateSlot.get();
+  if (state.execStack.length > 0) {
+    state.execStack[state.execStack.length - 1]!++;
   }
 }
 
 /** N1：fork 臂执行区间（runForkArm）压入新路径 token；executor 外零开销。
  * N5：token 同时记入当前 executor scope 的臂表（覆盖判定用）。 */
 export function enterPromiseForkArm(): void {
-  if (promiseExecStack.length === 0) return;
-  settleArmCounter += 1;
-  settleArmParents.set(settleArmCounter, currentSettleArm);
-  currentSettleArm = settleArmCounter;
-  const top = promiseExecArms[promiseExecArms.length - 1];
-  if (top) top.arms.push(settleArmCounter);
+  const state = promiseExecStateSlot.get();
+  if (state.execStack.length === 0) return;
+  state.settleArmCounter += 1;
+  state.settleArmParents.set(state.settleArmCounter, state.currentSettleArm);
+  state.currentSettleArm = state.settleArmCounter;
+  const top = state.execArms[state.execArms.length - 1];
+  if (top) top.arms.push(state.settleArmCounter);
 }
 
 export function leavePromiseForkArm(): void {
-  if (promiseExecStack.length === 0) return;
-  currentSettleArm = settleArmParents.get(currentSettleArm) ?? 0;
+  const state = promiseExecStateSlot.get();
+  if (state.execStack.length === 0) return;
+  state.currentSettleArm = state.settleArmParents.get(state.currentSettleArm) ?? 0;
 }
 
 /** N1：当前路径（fork 臂祖先链）上是否已有 settle——有则本次 settle 是同
  * 路径 first-wins no-op。链走穿（防御环，token 树构造上无环）视为活——
  * 收集是过近似方向（sound）。 */
 export function promiseSettlePathHas(settledArms: number[]): boolean {
-  let t = currentSettleArm;
-  for (let i = 0; i <= settleArmParents.size; i++) {
+  const state = promiseExecStateSlot.get();
+  let t = state.currentSettleArm;
+  for (let i = 0; i <= state.settleArmParents.size; i++) {
     if (settledArms.includes(t)) return true;
     if (t === 0) return false;
-    t = settleArmParents.get(t) ?? 0;
+    t = state.settleArmParents.get(t) ?? 0;
   }
   return false;
 }
 
 export function currentPromiseSettleArm(): number {
-  return currentSettleArm;
+  return promiseExecStateSlot.get().currentSettleArm;
 }
 
 /**
@@ -263,26 +304,32 @@ export function currentPromiseSettleArm(): number {
  * 悬挂（确定性死循环）：hangSettled 由 leavePromiseExecutorScope 按事件序
  * 判定（截断点之后的 post-loop settle 不算）。
  */
-function promiseArmsUnsettled(rec: PromiseExecutorArms | null, settledArms: number[]): boolean {
+function promiseArmsUnsettled(
+  state: PromiseExecState,
+  rec: PromiseExecutorArms | null,
+  settledArms: number[],
+): boolean {
   if (!rec) return false;
   if (rec.hang && rec.hangSettled === null) {
-    rec.hangSettled = hangPathSettles(rec.hang, rec.arms);
+    rec.hangSettled = hangPathSettles(state, rec.hang, rec.arms);
   }
   if (rec.hangSettled === false) return true;
   const arms = rec.arms;
   if (arms.length === 0) return false;
   const settled = new Set(settledArms);
-  const children = armChildrenOf(arms);
+  const children = armChildrenOf(state, arms);
   // 退出臂（throw/return）：延续被截断——只有退出点之前、自身/祖先/同 scope
   // 子树内的 settle 覆盖（join 后 trailing settle 不在退出路径上）
   const exitClock = new Map<number, number>();
-  for (let i = 0; i < exitLogArm.length; i++) exitClock.set(exitLogArm[i]!, exitLogClock[i]!);
+  for (let i = 0; i < state.exitLogArm.length; i++) {
+    exitClock.set(state.exitLogArm[i]!, state.exitLogClock[i]!);
+  }
   const settleBeforeOnPath = (t: number, clock: number): boolean => {
     const onPath = new Set<number>([t, 0]);
-    let a = settleArmParents.get(t) ?? 0;
+    let a = state.settleArmParents.get(t) ?? 0;
     while (a !== 0) {
       onPath.add(a);
-      a = settleArmParents.get(a) ?? 0;
+      a = state.settleArmParents.get(a) ?? 0;
     }
     const descend = (x: number): void => {
       for (const c of children.get(x) ?? []) {
@@ -292,7 +339,12 @@ function promiseArmsUnsettled(rec: PromiseExecutorArms | null, settledArms: numb
     };
     descend(t);
     for (let i = 0; i < clock; i++) {
-      if (settleLogDepth[i] === rec.depth && onPath.has(settleLogToken[i]!)) return true;
+      if (
+        state.settleLogDepth[i] === rec.depth &&
+        onPath.has(state.settleLogToken[i]!)
+      ) {
+        return true;
+      }
     }
     return false;
   };
@@ -309,13 +361,13 @@ function promiseArmsUnsettled(rec: PromiseExecutorArms | null, settledArms: numb
       r = true;
     } else {
       r = false;
-      let a = settleArmParents.get(t) ?? 0;
+      let a = state.settleArmParents.get(t) ?? 0;
       while (a !== 0) {
         if (settled.has(a)) {
           r = true;
           break;
         }
-        a = settleArmParents.get(a) ?? 0;
+        a = state.settleArmParents.get(a) ?? 0;
       }
       if (!r) {
         const kids = children.get(t);

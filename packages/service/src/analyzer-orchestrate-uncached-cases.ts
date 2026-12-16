@@ -34,7 +34,6 @@ import {
   leqAbs,
   localNamedExports,
   parseSource,
-  effectiveContract,
   extractDeclaredThrows,
   unknown as absUnknown,
   $invoke,
@@ -51,6 +50,7 @@ import {
   substPred,
   takeContractDiagsSince,
   type EffectiveContract,
+  type EffectiveContractOpts,
   type NudoConstraint,
   type Pred,
   type Shape,
@@ -80,6 +80,10 @@ import {
 import { mockSeedsToAbsMocks, mockScopeSelected, type AbsMockSeeds } from "./mock-abs.ts";
 import type { CallSiteRecord } from "./analyzer-orchestrate-calls.ts";
 import { findProjectConfig, contractConfig, analysisConfig } from "./evaluator/config.ts";
+import {
+  registerServiceContractFingerprints,
+  resolveServiceContractWithDiags,
+} from "./contract-session.ts";
 import { defaultLoadModule } from "./load-module.ts";
 import {
   buildEntryDomain,
@@ -156,16 +160,19 @@ export type UncachedCaseEnv = {
    */
   externalCallRecords?: CallRecord[];
   /**
-   * 本文件的**有效契约**（`effectiveContract`）按函数名 memo（Bug 921）。
+   * 本文件有效契约解析的会话状态（Bug 921 / M4 S5）。
    *
    * case 级 `nudo:may-throw` 的免除口径要与 check 面同口径 ⇒ 需要本函数的
-   * **已申报抛**（源码申报 ∪ 侧车 `fn.throws`）⇒ 要读侧车 ⇒ 要调
-   * `effectiveContract`。而 entry 面也调同一个函数 ⇒ 若各调一次：
-   * ① 侧车模块被执行两遍；② core 的「同 (路径, 原因) 只报一次」去重表会让
-   * **后一次**拿不到加载失败诊断（加载失败被吞 ⇒ 假绿）。
-   * ⇒ 两侧共用同一份 memo：谁先算谁算，后手复用（诊断也只报一次）。
+   * **已申报抛**（源码申报 ∪ 侧车 `fn.throws`）⇒ 要读侧车 ⇒ 要调有效契约。
+   * entry 面也调同一个函数 ⇒ 两侧共用 core `ContractSession` 的 full-key
+   * 缓存（source/fn/fromFile/loadModule/autoBind/projectDir/fingerprints），
+   * 侧车只执行一次、诊断只按会话记录一次。opts 与 fingerprints 在此按 env
+   * 只组装/登记一次。
    */
-  effectiveContractMemo?: Map<string, EffectiveContractMemo>;
+  contractSession?: {
+    opts: EffectiveContractOpts;
+    fingerprintsRegistered: boolean;
+  };
   /**
    * 值通道函数值的返回位补全会话（见 `flushFnReturnTrials`）：各漏斗登记待补全
    * 的见证值，orchestrate 在全部求值结束后统一补全。
@@ -174,10 +181,10 @@ export type UncachedCaseEnv = {
 };
 
 /**
- * 有效契约 memo 项（Bug 921）：`effectiveContract` 的结果 + 它带出的
- * `nudo:contract-load` 诊断（侧车加载失败 / 孤儿导出）。
+ * 有效契约解析结果（Bug 921）：有效契约 + 它带出的 `nudo:contract-load`
+ * 诊断（侧车加载失败 / 孤儿导出）。
  *
- * ⚠ 诊断**不**在 memo 计算处上报：仍旧由 entry 面按既有形态转 error 诊断
+ * ⚠ 诊断**不**在解析处上报：仍旧由 entry 面按既有形态转 error 诊断
  * （同一 range / 同一文案）⇒ 行为不变。
  */
 export type EffectiveContractMemo = {
@@ -1220,34 +1227,46 @@ function evalClassMethodWitness(
 }
 
 /**
- * 有效契约（`effectiveContract`）按函数名 memo（Bug 921）。
+ * Resolve one function's effective contract through the per-analysis core
+ * contract session (Bug 921). Options and fingerprints are per-env constants:
+ * every case/entry call shares one full-key session entry, so the sidecar
+ * module executes once and cached diagnostics are replayed rather than stolen.
  *
- * case 面与 entry 面共用一份 ⇒ 侧车模块只被执行一次、core 的
- * 「同 (路径, 原因) 只报一次」去重表也只被消费一次（否则后手拿不到
- * 加载失败诊断 ⇒ 加载失败被吞 ⇒ 假绿）。
- *
- * ⚠ `nudo:contract-load` 诊断**不**在这里上报：仍旧由 entry 面按既有形态
- * 转 error 诊断（同一 range / 同一文案）⇒ 既有行为不变。
+ * ⚠ `nudo:contract-load` diagnostics are not reported here: entry still turns
+ * them into error diagnostics with the existing range/text.
  */
 function effectiveContractMemoOf(env: UncachedCaseEnv, fnName: string): EffectiveContractMemo {
-  const memo = (env.effectiveContractMemo ??= new Map<string, EffectiveContractMemo>());
-  const hit = memo.get(fnName);
-  if (hit) return hit;
+  let state = env.contractSession;
+  if (state === undefined) {
+    const proj = findProjectConfig(dirname(env.filePath));
+    const autoBind = contractConfig(proj?.config).autoBind;
+    state = {
+      opts: {
+        loadModule: env.loadModule ?? defaultLoadModule,
+        fromFile: env.filePath,
+        ...(autoBind === false ? { autoBind: false } : {}),
+        ...(proj?.projectDir ? { projectDir: proj.projectDir } : {}),
+      },
+      fingerprintsRegistered: false,
+    };
+    env.contractSession = state;
+  }
+  if (!state.fingerprintsRegistered) {
+    state.fingerprintsRegistered = true;
+    registerServiceContractFingerprints(env.source, state.opts, {
+      depsFp: env.fnDepSeg,
+    });
+  }
   const contractSince = contractDiagCount();
-  const autoBind = contractConfig(
-    findProjectConfig(dirname(env.filePath))?.config,
-  ).autoBind;
-  const eff = effectiveContract(env.source, fnName, {
-    loadModule: env.loadModule ?? defaultLoadModule,
-    fromFile: env.filePath,
-    ...(autoBind === false ? { autoBind: false } : {}),
-  });
-  const loadDiags = takeContractDiagsSince(contractSince).filter(
-    (d) => d.code === DIAG.contractLoad,
-  );
-  const entry: EffectiveContractMemo = { eff, loadDiags };
-  memo.set(fnName, entry);
-  return entry;
+  const resolution = resolveServiceContractWithDiags(env.source, fnName, state.opts);
+  // Preserve the historical ownership: drain this resolution's increment from
+  // the scoped channel (cached hits replay consumed diagnostics into it), then
+  // let the entry path report contract-load errors exactly once.
+  takeContractDiagsSince(contractSince);
+  return {
+    eff: resolution.eff,
+    loadDiags: resolution.diags.filter((d) => d.code === DIAG.contractLoad),
+  };
 }
 
 /**

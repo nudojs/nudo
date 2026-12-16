@@ -23,7 +23,7 @@ nudo check ./src/utils.js
 | [`nudo check`](#nudo-check) | 门禁契约 + 入口 throws；成功与失败都打印 signatures（CI 门禁） |
 | [`nudo test`](#nudo-test) | 报告全部推断用例；断言已声明的 `@nudo:case` 期望 |
 | [`nudo contract`](#nudo-contract) | 打印 / draft / emit 有效契约 —— `[handwritten]` / `[generated]` / `[implicit]` 分层 |
-| [`nudo export`](#nudo-export) | 把 Abs 投影为 `dts` 声明（唯一格式） |
+| [`nudo export`](#nudo-export) | 把 Abs 投影为 `dts` 声明与运行时校验器（`guard` / `schema` / `standard`） |
 | [`nudo health`](#nudo-health) | 健康检查：分析错误、调用点固化漂移 |
 | [`nudo init`](#nudo-init) | setup：向 `package.json` 写入 adoption 基线 nudo 配置（幂等） |
 
@@ -302,29 +302,36 @@ nudo contract --emit lib.js --fn add2
 
 ### nudo export
 
-把 Abs 投影为 TypeScript 声明文件（`.d.ts`）。export 是发布声明的**唯一** CLI 路径，`dts` 是唯一格式。
+把 Abs 投影为 TypeScript 声明文件（`.d.ts`）或运行时校验器模块（`guard` / `schema` / `standard`）。export 是发布投影产物的**唯一** CLI 路径；`dts` 是默认格式。
 
 ```bash
-nudo export <path> [--format dts] [--out dir]
+nudo export <path> [--format dts|guard|schema|standard] [--out dir] [--include-return on|off] [--dialect zod] [--json]
 ```
 
 **选项：**
 
 | 选项 | 说明 |
 |------|------|
-| `--format` | `dts`（默认且唯一格式） |
-| `--out <dir>` | 把产物写入该目录，而非 stdout |
+| `--format` | `dts`（默认）、`guard`、`schema` 或 `standard` |
+| `--include-return <on\|off>` | 对 `guard` / `schema` / `standard`：是否包含返回校验器/schema 与返回诊断（默认 `on`，`off` 跳过）；对 `dts` 为用法错误 |
+| `--dialect <zod>` | `--format schema` 的 schema dialect：`zod`（默认且唯一支持）；未知值或非 schema 格式为用法错误 |
+| `--out <dir>` | 把产物写入该目录，而非 stdout（`<stem>.d.ts`、`<stem>.nudo.guard.js`、`<stem>.nudo.schema.js`、`<stem>.nudo.standard.js`） |
 | `--dts-authority <auto\|tsc\|nudo>` | `dts` 的声明文本来源（默认 `auto`）。`auto`：TS 家族输入（`.ts` / `.mts` / `.cts`）⇒ TypeScript 编译器的声明发射（沿用最近的 `tsconfig.json`：编译选项与它包含的声明文件），按导出面裁剪（没有任何导出声明引用的声明、以及裁剪后不再被引用的 import 被剔除），nudo 证据（`@throws`）以 JSDoc 叠加；JavaScript 输入 ⇒ nudo 推断，不变。`tsc` / `nudo` 强制走单一通道。对 TS 家族输入，nudo 通道是**回落**：仅当你显式要求（`--dts-authority nudo`）、输入是 CJS 风格的 TypeScript（`module.exports = …` / `exports.name = …`）时启用；它只发布 Abs 观测到的声明（不镜像 `interface` / `type` / `enum` / `namespace` / 重载），并点名它未发布的 TypeScript 专有导出。`auto` / `tsc` 下该通道是 fail-closed：`typescript` 解析不到或声明发射失败时不写任何文件，命令 exit `1` |
 | `--dts-gate <on\|off>` | nudo 通道 `.d.ts` 的有效性闸门（默认 `on`）——包括所有 JavaScript 输入，以及落入 nudo 通道的 TS 家族输入（显式请求 / CJS 风格）：进程内按 TypeScript strict 模式、沿用最近 `tsconfig.json` 的类型口径（`lib` / `types` / `paths` 与它包含的声明文件）自编译；工程配置自身的错误不拦。有 error 时 `--out` 不落这份 `.d.ts`（不写任何产物），每条 error 以 `nudo:dts-invalid <file>(l,c): TSxxxx: …` 上屏，退出码 `1`；stdout 模式照常打印文本。`off` 关闭闸门。源文件本身有类型错误时，tsc 发射的声明文本也过同一道门（编译器会把没解析的名字写进声明），`fix:` 行如实点名它是 tsc 发射的产物而非 nudo 推断的。从输入文件所在目录（或 nudojs 自身安装位置）解析不到 `typescript` 时闸门跳过并给 `note: dts validity gate skipped — typescript not resolvable`，`.d.ts` 照常发布。JavaScript 输入只在这道闸门上加载 `typescript`（闸门开着且有 `.d.ts` 可检时） |
-| `--json` | 机器面，替代文本产物：`{ file, format, dtsAuthority, dtsAuthorityReason?, dtsValidity?, unpublishedExports?, written? }`。`dtsAuthority` 为 `tsc`、`nudo` 或 `failed`；`dtsAuthorityReason` 在回落与失败时都出现；`unpublishedExports` 列出 nudo 通道未发布的 TypeScript 专有导出；`dtsValidity` 为 `{ ok, diagnostics }` 或 `{ skipped, diagnostics: [] }`；`written` 列出 `--out` 下写出的文件。权威失败时打印 `{ file, format, dtsAuthority: "failed", dtsAuthorityReason, message, action }` 并 exit `1`。不带 `--out` 时只对 `--format dts` 有效；带 `--out` 时列出写出的文件 |
+| `--json` | 机器面，替代文本产物：`{ file, format, dtsAuthority, dtsAuthorityReason?, dtsValidity?, unpublishedExports?, written? }`。`dtsAuthority` 为 `tsc`、`nudo` 或 `failed`；`dtsAuthorityReason` 在回落与失败时都出现；`unpublishedExports` 列出 nudo 通道未发布的 TypeScript 专有导出；`dtsValidity` 为 `{ ok, diagnostics }` 或 `{ skipped, diagnostics: [] }`；`written` 列出 `--out` 下写出的文件。权威失败时打印 `{ file, format, dtsAuthority: "failed", dtsAuthorityReason, message, action }` 并 exit `1`。对 `guard` / `schema` / `standard`，文档为 `{ file, format, dialect?, diagnostics[], entries[], written? }`（`schema` 带 `dialect: "zod"`；诊断失败时 exit `1`、无 `written`、无产物）。`--json` 不带 `--out` 时对所有格式有效；带 `--out` 时追加写出的文件 |
 
 **格式：**
 
 | 格式 | 产物 |
 |------|------|
 | `dts` | TypeScript 声明 —— TS 家族输入用 TypeScript 编译器自己的发射（按导出面裁剪），nudo 通道则每函数一条观测签名（case 精度保留在 JSDoc） |
+| `guard` | 零 import ESM 运行时校验器 —— `validate<Ident>` / `is<Ident>` / `assert<Ident>` 及返回版（除非 `--include-return off`）；不支持的 entry fail-closed 并产生诊断 |
+| `schema` | zod ESM 模块 —— `import { z } from "zod";`、`<Ident>Args` / `<Ident>Return`；`zod` 运行时由消费方提供；不支持的 entry 变 `z.never()` 并产生诊断 |
+| `standard` | 零 import ESM Standard Schema v1 对象 —— `<Ident>Args` / `<Ident>Return` 带 `~standard`；不支持的 entry fail-closed 并产生诊断 |
 
 nudo 通道的 `.d.ts` 是 Abs 的单向有损投影（不会比它替代的注解更精确）。tsc 通道的 `.d.ts` 是编译器自己的声明文本，不是 Abs 投影。export 不接受 `--watch`。
+
+**校验器投影。** `guard`、`schema` 与 `standard` 消费与 `dts` 相同的语义入口层，输出 ESM 源码模块：`guard` 导出 `validate<Ident>` / `is<Ident>` / `assert<Ident>`（零 import），`schema` 导出 zod schema（`<Ident>Args` / `<Ident>Return`；`import { z } from "zod";`），`standard` 导出 Standard Schema v1 对象（`~standard`，零 import）。`--include-return off` 会省略返回校验器/schema；`--dialect zod` 仅对 `schema` 有效。`--out` 落盘 `<stem>.nudo.guard.js`、`<stem>.nudo.schema.js` 或 `<stem>.nudo.standard.js`；stdout 打印同一生成模块（不含 module marker）。任何投影诊断（`guard-unsupported` / `schema-unsupported` / `standard-unsupported`，或 `*-invalid-entry`）都是 error：诊断上屏到 stderr（或进入 `--json` 文档），命令退出 `1`，不打印也不落盘任何产物。
 
 **dts 权威。** TS 家族输入在 `auto` 下走 **TypeScript 编译器**：stderr 打 `dts authority: tsc`。**nudo 通道**是 TypeScript 的回落——仅当你显式要求（`--dts-authority nudo`）、输入是 CJS 风格的 TypeScript（TypeScript 文件里的 `module.exports = …` / `exports.name = …`）时启用——stderr 打 `dts authority: nudo — <原因>`。它只发布 Abs 观测到的声明：TypeScript 专有导出（`interface` / `type` / `enum` / `namespace` / `export =` / `export type { … }`）不进入 `.d.ts`，只在 stderr 点名；重载收敛为观测到的签名。tsc 声明里有 nudo 没观测到的值导出（如 `export import X = N.x` 这类 TypeScript 专有写法）时仍走编译器通道：`.d.ts` 保留这些声明。对于只有 interface 一种 TypeScript 专有导出的文件，提示为
 
@@ -351,6 +358,9 @@ action: install the `typescript` peer dependency (or run from a project that res
 nudo export src/user.js --format dts
 nudo export src/user.js --format dts --out dist/types
 nudo export src/api.js --out dist/types
+nudo export src/user.js --format guard --out dist/guards
+nudo export src/user.js --format schema --out dist/schemas
+nudo export src/user.js --format standard --json
 ```
 
 **退出码：**
@@ -358,7 +368,7 @@ nudo export src/api.js --out dist/types
 | 码 | 含义 |
 |----|------|
 | `0` | 成功 |
-| `1` | 用法 / IO 错误；dts 权威失败（`dtsAuthority: "failed"`，不落盘）；或 dts 有效性闸门拒绝了 nudo 通道的 `.d.ts` |
+| `1` | 用法 / IO 错误；任何投影诊断（`guard` / `schema` / `standard` 的 unsupported 或 invalid entry —— 不打印也不落盘产物）；dts 权威失败（`dtsAuthority: "failed"`，不落盘）；或 dts 有效性闸门拒绝了 nudo 通道的 `.d.ts` |
 
 ---
 

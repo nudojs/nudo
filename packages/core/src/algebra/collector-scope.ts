@@ -51,6 +51,77 @@ export function createScopedSlot<T>(init: () => T): ScopedSlot<T> {
   };
 }
 
+/**
+ * 分析级可变状态槽（生命周期：顶层 `runWithCollectorScope` 开新 store，
+ * 作用域结束写回 fallback）。
+ *
+ * 与 {@link createScopedSlot} 的差别：
+ * - `initScope` 决定顶层作用域的初值（缺省 = `init()` 全新隔离；也可继承
+ *   外部配置 / 克隆跨轮持久注册表）；
+ * - 顶层作用域 body 返回（或 async body settle）时调用 `publish` 把终态
+ *   写回 fallback（缺省 = 替换 fallback）。这保持「作用域外读单次分析最终
+ *   状态」的既有宿主/测试语义（health / budget stats / 类注册表跨 run 查
+ *   找），同时作用域运行期间（含 await 窗口）与其他交错分析互不串台。
+ * - `publish: false` 表示纯作用域内部状态（外部不可观测，不写回）。
+ *
+ * 只做顶层作用域初值/终态：嵌套 `runWithCollectorScope` 幂等共享外层 store，
+ * 单个作用域内的 save/restore（swap/reset）仍作用于当前 store。
+ */
+export type ScopedStateSpec<T> = {
+  init: () => T;
+  initScope?: (fallback: T) => T;
+  publish?: ((scopeValue: T, fallbackValue: T) => void) | false;
+};
+
+export type ScopedStateSlot<T> = {
+  get(): T;
+  set(v: T): void;
+};
+
+export function createScopedStateSlot<T>(spec: ScopedStateSpec<T>): ScopedStateSlot<T> {
+  const als = new AsyncLocalStorage<{ v: T }>();
+  const fallback = { v: spec.init() };
+  const current = () => als.getStore() ?? fallback;
+  const slot: ScopedStateSlot<T> = {
+    get: () => current().v,
+    set: (v: T) => {
+      current().v = v;
+    },
+  };
+  registerCollectorScopeParticipant(<R>(body: () => R): R => {
+    const scopeStore = { v: spec.initScope ? spec.initScope(fallback.v) : spec.init() };
+    const publish = (): void => {
+      if (spec.publish === false) return;
+      if (spec.publish) spec.publish(scopeStore.v, fallback.v);
+      else fallback.v = scopeStore.v;
+    };
+    return als.run(scopeStore, () => {
+      let out: R;
+      try {
+        out = body();
+      } catch (e) {
+        publish();
+        throw e;
+      }
+      if (out instanceof Promise) {
+        return Promise.resolve(out).then(
+          (v) => {
+            publish();
+            return v;
+          },
+          (e) => {
+            publish();
+            throw e;
+          },
+        ) as R;
+      }
+      publish();
+      return out;
+    });
+  });
+  return slot;
+}
+
 /** 作用域参与者：把 body 包进自己那条 ALS store（runWithCollectorScope 组合用） */
 export type CollectorScopeParticipant = <R>(body: () => R) => R;
 

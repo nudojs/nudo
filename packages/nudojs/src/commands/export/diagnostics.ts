@@ -4,17 +4,16 @@
  * 诊断**只上屏不改产物**：产物面（dts）的字节内容不受诊断影响；诊断面走
  * stderr，stdout 投影面保持可钉住。
  *
- * ⚠ **阻断级诊断**（Bug 610 / 607 / 625）：契约面装载失败 / 契约形参名与声明
- * 形参表不匹配 / 契约合取不可满足 —— 这三类诊断意味着**产物面会发布一份与
- * 契约不符的投影**（整条契约丢失 / 形参槽位名错位 / 只编码了无解契约的一半）。
- * 命中即：真实诊断上屏（stderr）+ exit 1 + **不发布产物**（发布错的比不发布
- * 更坏）。
+ * ⚠ **发布门**（ADR 0001 §4 D3）：公开面存在规范降级诊断（`SURFACE_DEGRADED_CODES`）
+ * 且用户申报过契约（或诊断本身属于契约证据族 `CONTRACT_EVIDENCE_CODES`）⇒ 阻断：
+ * 真实诊断上屏（stderr）+ exit 1 + **不发布产物**（发布错的比不发布更坏）。
  */
 import { checkSource, pTrue, type EffectiveContractOpts } from "@nudojs/core";
 import {
   DIAG,
+  SURFACE_DEGRADED_CODES,
+  isContractEvidenceCode,
   isDegradedCode,
-  recordPublishGateShadow,
 } from "@nudojs/core/internal";
 import { collectSkipReturns, type AnalysisResult } from "@nudojs/service";
 
@@ -35,7 +34,7 @@ export type ExportDiagnostics = {
   contractLoad: ExportDiagnostic[];
   /** 契约冲突诊断（`nudo:contract-conflict`）。 */
   conflicts: ExportDiagnostic[];
-  /** 阻断级（error）诊断存在 ⇒ **不得发布产物**。 */
+  /** 语义发布门命中 ⇒ **不得发布产物**。 */
   blocking: boolean;
 };
 
@@ -57,39 +56,16 @@ export type ExportDiagnosticOptions = {
 };
 
 /**
- * 契约面三族（ADR 0001 §4 D3）。它们**既是**上屏码，**也是**「用户申报过契约」
- * 的证据——这三族只可能由契约解析 / 装载 / 合取产生：
- * - `nudo:contract-load`：侧车 / 模板装载失败 ⇒ 整条契约丢失（产物面把「未
- *   申报」当「无约束」发布）；
- * - `nudo:contract-param-mismatch`：契约形参名不在声明形参表 ⇒ 槽位名错位
- *   （产物面的参数名与函数签名对不上，调用方拿到错的校验器）；
- * - `nudo:contract-conflict`：契约合取不可满足 ⇒ 产物面只编码了一半契约。
- */
-export const EXPORT_BLOCKING_CODES: readonly string[] = [
-  DIAG.contractLoad,
-  DIAG.contractParamMismatch,
-  DIAG.contractConflict,
-];
-
-/**
- * 「用户申报过契约」的证据码：这些诊断**只可能**由契约解析 / 装载 / 合取产生，
- * 因此它们的存在本身就是申报意图的证明（不是阻断码表）。
+ * 诊断条目化：只保留规范降级面 `SURFACE_DEGRADED_CODES`。
  *
- * 必须含 `nudo:contract-syntax`（BUG-021）：契约**解析失败**时签名面拿不到
- * provenance，诊断是唯一的申报痕迹。
- */
-const CONTRACT_DECLARATION_EVIDENCE: ReadonlySet<string> = new Set<string>([
-  ...EXPORT_BLOCKING_CODES,
-  DIAG.contractSyntax,
-]);
-
-/**
- * 诊断条目化：保留「阻断族 ∪ 全部降级证据族」。
- *
- * 此前只保留三族 ⇒ `nudo:contract-syntax` / `nudo:internal` /
- * `nudo:unknown-inference` 连上屏都被丢，产物静默「接受一切」（BUG-021）。
+ * 契约证据族（装载 / 形参名 / 冲突 / 语法 / 环）与一般降级族（internal /
+ * unknown-inference / module-throw / module-eval-aborted /
+ * annotation-unresolved / type-expansion-truncated / recursion-truncated）
+ * 全部保留上屏，不再有按码白名单漏掉的 fail-open 缝。
  * 阻断判据不在这里——见 `collectExportDiagnostics` 的语义门。
  */
+const SURFACE_DEGRADED: ReadonlySet<string> = new Set(SURFACE_DEGRADED_CODES);
+
 function toExportDiagnostic(d: {
   severity: string;
   code?: string;
@@ -97,7 +73,7 @@ function toExportDiagnostic(d: {
   fn?: string;
 }): ExportDiagnostic | undefined {
   if (d.code === undefined) return undefined;
-  if (!EXPORT_BLOCKING_CODES.includes(d.code) && !isDegradedCode(d.code)) return undefined;
+  if (!SURFACE_DEGRADED.has(d.code)) return undefined;
   const severity =
     d.severity === "error" ? "error" : d.severity === "warning" ? "warning" : "info";
   return {
@@ -115,12 +91,13 @@ function toExportDiagnostic(d: {
  * （`nudo:contract-conflict`）**只在这里出现**——分析面（analyzer）不产这两
  * 条，export 面此前又完全不看 check 面 ⇒ 契约与产物面对不上时**无人上屏**。
  *
- * L2 入口 may-throw 与导出面的契约诊断无关 ⇒ `entryThrows: "off"`（不评估函数
- * 体）。check 面自身抛错 ⇒ fail-open 返回空（诊断面不得反过来炸导出）。
+ * `entryThrows: "error"` 是必须的：`nudo:module-throw` 的语法 fail-closed
+ * 证据只在该档发射；L2 的 `nudo:entry-may-throw` 不在 `SURFACE_DEGRADED_CODES`
+ * 里 ⇒ 被 `toExportDiagnostic` 过滤，不进入导出诊断/发布门。
+ * check 面自身抛错 ⇒ fail-open 返回空（诊断面不得反过来炸导出）。
  */
 function checkFaceIssues(opts: ExportDiagnosticOptions): {
   entries: ExportDiagnostic[];
-  raw: readonly { readonly code?: string }[];
   /** 契约申报真值（check 签名面自带 provenance）；check 面抛错时为 undefined */
   declaredContract: boolean;
   /** 申报过契约的入口名（降级证据按 `fn` 归因到这个集合才算该入口的保证掉了） */
@@ -135,7 +112,7 @@ function checkFaceIssues(opts: ExportDiagnosticOptions): {
       fromFile: opts.effOpts.fromFile ?? opts.filePath,
       ...(autoBind !== undefined ? { autoBind } : {}),
       ...(opts.effOpts.projectDir !== undefined ? { projectDir: opts.effOpts.projectDir } : {}),
-      entryThrows: "off",
+      entryThrows: "error",
       skips: collectSkipReturns(opts.source),
     });
     for (const issue of report.issues) {
@@ -149,15 +126,13 @@ function checkFaceIssues(opts: ExportDiagnosticOptions): {
         .filter((s) => s.entry === true && s.contract !== undefined)
         .map((s) => s.name),
     );
-    // 原始诊断（过滤前）只供影子双读使用；开关关闭时不复制、不构造 Evidence。
     return {
       entries: out,
-      raw: report.issues,
       declaredContract: contractedEntries.size > 0,
       contractedEntries,
     };
   } catch {
-    return { entries: [], raw: [], declaredContract: false, contractedEntries: new Set() };
+    return { entries: [], declaredContract: false, contractedEntries: new Set() };
   }
 }
 
@@ -195,11 +170,6 @@ export function collectExportDiagnostics(opts: ExportDiagnosticOptions): ExportD
     if (entry === undefined) continue;
     push(entry);
   }
-  // ADR 0001 阶段 1 切片 4.1：发布门影子双读。默认关闭 ⇒ 一次布尔判断、
-  // 零行为变更；开启后把「按码白名单 vs 语义判据」的分歧输出成清单
-  // （不设白名单，§10 决议 4）。
-  recordPublishGateShadow([checkFace.raw, opts.result.diagnostics], EXPORT_BLOCKING_CODES);
-
   // ADR 0001 §4 D3：阻断 = **语义判据**，不是码表（BUG-021 / 决议 2）。
   //
   //   公开面存在降级证据 ∧ 用户申报过契约 ⇒ 阻断
@@ -210,9 +180,11 @@ export function collectExportDiagnostics(opts: ExportDiagnosticOptions): ExportD
   //      产生，因此也是申报意图的证据。② 是覆盖率的关键：契约本身解析失败
   //      时（BUG-021 的 `nudo:contract-syntax`）① 必然拿不到 provenance。
   //
-  // 归因（本轮收紧）：契约面诊断恒阻断；**一般降级族**（`internal` /
-  // `unknown-inference`）按 `fn` 归因——只有落在「申报过契约的入口」上才算
-  // 该入口的保证掉了（无 `fn` 的模块级降级无法归因 ⇒ 保守阻断）。
+  // 归因（本轮收紧）：契约证据族诊断恒阻断；**一般降级族**（internal /
+  // unknown-inference / module-throw / module-eval-aborted /
+  // annotation-unresolved / type-expansion-truncated / recursion-truncated）
+  // 按 `fn` 归因——只有落在「申报过契约的入口」上才算该入口的保证掉了
+  // （无 `fn` 的模块级降级无法归因 ⇒ 保守阻断）。
   // 否则一个文件里只要**别处**有一个入口推断失败（例如 `fs.readFileSync` 在
   // 严格能力档下恒 unknown），整份产物就会被无关入口卡住 —— 而同类降级落在
   // **未申报**入口上本来就只上屏不阻断（见下）。
@@ -222,12 +194,8 @@ export function collectExportDiagnostics(opts: ExportDiagnosticOptions): ExportD
   //   - 申报过契约的**入口**出现 `nudo:internal` / `unknown-inference` 阻断；
   //   - 降级落在**未申报**的入口时只上屏（纯推导的兄弟入口不得卡住别人的契约）。
   const degradedOnSurface = entries.filter((d) => isDegradedCode(d.code));
-  const contractEvidence = degradedOnSurface.filter((d) =>
-    CONTRACT_DECLARATION_EVIDENCE.has(d.code),
-  );
-  const genericDegradation = degradedOnSurface.filter(
-    (d) => !CONTRACT_DECLARATION_EVIDENCE.has(d.code),
-  );
+  const contractEvidence = degradedOnSurface.filter((d) => isContractEvidenceCode(d.code));
+  const genericDegradation = degradedOnSurface.filter((d) => !isContractEvidenceCode(d.code));
   const declaredContract = checkFace.declaredContract || contractEvidence.length > 0;
   const attributedToContract = genericDegradation.some(
     (d) => d.fn === undefined || checkFace.contractedEntries.has(d.fn),

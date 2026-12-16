@@ -18,7 +18,9 @@
  * 2. dist 只在**落后于非测试源码**时重建（tsup 全量约 47s；纯测试改动跳过）。
  * 3. worker 数由 vitest.config.ts 决定（本地 = 核数；CI 仍 4）。
  *
- * 2026-11-17 实测（16 核，978 文件 / 12438 用例）：
+ * 耗时沿用 2026-11-17 实测（16 核）；文件 / 用例数按 2026-12-16
+ * `vitest list --no-staticParse` 实测（全量 1010 文件 / 13697 用例；`--fast`
+ * 954 / 13107、`--e2e` 53 / 570、`--oracle` 3 / 20）：
  * `pnpm run test` 423s → `test:local` ~100s；`--fast` ~67s；`--e2e` ~40s；`--oracle` ~6s。
  *
  * dist 刷新判定只看非测试源码：tsup 输入不含 `__tests__` / `*.test.ts`，

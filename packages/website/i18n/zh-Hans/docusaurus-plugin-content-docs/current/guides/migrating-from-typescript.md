@@ -7,7 +7,7 @@ description: 在 TypeScript 源码上使用 Nudo —— 注解被剥离并按 Ja
 
 **读完你能带走：** Nudo 如何处理 `.ts` 输入、何时保留或去掉 `tsc`，以及如何为消费方发布 `.d.ts` 声明。
 
-**Nudo 按 JavaScript 语义分析。** `.ts` 输入被直接接受：注解在解析期剥离，剩余代码按 JavaScript 分析，注解喂给 `.d.ts` 导出面。没有单独的迁移命令 —— 采用就是普通的 `nudo check` / `nudo contract` 用法。
+**Nudo 按 JavaScript 语义分析。** `.ts` 输入被直接接受：注解在解析期剥离，剩余代码按 JavaScript 分析，注解喂给 `.d.ts` 导出面。采用不需要迁移步骤 —— 就是普通的 `nudo check` / `nudo contract` 用法。没有 `nudo migrate` 命令；可选的独立 `nudo-migrate` 工具可以机械地退役 `.ts` 源码（见[下文](#optional-nudo-migrate)）。
 
 相关：[心智模型](../getting-started/mental-model.md) · [为什么选 Nudo](../why-nudo.md) · [Nudo 与 TypeScript](./vs-typescript.md) · [错误对照](./error-faces.md) · [迁移已有 JS](./migrating-js.md)
 
@@ -38,6 +38,33 @@ description: 在 TypeScript 源码上使用 Nudo —— 注解被剥离并按 Ja
 2. **契约优先** —— 先写侧车 / `@nudo:contract` → 在该面下实现
 
 `nudo check` 只做校验。声明来自 `nudo export --format dts`。
+
+## 可选源码退役工具（`nudo-migrate`） {#optional-nudo-migrate}
+
+退役 `.ts` 文件是可选的。独立二进制 `nudo-migrate` 使用与 `nudo check` 相同的公开剥离通道，把 `.ts`/`.mts`/`.cts` 改写成同目录的 `.js`/`.mjs`/`.cjs` 目标（或用 `--out` 镜像到目录）。它不是 `nudo migrate` 动词，不是采用前提，也不做类型推断或类型检查。它从不删除 `.ts`/`.d.ts` 文件，从不修改 `package.json`，也从不自动接受契约。无法机械翻译的构造（`.tsx`/`.jsx`、装饰器、class `accessor`、运行时 namespace、`import = require`、`export =`，以及默认拒绝的 `const enum`）会被直接拒绝，而不是猜测处理。
+
+1. **预检声明**（发布类型的包）：趁 `.ts` 还在时先捕获 `.d.ts`；剥离之后 tsc 的声明权威就丢失了。
+
+   ```bash
+   npx nudojs export packages/tool/src/index.ts --format dts --out packages/tool/dist/types
+   ```
+
+2. **可选契约草稿**：`npx nudojs contract --from-dts packages/tool/src/index.ts` 产出可审阅的 `@nudo:draft`；把接受的导出自行复制进 `*.nudo.js`。
+
+3. **计划**：`nudo-migrate plan packages/tool/src --out plan.json` 只读，输出稳定的 JSON 信封。
+
+4. **应用**：`nudo-migrate apply packages/tool/src` 是 dry-run；加 `--write` 才事务性写入（目标冲突用 `--backup` / `--force`，用 `--out <dir>` 镜像）。写后验证默认运行并在失败时回滚整批写入；`--no-verify` 用于有意跳过。可加 `--tests`、`--dts <dir>`、`--baseline <check.json>` 做额外门禁或迁移前后问题码差异对比：
+
+   ```bash
+   nudo check packages/tool/src --json > pre-check.json
+   nudo-migrate plan packages/tool/src --out plan.json
+   nudo-migrate apply plan.json --write --baseline pre-check.json
+   nudo-migrate verify packages/tool/src --json
+   ```
+
+5. **独立验证**：`nudo-migrate verify <paths...>` 调用公开的 `nudo check`、可选的逐目标 `nudo test`（`--tests`）和可选的逐目标 `nudo export --format dts --dts-gate on`（`--dts <dir>`）。项目配置会被遵守；严格配置下的 L2 注解差异会连同 `nudo check --profile adoption` / `nudo init` 指引一起报告，绝不静默覆盖配置。`nudo` 不在 `PATH` 或项目 `node_modules/.bin` 时，可设置 `NUDO_BIN`。
+
+6. **手动退役**：验证全绿后，自行删除 `.ts` 源码并更新脚本/依赖。
 
 ## 在 TypeScript 包上采用
 

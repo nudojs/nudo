@@ -8,7 +8,16 @@
  * Rules here are extracted verbatim from existing dts projection paths. They are pure
  * predicates / small Abs transforms (no rendering, no context, no I/O).
  */
-import { abs as makeAbs, provenanceOf, withProvenance, type Abs } from "@nudojs/core";
+import {
+  abs as makeAbs,
+  provenanceOf,
+  termEquals,
+  withProvenance,
+  type Abs,
+  type LiteralValue,
+  type Pred,
+  type Term,
+} from "@nudojs/core";
 
 // ---------------------------------------------------------------------------
 // Provenance / declaration-position publication
@@ -229,4 +238,239 @@ export function stripSyntheticOobArms(a: Abs): Abs {
     return changed ? { ...a, shape: { ...a.shape, elements } } : a;
   }
   return a;
+}
+
+// ---------------------------------------------------------------------------
+// Literal predicate / contract publication domain decisions
+// ---------------------------------------------------------------------------
+
+/**
+ * `eq(self, lit(v))` / conjunction / disjunction → literal value set.
+ * Shared by dts text rendering (`predLiteralSet`) and guard domain normalization.
+ */
+export function predicateLiteralValues(
+  p: Pred | undefined,
+  self: Term,
+): LiteralValue[] | undefined {
+  if (p === undefined) return undefined;
+  switch (p.op) {
+    case "eq": {
+      const { a: x, b: y } = p;
+      const litT =
+        x.op === "lit" && termEquals(y, self)
+          ? x
+          : y.op === "lit" && termEquals(x, self)
+            ? y
+            : undefined;
+      return litT === undefined ? undefined : [litT.value];
+    }
+    case "and": {
+      const found: LiteralValue[] = [];
+      for (const arg of p.args) {
+        if (arg.op !== "eq") continue;
+        const s = predicateLiteralValues(arg, self);
+        if (s === undefined) continue;
+        found.push(...s);
+      }
+      if (found.length === 0) return undefined;
+      const first = found[0]!;
+      if (!found.every((v) => Object.is(v, first))) return undefined;
+      return [first];
+    }
+    case "or": {
+      const out: LiteralValue[] = [];
+      for (const arg of p.args) {
+        const s = predicateLiteralValues(arg, self);
+        if (s === undefined) return undefined;
+        out.push(...s);
+      }
+      return out.length > 0 ? out : undefined;
+    }
+    default:
+      return undefined;
+  }
+}
+
+/**
+ * Contract unconstrained `any` slot predicate (matches dts `contractAnyTSType`):
+ * shape `any` carrying a non-generic variable term. Type variables (`bind:` / `B:`)
+ * are generics, not declared `any`.
+ */
+export function isContractAnyAbs(a: Abs): boolean {
+  if (a.shape.k !== "any" || a.term?.op !== "var") return false;
+  return !a.term.id.startsWith("bind:") && !a.term.id.startsWith("B:");
+}
+
+/** Declared contract `any` normalized to the published accept-all domain. */
+export function contractAnyPublishedAbs(a: Abs): Abs | undefined {
+  if (!isContractAnyAbs(a)) return undefined;
+  return withProvenance(makeAbs({ k: "any" }, undefined, undefined, "path"), "declared");
+}
+
+function literalAbsOfValue(v: LiteralValue): Abs {
+  if (v === null || v === undefined) {
+    return makeAbs({ k: "unknown" }, { op: "lit", value: v }, undefined, "exact");
+  }
+  if (typeof v === "number") {
+    if (!Number.isFinite(v)) {
+      return makeAbs({ k: "prim", type: "number" }, undefined, undefined, "exact");
+    }
+    return makeAbs({ k: "prim", type: "number" }, { op: "lit", value: v }, undefined, "exact");
+  }
+  if (typeof v === "string") {
+    return makeAbs({ k: "prim", type: "string" }, { op: "lit", value: v }, undefined, "exact");
+  }
+  if (typeof v === "boolean") {
+    return makeAbs({ k: "prim", type: "boolean" }, { op: "lit", value: v }, undefined, "exact");
+  }
+  return makeAbs({ k: "prim", type: "bigint" }, { op: "lit", value: v }, undefined, "exact");
+}
+
+function sameLiteralAbs(a: Abs, b: Abs): boolean {
+  if (a.shape.k !== b.shape.k) return false;
+  if (a.shape.k === "prim" && b.shape.k === "prim" && a.shape.type !== b.shape.type) return false;
+  if (a.term?.op === "lit" && b.term?.op === "lit") return Object.is(a.term.value, b.term.value);
+  return a.term === undefined && b.term === undefined;
+}
+
+/**
+ * Contract literal publication (matches dts `contractLiteralTSType` as an Abs
+ * domain): a literal predicate set / nullish literal becomes its literal Abs,
+ * otherwise `undefined` (caller falls back to the widen site).
+ */
+export function contractLiteralPublishedAbs(a: Abs): Abs | undefined {
+  if (a.shape.k === "sum") {
+    const members: Abs[] = [];
+    for (const m of a.shape.members) {
+      const s = contractLiteralPublishedAbs(m);
+      if (s === undefined) return undefined;
+      members.push(s);
+    }
+    if (members.length === 0) return undefined;
+    return members.length === 1 ? members[0]! : makeAbs({ k: "sum", members }, undefined, undefined, a.conf);
+  }
+  if (a.term === undefined) return undefined;
+  const set = predicateLiteralValues(a.pred, a.term);
+  if (set !== undefined && set.length > 0) {
+    const unique: Abs[] = [];
+    for (const v of set) {
+      const absV = literalAbsOfValue(v);
+      if (!unique.some((u) => sameLiteralAbs(u, absV))) unique.push(absV);
+    }
+    if (unique.length === 0) return undefined;
+    return unique.length === 1 ? unique[0]! : makeAbs({ k: "sum", members: unique }, undefined, undefined, a.conf);
+  }
+  if (a.term.op === "lit" && (a.term.value === null || a.term.value === undefined)) {
+    return literalAbsOfValue(a.term.value);
+  }
+  return undefined;
+}
+
+// ---------------------------------------------------------------------------
+// Projection domain normalization decisions (shared by guard / future schema)
+// ---------------------------------------------------------------------------
+
+/**
+ * No-information projection predicate: `unknown`, non-declared `any`, or an
+ * array of no-information values. Nullish literals are informative.
+ */
+export function isNoInfoAbs(a: Abs): boolean {
+  if (a.term?.op === "lit") return false;
+  switch (a.shape.k) {
+    case "any":
+    case "unknown":
+      return true;
+    case "arr":
+      return isNoInfoAbs(a.shape.element);
+    case "sum":
+      return a.shape.members.length > 0 && a.shape.members.every(isNoInfoAbs);
+    default:
+      return false;
+  }
+}
+
+/** Does this Abs domain already admit the literal `undefined`? */
+export function absAllowsUndefined(a: Abs): boolean {
+  if (a.shape.k === "any") return true;
+  if (a.shape.k === "sum") return a.shape.members.some(absAllowsUndefined);
+  return a.term?.op === "lit" && a.term.value === undefined;
+}
+
+/**
+ * Runtime domain of an optional param / object slot: absent is handled by the
+ * caller's optionality flag, while an explicit `undefined` value is admitted
+ * (TS optional-property / optional-param semantics).
+ */
+export function optionalSlotValueAbs(a: Abs): Abs {
+  if (absAllowsUndefined(a)) return a;
+  return makeAbs(
+    {
+      k: "sum",
+      members: [
+        a,
+        makeAbs({ k: "unknown" }, { op: "lit", value: undefined }, undefined, "exact"),
+      ],
+    },
+    undefined,
+    undefined,
+    a.conf,
+  );
+}
+
+/** Rest binding Abs: an array value if already array, else wrap the element domain. */
+export function restParamBindingAbs(a: Abs): Abs {
+  if (a.shape.k === "arr") return a;
+  return makeAbs({ k: "arr", element: a }, undefined, undefined, a.conf);
+}
+
+/**
+ * ABS-11：契约 × HOF 关系合取（dts 投影层，guard 入口语义共用）。
+ *
+ * 手写契约覆盖的形参位必须保留 HOF 关系面（entryShapes / fnRels）——
+ * 「写契约」不得静默丢掉 β 链接。这里用结构对齐把 HOF 的 α 变元绑定到
+ * 契约 Abs 的对应子结构（arr 元素 / tuple 位 / obj 槽 / fn 参数与返回），
+ * 未覆盖的形参再用 `substAbs` 实例化 HOF Abs。
+ *
+ * 只做**结构可对齐**的绑定（形状同 kind 才递归）；对不齐的变元保留为
+ * 自由变元（诚实泛型，不伪造具体类型）。
+ */
+export function unifyHofWithContract(
+  pattern: Abs,
+  concrete: Abs,
+  out: Map<string, Abs>,
+): void {
+  const ps = pattern.shape;
+  const cs = concrete.shape;
+  if (ps.k === "any" && pattern.term?.op === "var") {
+    const id = pattern.term.id;
+    if (!out.has(id)) out.set(id, concrete);
+    return;
+  }
+  if (ps.k === "arr" && cs.k === "arr") {
+    unifyHofWithContract(ps.element, cs.element, out);
+    return;
+  }
+  if (ps.k === "tuple" && cs.k === "tuple") {
+    ps.elements.forEach((e, i) => {
+      const c = cs.elements[i];
+      if (c) unifyHofWithContract(e, c, out);
+    });
+    return;
+  }
+  if (ps.k === "obj" && cs.k === "obj") {
+    for (const [k, slot] of Object.entries(ps.slots)) {
+      const c = cs.slots[k];
+      if (c) unifyHofWithContract(slot.value, c.value, out);
+    }
+    return;
+  }
+  if (ps.k === "fn" && cs.k === "fn") {
+    (ps.paramTypes ?? []).forEach((t, i) => {
+      const c = (cs.paramTypes ?? [])[i];
+      if (c) unifyHofWithContract(t, c, out);
+    });
+    if (ps.returnType && cs.returnType) {
+      unifyHofWithContract(ps.returnType, cs.returnType, out);
+    }
+  }
 }

@@ -48,9 +48,12 @@
     "@babel/types": "^8.1.5",
     "@nudojs/core": "workspace:*",
     "@nudojs/env": "workspace:*",
+    "@nudojs/guard": "workspace:*",
     "@nudojs/harvester": "workspace:*",
     "@nudojs/parser": "workspace:*",
+    "@nudojs/schema": "workspace:*",
     "@nudojs/service": "workspace:*",
+    "@nudojs/standard": "workspace:*",
     "commander": "^15.1.0"
   },
   "peerDependencies": {

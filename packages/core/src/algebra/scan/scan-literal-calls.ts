@@ -31,11 +31,14 @@
 import { parseSource as parse } from "../parse-source.ts";
 import type { RefineEntry } from "../refine.ts";
 import { instantiateConstraint } from "../constraint.ts";
-import {
-  effectiveContract,
-  type EffectiveContract,
-  type EffectiveContractOpts,
+import type {
+  EffectiveContract,
+  EffectiveContractOpts,
 } from "../contract/contract.ts";
+import {
+  resolveEffectiveContract,
+  withContractSession,
+} from "../contract/session.ts";
 import {
   contractParamBindings,
   enforcedContractOptionalIndexes,
@@ -49,7 +52,6 @@ import {
 import { checkCallSite } from "../diagnostics/diagnostics.ts";
 import { withOptionalParams, type FormalParam } from "../format/param-surface.ts";
 import type { Abs } from "../abs.ts";
-import { hashSource } from "../key/hash-source.ts";
 import type { Phi, Pred } from "../pred.ts";
 import { formatAbs, formatShape } from "../format/format.ts";
 import type { CheckIssue } from "../check/check-report.ts";
@@ -130,6 +132,18 @@ export function scanLiteralCalls(
   phi: Phi,
   opts?: ScanLiteralCallsOptions,
 ): CheckIssue[] {
+  // 在 checkSource 内复用其契约会话；独立调用时开一次扫描作用域会话。
+  return withContractSession(() =>
+    scanLiteralCallsInSession(source, knownFns, phi, opts),
+  );
+}
+
+function scanLiteralCallsInSession(
+  source: string,
+  knownFns: string[],
+  phi: Phi,
+  opts?: ScanLiteralCallsOptions,
+): CheckIssue[] {
   const out: CheckIssue[] = [];
   const file = opts?.file ?? parse(source);
   // Bug 1156：模块级**本地类**的 own 方法名并入调用点扫描的 knownFns ——
@@ -159,25 +173,18 @@ export function scanLiteralCalls(
   };
 
   /**
-   * effectiveContract（§11 唯一读取口）调用侧收口：
-   * - 同次扫描内按 (fn, fromFile, autoBind) 缓存——localNamedExports 走
-   *   errorRecovery 解析不进 parse LRU，逐调用点重解析会放大开销。
-   * - §3.3 执法分档：只有 handwritten 契约执法；generated 段是事实快照
-   *   （drift 由后续检查报），implicit 无契约。
+   * effectiveContract（§11 唯一读取口）调用侧收口：契约解析统一走分析
+   * 会话（键含 source hash / fn / fromFile / loadModule / autoBind /
+   * projectDir / 指纹）——同次扫描与 check/generalize 共享缓存。
+   * §3.3 执法分档：只有 handwritten 契约执法；generated 段是事实快照
+   * （drift 由后续检查报），implicit 无契约。
    */
-  const eiCache = new Map<string, EffectiveContract | undefined>();
   const effectiveContractOf = (
     fnName: string,
     fnSource: string,
     eiOpts: EffectiveContractOpts,
-  ): EffectiveContract | undefined => {
-    // 等长不同内容不得串缓存（跨文件 checkExternalCall 场景）
-    const key = `${fnName}\u0000${eiOpts.fromFile ?? ""}\u0000${eiOpts.autoBind === false ? "0" : "1"}\u0000${eiOpts.projectDir ?? "-"}\u0000${hashSource(fnSource)}`;
-    if (eiCache.has(key)) return eiCache.get(key);
-    const r = effectiveContract(fnSource, fnName, eiOpts);
-    eiCache.set(key, r);
-    return r;
-  };
+  ): EffectiveContract | undefined =>
+    resolveEffectiveContract(fnSource, fnName, eiOpts);
 
   /**
    * 同文件调用点共用的依赖内容指纹（**一次扫描一个**）。

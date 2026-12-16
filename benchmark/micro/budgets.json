@@ -1,0 +1,74 @@
+{
+  "schema": "nudo-micro-pipeline-budgets-v1",
+  "note": "Trusted single-run seed (never auto-tightened). Gate limits: local baseline × 1.15, CI baseline × 3.0, floor 30ms; faster always passes. --update-baseline only adds/raises entries; delete this file to re-seed from scratch. Re-seed after integration on a quiet host.",
+  "generatedAt": "2026-12-15T19:06:54.612Z",
+  "host": {
+    "node": "v26.10.0",
+    "platform": "linux-x64",
+    "cpu": "AMD Ryzen 7 8745HS w/ Radeon 780M Graphics",
+    "cpuCount": 16
+  },
+  "slack": {
+    "local": 1.15,
+    "ci": 3
+  },
+  "timeFloorMs": 30,
+  "budgets": {
+    "commander": {
+      "analyzeFile": {
+        "medianMs": 6397.547
+      },
+      "checkSource": {
+        "medianMs": 475.75
+      },
+      "dts": {
+        "medianMs": 2.657
+      },
+      "guard": {
+        "medianMs": 0.56
+      }
+    },
+    "w1": {
+      "analyzeFile": {
+        "medianMs": 3.077
+      },
+      "checkSource": {
+        "medianMs": 0.975
+      },
+      "dts": {
+        "medianMs": 0.069
+      },
+      "guard": {
+        "medianMs": 0.014
+      }
+    },
+    "w3-200": {
+      "analyzeFile": {
+        "medianMs": 3021.063
+      },
+      "checkSource": {
+        "medianMs": 23.574
+      },
+      "dts": {
+        "medianMs": 2.358
+      },
+      "guard": {
+        "medianMs": 0.786
+      }
+    },
+    "w3-50": {
+      "analyzeFile": {
+        "medianMs": 172.007
+      },
+      "checkSource": {
+        "medianMs": 5.412
+      },
+      "dts": {
+        "medianMs": 0.659
+      },
+      "guard": {
+        "medianMs": 0.198
+      }
+    }
+  }
+}

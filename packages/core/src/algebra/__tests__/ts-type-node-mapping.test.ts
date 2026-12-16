@@ -21,6 +21,7 @@
  * - 任何注解文本都映射得出结果（或 undefined），不抛、不挂起，输出规模有界。
  */
 import { describe, expect, it } from "vitest";
+import type { TSType } from "@babel/types";
 import { provenanceOf, type Abs } from "../abs.ts";
 import { setAbsTruncationCollector } from "../call-budget.ts";
 import { formatAbs } from "../format/format.ts";
@@ -36,6 +37,7 @@ import {
   sameFileAnnotationEnv,
   tsTypeNodeOfText,
   valueTypeTextsForSource,
+  type AnnotationEnv,
 } from "../contract/ts-type-shape.ts";
 
 const show = (a: Abs | undefined): string =>
@@ -44,6 +46,119 @@ const show = (a: Abs | undefined): string =>
 function nodeAbsOf(text: string): Abs | undefined {
   const { node, source } = tsTypeNodeOfText(text);
   return absTypeForTsTypeNode(node, undefined, source);
+}
+
+type FoldNodeKind = TSType["type"] | "TSInterfaceDeclaration" | "TSTypeAliasDeclaration";
+type MappingClass = "mapped" | "documented-approx" | "unsupported-diagnosed" | "silent-fallback";
+type MatrixCase =
+  | {
+      readonly cls: MappingClass;
+      readonly text: string;
+      readonly parse?: "return";
+      readonly withEnv?: AnnotationEnv;
+    }
+  | { readonly cls: MappingClass; readonly node: unknown }
+  | { readonly cls: MappingClass; readonly declSource: string; readonly declName: string };
+
+/**
+ * `docs/design/limitations.md` §1.4.1 类型注解支持矩阵的测试镜像。
+ *
+ * `satisfies Record<FoldNodeKind, MatrixCase>` 把 Babel `TSType` 联合（外加两种
+ * 具名声明节点）做编译期穷尽：Babel 新增节点种类而这里没分类 ⇒ 类型检查红。
+ * 运行时用例同时钉住每个节点的折叠结果（mapped / documented-approx 有值，
+ * unsupported-diagnosed 返回 undefined）。
+ */
+const SUPPORT_MATRIX = {
+  TSAnyKeyword: { cls: "mapped", text: "any" },
+  TSBooleanKeyword: { cls: "mapped", text: "boolean" },
+  TSBigIntKeyword: { cls: "mapped", text: "bigint" },
+  TSIntrinsicKeyword: { cls: "unsupported-diagnosed", text: "intrinsic" },
+  TSNeverKeyword: { cls: "mapped", text: "never" },
+  TSNullKeyword: { cls: "mapped", text: "null" },
+  TSNumberKeyword: { cls: "mapped", text: "number" },
+  TSObjectKeyword: { cls: "mapped", text: "object" },
+  TSStringKeyword: { cls: "mapped", text: "string" },
+  TSSymbolKeyword: { cls: "mapped", text: "symbol" },
+  TSUndefinedKeyword: { cls: "mapped", text: "undefined" },
+  TSUnknownKeyword: { cls: "mapped", text: "unknown" },
+  TSVoidKeyword: { cls: "mapped", text: "void" },
+  TSThisType: { cls: "documented-approx", node: { type: "TSThisType" } },
+  TSFunctionType: { cls: "mapped", text: "(x: string) => number" },
+  TSConstructorType: { cls: "mapped", text: "new (x: string) => { a: number }" },
+  TSTypeReference: { cls: "mapped", text: "Promise<string>" },
+  TSTypePredicate: { cls: "documented-approx", text: "x is string", parse: "return" },
+  TSTypeQuery: { cls: "mapped", text: "typeof parseInt" },
+  TSTypeLiteral: { cls: "mapped", text: "{ a: number }" },
+  TSArrayType: { cls: "mapped", text: "number[]" },
+  TSTupleType: { cls: "mapped", text: "[number, string]" },
+  TSOptionalType: {
+    cls: "mapped",
+    node: { type: "TSOptionalType", typeAnnotation: { type: "TSNumberKeyword" } },
+  },
+  TSRestType: {
+    cls: "mapped",
+    node: {
+      type: "TSRestType",
+      typeAnnotation: { type: "TSArrayType", elementType: { type: "TSNumberKeyword" } },
+    },
+  },
+  TSNamedTupleMember: {
+    cls: "mapped",
+    node: {
+      type: "TSNamedTupleMember",
+      label: { type: "Identifier", name: "x" },
+      elementType: { type: "TSNumberKeyword" },
+      optional: false,
+    },
+  },
+  TSUnionType: { cls: "mapped", text: "string | number" },
+  TSIntersectionType: { cls: "mapped", text: "{ a: number } & { b: string }" },
+  TSConditionalType: { cls: "unsupported-diagnosed", text: "string extends string ? 1 : 0" },
+  TSInferType: { cls: "unsupported-diagnosed", text: "infer U" },
+  TSParenthesizedType: {
+    cls: "mapped",
+    node: { type: "TSParenthesizedType", typeAnnotation: { type: "TSStringKeyword" } },
+  },
+  TSTypeOperator: { cls: "documented-approx", text: "readonly number[]" },
+  TSIndexedAccessType: { cls: "mapped", text: '{ a: number }["a"]' },
+  TSMappedType: { cls: "documented-approx", text: '{ [K in "a" | "b"]: number }' },
+  TSTemplateLiteralType: { cls: "documented-approx", text: "`u${number}`" },
+  TSLiteralType: { cls: "mapped", text: '"hello"' },
+  TSClassImplements: {
+    cls: "unsupported-diagnosed",
+    node: { type: "TSClassImplements", expression: { type: "Identifier", name: "Base" } },
+  },
+  TSInterfaceHeritage: {
+    cls: "unsupported-diagnosed",
+    node: { type: "TSInterfaceHeritage", expression: { type: "Identifier", name: "Base" } },
+  },
+  TSImportType: {
+    cls: "mapped",
+    text: 'import("./types").User',
+    withEnv: { importTypes: new Map([["./types#User", "string"]]) },
+  },
+  TSInterfaceDeclaration: {
+    cls: "mapped",
+    declSource: "interface I { a: number }",
+    declName: "I",
+  },
+  TSTypeAliasDeclaration: {
+    cls: "mapped",
+    declSource: "type A = { a: number };",
+    declName: "A",
+  },
+} as const satisfies Record<FoldNodeKind, MatrixCase>;
+
+function mapMatrixCase(spec: MatrixCase): Abs | undefined {
+  if ("declSource" in spec) {
+    const env = sameFileAnnotationEnv(spec.declSource);
+    const node = namedTypeNodesForSource(spec.declSource).get(spec.declName);
+    return absTypeForTsTypeNode(node, env, spec.declSource);
+  }
+  if ("node" in spec) return absTypeForTsTypeNode(spec.node, undefined, undefined);
+  const { node, source } = tsTypeNodeOfText(spec.text, spec.parse);
+  if (node !== undefined) return absTypeForTsTypeNode(node, spec.withEnv, source);
+  return spec.withEnv === undefined ? undefined : absTypeForTsTypeText(spec.text, spec.withEnv);
 }
 
 describe("TS 类型注解节点折叠", () => {
@@ -64,6 +179,60 @@ describe("TS 类型注解节点折叠", () => {
     }
     for (const notNode of [undefined, null, 42, "TSStringKeyword"]) {
       expect(absTypeForTsTypeNode(notNode)).toBeUndefined();
+    }
+  });
+
+  it("支持矩阵穷尽：Babel TSType 全种类已分类，节点折叠结果与文档矩阵一致", () => {
+    expect(Object.keys(SUPPORT_MATRIX)).toHaveLength(40);
+    for (const [kind, spec] of Object.entries(SUPPORT_MATRIX)) {
+      const mapped = mapMatrixCase(spec as MatrixCase);
+      if (spec.cls === "unsupported-diagnosed") {
+        expect(mapped, kind).toBeUndefined();
+      } else {
+        expect(mapped, kind).toBeDefined();
+      }
+    }
+  });
+
+  it("documented-approx 钉：模板字面量 / this / readonly·unique / 谓词 / mapped 宽键与不可枚举键", () => {
+    expect(show(nodeAbsOf("`u${number}`"))).toBe("string #exact");
+    expect(show(absTypeForTsTypeNode({ type: "TSThisType" }))).toBe("any #exact");
+    expect(nodeAbsOf("readonly number[]")?.shape.k).toBe("arr");
+    expect(nodeAbsOf("readonly [number, string]")?.shape.k).toBe("tuple");
+    expect(show(nodeAbsOf("unique symbol"))).toBe("symbol #exact");
+    const pred = tsTypeNodeOfText("x is string", "return");
+    expect(show(absTypeForTsTypeNode(pred.node, undefined, pred.source))).toBe("boolean #exact");
+    const wide = nodeAbsOf("{ [K in string]: number }");
+    expect(wide?.shape.k === "obj" ? wide.shape.index !== undefined : false).toBe(true);
+    const open = nodeAbsOf("{ [K in Missing]: number }")!;
+    expect(open.shape.k).toBe("obj");
+    if (open.shape.k === "obj") {
+      expect(open.shape.open).toBe(true);
+      expect(Object.keys(open.shape.slots)).toEqual([]);
+    }
+  });
+
+  it("silent-fallback 钉：对象成员 / mapped 值 / 接口未知基静默丢弃，开放对象覆盖未知面", () => {
+    const obj = nodeAbsOf("{ ok: number; bad: Missing }")!;
+    expect(obj.shape.k).toBe("obj");
+    if (obj.shape.k === "obj") {
+      expect(Object.keys(obj.shape.slots)).toEqual(["ok"]);
+      expect(obj.shape.open).toBe(true);
+    }
+    const mappedDrop = nodeAbsOf('{ [K in "a"]: Missing }')!;
+    expect(mappedDrop.shape.k).toBe("obj");
+    if (mappedDrop.shape.k === "obj") {
+      expect(Object.keys(mappedDrop.shape.slots)).toEqual([]);
+      expect(mappedDrop.shape.open).toBe(true);
+    }
+    const iface = absTypeForTsTypeText(
+      "I",
+      sameFileAnnotationEnv("interface I extends Missing { ok: number }"),
+    )!;
+    expect(iface.shape.k).toBe("obj");
+    if (iface.shape.k === "obj") {
+      expect(Object.keys(iface.shape.slots)).toEqual(["ok"]);
+      expect(iface.shape.open).toBe(true);
     }
   });
 

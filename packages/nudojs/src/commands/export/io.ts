@@ -28,12 +28,21 @@ import { DIAG } from "@nudojs/core/internal";
 import { displayPathOf, reportPathErrors, type PathError } from "../shared.ts";
 import { moduleIdOf } from "./module-id.ts";
 
+/** 运行时校验器投影产物（guard / schema / standard 三选一）。 */
+export type ExportProjectionArtifact = {
+  format: Exclude<ArtifactDialect, "dts">;
+  /** 投影包生成的完整 ESM 模块源码（首行自带生成横幅） */
+  code: string;
+};
+
 /** 待落盘的产物。 */
 export type ExportArtifacts = {
   /** 文件 stem（源文件名去扩展名） */
   stem: string;
   /** dts 面模块块（合成一份文件） */
   dtsChunks: readonly string[];
+  /** 运行时校验器投影（guard/schema/standard）；与 dtsChunks 互斥使用 */
+  projection?: ExportProjectionArtifact;
   /**
    * 模块标识（源文件的稳定 id，如相对路径）：产物名去重与「是不是同一个
    * 模块」的口径键。缺省时用**导出签名**兜底（见 {@link moduleTagOf}）。
@@ -60,8 +69,8 @@ export type ExportWriteResult = {
   written: string[];
 };
 
-/** 产物方言标签。 */
-export type ArtifactDialect = "dts";
+/** 产物方言标签（dts 声明 / 三种运行时校验器投影）。 */
+export type ArtifactDialect = "dts" | "guard" | "schema" | "standard";
 
 /** 一个待落盘产物（命名口径 + 内容）。 */
 type ArtifactPlan = {
@@ -298,6 +307,15 @@ function planArtifacts(artifacts: ExportArtifacts): ArtifactPlan[] {
       // Bug 32：按源扩展名选 TS 认得的声明后缀（.d.mts / .d.cts / .d.ts）。
       suffix: dtsSuffixFor(artifacts.sourcePath),
       content: artifacts.dtsChunks.join("\n") + "\n",
+    });
+  }
+  if (artifacts.projection !== undefined) {
+    plan.push({
+      kind: artifacts.projection.format,
+      base: artifacts.stem,
+      // 生成物是端用户源码模块（ESM .js）：<stem>.nudo.<format>.js
+      suffix: `.nudo.${artifacts.projection.format}.js`,
+      content: artifacts.projection.code,
     });
   }
   return plan;

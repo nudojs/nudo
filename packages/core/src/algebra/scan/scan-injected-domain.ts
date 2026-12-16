@@ -6,10 +6,10 @@
  */
 
 import {
-  effectiveContract,
   formatConstraint,
   type EffectiveContract,
 } from "../contract/contract.ts";
+import { resolveEffectiveContract } from "../contract/session.ts";
 import {
   enforcedContractParams,
   isEnforcedContract,
@@ -89,7 +89,7 @@ export function checkInjectedDomainEvidence(
 
   let ei: EffectiveContract | undefined;
   try {
-    ei = effectiveContract(source, fnName, {
+    ei = resolveEffectiveContract(source, fnName, {
       ...(opts.loadModule ? { loadModule: opts.loadModule } : {}),
       fromFile: opts.fromFile,
       ...(opts.autoBind !== undefined ? { autoBind: opts.autoBind } : {}),

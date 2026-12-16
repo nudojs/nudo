@@ -1,0 +1,236 @@
+import { describe, it, expect } from "vitest";
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
+import { pathToFileURL } from "node:url";
+import {
+  any,
+  constraintToEntryAbs,
+  litC,
+  nullable,
+  number,
+  shape,
+  string,
+  type Abs,
+} from "@nudojs/core";
+import { analyzeFile } from "@nudojs/service";
+import {
+  dtsModuleSurface,
+  projectFunctionDts,
+  resolveEntrySemantics,
+  type DtsContractFace,
+} from "@nudojs/service/emit";
+import { projectGuard } from "@nudojs/guard";
+import { projectSchema } from "../index.ts";
+
+type ZodSchemaLike = { safeParse(value: unknown): { success: boolean } };
+type SchemaModule = Record<string, ZodSchemaLike | undefined>;
+type GuardModule = Record<string, (...args: unknown[]) => unknown>;
+
+const require = createRequire(import.meta.url);
+const zodDir = dirname(require.resolve("zod/package.json"));
+const ZOD_URL = pathToFileURL(join(zodDir, "index.js")).href;
+
+async function loadSchema(code: string): Promise<SchemaModule> {
+  const executable = code.replace('from "zod"', `from ${JSON.stringify(ZOD_URL)}`);
+  const url = `data:text/javascript;base64,${Buffer.from(executable, "utf8").toString("base64")}`;
+  return (await import(/* @vite-ignore */ url)) as SchemaModule;
+}
+
+async function loadGuard(code: string): Promise<GuardModule> {
+  const url = `data:text/javascript;base64,${Buffer.from(code, "utf8").toString("base64")}`;
+  return (await import(/* @vite-ignore */ url)) as GuardModule;
+}
+
+function contract(
+  params: Array<{ name: string; abs: Abs; optional?: boolean }>,
+  ret?: Abs,
+): DtsContractFace {
+  return {
+    params,
+    ...(ret !== undefined ? { return: ret } : {}),
+  };
+}
+
+const entryAbs = (c: Parameters<typeof constraintToEntryAbs>[0], name: string): Abs =>
+  constraintToEntryAbs(c, name);
+
+type ConformanceFixture = {
+  name: string;
+  source: string;
+  contract?: DtsContractFace;
+  expectedDts: string[];
+  args: Array<{ args: unknown[]; accepted: boolean }>;
+  returns: Array<{ value: unknown; accepted: boolean }>;
+};
+
+const FIXTURES: readonly ConformanceFixture[] = [
+  {
+    name: "observed",
+    source: `export function f(x) { return x; } f(1);`,
+    expectedDts: ["f(x: number): number"],
+    args: [
+      { args: [1], accepted: true },
+      { args: ["1"], accepted: false },
+      { args: [undefined], accepted: false },
+      { args: [], accepted: false },
+    ],
+    returns: [
+      { value: 2, accepted: true },
+      { value: "2", accepted: false },
+    ],
+  },
+  {
+    name: "contractPrecedence",
+    source: `export function f(x) { return x; } f(1);`,
+    contract: contract(
+      [{ name: "x", abs: entryAbs(string(), "x") }],
+      entryAbs(number(), "return"),
+    ),
+    expectedDts: ["f(x: string): number"],
+    args: [
+      { args: ["ok"], accepted: true },
+      { args: [1], accepted: false },
+    ],
+    returns: [
+      { value: 1, accepted: true },
+      { value: "1", accepted: false },
+    ],
+  },
+  {
+    name: "contractLiteral",
+    source: `export function f(x) { return x; }`,
+    contract: contract(
+      [{ name: "x", abs: entryAbs(litC("fast"), "x") }],
+      entryAbs(number(), "return"),
+    ),
+    expectedDts: ['f(x: "fast"): number'],
+    args: [
+      { args: ["fast"], accepted: true },
+      { args: ["slow"], accepted: false },
+    ],
+    returns: [{ value: 1, accepted: true }],
+  },
+  {
+    name: "declaredAny",
+    source: `export function f(x) { return x; }`,
+    contract: contract(
+      [{ name: "x", abs: entryAbs(any(), "x") }],
+      entryAbs(number(), "return"),
+    ),
+    expectedDts: ["f(x: any): number"],
+    args: [
+      { args: [1], accepted: true },
+      { args: ["x"], accepted: true },
+      { args: [null], accepted: true },
+      { args: [], accepted: false },
+    ],
+    returns: [{ value: 1, accepted: true }],
+  },
+  {
+    name: "tupleVsArray",
+    source: `export function f(x) { return x; } f([1, "a"]); f([1, 2]);`,
+    expectedDts: ["f(x: [number, string] | number[]): [number, string] | number[]"],
+    args: [
+      { args: [[1, "a"]], accepted: true },
+      { args: [[1, 2, 3]], accepted: true },
+      { args: [[1, "a", 3]], accepted: false },
+      { args: [["x", 2]], accepted: false },
+    ],
+    returns: [
+      { value: [1, "a"], accepted: true },
+      { value: [1, 2, 3], accepted: true },
+      { value: [1, "a", 3], accepted: false },
+    ],
+  },
+  {
+    name: "optionalNullable",
+    source: `export function f(x) { return x; }`,
+    contract: contract(
+      [{ name: "x", abs: entryAbs(number().optional(), "x"), optional: true }],
+      entryAbs(nullable(string()), "return"),
+    ),
+    expectedDts: ["f(x?: number): string | null | undefined"],
+    args: [
+      { args: [], accepted: true },
+      { args: [undefined], accepted: true },
+      { args: [3], accepted: true },
+      { args: ["3"], accepted: false },
+      { args: [1, 2], accepted: false },
+    ],
+    returns: [
+      { value: null, accepted: true },
+      { value: undefined, accepted: true },
+      { value: "ok", accepted: true },
+      { value: 1, accepted: false },
+    ],
+  },
+  {
+    name: "objectOptional",
+    source: `export function f(x) { return x; }`,
+    contract: contract(
+      [{ name: "x", abs: entryAbs(shape({ a: number(), b: string().optional() }), "x") }],
+      entryAbs(shape({ a: number() }), "return"),
+    ),
+    expectedDts: ["f(x: { a: number; b?: string }): { a: number }"],
+    args: [
+      { args: [{ a: 1 }], accepted: true },
+      { args: [{ a: 1, b: "x" }], accepted: true },
+      { args: [{ a: 1, b: undefined }], accepted: true },
+      { args: [{ a: 1, extra: true }], accepted: true },
+      { args: [{ a: 1, b: 2 }], accepted: false },
+      { args: [{}], accepted: false },
+      { args: [null], accepted: false },
+    ],
+    returns: [
+      { value: { a: 1 }, accepted: true },
+      { value: { a: "1" }, accepted: false },
+    ],
+  },
+];
+
+describe("schema (zod) conformance with dts, guard and semantic decisions", () => {
+  for (const fixture of FIXTURES) {
+    it(fixture.name, async () => {
+      const path = `/test/schema-conformance-${fixture.name}.js`;
+      const result = analyzeFile(path, fixture.source);
+      const fn = result.functions.find((f) => f.name === "f");
+      if (!fn) throw new Error("fixture function f not found");
+      const surface = dtsModuleSurface(fixture.source);
+      const dts = projectFunctionDts(fn, fixture.contract, surface).lines.join("\n");
+      for (const expected of fixture.expectedDts) {
+        expect(dts).toContain(expected);
+      }
+
+      const sem = resolveEntrySemantics(fn, fixture.contract, surface);
+
+      const guardProjection = projectGuard([sem]);
+      expect(guardProjection.diagnostics).toEqual([]);
+      expect(guardProjection.entries[0]?.ok).toBe(true);
+      const guardMod = await loadGuard(guardProjection.code);
+      const isF = guardMod.isF as (...args: unknown[]) => boolean;
+      const isFReturn = guardMod.isFReturn as (value: unknown) => boolean;
+
+      const schemaProjection = projectSchema([sem]);
+      expect(schemaProjection.diagnostics).toEqual([]);
+      expect(schemaProjection.entries[0]?.ok).toBe(true);
+      expect(schemaProjection.entries[0]?.args).toBe("FArgs");
+      expect(schemaProjection.entries[0]?.return).toBe("FReturn");
+      const schemaMod = await loadSchema(schemaProjection.code);
+      const argsSchema = schemaMod.FArgs;
+      const returnSchema = schemaMod.FReturn;
+      if (!argsSchema || !returnSchema) throw new Error("generated schemas missing");
+      expect(schemaProjection.code).toContain('import { z } from "zod";');
+
+      for (const sample of fixture.args) {
+        const label = `${fixture.name} args ${JSON.stringify(sample.args)}`;
+        expect(isF(...sample.args), label).toBe(sample.accepted);
+        expect(argsSchema.safeParse(sample.args).success, label).toBe(sample.accepted);
+      }
+      for (const sample of fixture.returns) {
+        const label = `${fixture.name} return ${JSON.stringify(sample.value)}`;
+        expect(isFReturn(sample.value), label).toBe(sample.accepted);
+        expect(returnSchema.safeParse(sample.value).success, label).toBe(sample.accepted);
+      }
+    });
+  }
+});

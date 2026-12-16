@@ -53,6 +53,7 @@ import {
   createScopedSlot,
   registerCollectorScopeParticipant,
 } from "../collector-scope.ts";
+import { currentContractSession } from "./session.ts";
 
 /** fn 对象身份 → 契约面（paramFaces 按形参位锚定；returns 呈现面 + 原约束） */
 export type FnContractFaces = {
@@ -67,17 +68,39 @@ export type FnContractFaces = {
   returnsConstraint?: NudoConstraint;
 };
 
+/** Manual/standalone fallback registry (outside any analysis contract session). */
 const facesByFn = new WeakMap<object, FnContractFaces>();
 
+/** Per-analysis session store when inside an analysis; global fallback otherwise. */
+function facesStore(): WeakMap<object, FnContractFaces> {
+  const session = currentContractSession();
+  return session === undefined
+    ? facesByFn
+    : (session.faces as WeakMap<object, FnContractFaces>);
+}
+
 export function attachContractFaces(fnObj: object, faces: FnContractFaces): void {
-  facesByFn.set(fnObj, faces);
+  facesStore().set(fnObj, faces);
+}
+
+export function clearContractFaces(fnObj: object): void {
+  facesStore().delete(fnObj);
 }
 
 export function contractFacesOf(fnObj: unknown): FnContractFaces | undefined {
   if (!fnObj || (typeof fnObj !== "object" && typeof fnObj !== "function")) {
     return undefined;
   }
-  return facesByFn.get(fnObj as object);
+  const key = fnObj as object;
+  // Session-attached faces shadow the manual fallback, but a manually attached
+  // face outside any analysis stays visible inside a nested check (callers that
+  // reuse module tables with explicit faces keep working).
+  const session = currentContractSession();
+  if (session !== undefined) {
+    const hit = (session.faces as WeakMap<object, FnContractFaces>).get(key);
+    if (hit !== undefined) return hit;
+  }
+  return facesByFn.get(key);
 }
 
 // ---------------------------------------------------------------------------

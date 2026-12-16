@@ -42,7 +42,7 @@ Setup   nudo init [path]     (write an adoption baseline nudo config into packag
 Day 0   nudo check <path>   (signatures + L1/L2 gate)
         nudo test <path>    (every inferred case)
 Day 1   nudo contract + check
-Ecosystem  nudo export (dts)
+Ecosystem  nudo export [--format dts|guard|schema|standard]
 Ops     nudo health [paths]
 
 No observation verb: signatures come from check, cases from test, hover from IDE.

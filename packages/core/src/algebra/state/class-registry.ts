@@ -8,6 +8,7 @@ import { abs } from "../abs.ts";
 import { markClassValue, classNameOfValue } from "../class-mark.ts";
 import { setPropFlags } from "../builtins/invariants.ts";
 import { ERROR_CTOR_NAMES } from "../diagnostics/error-names.ts";
+import { createScopedStateSlot } from "../collector-scope.ts";
 
 // 类值身份标记在 class-mark.ts（algebra 叶子）；此处 re-export 维持既有 import 面
 export { markClassValue, classNameOfValue };
@@ -197,28 +198,6 @@ export function carryClassSpec(from: Abs, to: Abs): Abs {
  */
 type RegistrySlot = { strong: EvalClassSpec } | { weak: WeakRef<EvalClassSpec> };
 
-const classRegistry = new Map<string, RegistrySlot>();
-
-/** 按名取**存活**的规格；弱槽位已被回收 ⇒ 连同 epoch 记录一并摘除。 */
-function liveSpecOf(name: string): EvalClassSpec | undefined {
-  const slot = classRegistry.get(name);
-  if (slot === undefined) return undefined;
-  if ("strong" in slot) return slot.strong;
-  const spec = slot.weak.deref();
-  if (spec === undefined) {
-    classRegistry.delete(name);
-    classEpochs.delete(name);
-  }
-  return spec;
-}
-/** BUG-026：注册 epoch——同名类碰撞只在同一次求值
- * run 内才是真歧义（块级作用域同名类）；跨 run 的
- * 重注册是常态（多文件顺序分析 / 文件编辑后重评估），
- * 走 last-wins 覆盖语义（会话缓存的 brand 查找
- * 依赖注册表跨 run 存活，不得逐 run 清空）。 */
-let classEpoch = 0;
-const classEpochs = new Map<string, number>();
-
 /**
  * BUG-026：同名类碰撞记录（裸名键消歧失败）。
  * 裸名键是运行时查找面（brand 名即查找键，
@@ -232,16 +211,89 @@ export type EvalClassCollision = {
   next: string;
 };
 
-const classCollisions: EvalClassCollision[] = [];
+/**
+ * 类注册表全部按分析作用域隔离的可变状态。
+ * 顶层分析作用域进入时克隆 fallback（跨 run 顺序注册的 last-wins 持久面
+ * 仍可见），作用域内写互不串台；结束时把本地增量合并回 fallback（clear
+ * 过的作用域整体替换），保持跨 run 名牌查找的既有语义。
+ */
+type ClassRegistryState = {
+  registry: Map<string, RegistrySlot>;
+  epochs: Map<string, number>;
+  epoch: number;
+  collisions: EvalClassCollision[];
+  values: Map<string, WeakRef<Abs>>;
+  cleared: boolean;
+};
 
+function createClassRegistryState(): ClassRegistryState {
+  return {
+    registry: new Map(),
+    epochs: new Map(),
+    epoch: 0,
+    collisions: [],
+    values: new Map(),
+    cleared: false,
+  };
+}
+
+function cloneClassRegistryState(base: ClassRegistryState): ClassRegistryState {
+  return {
+    registry: new Map(base.registry),
+    epochs: new Map(base.epochs),
+    epoch: base.epoch,
+    collisions: [...base.collisions],
+    values: new Map(base.values),
+    cleared: false,
+  };
+}
+
+const classStateSlot = createScopedStateSlot<ClassRegistryState>({
+  init: createClassRegistryState,
+  initScope: cloneClassRegistryState,
+  publish: (scope, fallback) => {
+    if (scope.cleared) {
+      fallback.registry = new Map(scope.registry);
+      fallback.epochs = new Map(scope.epochs);
+      fallback.values = new Map(scope.values);
+    } else {
+      for (const [k, v] of scope.registry) fallback.registry.set(k, v);
+      for (const [k, v] of scope.epochs) fallback.epochs.set(k, v);
+      for (const [k, v] of scope.values) fallback.values.set(k, v);
+    }
+    fallback.epoch = Math.max(fallback.epoch, scope.epoch);
+    fallback.collisions = [...scope.collisions];
+    fallback.cleared = false;
+  },
+});
+
+/** 按名取**存活**的规格；弱槽位已被回收 ⇒ 连同 epoch 记录一并摘除。 */
+function liveSpecOf(name: string): EvalClassSpec | undefined {
+  const state = classStateSlot.get();
+  const slot = state.registry.get(name);
+  if (slot === undefined) return undefined;
+  if ("strong" in slot) return slot.strong;
+  const spec = slot.weak.deref();
+  if (spec === undefined) {
+    state.registry.delete(name);
+    state.epochs.delete(name);
+  }
+  return spec;
+}
+/** BUG-026：注册 epoch——同名类碰撞只在同一次求值
+ * run 内才是真歧义（块级作用域同名类）；跨 run 的
+ * 重注册是常态（多文件顺序分析 / 文件编辑后重评估），
+ * 走 last-wins 覆盖语义（会话缓存的 brand 查找
+ * 依赖注册表跨 run 存活，不得逐 run 清空）。 */
 /** 开新求值 epoch（runTranspiledInner 入口） */
 export function beginClassEpoch(): void {
-  classEpoch++;
+  classStateSlot.get().epoch++;
 }
 
 /** 排出并清空碰撞记录（每次求值出口由 run.ts 排空） */
 export function drainClassCollisions(): EvalClassCollision[] {
-  return classCollisions.splice(0, classCollisions.length);
+  const collisions = classStateSlot.get().collisions;
+  return collisions.splice(0, collisions.length);
 }
 
 /** spec 可辨识特征：同形 → 同作用域重注册（覆盖语义正确） */
@@ -268,28 +320,29 @@ function specShape(spec: EvalClassSpec): string {
  * 后续版本可能将公共导出移入 /internal 面（src/internal.ts）。
  */
 export function registerEvalClass(spec: EvalClassSpec): void {
+  const state = classStateSlot.get();
   const prev = liveSpecOf(spec.name);
-  const prevEpoch = classEpochs.get(spec.name);
+  const prevEpoch = state.epochs.get(spec.name);
   if (
     prev &&
     prev !== spec &&
     // 同 epoch（同一次 run 内）注册两次才可能是真碰撞：
     // 块级作用域同名类。跨 epoch = 顺序重注册（常态）。
-    prevEpoch === classEpoch &&
+    prevEpoch === state.epoch &&
     specShape(prev) !== specShape(spec)
   ) {
     // BUG-026：旧实现 Map.set 裸名键——同 run 两处
     // 同名类静默 clobber，$new / 成员查找解析到错误
     // spec 且无诊断。不同形碰撞记入排水缓冲，由求值
     // 出口排进回落观测面（unsupported:class-collision）。
-    classCollisions.push({
+    state.collisions.push({
       name: spec.name,
       previous: specShape(prev),
       next: specShape(spec),
     });
   }
-  classRegistry.set(spec.name, { strong: spec });
-  classEpochs.set(spec.name, classEpoch);
+  state.registry.set(spec.name, { strong: spec });
+  state.epochs.set(spec.name, state.epoch);
 }
 
 export function getEvalClass(name: string): EvalClassSpec | undefined {
@@ -306,9 +359,10 @@ export function getEvalClass(name: string): EvalClassSpec | undefined {
  */
 export function ownClassSpec(spec: EvalClassSpec, owner: Abs): void {
   attachClassSpec(owner, spec);
-  const slot = classRegistry.get(spec.name);
+  const state = classStateSlot.get();
+  const slot = state.registry.get(spec.name);
   if (slot !== undefined && "strong" in slot && slot.strong === spec) {
-    classRegistry.set(spec.name, { weak: new WeakRef(spec) });
+    state.registry.set(spec.name, { weak: new WeakRef(spec) });
   }
 }
 
@@ -369,17 +423,16 @@ export function isErrorFamilyKind(kind: string): boolean {
  *  引用恒等，不按名折叠）。与 spec 注册表同生命周期（last-wins /
  *  clearBClasses 同清）；值同样弱持有——类值钉着模块求值上下文，寿命跟随
  *  引用它的模块导出 / 闭包 / 缓存。 */
-const classValues = new Map<string, WeakRef<Abs>>();
-
 export function registerClassValue(name: string, value: Abs): void {
-  classValues.set(name, new WeakRef(value));
+  classStateSlot.get().values.set(name, new WeakRef(value));
 }
 
 export function lookupClassValue(name: string): Abs | undefined {
-  const ref = classValues.get(name);
+  const values = classStateSlot.get().values;
+  const ref = values.get(name);
   if (ref === undefined) return undefined;
   const value = ref.deref();
-  if (value === undefined) classValues.delete(name);
+  if (value === undefined) values.delete(name);
   return value;
 }
 
@@ -505,8 +558,10 @@ export function classChainHasJsonUserFace(name: string): boolean {
 }
 
 export function clearBClasses(): void {
-  classRegistry.clear();
-  classValues.clear();
-  classEpochs.clear();
-  classCollisions.length = 0;
+  const state = classStateSlot.get();
+  state.registry.clear();
+  state.values.clear();
+  state.epochs.clear();
+  state.collisions.length = 0;
+  state.cleared = true;
 }

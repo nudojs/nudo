@@ -1,10 +1,10 @@
 /**
- * nudo export — 投影：dts。
+ * nudo export — 投影：dts | guard | schema | standard。
  * 从 index.ts 原样迁出；dts 面消费契约证据（sidecar / @nudo:contract），
- * 与 check 签名面同数据源。
+ * 与 check 签名面同数据源；guard / schema / standard 消费语义层 EntrySemantics。
  *
  * 本文件是**薄调度器**：产物面的实现在 `./export/` 下按面切分
- * （selection / contract-face / dts-face / diagnostics / io / stdout）。
+ * （selection / contract-face / dts-face / projection-face / diagnostics / io / stdout）。
  */
 import { readFileSync } from "node:fs";
 import { resolve, basename } from "node:path";
@@ -21,8 +21,13 @@ import {
   dtsModuleSurface,
 } from "@nudojs/service/emit";
 import {
+  EXPORT_FORMATS,
+  SCHEMA_DIALECTS,
   normalizeExportFormat,
+  normalizeIncludeReturn,
+  normalizeSchemaDialect,
   type ExportFormat,
+  type SchemaDialect,
 } from "../export-format.ts";
 import { DIAG } from "@nudojs/core/internal";
 import {
@@ -46,6 +51,11 @@ import {
 } from "./export/diagnostics.ts";
 import { writeExportArtifacts, writtenPathLines } from "./export/io.ts";
 import { moduleIdOf } from "./export/module-id.ts";
+import {
+  prepareProjectionEntries,
+  projectEntries,
+  reportProjectionDiagnostics,
+} from "./export/projection-face.ts";
 import { printExportStdout } from "./export/stdout.ts";
 import {
   collectEntryMayThrowKinds,
@@ -81,6 +91,14 @@ export type ExportDtsOptions = {
   json: boolean;
 };
 
+/** guard / schema / standard 投影面的 CLI 选项。 */
+export type ExportProjectionOptions = {
+  /** 生成返回校验器/schema（默认 true；`--include-return off` 关闭）。 */
+  includeReturn: boolean;
+  /** schema dialect（固定 zod；显式 `--dialect zod` 兼容）。 */
+  dialect: SchemaDialect;
+};
+
 /** `--dts-authority` 的合法值。 */
 export const DTS_AUTHORITIES: readonly DtsAuthorityRequest[] = ["auto", "tsc", "nudo"];
 
@@ -102,6 +120,7 @@ async function runExport(
   format: ExportFormat,
   output?: string,
   dts: ExportDtsOptions = { authority: "auto", gate: true, json: false },
+  projectionOptions: ExportProjectionOptions = { includeReturn: true, dialect: "zod" },
 ): Promise<void> {
   const filePath = resolve(file);
   /** 机器面文档（`--json`）：file 为相对 cwd 的展示路径；退出码跟进程（闸门拦下 = 1）。 */
@@ -174,51 +193,55 @@ async function runExport(
   // 权威是 tsc，不因为 nudo 没观测到就把整份合法声明换成推断通道的空产物。
   // nudo 证据（throws JSDoc）的叠加在导出面循环之后。
   let tscDts: string | undefined;
-  dtsPlan = resolveDtsAuthority(filePath, source, dts.authority);
-  if (dtsPlan.authority === "tsc") {
-    const fitted = fitDeclarationsToModule(dtsPlan.text, onExportFace, dtsPlan.ts);
-    tscDts = fitted.text;
-    unobservedExports = [...fitted.unselected];
-  }
-  // TS 输入的 tsc 权威不可用（typescript 不可解析 / 声明发射失败）：
-  // fail-closed —— 不把推断通道的产物冒充 TS 声明面发布。
-  // `--dts-authority nudo` 是显式选择观测通道，不在此列。
-  if (dtsPlan.authority === "failed") {
-    const message = `dts authority: tsc unavailable — ${dtsPlan.reason}`;
-    const action =
-      "install the `typescript` peer dependency (or run from a project that resolves it) and re-run; pass --dts-authority nudo to publish the Abs observation instead";
-    if (dts.json) {
-      emitJson({ dtsAuthority: "failed", dtsAuthorityReason: dtsPlan.reason, message, action });
-    } else {
-      console.error(message);
-      console.error(`action: ${action}`);
+  // 运行时校验器投影（guard/schema/standard）消费语义层 EntrySemantics，不读
+  // `.d.ts` 文本：跳过 dts 权威决策（不加载 typescript、不上屏 dts authority 行）。
+  if (format === "dts") {
+    dtsPlan = resolveDtsAuthority(filePath, source, dts.authority);
+    if (dtsPlan.authority === "tsc") {
+      const fitted = fitDeclarationsToModule(dtsPlan.text, onExportFace, dtsPlan.ts);
+      tscDts = fitted.text;
+      unobservedExports = [...fitted.unselected];
     }
-    process.exitCode = 1;
-    return;
-  }
-  if (dtsPlan?.authority === "tsc") {
-    // 源文件没有类型错误 ⇒ tsc 的声明文本由编译器自己保证自洽，闸门不跑；
-    // 有类型错误（`Missing` 这类没解析的名字照样写进声明）⇒ 发布前过同一道
-    // 有效性闸门（见下方闸门段落）。
-    if (dtsPlan.typeErrorCount === 0) {
-      dtsValidity = { skipped: DTS_GATE_SKIPPED.tscAuthority, diagnostics: [] };
+    // TS 输入的 tsc 权威不可用（typescript 不可解析 / 声明发射失败）：
+    // fail-closed —— 不把推断通道的产物冒充 TS 声明面发布。
+    // `--dts-authority nudo` 是显式选择观测通道，不在此列。
+    if (dtsPlan.authority === "failed") {
+      const message = `dts authority: tsc unavailable — ${dtsPlan.reason}`;
+      const action =
+        "install the `typescript` peer dependency (or run from a project that resolves it) and re-run; pass --dts-authority nudo to publish the Abs observation instead";
+      if (dts.json) {
+        emitJson({ dtsAuthority: "failed", dtsAuthorityReason: dtsPlan.reason, message, action });
+      } else {
+        console.error(message);
+        console.error(`action: ${action}`);
+      }
+      process.exitCode = 1;
+      return;
     }
-    console.error("dts authority: tsc");
-    if (dtsPlan.typeErrorCount > 0) {
+    if (dtsPlan.authority === "tsc") {
+      // 源文件没有类型错误 ⇒ tsc 的声明文本由编译器自己保证自洽，闸门不跑；
+      // 有类型错误（`Missing` 这类没解析的名字照样写进声明）⇒ 发布前过同一道
+      // 有效性闸门（见下方闸门段落）。
+      if (dtsPlan.typeErrorCount === 0) {
+        dtsValidity = { skipped: DTS_GATE_SKIPPED.tscAuthority, diagnostics: [] };
+      }
+      console.error("dts authority: tsc");
+      if (dtsPlan.typeErrorCount > 0) {
+        console.error(
+          `note: typescript reported ${dtsPlan.typeErrorCount} type error(s) in ${displayPathOf(filePath)}; declarations emitted anyway`,
+        );
+      }
+    } else if (dtsPlan.reason !== undefined) {
+      // 回落说明（JS 输入在 auto 下没有原因 ⇒ 不上屏，stderr 也不变）
+      console.error(`dts authority: nudo — ${dtsPlan.reason}`);
+    }
+    // nudo 通道上的 TS 输入只发布 Abs 观测得到的声明：TS 专有导出不在产物里 ⇒
+    // 点名上屏（`--json` 走 `unpublishedExports` 字段），不让它们静默消失。
+    if (!dts.json && unpublishedTsExports().length > 0) {
       console.error(
-        `note: typescript reported ${dtsPlan.typeErrorCount} type error(s) in ${displayPathOf(filePath)}; declarations emitted anyway`,
+        `note: the nudo channel publishes only what it observed; TypeScript-only exports are not in the .d.ts: ${unpublishedTsExports().join(", ")}`,
       );
     }
-  } else if (dtsPlan?.reason !== undefined) {
-    // 回落说明（JS 输入在 auto 下没有原因 ⇒ 不上屏，stderr 也不变）
-    console.error(`dts authority: nudo — ${dtsPlan.reason}`);
-  }
-  // nudo 通道上的 TS 输入只发布 Abs 观测得到的声明：TS 专有导出不在产物里 ⇒
-  // 点名上屏（`--json` 走 `unpublishedExports` 字段），不让它们静默消失。
-  if (!dts.json && unpublishedTsExports().length > 0) {
-    console.error(
-      `note: the nudo channel publishes only what it observed; TypeScript-only exports are not in the .d.ts: ${unpublishedTsExports().join(", ")}`,
-    );
   }
   // case 档 "none"：与**门禁面**（check / health）同口径 —— 发布面
   // **不**消费 `@nudo:case`。文档明文（`docs/concepts/directives.md:44`）：
@@ -250,6 +273,82 @@ async function runExport(
   if (diagnostics.blocking) {
     reportExportDiagnostics(diagnostics);
     process.exitCode = 1;
+    return;
+  }
+
+  // 运行时校验器投影（guard / schema / standard）：与 dts 共用分析 / 导出面 /
+  // 契约 / 诊断前置，但入口语义由语义层 `resolveEntrySemanticsForContract` 统一
+  // 产出，投影包只渲染各自语法；投影诊断按 error fail-closed（不发布产物、
+  // exit 1），`--json` 下进机器文档。
+  if (format !== "dts") {
+    const dtsSurface = dtsModuleSurface(source, filePath);
+    const publicFunctions = selectPublicFunctions(functions, onExportFace);
+    if (functions.length === 0) {
+      say("No analyzed functions found.");
+      return;
+    }
+    if (publicFunctions.length === 0) {
+      say(
+        `No exported functions found — ${format} projects exported functions (export / export default / CJS exports).`,
+      );
+      return;
+    }
+    const mockResult = resolveEvalMocks(source, filePath);
+    if (mockResult.warning !== undefined) {
+      reportMockSeedFailure(filePath, mockResult.warning);
+    }
+    const projectionEntries = prepareProjectionEntries({
+      functions: publicFunctions,
+      source,
+      filePath,
+      effOpts,
+      ...(mockResult.mocks !== undefined ? { evalMocks: mockResult.mocks } : {}),
+      surface: dtsSurface,
+    });
+    const projection = await projectEntries(format, projectionEntries, {
+      includeReturn: projectionOptions.includeReturn,
+    });
+    const projectionJsonFields = (): Record<string, unknown> => ({
+      ...(format === "schema" ? { dialect: projectionOptions.dialect } : {}),
+      diagnostics: projection.diagnostics,
+      entries: projection.entries,
+    });
+    if (projection.diagnostics.length > 0) {
+      process.exitCode = 1;
+      if (dts.json) {
+        emitJson(projectionJsonFields());
+      } else {
+        reportProjectionDiagnostics(format, projection.diagnostics);
+      }
+      return;
+    }
+    const stem = basename(filePath).replace(/\.[cm]?[jt]s$/, "");
+    if (output) {
+      const writtenResult = writeExportArtifacts(resolve(output), {
+        stem,
+        moduleKey: moduleIdOf(filePath, source),
+        sourcePath: filePath,
+        dtsChunks: [],
+        projection: { format, code: projection.code },
+      });
+      if (!writtenResult.ok) return;
+      if (dts.json) {
+        emitJson({
+          ...projectionJsonFields(),
+          written: writtenResult.written.map((p) => displayPathOf(p)),
+        });
+        return;
+      }
+      for (const line of writtenPathLines(writtenResult.written)) {
+        console.log(line);
+      }
+      return;
+    }
+    if (dts.json) {
+      emitJson(projectionJsonFields());
+      return;
+    }
+    printExportStdout({ dtsChunks: [], projectionChunks: [projection.code] });
     return;
   }
 
@@ -490,12 +589,20 @@ async function runExport(
 export function registerExportCommand(program: Command): void {
   program
     .command("export")
-    .description("Project inferred types: dts")
+    .description("Project inferred types: dts | guard | schema | standard")
     .argument("<file>", "JavaScript/TypeScript file to analyze")
     .option(
       "--format <format>",
-      "Output format: dts",
+      "Output format: dts (default) | guard | schema | standard",
       "dts",
+    )
+    .option(
+      "--include-return <state>",
+      "Include return validators/schemas for guard/schema/standard: on (default) | off",
+    )
+    .option(
+      "--dialect <dialect>",
+      "Schema dialect for --format schema: zod (default; only supported dialect)",
     )
     .option("--out <dir>", "Write projection files to this directory (omit for stdout)")
     .option(
@@ -508,7 +615,7 @@ export function registerExportCommand(program: Command): void {
     )
     .option(
       "--json",
-      "Print a JSON document (dts authority / validity / written files) instead of the text products",
+      "Print a JSON document (authority / validity / diagnostics / entries / written files) instead of the text products",
     )
     .action(
       async (
@@ -518,12 +625,16 @@ export function registerExportCommand(program: Command): void {
           out?: string;
           dtsAuthority?: string;
           dtsGate?: string;
+          includeReturn?: string;
+          dialect?: string;
           json?: boolean;
         },
       ) => {
         const format = normalizeExportFormat(options.format);
         if (!format) {
-          console.error(`Unknown --format ${options.format}; expected dts`);
+          console.error(
+            `Unknown --format ${options.format}; expected ${EXPORT_FORMATS.join(" | ")}`,
+          );
           process.exitCode = 1;
           return;
         }
@@ -538,6 +649,44 @@ export function registerExportCommand(program: Command): void {
         const gate = normalizeDtsGate(options.dtsGate);
         if (gate === undefined) {
           console.error(`Unknown --dts-gate ${options.dtsGate}; expected on | off`);
+          process.exitCode = 1;
+          return;
+        }
+        const includeReturn = normalizeIncludeReturn(options.includeReturn);
+        if (includeReturn === undefined) {
+          console.error(
+            `Unknown --include-return ${options.includeReturn}; expected on | off`,
+          );
+          process.exitCode = 1;
+          return;
+        }
+        if (options.includeReturn !== undefined && format === "dts") {
+          console.error(
+            "--include-return only applies to --format guard | schema | standard",
+          );
+          process.exitCode = 1;
+          return;
+        }
+        const dialect = normalizeSchemaDialect(options.dialect);
+        if (dialect === undefined) {
+          console.error(
+            `Unknown --dialect ${options.dialect}; expected ${SCHEMA_DIALECTS.join(" | ")}`,
+          );
+          process.exitCode = 1;
+          return;
+        }
+        if (options.dialect !== undefined && format !== "schema") {
+          console.error("--dialect only applies to --format schema");
+          process.exitCode = 1;
+          return;
+        }
+        if (
+          format !== "dts" &&
+          (options.dtsAuthority !== undefined || options.dtsGate !== undefined)
+        ) {
+          console.error(
+            `--dts-authority / --dts-gate are only valid with --format dts (got ${format})`,
+          );
           process.exitCode = 1;
           return;
         }
@@ -561,11 +710,17 @@ export function registerExportCommand(program: Command): void {
           process.exitCode = 1;
           return;
         }
-        await runExport(targets[0]!, format, options.out, {
-          authority,
-          gate,
-          json: options.json === true,
-        });
+        await runExport(
+          targets[0]!,
+          format,
+          options.out,
+          {
+            authority,
+            gate,
+            json: options.json === true,
+          },
+          { includeReturn, dialect },
+        );
       },
     );
 }

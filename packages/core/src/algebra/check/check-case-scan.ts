@@ -35,7 +35,8 @@ import {
 } from "../constraint.ts";
 import { literalMeetsConstraint } from "../domain-membership.ts";
 import { generalizeFromAst } from "../generalize.ts";
-import { effectiveContract, formatConstraint } from "../contract/contract.ts";
+import { formatConstraint } from "../contract/contract.ts";
+import { resolveEffectiveContract } from "../contract/session.ts";
 import { contractParamBindings } from "../contract/decision.ts";
 import { getSlot, getProtoAbs } from "../objects.ts";
 import { mayBeUndefinedAbs, nonUndefinedAbsValues } from "../leq.ts";
@@ -529,7 +530,7 @@ export function scanCaseInconsistency(
     if (!g) return;
     const paramNames = g.params;
     // 有效契约单点读取：只执法 handwritten（generated/implicit 不执法）
-    const eff = effectiveContract(source, fnName, {
+    const eff = resolveEffectiveContract(source, fnName, {
       loadModule: opts.loadModule,
       fromFile: opts.fromFile ?? "",
       ...(opts.autoBind !== undefined ? { autoBind: opts.autoBind } : {}),

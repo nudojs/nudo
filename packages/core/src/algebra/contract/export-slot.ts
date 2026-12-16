@@ -14,13 +14,14 @@
  * 本模块只做**解析**（本地名 → 该怎么调）：不碰求值引擎，不改导出表形状
  * （导出表是产品面契约：dts / schema / emit 都按它渲染）。
  *
- * 入口名与 CJS 对象成员键的事实都来自语义索引（入口表 / `cjsObjectExportMembers`）；
- * service 面的 `collectTopLevelFunctions` 是同一入口表的投影 ⇒ 两侧的入口名
- * 必然一致，这里不需要再对口径。
+ * 入口名与 CJS 槽事实全部来自语义索引（`exportSpecifiers` 别名说明符、
+ * `exportSlotInfos` default 槽、`cjsObjectExportMembers` 对象成员、
+ * `cjsSlotAliases` CJS 赋值跳表）；这里只做查找，不再遍历 Program.body 枚举
+ * 导出形态。service 面的入口表是同一索引的投影 ⇒ 两侧入口名必然一致。
  */
 
 import type { File } from "@babel/types";
-import { buildSemanticIndex } from "../scan/semantic-index.ts";
+import { buildSemanticIndex, type SemanticIndex } from "../scan/semantic-index.ts";
 
 /** AST 产物（`parseSource` / `@babel/parser` 两种产物同形——都带 program.body） */
 type AstFileLike = { program: { body: readonly unknown[] } };
@@ -34,70 +35,6 @@ export type ExportSlotCall =
   /** CJS 对象字面量成员：`$invoke(evalRun["default"], member, args)` */
   | { kind: "cjs-member"; key: "default"; member: string };
 
-type NodeLike = Record<string, unknown> & { type?: string };
-
-const identName = (n: unknown): string | undefined => {
-  if (!n || typeof n !== "object") return undefined;
-  const node = n as NodeLike;
-  if (node.type === "Identifier" && typeof node.name === "string") return node.name;
-  if (
-    (node.type === "StringLiteral" || node.type === "Literal") &&
-    typeof node.value === "string"
-  ) {
-    return node.value;
-  }
-  return undefined;
-};
-
-/** `module.exports` / `exports` 赋值目标 → true */
-const isExportsTarget = (left: NodeLike | undefined): boolean => {
-  if (!left) return false;
-  if (left.type === "Identifier") return left.name === "exports";
-  if (left.type === "MemberExpression") {
-    const obj = left.object as NodeLike | undefined;
-    return identName(obj) === "module" && identName(left.property as NodeLike) === "exports";
-  }
-  return false;
-};
-
-/**
- * 本地名 → 导出槽（不含顶层具名导出——那由调用方先查导出表）。
- *
- * - `defaultLocalNameOf(file)`：具名 default 导出的本地名
- *   （`export default function f` / `export default f`）；
- * - `cjsMemberSlotsOf(file)`：CJS 对象字面量导出（`module.exports = { … }`）
- *   的「入口名 → 成员键」表。
- */
-function defaultLocalNameOf(file: AstFileLike): string | undefined {
-  for (const stmt of file.program.body as NodeLike[]) {
-    if (stmt.type === "ExportDefaultDeclaration") {
-      const d = stmt.declaration as NodeLike | undefined;
-      if (!d) continue;
-      if (d.type === "FunctionDeclaration" || d.type === "ClassDeclaration") {
-        const id = identName(d.id);
-        if (id) return id;
-        continue;
-      }
-      if (d.type === "Identifier") {
-        const n = identName(d);
-        if (n) return n;
-      }
-      continue;
-    }
-    // Bug 89：`export { local as default }` 是合法的 default 导出说明符，
-    // 旧实现只扫 `export default …` ⇒ 本地名 → default 槽的映射整条缺失。
-    if (stmt.type === "ExportNamedDeclaration" && !stmt.source) {
-      for (const spec of (stmt.specifiers as NodeLike[] | undefined) ?? []) {
-        if (spec.type !== "ExportSpecifier") continue;
-        if (identName(spec.exported) !== "default") continue;
-        const local = identName(spec.local);
-        if (local) return local;
-      }
-    }
-  }
-  return undefined;
-}
-
 /**
  * Bug 89：`export { local as public }` 的**别名说明符** → 导出名。
  *
@@ -107,113 +44,29 @@ function defaultLocalNameOf(file: AstFileLike): string | undefined {
  * 函数体取不到 ⇒ 构造器必抛零 L2、签名塌 unknown。别名说明符是这两侧的
  * 唯一一跳，必须补上（含 `as default` ⇒ 导出名 "default"）。
  *
- * 排除 re-export（`export {x} from "…"`）：本地绑定不在本模块。
+ * 只读模块作用域的说明符：re-export（`export {x} from "…"`）不在索引的
+ * `exportSpecifiers` 里，namespace 体内的说明符 scopeUid 不是 "m"。
  */
-function aliasExportNameOf(file: AstFileLike, localName: string): string | undefined {
-  for (const stmt of file.program.body as NodeLike[]) {
-    if (stmt.type !== "ExportNamedDeclaration" || stmt.source) continue;
-    for (const spec of (stmt.specifiers as NodeLike[] | undefined) ?? []) {
-      if (spec.type !== "ExportSpecifier") continue;
-      if (identName(spec.local) !== localName) continue;
-      const exported = identName(spec.exported);
-      if (exported !== undefined) return exported;
-    }
+function aliasExportNameOf(index: SemanticIndex, localName: string): string | undefined {
+  for (const spec of index.exportSpecifiers) {
+    if (spec.scopeUid !== "m") continue;
+    if (spec.local !== localName) continue;
+    return spec.exportedName;
   }
   return undefined;
 }
 
 /**
- * Bug 6：`module.exports = function inner() { … }` 的入口名 / 指令绑定名是
- * **内层 id** `inner`（与 directive-scan / Bug 428 同口径），而求值导出表只按
- * `"default"` 槽登记 ⇒ 本地名 → default 槽的一跳。匿名函数表达式没有内层 id
- * （入口名直接是 "default"，第一步精确命中），故这里只认具名形态。
- */
-function cjsDefaultInnerNameOf(file: AstFileLike): string | undefined {
-  for (const stmt of file.program.body as NodeLike[]) {
-    if (stmt.type !== "ExpressionStatement") continue;
-    const expr = stmt.expression as NodeLike | undefined;
-    if (!expr || expr.type !== "AssignmentExpression" || expr.operator !== "=") continue;
-    if (!isExportsTarget(expr.left as NodeLike | undefined)) continue;
-    const right = expr.right as NodeLike | undefined;
-    if (right?.type !== "FunctionExpression" && right?.type !== "ArrowFunctionExpression") {
-      continue;
-    }
-    const id = identName(right.id as NodeLike | undefined);
-    if (id) return id;
-  }
-  return undefined;
-}
-
-/**
- * BUG-002：CJS **成员赋值**导出口 `exports.<slot> = <localFn>` /
- * `module.exports.<slot> = <localFn>` / `exports['<slot>'] = <localFn>`。
+ * 本地名 → 具名 default 导出的本地名（Bug 489）：`export default function f` /
+ * `export default class C` / `export default f` / `export { local as default }`。
  *
- * 旧映射只认精确同名、ESM 别名、`module.exports = {…}` 对象成员与 CJS
- * 单导出内层 id ⇒ 「槽名 ≠ 本地名」的成员赋值整条落空，入口名 `boom`
- * 在导出表里查不到 ⇒ L2 入口求值缺位 ⇒ 必抛函数长期假绿。
+ * 匿名 / 表达式默认导出的 `local` 是 NO_LOCAL；CJS 默认导出（`module.exports =
+ * function …`）不走这里。
  */
-function cjsMemberAssignmentSlotOf(file: AstFileLike, localName: string): string | undefined {
-  for (const stmt of file.program.body as NodeLike[]) {
-    if (stmt.type !== "ExpressionStatement") continue;
-    const expr = stmt.expression as NodeLike | undefined;
-    if (!expr || expr.type !== "AssignmentExpression" || expr.operator !== "=") continue;
-    const left = expr.left as NodeLike | undefined;
-    const right = expr.right as NodeLike | undefined;
-    if (!left || !right || left.type !== "MemberExpression") continue;
-    const obj = left.object as NodeLike | undefined;
-    const isExportsObject =
-      identName(obj) === "exports" ||
-      (obj?.type === "MemberExpression" &&
-        identName(obj.object as NodeLike) === "module" &&
-        identName(obj.property as NodeLike) === "exports");
-    if (!isExportsObject) continue;
-    // MemberExpression 的属性在 `.property`（对象字面量成员才在 `.key`）；
-    // identName 同时覆盖 `exports.greet` 与 `exports['greet']`。
-    const slot = identName(left.property as NodeLike | undefined);
-    if (!slot) continue;
-    if (right.type !== "Identifier" || identName(right) !== localName) continue;
-    return slot;
-  }
-  return undefined;
-}
-
-/**
- * BUG-023：CJS 单导出指向**本地声明标识符**（`module.exports = C`）。
- * 导出表只有 default 槽，而入口名 / 类名是 `C` ⇒ 类值 Abs 取不到 ⇒
- * 构造器与实例方法在 L2 完全不可见。与具名函数表达式内层 id（Bug 6）不同，
- * 这里是顶层已有的本地绑定。
- */
-function cjsDefaultLocalTargetOf(file: AstFileLike): string | undefined {
-  for (const stmt of file.program.body as NodeLike[]) {
-    if (stmt.type !== "ExpressionStatement") continue;
-    const expr = stmt.expression as NodeLike | undefined;
-    if (!expr || expr.type !== "AssignmentExpression" || expr.operator !== "=") continue;
-    if (!isExportsTarget(expr.left as NodeLike | undefined)) continue;
-    const right = expr.right as NodeLike | undefined;
-    if (right?.type === "Identifier") return identName(right);
-  }
-  return undefined;
-}
-
-/**
- * CJS 对象字面量导出：顶层表达式语句 `module.exports = { … }`。
- *
- * 返回「入口名 → 导出槽（成员键）」表。成员键只有一个来源：语义索引的
- * `cjsObjectExportMembers`（spread 展开后 last-wins 的最终可调用成员，含 const
- * 计算键 / 无表达式的模板字面量键）——与入口表登记这些成员是同一判据，但
- * **不受入口表按名去重的影响**：`function greet(){}; module.exports = { greet }`
- * 的入口表里只有函数 greet 一项，这里仍有 greet → greet。
- *
- * ⚠ **不得**用具名函数表达式的内层 id（`fnId ?? key`）：内层 id 不是导出槽名
- * （`{ greet: function inner() {} }` 的导出槽是 `greet`）⇒ 入口名 `greet` 在表里
- * 查不到 ⇒ 侧车契约整个不绑定（L1 闸门**假绿**）+ 签名退成 `unknown`；且内层 id
- * 会与别的成员键**碰撞**（`{ a: function b(){}, b: () => … }` ⇒ 映射串成
- * `b -> a`）。成员键是导出面的唯一口径 ⇒ 映射**只用成员键**（Bug 1128）。
- */
-function cjsMemberSlotsOf(file: AstFileLike): Map<string, string> {
-  const out = new Map<string, string>();
-  for (const key of buildSemanticIndex(file as File).cjsObjectExportMembers) out.set(key, key);
-  return out;
+function defaultLocalNameOf(index: SemanticIndex): string | undefined {
+  const info = index.exportSlotInfos.get("default");
+  if (!info || info.kind === "cjs" || !info.local) return undefined;
+  return info.local;
 }
 
 /**
@@ -222,7 +75,10 @@ function cjsMemberSlotsOf(file: AstFileLike): Map<string, string> {
  * 顺序（先精确后兜底，兜底不得吃掉精确命中）：
  * 1. 顶层具名导出命中 → `named`（既有行为，不变）；
  * 2. 本地名是具名 default 导出的本地名 → `default`（Bug 489）；
- * 3. 本地名是 CJS 对象字面量导出的成员 → `cjs-member`（Bug 995）。
+ * 3. 本地名是 CJS 对象字面量导出的成员 → `cjs-member`（Bug 995）；
+ * 4. CJS 成员赋值别名（`exports.greet = boom`）→ 成员槽 `named`（BUG-002）；
+ * 5. CJS 默认导出的具名函数表达式内层 id / 本地标识符目标 → `default`
+ *    （Bug 6 / BUG-023）。
  *
  * @param file 被分析文件的 AST（同一棵 parse 产物）
  * @param fnName 本地入口名（函数名 / 成员名）
@@ -234,37 +90,40 @@ export function resolveExportSlotCall(
   evalRun: Record<string, unknown>,
 ): ExportSlotCall | undefined {
   if (Object.hasOwn(evalRun, fnName)) return { kind: "named", key: fnName };
+  // 精确命中不需要索引（大多数入口名走这一臂）；落空后才建 / 命中同 File 缓存。
+  const index = buildSemanticIndex(file as File);
   // Bug 89：别名说明符 `export { local as public }` / `as default` —— 导出表
   // 的键是**导出名**，入口名是**本地名** ⇒ 按别名把本地名映射到导出槽。
   // 放在精确命中之后、default 兜底之前（兜底不得吃掉精确命中）。
-  const alias = aliasExportNameOf(file, fnName);
+  const alias = aliasExportNameOf(index, fnName);
   if (alias !== undefined && Object.hasOwn(evalRun, alias)) {
     if (alias === "default") return { kind: "default", key: "default" };
     return { kind: "named", key: alias };
   }
   // 具名 default 导出：本地名 ≠ 导出槽名 ⇒ 回退 default 槽
-  if (defaultLocalNameOf(file) === fnName && Object.hasOwn(evalRun, "default")) {
+  if (defaultLocalNameOf(index) === fnName && Object.hasOwn(evalRun, "default")) {
     return { kind: "default", key: "default" };
   }
-  // CJS 对象字面量导出：成员挂在 default 槽（module.exports）这个对象上
-  const member = cjsMemberSlotsOf(file).get(fnName);
-  if (member !== undefined && Object.hasOwn(evalRun, "default")) {
-    return { kind: "cjs-member", key: "default", member };
+  // CJS 对象字面量导出：成员挂在 default 槽（module.exports）这个对象上。
+  // 成员键只读 `cjsObjectExportMembers`（spread 展开后 last-wins 的最终可调用
+  // 成员，成员键是导出面的唯一口径——不得用具名函数表达式的内层 id，Bug 1128）。
+  if (index.cjsObjectExportMembers.includes(fnName) && Object.hasOwn(evalRun, "default")) {
+    return { kind: "cjs-member", key: "default", member: fnName };
   }
   // BUG-002：`exports.greet = boom` / `module.exports.greet = boom` ——
   // 本地名映射到成员赋值槽名（不是对象字面量成员，也不是精确同名）。
-  const assignedSlot = cjsMemberAssignmentSlotOf(file, fnName);
+  const assignedSlot = index.cjsSlotAliases.named.get(fnName);
   if (assignedSlot !== undefined && Object.hasOwn(evalRun, assignedSlot)) {
     return { kind: "named", key: assignedSlot };
   }
   // Bug 6：CJS 具名函数表达式 `module.exports = function getName(){}` 的
   // 本地名是内层 id，导出槽是 default ⇒ 映射到 default 槽（签名 / L2 不再塌
   // unknown + nudo:opaque-result）。放在成员槽之后（精确命中优先）。
-  if (cjsDefaultInnerNameOf(file) === fnName && Object.hasOwn(evalRun, "default")) {
+  if (index.cjsSlotAliases.defaultInner === fnName && Object.hasOwn(evalRun, "default")) {
     return { kind: "default", key: "default" };
   }
   // BUG-023：`module.exports = C`（右值是本地类/函数标识符）
-  if (cjsDefaultLocalTargetOf(file) === fnName && Object.hasOwn(evalRun, "default")) {
+  if (index.cjsSlotAliases.defaultLocal === fnName && Object.hasOwn(evalRun, "default")) {
     return { kind: "default", key: "default" };
   }
   return undefined;
