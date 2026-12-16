@@ -5,7 +5,7 @@
  */
 import type { Abs } from "../../../abs.ts";
 import { abs, anyAbs, confJoin, litValue, unknown } from "../../../abs.ts";
-import { $lit, asAbsVal } from "../state.ts";
+import { $lit, asAbsVal } from "../../../state/runtime-state.ts";
 import { $arr, tupleOrWiden, drainTupleOrWiden } from "./arr-make.ts";
 import { concatTupleShapes } from "./tuple-view.ts";
 import { joinAbs } from "../../../objects.ts";
@@ -20,17 +20,17 @@ import {
   genDrainViewOf,
   matchIterElements,
   replayGenDeferred,
-} from "../../match-iter.ts";
+} from "../../../state/match-iter.ts";
 import {
   anyMemberResult,
 } from "../../member-diag.ts";
 import {
   builtinExactIterableElems,
-  guardIterable,
   iterableElementDomain,
   iterableExpandElements,
   iterableExactElements,
-} from "./iterate.ts";
+} from "./iterable-capability.ts";
+import { guardIterable } from "./iterable-guard.ts";
 
 export function $arrRest(a: Abs, start: number): Abs {
   // Bug 22：侧表迭代物（生成器对象）rest 解构按元素切片（原 tuple 路径）

@@ -13,8 +13,10 @@ import type { Expression, Statement } from "@babel/types";
 import type { TranspileOptions } from "../types.ts";
 import { indent } from "../helpers.ts";
 import { emitTranspileExpression } from "../transpile-dispatch.ts";
-import { transpileFnBodyStmts } from "./fn-body.ts";
-import { transpileStatement } from "./statement.ts";
+import {
+  emitTranspileFnBodyStmts as transpileFnBodyStmts,
+  emitTranspileStatement as transpileStatement,
+} from "./dispatch.ts";
 /**
  * setter thunk 发射（类访问器与对象字面量访问器共用）：
  * - 体包内层箭头：原生 setter 返回值被丢弃（赋值表达式值 = RHS），thunk 契约

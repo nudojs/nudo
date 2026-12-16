@@ -5,14 +5,16 @@
 import type { Abs } from "../abs.ts";
 import { abs, litValue, numLit, strLit, boolLit, bigintLit, unknown, confJoin } from "../abs.ts";
 import { objOf, isNullProtoObj, isNullProtoWithoutCoercer, invokeToPrimitiveHook, toPrimitiveCoercionOf } from "../objects.ts";
-import { NudoThrow } from "../exec/nudo-throw.ts";
-import { errorTypeAbs, recordMayThrow, throwPayloadOf } from "../exec/may-throw.ts";
+import { NudoThrow } from "../diagnostics/nudo-throw.ts";
+import { errorTypeAbs, recordMayThrow, throwPayloadOf } from "../diagnostics/may-throw.ts";
 import { numPrim, str, boolPrim, mayCoerceThrowOperand, mayToStringThrowOperand, isBigintPrimAbs } from "./shared.ts";
 import { builtinBrandToPrimitive } from "../arithmetic.ts";
 import { foldParseInt, foldParseFloat } from "./number.ts";
 import { makeArrayCtorAbs, arrayJoinToString, validateJoinElements } from "./array.ts";
 import { makeSymbolAbs, isSymbolAbs, stringOfSymbol, symbolDescriptionAbs } from "./symbol.ts";
-import { errorBrandAbs, isErrorCtorName, makeBoxedAbs, BOXED_PRIMITIVE_SLOT } from "./error.ts";
+import { errorBrandAbs } from "./error/error-family.ts";
+import { makeBoxedAbs, BOXED_PRIMITIVE_SLOT } from "./error/boxed.ts";
+import { isErrorCtorName } from "../diagnostics/error-names.ts";
 import { setPropFlags } from "./invariants.ts";
 
 

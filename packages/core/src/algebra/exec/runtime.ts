@@ -6,6 +6,7 @@
  * **只**再导出原有公开符号面（public-api.snapshot.json 冻结）；
  * 拆分产生的内部符号从 runtime/* 深路径可见，但不进 facade。
  */
+import "./runtime-bridge-register.ts";
 export {
   $fnKindStamp,
   $fnSigStamp,
@@ -58,7 +59,7 @@ export {
   withAssumePremises,
   withExecPhi,
   withNewTargetReset,
-} from "./runtime/state.ts";
+} from "../state/runtime-state.ts";
 export {
   $add,
   $assumeAnchor,

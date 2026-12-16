@@ -10,6 +10,8 @@
  * - super       super 家族（$super/$invokeSuper/$getSuper/静态 super）
  * - this-member this/可选链/静态成员读写（$optionalGet/$staticInvoke/$setKey）
  */
+import "./runtime-bridge-register.ts";
+
 export {
   $class,
   $new,
@@ -39,6 +41,6 @@ export {
   $staticInvoke,
   $setKey,
 } from "./class/this-member.ts";
-export type { EvalClassSpec } from "./class-registry.ts";
-export { registerEvalClass, getEvalClass, clearBClasses } from "./class-registry.ts";
+export type { EvalClassSpec } from "../state/class-registry.ts";
+export { registerEvalClass, getEvalClass, clearBClasses } from "../state/class-registry.ts";
 export { regexParts, regexExecWithState, execRegexBrand, $reStateCall, stringRegexMethod } from "./regexp-runtime.ts";

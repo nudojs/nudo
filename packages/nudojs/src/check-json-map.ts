@@ -186,7 +186,7 @@ export { CHECK_FACE_DIAG_CODES } from "@nudojs/core/internal";
  * 实现与口径（白名单 / severity / actual·expected·suggestion 的取舍）单一
  * 真源在 core `checkIssuesFromDiagnostics`（core/algebra/check-report.ts 头注
  * ——此前本函数与 lsp `agent-tools` 各手抄一份）。本导出只保名：
- * `commands/check.ts` 与 `migrate.ts` 按名 import，改名会断其 import。
+ * `commands/check.ts` 按名 import，改名会断其 import。
  */
 export { checkIssuesFromDiagnostics as domainIssuesFromDiagnostics } from "@nudojs/core/internal";
 export { dropUnexplainedCapabilityDenied } from "@nudojs/core/internal";

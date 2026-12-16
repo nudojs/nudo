@@ -21,11 +21,7 @@ import { isNullProtoObj, isNullProtoWithoutCoercerSlot, joinValues } from "./obj
 import { lookupObjAccessor } from "./accessors.ts";
 import { NudoThrow } from "./diagnostics/nudo-throw.ts";
 import { errorTypeAbs } from "./diagnostics/may-throw.ts";
-// 元组 join 折叠循环（arrayToPrimitiveString 与 builtins/array.ts 两面共用）。
-// 此边经 array.ts → symbol.ts → template.ts 构成函数级循环：跨模块调用全部
-// 发生在运行期（无加载期执行），原生 ESM / vite SSR 均安全；直连定义模块，
-// 勿经 barrel 转发。
-import { tupleJoinParts } from "./builtins/array.ts";
+import { tupleJoinParts } from "./builtins/tuple-join.ts";
 
 export type TemplateMeta = {
   templateParts: Abs[];

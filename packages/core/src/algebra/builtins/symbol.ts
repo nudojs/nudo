@@ -6,8 +6,8 @@ import { abs, litValue, strLit, unknown } from "../abs.ts";
 import { joinAbs } from "../objects.ts";
 import { registerSymbolMeta, symbolIdOf, symbolDescriptionAbs, isSymbolAbs as isSymAbs, markSymbolAbstractKey, isAbstractKeySymbol } from "../key/symbol-id.ts";
 import { concreteToStringOf } from "../template.ts";
-import { NudoThrow } from "../exec/nudo-throw.ts";
-import { errorTypeAbs, recordMayThrow } from "../exec/may-throw.ts";
+import { NudoThrow } from "../diagnostics/nudo-throw.ts";
+import { errorTypeAbs, recordMayThrow } from "../diagnostics/may-throw.ts";
 import { pTrue } from "../pred.ts";
 import { numPrim, str, boolPrim, mayToStringThrowOperand } from "./shared.ts";
 

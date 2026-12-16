@@ -8,11 +8,15 @@
     "packages/parser/src",
     "packages/nudojs/src",
     "packages/service/src",
+    "packages/guard/src",
+    "packages/schema/src",
+    "packages/standard/src",
     "packages/lsp/src",
     "packages/vite-plugin/src",
     "packages/env/src",
     "packages/harvester/src",
-    "packages/vscode/src"
+    "packages/vscode/src",
+    "packages/migrate/src"
   ],
   "exclude": [
     "**/__tests__",

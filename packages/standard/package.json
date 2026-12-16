@@ -1,0 +1,54 @@
+{
+  "name": "@nudojs/standard",
+  "version": "0.1.0",
+  "engines": {
+    "node": ">=22"
+  },
+  "description": "Standard Schema v1 projection for Nudo entries",
+  "type": "module",
+  "license": "MIT",
+  "keywords": [
+    "nudo",
+    "standard-schema",
+    "validation",
+    "type-inference"
+  ],
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/nudojs/nudo.git",
+    "directory": "packages/standard"
+  },
+  "homepage": "https://github.com/nudojs/nudo/tree/main/packages/standard",
+  "bugs": {
+    "url": "https://github.com/nudojs/nudo/issues"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true,
+    "registry": "https://registry.npmjs.org"
+  },
+  "dependencies": {
+    "@nudojs/core": "workspace:*",
+    "@nudojs/guard": "workspace:*",
+    "@nudojs/service": "workspace:*"
+  },
+  "scripts": {
+    "build": "tsup",
+    "prepublishOnly": "tsup"
+  },
+  "devDependencies": {
+    "@nudojs/schema": "workspace:*",
+    "@types/node": "^26.6.11"
+  }
+}

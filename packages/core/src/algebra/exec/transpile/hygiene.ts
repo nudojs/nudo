@@ -46,7 +46,7 @@
 import { parse as babelParse } from "@babel/parser";
 import type { Node } from "@babel/types";
 import type { TranspileOptions } from "./types.ts";
-import { getHostUnitParamFace } from "../hooks.ts";
+import { getHostUnitParamFace } from "../../state/hooks.ts";
 import { isRuntimeOpName, opRenameMarkerOf } from "./runtime-import.ts";
 import { collectPatternNames, userIdentInfoOf } from "./helpers.ts";
 

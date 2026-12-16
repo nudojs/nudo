@@ -40,8 +40,8 @@ import {
   writeInPlace,
   asAbsVal,
   $lit,
-} from "../state.ts";
-import { NudoSilentWrite } from "../state.ts";
+} from "../../../state/runtime-state.ts";
+import { NudoSilentWrite } from "../../../state/runtime-state.ts";
 import { invalidateLenTerm, tupleWidenElement } from "./tuple-view.ts";
 
 import { ARR_MUTATORS } from "../../method-names.ts";

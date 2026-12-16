@@ -31,7 +31,7 @@ import {
   contractFacesOf,
   presentCallResultFace,
 } from "../contract/contract-face.ts";
-import { pushThrowExit, peekThrowExitsSince, throwExitsMark, withNewTargetReset, undef, callAtFunctionBoundary } from "./runtime/state.ts";
+import { pushThrowExit, peekThrowExitsSince, throwExitsMark, withNewTargetReset, undef, callAtFunctionBoundary } from "../state/runtime-state.ts";
 import { evalSumMembers } from "./runtime/sum-parts.ts";
 import {
   callBudgetKey,
@@ -41,7 +41,7 @@ import {
   stableCallId,
 } from "../call-budget.ts";
 import { refreshLiveImports } from "./live-imports.ts";
-import { proxyPartsOf, proxyTrapOf } from "./match-iter.ts";
+import { proxyPartsOf, proxyTrapOf } from "../state/match-iter.ts";
 import { classNameOfValue } from "../class-mark.ts";
 import { clearAllPureMemos, createPureMemo } from "./pure-memo.ts";
 

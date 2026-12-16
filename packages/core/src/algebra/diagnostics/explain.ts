@@ -8,6 +8,11 @@
  * - 归因只读**已有**观测面：signatures / issues / budget / eval fallback /
  *   契约来源，不新增采集点、不改变任何判定。
  */
+import {
+  BUDGET_DIAG_CODES,
+  MISSING_ENV_DIAG_CODES,
+  UNSUPPORTED_DIAG_CODES,
+} from "./degradation.ts";
 
 /** 未知来源分类（产品面口径，顺序稳定） */
 export type UnknownReason =
@@ -72,34 +77,6 @@ export type ExplainInput = {
   /** 函数 → 契约里是否出现显式 `any()`（无 prim/preds/结构） */
   explicitAnyOf?: (fn: string) => boolean;
 };
-
-const MISSING_ENV_CODES = new Set([
-  "nudo:env-unresolved",
-  "nudo:module-missing",
-  "nudo:module-unreadable",
-  "nudo:module-cycle",
-  "nudo:module-depth",
-  "nudo:missing-export",
-  "nudo:exports-unresolved",
-  "nudo:contract-load",
-]);
-
-const UNSUPPORTED_CODES = new Set([
-  "nudo:no-method",
-  "nudo:missing-slot",
-  "nudo:unknown-recv",
-  "nudo:unknown-inference",
-  "nudo:host-effect-blocked",
-  "nudo:mock-invalid",
-  "nudo:unsupported-syntax",
-]);
-
-const BUDGET_CODES = new Set([
-  "nudo:recursion-truncated",
-  "nudo:loop-truncated",
-  "nudo:promise-micro-truncated",
-  "nudo:call-truncated",
-]);
 
 function budgetSuggestion(reason: string): string {
   if (reason === "cycle") {
@@ -171,7 +148,7 @@ export function buildUnknownExplanations(input: ExplainInput): AnalysisExplanati
       ...(i.fn !== undefined ? { fn: i.fn } : {}),
       detail: i.message ?? i.code,
     };
-    if (MISSING_ENV_CODES.has(i.code)) {
+    if (MISSING_ENV_DIAG_CODES.has(i.code)) {
       push({
         ...base,
         reason: "missing-env",
@@ -180,7 +157,7 @@ export function buildUnknownExplanations(input: ExplainInput): AnalysisExplanati
       });
       continue;
     }
-    if (BUDGET_CODES.has(i.code)) {
+    if (BUDGET_DIAG_CODES.has(i.code)) {
       push({
         ...base,
         reason: "budget",
@@ -198,7 +175,7 @@ export function buildUnknownExplanations(input: ExplainInput): AnalysisExplanati
       });
       continue;
     }
-    if (UNSUPPORTED_CODES.has(i.code)) {
+    if (UNSUPPORTED_DIAG_CODES.has(i.code)) {
       push({
         ...base,
         reason: "unsupported",

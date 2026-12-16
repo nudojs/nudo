@@ -43,7 +43,7 @@ describe("export 路径 / IO 错误面", () => {
     const file = join(dir, "scale.js");
     writeFileSync(file, CASE_FIXTURE, "utf-8");
     // --out 指向文件内部路径 → mkdir ENOTDIR
-    const r = runCli(["export", file, "--format", "schema", "--out", join(file, "sub")]);
+    const r = runCli(["export", file, "--format", "dts", "--out", join(file, "sub")]);
     expect(r.status).toBe(1);
     expect(r.stderr).toContain("export --out mkdir failed");
     expect(r.stderr).toContain("fix:");
@@ -70,4 +70,27 @@ describe("export 路径 / IO 错误面", () => {
     expect(r.status).toBe(0);
     expect(r.stdout).toContain("scale");
   });
+
+  it("default format is dts (no --format flag)", () => {
+    const dir = mkdtempSync(join(tmpdir(), "nudo-export-default-"));
+    const file = join(dir, "scale.js");
+    writeFileSync(file, CASE_FIXTURE, "utf-8");
+    const r = runCli(["export", file]);
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain("scale");
+  });
+
+  it.each(["json", "zod", "ts", "all"])(
+    "unknown format %s → usage error, exit 1",
+    (format) => {
+      const dir = mkdtempSync(join(tmpdir(), `nudo-export-fmt-${format}-`));
+      const file = join(dir, "scale.js");
+      writeFileSync(file, CASE_FIXTURE, "utf-8");
+      const r = runCli(["export", file, "--format", format]);
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain(
+        `Unknown --format ${format}; expected dts | guard | schema | standard`,
+      );
+    },
+  );
 });

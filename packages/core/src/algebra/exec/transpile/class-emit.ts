@@ -36,7 +36,7 @@ import {
   genSuspendTail,
 } from "./emit.ts";
 import { emitTranspileExpression } from "./transpile-dispatch.ts";
-import { transpileFnBodyStmts, emitFnBlockBody, paramNamesOf } from "./stmt.ts";
+import { transpileFnBodyStmts, emitFnBlockBody, paramNamesOf } from "./stmt/fn-body.ts";
 import { asyncBodyPlan } from "./async-plan.ts";
 import { NudoUnsupportedError } from "../unsupported.ts";
 import { declaredValueSource, noteUnsupported } from "./degrade.ts";

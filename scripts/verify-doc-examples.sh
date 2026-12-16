@@ -37,7 +37,14 @@ if [ ! -d packages/core/dist ] || [ ! -d packages/env/dist ] || [ ! -d packages/
   exit 1
 fi
 
-cli() { pnpm exec tsx packages/nudojs/src/index.ts "$@"; }
+# CI 设 NUDO_TEST_CLI=dist 时直接跑构建产物（与 test e2e 同口径、同 SHA 的
+# build artifact）；本地默认仍用 tsx 直连包源码。两条路都绕过 `pnpm exec`
+# 启动开销（每条命令约 1.5s → 0.3s / 1.0s）。
+if [ "${NUDO_TEST_CLI:-}" = "dist" ]; then
+  cli() { node packages/nudojs/dist/index.js "$@"; }
+else
+  cli() { ./node_modules/.bin/tsx packages/nudojs/src/index.ts "$@"; }
+fi
 
 # fences <page> <tag> <outfile> — extract fenced js blocks tagged <tag>.
 fences() {
@@ -99,36 +106,6 @@ verify_test() {
   fi
   cli test "$tmp/$stem.js" > "$out" 2>&1
   pin "$label" "$out" "$@"
-}
-
-# verify_export_standard <label> <page> <pin>...
-verify_export_standard() {
-  local label="$1" page="$2"
-  shift 2
-  local stem outdir
-  stem=$(basename "$page" .md)
-  outdir="$tmp/$stem-out"
-  fences "$page" verify "$tmp/$stem.js"
-  fences "$page" verify-sidecar "$tmp/$stem.nudo.js"
-  [ -s "$tmp/$stem.nudo.js" ] || rm -f "$tmp/$stem.nudo.js"
-  if [ ! -s "$tmp/$stem.js" ]; then
-    fail=$((fail + 1))
-    echo "FAIL [$label] no tagged js block found in $page"
-    return
-  fi
-  cli export "$tmp/$stem.js" --format standard --out "$outdir" > "$tmp/$stem.out" 2>&1
-  # one module per function: <fn>.nudo.standard.ts (not named after the page).
-  # Concatenate ALL generated modules (sorted) — `find | head -1` would make the
-  # pinned module depend on filesystem order once a page exports several functions.
-  local mod
-  mod="$tmp/$stem.standard.concat"
-  cat $(find "$outdir" -name '*.nudo.standard.ts' | sort) > "$mod" 2>/dev/null
-  if [ ! -s "$mod" ]; then
-    fail=$((fail + 1))
-    echo "FAIL [$label] no standard module written"
-    return
-  fi
-  pin "$label" "$mod" "$@"
 }
 
 # verify_scenario <label> <page> <slug> <mode:check|test> <pin>...
@@ -194,18 +171,6 @@ verify_quote_from_page() {
   quote_pins "$label" "$page" "$out" "$@"
 }
 
-# verify_example_quote <label> <page> <mode> <target-file> <pin>...
-# <page> 转录 docs/examples/ 下真实文件的运行输出（那些文件由 verify:examples
-# 门禁）。同一条串必须同时出现在真实运行与引用页里。
-verify_example_quote() {
-  local label="$1" page="$2" mode="$3" target="$4"
-  shift 4
-  local out
-  out="$tmp/example-quote.out"
-  cli "$mode" "$target" > "$out" 2>&1
-  quote_pins "$label" "$page" "$out" "$@"
-}
-
 # verify_scenario_quote <label> <page> <source-page> <slug> <mode> <pin>...
 # 同 verify_quote_from_page，但源是「场景围栏」（`verify#<slug>`）：多场景源页
 # 的某一段被别页转录时用这条。
@@ -264,23 +229,6 @@ verify_scenario troubleshooting-day0 packages/website/docs/getting-started/troub
   'scale(x: any) => number | string' \
   '2 error · 0 warning · 0 info · 2 fn'
 
-# case-study-retire quotes real retire examples (files gated by verify:examples).
-verify_example_quote case-study-quotes-migrate packages/website/docs/guides/case-study-retire.md check docs/examples/migrate/after/src/math.js \
-  'OK' \
-  'signatures'
-# （2e5aeb35 起：Bug 22 精确 undefined 不再报 unknown-inference；
-#  原生 ms() 未完全 harvested 的面是 L2 entry-may-throw 警告）
-verify_example_quote case-study-quotes-retire-real packages/website/docs/guides/case-study-retire.md check docs/examples/retire-real/after/src/age.js \
-  'formatAge(durationMs: number) => string' \
-  'parseAge(text: string) => undefined' \
-  'nudo:entry-may-throw'
-# pin 只钉到 `=>` 之前：返回面随宿主能否解析到真实 `debug` 而变
-# （可解析 ⇒ `(() => ?)` / `undefined`；不可解析 ⇒ `unknown` + nudo:opaque-result）。
-# 两种都是 0 error，钉死任一种都会在另一种环境假红（2026-11-13 CI 实测：runner 上解析不到）。
-verify_example_quote case-study-quotes-retire-debug packages/website/docs/guides/case-study-retire.md check docs/examples/retire-debug/after/src/logger.js \
-  'createLogger(namespace: any) =>' \
-  'logHello(name: any) =>'
-
 # --- verified pages (pins mirror the output blocks on each page) ---------------
 
 # quick-start: sidecar auto-binds, the violating call gates, signatures print.
@@ -308,14 +256,6 @@ verify_test mocking packages/website/docs/concepts/mocking.md \
   'debug "default"  () => 8080' \
   'debug "plan"  () => number' \
   '=== readConfig ==='
-
-# export-ecosystem: call-site evidence + sidecar contract project to Standard
-# Schema validators (one module per function; names `<fn>_<param>` / `<fn>Output`).
-verify_export_standard export-ecosystem packages/website/docs/guides/export-ecosystem.md \
-  'export const createUser_input' \
-  'export const createUserOutput' \
-  'export const iscreateUserOutputOutput' \
-  'Standard Schema v1'
 
 # semantics: Set/Map iteration + Symbol.iterator probe fold (formerly documented as unknown).
 # All 11 js blocks on the page are tagged — primitive conversion, Math, string
@@ -500,7 +440,7 @@ verify_test hof-relations packages/website/docs/concepts/hof-relations.md \
 # CLI ↔ docs verb drift: every primary verb named in cli.md / cli-reference.md
 # must be registered in packages/nudojs; every registered command must appear
 # in the reference page. Catches docs that invent or forget product verbs.
-cli_verbs_en=$(grep -oE 'nudo (check|test|contract|export|health|migrate)' \
+cli_verbs_en=$(grep -oE 'nudo (check|test|contract|export|health|init)' \
   packages/website/docs/guides/cli.md packages/website/docs/api/cli-reference.md \
   | sed 's/.*nudo //' | sort -u)
 for verb in $cli_verbs_en; do

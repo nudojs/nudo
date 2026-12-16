@@ -24,19 +24,18 @@ Base: https://nudojs.github.io/nudo
 - [nudo test](https://nudojs.github.io/nudo/docs/guides/test): nudo test — per-case call-site ground truth on Abs; synthetic call@/entry@ cases print by default; declared @nudo:case assertions drive the exit code; --from, --freeze, --json, --abs.
 - [Performance: budgets & the analysis cache](https://nudojs.github.io/nudo/docs/guides/performance): Nudo analysis performance — budgets (forks, calls, call sites), truncation diagnostics and fixes, the .nudo/cache disk cache, and what CI should (not) restore.
 - [nudo contract](https://nudojs.github.io/nudo/docs/guides/contract): nudo contract — print / draft / emit / reverse TypeScript into sidecar contracts. The Day 1 product face beside nudo check.
-- [CLI Usage](https://nudojs.github.io/nudo/docs/guides/cli): Drive Nudo from the terminal — task-oriented workflows for the product verbs (check / test / contract / export / health / migrate).
+- [CLI Usage](https://nudojs.github.io/nudo/docs/guides/cli): Drive Nudo from the terminal — task-oriented workflows for the product verbs (check / test / contract / export / health / init).
 - [Recipes](https://nudojs.github.io/nudo/docs/guides/recipes): Task recipes — CI gate, gradual contracts, monorepo, export, agents.
 - [Examples](https://nudojs.github.io/nudo/docs/guides/examples): Practical Nudo examples — call-site observation, sidecar contracts, strings, loops, unions, env/mocks — with real check/test output.
 - [Error faces: Nudo vs TypeScript](https://nudojs.github.io/nudo/docs/guides/error-faces): Top Nudo error faces next to TypeScript — actual values, Preds, and a fix line. Runnable, CI-pinned samples.
 - [Error catalog: Nudo vs tsc](https://nudojs.github.io/nudo/docs/guides/errors-vs-typescript): Ten real error scenarios, one file — what tsc reports (or stays silent about), what Nudo reports (value + Pred), and the fix path. Runnable, CI-pinned.
-- [Export: bridge to the ecosystem](https://nudojs.github.io/nudo/docs/guides/export-ecosystem): Bridge Abs to the ecosystem with nudo export — .d.ts, zero-dependency guards, Zod dialect schemas, Standard Schema validators; a full walkthrough with verified examples, and where Nudo ends and schema libraries begin.
+- [Export: bridge to the ecosystem](https://nudojs.github.io/nudo/docs/guides/export-ecosystem): Bridge Abs to the ecosystem with nudo export — TypeScript declaration (`.d.ts`) output for TypeScript input via the compiler or observed signatures for JavaScript input, and where Nudo ends and schema libraries begin.
 - [nudo health](https://nudojs.github.io/nudo/docs/guides/health): nudo health — analysis errors and solidification drift in CI.
 - [Dependency types](https://nudojs.github.io/nudo/docs/guides/env-harvest): Where dependency types come from — fixed es/web/node envs, silent @types auto-fill, and when to mock.
 - [Call-Site Discovery](https://nudojs.github.io/nudo/docs/guides/callsite-discovery): Harvest real argument shapes from your tests and apps with --from, synthesize call@L cases from them, and freeze them as directives with test --freeze.
 - [Migrating existing JS](https://nudojs.github.io/nudo/docs/guides/migrating-js): Migrate an existing JavaScript package to Nudo: draft contracts from code, review, persist, then gate with check/health.
-- [Migrating from TypeScript](https://nudojs.github.io/nudo/docs/guides/migrating-from-typescript): Retire tsc with nudo migrate — status → strip → verify → retire. Coexistence is a migration tactic, not the end state.
-- [Coexistence with TypeScript](https://nudojs.github.io/nudo/docs/guides/coexistence): Short-lived dual gates while you migrate package by package — the exit is nudo migrate retire.
-- [Case study: retire tsc](https://nudojs.github.io/nudo/docs/guides/case-study-retire): Public retire-tsc case studies — checkout-demo, real packages ms and debug. One-way door, no dual-run endgame.
+- [Migrating from TypeScript](https://nudojs.github.io/nudo/docs/guides/migrating-from-typescript): Nudo accepts TypeScript sources directly — annotations are stripped and analyzed as JavaScript. Draft contracts with contract --from-dts, gate with check, export .d.ts for consumers.
+- [Coexistence with TypeScript](https://nudojs.github.io/nudo/docs/guides/coexistence): Mixed JS/TS repositories — scope nudo.analysis include/exclude so tsserver owns .ts and Nudo owns JavaScript, with mode/directives guidance.
 - [Versioning & Releases](https://nudojs.github.io/nudo/docs/guides/versioning): How Nudo packages are versioned: 0.x vs 1.x SemVer, what counts as breaking, changeset workflow, and migration notes.
 - [Competitive Landscape](https://nudojs.github.io/nudo/docs/guides/competitive-landscape): Where Nudo sits against TypeScript, Flow, Hegel, schema libraries, and refinement types — the division of labor, not a feature checklist.
 - [Nudo vs TypeScript](https://nudojs.github.io/nudo/docs/guides/vs-typescript): Nudo vs TypeScript — where the replacement happens (DX and fact quality), how declaration and inference differ, and the scope bounds of “replace.”
@@ -68,10 +67,10 @@ Base: https://nudojs.github.io/nudo
 
 ### API
 
-- [CLI Reference](https://nudojs.github.io/nudo/docs/api/cli-reference): Reference every nudo CLI command — check, test, contract, export, health, migrate — with arguments, options, output formats, and exit codes.
+- [CLI Reference](https://nudojs.github.io/nudo/docs/api/cli-reference): Reference every nudo CLI command — check, test, contract, export, health, init — with arguments, options, output formats, and exit codes.
 - [@nudojs/core](https://nudojs.github.io/nudo/docs/api/core): @nudojs/core API — the Abs type system (shape × term × pred × conf), constructors, assignability and formatting, operator semantics, template strings, mock helpers, and Environment.
 - [@nudojs/parser](https://nudojs.github.io/nudo/docs/api/parser): @nudojs/parser API — parse() with TypeScript stripping, stripTypes, function/file/inline directive extraction, and directive type definitions.
-- [@nudojs/service](https://nudojs.github.io/nudo/docs/api/service): @nudojs/service API — analyzeFile/analyzeFileAsync, call-record collection, module graph and dirty set, semantic tokens, d.ts/zod/guard generation, case emission.
+- [@nudojs/service](https://nudojs.github.io/nudo/docs/api/service): @nudojs/service API — analyzeFile/analyzeFileAsync, call-record collection, module graph and dirty set, semantic tokens, d.ts generation, case emission.
 - [@nudojs/harvester](https://nudojs.github.io/nudo/docs/api/harvester): @nudojs/harvester API — harvestDts and emitEnvModule: convert @types .d.ts declarations into Nudo env definitions with Abs constructors.
 - [@nudojs/lsp](https://nudojs.github.io/nudo/docs/api/lsp): @nudojs/lsp API — the language server over @nudojs/service: validation pipeline and caches, symbols, semantic tokens, agent tools, capabilities.
 - [Agent API](https://nudojs.github.io/nudo/docs/api/agent): Agent API — nudo.* commands: check (Abs gate), test, contract, hover, whatIf, suggestCase, trace, selectCase, getActiveCases.

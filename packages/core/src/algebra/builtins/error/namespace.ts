@@ -23,8 +23,8 @@ import type { Abs } from "../../abs.ts";
 import { abs, litValue, bigintLit, boolLit, bool, unknown, confJoin } from "../../abs.ts";
 import { getSlot, joinAbs } from "../../objects.ts";
 import { makeMapAbs } from "../../collections.ts";
-import { NudoThrow } from "../../exec/nudo-throw.ts";
-import { errorTypeAbs, recordMayThrow } from "../../exec/may-throw.ts";
+import { NudoThrow } from "../../diagnostics/nudo-throw.ts";
+import { errorTypeAbs, recordMayThrow } from "../../diagnostics/may-throw.ts";
 import { isSymbolAbs, evalSymbolStatic } from "../symbol.ts";
 import {
   boolPrim,

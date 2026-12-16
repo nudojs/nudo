@@ -32,7 +32,8 @@ import {
   switchTmpNames,
 } from "../emit.ts";
 import { emitTranspileExpression } from "../transpile-dispatch.ts";
-import { transpileStatement, undefinedIsIntrinsicOf } from "./statement.ts";
+import { emitTranspileStatement as transpileStatement } from "./dispatch.ts";
+import { undefinedIsIntrinsicOf } from "./shared.ts";
 import {
   aliasWriteNames,
   filterWrittenAliases,

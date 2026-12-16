@@ -40,10 +40,11 @@ concurrency:
 # 硬阈值；PR 不再产出覆盖率报告（2026-11-17：PR 门禁只看用例红绿，codecov
 # 数据由 nightly 提供；避免为插桩多付一份墙钟）。
 # main push 的发布门禁 = 全量测试（2 shard，无 --changed）+ lint + benchmark。
-# verify:examples / verify:docs 跑真实 CLI（tsx 直连包源码）——输入面含
-# 包源码，ts 或 docs 变更都要跑；两者都没动的 push（version-bump 合并、
-# workflow/benchmark 改动）才跳过。docs:gen drift gate / env baseline /
-# verify:links 便宜，始终全量跑。
+# verify:examples / verify:docs 跑真实 CLI（CI 设 NUDO_TEST_CLI=dist 跑
+# build job 的构建产物，本地默认 tsx 直连包源码）——输入面含包源码，ts 或
+# docs 变更都要跑；两者都没动的 push（version-bump 合并、workflow/benchmark
+# 改动）才跳过。docs:gen drift gate / env baseline / verify:links 便宜，
+# 始终全量跑。
 # test 依赖 dist：@nudo:env 动态 import 经 package.json exports 解析
 # @nudojs/* → dist；lint:website 与 verify:* 脚本的 @nudojs/* 解析同样需要 dist。
 # test / test-coverage 分 2 shard 并发（vitest --shard 按文件 hash + 等文件数
@@ -73,9 +74,10 @@ jobs:
 
       # 纯文档 PR（无 .ts/.tsx/tsconfig/lockfile 变更）跳过三个 tsc
       # ——tsc 输入只有这些。verify:examples / verify:docs 跑真实 CLI
-      # （tsx 直连包源码 + CLI verb/flag 审计），输入面覆盖包源码与
-      # 文档，故 ts 或 docs 任一变更都要跑；两者都没动的 push
-      # （version-bump 合并、workflow/benchmark-only）才跳过。
+      # （CI 用 NUDO_TEST_CLI=dist 跑构建产物，本地默认 tsx 直连包源码 +
+      # CLI verb/flag 审计），输入面覆盖包源码与文档，故 ts 或 docs 任一
+      # 变更都要跑；两者都没动的 push（version-bump 合并、
+      # workflow/benchmark-only）才跳过。
       - name: Detect TS-affecting changes
         id: ts
         run: |
@@ -94,7 +96,7 @@ jobs:
 
       # verify:* 的文档输入面：docs/examples（矩阵+示例）、packages/website
       # （en+zh-Hans 页面与 parity 审计）、verify 脚本本身。ts 变更由上面
-      # 的 ts_changed 覆盖（脚本经 tsx 消费全部包源码）。
+      # 的 ts_changed 覆盖（脚本消费包产物/源码：CI 跑 dist，本地跑 tsx 源码）。
       - name: Detect docs-affecting changes
         id: docs
         run: |
@@ -147,10 +149,16 @@ jobs:
 
       - name: Verify docs examples
         if: steps.ts.outputs.ts_changed == 'true' || steps.docs.outputs.docs_changed == 'true'
+        env:
+          # 与 test job 同口径：直接跑 build job 的 dist（同 SHA），
+          # 省掉每行 CLI 的 tsx/pnpm 启动；本地默认仍走源码。
+          NUDO_TEST_CLI: dist
         run: pnpm run verify:examples
 
       - name: Verify website doc examples
         if: steps.ts.outputs.ts_changed == 'true' || steps.docs.outputs.docs_changed == 'true'
+        env:
+          NUDO_TEST_CLI: dist
         run: pnpm run verify:docs
 
       - name: Verify docs site links
@@ -172,13 +180,6 @@ jobs:
       - name: Host parity matrix
         if: steps.ts.outputs.ts_changed == 'true'
         run: pnpm run host:parity
-
-      # 校验器往返门禁：zod / standard / guard 产物用真实运行期值走完整条链——
-      # 实现自己的合法值 100% 放行、变异值 100% 拒收。与 face:matrix 同为基线
-      # 棘轮（新分歧即红；基线陈旧也红，--update 只缩不涨）。
-      - name: Validator roundtrip
-        if: steps.ts.outputs.ts_changed == 'true'
-        run: pnpm run validator:roundtrip
 
       # Diff 面门禁（加法成本）：源码净增 / 新增源码或测试文件超出
       # scripts/check-diff-face.mjs 的 BUDGET ⇒ PR body 的任务书小节必须非空
@@ -690,6 +691,6 @@ jobs:
       - name: Smoke nudo bin
         run: node packages/nudojs/dist/index.js --version
 
-      # 真实产品面：全矩阵行经 pnpm run → tsx 直连源码执行 CLI
+      # 真实产品面：全矩阵行经 tsx 直连包源码执行 CLI（此 job 不设 NUDO_TEST_CLI）
       - name: Verify docs examples
         run: pnpm run verify:examples

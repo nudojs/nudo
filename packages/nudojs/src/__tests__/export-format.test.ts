@@ -1,5 +1,5 @@
 /**
- * export 格式/方言决策纯函数；dts 权威决策（tsc 声明发射 / nudo 推断回落）、
+ * export 格式决策纯函数；dts 权威决策（tsc 声明发射 / nudo 推断回落）、
  * 导出面裁剪、nudo 证据 JSDoc 叠加。
  */
 import { describe, it, expect } from "vitest";
@@ -22,13 +22,9 @@ import type { EffectiveContract } from "@nudojs/core";
 import type { FunctionAnalysis } from "@nudojs/service";
 import {
   EXPORT_FORMATS,
-  SCHEMA_DIALECTS,
-  normalizeDialect,
   normalizeExportFormat,
-  schemaDialectOf,
-  schemaFileName,
-  wantsSchema,
-  wantsStandard,
+  normalizeIncludeReturn,
+  normalizeSchemaDialect,
 } from "../export-format.ts";
 
 describe("normalizeExportFormat", () => {
@@ -36,58 +32,41 @@ describe("normalizeExportFormat", () => {
     expect(normalizeExportFormat(f)).toBe(f);
   });
 
-  it.each(["", "Schema", "dts2", "alll", "json"])("rejects %s", (f) => {
-    expect(normalizeExportFormat(f)).toBeUndefined();
-  });
+  it.each(["", "Schema", "dts2", "alll", "all", "json", "zod", "ts"])(
+    "rejects %s",
+    (f) => {
+      expect(normalizeExportFormat(f)).toBeUndefined();
+    },
+  );
 });
 
-describe("normalizeDialect", () => {
-  it("undefined → undefined", () => {
-    expect(normalizeDialect(undefined)).toBeUndefined();
+describe("normalizeSchemaDialect", () => {
+  it("defaults to zod and accepts explicit zod", () => {
+    expect(normalizeSchemaDialect(undefined)).toBe("zod");
+    expect(normalizeSchemaDialect("zod")).toBe("zod");
   });
 
-  it.each(SCHEMA_DIALECTS)("accepts %s", (d) => {
-    expect(normalizeDialect(d)).toBe(d);
-  });
-
-  it.each(["", "Zod", "json-schema", "foo"])("rejects %s", (d) => {
-    expect(normalizeDialect(d)).toBeUndefined();
-  });
+  it.each(["", "Zod", "standard", "ts", "json"])(
+    "rejects %s",
+    (f) => {
+      expect(normalizeSchemaDialect(f)).toBeUndefined();
+    },
+  );
 });
 
-describe("wantsSchema / wantsStandard", () => {
-  it("schema and all want schema", () => {
-    expect(wantsSchema("schema")).toBe(true);
-    expect(wantsSchema("all")).toBe(true);
-    expect(wantsSchema("standard")).toBe(false);
-    expect(wantsSchema("guard")).toBe(false);
-    expect(wantsSchema("dts")).toBe(false);
+describe("normalizeIncludeReturn", () => {
+  it("defaults to on and normalizes on/off", () => {
+    expect(normalizeIncludeReturn(undefined)).toBe(true);
+    expect(normalizeIncludeReturn("on")).toBe(true);
+    expect(normalizeIncludeReturn("off")).toBe(false);
   });
 
-  it("standard and all want standard", () => {
-    expect(wantsStandard("standard")).toBe(true);
-    expect(wantsStandard("all")).toBe(true);
-    expect(wantsStandard("schema")).toBe(false);
-    expect(wantsStandard("guard")).toBe(false);
-    expect(wantsStandard("dts")).toBe(false);
-  });
-});
-
-describe("schemaDialectOf", () => {
-  it("defaults to zod when dialect omitted", () => {
-    expect(schemaDialectOf("schema", undefined)).toBe("zod");
-    expect(schemaDialectOf("all", undefined)).toBe("zod");
-  });
-
-  it("keeps explicit dialect", () => {
-    expect(schemaDialectOf("schema", "zod")).toBe("zod");
-  });
-});
-
-describe("schemaFileName", () => {
-  it("builds dialect-suffixed name", () => {
-    expect(schemaFileName("app", "zod")).toBe("app.nudo.schema.zod.ts");
-  });
+  it.each(["", "ON", "true", "false", "1", "yes"])(
+    "rejects %s",
+    (f) => {
+      expect(normalizeIncludeReturn(f)).toBeUndefined();
+    },
+  );
 });
 
 describe("resolveDtsAuthority", () => {

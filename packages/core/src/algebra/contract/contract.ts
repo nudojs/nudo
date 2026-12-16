@@ -109,7 +109,9 @@ export function contractDiagCount(): number {
 
 /** 取走已收集的诊断（收集即清空） */
 export function takeContractDiags(): ContractDiag[] {
-  return contractDiagChannel.take();
+  const out = contractDiagChannel.take();
+  for (const d of out) consumedContractDiags.add(d);
+  return out;
 }
 
 /**
@@ -118,10 +120,38 @@ export function takeContractDiags(): ContractDiag[] {
  * 的契约诊断（全量 take 曾在 await 窗口偷走 checkSource 的待收诊断）。
  */
 export function takeContractDiagsSince(since: number): ContractDiag[] {
-  return contractDiagChannel.takeSince(since);
+  const out = contractDiagChannel.takeSince(since);
+  for (const d of out) consumedContractDiags.add(d);
+  return out;
+}
+
+/** Internal capture hook for contract/session.ts: observes emitted diags without stealing/reordering. */
+const contractDiagCapture = new AsyncLocalStorage<ContractDiag[] | undefined>();
+/** Diags drained from the channel; cached session entries can replay them if a later hit needs them. */
+const consumedContractDiags = new WeakSet<ContractDiag>();
+
+export function captureContractDiags<T>(
+  body: () => T,
+): { value: T; diags: ContractDiag[] } {
+  const diags: ContractDiag[] = [];
+  const value = contractDiagCapture.run(diags, body);
+  return { value, diags };
+}
+
+/** @internal contract/session.ts: was this cached diagnostic already drained? */
+export function isContractDiagConsumed(d: ContractDiag): boolean {
+  return consumedContractDiags.has(d);
+}
+
+/** @internal replay a cached diagnostic that an inner probe (e.g. fn-return trial) drained. */
+export function replayContractDiag(d: ContractDiag): void {
+  consumedContractDiags.delete(d);
+  contractDiagChannel.emit(d);
 }
 
 function collectDiag(d: ContractDiag): void {
+  contractDiagCapture.getStore()?.push(d);
+  consumedContractDiags.delete(d);
   contractDiagChannel.emit(d);
 }
 

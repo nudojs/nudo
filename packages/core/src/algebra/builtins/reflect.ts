@@ -44,9 +44,9 @@
 import type { Abs } from "../abs.ts";
 import { abs, litValue, strLit, boolLit, unknown } from "../abs.ts";
 import { joinAbs, setProtoAbs, canonicalArrayIndex, getSlot, propertyKeyOf } from "../objects.ts";
-import { NudoThrow } from "../exec/nudo-throw.ts";
-import { errorTypeAbs, recordMayThrow } from "../exec/may-throw.ts";
-import { isNullishLitAbs } from "../surface.ts";
+import { NudoThrow } from "../diagnostics/nudo-throw.ts";
+import { errorTypeAbs, recordMayThrow } from "../diagnostics/may-throw.ts";
+import { isNullishLitAbs } from "../state/abs-predicates.ts";
 import { boolPrim, str } from "./shared.ts";
 import { markDomainShared } from "../len-sharing.ts";
 import { evalObjectMethod } from "./object.ts";
@@ -62,17 +62,13 @@ import {
   validateDescriptorObject,
   wellKnownSymbolSlotKey,
 } from "./object/descriptor.ts";
-import { $del, proxyBooleanTrap, proxyGetProtoTrap } from "../exec/runtime/members.ts";
-import { protoChainSetVerdict } from "../exec/runtime/proto-set.ts";
+import { getRuntimeBridge } from "../state/runtime-bridge.ts";
 import { lookupObjAccessor, migrateAccessors } from "../accessors.ts";
-import { $set, $idxSet, $get } from "../exec/runtime/containers.ts";
-import { writeInPlace, undef, callAtFunctionBoundary, enforceProxyGetInvariant, litTruth } from "../exec/runtime/state.ts";
-import { $call } from "../exec/call.ts";
-import { proxyPartsOf, proxyTrapOf } from "../exec/match-iter.ts";
-import { slotKeyOfSymbolAbs, symbolAbsForSlotKey } from "../exec/runtime/symbol-key.ts";
+import { writeInPlace, undef, callAtFunctionBoundary, enforceProxyGetInvariant, litTruth } from "../state/runtime-state.ts";
+import { proxyPartsOf, proxyTrapOf } from "../state/match-iter.ts";
 import { isSymbolAbs } from "../key/symbol-id.ts";
 import { getFnImpl } from "../abs-fn.ts";
-import { getEvalClass } from "../exec/class-registry.ts";
+import { getEvalClass } from "../state/class-registry.ts";
 
 /** target 三档：object（确定对象）/ prim（确定非对象）/ may（可能是 prim） */
 type TargetClass = { k: "object" } | { k: "prim" } | { k: "may" };
@@ -222,14 +218,14 @@ function reflectSetOnTarget(
   // 截断/延长（原生 Reflect.set(arr,"length",v) 改的是数组本身）。
   if (target.shape.k === "tuple" && key === "length") {
     if (receiver === target) {
-      writeInPlace(target, $set(target, "length", value));
+      writeInPlace(target, getRuntimeBridge().$set(target, "length", value));
       return boolLit(true);
     }
     return reflectCreateDataOnReceiver(receiver, key, value);
   }
   // 靶无自有该键：沿原型链上溯（首个持键原型决定写语义）
   if (!tHasOwn) {
-    const verdict = protoChainSetVerdict(target, key);
+    const verdict = getRuntimeBridge().protoChainSetVerdict(target, key);
     if (verdict.kind === "deny") return boolLit(false);
     if (verdict.kind === "setter") {
       verdict.setter(receiver, value);
@@ -246,7 +242,7 @@ function reflectSetOnTarget(
   // 靶有自有数据属性：不可写 → false
   if (tFrozen || tFlags?.writable === false) return boolLit(false);
   if (receiver === target) {
-    writeInPlace(target, $set(target, key, value));
+    writeInPlace(target, getRuntimeBridge().$set(target, key, value));
     return boolLit(true);
   }
   // receiver 的自有描述符（receiver ≠ 靶）
@@ -265,7 +261,7 @@ function reflectSetOnTarget(
     if (extStateOf(receiver) === "frozen" || rFlags?.writable === false) {
       return boolLit(false);
     }
-    writeInPlace(receiver, $set(receiver, key, value));
+    writeInPlace(receiver, getRuntimeBridge().$set(receiver, key, value));
     return boolLit(true);
   }
   return reflectCreateDataOnReceiver(receiver, key, value);
@@ -292,12 +288,12 @@ function reflectCreateDataOnReceiver(receiver: Abs, key: string, value: Abs): Ab
       const rFlags = getPropFlags(receiver)?.get(key);
       if (rFlags?.configurable === false) return boolLit(false);
     }
-    writeInPlace(receiver, $set(receiver, key, value));
+    writeInPlace(receiver, getRuntimeBridge().$set(receiver, key, value));
     return boolLit(true);
   }
   // 数组形 receiver：下标键可写（length 等特殊键不在此路径）
   if ((receiver.shape.k === "tuple" || receiver.shape.k === "arr") && canonicalArrayIndex(key) !== undefined) {
-    writeInPlace(receiver, $idxSet(receiver, strLit(key), value));
+    writeInPlace(receiver, getRuntimeBridge().$idxSet(receiver, strLit(key), value));
     return boolLit(true);
   }
   // 无槽模型且不可判 → 保守 boolean（不假绿也不假抛）
@@ -385,14 +381,14 @@ export function evalReflectMethod(method: string, args: Abs[]): Abs | undefined 
           if (typeof kv === "string") slotKey = kv;
           else if (typeof kv === "number") slotKey = String(kv);
           else if (typeof kv === "symbol") {
-            slotKey = slotKeyOfSymbolAbs(args[1]!);
+            slotKey = getRuntimeBridge().slotKeyOfSymbolAbs(args[1]!);
             symKey = true;
           }
           if (trap.k === "fn") {
             const keyAbs = args[1] ?? undef();
             // receiver：Reflect.get 的第 3 实参（缺省 ≡ target，即 proxy 自己）
             const recv = args[2] ?? t0;
-            const r = $call(trap.fn, [parts.target, keyAbs, recv], parts.handler);
+            const r = getRuntimeBridge().$call(trap.fn, [parts.target, keyAbs, recv], parts.handler);
             if (slotKey !== undefined && !symKey) {
               enforceProxyGetInvariant(parts.target, slotKey, r);
             }
@@ -403,7 +399,7 @@ export function evalReflectMethod(method: string, args: Abs[]): Abs | undefined 
             return unknown;
           }
           if (slotKey === undefined) return unknown;
-          return $get(
+          return getRuntimeBridge().$get(
             parts.target,
             slotKey,
             symKey ? { symbolKey: true } : undefined,
@@ -453,7 +449,7 @@ export function evalReflectMethod(method: string, args: Abs[]): Abs | undefined 
           if (parts) {
             const trap = proxyTrapOf(parts.handler, "set");
             if (trap.k === "fn") {
-              const r = $call(
+              const r = getRuntimeBridge().$call(
                 trap.fn,
                 [parts.target, args[1] ?? undef(), value, receiver],
                 parts.handler,
@@ -478,7 +474,7 @@ export function evalReflectMethod(method: string, args: Abs[]): Abs | undefined 
          */
         if (t0.shape.k === "tuple" || t0.shape.k === "arr") {
           if (canonicalArrayIndex(key) !== undefined) {
-            writeInPlace(t0, $idxSet(t0, args[1]!, value));
+            writeInPlace(t0, getRuntimeBridge().$idxSet(t0, args[1]!, value));
             return boolLit(true);
           }
           if (t0.shape.k === "arr") {
@@ -507,7 +503,7 @@ export function evalReflectMethod(method: string, args: Abs[]): Abs | undefined 
       // 字面量 → false **不抛**，Reflect 口径与 delete 运算符的 strict 抛
       // 不同，node v26 实测），且不触碰靶（删除责任在陷阱）
       {
-        const trapR = proxyBooleanTrap(t0, "deleteProperty", (t) => [t, args[1] ?? undef()]);
+        const trapR = getRuntimeBridge().proxyBooleanTrap(t0, "deleteProperty", (t) => [t, args[1] ?? undef()]);
         if (trapR === "opaque") return boolPrim();
         if (trapR !== undefined) {
           // Bug 230：Proxy [[Delete]] 不变量（ES2024 10.5.9 step 10）——陷阱
@@ -533,7 +529,7 @@ export function evalReflectMethod(method: string, args: Abs[]): Abs | undefined 
           t0.shape.k === "tuple" ||
           t0.shape.k === "arr"
         ) {
-          writeInPlace(t0, $del(t0, args[1]!));
+          writeInPlace(t0, getRuntimeBridge().$del(t0, args[1]!));
           return boolLit(true);
         }
       }
@@ -601,7 +597,7 @@ export function evalReflectMethod(method: string, args: Abs[]): Abs | undefined 
           const elements = [
             ...stringNames.map((n) => strLit(n)),
             ...symbolNames.map((n) => {
-              const sym = symbolAbsForSlotKey(n);
+              const sym = getRuntimeBridge().symbolAbsForSlotKey(n);
               // 非 well-known 槽键 → 无宿主 symbol 可还原 → 保守留串
               // （不得凭空捏一个 symbol）
               if (sym !== undefined) return sym;
@@ -656,7 +652,7 @@ export function evalReflectMethod(method: string, args: Abs[]): Abs | undefined 
         if (parts) {
           const trap = proxyTrapOf(parts.handler, "defineProperty");
           if (trap.k === "fn") {
-            const r = $call(
+            const r = getRuntimeBridge().$call(
               trap.fn,
               [parts.target, args[1] ?? undef(), args[2] ?? undef()],
               parts.handler,
@@ -688,7 +684,7 @@ export function evalReflectMethod(method: string, args: Abs[]): Abs | undefined 
         if (parts) {
           const trap = proxyTrapOf(parts.handler, "getOwnPropertyDescriptor");
           if (trap.k === "fn") {
-            const r = $call(trap.fn, [parts.target, args[1] ?? undef()], parts.handler);
+            const r = getRuntimeBridge().$call(trap.fn, [parts.target, args[1] ?? undef()], parts.handler);
             // Bug 1074：靶一致性不变量（[[GetOwnProperty]] step 12.f）——违者
             // 原生定抛 TypeError（与 Object 面同口径）。
             enforceProxyGetOwnPropDescInvariant(parts.target, args[1], r);
@@ -712,7 +708,7 @@ export function evalReflectMethod(method: string, args: Abs[]): Abs | undefined 
       // Bug 124：getPrototypeOf 陷阱优先——返回陷阱结果（Object/null，非对象
       // 非 null 字面量定抛 TypeError）；absent → Object.getPrototypeOf 靶语义
       {
-        const trapR = proxyGetProtoTrap(args[0]!);
+        const trapR = getRuntimeBridge().proxyGetProtoTrap(args[0]!);
         if (trapR === "opaque") return unknown;
         if (trapR !== undefined) return trapR;
       }
@@ -748,7 +744,7 @@ export function evalReflectMethod(method: string, args: Abs[]): Abs | undefined 
       // Bug 124：setPrototypeOf 陷阱优先——返回 ToBoolean(陷阱结果)（falsy
       // 字面量 → false 不抛，Reflect 口径），且不落侧表（原型设定责任在陷阱）
       {
-        const trapR = proxyBooleanTrap(t0, "setPrototypeOf", (t) => [t, p0]);
+        const trapR = getRuntimeBridge().proxyBooleanTrap(t0, "setPrototypeOf", (t) => [t, p0]);
         if (trapR === "opaque") return boolPrim();
         if (trapR !== undefined) return trapR;
       }
@@ -868,7 +864,7 @@ export function evalReflectMethod(method: string, args: Abs[]): Abs | undefined 
           expanded.push(unknown);
         }
         if (replay) {
-          return callAtFunctionBoundary(() => $call(t0, expanded, args[1]));
+          return callAtFunctionBoundary(() => getRuntimeBridge().$call(t0, expanded, args[1]));
         }
         if (s.k === "fn") {
           // 无 impl 的 fn Abs：保持恒等域（unknown），不折假
@@ -889,7 +885,7 @@ export function evalReflectMethod(method: string, args: Abs[]): Abs | undefined 
       // Bug 124：preventExtensions 陷阱优先——返回 ToBoolean(陷阱结果)
       //（falsy 字面量 → false 不抛，Reflect 口径），不落 nonext 标记
       {
-        const trapR = proxyBooleanTrap(args[0]!, "preventExtensions", (t) => [t]);
+        const trapR = getRuntimeBridge().proxyBooleanTrap(args[0]!, "preventExtensions", (t) => [t]);
         if (trapR === "opaque") return boolPrim();
         if (trapR !== undefined) return trapR;
       }

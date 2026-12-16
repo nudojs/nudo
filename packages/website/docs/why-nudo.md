@@ -103,7 +103,7 @@ No explicit contract does not mean no obligation: the fallback is JavaScript run
 
 - Logic is plain JavaScript; contracts are plain JavaScript. **Type annotations are never required.**
 - `nudo check` **only validates**.
-- `.d.ts` / Zod / Standard Schema / guards come from **`nudo export`** — one-way, **lossy** projections of Abs. Abs remains the source of truth.
+- `.d.ts` declarations come from **`nudo export`** — a one-way, **lossy** projection of Abs. Abs remains the source of truth.
 - Use `nudo contract --draft` for a draft. **Accepting a draft creates the obligation**; nothing is invented silently.
 
 ```text
@@ -112,8 +112,7 @@ Logic first ──► contract draft ──► *.nudo.js ──┐
 Contracts first ──► *.nudo.js / refine ────────┘         │
                                                           ▼
                          Abs (source of truth) ──► nudo export ──► .d.ts
-                                                          │            Zod
-                                                          │            Standard Schema
+                                                          │
                                                           └──► IDE / LSP · Agent / MCP
 ```
 
@@ -129,8 +128,8 @@ The row-by-row contrast — observation grain, precision, source of truth — li
 
 - **JS-first packages** that need signatures, contracts, and a check gate without rewriting to TypeScript
 - Teams that prioritize **runtime-shaped obligations** (bounds, shapes, entry throws) and **precise derivations** over annotation style
-- Pipelines that need diagnostics and **mocks / schema** from the same facts
-- Packages intended to **retire `tsc`** one-way (`nudo migrate`)
+- Pipelines that need diagnostics and **mocks** from the same facts
+- Packages that publish **`.d.ts`** declarations to TypeScript consumers (`nudo export --format dts`)
 
 TypeScript should remain primary for annotation-first `.ts` codebases, heavy generic/conditional type programming, and ecosystems built around `tsc` project references. See [vs TypeScript](./guides/vs-typescript.md).
 

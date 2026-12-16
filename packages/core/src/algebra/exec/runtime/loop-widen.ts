@@ -25,8 +25,8 @@ import { abs, confJoin, num, str, bool, unknown, never, litValue } from "../../a
 import { joinAbs, joinObjects } from "../../objects.ts";
 import { leqAbs } from "../../leq.ts";
 import { numericBounds } from "../../arithmetic.ts";
-import { oobUndef, currentInvariantSpecs } from "./state.ts";
-import { applyInvariantsToPack } from "./invariant-apply.ts";
+import { oobUndef, currentInvariantSpecs } from "../../state/runtime-state.ts";
+import { applyInvariantsToPack } from "../../state/invariant-apply.ts";
 import { noteInferredInvariant } from "../../diagnostics/inferred-invariants.ts";
 
 /** 增长标记树：true=整值增长；slots/els/el=结构内增长路径；null=稳定 */

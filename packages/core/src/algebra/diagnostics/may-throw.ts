@@ -13,7 +13,7 @@
  */
 import type { Abs } from "../abs.ts";
 import { abs, unknown } from "../abs.ts";
-import { isErrorFamilyKind } from "../exec/class-registry.ts";
+import { isErrorFamilyKind } from "../state/class-registry.ts";
 import { errorTypeAbs } from "./error-type-abs.ts";
 import { createScopedSlot } from "../collector-scope.ts";
 

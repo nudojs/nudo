@@ -22,14 +22,14 @@
 import type { Abs } from "../../abs.ts";
 import { abs, absLit, strLit, litValue, bool, boolLit, numLit, unknown } from "../../abs.ts";
 import { objOf, getSlot, setSlot, joinAbs } from "../../objects.ts";
-import { NudoThrow } from "../../exec/nudo-throw.ts";
-import { errorTypeAbs, recordMayThrow } from "../../exec/may-throw.ts";
+import { NudoThrow } from "../../diagnostics/nudo-throw.ts";
+import { errorTypeAbs, recordMayThrow } from "../../diagnostics/may-throw.ts";
 import { isSymbolAbs } from "../symbol.ts";
 import { str, numPrim, mayToStringThrowOperand } from "../shared.ts";
 import { undefAbs } from "../../hof.ts";
 import { abstractSeqIteratorAbs, collectionIteratorAbs } from "./iterator.ts";
-import { $call } from "../../exec/call.ts";
-import { callAtFunctionBoundary } from "../../exec/runtime/state.ts";
+import { getRuntimeBridge } from "../../state/runtime-bridge.ts";
+import { callAtFunctionBoundary } from "../../state/runtime-state.ts";
 
 import { isNullishLit } from "./error-family.ts";
 import { noteBoxedCtorArg } from "./boxed.ts";
@@ -602,7 +602,7 @@ export function evalUrlSearchParamsMethod(
           });
           return;
         }
-        if (cb !== undefined) $call(cb, a, thisArg);
+        if (cb !== undefined) getRuntimeBridge().$call(cb, a, thisArg);
       };
       for (const [n, v] of entries) invokeCb([strLit(v), strLit(n), recv]);
       return undefAbs();

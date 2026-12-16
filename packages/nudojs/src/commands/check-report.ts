@@ -65,7 +65,7 @@ const ENTRY_MAY_THROW_CODE = DIAG.entryMayThrow;
 
 /**
  * **模块级求值失败**（引擎内部回落）诊断的 message 前缀。单一实现在 service
- * （`foldEvalGateFailures` 发射它；`nudo migrate --verify` 同走那份），本模块只转出。
+ * （`foldEvalGateFailures` 发射它），本模块只转出。
  *
  * 这是 CLI 面识别「分析失败 ⇒ 闸门未能判定」的**唯一**判据：
  * `nudo:internal` 这个码本身还被 core 的 assign 通道降级路径占用

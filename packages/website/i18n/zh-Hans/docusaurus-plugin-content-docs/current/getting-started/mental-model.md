@@ -74,14 +74,14 @@ issues
 1. **调用点是证据。** 真实调用越多，签名越接近运行时。
 2. **`any` ≠ `unknown`。** `any` = 入口无约束（可由你细化）。`unknown` = 推导失败（引擎债）。
 3. **契约是义务，不是注解。** 约束参与代数，不是注释里的意图。
-4. **投影不是真源。** `.d.ts` / schema 是 Abs 的有损视图；真源是执行得到的 Abs。
+4. **投影不是真源。** `.d.ts` 是 Abs 的有损视图；真源是执行得到的 Abs。
 
 ## 现在可以先不管
 
 - Abs 代数细节 — 需要 `--abs` 时见 [Abs](../concepts/abs.md)
 - Harvest / env 内部 — [依赖类型](../guides/env-harvest.md)
-- 导出方言 — 消费方要 `.d.ts` 或校验器时再看
-- 迁移 `tsc` — [Nudo vs TypeScript](../guides/vs-typescript.md) · [从 TypeScript 迁移](../guides/migrating-from-typescript.md)
+- `.d.ts` 导出 — 消费方需要声明时再看
+- TypeScript 输入 — [Nudo vs TypeScript](../guides/vs-typescript.md) · [从 TypeScript 迁移](../guides/migrating-from-typescript.md)
 
 ## 下一步
 

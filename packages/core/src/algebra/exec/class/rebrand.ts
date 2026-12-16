@@ -61,7 +61,7 @@
  */
 
 import type { Abs } from "../../abs.ts";
-import { carryClassSpec } from "../class-registry.ts";
+import { carryClassSpec } from "../../state/class-registry.ts";
 import { carrySuperCalledMarks } from "../super-access.ts";
 
 /**

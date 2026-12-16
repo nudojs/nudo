@@ -58,14 +58,14 @@ import {
   type RunTranspiledOptions,
 } from "../exec/run.ts";
 import { defaultExportLocalName } from "../scan/scan.ts";
-import { isNudoThrow } from "../exec/nudo-throw.ts";
+import { isNudoThrow } from "../diagnostics/nudo-throw.ts";
 import {
   errorTypeAbs,
   setMayThrowCollector,
   runWithMayThrowSession,
   throwAbsToKinds,
   type MayThrowEffect,
-} from "../exec/may-throw.ts";
+} from "../diagnostics/may-throw.ts";
 /**
  * `evalRunMemoForRound()` 是**按轮作废**的短期 memo，容量需求与整文件
  * CheckReport memo 不同 ⇒ 不复用 `MAX_CHECK_MEMO`（后者 2026-11-12 从 256

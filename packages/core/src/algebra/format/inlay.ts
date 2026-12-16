@@ -17,7 +17,7 @@ import { localNamedExports } from "../scan/scan-named-exports.ts";
 import { formatShape } from "./format.ts";
 import { pTrue, predToString } from "../pred.ts";
 import { entrySeedsOfFn } from "../check/check.ts";
-import { withAssumePremises, withInvariantSpecs } from "../exec/runtime/state.ts";
+import { withAssumePremises, withInvariantSpecs } from "../state/phi.ts";
 import { termToString, litKeyString, type Term } from "../term.ts";
 import { litValue, type Abs } from "../abs.ts";
 import { contractTierOf, type ContractSource, type ContractTierOpts } from "../contract/contract.ts";

@@ -8,7 +8,7 @@
  * - formatGitlabCodeQuality → GitLab Code Quality JSON 数组
  */
 
-import type { Diagnostic } from "../diagnostics/diagnostics.ts";
+import type { Diagnostic } from "../diagnostics/diagnostic-type.ts";
 import type { Abs, Confidence } from "../abs.ts";
 import type { Term } from "../term.ts";
 import type { Pred } from "../pred.ts";

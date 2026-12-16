@@ -3,8 +3,8 @@
  */
 import type { Abs } from "../abs.ts";
 import { strLit, litValue } from "../abs.ts";
-import { NudoThrow } from "../exec/nudo-throw.ts";
-import { errorTypeAbs, recordMayThrow } from "../exec/may-throw.ts";
+import { NudoThrow } from "../diagnostics/nudo-throw.ts";
+import { errorTypeAbs, recordMayThrow } from "../diagnostics/may-throw.ts";
 import { str, mayCoerceThrowOperand, mayToStringThrowOperand, isBigintPrimAbs } from "./shared.ts";
 import { isSymbolAbs } from "./symbol.ts";
 import { isNullishLit } from "./error/error-family.ts";

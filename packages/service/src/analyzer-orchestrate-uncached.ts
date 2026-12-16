@@ -5,6 +5,7 @@
  * 职责已按缝拆出（机械搬移，语义未改）：
  *   - analyzer-orchestrate-uncached-modules.ts  模块图组装（dep 指纹 / 整文件求值 / eval 静态诊断）
  *   - analyzer-orchestrate-uncached-cases.ts    case 合成 + entry 分析（@nudo:case / call@ / entry@）
+ *   - analyzer-orchestrate-uncached-diagnostics.ts  求值后诊断（env harvest / 双入口 / 截断 / 匿名入口）
  */
 import { entryThisReceiverTypeTextOf, parseModeFor } from "@nudojs/core/internal";
 import { realpathSync } from "node:fs";
@@ -21,22 +22,11 @@ import {
 } from "@nudojs/core";
 import {
   DIAG,
-  FORK_TRUNCATION_LABEL,
-  LOOP_TRUNCATION_LABEL,
   checkInjectedDomainEvidence,
-  getAbsCallBudgetStats,
   runWithEvalMissingSlot,
   fnFingerprints,
   setAbsTruncationCollector,
-  TYPE_EXPANSION_BUDGET_LABEL,
-  TYPE_RECURSION_LABEL_PREFIX,
-  UNION_TRUNCATION_LABEL,
   defaultExportLocalName,
-  suggestedCallsCeiling,
-  suggestedDepthCeiling,
-  suggestedForkCeiling,
-  unionTruncationTexts,
-  unnamedEntryTexts,
   hashSource,
   stableAnalyzeKeySource,
 } from "@nudojs/core/internal";
@@ -53,6 +43,7 @@ import {
   type CallRecord,
 } from "./evaluator/call-record.ts";
 import { findProjectConfig, contractConfig, analysisConfig } from "./evaluator/config.ts";
+import { withServiceContractSession } from "./contract-session.ts";
 import { pathEnvPreloadFingerprint, absolutizeEnvSpec } from "./evaluator/env-loader.ts";
 import {
   mockDirectivesToAbsSeeds,
@@ -70,7 +61,6 @@ import {
   setEnvHarvestConflictCollector,
   type EnvHarvestConflict,
 } from "./eval-run.ts";
-import { entryVariantIssueForFile } from "./entry-variants.ts";
 import {
   fnAnalysisCacheGet,
   fnAnalysisCacheSet,
@@ -96,7 +86,6 @@ import {
   fnBodyReturnsNoValue,
   fnNameLoc,
   collectTopLevelFunctions,
-  collectUnnamedExportMembers,
   findSingleModuleExportsFunction,
   collectBindings,
   buildNodeTypeMap,
@@ -106,7 +95,6 @@ import {
   validateMockDirectives,
   dedupeCallRecords,
   synthesizeExternalFunctions,
-  findModuleImportLoc,
   COLLAPSE_LITERAL_THRESHOLD,
 } from "./analyzer-diagnose.ts";
 import {
@@ -138,6 +126,12 @@ import {
   callRecordRoutesTo,
   type UncachedCaseEnv,
 } from "./analyzer-orchestrate-uncached-cases.ts";
+import {
+  dualEntryDiagnostics,
+  envHarvestConflictDiagnostics,
+  truncationDiagnostics,
+  unnamedExportMemberDiagnostics,
+} from "./analyzer-orchestrate-uncached-diagnostics.ts";
 import { enforceSharedWriteBoundary } from "./shared-write-boundary.ts";
 import { advanceAnalysisGeneration } from "./analysis-generation.ts";
 
@@ -217,16 +211,20 @@ export function analyzeFileUncached(
   const missingSlotOn = analysisConfig(projectConfig?.config).evalMissingSlot === "warning";
   // 模块图作用域与 missing-slot 同生命周期（一次分析的同步执行）：逐入口的
   // tryRunEval 复用同一张依赖图（runWithEvalGraphScope 不变量）。
-  return runWithEvalMissingSlot(missingSlotOn, () =>
-    runWithEvalGraphScope(() =>
-      analyzeFileUncachedInner(
-        filePath,
-        source,
-        activeCases,
-        externalCallRecords,
-        loadModule,
-        caseMode,
-        alsoSynthesizeCases,
+  // One contract session per analysis (reused when an emitter/command opened
+  // a command-level session around analysis + post-analysis reads).
+  return withServiceContractSession(() =>
+    runWithEvalMissingSlot(missingSlotOn, () =>
+      runWithEvalGraphScope(() =>
+        analyzeFileUncachedInner(
+          filePath,
+          source,
+          activeCases,
+          externalCallRecords,
+          loadModule,
+          caseMode,
+          alsoSynthesizeCases,
+        ),
       ),
     ),
   );
@@ -625,6 +623,33 @@ export function analyzeFileUncachedInner(
   // codeLens 就把后续 nudo/contract 的见证降级成 unknown）。
   const pendingFnWrites: PendingFnCacheWrite[] = [];
   const pendingFnWritesByAnalysis = new Map<FunctionAnalysis, PendingFnCacheWrite>();
+  // 有返回注解但映射失败 ⇒ 回落观测推断；同一条声明只报一次
+  // （指令路径与合成路径共用同一节点 / 分析对象时不得双报）。
+  const reportedUnresolvedReturn = new Set<object>();
+  const reportUnresolvedReturnAnnotation = (
+    name: string,
+    node: Node,
+    analysis: FunctionAnalysis,
+  ): void => {
+    const text = analysis.declaredReturnType;
+    if (analysis.skipped || text === undefined || analysis.declaredReturnAbs !== undefined) return;
+    if (reportedUnresolvedReturn.has(node) || reportedUnresolvedReturn.has(analysis)) return;
+    reportedUnresolvedReturn.add(node);
+    reportedUnresolvedReturn.add(analysis);
+    diagnostics.push({
+      range: locFromNode(node),
+      severity: "warning",
+      message: `${name}: unresolved type annotation (return domain falls back to observed inference)`,
+      code: DIAG.annotationUnresolved,
+      data: {
+        actual: text,
+        expected: "a TypeScript return type resolvable from the annotation environment",
+      },
+      suggestions: [
+        "use a supported inline form, declare the type in the same file, or add its module to the analysis",
+      ],
+    });
+  };
   // 整份源码指纹（懒算：只有参与合成的函数才需要它进键）
   let synthScopeKeyMemo: string | undefined;
   const synthScopeKey = (): string => {
@@ -810,6 +835,9 @@ export function analyzeFileUncachedInner(
         continue;
       }
     }
+
+    // 缓存未命中才走到这里 ⇒ 诊断落在本函数诊断切片内（随快照回放）。
+    reportUnresolvedReturnAnnotation(fn.name, fn.node, analysis);
 
     const sampleDirective = fn.directives.find((d) => d.kind === "sample");
     void sampleDirective; // TypeValue setSampleCount 已删
@@ -1020,6 +1048,7 @@ export function analyzeFileUncachedInner(
     const dStart = diagnostics.length;
     const hStart = caseHints.length;
     const cStart = callRecords.length;
+    reportUnresolvedReturnAnnotation(candidate.name, candidate.node, candidate.analysis);
     // 调用点来源有两路：本文件求值中观察到的调用，以及外部注入的
     // （使用现场文件——如测试——对本文导出函数的真实调用，CLI 经
     // --from 收集后传入）。带 targetModule 的记录先判归属：只有
@@ -1148,74 +1177,21 @@ export function analyzeFileUncachedInner(
     analysisConfig(projectConfig?.config).callSiteBudget,
   );
 
+  // 求值后诊断按固定顺序并入：env harvest 冲突 → 双入口 → 截断 → 匿名入口。
   setEnvHarvestConflictCollector(prevHarvestConflictCollector);
-  for (const c of envHarvestConflicts) {
-    const parts: string[] = [];
-    if (c.exports.length > 0) parts.push(`export(s) ${c.exports.join(", ")}`);
-    if (c.defaultOverwritten) parts.push("default");
-    const detail = parts.length > 0 ? ` — ${parts.join("; ")}` : "";
-    const loc = findModuleImportLoc(source, c.module);
-    const range = loc
-      ? {
-          start: { line: loc.line, column: loc.column },
-          end: { line: loc.line, column: loc.column + loc.length },
-        }
-      : // 定位不到 specifier ⇒ 锚在文件首行（1 基）——0 不是合法行号，
-        // 会顺着产物面流到 --json / GitLab / GHA（三面都要求 ≥ 1）。
-        { start: { line: 1, column: 0 }, end: { line: 1, column: 0 } };
-    diagnostics.push({
-      range,
-      severity: "warning",
-      message:
-        `handwritten @nudo:env wins over harvest on module "${c.module}"${detail}; ` +
-        `harvest only fills missing slots (B8). code=nudo:env-harvest-conflict`,
-      code: DIAG.envHarvestConflict,
-    });
+  for (const issue of envHarvestConflictDiagnostics(envHarvestConflicts, source)) {
+    diagnostics.push(issue);
   }
-
-  // nudo:dual-entry：browser/node 双入口变体之一被分析 → 记录不跨文件注入，
-  // 观察面只覆盖本入口（info，不是门禁；单入口包零误报）。
-  //
-  // 位置：**被分析入口文件的首行**（1 基行号 / 0 基列号）——与 check 通道
-  // （entry-variants 的 entryVariantIssueForFile）同一锚点。此前这里硬编码
-  // `line: 0 / column: 0` ⇒ `--json` 出 `"line": 0`、GitLab 出
-  // `"lines": {"begin": 0}`、GHA 注解行号 0（三面都要求 ≥ 1）。
-  try {
-    const dual = entryVariantIssueForFile(filePath);
-    if (dual) {
-      diagnostics.push({
-        range: {
-          start: { line: dual.line, column: dual.column },
-          end: { line: dual.line, column: dual.column },
-        },
-        severity: dual.severity,
-        message: dual.message,
-        code: dual.code,
-        suggestions: [dual.suggestion],
-      });
-    }
-  } catch {
-    /* 诊断不得打断分析 */
+  for (const issue of dualEntryDiagnostics(filePath)) {
+    diagnostics.push(issue);
   }
-
-  // BUG-099：截断诊断（与 core check 面同码同级同措辞，见 truncationDiagnostics）。
+  // BUG-099：截断诊断（与 core check 面同码同级同措辞）。
   setAbsTruncationCollector(prevTruncationCollector);
   for (const issue of truncationDiagnostics(truncations, functionResults)) {
     diagnostics.push(issue);
   }
-
-  // nudo:unnamed-entry：导出可达对象 / 类上键不能静态定名的可调用成员——
-  // 没有入口名 ⇒ 不在入口表里（没有签名、没有函数级分析）。与 core check 面
-  // 同码同级，文案单源 unnamedEntryTexts；一条成员一条，range = 键节点。
-  for (const m of collectUnnamedExportMembers(ast)) {
-    const texts = unnamedEntryTexts(m.owner);
-    diagnostics.push({
-      range: locFromNode(m.keyNode as Node),
-      severity: "info",
-      message: texts.message,
-      code: DIAG.unnamedEntry,
-      suggestions: [texts.suggestion],
-    });
+  for (const issue of unnamedExportMemberDiagnostics(ast)) {
+    diagnostics.push(issue);
   }
 
   // ABS-04：默认互斥（@nudo:case × call@/entry@）的可发现性提示——
@@ -1250,145 +1226,4 @@ export function analyzeFileUncachedInner(
     ...(bothPathsHint.length > 0 ? { bothPathsHint } : {}),
     ...(externalFunctions.length > 0 ? { externalFunctions } : {}),
   };
-}
-
-/**
- * 截断观测 → `nudo:*-truncated` 诊断（BUG-099）。
- *
- * 引擎在预算/环上放弃求值时**必须可观测**：check 面由 core 的 `checkSource`
- * 报告，而分析器面（`nudo test` / `--json` / LSP）此前一条都没有——「引擎
- * 放宽了结果」与「源代码本来就这么宽」在观察面上不可区分。
- *
- * 口径与 core check 面（`packages/core/src/algebra/check.ts` 的截断诊断段）
- * **同码 / 同级 / 同措辞**：fork/depth/calls 臂的具体修值经
- * `@nudojs/core/internal` 的 suggested{Fork,Depth,Calls}Ceiling 单源消费
- * （公式改动只在 core/src/algebra/check-report.ts 一处生效）；纯文案改动
- * 仍需两处同步。
- *
- * 锚点：截断 label 就是被求值函数名 ⇒ 能对上本文件函数时锚在声明处；整轮
- * 标签（fork 预算）锚文件首行（1 基——0 不是合法行号，会顺着 --json /
- * GitLab / GHA 流出去）。其余 `#` 前缀标签（宿主副作用 / promise 微队列 /
- * Math 折叠 / 循环迭代 / 类型注解展开）各有专用码与专用通道，不在此冒充
- * 「递归截断」。
- */
-function truncationDiagnostics(
-  truncations: ReadonlyMap<string, ReadonlySet<string>>,
-  functions: readonly FunctionAnalysis[],
-): Diagnostic[] {
-  const issues: Diagnostic[] = [];
-  for (const [label, reasons] of truncations) {
-    const fn = functions.find((f) => f.name === label);
-    const at = fn ? fn.loc.start : { line: 1, column: 0 };
-    const range = {
-      start: { line: at.line, column: at.column },
-      end: { line: at.line, column: at.column },
-    };
-    if (label === FORK_TRUNCATION_LABEL) {
-      // DX：suggestion 给具体修值（与 core check 面同公式同文案——单源
-      // suggestedForkCeiling，观测值来自 getAbsCallBudgetStats；改公式/文案
-      // 去 core/src/algebra/check-report.ts，两臂自动跟随）
-      const observedForks = getAbsCallBudgetStats().forks;
-      const forksFix = suggestedForkCeiling(observedForks);
-      issues.push({
-        range,
-        severity: "info",
-        message:
-          "Branch expansion was truncated (fork budget); affected results widened to unknown#opaque (budget)",
-        code: DIAG.forkTruncated,
-        suggestions: [
-          `fix: package.json#nudo.analysis.maxForks=${forksFix} (observed ${observedForks} forks this run), or @nudo:budget forks=${forksFix} on the function — non-blocking`,
-        ],
-      });
-      continue;
-    }
-    // 联合宽度截断：不是某个函数的递归，也不是 fork / 调用预算（文案单源
-    // unionTruncationTexts，与 core check 面同一段文字）
-    if (label === UNION_TRUNCATION_LABEL) {
-      const stats = getAbsCallBudgetStats();
-      const texts = unionTruncationTexts(stats.unions, stats.maxUnions);
-      issues.push({
-        range,
-        severity: "info",
-        message: texts.message,
-        code: DIAG.unionTruncated,
-        suggestions: [texts.suggestion],
-      });
-      continue;
-    }
-    // #158 后续：循环迭代预算**不是**递归、也不是调用预算 —— `@nudo:budget
-    // calls=/depth=` 抬不动（两段 maxIters/MAX_CONCRETE_LOOP_ITERS），必须专用
-    // 文案，否则用户按 suggestion 抬预算而截断照旧（与 core check 面同码同级
-    // 同措辞，见 algebra/check.ts 的 LOOP_TRUNCATION_LABEL 分支）。
-    if (label === LOOP_TRUNCATION_LABEL) {
-      issues.push({
-        range,
-        severity: "info",
-        message:
-          "A loop did not terminate within its iteration budget (abstract unroll cap reached and the exit condition stayed concrete-true); affected loop state was widened (bounded, not exact)",
-        code: DIAG.loopTruncated,
-        suggestions: [
-          "optional: restructure so the exit condition becomes abstract (data-dependent) within a few iterations, or pin the result with @nudo:case / @nudo:contract — non-blocking",
-        ],
-      });
-      continue;
-    }
-    // 类型注解的具名类型展开到界：不是调用截断——`@nudo:budget` 抬不动，
-    // 必须专用码与专用文案（与 core check 面同码同级同措辞，见
-    // algebra/check/check.ts 的同名分支）。
-    if (label === TYPE_EXPANSION_BUDGET_LABEL) {
-      issues.push({
-        range,
-        severity: "info",
-        message:
-          "A type annotation exceeded the type-expansion budget (depth or size); affected positions in the declared domain were widened to any (bounded, not exact)",
-        code: DIAG.typeExpansionTruncated,
-        suggestions: [
-          "optional: simplify the annotation (fewer nested generics / smaller recursive types) or pin the domain with @nudo:contract — non-blocking",
-        ],
-      });
-      continue;
-    }
-    if (label.startsWith(TYPE_RECURSION_LABEL_PREFIX)) {
-      const declName = label.slice(TYPE_RECURSION_LABEL_PREFIX.length);
-      issues.push({
-        range,
-        severity: "info",
-        message: `Recursive type '${declName}' was unfolded up to its depth bound; the frontier was widened to any (bounded, not exact)`,
-        code: DIAG.typeExpansionTruncated,
-        suggestions: [
-          "optional: pin the domain with @nudo:contract, or accept the bounded unfolding — raising @nudo:budget will not change this",
-        ],
-      });
-      continue;
-    }
-    if (label.startsWith("#")) continue;
-    // 调用截断归因（#158）：全 cycle ⇒ 不是预算，抬 @nudo:budget 永远解不开。
-    const allCycle = reasons.size > 0 && [...reasons].every((r) => r === "cycle");
-    const depth = reasons.has("depth");
-    const calls = reasons.has("calls");
-    // DX：depth/calls 臂的 @nudo:budget suggestion 带具体建议值（与 core
-    // check 面同公式同文案——单源 suggested{Depth,Calls}Ceiling，观测值
-    // A/B 两路径取大；cycle 臂不抬预算，不消费这两个值）
-    const recursionStats = getAbsCallBudgetStats();
-    const depthFix = suggestedDepthCeiling(Math.max(recursionStats.depth, recursionStats.evalDepth));
-    const callsFix = suggestedCallsCeiling(Math.max(recursionStats.calls, recursionStats.evalCalls));
-    issues.push({
-      range,
-      severity: "info",
-      message: allCycle
-        ? `Recursive evaluation of '${label}' hit a call cycle (same abstract arguments already on the stack); result widened to unknown#opaque (cycle — budget cannot lift this)`
-        : `Recursive evaluation of '${label}' was truncated (${depth && calls ? "depth/size budget" : depth ? "call-depth budget" : calls ? "total-calls budget" : "depth/size budget"}); result widened to unknown#opaque (budget — not inference debt)`,
-      code: DIAG.recursionTruncated,
-      suggestions: [
-        allCycle
-          ? "a call cycle is not a budget: make the recursion arguments vary per level, narrow the base case, or declare @nudo:contract — raising @nudo:budget will not change this"
-          : depth && !calls
-            ? `raise the function budget with @nudo:budget depth=${depthFix} (or narrow the recursion base case / declare @nudo:contract return)`
-            : calls && !depth
-              ? `raise the function budget with @nudo:budget calls=${callsFix} (or narrow the recursion base case / declare @nudo:contract return)`
-              : `raise the function budget with @nudo:budget calls=${callsFix} depth=${depthFix} (or narrow the recursion base case / declare @nudo:contract return)`,
-      ],
-    });
-  }
-  return issues;
 }

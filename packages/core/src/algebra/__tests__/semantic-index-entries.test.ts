@@ -757,6 +757,80 @@ for (const i = 0; i < 1; i++) {}
     expect(idx.declarationInits.has(idOf("h"))).toBe(false);
   });
 
+  it("topLevelBindingDecls：顶层值声明按源码序（导出包装 / 解构各带形态），排除块内 / 提升 / import / 类型声明", () => {
+    const src = `import { imp } from "./m.js";
+interface I { x: number }
+type T = number;
+function fn() {}
+var v = 1, w = 2;
+let l = 3;
+const c = 4;
+class K {}
+export function ef() {}
+export const ec = 5, ec2 = 6;
+export class EK {}
+export default function defFn() {}
+const { d1, d2: dd } = obj;
+const [a1] = arr;
+if (cond) { var bv = 1; function bf() {} }
+for (let fi = 0; fi < 1; fi++) {}
+`;
+    for (const file of [
+      parseSource(src),
+      parseSource(src, { keepTs: true, shared: true }),
+    ]) {
+      const idx = buildSemanticIndex(file);
+      expect(idx.topLevelBindingDecls.map((d) => `${d.name}:${d.kind}:${d.form}`)).toEqual([
+        "fn:function:name",
+        "v:var:name",
+        "w:var:name",
+        "l:let:name",
+        "c:const:name",
+        "K:class:name",
+        "ef:function:name",
+        "ec:const:name",
+        "ec2:const:name",
+        "EK:class:name",
+        "defFn:function:name",
+        "d1:const:shorthand",
+        "dd:const:pattern",
+        "a1:const:pattern",
+      ]);
+      expect(idx.topLevelBindingDecls.map((d) => d.declaration.type)).toEqual([
+        "FunctionDeclaration",
+        "VariableDeclarator",
+        "VariableDeclarator",
+        "VariableDeclarator",
+        "VariableDeclarator",
+        "ClassDeclaration",
+        "FunctionDeclaration",
+        "VariableDeclarator",
+        "VariableDeclarator",
+        "ClassDeclaration",
+        "FunctionDeclaration",
+        "VariableDeclarator",
+        "VariableDeclarator",
+        "VariableDeclarator",
+      ]);
+      expect(idx.topLevelBindingDecls.find((d) => d.name === "defFn")!.statement.type)
+        .toBe("ExportDefaultDeclaration");
+      expect(idx.topLevelBindingDecls.find((d) => d.name === "ec")!.statement.type)
+        .toBe("ExportNamedDeclaration");
+      // 每个符号身份 / 绑定节点 / 定位节点都指向同一份索引事实
+      for (const d of idx.topLevelBindingDecls) {
+        expect(idx.symbols.get(d.symbolId)?.name).toBe(d.name);
+        expect(idx.declarations.get(d.symbolId)).toBe(d.node);
+        expect(d.node.type).toBe("Identifier");
+      }
+    }
+    // TS enum：keepTs 树上是类型/运行时声明节点（TSEnumDeclaration，不在值声明表里）；
+    // 剥除树把运行时 enum 合成为顶层 var 声明 ⇒ 按顶层值声明登记（与旧走查同口径）。
+    expect(buildSemanticIndex(parseSource("enum E { A }\nfunction fn() {}", { keepTs: true, shared: true }))
+      .topLevelBindingDecls.map((d) => d.name)).toEqual(["fn"]);
+    expect(buildSemanticIndex(parseSource("enum E { A }\nfunction fn() {}"))
+      .topLevelBindingDecls.map((d) => d.name)).toEqual(["E", "fn"]);
+  });
+
   it("memberAccesses：非计算成员属性逐个记（含调用接收者），带接收者 / 名字 / 作用域；计算成员不记", () => {
     const src = `const o = { a: 1 };
 o.top;
@@ -855,6 +929,19 @@ function outer() {
     expect(k.kind).toBe("class");
     expect(k.name).toBe("K");
     expect(k.members[0]!.key.start).toBe(src.indexOf("m() {}"));
+  });
+
+  it("cjsSlotAliases 记录 CJS 本地名 → 槽跳表（成员别名首个匹配 / default 内层名 / default 本地目标）", () => {
+    const idx = indexOf(`function boom() {}
+function f() {}
+exports.a = boom;
+exports.b = f;
+exports.a = f;
+module.exports = function inner() {};
+module.exports = target;`);
+    expect([...idx.cjsSlotAliases.named]).toEqual([["boom", "a"], ["f", "b"]]);
+    expect(idx.cjsSlotAliases.defaultInner).toBe("inner");
+    expect(idx.cjsSlotAliases.defaultLocal).toBe("target");
   });
 
   it("exportSlotInfos 归一默认 / CJS / 再导出（dts 单点）", () => {

@@ -54,12 +54,7 @@ Output lands in `src/lib.nudo.draft.js` — **not** ambient-loaded. Copy reviewe
 
 Worked sample: [`docs/examples/contract-draft/`](https://github.com/nudojs/nudo/tree/main/docs/examples/contract-draft).
 
-Runnable demo (temp dir: inventory → draft → accept → check):
-
-```bash
-pnpm run migrate-demo
-# from the nudo monorepo — scripts/migrate-demo.sh
-```
+Run it directly: `nudo contract --draft --write src/lib.js` writes the draft; review and copy accepted lines into `*.nudo.js`, then gate with `nudo check`.
 
 ## 3. Review checklist
 

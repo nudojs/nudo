@@ -1,7 +1,7 @@
 export { parse } from "./parse.ts";
 // 解析/剥除实现单源在 core（core 代数需要 AST，不能依赖本包）。
 // 本包产品职责是 @nudo: 指令抽取；此处 re-export 供宿主一条入口拿全。
-export { stripTypes } from "@nudojs/core";
+export { stripTypes, type StripOptions } from "@nudojs/core";
 export {
   asProgram,
   programBody,

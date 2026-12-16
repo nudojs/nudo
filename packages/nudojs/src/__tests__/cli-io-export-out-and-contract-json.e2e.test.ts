@@ -4,10 +4,9 @@
 import { describe, it, expect, afterAll, afterEach, beforeAll, beforeEach } from "vitest";
 import { mkdtempSync, rmSync, writeFileSync, readFileSync, mkdirSync, existsSync, readdirSync, realpathSync, symlinkSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, relative, dirname } from "node:path";
+import { join, dirname } from "node:path";
 import { repoRoot, runCliTsx as runCli, writeSrcTsconfig } from "./helpers/run-cli.ts";
 import { tmpProject } from "./helpers/tmp-project.ts";
-import { spawnSync } from "node:child_process";
 import { type PathError } from "@nudojs/service";
 import { collectNudoFiles } from "../commands/shared.ts";
 import { abs } from "@nudojs/core";
@@ -51,22 +50,7 @@ function fixture(files: Record<string, string>): string {
 /** 侧车约束：number 的纯数据形态 */
 const NUM = `export const num = { __nudoConstraint: true, prim: "number", preds: [] };\n`;
 
-  it("zod 返回面保留 promise 包装；dts 面返回类型是 Promise<number>（不是 number）", () => {
-  {
-    const dir = fixture({
-      "c618.nudo.js": NUM,
-      "async618.js": [
-        `/// @nudo:import { num } from "./c618.nudo.js"`,
-        `/** @nudo:contract return num */`,
-        `export async function f(x) { return x + 1; }`,
-        `f(1);`,
-        ``,
-      ].join("\n"),
-    });
-    const r = runCli(["export", join(dir, "async618.js"), "--format", "schema"]);
-    expect(r.status).toBe(0);
-    expect(r.stdout).toContain("z.promise(");
-  }
+  it("dts 面返回类型是 Promise<number>（不是 number）", () => {
   {
     const dir = fixture({
       "c618b.nudo.js": NUM,
@@ -99,7 +83,7 @@ describe("nudo export --out · 同 stem 模块产物不互相覆盖", () => {
  * 先导出的那份内容不被覆盖。
  */
 
-  it("两个目录下的同名模块 ⇒ 两份 .d.ts 都在（先导出的不被覆盖）；同 stem 模块 ⇒ zod / guard 面同样不互相覆盖", () => {
+  it("两个目录下的同名模块 ⇒ 两份 .d.ts 都在（先导出的不被覆盖）", () => {
   {
     const dir = mkdtempSync(join(tmpdir(), "nudo-bug-622-"));
     const a = join(dir, "a");
@@ -113,14 +97,14 @@ describe("nudo export --out · 同 stem 模块产物不互相覆盖", () => {
     const out = join(dir, "out");
     mkdirSync(out, { recursive: true });
 
-    const r1 = runCli(["export", aFile, "--format", "all", "--out", out]);
+    const r1 = runCli(["export", aFile, "--format", "dts", "--out", out]);
     expect(r1.status).toBe(0);
     const dtsFiles = readdirSync(out).filter((f) => f.endsWith(".d.ts"));
     expect(dtsFiles).toHaveLength(1);
     const firstBody = readFileSync(join(out, dtsFiles[0]!), "utf-8");
     expect(firstBody).toContain("alphaOnly");
 
-    const r2 = runCli(["export", bFile, "--format", "all", "--out", out]);
+    const r2 = runCli(["export", bFile, "--format", "dts", "--out", out]);
     expect(r2.status).toBe(0);
     const dtsAfter = readdirSync(out).filter((f) => f.endsWith(".d.ts"));
     // 两份都在 ⇒ 没有互相覆盖
@@ -131,80 +115,9 @@ describe("nudo export --out · 同 stem 模块产物不互相覆盖", () => {
     const other = dtsAfter.find((f) => f !== dtsFiles[0]!)!;
     expect(readFileSync(join(out, other), "utf-8")).toContain("betaOnly");
   }
-  {
-    const dir = mkdtempSync(join(tmpdir(), "nudo-bug-622b-"));
-    const a = join(dir, "a");
-    const b = join(dir, "b");
-    mkdirSync(a, { recursive: true });
-    mkdirSync(b, { recursive: true });
-    const aFile = join(a, "lib.js");
-    const bFile = join(b, "lib.js");
-    writeFileSync(aFile, "export function alphaOnly(x) {\n  return x + 1;\n}\n", "utf-8");
-    writeFileSync(bFile, "export function betaOnly(x) {\n  return x + 2;\n}\n", "utf-8");
-    const out = join(dir, "out");
-    mkdirSync(out, { recursive: true });
-
-    runCli(["export", aFile, "--format", "all", "--out", out]);
-    const guardFirst = readdirSync(out).filter((f) => f.endsWith(".nudo.guard.ts"));
-    expect(guardFirst).toHaveLength(1);
-    const body = readFileSync(join(out, guardFirst[0]!), "utf-8");
-
-    runCli(["export", bFile, "--format", "all", "--out", out]);
-    const guardAfter = readdirSync(out).filter((f) => f.endsWith(".nudo.guard.ts"));
-    expect(guardAfter).toHaveLength(2);
-    expect(readFileSync(join(out, guardFirst[0]!), "utf-8")).toBe(body);
-  }
 }); // 2 个顺序 CLI 子进程（tsx 冷启动）
 
    // 2 个顺序 CLI 子进程
-
-});
-
-// ---------------------------------------------------------------------------
-// nudo export --out · 同名函数的产物不互相覆盖
-// ---------------------------------------------------------------------------
-describe("nudo export --out · 同名函数的产物不互相覆盖", () => {
-/**
- * 产物面把「函数名 → 校验器」建成**以函数名为键**的映射 ⇒ 同名
- * 函数后者覆盖前者；standard 面则把**同一个文件写两次**（后者静默覆盖前者，
- * CLI 零告警）。
- *
- * 钉（写盘面）：同一个类里两个同名方法 ⇒ standard 产物**两份都在**
- * （`C.m.nudo.standard.ts` + `C.m.2.nudo.standard.ts`），先写的那份不被覆盖。
- */
-
-const DUP = `export class C {
-  /**
-   * @nudo:case "m1" (1) => 2
-   */
-  m(a) { return a + 1; }
-  /**
-   * @nudo:case "m2" (3) => 4
-   */
-  m(b) { return b + 2; }
-}
-`;
-
-  it("同一文件里两个同名方法 ⇒ 两份 standard 产物都在", () => {
-    const dir = mkdtempSync(join(tmpdir(), "nudo-bug-623-"));
-    const file = join(dir, "lib.js");
-    writeFileSync(file, DUP, "utf-8");
-    const out = join(dir, "out");
-
-    const r = runCli(["export", file, "--format", "standard", "--out", out]);
-    expect(r.status).toBe(0);
-    const files = readdirSync(out).filter((f) => f.endsWith(".nudo.standard.ts"));
-    // 两个同名方法 ⇒ 两份产物（不是同一个文件写两次）
-    expect(files).toHaveLength(2);
-    expect(files).toContain("C.m.nudo.standard.ts");
-    // 两份内容不同（各带自己那条 case 的见证）
-    const bodies = files.map((f) => readFileSync(join(out, f), "utf-8"));
-    expect(bodies[0]).not.toBe(bodies[1]);
-    // 两行 wrote ⇒ 两个不同路径（不是同一路径写两次）
-    const wrote = r.stdout.split("\n").filter((l) => l.startsWith("wrote "));
-    expect(wrote).toHaveLength(2);
-    expect(new Set(wrote).size).toBe(2);
-  }, 60000); // 1 个 CLI 子进程（tsx 冷启动）
 
 });
 
@@ -1073,66 +986,6 @@ async function runDraftInProcess(
 
 });
 
-// ---------------------------------------------------------------------------
-// migrate status 审计全部路径（回归钉）
-// ---------------------------------------------------------------------------
-describe("migrate status 审计全部路径（回归钉）", () => {
-/**
- * `nudo migrate status` 静默忽略第一个之后的全部路径。
- *
- * 族 16（commit e5b3f388）已在**命令层**修好（`packages/nudojs/src/commands/
- * migrate.ts` 的 status 分支改为**全量审计**）⇒ 本文件是**回归钉**（防止
- * 回退到「只报 targets[0]」），不是重复修复。
- *
- * 反向闸（断言非永真）：把命令层换回**族 16 之前**的版本（`git show
- * e5b3f388^:packages/nudojs/src/commands/migrate.ts`）⇒ 「两个包都被审计」
- * 断言**必红**（旧实现只报 pkg-a）。
- */
-
-const dirs: string[] = [];
-afterAll(() => {
-  for (const d of dirs) rmSync(d, { recursive: true, force: true });
-});
-
-function pkgDir(name: string): string {
-  const dir = mkdtempSync(join(tmpdir(), "nudo-cli-bug-668-"));
-  dirs.push(dir);
-  writeFileSync(
-    join(dir, "package.json"),
-    JSON.stringify({ name, version: "1.0.0", scripts: { typecheck: "tsc --noEmit" } }),
-    "utf-8",
-  );
-  return dir;
-}
-
-  it("migrate status <a> <b> ⇒ 两个包都被审计（不得只报第一个）；migrate status --json <a> <b> ⇒ 顶层数组含两个 root；单路径时行为不变（不得因多路径支持而破坏单路径）", () => {
-  {
-    const a = pkgDir("status-a");
-    const b = pkgDir("status-b");
-    const r = runCli(["migrate", "status", a, b]);
-    expect(r.status, r.stderr).toBe(0);
-    expect(r.stdout).toContain(a);
-    expect(r.stdout).toContain(b);
-  }
-  {
-    const a = pkgDir("status-json-a");
-    const b = pkgDir("status-json-b");
-    const r = runCli(["migrate", "status", "--json", a, b]);
-    expect(r.status, r.stderr).toBe(0);
-    const parsed = JSON.parse(r.stdout) as Array<{ root: string }>;
-    expect(Array.isArray(parsed)).toBe(true);
-    // migrate status 的 root 是**相对 cwd** 的路径（CLI 的 cwd = repoRoot）
-    expect(parsed.map((row) => row.root)).toEqual([relative(repoRoot, a), relative(repoRoot, b)]);
-  }
-  {
-    const a = pkgDir("status-single");
-    const r = runCli(["migrate", "status", a]);
-    expect(r.status, r.stderr).toBe(0);
-    expect(r.stdout).toContain(a);
-  }
-});
-
-});
 
 // ---------------------------------------------------------------------------
 // 目录扫描跟随符号链接
@@ -1222,92 +1075,6 @@ const GOOD_SRC = `export function one() {
 }
 });
 
-// ---------------------------------------------------------------------------
-// strip 产物必须是 Node 能解析的纯 JS
-// ---------------------------------------------------------------------------
-describe("strip 产物必须是 Node 能解析的纯 JS", () => {
-/**
- * `nudo migrate strip --write` 写出的 `.js` **Node 无法解析**
- * （`private` / `public` / `readonly` 未剥离；参数属性
- * `constructor(private opening: number)` 也原样保留）。
- *
- * **真源**：`packages/core/src/strip-types.ts`（经 `packages/nudojs/src/migrate.ts` 的
- * `stripTsToJs` 调用）—— 族 21 收口时由主 agent 接线修好：
- * ① 类成员修饰符（`private` / `public` / `protected` / `readonly` / `abstract` /
- * `override` / `declare`）剥掉；② 构造器参数属性降级成
- * 「普通形参 + 构造器体开头的 `this.x = x`」。
- *
- * 命令层（`packages/nudojs/src/commands/migrate.ts`）另有一道**兜底闸门**：
- * 写盘**之前**检出「剥完仍有 TS-only 语法」的目标并**拒绝写盘** + 响亮报错
- * （migrate 是一程闸门，写坏了没有回退路径）。真源修好后常规路径不再触发它，
- * 它只作为真源漏网时的兜底存在。
- */
-
-const dirs: string[] = [];
-afterAll(() => {
-  for (const d of dirs) rmSync(d, { recursive: true, force: true });
-});
-
-const CLASS_TS = `export class Account {
-  private balance: number = 0;
-  public readonly owner: string = "ada";
-  constructor(private opening: number) { this.balance = opening; }
-}
-`;
-
-function dirWith(name: string, content: string): string {
-  const dir = mkdtempSync(join(tmpdir(), "nudo-cli-bug-672-"));
-  dirs.push(dir);
-  writeFileSync(join(dir, name), content, "utf-8");
-  return dir;
-}
-
-/** node --check（语法检查，不执行） */
-function nodeCheck(path: string): { status: number; stderr: string } {
-  const r = spawnSync(process.execPath, ["--check", path], { encoding: "utf-8" });
-  return { status: r.status ?? 1, stderr: r.stderr ?? "" };
-}
-
-  it("产物必须落盘且能被 `node --check` 解析（成员修饰符已剥、参数属性已降级）；命令层闸门是**兜底**：真源修好后常规路径不再触发它（不得误拦合法产物）；对照：纯类型注解的 TS 源照常 strip（闸门不得过度拦截）", () => {
-  {
-    const dir = dirWith("cls.ts", CLASS_TS);
-    const r = runCli(["migrate", "strip", "--write", join(dir, "cls.ts")]);
-    const product = join(dir, "cls.js");
-    expect(r.status, r.stderr).toBe(0);
-    expect(existsSync(product)).toBe(true);
-    const check = nodeCheck(product);
-    expect(check.status, `${product}\n${check.stderr}`).toBe(0);
-    const code = readFileSync(product, "utf-8");
-    // 成员修饰符不得残留
-    expect(code).not.toContain("private");
-    expect(code).not.toContain("public");
-    expect(code).not.toContain("readonly");
-    // 参数属性降级：形参变普通形参 + 构造器体补上字段赋值
-    expect(code).toContain("this.opening = opening");
-    expect(code).not.toContain("constructor(private");
-  }
-  {
-    const dir = dirWith("cls.ts", CLASS_TS);
-    const r = runCli(["migrate", "strip", "--write", join(dir, "cls.ts")]);
-    // 闸门仍在（真源漏网时拒写盘 + 点名文件 + exit 1），但真源已修 ⇒ 不该拦
-    expect(r.status, r.stderr).toBe(0);
-    expect(r.stderr).not.toContain("TypeScript syntax");
-    expect(existsSync(join(dir, "cls.js"))).toBe(true);
-  }
-  {
-    const dir = dirWith("ok.ts", "export function add(a: number, b: number): number {\n  return a + b;\n}\n");
-    const r = runCli(["migrate", "strip", "--write", join(dir, "ok.ts")]);
-    expect(r.status, r.stderr).toBe(0);
-    const product = join(dir, "ok.js");
-    expect(existsSync(product)).toBe(true);
-    const code = readFileSync(product, "utf-8");
-    expect(code).not.toContain(": number");
-    const check = nodeCheck(product);
-    expect(check.status, `${product}\n${check.stderr}`).toBe(0);
-  }
-});
-
-});
 
 // ---------------------------------------------------------------------------
 // --what-if 等号 / 冒号两种写法等价
@@ -1385,181 +1152,7 @@ describe("-what-if 等号 / 冒号两种写法等价", () => {
 });
 });
 
-// ---------------------------------------------------------------------------
-// migrate retire --all --json 顶层形状恒定（回归钉）
-// ---------------------------------------------------------------------------
-describe("migrate retire --all --json 顶层形状恒定（回归钉）", () => {
-/**
- * `migrate retire --all --json` 的**顶层 JSON 形状随结果条数变化**
- * （1 个包 = 对象，≥2 个包 = 数组）⇒ 机器可读契约不稳定。
- *
- * 族 16（commit e5b3f388）已在**命令层**修好（顶层恒为数组）⇒ 本文件是
- * **回归钉**（防止回退到「单元素退化为对象」的糖）。
- *
- * 反向闸（断言非永真）：把命令层换回**族 16 之前**的版本 ⇒ 「1 个包时顶层
- * 仍是数组」断言**必红**（旧实现顶层是对象，`Array.isArray` 为 false）。
- */
 
-const dirs: string[] = [];
-afterAll(() => {
-  for (const d of dirs) rmSync(d, { recursive: true, force: true });
-});
-
-/** pnpm workspace：root + n 个可退役包 */
-function workspace(pkgCount: number): string {
-  const root = mkdtempSync(join(tmpdir(), "nudo-cli-bug-675-"));
-  dirs.push(root);
-  writeFileSync(join(root, "package.json"), '{ "name": "root", "private": true }\n', "utf-8");
-  writeFileSync(join(root, "pnpm-workspace.yaml"), "packages:\n  - packages/*\n", "utf-8");
-  for (let i = 0; i < pkgCount; i++) {
-    const dir = join(root, "packages", `p${i}`);
-    mkdirSync(dir, { recursive: true });
-    writeFileSync(
-      join(dir, "package.json"),
-      JSON.stringify({
-        name: `p${i}`,
-        version: "1.0.0",
-        devDependencies: { typescript: "^5.0.0" },
-        scripts: { typecheck: "tsc --noEmit" },
-      }),
-      "utf-8",
-    );
-  }
-  return root;
-}
-
-  it("1 个可退役包 ⇒ 顶层仍是数组（不得退化为对象）；2 个可退役包 ⇒ 顶层同样是数组（形状不随条数漂移）；两个场景的顶层形状一致（都是数组）", () => {
-  {
-    const root = workspace(1);
-    const r = runCli(["migrate", "retire", root, "--all", "--dry-run", "--json"]);
-    expect(r.status, r.stderr).toBe(0);
-    const parsed = JSON.parse(r.stdout);
-    expect(Array.isArray(parsed)).toBe(true);
-    expect(parsed).toHaveLength(1);
-  }
-  {
-    const root = workspace(2);
-    const r = runCli(["migrate", "retire", root, "--all", "--dry-run", "--json"]);
-    expect(r.status, r.stderr).toBe(0);
-    const parsed = JSON.parse(r.stdout);
-    expect(Array.isArray(parsed)).toBe(true);
-    expect(parsed).toHaveLength(2);
-  }
-  {
-    const one = runCli([
-      "migrate",
-      "retire",
-      workspace(1),
-      "--all",
-      "--dry-run",
-      "--json",
-    ]);
-    const two = runCli([
-      "migrate",
-      "retire",
-      workspace(2),
-      "--all",
-      "--dry-run",
-      "--json",
-    ]);
-    expect(one.status, one.stderr).toBe(0);
-    expect(two.status, two.stderr).toBe(0);
-    expect(Array.isArray(JSON.parse(one.stdout))).toBe(Array.isArray(JSON.parse(two.stdout)));
-  }
-});
-
-});
-
-// ---------------------------------------------------------------------------
-// TS enum 被合成成运行时对象（产物面 + 门禁行为）
-// ---------------------------------------------------------------------------
-describe("TS enum 被合成成运行时对象（产物面 + 门禁行为）", () => {
-/**
- * TS 的 `enum` 被整段删除 ⇒ 成员引用退化成**未绑定全局**读取 ⇒
- * 门禁报 error 级 `nudo:entry-may-throw`（**假红**）+ dts / zod / standard /
- * guard 四个产物面把返回类型落成 `never`。
- *
- * **真源**：`packages/core/src/strip-types.ts`（把 TS enum **合成成运行时
- * 对象**，逐形态对齐 tsc 的 emit）。本钉是**产物面**的回归钉：
- * ① 产物必须是可加载的运行时对象（不是空模块）；
- * ② 门禁行为正确：`.ts` 源与 `.js` 产物**都绿**，签名都是 `f() => 1`
- * （不再是 `never` + ReferenceError 的假红）。
- */
-
-const dirs: string[] = [];
-afterAll(() => {
-  for (const d of dirs) rmSync(d, { recursive: true, force: true });
-});
-
-const ENUM_TS = `export enum E { A = 1 }
-export function f() {
-  return E.A;
-}
-`;
-
-/** node --check（语法检查，不执行） */
-function nodeCheck(path: string): { status: number; stderr: string } {
-  const r = spawnSync(process.execPath, ["--check", path], { encoding: "utf-8" });
-  return { status: r.status ?? 1, stderr: r.stderr ?? "" };
-}
-
-/** 真 ESM 加载并读 enum 成员（运行时语义面） */
-function esmReadEnum(path: string): { status: number; stdout: string; stderr: string } {
-  const r = spawnSync(
-    process.execPath,
-    [
-      "--input-type=module",
-      "-e",
-      `import(${JSON.stringify(`file://${path}`)}).then(m=>console.log("VALUE:", m.E.A)).catch(e=>{console.log("LOAD ERROR:", e.constructor.name+":", e.message); process.exitCode=1;});`,
-    ],
-    { encoding: "utf-8" },
-  );
-  return { status: r.status ?? 1, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
-}
-
-  it("产物含运行时 enum 对象 ⇒ `node --check` 过且 `E.A === 1`；门禁行为正确：`.ts` 源与 `.js` 产物都绿，签名是 `f() => 1`（不再是 never）", () => {
-  {
-    const dir = mkdtempSync(join(tmpdir(), "nudo-cli-bug-913-"));
-    dirs.push(dir);
-    writeFileSync(join(dir, "enum.ts"), ENUM_TS, "utf-8");
-
-    const r = runCli(["migrate", "strip", "--write", "--no-draft", join(dir, "enum.ts")]);
-    expect(r.status, r.stderr).toBe(0);
-    expect(r.stderr).not.toContain("TypeScript syntax");
-
-    const product = join(dir, "enum.js");
-    expect(existsSync(product)).toBe(true);
-    const code = readFileSync(product, "utf-8");
-    // enum 不得被整段删除：绑定 `E` 必须**有声明**（只剩引用 `E.A` ⇒ 运行时
-    // 未绑定全局读取 ⇒ ReferenceError）
-    expect(code).toMatch(/\b(var|const|let)\s+E\b/);
-    const check = nodeCheck(product);
-    expect(check.status, `${product}\n${check.stderr}`).toBe(0);
-
-    // 运行时语义面：enum 成员必须取得到值（tsc 同口径：E.A === 1）
-    const load = esmReadEnum(product);
-    expect(load.status, `${load.stdout}\n${load.stderr}`).toBe(0);
-    expect(load.stdout).toContain("VALUE: 1");
-  }
-  {
-    const dir = mkdtempSync(join(tmpdir(), "nudo-cli-bug-913b-"));
-    dirs.push(dir);
-    writeFileSync(join(dir, "enum.ts"), ENUM_TS, "utf-8");
-
-    const strip = runCli(["migrate", "strip", "--write", "--no-draft", join(dir, "enum.ts")]);
-    expect(strip.status, strip.stderr).toBe(0);
-
-    for (const name of ["enum.ts", "enum.js"]) {
-      const c = runCli(["check", join(dir, name)]);
-      expect(c.status, `${name}\n${c.stdout}\n${c.stderr}`).toBe(0);
-      expect(c.stdout).toContain("f() => 1");
-      expect(c.stdout).not.toContain("never");
-      expect(c.stdout).not.toContain("ReferenceError");
-    }
-  }
-});
-
-});
 
 // ---------------------------------------------------------------------------
 // 断言判定的第三态：推导失败 ⇒ unchecked（不是失败、不是空洞通过）
@@ -2064,18 +1657,11 @@ module.exports.handle = (o: Opts): string => o.name;
     expect(jsonOf(viaJson).dtsValidity).toEqual({ ok: true, diagnostics: [] });
   });
 
-  it("--format all：其余产物面照常落盘；dts 产物 = 模块 marker + tsc 声明文本", () => {
+  it("--format dts --out：dts 产物 = 模块 marker + tsc 声明文本", () => {
     const dir = tsProject({ "shapes.ts": SHAPES_TS });
-    const r = runCli(["export", "shapes.ts", "--format", "all", "--out", "out"], { cwd: dir });
+    const r = runCli(["export", "shapes.ts", "--format", "dts", "--out", "out"], { cwd: dir });
     expect(r.status).toBe(0);
     expect(r.stderr).toBe("dts authority: tsc\n");
-    for (const name of [
-      "shapes.nudo.schema.zod.ts",
-      "Square.name.nudo.standard.ts",
-      "shapes.nudo.guard.ts",
-    ]) {
-      expect(readFileSync(join(dir, "out", name), "utf-8").length).toBeGreaterThan(0);
-    }
     const lines = readFileSync(join(dir, "out", "shapes.d.ts"), "utf-8").split("\n");
     expect(lines[0]).toMatch(/^\/\/ nudo-export-module: [^|\n]*\/shapes\|Shape,Square,Square\.name$/);
     expect(lines.slice(1).join("\n")).toBe(
@@ -2091,44 +1677,19 @@ module.exports.handle = (o: Opts): string => o.name;
         "",
       ].join("\n"),
     );
-    // `--json` + `--out`：文档列出全部落盘文件（dts 在内）与权威字段
-    const viaJson = runCli(["export", "shapes.ts", "--format", "all", "--out", "out-json", "--json"], {
+    // `--json` + `--out`：文档列出落盘文件与权威字段
+    const viaJson = runCli(["export", "shapes.ts", "--format", "dts", "--out", "out-json", "--json"], {
       cwd: dir,
     });
     expect(viaJson.status).toBe(0);
     expect(viaJson.stderr).toBe("dts authority: tsc\n");
     expect(jsonOf(viaJson)).toEqual({
       file: "shapes.ts",
-      format: "all",
+      format: "dts",
       dtsAuthority: "tsc",
       dtsValidity: { skipped: "tsc authority", diagnostics: [] },
-      written: [
-        "out-json/shapes.nudo.schema.zod.ts",
-        "out-json/Square.name.nudo.standard.ts",
-        "out-json/shapes.nudo.guard.ts",
-        "out-json/shapes.d.ts",
-      ],
+      written: ["out-json/shapes.d.ts"],
     });
-    const guardOnly = runCli(["export", "shapes.ts", "--format", "guard", "--out", "out-guard", "--json"], {
-      cwd: dir,
-    });
-    expect(guardOnly.status).toBe(0);
-    expect(guardOnly.stderr).toBe("");
-    expect(jsonOf(guardOnly)).toEqual({
-      file: "shapes.ts",
-      format: "guard",
-      written: ["out-guard/shapes.nudo.guard.ts"],
-    });
-    // 不带 `--out` 的 `--json` 只取代得了 dts 这一个产物面：其余格式 / `all`
-    // 的文本不进文档 ⇒ usage error，不静默丢产物
-    for (const format of ["all", "guard", "schema", "standard"]) {
-      const rejected = runCli(["export", "shapes.ts", "--format", format, "--json"], { cwd: dir });
-      expect(rejected.status).toBe(1);
-      expect(rejected.stdout).toBe("");
-      expect(rejected.stderr).toBe(
-        "--json without --out applies to --format dts only (it replaces the text product); add --out to get the written-file list for any format\n",
-      );
-    }
   });
 
   it("nudo 通道上的另外两种 TS 形态：CommonJS 风格出口 ⇒ 回落 nudo 推断；`export = f` ⇒ 留在 tsc", () => {
@@ -2279,7 +1840,7 @@ module.exports.handle = (o: Opts): string => o.name;
     expect(dts).not.toMatch(/\?:/);
   });
 
-  it("tsc 声明里有 nudo 没观测到的值导出（`export import X = N.x`）：dts 面保留 tsc 的声明，不整文件回落；校验器面点名未投影的导出", () => {
+  it("tsc 声明里有 nudo 没观测到的值导出（`export import X = N.x`）：dts 面保留 tsc 的声明，不整文件回落；--json 点名未观测到的导出", () => {
     const dir = tsProject({
       "lib.ts": [
         "export namespace N {",
@@ -2299,12 +1860,7 @@ module.exports.handle = (o: Opts): string => o.name;
     expect(dts).toContain("export import X = N.x;");
     expect(dts).toContain("export import A = N;");
     expect(dts).toContain("export type IA = N.I;");
-    const all = runCli(["export", "lib.ts", "--format", "all", "--out", "out-all"], { cwd: dir });
-    expect(all.status).toBe(0);
-    expect(all.stderr).toContain(
-      "note: guard/schema/standard project only the exports nudo observed; not projected (the .d.ts keeps the tsc declarations): X, A\n",
-    );
-    const viaJson = runCli(["export", "lib.ts", "--format", "all", "--out", "out-json", "--json"], {
+    const viaJson = runCli(["export", "lib.ts", "--format", "dts", "--json"], {
       cwd: dir,
     });
     expect(viaJson.status).toBe(0);

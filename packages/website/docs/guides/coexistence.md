@@ -1,16 +1,16 @@
 ---
 slug: /guides/coexistence
-description: Short-lived dual gates while you migrate package by package — the exit is nudo migrate retire.
+description: Mixed JS/TS repositories — scope nudo.analysis include/exclude so tsserver owns .ts and Nudo owns JavaScript, plus mode guidance.
 ---
 
 # Coexistence with TypeScript
 
-**Coexistence is a migration tactic, not the product end state.** Nudo and `tsc` can share a repo only while packages are still on TypeScript. Each JS package’s exit is [`nudo migrate retire`](./migrating-from-typescript.md).
+**Coexistence is a supported repository layout.** Nudo and `tsc` can share a repo by splitting ownership: TypeScript handles `.ts`/`.tsx`, Nudo analyzes the JavaScript sources you scope to it. See [Migrating from TypeScript](./migrating-from-typescript.md) for running Nudo on `.ts` input.
 
 Nudo targets **JavaScript** (and stripped `.ts` sources). It does not replace the TS compiler for packages whose product *is* the TS type language.
 
-:::tip End state
-One gate per package: **`nudo check`**. Dual `tsc` + `nudo check` is temporary — schedule `migrate retire`.
+:::tip Ownership split
+Scope Nudo to the JS packages it owns and keep `tsc` on `.ts`; `nudo check` is the gate for the files Nudo analyzes.
 :::
 
 

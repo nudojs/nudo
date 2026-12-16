@@ -25,19 +25,15 @@ import { TUPLE_MATERIALIZE_CAP } from "../containers.ts";
 import { isMapAbs, isSetAbs, setElementsAbs, mapEntriesAbs } from "../collections.ts";
 import { applyCallbackValue, undefAbs, asAbs, validateCallableArg } from "../hof.ts";
 import { numericBounds } from "../arithmetic.ts";
-import { isNullishLitAbs } from "../surface.ts";
+import { isNullishLitAbs } from "../state/abs-predicates.ts";
+import { tupleJoinParts } from "./tuple-join.ts";
 import { markFreshInstance } from "../key/instance-id.ts";
 import { recordMayThrow } from "../diagnostics/may-throw.ts";
-import { matchIterElements, replayGenDeferred, drainGenElements, genDrainViewOf, userIterLenOf } from "../exec/match-iter.ts";
+import { matchIterElements, replayGenDeferred, drainGenElements, genDrainViewOf, userIterLenOf } from "../state/match-iter.ts";
 import { abstractSeqElementOf } from "./error/iterator.ts";
-import {
-  iterabilityKind,
-  iterableExactElements,
-  $elems,
-  builtinExactIterableElems,
-} from "../exec/runtime/containers/iterate.ts";
-import { NudoThrow } from "../exec/nudo-throw.ts";
-import { errorTypeAbs } from "../exec/may-throw.ts";
+import { getRuntimeBridge } from "../state/runtime-bridge.ts";
+import { NudoThrow } from "../diagnostics/nudo-throw.ts";
+import { errorTypeAbs } from "../diagnostics/may-throw.ts";
 import { and, ge, lt, pTrue, type Pred } from "../pred.ts";
 import { accessorKeysOf, accessorReadDomain } from "../accessors.ts";
 import { lit, v, type Term } from "../term.ts";
@@ -308,7 +304,7 @@ function evalArrayFrom(args: Abs[]): Abs {
   // 已知时按迭代序精确发射（Array.from 的元素是 [name, value] 元组）。
   // 此前 brand 落函数尾部 unknown。
   {
-    const exactEls = builtinExactIterableElems(a0);
+    const exactEls = getRuntimeBridge().builtinExactIterableElems(a0);
     if (exactEls) {
       const mapped = exactEls.map((el, i) => mapOne(el, numLit(i)));
       return abs(
@@ -324,7 +320,7 @@ function evalArrayFrom(args: Abs[]): Abs {
   // brand——tuple / arr / prim / obj 已有各自口径（Array.from(arguments)
   // 的 arr 形状、Set/Map 的抽象长度都是既有契约）。
   if (k === "brand") {
-    const exactEls = iterableExactElements(a0);
+    const exactEls = getRuntimeBridge().iterableExactElements(a0);
     if (exactEls) {
       const mapped = exactEls.map((el, i) => mapOne(el, numLit(i)));
       return abs(
@@ -386,7 +382,7 @@ function evalArrayFrom(args: Abs[]): Abs {
     // @@iterator/next ⇒ 副作用整体丢失）；元素域与长度口径见下方分支。
     // optional 槽（可能缺席）按缺席处理——走 array-like 臂，不冒 definite
     // 假抛。生成器/模板标签等侧表迭代物已在上方 mi 臂精确处理，不受影响。
-    if (iterabilityKind(a0) === "total") {
+    if (getRuntimeBridge().iterabilityKind(a0) === "total") {
       const iterSlot = (a0.shape as unknown as {
         slots: Record<string, { value: Abs; optional?: boolean }>;
       }).slots["@@iterator"];
@@ -400,7 +396,7 @@ function evalArrayFrom(args: Abs[]): Abs {
         // 只判「可迭代」却不实际调 @@iterator/next ⇒ 迭代器体内的副作用
         // （计数 / 写状态）整体丢失，元素域折 unknown（wrong-exact 的 0）。
         // 走 elemsOf 同款协议（$elems：元素按**迭代序**取，步数上界同款）。
-        const els = $elems(a0);
+        const els = getRuntimeBridge().$elems(a0);
         // 迭代器报告 done ⇒ 元素数确切（registerUserIterLen 登记）⇒ exact
         // 元组（原生 Array.from 逐位产出，长度 = 迭代出的元素数）
         const exactLen = userIterLenOf(a0);
@@ -687,50 +683,7 @@ export function validateJoinElements(recv: Abs): void {
   }
 }
 
-/**
- * 元组元素 → join 字符串段折叠循环（arrayJoinToString / arrayJoinWithSep /
- * template.ts 的 arrayToPrimitiveString 三面共用）。逐元素口径：
- * hole → ""；nullish lit → ""；symbol 元素按 onSymbol 分叉——
- *   - "throw"：确定 TypeError（Bug 36，join/toString 路径）
- *   - "abstract"：返回 undefined 不折叠（模板路径折抽象 string，上层另记 may-throw）
- * 非 lit / 对象字面量元素 → undefined（不可折叠）。
- * 不含 validateJoinElements 调用——各 caller 守卫时序不同（toString 先
- * validate 再折叠；joinWithSep 先折分隔符再 validate；模板侧上层另记）。
- */
-export function tupleJoinParts(
-  recv: Abs,
-  onSymbol: "throw" | "abstract",
-): string[] | undefined {
-  const s = recv.shape;
-  if (s.k !== "tuple") return undefined;
-  const holes = s.holes ?? [];
-  const parts: string[] = [];
-  for (let i = 0; i < s.elements.length; i++) {
-    if (holes.includes(i)) {
-      parts.push("");
-      continue;
-    }
-    const el = s.elements[i]!;
-    if (isSymbolAbs(el)) {
-      if (onSymbol === "throw") throw new NudoThrow(errorTypeAbs("TypeError"));
-      return undefined;
-    }
-    const t = el.term;
-    if (t?.op !== "lit") return undefined;
-    const v = t.value;
-    if (v === null || v === undefined) parts.push("");
-    else if (typeof v === "object") return undefined;
-    else parts.push(String(v));
-  }
-  // rest 元组：尾段长度未知 ⇒ 串不可折叠（前缀里的 symbol 已按 onSymbol 处置）
-  if (s.rest !== undefined) {
-    if (onSymbol === "throw" && isSymbolAbs(s.rest)) {
-      throw new NudoThrow(errorTypeAbs("TypeError"));
-    }
-    return undefined;
-  }
-  return parts;
-}
+export { tupleJoinParts } from "./tuple-join.ts";
 
 /**
  * Array.prototype.toString = join(",")：全字面量元素折叠；含 symbol 元素 TypeError。

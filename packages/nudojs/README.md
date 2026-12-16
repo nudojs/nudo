@@ -14,7 +14,7 @@ nudo test file.js
 npx nudojs check file.js
 ```
 
-Primary verbs: `check` · `test` · `contract` · `export` · `health`. `migrate` is the one-way TypeScript retirement gate.
+Primary verbs: `check` · `test` · `contract` · `export` · `health`, with `init` as the setup verb. `export` emits `.d.ts` declarations (`--format dts`, default) or runtime validators (`--format guard|schema|standard`) from the same semantic layer.
 
 ```text
 nudojs <version>

@@ -182,13 +182,13 @@ signatures
 
 ## Export bridge + adoption profile（契约层 → 生态）
 
-check 变绿之后（或迁移进行中），把 Abs 向外投影——编辑器要的 `.d.ts`，边界代码要的 Zod / Standard Schema / 守卫：
+check 变绿之后，发布 TypeScript 声明——给编辑器与 npm 消费方的 `.d.ts`：
 
 ```bash
-npx nudojs export calc.js --format all --out dist
+npx nudojs export calc.js --format dts --out dist/types
 ```
 
-schema 管边界数据；Nudo 管内部算出来的事实。完整故事：[Export：通向生态的桥](../guides/export-ecosystem.md)。
+schema 库仍管边界数据；Nudo 管内部算出来的事实。完整故事：[Export：通向生态的桥](../guides/export-ecosystem.md)。
 
 遗留 JS 在 L2 下太吵？用命名的迁移门禁档位——L1 契约违例保持 **error**，只有入口 may-throw 降到 warning：
 
@@ -220,5 +220,5 @@ case 实参请用具体值或约束构建器。
 - [nudo check](../guides/check.md)
 - [指令 — contract / 侧车](../concepts/directives.md)
 - [指令速查单](../guides/directive-cheatsheet.md) —— 每条 `@nudo:` 指令的一行语法与语义
-- [从 TypeScript 迁移](../guides/migrating-from-typescript.md) —— 退役 `tsc`
+- [从 TypeScript 迁移](../guides/migrating-from-typescript.md) —— TypeScript 输入与采用
 - [Playground](/playground)

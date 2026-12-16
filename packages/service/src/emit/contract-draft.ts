@@ -33,7 +33,6 @@ import {
   absToConstraint,
   checkSource,
   constraintToEntryAbs,
-  effectiveContract,
   execNudoModule,
   formatConstraint,
   formatShape,
@@ -52,6 +51,8 @@ import {
   takeContractDiagsSince,
   takeRefineDiagsSince,
   type Abs,
+  type EffectiveContract,
+  type EffectiveContractOpts,
   type NudoConstraint,
 } from "@nudojs/core";
 import {
@@ -67,6 +68,13 @@ import type { Node } from "@babel/types";
 import { analyzeFileAsync, type FunctionAnalysis } from "../analyzer.ts";
 import type { CallRecord } from "../evaluator/call-record.ts";
 import { defaultLoadModule, type LoadModule } from "../load-module.ts";
+import { findProjectConfig } from "../evaluator/config.ts";
+import {
+  currentServiceContractFingerprintSeq,
+  ensureServiceContractFingerprints,
+  resolveServiceContract,
+  withServiceContractSession,
+} from "../contract-session.ts";
 import { allocNudoBinding, exportNameRepr } from "./export-binding.ts";
 import { coreExportNameOf } from "./contract-emitter.ts";
 import {
@@ -74,7 +82,7 @@ import {
   type ContractFaceDiagnostic,
 } from "./contract-surface.ts";
 import { sanitizeLineCommentText } from "./line-comment.ts";
-import { walkTopCallables } from "./walk-top-callables.ts";
+import { projectSourceCallables } from "./callable-projection.ts";
 import {
   collectParamBodyReadTypes,
   shapeDslFromFields,
@@ -217,7 +225,9 @@ export function collectParamBodyAccesses(
     if (byParam.size > 0) out.set(fnName, byParam);
   };
 
-  walkTopCallables(source, visitFn, { visitExportSpecifierClasses: true });
+  for (const { name, node, paramNames } of projectSourceCallables(source)) {
+    visitFn(name, node, paramNames);
+  }
   return out;
 }
 
@@ -797,7 +807,7 @@ function declaredThrowsOf(source: string, declLine: number): string[] | undefine
  *    具名错误）⇒ 不发明名字，留空。
  */
 function draftThrowsKinds(
-  eff: ReturnType<typeof effectiveContract>,
+  eff: EffectiveContract | undefined,
   fn: FunctionAnalysis,
   source: string,
   mayThrow: ReadonlyMap<string, string[]>,
@@ -915,12 +925,28 @@ export async function draftContract(
   filePath: string,
   opts: ContractDraftOpts = {},
 ): Promise<ContractDraftResult> {
+  return withServiceContractSession(() => draftContractInSession(filePath, opts));
+}
+
+async function draftContractInSession(
+  filePath: string,
+  opts: ContractDraftOpts,
+): Promise<ContractDraftResult> {
   // Bug 80：锚定本次草稿分析的 contract 诊断增量（收尾透出给命令层）。
   const contractSince = contractDiagCount();
+  const contractFpSeq = currentServiceContractFingerprintSeq();
   const source = opts.source ?? readFileSync(filePath, "utf-8");
   // 手写契约探测始终 autoBind:true（见下方 effectiveContract 调用注释）；
   // 项目 autoBind 只影响 ambient 执法，不影响 draft 是否 skip 已有侧车。
   const loadModule = opts.loadModule ?? defaultLoadModule;
+  const proj = findProjectConfig(dirname(filePath));
+  const contractOpts: EffectiveContractOpts = {
+    loadModule,
+    fromFile: filePath,
+    autoBind: true,
+    ...(proj?.projectDir ? { projectDir: proj.projectDir } : {}),
+  };
+  let contractFingerprintsEnsured = false;
   const sidecarPath = sidecarPathOf(filePath);
   const wantBody = opts.bodyAccesses !== false;
 
@@ -967,11 +993,11 @@ export async function draftContract(
 
     // draft 探测「契约是否已存在」：不依赖 ambient autoBind 执法开关。
     // autoBind=false 项目下磁盘侧车仍应 skip，避免草稿覆盖手写契约。
-    const eff = effectiveContract(source, fn.name, {
-      loadModule,
-      fromFile: filePath,
-      autoBind: true,
-    });
+    if (!contractFingerprintsEnsured) {
+      contractFingerprintsEnsured = true;
+      ensureServiceContractFingerprints(source, contractOpts, contractFpSeq);
+    }
+    const eff = resolveServiceContract(source, fn.name, contractOpts);
     if (eff?.source === "handwritten") {
       entries.push({
         fn: fn.name,

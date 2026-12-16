@@ -2,11 +2,24 @@
 
 import type { Term } from "./term.ts";
 import { termEquals, termToString, lit } from "./term.ts";
-import { conjAtoms } from "./conj.ts";
 import {
   createScopedSlot,
   registerCollectorScopeParticipant,
 } from "./collector-scope.ts";
+
+/**
+ * 合取原子展平（递归）。与 conj.ts 同一实现（re-export 兼容面）。
+ * 合取**可结合**：`and(and(A,B),C)` ≡ `and(A,B,C)`；读侧只扫顶层 `and.args`
+ * 会让嵌套一层的事实静默丢失，故统一展平。
+ */
+export function conjAtoms(p: Pred): Pred[] {
+  if (p.op === "and") {
+    const out: Pred[] = [];
+    for (const q of p.args) out.push(...conjAtoms(q));
+    return out;
+  }
+  return [p];
+}
 
 export type PrimName = "number" | "string" | "boolean" | "bigint" | "symbol";
 

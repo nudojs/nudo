@@ -1,0 +1,5 @@
+{
+  "name": "migrate-supported-basic",
+  "private": true,
+  "type": "module"
+}

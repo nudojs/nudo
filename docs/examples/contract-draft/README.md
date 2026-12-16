@@ -18,11 +18,6 @@ pnpm run contract --draft --write docs/examples/contract-draft/greet.js  # → g
 
 可选诊断：`nudo.analysis.evalMissingSlot: "warning"`（默认 off）见 `docs/design/limitations.md` §1.0b / `docs/design/cli-semantics.md` §7。
 
-端到端演示（临时目录：盘点 → draft → 接受 → check）：
-
-```bash
-pnpm run migrate-demo          # bash scripts/migrate-demo.sh
-pnpm run migrate-demo -- --keep
-```
+端到端演示：直接跑 `nudo contract --draft --write` 生成草稿，审阅后复制接受进 `*.nudo.js`，再用 `nudo check` 门禁。
 
 指南：[`guides/migrating-js.md`](../../../packages/website/docs/guides/migrating-js.md)。

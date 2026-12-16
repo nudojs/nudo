@@ -6,17 +6,19 @@
 
 import type { Abs } from "../abs.ts";
 import { abs, litValue, unknown, isAbsLike } from "../abs.ts";
-import { DENIED_HOST_GLOBALS, getCapabilityMode } from "./capabilities.ts";
+import { DENIED_HOST_GLOBALS, getCapabilityMode } from "../state/capabilities.ts";
 import { evalGlobalFn, hostBuiltinCtorName } from "../builtins.ts";
 import { mayCoerceThrowOperand } from "../builtins/shared.ts";
 import { isSymbolAbs } from "../builtins/symbol.ts";
 import { $call, routeApplyThrows, clearPureMemo, joinThrowsSince } from "./call.ts";
-import { callAtFunctionBoundary, $copy, asAbsVal } from "./runtime.ts";
+import { callAtFunctionBoundary, asAbsVal } from "../state/runtime-state.ts";
+import { $copy } from "./runtime/containers/obj.ts";
 // 环参与方直接 import hooks 叶子（不经 state.ts 再导出）：本模块加载期
 // 顶层注册时，state.ts 在环上可能尚未执行到其 re-export 行（与 invoke.ts
 // 的 setProtoMethodDispatch 同一加载序事故形态）。hooks 零依赖，恒可用。
-import { setHostGlobalFnCall } from "./hooks.ts";
-import { setHostGlobalCallBridge, undefAbs, validateCallableArg } from "../hof.ts";
+import { setHostGlobalFnCall } from "../state/hooks.ts";
+import { setHostGlobalCallBridge, snapshotAbs, undefAbs, validateCallableArg } from "../hof.ts";
+import { markFreshInstance } from "../key/instance-id.ts";
 import { throwPayloadOf, recordMayThrow, errorTypeAbs } from "./may-throw.ts";
 import { NudoThrow } from "./nudo-throw.ts";
 import { pureFnNameOf, makeAbsApplyResult } from "../abs-fn.ts";
@@ -33,13 +35,14 @@ import {
   swapAbsCallBudget,
   getAbsCallBudgetStats,
   withSpeculativeEvalObservability,
+  type CallBudget,
 } from "../call-budget.ts";
 import {
   tagAbsOrigin,
   pushCallLoc,
   popCallLoc,
 } from "./member-diag.ts";
-import { throwExitsMark, tryMarksAls, isNudoThrow, pushThrowExit } from "./runtime/state.ts";
+import { throwExitsMark, tryMarksAls, isNudoThrow, pushThrowExit } from "../state/runtime-state.ts";
 import {
   isModuleInit,
   isInjectedModuleValue,
@@ -47,8 +50,11 @@ import {
 } from "../diagnostics/module-init.ts";
 import { throwAbsToKinds } from "../diagnostics/may-throw.ts";
 import { clearAllPureMemos, createPureMemo } from "./pure-memo.ts";
+import { isHostGlobalFn } from "./host-global-fn.ts";
+export { isHostGlobalFn, collectHostGlobalFnEntryNames } from "./host-global-fn.ts";
 import {
   createScopedSlot,
+  createScopedStateSlot,
   registerCollectorScopeParticipant,
 } from "../collector-scope.ts";
 import {
@@ -140,7 +146,7 @@ export function $assignRecord(
       conditional,
       ...(paramBinding === true ? { paramBinding: true } : {}),
       // 调用方帧深度（与 EvalCallRecord.depth 同口径——局部量投影按帧过滤）
-      depth: evalBudget.depth,
+      depth: evalBudgetSlot.get().budget.depth,
     });
   } catch {
     /* collector 不得打断执行 */
@@ -193,7 +199,7 @@ export function getPosCollector(): ((r: EvalPosRecord) => void) | null {
  */
 export function $nodoPos(v: Abs, line: number, column: number): Abs {
   const collector = evalPosCollectorSlot.get();
-  if (collector && evalBudget.depth === 0) {
+  if (collector && evalBudgetSlot.get().budget.depth === 0) {
     try {
       collector({ line, column, abs: v });
     } catch {
@@ -357,81 +363,6 @@ export function getEvalCallCollector(): ((r: EvalCallRecord) => void) | null {
 }
 
 /**
- * Bug 20：宿主全局函数身份集（globalThis 自有属性中的函数值，惰性构建）。
- * 未进 GLOBAL_FNS / hostBuiltinCtorName / NEVER_EXEC 名单的宿主全局
- * （decodeURIComponent / btoa / escape / …）此前落入真调用兜底——Abs 对象
- * 被 String(absObj) 静默折 "[object Object]"，原生 URIError/TypeError 丢失
- * （decodeURIComponent("%") 应抛 URIError 却静默返 unknown）。
- * 按值身份识别（覆盖 `const d = decodeURIComponent` 别名）；模块转译函数
- * 是全新对象，绝不与宿主全局同一 → 不误伤。
- */
-let hostGlobalFnIds: Set<unknown> | undefined;
-
-/** 函数值 accessor 白名单：GET 无警告、值 typeof function、身份被消费的宿主全局。
- *  node 26 实测（descriptor + typeof 全量探测）：Buffer（TypedArray 构造器）、
- *  assert / events / stream / node:test（legacy builtin 模块，module.exports 即
- *  函数）——读齐这五个后收集集与旧「全量 GET」实现逐元素一致（其余 accessor：
- *  process/crypto/navigator/punycode/sys/wasi/ffi/模块 namespace，读出均非函数）。
- *  未来新增非 accessor 宿主函数不受影响（value 属性照常收集）；新增 accessor
- *  宿主函数若不在列，只会回落保守路径（无假精度），不泄漏警告。 */
-const HOST_FN_ACCESSOR_ALLOWLIST: ReadonlySet<string> = new Set([
-  "Buffer",
-  "assert",
-  "events",
-  "stream",
-  "node:test",
-]);
-
-/** 宿主全局函数值收集（isHostGlobalFn 惰性身份集与 collectHostGlobalFnEntryNames
- *  探针枚举共用同套判定，零漂移）：Object.getOwnPropertyNames(globalThis) 逐名
- *  过滤，返回 [名字, 函数值] 对。 */
-function collectHostGlobalFnEntries(): Array<[string, unknown]> {
-  const entries: Array<[string, unknown]> = [];
-  const g = globalThis as Record<string, unknown>;
-  for (const k of Object.getOwnPropertyNames(g)) {
-    const d = Object.getOwnPropertyDescriptor(g, k);
-    if (
-      d &&
-      (d.get !== undefined || d.set !== undefined) &&
-      !HOST_FN_ACCESSOR_ALLOWLIST.has(k)
-    ) {
-      // accessor 属性：GET 会执行宿主 lazy getter。Node ≥ 23 的 builtin
-      // alias getter（wasi / node:ffi / punycode / sys / …）GET 即发
-      // Experimental / Deprecation 警告，名单随版本只增不减
-      // （node:test / node:sea 已在列）→ 追「跳名清单」不可维护，按
-      // descriptor 形态跳过全部 accessor（白名单除外）。try/catch 无效
-      // （警告非异常）、`in` 预检无效（accessor 存在，GET 仍警告）。
-      continue;
-    }
-    const v = g[k];
-    if (typeof v === "function") entries.push([k, v]);
-  }
-  return entries;
-}
-
-/** 宿主全局函数身份判定（$new 宿主构造器分支共用，Bug 16）：模块转译
- *  函数是全新对象，绝不与宿主全局同一 → 不误伤。 */
-export function isHostGlobalFn(fn: unknown): boolean {
-  if (typeof fn !== "function") return false;
-  if (!hostGlobalFnIds) {
-    hostGlobalFnIds = new Set<unknown>();
-    for (const [, v] of collectHostGlobalFnEntries()) hostGlobalFnIds.add(v);
-  }
-  return hostGlobalFnIds.has(fn);
-}
-
-/** 宿主全局函数值名字枚举（当下 globalThis 快照，不落 hostGlobalFnIds 缓存）：
- *  漂移审计探针（__tests__/host-global-drift.test.ts）消费。isHostGlobalFn 的
- *  真调用兜底按**值身份**吸收 Node 未来新增的全局函数——副作用全局（调度 /
- *  网络 / IO 族）默认会落进兜底真执行，因此本枚举出的**新名字必须审计**：
- *  进 NEVER_EXEC_HOST_FN_NAMES 拦截或确认纯函数后并入探针基线 fixture。 */
-export function collectHostGlobalFnEntryNames(): string[] {
-  return collectHostGlobalFnEntries()
-    .map(([k]) => k)
-    .sort();
-}
-
-/**
  * Bug 288：`structuredClone` 的实参**可克隆性**分档。
  *
  * `structuredClone` 是宿主全局里唯一走**结构化克隆算法**（而非 ToString /
@@ -441,7 +372,8 @@ export function collectHostGlobalFnEntryNames(): string[] {
  * decodeURIComponent / btoa …）：
  * - **可克隆形态**（普通对象 / 数组 / Date / Map / Set / RegExp /
  *   ArrayBuffer / TypedArray / 原始值）⇒ 原生**不抛** ⇒ 记抛 = **假红**
- *   （L1/L2 门禁红，而 native 不抛）；
+ *   （L1/L2 门禁红，而 native 不抛）；抽象实参的结果保留其形状 / 域
+ *   （`structuredCloneAbsOf`，BUG-517）；
  * - **不可克隆形态**（函数 / Symbol / WeakMap / WeakSet / WeakRef /
  *   Promise / generator）⇒ 原生抛 **DOMException(DataCloneError)** ⇒
  *   记 `TypeError` = **抛错类型错**（用户写不出 `@nudo:throws
@@ -560,6 +492,32 @@ function cloneabilityOf(a: Abs, depth = 0): Cloneability {
 }
 
 /**
+ * BUG-517：确定可克隆的抽象实参 ⇒ 结构化克隆结果的 Abs。
+ *
+ * 结构化克隆保存被克隆值的形状 / 域（普通对象 / 数组 / Date / Map / Set /
+ * RegExp / 原始值等），因此结果沿用实参的 Abs 域；但对象值在原生层是**新
+ * 引用**：
+ * - 形状经 `snapshotAbs` 深拷贝，后续写副本不再污染实参的槽表（共享可变
+ *   容器身份正是引擎区分副本 / 源的地方）；
+ * - 非原始值打**新鲜实例**标（`markFreshInstance`）：克隆是新的创建事件，
+ *   不得沿用源的实例 id（否则 `===` 会把源与克隆误折 same）。
+ * 原始值域（`prim` / `never` / 仅由原始值组成的 `sum`）没有引用身份，
+ * 原样沿用。
+ */
+function structuredCloneAbsOf(a: Abs, depth = 0): Abs {
+  if (lacksReferenceIdentity(a, depth)) return a;
+  return markFreshInstance(snapshotAbs(a));
+}
+
+/** 纯原始值域（prim / never / 仅由它们组成的 sum）：克隆无引用身份可言。 */
+function lacksReferenceIdentity(a: Abs, depth = 0): boolean {
+  if (depth > CLONEABILITY_MAX_DEPTH) return false;
+  const s = a.shape;
+  if (s.k === "prim" || s.k === "never") return true;
+  return s.k === "sum" && s.members.every((m) => lacksReferenceIdentity(m, depth + 1));
+}
+
+/**
  * 实参不做 ToString/ToNumber 的宿主全局（按函数值身份识别，别名同样命中）。
  *
  * Node 的 `clearTimeout` / `clearInterval` / `clearImmediate` 只按句柄查表，
@@ -598,6 +556,8 @@ function isStructuredCloneHost(fn: unknown): boolean {
  * 上面那条「symbol 载体 ⇒ may TypeError」的推理对它不成立 ⇒ 单独分档：
  * 可克隆形态**不记抛**（native 也不抛 ⇒ 原口径是假红）；不可克隆形态记
  * **DataCloneError**（宿主 DOMException 的 name，**不是 TypeError**）。
+ * BUG-517：单实参且可克隆性确定时，结果保留实参形状 / 域（新对象身份），
+ * 不再一律 unknown；可克隆性未知仍记 may-throw DataCloneError + unknown。
  */
 function callHostGlobalLiteralOnly(
   name: string,
@@ -627,7 +587,8 @@ function callHostGlobalLiteralOnly(
           jsArgs.push(lv.value);
           continue;
         }
-        // 抽象实参：Abs 不可喂宿主 ⇒ 保守 unknown；throws 面按可克隆性分档
+        // 抽象实参：Abs 不可喂宿主 ⇒ 不走宿主真执行；throws 面按可克隆性
+        // 分档，结果域见下方（可克隆时保留形状 / 域，BUG-517）
         abstractArg = true;
         const v = cloneabilityOf(a as Abs);
         cloneVerdict = mergeCloneability(cloneVerdict, v);
@@ -659,14 +620,20 @@ function callHostGlobalLiteralOnly(
     }
   }
   if (structured && abstractArg) {
-    // 可克隆形态 ⇒ **不记抛**（native 也不抛）；可克隆性未知 ⇒ 记
-    // DataCloneError（实参本身可能是函数等不可克隆形态）
+    // 可克隆性未知 ⇒ 记 DataCloneError（实参本身可能是函数等不可克隆形态），
+    // 结果保持 unknown（实参域不足以确定克隆结果）
     if (cloneVerdict === "unknown") {
       recordMayThrow({
         kind: "DataCloneError",
         cause: `${name}(...) host call may throw DataCloneError (argument may not be cloneable)`,
       });
+      return unknown;
     }
+    // BUG-517：可克隆形态 ⇒ **不记抛**（native 也不抛）。仅**单实参**的抽象
+    // 可克隆值建模克隆结果（保留原形状 / 域，新对象身份）；带 options /
+    // transfer 列表等多实参调用保持原有保守 unknown（transfer 语义未建模，
+    // 不臆造结果）。
+    if (args.length === 1) return structuredCloneAbsOf(args[0] as Abs);
     return unknown;
   }
   try {
@@ -726,38 +693,59 @@ export const MAX_EVAL_CALL_DEPTH = MAX_CALL_DEPTH;
 /** B 命名调用总调用上限——与 A 路径同值（递归×循环×分支展开的规模阀） */
 export const MAX_EVAL_TOTAL_CALLS = MAX_TOTAL_CALLS;
 
-/** B 路径预算实例（session 重置/观测累计由状态机区分）。
- *  `let` 而非 `const`：{@link runEvalCallBudgetTrial} 的试算期换成一次性实例。 */
-let evalBudget = createCallBudget({
-  maxDepth: MAX_EVAL_CALL_DEPTH,
-  maxCalls: MAX_EVAL_TOTAL_CALLS,
+/** B 路径预算实例（session 重置/观测累计由状态机区分；分析作用域隔离）。
+ *  作用域初值继承作用域外当前生效上限（withEvalBudgetOverride 包裹宿主入口
+ *  的场景），计数/观测累计按作用域重新开始；作用域结束终态写回 fallback
+ *  （作用域外 stats 读取保持单次分析语义）。显式试算实例（delegate）原样
+ *  带入嵌套作用域——否则试算体里新开的作用域会 shadow 掉它。 */
+type EvalBudgetState = { budget: CallBudget; delegate: boolean };
+function freshEvalBudgetState(limits: { maxDepth: number; maxCalls: number }): EvalBudgetState {
+  return { budget: createCallBudget(limits), delegate: false };
+}
+const evalBudgetSlot = createScopedStateSlot<EvalBudgetState>({
+  init: () =>
+    freshEvalBudgetState({
+      maxDepth: MAX_EVAL_CALL_DEPTH,
+      maxCalls: MAX_EVAL_TOTAL_CALLS,
+    }),
+  initScope: (fallback) =>
+    fallback.delegate
+      ? { budget: fallback.budget, delegate: true }
+      : freshEvalBudgetState(fallback.budget.getLimits()),
 });
 
 /** 执行会话嵌套深度：导出桥 re-entry 是被调帧，不是宿主入口 */
-let evalBudgetSessionDepth = 0;
-const evalFnCallIds = new WeakMap<object, string>();
-let evalFnCallIdSeq = 0;
+const evalBudgetSessionDepthSlot = createScopedStateSlot<number>({
+  init: () => 0,
+});
+type EvalCallIdTable = { ids: WeakMap<object, string>; seq: number };
+const evalCallIdsSlot = createScopedStateSlot<EvalCallIdTable>({
+  init: () => ({ ids: new WeakMap(), seq: 0 }),
+  publish: false,
+});
 
 // 探针注册（call-budget 反向 import 破环 → 注册式；本模块加载即生效）。
 // 观测累计跨执行会话（check --json 的 budget 块要反映整个宿主入口）。
+// 探针是静态注册钩子，本身不持每分析状态；方法读取当前作用域的预算槽。
 registerEvalCallBudgetProbe({
-  stats: () => evalBudget.stats(),
-  resetObservability: () => evalBudget.resetObservability(),
+  stats: () => evalBudgetSlot.get().budget.stats(),
+  resetObservability: () => evalBudgetSlot.get().budget.resetObservability(),
 });
 
 function evalStableId(obj: object): string {
-  let id = evalFnCallIds.get(obj);
+  const table = evalCallIdsSlot.get();
+  let id = table.ids.get(obj);
   if (id === undefined) {
-    id = `#${++evalFnCallIdSeq}`;
-    evalFnCallIds.set(obj, id);
+    id = `#${++table.seq}`;
+    table.ids.set(obj, id);
   }
   return id;
 }
 
 /** 宿主入口前强制清零（测试 / 显式 API）。执行入口请用 enterEvalCallBudgetSession。 */
 export function resetEvalCallBudget(): void {
-  evalBudget.reset();
-  evalBudgetSessionDepth = 0;
+  evalBudgetSlot.get().budget.reset();
+  evalBudgetSessionDepthSlot.set(0);
   // fork 总次数与调用预算同轮生命周期（不跨宿主入口累积）
   resetEvalForkBudget();
   // pure memo 同轮生命周期（宿主入口清零，防长驻进程无界膨胀；
@@ -770,20 +758,21 @@ export function withEvalBudgetOverride(
   budget: { depth?: number; calls?: number },
   run: () => void,
 ): void {
-  const prev = evalBudget.getLimits();
+  const currentBudget = evalBudgetSlot.get().budget;
+  const prev = currentBudget.getLimits();
   if (typeof budget.depth === "number" && Number.isFinite(budget.depth) && budget.depth >= 1) {
     // BUG-172：同 A 路径——抽象预算不得超过宿主栈安全线。
-    evalBudget.setLimits({
+    currentBudget.setLimits({
       maxDepth: Math.min(Math.floor(budget.depth), MAX_SAFE_CALL_DEPTH),
     });
   }
   if (typeof budget.calls === "number" && Number.isFinite(budget.calls) && budget.calls >= 1) {
-    evalBudget.setLimits({ maxCalls: Math.floor(budget.calls) });
+    currentBudget.setLimits({ maxCalls: Math.floor(budget.calls) });
   }
   try {
     run();
   } finally {
-    evalBudget.setLimits(prev);
+    evalBudgetSlot.get().budget.setLimits(prev);
   }
 }
 
@@ -813,11 +802,11 @@ export function runEvalCallBudgetTrial<R>(
   limits: { depth: number; calls: number },
   body: () => R,
 ): { result: R; budgetTruncated: boolean } {
-  const outerBudget = evalBudget;
-  const outerSessionDepth = evalBudgetSessionDepth;
+  const outerBudget = evalBudgetSlot.get();
+  const outerSessionDepth = evalBudgetSessionDepthSlot.get();
   const trial = createCallBudget({ maxDepth: limits.depth, maxCalls: limits.calls });
-  evalBudget = trial;
-  evalBudgetSessionDepth = 0;
+  evalBudgetSlot.set({ budget: trial, delegate: true });
+  evalBudgetSessionDepthSlot.set(0);
   let result!: R;
   let budgetTruncated = false;
   let budgetReason: "depth" | "calls" | undefined;
@@ -832,8 +821,8 @@ export function runEvalCallBudgetTrial<R>(
         ? "calls"
         : undefined;
   } finally {
-    evalBudget = outerBudget;
-    evalBudgetSessionDepth = outerSessionDepth;
+    evalBudgetSlot.set(outerBudget);
+    evalBudgetSessionDepthSlot.set(outerSessionDepth);
   }
   if (budgetTruncated) {
     // **重新记账**（根因修复）：试算是**探针**——结果被丢弃 ⇒ 调用方回落
@@ -849,7 +838,7 @@ export function runEvalCallBudgetTrial<R>(
     // 宿主预算，也不是用户能调的旋钮；@nudo:budget 覆盖期间取覆盖值）。
     // 诊断面（cycle vs 预算，#158）**不**动：归因由真正跑那条求值的路径
     // 上报，探针撞的是探针阈值、不是用户的预算。
-    if (budgetReason) outerBudget.noteTruncation(budgetReason);
+    if (budgetReason) outerBudget.budget.noteTruncation(budgetReason);
     clearPureMemo();
   }
   return { result, budgetTruncated };
@@ -876,13 +865,16 @@ export function runEvalCallBudgetTrial<R>(
  * 内层调用会把宽于真实求值的结果记进 memo，留着就是陈旧值。
  */
 export function runWithIsolatedCallBudget<R>(body: () => R): { result: R; truncated: boolean } {
-  const outerBudget = evalBudget;
-  const outerSessionDepth = evalBudgetSessionDepth;
+  const outerBudget = evalBudgetSlot.get();
+  const outerSessionDepth = evalBudgetSessionDepthSlot.get();
   const restoreAbsBudget = swapAbsCallBudget(
     createCallBudget({ maxDepth: MAX_CALL_DEPTH, maxCalls: MAX_TOTAL_CALLS }),
   );
-  evalBudget = createCallBudget({ maxDepth: MAX_EVAL_CALL_DEPTH, maxCalls: MAX_EVAL_TOTAL_CALLS });
-  evalBudgetSessionDepth = 0;
+  evalBudgetSlot.set({
+    budget: createCallBudget({ maxDepth: MAX_EVAL_CALL_DEPTH, maxCalls: MAX_EVAL_TOTAL_CALLS }),
+    delegate: true,
+  });
+  evalBudgetSessionDepthSlot.set(0);
   let result!: R;
   let truncated = false;
   try {
@@ -900,8 +892,8 @@ export function runWithIsolatedCallBudget<R>(body: () => R): { result: R; trunca
       return out;
     });
   } finally {
-    evalBudget = outerBudget;
-    evalBudgetSessionDepth = outerSessionDepth;
+    evalBudgetSlot.set(outerBudget);
+    evalBudgetSessionDepthSlot.set(outerSessionDepth);
     restoreAbsBudget();
   }
   if (truncated) clearPureMemo();
@@ -914,18 +906,19 @@ export function runWithIsolatedCallBudget<R>(body: () => R): { result: R; trunca
  * 外层帧被抹掉，$callNamed 的 evalExitCall 再把 depth 打成负数。
  */
 export function enterEvalCallBudgetSession(): void {
-  if (evalBudgetSessionDepth === 0) {
-    evalBudget.resetSession();
+  if (evalBudgetSessionDepthSlot.get() === 0) {
+    evalBudgetSlot.get().budget.resetSession();
     // 只清 fork 预算计数（新会话拿满额度）；截断旗标/观测累计 latch 到
     // 宿主入口（#158：stats 不得与已上报诊断矛盾）
     resetEvalForkCount();
   }
-  evalBudgetSessionDepth++;
+  evalBudgetSessionDepthSlot.set(evalBudgetSessionDepthSlot.get() + 1);
 }
 
 /** 退出执行会话。禁止把 sessionDepth 留在负数。 */
 export function exitEvalCallBudgetSession(): void {
-  if (evalBudgetSessionDepth > 0) evalBudgetSessionDepth--;
+  const depth = evalBudgetSessionDepthSlot.get();
+  if (depth > 0) evalBudgetSessionDepthSlot.set(depth - 1);
 }
 
 /** 预算快照（测试/诊断：断言嵌套期间 depth/keys 不被清空、depth 不为负） */
@@ -936,8 +929,8 @@ export function getEvalCallBudgetState(): {
   sessionDepth: number;
 } {
   return {
-    ...evalBudget.getState(),
-    sessionDepth: evalBudgetSessionDepth,
+    ...evalBudgetSlot.get().budget.getState(),
+    sessionDepth: evalBudgetSessionDepthSlot.get(),
   };
 }
 
@@ -960,12 +953,12 @@ function evalCallBudgetKey(name: string, fn: unknown, args: Abs[]): string {
  *  depth/calls 判定——与守卫的短路顺序一致。 */
 export function evalEnterCall(name: string, fn: unknown, args: Abs[]): { ok: boolean; key?: string } {
   const key = evalCallBudgetKey(name, fn, args);
-  if (evalBudget.enter(key, name) !== undefined) return { ok: false };
+  if (evalBudgetSlot.get().budget.enter(key, name) !== undefined) return { ok: false };
   return { ok: true, key };
 }
 
 export function evalExitCall(): void {
-  evalBudget.exit();
+  evalBudgetSlot.get().budget.exit();
 }
 
 export function $callNamed(
@@ -1123,8 +1116,8 @@ export function $callNamed(
           threw,
           // 调用方帧深度（evalEnterCall 已弹栈后记录）：0 = 最外层
           // 求值帧。递归内层帧的重入记录与顶层帧同 callLoc——局部量
-          // 投影（collectEnclosingFnLocals）按帧过滤，与 $nodoPos 同口径
-          depth: evalBudget.depth,
+          // 投影（collectEnclosingFnLocals）按帧过滤，与 $nodoPos 同口径。
+          depth: evalBudgetSlot.get().budget.depth,
         });
       } catch {
         /* collector 不得打断 */

@@ -262,8 +262,13 @@ export {
   type DiskCacheOptions,
 } from "./disk-cache.ts";
 
-// ─── Paths / watch / env-deps ───────────────────────────────────────
+// ─── Paths / targets / watch / env-deps ─────────────────────────────
 export { isNudoTargetPath } from "./target-path.ts";
+export {
+  collectNudoFiles,
+  resolveTargetsCollect,
+  collectTargets,
+} from "./targets.ts";
 export {
   isSidecarPath,
   isProjectConfigPath,

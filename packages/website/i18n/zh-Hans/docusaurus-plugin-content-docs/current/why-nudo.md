@@ -103,7 +103,7 @@ fix:  nudo contract --draft  (emit a sidecar draft you can edit)
 
 - 逻辑为普通 JavaScript；契约亦为普通 JavaScript。**类型标注非必写**，无需训练第二套类型语言。
 - `nudo check` **仅负责校验**。
-- `.d.ts` / Zod / Standard Schema / guards 来自 **`nudo export`** —— 自 Abs **单向、有损**投影；Abs 仍是真源。
+- `.d.ts` 声明来自 **`nudo export`** —— 自 Abs 的**单向、有损**投影；Abs 仍是真源。
 - 需要草稿时使用 `nudo contract --draft`；**接受草稿才产生义务**，系统不会静默发明契约。
 
 ```text
@@ -112,8 +112,7 @@ fix:  nudo contract --draft  (emit a sidecar draft you can edit)
 契约优先 ──► *.nudo.js / refine ───────┘         │
                                                   ▼
                          Abs（唯一真源）──► nudo export ──► .d.ts
-                                                  │            Zod
-                                                  │            Standard Schema
+                                                  │
                                                   └──► IDE / LSP · Agent / MCP
 ```
 
@@ -129,8 +128,8 @@ fix:  nudo contract --draft  (emit a sidecar draft you can edit)
 
 - **JS-first 包**：需要签名、契约与检查门禁，但不希望整仓迁移至 TypeScript
 - 更关注**运行时形状义务**（边界、约束、入口 throws）与**精确推导**，而非标注风格
-- 需要检查诊断与 **mock / schema** 基于同一套事实
-- 计划将 JS 包从 `tsc` 门禁单向退出（`nudo migrate`）
+- 需要检查诊断与 **mock** 基于同一套事实
+- 需要向 TypeScript 消费方发布 **`.d.ts`** 声明的包（`nudo export --format dts`）
 
 更宜以 TypeScript 为主的场景：标注优先的 `.ts` 代码库、重度泛型 / 条件类型编程、以 `tsc` 工程引用为中心的生态。见 [与 TypeScript 对比](./guides/vs-typescript.md)。
 

@@ -316,7 +316,7 @@ The command exits `1` — a maintainer refreshes locally and commits. `--exit-on
 
 ## Reverse TypeScript declarations (--from-dts)
 
-Migrating off TypeScript? `--from-dts` reverse-engineers `.d.ts` files, annotated `.ts` / `.mts` sources, directories, or an npm package's types into a reviewable `@nudo:draft` — the contracts step of the [TypeScript retirement path](./migrating-from-typescript.md). A small legacy module:
+Working with TypeScript sources? `--from-dts` reverse-engineers `.d.ts` files, annotated `.ts` / `.mts` sources, directories, or an npm package's types into a reviewable `@nudo:draft` — see [Migrate from TypeScript](./migrating-from-typescript.md). A small legacy module:
 
 ```ts
 export interface User {
@@ -403,7 +403,7 @@ See [nudo check](./check.md) and the [diagnostics glossary](../reference/diagnos
 ## Next
 
 - [Migrating existing JS](./migrating-js.md) — full draft → accept → CI path
-- [Migrating from TypeScript](./migrating-from-typescript.md) — `--from-dts` in the retirement pipeline
+- [Migrating from TypeScript](./migrating-from-typescript.md) — `--from-dts` for TypeScript sources
 - [Recipes](./recipes.md) — gradual contracts, monorepo
 - [Directives](../concepts/directives.md) — `@nudo:contract` grammar
 - [Limits](../concepts/limits.md) — promote ≠ obligation; honest boundaries

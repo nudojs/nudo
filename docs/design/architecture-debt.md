@@ -348,11 +348,11 @@ expectation 集合**实际未变**（语料中没有「类构造器作 replacer�
 toStringTag 口径**（跨 realm 可判），把伪造记为边界（`判别谓词取舍实测` 钉住）；
 ② 元素域 `T` / `TReturn` / `TNext` 本就不进运行时校验器，身份投影不改变这点。
 
-**CLI 端到端实证**（`nudo export <file> --format all`，源文件
-`export function* gen(): Generator<number> { yield 1; }`）：zod →
+**CLI 端到端实证（历史记录：当时的多面 export；运行时校验器输出面已随主线收敛移除）**：源文件
+`export function* gen(): Generator<number> { yield 1; }` 在当时的四面上，zod →
 `z.custom((v) => … "[object Generator]")`；standard →
 `{"k":"generator","tag":"Generator"}`；guard → 身份子句 ∧ 结构子句；dts →
-`Generator<number, undefined, unknown>` ⇒ 四面现在指向同一个声明域。
+`Generator<number, undefined, unknown>` ⇒ 四面当时指向同一个声明域。
 
 **回归与发布**：本族 12 例 + emit 族 502 例全绿，全仓回归结果见当日工作日志。
 changeset `.changeset/generator-identity-validator-fix.md` 为

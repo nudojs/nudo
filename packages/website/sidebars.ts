@@ -94,12 +94,11 @@ const sidebars: SidebarsConfig = {
       link: {
         type: "generated-index",
         description:
-          "Retire the tsc gate for JS packages. `migrate` is a one-way retirement gate (status|strip|verify|retire), not a primary verb — exit is `nudo migrate retire`.",
+          "Adopt Nudo on existing JavaScript and TypeScript code: code-first contract drafts, TypeScript input handling, and mixed-repo coexistence with tsc.",
       },
       items: [
         "guides/migrating-js",
         "guides/migrating-from-typescript",
-        "guides/case-study-retire",
         "guides/coexistence",
       ],
     },

@@ -16,7 +16,11 @@ import {
   stablePathKey,
   type LoadDepsFingerprint,
 } from "../key/load-deps-fp.ts";
-import { runTranspiledOptionsMemoKey } from "../exec/run.ts";
+import {
+  getEvalFallbackCollector,
+  runTranspiledOptionsMemoKey,
+  type EvalFallback,
+} from "../exec/run.ts";
 import type { CheckOptions } from "./check-types.ts";
 import { DependencyMemo } from "../key/memo-store.ts";
 import { loadModuleId, moduleMapId } from "../key/memo-identity.ts";
@@ -143,4 +147,43 @@ export function checkMemoGet(key: string): CheckReport | null {
 
 export function checkMemoSet(key: string, value: CheckReport, depPaths: string[]): void {
   checkReportMemo.set(key, value, depPaths);
+}
+
+/**
+ * 整文件 memo 条目上挂的「本轮求值回落」（symbol 属性：`cloneCheckReport` 按字段
+ * 复制 ⇒ 外界永远拿不到它，只有 memo 条目本身持有）。
+ *
+ * 为什么需要：fail-closed 闸门（`nudo:module-throw`，装载期抛错让引擎无法
+ * 裁决该文件）靠的是 eval 回落 collector **事件**；memo 命中路径不求值 ⇒
+ * 没有事件 ⇒ 同进程同键第二次调用（LSP 重复 validate / 被 hover 抢先 prime）
+ * 闸门静默失效（IDE 红→绿）。
+ *
+ * 健全性前提：memo 命中 = 源码 + 依赖指纹全同 ⇒ 本轮求值确定 ⇒ 产生同一批
+ * 回落；依赖变了键就变、自然 miss 重新求值。回落是**求值的属性**，不是
+ * 「谁先调谁倒霉」的装配顺序。
+ */
+const MEMO_EVAL_FALLBACKS: unique symbol = Symbol("nudo.memoEvalFallbacks");
+type MemoEntryReport = CheckReport & { [MEMO_EVAL_FALLBACKS]?: EvalFallback[] };
+
+/** miss 路径：把本轮窗口内记到的回落挂到 memo 条目上（无回落不占位）。 */
+export function stashMemoEvalFallbacks(report: CheckReport, fallbacks: EvalFallback[]): void {
+  if (fallbacks.length === 0) return;
+  (report as MemoEntryReport)[MEMO_EVAL_FALLBACKS] = fallbacks;
+}
+
+/** hit 路径：把条目上的回落逐条重放给**当前** collector（只调 collector、
+ *  不动 _fb* 计数——命中轮 health 指标与改前一致；无 collector 则不重放，
+ *  裸消费方逐字节不变）。单条 collector 抛错不得打断后续重放（口径同
+ *  noteEvalFallback）。 */
+export function replayMemoEvalFallbacks(hit: CheckReport): void {
+  const stashed = (hit as MemoEntryReport)[MEMO_EVAL_FALLBACKS];
+  const collector = getEvalFallbackCollector();
+  if (!stashed || !collector) return;
+  for (const f of stashed) {
+    try {
+      collector(f);
+    } catch {
+      // collector 不得打断分析
+    }
+  }
 }

@@ -313,7 +313,7 @@ npx nudojs contract --emit src/tags.js --dry-run --exit-on-diff
 
 ## 逆向 TypeScript 声明（--from-dts）
 
-正在迁出 TypeScript？`--from-dts` 把 `.d.ts` 文件、带注解的 `.ts` / `.mts` 源、目录、或 npm 包的类型逆向成可审阅的 `@nudo:draft` —— 这是 [TypeScript 退役路径](./migrating-from-typescript.md)中的契约步骤。一个小型遗留模块：
+已在使用 TypeScript 源码？`--from-dts` 把 `.d.ts` 文件、带注解的 `.ts` / `.mts` 源、目录、或 npm 包的类型逆向成可审阅的 `@nudo:draft` —— 见[从 TypeScript 迁移](./migrating-from-typescript.md)。一个小型遗留模块：
 
 ```ts
 export interface User {
@@ -400,7 +400,7 @@ npx nudojs check src/
 ## 下一步
 
 - [迁移现有 JS](./migrating-js.md) —— 完整 draft → accept → CI 路径
-- [从 TypeScript 迁移](./migrating-from-typescript.md) —— 退役流水线中的 `--from-dts`
+- [从 TypeScript 迁移](./migrating-from-typescript.md) —— TypeScript 源码的 `--from-dts`
 - [Recipes](./recipes.md) —— 渐进契约、monorepo
 - [指令](../concepts/directives.md) —— `@nudo:contract` 文法
 - [边界](../concepts/limits.md) —— promote ≠ 义务；诚实边界

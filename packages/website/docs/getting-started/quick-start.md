@@ -182,13 +182,13 @@ Green — and signatures still print; only the `OK` / `FAILED` line and the exit
 
 ## Export bridge + adoption profile (Contracts → ecosystem)
 
-Once check is green (or while you are still migrating), project Abs outward — `.d.ts` for editors, Zod / Standard Schema / guards for boundary code:
+Once check is green, publish TypeScript declarations — `.d.ts` for editors and npm consumers:
 
 ```bash
-npx nudojs export calc.js --format all --out dist
+npx nudojs export calc.js --format dts --out dist/types
 ```
 
-Schemas manage data at the boundary; Nudo manages facts computed inside. Full story: [Export: bridge to the ecosystem](../guides/export-ecosystem.md).
+Schema libraries still manage boundary data; Nudo manages facts computed inside. Full story: [Export: bridge to the ecosystem](../guides/export-ecosystem.md).
 
 Legacy JS too noisy under L2? Use the named migration gate profile — L1 contract violations stay **error**, only entry may-throw drops to warning:
 
@@ -220,7 +220,7 @@ Prefer concrete values or constraint builders in cases.
 - [nudo check](../guides/check.md)
 - [nudo contract](../guides/contract.md)
 - [Directive cheatsheet](../guides/directive-cheatsheet.md) — one-line syntax for every `@nudo:` directive
-- [Migrate from TypeScript](../guides/migrating-from-typescript.md) — retire `tsc`
+- [Migrate from TypeScript](../guides/migrating-from-typescript.md) — TypeScript input and adoption
 - [Concept Layers](../concepts/layers.md)
 - [Recipes](../guides/recipes.md)
 - [Playground](/playground)

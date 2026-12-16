@@ -253,6 +253,49 @@ describe("ESM 对象字面量方法与 CJS 同口径", () => {
 });
 
 // ---------------------------------------------------------------------------
+// 导出槽解析单点读语义索引（本地名 → 槽的形态表）
+// ---------------------------------------------------------------------------
+describe("导出槽解析单点读语义索引（本地名 → 槽的形态表）", () => {
+  const resolveSlot = (src: string, localName: string, slots: readonly string[]) => {
+    const evalRun: Record<string, unknown> = {};
+    for (const slot of slots) evalRun[slot] = {};
+    return resolveExportSlotCall(parseSource(src), localName, evalRun);
+  };
+  const CASES: ReadonlyArray<
+    readonly [name: string, src: string, localName: string, slots: readonly string[], expected: unknown]
+  > = [
+    ["精确命中优先", `function f() {}\nexport { f as g };`, "f", ["f", "g"], { kind: "named", key: "f" }],
+    ["别名说明符", `class C {}\nexport { C as Other };`, "C", ["Other"], { kind: "named", key: "Other" }],
+    ["字符串别名", `function f() {}\nexport { f as "a-b" };`, "f", ["a-b"], { kind: "named", key: "a-b" }],
+    ["as default", `class C {}\nexport { C as default };`, "C", ["default"], { kind: "default", key: "default" }],
+    ["default 具名函数", `export default function f() {}`, "f", ["default"], { kind: "default", key: "default" }],
+    ["default 具名类", `export default class C { m() {} }`, "C", ["default"], { kind: "default", key: "default" }],
+    ["default 标识符", `function f() {}\nexport default f;`, "f", ["default"], { kind: "default", key: "default" }],
+    ["别名缺失后回退 as default", `function f() {}\nexport { f as a };\nexport { f as default };`, "f", ["default"], { kind: "default", key: "default" }],
+    ["CJS 对象成员", `module.exports = { greet: function inner() {} };`, "greet", ["default"], { kind: "cjs-member", key: "default", member: "greet" }],
+    ["CJS 对象非可调用成员不桥接", `module.exports = { version: "1" };`, "version", ["default"], undefined],
+    ["CJS 成员赋值", `function boom() {}\nexports.greet = boom;`, "boom", ["greet"], { kind: "named", key: "greet" }],
+    ["CJS module.exports 成员赋值", `function boom() {}\nmodule.exports.greet = boom;`, "boom", ["greet"], { kind: "named", key: "greet" }],
+    ["CJS 字符串计算键成员赋值", `function boom() {}\nexports["a-b"] = boom;`, "boom", ["a-b"], { kind: "named", key: "a-b" }],
+    ["CJS 本地名首个成员槽", `function f() {}\nexports.a = f;\nexports.b = f;`, "f", ["a", "b"], { kind: "named", key: "a" }],
+    ["CJS 同槽多本地名各自映射", `function f() {}\nfunction g() {}\nexports.a = f;\nexports.a = g;`, "f", ["a"], { kind: "named", key: "a" }],
+    ["CJS 同槽多本地名 g", `function f() {}\nfunction g() {}\nexports.a = f;\nexports.a = g;`, "g", ["a"], { kind: "named", key: "a" }],
+    ["CJS 赋值链不拆别名", `function boom() {}\nexports.a = exports.b = boom;`, "boom", ["a", "b"], undefined],
+    ["CJS 裸 exports 默认本地目标", `function C() {}\nexports = C;`, "C", ["default"], { kind: "default", key: "default" }],
+    ['CJS module["exports"] 成员赋值', `function boom() {}\nmodule["exports"].greet = boom;`, "boom", ["greet"], { kind: "named", key: "greet" }],
+    ["CJS 成员槽不在导出表", `function boom() {}\nexports.greet = boom;`, "boom", ["other"], undefined],
+    ["CJS 默认内层函数名", `module.exports = function getName() {};`, "getName", ["default"], { kind: "default", key: "default" }],
+    ["CJS 默认内层函数名取首个具名", `module.exports = function () {};\nmodule.exports = function named() {};`, "named", ["default"], { kind: "default", key: "default" }],
+    ["CJS 默认本地目标", `class C {}\nmodule.exports = C;`, "C", ["default"], { kind: "default", key: "default" }],
+    ["CJS 默认本地目标缺 default 槽", `class C {}\nmodule.exports = C;`, "C", ["other"], undefined],
+  ];
+
+  it.each(CASES)("%s", (_name, src, localName, slots, expected) => {
+    expect(resolveSlot(src, localName, slots)).toEqual(expected);
+  });
+});
+
+// ---------------------------------------------------------------------------
 // 类方法普查只认 Identifier 键
 // ---------------------------------------------------------------------------
 describe("字符串 / 计算 / 数字键方法与 Identifier 键同口径", () => {

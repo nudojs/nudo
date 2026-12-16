@@ -1,5 +1,5 @@
 ---
-description: "从终端驱动 Nudo —— 产品动词的任务型工作流（check / test / contract / export / health / migrate）。"
+description: "从终端驱动 Nudo —— 产品动词的任务型工作流（check / test / contract / export / health / init）。"
 ---
 
 # CLI 使用指南
@@ -14,8 +14,9 @@ nudo — JavaScript types, computed
   nudo check <path> [--watch|-w]   # 门禁契约 + 入口 throws；打印 signatures
   nudo test <path> [--watch|-w]    # 报告全部推断用例；断言已声明期望
   nudo contract <path>             # 契约：打印 / draft / emit 侧车契约
-  nudo export <path>               # 投影：dts / guard / schema / standard
+  nudo export <path>               # 投影：.d.ts 声明与运行时校验器
   nudo health [paths]              # 体检：分析错误 + 固化漂移
+  nudo init [path]                 # setup：向 package.json 写入 adoption 基线
 ```
 
 观察落在 `check` / `test` 的输出与 IDE hover，不设独立观察动词。
@@ -23,8 +24,8 @@ nudo — JavaScript types, computed
 **初始化：** `nudo init [path]` —— 向最近的 `package.json` 写入 adoption 基线（`nudo.check.profile: "adoption"`）。幂等：已存在 `nudo` 键时只打印、绝不覆写；**形状非法**的 `nudo` 值（null / 标量 / 数组）被替换成基线并告警；祖先 `package.json` 已有**可继承**的 `nudo` 配置时拒绝写遮蔽键（exit 1）；最近的 `package.json` 是 workspace / 容器根时拒绝越界写盘（exit 1）。**显式**指向容器根的 `nudo init <容器根>` 会写入基线并给作用域告警；只有「从子目录越界写」才拒绝。零配置、零指令项目里 `nudo check` 失败时会打印 `onboarding` 块指向这里。
 **观察层：** `nudo check`（签名 + 门禁）。可选调试：`nudo test`（用例见证）。
 **契约层：** `nudo contract` + `nudo check`。
-**生态：** `nudo export`。
-**离 tsc：** `nudo migrate`（单向 `status` → `strip` → `verify` → `retire`）。
+**生态：** `nudo export`（`.d.ts` 声明与 `guard` / `schema` / `standard` 校验器）。
+**Setup：** `nudo init`。
 
 | 想知道什么 | 跑什么 |
 |------------|--------|
@@ -176,38 +177,38 @@ nudo contract --emit src/lib.js --all --dry-run --exit-on-diff  # CI 漂移门�
 - 手写侧车绑定始终优先于生成段。
 - `--emit --exit-on-diff`：将写盘且有 diff 时退出 `1`。
 - 使用处证据：`--from <paths…>`。
-- `--from-dts <paths…>`：把 TypeScript `.d.ts` / 包类型逆向为可审阅的 `@nudo:draft` —— 复制进 `*.nudo.js` 前**不**执法（TS 退役路径上的契约步骤，见[从 TypeScript 迁移](./migrating-from-typescript.md)）。
+- `--from-dts <paths…>`：把 TypeScript `.d.ts` / 包类型逆向为可审阅的 `@nudo:draft` —— 复制进 `*.nudo.js` 前**不**执法（见[从 TypeScript 迁移](./migrating-from-typescript.md)）。
 
 ---
 
 ## `nudo export`
 
-把 Abs 投影为生态产物。这是 CLI 上 `.d.ts` / guard / schema 投影的**唯一**路径。
+把 Abs 投影为 TypeScript 声明文件（`.d.ts`）或运行时校验器模块（`guard` / `schema` / `standard`）。这是 CLI 上发布投影产物的**唯一**路径；`dts` 是默认格式。
 
 ```bash
-nudo export <path> [--format dts|guard|schema|standard|all] [--dialect zod] [--out dir]
+nudo export <path> [--format dts|guard|schema|standard] [--out dir] [--include-return on|off] [--dialect zod] [--json]
 ```
 
 ```bash
+nudo export src/user.js --format dts
 nudo export src/user.js --format dts --out dist/types
-nudo export src/user.js --format schema --dialect zod
-nudo export src/user.js --format standard --out dist
-nudo export src/user.js --format all --out dist
+nudo export src/user.js --format guard --out dist/guards
+nudo export src/user.js --format schema --out dist/schemas
+nudo export src/user.js --format standard --json
 ```
 
 | 格式 | 产物 |
 |------|------|
-| `dts` | TypeScript 声明（每函数一条拓宽签名；case 精度保留在 JSDoc） |
-| `guard` | 运行时类型守卫 |
-| `schema` | 某 dialect 的 schema **源码**投影（默认 dialect：`zod`）→ `*.nudo.schema.<dialect>.ts` |
-| `standard` | **Standard Schema v1** 运行时模块（`~standard`，vendor `nudo`）→ `<fn>.nudo.standard.ts` |
-| `all` | dts + guard + schema + standard |
+| `dts` | TypeScript 声明（JS 输入每函数一条拓宽签名；TS 输入走编译器发射；case 精度保留在 JSDoc） |
+| `guard` | 零 import ESM 运行时校验器（`validate<Ident>` / `is<Ident>` / `assert<Ident>` 及返回版，除非 `--include-return off`） |
+| `schema` | zod ESM 模块（`import { z } from "zod";`、`<Ident>Args` / `<Ident>Return`）；`zod` 运行时由消费方提供 |
+| `standard` | 零 import ESM Standard Schema v1 对象（`<Ident>Args` / `<Ident>Return` 带 `~standard`） |
 
-`--dialect` 当前接受 `zod`。Abs 上可表达的常数界 / `int` / 字符串长度界会落入 schema；落不了的 pred 保留在基类型上，并列在 `dropped preds` 注释里。
+`.d.ts` 是**单向、有损投影** —— Abs 才是真理源。export 是一次性出货命令，不接受 `--watch`。
 
-`.d.ts` 与 schema 都是**单向、有损投影** —— Abs 才是真理源。export 是一次性出货命令，不接受 `--watch`。
+`guard`、`schema` 与 `standard` 消费与 `dts` 相同的语义入口层；不支持的 entry 产生诊断并 fail-closed（不发布产物，exit `1`）。`--out` 落盘 `<stem>.nudo.guard.js`、`<stem>.nudo.schema.js` 或 `<stem>.nudo.standard.js`；`schema` 引入 `zod`，`guard` 与 `standard` 为零 import ESM。`--include-return off` 省略返回校验器/schema；`--dialect zod` 仅对 `schema` 有效。
 
-逐格式语义与退出码：[CLI 参考](../api/cli-reference.md#nudo-export)。
+语义与退出码：[CLI 参考](../api/cli-reference.md#nudo-export)。
 
 ---
 

@@ -1,0 +1,231 @@
+import { describe, it, expect } from "vitest";
+import {
+  abs,
+  anyAbs,
+  num,
+  obj,
+  undefAbs,
+  unknown,
+  type Abs,
+} from "@nudojs/core";
+import { analyzeFile } from "@nudojs/service";
+import {
+  dtsModuleSurface,
+  resolveEntrySemantics,
+  type EntrySemantics,
+} from "@nudojs/service/emit";
+import { projectGuard } from "@nudojs/guard";
+import { projectSchema } from "@nudojs/schema";
+import { projectStandard, type StandardProjection } from "../index.ts";
+
+type StandardResultLike =
+  | { value: unknown }
+  | { issues: ReadonlyArray<{ message: string; path?: ReadonlyArray<unknown> }> };
+type StandardSchemaLike = {
+  "~standard": {
+    version: number;
+    vendor: string;
+    validate(value: unknown): StandardResultLike;
+  };
+};
+type StandardModule = Record<string, StandardSchemaLike | undefined>;
+
+async function loadStandard(code: string): Promise<StandardModule> {
+  const url = `data:text/javascript;base64,${Buffer.from(code, "utf8").toString("base64")}`;
+  return (await import(/* @vite-ignore */ url)) as StandardModule;
+}
+
+function semanticsOf(source: string, name = "f"): EntrySemantics {
+  const path = `/test/standard-diagnostics-${name}.js`;
+  const result = analyzeFile(path, source);
+  const fn = result.functions.find((f) => f.name === name);
+  if (!fn) throw new Error(`function not found: ${name}`);
+  return resolveEntrySemantics(fn, undefined, dtsModuleSurface(source));
+}
+
+function entry(paramAbs: Abs, returnAbs: Abs, name = "f"): EntrySemantics {
+  return {
+    name,
+    signatureKind: "main",
+    params: [{ name: "x", abs: paramAbs, optional: false, rest: false, route: "observed" }],
+    returnAbs,
+    returnRoute: "observed",
+  };
+}
+
+function comparable(
+  diags: ReadonlyArray<{ code: string; entry: string; path: string; message: string }>,
+): Array<{ kind: string; entry: string; path: string; message: string }> {
+  return diags.map(({ code, entry: entryName, path, message }) => ({
+    kind: code.replace(/^(guard|schema|standard)-/, ""),
+    entry: entryName,
+    path,
+    message,
+  }));
+}
+
+async function expectFailClosed(projection: StandardProjection): Promise<void> {
+  const mod = await loadStandard(projection.code);
+  const names = projection.entries.flatMap((report) =>
+    report.return === undefined ? [report.args] : [report.args, report.return],
+  );
+  expect(names.length).toBeGreaterThan(0);
+  for (const name of names) {
+    const schema = mod[name];
+    if (!schema) throw new Error(`fail-closed standard schema missing: ${name}`);
+    expect(schema["~standard"].version).toBe(1);
+    expect(schema["~standard"].vendor).toBe("nudo");
+    const samples: unknown[] = [undefined, null, 1, "x", {}, [], [1], [[1]], { a: 1 }, Symbol("s")];
+    for (const value of samples) {
+      const result = schema["~standard"].validate(value);
+      expect("issues" in result, `${name} must reject ${String(value)}`).toBe(true);
+      if ("issues" in result) expect(result.issues.length).toBeGreaterThan(0);
+    }
+  }
+}
+
+async function expectAlignedForUnsupported(sem: EntrySemantics): Promise<void> {
+  const guard = projectGuard([sem]);
+  const schema = projectSchema([sem]);
+  const standard = projectStandard([sem]);
+  expect(guard.entries[0]?.ok).toBe(false);
+  expect(schema.entries[0]?.ok).toBe(false);
+  expect(standard.entries[0]?.ok).toBe(false);
+  expect(comparable(standard.diagnostics)).toEqual(comparable(guard.diagnostics));
+  expect(comparable(schema.diagnostics)).toEqual(comparable(guard.diagnostics));
+  expect(standard.code).not.toContain(": { value }");
+  expect(standard.code).not.toMatch(/^\s*import\s/m);
+  await expectFailClosed(standard);
+}
+
+describe("standard unsupported shapes fail closed with guard/schema-aligned diagnostics", () => {
+  it("unconstrained unknown params/returns produce diagnostics and always-issue validators", async () => {
+    const sem = semanticsOf(`export function f(x) { return x; }`);
+    const projection = projectStandard([sem]);
+    expect(projection.entries[0]?.ok).toBe(false);
+    expect(projection.diagnostics.map((d) => [d.code, d.entry, d.path])).toEqual([
+      ["standard-unsupported", "f", "args[0]"],
+      ["standard-unsupported", "f", "return"],
+    ]);
+    await expectAlignedForUnsupported(sem);
+  });
+
+  it("generic/HOF entries are rejected as unsupported signature kinds", async () => {
+    const sem = semanticsOf(
+      `export function apply(items, transform) { return items.map(transform); }`,
+      "apply",
+    );
+    expect(sem.signatureKind).toBe("hof");
+    const projection = projectStandard([sem]);
+    expect(
+      projection.diagnostics.some((d) => d.entry === "apply" && d.code === "standard-unsupported"),
+    ).toBe(true);
+    await expectAlignedForUnsupported(sem);
+  });
+
+  it("every unsupported Abs shape matches guard/schema diagnostics and rejects all values", async () => {
+    const cases: Array<{ name: string; param: Abs }> = [
+      {
+        name: "holes",
+        param: abs(
+          { k: "tuple", elements: [num(), undefAbs()], holes: [1] },
+          undefined,
+          undefined,
+          "exact",
+        ),
+      },
+      {
+        name: "indexed",
+        param: abs(
+          { k: "obj", slots: {}, index: { key: num(), value: num() } },
+          undefined,
+          undefined,
+          "exact",
+        ),
+      },
+      {
+        name: "view",
+        param: abs(
+          { k: "obj", slots: { "0": { value: num() }, length: { value: num() } }, view: "array" },
+          undefined,
+          undefined,
+          "exact",
+        ),
+      },
+      {
+        name: "branded",
+        param: abs({ k: "brand", name: "Map", shape: obj({}) }, undefined, undefined, "exact"),
+      },
+      {
+        name: "fny",
+        param: abs({ k: "fn", params: ["x"] }, undefined, undefined, "exact"),
+      },
+      {
+        name: "promised",
+        param: abs({ k: "eff", eff: "promise", inner: num() }, undefined, undefined, "exact"),
+      },
+      {
+        name: "internal",
+        param: abs(
+          { k: "obj", slots: { hidden: { value: num(), internal: true } } },
+          undefined,
+          undefined,
+          "exact",
+        ),
+      },
+      {
+        name: "symbolKeyed",
+        param: abs(
+          { k: "obj", slots: { key: { value: num(), symbolKey: true } } },
+          undefined,
+          undefined,
+          "exact",
+        ),
+      },
+    ];
+
+    for (const testCase of cases) {
+      const sem = entry(testCase.param, num(), testCase.name);
+      await expectAlignedForUnsupported(sem);
+    }
+  });
+
+  it("a raw non-declared any and unknown are rejected rather than silently accepted", async () => {
+    const sem = entry(anyAbs, unknown, "anyish");
+    const projection = projectStandard([sem]);
+    const paths = projection.diagnostics.map((d) => [d.path, d.message]);
+    expect(paths[0]![0]).toBe("args[0]");
+    expect(paths[0]![1]).toContain("non-declared any");
+    expect(paths[1]![0]).toBe("return");
+    expect(paths[1]![1]).toContain("unknown");
+    await expectAlignedForUnsupported(sem);
+  });
+
+  it("includeReturn false skips return diagnostics while input diagnostics remain", async () => {
+    const sem = entry(num(), unknown, "inputOnly");
+    const withoutReturn = projectStandard([sem], { includeReturn: false });
+    expect(withoutReturn.diagnostics).toEqual([]);
+    expect(withoutReturn.entries[0]?.ok).toBe(true);
+    expect(withoutReturn.entries[0]?.return).toBeUndefined();
+    const mod = await loadStandard(withoutReturn.code);
+    expect(mod.InputOnlyReturn).toBeUndefined();
+    expect(
+      "issues" in mod.InputOnlyArgs!["~standard"].validate([1]),
+    ).toBe(false);
+
+    const withReturn = projectStandard([sem]);
+    expect(withReturn.diagnostics.map((d) => d.path)).toEqual(["return"]);
+    expect(withReturn.entries[0]?.ok).toBe(false);
+    expect(withReturn.entries[0]?.return).toBe("InputOnlyReturn");
+    await expectAlignedForUnsupported(sem);
+  });
+
+  it("empty entry names produce an explicit invalid-entry diagnostic", () => {
+    const sem = entry(num(), num(), "");
+    const guard = projectGuard([sem]);
+    const standard = projectStandard([sem]);
+    expect(standard.diagnostics[0]?.code).toBe("standard-invalid-entry");
+    expect(standard.entries[0]?.ok).toBe(false);
+    expect(comparable(standard.diagnostics)).toEqual(comparable(guard.diagnostics));
+  });
+});

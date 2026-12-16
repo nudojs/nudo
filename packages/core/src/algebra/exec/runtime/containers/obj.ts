@@ -52,7 +52,7 @@ import { TYPED_ARRAY_ELEMENT } from "../../../builtins/shared.ts";
 import { typedArrayEnumKeyView } from "../../../builtins/object/enum-entries.ts";
 import { errorTypeAbs, recordMayThrow } from "../../may-throw.ts";
 import { evalSumMembers } from "../sum-parts.ts";
-import { getEvalClass, classInstanceInnerOf, carryClassSpec } from "../../class-registry.ts";
+import { getEvalClass, classInstanceInnerOf, carryClassSpec } from "../../../state/class-registry.ts";
 import { classNameOfValue, markClassValue } from "../../../class-mark.ts";
 import { carryFnImpl } from "../../../abs-fn.ts";
 import { markFreshInstance, migrateExternalSource, migrateFreshInstance } from "../../../key/instance-id.ts";
@@ -60,12 +60,12 @@ import {
   NudoThrow,
   clearStaleTermPred,
   asAbsVal,
-} from "../state.ts";
+} from "../../../state/runtime-state.ts";
 import { evalClassChain, migrateReplacedProto, setReplacedProto } from "../members.ts";
 import { migrateAccessors, accessorTable } from "../../../accessors.ts";
-import { copyMatchIterTables } from "../../match-iter.ts";
+import { copyMatchIterTables } from "../../../state/match-iter.ts";
 import { slotKeyOfSymbolAbs } from "../symbol-key.ts";
-import "../../call.ts";
+import { setAbsCopyRuntime } from "./copy-hook.ts";
 
 /**
  * 私有名接收者校验（Bug 78 "#" 混淆键设计）：原生
@@ -737,3 +737,6 @@ export function $objRest(o: Abs, keys: Array<string | Abs>): Abs {
   if (openRest) (shape as { open?: boolean }).open = true;
   return markFreshInstance({ shape, conf: o.conf === "exact" ? "exact" : confJoin(o.conf, "partial") });
 }
+
+// host-fn-write 叶子经 hook 取 $copy（模块初始化即注册）。
+setAbsCopyRuntime($copy);

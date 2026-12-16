@@ -63,10 +63,9 @@ JS packages → Nudo LSP + `nudo check`. TS packages → `tsc`. Details: [coexis
 
 ```bash
 npx nudojs export src/api.js --format dts --out dist/types
-npx nudojs export src/api.js --format schema --dialect zod --out dist/schema
 ```
 
-Projections are **lossy**; Abs + `nudo check` remain the truth. Guide: [export](./export-ecosystem.md).
+The `.d.ts` projection is **lossy**; Abs + `nudo check` remain the truth. Guide: [export](./export-ecosystem.md).
 
 ## 5. Mock boundaries + env
 

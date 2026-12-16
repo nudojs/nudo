@@ -1,5 +1,5 @@
 ---
-description: "Drive Nudo from the terminal — task-oriented workflows for the product verbs (check / test / contract / export / health / migrate)."
+description: "Drive Nudo from the terminal — task-oriented workflows for the product verbs (check / test / contract / export / health / init)."
 ---
 
 # CLI Usage
@@ -14,8 +14,9 @@ nudo — JavaScript types, computed
   nudo check <path> [--watch|-w]   # gate contracts + entry throws; print signatures
   nudo test <path> [--watch|-w]    # report every inferred case; assert declared expectations
   nudo contract <path>             # draft / emit contracts
-  nudo export <path>               # project dts / guard / schema / standard
+  nudo export <path>               # project .d.ts declarations and runtime validators
   nudo health [paths]              # project health & drift
+  nudo init [path]                 # setup: write adoption baseline into package.json
 ```
 
 Observation lives in the output of `check` / `test` and in IDE hover — not a separate primary command.
@@ -23,8 +24,8 @@ Observation lives in the output of `check` / `test` and in IDE hover — not a s
 **Setup:** `nudo init [path]` — write an adoption baseline (`nudo.check.profile: "adoption"`) into the nearest `package.json`. Idempotent: an existing `nudo` key is printed, never overwritten. An **invalid** `nudo` value (`null` / scalar / array) is replaced by the baseline with a warning; an **inheritable** ancestor `nudo` config is never shadowed (refused, exit 1); a workspace / container root is never written across (refused, exit 1). An **explicit** `nudo init <container-root>` writes the baseline into that root with a scope warning; only writing **across** the boundary from a subdirectory is refused. In a zero-config, zero-directive project, a failing `nudo check` prints an `onboarding` block pointing here.
 **Observation:** `nudo check` (signatures + gate). Optional debug: `nudo test` (case witnesses).
 **Contracts:** `nudo contract` + `nudo check`.
-**Ecosystem:** `nudo export`.
-**Off tsc:** `nudo migrate` (one-way `status` → `strip` → `verify` → `retire`).
+**Ecosystem:** `nudo export` (`.d.ts` declarations and `guard` / `schema` / `standard` validators).
+**Setup:** `nudo init`.
 
 | Want to know | Run |
 |--------------|-----|
@@ -176,34 +177,38 @@ nudo contract --emit src/lib.js --all --dry-run --exit-on-diff  # CI drift gate
 - Handwritten sidecar bindings always win over generated segments.
 - `--emit --exit-on-diff` exits `1` when the write would produce a diff.
 - Usage-site evidence: `--from <paths…>`.
-- `--from-dts <paths…>` reverses TypeScript `.d.ts` / package types into a reviewable `@nudo:draft` — **not** enforced until you copy accepted exports into `*.nudo.js` (the contracts step of TS retirement; see [Migrate from TypeScript](./migrating-from-typescript.md)).
+- `--from-dts <paths…>` reverses TypeScript `.d.ts` / package types into a reviewable `@nudo:draft` — **not** enforced until you copy accepted exports into `*.nudo.js` (see [Migrate from TypeScript](./migrating-from-typescript.md)).
 
 ---
 
 ## `nudo export`
 
-Project Abs into ecosystem artifacts. This is the **only** CLI path for `.d.ts`, guards, and schema projections.
+Project Abs into TypeScript declaration files (`.d.ts`) or runtime validator modules (`guard` / `schema` / `standard`). This is the **only** CLI path for publishing projection artifacts; `dts` is the default format.
 
 ```bash
-nudo export <path> [--format dts|guard|schema|standard|all] [--dialect zod] [--out dir]
+nudo export <path> [--format dts|guard|schema|standard] [--out dir] [--include-return on|off] [--dialect zod] [--json]
 ```
 
 ```bash
+nudo export src/user.js --format dts
 nudo export src/user.js --format dts --out dist/types
-nudo export src/user.js --format schema --dialect zod
-nudo export src/user.js --format standard --out dist
-nudo export src/user.js --format all --out dist
+nudo export src/user.js --format guard --out dist/guards
+nudo export src/user.js --format schema --out dist/schemas
+nudo export src/user.js --format standard --json
 ```
 
 | Format | Artifact |
 |--------|----------|
-| `dts` | TypeScript declarations (one widened signature per function; case precision in JSDoc) |
-| `guard` | Runtime type-guard functions |
-| `schema` | Schema **source** projection for a dialect (default dialect: `zod`) → `*.nudo.schema.<dialect>.ts` |
-| `standard` | **Standard Schema v1** runtime modules (`~standard`, vendor `nudo`) → `<fn>.nudo.standard.ts` |
-| `all` | dts + guard + schema + standard |
+| `dts` | TypeScript declarations (one widened signature per function for JS input; compiler emit for TS input; case precision in JSDoc) |
+| `guard` | Zero-import ESM runtime validators (`validate<Ident>` / `is<Ident>` / `assert<Ident>` plus return variants unless `--include-return off`) |
+| `schema` | Zod ESM module (`import { z } from "zod";`, `<Ident>Args` / `<Ident>Return`); the consumer supplies `zod` |
+| `standard` | Zero-import ESM Standard Schema v1 objects (`<Ident>Args` / `<Ident>Return` with `~standard`) |
 
-Full per-format semantics and exit codes: [CLI Reference](../api/cli-reference.md#nudo-export).
+`.d.ts` is a **one-way, lossy projection** — Abs is the source of truth. Export is a one-shot shipping command and does not take `--watch`.
+
+`guard`, `schema`, and `standard` consume the same semantic entry layer as `dts`; unsupported entries are diagnosed and fail closed (no artifact, exit `1`). `--out` writes `<stem>.nudo.guard.js`, `<stem>.nudo.schema.js`, or `<stem>.nudo.standard.js`; `schema` imports `zod`, while `guard` and `standard` are zero-import ESM. `--include-return off` omits return validators/schemas; `--dialect zod` is accepted only for `schema`.
+
+Full semantics and exit codes: [CLI Reference](../api/cli-reference.md#nudo-export).
 
 ---
 

@@ -8,17 +8,14 @@
  * 本文件同时钉住 （`contract-syntax` 此前 exit 0、零上屏），以及 dts 有效性闸门
  * 的裁决（`judgeDtsValidity`：通过 / 拦下 / 三种跳过）。
  */
-import { describe, it, expect, afterEach } from "vitest";
+import { describe, it, expect } from "vitest";
 import * as ts from "typescript";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { DIAG, setPublishGateShadow, takePublishGateShadow } from "@nudojs/core/internal";
+import { CONTRACT_EVIDENCE_CODES, DIAG } from "@nudojs/core/internal";
 import type { AnalysisResult } from "@nudojs/service";
 import { tmpProject } from "./helpers/tmp-project.ts";
-import {
-  collectExportDiagnostics,
-  EXPORT_BLOCKING_CODES,
-} from "../commands/export/diagnostics.ts";
+import { collectExportDiagnostics } from "../commands/export/diagnostics.ts";
 import {
   DTS_GATE_SKIPPED,
   dtsValidityFileName,
@@ -45,6 +42,8 @@ const SIDECAR = `export const num = number();`;
 function makeOpts(
   source: string,
   diagnostics: Array<{ severity: string; code?: string; message: string; fn?: string }>,
+  loadModule: (spec: string, from: string) => string | undefined = (spec, from) =>
+    spec === "./f.nudo.js" && from.endsWith("/f.js") ? SIDECAR : undefined,
 ) {
   return {
     filePath: "/t/export-shadow/f.js",
@@ -52,8 +51,7 @@ function makeOpts(
     result: { diagnostics } as unknown as AnalysisResult,
     effOpts: {
       // 侧车装载口与生产同形：只回字符串，不碰磁盘。
-      loadModule: (spec: string, from: string): string | undefined =>
-        spec === "./f.nudo.js" && from.endsWith("/f.js") ? SIDECAR : undefined,
+      loadModule,
     },
   };
 }
@@ -66,8 +64,6 @@ const SYNTAX = {
 };
 const INTERNAL = { severity: "error", code: DIAG.internal, message: "engine has no evidence" };
 const UNKNOWN = { severity: "error", code: DIAG.unknownInference, message: "inference failed" };
-
-afterEach(() => setPublishGateShadow(false));
 
 describe("ADR 0001 §4 D3 · 语义发布门", () => {
   it("无申报 + 降级证据：上屏但不阻断（纯推导文件不得因推断失败而无法发布）", () => {
@@ -122,35 +118,101 @@ describe("ADR 0001 §4 D3 · 语义发布门", () => {
     expect(diags.blocking).toBe(true);
   });
 
-  it("白名单仍是三族（判定不再依赖它枚举阻断）", () => {
-    expect(EXPORT_BLOCKING_CODES).toEqual([
+  it("契约证据族使用 core 规范分类（含语法与环；判定不靠本地白名单枚举阻断）", () => {
+    expect(CONTRACT_EVIDENCE_CODES).toEqual([
       DIAG.contractLoad,
       DIAG.contractParamMismatch,
       DIAG.contractConflict,
+      DIAG.contractSyntax,
+      DIAG.contractCycle,
     ]);
   });
 });
 
-describe("ADR 0001 阶段 1 · 影子双读不改结论", () => {
-  it("默认关闭：无对照记录", () => {
-    collectExportDiagnostics(makeOpts(PLAIN, [CONFLICT, INTERNAL]));
-    expect(takePublishGateShadow()).toBeUndefined();
+describe("canonical surface degradation · 此前被过滤的降级码上屏", () => {
+  const UNRESOLVED_ANN = `export function f(x: Missing): Missing { return x; }`;
+  const RECURSIVE_TYPE = `interface Tree { value: number; left?: Tree; right?: Tree; }
+export function walk(t: Tree): number { return t.value; }`;
+  const THROWING = `export function f(x) { return x; }
+throw new Error("boom");`;
+  const DECLARED_WITH_UNRESOLVED = `/// @nudo:import { num } from "./f.nudo.js"
+/** @nudo:contract y num */
+export function g(y) { return y; }
+export function f(x: Missing): Missing { return x; }`;
+  const DECLARED_WITH_RECURSIVE = `/// @nudo:import { num } from "./f.nudo.js"
+/** @nudo:contract y num */
+export function g(y) { return y; }
+interface Tree { value: number; left?: Tree; right?: Tree; }
+export function walk(t: Tree): number { return t.value; }`;
+  const DECLARED_THROWING = `/// @nudo:import { num } from "./f.nudo.js"
+/** @nudo:contract y num */
+export function g(y) { return y; }
+throw new Error("boom");`;
+  const CYCLE_SOURCE = `/// @nudo:import { positive } from "./cyc.nudo.js"
+/**
+ * @nudo:contract x positive
+ */
+export function area(x) { return x; }`;
+  const cycleLoader = (spec: string): string | undefined => {
+    if (spec === "./cyc.nudo.js") {
+      return `import { positive } from "./other.nudo.js";\nexport { positive };`;
+    }
+    if (spec === "./other.nudo.js") {
+      return `import { positive } from "./cyc.nudo.js";\nexport const positive = positive;`;
+    }
+    return undefined;
+  };
+
+  it("module-throw（error）上屏；无申报不阻断，有申报阻断", () => {
+    const plain = collectExportDiagnostics(makeOpts(THROWING, []));
+    expect(plain.entries).toContainEqual({
+      code: DIAG.moduleThrow,
+      severity: "error",
+      message: expect.stringContaining("module initializer always throws"),
+    });
+    expect(plain.blocking).toBe(false);
+
+    const declared = collectExportDiagnostics(makeOpts(DECLARED_THROWING, []));
+    expect(declared.entries.map((d) => d.code)).toContain(DIAG.moduleThrow);
+    expect(declared.blocking).toBe(true);
   });
 
-  it("开启后输出分歧清单，发布结论逐字不变", () => {
-    const before = collectExportDiagnostics(makeOpts(PLAIN, [CONFLICT, INTERNAL, UNKNOWN]));
-    setPublishGateShadow(true);
-    const after = collectExportDiagnostics(makeOpts(PLAIN, [CONFLICT, INTERNAL, UNKNOWN]));
-    const shadow = takePublishGateShadow()!;
+  it("annotation-unresolved（warning）上屏；申报契约时阻断，纯推导时不阻断", () => {
+    const plain = collectExportDiagnostics(makeOpts(UNRESOLVED_ANN, []));
+    expect(plain.entries).toContainEqual({
+      code: DIAG.annotationUnresolved,
+      severity: "warning",
+      message: expect.stringContaining("unresolved type annotation"),
+    });
+    expect(plain.blocking).toBe(false);
 
-    expect(shadow.byCode).toEqual([DIAG.contractConflict]);
-    expect(shadow.notBlockedByCode).toEqual([DIAG.internal, DIAG.unknownInference]);
-    expect(shadow.semanticIfDeclared).toContain(DIAG.internal);
+    const declared = collectExportDiagnostics(makeOpts(DECLARED_WITH_UNRESOLVED, []));
+    expect(declared.entries.map((d) => d.code)).toContain(DIAG.annotationUnresolved);
+    expect(declared.blocking).toBe(true);
+  });
 
-    expect(after.entries).toEqual(before.entries);
-    expect(after.blocking).toBe(before.blocking);
-    expect(after.contractLoad).toEqual(before.contractLoad);
-    expect(after.conflicts).toEqual(before.conflicts);
+  it("type-expansion-truncated（info）上屏；申报契约时阻断，纯推导时不阻断", () => {
+    const plain = collectExportDiagnostics(makeOpts(RECURSIVE_TYPE, []));
+    expect(plain.entries).toContainEqual({
+      code: DIAG.typeExpansionTruncated,
+      severity: "info",
+      message: expect.stringContaining("Recursive type 'Tree'"),
+    });
+    expect(plain.blocking).toBe(false);
+
+    const declared = collectExportDiagnostics(makeOpts(DECLARED_WITH_RECURSIVE, []));
+    expect(declared.entries.map((d) => d.code)).toContain(DIAG.typeExpansionTruncated);
+    expect(declared.blocking).toBe(true);
+  });
+
+  it("contract-cycle（error）上屏且作为契约证据阻断", () => {
+    const diags = collectExportDiagnostics(makeOpts(CYCLE_SOURCE, [], cycleLoader));
+    expect(diags.entries).toContainEqual({
+      code: DIAG.contractCycle,
+      severity: "error",
+      message: expect.stringContaining("sidecar import cycle"),
+    });
+    expect(diags.blocking).toBe(true);
   });
 });
 

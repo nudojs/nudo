@@ -21,8 +21,8 @@ export default defineConfig({
     //      scripts/fs-input-tests.mjs，CI 在增量路径上无条件执行）。
     // 不能把第 2 类按 project 配 trigger：vitest 的 forceRerunTriggers 是
     // NonProjectOptions，任何匹配都会重跑全部 specs，而不是只跑读取该文件
-    // 的那个 project。故这里只留真正的全局面，避免 docs-only PR 跑 1711 个
-    // 文件。
+    // 的那个 project。故这里只留真正的全局面，避免 docs-only PR 跑全部测试
+    // 文件（当前 1010 个）。
     // 注意：vitest 把 git diff 输出 resolve 成绝对路径后再做
     // picomatch 匹配——所有 glob 必须以 **/ 开头，否则相对
     // 模式永远匹配不上（默认值即此形态）。
@@ -66,7 +66,9 @@ export default defineConfig({
       // 被静默拖垮（env/harvester/vite-plugin/parser 测试面薄）。
       // Vitest 2+/5 thresholds glob：`thresholds['<glob>']` 对匹配文件单独
       // 聚合，glob 之外仍受全局阈值约束（全局对所有文件生效）。
-      // 2026-11-14 全量基线（1763 文件 / 17971 用例，`pnpm run coverage:floors`）：
+      // 2026-11-14 全量覆盖率基线（`pnpm run coverage:floors`；当时测试规模
+      // 1763 文件 / 17971 用例。聚合入口已还原为独立文件，2026-12-16 当前规模
+      // 1010 文件 / 13697 用例，`pnpm exec vitest list --no-staticParse` 实测）：
       //   core       92.0/94.6/82.5/88.5   service    91.3/94.2/78.4/87.3
       //   lsp        88.8/93.1/74.8/83.7   nudojs     52.8/56.4/43.6/51.1
       //   env        88.4/90.8/71.6/83.4   harvester  89.3/94.5/76.3/85.3

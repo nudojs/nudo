@@ -1,170 +1,134 @@
 ---
 slug: /guides/migrating-from-typescript
-description: 用 nudo migrate 退役 tsc —— status → strip → verify → retire。共存只是迁移战术，不是终态。
+description: 在 TypeScript 源码上使用 Nudo —— 注解被剥离并按 JavaScript 分析；用 contract --from-dts 起草契约，用 check 门禁，用 export 输出 .d.ts 给消费方。
 ---
 
-# 从 TypeScript 迁移
+# Migrating from TypeScript
 
-**读完你会知道：** 离开 `tsc` 的单向门（`nudo migrate`）、包何时可以退役，以及 TypeScript 应留下的诚实例外。
+**读完你能带走：** Nudo 如何处理 `.ts` 输入、何时保留或去掉 `tsc`，以及如何为消费方发布 `.d.ts` 声明。
 
-**JS 优先包的终局：没有 `tsc`。** Nudo 的目标是**替代** JavaScript 上的 TypeScript 门禁 —— 不是永久并排。共存是**迁移期战术**，出口叫 `migrate retire`。
+**Nudo 按 JavaScript 语义分析。** `.ts` 输入被直接接受：注解在解析期剥离，剩余代码按 JavaScript 分析，注解喂给 `.d.ts` 导出面。采用不需要迁移步骤 —— 就是普通的 `nudo check` / `nudo contract` 用法。没有 `nudo migrate` 命令；可选的独立 `nudo-migrate` 工具可以机械地退役 `.ts` 源码（见[下文](#optional-nudo-migrate)）。
 
-相关：[心智模型](../getting-started/mental-model.md) · [为什么选 Nudo](../why-nudo.md) · [Nudo 与 TypeScript](./vs-typescript.md) · [错误对照](./error-faces.md) · [迁移现有 JS](./migrating-js.md)
+相关：[心智模型](../getting-started/mental-model.md) · [为什么选 Nudo](../why-nudo.md) · [Nudo 与 TypeScript](./vs-typescript.md) · [错误对照](./error-faces.md) · [迁移已有 JS](./migrating-js.md)
 
-## 先做判断
+## 先做决定
 
-| 情况 | 建议 |
-|------|------|
-| 新建或存量 **`.js` 包** | **采用 Nudo**，直接跳过 `tsc` |
-| 运行时是 JS 的 `.ts` / 混合包 | 用 [`nudo migrate`](#path-r--retire-tsc-nudo-migrate) **退役 tsc** |
-| 混合 monorepo | **按包**迁移；仅在仍有 TS 包时短暂共存 |
-| 标注优先 `.ts` monorepo，**类型语言就是产品** | 继续用 TypeScript（Nudo 不是 `tsc` 克隆） |
-| npm 消费方要 `.d.ts` | `nudo export --format dts` —— `.ts` 输入用 TypeScript 编译器自己的发射，JS 输入是观测投影；从不是第二真相源 |
+| 场景 | 建议 |
+|-----------|----------------|
+| 新建或既有 **`.js`** 包 | **直接采用 Nudo**，跳过 `tsc` |
+| 运行时是 JS 的 `.ts` / 混合包 | 对源码跑 **`nudo check`**；只有仍需要它的类型检查时才保留 `tsc` |
+| 混合 monorepo，逐包推进 | 按**包**采用；用 `nudo.analysis` include/exclude 划定范围，让 tsserver 管 `.ts`，同时保留两道门禁 |
+| 注解优先、**类型语言本身就是产品** 的 `.ts` monorepo | 留在 TypeScript（Nudo 不是 `tsc` 克隆） |
+| npm 消费方需要 `.d.ts` | `nudo export --format dts` —— `.ts` 输入走 TypeScript 编译器自己的发射，JS 输入走观测投影；永远不是第二真理源 |
 
-Nudo 按 **JS 语义**分析。`.ts` 输入被接受——注解成为声明域并喂给 `.d.ts` 输出——但门禁仍是 Abs 蕴含，而非 `tsc` 可赋值性；退役时用 `migrate strip` 把源码还原为 JS。
+## 什么变了（什么没变）
 
-## 变了什么（什么没变）
-
-| TS 习惯 | Nudo 对应 |
-|---------|-----------|
-| 在源码里标注参数/返回 | 观察层：`nudo check` 打印签名（无证据/契约前为 `any`） |
-| CI 里 `tsc --noEmit` | CI 里 `nudo check`（成功也打印 signatures） |
-| `interface` / mapped 当义务 | 侧车 `*.nudo.js` 构造器 + 可选 `@nudo:contract` |
+| TypeScript 习惯 | Nudo 对应 |
+|------------------|------------------|
+| 在源码里标注参数/返回 | 观察：`nudo check` 打印签名（无证据/契约时为 `any`） |
+| CI 里跑 `tsc --noEmit` | CI 里跑 `nudo check`（成功也打印签名） |
+| 用 `interface` / 映射类型作义务 | 侧车 `*.nudo.js` 构建器（`fn`、`shape`、`number().gt(0)`）+ 可选 `@nudo:contract` |
 | Hover 显示声明类型 | Hover / inlay 显示 Abs 事实（term / pred / conf） |
-| `.d.ts` 是模型 | `.d.ts` 是生态产物——`.ts` 输入下是 tsc 自己的发射，其余情况是观测导出；Abs 才是模型 |
+| `.d.ts` 就是模型 | `.d.ts` 是生态输出 —— `.ts` 输入走 tsc 自己的发射，其余走观测导出；模型是 Abs |
 | 重构改注解 | 重构改**证据**（调用点）和/或**契约** |
 
-**工作模式**（同一 checker）：
+**工作方式**（同一检查器）：
 
-1. **逻辑优先** — 保留/实现 JS → `contract --draft` → 审阅 → `*.nudo.js`
-2. **契约优先** — 先写侧车 / `@nudo:contract` → 在该面下实现
+1. **逻辑优先** —— 保留/实现 JS → `contract --draft` → 审阅 → `*.nudo.js`
+2. **契约优先** —— 先写侧车 / `@nudo:contract` → 在该面下实现
 
-`nudo check` 只校验。schema/dts/guards 来自 `nudo export`。
+`nudo check` 只做校验。声明来自 `nudo export --format dts`。
 
-## Path R —— 退役 tsc（`nudo migrate`） {#path-r--retire-tsc-nudo-migrate}
+## 可选源码退役工具（`nudo-migrate`） {#optional-nudo-migrate}
 
-产品迁移路径。单向门：审计 → 剥离 → 门禁 → 摘掉 TypeScript。
+退役 `.ts` 文件是可选的。独立二进制 `nudo-migrate` 使用与 `nudo check` 相同的公开剥离通道，把 `.ts`/`.mts`/`.cts` 改写成同目录的 `.js`/`.mjs`/`.cjs` 目标（或用 `--out` 镜像到目录）。它不是 `nudo migrate` 动词，不是采用前提，也不做类型推断或类型检查。它从不删除 `.ts`/`.d.ts` 文件，从不修改 `package.json`，也从不自动接受契约。无法机械翻译的构造（`.tsx`/`.jsx`、装饰器、class `accessor`、运行时 namespace、`import = require`、`export =`，以及默认拒绝的 `const enum`）会被直接拒绝，而不是猜测处理。
 
-```bash
-npx nudojs migrate status ./my-pkg
-npx nudojs migrate strip ./my-pkg/src --write
-npx nudojs migrate verify ./my-pkg/src
-npx nudojs migrate retire ./my-pkg          # 先加 --dry-run
-```
-
-| 步骤 | 做什么 | 何时结束 |
-|------|--------|----------|
-| `status` | 统计 `.ts`/`.tsx`、找 `tsc` scripts 与 `typescript` 依赖、列 **blockers**（含 workflow 里的 tsc 行） | 知道面有多大 |
-| `strip` | `.ts` → `.js`（注解出、运行时留）。`--write` 写盘 + 尽力生成侧车草稿（`--no-draft` 跳过） | 源码是纯 JS |
-| `verify` | 在剥离后的 JS 上跑 `nudo check` | 门禁绿 |
-| `retire` | 摘掉 `typescript` 依赖、把 `tsc` scripts 改成 `nudo check`、**改写 `.github/workflows` 里的 tsc 行**、写 `.nudo/migrate-retired.json` | **tsc 没了** |
-
-monorepo 批量：`npx nudojs migrate retire ./repo --all` 会走遍每个仍带 `tsc` / `typescript` 的 workspace 包。`--no-workflows` 让 CI YAML 保持原样。
-
-`status` 样例：
-
-```text
-migrate status
-
-  my-pkg
-    ts files: 2  tsx: 0  tsconfig: yes  typescript dep: yes
-    tsc scripts: typecheck
-    blockers: tsc still in scripts; no nudo check/test script yet; typescript still in dependencies
-
-next: nudo migrate strip <path>  →  verify  →  retire <pkg>
-```
-
-在信任注解之前，先变成可审阅契约：
-
-```bash
-npx nudojs contract --from-dts ./my-pkg/src/index.ts
-# → @nudo:draft（复制进 *.nudo.js 前不执法）
-```
-
-手写 `*.nudo.js` 永远压过草稿。
-
-### 真实包故事
-
-| 样例 | 展示什么 |
-|------|----------|
-| [`docs/examples/migrate/`](https://github.com/nudojs/nudo/tree/main/docs/examples/migrate) | 公开 **checkout-demo**：TS+tsc → JS+nudo（before/after 门） |
-| [`docs/examples/retire-real/`](https://github.com/nudojs/nudo/tree/main/docs/examples/retire-real) | 真实 npm **`ms`** 消费方退役 tsc；依赖不动 |
-
-同一个故事，一张表：
-
-| | before | after `migrate retire` |
-|---|---|---|
-| 语言 | `.ts` + 注解 | 普通 `.js` |
-| CI 门禁 | `tsc --noEmit` | `nudo check` |
-| `typescript` 依赖 | 有 | **无** |
-| 标记 | — | `.nudo/migrate-retired.json` |
-
-## Path A —— 先在 TS 应用旁起步，再退役该包
-
-典型 monorepo：`apps/*` 仍是 TS，`packages/*` 是你想摘掉 `tsc` 的工具层。
-
-1. **范围** — 一个包（CLI、worker、脚本层）。
-2. **观察** — `npx nudojs check packages/tool/src`。读签名；无约束入口显示为 **`any`**。
-3. **契约** — 逻辑优先（`contract --draft --from tests/`）或契约优先（侧车 / `@nudo:contract`）。
-4. **门禁** — 在工作流中对该包路径跑 `nudo check`。
-5. **退役该包** — 对它跑 `migrate status` / `strip` / `verify` / `retire`。不要把 `tsc` 留成永久第二门禁。
-6. **生态** — 仍要给消费方类型时：
+1. **预检声明**（发布类型的包）：趁 `.ts` 还在时先捕获 `.d.ts`；剥离之后 tsc 的声明权威就丢失了。
 
    ```bash
-   npx nudojs export packages/tool/src/index.js --format dts --out packages/tool/dist/types
+   npx nudojs export packages/tool/src/index.ts --format dts --out packages/tool/dist/types
    ```
-7. **IDE** — VS Code / Zed 扩展。
 
-双门禁只应**存在于迁移过程中**——它不是产品终态。
+2. **可选契约草稿**：`npx nudojs contract --from-dts packages/tool/src/index.ts` 产出可审阅的 `@nudo:draft`；把接受的导出自行复制进 `*.nudo.js`。
 
-## Path B —— 「TS 形态」但拒绝永久标注的逻辑
+3. **计划**：`nudo-migrate plan packages/tool/src --out plan.json` 只读，输出稳定的 JSON 信封。
 
-1. 用 `nudo check` 作为门禁后，关掉 `// @ts-check` 压力。
-2. 用**侧车契约**替换 JSDoc 类型表演，只在需要义务处。
-3. 从测试挖调用点（`--from test/`）；接受草稿前 **widen**。
-4. `export` dts **给消费方**，不是你维护的模型。
+4. **应用**：`nudo-migrate apply packages/tool/src` 是 dry-run；加 `--write` 才事务性写入（目标冲突用 `--backup` / `--force`，用 `--out <dir>` 镜像）。写后验证默认运行并在失败时回滚整批写入；`--no-verify` 用于有意跳过。可加 `--tests`、`--dts <dir>`、`--baseline <check.json>` 做额外门禁或迁移前后问题码差异对比：
 
-## 保留手写 .d.ts（逃逸舱） {#keeping-handwritten-dts}
+   ```bash
+   nudo check packages/tool/src --json > pre-check.json
+   nudo-migrate plan packages/tool/src --out plan.json
+   nudo-migrate apply plan.json --write --baseline pre-check.json
+   nudo-migrate verify packages/tool/src --json
+   ```
 
-当包的公开表面就是**类型层工作**——React `props` 体操、以条件/映射类型为 API——Nudo 不要求你翻译它（见[能力边界](./vs-typescript.md#capability-bounds-engine-non-goals)）。受支持的共存面很窄，且逐条实测过：
+5. **独立验证**：`nudo-migrate verify <paths...>` 调用公开的 `nudo check`、可选的逐目标 `nudo test`（`--tests`）和可选的逐目标 `nudo export --format dts --dts-gate on`（`--dts <dir>`）。项目配置会被遵守；严格配置下的 L2 注解差异会连同 `nudo check --profile adoption` / `nudo init` 指引一起报告，绝不静默覆盖配置。`nudo` 不在 `PATH` 或项目 `node_modules/.bin` 时，可设置 `NUDO_BIN`。
+
+6. **手动退役**：验证全绿后，自行删除 `.ts` 源码并更新脚本/依赖。
+
+## 在 TypeScript 包上采用
+
+1. **观察** —— 跑 `npx nudojs check ./my-pkg/src`。读签名；无约束入口是 **`any`**。
+2. **从注解起草契约** —— `npx nudojs contract --from-dts ./my-pkg/src/index.ts` 产出可审阅的 `@nudo:draft`（复制接受进 `*.nudo.js` 前不执法）。手写 `*.nudo.js` 永远优先于草稿。
+3. **实现或精化** —— 在需要义务处加侧车，或用 `--from test/` 接受测试里的调用点证据。
+4. **门禁** —— 在 workflow 里对该包路径跑 `nudo check`。
+5. **发布声明** —— 如果其他包消费类型：
+
+   ```bash
+   npx nudojs export packages/tool/src/index.ts --format dts --out packages/tool/dist/types
+   ```
+
+6. **IDE** —— VS Code / Zed 扩展提供 hover、inlay、CodeLens。
+
+如果类型级工作仍需要 `tsc`，把它保留为独立门禁；用 `nudo.analysis` 划定范围，避免两个工具在同一批文件上打架。见[共存](./coexistence.md)。
+
+## Path B —— 拒绝永远注解的「TS 形」逻辑
+
+1. `nudo check` 进了 CI 后就关掉 `// @ts-check` 压力。
+2. 只在需要义务的地方用**侧车契约**取代 JSDoc 类型戏法。
+3. 从测试里挖调用点（`--from test/`）；接受前先**放宽**草稿。
+4. 为**消费方**导出 dts，而不是当作自己维护的模型。
+
+## 保留手写 .d.ts（逃生口） {#keeping-handwritten-dts}
+
+当包的公开面是**类型级工作** —— React `props` 体操、条件或映射类型即 API —— Nudo 不会要求你翻译它（见[能力边界](./vs-typescript.md#capability-bounds-engine-non-goals)）。支持的是窄而经过验证的共存：
 
 **手写 `.d.ts` 服务 TS 生态消费方；`nudo check` 只门禁 JS。**
 
-| 问题 | 实测答案 | 验证命令 |
-|------|----------|----------|
-| `check` 会碰我的声明文件吗？ | 不会——目录遍历只分析 `.js/.mjs/.ts`；`types/*.d.ts` 不产生任何诊断（fixture 实跑只列出 `src/fixture.js`，`OK`） | `npx nudojs check ./pkg` |
-| 直接传一个进去呢？ | 拒绝，exit 1：`Not an analysis target (need .js/.mjs/.ts, not sidecar/decl/JSX)` | `npx nudojs check types/foo.d.ts` |
-| `export --out` 会覆盖吗？ | 不会——无 `// nudo-export-module:` 标记的同名文件会被拒绝（exit 1 + `fix:` 提示）；nudo 自己生成的文件可原地再生 | `npx nudojs export src/index.js --format dts --out types/` |
-| 声明能起草契约吗？ | 能，且只是草稿：产物为 `@nudo:draft`，**永不参与 check 加载**；把接受的导出复制进 `*.nudo.js` 义务才生效 | `npx nudojs contract --from-dts types/foo.d.ts`（`--write` 在旁边存 `foo.nudo.draft.ts`） |
-| `migrate` 把它们算 TS 债吗？ | 不会——`migrate status` 只统计 `.ts`/`.tsx` 源码，不数 `.d.ts`；`retire` 摘掉的是 tsc，不是你的声明 | `npx nudojs migrate status ./pkg` |
+| 问题 | 已验证答案 | 命令 |
+|----------|-----------------|---------|
+| `check` 会碰我的声明吗？ | 不会 —— 目录遍历只分析 `.js/.mjs/.ts`；`types/*.d.ts` 不产生诊断（夹具运行只列出 `src/fixture.js`，`OK`） | `npx nudojs check ./pkg` |
+| 直接把声明传给它呢？ | 拒绝，exit 1：`Not an analysis target (need .js/.mjs/.ts, not sidecar/decl/JSX)` | `npx nudojs check types/foo.d.ts` |
+| `export --out` 会覆盖它们吗？ | 不会 —— 同名但无 `// nudo-export-module:` marker 的文件被拒绝（exit 1 + `fix:` 提示）；nudo 生成的文件原地重新生成 | `npx nudojs export src/index.js --format dts --out types/` |
+| 声明可以起草契约吗？ | 可以，仅草稿：输出是 `@nudo:draft`，**永不加载进 check**；把接受的导出复制进 `*.nudo.js` 后才生效 | `npx nudojs contract --from-dts types/foo.d.ts`（`--write` 在旁边保存 `foo.nudo.draft.ts`） |
 
-放置规则：手写声明放独立目录（`types/`），`package.json` 的 `"types"` / `exports.types` 指向它；`nudo export --out` 指向**另一个**只放生成物的目录（`dist/types`）——覆盖守卫就永远不必触发。
+放置规则：把手写声明放在自己的目录（`types/`），用 `package.json` `"types"` / `exports.types` 指向它，并让 `nudo export --out` 指向**另一个**仅生成目录（`dist/types`）—— 覆盖守卫就永远不必触发。
 
-Nudo 校验的模型仍是 **Abs + 契约**；手写 `.d.ts` 与生成的 `.d.ts` 同级，是生态出口——永远不是真相源。
+Nudo 检查的模型仍是 **Abs + 契约**；手写 `.d.ts` 是生态输出，与生成的同一层级—— 永远不是真理源。
 
-## 契约审阅清单
+## 审阅清单（契约）
 
-1. **参数** — 调用点形状是证据；公开义务更宽时要 widen。
-2. **返回** — 执法你要的契约，不是每条历史结果。
-3. **Pred** — `number().gt(0)` 参与代数；不是品牌类型。
-4. **any vs unknown** — 无约束入口是 **`any`**；**`unknown` = 推导失败**（引擎债）。
-5. **手写优先** — draft/emit 永不覆盖已接受的 `*.nudo.js`。
+1. **参数** —— 调用点形状是证据；公开义务更宽时放宽。
+2. **返回** —— 写你想执法的契约，不是历史上每一个结果。
+3. **Pred** —— `number().gt(0)` 参与代数；它不是 branded type。
+4. **any vs unknown** —— 无约束入口是 **`any`**；**`unknown` 表示推断失败**（引擎债）。
+5. **手写优先** —— draft/emit 永不覆盖已接受的 `*.nudo.js`。
 
-## 迁移期共存（短命）
+## 共存（短期或长期）
 
 | 规则 | 为什么 |
-|------|--------|
-| 迁移期间每工具一条 CI job | 红绿清晰 |
-| 同一 API 不要同时维护 `interface` 和侧车 | 漂移 |
-| dts export 是生成物 | Abs + 契约才是模型 |
-| 优先 `migrate retire`，不要「永远双跑」 | 双跑是战术，retire 是出口 |
+|------|-----|
+| 两工具都跑时每个工具一个 CI job | 逐包红绿清晰 |
+| 不要同时用 `interface` 与侧车维护同一 API | 漂移 |
+| dts export 是生成产物 | Abs + 契约才是模型 |
+| 共存时用 `nudo.analysis` include/exclude 划定范围 | 避免 `.ts` 上的双重诊断 |
 
-战术生效期间见：[共存](./coexistence.md)。
+细节：[共存](./coexistence.md)。
 
 ## 下一步
 
 - [心智模型](../getting-started/mental-model.md)
-- [错误对照](./error-faces.md)
-- [Nudo vs TypeScript](./vs-typescript.md)
+- [错误对照](./error-faces.md) —— 门禁之后读什么
+- [Nudo 与 TypeScript](./vs-typescript.md) —— 替代 / 不替代地图
 - [快速开始](../getting-started/quick-start.md)
 - [nudo check](./check.md) · [契约](./contract.md)

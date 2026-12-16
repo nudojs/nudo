@@ -21,8 +21,8 @@ import {
   inheritedStaticNamesOf,
   superClauseText,
 } from "./dts-surface-class.ts";
-import { isRuntimeGlobalCtorName } from "./schema-generator.ts";
-import { widenModuleValueAbs, widenParamAbs } from "./dts-widen.ts";
+import { isRuntimeGlobalCtorName } from "./dts-text.ts";
+import { widenForSite } from "./semantic/index.ts";
 import type {
   DtsClassFieldSurface,
   DtsClassSurface,
@@ -33,7 +33,7 @@ import type {
   DtsFunctionProjection,
   DtsModuleExtras,
   DtsModuleProjection,
-} from "./dts-generator.ts";
+} from "./dts-signature.ts";
 
 export function projectModuleDtsInner(
   surface: DtsModuleSurface | undefined,
@@ -73,7 +73,7 @@ export function projectModuleDtsInner(
       const fnValue = values?.get(fn.name);
       if (fnValue?.shape.k === "fn" && projection.lines.length > 0) {
         const form = dtsExportForm(fn.name, surface);
-        const fnMembers = fnNamespaceMemberLinesIr(widenModuleValueAbs(fnValue));
+        const fnMembers = fnNamespaceMemberLinesIr(widenForSite(fnValue, "module"));
         if (fnMembers !== undefined && form.kind !== "none" && form.kind !== "member") {
           const local = form.kind === "named" ? form.exportName : form.localName;
           const keys = fnMembers.map((m) => /var ([\w$]+): /.exec(m)![1]!);
@@ -276,7 +276,7 @@ export function projectModuleDtsInner(
   lines.push(
     ...dtsValueDeclarations(surface, values, declaredLocals, {
       absToType: absToTSTypeIr,
-      widen: widenModuleValueAbs,
+      widen: (a) => widenForSite(a, "module"),
       withContext: withDtsContext,
     }),
   );
@@ -565,7 +565,7 @@ function brandFieldLines(
     // Bug 240：私有字段（`#x`）是 internal 槽 ⇒ 不是用户可见属性 ⇒ 不进类体
     // （与 core 三面同判据）。
     if (isHiddenInternalSlot(k, slot)) continue;
-    out.push({ name: k, type: absToTSTypeIr(widenParamAbs(slot.value)) });
+    out.push({ name: k, type: absToTSTypeIr(widenForSite(slot.value, "param")) });
   }
   return out;
 }

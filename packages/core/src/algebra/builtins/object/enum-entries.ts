@@ -30,18 +30,18 @@ import type { Abs } from "../../abs.ts";
 import { litValue, numLit, strLit, unknown } from "../../abs.ts";
 import { mapEntriesAbs, setElementsAbs } from "../../collections.ts";
 import { undefAbs, applyCallbackValue, validateCallableArg } from "../../hof.ts";
-import { isNullishLitAbs } from "../../surface.ts";
+import { isNullishLitAbs } from "../../state/abs-predicates.ts";
 import { pTrue } from "../../pred.ts";
 import { defaultLeakBudget } from "../../diagnostics/leak.ts";
 import { emptyEnv } from "../../ast-env.ts";
 import { TYPED_ARRAY_ELEMENT } from "../shared.ts";
-import { NudoThrow } from "../../exec/nudo-throw.ts";
-import { errorTypeAbs, recordMayThrow } from "../../exec/may-throw.ts";
+import { NudoThrow } from "../../diagnostics/nudo-throw.ts";
+import { errorTypeAbs, recordMayThrow } from "../../diagnostics/may-throw.ts";
 import { str } from "../shared.ts";
 import { markDomainShared } from "../../len-sharing.ts";
 import { isEnumerableView } from "../invariants.ts";
 // 族 58 · Bug 321/3：原型 brand 的自有键集判定（单一事实源）。
-import { protoOwnKeysOf } from "../../exec/runtime/members.ts";
+import { protoOwnKeysOf } from "../../state/brand-tables.ts";
 
 /**
  * Bug 43：boxed String brand（new String("ab") / Object('ab') 字面量箱）的

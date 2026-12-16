@@ -5,7 +5,7 @@ import { describe, it, expect, afterAll, afterEach } from "vitest";
 import { mkdtempSync, rmSync, writeFileSync, readFileSync, chmodSync, mkdirSync, existsSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname, resolve } from "node:path";
-import { repoRoot, runCliTsx as runCli, writeSrcTsconfig } from "./helpers/run-cli.ts";
+import { runCliTsx as runCli, writeSrcTsconfig } from "./helpers/run-cli.ts";
 import { spawnSync } from "node:child_process";
 import { shouldAnalyzeFile, type PathError } from "@nudojs/service";
 import { collectNudoFiles, collectExternalRecords } from "../commands/shared.ts";
@@ -128,19 +128,18 @@ export function b() { return a(); }
 
 
 // ---------------------------------------------------------------------------
-// rest 参数在 zod / standard 面是**一层**数组
+// rest 参数在 dts 面是**一层**数组
 // ---------------------------------------------------------------------------
-describe("rest 参数在 zod / standard 面是**一层**数组", () => {
+describe("rest 参数在 dts 面是**一层**数组", () => {
 /**
- * `export --format all` 把 rest 参数投影成「**数组的数组**」，
- * 而 dts 面是单数组 ⇒ 同一份产物集里两个方言给出不同的接受集。
+ * rest 参数必须投影成单层数组 `...rest: unknown[]`（不是 `unknown[][]`）。
  *
- * 根因：`observedRestAbs` 按「rest 位之后每个实参一个槽」遍历 `argAbs`，但
- * 入口见证（`entry@`）把剩余参数编码成**一个数组实参** ⇒ 那个数组被当成
- * 「单个 rest 实参」再包一层。
+ * 根因：按「rest 位之后每个实参一个槽」遍历 `argAbs` 时，入口见证（`entry@`）
+ * 把剩余参数编码成**一个数组实参** ⇒ 那个数组会被当成「单个 rest 实参」
+ * 再包一层。
  *
- * 钉：zod / standard 的 rest 槽是**一层**数组（`z.array(z.unknown())` /
- * `{"k":"arr","element":{"k":"unknown"}}`），与 dts 的 `...rest: unknown[]` 同形。
+ * 钉：dts 的 rest 参数是**一层**数组（`...rest: unknown[]`），不是
+ * `...rest: unknown[][]`。
  */
 
 
@@ -156,26 +155,15 @@ afterAll(() => {
 const SRC = "export function withRest(a, ...rest) {\n  return rest.length;\n}\n";
 
 
-  it("zod 入参槽 = z.array(z.unknown())（不是数组的数组）；standard 面 rest 槽节点只有一层 arr（与 dts 的 ...rest: unknown[] 同形）", () => {
+  it("dts 面 rest 参数是单层数组（`...rest: unknown[]`）", () => {
   {
-    const dir = mkdtempSync(join(tmpdir(), "nudo-b026-"));
+    const dir = mkdtempSync(join(tmpdir(), "nudo-b026-dts-"));
     dirs.push(dir);
     writeFileSync(join(dir, "rest.js"), SRC, "utf-8");
-    const r = runCli(["export", join(dir, "rest.js"), "--format", "schema"]);
+    const r = runCli(["export", join(dir, "rest.js"), "--format", "dts"]);
     expect(r.status).toBe(0);
-    expect(r.stdout).toContain("rest: z.array(z.unknown())");
-    expect(r.stdout).not.toContain("z.array(z.array(");
-  }
-  {
-    const dir = mkdtempSync(join(tmpdir(), "nudo-b026-std-"));
-    dirs.push(dir);
-    writeFileSync(join(dir, "rest.js"), SRC, "utf-8");
-    const all = runCli(["export", join(dir, "rest.js"), "--format", "all"]);
-    expect(all.status).toBe(0);
-    // rest 槽恒可选 ⇒ standard 槽带 "optional":true（一层数组不变）
-    expect(all.stdout).toContain('{"key":"rest","node":{"k":"arr","element":{"k":"unknown"}},"optional":true}');
-    expect(all.stdout).not.toContain('{"key":"rest","node":{"k":"arr","element":{"k":"arr"');
-    expect(all.stdout).toContain("...rest: unknown[]");
+    expect(r.stdout).toContain("...rest: unknown[]");
+    expect(r.stdout).not.toContain("...rest: unknown[][]");
   }
 });
 
@@ -574,97 +562,6 @@ describe("-fix --write 不写共享侧车路径", () => {
 
 
 // ---------------------------------------------------------------------------
-// stdout 平铺的顶层标识符互不冲突
-// ---------------------------------------------------------------------------
-describe("stdout 平铺的顶层标识符互不冲突", () => {
-/**
- * `export --format all` 的 stdout 平铺**跨段去重只认「导出声明」**
- * ⇒ 与 zod 段的 `import { z }` / standard 段的非导出 helper 撞名
- * （TS2440 + `z.object` 被解析到用户自己的 `z` ⇒ **语义串味**）。
- *
- * 修法：去重表登记**每一段的全部顶层标识符**（导出声明 + 非导出声明 + import
- * 绑定）；撞名时**工具让位**（import 绑定改名为别名 `z as zZod`，导出名加方言
- * 后缀），用户导出名恒占。
- *
- * 钉：用户导出 `z` 的模块 ⇒ 平铺产物**能过 `tsc --strict`**（rc 0），且用户的
- * `export declare function z` 仍是原名。
- */
-
-
-
-
-
-
-
-const dirs: string[] = [];
-afterAll(() => {
-  for (const d of dirs) rmSync(d, { recursive: true, force: true });
-});
-
-const SRC = "export function z(x) {\n  return x;\n}\nz(1);\n";
-
-/** zod 桩：平铺产物只 import `{ z }`，类型面 any 即可（编译面判的是作用域冲突）。 */
-const ZOD_STUB = "export declare const z: any;\n";
-
-
-  it("用户导出 `z` + zod 段 import ⇒ 产物可编译（tsc --strict rc 0）；用户导出 `__nudoCheck`（standard 段的非导出 helper 同名）⇒ 不重复声明", () => {
-  {
-    const dir = mkdtempSync(join(tmpdir(), "nudo-b075-"));
-    dirs.push(dir);
-    writeFileSync(join(dir, "zname.js"), SRC, "utf-8");
-    mkdirSync(join(dir, "node_modules", "zod"), { recursive: true });
-    writeFileSync(join(dir, "node_modules", "zod", "index.d.ts"), ZOD_STUB, "utf-8");
-    writeFileSync(
-      join(dir, "node_modules", "zod", "package.json"),
-      '{"name":"zod","version":"0.0.0-stub","types":"index.d.ts","main":"index.js"}\n',
-      "utf-8",
-    );
-    writeFileSync(
-      join(dir, "tsconfig.json"),
-      '{"compilerOptions":{"strict":true,"target":"ES2022","module":"ESNext","moduleResolution":"bundler","noEmit":true,"skipLibCheck":true}}\n',
-      "utf-8",
-    );
-
-    const r = runCli(["export", join(dir, "zname.js"), "--format", "all"]);
-    expect(r.status).toBe(0);
-    // 用户的导出名恒占（工具侧让位）
-    expect(r.stdout).toContain("export declare function z(x: number): number;");
-    writeFileSync(join(dir, "out.ts"), r.stdout, "utf-8");
-
-    const tsc = spawnSync(join(repoRoot, "node_modules/.bin/tsc"), ["-p", join(dir, "tsconfig.json")], {
-      cwd: dir,
-      encoding: "utf8",
-    });
-    // 改前：out.ts(4,10) TS2440 + 一片 TS2339（z.object 解析到用户的 z 上）
-    expect(`${tsc.stdout}${tsc.stderr}`).not.toContain("TS2440");
-    expect(`${tsc.stdout}${tsc.stderr}`).not.toContain("TS2339");
-    expect(tsc.status).toBe(0);
-  }
-  {
-    const dir = mkdtempSync(join(tmpdir(), "nudo-b075-helper-"));
-    dirs.push(dir);
-    writeFileSync(
-      join(dir, "helper.js"),
-      "export function __nudoCheck(x) {\n  return x;\n}\n__nudoCheck(1);\n",
-      "utf-8",
-    );
-    const r = runCli(["export", join(dir, "helper.js"), "--format", "all"]);
-    expect(r.status).toBe(0);
-    // helper 在前、用户导出在后 ⇒ 用户侧让位（`Dts` 后缀），helper 只声明一次
-    const helperDecls = (r.stdout.match(/^function __nudoCheck\b/gm) ?? []).length;
-    expect(helperDecls).toBe(1);
-    const nameDecls = (r.stdout.match(/__nudoCheck/g) ?? []).length;
-    expect(nameDecls).toBeGreaterThan(1);
-    // 没有「同名两份顶层声明」：用户导出被改名后不再与 helper 撞名
-    expect(r.stdout).not.toMatch(/^export declare function __nudoCheck\(/m);
-  }
-});
-
-
-});
-
-
-// ---------------------------------------------------------------------------
 // export --format dts · 无证据参数的既定口径
 // ---------------------------------------------------------------------------
 describe("export --format dts · 无证据参数的既定口径", () => {
@@ -954,19 +851,15 @@ export function double(x) {
 
 
 // ---------------------------------------------------------------------------
-// dropped preds 台账标题与内容同源
+// dts 面不携带 dropped preds 台账
 // ---------------------------------------------------------------------------
-describe("dropped preds 台账标题与内容同源", () => {
+describe("dts 面不携带 dropped preds 台账", () => {
 /**
- * `nudo export` 的 stdout `dropped preds` 台账恒称「not projected into
- * zod」⇒ `--format standard`（**根本没产 zod 产物**）也这么写 ⇒ 误导诊断
- * （标题与内容张冠李戴）。
+ * dts 是纯类型投影，谓词不可投影时不产 `dropped preds` 台账；`--format dts`
+ * 的 stdout 不得出现该台账。
  *
- * 机制：台账**标题**取 `effectiveDialect`（`schemaDialectOf` 不看 `_format` ⇒
- * 恒 `"zod"`），而台账**内容**来自 **standard** 面的 dropped 记录 ⇒ 不同源。
- *
- * 修法（stdout 面，S5）：台账标题按**来源面**取名（standard）——zod 模块自己
- * 的台账（模块内注释）仍由 service 侧按 zod 口径出，两处标题不再同名重复。
+ * 钉：带不可投影谓词（`finite()`）的输入用 `--format dts` 导出 ⇒ stdout
+ * 不含 `dropped preds`。
  */
 
 
@@ -993,30 +886,7 @@ function fixture(): string {
   return file;
 }
 
-/** 出现次数。 */
-function count(text: string, pattern: RegExp): number {
-  return (text.match(pattern) ?? []).length;
-}
-
-
-  it("--format standard：台账标题不再宣称 zod（没有 zod 产物）；--format all：zod 台账与 standard 台账各一次（标题不再同名重复）；--format dts：无台账（dts 面不携带 dropped 记录）", () => {
-  {
-    const file = fixture();
-    const r = runCli(["export", file, "--format", "standard"]);
-    expect(r.status).toBe(0);
-    expect(r.stdout).toContain("// dropped preds (not projected into standard):");
-    expect(r.stdout).not.toContain("not projected into zod");
-    // 内容仍在（有损投影的披露通道不能丢）
-    expect(r.stdout).toContain("retFinite");
-    expect(r.stdout).toContain("not projected");
-  }
-  {
-    const file = fixture();
-    const r = runCli(["export", file, "--format", "all"]);
-    expect(r.status).toBe(0);
-    expect(count(r.stdout, /not projected into zod/g)).toBe(1);
-    expect(count(r.stdout, /not projected into standard/g)).toBe(1);
-  }
+  it("--format dts：无台账（dts 面不携带 dropped 记录）", () => {
   {
     const file = fixture();
     const r = runCli(["export", file, "--format", "dts"]);
@@ -1109,118 +979,6 @@ describe("-json 信封的 summary.pathErrors", () => {
 
 
 // ---------------------------------------------------------------------------
-// / `<fn>Input` 的顶层键
-// ---------------------------------------------------------------------------
-describe("/ `<fn>Input` 的顶层键", () => {
-/**
- * `<fn>Input` 的**键语义**在解构形参与普通形参上相反 ⇒
- * `plainInput` 拒绝 `.d.ts` 明文声明的调用形态。
- *
- * **口径已由 修正**：把解构形参整段收进一个以**求值占位**
- * （`_p0`）命名的槽 —— 占位名不是公共名，发布的校验器因此对唯一合法调用报
- * `required@_p0`。现口径：解构形参按**字段名**建顶层键（与 dts 声明的调用形态
- * 同形）；普通形参仍按形参名。
- *
- * 症状：解构形参 `destr({ a, b })` ⇒ `destrInput` 的顶层键是**绑定名**
- * （`{a, b}` = 实参的**值**）；普通形参 `plain(o)` ⇒ 顶层键是**形参名**
- * （`{o: …}` = 实参的**包**）⇒ 同一份导出包里两个函数的 Input 语义相反，而
- * 文档与 dts 面都是「**具名形参**」。
- *
- * 修法：解构形参的字段级契约收进**一个**槽，槽名取**形参名**
- * （`FormalParam.placeholder`，与无契约的解构分支 / 数组解构分支同口径）⇒
- * `<fn>Input` 的顶层键集合 ≡ 形参名集合（字段级槽交给元组合成的那条分支不变）。
- *
- * 钉（三个面同口径 + 顶层键 ≡ 形参名）：
- * - zod：`destrInput` / `plainInput` 的顶层键都是形参名，值都是那个对象的形状；
- * - standard：`destrInput` 的槽节点是**一个**对象槽 `_p0`；
- * - 负控制：数组解构的字段级契约仍是**元组**（口径不变）。
- */
-
-
-
-
-
-
-const dirs: string[] = [];
-afterAll(() => {
-  for (const d of dirs) rmSync(d, { recursive: true, force: true });
-});
-
-const SRC = [
-  "export function destr({ a, b }) { return a + b; }",
-  "export function plain(o) { return o.a + o.b; }",
-  "",
-].join("\n");
-
-const SIDECAR = [
-  'import { fn, number, string, shape } from "@nudojs/core";',
-  "export const destr = fn({ a: number(), b: string() });",
-  "export const plain = fn({ o: shape({ a: number(), b: string() }) });",
-  "",
-].join("\n");
-
-function fixture(extra: Record<string, string> = {}): string {
-  const dir = mkdtempSync(join(tmpdir(), "nudo-b120-"));
-  dirs.push(dir);
-  writeFileSync(join(dir, "lib.js"), SRC, "utf-8");
-  writeFileSync(join(dir, "lib.nudo.js"), SIDECAR, "utf-8");
-  for (const [name, content] of Object.entries(extra)) {
-    writeFileSync(join(dir, name), content, "utf-8");
-  }
-  return dir;
-}
-
-/**
- * 某个 `<fn>Input` 导出的 Standard Schema 节点（`__nudoCheck(<node>, value, …)`
- * 里的那段 JSON）。
- */
-function inputNode(stdout: string, exportName: string): string {
-  const idx = stdout.indexOf(`export const ${exportName} = {`);
-  expect(idx).toBeGreaterThan(-1);
-  const m = /__nudoCheck\((\{.*?\}), value, \[\], issues\)/.exec(stdout.slice(idx));
-  expect(m).not.toBeNull();
-  return m![1]!;
-}
-
-
-  // 口径（覆盖 的槽名部分）：解构形参**没有公共名**，`_p0` 是
-  // 求值占位 ⇒ 公共面只允许源码里写得出来的键。解构形参因此按**字段名**建顶层
-  // 键（= `.d.ts` 明文声明的调用形态 `f({ a, b })`）；普通形参仍按形参名建键。
-  it("zod：解构形参按**字段名**建顶层键（不再是内部占位 `_p0`）；standard：解构形参的顶层槽是字段名（无占位名）；负控制：数组解构的字段级契约仍是元组（Bug 394 口径不变）", () => {
-  {
-    const dir = fixture();
-    const r = runCli(["export", join(dir, "lib.js"), "--format", "schema"]);
-    expect(r.status).toBe(0);
-    expect(r.stdout).toMatch(/export const destrInput = z\.object\(\{ a:/);
-    expect(r.stdout).not.toContain("_p0");
-    // 普通形参：形参名 `o` ⇒ 值是该对象的形状
-    expect(r.stdout).toMatch(/export const plainInput = z\.object\(\{ o: z\.object\(\{ a:/);
-  }
-  {
-    const dir = fixture();
-    const r = runCli(["export", join(dir, "lib.js"), "--format", "standard"]);
-    expect(r.status).toBe(0);
-    expect(inputNode(r.stdout, "destrInput")).toContain('"key":"a"');
-    expect(inputNode(r.stdout, "destrInput")).not.toContain("_p0");
-    expect(inputNode(r.stdout, "plainInput")).toContain('"key":"o","node":{"k":"obj"');
-  }
-  {
-    const dir = fixture({
-      "arr.js": "export function f7([a, b]) { return a; }\n",
-      "arr.nudo.js": 'import { fn, number } from "@nudojs/core";\nexport const f7 = fn({ a: number() }, number());\n',
-    });
-    const r = runCli(["export", join(dir, "arr.js"), "--format", "schema"]);
-    expect(r.status).toBe(0);
-    expect(r.stdout).toContain("z.tuple(");
-  }
-});
-
-
-
-});
-
-
-// ---------------------------------------------------------------------------
 // --from 路径去重
 // ---------------------------------------------------------------------------
 describe("--from 路径去重", () => {
@@ -1258,74 +1016,6 @@ describe("-from 路径去重", () => {
 });
 
 });
-});
-
-
-// ---------------------------------------------------------------------------
-// stdout 跨段改名不碰 schema 里的槽键数据
-// ---------------------------------------------------------------------------
-describe("stdout 跨段改名不碰 schema 里的槽键数据", () => {
-/**
- * `export --format all`（stdout）的跨段改名是**裸文本替换** ⇒ 把
- * standard 段 `{"key":"<形参名>"}` 这个**数据**一并改名 ⇒ 导出的 standard
- * schema 要求一个根本不存在的形参名，与同一产物里的 zod 段 / dts 段结论相反。
- *
- * 根因：`renameIdentifier` 只做标识符边界判断，不区分「绑定名」与「字符串
- * 字面量里的数据」。
- *
- * 修法：改名走**词法感知**的实现（跳过字符串 / 模板 / 注释 / 属性访问 /
- * 对象字面量的键），只改绑定与引用。
- *
- * 钉（形参名与函数名同形的夹具）：standard 段的槽键**仍是原形参名**，导出名
- * 让位为 `<原名>Standard`；zod 段 / dts 段仍用原形参名。
- */
-
-
-
-
-
-
-const dirs: string[] = [];
-afterAll(() => {
-  for (const d of dirs) rmSync(d, { recursive: true, force: true });
-});
-
-const SRC = "export function f1(f1Input) {\n  return f1Input;\n}\n";
-
-
-  it("standard 段的槽键是原形参名（导出名让位，数据不动）；负控制：--out 落盘的 standard 产物槽键同样是原形参名（两条投递路径同结论）", () => {
-  {
-    const dir = mkdtempSync(join(tmpdir(), "nudo-b204-"));
-    dirs.push(dir);
-    writeFileSync(join(dir, "collide.js"), SRC, "utf-8");
-    const r = runCli(["export", join(dir, "collide.js"), "--format", "all"]);
-    expect(r.status).toBe(0);
-
-    // 数据（槽键）保持原形参名 ⇒ 与 zod 段 / dts 段判同一个对象
-    expect(r.stdout).toContain('{"key":"f1Input","node"');
-    expect(r.stdout).not.toContain('"key":"f1InputStandard"');
-    // 导出名照常去重（仍是 `<fn>Input` 让位）
-    expect(r.stdout).toContain("export const f1InputStandard");
-    // zod 段仍用原形参名
-    expect(r.stdout).toContain("export const f1Input = z.object({ f1Input:");
-    // dts 段的形参名不变
-    expect(r.stdout).toContain("export declare function f1(f1Input: unknown): unknown;");
-  }
-  {
-    const dir = mkdtempSync(join(tmpdir(), "nudo-b204-out-"));
-    dirs.push(dir);
-    writeFileSync(join(dir, "collide.js"), SRC, "utf-8");
-    const out = join(dir, "out");
-    const r = runCli(["export", join(dir, "collide.js"), "--format", "standard", "--out", out]);
-    expect(r.status).toBe(0);
-    const name = readdirSync(out).find((f) => f.endsWith(".nudo.standard.ts"));
-    expect(name).toBeDefined();
-    const artifact = readFileSync(join(out, name!), "utf-8");
-    expect(artifact).toContain('{"key":"f1Input","node"');
-  }
-});
-
-
 });
 
 

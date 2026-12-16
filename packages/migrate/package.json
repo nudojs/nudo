@@ -1,0 +1,58 @@
+{
+  "name": "@nudojs/migrate",
+  "version": "0.1.0",
+  "engines": {
+    "node": ">=22"
+  },
+  "description": "Standalone, conservative TypeScript-to-JavaScript migration planner and applier for Nudo projects",
+  "type": "module",
+  "license": "MIT",
+  "keywords": [
+    "nudo",
+    "migrate",
+    "typescript",
+    "javascript"
+  ],
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "bin": {
+    "nudo-migrate": "./dist/cli.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/nudojs/nudo.git",
+    "directory": "packages/migrate"
+  },
+  "homepage": "https://github.com/nudojs/nudo/tree/main/packages/migrate",
+  "bugs": "https://github.com/nudojs/nudo/issues",
+  "publishConfig": {
+    "access": "public",
+    "provenance": true,
+    "registry": "https://registry.npmjs.org"
+  },
+  "dependencies": {
+    "@babel/generator": "^8.1.5",
+    "@babel/parser": "^8.1.5",
+    "@babel/types": "^8.1.5",
+    "@nudojs/core": "workspace:*",
+    "@nudojs/parser": "workspace:*",
+    "@nudojs/service": "workspace:*",
+    "commander": "^15.1.0"
+  },
+  "scripts": {
+    "build": "tsup",
+    "prepublishOnly": "tsup"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11"
+  }
+}

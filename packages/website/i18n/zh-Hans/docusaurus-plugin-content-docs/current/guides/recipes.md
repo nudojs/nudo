@@ -63,10 +63,9 @@ JS 包 → Nudo LSP + `nudo check`。TS 包 → `tsc`。详见：[共存](./coex
 
 ```bash
 npx nudojs export src/api.js --format dts --out dist/types
-npx nudojs export src/api.js --format schema --dialect zod --out dist/schema
 ```
 
-投影是**有损的**；Abs + `nudo check` 仍是真源。指南：[export](./export-ecosystem.md)。
+`.d.ts` 投影是**有损的**；Abs + `nudo check` 仍是真源。指南：[export](./export-ecosystem.md)。
 
 ## 5. Mock 边界 + env
 

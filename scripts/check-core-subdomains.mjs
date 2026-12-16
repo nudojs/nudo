@@ -5,7 +5,9 @@
  * algebra/*.ts files were relocated into six new subdomains by a one-off
  * codemod (795 relative specifiers rewritten mechanically; the codemod itself
  * was retired with the migration). The remaining flat files are the unclassified
- * core kernels (abs.ts / objects.ts / leq.ts / hof.ts / …).
+ * core kernels (abs.ts / objects.ts / leq.ts / hof.ts / …). The runtime-state
+ * subdomain algebra/state/ was added later to hold kernel-safe exec state
+ * (boundary enforced by scripts/check-core-deps.mjs).
  *
  * This gate freezes the remaining flat area and forces NEW modules into an
  * existing subdomain. A further consolidation moves files by hand (the one-off
@@ -25,8 +27,8 @@ const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
 const algebra = join(repoRoot, "packages/core/src/algebra");
 
 const SUBDOMAINS = new Set([
-  "__tests__", "arithmetic", "builtins", "exec", "scan",
-  "check", "format", "contract", "diagnostics", "key",
+  "__tests__", "arithmetic", "builtins", "exec", "state", "scan",
+  "check", "format", "contract", "diagnostics", "key", "generalize",
 ]);
 
 // Frozen after the 2026-11-05 relocation: 93 - 50 moved = 43 remaining.

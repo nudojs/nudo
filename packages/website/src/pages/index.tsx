@@ -17,8 +17,6 @@ import {
   checkHints,
   dtsOutput,
   dtsHints,
-  zodOutput,
-  zodHints,
   beyondExamples,
   adoptSteps,
   trialStats,
@@ -333,13 +331,6 @@ function HeroSection() {
                     ),
                   },
                   {
-                    id: "zod",
-                    label: "export · zod",
-                    content: (
-                      <NudoCode code={zodOutput} language="typescript" hints={zodHints} dense />
-                    ),
-                  },
-                  {
                     id: "dts",
                     label: "export · dts",
                     content: (
@@ -396,7 +387,7 @@ function ProductPath() {
   return (
     <div className="product-path" aria-label={translate({
       id: "homepage.path.aria",
-      message: "Observation check, Contracts contract, ecosystem export, then retire tsc",
+      message: "Observation check, Contracts contract, ecosystem export, then health drift",
     })}>
       <ol className="product-path-list">
         {adoptSteps.map((step) => (
@@ -423,13 +414,13 @@ function DemoSection() {
           <Translate id="homepage.demo.eyebrow">Product path</Translate>
         </p>
         <h2 className="section-title">
-          <Translate id="homepage.demo.title">Observation → Contracts → leave tsc</Translate>
+          <Translate id="homepage.demo.title">Observation → Contracts → Ecosystem</Translate>
         </h2>
         <p className="section-lead">
           <Translate id="homepage.demo.lead">
             Observation: `nudo check` prints signatures and diagnoses entry may-throw. Contracts:
-            sidecar contracts turn call-site facts into L1 obligations. Ecosystem: `export` projects
-            artifacts from Abs. Exit: `migrate retire` — coexistence is not the end state.
+            sidecar contracts turn call-site facts into L1 obligations. Ecosystem: `export` ships
+            `.d.ts` declarations from Abs; IDE and agents read Abs directly.
           </Translate>
         </p>
 
@@ -478,8 +469,7 @@ function DemoSection() {
           <p className="eco-lead">
             <Translate id="homepage.eco.lead">
               The flow is centered on the Abs contract face. `check` only validates. `export`
-              projects `.d.ts` / Zod / Standard Schema / guards from Abs; IDE and agents read Abs
-              directly.
+              projects `.d.ts` declarations from Abs; IDE and agents read Abs directly.
             </Translate>
           </p>
           <div className="eco-grid">

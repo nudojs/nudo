@@ -1,8 +1,6 @@
 /**
  * 工具链接入分册回归：/ （CLI 面）。
  *
- * - `migrate retire` 用 `consumeTscArgv` 重写 tsc 命令短语时吞掉
- * 文件描述符数字（`2>&1` → `>&1`）⇒ 重定向语义静默改变。
  * - `init` 用目录名启发式判「workspace / 容器根」：仅含
  * `services/<pkg>/package.json` 的普通仓被拒写。
  *
@@ -16,57 +14,8 @@ import { tmpProject as mkTmpProject } from "./helpers/tmp-project.ts";
 
 const TMP_PREFIX = "nudo-bugtooling-cli-";
 
-// 缓存开关对 init / migrate 无意义，但显式清空以免继承外部 env 干扰。
+// 缓存开关对 init 无意义，但显式清空以免继承外部 env 干扰。
 const cleanEnv = { NUDO_CACHE_DIR: "", NUDO_CACHE_KEY: "" };
-
-describe("migrate retire 保留 fd 重定向前缀", () => {
-  const dir = mkTmpProject(TMP_PREFIX);
-  writeFileSync(
-    join(dir, "package.json"),
-    JSON.stringify({
-      name: "mig14",
-      version: "1.0.0",
-      scripts: {
-        ci: "tsc --noEmit 2>&1 | tee tsc.log",
-        a: "tsc --noEmit 2>> err.log",
-        b: "tsc --noEmit 3>&1",
-        c: "tsc --noEmit 1> out.log",
-        d: "tsc --noEmit > out.log 2>&1",
-      },
-    }),
-  );
-  const r = runCliTsx(["migrate", "retire", dir, "--dry-run"], { env: cleanEnv });
-
-  it("exit 0 且 dry-run 保留全部 fd 数字（不再吞成 >&1）", { timeout: 120_000 }, () => {
-    expect(r.status).toBe(0);
-    expect(r.stdout).toContain("nudo check . 2>&1 | tee tsc.log");
-    expect(r.stdout).toContain("nudo check . 2>> err.log");
-    expect(r.stdout).toContain("nudo check . 3>&1");
-    expect(r.stdout).toContain("nudo check . 1> out.log");
-    expect(r.stdout).toContain("nudo check . > out.log 2>&1");
-    expect(r.stdout).not.toContain("nudo check .>&1");
-    expect(r.stdout).not.toContain("nudo check .>>");
-  });
-
-  it("含数字的正常位置参数不被当 fd 前缀吃掉（仍按项目路径映射）", { timeout: 120_000 }, () => {
-    const dir2 = mkTmpProject(TMP_PREFIX);
-    writeFileSync(
-      join(dir2, "package.json"),
-      JSON.stringify({
-        name: "pos14",
-        version: "1.0.0",
-        scripts: { build: "tsc --noEmit src2/app.ts" },
-      }),
-    );
-    const r2 = runCliTsx(["migrate", "retire", dir2, "--dry-run"], { env: cleanEnv });
-    expect(r2.status).toBe(0);
-    // `src2/app.ts` 里的 `2` 不是独立 token ⇒ 整段作为位置参数消费，映射成 `.`，
-    // 且不会在 `2` 处断开短语产生 `2>` 重定向残留。
-    expect(r2.stdout).toContain("- tsc --noEmit src2/app.ts");
-    expect(r2.stdout).toContain("+ nudo check .");
-    expect(r2.stdout).not.toContain("2>");
-  });
-});
 
 describe("未声明 workspace 的普通仓 init <dir> 不假拒绝", () => {
   it("仅含 services/api/package.json 的普通仓：init src 写进最近的根 package.json", { timeout: 120_000 }, () => {

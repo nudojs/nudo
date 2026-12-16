@@ -22,6 +22,7 @@
 | `check-aliases.mjs` | `@nudojs/*` workspace 别名漂移门禁（`--write` 重新生成） | `lint:hygiene` |
 | `check-changeset-notes.mjs` | changeset 标注口径门禁 | `lint:hygiene` |
 | `check-core-subdomains.mjs` | `core/algebra` 顶层文件数与子域目录冻结 | `lint:hygiene` |
+| `check-service-emit-deps.mjs` | `service/src/emit` 相对导入零循环 / 零自导入门禁 | `lint:hygiene` |
 | `check-corpus-freshness.mjs` | 真实包语料安装版本 ↔ npm latest 新鲜度提醒 | `docs/check-real-packages.md` 的刷新义务 |
 | `check-diff-face.mjs` | 加法预算门禁（源码净增 / 新增源码与测试文件 + PR 任务书完整性） | `.github/workflows/ci.yml`（pull_request）、`check:diff-face` |
 | `check-external-links.mjs` | 站点外链周检（不进 PR 门禁） | `.github/workflows/docs-links.yml` |
@@ -42,7 +43,6 @@
 | `host-parity.ts` | 宿主间对账矩阵：同一份夹具在 CLI / LSP / agent / vite 四个 dist 上必须同结论（无基线，任一偏离即红） | `host:parity`（`ci.yml`） |
 | `lib/corpus.mjs` | 真实包语料清单单源 | `scan-real-packages.ts`、`check-corpus-freshness.mjs` |
 | `lib/lsp-framing.mjs` | LSP stdio 定长切帧单源 | `packages/lsp/scripts/smoke-stdio.mjs`、`packages/vscode/scripts/smoke.mjs` |
-| `migrate-demo.sh` | `migrating-js` 指南的可运行走查 | `migrate-demo`、`docs/examples/contract-draft/README.md` |
 | `package-vitest-config.mjs` | 包内 vitest 配置的共享实现 | `packages/*/vitest.config.ts` |
 | `run-fs-input-tests.mjs` | 跑 `fs-input-tests.mjs` 清单里的测试 | `test:fs-input`（CI 增量路径） |
 | `scan-real-packages.ts` | 语料包 `nudo check` 扫描报告生成 | `docs/check-real-packages.md` |

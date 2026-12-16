@@ -23,15 +23,16 @@ pnpm run verify:docs      # doc code samples still run
 
 `pnpm run test:local ...` 是本地快车道：dist 落后于非测试源码时才重建（纯测试
 改动跳过），CLI e2e 以 `NUDO_TEST_CLI=dist` 跑（每次 spawn 0.9s → 0.22s），
-worker 数按本机核数取（CI 仍 4）。2026-11-17 实测（16 核）：
+worker 数按本机核数取（CI 仍 4）。耗时沿用 2026-11-17 实测（16 核）；文件 /
+用例数按 2026-12-16 `vitest list --no-staticParse` 实测：
 
 | 命令 | 面 | 用时 |
 |---|---|---|
 | `pnpm run test:local -- --changed` | 变更相关（日常内循环，**含**受影响的 e2e/oracle） | 秒级 |
-| `pnpm run test:local --fast` | PR / main 门禁口径：全量 − e2e − 外部 oracle | ~67s（917 文件 / 11683 用例） |
-| `pnpm run test:local --e2e [-- --changed]` | 进程级 e2e（nightly 口径） | ~40s（58 文件 / 735 用例） |
+| `pnpm run test:local --fast` | PR / main 门禁口径：全量 − e2e − 外部 oracle | ~67s（954 文件 / 13107 用例） |
+| `pnpm run test:local --e2e [-- --changed]` | 进程级 e2e（nightly 口径） | ~40s（53 文件 / 570 用例） |
 | `pnpm run test:local --oracle [-- --changed]` | 外部 oracle（nightly 口径） | ~6s（3 文件 / 20 用例） |
-| `pnpm run test:local` | 全量（预推送自检，含 e2e/oracle） | ~106s（978 文件 / 12438 用例） |
+| `pnpm run test:local` | 全量（预推送自检，含 e2e/oracle） | ~106s（1010 文件 / 13697 用例） |
 
 CI 车道（`NUDO_TEST_CLI=dist`，见 `.github/workflows/ci.yml` 头注）：
 
@@ -41,7 +42,7 @@ CI 车道（`NUDO_TEST_CLI=dist`，见 `.github/workflows/ci.yml` 头注）：
 - nightly / dispatch：全量（含 e2e/oracle）+ 阈值覆盖率 + codecov。
 
 慢通道（2026-11-17 起**只在 nightly / dispatch 与本地对应车道执行**）：
-进程级 e2e（`*.e2e.test.ts`，58 文件 / 735 用例，每条 2–5 次 CLI spawn）与
+进程级 e2e（`*.e2e.test.ts`，53 文件 / 570 用例，每条 2–5 次 CLI spawn）与
 外部 oracle（`*.oracle.test.ts`，真实 npm 包 / `@types` 语料）。快速迭代期
 用单元 + 集成用例作 PR/main 门禁，慢通道由夜间全量兜底。e2e 命名由
 `check-test-structure` 强制（import `helpers/run-cli` 的测试文件必须叫
@@ -55,16 +56,15 @@ harvest/真实包精度面的发布必须本地补 `pnpm run test:local --e2e` /
 耗时用例分层（选面依据，不按文件数看）：
 
 - **unit**：core / service 投影 / env / parser 的引擎与代数断言（单用例多为 ms 级）。
-- **进程级 e2e**：`*.e2e.test.ts`（58 文件，约占测试体时长一半）。
-- **真编译门禁**：`service/emit` 里调 `tscNoEmit` 的 15 个文件（222 用例，真 tsc）。
+- **进程级 e2e**：`*.e2e.test.ts`（53 文件，约占测试体时长一半）。
+- **真编译门禁**：`service/emit` 里调 `tscNoEmit` 的 14 个文件（188 用例，真 tsc）。
 - **外部 oracle**：`*.oracle.test.ts`（`check-real-*` 真实 npm 包 + harvester 真实 `@types`）。
 
-`--changed` 的实际选择面取决于依赖方向（2026-11-17 用 `vitest list --changed`
-实测）：改 `packages/nudojs` 的叶子文件（如 `check-gate-config.ts`）只选
-**19 个文件**；改 `packages/core` 的任意引擎模块（`algebra/term.ts` 加一行
-注释）选中 **904 / 978 文件**（含 40 个 e2e 文件）——CLI / LSP 测试静态
-import 引擎，所以引擎变更下 PR 实际≈全量（e2e/oracle 已在 CI 侧排除，本地
-`--changed` 仍会跑到受影响的慢用例）。
+`--changed` 的实际选择面取决于依赖方向：改 `packages/nudojs` 的叶子文件
+（如 `check-gate-config.ts`）只选少量 CLI 测试；改 `packages/core` 的任意引擎
+模块（`algebra/term.ts` 加一行注释）会选中绝大多数测试文件（含受影响的
+e2e 文件）——CLI / LSP 测试静态 import 引擎，所以引擎变更下 PR 实际≈全量
+（e2e/oracle 已在 CI 侧排除，本地 `--changed` 仍会跑到受影响的慢用例）。
 
 `--fast` 与 `--changed` 互斥（快面排除慢通道，组合会静默漏测）；
 `--fast` / `--e2e` / `--oracle` 三者互斥。
@@ -74,7 +74,7 @@ Also useful:
 ```bash
 pnpm run check <file>     # product gate + signatures on a sample
 pnpm run test:cli <file>  # case reports
-pnpm run nudo -- <args>   # full CLI (contract / export / health / migrate)
+pnpm run nudo -- <args>   # full CLI (contract / export / health / init)
 pnpm run lint:website     # docs site types
 ```
 
@@ -125,8 +125,9 @@ BDD 口径落在 vitest 树上：
 
 ### 回归测试：按模块/不变量归属，不按缺陷编号拆文件
 
-`packages/**/__tests__/` 现有 1043 个测试相关 `.ts`（978 个入口 + 65 个
-harness/helper），`*.part.ts` = 0。**2026-11-15 起不再有缺陷编号命名**：历史
+`packages/**/__tests__/` 现有 1062 个测试相关 `.ts`（997 个入口 + 65 个
+harness/helper；另有 `packages/website/tests/` 13 个入口，全仓共 1010 个入口），
+`*.part.ts` = 0。**2026-11-15 起不再有缺陷编号命名**：历史
 1360 个 `*-bug-NNN-*` 已改为 `<domain>-<特性>.test.ts`（旧 `--` 分隔亦已清除），命名门禁
 （`scripts/check-test-names.mjs`，挂在 `lint:hygiene`）拒绝新增此类文件名。
 **巨型 e2e 套件按面拆分，不要聚合成单文件**：vitest 以文件为并行粒度（1 文件
@@ -149,48 +150,17 @@ harness/helper），`*.part.ts` = 0。**2026-11-15 起不再有缺陷编号命�
   布局 / native oracle）；跨模块产品契约（CLI exit code / dts）。
 - 表 / 镜像 / 注册表类根因必须同时补**完整性/漂移门禁**（枚举发射点或键集，
   新成员未入表即红），不要只补样例。
-- **按族收敛入口已对 21 个族启用**：`scripts/aggregate-tests.mjs` 把同族
-  `*-bug-NNN-*.test.ts` 原地改名为 `*.part.ts`，由 `zz-agg-<族>.test.ts` import，
-  vitest 入口从 N 降到 1。2026-11-05 全量试点（20 族 / 1329 文件）曾暴露
-  **模块共享污染**（同一入口内的 part 共享模块实例 ⇒ 全局注册表 / oracle /
-  缓存互相影响，新增 15 条失败）并整体回滚；随后按静态特征分级：
-  **S**（无 `vi.mock` / 无模块级可变态 / 无 registry 写入）、
-  **M**（fs / `process` 写入均成对复位）、
-  **R**（模块级 `vi.mock`、共享 memo 复位覆盖率低、`vi.hoisted` 单例）。
-  逐族 `--apply --only <group-key>` 验证后启用 S 2 + M 9 + 首批 3 = **14 族，
-  410 文件 → 14 入口**（全仓 vitest 入口 2005 → 1769）；
-  `tsconfig.test-lint.json` 已纳入 `*.part.ts`。
-  **2026-11-06 再启用 2 个 R 级族**：脚本新增第 5 条 guard（模块级
-  `vi.mock` / `vi.hoisted` 自动排除，如 `service-bug-045` 保留独立入口）与
-  `--revert-only <key>` 单族回退；`vscode-host-stub.ts::makeExtensionContext`
-  补 activate 前的注册表面复位。`vscode/.../lsp` 6 + `service/.../service` 114
-  = **120 文件 → 2 入口**（全仓 1769 → 1651），逐族验证 0 新增失败。
-  **2026-11-15 收口剩余 4 个 R 级族**：core 314 + eval 145 + misc 22 + lsp 141
-  + cli 154 = **776 个 part → 81 个入口**（`--max-parts 10` 切分），逐族全绿；
-  历史「共享 memo / registry / stub」污染在统一复位（`resetEngineCaches`）后
-  未复现。全仓入口 1744 → 1049（含 113 个 `zz-agg` 入口）。大族必须继续按
-  `--max-parts 10` 切分，不要一次性整族单入口聚合（单入口会钉死 shard）。
-  **纪律**：① 每次 `--apply` 必须带 `--only <完整 key>`（不带会一次性套用
-  全部剩余族，`--only` 是**精确 key 相等**，不是目录前缀）；② `--revert`
-  是**全局**的且忽略 `--only`（会还原全部已启用族）——单族回退用
-  `node scripts/aggregate-tests.mjs --revert-only <完整 key>`（2026-11-06 新增：
-  只还原该族 part + 删除该族入口，其余族不动，不必手工 `git mv`）；
-  ③ 大族（≥50 文件）单入口验证带
-  `NODE_OPTIONS=--max-old-space-size=8192`（与 `pnpm test` 同口径）；
-  ④ 单跑某条用例用 `pnpm vitest run <聚合入口> -t "<case name>"`；
-  ⑤ 脚本会**自动排除**模块级 `vi.mock` / `vi.hoisted` 文件（worker 级注册会
-  串到同入口其它 part），这类文件保留独立入口，不要手工塞回。
-  ⑥ 大族入口单个文件耗时过长时，用
-  `node scripts/aggregate-tests.mjs --split <完整 key> --max-parts 10` 拆成
-  多个 `zz-agg-<族>-N.test.ts`（只重排 import，不重命名 part）。Vitest 的
-  `--shard` 按文件 hash + **等文件数**切分，不按时长——一个 400s 的入口会
-  钉死整个 shard。2026-11-09 已对 `nudojs` / `migrate` / `emit` 三个大族启用。
+- **测试入口保持独立文件，不再按族聚合**：历史上的 `*.part.ts` / `zz-agg-*`
+  聚合已全部还原为模块套件（当前 `*.part.ts` = 0、`zz-agg-*` = 0）。全量试点
+  曾暴露同一入口共享模块实例的污染（全局注册表 / oracle / 缓存互相影响），
+  且单入口会钉死 shard；`scripts/aggregate-tests.mjs` 仅保留作手动 codemod，
+  不进入常规流程。新增或整理测试时继续按模块拆在独立文件里，大套件按面拆分。
 - **全仓基线对比（按宿主）**：宿主面（`Float16Array` / ES 全局清单）、`fs.watch`
   事件数与临时路径归一化会随平台 / Node 大版本漂移，基线按
   `<platform>/<node major>`（如 `darwin/22`、`linux/24`）分桶，固化在
   `tmp/test-baseline-failures.json`（本地生成，不入库）。全量跑完用
   `pnpm run test:baseline -- /tmp/nudo-test.log` 对比**当前宿主**的桶：**新增失败一律判红**，
-  基线项偶尔不出现只告警（flaky 不制造假红）。修好某条或聚合改了文件名后
+  基线项偶尔不出现只告警（flaky 不制造假红）。修好某条或测试改名后
   跑 `pnpm run test:baseline -- --update /tmp/nudo-test.log` 只重写当前宿主条目；
   未登记宿主当空基线（任何失败都是新增，先跑全量再 `--update`）。
 - **金标不合并**：`check-recall-gold` / real-package zero-FP / 差分语料保持独立——
@@ -219,7 +189,7 @@ A static import scan over `packages/**/src` will flag these root `devDependencie
 
 | Dep | Real consumer | Gate that goes red when removed |
 |---|---|---|
-| `ms` | [`docs/examples/retire-real/after`](./docs/examples/retire-real/) — the fixture declares `ms` in its own `package.json` but is never installed; `resolveNpmJsEntry` walks up the directory tree and resolves to the root `node_modules/ms` | `pnpm run verify:examples` / `verify:docs` — the `retire-real` fixture's check signature degrades to `unknown` (pinned output goes red) |
+| `ms` | [`packages/harvester/src/__tests__/harvest-auto.oracle.test.ts`](./packages/harvester/src/__tests__/harvest-auto.oracle.test.ts) — the oracle test imports `ms`; resolution reaches the root `node_modules/ms` | `pnpm run test` (harvester oracle) — the import cannot resolve |
 | `semver`, `yargs`, `commander` | `benchmark/oss/packages.mts` `OSS_PACKAGES` corpus — `resolvePackageRoot` resolves package roots via `require.resolve` from `packages/core/src`, reachable only through the root `node_modules` | `pnpm run benchmark` / `benchmark:gate` — corpus packages fail to resolve |
 
 `commander` is additionally a declared dependency of `packages/nudojs` (that copy is visible); the root copy serves the benchmark corpus. Before removing any root `devDependency`, grep `docs/examples/` fixtures' `package.json` files and `benchmark/` corpora, not just `packages/**/src`.

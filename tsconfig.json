@@ -12,6 +12,18 @@
     },
     {
       "path": "packages/service"
+    },
+    {
+      "path": "packages/guard"
+    },
+    {
+      "path": "packages/schema"
+    },
+    {
+      "path": "packages/standard"
+    },
+    {
+      "path": "packages/migrate"
     }
   ]
 }

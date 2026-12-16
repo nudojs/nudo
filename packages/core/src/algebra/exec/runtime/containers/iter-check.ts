@@ -3,7 +3,9 @@
  *
  * 从 iterate.ts 抽出；依赖 iterate 的可迭代性守卫与内建精确条目表。
  */
-import { builtinExactIterableElems, guardIterable, $arrRest } from "./iterate.ts";
+import { builtinExactIterableElems } from "./iterable-capability.ts";
+import { guardIterable } from "./iterable-guard.ts";
+import { $arrRest } from "./spread-rest.ts";
 import {
   collectionElementJoin,
   collectionExactLen,
@@ -16,11 +18,11 @@ import {
   matchIterElements,
   replayGenDeferred,
   userIterOf,
-} from "../../match-iter.ts";
+} from "../../../state/match-iter.ts";
 import { $arr } from "./arr-make.ts";
 import { $get } from "./member.ts";
 import { $call } from "../../call.ts";
-import { asAbsVal, litTruth, undef } from "../state.ts";
+import { asAbsVal, litTruth, undef } from "../../../state/runtime-state.ts";
 import { errorTypeAbs } from "../../may-throw.ts";
 import {
   USER_ITER_MAX_STEPS,

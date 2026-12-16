@@ -20,7 +20,7 @@
  */
 import type { Abs } from "../../abs.ts";
 import { abs } from "../../abs.ts";
-import { litAbsFromJs } from "./state.ts";
+import { litAbsFromJs } from "../../state/runtime-state.ts";
 
 /** 宿主 Symbol 命名空间：属性名 → 真 symbol（well-known 全集） */
 const HOST_SYMBOLS: ReadonlyMap<string, symbol> = (() => {

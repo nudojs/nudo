@@ -74,14 +74,14 @@ Deeper: [Abs](../concepts/abs.md) · [Abstract interpretation](../concepts/abstr
 1. **Call sites are evidence.** More real calls → signatures closer to runtime.
 2. **`any` ≠ `unknown`.** `any` = unconstrained entry (you may refine it). `unknown` = inference failed (engine debt).
 3. **Contracts are obligations, not annotations.** Constraints participate in algebra — they are not intent written in comments.
-4. **Projections are not the source of truth.** `.d.ts` / schemas are lossy views of Abs; Abs from execution is the truth.
+4. **Projections are not the source of truth.** `.d.ts` is a lossy view of Abs; Abs from execution is the truth.
 
 ## What you can ignore for now
 
 - Abs algebra details — [Abs](../concepts/abs.md) when you want `--abs`
 - Harvest / env internals — [Dependency types](../guides/env-harvest.md)
-- Export dialects — only when a consumer needs `.d.ts` or validators
-- Migrating off `tsc` — [Nudo vs TypeScript](../guides/vs-typescript.md) · [Migrate from TypeScript](../guides/migrating-from-typescript.md)
+- `.d.ts` export — only when a consumer needs declarations
+- TypeScript input — [Nudo vs TypeScript](../guides/vs-typescript.md) · [Migrate from TypeScript](../guides/migrating-from-typescript.md)
 
 ## Next
 

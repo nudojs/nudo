@@ -47,16 +47,19 @@ import {
 } from "../../builtins.ts";
 import { makeMapAbs, makeSetAbs, ctorArgDefinitelyInvalid, makeWeakCollectionAbs } from "../../collections.ts";
 import { typedArrayElementOf, numPrim } from "../../builtins/shared.ts";
-import { $set, asAbsVal, callAtFunctionBoundary, clearStaleTermPred, NudoThrow } from "../runtime.ts";
-import { pushCtorFrame, popCtorFrame, withNewTargetReset, throwStrictWrite } from "../runtime/state.ts";
+import { $set } from "../runtime/containers/guarded-entry.ts";
+import { asAbsVal, callAtFunctionBoundary, clearStaleTermPred, NudoThrow } from "../../state/runtime-state.ts";
+import { pushCtorFrame, popCtorFrame, withNewTargetReset, throwStrictWrite } from "../../state/runtime-state.ts";
 import { $call, routeApplyThrows } from "../call.ts";
 // 直连 calls.ts（不经 barrel）：原单文件（declare.ts）拓扑中本导入伴随
 // 「模块体加载期即回调 setter」的 vite SSR barrel 再导出陷阱注释——构造期
 // 代码移入本文件后沿用直连口径（与 invoke-arr.ts 的同类注释同源）。
 import { evalEnterCall, evalExitCall, evalTruncatedAbs, isHostGlobalFn, blockHostSideEffect } from "../calls.ts";
 import { getFnImpl, absFunction, hostFnCtorFacet, isAbsApplyResult } from "../../abs-fn.ts";
-import { isDefinitelyUndefinedAbs } from "./this-member.ts";
-import { proxyPartsOf, proxyTrapOf } from "../match-iter.ts";
+import { isDefinitelyUndefinedAbs } from "./value-predicates.ts";
+import { bindCtorFacetOf } from "./facets.ts";
+export { type BindCtorFacet, markBindCtorFacet, bindCtorFacetOf, deleteProtoMethod } from "./facets.ts";
+import { proxyPartsOf, proxyTrapOf } from "../../state/match-iter.ts";
 import { errorTypeAbs, recordMayThrow } from "../may-throw.ts";
 import {
   registerEvalClass,
@@ -69,12 +72,12 @@ import {
   resolveChainSpec,
   classNameOfValue,
   type EvalClassSpec,
-} from "../class-registry.ts";
+} from "../../state/class-registry.ts";
 // BUG-188：绑定级原型身份（类规格 → 原型 brand）直连 ctor 叶子。
 import { protoBrandForSpec } from "../../builtins/ctor.ts";
 import { rebrandClassAbs } from "./rebrand.ts";
 import { ARRAY_PROTO_METHOD_NAMES } from "../member-diag.ts";
-import { getProtoMethodDispatch } from "../hooks.ts";
+import { getProtoMethodDispatch } from "../../state/hooks.ts";
 import { notePendingSuper, clearPendingSuper, superCalledFor } from "../super-access.ts";
 
 /** 类值/实例 → 定义 spec 的身份查询（BUG-172：侧表在 class-registry.ts） */
@@ -96,30 +99,6 @@ function isDeclaredClassValue(v: object): boolean {
  *   index.ts + core/src/index.ts 导出）⇒ 不加 `construct` 成员；改用模块级
  *   WeakMap 侧表承载「bind 产物可构造」，零公共类型面改动。
  */
-export type BindCtorFacet = {
-  /** 新实例的 brand 名（取自绑定目标——原生实例属目标构造器）。
-   *  惰性求值：伪父名注册 / 空 spec 注册的副作用不进 bind 期。 */
-  instName: () => string;
-  /** 新实例的 [[Prototype]]（绑定目标的 prototype 载体；不可知时 undefined） */
-  proto: () => Abs | undefined;
-  /** [[Construct]]：以新实例为 this、绑定实参前置调目标构造器 */
-  construct: (instance: Abs, args: Abs[]) => Abs;
-};
-
-const bindCtorFacets = new WeakMap<object, BindCtorFacet>();
-
-/** 登记 bind 产物的构造 facet（invoke.ts 的 bind 臂调用） */
-export function markBindCtorFacet(fn: Abs, facet: BindCtorFacet): void {
-  if (!fn || typeof fn !== "object") return;
-  bindCtorFacets.set(fn as object, facet);
-}
-
-/** 读 bind 产物的构造 facet（非 bind 产物 ⇒ undefined） */
-export function bindCtorFacetOf(fn: Abs): BindCtorFacet | undefined {
-  if (!fn || typeof fn !== "object") return undefined;
-  return bindCtorFacets.get(fn as object);
-}
-
 /**
  * Bug 250：原生 [[Construct]] 的返回值判定——「返回值是 Object 就用它」。
  *
@@ -303,13 +282,6 @@ export function findMethod(
  * 存在理由。原生 `delete` 的返回值恒 true（与是否命中无关），故本函数只
  * 报告「是否确有该方法条目」。
  */
-export function deleteProtoMethod(ctorName: string, key: string): boolean {
-  const spec = getEvalClass(ctorName);
-  if (!spec?.methods || !Object.hasOwn(spec.methods, key)) return false;
-  delete spec.methods[key];
-  return true;
-}
-
 /**
  * Bug 260：类值 **own 静态槽**（静态字段 `static m = 2` / 动态写 `C.m = v`）。
  *

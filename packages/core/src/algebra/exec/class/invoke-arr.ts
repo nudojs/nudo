@@ -18,7 +18,9 @@ import { joinAbs, canonicalArrayIndex, getSlot } from "../../objects.ts";
 import { markLiveContainer } from "../runtime/containers/obj.ts";
 import { fromIdxAbs } from "../../builtins.ts";
 import { markDomainShared } from "../../len-sharing.ts";
-import { $lit, $arrMutContainer, $narrowTypeOf, callAtFunctionBoundary } from "../runtime.ts";
+import { $lit, callAtFunctionBoundary } from "../../state/runtime-state.ts";
+import { $arrMutContainer, toIOI, sortTupleAbs } from "../runtime/containers/arr-methods.ts";
+import { $narrowTypeOf } from "../runtime/narrow.ts";
 import { callHostGlobalFn } from "../calls.ts";
 import { getFnImpl, fnTypePredicateOf } from "../../abs-fn.ts";
 import { collectionIteratorAbs, abstractSeqIteratorAbs } from "../../builtins.ts";
@@ -36,7 +38,7 @@ import {
   validateCallableArg,
   validateIndexArg,
 } from "../../hof.ts";
-import { toIOI, sortTupleAbs } from "../runtime/containers.ts";
+
 // Bug 270/1051：ToIntegerOrInfinity 实参的「缺省 / 显式 undefined」第三态
 // （toIOI 把两者都折成 undefined）与 splice/toSpliced 的删除窗口单一实现。
 // 类型与函数直连 arr-methods.ts（不经 containers barrel）——避免扩大 core
@@ -56,7 +58,7 @@ import { defaultLeakBudget } from "../../diagnostics/leak.ts";
 import { pTrue } from "../../pred.ts";
 import { errorTypeAbs, recordMayThrow } from "../may-throw.ts";
 import { isNullishLitAbs } from "../../surface.ts";
-import { NudoThrow } from "../runtime.ts";
+import { NudoThrow } from "../../state/runtime-state.ts";
 import { toIntegerOrInfinityLit } from "../../methods.ts";
 // Bug 198：数组迭代器的 live 视图类型（CollectionLiveEntries——与 Map/Set 的
 // 集合 live 视图同款协议：take / takeAll / rest）。类型直连（不经 barrel），

@@ -5,13 +5,13 @@ import type { Abs } from "../abs.ts";
 import { abs, strLit, unknown } from "../abs.ts";
 import { objOf, isNullProtoObj, getProtoAbs, getInstanceProto } from "../objects.ts";
 import { markClassValue, classNameOfValue } from "../class-mark.ts";
-import { getEvalClass, lookupClassValue, BUILTIN_ERROR_SUPER, fnProtoOf, classSpecOfAbs, type EvalClassSpec } from "../exec/class-registry.ts";
+import { getEvalClass, lookupClassValue, BUILTIN_ERROR_SUPER, fnProtoOf, classSpecOfAbs, type EvalClassSpec } from "../state/class-registry.ts";
 import { pTrue } from "../pred.ts";
 import { str, noBody, typedArrayElementOf } from "./shared.ts";
 import { OBJECT_PROTO_NAMES } from "../object-proto-names.ts";
 import { absFunction } from "../abs-fn.ts";
 import { setPropFlags } from "./invariants.ts";
-import { protoBrandOwnStringKeys } from "../exec/runtime/brand-tables.ts";
+import { protoBrandOwnStringKeys } from "../state/brand-tables.ts";
 
 const builtinCtorByName = new Map<string, Abs>();
 const builtinCtorByAbs = new WeakMap<object, string>();

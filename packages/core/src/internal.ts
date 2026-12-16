@@ -120,7 +120,7 @@ export {
   isCapabilityDeniedNodeModule,
   nodeModuleCapability,
   setCapabilityMode,
-} from "./algebra/exec/capabilities.ts";
+} from "./algebra/state/capabilities.ts";
 export {
   type LoadDepsFingerprint, extractAllLoadSpecs, loadModuleDepsFingerprint,
   beginDepFingerprintEpoch, endDepFingerprintEpoch,
@@ -141,6 +141,15 @@ export {
   // 的本地名归一到导出名（engine machinery——产品面走 localNamedExports）
   exportedNameOfLocal
 } from "./algebra/contract/contract.ts";
+// Analysis-scoped contract resolution session: core check/scan/generalize share
+// one cache per analysis; hosts doing multi-file analysis can reuse the same
+// API instead of re-resolving effectiveContract per file/function.
+export {
+  type ContractFileFingerprints, type ContractResolution,
+  ContractSession, currentContractSession, registerContractFingerprints,
+  resolveEffectiveContract, resolveEffectiveContractWithDiags,
+  runWithContractSession, withContractSession,
+} from "./algebra/contract/session.ts";
 
 // derivation sessions + rendering experiments
 export {
@@ -315,28 +324,36 @@ export {
   type SymbolId,
   type UnnamedExportMember,
 } from "./algebra/scan/semantic-index.ts";
-// ADR 0001 阶段 1 切片 4.1：Evidence 只读面 + 发布门影子双读。
+// ADR 0001 阶段 1：Evidence 只读面。
 // 仍经 internal 通道；`.` 产品面不泄漏（§10 决议 3）。
 export {
   declaredOf,
   degradedOf,
   observedOf,
-  publishBlockedBy,
   resolvePublicType,
   type Evidence,
   type ModuleForm,
   type PublicName,
 } from "./algebra/diagnostics/evidence.ts";
+// Canonical degradation taxonomy (contract evidence / surface degradation /
+// explain families) shared with export diagnostics and hosts.
 export {
-  comparePublishGates,
+  CONTRACT_EVIDENCE_CODES,
+  SURFACE_DEGRADED_CODES,
+  isContractEvidenceCode,
   isDegradedCode,
-  recordPublishGateShadow,
-  setPublishGateShadow,
-  takePublishGateShadow,
-  type PublishGateShadow,
-  type RawDiagnostic,
-} from "./algebra/diagnostics/evidence-shadow.ts";
-
+} from "./algebra/diagnostics/degradation.ts";
+// 入口证据优先级（declared > observed join > degraded）：service semantic 层
+// 曾本地定义；现为 core 共享原语，供 check / contract / service dts 面消费。
+export {
+  resolveEntryAbs,
+  resolveEntryEvidence,
+  safeObservedJoin,
+  type AbsEvidence,
+  type AbsProvenance,
+  type EntryAbsInput,
+  type EntryAbsResolution,
+} from "./algebra/contract/entry-evidence.ts";
 export {
   buildEntryDomain,
   entryIsolationOf,

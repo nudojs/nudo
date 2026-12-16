@@ -2,7 +2,7 @@
  * 模块套件：dts 投影面（声明形态 × 可编译性 × 负控制）。
  */
 import { describe, it, expect } from "vitest";
-import { abs, num, objOf, type Abs, localNamedExports, str, lit, v, formatAbs } from "@nudojs/core";
+import { abs, num, objOf, type Abs, localNamedExports, str, v, formatAbs } from "@nudojs/core";
 import { dtsModuleSurface, projectFunctionDts, projectModuleDts, generateDts, type DtsContractFace } from "../dts-generator.ts";
 import { absToDtsTypeText as absToTSType, WELL_KNOWN_SYMBOLS } from "../dts-type.ts";
 import { WELL_KNOWN_SYMBOLS as CORE_WELL_KNOWN_SYMBOLS } from "@nudojs/core/internal";
@@ -10,7 +10,6 @@ import { classMemberEntryPartsOf, memberKeyText } from "../dts-text.ts";
 import { tscDeclaration, tscNoEmit } from "./dts-tsc.ts";
 import { analyzeFile } from "@nudojs/service";
 import type { AnalysisResult, FunctionAnalysis } from "../../analyzer-types.ts";
-import { absToSchemaSource } from "../schema-generator.ts";
 
 /**
  * 模块套件：dts 投影面（声明形态 × 可编译性 × 负控制）。
@@ -1418,39 +1417,6 @@ describe("ABS-03 重载集 → TS 调用签名对象", () => {
   });
 });
 
-describe("ABS-03 schema 数值界投影", () => {
-  it("可表达的 gt/ge 下界与 le/lt 上界生成检查；不可表达的关系（x > y）诚实省略界（不回退成假精确）", () => {
-  {
-    const entry = abs(
-      { k: "prim", type: "number" },
-      v("x"),
-      {
-        op: "and",
-        args: [
-          { op: "ge", a: v("x"), b: lit(0) },
-          { op: "lt", a: v("x"), b: lit(10) },
-        ],
-      },
-      "path",
-    );
-    const src = absToSchemaSource(entry);
-    expect(src).toContain(".gte(0)");
-    expect(src).toContain(".lt(10)");
-  }
-  {
-    const entry = abs(
-      { k: "prim", type: "number" },
-      v("x"),
-      { op: "gt", a: v("x"), b: v("y") },
-      "path",
-    );
-    const src = absToSchemaSource(entry);
-    expect(src).not.toContain(".gt(");
-    expect(src).toContain("number");
-  }
-});
-
-});
 });describe("类成员 / 模块声明的形态覆盖", () => {
   const dtsOf = (src: string): string => {
     const result = analyzeFile("/test/member-forms.ts", src);

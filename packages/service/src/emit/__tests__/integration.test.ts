@@ -1,15 +1,8 @@
 import { describe, it, expect, beforeEach } from "vitest";
 import { formatShape } from "@nudojs/core";
-import {
-  generateGuardFunctionFromAbs,
-  absToSchemaSource,
-} from "@nudojs/service/emit";
 import { absToDtsTypeText as absToTSType } from "../dts-type.ts";
 import { generateDts } from "../dts-generator.ts";
 import { analyzeFile, resetAllAnalysisCaches } from "@nudojs/service";
-
-/** Abs 的 number prim 域 = 全部 JS number（含 NaN / ±Infinity）⇒ zod 侧放宽 */
-const WIDE_NUMBER = "z.number().or(z.nan()).or(z.literal(Infinity)).or(z.literal(-Infinity))";
 
 // 用例级缓存隔离：整文件分析管线背后的会话级缓存
 // （analysisFileCache / evalRunCache / fnAnalysisCache / absModuleCache / core memo）清空。
@@ -37,19 +30,6 @@ function process(x) {
     expect(result.functions[0].cases).toHaveLength(2);
     expect(result.functions[0].combinedAbs).toBeDefined();
 
-    // Verify Zod generation for each case result
-    const zodSchema0 = absToSchemaSource(result.functions[0].cases[0].abs);
-    expect(zodSchema0).toBeTruthy();
-    expect(typeof zodSchema0).toBe("string");
-
-    const zodSchema1 = absToSchemaSource(result.functions[0].cases[1].abs);
-    expect(zodSchema1).toBeTruthy();
-
-    // Verify guard generation
-    const guard = generateGuardFunctionFromAbs("isProcessOutput", result.functions[0].cases[0].abs);
-    expect(guard).toContain("function isProcessOutput");
-    expect(guard).toContain("export function");
-
     // Verify DTS generation
     const dts = generateDts(result);
     expect(dts).toContain("export declare function process");
@@ -74,105 +54,9 @@ function double(x) {
     expect(fn.cases).toHaveLength(1);
     expect(formatShape(fn.cases[0].abs)).toBe("number");
 
-    // Zod schema should produce a valid number schema
-    // （Abs number prim 域含 NaN / ±Infinity ⇒ zod 侧放宽）
-    const zod = absToSchemaSource(fn.cases[0].abs);
-    expect(zod).toBe(WIDE_NUMBER);
-
-    // Guard should check typeof
-    const guard = generateGuardFunctionFromAbs("isDoubleOutput", fn.cases[0].abs);
-    expect(guard).toContain('typeof data === "number"');
-
     // DTS should have a single declaration line
     const dts = generateDts(result);
     expect(dts).toContain("export declare function double(x: number): number;");
-  });
-});
-
-describe("integration: Zod schema generation", () => {
-  it("generates Zod schemas from inferred object types", () => {
-    const source = `
-/**
- * @nudo:case "test" ({ name: "Alice", age: 30 })
- */
-function getUser(config) {
-  return config;
-}
-`;
-    const result = analyzeFile("/test/user.js", source);
-    const fn = result.functions[0];
-    const zod = absToSchemaSource(fn.cases[0].abs);
-
-    expect(zod).toContain("z.object");
-    expect(zod).toContain("name");
-    expect(zod).toContain("age");
-  });
-
-  it("generates Zod schemas for union return types", () => {
-    const source = `
-/**
- * @nudo:case "string" (string())
- * @nudo:case "number" (number())
- */
-function parse(x) {
-  if (typeof x === "string") return x;
-  return x;
-}
-`;
-    const result = analyzeFile("/test/parse.js", source);
-    const fn = result.functions[0];
-
-    // Each case should produce a valid Zod schema
-    expect(absToSchemaSource(fn.cases[0].abs)).toBe("z.string()");
-    expect(absToSchemaSource(fn.cases[1].abs)).toBe(WIDE_NUMBER);
-
-    // Combined type should produce a union schema
-    const combinedZod = absToSchemaSource(fn.combinedAbs!);
-    expect(combinedZod).toContain("z.union");
-  });
-});
-
-describe("integration: guard generation", () => {
-  it("generates guards for complex inferred types", () => {
-    const source = `
-/**
- * @nudo:case "test" ([1, "two", true])
- */
-function identity(x) {
-  return x;
-}
-`;
-    const result = analyzeFile("/test/tuple.js", source);
-    const fn = result.functions[0];
-    const guard = generateGuardFunctionFromAbs("isTuple", fn.cases[0].abs);
-
-    expect(guard).toContain("export function isTuple");
-    expect(guard).toContain("Array.isArray");
-    expect(guard).toContain("data.length === 3");
-    // Literal values produce equality checks, not typeof checks
-    expect(guard).toContain("data[0] === 1");
-    expect(guard).toContain('data[1] === "two"');
-    expect(guard).toContain("data[2] === true");
-  });
-
-  it("generates guards for object return types", () => {
-    const source = `
-/**
- * @nudo:case "test" ({ id: 1, active: true })
- */
-function getRecord(x) {
-  return x;
-}
-`;
-    const result = analyzeFile("/test/record.js", source);
-    const fn = result.functions[0];
-    const guard = generateGuardFunctionFromAbs("isRecord", fn.cases[0].abs);
-
-    expect(guard).toContain("export function isRecord");
-    expect(guard).toContain('typeof data === "object"');
-    expect(guard).toContain("data !== null");
-    expect(guard).toContain("data.id");
-    expect(guard).toContain("data.active");
   });
 });
 
@@ -268,10 +152,6 @@ function passThrough(x) {
     expect(fn.cases).toHaveLength(2);
     expect(formatShape(fn.cases[0].abs)).toBe("42");
     expect(formatShape(fn.cases[1].abs)).toBe("number");
-
-    // Zod should produce valid schemas for both
-    expect(absToSchemaSource(fn.cases[0].abs)).toBe("z.literal(42)");
-    expect(absToSchemaSource(fn.cases[1].abs)).toBe(WIDE_NUMBER);
   });
 });
 

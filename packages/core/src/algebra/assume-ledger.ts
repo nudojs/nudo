@@ -12,9 +12,12 @@
  * 内部模块：不进任何 barrel（零新增公共导出）。
  */
 import type { Pred } from "./pred.ts";
+import { createScopedStateSlot } from "./collector-scope.ts";
 
-/** 本轮（动态域内）被消费的用户引理前提（按对象身份去重） */
-let consumed: Pred[] = [];
+/** 本轮（动态域内）被消费的用户引理前提（按对象身份去重；分析作用域隔离） */
+const consumedSlot = createScopedStateSlot<Pred[]>({
+  init: () => [],
+});
 
 /**
  * 记账：某条用户引理前提**真的产出了界**（消费点调用）。
@@ -23,12 +26,13 @@ let consumed: Pred[] = [];
  * le 原子）做交集判定 ⇒ 只认「这条引理」被消费过，不认「函数上有这条引理」。
  */
 export function noteAssumeConsumed(premise: Pred): void {
+  const consumed = consumedSlot.get();
   if (!consumed.includes(premise)) consumed.push(premise);
 }
 
 /** 本轮消费快照（check 面取；对象身份即引理身份） */
 export function assumeConsumed(): readonly Pred[] {
-  return consumed;
+  return consumedSlot.get();
 }
 
 /**
@@ -55,20 +59,23 @@ export type ConsumedInvariantSpec = {
   value: number;
 };
 
-let consumedInvariants: ConsumedInvariantSpec[] = [];
+const consumedInvariantsSlot = createScopedStateSlot<ConsumedInvariantSpec[]>({
+  init: () => [],
+});
 
 /** 记账：某条 `@nudo:invariant` spec 真的在循环 join/宽化位产出了界 */
 export function noteInvariantConsumed(spec: ConsumedInvariantSpec): void {
+  const consumedInvariants = consumedInvariantsSlot.get();
   if (!consumedInvariants.includes(spec)) consumedInvariants.push(spec);
 }
 
 /** 本轮不变式消费快照（check 面取；对象身份即 spec 身份） */
 export function invariantConsumed(): readonly ConsumedInvariantSpec[] {
-  return consumedInvariants;
+  return consumedInvariantsSlot.get();
 }
 
 /** 清账（check 面：每个函数的种子求值前清 ⇒ 上一函数的消费不串台） */
 export function resetAssumeConsumed(): void {
-  consumed = [];
-  consumedInvariants = [];
+  consumedSlot.set([]);
+  consumedInvariantsSlot.set([]);
 }

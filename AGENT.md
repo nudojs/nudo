@@ -1,16 +1,16 @@
 # AGENT.md
 
-<!-- CLI semantics: docs/design/cli-semantics.md — primary verbs check/test/contract/export/health. migrate = one-way TypeScript retirement gate (status|strip|verify|retire), not a primary verb. Harvest is not a product verb. -->
+<!-- CLI semantics: docs/design/cli-semantics.md — primary verbs check/test/contract/export/health; init is setup. Harvest is not a product verb. -->
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
 ## What is Nudo
 
-Nudo is a type inference engine for JavaScript powered by abstract interpretation. The **type system is Abs** (`shape × term × pred × conf`) — types are computable values with constraints that participate in algebra (`x>0` ⇒ `x+1>1`). There is no second IR: production analysis is **Abs-native**, and dts/LSP/serialization consume Abs directly through one-way, lossy extensional rendering (`formatShape`, `absToTSType`, `absToSchemaSource` / `projectAbsToSchema`).
+Nudo is a type inference engine for JavaScript powered by abstract interpretation. The **type system is Abs** (`shape × term × pred × conf`) — types are computable values with constraints that participate in algebra (`x>0` ⇒ `x+1>1`). There is no second IR: production analysis is **Abs-native**, and dts/LSP/serialization consume Abs directly through one-way, lossy extensional rendering (`formatShape`, `absToTSType`).
 
 Users annotate JS with `@nudo:` directives. Source-level contracts use `@nudo:contract` + `*.nudo.js` templates (constraint-builder grammar: `number()`, `lit()`, `shape()`, `union()`, …). `@nudo:case` is debug / `nudo test` / LSP scenario only — not the contract product. Case args use concrete values or constraint builders.
 
-Product CLI face (`docs/design/cli-semantics.md`): primary verbs are `check` / `test` / `contract` / `export` / `health` — Day0 = `check` + `test`; Day1 = `contract` + `check`; ecosystem = `export`. `migrate` is a one-way TypeScript retirement gate (`status|strip|verify|retire`), not a primary verb. Observation is check signatures + test case reports + IDE. Entry unconstrained params display as **`any`**; true **`unknown`** means inference failure.
+Product CLI face (`docs/design/cli-semantics.md`): primary verbs are `check` / `test` / `contract` / `export` / `health`, with `init` as the setup verb — Day0 = `check` + `test`; Day1 = `contract` + `check`; ecosystem = `export`. Observation is check signatures + test case reports + IDE. Entry unconstrained params display as **`any`**; true **`unknown`** means inference failure.
 
 ## Development Commands
 
@@ -24,7 +24,7 @@ pnpm run lint           # Type-check all packages (tsc --noEmit -p tsconfig.lint
 pnpm run check:diff-face  # 加法成本门禁（净增/新增源码或测试文件 → 任务书理由；默认 base origin/main）
 pnpm run check <file>   # gate + signatures (Day 0 / CI)
 pnpm run test:cli <file>  # case reports (call@/entry@ + debug witnesses)
-pnpm run nudo -- <args>  # full CLI (contract / export / health / migrate / …)
+pnpm run nudo -- <args>  # full CLI (contract / export / health / init / …)
 pnpm run docs:dev       # Docs dev (en) — http://localhost:3000/nudo/
 pnpm run docs:dev:zh    # Docs dev (zh-Hans) — http://localhost:3000/nudo/zh-Hans/
 pnpm run docs:build     # Docs production build (en + zh-Hans)
@@ -33,7 +33,7 @@ pnpm run docs:serve     # Serve production build (both locales)
 
 > **Build before test.** Always `pnpm run build` before `pnpm run test` (CI does the same). Vitest aliases packages to `src`, but `@nudo:env` dynamic imports resolve `@nudojs/*` through package.json `exports` to `dist/` — without a build those imports fail.
 >
-> `pnpm run test` is **vitest** (package tests), not the CLI case reporter — that is `test:cli`. Product CLI surface: `check` / `test:cli` / `nudo -- contract|export|health|migrate`.
+> `pnpm run test` is **vitest** (package tests), not the CLI case reporter — that is `test:cli`. Product CLI surface: `check` / `test:cli` / `nudo -- contract|export|health|init`.
 >
 > Docusaurus `start` serves **one locale per process**. Default `docs:dev` is English only, so `/nudo/zh-Hans/` will 404 until you run `docs:dev:zh` (or `docs:build` + `docs:serve`).
 >
@@ -63,8 +63,8 @@ Product CLI lives in `packages/nudojs` (published as `nudojs`, bin `nudo`). The 
 | `packages/core` | **Type system**: algebra/Abs (term, pred, check, leq, exec/transpile, surface, arithmetic), format (extensional rendering), environment, refinements, contract (sidecar/effectiveContract/projection) |
 | `packages/parser` | Babel-based parser; extracts function-scoped `@nudo:` directives from JSDoc |
 | `packages/service` | Analysis core: analyzer orchestration, Abs-native evaluator, session caches |
-| `packages/service` (…/emit) | Emit products are `@nudojs/service/emit` (contract/dts/schema/guard/case) |
-| `packages/nudojs` | The `nudo` CLI (check/test/contract/export/health/migrate), published as `nudojs` |
+| `packages/service` (…/emit) | Emit products are `@nudojs/service/emit` (contract/dts/case) |
+| `packages/nudojs` | The `nudo` CLI (check/test/contract/export/health/init), published as `nudojs` |
 | `packages/lsp` | IDE surface (hover/completions/semantic tokens) + LSP server |
 | `packages/env` | ES / Web / Node API type definitions (`@nudojs/env`) |
 | `packages/harvester` | Harvest `@types` → Abs env (env-package authoring + analysis auto-fill; not a CLI verb) |
@@ -83,7 +83,7 @@ Product CLI lives in `packages/nudojs` (published as `nudojs`, bin `nudo`). The 
 
 **Type system core** (`core/src/algebra`): Abs = shape × term × pred × conf. Term is abstract value identity (lit/var/app); Pred is constraint relative to term; conf is exact/path/widened/partial/opaque. Primary entrypoints: `checkSource` (refinement gate), `analyzeFn` / `runTranspiled` (Abs evaluation), `leqAbs` (structural assignability), `generalizeFromAst` (symbolic α). See `docs/design/kernel-merge.md`.
 
-**Extensional rendering** (`core/src/algebra/format.ts`): `formatShape` (display strings), `formatAbs` (lossless). One-way projections: `absToTSType` / `absToSchemaSource` / `projectAbsToSchema` / guard generators consume Abs directly. Nothing reads a projection back.
+**Extensional rendering** (`core/src/algebra/format.ts`): `formatShape` (display strings), `formatAbs` (lossless). One-way projections (`absToTSType` and the dts generator) consume Abs directly. Nothing reads a projection back.
 
 **Parser** (`parser`): Uses `@babel/parser` with TypeScript+JSX plugins. Extracts function/file directives: `@nudo:case` (debug witnesses), `@nudo:mock`, `@nudo:pure`, `@nudo:skip`, `@nudo:sample`, `@nudo:env`, `@nudo:mock-module`, `@nudo:as`, `@nudo:replace`. Type expressions parse via `parseCaseArgExpr` only (constraint builders + concrete literals; no `T.*`). File-level `@nudo:import`, function-level `@nudo:contract`, function-level `@nudo:assume <name> <= <name>` (user lemma premises over params or top-level locals, #152 — cross-variable bounds for relational div/sub folding, `nudo:assume-invalid`/`nudo:assume-relied` diagnostics), and function-level `@nudo:invariant <name><path> <rel> <number>` (loop-carried bound lemmas over params or top-level locals, #176 — enforced at loop join/widen on the binding pack, `nudo:invariant-invalid`/`nudo:invariant-relied` diagnostics) are parsed in **core** (`algebra/refine.ts`), not the parser package.
 

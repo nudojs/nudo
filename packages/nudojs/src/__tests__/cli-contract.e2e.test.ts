@@ -1,8 +1,8 @@
 /**
- * 模块套件：CLI 契约/守卫/health 协议面。
+ * 模块套件：CLI 契约/health/导出面协议面。
  *
- * 14 个原 part/entry 的用例按命令面归并：contract 装载/冲突/参数/返回契约、
- * guard 三面一致性、health 漂移、abs 侧车。缺陷编号只保留在 it 标题。
+ * 用例按命令面归并：contract 装载/冲突/参数/返回契约、health 漂移、
+ * export 导出面闸门、abs 侧车。缺陷编号只保留在 it 标题。
  */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { mkdtempSync, readFileSync, writeFileSync, rmSync, mkdirSync, existsSync } from "node:fs";
@@ -303,8 +303,8 @@ describe("多 .d.ts 合并草稿逐导出点名接受目标", () => {
 describe("export — 契约合取不可满足时报错退出（）", () => {
 /**
  * 契约**合取不可满足**（源码 `@nudo:contract` 与同名侧车约束互相
- * 矛盾）时，export 面照样发布产物：zod 面只编码了**一半**契约（源码侧那条
- * 约束被丢掉），消费方拿到一个**永远校验不过**的输入校验器；stderr 零提示。
+ * 矛盾）时，export 面照样发布 dts 产物：产物只编码了**一半**契约（源码侧那条
+ * 约束被丢掉），与 `nudo check` 的裁决矛盾；stderr 零提示。
  *
  * 根因：export 面不看契约冲突（`nudo:contract-conflict` 只在 check 面产出）。
  *
@@ -352,7 +352,7 @@ export function f(x) {
     const dir = mkdtempSync(join(tmpdir(), "nudo-bug625-"));
     writeConflictFixture(dir);
 
-    const r = runCli(["export", join(dir, "conflict.js"), "--format", "all"]);
+    const r = runCli(["export", join(dir, "conflict.js"), "--format", "dts"]);
     expect(r.status).toBe(1);
     expect(r.stderr).toContain("nudo:contract-conflict");
     // 真实诊断带上函数名与冲突的参数位
@@ -367,7 +367,7 @@ export function f(x) {
     writeConflictFixture(dir);
 
     const out = join(dir, "out");
-    const r = runCli(["export", join(dir, "conflict.js"), "--format", "all", "--out", out]);
+    const r = runCli(["export", join(dir, "conflict.js"), "--format", "dts", "--out", out]);
     expect(r.status).toBe(1);
     expect(r.stderr).toContain("nudo:contract-conflict");
     expect(existsSync(out)).toBe(false);
@@ -396,13 +396,13 @@ describe("export — 有参数契约无返回契约的返回面（族 17 · S1 �
  * 有**参数契约、无返回契约**时，返回面回退到**无约束**的 `entry@`
  * 观测（缺 dts 面的种子重算）⇒ 返回位毫无信息，且与 dts / check 面矛盾。
  *
- * 症状（改前）：`@nudo:contract x num`（无返回契约）的函数，zod 面的
- * `<fn>Output` = `z.union([z.number()…, z.string()])`（**无约束入口**观测）
- * 而 dts 面（做了契约种子重算）是 `g(x: number): number` ⇒ 两个产物面矛盾，
- * 运行时校验器还会拒掉合法返回值。
+ * 症状（改前）：`@nudo:contract x num`（无返回契约）时，统一返回面直接取
+ * `fn.combinedAbs`（无约束入口观测）⇒ 返回域退成无约束观测，而不是按参数
+ * 契约种子重算出的 `g(x: number): number`。
  *
- * 根因（族 17 · S1）：`export/contract-face.ts` 的统一返回面在无返回契约时直接
- * 取 `fn.combinedAbs`（无约束入口观测），没有走 dts 面的**契约域种子重算**。
+ * 根因（族 17 · S1）：`emit/semantic/contract-entry.ts`（CLI 经
+ * `export/contract-face.ts` 兼容转出）的统一返回面在无返回契约时直接取
+ * `fn.combinedAbs`（无约束入口观测），没有走 dts 面的**契约域种子重算**。
  *
  * 修法（族 17 · S1）：无返回契约但**有参数契约**时，先用契约参数作种子重算
  * 一次返回位（与 dts 面 / check 面同一条路径），重算失败才回落观测面。
@@ -431,25 +431,7 @@ function fixture(files: Record<string, string>): string {
 const NUM = `export const num = { __nudoConstraint: true, prim: "number", preds: [] };\n`;
 
 
-  it("zod 返回面不再是「无约束入口」观测（不再是 number | string）", () => {
-    const dir = fixture({
-      "c612.nudo.js": NUM,
-      "paronly612.js": [
-        `/// @nudo:import { num } from "./c612.nudo.js"`,
-        `/** @nudo:contract x num */`,
-        `export function g(x) { return x + 1; }`,
-        ``,
-      ].join("\n"),
-    });
-    const r = runCliTsx(["export", join(dir, "paronly612.js"), "--format", "schema"]);
-    expect(r.status).toBe(0);
-    expect(r.stdout).toContain("gOutput");
-    // 契约域种子重算 ⇒ 返回位是 number（改前是无约束入口观测 number | string）
-    expect(r.stdout).not.toContain("z.string()");
-    expect(r.stdout).toContain("z.number()");
-  }, 30000);
-
-  it("dts 面与 zod 面同口径（返回位都是契约域的 number）", () => {
+  it("dts 返回位是契约域的 number（不是无约束入口观测 number | string）", () => {
     const dir = fixture({
       "c612b.nudo.js": NUM,
       "paronly612b.js": [
@@ -459,7 +441,7 @@ const NUM = `export const num = { __nudoConstraint: true, prim: "number", preds:
         ``,
       ].join("\n"),
     });
-    const r = runCliTsx(["export", join(dir, "paronly612b.js"), "--format", "all"]);
+    const r = runCliTsx(["export", join(dir, "paronly612b.js"), "--format", "dts"]);
     expect(r.status).toBe(0);
     expect(r.stdout).toContain("export declare function g(x: number): number;");
   }, 30000);
@@ -472,8 +454,8 @@ const NUM = `export const num = { __nudoConstraint: true, prim: "number", preds:
 describe("export — 侧车装载失败时报错退出（）", () => {
 /**
  * 侧车（`*.nudo.js`）装载失败时，export 面**静默降级**：契约整条
- * 丢失 ⇒ 产物面把「未申报」当「无约束」发布（zod 面落 `z.unknown()`），而
- * stderr **零提示**、exit 0 ⇒ 消费方拿到一份比「没有契约」更危险的校验器。
+ * 丢失 ⇒ 产物面把「未申报」当「无约束」发布（dts 形参/返回落 `unknown`），而
+ * stderr **零提示**、exit 0 ⇒ 产出与声明契约矛盾的声明。
  *
  * 根因：export 面不看 check 面的 `nudo:contract-load` 诊断 ⇒ 装载失败无人上屏。
  *
@@ -515,7 +497,7 @@ export function f(a) {
     const dir = mkdtempSync(join(tmpdir(), "nudo-bug610-"));
     writeBrokenSidecarFixture(dir);
 
-    const r = runCli(["export", join(dir, "badload.js"), "--format", "all"]);
+    const r = runCli(["export", join(dir, "badload.js"), "--format", "dts"]);
     expect(r.status).toBe(1);
     expect(r.stderr).toContain("nudo:contract-load");
     // 真实原因上屏（侧车路径 + 失败原因）
@@ -530,7 +512,7 @@ export function f(a) {
     writeBrokenSidecarFixture(dir);
 
     const out = join(dir, "out");
-    const r = runCli(["export", join(dir, "badload.js"), "--format", "all", "--out", out]);
+    const r = runCli(["export", join(dir, "badload.js"), "--format", "dts", "--out", out]);
     expect(r.status).toBe(1);
     expect(r.stderr).toContain("nudo:contract-load");
     expect(existsSync(out)).toBe(false);
@@ -557,8 +539,8 @@ export function f(a) {
 describe("export — 契约形参名与形参表不匹配时报错退出（）", () => {
 /**
  * 契约形参名与声明形参表**对不上**时，export 面照样发布产物
- * （zod 面把契约位的名字原样搬进 `<fn>Input` ⇒ 消费方拿到一个**参数名与函数
- * 签名不一致**的校验器），且 stderr **一个字都没有**。
+ * （产物把契约位的名字原样发布 ⇒ 声明的参数名与函数签名不一致），且 stderr
+ * **一个字都没有**。
  *
  * 根因：export 面不看 check 面的契约一致性诊断（`nudo:contract-param-mismatch`
  * 只在 check 面产出）⇒ 契约与产物面对不上时无人上屏。
@@ -596,7 +578,7 @@ export function g(y) {
       "utf-8",
     );
 
-    const r = runCli(["export", join(dir, "mismatch.js"), "--format", "all"]);
+    const r = runCli(["export", join(dir, "mismatch.js"), "--format", "dts"]);
     expect(r.status).toBe(1);
     expect(r.stderr).toContain("nudo:contract-param-mismatch");
     // 真实诊断带上函数名与错位的形参名
@@ -629,7 +611,7 @@ export function g(y) {
     );
 
     const out = join(dir, "out");
-    const r = runCli(["export", join(dir, "mismatch.js"), "--format", "all", "--out", out]);
+    const r = runCli(["export", join(dir, "mismatch.js"), "--format", "dts", "--out", out]);
     expect(r.status).toBe(1);
     expect(r.stderr).toContain("nudo:contract-param-mismatch");
     expect(existsSync(out)).toBe(false);
@@ -638,284 +620,13 @@ export function g(y) {
 });
 
 // ---------------------------------------------------------------------------
-// guard 面消费契约返回域（不再按单次 case 字面量收窄）
+// export 面守导出面闸门（内部函数不出现在产物）
 // ---------------------------------------------------------------------------
-describe("guard 面消费契约返回域（不再按单次 case 字面量收窄）", () => {
+describe("export 面守导出面闸门（内部函数不出现在 dts 产物）", () => {
 /**
- * `nudo export --format guard` 忽略**契约返回域**，按单次 case 字面量出守卫。
- *
- * 症状（改前）：函数声明了 `@nudo:contract return unit01`（返回域 = number
- * 区间 [0,1]），同一文件 `@nudo:case` 见证返回 `0.5` ⇒ guard 生成
- * `return data === 0.5;` —— 一个对**所有合法返回值**（0.7 / 0 / 1）都会拒绝的
- * 守卫；而同一次导出的 zod 面按契约投影（`z.number().gte(0).lte(1)`）⇒ 两个
- * 产物面口径分裂。
- *
- * 根因：guard 分支另起炉灶取**观测** Abs（`fn.combinedAbs ?? asserted[0]?.abs`），
- * 完全绕开调度器已算好的统一返回面 `outputAbs`（契约面优先）。
- *
- * 修法（族 17 · S2）：`export/guard-face.ts` 的 `guardFaceChunk` 改为消费调度器
- * 传入的**统一返回面**（`outputAbs`）⇒ 与 zod / standard / dts 三个面同口径。
- *
- * 注：夹具的实现**满足**返回契约（返回 0.5，契约域 = number [0,1]）⇒ 契约面
- * 是出口域；若实现**违约**（返回域与实现矛盾），族 17 · S1 的违约复核
- * （）会让**四个面**一起回落实现实际的返回形态（那时不存在跨面分裂）。
- *
- * runner 注：spawn 型 CLI 子进程对 @nudojs/* 的解析不经 vitest 别名 ⇒ 子进程
- * cwd 下的 tsconfig.json paths（绝对路径指向 src）保证测试面与本仓 src 一致。
- */
-
-
-
-
-
-
-const dirs: string[] = [];
-afterAll(() => {
-  for (const d of dirs) rmSync(d, { recursive: true, force: true });
-});
-
-/** 子进程 tsx 用 tsconfig：@nudojs/* → 仓内 src（vitest 别名的子进程面） */
-const SRC_TSCONFIG = `${JSON.stringify(
-  {
-    compilerOptions: {
-      paths: {
-        "@nudojs/core": [`${repoRoot}packages/core/src`],
-        "@nudojs/core/exec": [`${repoRoot}packages/core/src/algebra/exec/index.ts`],
-        "@nudojs/core/internal": [`${repoRoot}packages/core/src/internal.ts`],
-        "@nudojs/parser": [`${repoRoot}packages/parser/src`],
-        "@nudojs/service": [`${repoRoot}packages/service/src`],
-        "@nudojs/service/emit": [`${repoRoot}packages/service/src/emit/index.ts`],
-        "@nudojs/service/evaluator": [`${repoRoot}packages/service/src/evaluator/evaluator-api.ts`],
-        "@nudojs/env/es": [`${repoRoot}packages/env/src/es.ts`],
-        "@nudojs/env/web": [`${repoRoot}packages/env/src/web.ts`],
-        "@nudojs/env/node": [`${repoRoot}packages/env/src/node.ts`],
-        "@nudojs/harvester": [`${repoRoot}packages/harvester/src`],
-      },
-    },
-  },
-  null,
-  2,
-)}\n`;
-
-/** 建夹具目录（tsconfig.json + 源文件），返回目录路径 */
-function fixtureDir(files: Record<string, string>): string {
-  const dir = mkdtempSync(join(tmpdir(), "nudo-bug-599-"));
-  dirs.push(dir);
-  writeFileSync(join(dir, "tsconfig.json"), SRC_TSCONFIG, "utf-8");
-  for (const [name, content] of Object.entries(files)) {
-    writeFileSync(join(dir, name), content, "utf-8");
-  }
-  return dir;
-}
-
-/**
- * 夹具：返回契约 = number 区间 [0,1]（`unit01`），实现返回 0.5（**满足**契约）。
- *
- * 改前 guard = `data === 0.5`（观测字面量）；改后 = 契约域
- * （`data >= 0 && data <= 1`）。
- */
-const CONTRACT_RETURN_FILES = {
-  "tpl.nudo.js": `export const unit01 = number().ge(0).le(1);\n`,
-  "lib.js": [
-    `/// @nudo:import { unit01 } from "./tpl.nudo.js"`,
-    ``,
-    `/**`,
-    ` * @nudo:case "c" (0.5) => 0.5`,
-    ` * @nudo:contract return unit01`,
-    ` */`,
-    `export function clamp01(x) {`,
-    `  return 0.5;`,
-    `}`,
-    ``,
-  ].join("\n"),
-};
-
-
-  it("guard 不再收窄成观测字面量（改前：data === 0.5）", () => {
-    const dir = fixtureDir(CONTRACT_RETURN_FILES);
-    const r = runCliTsx(["export", "lib.js", "--format", "guard"], { cwd: dir });
-    expect(r.status).toBe(0);
-    expect(r.stdout).toContain("export function isclamp01Output");
-    expect(r.stdout).not.toContain("data === 0.5");
-    // 契约域 = number [0,1] ⇒ 守卫按区间判定
-    expect(r.stdout).toContain("data >= 0");
-    expect(r.stdout).toContain("data <= 1");
-  }, 30000);
-
-  it("guard 与 zod 面同一出口域（zod = 契约域，guard = 契约域）", () => {
-    const dir = fixtureDir(CONTRACT_RETURN_FILES);
-    const guard = runCliTsx(["export", "lib.js", "--format", "guard"], { cwd: dir });
-    const schema = runCliTsx(["export", "lib.js", "--format", "schema"], { cwd: dir });
-    // zod 面（契约域）：Output = number [0,1]
-    expect(schema.stdout).toContain("export const clamp01Output = z.number()");
-    expect(schema.stdout).toContain(".gte(0)");
-    expect(schema.stdout).toContain(".lte(1)");
-    // guard 面（契约域）：同一出口域，不再是单点字面量
-    expect(guard.stdout).not.toContain("data === 0.5");
-    expect(guard.stdout).toContain("data >= 0");
-    expect(guard.stdout).toContain("data <= 1");
-  }, 30000);
-
-});
-
-// ---------------------------------------------------------------------------
-// guard 面与 zod 面同一出口域（同一次导出、同一裁决）
-// ---------------------------------------------------------------------------
-describe("guard 面与 zod 面同一出口域（同一次导出、同一裁决）", () => {
-/**
- * `nudo export` 的 **guard 面无视契约**：守卫取「单次调用点字面量」
- * 而 zod / standard 取「契约域」⇒ 同一次导出里两个面**对同一个值给出相反裁决**。
- *
- * 症状（改前，夹具 = 返回契约 number[0,1] + case 见证 0.5）：
- * zod 面 → `clamp01Output = z.number().gte(0).lte(1)`（契约域）
- * guard 面 → `return data === 0.5;`（观测字面量）
- * ⇒ 值 0.7：zod **接受**、guard **拒绝**（同一命令、同一个函数、同一个值）。
- *
- * 根因：guard 分支取**观测** Abs（`fn.combinedAbs ?? asserted[0]?.abs`），
- * 绕开调度器已算好的统一返回面 `outputAbs`（契约面优先）。
- *
- * 修法（族 17 · S2）：`export/guard-face.ts` 的 `guardFaceChunk` 消费调度器传入
- * 的 `outputAbs` ⇒ guard 与 zod / standard / dts 三个面同一出口域。
- *
- * 本钉把「同一次导出、两个面、同一个值」的裁决**真的跑一遍**（把生成的守卫
- * 去掉类型标注后用 `new Function` 求值），而不是只比字符串。
- *
- * runner 注：spawn 型 CLI 子进程对 @nudojs/* 的解析不经 vitest 别名 ⇒ 子进程
- * cwd 下的 tsconfig.json paths（绝对路径指向 src）保证测试面与本仓 src 一致。
- */
-
-
-
-
-
-
-const dirs: string[] = [];
-afterAll(() => {
-  for (const d of dirs) rmSync(d, { recursive: true, force: true });
-});
-
-/** 子进程 tsx 用 tsconfig：@nudojs/* → 仓内 src（vitest 别名的子进程面） */
-const SRC_TSCONFIG = `${JSON.stringify(
-  {
-    compilerOptions: {
-      paths: {
-        "@nudojs/core": [`${repoRoot}packages/core/src`],
-        "@nudojs/core/exec": [`${repoRoot}packages/core/src/algebra/exec/index.ts`],
-        "@nudojs/core/internal": [`${repoRoot}packages/core/src/internal.ts`],
-        "@nudojs/parser": [`${repoRoot}packages/parser/src`],
-        "@nudojs/service": [`${repoRoot}packages/service/src`],
-        "@nudojs/service/emit": [`${repoRoot}packages/service/src/emit/index.ts`],
-        "@nudojs/service/evaluator": [`${repoRoot}packages/service/src/evaluator/evaluator-api.ts`],
-        "@nudojs/env/es": [`${repoRoot}packages/env/src/es.ts`],
-        "@nudojs/env/web": [`${repoRoot}packages/env/src/web.ts`],
-        "@nudojs/env/node": [`${repoRoot}packages/env/src/node.ts`],
-        "@nudojs/harvester": [`${repoRoot}packages/harvester/src`],
-      },
-    },
-  },
-  null,
-  2,
-)}\n`;
-
-/** 建夹具目录（tsconfig.json + 源文件），返回目录路径 */
-function fixtureDir(files: Record<string, string>): string {
-  const dir = mkdtempSync(join(tmpdir(), "nudo-bug-613-"));
-  dirs.push(dir);
-  writeFileSync(join(dir, "tsconfig.json"), SRC_TSCONFIG, "utf-8");
-  for (const [name, content] of Object.entries(files)) {
-    writeFileSync(join(dir, name), content, "utf-8");
-  }
-  return dir;
-}
-
-/** 夹具：返回契约 = number[0,1]；实现返回 0.5（满足契约 ⇒ 契约面是出口域） */
-const FILES = {
-  "tpl.nudo.js": `export const unit01 = number().ge(0).le(1);\n`,
-  "lib.js": [
-    `/// @nudo:import { unit01 } from "./tpl.nudo.js"`,
-    ``,
-    `/**`,
-    ` * @nudo:case "c" (0.5) => 0.5`,
-    ` * @nudo:contract return unit01`,
-    ` */`,
-    `export function clamp01(x) {`,
-    `  return 0.5;`,
-    `}`,
-    ``,
-  ].join("\n"),
-};
-
-/** 从导出产物里取出守卫函数源码（`export function is<fn>Output(…) { … }`）。 */
-function guardSource(stdout: string): string {
-  const m = /export function is\w+Output\(value: unknown\): boolean \{[\s\S]*?\n\}/.exec(stdout);
-  if (!m) throw new Error(`产物里没有守卫函数：\n${stdout}`);
-  return m[0];
-}
-
-/**
- * 守卫产物是 TS 源码 ⇒ 去掉类型标注后求值（只为把「裁决」跑出来）。
- * 产物形态固定：`export function isXOutput(value: unknown): boolean { const data = value as T; … }`
- */
-function evalGuard(src: string): (value: unknown) => boolean {
-  const js = src
-    .replace(/export\s+function\s/, "function ")
-    .replace(/\(\s*value:\s*unknown\s*\)\s*:\s*boolean/, "(value)")
-    .replace(/value as [^;]+;/, "value;");
-  return new Function(`return (${js});`)() as (value: unknown) => boolean;
-}
-
-
-  it("契约允许的值（0.7）guard 接受（改前：guard 拒绝，zod 接受）", () => {
-    const dir = fixtureDir(FILES);
-    const r = runCliTsx(["export", "lib.js", "--format", "guard"], { cwd: dir });
-    expect(r.status).toBe(0);
-    const isOutput = evalGuard(guardSource(r.stdout));
-    // 契约域 number[0,1] ⇒ 0.7 / 0 / 1 合法，2 / "0.5" 非法
-    expect(isOutput(0.7)).toBe(true);
-    expect(isOutput(0)).toBe(true);
-    expect(isOutput(1)).toBe(true);
-    expect(isOutput(2)).toBe(false);
-    expect(isOutput("0.5")).toBe(false);
-  }, 30000);
-
-  it("zod 面判同一组值 ⇒ 与 guard 面裁决一致（不再一个接受一个拒绝）", () => {
-    const dir = fixtureDir(FILES);
-    const guard = runCliTsx(["export", "lib.js", "--format", "guard"], { cwd: dir });
-    const schema = runCliTsx(["export", "lib.js", "--format", "schema"], { cwd: dir });
-    // zod 面 = 契约域（number[0,1]）
-    expect(schema.stdout).toContain("export const clamp01Output = z.number()");
-    expect(schema.stdout).toContain(".gte(0)");
-    expect(schema.stdout).toContain(".lte(1)");
-    // guard 面 = 同一出口域（改前是 `data === 0.5` ⇒ 对 0.7 拒绝）
-    const isOutput = evalGuard(guardSource(guard.stdout));
-    expect(isOutput(0.7)).toBe(true);
-  }, 30000);
-
-  it("守卫源码不再是单点字面量判定（改前：data === 0.5）", () => {
-    const dir = fixtureDir(FILES);
-    const r = runCliTsx(["export", "lib.js", "--format", "guard"], { cwd: dir });
-    expect(r.stdout).not.toContain("data === 0.5");
-    expect(r.stdout).toContain("data >= 0");
-    expect(r.stdout).toContain("data <= 1");
-  }, 30000);
-
-});
-
-// ---------------------------------------------------------------------------
-// guard 面守导出面闸门（内部函数不出守卫）
-// ---------------------------------------------------------------------------
-describe("guard 面守导出面闸门（内部函数不出守卫）", () => {
-/**
- * `nudo export --format guard` **不守导出面闸门** ⇒ 被裁剪掉的模块内部
- * 函数照样产出运行时守卫（`isinternalHelperOutput`），而同一��导出里 .d.ts 面
- * 静默没有这个函数 ⇒ 产物面互相矛盾（内部实现泄漏成对外承诺）。
- *
- * 根因：导出面过滤（`onExportFace`）此前只装在 **dts 分支**，guard 分支不裁剪。
- *
- * 修法：**导出面闸门装在循环入口**（`export/selection.ts` 的
- * `selectPublicFunctions` —— 四个产物面共用一道闸门，安装点归族 17 · S3）⇒
- * guard 分支收到的函数已是导出面函数。本片（族 17 · S2）不另装闸门，只**消费**
- * 循环入口那道闸门 ⇒ 本钉是回归钉。
+ * 导出面闸门（内部函数不出现在产物）回归钉：导出面过滤（`onExportFace`）
+ * 装在循环入口（`export/selection.ts` 的 `selectPublicFunctions`）⇒ dts
+ * 产物只含导出面函数，内部函数即使有 case 见证也不泄漏。
  *
  * runner 注：spawn 型 CLI 子进程对 @nudojs/* 的解析不经 vitest 别名 ⇒ 子进程
  * cwd 下的 tsconfig.json paths（绝对路径指向 src）保证测试面与本仓 src 一致。
@@ -986,22 +697,12 @@ const FILES = {
 };
 
 
-  it("guard 产物只有导出面函数的守卫（改前：内部函数也出守卫）", () => {
+  it("dts 产物只有导出面函数（内部函数不出现）", () => {
     const dir = fixtureDir(FILES);
-    const r = runCliTsx(["export", "lib.js", "--format", "guard"], { cwd: dir });
-    expect(r.status).toBe(0);
-    expect(r.stdout).toContain("export function isgetNameOutput");
-    expect(r.stdout).not.toContain("isinternalHelperOutput");
-    expect(r.stdout).not.toContain("internalHelper");
-  }, 30000);
-
-  it("guard 面与 dts 面口径一致（都只认导出面）", () => {
-    const dir = fixtureDir(FILES);
-    const guard = runCliTsx(["export", "lib.js", "--format", "guard"], { cwd: dir });
     const dts = runCliTsx(["export", "lib.js", "--format", "dts"], { cwd: dir });
+    expect(dts.status).toBe(0);
     expect(dts.stdout).toContain("getName");
     expect(dts.stdout).not.toContain("internalHelper");
-    expect(guard.stdout).not.toContain("internalHelper");
   }, 30000);
 
 });
@@ -1217,14 +918,10 @@ afterAll(() => {
 // ---------------------------------------------------------------------------
 describe("export — 返回契约不影响参数面（回归钉）", () => {
 /**
- * `nudo export --format standard` 在「**只有返回契约**」时整份参数面
- * 丢失（standard 面一个 `<fn>_<param>` 导出都不产）⇒ 同一次导出里 zod / dts /
- * standard 三个方言的**参数个数互相矛盾**。
+ * 有返回契约 + 参数时，参数面不得被返回契约压掉：统一参数面与返回面分开，
+ * 契约返回位不能清空观测/契约参数位。
  *
- * 该缺陷已修（standard 面的参数位统一取统一参数面 `paramExps`，契约返回位不再
- * 压掉观测参数位）——本文件只补**跨方言一致性回归钉**，防止再次回退。
- *
- * 钉：zod `<fn>Input` 槽数 == dts 形参数 == standard `<fn>_<param>` 导出数。
+ * 钉：dts 形参仍保留一个参数 `a`（返回契约不压掉观测参数位）。
  */
 
 
@@ -1258,32 +955,12 @@ export function withRet(a) {
 }
 
 
-  it("standard 面仍产出参数位（<fn>_<param>）", () => {
-    const dir = mkdtempSync(join(tmpdir(), "nudo-bug615-"));
-    writeReturnContractFixture(dir);
-
-    const r = runCli(["export", join(dir, "withRet.js"), "--format", "standard"]);
-    expect(r.status).toBe(0);
-    expect(r.stdout).toContain("withRet_a");
-  });
-
-  it("跨方言参数个数一致（zod 槽数 == dts 形参数 == standard 参数导出数）", () => {
+  it("dts 面仍产出形参（返回契约不压掉观测参数位）", () => {
     const dir = mkdtempSync(join(tmpdir(), "nudo-bug615-parity-"));
     writeReturnContractFixture(dir);
 
-    const r = runCli(["export", join(dir, "withRet.js"), "--format", "all"]);
+    const r = runCli(["export", join(dir, "withRet.js"), "--format", "dts"]);
     expect(r.status).toBe(0);
-
-    // zod 面：<fn>Input 的槽数 = 1（形参 a）
-    const input = /export const withRetInput = z\.object\(\{([\s\S]*?)\}\)/.exec(r.stdout);
-    expect(input).not.toBeNull();
-    const zodSlots = (input![1] ?? "")
-      .split(",")
-      .map((s) => s.trim())
-      .filter((s) => s.length > 0);
-    expect(zodSlots).toHaveLength(1);
-
-    // dts 面：形参数 = 1
     const dts = /export declare function withRet\(([^)]*)\)/.exec(r.stdout);
     expect(dts).not.toBeNull();
     const dtsFormals = (dts![1] ?? "")
@@ -1291,17 +968,7 @@ export function withRet(a) {
       .map((s) => s.trim())
       .filter((s) => s.length > 0);
     expect(dtsFormals).toHaveLength(1);
-
-    // standard 面：`<fn>_<param>` 导出数 = 1
-    const stdParams = [...r.stdout.matchAll(/export const withRet_([A-Za-z_$][\w$]*) =/g)].map(
-      (m) => m[1]!,
-    );
-    expect(stdParams).toHaveLength(1);
-    expect(stdParams[0]!.startsWith("a")).toBe(true);
-
-    // 三个方言的参数个数一致
-    expect(zodSlots).toHaveLength(dtsFormals.length);
-    expect(stdParams).toHaveLength(dtsFormals.length);
+    expect(dtsFormals[0]!.startsWith("a")).toBe(true);
   });
 
 });
@@ -1315,13 +982,13 @@ describe("export — 返回契约投影前复核实现（族 17 · S1 · ）", (
  * 复核实现 ⇒ 产物声明一个实现**可被证否**的返回类型。
  *
  * 症状（改前）：`@nudo:contract return txt`（string）而实现返回入参（number）
- * ⇒ zod 面产出 `fOutput = z.string()`、dts 面产出
- * `export declare function f(x: number): string;`
- * —— 与实现矛盾（运行时校验器会把合法返回值判非法）。而 check 面在同一份源码
- * 上报 `nudo:constraint-violated`（返回位 ⊭ 契约）⇒ 门禁与产物面自相矛盾。
+ * ⇒ 产物声明 `export declare function f(x: number): string;` —— 与实现矛盾。
+ * 而 check 面在同一份源码上报 `nudo:constraint-violated`（返回位 ⊭ 契约）
+ * ⇒ 门禁与产物面自相矛盾。
  *
- * 根因（族 17 · S1）：`export/contract-face.ts` 的统一返回面在有返回契约时直接
- * 返回契约 Abs，**不复核实现**。
+ * 根因（族 17 · S1）：统一返回面（`emit/semantic/contract-entry.ts`，CLI 经
+ * `export/contract-face.ts` 兼容转出）在有返回契约时直接返回契约 Abs，
+ * **不复核实现**。
  *
  * 修法（族 17 · S1）：投影前复核实现（契约域种子重算 / 观测返回 vs 契约约束的
  * 决定性比较）⇒ 实现违约时**不投影契约**，回落实现实际的返回形态。
@@ -1357,14 +1024,6 @@ const SOURCE = [
   ``,
 ].join("\n");
 
-
-  it("zod 返回面：违约的契约不投影（回落实现实际返回）", () => {
-    const dir = fixture({ "c626.nudo.js": TXT, "violate626.js": SOURCE });
-    const r = runCliTsx(["export", join(dir, "violate626.js"), "--format", "schema"]);
-    expect(r.status).toBe(0);
-    expect(r.stdout).not.toContain("fOutput = z.string()");
-    expect(r.stdout).toContain("fOutput = z.number()");
-  }, 30000);
 
   it("dts 返回类型与实现一致（不是被证否的契约）", () => {
     const dir = fixture({ "c626.nudo.js": TXT, "violate626.js": SOURCE });

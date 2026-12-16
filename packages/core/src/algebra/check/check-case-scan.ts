@@ -35,8 +35,9 @@ import {
 } from "../constraint.ts";
 import { literalMeetsConstraint } from "../domain-membership.ts";
 import { generalizeFromAst } from "../generalize.ts";
-import { effectiveContract, formatConstraint } from "../contract/contract.ts";
-import { locateContractParam } from "../format/param-surface.ts";
+import { formatConstraint } from "../contract/contract.ts";
+import { resolveEffectiveContract } from "../contract/session.ts";
+import { contractParamBindings } from "../contract/decision.ts";
 import { getSlot, getProtoAbs } from "../objects.ts";
 import { mayBeUndefinedAbs, nonUndefinedAbsValues } from "../leq.ts";
 import { projectAbsPath } from "../scan/path-projection.ts";
@@ -529,46 +530,33 @@ export function scanCaseInconsistency(
     if (!g) return;
     const paramNames = g.params;
     // 有效契约单点读取：只执法 handwritten（generated/implicit 不执法）
-    const eff = effectiveContract(source, fnName, {
+    const eff = resolveEffectiveContract(source, fnName, {
       loadModule: opts.loadModule,
       fromFile: opts.fromFile ?? "",
       ...(opts.autoBind !== undefined ? { autoBind: opts.autoBind } : {}),
       ...(opts.projectDir !== undefined ? { projectDir: opts.projectDir } : {}),
     });
-    if (!eff || eff.source !== "handwritten") return;
-    const conflictParams = new Set(eff.conflict?.params ?? []);
     const formals = g.formals ?? [];
+    // 共享执法面决策：仅 handwritten、跳过 conflict 位、位置映射与调用点同源
+    // （C4.1：解构顶层名 / 默认 / rest；#137：嵌套点路径 fieldPath）。
+    // case 见证维持既有数组解构 fieldPath 回落口径。
     const reqs: Array<
       [
         number,
         { param: string; pred: Pred; constraint: NudoConstraint },
         string[] | undefined,
       ]
-    > = [];
-    for (const p of eff.params) {
-      if (conflictParams.has(p.param)) continue;
-      // C4.1：display 名命中失败时用 locateContractParam（默认/rest/解构
-      // 顶层名）；#137：嵌套点路径（'card.grade'）带多段 fieldPath
-      let idx = paramNames.indexOf(p.param);
-      let fieldPath: string[] | undefined;
-      if (idx < 0 && formals.length > 0) {
-        const hit = locateContractParam(formals, p.param);
-        if (hit) {
-          idx = hit.index;
-          fieldPath = hit.fieldPath ?? (hit.field !== undefined ? [hit.field] : undefined);
-        }
-      }
-      if (idx < 0) continue;
-      reqs.push([
-        idx,
-        {
-          param: p.param,
-          pred: instantiateConstraint(p.constraint, p.param),
-          constraint: p.constraint,
-        },
-        fieldPath,
-      ]);
-    }
+    > = contractParamBindings(eff, paramNames, formals, {
+      arrayFieldAsPath: true,
+    }).map((b) => [
+      b.index,
+      {
+        param: b.param,
+        pred: instantiateConstraint(b.constraint, b.param),
+        constraint: b.constraint,
+      },
+      b.fieldPath,
+    ]);
     if (reqs.length === 0) return;
 
     // 实参 → Abs：**认不出 ⇒ undefined**（不再归一成 unknown 后静默跳过）

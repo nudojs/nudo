@@ -35,8 +35,8 @@ import { validateCallableArg, applyCallbackValue } from "../../hof.ts";
 import { pTrue } from "../../pred.ts";
 import { defaultLeakBudget } from "../../diagnostics/leak.ts";
 import { emptyEnv } from "../../ast-env.ts";
-import { NudoThrow } from "../../exec/nudo-throw.ts";
-import { errorTypeAbs, recordMayThrow } from "../../exec/may-throw.ts";
+import { NudoThrow } from "../../diagnostics/nudo-throw.ts";
+import { errorTypeAbs, recordMayThrow } from "../../diagnostics/may-throw.ts";
 import { setPropFlags } from "../invariants.ts";
 import { isSymbolAbs } from "../symbol.ts";
 import {
@@ -48,7 +48,7 @@ import {
 } from "../shared.ts";
 
 import { isNullishLit, isDefinitelyUndefinedArg } from "./error-family.ts";
-import { classInstanceInnerOf } from "../../exec/class-registry.ts";
+import { classInstanceInnerOf } from "../../state/class-registry.ts";
 
 /** ES ToIndex 校验分类（ArrayBuffer length / DataView byteOffset·byteLength） */
 type ToIndexClass = { k: "ok" } | { k: "range" } | { k: "type" } | { k: "may" };

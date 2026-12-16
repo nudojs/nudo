@@ -18,16 +18,15 @@ Primary gate: npx nudojs check <path>
 Contracts are *.nudo.js / @nudo:contract
 Do not invent body-AST obligations. @nudo:case is debug-only.
 Entry params print as any; unknown = inference failed.
-Leaving tsc: npx nudojs migrate status|strip|verify|retire (exit is retire)
 ```
 
 ## Non-negotiable rules (full set on the canonical page)
 
-1. **CLI verbs only:** `check` | `test` | `contract` | `export` | `health`. There is no `infer` verb.
+1. **CLI verbs only:** `check` | `test` | `contract` | `export` | `health` (plus setup `init`). There is no `infer` verb.
 2. **Contracts are the product surface:** sidecar `*.nudo.js` auto-binding + in-source `@nudo:contract`.
 3. **`@nudo:case` is debug only** — never present it as the interface product.
 4. **`any` vs `unknown`:** unconstrained entry params print as **`any`**; **`unknown` means inference failed**.
-5. **`check` validates; `export` projects** one-way lossy dts/zod/guards.
+5. **`check` validates; `export` projects** one-way lossy `.d.ts` declarations (`--format dts`).
 6. **L1** = explicit contracts; **L2** = entry may-throw (`nudo:entry-may-throw`) + module-load throws (`nudo:module-throw`). `--ignore-throws` filters L2 only.
 7. **No body-AST slot invention**; HOF promote ≠ check error (warning suggestion).
 

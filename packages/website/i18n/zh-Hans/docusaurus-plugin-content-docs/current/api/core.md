@@ -4,7 +4,7 @@ description: "@nudojs/core API —— Abs 类型体系（shape × term × pred �
 
 # @nudojs/core
 
-core 包提供 Abs 类型体系、运算符语义以及环境抽象，是 Nudo 抽象解释引擎的核心支撑。类型体系**只有一个——Abs**：分析、展示与投影（`.d.ts` / zod / guard）全部直接消费 Abs，不存在平行 IR。
+core 包提供 Abs 类型体系、运算符语义以及环境抽象，是 Nudo 抽象解释引擎的核心支撑。类型体系**只有一个——Abs**：分析、展示与 `.d.ts` 投影全部直接消费 Abs，不存在平行 IR。
 
 ## Abs
 
@@ -310,6 +310,7 @@ createEnvironment(parent?, bindings?)
 | <a id="spy"></a>`spy` | fn | test mock helpers | `spy(): MockHelper` |
 | <a id="str"></a>`str` | fn | Abs constructors / faces | `str(): Abs` |
 | <a id="string"></a>`string` | fn | `@nudo:contract` builder grammar (structural conjunction: shape∧shape / array∧array / union∧union / fn∧fn — ABS-11) | `string(): ConstraintBuilder` |
+| <a id="stripoptions"></a>`StripOptions` | type | `stripTypes` options: diagnostic report flags, relative-specifier / type-only re-export hooks, `exportAssignment`, merged-enum flags | `StripOptions = { report?: { enumRemoved?: boolean; enumSynthesized?: boolean; enumComputedMemberRewritten?: boolean; namespaceKept?: bool...` |
 | <a id="striptypes"></a>`stripTypes` | fn | AST TS-stripping helper | `stripTypes<T extends Node>(ast: T, source?: string, opts?: StripOptions): T` |
 | <a id="strlit"></a>`strLit` | fn | literal Abs; `litValue` → `LitValueResult` tagged (`&#123;ok:true,value&#125;\ | `strLit(value: string): Abs` |
 | <a id="stub"></a>`stub` | fn | test mock helpers | `stub(): MockHelper` |
@@ -353,7 +354,7 @@ createEnvironment(parent?, bindings?)
 | <a id="$instanceof"></a>`$instanceof` | fn | value / class runtime | `$instanceof(left: Abs, rightName: string, rightVal?: Abs): Abs` |
 | <a id="$join"></a>`$join` | fn | operator runtime | `$join(a: Abs, b: Abs): Abs` |
 | <a id="$len"></a>`$len` | fn | array runtime | `$len(a: Abs, opts?: { silent?: boolean }): Abs` |
-| <a id="$lit"></a>`$lit` | fn | value / class runtime | `$lit(v: unknown): Abs` |
+| <a id="$lit"></a>`$lit` | const | value / class runtime | — |
 | <a id="$loopbreak"></a>`$loopBreak` | fn | control-signal / throw | `$loopBreak(label?: string): never` |
 | <a id="$loopcontinue"></a>`$loopContinue` | fn | control-signal / throw | `$loopContinue(label?: string): never` |
 | <a id="$loopreturn"></a>`$loopReturn` | fn | control-signal / throw | `$loopReturn(v: Abs): never` |
@@ -465,7 +466,7 @@ createEnvironment(parent?, bindings?)
 | <a id="default_max_loop_iters"></a>`DEFAULT_MAX_LOOP_ITERS` | const | 循环展开上限（leaf）—— 从 control.ts 拆出，打断 control ↔ containers 环。 | `const DEFAULT_MAX_LOOP_ITERS` |
 | <a id="definitelynotnullishshape"></a>`definitelyNotNullishShape` | fn | 该 shape 在 JS 上一定不是 null/undefined | `definitelyNotNullishShape(s: Shape): boolean` |
 | <a id="derefconstraint"></a>`derefConstraint` | fn | 解一层 lazy：调用 thunk 一次、校验产物是约束、toPlainConstraint 归一化， 并按 thunk 记忆化（重复 deref 同一闭包 → 同一对象）。 | `derefConstraint(c: NudoConstraint): NudoConstraint` |
-| <a id="diagnostic"></a>`Diagnostic` | type | — | `Diagnostic = { severity: "error" \| "warning" \| "info"; code: string; message: string; suggestion?: string; fn?: string; argIndex?: number; }` |
+| <a id="diagnostic"></a>`Diagnostic` | type | 约束诊断数据模型（叶子类型）： diagnostics.ts 与 check-report.ts 共用。 | `Diagnostic = { severity: "error" \| "warning" \| "info"; code: string; message: string; suggestion?: string; fn?: string; argIndex?: number; }` |
 | <a id="div"></a>`div` | fn | 除法：字面量折叠；除以正/负常数时按单调性推界。 | `div(a: Abs, b: Abs, phi: Phi = pTrue, assume?: Phi): Abs` |
 | <a id="drainpromisemicros"></a>`drainPromiseMicros` | fn | — | `drainPromiseMicros(): void` |
 | <a id="effectivecontractopts"></a>`EffectiveContractOpts` | type | — | `EffectiveContractOpts = RefineResolveOpts & { autoBind?: boolean \| ((sidecarPath: string) => boolean); projectDir?: string; }` |
@@ -733,7 +734,7 @@ createEnvironment(parent?, bindings?)
 | <a id="typeof_names"></a>`TYPEOF_NAMES` | const | typeof 标签全集（否定展开用；顺序稳定） | `const TYPEOF_NAMES` |
 | <a id="typeofabs"></a>`typeofAbs` | fn | JS typeof：结果域永远是 string | `typeofAbs(a: Abs): Abs` |
 | <a id="typeofname"></a>`TypeofName` | type | JS `typeof` 完整结果域（8 标签）。Pred 的 typeof 节点用此域。 | `TypeofName = \| "undefined" \| "object" \| "boolean" \| "number" \| "bigint" \| "string" \| "symbol" \| "function"` |
-| <a id="typeparam"></a>`TypeParam` | type | — | `TypeParam = { id: string; value: Abs; bounds?: readonly import("./pred.ts").Pred[]; }` |
+| <a id="typeparam"></a>`TypeParam` | type | — | `TypeParam = { id: string; value: Abs; bounds?: readonly Pred[]; }` |
 | <a id="undefabs"></a>`undefAbs` | fn | undefined 值的统一 Abs 表示（forEach/find 等） | `undefAbs(): Abs` |
 | <a id="ushrabs"></a>`ushrAbs` | fn | &gt;&gt;&gt; —— 逻辑右移（rhs ToUint32 &amp; 31；bigint 无此运算符 → 不可折叠） | `ushrAbs(a: Abs, b: Abs): Abs` |
 | <a id="withexecphi"></a>`withExecPhi` | fn | — | `withExecPhi<T>(p: Phi, body: () => T): T` |

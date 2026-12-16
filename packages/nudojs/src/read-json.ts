@@ -8,7 +8,7 @@
  * `commands/contract-emit.ts:261-264` 用
  * `charCodeAt(0) === 0xfeff ? slice(1) : source`）；`package.json` 是同一类
  * 文本配置，读取点必须同口径，否则项目配置静默失效（loader 回落默认 →
- * L2 从 warning 翻 error）、`init` 误判「JSON 非法」、`migrate` 全线阻塞。
+ * L2 从 warning 翻 error）、`init` 误判「JSON 非法」。
  *
  * 服务侧 `packages/service/src/evaluator/config.ts` 属于另一个包，不能反向
  * import 本 helper ⇒ 那里内联同一条 `charCodeAt(0) === 0xfeff` 表达式。

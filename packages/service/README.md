@@ -1,6 +1,6 @@
 # @nudojs/service
 
-Nudo analysis core and emit products: Abs-native file analysis, evaluator host API, contract/dts/schema/guard projections, and session caches.
+Nudo analysis core and emit products: Abs-native file analysis, evaluator host API, contract/dts projections, and session caches.
 
 ## What is Nudo?
 
@@ -8,7 +8,7 @@ Nudo is a type inference engine for JavaScript. The type system is Abs (`shape Ã
 
 ## This package
 
-`@nudojs/service` provides the analysis core used by CLI, editor extensions, and build tools, plus the emit faces that project Abs to dts/schema/guard/interface.
+`@nudojs/service` provides the analysis core used by CLI, editor extensions, and build tools, plus the emit faces that project Abs to dts/interface.
 
 Production evaluation is **Abs-native evaluator** (`evalAbsModuleGraph` + `runTranspiled`); the TypeValue AST interpreter is gone. Prefer a focused subpath over the full barrel:
 
@@ -18,7 +18,7 @@ Production evaluation is **Abs-native evaluator** (`evalAbsModuleGraph` + `runTr
 | `@nudojs/service/evaluator` | Host API surface (env/config/CallRecord) â€” not the eval engine |
 | `@nudojs/service` | Full barrel (stable; analysis face) |
 
-Emit products live in `@nudojs/service/emit` (contract, dts, schema, guard, case reports). IDE surface lives in `@nudojs/lsp`; `@types` harvest in `@nudojs/harvester`.
+Emit products live in `@nudojs/service/emit` (contract, dts, case reports). IDE surface lives in `@nudojs/lsp`; `@types` harvest in `@nudojs/harvester`.
 
 Highlights:
 

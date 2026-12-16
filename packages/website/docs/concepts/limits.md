@@ -15,7 +15,7 @@ Boundaries are product discipline, not bugs. This page is the user-facing extrac
 2. **No body-AST slot invention.** Obligations come from explicit contracts (`*.nudo.js` / `@nudo:contract`) or call-site facts — never from scanning the function body for “required fields” as check errors.
    - **`nudo:missing-slot` is observation, not obligation.** With `analysis.evalMissingSlot: "warning"` (default `"off"`), evaluation that actually hits a missing field on a known shape emits a **warning** — it never invents check errors; contracts still gate through `nudo:constraint-violated`.
 3. **`@nudo:case` is debug only.** It feeds `nudo test` / LSP scenarios, not the contract product.
-4. **`check` only validates.** Artifacts (`.d.ts`, Zod, guards) come from `nudo export`: the schema / guard faces are one-way, lossy projections of Abs, and the `.d.ts` is either the TypeScript compiler's own emit (TypeScript input) or an observed projection (JS input).
+4. **`check` only validates.** TypeScript declarations (`.d.ts`) come from `nudo export`: the `.d.ts` is either the TypeScript compiler's own emit (TypeScript input) or an observed projection (JS input).
 5. **HOF promote ≠ check error.** Body-usage promotion of HOF relations is a **warning** (suggestion). Only explicit refine / relation contracts are L1 errors.
 6. **No observation verb.** Signatures and cases print from `check` / IDE; there is no `nudo infer` product verb.
 
@@ -83,7 +83,7 @@ Nudo replaces `tsc` as the **check gate**; it does not reimplement the TypeScrip
 - The gate is Pred implication on Abs (and some `leqAbs`), not bit-for-bit `tsc` assignability
 - No soundness claims
 
-If **the product is the type language itself** (type-level libraries, DefinitelyTyped-style surfaces), use TypeScript for that work. For ordinary packages, the gate still ends at `nudo check` + `nudo migrate retire` — the tree being `.ts` today is not a reason to keep `tsc` (annotations strip; `migrate` is one-way).
+If **the product is the type language itself** (type-level libraries, DefinitelyTyped-style surfaces), use TypeScript for that work. For ordinary packages, the gate ends at `nudo check` — the tree being `.ts` today is not a reason to keep `tsc` as the only gate (annotations strip; `nudo check` analyzes TypeScript input directly).
 
 Comparison: [Nudo vs TypeScript](../guides/vs-typescript.md). Migration coexistence: [guide](../guides/coexistence.md).
 

@@ -4,7 +4,7 @@
   "engines": {
     "node": ">=22"
   },
-  "description": "Nudo type inference engine CLI for JavaScript — check / test / contract / export / health / migrate",
+  "description": "Nudo type inference engine CLI for JavaScript — check / test / contract / export / health",
   "type": "module",
   "private": false,
   "license": "MIT",
@@ -48,9 +48,12 @@
     "@babel/types": "^8.1.5",
     "@nudojs/core": "workspace:*",
     "@nudojs/env": "workspace:*",
+    "@nudojs/guard": "workspace:*",
     "@nudojs/harvester": "workspace:*",
     "@nudojs/parser": "workspace:*",
+    "@nudojs/schema": "workspace:*",
     "@nudojs/service": "workspace:*",
+    "@nudojs/standard": "workspace:*",
     "commander": "^15.1.0"
   },
   "peerDependencies": {

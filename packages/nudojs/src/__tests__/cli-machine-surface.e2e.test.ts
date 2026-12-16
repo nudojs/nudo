@@ -1,5 +1,5 @@
 /**
- * 缺陷报告类别 09 ——「CLI 机器面：JSON 信封、exit 契约与字段一致性」11 条回归钉：
+ * 缺陷报告类别 09 ——「CLI 机器面：JSON 信封、exit 契约与字段一致性」10 条回归钉：
  *
  * 。
  *
@@ -110,7 +110,7 @@ setTimeout(() => { console.error("FINAL_EXITCODE", process.exitCode); stop(); pr
     expect(json(withFrom).summary.errors).toBeGreaterThan(0);
   });
 
-  it("位置参数目标去重（check / test / verify / health）", () => {
+  it("位置参数目标去重（check / test / health）", () => {
     const dir = fixture("79");
     const src = join(dir, "src");
     mkdirSync(src);
@@ -121,8 +121,6 @@ setTimeout(() => { console.error("FINAL_EXITCODE", process.exitCode); stop(); pr
     expect(json(check).reports.length).toBe(2);
     expect(json(check).summary.files).toBe(2);
     expect(runCli(["test", lib, lib, "--json"]).status).toBe(0);
-    const verify = runCli(["migrate", "verify", src, lib, "--json"]);
-    expect(json(verify).length).toBe(2);
     const health = runCli(["health", src, lib, "--json"]);
     expect(json(health).files.length).toBe(2);
   }, 90_000);
@@ -164,14 +162,6 @@ setTimeout(() => { console.error("FINAL_EXITCODE", process.exitCode); stop(); pr
     expect(r.stdout).toContain("never");
     expect(r.stdout).toContain("conf: exact");
     expect(r.stdout).not.toMatch(/alwaysThrows\(\)\s*\n\s*unknown/);
-  });
-
-  it("migrate status --json 对无效的 nudo 形状报 nudoConfig:false", () => {
-    const dir = fixture("100");
-    writeFileSync(join(dir, "package.json"), '{"name":"bug09","version":"1.0.0","nudo":null}\n');
-    writeFileSync(join(dir, "a.ts"), "export function f(x) { return x; }\n");
-    const r = runCli(["migrate", "status", dir, "--json"]);
-    expect(json(r)[0].nudoConfig).toBe(false);
   });
 
   it("abs --quiet 同时生效（代数面在、签名表被压）", () => {

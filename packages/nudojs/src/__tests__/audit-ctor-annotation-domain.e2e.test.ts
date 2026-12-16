@@ -105,7 +105,7 @@ describe("构造器注解即实例字段域", () => {
       ].join("\n"),
     });
     const r = check(dir, "o.ts");
-    expect(sigOf(r.sigs, "C")?.paramTypes).toEqual(["{ x: any }"]);
+    expect(sigOf(r.sigs, "C")?.paramTypes).toEqual(["{ x: number }"]);
   }, 60000);
 
   it("反向：注解 number 却调 `.toUpperCase()` ⇒ 真实 TypeError 不被吞", () => {

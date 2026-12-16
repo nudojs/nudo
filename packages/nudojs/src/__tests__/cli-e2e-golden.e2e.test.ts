@@ -1,7 +1,6 @@
 /**
  * 一级 verb 端到端 golden：最小 fixture + 默认输出面快照 + exit code。
  * 路径已归一化（fixture 目录 → <DIR>），快照只锁稳定文本面。
- * migrate 只测 status（strip/verify/retire 有写副作用，不在 golden 范围）。
  */
 import { describe, it, expect } from "vitest";
 import { mkdtempSync, writeFileSync, realpathSync } from "node:fs";
@@ -118,15 +117,6 @@ describe("health — default face golden", () => {
     writeSrcTsconfig(dir);
     writeFixture(dir, "id.js", ID_SRC);
     const r = runCli(["health", "id.js"], { cwd: dir });
-    expect(r.status).toBe(0);
-    expect(normalize(r.stdout, dir)).toMatchSnapshot();
-  });
-});
-
-describe("migrate — status golden", () => {
-  it("status on empty dir: table + next hint + exit 0", () => {
-    const dir = mkdtempSync(join(tmpdir(), "nudo-e2e-migrate-"));
-    const r = runCli(["migrate", "status", "."], { cwd: dir });
     expect(r.status).toBe(0);
     expect(normalize(r.stdout, dir)).toMatchSnapshot();
   });

@@ -51,19 +51,19 @@
     "message": "pricing.nudo.js"
   },
   "homepage.demo.lead": {
-    "message": "观察层：nudo check 打印签名并诊断入口可能抛错。契约层：侧车契约把调用点事实变成 L1 义务。生态：export 从 Abs 投影产物。出口：migrate retire —— 共存不是终态。"
+    "message": "观察层：nudo check 打印签名并诊断入口可能抛错。契约层：侧车契约把调用点事实变成 L1 义务。生态：export 从 Abs 发货 `.d.ts` 声明；IDE 与 Agent 直读 Abs。"
   },
   "homepage.title": {
     "message": "首页"
   },
   "homepage.demo.title": {
-    "message": "观察层 → 契约层 → 离开 tsc"
+    "message": "观察层 → 契约层 → 生态"
   },
   "homepage.demo.eyebrow": {
     "message": "产品路径"
   },
   "homepage.path.aria": {
-    "message": "观察层 check，契约层 contract，生态 export，然后 retire tsc"
+    "message": "观察层 check，契约层 contract，生态 export，然后 health 检查漂移"
   },
   "homepage.beyond.eyebrow": {
     "message": "超越声明式类型"
@@ -135,10 +135,10 @@
     "message": "投影产物"
   },
   "homepage.adopt.exit.tag": {
-    "message": "出口"
+    "message": "健康检查"
   },
   "homepage.adopt.exit.title": {
-    "message": "退役 tsc"
+    "message": "检查漂移"
   },
   "homepage.trial.eyebrow": {
     "message": "真实代码上的效果"
@@ -537,16 +537,13 @@
     "message": "校验与产物"
   },
   "homepage.eco.lead": {
-    "message": "流程以 Abs 契约为核心。check 只做校验；export 从 Abs 投影 .d.ts / Zod / Standard Schema / guards；IDE 与 Agent 直读 Abs。"
+    "message": "流程以 Abs 契约为核心。check 只做校验；export 从 Abs 投影 `.d.ts` 声明；IDE 与 Agent 直读 Abs。"
   },
   "homepage.eco.check": {
     "message": "只校验 / CI。不生成产物。"
   },
   "homepage.eco.dts": {
     "message": "投影给 TypeScript 消费方的 .d.ts。有损。"
-  },
-  "homepage.eco.zod": {
-    "message": "由 Abs 得到的运行时校验。不能替代 check。"
   },
   "homepage.eco.ide": {
     "message": "hover / inlay 直读 Abs。"
@@ -559,9 +556,6 @@
   },
   "homepage.flow.modeB": {
     "message": "契约优先"
-  },
-  "homepage.eco.json": {
-    "message": "Standard Schema 运行时校验器，可接入下游工具链。"
   },
   "homepage.eco.agent": {
     "message": "编码 agent 经 LSP / MCP 读同一套 Abs —— 见下方 AI Agents 专区。"
@@ -645,10 +639,10 @@
     "message": "TypeScript 用户"
   },
   "homepage.paths.card2.title": {
-    "message": "看清差异，然后离开 tsc"
+    "message": "看清差异，决定分工"
   },
   "homepage.paths.card2.desc": {
-    "message": "诚实对比、迁移路径，以及单向 retire 门——共存不是终态。"
+    "message": "诚实对比与 TypeScript 输入路径——把 Nudo 划定到它拥有的包，其余交给 tsc。"
   },
   "homepage.paths.card2.cta": {
     "message": "Nudo vs TypeScript"

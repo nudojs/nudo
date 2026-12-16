@@ -13,7 +13,6 @@ import {
   resolvePublicType,
   publicName,
   isPlaceholder,
-  publishBlockedBy,
   type ModuleForm,
 } from "../diagnostics/evidence.ts";
 
@@ -73,14 +72,7 @@ describe("Evidence · 优先级格（ADR D2）", () => {
   });
 });
 
-describe("Evidence · 发布门与公开名边界", () => {
-  it("申报过契约 + degraded ⇒ 阻断并返回可上屏的码（BUG-021，按语义不按码表）", () => {
-    expect(publishBlockedBy(degradedOf(DIAG.contractLoad), true)).toBe(DIAG.contractLoad);
-    expect(publishBlockedBy(degradedOf(DIAG.internal), false)).toBeUndefined();
-    expect(publishBlockedBy(observedOf("number"), true)).toBeUndefined();
-    expect(publishBlockedBy(declaredOf("number", "annotation"), true)).toBeUndefined();
-  });
-
+describe("Evidence · 公开名边界", () => {
   it("内部求值占位名不得成为公共键（BUG-030）", () => {
     expect(isPlaceholder("_p0")).toBe(true);
     expect(isPlaceholder("_p0_1")).toBe(true);

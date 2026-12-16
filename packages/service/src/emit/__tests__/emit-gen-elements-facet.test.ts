@@ -11,7 +11,7 @@
  * 基类型且互斥」，联合 / 泛型 / 字面量 / unknown 一律不判 ⇒ 零假阳性。
  */
 import { describe, it, expect } from "vitest";
-import { abs, numLit, type Abs } from "@nudojs/core";
+import { abs, numLit, snapshotAbs, type Abs } from "@nudojs/core";
 import { generateDts } from "../dts-generator.ts";
 import { absToDtsTypeText as absToTSType } from "../dts-type.ts";
 import { analyzeFile } from "../../analyzer.ts";
@@ -56,5 +56,25 @@ describe("元素域同源投影", () => {
     const g = structuralGen([numLit(1)]);
     g.facets = { brand: "Generator", genElements: [numLit(2)] };
     expect(absToTSType(g)).toContain("Generator<number>");
+  });
+
+  it("快照副本深拷贝 shape 槽：原对象原地补写元素槽不泄漏到副本", () => {
+    const g = structuralGen([]);
+    g.facets = { brand: "Generator" };
+    const copy = snapshotAbs(g);
+    const gSlots = (g.shape as { k: "obj"; slots: Record<string, { value: Abs; internal?: boolean }> }).slots;
+    expect((copy.shape as { slots: unknown }).slots, "快照深拷贝 slots，不共享引用").not.toBe(gSlots);
+    gSlots["0"] = { value: numLit(1), internal: true };
+    expect(absToTSType(g), "原对象补写后恢复").toBe("Generator<number>");
+    expect(absToTSType(copy), "副本拿不到补写").toBe("Generator<unknown>");
+  });
+
+  it("投影为纯函数：连续投影幂等且不写回输入 shape", () => {
+    const g = structuralGen([numLit(1)]);
+    g.facets = { brand: "Generator" };
+    const before = JSON.stringify(g.shape);
+    expect(absToTSType(g)).toBe("Generator<number>");
+    expect(absToTSType(g)).toBe("Generator<number>");
+    expect(JSON.stringify(g.shape), "投影不写回 Abs").toBe(before);
   });
 });

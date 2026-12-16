@@ -21,10 +21,13 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import type { File, Node, Statement } from "@babel/types";
 import { describe, expect, it } from "vitest";
-import { parse } from "@nudojs/parser";
+import { parse, programBody } from "@nudojs/parser";
+import { boolLit, createEnvironment, numLit, strLit, unknown as absUnknown, type Abs } from "@nudojs/core";
 import { buildSemanticIndex, type EntryForm, type EntryInfo, type SemanticIndex } from "@nudojs/core/internal";
-import { collectTopLevelFunctions } from "../analyzer-ast.ts";
+import { collectBindings, collectTopLevelFunctions, locFromNode } from "../analyzer-ast.ts";
+import type { BindingInfo, SourceLocation } from "../analyzer-types.ts";
 
 const repoRoot = fileURLToPath(new URL("../../../../", import.meta.url));
 const examplesDir = join(repoRoot, "docs/examples");
@@ -329,5 +332,149 @@ describe("入口面等价：service 顶层函数面 = 语义索引入口表的�
       }
     }
     expect(drift, "docs/examples 两面分歧").toEqual([]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 绑定表等价钉：service `collectBindings` × 语义索引顶层值声明事实
+// ---------------------------------------------------------------------------
+
+/** 旧实现（Program.body 顶层语句走查）逐字参照，作为绑定表契约的 oracle。 */
+function legacyCollectBindings(ast: Node, absBinds?: Map<string, Abs>): Map<string, BindingInfo> {
+  const bindings = new Map<string, BindingInfo>();
+  if (ast.type !== "File") return bindings;
+  const setBinding = (name: string, loc: SourceLocation): void => {
+    bindings.set(name, {
+      abs: absBinds?.get(name) ?? absUnknown,
+      loc,
+    });
+  };
+  const walk = (body: Statement[]): void => {
+    for (const stmt of body) {
+      if (stmt.type === "FunctionDeclaration" && stmt.id) {
+        setBinding(stmt.id.name, locFromNode(stmt));
+      }
+      if (stmt.type === "VariableDeclaration") {
+        for (const decl of stmt.declarations) {
+          if (decl.id.type === "Identifier") {
+            setBinding(decl.id.name, locFromNode(decl));
+          }
+        }
+      }
+      if (stmt.type === "ClassDeclaration" && stmt.id) {
+        setBinding(stmt.id.name, locFromNode(stmt));
+      }
+      if (stmt.type === "ExportNamedDeclaration" && stmt.declaration) {
+        walk([stmt.declaration]);
+      }
+    }
+  };
+  walk(programBody(ast));
+  return bindings;
+}
+
+interface BindingFixture {
+  readonly title: string;
+  readonly source: string;
+  readonly keepTs?: boolean;
+}
+
+const BINDING_FIXTURES: readonly BindingFixture[] = [
+  {
+    title: "函数 / var / let / const / 类 / 具名导出 / 默认导出 / 解构 / 块内与循环头",
+    source: `import { imp } from "./dep.js";
+function fn(): number { return 1; }
+var v = 1, w = 2;
+let l = 3;
+const c = 4;
+class K { m(): number { return 1; } }
+export function ef(): number { return 2; }
+export const ec = 5, ec2 = 6;
+export class EK {}
+export default function defFn(): number { return 3; }
+const { d1, d2: dd } = obj;
+const { de = 1 } = obj;
+const [a1] = arr;
+const [...rest] = arr;
+if (cond) { var bv = 1; function bf() {} }
+for (let fi = 0; fi < 1; fi++) {}
+`,
+  },
+  {
+    title: "重复声明：后写覆盖前写，Map 保留首次登记序",
+    source: `var dup = 1;
+var other = 2;
+var dup = 3;
+var other = 4;
+`,
+  },
+  {
+    title: "默认导出类 / TS 类型声明与 declare 声明",
+    source: `interface I { x: number }
+type T = number;
+enum E { A }
+declare function df(): void;
+declare const dc: number;
+export default class DefCls {}
+export function keep(): number { return 1; }
+`,
+    keepTs: true,
+  },
+];
+
+const ABS_BINDS = new Map<string, Abs>([
+  ["fn", numLit(1)],
+  ["dup", strLit("x")],
+  ["keep", boolLit(true)],
+]);
+
+function parseBindingFixture(f: BindingFixture): File {
+  return parse(f.source, { filename: "binding.ts", ...(f.keepTs ? { keepTs: true } : {}) });
+}
+
+describe("绑定表等价：service collectBindings = 语义索引顶层值声明事实的投影", () => {
+  it.each(BINDING_FIXTURES)("$title：映射键序 / 位置 / Abs 与旧走查逐项一致", (f) => {
+    const ast = parseBindingFixture(f);
+    const expected = legacyCollectBindings(ast, ABS_BINDS);
+    const actual = new Map<string, BindingInfo>();
+    collectBindings(ast, createEnvironment(), actual, ABS_BINDS);
+
+    expect([...actual.keys()]).toEqual([...expected.keys()]);
+    expect([...actual.entries()]).toEqual([...expected.entries()]);
+  });
+
+  it("固定口径：默认导出 / 解构 / 块内 var 与函数 / 循环头 / import / 类型声明不进表", () => {
+    const ast = parseBindingFixture(BINDING_FIXTURES[0]!);
+    const actual = new Map<string, BindingInfo>();
+    collectBindings(ast, createEnvironment(), actual, ABS_BINDS);
+    expect([...actual.keys()]).toEqual([
+      "fn", "v", "w", "l", "c", "K", "ef", "ec", "ec2", "EK",
+    ]);
+    expect(actual.get("fn")?.abs).toBe(ABS_BINDS.get("fn"));
+    expect(actual.get("w")?.abs).toBe(absUnknown);
+    expect(actual.has("missing")).toBe(false);
+    expect([...actual.keys()]).not.toContain("defFn");
+    expect([...actual.keys()]).not.toContain("d1");
+    expect([...actual.keys()]).not.toContain("bv");
+    expect([...actual.keys()]).not.toContain("bf");
+    expect([...actual.keys()]).not.toContain("fi");
+  });
+
+  it("重复声明的定位取后写、键序取首写", () => {
+    const ast = parseBindingFixture(BINDING_FIXTURES[1]!);
+    const actual = new Map<string, BindingInfo>();
+    collectBindings(ast, createEnvironment(), actual, ABS_BINDS);
+    expect([...actual.keys()]).toEqual(["dup", "other"]);
+    expect(actual.get("dup")!.loc?.start.line).toBe(3);
+    expect(actual.get("dup")!.loc?.start.column).toBe(4);
+    expect(actual.get("other")!.loc?.start.line).toBe(4);
+    expect(actual.get("other")!.loc?.start.column).toBe(4);
+  });
+
+  it("非 File 根保持既有空操作", () => {
+    const ast = parse("const x = 1;");
+    const bindings = new Map<string, BindingInfo>([["keep", { abs: absUnknown }]]);
+    collectBindings(ast.program.body[0]!, createEnvironment(), bindings, ABS_BINDS);
+    expect([...bindings.keys()]).toEqual(["keep"]);
   });
 });

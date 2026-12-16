@@ -1,0 +1,5 @@
+{
+  "name": "migrate-cjs-package",
+  "private": true,
+  "type": "commonjs"
+}

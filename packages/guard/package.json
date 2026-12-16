@@ -1,0 +1,50 @@
+{
+  "name": "@nudojs/guard",
+  "version": "0.1.0",
+  "engines": {
+    "node": ">=22"
+  },
+  "description": "Zero-dependency runtime guard projection for Nudo entries",
+  "type": "module",
+  "license": "MIT",
+  "keywords": [
+    "nudo",
+    "guard",
+    "runtime-validation",
+    "type-inference"
+  ],
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/nudojs/nudo.git",
+    "directory": "packages/guard"
+  },
+  "homepage": "https://github.com/nudojs/nudo/tree/main/packages/guard",
+  "bugs": "https://github.com/nudojs/nudo/issues",
+  "publishConfig": {
+    "access": "public",
+    "provenance": true,
+    "registry": "https://registry.npmjs.org"
+  },
+  "dependencies": {
+    "@nudojs/core": "workspace:*",
+    "@nudojs/service": "workspace:*"
+  },
+  "scripts": {
+    "build": "tsup",
+    "prepublishOnly": "tsup"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11"
+  }
+}

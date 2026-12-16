@@ -1,10 +1,11 @@
 # ADR 0001 · SemanticIndex 与 Evidence（分析面事实一致性）
 
-> **状态**：**已接受（Accepted）** · 2026-11-14 §10 五项决议已拍板；阶段 0 与阶段 1 切片 1–3 已落地（2026-11-15），实施记录与验收见 §13–§16。
+> **状态**：**已接受（Accepted）** · 2026-11-14 §10 五项决议已拍板；阶段 0 与阶段 1 切片 1–3 已落地（2026-11-15），后续切片 4.x 与 Phase 4 收口见 §17–§21，实施记录与验收见 §13–§16。
 > **更新（2026-11-25 · Phase 4 收口）**：迁移期影子双读与开关已删除——`entry-face-shadow.ts`、`entry-face-shadow.test.ts`、`semantic-index-shadow.test.ts`、`semantic-index-face.test.ts` 不再存在；入口面由 `SemanticIndex.entries` / `entryInfos` 单点承担，`check` 不再扫描旧普查，service 的节点普查由 `packages/service/src/__tests__/entry-census-parity.test.ts` 常驻对拍。下文 §13–§16 的实施日志保留为历史记录，其中对上述文件的引用按此更新理解。
+> **后续状态（2026-12-16）**：`Evidence<T>` 已经 `contract/entry-evidence.ts` 进入生产消费；发布门由 `diagnostics/degradation.ts` 的规范降级族驱动（fail-closed 上屏），`evidence-shadow.ts` / `publishBlockedBy` / `publishGateShadow` API 已删除。§17–§21 中已被取代的表述按 §21 清单更新理解；模块边界（零 SCC / `state/` / runtime bridge / service emit 门禁）见 `kernel-merge.md`。
 > **真源**：架构 → [`kernel-merge.md`](./kernel-merge.md) 与 `AGENT.md`；命令面 → [`cli-semantics.md`](./cli-semantics.md)；契约单源 → [`refine-derivation.md`](./refine-derivation.md)；架构债 → [`architecture-debt.md`](./architecture-debt.md)；会话缓存 → [`cache-invalidation.md`](./cache-invalidation.md)。
 > **触发**：`tmp/bug-report.md`（审计批次 2026-11-14，34 条 bug，夹具与逐字输出在 `/tmp/**`；其中前五批基于 HEAD `86bc56e1`，第六批基于 `f689d81b`，**实施前须重新定位行号**）。
-> **接线点（阶段 0–1 已落地）**：`core/src/algebra/scan/semantic-index.ts`、`core/src/algebra/diagnostics/evidence.ts`；已接线 `core/src/algebra/check/check.ts`、`service/src/analyzer-ast.ts`；待迁移 `service/src/emit/dts-generator.ts`、`nudojs/src/commands/**`、`lsp/src/lsp-surface/**`。
+> **接线点（阶段 0–1 时点）**：`core/src/algebra/scan/semantic-index.ts`、`core/src/algebra/diagnostics/evidence.ts`；已接线 `core/src/algebra/check/check.ts`、`service/src/analyzer-ast.ts`；当时待迁移 `service/src/emit/dts-generator.ts`、`nudojs/src/commands/**`、`lsp/src/lsp-surface/**`（后续迁移 / 单源收口现状见 §21）。
 > **纪律**：单轨 Abs，**不引入第二 IR**；不动 Abs 形状 / `leqAbs` / `formatShape`；不改变 C0 / L2 / `any` ≠ `unknown` 语义；不触公共 API 冻结；新模块一律进已有子域（`pnpm run lint:hygiene`）。
 > **交付物**：阶段 0 为文档 + 测试纯新增，无 changeset；阶段 1 起涉及发布包行为，已按 `CONTRIBUTING.md:126` 补 `.changeset/adr-0001-stage1-entry-face.md`（覆盖切片 1–3）。
 
@@ -283,6 +284,8 @@ BUG-004/032 old=[K.m,tplKey,optMember,optCall,K] indexed=[K,tplKey,optMember,opt
 
 ## 15. 阶段 1 · 切片 2 实施记录（2026-11-14）
 
+> **历史记录（2026-11-14）**：其中「service `collectTopLevelFunctions` 仍是孪生扫描器 / 索引只有名字」已被后续切片取代，现状见 §21。
+
 **范围**：service 普查面**只读消费**索引 + `check` 普查面**可切换**（默认仍关闭）。按 §7「每面一个 PR、旧面为准、零回归」，本切片不把任何面默认切到新表，也不删孪生扫描器；`check` 结论与切片 1 完全一致。
 
 | 改动 | 文件 |
@@ -342,6 +345,8 @@ BUG-024 ESM 类表达式    census=[C.m]            indexed=[C,C.m]          +[C
 
 ## 16. 阶段 1 · 切片 3 实施记录（2026-11-15）
 
+> **历史记录（2026-11-15）**：其中「不删孪生扫描器 / fallback 开关与 `idx0` 档保留」已被后续切片取代，现状见 §21。
+
 **范围**：修 `entries` 精度 → `check` 索引普查面**默认开启** → 缓存键纪律。**不删孪生扫描器**：`listTopFunctions` / `listClassEntryNames` 仍作为 fallback 与 `missing` 补齐源存在，删除归阶段 3；service 的 `collectTopLevelFunctions` 也仍是「名称 + 节点」面（§15 决策 3 不变）。
 
 | 改动 | 文件 |
@@ -391,6 +396,8 @@ BUG-1149 SRC_D2         old=[f] indexed=[f,g] ON codes=[nudo:opaque-result]   �
 
 ## 17. 下一步路线决议（2026-11-15）
 
+> **后续状态**：本节「`evidence.ts` 无任何生产 import / `EXPORT_BLOCKING_CODES` 在原位 / 切片 4 待开工」为 2026-11-15 决议时点；`Evidence<T>` 已经 `contract/entry-evidence.ts` 进入生产消费，语义发布门与删除清单见 §21。
+
 **决议**：阶段 1 切片 4 **不按 §7 原顺序先做 dts 投影层**，改为先让 `Evidence<T>` 首次接入产品面（D2）。
 
 **理由（核对结果）**：
@@ -421,6 +428,8 @@ BUG-1149 SRC_D2         old=[f] indexed=[f,g] ON codes=[nudo:opaque-result]   �
 ---
 
 ## 18. 阶段 1 · 切片 4.1 实施记录（2026-11-15）
+
+> **后续状态**：本节新增的 `evidence-shadow.ts` 与其测试已删除；影子期间的 `DEGRADED_CODES` 已由 `algebra/diagnostics/degradation.ts` 的规范族取代，现状见 §21。
 
 **范围**：按 §17 决议让 D2 首次靠近产品面，但**只做影子双读 + 留基线**：不切换发布门判据、不改任何诊断 / 退出码 / 产物、不把 Evidence 放进缓存键。这是「先影子、留基线、逐点切」的第一步，可独立 revert。
 
@@ -467,6 +476,8 @@ BUG-1149 SRC_D2         old=[f] indexed=[f,g] ON codes=[nudo:opaque-result]   �
 ---
 
 ## 19. 阶段 1 · 切片 4.2 / 4.3 实施记录（2026-11-15）
+
+> **后续状态**：本节引用的 `evidence-shadow.ts` / `DEGRADED_CODES` 与影子测试已删除；降级族单源迁至 `algebra/diagnostics/degradation.ts`（`CONTRACT_EVIDENCE_CODES` / `SURFACE_DEGRADED_CODES`），`publishGateEnabled` / `setPublishGate` 也已移除。现状见 §21。
 
 **范围**：把 export 发布门从「按诊断码白名单」切到**语义判据**（ADR §10 决议 2、§4 D3）。
 
@@ -523,6 +534,8 @@ BUG-1149 SRC_D2         old=[f] indexed=[f,g] ON codes=[nudo:opaque-result]   �
 
 ## 20. 合并前审查修复（2026-11-15）
 
+> **后续状态**：表格中 `evidence-shadow.ts` / `evidence-shadow` 测试为当时状态，现已删除（见 §21）；§19 的粗粒阻断口径以本节为准。
+
 审查（未调 subagent）逐条复现了六处「新判据自己漏一种形态」的缺陷，全部修在判据
 唯一入口，并各配一条回归钉。**当前口径（取代 §19 的粗粒表述）**：
 
@@ -548,7 +561,7 @@ BUG-1149 SRC_D2         old=[f] indexed=[f,g] ON codes=[nudo:opaque-result]   �
 `export =`；第 2 条 ⇒ 无注解 getter 在多返回时从「首个 return 的类型」变 `unknown`；
 第 6 条 ⇒ 与结论无关的 `capability-denied` 从 `nudo check` 上屏面消失。
 
-## 21. 后续状态（2026-11-28）
+## 21. 后续状态（2026-11-28 起；2026-12-16 更新）
 
 本节只记录前文哪些表述已被后续切片取代；实施细节不在此保留（证据在测试 /
 changeset / git）。现行未闭环项见 `plans/2026-11-24-root-cause-eradication.md` §2。
@@ -564,3 +577,42 @@ changeset / git）。现行未闭环项见 `plans/2026-11-24-root-cause-eradicat
   该文件已删除。
 - **LSP 本地符号面**（`buildSymbolTable` / `documentSymbols`）改读索引新增的事实
   （声明序 / 作用域链 / 出现位 / 导出说明符），不再自带作用域遍历。
+- **§17 理由与 §18–§20 影子状态已取代**：`Evidence<T>` 现已通过
+  `algebra/contract/entry-evidence.ts` 的生产消费（`resolveEntryAbs` /
+  `resolveEntryEvidence`，经 `@nudojs/core/internal`）进入 service dts / guard
+  语义面；`evidence-shadow.ts`、`publishBlockedBy`、`publishGateShadow` API 及其
+  测试均已删除。发布门在 `packages/nudojs/src/commands/export/diagnostics.ts`
+  使用 `algebra/diagnostics/degradation.ts` 的规范族：`CONTRACT_EVIDENCE_CODES`
+  （load / param-mismatch / conflict / syntax / cycle）恒阻断，
+  `SURFACE_DEGRADED_CODES`（契约证据 + generic）全部上屏（fail-closed surface），
+  阻断 = 契约证据 ∨（申报过契约 ∧ 一般降级归因到申报入口或无 `fn` 的模块级降级）。
+- **入口事实单源与残余非索引事实源**：`entryInfos` 携带节点 / 语句 / 13 种入口
+  形态 / 结构化 `exported`；service `collectTopLevelFunctions` 位于
+  `packages/service/src/entry-face.ts`，是 `buildSemanticIndex(ast).entryInfos`
+  的只读投影（不投影类名入口 / 无节点别名槽）；BUG-016/017/023/024 的 service
+  入口名由 `packages/service/src/__tests__/entry-census-parity.test.ts` 常驻
+  对拍。`packages/service/src/emit/callable-projection.ts` 取代已删除的
+  `walk-top-callables.ts`，同样读入口表。绑定表与导出槽也已收口到索引：service
+  `collectBindings`（`analyzer-ast.ts`）投影 `SemanticIndex.topLevelBindingDecls`
+  （经 `entry-face.ts` 的 `topLevelBindingDeclsOf`，不再遍历 `Program.body`）；
+  core `algebra/contract/export-slot.ts` 的 `resolveExportSlotCall` 只查索引的
+  `exportSpecifiers` / `exportSlotInfos` / `cjsObjectExportMembers` /
+  `cjsSlotAliases`，不再枚举 AST 导出形态。仍保留的残余非索引 AST 最小扫描只有
+  `entry-face.ts` 的 `findSingleModuleExportsFunction` /
+  `classConstructorNodeOf`；新入口形态只在索引登记。
+- **迁移期开关删除**：`semanticIndexShadowActive` / `setSemanticIndexEntryFace` /
+  `idx0`·`idx1` 缓存段与 `entry-face-shadow.ts` 随 Phase 4 收口删除；入口面无
+  fallback 档，service 不自建入口开关。
+- **分析作用域契约会话**：`algebra/contract/session.ts`（`ContractSession`）已
+  落地（full key 含 source hash / fnName / fromFile / loadModule / autoBind /
+  projectDir + 注册指纹，诊断回放，faces 按会话隔离）；service 通过
+  `packages/service/src/contract-session.ts` 适配（分析入口、case emitter、契约
+  推导 / draft / surface 及指纹注册均走 `withServiceContractSession` /
+  `resolveServiceContract*`），service 侧契约 memo 已由 core `ContractSession`
+  统一承载。
+- **模块边界现状**：algebra 相对 import 图零 SCC / 零 self-import；
+  `algebra/state/**` 零 `exec/**` 依赖，运行期访问经
+  `state/runtime-bridge.ts`（实现注册于 `exec/runtime-bridge-register.ts`）；
+  旧 exec 路径仅保留 shim；service `src/emit/**` 零 SCC / 零 self-import
+  （`scripts/check-service-emit-deps.mjs`，与 `scripts/check-core-deps.mjs` 同挂
+  `lint:hygiene`）。详见 `kernel-merge.md`。

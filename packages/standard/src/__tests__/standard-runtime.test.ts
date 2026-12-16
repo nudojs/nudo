@@ -1,0 +1,449 @@
+import { describe, it, expect } from "vitest";
+import {
+  abs,
+  any,
+  array,
+  constraintToEntryAbs,
+  litC,
+  nullable,
+  num,
+  number,
+  shape,
+  string,
+  union,
+  type Abs,
+} from "@nudojs/core";
+import { analyzeFile } from "@nudojs/service";
+import {
+  dtsModuleSurface,
+  resolveEntrySemantics,
+  type DtsContractFace,
+  type EntrySemantics,
+} from "@nudojs/service/emit";
+import { projectStandard, type StandardProjection } from "../index.ts";
+
+type StandardIssueLike = {
+  message: string;
+  path?: ReadonlyArray<PropertyKey | { readonly key: PropertyKey }>;
+};
+
+type StandardResultLike =
+  | { value: unknown }
+  | { issues: ReadonlyArray<StandardIssueLike> };
+
+type StandardSchemaLike = {
+  "~standard": {
+    version: number;
+    vendor: string;
+    validate(value: unknown): StandardResultLike;
+  };
+};
+
+type StandardModule = Record<string, StandardSchemaLike | undefined>;
+
+async function loadStandard(code: string): Promise<StandardModule> {
+  const url = `data:text/javascript;base64,${Buffer.from(code, "utf8").toString("base64")}`;
+  return (await import(/* @vite-ignore */ url)) as StandardModule;
+}
+
+function contract(
+  params: Array<{ name: string; abs: Abs; optional?: boolean }>,
+  ret?: Abs,
+): DtsContractFace {
+  return {
+    params,
+    ...(ret !== undefined ? { return: ret } : {}),
+  };
+}
+
+const entryAbs = (c: Parameters<typeof constraintToEntryAbs>[0], name: string): Abs =>
+  constraintToEntryAbs(c, name);
+
+async function projectionFor(
+  source: string,
+  contractFace?: DtsContractFace,
+  options?: { includeReturn?: boolean },
+): Promise<{ projection: StandardProjection; mod: StandardModule }> {
+  const path = `/test/standard-runtime-${Math.abs(source.length)}-${source.slice(0, 16).replace(/\W/g, "_")}.js`;
+  const result = analyzeFile(path, source);
+  const fn = result.functions.find((f) => f.name === "f");
+  if (!fn) throw new Error("fixture function f not found");
+  const sem = resolveEntrySemantics(fn, contractFace, dtsModuleSurface(source));
+  const projection = projectStandard([sem], options);
+  const mod = await loadStandard(projection.code);
+  return { projection, mod };
+}
+
+function schemaOf(mod: StandardModule, name: string): StandardSchemaLike {
+  const schema = mod[name];
+  if (!schema) throw new Error(`generated standard schema missing: ${name}`);
+  return schema;
+}
+
+function validate(schema: StandardSchemaLike, value: unknown): StandardResultLike {
+  return schema["~standard"].validate(value);
+}
+
+function accepted(result: StandardResultLike): boolean {
+  return !("issues" in result);
+}
+
+function issuesOf(result: StandardResultLike): ReadonlyArray<StandardIssueLike> {
+  if (!("issues" in result)) throw new Error("expected validation issues");
+  return result.issues;
+}
+
+function manualEntry(paramAbs: Abs, returnAbs: Abs, name = "f"): EntrySemantics {
+  return {
+    name,
+    signatureKind: "main",
+    params: [{ name: "x", abs: paramAbs, optional: false, rest: false, route: "observed" }],
+    returnAbs,
+    returnRoute: "observed",
+  };
+}
+
+describe("standard runtime — primitives, literals, unions, any/never", () => {
+  it("validates primitive observed params and returns, including non-finite numbers", async () => {
+    const { projection, mod } = await projectionFor(`export function f(x) { return x; } f(1);`);
+    expect(projection.diagnostics).toEqual([]);
+    const args = schemaOf(mod, "FArgs");
+    const ret = schemaOf(mod, "FReturn");
+    const okResult = validate(args, [2]);
+    expect(accepted(okResult)).toBe(true);
+    if (accepted(okResult)) expect((okResult as { value: unknown }).value).toEqual([2]);
+    expect(accepted(validate(args, [NaN]))).toBe(true);
+    expect(accepted(validate(args, [Infinity]))).toBe(true);
+    expect(accepted(validate(args, [-Infinity]))).toBe(true);
+    expect(accepted(validate(args, ["x"]))).toBe(false);
+    expect(accepted(validate(args, []))).toBe(false);
+    expect(accepted(validate(args, [1, 2]))).toBe(false);
+    expect(accepted(validate(args, 1))).toBe(false);
+    expect(accepted(validate(ret, 10))).toBe(true);
+    expect(accepted(validate(ret, "x"))).toBe(false);
+  });
+
+  it("publishes contract literals and unions, and treats non-finite number literals as the number domain", async () => {
+    const literal = await projectionFor(
+      `export function f(x) { return x; }`,
+      contract(
+        [{ name: "x", abs: entryAbs(litC("fast"), "x") }],
+        entryAbs(number(), "return"),
+      ),
+    );
+    expect(literal.projection.diagnostics).toEqual([]);
+    expect(accepted(validate(schemaOf(literal.mod, "FArgs"), ["fast"]))).toBe(true);
+    expect(accepted(validate(schemaOf(literal.mod, "FArgs"), ["slow"]))).toBe(false);
+    expect(accepted(validate(schemaOf(literal.mod, "FReturn"), 1))).toBe(true);
+    expect(accepted(validate(schemaOf(literal.mod, "FReturn"), "1"))).toBe(false);
+
+    const either = await projectionFor(
+      `export function f(x) { return x; }`,
+      contract(
+        [{ name: "x", abs: entryAbs(union(litC("a"), litC("b")), "x") }],
+        entryAbs(number(), "return"),
+      ),
+    );
+    expect(either.projection.diagnostics).toEqual([]);
+    expect(accepted(validate(schemaOf(either.mod, "FArgs"), ["a"]))).toBe(true);
+    expect(accepted(validate(schemaOf(either.mod, "FArgs"), ["b"]))).toBe(true);
+    expect(accepted(validate(schemaOf(either.mod, "FArgs"), ["c"]))).toBe(false);
+
+    for (const value of [Infinity, -Infinity, Number.NaN]) {
+      const litNumber = abs({ k: "prim", type: "number" }, { op: "lit", value }, undefined, "exact");
+      const inf = projectStandard([manualEntry(litNumber, litNumber, "nonfinite")]);
+      expect(inf.diagnostics).toEqual([]);
+      const mod = await loadStandard(inf.code);
+      const args = schemaOf(mod, "NonfiniteArgs");
+      const ret = schemaOf(mod, "NonfiniteReturn");
+      expect(accepted(validate(args, [NaN]))).toBe(true);
+      expect(accepted(validate(args, [42]))).toBe(true);
+      expect(accepted(validate(args, [Infinity]))).toBe(true);
+      expect(accepted(validate(args, ["x"]))).toBe(false);
+      expect(accepted(validate(ret, NaN))).toBe(true);
+      expect(accepted(validate(ret, "x"))).toBe(false);
+    }
+  });
+
+  it("accepts every value for declared any and rejects every value for never", async () => {
+    const declared = await projectionFor(
+      `export function f(x) { return x; }`,
+      contract(
+        [{ name: "x", abs: entryAbs(any(), "x") }],
+        entryAbs(number(), "return"),
+      ),
+    );
+    expect(declared.projection.diagnostics).toEqual([]);
+    const args = schemaOf(declared.mod, "FArgs");
+    for (const value of [1, "x", null, undefined, Symbol("s"), 1n, [], {}]) {
+      expect(accepted(validate(args, [value]))).toBe(true);
+    }
+    expect(accepted(validate(args, []))).toBe(false);
+
+    const neverAbs = abs({ k: "never" }, undefined, undefined, "exact");
+    const neverProjection = projectStandard([manualEntry(neverAbs, neverAbs, "neverish")]);
+    expect(neverProjection.diagnostics).toEqual([]);
+    const neverMod = await loadStandard(neverProjection.code);
+    const neverArgs = schemaOf(neverMod, "NeverishArgs");
+    const neverReturn = schemaOf(neverMod, "NeverishReturn");
+    for (const value of [[1], [], [undefined], undefined]) {
+      expect(accepted(validate(neverArgs, value))).toBe(false);
+    }
+    for (const value of [1, undefined, null, {}]) {
+      expect(accepted(validate(neverReturn, value))).toBe(false);
+    }
+  });
+
+  it("validates bigint and symbol primitives plus bigint literals", async () => {
+    const bigintLit = abs(
+      { k: "prim", type: "bigint" },
+      { op: "lit", value: 5n },
+      undefined,
+      "exact",
+    );
+    const litProjection = projectStandard([manualEntry(bigintLit, bigintLit, "biglit")]);
+    expect(litProjection.diagnostics).toEqual([]);
+    const litMod = await loadStandard(litProjection.code);
+    const litArgs = schemaOf(litMod, "BiglitArgs");
+    const litRet = schemaOf(litMod, "BiglitReturn");
+    expect(accepted(validate(litArgs, [5n]))).toBe(true);
+    expect(accepted(validate(litArgs, [6n]))).toBe(false);
+    expect(accepted(validate(litArgs, [5]))).toBe(false);
+    expect(accepted(validate(litRet, 5n))).toBe(true);
+    expect(accepted(validate(litRet, 5))).toBe(false);
+
+    const symbolAbs = abs({ k: "prim", type: "symbol" }, undefined, undefined, "exact");
+    const symbolProjection = projectStandard([manualEntry(symbolAbs, symbolAbs, "sym")]);
+    expect(symbolProjection.diagnostics).toEqual([]);
+    const symbolMod = await loadStandard(symbolProjection.code);
+    expect(accepted(validate(schemaOf(symbolMod, "SymArgs"), [Symbol("s")]))).toBe(true);
+    expect(accepted(validate(schemaOf(symbolMod, "SymArgs"), ["s"]))).toBe(false);
+    expect(accepted(validate(schemaOf(symbolMod, "SymReturn"), Symbol("s")))).toBe(true);
+    expect(accepted(validate(schemaOf(symbolMod, "SymReturn"), "s"))).toBe(false);
+  });
+});
+
+describe("standard runtime — arrays, tuples, optional/nullish, rest", () => {
+  it("distinguishes fixed tuples from homogeneous arrays via the semantic domain", async () => {
+    const { projection, mod } = await projectionFor(
+      `export function f(x) { return x; } f([1, "a"]); f([1, 2]);`,
+    );
+    expect(projection.diagnostics).toEqual([]);
+    const args = schemaOf(mod, "FArgs");
+    const ret = schemaOf(mod, "FReturn");
+    expect(accepted(validate(args, [[1, "a"]]))).toBe(true);
+    expect(accepted(validate(args, [[1, 2, 3]]))).toBe(true);
+    const badTuple = validate(args, [[1, "a", 3]]);
+    expect(accepted(badTuple)).toBe(false);
+    expect(issuesOf(badTuple)[0]?.path).toEqual([0]);
+    expect(accepted(validate(args, [["x", 2]]))).toBe(false);
+    expect(accepted(validate(ret, [1, "a"]))).toBe(true);
+    expect(accepted(validate(ret, [1, "a", 3]))).toBe(false);
+
+    const homogeneous = await projectionFor(
+      `export function f(x) { return x; }`,
+      contract(
+        [{ name: "x", abs: entryAbs(array(number()), "x") }],
+        entryAbs(array(string()), "return"),
+      ),
+    );
+    expect(homogeneous.projection.diagnostics).toEqual([]);
+    const arrayArgs = schemaOf(homogeneous.mod, "FArgs");
+    expect(accepted(validate(arrayArgs, [[1, 2, 3]]))).toBe(true);
+    expect(accepted(validate(arrayArgs, [[]]))).toBe(true);
+    expect(accepted(validate(arrayArgs, [[1, "x"]]))).toBe(false);
+    expect(accepted(validate(arrayArgs, [{}]))).toBe(false);
+  });
+
+  it("admits omitted/undefined optional params and nullable returns, rejecting required gaps", async () => {
+    const optional = await projectionFor(
+      `export function f(x) { return x; }`,
+      contract(
+        [{ name: "x", abs: entryAbs(number().optional(), "x"), optional: true }],
+        entryAbs(nullable(string()), "return"),
+      ),
+    );
+    expect(optional.projection.diagnostics).toEqual([]);
+    const args = schemaOf(optional.mod, "FArgs");
+    const ret = schemaOf(optional.mod, "FReturn");
+    expect(accepted(validate(args, []))).toBe(true);
+    expect(accepted(validate(args, [undefined]))).toBe(true);
+    expect(accepted(validate(args, [3]))).toBe(true);
+    expect(accepted(validate(args, ["3"]))).toBe(false);
+    expect(accepted(validate(args, [1, 2]))).toBe(false);
+    expect(accepted(validate(ret, null))).toBe(true);
+    expect(accepted(validate(ret, undefined))).toBe(true);
+    expect(accepted(validate(ret, "ok"))).toBe(true);
+    expect(accepted(validate(ret, 1))).toBe(false);
+
+    const required = await projectionFor(
+      `export function f(x) { return x; }`,
+      contract(
+        [{ name: "x", abs: entryAbs(number(), "x") }],
+        entryAbs(number(), "return"),
+      ),
+    );
+    expect(required.projection.diagnostics).toEqual([]);
+    const reqArgs = schemaOf(required.mod, "FArgs");
+    expect(accepted(validate(reqArgs, []))).toBe(false);
+    expect(accepted(validate(reqArgs, [undefined]))).toBe(false);
+    expect(accepted(validate(reqArgs, [1]))).toBe(true);
+  });
+
+  it("validates rest arguments as the array domain decided by the semantic layer", async () => {
+    const { projection, mod } = await projectionFor(
+      `export function f(...xs) { return xs.length; }`,
+      contract(
+        [{ name: "xs", abs: entryAbs(array(number()), "xs") }],
+        entryAbs(number(), "return"),
+      ),
+    );
+    expect(projection.diagnostics).toEqual([]);
+    const args = schemaOf(mod, "FArgs");
+    expect(accepted(validate(args, []))).toBe(true);
+    expect(accepted(validate(args, [1, 2, 3]))).toBe(true);
+    const badRest = validate(args, [1, "x"]);
+    expect(accepted(badRest)).toBe(false);
+    expect(issuesOf(badRest)[0]?.path).toEqual([1]);
+    expect(accepted(validate(schemaOf(mod, "FReturn"), 2))).toBe(true);
+  });
+});
+
+describe("standard runtime — plain objects", () => {
+  it("checks required own props, validates optional present values, and allows extra keys", async () => {
+    const { projection, mod } = await projectionFor(
+      `export function f(x) { return x; }`,
+      contract(
+        [{ name: "x", abs: entryAbs(shape({ a: number(), b: string().optional() }), "x") }],
+        entryAbs(shape({ a: number() }), "return"),
+      ),
+    );
+    expect(projection.diagnostics).toEqual([]);
+    const args = schemaOf(mod, "FArgs");
+    const ret = schemaOf(mod, "FReturn");
+    expect(accepted(validate(args, [{ a: 1 }]))).toBe(true);
+    expect(accepted(validate(args, [{ a: 1, b: "ok" }]))).toBe(true);
+    expect(accepted(validate(args, [{ a: 1, b: undefined }]))).toBe(true);
+    expect(accepted(validate(args, [{ a: 1, extra: true }]))).toBe(true);
+    const badOptional = validate(args, [{ a: 1, b: 2 }]);
+    expect(accepted(badOptional)).toBe(false);
+    expect(issuesOf(badOptional)[0]?.path).toEqual([0, "b"]);
+    const missingRequired = validate(args, [{}]);
+    expect(accepted(missingRequired)).toBe(false);
+    expect(issuesOf(missingRequired)[0]?.path).toEqual([0, "a"]);
+    expect(issuesOf(missingRequired)[0]?.message).toContain("required property");
+    expect(accepted(validate(args, [null]))).toBe(false);
+    expect(accepted(validate(args, [[1]]))).toBe(false);
+    expect(accepted(validate(ret, { a: 1 }))).toBe(true);
+    expect(accepted(validate(ret, { a: "1" }))).toBe(false);
+  });
+
+  it("keeps closed empty objects key-free and open empty objects permissive", async () => {
+    const closedAbs = abs({ k: "obj", slots: {} }, undefined, undefined, "exact");
+    const closed = projectStandard([manualEntry(closedAbs, closedAbs, "closed")]);
+    expect(closed.diagnostics).toEqual([]);
+    const closedMod = await loadStandard(closed.code);
+    const closedArgs = schemaOf(closedMod, "ClosedArgs");
+    expect(accepted(validate(closedArgs, [{}]))).toBe(true);
+    expect(accepted(validate(closedArgs, [Object.create({ inherited: 1 })]))).toBe(true);
+    expect(accepted(validate(closedArgs, [{ extra: 1 }]))).toBe(false);
+    expect(accepted(validate(closedArgs, [null]))).toBe(false);
+    expect(accepted(validate(closedArgs, [[]]))).toBe(false);
+    expect(accepted(validate(schemaOf(closedMod, "ClosedReturn"), new Date()))).toBe(true);
+
+    const openAbs = abs({ k: "obj", slots: {}, open: true }, undefined, undefined, "exact");
+    const open = projectStandard([manualEntry(openAbs, openAbs, "open")]);
+    expect(open.diagnostics).toEqual([]);
+    const openMod = await loadStandard(open.code);
+    const openArgs = schemaOf(openMod, "OpenArgs");
+    expect(accepted(validate(openArgs, [{}]))).toBe(true);
+    expect(accepted(validate(openArgs, [{ extra: 1 }]))).toBe(true);
+    expect(accepted(validate(openArgs, [null]))).toBe(false);
+    expect(accepted(validate(openArgs, [[]]))).toBe(false);
+  });
+
+  it("ignores inherited properties and validates own __proto__ slots", async () => {
+    const { projection, mod } = await projectionFor(
+      `export function f(x) { return x; }`,
+      contract(
+        [{ name: "x", abs: entryAbs(shape({ a: number(), b: string().optional() }), "x") }],
+        entryAbs(number(), "return"),
+      ),
+    );
+    expect(projection.diagnostics).toEqual([]);
+    const args = schemaOf(mod, "FArgs");
+    expect(accepted(validate(args, [Object.create({ a: 1 })]))).toBe(false);
+    expect(accepted(validate(args, [Object.assign(Object.create({ b: 2 }), { a: 1 })]))).toBe(true);
+
+    const protoAbs = abs(
+      { k: "obj", slots: { ["__proto__"]: { value: num() } } },
+      undefined,
+      undefined,
+      "exact",
+    );
+    const proto = projectStandard([manualEntry(protoAbs, protoAbs, "proto")]);
+    expect(proto.diagnostics).toEqual([]);
+    const protoMod = await loadStandard(proto.code);
+    const protoArgs = schemaOf(protoMod, "ProtoArgs");
+    const withProto = (value: unknown) =>
+      Object.defineProperty({}, "__proto__", {
+        value,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    expect(accepted(validate(protoArgs, [{}]))).toBe(false);
+    const protoBad = validate(protoArgs, [withProto("bad")]);
+    expect(accepted(protoBad)).toBe(false);
+    expect(issuesOf(protoBad)[0]?.path).toEqual([0, "__proto__"]);
+    expect(accepted(validate(protoArgs, [withProto(1)]))).toBe(true);
+    expect(accepted(validate(protoArgs, [Object.assign(withProto(1), { extra: true })]))).toBe(
+      true,
+    );
+  });
+});
+
+describe("standard output — shape, return toggle, naming", () => {
+  it("emits a dependency-free ESM module exposing Standard Schema v1 objects", async () => {
+    const { projection, mod } = await projectionFor(`export function f(x) { return x; } f(1);`);
+    expect(projection.code).toMatch(/^\/\/ @generated by @nudojs\/standard \(standard schema v1\)/);
+    expect(projection.code).not.toMatch(/^\s*import\s/m);
+    expect(projection.code.endsWith("\n")).toBe(true);
+    const args = schemaOf(mod, "FArgs");
+    expect(args["~standard"].version).toBe(1);
+    expect(args["~standard"].vendor).toBe("nudo");
+    const result = validate(args, [1]);
+    expect(result instanceof Promise).toBe(false);
+    expect(accepted(result)).toBe(true);
+  });
+
+  it("skips return diagnostics/schema when includeReturn is false", async () => {
+    const sem = manualEntry(
+      entryAbs(number(), "x"),
+      abs({ k: "unknown" }, undefined, undefined, "exact"),
+      "inputOnly",
+    );
+    const withoutReturn = projectStandard([sem], { includeReturn: false });
+    expect(withoutReturn.diagnostics).toEqual([]);
+    expect(withoutReturn.entries[0]?.ok).toBe(true);
+    expect(withoutReturn.entries[0]?.return).toBeUndefined();
+    const mod = await loadStandard(withoutReturn.code);
+    expect(mod.InputOnlyReturn).toBeUndefined();
+    expect(accepted(validate(schemaOf(mod, "InputOnlyArgs"), [1]))).toBe(true);
+    expect(accepted(validate(schemaOf(mod, "InputOnlyArgs"), ["x"]))).toBe(false);
+
+    const withReturn = projectStandard([sem]);
+    expect(withReturn.diagnostics.map((d) => d.path)).toEqual(["return"]);
+    expect(withReturn.entries[0]?.ok).toBe(false);
+    expect(withReturn.entries[0]?.return).toBe("InputOnlyReturn");
+  });
+
+  it("allocates unique identifiers for colliding entry names", () => {
+    const semA = manualEntry(entryAbs(number(), "x"), entryAbs(number(), "r"), "my-fn");
+    const semB = manualEntry(entryAbs(string(), "x"), entryAbs(string(), "r"), "my fn");
+    const projection = projectStandard([semA, semB]);
+    expect(projection.entries.map((e) => e.ident)).toEqual(["MyFn", "MyFn2"]);
+    expect(projection.entries.map((e) => e.args)).toEqual(["MyFnArgs", "MyFn2Args"]);
+    expect(projection.entries.map((e) => e.return)).toEqual(["MyFnReturn", "MyFn2Return"]);
+  });
+});

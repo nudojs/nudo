@@ -95,9 +95,9 @@ import {
   type ObjShape,
 } from "../../objects.ts";
 import { undefAbs } from "../../hof.ts";
-import { NudoThrow } from "../../exec/nudo-throw.ts";
-import { errorTypeAbs, recordMayThrow } from "../../exec/may-throw.ts";
-import { $call } from "../../exec/call.ts";
+import { NudoThrow } from "../../diagnostics/nudo-throw.ts";
+import { errorTypeAbs, recordMayThrow } from "../../diagnostics/may-throw.ts";
+import { getRuntimeBridge } from "../../state/runtime-bridge.ts";
 import { $objAccessor, migrateAccessors, lookupObjAccessor, accessorTable } from "../../accessors.ts";
 import { boolPrim, TYPED_ARRAY_ELEMENT, numPrim } from "../shared.ts";
 import {
@@ -111,12 +111,12 @@ import {
   enumOwnKeys,
 } from "../invariants.ts";
 import { TUPLE_MATERIALIZE_CAP } from "../../containers.ts";
-import { classInstanceInnerOf, getEvalClass } from "../../exec/class-registry.ts";
+import { classInstanceInnerOf, getEvalClass } from "../../state/class-registry.ts";
 import { typedArrayEnumKeyView } from "./enum-entries.ts";
-import { proxyPartsOf, proxyTrapOf } from "../../exec/match-iter.ts";
-import { proxyTargetInnerObj, asAbsVal, clearStaleTermPred } from "../../exec/runtime/state.ts";
+import { proxyPartsOf, proxyTrapOf } from "../../state/match-iter.ts";
+import { proxyTargetInnerObj, asAbsVal, clearStaleTermPred } from "../../state/runtime-state.ts";
 import { isSymbolAbs } from "../../key/symbol-id.ts";
-import { isNullishLitAbs } from "../../surface.ts";
+import { isNullishLitAbs } from "../../state/abs-predicates.ts";
 
 /**
  * Bug 84/115：用户类实例源的**可枚举自有键**（槽 ∪ 可枚举访问器；原生迭代
@@ -594,11 +594,11 @@ function applyPropertyDescriptorCore(
   const setFAbs = dslots["set"]?.value;
   // Bug 46：receiver 统一经 $call 第三参（bindThis impl 由派发注入首参）
   const getThunk = accessorPresent && getFAbs && getFAbs.shape.k === "fn"
-    ? (t: Abs) => $call(getFAbs, [], t)
+    ? (t: Abs) => getRuntimeBridge().$call(getFAbs, [], t)
     : undefined;
   const setThunk = accessorPresent && setFAbs && setFAbs.shape.k === "fn"
     ? (t: Abs, v: Abs): Abs => {
-        $call(setFAbs, [v], t);
+        getRuntimeBridge().$call(setFAbs, [v], t);
         return t; // setter 返回值原生丢弃；目标重绑约定同字面量访问器（返 receiver）
       }
     : undefined;
@@ -1147,7 +1147,7 @@ export function proxyGetOwnPropDescTrap(
   if (!parts) return { k: "absent" };
   const trap = proxyTrapOf(parts.handler, "getOwnPropertyDescriptor");
   if (trap.k === "fn") {
-    const r = $call(trap.fn, [parts.target, keyAbs ?? undefAbs()], parts.handler);
+    const r = getRuntimeBridge().$call(trap.fn, [parts.target, keyAbs ?? undefAbs()], parts.handler);
     // ToPropertyDescriptor：非对象结果 → TypeError（原生同款）
     const s = r.shape;
     if (s.k === "prim" || s.k === "never") {
@@ -2233,7 +2233,7 @@ export function proxyOwnKeysTrapKeys(o: Abs): ProxyOwnKeysOutcome {
   if (trap.k === "absent") return { k: "absent", target: parts.target };
   if (trap.k === "dead") throw new NudoThrow(errorTypeAbs("TypeError"));
   if (trap.k === "opaque") return { k: "opaque", target: parts.target };
-  const r = $call(trap.fn, [parts.target], parts.handler);
+  const r = getRuntimeBridge().$call(trap.fn, [parts.target], parts.handler);
   // 非对象结果 → 原生定抛（CreateListFromArrayLike called on non-object）
   if (r.shape.k === "prim" || isNullishLitAbs(r)) {
     throw new NudoThrow(errorTypeAbs("TypeError"));

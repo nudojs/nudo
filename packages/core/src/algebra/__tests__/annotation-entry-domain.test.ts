@@ -312,6 +312,51 @@ describe("包的命名空间导出面", () => {
   });
 });
 
+describe("值语法导入的类型声明（TS import elision）", () => {
+  const DEP = `export interface I { x: number }
+export type Alias = { y: string };
+`;
+
+  it("值语法导入的接口 / 类型别名在注解位置被引用时可解析（无 nudo:annotation-unresolved），入口域保留形状与字段", () => {
+    const src = `import { I, Alias as A } from "./dep.ts";
+export function f(v: I) { return v.x; }
+export function g(a: A) { return a.y; }
+`;
+    let loads = 0;
+    const tables = importedTypesForSource(src, (spec) => {
+      loads++;
+      return spec === "./dep.ts" ? DEP : undefined;
+    });
+    expect(loads).toBe(1);
+    expect(tables.namedNodes.has("I")).toBe(true);
+    expect(tables.namedNodes.has("A")).toBe(true);
+    const r = checkSource(FILE, src, pTrue, {
+      annotationEnv: { namedTypes: tables.namedTexts, namedTypeNodes: tables.namedNodes },
+    });
+    expect(r.issues.map((i) => i.code)).not.toContain("nudo:annotation-unresolved");
+    expect(sigOf(r, "f")).toBe("f(v: { x: number }) => number");
+    expect(sigOf(r, "g")).toBe("g(a: { y: string }) => string");
+    expect(codesOf(r, "f")).toEqual([]);
+    expect(codesOf(r, "g")).toEqual([]);
+  });
+
+  it("一变量对照：值语法导入只作运行时值时不得触发读取其模块（load 不调用，类型表为空）", () => {
+    const src = `import { helper } from "./heavy.ts";
+export function f() { return helper(); }
+`;
+    let loads = 0;
+    const tables = importedTypesForSource(src, () => {
+      loads++;
+      return `export declare function helper(): number;`;
+    });
+    expect(loads).toBe(0);
+    expect(tables.namedTexts.size).toBe(0);
+    expect(tables.namedNodes.size).toBe(0);
+    expect(tables.inlineTexts.size).toBe(0);
+    expect(tables.inlineNodes.size).toBe(0);
+  });
+});
+
 describe("对象类型里的迭代协议成员", () => {
   const SRC = `interface NumIter { [Symbol.iterator](): Iterator<number> }
 interface AsyncNums { [Symbol.asyncIterator](): AsyncIterator<number> }

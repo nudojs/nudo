@@ -4,14 +4,19 @@
  * 实现已拆到 dts-function-emit / dts-module-assembly / dts-surface-module；
  * 本文件只做模块面接线与投影上下文建立。
  */
-import type { Abs } from "@nudojs/core";
 import type { AnalysisResult, FunctionAnalysis } from "../analyzer.ts";
 import { dropLedgerLines, pushDrop, withDtsContext } from "./dts-context.ts";
 import { brandScopeOf, type DtsDrop } from "./dts-type.ts";
 import { projectFunctionDts } from "./dts-function-emit.ts";
 import { projectModuleDtsInner } from "./dts-module-assembly.ts";
 import type { DtsModuleSurface } from "./dts-ir.ts";
-import type { DtsContractFace, DtsFunctionProjection } from "./dts-signature.ts";
+import type {
+  DtsContractFace,
+  DtsFunctionProjection,
+  DtsModuleExtras,
+  DtsModuleProjection,
+} from "./dts-signature.ts";
+export type { DtsModuleExtras, DtsModuleProjection } from "./dts-signature.ts";
 
 export function generateDts(result: AnalysisResult): string {
   // 无模块面（没有源文本）：CJS 槽 / 别名绑定这类**没有声明级稳定名**的绑定
@@ -24,30 +29,6 @@ export function generateDts(result: AnalysisResult): string {
   }
   const mod = projectModuleDts(undefined, entries);
   return mod.lines.join("\n") + "\n";
-}
-
-/** 模块面 dts 投影结果 */
-export interface DtsModuleProjection {
-  /** .d.ts 行（模块级声明 + 类声明 + 再导出） */
-  lines: string[];
-  /** 各导出的参数位（CLI 的 unknown 提示用） */
-  params: Array<{ name: string; type: string }>;
-}
-
-/**
- * 模块面合成的**分析面补充证据**（函数入口之外的事实：模块级绑定 Abs）。
- *
- * `values`（BUG-190）：`export const/let/var` 的类型来源。
- *
- * 注：类实例 brand **不能**从这里取 —— 分析面 `bindings` 里的 `class C` 绑定是
- * **构造器面**的 brand（实例形状只有 `name`），不是实例形状；类体字段改由源码面
- * 采集（`DtsClassSurface.instanceFields`，BUG-151）。
- */
-export interface DtsModuleExtras {
-  /** 模块级值声明的类型来源（本地名 → Abs；分析面的 `bindings`） */
-  values?: ReadonlyMap<string, Abs>;
-  /** 兼容位：JS 声明通道不收集未导出函数（无标注记 / 无注解引用闭包）。 */
-  localFunctions?: ReadonlyMap<string, FunctionAnalysis>;
 }
 
 /**

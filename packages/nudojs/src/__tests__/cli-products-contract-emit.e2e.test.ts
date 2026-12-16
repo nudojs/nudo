@@ -1,115 +1,12 @@
 /**
  * 模块套件：cli-products-contract-emit（CLI e2e 分片；1 文件 = 1 worker）。
  */
-import { describe, it, expect, afterAll, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync, existsSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, basename } from "node:path";
 import { runCliTsx as runCli, writeSrcTsconfig, repoRoot } from "./helpers/run-cli.ts";
 import { spawnSync } from "node:child_process";
-
-
-// ---------------------------------------------------------------------------
-// TS-only 的模块出口语句必须被剥除（产物是合法 JS）
-// ---------------------------------------------------------------------------
-describe("TS-only 的模块出口语句必须被剥除（产物是合法 JS）", () => {
-/**
- * TS-only 的 `export =` / `export as namespace` 未剥 ⇒ 产物**根本
- * 不是合法 JS**（`node --check` 报 SyntaxError），而 `migrate verify` 对同一
- * 文件**报 OK / exit 0**（假绿）。
- *
- * **真源**：`packages/core/src/strip-types.ts`（语句级删除判定补
- * `TSExportAssignment` / `TSNamespaceExportDeclaration`）。本钉是**产物面**
- * 的回归钉：产物必须 `node --check` 过，且不得残留这两条 TS-only 语句。
- *
- * ⚠ 验收口径是「**strip 不产出坏产物**」——`migrate verify` 的契约是「跑
- * `nudo check`」，**不在**族 12 的改动范围（跨族增强须先改文档）。
- */
-
-
-
-
-
-
-
-const dirs: string[] = [];
-afterAll(() => {
-  for (const d of dirs) rmSync(d, { recursive: true, force: true });
-});
-
-const EXPORT_ASSIGN_TS = `declare namespace N { const x: number; }
-export = N;
-`;
-const NAMESPACE_EXPORT_TS = `export as namespace MyGlobal;
-export declare const v: number;
-`;
-
-/** node --check（语法检查，不执行） */
-function nodeCheck(path: string): { status: number; stderr: string } {
-  const r = spawnSync(process.execPath, ["--check", path], { encoding: "utf-8" });
-  return { status: r.status ?? 1, stderr: r.stderr ?? "" };
-}
-
-
-  it("`export =` 被剥除 ⇒ 产物 `node --check` 过；`export as namespace` 被剥除 ⇒ 产物 `node --check` 过；兜底闸门认得这两条语句（真源漏网 ⇒ 拒绝写盘 + 点名文件 + exit 1）", () => {
-  {
-    const dir = mkdtempSync(join(tmpdir(), "nudo-cli-bug-446-"));
-    dirs.push(dir);
-    writeFileSync(join(dir, "a.ts"), EXPORT_ASSIGN_TS, "utf-8");
-
-    const r = runCli(["migrate", "strip", "--write", "--no-draft", join(dir, "a.ts")]);
-    expect(r.status, r.stderr).toBe(0);
-    expect(r.stderr).not.toContain("TypeScript syntax");
-
-    const product = join(dir, "a.js");
-    expect(existsSync(product)).toBe(true);
-    const code = readFileSync(product, "utf-8");
-    expect(code).not.toContain("export =");
-    // 分析面把 `export =` 降级成等价的 CJS 出口（BUG-160），**产物面**不得跟着
-    // 多出这条语句：`export =` 仍然整条删除 + 仍然打那条「出口面没了」的提示。
-    expect(code).not.toContain("module.exports");
-    expect(`${r.stdout}${r.stderr}`).toContain("CommonJS export surface is gone");
-    const check = nodeCheck(product);
-    expect(check.status, `${product}\n${check.stderr}`).toBe(0);
-  }
-  {
-    const dir = mkdtempSync(join(tmpdir(), "nudo-cli-bug-446b-"));
-    dirs.push(dir);
-    writeFileSync(join(dir, "b.ts"), NAMESPACE_EXPORT_TS, "utf-8");
-
-    const r = runCli(["migrate", "strip", "--write", "--no-draft", join(dir, "b.ts")]);
-    expect(r.status, r.stderr).toBe(0);
-    expect(r.stderr).not.toContain("TypeScript syntax");
-
-    const product = join(dir, "b.js");
-    expect(existsSync(product)).toBe(true);
-    const code = readFileSync(product, "utf-8");
-    expect(code).not.toContain("export as namespace");
-    const check = nodeCheck(product);
-    expect(check.status, `${product}\n${check.stderr}`).toBe(0);
-  }
-  {
-    // 判据层断言：闸门对「剥完仍有 TS-only 出口语句」的文件必须报错。
-    // 这里用**只读**的探针口径：以 `.ts` 源为输入 ⇒ 若真源漏网，命令层闸门
-    // 会拦下（真源修好后不拦 ⇒ 下面的 exit 0 就是「不误伤」）。
-    const dir = mkdtempSync(join(tmpdir(), "nudo-cli-bug-446c-"));
-    dirs.push(dir);
-    writeFileSync(join(dir, "a.ts"), EXPORT_ASSIGN_TS, "utf-8");
-    writeFileSync(join(dir, "b.ts"), NAMESPACE_EXPORT_TS, "utf-8");
-
-    const r = runCli(["migrate", "strip", "--write", "--no-draft", dir]);
-    expect(r.status, r.stderr).toBe(0);
-    expect(r.stderr).not.toContain("TypeScript syntax");
-    for (const name of ["a.js", "b.js"]) {
-      const check = nodeCheck(join(dir, name));
-      expect(check.status, `${name}\n${check.stderr}`).toBe(0);
-    }
-  }
-});
-
-
-
-});
 
 
 // ---------------------------------------------------------------------------
@@ -156,19 +53,13 @@ export function skipped(a) {
 }
 
 
-  it("skip 函数进导出面（zod / standard / dts / guard 四面都有）；skip 函数在 --out 落盘面同样有产物（四个文件都在）", () => {
+  it("skip 函数进 dts 产物面；--out 落盘面同样有产物", () => {
   {
     const dir = mkdtempSync(join(tmpdir(), "nudo-bug600-"));
     writeSkipFixture(dir);
 
-    const r = runCli(["export", join(dir, "skipped.js"), "--format", "all"]);
+    const r = runCli(["export", join(dir, "skipped.js"), "--format", "dts"]);
     expect(r.status).toBe(0);
-    // zod 面：skip 函数的入参校验器在（契约面 a: number > 0）
-    expect(r.stdout).toContain("skippedInput");
-    // standard 面：skip 函数的参数位在
-    expect(r.stdout).toContain("skipped_a");
-    // guard 面：skip 函数的块在（无 case ⇒ 无守卫函数，但块本身不被丢掉）
-    expect(r.stdout).toContain("// === skipped Type Guards ===");
     // dts 面：skip 函数的声明在（走 contractOnlySignature 路径）
     expect(r.stdout).toMatch(/export declare function skipped\(/);
   }
@@ -177,17 +68,10 @@ export function skipped(a) {
     writeSkipFixture(dir);
 
     const out = join(dir, "out");
-    const r = runCli(["export", join(dir, "skipped.js"), "--format", "all", "--out", out]);
+    const r = runCli(["export", join(dir, "skipped.js"), "--format", "dts", "--out", out]);
     expect(r.status).toBe(0);
     const files = readdirSync(out);
-    // schema / standard / guard / dts —— skip 函数不再让任何一面缺席
-    expect(files.some((f) => f.includes("schema"))).toBe(true);
-    expect(files.some((f) => f.includes("standard"))).toBe(true);
-    expect(files.some((f) => f.includes("guard"))).toBe(true);
     expect(files.some((f) => f.endsWith(".d.ts"))).toBe(true);
-    const std = files.find((f) => f.includes("standard"));
-    expect(std).toBeDefined();
-    expect(readFileSync(join(out, std!), "utf-8")).toContain("skipped_a");
   }
 });
 
@@ -289,18 +173,15 @@ function internal(x) {
 }
 
 
-  it("非导出函数不进 zod / standard / guard 三面（stdout 面）；非导出函数不进任何落盘产物（--out 面）；导出面函数照常进四（闸门不误伤公开面）", () => {
+  it("非导出函数不进 dts 产物面（stdout 面）；非导出函数不进任何落盘产物（--out 面）；导出面函数照常进 dts 产物（闸门不误伤公开面）", () => {
   {
     const dir = mkdtempSync(join(tmpdir(), "nudo-bug621-"));
     writeInternalOnlyFixture(dir);
 
-    const r = runCli(["export", join(dir, "lib.js"), "--format", "all"]);
+    const r = runCli(["export", join(dir, "lib.js"), "--format", "dts"]);
     expect(r.status).toBe(0);
     // 内部函数不得出现在任何产物面
-    expect(r.stdout).not.toContain("internalInput");
-    expect(r.stdout).not.toContain("internalOutput");
-    expect(r.stdout).not.toContain("internal_x");
-    expect(r.stdout).not.toContain("isinternalOutput");
+    expect(r.stdout).not.toContain("internal");
     // 零产物如实说明（不是静默零产物）
     expect(r.stdout).toContain("No exported declarations found");
   }
@@ -309,10 +190,10 @@ function internal(x) {
     writeInternalOnlyFixture(dir);
 
     const out = join(dir, "out");
-    const r = runCli(["export", join(dir, "lib.js"), "--format", "all", "--out", out]);
+    const r = runCli(["export", join(dir, "lib.js"), "--format", "dts", "--out", out]);
     expect(r.status).toBe(0);
     expect(r.stdout).toContain("No exported declarations found");
-    // 目录里没有任何产物文件（四个面一致缺席）
+    // 目录里没有任何产物文件
     expect(existsSync(out) ? readdirSync(out) : []).toEqual([]);
   }
   {
@@ -327,11 +208,9 @@ export function public1(x) {
       "utf-8",
     );
 
-    const r = runCli(["export", join(dir, "pub.js"), "--format", "all"]);
+    const r = runCli(["export", join(dir, "pub.js"), "--format", "dts"]);
     expect(r.status).toBe(0);
-    expect(r.stdout).toContain("public1Input");
-    expect(r.stdout).toContain("public1_x");
-    expect(r.stdout).toContain("ispublic1Output");
+    expect(r.stdout).not.toContain("internal");
     expect(r.stdout).toContain("export declare function public1");
   }
 });

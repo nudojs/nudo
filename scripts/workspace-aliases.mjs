@@ -16,9 +16,13 @@ export const packageRoots = {
   "@nudojs/parser": "packages/parser/src",
   "nudojs": "packages/nudojs/src",
   "@nudojs/service": "packages/service/src",
+  "@nudojs/guard": "packages/guard/src",
+  "@nudojs/schema": "packages/schema/src",
+  "@nudojs/standard": "packages/standard/src",
   "@nudojs/lsp": "packages/lsp/src",
   "@nudojs/harvester": "packages/harvester/src",
   "@nudojs/env": "packages/env/src",
+  "@nudojs/migrate": "packages/migrate/src",
 };
 
 /**

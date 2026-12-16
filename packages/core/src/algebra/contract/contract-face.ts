@@ -34,7 +34,7 @@
 import type { Abs } from "../abs.ts";
 import { litValue } from "../abs.ts";
 import { pTrue, predVars } from "../pred.ts";
-import { currentAssumePremises } from "../exec/runtime.ts";
+import { currentAssumePremises } from "../state/phi.ts";
 import { leqAbs } from "../leq.ts";
 import {
   constraintAdmitsNullish,
@@ -45,9 +45,15 @@ import {
 import { literalMeetsConstraint } from "../domain-membership.ts";
 import type { EffectiveContract } from "./contract.ts";
 import {
+  contractParamBindings,
+  enforcedReturnConstraint,
+  isEnforcedContract,
+} from "./decision.ts";
+import {
   createScopedSlot,
   registerCollectorScopeParticipant,
 } from "../collector-scope.ts";
+import { currentContractSession } from "./session.ts";
 
 /** fn 对象身份 → 契约面（paramFaces 按形参位锚定；returns 呈现面 + 原约束） */
 export type FnContractFaces = {
@@ -62,17 +68,39 @@ export type FnContractFaces = {
   returnsConstraint?: NudoConstraint;
 };
 
+/** Manual/standalone fallback registry (outside any analysis contract session). */
 const facesByFn = new WeakMap<object, FnContractFaces>();
 
+/** Per-analysis session store when inside an analysis; global fallback otherwise. */
+function facesStore(): WeakMap<object, FnContractFaces> {
+  const session = currentContractSession();
+  return session === undefined
+    ? facesByFn
+    : (session.faces as WeakMap<object, FnContractFaces>);
+}
+
 export function attachContractFaces(fnObj: object, faces: FnContractFaces): void {
-  facesByFn.set(fnObj, faces);
+  facesStore().set(fnObj, faces);
+}
+
+export function clearContractFaces(fnObj: object): void {
+  facesStore().delete(fnObj);
 }
 
 export function contractFacesOf(fnObj: unknown): FnContractFaces | undefined {
   if (!fnObj || (typeof fnObj !== "object" && typeof fnObj !== "function")) {
     return undefined;
   }
-  return facesByFn.get(fnObj as object);
+  const key = fnObj as object;
+  // Session-attached faces shadow the manual fallback, but a manually attached
+  // face outside any analysis stays visible inside a nested check (callers that
+  // reuse module tables with explicit faces keep working).
+  const session = currentContractSession();
+  if (session !== undefined) {
+    const hit = (session.faces as WeakMap<object, FnContractFaces>).get(key);
+    if (hit !== undefined) return hit;
+  }
+  return facesByFn.get(key);
 }
 
 // ---------------------------------------------------------------------------
@@ -243,8 +271,7 @@ export function contractFacesFromEffectiveContract(
   eff: EffectiveContract,
   paramNames: string[],
 ): FnContractFaces | undefined {
-  if (eff.source !== "handwritten") return undefined;
-  const conflictParams = eff.conflict?.params ?? [];
+  if (!isEnforcedContract(eff)) return undefined;
   // ABS-01：契约内 binder 表跨形参树 / 返回树共享（ref 可跨槽引用 bind）
   const binders = eff.binders
     ? new Map<string, NudoConstraint>(Object.entries(eff.binders))
@@ -252,18 +279,19 @@ export function contractFacesFromEffectiveContract(
   const paramFaces: Array<Abs | undefined> = [];
   const paramAnchors: string[] = [];
   let hasFace = false;
-  for (const e of eff.params) {
-    const idx = paramNames.indexOf(e.param);
-    if (idx < 0 || conflictParams.includes(e.param)) continue;
-    paramFaces[idx] = constraintToEntryAbs(e.constraint, e.param, undefined, binders);
-    paramAnchors[idx] = e.param;
+  // 不传 formals ⇒ 精确展示名命中（契约面只锚简单形参位；解构/别名的
+  // C4.1 投影仍由 generalize 自身执法路径负责）。
+  for (const e of contractParamBindings(eff, paramNames)) {
+    paramFaces[e.index] = constraintToEntryAbs(e.constraint, e.param, undefined, binders);
+    paramAnchors[e.index] = e.param;
     hasFace = true;
   }
   let returns: Abs | undefined;
   let returnsConstraint: NudoConstraint | undefined;
-  if (eff.returns && !eff.conflict?.returns) {
-    returns = constraintToEntryAbs(eff.returns.constraint, "return", undefined, binders);
-    returnsConstraint = eff.returns.constraint;
+  const returnConstraint = enforcedReturnConstraint(eff);
+  if (returnConstraint !== undefined) {
+    returns = constraintToEntryAbs(returnConstraint, "return", undefined, binders);
+    returnsConstraint = returnConstraint;
     hasFace = true;
   }
   return hasFace

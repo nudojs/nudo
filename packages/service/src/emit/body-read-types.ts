@@ -12,7 +12,7 @@
  */
 import type { Node } from "@babel/types";
 
-import { walkTopCallables } from "./walk-top-callables.ts";
+import { projectSourceCallables } from "./callable-projection.ts";
 
 export type BodyReadField = {
   field: string;
@@ -642,22 +642,20 @@ const scalarOf = (
  */
 export function collectParamBodyReadTypes(source: string): BodyReadTypes {
   const out: BodyReadTypes = new Map();
-  walkTopCallables(
-    source,
-    (fnName, fnNode, paramNames) => {
-      if (paramNames.size === 0) return;
-      const reads = collectReads(fnNode, paramNames, "draft");
-      const fieldsOf = new Map<string, BodyReadField[]>();
-      for (const [pname, pathMap] of reads.paths) {
-        const fields = fieldsFromPaths([pathMap]);
-        markOptionalFields(fields, optionalKeysForParam(fnNode, pname));
-        if (fields.length > 0) fieldsOf.set(pname, fields);
-      }
-      if (fieldsOf.size === 0) return;
-      out.set(fnName, fieldsOf);
-    },
-    { includeLocalFunctions: true },
-  );
+  for (const { name: fnName, node: fnNode, paramNames } of projectSourceCallables(source, {
+    includeLocalFunctions: true,
+  })) {
+    if (paramNames.size === 0) continue;
+    const reads = collectReads(fnNode, paramNames, "draft");
+    const fieldsOf = new Map<string, BodyReadField[]>();
+    for (const [pname, pathMap] of reads.paths) {
+      const fields = fieldsFromPaths([pathMap]);
+      markOptionalFields(fields, optionalKeysForParam(fnNode, pname));
+      if (fields.length > 0) fieldsOf.set(pname, fields);
+    }
+    if (fieldsOf.size === 0) continue;
+    out.set(fnName, fieldsOf);
+  }
   return out;
 }
 
@@ -669,24 +667,22 @@ export function collectParamBodyReadTypes(source: string): BodyReadTypes {
  */
 export function collectParamContracts(source: string): ParamContracts {
   const out: ParamContracts = new Map();
-  walkTopCallables(
-    source,
-    (fnName, fnNode, paramNames) => {
-      if (paramNames.size === 0) return;
-      const reads = collectReads(fnNode, paramNames, "quickfix");
-      const byParam = new Map<string, ParamContractEvidence>();
-      for (const pname of paramNames) {
-        const ev = contractOf(reads, pname);
-        if (ev?.kind === "shape") {
-          markOptionalFields(ev.fields, optionalKeysForParam(fnNode, pname));
-        }
-        if (ev !== undefined) byParam.set(pname, ev);
+  for (const { name: fnName, node: fnNode, paramNames } of projectSourceCallables(source, {
+    includeLocalFunctions: true,
+  })) {
+    if (paramNames.size === 0) continue;
+    const reads = collectReads(fnNode, paramNames, "quickfix");
+    const byParam = new Map<string, ParamContractEvidence>();
+    for (const pname of paramNames) {
+      const ev = contractOf(reads, pname);
+      if (ev?.kind === "shape") {
+        markOptionalFields(ev.fields, optionalKeysForParam(fnNode, pname));
       }
-      if (byParam.size === 0) return;
-      out.set(fnName, byParam);
-    },
-    { includeLocalFunctions: true },
-  );
+      if (ev !== undefined) byParam.set(pname, ev);
+    }
+    if (byParam.size === 0) continue;
+    out.set(fnName, byParam);
+  }
   return out;
 }
 

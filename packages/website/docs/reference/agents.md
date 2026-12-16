@@ -19,7 +19,6 @@ Primary gate: npx nudojs check <path>.
 Contracts are *.nudo.js / @nudo:contract.
 Do not invent body-AST obligations. @nudo:case is debug-only.
 Entry params print as any; unknown = inference failed.
-Leaving tsc: npx nudojs migrate status|strip|verify|retire (exit is retire).
 ```
 
 
@@ -27,16 +26,15 @@ Leaving tsc: npx nudojs migrate status|strip|verify|retire (exit is retire).
 
 | Rule | Detail |
 |------|--------|
-| Verbs | `check` \| `test` \| `contract` \| `export` \| `health` \| `migrate` only |
+| Verbs | `check` \| `test` \| `contract` \| `export` \| `health` (+ setup `init`) only |
 | No `infer` verb | Observation = check signatures + IDE |
 | Contracts | Sidecar / `@nudo:contract` (historical `@nudo:refine` / `@nudo:interface` removed, no alias) |
 | `@nudo:case` | Debug / `nudo test` / LSP only |
 | any vs unknown | Entry `any`; `unknown` = inference failed |
-| check vs export | check validates; export projects (lossy) |
+| check vs export | check validates; export projects `.d.ts` declarations (lossy) |
 | L1 / L2 | L1 contracts; L2 entry may-throw; ignoreThrows ≠ L1 |
 | No body-AST slot invention | Obligations come from contracts or call-site facts |
 | HOF promote ≠ check error | Body-usage promotion is a warning suggestion |
-| migrate is one-way | `status` → `strip` → `verify` → `retire` tsc; coexistence is not the end state |
 
 ## Observation / Contracts commands
 
@@ -47,8 +45,7 @@ npx nudojs contract <path>
 npx nudojs contract --draft <path> [--write] [--json]        # AI4: draftSource + unified diff
 npx nudojs export <path> --format dts --out dist/types
 npx nudojs health <path>
-npx nudojs migrate status <pkg>
-npx nudojs migrate retire <pkg> --dry-run
+npx nudojs init
 ```
 
 `nudo test` is optional debug case reporting — not the primary product narrative.
@@ -113,7 +110,7 @@ export const setDelay = fn({ ms: number().gt(0) }, number());
 export const setDelay = fn({ ms: number().ge(0) }, number());
 ```
 
-### `nudo:entry-may-throw` — refine / guard / migrate switch
+### `nudo:entry-may-throw` — refine / guard / profile switch
 
 ```js
 // bad — L2: property 'name' on any (unconstrained value)
@@ -198,7 +195,7 @@ Do not send server-injected fields (`loadModule`, effective `autoBind`) as JSON-
 - Do not rewrite JS into TS “for types”
 - Do not invent required object slots from body AST
 - Do not narrate unconstrained entry params as `unknown`
-- Do not present dual `tsc` + `nudo check` as a permanent end state — exit is `migrate retire`
+- Do not present dual `tsc` + `nudo check` as a permanent end state — `nudo check` is the gate for Nudo-owned files
 
 See [Limits](../concepts/limits.md) · [Glossary](../glossary.md) · [Recipes](../guides/recipes.md) · [Migrate from TypeScript](../guides/migrating-from-typescript.md).
 

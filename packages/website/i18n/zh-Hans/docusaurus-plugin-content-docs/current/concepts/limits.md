@@ -15,7 +15,7 @@ description: 边界与非目标 — Nudo 不宣称什么、调用点上限、求
 2. **不从 body-AST 发明槽位。** 义务来自显式契约（`*.nudo.js` / `@nudo:contract`）或调用点事实 —— 绝不通过扫描函数体「必填字段」产生 check 错误。
    - **`nudo:missing-slot` 是观察，不是义务。** 打开 `analysis.evalMissingSlot: "warning"`（默认 `"off"`）时，求值实际命中已知 shape 缺字段只发 **warning** —— 绝不凭空产生 check 错误；契约仍经 `nudo:constraint-violated` 门禁。
 3. **`@nudo:case` 仅调试。** 它喂 `nudo test` / LSP 场景，不是契约产品。
-4. **`check` 只校验。** 产物（`.d.ts`、Zod、guards）来自 `nudo export`：schema / guard 面是 Abs 的单向有损投影；`.d.ts` 要么是 TypeScript 编译器自己的发射（TypeScript 输入），要么是观测投影（JS 输入）。
+4. **`check` 只校验。** TypeScript 声明（`.d.ts`）来自 `nudo export`：`.d.ts` 要么是 TypeScript 编译器自己的发射（TypeScript 输入），要么是观测投影（JS 输入）。
 5. **HOF promote ≠ check 错误。** HOF 关系的 body 用法提升是 **warning**（建议）。只有显式 refine / relation 契约才是 L1 错误。
 6. **没有观察动词。** 签名与用例从 `check` / IDE 打印；产品没有 `nudo infer` 动词。
 
@@ -84,7 +84,7 @@ Nudo 替代的是 **`tsc` 检查门禁**，不重实现 TypeScript 的**类型�
 - 门禁是 Abs 上的 Pred 蕴含（及部分 `leqAbs`），不是与 `tsc` 逐位同语义
 - 不承诺健全性
 
-若**产品本身就是类型语言**（类型体操库、DefinitelyTyped 式声明表面），该工作使用 TypeScript。对常规包，门禁终点仍是 `nudo check` + `nudo migrate retire`——仓库里今天是 `.ts` 不是保留 `tsc` 的理由（标注可剥离；`migrate` 为单向门）。
+若**产品本身就是类型语言**（类型体操库、DefinitelyTyped 式声明表面），该工作使用 TypeScript。对常规包，门禁终点是 `nudo check`——仓库里今天是 `.ts` 不是保留 `tsc` 作为唯一门禁的理由（标注可剥离；`nudo check` 直接分析 TypeScript 输入）。
 
 对照：[Nudo vs TypeScript](../guides/vs-typescript.md)。迁移期共存：[指南](../guides/coexistence.md)。
 

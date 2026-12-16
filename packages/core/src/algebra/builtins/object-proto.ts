@@ -25,14 +25,14 @@ import {
 } from "../collections.ts";
 import { absFunction, getFnImpl } from "../abs-fn.ts";
 import { lookupObjAccessor } from "../accessors.ts";
-import { getEvalClass } from "../exec/class-registry.ts";
-import { protoBrandOwnMember } from "../exec/runtime/members.ts";
+import { getEvalClass } from "../state/class-registry.ts";
+import { protoBrandOwnMember } from "../state/brand-tables.ts";
 import { classNameOfValue } from "../class-mark.ts";
-import { NudoThrow } from "../exec/nudo-throw.ts";
-import { $call } from "../exec/call.ts";
-import { errorTypeAbs } from "../exec/may-throw.ts";
+import { NudoThrow } from "../diagnostics/nudo-throw.ts";
+import { getRuntimeBridge } from "../state/runtime-bridge.ts";
+import { errorTypeAbs } from "../diagnostics/may-throw.ts";
 import { str, boolPrim, noBody, peelBrand } from "./shared.ts";
-import { isErrorCtorName } from "./error.ts";
+import { isErrorCtorName } from "../diagnostics/error-names.ts";
 import { getPropFlags, setPropFlags } from "./invariants.ts";
 import { undefLit, isSymbolAbs, stringOfSymbol } from "./symbol.ts";
 import {
@@ -444,7 +444,7 @@ export function evalObjectProtoMethod(
       // 自有 toLocaleString 永不被调用）⇒ 只委派 toString。
       const fn = resolveReceiverToString(thisVal);
       if (fn === undefined) throw new NudoThrow(errorTypeAbs("TypeError"));
-      return $call(fn, [], thisVal);
+      return getRuntimeBridge().$call(fn, [], thisVal);
     }
   }
   return undefined;

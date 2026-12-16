@@ -5,7 +5,7 @@
 > **步骤 2 的触发点骨架已落地（2026-11-05，零回归）**：`exec/match-iter.ts` 把
 > 7 个元素面读出函数收口到模块私有的幂等触发器表（生产侧不登记 ⇒ 构造期
 > eager 时序与全部值面逐字不变），回归钉
-> [`gen-trigger-skeleton.test.ts`](../packages/core/src/algebra/exec/__tests__/gen-trigger-skeleton.test.ts)。
+> [`gen-trigger-skeleton.test.ts`](../../packages/core/src/algebra/exec/__tests__/gen-trigger-skeleton.test.ts)。
 > **步骤 3（延迟体）已落地 2026-11-07**（见文末「步骤 3 实施记录」）；
 > **步骤 4 的「挂起点绑定回放」值面切片已落地 2026-11-07**
 > ——c3/c4 的 native `1` / `"a"` 逐点精确复现（见文末「步骤 4 实施记录」）。
@@ -13,8 +13,10 @@
 > 的时序），经复核在本内核里不是局部改造（见 §5.4 订正）。
 > 关联：诚实台账 → [`limitations.md`](./limitations.md) §1.4；架构债台账 →
 > [`architecture-debt.md`](./architecture-debt.md) A1；仓内回归钉 →
-> [`eval--generator-body-eager.part.ts`](../packages/core/src/algebra/__tests__/eval--generator-body-eager.part.ts)、
-> [`eval-generator-cross-function-consume.test.ts`](../packages/core/src/algebra/__tests__/eval-generator-cross-function-consume.test.ts)。
+> [`algebra-async-promise.test.ts`](../../packages/core/src/algebra/__tests__/algebra-async-promise.test.ts)、
+> [`gen-deferred-body.test.ts`](../../packages/core/src/algebra/exec/__tests__/gen-deferred-body.test.ts)、
+> [`gen-suspend-replay.test.ts`](../../packages/core/src/algebra/exec/__tests__/gen-suspend-replay.test.ts)、
+> [`eval-generator-cross-function-consume.test.ts`](../../packages/core/src/algebra/__tests__/eval-generator-cross-function-consume.test.ts)。
 > 分片：S10 · 族 44 · **研究级** · 出路 **B（精确登记）** · 2026-10-23
 >
 > **2026-11-05 复核订正（6 处与实现不符，勿照旧口径排期）**：
@@ -264,12 +266,13 @@ Abs = `shape × term × pred × conf`（`packages/core/src/algebra/abs.ts`）—
 ### 3.1 既有生成器钉（回归面清单）
 
 `packages/core/src/algebra/__tests__/`：`exec-generator.test.ts`、`exec-generator-consumption.test.ts`、
-`exec-generator-precision.test.ts`、`exec-generator-protocol.test.ts`、`eval-generator-semantics.test.ts`、
-`eval--async-generator.part.ts`（合并 decl / iter-elems 两钉）、
-`eval--yield-star-return-forward.part.ts`、
-`eval--generator-own-properties.part.ts`（合并 guard-internal-slots 钉）、
-`eval--generator-body-eager.part.ts`（**本族**：4 条 `it.todo` = 未闭合缺口）、
-`eval-loop-return-join.test.ts`（`$gen` 本地作用域臂）、`eval--s20-residual-live-iter.part.ts`。
+`exec-generator-precision.test.ts`、`exec-generator-protocol.test.ts`、`exec-generator-throw-into-catch.test.ts`、
+`eval-generator-semantics.test.ts`、`eval-generator-cross-function-consume.test.ts`、`abrupt-completion.test.ts`、
+`gen-elements-facet.test.ts`、`algebra-async-promise.test.ts`（生成器体构造期副作用 / 签名面）、
+`eval-loop-return-join.test.ts`（`$gen` 本地作用域臂）。
+
+`packages/core/src/algebra/exec/__tests__/`：`gen-deferred-body.test.ts`、`gen-suspend-replay.test.ts`、
+`gen-trigger-skeleton.test.ts`、`gen-trigger-protocol-faces.test.ts`、`laziness-evidence-core.test.ts`。
 
 ---
 
@@ -441,10 +444,18 @@ WeakMap miss，值面逐字不变。回归钉
 回退 ⇒ 按纪律「任何精度回退即回滚」，全量方案必须停在**引擎内核表示变更**
 （Abs 需有「按 yield 点分段的状态序列 / 可恢复挂起帧」这一维）。
 
-证据已固化为可执行 PoC（不接生产、不改既有断言）：
-- core 侧 `core/src/algebra/exec/__tests__/laziness-evidence-core.test.ts`（A / D / E，4 例）
-- service 侧 `service/src/emit/__tests__/laziness-evidence-poc.test.ts`（B / C，2 例）
-- 旁路基线 `core/src/algebra/exec/__tests__/gen-trigger-protocol-faces.test.ts`（7 例）
+步骤 3/4 落地后的现行回归面（2026-11-06 的实证 PoC 已由下列常驻套件替代）：
+- core 机制：`core/src/algebra/exec/__tests__/gen-deferred-body.test.ts`（延迟体触发 / 幂等 / 别名广播 / async）、
+  `core/src/algebra/exec/__tests__/gen-suspend-replay.test.ts`（挂起点回放 / 终态格 / 嵌套帧隔离）、
+  `core/src/algebra/exec/__tests__/laziness-evidence-core.test.ts`（手工 `$gen` 活绑定 / 每实例执行）、
+  `core/src/algebra/exec/__tests__/gen-trigger-protocol-faces.test.ts`（协议三方法触发）
+- 端到端：`core/src/algebra/__tests__/eval-generator-cross-function-consume.test.ts`、
+  `core/src/algebra/__tests__/abrupt-completion.test.ts`、
+  `core/src/algebra/__tests__/algebra-async-promise.test.ts`
+- 元素域 / dts 投影：`core/src/algebra/__tests__/gen-elements-facet.test.ts`、
+  `service/src/emit/__tests__/emit-gen-elements-facet.test.ts`（含快照深拷贝槽 / 投影纯函数）、
+  `service/src/emit/__tests__/dts-type.test.ts`、
+  `core/src/algebra/__tests__/snapshot-match-iter-tables.test.ts`
 
 **下一轮若要真推进，最小前置清单**（按依赖序）：① `conf` 可提升机制 +
 `leqAbs` 影响面复核（§5.2 R2-a）；② dts 元素域通道（**2026-11-06 已收口**：第三种预置
@@ -521,7 +532,7 @@ WeakMap miss，值面逐字不变。回归钉
 |---|---|---|
 | ① `conf` 可提升 + `leqAbs` | **原判定「影响 L1/L2 门禁精度」被实测推翻**：`leq.ts` 全文 0 次 `conf`；`leqAbs(path, exact)` 与反向均 `{ok:true}`；`absKey` / `absShapeKey` 不进 conf。真正要设计的是 ⓐ **缓存键失效**（同键复用 path 时期结论，升 exact 后不自动重算）与 ⓑ **`confJoin` 单调不升**（一旦有中间 join 参与，提升必须显式重算）；`formatAbs` 的 `#exact` / `#path` 后缀会变 ⇒ 精确串断言需逐条复核 | `core/.../__tests__/conf-promotion-evidence.test.ts`（4 例） |
 | ③ `snapshotAbs` 侧表迁移 | **已修（A7 镜像一致性缺口）**：`$copy` 早有 `copyMatchIterTables`，`snapshotAbs` 此前只搬 fn impl ⇒ 生成器 / 模板 / matchAll / 用户迭代器 / Proxy 的迭代元素、延迟异常、drain 视图在副本上整体丢失（L2 假阴）。`hof.ts` 末尾补 `copyMatchIterTables(a, out)`；`match-iter.ts` 只依赖 algebra 顶层叶子、不依赖 `hof.ts` ⇒ 无环。**与 `$copy` 同口径共享视图引用**（副本消费推进原对象状态，负控钉住） | `core/.../__tests__/snapshot-match-iter-tables.test.ts`（6 例），全仓 0 新增失败 |
-| ② dts 元素域通道 | **第三种已落地**（显式承载位 + 注解一致性诊断；fork 分支 `unknown` → `number \| string`）；**符号 PoC 轮**进一步实证「独立编译实例 + `any` 入口」可回填承载位、体延后零精度损失 ⇒ 接产绑定步骤 3，不单独接 | `core/.../gen-elements-facet.test.ts`（7 例）、`service/.../emit-gen-elements-facet.test.ts`（9 例）、实验 F（2 例）、`exec/__tests__/symbolic-yield-domain-poc.test.ts`（21 例） |
+| ② dts 元素域通道 | **第三种已落地**（显式承载位 + 注解一致性诊断；fork 分支 `unknown` → `number \| string`）；**符号 PoC 轮**进一步实证「独立编译实例 + `any` 入口」可回填承载位、体延后零精度损失 ⇒ 接产绑定步骤 3，不单独接 | `core/.../gen-elements-facet.test.ts`、`service/.../emit-gen-elements-facet.test.ts`（含快照深拷贝槽 / 投影纯函数）、`service/.../dts-type.test.ts`、`core/.../snapshot-match-iter-tables.test.ts` |
 
 > ⚠️ ③ 修的是 **WeakMap 侧表迁移**，**不等于** 实验 C 的「首消费点补写
 > `shape.slots` 对副本失效」——后者仍是未解前置：`snapshotAbs` 对 obj 槽
@@ -581,8 +592,12 @@ PoC 结论把「符号求值从构造期解绑到导出期」作为同轮子任�
 ###### 2026-11-06 符号 yield 域 PoC 轮（独立成族，只读实证）
 
 在干净 HEAD `951b2566` 建独立全仓基线（`1658 入口 / 20 失败 = 基线 20`），
-用**真实引擎 API** 做 5 组实验，**不接生产、不改任何既有断言**，固化为
-`core/src/algebra/exec/__tests__/symbolic-yield-domain-poc.test.ts`（21 例）。
+用**真实引擎 API** 做 5 组实验（**不接生产、不改任何既有断言**；该轮可行性
+PoC 文件已在步骤 3/4 落地后删除）。现行覆盖：无约束入口 / 元素域与 dts 投影
+见 `exec-generator*.test.ts`、`eval-generator-semantics.test.ts`、
+`gen-elements-facet.test.ts`、`emit-gen-elements-facet.test.ts`、`dts-type.test.ts`
+与 `algebra-async-promise.test.ts`；步骤 3/4 触发与回放机制见
+`gen-deferred-body.test.ts` / `gen-suspend-replay.test.ts`。
 
 | 实验 | 结论 |
 |---|---|

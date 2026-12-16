@@ -9,7 +9,7 @@ description: "Abs — how Nudo represents a variable close to runtime (shape × 
 
 An Abs may hold a single concrete value (`42`, `"hello"`) or *all* values that share characteristics (“any number”, “the literal 1”).
 
-**Abs** (`shape × term × pred × conf`) is the *only* type system: a computable value whose constraints participate in algebra (`x > 0` ⇒ `x + 1 > 1`). Analysis, inlay display, signatures, and projections (`.d.ts` / zod / guards) all consume Abs directly; there is no separate IR. Production analysis is Abs-native — nothing reads a projection back.
+**Abs** (`shape × term × pred × conf`) is the *only* type system: a computable value whose constraints participate in algebra (`x > 0` ⇒ `x + 1 > 1`). Analysis, inlay display, signatures, and `.d.ts` projections all consume Abs directly; there is no separate IR. Production analysis is Abs-native — nothing reads a projection back.
 
 ## The Four Components
 
@@ -27,7 +27,7 @@ An Abs may hold a single concrete value (`42`, `"hello"`) or *all* values that s
 | `partial` | Incomplete set contents |
 | `opaque` | No usable content (budget truncation, eval failure) |
 
-Only `exact` / `path` project into dts / schema details.
+Only `exact` / `path` project into dts details.
 
 ![Abs anatomy — shape × term × pred × conf](/img/abs-anatomy.svg)
 
@@ -103,7 +103,7 @@ These are **not** the same product concept and must never be collapsed in docs o
 
 **Rule (Nudo display faces):** unconstrained entry parameters display as **`any`**, never as `unknown`. CLI/`check` signatures follow this contract. **This rule scopes Nudo's own display / CLI output only** — it does not govern TypeScript declaration output.
 
-**TS projection (2026-11-06 ruling):** Nudo's `any` means "any JS value, unconstrained", which corresponds to TypeScript's **`unknown`** (the top type; consumers must narrow), **not** TypeScript's `any` (which disables type checking). `.d.ts` output — like the zod / standard / guard validators — therefore projects both Nudo `any` and Nudo `unknown` as TS `unknown`. An unconstrained return in a `.d.ts` legitimately raises TS2571 until narrowed: that is a correct safety signal, not a false positive (see Bug 544).
+**TS projection (2026-11-06 ruling):** Nudo's `any` means "any JS value, unconstrained", which corresponds to TypeScript's **`unknown`** (the top type; consumers must narrow), **not** TypeScript's `any` (which disables type checking). `.d.ts` output therefore projects both Nudo `any` and Nudo `unknown` as TS `unknown`. An unconstrained return in a `.d.ts` legitimately raises TS2571 until narrowed: that is a correct safety signal, not a false positive (see Bug 544).
 
 ---
 

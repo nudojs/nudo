@@ -28,8 +28,8 @@ import { OBJECT_PROTO_METHOD_NAMES, migrateInvariants } from "../../builtins.ts"
 import { accessorTable, migrateAccessors } from "../../accessors.ts";
 import { leqAbs } from "../../leq.ts";
 import { isNullishLitAbs, definitelyNotNullishShape, typeofName } from "../../surface.ts";
-import { currentExecPhi } from "./phi.ts";
-import { getEvalClass } from "../class-registry.ts";
+import { currentExecPhi } from "../../state/phi.ts";
+import { getEvalClass } from "../../state/class-registry.ts";
 
 /**
  * BUG-354：局部声明（`let x: T = init`）的**声明域播种**。

@@ -2,11 +2,7 @@ import { describe, it, expect } from "vitest";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import {
-  absToSchemaSource,
-  generateDts,
-  generateGuardFunctionFromAbs,
-} from "@nudojs/service/emit";
+import { generateDts } from "@nudojs/service/emit";
 import { absToDtsTypeText as absToTSType } from "../../../service/src/emit/dts-type.ts";
 import {
   getAbsAtPosition,
@@ -15,7 +11,6 @@ import {
 } from "../lsp-surface.ts";
 import { buildSemanticTokens, SEMANTIC_TOKEN_TYPES } from "../semantic-tokens.ts";
 import { analyzeFile } from "@nudojs/service";
-import { numLit } from "@nudojs/core";
 import { parse } from "@nudojs/parser";
 import { buildSymbolTable, findDefinition, findReferences, findIdentifierAtPosition } from "../symbols.ts";
 import {
@@ -538,28 +533,6 @@ describe("LSP Integration - Type Generation", () => {
     expect(dts).toContain("getGreeting");
     expect(dts).toContain("handleResponse");
     expect(dts).toContain("export declare function");
-  });
-
-  it("generates Zod schemas for inferred types", () => {
-    const result = analyzeFile(filePath, testCode);
-    const greetingFn = result.functions.find(f => f.name === "getGreeting");
-    expect(greetingFn).toBeDefined();
-    if (greetingFn?.combinedAbs) {
-      const schema = absToSchemaSource(greetingFn.combinedAbs);
-      expect(schema).toBeTruthy();
-      expect(schema.length).toBeGreaterThan(0);
-    }
-  });
-
-  it("generates guard functions for inferred types", () => {
-    // Verify the function exists and can be called
-    expect(typeof generateGuardFunctionFromAbs).toBe("function");
-    // Test with a mock literal Abs
-    const mockLiteral = numLit(42);
-    const guard = generateGuardFunctionFromAbs("is42", mockLiteral);
-    expect(guard).toContain("function is42");
-    expect(guard).toContain("return");
-    expect(guard).toContain("42");
   });
 
   it("converts type values to TS types", () => {

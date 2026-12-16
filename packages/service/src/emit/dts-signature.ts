@@ -6,14 +6,10 @@
  * 返回注解 / 类型谓词 / `this` 接收者 / 重载子句）不属于本通道——`.ts` 输入
  * 的声明权威是 `tsc`（见 `export/dts-authority.ts`）。
  */
-import type { Abs, LiteralValue, Pred, Term } from "@nudojs/core";
+import type { Abs, LiteralValue, Pred } from "@nudojs/core";
 import {
-  abs as makeAbs,
-  anyAbs,
   collectAbsFreeVars,
-  joinAbs,
   substAbs,
-  termEquals,
 } from "@nudojs/core";
 import { isJsBindingIdent, tsTypeRefsOfText } from "@nudojs/core/internal";
 import type { CaseResult, FunctionAnalysis } from "../analyzer.ts";
@@ -26,10 +22,51 @@ import {
   type DtsReturnWiden,
 } from "./dts-ir.ts";
 import { isNoInfoType, sanitizeParamName } from "./dts-text.ts";
-import { widenTopLevelAbs } from "./abs-widen.ts";
-import { widenParamAbs, widenReturnAbs } from "./dts-widen.ts";
-import { isDeclaredAnyAbs } from "./dts-type.ts";
+import {
+  chooseContractOnlyParamRoute,
+  chooseContractOnlyReturnRoute,
+  chooseEntryRoute,
+  resolveEntryAbs,
+  widenForSite,
+} from "./semantic/index.ts";
+import {
+  dropUndefinedArmAbs,
+  isDeclaredAnyAbs,
+  isOptionalParamSlot,
+  optionalContractParamRenderAbs,
+  predicateLiteralValues,
+  unifyHofWithContract,
+} from "./semantic/decisions.ts";
+import {
+  bindingPatternText,
+  contractParamMap,
+  declaredParams,
+  getParamName,
+  lookupContractSlot,
+  paramDefaultType,
+  patternNameFromPaths,
+  patternObservedKeys,
+  sourceKeyOf,
+} from "./semantic/param-slots.ts";
+export {
+  bindingPatternText,
+  contractParamMap,
+  declaredParams,
+  getParamName,
+  insertNestedSlot,
+  lookupContractSlot,
+  paramDefaultType,
+  patternNameFromPaths,
+  patternObservedKeys,
+  type ContractSlot,
+  type DeclaredParam,
+} from "./semantic/param-slots.ts";
+export { unifyHofWithContract } from "./semantic/decisions.ts";
+import type { DtsContractFace } from "./semantic/evidence.ts";
+export type { ContractParam, DtsContractFace } from "./semantic/evidence.ts";
 import { domainEvidenceCases } from "./domain-cases.ts";
+
+export const predLiteralSet = predicateLiteralValues;
 
 /** α / B:param → TS 类型参数名（`B:transform` → `B_transform`）。 */
 function tsTypeParamName(id: string): string {
@@ -47,46 +84,6 @@ function caseArgAbs(c: CaseResult, i: number): Abs | undefined {
 /** case 结果 Abs */
 function caseResultAbs(c: CaseResult): Abs {
   return c.abs;
-}
-
-export function predLiteralSet(p: Pred | undefined, self: Term): LiteralValue[] | undefined {
-  if (p === undefined) return undefined;
-  switch (p.op) {
-    case "eq": {
-      const { a: x, b: y } = p;
-      const litT =
-        x.op === "lit" && termEquals(y, self)
-          ? x
-          : y.op === "lit" && termEquals(x, self)
-            ? y
-            : undefined;
-      return litT === undefined ? undefined : [litT.value];
-    }
-    case "and": {
-      const found: LiteralValue[] = [];
-      for (const arg of p.args) {
-        if (arg.op !== "eq") continue;
-        const s = predLiteralSet(arg, self);
-        if (s === undefined) continue;
-        found.push(...s);
-      }
-      if (found.length === 0) return undefined;
-      const first = found[0]!;
-      if (!found.every((v) => Object.is(v, first))) return undefined;
-      return [first];
-    }
-    case "or": {
-      const out: LiteralValue[] = [];
-      for (const arg of p.args) {
-        const s = predLiteralSet(arg, self);
-        if (s === undefined) return undefined;
-        out.push(...s);
-      }
-      return out.length > 0 ? out : undefined;
-    }
-    default:
-      return undefined;
-  }
 }
 
 /** JS 字面量值 → TS 类型字面量（`42` / `"s"` / `true` / `null` / `undefined`） */
@@ -145,7 +142,7 @@ export function contractReturnTSType(a: Abs, typeVars?: Map<string, string>): st
   return (
     contractAnyTSType(a) ??
     contractLiteralTSType(a) ??
-    absToTSTypeIr(widenTopLevelAbs(a), typeVars)
+    absToTSTypeIr(widenForSite(a, "contractReturn"), typeVars)
   );
 }
 
@@ -163,38 +160,19 @@ export function restParamType(
 /** 同参数位多 case 的 Abs join + 逆变 widen → TS 串（rest 位提升为数组类型） */
 export function paramTypeFromAbs(members: Abs[], isRest = false): string {
   if (members.length === 0) return isRest ? "unknown[]" : "unknown";
-  // 声明位置的 any 吸收同位的全部观测（`any ∪ T ≡ any`）：join 会丢弃
-  // provenance ⇒ 先按成员判断，判据与 dts-type 的 any 原文投影同源。
+  // 声明位置的 any 吸收同位的全部观测（`any ∪ T ≡ any`）：joined 前的成员
+  // 判据与 dts-type 的 any 原文投影同源。
   if (!isRest && members.some(isDeclaredAnyAbs)) return "any";
-  let joined: Abs;
-  try {
-    joined = members.reduce((a, b) => joinAbs(a, b));
-  } catch {
-    joined = members[0]!;
-  }
-  return restParamType(widenParamAbs(joined), isRest);
+  const joined = resolveEntryAbs({ observed: members }).abs ?? members[0]!;
+  return restParamType(widenForSite(joined, "param"), isRest);
 }
 
 /** 返回位 Abs：combinedAbs 优先，否则 join case 结果 Abs */
 export function returnAbsOf(fn: FunctionAnalysis): Abs | undefined {
   if (fn.combinedAbs) return fn.combinedAbs;
   const results = fn.cases.map(caseResultAbs);
-  if (results.length > 0) {
-    try {
-      return results.reduce((a, b) => joinAbs(a, b));
-    } catch {
-      /* fall through */
-    }
-    return results[0];
-  }
+  if (results.length > 0) return resolveEntryAbs({ observed: results }).abs;
   return undefined;
-}
-
-export function getParamName(fn: FunctionAnalysis, index: number): string {
-  if (fn.paramNames && fn.paramNames[index]) {
-    return fn.paramNames[index];
-  }
-  return `arg${index}`;
 }
 
 /**
@@ -204,47 +182,6 @@ export function getParamName(fn: FunctionAnalysis, index: number): string {
 export type DtsProjectionCtx = {
   surface?: DtsModuleSurface;
 };
-
-/**
- * 形参**默认值**的类型证据（`f(x = 1)` ⇒ `number`）。
- *
- * JS 默认值是声明级证据（可省略性 + 初始值形状），静态定型发生在模块面扫描
- * （`defaultParamTypeTexts`）；无 surface / 无证据 ⇒ undefined。
- */
-export function paramDefaultType(
-  fn: FunctionAnalysis,
-  index: number,
-  isRest: boolean,
-  surface: DtsModuleSurface | undefined,
-): string | undefined {
-  if (isRest) return undefined; // rest 位的默认值不是合法 TS
-  return surface?.paramDefaults?.get(fn.name)?.[index];
-}
-
-/**
- * 契约面证据（export CLI 从 effectiveContract 取——与 check 签名面同数据源：
- * sidecar（*.nudo.js）∪ inline `@nudo:contract`）。
- * - params：手写契约参数位的 entry Abs（constraintToEntryAbs 产物）；
- * - return：契约 returns 的 entry Abs；CLI 无 returns 契约时可喂契约种子
- *   求值结果（与 check 的 refine 种子同向）。
- * 证据优先级：手写契约 > case 见证（widen）> HOF 泛型快照。
- */
-export interface DtsContractFace {
-  params: Array<{ name: string; abs: Abs; optional?: boolean; display?: string }>;
-  return?: Abs;
-  /** 返回契约的可读原文（JSDoc 注记；不参与类型投影） */
-  returnDisplay?: string;
-}
-
-/** 契约参数位（Abs + 可选性标记） */
-export type ContractParam = { abs: Abs; optional?: boolean };
-
-/** 契约参数位查找表（bare 名匹配；`...rest` 剥前缀） */
-export function contractParamMap(contract: DtsContractFace | undefined): Map<string, ContractParam> {
-  const m = new Map<string, ContractParam>();
-  for (const p of contract?.params ?? []) m.set(p.name, { abs: p.abs, optional: p.optional });
-  return m;
-}
 
 export function contractParamType(
   a: Abs,
@@ -257,22 +194,16 @@ export function contractParamType(
     const lit = contractLiteralTSType(a);
     if (lit !== undefined) return lit;
   }
-  return restParamType(widenParamAbs(a), isRest, typeVars);
+  return restParamType(widenForSite(a, "contractParam"), isRest, typeVars);
 }
 
 export function dropUndefinedArm(a: Abs): Abs {
-  if (a.shape.k !== "sum") return a;
-  const members = (a.shape as { members: Abs[] }).members;
-  const kept = members.filter((m) => !(m.term?.op === "lit" && m.term.value === undefined));
-  if (kept.length === members.length || kept.length === 0) return a;
-  if (kept.length === 1) return kept[0]!;
-  return makeAbs({ k: "sum", members: kept }, a.term, a.pred, a.conf);
+  return dropUndefinedArmAbs(a);
 }
 
 /** 契约参数位 → 渲染用 Abs（可选位去掉 undefined 臂，见 `dropUndefinedArm`） */
 export function contractParamRenderAbs(hit: { abs?: Abs; optional?: boolean }): Abs | undefined {
-  if (!hit.abs) return undefined;
-  return hit.optional === true ? dropUndefinedArm(hit.abs) : hit.abs;
+  return optionalContractParamRenderAbs(hit);
 }
 
 export type MainSignature = {
@@ -294,263 +225,6 @@ export type MainSignature = {
   constraints?: ReadonlyMap<string, string>;
 };
 
-export type DeclaredParam = {
-  /** 展示名（rest 带 `...` 前缀；pattern 是求值占位 `_p{i}`） */
-  name: string;
-  /** 声明级可选：实现签名带默认值（`x = 1`）⇒ 该位可省略（JS 语义） */
-  hasDefault: boolean;
-  /** 剩余参数（`...xs`） */
-  isRest: boolean;
-  /** 解构形参（pattern） */
-  isPattern: boolean;
-
-  patternKind?: "object" | "array";
-  /** pattern 的顶层绑定名（`{ a, b }` → `["a","b"]`） */
-  bound: string[];
-  /** 数组解构：绑定名 → **元素下标**（`[a, b]` → a→0、b→1） */
-  boundIndex: Record<string, number>;
-  /** 契约名 → 源属性键（rename `{a: b}` → propKey.b = "a"） */
-  propKey: Record<string, string>;
-
-  nestedPaths?: string[];
-};
-
-/** 声明形参表（fn.formals 优先；paramNames 兜底——旧缓存 / 合成函数无 formals） */
-export function declaredParams(fn: FunctionAnalysis): DeclaredParam[] {
-  const formals = fn.formals;
-  if (formals && formals.length > 0) {
-    return formals.map((f) => {
-      switch (f.kind) {
-        case "id":
-          return {
-            name: f.name,
-            hasDefault: f.optional === true,
-            isRest: false,
-            isPattern: false,
-            bound: [],
-            boundIndex: {},
-            propKey: {},
-          };
-        case "default":
-          return {
-            name: f.name,
-            hasDefault: true,
-            isRest: false,
-            isPattern: false,
-            bound: [],
-            boundIndex: {},
-            propKey: {},
-          };
-        case "rest":
-          return {
-            name: f.display,
-            hasDefault: false,
-            isRest: true,
-            isPattern: false,
-            bound: [],
-            boundIndex: {},
-            propKey: {},
-          };
-        case "pattern":
-          return {
-            name: f.placeholder,
-            // BUG-107：解构形参的**默认值存在性**由解析器如实给出
-            // （`FormalParam.optional`，`{ a } = {}` ⇒ true）。硬编码 false
-            // ⇒ `.d.ts` 把可省形参**必填化** ⇒ 合法调用报 TS2554。
-            hasDefault: f.optional === true,
-            isRest: false,
-            isPattern: true,
-            patternKind: f.patternKind ?? "object",
-            bound: [...f.bound],
-            // 名字表无原型：__proto__ 键不落原型 setter
-            boundIndex: Object.assign(Object.create(null), f.boundIndex ?? {}),
-            propKey: Object.assign(Object.create(null), f.propKey),
-            nestedPaths: [...(f.nestedPaths ?? [])],
-          };
-      }
-    });
-  }
-  // 兜底：无 formals ⇒ 只能从展示名读 rest 前缀；「带默认值」不可得 ⇒ 保守
-  // 按必填（不假造可选性）。
-  return (fn.paramNames ?? []).map((n) => ({
-    name: n,
-    hasDefault: false,
-    isRest: n.startsWith("..."),
-    isPattern: false,
-    bound: [],
-    boundIndex: {},
-    propKey: {},
-  }));
-}
-
-export function patternNameFromPaths(paths: readonly string[]): string | undefined {
-  type Node = { children: Map<string, Node> };
-  const root: Node = { children: new Map() };
-  for (const p of paths) {
-    const segs = p.split(".").filter(Boolean);
-    if (segs.length < 2) return undefined; // 混入顶层键 ⇒ 交给既有口径
-    let cur = root;
-    for (const seg of segs) {
-      const next = cur.children.get(seg) ?? { children: new Map() };
-      cur.children.set(seg, next);
-      cur = next;
-    }
-  }
-  // 每层自己带花括号：`card: { grade }`（漏括号会渲成 `{ card: grade }`）
-  const render = (node: Node): string =>
-    [...node.children.entries()]
-      .map(([k, c]) => (c.children.size === 0 ? k : `${k}: { ${render(c)} }`))
-      .join(", ");
-  const body = render(root);
-  return body.length > 0 ? `{ ${body} }` : undefined;
-}
-
-/** 绑定的源属性键：按自有属性查（`__proto__` 不落原型 getter），缺项回落绑定名 */
-function sourceKeyOf(propKey: Record<string, string>, b: string): string {
-  return Object.hasOwn(propKey, b) ? propKey[b]! : b;
-}
-
-export function bindingPatternText(
-  decl: Pick<DeclaredParam, "patternKind" | "bound" | "propKey">,
-): string {
-  if (decl.patternKind === "array") return `[ ${decl.bound.join(", ")} ]`;
-  const renamedSources = new Set<string>();
-  for (const b of decl.bound) {
-    const src = sourceKeyOf(decl.propKey, b);
-    if (src !== b) renamedSources.add(src);
-  }
-  const parts: string[] = [];
-  const emitted = new Set<string>();
-  for (const b of decl.bound) {
-    const src = sourceKeyOf(decl.propKey, b);
-    if (src === b) {
-      if (renamedSources.has(b)) continue; // 该源键由对应的 `src: binding` 渲染
-      if (emitted.has(b)) continue;
-      emitted.add(b);
-      parts.push(b);
-      continue;
-    }
-    if (emitted.has(src)) continue;
-    emitted.add(src);
-    parts.push(`${src}: ${b}`);
-  }
-  return `{ ${parts.join(", ")} }`;
-}
-
-/** 契约位查找结果 */
-export type ContractSlot = {
-  /** 命中的契约 Abs（undefined = 无契约证据） */
-  abs?: Abs;
-  /** 契约级可选性（undefined = 契约未申报该位） */
-  optional?: boolean;
-  /** 解构形参命中的**字段键**集合（具名形参为空） */
-  keys: string[];
-};
-
-export function insertNestedSlot(
-  slots: Record<string, { value: Abs }>,
-  path: string[],
-  abs: Abs,
-): void {
-  const [head, ...rest] = path;
-  if (head === undefined) return;
-  if (rest.length === 0) {
-    slots[head] = { value: abs };
-    return;
-  }
-  const prev = slots[head]?.value;
-  // 槽表无原型：`__proto__` 键不落原型 setter；并子树按自有属性复制
-  const inner: Record<string, { value: Abs }> =
-    prev && prev.shape.k === "obj"
-      ? (Object.assign(Object.create(null), prev.shape.slots) as Record<string, { value: Abs }>)
-      : (Object.create(null) as Record<string, { value: Abs }>);
-  insertNestedSlot(inner, rest, abs);
-  slots[head] = { value: makeAbs({ k: "obj", slots: inner }, undefined, undefined, "path") };
-}
-
-export function lookupContractSlot(
-  decl: DeclaredParam | undefined,
-  rawName: string,
-  contractByParam: Map<string, ContractParam>,
-): ContractSlot {
-  if (!decl) {
-    const bare = rawName.startsWith("...") ? rawName.slice(3) : rawName;
-    const hit = contractByParam.get(bare);
-    return hit ? { abs: hit.abs, optional: hit.optional, keys: [] } : { keys: [] };
-  }
-  if (!decl.isPattern) {
-    const bare = decl.isRest ? decl.name.slice(3) : decl.name;
-    const hit = contractByParam.get(bare);
-    return hit ? { abs: hit.abs, optional: hit.optional, keys: [] } : { keys: [] };
-  }
-  // 解构形参：整对象契约（占位名 / `_`）
-  const whole = contractByParam.get(decl.name) ?? contractByParam.get("_");
-  if (whole) return { abs: whole.abs, optional: whole.optional, keys: [] };
-  // 解构形参：字段级契约条目 → 聚合成该形参的形状
-  // 槽表无原型：__proto__ 键不落原型 setter
-  const slots: Record<string, { value: Abs }> = Object.create(null);
-  const keys: string[] = [];
-  let optional: boolean | undefined;
-  for (const b of decl.bound) {
-    const hit = contractByParam.get(b);
-    if (!hit) continue;
-    const key = sourceKeyOf(decl.propKey, b);
-    slots[key] = { value: hit.abs };
-    keys.push(key);
-    if (hit.optional === true) optional = true;
-  }
-  // BUG-029：点路径契约（`card.grade`）。按源属性路径建**嵌套槽**——把
-  // `card.grade: string()` 平铺成 `{ "card.grade": ... }` 会产出非法的属性名。
-  for (const path of decl.nestedPaths ?? []) {
-    const hit = contractByParam.get(path);
-    if (!hit) continue;
-    insertNestedSlot(slots, path.split(".").filter(Boolean), hit.abs);
-    keys.push(path);
-    if (hit.optional === true) optional = true;
-  }
-  if (keys.length === 0) return { keys: [] };
-  // Bug 394：**数组解构**的字段级契约按**元素下标**寻址 ⇒ 聚合成**元组**。
-  if (decl.patternKind === "array") {
-    // 元组长度 = 模式的**位置数**（最高下标 + 1）——未契约的位置填 `anyAbs`
-    // （Abs 域的「无约束」；TS 投影面按 2026-11-06 归一渲染成 `unknown`）；
-    // 契约只覆盖部分位置时，元组长度不得塌成单元素。
-    const lastIndex = decl.bound.reduce(
-      (acc, b) => Math.max(acc, decl.boundIndex[b] ?? decl.bound.indexOf(b)),
-      -1,
-    );
-    const elements: Abs[] = [];
-    for (let i = 0; i <= lastIndex; i++) elements.push(anyAbs);
-    for (const b of decl.bound) {
-      const hit = contractByParam.get(b);
-      if (!hit) continue;
-      const idx = decl.boundIndex[b] ?? decl.bound.indexOf(b);
-      if (idx < 0 || idx > lastIndex) continue;
-      elements[idx] = hit.abs;
-    }
-    return {
-      abs: makeAbs({ k: "tuple", elements }, undefined, undefined, "path"),
-      optional,
-      keys,
-    };
-  }
-  return {
-    abs: makeAbs({ k: "obj", slots }, undefined, undefined, "path"),
-    optional,
-    keys,
-  };
-}
-
-/** 解构形参的观测形状键（多 case 并集；非对象观测 ⇒ 无键信息） */
-export function patternObservedKeys(members: Abs[]): string[] {
-  const keys = new Set<string>();
-  for (const m of members) {
-    if (m.shape.k !== "obj") return [];
-    for (const k of Object.keys(m.shape.slots)) keys.add(k);
-  }
-  return [...keys];
-}
-
-/** Abs → `T | undefined` 文本（union / fn 成员带括号） */
 export function absUnionUndefined(a: Abs): string {
   const ts = absToTSTypeIr(a);
   return `${a.shape.k === "sum" || a.shape.k === "fn" ? `(${ts})` : ts} | undefined`;
@@ -648,11 +322,23 @@ export function computeMainSignature(
     const caseNoInfo =
       isNoInfoType(caseType.replace(/\[\]$/, "")) ||
       (isRest && isNoInfoType(caseType.replace(/\[\]$/, "")));
-    const typeStr = contractRender
-      ? contractParamType(contractRender, isRest, typeVars)
-      : hofAbs && caseNoInfo && defaultType === undefined
-        ? restParamType(substAbs(hofAbs, hofSubst), isRest, typeVars)
-        : caseType;
+    const paramRoute = chooseEntryRoute({
+      hasContract: contractRender !== undefined,
+      hasAnnotation: defaultType !== undefined,
+      hasObserved: members.length > 0,
+      observedNoInfo: caseNoInfo,
+      hasRelation: hofAbs !== undefined,
+    });
+    const typeStr =
+      paramRoute === "contract" && contractRender
+        ? contractParamType(contractRender, isRest, typeVars)
+        : paramRoute === "hof" && hofAbs
+          ? restParamType(
+              widenForSite(substAbs(hofAbs, hofSubst), "hofParam"),
+              isRest,
+              typeVars,
+            )
+          : caseType;
     // 声明名：解构形参用**绑定模式**形态 `{ a, b }`（公共 API 声明不该出现
     // 求值占位 `_p0`；Bug 538）。键不全时回落占位名——模式形态与类型不匹配
     // 会产出不可编译的 .d.ts。
@@ -698,47 +384,70 @@ export function computeMainSignature(
     // 可选性：契约 > 实现签名默认值 > 最短观测调用；rest 位不可选。
     // BUG-108：契约覆盖该位时**契约级 ∪ 声明级**。rest 位不可选（TS：剩余
     // 参数不能带 `?`）；解构位在有默认值时可选（文档签名允许 `{ a }?: T`）。
-    const patternOptional = decl?.isPattern === true && decl.hasDefault === true;
-    const optional =
-      isRest
-        ? false
-        : decl?.isPattern === true
-          ? patternOptional
-          : contractHit.abs
-            ? contractHit.optional === true || decl?.hasDefault === true
-            : decl?.hasDefault === true || i >= observedMinArity;
+    const optional = isOptionalParamSlot({
+      isRest,
+      isPattern: decl?.isPattern === true,
+      hasDefault: decl?.hasDefault === true,
+      contractCovered: contractHit.abs !== undefined,
+      contractOptional: contractHit.optional,
+      observedMinArity,
+      index: i,
+    });
     slots.push({
       name,
       type: typeStr,
       optional,
       ...(isRest ? { isRest: true } : {}),
       ...(optional && contractRender
-        ? { unionText: absUnionUndefined(widenParamAbs(contractRender)) }
+        ? { unionText: absUnionUndefined(widenForSite(contractRender, "contractParam")) }
         : {}),
     });
     paramNames.push(name);
     paramTypes.push(typeStr);
   }
   const params = renderDtsParams(slots);
-  const retAbs = contract?.return ?? returnAbsOf(fn);
+  const returnResolution = resolveEntryAbs({
+    ...(contract?.return !== undefined ? { contract: contract.return } : {}),
+    ...(contract?.return === undefined
+      ? {
+          observed: fn.combinedAbs ? [fn.combinedAbs] : fn.cases.map(caseResultAbs),
+        }
+      : {}),
+  });
+  const retAbs = returnResolution.abs;
+  const declaredReturnAbs =
+    returnResolution.provenance === "declared" ? returnResolution.abs : undefined;
   // 契约返回位权威且保形；纯观测位递归 widen；无信息时回落 HOF 关系面。
   const hofReturn =
-    !contract?.return && fn.hof?.symbolic ? substAbs(fn.hof.symbolic, hofSubst) : undefined;
+    declaredReturnAbs === undefined && fn.hof?.symbolic
+      ? substAbs(fn.hof.symbolic, hofSubst)
+      : undefined;
   // BUG-214 / BUG-206：只有 call@ / entry@ 见证（纯观测）时，返回 Abs 才是
   // **一次调用**的取值 ⇒ 必须递归拓宽；作者写下的 `@nudo:case` 是域声明
   // （`source: "directive"`），维持嵌套精度。
   const returnWiden = dtsReturnWidenOf(fn.cases);
   const observedReturnType = retAbs
-    ? absToTSTypeIr(widenReturnAbs(retAbs, returnWiden === "observed"), typeVars)
+    ? absToTSTypeIr(
+        widenForSite(retAbs, "return", { deep: returnWiden === "observed" }),
+        typeVars,
+      )
     : "unknown";
-  const returnType = contract?.return
-    ? contractReturnTSType(contract.return, typeVars)
-    : voidAwareReturnText(
-        hofReturn && isNoInfoType(observedReturnType.replace(/\[\]$/, ""))
-          ? absToTSTypeIr(hofReturn, typeVars)
-          : observedReturnType,
-        fn,
-      );
+  const returnNoInfo = isNoInfoType(observedReturnType.replace(/\[\]$/, ""));
+  const returnRoute = chooseEntryRoute({
+    hasContract: declaredReturnAbs !== undefined,
+    hasObserved: retAbs !== undefined,
+    observedNoInfo: returnNoInfo,
+    hasRelation: hofReturn !== undefined,
+  });
+  const returnType =
+    returnRoute === "contract" && declaredReturnAbs
+      ? contractReturnTSType(declaredReturnAbs, typeVars)
+      : returnRoute === "hof" && hofReturn
+        ? voidAwareReturnText(
+            absToTSTypeIr(widenForSite(hofReturn, "hofReturn"), typeVars),
+            fn,
+          )
+        : voidAwareReturnText(observedReturnType, fn);
   // ABS-03：可达性过滤（与 contractOnlySignature 同源）
   // 可达性只看**类型文本**（paramTypes / returnType）——形参名不是类型引用
   const typeParams = reachableTypeParams(typeVars, [...paramTypes, returnType]);
@@ -851,7 +560,7 @@ export function computeHofSignature(
     usedNames.add(name);
     const promoted = byParam.get(fn.paramNames[i] ?? rawName) ?? byParam.get(rawName);
     const typeStr = promoted
-      ? absToTSTypeIr(promoted, typeVars)
+      ? absToTSTypeIr(widenForSite(promoted, "hofParam"), typeVars)
       : isRest
         ? "unknown[]"
         : "unknown";
@@ -865,7 +574,11 @@ export function computeHofSignature(
   const renderVars = new Map(typeVars);
   for (const id of phantom) renderVars.set(id, "any");
   const returnType = voidAwareReturnText(
-    retAbs ? (phantomUnionIsAny(retAbs, phantom) ? "any" : absToTSTypeIr(retAbs, renderVars)) : "unknown",
+    retAbs
+      ? phantomUnionIsAny(retAbs, phantom)
+        ? "any"
+        : absToTSTypeIr(widenForSite(retAbs, "hofReturn"), renderVars)
+      : "unknown",
     fn,
   );
   // ABS-14 PR4a：free 变元全量发射会留下悬空类型参数。按签名文本过滤，
@@ -882,6 +595,30 @@ function phantomUnionIsAny(retAbs: Abs, phantom: Set<string>): boolean {
   return members.some((m) => m.shape.k === "any" && m.term?.op === "var" && phantom.has(m.term.id));
 }
 
+/** 模块面 dts 投影结果 */
+export interface DtsModuleProjection {
+  /** .d.ts 行（模块级声明 + 类声明 + 再导出） */
+  lines: string[];
+  /** 各导出的参数位（CLI 的 unknown 提示用） */
+  params: Array<{ name: string; type: string }>;
+}
+
+/**
+ * 模块面合成的**分析面补充证据**（函数入口之外的事实：模块级绑定 Abs）。
+ *
+ * `values`（BUG-190）：`export const/let/var` 的类型来源。
+ *
+ * 注：类实例 brand **不能**从这里取 —— 分析面 `bindings` 里的 `class C` 绑定是
+ * **构造器面**的 brand（实例形状只有 `name`），不是实例形状；类体字段改由源码面
+ * 采集（`DtsClassSurface.instanceFields`，BUG-151）。
+ */
+export interface DtsModuleExtras {
+  /** 模块级值声明的类型来源（本地名 → Abs；分析面的 `bindings`） */
+  values?: ReadonlyMap<string, Abs>;
+  /** 兼容位：JS 声明通道不收集未导出函数（无标注记 / 无注解引用闭包）。 */
+  localFunctions?: ReadonlyMap<string, FunctionAnalysis>;
+}
+
 /** projectFunctionDts 的返回面：声明行 + 主签名参数位（unknown = 无证据） */
 export interface DtsFunctionProjection {
   /** 声明行（JSDoc + 主签名）；空 = 不发射（不在导出面 / 类成员） */
@@ -896,58 +633,6 @@ export interface DtsFunctionProjection {
   exportName?: string;
 
   classMember?: { className: string; member: string; lines: string[] };
-}
-
-/**
- * ABS-11：契约 × HOF 关系合取（dts 投影层）。
- *
- * 手写契约覆盖的形参位必须保留 HOF 关系面（entryShapes / fnRels）——
- * 「写契约」不得静默丢掉 β 链接。这里用结构对齐把 HOF 的 α 变元绑定到
- * 契约 Abs 的对应子结构（arr 元素 / tuple 位 / obj 槽 / fn 参数与返回），
- * 未覆盖的形参再用 `substAbs` 实例化 HOF Abs。
- *
- * 只做**结构可对齐**的绑定（形状同 kind 才递归）；对不齐的变元保留为
- * 自由变元（诚实泛型，不伪造具体类型）。
- */
-export function unifyHofWithContract(
-  pattern: Abs,
-  concrete: Abs,
-  out: Map<string, Abs>,
-): void {
-  const ps = pattern.shape;
-  const cs = concrete.shape;
-  if (ps.k === "any" && pattern.term?.op === "var") {
-    const id = pattern.term.id;
-    if (!out.has(id)) out.set(id, concrete);
-    return;
-  }
-  if (ps.k === "arr" && cs.k === "arr") {
-    unifyHofWithContract(ps.element, cs.element, out);
-    return;
-  }
-  if (ps.k === "tuple" && cs.k === "tuple") {
-    ps.elements.forEach((e, i) => {
-      const c = cs.elements[i];
-      if (c) unifyHofWithContract(e, c, out);
-    });
-    return;
-  }
-  if (ps.k === "obj" && cs.k === "obj") {
-    for (const [k, slot] of Object.entries(ps.slots)) {
-      const c = cs.slots[k];
-      if (c) unifyHofWithContract(slot.value, c.value, out);
-    }
-    return;
-  }
-  if (ps.k === "fn" && cs.k === "fn") {
-    (ps.paramTypes ?? []).forEach((t, i) => {
-      const c = (cs.paramTypes ?? [])[i];
-      if (c) unifyHofWithContract(t, c, out);
-    });
-    if (ps.returnType && cs.returnType) {
-      unifyHofWithContract(ps.returnType, cs.returnType, out);
-    }
-  }
 }
 
 /**
@@ -1164,28 +849,42 @@ export function contractOnlySignature(
     const defaultType = paramDefaultType(fn, i, isRest, surface);
     const hitRender = contractParamRenderAbs(hit);
     const hofAbs = hofByParam.get(decl.name);
-    const typeStr = hitRender
-      ? contractParamType(hitRender, isRest, typeVars)
-      : hofAbs
-        ? restParamType(substAbs(hofAbs, hofSubst), isRest, typeVars)
-        : (defaultType ?? (isRest ? "unknown[]" : "unknown"));
+    const paramRoute = chooseContractOnlyParamRoute({
+      hasContract: hitRender !== undefined,
+      hasHof: hofAbs !== undefined,
+      hasDefault: defaultType !== undefined,
+    });
+    const typeStr =
+      paramRoute === "contract" && hitRender
+        ? contractParamType(hitRender, isRest, typeVars)
+        : paramRoute === "hof" && hofAbs
+          ? restParamType(
+              widenForSite(substAbs(hofAbs, hofSubst), "hofParam"),
+              isRest,
+              typeVars,
+            )
+          : paramRoute === "default" && defaultType !== undefined
+            ? defaultType
+            : isRest
+              ? "unknown[]"
+              : "unknown";
     // 可选性（与 computeMainSignature 同口径）：契约级 ∪ 声明级（默认值）。
     // BUG-108：契约覆盖该位时旧实现**只看契约级** ⇒ 与 standard 面互斥；
     // 声明级默认值是 JS 语义的「可省略」，契约没否决它 ⇒ 两来源取并。
-    const optional = isRest
-      ? false
-      : decl.isPattern
-        ? decl.hasDefault
-        : hit.abs
-          ? hit.optional === true || decl.hasDefault
-          : decl.hasDefault;
+    const optional = isOptionalParamSlot({
+      isRest,
+      isPattern: decl.isPattern,
+      hasDefault: decl.hasDefault,
+      contractCovered: hit.abs !== undefined,
+      contractOptional: hit.optional,
+    });
     slots.push({
       name,
       type: typeStr,
       optional,
       ...(isRest ? { isRest: true } : {}),
       ...(optional && hitRender
-        ? { unionText: absUnionUndefined(widenParamAbs(hitRender)) }
+        ? { unionText: absUnionUndefined(widenForSite(hitRender, "contractParam")) }
         : {}),
     });
     paramNames.push(name);
@@ -1194,11 +893,22 @@ export function contractOnlySignature(
   const params = renderDtsParams(slots);
   // 契约里多出、形参表对不上的参数名不投影（arity 谎言；check 面报
   // nudo:contract-param-mismatch，export 不执法）
-  const returnType = contract.return
-    ? contractReturnTSType(contract.return, typeVars)
-    : fn.combinedAbs
-      ? absToTSTypeIr(fn.combinedAbs, typeVars)
-      : "unknown";
+  const returnResolution = resolveEntryAbs({
+    ...(contract.return !== undefined ? { contract: contract.return } : {}),
+    ...(contract.return === undefined && fn.combinedAbs !== undefined
+      ? { observed: [fn.combinedAbs] }
+      : {}),
+  });
+  const returnRoute = chooseContractOnlyReturnRoute({
+    hasContract: returnResolution.provenance === "declared" && returnResolution.abs !== undefined,
+    hasObserved: returnResolution.abs !== undefined,
+  });
+  const returnType =
+    returnRoute === "contract" && returnResolution.abs
+      ? contractReturnTSType(returnResolution.abs, typeVars)
+      : returnRoute === "observed" && returnResolution.abs
+        ? absToTSTypeIr(widenForSite(returnResolution.abs, "raw"), typeVars)
+        : "unknown";
   // 可达性过滤：只发射在最终签名文本里真正出现的类型形参
   const typeParams = reachableTypeParams(typeVars, [...paramTypes, returnType]);
   // ABS-14 PR4b：契约 Pred 的可表达简单界 → 类型形参 extends。

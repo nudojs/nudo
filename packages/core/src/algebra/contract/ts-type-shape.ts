@@ -52,10 +52,10 @@ import { abstractSeqIteratorAbs } from "../builtins/error/iterator.ts";
 import { evalRegExpCtor } from "../builtins/regexp.ts";
 import { noBody, TYPED_ARRAY_ELEMENT } from "../builtins/shared.ts";
 import { setPropFlags } from "../builtins/invariants.ts";
-import { HOST_GLOBAL_SNAPSHOT } from "../exec/capabilities.ts";
-import { $call } from "../exec/call.ts";
-import { BUILTIN_BRAND_ACCESSORS, BUILTIN_BRAND_METHODS } from "../exec/runtime/brand-tables.ts";
-import { $newTarget } from "../exec/runtime/state.ts";
+import { HOST_GLOBAL_SNAPSHOT } from "../state/capabilities.ts";
+import { getRuntimeBridge } from "../state/runtime-bridge.ts";
+import { BUILTIN_BRAND_ACCESSORS, BUILTIN_BRAND_METHODS } from "../state/brand-tables.ts";
+import { $newTarget } from "../state/runtime-state.ts";
 import { instantiateReturn } from "../hof.ts";
 import {
   LIB_GLOBAL_ASYNC_ITERABLE_ELEMENTS,
@@ -765,7 +765,9 @@ function hostBrandInstanceOf(name: string): Abs | undefined {
  */
 function libValueTypeAbs(name: string): Abs | undefined {
   if (LIB_GLOBAL_OBJECT_VALUES.has(name)) return absOf({ k: "obj", slots: {}, open: true });
-  return LIB_GLOBAL_VALUES.has(name) || HOST_GLOBAL_SNAPSHOT.includes(name) ? absOf({ k: "any" }) : undefined;
+  return LIB_GLOBAL_VALUES.has(name) || HOST_GLOBAL_SNAPSHOT.includes(name)
+    ? absOf({ k: "any" })
+    : undefined;
 }
 
 /**
@@ -841,7 +843,7 @@ function builtinGenericAbsOf(name: string, mapped: readonly Abs[]): Abs | undefi
           // 注解集合的条目域是单代表；调用一次即可让回调的副作用进入
           // 返回位（原生多次调用的结果按抽象域 join）。
           const cb = args[0];
-          if (cb) $call(cb, cbArgs, args[1]);
+          if (cb) getRuntimeBridge().$call(cb, cbArgs, args[1]);
           return undef;
         },
       },
@@ -1900,7 +1902,11 @@ function collectValueTexts(body: Array<Record<string, unknown>>, source: string,
 
 /** 类型导入的 AST 引用（不读盘）：先收齐「要什么」，再由调用方决定怎么读。 */
 export type ImportedTypeRefs = {
-  /** `import type { A as B } from "spec"`：按出现顺序，每个说明符一项。 */
+  /**
+   * `import type { A as B } from "spec"` / `import { type A as B }`，或
+   * **值语法导入但本地名在类型位置被引用**（TS import elision：导入的声明
+   * 本身只存在于类型面）：按出现顺序，每个说明符一项。
+   */
   named: Array<{ spec: string; imported: string; local: string }>;
   /**
    * 默认导入 / 命名空间导入的本地名（`import ts from "spec"` /
@@ -1916,6 +1922,10 @@ export type ImportedTypeRefs = {
 /**
  * 源文件对**别的模块**的类型引用（同一次解析）：
  * - 具名类型导入（`import type { X }` / `import { type X }`）；
+ * - **值语法具名导入但本地名出现在类型位置**（`import { I } from "./dep"` +
+ *   `v: I`）：TS import elision 下声明只存在于类型面，但语法上没有 `type`
+ *   修饰——只收在类型位置实际被引用的名字，运行时包（zod / express …）的
+ *   值导入若只作运行时值使用不会触发读取其 .d.ts；
  * - 默认 / 命名空间导入的限定类型名（`import ts from "typescript"` 后的
  *   `ts.CompilerOptions`）——别名必须真的出现在限定类型名的首段；
  * - inline import 类型（`TSImportType` 节点）。不扫源码文本——注释 / 字符串里
@@ -1931,24 +1941,32 @@ export function importedTypeRefsForSource(source: string): ImportedTypeRefs {
       program: { body: Array<Record<string, unknown>> };
     };
     const namespaceCandidates: Array<{ spec: string; local: string }> = [];
+    const namedCandidates: Array<{
+      spec: string;
+      imported: string;
+      local: string;
+      /** 显式 `import type` / `import { type X }`：无论是否使用都是类型来源。 */
+      explicitType: boolean;
+    }> = [];
     for (const stmt of ast.program.body) {
       if (stmt.type !== "ImportDeclaration") continue;
       const spec = (stmt.source as { value?: unknown } | undefined)?.value;
       if (typeof spec !== "string") continue;
       const specs = (stmt.specifiers as Array<Record<string, unknown>> | undefined) ?? [];
-      // 具名导入只展开**类型导入**（`import type` 或 `import { type X }`）：
-      // 运行时包（zod / express …）的 .d.ts 很大，逐个 import 全量解析会拖慢
-      // 每个入口；无 type 修饰的运行时导入不可能是本解析层的类型来源。
+      const declTypeOnly = stmt.importKind === "type";
+      // 具名导入先登记候选：
+      // - 显式类型导入（`import type` 或 `import { type X }`）直接视为类型来源；
+      // - 值语法导入只有本地名在类型位置出现才展开（下方 `typeRefRoots`）。
+      // 运行时包（zod / express …）的 .d.ts 很大：只作运行时值的值导入不得
+      // 触发读盘 / 解析。
       // 默认 / 命名空间导入先记候选，是否读盘由下面的限定类型名决定。
-      const typeImport =
-        stmt.importKind === "type" || specs.some((sp) => sp.importKind === "type");
       for (const sp of specs) {
         if (sp.type === "ImportDefaultSpecifier" || sp.type === "ImportNamespaceSpecifier") {
           const local = (sp.local as { name?: unknown } | undefined)?.name;
           if (typeof local === "string") namespaceCandidates.push({ spec, local });
           continue;
         }
-        if (!typeImport || sp.type !== "ImportSpecifier") continue;
+        if (sp.type !== "ImportSpecifier") continue;
         const imported = sp.imported as { name?: unknown; value?: unknown } | undefined;
         const local = (sp.local as { name?: unknown } | undefined)?.name;
         const importedName =
@@ -1958,12 +1976,26 @@ export function importedTypeRefsForSource(source: string): ImportedTypeRefs {
               ? imported.value
               : undefined;
         if (importedName !== undefined && typeof local === "string") {
-          refs.named.push({ spec, imported: importedName, local });
+          namedCandidates.push({
+            spec,
+            imported: importedName,
+            local,
+            explicitType: declTypeOnly || sp.importKind === "type",
+          });
         }
       }
     }
     // 限定类型名（`TSQualifiedName`）的首段标识符：类型位置上的实体名。
     const qualifiedRoots = new Set<string>();
+    // 类型位置引用的实体名（TSTypeReference / 继承子句等）：值语法具名导入
+    // 只有命中这里才展开（TS import elision 的声明只可能在类型面）。
+    const typeRefRoots = new Set<string>();
+    const entityRootName = (entity: unknown): string | undefined => {
+      if (!entity || typeof entity !== "object") return undefined;
+      const type = (entity as { type?: unknown }).type;
+      if (type !== "Identifier" && type !== "TSQualifiedName") return undefined;
+      return tsNodeQualifiedName(entity as TSEntityName)?.split(".", 1)[0];
+    };
     walkAstNodes(
       ast.program,
       { skipLoc: true, skipComments: true, dedup: true },
@@ -1974,12 +2006,33 @@ export function importedTypeRefsForSource(source: string): ImportedTypeRefs {
           if (root !== undefined) qualifiedRoots.add(root);
           return;
         }
-        if (type !== "TSImportType") return;
-        const node = n as unknown as TSImportType;
-        const name = tsNodeQualifiedName(node.qualifier);
-        if (name !== undefined) refs.inline.push({ spec: node.source.value, name });
+        if (type === "TSImportType") {
+          const node = n as unknown as TSImportType;
+          const name = tsNodeQualifiedName(node.qualifier);
+          if (name !== undefined) refs.inline.push({ spec: node.source.value, name });
+          return;
+        }
+        let root: string | undefined;
+        if (type === "TSTypeReference") {
+          root = entityRootName((n as { typeName?: unknown }).typeName);
+        } else if (
+          type === "TSExpressionWithTypeArguments" ||
+          type === "TSInterfaceHeritage" ||
+          type === "TSClassImplements"
+        ) {
+          root = entityRootName((n as { expression?: unknown }).expression);
+        }
+        if (root !== undefined) typeRefRoots.add(root);
       },
     );
+    for (const candidate of namedCandidates) {
+      if (!candidate.explicitType && !typeRefRoots.has(candidate.local)) continue;
+      refs.named.push({
+        spec: candidate.spec,
+        imported: candidate.imported,
+        local: candidate.local,
+      });
+    }
     for (const candidate of namespaceCandidates) {
       if (qualifiedRoots.has(candidate.local)) refs.namespaces.push(candidate);
     }

@@ -72,6 +72,7 @@
  * 值在读取漏斗上标身份，供模块初始化期跨模块抛出的环境相关判定。）
  */
 import { markInjectedModuleValue } from "../diagnostics/module-init.ts";
+import { createScopedStateSlot } from "../collector-scope.ts";
 
 /** 一次 import 绑定读取的结果（初绑 / 刷新共用同一条读取路径）。 */
 export type ImportProbe = {
@@ -182,11 +183,43 @@ export function holdImportSlots(holder: object, table: ImportSlotTable): void {
 // 观察窗：import 绑定读取期间记录被读的导出槽原始 getter
 // ---------------------------------------------------------------------------
 
-/** 观察日志（[原始 getter, 原始值] × n）；null = 窗外（包装层零成本路径） */
-let observed: unknown[] | null = null;
-/** 开窗深度：嵌套窗共用一份日志（内层读到的根源槽对「第一条」可见），只有最外层
- *  关窗才清空并回到窗外（null） */
-let observeDepth = 0;
+/**
+ * 每分析作用域的 import 观察/纪元状态（独立 store，互不串台）。
+ * 持久注册表（holders / tablesByRun / absentSlots）仍是跨分析共享的会话缓存面
+ * ——模块实例缓存跨轮复用，import 刷新登记必须随之存活。
+ */
+type ImportScopeState = {
+  /** 观察日志（[原始 getter, 原始值] × n）；null = 窗外（包装层零成本路径） */
+  observed: unknown[] | null;
+  /** 开窗深度：嵌套窗共用一份日志（内层读到的根源槽对「第一条」可见），只有最外层
+   *  关窗才清空并回到窗外（null） */
+  observeDepth: number;
+  moduleEntryEpoch: number;
+  refreshedEpoch: number;
+  moduleLoadEpoch: number;
+  loadSeenEpoch: number;
+};
+
+const importScopeSlot = createScopedStateSlot<ImportScopeState>({
+  init: () => ({
+    observed: null,
+    observeDepth: 0,
+    moduleEntryEpoch: 0,
+    refreshedEpoch: -1,
+    moduleLoadEpoch: 0,
+    loadSeenEpoch: -1,
+  }),
+  // 观察窗每分析全新；纪元从当前 fallback 续接（顺序分析的刷新纪元
+  // 不必每轮从头重扫全部存活 slot 表），作用域内递增/刷新互不串台。
+  initScope: (base) => ({
+    observed: null,
+    observeDepth: 0,
+    moduleEntryEpoch: base.moduleEntryEpoch,
+    refreshedEpoch: base.refreshedEpoch,
+    moduleLoadEpoch: base.moduleLoadEpoch,
+    loadSeenEpoch: base.loadSeenEpoch,
+  }),
+});
 
 /** 导出槽 getter 的 live 包装：窗外原样透传；窗内记录（原始 getter, 原始值）。 */
 export function liveExportGetter(get: () => unknown): () => unknown {
@@ -195,7 +228,8 @@ export function liveExportGetter(get: () => unknown): () => unknown {
     // 依赖模块提供的值：模块初始化期直调时的抛出按环境相关处理（见
     // diagnostics/module-init.ts）。标记在读取漏斗上 ⇒ 零额外读。
     markInjectedModuleValue(v);
-    if (observed !== null) observed.push(get, v);
+    const state = importScopeSlot.get();
+    if (state.observed !== null) state.observed.push(get, v);
     return v;
   };
 }
@@ -203,9 +237,10 @@ export function liveExportGetter(get: () => unknown): () => unknown {
 /** 开窗；返回截断标记（本窗第一条日志的下标）。调用方必须在 finally 里对称
  *  关窗（读取抛出也不例外——窗口泄漏 = 之后所有导出槽读都被记进日志）。 */
 export function beginImportObserve(): number {
-  if (observed === null) observed = [];
-  observeDepth++;
-  return observed.length;
+  const state = importScopeSlot.get();
+  if (state.observed === null) state.observed = [];
+  state.observeDepth++;
+  return state.observed.length;
 }
 
 /** 关窗：返回本窗**第一条**日志（= 值的根源槽）。嵌套窗不截断——外层窗的
@@ -214,12 +249,13 @@ export function endImportObserve(mark: number): {
   probe: (() => unknown) | undefined;
   raw: unknown;
 } {
-  const log = observed!;
+  const state = importScopeSlot.get();
+  const log = state.observed!;
   const probe = log.length > mark ? (log[mark] as () => unknown) : undefined;
   const raw = log.length > mark ? log[mark + 1] : undefined;
-  if (--observeDepth === 0) {
+  if (--state.observeDepth === 0) {
     log.length = 0;
-    observed = null;
+    state.observed = null;
   }
   return { probe, raw };
 }
@@ -239,21 +275,15 @@ export function endImportObserve(mark: number): {
  * TypeError），本地函数对自身模块导出的写必在某个导出入口的调用栈内才对外
  * 可见。故 refresh 只需在「上次 refresh 之后有过模块入口」时执行。
  */
-let moduleEntryEpoch = 0;
-let refreshedEpoch = -1;
-
 /** 跨模块导出调用入口（run.ts callTranspiledExportFull）：标记模块状态可能已变 */
 export function noteModuleEntry(): void {
-  moduleEntryEpoch++;
+  importScopeSlot.get().moduleEntryEpoch++;
 }
 
 /** 模块装载纪元：每个模块体求值出口递增（依赖的占位导出表只在此刻回填）。 */
-let moduleLoadEpoch = 0;
-let loadSeenEpoch = -1;
-
 /** 模块体求值出口（run.ts runTranspiledInner）：依赖导出表可能刚被回填 */
 export function noteModuleLoad(): void {
-  moduleLoadEpoch++;
+  importScopeSlot.get().moduleLoadEpoch++;
 }
 
 // ---------------------------------------------------------------------------
@@ -313,11 +343,12 @@ function refreshTable(table: ImportSlotTable): void {
 /** 调用边界触发：全部**存活**模块的 import 绑定对齐依赖当前值 */
 export function refreshLiveImports(): void {
   if (holders.length === 0) return;
+  const state = importScopeSlot.get();
   // 上次 refresh 后没有任何模块入口 ⇒ 重绑只会把同样的值再写一遍。
-  if (moduleEntryEpoch === refreshedEpoch) return;
-  refreshedEpoch = moduleEntryEpoch;
-  if (absentSlots.length > 0 && loadSeenEpoch !== moduleLoadEpoch) {
-    loadSeenEpoch = moduleLoadEpoch;
+  if (state.moduleEntryEpoch === state.refreshedEpoch) return;
+  state.refreshedEpoch = state.moduleEntryEpoch;
+  if (absentSlots.length > 0 && state.loadSeenEpoch !== state.moduleLoadEpoch) {
+    state.loadSeenEpoch = state.moduleLoadEpoch;
     recheckAbsentSlots();
   }
   let keep = 0;

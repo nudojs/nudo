@@ -21,7 +21,7 @@ import {
   stableCallId,
   truncatedAbs,
 } from "./call-budget.ts";
-import { classInstanceInnerOf, getEvalClass } from "./exec/class-registry.ts";
+import { classInstanceInnerOf, getEvalClass } from "./state/class-registry.ts";
 
 /**
  * Bug 84：internal 标记私有槽（私有字段 "#x" 混淆键落实例内层 obj）。

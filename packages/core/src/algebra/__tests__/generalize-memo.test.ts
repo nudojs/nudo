@@ -282,4 +282,53 @@ function needsPositive(x) {
     expect(evictGeneralizeMemoForPaths(["/nope/missing.nudo.js"])).toBe(0);
     expect(getGeneralizeMemoSize()).toBeGreaterThan(0);
   });
+
+  it("misses L0 when autoBind flips on a TS-rewritten sidecar base", () => {
+    const std = `import { number } from "@nudojs/core";\nexport const positive = number().gt(0);`;
+    const src = `/// @nudo:import { positive } from "./std.nudo.js"\n/** @nudo:contract x positive */\nexport function f(x) { return x; }`;
+    const side = `import { fn, number } from "@nudojs/core";\nexport const f = fn({ x: number().lt(10) });`;
+    // Loader rewrites the virtual lib.js to lib.ts; sidecarPathOf(lib.js) is
+    // stale here, so sidecarFp stays undefined and only autoBind distinguishes
+    // the two resolutions (directive keeps effectiveContract on the path).
+    const loadModule = (spec: string, from: string): string | undefined => {
+      if (spec === "./std.nudo.js") return std;
+      if (from === "/t/lib.js" && spec === "./lib.ts") return src;
+      if (from === "/t/lib.js" && spec === "./lib.nudo.ts") return side;
+      return undefined;
+    };
+    const unbound = generalizeFromAst("f", src, {
+      refine: { loadModule, fromFile: "/t/lib.js", autoBind: false },
+    });
+    const bound = generalizeFromAst("f", src, {
+      refine: { loadModule, fromFile: "/t/lib.js", autoBind: true },
+    });
+    expect(bound).toBeDefined();
+    expect(unbound).toBeDefined();
+    expect(bound).not.toBe(unbound);
+    expect(formatAbs(bound!.typeParams[0]!.value)).toContain("10");
+    expect(formatAbs(unbound!.typeParams[0]!.value)).not.toContain("10");
+  });
+
+  it("misses L0 when projectDir moves a TS-rewritten sidecar outside the root", () => {
+    const std = `import { number } from "@nudojs/core";\nexport const positive = number().gt(0);`;
+    const src = `/// @nudo:import { positive } from "./std.nudo.js"\n/** @nudo:contract x positive */\nexport function f(x) { return x; }`;
+    const side = `import { fn, number } from "@nudojs/core";\nexport const f = fn({ x: number().lt(10) });`;
+    const loadModule = (spec: string, from: string): string | undefined => {
+      if (spec === "./std.nudo.js") return std;
+      if (from === "/t/lib.js" && spec === "./lib.ts") return src;
+      if (from === "/t/lib.js" && spec === "./lib.nudo.ts") return side;
+      return undefined;
+    };
+    const inside = generalizeFromAst("f", src, {
+      refine: { loadModule, fromFile: "/t/lib.js", projectDir: "/t" },
+    });
+    const outside = generalizeFromAst("f", src, {
+      refine: { loadModule, fromFile: "/t/lib.js", projectDir: "/other" },
+    });
+    expect(inside).toBeDefined();
+    expect(outside).toBeDefined();
+    expect(inside).not.toBe(outside);
+    expect(formatAbs(inside!.typeParams[0]!.value)).toContain("10");
+    expect(formatAbs(outside!.typeParams[0]!.value)).not.toContain("10");
+  });
 });

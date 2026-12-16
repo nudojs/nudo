@@ -215,54 +215,7 @@ export const dtsHints: LineHint[] = [
     line: 13,
     inlay: "abs → .d.ts",
     detail:
-      "one-way lossy projection of Abs\nCI gate remains nudo check\nZod / guards carry numeric bounds",
-  },
-];
-
-/* CLI export --format schema writes a ready-to-import zod JS module. */
-export const zodOutput = `// nudo export pricing.js --format schema --dialect zod
-// One-way lossy projection of Abs; nudo check remains the gate.
-
-import { z } from "zod";
-
-export const lineTotalInput = z.object({
-  price: z.number().gt(0),
-  qty: z.number().gte(1),
-});
-export const lineTotalOutput = z.number().gt(0);
-
-export const applyCouponInput = z.object({
-  order: z.object({
-    subtotal: z.number().gte(0),
-    items: z.number().gte(0),
-  }),
-  code: z.string(),
-});
-export const applyCouponOutput = z.object({
-  subtotal: z.number(),
-  items: z.number(),
-  total: z.number().gte(0),
-  coupon: z.string(),
-});`;
-
-export const zodHints: LineHint[] = [
-  {
-    line: 8,
-    inlay: "pred → z.number().gt(0)",
-    detail:
-      "sidecar number().gt(0)\nprojects to zod bound\n(absToSchemaSource)",
-  },
-  {
-    line: 11,
-    inlay: "return → z.number().gt(0)",
-    detail:
-      "return contract number().gt(0)\n→ z.number().gt(0)\n// matches algebra on entry preds",
-  },
-  {
-    line: 23,
-    inlay: "total ≥ 0 → gte(0)",
-    detail:
-      "sidecar total: number().ge(0)\n→ z.number().gte(0)",
+      "one-way lossy projection of Abs\nCI gate remains nudo check\nAbs preds carry numeric bounds",
   },
 ];
 
@@ -285,7 +238,7 @@ export type AdoptStep = {
   cmd: string;
 };
 
-/** Product path — Observation → Contracts → ecosystem → leave tsc. */
+/** Product path — Observation → Contracts → ecosystem → health. */
 export const adoptSteps: AdoptStep[] = [
   {
     tagId: "homepage.adopt.day0.tag",
@@ -306,14 +259,14 @@ export const adoptSteps: AdoptStep[] = [
     tagDefault: "Ecosystem",
     titleId: "homepage.adopt.eco.title",
     titleDefault: "Project artifacts",
-    cmd: "npx nudojs export src/ --format dts|schema",
+    cmd: "npx nudojs export src/ --format dts",
   },
   {
     tagId: "homepage.adopt.exit.tag",
-    tagDefault: "Exit",
+    tagDefault: "Health",
     titleId: "homepage.adopt.exit.title",
-    titleDefault: "Retire tsc",
-    cmd: "npx nudojs migrate status|strip|verify|retire",
+    titleDefault: "Check drift",
+    cmd: "npx nudojs health src/",
   },
 ];
 
@@ -462,17 +415,6 @@ export const ecoItems: EcoItem[] = [
     descDefault: "`.d.ts` for TypeScript consumers. Lossy projection.",
   },
   {
-    title: "export · Zod / guards",
-    descId: "homepage.eco.zod",
-    descDefault: "Runtime validators from Abs. Not a substitute for `check`.",
-  },
-  {
-    title: "export · Standard Schema",
-    descId: "homepage.eco.json",
-    descDefault:
-      "Standard Schema validators for runtime checks and downstream tooling.",
-  },
-  {
     title: "IDE / LSP",
     descId: "homepage.eco.ide",
     descDefault: "Hover / inlay read Abs directly.",
@@ -563,10 +505,10 @@ export const pathCards: PathCard[] = [
     eyebrowId: "homepage.paths.card2.eyebrow",
     eyebrowDefault: "TypeScript user",
     titleId: "homepage.paths.card2.title",
-    titleDefault: "See the difference, then leave tsc",
+    titleDefault: "See the difference, then choose the split",
     descId: "homepage.paths.card2.desc",
     descDefault:
-      "Honest comparison, migration path, and a one-way retire gate — coexistence is not the end state.",
+      "Honest comparison and TypeScript-input paths — scope Nudo to the packages it owns while tsc handles the rest.",
     to: "/docs/guides/vs-typescript",
     ctaId: "homepage.paths.card2.cta",
     ctaDefault: "Nudo vs TypeScript",

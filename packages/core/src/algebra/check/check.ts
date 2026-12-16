@@ -10,14 +10,10 @@
  * - 违例写清 actual ⊭ expected；成功也打印 signatures
  */
 
-import { isBuiltin } from "node:module";
-import { parseSource as parse } from "../parse-source.ts";
+import type { parseSource as parse } from "../parse-source.ts";
 import { identBoundaryRegex, stripStringsKeepComments } from "../format/code-text.ts";
 import { extractFileEnvNames } from "../directive-scan.ts";
 import {
-  setAbsTruncationCollector,
-  noteAbsTruncation,
-  resetAbsCallBudget,
   getAbsCallBudgetStats,
   FORK_TRUNCATION_LABEL,
   HOST_EFFECT_LABEL_PREFIX,
@@ -32,38 +28,35 @@ import { LOOP_TRUNCATION_LABEL } from "../exec/runtime/loop-budget.ts";
 import {
   TYPE_EXPANSION_BUDGET_LABEL,
   TYPE_RECURSION_LABEL_PREFIX,
+  absTypeForTsAnnotation,
+  importedTypeRefsForSource,
+  importedTypesForSource,
+  sameFileAnnotationEnv,
+  tsTypeNodeOfText,
+  type AnnotationEnv,
 } from "../contract/ts-type-shape.ts";
 import type { AbsAssignRecord, AbsCallRecord } from "../ast-records.ts";
-import { leqAbs } from "../leq.ts";
-import {
-  contractSegmentLocs,
-  extractAssumeSegs,
-  extractInvariantSegs,
-  extractRefineReturnFromSource,
-  fnTopLevelLocalNames,
-  refineDiagCount,
-  setRefineDiagCollector,
-  takeRefineDiagsSince,
-} from "../refine.ts";
+import { contractSegmentLocs } from "../refine.ts";
 import { runWithCollectorScope } from "../collector-scope.ts";
 import {
-  effectiveContract,
   formatConstraint,
-  contractDiagCount,
   localNamedExports,
-  resetSidecarLoadFailureCache,
-  setContractDiagCollector,
-  sidecarAutoBindAllowed,
-  sidecarClosureFingerprint,
-  sidecarPathOf,
-  takeContractDiagsSince,
   type EffectiveContract,
 } from "../contract/contract.ts";
+import {
+  resolveEffectiveContract,
+  runWithContractSession,
+} from "../contract/session.ts";
+import {
+  enforcedReturnConstraint,
+  isEnforcedContract,
+  resolveReturnContractDisplay,
+  unmatchedContractParams,
+} from "../contract/decision.ts";
 import {
   constraintToEntryAbs,
   type NudoConstraint,
 } from "../constraint.ts";
-import { absToConstraint } from "../contract/projection.ts";
 import {
   checkReturnConstraint,
   type ReturnContractSource,
@@ -72,39 +65,17 @@ import {
 import {
   assumeConsumed,
   invariantConsumed,
-  noteAssumeConsumed,
-  noteInvariantConsumed,
   resetAssumeConsumed,
-  type ConsumedInvariantSpec,
 } from "../assume-ledger.ts";
-import { extractFn, generalizeFromAst } from "../generalize.ts";
-import {
-  attachContractFaces,
-  contractFacesFromEffectiveContract,
-  setContractFaceResolver,
-  type FnContractFaces,
-} from "../contract/contract-face.ts";
-import { resolveDepPath } from "../contract/sidecar-path.ts";
-import {
-  contractParamNameSet,
-  formalParamSignatureNames,
-  type FormalParam,
-} from "../format/param-surface.ts";
+import { extractFn, generalizeFromAst, typeParamEnvForFunction } from "../generalize.ts";
+import { formalParamSignatureNames } from "../format/param-surface.ts";
 import { canSkipLiteralCallScan } from "../key/fn-fp.ts";
-import { stableAnalyzeKeySource } from "../key/stable-source-key.ts";
 import {
   extractAllLoadSpecs,
-  loadModuleDepsFingerprint,
-  normPath,
   type LoadDepsFingerprint,
 } from "../key/load-deps-fp.ts";
-import { guardLoadModule, type LoadReadFailure } from "../load-guard.ts";
-import { anyAbs } from "../abs.ts";
-import type { Abs } from "../abs.ts";
-import { abs, provenanceOf } from "../abs.ts";
-import type { Phi, Pred } from "../pred.ts";
-import { and as pAndPred, le as lePred, pTrue } from "../pred.ts";
-import { v as termVar } from "../term.ts";
+import { anyAbs, abs, type Abs } from "../abs.ts";
+import { pTrue, type Phi } from "../pred.ts";
 import { formatAbs, formatShape } from "../format/format.ts";
 import type { CheckIssue, CheckReport, NudoSig } from "./check-report.ts";
 // 截断/宿主拦截 suggestion 的具体修值与可粘贴骨架（单源在 check-report，
@@ -152,14 +123,9 @@ import {
   tryRunTranspiledDetailed,
   callTranspiledExportFull,
   bindingsOf,
-  getEvalFallbackCollector,
-  setEvalFallbackCollector,
   unsupportedRecordsOf,
-  type EvalFallback,
 } from "../exec/run.ts";
-import { withAssumePremises } from "../exec/runtime.ts";
-import { withInvariantSpecs } from "../exec/runtime/state.ts";
-import type { InvariantSpec } from "../exec/runtime/invariant-apply.ts";
+import { withAssumePremises, withInvariantSpecs } from "../state/phi.ts";
 import { setEvalAssignCollector, setEvalCallCollector, type EvalCallRecord } from "../exec/calls.ts";
 import { createFnReturnTrials, type FnDeclaredArgs } from "../exec/fn-return-trial.ts";
 import {
@@ -167,9 +133,31 @@ import {
   isThrowsIgnored,
   mayThrowEffectsToAbs,
   formatThrowsAbs,
-  throwsKindCovered,
   type MayThrowEffect,
-} from "../exec/may-throw.ts";
+} from "../diagnostics/may-throw.ts";
+import {
+  SAME_FILE_FACE_ERROR_PREFIX,
+  topLevelDeclRangeOf,
+  defaultExportDeclTypeOf,
+  paramMismatchIssue,
+} from "./check-face-attach.ts";
+import {
+  termVarNamesOf,
+  anchorSurfaceOf,
+  assumePremisesPhiOf,
+  isTrueUnknownAbs,
+  withAssumeLedger,
+  invariantSpecsOf,
+} from "./check-assume-ledger.ts";
+import {
+  throwsDeclarationFor,
+  referenceErrorSuggestion,
+  OPAQUE_EVIDENCE_HINT,
+  OPAQUE_ENV_HINT,
+  isBuiltinModuleSpec,
+} from "./check-messages.ts";
+import { dedupeAssignRecords } from "./check-assign-records.ts";
+import { makeCheckSourceScope } from "./check-source-scope.ts";
 
 // --- 整文件 CheckReport memo → check-memo.ts（对外形状经 re-export 保持不变） ---
 
@@ -177,51 +165,7 @@ export {
   resetCheckSourceMemo,
   evictCheckSourceMemoForPaths,
 } from "./check-memo.ts";
-import {
-  cloneCheckReport,
-  checkMemoKey,
-  checkMemoGet,
-  checkMemoSet,
-} from "./check-memo.ts";
-
-/**
- * 整文件 memo 条目上挂的「本轮求值回落」（symbol 属性：`cloneCheckReport` 按字段
- * 复制 ⇒ 外界永远拿不到它，只有 memo 条目本身持有）。
- *
- * 为什么需要：fail-closed 闸门（`nudo:module-throw`，装载期抛错让引擎无法
- * 裁决该文件）靠的是 eval 回落 collector **事件**；memo 命中路径不求值 ⇒
- * 没有事件 ⇒ 同进程同键第二次调用（LSP 重复 validate / 被 hover 抢先 prime）
- * 闸门静默失效（IDE 红→绿）。
- *
- * 健全性前提：memo 命中 = 源码 + 依赖指纹全同 ⇒ 本轮求值确定 ⇒ 产生同一批
- * 回落；依赖变了键就变、自然 miss 重新求值。回落是**求值的属性**，不是
- * 「谁先调谁倒霉」的装配顺序。
- */
-const MEMO_EVAL_FALLBACKS: unique symbol = Symbol("nudo.memoEvalFallbacks");
-type MemoEntryReport = CheckReport & { [MEMO_EVAL_FALLBACKS]?: EvalFallback[] };
-
-/** miss 路径：把本轮窗口内记到的回落挂到 memo 条目上（无回落不占位）。 */
-function stashMemoEvalFallbacks(report: CheckReport, fallbacks: EvalFallback[]): void {
-  if (fallbacks.length === 0) return;
-  (report as MemoEntryReport)[MEMO_EVAL_FALLBACKS] = fallbacks;
-}
-
-/** hit 路径：把条目上的回落逐条重放给**当前** collector（只调 collector、
- *  不动 _fb* 计数——命中轮 health 指标与改前一致；无 collector 则不重放，
- *  裸消费方逐字节不变）。单条 collector 抛错不得打断后续重放（口径同
- *  noteEvalFallback）。 */
-function replayMemoEvalFallbacks(hit: CheckReport): void {
-  const stashed = (hit as MemoEntryReport)[MEMO_EVAL_FALLBACKS];
-  const collector = getEvalFallbackCollector();
-  if (!stashed || !collector) return;
-  for (const f of stashed) {
-    try {
-      collector(f);
-    } catch {
-      // collector 不得打断分析
-    }
-  }
-}
+export { entrySeedsOfFn } from "./check-seeds.ts";
 
 // ---------------------------------------------------------------------------
 // 公共入口（CheckOptions / checkSource）
@@ -230,10 +174,7 @@ function replayMemoEvalFallbacks(hit: CheckReport): void {
 export type { CheckOptions } from "./check-types.ts";
 import type { CheckOptions } from "./check-types.ts";
 import { DIAG } from "../diagnostics/diag-codes.ts";
-import {
-  inferredInvariants,
-  resetInferredInvariants,
-} from "../diagnostics/inferred-invariants.ts";
+import { inferredInvariants } from "../diagnostics/inferred-invariants.ts";
 
 /**
  * 检查一个文件：
@@ -253,975 +194,14 @@ export function checkSource(
 ): CheckReport {
   // collector 作用域（幂等）：一次完整 check 的 collector 生命周期在此收口；
   // 嵌套调用（analyzeFile 内 / 宿主外层已开作用域）零开销复用外层 store。
+  // 契约解析会话总是按 checkSource 新开：即使宿主在更外层开了 collector
+  // 作用域，两次 check 也不得共享契约缓存 / 诊断 / 跨模块面注册表。
   return runWithCollectorScope(() =>
-    checkSourceInScope(filePath, source, phi, opts),
+    runWithContractSession(() => checkSourceInScope(filePath, source, phi, opts)),
   );
 }
 
-function checkSourceInScope(
-  filePath: string,
-  source: string,
-  phi: Phi,
-  opts: CheckOptions,
-): CheckReport {
-  // ABS-08：自动循环不变量候选按轮清账（info 观测面；不参与证明）
-  resetInferredInvariants();
-  // Per-call loadModule cache: dep fingerprint + scan/refine share one read.
-  // Identity for memo keys stays on the caller's raw loadModule — a fresh
-  // wrapper each call would make loadModuleId() unique and defeat the memo.
-  //
-  // Bug 499：依赖**不可读**（EACCES / EIO / EMFILE…）时 loader 抛错——该
-  // 异常不得穿透到 `nudo check` 的整轮外面（stdout 0 字节、无任何报告）。
-  // 本闸把抛错降级为「该依赖不可用」（undefined）+ 一条结构化失败清单，
-  // 清单在报告里收口为一条明确诊断（口径同 service 侧 ModuleReadError 的
-  // 「不可读 ≠ 不存在」：错误轮的报告不得与真 miss 轮共享同一份结论）。
-  let callOpts = opts;
-  /** 本轮读失败清单（同一路径只记一次） */
-  const loadReadFailures: LoadReadFailure[] = [];
-  const loadFailureKeys = new Set<string>();
-  /**
-   * **推测性**读 loader（仅指纹用）：不经降级闸 ⇒ 读失败**不**记入分析错误。
-   *
-   * Bug 1124：ambient 侧车的指纹探测是**推测**的（autoBind 关时那份侧车根本
-   * 不会被绑定）⇒ 探测失败不得升级成 error 诊断（门禁假红：没有任何依赖或
-   * 启用的契约需要这次读取）。真正的 ambient 侧车读取走 contract.ts 的
-   * 绑定路径（失败 ⇒ nudo:contract-load，真故障照旧可见）。
-   */
-  let speculativeLoad: ((spec: string, from: string) => string | undefined) | undefined;
-  if (opts.loadModule && opts.fromFile) {
-    const loadCache = new Map<string, string | undefined>();
-    const raw = opts.loadModule;
-    /** 单次装载口（per-call 缓存）：抛错不进缓存 ⇒ 下一消费者重试 */
-    const cachedLoad = (spec: string, from: string): string | undefined => {
-      const k = `${from}\0${spec}`;
-      if (!loadCache.has(k)) loadCache.set(k, raw(spec, from));
-      return loadCache.get(k);
-    };
-    callOpts = {
-      ...opts,
-      loadModule: guardLoadModule(cachedLoad, (failure) => {
-        const key = `${failure.path}\0${failure.code}`;
-        if (loadFailureKeys.has(key)) return;
-        loadFailureKeys.add(key);
-        loadReadFailures.push(failure);
-      }),
-    };
-    // 推测性读：**仅**指纹用（ambient 侧车探测）。不经降级闸 ⇒ 读失败不记
-    // 入分析错误；失败仍让指纹标 readError ⇒ 键不可信、禁 memo（错误轮与
-    // miss 轮不共用键 ⇒ 互不为陈旧命中）。
-    speculativeLoad = cachedLoad;
-  }
-
-  // 诊断纯缓冲模式：refine/contract 侧车诊断由 checkSource 统一收口进报告
-  setRefineDiagCollector(null);
-  setContractDiagCollector(null);
-  // #64：侧车加载失败去重表按次分析重置——同一侧车失败只报一次，且下次 check 仍可见
-  resetSidecarLoadFailureCache();
-  // since 锚：memo 命中路径只排干本次（指纹/侧车加载）产生的增量诊断，
-  // 不全量 take——全量 take 会窃取在途 LSP validateText 的待消费诊断
-  const refineSince = refineDiagCount();
-  const contractSince = contractDiagCount();
-
-  const useMemo = phi.op === "true";
-  let memoKey: string | undefined;
-  // 尾部无 @nudo 的注释/空行不进键：comment-only 编辑复用 CheckReport
-  const stable = stableAnalyzeKeySource(source);
-  // 一次指纹：check 整文件 memo + 所有 generalize L0 共用（避免 per-fn 重读 dep）
-  // ambient 侧车探测走**推测性** loader（读失败只标 readError，不升级成分析
-  // 错误——Bug 1124），且按 ambient 绑定资格 gate（autoBind 关 ⇒ 不探测）。
-  const depsFp =
-    callOpts.loadModule && callOpts.fromFile
-      ? loadModuleDepsFingerprint(stable, callOpts.loadModule, callOpts.fromFile, {
-          ...(speculativeLoad ? { ambientLoadModule: speculativeLoad } : {}),
-          ambientAllowed: (sidecarPath) =>
-            sidecarAutoBindAllowed(sidecarPath, opts.autoBind, opts.projectDir),
-          // ABS-18：轮内 memo 用**底层** loader 身份（`callOpts.loadModule` 是
-          // per-call 的 guard/缓存包装，内容等价但身份不稳定）；ambient 探测
-          // 走同一底层 loader ⇒ 给出同一身份，gated 调用可复用 ungated 指纹。
-          loaderIdentity: opts.loadModule,
-          ...(speculativeLoad ? { ambientLoaderIdentity: opts.loadModule } : {}),
-        })
-      : { fp: "-", paths: [], contents: [], truncated: false, readError: false, gatedSidecars: [] };
-  // ambient 侧车闭包指纹：进 memo 键（侧车变更 → 报告失效）+ 存在性门控 +
-  // 逐出登记（evictCheckSourceMemoForPaths）；截断前缀 → 键不可信 fail-open。
-  // 纯指纹用途 ⇒ 探测用推测性 loader（读失败不上报为分析错误，Bug 1124）。
-  const sidecarFp =
-    callOpts.loadModule && callOpts.fromFile
-      ? sidecarClosureFingerprint(callOpts.fromFile, {
-          ...callOpts,
-          ...(speculativeLoad ? { loadModule: speculativeLoad } : {}),
-        })
-      : undefined;
-  const allowMemo =
-    useMemo &&
-    !depsFp.truncated &&
-    // 读错误轮键不可信（#135）：错误轮报告（nudo:contract-load）与真 miss 轮
-    // （干净）若共享 miss 键会互为跨次陈旧命中——不读也不写 memo
-    !depsFp.readError &&
-    // Bug 499：本闸把读失败降级成 miss（指纹面看不到 readError）——但
-    // 「不可读」轮与「真不存在」轮的报告不同（前者多一条读失败诊断），
-    // 共用同一键会互为陈旧命中 ⇒ 读失败轮一律不碰 memo。
-    loadReadFailures.length === 0 &&
-    !(sidecarFp?.startsWith("trunc:") ?? false);
-  if (allowMemo) {
-    memoKey = checkMemoKey(filePath, stable, opts, depsFp, sidecarFp);
-    const hit = checkMemoGet(memoKey);
-    if (hit) {
-      takeRefineDiagsSince(refineSince);
-      takeContractDiagsSince(contractSince);
-      replayMemoEvalFallbacks(hit);
-      return cloneCheckReport(hit);
-    }
-  }
-
-  const issues: CheckIssue[] = [];
-  const signatures: NudoSig[] = [];
-  // 单次 parse：语义索引 / generalize / analyzeFn / scan 共用
-  const file = parse(source);
-  // ADR 0001 阶段 3：索引是唯一入口面（登记序 = 签名序）。下游
-  // （scanLiteralCalls / scanCaseInconsistency）的形参是可变数组类型 ⇒
-  // 传副本，索引缓存里的那张表不外流。导出事实与类入口名在执法循环处
-  // 按需读同一份缓存索引。
-  const index = buildSemanticIndex(file);
-  const names: string[] = [...index.entries];
-
-  // 侧车路径登记进 memo 依赖：`*.nudo.js` 变更后定向逐出
-  const memoPaths =
-    sidecarFp !== undefined && callOpts.fromFile
-      ? [...new Set([...depsFp.paths, normPath(sidecarPathOf(callOpts.fromFile))])]
-      : depsFp.paths;
-
-  // 递归截断：与 TypeValue 的 nudo:recursion-truncated 对齐。
-  // label → 截断原因集（#158）：cycle（同抽象实参已在栈上）与 depth/calls
-  // （真预算）分流——前者抬 @nudo:budget 无效，报预算只会误导排查。
-  const truncated = new Map<string, Set<AbsTruncationReason>>();
-  resetAbsCallBudget();
-  const prevTrunc = setAbsTruncationCollector((label, reason) => {
-    const reasons = truncated.get(label) ?? new Set<AbsTruncationReason>();
-    if (reason) reasons.add(reason);
-    truncated.set(label, reasons);
-  });
-  // 链式回落 collector：记录本轮全部 eval 回落（挂到 memo 条目）+ 转发给
-  // 上一层（CLI 整窗 / service 闸门窗口照常收到事件，不丢不重）。先记录
-  // 后转发：上一层抛错也不丢记录。
-  const prevEvalCollector = getEvalFallbackCollector();
-  const evalFallbacks: EvalFallback[] = [];
-  setEvalFallbackCollector((f) => {
-    evalFallbacks.push(f);
-    prevEvalCollector?.(f);
-  });
-  try {
-    // #123 fix B：调用边界契约面——同文件按名 resolver（$callNamed 消费）+
-    // 跨模块桥接 Abs fn 预挂面（$call 消费）。安装在本 check 的动态范围内：
-    // generalize / L2 求值 / 文件级 scan 的 B run 全部生效；memo 命中路径
-    // 不进此处（报告已固化）。
-    const prevFaceResolver = setContractFaceResolver(
-      makeSameFileFaceResolver(callOpts, filePath, source, file),
-    );
-    try {
-      const crossModuleIssues = attachCrossModuleContractFaces(callOpts, filePath);
-      const report = checkSourceInner(
-        filePath,
-        source,
-        file,
-        phi,
-        callOpts,
-        issues,
-        signatures,
-        names,
-        truncated,
-        opts,
-        depsFp,
-        sidecarFp,
-      );
-      // 侧车诊断 side-channel 收口：nudo:contract-load / contract-cycle 等
-      // 不再静默（同源重复收集按 code+message 去重）。用 since 锚避免窃取
-      // 在途 LSP validateText 的待消费诊断。
-      const diagIssues = sidecarDiagIssues([
-        ...takeRefineDiagsSince(refineSince),
-        ...takeContractDiagsSince(contractSince),
-      ]);
-      // Bug 499：依赖不可读（EACCES/EIO/…）——降级为一条明确诊断，不再
-      // 让异常炸穿整轮 check。诊断码沿用既有的 nudo:module-missing（依赖
-      // 「不可用」），但消息写明**读失败**的事实与 errno（不得谎报
-      // 「文件不存在」）。严重级 error：依赖读不到 ⇒ 其类型面不可信，
-      // 门禁须 fail-closed。
-      const loadIssues = loadReadFailureIssues(loadReadFailures);
-      const allIssues = [...diagIssues, ...loadIssues, ...crossModuleIssues];
-      if (allIssues.length > 0) {
-        report.issues.push(...allIssues);
-        const errors = report.issues.filter((i) => i.severity === "error").length;
-        const warnings = report.issues.filter((i) => i.severity === "warning").length;
-        const infos = report.issues.filter((i) => i.severity === "info").length;
-        report.ok = errors === 0;
-        report.summary = {
-          errors,
-          warnings,
-          infos,
-          functions: report.summary.functions,
-        };
-      }
-      // 读失败轮不写 memo（键与「真不存在」轮同形 ⇒ 会互为陈旧命中）
-      if (memoKey && loadReadFailures.length === 0) {
-        stashMemoEvalFallbacks(report, evalFallbacks);
-        checkMemoSet(memoKey, report, memoPaths);
-      }
-      return cloneCheckReport(report);
-    } finally {
-      setContractFaceResolver(prevFaceResolver);
-    }
-  } finally {
-    setEvalFallbackCollector(prevEvalCollector);
-    setAbsTruncationCollector(prevTrunc);
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Bug 499：依赖不可读（EACCES / EIO / EMFILE…）的诊断收口
-// ---------------------------------------------------------------------------
-
-/**
- * 读失败清单 → 报告诊断。
- *
- * 诊断码用 `nudo:module-unreadable`（与 service 面同码）：「存在但不可读」
- * 必须与 `nudo:module-missing`（「无此文件」）严格区分——文件就在那儿，只是
- * 读不了，折叠成「不存在」会让诊断与事实相反（Bug 499）。消息带上路径 /
- * errno / 原因。
- *
- * 严重级 error：依赖读不到 ⇒ 其类型面不可信，门禁须 fail-closed。
- */
-function loadReadFailureIssues(failures: LoadReadFailure[]): CheckIssue[] {
-  return failures.map((f) => ({
-    severity: "error" as const,
-    code: DIAG.moduleUnreadable,
-    message: `cannot read module '${f.path}' (${f.code}): ${f.message}`,
-    suggestion:
-      "fix the file permissions (or the module path) — the dependency is present but unreadable, so its types are unknown",
-  }));
-}
-
-// ---------------------------------------------------------------------------
-// #123 fix B：调用边界契约面的装配（同文件 resolver + 跨模块桥接面）
-// ---------------------------------------------------------------------------
-
-/**
- * 被分析文件自身的同名契约 → 位置化契约面（按名 memo）。$callNamed 在
- * 同文件调用点消费（跨模块桥接走 $call 的对象注册面）。仅 handwritten；
- * effectiveContract 解析失败 → undefined（面留空 = 今日行为）。
- *
- * 解析/求值失败折 undefined 是今日授权行为，但**引擎内部异常**不得静默：
- * effectiveContract 的用户面失败（侧车读失败 / 指令文法 / 侧车环）全部
- * 走 diag 通道不抛异常（Bug 334/374/499）——能到 catch 的都是异常路径。
- * 经截断观测通道上报（label 带 `#` 前缀 ⇒ 不可能与函数名撞车，不会
- * 误触 budgetExplained 的 `truncated.has(name)`），且异常轮不落 memo
- * （memo 钉死会把一次引擎 bug 固化成「该函数无契约」）。
- */
-const SAME_FILE_FACE_ERROR_PREFIX = "#face-resolve-error:";
-
-/** 绑定模式里的标识符名（侧车 opaque 标记定位顶层声明用；不引入 AST 依赖） */
-function patternNamesOf(id: unknown, out: Set<string>): void {
-  if (typeof id !== "object" || id === null) return;
-  const node = id as { type?: string; name?: unknown; elements?: unknown[]; properties?: unknown[]; argument?: unknown; left?: unknown };
-  if (node.type === "Identifier" && typeof node.name === "string") {
-    out.add(node.name);
-    return;
-  }
-  if (node.type === "RestElement") {
-    patternNamesOf(node.argument, out);
-    return;
-  }
-  if (node.type === "AssignmentPattern") {
-    patternNamesOf(node.left, out);
-    return;
-  }
-  if (node.type === "ArrayPattern" && Array.isArray(node.elements)) {
-    for (const e of node.elements) patternNamesOf(e, out);
-    return;
-  }
-  if (node.type === "ObjectPattern" && Array.isArray(node.properties)) {
-    for (const p of node.properties) {
-      if (typeof p !== "object" || p === null) continue;
-      const prop = p as { type?: string; value?: unknown; argument?: unknown };
-      if (prop.type === "RestElement") patternNamesOf(prop.argument, out);
-      else patternNamesOf(prop.value, out);
-    }
-  }
-}
-
-/**
- * 顶层声明（含 export 包装）的字符区间：侧车 `{ opaque: true }` 标记按名字
- * 定位到语句，复用既有 `@nudo:opaque` 的区间匹配器（不新增名字键分支，
- * 避免嵌套同名声明被误替换）。
- */
-function topLevelDeclRangeOf(
-  file: ReturnType<typeof parse>,
-  name: string,
-): { stmtStart: number; stmtEnd: number } | undefined {
-  for (const raw of file.program.body as Array<{
-    type?: string;
-    start?: number;
-    end?: number;
-    declaration?: unknown;
-    declarations?: Array<{ id?: unknown }>;
-  }>) {
-    if (typeof raw.start !== "number" || typeof raw.end !== "number") continue;
-    if (name === "default" && raw.type === "ExportDefaultDeclaration") {
-      return { stmtStart: raw.start, stmtEnd: raw.end };
-    }
-    let decl: {
-      type?: string;
-      id?: { type?: string; name?: string };
-      declarations?: Array<{ id?: unknown }>;
-    } | undefined;
-    if (
-      (raw.type === "ExportNamedDeclaration" || raw.type === "ExportDefaultDeclaration") &&
-      raw.declaration
-    ) {
-      decl = raw.declaration as typeof decl;
-    } else {
-      decl = raw as typeof decl;
-    }
-    if (!decl) continue;
-    const names = new Set<string>();
-    if (decl.type === "FunctionDeclaration" || decl.type === "ClassDeclaration") {
-      if (decl.id?.type === "Identifier" && decl.id.name) names.add(decl.id.name);
-    } else if (decl.type === "VariableDeclaration" && Array.isArray(decl.declarations)) {
-      for (const d of decl.declarations) patternNamesOf(d.id, names);
-    }
-    if (names.has(name)) return { stmtStart: raw.start, stmtEnd: raw.end };
-  }
-  return undefined;
-}
-
-/**
- * 默认导出声明的 AST 类型（`FunctionDeclaration` / `ClassDeclaration` /
- * 表达式如 `ArrowFunctionExpression`）；无默认导出 → undefined。
- * 侧车 `skip` 只有函数声明能按 "default" 键注入函数体 stub；其余形态
- * 退化为整条声明替换（opaque 语义）。
- */
-function defaultExportDeclTypeOf(file: ReturnType<typeof parse>): string | undefined {
-  for (const raw of file.program.body as Array<{ type?: string; declaration?: { type?: string } }>) {
-    if (raw.type === "ExportDefaultDeclaration") return raw.declaration?.type;
-  }
-  return undefined;
-}
-
-function makeSameFileFaceResolver(
-  opts: CheckOptions,
-  filePath: string,
-  source: string,
-  file: ReturnType<typeof parse>,
-): (fnName: string) => FnContractFaces | undefined {
-  const loadModule = opts.loadModule;
-  const fromFile = opts.fromFile ?? filePath;
-  const autoBind = opts.autoBind;
-  const projectDir = opts.projectDir;
-  const memo = new Map<string, FnContractFaces | undefined>();
-  return (fnName: string): FnContractFaces | undefined => {
-    if (memo.has(fnName)) return memo.get(fnName);
-    let faces: FnContractFaces | undefined;
-    let resolved = false;
-    try {
-      const eff = effectiveContract(source, fnName, {
-        ...(loadModule ? { loadModule } : {}),
-        fromFile,
-        ...(autoBind !== undefined ? { autoBind } : {}),
-        ...(projectDir !== undefined ? { projectDir } : {}),
-      });
-      if (eff) {
-        const params = extractFn(source, fnName, file)?.params ?? [];
-        faces = contractFacesFromEffectiveContract(eff, params);
-      }
-      resolved = true;
-    } catch {
-      faces = undefined;
-      noteAbsTruncation(`${SAME_FILE_FACE_ERROR_PREFIX}${fnName}`);
-    }
-    if (resolved) memo.set(fnName, faces);
-    return faces;
-  };
-}
-
-/**
- * 契约形参名 ∉ 形参表面（C4.5 口径）：展示名 ∪ 契约面名（解构顶层绑定名 /
- * rest 裸名 / 嵌套点路径）之外的契约形参名 = 对不上的名字。冲突位（合取
- * 不可满足）不算对不上——它由 nudo:contract-conflict 报。
- *
- * **同文件路径与跨模块桥接路径共用这一段计算**（Bug 1023）⇒ 两边口径不再
- * 分叉：跨模块不得「一边报 mismatch 一边静默丢义务」。
- */
-function unmatchedContractParams(
-  eff: EffectiveContract,
-  formalDisplay: string[],
-  formals: FormalParam[],
-): string[] {
-  const contractNames = contractParamNameSet(formals);
-  const display = new Set(formalDisplay);
-  const conflictNames = new Set(eff.conflict?.params ?? []);
-  return eff.params
-    .map((p) => p.param)
-    .filter(
-      (p) =>
-        p &&
-        !display.has(p) &&
-        !contractNames.has(p) &&
-        !conflictNames.has(p),
-    );
-}
-
-/** nudo:contract-param-mismatch 诊断（同文件 / 跨模块共用文案与 severity） */
-function paramMismatchIssue(
-  name: string,
-  unknownParams: string[],
-  formalDisplay: string[],
-  formals: FormalParam[],
-): CheckIssue {
-  const contractNames = contractParamNameSet(formals);
-  const surface = [...contractNames]
-    .filter((n) => !n.startsWith("_p") && n !== "_")
-    .join(", ");
-  return {
-    severity: "error",
-    code: DIAG.contractParamMismatch,
-    message: `${name}: contract parameter name(s) not in the formal parameter list (${unknownParams.join(", ")})`,
-    actual: unknownParams.join(", "),
-    expected: surface || formalDisplay.join(", ") || "(no params)",
-    suggestion: `rename the @nudo:contract / sidecar binding parameter to one of: ${
-      surface || formalDisplay.join(", ") || "(function has no params)"
-    }`,
-    fn: name,
-  };
-}
-
-/**
- * 跨模块桥接面：注入模块表（opts.modules ∪ opts.inject.modules）里的
- * fn Abs 逐个按「说明符 → 依赖源码（loadModule）→ 依赖侧车（定义文件
- * 路径 ambient 绑定）」解析契约并 attach。每次 check 现算现挂（覆盖旧面，
- * 进程内长会话不滞留）；loadModule miss（表非 fs 装配）→ 该说明符无面。
- *
- * Bug 1023：跨模块路径与同文件路径**同口径**——契约形参名对不上形参表时
- * 报 nudo:contract-param-mismatch（返回给调用方的诊断列表），不再静默
- * 丢参数面（那会让该形参的义务在调用方**蒸发** ⇒ 调用点假绿）。
- */
-function attachCrossModuleContractFaces(
-  opts: CheckOptions,
-  filePath: string,
-): CheckIssue[] {
-  const loadModule = opts.loadModule;
-  const fromFile = opts.fromFile ?? filePath;
-  if (!loadModule) return [];
-  const tables: Array<Record<string, unknown>> = [];
-  for (const t of [opts.modules, opts.inject?.modules]) {
-    if (t && typeof t === "object" && !tables.includes(t)) tables.push(t as Record<string, unknown>);
-  }
-  if (tables.length === 0) return [];
-  const autoBind = opts.autoBind;
-  const projectDir = opts.projectDir;
-  const mismatchIssues: CheckIssue[] = [];
-  const facesCache = new Map<
-    string,
-    { faces: FnContractFaces | undefined; eff: EffectiveContract | undefined }
-  >();
-  const facesFor = (
-    depSource: string,
-    depPath: string,
-    name: string,
-    paramNames: string[],
-  ): { faces: FnContractFaces | undefined; eff: EffectiveContract | undefined } => {
-    const key = `${depPath}\0${name}`;
-    const hit = facesCache.get(key);
-    if (hit) return hit;
-    let faces: FnContractFaces | undefined;
-    let eff: EffectiveContract | undefined;
-    try {
-      eff = effectiveContract(depSource, name, {
-        loadModule,
-        fromFile: depPath,
-        ...(autoBind !== undefined ? { autoBind } : {}),
-        ...(projectDir !== undefined ? { projectDir } : {}),
-      });
-      if (eff) faces = contractFacesFromEffectiveContract(eff, paramNames);
-    } catch {
-      faces = undefined;
-      eff = undefined;
-    }
-    const out = { faces, eff };
-    facesCache.set(key, out);
-    return out;
-  };
-  const attachFnAbs = (v: unknown, depSource: string, depPath: string, name: string): void => {
-    if (!v || typeof v !== "object" || !("shape" in (v as object))) return;
-    const shape = (v as Abs).shape as { k?: string };
-    if (shape.k !== "fn") return;
-    // 形参名从依赖源码解析（extractFn）：桥接 Abs 的 shape.params 对
-    // `export function` 声明回退 argN（topLevelFnParams 的既有行为）。
-    // 名锚定契约（a/b）对不上位时**报 param-mismatch**（同文件路径同口径），
-    // 不再静默丢参数面。
-    let paramNames: string[] = [];
-    let formals: FormalParam[] = [];
-    try {
-      const meta = extractFn(depSource, name);
-      paramNames = meta?.params ?? [];
-      formals = meta?.formals ?? [];
-    } catch {
-      paramNames = [];
-      formals = [];
-    }
-    const { faces, eff } = facesFor(depSource, depPath, name, paramNames);
-    if (faces) attachContractFaces(v as object, faces);
-    if (eff?.source === "handwritten") {
-      const unknownParams = unmatchedContractParams(eff, paramNames, formals);
-      if (unknownParams.length > 0) {
-        mismatchIssues.push(
-          paramMismatchIssue(name, unknownParams, paramNames, formals),
-        );
-      }
-    }
-  };
-  for (const table of tables) {
-    for (const [spec, mod] of Object.entries(table)) {
-      if (!mod || typeof mod !== "object") continue;
-      const named = (mod as { named?: Record<string, unknown> }).named;
-      if (!named) continue;
-      let depSource: string | undefined;
-      try {
-        depSource = loadModule(spec, fromFile);
-      } catch {
-        depSource = undefined;
-      }
-      if (!depSource) continue;
-      const depPath = resolveDepPath(fromFile, spec);
-      for (const [name, v] of Object.entries(named)) {
-        attachFnAbs(v, depSource, depPath, name);
-      }
-      const def = (mod as { default?: unknown }).default;
-      if (def !== undefined) attachFnAbs(def, depSource, depPath, "default");
-    }
-  }
-  return mismatchIssues;
-}
-
-/**
- * refine/contract 侧车诊断 → CheckIssue（code+message 去重，
- * 同一失败侧车会在 generalize / 返回后置 / case 对账多处被重复探测）。
- * severity 按 code 定档：contract-load/cycle = error；contract-syntax = warning。
- */
-// ---------------------------------------------------------------------------
-// 门禁编排（sidecar 诊断收集 + checkSourceInner：L0 签名 / L1 契约 / L2 throws）
-// ---------------------------------------------------------------------------
-
-function sidecarDiagIssues(
-  diags: Array<{
-    code: string;
-    message: string;
-    file?: string;
-    /** Bug 374：指令文法诊断的位置（refine 侧带行/列） */
-    line?: number;
-    column?: number;
-  }>,
-): CheckIssue[] {
-  const seen = new Set<string>();
-  const out: CheckIssue[] = [];
-  for (const d of diags) {
-    const k = `${d.code}\0${d.message}`;
-    if (seen.has(k)) continue;
-    seen.add(k);
-    // 只有 setter 的访问器上的侧车契约绑不到入口（不执法）：warning——能力边界要
-    // 点名，但不挡门禁（entry-only 是 info；这里用户写下的契约确实没被检查）。
-    const severity =
-      d.code === DIAG.contractSetterOnly
-        ? ("warning" as const)
-        : d.code === DIAG.contractSyntax || d.code === DIAG.directiveSyntax
-          ? ("warning" as const)
-          : ("error" as const);
-    out.push({
-      severity,
-      code: d.code,
-      message: d.message,
-      // Bug 374：位置透传（nudo:contract-syntax 不再落在文件第 1 行第 1 列）
-      ...(d.line !== undefined ? { line: d.line } : {}),
-      ...(d.column !== undefined ? { column: d.column } : {}),
-    });
-  }
-  return out;
-}
-
-// ---------------------------------------------------------------------------
-// #152：@nudo:assume 用户引理前提（文法/形参校验 + 入口 Phi 构造）
-// ---------------------------------------------------------------------------
-
-/** 项里引用的绑定名（ABS-01 依赖式返回契约的名字校验） */
-function termVarNamesOf(t: import("../term.ts").Term): string[] {
-  const acc = new Set<string>();
-  const walk = (x: import("../term.ts").Term): void => {
-    if (x.op === "var") acc.add(x.id);
-    else if (x.op === "app") x.args.forEach(walk);
-  };
-  walk(t);
-  return [...acc];
-}
-
-/** @nudo:assume / @nudo:invariant 共用的**可锚定面**（#165 单源）：形参
- *  （契约形参名 ∪ AST 形参名）∪ 函数体顶层局部绑定（const/let/var
- *  Identifier 名）。局部绑定走 SSA 语义：引理作用于绑定值，从定义点到
- *  作用域尾。surface = 锚定名的逗号串（诊断的 expected/suggestion 用）。 */
-function anchorSurfaceOf(
-  meta: ReturnType<typeof extractFn>,
-): { bindable: Set<string>; surface: string } {
-  const bindable = new Set<string>([
-    ...contractParamNameSet(meta?.formals ?? []),
-    ...(meta?.params ?? []),
-    ...fnTopLevelLocalNames(meta?.body),
-  ]);
-  return { bindable, surface: [...bindable].join(", ") };
-}
-
-/**
- * `@nudo:assume <param> <= <param>`（`>=` 已在 refine 翻转为 le）：
- * - 文法外形态（`<` / `>` / `==`、字面量界）→ error nudo:assume-invalid（不折）
- * - 引用名不在锚定函数形参 ∪ 函数体顶层局部绑定（#165）→ error
- *   nudo:assume-invalid（消息口径仿 nudo:contract-param-mismatch）；
- *   局部绑定 SSA 语义：引理作用于绑定值，从定义点到作用域尾
- * 合法段构造 le(termVar(lhs), termVar(rhs))（param 契约 Abs 同锚定口径），
- * pAnd 成 Phi 供目标函数入口求值种子（withAssumePremises，不随调用链继承）。
- * display = 合法段原文（`d <= max`），供证明成功时的审计标注
- * （nudo:assume-relied——assume 是用户公理，依赖面必须上屏可见）。
- * premises = 与 display 同序的前提对象（#367：审计归因按**对象身份**认
- * 「本次证明消费过哪条引理」——代数核记账记的就是这些对象）。
- * 无 assume 行（或全部非法不折）→ undefined（零行为变化）。
- */
-function assumePremisesPhiOf(
-  name: string,
-  source: string,
-  file: ReturnType<typeof parse>,
-  issues: CheckIssue[],
-): { phi: Phi; display: string[]; premises: Pred[] } | undefined {
-  const segs = extractAssumeSegs(source, name);
-  if (segs.length === 0) return undefined;
-  const meta = extractFn(source, name, file);
-  const { bindable, surface } = anchorSurfaceOf(meta);
-  const preds: Pred[] = [];
-  const display: string[] = [];
-  for (const seg of segs) {
-    // Bug 374：位置 = 出错指令行（不是函数声明行 / 文件首行）
-    const pos =
-      seg.line !== undefined
-        ? { line: seg.line, ...(seg.column !== undefined ? { column: seg.column } : {}) }
-        : {};
-    if (seg.kind === "bad") {
-      issues.push({
-        severity: "error",
-        code: DIAG.assumeInvalid,
-        message: `${name}: malformed @nudo:assume '${seg.raw}' (expected <expr> <= <expr> or <expr> >= <expr>; expr = name / number / name ± number)`,
-        actual: seg.raw,
-        expected: "<expr> <= <expr>",
-        suggestion:
-          "cross-variable lemmas: @nudo:assume d <= max — arithmetic: @nudo:assume i + 1 <= n — constant bounds: sidecar number().le(10)",
-        fn: name,
-        ...pos,
-      });
-      continue;
-    }
-    const bad = [...seg.lhsNames, ...seg.rhsNames].filter((n) => !bindable.has(n));
-    if (bad.length > 0) {
-      issues.push({
-        severity: "error",
-        code: DIAG.assumeInvalid,
-        message: `${name}: @nudo:assume name(s) not bound as parameters or top-level locals (${bad.join(", ")})`,
-        actual: bad.join(", "),
-        expected: surface || "(no params/locals)",
-        suggestion: `reference one of: ${surface || "(no params or top-level locals)"}`,
-        fn: name,
-        ...pos,
-      });
-      continue;
-    }
-    // ABS-01：表达式项直接进 Pred（`i + 1 <= n` ⇒ le(i+1, n)）
-    preds.push(lePred(seg.lhsTerm, seg.rhsTerm));
-    // ok 段已 le 规范化（`>=` 解析期翻转）——display 用规范形重建
-    display.push(`${seg.lhs} <= ${seg.rhs}`);
-  }
-  if (preds.length === 0) return undefined;
-  return { phi: pAndPred(...preds), display, premises: preds };
-}
-
-/**
- * 真 unknown（引擎债）判据：shape 恰为 `unknown`，**或** sum 里含真 unknown
- * 成员（`unknown` 是顶类型 ⇒ 含 unknown 的 union 语义上就是 unknown）。
- *
- * BUG-137：旧判据只认裸 `unknown` ⇒ `unknown | null`（env 对未建模宿主对象
- * 的建模形态，如 `document.getElementById`）**不报**引擎债诊断 ⇒ 同一个
- * `document` 对象上「一个报一个不报」；而 docs/design/cli-semantics.md 明文
- * **禁止**「在 check 中对 unknown（失败）静默通过而不报引擎债相关诊断」。
- * 带 `lit` term 的 unknown 是有值证据（`undefined` 值 / 契约字面量成员，
- * Bug 22 口径）⇒ 排除。
- */
-function isTrueUnknownAbs(a: Abs | undefined): boolean {
-  if (!a) return false;
-  if (a.shape.k === "unknown") {
-    // BUG-276：显式 `unknown` 注解带 provenance=declared——它是源码事实，
-    // 不是「分析没拿到信息」的引擎债。嵌套对象槽 / union 成员同样生效。
-    if (provenanceOf(a) === "declared") return false;
-    return a.term?.op !== "lit";
-  }
-  if (a.shape.k === "sum") return a.shape.members.some((m) => isTrueUnknownAbs(m));
-  return false;
-}
-
-/**
- * 在指定的引理账本下跑一段判定。账本是**函数级**动态状态（函数循环里每个
- * 入口求值前清账；返回后置判定的 Φ 侧会就地读写）⇒ 推迟到循环之后的判定
- * 重跑前要装回那个函数的账本，跑完还原外层。账本只进归因
- * （nudo:assume-relied / nudo:invariant-relied），不影响任何判定结论。
- */
-function withAssumeLedger<R>(
-  ledger: { assume: readonly Pred[]; invariant: readonly ConsumedInvariantSpec[] },
-  body: () => R,
-): R {
-  const load = (l: typeof ledger): void => {
-    resetAssumeConsumed();
-    for (const p of l.assume) noteAssumeConsumed(p);
-    for (const s of l.invariant) noteInvariantConsumed(s);
-  };
-  const saved = { assume: [...assumeConsumed()], invariant: [...invariantConsumed()] };
-  load(ledger);
-  try {
-    return body();
-  } finally {
-    load(saved);
-  }
-}
-
-/**
- * L2 入口 may-throw 的**申报建议**：`@nudo:throws <kind 集合>`。
- *
- * BUG-128：旧口径只取 `remaining[0].kind` ⇒ 剩余效果 kind 不唯一时（显式
- * `throw new Error` + 抽象操作数比较的隐式 `TypeError`）建议的声明**盖不住**
- * 全部剩余效果 ⇒ 照建议声明仍 FAILED（建议不可执行），LSP `[silence]` 一键
- * quickfix 插入的正是这条无效声明（假修复按钮）。
- *
- * 口径 = **门禁同源**：取全部剩余 kind 去重；全部落在 Error 族且多于一条 ⇒
- * 折成 `Error`（`@nudo:throws Error` 覆盖整族，与 `formatThrowsAbs` 的门禁
- * 展示一致）；否则逗号分隔（`@nudo:throws A, B` 是 extractDeclaredThrows
- * 支持的形态）。
- */
-function throwsDeclarationFor(remaining: readonly MayThrowEffect[]): string {
-  const kinds = [...new Set(remaining.map((e) => e.kind))];
-  if (kinds.length > 1 && kinds.every((k) => throwsKindCovered(k, ["Error"]))) return "Error";
-  return kinds.join(", ");
-}
-
-/** 源码里 `export { … } from "…"` 的**本地绑定名**（re-export 不产局部绑定） */
-function reexportedLocalNames(source: string): string[] {
-  const out: string[] = [];
-  const re = /export\s*\{([^}]*)\}\s*from\b/g;
-  for (const m of source.matchAll(re)) {
-    for (const part of m[1]!.split(",")) {
-      const local = part.trim().split(/\s+as\s+/)[0]?.trim();
-      if (local && /^[A-Za-z_$][\w$]*$/.test(local)) out.push(local);
-    }
-  }
-  return out;
-}
-
-/**
- * ReferenceError 的**归因**建议（BUG-138）。
- *
- * 旧文案无条件断言「re-export `export { x } from` 不是局部绑定」，且标识符
- * `x` 是**硬编码**的：
- * - 对「未定义全局 / 拼错的全局名 / env 缺项」这类最常见成因**指错方向**
- *   （文件里根本没有 re-export）；
- * - 即便真是 re-export 形态，点名的也未必是用户 re-export 的那个名字。
- *
- * 新口径：在源码里找到**真实**的 re-export 本地名，且该名字确实在别处被读
- * ⇒ 点名它（`export { y } from` ⇒ 改 `import { y }`）；否则给「未绑定标识符」
- * 的通用归因（检查 import / env / 拼写）。可执行半边（`@nudo:throws
- * ReferenceError`）始终保留。
- */
-function referenceErrorSuggestion(source: string): string {
-  // 去掉 re-export 语句本身：语句里的名字不是「被读到的未绑定标识符」。
-  const body = source.replace(/export\s*\{[^}]*\}\s*from\b[^;\n]*/g, "");
-  const hit = reexportedLocalNames(source).find((n) =>
-    new RegExp(identBoundaryRegex(n)).test(body),
-  );
-  if (hit !== undefined) {
-    return `re-export \`export { ${hit} } from\` 不是局部绑定——改 \`import { ${hit} }\` / @nudo:throws ReferenceError`;
-  }
-  return "ReferenceError: an identifier read here is not bound (check a missing import / an env global / the spelling) — or declare @nudo:throws ReferenceError";
-}
-
-// ---------------------------------------------------------------------------
-// #176：@nudo:invariant 循环携带界（文法/绑定名校验 + spec 构造）
-// ---------------------------------------------------------------------------
-
-/**
- * BUG-247（inlay / 展示面）：取某函数的 `@nudo:assume` 前提与
- * `@nudo:invariant` 循环界种子，**不产生诊断**（展示面不报语法错；那由
- * check 面统一报）。
- *
- * 为什么必须共用：`@nudo:invariant` 只在**求值的动态域**里播种
- * （checkSource 的 `withAssumePremises` + `withInvariantSpecs`）⇒ 同一次
- * `generalizeFromAst` 带种子与不带种子会印出「有/没有那条公理」两种类型。
- * inlay（`collectAbsInlays`）自算 generalize 时若不播种，同一文件的 IDE
- * 角标与 CLI `check` 签名跨面矛盾（hover 已改取 checkSource 签名，inlay
- * 是本函数的对齐点）。
- */
-export function entrySeedsOfFn(
-  name: string,
-  source: string,
-): { assumePhi?: Phi; invSpecs: InvariantSpec[] } {
-  const file = parse(source);
-  const sink: CheckIssue[] = [];
-  const assumePhi = assumePremisesPhiOf(name, source, file, sink)?.phi;
-  const invSpecs = invariantSpecsOf(name, source, file, sink)?.specs ?? [];
-  return assumePhi === undefined ? { invSpecs } : { assumePhi, invSpecs };
-}
-
-/**
- * `@nudo:invariant <name><path> <rel> <number>`（如 `dp[*][*] >= 0`）：
- * - 文法外形态（`==`、字面量缺号、非 `[*]`/`.ident` 路径）→ warning
- *   nudo:invariant-invalid（不折；warning 而非 assume 的 error——循环界
- *   声明错只损失该引理的证明力，不产生假面）
- * - 引用名不在锚定函数形参 ∪ 函数体顶层局部绑定 → 同码 warning
- *   （消息口径仿 nudo:assume-invalid）
- * 合法段构造 InvariantSpec 供目标函数入口求值种子（withInvariantSpecs，
- * 不随调用链继承——callee 帧清空）。消费方：exec/runtime/invariant-apply.ts
- * 在循环 join/宽化位（widenLoopJoin / widenFinal）按绑定名实施强化。
- * display = 合法段规范形原文，供证明成功时的审计标注
- * （nudo:invariant-relied——与 assume 同为用户公理，依赖面必须上屏可见）。
- * 无 invariant 行（或全部非法不折）→ undefined（零行为变化）。
- * 注：generalize L0 键不含 specs（与 assume 前提同款）⇒ 种子非平凡时
- * generalizeFromAst 绕过 L0（既不读也不写）：种子的折后界不得经缓存泄漏给
- * 无种子上下文，无种子条目的复用也不得让种子求值跳过实施/账本回填。
- */
-function invariantSpecsOf(
-  name: string,
-  source: string,
-  file: ReturnType<typeof parse>,
-  issues: CheckIssue[],
-): { specs: InvariantSpec[]; display: string[] } | undefined {
-  const segs = extractInvariantSegs(source, name);
-  if (segs.length === 0) return undefined;
-  const meta = extractFn(source, name, file);
-  const { bindable, surface } = anchorSurfaceOf(meta);
-  const specs: InvariantSpec[] = [];
-  const display: string[] = [];
-  for (const seg of segs) {
-    // Bug 374：位置 = 出错指令行（不是函数声明行 / 文件首行）
-    const pos =
-      seg.line !== undefined
-        ? { line: seg.line, ...(seg.column !== undefined ? { column: seg.column } : {}) }
-        : {};
-    if (seg.kind === "bad") {
-      issues.push({
-        severity: "warning",
-        code: DIAG.invariantInvalid,
-        message: `${name}: malformed @nudo:invariant '${seg.raw}' (expected <name><path> <rel> <expr>; path = [*] or .member steps, expr = number / name / name ± number)`,
-        actual: seg.raw,
-        expected: "<name><path> <rel> <expr>",
-        suggestion:
-          "loop-carried bounds: @nudo:invariant dp[*][*] >= 0 — relational: @nudo:invariant i < n — scalar: @nudo:invariant last >= 1",
-        fn: name,
-        ...pos,
-      });
-      continue;
-    }
-    const badNames = [seg.name, ...seg.rhsNames].filter((n) => !bindable.has(n));
-    if (badNames.length > 0) {
-      issues.push({
-        severity: "warning",
-        code: DIAG.invariantInvalid,
-        message: `${name}: @nudo:invariant name not bound as a parameter or top-level local (${badNames.join(", ")})`,
-        actual: badNames.join(", "),
-        expected: surface || "(no params/locals)",
-        suggestion: `reference one of: ${surface || "(no params or top-level locals)"}`,
-        fn: name,
-        ...pos,
-      });
-      continue;
-    }
-    // ABS-01：右端可以是变量 / 简单算术（`i < n`）——rhs 项优先于常数读数
-    specs.push({
-      name: seg.name,
-      path: seg.path,
-      rel: seg.rel,
-      value: seg.value ?? 0,
-      rhs: seg.rhsTerm,
-    });
-    display.push(seg.display);
-  }
-  if (specs.length === 0) return undefined;
-  return { specs, display };
-}
-
-/**
- * 赋值记录去重（Bug 363 收集窗口扩大后的副作用补偿）。
- *
- * 窗口含函数体求值 ⇒ 同一个赋值点会被**多次求值**（模块顶层在每次
- * generalize 的模块求值里重跑；被调函数在每个调用点的求值里重跑）⇒ 同一处
- * 赋值会在报告里出现多条同文诊断。
- *
- * 去重键 =（点位 + prev/next 值）：同点**同值**的重复求值折叠成一条；
- * **不同值**（同一处赋值在不同调用点取到不同实参）保留 ⇒ 不丢真实漂移。
- */
-function dedupeAssignRecords(records: AbsAssignRecord[]): AbsAssignRecord[] {
-  const seen = new Set<string>();
-  const out: AbsAssignRecord[] = [];
-  for (const r of records) {
-    const key = JSON.stringify([
-      r.name,
-      r.line ?? "",
-      r.column ?? "",
-      r.conditional ? "1" : "0",
-      assignValueKey(r.prev),
-      assignValueKey(r.next),
-    ]);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push(r);
-  }
-  return out;
-}
-
-/**
- * 赋值记录的 prev/next 值键（Abs → formatAbs；裸宿主值 → 类型标记）。
- *
- * S1 语义约定：eval 通道的 prev/next 是**原始运行时值**（Abs 或裸宿主值）
- * ⇒ 这里自己过 Abs 闸（口径同 exec/run.ts 的 isAbsVal：`shape` + `conf`）。
- */
-function assignValueKey(v: unknown): string {
-  if (v === undefined) return "-";
-  if (v === null) return "null";
-  if (typeof v !== "object") return `host:${typeof v}:${String(v)}`;
-  const o = v as { shape?: { k?: string }; conf?: string };
-  if (!("shape" in o) || !("conf" in o)) return `host:${typeof v}`;
-  try {
-    return formatAbs(v as Abs);
-  } catch {
-    return `abs:${o.shape?.k ?? "?"}:${o.conf ?? "?"}`;
-  }
-}
-
-/** opaque-result 原始 hint：用调用点 / 指令证据钉住结果面 */
-const OPAQUE_EVIDENCE_HINT = "add @nudo:case or a call site";
-/**
- * opaque-result env 分流 hint（DX）：文件 import/require 了内置模块且无任何
- * env 生效时，unknown 的第一嫌疑是原生模块缺运行时环境声明。may/declare
- * 口径——env 覆盖不完整时 unknown 未必消除，不做过诺。
- */
-const OPAQUE_ENV_HINT =
-  "declare the runtime env to type native modules: '/// @nudo:env node' (or web/es) — see guides/env-harvest.md";
-
-/**
- * 裸说明符是否指向 Node 内置模块：`node:` 前缀剥掉后按首段判（覆盖
- * fs/promises、node:path/win32 等子路径形态）。isBuiltin 名单是
- * @nudojs/env 模块面（fs/path/os…）的可得超集，不在此硬编码。
- */
-function isBuiltinModuleSpec(spec: string): boolean {
-  if (spec.startsWith(".") || spec.startsWith("/")) return false;
-  const base = (spec.startsWith("node:") ? spec.slice("node:".length) : spec).split("/")[0]!;
-  return base.length > 0 && isBuiltin(base);
-}
+const checkSourceInScope = makeCheckSourceScope(checkSourceInner);
 
 function checkSourceInner(
   filePath: string,
@@ -1354,23 +334,17 @@ function checkSourceInner(
   // generalize L0 / scan 执法 / case 对账同一开关口径
   const autoBind = opts.autoBind;
   const projectDir = opts.projectDir;
-  // effectiveContract 文件内 memo：localNamedExports 走 errorRecovery 解析
-  // 不进 parse LRU，逐函数重跑会 O(exports × reparse)
-  const eiCache = new Map<string, EffectiveContract | undefined>();
+  // 契约解析统一走分析会话（source/fromFile/loadModule/autoBind/projectDir/
+  // 指纹全进键；重复调用命中同一会话条目，不再每调用面各自缓存）。
   const effectiveContractCached = (
     fnName: string,
-  ): EffectiveContract | undefined => {
-    const key = `${fnName}\0${autoBind === false ? "0" : "1"}`;
-    if (eiCache.has(key)) return eiCache.get(key);
-    const eff = effectiveContract(source, fnName, {
+  ): EffectiveContract | undefined =>
+    resolveEffectiveContract(source, fnName, {
       loadModule: refineLoad,
       fromFile: refineFrom,
       ...(autoBind !== undefined ? { autoBind } : {}),
       ...(projectDir !== undefined ? { projectDir } : {}),
     });
-    eiCache.set(key, eff);
-    return eff;
-  };
   /**
    * handwritten 返回契约记账（skip 分支 / 正常分支两处消费点共用）：
    * 显示名优先取源码声明名（既有输出契约零改动）；侧车合取无名单 → 组合式
@@ -1381,10 +355,16 @@ function checkSourceInner(
     fnName: string,
     returns: NudoConstraint,
   ): { display: string; contractSource: ReturnContractSource } => {
-    const named = extractRefineReturnFromSource(source, fnName, {
-      loadModule: refineLoad,
-      fromFile: refineFrom,
-    });
+    // 规范返回显示/来源（源码指令名优先；侧车无名单 → formatConstraint）
+    const { display, contractSource } = resolveReturnContractDisplay(
+      source,
+      fnName,
+      () => formatConstraint(returns),
+      {
+        loadModule: refineLoad,
+        fromFile: refineFrom,
+      },
+    );
     // ABS-01：依赖式返回契约（return > x）引用的名字必须是形参 / 顶层局部
     // ——跨面 fail-closed（与 @nudo:assume 同口径），不得静默退化成「证不出」
     const relNames = returns.relational ? termVarNamesOf(returns.relational.term) : [];
@@ -1404,9 +384,6 @@ function checkSourceInner(
         });
       }
     }
-    const display = named?.name ?? formatConstraint(returns);
-    // #378：约束来源（源码指令 vs 侧车 fn() 返回槽）——文案要反映真实来源
-    const contractSource: ReturnContractSource = named ? "directive" : "sidecar";
     const binderTable = effectiveContractCached(fnName)?.binders;
     returnContracts.set(fnName, {
       display,
@@ -1601,6 +578,33 @@ function checkSourceInner(
   // 签名行的「有声明面」判据（见 synthetic 分支）：类入口名一次算好
   //（入口表的 `class` 形态 = 以类声明名导出的类）。
   const localClassEntries = new Set(entryInfos.filter((e) => e.form === "class").map((e) => e.name));
+  // 返回注解映射失败诊断的导入表兜底：调用方没给 annotationEnv（库内
+  // checkSource / 导出面 check 通道）时按 loadModule 拼一次同源导入表，
+  // 避免把可解析的导入类型误报成不可解析。懒建：无返回注解零成本。
+  let fallbackReturnAnnotationEnv: AnnotationEnv | undefined;
+  const returnAnnotationBaseEnv = (): AnnotationEnv | undefined => {
+    if (opts.annotationEnv !== undefined) return opts.annotationEnv;
+    if (fallbackReturnAnnotationEnv !== undefined) return fallbackReturnAnnotationEnv;
+    const loadModule = opts.loadModule;
+    if (loadModule === undefined) return undefined;
+    const fromFile = opts.fromFile ?? filePath;
+    try {
+      const tables = importedTypesForSource(source, (spec) => loadModule(spec, fromFile));
+      fallbackReturnAnnotationEnv = {
+        ...(tables.namedTexts.size > 0 || tables.namedNodes.size > 0
+          ? { namedTypes: tables.namedTexts, namedTypeNodes: tables.namedNodes }
+          : {}),
+        ...(tables.inlineTexts.size > 0 || tables.inlineNodes.size > 0
+          ? { importTypes: tables.inlineTexts, importTypeNodes: tables.inlineNodes }
+          : {}),
+      };
+    } catch {
+      // 诊断面不得因导入表装配失败打断 check：当作环境不完整（调用方缺
+      // annotationEnv 时下方不据此误报返回注解不可解析）。
+      fallbackReturnAnnotationEnv = {};
+    }
+    return fallbackReturnAnnotationEnv;
+  };
   for (const name of names) {
     // #152：@nudo:assume 校验 + 入口前提种子（无 assume → undefined，零行为变化）
     const assumePhi = assumePremisesPhiOf(name, source, file, issues);
@@ -1666,21 +670,16 @@ function checkSourceInner(
         ...(isEntryFn ? { entry: true } : {}),
       });
       // 返回后置照常执法：声明了返回类型就对着契约查（未声明 = any → 不猜）
-      if (
-        declared &&
-        eff &&
-        eff.source === "handwritten" &&
-        eff.returns &&
-        !eff.conflict?.returns
-      ) {
+      const skipReturnConstraint = enforcedReturnConstraint(eff);
+      if (declared && eff && skipReturnConstraint) {
         const { display, contractSource } = recordReturnContract(
           name,
-          eff.returns.constraint,
+          skipReturnConstraint,
         );
         const retIssues = checkReturnConstraint(
           name,
           display,
-          eff.returns.constraint,
+          skipReturnConstraint,
           declared,
           {
             // #369 / #372：issue 构造处带函数声明位置
@@ -1790,6 +789,47 @@ function checkSourceInner(
     let throwsDisplay: string | undefined;
     // 声明返回注解原文：返回域落在类型展开截断位时替代展开上屏（与形参位同源）
     const declaredReturn = declaredReturnTextOf(file, name);
+    if (declaredReturn !== undefined) {
+      const parsedReturn = tsTypeNodeOfText(declaredReturn, "return");
+      // 调用方没给 annotationEnv 且注解可能引用导入类型时，core 自身的 loader
+      // 兜底可能解析不到（扩展名 / tsconfig paths）⇒ 不把「解析环境不完整」
+      // 误报成「注解不可解析」；CLI check 恒带完整 annotationEnv，分析器面
+      // 另有 service 的完整导入表诊断。
+      const returnMayUseImport =
+        opts.annotationEnv === undefined &&
+        (() => {
+          const refs = importedTypeRefsForSource(source);
+          if (refs.inline.length > 0 && /\bimport\s*\(/.test(declaredReturn)) return true;
+          return [...refs.named.map((r) => r.local), ...refs.namespaces.map((r) => r.local)].some((local) =>
+            new RegExp(identBoundaryRegex(local)).test(declaredReturn),
+          );
+        })();
+      const baseEnv = opts.annotationEnv ?? (returnMayUseImport ? returnAnnotationBaseEnv() : undefined);
+      const returnEnv: AnnotationEnv = {
+        ...sameFileAnnotationEnv(source, baseEnv),
+        typeParams: typeParamEnvForFunction(source, name),
+      };
+      const mappedReturn = absTypeForTsAnnotation(
+        { text: declaredReturn, node: parsedReturn.node },
+        returnEnv,
+        source,
+      );
+      if (mappedReturn === undefined && !returnMayUseImport) {
+        const loc = findFnLoc(file, name);
+        issues.push({
+          severity: "warning",
+          code: DIAG.annotationUnresolved,
+          message: `${name}: unresolved type annotation (return domain falls back to observed inference)`,
+          actual: declaredReturn,
+          expected: "a TypeScript return type resolvable from the annotation environment",
+          suggestion:
+            "use a supported inline form, declare the type in the same file, or add its module to the analysis",
+          fn: name,
+          ...(loc.line !== undefined ? { line: loc.line } : {}),
+          ...(loc.column !== undefined ? { column: loc.column } : {}),
+        });
+      }
+    }
     if (isEntry && entryThrowsMode !== "off") {
       const effects = runSeeded(() => collectEntryMayThrows(source, name, g, file, phi, checkOpts));
       // 展示层始终上屏未过滤 throws（门禁过滤 ≠ 藏事实）
@@ -1921,7 +961,7 @@ function checkSourceInner(
     // - 返回后置仅 handwritten 执法（generated = 事实快照，drift 另行）
     if (hasRefineDirective || (exportedNames?.has(name) ?? false)) {
       const eff = effectiveContractCached(name);
-      if (eff?.source === "handwritten") {
+      if (isEnforcedContract(eff)) {
         // C4.1：契约面 = formals（默认参名 / rest 裸名 / 解构顶层绑定名）
         // 形参名对不上形参表 → nudo:contract-param-mismatch（C4.5；不再静默跳过）
         // ——与跨模块桥接路径共用 unmatchedContractParams（Bug 1023 同口径）
@@ -1996,15 +1036,11 @@ function checkSourceInner(
       }
       // 返回后置仅 handwritten 执法（generated = 事实快照，drift 另行）；
       // 返回位 conflict（合取不可满足）时跳过——矛盾契约不该误诊为函数体违例
-      if (
-        eff &&
-        eff.source === "handwritten" &&
-        eff.returns &&
-        !eff.conflict?.returns
-      ) {
+      const fnReturnConstraint = enforcedReturnConstraint(eff);
+      if (eff && fnReturnConstraint) {
         const { display, contractSource } = recordReturnContract(
           name,
-          eff.returns.constraint,
+          fnReturnConstraint,
         );
         // #367：本次证明**实际消费过**的引理（记账集 ∩ 本函数声明的合法前提）
         const consumedAssume = assumePhi
@@ -2025,9 +1061,8 @@ function checkSourceInner(
               }),
             )
           : undefined;
-        const returns = eff.returns;
         const checkReturn = (): CheckIssue[] =>
-          checkReturnConstraint(name, display, returns.constraint, g.symbolic, {
+          checkReturnConstraint(name, display, fnReturnConstraint, g.symbolic, {
             // #369 / #372：issue 构造处带函数声明位置
             loc: findFnLoc(file, name),
             source: contractSource,
