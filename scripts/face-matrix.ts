@@ -17,14 +17,15 @@
  *   tsx scripts/face-matrix.ts --update   重写基线
  *   tsx scripts/face-matrix.ts --json     机器可读摘要
  */
-import { spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { availableParallelism, tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const CLI = join(ROOT, "packages/nudojs/src/index.ts");
+const TSX = join(ROOT, "node_modules/tsx/dist/cli.mjs");
 const TSC = join(ROOT, "node_modules/typescript/bin/tsc");
 const BASELINE = join(ROOT, "docs/reports/face-matrix-baseline.json");
 
@@ -527,13 +528,43 @@ type Exec = { status: number | null; stdout: string; stderr: string; error?: str
 
 let TMP = "";
 
-function run(cmd: string, args: string[], timeout = 180_000): Exec {
-  const res = spawnSync(cmd, args, { cwd: ROOT, encoding: "utf8", timeout, maxBuffer: 64 * 1024 * 1024 });
-  if (res.error) return { status: null, stdout: res.stdout ?? "", stderr: res.stderr ?? "", error: res.error.message };
-  return { status: res.status, stdout: res.stdout ?? "", stderr: res.stderr ?? "" };
+function run(cmd: string, args: string[], timeout = 180_000): Promise<Exec> {
+  return new Promise((resolvePromise) => {
+    const child = spawn(cmd, args, { cwd: ROOT, stdio: ["ignore", "pipe", "pipe"] });
+    let stdout = "";
+    let stderr = "";
+    let error: string | undefined;
+    let settled = false;
+    const finish = (status: number | null): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolvePromise({ status, stdout, stderr, error });
+    };
+    const timer = setTimeout(() => {
+      error = `timeout after ${timeout}ms`;
+      child.kill("SIGKILL");
+    }, timeout);
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (chunk: string) => {
+      stdout += chunk;
+    });
+    child.stderr.on("data", (chunk: string) => {
+      stderr += chunk;
+    });
+    child.on("error", (err) => {
+      error = err.message;
+      finish(null);
+    });
+    child.on("close", (code) => {
+      finish(code);
+    });
+  });
 }
 
-const runCli = (args: string[]): Exec => run("pnpm", ["exec", "tsx", CLI, ...args]);
+// 直接调用 tsx CLI：省掉每次 `pnpm exec` 的 ~0.6s 启动税；与 `pnpm run face:matrix` 同源。
+const runCli = (args: string[]): Promise<Exec> => run(process.execPath, [TSX, CLI, ...args]);
 
 /** 临时绝对路径会随 mkdtemp 漂移 ⇒ 观测文本里折成 `<tmp>`（基线不存文本，但 --json 可读）。 */
 const sanitize = (text: string): string => text.split(TMP).join("<tmp>");
@@ -555,9 +586,15 @@ type CheckJson = {
   issues?: Array<{ code?: string }>;
 };
 
-const checkCache = new Map<string, { text?: string; issues?: string[]; error?: string }>();
-const dtsCache = new Map<string, { dts?: string; rejected?: string; exit?: number | null; error?: string }>();
-const tscCache = new Map<string, { ok: boolean; output: string }>();
+type CheckFaceResult = { text?: string; issues?: string[]; error?: string };
+type DtsFaceResult = { dts?: string; rejected?: string; exit?: number | null; error?: string };
+type TscResult = { ok: boolean; output: string };
+
+// 缓存存 Promise：并发 worker 命中同一个键时共享一次子进程（尤其重复 dts 的
+// self/consumer 编译），失败路径同样被缓存，结果与串行版一致。
+const checkCache = new Map<string, Promise<CheckFaceResult>>();
+const dtsCache = new Map<string, Promise<DtsFaceResult>>();
+const tscCache = new Map<string, Promise<TscResult>>();
 
 /** 签名文本 = 名字 + 形参类型 + 返回面（display/abs），供 expectCheck 子串匹配。 */
 function signatureText(json: CheckJson): string {
@@ -566,60 +603,56 @@ function signatureText(json: CheckJson): string {
     .join("\n");
 }
 
-function checkFace(source: string, fixture: string): { text?: string; issues?: string[]; error?: string } {
+function checkFace(source: string, fixture: string): Promise<CheckFaceResult> {
   const hit = checkCache.get(source);
   if (hit) return hit;
-  const res = runCli(["check", "--json", fixture]);
-  let out: { text?: string; issues?: string[]; error?: string };
-  if (res.error) {
-    out = { error: res.error };
-  } else {
+  const pending = (async (): Promise<CheckFaceResult> => {
+    const res = await runCli(["check", "--json", fixture]);
+    if (res.error) return { error: res.error };
     try {
       const json = JSON.parse(res.stdout.trim()) as CheckJson;
       if (!Array.isArray(json.signatures)) throw new Error("no signatures[] in check --json");
-      out = {
+      return {
         text: signatureText(json),
         issues: (json.issues ?? []).map((i) => i.code).filter((c): c is string => !!c),
       };
     } catch (err) {
-      out = { error: `check --json unparsable (exit ${res.status}): ${(err as Error).message}${res.stderr.trim() ? `\n${tail(res.stderr)}` : ""}` };
+      return { error: `check --json unparsable (exit ${res.status}): ${(err as Error).message}${res.stderr.trim() ? `\n${tail(res.stderr)}` : ""}` };
     }
-  }
-  checkCache.set(source, out);
-  return out;
+  })();
+  checkCache.set(source, pending);
+  return pending;
 }
 
-function dtsFace(c: Case, fixture: string, outDir: string): { dts?: string; rejected?: string; exit?: number | null; error?: string } {
+function dtsFace(c: Case, fixture: string, outDir: string): Promise<DtsFaceResult> {
   const hit = dtsCache.get(c.name);
   if (hit) return hit;
-  rmSync(outDir, { recursive: true, force: true });
-  mkdirSync(outDir, { recursive: true });
-  const res = runCli(["export", fixture, "--format", "dts", "--out", outDir, ...(c.dtsArgs ?? [])]);
-  let out: { dts?: string; rejected?: string; exit?: number | null; error?: string };
-  if (res.error) {
-    out = { error: res.error, exit: res.status };
-  } else if (res.status !== 0) {
-    out = { rejected: sanitize(`${res.stderr}${res.stdout}`.trim()), exit: res.status };
-  } else {
+  const pending = (async (): Promise<DtsFaceResult> => {
+    rmSync(outDir, { recursive: true, force: true });
+    mkdirSync(outDir, { recursive: true });
+    const res = await runCli(["export", fixture, "--format", "dts", "--out", outDir, ...(c.dtsArgs ?? [])]);
+    if (res.error) return { error: res.error, exit: res.status };
+    if (res.status !== 0) return { rejected: sanitize(`${res.stderr}${res.stdout}`.trim()), exit: res.status };
     const files = readdirSync(outDir).filter((f) => f.endsWith(".d.ts")).sort();
-    out = files.length === 0
-      ? { error: "export wrote no .d.ts", exit: res.status }
-      : { dts: files.map((f) => readFileSync(join(outDir, f), "utf8")).join("\n"), exit: res.status };
-  }
-  dtsCache.set(c.name, out);
-  return out;
+    if (files.length === 0) return { error: "export wrote no .d.ts", exit: res.status };
+    return { dts: files.map((f) => readFileSync(join(outDir, f), "utf8")).join("\n"), exit: res.status };
+  })();
+  dtsCache.set(c.name, pending);
+  return pending;
 }
 
-function tsc(key: string, args: string[]): { ok: boolean; output: string } {
+function tsc(key: string, args: string[]): Promise<TscResult> {
   const hit = tscCache.get(key);
   if (hit) return hit;
-  const res = run(process.execPath, [TSC, ...args]);
-  const out = { ok: res.status === 0, output: sanitize(`${res.stdout}${res.stderr}`.trim()) };
-  tscCache.set(key, out);
-  return out;
+  const pending = (async (): Promise<TscResult> => {
+    const res = await run(process.execPath, [TSC, ...args]);
+    return { ok: res.status === 0, output: sanitize(`${res.stdout}${res.stderr}`.trim()) };
+  })();
+  tscCache.set(key, pending);
+  return pending;
 }
 
-function selfCompile(caseName: string, dts: string): { ok: boolean; output: string } {
+async function selfCompile(caseName: string, dts: string): Promise<{ ok: boolean; output: string }> {
   const file = join(TMP, "self", `${caseName}.d.ts`);
   mkdirSync(dirname(file), { recursive: true });
   writeFileSync(file, dts);
@@ -632,7 +665,7 @@ export type Face = typeof api;
 export const face: Face = api;
 `;
 
-function consumerCompile(caseName: string, dts: string): { ok: boolean; output: string } {
+async function consumerCompile(caseName: string, dts: string): Promise<{ ok: boolean; output: string }> {
   const dir = join(TMP, "consumer", caseName);
   rmSync(dir, { recursive: true, force: true });
   mkdirSync(dir, { recursive: true });
@@ -642,25 +675,25 @@ function consumerCompile(caseName: string, dts: string): { ok: boolean; output: 
 }
 
 /** tsc `--declaration` oracle：只观测「正确声明」长什么样，不参与判定。 */
-function oracleFace(caseName: string, fixture: string): string | undefined {
+async function oracleFace(caseName: string, fixture: string): Promise<string | undefined> {
   const outDir = join(TMP, "oracle", caseName);
   rmSync(outDir, { recursive: true, force: true });
   mkdirSync(outDir, { recursive: true });
   // 与编译面同一套解析口径，但换 `--declaration`（`--noEmit` 不能与 emit 同用）。
-  tsc(`oracle:${caseName}`, [...TSC_FLAGS.filter((f) => f !== "--noEmit"), "--declaration", "--emitDeclarationOnly", "--outDir", outDir, fixture]);
+  await tsc(`oracle:${caseName}`, [...TSC_FLAGS.filter((f) => f !== "--noEmit"), "--declaration", "--emitDeclarationOnly", "--outDir", outDir, fixture]);
   const file = join(outDir, `${caseName}.d.ts`);
   return existsSync(file) ? readFileSync(file, "utf8") : undefined;
 }
 
 // ---------------------------------------------------------------- runner
 
-function runCase(c: Case, fixture: string): CaseResult {
+async function runCase(c: Case, fixture: string): Promise<CaseResult> {
   const faces: Record<FaceName, FaceResult> = { check: { status: "skip" }, dts: { status: "skip" }, "dts-self-compile": { status: "skip" }, "consumer-compile": { status: "skip" } };
   const reasons = new Set<FailCode>();
   const observations: CaseResult["observations"] = {};
 
   if (c.check || c.checkIssues?.length || c.checkIssuesNot?.length) {
-    const res = checkFace(c.src, fixture);
+    const res = await checkFace(c.src, fixture);
     if (res.error) {
       faces.check = { status: "fail", detail: res.error };
       reasons.add("cli-error");
@@ -683,7 +716,7 @@ function runCase(c: Case, fixture: string): CaseResult {
     }
   }
 
-  const exported = dtsFace(c, fixture, join(TMP, "out", c.name));
+  const exported = await dtsFace(c, fixture, join(TMP, "out", c.name));
   if (c.dtsRejected) {
     // 有效性闸门：拒绝落盘才是对的结论（exit ≠ 0 + 指定归因行）；产物两面无从谈起。
     const text = exported.error ?? exported.rejected ?? "";
@@ -709,13 +742,13 @@ function runCase(c: Case, fixture: string): CaseResult {
       faces.dts = gone.length > 0 ? { status: "fail", detail: `missing: ${gone.join(" | ")}` } : { status: "pass" };
       if (gone.length > 0) reasons.add("dts-mismatch");
       // oracle 是 tsc 对**源文件**的声明发射：legacy 通道（dtsArgs）与 JS 输入没有可比对象。
-      if (!c.dtsArgs && !c.ext) observations.oracle = oracleFace(c.name, fixture);
+      if (!c.dtsArgs && !c.ext) observations.oracle = await oracleFace(c.name, fixture);
     }
-    const self = selfCompile(c.name, dts);
+    const self = await selfCompile(c.name, dts);
     observations["dts-self-compile"] = self.output;
     faces["dts-self-compile"] = self.ok ? { status: "pass" } : { status: "fail", detail: tail(self.output) };
     if (!self.ok) reasons.add("dts-self-compile");
-    const consumer = consumerCompile(c.name, dts);
+    const consumer = await consumerCompile(c.name, dts);
     observations["consumer-compile"] = consumer.output;
     faces["consumer-compile"] = consumer.ok ? { status: "pass" } : { status: "fail", detail: tail(consumer.output) };
     if (!consumer.ok) reasons.add("consumer-compile");
@@ -760,7 +793,23 @@ const FACE_OF: Record<FailCode, FaceName> = {
   "cli-error": "check",
 };
 
-function main(): number {
+/** 有界并发：按输入顺序收集结果，每个 case 独占自己的临时目录/缓存键。 */
+async function mapPool<T, R>(items: readonly T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let next = 0;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (true) {
+      const index = next;
+      next += 1;
+      if (index >= items.length) return;
+      results[index] = await fn(items[index]!);
+    }
+  });
+  await Promise.all(workers);
+  return results;
+}
+
+async function main(): Promise<number> {
   const args = new Set(process.argv.slice(2));
   for (const arg of args) {
     if (arg !== "--update" && arg !== "--json") {
@@ -770,8 +819,8 @@ function main(): number {
   }
   const update = args.has("--update");
   const asJson = args.has("--json");
-  if (!existsSync(CLI) || !existsSync(TSC)) {
-    console.error(`face-matrix: missing ${existsSync(CLI) ? "tsc" : "CLI entry"}; repo layout changed?`);
+  if (!existsSync(CLI) || !existsSync(TSX) || !existsSync(TSC)) {
+    console.error(`face-matrix: missing ${existsSync(CLI) ? (existsSync(TSX) ? "tsc" : "tsx CLI") : "CLI entry"}; repo layout changed?`);
     return 2;
   }
 
@@ -781,8 +830,8 @@ function main(): number {
   const fixtureOf = (c: Case): string => join(srcDir, `${c.name}.${c.ext ?? "ts"}`);
   for (const c of CASES) writeFileSync(fixtureOf(c), c.src);
 
-  const results: CaseResult[] = [];
-  for (const c of CASES) results.push(runCase(c, fixtureOf(c)));
+  const jobs = Math.min(8, Math.max(1, availableParallelism()));
+  const results = await mapPool(CASES, jobs, (c) => runCase(c, fixtureOf(c)));
 
   // expectDts 必须能在 tsc oracle 里找到，否则是语料漂移（只告警，不判失败）。
   const warnings: string[] = [];
@@ -869,4 +918,12 @@ function main(): number {
   return exitCode;
 }
 
-process.exitCode = main();
+main().then(
+  (code) => {
+    process.exitCode = code;
+  },
+  (err: unknown) => {
+    console.error(err);
+    process.exitCode = 1;
+  },
+);

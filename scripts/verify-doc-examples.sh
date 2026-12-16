@@ -37,7 +37,14 @@ if [ ! -d packages/core/dist ] || [ ! -d packages/env/dist ] || [ ! -d packages/
   exit 1
 fi
 
-cli() { pnpm exec tsx packages/nudojs/src/index.ts "$@"; }
+# CI 设 NUDO_TEST_CLI=dist 时直接跑构建产物（与 test e2e 同口径、同 SHA 的
+# build artifact）；本地默认仍用 tsx 直连包源码。两条路都绕过 `pnpm exec`
+# 启动开销（每条命令约 1.5s → 0.3s / 1.0s）。
+if [ "${NUDO_TEST_CLI:-}" = "dist" ]; then
+  cli() { node packages/nudojs/dist/index.js "$@"; }
+else
+  cli() { ./node_modules/.bin/tsx packages/nudojs/src/index.ts "$@"; }
+fi
 
 # fences <page> <tag> <outfile> — extract fenced js blocks tagged <tag>.
 fences() {

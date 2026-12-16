@@ -43,6 +43,49 @@ outfile() {
   printf '%s/%s.out' "$outdir" "$(printf '%s' "$1" | cksum | cut -d' ' -f1)"
 }
 
+# fast_cmd <documented command> — execute the matrix's documented `pnpm ...`
+# command without paying a pnpm startup per row. The matrix remains the single
+# source of truth for the command text/exit code; only the runner prefix is
+# rewritten. CI sets NUDO_TEST_CLI=dist (built artifact from the build job, as
+# in vitest e2e); local runs keep tsx on package source.
+fast_cmd() {
+  local cmd=$1
+  case "$cmd" in
+    'pnpm run check '*)
+      if [ "${NUDO_TEST_CLI:-}" = "dist" ]; then
+        cmd="node packages/nudojs/dist/index.js check ${cmd#pnpm run check }"
+      else
+        cmd="./node_modules/.bin/tsx packages/nudojs/src/index.ts check ${cmd#pnpm run check }"
+      fi
+      ;;
+    'pnpm run test:cli '*)
+      if [ "${NUDO_TEST_CLI:-}" = "dist" ]; then
+        cmd="node packages/nudojs/dist/index.js test ${cmd#pnpm run test:cli }"
+      else
+        cmd="./node_modules/.bin/tsx packages/nudojs/src/index.ts test ${cmd#pnpm run test:cli }"
+      fi
+      ;;
+    'pnpm run contract '*)
+      if [ "${NUDO_TEST_CLI:-}" = "dist" ]; then
+        cmd="node packages/nudojs/dist/index.js contract ${cmd#pnpm run contract }"
+      else
+        cmd="./node_modules/.bin/tsx packages/nudojs/src/index.ts contract ${cmd#pnpm run contract }"
+      fi
+      ;;
+    'pnpm run export:nudo '*)
+      if [ "${NUDO_TEST_CLI:-}" = "dist" ]; then
+        cmd="node packages/nudojs/dist/index.js export ${cmd#pnpm run export:nudo }"
+      else
+        cmd="./node_modules/.bin/tsx packages/nudojs/src/index.ts export ${cmd#pnpm run export:nudo }"
+      fi
+      ;;
+    'pnpm exec tsc '*)
+      cmd="./node_modules/.bin/tsc ${cmd#pnpm exec tsc }"
+      ;;
+  esac
+  printf '%s\n' "$cmd"
+}
+
 # pin <command> <fixed-string>... — every string must appear in the output.
 pin() {
   cmd=$1
@@ -125,7 +168,7 @@ run_row() {
   expected=$2
   cmd=$3
   {
-    out=$(sh -c "$cmd" 2>&1)
+    out=$(sh -c "$(fast_cmd "$cmd")" 2>&1)
     got=$?
     printf '%s' "$out" > "$(outfile "$cmd")"
     if [ "$got" -eq "$expected" ]; then
@@ -154,7 +197,7 @@ run_row() {
     fi
   } > "$(printf '%s/%04d.log' "$rowdir" "$idx")" 2>&1
 }
-export -f run_row outfile
+export -f run_row outfile fast_cmd
 export outdir rowdir
 
 manifest=$outdir/manifest.rows
