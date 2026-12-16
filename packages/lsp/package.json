@@ -49,8 +49,8 @@
     "registry": "https://registry.npmjs.org"
   },
   "dependencies": {
-    "@babel/traverse": "^8.1.5",
-    "@babel/types": "^8.1.5",
+    "@babel/traverse": "^8.1.7",
+    "@babel/types": "^8.1.6",
     "@nudojs/core": "workspace:*",
     "@nudojs/parser": "workspace:*",
     "@nudojs/service": "workspace:*",
@@ -63,6 +63,6 @@
     "smoke": "node ./scripts/smoke-stdio.mjs"
   },
   "devDependencies": {
-    "@types/node": "^26.6.11"
+    "@types/node": "^26.6.12"
   }
 }

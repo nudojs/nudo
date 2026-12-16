@@ -33,13 +33,13 @@
     "prepublishOnly": "tsup src/index.ts --format esm --dts"
   },
   "dependencies": {
-    "@babel/types": "^8.1.5",
+    "@babel/types": "^8.1.6",
     "@nudojs/core": "workspace:*",
     "@nudojs/env": "workspace:*",
     "@nudojs/parser": "workspace:*"
   },
   "devDependencies": {
-    "@types/node": "^26.6.11",
+    "@types/node": "^26.6.12",
     "typescript": "^6.0.3"
   },
   "peerDependencies": {
