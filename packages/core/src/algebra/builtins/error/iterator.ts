@@ -14,8 +14,8 @@
  * - abstractSeqIteratorAbs 长度不可知**不挂静态元素侧表**（不声明长度）：
  *   next() 折 {value: el ∪ undefined, done: boolean 域}（可能已耗尽），
  *   spread/for-of 走 unbounded join 保守面（不折精确长度）。BUG-364 起
- *   元素域另挂 `abstractSeqElemTables`（单代表，不参与长度判定）供
- *   $elems / Array.from / dts 读取。
+ *   元素域另挂 `abstractSeqElemTables`（state/iter-meta.ts；单代表，
+ *   不参与长度判定）供 $elems / Array.from / dts 读取。
  * - 每次调用产出新迭代器对象（markFreshInstance，R2b）；条目投影供
  *   dispatch.ts 的 Map/Set 迭代 case 复用。
  * - Bug 198：collectionIteratorFor 产出**接收者 live 视图**的迭代器（条目
@@ -59,6 +59,15 @@ import {
   equalIterStateRaw,
   type IterForkHooks,
 } from "../../state/iter-transaction.ts";
+import {
+  setIterExactRemaining,
+  iterExactRemainingOf,
+  setIterRestOf,
+  iterRestOf,
+  setAbstractSeqElement,
+  abstractSeqElementTableOf,
+  type IterRest,
+} from "../../state/iter-meta.ts";
 import { absFunction } from "../../abs-fn.ts";
 import { markFreshInstance } from "../../key/instance-id.ts";
 import { setPropFlags } from "../invariants.ts";
@@ -96,24 +105,13 @@ type IterStep =
   | { k: "maybe"; value: Abs };
 
 /** 迭代消费面（终端助手方法共用）：els = 已枚举剩余元素（迭代序）；
- *  known = 元素个数**确切**；tail = 长度不可判时的尾部元素域。 */
-interface IterRest {
-  els: Abs[];
-  known: boolean;
-  tail?: Abs;
-}
-
-/** 本模块自建迭代器的剩余长度是否**确切**（惰性助手判断结果长度的静态
- *  事实；只说明「会不会确定耗尽」，元素数由消费面实时给出）。 */
-const exactLenTables = new WeakMap<object, boolean>();
+ *  known = 元素个数**确切**；tail = 长度不可判时的尾部元素域。
+ *  （类型与侧表由 state/iter-meta.ts 承载，便于 $copy / heap codec 迁移。） */
 
 function exactRemaining(a: Abs | undefined): boolean {
   if (a !== undefined && isIterForkDiverged(a)) return false;
-  return a !== undefined && exactLenTables.get(a as object) === true;
+  return a !== undefined && iterExactRemainingOf(a);
 }
-
-/** 自建迭代器的剩余元素消费面（终端助手方法 / 助手消费视图共用）。 */
-const restTables = new WeakMap<object, () => IterRest>();
 
 function restOf(a: Abs): IterRest {
   // Fork divergence: length unknown; elements collapse to the conservative
@@ -121,10 +119,10 @@ function restOf(a: Abs): IterRest {
   if (isIterForkDiverged(a)) {
     return { els: [], known: false, tail: iterOpaqueElementOf(a) ?? unknown };
   }
-  const f = restTables.get(a as object);
+  const f = iterRestOf(a);
   if (f) return f();
-  // $copy 派生副本只迁移 match-iter 侧表（消费视图随身份迁移、本表不迁）——
-  // 终端助手从消费视图取剩余（长度确切：本表只在该视图存在时登记）
+  // 兜底：$copy 派生副本若缺少 rest 侧表（旧快照路径），仍可从迁移后的
+  // 消费视图取剩余（长度确切：该视图只在 lenKnown 时登记）
   const gv = genDrainViewOf(a);
   if (gv) return { els: gv.drain(), known: true };
   return { els: [], known: false, tail: unknown };
@@ -625,8 +623,8 @@ function makeLazyIterator(
   setPropFlags(iter, "next", { enumerable: false });
   setPropFlags(iter, "@@iterator", { enumerable: false });
   for (const k of Object.keys(helpers)) setPropFlags(iter, k, { enumerable: false });
-  exactLenTables.set(iter as object, opts.lenKnown);
-  restTables.set(iter as object, consumeRest);
+  setIterExactRemaining(iter, opts.lenKnown);
+  setIterRestOf(iter, consumeRest);
   if (opts.lenKnown) {
     registerGenDrain(iter, {
       drain: drainRest,
@@ -1442,8 +1440,8 @@ export function collectionIteratorAbs(els: Abs[], live?: CollectionLiveEntries):
   for (const k of Object.keys(helperSlots)) setPropFlags(iter, k, { enumerable: false });
   // BUG-114：快照 / live 集合迭代器的剩余长度都**确切**（元素数由消费面
   // 实时给出）——惰性助手的 lenKnown / 终端助手据此判定结果长度。
-  exactLenTables.set(iter as object, true);
-  restTables.set(iter as object, () => ({ els: drainRemaining(), known: true }));
+  setIterExactRemaining(iter, true);
+  setIterRestOf(iter, () => ({ els: drainRemaining(), known: true }));
   if (!live) registerGenElements(iter, liveEls);
   registerGenDrain(iter, {
     drain: drainRemaining,
@@ -1537,19 +1535,18 @@ function collectionJoinOrUnknown(els: Abs[]): Abs {
 }
 
 /**
- * BUG-364：长度未知序列迭代器的**元素域代表**侧表。
+ * BUG-364：长度未知序列迭代器的**元素域代表**侧表（state/iter-meta.ts）。
  *
  * 与静态元素表（registerGenElements）刻意分离：本表**不声明长度**——消费
  * 面（`$elems`）只取元素域（单代表），迭代次数仍走 unbounded 口径（0 次
  * 出口与出口 join 保留）。若误用静态元素表，`sideIterLen` 会读到代表元素
  * 个数 1，把长度未知的迭代器折成「恰好一项」（少 0 次出口、丢失 sound）。
  */
-const abstractSeqElemTables = new WeakMap<object, Abs>();
 
 /** 长度未知序列迭代器的元素域（无登记 → undefined）。 */
 export function abstractSeqElementOf(a: Abs): Abs | undefined {
   return (
-    abstractSeqElemTables.get(a as object) ??
+    abstractSeqElementTableOf(a) ??
     (isIterForkDiverged(a) ? iterOpaqueElementOf(a) : undefined)
   );
 }
@@ -1607,7 +1604,7 @@ export function abstractSeqIteratorAbs(el: Abs): Abs {
   setPropFlags(iter, "next", { enumerable: false });
   setPropFlags(iter, "@@iterator", { enumerable: false });
   // BUG-364：元素域代表（消费面 `$elems` 读本表；长度仍未知，见上）。
-  abstractSeqElemTables.set(iter as object, el);
+  setAbstractSeqElement(iter, el);
   // dts 的 `IterableIterator<T>` 元素域真值源（facets.genElements）。
   // 与生成器对象同口径：数组投影面浅拷贝、元素按引用共享；不登记静态
   // 元素表 ⇒ 长度探针不会命中（unbounded 语义保持）。

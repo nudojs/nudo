@@ -1,6 +1,6 @@
 # Store-passing / 事务堆求值模型评估（fork 臂隔离）
 
-> 状态：**评估结论 + 模型 B Phase 0–3 已落地（2026-12-17）；§1.4.2 残余 P0/P1/P2 已修（2026-12-18）；Phase 4 词法绑定 cell 化评估为暂缓（见 §1.4）**；**不是**经典全量
+> 状态：**评估结论 + 模型 B Phase 0–3 已落地（2026-12-17）；§1.4.2 残余 P0/P1/P2 已修（2026-12-18）；per-reason 统计与残余侧表迁移已落地（2026-12-18）；Phase 4 词法绑定 cell 化评估为暂缓（见 §1.4）**；**不是**经典全量
 > store-passing 重写，不改 `kernel-merge.md` 的单引擎纪律。
 > 关联：[`kernel-merge.md`](./kernel-merge.md)、[`evaluation.md`](./evaluation.md)、
 > [`limitations.md`](./limitations.md)、[`heap-write-inventory.md`](./heap-write-inventory.md)、
@@ -82,7 +82,7 @@
    在 `$fork`/`$switch` 中与 heap fork 同步 begin/arm/end；二者是并列分区，不是
    同一套 codec。
 
-### 已注册侧表 codec（15 项 / 11 个模块）
+### 已注册侧表 codec（19 项 / 15 个 owner 模块）
 
 | 模块 | codec | 合并口径 |
 |---|---|---|
@@ -96,10 +96,15 @@
 | `key/instance-id.ts` | `fresh-instance-id`、`external-source` | 默认相等合并 |
 | `state/class-registry.ts` | `class-spec` | 默认相等合并 |
 | `objects.ts` | `null-proto`、`proto-table`、`instance-proto-table`、`user-fn-slot-owners` | 默认相等合并 |
-| `state/match-iter.ts` | `match-iter` | 自定义 `equal`：打包 match/template/user-iter/generator drain/deferred/replay/trigger/proxy 表；数组深拷贝，视图/闭包按引用 |
+| `state/match-iter.ts` | `match-iter` | 自定义 `equal`/`merge`：打包 match/template/user-iter/generator drain/deferred/replay/trigger/proxy 表；数组深拷贝，deferred 浅结构深拷贝并保守合并，闭包视图按引用 |
+| `state/iter-transaction.ts` | `iter-fork-state` | 迭代器/生成器 fork 记录映射（消费基线的注册侧） |
+| `state/promise-side.ts` | `promise-pending-waiters` | pending 态 + waiter 列表；同臂一致精确，分歧按回调身份并集（不丢 waiter，不误判 settled） |
+| `state/gen-suspend-side.ts` | `gen-suspend-tables` | 生成器挂起帧：clone timeline、按挂起点 join/禁用不安全重放；iter-managed 帧保留迭代事务结果 |
+| `state/iter-meta.ts` | `iter-meta` | 迭代器元数据：exactLen/rest/abstractSeqElem；分歧 fail-closed 到 unknown-length 保守域 |
 
-`heap-transaction.ts` 在模块加载时 import 上述 owner（含 `state/match-iter.ts` 与
-`exec/runtime/url-live.ts`）以触发注册。
+`heap-transaction.ts` 在模块加载时 import 上述 owner（含 `state/match-iter.ts`、
+`state/promise-side.ts`、`state/gen-suspend-side.ts` 与 `exec/runtime/url-live.ts`）
+以触发注册；`iter-meta` 经 `match-iter.ts` 的既有导入链注册。
 
 ### 收尾屏障 / 出生审计（2026-12-17）
 
@@ -135,27 +140,26 @@
 
 ### 诚实边界 / 未完成（Phase 0–1 之后）
 
-- **侧表覆盖为 15 项 / 11 模块，仍有未注册的次级侧表**：
-  - `state/class-registry.ts`：`fnParentNames`、`knownEmptyInstanceCtors`、
-    `fnProtos`、`fnProtoObjs`；
-  - `builtins/ctor.ts`：`builtinCtorByAbs`、`protoBrandByIdentity`、
-    `protoBrandSpecs`；
-  - `key/symbol-id.ts`：`symbolMeta`；
-  - `builtins/error/iterator.ts`：`exactLenTables`、`restTables`、
-    `abstractSeqElemTables`；
-  - `exec/runtime/async.ts`：`genSuspendTables`；
-  - `builtins/promise.ts`：`pendingPromiseWaiters`；
-  - `exec/runtime/containers/member.ts`：`hostFnFacades`、`genProtoByFn`、
-    `classMethodValues`；
-  - `len-sharing.ts`：`domainShared`；
-  - `exec/runtime/containers/obj.ts`：live-root 表（`liveContainers` /
-    `liveCopyRoots`）。
-  `match-iter` 与 `url-parent` 已注册，但 **OPAQUE 闭包状态**（如
-  `GenIterView` 的 `drain`/`peek`、`genReplay`/`genTrigger` 闭包）只按引用捕获与
-  相等比较，不深拷其内部状态；`genProtoByFn` 的 lazy prototype brand 缓存仍是
-  未事务化的共享缓存（可能滞留臂内变异/引用）。Map/Set 表和 `collections.ts`
-  仍走独立 collection overlay；纯缓存/身份/会话表按设计不入事务。未注册/OPAQUE
-  侧表不能宣称已被 fork 隔离。
+- **侧表覆盖为 19 项 codec / 15 个 owner 模块（2026-12-18 续作后）**：
+  - 已迁移：`builtins/promise.ts` 的 `pendingPromiseWaiters`（`state/promise-side.ts`）、
+    `exec/runtime/async.ts` 的 `genSuspendTables`（`state/gen-suspend-side.ts`）、
+    `builtins/error/iterator.ts` 的 `exactLenTables` / `restTables` /
+    `abstractSeqElemTables`（`state/iter-meta.ts`）；`match-iter` 现在对
+    closure-backed `GenIterView`/`genReplay`/`genTrigger` 与用户 iterable 走保守
+    guard/合并，`genDeferred` 深拷贝副作用时间轴；`iter-fork-state` 记录映射也注册 codec。
+  - 仍未注册的次级/缓存型表：`state/class-registry.ts` 的 `fnParentNames` /
+    `knownEmptyInstanceCtors` / `fnProtos` / `fnProtoObjs`、`builtins/ctor.ts` 的
+    `builtinCtorByAbs` / `protoBrandByIdentity` / `protoBrandSpecs`、`key/symbol-id.ts`
+    的 `symbolMeta`、`exec/runtime/containers/member.ts` 的 `genProtoByFn` /
+    `classMethodValues`、`len-sharing.ts` 的 `domainShared`、`exec/runtime/containers/obj.ts`
+    的 live-root 表（`liveContainers` / `liveCopyRoots`）。这些是身份/会话/缓存或
+    已由 birth/shared 标记覆盖的次级表；如未来成为值语义 mutable 状态再升级 codec。
+  - **残余 OPAQUE/宿主边界**：用户 iterator 的直接 `.next()` / 任意宿主闭包状态
+    仍是一般 host-closure 隔离边界（经 `userIteratorFn`/spread/for-of/`yield*`
+    路径已对 fork arm fail-closed）；Promise 微任务队列本身仍是进程全局，arm 中
+    `flushPromiseWaiters` 会即时排微任务（heap side 表状态已恢复/合并正确，但已排
+    队列回调不事务化）。Map/Set 表和 `collections.ts` 仍走独立 collection overlay；
+    纯缓存/身份/会话表按设计不入事务。未注册/OPAQUE 侧表不能宣称已被 fork 隔离。
 - **写屏障/出生标记本轮已收尾，但扫描器仍是报告型审计工具**：
   `scripts/check-heap-write-points.mjs` 对新建对象、缓存、不可变派生与真实共享
   写点的行级启发式分类仍需人工复核；扫描器输出不等于“全部路径已隔离”的证明。
@@ -325,12 +329,16 @@ Phase 4（把闭包可变绑定迁入显式 env/cell）**当前不做**。主要
   图内——这是 cell 化新增的 soundness 边界，不能直接删掉 fail-closed。
 - **直接 `eval` 仍无法由 cell 化消除**：`eval` 目前未编译、直接折 `unknown`；
   `fork-dynamic-callee:eval` 仍需保留，除非做 env/cell 解释器。
-- **真实收益缺少证据**：仓库中 `fork-dynamic-callee` / `fork-callee-shadowed` /
-  `fork-callee-budget` 只出现在 throw 点、定向单测、差分语料注释和文档；现有
-  `docs/check-real-packages.md`（10 包 / 61 文件）汇总 0 error / 6 warning 且无逐条
-  reason 明细，OSS 12 包记录的 31 条告警也未按 reason 归档。当前局部降级为
-  `unknown` + warning，已属 sound fail-closed，优先修下面已确认的 wrong-exact
-  残余比全局去静态写集更有价值。
+- **真实收益缺少证据（2026-12-18 已量化）**：新增
+  `algebra/diagnostics/unsupported-reason-stats.ts` 与
+  `scripts/scan-unsupported-reasons.ts`（`pnpm run stats:unsupported`）。全语料
+  10 包 / 61 文件扫描：0 check error，**12 次 local 降级事件、0 fallback**，分布
+  在 **2 个文件**（`debug/src/common.js`：6 次 `fork-dynamic-callee`；
+  `p-limit/index.js`：3 次 `fork-callee-shadowed` + 3 次 `fork-dynamic-callee`）。
+  去重后的 `nudo:unsupported-syntax` 警告共 4 条（两文件各 2 条），无
+  `fork-callee-budget`、无 `fork-dynamic-callee:eval`、无模块装载 fail-closed；
+  其余 59 个扫描文件无 unsupported 事件。这是局部降级 warning 而非门禁失败，
+  当前证据不足以证明全转译器级 cell 化的收益/风险比。
 
 **重新评估触发条件**（任一满足再开 Phase 4）：
 
@@ -343,8 +351,9 @@ Phase 4（把闭包可变绑定迁入显式 env/cell）**当前不做**。主要
    native 差分、逃逸闭包/arm 内新建 cell 语义测试，且 `bench-fork`/OSS 性能与
    内存无不可接受回归。
 
-**最小验证路线（先于正式 Phase 4）**：① 加 per-reason 诊断计数脚本（不改变
-求值）；② 用一个 flag 做“单函数捕获 `let` + cell”原型（`$cellNew/Get/Set`），
+**最小验证路线（先于正式 Phase 4）**：① **已做（2026-12-18）**：加 per-reason
+诊断计数脚本（不改变求值；结果为 12 local / 0 fallback，仅 2 文件受影响）；
+② 用一个 flag 做“单函数捕获 `let` + cell”原型（`$cellNew/Get/Set`），
 覆盖嵌套 fork/switch、loop 每轮 cell、escape 闭包、`copyEscapedForkArm`；③ 跑
 差分语料与基准，若不能覆盖所有捕获可变绑定则保留 fail-closed，不删现有检查。
 与 Phase 3 残余关系：单层 `o.a ||=`/`??=` 根槽可独立用 `inPlace` 窄化去掉；共享
@@ -360,19 +369,56 @@ import 根深拷贝不会自动消失；loop/generator/setter full 写集需重�
 | **P0（已修，2026-12-18）** | Fork 臂内消费共享迭代器/生成器的 OPAQUE 闭包状态 | `function* g(){yield 1;yield 2;} const it=g(); if(c){it.next();} return it.next().value;` 引擎给 `2 #exact`（native `1 | 2`）；`[10,20].values()` 同形态给 `20 #exact`（native `10 | 20`）。`heap-write-inventory.md` §4 已知 `GenIterView`/`genReplay`/`genTrigger`、`genSuspendTables`、`error/iterator` 闭包等只按引用捕获。 | **下一内核优先项**：把迭代器/生成器消费状态（游标/remaining `restTables`/`pendingPromiseWaiters`）建模为可事务 Abs 或注册带写屏障的 side table；若暂不能全量，至少在 fork 臂内检测共享迭代器消费并 fail-closed；补 native 差分测试。 |
 | **P1（已修，2026-12-18）** | 注入模块值经本地别名/形参间接成员写 | 直接 `import { box }` 根写因 `forkMemberRootNames` 深拷贝保持 `box` 初始 `{note:"init"}`；别名 `const p=box; if(c) p.meta.note="A"` 或 `function w(t){t.meta.note="A"}` 后 `box.meta.note` 被原地 join 成 `"A" \| "init"`（跨 run 污染共享单例）。 | 将 import 绑定名的别名/参数传递闭包纳入 fork 根写集（静态别名解析）或让 heap transaction 对 `isInjectedModuleValue` 目标做 detach/避免原地 commit；补 direct/alias/param/callback 回归。 |
 | **P1（已修，2026-12-18）** | 宿主全局函数 `prototype` 写与宿主对象写 | 探针 `Array.prototype = {x:1}; return 1` 当前返回 `1 #exact` / `throws never`（原生 ESM strict 对不可写 `prototype` 应抛 TypeError；需确认严格模式口径）。`setHostMember` 对 `key === "prototype"` 在 `isHostGlobalFn` 判断前直接走 `hostFnPrototypeSet`；宿主全局 facade 为进程级缓存。 | 加 native 差分测试（`Array/Error.prototype`、宿主对象跨 run）；在 `hostFnPrototypeSet` 前先判 `isHostGlobalFn` 并按属性描述符 fail-closed/抛 TypeError；非词法宿主对象按 env/import 共享值审计。 |
-| **P1（已修，2026-12-18）** | 未注册懒身份缓存 / OPAQUE 侧表 | `fnProtos`/`protoBrandByIdentity`/`genProtoByFn`/`classMethodValues` 首次在 arm 内创建 Abs 后写进全局 WeakMap（birth > startSeq 跳过事务）；`genSuspendTables`、`pendingPromiseWaiters`、`error/iterator` 迭代器游标无 codec；`heap-write-inventory.md` §4 已列。 | 先补 fork 臂内首访/消费差分测试；修复优先：注册 codec/写屏障，或 arm 内不持久化懒缓存；无法事务化的状态在 fork 臂越界消费时 fail-closed。 |
+| **P1（已修，2026-12-18）** | 未注册懒身份缓存 / OPAQUE 侧表 | `fnProtos`/`protoBrandByIdentity`/`genProtoByFn`/`classMethodValues` 首次在 arm 内创建 Abs 后写进全局 WeakMap（birth > startSeq 跳过事务）；`genSuspendTables`、`pendingPromiseWaiters`、`error/iterator` 迭代器游标无 codec；`heap-write-inventory.md` §4 已列。 | 先补 fork 臂内首访/消费差分测试；修复优先：注册 codec/写屏障，或 arm 内不持久化懒缓存；无法事务化的状态在 fork 臂越界消费时 fail-closed。（历史问题已于 2026-12-18 续作按 codec 迁移处理） |
 | **P2（已修，2026-12-18）** | 单层 `o.a ||= x` / `o.a ??= x` 显式根槽 | `assignment.ts` 保留臂仍 `extraBindingNames: [rootName]` 并重绑根；`narrow.ts` 已有 `$removeMemberNullish/Falsy(..., true)` 原地路径（`predicates-typeguard.ts` 已用）。 | 改为 `keepOf` 原地窄化并去掉根槽；补 `const/let/param/this` 根、抽象臂 join、alias 可见性、无 `__fk0_o` 发射断言；低风险。 |
 | **P2（已修，2026-12-18）** | `hostFnFacades` 死表、analyze/emit 分层防漂移 | `member.ts` 的 `hostFnFacades` 只写不读（实际缓存是 `hostFnAbsCache`）；`analyze-strip` 顶层 `if` full 保留堆副作用 vs emit lexical 定槽是有意分层。 | 删死表；加“if 堆写/词法写/被调写 + 顶层 for/while”矩阵测试和注释，不改行为。 |
 | **接受（保留/记录）** | 直接 import 根深拷贝快照、loop/generator/setter full 写集 + `$copy`、`$copy` 公共 API、低风险 side table（`symbolMeta`/`domainShared`/`live*`/`builtinCtorByAbs`）、报告型写点扫描器 | Phase 2/3 语义理由：共享注入模块值不能原地 commit；循环/生成器需要退出 join/时间轴历史状态；`$copy` 仍被 escape/unpack/restore/arg snapshot 依赖。 | 不强行收窄；在代码/文档固定理由，后续新增写点按 `heap-write-inventory.md` §7 补 `noteHeapWrite`/`noteHeapBorn`/codec。 |
 
 **2026-12-18 处理结果**：
 
-- **P0 迭代器/生成器**：新增 `state/iter-transaction.ts`（fork/arm 栈、touch 前基线捕获/恢复、分歧合并、opaque 元素域），在 `$fork`/`$switch` 臂生命周期接线；generator eager/live、Array/Map/Set 迭代器、惰性 `map/filter/take/drop`、`.return()/.throw()`、嵌套 fork 与 deferred effects 均加 native 差分回归（`iter-fork-isolation.test.ts`）。悬停 host-generator 不可回滚时 fail-closed；`pendingPromiseWaiters` 及 `yield*` 分歧后的 unknown-length 表示仍是明确残余。
+- **P0 迭代器/生成器**：新增 `state/iter-transaction.ts`（fork/arm 栈、touch 前基线捕获/恢复、分歧合并、opaque 元素域），在 `$fork`/`$switch` 臂生命周期接线；generator eager/live、Array/Map/Set 迭代器、惰性 `map/filter/take/drop`、`.return()/.throw()`、嵌套 fork 与 deferred effects 均加 native 差分回归（`iter-fork-isolation.test.ts`）。悬停 host-generator 不可回滚时 fail-closed；后续 2026-12-18 已迁入 `pendingPromiseWaiters`/`genSuspendTables`/迭代器元数据 codec，并让 `yield*`/用户 iterable 分歧走 unknown-length/fail-closed 保守面（详见下方续作）。
 - **P1 注入模块别名/形参**：`markInjectedModuleValue` 递归标记导出图；顶层 `callTranspiledExportFull` 用 heap write observer 对首次被写的注入节点做基线快照，调用结束（含抛错）原地恢复，结果若仍引用注入图则在恢复前 `$copy`。别名 / 形参 / 回调在同一调用内共享对象图，跨分析恢复初始基线；未采用易导致 const 初始化 RHS TDZ 的“全部根扩张”静态方案。残余：模块顶层求值期直接写依赖导出图不在该顶层守卫内。
 - **P1 宿主全局 prototype / 懒缓存**：`Array/Function/...` 宿主构造器 `prototype` 按原生不可写描述符抛 strict TypeError（sloppy 静默），不再建 facade；`fnProtos`/`protoBrandByIdentity`/`protoBrandForSpec`/`genProtoByFn`/`classMethodValues` 首次 arm 内物化时 `markHeapShared` 纳入事务，`hostFnFacades` 死表删除。
 - **P2 逻辑赋值 / 分层**：单层 `o.a ||= x` / `o.a ??= x` 保留臂改 `$removeMemberFalsy/Nullish(..., true)` 原地槽窄化，无根槽/`extraBindingNames`；`narrow.ts` 修 sum 维持原地成员更新；新增 analyze/emit 矩阵测试；删 `short-circuit` 的 `extraBindingNames` 死选项。
 
-**后续顺序**：Phase 4 仍暂缓；剩余工作是把 `pendingPromiseWaiters`、`yield*`/用户迭代器 OPAQUE 状态与 `heap-write-inventory.md` 报告中未注册侧表继续按同一 iter/heap 事务协议迁移，并补真实包 per-reason 诊断统计。
+**2026-12-18 续作（per-reason 统计 + 残余侧表迁移）**：
+
+- **per-reason 统计**：`algebra/diagnostics/unsupported-reason-stats.ts`（作用域化
+  local/fallback/total 计数、reason 归一化）挂入 `degrade.ts` 与 `fallback-stats.ts`；
+  `scripts/scan-unsupported-reasons.ts`（`pnpm run stats:unsupported`）支持语料包
+  参数与 `--json`，脚本文档见 `scripts/README.md`。实测 10 包 / 61 文件：0 error、
+  12 local events（debug/common.js 6 × fork-dynamic-callee；p-limit/index.js 3 ×
+  fork-callee-shadowed + 3 × fork-dynamic-callee）、0 fallback；去重 warning 4 条、
+  2 文件受影响。证据见 §1.4.1；仍不足以启动 Phase 4。
+- **`pendingPromiseWaiters`**：迁入 `state/promise-side.ts`（按 promise shape 存储 +
+  owner Abs 写屏障映射 + heap codec `promise-pending-waiters`）；arm 分歧按回调
+  身份并集，不丢 waiter / 不误判 settled；`$copy` 经 shape spread 保留独立 pending
+  状态；`promise.ts`/`async.ts` 写点补 `noteHeapWrite`（arm-private 新 promise 由
+  birth 跳过）。残余：Promise 微任务队列仍是进程全局，arm 中已排入的 microtask
+  不随事务回滚。
+- **`genSuspendTables`**：迁入 `state/gen-suspend-side.ts`（heap codec
+  `gen-suspend-tables`），timeline 深克隆/按挂起点 join，iter-managed 帧保留迭代
+  事务结果；`async.ts` 的挂起点/终态/回放/merge 写点补屏障；snapshot view 不再
+  抢占 live frame owner（view 获得独立 frame wrapper）。
+- **迭代器残余**：新增 `state/iter-meta.ts`（`exactLen`/`rest`/`abstractSeqElem`
+  元数据 + `iter-meta` codec + copy 迁移），`error/iterator.ts` 改用该叶子模块；
+  `match-iter.ts` 为不可快照闭包注册 opaque guard，drain/peek/replay/trigger 前
+  `noteIterTouch`，分歧后保守 fail-closed；`genDeferred`（含 `effectTimeline`/
+  `throwAt`）深拷贝与结构合并；`copyMatchIterTables` 迁移元数据并共享/拷贝正确
+  状态；`iter-transaction.ts` 增 `hasIterForkState`。回归：`iter-fork-isolation`、
+  `iterator-residual-fork.test.ts`、generator consumption/precision/protocol、
+  `algebra-async-promise`、`promise-gen-side-tables-fork.test.ts` 均通过。
+- **剩余边界**：直接 user `.next()`/任意 host closure 状态仍是一般 host-closure
+  隔离边界；未注册次级/缓存表（`symbolMeta`/`domainShared`/`live*`/ctor 关联表等）
+  按身份/缓存口径保留；`fnParentNames`/`knownEmptyInstanceCtors`/`builtinCtorByAbs`/
+  `protoBrandSpecs` 等次级表未 codec 化（已标 shared 的 `fnProtos`/
+  `protoBrandByIdentity` 等仍由事务覆盖）；loop/generator/setter full 写集与 `$copy`
+  兼容 API 不变；`eval` 仍 fail-closed。
+
+**后续顺序**：Phase 4 仍暂缓；等待真实包 per-reason 统计在更广语料/用户项目中
+持续显示关键入口因 `fork-callee-shadowed`/`fork-dynamic-callee` 被迫 `unknown`
+（或出现 loop/generator 快照协议统一重构需求）后，再启动 §1.4.1 触发条件 2/3。
+本轮已复现的 wrong-exact 缺口均已闭合；剩余为本节记录的 host-closure/缓存边界。
 
 ## 2. 现状结构压力（为什么不是小补丁）
 
@@ -556,4 +602,7 @@ collection overlay 对齐；回归见 `fork-heap-isolation.test.ts` / `heap-tran
 - Phase 0–1（写屏障 + fork 臂事务）、Phase 2（fork/switch 浅引用 + 循环/
   生成器惰性 COW）与 Phase 3（静态写集收窄到词法闭包绑定）已落地，用定向回归
   证明零 wrong-exact；Phase 4（可选词法绑定 cell 化）评估为**暂缓**（§1.4），
-  优先处理已复现的 OPAQUE 迭代器/生成器状态、import 别名共享值等残余后再重评。
+  2026-12-18 的 per-reason 语料统计（12 local events / 0 fallback / 2 文件受影响）
+  仍不支持启动全转译器级 cell 化；已复现的 OPAQUE 迭代器/生成器、import 别名
+  共享值等残余及 `pendingPromiseWaiters`/`genSuspendTables`/迭代器元数据侧表已迁入
+  事务 codec，剩余仅为 host-closure/缓存边界。

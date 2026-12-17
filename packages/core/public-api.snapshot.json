@@ -1524,6 +1524,7 @@
       "getMayThrowCollector",
       "getPromiseMicrosLength",
       "getSharedWriteEpoch",
+      "getUnsupportedReasonStats",
       "hasDerivationSession",
       "hasPropertyByOwner",
       "hasPropertyClause",
@@ -1572,6 +1573,7 @@
       "noteObjSlotMissing",
       "notePrimMemberMissing",
       "noteUnknownMemberMissing",
+      "noteUnsupportedReason",
       "observedOf",
       "orphanMayThrowEffects",
       "parseModeFor",
@@ -1589,6 +1591,7 @@
       "resetEvalForkBudget",
       "resetFnFpCache",
       "resetHashSourceCache",
+      "resetUnsupportedReasonStats",
       "resolveDepPath",
       "resolveEffectiveContract",
       "resolveEffectiveContractWithDiags",
@@ -1733,6 +1736,9 @@
       "TsTypeRefSpan",
       "TsTypeRefs",
       "UnnamedExportMember",
+      "UnsupportedReasonChannel",
+      "UnsupportedReasonCount",
+      "UnsupportedReasonStats",
       "UnsupportedSyntaxRecord"
     ]
   }

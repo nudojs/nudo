@@ -1,6 +1,6 @@
 # Heap 写点与侧表清单（Phase 0/1 审计）
 
-> 状态：**审计清单（2026-12-17）**；配套报告型扫描器
+> 状态：**审计清单（2026-12-17；2026-12-18 侧表迁移后续）**；配套报告型扫描器
 > `node scripts/check-heap-write-points.mjs`（始终 exit 0，不是 CI 门禁）。
 > 事务模型与实施状态见 [`store-passing-evaluation.md`](./store-passing-evaluation.md)；
 > 仍有效限制见 [`limitations.md`](./limitations.md) 的 Fork 行。
@@ -31,12 +31,13 @@ node scripts/check-heap-write-points.mjs --json     # 结构化报告
   超过窗口而漏判）。
 - 已注册 codec：`registerHeapSideCodec({ name, … })`。
 
-2026-12-17 收尾审计后扫描摘要（数字随后续改动演进，以现场运行为准）：
-350 个非测试文件；176 个直接变异候选（root-field 98 / set-slot 57 /
-slot-mutation 21；73 个 nearby-barrier、96 个 no-nearby-barrier，排除已标记的
-事务内部文件）；219 个侧表写；61 个模块级 Weak 表声明（10 个 Weak 表模块带
-codec；另有 `builtins/invariants.ts` 用 symbol 属性侧表注册 codec，合计 15 个
-codec / 11 个模块；其余 51 个模块多为纯缓存/身份/转译缓存）。
+2026-12-18 续作后扫描摘要（随代码演进，以现场运行为准）：
+355 个非测试文件；184 个直接变异候选（root-field 103 / set-slot 57 /
+slot-mutation 24；78 个 nearby-barrier、95 个 no-nearby-barrier，另有 11 个
+事务内部候选不计入 nearby 统计）；244 个侧表写；63 个模块级 Weak 表声明（脚本按
+WeakMap 识别 14 个带 codec 模块；源内 `registerHeapSideCodec` 共 19 项 / 15 个
+owner 模块，含 `builtins/invariants.ts` 的 symbol 属性侧表；其余多为纯缓存/身份
+/转译缓存）。
 
 ## 2. 写屏障 API 与不变式
 
@@ -82,7 +83,7 @@ Map/Set 不走 `noteHeapWrite`：它们在 `collections.ts` 使用独立 per-arm
 （`beginCollectionFork` / `pushCollectionArm` / `popCollectionArm` /
 `endCollectionFork`），由 `$fork` / `$switch` 与 heap transaction 同步驱动。
 
-## 4. 已注册侧表 codec（15 项 / 11 模块）
+## 4. 已注册侧表 codec（19 项 / 15 个 owner 模块）
 
 | 模块 | codec | 备注 |
 |---|---|---|
@@ -96,31 +97,34 @@ Map/Set 不走 `noteHeapWrite`：它们在 `collections.ts` 使用独立 per-arm
 | `key/instance-id.ts` | `fresh-instance-id`、`external-source` | 默认相等合并；external 同时标记 shape |
 | `state/class-registry.ts` | `class-spec` | 默认相等合并 |
 | `objects.ts` | `null-proto`、`proto-table`、`instance-proto-table`、`user-fn-slot-owners` | 默认相等合并 |
-| `state/match-iter.ts` | `match-iter` | 自定义 `equal`：打包 match/template/user-iter/generator drain/deferred/replay/trigger/proxy 表；数组深拷贝，视图/闭包按引用 |
+| `state/match-iter.ts` | `match-iter` | 打包 match/template/user-iter/generator drain/deferred/replay/trigger/proxy 表；deferred 克隆+保守合并；分歧闭包/用户 iterable opaque guard |
+| `state/iter-transaction.ts` | `iter-fork-state` | iterator fork 记录映射 |
+| `state/promise-side.ts` | `promise-pending-waiters` | pending 态 + waiter 列表；分歧并集回调身份，不丢 waiter/不误判 settled |
+| `state/gen-suspend-side.ts` | `gen-suspend-tables` | 生成器挂起帧：clone timeline、join/禁用不安全重放；iter-managed 帧保留迭代事务结果 |
+| `state/iter-meta.ts` | `iter-meta` | `exactLen`/`rest`/`abstractSeqElem` 元数据 + copy 迁移；分歧 fail-closed |
 
 不注册 codec 的侧表分类（**残余边界**需按类判断）：
 
 - **独立 collection overlay**：`collections.ts` 的 `mapTables` / `setTables`
   （已有 arm overlay，不属于 heap codec）。
-- **未注册的可变/次级侧表（残余边界）**：
+- **仍未注册的次级/缓存型侧表**：
   - `state/class-registry.ts`：`fnParentNames`、`knownEmptyInstanceCtors`、
     `fnProtos`、`fnProtoObjs`；
   - `builtins/ctor.ts`：`builtinCtorByAbs`、`protoBrandByIdentity`、
     `protoBrandSpecs`；
   - `key/symbol-id.ts`：`symbolMeta`；
-  - `builtins/error/iterator.ts`：`exactLenTables`、`restTables`、
-    `abstractSeqElemTables`；
-  - `exec/runtime/async.ts`：`genSuspendTables`；
-  - `builtins/promise.ts`：`pendingPromiseWaiters`；
-  - `exec/runtime/containers/member.ts`：`hostFnFacades`、`genProtoByFn`、
-    `classMethodValues`；
+  - `exec/runtime/containers/member.ts`：`genProtoByFn`、`classMethodValues`；
   - `len-sharing.ts`：`domainShared`；
   - `exec/runtime/containers/obj.ts`：live-root 表（`liveContainers` /
     `liveCopyRoots`）。
-- **OPAQUE 闭包 / 共享缓存（已注册 codec 也有残余）**：`match-iter` codec 捕获/
-  恢复表项引用并对引用字段做相等比较，但 `GenIterView` 的 `drain`/`peek`
-  闭包、`genReplay`/`genTrigger` 闭包内部可变状态未深拷；`genProtoByFn` 的
-  lazy prototype brand 缓存（`member.ts`）是共享缓存，可能滞留臂内变异/引用。
+  已迁移：`pendingPromiseWaiters`（`state/promise-side.ts`）、`genSuspendTables`
+  （`state/gen-suspend-side.ts`）、`exactLenTables`/`restTables`/
+  `abstractSeqElemTables`（`state/iter-meta.ts`）；`match-iter` 的 OPAQUE 闭包改为
+  fail-closed guard/deep clone。
+- **OPAQUE 闭包 / 共享缓存（残余）**：直接 user iterator `.next()`/任意 host
+  closure 状态仍是 host-closure 边界（spread/for-of/`yield*` 路径已 fail-closed）；
+  进程全局 Promise 微任务队列不随 heap 事务回滚；`genProtoByFn` 的 lazy
+  prototype brand 缓存仍是共享缓存（可能滞留臂内变异/引用）。
 - **身份/共享簿记（不走值快照）**：`abs.ts` 的 `identityOwner` /
   `identityOwnerMore` / `brandOuter` / `brandOuterMore` / `identityTagged` /
   `sharedIdentityBrands`；写入时经 `noteInPlaceWrite` 做身份失效。
@@ -158,12 +162,17 @@ Map/Set 不走 `noteHeapWrite`：它们在 `collections.ts` 使用独立 per-arm
 之后的写）。逐文件人工分类口径为：①不可变派生/新建对象；②已有调用方 barrier
 覆盖；③事务/身份/缓存内部；④仍缺失 barrier 的就地写（需补 `noteHeapWrite`）。
 
-当前仍优先关注的是 **§4 的未注册/OPAQUE 侧表**，其次是用扫描器复核新增写点；
-不再把 `match-iter`、`url-live` 或 `narrow` 列为未覆盖项。扫描器输出仍可能列出
-`builtins/ctor.ts`、`builtins/error/iterator.ts`、`builtins/json.ts`、
+2026-12-18 后 codec 覆盖扩至 19 项（新增 `promise-pending-waiters`、
+`gen-suspend-tables`、`iter-meta`，并补齐 `iter-fork-state` 文档口径）；
+`pendingPromiseWaiters`/`genSuspendTables`/迭代器元数据表已不再属于未注册项。
+当前仍优先关注 §4 列出的未注册次级/缓存型表（无新增值语义 mutable 写点时按
+缓存/身份口径观察）以及扫描器标出的 `builtins/ctor.ts`、`builtins/json.ts`、
 `builtins/regexp.ts`、`exec/class/declare.ts`、`loop-widen.ts`、
-`template-object.ts`、`methods.ts`、`contract/ts-type-shape.ts` 等候选；
-其中哪些是共享写点（而非构造/缓存）需要人工判定并在后续改动时补屏障。
+`template-object.ts`、`methods.ts`、`contract/ts-type-shape.ts` 等候选；它们多数
+是新建输出/不可变派生/缓存，需人工判定并按需补屏障或归为接受边界。真实包
+per-reason 统计与 Phase 4 评估见 [`store-passing-evaluation.md`](./store-passing-evaluation.md)
+§1.4。不再把 `match-iter`、`url-live`、`promise-side`、`gen-suspend-side`、
+`iter-meta` 或 `narrow` 列为未覆盖项。
 
 ## 7. 机器可审更新流程
 

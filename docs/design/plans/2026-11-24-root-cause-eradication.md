@@ -619,8 +619,14 @@ C2 的收益是根除「未来新增的按值遍历器」这一类漏网点（Bu
   OPAQUE 迭代器/生成器经 `iter-transaction.ts` fork 臂捕获/恢复/合并；
   import 别名/形参共享模块值经顶层注入图写 observer 快照/恢复；宿主全局
   prototype 写与懒身份缓存已差分修复；单层逻辑赋值改原地槽窄化、死表/死
-  选项清理与 analyze/emit 矩阵测试已落地。后续仅余 `pendingPromiseWaiters`、
-  `yield*`/用户迭代器 OPAQUE 残留与真实包 per-reason 统计。
+  选项清理与 analyze/emit 矩阵测试已落地。**2026-12-18 续作**：新增
+  `unsupported-reason-stats.ts` + `scripts/scan-unsupported-reasons.ts`
+  （10 包/61 文件：12 local events / 0 fallback / 2 文件受影响、4 条去重
+  warning，仍支持 Phase 4 暂缓）；`pendingPromiseWaiters`/`genSuspendTables`/
+  迭代器元数据迁入 heap codec，`match-iter` 闭包/用户 iterable 分流 fail-closed
+  并深拷贝合并 `genDeferred`，`yield*`/用户迭代器 fork 回归补齐。剩余仅
+  直接 user `.next()`/宿主闭包、进程全局 Promise 微任务队列与未注册缓存型
+  次级表；Phase 4 相关统计见 `store-passing-evaluation.md` §1.4.1。
   **新残余（仍 unsound / 不在本口径内）**：写外层**词法绑定**的动态被调
   （`let g = c ? set : other`）、`.bind`、经参数传递的回调、对象别名
   （`const p = o; p.set()` 且被调写闭包变量）、`this.set()`、多级成员链、

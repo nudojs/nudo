@@ -110,6 +110,11 @@ export function registerIterForkState(val: Abs, hooks: IterForkHooks): void {
   recordByAbs.set(obj, rec);
 }
 
+/** True when `val` already has an iterator fork-state registration. */
+export function hasIterForkState(val: Abs | undefined): boolean {
+  return val !== undefined && recordByAbs.has(val as object);
+}
+
 /** Copy the shared state registration from `src` to an alias/copy `dst`. */
 export function copyIterForkState(src: Abs, dst: Abs): void {
   const rec = recordByAbs.get(src as object);

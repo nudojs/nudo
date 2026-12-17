@@ -47,6 +47,16 @@ import { $call } from "../call.ts";
 import { loopExitsAls } from "../../state/runtime-state.ts";
 import { softFrameActiveAls } from "../../state/exit-stacks.ts";
 import { genReturnAtOf, registerGenReturnAt } from "./gen-return-at.ts";
+import {
+  genSuspendFrameOf,
+  installGenSuspendFrame,
+  noteGenSuspendFrameWrite,
+  markGenSuspendFrameIterManaged,
+  type GenSuspendHooks,
+  type GenSuspendFrame,
+} from "../../state/gen-suspend-side.ts";
+
+export type { GenSuspendHooks } from "../../state/gen-suspend-side.ts";
 
 export function wrapPromiseAbs(inner: Abs): Abs {
   inner = asAbsVal(inner);
@@ -315,8 +325,8 @@ export function $asyncGen(genFn: () => Generator): Abs {
   // Bug 1126：体尚未 settle ⇒ promise 处于 **pending**（await 者登记 waiter，
   // 恢复点排到 settle 之后——原生口径）。pending 机制与 `Promise.all` 活通道
   // 聚合共用（`builtins/promise.ts` 的 pendingPromiseWaiters）。
-  registerPendingPromise(shape);
   const promise = markFreshInstance(abs(shape, undefined, undefined, "path"));
+  registerPendingPromise(promise);
   // 体的循环早退臂（loopExits）——与 $async 同口径并入 inner
   const localExits: Abs[] = [];
   // 本帧的 await 拒绝表（未被体内 catch 吸收者 → 结果 promise 的 rejected 通道）
@@ -375,6 +385,7 @@ function scheduleAsyncGenResume(
       // (catch 可吸收)——与 $await 同口径
       if (rejected !== undefined && live.inner.shape.k === "never") {
         if (live.unsettled === true) {
+          noteHeapWrite(promise);
           (promise.shape as LivePromiseShape).unsettled = true;
         }
         stepAsyncGen(it, promise, localExits, rejections, () =>
@@ -391,13 +402,14 @@ function scheduleAsyncGenResume(
       }
       if (live.unsettled === true) {
         // 悬挂：原生可能永不恢复 ⇒ 结果 promise 带 unsettled 面
+        noteHeapWrite(promise);
         (promise.shape as LivePromiseShape).unsettled = true;
       }
       stepAsyncGen(it, promise, localExits, rejections, () => it.next(live.inner));
     };
     if (isPendingPromiseShape(live)) {
       // Bug 1126：被等待的 promise 尚未 settle ⇒ 恢复点排到 **settle 之后**
-      onPromiseSettled(live, resume);
+      onPromiseSettled(operand, resume);
       return;
     }
     queuePromiseMicro(resume);
@@ -490,7 +502,7 @@ function settleAsyncGenValue(
     if (isPendingPromiseShape(vs)) {
       // Bug 1126：被采纳的 promise 尚未 settle ⇒ 本 promise 保持 pending，
       // settle 排到它 settle 之后（原生：async 体 return promise ⇒ 递归采纳）。
-      onPromiseSettled(vs, () =>
+      onPromiseSettled(v, () =>
         settleAsyncGenValue(promise, v, localExits, rejections, pendingJoined),
       );
       return;
@@ -504,7 +516,7 @@ function settleAsyncGenValue(
     if (rejected !== undefined) sh.rejected = rejected;
     if (vs.unsettled === true) sh.unsettled = true;
     promise.conf = confJoin(vs.inner.conf, "path");
-    flushPromiseWaiters(sh);
+    flushPromiseWaiters(promise);
     return;
   }
   const joined =
@@ -513,7 +525,7 @@ function settleAsyncGenValue(
   sh.inner = joined;
   if (pendingJoined !== undefined) sh.rejected = pendingJoined;
   promise.conf = confJoin(joined.conf, "path");
-  flushPromiseWaiters(sh);
+  flushPromiseWaiters(promise);
 }
 
 /**
@@ -556,7 +568,7 @@ function settleAsyncGen(
         : e.absValue;
     promise.conf = "path";
     // Bug 1126：settle ⇒ 冲刷 waiter（await 恢复点排到 settle 之后）
-    flushPromiseWaiters(sh);
+    flushPromiseWaiters(promise);
     return;
   }
   if (isNudoReturn(e)) {
@@ -566,7 +578,7 @@ function settleAsyncGen(
   // 宿主异常（引擎自身缺陷）：promise 不 settle（内层仍是占位符 unknown ⇒
   // fail-closed）。但**冲刷 waiter**——否则等待者永久悬挂（引擎不该因自身
   // 缺陷把整条 await 链挂死）；恢复者读到的是占位符 unknown（保守值）。
-  flushPromiseWaiters(sh);
+  flushPromiseWaiters(promise);
   throw e;
 }
 
@@ -773,18 +785,6 @@ const genDelegationStack: GenDelegation[][] = [];
  * `yield*` 委托三类形态下整帧 `enabled = false` ⇒ 严格回退到步骤 1 的
  * `join(事前, 事后)` 过近似，不产「自信的错值」。
  */
-export interface GenSuspendHooks {
-  /** 读取此刻全部外层自由写绑定的 Abs 快照（同一次捕获共享 memo） */
-  capture: () => Abs[];
-  /** 把某个挂起点的快照写回外层绑定 */
-  restore: (values: Abs[]) => void;
-}
-interface GenSuspendFrame {
-  hooks: GenSuspendHooks;
-  timeline: Abs[][];
-  enabled: boolean;
-  lastApplied: number;
-}
 /**
  * 体执行期间的帧栈（同步配对）。**每次 `collectGenBody` 都必须压一格**，
  * 无钩子时压 `undefined` 作隔离哨兵——否则嵌在外层生成器体里创建并消费的
@@ -792,8 +792,6 @@ interface GenSuspendFrame {
  * （`exec-generator-consumption` 的 inner `.return(77)` 钉住过该污染）。
  */
 const genSuspendStack: Array<GenSuspendFrame | undefined> = [];
-/** 生成器对象 → 帧（fresh 与全部别名共享同一帧） */
-const genSuspendTables = new WeakMap<object, GenSuspendFrame>();
 
 /**
  * A1 步骤 4 真挂起：宿主生成器 live 驱动的共享状态。
@@ -856,6 +854,7 @@ function noteGenEffectBoundary(): void {
 function noteGenSuspendPoint(count = 1): void {
   const f = genSuspendStack[genSuspendStack.length - 1];
   if (!f) return;
+  noteGenSuspendFrameWrite(f);
   const snap = f.hooks.capture();
   for (let i = 0; i < count; i++) f.timeline.push(snap);
 }
@@ -872,12 +871,14 @@ function noteGenSuspendPoint(count = 1): void {
  */
 function joinGenSuspendTerminal(g: Abs | undefined): void {
   if (!g) return;
-  const f = genSuspendTables.get(g as object);
+  const f = genSuspendFrameOf(g);
   if (!f || !f.enabled || f.timeline.length === 0) return;
   const term = f.timeline[f.timeline.length - 1]!;
   const cur = f.lastApplied > 0 ? f.timeline[f.lastApplied - 1] : undefined;
   const merged =
     cur === undefined ? term.slice() : term.map((v, i) => joinAbs(v, cur[i]!));
+  noteHeapWrite(g);
+  noteGenSuspendFrameWrite(f);
   f.lastApplied = f.timeline.length;
   f.hooks.restore(merged);
 }
@@ -885,8 +886,10 @@ function joinGenSuspendTerminal(g: Abs | undefined): void {
 /** 消费推进到第 k 个 yield：把外层绑定单调回放到该挂起点。 */
 function applyGenSuspend(g: Abs | undefined, k: number): void {
   if (!g || k <= 0) return;
-  const f = genSuspendTables.get(g as object);
+  const f = genSuspendFrameOf(g);
   if (!f || !f.enabled || k <= f.lastApplied || k > f.timeline.length) return;
+  noteHeapWrite(g);
+  noteGenSuspendFrameWrite(f);
   f.lastApplied = k;
   f.hooks.restore(f.timeline[k - 1]!);
 }
@@ -973,7 +976,7 @@ function makeGenObject(
     hostGen = liveState.factory();
     if (liveFrame) {
       livePre = liveFrame.hooks.capture();
-      if (genSelf) genSuspendTables.set(genSelf as object, liveFrame);
+      if (genSelf) installGenSuspendFrame(genSelf, liveFrame);
     }
   };
   const liveAdvanceOne = (): void => {
@@ -1019,7 +1022,10 @@ function makeGenObject(
     } else if (done) {
       liveFinished = true;
       retVal = liveFinalRet(asAbsVal(val));
-      if (liveFrame) liveFrame.timeline.push(liveFrame.hooks.capture());
+      if (liveFrame) {
+        noteGenSuspendFrameWrite(liveFrame);
+        liveFrame.timeline.push(liveFrame.hooks.capture());
+      }
     } else {
       const v = asAbsVal(val);
       full.push(v);
@@ -1146,7 +1152,7 @@ function makeGenObject(
 
   const genEnvHooks = (): GenSuspendHooks | undefined => {
     if (liveState) return liveState.hooks ?? liveFrame?.hooks;
-    return genSelf ? genSuspendTables.get(genSelf as object)?.hooks : undefined;
+    return genSelf ? genSuspendFrameOf(genSelf)?.hooks : undefined;
   };
   const captureGenEnv = (): Abs[] | undefined => genEnvHooks()?.capture();
   const restoreGenEnv = (env: Abs[] | undefined): void => {
@@ -1300,7 +1306,8 @@ function makeGenObject(
   };
 
   const captureEagerCursor = (): EagerCursor => {
-    const frame = genSelf ? genSuspendTables.get(genSelf as object) : undefined;
+    const frame = genSelf ? genSuspendFrameOf(genSelf) : undefined;
+    if (frame) markGenSuspendFrameIterManaged(frame);
     return {
       i: state.i,
       done: state.done,
@@ -1318,31 +1325,34 @@ function makeGenObject(
     live.length = 0;
     for (const x of c.liveArr) live.push(x);
     softSurfaced = c.softSurfaced;
-    const frame = genSelf ? genSuspendTables.get(genSelf as object) : undefined;
+    const frame = genSelf ? genSuspendFrameOf(genSelf) : undefined;
     if (frame) frame.lastApplied = c.lastApplied;
   };
-  const captureLiveCursor = (): LiveCursor => ({
-    i: state.i,
-    done: state.done,
-    poisoned: state.poisoned,
-    fullArr: [...full],
-    liveArr: [...live],
-    liveStarted,
-    liveFinished,
-    liveClosed,
-    liveRanAhead,
-    liveSeg,
-    softArr: liveSoft.map((x) => [...x]),
-    throwArr: [...liveThrow.entries()].map(([k, v]) => [k, v] as [number, Abs]),
-    surfaced: liveSurfaced,
-    livePre: livePre,
-    exits: [...liveExits],
-    ret: retVal,
-    lastApplied: liveFrame?.lastApplied ?? 0,
-    timeline: liveFrame ? liveFrame.timeline.map((x) => [...x]) : [],
-    env: captureGenEnv(),
-    hostGen: hostGen,
-  });
+  const captureLiveCursor = (): LiveCursor => {
+    if (liveFrame) markGenSuspendFrameIterManaged(liveFrame);
+    return {
+      i: state.i,
+      done: state.done,
+      poisoned: state.poisoned,
+      fullArr: [...full],
+      liveArr: [...live],
+      liveStarted,
+      liveFinished,
+      liveClosed,
+      liveRanAhead,
+      liveSeg,
+      softArr: liveSoft.map((x) => [...x]),
+      throwArr: [...liveThrow.entries()].map(([k, v]) => [k, v] as [number, Abs]),
+      surfaced: liveSurfaced,
+      livePre: livePre,
+      exits: [...liveExits],
+      ret: retVal,
+      lastApplied: liveFrame?.lastApplied ?? 0,
+      timeline: liveFrame ? liveFrame.timeline.map((x) => [...x]) : [],
+      env: captureGenEnv(),
+      hostGen: hostGen,
+    };
+  };
   const restoreLiveCursor = (c: LiveCursor): void => {
     state.i = c.i;
     state.done = c.done;
@@ -1390,7 +1400,7 @@ function makeGenObject(
     envTarget?: number;
     needsEffectSurface?: boolean;
   } => {
-    const frame = genSelf ? genSuspendTables.get(genSelf as object) : undefined;
+    const frame = genSelf ? genSuspendFrameOf(genSelf) : undefined;
     const withEnvTarget = (
       next: EagerCursor,
       targetK: number,
@@ -1804,6 +1814,7 @@ function makeGenObject(
 
   const genForkHooks: IterForkHooks = {
     capture(): unknown {
+      if (liveFrame) markGenSuspendFrameIterManaged(liveFrame);
       if (liveState) {
         if (genForkOpaque?.kind === "live") {
           const snap: LiveOpaqueSnap = {
@@ -1943,6 +1954,9 @@ function makeGenObject(
       return { diverged: false };
     },
     merge(statesRaw): unknown {
+      if (liveFrame) markGenSuspendFrameIterManaged(liveFrame);
+      const eagerFrame = genSelf ? genSuspendFrameOf(genSelf) : undefined;
+      if (eagerFrame) markGenSuspendFrameIterManaged(eagerFrame);
       if (liveState) {
         const cursors: LiveCursor[] = [];
         for (const raw of statesRaw) {
@@ -2052,7 +2066,7 @@ function makeGenObject(
       genNext: unknown,
       genElements: [...full],
     };
-    if (liveFrame) genSuspendTables.set(target as object, liveFrame);
+    if (liveFrame) installGenSuspendFrame(target, liveFrame);
   };
   const next = $fnVal([], (): Abs => {
     if (liveState) {
@@ -2268,7 +2282,7 @@ function makeGenObject(
     if (i <= 0 || state.poisoned) return undefined;
     const list = finals[i - 1];
     if (list === undefined || list.length === 0) return undefined;
-    const frame = genSelf ? genSuspendTables.get(genSelf as object) : undefined;
+    const frame = genSelf ? genSuspendFrameOf(genSelf) : undefined;
     // 无 hooks = 生成器体没有外层自由写（genOuterFreeWriteNames 为空）⇒
     // 不需要快照：finalizer 不可能改外层绑定，任何时刻执行都等价。
     if (frame === undefined) return list;
@@ -2597,7 +2611,7 @@ function makeGenObject(
       return genIterResult(v, true);
     }
     fireOnce();
-    const frame = genSuspendTables.get(g as object);
+    const frame = genSuspendFrameOf(g);
     // 无 frame = 体没有外层自由写（genOuterFreeWriteNames 为空）⇒ 不需要
     // 快照即可重放；frame 存在但被 sound 守卫禁用 ⇒ 回退 C。
     if (frame !== undefined && !frame.enabled) return undefined;
@@ -2615,6 +2629,8 @@ function makeGenObject(
     state.i = kk;
     // 终态 → 挂起点的回溯：时间轴是单调前进的，先归零再 apply
     if (frame) {
+      noteHeapWrite(g);
+      noteGenSuspendFrameWrite(frame);
       frame.lastApplied = 0;
       applyGenSuspend(genSelf, kk);
     }
@@ -2860,7 +2876,10 @@ function collectGenBody(
   // 已折回的外层绑定状态。生成器被 next() 耗尽 / 整体迭代时回放到这一格
   // ⇒ 既不会停在首个挂起点（wrong-exact），也不越过 sound 的 join。
   // 无钩子（frame === undefined）时零开销。
-  if (frame) frame.timeline.push(frame.hooks.capture());
+  if (frame) {
+    noteGenSuspendFrameWrite(frame);
+    frame.timeline.push(frame.hooks.capture());
+  }
   // Bug 99：早退臂并入终末值域（throw/token 路径上已推臂同样算数——
   // 返回路径可能已先于 throw 完成）
   const ret: Abs =
@@ -2930,7 +2949,7 @@ function collectGenBody(
     frame.enabled = false;
   }
   const emit = (gen: Abs): { gen: Abs; frame: GenSuspendFrame | undefined } => {
-    if (frame) genSuspendTables.set(gen as object, frame);
+    if (frame) installGenSuspendFrame(gen, frame);
     return { gen, frame };
   };
   let ctxs = ys.ctxs;
@@ -3070,8 +3089,11 @@ function mergeDeferredBody(shell: Abs, fresh: Abs): void {
   shell.conf = fresh.conf;
   shell.facets = fresh.facets;
   // A1 步骤 4：挂起点帧随 fresh 一起挂到每个别名（共享同一时间轴）。
-  const frame = genSuspendTables.get(fresh as object);
-  if (frame) genSuspendTables.set(shell as object, frame);
+  const frame = genSuspendFrameOf(fresh);
+  if (frame) {
+    if (iterForkArmActive()) markGenSuspendFrameIterManaged(frame);
+    installGenSuspendFrame(shell, frame);
+  }
   // ABS-13：returnAt 闭包属于 fresh 的状态（shell 的 ret 只是转发壳）——
   // 注册表随协议方法一起迁移，否则 $forOf 拿到 shell 的空体 returnAt ⇒
   // 恢复快照后又被 fresh 的「已 done」结局覆盖（f5b 曾退化为 false）。

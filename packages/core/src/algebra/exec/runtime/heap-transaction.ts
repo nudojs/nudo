@@ -48,6 +48,8 @@ import "../../state/class-registry.ts";
 import "./members.ts";
 import "./containers/member.ts";
 import "../../state/match-iter.ts";
+import "../../state/promise-side.ts";
+import "../../state/gen-suspend-side.ts";
 import "./url-live.ts";
 
 export { noteHeapWrite };

@@ -204,6 +204,14 @@ export {
   setSourceEscapeDeriver, type SourceEscapeDerivation, type SourceEscapeDeriver
 } from "./algebra/exec/run.ts";
 export {
+  type UnsupportedReasonChannel,
+  type UnsupportedReasonCount,
+  type UnsupportedReasonStats,
+  getUnsupportedReasonStats,
+  noteUnsupportedReason,
+  resetUnsupportedReasonStats,
+} from "./algebra/diagnostics/unsupported-reason-stats.ts";
+export {
   type ModuleInitCallThrow,
   setModuleInitThrowCollector,
 } from "./algebra/diagnostics/module-init.ts";

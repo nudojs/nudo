@@ -9,11 +9,52 @@
 import type { Abs } from "../abs.ts";
 import type { MayThrowEffect } from "../diagnostics/may-throw.ts";
 import { recordMayThrow } from "../diagnostics/may-throw.ts";
-import { getSlot } from "../objects.ts";
+import { getSlot, joinAbs } from "../objects.ts";
 import { NudoThrow } from "../diagnostics/nudo-throw.ts";
 import { noteHeapWrite } from "./heap-barrier.ts";
 import { HEAP_SIDE_ABSENT, registerHeapSideCodec } from "./heap-side-tables.ts";
-import { copyIterForkState, isIterForkDiverged } from "./iter-transaction.ts";
+import {
+  copyIterForkState,
+  hasIterForkState,
+  isIterForkDiverged,
+  iterForkArmActive,
+  noteIterTouch,
+  registerIterForkState,
+  type IterForkHooks,
+} from "./iter-transaction.ts";
+import {
+  copyIterMetaTables,
+  hasIterMetaTables,
+} from "./iter-meta.ts";
+
+/**
+ * Conservative guard for iterator side-table closures that cannot be
+ * snapshotted (manually registered drain/deferred/replay views): once touched
+ * in a fork arm the iterator becomes permanently opaque instead of letting
+ * shared closure state leak into sibling arms.
+ */
+const OPAQUE_ITER_HOOKS: IterForkHooks = {
+  capture: () => undefined,
+  restore: () => {},
+  equal: (a, b) => Object.is(a, b),
+  merge: () => undefined,
+  canRestore: () => false,
+  irreversible: true,
+  failClosed: () => {},
+  opaqueInfo: () => ({ diverged: true }),
+};
+
+function ensureOpaqueIterGuard(val: Abs): void {
+  if (!hasIterForkState(val)) registerIterForkState(val, OPAQUE_ITER_HOOKS);
+}
+
+/** User iterable/iterator state may live in opaque host closures; consuming it
+ * in a fork arm cannot be snapshotted, so mark it fail-closed conservatively. */
+function markUserIterOpaque(val: Abs): void {
+  if (!iterForkArmActive()) return;
+  ensureOpaqueIterGuard(val);
+  noteIterTouch(val);
+}
 
 const tables = new WeakMap<object, Abs[]>();
 
@@ -47,6 +88,7 @@ const userIterTables = new WeakMap<object, Abs>();
 
 export function registerUserIter(val: Abs, iter: Abs): void {
   if (userIterTables.get(val as object) === iter) return;
+  markUserIterOpaque(val);
   noteHeapWrite(val);
   userIterTables.set(val as object, iter);
 }
@@ -64,6 +106,7 @@ const userIterLenTables = new WeakMap<object, number>();
 
 export function registerUserIterLen(val: Abs, len: number | undefined): void {
   if (userIterLenTables.get(val as object) === len) return;
+  markUserIterOpaque(val);
   noteHeapWrite(val);
   if (len === undefined) userIterLenTables.delete(val as object);
   else userIterLenTables.set(val as object, len);
@@ -114,6 +157,7 @@ const genTriggerAliases = new WeakMap<object, Abs[]>();
 /** 登记「该跑了」触发器（模块间可用，不进 barrel）。幂等由 fireGenTrigger 保证。 */
 export function registerGenTrigger(val: Abs, trigger: (target: Abs, forDrain?: boolean) => void): void {
   if (genTriggerTables.get(val as object) === trigger) return;
+  ensureOpaqueIterGuard(val);
   noteHeapWrite(val);
   genTriggerTables.set(val as object, trigger);
   const list = genTriggerAliases.get(trigger as object) ?? [];
@@ -129,6 +173,9 @@ export function registerGenTrigger(val: Abs, trigger: (target: Abs, forDrain?: b
 export function fireGenTrigger(a: Abs, forDrain = false): void {
   const fn = genTriggerTables.get(a as object);
   if (!fn) return;
+  if (isIterForkDiverged(a)) return;
+  noteIterTouch(a);
+  if (isIterForkDiverged(a)) return;
   noteHeapWrite(a);
   genTriggerTables.delete(a as object);
   fn(a, forDrain);
@@ -137,6 +184,9 @@ export function fireGenTrigger(a: Abs, forDrain = false): void {
   const aliases = genTriggerAliases.get(fn as object) ?? [];
   for (const other of aliases) {
     if (other === a || !genTriggerTables.has(other as object)) continue;
+    if (isIterForkDiverged(other)) continue;
+    noteIterTouch(other);
+    if (isIterForkDiverged(other)) continue;
     noteHeapWrite(other);
     genTriggerTables.delete(other as object);
     fn(other, forDrain);
@@ -178,13 +228,22 @@ const genDrainTables = new WeakMap<object, GenIterView>();
 
 export function registerGenDrain(val: Abs, view: GenIterView): void {
   if (genDrainTables.get(val as object) === view) return;
+  ensureOpaqueIterGuard(val);
   noteHeapWrite(val);
   genDrainTables.set(val as object, view);
 }
 
+/** Capture the arm baseline before invoking a drain/peek closure; returns false
+ * when the iterator is (or becomes) opaque/fail-closed. */
+function touchDrainable(a: Abs): boolean {
+  if (isIterForkDiverged(a)) return false;
+  noteIterTouch(a);
+  return !isIterForkDiverged(a);
+}
+
 export function drainGenElements(a: Abs): Abs[] | undefined {
   fireGenTrigger(a);
-  if (isIterForkDiverged(a)) return undefined;
+  if (!touchDrainable(a)) return undefined;
   const d = genDrainTables.get(a as object);
   return d ? d.drain() : undefined;
 }
@@ -192,7 +251,7 @@ export function drainGenElements(a: Abs): Abs[] | undefined {
 /** 消费视图整体读取（R1b）：drain 前后皆可读——exact 是构造期静态事实。 */
 export function genDrainViewOf(a: Abs): GenIterView | undefined {
   fireGenTrigger(a);
-  if (isIterForkDiverged(a)) return undefined;
+  if (!touchDrainable(a)) return undefined;
   return genDrainTables.get(a as object);
 }
 
@@ -200,7 +259,7 @@ export function genDrainViewOf(a: Abs): GenIterView | undefined {
  *  live 视图读（解构 `const [a] = it` 在部分消费后取当前位元素）。 */
 export function peekGenElement(a: Abs, i: number): Abs | undefined {
   fireGenTrigger(a);
-  if (isIterForkDiverged(a)) return undefined;
+  if (!touchDrainable(a)) return undefined;
   const d = genDrainTables.get(a as object);
   return d ? d.peek(i) : undefined;
 }
@@ -208,14 +267,14 @@ export function peekGenElement(a: Abs, i: number): Abs | undefined {
 /** 生成器对象消费位判定（$idx 分派） */
 export function hasGenView(a: Abs): boolean {
   fireGenTrigger(a);
-  if (isIterForkDiverged(a)) return false;
+  if (!touchDrainable(a)) return false;
   return genDrainTables.has(a as object);
 }
 
 /** 消费位剩余快照（不推进）——$idx 抽象下标 join 用 */
 export function peekAllGenElements(a: Abs): Abs[] {
   fireGenTrigger(a);
-  if (isIterForkDiverged(a)) return [];
+  if (!touchDrainable(a)) return [];
   const d = genDrainTables.get(a as object);
   return d ? d.peekAll() : [];
 }
@@ -240,12 +299,14 @@ const genDeferredTables = new WeakMap<object, GenDeferred>();
 const genReplayTables = new WeakMap<object, () => void>();
 export function registerGenReplay(val: Abs, replay: () => void): void {
   if (genReplayTables.get(val as object) === replay) return;
+  ensureOpaqueIterGuard(val);
   noteHeapWrite(val);
   genReplayTables.set(val as object, replay);
 }
 
 export function registerGenDeferred(val: Abs, deferred: GenDeferred): void {
   if (genDeferredTables.get(val as object) === deferred) return;
+  ensureOpaqueIterGuard(val);
   noteHeapWrite(val);
   genDeferredTables.set(val as object, deferred);
 }
@@ -347,30 +408,40 @@ export function proxyTrapOf(
 export function copyMatchIterTables(src: Abs, dst: Abs): void {
   const s = src as object;
   const d = dst as object;
+  const any =
+    hasIterForkState(src) ||
+    hasIterMetaTables(src) ||
+    tables.has(s) ||
+    tplIterTables.has(s) ||
+    userIterTables.has(s) ||
+    userIterLenTables.has(s) ||
+    genIterTables.has(s) ||
+    genDrainTables.has(s) ||
+    genDeferredTables.has(s) ||
+    genReplayTables.has(s) ||
+    genTriggerTables.has(s) ||
+    proxyTables.has(s);
+  if (any) noteHeapWrite(dst);
   copyIterForkState(src, dst);
-  let noted = false;
-  const mark = (): void => {
-    if (noted) return;
-    noted = true;
-    noteHeapWrite(dst);
-  };
-  if (tables.has(s)) { mark(); tables.set(d, tables.get(s)!); }
-  if (tplIterTables.has(s)) { mark(); tplIterTables.set(d, tplIterTables.get(s)!); }
-  if (userIterTables.has(s)) { mark(); userIterTables.set(d, userIterTables.get(s)!); }
-  if (userIterLenTables.has(s)) { mark(); userIterLenTables.set(d, userIterLenTables.get(s)!); }
-  if (genIterTables.has(s)) { mark(); genIterTables.set(d, genIterTables.get(s)!); }
-  if (genDrainTables.has(s)) { mark(); genDrainTables.set(d, genDrainTables.get(s)!); }
-  if (genDeferredTables.has(s)) { mark(); genDeferredTables.set(d, genDeferredTables.get(s)!); }
-  if (genReplayTables.has(s)) { mark(); genReplayTables.set(d, genReplayTables.get(s)!); }
+  copyIterMetaTables(src, dst);
+  if (tables.has(s)) tables.set(d, tables.get(s)!);
+  if (tplIterTables.has(s)) tplIterTables.set(d, tplIterTables.get(s)!);
+  if (userIterTables.has(s)) userIterTables.set(d, userIterTables.get(s)!);
+  if (userIterLenTables.has(s)) userIterLenTables.set(d, userIterLenTables.get(s)!);
+  if (genIterTables.has(s)) genIterTables.set(d, genIterTables.get(s)!);
+  if (genDrainTables.has(s)) genDrainTables.set(d, genDrainTables.get(s)!);
+  if (genDeferredTables.has(s)) {
+    genDeferredTables.set(d, cloneDeferred(genDeferredTables.get(s)!));
+  }
+  if (genReplayTables.has(s)) genReplayTables.set(d, genReplayTables.get(s)!);
   // A1 步骤 2 骨架：待触发的延迟体随副本迁移（触发按身份独立、幂等）。
   if (genTriggerTables.has(s)) {
-    mark();
     const fn = genTriggerTables.get(s)!;
     genTriggerTables.set(d, fn);
     const list = genTriggerAliases.get(fn as object);
     if (list) list.push(dst);
   }
-  if (proxyTables.has(s)) { mark(); proxyTables.set(d, proxyTables.get(s)!); }
+  if (proxyTables.has(s)) proxyTables.set(d, proxyTables.get(s)!);
 }
 
 type MatchIterSideState = {
@@ -410,6 +481,120 @@ function absentArrayEq(a: Abs[] | undefined, b: Abs[] | undefined): boolean {
   return true;
 }
 
+function effectEqual(a: MayThrowEffect, b: MayThrowEffect): boolean {
+  if (a === b) return true;
+  return (
+    a.kind === b.kind &&
+    a.cause === b.cause &&
+    a.recv === b.recv &&
+    a.name === b.name &&
+    a.asyncBody === b.asyncBody &&
+    a.line === b.line &&
+    a.column === b.column
+  );
+}
+
+function effectsEqual(a: MayThrowEffect[], b: MayThrowEffect[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (!effectEqual(a[i]!, b[i]!)) return false;
+  return true;
+}
+
+function cloneDeferred(d: GenDeferred): GenDeferred {
+  const out: GenDeferred = { throw: d.throw, soft: d.soft.slice() };
+  if (d.effectTimeline !== undefined) {
+    out.effectTimeline = d.effectTimeline.map((list) => list.slice());
+  }
+  if (d.throwAt !== undefined) out.throwAt = d.throwAt;
+  return out;
+}
+
+function deferredEqual(a: GenDeferred | undefined, b: GenDeferred | undefined): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  if (a.throw !== b.throw || a.throwAt !== b.throwAt) return false;
+  if (!effectsEqual(a.soft, b.soft)) return false;
+  const at = a.effectTimeline;
+  const bt = b.effectTimeline;
+  if (at === bt) return true;
+  if (!at || !bt || at.length !== bt.length) return false;
+  for (let i = 0; i < at.length; i++) {
+    if (!effectsEqual(at[i]!, bt[i]!)) return false;
+  }
+  return true;
+}
+
+function deferredThrowEffect(a: Abs): MayThrowEffect {
+  if (a.shape.k === "brand") {
+    return { kind: a.shape.name, cause: "fork-diverged generator deferred throw" };
+  }
+  if (a.shape.k === "sum") {
+    const names = a.shape.members.map((m) => (m.shape.k === "brand" ? m.shape.name : "Error"));
+    return {
+      kind: [...new Set(names)].sort().join("|") || "Error",
+      cause: "fork-diverged generator deferred throw",
+    };
+  }
+  return { kind: "Error", cause: "fork-diverged generator deferred throw" };
+}
+
+function mergeDeferredStates(defs: Array<GenDeferred | undefined>): GenDeferred | undefined {
+  const present = defs.filter((d): d is GenDeferred => d !== undefined);
+  if (present.length === 0) return undefined;
+  if (
+    present.length === defs.length &&
+    present.every((d) => deferredEqual(d, present[0]))
+  ) {
+    return cloneDeferred(present[0]!);
+  }
+  const soft: MayThrowEffect[] = [];
+  const addEffect = (e: MayThrowEffect): void => {
+    if (!soft.some((x) => effectEqual(x, e))) soft.push(e);
+  };
+  const allTimeline = present.every((d) => d.effectTimeline !== undefined);
+  let effectTimeline: MayThrowEffect[][] | undefined;
+  if (allTimeline) {
+    const maxLen = Math.max(...present.map((d) => d.effectTimeline!.length));
+    effectTimeline = [];
+    for (let i = 0; i < maxLen; i++) {
+      const seg: MayThrowEffect[] = [];
+      for (const d of present) {
+        const list = d.effectTimeline![i];
+        if (!list) continue;
+        for (const e of list) if (!seg.some((x) => effectEqual(x, e))) seg.push(e);
+      }
+      effectTimeline.push(seg);
+    }
+    for (const d of present) for (const e of d.soft) addEffect(e);
+  } else {
+    for (const d of present) {
+      for (const e of d.soft) addEffect(e);
+      if (d.effectTimeline) {
+        for (const list of d.effectTimeline) for (const e of list) addEffect(e);
+      }
+    }
+  }
+  let throwAbs: Abs | undefined;
+  let throwAt: number | undefined;
+  if (defs.every((d) => d !== undefined) && present.every((d) => d.throw !== undefined)) {
+    throwAbs = present.every((d) => d.throw === present[0]!.throw)
+      ? present[0]!.throw
+      : present.map((d) => d.throw!).reduce((a, b) => joinAbs(a, b));
+    if (present.every((d) => d.throwAt === present[0]!.throwAt)) {
+      throwAt = present[0]!.throwAt;
+    }
+  } else {
+    // At least one arm does not throw after the merge point: record may-throw
+    // instead of a definite throw (fail closed).
+    for (const t of present) if (t.throw !== undefined) addEffect(deferredThrowEffect(t.throw));
+  }
+  const out: GenDeferred = { throw: throwAbs, soft };
+  if (effectTimeline !== undefined) out.effectTimeline = effectTimeline;
+  if (throwAt !== undefined) out.throwAt = throwAt;
+  return out;
+}
+
 function matchIterSideEqual(a: unknown, b: unknown): boolean {
   if (a === b) return true;
   if (a === HEAP_SIDE_ABSENT || b === HEAP_SIDE_ABSENT || !a || !b) return false;
@@ -422,7 +607,7 @@ function matchIterSideEqual(a: unknown, b: unknown): boolean {
     x.userIter === y.userIter &&
     x.userIterLen === y.userIterLen &&
     x.genDrain === y.genDrain &&
-    x.genDeferred === y.genDeferred &&
+    deferredEqual(x.genDeferred, y.genDeferred) &&
     x.genReplay === y.genReplay &&
     x.trigger === y.trigger &&
     x.proxy === y.proxy
@@ -448,7 +633,7 @@ registerHeapSideCodec({
     const genDrain = genDrainTables.get(s);
     if (genDrain) { state.genDrain = genDrain; any = true; }
     const genDeferred = genDeferredTables.get(s);
-    if (genDeferred) { state.genDeferred = genDeferred; any = true; }
+    if (genDeferred) { state.genDeferred = cloneDeferred(genDeferred); any = true; }
     const genReplay = genReplayTables.get(s);
     if (genReplay) { state.genReplay = genReplay; any = true; }
     const trigger = genTriggerTables.get(s);
@@ -481,7 +666,7 @@ registerHeapSideCodec({
     if (st.userIterLen !== undefined) userIterLenTables.set(s, st.userIterLen);
     if (st.gen) genIterTables.set(s, st.gen.slice());
     if (st.genDrain) genDrainTables.set(s, st.genDrain);
-    if (st.genDeferred) genDeferredTables.set(s, st.genDeferred);
+    if (st.genDeferred) genDeferredTables.set(s, cloneDeferred(st.genDeferred));
     if (st.genReplay) genReplayTables.set(s, st.genReplay);
     if (st.trigger) {
       genTriggerTables.set(s, st.trigger);
@@ -490,7 +675,67 @@ registerHeapSideCodec({
     if (st.proxy) proxyTables.set(s, st.proxy);
   },
   equal: matchIterSideEqual,
+  merge(states, baseline) {
+    const first = states[0] ?? HEAP_SIDE_ABSENT;
+    if (states.every((s) => matchIterSideEqual(s, first))) return first;
+    const arms = states.map((s) =>
+      s === HEAP_SIDE_ABSENT || s === undefined ? ({} as MatchIterSideState) : (s as MatchIterSideState),
+    );
+    const base =
+      baseline !== HEAP_SIDE_ABSENT && baseline !== undefined
+        ? (baseline as MatchIterSideState)
+        : undefined;
+    // Preserve the conservative baseline for closure-backed/static tables;
+    // genDeferred is data and can be merged structurally (effectTimeline /
+    // throwAt included) so deferred throws/effects are not silently lost.
+    const out: MatchIterSideState = {};
+    if (base) {
+      if (base.match) out.match = base.match.slice();
+      if (base.tpl) out.tpl = base.tpl.slice();
+      if (base.userIter) out.userIter = base.userIter;
+      if (base.userIterLen !== undefined) out.userIterLen = base.userIterLen;
+      if (base.gen) out.gen = base.gen.slice();
+      if (base.genDrain) out.genDrain = base.genDrain;
+      if (base.genDeferred) out.genDeferred = cloneDeferred(base.genDeferred);
+      if (base.genReplay) out.genReplay = base.genReplay;
+      if (base.trigger) out.trigger = base.trigger;
+      if (base.proxy) out.proxy = base.proxy;
+    }
+    if (arms.some((a) => a.genDeferred !== undefined)) {
+      const merged = mergeDeferredStates(arms.map((a) => a.genDeferred));
+      if (merged !== undefined) out.genDeferred = merged;
+      else delete out.genDeferred;
+    }
+    return Object.keys(out).length > 0 ? out : HEAP_SIDE_ABSENT;
+  },
 });
+
+function recordDeferredConservative(d: GenDeferred): void {
+  for (const e of d.soft) recordMayThrow(e);
+  if (d.effectTimeline) {
+    for (const list of d.effectTimeline) {
+      for (const e of list) recordMayThrow(e);
+    }
+  }
+  if (d.throw !== undefined) recordMayThrow(deferredThrowEffect(d.throw));
+}
+
+/** Diverged fork arms can only reach a closure-backed replay through an
+ * untracked shared state; fail closed (may-throw over-approximation instead of
+ * a definite throw/mutation leak). */
+function recordDivergedReplay(a: Abs): void {
+  const d = genDeferredTables.get(a as object);
+  if (d) {
+    recordDeferredConservative(d);
+    return;
+  }
+  if (genReplayTables.has(a as object)) {
+    recordMayThrow({
+      kind: "Error",
+      cause: "fork-diverged generator replay may throw or surface deferred effects",
+    });
+  }
+}
 
 /** 消费点重放（Bug 34）：迭代路径（for-of / spread / yield* / 解构 /
  *  Array.from）触达即——soft 效果重记进当前帧（gate 面：`yield* x`
@@ -498,8 +743,19 @@ registerHeapSideCodec({
  *  NudoThrow（迭代截断点）。仅构造不消费不重放（Bug 58 口径保持）。 */
 export function replayGenDeferred(a: Abs): void {
   fireGenTrigger(a);
+  if (isIterForkDiverged(a)) {
+    recordDivergedReplay(a);
+    return;
+  }
   const liveReplay = genReplayTables.get(a as object);
-  if (liveReplay) liveReplay();
+  if (liveReplay) {
+    noteIterTouch(a);
+    if (isIterForkDiverged(a)) {
+      recordDivergedReplay(a);
+      return;
+    }
+    liveReplay();
+  }
   const d = genDeferredTables.get(a as object);
   if (!d) return;
   for (const e of d.soft) recordMayThrow(e);

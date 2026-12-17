@@ -31,6 +31,7 @@
     "verify:examples": "bash scripts/verify-examples.sh",
     "verify:docs": "bash scripts/verify-doc-examples.sh",
     "verify:links": "node scripts/verify-readme-links.mjs",
+    "stats:unsupported": "tsx scripts/scan-unsupported-reasons.ts",
     "docs:dev": "pnpm --filter website run start",
     "docs:dev:zh": "pnpm --filter website run start:zh",
     "docs:build": "pnpm --filter website run build",
