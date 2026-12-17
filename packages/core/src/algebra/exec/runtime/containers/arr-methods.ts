@@ -43,6 +43,7 @@ import {
 } from "../../../state/runtime-state.ts";
 import { NudoSilentWrite } from "../../../state/runtime-state.ts";
 import { invalidateLenTerm, tupleWidenElement } from "./tuple-view.ts";
+import { noteHeapWrite } from "../../../state/heap-barrier.ts";
 
 import { ARR_MUTATORS } from "../../method-names.ts";
 
@@ -658,6 +659,7 @@ function mutateArrayLike(arr: Abs, method: string, args: Abs[]): Abs {
   const slots = shape.slots;
   const len = arrayLikeLengthOf(slots);
   if (len === undefined) return arr;
+  noteHeapWrite(arr);
   const vals = args.map((a) => asAbsVal(a));
   const readIdx = (i: number): Abs | undefined => getSlot(slots, String(i))?.value;
   const writeIdx = (i: number, v: Abs): void => {

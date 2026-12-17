@@ -107,12 +107,16 @@ function packSrcOf(names: readonly string[], opts: TranspileOptions): string {
   const memo = internalTmpName("__packCopyMemo", opts);
   // 键是用户的绑定名：`__proto__` 必须走计算键（带引号的 "__proto__": <Abs> 在
   // 宿主对象字面量里是原型 setter ⇒ 该绑定从 pack 表丢键，解包读回 Object.prototype）
-  return `((${memo}) => $obj({ ${names.map((n) => `${quotedObjectKey(n)}: $copy(${n}, ${memo})`).join(", ")} }))(new WeakMap())`;
+  // Phase 2：惰性 COW 快照（浅视图 + 写时物化），不再每个边界深拷贝整图。
+  return `((${memo}) => $obj({ ${names.map((n) => `${quotedObjectKey(n)}: $snap(${n}, ${memo})`).join(", ")} }))(new WeakMap())`;
 }
 
-/** 循环 unpack 源：从 pack 槽逐名读回（不复制——pack 已是本轮私有副本）。 */
-function unpackSrcOf(names: readonly string[]): string {
-  return `(__lp) => { ${names.map((n) => `${n} = $get(__lp, ${JSON.stringify(n)});`).join(" ")} }`;
+/** 循环 unpack 源：从 pack 槽逐名读回。pack 值是快照/join 结果，写回活绑定
+ * 前用共享 memo 深拷贝一次（保持别名身份，并避免活绑定后续就地写污染
+ * exitJoin/leaf 快照）。 */
+function unpackSrcOf(names: readonly string[], opts: TranspileOptions): string {
+  const memo = internalTmpName("__unpackCopyMemo", opts);
+  return `(__lp) => { const ${memo} = new WeakMap(); ${names.map((n) => `${n} = $copy($get(__lp, ${JSON.stringify(n)}), ${memo});`).join(" ")} }`;
 }
 
 /**
@@ -448,7 +452,7 @@ function emitForStatementInner(
     const loopGuards = loopBodyGuardsOf(stmt.test, bodyLocalDecls, bodyWrites, undefined, undefinedIsIntrinsicOf(opts));
     const bodyNarrowed = narrowLoopBody(bodyStmts, loopGuards, depth + 1, names);
     const packSrc = names.length === 0 ? null : packSrcOf(names, opts);
-    const unpackSrc = names.length === 0 ? null : unpackSrcOf(names);
+    const unpackSrc = names.length === 0 ? null : unpackSrcOf(names, opts);
     const optsSrc = (() => {
       const extra = [
         opts.loopLabel ? `label: ${JSON.stringify(opts.loopLabel)}` : "",
@@ -553,7 +557,7 @@ function emitForStatementInner(
   );
   const bodyNarrowed = narrowLoopBody(bodyStmts, loopGuards, depth + 1, names);
   const packSrc = names.length === 0 ? null : packSrcOf(names, opts);
-  const unpackSrc = names.length === 0 ? null : unpackSrcOf(names);
+  const unpackSrc = names.length === 0 ? null : unpackSrcOf(names, opts);
   // Bug 228：循环变量（状态线程形参 initName）在体里是**形参槽**——体对它的
   // 写在 continue 抛出信号时随信号丢失（$for 拿不到「体退出瞬间的值」）。
   // 原生：for (let i…) 每轮绑定独立，continue 前的 `i = 5` 写进本轮绑定
@@ -835,7 +839,7 @@ function emitForInStatementInner(
       ? tailOpts
         ? `, { ${tailOpts} }`
         : ""
-      : `, { pack: () => ${packSrcOf(names, opts)}, unpack: ${unpackSrcOf(names)}${tailOpts ? `, ${tailOpts}` : ""} }`;
+      : `, { pack: () => ${packSrcOf(names, opts)}, unpack: ${unpackSrcOf(names, opts)}${tailOpts ? `, ${tailOpts}` : ""} }`;
   return [
     ...recvPre,
     // Bug 201：`for await` 的挂起门——原生每轮一个 await；引擎既有建模
@@ -921,7 +925,7 @@ function emitWhileStatementInner(
     ].join("\n");
   }
   const packSrc = packSrcOf(names, opts);
-  const unpackSrc = unpackSrcOf(names);
+  const unpackSrc = unpackSrcOf(names, opts);
   return [
     `${pad}// while → $whileSeq (instrumented bindings: ${names.join(", ")})`,
     `${pad}$whileSeq(() => ${test}, () => {`,
@@ -975,7 +979,7 @@ function emitDoWhileStatementInner(
   const loopGuards = loopBodyGuardsOf(stmt.test, bodyLocalDecls, bodyWrites, undefined, undefinedIsIntrinsicOf(opts));
   const innerBody = narrowLoopBody(bodyStmts, loopGuards, depth, names);
   const packSrc = names.length === 0 ? null : packSrcOf(names, opts);
-  const unpackSrc = names.length === 0 ? null : unpackSrcOf(names);
+  const unpackSrc = names.length === 0 ? null : unpackSrcOf(names, opts);
   // 恒真测试（`do … while (true)`）与 while / for 同口径：首轮恒真，后续轮次
   // 也恒真 ⇒ 体里的抽象出口不该把体拖到具体硬上限（同 vacuousTest 契约）。
   const dwForever = isConstantTrueTest(stmt.test);

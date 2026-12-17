@@ -34,6 +34,8 @@ import { proxyPartsOf, proxyTrapOf } from "../../state/match-iter.ts";
 // 族 57 · 第 6 条 ②：符号键的**槽寻址键**（well-known → "@@X"；用户符号 →
 // "@@sym#<身份 id>"）——普通对象面的符号槽寻址单一事实源（片 W7 建）。
 import { symbolSlotKeyOf } from "./containers/symbol-slot.ts";
+import { noteHeapWrite } from "../../state/heap-barrier.ts";
+import { HEAP_SIDE_ABSENT, registerHeapSideCodec } from "../../state/heap-side-tables.ts";
 // 宿主函数的用户槽写目标（稳定门面；delete 与 $set 写臂 / 读回落同一张槽面）：
 // 与下方 guarded-entry 同属既有成环面，引用全在函数体内延迟解引用。
 import { hostFnWriteTarget } from "./containers/host-fn-write.ts";
@@ -587,8 +589,21 @@ export function brandHasProtoMember(
  */
 const replacedProtoTable = new WeakMap<object, Abs | null>();
 
+registerHeapSideCodec({
+  name: "replaced-proto",
+  capture(target) {
+    const hit = replacedProtoTable.get(target as object);
+    return hit !== undefined ? hit : HEAP_SIDE_ABSENT;
+  },
+  restore(target, state) {
+    if (state === HEAP_SIDE_ABSENT) replacedProtoTable.delete(target as object);
+    else replacedProtoTable.set(target as object, state as Abs | null);
+  },
+});
+
 /** 记 brand 接收者运行期换成的原型（null = 原型被置空） */
 export function setReplacedProto(o: Abs, proto: Abs | null): void {
+  noteHeapWrite(o);
   replacedProtoTable.set(o as object, proto);
 }
 
@@ -1850,6 +1865,7 @@ function delInner(o: Abs, key: Abs): Abs {
     if (!getSlot(o.shape.slots, keyStr) && !lookupObjAccessor(o, keyStr)) return o; // 无此槽且无访问器：no-op
     // 就地删槽（引用语义：别名同步）；identity 不变故侧表免迁移，
     // 对象字面量自有访问器随键删除（原生 own accessor 是自有属性）
+    noteHeapWrite(o);
     delete o.shape.slots[keyStr];
     const am = accessorTable.get(o);
     if (am) {
@@ -1870,6 +1886,7 @@ function delInner(o: Abs, key: Abs): Abs {
     if (getPropFlags(o)?.get(keyStr)?.configurable === false) throwStrictWrite();
     if (o.shape.slots === undefined || !getSlot(o.shape.slots, keyStr)) return o;
     // 就地删槽（引用语义：别名同步；const 绑定的函数表达式不重绑）
+    noteHeapWrite(o);
     delete o.shape.slots[keyStr];
     clearStaleTermPred(o);
     return o;
@@ -1877,6 +1894,7 @@ function delInner(o: Abs, key: Abs): Abs {
   if (o.shape.k === "tuple") {
     const idx = canonicalArrayIndex(keyStr);
     if (idx === undefined || idx >= o.shape.elements.length) return o; // 越界 delete 不影响数组
+    noteHeapWrite(o);
     o.shape.elements[idx] = $lit(undefined);
     if (!o.shape.holes) o.shape.holes = [];
     if (!o.shape.holes.includes(idx)) o.shape.holes.push(idx);
@@ -1884,6 +1902,7 @@ function delInner(o: Abs, key: Abs): Abs {
     return o;
   }
   if (o.shape.k === "arr") {
+    noteHeapWrite(o);
     o.shape = {
       k: "arr",
       element: joinAbs(o.shape.element, $lit(undefined)),

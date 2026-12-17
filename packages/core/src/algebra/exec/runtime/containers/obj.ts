@@ -2,7 +2,9 @@
  * 对象构造/展开/rest 与容器快照：$obj/$setProto/$spread/$objRest/$copy。
  *
  * Invariants:
- * - $copy 是 fork/switch/循环 pack 的状态分离机制：所有可挂侧表的形状
+ * - $copy 是兼容的独立深快照 API（Phase 2 起 fork/switch 基线/臂恢复改走
+ *   事务浅引用，循环 pack/生成器 capture 走惰性 COW `$snap`；$copy 仍用于
+ *   逃逸臂值、循环 unpack、生成器 restore 与实参复制）：所有可挂侧表的形状
  *   （extState/propFlags/accessorTable/nullProto/matchIter）必须随快照
  *   迁移，副本丢失侧表 = 臂内写不再硬抛 / 延迟异常静默丢弃。
  * - fn 形状同样是可扩展对象：expando 槽面（含 optionalParams/ctor/类型
@@ -66,6 +68,8 @@ import { migrateAccessors, accessorTable } from "../../../accessors.ts";
 import { copyMatchIterTables } from "../../../state/match-iter.ts";
 import { slotKeyOfSymbolAbs } from "../symbol-key.ts";
 import { setAbsCopyRuntime } from "./copy-hook.ts";
+import { noteHeapBorn } from "../../../state/heap-birth.ts";
+import { noteHeapWrite } from "../../../state/heap-barrier.ts";
 
 /**
  * 私有名接收者校验（Bug 78 "#" 混淆键设计）：原生
@@ -156,9 +160,10 @@ export function privateNameGuard(o: unknown, key: string): void {
 }
 
 /**
- * 深拷贝可变容器（fork/switch 快照与循环 pack 用）。
- * 容器写就地进行后（引用语义），分析分支/迭代的状态分离必须靠拷贝——
- * 浅引用快照会让臂间/迭代间互相污染。
+ * 深拷贝可变容器（兼容快照 API：逃逸臂值 / 循环 unpack / 生成器 restore /
+ * 实参复制等需要独立深副本的边界；Phase 2 的热路径改用 `$snap` 惰性 COW）。
+ * 容器写就地进行后（引用语义），独立副本边界必须靠拷贝——浅引用快照会让
+ * 臂间/迭代间互相污染。
  *
  * `memo` 是**身份图**：同一原始 Abs 在同一次快照里必须映射到同一个副本。
  * - 循环引用（`o.self = o`）靠「先占位、后填空」终止递归；
@@ -170,7 +175,10 @@ export function privateNameGuard(o: unknown, key: string): void {
  * 不在同一次快照的绑定集合里，fork/pack 仍会断开 `a`/`b`；调用方必须把
  * 别名伙伴一起纳入复制集合（见 transpile 的 aliasGroups）。
  */
-export function $copy(a: Abs, memo?: WeakMap<object, Abs>): Abs {
+export function $copy(
+  a: Abs,
+  memo?: WeakMap<object, Abs>,
+): Abs {
   // DEC-006 B/C 同口径（$get / $set 已各自实施）：free identifier 可能把
   // **宿主值**漏进转译产物（fork 快照对 `globalThis` / `process` / `Math`… 
   // 这类未遮蔽的宿主全局发射 `$copy(<宿主对象>)`）——非 Abs 目标
@@ -233,6 +241,11 @@ function registerLiveCopy(copy: Abs, src: Abs): void {
   if (root !== undefined) liveCopyRoots.set(copy as object, root);
 }
 
+/** Register an arm/snapshot copy with the live-iterator bridge (BUG-161). */
+export function registerLiveSnapshotCopy(copy: Abs, src: Abs): void {
+  registerLiveCopy(copy, src);
+}
+
 /**
  * fork join 的 live 同步：把 join 结果写回原 Abs 的**身份**（identity），
  * 返回 join 结果供绑定重写。非 live 接收者零行为。
@@ -244,6 +257,7 @@ export function $syncLive(joined: Abs, current: Abs): Abs {
   // 容器形态；把它写回 root 还会让 sum 成员反向引用 root（成环 ⇒ 后续
   // `$len` / format 递归爆栈，BUG-161 回归测试的 RangeError）。
   if (joined.shape.k !== "tuple" && joined.shape.k !== "arr") return joined;
+  noteHeapWrite(root);
   root.shape = joined.shape;
   root.term = joined.term;
   root.pred = joined.pred;
@@ -328,6 +342,7 @@ function copyWithMemo(a: Abs, memo: WeakMap<object, Abs>): Abs {
       pred: a.pred && a.pred.op !== "true" ? a.pred : undefined,
       conf: a.conf,
     };
+    noteHeapBorn(next);
     memo.set(a, next);
     // `for...in` + hasOwn（own-only 语义与 Object.keys 相同，不枚举继承
     // 属性），避免每节点分配 Object.keys 结果数组（ABS-17 夹具 N=800 每次
@@ -409,6 +424,7 @@ function copyWithMemo(a: Abs, memo: WeakMap<object, Abs>): Abs {
       pred: a.pred && a.pred.op !== "true" ? a.pred : undefined,
       conf: a.conf,
     };
+    noteHeapBorn(next);
     memo.set(a, next);
     if (s.paramTypes) {
       const ps = s.paramTypes;
@@ -711,7 +727,9 @@ export function $objRest(o: Abs, keys: Array<string | Abs>): Abs {
     // any 解构 rest：无约束对象面（open），不是 unknown
     if (o.shape.k === "any") {
       const shape: Abs["shape"] = { k: "obj", slots: {}, open: true };
-      return { shape, conf: "partial" };
+      const out: Abs = { shape, conf: "partial" };
+      noteHeapBorn(out);
+      return out;
     }
     return unknown;
   }
@@ -771,7 +789,9 @@ export function $objRest(o: Abs, keys: Array<string | Abs>): Abs {
   if (o.shape.open) openRest = true;
   const shape: Abs["shape"] = { k: "obj", slots };
   if (openRest) (shape as { open?: boolean }).open = true;
-  return markFreshInstance({ shape, conf: o.conf === "exact" ? "exact" : confJoin(o.conf, "partial") });
+  const out: Abs = { shape, conf: o.conf === "exact" ? "exact" : confJoin(o.conf, "partial") };
+  noteHeapBorn(out);
+  return markFreshInstance(out);
 }
 
 // host-fn-write 叶子经 hook 取 $copy（模块初始化即注册）。

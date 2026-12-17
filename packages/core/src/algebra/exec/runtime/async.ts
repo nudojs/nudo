@@ -26,6 +26,7 @@ import { absFunction, getFnImpl } from "../../abs-fn.ts";
 import { NudoThrow, isNudoThrow, undef, litTruth, asAbsVal, $fnVal, noBody, isNudoReturn, isNudoBreak, isNudoContinue, pushThrowExit, takeThrowExits } from "../../state/runtime-state.ts";
 import { pushMayThrowFrame, popMayThrowFrame, flushMayThrowEffects, recordMayThrow, throwPayloadOf, errorTypeAbs, type MayThrowEffect } from "../may-throw.ts";
 import { registerGenElements, registerGenDeferred, registerGenDrain, registerGenReplay, genDrainViewOf, userIterOf, fireGenTrigger, registerGenTrigger, copyMatchIterTables, notePendingGen, type GenDeferred } from "../../state/match-iter.ts";
+import { noteHeapWrite } from "../../state/heap-barrier.ts";
 import { thenableAdoption, queuePromiseMicro, registerPendingPromise, isPendingPromiseShape, onPromiseSettled, flushPromiseWaiters } from "../../builtins/promise.ts";
 import { currentYieldStack, getGenJoinOverride, getGenPathSensitive, type GenYieldCollector, setGenJoinOverride, bumpGenPathSensitive } from "./control.ts";
 import { YIELD_TRY_FINALLY, YIELD_TRY_CATCH, YIELD_FINALLY_YIELDS, YIELD_FINALLY_RETURNS, YIELD_FINALLY_THROWS, YIELD_CATCH_YIELDS, YIELD_CATCH_RETHROWS, YIELD_CATCH_THROWS, YIELD_DELEGATED_GEN } from "../yield-bits.ts";
@@ -485,6 +486,7 @@ function settleAsyncGenValue(
       );
       return;
     }
+    noteHeapWrite(promise);
     sh.inner = vs.inner;
     const rejected =
       vs.rejected !== undefined && pendingJoined !== undefined
@@ -498,6 +500,7 @@ function settleAsyncGenValue(
   }
   const joined =
     localExits.length > 0 ? localExits.reduce((a, b) => joinAbs(a, b), v) : v;
+  noteHeapWrite(promise);
   sh.inner = joined;
   if (pendingJoined !== undefined) sh.rejected = pendingJoined;
   promise.conf = confJoin(joined.conf, "path");
@@ -535,6 +538,7 @@ function settleAsyncGen(
 ): void {
   const sh = promise.shape as LivePromiseShape;
   if (isNudoThrow(e)) {
+    noteHeapWrite(promise);
     sh.inner = never;
     const pending = takePendingAsyncGenRejections(rejections);
     sh.rejected =
@@ -747,8 +751,10 @@ const genDelegationStack: GenDelegation[][] = [];
  * 个 yield 时把绑定回放到 `timeline[k-1]` ⇒ native 的「首个 yield 之后
  * 的写尚未发生」在**值面**精确复现（Bug 212 c3/c4 的 `1` / `"a"`）。
  *
- * 转译侧（`genSuspendTail`）传入 capture/restore 两个闭包；捕获用 `$copy`
- * 共享 memo ⇒ 容器深拷贝、const 别名组身份不分裂。`timeline[k-1]` 是第 k
+ * 转译侧（`genSuspendTail`）传入 capture/restore 两个闭包；Phase 2 起捕获用
+ * `$snap`（惰性 COW，写屏障在可达写前物化）共享 memo，restore 用共享 memo
+ * `$copy` 写回活绑定（时间轴快照保持不可变、const 别名组身份不分裂）。
+ * `timeline[k-1]` 是第 k
  * 个挂起点，**最后一格是终态**（体跑完、步骤 1 的 finally join 已折回）
  * ⇒ `next()` 耗尽 / 迭代 drain 推进到 `full.length + 1`，不会把「最后一个
  * yield 之后的写」wrong-exact 抹掉。回放是**单调推进**（`lastApplied`）；
@@ -1046,6 +1052,7 @@ function makeGenObject(
   };
   const liveSyncTarget = (target: Abs): void => {
     if (target.shape.k !== "obj") return;
+    noteHeapWrite(target);
     const arr = $arr([...full]);
     const as = arr.shape;
     const els = as.k === "tuple" ? [...as.elements] : as.k === "arr" ? [as.element] : [unknown];
@@ -1913,6 +1920,7 @@ export function $genYield(v: Abs): Abs {
 
 /** 把触发后收集到的完整生成器对象合并回构造期空壳（身份不变）。 */
 function mergeDeferredBody(shell: Abs, fresh: Abs): void {
+  noteHeapWrite(shell);
   const slots = (shell.shape as ObjShape).slots;
   const freshSlots = (fresh.shape as ObjShape).slots;
   // 协议三方法与数字下标元素槽改指向 fresh 的闭包 / 值；自返槽

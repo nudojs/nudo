@@ -8,6 +8,9 @@ import type { Abs, Confidence } from "./abs.ts";
 import { abs } from "./abs.ts";
 import { absKey } from "./key/abs-key.ts";
 import type { AstEnv } from "./hof-types.ts";
+import { noteHeapWrite } from "./state/heap-barrier.ts";
+import { noteHeapBorn } from "./state/heap-birth.ts";
+import { HEAP_SIDE_ABSENT, registerHeapSideCodec } from "./state/heap-side-tables.ts";
 
 /** Abs 原生 env/builtin 实现（evaluator 优先） */
 export type AbsSigImpl = (args: Abs[], thisVal?: Abs) => Abs | undefined;
@@ -209,6 +212,7 @@ function setFnImplOn(a: Abs, impl: AbsFnImpl): void {
 
 export function attachFnImpl(a: Abs, impl: AbsFnImpl): void {
   if (!a || typeof a !== "object") return;
+  noteHeapWrite(a);
   if (a.shape?.k === "fn") {
     setFnImplOn(a, impl);
     (a.shape as Record<symbol, unknown>)[FN_IMPL] = impl;
@@ -240,6 +244,25 @@ export function carryFnImpl(src: Abs, dst: Abs): void {
   setFnImplOn(dst, impl);
   if (ds?.k === "fn") (ds as Record<symbol, unknown>)[FN_IMPL] = impl;
 }
+
+registerHeapSideCodec({
+  name: "fn-impl",
+  capture(target) {
+    return getFnImpl(target) ?? HEAP_SIDE_ABSENT;
+  },
+  restore(target, state) {
+    delete (target as Record<symbol, unknown>)[FN_IMPL];
+    implByAbs.delete(target as object);
+    if (state === HEAP_SIDE_ABSENT) return;
+    const impl = state as AbsFnImpl;
+    if (target.shape?.k === "fn") setFnImplOn(target, impl);
+    else implByAbs.set(target as object, impl);
+  },
+  merge(states, baseline, merged) {
+    if (merged.shape.k !== "fn") return HEAP_SIDE_ABSENT;
+    return states.every((s) => Object.is(s, states[0])) ? states[0]! : (baseline ?? HEAP_SIDE_ABSENT);
+  },
+});
 
 /** 标记纯函数（@nudo:pure）：调用结果可按实参记忆化 */
 export function markPureFn(target: object, name: string): void {
@@ -291,6 +314,9 @@ export function absFunction(
     },
     conf: opts?.conf ?? "exact",
   };
+  // 必须在 attachFnImpl（写屏障入口）之前登记创建序号：否则 fork 臂内新造
+  // 的函数值会被事务误判为 baseline，臂尾回滚把刚附上的 impl 摘掉。
+  noteHeapBorn(a);
   attachFnImpl(a, {
     params,
     ...impl,

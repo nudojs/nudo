@@ -18,6 +18,8 @@
  */
 
 import type { Abs } from "../abs.ts";
+import { noteHeapWrite } from "../state/heap-barrier.ts";
+import { HEAP_SIDE_ABSENT, registerHeapSideCodec } from "../state/heap-side-tables.ts";
 
 const instanceIds = new WeakMap<object, number>();
 let instanceIdSeq = 0;
@@ -44,11 +46,16 @@ const externalObjects = new WeakSet<object>();
 const externalShapes = new WeakSet<object>();
 
 /** 标记外部来源对象（入口参数域 / env 全局）；对象值原样返回。 */
+function applyExternalMark(a: object): void {
+  externalObjects.add(a);
+  const shape = (a as { shape?: unknown }).shape;
+  if (typeof shape === "object" && shape !== null) externalShapes.add(shape as object);
+}
+
 export function markExternalObject<T extends Abs>(a: T): T {
   if (typeof a === "object" && a !== null) {
-    externalObjects.add(a as object);
-    const shape = (a as { shape?: unknown }).shape;
-    if (typeof shape === "object" && shape !== null) externalShapes.add(shape);
+    noteHeapWrite(a);
+    applyExternalMark(a as object);
   }
   return a;
 }
@@ -70,6 +77,7 @@ export function migrateExternalSource(from: Abs, to: Abs): void {
 
 /** 创建事件打标：调用点须确保该 Abs 是本事件新产出的对象值 */
 export function markFreshInstance(a: Abs): Abs {
+  noteHeapWrite(a);
   instanceIds.set(a as object, ++instanceIdSeq);
   return a;
 }
@@ -77,6 +85,28 @@ export function markFreshInstance(a: Abs): Abs {
 export function freshInstanceIdOf(a: Abs): number | undefined {
   return instanceIds.get(a as object);
 }
+
+registerHeapSideCodec({
+  name: "fresh-instance-id",
+  capture(target) {
+    return instanceIds.get(target as object) ?? HEAP_SIDE_ABSENT;
+  },
+  restore(target, state) {
+    if (state === HEAP_SIDE_ABSENT) instanceIds.delete(target as object);
+    else instanceIds.set(target as object, state as number);
+  },
+});
+
+registerHeapSideCodec({
+  name: "external-source",
+  capture(target) {
+    return isExternallySourced(target) ? true : HEAP_SIDE_ABSENT;
+  },
+  restore(target, state) {
+    if (state === HEAP_SIDE_ABSENT) externalObjects.delete(target as object);
+    else applyExternalMark(target as object);
+  },
+});
 
 /**
  * 快照副本的实例身份迁移（$copy/fork 用）：副本代表**同一次创建事件**，

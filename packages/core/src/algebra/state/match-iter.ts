@@ -11,10 +11,14 @@ import type { MayThrowEffect } from "../diagnostics/may-throw.ts";
 import { recordMayThrow } from "../diagnostics/may-throw.ts";
 import { getSlot } from "../objects.ts";
 import { NudoThrow } from "../diagnostics/nudo-throw.ts";
+import { noteHeapWrite } from "./heap-barrier.ts";
+import { HEAP_SIDE_ABSENT, registerHeapSideCodec } from "./heap-side-tables.ts";
 
 const tables = new WeakMap<object, Abs[]>();
 
 export function registerMatchIter(val: Abs, elements: Abs[]): void {
+  if (tables.get(val as object) === elements) return;
+  noteHeapWrite(val);
   tables.set(val as object, elements);
 }
 
@@ -26,6 +30,8 @@ export function registerMatchIter(val: Abs, elements: Abs[]): void {
 const tplIterTables = new WeakMap<object, Abs[]>();
 
 export function registerTplElements(val: Abs, elements: Abs[]): void {
+  if (tplIterTables.get(val as object) === elements) return;
+  noteHeapWrite(val);
   tplIterTables.set(val as object, elements);
 }
 
@@ -39,6 +45,8 @@ export function registerTplElements(val: Abs, elements: Abs[]): void {
 const userIterTables = new WeakMap<object, Abs>();
 
 export function registerUserIter(val: Abs, iter: Abs): void {
+  if (userIterTables.get(val as object) === iter) return;
+  noteHeapWrite(val);
   userIterTables.set(val as object, iter);
 }
 
@@ -54,6 +62,8 @@ export function userIterOf(val: Abs): Abs | undefined {
 const userIterLenTables = new WeakMap<object, number>();
 
 export function registerUserIterLen(val: Abs, len: number | undefined): void {
+  if (userIterLenTables.get(val as object) === len) return;
+  noteHeapWrite(val);
   if (len === undefined) userIterLenTables.delete(val as object);
   else userIterLenTables.set(val as object, len);
 }
@@ -67,6 +77,8 @@ export function userIterLenOf(val: Abs): number | undefined {
  *  yield* / 数组解构按序精确展开（迭代路径从新表示取出元素域）。 */
 const genIterTables = new WeakMap<object, Abs[]>();
 export function registerGenElements(val: Abs, elements: Abs[]): void {
+  if (genIterTables.get(val as object) === elements) return;
+  noteHeapWrite(val);
   genIterTables.set(val as object, elements);
 }
 
@@ -100,6 +112,8 @@ const genTriggerAliases = new WeakMap<object, Abs[]>();
 
 /** 登记「该跑了」触发器（模块间可用，不进 barrel）。幂等由 fireGenTrigger 保证。 */
 export function registerGenTrigger(val: Abs, trigger: (target: Abs, forDrain?: boolean) => void): void {
+  if (genTriggerTables.get(val as object) === trigger) return;
+  noteHeapWrite(val);
   genTriggerTables.set(val as object, trigger);
   const list = genTriggerAliases.get(trigger as object) ?? [];
   list.push(val);
@@ -114,6 +128,7 @@ export function registerGenTrigger(val: Abs, trigger: (target: Abs, forDrain?: b
 export function fireGenTrigger(a: Abs, forDrain = false): void {
   const fn = genTriggerTables.get(a as object);
   if (!fn) return;
+  noteHeapWrite(a);
   genTriggerTables.delete(a as object);
   fn(a, forDrain);
   // 副本先触发时也要把数据填回原对象（以及同族其它副本）⇒ 消费面
@@ -121,6 +136,7 @@ export function fireGenTrigger(a: Abs, forDrain = false): void {
   const aliases = genTriggerAliases.get(fn as object) ?? [];
   for (const other of aliases) {
     if (other === a || !genTriggerTables.has(other as object)) continue;
+    noteHeapWrite(other);
     genTriggerTables.delete(other as object);
     fn(other, forDrain);
   }
@@ -160,6 +176,8 @@ interface GenIterView {
 const genDrainTables = new WeakMap<object, GenIterView>();
 
 export function registerGenDrain(val: Abs, view: GenIterView): void {
+  if (genDrainTables.get(val as object) === view) return;
+  noteHeapWrite(val);
   genDrainTables.set(val as object, view);
 }
 
@@ -215,10 +233,14 @@ const genDeferredTables = new WeakMap<object, GenDeferred>();
  */
 const genReplayTables = new WeakMap<object, () => void>();
 export function registerGenReplay(val: Abs, replay: () => void): void {
+  if (genReplayTables.get(val as object) === replay) return;
+  noteHeapWrite(val);
   genReplayTables.set(val as object, replay);
 }
 
 export function registerGenDeferred(val: Abs, deferred: GenDeferred): void {
+  if (genDeferredTables.get(val as object) === deferred) return;
+  noteHeapWrite(val);
   genDeferredTables.set(val as object, deferred);
 }
 
@@ -240,6 +262,8 @@ export interface ProxyParts {
 const proxyTables = new WeakMap<object, ProxyParts>();
 
 export function registerProxyParts(val: Abs, parts: ProxyParts): void {
+  if (proxyTables.get(val as object) === parts) return;
+  noteHeapWrite(val);
   proxyTables.set(val as object, parts);
 }
 
@@ -317,23 +341,149 @@ export function proxyTrapOf(
 export function copyMatchIterTables(src: Abs, dst: Abs): void {
   const s = src as object;
   const d = dst as object;
-  if (tables.has(s)) tables.set(d, tables.get(s)!);
-  if (tplIterTables.has(s)) tplIterTables.set(d, tplIterTables.get(s)!);
-  if (userIterTables.has(s)) userIterTables.set(d, userIterTables.get(s)!);
-  if (userIterLenTables.has(s)) userIterLenTables.set(d, userIterLenTables.get(s)!);
-  if (genIterTables.has(s)) genIterTables.set(d, genIterTables.get(s)!);
-  if (genDrainTables.has(s)) genDrainTables.set(d, genDrainTables.get(s)!);
-  if (genDeferredTables.has(s)) genDeferredTables.set(d, genDeferredTables.get(s)!);
-  if (genReplayTables.has(s)) genReplayTables.set(d, genReplayTables.get(s)!);
+  let noted = false;
+  const mark = (): void => {
+    if (noted) return;
+    noted = true;
+    noteHeapWrite(dst);
+  };
+  if (tables.has(s)) { mark(); tables.set(d, tables.get(s)!); }
+  if (tplIterTables.has(s)) { mark(); tplIterTables.set(d, tplIterTables.get(s)!); }
+  if (userIterTables.has(s)) { mark(); userIterTables.set(d, userIterTables.get(s)!); }
+  if (userIterLenTables.has(s)) { mark(); userIterLenTables.set(d, userIterLenTables.get(s)!); }
+  if (genIterTables.has(s)) { mark(); genIterTables.set(d, genIterTables.get(s)!); }
+  if (genDrainTables.has(s)) { mark(); genDrainTables.set(d, genDrainTables.get(s)!); }
+  if (genDeferredTables.has(s)) { mark(); genDeferredTables.set(d, genDeferredTables.get(s)!); }
+  if (genReplayTables.has(s)) { mark(); genReplayTables.set(d, genReplayTables.get(s)!); }
   // A1 步骤 2 骨架：待触发的延迟体随副本迁移（触发按身份独立、幂等）。
   if (genTriggerTables.has(s)) {
+    mark();
     const fn = genTriggerTables.get(s)!;
     genTriggerTables.set(d, fn);
     const list = genTriggerAliases.get(fn as object);
     if (list) list.push(dst);
   }
-  if (proxyTables.has(s)) proxyTables.set(d, proxyTables.get(s)!);
+  if (proxyTables.has(s)) { mark(); proxyTables.set(d, proxyTables.get(s)!); }
 }
+
+type MatchIterSideState = {
+  match?: Abs[];
+  tpl?: Abs[];
+  userIter?: Abs;
+  userIterLen?: number;
+  gen?: Abs[];
+  genDrain?: GenIterView;
+  genDeferred?: GenDeferred;
+  genReplay?: () => void;
+  trigger?: (target: Abs, forDrain?: boolean) => void;
+  proxy?: ProxyParts;
+};
+
+function removeTriggerAlias(target: Abs, fn: (target: Abs, forDrain?: boolean) => void): void {
+  const list = genTriggerAliases.get(fn as object);
+  if (!list) return;
+  const i = list.indexOf(target);
+  if (i >= 0) list.splice(i, 1);
+  if (list.length === 0) genTriggerAliases.delete(fn as object);
+}
+
+function addTriggerAlias(target: Abs, fn: (target: Abs, forDrain?: boolean) => void): void {
+  let list = genTriggerAliases.get(fn as object);
+  if (!list) {
+    list = [];
+    genTriggerAliases.set(fn as object, list);
+  }
+  if (!list.includes(target)) list.push(target);
+}
+
+function absentArrayEq(a: Abs[] | undefined, b: Abs[] | undefined): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+function matchIterSideEqual(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (a === HEAP_SIDE_ABSENT || b === HEAP_SIDE_ABSENT || !a || !b) return false;
+  const x = a as MatchIterSideState;
+  const y = b as MatchIterSideState;
+  return (
+    absentArrayEq(x.match, y.match) &&
+    absentArrayEq(x.tpl, y.tpl) &&
+    absentArrayEq(x.gen, y.gen) &&
+    x.userIter === y.userIter &&
+    x.userIterLen === y.userIterLen &&
+    x.genDrain === y.genDrain &&
+    x.genDeferred === y.genDeferred &&
+    x.genReplay === y.genReplay &&
+    x.trigger === y.trigger &&
+    x.proxy === y.proxy
+  );
+}
+
+registerHeapSideCodec({
+  name: "match-iter",
+  capture(target) {
+    const s = target as object;
+    const state: MatchIterSideState = {};
+    let any = false;
+    const match = tables.get(s);
+    if (match) { state.match = match.slice(); any = true; }
+    const tpl = tplIterTables.get(s);
+    if (tpl) { state.tpl = tpl.slice(); any = true; }
+    const userIter = userIterTables.get(s);
+    if (userIter) { state.userIter = userIter; any = true; }
+    const userIterLen = userIterLenTables.get(s);
+    if (userIterLen !== undefined) { state.userIterLen = userIterLen; any = true; }
+    const gen = genIterTables.get(s);
+    if (gen) { state.gen = gen.slice(); any = true; }
+    const genDrain = genDrainTables.get(s);
+    if (genDrain) { state.genDrain = genDrain; any = true; }
+    const genDeferred = genDeferredTables.get(s);
+    if (genDeferred) { state.genDeferred = genDeferred; any = true; }
+    const genReplay = genReplayTables.get(s);
+    if (genReplay) { state.genReplay = genReplay; any = true; }
+    const trigger = genTriggerTables.get(s);
+    if (trigger) { state.trigger = trigger; any = true; }
+    const proxy = proxyTables.get(s);
+    if (proxy) { state.proxy = proxy; any = true; }
+    return any ? state : HEAP_SIDE_ABSENT;
+  },
+  restore(target, raw) {
+    const s = target as object;
+    const prevTrigger = genTriggerTables.get(s);
+    if (prevTrigger !== undefined) {
+      genTriggerTables.delete(s);
+      removeTriggerAlias(target, prevTrigger);
+    }
+    tables.delete(s);
+    tplIterTables.delete(s);
+    userIterTables.delete(s);
+    userIterLenTables.delete(s);
+    genIterTables.delete(s);
+    genDrainTables.delete(s);
+    genDeferredTables.delete(s);
+    genReplayTables.delete(s);
+    proxyTables.delete(s);
+    if (raw === HEAP_SIDE_ABSENT || raw === undefined) return;
+    const st = raw as MatchIterSideState;
+    if (st.match) tables.set(s, st.match.slice());
+    if (st.tpl) tplIterTables.set(s, st.tpl.slice());
+    if (st.userIter) userIterTables.set(s, st.userIter);
+    if (st.userIterLen !== undefined) userIterLenTables.set(s, st.userIterLen);
+    if (st.gen) genIterTables.set(s, st.gen.slice());
+    if (st.genDrain) genDrainTables.set(s, st.genDrain);
+    if (st.genDeferred) genDeferredTables.set(s, st.genDeferred);
+    if (st.genReplay) genReplayTables.set(s, st.genReplay);
+    if (st.trigger) {
+      genTriggerTables.set(s, st.trigger);
+      addTriggerAlias(target, st.trigger);
+    }
+    if (st.proxy) proxyTables.set(s, st.proxy);
+  },
+  equal: matchIterSideEqual,
+});
 
 /** 消费点重放（Bug 34）：迭代路径（for-of / spread / yield* / 解构 /
  *  Array.from）触达即——soft 效果重记进当前帧（gate 面：`yield* x`

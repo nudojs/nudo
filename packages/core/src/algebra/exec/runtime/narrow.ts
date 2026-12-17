@@ -30,6 +30,7 @@ import { leqAbs } from "../../leq.ts";
 import { isNullishLitAbs, definitelyNotNullishShape, typeofName } from "../../surface.ts";
 import { currentExecPhi } from "../../state/phi.ts";
 import { getEvalClass } from "../../state/class-registry.ts";
+import { noteHeapBorn } from "../../state/heap-birth.ts";
 
 /**
  * BUG-354：局部声明（`let x: T = init`）的**声明域播种**。
@@ -78,7 +79,10 @@ function filterSumMembers(a: Abs, step: (m: Abs) => Abs | null): Abs {
     kept.push(r);
   }
   if (!changed || kept.length === 0) return a;
-  return kept.length === 1 ? kept[0]! : { ...a, shape: { k: "sum" as const, members: kept } };
+  if (kept.length === 1) return kept[0]!;
+  const out: Abs = { ...a, shape: { k: "sum" as const, members: kept } };
+  noteHeapBorn(out);
+  return out;
 }
 
 /**
@@ -183,7 +187,10 @@ export function $removeMemberNullish(a: Abs, key: string): Abs {
         const members = (value.shape as { members: Abs[] }).members;
         const kept = members.filter((x) => !isNullishLitAbs(x));
         if (kept.length > 0 && kept.length < members.length) {
-          return kept.length === 1 ? kept[0]! : { ...value, shape: { k: "sum" as const, members: kept } };
+          if (kept.length === 1) return kept[0]!;
+          const out: Abs = { ...value, shape: { k: "sum" as const, members: kept } };
+          noteHeapBorn(out);
+          return out;
         }
       }
       return value;
@@ -221,6 +228,7 @@ function removeMemberTruthy(a: Abs, key: string, st: MemberTruthyStrategy): Abs 
       if (r.kind === "keep") return m;
       const sh = m.shape as ObjShape;
       const next: Abs = { ...m, shape: { ...sh, slots: { ...sh.slots, [key]: r.slot } } };
+      noteHeapBorn(next);
       // 重建产生新 Abs 身份 → 迁移侧表（getter / propFlags / nullProto），
       // 否则守卫后对同对象其它键的 getter 读退化为缺席槽 undefined（$set 同口径）
       migrateAccessors(m, next);
@@ -236,6 +244,7 @@ function removeMemberTruthy(a: Abs, key: string, st: MemberTruthyStrategy): Abs 
   // 槽值整体为假的槽在单 obj 上无「臂不可达」可表 → 保守原样（与 #118 口径一致）
   if (r.kind !== "refine") return a;
   const next: Abs = { ...a, shape: { ...a.shape, slots: { ...slots, [key]: r.slot } } };
+  noteHeapBorn(next);
   migrateAccessors(a, next);
   migrateInvariants(a, next);
   migrateNullProto(a, next);
@@ -566,6 +575,7 @@ export function $narrowTypeOf(a: Abs, typeOf: string, keep: boolean, memberKey?:
       if (r.kind !== "refine") return a;
       const sh = a.shape as ObjShape;
       const next: Abs = { ...a, shape: { ...sh, slots: { ...sh.slots, [memberKey]: r.slot } } };
+      noteHeapBorn(next);
       migrateAccessors(a, next);
       migrateInvariants(a, next);
       migrateNullProto(a, next);
@@ -577,6 +587,7 @@ export function $narrowTypeOf(a: Abs, typeOf: string, keep: boolean, memberKey?:
       if (r.kind === "keep") return m;
       const sh = m.shape as ObjShape;
       const next: Abs = { ...m, shape: { ...sh, slots: { ...sh.slots, [memberKey]: r.slot } } };
+      noteHeapBorn(next);
       migrateAccessors(m, next);
       migrateInvariants(m, next);
       migrateNullProto(m, next);
@@ -642,7 +653,9 @@ export function $refineRel(a: Abs, op: "gt" | "ge" | "lt" | "le", k: number | Ab
     if (!bt) return a;
     const rel = { op, a: a.term, b: bt } as Pred;
     const pred = a.pred && a.pred.op !== "true" ? and(a.pred, rel) : rel;
-    return { ...a, pred };
+    const out: Abs = { ...a, pred };
+    noteHeapBorn(out);
+    return out;
   }
   return refineAbsForRelTrue(a, op, k);
 }
@@ -685,7 +698,9 @@ export function $refineNotNaN(a: Abs): Abs {
   if (!isAbsLike(a) || !a.term || a.term.op === "lit") return a;
   const fact = ne(a.term, lit(NaN));
   const pred = a.pred && a.pred.op !== "true" ? and(a.pred, fact) : fact;
-  return { ...a, pred };
+  const out: Abs = { ...a, pred };
+  noteHeapBorn(out);
+  return out;
 }
 
 /**
@@ -805,14 +820,23 @@ export function $narrowMemberEq(
         v.term !== undefined
           ? { ...v, pred: and(v.pred ?? pTrue, { op: "eq", a: v.term, b: litTerm }) }
           : { ...v, term: litTerm, pred: pTrue };
-      return {
+      noteHeapBorn(value2);
+      const item: Abs = {
         ...m,
         shape: { ...sh, slots: { ...slots, [key]: { ...slot, value: value2 } } },
-      } as Abs;
+      };
+      noteHeapBorn(item);
+      return item;
     });
-    return refined.length === 1 ? refined[0]! : { ...a, shape: { k: "sum" as const, members: refined } };
+    if (refined.length === 1) return refined[0]!;
+    const out: Abs = { ...a, shape: { k: "sum" as const, members: refined } };
+    noteHeapBorn(out);
+    return out;
   }
-  return kept.length === 1 ? kept[0]! : { ...a, shape: { k: "sum" as const, members: kept } };
+  if (kept.length === 1) return kept[0]!;
+  const out: Abs = { ...a, shape: { k: "sum" as const, members: kept } };
+  noteHeapBorn(out);
+  return out;
 }
 
 /** typeof 结果 → 可健全表示的 prim shape（string/number/boolean/bigint/symbol） */

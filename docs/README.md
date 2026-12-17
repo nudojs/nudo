@@ -30,7 +30,8 @@
 | [design/persistent-cache.md](./design/persistent-cache.md) | 持久化分析缓存（`.nudo/cache` / `~/.cache/nudo/deps`） | 摘要（L2 harvest 已落地） |
 | [design/cache-invalidation.md](./design/cache-invalidation.md) | 宿主缓存失效契约（进程内 session cache：内容指纹 / 子树指纹；非产品 API） | 摘要（设计契约 + 回归钉扎） |
 | [design/evaluation.md](./design/evaluation.md) | 求值引擎与集合语义（单引擎；ast-eval 已删除） | 摘要 |
-| [design/store-passing-evaluation.md](./design/store-passing-evaluation.md) | fork 臂隔离 / store-passing（事务堆）求值模型评估（结论 + 候选模型对比） | 评估（非现行实现） |
+| [design/store-passing-evaluation.md](./design/store-passing-evaluation.md) | fork 臂隔离 / store-passing（事务堆）求值模型评估与 Phase 0/1 实施状态（模型 B 已部分落地；不是全量 store-passing，Phase 2–4 未做） | 评估 + Phase 0/1 已落地（部分，2026-12-17） |
+| [design/heap-write-inventory.md](./design/heap-write-inventory.md) | Phase 0/1 堆写点、侧表 codec、`noteHeapBorn` 调用点与待审计残余清单（配套 `scripts/check-heap-write-points.mjs` 报告型扫描器） | 审计（2026-12-17） |
 | [design/generator-laziness.md](./design/generator-laziness.md) | 生成器体惰性语义（Bug 212：步骤 1–3 已落地，全量真挂起未闭合） | 摘要（部分落地） |
 | [design/directive-scope.md](./design/directive-scope.md) | 指令作用域与抽取单源契约（函数级指令绑定最近 Function） | 现行 |
 | [design/nan-finite-contracts.md](./design/nan-finite-contracts.md) | NaN 感知的契约词汇（`number().finite()`）与关系补集累积（issue #185） | 已实施（2026-11-14；残余见文末） |

@@ -17,6 +17,7 @@ import { protoBrandForSpec } from "../../builtins/ctor.ts";
 import { $set } from "../runtime/containers/guarded-entry.ts";
 import { lookupObjAccessor } from "../../accessors.ts";
 import { $lit, asAbsVal, clearStaleTermPred } from "../../state/runtime-state.ts";
+import { noteHeapWrite } from "../../state/heap-barrier.ts";
 import { withNewTargetReset, throwStrictWrite, undef } from "../../state/runtime-state.ts";
 import { $call } from "../call.ts";
 import { getFnImpl } from "../../abs-fn.ts";
@@ -290,6 +291,7 @@ export function $setSuper(thisVal: Abs, childName: string, key: Abs, value: Abs)
           throwStrictWrite();
         }
         if (getPropFlags(thisVal)?.get(k)?.writable === false) throwStrictWrite();
+        noteHeapWrite(thisVal);
         setSlot(inner.slots, k, { value: asAbsVal(value) });
         clearStaleTermPred(thisVal);
         return thisVal;

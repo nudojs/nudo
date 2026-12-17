@@ -24,6 +24,7 @@ import { boolPrim, isPrimLike } from "../shared.ts";
 import { getRuntimeBridge } from "../../state/runtime-bridge.ts";
 import { classInstanceInnerOf } from "../../state/class-registry.ts";
 import { getPropFlags, markExtState, extStateOf, setPropFlags } from "../invariants.ts";
+import { noteHeapWrite } from "../../state/heap-barrier.ts";
 import { proxyPartsOf, proxyTrapOf } from "../../state/match-iter.ts";
 import { proxyOwnKeysTrapKeys, proxyTargetOwnStringKeys } from "./descriptor.ts";
 import { taSetIntegrityGuard } from "./eval-helpers.ts";
@@ -237,6 +238,7 @@ export function evalFreeze(args: Abs[]): Abs | undefined {
   // Bug 129：非空 TypedArray 冻结定抛（SetIntegrityLevel 对整数索引
   // 异质对象不可行——「Cannot freeze array buffer views with elements」）
   if (a0) {
+    noteHeapWrite(a0);
     taSetIntegrityGuard(a0, "freeze");
     // Bug 301：Proxy 走陷阱派发（原生 SetIntegrityLevel：preventExtensions
     // + 逐键 defineProperty；falsy ⇒ TypeError）
@@ -262,6 +264,7 @@ export function evalSeal(args: Abs[]): Abs | undefined {
   // 抽象长度 → may）；preventExtensions/isFrozen/isSealed 原生对 TA
   // 不抛（V8 允许 preventExt）——不走守卫
   if (a0) {
+    noteHeapWrite(a0);
     taSetIntegrityGuard(a0, "seal");
     // Bug 301：Proxy 走陷阱派发（同 freeze）
     if (isProxyAbs(a0)) {

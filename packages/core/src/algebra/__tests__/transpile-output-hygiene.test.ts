@@ -67,7 +67,7 @@ const KNOWN_INTERNAL_NAMES: ReadonlyArray<readonly [RegExp, string, string]> = [
   [entry("__lp"), "__lp", "stmt/statement.ts 循环 pack 载体"],
   [entry("__n"), "__n", "stmt/statement.ts 解构/序号基名"],
   [
-    entry("__nudoRet|__nudoFnRet|__nudoDwFirst|__nudoDefaultFn|__nudoDefaultClass|__nudoNonCtor|__packCopyMemo"),
+    entry("__nudoRet|__nudoFnRet|__nudoDwFirst|__nudoDefaultFn|__nudoDefaultClass|__nudoNonCtor|__packCopyMemo|__unpackCopyMemo|__gRestoreMemo"),
     "__nudoRet",
     "stmt/statement.ts + fn-body.ts（返回载体/默认导出名/非构造守卫/pack memo）",
   ],

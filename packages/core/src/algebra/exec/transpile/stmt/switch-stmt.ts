@@ -180,10 +180,8 @@ export function emitSwitchStatement(
   // 用户同名绑定（自信错值 ⇒ 闸门假绿）。分配器与声明点（`decls`）同源
   // ⇒ 「成对一致」。
   const sw = switchTmpNames(names, nArms, opts);
-  // 快照/恢复/测试刷新各自的身份图 memo：一次操作内的别名绑定共享副本，
-  // 循环引用也不会在 switch 臂里栈溢出。
-  const swCopyMemo = internalTmpName("__swCopyMemo", opts);
   const swArmMemo = internalTmpName("__swArmMemo", opts);
+  const swCopyMemo = internalTmpName("__swCopyMemo", opts);
   const swRefreshMemo = internalTmpName("__swRefreshMemo", opts);
   // Bug 1159：case 测试机制 / 共享体的**块级**内部名同样避开用户标识符
   // ——测试 thunk（`() => (用户 case 表达式)`）与臂 thunk 都在本块作用域
@@ -221,8 +219,11 @@ export function emitSwitchStatement(
     // ⇒ 全部求值 = 上界）
     if (hasTests) lines.push(`${indent(depth + 1)}if (!${swTestRead}) ${swEvalAll}();`);
     if (names.length > 0) {
+      // Phase 2：浅引用恢复基线——共享堆写由 $switch 内的 heap transaction
+      // 基线/回滚/合并隔离；臂尾槽位在共享写时取浅视图（共享 memo 保持
+      // 别名身份）。
       lines.push(`${indent(depth + 1)}const ${swArmMemo} = new WeakMap();`);
-      lines.push(...names.map((n, i) => `${indent(depth + 1)}${n} = $copy(${sw.snap[i]}, ${swArmMemo});`));
+      lines.push(...names.map((n, i) => `${indent(depth + 1)}${n} = $forkArmInit(${sw.snap[i]}, ${swArmMemo});`));
       lines.push(`${indent(depth + 1)}let ${sw.cont} = true;`);
     }
     lines.push(`${indent(depth + 1)}try {`);
@@ -239,7 +240,7 @@ export function emitSwitchStatement(
     if (names.length > 0) {
       lines.push(`${indent(depth + 1)}finally {`);
       lines.push(`${indent(depth + 2)}if (${sw.cont}) {`);
-      lines.push(...names.map((n, i) => `${indent(depth + 3)}${sw.arm[outIdx]![i]} = ${n};`));
+      lines.push(...names.map((n, i) => `${indent(depth + 3)}${sw.arm[outIdx]![i]} = $forkArmSnap(${n}, ${sw.snap[i]});`));
       lines.push(...names.map((_n, i) => `${indent(depth + 3)}${sw.armSet[outIdx]![i]} = true;`));
       lines.push(`${indent(depth + 2)}}`);
       lines.push(`${indent(depth + 1)}}`);
@@ -340,7 +341,7 @@ export function emitSwitchStatement(
   // 「测试之后」的状态 ⇒ 测试里的写不被抹掉）。名称经 Bug 1159 分配器。
   const testHelpers: string[] = [];
   if (testSrcs.length > 0) {
-    const refresh = names.map((n, i) => `${indent(depth + 2)}${sw.snap[i]} = $copy(${n}, ${swRefreshMemo});`);
+    const refresh = names.map((n, i) => `${indent(depth + 2)}${sw.snap[i]} = $forkBaseline(${n}, ${swRefreshMemo});`);
     testHelpers.push(
       `${pad}const ${swT} = [${testSrcs.map((t) => `() => (${t})`).join(", ")}];`,
       `${pad}const ${swTV} = [];`,
@@ -385,8 +386,9 @@ export function emitSwitchStatement(
   const decls = [
     `${pad}const ${swCopyMemo} = new WeakMap();`,
     ...names.flatMap((n, ni) => [
-      // 基线可被 case 测试求值刷新（Bug 169）——故 let 而非 const
-      `${pad}let ${sw.snap[ni]} = $copy(${n}, ${swCopyMemo});`,
+      // 基线可被 case 测试求值刷新（Bug 169）——故 let 而非 const；Phase 2
+      // 改为浅引用（heap transaction 负责共享堆隔离）；注入模块值走隔离副本。
+      `${pad}let ${sw.snap[ni]} = $forkBaseline(${n}, ${swCopyMemo});`,
       ...Array.from({ length: slotCount }, (_, i) =>
         `${pad}let ${sw.arm[i]![ni]}; let ${sw.armSet[i]![ni]} = false;`,
       ),

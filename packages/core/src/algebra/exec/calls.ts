@@ -8,7 +8,7 @@ import type { Abs } from "../abs.ts";
 import { abs, litValue, unknown, isAbsLike } from "../abs.ts";
 import { DENIED_HOST_GLOBALS, getCapabilityMode } from "../state/capabilities.ts";
 import { evalGlobalFn, hostBuiltinCtorName } from "../builtins.ts";
-import { mayCoerceThrowOperand } from "../builtins/shared.ts";
+import { mayCoerceThrowOperand, noBody } from "../builtins/shared.ts";
 import { isSymbolAbs } from "../builtins/symbol.ts";
 import { $call, routeApplyThrows, clearPureMemo, joinThrowsSince } from "./call.ts";
 import { callAtFunctionBoundary, asAbsVal } from "../state/runtime-state.ts";
@@ -21,7 +21,7 @@ import { setHostGlobalCallBridge, snapshotAbs, undefAbs, validateCallableArg } f
 import { markFreshInstance } from "../key/instance-id.ts";
 import { throwPayloadOf, recordMayThrow, errorTypeAbs } from "./may-throw.ts";
 import { NudoThrow } from "./nudo-throw.ts";
-import { pureFnNameOf, makeAbsApplyResult } from "../abs-fn.ts";
+import { pureFnNameOf, makeAbsApplyResult, getFnImpl } from "../abs-fn.ts";
 import {
   MAX_CALL_DEPTH,
   MAX_SAFE_CALL_DEPTH,
@@ -91,6 +91,46 @@ export type EvalCallRecord = {
 
 /** @nudo:pure 宿主调用结果缓存（$callNamed 路径实例；值基键见 pure-memo.ts） */
 const pureCallMemo = createPureMemo();
+
+/**
+ * 命名空间静态成员投影（`Object.getOwnPropertyDescriptor` / `Object.defineProperty`
+ * 等）在 `runtime/containers/member.ts` 的 `getHostMember` 里以
+ * `absFunction([`${ns}.${key}`], { body: noBody, apply: ... })` 构造：单形参名
+ * 带 `.` 且没有用户 body（合法 JS 形参名不含 `.` ⇒ 与转译用户函数 / env
+ * 声明 / host 桥可无歧义区分）。
+ *
+ * 这类调用只执行引擎内建语义，没有用户源码体；它们既不是契约/返回后置的
+ * 目标函数，也不是 drift / call@ 见证的候选（消费侧按**用户源码函数名**匹配），
+ * 记录其 args 没有消费者，却会在对象导出型 bundle 的批量拷贝循环里把大对象图
+ * 反复深拷贝（ABS-17：`__getOwnPropDesc(big, key)` 600 次 ≈ 247ms）。
+ * 省掉记录/快照不改变执行语义或调用方可见变异；用户函数（含别名/envelope）
+ * 与注入函数（非该投影形态）照常记录并保持入参快照独立。
+ */
+function isCuratedNamespaceProjection(fn: unknown): boolean {
+  if (!isAbsLike(fn)) return false;
+  const s = (fn as Abs).shape;
+  if (s.k !== "fn" || s.params.length !== 1) return false;
+  const param = s.params[0];
+  if (param === undefined || param.indexOf(".") <= 0) return false;
+  const impl = getFnImpl(fn as Abs);
+  return impl?.body === noBody && impl.apply !== undefined;
+}
+
+/**
+ * 入参记录快照：叶子形状不可变、直接共享；只有遇到首个可变容器才分配
+ * 身份图 memo 并深拷贝（`f(obj, obj)` 的别名保持靠同一 memo）。
+ * 纯字面量调用（`String(i)` 等）因此不再每次分配 WeakMap。
+ */
+function snapshotCallArgs(args: Abs[]): Abs[] {
+  if (args.length === 0) return [];
+  let memo: WeakMap<object, Abs> | undefined;
+  return args.map((a) => {
+    if (!isAbsLike(a)) return a as Abs;
+    const k = a.shape.k;
+    if (k === "prim" || k === "never" || k === "any" || k === "unknown") return a;
+    return $copy(a, memo ??= new WeakMap<object, Abs>());
+  });
+}
 
 /** 清空 pure memo（宿主入口 / 会话缓存失效；清**全部**实例——两条调用路径） */
 export function clearPureCallMemo(): void {
@@ -1088,11 +1128,10 @@ export function $callNamed(
   // 在分析边界安装（check.ts 的求值窗口 / 测试），调用进行中不会出现/消失，
   // 因此在入参取 store：无 collector 的调用（实测 91%）不必深拷贝实参——
   // fork-copy 剖析：该快照此前占整图拷贝量的 34%（11.1M 节点）。
+  const skipRecord = isCuratedNamespaceProjection(fn) && faces === undefined;
   const collectorAtEntry = evalCallCollectorSlot.get();
-  const snapshotMemo = collectorAtEntry ? new WeakMap<object, Abs>() : undefined;
-  let argsSnapshot: Abs[] | undefined = snapshotMemo
-    ? args.map((a) => (isAbsLike(a) ? $copy(a, snapshotMemo) : (a as Abs)))
-    : undefined;
+  let argsSnapshot: Abs[] | undefined =
+    collectorAtEntry && !skipRecord ? snapshotCallArgs(args) : undefined;
   if (loc) pushCallLoc({ line: loc[0], column: loc[1] });
   try {
     if (typeof fn === "function") {
@@ -1205,10 +1244,10 @@ export function $callNamed(
       pureCallMemo.set(memoEntry, makeAbsApplyResult(result, joinThrowsSince(throwMark)));
     }
     const evalCallCollector = evalCallCollectorSlot.get();
-    if (evalCallCollector) {
+    if (evalCallCollector && !skipRecord) {
       // 入参无 collector、返回前却出现了（跨分析边界重入；本仓无此形态）
       // ⇒ 补一次快照，保持记录字段恒为 Abs[]。
-      argsSnapshot ??= args.map((a) => (isAbsLike(a) ? $copy(a, new WeakMap<object, Abs>()) : (a as Abs)));
+      argsSnapshot ??= snapshotCallArgs(args);
       try {
         evalCallCollector({
           fnName: name,

@@ -31,6 +31,7 @@
 import type { Abs } from "../../abs.ts";
 import { abs, strLit, numLit, litValue, boolLit, bool, unknown } from "../../abs.ts";
 import { getSlot, setSlot } from "../../objects.ts";
+import { noteHeapWrite } from "../../state/heap-barrier.ts";
 import {
   makeMapAbs,
   makeSetAbs,
@@ -417,6 +418,7 @@ export function evalBuiltinInstanceMethod(
       recordMayThrow({ kind: "RangeError", cause: "ArrayBuffer resize newLength may exceed maxByteLength" });
     }
     if (slots) {
+      noteHeapWrite(recv);
       setSlot(slots, "byteLength", { value: newLen !== undefined ? numLit(newLen) : numPrim("path") });
     }
     return undefAbs();

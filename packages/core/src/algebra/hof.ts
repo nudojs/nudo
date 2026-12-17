@@ -25,6 +25,7 @@ import { NudoThrow } from "./diagnostics/nudo-throw.ts";
 import { errorTypeAbs, recordMayThrow } from "./diagnostics/may-throw.ts";
 import { isSymbolAbs } from "./key/symbol-id.ts";
 import { copyMatchIterTables } from "./state/match-iter.ts";
+import { noteHeapBorn } from "./state/heap-birth.ts";
 import type { HofSite, RelSource } from "./hof-types.ts";
 
 // --- P2 types（定义在 hof-types.ts，重导出保持稳定导入路径）---
@@ -60,6 +61,7 @@ function snapshotOnPath(a: Abs, onPath: Map<Abs, Abs>): Abs {
     // 槽位容器是等价副本的一部分（A7 纪律：重建不得静默抹掉侧表面）。
     ...(a.facets !== undefined ? { facets: cloneAbsFacets(a.facets) } : {}),
   };
+  noteHeapBorn(out);
   onPath.set(a, out);
   out.shape = copyShapeOnPath(a.shape, onPath);
   onPath.delete(a);
@@ -562,6 +564,7 @@ function substAbsInner(
       // 整 Abs 替换 ⇒ 槽位取替换值的（conf 合并已产出新对象，不搬会丢）。
       ...(repl.facets !== undefined ? { facets: cloneAbsFacets(repl.facets) } : {}),
     };
+    noteHeapBorn(out);
     // A7：替换值本身是带 impl 的 fn ⇒ 一并搬运（conf 合并已产出新 Abs，
     // 不搬则退化 shape-only）。shape 同引用 ⇒ relation 槽引用一致；行为面
     // 与 α 无关 ⇒ 共享同一 impl 对象（同源函数值，§3.3 同签名共享口径）。

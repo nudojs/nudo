@@ -47,6 +47,7 @@ import {
 } from "../../member-diag.ts";
 import { errorTypeAbs, recordMayThrow } from "../../may-throw.ts";
 import { evalSumMembersInPlace } from "../sum-parts.ts";
+import { noteHeapWrite } from "../../../state/heap-barrier.ts";
 import { getEvalClass } from "../../../state/class-registry.ts";
 /** 写累积索引值域的宽度上限：超限 ⇒ 保守 unknown（对象身份键不再随写增长） */
 const MAX_INDEX_VALUE_MEMBERS = 8;
@@ -479,6 +480,7 @@ function $idxSetInner(a: Abs, i: Abs, value: Abs): Abs {
     // TypeError；此前下标臂只查 frozen/sealed（flags 面完全没查）→ 写穿
     // 无声（门禁假绿）。
     if (getPropFlags(a)?.get(String(numIdx))?.writable === false) throwStrictWrite();
+    noteHeapWrite(a);
     // i ≥ 2^32-1：非数组下标，原生是 expando 属性（length 不变、`i in a` 可见）。
     // 数组模型无 expando 槽：就地降 arr（读/keys/in 全保守），不得假精确
     if (numIdx >= 4294967295) {
@@ -558,6 +560,7 @@ function $idxSetInner(a: Abs, i: Abs, value: Abs): Abs {
       // v 的值域）。与旧签名值域 join（多次抽象键写并域）。
       const shape = a.shape as ObjShape;
       const val = asAbsVal(value);
+      noteHeapWrite(a);
       const prevIdx = shape.index?.value;
       let nextIdx: Abs;
       if (prevIdx === undefined || prevIdx === val) nextIdx = val;
@@ -602,6 +605,7 @@ function $idxSetInner(a: Abs, i: Abs, value: Abs): Abs {
   if (sk === "tuple") {
     // 非整数/抽象下标（expando 属性）：就地降 arr（长度/元素保持；rest 元组
     // 的尾域并入元素域）
+    noteHeapWrite(a);
     a.shape = widenTupleToArr(a.shape.elements, a.shape.holes, value, a.shape.rest);
     a.conf = confJoin(a.conf, "path");
     invalidateLenTerm(a);

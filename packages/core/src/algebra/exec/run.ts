@@ -1596,6 +1596,29 @@ const EXPORT_CALL_BOUNDARY_POLICY: ExportCallPolicy = {
   fallbackOrigin: "engine",
 };
 
+/**
+ * 导出调用实参收形（宿主重放 D1 防御副本 / evaluator 内部桥 shareArgs 传引用）。
+ * - shareArgs 直接透传 Abs 引用（跨模块 import 写回语义）；
+ * - 宿主重放按一次调用共享身份图 memo 深拷贝，`f(obj, obj)` 保持别名；
+ * - 叶子实参不可变、`asAbsVal` 收形不需要深拷贝 ⇒ 不分配 WeakMap/不调 $copy
+ *   （空参数/纯字面量调用零分配；ABS-17 arg-copy 热点）。
+ */
+function shapeExportCallArgs(
+  args: Abs[],
+  shareArgs: boolean | undefined,
+): Abs[] {
+  if (shareArgs) {
+    return args.map((a) => (isAbsLike(a) ? (a as Abs) : asAbsVal(a)));
+  }
+  let copyMemo: WeakMap<object, Abs> | undefined;
+  return args.map((a) => {
+    if (!isAbsLike(a)) return asAbsVal(a);
+    const k = a.shape.k;
+    if (k === "prim" || k === "never" || k === "any" || k === "unknown") return a;
+    return $copy(a, copyMemo ??= new WeakMap<object, Abs>());
+  });
+}
+
 function resolveExportCall(
   exports: Record<string, unknown>,
   name: string,
@@ -1629,11 +1652,7 @@ function resolveExportCall(
     // 值（假 exact），与同文件闭包调用（直达、无副本）语义分叉。
     // 一次调用内共用身份图 memo：`f(obj, obj)` 的两个实参必须映射到同一个
     // 副本（原生别名语义）；自引用实参也不能让快照栈溢出。
-    const copyMemo = new WeakMap<object, Abs>();
-    const callArgs = args.map((a) => {
-      if (!isAbsLike(a)) return asAbsVal(a);
-      return opts?.shareArgs ? (a as Abs) : $copy(a as Abs, copyMemo);
-    });
+    const callArgs = shapeExportCallArgs(args, opts?.shareArgs);
     // 宿主函数（无源码可分析）⇒ 回落记 internal（DEC-006 canary）
     return runExportCallGuarded(() => {
       const invoke = () =>
@@ -1646,13 +1665,9 @@ function resolveExportCall(
     }, { fallbackOrigin: "host" });
   }
   if (fn === undefined && memberReceivers.length > 0) {
-    // 别名保真：`o.m(obj, obj)` 的两个实参必须映射到同一个副本（与下方
-    // JS 导出分支共用同一 copyMemo 口径）。
-    const copyMemo = new WeakMap<object, Abs>();
-    const callArgs = args.map((a) => {
-      if (!isAbsLike(a)) return asAbsVal(a);
-      return opts?.shareArgs ? (a as Abs) : $copy(a as Abs, copyMemo);
-    });
+    // 别名保真：`o.m(obj, obj)` 的两个实参必须映射到同一个副本（与上方
+    // 宿主导出分支共用同一 shapeExportCallArgs 口径）。
+    const callArgs = shapeExportCallArgs(args, opts?.shareArgs);
     const results = memberReceivers.map((recv) =>
       runExportCallGuarded(() => {
         const invoke = () => $invoke(recv, name, callArgs);

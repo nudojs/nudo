@@ -158,6 +158,8 @@ import { lookupObjAccessor } from "../../../accessors.ts";
 import { $call } from "../../call.ts";
 
 import { evalSumMembers, evalSumMembersInPlace } from "../sum-parts.ts";
+import { noteHeapWrite } from "../../../state/heap-barrier.ts";
+import { HEAP_SIDE_ABSENT, registerHeapSideCodec } from "../../../state/heap-side-tables.ts";
 import { privateNameGuard, $setProto } from "./obj.ts";
 import { widenTupleToArr } from "./arr-make.ts";
 import { $len } from "./len-op.ts";
@@ -1782,7 +1784,19 @@ function getFnMember({ o, key }: GetCtx): Abs | undefined {
  * "function"）。与 fn expando 的 userFnSlots 同款引用语义。
  */
 const arrayExpandoSlots = new WeakMap<Abs, Map<string, Abs>>();
+registerHeapSideCodec({
+  name: "array-expando",
+  capture(target) {
+    const m = arrayExpandoSlots.get(target);
+    return m ? new Map(m) : HEAP_SIDE_ABSENT;
+  },
+  restore(target, state) {
+    if (state === HEAP_SIDE_ABSENT) arrayExpandoSlots.delete(target);
+    else arrayExpandoSlots.set(target, new Map(state as Map<string, Abs>));
+  },
+});
 function setArrayExpando(o: Abs, key: string, value: Abs): void {
+  noteHeapWrite(o);
   let m = arrayExpandoSlots.get(o);
   if (!m) {
     m = new Map();
@@ -2173,6 +2187,7 @@ function hostFnFacadeOf(hostFn: Function): Abs {
   const facade = asAbsVal(hostFn);
   if (facade.shape.k !== "fn") return facade;
   // 槽面自建（与 $set 的 fn 臂同款：userFnSlots 只认本机制自建的槽）
+  noteHeapWrite(facade);
   facade.shape = { ...facade.shape, slots: {} };
   userFnSlots.add(facade);
   hostFnFacades.set(hostFn as object, facade);
@@ -2184,6 +2199,7 @@ function hostFnPrototypeSet(hostFn: Function, value: Abs): Abs {
   const facade = hostFnFacadeOf(hostFn);
   const slots = facade.shape.k === "fn" ? facade.shape.slots : undefined;
   if (slots) {
+    noteHeapWrite(facade);
     setSlot(slots, "prototype", { value: asAbsVal(value) });
     facade.conf = confJoin(facade.conf, value.conf);
     clearStaleTermPred(facade);
@@ -2348,6 +2364,7 @@ function setBrandMember(ctx: SetCtx): Abs | undefined {
           return o;
         }
         $set(parts.target, key, value, opts);
+        noteHeapWrite(o);
         o.conf = confJoin(o.conf, value.conf);
         return o;
       }
@@ -2637,6 +2654,8 @@ function setBrandInstanceMember(ctx: SetCtx): Abs | undefined {
     // 且 dts 产物原样发布错次序。
     // 修法：先删槽再写回 ⇒ 键重新追加到槽表末尾（= 原生自有属性序）。
     const becomesOwn = prevSlot?.inherited === true && !opts?.internal;
+    // 堆事务屏障：brand 递归跟踪内层 obj 的即时状态（写前快照基线）。
+    noteHeapWrite(o);
     if (becomesOwn) delete inner.shape.slots[key];
     // 原地写 ⇒ 不再是声明面的原型实例：摘除身份。带 qid 的 brand 按身份取键，
     // 写后若仍同键，fork 两臂「写了 / 没写」的副本会在 join 里被并成一个成员。
@@ -2714,6 +2733,7 @@ function setTupleMember({ o, key, value }: SetCtx): Abs | undefined {
       // '2'"）。增长合法（新增 hole，不删任何属性）；preventExtensions
       // （nonext）不冻结元素 → 截断不抛（node 实测）。
       if (st === "sealed" && v < o.shape.elements.length) throwStrictWrite();
+      noteHeapWrite(o);
       const rest = o.shape.rest;
       const n = o.shape.elements.length;
       if (rest !== undefined) {
@@ -2774,6 +2794,7 @@ function setTupleMember({ o, key, value }: SetCtx): Abs | undefined {
       return o;
     }
     // 抽象长度：长度不可知 ⇒ arr（元素域 = 前缀 ∪ 尾域 ∪ hole 的 undefined）
+    noteHeapWrite(o);
     o.shape = widenTupleToArr(o.shape.elements, o.shape.holes, $lit(undefined), o.shape.rest);
     o.conf = "partial";
     invalidateLenTerm(o);
@@ -2797,6 +2818,7 @@ function setArrMember({ o, key, value }: SetCtx): Abs | undefined {
         throw new NudoThrow(errorTypeAbs("RangeError"));
       }
     }
+    noteHeapWrite(o);
     o.conf = "partial";
     invalidateLenTerm(o);
     clearStaleTermPred(o);
@@ -2824,6 +2846,7 @@ function setFnMember({ o, key, value }: SetCtx): Abs | undefined {
     const st = extStateOf(o);
     if (st === "frozen") throwStrictWrite();
     if ((st === "sealed" || st === "nonext") && !hasFnOwnKey(o, key)) throwStrictWrite();
+    noteHeapWrite(o);
     if (o.shape.slots === undefined) {
       o.shape = { ...o.shape, slots: {} };
       userFnSlots.add(o);
@@ -2863,6 +2886,7 @@ function setNonObjMember({ o, key, value }: SetCtx): Abs {
     // 数组 expando 属性（a.x = 1）：tuple 就地降 arr（长度/元素保持），
     // 同时把自有值记进侧表（Bug 66：own 优先于原型方法表）。
     if (sk === "tuple") {
+      noteHeapWrite(o);
       setArrayExpando(o, key, asAbsVal(value));
       o.shape = widenTupleToArr(o.shape.elements, o.shape.holes, value, o.shape.rest);
       o.conf = confJoin(o.conf, "path");
@@ -2928,6 +2952,7 @@ function setObjMember({ o, key, value, opts }: SetCtx): Abs {
   // Bug 278：inherited → own 的公有覆写是**新建自有属性**（追加到自有属性序
   // 末尾）⇒ 先删槽再写回。
   const prevSlot = getSlot(shape.slots, key);
+  noteHeapWrite(o);
   if (prevSlot?.inherited === true && !opts?.internal) delete shape.slots[key];
   setSlot(shape.slots, key, {
     value: asAbsVal(value),

@@ -73,6 +73,9 @@ export const RUNTIME_IMPORT_NAMES: readonly string[] = [
   "$lit",
   "$litTruth",
   "$fork",
+  "$forkArmSnap",
+  "$forkBaseline",
+  "$forkArmInit",
   "$for",
   "$obj",
   "$get",
@@ -112,6 +115,8 @@ export const RUNTIME_IMPORT_NAMES: readonly string[] = [
   "$async",
   "$asyncGen",
   "$copy",
+  "$snap",
+  "$snapFreeze",
   "$syncLive",
   "$await",
   // 可选链 / 集合

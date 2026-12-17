@@ -10,6 +10,7 @@ import { NudoThrow } from "../diagnostics/nudo-throw.ts";
 import { errorTypeAbs, recordMayThrow } from "../diagnostics/may-throw.ts";
 import { pTrue } from "../pred.ts";
 import { numPrim, str, boolPrim, mayToStringThrowOperand } from "./shared.ts";
+import { noteHeapBorn } from "../state/heap-birth.ts";
 
 function undefLit(): Abs {
   return abs({ k: "unknown" }, { op: "lit", value: undefined }, pTrue, "exact");
@@ -48,6 +49,7 @@ export function makeSymbolAbs(descArg?: Abs): Abs {
     shape: { k: "prim", type: "symbol" },
     conf: "path",
   };
+  noteHeapBorn(a);
   return registerSymbolMeta(a, description);
 }
 

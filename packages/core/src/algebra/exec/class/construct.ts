@@ -49,6 +49,7 @@ import { makeMapAbs, makeSetAbs, ctorArgDefinitelyInvalid, makeWeakCollectionAbs
 import { typedArrayElementOf, numPrim } from "../../builtins/shared.ts";
 import { $set } from "../runtime/containers/guarded-entry.ts";
 import { asAbsVal, callAtFunctionBoundary, clearStaleTermPred, NudoThrow } from "../../state/runtime-state.ts";
+import { noteHeapWrite } from "../../state/heap-barrier.ts";
 import { pushCtorFrame, popCtorFrame, withNewTargetReset, throwStrictWrite } from "../../state/runtime-state.ts";
 import { $call, routeApplyThrows } from "../call.ts";
 // 直连 calls.ts（不经 barrel）：原单文件（declare.ts）拓扑中本导入伴随
@@ -448,6 +449,7 @@ function defineOwnDataProperty(
       if ((st === "sealed" || st === "nonext") && !getSlot(slots, key)) throwStrictWrite();
       if (getPropFlags(target)?.get(key)?.writable === false) throwStrictWrite();
       const prev = getSlot(slots, key);
+      noteHeapWrite(target);
       setSlot(slots, key, {
         value,
         ...(prev?.internal || opts?.internal ? { internal: true } : {}),
@@ -468,6 +470,7 @@ function defineOwnDataProperty(
     if ((st === "sealed" || st === "nonext") && !getSlot(slots, key)) throwStrictWrite();
     if (getPropFlags(target)?.get(key)?.writable === false) throwStrictWrite();
     const prev = getSlot(slots, key);
+    noteHeapWrite(target);
     setSlot(slots, key, {
       value,
       ...(prev?.internal || opts?.internal ? { internal: true } : {}),
@@ -621,6 +624,7 @@ function ensureArraySubclassMethods(className: string, spec?: EvalClassSpec): vo
     // "@@iterator" 是**符号投影键**，不是字符串键（Bug 99）⇒ 不在此桥
     if (name.startsWith("@@")) continue;
     if (getSlot(slots, name) !== undefined) continue; // 用户自己写的原型槽优先
+    noteHeapWrite(proto);
     setSlot(slots, name, { value: arrayMethodBridge(name) });
   }
 }
@@ -690,6 +694,7 @@ export function constructClass(
           const instName = thisVal.shape.name;
           ensureArraySubclassMethods(instName, classSpecOfAbs(thisVal));
           // 就地改 shape ⇒ Abs 身份不变（类规格侧表 / 实例新鲜标不丢）
+          noteHeapWrite(thisVal);
           thisVal.shape = { k: "brand", name: instName, shape: arraySubclassInner(built) };
           return thisVal;
         }
@@ -700,6 +705,7 @@ export function constructClass(
         // 条目（`.get` / `.size` 折 unknown = 族 02 遗留「含内建父的类链
         // 保守不判」）。改为**就地改 brand 名**（Abs 身份不变 ⇒ 侧表存活；
         // brand 名换成「被构造类名」与原生一致——instanceof 沿类链命中）。
+        noteHeapWrite(built);
         built.shape = { ...built.shape, name: instName };
         return built;
       }
@@ -804,6 +810,7 @@ function withUrlSearchParamsSlot(u: Abs): Abs {
   const slots = inner.shape.slots;
   if (getSlot(slots, "searchParams") !== undefined) return u;
   // 就地加槽（brand 内层 obj 由 makeUrlAbs 每次新建 ⇒ 无跨实例共享）
+  noteHeapWrite(u);
   setSlot(slots, "searchParams", { value: makeUrlSearchParamsAbs(undefined) });
   return u;
 }

@@ -766,13 +766,15 @@ export function forkArmThunk(
   const t = forkTmpNames(specs, opts);
   const armSlots = arm === 0 ? t.arm1 : t.arm2;
   const sets = arm === 0 ? t.arm1Set : t.arm2Set;
-  // 同一次恢复共用身份图 memo：别名绑定必须落到同一个副本，自引用容器
-  // 也不能在恢复期栈溢出。
+  // Phase 2：基线/恢复改为浅引用——共享堆写由 heap transaction 基线/回滚/
+  // 合并隔离（进入 $fork 后才 beginHeapFork，引用指向的目标在事务内被恢复）。
+  // 臂尾槽位在共享写时取浅视图（共享 memo 保持别名身份），避免兄弟臂
+  // 就地合并把「本臂终态」和未写臂基线混进绑定 join。
   const memo = internalTmpName("__fkArmMemo", opts);
   return [
     `() => {`,
     `  const ${memo} = new WeakMap();`,
-    ...slots.map((s, i) => `  ${s.write(`$copy(${t.snap[i]}, ${memo})`)};`),
+    ...slots.map((s, i) => `  ${s.write(`$forkArmInit(${t.snap[i]}, ${memo})`)};`),
     `  let ${t.cont} = true;`,
     `  try {`,
     ...bodyLines.map((l) => `    ${l}`),
@@ -781,7 +783,7 @@ export function forkArmThunk(
     `    throw e;`,
     `  } finally {`,
     `    if (${t.cont}) {`,
-    ...slots.map((s, i) => `      ${armSlots[i]} = ${s.read};`),
+    ...slots.map((s, i) => `      ${armSlots[i]} = $forkArmSnap(${s.read}, ${t.snap[i]});`),
     ...slots.map((_s, i) => `      ${sets[i]} = true;`),
     `    }`,
     `  }`,
@@ -818,12 +820,13 @@ export function forkArmThunkExpr(
   const t = forkTmpNames(specs, opts);
   const armSlots = arm === 0 ? t.arm1 : t.arm2;
   const sets = arm === 0 ? t.arm1Set : t.arm2Set;
-  // 同 forkArmThunk：一次恢复一组绑定，共享身份图 memo。
+  // Phase 2：同 forkArmThunk——浅引用恢复，隔离交给 heap transaction；
+  // 臂尾槽位取浅视图（共享 memo 保持别名身份）。
   const memo = internalTmpName("__fkArmMemo", opts);
   return [
     `() => {`,
     `${padIn}const ${memo} = new WeakMap();`,
-    ...slots.map((s, i) => `${padIn}${s.write(`$copy(${t.snap[i]}, ${memo})`)};`),
+    ...slots.map((s, i) => `${padIn}${s.write(`$forkArmInit(${t.snap[i]}, ${memo})`)};`),
     `${padIn}let ${t.cont} = true;`,
     `${padIn}try {`,
     `${padIn}  return (${thunkExpr})();`,
@@ -832,7 +835,7 @@ export function forkArmThunkExpr(
     `${padIn}  throw e;`,
     `${padIn}} finally {`,
     `${padIn}  if (${t.cont}) {`,
-    ...slots.map((s, i) => `${padIn}    ${armSlots[i]} = ${s.read};`),
+    ...slots.map((s, i) => `${padIn}    ${armSlots[i]} = $forkArmSnap(${s.read}, ${t.snap[i]});`),
     ...slots.map((_s, i) => `${padIn}    ${sets[i]} = true;`),
     `${padIn}  }`,
     `${padIn}}`,
@@ -840,7 +843,9 @@ export function forkArmThunkExpr(
   ].join("\n");
 }
 
-/** fork 绑定声明：snapshot（深拷贝——容器写已就地化，臂间必须状态隔离）+ 两臂槽位 + ran 标志 */
+/** fork 绑定声明：浅引用基线 + 两臂槽位 + ran 标志。
+ * Phase 2：容器/对象就地写由 `$fork` 内的 heap transaction 基线/回滚/合并
+ * 隔离；基线只保存引用（事务在 `$fork` 内开始，臂入口按引用恢复）。 */
 export function forkBindingDecls(
   specs: readonly ForkSlotSpec[],
   pad = "",
@@ -849,12 +854,11 @@ export function forkBindingDecls(
   if (specs.length === 0) return [];
   const slots = forkSlotsOf(specs);
   const t = forkTmpNames(specs, opts);
-  // 同一组快照共享 memo：别名绑定指向同一副本，共享子图不重复深拷贝。
   const memo = internalTmpName("__fkCopyMemo", opts);
   return [
     `${pad}const ${memo} = new WeakMap();`,
     ...slots.flatMap((s, i) => [
-      `${pad}const ${t.snap[i]} = $copy(${s.read}, ${memo});`,
+      `${pad}const ${t.snap[i]} = $forkBaseline(${s.read}, ${memo});`,
       `${pad}let ${t.arm1[i]}; let ${t.arm2[i]};`,
       `${pad}let ${t.arm1Set[i]} = false; let ${t.arm2Set[i]} = false;`,
     ]),
@@ -998,13 +1002,16 @@ export function genFreeWriteWrap(
   const memo = internalTmpName("__gCopyMemo", opts);
   return [
     `${padIn}const ${memo} = new WeakMap();`,
-    ...names.map((n, i) => `${padIn}const ${snap[i]} = $copy(${n}, ${memo});`),
+    ...names.map((n, i) => `${padIn}const ${snap[i]} = $snap(${n}, ${memo});`),
     `${padIn}try {`,
     bodySrc,
     `${padIn}} finally {`,
     // B1 同款：外层绑定是**宿主全局**时（快照不是 Abs）不回写——否则包装 Abs 会
     // 写进 globalThis。局部/模块绑定恒持 Abs ⇒ 快照是 Abs ⇒ 行为不变。
-    ...names.map((n, i) => `${padIn}  ${n} = $rebindable(${JSON.stringify(n)}, ${snap[i]}) ? $join(${snap[i]}, ${n}) : ${n};`),
+    ...names.map(
+      (n, i) =>
+        `${padIn}  ${n} = $rebindable(${JSON.stringify(n)}, ${snap[i]}) ? $join($snapFreeze(${snap[i]}), ${n}) : ${n};`,
+    ),
     `${padIn}}`,
   ].join("\n");
 }
@@ -1050,14 +1057,18 @@ export function genSuspendTail(
   if (names.length === 0) return asyncMode ? ", true" : "";
   const memo = internalTmpName("__gSnapMemo", opts);
   const vals = internalTmpName("__gSnapVals", opts);
-  const captures = names.map((n) => `$copy(${n}, ${memo})`).join(", ");
+  const restoreMemo = internalTmpName("__gRestoreMemo", opts);
+  const captures = names.map((n) => `$snap(${n}, ${memo})`).join(", ");
   const restores = names
-    .map((n, i) => `${n} = $rebindable(${JSON.stringify(n)}, ${n}) ? ${vals}[${i}] : ${n};`)
+    .map(
+      (n, i) =>
+        `${n} = $rebindable(${JSON.stringify(n)}, ${n}) ? $copy(${vals}[${i}], ${restoreMemo}) : ${n};`,
+    )
     .join(" ");
   return (
     `, ${asyncMode ? "true" : "false"}, ` +
     `{ capture: () => { const ${memo} = new WeakMap(); return [${captures}]; }, ` +
-    `restore: (${vals}) => { ${restores} } }`
+    `restore: (${vals}) => { const ${restoreMemo} = new WeakMap(); ${restores} } }`
   );
 }
 

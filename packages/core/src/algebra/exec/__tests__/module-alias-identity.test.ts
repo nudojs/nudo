@@ -99,7 +99,7 @@ if (bump) { a.v = 3; }
 a.v = 5;
 export function read() { return b.v; }`;
     const code = transpileSource(src, { mode: "analyze" });
-    expect(code).toContain("const __fk0_a = $copy(a, __fkCopyMemo);");
+    expect(code).toContain("const __fk0_a = $forkBaseline(a, __fkCopyMemo);");
     expect(code).not.toContain("__fk0_b");
     expectParity(src, "read", "read()");
   });
@@ -112,8 +112,8 @@ a.v = 5;
 export function read() { return a.v; }`;
     const code = transpileSource(src, { mode: "analyze" });
     // 只有被写的绑定进快照集（模块作用域没有别名组 ⇒ 不多不少）
-    expect(code).toContain("const __fk0_a = $copy(a, __fkCopyMemo);");
-    const snapshots = [...code.matchAll(/const (__fk0_\w+) = \$copy/g)].map((m) => m[1]);
+    expect(code).toContain("const __fk0_a = $forkBaseline(a, __fkCopyMemo);");
+    const snapshots = [...code.matchAll(/const (__fk0_\w+) = \$forkBaseline/g)].map((m) => m[1]);
     expect(snapshots).toEqual(["__fk0_a"]);
     expectParity(src, "read", "read()");
   });
@@ -174,8 +174,8 @@ export function readC() { return c.v; }`;
     expect(nativeValue(src, "[readB(), readC()]")).toEqual([5, 5]);
     // 组内三个成员都在快照集里
     const code = transpileSource(src, { mode: "analyze" });
-    expect(code).toContain("const __fk0_a = $copy(a, __fkCopyMemo);");
-    expect(code).toContain("const __fk0_b = $copy(b, __fkCopyMemo);");
-    expect(code).toContain("const __fk0_c = $copy(c, __fkCopyMemo);");
+    expect(code).toContain("const __fk0_a = $forkBaseline(a, __fkCopyMemo);");
+    expect(code).toContain("const __fk0_b = $forkBaseline(b, __fkCopyMemo);");
+    expect(code).toContain("const __fk0_c = $forkBaseline(c, __fkCopyMemo);");
   });
 });

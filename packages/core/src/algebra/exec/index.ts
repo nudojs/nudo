@@ -36,6 +36,9 @@ export {
 // 既有公开面），此处直接给具名导出，不进 other subpath。
 export { $asyncGen, $genYield } from "./runtime/async.ts";
 
+// Phase 2 lazy COW snapshot for loop/generator snapshot capture.
+export { $snap, $snapFreeze, $forkArmSnap, $forkBaseline, $forkArmInit } from "./runtime/heap-transaction.ts";
+
 export {
   type TranspileOptions, foldRequireSpecArg, foldStaticStringExpr,
   runtimeImportOf, transpileBodyNode, transpileExpression,

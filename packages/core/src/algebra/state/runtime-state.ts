@@ -35,6 +35,8 @@ import { objOf } from "../objects.ts";
 import { extStateOf, getPropFlags } from "../builtins/invariants.ts";
 import { createScopedSlot, registerCollectorScopeParticipant } from "../collector-scope.ts";
 import { $lit } from "./lit-abs.ts";
+import { noteHeapWrite } from "./heap-barrier.ts";
+import { noteHeapBorn } from "./heap-birth.ts";
 
 export { NudoThrow, isNudoThrow };
 export { $lit, litAbsFromJs, undef } from "./lit-abs.ts";
@@ -95,6 +97,7 @@ export {
 import { isNudoReturn } from "./exit-stacks.ts";
 
 export function writeInPlace(target: Abs, next: Abs): Abs {
+  noteHeapWrite(target);
   target.shape = next.shape;
   target.conf = next.conf;
   target.term = undefined;
@@ -108,6 +111,7 @@ export function writeInPlace(target: Abs, next: Abs): Abs {
  * brand 的成员面在原地变化 ⇒ 身份键不再可信，这里顺带摘身份（`noteInPlaceWrite`）。
  */
 export function clearStaleTermPred(v: Abs): void {
+  noteHeapWrite(v);
   v.term = undefined;
   v.pred = undefined;
   noteInPlaceWrite(v);
@@ -119,7 +123,10 @@ export function clearStaleTermPred(v: Abs): void {
  * widened/partial/opaque 本就不声明精确，原样保留。
  */
 export function confPartial(a: Abs): Abs {
-  return a.conf === "exact" || a.conf === "path" ? { ...a, conf: "partial" } : a;
+  if (a.conf !== "exact" && a.conf !== "path") return a;
+  const out: Abs = { ...a, conf: "partial" };
+  noteHeapBorn(out);
+  return out;
 }
 
 /**

@@ -13,12 +13,34 @@
  *   `undefined`——一个自信的错值（比真值更窄且自相矛盾，Bug 191）。
  */
 import { unknown, type Abs } from "./abs.ts";
+import { noteHeapWrite } from "./state/heap-barrier.ts";
+import { HEAP_SIDE_ABSENT, registerHeapSideCodec } from "./state/heap-side-tables.ts";
 
 /** 对象字面量访问器侧表（Abs 不可存裸 JS 闭包；键为对象 Abs 身份） */
 export const accessorTable = new WeakMap<
   object,
   Map<string, { get?: (t: Abs) => Abs; set?: (t: Abs, v: Abs) => Abs }>
 >();
+
+type AccessorDef = { get?: (t: Abs) => Abs; set?: (t: Abs, v: Abs) => Abs };
+function cloneAccessorMap(m: Map<string, AccessorDef>): Map<string, AccessorDef> {
+  const out = new Map<string, AccessorDef>();
+  for (const [k, def] of m) out.set(k, { ...def });
+  return out;
+}
+
+registerHeapSideCodec({
+  name: "accessors",
+  fromMergedAlways: true,
+  capture(target) {
+    const m = accessorTable.get(target as object);
+    return m ? cloneAccessorMap(m) : HEAP_SIDE_ABSENT;
+  },
+  restore(target, state) {
+    if (state === HEAP_SIDE_ABSENT) accessorTable.delete(target as object);
+    else accessorTable.set(target as object, cloneAccessorMap(state as Map<string, AccessorDef>));
+  },
+});
 
 /** 注册对象字面量访问器（transpile 调用；返回原 obj 以便链式包裹） */
 export function $objAccessor(
@@ -28,6 +50,7 @@ export function $objAccessor(
   set: ((t: Abs, v: Abs) => Abs) | null,
 ): Abs {
   if (!get && !set) return o;
+  noteHeapWrite(o);
   let m = accessorTable.get(o);
   if (!m) {
     m = new Map();

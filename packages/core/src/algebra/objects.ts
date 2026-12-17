@@ -22,6 +22,9 @@ import {
   truncatedAbs,
 } from "./call-budget.ts";
 import { classInstanceInnerOf, getEvalClass } from "./state/class-registry.ts";
+import { noteHeapBorn } from "./state/heap-birth.ts";
+import { noteHeapWrite } from "./state/heap-barrier.ts";
+import { HEAP_SIDE_ABSENT, registerHeapSideCodec } from "./state/heap-side-tables.ts";
 
 /**
  * Bug 84：internal 标记私有槽（私有字段 "#x" 混淆键落实例内层 obj）。
@@ -401,7 +404,9 @@ export function objOf(
   const shape: ObjShape = { k: "obj", slots };
   if (opts?.index) shape.index = opts.index;
   if (opts?.open) shape.open = true;
-  return { shape, conf: "exact" };
+  const a: Abs = { shape, conf: "exact" };
+  noteHeapBorn(a);
+  return a;
 }
 
 export function isObj(a: Abs): a is Abs & { shape: ObjShape } {
@@ -483,6 +488,7 @@ export function getInstanceProto(o: Abs): Abs | undefined {
 
 /** 记实例的 [[Prototype]]（构造期捕获 / setPrototypeOf 更新） */
 export function setInstanceProto(o: Abs, proto: Abs): void {
+  noteHeapWrite(o);
   instanceProtoTable.set(o as object, proto);
 }
 
@@ -568,6 +574,7 @@ export function setProtoAbs(o: Abs, proto: Abs): Abs {
     return o;
   }
   if (isObj(o)) {
+    noteHeapWrite(o);
     (o.shape as { open?: boolean }).open = true;
     // 记录原型（对象原型）：super 派发 / 原型链查找用（Bug 19）
     protoTable.set(o, proto);
@@ -608,8 +615,16 @@ function enumSlotsOf(over: Abs): Record<string, Slot> {
 export function spread(base: Abs, over: Abs): Abs {
   if (!isObj(base) && !isObj(over)) {
     // 其中一侧 unknown：结果 open + 保留已知（未知侧的键集未知 ⇒ 标记）
-    if (isObj(over)) return markKeySetOpenAbs({ shape: { ...over.shape, open: true }, conf: confJoin(base.conf, over.conf) });
-    if (isObj(base)) return markKeySetOpenAbs({ shape: { ...base.shape, open: true }, conf: confJoin(base.conf, over.conf) });
+    if (isObj(over)) {
+      const out: Abs = { shape: { ...over.shape, open: true }, conf: confJoin(base.conf, over.conf) };
+      noteHeapBorn(out);
+      return markKeySetOpenAbs(out);
+    }
+    if (isObj(base)) {
+      const out: Abs = { shape: { ...base.shape, open: true }, conf: confJoin(base.conf, over.conf) };
+      noteHeapBorn(out);
+      return markKeySetOpenAbs(out);
+    }
     return unknown;
   }
   if (!isObj(over)) {
@@ -630,6 +645,7 @@ export function spread(base: Abs, over: Abs): Abs {
         // 忽略源：base 原样（无 base 的裸 spread 由调用方保证 base 非空）
         if (!isObj(base)) return unknown;
         const out: Abs = { shape: { ...base.shape }, conf: confJoin(base.conf, over.conf) };
+        noteHeapBorn(out);
         return keySetIncompleteAbs(base) ? markKeySetOpenAbs(out) : out;
       }
     }
@@ -640,6 +656,7 @@ export function spread(base: Abs, over: Abs): Abs {
       const shape: ObjShape = { k: "obj", slots };
       if (base.shape.open) shape.open = true;
       const out: Abs = { shape, conf: confJoin(base.conf, over.conf) };
+      noteHeapBorn(out);
       return keySetIncompleteAbs(base) ? markKeySetOpenAbs(out) : out;
     }
     // 既有保守路径：over 不可判定 → open。但源键集**可判**的形态保持旧口径：
@@ -654,6 +671,7 @@ export function spread(base: Abs, over: Abs): Abs {
       shape: { ...base.shape, open: true },
       conf: confJoin(base.conf, "partial"),
     };
+    noteHeapBorn(out);
     return keySetIncompleteAbs(base) || keySetIncompleteAbs(over) || !keyFaceKnown
       ? markKeySetOpenAbs(out)
       : out;
@@ -663,7 +681,9 @@ export function spread(base: Abs, over: Abs): Abs {
     // enumerable:false 自有键与 internal 私有槽不拷贝。
     // BUG-1071：base 不可判 ⇒ 结果自有键集未知 ⇒ 标记。
     const shape: ObjShape = { ...over.shape, slots: enumSlotsOf(over), open: true };
-    return markKeySetOpenAbs({ shape, conf: confJoin(base.conf, over.conf) });
+    const out: Abs = { shape, conf: confJoin(base.conf, over.conf) };
+    noteHeapBorn(out);
+    return markKeySetOpenAbs(out);
   }
 
   const slots: Record<string, Slot> = { ...base.shape.slots };
@@ -679,6 +699,7 @@ export function spread(base: Abs, over: Abs): Abs {
     shape.index = over.shape.index ?? base.shape.index;
   }
   const out: Abs = { shape, conf: confJoin(base.conf, over.conf) };
+  noteHeapBorn(out);
   // 已标不完备的一侧把标记带进结果（`{...x, a: 1}` 的链式 spread）
   return keySetIncompleteAbs(base) || keySetIncompleteAbs(over) ? markKeySetOpenAbs(out) : out;
 }
@@ -769,6 +790,7 @@ export function joinObjects(a: Abs, b: Abs): Abs {
     shape: { k: "obj", slots, ...(view !== undefined ? { view } : {}) },
     conf,
   };
+  noteHeapBorn(joined);
   if (sameDefs) {
     for (const [k, def] of sameDefs) $objAccessor(joined, k, def.get ?? null, def.set ?? null);
   }
@@ -895,10 +917,12 @@ export function makeSum(
     noteUnionWidthTruncation(members.length);
     return truncatedAbs();
   }
-  return {
+  const out: Abs = {
     shape: { k: "sum", members },
     conf: confJoin(a.conf, b.conf),
   };
+  noteHeapBorn(out);
+  return out;
 }
 
 function flattenSum(xs: Abs[], keyCache?: Map<Abs, string>): Abs[] {
@@ -1059,7 +1083,9 @@ export type FnAbs = Abs & {
 export function fnOf(params: string[], name?: string): Abs {
   const shape: Shape = { k: "fn", params };
   if (name) (shape as { name?: string }).name = name;
-  return { shape, conf: "exact" };
+  const a: Abs = { shape, conf: "exact" };
+  noteHeapBorn(a);
+  return a;
 }
 
 /**
@@ -1243,10 +1269,11 @@ function annotateJoinPath(a: Abs, b: Abs, result: Abs): Abs {
  * 缺省不出现时输出与旧实现逐字节相同。
  */
 function withJoinPathNote(result: Abs, note: string): Abs {
-  if (result.facets !== undefined) {
-    return { ...result, facets: cloneAbsFacets(result.facets), pathNote: note };
-  }
-  return { ...result, pathNote: note };
+  const out: Abs = result.facets !== undefined
+    ? { ...result, facets: cloneAbsFacets(result.facets), pathNote: note }
+    : { ...result, pathNote: note };
+  noteHeapBorn(out);
+  return out;
 }
 
 /**
@@ -1381,6 +1408,7 @@ export function joinValuesFold(els: Abs[]): Abs | undefined {
 const nullProtoMarks = new WeakMap<object, true>();
 
 export function markNullProtoObj(o: Abs): Abs {
+  noteHeapWrite(o);
   nullProtoMarks.set(o as object, true);
   return o;
 }
@@ -1388,6 +1416,50 @@ export function markNullProtoObj(o: Abs): Abs {
 export function isNullProtoObj(o: Abs): boolean {
   return nullProtoMarks.has(o as object);
 }
+
+registerHeapSideCodec({
+  name: "null-proto",
+  capture(target) {
+    return nullProtoMarks.has(target as object) ? true : HEAP_SIDE_ABSENT;
+  },
+  restore(target, state) {
+    if (state === HEAP_SIDE_ABSENT) nullProtoMarks.delete(target as object);
+    else nullProtoMarks.set(target as object, true);
+  },
+});
+
+registerHeapSideCodec({
+  name: "proto-table",
+  capture(target) {
+    return protoTable.get(target as object) ?? HEAP_SIDE_ABSENT;
+  },
+  restore(target, state) {
+    if (state === HEAP_SIDE_ABSENT) protoTable.delete(target as object);
+    else protoTable.set(target as object, state as Abs);
+  },
+});
+
+registerHeapSideCodec({
+  name: "instance-proto-table",
+  capture(target) {
+    return instanceProtoTable.get(target as object) ?? HEAP_SIDE_ABSENT;
+  },
+  restore(target, state) {
+    if (state === HEAP_SIDE_ABSENT) instanceProtoTable.delete(target as object);
+    else instanceProtoTable.set(target as object, state as Abs);
+  },
+});
+
+registerHeapSideCodec({
+  name: "user-fn-slot-owners",
+  capture(target) {
+    return userFnSlotOwners.has(target as object) ? true : HEAP_SIDE_ABSENT;
+  },
+  restore(target, state) {
+    if (state === HEAP_SIDE_ABSENT) userFnSlotOwners.delete(target as object);
+    else userFnSlotOwners.add(target as object);
+  },
+});
 
 /**
  * ToPrimitive 前置闸门（Bug 381）：**纯判定**——闭 null-proto 且无自有

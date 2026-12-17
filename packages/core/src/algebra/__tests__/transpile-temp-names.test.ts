@@ -1379,13 +1379,13 @@ describe("类 setter thunk 形参载体（__v）避开用户标识符", () => {
 
 
       const js = transpileSource(SRC_B1, { source: SRC_B1 });
-      // 声明点：const __fk0_a_1 = $copy(a, __fkCopyMemo);（一次分支快照共享身份图）
-      expect(js).toContain("const __fk0_a_1 = $copy(a, __fkCopyMemo);");
-      // 引用点（臂入口恢复基线）：a = $copy(__fk0_a_1, __fkArmMemo);
-      expect(js).toContain("a = $copy(__fk0_a_1, __fkArmMemo);");
+      // 声明点：const __fk0_a_1 = $forkBaseline(a, __fkCopyMemo);（Phase 2 浅引用基线）
+      expect(js).toContain("const __fk0_a_1 = $forkBaseline(a, __fkCopyMemo);");
+      // 引用点（臂入口恢复基线）：a = $forkArmInit(__fk0_a_1, __fkArmMemo);
+      expect(js).toContain("a = $forkArmInit(__fk0_a_1, __fkArmMemo);");
       // 用户绑定仍是 __fk0_a（未被引擎改名）
       expect(js).toContain("let __fk0_a = $lit(42);");
-      expect(js).not.toContain("const __fk0_a = $copy(a);");
+      expect(js).not.toContain("const __fk0_a = $forkBaseline(a, __fkCopyMemo);");
     }
     {
     resetEngineCaches();
@@ -1413,7 +1413,7 @@ describe("类 setter thunk 形参载体（__v）避开用户标识符", () => {
         return out;
       }`;
       const js = transpileSource(src, { source: src });
-      expect(js).toContain("const __fk0_out = $copy(out, __fkCopyMemo);");
+      expect(js).toContain("const __fk0_out = $forkBaseline(out, __fkCopyMemo);");
       expect(js).toContain("let __cont = true;");
       expect(js).toContain("const __fkT = ($eq(a, $lit(0)));");
     }
@@ -2735,6 +2735,8 @@ const ALLOCATOR_GATED = new Set([
   "__nudoRet",
   "__p",
   "__packCopyMemo",
+  "__unpackCopyMemo",
+  "__gRestoreMemo",
   "__swArmMemo",
   "__swCopyMemo",
   "__swD",

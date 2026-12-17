@@ -25,7 +25,8 @@ description: "仓库设计笔记索引——产品页背后的架构真源（Abs
 | [`nan-finite-contracts.md`](https://github.com/nudojs/nudo/blob/main/docs/design/nan-finite-contracts.md) | NaN 感知的契约词汇（`number().finite()`）与顺序守卫子句的关系补集累积（issue #185） | 已实施（2026-11-14） |
 | [`generator-laziness.md`](https://github.com/nudojs/nudo/blob/main/docs/design/generator-laziness.md) | 生成器体仍在构造期跑完（Bug 212）：为什么在现有 eager 快照模型下无法实现惰性生成器、受影响的消费面清单，以及把它变成 sound 过近似的最小转译侧路径 | 架构债（已登记） |
 | [`architecture-debt.md`](https://github.com/nudojs/nudo/blob/main/docs/design/architecture-debt.md) | 卡在求值模型 / `Abs` 表示层的 10 条欠账（生成器体 eager、relation/apply 结果缺 throws 通道、union 按成员名分派、fn 形状无 overload 承载位）——为什么它们必须单独排期 | 架构债（台账） |
-| [`store-passing-evaluation.md`](https://github.com/nudojs/nudo/blob/main/docs/design/store-passing-evaluation.md) | fork 臂隔离的 store-passing / 事务堆求值模型评估：仅评估结论（非现行实现）、候选对比与分阶段路径 | 评估（未实施） |
+| [`store-passing-evaluation.md`](https://github.com/nudojs/nudo/blob/main/docs/design/store-passing-evaluation.md) | fork 臂隔离的 store-passing / 事务堆求值模型评估与模型 B Phase 0/1 实施状态（部分落地；非完整 store-passing）、候选对比与分阶段路径 | 评估 + Phase 0/1 已落地（部分，2026-12-17） |
+| [`heap-write-inventory.md`](https://github.com/nudojs/nudo/blob/main/docs/design/heap-write-inventory.md) | Phase 0/1 堆写点清单：写屏障、已注册侧表 codec、`noteHeapBorn` 调用点与残余审计缺口（配套报告型扫描器 `scripts/check-heap-write-points.mjs`） | 审计（2026-12-17） |
 | [`semantic-decision-layer.md`](https://github.com/nudojs/nudo/blob/main/docs/design/semantic-decision-layer.md) | 投影语义决策层：Evidence 优先级、单一 widen site 策略、共享 tuple/optional/入口语义判定 | 已落地（dts + guard v1 入口语义） |
 | [`projection-guard.md`](https://github.com/nudojs/nudo/blob/main/docs/design/projection-guard.md) | Guard v1 投影：语义 `EntrySemantics` 输入、支持/不支持矩阵、fail-closed 诊断、一致性 fixtures、CLI 后续 | 已落地（v1 库 + CLI） |
 | [`projection-validators.md`](https://github.com/nudojs/nudo/blob/main/docs/design/projection-validators.md) | schema（zod）与 standard 在 guard v1 之后复用遍历、诊断策略与一致性 fixtures 的规划 | 已落地（schema/zod 与 standard v1；CLI 已接入） |

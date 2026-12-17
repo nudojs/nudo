@@ -3510,7 +3510,19 @@ export function leadingConstAliasGroups(stmts: readonly Statement[]): string[][]
     if (step.kind === "break") break;
     for (const d of step.decl.declarations) {
       if (d.id.type !== "Identifier") continue;
-      if (d.init?.type === "Identifier" && declared.has(d.init.name)) {
+      // 直接别名允许指向外层变量（块内 `const p = o`、形参对象别名等）：
+      // 只排除内置/隐式全局名，避免快照集无故拉入 Math/undefined 等宿主
+      // 标识符；外层局部/形参别名必须进同一组，否则嵌套 fork 的快照复制
+      // 会断开 p 与 o 的引用身份。
+      if (
+        d.init?.type === "Identifier" &&
+        (declared.has(d.init.name) ||
+          (d.init.name !== "undefined" &&
+            d.init.name !== "NaN" &&
+            d.init.name !== "Infinity" &&
+            !HOST_INTRINSIC_SET.has(d.init.name)))
+      ) {
+        if (!parent.has(d.init.name)) parent.set(d.init.name, d.init.name);
         union(d.id.name, d.init.name);
       }
       parent.set(d.id.name, parent.get(d.id.name) ?? d.id.name);

@@ -20,8 +20,16 @@ import {
   unknownKeyMapWriteCount,
 } from "../../collections.ts";
 import { joinAbs, objOf } from "../../objects.ts";
-import { NudoThrow, isNudoThrow, undef, asAbsVal, litTruth, isDefinitelyTrue, isDefinitelyFalse, currentExecPhi, withExecPhi, isNudoReturn, isNudoBreak, isNudoContinue, confPartial, confPartialPacked, NudoReturn, NudoLoopSignal, withAbstractForkArm, loopExitsAls, pushThrowExit } from "../../state/runtime-state.ts";
+import { NudoThrow, isNudoThrow, undef, asAbsVal, litTruth, isDefinitelyTrue, isDefinitelyFalse, currentExecPhi, withExecPhi, isNudoReturn, isNudoBreak, isNudoContinue, confPartial, confPartialPacked, NudoReturn, NudoLoopSignal, withAbstractForkArm, loopExitsAls, pushThrowExit, throwExitsAls, throwExitsMark } from "../../state/runtime-state.ts";
 import { $arr } from "./containers/arr-make.ts";
+import { $copy } from "./containers/obj.ts";
+import {
+  beginHeapFork,
+  endHeapFork,
+  heapArmHasSharedWrites,
+  popHeapArm,
+  pushHeapArm,
+} from "./heap-transaction.ts";
 import {
   notePromiseExecutorFork,
   enterPromiseForkArm,
@@ -172,6 +180,26 @@ export function runForkArm(arm: () => Abs): ForkArm {
   }
 }
 
+/**
+ * Before popHeapArm restores shared targets, deep-copy escaped arm values
+ * (return/throw/val result + newly appended throwExits) with a shared memo so
+ * they retain this arm's state and don't alias the rolled-back baseline.
+ */
+function copyEscapedForkArm(arm: ForkArm, throwMark: number): ForkArm {
+  if (!heapArmHasSharedWrites()) return arm;
+  const memo = new WeakMap<object, Abs>();
+  const copyAbs = (a: Abs): Abs => $copy(a, memo);
+  const store = throwExitsAls.getStore();
+  if (store) {
+    const start = Math.min(throwMark, store.length);
+    for (let i = start; i < store.length; i++) {
+      store[i] = copyAbs(store[i]!);
+    }
+  }
+  if (arm.kind === "loop") return arm;
+  return { ...arm, v: copyAbs(arm.v) };
+}
+
 export function settleForkArms(a: ForkArm, b: ForkArm, exits: Abs[] | undefined): Abs {
   // §2.4 方案 B：抽象臂以 break / continue 退出——该臂没有语句位值（臂端态
   // 已进 loop-leaf 侧信道，由循环驱动并入出口 join / 下一轮迭代头），
@@ -294,32 +322,39 @@ export function $fork(test: Abs, consequent: () => Abs, alternate?: () => Abs): 
   // 集合 side-table：抽象分支各自 overlay，结束后 join（防身份污染）
   // overlay 本身惰性分配——无 Map/Set 写入时零堆分配
   beginCollectionFork();
+  beginHeapFork();
   const arms: Array<ReturnType<typeof popCollectionArm>> = [];
   const armYsList: Array<GenYieldCollector | null> = [];
   let a: ForkArm;
   let b: ForkArm;
   try {
     pushCollectionArm();
+    pushHeapArm();
+    const throwMarkA = throwExitsMark();
     try {
       // 抽象双臂：臂内 break/continue 信号标记 abstract（兄弟臂未执行，
       // 循环捕获点据此宽化循环携带绑定，Bug 47/48）
       const r = withExecPhi(phiTrue, () =>
         withIsolatedYields(() => withAbstractForkArm(() => runForkArm(consequent))),
       );
-      a = r.v;
+      a = copyEscapedForkArm(r.v, throwMarkA);
       armYsList.push(r.ys);
     } finally {
+      popHeapArm();
       arms.push(popCollectionArm());
     }
     if (alternate) {
       pushCollectionArm();
+      pushHeapArm();
+      const throwMarkB = throwExitsMark();
       try {
         const r = withExecPhi(falsePhi(), () =>
           withIsolatedYields(() => withAbstractForkArm(() => runForkArm(alternate))),
         );
-        b = r.v;
+        b = copyEscapedForkArm(r.v, throwMarkB);
         armYsList.push(r.ys);
       } finally {
+        popHeapArm();
         arms.push(popCollectionArm());
       }
     } else {
@@ -327,15 +362,18 @@ export function $fork(test: Abs, consequent: () => Abs, alternate?: () => Abs): 
       // N5：隐式 else 也是替代路径——executor 内无 settle 则该路径悬挂 →
       // 必须占 settle 臂 token（`if (c) resolve(1)` 单臂 settle 不得折确定）
       pushCollectionArm();
+      pushHeapArm();
       try {
         b = promiseExecutorActive() ? runForkArm(() => undef()) : { kind: "val", v: undef() };
         armYsList.push(null);
       } finally {
+        popHeapArm();
         arms.push(popCollectionArm());
       }
     }
   } finally {
     endCollectionFork(arms);
+    endHeapFork();
     if (yieldStackSlot.get().length > 0) mergeArmYields(armYsList);
   }
 
@@ -914,11 +952,14 @@ function beginSwitchArms(): {
   finish: () => void;
 } {
   beginCollectionFork();
+  beginHeapFork();
   const overlays: Array<ReturnType<typeof popCollectionArm>> = [];
   const ysList: Array<GenYieldCollector | null> = [];
   return {
     run(fn, opts) {
       pushCollectionArm();
+      pushHeapArm();
+      const throwMark = throwExitsMark();
       try {
         const r = withIsolatedYields(() => withAbstractForkArm(() => runForkArm(fn)));
         // 隐式 no-match 臂不贡献 yield 收集器（collectYields:false ⇒ 记
@@ -926,13 +967,15 @@ function beginSwitchArms(): {
         // 多臂 join（genPathSensitive + genJoinOverride ⇒ 元素类型降
         // unknown）。该臂体是 `() => undef()`——本就不产出 yield。
         ysList.push(opts?.collectYields === false ? null : r.ys);
-        return r.v;
+        return copyEscapedForkArm(r.v, throwMark);
       } finally {
+        popHeapArm();
         overlays.push(popCollectionArm());
       }
     },
     finish() {
       endCollectionFork(overlays);
+      endHeapFork();
       if (yieldStackSlot.get().length > 0) mergeArmYields(ysList);
     },
   };
@@ -991,15 +1034,46 @@ export function $switch(
   }
 
   const exits = loopExitsAls.getStore();
+  // Phase 2：case 测试在臂事务/集合 overlay 之外先求值一次（与旧版
+  // `__swEvalAll` 在首臂入口的顺序一致）。测试的堆/集合写落进共享基线；
+  // 发射的 test getter 会刷新 `__sw0_*` 引用。NudoThrow 保留为首臂 throw
+  // 结果（旧版在首臂 try 之前抛出的同口径）；宿主异常照原样冒泡。
+  let preTestThrow: Abs | undefined;
+  for (const c of cases) {
+    try {
+      void c.test;
+    } catch (e) {
+      if (isNudoThrow(e)) {
+        preTestThrow = e.absValue;
+        break;
+      }
+      throw e;
+    }
+  }
   const arms = beginSwitchArms();
   const runArm = arms.run;
   const results: ForkArm[] = [];
+  let skippedFirst = false;
   try {
     // 共享 body（case 1: case 2: …）只执行一次，避免非幂等副作用被放大
     const seenRuns = new Set<() => Abs>();
     for (const c of cases) {
       if (seenRuns.has(c.run)) continue;
       seenRuns.add(c.run);
+      if (preTestThrow !== undefined && !skippedFirst) {
+        skippedFirst = true;
+        // 旧版首臂 thunk 在求值 case 测试时抛 NudoThrow：runForkArm 记录
+        // throw-exit 并返回 throw 臂；此处保持同一副作用口径。
+        pushThrowExit(preTestThrow);
+        enterPromiseForkArm();
+        try {
+          notePromiseForkExit(currentPromiseSettleArm());
+        } finally {
+          leavePromiseForkArm();
+        }
+        results.push({ kind: "throw", v: preTestThrow });
+        continue;
+      }
       results.push(runArm(c.run));
     }
     if (dflt) {

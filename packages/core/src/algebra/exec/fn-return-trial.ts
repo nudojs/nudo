@@ -37,6 +37,7 @@
 import type { Abs, Shape } from "../abs.ts";
 import { anyAbs, provenanceOf, withProvenance } from "../abs.ts";
 import { attachFnImpl, getFnImpl } from "../abs-fn.ts";
+import { noteHeapBorn } from "../state/heap-birth.ts";
 import { contractDiagCount, takeContractDiagsSince } from "../contract/contract.ts";
 import { getMayThrowCollector, setMayThrowCollector } from "../diagnostics/may-throw.ts";
 import {
@@ -225,6 +226,7 @@ export function createFnReturnTrials(opts: FnReturnTrialOptions = {}): FnReturnT
     // 试算目标用副本：调用出口的 refineFnReturnType 会就地写目标的 shape，
     // 被拒绝的观测不得留在函数值上
     const target: Abs = { ...a, shape: { ...s } };
+    noteHeapBorn(target);
     attachFnImpl(target, impl);
     const outcome = callTrial(target, plan.args, plan.args.some((x) => x.shape.k === "any"));
     if (!outcome.accepted) return undefined;

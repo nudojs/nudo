@@ -16,6 +16,8 @@ import {
 } from "./pred.ts";
 import { ProjectionBudget } from "./contract/projection-budget.ts";
 import { cloneFacets, type AbsFacetsFor } from "./key/facet-specs.ts";
+import { noteHeapBorn } from "./state/heap-birth.ts";
+import { noteHeapWrite } from "./state/heap-barrier.ts";
 
 export type Confidence = "exact" | "path" | "widened" | "mock" | "partial" | "opaque";
 
@@ -574,7 +576,9 @@ export function numVar(id: string, pred?: Pred, conf: Confidence = "path"): Abs 
 export function obj(
   slots: Record<string, { value: Abs; optional?: boolean }>,
 ): Abs {
-  return { shape: { k: "obj", slots }, conf: "exact" };
+  const a: Abs = { shape: { k: "obj", slots }, conf: "exact" };
+  noteHeapBorn(a);
+  return a;
 }
 
 /**
@@ -585,6 +589,7 @@ export function obj(
  */
 export function markArrayView(a: Abs): void {
   if (a.shape.k !== "obj") return;
+  noteHeapWrite(a);
   a.shape = { ...a.shape, view: "array" };
 }
 
@@ -690,12 +695,14 @@ export function abs(
   pred: Pred | undefined,
   conf: Confidence,
 ): Abs {
-  return {
+  const a: Abs = {
     shape,
     term,
     pred: pred && pred.op !== "true" ? pred : undefined,
     conf,
   };
+  noteHeapBorn(a);
+  return a;
 }
 
 export function isNumPrim(a: Abs): boolean {

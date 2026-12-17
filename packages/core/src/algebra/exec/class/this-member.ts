@@ -22,6 +22,7 @@ import { $get, $set } from "../runtime/containers/guarded-entry.ts";
 import { isDefinitelyUndefinedAbs } from "./value-predicates.ts";
 export { isDefinitelyUndefinedAbs };
 import { asAbsVal, clearStaleTermPred } from "../../state/runtime-state.ts";
+import { noteHeapWrite } from "../../state/heap-barrier.ts";
 import { withNewTargetReset } from "../../state/runtime-state.ts";
 import { $call } from "../call.ts";
 // 直连 member.ts（不经 containers barrel）：本模块体加载期即回调本 setter，
@@ -150,6 +151,7 @@ export function $setKey(o: Abs, key: Abs, value: Abs): Abs {
     // 对象字面量计算键 `{['__proto__']: v}` 是自有数据属性（CreateDataProperty），
     // 不是 `o.__proto__ = v` 的 setter。与 $set 分流。
     if (ks === "__proto__" && o.shape.k === "obj") {
+      noteHeapWrite(o);
       setSlot((o.shape as { slots: Record<string, { value: Abs }> }).slots, ks, {
         value: asAbsVal(value),
       });

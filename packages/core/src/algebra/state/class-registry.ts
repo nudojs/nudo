@@ -9,6 +9,8 @@ import { markClassValue, classNameOfValue } from "../class-mark.ts";
 import { setPropFlags } from "../builtins/invariants.ts";
 import { ERROR_CTOR_NAMES } from "../diagnostics/error-names.ts";
 import { createScopedStateSlot } from "../collector-scope.ts";
+import { noteHeapWrite } from "./heap-barrier.ts";
+import { HEAP_SIDE_ABSENT, registerHeapSideCodec } from "./heap-side-tables.ts";
 
 // 类值身份标记在 class-mark.ts（algebra 叶子）；此处 re-export 维持既有 import 面
 export { markClassValue, classNameOfValue };
@@ -166,6 +168,7 @@ const classSpecByValue = new WeakMap<object, EvalClassSpec>();
 
 /** 类规格挂到类值 / 实例 brand 上（`$class` / `$new` / `$super` 建值处） */
 export function attachClassSpec(v: Abs, spec: EvalClassSpec): Abs {
+  noteHeapWrite(v);
   classSpecByValue.set(v as object, spec);
   return v;
 }
@@ -182,6 +185,17 @@ export function carryClassSpec(from: Abs, to: Abs): Abs {
   if (spec !== undefined) classSpecByValue.set(to as object, spec);
   return to;
 }
+
+registerHeapSideCodec({
+  name: "class-spec",
+  capture(target) {
+    return classSpecByValue.get(target as object) ?? HEAP_SIDE_ABSENT;
+  },
+  restore(target, state) {
+    if (state === HEAP_SIDE_ABSENT) classSpecByValue.delete(target as object);
+    else classSpecByValue.set(target as object, state as EvalClassSpec);
+  },
+});
 
 /**
  * 注册表槽位。
