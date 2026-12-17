@@ -16,7 +16,7 @@ pnpm run benchmark:s1:real:quick    # 低采样档（首测用）
 # 任意真实仓库：pnpm run benchmark:s1 -- --corpus /path/to/repo
 ```
 
-- 报告：`docs/reports/s1-perf-baseline-real.{md,json}`（**不覆盖**生成式基线）
+- 报告：`docs/reports/s1-perf-baseline-real.{md,json}`（按需生成、gitignored；**不覆盖**生成式基线）
   ⚠️ **2026-11-12 口径订正**：该首测的 cold 102.8s 里 44.2% 来自误纳入语料的
   `packages/vscode/out/extension.js`（15 KiB esbuild bundle），宿主 `NODE_OPTIONS` 注入的
   fs-broker shim 又让磁盘密集的 harness 放大约 2×。**旧文件保留不覆盖、不再引用其数字**，
@@ -34,7 +34,7 @@ pnpm run benchmark:s1:real:clean
 #   + --report clean；报告另存，不覆盖任何既有基线
 ```
 
-- 报告：`docs/reports/s1-perf-baseline-real-clean.{md,json}`，头部记录 **host env**
+- 报告：`docs/reports/s1-perf-baseline-real-clean.{md,json}`（按需生成、gitignored），头部记录 **host env**
   （`NODE_OPTIONS` 有无、fs shim 是否注入）与 **skip dirs / corpus filter**。
 - `--clean-corpus` 是 **opt-in**：默认过滤规则逐字不变，保证 2026-11-11 首测可复现。
   `.bundles`（`ABS-17` 夹具）属**基础跳过集**，两种口径都排除；首测时该目录不存在，不影响复现。
@@ -92,7 +92,7 @@ pnpm exec tsx benchmark/s1/profile-cold.mts --corpus . \
 结论与仍未完成的最小复现见 plan §5 `ABS-17`。
 
 - **语料**：`generate-corpus.mts` 确定性生成到 `.corpus/`（gitignore，**不进仓库**）
-- **报告**：`docs/reports/s1-perf-baseline.md` + `.json`（生成物，可提交）
+- **报告**：`docs/reports/s1-perf-baseline.md` + `.json`（按需生成、gitignored，不入库）
 
 | 测什么 | 含义 |
 |---|---|

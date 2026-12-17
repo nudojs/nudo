@@ -191,6 +191,12 @@ function iteratorDtsType(a: Abs, opts: DtsTypeOpts): DtsType | undefined {
   const hasPublicIndex = Object.entries(slots).some(
     ([k, s]) => CANONICAL_INDEX.test(k) && s.internal !== true,
   );
+  // 集合迭代器（collectionIteratorAbs）把元素域承载在 next 函数 facets
+  // （本体 genElements 仍是长度未知代表元专用位，不能混用）；无本体
+  // genElements 时优先读它，再回落数字槽。
+  const nextGenElements = slots["next"]?.value?.facets?.genElements;
+  const nextCarried =
+    nextGenElements && nextGenElements.length > 0 ? nextGenElements : undefined;
   const iteratorEvidence =
     genBrand !== undefined ||
     a.facets?.genElements !== undefined ||
@@ -199,8 +205,9 @@ function iteratorDtsType(a: Abs, opts: DtsTypeOpts): DtsType | undefined {
     asyncIterSlot !== undefined;
   if (!iteratorEvidence) return undefined;
 
-  const elems: Abs[] = a.facets?.genElements ? [...a.facets.genElements] : [];
-  if (!a.facets?.genElements) {
+  const carriedElems = a.facets?.genElements ?? nextCarried;
+  const elems: Abs[] = carriedElems ? [...carriedElems] : [];
+  if (!carriedElems) {
     for (const [k, slot] of Object.entries(slots)) {
       if (!CANONICAL_INDEX.test(k)) continue;
       elems.push(slot.value);

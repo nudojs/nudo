@@ -92,7 +92,7 @@ assertions
 | `nudo check` | Day 0 / CI 门禁；默认打印 signatures + L2 entry may-throw |
 | `nudo test` | case 报告 + 声明断言；`--from` 注入使用处；`--freeze` 固化见证 |
 | `nudo contract` | 打印 / `--draft` / `--emit` 侧车契约；`--from` 供域证据；**`--from-dts`** 逆向 `.d.ts`/TS 注解 → `@nudo:draft`（**不执法**，审阅后复制进 `*.nudo.js` 才是 L1） |
-| `nudo export` | 一次性投影：`--format dts\|guard\|schema\|standard`（默认 `dts`；不提供 `--format all`）；`--out` 写出目录（`<stem>.d.ts` / `<stem>.nudo.guard.js` / `<stem>.nudo.schema.js` / `<stem>.nudo.standard.js`）；`dts`：TS 系列输入权威 = TypeScript 编译器 emit（`--dts-authority auto/tsc`），nudo 通道仅在回流场景（显式请求 / CJS 风格 TS 输入）启用，tsc 声明里有 nudo 未观测到的值导出时保留 tsc 的声明；JS 输入与回流通道的产物都过有效性闸门（`--dts-gate`，默认 on）；`typescript` 不可解析或声明 emit 失败时 fail-closed（不落盘，exit 1）；`guard` / `schema` / `standard` 共享语义入口层，`--include-return on\|off`（默认 on）仅三者有效，`schema` 仅 `--dialect zod`，不支持 entry 产生投影诊断并 fail-closed（不发布产物、exit 1） |
+| `nudo export` | 一次性投影：`--format dts\|guard\|schema\|standard`（默认 `dts`；不提供 `--format all`）；`--out` 写出目录（`<stem>.d.ts`；校验器格式成对写 `<stem>.nudo.<format>.js` + 兄弟 `<stem>.nudo.<format>.d.ts`）；`dts`：TS 系列输入权威 = TypeScript 编译器 emit（`--dts-authority auto/tsc`），nudo 通道仅在回流场景（显式请求 / CJS 风格 TS 输入）启用，tsc 声明里有 nudo 未观测到的值导出时保留 tsc 的声明；JS 输入与回流通道的产物都过有效性闸门（`--dts-gate`，默认 on）；`typescript` 不可解析或声明 emit 失败时 fail-closed（不落盘，exit 1）；`guard` / `schema` / `standard` 共享语义入口层，`--include-return on\|off`（默认 on）仅三者有效，`schema` 仅 `--dialect zod`，不支持 entry 产生投影诊断并 fail-closed（不发布产物、exit 1） |
 | `nudo health` | 分析错误 + 固化漂移（`--from` 再固化使用处证据并报 drift；`--from` 需显式 paths——不再默认扫 cwd，无 paths 时为 usage error）；`--watch` 可选 |
 
 ### 1.3 exit code 契约

@@ -325,7 +325,7 @@ Env modules and the `@types` harvester cover a large slice of common Node/Web AP
 | No call-site functions | `entry@` fallback when tests never touch an internal helper | Add a call site, or accept `entry@` as the honest result |
 | Promise executor internals | `new Promise((r) => r(...))` → `promise<unknown>` without mock | `@nudo:mock` + async wrappers |
 
-Coverage baselines (`pnpm run coverage:env` → `docs/reports/env-coverage-baseline.md`) report **resolution rate**, not completeness. Do not read a high resolved ratio as a soundness guarantee — see the mock boundary in the [harvester API](../api/harvester.md#mock-boundary-honest) as well.
+Coverage baselines (`pnpm run coverage:env` → `tmp/reports/env-coverage-baseline.md`) report **resolution rate**, not completeness. Do not read a high resolved ratio as a soundness guarantee — see the mock boundary in the [harvester API](../api/harvester.md#mock-boundary-honest) as well.
 
 ## Summary
 

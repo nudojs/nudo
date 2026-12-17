@@ -16,7 +16,7 @@
 
 | 组 | 主题 | 覆盖 bug | 类 | 状态 |
 |---|---|---|---|---|
-| **D1** | 契约 → 入口 Abs 的 binder 传递 | 018、020 的假红半边 | 设计（fail-open 收口） | **018 已交付**；**020 未修**（见 §12） |
+| **D1** | 契约 → 入口 Abs 的 binder 传递 | 018、020 的假红半边 | 设计（fail-open 收口） | **已交付**（018 / 020，见 §12） |
 | **D2** | 产物类型来源 = 唯一优先级格 | 007、014、033（+ 029 的名字半边） | 设计 | **已交付**（注解 > 源码赋值 > brand；getter 按返回值观测） |
 | **D3** | 发布门 = 语义判据（不是码表） | 021、025 的发布半边、008 的形态半边 | 设计 | **已交付**（语义门 / `export =` / 装载期必抛） |
 | **D4** | 导出槽解析 = 一张表 | 002、013、017 的槽名半边 | 设计 | **已交付**（002/017 随导出槽映射；013 默认导出名换算） |
@@ -77,7 +77,7 @@
 
 ## 7. D5 · 入口普查面（015/016/017/023/024/032）
 
-前五条已由 `SemanticIndex.entries` 承接（解构导出、default 对象、匿名 default 类、CJS 类、ESM 类表达式，见 ADR §16）。**残余 032**：`OptionalCallExpression` / `OptionalMemberExpression` 不进 `scan-literal-calls` / `scan-call-graph` 的调用点收集 ⇒ 可选链调用绕过契约执法。
+前五条已由 `SemanticIndex.entries` 承接（解构导出、default 对象、匿名 default 类、CJS 类、ESM 类表达式，见 ADR §16）。**残余 032 已交付**：调用点收集已覆盖 `OptionalCallExpression` / `OptionalMemberExpression`（`scan-literal-calls.ts` / `scan-call-graph.ts` / `semantic-index.ts`），回归钉 `audit-call-site-shapes.test.ts`。
 
 **设计**：调用点收集统一走「callee 归一」函数（`Identifier | MemberExpression | OptionalMemberExpression`），节点类型集合含 `OptionalCallExpression`；与求值面同一 AST 判据。
 

@@ -30,8 +30,9 @@
 import type { Abs } from "../../abs.ts";
 import { abs, numLit, litValue, boolLit, bool, unknown, strLit, bigintLit } from "../../abs.ts";
 import { objOf, getSlot, canonicalArrayIndex } from "../../objects.ts";
-import { isSetAbs, isMapAbs } from "../../collections.ts";
-import { validateCallableArg, applyCallbackValue } from "../../hof.ts";
+import { lookupObjAccessor } from "../../accessors.ts";
+import { isSetAbs, isMapAbs, collectionExactLen, setElementsAbs, mapEntriesAbs } from "../../collections.ts";
+import { validateCallableArg, applyCallbackValue, undefAbs } from "../../hof.ts";
 import { pTrue } from "../../pred.ts";
 import { defaultLeakBudget } from "../../diagnostics/leak.ts";
 import { emptyEnv } from "../../ast-env.ts";
@@ -49,6 +50,8 @@ import {
 
 import { isNullishLit, isDefinitelyUndefinedArg } from "./error-family.ts";
 import { classInstanceInnerOf } from "../../state/class-registry.ts";
+import { getRuntimeBridge } from "../../state/runtime-bridge.ts";
+import { TUPLE_MATERIALIZE_CAP } from "../../containers.ts";
 
 /** ES ToIndex 校验分类（ArrayBuffer length / DataView byteOffset·byteLength） */
 type ToIndexClass = { k: "ok" } | { k: "range" } | { k: "type" } | { k: "may" };
@@ -918,6 +921,117 @@ function enforceTaBigIntItem(it: Abs): void {
 }
 
 /**
+ * %TypedArray%.from 的字面量源元素提取（长度已知时）：
+ * - 闭元组：逐元素（hole 位按迭代器 Get 语义产出 undefined）；
+ * - 字面量字符串：按 code point 产出字符；其余 prim（非 string/非 nullish）
+ *   ToObject 后无可迭代面、无 length ⇒ 空序列；
+ * - Set / Map：条目表基数确切时逐条产出（Map 产出 [k, v] 元组）；
+ * - 内建可迭代 brand（URLSearchParams / boxed String / 精确 TA 等）与
+ *   runtime bridge 给定的精确元素序列；
+ * - 闭对象 array-like：自有 length 字面量且无访问器 / 无 @@iterator（迭代
+ *   路径优先）⇒ 逐索引读槽（缺失 = undefined）。
+ * 任一位不可判 / 抽象长度 / rest 元组 / open 对象 / 抽象 iterable ⇒
+ * undefined（调用方保持长度未知的保守 brand）。
+ */
+function typedArrayFromKnownElements(items: Abs | undefined): Abs[] | undefined {
+  if (!items) return undefined;
+  const k = items.shape.k;
+  if (k === "tuple") {
+    if (items.shape.rest !== undefined) return undefined;
+    const holes = items.shape.holes ?? [];
+    return items.shape.elements.map((e, i) => (holes.includes(i) ? undefAbs() : e));
+  }
+  if (k === "prim") {
+    const t = (items.shape as { type?: string }).type;
+    if (t === "string") {
+      const r = litValue(items);
+      if (r.ok && typeof r.value === "string") return [...r.value].map((c) => strLit(c));
+      return undefined;
+    }
+    // nullish 已在调用方定抛；其余原语 ToObject 后无可迭代面 / 无 length。
+    return [];
+  }
+  if (isSetAbs(items)) {
+    if (collectionExactLen(items) === undefined) return undefined;
+    return [...setElementsAbs(items)];
+  }
+  if (isMapAbs(items)) {
+    if (collectionExactLen(items) === undefined) return undefined;
+    return [...mapEntriesAbs(items)];
+  }
+  if (k === "brand") {
+    const exact =
+      getRuntimeBridge().builtinExactIterableElems(items) ??
+      getRuntimeBridge().iterableExactElements(items);
+    return exact ? [...exact] : undefined;
+  }
+  if (k === "obj") {
+    const os = items.shape as {
+      slots?: Record<string, { value: Abs; optional?: boolean }>;
+      open?: boolean;
+      index?: unknown;
+    };
+    const slots = os.slots ?? {};
+    // 迭代路径优先于 array-like；带 @@iterator 槽（可能是抽象/用户迭代器）
+    // 或 open/index 对象 => 长度不可静态确定。
+    if (Object.prototype.hasOwnProperty.call(slots, "@@iterator")) return undefined;
+    if (os.open || os.index) return undefined;
+    if (getRuntimeBridge().iterabilityKind(items) === "total") return undefined;
+    if (lookupObjAccessor(items, "length")) return undefined;
+    const lenSlot = getSlot(slots, "length");
+    if (!lenSlot) return [];
+    if (lenSlot.optional) return undefined;
+    const lenAbs = lenSlot.value;
+    if (isSymbolAbs(lenAbs) || isBigintPrimAbs(lenAbs)) throw new NudoThrow(errorTypeAbs("TypeError"));
+    if (lenAbs.term?.op !== "lit") return undefined;
+    const raw = lenAbs.term.value;
+    if (typeof raw === "bigint") throw new NudoThrow(errorTypeAbs("TypeError"));
+    if (raw === null || raw === undefined) return [];
+    const num = Number(raw);
+    const n = Number.isNaN(num) ? 0 : Math.min(Math.max(Math.trunc(num), 0), Number.MAX_SAFE_INTEGER);
+    if (n > TUPLE_MATERIALIZE_CAP) return undefined;
+    const out: Abs[] = [];
+    for (let i = 0; i < n; i++) {
+      if (lookupObjAccessor(items, String(i))) return undefined;
+      out.push(slots[String(i)]?.value ?? undefAbs());
+    }
+    return out;
+  }
+  return undefined;
+}
+
+/**
+ * %TypedArray%.from / .of 的结果 brand：元素个数 / 元素值域精确落地（与
+ * makeTypedArrayAbs 同形：length / byteOffset / @@bufferByteLength 非枚举，
+ * 数字索引槽装载转换后的字面量值或元素域）。values 由 known 源逐位产出，
+ * 调用方已完成元素转换校验。
+ */
+function typedArrayBrandFromValues(
+  name: string,
+  elem: "number" | "bigint",
+  values: Abs[],
+): Abs {
+  const slots: Record<string, { value: Abs; internal?: boolean }> = {
+    byteOffset: { value: numLit(0) },
+    length: { value: numLit(values.length) },
+  };
+  for (let i = 0; i < values.length; i++) {
+    const converted = taItemValueAbs(name, elem, values[i]!);
+    slots[String(i)] = {
+      value:
+        converted ?? abs({ k: "prim", type: elem }, undefined, undefined, "path"),
+    };
+  }
+  const inner = objOf(slots);
+  setPropFlags(inner, "length", { enumerable: false });
+  setPropFlags(inner, "byteOffset", { enumerable: false });
+  const bpe = TA_BYTES_PER_ELEMENT[name] ?? 1;
+  slots["@@bufferByteLength"] = { internal: true, value: numLit(values.length * bpe) };
+  setPropFlags(inner, "@@bufferByteLength", { enumerable: false });
+  return abs({ k: "brand", name, shape: inner }, undefined, undefined, "path");
+}
+
+/**
  * Bug 27：%TypedArray%.from / .of 静态面（12 家族，TYPED_ARRAY_ELEMENT 键）：
  * - from：items 过 ToObject——null/undefined 字面量 → 定抛 TypeError（原生
  *   "object null is not iterable"）；可能 nullish 的抽象 → may TypeError。
@@ -962,8 +1076,33 @@ export function evalTypedArrayStatic(
     const hasMapper = !!mapFn && !isDefinitelyUndefinedArg(mapFn);
     // Bug 131：元素转换（原生 from：mapFn 结果再过 ToNumber/ToBigInt 入
     // 元素）——无 mapper 时检查源项；有 mapper 时检查映射结果（先 mapper
-    // 后转换，Uint8Array.from([1n], () => 0) 原生不抛）。tuple 逐项；
-    // arr 单代表域；其余抽象源（迭代器/brand）映射结果 unknown → may。
+    // 后转换，Uint8Array.from([1n], () => 0) 原生不抛）。
+    // 长度/元素可静态确定（闭元组 / 字面量字符串 / 精确 Set·Map / 精确
+    // brand / 闭 array-like）：逐项映射 + 转换并按顺序落结果槽；抽象源
+    // 保持长度未知的保守 brand。
+    const knownEls = typedArrayFromKnownElements(items);
+    if (knownEls !== undefined) {
+      const values: Abs[] = [];
+      for (let i = 0; i < knownEls.length; i++) {
+        const v = hasMapper
+          ? applyCallbackValue(
+              mapFn,
+              [knownEls[i]!, numLit(i)],
+              emptyEnv(),
+              pTrue,
+              defaultLeakBudget,
+              // Bug 128：第三实参 thisArg 透传（原生 %TypedArray%.from(items,
+              // mapFn, thisArg)）——缺省会令回调 this 恒 undefined，合法
+              // `this.k` 读取被记成必抛 TypeError（Array.from 同款已传）。
+              args[2],
+            )
+          : knownEls[i]!;
+        enforceTaItem(v, elem);
+        values.push(v);
+      }
+      return typedArrayBrandFromValues(name, elem, values);
+    }
+    // 未知长度源（含 rest 元组）：保留既有校验面。
     if (hasMapper && items && items.shape.k === "tuple") {
       const els = (items.shape as { elements: Abs[] }).elements;
       for (let i = 0; i < els.length; i++) {
@@ -974,9 +1113,6 @@ export function evalTypedArrayStatic(
             emptyEnv(),
             pTrue,
             defaultLeakBudget,
-            // Bug 128：第三实参 thisArg 透传（原生 %TypedArray%.from(items,
-            // mapFn, thisArg)）——缺省会令回调 this 恒 undefined，合法
-            // `this.k` 读取被记成必抛 TypeError（Array.from 同款已传）。
             args[2],
           ),
           elem,
@@ -991,9 +1127,10 @@ export function evalTypedArrayStatic(
   }
   if (method === "of") {
     // 单项执法与 from/enforceTaItemConversion 同源（Bug 131 注释）；
-    // of 臂原先内联同款逻辑（cause 多一个 ".of"），现统一走共享文案。
+    // 实参序列即已知元素序列（长度 = args.length）⇒ 结果 length / 元素
+    // 槽同样精确落地。
     for (const it of args) enforceTaItem(it, elem);
-    return brand();
+    return typedArrayBrandFromValues(name, elem, args);
   }
   return undefined;
 }

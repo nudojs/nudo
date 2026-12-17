@@ -45,13 +45,14 @@ function walk(dir, out = []) {
   return out;
 }
 
-const IMPORT_RE = /(?:^|\n)\s*(import|export)\s+(?:type\s+)?([\s\S]*?)["']([^"']+)["']/g;
+const IMPORT_RE =
+  /(?:^|\n)\s*(?:import\s+(?:type\s+)?(?:[^;"'\n]|\n)*?\sfrom\s*|import\s*|export\s+(?:type\s+)?(?:\*(?:\s*as\s+[A-Za-z_$][\w$]*)?|\{[^}]*\})\s*from\s*)["']([^"']+)["']/g;
 
 function relativeSpecifiers(file) {
   const text = readFileSync(file, "utf8");
   const specs = [];
   for (const match of text.matchAll(IMPORT_RE)) {
-    const spec = match[3];
+    const spec = match[1];
     if (!spec.startsWith(".")) continue;
     specs.push(spec);
   }

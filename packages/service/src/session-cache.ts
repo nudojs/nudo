@@ -65,8 +65,23 @@ export function evictAnalysisCachesForFiles(files: string[]): void {
  * memo 不受影响（它们在同一轮里先写后读）。
  */
 export function clearAnalysisSessionCaches(): void {
+  clearAnalysisSessionCachesWithOptions(false);
+}
+
+/**
+ * 与 {@link clearAnalysisSessionCaches} 同口径，但保留跨入口复用的依赖模块
+ * 求值层（`absModuleCache`）——内存预算的渐进式全清：先丢解析/收割/逐文件
+ * memo 与冷依赖模块，只有活跃堆仍达预算时才由调用方再清模块层。热依赖模块
+ * 是相邻文件重建代价最高的一部分（整棵依赖图重新 parse + 求值），能在预算内
+ * 留下时不应无故丢弃。
+ */
+export function clearAnalysisSessionCachesKeepingModules(): void {
+  clearAnalysisSessionCachesWithOptions(true);
+}
+
+function clearAnalysisSessionCachesWithOptions(preserveAbsModules: boolean): void {
   clearEvalCache(); // cascades analysis-file + fn-analysis
-  clearAbsModuleCache();
+  if (!preserveAbsModules) clearAbsModuleCache();
   clearPathEnvCaches();
   // 子路径导出表（harvest-to-abs 的 32 条 LRU）由缓存 env 派生，随 harvest 缓存一并丢弃
   clearSubpathCache();

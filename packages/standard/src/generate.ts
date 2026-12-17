@@ -343,6 +343,30 @@ function buildUnsupportedEntry(
   };
 }
 
+const STANDARD_SCHEMA_TYPES = [
+  "export type StandardPathSegment = { readonly key: PropertyKey };",
+  "",
+  "export type StandardIssue = {",
+  "  readonly message: string;",
+  "  readonly path?: ReadonlyArray<PropertyKey | StandardPathSegment> | undefined;",
+  "};",
+  "",
+  "export type StandardResult<Output = unknown> =",
+  "  | { readonly value: Output }",
+  "  | { readonly issues: ReadonlyArray<StandardIssue> };",
+  "",
+  "export interface StandardSchemaV1<Input = unknown, Output = Input> {",
+  '  readonly "~standard": {',
+  "    readonly version: 1;",
+  "    readonly vendor: string;",
+  "    readonly validate: (",
+  "      value: unknown,",
+  "    ) => StandardResult<Output> | Promise<StandardResult<Output>>;",
+  "    readonly types?: { readonly input: Input; readonly output: Output } | undefined;",
+  "  };",
+  "}",
+].join("\n");
+
 const PREAMBLE = [
   "function __kind(v) {",
   '  if (v === null) return "null";',
@@ -394,10 +418,24 @@ export function projectStandard(
       header.push(`// - [${d.code}] ${d.entry} ${d.path}: ${d.message.replace(/\s+/g, " ")}`);
     }
   }
-  const parts: string[] = [header.join("\n"), PREAMBLE];
+  const headerText = header.join("\n");
+  const parts: string[] = [headerText, PREAMBLE];
   if (state.fns.length > 0) parts.push(state.fns.join("\n"));
   for (const lines of entryCode) parts.push(lines.join("\n"));
   const code = parts.join("\n\n") + "\n";
 
-  return { code, diagnostics, entries: reports };
+  const declParts: string[] = [
+    headerText,
+    STANDARD_SCHEMA_TYPES,
+  ];
+  for (const report of reports) {
+    const declLines = [`export declare const ${report.args}: StandardSchemaV1;`];
+    if (report.return !== undefined) {
+      declLines.push(`export declare const ${report.return}: StandardSchemaV1;`);
+    }
+    declParts.push(declLines.join("\n"));
+  }
+  const declaration = declParts.join("\n\n") + "\n";
+
+  return { code, declaration, diagnostics, entries: reports };
 }

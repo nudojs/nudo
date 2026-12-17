@@ -309,6 +309,20 @@ export interface FlowCtx {
    */
   inAsyncBody?: boolean;
   /**
+   * 当前处在**宿主生成器真挂起**的生成器体内（A1 · 步骤 4）。
+   *
+   * 真挂起路径 `$gen(function* () {…}, …, true)` 里 `yield` 直接发射宿主
+   * `yield`（`((yield $genYield(v)), $unknown())`）——由 `$gen` 的 live 驱动
+   * 按 `next()` 逐步推进，非绑定类副作用（宿主调用 / may-throw / 显式 throw）
+   * 因而落在正确的消费步。函数/方法体边界按各自判定重置。
+   */
+  inGenLive?: boolean;
+  /**
+   * **强制关闭** 生成器体的宿主生成器真挂起路径（保留既有 `$gen(() => {…})`
+   * 收集 + 挂起点回放路径）——与 `disableAsyncGen` 同口径的编译失败安全网。
+   */
+  disableGenLive?: boolean;
+  /**
    * **强制关闭** async 体的生成器路径（`$async` 同步路径）。
    *
    * Bug 1139（安全网）：`await` 的位置表（`async-plan.ts`）与转译侧一旦脱节，

@@ -26,6 +26,7 @@ import { formatShape } from "../format/format.ts";
 import "../exec/runtime/state.ts";
 import { call, val, effects } from "./eval-helpers.ts";
 import { l2Count } from "./nudo-constraints.ts";
+import { absTypeForTsTypeText } from "../contract/ts-type-shape.ts";
 
 function shape(src: string, args?: Abs[]) {
   return formatShape(call(src, "f", args).result);
@@ -324,5 +325,53 @@ describe("%TypedArray%.from thisArg（BUG-128）", () => {
         `export function f() { let n = 0; Array.from([1, 2], function () { n += this.k; return 0; }, { k: 3 }); return n; }`,
       ),
     ).toEqual({ ok: true, value: 6 });
+  });
+});
+
+/**
+ * 原生对账（node v26）：TypedArray.from / .of 的结果 length 与元素值
+ * 在源长度已知时精确落地；抽象 / iterable 源保持长度未知（sound）。
+ */
+describe("%TypedArray%.from / .of 结果长度与元素值精度（native oracle）", () => {
+  it("tuple + mapper + thisArg：length 与副作用同帧精确（native [2, 6]）", () => {
+    expect(
+      shape(
+        `export function f() { let n = 0; const r = Uint8Array.from([1, 2], function () { n += this.k; return 0; }, { k: 3 }); return [r.length, n]; }`,
+      ),
+    ).toBe("[2, 6]");
+  });
+
+  it("元素按家族转换后入槽（native [1, 0] / [1, 2, 44]）", () => {
+    expect(
+      val(`export function f() { return [...Uint8Array.from([1, 256], (x) => x)].join(","); }`),
+    ).toEqual({ ok: true, value: "1,0" });
+    expect(
+      val(`export function f() { return [...Uint8Array.of(1, 2, 300)].join(","); }`),
+    ).toEqual({ ok: true, value: "1,2,44" });
+    expect(val(`export function f() { return Uint8Array.of(1, 2).length; }`)).toEqual({
+      ok: true,
+      value: 2,
+    });
+  });
+
+  it("字符串 / Set / 闭 array-like 源：length 已知时精确（native 2 / 2 / 2）", () => {
+    expect(
+      shape(
+        `export function f() { return [Uint8Array.from("ab").length, Uint8Array.from(new Set([1, 2])).length, Uint8Array.from({ length: 2, 0: 1, 1: 2 }).length]; }`,
+      ),
+    ).toBe("[2, 2, 2]");
+    expect(
+      val(`export function f() { return Uint8Array.from({ length: 2 }).at(0); }`),
+    ).toEqual({ ok: true, value: 0 });
+  });
+
+  it("抽象 / 声明 Iterable 源不折确定长度（保持 unknown，sound）", () => {
+    const xs = absTypeForTsTypeText("Iterable<number>")!;
+    expect(shape(`export function f(xs) { return Uint8Array.from(xs).length; }`, [xs])).toBe(
+      "unknown",
+    );
+    expect(
+      shape(`export function f(xs) { return Uint8Array.from(xs, (x) => x).length; }`, [anyAbs]),
+    ).toBe("unknown");
   });
 });

@@ -28,6 +28,7 @@ import {
 } from "@nudojs/parser";
 import type { BindingInfo, SourceLocation } from "./analyzer-types.ts";
 import { topLevelBindingDeclsOf } from "./entry-face.ts";
+import { buildSemanticIndex } from "@nudojs/core/internal";
 
 export function locFromNode(node: Node): SourceLocation {
   return {
@@ -215,6 +216,31 @@ export {
   findSingleModuleExportsFunction,
   cjsObjectExportMemberNames,
 } from "./entry-face.ts";
+
+/**
+ * 入口名是否为**对象字面量 getter**（`export const api = { get x() {…} }` /
+ * `module.exports = { get x() {…} }`）。对象 getter 与类 getter 同口径进入口
+ * 表（裸成员键）；分析面 witness 必须对它发 `$get`（读属性）而不是 `$invoke`。
+ */
+export function objectAccessorGetterEntryOf(ast: Node, name: string): boolean {
+  if (ast.type !== "File") return false;
+  try {
+    const index = buildSemanticIndex(ast);
+    const entry = index.entryInfos.find((e) => e.name === name);
+    if (!entry) return false;
+    if (
+      entry.form !== "object-member" &&
+      entry.form !== "object-member-indirect" &&
+      entry.form !== "object-member-collision"
+    ) {
+      return false;
+    }
+    const node = entry.node as { type?: string; kind?: string };
+    return node.type === "ObjectMethod" && node.kind === "get";
+  } catch {
+    return false;
+  }
+}
 
 export function collectBindings(
   ast: Node,

@@ -603,6 +603,10 @@ type SourceMemberFact = { readonly owner: string; readonly kind: SourceMemberKin
 type SourceContractFacts = {
   readonly exports: Set<string>;
   readonly entries: Set<string>;
+  /** 进入口表且是对象字面量 getter 的裸成员名（袋绑定只对它放开）。 */
+  readonly entryObjectGetters: Set<string>;
+  /** 导出对象字面量的 owner 名（区分 `api.x` 袋 / 扁平裸键 `x`）。 */
+  readonly objectOwners: Set<string>;
   readonly aliasOfEntry: Map<string, string>;
   readonly membersByOwner: Map<string, Map<string, SourceMemberKind>>;
   readonly memberByName: Map<string, SourceMemberFact>;
@@ -648,8 +652,13 @@ function contractIdentifierName(v: unknown): string | undefined {
   return undefined;
 }
 
-function objectMemberKindsOf(node: ContractAstNode): Map<string, SourceMemberKind> {
-  const out = new Map<string, SourceMemberKind>();
+function objectMemberKindsOf(node: ContractAstNode): {
+  members: Map<string, SourceMemberKind>;
+  setterOnly: Set<string>;
+} {
+  const members = new Map<string, SourceMemberKind>();
+  const getters = new Set<string>();
+  const setters = new Set<string>();
   const props = Array.isArray(node.properties) ? node.properties : [];
   for (const raw of props) {
     const prop = contractAstNodeOf(raw);
@@ -657,20 +666,31 @@ function objectMemberKindsOf(node: ContractAstNode): Map<string, SourceMemberKin
     if (prop.type === "SpreadElement" || prop.type === "SpreadProperty") continue;
     const key = memberKeyNameOf(prop);
     if (key === undefined) continue;
-    let kind: SourceMemberKind;
-    if (prop.kind === "get") kind = "get";
-    else if (prop.kind === "set") kind = "set";
-    else if (prop.type === "ObjectMethod") kind = "method";
-    else {
-      const value = contractAstNodeOf(prop.value);
-      kind =
-        value?.type === "ArrowFunctionExpression" || value?.type === "FunctionExpression"
-          ? "method"
-          : "value";
+    if (prop.kind === "get") {
+      members.set(key, "get");
+      getters.add(key);
+      setters.delete(key);
+    } else if (prop.kind === "set") {
+      setters.add(key);
+      // get / set 成对时读值为 getter（与语义索引 / 类访问器同口径）
+      if (members.get(key) !== "get") members.set(key, "set");
+    } else {
+      let kind: SourceMemberKind;
+      if (prop.type === "ObjectMethod") kind = "method";
+      else {
+        const value = contractAstNodeOf(prop.value);
+        kind =
+          value?.type === "ArrowFunctionExpression" || value?.type === "FunctionExpression"
+            ? "method"
+            : "value";
+      }
+      members.set(key, kind);
+      getters.delete(key);
+      setters.delete(key);
     }
-    out.set(key, kind);
   }
-  return out;
+  const setterOnly = new Set([...setters].filter((k) => !getters.has(k)));
+  return { members, setterOnly };
 }
 
 function classMemberKindsOf(node: ContractAstNode): {
@@ -723,6 +743,8 @@ function sourceContractFactsOf(source: string): SourceContractFacts {
     exportsSet = new Set();
   }
   const entries = new Set<string>();
+  const entryObjectGetters = new Set<string>();
+  const objectOwners = new Set<string>();
   const aliasOfEntry = new Map<string, string>();
   const membersByOwner = new Map<string, Map<string, SourceMemberKind>>();
   const memberByName = new Map<string, SourceMemberFact>();
@@ -731,7 +753,9 @@ function sourceContractFactsOf(source: string): SourceContractFacts {
     owner: string,
     members: Map<string, SourceMemberKind>,
     setterOnly?: Set<string>,
+    isObject = false,
   ): void => {
+    if (isObject) objectOwners.add(owner);
     const existing = membersByOwner.get(owner);
     if (existing === undefined) membersByOwner.set(owner, members);
     else if (existing !== members) {
@@ -754,17 +778,33 @@ function sourceContractFactsOf(source: string): SourceContractFacts {
     try {
       const idx = buildSemanticIndex(ast);
       for (const name of idx.entries) entries.add(name);
+      for (const e of idx.entryInfos) {
+        if (
+          e.form !== "object-member" &&
+          e.form !== "object-member-indirect" &&
+          e.form !== "object-member-collision"
+        ) {
+          continue;
+        }
+        const node = e.node as { type?: string; kind?: string };
+        if (node.type === "ObjectMethod" && node.kind === "get") entryObjectGetters.add(e.name);
+      }
       for (const spec of idx.exportSpecifiers) {
         if (spec.local !== spec.exportedName) aliasOfEntry.set(spec.local, spec.exportedName);
       }
       const body = ((ast as unknown as { program?: { body?: unknown[] } }).program?.body ??
         []) as unknown[];
-      const localObjectMembers = new Map<string, Map<string, SourceMemberKind>>();
+      const localObjectMembers = new Map<
+        string,
+        { members: Map<string, SourceMemberKind>; setterOnly: Set<string> }
+      >();
       const localClassMembers = new Map<
         string,
         { members: Map<string, SourceMemberKind>; setterOnly: Set<string> }
       >();
-      let defaultObjectMembers: Map<string, SourceMemberKind> | undefined;
+      let defaultObjectMembers:
+        | { members: Map<string, SourceMemberKind>; setterOnly: Set<string> }
+        | undefined;
       let defaultClassMembers:
         | { members: Map<string, SourceMemberKind>; setterOnly: Set<string> }
         | undefined;
@@ -821,7 +861,7 @@ function sourceContractFactsOf(source: string): SourceContractFacts {
               const id = contractIdentifierName(d?.id);
               if (id === undefined) continue;
               const obj = localObjectMembers.get(id);
-              if (obj !== undefined) registerOwner(id, obj);
+              if (obj !== undefined) registerOwner(id, obj.members, obj.setterOnly, true);
               const cls = localClassMembers.get(id);
               if (cls !== undefined) registerOwner(id, cls.members, cls.setterOnly);
             }
@@ -839,8 +879,8 @@ function sourceContractFactsOf(source: string): SourceContractFacts {
             const obj = localObjectMembers.get(localName);
             const cls = localClassMembers.get(localName);
             if (obj !== undefined) {
-              registerOwner(exportedName, obj);
-              if (localName !== exportedName) registerOwner(localName, obj);
+              registerOwner(exportedName, obj.members, obj.setterOnly, true);
+              if (localName !== exportedName) registerOwner(localName, obj.members, obj.setterOnly, true);
             }
             if (cls !== undefined) {
               registerOwner(exportedName, cls.members, cls.setterOnly);
@@ -851,7 +891,9 @@ function sourceContractFactsOf(source: string): SourceContractFacts {
         }
         if (stmt.type === "ExportDefaultDeclaration") {
           const decl = contractAstNodeOf(stmt.declaration);
-          if (defaultObjectMembers !== undefined) registerOwner("default", defaultObjectMembers);
+          if (defaultObjectMembers !== undefined) {
+            registerOwner("default", defaultObjectMembers.members, defaultObjectMembers.setterOnly, true);
+          }
           if (defaultClassMembers !== undefined) {
             registerOwner("default", defaultClassMembers.members, defaultClassMembers.setterOnly);
           }
@@ -859,8 +901,8 @@ function sourceContractFactsOf(source: string): SourceContractFacts {
           if (id !== undefined) {
             const obj = localObjectMembers.get(id);
             if (obj !== undefined) {
-              registerOwner("default", obj);
-              registerOwner(id, obj);
+              registerOwner("default", obj.members, obj.setterOnly, true);
+              registerOwner(id, obj.members, obj.setterOnly, true);
             }
             const cls = localClassMembers.get(id);
             if (cls !== undefined) {
@@ -891,7 +933,8 @@ function sourceContractFactsOf(source: string): SourceContractFacts {
             contractIdentifierName(left.object) === "module" &&
             contractIdentifierName(left.property) === "exports"
           ) {
-            registerOwner("default", objectMemberKindsOf(right));
+            const om = objectMemberKindsOf(right);
+            registerOwner("default", om.members, om.setterOnly, true);
           }
         }
       }
@@ -907,6 +950,8 @@ function sourceContractFactsOf(source: string): SourceContractFacts {
   return {
     exports: exportsSet,
     entries,
+    entryObjectGetters,
+    objectOwners,
     aliasOfEntry,
     membersByOwner,
     memberByName,
@@ -968,6 +1013,17 @@ function nestedBagMemberBindsEntry(
 ): boolean {
   if (path.length === 0) return false;
   const member = path.join(".");
+  // 对象字面量 getter 入口是裸成员键（`double`）：`api = { double: fn(…) }`
+  // 袋成员绑定它（对象方法袋仍不绑，保持既有能力边界）。
+  if (path.length === 1) {
+    const leaf = path[0]!;
+    if (
+      facts.entryObjectGetters.has(leaf) &&
+      facts.membersByOwner.get(owner)?.get(leaf) === "get"
+    ) {
+      return true;
+    }
+  }
   const candidates = new Set<string>([`${owner}.${member}`]);
   const ownerMembers = facts.membersByOwner.get(owner);
   if (ownerMembers !== undefined) {
@@ -1034,41 +1090,19 @@ function nestedConstraintContains(value: unknown, depth: number): boolean {
 }
 
 /**
- * 源码里**只有 setter** 的类访问器（类名 → 成员名集合）：类体里带 `set`、没有同键
- * `get` 的成员。只看模块顶层类（侧车键按类名定位）。
+ * 源码里**只有 setter** 的访问器（类 / 对象 owner → 成员名集合）：带 `set`、
+ * 没有同键 `get` 的成员（见 {@link sourceContractFactsOf} 的
+ * `setterOnlyByOwner`）。
  */
-function setterOnlyAccessorsOf(source: string): Map<string, Set<string>> {
-  const out = new Map<string, Set<string>>();
-  for (const [cls, node] of buildSemanticIndex(parseSource(source)).moduleClasses) {
-    const getters = new Set<string>();
-    const setters = new Set<string>();
-    for (const m of (node as { body?: { body?: unknown[] } }).body?.body ?? []) {
-      const mem = m as { type?: string; kind?: string } | null;
-      if (
-        !mem ||
-        (mem.type !== "ClassMethod" && mem.type !== "MethodDefinition" && mem.type !== "ClassPrivateMethod")
-      ) {
-        continue;
-      }
-      const key = memberKeyNameOf(mem);
-      if (key === undefined) continue;
-      if (mem.kind === "get") getters.add(key);
-      else if (mem.kind === "set") setters.add(key);
-    }
-    const only = [...setters].filter((k) => !getters.has(k));
-    if (only.length > 0) out.set(cls, new Set(only));
-  }
-  return out;
-}
-
 const sidecarSetterScanSlot = createScopedSlot<Set<string>>(() => new Set());
 registerCollectorScopeParticipant((body) => sidecarSetterScanSlot.runScoped(body));
 
 /**
- * 侧车契约指向 **只有 setter** 的访问器（不得静默）：类 getter 是函数入口、setter
- * 不是（与 getter 共用属性名，拆不出第二个侧车键）⇒ 这类契约绑不到任何入口、
- * 永不执法。两种侧车写法都点名：扁平键 `Class_member`、类名袋
- * `Class = { member: fn(…) }`。info 级（不是门禁失败）：普查面没有这个入口是
+ * 侧车契约指向 **只有 setter** 的访问器（不得静默）：类 / 对象 getter 是函数
+ * 入口、setter 不是（与 getter 共用属性名，拆不出第二个侧车键）⇒ 这类契约
+ * 绑不到任何入口、永不执法。侧车写法都点名：类扁平键 `Class_member` / 类名袋
+ * `Class = { member: fn(…) }`、对象扁平裸键 `member` / 对象袋
+ * `api = { member: fn(…) }`。warning 级（不是门禁失败）：普查面没有这个入口是
  * 明确的能力边界。每个侧车每次分析只扫一遍（与孤儿导出扫描同口径）。
  */
 function reportSetterOnlyAccessorContracts(
@@ -1079,21 +1113,22 @@ function reportSetterOnlyAccessorContracts(
   source: string,
   loadModule: EffectiveContractOpts["loadModule"],
 ): void {
-  const setterOnly = setterOnlyAccessorsOf(source);
-  if (setterOnly.size === 0 || !scNames || scNames.size === 0) return;
+  if (!scNames || scNames.size === 0) return;
+  const facts = sourceContractFactsOf(source);
+  if (facts.setterOnlyByOwner.size === 0) return;
   const scanned = sidecarSetterScanSlot.get();
   if (scanned.has(sidecarPath)) return;
   scanned.add(sidecarPath);
-  const report = (cls: string, member: string): void => {
+  const report = (owner: string, member: string): void => {
     collectDiag({
       code: DIAG.contractSetterOnly,
-      message: `sidecar '${spec}' constrains '${cls}.${member}', a setter-only accessor — setters are not entries (a getter is), so this contract is not enforced`,
+      message: `sidecar '${spec}' constrains '${owner}.${member}', a setter-only accessor — setters are not entries (a getter is), so this contract is not enforced`,
       file: sidecarPath,
     });
   };
-  // 类名袋成员要读到袋本身 ⇒ 复用绑定通道的 exec 缓存（失败由绑定通道报）
+  // 袋成员要读到袋本身 ⇒ 复用绑定通道的 exec 缓存（失败由绑定通道报）
   let exports: Record<string, unknown> | undefined;
-  const bagOf = (cls: string): Record<string, unknown> | undefined => {
+  const bagOf = (owner: string): Record<string, unknown> | undefined => {
     exports ??= (() => {
       try {
         return execNudoModule(sidecarSrc, { loadModule, fromFile: sidecarPath });
@@ -1101,22 +1136,27 @@ function reportSetterOnlyAccessorContracts(
         return undefined;
       }
     })();
-    if (!exports || !Object.hasOwn(exports, cls)) return undefined;
-    const bag = exports[cls];
+    if (!exports || !Object.hasOwn(exports, owner)) return undefined;
+    const bag = exports[owner];
     return typeof bag === "object" && bag !== null && !isNudoConstraint(bag)
       ? (bag as Record<string, unknown>)
       : undefined;
   };
-  for (const [cls, members] of setterOnly) {
+  for (const [owner, members] of facts.setterOnlyByOwner) {
+    const isObject = facts.objectOwners.has(owner);
     for (const member of members) {
-      if (scNames.has(`${cls}_${member}`)) {
-        report(cls, member);
+      if (isObject && scNames.has(member)) {
+        report(owner, member);
         continue;
       }
-      if (!scNames.has(cls)) continue;
-      const bag = bagOf(cls);
+      if (scNames.has(`${owner}_${member}`)) {
+        report(owner, member);
+        continue;
+      }
+      if (!scNames.has(owner)) continue;
+      const bag = bagOf(owner);
       const v = bag !== undefined && Object.hasOwn(bag, member) ? bag[member] : undefined;
-      if (isNudoConstraint(v) && v.fn) report(cls, member);
+      if (isNudoConstraint(v) && v.fn) report(owner, member);
     }
   }
 }
@@ -1167,6 +1207,12 @@ function reportOrphanSidecarExports(
   scanned.add(sidecarPath);
   const facts = sourceContractFactsOf(source);
   const srcExports = [...facts.exports];
+  const setterOnlyOwnerOf = (member: string): string | undefined => {
+    for (const [owner, members] of facts.setterOnlyByOwner) {
+      if (members.has(member)) return owner;
+    }
+    return undefined;
+  };
   const topNames = Object.keys(exps);
   for (const name of topNames) {
     // `@nudo:import` 从同一侧车引用的名字是显式消费的契约/模板，不是孤儿。
@@ -1194,6 +1240,8 @@ function reportOrphanSidecarExports(
       // 的正常条目，不是「袋」——不报。
       if (!v.fn) continue;
       if (sidecarKeyBindsAnyEntry(source, facts, name)) continue;
+      // setter-only 访问器上的契约由专用 warning 通道点名（绑定不到入口、不执法）。
+      if (setterOnlyOwnerOf(name) !== undefined) continue;
       if (srcClaimed.has(name)) {
         const memberFact = facts.memberByName.get(name);
         if (memberFact !== undefined && (memberFact.kind === "get" || memberFact.kind === "set")) {
@@ -1248,11 +1296,10 @@ function reportOrphanSidecarExports(
         const fullKey = [name, ...leaf.path].join(".");
         if (importClaimed.has(member) || importClaimed.has(fullKey)) continue;
         if (nestedBagMemberBindsEntry(facts, name, leaf.path)) continue;
-        // 类 setter-only 访问器由专用 warning 通道报（能力边界，不挡门禁）。
+        // 类 / 对象 setter-only 访问器由专用 warning 通道报（能力边界，不挡门禁）。
         if (facts.setterOnlyByOwner.get(name)?.has(member)) continue;
-        // 对象字面量方法进入口表的是裸方法名（`add`），而对象袋绑定只查
-        // `Class.method` / `Class_method` ⇒ 对象袋成员契约永远不会被绑定。
-        // 不得静默：点明改用扁平导出。
+        // 对象字面量方法进入口表的是裸方法名（`add`），而对象袋绑定只对
+        // getter 放开（对象方法袋保持既有能力边界）⇒ 不得静默：点明改用扁平导出。
         if (leaf.path.length === 1 && facts.entries.has(member)) {
           collectDiag({
             code: DIAG.contractLoad,
@@ -1556,6 +1603,7 @@ export function auditSidecarContractBindings(source: string, opts: EffectiveCont
     reportSidecarExecFailure(source, scNames, sidecarPath, spec, e);
     return;
   }
+  reportSetterOnlyAccessorContracts(sidecarSrc, scNames, sidecarPath, spec, source, loadModule);
   reportOrphanSidecarExports(sidecarSrc, sidecarPath, spec, source, fromFile, loadModule, exps);
 }
 
@@ -1667,6 +1715,26 @@ function loadSidecarBinding(
     binding = exports.default;
     bindingKey = "default";
     bindingLabel = "default";
+  }
+  // 对象字面量 getter 入口是裸成员键（`double`）：除扁平同名键 `export const
+  // double = fn(…)` 外，也接受宿主对象袋 `export const api = { double: fn(…) }`
+  // （与类 getter 的类名袋同口径；对象方法袋仍不绑定）。
+  if (binding === undefined && !fnName.includes(".")) {
+    const facts = sourceContractFactsOf(source);
+    if (facts.entryObjectGetters.has(fnName)) {
+      for (const [owner, members] of facts.membersByOwner) {
+        if (members.get(fnName) !== "get") continue;
+        if (!Object.hasOwn(exports, owner)) continue;
+        const bag = exports[owner];
+        if (typeof bag !== "object" || bag === null || isNudoConstraint(bag)) continue;
+        const member = bagMethodOf(bag, fnName);
+        if (member !== undefined) {
+          binding = member;
+          bindingLabel = owner;
+          break;
+        }
+      }
+    }
   }
   if (binding === undefined && fnName.includes(".")) {
     const [cls, method] = fnName.split(".", 2);

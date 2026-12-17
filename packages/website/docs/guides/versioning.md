@@ -49,7 +49,7 @@ Full policy (what Nudo treats as breaking): [`docs/versioning.md`](https://githu
 Rules:
 
 - **Handwritten `@nudojs/env` wins** over harvest / auto-harvest when both supply the same module key or export name. Analysis injects via `mergeHarvestUnderEnv` in `@nudojs/service`; harvest only fills missing slots. Changing that priority is service-breaking.
-- Coverage reports (`pnpm run coverage:env` → `docs/reports/env-coverage-baseline.*`) are **optional release-notes content**, not a soundness gate. Prefer **leaf-clean** counts over raw resolved ratios.
+- Coverage reports (`pnpm run coverage:env` → `tmp/reports/env-coverage-baseline.*`) are **optional release-notes content**, not a soundness gate. Prefer **leaf-clean** counts over raw resolved ratios.
 - Production bare-import harvest injects through `abs-modules-graph` / `harvest-to-abs` (`bareSpecToAbsModules`). `autoHarvestModules` remains a library helper for programmatic harvest, not a second analysis path.
 
 ## What usually breaks

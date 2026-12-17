@@ -62,6 +62,9 @@ export const WELL_KNOWN_SYMBOLS: ReadonlyMap<string, string> = new Map<string, s
   ["@@species", "Symbol.species"],
   ["@@split", "Symbol.split"],
   ["@@unscopables", "Symbol.unscopables"],
+  ["@@dispose", "Symbol.dispose"],
+  ["@@asyncDispose", "Symbol.asyncDispose"],
+  ["@@metadata", "Symbol.metadata"],
 ]);
 
 /** 类**方法**节点（实例 / 静态方法；访问器 / 字段 / 对象成员不在其中）。 */

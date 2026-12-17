@@ -88,7 +88,7 @@
 
 - **入口准备**：导出面裁剪复用 `selectPublicFunctions` / `exportFacePredicate`；逐函数走 `effectiveContract` → `resolveEntrySemanticsForContract`（内部 `resolveDtsContractFace` + 语义层 `resolveEntrySemantics`）→ `projectGuard` / `projectSchema` / `projectStandard`。CLI 不复制证据优先级 / widen / tuple / optional-nullish / 支持矩阵判定；`--format dts` 不加载投影包，既有 dts 行为与产物字节不变。
 - **格式与旗标**：`--format dts`（默认）| `guard` | `schema` | `standard`；不提供 `--format all`（逐面输出更安全，需组合时调用方分别执行）。`--include-return on|off`（默认 on）映射投影包 `options.includeReturn`，仅对三个校验器格式有效。`--dialect zod` 仅对 `--format schema` 有效且只接受 `zod`（dialect 固定 zod；其他值用法错误）。
-- **产物**：stdout 打印投影包生成的完整 ESM 源码（不加模块 marker、不改写；guard/standard 零 import，schema 首行带 `import { z } from "zod";`，运行时 zod 由消费方提供）；`--out <dir>` 落盘 `<stem>.nudo.guard.js` / `<stem>.nudo.schema.js` / `<stem>.nudo.standard.js`，首行模块 marker + 投影包生成横幅（复用 `export/io.ts` 的命名去重 / 覆盖策略与 `stdout.ts`）。
+- **产物**：stdout 打印投影包生成的完整 ESM 源码（不加模块 marker、不改写；guard/standard 零 import，schema 首行带 `import { z } from "zod";`，运行时 zod 由消费方提供）；`--out <dir>` 成对落盘运行时模块与同 stem 的 `.d.ts` 兄弟声明（`<stem>.nudo.guard.js` + `<stem>.nudo.guard.d.ts`；schema / standard 同构），两文件首行都是模块 marker + 投影包生成横幅（复用 `export/io.ts` 的成对命名去重 / 覆盖策略与 `stdout.ts`；`written` 按 JS → `.d.ts` 顺序列出两份）。
 - **诊断与失败关闭**：投影包返回的 `*-unsupported` / `*-invalid-entry` 诊断按 error 处理——stderr 上屏 `error: [code] <entry> <path>: <message>` + `fix:`，exit 1，**不发布产物**（stdout 不打印代码，`--out` 不落盘、不建目录）。`--json` 输出 `{ file, format, dialect?, diagnostics[], entries[], written? }`（schema 带 `dialect: "zod"`）；命中诊断时同样 exit 1、省略 `written`、不落盘。
 - **测试**：`packages/nudojs/src/__tests__/export-projection-formats.e2e.test.ts` 覆盖三面 stdout/`--out`/`--json`、生成模块执行（guard/standard data URL；schema 以 zod 运行时导入）、契约语义入口、unsupported 诊断/exit/不落盘、`--include-return` 与 `--dialect`。
 
@@ -98,5 +98,5 @@
 - 不支持泛型/HOF 入口：含 `fn.hof` 的入口保守 fail-closed，即使 dts 可能回落到具体 case 签名。
 - `unknown` / 非声明 any 一律 fail-closed；需要显式契约（`any()` / 具体形状）才能产出可执行校验器。
 - `includeReturn` 默认开启：返回域无证据（`unknown`）会导致整个 entry fail-closed；调用方可显式 `includeReturn: false` 只校验参数。
-- 生成的是 JS ESM，未附带 TS 类型声明 / source map；CLI 落盘后缀为 `.nudo.guard.js` / `.nudo.schema.js` / `.nudo.standard.js`，如需 TS 产物应在渲染层外单独决定。
+- 生成的是 JS ESM + 同 stem 的 `.d.ts` 兄弟声明（`--out` 成对落盘 `<stem>.nudo.<format>.js` + `<stem>.nudo.<format>.d.ts`，两文件首行同 marker / 横幅；stdout 模式仍只打印运行时模块），无 source map。
 - CLI 任一面出现 projection 诊断即整体 fail-closed（不发布产物、exit 1）；当前没有 `--allow-unsupported` 逃生口。`--format all` 未提供。

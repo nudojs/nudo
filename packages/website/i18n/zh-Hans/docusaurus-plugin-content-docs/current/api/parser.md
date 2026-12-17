@@ -109,7 +109,7 @@ type SkipDirective = {
 }
 ```
 
-跳过求值；使用 `returns` 或已有类型注解。
+跳过求值；有 `returns` 时使用它（Route A 下 TS 类型注解被剥除并忽略）。
 
 ### SampleDirective
 

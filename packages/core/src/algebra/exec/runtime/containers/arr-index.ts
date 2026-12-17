@@ -34,8 +34,7 @@ import {
 } from "../../../objects.ts";
 import { TUPLE_MATERIALIZE_CAP, filterResultElementOf } from "../../../containers.ts";
 import { TYPED_ARRAY_ELEMENT } from "../../../builtins/shared.ts";
-import { isSetAbs, isMapAbs, setElementsAbs, mapEntriesAbs } from "../../../collections.ts";
-import { hasGenView, peekGenElement, peekAllGenElements, proxyPartsOf, proxyTrapOf } from "../../../state/match-iter.ts";
+import { proxyPartsOf, proxyTrapOf } from "../../../state/match-iter.ts";
 import {
   extStateOf,
   getPropFlags,
@@ -110,6 +109,13 @@ function indexProvablyInBounds(a: Abs, i: Abs): boolean {
  * 诊断语义；值域无语义差别。调用方负责 markDomainShared（#175）。 */
 function joinArrIndexRead(element: Abs): Abs {
   return element.shape.k === "any" ? element : joinAbs(element, oobUndef());
+}
+
+/** 内部数值槽（生成器 yield 元素域承载槽）不是普通自有属性：
+ * 属性读（g[0] / g["0"] / 抽象下标）按原生缺键语义处理；协议槽
+ *（next/return/throw/@@iterator/@@toStringTag）保持可读。 */
+function isInternalIndexSlot(key: string, slot: { internal?: boolean } | undefined): boolean {
+  return slot?.internal === true && canonicalArrayIndex(key) !== undefined;
 }
 
 /** 下标读 a[i]；规范数组下标走精确投影，确定非下标键 → undefined，否则并所有元素；string[i] → 单字符 */
@@ -190,15 +196,6 @@ export function $idx(
       if (a.shape.k === "arr") return unknown;
       return undef();
     }
-  }
-  // Bug 54：生成器对象下标读（数组解构逐项投影 `const [a] = it`）——按
-  // 消费位 live 视图取数，不再从静态形状槽 0 重放已消费元素
-  if (a.shape.k === "obj" && hasGenView(a)) {
-    if (iv !== undefined && idx === undefined) return undef();
-    if (idx !== undefined) return peekGenElement(a, idx) ?? undef();
-    const liveEls = peekAllGenElements(a);
-    if (liveEls.length === 0) return oobUndef();
-    return joinAbs(liveEls.reduce((x, y) => joinAbs(x, y)), oobUndef());
   }
   // Bug 56：Arguments brand → 委托 tuple 内层（形参绑定/解构/arguments[i] 同走此）
   if (a.shape.k === "brand" && a.shape.name === "Arguments") {
@@ -300,26 +297,6 @@ export function $idx(
       );
     }
   }
-  // Bug 82：Set/Map brand 下标读（数组解构逐项投影 `const [a, b] = new Set(…)`）。
-  // 消费与 elemsOf 同源的侧表（setElementsAbs / mapEntriesAbs——spread /
-  // for-of / Array.from 的读法），解构与迭代口径一致；此前无 brand 臂落
-  // inner obj 槽（size / 条目表）miss 折 undef——`a + b` 假 NaN、元素属性
-  // 读假抛。Map 迭代语义是 entry [k, v] 元组。与 tuple 臂同口径：确定非
-  // 下标键 → undefined；越界 → undefined；抽象下标 → 元素域 ∪ OOB undefined。
-  if (isSetAbs(a)) {
-    const els = setElementsAbs(a);
-    if (iv !== undefined && idx === undefined) return undef();
-    if (idx !== undefined) return idx < els.length ? els[idx]! : undef();
-    if (els.length === 0) return oobUndef();
-    return joinAbs(els.reduce((x, y) => joinAbs(x, y)), oobUndef());
-  }
-  if (isMapAbs(a)) {
-    const entries = mapEntriesAbs(a);
-    if (iv !== undefined && idx === undefined) return undef();
-    if (idx !== undefined) return idx < entries.length ? entries[idx]! : undef();
-    if (entries.length === 0) return oobUndef();
-    return joinAbs(entries.reduce((x, y) => joinAbs(x, y)), oobUndef());
-  }
   if (a.shape.k === "sum") {
     // DEC-006：空 sum 成员 join 无单位元——不得裸 reduce。
     // sum 含 nullish 成员（exec 的 null|match 等）：整体不是 definite throw
@@ -352,7 +329,10 @@ export function $idx(
   // C1.3：对象 + key 投影；闭 shape miss / 未知 key 必须并入 undefined
   if (a.shape.k === "obj" || (a.shape.k === "brand" && a.shape.shape.shape.k === "obj")) {
     const objShape = (a.shape.k === "obj" ? a.shape : a.shape.shape.shape) as ObjShape;
-    const slots = Object.values(objShape.slots).map((s) => s.value);
+    // 内部数值槽（生成器 yield 元素域）不是普通属性：不参与下标/抽象键投影。
+    const slots = Object.entries(objShape.slots)
+      .filter(([k, s]) => !isInternalIndexSlot(k, s))
+      .map(([, s]) => s.value);
     // BUG-289：声明索引值域（`shape.index.value`，如 Object.fromEntries 的
     // 抽象键条目域）——成员读 `$get` 已走 openIndexValueOf，计算键读同源，
     // 否则 `fromEntries(kv)[k]` 仍退 unknown。
@@ -370,7 +350,9 @@ export function $idx(
       joinAbs(slots.reduce((x, y) => joinAbs(x, y)), undef());
     if (typeof iv === "string" || typeof iv === "number" || typeof iv === "boolean") {
       // getSlot：字面量键为 toString 等 Object.prototype 名时裸读踩原型链
-      const slot = getSlot(objShape.slots, String(iv));
+      const rawSlot = getSlot(objShape.slots, String(iv));
+      const slot =
+        rawSlot && !isInternalIndexSlot(String(iv), rawSlot) ? rawSlot : undefined;
       if (slot) return slot.value;
       if (objShape.open) return idxSig !== undefined ? idxRead(idxSig) : unknown;
       // 闭 shape 字面量 key miss：键确定不存在 → 仅 undefined（与 $get / Map miss 一致）

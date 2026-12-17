@@ -23,6 +23,7 @@
 import { describe, it, expect } from "vitest";
 import { $set, $get } from "../runtime/containers/member.ts";
 import { $obj } from "../runtime/containers/obj.ts";
+import { getSlot, type ObjShape } from "../../objects.ts";
 import { $lit, asAbsVal } from "../runtime/state.ts";
 import { markExtState } from "../../builtins.ts";
 import { anyAbs, litValue, type Abs } from "../../abs.ts";
@@ -38,9 +39,15 @@ function callAbs(src: string, fnName: string, args: Abs[] = []): Abs {
   return callTranspiledExportFull(exports, fnName, args).result;
 }
 
-/** 生成器对象的第 0 个 yield 元素（内部槽面，$get 直读） */
+/** 生成器对象的第 0 个 yield 元素（内部槽面——不是普通 JS 属性，
+ *  用户面 `$get(g, "0")` 按原生缺键语义返回 undefined；测试直接读槽表）。 */
 function genFirstYield(src: string): Abs {
-  return $get(callAbs(src, "g", [anyAbs]), "0");
+  const g = callAbs(src, "g", [anyAbs]);
+  if (g.shape.k === "obj") {
+    const slot = getSlot((g.shape as ObjShape).slots, "0");
+    if (slot !== undefined) return slot.value;
+  }
+  return g;
 }
 
 /** 字面量值（ok=false ⇒ undefined） */

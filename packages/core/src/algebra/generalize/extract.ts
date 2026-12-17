@@ -296,6 +296,8 @@ export function extractFn(
           const keyName = ident(prop.key);
           if (!keyName) continue;
           if (prop.type === "ObjectMethod" || prop.type === "ClassMethod") {
+            // 对象 getter 是入口（与类访问器同口径）；setter 不是入口
+            if ((prop as { kind?: string }).kind === "set") continue;
             registerFnNode(keyName, prop as never);
           } else {
             registerFnNode(keyName, prop.value as never);
@@ -399,7 +401,7 @@ export function extractFn(
             key?: { type?: string; name?: string; value?: unknown };
             value?: { type?: string };
           };
-          if (p.kind && p.kind !== "method") continue; // getter / setter 非入口
+          if (p.kind === "set") continue; // setter 非入口；getter 与类访问器同口径
           const k = classMemberKeyOf(p, moduleLiteralConstsOf(file));
           if (!k) continue;
           // 成员键与模块级函数同名（`export function top` + `export const api =
@@ -487,7 +489,8 @@ export function extractFn(
         n.type === "ClassPrivateMethod" ||
         n.type === "ObjectMethod") &&
       n.kind &&
-      n.kind !== "method"
+      n.kind !== "method" &&
+      n.kind !== "get"
     ) {
       continue;
     }
@@ -544,7 +547,7 @@ export function extractFn(
       }
       const key = ident((p as unknown as { key?: unknown }).key);
       if (!key || env.fns.has(key)) continue; // 真顶层函数优先，不被对象成员覆盖
-      if (p.type === "ObjectMethod" && (!p.kind || p.kind === "method")) {
+      if (p.type === "ObjectMethod" && (!p.kind || p.kind === "method" || p.kind === "get")) {
         registerFnNode(key, p as never);
       } else if (p.type === "ObjectProperty") {
         const v = (p as unknown as { value?: Node }).value;

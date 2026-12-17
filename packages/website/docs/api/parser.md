@@ -109,7 +109,7 @@ type SkipDirective = {
 }
 ```
 
-Skips evaluation; uses `returns` or existing type annotations.
+Skips evaluation; uses `returns` when given (TS annotations are stripped and ignored under Route A).
 
 ### SampleDirective
 

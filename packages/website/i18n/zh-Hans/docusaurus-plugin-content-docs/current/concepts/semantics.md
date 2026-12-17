@@ -325,7 +325,7 @@ env 模块与 `@types` harvester 覆盖了大量常见 Node/Web API，但**并�
 | 无调用现场的函数 | 测试未触达的内部 helper → `entry@` 兜底 | 补调用现场，或接受 `entry@` 为诚实结果 |
 | Promise executor 内部 | `new Promise((r) => r(...))` → `promise<unknown>` | `@nudo:mock` + async 包装 |
 
-覆盖基线（`pnpm run coverage:env` → `docs/reports/env-coverage-baseline.md`）报告的是**解析率**，不是完备性。不要把高解析率当成 soundness 保证——另见 [harvester API](../api/harvester.md#mock-边界诚实清单) 中的 mock 边界。
+覆盖基线（`pnpm run coverage:env` → `tmp/reports/env-coverage-baseline.md`）报告的是**解析率**，不是完备性。不要把高解析率当成 soundness 保证——另见 [harvester API](../api/harvester.md#mock-边界诚实清单) 中的 mock 边界。
 
 ## 小结
 

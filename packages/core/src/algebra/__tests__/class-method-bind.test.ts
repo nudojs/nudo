@@ -4,6 +4,8 @@ import { buildSemanticIndex } from "../scan/semantic-index.ts";
 import { localNamedExports, effectiveContract, formatConstraint, contractDiagCount, takeContractDiagsSince } from "../contract/contract.ts";
 import { generalizeFromAst } from "../generalize.ts";
 import { checkSource, pTrue } from "../index.ts";
+import { evalThrowsOutcome } from "../check/check-may-throw.ts";
+import { throwAbsToKinds } from "../diagnostics/may-throw.ts";
 import "../constraint.ts";
 import { makeFiles } from "./nudo-constraints.ts";
 
@@ -386,5 +388,38 @@ export class Acct {
     const since = contractDiagCount();
     effectiveContract(SRC, "P.g", { loadModule: paired.loadModule, fromFile: "/t/r.js" });
     expect(takeContractDiagsSince(since).filter((d) => d.code === "nudo:contract-setter-only")).toEqual([]);
+  });
+});
+
+describe("C.static.m evidence bridge split", () => {
+  const SAME_KEY = `export class C {
+  static m(x) { throw new TypeError("static"); }
+  m(x) { return x; }
+}
+`;
+
+  it("证据域桥按 static. 前缀拆出方法名：C.static.m 取静态方法体（throws TypeError），不是方法名为 static 的落空", () => {
+    const file = parseSource(SAME_KEY);
+    const out = evalThrowsOutcome(SAME_KEY, "C.static.m", [], {}, pTrue, file);
+    expect(out.kind).toBe("analyzed");
+    if (out.kind !== "analyzed") return;
+    expect(throwAbsToKinds(out.result.throws)).toEqual(["TypeError"]);
+    // 值域桥同源：同名实例方法仍是 C.m（返回 x、不抛），static 消歧名不串
+    const gStatic = generalizeFromAst("C.static.m", SAME_KEY);
+    expect(gStatic).toBeDefined();
+    const gInstance = generalizeFromAst("C.m", SAME_KEY);
+    expect(gInstance).toBeDefined();
+  });
+
+  it("静态 getter 的 C.static.g 消歧名同样命中 getter 读值（$get）", () => {
+    const src = `export class C {
+  static get g() { return 7; }
+  get g() { return "inst"; }
+}
+`;
+    const out = evalThrowsOutcome(src, "C.static.g", [], {}, pTrue, parseSource(src));
+    expect(out.kind).toBe("analyzed");
+    if (out.kind !== "analyzed") return;
+    expect(throwAbsToKinds(out.result.throws)).toEqual([]);
   });
 });

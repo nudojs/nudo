@@ -234,10 +234,21 @@ export function projectSchema(
       header.push(`// - [${d.code}] ${d.entry} ${d.path}: ${d.message.replace(/\s+/g, " ")}`);
     }
   }
-  const parts: string[] = [header.join("\n"), 'import { z } from "zod";'];
+  const headerText = header.join("\n");
+  const parts: string[] = [headerText, 'import { z } from "zod";'];
   if (state.needsOwnHelper) parts.push(OWN_HELPER);
   for (const lines of entryCode) parts.push(lines.join("\n"));
   const code = parts.join("\n\n") + "\n";
 
-  return { code, diagnostics, entries: reports };
+  const declParts: string[] = [headerText, 'import type { z } from "zod";'];
+  for (const report of reports) {
+    const declLines = [`export declare const ${report.args}: z.ZodType;`];
+    if (report.return !== undefined) {
+      declLines.push(`export declare const ${report.return}: z.ZodType;`);
+    }
+    declParts.push(declLines.join("\n"));
+  }
+  const declaration = declParts.join("\n\n") + "\n";
+
+  return { code, declaration, diagnostics, entries: reports };
 }

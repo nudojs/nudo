@@ -1081,8 +1081,11 @@ export function analyzeFileUncachedInner(
     if (pendingWrite) pendingWrite.diagnostics.push(...d.diags);
   }
 
-  // 逐函数快照统一落盘（合成之后）。cloneFunctionAnalysis 在**此刻**取，
-  // analysis.cases / combinedAbs 已含 entry@/call@ 合成产物。
+  // 逐函数快照统一落盘（合成之后）。快照直接共享本次返回结果里的
+  // FunctionAnalysis 对象：此时 analysis.cases / combinedAbs 已含 entry@/call@
+  // 合成产物且本轮不会再改；缓存读路径用 cloneFunctionAnalysis 隔离回放，
+  // 对外返回路径（analyzeFile / analyzeFileWithEvalFailures）各自克隆，
+  // 因此这里再深拷贝一份只会在大文件分析末尾同时钉住两套函数分析峰值。
   //
   // 诊断必须在**此刻**与共享通道对账：`settleEntryOnlyCandidates` 在调用点
   // 证据出现后会 `splice` 掉该函数的 `nudo:contract-entry-only`（早期快照
@@ -1092,7 +1095,7 @@ export function analyzeFileUncachedInner(
   const liveDiagnostics = new Set(diagnostics);
   for (const p of pendingFnWrites) {
     fnAnalysisCacheSet(p.key, {
-      analysis: cloneFunctionAnalysis(p.analysis),
+      analysis: p.analysis,
       diagnostics: p.diagnostics.filter((d) => liveDiagnostics.has(d)),
       caseHints: p.caseHints,
       callRecords: p.callRecords,

@@ -793,6 +793,16 @@ export function collectionIteratorAbs(els: Abs[], live?: CollectionLiveEntries):
     },
     { ctor: false },
   );
+  // dts 元素域承载：集合迭代器的元素域跟随 next 的结果值域（不能在迭代器
+  // 本体挂 facets.genElements——那是「长度未知代表元」承载位，会让 elemsOf /
+  // 展开把精确 / live 序列误当单代表）。next 上挂元素域代表，service 的
+  // iteratorDtsType 在无本体 genElements 时读取，`[Symbol.iterator]()` 返回
+  // 的迭代器从此发布 `IterableIterator<T>` 而非 unknown。
+  const liveDomain =
+    els.length > 0 ? els.reduce((x, y) => joinAbs(x, y)) : undefined;
+  if (liveDomain !== undefined) {
+    next.facets = { ...(next.facets ?? {}), genElements: [liveDomain] };
+  }
   const slots: Record<string, { value: Abs }> = {
     next: { value: next },
     "@@iterator": { value: absFunction([], { body: noBody }, { ctor: false }) },

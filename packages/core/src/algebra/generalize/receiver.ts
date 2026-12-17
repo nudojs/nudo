@@ -33,25 +33,56 @@ function astReceiverMemoOf(fileAst: object): Map<string, Abs | undefined> {
  * 成员判据与 {@link objectMethodHostAbsOf} 同一条（方法 / 函数值属性）。
  */
 export function esmObjectMemberSlotOf(fileAst: ReturnType<typeof babelParse>, fnName: string): string | undefined {
+  type ObjNode = {
+    type?: string;
+    properties?: unknown[];
+  };
   type Decl = {
     type?: string;
+    kind?: string;
     id?: { type?: string; name?: string };
-    init?: { type?: string } | null;
-    declaration?: { type?: string; declarations?: Decl[] } | null;
+    init?: { type?: string; name?: string; properties?: unknown[] } | null;
+    declarations?: Decl[];
+    declaration?: {
+      type?: string;
+      name?: string;
+      id?: { type?: string; name?: string };
+      declarations?: Decl[];
+    } | null;
   };
-  const hasMember = (node: { type?: string } | null | undefined): boolean => {
-    if (node?.type !== "ObjectExpression") return false;
-    const props = (node as { properties?: unknown[] }).properties ?? [];
+  const localObjects = new Map<string, ObjNode>();
+  for (const raw of fileAst.program.body as unknown[]) {
+    const stmt = raw as Decl;
+    const decl = stmt.type === "ExportNamedDeclaration" ? stmt.declaration : stmt;
+    if (decl?.type !== "VariableDeclaration") continue;
+    for (const d of decl.declarations ?? []) {
+      if (d.id?.type === "Identifier" && typeof d.id.name === "string" && d.init?.type === "ObjectExpression") {
+        localObjects.set(d.id.name, d.init as ObjNode);
+      }
+    }
+  }
+  const hasMember = (node: ObjNode | null | undefined, seen = new Set<ObjNode>()): boolean => {
+    if (node?.type !== "ObjectExpression" || seen.has(node)) return false;
+    const props = node.properties ?? [];
+    seen.add(node);
     for (const raw of props) {
-      const p = raw as { type?: string; key?: { type?: string; name?: string; value?: unknown }; value?: { type?: string } };
+      const p = raw as {
+        type?: string;
+        kind?: string;
+        computed?: boolean;
+        key?: { type?: string; name?: string; value?: unknown };
+        value?: { type?: string };
+      };
+      if (p.type === "SpreadElement" || p.type === "SpreadProperty") continue;
       const k = p.key;
       const name =
         k?.type === "Identifier"
-          ? k.name
+          ? (p.computed === true ? undefined : k.name)
           : typeof k?.value === "string" || typeof k?.value === "number"
             ? String(k.value)
             : undefined;
       if (name !== fnName) continue;
+      if (p.kind === "set") continue; // setter 不是入口
       if (
         p.type === "ObjectMethod" ||
         ((p.type === "ObjectProperty" || p.type === "Property") &&
@@ -63,16 +94,49 @@ export function esmObjectMemberSlotOf(fileAst: ReturnType<typeof babelParse>, fn
     return false;
   };
   for (const raw of fileAst.program.body as unknown[]) {
-    const stmt = raw as Decl;
-    const decl = stmt.declaration;
-    if (!decl) continue;
+    const stmt = raw as Decl & {
+      specifiers?: Array<{
+        type?: string;
+        local?: { type?: string; name?: string };
+        exported?: { type?: string; name?: string; value?: unknown };
+      }>;
+      source?: unknown;
+    };
     if (stmt.type === "ExportDefaultDeclaration") {
-      if (decl.type === "ObjectExpression" && hasMember(decl as unknown as { type?: string })) return "default";
+      const decl = stmt.declaration;
+      if (!decl) continue;
+      if (decl.type === "ObjectExpression" && hasMember(decl as ObjNode)) return "default";
+      if (decl.type === "Identifier" && typeof decl.name === "string") {
+        const local = localObjects.get(decl.name);
+        if (local && hasMember(local)) return "default";
+      }
       continue;
     }
-    if (stmt.type !== "ExportNamedDeclaration" || decl.type !== "VariableDeclaration") continue;
-    for (const d of decl.declarations ?? []) {
-      if (d.id?.type === "Identifier" && typeof d.id.name === "string" && hasMember(d.init)) return d.id.name;
+    if (stmt.type !== "ExportNamedDeclaration") continue;
+    const decl = stmt.declaration;
+    if (decl?.type === "VariableDeclaration") {
+      for (const d of decl.declarations ?? []) {
+        if (d.id?.type === "Identifier" && typeof d.id.name === "string" && hasMember(d.init as ObjNode)) {
+          return d.id.name;
+        }
+      }
+      continue;
+    }
+    if (decl) continue;
+    if (stmt.source != null) continue;
+    for (const spec of stmt.specifiers ?? []) {
+      if (spec.type !== "ExportSpecifier") continue;
+      const localName = spec.local?.type === "Identifier" ? spec.local.name : undefined;
+      if (!localName) continue;
+      const local = localObjects.get(localName);
+      if (!local || !hasMember(local)) continue;
+      const exportedName =
+        spec.exported?.type === "Identifier"
+          ? spec.exported.name
+          : typeof spec.exported?.value === "string"
+            ? spec.exported.value
+            : localName;
+      return exportedName;
     }
   }
   return undefined;

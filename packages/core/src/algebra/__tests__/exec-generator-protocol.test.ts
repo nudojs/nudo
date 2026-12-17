@@ -141,11 +141,16 @@ describe("generator object carries the iterator protocol face", () => {
     expect(litValue(r.result)).toEqual({ ok: true, value: 7 });
   });
 
-  it("数字下标读（历史口径）继续可读 yield 值", () => {
+  it("数字下标读按原生缺键语义（g[0] === undefined；负控制：spread 仍消费 yield）", () => {
     const r = call(
-      `export function f() { function* g() { yield 1; yield 2; yield 3; } const xs = g(); return xs[0] + xs[1] + xs[2]; }`,
+      `export function f() { function* g() { yield 1; yield 2; yield 3; } const xs = g(); return xs[0]; }`,
       "f",
     );
-    expect(litValue(r.result)).toEqual({ ok: true, value: 6 });
+    expect(litValue(r.result)).toEqual({ ok: true, value: undefined });
+    const s = call(
+      `export function f() { function* g() { yield 1; yield 2; yield 3; } return [...g()].join(","); }`,
+      "f",
+    );
+    expect(litValue(s.result)).toEqual({ ok: true, value: "1,2,3" });
   });
 });

@@ -70,6 +70,13 @@ function expectAlignedForUnsupported(sem: EntrySemantics): void {
   expect(comparable(schema.diagnostics)).toEqual(comparable(guard.diagnostics));
   expect(schema.code).toContain("z.never()");
   expect(schema.code).not.toContain("z.any()");
+  expect(schema.declaration).toContain('import type { z } from "zod";');
+  expect(schema.declaration).toContain(
+    `export declare const ${schema.entries[0]!.args}: z.ZodType;`,
+  );
+  expect(schema.declaration).toContain(
+    `export declare const ${schema.entries[0]!.return!}: z.ZodType;`,
+  );
   expect(schema.diagnostics.every((d) => d.code === "schema-unsupported")).toBe(true);
 }
 

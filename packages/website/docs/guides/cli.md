@@ -206,7 +206,7 @@ nudo export src/user.js --format standard --json
 
 `.d.ts` is a **one-way, lossy projection** — Abs is the source of truth. Export is a one-shot shipping command and does not take `--watch`.
 
-`guard`, `schema`, and `standard` consume the same semantic entry layer as `dts`; unsupported entries are diagnosed and fail closed (no artifact, exit `1`). `--out` writes `<stem>.nudo.guard.js`, `<stem>.nudo.schema.js`, or `<stem>.nudo.standard.js`; `schema` imports `zod`, while `guard` and `standard` are zero-import ESM. `--include-return off` omits return validators/schemas; `--dialect zod` is accepted only for `schema`.
+`guard`, `schema`, and `standard` consume the same semantic entry layer as `dts`; unsupported entries are diagnosed and fail closed (no artifact, exit `1`). `--out` writes each validator format as a pair — `<stem>.nudo.guard.js` + sibling `<stem>.nudo.guard.d.ts`, and likewise for `schema` and `standard` — with the marker + generated banner on both; stdout prints only the runtime module. `schema` imports `zod`, while `guard` and `standard` are zero-import ESM. `--include-return off` omits return validators/schemas; `--dialect zod` is accepted only for `schema`.
 
 Full semantics and exit codes: [CLI Reference](../api/cli-reference.md#nudo-export).
 

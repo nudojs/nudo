@@ -202,7 +202,7 @@ pnpm run ci:version   # only on a throwaway branch — rewrites package.json ver
 |--------|-----------|
 | **`T.*` directive grammar removed (breaking)** | Use constraint builders (`number()`, `lit(42)`, `shape({...})`, `union(...)`, …) or concrete literals in `@nudo:case` / `@nudo:as` / `@nudo:replace` / `@nudo:mock` / `@nudo:skip`. `parseTypeValueExpr` export removed — use `parseCaseArgExpr`. `serializeCaseArg` emits builders, not `T.*`. |
 | `@nudo:case` product role | **Debug / `nudo test` / LSP scenario only.** Contracts live in `*.nudo.js` / `@nudo:contract`. CLI **`test`** prints call-site observations (`call@L…`) and `debug "name"` witnesses — not `Case "…"` as the type product. |
-| Class methods / CJS / `export default` sidecar keys | Use `Class.method` (**local declaration name**, not export alias), `Class_method`, nested objects, or local export names — `export { Local as Public }` binds `Local.method`, not `Public.method`. See `design-refine-derivation.md` |
+| Class methods / CJS / `export default` sidecar keys | Use `Class.method` (**local declaration name**, not export alias), `Class_method`, nested objects, or local export names — `export { Local as Public }` binds `Local.method`, not `Public.method`. See `design/refine-derivation.md` |
 | Contract product name | **`nudo contract`** is the primary verb (print / `--draft` / `--emit`). |
 
 ### IDE / agent surface
@@ -264,7 +264,7 @@ by `@nudojs/service` / `nudojs`. They do **not** carry their own SemVer
 
 | Package | Pin style | When to bump minor | Release-notes suggestion |
 |---------|-----------|--------------------|---------------------------|
-| `@nudojs/env` | workspace / tilde on 0.x (e.g. `~0.4.0`) for bit-stable CI | New Abs env modules or signature-level APIs that service CLI/tests depend on (e.g. `events` / `stream` / `querystring` slots) | Optional **Coverage** section: `node resolved N/M (leaf-clean=…, unknown=…, mock-required=…)` from `pnpm run coverage:env` / `docs/reports/env-coverage-baseline.json` |
+| `@nudojs/env` | workspace / tilde on 0.x (e.g. `~0.4.0`) for bit-stable CI | New Abs env modules or signature-level APIs that service CLI/tests depend on (e.g. `events` / `stream` / `querystring` slots) | Optional **Coverage** section: `node resolved N/M (leaf-clean=…, unknown=…, mock-required=…)` from `pnpm run coverage:env` / `tmp/reports/env-coverage-baseline.json` |
 | `@nudojs/harvester` | workspace / tilde on 0.x (e.g. `~0.2.7`) | Harvest result shape changes (`HarvestedEnv.stats`, module key aliases) or emit format changes that break generated `defineEnv` files | Note harvest budget defaults if changed (`maxFiles` / `maxMs`); regenerate CLI harvest samples |
 
 Rules:
@@ -279,7 +279,7 @@ Rules:
 - Coverage report numbers are **optional release-notes content**, not a
   soundness gate. Do not promise completeness from resolved-ratio. Prefer
   **leaf-clean** counts over raw resolved counts. CI lint job regenerates
-  `docs/reports/env-coverage-baseline.*` and uploads the `env-coverage-baseline`
+  `tmp/reports/env-coverage-baseline.*` and uploads the `env-coverage-baseline`
   artifact.
 - `NUDO_HARVEST_NODE=off` and harvest cache helpers (`clearNodeHarvestCache`)
   are public service API surface — treat removals as service 1.x **major**.

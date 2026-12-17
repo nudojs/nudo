@@ -30,6 +30,8 @@ export type SchemaEntryReport = {
 
 export type SchemaProjection = {
   code: string;
+  /** TypeScript declaration text matching the generated module (`.d.ts`). */
+  declaration: string;
   diagnostics: readonly SchemaDiagnostic[];
   entries: readonly SchemaEntryReport[];
 };

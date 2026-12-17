@@ -95,6 +95,14 @@ async function expectAlignedForUnsupported(sem: EntrySemantics): Promise<void> {
   expect(comparable(schema.diagnostics)).toEqual(comparable(guard.diagnostics));
   expect(standard.code).not.toContain(": { value }");
   expect(standard.code).not.toMatch(/^\s*import\s/m);
+  expect(standard.declaration).not.toMatch(/^\s*import\s/m);
+  expect(standard.declaration).toContain("export type StandardIssue = {");
+  expect(standard.declaration).toContain(
+    `export declare const ${standard.entries[0]!.args}: StandardSchemaV1;`,
+  );
+  expect(standard.declaration).toContain(
+    `export declare const ${standard.entries[0]!.return!}: StandardSchemaV1;`,
+  );
   await expectFailClosed(standard);
 }
 

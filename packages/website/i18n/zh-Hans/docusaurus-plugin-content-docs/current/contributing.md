@@ -134,7 +134,7 @@ pnpm exec nudo test path/to/file.js
 |---|---|
 | `pnpm run verify:docs [-- --report]` | 把每个打了标签的代码块放进真 CLI 跑，并在输出里 grep 页面承诺过的行；同时双向审计 CLI 动词/参数（`docs` ↔ `packages/nudojs/src/commands`）、逐字节校验 zh 围栏一致性，`--report` 还会核算「已验证页面覆盖率」下限。先跑 `pnpm run build`。 |
 | `pnpm run verify:examples` | `docs/examples/` 矩阵（`docs/examples/README.md`）：命令 × 期望退出码 + 输出钉。 |
-| `pnpm run verify:links` | 离线校验 README 与站点源码里指向 `nudojs.github.io/nudo/...` 的绝对链接是否有对应路由。 |
+| `pnpm run verify:links` | 离线校验 `nudojs.github.io/nudo/...` 绝对路由、`docs/` 与站点源码里的相对 Markdown 链接，以及指向本仓库的 GitHub blob/tree 文件链接。 |
 | `pnpm vitest run packages/website/tests` | docs-as-code 规则：中英镜像对等、围栏 meta、sidebar↔页面配对、`llms.txt`↔路由↔标题同步、诊断码锚点、示例表↔矩阵一致、设计笔记索引覆盖、首页数字溯源、playground 预设。 |
 | `pnpm run docs:gen` + `git diff --exit-code -- packages/website/docs/{releases*,api}` | 生成页（`releases*`、`guides/versioning`、`api/*` 骨架）必须与源一致；永远不要手改。 |
 | `pnpm --filter website run build` | Docusaurus 构建：坏链接与坏锚点直接抛错。 |

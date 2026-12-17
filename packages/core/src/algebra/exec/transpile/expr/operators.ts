@@ -438,6 +438,15 @@ export function transpileOperatorExpr(
       return `$await(${arg})`;
     }
     case "YieldExpression": {
+      // A1 步骤 4：宿主生成器真挂起路径——裸 `yield` 挂起，`$genYield` 在
+      // 挂起点记录 snapshotted 外层绑定（供 abrupt completion / for-of break
+      // 回到挂起点），随后 `$unknown()` 作为表达式值（引擎不建模 TNext）。
+      if (opts.inGenLive && !expr.delegate) {
+        const arg = expr.argument
+          ? transpileExpression(expr.argument as Expression, opts)
+          : "$lit(void 0)";
+        return `((yield $genYield(${arg})), $unknown())`;
+      }
       // Bug 82：yield* expr ≠ yield expr——读 Babel 的 delegate 标志：
       // 委托 = GetIterator 校验 + 逐元素 yield（元素，不是整个可迭代值），
       // 表达式值 = 内层迭代器 return 值（保守 unknown）。yield* 语法必有实参。

@@ -11,7 +11,7 @@ Current package: see `packages/vscode/package.json` (private). Version bumps com
 ## 1. Bundled server version align
 
 - [ ] `packages/lsp/package.json` version is the server you intend to ship
-      (today **1.0.0**; do not invent a bump just to package the extension).
+      (today **1.11.3**; do not invent a bump just to package the extension).
 - [ ] Monorepo build produced a fresh LSP dist:
       `pnpm run build` (or `pnpm --filter @nudojs/lsp run build`).
 - [ ] Bundle step ran: `packages/vscode/scripts/bundle-server.mjs` copies
@@ -23,7 +23,7 @@ Current package: see `packages/vscode/package.json` (private). Version bumps com
 - [ ] Extension launches **bundled** `server/server.js` over IPC
       (`src/extension.ts` — not tsx / not a monorepo sibling path at runtime).
 - [ ] Record the bundled lsp version in extension `CHANGELOG.md`
-      (example: “bundled `@nudojs/lsp@1.0.0`”).
+      (example: “bundled `@nudojs/lsp@1.11.3`”).
 - [ ] VS Code `activationEvents` still cover the languages you document
       (`onLanguage:javascript`, `onLanguage:typescript`).
 - [ ] `documentSelector` matches Nudo target paths (js/ts/mjs are analyzed by

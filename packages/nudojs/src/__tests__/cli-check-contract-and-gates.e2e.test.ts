@@ -651,12 +651,6 @@ describe("侧车契约静默丢失 ⇒ check 必须红（exit 1）", () => {
       sidecar: `import { fn, number } from "@nudojs/core";\nexport const Fooo = fn({ x: number() }, number());\n`,
       msg: "did you mean 'foo'",
     },
-    {
-      name: "对象 getter 袋成员 double",
-      src: `export const api = { get double() { return "x"; } };\n`,
-      sidecar: `import { fn, number } from "@nudojs/core";\nexport const api = { double: fn({}, number()) };\n`,
-      msg: "accessor 'api.double'",
-    },
   ];
 
   it.each(CASES)("$name ⇒ error 级 nudo:contract-load + exit 1", ({ src, sidecar, msg }) => {
@@ -816,6 +810,114 @@ function makeProject(sidecar: string, src: string = SRC): { dir: string; file: s
   });
 });
 
+
+// ---------------------------------------------------------------------------
+// 对象字面量 getter 进入口面：针对 getter 的侧车契约被执法
+// ---------------------------------------------------------------------------
+describe("对象字面量 getter 进入口面：针对 getter 的侧车契约被执法", () => {
+  let logs: string[] = [];
+  beforeEach(() => {
+    process.exitCode = undefined;
+    logs = [];
+    vi.spyOn(console, "log").mockImplementation((...a: unknown[]) => {
+      logs.push(a.map(String).join(" "));
+    });
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    process.exitCode = undefined;
+  });
+  async function runCheckCli(args: string[]): Promise<void> {
+    const program = new Command();
+    registerCheckCommand(program);
+    await program.parseAsync(["node", "nudo", ...args]);
+  }
+  const OBJ_SRC = "export const api = { get double() { return \"x\"; } };\n";
+  const mkObjProject = (sidecar: string): { dir: string; file: string } => {
+    const dir = mkdtempSync(join(tmpdir(), "nudo-cli-obj-getter-"));
+    writeFileSync(
+      join(dir, "package.json"),
+      JSON.stringify({ name: "obj-getter-entry", private: true, type: "module" }),
+      "utf-8",
+    );
+    const file = join(dir, "api.js");
+    writeFileSync(file, OBJ_SRC, "utf-8");
+    writeFileSync(join(dir, "api.nudo.js"), sidecar, "utf-8");
+    return { dir, file };
+  };
+
+  it("getter 返回 string、契约要 number() ⇒ signature + nudo:constraint-violated + exit 1（不是 contract-load）", async () => {
+    const { dir, file } = mkObjProject(
+      `import { fn, number } from "@nudojs/core";\nexport const api = { double: fn({}, number()) };\n`,
+    );
+    try {
+      process.exitCode = undefined;
+      logs = [];
+      await runCheckCli(["check", file]);
+      const out = logs.join("\n");
+      expect(out).toContain('double() => "x"');
+      expect(out).toMatch(/\[ERROR( L\d+)? double\].*nudo:constraint-violated/);
+      expect(out).not.toContain("nudo:contract-load");
+      expect(process.exitCode, "getter 违约 ⇒ 门禁必须红").toBe(1);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("负控：契约满足（getter 返回 string()）⇒ 不报 contract-violated、exit 0", async () => {
+    const { dir, file } = mkObjProject(
+      `import { fn, string } from "@nudojs/core";\nexport const api = { double: fn({}, string()) };\n`,
+    );
+    try {
+      process.exitCode = undefined;
+      logs = [];
+      await runCheckCli(["check", file]);
+      expect(logs.join("\n")).not.toContain("nudo:contract-violated");
+      expect(process.exitCode ?? 0).toBe(0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("setter-only 对象访问器：warning nudo:contract-setter-only（exit 0）；get / set 成对时绑 getter 不报", async () => {
+    const setterOnly = mkObjProject(
+      `import { fn, number } from "@nudojs/core";\nexport const api = { limit: fn({ v: number() }) };\n`,
+    );
+    // 源码必须是 setter-only
+    writeFileSync(setterOnly.file, "export const api = { set limit(v) {} };\n", "utf-8");
+    try {
+      process.exitCode = undefined;
+      logs = [];
+      await runCheckCli(["check", setterOnly.file]);
+      const out = logs.join("\n");
+      expect(out).toContain(
+        "[WARNING] sidecar './api.nudo.js' constrains 'api.limit', a setter-only accessor — setters are not entries (a getter is), so this contract is not enforced  (nudo:contract-setter-only)",
+      );
+      expect(process.exitCode ?? 0).toBe(0);
+    } finally {
+      rmSync(setterOnly.dir, { recursive: true, force: true });
+    }
+    const paired = mkObjProject(
+      `import { fn, number } from "@nudojs/core";\nexport const api = { limit: fn({}, number()) };\n`,
+    );
+    writeFileSync(
+      paired.file,
+      "export const api = { get limit() { return 1; }, set limit(v) {} };\n",
+      "utf-8",
+    );
+    try {
+      process.exitCode = undefined;
+      logs = [];
+      await runCheckCli(["check", paired.file]);
+      const out = logs.join("\n");
+      expect(out).not.toContain("nudo:contract-setter-only");
+      expect(out).not.toContain("nudo:contract-violated");
+      expect(process.exitCode ?? 0).toBe(0);
+    } finally {
+      rmSync(paired.dir, { recursive: true, force: true });
+    }
+  });
+});
 
 // ---------------------------------------------------------------------------
 // 1145 · nudo check：模块级求值失败必须 fail-closed

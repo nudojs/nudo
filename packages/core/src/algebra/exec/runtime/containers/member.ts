@@ -177,6 +177,13 @@ function ownRecValue<T>(rec: Record<string, T> | undefined, key: string): T | un
   return rec !== undefined && Object.hasOwn(rec, key) ? rec[key] : undefined;
 }
 
+/** 内部数值槽（生成器 yield 元素域承载槽）不是普通自有属性：g["0"]
+ * 等属性读按原生缺键语义处理；协议槽（next/return/throw/@@iterator）
+ * 仍照常可读。 */
+function isInternalIndexSlot(key: string, slot: { internal?: boolean } | undefined): boolean {
+  return slot?.internal === true && canonicalArrayIndex(key) !== undefined;
+}
+
 /**
  * 宿主值的**真构造器名**（"Function" / "GeneratorFunction" / "AsyncFunction" /
  * "Object" …）——原生 `v.constructor.name`。
@@ -2031,7 +2038,8 @@ function getObjMember(ctx: GetCtx): Abs | undefined {
     // Bug 235：receiver 优先（Proxy 无 get 陷阱转发读靶时，靶上 getter 的
     // this 必须是 receiver=proxy，不是 target）
     if (acc) return acc.get ? acc.get(receiver ?? o) : undef();
-    const slot = getSlot((o.shape as ObjShape).slots, key);
+    const rawSlot = getSlot((o.shape as ObjShape).slots, key);
+    const slot = rawSlot && !isInternalIndexSlot(key, rawSlot) ? rawSlot : undefined;
     if (slot) {
       // optional 槽在 JS 中可能缺席 → 读到 undefined，不能报 definite presence
       if (slot.optional) return joinAbs(slot.value, undef());

@@ -1026,6 +1026,22 @@ export function genFreeWriteWrap(
  * - sound 守卫在 core 侧（`collectGenBody`）：路径敏感 / 延迟异常 /
  *   `yield*` 委托整帧禁用 ⇒ 严格回退到步骤 1 的 join 过近似。
  */
+/**
+ * A1 步骤 4：宿主生成器真挂起路径的 `$gen` 尾部实参（第 2/3/4 实参）——
+ * `$gen(function* () {…}, async?, hooks?, true)`。名字集为空时仍显式给
+ * async 位与 `undefined` hooks（不能省略第 3 实参后直接把 `true` 当 hooks）。
+ */
+export function genLiveTail(
+  names: readonly string[],
+  opts: TranspileOptions,
+  asyncMode = false,
+): string {
+  if (names.length === 0) {
+    return asyncMode ? ", true, undefined, true" : ", false, undefined, true";
+  }
+  return `${genSuspendTail(names, opts, asyncMode)}, true`;
+}
+
 export function genSuspendTail(
   names: readonly string[],
   opts: TranspileOptions,

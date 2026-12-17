@@ -494,12 +494,13 @@ export interface SemanticIndex {
    * 语句位的 `id = {…}` 重赋值的字面量与初始字面量的键取并集（每个字面量
    * 各自 last-wins 后按首次出现序去重；`const` 重赋值运行时必抛，不收）。
    *
-   * 入口表与 `cjsObjectExportMembers` 只收可调用成员（入口按名登记、有签名、
-   * 做 L2）；这里收每个**有值**的成员——数据属性 / 方法，访问器不是值 ⇒ 不收
-   * （BUG-996 口径）。键的定名口径同入口表：静态键 ∪ 绑定到顶层字面量 const
-   * 的计算键（`entryKeyOf`）；定不出名的成员不在这里（可调用的见
-   * `unnamedExportMembers`）。导出名表（`localNamedExports`）据此登记非可调用
-   * 成员键——check 的入口环境同名绑定合并要它们——不再另写一份对象扫描。
+   * 入口表与 `cjsObjectExportMembers` 收可调用成员与 getter（getter 是读值
+   * 入口；setter 不是入口）；这里收每个**有值**的成员——数据属性 / 方法 /
+   * getter（setter-only 原生读 undefined ⇒ 不收）。键的定名口径同入口表：
+   * 静态键 ∪ 绑定到顶层字面量 const 的计算键（`entryKeyOf`）；定不出名的成员
+   * 不在这里（可调用的见 `unnamedExportMembers`）。导出名表（`localNamedExports`）
+   * 据此登记非可调用成员键——check 的入口环境同名绑定合并要它们——不再另写
+   * 一份对象扫描。
    */
   readonly exportedObjectMembers: ReadonlyMap<SymbolId, readonly string[]>;
   readonly members: ReadonlyMap<SymbolId, MemberTable>;
@@ -1839,6 +1840,9 @@ function buildIndex(file: File, mode: "full" | "entry"): SemanticIndex | EntryEx
    * `{...base, helper(){…}}` 又可能留下重复记录。这里先展开 + 去重，
    * 下游（`objectKeyMembers`）只按**最终**成员的形态判可调用性。
    * `keyOf` 定不出名的键（动态计算键）⇒ 不参与去重（保留，不猜）。
+   *
+   * get / set 成对声明按原生语义合并为同一访问器：入口节点取 getter（getter
+   * 体是读值来源），setter 声明在后也不得顶掉它。
    */
   function finalObjectMembersOf(
     obj: AnyNode, keyOf: (p: AnyNode) => string | undefined = staticObjectKeyOf,
@@ -1857,19 +1861,23 @@ function buildIndex(file: File, mode: "full" | "entry"): SemanticIndex | EntryEx
         at.set(keyName, out.length);
         out.push(p);
       } else {
-        out[idx] = p;
+        const prev = out[idx]!;
+        const prevKind = typeof prev.kind === "string" ? prev.kind : "method";
+        const nextKind = typeof p.kind === "string" ? p.kind : "method";
+        const paired =
+          (prevKind === "get" && nextKind === "set") ||
+          (prevKind === "set" && nextKind === "get");
+        out[idx] = paired ? (prevKind === "get" ? prev : p) : p;
       }
     }
     return out;
   }
 
   /**
-   * 最终成员里的可调用**候选**键。BUG-996 同口径：getter / setter 是访问器，
-   * 不是可调用入口。`isFunctionValue(p)` 对 ObjectMethod 恒为 true，只看 type
-   * 会把 `get f() {}` / `set f(v) {}` 登记成入口 ⇒ check 造出假的
-   * `nudo:entry-may-throw` / `nudo:opaque-result`（与 service 侧
-   * `analyzer-ast.ts` 的 `prop.kind !== "method"` 判据一致）。
-   * 只有**最终**成员是访问器 / 非函数时才排除（被覆盖的旧成员不再复活）。
+   * 最终成员里的可调用**候选**键（与类访问器同口径）：getter 是函数入口、
+   * setter 不是（与 getter 共用属性名，拆不出第二个侧车键）。只有**最终**成员
+   * 是 setter / 非函数时才排除（被覆盖的旧成员不再复活；get / set 成对时
+   * `finalObjectMembersOf` 保留 getter 节点）。
    *
    * 值侧是标识符的成员也是候选（`{ lit: fn }` / `{ [k]: fn }`）：可调用性
    * 由登记点按 `referencedDeclarationOf` 解析模块级声明后判定——解析不到
@@ -1881,7 +1889,7 @@ function buildIndex(file: File, mode: "full" | "entry"): SemanticIndex | EntryEx
     const out: MemberRef[] = [];
     for (const p of finalObjectMembersOf(obj, keyOf)) {
       const kind = typeof p.kind === "string" ? p.kind : "method";
-      if (kind === "get" || kind === "set") continue;
+      if (kind === "set") continue;
       const key = keyOf(p);
       const value = isNode(p.value) ? p.value : undefined;
       const callable = isFunctionValue(p) || isFunctionValue(value) || value?.type === "Identifier";
@@ -1892,13 +1900,14 @@ function buildIndex(file: File, mode: "full" | "entry"): SemanticIndex | EntryEx
 
   /**
    * 对象字面量最终成员里键不能静态定名（见 entryKeyOf）的可调用成员 ⇒ 记进
-   * unnamedExportMembers。可调用性按 objectKeyMembers 同判据：访问器 / 非函数
-   * 不是入口，也不报——报的是「本来该是入口、却没有名字」的成员。
+   * unnamedExportMembers。可调用性按 objectKeyMembers 同判据：getter 是入口
+   * 口径（无名也报）、setter / 非函数不是入口（也不报）——报的是「本来该是
+   * 入口、却没有名字」的成员。
    */
   function recordUnnamedObjectMembers(obj: AnyNode, owner: string): void {
     for (const p of finalObjectMembersOf(obj, entryKeyOf)) {
       const kind = typeof p.kind === "string" ? p.kind : "method";
-      if (kind === "get" || kind === "set") continue;
+      if (kind === "set") continue;
       if (!(isFunctionValue(p) || isFunctionValue(p.value))) continue;
       if (entryKeyOf(p) !== undefined || !isNode(p.key)) continue;
       unnamedExportMembers.push({ node: p as unknown as Node, keyNode: p.key as unknown as Node, owner });
@@ -1907,13 +1916,14 @@ function buildIndex(file: File, mode: "full" | "entry"): SemanticIndex | EntryEx
 
   /**
    * 对象字面量最终成员里**有值**的成员键（见 {@link SemanticIndex.exportedObjectMembers}）：
-   * 数据属性 / 方法不论值是否可调用；访问器不是值 ⇒ 不收。
+   * 数据属性 / 方法 / getter（读值）不论值是否可调用；setter-only 原生读
+   * undefined ⇒ 不收。
    */
   function objectMemberKeysOf(obj: AnyNode): string[] {
     const out: string[] = [];
     for (const p of finalObjectMembersOf(obj, entryKeyOf)) {
       const kind = typeof p.kind === "string" ? p.kind : "method";
-      if (kind === "get" || kind === "set") continue;
+      if (kind === "set") continue;
       const key = entryKeyOf(p);
       if (key) out.push(key);
     }

@@ -1790,10 +1790,41 @@ describe("JS 输入 dts 类面：字段重声明、基类提供的槽、函数�
 }
 `);
     expect(classBody(dts, "export declare class Bag {")).toContain(
-      "[Symbol.iterator](): IterableIterator<unknown>;",
+      "[Symbol.iterator](): IterableIterator<number>;",
     );
     expect(errorCodes(dts, 'import { Bag } from "./lib";\nfor (const x of new Bag()) void x;\n')).toEqual([]);
 
+  });
+
+  it("集合迭代器（Set / Map）经 well-known symbol 方法返回：元素域跟随接收者（不再 unknown）", () => {
+    const dts = cliDts(`export class Bags {
+  s = new Set([1, 2]);
+  m = new Map([["a", 1]]);
+  [Symbol.iterator]() { return this.s[Symbol.iterator](); }
+}
+`);
+    expect(classBody(dts, "export declare class Bags {")).toContain(
+      "[Symbol.iterator](): IterableIterator<number>;",
+    );
+    const mapDts = cliDts(`export class MapBag {
+  m = new Map([["a", 1]]);
+  [Symbol.iterator]() { return this.m[Symbol.iterator](); }
+}
+`, "/test/class-face-map-symbol.js");
+    expect(classBody(mapDts, "export declare class MapBag {")).not.toContain("IterableIterator<unknown>");
+  });
+
+  it("well-known symbol 方法键：dispose / asyncDispose 落类体成员名；metadata 文本同源", () => {
+    expect(memberKeyText("@@dispose", true)).toBe("[Symbol.dispose]");
+    expect(memberKeyText("@@asyncDispose", true)).toBe("[Symbol.asyncDispose]");
+    expect(memberKeyText("@@metadata", true)).toBe("[Symbol.metadata]");
+    const dts = cliDts(`export class Res {
+  [Symbol.dispose]() { return 1; }
+  [Symbol.asyncDispose]() { return 2; }
+}
+`);
+    expect(classBody(dts, "export declare class Res {")).toContain("[Symbol.dispose](): number;");
+    expect(classBody(dts, "export declare class Res {")).toContain("[Symbol.asyncDispose](): number;");
   });
 
   it("子类自己声明的同名字段留在子类类体（收窄重声明 / 构造器赋值）；未重声明的子类不声明", () => {

@@ -19,7 +19,7 @@ Shared export contract:
 
 - Formats are `dts | guard | schema | standard`; **`--format all` is not offered** (callers run one format per invocation).
 - `--include-return on|off` applies only to `guard` / `schema` / `standard`; `--dialect zod` applies only to `schema`; `--dts-authority` / `--dts-gate` apply only to `dts`. Invalid combinations are usage errors (exit 1).
-- `--out <dir>` writes `<stem>.d.ts`, `<stem>.nudo.guard.js`, `<stem>.nudo.schema.js`, or `<stem>.nudo.standard.js`; stdout prints the generated module without the module marker.
+- `--out <dir>` writes `<stem>.d.ts` for `dts`, and a paired `<stem>.nudo.<format>.js` + sibling `<stem>.nudo.<format>.d.ts` for `guard` / `schema` / `standard` (`written` lists both, JS first); stdout prints only the generated runtime module without the module marker.
 - Projection diagnostics fail closed: exit `1`, no artifact printed or written. There is no `--allow-unsupported` escape hatch.
 - All formats resolve contracts and call-site evidence through the semantic layer; `@nudo:case` debug witnesses do not reach published artifacts, and no projection is read back into Abs.
 

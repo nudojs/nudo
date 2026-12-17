@@ -1413,7 +1413,7 @@ describe("侧车孤儿导出诊断", () => {
     expect(r.ok).toBe(false);
   });
 
-  it("对象 getter 上的侧车袋成员契约绑不到入口 → error contract-load，不伪造入口/may-throw", () => {
+  it("对象 getter 上的侧车袋成员契约绑定到入口并执法：返回域不符 ⇒ constraint-violated，不报 contract-load / 假 may-throw", () => {
     const src = `export const api = { get double() { return "x"; } };\n`;
     const { loadModule } = makeFiles({
       "/t/accessor.nudo.js": `import { fn, number } from "@nudojs/core";\nexport const api = { double: fn({}, number()) };`,
@@ -1422,17 +1422,49 @@ describe("侧车孤儿导出诊断", () => {
       loadModule,
       fromFile: "/t/accessor.js",
     });
-    expect(r.signatures).toEqual([]);
+    expect(r.signatures.map((s) => s.name)).toEqual(["double"]);
     expect(r.ok).toBe(false);
-    const load = r.issues.filter((i) => i.code === "nudo:contract-load");
-    expect(load).toHaveLength(1);
-    expect(load[0]!.severity).toBe("error");
-    expect(load[0]!.message).toContain("export 'api' member 'double'");
-    expect(load[0]!.message).toContain("accessor 'api.double'");
-    expect(load[0]!.message).toContain("not enforced");
+    expect(r.issues.filter((i) => i.code === "nudo:contract-load")).toEqual([]);
+    const violated = r.issues.filter((i) => i.code === "nudo:constraint-violated");
+    expect(violated).toHaveLength(1);
+    expect(violated[0]!.severity).toBe("error");
+    expect(violated[0]!.fn).toBe("double");
+    expect(r.issues.filter((i) => i.code === "nudo:entry-may-throw" || i.code === "nudo:may-throw")).toEqual([]);
+    expect(r.issues.some((i) => i.code === "nudo:opaque-result")).toBe(false);
     expect(
-      r.issues.filter((i) => i.code === "nudo:entry-may-throw" || i.code === "nudo:may-throw"),
-    ).toEqual([]);
+      effectiveContract(src, "double", { loadModule, fromFile: "/t/accessor.js" })?.source,
+    ).toBe("handwritten");
+  });
+
+  it("对象 getter 契约满足（返回 string()）⇒ 无 constraint-violated / exit 绿灯", () => {
+    const src = `export const api = { get double() { return "x"; } };\n`;
+    const { loadModule } = makeFiles({
+      "/t/accessor-ok.nudo.js": `import { fn, string } from "@nudojs/core";\nexport const api = { double: fn({}, string()) };`,
+    });
+    const r = checkSource("/t/accessor-ok.js", src, pTrue, {
+      loadModule,
+      fromFile: "/t/accessor-ok.js",
+    });
+    expect(r.signatures.map((s) => [s.name, s.display])).toEqual([["double", '"x"']]);
+    expect(r.issues.filter((i) => i.code === "nudo:constraint-violated")).toEqual([]);
+    expect(r.ok).toBe(true);
+  });
+
+  it("对象 setter-only 访问器上的侧车契约：warning nudo:contract-setter-only（绑不到入口、不执法）；扁平裸键与对象袋都报", () => {
+    const src = `export const api = { set limit(v) {} };\n`;
+    for (const [file, sidecar] of [
+      ["/t/setter-flat.js", `export const limit = fn({ v: number() });`],
+      ["/t/setter-bag.js", `export const api = { limit: fn({ v: number() }) };`],
+    ] as const) {
+      const { loadModule } = makeFiles({ [file.replace(/\.js$/, ".nudo.js")]: sidecar });
+      const r = checkSource(file, src, pTrue, { loadModule, fromFile: file });
+      expect(r.signatures).toEqual([]);
+      expect(r.ok).toBe(true);
+      const warn = r.issues.filter((i) => i.code === "nudo:contract-setter-only");
+      expect(warn).toHaveLength(1);
+      expect(warn[0]!.severity).toBe("warning");
+      expect(warn[0]!.message).toContain("constrains 'api.limit', a setter-only accessor");
+    }
   });
 
   it("远处无关的侧车 fn 导出仍按既有契约库策略静默", () => {

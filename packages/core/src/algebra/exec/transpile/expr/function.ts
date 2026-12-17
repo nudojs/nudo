@@ -46,10 +46,11 @@ import {
   thisCarrierOf,
   copyConstScope,
 } from "../helpers.ts";
-import { emitStmtWritebackRebinds, emitParamBinding, emitParamBindingFromArgs, withParamIntrinsicShadows, genOuterFreeWriteNames, genFreeWriteWrap, genSuspendTail } from "../emit.ts";
+import { emitStmtWritebackRebinds, emitParamBinding, emitParamBindingFromArgs, withParamIntrinsicShadows, genOuterFreeWriteNames, genFreeWriteWrap, genSuspendTail, genLiveTail } from "../emit.ts";
 import { emitTranspileExpression as transpileExpression } from "../transpile-dispatch.ts";
 import { transpileFnBodyStmts } from "../stmt/fn-body.ts";
 import { asyncBodyPlan } from "../async-plan.ts";
+import { genBodyPlan } from "../gen-plan.ts";
 import { classSpecOf } from "../class-emit.ts";
 import { noteUnsupported } from "../degrade.ts";
 import { NudoUnsupportedError } from "../../unsupported.ts";
@@ -264,6 +265,16 @@ export function transpileFunctionExprInner(
           ? asyncBodyPlan(fn.body, opts.disableAsyncGen)
           : undefined;
       const asyncGen = asyncPlan !== undefined && asyncPlan.hasAwait && asyncPlan.allSafe;
+      // A1 步骤 4：生成器函数表达式体的宿主生成器真挂起可行性。
+      const genLivePlan = fn.generator
+        ? genBodyPlan(fn.body, opts.disableGenLive === true || opts.disableAsyncGen === true)
+        : undefined;
+      const genLive =
+        fn.generator === true &&
+        fn.async !== true &&
+        genLivePlan !== undefined &&
+        genLivePlan.hasYield &&
+        genLivePlan.allSafe;
       const fnBodyOpts: TranspileOptions = {
         ...opts,
         // 函数体作用域边界：外层 NaN 守卫别名不继承（形参可同名遮蔽）
@@ -279,6 +290,7 @@ export function transpileFunctionExprInner(
         // Bug 201：async 体的 await 发射 `yield`（真挂起点）；非 async 体
         // 必须归零（嵌套同步函数不是生成器——`yield` 会是语法错误）
         inAsyncBody: asyncGen,
+        inGenLive: genLive,
         ...(asyncGen && asyncPlan ? { asyncForAwaitGates: asyncPlan.forAwaitGates } : {}),
         ...(fnBodyConstNames !== opts.constNames ? { constNames: fnBodyConstNames } : {}),
         ...(hasThis ? { thisParam: thisSlot } : {}),
@@ -387,7 +399,7 @@ export function transpileFunctionExprInner(
       // **宿主函数作用域**（生成器体闭包读它们，语义不变）。
       const genHoistPrologue: string[] = [];
       let prologueParts = allPrologue;
-      if (asyncGen && hasThis) {
+      if ((asyncGen || genLive) && hasThis) {
         genHoistPrologue.push(...thisPrologue);
         if (hasArgs) genHoistPrologue.push(...argsSlotPrologue);
         prologueParts = allPrologue.filter((l) => !genHoistPrologue.includes(l));
@@ -413,12 +425,14 @@ export function transpileFunctionExprInner(
           ? genOuterFreeWriteNames(fn.body, paramNamesOfFn(fn.params), opts)
           : [];
         const inner = fn.generator
-          ? `return $gen(() => {\n${genFreeWriteWrap(
-              raw,
-              genNames,
-              "  ",
-              opts,
-            )}\n}${genSuspendTail(genNames, opts, fn.async === true)});`
+          ? genLive
+            ? `return $gen(function* () {\n${raw}\n}${genLiveTail(genNames, opts, fn.async === true)});`
+            : `return $gen(() => {\n${genFreeWriteWrap(
+                raw,
+                genNames,
+                "  ",
+                opts,
+              )}\n}${genSuspendTail(genNames, opts, fn.async === true)});`
           : raw;
         // Bug 93：generator 标记透传 $fnVal opts.kind → impl——member.ts 的
         // fn 分支据此区分「不可构造但有 prototype」（generator 实例原型）
@@ -427,11 +441,12 @@ export function transpileFunctionExprInner(
         if (hasThis) {
           // Bug 201：async 体走生成器路径 ⇒ `function*(){…}` + `$asyncGen`
           //（await = 真挂起点）。`this` / `arguments` 槽提到宿主函数作用域。
+          const hoistSrc = genHoistPrologue.length > 0 ? `${genHoistPrologue.join("\n")}\n` : "";
           const wrap = fn.async && !fn.generator
             ? asyncGen
-              ? `function (${argsParamParts.join(", ")}) {\n${genHoistPrologue.join("\n")}\nreturn $asyncGen(function* () {\n${inner}\n});\n}`
+              ? `function (${argsParamParts.join(", ")}) {\n${hoistSrc}return $asyncGen(function* () {\n${inner}\n});\n}`
               : `function (${argsParamParts.join(", ")}) { return $async(() => {\n${inner}\n}); }`
-            : `function (${argsParamParts.join(", ")}) {\n${inner}\n}`;
+            : `function (${argsParamParts.join(", ")}) {\n${hoistSrc}${inner}\n}`;
           // Bug 7：hasArgs 时体内已归一缺参——钩子补齐会膨胀 arguments.length
           return `$fnVal(${nameList}, ${wrap}, { ctor: ${fnCtor}${hasArgs ? ", padArgs: false" : ""}, length: ${fnLen}, effectFree: ${effectFree}, closed: ${closed}${kindSrc}${optionalSrc}${emptyBodySrc} })`;
         }

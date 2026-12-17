@@ -206,7 +206,7 @@ nudo export src/user.js --format standard --json
 
 `.d.ts` 是**单向、有损投影** —— Abs 才是真理源。export 是一次性出货命令，不接受 `--watch`。
 
-`guard`、`schema` 与 `standard` 消费与 `dts` 相同的语义入口层；不支持的 entry 产生诊断并 fail-closed（不发布产物，exit `1`）。`--out` 落盘 `<stem>.nudo.guard.js`、`<stem>.nudo.schema.js` 或 `<stem>.nudo.standard.js`；`schema` 引入 `zod`，`guard` 与 `standard` 为零 import ESM。`--include-return off` 省略返回校验器/schema；`--dialect zod` 仅对 `schema` 有效。
+`guard`、`schema` 与 `standard` 消费与 `dts` 相同的语义入口层；不支持的 entry 产生诊断并 fail-closed（不发布产物，exit `1`）。`--out` 成对落盘每个校验器格式：`<stem>.nudo.guard.js` + 兄弟 `<stem>.nudo.guard.d.ts`（`schema` / `standard` 同构），两文件都带 marker + 生成横幅；stdout 只打印运行时模块。`schema` 引入 `zod`，`guard` 与 `standard` 为零 import ESM。`--include-return off` 省略返回校验器/schema；`--dialect zod` 仅对 `schema` 有效。
 
 语义与退出码：[CLI 参考](../api/cli-reference.md#nudo-export)。
 

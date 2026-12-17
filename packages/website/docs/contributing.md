@@ -134,7 +134,7 @@ The site (`packages/website`) is gated like code. A docs PR runs the same CI as 
 |---|---|
 | `pnpm run verify:docs [-- --report]` | Executes every tagged code block through the real CLI and greps the printed output for the page's promised lines; also audits CLI verbs/flags both ways (`docs` ↔ `packages/nudojs/src/commands`), checks zh fence parity byte-for-byte, and (with `--report`) the verified-page coverage floor. Needs `pnpm run build` first. |
 | `pnpm run verify:examples` | The `docs/examples/` matrix (`docs/examples/README.md`) — commands × expected exit codes + output pins. |
-| `pnpm run verify:links` | Offline route check for absolute `nudojs.github.io/nudo/...` links in READMEs and site sources. |
+| `pnpm run verify:links` | Offline check for absolute `nudojs.github.io/nudo/...` routes, relative Markdown links in `docs/` + website sources, and repo-relative GitHub blob/tree file links. |
 | `pnpm vitest run packages/website/tests` | The docs-as-code rules: i18n mirror parity, fence metadata, sidebar↔page pairing, `llms.txt`↔route↔title sync, glossary anchors, examples-table↔matrix consistency, design-notes index coverage, homepage stat sourcing, playground presets. |
 | `pnpm run docs:gen` + `git diff --exit-code -- packages/website/docs/{releases*,api}` | Generated pages (`releases*`, `guides/versioning`, `api/*` skeleton) must match their sources. Never hand-edit them. |
 | `pnpm --filter website run build` | Docusaurus build: broken links and broken anchors throw. |

@@ -115,7 +115,7 @@ Prefer call sites or a contract over a mock when the obligation is on *your* API
 
 ### Mock boundary checklist
 
-Source: [env / Node coverage baseline](https://github.com/nudojs/nudo/blob/main/docs/reports/env-coverage-baseline.md) (resolution rate is **not** a soundness guarantee). These leaves stay thin or mock-required today — mock them when analysis quality matters:
+Source: `pnpm run coverage:env` → `tmp/reports/env-coverage-baseline.md` (resolution rate is **not** a soundness guarantee). These leaves stay thin or mock-required today — mock them when analysis quality matters:
 
 | Category / probe | Why it is thin | What to do |
 |---|---|---|

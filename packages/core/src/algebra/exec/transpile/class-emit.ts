@@ -34,10 +34,12 @@ import {
   genOuterFreeWriteNames,
   genFreeWriteWrap,
   genSuspendTail,
+  genLiveTail,
 } from "./emit.ts";
 import { emitTranspileExpression } from "./transpile-dispatch.ts";
 import { transpileFnBodyStmts, emitFnBlockBody, paramNamesOf } from "./stmt/fn-body.ts";
 import { asyncBodyPlan } from "./async-plan.ts";
+import { genBodyPlan } from "./gen-plan.ts";
 import { NudoUnsupportedError } from "../unsupported.ts";
 import { declaredValueSource, noteUnsupported } from "./degrade.ts";
 import { carryTsSidecars } from "../../contract/ts-sidecar-keys.ts";
@@ -442,6 +444,7 @@ export function classSpecOf(
     constNames: selfConstNames,
     // Bug 52：方法体是新生成器边界——外层 try 不覆盖体内 yield
     yieldTryCtx: 0,
+    inGenLive: false,
   };
 
   // 未建模成员（装饰器 / accessor）降级为 **unknown 数据槽**：成员仍然存在，
@@ -844,13 +847,25 @@ export function classSpecOf(
       ? asyncBodyPlan(m.body as Node | undefined, opts.disableAsyncGen)
       : undefined;
     const cmAsyncGen = cmPlan !== undefined && cmPlan.hasAwait && cmPlan.allSafe;
+    // A1 步骤 4：生成器类方法的宿主生成器真挂起可行性。
+    const cmGenPlan =
+      m.generator === true
+        ? genBodyPlan(m.body as Node | undefined, opts.disableGenLive === true || opts.disableAsyncGen === true)
+        : undefined;
+    const cmGenLive =
+      m.generator === true &&
+      m.async !== true &&
+      cmGenPlan !== undefined &&
+      cmGenPlan.hasYield &&
+      cmGenPlan.allSafe;
     const bindOpts: TranspileOptions = cmAsyncGen
       ? {
           ...bindOptsBase,
+          inGenLive: cmGenLive,
           inAsyncBody: true,
           asyncForAwaitGates: cmPlan!.forAwaitGates,
         }
-      : bindOptsBase;
+      : { ...bindOptsBase, inGenLive: cmGenLive };
     let bodyStmts: string;
     const methodSkipKey = !isCtor ? skipKeyOf(mname) : undefined;
     try {
@@ -905,11 +920,17 @@ export function classSpecOf(
     // $join 折回（opts = 类外层作用域的 aliasGroups）。
     if (m.generator) {
       const genNames = genOuterFreeWriteNames(m.body, paramNamesOf(mParamsNodes), opts);
-      bodyStmts = [
-        `${indent(depth + 4)}return $gen(() => {`,
-        genFreeWriteWrap(bodyStmts, genNames, indent(depth + 4), opts),
-        `${indent(depth + 4)}}${genSuspendTail(genNames, opts, m.async === true)});`,
-      ].join("\n");
+      bodyStmts = cmGenLive
+        ? [
+            `${indent(depth + 4)}return $gen(function* () {`,
+            bodyStmts,
+            `${indent(depth + 4)}}${genLiveTail(genNames, opts, m.async === true)});`,
+          ].join("\n")
+        : [
+            `${indent(depth + 4)}return $gen(() => {`,
+            genFreeWriteWrap(bodyStmts, genNames, indent(depth + 4), opts),
+            `${indent(depth + 4)}}${genSuspendTail(genNames, opts, m.async === true)});`,
+          ].join("\n");
     }
     if (m.static) {
       // Bug 159：static async 方法须进 $async 包装（原生 static async 方法

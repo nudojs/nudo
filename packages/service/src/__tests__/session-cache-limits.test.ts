@@ -255,6 +255,47 @@ describe("analysis memory budget", () => {
     expect(releaseAnalysisCachesUnderMemoryPressure().kind).toBe("cold");
   });
 
+  it("escalation keeps warm dependency modules when non-module caches drop live heap under budget", async () => {
+    const dir = tmpProject("nudo-membudget-progressive-");
+    primeDependencyLayers(dir);
+    await analyze(dir, "main.js");
+    expect(getAbsModuleCacheSize()).toBe(2);
+
+    // 第一窗口：冷释放（读 2 次：预判 + 强制 GC 后）
+    let read = 0;
+    const real = process.memoryUsage();
+    const sequence = [1500, 1500, 1500, 1500, 900];
+    vi.spyOn(process, "memoryUsage").mockImplementation(() => ({
+      ...real,
+      heapUsed: sequence[Math.min(read++, sequence.length - 1)]!,
+    }));
+    setAnalysisMemoryBudget(1000);
+    expect(releaseAnalysisCachesUnderMemoryPressure().kind).toBe("cold");
+    expect(kindsOf(2)).toEqual(["none", "none"]);
+    // 第二窗口：渐进式全清只丢非模块层，活跃堆复判落回预算内 ⇒ 热依赖模块留下
+    const release = releaseAnalysisCachesUnderMemoryPressure();
+    expect(release).toMatchObject({ kind: "cold", budgetBytes: 1000, evictedModules: 0 });
+    expect(getAbsModuleCacheSize()).toBe(2);
+    expect(getParseSourceCacheSize()).toBe(0);
+    expect(getHarvestCacheSize()).toBe(0);
+  });
+
+  it("escalation clears warm dependency modules when live heap stays over budget", async () => {
+    const dir = tmpProject("nudo-membudget-escalate-modules-");
+    primeDependencyLayers(dir);
+    await analyze(dir, "main.js");
+    expect(getAbsModuleCacheSize()).toBe(2);
+
+    pinHeapUsed();
+    setAnalysisMemoryBudget(1000);
+    heapUsed = 1500;
+    expect(releaseAnalysisCachesUnderMemoryPressure().kind).toBe("cold");
+    expect(getAbsModuleCacheSize()).toBe(2);
+    expect(kindsOf(2)).toEqual(["none", "none"]);
+    expect(releaseAnalysisCachesUnderMemoryPressure().kind).toBe("all");
+    expect(getAbsModuleCacheSize()).toBe(0);
+  });
+
   it("a boundary whose live heap is under budget starts the escalation over", () => {
     pinHeapUsed();
     setAnalysisMemoryBudget(1000);

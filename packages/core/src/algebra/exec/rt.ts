@@ -21,7 +21,7 @@ import * as classRt from "./class.ts";
 import * as callsRt from "./calls.ts";
 // Bug 201：async 体的真挂起驱动（生成器路径）——**内部**运行时符号：
 // 不进 runtime.ts facade（facade 只再导出公开符号面），只进绑定表。
-import { $asyncGen } from "./runtime/async.ts";
+import { $asyncGen, $genYield } from "./runtime/async.ts";
 import { $call } from "./call.ts";
 // 加载期注册叶子（只存回调，零依赖）：宿主单元形参面 → 算子名卫生。
 import { setHostUnitParamFace } from "../state/hooks.ts";
@@ -39,6 +39,8 @@ export function rtAllBindings(): Record<string, unknown> {
     cached.$call = $call;
     // Bug 201：async 体（含 await）编译成宿主生成器，由本符号驱动挂起/恢复
     cached.$asyncGen = $asyncGen;
+    // A1 步骤 4：生成器真挂起（宿主生成器 `yield`）的挂起点助手
+    cached.$genYield = $genYield;
   }
   return cached;
 }

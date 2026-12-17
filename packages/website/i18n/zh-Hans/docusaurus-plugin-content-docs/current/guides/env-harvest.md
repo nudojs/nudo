@@ -115,7 +115,7 @@ npx nudojs check src/
 
 ### Mock 边界清单
 
-来源：[env / Node 覆盖率基线](https://github.com/nudojs/nudo/blob/main/docs/reports/env-coverage-baseline.md)（解析率**不是**完备性承诺）。下列叶节点目前仍偏薄或必须 mock——分析质量重要时请 mock：
+来源：`pnpm run coverage:env` → `tmp/reports/env-coverage-baseline.md`（解析率**不是**完备性承诺）。下列叶节点目前仍偏薄或必须 mock——分析质量重要时请 mock：
 
 | 类别 / probe | 为何偏薄 | 做法 |
 |---|---|---|

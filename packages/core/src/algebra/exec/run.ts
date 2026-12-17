@@ -150,6 +150,8 @@ export type RunTranspiledOptions = {
    * 失败时**重试一次**（关闭生成器路径）⇒ 模块至少编译得出来 ⇒ 导出可见。
    */
   disableAsyncGen?: boolean;
+  /** 强制关闭生成器体的宿主生成器真挂起路径（编译失败安全网，同 disableAsyncGen）。 */
+  disableGenLive?: boolean;
   /**
    * 装载期失败是否让**闸门**无法裁决（fail-closed）。缺省 true：根文件求值
    * 失败 ⇒ 该文件导出全丢 ⇒ 必须红。**依赖**的求值有回落来源（裸包 → harvest
@@ -818,8 +820,12 @@ export function runTranspiled(
         // （合法代码与违约代码都判绿）。宁可少精确，不可整模块消失。
         //
         // 只在**首次**尝试（未关闭 asyncGen）时重试 ⇒ 不会无限递归。
-        if (e instanceof SyntaxError && !effective.disableAsyncGen) {
-          return evalModuleIsolated({ ...effective, disableAsyncGen: true });
+        if (e instanceof SyntaxError && (!effective.disableAsyncGen || !effective.disableGenLive)) {
+          return evalModuleIsolated({
+            ...effective,
+            disableAsyncGen: true,
+            disableGenLive: true,
+          });
         }
         throw e;
       }
@@ -890,6 +896,7 @@ function runTranspiledInner(
     recordPositions: opts.recordPositions,
     thisParam: CJS_THIS_BIND,
     disableAsyncGen: opts.disableAsyncGen,
+    disableGenLive: opts.disableGenLive,
     ...(mockedIntrinsicNames.length > 0
       ? { shadowedIntrinsics: new Set(mockedIntrinsicNames) }
       : {}),

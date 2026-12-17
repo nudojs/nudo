@@ -47,7 +47,12 @@ import {
   alphaRenameResult,
 } from "../key/generalize-key.ts";
 import { bodyReferencesName, classEntryPolyFn, entryNeedsBoundedTrial } from "./class-entry.ts";
-import { classMemberIsGetter, classMethodIsStatic } from "./class-members.ts";
+import {
+  classMemberIsGetter,
+  classMethodIsStatic,
+  classMethodNameOf,
+  objectMemberIsGetter,
+} from "./class-members.ts";
 import { buildEntryDomain, ctorParamAbsArgs } from "./entry-domain.ts";
 import { extractFn } from "./extract.ts";
 import { entryIsolationOf } from "./isolation.ts";
@@ -519,10 +524,7 @@ export function generalizeFromAstUncached(
           // `C.static.m` 是静态方法与实例方法同名时的消歧名（指令侧同口径）⇒ 类名
           // 取第一段、方法名去掉中段的 `static.`；`C.m` 照旧。此前 `split(".", 2)`
           // 把方法名切成 `static` ⇒ 查不到 ⇒ 返回位退 unknown。
-          const dotAt = fnName.indexOf(".");
-          const clsName = dotAt > 0 ? fnName.slice(0, dotAt) : fnName;
-          const memberPath = dotAt > 0 ? fnName.slice(dotAt + 1) : "";
-          const methodName = memberPath.startsWith("static.") ? memberPath.slice("static.".length) : memberPath;
+          const { clsName, methodName, explicitStatic } = classMethodNameOf(fnName);
           // Bug 489 同源：`export default class C {…}` 的类只挂在 default 槽 ⇒
           // 按类名查表落空 ⇒ 方法签名退成 unknown。同一套导出槽兜底。
           const clsSlot = resolveExportSlotCall(fileAst, clsName ?? "", evalRun);
@@ -536,7 +538,6 @@ export function generalizeFromAstUncached(
             // check-may-throw.ts 同口径；helper 两处共用）。
             // 消歧名 `C.static.m` 点名的是静态方法：不走 Bug 51 的「同名时实例方法
             // 占位」口径（那条只管普查名 `C.m`），否则返回位取自实例方法。
-            const explicitStatic = memberPath.startsWith("static.");
             const isStatic =
               explicitStatic ||
               classMethodIsStatic(fileAst, clsName ?? "", methodName ?? "") !== false;
@@ -606,11 +607,14 @@ export function generalizeFromAstUncached(
             }
             return a;
           });
+          const objectGetter = objectMemberIsGetter(fileAst, fnName);
           if (memberHost !== undefined) {
             const hostAbs = evalRun[memberHost];
             if (!isAbsLike(hostAbs)) return undefined;
             try {
-              return withExecPhi(phi, () => $invoke(hostAbs as Abs, fnName, evalArgs));
+              return withExecPhi(phi, () => (objectGetter
+                ? $get(hostAbs as Abs, fnName)
+                : $invoke(hostAbs as Abs, fnName, evalArgs)));
             } catch (e) {
               // 成员体必抛 ⇒ 返回位 never（与类方法桥同口径；不落进外层 catch
               // 被谎报成推断失败）。
@@ -625,7 +629,14 @@ export function generalizeFromAstUncached(
             if (!d || typeof d !== "object" || !("shape" in (d as object))) return undefined;
             const dAbs = d as Abs;
             if (dAbs.shape.k !== "obj") return undefined;
-            return withExecPhi(phi, () => $invoke(dAbs, slot.member, evalArgs));
+            try {
+              return withExecPhi(phi, () => (objectGetter
+                ? $get(dAbs, slot.member)
+                : $invoke(dAbs, slot.member, evalArgs)));
+            } catch (e) {
+              if (isNudoThrow(e)) return never;
+              throw e;
+            }
           }
           // 本地名分析：default/具名槽按源码本地绑定解析（CJS 成员桥保持
           // 导出对象语义，preferLocal 不适用）。

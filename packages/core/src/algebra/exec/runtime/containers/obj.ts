@@ -178,6 +178,11 @@ export function $copy(a: Abs, memo?: WeakMap<object, Abs>): Abs {
   // 禁止裸读 `.shape` 抛宿主 TypeError（那会被 run.ts 的 evalFallbackOf
   // 归为 nudo:internal ⇒ 合法代码门禁假红 + 引擎内部异常原文泄漏）。
   if (!isAbsLike(a)) return a;
+  // 叶子形状不可变、共享安全：直接返回（与 copyWithMemo 的叶子判定同口径）。
+  // 同时省掉单参调用时的 `new WeakMap()` 分配与 registerLiveCopy 调用
+  // （copy === src 时它本来就早退）。
+  const k = a.shape.k;
+  if (k === "prim" || k === "never" || k === "any" || k === "unknown") return a;
   const out = copyWithMemo(a, memo ?? new WeakMap());
   registerLiveCopy(out, a);
   return out;
@@ -247,20 +252,34 @@ export function $syncLive(joined: Abs, current: Abs): Abs {
   return joined;
 }
 
-/**
- * 叶子形状：不可变、不进 memo、无环 ⇒ 拷贝可原样返回（共享安全）。
- * 形状集合与 `copyWithMemo` 末尾的兜底 return 必须一致。
+/*
+ * 槽对象克隆：默认只带 value，按需复制元数据标记。
+ * 槽对象在引擎里是不可变记录（写槽走 setSlot 换表项）——例外只有：
+ * - regexp-runtime 的 lastIndex 就地改 `slot.value`；
+ * - bindNamespace 的 live getter 槽（shape.open）：复制时必须求值后物化。
+ * 因此叶子值槽可直接共享源槽对象（见 obj 分支），其余走本克隆。
+ *
+ * 不用 `{ ...v, value }`：展开会走通用 CopyDataProperties 且无法省字段。
  */
-function isLeafShape(s: Shape): boolean {
-  return s.k === "prim" || s.k === "never" || s.k === "any" || s.k === "unknown";
+function cloneSlot(v: Slot, value: Abs): Slot {
+  const out: Slot = { value };
+  if (v.optional !== undefined) out.optional = v.optional;
+  if (v.readonly !== undefined) out.readonly = v.readonly;
+  if (v.internal !== undefined) out.internal = v.internal;
+  if (v.inherited !== undefined) out.inherited = v.inherited;
+  if (v.symbolKey !== undefined) out.symbolKey = v.symbolKey;
+  return out;
 }
 
 function copyWithMemo(a: Abs, memo: WeakMap<object, Abs>): Abs {
   const s = a.shape;
+  // 叶子形状：不可变、不进 memo、无环 ⇒ 拷贝可原样返回（共享安全）。
   // 先判叶子与先查 memo 等价（叶子从不 memo.set），但省掉一次 WeakMap 查询。
   // 对象图拷贝热点里 71.4% 的调用是叶子（ABS-17 夹具 N=800 实测 2269 万次
-  // 调用 / 1621 万次叶子）。
-  if (isLeafShape(s)) return a;
+  // 调用 / 1621 万次叶子）。内联判定（不再经 isLeafShape 调用：该函数曾占
+  // 2.3% self）。
+  const sk = s.k;
+  if (sk === "prim" || sk === "never" || sk === "any" || sk === "unknown") return a;
   const hit = memo.get(a as object);
   if (hit) return hit;
   // 所有可能挂 extState/propFlags 的形状都必须迁移不变性侧表：
@@ -310,20 +329,33 @@ function copyWithMemo(a: Abs, memo: WeakMap<object, Abs>): Abs {
       conf: a.conf,
     };
     memo.set(a, next);
-    // `Object.keys`（own + enumerable）+ 下标取值，而不是 `Object.entries`：
-    // 每次 obj 副本少分配一个 [k, v] 数组（ABS-17 夹具 N=800 实测 obj 槽共写
-    // 2266 万次）。**不用 `for...in`**：它会枚举继承的可枚举属性，与旧实现的
-    // own-only 语义不完全等价（槽表是引擎自有 Record，但把「Object.prototype
-    // 必须无污染」变成隐式前提不值得）。叶子槽在循环里直接复用，省掉函数调用
-    //（其中 71.5% 的槽值是叶子）。
-    const keys = Object.keys(s.slots);
-    for (const k of keys) {
-      const v = s.slots[k]!;
+    // `for...in` + hasOwn（own-only 语义与 Object.keys 相同，不枚举继承
+    // 属性），避免每节点分配 Object.keys 结果数组（ABS-17 夹具 N=800 每次
+    // analyze 约 392 万 obj 副本）；不用 `Object.entries` 是为了免掉每个
+    // `[k, v]` 数组分配。
+    // 叶子槽：`vv` 是不可变叶子 ⇒ 槽值与原槽相同，且槽对象在引擎里不可变
+    // （例外见 cloneSlot 注释）⇒ 直接共享源槽对象，省掉每槽一次对象分配
+    // （ABS-17 夹具里 obj 槽 ~80% 是叶子槽；N=800 每次 analyze 约 320 万次
+    // 槽分配 → GC 压力）。共享槽必须同时满足：
+    //  - `!s.open`：open 对象的槽可能是 live getter（bindNamespace），
+    //    快照必须求值物化，不能共享 getter 描述符；
+    //  - `k !== "lastIndex"`：regexp-runtime 会对该槽就地 `slot.value =`
+    //    （其余槽写全会替换槽表项，不改槽对象）。
+    const shareLeafSlots = !s.open;
+    const srcSlots = s.slots;
+    for (const k in srcSlots) {
+      if (!Object.prototype.hasOwnProperty.call(srcSlots, k)) continue;
+      const v = srcSlots[k]!;
       const vv = v.value;
+      const vk = vv.shape.k;
+      const leaf = vk === "prim" || vk === "never" || vk === "any" || vk === "unknown";
+      const slotCopy =
+        leaf && shareLeafSlots && k !== "lastIndex"
+          ? v
+          : cloneSlot(v, leaf ? vv : copyWithMemo(vv, memo));
       // setSlot 的内联版（本文件热点：每节点每槽一次调用；用 setSlot 会
       // 白付 22M 次函数调用）。`__proto__` 仍需 defineProperty——裸赋值会
       // 改槽表原型而不是建自有键。
-      const slotCopy = { ...v, value: isLeafShape(vv.shape) ? vv : copyWithMemo(vv, memo) };
       if (k === "__proto__") {
         Object.defineProperty(slots, k, {
           value: slotCopy, enumerable: true, writable: true, configurable: true,
@@ -387,12 +419,16 @@ function copyWithMemo(a: Abs, memo: WeakMap<object, Abs>): Abs {
     if (s.returnType) shape.returnType = copyWithMemo(s.returnType, memo);
     if (s.slots) {
       const slots: NonNullable<Extract<Shape, { k: "fn" }>["slots"]> = {};
-      // 同 obj 分支：Object.keys（own-only）+ 叶子槽直接复用，避免 [k, v]
-      // 数组与函数调用；不用 for...in（会枚举继承属性）。
-      for (const k of Object.keys(s.slots)) {
-        const slot = s.slots[k]!;
+      // 同 obj 分支：for...in + hasOwn（own-only）+ 叶子值复用，避免
+      // Object.keys / [k, v] 数组分配。
+      const srcFnSlots = s.slots;
+      for (const k in srcFnSlots) {
+        if (!Object.prototype.hasOwnProperty.call(srcFnSlots, k)) continue;
+        const slot = srcFnSlots[k]!;
         const vv = slot.value;
-        const slotCopy = { ...slot, value: isLeafShape(vv.shape) ? vv : copyWithMemo(vv, memo) };
+        const vk = vv.shape.k;
+        const leaf = vk === "prim" || vk === "never" || vk === "any" || vk === "unknown";
+        const slotCopy = cloneSlot(slot, leaf ? vv : copyWithMemo(vv, memo));
         if (k === "__proto__") {
           Object.defineProperty(slots, k, {
             value: slotCopy, enumerable: true, writable: true, configurable: true,

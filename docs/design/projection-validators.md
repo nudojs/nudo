@@ -81,7 +81,7 @@ EntrySemantics（已决策：route / widen / optional / rest / tuple / nullish /
 2. ✅ 落地 schema（zod dialect）：支持矩阵与降级表先行；复用 guard conformance fixtures，新增方言输出点测试；runtime 执行生成 schema 的 parse/safeParse 正负值。实现：独立包 `@nudojs/schema`。
 3. ✅ 落地 standard：复用 schema 骨架；同一 fixtures 断言分类一致。实现：独立包 `@nudojs/standard`（`projectStandard`，零 import 生成物，Standard Schema v1 `~standard`）。
 4. 任一面发现语义缺失（例如 literal range、Map/Set、generator brand、Date/RegExp 的运行时表达）→ 先在 `service/src/emit/semantic/` 增加共享决策/诊断并配单测，再由各渲染器消费。
-5. ✅ CLI 接线（2026-12-16）：`nudo export --format guard|schema|standard` 通过 `commands/export/projection-face.ts` 共享语义入口；`--include-return on|off`（默认 on）、schema `--dialect zod`（固定 zod，仅 schema）、`--out` 命名 `<stem>.nudo.<format>.js`、`--json` 输出 `{ file, format, dialect?, diagnostics[], entries[], written? }`；投影诊断按 error fail-closed（不发布产物、exit 1）。不提供 `--format all`；website 文档与 CLI reference 已同步。
+5. ✅ CLI 接线（2026-12-16）：`nudo export --format guard|schema|standard` 通过 `commands/export/projection-face.ts` 共享语义入口；`--include-return on|off`（默认 on）、schema `--dialect zod`（固定 zod，仅 schema）、`--out` 成对命名 `<stem>.nudo.<format>.js` + 兄弟 `<stem>.nudo.<format>.d.ts`（`written` / 人类 `wrote` 行列两份，JS 在前）、`--json` 输出 `{ file, format, dialect?, diagnostics[], entries[], written? }`；投影诊断按 error fail-closed（不发布产物、exit 1）。不提供 `--format all`；website 文档与 CLI reference 已同步。
 6. ✅ 校验器往返门禁已恢复：`pnpm run validator:roundtrip`（`scripts/validator-roundtrip.ts`，CI `Validator roundtrip`）执行 guard / zod / standard 生成产物，断言合法运行期值 100% 通过、变异非法值 100% 拒收。
 
 ## 非目标（本任务）

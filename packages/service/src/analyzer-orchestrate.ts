@@ -329,7 +329,9 @@ export function analyzeFileWithEvalFailures(
     ),
   );
   return {
-    analysis,
+    // fn 分析缓存与本轮结果共享 FunctionAnalysis 对象（省一份大文件峰值
+    // 深拷贝）；观测面不经 analyzeFile 的克隆返回 ⇒ 此处克隆隔离调用方改写。
+    analysis: cloneAnalysisResult(analysis),
     evalFailures: evalFailures.map((f) => ({
       file: filePath,
       reason: f.reason,

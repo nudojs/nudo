@@ -137,8 +137,13 @@ const MASK_REGEX_KEYWORDS = new Set([
  * 代码；与 code-text 同口径，`if (x) /re/` 这类极端写法按除法处理）。
  */
 function maskCommentsAndStrings(source: string): string {
-  const out = source.split("");
   const n = source.length;
+  // 记录被掩码的连续区间（扁平 [start, end, ...]），扫描结束后再一次性
+  // 拼出等长字符串：避免 source.split("") 为大文件分配百万级单字符数组
+  // （9MB 源约 9M 槽位 + 每字符字符串对象 ⇒ 主要 GC 来源）。
+  const ranges: number[] = [];
+  let spanStart = -1;
+  let spanEnd = -1;
   // 正则字面量里的词（`/(?:export\s+)?/`）不是代码——打包产物里常见，必须
   // 掩码。`/` 是除法还是正则按前一有效字符启发。
   const regexAllowedAt = (idx: number): boolean => {
@@ -153,8 +158,14 @@ function maskCommentsAndStrings(source: string): string {
     return MASK_REGEX_KEYWORDS.has(source.slice(k + 1, j + 1));
   };
   const mask = (i: number): void => {
-    const c = out[i];
-    if (c !== undefined && c !== "\n" && c !== "\r") out[i] = " ";
+    if (i === spanEnd) {
+      spanEnd = i + 1;
+      return;
+    }
+    if (i >= spanStart && i < spanEnd) return;
+    if (spanStart >= 0) ranges.push(spanStart, spanEnd);
+    spanStart = i;
+    spanEnd = i + 1;
   };
   // 模板内容面 → `${` 进入插值代码面（braceDepth 配对 `}` 后回模板）。
   type Ctx = { template: boolean; braceDepth: number };
@@ -268,7 +279,24 @@ function maskCommentsAndStrings(source: string): string {
     }
     i++;
   }
-  return out.join("");
+  if (spanStart >= 0) ranges.push(spanStart, spanEnd);
+  if (ranges.length === 0) return source;
+  const parts: string[] = [];
+  let copyFrom = 0;
+  for (let r = 0; r < ranges.length; r += 2) {
+    const start = ranges[r]!;
+    const end = ranges[r + 1]!;
+    if (start > copyFrom) parts.push(source.slice(copyFrom, start));
+    const chunk = source.slice(start, end);
+    parts.push(
+      chunk.indexOf("\n") === -1 && chunk.indexOf("\r") === -1
+        ? " ".repeat(chunk.length)
+        : chunk.replace(/[^\n\r]/g, " "),
+    );
+    copyFrom = end;
+  }
+  if (copyFrom < n) parts.push(source.slice(copyFrom));
+  return parts.join("");
 }
 
 /**

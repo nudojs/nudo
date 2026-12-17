@@ -59,6 +59,8 @@ export {
 export {
   classMemberIsGetter,
   classMethodIsStatic,
+  classMethodNameOf,
+  objectMemberIsGetter,
 } from "./generalize/class-members.ts";
 
 export { entrySelfReferenceCount } from "./generalize/class-entry.ts";

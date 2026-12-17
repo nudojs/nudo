@@ -365,6 +365,7 @@ export function projectGuard(
       header.push(`// - [${d.code}] ${d.entry} ${d.path}: ${d.message.replace(/\s+/g, " ")}`);
     }
   }
+  const headerText = header.join("\n");
   const preamble = [
     "function __kind(v) {",
     "  if (v === null) return \"null\";",
@@ -376,11 +377,38 @@ export function projectGuard(
     "}",
   ];
   const parts: string[] = [];
-  parts.push(header.join("\n"));
+  parts.push(headerText);
   parts.push(preamble.join("\n"));
   if (state.fns.length > 0) parts.push(state.fns.join("\n"));
   for (const lines of entryCode) parts.push(lines.join("\n"));
   const code = parts.join("\n\n") + "\n";
 
-  return { code, diagnostics, entries: reports };
+  const declParts: string[] = [
+    headerText,
+    [
+      "export type GuardResult =",
+      "  | { ok: true }",
+      "  | { ok: false; path: string; expected: string; actual: string };",
+    ].join("\n"),
+  ];
+  for (const report of reports) {
+    const declLines = [
+      `export declare function ${report.validate}(...args: unknown[]): GuardResult;`,
+      `export declare function ${report.is}(...args: unknown[]): boolean;`,
+      `export declare function ${report.assert}(...args: unknown[]): void;`,
+    ];
+    if (report.validateReturn !== undefined) {
+      declLines.push(`export declare function ${report.validateReturn}(value: unknown): GuardResult;`);
+    }
+    if (report.isReturn !== undefined) {
+      declLines.push(`export declare function ${report.isReturn}(value: unknown): boolean;`);
+    }
+    if (report.assertReturn !== undefined) {
+      declLines.push(`export declare function ${report.assertReturn}(value: unknown): void;`);
+    }
+    declParts.push(declLines.join("\n"));
+  }
+  const declaration = declParts.join("\n\n") + "\n";
+
+  return { code, declaration, diagnostics, entries: reports };
 }

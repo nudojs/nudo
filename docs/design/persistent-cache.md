@@ -149,7 +149,7 @@ L1 check   : prefix + relFile + stableSrcSha256 + diskDepsFp + sidecarFp + autoB
 
 > **状态：评估（非实施）**。问题：重复 `check` 的墙钟里，进程冷启动占比多大、值不值得为摊薄它引入新的常驻形态。
 
-### 输入数据（`docs/reports/dx-metrics.md`，2026-11-03 本机）
+### 输入数据（2026-11-03 本机 `dx-metrics` 实测；原始报告已随 docs 清理移出，数据内联如下）
 
 | 量 | 值 |
 |---|---|

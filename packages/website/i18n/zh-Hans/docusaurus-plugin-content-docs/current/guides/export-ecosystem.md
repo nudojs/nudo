@@ -34,9 +34,9 @@ nudo export <path> [--format dts|guard|schema|standard] [--out dir] [--include-r
 
 ## 运行时校验器（`--format guard|schema|standard`）
 
-`guard`、`schema` 与 `standard` 与 `dts` 共享同一语义入口准备路径：契约与调用点证据只解析一次，各投影包只渲染自己的语法。`--out` 落盘 `<stem>.nudo.guard.js`、`<stem>.nudo.schema.js` 与 `<stem>.nudo.standard.js`；stdout 打印同一生成源码模块（不含 module marker）。
+`guard`、`schema` 与 `standard` 与 `dts` 共享同一语义入口准备路径：契约与调用点证据只解析一次，各投影包只渲染自己的语法。`--out` 成对落盘每个校验器格式：`<stem>.nudo.guard.js` + 兄弟 `<stem>.nudo.guard.d.ts`（`schema` / `standard` 同构），两文件都带模块 marker + 横幅；stdout 只打印同一生成运行时模块（不含 module marker）。
 
-任何不支持的 entry 都会产生投影诊断（`guard-unsupported` / `schema-unsupported` / `standard-unsupported`，或 `*-invalid-entry`）。命令把诊断上屏到 stderr（或放进 `--json` 文档），退出 `1`，且不发布任何产物 —— stdout 保持为空、`--out` 不写文件。`--include-return off` 省略返回校验器/schema；`--dialect zod` 仅对 `schema` 有效（dialect 固定为 `zod`）。`--json` 输出 `{ file, format, dialect?, diagnostics[], entries[], written? }`。
+任何不支持的 entry 都会产生投影诊断（`guard-unsupported` / `schema-unsupported` / `standard-unsupported`，或 `*-invalid-entry`）。命令把诊断上屏到 stderr（或放进 `--json` 文档），退出 `1`，且不发布任何产物 —— stdout 保持为空、`--out` 不写文件。`--include-return off` 省略返回校验器/schema；`--dialect zod` 仅对 `schema` 有效（dialect 固定为 `zod`）。`--json` 输出 `{ file, format, dialect?, diagnostics[], entries[], written? }`；校验器格式的 `written` 列出运行时 `.js` 与兄弟 `.d.ts`，JS 在前。
 
 ## 契约先行：从侧车生成声明
 

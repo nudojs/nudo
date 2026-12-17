@@ -15,7 +15,7 @@ export function* gen() {
   yield 3;
 }
 export function go() {
-  const xs = gen();
+  const xs = [...gen()];
   return xs[0] + xs[1] + xs[2];
 }
 `;
@@ -43,10 +43,10 @@ export function sum() {
     expect(litValue(r.result)).toEqual({ ok: true, value: 3 });
   });
 
-  it("transpiles generator to $gen/$yield", () => {
+  it("transpiles generator to $gen/$genYield (live host generator)", () => {
     const out = transpileSource(`export function* g() { yield 1; }`);
     expect(out).toContain("$gen(");
-    expect(out).toContain("$yield(");
+    expect(out).toContain("$genYield(");
   });
 
   // yield* 委托——读 delegate 标志，元素逐个压入（不是整个可迭代
@@ -117,7 +117,7 @@ export function spreadH(x) { return [...h(x)]; }`,
   it("generator 方法体同样委托元素（class 方法）", () => {
     const src = `
 class C { *m() { yield* "xy"; } }
-export function f() { const it = new C().m(); return it[0] + it[1]; }
+export function f() { return [...new C().m()].join(""); }
 `;
     const exports = runTranspiled(src, { mode: "analyze" });
     const r = callTranspiledExportFull(exports, "f", []);
@@ -127,17 +127,17 @@ export function f() { const it = new C().m(); return it[0] + it[1]; }
   it("generator 对象方法同样委托元素（对象方法）", () => {
     const src = `
 export const o = { *m() { yield* "xy"; } };
-export function f() { const it = o.m(); return it[0] + it[1]; }
+export function f() { return [...o.m()].join(""); }
 `;
     const exports = runTranspiled(src, { mode: "analyze" });
     const r = callTranspiledExportFull(exports, "f", []);
     expect(litValue(r.result)).toEqual({ ok: true, value: "xy" });
   });
 
-  it("transpiles object generator method to $gen/$yield", () => {
+  it("transpiles object generator method to $gen/$genYield (live host generator)", () => {
     const out = transpileSource(`export const o = { *g() { yield 1; } };`);
     expect(out).toContain("$gen(");
-    expect(out).toContain("$yield(");
+    expect(out).toContain("$genYield(");
   });
 
   it("transpile reads the delegate flag ($yieldStar vs $yield)", () => {

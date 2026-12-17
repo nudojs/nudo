@@ -137,6 +137,7 @@ import {
   genOuterFreeWriteNames,
   genFreeWriteWrap,
   genSuspendTail,
+  genLiveTail,
 } from "../emit.ts";
 import { emitTranspileExpression } from "../transpile-dispatch.ts";
 import { paramNamesOf, transpileFnBodyStmts } from "./fn-body.ts";
@@ -145,6 +146,7 @@ import { bindTranspileStatement } from "./dispatch.ts";
 export { undefinedIsIntrinsicOf } from "./shared.ts";
 // Bug 174：形参默认值里的 `this` 判定（声明面与表达式面共用同一实现）
 import { asyncBodyPlan } from "../async-plan.ts";
+import { genBodyPlan } from "../gen-plan.ts";
 import { transpileBlockAsThunk } from "./block.ts";
 import { transpileClass } from "../class-emit.ts";
 import { emitExportNamedDeclaration, emitImportDeclaration } from "./module-stmt.ts";
@@ -705,6 +707,17 @@ function emitFunctionDeclarationInner(
       ? asyncBodyPlan(stmt.body, opts.disableAsyncGen)
       : undefined;
   const asyncGen = asyncPlan !== undefined && asyncPlan.hasAwait && asyncPlan.allSafe;
+  // A1 步骤 4：生成器体真挂起可行性（宿主生成器 `function*` 发射裸 yield）。
+  const genLivePlan =
+    stmt.generator === true || stmt.async === true
+      ? genBodyPlan(stmt.body, opts.disableGenLive === true || opts.disableAsyncGen === true)
+      : undefined;
+  const genLive =
+    stmt.generator === true &&
+    stmt.async !== true &&
+    genLivePlan !== undefined &&
+    genLivePlan.hasYield &&
+    genLivePlan.allSafe;
   // Bug 1058：arguments 槽名（`__nudoArgs`）必须避开用户标识符——用户
   // 自己声明同名绑定时，生成的 `let __nudoArgs = …` 与之**重复词法
   // 声明** ⇒ 产物非法 JS ⇒ 整模块 fail-closed（导出全退化 unknown +
@@ -726,6 +739,7 @@ function emitFunctionDeclarationInner(
     // Bug 201：async 体的 await 发射 `yield`（真挂起点）；非 async 体
     // 必须归零（嵌套同步函数不是生成器——`yield` 会是语法错误）
     inAsyncBody: asyncGen,
+    inGenLive: genLive,
     ...(asyncGen && asyncPlan ? { asyncForAwaitGates: asyncPlan.forAwaitGates } : {}),
     ...(hasThis ? { thisParam: thisSlot } : {}),
     argsBinding: hasArgs ? argsSlot : undefined,
@@ -777,7 +791,7 @@ function emitFunctionDeclarationInner(
     stmt.body.type === "BlockStatement"
       ? withImplicitReturn(
           stmt.body,
-          [...bindParams, ...(asyncGen ? [] : [thisPrologue, argsPrologue]), ...prologue, transpileFnBodyStmts(stmt.body.body, depth + 2, fnOpts, {
+          [...bindParams, ...(asyncGen || genLive ? [] : [thisPrologue, argsPrologue]), ...prologue, transpileFnBodyStmts(stmt.body.body, depth + 2, fnOpts, {
             // Bug 21：函数体 var 提升边界——参数模式名已绑定，不得提升
             skip: paramNamesOf(stmt.params as Node[]),
           })]
@@ -845,6 +859,23 @@ function emitFunctionDeclarationInner(
     // 折回（不写外层绑定的生成器产物逐字不变）。opts = 外层作用域
     //（快照/join 码在 thunk 里，名字解析到外层绑定 ⇒ aliasGroups 取外层集）。
     const freeNames = genOuterFreeWriteNames(stmt.body, paramNamesOf(stmt.params as Node[]), opts);
+    if (genLive) {
+      // A1 步骤 4 真挂起：体是宿主生成器，`yield` 原生挂起 ⇒ 无 eager 写穿，
+      // 不再需要 genFreeWriteWrap（自然更新活绑定）；仍传 capture/restore 钩子
+      // 记录挂起点快照（abrupt completion / for-of break 精确回滚）。
+      return [
+        kindStamp,
+        `${pad}${exportKw}function ${stmt.id.name}(${hostSig.join(", ")}) {`,
+        restBind,
+        ...genHoist,
+        `${indent(depth + 1)}return $gen(function* () {`,
+        bodySrc,
+        `${indent(depth + 1)}}${genLiveTail(freeNames, opts, stmt.async === true)});`,
+        `${pad}}`,
+      ]
+        .filter((l) => l !== "")
+        .join("\n");
+    }
     const genBody = genFreeWriteWrap(bodySrc, freeNames, indent(depth + 2), opts);
     return [
       kindStamp,

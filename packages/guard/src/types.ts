@@ -35,6 +35,8 @@ export type GuardEntryReport = {
 
 export type GuardProjection = {
   code: string;
+  /** TypeScript declaration text matching the generated module (`.d.ts`). */
+  declaration: string;
   diagnostics: readonly GuardDiagnostic[];
   entries: readonly GuardEntryReport[];
 };

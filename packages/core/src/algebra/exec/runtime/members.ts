@@ -319,6 +319,12 @@ export const $in: (key: Abs, o: Abs) => Abs = guardedPrologueEntry(
  */
 let replacedProtoSteps = 0;
 
+/** 内部数值槽（生成器 yield 元素域承载槽）不是普通自有属性：`"0" in g`
+ * 按原生缺键语义处理；协议槽（next/return/throw/@@iterator）仍照常命中。 */
+function isInternalIndexSlot(key: string, slot: Slot | undefined): boolean {
+  return slot?.internal === true && canonicalArrayIndex(key) !== undefined;
+}
+
 /**
  * `X.prototype` brand 的**自有**成员（物理挂在原型对象上的面：类方法 /
  * 访问器 / constructor / defineProperty 装上的数据槽）。`in` 的自有面判定
@@ -441,7 +447,8 @@ function inInner(key: Abs, o: Abs): Abs {
           : undefined
         : o.shape;
     if (!objShape) return bool();
-    const slot = getSlot(objShape.slots, keyStr);
+    const rawSlot = getSlot(objShape.slots, keyStr);
+    const slot = rawSlot && !isInternalIndexSlot(keyStr, rawSlot) ? rawSlot : undefined;
     if (slot) {
       if (slot.optional) return bool(); // optional 槽可能缺席
       // Bug 295：symbol 键槽（Slot.symbolKey）只对**真 symbol 键**可见——

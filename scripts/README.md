@@ -50,6 +50,6 @@
 | `test-local.mjs` | 本地测试快车道（`--changed` / `--fast` / `--e2e` / `--oracle`） | `test:local`（CONTRIBUTING.md）、`.github/workflows/release.yml`（发布前 e2e/oracle gate） |
 | `verify-doc-examples.sh` | 站点文档 `verify` 代码块的输出钉 | `verify:docs`（`ci.yml`） |
 | `verify-examples.sh` | `docs/examples` 命令矩阵 + 输出钉 | `verify:examples`（`ci.yml`） |
-| `verify-readme-links.mjs` | 仓库内指向站点路由的绝对链接校验（离线确定性） | `verify:links`（`ci.yml`） |
+| `verify-readme-links.mjs` | 文档链接校验：站点绝对路由 + `docs/`/站点相对 Markdown 链接 + 本仓 GitHub blob/tree 文件路径（离线确定性，剥代码块） | `verify:links`（`ci.yml`） |
 | `wait-ci-green.sh` | 等同 SHA 的 CI 绿判定（fail-closed 轮询） | `.github/workflows/release.yml`、`.github/workflows/docs-deploy.yml` |
 | `workspace-aliases.mjs` | `@nudojs/*` 别名单源（tsconfig.paths + vitest alias） | `check-aliases.mjs`、`vitest.config.ts`、`packages/*/vitest.config.ts` |

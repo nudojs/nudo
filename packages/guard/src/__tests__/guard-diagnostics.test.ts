@@ -54,6 +54,24 @@ describe("guard v1 unsupported shapes fail closed with diagnostics", () => {
       ["guard-unsupported", "f", "args[0]"],
       ["guard-unsupported", "f", "return"],
     ]);
+    expect(projection.declaration).toContain(
+      "export declare function validateF(...args: unknown[]): GuardResult;",
+    );
+    expect(projection.declaration).toContain(
+      "export declare function isF(...args: unknown[]): boolean;",
+    );
+    expect(projection.declaration).toContain(
+      "export declare function assertF(...args: unknown[]): void;",
+    );
+    expect(projection.declaration).toContain(
+      "export declare function validateFReturn(value: unknown): GuardResult;",
+    );
+    expect(projection.declaration).toContain(
+      "export declare function isFReturn(value: unknown): boolean;",
+    );
+    expect(projection.declaration).toContain(
+      "export declare function assertFReturn(value: unknown): void;",
+    );
     const mod = await loadGuard(projection.code);
     const validate = mod.validateF as (...args: unknown[]) => {
       ok: boolean;
@@ -146,6 +164,10 @@ describe("guard v1 unsupported shapes fail closed with diagnostics", () => {
     const withoutReturn = projectGuard([sem], { includeReturn: false });
     expect(withoutReturn.diagnostics).toEqual([]);
     expect(withoutReturn.entries[0]?.validateReturn).toBeUndefined();
+    expect(withoutReturn.declaration).toContain(
+      "export declare function validateInputOnly(...args: unknown[]): GuardResult;",
+    );
+    expect(withoutReturn.declaration).not.toContain("InputOnlyReturn");
     const mod = await loadGuard(withoutReturn.code);
     expect(mod.isInputOnly(1)).toBe(true);
     expect(mod.isInputOnly("x")).toBe(false);

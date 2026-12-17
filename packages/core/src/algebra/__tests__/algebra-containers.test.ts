@@ -2945,9 +2945,9 @@ const PLAIN_METHOD = `module.exports = {
 `;
 
 
-  it("getter 不进普查；setter 不进普查；普通方法仍进普查（对照）；getter ⇒ check 不造假的入口 may-throw（无 error）；setter ⇒ check 不造假的入口 may-throw（无 error）", () => {
+  it("getter 进普查（读值入口）；setter 不进普查；普通方法仍进普查（对照）；getter ⇒ check 有签名、不造假的入口 may-throw；setter ⇒ check 不造假的入口 may-throw", () => {
   {
-    expect(entryNames(GETTER)).toEqual([]);
+    expect(entryNames(GETTER)).toEqual(["f"]);
   }
   {
     expect(entryNames(SETTER)).toEqual([]);
@@ -2958,7 +2958,7 @@ const PLAIN_METHOD = `module.exports = {
   {
     const r = issuesOf(GETTER, "/t/b996/getter.js");
     expect(r.issues.filter((i) => i.severity === "error")).toEqual([]);
-    expect(r.signatures.filter((s) => s.name === "f")).toEqual([]);
+    expect(r.signatures.map((s) => s.name)).toEqual(["f"]);
   }
   {
     const r = issuesOf(SETTER, "/t/b996/setter.js");

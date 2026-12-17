@@ -37,9 +37,10 @@ export type ProjectionEntryReport = {
   ident: string;
 };
 
-/** 投影包返回结果（CLI 只消费 code / diagnostics / entries）。 */
+/** 投影包返回结果（CLI 消费 code / declaration / diagnostics / entries）。 */
 export type ProjectionResult = {
   code: string;
+  declaration: string;
   diagnostics: readonly ProjectionDiagnostic[];
   entries: readonly ProjectionEntryReport[];
 };

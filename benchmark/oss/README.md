@@ -5,7 +5,7 @@ Real `node_modules` **JavaScript** packages — not the synthetic S1 corpus.
 This suite is **Nudo’s JS product face**: precision (L1 zero-FP) + latency on real code.
 
 ```bash
-pnpm run benchmark:oss          # measure + write docs/reports/oss-perf-baseline.*
+pnpm run benchmark:oss          # measure + write docs/reports/oss-perf-baseline.* (gitignored)
 pnpm run benchmark:oss:gate     # regression gate (fails only when worse)
 ```
 
@@ -50,7 +50,7 @@ Corpus is **unannotated pure JS**. tsc only enters weak `allowJs+checkJs` here �
 
 - **Regressions only.** Faster than baseline never fails.
 - `baseline.json` is a **generous envelope** (≈3× a trusted run). Tighten after you have multi-host data.
-- Report numbers live in `docs/reports/oss-perf-baseline.md` (generated — do not hand-edit).
+- Report numbers live in `docs/reports/oss-perf-baseline.md` (generated locally; gitignored — do not hand-edit).
 
 ## Relation to other suites
 

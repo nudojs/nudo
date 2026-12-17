@@ -189,6 +189,28 @@ describe("parseSource sourceType fact cache", () => {
     ).toBe("script");
   });
 
+  it("masking preserves newlines in comments and code islands inside templates", () => {
+    const cjs = [
+      "/*",
+      ' * import x from "y";',
+      " */",
+      "const v = `",
+      '${require("dep")}',
+      "`;",
+    ].join("\n");
+    expect(parseSource(cjs, { filename: "/t/a.ts" }).program.sourceType).toBe("script");
+
+    const esmOnlyInTemplate = "const s = `\nexport const x = 1;\n`;\n";
+    expect(parseSource(esmOnlyInTemplate, { filename: "/t/a.js" }).program.sourceType).toBe(
+      "module",
+    );
+
+    const multilineCommentExport = "/*\nimport x from 'y';\n*/\nconst x = 1;\n";
+    expect(parseSource(multilineCommentExport, { filename: "/t/a.js" }).program.sourceType).toBe(
+      "module",
+    );
+  });
+
   it("does not create pooled sourceType facts for bypassed parses", () => {
     expect(parseSource(SRC, { errorRecovery: true }).program.sourceType).toBe("module");
     expect(peekSourceRecord(SRC)).toBeUndefined();

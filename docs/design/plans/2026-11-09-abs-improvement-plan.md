@@ -43,7 +43,7 @@
 | 14 | `ABS-14` | 有界参数化摘要 | P2 | L | `ABS-10`、`ABS-11` | `[x]`（决策锚见 §5；`TypeParam.bounds` 目前 write-only，不宣称被快路径消费） |
 | 15 | `ABS-15` | Shape / facets 治理 | P2 | M–L | — | `[x]`：登记表 + 漂移门禁 + 提升规则门禁（facets 不参与 `formatShape`/`leqAbs`）+ 键版本化（`FACET_KEY_VERSION=1`，`v1:` 前缀）已交付 |
 | 16 | `ABS-16` | 规模验证与签名缓存 | P2 | L | `ABS-05`、`ABS-10` | `[x]`：①真实仓基准交付；②分析结果落盘**结案不做**；③worker 并行**暂不立项**（触发条件见 §5） |
-| 17 | `ABS-17` | 大对象图 `$copy` 病态输入（性能） | P3 | M | `ABS-16` 度量 | `[ ]` **结案暂缓**（触发条件见 §5；已交付夹具与两条快路径，剩余 31.6% 需写时复制） |
+| 17 | `ABS-17` | 大对象图 `$copy` 病态输入（性能） | P3 | M | `ABS-16` 度量 | `[ ]` **结案暂缓，残余收窄（2026-12-17）**：obj leaf-slot 共享 + 免分配遍历把 N=800 夹具降到 4.01s→3.66s / RSS 1341→1113 MiB（−8.7% / −17%）；剩余主导是 `$callNamed` 采集器逐调用深拷贝实参与 COW/写屏障，仍受触发条件约束 |
 | 18 | `ABS-18` | watch 增量重算整条依赖链 | P2 | M | — | `[x]` 2026-11-13：吞改动竞态 + inert 编辑（hub total 929ms / leaf 555ms）；剩余可选 = `checkSource` gating 语义键 |
 
 规模为工程体量标签（S / M / L / XL），不是时间承诺。
@@ -124,7 +124,7 @@ finalizer 条件抛错精确传播。夹具 `abrupt-completion.test.ts`（15 例
 ### ABS-16 规模验证与签名缓存（① `[x]`，② 结案，③ parked）
 
 **① 真实仓基准（已交付）**：`benchmark/s1/bench-monorepo.mts --corpus` +
-`benchmark:s1:real` / `:real:quick`；报告 `docs/reports/s1-perf-baseline-real.{md,json}`，
+`benchmark:s1:real` / `:real:quick`；报告按需生成（不提交）到 `docs/reports/s1-perf-baseline-real.{md,json}`，
 干净口径 `s1-perf-baseline-real-clean.{md,json}`（`run-clean.mts` 清 `NODE_OPTIONS`、
 `--clean-corpus` 跳生成物）；含主机信息与两层摘要命中遥测（只报 `fnSummaryStats` /
 `fnSummaryFnLevelStats`，不冒充全引擎命中率）。
@@ -164,13 +164,17 @@ analyze 20.8s 已满足耗时，但热点是 strip-types 24% + GC 11%，`$copy` 
 `@babel/types` 入口 0.33 MB 仍 >180s 是**依赖图**成本，不是单文件 AST 规模。
 自包含 `typescript.js` analyze 20.8s 的热点是 `strip-types`（24%）与 GC（11%），
 `$copy` 不在前 25 名 ⇒ 写时复制（本项）不解决；文件内分段也不立项。
-见 `docs/reports/large-file-profile.md`。
+见 `benchmark/s1/README.md` 与本节结论（历史上的一次性 profile 报告已随 docs 清理移出仓库，可在 git 历史查看）。
 
 **已交付**：`benchmark/s1/generate-bundle-fixtures.mts`（5 形态梯度 + gitignored `.bundles`）、
 单文件最小复现（N 个对象导出）、`setSlot` 去 `defineProperty`、`copyWithMemo` 叶子快路径与
-免分配遍历 ⇒ 夹具 **8427 → 3297ms（−61%）**，剩余 **31.6% 是真实副本分配**。
+免分配遍历 ⇒ 夹具 **8427 → 3297ms（−61%）**。2026-12-17：obj 叶子槽共享（非 open / 非
+`lastIndex`）、显式 `cloneSlot`、`for...in` whole-table 遍历与 `$copy` 叶子根快路径生效，
+N=200/400/800 分别 −11.1% / −5.2% / −8.7% 时间、−7.6% / −18.1% / −17.0% RSS；剩余主导
+是 `$callNamed` 采集器逐调用深拷贝实参（`calls.ts` 的 `argsSnapshot`，ABS-17 夹具 N=800
+约 3.9M obj 节点拷贝）与真正 COW 写屏障，均需独立的堆/事务层设计。
 `absKey` 身份缓存**评估后否决**：Abs 按引用可变（`delete o.shape.slots[...]` / 就地 `setSlot` /
-`o.conf =`）⇒ 需要每个变更点失效，漏一处即 soundness bug。下一步是写时复制（架构级，另立项）。
+`o.conf =`）⇒ 需要每个变更点失效，漏一处即 soundness bug。
 
 ### ABS-18 watch 增量重算（`[x]` 2026-11-13）
 
@@ -210,7 +214,7 @@ total **667–684ms**；leaf analyze 210ms / total **421ms**（早期批次为 h
 | 逐文件耗时 / 依赖装载 / CPU 栈 | `ABS-16` 口径核查、`ABS-17` 复现 | `benchmark/s1/profile-cold.mts`（`--corpus . --rounds 1 --top 30`；CPU 栈加 `--only` + `node --cpu-prof`） |
 | 打包器导出形态 / 规模梯度 | `ABS-17` 阴性对照 | `benchmark/s1/generate-bundle-fixtures.mts --count N` + `profile-cold.mts --corpus benchmark/s1/.bundles` |
 | 快路径 / body 路径逐字节 diff | `ABS-14` 等价门禁 | `equivalence-baseline.test.ts` + `fastpath.test.ts`（`applied` 必须增长）；降级通道 `degraded-channels.test.ts` |
-| 缓存命中率 | `ABS-05` / `ABS-10` / `ABS-16` | `s1-perf-baseline-real.json#cacheTelemetry`（实例级 + 函数级分列；服务层无计数 API） |
+| 缓存命中率 | `ABS-05` / `ABS-10` / `ABS-16` | `s1-perf-baseline-real.json#cacheTelemetry`（按需生成的报告；实例级 + 函数级分列，服务层无计数 API） |
 | watch 增量轮分相 | `ABS-18` | `NUDO_WATCH_PROFILE=1`（分相仪器已移出仓库，git 历史可回溯） |
 
 ## 8. 不做 / 边界

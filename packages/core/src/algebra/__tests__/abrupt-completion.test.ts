@@ -128,7 +128,7 @@ export function f() {
     expect(shapeOf(src)).toBe("1");
   });
 
-  it("正常耗尽推进到终态格（join(事前, 事后)，sound 过近似）", () => {
+  it("正常耗尽（真挂起逐段执行）：x = 2（native 精确）", () => {
     const src = `
 let x = 0;
 function* g() {
@@ -142,8 +142,9 @@ export function f() {
   it.next();
   return x;
 }`;
-    // 终态格 = join(事前, 事后) ⇒ 0 | 2（A1 步骤 4 口径；不是 wrong-exact）
-    expect(shapeOf(src)).toBe("0 | 2");
+    // A1 步骤 4 真挂起：两次 next() 逐段跑完 ⇒ 2（此前 eager 收集的
+    // join(事前, 事后) 过近似 0 | 2 不再需要）。
+    expect(shapeOf(src)).toBe("2");
   });
 });
 

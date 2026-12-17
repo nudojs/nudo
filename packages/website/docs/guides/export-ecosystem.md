@@ -34,9 +34,9 @@ nudo export <path> [--format dts|guard|schema|standard] [--out dir] [--include-r
 
 ## Runtime validators (`--format guard|schema|standard`)
 
-`guard`, `schema`, and `standard` share one semantic entry preparation path with `dts`: contracts and call-site evidence are resolved once, and each projection package renders only its own syntax. `--out` names artifacts `<stem>.nudo.guard.js`, `<stem>.nudo.schema.js`, and `<stem>.nudo.standard.js`; stdout prints the same generated source module without the module marker.
+`guard`, `schema`, and `standard` share one semantic entry preparation path with `dts`: contracts and call-site evidence are resolved once, and each projection package renders only its own syntax. `--out` writes each validator format as a pair — runtime module + sibling declaration: `<stem>.nudo.guard.js` + `<stem>.nudo.guard.d.ts` (likewise `schema` / `standard`) — with the module marker + banner on both; stdout prints the same generated runtime module without the module marker.
 
-Any unsupported entry produces a projection diagnostic (`guard-unsupported` / `schema-unsupported` / `standard-unsupported`, or `*-invalid-entry`). The command prints diagnostics to stderr (or carries them in the `--json` document), exits `1`, and publishes no artifact — stdout stays empty and `--out` writes nothing. `--include-return off` omits return validators/schemas; `--dialect zod` is accepted only for `schema` (the dialect is fixed to `zod`). `--json` emits `{ file, format, dialect?, diagnostics[], entries[], written? }`.
+Any unsupported entry produces a projection diagnostic (`guard-unsupported` / `schema-unsupported` / `standard-unsupported`, or `*-invalid-entry`). The command prints diagnostics to stderr (or carries them in the `--json` document), exits `1`, and publishes no artifact — stdout stays empty and `--out` writes nothing. `--include-return off` omits return validators/schemas; `--dialect zod` is accepted only for `schema` (the dialect is fixed to `zod`). `--json` emits `{ file, format, dialect?, diagnostics[], entries[], written? }`; for validator formats `written` lists the runtime `.js` and its sibling `.d.ts`, JS first.
 
 ## Contracts-first: declarations from your sidecar
 

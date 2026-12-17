@@ -93,13 +93,13 @@ export function registerGenElements(val: Abs, elements: Abs[]): void {
  * 的 2026-11-06 实证记录）。core 侧的 `next` / `return` / `throw` 三条
  * 协议方法旁路已于 2026-11-06 补齐（生产侧仍不登记 ⇒ 零语义变化）。
  */
-const genTriggerTables = new WeakMap<object, (target: Abs) => void>();
+const genTriggerTables = new WeakMap<object, (target: Abs, forDrain?: boolean) => void>();
 
 /** 同一延迟体族的所有别名（$copy / snapshotAbs 派生）——触发任一时全部填充。 */
 const genTriggerAliases = new WeakMap<object, Abs[]>();
 
 /** 登记「该跑了」触发器（模块间可用，不进 barrel）。幂等由 fireGenTrigger 保证。 */
-export function registerGenTrigger(val: Abs, trigger: (target: Abs) => void): void {
+export function registerGenTrigger(val: Abs, trigger: (target: Abs, forDrain?: boolean) => void): void {
   genTriggerTables.set(val as object, trigger);
   const list = genTriggerAliases.get(trigger as object) ?? [];
   list.push(val);
@@ -111,18 +111,18 @@ export function registerGenTrigger(val: Abs, trigger: (target: Abs) => void): vo
  * 导出供 `runtime/async.ts` 的协议三方法调用（模块内可用，**不进任何
  * barrel** ⇒ 公共 API 冻结不受影响，与 `registerGenTrigger` 同口径）。
  */
-export function fireGenTrigger(a: Abs): void {
+export function fireGenTrigger(a: Abs, forDrain = false): void {
   const fn = genTriggerTables.get(a as object);
   if (!fn) return;
   genTriggerTables.delete(a as object);
-  fn(a);
+  fn(a, forDrain);
   // 副本先触发时也要把数据填回原对象（以及同族其它副本）⇒ 消费面
   // 与 dts 元素域在任何别名上都完整；每个别名只合并一次。
   const aliases = genTriggerAliases.get(fn as object) ?? [];
   for (const other of aliases) {
     if (other === a || !genTriggerTables.has(other as object)) continue;
     genTriggerTables.delete(other as object);
-    fn(other);
+    fn(other, forDrain);
   }
 }
 
@@ -140,7 +140,7 @@ export function notePendingGen(val: Abs): void {
 export function drainPendingGens(): void {
   while (pendingGenShells.length > 0) {
     const batch = pendingGenShells.splice(0, pendingGenShells.length);
-    for (const g of batch) fireGenTrigger(g);
+    for (const g of batch) fireGenTrigger(g, true);
   }
 }
 
@@ -202,8 +202,21 @@ export function peekAllGenElements(a: Abs): Abs[] {
 export interface GenDeferred {
   throw: Abs | undefined;
   soft: MayThrowEffect[];
+  /** A1 fallback per-yield-segment soft may-throw timeline (seg = yield count). */
+  effectTimeline?: MayThrowEffect[][];
+  /** A1 explicit throw segment (yield count at throw). */
+  throwAt?: number;
 }
 const genDeferredTables = new WeakMap<object, GenDeferred>();
+/**
+ * A1 步骤 4 真挂起生成器的消费点效果重放钩子（live 驱动按段号 surface
+ * 剩余 may-throw 效果 / 异常）。与 GenDeferred 同口径走 WeakMap 侧表，
+ * 不触公开面；副本经 copyMatchIterTables 共享。
+ */
+const genReplayTables = new WeakMap<object, () => void>();
+export function registerGenReplay(val: Abs, replay: () => void): void {
+  genReplayTables.set(val as object, replay);
+}
 
 export function registerGenDeferred(val: Abs, deferred: GenDeferred): void {
   genDeferredTables.set(val as object, deferred);
@@ -311,6 +324,7 @@ export function copyMatchIterTables(src: Abs, dst: Abs): void {
   if (genIterTables.has(s)) genIterTables.set(d, genIterTables.get(s)!);
   if (genDrainTables.has(s)) genDrainTables.set(d, genDrainTables.get(s)!);
   if (genDeferredTables.has(s)) genDeferredTables.set(d, genDeferredTables.get(s)!);
+  if (genReplayTables.has(s)) genReplayTables.set(d, genReplayTables.get(s)!);
   // A1 步骤 2 骨架：待触发的延迟体随副本迁移（触发按身份独立、幂等）。
   if (genTriggerTables.has(s)) {
     const fn = genTriggerTables.get(s)!;
@@ -327,6 +341,8 @@ export function copyMatchIterTables(src: Abs, dst: Abs): void {
  *  NudoThrow（迭代截断点）。仅构造不消费不重放（Bug 58 口径保持）。 */
 export function replayGenDeferred(a: Abs): void {
   fireGenTrigger(a);
+  const liveReplay = genReplayTables.get(a as object);
+  if (liveReplay) liveReplay();
   const d = genDeferredTables.get(a as object);
   if (!d) return;
   for (const e of d.soft) recordMayThrow(e);

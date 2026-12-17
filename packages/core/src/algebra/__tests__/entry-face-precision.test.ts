@@ -72,13 +72,13 @@ const rowFaceOf = (src: string): RowFace => {
 };
 
 describe("check 入口面精度", () => {
-  it("CJS getter / setter 不进入口表，普通方法仍进（BUG-996）", () => {
-    expect(entriesOf(GETTER)).toEqual([]);
+  it("CJS getter 进入口表（读值入口）；setter 不进；普通方法仍进", () => {
+    expect(entriesOf(GETTER)).toEqual(["f"]);
     expect(entriesOf(SETTER)).toEqual([]);
     expect(entriesOf(PLAIN_METHOD)).toEqual(["f"]);
   });
 
-  it("getter / setter 不造假诊断（BUG-996 check 面）", () => {
+  it("getter / setter 不造假诊断（check 面）", () => {
     for (const [label, src] of [["getter", GETTER], ["setter", SETTER]] as const) {
       const codes = codesOf(src, label);
       expect(codes).not.toContain("nudo:opaque-result");

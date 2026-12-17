@@ -134,6 +134,7 @@ export const RUNTIME_IMPORT_NAMES: readonly string[] = [
   "$gen",
   "$newTarget",
   "$yield",
+  "$genYield",
   "$fnVal",
   // 正则 / 收窄
   "$regex",

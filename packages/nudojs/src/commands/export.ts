@@ -329,7 +329,7 @@ async function runExport(
         moduleKey: moduleIdOf(filePath, source),
         sourcePath: filePath,
         dtsChunks: [],
-        projection: { format, code: projection.code },
+        projection: { format, code: projection.code, declaration: projection.declaration },
       });
       if (!writtenResult.ok) return;
       if (dts.json) {

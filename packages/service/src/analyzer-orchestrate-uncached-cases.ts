@@ -39,6 +39,10 @@ import {
   $invoke,
   $get,
   $new,
+  isAbsVal,
+  isNudoThrow,
+  joinAbs,
+  lookupObjAccessor,
   getEvalClass,
   contractDiagCount,
   type ContractDiag,
@@ -112,6 +116,7 @@ import {
   resolveFunctionNode,
   classNodeOfName,
   classConstructorNodeOf,
+  objectAccessorGetterEntryOf,
 } from "./analyzer-ast.ts";
 import type {
   AnalyzeLoadModule,
@@ -1145,7 +1150,9 @@ function evalClassMethodWitness(
   const dot = dottedName.indexOf(".");
   if (dot <= 0) return undefined;
   const clsName = dottedName.slice(0, dot);
-  const methodName = dottedName.slice(dot + 1);
+  const memberPath = dottedName.slice(dot + 1);
+  const explicitStatic = memberPath.startsWith("static.");
+  const methodName = explicitStatic ? memberPath.slice("static.".length) : memberPath;
   if (!methodName) return undefined;
   let clsAbs: Abs | undefined;
   try {
@@ -1208,6 +1215,7 @@ function evalClassMethodWitness(
   // 静态成员在实例接收者上读成 `undefined`，两面不同源）。
   const staticOwn = has((s) => Boolean(s.staticMethods?.[methodName]) || Boolean(s.staticAccessors?.[methodName]?.get));
   const instanceOwn = has((s) => Boolean(s.methods?.[methodName]) || Boolean(s.accessors?.[methodName]?.get));
+  if (explicitStatic) return dispatch(clsAbs);
   if (staticOwn && !instanceOwn) return dispatch(clsAbs);
   // 实例方法：类 Abs → $new → 原型方法槽。构造实参 = 构造器形参的声明域；
   // 类节点查不到时按元数回落 any 播种。
@@ -1222,6 +1230,78 @@ function evalClassMethodWitness(
   }
   // 静态方法兜底（注册表未登记 / 同名歧义）。
   return dispatch(clsAbs);
+}
+
+/**
+ * 对象字面量 getter 入口的见证派发：源码里没有名为 member 的可调用表达式
+ * （`api.double` 是属性读，不是函数调用）⇒ `tryEvalCallFull` 按名求值落空。
+ * 按求值导出表找持有该访问器的对象 Abs，以 `$get` 读属性（getter 体的接收者
+ * 即宿主对象，与对象方法 this 同口径）。
+ */
+function evalObjectAccessorWitness(
+  source: string,
+  filePath: string,
+  fnName: string,
+  opts: {
+    envNames?: string[];
+    mocks?: Record<string, Abs>;
+    loadModule?: AnalyzeLoadModule;
+    depKey?: string | null;
+  },
+): Abs | undefined {
+  try {
+    const run = tryRunEval(source, filePath, {
+      envNames: opts.envNames,
+      ...(opts.mocks ? { mocks: mockScopeSelected(opts.mocks, fnName) } : {}),
+      ...(opts.loadModule ? { loadModule: opts.loadModule } : {}),
+      ...(opts.depKey !== undefined ? { depKey: opts.depKey } : {}),
+    });
+    const exports = run?.exports;
+    if (!exports) return undefined;
+    const receivers: Abs[] = [];
+    const seen = new Set<Abs>();
+    for (const v of Object.values(exports)) {
+      if (!isAbsVal(v)) continue;
+      const recv = v as Abs;
+      if (recv.shape.k !== "obj" || seen.has(recv)) continue;
+      if (lookupObjAccessor(recv, fnName)?.get === undefined) continue;
+      seen.add(recv);
+      receivers.push(recv);
+    }
+    if (receivers.length === 0) return undefined;
+    const results: Abs[] = [];
+    for (const recv of receivers) {
+      try {
+        const r = $get(recv, fnName);
+        if (r.shape.k === "never") return neverAbs;
+        if (r.shape.k === "unknown" && !r.term) continue;
+        results.push(r);
+      } catch (e) {
+        if (isNudoThrow(e)) return neverAbs;
+      }
+    }
+    if (results.length === 0) return undefined;
+    return results.length === 1 ? results[0]! : results.reduce((acc, r) => joinAbs(acc, r));
+  } catch {
+    return undefined;
+  }
+}
+
+/** 入口 / case 见证求值：对象 getter 入口优先走 `$get`（不是 `$invoke`）。 */
+function objectGetterWitnessOf(
+  source: string,
+  filePath: string | undefined,
+  fnName: string,
+  opts: {
+    envNames?: string[];
+    mocks?: Record<string, Abs>;
+    loadModule?: AnalyzeLoadModule;
+    depKey?: string | null;
+  },
+): Abs | undefined {
+  if (!filePath) return undefined;
+  if (!objectAccessorGetterEntryOf(parseSource(source), fnName)) return undefined;
+  return evalObjectAccessorWitness(source, filePath, fnName, opts);
 }
 
 /**
@@ -1330,6 +1410,19 @@ export function evaluateCaseDirectives(
       let caseThrowLoc: SourceLocation | undefined;
 
       if (filePath) {
+        const caseArgsAbs = directive.argsAbs;
+        const getterAbs = objectGetterWitnessOf(source, filePath, fn.name, {
+          envNames,
+          mocks: mockSeedsToAbsMocks(seeds),
+          ...(loadModule ? { loadModule } : {}),
+          depKey: fnDepSeg,
+        });
+        if (getterAbs) {
+          caseAbs = getterAbs;
+          caseThrowsAbs = neverAbs;
+        }
+      }
+      if (filePath && !caseAbs) {
         const caseArgsAbs = directive.argsAbs;
         const evalFull = tryEvalCallFull(
           source,
@@ -1840,6 +1933,18 @@ export function evaluateEntryCase(env: UncachedCaseEnv, candidate: SynthCandidat
     setMayThrowCollector((e) => entryEffects.push(e));
     try {
       if (filePath) {
+        const getterAbs = objectGetterWitnessOf(source, filePath, candidate.analysis.name, {
+          envNames,
+          mocks: mockSeedsToAbsMocks(seeds),
+          ...(loadModule ? { loadModule } : {}),
+          depKey: fnDepSeg,
+        });
+        if (getterAbs) {
+          entryAbs = getterAbs;
+          entryThrowsAbs = makeAbsVal({ k: "never" }, undefined, undefined, "exact");
+        }
+      }
+      if (filePath && !entryAbs) {
         const evalEntryFull =
           tryEvalCallFull(
             source,

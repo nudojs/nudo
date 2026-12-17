@@ -30,6 +30,7 @@
 | [design/persistent-cache.md](./design/persistent-cache.md) | 持久化分析缓存（`.nudo/cache` / `~/.cache/nudo/deps`） | 摘要（L2 harvest 已落地） |
 | [design/cache-invalidation.md](./design/cache-invalidation.md) | 宿主缓存失效契约（进程内 session cache：内容指纹 / 子树指纹；非产品 API） | 摘要（设计契约 + 回归钉扎） |
 | [design/evaluation.md](./design/evaluation.md) | 求值引擎与集合语义（单引擎；ast-eval 已删除） | 摘要 |
+| [design/store-passing-evaluation.md](./design/store-passing-evaluation.md) | fork 臂隔离 / store-passing（事务堆）求值模型评估（结论 + 候选模型对比） | 评估（非现行实现） |
 | [design/generator-laziness.md](./design/generator-laziness.md) | 生成器体惰性语义（Bug 212：步骤 1–3 已落地，全量真挂起未闭合） | 摘要（部分落地） |
 | [design/directive-scope.md](./design/directive-scope.md) | 指令作用域与抽取单源契约（函数级指令绑定最近 Function） | 现行 |
 | [design/nan-finite-contracts.md](./design/nan-finite-contracts.md) | NaN 感知的契约词汇（`number().finite()`）与关系补集累积（issue #185） | 已实施（2026-11-14；残余见文末） |
@@ -52,7 +53,7 @@
 |------|------|
 | [design/plans/2026-09-19-close-remaining-dx-gaps.md](./design/plans/2026-09-19-close-remaining-dx-gaps.md) | **现行**：未闭环 `[~]` + Backlog；已交付任务不在此保留 evidence |
 | [design/plans/2026-11-09-abs-improvement-plan.md](./design/plans/2026-11-09-abs-improvement-plan.md) | **现行 backlog**（2026-11-14 生命周期清算，已交付正文删除）：开放 `ABS-16`③（worker 并行，触发条件在 §5）、`ABS-17`（写时复制，暂缓）；`ABS-13` 残余结案不做（需 CPS，见 §8）；`ABS-15` 已交付（提升规则门禁 + 键版本化）；`ABS-01`…`ABS-12` / `ABS-14` / `ABS-16`① / `ABS-18` 已交付，证据在测试 / changeset / git |
-| [design/plans/2026-11-15-bug-audit-fix-plan.md](./design/plans/2026-11-15-bug-audit-fix-plan.md) | **现行**：审计 34 条按根因归 8 组（D1–D8）的修复顺序与单一入口；D1（BUG-018）已交付，其余见 §1 状态 |
+| [design/plans/2026-11-15-bug-audit-fix-plan.md](./design/plans/2026-11-15-bug-audit-fix-plan.md) | **已交付**（34/34，见 §12）；保留为根因索引 |
 | [design/plans/2026-11-24-root-cause-eradication.md](./design/plans/2026-11-24-root-cause-eradication.md) | **现行**：语法→Abs→产品面三边界的单点化（Phase 0–4 已交付主体）；未闭环项见 §2（文本解析器仍服务文本型输入、裸泛型返回、LSP 本地符号面） |
 | [design/plans/2026-12-05-dts-authority-and-host-parity.md](./design/plans/2026-12-05-dts-authority-and-host-parity.md) | **现行**：审计 58 条开放条目的处置（Phase 5–7、10 已交付；Phase 8 实施中，CommandRender 部分已交付；Phase 9 门禁已接线：`host:parity` + face-matrix 扩充；未闭环项见 §6）；决策 D1 dts 权威切换（TS 输入以 tsc 声明发射为准）、D2 宿主同源、D3 内建名单数据驱动、D4 守卫降级单一路径；TS-only 的 7 条 dts 条目转 legacy-only |
 | [design/plans/2026-12-12-production-readiness-and-escape-hatch.md](./design/plans/2026-12-12-production-readiness-and-escape-hatch.md) | **现行**：生产就绪收敛（Phase 0 P0 止血、Phase 1 局部语法逃生舱、Phase 2 JS dts 通道纯化删 TS 表面胶水、Phase 3 env 数据驱动对账与校验器往返门禁、Phase 4 Fork 降级与准入验收） |
@@ -65,10 +66,14 @@
 | [check-real-packages.md](./check-real-packages.md) | 真实包扫描报告 | 报告 |
 | [feasibility-npm-package.md](./feasibility-npm-package.md) | 替换 TypeScript 可行性报告 | 报告 |
 | [versioning.md](./versioning.md) | 发布与 breaking 策略 | 现行 |
-| [reports/limits-resolved.md](./reports/limits-resolved.md) | 已解决限制归档（一行锚，自 design/limitations.md 迁出） | 报告 |
-| [reports/test-baseline-failures.json](./reports/test-baseline-failures.json) | 按宿主（`<platform>/<node major>`）固化的已知测试失败基线（`pnpm run test:baseline`） | 报告 |
-| [reports/large-file-profile.md](./reports/large-file-profile.md) | 超大单文件 analyze/check 基线 + directive-scan O(n²) 修复（2026-11-14） | 报告 |
-| [reports/env-coverage-baseline.md](./reports/env-coverage-baseline.md) | env 覆盖基线 | 报告 |
+| [reports/face-matrix-baseline.json](./reports/face-matrix-baseline.json) | 构造 × 面矩阵迁移棘轮（`pnpm run face:matrix`） | 报告 |
+| [reports/validator-roundtrip-baseline.json](./reports/validator-roundtrip-baseline.json) | 校验器往返门禁棘轮（`pnpm run validator:roundtrip`；12 语料族 / 726 checks / 0 分歧） | 报告 |
+
+本地生成、不入库的报告（`docs/reports/*` 其余条目与 `tmp/` 均被 gitignore）：
+`docs/reports/oss-perf-baseline.{json,md}`（`pnpm run benchmark:oss`）、
+`docs/reports/s1-perf-baseline*.{json,md}`（`pnpm run benchmark:s1` / `:real` / `:real:clean`，口径见 `benchmark/s1/README.md`）、
+`tmp/test-baseline-failures.json`（`pnpm run test:baseline`）、
+`tmp/reports/env-coverage-baseline.{json,md}`（`pnpm run coverage:env`）。
 
 ## 示例
 

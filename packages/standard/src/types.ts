@@ -57,6 +57,8 @@ export type StandardEntryReport = {
 
 export type StandardProjection = {
   code: string;
+  /** TypeScript declaration text matching the generated module (`.d.ts`). */
+  declaration: string;
   diagnostics: readonly StandardDiagnostic[];
   entries: readonly StandardEntryReport[];
 };
