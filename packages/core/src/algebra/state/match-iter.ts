@@ -13,6 +13,7 @@ import { getSlot } from "../objects.ts";
 import { NudoThrow } from "../diagnostics/nudo-throw.ts";
 import { noteHeapWrite } from "./heap-barrier.ts";
 import { HEAP_SIDE_ABSENT, registerHeapSideCodec } from "./heap-side-tables.ts";
+import { copyIterForkState, isIterForkDiverged } from "./iter-transaction.ts";
 
 const tables = new WeakMap<object, Abs[]>();
 
@@ -183,6 +184,7 @@ export function registerGenDrain(val: Abs, view: GenIterView): void {
 
 export function drainGenElements(a: Abs): Abs[] | undefined {
   fireGenTrigger(a);
+  if (isIterForkDiverged(a)) return undefined;
   const d = genDrainTables.get(a as object);
   return d ? d.drain() : undefined;
 }
@@ -190,6 +192,7 @@ export function drainGenElements(a: Abs): Abs[] | undefined {
 /** 消费视图整体读取（R1b）：drain 前后皆可读——exact 是构造期静态事实。 */
 export function genDrainViewOf(a: Abs): GenIterView | undefined {
   fireGenTrigger(a);
+  if (isIterForkDiverged(a)) return undefined;
   return genDrainTables.get(a as object);
 }
 
@@ -197,6 +200,7 @@ export function genDrainViewOf(a: Abs): GenIterView | undefined {
  *  live 视图读（解构 `const [a] = it` 在部分消费后取当前位元素）。 */
 export function peekGenElement(a: Abs, i: number): Abs | undefined {
   fireGenTrigger(a);
+  if (isIterForkDiverged(a)) return undefined;
   const d = genDrainTables.get(a as object);
   return d ? d.peek(i) : undefined;
 }
@@ -204,12 +208,14 @@ export function peekGenElement(a: Abs, i: number): Abs | undefined {
 /** 生成器对象消费位判定（$idx 分派） */
 export function hasGenView(a: Abs): boolean {
   fireGenTrigger(a);
+  if (isIterForkDiverged(a)) return false;
   return genDrainTables.has(a as object);
 }
 
 /** 消费位剩余快照（不推进）——$idx 抽象下标 join 用 */
 export function peekAllGenElements(a: Abs): Abs[] {
   fireGenTrigger(a);
+  if (isIterForkDiverged(a)) return [];
   const d = genDrainTables.get(a as object);
   return d ? d.peekAll() : [];
 }
@@ -341,6 +347,7 @@ export function proxyTrapOf(
 export function copyMatchIterTables(src: Abs, dst: Abs): void {
   const s = src as object;
   const d = dst as object;
+  copyIterForkState(src, dst);
   let noted = false;
   const mark = (): void => {
     if (noted) return;
@@ -501,6 +508,12 @@ export function replayGenDeferred(a: Abs): void {
 
 export function matchIterElements(a: Abs): Abs[] | undefined {
   fireGenTrigger(a);
+  // Fork-diverged iterators have unknown length and must behave like the
+  // unknown-length abstract sequence face: a falsy `null` (not `undefined`)
+  // makes length probes skip exact expansion while `matchIterElements(a) !==
+  // undefined` in userIteratorFn prevents driving the protocol as a user
+  // iterable (which would mutate cursor state during pure element probes).
+  if (isIterForkDiverged(a)) return null as unknown as undefined;
   if (a.shape.k === "obj" && a.shape.slots["@@iterator"]) {
     const ge = genIterTables.get(a as object);
     if (ge) return ge;

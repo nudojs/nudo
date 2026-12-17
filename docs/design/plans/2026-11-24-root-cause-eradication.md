@@ -614,6 +614,13 @@ C2 的收益是根除「未来新增的按值遍历器」这一类漏网点（Bu
   pack/unpack、generator capture/restore、setter 别名回收仍保留 full 写集 +
   alias 展开。残余：单层成员逻辑赋值 `||=`/`??=` 仍需类型窄化根槽；共享 import
   根成员写仍保留快照；见 `store-passing-evaluation.md` §1.3。
+  **Phase 4 评估（2026-12-17）**：词法绑定 cell 化暂缓（见
+  `store-passing-evaluation.md` §1.4.1）。**残余收口（2026-12-18）**：
+  OPAQUE 迭代器/生成器经 `iter-transaction.ts` fork 臂捕获/恢复/合并；
+  import 别名/形参共享模块值经顶层注入图写 observer 快照/恢复；宿主全局
+  prototype 写与懒身份缓存已差分修复；单层逻辑赋值改原地槽窄化、死表/死
+  选项清理与 analyze/emit 矩阵测试已落地。后续仅余 `pendingPromiseWaiters`、
+  `yield*`/用户迭代器 OPAQUE 残留与真实包 per-reason 统计。
   **新残余（仍 unsound / 不在本口径内）**：写外层**词法绑定**的动态被调
   （`let g = c ? set : other`）、`.bind`、经参数传递的回调、对象别名
   （`const p = o; p.set()` 且被调写闭包变量）、`this.set()`、多级成员链、

@@ -10,6 +10,7 @@ import { setPropFlags } from "../builtins/invariants.ts";
 import { ERROR_CTOR_NAMES } from "../diagnostics/error-names.ts";
 import { createScopedStateSlot } from "../collector-scope.ts";
 import { noteHeapWrite } from "./heap-barrier.ts";
+import { markHeapShared } from "./heap-birth.ts";
 import { HEAP_SIDE_ABSENT, registerHeapSideCodec } from "./heap-side-tables.ts";
 
 // 类值身份标记在 class-mark.ts（algebra 叶子）；此处 re-export 维持既有 import 面
@@ -513,6 +514,10 @@ export function fnProtoOf(fnAbs: Abs): Abs {
     // 原生是 []，缺标记则引擎发布 ["constructor"]）。
     setPropFlags(p, "constructor", { enumerable: false, writable: true, configurable: true });
     fnProtoObjs.add(p as object);
+    // 缓存对象跨臂恒同一身份：首次读若发生在 fork 臂内，出生序号会被当
+    // arm-private（跳过基线/回滚/合并）⇒ 臂内写泄漏到兄弟臂 / 基线。标记
+    // 共享后 heap transaction 始终按共享节点跟踪。
+    markHeapShared(p as object);
     fnProtos.set(fnAbs, p);
   }
   return p;

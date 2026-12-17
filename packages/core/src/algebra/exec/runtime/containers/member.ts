@@ -159,6 +159,7 @@ import { $call } from "../../call.ts";
 
 import { evalSumMembers, evalSumMembersInPlace } from "../sum-parts.ts";
 import { noteHeapWrite } from "../../../state/heap-barrier.ts";
+import { markHeapShared } from "../../../state/heap-birth.ts";
 import { HEAP_SIDE_ABSENT, registerHeapSideCodec } from "../../../state/heap-side-tables.ts";
 import { privateNameGuard, $setProto } from "./obj.ts";
 import { widenTupleToArr } from "./arr-make.ts";
@@ -166,6 +167,7 @@ import { $len } from "./len-op.ts";
 import { setMemberGetRuntime } from "./member-get-hook.ts";
 import { hostFnWriteTarget } from "./host-fn-write.ts";
 export { hostFnWriteTarget };
+import { isHostGlobalFn } from "../../host-global-fn.ts";
 import { invalidateLenTerm, tupleElementAt, tupleView } from "./tuple-view.ts";
 
 /**
@@ -368,21 +370,22 @@ function generatorProtoBrandOf(v: Function | Abs): Abs {
   if (p === undefined) {
     const rawNm = typeof v === "function" ? v.name : (v.shape as { name?: string }).name;
     const nm = typeof rawNm === "string" && rawNm ? rawNm : `anonymous${++genProtoSeq}`;
+    // 族 58 · Bug 4：%GeneratorPrototype% 协议面（next/return/throw）——
+    // 原生 `g.prototype.next` 是函数（node v26.10.0 实测），引擎此前折
+    // exact undefined（wrong-exact）。协议方法值由 exec/runtime/async.ts
+    // 的 generatorProtoProtocolMember 给出（该文件在本分片可改面内）；
+    // 槽标 **internal**——原生该方法在原型链上而非原型对象的自有键 ⇒
+    // hasOwnProperty / gOPN / 枚举面不可见（与原生一致）。
+    const inner = objOf({
+      next: { value: generatorProtoProtocolMember("next"), internal: true },
+      return: { value: generatorProtoProtocolMember("return"), internal: true },
+      throw: { value: generatorProtoProtocolMember("throw"), internal: true },
+    });
     p = abs(
       {
         k: "brand",
         name: `${nm}.generatorProto`,
-        // 族 58 · Bug 4：%GeneratorPrototype% 协议面（next/return/throw）——
-        // 原生 `g.prototype.next` 是函数（node v26.10.0 实测），引擎此前折
-        // exact undefined（wrong-exact）。协议方法值由 exec/runtime/async.ts
-        // 的 generatorProtoProtocolMember 给出（该文件在本分片可改面内）；
-        // 槽标 **internal**——原生该方法在原型链上而非原型对象的自有键 ⇒
-        // hasOwnProperty / gOPN / 枚举面不可见（与原生一致）。
-        shape: objOf({
-          next: { value: generatorProtoProtocolMember("next"), internal: true },
-          return: { value: generatorProtoProtocolMember("return"), internal: true },
-          throw: { value: generatorProtoProtocolMember("throw"), internal: true },
-        }),
+        shape: inner,
       },
       undefined,
       undefined,
@@ -392,6 +395,8 @@ function generatorProtoBrandOf(v: Function | Abs): Abs {
     // （next/return/throw 在 %GeneratorPrototype% 原型链上，internal 槽在
     // 自有面不可见）⇒ 固化成随值携带的空键集，不再只靠名后缀查表。
     p.facets = { protoOwnKeys: { strings: [] } };
+    markHeapShared(p as object);
+    markHeapShared(inner as object);
     genProtoByFn.set(v as object, p);
   }
   return p;
@@ -839,6 +844,7 @@ function classMethodValueAbs(
         : {}),
     }, { ctor: false }),
   );
+  markHeapShared(fn as object);
   byKey.set(memoKey, fn);
   return fn;
 }
@@ -2196,24 +2202,44 @@ function hasFnOwnKey(o: Abs, key: string): boolean {
  * 键域**只限 "prototype"**：其它键（`F.x = 1` 之类 expando）此前是 no-op，
  * 不在 Bug 205 范围内，不改（避免牵动无关用例）。
  */
-const hostFnFacades = new WeakMap<object, Abs>();
+/**
+ * 宿主全局函数（Array / Function / parseInt …）是进程级真实宿主对象：
+ * 写其 `prototype` 不得建 facade 槽或改宿主真值。
+ *
+ * 原生描述符（node 实测）：
+ * - 构造器（Array/Object/Function/Number/…）`prototype` 为
+ *   `{writable:false, configurable:false}` ⇒ strict 赋值 TypeError（sloppy 静默）；
+ * - 非构造器宿主函数（parseInt/isNaN/…）无自有 `prototype` ⇒ 原生在可扩展时
+ *   新建自有属性，sealed/nonext/frozen 下 TypeError。引擎不承载宿主全局用户
+ *   槽（跨分析共享身份）⇒ 可扩展时保持 no-op（不建 facade、不写宿主对象）。
+ */
+function hostGlobalPrototypeSet(hostFn: Function, value: Abs): Abs {
+  const facade = asAbsVal(hostFn);
+  const st = extStateOf(facade);
+  if (st === "frozen") throwStrictWrite();
+  const desc = Object.getOwnPropertyDescriptor(hostFn, "prototype");
+  if (desc !== undefined) {
+    if (desc.writable === false) throwStrictWrite();
+    // 可写宿主全局原型（setTimeout 等）：不得改宿主对象；值域保守原样返回。
+    return hostFn as unknown as Abs;
+  }
+  if (st === "sealed" || st === "nonext") throwStrictWrite();
+  void value;
+  return hostFn as unknown as Abs;
+}
 
-function hostFnFacadeOf(hostFn: Function): Abs {
+/** 用户函数声明 / 函数表达式的 prototype 写：落进稳定 facade 的 "prototype"
+ * 槽（就地，绑定保持宿主函数身份；fork 臂经 heap transaction 回滚/合并
+ * facade 槽）。冻结 / 只读标志门由调用方（setHostMember）先行处置。 */
+function hostFnPrototypeSet(hostFn: Function, value: Abs): Abs {
+  if (isHostGlobalFn(hostFn)) return hostGlobalPrototypeSet(hostFn, value);
   const facade = asAbsVal(hostFn);
   if (facade.shape.k !== "fn") return facade;
-  hostFnFacades.set(hostFn as object, facade);
   if (!facade.shape.slots) {
     noteHeapWrite(facade);
     facade.shape = { ...facade.shape, slots: {} };
     userFnSlots.add(facade);
   }
-  return facade;
-}
-
-/** 宿主函数的 prototype 写：落进稳定 facade 的 "prototype" 槽（就地，
- * 绑定保持宿主函数身份；fork 臂经 heap transaction 回滚/合并 facade 槽）。 */
-function hostFnPrototypeSet(hostFn: Function, value: Abs): Abs {
-  const facade = hostFnFacadeOf(hostFn);
   const slots = facade.shape.k === "fn" ? facade.shape.slots : undefined;
   if (slots) {
     noteHeapWrite(facade);
@@ -2314,22 +2340,22 @@ function setHostMember({ o, key, value, opts }: SetCtx): HostSetResult {
   // 非 Abs 目标 fail-closed 返回原接收者（调用点 `root = $set(root, …)` 重绑
   // 为自赋值 no-op），禁止读 .shape 炸宿主 TypeError（$get 同口径）
   if (!isAbsLike(o)) {
-    // Bug 205：宿主函数（转译的函数声明）不是 Abs——写落稳定 facade
-    // （prototype / expando 槽）并返回 facade Abs（调用点根绑定重绑到它，
-    // 类型面 / 静态继承 / dts 可见）。fork 臂内 facade 经 heap transaction
-    // 基线/回滚/合并隔离（markHeapShared 稳定门面不会被视为 arm-private）。
-    if (typeof o === "function" && key === "prototype") {
-      return { hit: true, value: hostFnPrototypeSet(o as Function, value) };
-    }
-    // Bug 291 顺带：宿主函数（转译的**函数声明**）的**任意键**写也要过
-    // 不变性门——原生 `Object.freeze(f); f.x = 1` 在 strict 下定抛 TypeError
-    // （函数亦是不可扩展对象）；此前非 prototype 键直接 no-op ⇒ 冻结的
-    // 函数声明仍可加新键（**假冻结**）。facade 取 asAbsVal 的**稳定门面**
-    // （同一宿主函数恒同一 Abs ⇒ extState / flags 跨调用可见）。
     if (typeof o === "function") {
+      // 宿主函数（转译的函数声明 / 宿主全局）的不变性门：frozen 全写
+      // TypeError；sealed/nonext 仅新键 TypeError（原生 user function 的
+      // prototype 是既有 writable 自有属性 ⇒ sealed/nonext 下可写）。
       const facade = asAbsVal(o as Function);
       const st = extStateOf(facade);
       if (st === "frozen") throwStrictWrite();
+      if (key === "prototype") {
+        // 宿主全局构造器（Array/Function/…）的 prototype 不可写：原生
+        // strict TypeError；此前误建 facade 槽 ⇒ 写「成功」+ 污染共享门面。
+        if (isHostGlobalFn(o)) {
+          return { hit: true, value: hostGlobalPrototypeSet(o as Function, value) };
+        }
+        if (getPropFlags(facade)?.get("prototype")?.writable === false) throwStrictWrite();
+        return { hit: true, value: hostFnPrototypeSet(o as Function, value) };
+      }
       if ((st === "sealed" || st === "nonext") && !hasFnOwnKey(facade, key)) {
         throwStrictWrite();
       }

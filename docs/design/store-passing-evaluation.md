@@ -1,7 +1,7 @@
 # Store-passing / 事务堆求值模型评估（fork 臂隔离）
 
-> 状态：**评估结论 + 模型 B Phase 0–3 已落地（2026-12-17）**；**不是**经典全量
-> store-passing 重写，Phase 4 未做，不改 `kernel-merge.md` 的单引擎纪律。
+> 状态：**评估结论 + 模型 B Phase 0–3 已落地（2026-12-17）；§1.4.2 残余 P0/P1/P2 已修（2026-12-18）；Phase 4 词法绑定 cell 化评估为暂缓（见 §1.4）**；**不是**经典全量
+> store-passing 重写，不改 `kernel-merge.md` 的单引擎纪律。
 > 关联：[`kernel-merge.md`](./kernel-merge.md)、[`evaluation.md`](./evaluation.md)、
 > [`limitations.md`](./limitations.md)、[`heap-write-inventory.md`](./heap-write-inventory.md)、
 > [`plans/2026-12-05-dts-authority-and-host-parity.md`](./plans/2026-12-05-dts-authority-and-host-parity.md)
@@ -40,7 +40,7 @@
 
 **落地范围**：fork/switch 臂内非词法堆变异的事务隔离（模型 B 的 Phase 0/1）。
 词法绑定的静态 snapshot/join 原样保留；不是全量 store-passing，Phase 2/3
-见 §1.2 / §1.3，Phase 4 未做。
+见 §1.2 / §1.3；Phase 4 评估见 §1.4。
 
 ### API 与数据流
 
@@ -304,7 +304,75 @@ capture/restore、setter 别名回收仍用 full 写集。值面/门禁/诊断�
   - 循环 pack/unpack、generator capture/restore、setter aliasNames 仍 full 写集
     + alias 展开（它们需要退出 join/时间轴快照），未强改；`$copy` 兼容 API 保留。
   - `analyze-strip` 与发射端为**分层同源**（full 保堆副作用 / lexical 定槽），
-    不是单一写集；侧表覆盖（§1.1）与写屏障审计仍是报告型；Phase 4 未做。
+    不是单一写集；侧表覆盖（§1.1）与写屏障审计仍是报告型；Phase 4 评估暂缓（§1.4）。
+
+## 1.4 Phase 4 词法绑定 cell 化评估与残余边界处理（2026-12-17）
+
+### 1.4.1 结论：**暂缓（NO for now）**
+
+Phase 4（把闭包可变绑定迁入显式 env/cell）**当前不做**。主要依据：
+
+- **改写面是全转译器级**：声明（`let/const/var`、var 提升）、参数/解构/默认值、
+  函数与类声明/表达式、catch、for/for-of/for-in（每轮 let cell）、import/live
+  binding、`this`/`arguments` 槽、解构写回都要改成 cell 读写；读点集中
+  `expr/atom.ts`、调用位 `expr/call.ts`、成员根 `member-path.ts`，写点分散
+  `expr/assignment.ts`、`expr/operators.ts`、`emit.ts`、`loop-stmt.ts`、
+  `try-stmt.ts`、`statement.ts`、`class-emit.ts`、`expr/object.ts`。不是局部补丁。
+- **事务可复用但成本落在所有路径**：若 cell 用稳定 Abs 对象，可复用
+  `noteHeapWrite` / heap transaction baseline/rollback/`joinAbs`；但每次读从宿主
+  裸变量变成对象/helper 间接访问，每次写要过屏障；且 arm 内首次创建的 cell 有
+  `birth > startSeq` 会被当 arm-private，逃逸闭包 env/cells 不在 `$copy` 的 Abs
+  图内——这是 cell 化新增的 soundness 边界，不能直接删掉 fail-closed。
+- **直接 `eval` 仍无法由 cell 化消除**：`eval` 目前未编译、直接折 `unknown`；
+  `fork-dynamic-callee:eval` 仍需保留，除非做 env/cell 解释器。
+- **真实收益缺少证据**：仓库中 `fork-dynamic-callee` / `fork-callee-shadowed` /
+  `fork-callee-budget` 只出现在 throw 点、定向单测、差分语料注释和文档；现有
+  `docs/check-real-packages.md`（10 包 / 61 文件）汇总 0 error / 6 warning 且无逐条
+  reason 明细，OSS 12 包记录的 31 条告警也未按 reason 归档。当前局部降级为
+  `unknown` + warning，已属 sound fail-closed，优先修下面已确认的 wrong-exact
+  残余比全局去静态写集更有价值。
+
+**重新评估触发条件**（任一满足再开 Phase 4）：
+
+1. 对真实包/差分语料按 reason 统计后，确认 `fork-dynamic-callee` /
+   `fork-callee-shadowed` / `fork-callee-budget` 命中导致关键入口持续 `unknown`，
+   且无法用访问器/局部静态收窄低成本解决；
+2. 需要统一动态环境（direct eval 等）或要把 loop pack/unpack、generator
+   capture/restore 的快照协议整体迁到 env/cell；
+3. 单点 cell 原型（仅捕获可变 `let/var`，稳定 Abs cell + `noteHeapWrite`）通过
+   native 差分、逃逸闭包/arm 内新建 cell 语义测试，且 `bench-fork`/OSS 性能与
+   内存无不可接受回归。
+
+**最小验证路线（先于正式 Phase 4）**：① 加 per-reason 诊断计数脚本（不改变
+求值）；② 用一个 flag 做“单函数捕获 `let` + cell”原型（`$cellNew/Get/Set`），
+覆盖嵌套 fork/switch、loop 每轮 cell、escape 闭包、`copyEscapedForkArm`；③ 跑
+差分语料与基准，若不能覆盖所有捕获可变绑定则保留 fail-closed，不删现有检查。
+与 Phase 3 残余关系：单层 `o.a ||=`/`??=` 根槽可独立用 `inPlace` 窄化去掉；共享
+import 根深拷贝不会自动消失；loop/generator/setter full 写集需重构运行时协议，
+不是 cell 化自动收益。
+
+### 1.4.2 残余边界评估与处理顺序
+
+以下按已复现证据分级（2026-12-17 只读探针；未改仓库代码）：
+
+| 级别 | 残余/边界 | 证据与现状 | 处理建议 |
+|---|---|---|---|
+| **P0（已修，2026-12-18）** | Fork 臂内消费共享迭代器/生成器的 OPAQUE 闭包状态 | `function* g(){yield 1;yield 2;} const it=g(); if(c){it.next();} return it.next().value;` 引擎给 `2 #exact`（native `1 | 2`）；`[10,20].values()` 同形态给 `20 #exact`（native `10 | 20`）。`heap-write-inventory.md` §4 已知 `GenIterView`/`genReplay`/`genTrigger`、`genSuspendTables`、`error/iterator` 闭包等只按引用捕获。 | **下一内核优先项**：把迭代器/生成器消费状态（游标/remaining `restTables`/`pendingPromiseWaiters`）建模为可事务 Abs 或注册带写屏障的 side table；若暂不能全量，至少在 fork 臂内检测共享迭代器消费并 fail-closed；补 native 差分测试。 |
+| **P1（已修，2026-12-18）** | 注入模块值经本地别名/形参间接成员写 | 直接 `import { box }` 根写因 `forkMemberRootNames` 深拷贝保持 `box` 初始 `{note:"init"}`；别名 `const p=box; if(c) p.meta.note="A"` 或 `function w(t){t.meta.note="A"}` 后 `box.meta.note` 被原地 join 成 `"A" \| "init"`（跨 run 污染共享单例）。 | 将 import 绑定名的别名/参数传递闭包纳入 fork 根写集（静态别名解析）或让 heap transaction 对 `isInjectedModuleValue` 目标做 detach/避免原地 commit；补 direct/alias/param/callback 回归。 |
+| **P1（已修，2026-12-18）** | 宿主全局函数 `prototype` 写与宿主对象写 | 探针 `Array.prototype = {x:1}; return 1` 当前返回 `1 #exact` / `throws never`（原生 ESM strict 对不可写 `prototype` 应抛 TypeError；需确认严格模式口径）。`setHostMember` 对 `key === "prototype"` 在 `isHostGlobalFn` 判断前直接走 `hostFnPrototypeSet`；宿主全局 facade 为进程级缓存。 | 加 native 差分测试（`Array/Error.prototype`、宿主对象跨 run）；在 `hostFnPrototypeSet` 前先判 `isHostGlobalFn` 并按属性描述符 fail-closed/抛 TypeError；非词法宿主对象按 env/import 共享值审计。 |
+| **P1（已修，2026-12-18）** | 未注册懒身份缓存 / OPAQUE 侧表 | `fnProtos`/`protoBrandByIdentity`/`genProtoByFn`/`classMethodValues` 首次在 arm 内创建 Abs 后写进全局 WeakMap（birth > startSeq 跳过事务）；`genSuspendTables`、`pendingPromiseWaiters`、`error/iterator` 迭代器游标无 codec；`heap-write-inventory.md` §4 已列。 | 先补 fork 臂内首访/消费差分测试；修复优先：注册 codec/写屏障，或 arm 内不持久化懒缓存；无法事务化的状态在 fork 臂越界消费时 fail-closed。 |
+| **P2（已修，2026-12-18）** | 单层 `o.a ||= x` / `o.a ??= x` 显式根槽 | `assignment.ts` 保留臂仍 `extraBindingNames: [rootName]` 并重绑根；`narrow.ts` 已有 `$removeMemberNullish/Falsy(..., true)` 原地路径（`predicates-typeguard.ts` 已用）。 | 改为 `keepOf` 原地窄化并去掉根槽；补 `const/let/param/this` 根、抽象臂 join、alias 可见性、无 `__fk0_o` 发射断言；低风险。 |
+| **P2（已修，2026-12-18）** | `hostFnFacades` 死表、analyze/emit 分层防漂移 | `member.ts` 的 `hostFnFacades` 只写不读（实际缓存是 `hostFnAbsCache`）；`analyze-strip` 顶层 `if` full 保留堆副作用 vs emit lexical 定槽是有意分层。 | 删死表；加“if 堆写/词法写/被调写 + 顶层 for/while”矩阵测试和注释，不改行为。 |
+| **接受（保留/记录）** | 直接 import 根深拷贝快照、loop/generator/setter full 写集 + `$copy`、`$copy` 公共 API、低风险 side table（`symbolMeta`/`domainShared`/`live*`/`builtinCtorByAbs`）、报告型写点扫描器 | Phase 2/3 语义理由：共享注入模块值不能原地 commit；循环/生成器需要退出 join/时间轴历史状态；`$copy` 仍被 escape/unpack/restore/arg snapshot 依赖。 | 不强行收窄；在代码/文档固定理由，后续新增写点按 `heap-write-inventory.md` §7 补 `noteHeapWrite`/`noteHeapBorn`/codec。 |
+
+**2026-12-18 处理结果**：
+
+- **P0 迭代器/生成器**：新增 `state/iter-transaction.ts`（fork/arm 栈、touch 前基线捕获/恢复、分歧合并、opaque 元素域），在 `$fork`/`$switch` 臂生命周期接线；generator eager/live、Array/Map/Set 迭代器、惰性 `map/filter/take/drop`、`.return()/.throw()`、嵌套 fork 与 deferred effects 均加 native 差分回归（`iter-fork-isolation.test.ts`）。悬停 host-generator 不可回滚时 fail-closed；`pendingPromiseWaiters` 及 `yield*` 分歧后的 unknown-length 表示仍是明确残余。
+- **P1 注入模块别名/形参**：`markInjectedModuleValue` 递归标记导出图；顶层 `callTranspiledExportFull` 用 heap write observer 对首次被写的注入节点做基线快照，调用结束（含抛错）原地恢复，结果若仍引用注入图则在恢复前 `$copy`。别名 / 形参 / 回调在同一调用内共享对象图，跨分析恢复初始基线；未采用易导致 const 初始化 RHS TDZ 的“全部根扩张”静态方案。残余：模块顶层求值期直接写依赖导出图不在该顶层守卫内。
+- **P1 宿主全局 prototype / 懒缓存**：`Array/Function/...` 宿主构造器 `prototype` 按原生不可写描述符抛 strict TypeError（sloppy 静默），不再建 facade；`fnProtos`/`protoBrandByIdentity`/`protoBrandForSpec`/`genProtoByFn`/`classMethodValues` 首次 arm 内物化时 `markHeapShared` 纳入事务，`hostFnFacades` 死表删除。
+- **P2 逻辑赋值 / 分层**：单层 `o.a ||= x` / `o.a ??= x` 保留臂改 `$removeMemberFalsy/Nullish(..., true)` 原地槽窄化，无根槽/`extraBindingNames`；`narrow.ts` 修 sum 维持原地成员更新；新增 analyze/emit 矩阵测试；删 `short-circuit` 的 `extraBindingNames` 死选项。
+
+**后续顺序**：Phase 4 仍暂缓；剩余工作是把 `pendingPromiseWaiters`、`yield*`/用户迭代器 OPAQUE 状态与 `heap-write-inventory.md` 报告中未注册侧表继续按同一 iter/heap 事务协议迁移，并补真实包 per-reason 诊断统计。
 
 ## 2. 现状结构压力（为什么不是小补丁）
 
@@ -469,11 +537,14 @@ collection overlay 对齐；回归见 `fork-heap-isolation.test.ts` / `heap-tran
 - 更新 `limitations.md` / 根因计划 / 本文档状态与残余；保留旧测试作为回归锚并
   校准过时断言；新增 `fork-lexical-write-set.test.ts`。残余：单层成员逻辑
   赋值 `||=`/`??=` 仍需类型窄化根槽、共享 import 根成员写保留绑定快照、循环/
-  生成器/setter 仍 full。Phase 4 未做。
+  生成器/setter 仍 full。Phase 4 评估暂缓（§1.4）。
 
-**Phase 4（可选，仅当 Phase 1–3 证明需要）· 词法绑定 store cell 化** — **未做**
-- 将闭包可变绑定 cell 化（env map），消除 `fork-callee-shadowed`/`fork-dynamic-callee`
-  并对齐经典 store-passing；这是最后一步，不是前置条件。
+**Phase 4（可选，仅当 Phase 1–3 证明需要）· 词法绑定 store cell 化** — **评估结论：暂缓（2026-12-17；详见 §1.4）**
+- 暂缓依据：全局绑定读/写/声明/参数/循环/生成器/import 改写面大；cell 读间接化
+  与写屏障成本落在所有路径；arm 内新建 cell 与逃逸闭包 env 是新的 soundness 边界；
+  直接 `eval` 仍无法消除；现有真实包报告没有按 reason 的 fork 动态被调命中证据。
+- 触发条件、最小 flag 原型（仅捕获可变绑定 cell + `noteHeapWrite`）与验收见 §1.4.1；
+  先处理 §1.4.2 的 P0/P1 残余，再评估是否启动 Phase 4。
 
 ## 6. 结论与建议
 
@@ -484,5 +555,5 @@ collection overlay 对齐；回归见 `fork-heap-isolation.test.ts` / `heap-tran
   overlay 的设计，并和 ABS-17 `$copy` 优化天然合流。
 - Phase 0–1（写屏障 + fork 臂事务）、Phase 2（fork/switch 浅引用 + 循环/
   生成器惰性 COW）与 Phase 3（静态写集收窄到词法闭包绑定）已落地，用定向回归
-  证明零 wrong-exact；Phase 4（可选词法绑定 cell 化）未做；若后续性能/Side-table
-  限制突破，再评估 Phase 4 的完整 store-passing。
+  证明零 wrong-exact；Phase 4（可选词法绑定 cell 化）评估为**暂缓**（§1.4），
+  优先处理已复现的 OPAQUE 迭代器/生成器状态、import 别名共享值等残余后再重评。

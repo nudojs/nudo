@@ -90,6 +90,10 @@ import { sourceHasCjsExports, sourceHasEsmSyntax, sourceIsStrict } from "../form
 import { NudoThrow, isNudoThrow } from "../diagnostics/nudo-throw.ts";
 import { isNudoReturn, runWithLoopExits, takeLoopExits, takeThrowExits } from "../state/exit-stacks.ts";
 import { $isForkExit } from "./runtime/control.ts";
+import {
+  absGraphReachesInjected,
+  runWithInjectedModuleIsolation,
+} from "./runtime/heap-transaction.ts";
 import { asAbsVal, withNewTargetReset } from "../state/runtime-state.ts";
 import { $call } from "./call.ts";
 import { $invoke } from "./class/invoke.ts";
@@ -1484,7 +1488,17 @@ export function callTranspiledExportFull(
   // 本次调用期间发生的模块级变异要由**调用方**出口的 refresh 重读进绑定。
   noteModuleEntry();
   try {
-    return callTranspiledExportFullBody(exports, name, args, opts);
+    return runWithInjectedModuleIsolation(() => {
+      let result = callTranspiledExportFullBody(exports, name, args, opts);
+      // Result may alias the injected module graph that will be restored at
+      // session end: copy it while the post-analysis (possibly joined) state
+      // is visible so return values keep this call's state without mutating
+      // the shared baseline.
+      if (isAbsLike(result.result) && absGraphReachesInjected(result.result)) {
+        result = { ...result, result: $copy(result.result) };
+      }
+      return result;
+    });
   } finally {
     noteModuleEntry();
   }

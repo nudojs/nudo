@@ -22,7 +22,12 @@ import {
   noteHeapBorn,
   resetHeapBirthForTest,
 } from "../../state/heap-birth.ts";
-import { setHeapWriteHandler, type HeapWriteTarget } from "../../state/heap-barrier.ts";
+import {
+  addHeapWriteObserver,
+  noteHeapWrite,
+  setHeapWriteHandler,
+  type HeapWriteTarget,
+} from "../../state/heap-barrier.ts";
 import { $copy, registerLiveSnapshotCopy } from "./containers/obj.ts";
 import { isInjectedModuleValue } from "../../diagnostics/module-init.ts";
 import {
@@ -31,7 +36,6 @@ import {
   restoreHeapSide,
   type HeapSideState,
 } from "../../state/heap-side-tables.ts";
-import { noteHeapWrite } from "../../state/heap-barrier.ts";
 
 // Side-table codecs register at module load (registration lives in owners).
 import "../../accessors.ts";
@@ -440,13 +444,42 @@ export function $snap(a: Abs, memo?: WeakMap<object, Abs>): Abs {
 // pre-Phase-2 isolation semantics for imported values).
 const injectedForkBaselines = new WeakSet<object>();
 
+/** 对象图是否可达注入模块值（局部包装 `{ a: box }` / 嵌套容器写也须隔离：
+ * 只按根本身是否带标记会漏掉包装层，臂写会经共享子对象污染模块图）。只在
+ * 根未带标记时走（快照根必须已在 forkMemberRootNames 里，范围受限）。 */
+export function absGraphReachesInjected(a: Abs): boolean {
+  return graphReachesInjected(a);
+}
+
+function graphReachesInjected(a: Abs): boolean {
+  const seen = new Set<object>();
+  const stack: Abs[] = [a];
+  while (stack.length > 0) {
+    const cur = stack.pop()!;
+    if (!isAbsLike(cur)) continue;
+    const id = cur as object;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    if (isInjectedModuleValue(cur)) return true;
+    if (isLeafShape(cur.shape.k)) continue;
+    eachMutableChild(cur, (child) => {
+      if (!isAbsLike(child) || isLeafShape(child.shape.k)) return;
+      if (!seen.has(child as object)) stack.push(child);
+    });
+  }
+  return false;
+}
+
 export function $forkBaseline(a: Abs, memo?: WeakMap<object, Abs>): Abs {
   if (!isAbsLike(a)) return a;
   if (isLeafShape(a.shape.k)) return a;
-  if (!isInjectedModuleValue(a)) return a;
+  if (!isInjectedModuleValue(a) && !graphReachesInjected(a)) return a;
   const m = memo ?? new WeakMap<object, Abs>();
   const hit = m.get(a as object);
-  if (hit) return hit;
+  if (hit) {
+    injectedForkBaselines.add(hit as object);
+    return hit;
+  }
   const copy = $copy(a, m);
   injectedForkBaselines.add(copy as object);
   return copy;
@@ -921,6 +954,53 @@ export function endHeapFork(): void {
   mergeForkFrame(frame);
 }
 
+/**
+ * 顶层导出调用期间的注入模块值隔离：
+ * 依赖模块导出的稳定 Abs 图由多次分析共享；fork 臂事务与普通堆写只负责
+ * 本次调用的前后一致性，若把臂终态/普通写留在共享图上，会污染后续函数分析
+ * （尤其经别名 / 形参 / 回调传入时，它们不在词法 import 根快照集里）。
+ *
+ * 在宿主入口最外层用 write observer 记录每个首次被写的注入节点基线快照，
+ * 调用结束（含抛错）原地恢复；单次分析内的别名/形参/回调看到同一对象图，
+ * 跨分析/跨函数模块表仍回到初始态。嵌套导出调用共享同一外层快照。
+ */
+let injectedIsolationDepth = 0;
+let injectedSnapshots: Map<Abs, TargetSnapshot> | null = null;
+
+function observeInjectedWrite(target: HeapWriteTarget): void {
+  if (injectedSnapshots === null) return;
+  const a = target as unknown as Abs;
+  if (!isAbsLike(a) || !isInjectedModuleValue(a)) return;
+  if (injectedSnapshots.has(a)) return;
+  // 写入发生在 arm 事务 / 普通 `$set` 之前；记录首次写的基线视图。
+  injectedSnapshots.set(a, snapshotTarget(a));
+}
+
+export function runWithInjectedModuleIsolation<T>(fn: () => T): T {
+  if (injectedIsolationDepth > 0) {
+    injectedIsolationDepth++;
+    try {
+      return fn();
+    } finally {
+      injectedIsolationDepth--;
+    }
+  }
+  injectedIsolationDepth = 1;
+  const snapshots = new Map<Abs, TargetSnapshot>();
+  injectedSnapshots = snapshots;
+  const dispose = addHeapWriteObserver(observeInjectedWrite);
+  let result: T | undefined;
+  try {
+    result = fn();
+  } finally {
+    dispose();
+    injectedIsolationDepth = 0;
+    injectedSnapshots = null;
+    for (const [target, snap] of snapshots) restoreTarget(target, snap);
+  }
+  return result as T;
+}
+
 export function resetHeapTransactionForTest(): void {
   forkStack.length = 0;
   armStack.length = 0;
@@ -928,6 +1008,8 @@ export function resetHeapTransactionForTest(): void {
   groupByMemo = new WeakMap();
   pendingBySnap = new WeakMap();
   materializingSnapshots = false;
+  injectedIsolationDepth = 0;
+  injectedSnapshots = null;
   setHeapWriteHandler(null);
   resetHeapBirthForTest();
 }

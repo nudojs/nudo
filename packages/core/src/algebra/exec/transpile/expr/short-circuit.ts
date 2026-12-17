@@ -109,8 +109,6 @@ export function transpileShortCircuitExpr(opts: TranspileOptions, parts: {
   consOf?: (leftRef: string) => string;
   /** alt 臂表达式（`??` 用 `$removeNullish(left)`）——入参是左操作数的绑定名；优先于 altSrc */
   altOf?: (leftRef: string) => string;
-  /** 额外的 fork 绑定名（保留臂做类型面根重绑时需走 fork 绑定-join 协议收口） */
-  extraBindingNames?: string[];
   /** nullish 守卫（issue #97 / #118 v3 多名）：指定臂内以 remove 串影子重绑各守卫名 */
   narrowGuards?: readonly NullishGuard[];
   /** typeof 类型守卫（Bug 23）：两臂分别绑匹配成员 / 补集 */
@@ -156,8 +154,7 @@ export function transpileShortCircuitExpr(opts: TranspileOptions, parts: {
   const branchNames = new Set<string>(alwaysNames);
   for (const d of consEmits) for (const id of d.names) branchNames.add(id);
   for (const d of altEmits) for (const id of d.names) branchNames.add(id);
-  // 显式类型面根重绑（成员逻辑赋值保留臂）需要绑定-join 收口。
-  for (const n of parts.extraBindingNames ?? []) branchNames.add(n);
+  // 保留臂的类型面窄化已走原地槽（assignment.ts），不再需要额外根重绑名。
   const names = [...branchNames];
   // 臂内不可追踪被调可能写本边界捕获的绑定（快照只覆盖 names）⇒ 局部降级。
   assertForkDynamicWritesSafe([...consEmits, ...altEmits], names, opts);

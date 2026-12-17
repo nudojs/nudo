@@ -114,6 +114,10 @@ function arrayLiveEntries(
   };
   const projectedFrom = (l: Abs[], from: number): Abs[] =>
     l.slice(from).map((v, k) => project(v, from + k));
+  const stateOf = (raw: unknown): number => {
+    const i = (raw as { i?: unknown } | undefined)?.i;
+    return typeof i === "number" && Number.isFinite(i) ? i : 0;
+  };
   const live: CollectionLiveEntries = {
     take: (): Abs | undefined => {
       const l = list();
@@ -130,6 +134,17 @@ function arrayLiveEntries(
       return out;
     },
     rest: (): Abs[] => projectedFrom(list(), state.i),
+    captureState: (): unknown => ({ i: state.i }),
+    restoreState: (raw: unknown): void => {
+      state.i = stateOf(raw);
+    },
+    equalState: (a: unknown, b: unknown): boolean => stateOf(a) === stateOf(b),
+    restState: (raw: unknown): Abs[] => projectedFrom(list(), stateOf(raw)),
+    peekState: (raw: unknown): Abs | undefined => {
+      const l = list();
+      const i = stateOf(raw);
+      return i < l.length ? project(l[i]!, i) : undefined;
+    },
   };
   return { live };
 }

@@ -12,6 +12,7 @@ import { OBJECT_PROTO_NAMES } from "../object-proto-names.ts";
 import { absFunction } from "../abs-fn.ts";
 import { setPropFlags } from "./invariants.ts";
 import { protoBrandOwnStringKeys } from "../state/brand-tables.ts";
+import { markHeapShared } from "../state/heap-birth.ts";
 
 const builtinCtorByName = new Map<string, Abs>();
 const builtinCtorByAbs = new WeakMap<object, string>();
@@ -19,13 +20,16 @@ const builtinCtorByAbs = new WeakMap<object, string>();
 export function builtinCtorAbs(name: string): Abs {
   let a = builtinCtorByName.get(name);
   if (!a) {
+    const inner = objOf({ name: { value: strLit(name) } });
     a = abs(
-      { k: "brand", name, shape: objOf({ name: { value: strLit(name) } }) },
+      { k: "brand", name, shape: inner },
       undefined,
       undefined,
       "exact",
     );
     markClassValue(a as object, name);
+    markHeapShared(a as object);
+    markHeapShared(inner as object);
     builtinCtorByName.set(name, a);
     builtinCtorByAbs.set(a as object, name);
   }
@@ -147,6 +151,7 @@ let functionProtoCache: Abs | undefined;
 export function functionProtoAbs(): Abs {
   if (!functionProtoCache) {
     functionProtoCache = absFunction([], { body: noBody }, { ctor: false });
+    markHeapShared(functionProtoCache as object);
   }
   return functionProtoCache;
 }
@@ -235,6 +240,7 @@ function makeProtoBrand(ctorName: string, spec?: EvalClassSpec): Abs {
     slots.message = { value: strLit("") };
   }
   const inner = objOf(slots);
+  markHeapShared(inner as object);
   const a = abs(
     {
       k: "brand",
@@ -276,6 +282,9 @@ function makeProtoBrand(ctorName: string, spec?: EvalClassSpec): Abs {
     setPropFlags(a, "name", { enumerable: false, writable: true, configurable: true });
     setPropFlags(a, "message", { enumerable: false, writable: true, configurable: true });
   }
+  // 按名 / 按规格身份驻留的原型对象：首次物化在 arm 内也必须参与 heap
+  // transaction 的基线/回滚/合并（否则臂写泄漏到兄弟臂与基线缓存）。
+  markHeapShared(a as object);
   return a;
 }
 
@@ -468,11 +477,12 @@ let objectProtoSingleton: Abs | undefined;
  *  带 constructor 槽（不可枚举）供 `.constructor` / `.constructor.name` 链折叠。 */
 export function objectProtoBrand(): Abs {
   if (!objectProtoSingleton) {
+    const inner = objOf({ constructor: { value: builtinCtorAbs("Object") } });
     const a = abs(
       {
         k: "brand",
         name: "Object.prototype",
-        shape: objOf({ constructor: { value: builtinCtorAbs("Object") } }),
+        shape: inner,
       },
       undefined,
       undefined,
@@ -482,6 +492,8 @@ export function objectProtoBrand(): Abs {
     // A10：Object.prototype 走本单例（不经 protoBrandAbs 主体），同样挂键集。
     const carried = hostProtoOwnKeys("Object");
     if (carried) a.facets = { ...(a.facets ?? {}), protoOwnKeys: carried };
+    markHeapShared(a as object);
+    markHeapShared(inner as object);
     objectProtoSingleton = a;
   }
   return objectProtoSingleton;

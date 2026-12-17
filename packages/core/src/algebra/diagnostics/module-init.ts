@@ -25,10 +25,96 @@ import { createScopedSlot } from "../collector-scope.ts";
 /** 依赖模块提供的值（函数 / Abs fn 等）身份（单调标记） */
 const injectedModuleValues = new WeakSet<object>();
 
-/** 标记一个从模块导出表读出的值（基本量无需标记：调用位只认可调用者） */
+/**
+ * 标记一个从模块导出表读出的值，并递归标出其可达的 Abs 对象图（基本量
+ * 无需标记：调用位只认可调用者）。
+ *
+ * 嵌套值也必须带标记：`const m = box.meta; if (c) m.note = "A"` 的快照
+ * 根是 m（不是 box）；`$forkBaseline` 只有对带标记的 Abs 才深拷贝，漏标
+ * 嵌套子对象会把臂写经 heap transaction 原地合并进共享模块图。WeakSet
+ * 去重使同一已标记图零重遍历；仅沿 shape 子槽走，不触碰 fn env（闭包
+ * 环境含大量共享局部，标记会过宽）。
+ */
 export function markInjectedModuleValue(value: unknown): void {
-  if ((typeof value === "object" && value !== null) || typeof value === "function") {
-    injectedModuleValues.add(value as object);
+  if (
+    !(
+      (typeof value === "object" && value !== null) ||
+      typeof value === "function"
+    )
+  ) {
+    return;
+  }
+  const root = value as object;
+  if (injectedModuleValues.has(root)) return;
+  injectedModuleValues.add(root);
+  const shape = (value as { shape?: unknown }).shape;
+  if (!shape || typeof shape !== "object") return;
+  const stack: object[] = [root];
+  while (stack.length > 0) {
+    const cur = stack.pop() as { shape?: unknown };
+    const s = cur.shape as
+      | {
+          k?: string;
+          slots?: Record<string, { value?: unknown }>;
+          index?: { key?: unknown; value?: unknown };
+          element?: unknown;
+          elements?: unknown[];
+          rest?: unknown;
+          shape?: unknown;
+          inner?: unknown;
+          rejected?: unknown;
+          members?: unknown[];
+        }
+      | undefined;
+    if (!s || typeof s !== "object") continue;
+    const visit = (child: unknown): void => {
+      if (
+        child === null ||
+        typeof child !== "object" ||
+        !("shape" in (child as object))
+      ) {
+        return;
+      }
+      const obj = child as object;
+      if (injectedModuleValues.has(obj)) return;
+      injectedModuleValues.add(obj);
+      stack.push(obj);
+    };
+    switch (s.k) {
+      case "obj":
+        if (s.slots) {
+          for (const k of Object.keys(s.slots)) visit(s.slots[k]?.value);
+        }
+        if (s.index) {
+          visit(s.index.key);
+          visit(s.index.value);
+        }
+        break;
+      case "arr":
+        visit(s.element);
+        break;
+      case "tuple":
+        for (const e of s.elements ?? []) visit(e);
+        visit(s.rest);
+        break;
+      case "fn":
+        if (s.slots) {
+          for (const k of Object.keys(s.slots)) visit(s.slots[k]?.value);
+        }
+        break;
+      case "brand":
+        visit(s.shape);
+        break;
+      case "eff":
+        visit(s.inner);
+        visit(s.rejected);
+        break;
+      case "sum":
+        for (const m of s.members ?? []) visit(m);
+        break;
+      default:
+        break;
+    }
   }
 }
 

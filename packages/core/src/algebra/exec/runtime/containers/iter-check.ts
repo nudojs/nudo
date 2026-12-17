@@ -22,6 +22,10 @@ import {
   replayGenDeferred,
   userIterOf,
 } from "../../../state/match-iter.ts";
+import {
+  isIterForkDiverged,
+  iterOpaqueElementOf,
+} from "../../../state/iter-transaction.ts";
 import { $arr } from "./arr-make.ts";
 import { $get } from "./member.ts";
 import { $call } from "../../call.ts";
@@ -88,6 +92,16 @@ export function $iterCheck(a: unknown, maxElements?: number): UserIterReader | n
     return {
       get: (i: number): Abs => gv.peek(i) ?? undef(),
       rest: (i: number): Abs => $arrRest(v, i),
+    };
+  }
+  // Fork-diverged iterators have an unknown-length conservative continuation:
+  // destructuring must not fall through to numeric index reads (undefined).
+  if (isIterForkDiverged(v)) {
+    const domain = iterOpaqueElementOf(v) ?? unknown;
+    const read = joinAbs(domain, oobUndef());
+    return {
+      get: (): Abs => read,
+      rest: (): Abs => unknown,
     };
   }
   const r = collectUserIterElems(

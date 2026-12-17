@@ -19,7 +19,7 @@
  * runtime.ts 只做转出）；新增 narrow 算子放这里，不要回填 async.ts。
  */
 import type { Abs, Shape } from "../../abs.ts";
-import { abs, bool, boolLit, isNumPrim, numLit, strLit, isAbsLike, withProvenance, provenanceOf, type Provenance } from "../../abs.ts";
+import { abs, bool, boolLit, isNumPrim, numLit, strLit, isAbsLike, unknown, withProvenance, provenanceOf, type Provenance } from "../../abs.ts";
 import { lit, termEquals } from "../../term.ts";
 import { pTrue, and, ne, implies, REL_COMPLEMENT_OPS, type Pred, type PrimName } from "../../pred.ts";
 import { migrateNullProto, markKeySetOpenAbs, type ObjShape } from "../../objects.ts";
@@ -263,34 +263,54 @@ function removeMemberTruthy(a: Abs, key: string, st: MemberTruthyStrategy): Abs 
   return next;
 }
 
-/** 原地版：单 obj 数据槽 refine 或 sum 成员集收窄直接落回同一 Abs
- *  （经堆事务跟踪）；别名共享同一实际对象值，守卫事实对别名同样成立。 */
+/** 原地版：单 obj 数据槽 refine 或 sum 成员逐成员落回（经堆事务跟踪）；
+ * 别名共享同一实际对象值，守卫事实对别名同样成立。
+ *
+ * sum 分支**不改 root shape**（不把 sum 换成剪余后的单 Abs）：root 与兄弟臂
+ * 的成员写（`$set` 就地改成员槽）是 heap transaction 的两个独立目标，root
+ * 形状替换会在合并且先于子目标时拿到未合并的基线成员（丢窄化）。逐成员
+ * 原地更新让每个成员自己成为事务目标，两臂的成员视图正常 join。被剪除
+ * （臂不可达）的成员以保留成员的同键槽/unknown 占位——不引入新值域，只保证
+ * 该键读不再落确定 falsy/nullish。 */
 function removeMemberTruthyInPlace(a: Abs, key: string, st: MemberTruthyStrategy): Abs {
   if (!isAbsLike(a)) return a;
   if (a.shape.k === "sum") {
-    const next = filterSumMembers(a, (m) => {
-      const r = memberSlotTruthyRefine(m, key, st);
-      if (r.kind === "prune") return null;
-      if (r.kind === "keep") return m;
+    const members = (a.shape as { members: Abs[] }).members;
+    const actions = members.map((m) => memberSlotTruthyRefine(m, key, st));
+    if (!actions.some((r) => r.kind !== "keep")) return a;
+    // 全剪空 = 臂不可达 ⇒ 保守原样（与 filterSumMembers 空集同口径）
+    const firstKept = actions.findIndex((r) => r.kind !== "prune");
+    if (firstKept < 0) return a;
+    // 剪除成员的占位槽：取首个保留成员的同键槽值（refine 用其槽；keep 用
+    // 其现有数据槽），都没有（open/index/getter/缺槽）时用 unknown——旧
+    // out-of-place 路径剪掉该成员后读到的正是保留成员的 unknown。
+    let template: Abs | undefined;
+    for (let i = 0; i < members.length && template === undefined; i++) {
+      const act = actions[i]!;
+      if (act.kind === "prune") continue;
+      if (act.kind === "refine") {
+        template = act.slot.value;
+        break;
+      }
+      const m = members[i]!;
+      if (m.shape.k !== "obj") continue;
+      if (accessorTable.get(m)?.get(key)?.get) continue;
+      const slot = (m.shape as ObjShape).slots[key];
+      if (slot !== undefined && !st.definitelyEmpty(slot.value)) template = slot.value;
+    }
+    const placeholder = template ?? unknown;
+    for (let i = 0; i < members.length; i++) {
+      const act = actions[i]!;
+      if (act.kind === "keep") continue;
+      const m = members[i]!;
+      if (m.shape.k !== "obj") continue;
+      noteHeapWrite(m);
       const sh = m.shape as ObjShape;
-      const refined: Abs = { ...m, shape: { ...sh, slots: { ...sh.slots, [key]: r.slot } } };
-      noteHeapBorn(refined);
-      migrateAccessors(m, refined);
-      migrateInvariants(m, refined);
-      migrateNullProto(m, refined);
-      return refined;
-    });
-    if (next === a) return a;
-    noteHeapWrite(a);
-    a.shape = next.shape;
-    a.term = next.term;
-    a.pred = next.pred;
-    a.conf = next.conf;
-    if (next.facets !== undefined) a.facets = next.facets;
-    else delete a.facets;
-    migrateAccessors(next, a);
-    migrateInvariants(next, a);
-    migrateNullProto(next, a);
+      sh.slots = {
+        ...sh.slots,
+        [key]: act.kind === "refine" ? act.slot : { value: placeholder },
+      };
+    }
     return a;
   }
   if (a.shape.k !== "obj") return a;

@@ -31,6 +31,13 @@ import {
   pushHeapArm,
 } from "./heap-transaction.ts";
 import {
+  beginIterFork,
+  endIterFork,
+  popIterArm,
+  pushIterArm,
+  markIterArmTerminated,
+} from "../../state/iter-transaction.ts";
+import {
   notePromiseExecutorFork,
   enterPromiseForkArm,
   leavePromiseForkArm,
@@ -323,6 +330,7 @@ export function $fork(test: Abs, consequent: () => Abs, alternate?: () => Abs): 
   // overlay 本身惰性分配——无 Map/Set 写入时零堆分配
   beginCollectionFork();
   beginHeapFork();
+  beginIterFork();
   const arms: Array<ReturnType<typeof popCollectionArm>> = [];
   const armYsList: Array<GenYieldCollector | null> = [];
   let a: ForkArm;
@@ -330,7 +338,9 @@ export function $fork(test: Abs, consequent: () => Abs, alternate?: () => Abs): 
   try {
     pushCollectionArm();
     pushHeapArm();
+    pushIterArm();
     const throwMarkA = throwExitsMark();
+    let armAFallsThrough = false;
     try {
       // 抽象双臂：臂内 break/continue 信号标记 abstract（兄弟臂未执行，
       // 循环捕获点据此宽化循环携带绑定，Bug 47/48）
@@ -339,23 +349,49 @@ export function $fork(test: Abs, consequent: () => Abs, alternate?: () => Abs): 
       );
       a = copyEscapedForkArm(r.v, throwMarkA);
       armYsList.push(r.ys);
+      armAFallsThrough = r.v.kind === "val";
+      if (r.v.kind === "ret" || r.v.kind === "throw" || r.v.kind === "loop") {
+        markIterArmTerminated(r.v.kind);
+      }
     } finally {
-      popHeapArm();
-      arms.push(popCollectionArm());
+      if (!armAFallsThrough) markIterArmTerminated();
+      try {
+        popIterArm();
+      } finally {
+        try {
+          popHeapArm();
+        } finally {
+          arms.push(popCollectionArm());
+        }
+      }
     }
     if (alternate) {
       pushCollectionArm();
       pushHeapArm();
+      pushIterArm();
       const throwMarkB = throwExitsMark();
+      let armBFallsThrough = false;
       try {
         const r = withExecPhi(falsePhi(), () =>
           withIsolatedYields(() => withAbstractForkArm(() => runForkArm(alternate))),
         );
         b = copyEscapedForkArm(r.v, throwMarkB);
         armYsList.push(r.ys);
+        armBFallsThrough = r.v.kind === "val";
+        if (r.v.kind === "ret" || r.v.kind === "throw" || r.v.kind === "loop") {
+          markIterArmTerminated(r.v.kind);
+        }
       } finally {
-        popHeapArm();
-        arms.push(popCollectionArm());
+        if (!armBFallsThrough) markIterArmTerminated();
+        try {
+          popIterArm();
+        } finally {
+          try {
+            popHeapArm();
+          } finally {
+            arms.push(popCollectionArm());
+          }
+        }
       }
     } else {
       // 隐式 else：无写也必须占一臂，否则条件写入会被 merge 成必然（P0）。
@@ -363,17 +399,38 @@ export function $fork(test: Abs, consequent: () => Abs, alternate?: () => Abs): 
       // 必须占 settle 臂 token（`if (c) resolve(1)` 单臂 settle 不得折确定）
       pushCollectionArm();
       pushHeapArm();
+      pushIterArm();
+      let elseFallsThrough = false;
       try {
         b = promiseExecutorActive() ? runForkArm(() => undef()) : { kind: "val", v: undef() };
         armYsList.push(null);
+        elseFallsThrough = b.kind === "val";
+        if (b.kind === "ret" || b.kind === "throw" || b.kind === "loop") {
+          markIterArmTerminated(b.kind);
+        }
       } finally {
-        popHeapArm();
-        arms.push(popCollectionArm());
+        if (!elseFallsThrough) markIterArmTerminated();
+        try {
+          popIterArm();
+        } finally {
+          try {
+            popHeapArm();
+          } finally {
+            arms.push(popCollectionArm());
+          }
+        }
       }
     }
   } finally {
-    endCollectionFork(arms);
-    endHeapFork();
+    try {
+      endIterFork();
+    } finally {
+      try {
+        endCollectionFork(arms);
+      } finally {
+        endHeapFork();
+      }
+    }
     if (yieldStackSlot.get().length > 0) mergeArmYields(armYsList);
   }
 
@@ -953,29 +1010,51 @@ function beginSwitchArms(): {
 } {
   beginCollectionFork();
   beginHeapFork();
+  beginIterFork();
   const overlays: Array<ReturnType<typeof popCollectionArm>> = [];
   const ysList: Array<GenYieldCollector | null> = [];
   return {
     run(fn, opts) {
       pushCollectionArm();
       pushHeapArm();
+      pushIterArm();
       const throwMark = throwExitsMark();
+      let fallsThrough = false;
       try {
         const r = withIsolatedYields(() => withAbstractForkArm(() => runForkArm(fn)));
         // 隐式 no-match 臂不贡献 yield 收集器（collectYields:false ⇒ 记
-        // null，同 $fork 隐式 else 口径）：空收集器会把单臂 switch 翻成
+        // null，同 `$fork` 隐式 else 口径）：空收集器会把单臂 switch 翻成
         // 多臂 join（genPathSensitive + genJoinOverride ⇒ 元素类型降
         // unknown）。该臂体是 `() => undef()`——本就不产出 yield。
         ysList.push(opts?.collectYields === false ? null : r.ys);
+        fallsThrough = r.v.kind === "val";
+        if (r.v.kind === "ret" || r.v.kind === "throw" || r.v.kind === "loop") {
+          markIterArmTerminated(r.v.kind);
+        }
         return copyEscapedForkArm(r.v, throwMark);
       } finally {
-        popHeapArm();
-        overlays.push(popCollectionArm());
+        if (!fallsThrough) markIterArmTerminated();
+        try {
+          popIterArm();
+        } finally {
+          try {
+            popHeapArm();
+          } finally {
+            overlays.push(popCollectionArm());
+          }
+        }
       }
     },
     finish() {
-      endCollectionFork(overlays);
-      endHeapFork();
+      try {
+        endIterFork();
+      } finally {
+        try {
+          endCollectionFork(overlays);
+        } finally {
+          endHeapFork();
+        }
+      }
       if (yieldStackSlot.get().length > 0) mergeArmYields(ysList);
     },
   };

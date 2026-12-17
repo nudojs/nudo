@@ -64,7 +64,7 @@ export function $yieldStarElems(a: Abs): { els: Abs[]; lengthKnown: boolean } {
     s.k === "never" ||
     (s.k === "prim" && s.type === "string") ||
     ((isSetAbs(a) || isMapAbs(a)) && !collectionTableInexact(a)) ||
-    matchIterElements(a) !== undefined ||
+    !!matchIterElements(a) ||
     genDrainViewOf(a) !== undefined;
   return { els, lengthKnown };
 }
