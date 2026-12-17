@@ -7,6 +7,7 @@
  */
 import type { Abs } from "../../abs.ts";
 import { getEvalClass } from "../../state/class-registry.ts";
+import { getFnImpl } from "../../abs-fn.ts";
 
 /**
  * Bug 253：bind 产物的 [[Construct]] facet（模块级 WeakMap 侧表）。
@@ -29,17 +30,26 @@ export type BindCtorFacet = {
 };
 
 const bindCtorFacets = new WeakMap<object, BindCtorFacet>();
+/** Also keyed by the shared fn impl: $copy / fork snapshots reuse the impl
+ *  object (carryFnImpl), so a copied bound function keeps its construct facet
+ *  even though its Abs identity is new. */
+const bindCtorFacetsByImpl = new WeakMap<object, BindCtorFacet>();
 
 /** 登记 bind 产物的构造 facet（invoke.ts 的 bind 臂调用） */
 export function markBindCtorFacet(fn: Abs, facet: BindCtorFacet): void {
   if (!fn || typeof fn !== "object") return;
   bindCtorFacets.set(fn as object, facet);
+  const impl = getFnImpl(fn);
+  if (impl) bindCtorFacetsByImpl.set(impl as object, facet);
 }
 
 /** 读 bind 产物的构造 facet（非 bind 产物 ⇒ undefined） */
 export function bindCtorFacetOf(fn: Abs): BindCtorFacet | undefined {
   if (!fn || typeof fn !== "object") return undefined;
-  return bindCtorFacets.get(fn as object);
+  const direct = bindCtorFacets.get(fn as object);
+  if (direct !== undefined) return direct;
+  const impl = getFnImpl(fn);
+  return impl ? bindCtorFacetsByImpl.get(impl as object) : undefined;
 }
 
 /**

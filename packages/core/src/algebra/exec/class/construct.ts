@@ -71,6 +71,8 @@ import {
   ensureFnParentName,
   fnProtoOf,
   fnPrototypeSlotOf,
+  isArraySubclassBridged,
+  markArraySubclassBridged,
   resolveChainSpec,
   classNameOfValue,
   type EvalClassSpec,
@@ -601,8 +603,6 @@ function arrayViewOfInstance(v: Abs | undefined): Abs | undefined {
  * （与 `A.prototype.m = fn` 同一条读/调用路径），且原型自有键集由 spec /
  * facet 决定 ⇒ 不污染 `Object.getOwnPropertyNames(A.prototype)`。
  */
-const arraySubclassBridged = new WeakSet<object>();
-
 function arrayMethodBridge(name: string): Abs {
   return absFunction(
     [],
@@ -624,9 +624,12 @@ function ensureArraySubclassMethods(className: string, spec?: EvalClassSpec): vo
   // BUG-188：原型写入落到**该类规格身份**的原型对象（与 `.prototype` 读 /
   // 实例成员读同一载体）；无规格（内建 / 手写面）才按名兜底。
   const proto = spec ? protoBrandForSpec(spec) : protoBrandAbs(className);
-  if (arraySubclassBridged.has(proto as object)) return;
-  arraySubclassBridged.add(proto as object);
+  if (isArraySubclassBridged(proto as object)) return;
   if (proto.shape.k !== "brand" || proto.shape.shape.shape.k !== "obj") return;
+  // The marker and the prototype-slot bridge live in the same heap side state:
+  // snapshot BEFORE adding the marker so arm rollback restores both together.
+  noteHeapWrite(proto);
+  markArraySubclassBridged(proto as object);
   const slots = proto.shape.shape.shape.slots;
   for (const name of ARRAY_PROTO_METHOD_NAMES) {
     // "@@iterator" 是**符号投影键**，不是字符串键（Bug 99）⇒ 不在此桥

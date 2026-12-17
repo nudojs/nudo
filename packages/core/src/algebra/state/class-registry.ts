@@ -586,6 +586,34 @@ export function classChainHasJsonUserFace(name: string): boolean {
   return false;
 }
 
+/**
+ * Array-subclass prototype method bridge marker (Bug 186 / BUG-188): the
+ * bridge slots are written onto a class prototype brand on first construction.
+ * The marker is a side table too: arm rollback restores the prototype slots, so
+ * the marker must roll back with them (otherwise a sibling arm skips the
+ * bridge and loses array methods). Registered as a heap side codec below.
+ */
+const arraySubclassBridged = new WeakSet<object>();
+
+export function isArraySubclassBridged(proto: object): boolean {
+  return arraySubclassBridged.has(proto);
+}
+
+export function markArraySubclassBridged(proto: object): void {
+  arraySubclassBridged.add(proto);
+}
+
+registerHeapSideCodec({
+  name: "array-subclass-bridged",
+  capture(target) {
+    return arraySubclassBridged.has(target as object) ? true : HEAP_SIDE_ABSENT;
+  },
+  restore(target, state) {
+    if (state === HEAP_SIDE_ABSENT) arraySubclassBridged.delete(target as object);
+    else arraySubclassBridged.add(target as object);
+  },
+});
+
 export function clearBClasses(): void {
   const state = classStateSlot.get();
   state.registry.clear();

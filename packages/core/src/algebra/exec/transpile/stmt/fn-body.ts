@@ -22,7 +22,7 @@
  *   （Bug 9：先用后声明时 new g() 不误判）。
  */
 import type { Expression, Node, Statement } from "@babel/types";
-import type { TranspileOptions } from "../types.ts";
+import type { ForkDeclScope, TranspileOptions } from "../types.ts";
 import {
   stmtReturns,
   completeElseChains,
@@ -658,6 +658,28 @@ function transpileFnBodyStmtsInner(
   const ownAliasGroups = leadingConstAliasGroups(stmts);
   const shadowNames = collectScopeShadowNames(stmts);
   if (varScope) for (const n of varScope.skip) shadowNames.add(n);
+  // 声明边界链名义：本层词法声明 + 函数级提升 var（仅函数体边界；块内 var
+  // 是同一函数绑定，不另起新 owner）+ 下一边界额外遮蔽名（catch 形参，只进
+  // 链不向子边界重加；也不改变既有 scopeFns / capture 遮蔽清单）。
+  const boundaryShadowNames = varOpts.forkBoundaryShadowNames;
+  const hoistedBoundary =
+    varScope && varOpts.hoistedVarNames !== undefined && varOpts.hoistedVarNames.size > 0
+      ? varOpts.hoistedVarNames
+      : undefined;
+  let declScopeNames: ReadonlySet<string> = shadowNames;
+  if (
+    (boundaryShadowNames !== undefined && boundaryShadowNames.size > 0) ||
+    hoistedBoundary !== undefined
+  ) {
+    const merged = new Set<string>(shadowNames);
+    if (hoistedBoundary !== undefined) for (const n of hoistedBoundary) merged.add(n);
+    if (boundaryShadowNames !== undefined) for (const n of boundaryShadowNames) merged.add(n);
+    declScopeNames = merged;
+  }
+  const declScope: ForkDeclScope = {
+    names: declScopeNames,
+    ...(varOpts.forkDeclScope ? { parent: varOpts.forkDeclScope } : {}),
+  };
   // 捕获隔离的遮蔽面 = 本边界自有声明。函数体边界加函数级 var 提升名（块内
   // `var` 与参数同属本函数绑定，重声明即遮蔽外层同名捕获）；嵌套块不加
   //（块内同名 `var` 是同一个函数绑定，不是遮蔽）。
@@ -671,12 +693,14 @@ function transpileFnBodyStmtsInner(
     constNames: computeConstScope(stmts, varOpts.constNames),
     // fork 臂内被调命名函数的自由写解析面（见 types.ts 的 scopeFns）：本层
     // 函数声明并入、形参/本层词法名遮蔽的名字从表里扣除。
-    scopeFns: mergeScopeFns(varOpts.scopeFns, stmts, shadowNames),
+    scopeFns: mergeScopeFns(varOpts.scopeFns, stmts, shadowNames, declScope),
     // fork 快照的源名解析面：本边界声明（函数体 = 形参 + 顶层声明；嵌套块 =
     // 块内声明）∪ 闭包继承的外层边界声明。被调方（本层函数表之外的）写的
     // 名字落在此集内 ⇒ 快照解析到另一个绑定 ⇒ 发射端 fail-closed；本层函数
     // 表自有的被调写的名字与快照同源，不参与判定（`forkOwnFnNames`）。
     forkShadowNames: unionForkShadowNames(varOpts.forkShadowNames, shadowNames),
+    forkDeclScope: declScope,
+    forkBoundaryShadowNames: undefined,
     forkOwnFnNames: new Set(collectFunctionDecls(stmts).keys()),
     // 臂站点「不可追踪被调写隔离」检查面：捕获集按作用域链**惰性**解析
     //（臂内真出现不可追踪被调 / eval 才算，见 assertForkDynamicWritesSafe）。

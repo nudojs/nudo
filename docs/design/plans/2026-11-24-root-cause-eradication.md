@@ -621,8 +621,9 @@ C2 的收益是根除「未来新增的按值遍历器」这一类漏网点（Bu
   prototype 写与懒身份缓存已差分修复；单层逻辑赋值改原地槽窄化、死表/死
   选项清理与 analyze/emit 矩阵测试已落地。**2026-12-18 续作**：新增
   `unsupported-reason-stats.ts` + `scripts/scan-unsupported-reasons.ts`
-  （10 包/61 文件：12 local events / 0 fallback / 2 文件受影响、4 条去重
-  warning，仍支持 Phase 4 暂缓）；`pendingPromiseWaiters`/`genSuspendTables`/
+  （默认语料 10 包/61 文件：3 warnings / 9 local events / 0 fallback / 2 文件
+  受影响，shadow-scope 精度修复消除 p-limit 的 fork-callee-shadowed；扩展抽样
+  77 warnings / 1041 local events，全部 fork-dynamic-callee，仍支持 Phase 4 暂缓）；`pendingPromiseWaiters`/`genSuspendTables`/
   迭代器元数据迁入 heap codec，`match-iter` 闭包/用户 iterable 分流 fail-closed
   并深拷贝合并 `genDeferred`，`yield*`/用户迭代器 fork 回归补齐。剩余仅
   直接 user `.next()`/宿主闭包、进程全局 Promise 微任务队列与未注册缓存型

@@ -15,7 +15,7 @@
 import type { File, Expression, Statement, Node } from "@babel/types";
 import { parseSource } from "../parse-source.ts";
 import { transpileStatement } from "./transpile/stmt.ts";
-import type { TranspileMeta, TranspileOptions } from "./transpile/types.ts";
+import type { ForkDeclScope, TranspileMeta, TranspileOptions } from "./transpile/types.ts";
 import { computeTranspileMeta } from "./transpile/meta.ts";
 import { analyzeTopLevelStatements } from "./transpile/analyze-strip.ts";
 import {
@@ -223,8 +223,14 @@ function emitModuleUnit(
   // exec 模式一致，调用方无需再解析生成产物做二次剥离。
   // 模块作用域的函数表（顶层 function / 函数表达式绑定）同时喂给剥离谓词
   // 与发射器：`if (x) set()` 的行数/快照集合两面同源，不得一面剥一面发块。
-  const moduleScopeFns = mergeScopeFns(undefined, file.program.body, new Set());
   const moduleShadowNames = collectScopeShadowNames(file.program.body);
+  const moduleDeclScope: ForkDeclScope = { names: moduleShadowNames };
+  const moduleScopeFns = mergeScopeFns(
+    undefined,
+    file.program.body,
+    new Set(),
+    moduleDeclScope,
+  );
   const emitBody =
     opts.mode === "analyze"
       ? analyzeTopLevelStatements(file.program.body, moduleScopeFns)
@@ -259,6 +265,7 @@ function emitModuleUnit(
     // 模块顶层 fork 臂内被调命名函数（顶层 `function` / `const f = () =>`）的
     // 自由写解析面；模块是最外层作用域 ⇒ 无遮蔽扣除。
     scopeFns: moduleScopeFns,
+    forkDeclScope: moduleDeclScope,
     // import 绑定是共享注入模块值：成员链写仍需 binding 快照（$forkBaseline
     // 对其做深拷贝），不能被 heap transaction 原地污染模块导出表。
     ...(importConstNames.size > 0 ? { forkMemberRootNames: importConstNames } : {}),

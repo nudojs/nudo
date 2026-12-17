@@ -458,6 +458,16 @@ export interface FlowCtx {
    */
   forkCaptureScope?: ForkCaptureScope;
   /**
+   * 当前 fork 站点词法作用域链（遮蔽精确解析）。与 `forkShadowNames` 并存：
+   * 后者保留为无法解析声明边界时的 fail-closed 回退面。
+   */
+  forkDeclScope?: ForkDeclScope;
+  /**
+   * 下一边界额外引入的遮蔽名（catch 形参）：仅在该边界消费一次，不向
+   * 子边界传播（子边界从其父声明链自然继承该绑定）。
+   */
+  forkBoundaryShadowNames?: ReadonlySet<string>;
+  /**
    * 本作用域已提升到函数体顶部的 var 名（Bug 21）：块内 `var x = init`
    * 改发赋值 `x = init`（绑定由顶部 `let x = $lit(void 0)` 提供）。
    * 函数/方法体边界由 transpileFnBodyStmts 重算替换。
@@ -481,6 +491,17 @@ export interface ForkCaptureScope {
   parent?: ForkCaptureScope;
   /** 本边界按源名重新声明的名字（遮蔽判定：外层捕获 ∩ 本层声明）。 */
   shadowNames?: ReadonlySet<string>;
+}
+
+/**
+ * fork 快照遮蔽解析的词法声明边界节点（作用域链上每个函数 / 块边界一个）。
+ * `names` = 本边界声明的绑定名（形参 + 本层词法声明）；`parent` = 外层边界。
+ * 被调函数写自由变量时按其**声明边界**解析归属，fork 站点按当前边界解析；
+ * 两者解析到同一 owner 节点 ⇒ 同一绑定 ⇒ 快照可隔离；不同 ⇒ fail-closed。
+ */
+export interface ForkDeclScope {
+  names: ReadonlySet<string>;
+  parent?: ForkDeclScope;
 }
 
 /**

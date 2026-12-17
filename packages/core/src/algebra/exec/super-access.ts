@@ -27,12 +27,15 @@
 import type { Abs } from "../abs.ts";
 import { errorTypeAbs } from "../diagnostics/error-type-abs.ts";
 import { NudoThrow } from "./nudo-throw.ts";
+import { noteHeapWrite } from "../state/heap-barrier.ts";
+import { HEAP_SIDE_ABSENT, registerHeapSideCodec } from "../state/heap-side-tables.ts";
 
 const superCalledMarks = new WeakMap<object, Set<string>>();
 
 /** 标记「本实例在 childName 这一层已调用过 super()」 */
 export function markSuperCalled(inst: Abs, childName: string): void {
   if (!inst || typeof inst !== "object") return;
+  noteHeapWrite(inst);
   let s = superCalledMarks.get(inst as object);
   if (!s) {
     s = new Set<string>();
@@ -58,6 +61,7 @@ export function carrySuperCalledMarks(from: Abs, to: Abs): void {
   if (!from || typeof from !== "object" || !to || typeof to !== "object") return;
   const s = superCalledMarks.get(from as object);
   if (!s) return;
+  noteHeapWrite(to);
   superCalledMarks.set(to as object, new Set(s));
 }
 
@@ -67,6 +71,7 @@ const pendingSuperMarks = new WeakMap<object, Set<string>>();
 /** 构造器体入口登记（派生类）：`this` 访问在此之前定抛 ReferenceError。 */
 export function notePendingSuper(inst: Abs, className: string): void {
   if (!inst || typeof inst !== "object") return;
+  noteHeapWrite(inst);
   let s = pendingSuperMarks.get(inst as object);
   if (!s) {
     s = new Set<string>();
@@ -80,6 +85,7 @@ export function clearPendingSuper(inst: Abs, className: string): void {
   if (!inst || typeof inst !== "object") return;
   const s = pendingSuperMarks.get(inst as object);
   if (!s) return;
+  noteHeapWrite(inst);
   s.delete(className);
   if (s.size === 0) pendingSuperMarks.delete(inst as object);
 }
@@ -105,3 +111,50 @@ export function assertThisAccessible(inst: Abs): void {
     if (!superCalledFor(inst, className)) throw new NudoThrow(errorTypeAbs("ReferenceError"));
   }
 }
+
+type SuperMarkSnapshot = string[];
+
+function sameMarkNames(a: unknown, b: unknown): boolean {
+  if (!Array.isArray(a) || !Array.isArray(b)) return a === b;
+  if (a.length !== b.length) return false;
+  for (const x of a) if (!b.includes(x)) return false;
+  return true;
+}
+
+registerHeapSideCodec({
+  name: "super-called-marks",
+  capture(target) {
+    const s = superCalledMarks.get(target as object);
+    if (s === undefined) return HEAP_SIDE_ABSENT;
+    return [...s] satisfies SuperMarkSnapshot;
+  },
+  restore(target, state) {
+    if (state === HEAP_SIDE_ABSENT || !Array.isArray(state)) {
+      superCalledMarks.delete(target as object);
+    } else {
+      superCalledMarks.set(target as object, new Set(state as string[]));
+    }
+  },
+  equal(a, b) {
+    return sameMarkNames(a, b);
+  },
+});
+
+registerHeapSideCodec({
+  name: "pending-super-marks",
+  capture(target) {
+    const s = pendingSuperMarks.get(target as object);
+    if (s === undefined) return HEAP_SIDE_ABSENT;
+    return [...s] satisfies SuperMarkSnapshot;
+  },
+  restore(target, state) {
+    if (state === HEAP_SIDE_ABSENT || !Array.isArray(state)) {
+      pendingSuperMarks.delete(target as object);
+    } else {
+      pendingSuperMarks.set(target as object, new Set(state as string[]));
+    }
+  },
+  equal(a, b) {
+    return sameMarkNames(a, b);
+  },
+});

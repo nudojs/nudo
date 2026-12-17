@@ -218,14 +218,50 @@ function loopHeaderAliasNames(stmt: Statement): Set<string> {
   return out;
 }
 
+/** `for (let/const …; …)` 头声明名：循环作用域新绑定（var 归函数级）。 */
+function forHeaderDeclNames(stmt: ForStatement): Set<string> | undefined {
+  const init = stmt.init;
+  if (!init || init.type !== "VariableDeclaration" || init.kind === "var") return undefined;
+  const out = new Set<string>();
+  for (const d of init.declarations) collectPatternNames(d.id, out);
+  return out.size > 0 ? out : undefined;
+}
+
+/** 把循环头声明名推进声明链（test/update thunk 也处于循环头作用域内）。 */
+function withHeaderDeclScope(
+  opts: TranspileOptions,
+  headerNames: ReadonlySet<string> | undefined,
+): TranspileOptions {
+  if (headerNames === undefined || headerNames.size === 0 || opts.forkDeclScope === undefined) {
+    return opts;
+  }
+  return {
+    ...opts,
+    forkDeclScope: { names: headerNames, parent: opts.forkDeclScope },
+  };
+}
+
 function loopBodyOptsOf(
   body: Statement,
   opts: TranspileOptions,
   parentConsts: ReadonlySet<string> | undefined,
   bodyLocalDecls: Set<string>,
   headerAliasNames?: ReadonlySet<string> | readonly string[],
+  headerDeclNames?: ReadonlySet<string>,
 ): TranspileOptions {
   collectLoopBodyTopLevelDeclNames(body, bodyLocalDecls);
+  // 循环体是块作用域（体语句被摊平进回调）：体顶层声明与循环头 let/const
+  // 绑定（var 是函数级绑定，已由函数边界声明链覆盖，不得重复入本层）都
+  // 遮蔽外层同名绑定；声明链在此推进，fork 遮蔽判定按最近 owner 精确解析。
+  let loopDeclScope = opts.forkDeclScope;
+  if (
+    loopDeclScope !== undefined &&
+    (bodyLocalDecls.size > 0 || (headerDeclNames !== undefined && headerDeclNames.size > 0))
+  ) {
+    const names = new Set<string>(bodyLocalDecls);
+    if (headerDeclNames !== undefined) for (const n of headerDeclNames) names.add(n);
+    loopDeclScope = { names, parent: loopDeclScope };
+  }
   const bodyAliasGroups = filterAliasGroups(opts.aliasGroups, bodyLocalDecls);
   // NaN 守卫别名：循环头声明/写名遮蔽；体内任意写名也剔除（循环体每轮
   // 重进 ⇒ 被写的别名在后续轮次不再是原守卫值）。
@@ -237,6 +273,7 @@ function loopBodyOptsOf(
     : undefined;
   return {
     ...opts,
+    forkDeclScope: loopDeclScope,
     nanAliases: loopAliases,
     // 体语句被**摊平**进回调 ⇒ 体是本层作用域：本层函数声明才是「自有被调」
     // （其余同名函数表项都是继承的 —— 继承被调写到本层同名绑定时不可隔离）。
@@ -285,6 +322,7 @@ function forBodyPrep(
     constScope,
     bodyLocalDecls,
     loopHeaderAliasNames(stmt),
+    forHeaderDeclNames(stmt),
   );
   const bodyStmts =
     stmt.body.type === "BlockStatement"
@@ -404,8 +442,11 @@ function emitForStatementInner(
       opts.constNames ? copyConstScope(opts.constNames, fallbackShadow) : opts.constNames,
       headConsts,
     );
-    const fallbackOpts: TranspileOptions =
-      fallbackConsts === opts.constNames ? opts : { ...opts, constNames: fallbackConsts };
+    const fallbackScopeOpts = withHeaderDeclScope(
+      fallbackConsts === opts.constNames ? opts : { ...opts, constNames: fallbackConsts },
+      forHeaderDeclNames(stmt),
+    );
+    const fallbackOpts: TranspileOptions = fallbackScopeOpts;
     const forever = isConstantTrueTest(stmt.test);
     const testSrc = stmt.test ? emitTranspileExpression(stmt.test, fallbackOpts) : "$lit(true)";
     // 步进表达式只取副作用（写真实绑定）；状态线程是合成计数器。
@@ -507,8 +548,10 @@ function emitForStatementInner(
         : opts.constNames,
     headConsts,
   );
-  const loopHeadOpts: TranspileOptions =
-    loopParentConsts === opts.constNames ? opts : { ...opts, constNames: loopParentConsts };
+  const loopHeadOpts = withHeaderDeclScope(
+    loopParentConsts === opts.constNames ? opts : { ...opts, constNames: loopParentConsts },
+    forHeaderDeclNames(stmt),
+  );
   const testSrc = stmt.test ? emitTranspileExpression(stmt.test, loopHeadOpts) : "$lit(true)";
   // for 步进：**只取副作用**，状态线程恒为循环变量自身（与 fallback 路径
   // 同口径——fallback 用合成计数器 `__n`，主路径用 `initName`）。
@@ -762,6 +805,10 @@ function emitForInStatementInner(
   // 循环体是**块作用域**（体 thunk 内）——体顶层词法声明在体内遮蔽外层
   // 绑定 ⇒ 别名组按体顶层声明过滤（体内 fork 不得把外层别名伙伴拉进绑定
   // 集）。pack/unpack 发射在**外层**作用域 ⇒ 用未过滤的组。
+  const headerDeclNames = new Set<string>();
+  if (stmt.left.type === "VariableDeclaration" && stmt.left.kind !== "var") {
+    for (const d of stmt.left.declarations) collectPatternNames(d.id, headerDeclNames);
+  }
   const bodyLocalDecls = new Set<string>();
   const bodyOpts = loopBodyOptsOf(
     stmt.body,
@@ -769,6 +816,7 @@ function emitForInStatementInner(
     loopConstNames,
     bodyLocalDecls,
     loopHeaderAliasNames(stmt),
+    headerDeclNames.size > 0 ? headerDeclNames : undefined,
   );
   const bodyStmts =
     stmt.body.type === "BlockStatement"

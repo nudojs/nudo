@@ -1,6 +1,6 @@
 # Store-passing / 事务堆求值模型评估（fork 臂隔离）
 
-> 状态：**评估结论 + 模型 B Phase 0–3 已落地（2026-12-17）；§1.4.2 残余 P0/P1/P2 已修（2026-12-18）；per-reason 统计与残余侧表迁移已落地（2026-12-18）；Phase 4 词法绑定 cell 化评估为暂缓（见 §1.4）**；**不是**经典全量
+> 状态：**评估结论 + 模型 B Phase 0–3 已落地（2026-12-17）；§1.4.2 残余 P0/P1/P2 已修（2026-12-18）；per-reason 统计/CI 基线门禁、shadow-scope 精度与残余侧表迁移已落地（2026-12-18）；Phase 4 词法绑定 cell 化评估为暂缓（见 §1.4）**；**不是**经典全量
 > store-passing 重写，不改 `kernel-merge.md` 的单引擎纪律。
 > 关联：[`kernel-merge.md`](./kernel-merge.md)、[`evaluation.md`](./evaluation.md)、
 > [`limitations.md`](./limitations.md)、[`heap-write-inventory.md`](./heap-write-inventory.md)、
@@ -82,7 +82,7 @@
    在 `$fork`/`$switch` 中与 heap fork 同步 begin/arm/end；二者是并列分区，不是
    同一套 codec。
 
-### 已注册侧表 codec（19 项 / 15 个 owner 模块）
+### 已注册侧表 codec（22 项 / 16 个 owner 模块）
 
 | 模块 | codec | 合并口径 |
 |---|---|---|
@@ -93,8 +93,9 @@
 | `exec/runtime/containers/member.ts` | `array-expando` | 默认相等合并（深拷贝 Map） |
 | `exec/runtime/members.ts` | `replaced-proto` | 默认相等合并 |
 | `exec/runtime/url-live.ts` | `url-parent` | 默认相等合并（`URLSearchParams` → 父 `URL` 绑定） |
+| `exec/super-access.ts` | `super-called-marks`、`pending-super-marks` | 本轮新增；`noteHeapWrite` + Set 快照/恢复；分歧臂回落 baseline（构造期路径敏感限制见 [`heap-write-inventory.md`](./heap-write-inventory.md) §6.2） |
 | `key/instance-id.ts` | `fresh-instance-id`、`external-source` | 默认相等合并 |
-| `state/class-registry.ts` | `class-spec` | 默认相等合并 |
+| `state/class-registry.ts` | `class-spec`、`array-subclass-bridged` | 默认相等合并；本轮新增 `array-subclass-bridged`（随原型槽回滚） |
 | `objects.ts` | `null-proto`、`proto-table`、`instance-proto-table`、`user-fn-slot-owners` | 默认相等合并 |
 | `state/match-iter.ts` | `match-iter` | 自定义 `equal`/`merge`：打包 match/template/user-iter/generator drain/deferred/replay/trigger/proxy 表；数组深拷贝，deferred 浅结构深拷贝并保守合并，闭包视图按引用 |
 | `state/iter-transaction.ts` | `iter-fork-state` | 迭代器/生成器 fork 记录映射（消费基线的注册侧） |
@@ -103,8 +104,9 @@
 | `state/iter-meta.ts` | `iter-meta` | 迭代器元数据：exactLen/rest/abstractSeqElem；分歧 fail-closed 到 unknown-length 保守域 |
 
 `heap-transaction.ts` 在模块加载时 import 上述 owner（含 `state/match-iter.ts`、
-`state/promise-side.ts`、`state/gen-suspend-side.ts` 与 `exec/runtime/url-live.ts`）
-以触发注册；`iter-meta` 经 `match-iter.ts` 的既有导入链注册。
+`state/promise-side.ts`、`state/gen-suspend-side.ts`、`exec/super-access.ts`
+与 `exec/runtime/url-live.ts`）以触发注册；`iter-meta` 经 `match-iter.ts` 的既有
+导入链注册。
 
 ### 收尾屏障 / 出生审计（2026-12-17）
 
@@ -140,7 +142,7 @@
 
 ### 诚实边界 / 未完成（Phase 0–1 之后）
 
-- **侧表覆盖为 19 项 codec / 15 个 owner 模块（2026-12-18 续作后）**：
+- **侧表覆盖为 22 项 codec / 16 个 owner 模块（2026-12-18 复核后）**：
   - 已迁移：`builtins/promise.ts` 的 `pendingPromiseWaiters`（`state/promise-side.ts`）、
     `exec/runtime/async.ts` 的 `genSuspendTables`（`state/gen-suspend-side.ts`）、
     `builtins/error/iterator.ts` 的 `exactLenTables` / `restTables` /
@@ -331,14 +333,36 @@ Phase 4（把闭包可变绑定迁入显式 env/cell）**当前不做**。主要
   `fork-dynamic-callee:eval` 仍需保留，除非做 env/cell 解释器。
 - **真实收益缺少证据（2026-12-18 已量化）**：新增
   `algebra/diagnostics/unsupported-reason-stats.ts` 与
-  `scripts/scan-unsupported-reasons.ts`（`pnpm run stats:unsupported`）。全语料
-  10 包 / 61 文件扫描：0 check error，**12 次 local 降级事件、0 fallback**，分布
-  在 **2 个文件**（`debug/src/common.js`：6 次 `fork-dynamic-callee`；
-  `p-limit/index.js`：3 次 `fork-callee-shadowed` + 3 次 `fork-dynamic-callee`）。
-  去重后的 `nudo:unsupported-syntax` 警告共 4 条（两文件各 2 条），无
-  `fork-callee-budget`、无 `fork-dynamic-callee:eval`、无模块装载 fail-closed；
-  其余 59 个扫描文件无 unsupported 事件。这是局部降级 warning 而非门禁失败，
-  当前证据不足以证明全转译器级 cell 化的收益/风险比。
+  `scripts/scan-unsupported-reasons.ts`（`pnpm run stats:unsupported`），并以
+  `pnpm run stats:unsupported:check` 对
+  `scripts/unsupported-reasons-baseline.json` 做棘轮门禁。默认语料 10 包 /
+  61 文件：0 check error、0 fallback；声明边界 owner 精确化消除 `p-limit`
+  的 `fork-callee-shadowed` 后，剩余 **3 条 `nudo:unsupported-syntax` warning /
+  9 local events**，均为 `fork-dynamic-callee`：`debug/src/common.js` 2 条
+  （6 events：`logFn.apply(self,args)`、`createDebug.init(debug)`）、
+  `p-limit/index.js` 1 条（3 events：`queue.dequeue().reject(abortError)`）。
+  这 3 处经最小复现确认为当前模型下真实的动态被调 fail-closed，而非可低价
+  修复的误报；其余 59 个扫描文件无 unsupported 事件。
+- **扩展真实包抽样（2026-12-18，临时语料）**：同一 stats 命令额外扫描已安装的
+  `semver`（40 文件）、`tsup`（12）、`yargs`（20）、`typescript`（7），共
+  79 文件：0 check error / 0 fallback，**77 warnings / 1041 local events**（全部
+  `fork-dynamic-callee`）；按文件：`tsup` 4/12 文件 57 warnings、`yargs`
+  4/20 文件 20 warnings、`typescript` 2/7 文件 336 events 但 0 warning、
+  `semver` 0。合并默认语料为 140 文件、**80 warnings（10 文件）/ 1050 local
+  events（12 文件受影响）**、0 fallback。打包型 CLI/构建工具（`tsup`、`yargs`）
+  命中显著，说明 `fork-dynamic-callee` 不只存在于极小边缘包；受影响函数级
+  抽样见下条。该抽样不纳入默认 gate 基线；命令：
+  `pnpm exec tsx scripts/scan-unsupported-reasons.ts --json semver tsup yargs typescript`。
+- **入口级抽样（2026-12-18，checkSource warningFn）**：`tsup` 受影响函数含
+  `_optionalChain`、`loadJson`、`loadTsupConfig`、`loadPkg`、`colorize`、
+  `makeLabel`、`log`、`setup`、`renderChunk`、`buildAll`、`startWatcher` 等；
+  `yargs` 含 `applyExtends`、`checkForCircularExtends`、`nonOptionCount`、
+  `positionalCount`、`requiredArguments`、`unknownArguments`、`unknownCommands`、
+  `recommendCommands`、`fail`、`help`、`filterHiddenOptions` 等（均为声明级
+  `unknown` 降级而非仅私有死代码；脚本输出已附 `warningFns` 字段以可复现）。
+  这说明触发条件 1 的入口级信号已经出现；下一步应先做**单点 cell flag 原型
+  （条件 3）**并与访问器/局部静态收窄的成本比较。全量 Phase 4 仍暂缓，直到
+  flag 原型通过差分与性能验收。
 
 **重新评估触发条件**（任一满足再开 Phase 4）：
 
@@ -352,10 +376,15 @@ Phase 4（把闭包可变绑定迁入显式 env/cell）**当前不做**。主要
    内存无不可接受回归。
 
 **最小验证路线（先于正式 Phase 4）**：① **已做（2026-12-18）**：加 per-reason
-诊断计数脚本（不改变求值；结果为 12 local / 0 fallback，仅 2 文件受影响）；
-② 用一个 flag 做“单函数捕获 `let` + cell”原型（`$cellNew/Get/Set`），
-覆盖嵌套 fork/switch、loop 每轮 cell、escape 闭包、`copyEscapedForkArm`；③ 跑
-差分语料与基准，若不能覆盖所有捕获可变绑定则保留 fail-closed，不删现有检查。
+诊断计数脚本与 CI 基线门禁（默认语料当前为 3 warnings / 9 local events / 0
+fallback；扩展抽样 77 warnings / 1041 local events）；② 用一个 flag 做“单函数
+捕获 `let` + cell”原型（`$cellNew/Get/Set`），覆盖嵌套 fork/switch、loop 每轮
+cell、escape 闭包、`copyEscapedForkArm`；③ 跑差分语料与基准，若不能覆盖所有
+捕获可变绑定则保留 fail-closed，不删现有检查。
+当前判断：扩展抽样显示触发条件 1 的数量与入口级信号（打包工具中
+`fork-dynamic-callee` 命中含 `tsup`/`yargs` 多个函数入口），但单点 cell 原型
+（条件 3）和低成本局部静态收窄比较尚未完成，**全量 Phase 4 仍暂缓，先做 flag
+单点原型**。
 与 Phase 3 残余关系：单层 `o.a ||=`/`??=` 根槽可独立用 `inPlace` 窄化去掉；共享
 import 根深拷贝不会自动消失；loop/generator/setter full 写集需重构运行时协议，
 不是 cell 化自动收益。
@@ -386,10 +415,12 @@ import 根深拷贝不会自动消失；loop/generator/setter full 写集需重�
 - **per-reason 统计**：`algebra/diagnostics/unsupported-reason-stats.ts`（作用域化
   local/fallback/total 计数、reason 归一化）挂入 `degrade.ts` 与 `fallback-stats.ts`；
   `scripts/scan-unsupported-reasons.ts`（`pnpm run stats:unsupported`）支持语料包
-  参数与 `--json`，脚本文档见 `scripts/README.md`。实测 10 包 / 61 文件：0 error、
-  12 local events（debug/common.js 6 × fork-dynamic-callee；p-limit/index.js 3 ×
-  fork-callee-shadowed + 3 × fork-dynamic-callee）、0 fallback；去重 warning 4 条、
-  2 文件受影响。证据见 §1.4.1；仍不足以启动 Phase 4。
+  参数与 `--json`，`--check` 对 `scripts/unsupported-reasons-baseline.json` 做
+  warning / event / reason / 文件级棘轮门禁，脚本文档见 `scripts/README.md`。
+  默认语料当前复测（声明边界精确化后）10 包 / 61 文件：0 error、3 warnings、
+  9 local events（debug/common.js 6 × fork-dynamic-callee；p-limit/index.js
+  3 × fork-dynamic-callee）、0 fallback；`p-limit` 的 `fork-callee-shadowed`
+  已由 shadow-scope owner 解析修复。证据见 §1.4.1。
 - **`pendingPromiseWaiters`**：迁入 `state/promise-side.ts`（按 promise shape 存储 +
   owner Abs 写屏障映射 + heap codec `promise-pending-waiters`）；arm 分歧按回调
   身份并集，不丢 waiter / 不误判 settled；`$copy` 经 shape spread 保留独立 pending
@@ -414,11 +445,20 @@ import 根深拷贝不会自动消失；loop/generator/setter full 写集需重�
   `protoBrandSpecs` 等次级表未 codec 化（已标 shared 的 `fnProtos`/
   `protoBrandByIdentity` 等仍由事务覆盖）；loop/generator/setter full 写集与 `$copy`
   兼容 API 不变；`eval` 仍 fail-closed。
+- **本轮补充（2026-12-18）**：`collectForkBindingNames...` 改为声明边界 owner 精确
+  比较（`forkDeclScope`/`forkFnDeclScope`/`calleeWriters`），修复 `p-limit` 的
+  `fork-callee-shadowed` 误报并保留真实遮蔽 fail-closed；`debug` 与 `p-limit`
+  剩余 3 条 `fork-dynamic-callee` 经最小复现归类为真实 fail-closed。残余侧表审计
+  （`heap-write-inventory.md` §4.1/§6.1）完成 48 个无 codec 模块与 95 个
+  no-nearby 写点分类，修复 `arraySubclassBridged`、`bindCtorFacets` `$copy`
+  副本、`superCalledMarks`/`pendingSuperMarks` 三个可复现 fork 缺口；codec 总数
+  增至 22 项 / 16 个 owner 模块。`stats:unsupported:check` 已接入 CI lint job，
+  默认基线为 3 warnings / 9 local events / 0 fallback。
 
-**后续顺序**：Phase 4 仍暂缓；等待真实包 per-reason 统计在更广语料/用户项目中
-持续显示关键入口因 `fork-callee-shadowed`/`fork-dynamic-callee` 被迫 `unknown`
-（或出现 loop/generator 快照协议统一重构需求）后，再启动 §1.4.1 触发条件 2/3。
-本轮已复现的 wrong-exact 缺口均已闭合；剩余为本节记录的 host-closure/缓存边界。
+**后续顺序**：Phase 4 仍暂缓（扩展抽样已出现 `fork-dynamic-callee` 数量与
+入口级信号，但单点 cell 原型未验证）；下一步先做单点 cell flag 原型与低成本
+局部静态收窄对照，再按 §1.4.1 触发条件 2/3 决定。本轮已复现的 wrong-exact 缺口均已闭合；
+剩余为本节记录的 host-closure/缓存边界。
 
 ## 2. 现状结构压力（为什么不是小补丁）
 
@@ -585,12 +625,16 @@ collection overlay 对齐；回归见 `fork-heap-isolation.test.ts` / `heap-tran
   赋值 `||=`/`??=` 仍需类型窄化根槽、共享 import 根成员写保留绑定快照、循环/
   生成器/setter 仍 full。Phase 4 评估暂缓（§1.4）。
 
-**Phase 4（可选，仅当 Phase 1–3 证明需要）· 词法绑定 store cell 化** — **评估结论：暂缓（2026-12-17；详见 §1.4）**
+**Phase 4（可选，仅当 Phase 1–3 证明需要）· 词法绑定 store cell 化** — **评估结论：暂缓（2026-12-17；2026-12-18 证据更新见 §1.4）**
 - 暂缓依据：全局绑定读/写/声明/参数/循环/生成器/import 改写面大；cell 读间接化
   与写屏障成本落在所有路径；arm 内新建 cell 与逃逸闭包 env 是新的 soundness 边界；
-  直接 `eval` 仍无法消除；现有真实包报告没有按 reason 的 fork 动态被调命中证据。
+  直接 `eval` 仍无法消除；2026-12-18 per-reason 默认语料统计（3 warnings / 9 local
+  events / 2 文件）显示剩余均为真实 fail-closed，扩展抽样（77 warnings / 1041
+  local events，含 `tsup`/`yargs` 入口函数）已出现数量与入口信号，但单点 cell
+  flag 原型（条件 3）未验证。
 - 触发条件、最小 flag 原型（仅捕获可变绑定 cell + `noteHeapWrite`）与验收见 §1.4.1；
-  先处理 §1.4.2 的 P0/P1 残余，再评估是否启动 Phase 4。
+  §1.4.2 的 P0/P1/P2 残余已修；下一步先做单点 flag 原型与低成本局部静态收窄对照，
+  通过差分/性能验收后再评估正式启动。
 
 ## 6. 结论与建议
 
@@ -602,7 +646,9 @@ collection overlay 对齐；回归见 `fork-heap-isolation.test.ts` / `heap-tran
 - Phase 0–1（写屏障 + fork 臂事务）、Phase 2（fork/switch 浅引用 + 循环/
   生成器惰性 COW）与 Phase 3（静态写集收窄到词法闭包绑定）已落地，用定向回归
   证明零 wrong-exact；Phase 4（可选词法绑定 cell 化）评估为**暂缓**（§1.4），
-  2026-12-18 的 per-reason 语料统计（12 local events / 0 fallback / 2 文件受影响）
-  仍不支持启动全转译器级 cell 化；已复现的 OPAQUE 迭代器/生成器、import 别名
-  共享值等残余及 `pendingPromiseWaiters`/`genSuspendTables`/迭代器元数据侧表已迁入
-  事务 codec，剩余仅为 host-closure/缓存边界。
+  2026-12-18 的 per-reason 默认语料统计（3 warnings / 9 local events / 0 fallback /
+  2 文件受影响）与扩展抽样（77 warnings / 1041 local events，全部
+  `fork-dynamic-callee`）仍不足以启动全转译器级 cell 化；已复现的 OPAQUE 迭代器/
+  生成器、import 别名共享值等残余及 `pendingPromiseWaiters`/`genSuspendTables`/
+  迭代器元数据侧表已迁入事务 codec，本轮侧表审计又修复 3 个可复现 fork 缺口，
+  剩余仅为 host-closure/缓存边界。

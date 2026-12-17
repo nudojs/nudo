@@ -51,6 +51,7 @@ import "../../state/match-iter.ts";
 import "../../state/promise-side.ts";
 import "../../state/gen-suspend-side.ts";
 import "./url-live.ts";
+import "../super-access.ts";
 
 export { noteHeapWrite };
 

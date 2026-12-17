@@ -10,7 +10,7 @@
  *   缓存，消费方一律经 helpers.ts facade 取同一绑定，不得复制）。
  */
 import type { Node, Statement, VariableDeclaration } from "@babel/types";
-import type { ForkCaptureScope, TranspileOptions } from "../types.ts";
+import type { ForkCaptureScope, ForkDeclScope, TranspileOptions } from "../types.ts";
 import { isStatefulMethodName } from "../ops.ts";
 import { HOST_INTRINSIC_SET } from "../intrinsics.ts";
 import { NudoUnsupportedError } from "../../unsupported.ts";
@@ -845,6 +845,10 @@ const CALLEE_EXPAND_BUDGET = 64;
 
 /** 语句表数组身份 → 函数声明表（同一函数体被多个 fork 站点扫描时复用） */
 const functionDeclsCache = new WeakMap<object, Map<string, unknown>>();
+/** 本层语法直接定义（非别名）的函数节点集：用于登记函数声明边界。 */
+const directFnNodesCache = new WeakMap<object, Set<unknown>>();
+/** 函数节点 → 声明它的词法边界（fork 遮蔽精确解析；别名不改变闭包作用域）。 */
+const forkFnDeclScope = new WeakMap<object, ForkDeclScope>();
 
 /** 语句表身份 → 被赋值/更新/delete 的变量名与静态成员键（含嵌套块与闭包） */
 const mutatedBindingsCache = new WeakMap<
@@ -992,6 +996,7 @@ export function collectFunctionDecls(stmts: readonly unknown[]): Map<string, unk
   const cached = functionDeclsCache.get(stmts as object);
   if (cached) return cached;
   const out = new Map<string, unknown>();
+  const direct = new Set<unknown>();
   const mutated = collectMutatedBindingsAndProps(stmts);
   // 遍历口径：本层语句表 + 嵌套语句容器；**止步于函数体 / 类体**（它们
   // 的声明在自己的边界解析——见 `mergeScopeFns` 的继承口径）。
@@ -1077,6 +1082,7 @@ export function collectFunctionDecls(stmts: readonly unknown[]): Map<string, unk
   for (const d of fnDecls) {
     if (invalidatedVars.has(d.name)) continue;
     out.set(d.name, d.node);
+    direct.add(d.node);
   }
   // ② 源码序：函数值绑定 / 别名 / 成员键。
   for (const d of varDecls) {
@@ -1087,6 +1093,7 @@ export function collectFunctionDecls(stmts: readonly unknown[]): Map<string, unk
     if (!init || typeof init !== "object") continue;
     if (init.type === "FunctionExpression" || init.type === "ArrowFunctionExpression") {
       out.set(d.name, init);
+      direct.add(init);
       continue;
     }
     // **别名被调**：`名 = 标识符` ⇒ 同一函数节点（传递别名 `const h = g`
@@ -1120,12 +1127,15 @@ export function collectFunctionDecls(stmts: readonly unknown[]): Map<string, unk
         const propKey = `${d.name}.${keyName}`;
         if (mutated.props.has(propKey)) continue;
         let fnNode: unknown = undefined;
+        let directNode = false;
         if (prop.type === "ObjectMethod") {
           fnNode = p;
+          directNode = true;
         } else if (prop.type === "ObjectProperty") {
           const v = prop.value;
           if (v?.type === "FunctionExpression" || v?.type === "ArrowFunctionExpression") {
             fnNode = v;
+            directNode = true;
           } else if (v?.type === "Identifier" && typeof v.name === "string") {
             if (invalidatedVars.has(v.name)) continue;
             const target = out.get(v.name);
@@ -1139,6 +1149,7 @@ export function collectFunctionDecls(stmts: readonly unknown[]): Map<string, unk
         }
         if (fnNode === undefined) continue;
         out.set(propKey, fnNode);
+        if (directNode) direct.add(fnNode);
       }
     }
   }
@@ -1152,6 +1163,7 @@ export function collectFunctionDecls(stmts: readonly unknown[]): Map<string, unk
     if (!v || typeof v !== "object") continue;
     if (v.type === "FunctionExpression" || v.type === "ArrowFunctionExpression") {
       out.set(propKey, v);
+      direct.add(v);
     } else if (v.type === "Identifier" && typeof v.name === "string") {
       if (invalidatedVars.has(v.name)) continue;
       const target = out.get(v.name);
@@ -1160,6 +1172,7 @@ export function collectFunctionDecls(stmts: readonly unknown[]): Map<string, unk
     }
   }
   functionDeclsCache.set(stmts as object, out);
+  directFnNodesCache.set(stmts as object, direct);
   return out;
 }
 
@@ -1168,8 +1181,19 @@ export function mergeScopeFns(
   parent: ReadonlyMap<string, unknown> | undefined,
   stmts: readonly unknown[],
   shadow: ReadonlySet<string>,
+  declScope?: ForkDeclScope,
 ): ReadonlyMap<string, unknown> | undefined {
   const own = collectFunctionDecls(stmts);
+  if (declScope !== undefined) {
+    const direct = directFnNodesCache.get(stmts as object);
+    if (direct !== undefined) {
+      for (const [, node] of own) {
+        if (node && typeof node === "object" && direct.has(node)) {
+          forkFnDeclScope.set(node, declScope);
+        }
+      }
+    }
+  }
   if ((parent === undefined || parent.size === 0) && own.size === 0) return undefined;
   const out = new Map<string, unknown>(parent ?? []);
   for (const name of shadow) deleteScopeFnKey(out, name);
@@ -3091,6 +3115,8 @@ export interface ForkBindingNames {
   hasDirectEval?: boolean;
   /** 不可追踪的被调（函数表之外、且非纯宿主调用）。 */
   untraceableCalls?: UntraceableCallSite[];
+  /** 仅经**继承**被调写到的名字 → 写它的被调函数节点（遮蔽精确解析用）。 */
+  calleeWriters?: ReadonlyMap<string, readonly unknown[]>;
 }
 
 export function collectForkBindingNamesDetailed(
@@ -3172,16 +3198,74 @@ export function collectForkBindingNamesDetailed(
   // 多个 fork 站点只扫一遍（批量调用会把「整批合并结果」缓存到每个节点上）。
   const writes = new Set<string>(direct);
   const inheritedWrites = new Set<string>();
+  const writerNodes = new Map<string, unknown[]>();
   for (const { node, inherited } of extra) {
     for (const name of scanNodes([node])) {
       writes.add(name);
-      if (inherited) inheritedWrites.add(name);
+      if (inherited) {
+        inheritedWrites.add(name);
+        let list = writerNodes.get(name);
+        if (list === undefined) {
+          list = [];
+          writerNodes.set(name, list);
+        }
+        if (!list.includes(node)) list.push(node);
+      }
     }
   }
   const directSet = new Set(direct);
   const calleeNames: string[] = [];
-  for (const name of inheritedWrites) if (!directSet.has(name)) calleeNames.push(name);
-  return { names: [...writes], calleeNames, ...budgetField, ...dynFields };
+  const calleeWriters = new Map<string, readonly unknown[]>();
+  for (const name of inheritedWrites) {
+    if (directSet.has(name)) continue;
+    calleeNames.push(name);
+    const list = writerNodes.get(name);
+    if (list !== undefined) calleeWriters.set(name, list);
+  }
+  return {
+    names: [...writes],
+    calleeNames,
+    ...(calleeWriters.size > 0 ? { calleeWriters } : {}),
+    ...budgetField,
+    ...dynFields,
+  };
+}
+
+/** 名字在声明链上的最近声明边界；未声明 = undefined（全局 / 外层未知）。 */
+function forkBindingOwner(
+  name: string,
+  scope: ForkDeclScope | undefined,
+): ForkDeclScope | undefined {
+  for (let s = scope; s !== undefined; s = s.parent) {
+    if (s.names.has(name)) return s;
+  }
+  return undefined;
+}
+
+/**
+ * 被调写的名字在本 fork 站点是否真的被另一个绑定遮蔽。
+ *
+ * 旧口径用 `forkShadowNames`（外层声明并集）会把「被调声明与写名同属一个
+ * 外层边界、内层无重声明」误判为遮蔽（快照按源名解析到的正是被调写的那个
+ * 绑定）。精确口径比较两侧最近声明边界：fork 当前链 vs 被调声明链——同一
+ * 边界节点 ⇒ 同一绑定 ⇒ 可快照。声明边界缺失（无法解析）时回退旧集合
+ * fail-closed，不放松。
+ */
+function isForkCalleeWriteShadowed(
+  name: string,
+  writers: readonly unknown[] | undefined,
+  opts: Pick<TranspileOptions, "forkDeclScope" | "forkShadowNames">,
+): boolean {
+  const legacy = opts.forkShadowNames?.has(name) ?? false;
+  const current = opts.forkDeclScope;
+  if (current === undefined || writers === undefined || writers.length === 0) return legacy;
+  for (const w of writers) {
+    if (!w || typeof w !== "object") return legacy;
+    const calleeScope = forkFnDeclScope.get(w as object);
+    if (calleeScope === undefined) return legacy;
+    if (forkBindingOwner(name, current) !== forkBindingOwner(name, calleeScope)) return true;
+  }
+  return false;
 }
 
 /**
@@ -3209,10 +3293,9 @@ export function collectForkBindingNamesForEmit(
     lexicalOnly,
     opts.forkMemberRootNames,
   );
-  const shadow = opts.forkShadowNames;
-  if (shadow !== undefined && shadow.size > 0) {
-    for (const name of detailed.calleeNames) {
-      if (shadow.has(name)) throw new NudoUnsupportedError(`fork-callee-shadowed:${name}`);
+  for (const name of detailed.calleeNames) {
+    if (isForkCalleeWriteShadowed(name, detailed.calleeWriters?.get(name), opts)) {
+      throw new NudoUnsupportedError(`fork-callee-shadowed:${name}`);
     }
   }
   return detailed.names;
@@ -3247,14 +3330,11 @@ export function collectForkBindingNamesForEmitDetailed(
     lexicalOnly,
     opts.forkMemberRootNames,
   );
-  const shadow = opts.forkShadowNames;
-  if (shadow !== undefined && shadow.size > 0) {
-    for (const name of detailed.calleeNames) {
-      if (!shadow.has(name)) continue;
-      const accs = opts.forkAccessors?.get(name);
-      if (accs !== undefined && accs.length > 0) continue;
-      throw new NudoUnsupportedError(`fork-callee-shadowed:${name}`);
-    }
+  for (const name of detailed.calleeNames) {
+    if (!isForkCalleeWriteShadowed(name, detailed.calleeWriters?.get(name), opts)) continue;
+    const accs = opts.forkAccessors?.get(name);
+    if (accs !== undefined && accs.length > 0) continue;
+    throw new NudoUnsupportedError(`fork-callee-shadowed:${name}`);
   }
   return detailed;
 }
@@ -3468,14 +3548,33 @@ export function unionForkShadowNames(
   return out ?? prev;
 }
 
-/** 边界包裹：把本边界声明的名字并入 `forkShadowNames`；无新增返回原 opts。 */
+/**
+ * 边界包裹：把本边界声明的名字并入 `forkShadowNames` 与声明边界链
+ * （`forkDeclScope`）；无新增返回原 opts。声明链同步推进，确保精确遮蔽
+ * 判定把新增声明当作内层绑定（不会因旧集合回退而漏判遮蔽）。
+ */
 export function withForkShadowNames(
   opts: TranspileOptions,
   names: Iterable<string> | undefined,
 ): TranspileOptions {
   if (names === undefined) return opts;
-  const merged = unionForkShadowNames(opts.forkShadowNames, names);
-  return merged === opts.forkShadowNames ? opts : { ...opts, forkShadowNames: merged };
+  let nameSet: ReadonlySet<string>;
+  if (names instanceof Set) {
+    nameSet = names as ReadonlySet<string>;
+  } else {
+    const collected = new Set(names);
+    if (collected.size === 0) return opts;
+    nameSet = collected;
+  }
+  const merged = unionForkShadowNames(opts.forkShadowNames, nameSet);
+  let scope = opts.forkDeclScope;
+  if (scope !== undefined && nameSet.size > 0) scope = { names: nameSet, parent: scope };
+  if (merged === opts.forkShadowNames && scope === opts.forkDeclScope) return opts;
+  return {
+    ...opts,
+    ...(merged !== opts.forkShadowNames ? { forkShadowNames: merged } : {}),
+    ...(scope !== opts.forkDeclScope ? { forkDeclScope: scope } : {}),
+  };
 }
 
 /**
