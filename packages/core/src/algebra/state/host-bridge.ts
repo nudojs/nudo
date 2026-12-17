@@ -26,6 +26,7 @@ import {
   takeThrowExits,
 } from "./exit-stacks.ts";
 import { $lit, undef } from "./lit-abs.ts";
+import { markHeapShared } from "./heap-birth.ts";
 
 /**
  * apply 型 impl 的占位 body（AbsFnImpl.body 必需；$call 走 apply 不经 body）。
@@ -110,6 +111,9 @@ export function asAbsVal(v: unknown): Abs {
       }
     );
     hostFnAbsCache.set(v as object, a);
+    // 稳定门面跨 fork 身份不变：即使首次物化发生在 arm 内，也必须被 heap
+    // transaction 基线化/回滚/合并（不能被当作 arm-private 跳过）。
+    markHeapShared(a);
     return a;
   }
   return $lit(v);

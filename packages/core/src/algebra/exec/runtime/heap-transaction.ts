@@ -11,8 +11,9 @@
  * snapshotted/merged for that frame (its in-arm mutations survive unchanged).
  */
 import type { Abs, Shape } from "../../abs.ts";
-import { cloneAbsFacets, isAbsLike, noteInPlaceWrite } from "../../abs.ts";
+import { cloneAbsFacets, confJoin, isAbsLike, noteInPlaceWrite } from "../../abs.ts";
 import { joinAbs } from "../../objects.ts";
+import { fnProtoOf } from "../../state/class-registry.ts";
 import {
   beginHeapAllocationTracking,
   currentHeapAllocationSeq,
@@ -841,10 +842,75 @@ function mergeForkFrame(frame: ForkFrame): void {
     }
     let merged = views[0]!;
     for (let i = 1; i < views.length; i++) merged = joinAbs(merged, views[i]!);
+    if (target.shape.k === "fn") merged = mergeFnTargetViews(target, views, merged);
     assignRootFrom(target, merged);
     applyMergedHeapSide(target, merged, armSide, baseline.side);
     noteInPlaceWrite(target);
   }
+}
+
+/**
+ * Heap transaction merge for a stable fn Abs target (host function facade /
+ * function-expression expando): keep one fn shape and join its slots, marking
+ * slots that are absent in some arm optional instead of collapsing the whole
+ * target into a sum of function values. Prototype override absent in an arm
+ * joins the target's default prototype (not "absent = undefined").
+ */
+function mergeFnTargetViews(target: Abs, views: Abs[], fallback: Abs): Abs {
+  if (!views.every((v) => v.shape.k === "fn")) return fallback;
+  const firstShape = views[0]!.shape as Extract<Shape, { k: "fn" }>;
+  const keys = new Set<string>();
+  for (const v of views) {
+    const slots = (v.shape as Extract<Shape, { k: "fn" }>).slots;
+    if (slots) for (const k of Object.keys(slots)) keys.add(k);
+  }
+  if (keys.size === 0) return fallback;
+  const defaultProto = target.shape.k === "fn" ? fnProtoOf(target) : undefined;
+  const slots: NonNullable<Extract<Shape, { k: "fn" }>["slots"]> = {};
+  for (const k of keys) {
+    let joined: Abs | undefined;
+    let missing = false;
+    let optional = false;
+    let readonly = true;
+    for (const v of views) {
+      const sh = v.shape as Extract<Shape, { k: "fn" }>;
+      const slot = sh.slots && Object.prototype.hasOwnProperty.call(sh.slots, k) ? sh.slots[k] : undefined;
+      if (!slot) {
+        missing = true;
+        readonly = false;
+        continue;
+      }
+      if (slot.optional) optional = true;
+      if (slot.readonly !== true) readonly = false;
+      joined = joined === undefined ? slot.value : joinAbs(joined, slot.value);
+    }
+    if (joined === undefined) continue;
+    if (missing) {
+      if (k === "prototype") {
+        joined = joinAbs(joined, defaultProto ?? fnProtoOf(views[0]!));
+      } else {
+        optional = true;
+      }
+    }
+    slots[k] = {
+      value: joined,
+      ...(optional ? { optional: true } : {}),
+      ...(readonly ? { readonly: true } : {}),
+    };
+  }
+  const shape = cloneImmediateShape(firstShape) as Extract<Shape, { k: "fn" }>;
+  shape.slots = slots;
+  let conf = views[0]!.conf;
+  for (let i = 1; i < views.length; i++) conf = confJoin(conf, views[i]!.conf);
+  const merged: Abs = {
+    shape,
+    ...(views[0]!.term !== undefined ? { term: views[0]!.term } : {}),
+    ...(views[0]!.pred !== undefined ? { pred: views[0]!.pred } : {}),
+    conf,
+  };
+  if (views[0]!.facets !== undefined) merged.facets = cloneAbsFacets(views[0]!.facets);
+  if (views[0]!.pathNote !== undefined) merged.pathNote = views[0]!.pathNote;
+  return merged;
 }
 
 export function endHeapFork(): void {

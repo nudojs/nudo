@@ -68,7 +68,6 @@ import {
   mergeAliasGroups,
   newStmtEmitState,
   shadowedIntrinsicsOf,
-  expandAliasNames,
 } from "../helpers.ts";
 import {
   emitStmtWritebackRebinds,
@@ -816,7 +815,7 @@ function transpileFnBodyStmtsInner(
       ...testEmit.calleeNames,
       ...restEmit.calleeNames,
     ];
-    const names = expandAliasNames(recvSet, scopedOpts);
+    const names = [...recvSet];
     // 臂内不可追踪被调可能写本边界捕获的绑定（快照只覆盖 names）⇒ 局部降级；
     // 测试式只执行一次、写不回滚，不参与臂隔离判定。
     assertForkDynamicWritesSafe([consEmit, restEmit], names, scopedOpts);

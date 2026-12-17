@@ -15,7 +15,7 @@
 import type { Abs } from "../../abs.ts";
 import { abs, unknown, never, litValue, strLit, isAbsLike, numLit, markArrayView } from "../../abs.ts";
 import { assertNeverShape } from "../../check/shape-kinds.ts";
-import { objOf, getSlot, setSlot, setInstanceProto, type Slot } from "../../objects.ts";
+import { joinAbs, objOf, getSlot, setSlot, setInstanceProto, type Slot } from "../../objects.ts";
 import { markFreshInstance } from "../../key/instance-id.ts";
 import { hostBuiltinCtorOf, evalClassChain, isBuiltinProtoName } from "../runtime/members.ts";
 import {
@@ -70,6 +70,7 @@ import {
   attachClassSpec,
   ensureFnParentName,
   fnProtoOf,
+  fnPrototypeSlotOf,
   resolveChainSpec,
   classNameOfValue,
   type EvalClassSpec,
@@ -206,21 +207,28 @@ function isClassValueAbs(t: Abs): boolean {
  */
 export function fnAbsCtorProtoOf(cls: Abs, instName: string): Abs {
   const sh = cls.shape;
-  if (sh.k === "fn" && sh.slots) {
-    const slot = getSlot(sh.slots, "prototype");
-    if (slot) return slot.value;
-  }
-  // BUG-188：与 `f.prototype` 读同一载体（fn Abs 驻留），不再按名回表——
-  // 同名函数表达式 / 类表达式各绑定一份原型。内建构造器（进程唯一、且
-  // 原型面另带专门方法 / 键集）仍按名驻留；用户函数遮蔽内建名时构造它会
-  // 注册同名空 spec（内建永不注册）⇒ 按身份。
   if (sh.k === "fn") {
+    // BUG-188：与 `f.prototype` 读同一载体（fn Abs 驻留），不再按名回表——
+    // 同名函数表达式 / 类表达式各绑定一份原型。内建构造器（进程唯一、且
+    // 原型面另带专门方法 / 键集）仍按名驻留；用户函数遮蔽内建名时构造它
+    // 会注册同名空 spec（内建永不注册）⇒ 按身份。
     const nm = sh.name;
-    return nm !== undefined && isBuiltinProtoName(nm) && getEvalClass(nm) === undefined
-      ? protoBrandAbs(nm)
-      : fnProtoOf(cls);
+    const base =
+      nm !== undefined && isBuiltinProtoName(nm) && getEvalClass(nm) === undefined
+        ? protoBrandAbs(nm)
+        : fnProtoOf(cls);
+    const slot = fnPrototypeSlotOf(cls);
+    return slot ? (slot.optional ? joinAbs(slot.value, base) : slot.value) : base;
   }
   return protoBrandAbs(instName);
+}
+
+/** 宿主函数（转译的函数声明）构造期 [[Prototype]]：stable facade 的
+ *  prototype 槽优先（含条件写 optional 合并），否则按默认函数原型。 */
+export function hostFnProtoOf(cls: Abs): Abs {
+  const slot = fnPrototypeSlotOf(cls);
+  const base = fnProtoOf(cls);
+  return slot ? (slot.optional ? joinAbs(slot.value, base) : slot.value) : base;
 }
 
 /**
@@ -1196,7 +1204,7 @@ export function $new(
       // 替换（`F.prototype = {}`）时，instanceof 沿**记录的链**做身份比较：
       // 换原型前造的实例记旧原型、换后造的新实例记新原型（原生
       // "false|true" 的区分依据）。
-      setInstanceProto(thisVal, fnProtoOf(asAbsVal(cls)));
+      setInstanceProto(thisVal, hostFnProtoOf(asAbsVal(cls)));
       // new.target 帧：构造器体内 new.target = 被构造的函数值
       pushCtorFrame(asAbsVal(cls));
       const entered = evalEnterCall(clsName, cls, args);

@@ -514,8 +514,21 @@ export function narrowImplicitElseArmThunk(
   const lines: string[] = [];
   const seen = new Set<string>();
   for (const g of guards) {
-    if (g.arm !== "alt" || !names.has(g.name) || seen.has(g.name)) continue;
+    if (g.arm !== "alt" || seen.has(g.name)) continue;
     if (isStrictIllegalBinding(g.name)) continue;
+    if (g.memberKey !== undefined) {
+      // 成员守卫基名的成员槽窄化走堆原地变异（不重绑根绑定）：fork 臂无
+      // 词法写槽时由 heap transaction 合并 cons 臂写 / alt 臂窄化。
+      seen.add(g.name);
+      const key = JSON.stringify(g.memberKey);
+      lines.push(
+        g.grain === "truthy"
+          ? `$removeMemberFalsy(${g.name}, ${key}, true);`
+          : `$removeMemberNullish(${g.name}, ${key}, true);`,
+      );
+      continue;
+    }
+    if (!names.has(g.name)) continue;
     seen.add(g.name);
     lines.push(`${g.name} = ${nullishRemoveCallOf(g)};`);
   }

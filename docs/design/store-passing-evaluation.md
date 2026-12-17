@@ -1,7 +1,7 @@
 # Store-passing / 事务堆求值模型评估（fork 臂隔离）
 
-> 状态：**评估结论 + 模型 B Phase 0/1/2 已落地（2026-12-17）**；**不是**经典全量
-> store-passing 重写，Phase 3–4 未做，不改 `kernel-merge.md` 的单引擎纪律。
+> 状态：**评估结论 + 模型 B Phase 0–3 已落地（2026-12-17）**；**不是**经典全量
+> store-passing 重写，Phase 4 未做，不改 `kernel-merge.md` 的单引擎纪律。
 > 关联：[`kernel-merge.md`](./kernel-merge.md)、[`evaluation.md`](./evaluation.md)、
 > [`limitations.md`](./limitations.md)、[`heap-write-inventory.md`](./heap-write-inventory.md)、
 > [`plans/2026-12-05-dts-authority-and-host-parity.md`](./plans/2026-12-05-dts-authority-and-host-parity.md)
@@ -39,8 +39,8 @@
 ## 1.1 实施状态（2026-12-17）：模型 B Phase 0/1 已落地
 
 **落地范围**：fork/switch 臂内非词法堆变异的事务隔离（模型 B 的 Phase 0/1）。
-词法绑定的静态 snapshot/join 原样保留；不是全量 store-passing，也不是 Phase 3–4
-的完成（Phase 2 见 §1.2）。
+词法绑定的静态 snapshot/join 原样保留；不是全量 store-passing，Phase 2/3
+见 §1.2 / §1.3，Phase 4 未做。
 
 ### API 与数据流
 
@@ -221,7 +221,7 @@
   嵌套/别名状态恢复）；`genFreeWriteWrap` 基线用 `$snap`，finally join 前
   `$snapFreeze` 物化，避免 pending 视图进入活绑定。live 真挂起与 eager
   fallback 共用同一 hooks，sound 守卫不变。
-- **回归**：新增 `phase2-snapshot-cow.test.ts`（lazy COW 单测：无关写不物化、
+- **回归**：新增 `fork-snapshot-cow.test.ts`（lazy COW 单测：无关写不物化、
   嵌套写隔离/别名/环；fork/switch/loop/generator native 差分含嵌套别名就地
   变异；live/eager 生成器；发射协议断言）；既有 `fork-*`/`switch`/`loop`/
   `generator`/`copy`/`collection`/`heap-*` 定向回归全绿；lint /
@@ -243,7 +243,68 @@
     不在惰性快照的 target-aware 追踪内；沿用既有 `$copy`/collection 边界。
   - 循环 unpack / 生成器 restore / `copyEscapedForkArm` 仍用 `$copy`（活绑定
     或逃逸路径精度所必需）；`$copy` 兼容 API 与 calls.ts/run.ts 实参复制保留。
-  - 侧表覆盖边界（§1.1）与写屏障审计仍是报告型，Phase 3–4 未做。
+  - 侧表覆盖边界（§1.1）与写屏障审计仍是报告型；Phase 3 已落地（§1.3），Phase 4 未做。
+
+## 1.3 实施状态（2026-12-17）：Phase 3 静态写集收窄已落地
+
+**落地范围**：fork/switch/`if`/早退/短路/三元/可选链的静态写集只跟踪**词法闭包
+绑定重绑**；堆就地变异（成员写、自增、成员删除、有状态方法接收者、被调仅写堆）
+不再产生 fork/switch 槽、alias 槽、`forkAccessors` 候选或 callee 展开写名。堆
+变异继续由 heap transaction + COW 隔离；循环 pack/unpack、generator
+capture/restore、setter 别名回收仍用 full 写集。值面/门禁/诊断口径不变。
+
+- **唯一新分析口径**：`collectFreeAssignedNames`（full）之外新增
+  `collectFreeAssignedNamesLexical`（独立 WeakMap 缓存）：仍收标识符赋值/更新/
+  var 声明，但不收成员链根与被调有状态方法接收者。`collectForkBindingNamesDetailed`
+  与 `...ForEmit[Detailed]`、callee 展开、`collectForkArmCalleeExpandedNames`、
+  `boundaryForkAccessorNames` 默认 lexical-only（`lexicalOnly=false` 供 full
+  消费者）；逃逸写者捕获分析改用 lexical 口径，动态被调仍只对可能写**捕获词法
+  绑定**的形态 fail-closed。
+- **发射面收窄**：`stmt/statement.ts`、`stmt/fn-body.ts`、`stmt/switch-stmt.ts`、
+  `expr/short-circuit.ts`、`expr/optional-chain.ts` 移除 fork/switch/if/早退/
+  短路/可选链的 alias 扩展；可选 delete 去掉旧写回根绑定槽。`expr/operators.ts`
+  与 `optional-chain.ts` 的 delete 路径不再经 `memberWriteRootIfe` 写回根。
+  `analyze-strip.ts` 顶层 `if` 保留判定仍用 full 写集（保住纯堆副作用），
+  `emitIfStatement` 的槽判定 lexical-only——两者有意分层：分析剥离保堆写，
+  发射槽只保词法绑定。
+- **非同一性 `$set` / host function facade**：`containers/member.ts`、
+  `containers/host-fn-write.ts`、`state/host-bridge.ts`、`state/heap-birth.ts`
+  将宿主函数 `prototype`/expando 写落稳定 facade Abs 并返回该 facade 供根绑定
+  重绑（保持 `typeof` / 静态继承 / dts / harvest 类型面）；`hostFnWriteTarget`
+  在 fork 臂也落到同一稳定门面，`markHeapShared` 将其标为跨 arm 共享节点，
+  heap transaction 始终记录基线/回滚/合并（首次在 arm 内物化也不视为
+  arm-private）。函数 `prototype` 读、`$new` / `instanceof` 与静态继承链查
+  facade 槽；heap transaction `mergeFnTargetViews` 按 fn 槽位合并、缺席键标
+  optional（prototype 缺席 join 默认原型），避免条件写退化为函数 sum；`$del`
+  对 brand inner 写也是就地更新。`invokePropertyValue` 对可调用 union 属性值经
+  `$call` 派发（嵌套 fn expando 合并调用）。
+  例：`function F(){}; if (c) F.prototype={x:1}; return new F().x` 抽象条件结果
+  `1 | undefined`，具体 true/false 与 native 一致。
+- **模块共享值成员写**：模块 `import` 绑定名经 `forkMemberRootNames` 传入
+  lexical 收集器——import 根名字的成员写/有状态方法接收者仍纳入绑定快照，
+  `$forkBaseline` 对注入模块值深拷贝，避免 heap transaction 永久污染共享模块
+  导出表；其余成员根仍不产生槽。
+- **guard 窄化 / brand 分支**：`runtime/narrow.ts` 的 `$removeMemberNullish` /
+  `$removeMemberFalsy` 增加可选 `inPlace` 参数（不增公开导出名）；`member.ts`/
+  `members.ts` 的 brand inner 写/删改就地更新，`stmt/predicates-typeguard.ts`
+  隐式 else 成员守卫不再重绑根绑定；单层成员逻辑赋值的保留臂窄化仍需要显式
+  根槽，嵌套成员逻辑赋值已无根槽。
+- **回归**：新增 `fork-lexical-write-set.test.ts`（纯堆写无槽、词法写最小槽、
+  被调写堆无访问器/fail-closed、host function prototype 条件写/native 差分、别名
+  /参数/回调/Map-Set/早退/delete/switch/短路/三元）；校准
+  `fork-snapshot-cow` / `free-assigned-scope` / `module-alias-identity` /
+  `switch-arm-local-scope` 旧断言。定向回归 44 files / 927 passed | 4 todo；
+  lint / lint:tests / core deps / subdomains 通过。
+- **诚实残余**：
+  - 单层 `o.a ||= x` / `o.a ??= x` 仍保留显式根槽（`extraBindingNames`）以便
+    保留臂执行现有类型窄化根重绑；若要彻底去槽需把该窄化改成可事务化堆槽表示。
+  - 条件函数 expando 的缺失臂经 heap transaction optional 槽合并读为
+    `1 | undefined`（旧断言 `1 | unknown` 已校准）；宿主全局函数 prototype 写
+    与未覆盖的非词法宿主对象写未额外差分审计。
+  - 循环 pack/unpack、generator capture/restore、setter aliasNames 仍 full 写集
+    + alias 展开（它们需要退出 join/时间轴快照），未强改；`$copy` 兼容 API 保留。
+  - `analyze-strip` 与发射端为**分层同源**（full 保堆副作用 / lexical 定槽），
+    不是单一写集；侧表覆盖（§1.1）与写屏障审计仍是报告型；Phase 4 未做。
 
 ## 2. 现状结构压力（为什么不是小补丁）
 
@@ -390,12 +451,25 @@ collection overlay 对齐；回归见 `fork-heap-isolation.test.ts` / `heap-tran
 - 对照 ABS-17 病态夹具：本机 N=200 约 636ms/266MiB → 354–363ms/218–226MiB
   （与 calls.ts/run.ts 实参快照优化共同贡献）；OSS 真实包基准未在本阶段全跑。
 - 验收：`fork-*`、switch、loop、generator、collection、copy、heap 定向回归
-  与 lint/依赖门禁通过；新增 `phase2-snapshot-cow.test.ts`。
+  与 lint/依赖门禁通过；新增 `fork-snapshot-cow.test.ts`。
 
-**Phase 3 · 缩减静态写集分析与 fail-closed 面** — **未做**
-- 删除/收窄为堆变异服务的 `scopeFns` 展开、`forkAccessors` 访问器槽与 `$copy` 槽；
-  仅保留词法闭包绑定的最小快照/退出处理。
-- 更新 `limitations.md` / 根因计划 / 本文档的状态与残余，保留旧测试作为回归锚。
+**Phase 3 · 缩减静态写集分析与 fail-closed 面** — **已落地（2026-12-17；详见 §1.3）**
+- fork/switch/条件/短路/可选链改用 `collectFreeAssignedNamesLexical`：只收词法
+  闭包绑定赋值/更新，成员链根与有状态方法接收者不再进快照槽、callee 展开、
+  `forkAccessors` 候选或 alias 槽；循环 pack/unpack、generator 捕获/恢复、setter
+  别名回收保留 full 写集 + alias 展开。
+- 逃逸写者捕获分析改用 lexical 口径；动态/不可追踪被调写捕获词法绑定仍
+  fail-closed（`fork-callee-shadowed` / `fork-dynamic-callee` / `fork-callee-budget`
+  不放松）。
+- host function prototype/expando 写落稳定 facade Abs（`$set`/`$del` 返回
+  facade 供根重绑，facade 经 `markHeapShared` 纳入 heap transaction 基线/回滚/
+  合并），brand inner 写/删改就地；可选 delete 与隐式 else 守卫移除不必要的根
+  重绑槽。模块 import 绑定成员写经 `forkMemberRootNames` 仍保留快照以隔离共享
+  模块值；`invokePropertyValue` 支持可调用 union 属性值派发。
+- 更新 `limitations.md` / 根因计划 / 本文档状态与残余；保留旧测试作为回归锚并
+  校准过时断言；新增 `fork-lexical-write-set.test.ts`。残余：单层成员逻辑
+  赋值 `||=`/`??=` 仍需类型窄化根槽、共享 import 根成员写保留绑定快照、循环/
+  生成器/setter 仍 full。Phase 4 未做。
 
 **Phase 4（可选，仅当 Phase 1–3 证明需要）· 词法绑定 store cell 化** — **未做**
 - 将闭包可变绑定 cell 化（env map），消除 `fork-callee-shadowed`/`fork-dynamic-callee`
@@ -408,7 +482,7 @@ collection overlay 对齐；回归见 `fork-heap-isolation.test.ts` / `heap-tran
 - **建议采用模型 B（事务堆 / COW overlay）**作为“store-passing 的务实子集”：
   它直接补上 fork 非词法变异这一 soundness 缺口，复用 `collections.ts` 现有 arm
   overlay 的设计，并和 ABS-17 `$copy` 优化天然合流。
-- Phase 0–1（写屏障 + fork 臂事务）与 Phase 2（fork/switch 浅引用 + 循环/
-  生成器惰性 COW）已落地，用定向回归证明零 wrong-exact；Phase 3（收窄静态写集）
-  与 Phase 4（可选词法绑定 cell 化）未做；若后续性能/Side-table 限制突破，再评估
-  Phase 4 的完整 store-passing。
+- Phase 0–1（写屏障 + fork 臂事务）、Phase 2（fork/switch 浅引用 + 循环/
+  生成器惰性 COW）与 Phase 3（静态写集收窄到词法闭包绑定）已落地，用定向回归
+  证明零 wrong-exact；Phase 4（可选词法绑定 cell 化）未做；若后续性能/Side-table
+  限制突破，再评估 Phase 4 的完整 store-passing。

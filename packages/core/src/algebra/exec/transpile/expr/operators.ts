@@ -31,33 +31,10 @@ import { nullishGuardsOf, typeGuardOf, typeGuardsOf, discriminantGuardsOf, discr
 import { isExpression, privateNameKeySrc, isConstAssignTarget, internalTmpName, internalTmpNameSet } from "../helpers.ts";
 import { BIN_OPS } from "../ops.ts";
 import { NudoUnsupportedError } from "../../unsupported.ts";
-import { memberPathOf, memberDeleteIfe, memberReadModifyWriteIfe, memberWriteRootIfe } from "../member-path.ts";
+import { memberPathOf, memberDeleteIfe, memberReadModifyWriteIfe } from "../member-path.ts";
 import { emitTranspileExpression as transpileExpression } from "../transpile-dispatch.ts";
 import { transpileShortCircuitExpr } from "./short-circuit.ts";
 import { chainNeedsShortCircuit, flattenChain, emitDeleteChainFrom } from "./optional-chain.ts";
-/**
- * 可选链节点去除 `optional` 标记（只用于建**写回路径**，不用于求值）：
- * `memberPathOf` 只认 MemberExpression；短路语义由链式 delete 的 fork 守卫
- * 单独表达，写回路径只在非短路臂执行。
- */
-function stripOptionalChainNodes(n: Node): Node {
-  const t = (n as { type?: string }).type;
-  if (t === "OptionalMemberExpression") {
-    return {
-      ...(n as object),
-      type: "MemberExpression",
-      optional: false,
-      object: stripOptionalChainNodes((n as unknown as { object: Node }).object),
-    } as unknown as Node;
-  }
-  if (t === "MemberExpression") {
-    return {
-      ...(n as object),
-      object: stripOptionalChainNodes((n as unknown as { object: Node }).object),
-    } as unknown as Node;
-  }
-  return n;
-}
 
 /**
  * 运算符/条件族：&&/||/??、三元、二元、一元（含 delete/typeof）、自增自减、await/yield、逗号序列。
@@ -242,37 +219,10 @@ export function transpileOperatorExpr(
           // OptionalMemberExpression 不在处理面 → unsupported 假抛/unknown
           if (chainNeedsShortCircuit(arg as Node)) {
             const flat = flattenChain(arg, opts);
-            // 删除目标 = 最外层成员；写回目标 = 它的父对象路径。
-            // 可选链短路臂不执行删除，故写回只挂在「链走通」的 delOpSrc 内。
-            const parentPath = flat
-              ? memberPathOf(
-                  stripOptionalChainNodes(
-                    (arg as { object: Node }).object,
-                  ) as Parameters<typeof memberPathOf>[0],
-                  opts,
-                )
-              : null;
-            // 写回在短路 arm 里执行：arm 的接收者已过 $removeNullish（可选链
-            // 走通 ⇒ 根非 nullish），故成员写回的根读同样剪枝——
-            // `$set(unionRoot, …)` 会对 nullish 成员记假 TypeError，且删除臂
-            // 写回的根值须与短路臂 join（下 bindings）。
-            const prunedPath = parentPath
-              ? { ...parentPath, rootSrc: `$removeNullish(${parentPath.rootSrc})` }
-              : null;
-            const writeback =
-              parentPath && prunedPath && (parentPath.layers.length > 0 || parentPath.rootRebindable)
-                ? (newParentSrc: string): string =>
-                    parentPath.layers.length === 0
-                      ? `${parentPath.rootTarget} = ${newParentSrc};`
-                      : `${memberWriteRootIfe(prunedPath, newParentSrc)};`
-                : undefined;
-            const delSrc =
-              flat &&
-              emitDeleteChainFrom(flat.hops, 0, flat.baseSrc, {
-                opts,
-                writeback,
-                bindings: writeback && parentPath ? [parentPath.rootTarget] : [],
-              });
+            // 删除就地落接收者（$del 保持 Abs/宿主函数身份不变），短路臂
+            // 与删除臂都在 heap transaction 内隔离/合并；不再需要写回根
+            // 绑定（旧的剪枝写回会把 union 根收窄成删除臂成员）。
+            const delSrc = flat && emitDeleteChainFrom(flat.hops, 0, flat.baseSrc, { opts });
             if (delSrc !== undefined) return delSrc;
             // 链含 call/invoke 等不可删除中缀 → 维持 unsupported fail-closed
             throw new NudoUnsupportedError(

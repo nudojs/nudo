@@ -601,11 +601,25 @@ C2 的收益是根除「未来新增的按值遍历器」这一类漏网点（Bu
   成员三形态 / 四类遮蔽边界 / 臂内遮蔽对照 / 被调声明在遮蔽块内对照 / 被调声明在
   外层而臂内块另声明同名的对照（协议在语句外快照）/ catch 形参
   fail-closed）+ 差分语料 `batch23-fork-callee-shapes`（8 条）+ 产物内部名卫生
-  白名单新增 `__nudoAcc<序号>_<名字>`。**新残余（仍 unsound / 不在本口径内）**：动态被调
+  白名单新增 `__nudoAcc<序号>_<名字>`。
+  **2026-12-17 Phase 3 更新**：fork/switch/if/早退/短路/三元/可选链的静态写集
+  已收窄为**词法闭包绑定重绑**（`collectFreeAssignedNamesLexical`）：成员链根、
+  有状态方法接收者与被调仅写堆不再进快照槽/alias 槽/访问器候选/`scopeFns` 展开，
+  纯堆变异由模型 B heap transaction + COW 隔离；逃逸写者捕获分析改 lexical 口径，
+  动态不可追踪被调写捕获词法绑定仍 fail-closed。host function `prototype`/expando
+  落稳定 facade Abs 并返回供根重绑（facade 经 `markHeapShared` 纳入 heap
+  transaction 基线/回滚/合并），brand inner 写就地，`invokePropertyValue` 支持
+  可调用 union 属性值；模块 import 根成员写经 `forkMemberRootNames` 保留绑定
+  快照隔离共享注入值；可选 delete 与隐式 else 守卫移除不必要的根重绑槽。循环
+  pack/unpack、generator capture/restore、setter 别名回收仍保留 full 写集 +
+  alias 展开。残余：单层成员逻辑赋值 `||=`/`??=` 仍需类型窄化根槽；共享 import
+  根成员写仍保留快照；见 `store-passing-evaluation.md` §1.3。
+  **新残余（仍 unsound / 不在本口径内）**：写外层**词法绑定**的动态被调
   （`let g = c ? set : other`）、`.bind`、经参数传递的回调、对象别名
-  （`const p = o; p.set()`）、`this.set()`、多级成员链、类实例方法、成员表项在
-  `let o = {…}` 之后被重赋值，以及上列未覆盖的遮蔽边界（这些走 fail-closed 而非
-  错值；模块顶层嵌套函数体的遮蔽同样未覆盖访问器）。
+  （`const p = o; p.set()` 且被调写闭包变量）、`this.set()`、多级成员链、
+  类实例方法、成员表项在 `let o = {…}` 之后被重赋值，以及上列未覆盖的遮蔽
+  边界（这些走 fail-closed 而非错值；纯堆变异已由 heap transaction 覆盖；
+  模块顶层嵌套函数体的遮蔽同样未覆盖访问器）。
 - **运行时副作用兜底**：同一批里 `runTranspiled` 的模块装载效果隔离已覆盖
   「装载期被调函数写」的收集域面（见 §2.5）。
 - **顶层直调导入函数的环境相关抛**（`import { suite } from "vitest"; suite("x")` 在

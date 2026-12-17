@@ -412,6 +412,12 @@ export interface FlowCtx {
    */
   forkOwnFnNames?: ReadonlySet<string>;
   /**
+   * 模块 import 绑定名：其成员链写（`importedObj.x = …` / 有状态方法接收者）
+   * 必须按绑定快照隔离——注入模块值是跨 run 共享的稳定对象图，`$forkBaseline`
+   * 对其做深拷贝，不能被 heap transaction 原地改写污染模块导出表。
+   */
+  forkMemberRootNames?: ReadonlySet<string>;
+  /**
    * 边界访问器表：名字 → **此处可见**的访问器变量列表（`[() => n, (v) => { n = v; }]`）。
    * 在遮蔽边界**外侧**生成、逐层累积；fork 站点为「仅经被调展开写到」的名字
    * 追加每个可见访问器一个槽（不知道被调函数到底写哪一层绑定 ⇒ 全收，sound）。

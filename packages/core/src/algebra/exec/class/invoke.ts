@@ -1466,10 +1466,20 @@ function invokePropertyValue(
   prop: Abs,
   loc?: [number, number],
 ): Abs | undefined {
-  const impl = isAbsLike(prop)
-    ? getFnImpl(prop as Abs)
-    : undefined;
-  if (!impl || impl.kind === "protoMethod") return undefined;
+  const propAbs: Abs | undefined = isAbsLike(prop) ? (prop as Abs) : undefined;
+  const impl = propAbs ? getFnImpl(propAbs) : undefined;
+  let sumCallable = false;
+  if (propAbs && propAbs.shape.k === "sum") {
+    const members = propAbs.shape.members;
+    sumCallable =
+      members.length > 0 &&
+      members.every((m: Abs) => {
+        const im = getFnImpl(m);
+        return im !== undefined && im.kind !== "protoMethod";
+      });
+  }
+  if (!impl && !sumCallable) return undefined;
+  if (impl && impl.kind === "protoMethod") return undefined;
   // 对象方法（ObjectMethod / 方法型 FunctionExpression）：注入 receiver
   const brand = thisVal.shape.k === "brand" ? thisVal.shape.name : undefined;
   // 调用点收集（T5）：只有**接收者身份可判定**的成员调用才带限定名。

@@ -142,9 +142,9 @@ export function transpileAssignmentExpr(
          * 也照样走一次 $set：只读访问器假抛 TypeError（门禁假红）、带 setter
          * 的属性 setter 被多调一次。
          *
-         * 修法：写回下沉到**写入臂**内，「保留原值」臂只返回读值；写回根
-         * 进 fork 绑定集（extraBindingNames）——臂内写经 fork 绑定-join
-         * 协议收口（两臂都跑时不得让后跑臂覆盖先跑臂的写）。
+         * Phase 3：写回在写入臂内就地发生（$set 保持 Abs 身份），保留臂的
+         * 槽窄化也原地落 obj 槽（heap transaction 基线/回滚/合并隔离），
+         * 不再需要把根绑定放进 fork 绑定集。
          */
         const memberFork = (
           targetSrc: string,
@@ -160,7 +160,9 @@ export function transpileAssignmentExpr(
             alwaysNodes: [] as Array<Node | null | undefined>,
             alwaysSrc: targetSrc,
             leftNode: targetNode,
-            ...(rootName ? { extraBindingNames: [rootName] } : {}),
+            // 仅保留臂真的重绑根做类型面槽写回时才需要根绑定-join；纯堆
+            // 变异写臂（嵌套路径 / 无 keepNarrow 的 |=）就地落槽，不再进槽。
+            ...(rootName && keepNarrow ? { extraBindingNames: [rootName] } : {}),
           };
           // 保留原值臂（不触发原生 [[Set]]）只做**类型面**写回：重建根 Abs
           // 的槽值（$removeMemberNullish / $removeMemberFalsy 不派发 setter /
@@ -532,8 +534,9 @@ export function transpileAssignmentExpr(
 }
 
 /**
- * 成员路径**写回根**的自由变量名——逻辑赋值的写入臂在臂内改写根绑定，
- * 根必须进 fork 绑定集（fork 绑定-join 协议）才不会被另一臂的写覆盖。
+ * 成员路径**写回根**的自由变量名——逻辑赋值的保留臂在臂内改写根绑定做
+ * 槽类型收窄时，根需要进 fork 绑定集（fork 绑定-join 协议）才不会被另一臂
+ * 的写覆盖。
  *
  * `this` 根取 transpile 的 this 形参名；`arguments` 根取 argsBinding；
  * 普通标识符取其名；不可重绑的根（调用结果 / new 表达式）返回 null。

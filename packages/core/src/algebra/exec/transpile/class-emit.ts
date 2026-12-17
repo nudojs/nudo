@@ -789,9 +789,11 @@ export function classSpecOf(
           if (!noteUnsupported(opts, e, `${name}.${mname}`, m as unknown as Node)) throw e;
           setBody = `${indent(depth + 4)}$unknown();`;
         }
-        const aliasNames = collectForkBindingNamesForEmit(accBody ? [accBody] : [], withForkShadowNames(opts, accVarParams)).filter(
-          (n) => !accVarParams.has(n),
-        );
+        const aliasNames = collectForkBindingNamesForEmit(
+          accBody ? [accBody] : [],
+          withForkShadowNames(opts, accVarParams),
+          false,
+        ).filter((n) => !accVarParams.has(n));
         // N3：setter 形参带默认值/解构——经 __nudoArgs 槽统一绑定（与
         // emitParamBindingFromArgs 同机制）：原生 `o.s = undefined` 触发默认值
         //（此前默认值静默丢弃折 undefined），解构 setter 参此前成自由标识符

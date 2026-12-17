@@ -151,48 +151,46 @@ describe("switch 级 pack/join 集：臂内局部绑定不得进入", () => {
 });
 
 describe("负控制：真的写外层绑定时协议必须保留（过滤不得做过头）", () => {
-  it("臂内直接写外层 a ⇒ 有 a 的快照行，且别名身份保持（5）", () => {
-    const src = `export function f(p) {
-  const a = { v: 1 };
-  const b = a;
+  it("臂内直接写外层 a（词法绑定重绑）⇒ 有 a 的快照行", () => {
+    const src = `let a = 1;
+export function f(p) {
   switch (p) {
-    case 1: a.v = 3; break;
+    case 1: a = 3; break;
   }
-  a.v = 5;
-  return b.v;
+  a = 5;
+  return a;
 }`;
     expect(native(src, 1)).toBe(5);
     expect(engine(src, 1)).toBe(5);
+    // 词法绑定写仍必须走 switch 快照/join 协议。
     expect(inSwitchSet(emit(src), "a")).toBe(true);
   });
 
   it("臂内「另一个局部 + 外层 a 写」⇒ a 仍进集合（5）", () => {
-    const src = `export function f(p) {
-  const a = { v: 1 };
-  const b = a;
+    const src = `let a = 1;
+export function f(p) {
   switch (p) {
-    case 1: { let z = { v: 9 }; z.v = 3; } a.v = 4; break;
+    case 1: { let z = { v: 9 }; z.v = 3; } a = 4; break;
   }
-  a.v = 5;
-  return b.v;
+  a = 5;
+  return a;
 }`;
     expect(native(src, 1)).toBe(5);
     expect(engine(src, 1)).toBe(5);
     expect(inSwitchSet(emit(src), "a")).toBe(true);
-    // 臂内局部 z 不能进集合（$copy(z) 会因臂外无 z 而 ReferenceError）。
+    // 臂内局部 z 的成员写不产生 switch 槽位/快照（堆写走 heap transaction）。
     expect(inSwitchSet(emit(src), "z")).toBe(false);
   });
 
-  it("两个臂：臂 1 局部 a、臂 2 写外层 a ⇒ a 进集合（外层写需 fork 协议，5）", () => {
-    const src = `export function f(p) {
-  const a = { v: 1 };
-  const b = a;
+  it("两个臂：臂 1 局部 a、臂 2 写外层 a ⇒ 外层 a 进集合", () => {
+    const src = `let a = 1;
+export function f(p) {
   switch (p) {
     case 1: { let a = { v: 99 }; a.v = 3; break; }
-    case 2: a.v = 7; break;
+    case 2: a = 7; break;
   }
-  a.v = 5;
-  return b.v;
+  a = 5;
+  return a;
 }`;
     expect(native(src, 1)).toBe(5);
     expect(native(src, 2)).toBe(5);

@@ -14,7 +14,7 @@
  */
 import type { Abs } from "../../abs.ts";
 import { hostSurfaceHas, hostSurfaceOfReceiver } from "./host-surface.ts";
-import { abs, bool, boolLit, litValue, strLit, unknown } from "../../abs.ts";
+import { abs, bool, boolLit, litValue, strLit, unknown, noteInPlaceWrite } from "../../abs.ts";
 import { lit } from "../../term.ts";
 
 import { pTrue } from "../../pred.ts";
@@ -46,8 +46,8 @@ import { hostFnWriteTarget } from "./containers/host-fn-write.ts";
 import { guardedPrologueEntry } from "./containers/guarded-prologue.ts";
 import { invalidateLenTerm } from "./containers/tuple-view.ts";
 import { arrayLengthIsNonConfigurable } from "./array-length.ts";
-import { getEvalClass, lookupClassValue, BUILTIN_ERROR_SUPER, fnProtoOf, isFnProtoAbs, carryClassSpec, markKnownEmptyInstanceCtor, classSpecOfAbs, type EvalClassSpec } from "../../state/class-registry.ts";
-import { classNameOfValue, markClassValue } from "../../class-mark.ts";
+import { getEvalClass, lookupClassValue, BUILTIN_ERROR_SUPER, fnProtoOf, fnPrototypeSlotOf, isFnProtoAbs, markKnownEmptyInstanceCtor, classSpecOfAbs, type EvalClassSpec } from "../../state/class-registry.ts";
+import { classNameOfValue } from "../../class-mark.ts";
 import { NudoThrow, noBody, throwStrictWrite, clearStaleTermPred, asAbsVal, $lit, litTruth, proxyTargetInnerObj } from "../../state/runtime-state.ts";
 import { $objAccessor, lookupObjAccessor, accessorTable } from "../../accessors.ts";
 // Bug 230：Proxy [[Delete]] 规范不变量的单一实现（S9 落在 builtins/object/
@@ -826,6 +826,20 @@ export function chainProtoSlotOf(
   startProto?: Abs,
 ): Abs | undefined {
   if (key === "constructor" || key === "__proto__") return undefined;
+  // 条件写合并后的原型记录可能是 union（`if (c) F.prototype = P`）：逐成员
+  // 沿链取槽并 join；某成员缺席读为 undefined（原生缺席折叠同 $get）。
+  if (fromLevel === 0 && startProto !== undefined && startProto.shape.k === "sum") {
+    let result: Abs | undefined;
+    for (const m of startProto.shape.members) {
+      const hit = chainProtoSlotOf(startName, key, 0, startSpec, m);
+      if (hit === undefined) {
+        result = result === undefined ? $lit(undefined) : joinAbs(result, $lit(undefined));
+      } else {
+        result = result === undefined ? hit : joinAbs(result, hit);
+      }
+    }
+    return result;
+  }
   // BUG-188：第一层身份优先用**接收者记录的原型对象**（类规格品牌 /
   // 宿主 fn 的驻留 prototype）——同名不同绑定的类各有自己的原型，按名
   // 回表会读到别人的 `A.prototype.m` 写。记录缺失才落规格 / 名牌链。
@@ -1191,9 +1205,13 @@ function rhsPrototypeOf(
       isBuiltinProtoName(nm) && getEvalClass(nm) === undefined
         ? protoBrandAbs(nm)
         : fnProtoOf(rv);
-    if (sh.slots) {
-      const slot = getSlot(sh.slots, "prototype");
-      if (slot) return { proto: slot.value, ctorName: nm, canonical };
+    const slot = fnPrototypeSlotOf(rv);
+    if (slot) {
+      return {
+        proto: slot.optional ? joinAbs(slot.value, canonical) : slot.value,
+        ctorName: nm,
+        canonical,
+      };
     }
     // Bug 175：宿主 `.prototype` 是 undefined 的 fn 形状（箭头 / 方法 /
     // async / bind 产物 / Proxy）——不得合成 brand 原型（那是个**对象**，
@@ -1254,11 +1272,10 @@ function closedObjRhsPrototype(rightName: string, rightVal: Abs | undefined): Ab
     // bind 产物：可构造但**无** .prototype（原生 instanceof 定抛 TypeError）
     if (bindCtorFacetOf(rv) !== undefined) return undefined;
     const nm = sh.name ?? rightName;
-    if (sh.slots) {
-      const slot = getSlot(sh.slots, "prototype");
-      if (slot) return slot.value;
-    }
-    return isBuiltinProtoName(nm) ? protoBrandAbs(nm) : fnProtoOf(rv);
+    const base = isBuiltinProtoName(nm) ? protoBrandAbs(nm) : fnProtoOf(rv);
+    const slot = fnPrototypeSlotOf(rv);
+    if (slot) return slot.optional ? joinAbs(slot.value, base) : slot.value;
+    return base;
   }
   return undefined;
 }
@@ -1705,7 +1722,6 @@ function delReceiver(o: Abs): Abs {
 
 /** `delete o[k]` 表达式值通道（入口同 $delResHost；宿主函数接收者先归一）。 */
 export const $delRes: (o: Abs, _key: Abs) => Abs = (o, key) => $delResHost(delReceiver(o), key);
-
 function delResInner(o: Abs, _key: Abs): Abs {
   const st = extStateOf(o);
   const kvR = litValue(_key);
@@ -1848,16 +1864,13 @@ function delInner(o: Abs, key: Abs): Abs {
     if (keyStr !== undefined && o.shape.name.endsWith(".prototype")) {
       deleteProtoMethod(o.shape.name.slice(0, -".prototype".length), keyStr);
     }
-    const inner = $del(o.shape.shape, key);
-    if (inner === o.shape.shape) return o;
-    const next = abs({ k: "brand", name: o.shape.name, shape: inner }, undefined, undefined, o.conf);
-    const clsName = classNameOfValue(o as object);
-    if (clsName) markClassValue(next as object, clsName);
-    // BUG-052：用户类实例的类规格随副本过户——写门按值身份判定（见
-    // member.ts 的 setBrandInstanceMember），副本丢了规格会让 `size` 重新
-    // 撞上内建访问器表
-    carryClassSpec(o, next);
-    return next;
+    const prevInner = o.shape.shape;
+    const inner = $del(prevInner, key);
+    if (inner === prevInner) return o;
+    noteHeapWrite(o);
+    noteInPlaceWrite(o);
+    o.shape.shape = inner;
+    return o;
   }
   if (o.shape.k === "obj" && keyStr !== undefined) {
     if (getPropFlags(o)?.get(keyStr)?.configurable === false) throwStrictWrite();

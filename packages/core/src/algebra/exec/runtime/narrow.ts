@@ -31,6 +31,7 @@ import { isNullishLitAbs, definitelyNotNullishShape, typeofName } from "../../su
 import { currentExecPhi } from "../../state/phi.ts";
 import { getEvalClass } from "../../state/class-registry.ts";
 import { noteHeapBorn } from "../../state/heap-birth.ts";
+import { noteHeapWrite } from "../../state/heap-barrier.ts";
 
 /**
  * BUG-354：局部声明（`let x: T = init`）的**声明域播种**。
@@ -179,24 +180,28 @@ export function $removeFalsy(a: Abs): Abs {
  * 缺毋假，与 $get 缺席读同口径）。全剪空 → 原样；单成员剪余塌缩（与
  * $narrowMemberEq 同口径）。
  */
-export function $removeMemberNullish(a: Abs, key: string): Abs {
-  return removeMemberTruthy(a, key, {
-    definitelyEmpty: definitelyNullishAbs,
-    narrowValue: (value) => {
-      if (!definitelyNotNullishShape(value.shape) && value.shape.k === "sum") {
-        const members = (value.shape as { members: Abs[] }).members;
-        const kept = members.filter((x) => !isNullishLitAbs(x));
-        if (kept.length > 0 && kept.length < members.length) {
-          if (kept.length === 1) return kept[0]!;
-          const out: Abs = { ...value, shape: { k: "sum" as const, members: kept } };
-          noteHeapBorn(out);
-          return out;
-        }
-      }
-      return value;
-    },
-  });
+export function $removeMemberNullish(a: Abs, key: string, inPlace = false): Abs {
+  return inPlace
+    ? removeMemberTruthyInPlace(a, key, NULLISH_MEMBER_STRATEGY)
+    : removeMemberTruthy(a, key, NULLISH_MEMBER_STRATEGY);
 }
+
+const NULLISH_MEMBER_STRATEGY: MemberTruthyStrategy = {
+  definitelyEmpty: definitelyNullishAbs,
+  narrowValue: (value) => {
+    if (!definitelyNotNullishShape(value.shape) && value.shape.k === "sum") {
+      const members = (value.shape as { members: Abs[] }).members;
+      const kept = members.filter((x) => !isNullishLitAbs(x));
+      if (kept.length > 0 && kept.length < members.length) {
+        if (kept.length === 1) return kept[0]!;
+        const out: Abs = { ...value, shape: { k: "sum" as const, members: kept } };
+        noteHeapBorn(out);
+        return out;
+      }
+    }
+    return value;
+  },
+};
 
 /**
  * 成员真值守卫臂剪影的**真值**版：`$removeFalsy` 的槽内对应物。`if (o.p)` /
@@ -207,9 +212,16 @@ export function $removeMemberNullish(a: Abs, key: string): Abs {
  * ⇒ 剪除。保守臂（假值 = 左值 falsy）没有对应的「只留 falsy」算子：保留整个
  * 左值域是 sound 上界。
  */
-export function $removeMemberFalsy(a: Abs, key: string): Abs {
-  return removeMemberTruthy(a, key, { definitelyEmpty: definitelyFalsyAbs, narrowValue: $removeFalsy });
+export function $removeMemberFalsy(a: Abs, key: string, inPlace = false): Abs {
+  return inPlace
+    ? removeMemberTruthyInPlace(a, key, FALSY_MEMBER_STRATEGY)
+    : removeMemberTruthy(a, key, FALSY_MEMBER_STRATEGY);
 }
+
+const FALSY_MEMBER_STRATEGY: MemberTruthyStrategy = {
+  definitelyEmpty: definitelyFalsyAbs,
+  narrowValue: $removeFalsy,
+};
 
 /** 槽值真值守卫的剪除口径：`$removeMemberNullish`（非 nullish）与 `$removeMemberFalsy`（非 falsy）共用一份容器分发。 */
 type MemberTruthyStrategy = {
@@ -249,6 +261,46 @@ function removeMemberTruthy(a: Abs, key: string, st: MemberTruthyStrategy): Abs 
   migrateInvariants(a, next);
   migrateNullProto(a, next);
   return next;
+}
+
+/** 原地版：单 obj 数据槽 refine 或 sum 成员集收窄直接落回同一 Abs
+ *  （经堆事务跟踪）；别名共享同一实际对象值，守卫事实对别名同样成立。 */
+function removeMemberTruthyInPlace(a: Abs, key: string, st: MemberTruthyStrategy): Abs {
+  if (!isAbsLike(a)) return a;
+  if (a.shape.k === "sum") {
+    const next = filterSumMembers(a, (m) => {
+      const r = memberSlotTruthyRefine(m, key, st);
+      if (r.kind === "prune") return null;
+      if (r.kind === "keep") return m;
+      const sh = m.shape as ObjShape;
+      const refined: Abs = { ...m, shape: { ...sh, slots: { ...sh.slots, [key]: r.slot } } };
+      noteHeapBorn(refined);
+      migrateAccessors(m, refined);
+      migrateInvariants(m, refined);
+      migrateNullProto(m, refined);
+      return refined;
+    });
+    if (next === a) return a;
+    noteHeapWrite(a);
+    a.shape = next.shape;
+    a.term = next.term;
+    a.pred = next.pred;
+    a.conf = next.conf;
+    if (next.facets !== undefined) a.facets = next.facets;
+    else delete a.facets;
+    migrateAccessors(next, a);
+    migrateInvariants(next, a);
+    migrateNullProto(next, a);
+    return a;
+  }
+  if (a.shape.k !== "obj") return a;
+  const slots = a.shape.slots;
+  if (!Object.prototype.hasOwnProperty.call(slots, key)) return a;
+  const r = memberSlotTruthyRefine(a, key, st);
+  if (r.kind !== "refine") return a;
+  noteHeapWrite(a);
+  slots[key] = r.slot as (typeof slots)[string];
+  return a;
 }
 
 /** 槽值整体确定 nullish（nullish lit / 全 nullish-lit 成员的 sum） */

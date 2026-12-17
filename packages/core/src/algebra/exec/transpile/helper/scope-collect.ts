@@ -562,14 +562,52 @@ export function isConstAssignTarget(
  */
 /** AST 节点身份 → free-write / mutator-receiver 扫描结果（热路径去重） */
 export const freeAssignedCache = new WeakMap<object, string[]>();
+/** 词法绑定写专用缓存（与 full 口径分离：同一 AST 节点两种结果不得混用） */
+export const lexicalFreeAssignedCache = new WeakMap<object, string[]>();
 export const mutatorRecvCache = new WeakMap<object, Set<string>>();
 
+/**
+ * 收集自由写绑定（full 口径：标识符赋值/更新/var + 成员链根 + 有状态方法
+ * 接收者）。循环 pack/unpack、生成器捕获/恢复、setter 别名回收与逃逸/动态
+ * 分析使用完整写集。
+ */
 export function collectFreeAssignedNames(...nodes: Array<unknown>): string[] {
+  return collectFreeAssignedImpl(false, freeAssignedCache, nodes);
+}
+
+/**
+ * 词法闭包绑定写（lexical-only 口径）：只收标识符赋值 / 复合赋值 / 自增自减 /
+ * 有初值的 var 提升声明；**不**收成员链根（`o.x = 1` 的 o）与有状态方法
+ * 接收者（`arr.push(…)` 的 arr）——它们是堆就地变异，由 Phase 1/2 heap
+ * transaction + COW 隔离，不重绑绑定。
+ */
+export function collectFreeAssignedNamesLexical(...nodes: Array<unknown>): string[] {
+  return collectFreeAssignedImpl(true, lexicalFreeAssignedCache, nodes);
+}
+
+/**
+ * lexical-only 口径 + 指定名字的成员链根也收集（模块 import 注入值的
+ * 共享对象图需按绑定快照拷贝隔离）。无缓存（import 名集随模块不同）。
+ */
+export function collectFreeAssignedNamesLexicalWithRoots(
+  nodes: readonly unknown[],
+  memberRootNames: ReadonlySet<string>,
+): string[] {
+  if (memberRootNames.size === 0) return collectFreeAssignedNamesLexical(...nodes);
+  return collectFreeAssignedImpl(true, null, nodes as unknown[], memberRootNames);
+}
+
+function collectFreeAssignedImpl(
+  lexicalOnly: boolean,
+  cache: WeakMap<object, string[]> | null,
+  nodes: Array<unknown>,
+  memberRootNames?: ReadonlySet<string>,
+): string[] {
   const cachedParts: string[][] = [];
   const pending: object[] = [];
   for (const node of nodes) {
     if (node && typeof node === "object") {
-      const hit = freeAssignedCache.get(node);
+      const hit = cache?.get(node);
       if (hit) {
         cachedParts.push(hit);
         continue;
@@ -699,13 +737,16 @@ export function collectFreeAssignedNames(...nodes: Array<unknown>): string[] {
     }
 
     // 成员链根标识符（`a.b.c = …` 的 a；ThisExpression / 非标识符根不标）——
-    // 赋值 / 更新 / 有状态调用三面同款，单源。
+    // 赋值 / 更新 / 有状态调用三面同款，单源。词法口径只跟踪闭包绑定重绑，
+    // 堆就地变异不进 fork 绑定集。
     const markFreeMemberRoot = (node: unknown): void => {
       let cur = node as { type?: string; object?: unknown; name?: string } | undefined;
       while (cur?.type === "MemberExpression") {
         cur = cur.object as { type?: string; object?: unknown; name?: string } | undefined;
       }
-      if (cur?.type === "Identifier") markFree(cur.name, nextShadowed);
+      if (cur?.type !== "Identifier" || !cur.name) return;
+      if (!lexicalOnly) markFree(cur.name, nextShadowed);
+      else if (memberRootNames?.has(cur.name) === true) markFree(cur.name, nextShadowed);
     };
 
     if (n.type === "AssignmentExpression") {
@@ -721,17 +762,14 @@ export function collectFreeAssignedNames(...nodes: Array<unknown>): string[] {
       else markFreeMemberRoot(arg);
     }
     if (
+      (!lexicalOnly || memberRootNames !== undefined) &&
       n.type === "CallExpression" &&
       n.callee?.type === "MemberExpression" &&
       n.callee.computed !== true &&
       n.callee.property?.type === "Identifier" &&
       isStatefulMethodName((n.callee.property as { name: string }).name)
     ) {
-      const obj = n.callee.object as
-        | { type?: string; name?: string; object?: unknown }
-        | undefined;
-      if (obj?.type === "Identifier") markFree(obj.name, nextShadowed);
-      else markFreeMemberRoot(obj);
+      markFreeMemberRoot(n.callee.object);
     }
 
     for (const key of Object.keys(n)) {
@@ -786,7 +824,7 @@ export function collectFreeAssignedNames(...nodes: Array<unknown>): string[] {
     walk(node, new Set(batchDecl));
   }
   const computed = [...free].filter((n) => !batchDecl.has(n));
-  for (const node of pending) freeAssignedCache.set(node, computed);
+  if (cache) for (const node of pending) cache.set(node, computed);
   const merged = new Set<string>(computed);
   for (const p of cachedParts) for (const n of p) {
     if (!batchDecl.has(n)) merged.add(n);
@@ -799,7 +837,7 @@ export function collectFreeAssignedNames(...nodes: Array<unknown>): string[] {
  * 仅在赋值点被臂内声明遮蔽的名字不进协议。
  */
 export function collectForkBindingNames(...nodes: Array<unknown>): string[] {
-  return collectFreeAssignedNames(...nodes);
+  return collectFreeAssignedNamesLexical(...nodes);
 }
 
 /** 展开预算：单次收集最多沿多少个被调函数展开（防病态调用图） */
@@ -2141,7 +2179,7 @@ function computeEscapingWriters(stmts: readonly unknown[]): {
       escapingWriterNodes.has(rec.node) ||
       (rec.name !== undefined && escaping.has(rec.name));
     if (!recEscapes) continue;
-    for (const name of collectFreeAssignedNames(...writerWriteNodes(rec.node))) {
+    for (const name of collectFreeAssignedNamesLexical(...writerWriteNodes(rec.node))) {
       if (!rec.visible.has(name)) continue;
       if (localDecls.has(name)) localCaptured.add(name);
       escapingWrites.add(name);
@@ -2268,8 +2306,17 @@ export function resolveForkCaptureScope(scope: ForkCaptureScope | undefined): {
 export function collectForkBindingNamesScoped(
   nodes: readonly unknown[],
   scopeFns: ReadonlyMap<string, unknown> | undefined,
+  lexicalOnly = true,
+  memberRootNames?: ReadonlySet<string>,
 ): string[] {
-  return collectForkBindingNamesDetailed(nodes, scopeFns).names;
+  return collectForkBindingNamesDetailed(
+    nodes,
+    scopeFns,
+    undefined,
+    false,
+    lexicalOnly,
+    memberRootNames,
+  ).names;
 }
 
 /** 未遮蔽的宿主纯函数：调用不写任何外层绑定。 */
@@ -3052,8 +3099,18 @@ export function collectForkBindingNamesDetailed(
   ownFnNames?: ReadonlySet<string>,
   /** 臂站点检查面：扫描不可追踪被调 / 直接 eval（`assertForkDynamicWritesSafe`）。 */
   trackDynamic = false,
+  /** 默认 lexical-only（堆变异由 heap transaction 隔离）；非 fork 消费者可传 false 取 full。 */
+  lexicalOnly = true,
+  /** import 注入绑定名：其成员链根也纳入快照（深拷贝隔离共享模块对象图）。 */
+  memberRootNames?: ReadonlySet<string>,
 ): ForkBindingNames {
-  const direct = collectFreeAssignedNames(...nodes);
+  const scanNodes = (ns: readonly unknown[]): string[] =>
+    lexicalOnly
+      ? memberRootNames !== undefined && memberRootNames.size > 0
+        ? collectFreeAssignedNamesLexicalWithRoots(ns, memberRootNames)
+        : collectFreeAssignedNamesLexical(...ns)
+      : collectFreeAssignedNames(...ns);
+  const direct = scanNodes(nodes);
   // 无任何调用形节点 ⇒ 扫描必然无产出（不触发边界捕获分析的解析）。
   const dyn =
     trackDynamic && hasAnyCallLike(nodes) ? collectDynamicCallSites(nodes, scopeFns) : undefined;
@@ -3116,7 +3173,7 @@ export function collectForkBindingNamesDetailed(
   const writes = new Set<string>(direct);
   const inheritedWrites = new Set<string>();
   for (const { node, inherited } of extra) {
-    for (const name of collectFreeAssignedNames(node)) {
+    for (const name of scanNodes([node])) {
       writes.add(name);
       if (inherited) inheritedWrites.add(name);
     }
@@ -3138,9 +3195,20 @@ export function collectForkBindingNamesDetailed(
  */
 export function collectForkBindingNamesForEmit(
   nodes: readonly unknown[],
-  opts: Pick<TranspileOptions, "scopeFns" | "forkShadowNames" | "forkOwnFnNames">,
+  opts: Pick<
+    TranspileOptions,
+    "scopeFns" | "forkShadowNames" | "forkOwnFnNames" | "forkMemberRootNames"
+  >,
+  lexicalOnly = true,
 ): string[] {
-  const detailed = collectForkBindingNamesDetailed(nodes, opts.scopeFns, opts.forkOwnFnNames);
+  const detailed = collectForkBindingNamesDetailed(
+    nodes,
+    opts.scopeFns,
+    opts.forkOwnFnNames,
+    false,
+    lexicalOnly,
+    opts.forkMemberRootNames,
+  );
   const shadow = opts.forkShadowNames;
   if (shadow !== undefined && shadow.size > 0) {
     for (const name of detailed.calleeNames) {
@@ -3162,14 +3230,22 @@ export function collectForkBindingNamesForEmitDetailed(
   nodes: readonly unknown[],
   opts: Pick<
     TranspileOptions,
-    "scopeFns" | "forkShadowNames" | "forkAccessors" | "forkOwnFnNames" | "checkDynamicCallees"
+    | "scopeFns"
+    | "forkShadowNames"
+    | "forkAccessors"
+    | "forkOwnFnNames"
+    | "forkMemberRootNames"
+    | "checkDynamicCallees"
   >,
+  lexicalOnly = true,
 ): ForkBindingNames {
   const detailed = collectForkBindingNamesDetailed(
     nodes,
     opts.scopeFns,
     opts.forkOwnFnNames,
     opts.checkDynamicCallees === true,
+    lexicalOnly,
+    opts.forkMemberRootNames,
   );
   const shadow = opts.forkShadowNames;
   if (shadow !== undefined && shadow.size > 0) {

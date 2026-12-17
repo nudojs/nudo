@@ -261,7 +261,11 @@ export function transpileObjectExpr(
                           implicitReturn: false,
                           varParams: omVarParams,
                         }),
-                    collectForkBindingNamesForEmit([prop.body], withForkShadowNames(opts, omVarParams)).filter((n) => !omVarParams.has(n)),
+                    collectForkBindingNamesForEmit(
+                      [prop.body],
+                      withForkShadowNames(opts, omVarParams),
+                      false,
+                    ).filter((n) => !omVarParams.has(n)),
                     1,
                     [
                       // Bug 151：setter 的 arguments 长度 = 1（原生 setter 形参 1 个）

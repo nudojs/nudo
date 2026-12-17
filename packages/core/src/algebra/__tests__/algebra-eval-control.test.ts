@@ -2486,7 +2486,7 @@ function v(src: string, ...args: unknown[]) {
 }
 
 
-  it("`() => o.n++` 返回写前值 0（原生同），写回仍发生（o.n = 1）；可选链 delete 的写回已下沉到表达式内（无语句级二次发射）；async 表达式体的删除/写回同在 $async thunk 内（写回不逸出 thunk）", () => {
+  it("`() => o.n++` 返回写前值 0（原生同），写回仍发生（o.n = 1）；可选链 delete 在求值点自包含（$del/$delRes 同 IIFE，无根写回）；async 表达式体的删除同在 $async thunk 内", () => {
   {
     const src = `export function f() {
       const o = { n: 0 };
@@ -2502,13 +2502,15 @@ function v(src: string, ...args: unknown[]) {
       const g = () => delete o?.a;
       return g();
     }`);
-    // 表达式体直接返回自包含删除/写回 IIFE；不再有 __mutRet 捕获与
-    // 独立的语句级 $fork 写回（那会二次求值计算键 / 二次派发 Proxy 陷阱）。
+    // 表达式体直接返回自包含删除 IIFE；不再有 __mutRet 捕获与语句级二次
+    // 发射。Phase 3 后 $del 就地删槽并保持 Abs 身份，不再生成根写回
+    // （旧 `o = __nudoDelN`）——删除与 $delRes 同点完成。
     expect(js).not.toContain("let __mutRet =");
+    expect(js).not.toContain("o = __nudoDelN");
     const del = js.indexOf("$del(");
-    const write = js.indexOf("o = __nudoDelN");
+    const delRes = js.indexOf("$delRes(");
     expect(del).toBeGreaterThan(-1);
-    expect(write).toBeGreaterThan(del);
+    expect(delRes).toBeGreaterThan(del);
   }
   {
     const js = transpileSource___nudojs_core(`export function f() {
@@ -2518,10 +2520,11 @@ function v(src: string, ...args: unknown[]) {
     }`);
     const thunk = js.indexOf("$async(() =>");
     const del = js.indexOf("$del(");
-    const write = js.indexOf("o = __nudoDelN");
+    const delRes = js.indexOf("$delRes(");
     expect(thunk).toBeGreaterThan(-1);
     expect(del).toBeGreaterThan(thunk);
-    expect(write).toBeGreaterThan(del);
+    expect(delRes).toBeGreaterThan(del);
+    expect(js).not.toContain("o = __nudoDelN");
   }
 });
 

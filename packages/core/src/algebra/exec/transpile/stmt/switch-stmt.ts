@@ -23,7 +23,6 @@ import {
   stmtEmitStateOf,
   internalTmpName,
   internalTmpNameSet,
-  expandAliasNames,
   filterAliasGroups,
   collectScopeShadowNames,
 } from "../helpers.ts";
@@ -156,7 +155,7 @@ export function emitSwitchStatement(
   for (const n of collectForkBindingNamesForEmit([stmt.discriminant as Node], opts)) {
     recvSet.add(n);
   }
-  const names = expandAliasNames(recvSet, opts);
+  const names = [...recvSet];
   // 臂内不可追踪被调可能写本边界捕获的绑定（快照只覆盖 names）⇒ 局部降级。
   assertForkDynamicWritesSafe(armEmits, names, opts);
   // 源有 default 则每臂一槽；无 default 时多一个「no-match=快照」槽

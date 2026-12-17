@@ -116,7 +116,6 @@ import {
   bumpDestrTmpSeq,
   stmtEmitStateOf,
   internalTmpName,
-  expandAliasNames,
   thisCarrierOf,
 } from "../helpers.ts";
 import { UNDEF_LIT } from "../intrinsics.ts";
@@ -1265,7 +1264,7 @@ function emitIfStatement(
   // 无写时与原口径逐字相同）。issue #185 的异名事实集把该风险面扩大到了
   // 全部合取名，故单独收此跳过集（快照/join 仍只用 recvSet）。
   const narrowSkip = new Set<string>([...recvSet, ...collectForkBindingNamesForEmit([stmt.test], opts)]);
-  const names = expandAliasNames(recvSet, opts);
+  const names = [...recvSet];
   // 臂内不可追踪被调可能写本边界捕获的绑定（快照只覆盖 names）⇒ 局部降级。
   assertForkDynamicWritesSafe([consEmit, altEmit], names, opts);
   // 协议槽 = 普通名槽（不变）+ 访问器槽（仅经被调展开、且有可见访问器）。
@@ -1367,29 +1366,25 @@ function emitIfStatement(
           narrowSkip,
         );
   const cons = forkArmThunkExpr(consNarrowed, 0, slots, padIn, opts);
-  // 缺 else：names 空时**省略** $fork 第三参（不得发裸 undefined 哨兵——
-  // 那是标识符，被遮蔽后会把 Abs 当 alternate 函数传进去）；有 fork 绑定时
-  // 需要真 alternate 参与 join，折 UNDEF_LIT。
-  const alt = names.length
-    ? forkArmThunkExpr(
-        altNarrowed === null
-          ? // BUG-335：缺 else 时 fall-through 臂必须接**取反的守卫事实**——
-            // 否则臂尾快照捕获的是测试前基线，join 回 `T | undefined`。
-            // 只接单守卫事实（合取/析取的否定不蕴含单项否定）。
-            narrowImplicitElseArmThunk(
-              `() => ${UNDEF_LIT}`,
-              guards,
-              tguard ? [tguard] : [],
-              names,
-            )
-          : altNarrowed,
-        1,
-        slots,
-        padIn,
-        opts,
-      )
-    : altNarrowed;
-  const altArg = alt === null ? "" : `, ${alt}`;
+  // 缺 else：names 空且无隐式臂窄化时省略 $fork 第三参（不得发裸 undefined
+  // 哨兵）；有 fork 绑定或需在 fall-through 臂做堆槽原地窄化时发真 alternate。
+  const implicitBase = `() => ${UNDEF_LIT}`;
+  const implicitNarrowed =
+    altNarrowed === null
+      ? narrowImplicitElseArmThunk(
+          implicitBase,
+          guards,
+          tguard ? [tguard] : [],
+          names,
+        )
+      : altNarrowed;
+  const needsImplicitAlt = altNarrowed === null && implicitNarrowed !== implicitBase;
+  const altExpr = names.length
+    ? forkArmThunkExpr(implicitNarrowed, 1, slots, padIn, opts)
+    : needsImplicitAlt
+      ? implicitNarrowed
+      : altNarrowed;
+  const altArg = altExpr === null ? "" : `, ${altExpr}`;
   // Bug 135：fork 快照（__fk0_*）是**臂的基线**——基线必须取自**测试
   // 求值之后**。此前快照行排在 $fork(...) 之前，而测试表达式是 $fork 的
   // 第一实参（后求值）——于是测试里的副作用（f() 计数 / getter / 赋值 /

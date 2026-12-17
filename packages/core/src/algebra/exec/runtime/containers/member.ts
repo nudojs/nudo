@@ -141,8 +141,8 @@ import {
   OBJECT_PROTO_NAMES,
 } from "../../member-diag.ts";
 import { errorTypeAbs, recordMayThrow } from "../../may-throw.ts";
-import { getEvalClass, lookupClassValue, fnProtoOf, classSpecOfAbs, carryClassSpec, type EvalClassSpec } from "../../../state/class-registry.ts";
-import { classNameOfValue, markClassValue } from "../../../class-mark.ts";
+import { getEvalClass, lookupClassValue, fnProtoOf, fnPrototypeSlotOf, classSpecOfAbs, type EvalClassSpec } from "../../../state/class-registry.ts";
+import { classNameOfValue } from "../../../class-mark.ts";
 import { markFreshInstance, freshInstanceIdOf } from "../../../key/instance-id.ts";
 import { NudoThrow, undef, isOobUndef, throwStrictWrite, throwNullishWrite, NudoSilentWrite, clearStaleTermPred, asAbsVal, $lit, noBody, enforceProxyGetInvariant, hostFnKindOf } from "../../../state/runtime-state.ts";
 import { markDomainShared } from "../../../len-sharing.ts";
@@ -1088,26 +1088,34 @@ function getHostMember({ o, key, opts }: GetCtx): Abs | undefined {
         return numLit(typeof fn.length === "number" ? fn.length : 0);
       }
       if (key === "prototype") {
+        const facade = asAbsVal(o as Function);
+        const slot = fnPrototypeSlotOf(facade);
+        if (slot && !slot.optional) return slot.value;
+        let dflt: Abs;
         // Bug 93：generator 函数「不可构造但有 prototype」（generator 实例
         // 原型，typeof "object"）——先于 ctor facet 合取：不可构造 ≠ 无
         // prototype，generator 两属性恰好分离（async/箭头/方法两者皆无）。
         // 可辨 brand（[[Proto]] 非 Object.prototype），不经 protoBrandAbs。
-        if (isHostGeneratorFn(o as never)) return generatorProtoBrandOf(o as never);
-        // 箭头/async（去种类化宿主函数）原生无 prototype → undefined
-        if (fn.prototype === undefined || hostFnCtorFacet(o as never) === false) {
-          return undef();
+        if (isHostGeneratorFn(o as never)) {
+          dflt = generatorProtoBrandOf(o as never);
+        } else if (fn.prototype === undefined || hostFnCtorFacet(o as never) === false) {
+          // 箭头/async（去种类化宿主函数）原生无 prototype → undefined
+          dflt = undef();
+        } else if (typeof fn.prototype === "function") {
+          // Bug 92：Function.prototype 原生 callable（唯一 prototype 为函数的
+          // 构造器）——protoBrandAbs 是 obj 面 brand（typeof "object"
+          // wrong-exact），折 fn 面。
+          dflt = functionProtoAbs();
+        } else {
+          // Bug 64：宿主构造器（路由表外泄漏的全局/声明函数）的 prototype 带
+          // owner 身份——protoBrandAbs（constructor 槽 + 按名驻留 === 恒等），
+          // 不再捏匿名闭 obj（`X.prototype instanceof Super` 假精确 false）
+          // BUG-188：函数声明的 prototype 按 **fn Abs** 驻留（fnProtoOf）——
+          // 同名但不同绑定（不同作用域 / 模块）的函数各一份，不再按名共享。
+          // 与 fn 形状的 `$get` / $instanceof / $new 走同一载体。
+          dflt = fnProtoOf(facade);
         }
-        // Bug 92：Function.prototype 原生 callable（唯一 prototype 为函数的
-        // 构造器）——protoBrandAbs 是 obj 面 brand（typeof "object"
-        // wrong-exact），折 fn 面。
-        if (typeof fn.prototype === "function") return functionProtoAbs();
-        // Bug 64：宿主构造器（路由表外泄漏的全局/声明函数）的 prototype 带
-        // owner 身份——protoBrandAbs（constructor 槽 + 按名驻留 === 恒等），
-        // 不再捏匿名闭 obj（`X.prototype instanceof Super` 假精确 false）
-        // BUG-188：函数声明的 prototype 按 **fn Abs** 驻留（fnProtoOf）——
-        // 同名但不同绑定（不同作用域 / 模块）的函数各一份，不再按名共享。
-        // 与 fn 形状的 `$get` / $instanceof / $new 走同一载体。
-        return fnProtoOf(asAbsVal(o as Function));
+        return slot ? joinAbs(slot.value, dflt) : dflt;
       }
       if (key === "call" || key === "apply" || key === "bind") {
         return absFunction([], { body: noBody }, { ctor: false });
@@ -1716,14 +1724,21 @@ function getBrandTailMember(ctx: GetCtx, isClassVal: boolean, inner: Abs): Abs {
 
 /** fn 形状：dual-facet 静态槽 / name·length·prototype 值域。 */
 function getFnMember({ o, key }: GetCtx): Abs | undefined {
-  // dual-facet fn 静态槽（Number.isFinite / Array.isArray）：自有槽优先
+  // dual-facet fn 静态槽（Number.isFinite / Array.isArray）与用户槽
+  // （宿主函数 facade / 函数表达式 expando）：自有槽优先。prototype 的
+  // optional 槽表示条件写合并（默认原型 | 覆写值），勿按缺席 undefined 折叠。
+  let optionalProto: Abs | undefined;
   if (o.shape.k === "fn" && o.shape.slots) {
     const slot = getSlot(o.shape.slots, key);
     if (slot) {
-      if (slot.optional) return joinAbs(slot.value, undef());
-      return slot.value;
+      if (slot.optional) {
+        if (key === "prototype") optionalProto = slot.value;
+        else return joinAbs(slot.value, undef());
+      } else return slot.value;
     }
   }
+  const withProtoSlot = (base: Abs): Abs =>
+    optionalProto !== undefined ? joinAbs(optionalProto, base) : base;
   // Bug 9：函数值属性 name / length / prototype——值域恒可判定
   //（name：shape.name 声明名（asAbsVal / $fnVal 透传）有则 exact，否则
   //  string；length：$len 的 fn 分支；prototype：非箭头恒对象 / 箭头 undefined）
@@ -1751,7 +1766,7 @@ function getFnMember({ o, key }: GetCtx): Abs | undefined {
       // prototype（%AsyncGeneratorFunction.prototype%）⇒ 同款 brand 面。
       const fnKind = getFnImpl(o)?.fnKind;
       if (fnKind === "generator" || fnKind === "async-generator") {
-        return generatorProtoBrandOf(o);
+        return withProtoSlot(generatorProtoBrandOf(o));
       }
       // Bug 243：Intl 子构造器（Intl.<Sub>）的 .prototype 是**真正的原型
       // 对象**（带 brand 的原型面）——其上的 brand check 访问器
@@ -1762,15 +1777,17 @@ function getFnMember({ o, key }: GetCtx): Abs | undefined {
       // throws（L2 门禁假绿）。
       const fnName = (o.shape as { name?: string }).name;
       if (fnName !== undefined && fnName.startsWith("Intl.") && INTL_SUB_CTORS.has(fnName.slice(5))) {
-        return protoBrandAbs(fnName);
+        return withProtoSlot(protoBrandAbs(fnName));
       }
-      return o.shape.ctor === false
-        ? undef()
-        : // P3b：fn 的 prototype 对象身份按 fn Abs 驻留（原生每 fn 唯一
-          // 共享 prototype）——此前每次读捏新闭 obj，`Base.prototype.x = 1`
-          // 写后读丢、`f.prototype === f.prototype` 恒等丢。constructor 槽
-          // 指回 fn 自身（MakeConstructor 语义，=== 折 exact）。
-          fnProtoOf(o);
+      return withProtoSlot(
+        o.shape.ctor === false
+          ? undef()
+          : // P3b：fn 的 prototype 对象身份按 fn Abs 驻留（原生每 fn 唯一
+            // 共享 prototype）——此前每次读捏新闭 obj，`Base.prototype.x = 1`
+            // 写后读丢、`f.prototype === f.prototype` 恒等丢。constructor 槽
+            // 指回 fn 自身（MakeConstructor 语义，=== 折 exact）。
+            fnProtoOf(o),
+      );
     }
   }
   return undefined;
@@ -2182,19 +2199,19 @@ function hasFnOwnKey(o: Abs, key: string): boolean {
 const hostFnFacades = new WeakMap<object, Abs>();
 
 function hostFnFacadeOf(hostFn: Function): Abs {
-  const cached = hostFnFacades.get(hostFn as object);
-  if (cached) return cached;
   const facade = asAbsVal(hostFn);
   if (facade.shape.k !== "fn") return facade;
-  // 槽面自建（与 $set 的 fn 臂同款：userFnSlots 只认本机制自建的槽）
-  noteHeapWrite(facade);
-  facade.shape = { ...facade.shape, slots: {} };
-  userFnSlots.add(facade);
   hostFnFacades.set(hostFn as object, facade);
+  if (!facade.shape.slots) {
+    noteHeapWrite(facade);
+    facade.shape = { ...facade.shape, slots: {} };
+    userFnSlots.add(facade);
+  }
   return facade;
 }
 
-/** 宿主函数的 prototype 写：落进 facade 的 "prototype" 槽，返回 facade。 */
+/** 宿主函数的 prototype 写：落进稳定 facade 的 "prototype" 槽（就地，
+ * 绑定保持宿主函数身份；fork 臂经 heap transaction 回滚/合并 facade 槽）。 */
 function hostFnPrototypeSet(hostFn: Function, value: Abs): Abs {
   const facade = hostFnFacadeOf(hostFn);
   const slots = facade.shape.k === "fn" ? facade.shape.slots : undefined;
@@ -2297,11 +2314,10 @@ function setHostMember({ o, key, value, opts }: SetCtx): HostSetResult {
   // 非 Abs 目标 fail-closed 返回原接收者（调用点 `root = $set(root, …)` 重绑
   // 为自赋值 no-op），禁止读 .shape 炸宿主 TypeError（$get 同口径）
   if (!isAbsLike(o)) {
-    // Bug 205：宿主函数（转译的函数声明 / 函数表达式）不是 Abs——写此前
-    // 直接丢弃（`F.prototype = {}` 引擎完全无感：原型替换不可观测，
-    // instanceof 只能按构造器名匹配 → unsound 的肯定判断）。此处建
-    // **facade**（一等 fn Abs 承载 prototype 槽）并返回——调用点根绑定
-    // 重绑到它（`F = $set(F, "prototype", v)`），原型替换遂可观测。
+    // Bug 205：宿主函数（转译的函数声明）不是 Abs——写落稳定 facade
+    // （prototype / expando 槽）并返回 facade Abs（调用点根绑定重绑到它，
+    // 类型面 / 静态继承 / dts 可见）。fork 臂内 facade 经 heap transaction
+    // 基线/回滚/合并隔离（markHeapShared 稳定门面不会被视为 arm-private）。
     if (typeof o === "function" && key === "prototype") {
       return { hit: true, value: hostFnPrototypeSet(o as Function, value) };
     }
@@ -2319,10 +2335,9 @@ function setHostMember({ o, key, value, opts }: SetCtx): HostSetResult {
       }
       // 宿主全局函数不承载用户槽（见 hostFnWriteTarget）
       const target = hostFnWriteTarget(o as Function);
-      if (target === undefined) return { hit: true, value: o };
+      if (target === undefined) return { hit: true, value: o as unknown as Abs };
       // 用户函数声明的自有槽（expando）：落 `hostFnWriteTarget` 的稳定门面
-      // （分支臂内为其快照副本）；门面即写入值——调用点根绑定重绑到它，
-      // 与 Bug 205 的 prototype 写同口径。
+      // 槽面；返回门面 Abs（调用点根绑定重绑到它，类型面/静态继承/dts 可见）。
       const written = setFnMember({ o: target, key, value, opts });
       return { hit: true, value: written === undefined ? target : written };
     }
@@ -2687,23 +2702,20 @@ function setBrandInstanceMember(ctx: SetCtx): Abs | undefined {
   return undefined;
 }
 
-/** brand 内层不可变重建：类值身份保持（静态访问器派发依赖身份）。 */
+/** brand 内层写：**就地**更新 o.shape.shape / conf，保持 Abs 身份不变——
+ *  成员写不再重绑根绑定（fork 臂只靠 heap transaction 回滚/合并）。
+ *  摘除声明面 brand 身份（qid/args）并把品牌接收者纳入事务基线。 */
 function setBrandInnerMember(ctx: SetCtx): Abs {
   const o = ctx.o as BrandAbs;
   const { key, value, opts } = ctx;
-  const inner = $set(o.shape.shape, key, value, opts);
-  const next = abs(
-    { k: "brand", name: o.shape.name, shape: inner },
-    o.term,
-    o.pred,
-    confJoin(o.conf, value.conf),
-  );
-  // 类 Abs 不可变更新后仍是类值（静态访问器派发依赖身份）
-  const clsName = classNameOfValue(o as object);
-  if (clsName) markClassValue(next as object, clsName);
-  // BUG-052：类规格同样随副本过户（值身份判据，见 setBrandInstanceMember）
-  carryClassSpec(o, next);
-  return next;
+  const prevInner = o.shape.shape;
+  const inner = $set(prevInner, key, value, opts);
+  noteHeapWrite(o);
+  noteInPlaceWrite(o);
+  if (inner !== prevInner) o.shape.shape = inner;
+  o.conf = confJoin(o.conf, value.conf);
+  clearStaleTermPred(o);
+  return o;
 }
 
 /** tuple length 写：域校验（RangeError/TypeError）、sealed 截断门、物化上限与抽象回退。 */

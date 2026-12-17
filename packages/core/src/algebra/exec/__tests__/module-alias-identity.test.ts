@@ -89,9 +89,9 @@ export function read() { return b.v; }`;
     expect(engineValue(src, "read")).toBe(5);
   });
 
-  it("护栏：非别名的同名伙伴**不得**进 fork 绑定集（native 2）", () => {
-    // `b` 是独立对象（不是 `a` 的别名）⇒ 顶层 fork 写 `a` 时不得把 `b`
-    // 拉进快照 / 重绑集合（否则复制 / 重绑了一个无关绑定）。
+  it("护栏：纯堆写臂不把别名伙伴（或根）拉进 fork 绑定集（native 2）", () => {
+    // `a.v = 3` 是堆就地写：Phase 3 后不再生成 fork 快照槽（堆状态由 heap
+    // transaction 隔离）；别名伙伴 b 更不得被拉进绑定集。
     const src = `const a = { v: 1 };
 const b = { v: 2 };
 export function bump(v) { a.v = v; }
@@ -99,22 +99,22 @@ if (bump) { a.v = 3; }
 a.v = 5;
 export function read() { return b.v; }`;
     const code = transpileSource(src, { mode: "analyze" });
-    expect(code).toContain("const __fk0_a = $forkBaseline(a, __fkCopyMemo);");
+    expect(code).not.toMatch(/\$forkBaseline\(/);
+    expect(code).not.toContain("__fk0_a");
     expect(code).not.toContain("__fk0_b");
     expectParity(src, "read", "read()");
   });
 
-  it("护栏：模块**无**顶层别名 ⇒ 发射产物逐字节不变（无多余快照名）", () => {
+  it("护栏：纯堆写臂无 fork 快照名（旧快照面收敛为 0）", () => {
     const src = `const a = { v: 1 };
 export function bump(v) { a.v = v; }
 if (bump) { a.v = 3; }
 a.v = 5;
 export function read() { return a.v; }`;
     const code = transpileSource(src, { mode: "analyze" });
-    // 只有被写的绑定进快照集（模块作用域没有别名组 ⇒ 不多不少）
-    expect(code).toContain("const __fk0_a = $forkBaseline(a, __fkCopyMemo);");
+    // 纯堆写不产生绑定快照（只靠 heap transaction 隔离臂内对象变更）。
     const snapshots = [...code.matchAll(/const (__fk0_\w+) = \$forkBaseline/g)].map((m) => m[1]);
-    expect(snapshots).toEqual(["__fk0_a"]);
+    expect(snapshots).toEqual([]);
     expectParity(src, "read", "read()");
   });
 
@@ -172,10 +172,9 @@ export function readC() { return c.v; }`;
     expect(engineValue(src, "readB")).toBe(5);
     expect(engineValue(src, "readC")).toBe(5);
     expect(nativeValue(src, "[readB(), readC()]")).toEqual([5, 5]);
-    // 组内三个成员都在快照集里
+    // Phase 3：纯堆写臂（a.v = 3）不产生 fork 快照；三级别名身份由共享基线 +
+    // heap transaction 保持（不再需要把 a/b/c 全拉进 binding 集）。
     const code = transpileSource(src, { mode: "analyze" });
-    expect(code).toContain("const __fk0_a = $forkBaseline(a, __fkCopyMemo);");
-    expect(code).toContain("const __fk0_b = $forkBaseline(b, __fkCopyMemo);");
-    expect(code).toContain("const __fk0_c = $forkBaseline(c, __fkCopyMemo);");
+    expect(code).not.toMatch(/\$forkBaseline\(/);
   });
 });

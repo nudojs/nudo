@@ -518,6 +518,16 @@ export function fnProtoOf(fnAbs: Abs): Abs {
   return p;
 }
 
+/** fn Abs 的显式 prototype 槽（宿主函数 facade / 条件写合并后的 optional 槽） */
+export function fnPrototypeSlotOf(
+  fnAbs: Abs,
+): { value: Abs; optional?: boolean } | undefined {
+  const s = fnAbs.shape;
+  if (s.k !== "fn" || !s.slots) return undefined;
+  if (!Object.prototype.hasOwnProperty.call(s.slots, "prototype")) return undefined;
+  return s.slots["prototype"];
+}
+
 /**
  * Bug 84：用户类实例 brand 的内层闭 obj（公有/私有自有槽的承载者）。
  * 属性 introspection 面（Object.keys/values/entries / gOPN / assign /
