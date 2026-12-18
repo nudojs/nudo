@@ -298,6 +298,8 @@ export const CELL_PROTO_RUNTIME_OPS: readonly string[] = [
   "$cellNew",
   "$cellGet",
   "$cellSet",
+  "$cellPostUpdateAdd",
+  "$cellPostUpdateSub",
 ];
 
 export const MODULE_FACE_ONLY_OPS: readonly string[] = [

@@ -17,6 +17,7 @@ import { abs, isAbsLike, unknown } from "../../abs.ts";
 import { getSlot, setSlot } from "../../objects.ts";
 import { noteHeapWrite } from "../../state/heap-barrier.ts";
 import { undef } from "../../state/lit-abs.ts";
+import { $toNumeric, $updateAdd, $updateSub } from "./ops.ts";
 
 /** 内部槽键：只通过 $cellGet/$cellSet 访问；`internal` 槽不参与用户枚举。 */
 const CELL_VALUE_KEY = "@@nudo.cell.value";
@@ -54,4 +55,25 @@ export function $cellSet(cell: Abs, value: Abs): Abs {
   noteHeapWrite(cell);
   setSlot(cell.shape.slots, CELL_VALUE_KEY, { value: next, internal: true });
   return next;
+}
+
+function postUpdateCell(cell: Abs, increment: boolean): Abs {
+  if (!isAbsLike(cell) || cell.shape.k !== "obj") return unknown;
+  const slot = getSlot(cell.shape.slots, CELL_VALUE_KEY);
+  if (slot === undefined) return unknown;
+  const oldNumeric = $toNumeric(slot.value);
+  const next = increment ? $updateAdd(oldNumeric) : $updateSub(oldNumeric);
+  noteHeapWrite(cell);
+  setSlot(cell.shape.slots, CELL_VALUE_KEY, { value: next, internal: true });
+  return oldNumeric;
+}
+
+/** 后缀自增 `x++`：立即写回新值，表达式值为 ToNumeric 旧值。 */
+export function $cellPostUpdateAdd(cell: Abs): Abs {
+  return postUpdateCell(cell, true);
+}
+
+/** 后缀自减 `x--`：立即写回新值，表达式值为 ToNumeric 旧值。 */
+export function $cellPostUpdateSub(cell: Abs): Abs {
+  return postUpdateCell(cell, false);
 }

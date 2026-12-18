@@ -40,7 +40,13 @@ export { $asyncGen, $genYield } from "./runtime/async.ts";
 export { $snap, $snapFreeze, $forkArmSnap, $forkBaseline, $forkArmInit } from "./runtime/heap-transaction.ts";
 
 // Phase 4 cell prototype (experimental; gated by TranspileOptions.cellPrototype / NUDO_CELL_PROTOTYPE=1).
-export { $cellNew, $cellGet, $cellSet } from "./runtime/cell.ts";
+export {
+  $cellNew,
+  $cellGet,
+  $cellSet,
+  $cellPostUpdateAdd,
+  $cellPostUpdateSub,
+} from "./runtime/cell.ts";
 
 export {
   type TranspileOptions, foldRequireSpecArg, foldStaticStringExpr,

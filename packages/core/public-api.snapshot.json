@@ -1181,6 +1181,8 @@
       "$catchVal",
       "$cellGet",
       "$cellNew",
+      "$cellPostUpdateAdd",
+      "$cellPostUpdateSub",
       "$cellSet",
       "$class",
       "$classExpr",

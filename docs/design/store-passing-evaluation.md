@@ -381,20 +381,29 @@ fallback；扩展抽样 77 warnings / 1041 local events）；② **已做原型�
 `TranspileOptions.cellPrototype` / `RunTranspiledOptions.cellPrototype` /
 `NUDO_CELL_PROTOTYPE=1`（默认关）接入
 `algebra/exec/transpile/cell-prototype.ts` 与 `algebra/exec/runtime/cell.ts`
-（`$cellNew/$cellGet/$cellSet`，稳定 Abs cell + 内部槽 + `noteHeapWrite`）；
-覆盖单函数简单捕获 `let`、嵌套 fork/switch、循环体逐轮 cell、逃逸闭包/
-`copyEscapedForkArm`、对象 shorthand 与 `+=` 类复合赋值；③ **已做（2026-12-18）**：
-`cell-prototype.test.ts` 9 条行为/边界测试（flag 关保持旧 fail-closed，flag 开把
-动态被调写入从 `fork-dynamic-callee` + `unknown` 变为 `5 | 0 #exact`），
-`NUDO_CELL_PROTOTYPE=1` 下 differential/fork 语料 232 测试通过，flag 关 238
-测试通过；微基准显示运行时单调用与循环计算基本持平（~1.00–1.02x），但含
-`let` 嵌套函数的转译成本升至 ~2.4x（`buildSemanticIndex` + clone/改写），
-无捕获文件 ~1.14x。**未覆盖边界仍保留原 fail-closed**：module 级绑定、
-`var`/形参/解构/loop 头/更新表达式/logical assignment/`delete`/`for-in/of`
-left、直接 `eval`/`with`，以及任意不支持捕获可变绑定的 owner 函数及其后代；
-因此不能删除现有动态写检查，也未满足条件 2/3 的全量改写前提。
-**结论**：全量 Phase 4 仍暂缓；flag 默认关闭，后续若继续只做低成本局部静态
-收窄或先优化原型编译成本与覆盖率，不启动全转译器级 cell 化。
+（`$cellNew/$cellGet/$cellSet/$cellPostUpdateAdd/$cellPostUpdateSub`，稳定 Abs cell
++ 内部槽 + `noteHeapWrite`）；覆盖单函数捕获可变绑定：简单 `let`、`var`（函数体
+入口提升 cell，保留声明点初始化/未执行时 undefined）、全部形参为简单标识符的
+简单形参、多声明符拆分、按绑定粒度的部分 cell 化、嵌套 fork/switch、循环体逐轮
+cell、逃逸闭包/`copyEscapedForkArm`、对象 shorthand、算术复合赋值、逻辑赋值
+（`||= &&= ??=`）与前后缀更新表达式；③ **已做（2026-12-18）**：
+`cell-prototype.test.ts` 22 条行为/边界测试（flag 关保持旧 fail-closed，flag 开把
+动态被调写入从 `fork-dynamic-callee` + `unknown` 变为 `5 | 0 #exact`，catch 形参
+遮蔽边界也从降级变为精确；未改写绑定仍保留 strict throw / analyze unsupported
+记录）。`NUDO_CELL_PROTOTYPE=1` 下 3 个 differential 语料文件（185 测试）通过，
+semantic-index/runtime-import-surface/public-api 回归 112 测试通过。**性能优化**
+（2026-12-18）：单遍预扫名称交集预筛 + 原 File 可缓存的轻量/按名字过滤
+`BindingIndex` + 命中候选后才 clone，原 File→clone 单遍映射代替 clone 上重建
+完整 SemanticIndex；微基准从原 ~2.4x 降到含捕获 `let` 文件 hot
+`113.5→154.0µs`（**1.36x**）/ cold `143.9→201.2µs`（**1.40x**），无捕获文件
+hot `28.2→30.3µs`（1.07x）/ cold 在噪声内无回归；运行时单调用与循环计算仍
+~1.00–1.02x、基本持平。**未覆盖边界仍保留原 fail-closed**：module 级绑定、
+解构声明/解构赋值、loop 头绑定、for-in/of left、`delete`、同名重复 var/形参、
+含默认/解构/rest 形参的函数内 owned 绑定、直接 `eval`/`with`；同一 owner 中
+未改写绑定不阻塞其他可安全改写绑定，但旧 fork-callee/shadowed 检查原样保留，
+不能删除。**结论**：全量 Phase 4 仍暂缓；flag 默认关闭，后续若继续只做低成本
+局部静态收窄或继续提高原型覆盖率/进一步压低 cold 索引成本，不启动全转译器级
+cell 化。
 与 Phase 3 残余关系：单层 `o.a ||=`/`??=` 根槽可独立用 `inPlace` 窄化去掉；共享
 import 根深拷贝不会自动消失；loop/generator/setter full 写集需重构运行时协议，
 不是 cell 化自动收益。
