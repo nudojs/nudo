@@ -8,7 +8,7 @@ import { absKey, facetKey } from "./key/abs-key.ts";
 import { abs, cloneAbsFacets, confJoin, litValue, unknown, never, strLit } from "./abs.ts";
 import { noteDerivationJoin } from "./derivation.ts";
 import { enumOwnKeys, setPropFlags, getPropFlags } from "./builtins/invariants.ts";
-import { $objAccessor, lookupObjAccessor, migrateAccessors } from "./accessors.ts";
+import { lookupObjAccessor, migrateAccessors, registerObjAccessor } from "./state/accessor-table.ts";
 import { getFnImpl, isAbsApplyResult } from "./abs-fn.ts";
 import { recordMayThrow, formatThrowsAbs, errorTypeAbs } from "./diagnostics/may-throw.ts";
 import { NudoThrow } from "./diagnostics/nudo-throw.ts";
@@ -792,7 +792,7 @@ export function joinObjects(a: Abs, b: Abs): Abs {
   };
   noteHeapBorn(joined);
   if (sameDefs) {
-    for (const [k, def] of sameDefs) $objAccessor(joined, k, def.get ?? null, def.set ?? null);
+    for (const [k, def] of sameDefs) registerObjAccessor(joined, k, def.get ?? null, def.set ?? null);
   }
   return joined;
 }

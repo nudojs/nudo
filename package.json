@@ -33,6 +33,7 @@
     "verify:links": "node scripts/verify-readme-links.mjs",
     "stats:unsupported": "tsx scripts/scan-unsupported-reasons.ts",
     "stats:unsupported:check": "tsx scripts/scan-unsupported-reasons.ts --check",
+    "stats:entry-precision": "tsx scripts/sample-entry-precision.ts",
     "docs:dev": "pnpm --filter website run start",
     "docs:dev:zh": "pnpm --filter website run start:zh",
     "docs:build": "pnpm --filter website run build",

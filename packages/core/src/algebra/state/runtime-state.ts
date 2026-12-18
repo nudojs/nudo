@@ -58,6 +58,7 @@ export {
   $fnVal,
   asAbsVal,
   callAtFunctionBoundary,
+  wrapFunctionBoundary,
   hostFnKindOf,
   hostFnSigOf,
   noBody,

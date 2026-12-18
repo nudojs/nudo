@@ -1,6 +1,6 @@
 # Store-passing / 事务堆求值模型评估（fork 臂隔离）
 
-> 状态：**评估结论 + 模型 B Phase 0–3 已落地（2026-12-17）；§1.4.2 残余 P0/P1/P2 已修（2026-12-18）；per-reason 统计/CI 基线门禁、shadow-scope 精度、残余侧表迁移、Phase 4 `cellPrototype` flag 原型扩展（解构/复杂形参/for-of·in 头/模块级绑定，默认+扩展 140 文件语料 0 warning）已完成（2026-12-18）；正式全量 Phase 4 仍暂缓（见 §1.4.1）**；**不是**经典全量
+> 状态：**评估结论 + 模型 B Phase 0–3 已落地（2026-12-17）；§1.4.2 残余 P0/P1/P2 已修（2026-12-18）；per-reason 统计/CI 基线门禁、shadow-scope 精度、残余侧表迁移、Phase 4 `cellPrototype` flag 原型扩展（解构/复杂形参/for-of·in 头/模块级绑定，默认+扩展 140 文件语料 0 warning）、入口精度抽样脚本（`stats:entry-precision`）与类方法/访问器早退函数边界修复已完成（2026-12-18）；正式全量 Phase 4 仍暂缓（见 §1.4.1）**；**不是**经典全量
 > store-passing 重写，不改 `kernel-merge.md` 的单引擎纪律。
 > 关联：[`kernel-merge.md`](./kernel-merge.md)、[`evaluation.md`](./evaluation.md)、
 > [`limitations.md`](./limitations.md)、[`heap-write-inventory.md`](./heap-write-inventory.md)、
@@ -347,9 +347,10 @@ Phase 4（把闭包可变绑定迁入显式 env/cell）**当前不做**。主要
   `semver`（40 文件）、`tsup`（12）、`yargs`（20）、`typescript`（7），共
   79 文件：0 check error / 0 fallback，**77 warnings / 1041 local events**（全部
   `fork-dynamic-callee`）；按文件：`tsup` 4/12 文件 57 warnings、`yargs`
-  4/20 文件 20 warnings、`typescript` 2/7 文件 336 events 但 0 warning、
-  `semver` 0。合并默认语料为 140 文件、**80 warnings（10 文件）/ 1050 local
-  events（12 文件受影响）**、0 fallback。打包型 CLI/构建工具（`tsup`、`yargs`）
+  3/20 文件 20 warnings（另有 `yargs-factory.js` 2 events、0 warning）、
+  `typescript` 2/7 文件 336 events 但 0 warning、`semver` 0。合并默认语料为
+  140 文件、**80 warnings（9 文件）/ 1050 local events（12 文件受影响）**、
+  0 fallback。打包型 CLI/构建工具（`tsup`、`yargs`）
   命中显著，说明 `fork-dynamic-callee` 不只存在于极小边缘包；受影响函数级
   抽样见下条。该抽样不纳入默认 gate 基线；命令：
   `pnpm exec tsx scripts/scan-unsupported-reasons.ts --json semver tsup yargs typescript`。
@@ -365,6 +366,68 @@ Phase 4（把闭包可变绑定迁入显式 env/cell）**当前不做**。主要
   并据此做正式 Phase 4 决策：**原型已能把默认+扩展 140 文件语料中的
   `fork-dynamic-callee` warning/event 全部清零，但正式全量 Phase 4 仍不推进**
   （理由见 §1.4.1 末尾）。
+- **入口级收益抽样（2026-12-18 复核，可复现脚本）**：新增
+  `scripts/sample-entry-precision.ts`（`pnpm run stats:entry-precision`；
+  `--out` 写 JSON、`--compare` 对 flag 关快照逐入口 diff、`--modules` 可选
+  构建 import 模块图，默认深度 4）。按 `report.signatures` 的 `entry:true`
+  统计 `entrySignatures` / `entryUnknown`（真 unknown 或 `never`）/
+  `entryImprecise`（再加 opaque/partial）。复核中发现并修复两项口径/实现问题：
+  - **早退函数边界缺失（引擎缺陷，与 flag 无关）**：类方法、静态方法、构造器、
+    类/对象访问器是裸闭包，未包 `callAtFunctionBoundary`。方法体内早退
+    （`if (c) return x;`）发射的 `$loopReturn` 会越过方法边界直接结束调用方：
+    `new C().m(k) + "z"` 在 flag 关时返回 `"x"` 而原生是 `"xz"`（wrong-exact），
+    单臂早退还会推进调用方 loop-exits；签名泛化桥 `$invoke` 收到未吸收的
+    NudoReturn 则把带分支的类方法签名折成 unknown opaque。修复：
+    `exec/class/declare.ts` 在 `$class` 规格拷贝统一给 ctor/methods/
+    staticMethods/accessors/staticAccessors 包 `wrapFunctionBoundary`
+    （`state/host-bridge.ts`，原函数弱缓存、join/迁移不重复包）；
+    `accessors.ts` 的 `$objAccessor` 同口径包装，原始侧表下沉到叶子
+    `state/accessor-table.ts` 避免 accessors↔objects 环。`method-early-return.test.ts`
+    新增类/静态方法、对象/类 getter 表达式、构造器早退与类方法/访问器签名
+    回归（13 tests 通过），并修掉 yargs-factory 大量分支方法 opaque。
+  - **抽样缺模块图会低估入口精度**：`checkSource` 未传 `modules` 时，引用导入名
+    （如 `argsert`、`applyExtends`）的函数在泛化门 `unresolvableImports` 处关闭
+    B 求值，整类入口退 opaque unknown。脚本 `--modules`（`evalAbsModuleGraph`）
+    补上相对 import 导出表后入口接近 CLI/SERVICE 口径；旧的无模块 121 入口
+    94→89 数字作废，以下为复核结果：
+  - **默认语料（61 文件，无模块图，`NUDO_CELL_PROTOTYPE=0/1`）**：
+    warnings 3→0；230 个入口签名，`entryUnknown` **65→64**，
+    `entryImprecise` **74→73**，changed 2 / improved 1 / regressed 0：
+    `p-limit.limitFunction` `never` → `(...arguments_) => promise<unknown>`；
+    `p-limit.pLimit` 仅 `throws` 由占位 `Error` 变 `TypeError`。
+  - **模块图样本（`debug p-limit yargs`，25 文件，`--modules --modules-depth=4`，
+    脚本 `--out/--compare` 口径）**：warnings **23→0**；170 个入口，
+    `entryUnknown` **44→41**，`entryImprecise` **57→53**，changed 9 /
+    improved 5 / regressed 0：`p-limit` 的 `pLimit` 与 `limitFunction` 均
+    `never`→函数形状；`yargs` `validation` 的 `nonOptionCount`/
+    `positionalCount`/`unknownArguments` 等未知方法槽全部变成具体函数类型、
+    `usage` 的 `fail`/`help`/`deferY18nLookup` 等未知槽去掉（imprecise→exact）、
+    `applyExtends` unknown→`{}`（opaque sum）；`debug` `setup` 保持形状；
+    `yargs-factory` 87 个入口在模块图下有 **21 个 unknown**（无图时因导入门
+    是 72 个），其中 17 条 `nudo:unknown-inference` 都是私有 `WeakMap` 字段
+    getter/method（`getDetectLocale`/`getOptions`/`getStrict` 等，`__classPrivateFieldGet`
+    依赖未建模的 WeakMap 存取），另 `coerce`/`option`/`options`/
+    `getInternalMethods` 仍 opaque unknown——均与 `fork-dynamic-callee` 无关。
+  - **tsup 受影响块（per-file 模块图抽样）**：`chunk-TWFEYLU4` 入口 unknown
+    12→11（`debouncePromise` unknown→`(...args) => undefined`），
+    `chunk-VGC3FXLU` 4→2（`loadTsupConfig`→`promise<{path,data}|{}>`、
+    `loadPkg`→`promise<unknown|{}>`）；`tsup rollup.js` 43 条 warning 所在
+    文件 0 个入口签名；主入口 `build` 返回仍 `promise<undefined>`、仅 throws
+    变宽（`Error`→`Error|TypeError|unknown`）。`--modules` 对含大型裸依赖的
+    打包产物（`tsup/dist/index.js`）仍可能 OOM，只建议小组件包/抽样使用。
+  - **p-limit 直接调用样本**：`runTranspiled` 载入 `yocto-queue` + `p-limit`
+    后调用 `default`/`limitFunction`，flag off 均为 `never #exact` 且
+    `unsupported=[fork-dynamic-callee]`；flag on 为函数形状、`unsupported=[]`，
+    `throws` 由 `ReferenceError|TypeError` 收敛为 `never`/`TypeError`。
+  - 结论：修正口径与边界后，cell 原型在 p-limit 两个入口、yargs validation/
+    usage/applyExtends 等具体入口上有真实形状收益（样本 improved 5/170 = 2.9%
+    全量，warning 文件内显著更高），且与 cell 无关的类/访问器边界修复本身即
+    提升所有带早退的类入口；但剩余最大块（`yargs-factory` 21 个 unknown、tsup
+    `jsoncParse`/`__require` 等）是 WeakMap 私有状态、动态 Function/require 等
+    其它引擎边界，`fork-dynamic-callee` 并非当前主要入口未知来源。正式全量
+    Phase 4 仍不推进（覆盖与性能预算不足以默认开启），保留 flag 默认关闭并
+    仅按需/按文件考虑；后续优先项是 WeakMap 私有字段建模与入口未知归因，而
+    非继续扩张 cell 原型覆盖。
 
 **重新评估触发条件**（任一满足再开 Phase 4）：
 

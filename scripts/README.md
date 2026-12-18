@@ -47,6 +47,7 @@
 | `run-fs-input-tests.mjs` | 跑 `fs-input-tests.mjs` 清单里的测试 | `test:fs-input`（CI 增量路径） |
 | `scan-real-packages.ts` | 语料包 `nudo check` 扫描报告生成 | `docs/check-real-packages.md` |
 | `scan-unsupported-reasons.ts` | 真实包语料 unsupported/ fork fail-closed 按 reason 统计（local/fallback、受影响文件 / warning / event；受影响文件附 `warningFns` 入口函数），`--check` 对 `scripts/unsupported-reasons-baseline.json` 棘轮门禁（`--update-baseline` 刷新基线） | `stats:unsupported`（手动 Phase 4 证据）、`stats:unsupported:check`（`ci.yml` lint job）、手动 `--update-baseline` |
+| `sample-entry-precision.ts` | 语料入口级精度抽样（`entrySignatures` / `entryUnknown` / `entryImprecise` 按文件·包·汇总；`--out` 写 JSON、`--compare` 对照 flag 关基线逐入口 diff；`--modules` 可选建相对 import 模块图，默认深度 4） | `stats:entry-precision`（手动 Phase 4 入口收益证据，不进 CI gate） |
 | `test-baseline.mjs` | 全仓已知失败集合按宿主固化与机器对比 | `test:baseline`（AGENT.md 验证配方） |
 | `test-local.mjs` | 本地测试快车道（`--changed` / `--fast` / `--e2e` / `--oracle`） | `test:local`（CONTRIBUTING.md）、`.github/workflows/release.yml`（发布前 e2e/oracle gate） |
 | `verify-doc-examples.sh` | 站点文档 `verify` 代码块的输出钉 | `verify:docs`（`ci.yml`） |
