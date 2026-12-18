@@ -214,8 +214,8 @@ describe("cell prototype: captured mutable let", () => {
   it("eligible siblings still cellize while an unsupported binding keeps fail-closed", () => {
     const src = `export function f(c) {
       let n = 0;
-      let { m } = { m: 0 };
-      function setAll() { n = 1; m = 2; }
+      let m = 0;
+      function setAll() { n = 1; m = 2; for (m of [3]) {} }
       const fns = [setAll];
       if (c) fns[0]();
       return n;
@@ -401,9 +401,9 @@ describe("cell prototype: captured mutable let", () => {
   it("an unsupported captured binding does not block eligible siblings", () => {
     const src = `export function f(c) {
       let n = 0;
-      let { m } = { m: 0 };
+      let m = 0;
       function set() { n = 5; }
-      function setM() { m = 2; }
+      function setM() { for (m of [2]) {} }
       if (c) set();
       return n;
     }`;
@@ -417,13 +417,7 @@ describe("cell prototype: captured mutable let", () => {
   });
 
   it("unsupported captured bindings keep the old non-cell path", () => {
-    const destructureSrc = `export function f(c) {
-      let { n } = { n: 0 };
-      function set() { n = 5; }
-      if (c) set();
-      return n;
-    }`;
-    const loopHeaderSrc = `export function f() {
+    const classicForHeader = `export function f() {
       let out = 0;
       for (let i = 0; i < 2; i++) {
         const get = () => i;
@@ -431,17 +425,202 @@ describe("cell prototype: captured mutable let", () => {
       }
       return out;
     }`;
-    const complexParamsSrc = `export function f(c, p = 1) {
-      let n = 0;
-      function set() { n = 5; p = 2; }
-      if (c) set();
-      return n;
+    const forOfPatternHeader = `export function f() {
+      let out = 0;
+      for (let { x } of [{ x: 1 }]) {
+        const get = () => x;
+        out = get();
+      }
+      return out;
     }`;
-    for (const src of [destructureSrc, loopHeaderSrc, complexParamsSrc]) {
+    const paramDefaultBackRef = `export function f(a, b = a) {
+      function set() { a = 2; }
+      set();
+      return b;
+    }`;
+    for (const src of [classicForHeader, forOfPatternHeader, paramDefaultBackRef]) {
       const code = transpileSource(src, { filename: "/t/cell.js", cellPrototype: true });
       expect(code).not.toMatch(/\$cellNew\(/);
       expect(code).not.toMatch(/\$cellGet\(/);
       expect(code).not.toContain("__nudoCell_");
     }
+  });
+});
+
+describe("cell prototype: expanded boundaries", () => {
+  it("destructuring declarations create cells at each binding position", () => {
+    const objectSrc = `export function f(c) {
+      let { a, b: d = 2, ...r } = { a: 1, b: 3, x: 4 };
+      function set() { a = 5; d = 6; r = { x: 9 }; }
+      if (c) set();
+      return a + d + r.x;
+    }`;
+    const obj = runCell(objectSrc);
+    expect(obj.reasons).toEqual([]);
+    expect(stripConf(formatAbs(obj.call("f", [boolAbs(true)]).result))).toBe("20");
+    expect(stripConf(formatAbs(obj.call("f", [boolAbs(false)]).result))).toBe("8");
+
+    const arraySrc = `export function f(c) {
+      let [a, ...r] = [1, 2, 3];
+      function set() { [a] = [4]; r = []; }
+      if (c) set();
+      return a * 10 + r.length;
+    }`;
+    const arr = runCell(arraySrc);
+    expect(arr.reasons).toEqual([]);
+    expect(stripConf(formatAbs(arr.call("f", [boolAbs(true)]).result))).toBe("40");
+    expect(stripConf(formatAbs(arr.call("f", [boolAbs(false)]).result))).toBe("12");
+  });
+
+  it("var destructuring hoists the cell and writes it at the declaration point", () => {
+    const src = `export function f(c) {
+      function get() { return a; }
+      function set() { a = 9; }
+      const before = get();
+      var { a } = { a: 7 };
+      if (c) set();
+      return before === undefined ? get() : -1;
+    }`;
+    const { call, reasons } = runCell(src);
+    expect(reasons).toEqual([]);
+    expect(stripConf(formatAbs(call("f", [boolAbs(true)]).result))).toBe("9");
+    expect(stripConf(formatAbs(call("f", [boolAbs(false)]).result))).toBe("7");
+    expect(
+      transpileSource(src, { filename: "/t/cell.js", cellPrototype: true }),
+    ).toContain("__nudoCell_a");
+  });
+
+  it("destructuring assignments preserve target order and swap semantics", () => {
+    const computedSrc = `export function f(c) {
+      let a = 1, b = 2;
+      function set() {
+        ({ [a]: a, b = 7 } = { 1: 5, b: void 0 });
+      }
+      if (c) set();
+      return a * 10 + b;
+    }`;
+    const computed = runCell(computedSrc);
+    expect(computed.reasons).toEqual([]);
+    expect(stripConf(formatAbs(computed.call("f", [boolAbs(true)]).result))).toBe("57");
+    expect(stripConf(formatAbs(computed.call("f", [boolAbs(false)]).result))).toBe("12");
+
+    const swapSrc = `export function f(c) {
+      let a = 1, b = 2;
+      function set() { [a, b] = [b, a]; }
+      if (c) set();
+      return a * 10 + b;
+    }`;
+    const swap = runCell(swapSrc);
+    expect(swap.reasons).toEqual([]);
+    expect(stripConf(formatAbs(swap.call("f", [boolAbs(true)]).result))).toBe("21");
+    expect(stripConf(formatAbs(swap.call("f", [boolAbs(false)]).result))).toBe("12");
+  });
+
+  it("default, destructured and rest parameters feed body-top cells", () => {
+    const defaultSrc = `function run(c, p = 5) {
+      function set() { p += 2; }
+      if (c) set();
+      return p;
+    }
+    export function f(c) { return run(c); }`;
+    const def = runCell(defaultSrc);
+    expect(def.reasons).toEqual([]);
+    expect(stripConf(formatAbs(def.call("f", [boolAbs(true)]).result))).toBe("7");
+    expect(stripConf(formatAbs(def.call("f", [boolAbs(false)]).result))).toBe("5");
+
+    const patternSrc = `function run(c, { a, b: d = 2 }, ...rest) {
+      function set() { a += 1; d += 1; rest = [9, 8]; }
+      if (c) set();
+      return a * 100 + d * 10 + rest.length;
+    }
+    export function f(c) { return run(c, { a: 1, b: 3 }, 1, 2, 3); }`;
+    const pat = runCell(patternSrc);
+    expect(pat.reasons).toEqual([]);
+    expect(stripConf(formatAbs(pat.call("f", [boolAbs(true)]).result))).toBe("242");
+    expect(stripConf(formatAbs(pat.call("f", [boolAbs(false)]).result))).toBe("133");
+  });
+
+  it("for-of and for-in header cells are fresh per iteration", () => {
+    const forOfSrc = `export function f(c) {
+      let out = 0;
+      const fns = [];
+      for (let x of [1, 2, 3]) {
+        const get = () => x;
+        if (c) x = x + 10;
+        out += x;
+        fns.push(get);
+      }
+      return out + fns[0]();
+    }`;
+    const forOf = runCell(forOfSrc);
+    expect(forOf.reasons).toEqual([]);
+    expect(stripConf(formatAbs(forOf.call("f", [boolAbs(true)]).result))).toBe("47");
+    expect(stripConf(formatAbs(forOf.call("f", [boolAbs(false)]).result))).toBe("7");
+
+    const forInSrc = `export function f(c) {
+      let out = 0;
+      const fns = [];
+      for (let k in { a: 1, b: 2 }) {
+        const get = () => k;
+        if (c) k = k + "!";
+        out += k.length;
+        fns.push(get);
+      }
+      return out + fns[0]().length;
+    }`;
+    const forIn = runCell(forInSrc);
+    expect(forIn.reasons).toEqual([]);
+    expect(stripConf(formatAbs(forIn.call("f", [boolAbs(true)]).result))).toBe("6");
+    expect(stripConf(formatAbs(forIn.call("f", [boolAbs(false)]).result))).toBe("3");
+  });
+
+  it("single-statement for-of body is wrapped with its per-iteration cell", () => {
+    const src = `export function f(c) {
+      let out = 0;
+      for (let x of [1, 2]) (() => { if (c) x = 5; out += x; })();
+      return out;
+    }`;
+    const { call, reasons } = runCell(src);
+    expect(reasons).toEqual([]);
+    expect(stripConf(formatAbs(call("f", [boolAbs(true)]).result))).toBe("10");
+    expect(stripConf(formatAbs(call("f", [boolAbs(false)]).result))).toBe("3");
+  });
+
+  it("module-level mutable let/var are cellized; exported bindings stay untouched", () => {
+    const letSrc = `let silent = false;
+    function set(v) { silent = !!v; }
+    export function f(c) {
+      if (c) set(true);
+      return silent;
+    }`;
+    const letRun = runCell(letSrc);
+    expect(letRun.reasons).toEqual([]);
+    expect(stripConf(formatAbs(letRun.call("f", [boolAbs(false)]).result))).toBe("false");
+    expect(stripConf(formatAbs(letRun.call("f", [boolAbs(true)]).result))).toBe("true");
+
+    const varSrc = `var n = 0;
+    export function f(c) {
+      function inc() { n += 1; }
+      if (c) inc();
+      return n;
+    }`;
+    const varRun = runCell(varSrc);
+    expect(varRun.reasons).toEqual([]);
+    expect(stripConf(formatAbs(varRun.call("f", [boolAbs(false)]).result))).toBe("0");
+    expect(stripConf(formatAbs(varRun.call("f", [boolAbs(true)]).result))).toBe("1");
+
+    const exportedSrc = `export let x = 0;
+    export function f(c) {
+      function set() { x = 1; }
+      if (c) set();
+      return x;
+    }`;
+    const code = transpileSource(exportedSrc, {
+      filename: "/t/cell.js",
+      cellPrototype: true,
+    });
+    expect(code).not.toContain("__nudoCell_x");
+    const exported = runCell(exportedSrc);
+    expect(stripConf(formatAbs(exported.call("f", [boolAbs(true)]).result))).toBe("1");
   });
 });

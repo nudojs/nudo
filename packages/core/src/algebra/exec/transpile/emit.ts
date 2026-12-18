@@ -187,7 +187,23 @@ export function emitDestructure(
   // 绑定微模式单一实现（七处共用）：赋值解构（kw 为空）写 const 绑定 →
   // TypeError；声明解构走 kw（let/const）。rest 目标只剩名串（非
   // Identifier rest 已在收集期分流）走 bindIdent。
-  const bindIdent = (name: string, valueSrc: string): void => {
+  // Phase 4 cell 原型：带 `__nudoCellBind` 标记的目标由 cell 化预处理器设置，
+  // 声明位发 `const cell = $cellNew(v)`，赋值/var 声明位发 `$cellSet(cell, v)`；
+  // 在解构逐项求值的**原位置**落盘，保持求值顺序与默认值语义。
+  const bindIdent = (name: string, valueSrc: string, node?: Node): void => {
+    const marker =
+      node === undefined
+        ? undefined
+        : (node as unknown as { __nudoCellBind?: { cell: string; mode: "decl" | "set" } })
+            .__nudoCellBind;
+    if (marker !== undefined) {
+      if (marker.mode === "decl") {
+        out.push(`${pad}const ${marker.cell} = $cellNew(${valueSrc});`);
+      } else {
+        out.push(`${pad}$cellSet(${marker.cell}, ${valueSrc});`);
+      }
+      return;
+    }
     if (kw === "" && isConstAssignTarget(name, opts)) {
       out.push(`${pad}$throwConstAssign();`);
       return;
@@ -199,7 +215,7 @@ export function emitDestructure(
   // 接值再递归解构。Object/Array 两臂各目标位共用。
   const bindTarget = (left: Node, valueSrc: string): void => {
     if (left.type === "Identifier") {
-      bindIdent((left as unknown as { name: string }).name, valueSrc);
+      bindIdent((left as unknown as { name: string }).name, valueSrc, left);
       return;
     }
     if (left.type === "MemberExpression") {
@@ -219,13 +235,16 @@ export function emitDestructure(
     /** Bug 160：动态计算键的临时绑定名（rest 排除集用——原生按**求值后的键**排除） */
     const computedKeyNames: string[] = [];
     let restName: string | undefined;
-    let restMember: Node | undefined;
+    let restTarget: Node | undefined;
     for (const prop of pattern.properties) {
       if (prop.type === "RestElement") {
-        if (prop.argument.type === "Identifier") restName = prop.argument.name;
+        if (prop.argument.type === "Identifier") {
+          restName = prop.argument.name;
+          restTarget = prop.argument as Node;
+        }
         // ({ a, ...o.x } = src)：赋值位 rest 成员目标（键集收齐后写回）
         else if (prop.argument.type === "MemberExpression") {
-          restMember = prop.argument as Node;
+          restTarget = prop.argument as Node;
         }
         continue;
       }
@@ -293,10 +312,10 @@ export function emitDestructure(
     const dropList = [...namedKeys.map((k) => JSON.stringify(k)), ...computedKeyNames];
     const restSrc = `$objRest(${fromSrc}, [${dropList.join(", ")}])`;
     if (restName) {
-      bindIdent(restName, restSrc);
-    } else if (restMember) {
+      bindIdent(restName, restSrc, restTarget);
+    } else if (restTarget !== undefined && restTarget.type === "MemberExpression") {
       // rest 成员目标写回（namedKeys 须循环收齐后再算 $objRest）
-      bindTarget(restMember, restSrc);
+      bindTarget(restTarget, restSrc);
     }
     return;
   }
@@ -327,12 +346,14 @@ export function emitDestructure(
     const readRest = (i: number): string =>
       `${uiReader} ? ${uiReader}.rest(${i}) : $arrRest(${fromSrc}, ${i})`;
     let restName: string | undefined;
+    let restTarget: Node | undefined;
     let restAt = 0;
     pattern.elements.forEach((el, i) => {
       if (!el) return;
       if (el.type === "RestElement") {
         if (el.argument.type === "Identifier") {
           restName = el.argument.name;
+          restTarget = el.argument as Node;
           restAt = i;
           return;
         }
@@ -381,7 +402,7 @@ export function emitDestructure(
       bindTarget(el as Node, readAt(i));
     });
     if (restName) {
-      bindIdent(restName, readRest(restAt));
+      bindIdent(restName, readRest(restAt), restTarget);
     }
   }
 }

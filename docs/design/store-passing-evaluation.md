@@ -1,6 +1,6 @@
 # Store-passing / 事务堆求值模型评估（fork 臂隔离）
 
-> 状态：**评估结论 + 模型 B Phase 0–3 已落地（2026-12-17）；§1.4.2 残余 P0/P1/P2 已修（2026-12-18）；per-reason 统计/CI 基线门禁、shadow-scope 精度、残余侧表迁移与 Phase 4 单点 `cellPrototype` flag 原型已落地（2026-12-18）；全量 Phase 4 仍暂缓（见 §1.4.1）**；**不是**经典全量
+> 状态：**评估结论 + 模型 B Phase 0–3 已落地（2026-12-17）；§1.4.2 残余 P0/P1/P2 已修（2026-12-18）；per-reason 统计/CI 基线门禁、shadow-scope 精度、残余侧表迁移、Phase 4 `cellPrototype` flag 原型扩展（解构/复杂形参/for-of·in 头/模块级绑定，默认+扩展 140 文件语料 0 warning）已完成（2026-12-18）；正式全量 Phase 4 仍暂缓（见 §1.4.1）**；**不是**经典全量
 > store-passing 重写，不改 `kernel-merge.md` 的单引擎纪律。
 > 关联：[`kernel-merge.md`](./kernel-merge.md)、[`evaluation.md`](./evaluation.md)、
 > [`limitations.md`](./limitations.md)、[`heap-write-inventory.md`](./heap-write-inventory.md)、
@@ -360,9 +360,11 @@ Phase 4（把闭包可变绑定迁入显式 env/cell）**当前不做**。主要
   `positionalCount`、`requiredArguments`、`unknownArguments`、`unknownCommands`、
   `recommendCommands`、`fail`、`help`、`filterHiddenOptions` 等（均为声明级
   `unknown` 降级而非仅私有死代码；脚本输出已附 `warningFns` 字段以可复现）。
-  这说明触发条件 1 的入口级信号已经出现；本轮已完成**单点 cell flag 原型
-  （条件 3）**并与访问器/局部静态收窄的成本做对照（结果见下）。全量 Phase 4
-  仍暂缓：原型运行时不回归，但转译成本与覆盖边界不足以支撑全转译器改写。
+  这说明触发条件 1 的入口级信号已经出现；本轮在 `cellPrototype` flag 原型上
+  继续扩展覆盖边界（解构、复杂形参、`for-of/in` 循环头、非导出模块级绑定），
+  并据此做正式 Phase 4 决策：**原型已能把默认+扩展 140 文件语料中的
+  `fork-dynamic-callee` warning/event 全部清零，但正式全量 Phase 4 仍不推进**
+  （理由见 §1.4.1 末尾）。
 
 **重新评估触发条件**（任一满足再开 Phase 4）：
 
@@ -376,34 +378,50 @@ Phase 4（把闭包可变绑定迁入显式 env/cell）**当前不做**。主要
    内存无不可接受回归。
 
 **最小验证路线（先于正式 Phase 4）**：① **已做（2026-12-18）**：加 per-reason
-诊断计数脚本与 CI 基线门禁（默认语料当前为 3 warnings / 9 local events / 0
-fallback；扩展抽样 77 warnings / 1041 local events）；② **已做原型（2026-12-18）**：
+诊断计数脚本与 CI 基线门禁（flag 关默认语料当前为 3 warnings / 9 local events /
+0 fallback；扩展抽样 77 warnings / 1041 local events）；② **已做原型（2026-12-18）**：
 `TranspileOptions.cellPrototype` / `RunTranspiledOptions.cellPrototype` /
 `NUDO_CELL_PROTOTYPE=1`（默认关）接入
 `algebra/exec/transpile/cell-prototype.ts` 与 `algebra/exec/runtime/cell.ts`
 （`$cellNew/$cellGet/$cellSet/$cellPostUpdateAdd/$cellPostUpdateSub`，稳定 Abs cell
-+ 内部槽 + `noteHeapWrite`）；覆盖单函数捕获可变绑定：简单 `let`、`var`（函数体
-入口提升 cell，保留声明点初始化/未执行时 undefined）、全部形参为简单标识符的
-简单形参、多声明符拆分、按绑定粒度的部分 cell 化、嵌套 fork/switch、循环体逐轮
-cell、逃逸闭包/`copyEscapedForkArm`、对象 shorthand、算术复合赋值、逻辑赋值
-（`||= &&= ??=`）与前后缀更新表达式；③ **已做（2026-12-18）**：
-`cell-prototype.test.ts` 22 条行为/边界测试（flag 关保持旧 fail-closed，flag 开把
-动态被调写入从 `fork-dynamic-callee` + `unknown` 变为 `5 | 0 #exact`，catch 形参
-遮蔽边界也从降级变为精确；未改写绑定仍保留 strict throw / analyze unsupported
-记录）。`NUDO_CELL_PROTOTYPE=1` 下 3 个 differential 语料文件（185 测试）通过，
-semantic-index/runtime-import-surface/public-api 回归 112 测试通过。**性能优化**
-（2026-12-18）：单遍预扫名称交集预筛 + 原 File 可缓存的轻量/按名字过滤
-`BindingIndex` + 命中候选后才 clone，原 File→clone 单遍映射代替 clone 上重建
-完整 SemanticIndex；微基准从原 ~2.4x 降到含捕获 `let` 文件 hot
-`113.5→154.0µs`（**1.36x**）/ cold `143.9→201.2µs`（**1.40x**），无捕获文件
-hot `28.2→30.3µs`（1.07x）/ cold 在噪声内无回归；运行时单调用与循环计算仍
-~1.00–1.02x、基本持平。**未覆盖边界仍保留原 fail-closed**：module 级绑定、
-解构声明/解构赋值、loop 头绑定、for-in/of left、`delete`、同名重复 var/形参、
-含默认/解构/rest 形参的函数内 owned 绑定、直接 `eval`/`with`；同一 owner 中
-未改写绑定不阻塞其他可安全改写绑定，但旧 fork-callee/shadowed 检查原样保留，
-不能删除。**结论**：全量 Phase 4 仍暂缓；flag 默认关闭，后续若继续只做低成本
-局部静态收窄或继续提高原型覆盖率/进一步压低 cold 索引成本，不启动全转译器级
-cell 化。
++ 内部槽 + `noteHeapWrite`）。原型覆盖单函数/模块作用域内被捕获且可变、带静态
+写点的绑定：简单/多声明符 `let/var`、模块级非导出 `let/var`（`var` 模块顶提升、
+`let` 保留原声明 TDZ；导出绑定跳过）、简单与复杂形参（默认值/解构/rest，函数体
+入口按归一化形参建 cell；参数表内回指该绑定的参数保守不 cell 化）、解构声明与
+解构赋值目标（object/array/默认值/rest/嵌套/计算键，经 `emitDestructure` 的
+`__nudoCellBind` 标记在逐项绑定原位置建 cell/写 cell，保持求值顺序）、
+`for-of/in` 简单 `let` 头每轮在循环体入口建 cell、块/循环体 `let` 每轮新建、
+嵌套 fork/switch、逃逸闭包/`copyEscapedForkArm`、对象 shorthand、算术复合赋值、
+逻辑赋值（`||= &&= ??=`）与前后缀更新表达式；覆盖按绑定粒度降级。③ **已做
+（2026-12-18）**：`cell-prototype.test.ts` **29 条**行为/边界测试（flag 关保持旧
+fail-closed；flag 开把动态被调写入从 `fork-dynamic-callee` + `unknown` 变为
+`5 | 0 #exact`；解构/复杂形参/循环头/模块级/更新/逻辑赋值/参数默认回指/
+for-of-left/经典 for 头等边界均覆盖；未改写绑定仍保留 strict throw / analyze
+unsupported 记录）。`NUDO_CELL_PROTOTYPE=1` 下 3 个 differential 语料文件（185
+测试）通过；semantic-index/runtime-import-surface/public-api 回归 103 测试通过。
+**语料结果（2026-12-18 本轮扩展后）**：flag 开默认 61 文件为 0 warning / 0 event
+/ 0 fallback（原 3/9）；扩展 79 文件（semver/tsup/yargs/typescript）为 **0 warning
+/ 0 event / 0 fallback**（原 77/1041；tsup/yargs 的 `fork-dynamic-callee` 降级全部
+消失）；默认+扩展合计 140 文件 0 warning/0 event。flag 关基线未变（默认 3/9）。
+**性能**（本轮热路径微基准，flag on/off）：无捕获/只读模块 `let` 文件 ~0.98–0.99x
+（预扫写点过滤避免建索引/克隆）；捕获 `let` 1.21x；模块级可变 `let` 1.35x；
+解构赋值 1.57x；复杂形参 1.56x；`for-of` 头 1.70x；运行时原语路径此前测得
+~1.00–1.02x、基本持平。**未覆盖边界仍保留原 fail-closed**：经典
+`for (let i = …; …; …)` 头、解构/模式 `for-of/in` 头、`for (x of …)` 赋值左值、
+class/function/catch 声明绑定、导出模块绑定（live binding）、import 绑定、
+`delete` 等未支持写/读取形态、同名重复 var/形参、直接 `eval`/`with`；同一
+owner 中未改写绑定不阻塞其他可安全改写绑定，旧 fork-callee/shadowed 检查
+原样保留，不能删除。**结论：不推进正式全量 Phase 4（NO for full Phase 4）**，
+保留 `cellPrototype` flag 默认关闭的实验性原型，理由：（a）flag 关默认门禁已
+0 error/0 fallback 且仅 3 条 warning，生产路径没有迫使替换快照机制的故障；
+（b）虽然原型能把 140 文件 warning/event 清零，但这是第二套整文件预扫/克隆/
+降级路径，受影响文件热转译成本 1.2–1.7x，默认开启会给所有含捕获可变绑定的
+模块付费；（c）剩余边界中经典 `for` 头每轮 env/update/continue、loop/generator
+pack/unpack、direct eval 等需要运行时 env/cell 协议整体迁移，不满足触发条件 2，
+也不适合用局部 AST 补丁硬塞；（d）正式 Phase 4 会与现有快照/写集机制长期并行
+或大范围替换，需先完成剩余边界的完整环境模型、native 差分全量与性能预算。
+后续若出现真实入口级 `unknown` 投诉，优先做**按需/函数级** cell 化或局部静态
+收窄，而不是默认全量开启。
 与 Phase 3 残余关系：单层 `o.a ||=`/`??=` 根槽可独立用 `inPlace` 窄化去掉；共享
 import 根深拷贝不会自动消失；loop/generator/setter full 写集需重构运行时协议，
 不是 cell 化自动收益。
