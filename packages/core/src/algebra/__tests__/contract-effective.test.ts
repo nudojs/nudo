@@ -416,6 +416,7 @@ exports.num = n;
     const report = checkSource("/t/cjs-num-alias.ts", src, pTrue, {});
     expect(report.signatures).toEqual([]);
     expect(report.summary.functions).toBe(0);
+    expect(report.issues.filter((i) => i.code === "nudo:no-signature")).toEqual([]);
   });
 
   it("槽表与入口表同源：导出事实为真的入口名集合 = 导出槽名集合", () => {

@@ -33,6 +33,7 @@ import { $call } from "../call.ts";
 import { absFunction, hostFnCtorFacet } from "../../abs-fn.ts";
 import { errorTypeAbs, recordMayThrow } from "../may-throw.ts";
 import { isNullishLitAbs } from "../../surface.ts";
+import { symbolSlotKeyOf } from "../runtime/containers/symbol-slot.ts";
 import {
   registerEvalClass,
   registerClassValue,
@@ -285,7 +286,14 @@ export function $class(
         // 键字符串化恒等）→ 挂投影名；drops 只留真正无法静态列举的抽象键。
         const wk = lv.ok ? wellKnownSymbolKeyOf(lv.value) : undefined;
         if (wk !== undefined) renames.set(synth, wk);
-        else drops.add(synth);
+        else {
+          // 用户符号（Symbol('k') / Symbol.for('k')）→ 内部槽键
+          // "@@sym#<身份 id>"（symbol-slot.ts 单一映射，与对象面 / $invokeKey
+          // 同口径）；无身份 id 的抽象符号才真正无法静态列举。
+          const symKey = symbolSlotKeyOf(k);
+          if (symKey !== undefined) renames.set(synth, symKey);
+          else drops.add(synth);
+        }
       }
     }
     const rekey = (rec: Record<string, unknown> | undefined): void => {

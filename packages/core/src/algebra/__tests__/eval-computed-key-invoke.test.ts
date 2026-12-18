@@ -6,7 +6,8 @@
  * 内建 brand 校验假定抛 → 整调用折 never（差分 FALSE-THROW，三例：
  * "ab"[k]() / [1,2][k]().next().value / obj[key]()）。修复后发射
  * $invokeKey(recv, key, args)：键运行时折叠槽名（ToPropertyKey 字面量 +
- * well-known symbol → "@@name" 投影）后复用 $invoke 既有派发；@@iterator
+ * well-known symbol → "@@name" 投影；用户 symbol → "@@sym#<身份 id>"
+ * （symbol-slot.ts 单一映射））后复用 $invoke 既有派发；@@iterator
  * 键对 tuple/arr/字符串接收者折迭代器对象（复用 invokeArrMethod 的
  * values 臂——原生 Array.prototype[Symbol.iterator] === values）。
  *
@@ -116,14 +117,28 @@ describe("computed-key member invoke keeps the receiver", () => {
     expect(k).toBe("unknown");
   });
 
-  it(`用户 symbol 键（Symbol("x")）→ 诚实 unknown，不折 never`, () => {
-    const k = resultShapeK(`export function f() {
+  it(`用户 symbol 键（Symbol("x")）→ 精确调用（symbol slot 身份映射）`, () => {
+    expect(
+      litOf(`export function f() {
   const s = Symbol("x");
   const o = {};
   o[s] = function () { return 1; };
   return o[s]();
-}`);
-    expect(k).toBe("unknown");
+}`),
+    ).toBe(1);
+  });
+
+  it("类内用户 symbol 计算方法与构造期调用（this[k]()）不落 unknown", () => {
+    expect(
+      litOf(`export function f() {
+  const k = Symbol("m");
+  class C {
+    constructor() { this.v = 4; this[k](); }
+    [k]() { this.v += 1; }
+  }
+  return new C().v;
+}`),
+    ).toBe(5);
   });
 });
 

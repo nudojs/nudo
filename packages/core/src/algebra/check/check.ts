@@ -580,6 +580,18 @@ function checkSourceInner(
   // 签名行的「有声明面」判据（见 synthetic 分支）：类入口名一次算好
   //（入口表的 `class` 形态 = 以类声明名导出的类）。
   const localClassEntries = new Set(entryInfos.filter((e) => e.form === "class").map((e) => e.name));
+  /**
+   * 非可调用 CJS 别名槽（`exports.version = version` 的普通值绑定）：入口表
+   * 保留这些槽名用于导出面/执法对齐，但它们没有函数体可泛化；`entryInfos`
+   * 的 cjs-slot + Identifier 正是「解析不到可调用声明」的兜底形态（可调用
+   * 别名在索引里已改判为 function / class 形态）。check 对它们静默跳过，
+   * 不得发误导性的 nudo:no-signature。
+   */
+  const nonCallableAliasEntries = new Set(
+    entryInfos
+      .filter((e) => e.form === "cjs-slot" && e.node.type === "Identifier")
+      .map((e) => e.name),
+  );
   for (const name of names) {
     // #152：@nudo:assume 校验 + 入口前提种子（无 assume → undefined，零行为变化）
     const assumePhi = assumePremisesPhiOf(name, source, file, issues);
@@ -693,6 +705,7 @@ function checkSourceInner(
       }),
     );
     if (!g) {
+      if (nonCallableAliasEntries.has(name)) continue;
       const isEntryCandidate =
         entryNames.has(name) ||
         name === "default" ||

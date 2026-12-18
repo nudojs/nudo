@@ -28,6 +28,7 @@ import { MAX_CONCRETE_LOOP_ITERS } from "../runtime/loop-budget.ts";
 import { $get } from "../runtime/containers/guarded-entry.ts";
 import { namespaceNameOf } from "../runtime/containers/member.ts";
 import { callAtFunctionBoundary } from "../../state/runtime-state.ts";
+import { symbolSlotKeyOf } from "../runtime/containers/symbol-slot.ts";
 import { accessorReadDomain } from "../../accessors.ts";
 import { withNewTargetReset, undef, asAbsVal, hostFnSigOf } from "../../state/runtime-state.ts";
 import { $call, routeApplyThrows } from "../call.ts";
@@ -213,7 +214,7 @@ function invokeKeySlotOf(key: Abs): string | undefined {
     const v = key.term.value;
     if (typeof v === "symbol") return WELL_KNOWN_SYMBOL_SLOTS.get(v);
   }
-  return propertyKeyOf(key);
+  return propertyKeyOf(key) ?? symbolSlotKeyOf(key);
 }
 
 /** @@iterator 协议面：tuple/arr/字符串接收者的迭代器对象不在 $invoke 派发
@@ -253,11 +254,12 @@ function iteratorFaceOf(recv: Abs): Abs | undefined {
 }
 
 /** obj[key]()：计算键成员调用（键运行时求值）。键折叠成槽名后走 $invoke
- *  既有派发；@@iterator 键按接收者形态折迭代器对象。键不可折叠（抽象键 /
- *  用户 symbol）→ 诚实 unknown（与 $call 对 unknown callee 同口径——
- *  unknown 是 fail-closed 令牌，不记 may-throw）。
- *  Bug 152：实参 thunk 形态（`() => [args]`）——键求值后**先读成员**再求
- *  实参（原生顺序：键 → 引用取值 → 实参 → 调用）。 */
+ *  既有派发；@@iterator 键按接收者形态折迭代器对象。键不可折叠（抽象键，
+ *  或无可判身份的抽象符号）→ 诚实 unknown（与 $call 对 unknown callee 同
+ *  口径—— unknown 是 fail-closed 令牌，不记 may-throw）。用户符号的槽名
+ *  经 symbolSlotKeyOf 折 "@@sym#<身份 id>"，与类定义计算键折叠同口径。
+ *  Bug 152：实参 thunk 形态（`() => [args]`）——键求值后**先读成员**再
+ *  求实参（原生顺序：键 → 引用取值 → 实参 → 调用）。 */
 export function $invokeKey(
   thisVal: Abs,
   key: Abs,
@@ -277,7 +279,7 @@ export function $invokeKey(
   // 字符串/数字字面量经 propertyKeyOf 折出的 "@@X" 仍是**字符串键**。
   // 该信号必须一路透传到 $get 的读面（Bug 99 的分态门），否则
   // `m[Symbol.iterator]()` 会被当成 `m["@@iterator"]()` 读成 undefined。
-  const symbolKey = key.term?.op === "lit" && typeof key.term.value === "symbol";
+  const symbolKey = isSymbolAbs(key);
   if (k === "@@iterator" && symbolKey) {
     const it = iteratorFaceOf(thisVal);
     if (it !== undefined) {

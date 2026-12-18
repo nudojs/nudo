@@ -1,6 +1,6 @@
 # Store-passing / 事务堆求值模型评估（fork 臂隔离）
 
-> 状态：**评估结论 + 模型 B Phase 0–3 已落地（2026-12-17）；§1.4.2 残余 P0/P1/P2 已修（2026-12-18）；per-reason 统计/CI 基线门禁、shadow-scope 精度、残余侧表迁移、Phase 4 `cellPrototype` flag 原型扩展（解构/复杂形参/for-of·in 头/模块级绑定，默认+扩展 140 文件语料 0 warning）、入口精度抽样脚本（`stats:entry-precision`）与类方法/访问器早退函数边界修复已完成（2026-12-18）；正式全量 Phase 4 仍暂缓（见 §1.4.1）**；**不是**经典全量
+> 状态：**评估结论 + 模型 B Phase 0–3 已落地（2026-12-17）；§1.4.2 残余 P0/P1/P2 已修（2026-12-18）；per-reason 统计/CI 基线门禁、shadow-scope 精度、残余侧表迁移、Phase 4 `cellPrototype` flag 原型扩展（解构/复杂形参/for-of·in 头/模块级绑定，默认+扩展 140 文件语料 0 warning）、入口精度抽样脚本（`stats:entry-precision`）、类方法/访问器早退函数边界修复、WeakMap 私有字段身份表、用户 symbol 计算类方法与 CJS 非可调用别名静默跳过均已完成（2026-12-18）；正式全量 Phase 4 仍暂缓（见 §1.4.1）**；**不是**经典全量
 > store-passing 重写，不改 `kernel-merge.md` 的单引擎纪律。
 > 关联：[`kernel-merge.md`](./kernel-merge.md)、[`evaluation.md`](./evaluation.md)、
 > [`limitations.md`](./limitations.md)、[`heap-write-inventory.md`](./heap-write-inventory.md)、
@@ -419,15 +419,42 @@ Phase 4（把闭包可变绑定迁入显式 env/cell）**当前不做**。主要
     后调用 `default`/`limitFunction`，flag off 均为 `never #exact` 且
     `unsupported=[fork-dynamic-callee]`；flag on 为函数形状、`unsupported=[]`，
     `throws` 由 `ReferenceError|TypeError` 收敛为 `never`/`TypeError`。
+  - **无模块图 / 模块图入口复核（2026-12-18 续作）**：
+    - 新增的 `WeakMap` 身份条目表（`collections.ts`）按 Abs 引用身份处理
+      构造条目与 `set/get/has/delete`；抽象/代表构造保留 `cardinalityUnknown`，
+      抽象键写入走 shadow。`bridge-instance.ts` 的裸实例（构造器桥失败兜底）
+      标 `domainShared`；`collections.ts` 对内部 unknown 的 opaque brand 键
+      保守查询，避免构造器桥失败时 `w.has(this)` 折 exact false 使
+      `__classPrivateFieldGet` 假抛 TypeError、类方法签名退 `never`。
+    - `$class` 计算键折叠与 `$invokeKey` 接入 `symbolSlotKeyOf`：用户符号
+      `Symbol("k")` / `Symbol.for("k")` 折内部槽键 `@@sym#<身份 id>`，类方法
+      `[k]()` / `this[k]()` 可按槽键派发（此前方法被丢弃、调用恒 unknown，
+      是 `yargs-factory` 构造器桥失败的直接原因之一）。
+    - `check.ts` 对入口表中非可调用的 CJS 别名槽（`cjs-slot` + Identifier，
+      如 `exports.version = version`）静默跳过，不再误报 `nudo:no-signature`。
+    - 模块图样本 `debug p-limit yargs`（25 文件、flag 关）复核：
+      `entryUnknown` **44→42**、`entryImprecise` **57→55**；`yargs-factory`
+      87 入口下 `entryUnknown` **21→19**（无模块图下 `yargs-factory` 的 7 条
+      私有字段 `unknown-inference` 降至 1 条，剩余为动态 `middleware`）。
+    - 默认+扩展 140 文件全量 warning triage（无模块图）：`unsupported-syntax`
+      80、`unknown-inference` **40**（semver 26、debug 3、lodash 3、tsup 3、
+      yargs 3、commander 2）、`no-signature` **3→1**（仅剩 tsup
+      `PrettyError` 类表达式导出 CJS 槽无法泛化；旧 `version`/`__require` 两条
+      非可调用 `cjs-slot` 误报已消）。剩余 unknown 主因是动态
+      host/require/`new Function`/未建模 host env（模块图可消掉部分导入类，
+      如 lodash `_arrayLikeKeys`、commander `_getHelpOption`），而非
+      `fork-dynamic-callee`。
   - 结论：修正口径与边界后，cell 原型在 p-limit 两个入口、yargs validation/
     usage/applyExtends 等具体入口上有真实形状收益（样本 improved 5/170 = 2.9%
     全量，warning 文件内显著更高），且与 cell 无关的类/访问器边界修复本身即
-    提升所有带早退的类入口；但剩余最大块（`yargs-factory` 21 个 unknown、tsup
-    `jsoncParse`/`__require` 等）是 WeakMap 私有状态、动态 Function/require 等
-    其它引擎边界，`fork-dynamic-callee` 并非当前主要入口未知来源。正式全量
-    Phase 4 仍不推进（覆盖与性能预算不足以默认开启），保留 flag 默认关闭并
-    仅按需/按文件考虑；后续优先项是 WeakMap 私有字段建模与入口未知归因，而
-    非继续扩张 cell 原型覆盖。
+    提升所有带早退的类入口；`WeakMap`/用户 symbol 修复进一步收掉 yargs
+    `yargs-factory` 的私有字段入口未知与 CJS 非函数导出误报。但剩余最大块
+    （semver 26 / debug 3 / lodash 3 / tsup 3 / yargs 3 unknown-inference 等）
+    是动态 host/require/`new Function`、未建模 host env 与少量类表达式导出
+    泛化，`fork-dynamic-callee` 并非当前主要入口未知来源。正式全量 Phase 4
+    仍不推进（覆盖与性能预算不足以默认开启），保留 flag 默认关闭并仅按需/按
+    文件考虑；后续优先项是 host/require/动态函数与剩余 `PrettyError` 类表达式
+    导出归因，而非继续扩张 cell 原型覆盖。
 
 **重新评估触发条件**（任一满足再开 Phase 4）：
 
