@@ -23,6 +23,7 @@ import * as callsRt from "./calls.ts";
 // 不进 runtime.ts facade（facade 只再导出公开符号面），只进绑定表。
 import { $asyncGen, $genYield } from "./runtime/async.ts";
 import { $snap, $snapFreeze, $forkArmSnap, $forkBaseline, $forkArmInit } from "./runtime/heap-transaction.ts";
+import { $cellNew, $cellGet, $cellSet } from "./runtime/cell.ts";
 import { $call } from "./call.ts";
 // 加载期注册叶子（只存回调，零依赖）：宿主单元形参面 → 算子名卫生。
 import { setHostUnitParamFace } from "../state/hooks.ts";
@@ -48,6 +49,10 @@ export function rtAllBindings(): Record<string, unknown> {
     cached.$forkArmSnap = $forkArmSnap;
     cached.$forkBaseline = $forkBaseline;
     cached.$forkArmInit = $forkArmInit;
+    // Phase 4 cell 原型（flag 驱动；运行时原始调用由转译产物按名引用）
+    cached.$cellNew = $cellNew;
+    cached.$cellGet = $cellGet;
+    cached.$cellSet = $cellSet;
   }
   return cached;
 }

@@ -205,15 +205,26 @@ export const DEFAULT_RUNTIME_IMPORT = "@nudojs/core/exec";
  * `renames`（BUG-164）：卫生改名表（`canonical → 生成名`）——命中项发
  * `$a as $a$1`（本地绑定取生成名，生成码按生成名引用）。空表 / 缺省时
  * 产物逐字不变。
+ * `extraNames`：仅当本单元确实发射了模块-face 原型算子时追加的 `$` 名
+ * （当前为 Phase 4 `cellPrototype` 的 `$cellNew/$cellGet/$cellSet`）；缺省
+ * 或空时保持默认 import 行逐字不变。
  */
 export function runtimeImportOf(
   runtime: string,
   renames?: ReadonlyMap<string, string>,
+  extraNames?: readonly string[],
 ): string {
   if (renames === undefined || renames.size === 0) {
-    return `import { ${RUNTIME_IMPORT_NAMES.join(", ")} } from ${JSON.stringify(runtime)};`;
+    if (extraNames === undefined || extraNames.length === 0) {
+      return `import { ${RUNTIME_IMPORT_NAMES.join(", ")} } from ${JSON.stringify(runtime)};`;
+    }
+    const names = [...RUNTIME_IMPORT_NAMES];
+    for (const n of extraNames) if (!names.includes(n)) names.push(n);
+    return `import { ${names.join(", ")} } from ${JSON.stringify(runtime)};`;
   }
-  const specs = RUNTIME_IMPORT_NAMES.map((n) => {
+  const names = [...RUNTIME_IMPORT_NAMES];
+  for (const n of extraNames ?? []) if (!names.includes(n)) names.push(n);
+  const specs = names.map((n) => {
     const to = renames.get(n);
     return to === undefined ? n : `${n} as ${to}`;
   });
@@ -272,20 +283,30 @@ export function parseOpRenameMarker(code: string): Map<string, string> {
   return out;
 }
 
-/** 模块体形参面含、ESM import 行**不含**的 `$` 前缀内部符号。
+/** 模块体形参面含、默认 ESM import 行**不含**的 `$` 前缀内部符号。
  *
  * 这些符号经 `runtime.ts` / `class.ts` / `calls.ts` facade 导出进入 rt.ts
- * 绑定表，是运行时**内部**帮手（数组 mutator 容器 / 集合遍历 / class 静态
+ * 绑定表；前四项是运行时**内部**帮手（数组 mutator 容器 / 集合遍历 / class 静态
  * 派发 / 生成器 yield 收集），生成代码不按名引用——历史上它们随 `$` 前缀
- * 过滤**意外**进入模块单元形参面。此处显式记录差集：未来新增 `$` 前缀
- * facade 导出若非生成码引用面，必须归入本表（或去前缀），否则
- * runtime-import-surface 守卫的差集断言失败。
+ * 过滤**意外**进入模块单元形参面。`CELL_PROTO_RUNTIME_OPS`（Phase 4 cell 原型）
+ * 则仅在 `cellPrototype` flag 开启时由 `runtimeImportOf(..., extraNames)` 按需
+ * 追加到 ESM 头；默认产物不出现其名（保持默认字节不变）。此处显式记录差集：
+ * 未来新增 `$` 前缀 facade 导出若非生成码引用面，必须归入本表（或去前缀），
+ * 否则 runtime-import-surface 守卫的差集断言失败。
  */
+export const CELL_PROTO_RUNTIME_OPS: readonly string[] = [
+  "$cellNew",
+  "$cellGet",
+  "$cellSet",
+];
+
 export const MODULE_FACE_ONLY_OPS: readonly string[] = [
   "$arrMutContainer",
   "$collectionForEach",
   "$staticInvoke",
   "$yieldStarElems",
+  // Phase 4 cell prototype（flag 开启时才在 ESM 头按需追加导入；默认产物不变）
+  ...CELL_PROTO_RUNTIME_OPS,
 ];
 
 /** 模块体可引用的运行时符号全集——`$` 前缀**语义**（rt.ts 模块形参面成员

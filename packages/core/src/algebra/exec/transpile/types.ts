@@ -243,6 +243,13 @@ export interface BaseEmitOpts {
    * 承担插桩开销；仅 replayFnAbsNodes 重放开。
    */
   recordPositions?: boolean;
+  /**
+   * **实验性** Phase 4 词法绑定 cell 化原型（默认关；也可用环境变量
+   * `NUDO_CELL_PROTOTYPE=1` 开启）。仅对单个函数内被嵌套函数捕获且可变的
+   * 简单 `let` 绑定发射 `$cellNew/$cellGet/$cellSet`；未覆盖的捕获可变绑定
+   * 仍走既有 fork-callee fail-closed。用于验证 cell 模型收益/风险，非稳定 API。
+   */
+  cellPrototype?: boolean;
 }
 
 /**

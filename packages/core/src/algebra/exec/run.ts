@@ -141,6 +141,8 @@ export type RunTranspiledOptions = {
   /** 节点级 Abs 记录插桩（hover 重放用——透传 transpile 的
    * recordPositions：Identifier 值读 / 静态成员读包 $nodoPos） */
   recordPositions?: boolean;
+  /** 实验性 Phase 4 词法绑定 cell 化原型（透传 TranspileOptions.cellPrototype）。 */
+  cellPrototype?: boolean;
   /** 宽松全局（调用点发现 exec 采集：未声明全局调用保守 unknown 不中断） */
   lenientGlobals?: boolean;
   /** 源文件路径：parse 模式选择（.js 跳过 strip-types），透传 transpile */
@@ -898,6 +900,7 @@ function runTranspiledInner(
     ...(opts.opaqueOverrides ? { opaqueOverrides: opts.opaqueOverrides } : {}),
     lenientGlobals: opts.lenientGlobals,
     recordPositions: opts.recordPositions,
+    ...(opts.cellPrototype !== undefined ? { cellPrototype: opts.cellPrototype } : {}),
     thisParam: CJS_THIS_BIND,
     disableAsyncGen: opts.disableAsyncGen,
     disableGenLive: opts.disableGenLive,

@@ -2983,10 +2983,14 @@ function collectDynamicCallSites(
 
   const classify = (n: {
     type?: string;
+    __nudoCellOp?: string;
     callee?: unknown;
     tag?: unknown;
     arguments?: unknown[];
   }): void => {
+    // 内部 cell 原语（$cellNew/$cellGet/$cellSet）由 heap transaction 隔离，
+    // 不写词法绑定；不是不可追踪用户被调。
+    if (n.__nudoCellOp !== undefined) return;
     const callee = n.callee as
       | {
           type?: string;

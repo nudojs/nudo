@@ -1,6 +1,6 @@
 # Store-passing / 事务堆求值模型评估（fork 臂隔离）
 
-> 状态：**评估结论 + 模型 B Phase 0–3 已落地（2026-12-17）；§1.4.2 残余 P0/P1/P2 已修（2026-12-18）；per-reason 统计/CI 基线门禁、shadow-scope 精度与残余侧表迁移已落地（2026-12-18）；Phase 4 词法绑定 cell 化评估为暂缓（见 §1.4）**；**不是**经典全量
+> 状态：**评估结论 + 模型 B Phase 0–3 已落地（2026-12-17）；§1.4.2 残余 P0/P1/P2 已修（2026-12-18）；per-reason 统计/CI 基线门禁、shadow-scope 精度、残余侧表迁移与 Phase 4 单点 `cellPrototype` flag 原型已落地（2026-12-18）；全量 Phase 4 仍暂缓（见 §1.4.1）**；**不是**经典全量
 > store-passing 重写，不改 `kernel-merge.md` 的单引擎纪律。
 > 关联：[`kernel-merge.md`](./kernel-merge.md)、[`evaluation.md`](./evaluation.md)、
 > [`limitations.md`](./limitations.md)、[`heap-write-inventory.md`](./heap-write-inventory.md)、
@@ -360,9 +360,9 @@ Phase 4（把闭包可变绑定迁入显式 env/cell）**当前不做**。主要
   `positionalCount`、`requiredArguments`、`unknownArguments`、`unknownCommands`、
   `recommendCommands`、`fail`、`help`、`filterHiddenOptions` 等（均为声明级
   `unknown` 降级而非仅私有死代码；脚本输出已附 `warningFns` 字段以可复现）。
-  这说明触发条件 1 的入口级信号已经出现；下一步应先做**单点 cell flag 原型
-  （条件 3）**并与访问器/局部静态收窄的成本比较。全量 Phase 4 仍暂缓，直到
-  flag 原型通过差分与性能验收。
+  这说明触发条件 1 的入口级信号已经出现；本轮已完成**单点 cell flag 原型
+  （条件 3）**并与访问器/局部静态收窄的成本做对照（结果见下）。全量 Phase 4
+  仍暂缓：原型运行时不回归，但转译成本与覆盖边界不足以支撑全转译器改写。
 
 **重新评估触发条件**（任一满足再开 Phase 4）：
 
@@ -377,14 +377,24 @@ Phase 4（把闭包可变绑定迁入显式 env/cell）**当前不做**。主要
 
 **最小验证路线（先于正式 Phase 4）**：① **已做（2026-12-18）**：加 per-reason
 诊断计数脚本与 CI 基线门禁（默认语料当前为 3 warnings / 9 local events / 0
-fallback；扩展抽样 77 warnings / 1041 local events）；② 用一个 flag 做“单函数
-捕获 `let` + cell”原型（`$cellNew/Get/Set`），覆盖嵌套 fork/switch、loop 每轮
-cell、escape 闭包、`copyEscapedForkArm`；③ 跑差分语料与基准，若不能覆盖所有
-捕获可变绑定则保留 fail-closed，不删现有检查。
-当前判断：扩展抽样显示触发条件 1 的数量与入口级信号（打包工具中
-`fork-dynamic-callee` 命中含 `tsup`/`yargs` 多个函数入口），但单点 cell 原型
-（条件 3）和低成本局部静态收窄比较尚未完成，**全量 Phase 4 仍暂缓，先做 flag
-单点原型**。
+fallback；扩展抽样 77 warnings / 1041 local events）；② **已做原型（2026-12-18）**：
+`TranspileOptions.cellPrototype` / `RunTranspiledOptions.cellPrototype` /
+`NUDO_CELL_PROTOTYPE=1`（默认关）接入
+`algebra/exec/transpile/cell-prototype.ts` 与 `algebra/exec/runtime/cell.ts`
+（`$cellNew/$cellGet/$cellSet`，稳定 Abs cell + 内部槽 + `noteHeapWrite`）；
+覆盖单函数简单捕获 `let`、嵌套 fork/switch、循环体逐轮 cell、逃逸闭包/
+`copyEscapedForkArm`、对象 shorthand 与 `+=` 类复合赋值；③ **已做（2026-12-18）**：
+`cell-prototype.test.ts` 9 条行为/边界测试（flag 关保持旧 fail-closed，flag 开把
+动态被调写入从 `fork-dynamic-callee` + `unknown` 变为 `5 | 0 #exact`），
+`NUDO_CELL_PROTOTYPE=1` 下 differential/fork 语料 232 测试通过，flag 关 238
+测试通过；微基准显示运行时单调用与循环计算基本持平（~1.00–1.02x），但含
+`let` 嵌套函数的转译成本升至 ~2.4x（`buildSemanticIndex` + clone/改写），
+无捕获文件 ~1.14x。**未覆盖边界仍保留原 fail-closed**：module 级绑定、
+`var`/形参/解构/loop 头/更新表达式/logical assignment/`delete`/`for-in/of`
+left、直接 `eval`/`with`，以及任意不支持捕获可变绑定的 owner 函数及其后代；
+因此不能删除现有动态写检查，也未满足条件 2/3 的全量改写前提。
+**结论**：全量 Phase 4 仍暂缓；flag 默认关闭，后续若继续只做低成本局部静态
+收窄或先优化原型编译成本与覆盖率，不启动全转译器级 cell 化。
 与 Phase 3 残余关系：单层 `o.a ||=`/`??=` 根槽可独立用 `inPlace` 窄化去掉；共享
 import 根深拷贝不会自动消失；loop/generator/setter full 写集需重构运行时协议，
 不是 cell 化自动收益。

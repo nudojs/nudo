@@ -89,6 +89,7 @@ changing the signature of any row below is **major**.
 | `foldStaticStringExpr`, `foldRequireSpecArg` | static folding helpers | **public** |
 | `$add`…`$pow`, `$eq`…`$ge`, `$neg`/`$not`/`$typeof`, `$join` | operator runtime | **public** |
 | `$fork`, `$for`, `$whileSeq`, `$switch`, `$nullishTest` | control-flow lowering | **public** |
+| `$cellNew`, `$cellGet`, `$cellSet` | Phase 4 lexical-binding cell prototype (`cellPrototype` / `NUDO_CELL_PROTOTYPE=1`, default off; experimental helpers emitted only by flag) | **public (experimental)** |
 | `$arr`, `$idx`, `$idxSet`, `$len`, `$arrMutContainer`, `$copy`, `fillTuple`, `$arrWithHoles`, `$arguments`, `isArrMutator` | array runtime | **public** |
 | `$obj`, `$get`, `$set`, `$del`, `$spread`, `$objRest`, `$arrRest`, `$concat`, `$elems`, `$tpl` | object / member runtime | **public** |
 | `$fnVal`, `$rawThis`, `$lit`, `asAbsVal`, `$classExpr`, `$instanceof`, `$in` | value / class runtime | **public** |
