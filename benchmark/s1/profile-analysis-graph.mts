@@ -264,8 +264,8 @@ const summaryMod = (await import(join(ROOT, "packages/core/src/algebra/key/fn-su
   fnSummaryFnLevelStats: () => { hits: number; misses: number; stores: number; applied: number };
 };
 
-// 观测包装器与 defaultLoadModule 内容严格等价：依赖图 A/B 时共享磁盘验证钩子
-// （NUDO_DEP_GRAPH=1 下命中不再走 instrumentedLoad；默认关时注册不生效）。
+// 观测包装器与 defaultLoadModule 内容严格等价：依赖图缓存默认启用；注册别名
+// 使缓存命中直接复用磁盘事实，只有 miss 才进入 instrumentedLoad。
 // 注册点必须在 instrumentedLoad 定义之后（下方）。
 
 // ---------------------------------------------------------------------------
@@ -853,7 +853,6 @@ const payload = {
       isolatedLimit: ISOLATED_LIMIT,
       maxBytes: MAX_BYTES,
       entryThrows: ENTRY_THROWS,
-      depGraph: process.env.NUDO_DEP_GRAPH === "1" ? "on" : "off",
     },
   },
   depGraphStats: coreInternal.getDepGraphStats(),

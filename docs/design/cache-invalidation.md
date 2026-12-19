@@ -38,7 +38,7 @@
 | per-fn `FunctionAnalysis` | **是** | `fnDepSeg`（同口径指纹） | 内容变 → miss |
 | evaluator `evalRunCache` | **是** | `evalDepKey`（内容哈希；截断 → 禁 memo） | 内容变 → miss |
 | Abs 模块图 `absModuleCache` | **是**（DESIGN-002 子树指纹） | 自身：custom loader（`opts.loadModule`）接管时「loader 当前内容 hash == 插入时求值源码 hash」，否则 stat `mtimeMs + size` 严格相等；**且** 传递依赖闭包逐条复核——带装载证据（`via {spec, fromFile}`）的条目按原询问对重问当前 loader（loader 不接手回落磁盘），纯磁盘条目 `readFileSync + hashSource` | 自身或任一传递 dep 内容变（磁盘或 loader 覆写）→ miss；残余陈旧：默认路径「同 size + 同 mtime」自身编辑 |
-| 依赖图事实缓存 `depGraphFiles`（`NUDO_DEP_GRAPH=1`，默认关） | **否**（只存文件内容/说明符边事实，不存指纹结果） | `load-deps-fp` 仅对显式注册的磁盘等价 loader（service `defaultLoadModule`）缓存解析路径+mtime/size+源码+稳定哈希+依赖说明符边（有界 LRU 512）；每次复用前经 `resolve` 钩子复核 path/mtime/size | 文件 stat 变化/缺失自动 miss；残余陈旧：同 size+同 mtime 依赖编辑依赖宿主 `evictAnalysisCachesForFiles(changedFile)` 逐出；未注册 custom loader 不参与缓存 |
+| 依赖图事实缓存 `depGraphFiles`（默认启用） | **否**（只存文件内容/说明符边事实，不存指纹结果） | `load-deps-fp` 仅对显式注册的磁盘等价 loader（service `defaultLoadModule`）缓存解析路径+mtime/size+源码+稳定哈希+依赖说明符边（有界 LRU 512）；每次复用前经 `resolve` 钩子复核 path/mtime/size | 文件 stat 变化/缺失自动 miss；残余陈旧：同 size+同 mtime 依赖编辑依赖宿主 `evictAnalysisCachesForFiles(changedFile)` 逐出；未注册 custom loader 不参与缓存 |
 | path-env factory | **否** | `path:mtime` + `lookupPathEnv` mtime 复核 | 文件 mtime 变 → 失效；进程全局残留 |
 | core generalize / checkSource / nudo-module exec | 按调用参数 | 本轮内 memo | 宿主 `clear`/`reset` 负责 |
 
@@ -148,7 +148,7 @@ path-based `@nudo:env`（`/// @nudo:env ./custom.env.ts`）经 async preload 导
 | 宿主 | 依赖变更时 | 全量重置 | path-env | abs-module | 备注 |
 |---|---|---|---|---|---|
 | **LSP**（`lsp/src/validation.ts` 脏传播循环） | 每个 dependent：`evictEvalCacheForFiles` + `evictAnalysisFileCacheForFiles` + `evictFnAnalysisCacheForFiles([dirty])` + `clearPathEnvCaches()`，再 force 重验；变更文件自身另 `evictAbsModuleCacheFiles([filePath])`（内存回收 + 残余缺口） | `clearValidationState` → `clearAnalysisSessionCaches` | 已清（循环内尾调） | 中间模块靠子树指纹（C9 钉住）；删除事件经 `evictModuleGraphCacheEntries` 同步逐出 | 脏传播算 dependents；本地 `analysisCache` 另清 |
-| **CLI watch**（`nudojs/src/commands/shared.ts`） | `computeDirtySet` 并集 + topo 序；**只逐出事件里真的变了的文件**（`evictForDependents(changedFiles)`，ABS-18）——dependents 靠内容指纹自然 miss/命中 | 文件删除时 `session.clear()` | 经 `evictAnalysisCachesForFiles` **已清** | 传递闭包**不再顺带逐出**；中间模块靠子树指纹 + 被改文件自身逐出 | 200ms debounce；topo 序重跑；轮内依赖指纹 memo（`beginDepFingerprintEpoch`/`end`，默认关闭；只登记 ungated 指纹，gated 调用在无侧车被剪枝时复用同值指纹；`loaderIdentity` 让 per-call guard/缓存包装参与）；`check` 面跨轮复用注入对象（LRU）让 module-map 身份键可命中 |
+| **CLI watch**（`nudojs/src/commands/shared.ts`） | `computeDirtySet` 并集 + topo 序；**只逐出事件里真的变了的文件**（`evictForDependents(changedFiles)`，ABS-18）——dependents 靠内容指纹自然 miss/命中 | 文件删除时 `session.clear()` | 经 `evictAnalysisCachesForFiles` **已清** | 传递闭包**不再顺带逐出**；中间模块靠子树指纹 + 被改文件自身逐出 | 200ms debounce；topo 序重跑；轮内依赖指纹 memo（`beginDepFingerprintEpoch`/`end`，可嵌套；CLI watch 按轮开启，service `analyzeFile` 每次分析内层开启以复用 key/uncached 的同一指纹；只登记 ungated 指纹，gated 调用在无侧车被剪枝时复用同值指纹；`loaderIdentity` 让 per-call guard/缓存包装参与）；`check` 面跨轮复用注入对象（LRU）让 module-map 身份键可命中 |
 | **vite-plugin** | `watchChange` → `clearAnalysisSessionCaches()` | `buildStart` → `clearAnalysisSessionCaches()` | **已清** | 全清，无缺口 | 最重但最安全 |
 | **一次性 CLI**（`check` / `test` / …） | 无增量（冷进程） | 进程退出即丢 | 不适用 | 不适用 | 不需要逐出 API |
 | **测试隔离** | — | `clearAnalysisSessionCaches()` / `resetAllAnalysisCaches()` | 随 clear | 随 clear | 每用例 afterEach |

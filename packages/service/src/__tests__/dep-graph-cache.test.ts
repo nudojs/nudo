@@ -1,5 +1,5 @@
 /**
- * Phase 1 依赖图缓存与 service 会话生命周期接线（NUDO_DEP_GRAPH=1，默认关）：
+ * 依赖图缓存与 service 会话生命周期接线（默认启用）：
  * - `defaultLoadModule` 注册后，重复指纹复用磁盘文件事实；
  * - 依赖变化（size/mtime）自动 miss；
  * - 同 size+同 mtime 写回依赖 `evictAnalysisCachesForFiles` 逐出兜底；
@@ -21,7 +21,6 @@ import {
 } from "../session-cache.ts";
 
 const dirs: string[] = [];
-const savedFlag = process.env.NUDO_DEP_GRAPH;
 
 function tempDir(): string {
   const dir = mkdtempSync(join(tmpdir(), "nudo-dep-graph-"));
@@ -30,36 +29,19 @@ function tempDir(): string {
 }
 
 afterEach(() => {
-  if (savedFlag === undefined) delete process.env.NUDO_DEP_GRAPH;
-  else process.env.NUDO_DEP_GRAPH = savedFlag;
   clearDepGraphCache();
   clearAnalysisSessionCaches();
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-describe("Phase 1 dep graph cache — service defaultLoader wiring", () => {
-  it("默认关：不使用图缓存", () => {
-    const dir = tempDir();
-    const entry = join(dir, "entry.js");
-    const dep = join(dir, "dep.js");
-    writeFileSync(entry, 'import { f } from "./dep.js";\nexport const g = f;\n');
-    writeFileSync(dep, "export const f = 1;\n");
-    delete process.env.NUDO_DEP_GRAPH;
-    const before = getDepGraphStats().contentHits;
-    const src = 'import { f } from "./dep.js";\nexport const g = f;\n';
-    loadModuleDepsFingerprint(src, defaultLoadModule, entry);
-    loadModuleDepsFingerprint(src, defaultLoadModule, entry);
-    expect(getDepGraphStats().contentHits).toBe(before);
-  });
-
-  it("开启：重复指纹命中图缓存，改动自动 miss，显式逐出覆盖同 size+同 mtime", () => {
+describe("dep graph cache — service defaultLoader wiring", () => {
+  it("重复指纹默认命中图缓存，改动自动 miss，显式逐出覆盖同 size+同 mtime", () => {
     const dir = tempDir();
     const entry = join(dir, "entry.js");
     const dep = join(dir, "dep.js");
     const src = 'import { f } from "./dep.js";\nexport const g = f;\n';
     writeFileSync(entry, src);
     writeFileSync(dep, "export const f = 1;\n");
-    process.env.NUDO_DEP_GRAPH = "1";
     const before = getDepGraphStats();
     const a = loadModuleDepsFingerprint(src, defaultLoadModule, entry);
     const b = loadModuleDepsFingerprint(src, defaultLoadModule, entry);

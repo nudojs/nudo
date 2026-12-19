@@ -226,7 +226,7 @@ export function defaultLoadModule(
 }
 
 /**
- * 依赖图缓存（NUDO_DEP_GRAPH=1 opt-in）的磁盘验证钩子：与 defaultLoadModule
+ * 依赖图缓存（默认启用）的磁盘验证钩子：与 defaultLoadModule
  * 同一候选表/异常口径，只解析+stat 不读内容；缓存命中时用它复核 path/mtime/size。
  */
 registerDiskLoadModule(defaultLoadModule, {

@@ -1,8 +1,8 @@
 # 项目级按需分析图 / 模块摘要设计 spike（2026-12-19）
 
-> **状态**：Phase 0 spike 完成（2026-12-19）；**Phase 1 依赖图节点缓存已实现**（opt-in
-> `NUDO_DEP_GRAPH=1`，默认关；见 §4 Phase 1 与 §7）。未改变默认语义，正式 Phase 2
-> 模块导出摘要尚未开始。
+> **状态**：Phase 0 spike 完成（2026-12-19）；**Phase 1 依赖图节点缓存已实现并默认启用**
+> （2026-12-19 移除 `NUDO_DEP_GRAPH` 开关与关闭路径，未注册 custom loader 仍走直读 fail-closed；
+> 见 §4 Phase 1 与 §7）。正式 Phase 2 模块导出摘要尚未开始。
 > **范围**：先量化现有 `analyzeFile` / `checkSource` 的冷/暖阶段、缓存边界与重复工作点，再判断项目级按需分析图 / 模块摘要是否值得做，给出节点/摘要合同、分阶段顺序与最小可控 A/B 首切片。
 > **复现脚本**：`benchmark/s1/profile-analysis-graph.mts`（只读；`--json` / `--out` 输出原始数据）。
 
@@ -270,11 +270,11 @@ type InstanceSummaryKey = {
 
 ### Phase 1 — 最小可控 A/B 首切片（已实现，2026-12-19）
 
-> **实现**：`packages/core/src/algebra/key/load-deps-fp.ts`（`NUDO_DEP_GRAPH=1`，默认关）+
-> `packages/service/src/load-module.ts`（注册 `defaultLoadModule` 的磁盘验证钩子）+
+> **实现**：`packages/core/src/algebra/key/load-deps-fp.ts`（默认启用；未注册 custom loader
+> 仍走直读 fallback）+ `packages/service/src/load-module.ts`（注册 `defaultLoadModule` 的磁盘验证钩子）+
 > `packages/service/src/session-cache.ts`（逐出/清空接线）。只缓存磁盘验证的文件事实
 > （解析路径、mtime/size、源码、稳定哈希、依赖说明符边），不缓存最终指纹/推理结论。
-> 详细结果与剩余边界见 §7。
+> 详细结果与剩余边界见 §7。历史 A/B 使用过 opt-in `NUDO_DEP_GRAPH=1`，该 flag 已删除。
 
 **切片名：项目级 `ModuleNode` 图节点 + 依赖指纹共享（只存图事实，不缓存推理结论）**
 
@@ -283,7 +283,9 @@ type InstanceSummaryKey = {
   - `analyzeFileUncached` 的 `computeFnDepSegment`；
   - `checkSource` 的 `depsFp`（及 sidecar 指纹的独立维度，不允许混）；
   - `evalAbsModuleGraph` 的持久化边/内容 hash 校验（同一轮 askMemo 仍保留）。
-- 开关与默认：**默认关闭**的显式 opt-in（例如 env/配置 flag）；默认路径保持 `loadModuleDepsFingerprint` 现状逐字节不变。失败/截断/读错误/custom loader 无内容证据时回退现状 fail-closed；不得降低 `noCache`、`readerr`、`truncated` 约束。
+- 开关与默认：A/B 阶段曾为默认关闭的 opt-in；**2026-12-19 移除 `NUDO_DEP_GRAPH` 开关和关闭分支，
+  注册为磁盘等价的 loader 一律走图缓存**。未注册/custom loader 仍回退现状直读 fail-closed；
+  不得降低 `noCache`、`readerr`、`truncated` 约束。
 - **A/B 验证矩阵**（默认 off vs opt-in on，同机同 node）：
   1. `pnpm exec tsx benchmark/s1/profile-analysis-graph.mts --package semver --limit 20 --rounds 2 --out /tmp/...`（本机基线见 §2；扩展脚本/bench 对比）；
   2. `commander` / `yargs` 小样本（避免仅 semver 过拟合）；
@@ -347,7 +349,7 @@ type InstanceSummaryKey = {
 
 ### 7.1 已实现切片
 
-- **开关**：`NUDO_DEP_GRAPH=1` 显式 opt-in（默认关；默认路径输出逐字节不变）。
+- **开关**：无环境变量开关；所有注册为磁盘等价的 loader 默认走图缓存。未注册/custom loader 仍走原直读 fallback。
 - **core `load-deps-fp.ts`**：
   - `registerDiskLoadModule(loader, hooks)` 注册磁盘验证钩子（只 `resolve(spec, fromFile)`，返回 `{path, mtimeMs, size}` 或 undefined，不读内容）；`registerDiskLoadModuleAlias` 供内容等价的观测包装器共享同一分区。
   - `depGraphFiles`：有界 LRU（512）键 = `loaderId + stablePathKey(resolvedPath)`，值 = raw source / stableAnalyzeKeySource / hashSource / mtime+size 统计 / path。每次命中前重新 `hooks.resolve` 并比对 path/mtime/size；不匹配/缺失走 miss；`resolve` 抛错回退实际 loader 原路径（readError 语义不变）。**只缓存文件事实，不缓存指纹/诊断/推理结果**。
@@ -357,10 +359,10 @@ type InstanceSummaryKey = {
 - **service `session-cache.ts`**：`evictAnalysisCachesForFiles` 调用 `evictDepGraphFiles`；`clearAnalysisSessionCaches` 调用 `clearDepGraphCache`（含 `KeepingModules` 路径）。
 - **profiler**：`benchmark/s1/profile-analysis-graph.mts` 注册观测包装器 alias、在缓存快照/JSON 中报告 `depGraph` 命中/存储/逐出计数。
 - **测试**：
-  - `packages/core/src/algebra/__tests__/load-deps-fp-graph.test.ts`（10 tests）：默认关、开启复用与输出等价、未注册 loader 不缓存、loaderIdentity 包装共享、stat 失效、显式逐出覆盖同 size+mtime、缺失→出现、resolve 抛错回退 readError、ambientAllowed gating、清空。
-  - `packages/service/src/__tests__/dep-graph-cache.test.ts`（2 tests）：默认关、defaultLoadModule 复用、编辑 miss、同 size+mtime + `evictAnalysisCachesForFiles`、会话全清。
+  - `packages/core/src/algebra/__tests__/load-deps-fp-graph.test.ts`（10 tests）：默认复用与输出等价、未注册 loader 不缓存、loaderIdentity 包装共享、stat 失效、显式逐出覆盖同 size+mtime、缺失→出现、resolve 抛错回退 readError、ambientAllowed gating、清空。
+  - `packages/service/src/__tests__/dep-graph-cache.test.ts`（1 test）：defaultLoadModule 默认复用、编辑 miss、同 size+mtime + `evictAnalysisCachesForFiles`、会话全清。
 
-### 7.2 A/B 实测（同机，默认 off vs `NUDO_DEP_GRAPH=1`）
+### 7.2 A/B 实测（同机，历史 off vs 历史 opt-in on；现默认路径 = 原 on）
 
 **semver 20 文件（`--rounds 2`，串行运行）**：
 
@@ -387,7 +389,7 @@ type InstanceSummaryKey = {
 | commander / yargs / @changesets warm analyze | 14.63 / 35.40 / 21.48 | 3.54 / 11.53 / 6.82 | −76% / −67% / −68% |
 | hub-edit 中位（commander / yargs / semver / @changesets） | 7148.01 / 13427.81 / 9706.70 / 6721.35 | 7178.92 / 13672.84 / 9734.32 / 6707.84 | +0.4% / +1.8% / +0.3% / −0.2% |
 
-- OSS 暖分析普遍下降、L1 FP 为 0；**hub-edit 未达到 ≥−5% 的目标**（大包差异在 ±2% 噪声内），说明 hub 重算仍主要耗在文件内求值而非装载/指纹；因此该切片保持 **opt-in、默认关闭**，不据此启用默认行为或推进正式 Phase 2。
+- OSS 暖分析普遍下降、L1 FP 为 0；**hub-edit 未达到 ≥−5% 的目标**（大包差异在 ±2% 噪声内），说明 hub 重算仍主要耗在文件内求值而非装载/指纹；因此**不据此宣称冷/hub 大幅收益**，但 2026-12-19 已在无回归目标下移除 flag、收敛为默认单路径；正式 Phase 2 仍需先补全等价与瓶颈证据。
 
 **小样本（`--limit 8 --rounds 1`，串行）**：
 
@@ -398,7 +400,8 @@ type InstanceSummaryKey = {
 
 ### 7.3 未完成 / 仍待验证
 
-- `check-real-packages` 全量语义等价对照尚未以该 opt-in 单独跑；本轮已验证：`NUDO_DEP_GRAPH=1` 下 8 个 cache/sidecar 测试文件 + 3 个 differential 测试文件（185 tests）通过，12 包 OSS 基准 L1 FP = 0，默认（关）`--changed` 全套通过。
+- 2026-12-19 已移除 `NUDO_DEP_GRAPH` 开关与关闭路径：注册为磁盘等价的 loader 一律走图缓存，未注册 loader 保持直读 fail-closed；定向单测和完整 `--changed` 套件通过。
+- 2026-12-19 依赖指纹 epoch 改为可嵌套；`analyzeFile` / `analyzeFileWithEvalFailures` 在单次分析内层开启，复用 `analysisFileCacheKey` 与 `computeFnDepSegment`/调用点扫描的同一指纹。`abs-modules-graph` 的相对路径解析改走 stat-only `resolveModuleFileWithStat`，消除解析阶段丢弃内容读、随后 evalDep 再读一遍的重复 I/O。
 - `abs-modules-graph` 自身的 `askMemo/diskMemo` 持久化边/内容校验尚未接入图节点（目前该层仍走既有 `absModuleCache` 子树复核；Phase 2 模块导出摘要时再收口）。
 - 同 size + 同 mtime 依赖编辑仍依赖宿主显式逐出（`evictAnalysisCachesForFiles`/`evictForDependents` 传变更文件；CLI watch ABS-18 已传 `changedFiles`）；未注册 custom loader 不缓存。此残余与 `absModuleCache` 同口径并在 §5 / cache-invalidation.md 记录。
 - `depGraphFiles` / `depGraphSpecs` 固定 512 上限，未接入 service `session-cache-limits` 动态配置或内存压力按字节淘汰；大仓下为固定有界缓存，后续可在 Phase 2 统一会话预算。

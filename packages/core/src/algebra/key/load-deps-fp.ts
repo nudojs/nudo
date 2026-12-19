@@ -55,22 +55,22 @@ export type LoadDepsFingerprint = {
 };
 
 /**
- * ABS-18：watch **轮内**的依赖指纹 memo（默认关闭）。
+ * 轮内依赖指纹 memo（默认不开；service `analyzeFile` 与 CLI watch 显式开启）。
  *
- * watch 的增量/全量轮是「顺序分析、轮内不写盘」（`--fix` 与 `--watch` 互斥），
- * 同一轮里 `analyzeFile` 与注入复用键会对同一个入口各算一次依赖指纹——每次都是
- * 一次磁盘 BFS（实测 14–25ms/文件）。开一个轮内 memo 把同一 (入口, loader,
- * 稳定源码) 的指纹只算一次，轮末丢弃。
+ * 同一分析窗口里 `analysisFileCacheKey` / `computeFnDepSegment` / 调用点扫描会对
+ * 同一个入口各算一次依赖指纹——每次都是一次完整 BFS。开启后把同一
+ * (入口, loader, 稳定源码) 的指纹只算一次，窗口结束丢弃。
  *
  * 纪律：
- * - **默认不开启**（`undefined`）⇒ 一次性 CLI / LSP / 所有既有调用方逐字节不变；
- * - 只有宿主显式 `beginDepFingerprintEpoch()` / `endDepFingerprintEpoch()` 期间生效；
- *   轮内写盘（如将来出现）必须由宿主先 end 再 begin；
+ * - 未调用 `beginDepFingerprintEpoch()` 的调用方每次现算；
+ * - `begin/end` 可按栈嵌套：`analyzeFile` 开内层窗口时保留 CLI watch 外层 memo；
+ * - 窗口内写盘（如将来出现）必须由宿主先 end 再 begin；
  * - 只缓存 `opts === undefined` 的调用：带 `ambientAllowed` / `ambientLoadModule`
  *   的指纹由闭包语义决定（checkSource 的推测性 sidecar 探测），不能按文件身份共享；
  * - 返回对象按**只读**使用（`contents` / `paths` 数组不得原地修改）。
  */
 let depFpEpoch: Map<string, LoadDepsFingerprint> | null = null;
+const depFpEpochStack: Array<Map<string, LoadDepsFingerprint> | null> = [];
 const depFpLoaderIds = new WeakMap<object, number>();
 let depFpLoaderSeq = 0;
 
@@ -83,14 +83,16 @@ function depFpLoaderId(fn: (spec: string, fromFile: string) => string | undefine
   return id;
 }
 
-/** 开启轮内依赖指纹 memo（watch 宿主在每轮开始前调用）。 */
+/** 开启轮内依赖指纹 memo；嵌套调用会压栈并在 end 时恢复外层 memo。 */
 export function beginDepFingerprintEpoch(): void {
+  depFpEpochStack.push(depFpEpoch);
   depFpEpoch = new Map();
 }
 
-/** 关闭并丢弃轮内 memo（watch 宿主在每轮结束后调用；异常路径也必须调）。 */
+/** 关闭并丢弃当前轮内 memo；恢复外层 epoch（若它是嵌套的）。 */
 export function endDepFingerprintEpoch(): void {
-  depFpEpoch = null;
+  const prev = depFpEpochStack.length > 0 ? depFpEpochStack.pop() : undefined;
+  depFpEpoch = prev ?? null;
 }
 
 /** 防病态图；seen 已防环，此上限只限制遍历量 */
@@ -315,18 +317,18 @@ export function sidecarSpecsOf(source: string): string[] {
 }
 
 // ---------------------------------------------------------------------------
-// Phase 1 项目级依赖图节点缓存（`NUDO_DEP_GRAPH=1` 显式 opt-in，默认关闭）
+// 项目级依赖图节点缓存（默认启用；仅注册为磁盘等价的 loader 参与）
 // ---------------------------------------------------------------------------
 //
 // 只缓存**磁盘可验证的文件事实**：解析后的真实路径 + stat(mtimeMs,size) +
 // 源码 + 分析稳定投影/哈希 + 依赖说明符边。不缓存指纹结果、不跨越 loader 语义：
 // - 只有显式注册为磁盘等价（`registerDiskLoadModule`）的 loader 才参与
 //   （service `defaultLoadModule` 注册；自定义 buffer loader 默认不注册 ⇒
-//   走现状逐次装载，fail-closed）。
+//   走逐次装载，fail-closed）。
 // - 每次使用缓存内容前必须重新 `resolve(spec, from)` 并比对 path/mtime/size；
 //   解析失败/抛错/不匹配/缺失 → 回退实际 loader 的既有路径（readerr/trunc/
 //   miss 语义逐字节不变）。
-// - 宿主 `evictAnalysisCachesForFiles` / `clearAnalysisSessionCaches` 需同步
+// - 宿主 `evictAnalysisCachesForFiles` / `clearAnalysisSessionCaches` 必须同步
 //   调用 `evictDepGraphFiles` / `clearDepGraphCache`（同 size+同 mtime 编辑的
 //   已知残余缺口与 absModuleCache 同口径，由显式逐出兜底）。
 // - 内容/说明符边缓存均有界 LRU；截断结果仍由调用方 fail-open，本层不缓存
@@ -424,14 +426,6 @@ export function evictDepGraphFiles(files: string[]): number {
   return n;
 }
 
-/** Phase 1 opt-in 开关：默认关；仅显式 `NUDO_DEP_GRAPH=1` 启用。 */
-function depGraphEnabled(): boolean {
-  const env = (globalThis as {
-    process?: { env?: Record<string, string | undefined> };
-  }).process?.env;
-  return env?.NUDO_DEP_GRAPH === "1";
-}
-
 function diskHooksFor(loader: object | undefined): RegisteredDiskHooks | undefined {
   return loader === undefined ? undefined : diskHooksByLoader.get(loader);
 }
@@ -496,23 +490,21 @@ export function loadModuleDepsFingerprint(
    * 不翻转。返回的 content 也是 `contents` 的口径（磁盘缓存键同源）。
    */
   const stableContent = (src: string): string => stableAnalyzeKeySource(src);
-  // Phase 1 依赖图节点缓存（opt-in）：只对注册为磁盘等价的 loader 生效；
-  // 未注册/自定义 loader 走原 tryLoadDeps 路径。图命中仍需 resolve 复核。
-  const graphOn = depGraphEnabled();
+  // 依赖图节点缓存：只对注册为磁盘等价的 loader 生效；未注册/自定义 loader
+  // 走原 tryLoadDeps 路径。图命中仍需 resolve 复核。
   const mainLoaderIdentity = (opts?.loaderIdentity ?? loadModule) as object;
-  const mainHooks = graphOn ? diskHooksFor(mainLoaderIdentity) : undefined;
+  const mainHooks = diskHooksFor(mainLoaderIdentity);
   const ambientLoader = opts?.ambientLoadModule ?? loadModule;
   const ambientHooks =
-    graphOn && (opts?.ambientLoadModule === undefined || opts?.ambientLoaderIdentity !== undefined)
+    opts?.ambientLoadModule === undefined || opts?.ambientLoaderIdentity !== undefined
       ? diskHooksFor(
           (opts?.ambientLoadModule !== undefined
             ? opts.ambientLoaderIdentity
             : mainLoaderIdentity) as object | undefined,
         )
       : undefined;
-  /** 依赖说明符边：按源内容 + 文件名同源缓存（仅图开启时；内容源引用相等校验防哈希碰撞）。 */
+  /** 依赖说明符边：按源内容 + 文件名同源缓存；内容源引用相等校验防哈希碰撞。 */
   const specsOf = (src: string, filename?: string): string[] => {
-    if (!graphOn) return extractAllLoadSpecs(src, filename);
     const key = `${hashSource(src)}\0${filename ?? ""}`;
     const hit = depGraphSpecs.get(key);
     if (hit !== undefined && hit.source === src && hit.filename === filename) {

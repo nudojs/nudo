@@ -1,8 +1,8 @@
 /**
- * Phase 1 依赖图节点缓存（NUDO_DEP_GRAPH=1，默认关）：
+ * 项目级依赖图节点缓存（默认启用）：
  * - 对注册为磁盘等价的 loader，缓存「解析路径 + stat + 源码 + 稳定哈希 + 依赖边」；
  * - 每次复用前用 resolve 钩子复核 path/mtime/size；不匹配/缺失/抛错回退原路径；
- * - 未注册 loader、默认关、截断/读错误语义逐字节不变；
+ * - 未注册 loader、截断/读错误语义与直接装载一致；
  * - 宿主显式逐出/清空能覆盖同 size+同 mtime 写回。
  */
 import { describe, it, expect, afterEach } from "vitest";
@@ -18,7 +18,7 @@ const ENTRY = `import { f } from "./dep.js";\nexport const g = f;\n`;
 
 type FakeFile = { content: string; mtimeMs: number; size: number };
 
-function makeDiskLoader(initial: Record<string, string>) {
+function makeDiskLoader(initial: Record<string, string>, register = true) {
   const files = new Map<string, FakeFile>();
   for (const [path, content] of Object.entries(initial)) {
     files.set(path, { content, mtimeMs: 1000, size: content.length });
@@ -49,7 +49,7 @@ function makeDiskLoader(initial: Record<string, string>) {
     if (entry === undefined) return undefined;
     return { path, mtimeMs: entry.mtimeMs, size: entry.size };
   };
-  registerDiskLoadModule(load, { resolve });
+  if (register) registerDiskLoadModule(load, { resolve });
   return {
     load,
     calls,
@@ -63,44 +63,25 @@ function makeDiskLoader(initial: Record<string, string>) {
   };
 }
 
-const LAST_ENV = process.env.NUDO_DEP_GRAPH;
-function setGraph(on: boolean): void {
-  if (on) process.env.NUDO_DEP_GRAPH = "1";
-  else delete process.env.NUDO_DEP_GRAPH;
-}
-
 afterEach(() => {
-  if (LAST_ENV === undefined) delete process.env.NUDO_DEP_GRAPH;
-  else process.env.NUDO_DEP_GRAPH = LAST_ENV;
   clearDepGraphCache();
 });
 
-describe("Phase 1 dep graph cache — opt-in and loader partition", () => {
-  it("默认关：即使 loader 已注册也每次调用实际 loader", () => {
+describe("dep graph cache — default-on and loader partition", () => {
+  it("默认启用：已注册 loader 复用文件事实与依赖边，输出与未注册 loader 一致", () => {
+    const direct = makeDiskLoader({ "/proj/dep.js": "export const f = 1;\n" }, false);
+    const expected = loadModuleDepsFingerprint(ENTRY, direct.load, "/proj/entry.js");
+
     const disk = makeDiskLoader({ "/proj/dep.js": "export const f = 1;\n" });
-    setGraph(false);
-    loadModuleDepsFingerprint(ENTRY, disk.load, "/proj/entry.js");
-    loadModuleDepsFingerprint(ENTRY, disk.load, "/proj/entry.js");
-    expect(disk.calls.filter((p) => p === "/proj/dep.js")).toHaveLength(2);
-    expect(getDepGraphStats().contentHits).toBe(0);
-  });
-
-  it("开启：重复指纹复用文件事实，输出与关闭时一致", () => {
-    const offDisk = makeDiskLoader({ "/proj/dep.js": "export const f = 1;\n" });
-    setGraph(false);
-    const off = loadModuleDepsFingerprint(ENTRY, offDisk.load, "/proj/entry.js");
-
-    const onDisk = makeDiskLoader({ "/proj/dep.js": "export const f = 1;\n" });
-    setGraph(true);
     const before = getDepGraphStats();
-    const a = loadModuleDepsFingerprint(ENTRY, onDisk.load, "/proj/entry.js");
-    const b = loadModuleDepsFingerprint(ENTRY, onDisk.load, "/proj/entry.js");
+    const a = loadModuleDepsFingerprint(ENTRY, disk.load, "/proj/entry.js");
+    const b = loadModuleDepsFingerprint(ENTRY, disk.load, "/proj/entry.js");
     const after = getDepGraphStats();
-    expect(a.fp).toBe(off.fp);
-    expect(a.paths).toEqual(off.paths);
-    expect(a.contents).toEqual(off.contents);
+    expect(a.fp).toBe(expected.fp);
+    expect(a.paths).toEqual(expected.paths);
+    expect(a.contents).toEqual(expected.contents);
     expect(b.fp).toBe(a.fp);
-    expect(onDisk.calls.filter((p) => p === "/proj/dep.js")).toHaveLength(1);
+    expect(disk.calls.filter((p) => p === "/proj/dep.js")).toHaveLength(1);
     expect(after.contentHits - before.contentHits).toBeGreaterThan(0);
     expect(after.specHits - before.specHits).toBeGreaterThan(0);
   });
@@ -113,7 +94,6 @@ describe("Phase 1 dep graph cache — opt-in and loader partition", () => {
       calls++;
       return files["/proj/dep.js"];
     };
-    setGraph(true);
     const a = loadModuleDepsFingerprint(ENTRY, custom, "/proj/entry.js");
     files["/proj/dep.js"] = "export const f = 2;\n";
     const b = loadModuleDepsFingerprint(ENTRY, custom, "/proj/entry.js");
@@ -128,7 +108,6 @@ describe("Phase 1 dep graph cache — opt-in and loader partition", () => {
       wrapperCalls++;
       return disk.load(spec, from);
     };
-    setGraph(true);
     const opts = {
       loaderIdentity: disk.load as object,
     };
@@ -138,10 +117,9 @@ describe("Phase 1 dep graph cache — opt-in and loader partition", () => {
   });
 });
 
-describe("Phase 1 dep graph cache — invalidation and fail-closed semantics", () => {
+describe("dep graph cache — invalidation and fail-closed semantics", () => {
   it("stat 变化 ⇒ 重新装载并翻转指纹", () => {
     const disk = makeDiskLoader({ "/proj/dep.js": "export const f = 1;\n" });
-    setGraph(true);
     const a = loadModuleDepsFingerprint(ENTRY, disk.load, "/proj/entry.js");
     disk.set("/proj/dep.js", "export const f = 2;\n", 2000);
     const b = loadModuleDepsFingerprint(ENTRY, disk.load, "/proj/entry.js");
@@ -151,7 +129,6 @@ describe("Phase 1 dep graph cache — invalidation and fail-closed semantics", (
 
   it("host 显式逐出覆盖同 size+同 mtime 写回", () => {
     const disk = makeDiskLoader({ "/proj/dep.js": "export const f = 1;\n" });
-    setGraph(true);
     const a = loadModuleDepsFingerprint(ENTRY, disk.load, "/proj/entry.js");
     // 同长度、同 mtime：仅靠 stat 无法分辨；宿主必须 evictDepGraphFiles。
     const same = "export const f = 2;\n";
@@ -164,7 +141,6 @@ describe("Phase 1 dep graph cache — invalidation and fail-closed semantics", (
 
   it("缺失 → 出现：解析钩子重新发现依赖并改变指纹", () => {
     const disk = makeDiskLoader({});
-    setGraph(true);
     const a = loadModuleDepsFingerprint(ENTRY, disk.load, "/proj/entry.js");
     expect(a.contents.find((c) => c.path === "/proj/dep.js")?.content).toBeNull();
     expect(disk.calls).toHaveLength(0);
@@ -186,7 +162,6 @@ describe("Phase 1 dep graph cache — invalidation and fail-closed semantics", (
         throw new Error("stat EIO");
       },
     });
-    setGraph(true);
     const a = loadModuleDepsFingerprint(ENTRY, throwing, "/proj/entry.js");
     const b = loadModuleDepsFingerprint(ENTRY, throwing, "/proj/entry.js");
     expect(a.readError).toBe(true);
@@ -200,7 +175,6 @@ describe("Phase 1 dep graph cache — invalidation and fail-closed semantics", (
       "/proj/dep.js": "export const f = 1;\n",
       "/proj/entry.nudo.js": "export const c = (x) => x;\n",
     });
-    setGraph(true);
     const all = loadModuleDepsFingerprint(ENTRY, disk.load, "/proj/entry.js");
     expect(all.gatedSidecars).toContain("/proj/entry.nudo.js");
     const denied = loadModuleDepsFingerprint(ENTRY, disk.load, "/proj/entry.js", {
@@ -216,7 +190,6 @@ describe("Phase 1 dep graph cache — invalidation and fail-closed semantics", (
 
   it("clearDepGraphCache 清空后重新装载", () => {
     const disk = makeDiskLoader({ "/proj/dep.js": "export const f = 1;\n" });
-    setGraph(true);
     loadModuleDepsFingerprint(ENTRY, disk.load, "/proj/entry.js");
     loadModuleDepsFingerprint(ENTRY, disk.load, "/proj/entry.js");
     expect(disk.calls.filter((p) => p === "/proj/dep.js")).toHaveLength(1);

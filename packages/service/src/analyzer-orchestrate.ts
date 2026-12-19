@@ -7,7 +7,13 @@
  *   - analyzer-orchestrate-uncached.ts  analyzeFileUncached / UncachedInner
  */
 import { dirname } from "node:path";
-import { DIAG, getEvalFallbackStats, runWithCollectorScope } from "@nudojs/core/internal";
+import {
+  DIAG,
+  beginDepFingerprintEpoch,
+  endDepFingerprintEpoch,
+  getEvalFallbackStats,
+  runWithCollectorScope,
+} from "@nudojs/core/internal";
 import { collectEvalGateFailures } from "./check-issues.ts";
 import { findProjectConfig, contractConfig, analysisConfig } from "./evaluator/config.ts";
 import { noteEnvPathDeps } from "./env-path-deps.ts";
@@ -64,6 +70,20 @@ async function preloadAnalysisEnvs(filePath: string, source: string): Promise<vo
   }
   if (fileEnvNames.length > 0) {
     await preloadPathEnvs(fileEnvNames, fileEnvBaseDir);
+  }
+}
+
+/**
+ * 分析窗口内的依赖指纹复用：同一轮 `analysisFileCacheKey` / `computeFnDepSegment` /
+ * 调用点扫描共享同一 (入口, loader, 稳定源码) 指纹，避免一次分析重复跑 BFS。
+ * 同步窗口内有效；嵌套调用由 core 的 epoch 栈恢复外层。
+ */
+function withDepFingerprintEpoch<T>(run: () => T): T {
+  beginDepFingerprintEpoch();
+  try {
+    return run();
+  } finally {
+    endDepFingerprintEpoch();
   }
 }
 
@@ -191,9 +211,10 @@ export function analyzeFile(
 ): AnalysisResult {
   // collector 作用域（幂等）：分析的 collector 安装点在此内层——同步入口同样
   // 先开作用域；嵌套（checkSource / analyzeFileAsync 外层）零开销复用。
-  return runWithCollectorScope(() => {
-    // 共享写边界必须先于任何会话缓存读（analysis-file / eval / abs-module / harvest）
-    enforceSharedWriteBoundary();
+  return runWithCollectorScope(() =>
+    withDepFingerprintEpoch(() => {
+      // 共享写边界必须先于任何会话缓存读（analysis-file / eval / abs-module / harvest）
+      enforceSharedWriteBoundary();
     // 内存预算边界（由异步入口带进来的嵌套调用已在预载前检查过）
     if (!nestedRootAnalysis) releaseAnalysisCachesUnderMemoryPressure();
     const projectConfig = findProjectConfig(dirname(filePath));
@@ -259,7 +280,8 @@ export function analyzeFile(
       analysisCacheSet(k.filePath, k.source, k.auxKey, result);
     }
     return cloneAnalysisResult(result);
-  });
+    }),
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -317,15 +339,17 @@ export function analyzeFileWithEvalFailures(
   alsoSynthesizeCases?: AlsoSynthesizeCases,
 ): { analysis: AnalysisResult; evalFailures: FileEvalFailure[] } {
   if (!nestedRootAnalysis) releaseAnalysisCachesUnderMemoryPressure();
-  const { value: analysis, evalFailures } = collectEvalGateFailures(() =>
-    analyzeFileUncached(
-      filePath,
-      source,
-      activeCases,
-      externalCallRecords,
-      loadModule,
-      caseMode,
-      alsoSynthesizeCases,
+  const { value: analysis, evalFailures } = withDepFingerprintEpoch(() =>
+    collectEvalGateFailures(() =>
+      analyzeFileUncached(
+        filePath,
+        source,
+        activeCases,
+        externalCallRecords,
+        loadModule,
+        caseMode,
+        alsoSynthesizeCases,
+      ),
     ),
   );
   return {

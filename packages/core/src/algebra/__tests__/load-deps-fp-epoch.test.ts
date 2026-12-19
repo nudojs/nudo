@@ -83,6 +83,21 @@ describe("ABS-18 · 轮内依赖指纹 memo", () => {
     expect(two.calls.filter((p) => p === "/proj/dep.js")).toHaveLength(1);
   });
 
+  it("嵌套 begin/end 保留外层轮内 memo", () => {
+    const { load, calls } = makeLoader(FILES);
+    beginDepFingerprintEpoch();
+    loadModuleDepsFingerprint(ENTRY, load, "/proj/entry.js");
+    expect(calls.filter((p) => p === "/proj/dep.js")).toHaveLength(1);
+
+    beginDepFingerprintEpoch();
+    loadModuleDepsFingerprint(ENTRY, load, "/proj/entry.js");
+    expect(calls.filter((p) => p === "/proj/dep.js")).toHaveLength(2);
+    endDepFingerprintEpoch();
+
+    loadModuleDepsFingerprint(ENTRY, load, "/proj/entry.js");
+    expect(calls.filter((p) => p === "/proj/dep.js")).toHaveLength(2);
+  });
+
   it("带 opts（ambient gating）不共享", () => {
     const { load, calls } = makeLoader(FILES);
     const opts = { ambientAllowed: () => true };

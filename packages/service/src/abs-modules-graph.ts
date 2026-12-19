@@ -28,7 +28,14 @@ import {
   isEsmProgram, collectDependencySpecsWithMode, parseModeFor, type DependencySpecEntry,
 } from "@nudojs/core/internal";
 import { resolveNpmJsEntryDetailed } from "./evaluator/resolve-npm.ts";
-import { moduleResolveCandidates, loadModuleOutcome, statFingerprint, type ModuleLoadOutcome } from "./load-module.ts";
+import {
+  moduleResolveCandidates,
+  loadModuleOutcome,
+  resolveModuleFileWithStat,
+  ModuleReadError,
+  statFingerprint,
+  type ModuleLoadOutcome,
+} from "./load-module.ts";
 import { resolveEvalInjection } from "./eval-injection.ts";
 import { enforceSharedWriteBoundary } from "./shared-write-boundary.ts";
 import { analysisGeneration } from "./analysis-generation.ts";
@@ -111,9 +118,15 @@ export function defaultAbsLoadModule(spec: string, fromFile: string): string | u
 }
 
 function resolveRel(spec: string, fromFile: string): string | null {
-  const r = readFirstRel(spec, fromFile);
-  // unreadable 也给路径：调用方据此读盘并把「不可读」报成不可读（不是缺失）
-  return r.kind === "missing" ? null : r.path;
+  // 只做候选 stat，不读内容：实际内容由 evalDep 的 loader / module cache 获取。
+  // 旧实现走 loadModuleOutcome 会把同一相对依赖读两遍（resolve 时读一遍并丢弃，
+  // evalDep 再读一遍）。stat 级真实故障仍返回候选路径，让上游报 unreadable 而非 missing。
+  try {
+    return resolveModuleFileWithStat(spec, fromFile)?.path ?? null;
+  } catch (e) {
+    if (e instanceof ModuleReadError) return e.path;
+    throw e;
+  }
 }
 
 /** 一条 import 依赖：说明符 + **消费形态**（ESM import / CJS require，Bug 238）。
