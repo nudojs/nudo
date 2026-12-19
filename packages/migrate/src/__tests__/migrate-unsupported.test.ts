@@ -123,6 +123,23 @@ describe("migrate unsupported construct matrix", () => {
     const jsxPlan = planMigration(["src/widget.jsx"], { cwd: jsxProject.root });
     expect(jsxPlan.ok).toBe(false);
     expect(jsxPlan.files[0]!.diagnostics.some((d) => d.code === MIGRATE_DIAG.unsupportedJsx)).toBe(true);
+
+    // Babel config only admits JSX in verify; migrate rewrite still rejects it.
+    const babelJsxProject = makeModuleProject({
+      "babel.config.json": JSON.stringify({ plugins: [] }),
+      "src/view.tsx": "export const view = <div/>;\n",
+    });
+    const babelPlan = planMigration(["src/view.tsx"], { cwd: babelJsxProject.root });
+    expect(babelPlan.ok).toBe(false);
+    expect(babelPlan.files[0]!.action).toBe("reject");
+    expect(babelPlan.files[0]!.diagnostics.some((d) => d.code === MIGRATE_DIAG.unsupportedJsx)).toBe(true);
+    const babelApplied = applyMigration(["src/view.tsx"], {
+      cwd: babelJsxProject.root,
+      write: true,
+      verify: false,
+    });
+    expect(babelApplied.ok).toBe(false);
+    expect(babelJsxProject.exists("src/view.js")).toBe(false);
   });
 
   it("blocks the decorator fixture with zero writes", () => {

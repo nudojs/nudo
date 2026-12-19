@@ -13,6 +13,7 @@
  * - core 不依赖 `@babel/core` / 文件系统：配置发现、SDK 调用与缓存住在
  *   service 等宿主层。
  */
+import type { File } from "@babel/types";
 import type { TranspileMeta, TranspileOptions } from "./transpile/types.ts";
 
 export type CompiledSourceUnit = {
@@ -25,6 +26,13 @@ export type SourceCompileContext = {
   source: string;
   /** 本次 `runTranspiled` 传给转译器的同一组选项。 */
   options: TranspileOptions;
+  /**
+   * 调用方共享的原源码 AST（keepTs：保留 TS/JSX/注释/start/end）。
+   * 只读共享树：存在时外部编译器可用 `transformFromAstSync` 直接消费
+   * （Babel 默认 cloneInputAst 不会改写输入；不得就地改写该树）。
+   * 缺省 ⇒ 编译器自行 parse 源码（无 Babel 配置路径的现有行为）。
+   */
+  rawAst?: File;
 };
 
 export type SourceCompiler = (ctx: SourceCompileContext) => CompiledSourceUnit | undefined;
@@ -45,6 +53,11 @@ export function getSourceCompiler(): SourceCompiler | undefined {
 export function compileWithExternalSourceCompiler(
   source: string,
   options: TranspileOptions,
+  rawAst?: File,
 ): CompiledSourceUnit | undefined {
-  return sourceCompiler?.({ source, options });
+  return sourceCompiler?.({
+    source,
+    options,
+    ...(rawAst !== undefined ? { rawAst } : {}),
+  });
 }

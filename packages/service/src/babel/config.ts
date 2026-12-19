@@ -65,7 +65,21 @@ export type BabelConfigState = {
 
 type ConfigCacheEntry =
   | { kind: "none" }
-  | { kind: "config"; partial: PartialConfig; filesFingerprint: string; fingerprint: string };
+  | {
+      kind: "config";
+      partial: PartialConfig;
+      trackedFiles: string[];
+      filesFingerprint: string;
+      fingerprint: string;
+    };
+
+/** partial.options.plugins/presets 里的 Babel 描述项 / ConfigItem 形状（服务内部只读这部分）。 */
+type ResolvedConfigItem = {
+  value?: unknown;
+  options?: Record<string, unknown> | false;
+  dirname?: string;
+  file?: { request?: string; resolved?: string };
+};
 
 const configCache = new BoundedLruMap<ConfigCacheEntry>(256);
 /** 目录级“无 Babel 配置”缓存，避免同一目录每个文件都跑一次 config 解析。 */
@@ -169,6 +183,98 @@ function clearConfigRequireCache(files: Iterable<string>): void {
   }
 }
 
+/** 单个配置项（数组形态取首项）解析到的本地模块文件。 */
+function resolvedModuleFileOf(item: unknown): string | undefined {
+  let target = item;
+  if (Array.isArray(target)) target = target[0];
+  if (!target || typeof target !== "object") return undefined;
+  const resolved = (target as ResolvedConfigItem).file?.resolved;
+  return typeof resolved === "string" && resolved.length > 0 ? resolve(resolved) : undefined;
+}
+
+/**
+ * 从 `loadPartialConfigSync` 的描述项收集已解析的本地插件 / 预设模块文件。
+ * `partial.files` 只含配置文件本身；插件/预设模块自己的变更不在其中。
+ */
+function resolvedPluginPresetFiles(partial: PartialConfig): string[] {
+  const files = new Set<string>();
+  for (const kind of ["plugins", "presets"] as const) {
+    const items = partial.options[kind];
+    if (!Array.isArray(items)) continue;
+    for (const item of items) {
+      const resolved = resolvedModuleFileOf(item);
+      if (resolved !== undefined) files.add(resolved);
+    }
+  }
+  return [...files].sort();
+}
+
+function unwrapBabelModuleExport(mod: unknown): unknown {
+  if (mod && typeof mod === "object") {
+    const rec = mod as Record<PropertyKey, unknown>;
+    if (rec.__esModule === true || rec[Symbol.toStringTag] === "Module") {
+      return rec.default !== undefined ? rec.default : mod;
+    }
+  }
+  return mod;
+}
+
+/**
+ * Babel 自己会按配置对象/描述项缓存已加载的插件/预设模块：仅清 Node 的
+ * `require.cache` 对 JSON / package.json 配置（配置值被 Babel 静态缓存）不够。
+ * 这里在检测到被跟踪文件变化后重建带 `file.resolved` 的描述项，让最新模块
+ * 函数进入本次转换；`.cjs` 配置重新 require 时已拿到新模块，直接复用避免二次
+ * 执行模块顶层副作用。
+ */
+function refreshResolvedConfigItems(partial: PartialConfig): PartialConfig {
+  const files = resolvedPluginPresetFiles(partial);
+  if (files.length === 0) return partial;
+  const babel = getBabelCore();
+  const freshByFile = new Map<string, unknown>();
+  const loadFresh = (resolved: string, currentValue: unknown): unknown => {
+    const cached = babelNodeRequire.cache[resolved];
+    if (cached !== undefined) {
+      const cachedValue = unwrapBabelModuleExport(cached.exports);
+      if (cachedValue === currentValue) return currentValue;
+    }
+    if (!freshByFile.has(resolved)) {
+      try {
+        delete babelNodeRequire.cache[resolved];
+      } catch {
+        // 无缓存条目 / 路径解析失败：交给 require 继续走原错误路径。
+      }
+      freshByFile.set(resolved, unwrapBabelModuleExport(babelNodeRequire(resolved)));
+    }
+    return freshByFile.get(resolved);
+  };
+  const rebuild = (items: unknown, type: "plugin" | "preset"): unknown => {
+    if (!Array.isArray(items)) return items;
+    return items.map((item) => {
+      const resolved = resolvedModuleFileOf(item);
+      if (resolved === undefined) return item;
+      let target = item;
+      if (Array.isArray(target)) target = target[0];
+      const current = target as ResolvedConfigItem;
+      const value = loadFresh(resolved, current.value);
+      if (value === current.value) return item;
+      const options = current.options;
+      return babel.createConfigItemSync(
+        [value, options && typeof options === "object" ? options : {}],
+        { type, dirname: current.dirname ?? dirname(resolved) },
+      );
+    });
+  };
+  return {
+    ...partial,
+    options: {
+      ...partial.options,
+      plugins: rebuild(partial.options.plugins, "plugin") as never,
+      presets: rebuild(partial.options.presets, "preset") as never,
+    },
+    hasFilesystemConfig: () => partial.hasFilesystemConfig(),
+  };
+}
+
 /**
  * 解析文件适用的 Babel 配置；无配置 / 非 Babel 适用路径返回 null。
  *
@@ -181,15 +287,17 @@ export function getBabelConfigState(filename: string | undefined): BabelConfigSt
   const envSuffix = `${process.env.BABEL_ENV ?? ""}\u0000${process.env.NODE_ENV ?? ""}`;
   const dirKey = `${dirname(resolved)}\u0000${envSuffix}`;
   const key = configCacheKey(resolved);
+  let refreshResolved = false;
   const hit = configCache.get(key);
   if (hit !== undefined) {
     if (hit.kind === "none") return null;
-    const currentFiles = statFilesFingerprint(hit.partial.files);
+    const currentFiles = statFilesFingerprint(hit.trackedFiles);
     if (currentFiles === hit.filesFingerprint) {
       return { partial: hit.partial, fingerprint: hit.fingerprint };
     }
-    clearConfigRequireCache(hit.partial.files);
+    clearConfigRequireCache(hit.trackedFiles);
     configCache.delete(key);
+    refreshResolved = true;
   } else if (noConfigDirs.has(dirKey)) {
     return null;
   }
@@ -220,7 +328,11 @@ export function getBabelConfigState(filename: string | undefined): BabelConfigSt
     return null;
   }
   noConfigDirs.delete(dirKey);
-  const filesFingerprint = statFilesFingerprint(partial.files);
+  const resolvedModuleFiles = resolvedPluginPresetFiles(partial);
+  const trackedFiles = [
+    ...new Set([...partial.files].map((file) => resolve(file)).concat(resolvedModuleFiles)),
+  ].sort();
+  const filesFingerprint = statFilesFingerprint(trackedFiles);
   const fingerprint = [
     "babel",
     babel.version,
@@ -228,6 +340,15 @@ export function getBabelConfigState(filename: string | undefined): BabelConfigSt
     process.env.BABEL_ENV ?? "",
     process.env.NODE_ENV ?? "",
   ].join("|");
-  configCache.set(key, { kind: "config", partial, filesFingerprint, fingerprint });
-  return { partial, fingerprint };
+  // 重新加载路径（配置文件、插件或预设模块变更）：清过 require 缓存后，JSON /
+  // package.json 配置仍可能命中 Babel 的描述项缓存 ⇒ 重建插件/预设项拿到最新模块。
+  const effectivePartial = refreshResolved ? refreshResolvedConfigItems(partial) : partial;
+  configCache.set(key, {
+    kind: "config",
+    partial: effectivePartial,
+    trackedFiles,
+    filesFingerprint,
+    fingerprint,
+  });
+  return { partial: effectivePartial, fingerprint };
 }

@@ -29,7 +29,12 @@ const PROJECT_CONFIG_BASENAMES = new Set([
   ".babelrc.cjs",
   ".babelrc.mjs",
   ".babelrc.json",
+  ".babelrc.json5",
+  ".babelrc.yaml",
+  ".babelrc.yml",
+  ".babelrc.ts",
   ".babelrc.cts",
+  ".babelrc.mts",
 ]);
 
 /**

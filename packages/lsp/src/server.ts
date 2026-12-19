@@ -21,7 +21,7 @@ import { pathToFileURL } from "node:url";
 import { sanitizeErrorMessage } from "./sanitize.ts";
 import { sidecarPathOf } from "@nudojs/core";
 import {
-  isNudoTargetPath,
+  isNudoTargetPathWithBabel,
   isSidecarPath,
   shouldAnalyzeFile,
   findProjectConfig,
@@ -449,7 +449,7 @@ export function createNudoServer(connection: Connection): NudoServerHandle {
     nudoFileCache.clear();
     for (const doc of documents.all()) {
       const fp = uriToFilePath(doc.uri);
-      if (!fp || !isNudoTargetPath(fp)) continue;
+      if (!fp || !isNudoTargetPathWithBabel(fp)) continue;
       void validateText(fp, doc.uri, doc.getText(), doc.version, validationDeps());
     }
     refreshPullDiagnostics();
@@ -677,9 +677,10 @@ export function createNudoServer(connection: Connection): NudoServerHandle {
    * 导航面 / IDE 面的**门禁谓词（真源）**（Bug 751）。
    *
    * 判据（两层）：
-   * 1. **路径层** `isNudoTargetPath`：`.js` / `.mjs` / `.ts` 可作推断目标，
-   *    并**明确排除**侧车契约文件（`*.nudo.js` / `*.nudo.mjs` / `*.nudo.ts`）
-   *    与 draft 产物（`*.nudo.draft.*`）。
+   * 1. **路径层** `isNudoTargetPathWithBabel`：`.js` / `.mjs` / `.ts`（及项目
+   *    已配置 Babel 时的 `.jsx` / `.tsx`）可作推断目标，并**明确排除**侧车
+   *    契约文件（`*.nudo.js` / `*.nudo.mjs` / `*.nudo.ts`）与 draft 产物
+   *    （`*.nudo.draft.*`）。
    * 2. **analysis.mode 层** `shouldAnalyzeFile`：`directives` = 今日行为；
    *    `exports` / `all` 由 package.json#nudo.analysis 打开无指令分析。
    *
@@ -689,16 +690,16 @@ export function createNudoServer(connection: Connection): NudoServerHandle {
    *   ⇒ **消费方不得另写一份谓词**。
    * ⚠ 本谓词要求文档**已打开**（`documents.get(uri)`）⇒ 只适用于「按文档
    *   发请求」的面；`workspace/symbol` 扫的是**文件路径集合**（可能未打开）
-   *   ⇒ 那条路径用**路径层** `isNudoTargetPath`（本谓词的第一层，同样排除
-   *   侧车），不得用本谓词（否则未打开的文件会被整片误杀）。
-   * ⚠ 侧车排除在此**显式**写一遍（纵深防御）：即便 `isNudoTargetPath` 的
-   *   后缀表将来漂移，导航面也不会把侧车契约文件放进来。
+   *   ⇒ 那条路径用**路径层** `isNudoTargetPathWithBabel`（本谓词的第一层，
+   *   同样排除侧车），不得用本谓词（否则未打开的文件会被整片误杀）。
+   * ⚠ 侧车排除在此**显式**写一遍（纵深防御）：即便 `isNudoTargetPathWithBabel`
+   *   的后缀表将来漂移，导航面也不会把侧车契约文件放进来。
    */
   function isNudoFile(uri: string): boolean {
     // 路径目标 + analysis.mode（design-cli-semantics §7）：directives=今日行为；
     // exports/all 由 package.json#nudo.analysis 打开无指令分析
     const filePath = uriToFilePath(uri);
-    if (!isNudoTargetPath(filePath)) return false;
+    if (!isNudoTargetPathWithBabel(filePath)) return false;
     // 侧车契约文件（*.nudo.js 等）不是推断目标：导航面一律不认（Bug 751）
     if (isSidecarPath(filePath)) return false;
     const cached = nudoFileCache.get(uri);
@@ -737,7 +738,7 @@ export function createNudoServer(connection: Connection): NudoServerHandle {
     nudoFileCache.clear();
     for (const doc of documents.all()) {
       const fp = uriToFilePath(doc.uri);
-      if (!fp || !isNudoTargetPath(fp)) continue;
+      if (!fp || !isNudoTargetPathWithBabel(fp)) continue;
       void validateText(fp, doc.uri, doc.getText(), doc.version, validationDeps());
     }
     refreshPullDiagnostics();
@@ -803,7 +804,7 @@ export function createNudoServer(connection: Connection): NudoServerHandle {
     listDocuments: () => documents.all(),
     isNudoFile,
     // 门禁谓词的**路径层**（同一真源）：codeLens（contract 档）用
-    isNudoTargetPath,
+    isNudoTargetPathWithBabel,
     getActiveCases: getActiveCasesForUri,
     activeLoadModule,
     inlayParamsEnabled,

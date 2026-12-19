@@ -38,7 +38,7 @@
 
 ## 仍需处理（按阻塞程度）
 
-1. **`.tsx` / `.jsx` 目标准入**：已随 Babel 隐式插件接入：有适用 Babel 配置时允许 `.jsx/.tsx` 目标并扩展模块解析候选；无 Babel 配置时仍按旧边界排除。LSP / migrate 等入口的目标准入尚未全部同步。
+1. **`.tsx` / `.jsx` 目标准入**：已随 Babel 隐式插件接入：有适用 Babel 配置时允许 `.jsx/.tsx` 目标并扩展模块解析候选；无 Babel 配置时仍按旧边界排除。CLI / service / watch / LSP 已同步使用 Babel-aware 目标准入；`nudo-migrate verify` 在有 Babel 配置时接纳 `.tsx/.jsx`，migrate rewrite（plan/apply）仍有意拒绝 JSX。
 2. **`.ts` 导入 `.tsx` 的模块解析**：Babel 项目已在模块解析候选表加入 `.tsx/.jsx`（含无扩展名 import）；无 Babel 配置时保持旧候选。dirty graph / watcher 走同一解析表，避免 `.tsx` 编辑后陈旧。
 3. **React 组件返回面 unknown**：修复导入后 `React.createElement` / hooks 在 `@types/react` 的泛型返回上映射为 `unknown`；组件签名目前只能诚实报 warning，不能提供可用契约。运行时元素/框架语义应由独立适配包或宿主契约提供，不内置进 core。
 4. **Vite 配置 `__dirname`**：`playground/vite.config.ts` 在引擎里按 ESM 装载时缺 `__dirname` 而报 `module-throw`；需要区分 config 的打包器上下文与普通 ESM 模块，或保持诊断但不把它当源码契约错误。

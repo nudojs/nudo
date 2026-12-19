@@ -132,6 +132,10 @@ import {
 } from "./analyzer-orchestrate-uncached-diagnostics.ts";
 import { enforceSharedWriteBoundary } from "./shared-write-boundary.ts";
 import { advanceAnalysisGeneration } from "./analysis-generation.ts";
+import {
+  prepareSharedSourceAst,
+  runWithSharedSourceAstScope,
+} from "./analysis-source-ast.ts";
 
 /**
  * case 实参是否**全是字面量** ⇒ 该 case 是**点观测**（返回值也只是那个点，
@@ -214,14 +218,16 @@ export function analyzeFileUncached(
   return withServiceContractSession(() =>
     runWithEvalMissingSlot(missingSlotOn, () =>
       runWithEvalGraphScope(() =>
-        analyzeFileUncachedInner(
-          filePath,
-          source,
-          activeCases,
-          externalCallRecords,
-          loadModule,
-          caseMode,
-          alsoSynthesizeCases,
+        runWithSharedSourceAstScope(() =>
+          analyzeFileUncachedInner(
+            filePath,
+            source,
+            activeCases,
+            externalCallRecords,
+            loadModule,
+            caseMode,
+            alsoSynthesizeCases,
+          ),
         ),
       ),
     ),
@@ -237,6 +243,10 @@ export function analyzeFileUncachedInner(
   caseMode: DirectiveCaseMode = "all",
   alsoSynthesizeCases?: AlsoSynthesizeCases,
 ): AnalysisResult {
+  // 有 Babel 配置才 parse raw keepTs AST（登记给外部源编译器）；下一次 parse
+  // 命中同源 raw 缓存并 clone+stripTypes 派生分析 AST（单次 parse）。无 Babel
+  // 配置：返回 undefined，零额外 parse/clone。
+  prepareSharedSourceAst(source, filePath);
   const ast = parse(source, { filename: filePath });
   // F-3 / D1: 指令文法诊断（nudo:directive-syntax）不再静默——并入 analysis diagnostics。
   // 显式通道：诊断直接落局部数组，不碰模块级 buffer（无 seq 锚 / 在途窃取窗口）

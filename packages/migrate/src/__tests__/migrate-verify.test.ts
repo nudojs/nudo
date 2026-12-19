@@ -443,6 +443,46 @@ describe("migrate verify library", () => {
     expect(nonTarget.pathErrors[0]?.code).toBe(MIGRATE_DIAG.pathNotTarget);
   });
 
+  it("admits Babel-configured .tsx/.jsx targets for explicit and directory verify", () => {
+    const project = makeProject({
+      "babel.config.json": JSON.stringify({ plugins: [] }),
+      "src/view.tsx": "export const view = 1;\n",
+      "src/widget.jsx": "export const widget = 1;\n",
+    });
+    const stub = installNudoStub(project);
+
+    const byDir = verifyMigration(["src"], { cwd: project.root, nudoBin: stub });
+    expect(byDir.pathErrors).toEqual([]);
+    expect(byDir.ok).toBe(true);
+    expect(byDir.targets).toEqual(["src/a.js", "src/view.tsx", "src/widget.jsx"]);
+
+    const explicit = verifyMigration(["src/view.tsx", "src/widget.jsx"], {
+      cwd: project.root,
+      nudoBin: stub,
+    });
+    expect(explicit.pathErrors).toEqual([]);
+    expect(explicit.ok).toBe(true);
+    expect(explicit.targets).toEqual(["src/view.tsx", "src/widget.jsx"]);
+
+    const checkArgs = readStubCalls(project)
+      .filter((c) => c.command === "check")
+      .map((c) => c.args);
+    expect(checkArgs).toContainEqual(["src/a.js", "src/view.tsx", "src/widget.jsx", "--json"]);
+    expect(checkArgs).toContainEqual(["src/view.tsx", "src/widget.jsx", "--json"]);
+  });
+
+  it("admits .tsx verify targets when Babel config is in package.json#babel", () => {
+    const project = makeProject(
+      { "src/view.tsx": "export const view = 1;\n" },
+      { babel: { plugins: [] } },
+    );
+    const stub = installNudoStub(project);
+    const result = verifyMigration(["src/view.tsx"], { cwd: project.root, nudoBin: stub });
+    expect(result.pathErrors).toEqual([]);
+    expect(result.ok).toBe(true);
+    expect(result.targets).toEqual(["src/view.tsx"]);
+  });
+
   it("fails validation when verify options are combined with --no-verify or dry-run", () => {
     const project = makeTsProject();
     const noVerify = applyMigration(["src/a.ts"], {

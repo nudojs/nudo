@@ -41,6 +41,10 @@ import { resolveEvalInjection } from "./eval-injection.ts";
 import { enforceSharedWriteBoundary } from "./shared-write-boundary.ts";
 import { analysisGeneration } from "./analysis-generation.ts";
 import { mockDirectivesToAbsSeeds, mockSeedsToAbsMocks } from "./mock-abs.ts";
+import {
+  prepareSharedSourceAst,
+  runWithSharedSourceAstScope,
+} from "./analysis-source-ast.ts";
 
 /**
  * 模块 AST 的**源面严格性**（原生 strict mode code 判据）：
@@ -642,6 +646,7 @@ function applyDependencyScopedMocks(
   exports: AbsModuleExports,
   loadModule?: AbsGraphOptions["loadModule"],
   ast?: (filename?: string) => File,
+  rawAst?: File,
 ): void {
   try {
     const directives = extractDirectivesQuiet(ast ? ast(absPath) : parse(source, { filename: absPath }));
@@ -667,6 +672,7 @@ function applyDependencyScopedMocks(
         modules,
         ...inj,
         mocks,
+        ...(rawAst !== undefined ? { rawAst } : {}),
       });
       if (!scopedRun) continue;
       const scopedExports = evalExportsToModuleExports(
@@ -1675,6 +1681,16 @@ export function evalAbsModuleGraph(
   entryFile: string,
   opts: AbsGraphOptions = {},
 ): AbsModuleGraphResult {
+  return runWithSharedSourceAstScope(() =>
+    evalAbsModuleGraphUnscoped(entrySource, entryFile, opts),
+  );
+}
+
+function evalAbsModuleGraphUnscoped(
+  entrySource: string,
+  entryFile: string,
+  opts: AbsGraphOptions = {},
+): AbsModuleGraphResult {
   // 共享写边界：本函数是不经 analyzeFile 的宿主（LSP hover / code action / agent 工具的
   // checkSource 注入装配、vite 插件）读会话缓存的唯一入口 ⇒ 读缓存（absModuleCache /
   // harvest 缓存）之前先丢弃被上一轮就地写污染的条目。analyzeFile* 已在入口做过同一
@@ -1995,6 +2011,11 @@ export function evalAbsModuleGraph(
     // 锚定 issueFlow（未去重）——切片必须与兄弟模块是否先报过同一 issue 无关。
     const issueStart = issueFlow.length;
     const localDeps: string[] = [];
+    // 有 Babel 配置才 parse raw keepTs AST（登记给外部源编译器并供下面的
+    // parse 经 core 缓存 clone+stripTypes 派生分析树）。JSON 不是 JS 源，跳过。
+    const sharedRawAst = isJsonModulePath(absPath)
+      ? undefined
+      : prepareSharedSourceAst(source, absPath);
     // 本模块的 AST 每轮只解析一次，各消费方共用（装载说明符表 / 导出表桥接 /
     // mock 作用域 / 歧义剪枝 / 缺名）。不变量：同一轮内 source 不变。filename
     // 决定解析模式（`.js` 跳过 strip-types），按实参分别记忆（此前 5 个消费方
@@ -2061,6 +2082,7 @@ export function evalAbsModuleGraph(
           filename: absPath,
           modules,
           ...inj,
+          ...(sharedRawAst !== undefined ? { rawAst: sharedRawAst } : {}),
           // 包 JS 的装载失败有回落来源（harvest）⇒ 不让整文件失败；根 / 相对依赖
           // 保持缺省（fail-closed）
           loadFailureFatal: !inPackageJs,
@@ -2079,7 +2101,16 @@ export function evalAbsModuleGraph(
         // （graph 只传根 seeds）⇒ 同一个函数「作为目标」与「作为依赖」给出
         // 互斥结论。按**声明函数作用域**逐份重求值：mock 只覆盖该函数导出，
         // 其它函数保留无 mock 基线（`@nudo:mock` 是函数级指令，不泄漏）。
-        applyDependencyScopedMocks(source, absPath, inj, modules, exports, opts.loadModule, depParse);
+        applyDependencyScopedMocks(
+          source,
+          absPath,
+          inj,
+          modules,
+          exports,
+          opts.loadModule,
+          depParse,
+          sharedRawAst,
+        );
         // `export *` 同名冲突 ⇒ 歧义名不导出（Bug 269）：宿主链接期 SyntaxError，
         // 引擎不得给确定值 ⇒ 剔除后导入方走 missing-export。
         // 只在 **JS 模块**分支做（JSON 源不是 JS，`parse` 会抛）。
@@ -2319,10 +2350,12 @@ export function collectAbsBindingsFromGraph(
     // 根侧同样按源码取注入表（Bug 473）：与依赖侧同源 ⇒ 同一文件作为根 /
     // 作为依赖得到同一类型。
     const inj = resolveEvalInjection(source);
+    const sharedRawAst = prepareSharedSourceAst(source, filePath);
     const run = tryRunTranspiled(source, {
       mode: "analyze",
       modules,
       filename: filePath,
+      ...(sharedRawAst !== undefined ? { rawAst: sharedRawAst } : {}),
       // Bug 274（service 侧剩余半边）：seed 造的 mock 走 `mocks` 形参，
       // **不再**混进 `envGlobals`——core 的注入面按两张表分别过滤，
       // 「不遮蔽宿主内建」跳过表只作用于 env 全局 ⇒ 宿主内建名的 mock

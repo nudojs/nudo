@@ -33,6 +33,7 @@ import { setWriteStrict, isWriteStrict, runWithWriteStrict } from "../state/runt
 
 /** Bug 82：导出表上记录本模块 strictness 的非枚举键（调用侧恢复写门口径）。 */
 const WRITE_STRICT_META = Symbol("nudo.writeStrict");
+import type { File } from "@babel/types";
 import type { Abs } from "../abs.ts";
 import type { Phi } from "../pred.ts";
 import { never, unknown, abs, strLit, isAbsLike } from "../abs.ts";
@@ -154,6 +155,13 @@ export type RunTranspiledOptions = {
    * 仍使用 `filename`，不改变原有 parse 模式行为。
    */
   compilerFilename?: string;
+  /**
+   * 调用方已解析的原源码 AST（keepTs，保留 TS/JSX/注释/start/end）。
+   * 只传给外部源编译器（`SourceCompileContext.rawAst`），供其跳过二次 parse
+   * （如 Babel `transformFromAstSync`）；缺省时编译器自行 parse。
+   * 不参与转译结果语义（同 source 等价），因此不进 memo 键。
+   */
+  rawAst?: File;
   /**
    * **关闭** async 体的生成器路径（`$async` 同步路径）——安全网。
    *
@@ -373,6 +381,7 @@ export function runTranspiledOptionsMemoKey(
     if (Array.isArray(v)) return `[${v.map(fmt).join(",")}]`;
     const o = v as Record<string, unknown>;
     return `{${Object.keys(o)
+      .filter((k) => k !== "rawAst")
       .sort()
       .map((k) => `${k}:${fmt(o[k])}`)
       .join(",")}}`;
@@ -925,7 +934,7 @@ function runTranspiledInner(
       ? { ...transpileOptions, filename: compilerFilename }
       : transpileOptions;
   const transpiled =
-    compileWithExternalSourceCompiler(source, compileOptions) ??
+    compileWithExternalSourceCompiler(source, compileOptions, opts.rawAst) ??
     transpileModule(source, transpileOptions);
   let js = transpiled.code;
   const meta = transpiled.meta;

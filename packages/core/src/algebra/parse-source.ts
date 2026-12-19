@@ -475,6 +475,76 @@ export type ParseSourceOptions = {
   shared?: boolean;
 };
 
+/**
+ * 深拷贝 AST 供「从共享 keepTs 树派生分析树」使用：保留 start/end、注释与
+ * 不可枚举内部标记（如 `export =` 归一标记），避免 stripTypes 的就地改写
+ * 污染 raw 树。loc 对象只读共享（位置不复制/不改写）。
+ */
+function cloneAstForStrip<T>(value: T): T {
+  const memo = new Map<object, unknown>();
+  const clone = (v: unknown): unknown => {
+    if (Array.isArray(v)) {
+      const existing = memo.get(v);
+      if (existing !== undefined) return existing;
+      const out: unknown[] = new Array(v.length);
+      memo.set(v, out);
+      for (let i = 0; i < v.length; i++) out[i] = clone(v[i]);
+      return out;
+    }
+    if (v !== null && typeof v === "object") {
+      const rec = v as Record<string, unknown>;
+      if (typeof rec.type !== "string") return v;
+      const existing = memo.get(rec);
+      if (existing !== undefined) return existing;
+      const out: Record<string, unknown> = {};
+      memo.set(rec, out);
+      for (const key of Object.keys(rec)) {
+        if (key === "loc") {
+          out.loc = rec.loc;
+          continue;
+        }
+        if (key === "extra") {
+          const extra = rec.extra;
+          out.extra =
+            extra !== null && typeof extra === "object"
+              ? { ...(extra as Record<string, unknown>) }
+              : extra;
+          continue;
+        }
+        out[key] = clone(rec[key]);
+      }
+      // 不可枚举标记（CJS 导出归一 / enum 合并等）同样随树复制
+      for (const key of Object.getOwnPropertyNames(rec)) {
+        if (Object.prototype.propertyIsEnumerable.call(rec, key)) continue;
+        const desc = Object.getOwnPropertyDescriptor(rec, key);
+        if (desc !== undefined) Object.defineProperty(out, key, desc);
+      }
+      return out;
+    }
+    return v;
+  };
+  return clone(value) as T;
+}
+
+/**
+ * 从共享的 keepTs（raw）树派生分析树：一次 parse 同时服务外部工具链
+ * （Babel transformFromAstSync 消费 raw）与 Route A 分析面（clone → stripTypes）。
+ * raw 保持不变（只读共享）；分析树不含任何 TS-only 语法，位置/注释原样。
+ */
+function deriveAnalysisAstFromRaw(
+  raw: File,
+  source: string,
+  opts: ParseSourceOptions | undefined,
+): File {
+  const cloned = cloneAstForStrip(raw);
+  if (parseModeFor(opts?.filename) === "js") return cloned;
+  return stripTypes(cloned, source, {
+    exportAssignment: "cjs",
+    markMergedEnum: true,
+    preserveTypeAnnotations: opts?.preserveTypeAnnotations === true,
+  });
+}
+
 export function parseSource(source: string, opts?: ParseSourceOptions): File {
   // errorRecovery 是兜底路径，不进缓存；keepTs 只在调用方声明只读（shared）时共享
   if (opts?.errorRecovery === true || (opts?.keepTs === true && opts?.shared !== true)) {
@@ -490,9 +560,26 @@ export function parseSource(source: string, opts?: ParseSourceOptions): File {
   // `filenameExtClassFor`）。keepTs / 注解旁路与剥除是不同的树（剥除就地变异）⇒ 键带形态。
   const shape =
     opts?.keepTs === true ? "keepTs" : opts?.preserveTypeAnnotations === true ? "ann" : "stripped";
-  const key = `${AST_FACT_PREFIX}${filenameParseVariant(opts?.filename)}:${shape}`;
+  const variant = filenameParseVariant(opts?.filename);
+  const key = `${AST_FACT_PREFIX}${variant}:${shape}`;
   const record = getSourceRecord(source);
-  return record.getFact(key, (r) => parseUncached(r.source, opts), {
-    sizeBytes: estimateAstBytes,
-  });
+  if (shape === "keepTs") {
+    return record.getFact(key, (r) => parseUncached(r.source, opts), {
+      sizeBytes: estimateAstBytes,
+    });
+  }
+  // 单次 parse / 共享 raw：同源同变体的 keepTs 只读树已在记录里时，分析面
+  // 从它 clone + stripTypes 派生（免去第二次 Babel parse）；没有 raw 时保持
+  // 原路径（无 Babel 配置的项目零 clone/额外 parse 成本）。
+  const rawKey = `${AST_FACT_PREFIX}${variant}:keepTs`;
+  return record.getFact(
+    key,
+    (r) => {
+      const raw = r.peekFact<File>(rawKey);
+      return raw !== undefined
+        ? deriveAnalysisAstFromRaw(raw, r.source, opts)
+        : parseUncached(r.source, opts);
+    },
+    { sizeBytes: estimateAstBytes },
+  );
 }

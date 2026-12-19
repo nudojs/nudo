@@ -66,7 +66,28 @@ declare module "@babel/core" {
     files?: Set<string>;
   };
 
+  export type ConfigItemType = "plugin" | "preset";
+
+  export type ConfigItemOptions = {
+    dirname?: string;
+    type?: ConfigItemType;
+  };
+
+  export type ConfigItem = {
+    value: unknown;
+    options?: Record<string, unknown> | false;
+    dirname?: string;
+    name?: string;
+    file?: { request?: string; resolved?: string };
+  };
+
+  export function createConfigItemSync(value: unknown, options?: ConfigItemOptions): ConfigItem;
   export function loadPartialConfigSync(options: TransformOptions): PartialConfig | null;
   export function transformSync(code: string, options?: TransformOptions): TransformResult | null;
+  export function transformFromAstSync(
+    ast: File | null,
+    code?: string,
+    options?: TransformOptions,
+  ): TransformResult | null;
   export const version: string;
 }

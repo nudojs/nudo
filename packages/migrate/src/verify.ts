@@ -10,7 +10,7 @@ import {
 } from "node:fs";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { checkConfig, findProjectConfig, isNudoTargetPath } from "@nudojs/service";
+import { checkConfig, findProjectConfig, isNudoTargetPathWithBabel } from "@nudojs/service";
 import { DEFAULT_EXCLUDED_DIR_NAMES } from "./scan.ts";
 import {
   MIGRATE_DIAG,
@@ -40,7 +40,6 @@ import {
   displayPath,
   errorDiagnostic,
   isDeclarationPath,
-  isJsxPath,
   isSidecarPath,
   normalizeRealPathSafe,
   resolveFromCwd,
@@ -1191,8 +1190,8 @@ function collectVerifyDirectory(
       continue;
     }
     if (!isRegular) continue;
-    if (isSidecarPath(full) || isDeclarationPath(full) || isJsxPath(full)) continue;
-    if (!isNudoTargetPath(full)) continue;
+    if (isSidecarPath(full) || isDeclarationPath(full)) continue;
+    if (!isNudoTargetPathWithBabel(full)) continue;
     const abs = resolve(full);
     if (!out.has(abs)) {
       out.set(abs, abs);
@@ -1223,7 +1222,7 @@ function resolveVerifyTargets(paths: readonly string[], cwd: string): ResolveVer
               : `Cannot access ${shown}: ${st.error}`,
         suggestion:
           st.code === MIGRATE_DIAG.pathNotTarget
-            ? "pass a .js/.mjs/.cjs/.ts/.mts/.cts file or a directory containing them"
+            ? "pass a .js/.mjs/.cjs/.ts/.mts/.cts file, or a .tsx/.jsx file with a Babel config, or a directory containing them"
             : "check the path and filesystem permissions, then retry.",
       });
       continue;
@@ -1246,18 +1245,20 @@ function resolveVerifyTargets(paths: readonly string[], cwd: string): ResolveVer
             code: MIGRATE_DIAG.pathEmptyDir,
             path: shown,
             message: `No analysis targets found under ${shown}`,
-            suggestion: "pass a directory containing .js/.mjs/.cjs/.ts/.mts/.cts analysis targets.",
+            suggestion:
+              "pass a directory containing .js/.mjs/.cjs/.ts/.mts/.cts (or Babel-configured .tsx/.jsx) analysis targets.",
           });
         }
       }
       continue;
     }
-    if (isSidecarPath(resolved) || isDeclarationPath(resolved) || isJsxPath(resolved) || !isNudoTargetPath(resolved)) {
+    if (isSidecarPath(resolved) || isDeclarationPath(resolved) || !isNudoTargetPathWithBabel(resolved)) {
       pathErrors.push({
         code: MIGRATE_DIAG.pathNotTarget,
         path: shown,
-        message: `Not an analysis target (need .js/.mjs/.cjs/.ts/.mts/.cts, not sidecar/decl/JSX): ${shown}`,
-        suggestion: "pass a .js/.mjs/.cjs/.ts/.mts/.cts file or a directory containing them.",
+        message: `Not an analysis target (need .js/.mjs/.cjs/.ts/.mts/.cts, or .tsx/.jsx with a Babel config; not sidecar/decl): ${shown}`,
+        suggestion:
+          "pass a .js/.mjs/.cjs/.ts/.mts/.cts file, or a .tsx/.jsx file with a Babel config, or a directory containing them.",
       });
       continue;
     }

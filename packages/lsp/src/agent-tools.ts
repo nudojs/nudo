@@ -51,7 +51,7 @@ import {
   checkConfig,
   collectSkipReturns,
   collectCallsiteRecords,
-  isNudoTargetPath,
+  isNudoTargetPathWithBabel,
   // macOS /var → /private/var 等 symlink：emit 边界两侧必须同空间归一
   normalizeRealPath,
   // A1：check 补充诊断通道 + test 断言汇总 + 路径错误通道（自 service 共用）
@@ -210,8 +210,8 @@ export function assertEmitTargetAllowed(
   filePath: string,
   workspaceRoots?: string[],
 ): string | undefined {
-  if (!isNudoTargetPath(filePath)) {
-    return `Error: '${filePath}' is not an analysis target (.js/.mjs/.ts required; sidecar contract modules cannot be emit targets)`;
+  if (!isNudoTargetPathWithBabel(filePath)) {
+    return `Error: '${filePath}' is not an analysis target (.js/.mjs/.ts, or .jsx/.tsx with a Babel config; sidecar contract modules cannot be emit targets)`;
   }
   if (isNodeModulesPath(filePath) || isNodeModulesPath(sidecarPathOf(filePath))) {
     return `Error: '${filePath}' is inside node_modules; emit never writes contract sidecars there`;

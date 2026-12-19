@@ -2,16 +2,18 @@
  * Babel 隐式插件集成（service 内部；不发独立包、不对外暴露插件 API）。
  *
  * 流程：`getBabelConfigState(filename)` 读取项目 Babel 配置 → 调 Babel SDK
- * `transformSync`（`ast: true`, `code: false`）并隐式追加 nudo 内部插件 →
- * 插件在 `post(file)` 里用项目配置转换后的 AST 调 core `transpileFileWithMeta`
- * 直接产出求值代码 `{ code, meta }`，写入 `file.metadata.nudo`。
+ * （`ast: true`, `code: false`）：有共享原源码 AST 时用 `transformFromAstSync`
+ * 直接消费（跳过 Babel 二次 parse），否则 `transformSync`；隐式追加 nudo 内部
+ * 插件 → 插件在 `post(file)` 里用项目配置转换后的 AST 调 core
+ * `transpileFileWithMeta` 直接产出求值代码 `{ code, meta }`，写入
+ * `file.metadata.nudo`。
  *
  * 这样 Babel 负责一次 parse / 用户语法转换，nudo 不再二次 parse，也不把
  * Babel 生成的 JS 文本再交给 nudo parser。配置发现/缓存见 `config.ts`。
  */
 import { resolve } from "node:path";
 import type { BabelFile, PluginObj, TransformOptions } from "@babel/core";
-import type { File } from "@babel/types";
+import type { File, Program } from "@babel/types";
 import type { TranspileOptions } from "@nudojs/core";
 import {
   BoundedLruMap,
@@ -24,6 +26,11 @@ import {
 } from "@nudojs/core/internal";
 import { getBabelCore } from "./core.ts";
 import { clearBabelConfigCache, getBabelConfigState } from "./config.ts";
+import {
+  assertTransformedProgramCompatible,
+  collectOriginalProgramFacts,
+  type BabelSourceFactsHolder,
+} from "./guards.ts";
 
 const NUDO_BABEL_ABI = 1;
 const MAX_COMPILED_UNITS = 512;
@@ -48,13 +55,39 @@ export function getBabelTransformCacheSize(): number {
 }
 
 /**
+ * nudo 内部 Babel 插件（第一顺位）：在用户插件 / preset 做任何转换前记录
+ * 原源码事实（运行期 ESM 声明数、静态依赖说明符、import.meta）。必须排在
+ * 最前面，否则用户插件改写模块语法后采集不到原始形态。
+ */
+function createSourceFactsPlugin(source: string, facts: BabelSourceFactsHolder): () => PluginObj {
+  return () => ({
+    name: "nudo-internal-source-facts",
+    visitor: {
+      Program(path: { node?: unknown }) {
+        if (facts.collected) return;
+        facts.collected = true;
+        const program = path.node as Program | undefined;
+        if (!program) {
+          throw new Error("nudo Babel plugin: source facts collected without a Program node");
+        }
+        Object.assign(facts, collectOriginalProgramFacts(program, source));
+      },
+    },
+  });
+}
+
+/**
  * nudo 内部 Babel 插件：不导出为公共 API。
  *
  * 在 Babel 的 `post` 阶段运行时，用户配置里的 presets/plugins（TS、JSX、
  * decorators…）已经完成转换；此时直接消费最终 AST，把 nudo 发射结果写进
  * `file.metadata.nudo`。`code: false` 让 Babel 不生成普通 JS 文本。
  */
-function createNudoBabelPlugin(options: TranspileOptions): () => PluginObj {
+function createNudoBabelPlugin(
+  options: TranspileOptions,
+  source: string,
+  facts: BabelSourceFactsHolder,
+): () => PluginObj {
   return () => ({
     name: "nudo-internal-emit",
     post(file: BabelFile) {
@@ -62,6 +95,9 @@ function createNudoBabelPlugin(options: TranspileOptions): () => PluginObj {
       if (!ast) {
         throw new Error("nudo Babel plugin: transformed Babel file has no AST");
       }
+      // 保守边界（ESM→CJS / Babel 注入依赖 / 行内指令失配）：违例直接抛错，
+      // 沿用模块装载失败 fail-closed 与现有回落观测通道。
+      assertTransformedProgramCompatible(ast, source, options, facts);
       const compiled = transpileFileWithMeta(ast as File, options);
       const metadata = file.metadata;
       const unit: NudoBabelMetadata = {
@@ -150,6 +186,7 @@ function compileCacheKey(
 export function compileWithBabel({
   source,
   options,
+  rawAst,
 }: SourceCompileContext): CompiledSourceUnit | undefined {
   if (!options.filename) return undefined;
   const filename = resolve(options.filename);
@@ -164,6 +201,12 @@ export function compileWithBabel({
 
   const partialOptions = config.partial.options;
   const existingPlugins = partialOptions.plugins ?? [];
+  const sourceFacts: BabelSourceFactsHolder = {
+    collected: false,
+    runtimeEsmDecls: 0,
+    hasImportMeta: false,
+    dependencySpecs: new Set(),
+  };
   const transformOptions: TransformOptions = {
     ...partialOptions,
     filename,
@@ -174,9 +217,15 @@ export function compileWithBabel({
     ast: true,
     code: false,
     sourceMaps: false,
-    plugins: [...existingPlugins, createNudoBabelPlugin(options)],
+    plugins: [
+      createSourceFactsPlugin(source, sourceFacts),
+      ...existingPlugins,
+      createNudoBabelPlugin(options, source, sourceFacts),
+    ],
   };
-  const result = getBabelCore().transformSync(source, transformOptions);
+  const result = rawAst
+    ? getBabelCore().transformFromAstSync(rawAst, source, transformOptions)
+    : getBabelCore().transformSync(source, transformOptions);
   if (result === null) {
     return undefined;
   }

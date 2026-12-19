@@ -22,6 +22,7 @@ import { evalAbsModuleGraph, type AbsGraphOptions, type AbsModuleLoadIssue } fro
 import { applyMockModuleDirectives, applyMockModuleDirectivesFromSource } from "./mock-module.ts";
 import { mockScopeSelected, type FromMockError } from "./mock-abs.ts";
 import { defaultLoadModule, type LoadModule } from "./load-module.ts";
+import { sharedSourceAstFor } from "./analysis-source-ast.ts";
 import { collectEvalReplacementsFromProgram } from "./eval-injection.ts";
 import { cjsObjectExportMemberNames } from "./analyzer-ast.ts";
 import { applyPureMarkers, pureFnNamesOfAst } from "./eval-pure.ts";
@@ -402,6 +403,7 @@ export function tryRunEval(
         const envGlobals = collectEnvGlobals(opts.envNames ?? []);
         const mocks = opts.mocks ?? {};
         // 模块装载期的 soft may-throw 由 `runTranspiled` 统一隔离（run.ts）。
+        const sharedRawAst = sharedSourceAstFor(source, filePath);
         const exports = runTranspiled(source, {
           modules: modules as never,
           maxLoopIters: opts.maxLoopIters,
@@ -416,6 +418,7 @@ export function tryRunEval(
           mocks: Object.keys(mocks).length ? mocks : undefined,
           lenientGlobals: opts.lenientGlobals,
           filename: filePath,
+          ...(sharedRawAst !== undefined ? { rawAst: sharedRawAst } : {}),
         });
         // 纯度标记落在**刚诞生的这个实例**上（Bug 462 + 分片 J 的 fresh
         // 语义）：memo 实例与 fresh 实例都带标记 ⇒ 标记与调用点解析到

@@ -1,6 +1,6 @@
 # 工具链转译集成（Babel 先行）
 
-> 状态：**现行**（Phase 1：Babel SDK 隐式插件接入；esbuild / SWC 后续）。
+> 状态：**现行**（Phase 1：Babel SDK 隐式插件接入；2026-12-20 补齐单次 parse AST 共享与配置边界硬化；esbuild / SWC 后续）。
 > 关联：[React adoption 切片](./plans/2026-12-19-react-adoption-slice.md)、[evaluation.md](./evaluation.md)、[limitations.md](./limitations.md)。
 
 ## 1. 决策
@@ -18,42 +18,51 @@ nudo 不再要求在分析前自行完成所有语法转译；由 nudo **作为�
 ## 2. 转译链与边界
 
 ```text
-源码（.js/.mjs/.cjs/.ts/.mts/.cts，后续可扩展到 JSX 目标）
+源码（.js/.mjs/.cjs/.ts/.mts/.cts/.jsx/.tsx）
+  → [有可发现 Babel 配置] service 分析入口先一次 parse 原源码（keepTs raw AST）
+      ├─ 分析面：raw 树 clone + stripTypes 派生剥除 TS 的分析 AST（不再 parse）
+      └─ 求值面：raw 树经 context / RunTranspiledOptions.rawAst 交给外部源编译器
   → nudo 发现项目 Babel 配置（babel.config.* / .babelrc* / package.json#babel）
   → nudo 调用 Babel SDK，并隐式追加内部 nudo 插件
-  → Babel 按用户配置 parse + 执行用户语法/JSX/TS 转换
+      - 有 rawAst：transformFromAstSync（Babel 不再二次 parse 原源码）
+      - 无 rawAst（直接 runTranspiled / 非分析路径）：transformSync
+  → Babel 按用户配置执行用户语法/JSX/TS 转换
   → nudo 插件在最终 AST 上调用 core 发射器，直接把 AST 发射为 nudo 求值代码 + TranspileMeta
   → nudo 运行时执行求值代码（run / tryRunEval / 模块图依赖）
 ```
 
-### 归属
-
 | 层 | 负责 |
 |------|------|
 | Babel / esbuild / SWC / 用户工具配置 | 语法解析、JSX/TS/decorator 等语法转换、用户项目已有配置 |
-| nudo 内部插件 | 在工具已处理的最终 AST 上调用 nudo AST 发射器，产出 `{ code, meta }` |
-| nudo core | 接收已编译单元或自行 parse/emit（无 Babel 配置时的原有路径）；运行时执行与 Abs 求值 |
-| nudo service | 发现并加载工具配置、调用 SDK、隐式注入插件、编译缓存与回退 |
+| nudo 内部插件 | 采集原源码事实、校验转换边界；在工具已处理的最终 AST 上调用 nudo AST 发射器，产出 `{ code, meta }` |
+| nudo core | 接收已编译单元或自行 parse/emit（无 Babel 配置时的原有路径）；`parseSource` 可从共享 keepTs raw 树派分析 AST；运行时执行与 Abs 求值 |
+| nudo service | 发现并加载工具配置、调用 SDK、隐式注入插件、共享 raw AST 提供器、编译缓存与回退 |
 | 独立适配包（后续） | 等内部插件协议/ABI 稳定后再拆包；目前不发布、不对外导出 |
 
 ### 不变量
 
-1. **求值编译单次 parse**：Babel 是求值代码语法解析与用户转换的唯一入口；nudo 插件直接消费最终 `File` AST，不把生成后的 JS 字符串再交给 nudo parser。service 分析面为指令抽取 / 函数入口扫描仍会读取原源码 AST（分析面需要；后续可扩展为共享 Babel AST/元数据，不在本轮求值链重复 parse 范围内）。
-2. **默认兼容**：没有可发现的 Babel 配置时，nudo 完全走原有 `parseSource → transpileModule → run` 路径，行为与产物不变。
+1. **分析 + 求值编译单次 parse**：有 Babel 配置时，service 分析入口先 parse 一次原源码 `keepTs` raw AST（保留 TS/JSX/注释/start/end）；分析面在 core `parseSource` 中从该 raw 树 clone + stripTypes 派生剥除 TS 的 AST（不二次 parse），求值面把 raw 树经 `SourceCompileContext.rawAst` 交给 Babel `transformFromAstSync`。插件直接消费最终 `File` AST，不把生成后的 JS 字符串再交给 nudo parser。直接 `runTranspiled` 且无共享 rawAst 的路径仍由 Babel `transformSync` 自行 parse，保持既有回退行为。
+2. **默认兼容**：没有可发现的 Babel 配置时，nudo 完全走原有 `parseSource → transpileModule → run` 路径，不额外 parse raw、不做 clone，行为与产物不变。
 3. **插件隐式注入**：插件只由 nudo 调用 Babel SDK 时追加；第一阶段不提供用户手动注册插件的公共 API。
-4. **只在 service 宿主启用**：配置发现、文件系统访问和 `@babel/core` 调用住在 `@nudojs/service`；`@nudojs/core` 只保留工具无关的内部源编译器钩子，不依赖 `@babel/core` 或文件系统。
-5. **失败保持 fail-closed**：配置存在但 Babel 解析/转换/插件发射失败时按模块求值失败处理（现有 fallback 观测与 gate 语义不变）；不得静默回退成“旧路径假装成功”。
+4. **只在 service 宿主启用**：配置发现、文件系统访问和 `@babel/core` 调用住在 `@nudojs/service`；`@nudojs/core` 只保留工具无关的内部源编译器钩子与可选 `rawAst`，不依赖 `@babel/core` 或文件系统。
+5. **失败保持 fail-closed**：配置存在但 Babel 解析/转换/插件发射/边界检查失败时按模块求值失败处理（现有 fallback 观测与 gate 语义不变）；不得静默回退成“旧路径假装成功”。
 6. **不保留 TS 声明**：nudo 的 Route A 在分析面剥除 TS 类型注解；不存在“保留原始 TS 声明供 dts 回放”的语义。`export --format dts` 只能输出由 nudo contract 推导出的声明投影，不能当作原始 TS 声明的保留或回放。
-7. **模块语义优先**：调用 Babel 时传 `caller` 声明 `supportsStaticESM` 等能力，尽量阻止 preset 把 ESM 转成 CJS（转成 CJS 会丢失 nudo 的静态 import/live-binding 语义）；用户显式强制模块转换的配置属于未支持边界。
-8. **配置缓存与失效**：编译缓存键至少包含源码、文件名、影响发射的转译选项、Babel 配置指纹与环境名；已发现的配置文件变更必须使缓存失效。
+7. **模块语义优先**：调用 Babel 时传 `caller` 声明 `supportsStaticESM` 等能力，尽量阻止 preset 把 ESM 转成 CJS。若原源码含运行期 ESM 声明而转换后 ESM 声明减少/丢失（用户显式强制 ESM→CJS、删除 `import.meta` 等），内部插件在 `post` 阶段抛出清晰错误并保持 fail-closed；纯 CJS/script 源码配同一配置仍正常工作。
+8. **配置缓存与失效**：编译缓存键至少包含源码、文件名、影响发射的转译选项、Babel 配置指纹与环境名；指纹包含已发现配置文件与 `partial.options.plugins/presets` 解析到的本地模块文件（`file.resolved`）的 `mtimeMs:size`。任一变更时清对应 require 缓存、重建 Babel ConfigItem 并失效编译缓存。
 
 ## 3. 第一阶段实现范围（Babel）
 
-- **配置发现**：按被分析文件名解析 Babel 配置；支持 `babel.config.*`、`.babelrc*`、`package.json` 的 `babel` 字段等 Babel 自身配置发现规则；未找到配置时返回“无 Babel 编译”，沿用原有路径。
-- **JSX / TSX 目标准入**：没有 Babel 配置时 `.jsx/.tsx` 仍按旧边界排除；发现适用 Babel 配置后，`isNudoTargetPathWithBabel` 允许它们作为分析目标，模块解析候选表在这些项目里额外探测 `.tsx/.jsx`（包括 `.ts` 中的无扩展名 import）。
-- **SDK 调用**：使用 `@babel/core` 的 `loadPartialConfigSync` 读取项目配置，再用 `transformSync`（`ast: true`, `code: false`，追加内部 nudo 插件）执行。`code: false` 表示不让 Babel 生成普通 JS 输出，只产出 nudo 插件写入 `metadata` 的求值单元。
-- **内部插件**：Babel 插件生命周期 `post(file)` 中，对用户转换后的 `file.ast` 调用 core 内部 `transpileFileWithMeta`，得到 `{ code, meta }` 写入 `file.metadata.nudo`（带内部 ABI 版本）。
-- **core 接口**：`runTranspiledInner` 在调用 `transpileModule` 前询问内部注册的源编译器钩子；钩子返回 `{ code, meta }` 时跳过 parse/emit，直接进入现有 host 运行装配。
+- **配置发现**：按被分析文件名解析 Babel 配置；支持 `babel.config.*`、`.babelrc*`、`package.json` 的 `babel` 字段等 Babel 自身配置发现规则；未找到配置时返回“无 Babel 编译”，沿用原有路径。Babel 配置文件名（含 `.babelrc.*` 全列表）已纳入 watch/LSP 的项目配置失效面。
+- **JSX / TSX 目标准入**：没有 Babel 配置时 `.jsx/.tsx` 仍按旧边界排除；发现适用 Babel 配置后，`isNudoTargetPathWithBabel` 允许它们作为分析目标，模块解析候选表在这些项目里额外探测 `.tsx/.jsx`（包括 `.ts` 中的无扩展名 import）。CLI、service 目标收集、watch、LSP（诊断/hover/导航/agent/emit 门禁）与 `nudo-migrate verify` 已同步使用 Babel-aware 目标准入；`nudo-migrate` 的 rewrite（plan/apply）仍有意拒绝 `.tsx/.jsx`（`migrate:unsupported-jsx`），不负责 JSX 转换。
+- **共享 raw AST（单次 parse）**：service 新增内部共享作用域（`analysis-source-ast.ts`）；分析入口（`analyzeFileUncachedInner`、依赖模块图 `evalAbsModuleGraph`）在发现 Babel 配置时解析一次 `keepTs` raw AST，core `parseSource` 从同源 raw 树 clone + stripTypes 派生分析 AST；`tryRunEval` / 模块图求值通过 `RunTranspiledOptions.rawAst` 把 raw AST 传到 `SourceCompileContext.rawAst`。无 Babel 配置时零额外 parse/clone。
+- **SDK 调用**：使用 `@babel/core` 的 `loadPartialConfigSync` 读取项目配置；有 `rawAst` 时用 `transformFromAstSync(rawAst, source, …)`，无 `rawAst` 时用 `transformSync(source, …)`（`ast: true`, `code: false`，追加内部 nudo 插件）。`code: false` 表示不让 Babel 生成普通 JS 输出，只产出 nudo 插件写入 `metadata` 的求值单元。Babel 默认 `cloneInputAst` 不改写共享 raw 树。
+- **内部插件**：第一个插件在 `Program` 进入时采集原源码事实（运行期 ESM 声明、静态依赖、`import.meta`）；发射插件在 `post(file)` 阶段对用户转换后的 AST 做边界检查，再调用 core 内部 `transpileFileWithMeta`，把 `{ code, meta }` 写入 `file.metadata.nudo`（带内部 ABI 版本）。
+- **保守边界检查（`guards.ts`）**：
+  - 原源码含运行期 ESM 而转换后 ESM 丢失/减少（强制 ESM→CJS）⇒ fail-closed；
+  - Babel 注入的新模块依赖（例如 `@babel/preset-react` `runtime: "automatic"` 注入 `<importSource>/jsx-runtime`）不在原源码依赖中 ⇒ 显式 fail-closed；若原源码显式导入同一说明符，则进入模块图/依赖指纹并正常求值；
+  - `@nudo:replace` / `@nudo:as` / `@nudo:opaque` 的目标节点在转换后仍按原区间可匹配则继续生效；被重写/生成且无法匹配的已标注指令 ⇒ 抛出点名指令与区间的错误 fail-closed，不静默失效。
+- **插件/预设失效**：`partial.options.plugins/presets` 中解析到的本地插件/预设文件（`file.resolved`）与配置文件一起纳入 `mtimeMs:size` 指纹；变更时清 require 缓存、必要时重建 `ConfigItem` 使 JSON/package.json 配置下也加载新模块，并使编译缓存失效。
+- **core 接口**：`runTranspiledInner` 在调用 `transpileModule` 前询问内部注册的源编译器钩子；钩子返回 `{ code, meta }` 时跳过 parse/emit，直接进入现有 host 运行装配。`rawAst` 不进入 `runTranspiledOptionsMemoKey`（同 source 等价）。
 - **跳过范围**：`node_modules` 路径、无文件名的内存源不走 Babel 配置发现（保持原有 core 路径）；JSON / `.d.ts` 等非分析源不进入该路径。
 - **缓存**：service 内部有界 LRU 缓存编译结果；含 `skips` / `@nudo:replace` / `@nudo:as` / `@nudo:opaque` 目标表的复杂注入选项时保守不缓存，避免把不同 Abs/语句区间的产物串用。
 
@@ -62,8 +71,9 @@ nudo 不再要求在分析前自行完成所有语法转译；由 nudo **作为�
 - esbuild / SWC 插件；
 - 独立 npm 包与对外插件 API；
 - React/Preact 等框架元素语义模型（运行时/框架语义由独立适配包或宿主契约提供，core 只执行 Babel 已转换的普通调用）；
-- Babel 配置热重载：已发现 `babel.config.*` / `.babelrc*` 配置的变更按 stat 指纹失效并清理 CJS require 缓存；配置文件名本身已纳入 watch/LSP 的项目配置失效面（清会话缓存与 Babel 编译缓存）。插件/预设模块文件本身的变更仍依赖重启或宿主清缓存，新增/删除配置文件在具备 watch 失效的宿主中触发全量重建；
-- LSP / migrate 等入口对 Babel 配置下 `.tsx/.jsx` 目标的完整同步（CLI / service 目标收集与模块解析已支持；LSP 等入口按后续切片收口）。
+- 自动 JSX runtime 注入依赖的**免显式导入**模块图整合：目前未在原源码显式导入时 fail-closed（避免静默 unknown / 未入依赖指纹）；完整支持需要把转换后注入依赖在模块图依赖加载前纳入图与指纹；
+- 插件/预设内部再动态 require 的嵌套本地模块跟踪，以及宿主仅调用清缓存、不经过指纹检查时的 Babel 描述项重建；
+- 被 Babel 改写/生成并丢失原始区间的指令的完整位置映射（当前显式 fail-closed）。
 
 ## 4. 关键取舍
 
@@ -85,15 +95,16 @@ nudo 分析面不保留 TS 声明；TypeScript 只作为 Babel 转换输入，�
 
 ### 4.4 源位置与指令
 
-Babel 转换后的保留节点通常保留原始 `start/end`/`loc`；新生成的节点可能没有位置。nudo 指令注释仍从原始源码/注释抽取；依赖原始字符区间的高级注入（`@nudo:replace` / `@nudo:as` / `@nudo:opaque`）在 Babel 改写过的节点上可能无法匹配，属于当前保守边界，不得把不匹配伪装成已生效。后续若要完整支持，应由插件在转换阶段维护显式位置映射，而不是让 core 读取 Babel 生成产物反推。
+Babel 转换后的保留节点通常保留原始 `start/end`/`loc`（TS 注解剥除、JSX 属性/子表达式等场景下指令仍可命中）；新生成的节点可能没有位置。nudo 指令注释仍从原始源码/注释抽取；内部插件在 `post` 阶段用与 core 转译面同口径的规则校验所有 `@nudo:replace` / `@nudo:as` / `@nudo:opaque` 目标：仍可匹配的继续生效；被 Babel 改写/移除导致无法匹配的（例如 TS `enum` 转成新语句）显式抛错 fail-closed，不再静默失效。完整支持需要插件在转换阶段维护显式位置映射，本轮未做。
 
 ## 5. 验证锚点
 
-- 无 Babel 配置：直接 `runTranspiled` / `analyzeFile` 输出与之前一致。
-- 有 Babel 配置（TS / JSX / 自定义插件）：`runTranspiled` / `analyzeFile` 使用 Babel 编译结果，且不把源码二次交给 nudo parser 做实际求值。
-- Babel 配置转换失败：按原有 module 失败/回落路径处理，不能静默成功。
+- 无 Babel 配置：直接 `runTranspiled` / `analyzeFile` 输出与之前一致，且不产生 raw AST parse/clone。
+- 有 Babel 配置（TS / JSX / 自定义插件）：`runTranspiled` / `analyzeFile` 使用 Babel 编译结果；service 分析入口一次 raw parse，分析面派生剥除 AST，Babel 经 `transformFromAstSync` 消费共享 raw AST（不二次 parse 源码，raw 输入树不被改写）。
+- Babel 配置转换失败、强制 ESM→CJS、未显式导入的注入依赖（自动 JSX runtime）不可匹配的行内指令：按原有 module 失败/回落路径 fail-closed，不能静默成功或伪装 exact。
 - 插件为隐式注入：用户 Babel 配置未注册 nudo 插件时仍能工作；插件不增加公共包出口。
-- 配置指纹变化：修改已发现 Babel 配置后重新编译，不命中旧缓存。
+- 配置指纹变化：修改已发现 Babel 配置文件或本地 plugin/preset 文件后重新编译，不命中旧缓存。
+- `.tsx/.jsx` 目标准入：无配置时 CLI/LSP/migrate verify 均拒绝；有 Babel 配置时 CLI/LSP/migrate verify 接受；migrate rewrite 仍拒绝 JSX。
 
 ## 6. 后续拆分条件
 
