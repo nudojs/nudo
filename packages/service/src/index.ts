@@ -13,6 +13,9 @@
  * re-exports the analysis face below.
  */
 
+// 隐式工具链转译（Babel）注册：无 Babel 配置时内部钩子直接回退原有路径。
+import "./babel/register.ts";
+
 // ─── Analyzer（文件分析 / 诊断 / 调用点） ────────────────────────────
 export {
   type AnalysisResult,
@@ -263,7 +266,7 @@ export {
 } from "./disk-cache.ts";
 
 // ─── Paths / targets / watch / env-deps ─────────────────────────────
-export { isNudoTargetPath } from "./target-path.ts";
+export { isNudoTargetPath, isNudoTargetPathWithBabel } from "./target-path.ts";
 export {
   collectNudoFiles,
   resolveTargetsCollect,

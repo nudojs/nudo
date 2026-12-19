@@ -7,13 +7,13 @@ import { dirname, resolve } from "node:path";
 import { parse } from "@nudojs/parser";
 import { stablePathKey, stablePathKeyGraph } from "@nudojs/core/internal";
 import { resolveNpmJsEntryDetailed, resolveNpmNudo } from "./evaluator/resolve-npm.ts";
-import { MODULE_RESOLVE_EXTS, resolveModuleFile, statFingerprint } from "./load-module.ts";
+import { resolveModuleFile, statFingerprint, moduleResolutionExtensionsFor } from "./load-module.ts";
 import { collectDependencySpecs } from "./static-imports.ts";
 
 export { stablePathKey, stablePathKeyGraph };
 
 export function resolveModule(source: string, fromDir: string): { ast: ReturnType<typeof parse>; filePath: string; json?: unknown } | null {
-  const extensions = [...MODULE_RESOLVE_EXTS];
+  const extensions = [...moduleResolutionExtensionsFor(resolve(fromDir, "index.ts"))];
 
   const nudoPath = resolveNpmNudo(source, fromDir);
   if (nudoPath) {

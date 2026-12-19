@@ -23,7 +23,7 @@ import {
   topoSortDirty,
   collectCallRecords,
   normalizeRealPath,
-  isNudoTargetPath,
+  isNudoTargetPathWithBabel,
   isWatchRelevantPath,
   isSidecarPath,
   isProjectConfigPath,
@@ -914,7 +914,7 @@ export function startWatch(
         }
         continue;
       }
-      if (isNudoTargetPath(cf)) {
+      if (isNudoTargetPathWithBabel(cf)) {
         for (const d of computeDirtySet(graph.dependents, cf)) dirtyUnion.add(stablePathKey(d));
         continue;
       }

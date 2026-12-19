@@ -42,7 +42,8 @@ import { getSourceRecord, invalidateSourceFacts } from "../key/source-record.ts"
 import { type AbsModuleExports, namespaceAbsOf, defaultImportBindingOf } from "../abs-modules.ts";
 import { formatAbs } from "../format/format.ts";
 import { transpileModule, transpileExpression } from "./transpile.ts";
-import type { UnsupportedSyntaxRecord } from "./transpile/types.ts";
+import { compileWithExternalSourceCompiler } from "./source-compiler.ts";
+import type { TranspileOptions, UnsupportedSyntaxRecord } from "./transpile/types.ts";
 export type { UnsupportedSyntaxRecord } from "./transpile/types.ts";
 import { shadowedIntrinsicsOf } from "./transpile/helpers.ts";
 import {
@@ -147,6 +148,12 @@ export type RunTranspiledOptions = {
   lenientGlobals?: boolean;
   /** 源文件路径：parse 模式选择（.js 跳过 strip-types），透传 transpile */
   filename?: string;
+  /**
+   * 供宿主工具链编译器（如 Babel 隐式插件）定位项目配置/转换上下文的路径。
+   * 只传给外部源编译器；无外部编译器或未命中时回退原有 `transpileModule`
+   * 仍使用 `filename`，不改变原有 parse 模式行为。
+   */
+  compilerFilename?: string;
   /**
    * **关闭** async 体的生成器路径（`$async` 同步路径）——安全网。
    *
@@ -880,7 +887,7 @@ function runTranspiledInner(
   // `_d0` / 匿名默认 `__nudoDefaultFn` …）必须避开这些模块级注入名，否则
   // 重复词法声明 ⇒ new Function SyntaxError ⇒ 整文件 fail-closed。源级同名
   // 绑定由 meta.declaredNames 的撞名跳过处理（模块级绑定优先，Bug 273 口径）。
-  const transpiled = transpileModule(source, {
+  const transpileOptions: TranspileOptions = {
     target: "host",
     runtimeImport: null,
     ...(opts.filename ? { filename: opts.filename } : {}),
@@ -907,7 +914,19 @@ function runTranspiledInner(
     ...(mockedIntrinsicNames.length > 0
       ? { shadowedIntrinsics: new Set(mockedIntrinsicNames) }
       : {}),
-  });
+  };
+  // 宿主工具链转译钩子（如 service 的 Babel 隐式插件）：返回已编译单元时
+  // 跳过 nudo 自己的 parse/emit；未注册/未命中则走原有 transpileModule。
+  // `compilerFilename` 只给外部编译器定位配置；回退路径仍用原来的
+  // `transpileOptions.filename`，避免改变无 Babel 配置时的 parse 模式。
+  const compilerFilename = opts.compilerFilename ?? opts.filename;
+  const compileOptions =
+    compilerFilename !== undefined && compilerFilename !== opts.filename
+      ? { ...transpileOptions, filename: compilerFilename }
+      : transpileOptions;
+  const transpiled =
+    compileWithExternalSourceCompiler(source, compileOptions) ??
+    transpileModule(source, transpileOptions);
   let js = transpiled.code;
   const meta = transpiled.meta;
   // 算子名卫生（transpile/hygiene.ts）：转译产物在用户声明与运行时算子同名

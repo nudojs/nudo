@@ -18,7 +18,7 @@ import { analysisConfig, findProjectConfig } from "./evaluator/config.ts";
 import { shouldAnalyzeFile } from "./analysis-scope.ts";
 import { normalizeRealPath } from "./normalize-path.ts";
 import { pathNotFoundError, type PathError } from "./path-errors.ts";
-import { isNudoTargetPath } from "./target-path.ts";
+import { isNudoTargetPathWithBabel } from "./target-path.ts";
 
 /**
  * 产品默认安全排除的**目录段**（node_modules / dist / coverage）。
@@ -155,11 +155,11 @@ function collectNudoFilesIn(
     const fullPath = join(dir, entry.name);
     const lower = entry.name.toLowerCase();
     if (lower.endsWith(".mjs")) {
-      if (isNudoTargetPath(fullPath)) mjsProducts.add(entry.name.slice(0, entry.name.length - 4));
+      if (isNudoTargetPathWithBabel(fullPath)) mjsProducts.add(entry.name.slice(0, entry.name.length - 4));
     } else if (lower.endsWith(".cjs")) {
-      if (isNudoTargetPath(fullPath)) cjsProducts.add(entry.name.slice(0, entry.name.length - 4));
+      if (isNudoTargetPathWithBabel(fullPath)) cjsProducts.add(entry.name.slice(0, entry.name.length - 4));
     } else if (lower.endsWith(".js")) {
-      if (isNudoTargetPath(fullPath)) jsProducts.add(entry.name.slice(0, entry.name.length - 3));
+      if (isNudoTargetPathWithBabel(fullPath)) jsProducts.add(entry.name.slice(0, entry.name.length - 3));
     }
   }
   const results: string[] = [];
@@ -177,7 +177,7 @@ function collectNudoFilesIn(
       continue;
     }
     if (kind !== "file") continue;
-    if (!isNudoTargetPath(fullPath)) continue;
+    if (!isNudoTargetPathWithBabel(fullPath)) continue;
     // 源（.ts / .mts / .cts）与同 stem 的产物（.js / .mjs）并存 ⇒
     // **产物胜出**：源被产物取代 ⇒ 不再分析源（Bug 1053：迁移过渡期门禁必须
     // 查发布出去的 `.js`，否则 CI 门禁查的是退役后不再被编译的死源 ⇒ 假绿）。
@@ -237,7 +237,7 @@ export function resolveTargetsCollect(path: string): { targets: string[]; errors
     }
     return { targets: files, errors: [] };
   }
-  if (!isNudoTargetPath(resolved)) {
+  if (!isNudoTargetPathWithBabel(resolved)) {
     return {
       targets: [],
       errors: [

@@ -271,6 +271,9 @@ importers:
 
   packages/service:
     dependencies:
+      '@babel/core':
+        specifier: ^7.29.0
+        version: 7.29.0(supports-color@8.1.1)
       '@babel/traverse':
         specifier: ^8.1.5
         version: 8.1.5
@@ -293,6 +296,12 @@ importers:
         specifier: '>=5.0.0'
         version: 6.0.3
     devDependencies:
+      '@babel/preset-react':
+        specifier: ^7.28.5
+        version: 7.28.5(@babel/core@7.29.0(supports-color@8.1.1))(supports-color@8.1.1)
+      '@babel/preset-typescript':
+        specifier: ^7.28.5
+        version: 7.28.5(@babel/core@7.29.0(supports-color@8.1.1))(supports-color@8.1.1)
       '@types/node':
         specifier: ^26.6.11
         version: 26.6.11

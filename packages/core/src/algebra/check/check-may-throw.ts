@@ -254,11 +254,13 @@ function evalRunMemoForRound(): Map<string, Record<string, unknown>> {
 export function evalAnalyzeOpts(opts: CheckOptions): RunTranspiledOptions {
   const inject = opts.inject ?? {};
   const modules = opts.modules ?? inject.modules;
+  const compilerFilename = opts.fromFile ?? inject.filename ?? inject.compilerFilename;
   return {
     ...inject,
     mode: "analyze" as const,
     ...(modules ? { modules } : {}),
     ...(opts.skips ? { skips: opts.skips } : {}),
+    ...(compilerFilename ? { compilerFilename } : {}),
   };
 }
 

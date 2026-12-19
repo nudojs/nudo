@@ -30,6 +30,7 @@
 | [design/persistent-cache.md](./design/persistent-cache.md) | 持久化分析缓存（`.nudo/cache` / `~/.cache/nudo/deps`） | 摘要（L2 harvest 已落地） |
 | [design/cache-invalidation.md](./design/cache-invalidation.md) | 宿主缓存失效契约（进程内 session cache：内容指纹 / 子树指纹；非产品 API） | 摘要（设计契约 + 回归钉扎） |
 | [design/evaluation.md](./design/evaluation.md) | 求值引擎与集合语义（单引擎；ast-eval 已删除） | 摘要 |
+| [design/babel-transform-integration.md](./design/babel-transform-integration.md) | 工具链转译集成：nudo 调用 Babel SDK 并隐式注入内部插件，直接产出求值单元（TS 声明不保留） | 现行（Phase 1 Babel） |
 | [design/store-passing-evaluation.md](./design/store-passing-evaluation.md) | fork 臂隔离 / store-passing（事务堆）求值模型评估与 Phase 0/1 实施状态（模型 B 已部分落地；不是全量 store-passing，Phase 2–4 未做） | 评估 + Phase 0/1 已落地（部分，2026-12-17） |
 | [design/heap-write-inventory.md](./design/heap-write-inventory.md) | Phase 0/1 堆写点、侧表 codec、`noteHeapBorn` 调用点与待审计残余清单（配套 `scripts/check-heap-write-points.mjs` 报告型扫描器） | 审计（2026-12-17） |
 | [design/generator-laziness.md](./design/generator-laziness.md) | 生成器体惰性语义（Bug 212：步骤 1–3 已落地，全量真挂起未闭合） | 摘要（部分落地） |
@@ -58,6 +59,7 @@
 | [design/plans/2026-11-24-root-cause-eradication.md](./design/plans/2026-11-24-root-cause-eradication.md) | **现行**：语法→Abs→产品面三边界的单点化（Phase 0–4 已交付主体）；未闭环项见 §2（文本解析器仍服务文本型输入、裸泛型返回、LSP 本地符号面） |
 | [design/plans/2026-12-05-dts-authority-and-host-parity.md](./design/plans/2026-12-05-dts-authority-and-host-parity.md) | **现行**：审计 58 条开放条目的处置（Phase 5–7、10 已交付；Phase 8 实施中，CommandRender 部分已交付；Phase 9 门禁已接线：`host:parity` + face-matrix 扩充；未闭环项见 §6）；决策 D1 dts 权威切换（TS 输入以 tsc 声明发射为准）、D2 宿主同源、D3 内建名单数据驱动、D4 守卫降级单一路径；TS-only 的 7 条 dts 条目转 legacy-only |
 | [design/plans/2026-12-12-production-readiness-and-escape-hatch.md](./design/plans/2026-12-12-production-readiness-and-escape-hatch.md) | **现行**：生产就绪收敛（Phase 0 P0 止血、Phase 1 局部语法逃生舱、Phase 2 JS dts 通道纯化删 TS 表面胶水、Phase 3 env 数据驱动对账与校验器往返门禁、Phase 4 Fork 降级与准入验收） |
+| [design/plans/2026-12-19-react-adoption-slice.md](./design/plans/2026-12-19-react-adoption-slice.md) | **进行中**：真实 React 仓库（`@monaco-editor/react`）采用纵向切片；React `export =` 具名导入已修；TSX 目标/解析与 React 组件返回面待裁决 |
 
 ## CI 用法与报告（非设计）
 

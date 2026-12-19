@@ -8,6 +8,7 @@
  * evaluator run 缓存与缓存键指纹在 `eval-cache.ts`——两叶均不环入本模块；
  * 符号在此转出以保持既有导入面（`eval-run.ts` 是公开入口）。
  */
+import "./babel/register.ts";
 
 import { $invoke, runTranspiled, callTranspiledExport, callTranspiledExportFull, setEvalCallCollector, noteEvalFallback, isAbsVal, isNudoThrow, never, withExecPhi, type EvalCallRecord, type TranspiledCallResult, type Abs, type AbsModuleExports, type Phi } from "@nudojs/core";
 import { entryIsolationOf } from "@nudojs/core/internal";

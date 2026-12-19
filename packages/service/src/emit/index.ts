@@ -3,8 +3,9 @@
  *
  * Contract face, TypeScript `.d.ts` projection, and debug case reports. These
  * are one-way renderings of Abs (plus the `nudo contract` / `nudo export` /
- * `nudo test` product surfaces); nothing here reads a projection back into Abs.
+ * `/ nudo test` product surfaces); nothing here reads a projection back into Abs.
  */
+import "../babel/register.ts";
 
 // ─── Contract（侧车 / draft / emit / derive） ──────────────
 export {

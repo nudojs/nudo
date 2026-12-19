@@ -124,12 +124,25 @@ export function generalizeFromAstUncached(
   /** ABS-10：跨实例摘要作用域指纹（私有通道；由 `generalizeFromAst` 判定） */
   summaryScope?: string,
 ): PolyFn | undefined {
+  const withEntryCompiler = (
+    inject: RunTranspiledOptions | undefined,
+  ): RunTranspiledOptions | undefined => {
+    const filename = opts.refine?.fromFile;
+    if (!filename) return inject;
+    if (inject?.filename !== undefined || inject?.compilerFilename !== undefined) return inject;
+    return { ...(inject ?? {}), compilerFilename: filename };
+  };
   const extracted = extractFn(source, fnName, opts.file);
   if (!extracted) {
     // Bug 1096：类导出入口（`new C()`）—— 类值本身是导出符号 ⇒ 签名面
     // 必须有它（否则 check 面的 L2 门禁无从归因「构造器必抛」⇒ 假绿；
     // 且 `nudo:no-signature` 会把类误报成「推断失败」）。
-    return classEntryPolyFn(fnName, source, opts);
+    const classInject = withEntryCompiler(opts.inject);
+    return classEntryPolyFn(fnName, source, {
+      ...(opts.modules ? { modules: opts.modules } : {}),
+      ...(opts.file ? { file: opts.file } : {}),
+      ...(classInject !== undefined ? { inject: classInject } : {}),
+    });
   }
   const { params, body, env, formals } = extracted;
   const budget = opts.budget ?? defaultLeakBudget;
@@ -504,10 +517,11 @@ export function generalizeFromAstUncached(
     try {
       // 同名 mock 按作用域各生效（Bug 455）：覆盖存在时按作用域名分键求值
       const scopedInject = scopeSelectedInject(opts.inject, fnName, fileAst);
+      const evalInject = withEntryCompiler(scopedInject);
       const evalRun = evalRunOf(
         source,
         opts.modules,
-        scopedInject,
+        evalInject,
         scopedInject === opts.inject ? undefined : fnName,
         entryIsolationOf(source, fileAst, opts.modules ?? opts.inject?.modules, opts.refine, fnName),
       );

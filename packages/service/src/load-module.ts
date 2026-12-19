@@ -14,6 +14,7 @@
 import { statSync, readFileSync, existsSync } from "node:fs";
 import { dirname, resolve, join, extname } from "node:path";
 import { BoundedLruMap, nodeNextSpecRewrites, registerDiskLoadModule } from "@nudojs/core/internal";
+import { getBabelConfigState } from "./babel/config.ts";
 
 export type LoadModule = (spec: string, fromFile: string) => string | undefined;
 
@@ -92,6 +93,19 @@ function resolveTableOf(fromFile: string): ResolveTable {
 }
 
 /**
+ * 合并/ CJS 解析的扩展名候选：Babel 配置存在时追加 `.tsx` / `.jsx`。
+ * 无 Babel 配置保持既有候选表不变（JSX 源不是分析目标）。
+ */
+function jsxBabelExtsFor(fromFile: string): readonly string[] {
+  return getBabelConfigState(fromFile) !== null ? [".tsx", ".jsx"] : [];
+}
+
+/** 供手动目录解析（analyzer-module-load / 包入口）复用同一候选表。 */
+export function moduleResolutionExtensionsFor(fromFile: string): readonly string[] {
+  return [...MODULE_RESOLVE_EXTS, ...jsxBabelExtsFor(fromFile)];
+}
+
+/**
  * 统一候选表：spec + 引用方文件 → 依次尝试的路径。
  * 所有相对 import/require 解析（load / 模块图 / 脏图边 / env 装载）必须走这里。
  *
@@ -113,7 +127,10 @@ export function moduleResolveCandidates(
     // ESM_RESOLVE：不猜扩展名、不做目录 import（Node 的 ESM 解析器口径）
     return [...rewrites, p, ...ESM_RESOLVE_EXTS.map((e) => `${p}${e}`)];
   }
-  const exts = table === "cjs" ? CJS_RESOLVE_EXTS : MODULE_RESOLVE_EXTS;
+  const exts = [
+    ...(table === "cjs" ? CJS_RESOLVE_EXTS : MODULE_RESOLVE_EXTS),
+    ...jsxBabelExtsFor(fromFile),
+  ];
   return [
     ...rewrites,
     p,

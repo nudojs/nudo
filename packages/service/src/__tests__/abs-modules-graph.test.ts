@@ -292,4 +292,30 @@ export function run() { return probe(); }
     const dir = tmpProject(probeLib(`export function probe() { return "js"; }\n`));
     expect(litValue(runProbe(dir))).toEqual({ ok: true, value: "js" });
   });
+
+  it("a CJS package with top-level export= declarations merges named members into the executed CJS default", () => {
+    const files = {
+      "node_modules/react-like/package.json": JSON.stringify({
+        name: "react-like",
+        version: "1.0.0",
+        main: "index.js",
+        types: "index.d.ts",
+      }),
+      "node_modules/react-like/index.js": `module.exports = require("./impl.js");\n`,
+      "node_modules/react-like/impl.js": `exports.useThing = function () { return "impl"; };\n`,
+      "node_modules/react-like/index.d.ts": `export = ReactLike;
+declare namespace ReactLike { function useThing(): "dts"; }
+`,
+      "main.js": `import { useThing } from "react-like";
+export function run() { return useThing(); }
+`,
+    };
+    const dir = tmpProject(files);
+    const mainSrc = files["main.js"];
+    const { modules, issues } = evalAbsModuleGraph(mainSrc, join(dir, "main.js"));
+    expect(issues.filter((i) => i.kind === "missing-export")).toEqual([]);
+    expect(modules["react-like"]!.named.useThing).toBeDefined();
+    const run = runTranspiled(mainSrc, { mode: "analyze", modules: modules as never });
+    expect(litValue(callTranspiledExportFull(run, "run", []).result)).toEqual({ ok: true, value: "dts" });
+  });
 });

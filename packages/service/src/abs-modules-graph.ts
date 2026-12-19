@@ -2,6 +2,7 @@
  * Host：import 图（相对 + 裸包 harvest）→ Abs 导出表 → 注入入口。
  * 读 fs / 解析路径 / harvest 在这里；core 只收 modules 表。
  */
+import "./babel/register.ts";
 
 import { readFileSync } from "node:fs";
 import { dirname } from "node:path";
@@ -212,7 +213,25 @@ function buildModulesForFile(
       if (resolved.path) {
         const attempt = evalPkg(resolved.path, spec, fromFile, depth + 1);
         localDepsOut?.push(stablePathKey(resolved.path));
-        const executed = attempt.exports;
+        let executed = attempt.exports;
+        if (
+          executed &&
+          executed.cjsMain &&
+          Object.keys(executed.named ?? {}).length === 0
+        ) {
+          // CJS 包入口 `module.exports = require(...)` / `export = React` 的
+          // 执行面只拿到 default；声明面的具名成员（如 react 的 useState）
+          // 对 ESM named import 同样合法（TS/Node CJS 互操作），合并回来。
+          const declared = bareSpecToAbsModules(spec, fromFile);
+          const declaredNamed = declared?.named ?? {};
+          const extra: Record<string, Abs> = {};
+          for (const [k, v] of Object.entries(declaredNamed)) {
+            if (k !== "default") extra[k] = v;
+          }
+          if (Object.keys(extra).length > 0) {
+            executed = { ...executed, named: { ...extra, ...executed.named } };
+          }
+        }
         if (executed && (executed.default !== undefined || Object.keys(executed.named ?? {}).length > 0)) {
           modules[spec] = executed;
           continue;
@@ -644,6 +663,7 @@ function applyDependencyScopedMocks(
       if (Object.keys(mocks).length === 0) continue;
       const scopedRun = tryRunTranspiled(source, {
         mode: "analyze",
+        filename: absPath,
         modules,
         ...inj,
         mocks,
@@ -2038,6 +2058,7 @@ export function evalAbsModuleGraph(
       } else {
         const evalRun = tryRunTranspiled(source, {
           mode: "analyze",
+          filename: absPath,
           modules,
           ...inj,
           // 包 JS 的装载失败有回落来源（harvest）⇒ 不让整文件失败；根 / 相对依赖

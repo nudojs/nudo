@@ -35,6 +35,7 @@ import {
 import { clearPathEnvCaches } from "./evaluator/env-loader.ts";
 import { clearHarvestCache, clearNodeHarvestCache, clearSubpathCache } from "@nudojs/harvester";
 import { evictProjectConfigMemo } from "./evaluator/config.ts";
+import { clearBabelTransformCache } from "./babel/transform.ts";
 import {
   getSessionCacheLimits,
   setSessionCacheFromProject,
@@ -100,6 +101,9 @@ function clearAnalysisSessionCachesWithOptions(preserveAbsModules: boolean): voi
   clearNodeHarvestCache();
   // findProjectConfig 目录链 memo（mtime 自校验；显式清覆盖「同 size+同 mtime」写入）
   evictProjectConfigMemo();
+  // 工具链转译配置（Babel config / 插件）变更或显式重置：编译单元与配置缓存
+  // 一并丢掉，避免旧插件链生成的求值代码跨轮复用。
+  clearBabelTransformCache();
   resetGeneralizeMemo();
   resetCheckSourceMemo();
   resetNudoModuleExecCache();

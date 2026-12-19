@@ -16,6 +16,7 @@ description: "仓库设计笔记索引——产品页背后的架构真源（Abs
 | [`cli-semantics.md`](https://github.com/nudojs/nudo/blob/main/docs/design/cli-semantics.md) | CLI 产品面、L1/L2 门禁、`any` 与 `unknown`、`test` 用例报告、check JSON | 真源 |
 | [`directive-scope.md`](https://github.com/nudojs/nudo/blob/main/docs/design/directive-scope.md) | 指令作用域：函数级指令绑定 AST 最近 Function；抽取单源契约（parser） | 契约 |
 | [`evaluation.md`](https://github.com/nudojs/nudo/blob/main/docs/design/evaluation.md) | 单求值引擎（transpile → exec）、集合语义、fail-closed 行为 | 已落地 |
+| [`babel-transform-integration.md`](https://github.com/nudojs/nudo/blob/main/docs/design/babel-transform-integration.md) | 工具链转译集成：nudo 调用项目 Babel SDK 并隐式注入内部插件，从转换后的 AST 直接产出求值单元；仅在有配置时准入 JSX/TSX 目标 | 现行（Babel Phase 1） |
 | [`refine-derivation.md`](https://github.com/nudojs/nudo/blob/main/docs/design/refine-derivation.md) | 三层有效契约：手写 → 生成 → 隐式；侧车绑定；drift 诊断码 | 已落地 |
 | [`hof-relations.md`](https://github.com/nudojs/nudo/blob/main/docs/design/hof-relations.md) | HOF 关系（`fnRels` / `entryShapes`），不造泛型语言 | 已实施（P3 暂缓） |
 | [`persistent-cache.md`](https://github.com/nudojs/nudo/blob/main/docs/design/persistent-cache.md) | `.nudo/cache` 磁盘层 + `~/.cache/nudo/deps` harvest；fail-open 规则 | 已落地 |

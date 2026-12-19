@@ -206,6 +206,16 @@ export {
   setSourceEscapeDeriver, type SourceEscapeDerivation, type SourceEscapeDeriver
 } from "./algebra/exec/run.ts";
 export {
+  type CompiledSourceUnit,
+  type SourceCompileContext,
+  type SourceCompiler,
+  setSourceCompiler,
+  getSourceCompiler,
+  compileWithExternalSourceCompiler,
+} from "./algebra/exec/source-compiler.ts";
+export { transpileFileWithMeta } from "./algebra/exec/transpile.ts";
+export type { TranspileMeta } from "./algebra/exec/transpile/types.ts";
+export {
   type UnsupportedReasonChannel,
   type UnsupportedReasonCount,
   type UnsupportedReasonStats,

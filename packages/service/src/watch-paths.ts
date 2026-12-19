@@ -2,7 +2,7 @@
  * CLI watch 路径门禁：推断目标之外，侧车契约、项目配置、path-based
  * `@nudo:env` 模板变更也必须让分析 memo 失效。
  */
-import { isNudoTargetPath } from "./target-path.ts";
+import { isNudoTargetPathWithBabel } from "./target-path.ts";
 import { isEnvTemplatePath } from "./env-path-deps.ts";
 
 const PROJECT_CONFIG_BASENAMES = new Set([
@@ -13,6 +13,23 @@ const PROJECT_CONFIG_BASENAMES = new Set([
   "nudo.config.ts",
   ".nudorc",
   ".nudorc.json",
+  // Babel 隐式插件配置：变更/新增需要让会话缓存与 Babel 编译缓存失效。
+  "babel.config.js",
+  "babel.config.cjs",
+  "babel.config.mjs",
+  "babel.config.json",
+  "babel.config.json5",
+  "babel.config.yaml",
+  "babel.config.yml",
+  "babel.config.ts",
+  "babel.config.cts",
+  "babel.config.mts",
+  ".babelrc",
+  ".babelrc.js",
+  ".babelrc.cjs",
+  ".babelrc.mjs",
+  ".babelrc.json",
+  ".babelrc.cts",
 ]);
 
 /**
@@ -62,7 +79,7 @@ export function isProjectConfigPath(path: string): boolean {
 /** Watch accept gate: analysis targets + sidecar/config/env-template invalidators */
 export function isWatchRelevantPath(path: string): boolean {
   return (
-    isNudoTargetPath(path) ||
+    isNudoTargetPathWithBabel(path) ||
     isSidecarPath(path) ||
     isProjectConfigPath(path) ||
     isEnvTemplatePath(path)

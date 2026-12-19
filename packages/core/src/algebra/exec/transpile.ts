@@ -91,6 +91,19 @@ export function transpileFile(file: File, opts: TranspileOptions = {}): string {
   return transpileFileDetailed(file, opts, false).code;
 }
 
+/**
+ * 与 `transpileFile` 同口径，但同时返回模块元数据。
+ *
+ * 供宿主工具链插件（如 Babel 内部插件）直接消费工具已解析/转换完成的
+ * AST，并一次得到 `{ code, meta }`；不是公共 API（仅 internal 出口）。
+ */
+export function transpileFileWithMeta(
+  file: File,
+  opts: TranspileOptions = {},
+): { code: string; meta: TranspileMeta } {
+  return transpileFileDetailed(file, opts, true);
+}
+
 function transpileFileDetailed(
   file: File,
   opts: TranspileOptions,

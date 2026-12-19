@@ -522,10 +522,16 @@ export function scanCaseInconsistency(
     args: string[],
     line: number | undefined,
   ): void => {
+    const caseInject =
+      opts.fromFile &&
+      opts.inject?.filename === undefined &&
+      opts.inject?.compilerFilename === undefined
+        ? { ...(opts.inject ?? {}), compilerFilename: opts.fromFile }
+        : opts.inject;
     const g = generalizeFromAst(fnName, source, {
       ...(file ? { file } : {}),
       modules: opts.modules,
-      ...(opts.inject ? { inject: opts.inject } : {}),
+      ...(caseInject ? { inject: caseInject } : {}),
     });
     if (!g) return;
     const paramNames = g.params;

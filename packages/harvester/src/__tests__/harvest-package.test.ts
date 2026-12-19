@@ -1314,6 +1314,35 @@ function pkgOf(pkg: string, file: string): PackageHarvest {
 }
 
 
+  it("顶层 `export = <对象/命名空间>` 暴露运行期成员为具名导入；`export default` 对象不提升成员", () => {
+    const ns = writeTemp(
+      "index.d.ts",
+      `export = ReactLike;
+declare namespace ReactLike {
+  function useState(initial: number): number;
+  const version: string;
+}
+`,
+    );
+    const mods = packageHarvestToAbsModules("react-like", pkgOf("react-like", ns));
+    const root = mods["react-like"]!;
+    expect(root.default).toBeDefined();
+    expect(root.named.useState).toBeDefined();
+    expect(getFnImpl(root.named.useState!)).toBeDefined();
+    expect(formatShape(root.named.version!)).toBe("string");
+    expect(dtsFileScan(ns).hasExportEquals).toBe(true);
+
+    const def = writeTemp(
+      "index.d.ts",
+      `declare const value: { foo(): number };
+export default value;
+`,
+    );
+    const defMods = packageHarvestToAbsModules("default-object", pkgOf("default-object", def));
+    expect(defMods["default-object"]!.named.foo).toBeUndefined();
+    expect(dtsFileScan(def).hasExportEquals).toBe(false);
+  });
+
   it("顶层 `export = _` ⇒ 收割面有 default（值 = _ 的类型）；桥接层把顶层 `export =` 提升成包的 default 导出（默认导入不再是 unknown）；顶层 `export = <本地类>` ⇒ default 是构造签名", () => {
   {
     const p = writeTemp(

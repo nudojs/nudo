@@ -6,6 +6,8 @@
  * (`evalAbsModuleGraph` + evaluator `runTranspiled`; the old TypeValue
  * `evaluateProgram` / `evalProgramAbs` paths are gone).
  */
+import "./babel/register.ts";
+
 export {
   type AnalysisResult,
   type FunctionAnalysis,

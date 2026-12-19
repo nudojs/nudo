@@ -16,6 +16,7 @@ import { harvestDts, promotedNamesOf } from "./harvest-dts.ts";
 import {
   dtsFileScan,
   packageAmbientNames,
+  packageEntryFile,
   packagePrivateNames,
   packageExportSurface,
   resolveSubpathEntry,
@@ -83,6 +84,20 @@ export function harvestedValueToAbs(a: Abs): Abs {
     return markMockConf(built);
   }
   return markMockConf({ ...a });
+}
+
+/**
+ * `export = <对象/命名空间>` 的可具名导入成员：运行期导出对象的公开槽位同时
+ * 是模块的具名导出（TS 的 `import { useState } from "react"`、CJS 互操作）。
+ * 仅取对象值槽，跳过 default / internal / symbol 槽；已有显式导出优先。
+ */
+function addExportEqualsMembers(named: Record<string, Abs>, def: Abs | undefined): void {
+  if (!def || def.shape.k !== "obj") return;
+  const slots = def.shape.slots ?? {};
+  for (const [k, slot] of Object.entries(slots)) {
+    if (k === "default" || slot.internal || slot.symbolKey || Object.hasOwn(named, k)) continue;
+    named[k] = harvestedValueToAbs(slot.value);
+  }
 }
 
 /**
@@ -178,7 +193,14 @@ function packageRootExports(pkg: string, h: PackageHarvest): AbsModuleExports {
   // default 槽：只有公开面里确实有 default 才提升（globals 袋里的 "default" 可能来自别的文件）
   if (surface.unresolved || surface.names.has("default")) {
     const def = Object.hasOwn(globals, "default") ? globals["default"] : undefined;
-    if (def) exports.default = harvestedValueToAbs(def);
+    if (def) {
+      const defAbs = harvestedValueToAbs(def);
+      exports.default = defAbs;
+      const entry = packageEntryFile(h);
+      if (entry && dtsFileScan(entry).hasExportEquals) {
+        addExportEqualsMembers(named, defAbs);
+      }
+    }
   }
   // 模块增强：本包自己的 `.d.ts` 里的 `declare module "<pkg>" { … }`
   const aug = Object.hasOwn(h.env.modules, pkg) ? h.env.modules[pkg] : undefined;
@@ -226,7 +248,11 @@ function subpathExports(
   }
   const exports: AbsModuleExports = { named };
   const def = Object.hasOwn(env.globals, "default") ? env.globals["default"] : undefined;
-  if (def) exports.default = harvestedValueToAbs(def);
+  if (def) {
+    const defAbs = harvestedValueToAbs(def);
+    exports.default = defAbs;
+    if (scan.hasExportEquals) addExportEqualsMembers(named, defAbs);
+  }
   subpathCache.set(file, exports);
   return exports;
 }
