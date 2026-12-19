@@ -56,10 +56,11 @@ nudo 不再要求在分析前自行完成所有语法转译；由 nudo **作为�
 - **JSX / TSX 目标准入**：没有 Babel 配置时 `.jsx/.tsx` 仍按旧边界排除；发现适用 Babel 配置后，`isNudoTargetPathWithBabel` 允许它们作为分析目标，模块解析候选表在这些项目里额外探测 `.tsx/.jsx`（包括 `.ts` 中的无扩展名 import）。CLI、service 目标收集、watch、LSP（诊断/hover/导航/agent/emit 门禁）与 `nudo-migrate verify` 已同步使用 Babel-aware 目标准入；`nudo-migrate` 的 rewrite（plan/apply）仍有意拒绝 `.tsx/.jsx`（`migrate:unsupported-jsx`），不负责 JSX 转换。
 - **共享 raw AST（单次 parse）**：service 新增内部共享作用域（`analysis-source-ast.ts`）；分析入口（`analyzeFileUncachedInner`、依赖模块图 `evalAbsModuleGraph`）在发现 Babel 配置时解析一次 `keepTs` raw AST，core `parseSource` 从同源 raw 树 clone + stripTypes 派生分析 AST；`tryRunEval` / 模块图求值通过 `RunTranspiledOptions.rawAst` 把 raw AST 传到 `SourceCompileContext.rawAst`。无 Babel 配置时零额外 parse/clone。
 - **SDK 调用**：使用 `@babel/core` 的 `loadPartialConfigSync` 读取项目配置；有 `rawAst` 时用 `transformFromAstSync(rawAst, source, …)`，无 `rawAst` 时用 `transformSync(source, …)`（`ast: true`, `code: false`，追加内部 nudo 插件）。`code: false` 表示不让 Babel 生成普通 JS 输出，只产出 nudo 插件写入 `metadata` 的求值单元。Babel 默认 `cloneInputAst` 不改写共享 raw 树。
-- **内部插件**：第一个插件在 `Program` 进入时采集原源码事实（运行期 ESM 声明、静态依赖、`import.meta`）；发射插件在 `post(file)` 阶段对用户转换后的 AST 做边界检查，再调用 core 内部 `transpileFileWithMeta`，把 `{ code, meta }` 写入 `file.metadata.nudo`（带内部 ABI 版本）。
+- **内部插件**：第一个插件在 `Program` 进入时采集原源码事实（运行期 ESM 声明、静态依赖、`import.meta`）；发射插件在 `post(file)` 阶段对用户转换后的 AST 做边界检查、收集转换后 AST 的静态依赖（ESM import/re-export 与静态 `require` / `require.resolve`），再调用 core 内部 `transpileFileWithMeta`，把 `{ code, meta, injectedDependencies }` 写入 `file.metadata.nudo`（带内部 ABI 版本）。
+- **转换后新增依赖的模块图接入**：相对原源码依赖新增的条目（例如 `@babel/preset-react` `runtime: "automatic"` 注入的 `<importSource>/jsx-runtime`、`@babel/plugin-transform-runtime` 注入的 `@babel/runtime/helpers/*`、`core-js` polyfill import、用户插件注入的任意 import / 静态 require）不再要求源码显式导入。service 模块图把依赖解析器挂在 `modules` 表的 Symbol 键上（`module-dependency-resolver.ts`；字符串枚举/查表不可见，可枚举以便浅拷贝保留，手工合并函数显式继承）；`runTranspiledInner` 把它传给源编译钩子；Babel 编译（含编译缓存命中）时按当前入口/宿主的 `modules` 表解析这些新增依赖：相对依赖走同一 `evalDep` / loader / 深度 / 缓存与 issues，裸包走同一包入口执行 + harvest 回落，并推入当前模块的 `localDeps` 参与子树内容指纹。新依赖进入模块表后与原始依赖同口径处理，模块图中同时记录 issues / byPath。没有模块图解析器（如直接 `runTranspiled` 且无 modules）或新增依赖无法解析时仍显式 fail-closed。
 - **保守边界检查（`guards.ts`）**：
   - 原源码含运行期 ESM 而转换后 ESM 丢失/减少（强制 ESM→CJS）⇒ fail-closed；
-  - Babel 注入的新模块依赖（例如 `@babel/preset-react` `runtime: "automatic"` 注入 `<importSource>/jsx-runtime`）不在原源码依赖中 ⇒ 显式 fail-closed；若原源码显式导入同一说明符，则进入模块图/依赖指纹并正常求值；
+  - 转换后 AST 的静态依赖会被收集并交给模块图解析器装载；无解析器或无法解析时 fail-closed，不静默求值成 unknown；
   - `@nudo:replace` / `@nudo:as` / `@nudo:opaque` 的目标节点在转换后仍按原区间可匹配则继续生效；被重写/生成且无法匹配的已标注指令 ⇒ 抛出点名指令与区间的错误 fail-closed，不静默失效。
 - **插件/预设失效**：`partial.options.plugins/presets` 中解析到的本地插件/预设文件（`file.resolved`）与配置文件一起纳入 `mtimeMs:size` 指纹；变更时清 require 缓存、必要时重建 `ConfigItem` 使 JSON/package.json 配置下也加载新模块，并使编译缓存失效。
 - **core 接口**：`runTranspiledInner` 在调用 `transpileModule` 前询问内部注册的源编译器钩子；钩子返回 `{ code, meta }` 时跳过 parse/emit，直接进入现有 host 运行装配。`rawAst` 不进入 `runTranspiledOptionsMemoKey`（同 source 等价）。
@@ -71,7 +72,7 @@ nudo 不再要求在分析前自行完成所有语法转译；由 nudo **作为�
 - esbuild / SWC 插件；
 - 独立 npm 包与对外插件 API；
 - React/Preact 等框架元素语义模型（运行时/框架语义由独立适配包或宿主契约提供，core 只执行 Babel 已转换的普通调用）；
-- 自动 JSX runtime 注入依赖的**免显式导入**模块图整合：目前未在原源码显式导入时 fail-closed（避免静默 unknown / 未入依赖指纹）；完整支持需要把转换后注入依赖在模块图依赖加载前纳入图与指纹；
+- 转换过程中**删除/改写**原源码已有导入时，初始模块图仍按原源码依赖尝试装载（可能多加载旧依赖或保留旧依赖 diagnostic）；新增注入依赖已由模块图解析器接入，完整以转换后依赖表替换初始图需把转换前置到模块图依赖扫描前；
 - 插件/预设内部再动态 require 的嵌套本地模块跟踪，以及宿主仅调用清缓存、不经过指纹检查时的 Babel 描述项重建；
 - 被 Babel 改写/生成并丢失原始区间的指令的完整位置映射（当前显式 fail-closed）。
 
@@ -101,7 +102,8 @@ Babel 转换后的保留节点通常保留原始 `start/end`/`loc`（TS 注解�
 
 - 无 Babel 配置：直接 `runTranspiled` / `analyzeFile` 输出与之前一致，且不产生 raw AST parse/clone。
 - 有 Babel 配置（TS / JSX / 自定义插件）：`runTranspiled` / `analyzeFile` 使用 Babel 编译结果；service 分析入口一次 raw parse，分析面派生剥除 AST，Babel 经 `transformFromAstSync` 消费共享 raw AST（不二次 parse 源码，raw 输入树不被改写）。
-- Babel 配置转换失败、强制 ESM→CJS、未显式导入的注入依赖（自动 JSX runtime）不可匹配的行内指令：按原有 module 失败/回落路径 fail-closed，不能静默成功或伪装 exact。
+- Babel 配置转换失败、强制 ESM→CJS、不可匹配的行内指令、没有模块图解析器时的新增依赖或解析失败的新增依赖：按原有 module 失败/回落路径 fail-closed，不能静默成功或伪装 exact。
+- Babel 注入依赖（自动 JSX runtime、`@babel/runtime` helpers、`core-js`、自定义插件注入的其他 import/require）：在模块图求值路径自动装载入当前 modules 表并参与依赖指纹/缓存重放；依赖模块内注入的依赖同样递归装载。
 - 插件为隐式注入：用户 Babel 配置未注册 nudo 插件时仍能工作；插件不增加公共包出口。
 - 配置指纹变化：修改已发现 Babel 配置文件或本地 plugin/preset 文件后重新编译，不命中旧缓存。
 - `.tsx/.jsx` 目标准入：无配置时 CLI/LSP/migrate verify 均拒绝；有 Babel 配置时 CLI/LSP/migrate verify 接受；migrate rewrite 仍拒绝 JSX。

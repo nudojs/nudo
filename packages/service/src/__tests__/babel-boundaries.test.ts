@@ -131,21 +131,41 @@ function autoRuntimeProject(name: string) {
   });
 }
 
-describe("Babel 配置边界：自动 JSX runtime 注入依赖", () => {
-  it("注入的 jsx-runtime 不在原源码导入中 ⇒ 不进入模块图，显式 fail-closed", () => {
-    const dir = autoRuntimeProject("missing");
+describe("Babel 配置边界：转换后新增（注入）模块依赖", () => {
+  it("自动 JSX runtime 注入的 jsx-runtime 不在原源码导入中 ⇒ 通过模块图解析器自动装载并求值", () => {
+    const dir = autoRuntimeProject("implicit");
     const file = join(dir, "app.tsx");
     const source = `export function box() { return <div>hi</div>; }\n`;
 
     const graph = evalAbsModuleGraph(source, file);
-    expect(Object.hasOwn(graph.modules, "fake-lib/jsx-runtime")).toBe(false);
-    expect(tryRunTranspiled(source, { filename: file, mode: "analyze" })).toBeUndefined();
+    const run = tryRunTranspiled(source, {
+      filename: file,
+      mode: "analyze",
+      modules: graph.modules,
+    });
+    expect(run).toBeDefined();
+    expect(Object.hasOwn(graph.modules, "fake-lib/jsx-runtime")).toBe(true);
+    expect(
+      [...graph.byPath.keys()].some((p) => p.endsWith(join("fake-lib", "jsx-runtime.js"))),
+    ).toBe(true);
+
+    const shape = caseAbsOf(source, file, "box");
+    expect(shape).toContain('tag: "div"');
+    expect(shape).toContain('props: { children: "hi" }');
+  });
+
+  it("无模块图解析器（直接 runTranspiled 且无 modules）时新增依赖 fail-closed", () => {
+    const dir = autoRuntimeProject("no-resolver");
+    const file = join(dir, "app.tsx");
+    const source = `export function box() { return <div>hi</div>; }\n`;
+
     expect(() => runTranspiled(source, { filename: file, mode: "analyze" })).toThrow(
       /fake-lib\/jsx-runtime/,
     );
+    expect(tryRunTranspiled(source, { filename: file, mode: "analyze" })).toBeUndefined();
   });
 
-  it("原源码显式导入同一 runtime 说明符 ⇒ 依赖进入模块图，编译求值得到 fake runtime 结果", () => {
+  it("原源码显式导入同一 runtime 说明符仍正常工作", () => {
     const dir = autoRuntimeProject("explicit");
     const file = join(dir, "app.tsx");
     const source = `import "fake-lib/jsx-runtime";\n/** @nudo:case "c" () */\nexport function box() { return <div>hi</div>; }\n`;
@@ -159,6 +179,112 @@ describe("Babel 配置边界：自动 JSX runtime 注入依赖", () => {
     const shape = caseAbsOf(source, file, "box");
     expect(shape).toContain('tag: "div"');
     expect(shape).toContain('props: { children: "hi" }');
+  });
+
+  it("非 JSX Babel 插件注入的 import 也纳入模块图并正常求值", () => {
+    const INJECT_HELPER_PLUGIN = `module.exports = function (api) {
+  const t = api.types;
+  return {
+    visitor: {
+      Program(path) {
+        path.node.body.unshift(
+          t.importDeclaration(
+            [t.importSpecifier(t.identifier("addOne"), t.identifier("addOne"))],
+            t.stringLiteral("fake-helper"),
+          ),
+        );
+      },
+    },
+  };
+};
+`;
+    const dir = tmpProject("nudo-babel-inject-helper-", {
+      "package.json": JSON.stringify({ name: "nudo-babel-inject-helper", type: "module" }),
+      "babel.config.json": JSON.stringify({ plugins: ["./inject-helper.cjs"] }),
+      "inject-helper.cjs": INJECT_HELPER_PLUGIN,
+      "node_modules/fake-helper/package.json": JSON.stringify({
+        name: "fake-helper",
+        version: "1.0.0",
+        type: "module",
+        main: "index.js",
+      }),
+      "node_modules/fake-helper/index.js": `export function addOne(x) { return x + 1; }\n`,
+    });
+    const file = join(dir, "app.js");
+    const source = `export function useHelper() { return addOne(41); }\n`;
+
+    const graph = evalAbsModuleGraph(source, file);
+    const run = tryRunTranspiled(source, {
+      filename: file,
+      mode: "analyze",
+      modules: graph.modules,
+    });
+    expect(run).toBeDefined();
+    expect(Object.hasOwn(graph.modules, "fake-helper")).toBe(true);
+    const result = callTranspiledExportFull(run!, "useHelper", []);
+    expect(litValue(result.result)).toEqual({ ok: true, value: 42 });
+  });
+
+  it("依赖模块转换时注入的 import 也通过同一模块图解析器装载", () => {
+    const INJECT_DEP_HELPER_PLUGIN = `module.exports = function (api) {
+  const t = api.types;
+  return {
+    visitor: {
+      Program(path, state) {
+        const filename = state.file.opts.filename || "";
+        if (!filename.endsWith("dep.js")) return;
+        path.node.body.unshift(
+          t.importDeclaration(
+            [t.importSpecifier(t.identifier("addOne"), t.identifier("addOne"))],
+            t.stringLiteral("fake-helper"),
+          ),
+        );
+      },
+    },
+  };
+};
+`;
+    const dir = tmpProject("nudo-babel-inject-dep-helper-", {
+      "package.json": JSON.stringify({ name: "nudo-babel-inject-dep-helper", type: "module" }),
+      "babel.config.json": JSON.stringify({ plugins: ["./inject-dep-helper.cjs"] }),
+      "inject-dep-helper.cjs": INJECT_DEP_HELPER_PLUGIN,
+      "dep.js": `export function useDep() { return addOne(41); }\n`,
+      "node_modules/fake-helper/package.json": JSON.stringify({
+        name: "fake-helper",
+        version: "1.0.0",
+        type: "module",
+        main: "index.js",
+      }),
+      "node_modules/fake-helper/index.js": `export function addOne(x) { return x + 1; }\n`,
+    });
+    const file = join(dir, "app.js");
+    const source = `import { useDep } from "./dep.js";\nexport function main() { return useDep(); }\n`;
+
+    const graph = evalAbsModuleGraph(source, file);
+    const run = tryRunTranspiled(source, {
+      filename: file,
+      mode: "analyze",
+      modules: graph.modules,
+    });
+    expect(run).toBeDefined();
+    const result = callTranspiledExportFull(run!, "main", []);
+    expect(litValue(result.result)).toEqual({ ok: true, value: 42 });
+
+    // 注入依赖也进入依赖模块的 localDeps/子树指纹：修改 fake-helper 后
+    // 重新组装模块图不得命中旧的依赖模块缓存。
+    const helperFile = join(dir, "node_modules/fake-helper/index.js");
+    writeTmpFile(dir, "node_modules/fake-helper/index.js", `export function addOne(x) { return x + 2; }\n`);
+    const bumped = new Date(Date.now() + 2000);
+    utimesSync(helperFile, bumped, bumped);
+    const secondGraph = evalAbsModuleGraph(source, file);
+    const secondRun = tryRunTranspiled(source, {
+      filename: file,
+      mode: "analyze",
+      modules: secondGraph.modules,
+    });
+    expect(secondRun).toBeDefined();
+    const secondResult = callTranspiledExportFull(secondRun!, "main", []);
+    expect(litValue(secondResult.result)).toEqual({ ok: true, value: 43 });
   });
 });
 

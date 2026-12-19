@@ -33,6 +33,14 @@ import { setWriteStrict, isWriteStrict, runWithWriteStrict } from "../state/runt
 
 /** Bug 82：导出表上记录本模块 strictness 的非枚举键（调用侧恢复写门口径）。 */
 const WRITE_STRICT_META = Symbol("nudo.writeStrict");
+/**
+ * 宿主模块图挂在 modules 表上的非字符串键（与 service
+ * `module-dependency-resolver.ts` 同 key）：外部工具链（Babel 等）转换后新增的
+ * 静态依赖由该回调装入当前 modules 表。使用 Symbol.for 避免泄漏到
+ * Object.keys / 字符串查表面；缺失表示当前求值没有模块图装载能力（注入依赖
+ * 必须 fail-closed）。
+ */
+const MODULE_DEPENDENCY_RESOLVER_KEY = Symbol.for("nudo.moduleDependencyResolver");
 import type { File } from "@babel/types";
 import type { Abs } from "../abs.ts";
 import type { Phi } from "../pred.ts";
@@ -933,9 +941,28 @@ function runTranspiledInner(
     compilerFilename !== undefined && compilerFilename !== opts.filename
       ? { ...transpileOptions, filename: compilerFilename }
       : transpileOptions;
+  const moduleDependencyResolverRaw =
+    opts.modules !== undefined
+      ? (opts.modules as unknown as Record<PropertyKey, unknown>)[MODULE_DEPENDENCY_RESOLVER_KEY]
+      : undefined;
+  const resolveDependencies =
+    typeof moduleDependencyResolverRaw === "function"
+      ? (deps: readonly { spec: string; mode: "import" | "require" }[]): void => {
+          (
+            moduleDependencyResolverRaw as (
+              deps: readonly { spec: string; mode: "import" | "require" }[],
+              targetModules: typeof modules,
+            ) => void
+          )(deps, modules);
+        }
+      : undefined;
   const transpiled =
-    compileWithExternalSourceCompiler(source, compileOptions, opts.rawAst) ??
-    transpileModule(source, transpileOptions);
+    compileWithExternalSourceCompiler(
+      source,
+      compileOptions,
+      opts.rawAst,
+      resolveDependencies,
+    ) ?? transpileModule(source, transpileOptions);
   let js = transpiled.code;
   const meta = transpiled.meta;
   // 算子名卫生（transpile/hygiene.ts）：转译产物在用户声明与运行时算子同名

@@ -19,6 +19,15 @@ import type { TranspileMeta, TranspileOptions } from "./transpile/types.ts";
 export type CompiledSourceUnit = {
   code: string;
   meta: TranspileMeta;
+  /**
+   * Babel 等工具转换后新增/改写出的静态依赖（不在原源码依赖集中）。
+   * core 在运行编译产物前通过宿主模块图解析器把它们装入当前 modules 表；
+   * 无解析器时必须 fail-closed（不能静默求值）。
+   */
+  injectedDependencies?: readonly {
+    spec: string;
+    mode: "import" | "require";
+  }[];
 };
 
 export type SourceCompileContext = {
@@ -33,6 +42,17 @@ export type SourceCompileContext = {
    * 缺省 ⇒ 编译器自行 parse 源码（无 Babel 配置路径的现有行为）。
    */
   rawAst?: File;
+  /**
+   * 宿主模块图提供的依赖解析回调：把转换后新增的静态依赖（如 Babel
+   * 注入的 JSX runtime / helper）装入当前求值使用的 modules 表。
+   * 缺省 ⇒ 外部编译器必须对注入依赖 fail-closed。
+   */
+  resolveDependencies?: (
+    deps: readonly {
+      spec: string;
+      mode: "import" | "require";
+    }[],
+  ) => void;
 };
 
 export type SourceCompiler = (ctx: SourceCompileContext) => CompiledSourceUnit | undefined;
@@ -54,10 +74,12 @@ export function compileWithExternalSourceCompiler(
   source: string,
   options: TranspileOptions,
   rawAst?: File,
+  resolveDependencies?: SourceCompileContext["resolveDependencies"],
 ): CompiledSourceUnit | undefined {
   return sourceCompiler?.({
     source,
     options,
     ...(rawAst !== undefined ? { rawAst } : {}),
+    ...(resolveDependencies !== undefined ? { resolveDependencies } : {}),
   });
 }

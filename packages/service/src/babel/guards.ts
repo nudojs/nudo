@@ -15,6 +15,7 @@
 import { isExpression, isStatement, type Node, type Program } from "@babel/types";
 import { foldStaticStringExpr } from "@nudojs/core";
 import type { TranspileOptions } from "@nudojs/core";
+import type { DependencySpecEntry } from "@nudojs/core/internal";
 
 export type BabelSourceFacts = {
   /** 原源码中运行期 ESM 声明数（import/export，不含 type-only）。 */
@@ -139,29 +140,31 @@ function countRuntimeEsmDeclarations(program: Program): number {
   return count;
 }
 
-function collectTopLevelModuleSpecs(program: Program, out: Set<string>): void {
+type DependencySink = (spec: string, mode: DependencySpecEntry["mode"]) => void;
+
+function collectTopLevelModuleSpecs(program: Program, out: DependencySink): void {
   const body = (program as unknown as { body?: unknown[] }).body ?? [];
   for (const raw of body) {
     if (!raw || typeof raw !== "object") continue;
     const stmt = raw as LooseNode;
     if (stmt.type === "ImportDeclaration" && isRuntimeImportDeclaration(stmt)) {
       const spec = stmt.source?.value;
-      if (typeof spec === "string") out.add(spec);
+      if (typeof spec === "string") out(spec, "import");
       continue;
     }
     if (stmt.type === "ExportNamedDeclaration" && isRuntimeExportNamedDeclaration(stmt)) {
       const spec = stmt.source?.value;
-      if (typeof spec === "string") out.add(spec);
+      if (typeof spec === "string") out(spec, "import");
       continue;
     }
     if (stmt.type === "ExportAllDeclaration" && stmt.exportKind !== "type") {
       const spec = stmt.source?.value;
-      if (typeof spec === "string") out.add(spec);
+      if (typeof spec === "string") out(spec, "import");
     }
   }
 }
 
-function collectRequireSpec(node: Node, out: Set<string>): void {
+function collectRequireSpec(node: Node, out: DependencySink): void {
   if (node.type !== "CallExpression") return;
   const call = node as unknown as LooseNode;
   const callee = call.callee as LooseNode | undefined;
@@ -184,7 +187,7 @@ function collectRequireSpec(node: Node, out: Set<string>): void {
   }
   if (!isRequire) return;
   const spec = foldStaticStringExpr(call.arguments?.[0] as never);
-  if (spec !== undefined) out.add(spec);
+  if (spec !== undefined) out(spec, "require");
 }
 
 function hasImportMetaProperty(node: Node): boolean {
@@ -205,12 +208,12 @@ export function collectOriginalProgramFacts(
 ): BabelSourceFacts {
   const runtimeEsmDecls = countRuntimeEsmDeclarations(program);
   const dependencySpecs = new Set<string>();
-  collectTopLevelModuleSpecs(program, dependencySpecs);
+  collectTopLevelModuleSpecs(program, (spec) => dependencySpecs.add(spec));
   let hasImportMeta = false;
   if (source.includes("require") || source.includes("import.meta")) {
     walkAst(program, (node) => {
       if (hasImportMetaProperty(node)) hasImportMeta = true;
-      collectRequireSpec(node, dependencySpecs);
+      collectRequireSpec(node, (spec) => dependencySpecs.add(spec));
     });
   }
   return { runtimeEsmDecls, hasImportMeta, dependencySpecs };
@@ -267,7 +270,7 @@ export function assertTransformedProgramCompatible(
   source: string,
   options: TranspileOptions,
   facts: BabelSourceFactsHolder,
-): void {
+): { injectedDependencies: DependencySpecEntry[] } {
   if (!facts.collected) {
     throw new Error(
       "nudo Babel integration: original source facts were not collected before transform (fail-closed)",
@@ -332,13 +335,21 @@ export function assertTransformedProgramCompatible(
     pushMap(opaqueByEnd, String(check.end), check);
   }
 
-  const finalDependencySpecs = new Set<string>();
-  collectTopLevelModuleSpecs(program, finalDependencySpecs);
+  const injectedDependencies: DependencySpecEntry[] = [];
+  const seenInjected = new Set<string>();
+  const recordFinalDependency: DependencySink = (spec, mode) => {
+    if (facts.dependencySpecs.has(spec)) return;
+    const key = `${mode}\u0000${spec}`;
+    if (seenInjected.has(key)) return;
+    seenInjected.add(key);
+    injectedDependencies.push({ spec, mode });
+  };
+  collectTopLevelModuleSpecs(program, recordFinalDependency);
   let finalHasImportMeta = false;
 
   walkAst(program, (node) => {
     if (hasImportMetaProperty(node)) finalHasImportMeta = true;
-    collectRequireSpec(node, finalDependencySpecs);
+    collectRequireSpec(node, recordFinalDependency);
     if (!directivesOn) return;
     const start = (node as unknown as { start?: unknown }).start;
     const end = (node as unknown as { end?: unknown }).end;
@@ -414,14 +425,5 @@ export function assertTransformedProgramCompatible(
     );
   }
 
-  const injected = [...finalDependencySpecs]
-    .filter((spec) => !facts.dependencySpecs.has(spec))
-    .sort();
-  if (injected.length > 0) {
-    throw new Error(
-      `nudo Babel integration: Babel configuration introduced module dependency(s) ${injected
-        .map((spec) => JSON.stringify(spec))
-        .join(", ")} that are not imported by the original source. nudo's module graph and dependency fingerprints are built from source imports, so these dependencies cannot be evaluated (fail-closed). Import them explicitly in the source or disable the transform that injects them.`,
-    );
-  }
+  return { injectedDependencies };
 }

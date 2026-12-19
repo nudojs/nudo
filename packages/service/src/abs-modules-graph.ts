@@ -45,6 +45,7 @@ import {
   prepareSharedSourceAst,
   runWithSharedSourceAstScope,
 } from "./analysis-source-ast.ts";
+import { setModuleDependencyResolver } from "./module-dependency-resolver.ts";
 
 /**
  * 模块 AST 的**源面严格性**（原生 strict mode code 判据）：
@@ -167,9 +168,16 @@ function packageJsMaxChars(): number {
   return Number.isFinite(n) && n >= 0 ? n : DEFAULT_PACKAGE_JS_MAX_CHARS;
 }
 
+type ModuleSpecLoadOutcome =
+  | { kind: "loaded"; exports: AbsModuleExports }
+  | { kind: "missing" }
+  | { kind: "skipped" };
+
 /** 把当前文件的全部 import（相对 + 裸包）编成 modules 表。
  * localDepsOut（可选）：收集本文件 evalDep 过的解析路径（stablePathKey 形态，
- * 相对依赖 + 裸包入口 JS）——供调用方组合子树内容指纹（DESIGN-002）。 */
+ * 相对依赖 + 裸包入口 JS）——供调用方组合子树内容指纹（DESIGN-002）。
+ * 转换后新增依赖（Babel 注入的 JSX runtime / helper / 任意插件 import·require）
+ * 由挂在 modules 表上的 resolver 按同一 loader/缓存/深度/issue 口径装载。 */
 function buildModulesForFile(
   source: string,
   fromFile: string,
@@ -189,70 +197,100 @@ function buildModulesForFile(
   ast?: (filename?: string) => File,
 ): Record<string, AbsModuleExports> {
   const modules: Record<string, AbsModuleExports> = {};
-  for (const { spec, mode } of importSpecs(source, fromFile, ast)) {
+  const resolveSpec = (
+    spec: string,
+    mode: DependencySpecEntry["mode"],
+  ): ModuleSpecLoadOutcome => {
     if (spec.startsWith(".") || spec.startsWith("/")) {
       const childPath = resolveRel(spec, fromFile);
       if (!childPath) {
         onIssue("missing", spec, `Module file not found for '${spec}' (from ${moduleLabel(fromFile)}); tried: ${moduleResolveCandidates(spec, fromFile).join(", ")}`);
-        continue;
+        return { kind: "missing" };
       }
-      modules[spec] = evalDep(childPath, spec, fromFile, depth + 1);
+      const exports = evalDep(childPath, spec, fromFile, depth + 1);
       localDepsOut?.push(stablePathKey(childPath));
-    } else if (!spec.startsWith("node:")) {
-      // A3：优先执行包入口 JS（ms/debug 等纯 JS 包返回面可折叠）；无入口 / **求值抛出**
-      // / **超体积预算**（`evalDep` 内部按 `pkgJsDepth` + `packageJsMaxChars` 跳过）再
-      // harvest stub。包 JS = 发行产物：顶层副作用可能引用宿主缺失的全局
-      // （`self` / `window`），那是**这个包**的装载失败，不是被分析文件的——回落
-      // 声明面继续分析（BUG-072 的 fail-closed 只在两处都没有信息时保留）。
-      // 消费形态透传（Bug 238）：require 消费方必须拿到 `require` 条件构建。
-      const resolved = resolveNpmJsEntryDetailed(spec, dirname(fromFile), mode);
-      if (resolved.exportsUnresolved) {
-        onIssue(
-          "exports-unresolved",
-          spec,
-          `package.json exports declared but '${spec}' did not resolve (from ${moduleLabel(fromFile)}); falling back to harvest`,
+      return { kind: "loaded", exports };
+    }
+    if (spec.startsWith("node:")) return { kind: "skipped" };
+    // A3：优先执行包入口 JS（ms/debug 等纯 JS 包返回面可折叠）；无入口 / **求值抛出**
+    // / **超体积预算**（`evalDep` 内部按 `pkgJsDepth` + `packageJsMaxChars` 跳过）再
+    // harvest stub。包 JS = 发行产物：顶层副作用可能引用宿主缺失的全局
+    // （`self` / `window`），那是**这个包**的装载失败，不是被分析文件的——回落
+    // 声明面继续分析（BUG-072 的 fail-closed 只在两处都没有信息时保留）。
+    // 消费形态透传（Bug 238）：require 消费方必须拿到 `require` 条件构建。
+    const resolved = resolveNpmJsEntryDetailed(spec, dirname(fromFile), mode);
+    if (resolved.exportsUnresolved) {
+      onIssue(
+        "exports-unresolved",
+        spec,
+        `package.json exports declared but '${spec}' did not resolve (from ${moduleLabel(fromFile)}); falling back to harvest`,
+      );
+    }
+    let thrown: unknown;
+    if (resolved.path) {
+      const attempt = evalPkg(resolved.path, spec, fromFile, depth + 1);
+      localDepsOut?.push(stablePathKey(resolved.path));
+      let executed = attempt.exports;
+      if (
+        executed &&
+        executed.cjsMain &&
+        Object.keys(executed.named ?? {}).length === 0
+      ) {
+        // CJS 包入口 `module.exports = require(...)` / `export = React` 的
+        // 执行面只拿到 default；声明面的具名成员（如 react 的 useState）
+        // 对 ESM named import 同样合法（TS/Node CJS 互操作），合并回来。
+        const declared = bareSpecToAbsModules(spec, fromFile);
+        const declaredNamed = declared?.named ?? {};
+        const extra: Record<string, Abs> = {};
+        for (const [k, v] of Object.entries(declaredNamed)) {
+          if (k !== "default") extra[k] = v;
+        }
+        if (Object.keys(extra).length > 0) {
+          executed = { ...executed, named: { ...extra, ...executed.named } };
+        }
+      }
+      if (executed && (executed.default !== undefined || Object.keys(executed.named ?? {}).length > 0)) {
+        return { kind: "loaded", exports: executed };
+      }
+      thrown = attempt.thrown;
+    }
+    const bare = bareSpecToAbsModules(spec, fromFile);
+    if (bare) return { kind: "loaded", exports: bare };
+    if (thrown !== undefined) {
+      // 求值抛出且没有声明面回落 ⇒ 该包无信息 ⇒ 保留 fail-closed（BUG-072）：
+      // 不静默判绿。仍然只影响「这个包的导出表」，不是整文件网关失败以外的语义。
+      noteEvalFallback(thrown, "module", { loadFailure: true });
+    }
+    // 裸包 harvest 失败 ≠ 文件缺失（可能是未覆盖的包形态），不报 missing
+    return { kind: "missing" };
+  };
+
+  const resolvedOutcomes = new Map<string, ModuleSpecLoadOutcome>();
+  for (const { spec, mode } of importSpecs(source, fromFile, ast)) {
+    const outcome = resolveSpec(spec, mode);
+    resolvedOutcomes.set(spec, outcome);
+    if (outcome.kind === "loaded") modules[spec] = outcome.exports;
+  }
+
+  setModuleDependencyResolver(modules, (deps, targetModules) => {
+    for (const { spec, mode } of deps) {
+      if (spec.startsWith("node:")) continue;
+      if (Object.prototype.hasOwnProperty.call(targetModules, spec)) continue;
+      let outcome = resolvedOutcomes.get(spec);
+      if (outcome === undefined) {
+        outcome = resolveSpec(spec, mode);
+        resolvedOutcomes.set(spec, outcome);
+      }
+      if (outcome.kind === "loaded") {
+        targetModules[spec] = outcome.exports;
+      } else if (outcome.kind === "missing") {
+        throw new Error(
+          `nudo module graph: transformed dependency ${JSON.stringify(spec)} could not be resolved from ${moduleLabel(fromFile)} (fail-closed)`,
         );
       }
-      let thrown: unknown;
-      if (resolved.path) {
-        const attempt = evalPkg(resolved.path, spec, fromFile, depth + 1);
-        localDepsOut?.push(stablePathKey(resolved.path));
-        let executed = attempt.exports;
-        if (
-          executed &&
-          executed.cjsMain &&
-          Object.keys(executed.named ?? {}).length === 0
-        ) {
-          // CJS 包入口 `module.exports = require(...)` / `export = React` 的
-          // 执行面只拿到 default；声明面的具名成员（如 react 的 useState）
-          // 对 ESM named import 同样合法（TS/Node CJS 互操作），合并回来。
-          const declared = bareSpecToAbsModules(spec, fromFile);
-          const declaredNamed = declared?.named ?? {};
-          const extra: Record<string, Abs> = {};
-          for (const [k, v] of Object.entries(declaredNamed)) {
-            if (k !== "default") extra[k] = v;
-          }
-          if (Object.keys(extra).length > 0) {
-            executed = { ...executed, named: { ...extra, ...executed.named } };
-          }
-        }
-        if (executed && (executed.default !== undefined || Object.keys(executed.named ?? {}).length > 0)) {
-          modules[spec] = executed;
-          continue;
-        }
-        thrown = attempt.thrown;
-      }
-      const bare = bareSpecToAbsModules(spec, fromFile);
-      if (bare) {
-        modules[spec] = bare;
-      } else if (thrown !== undefined) {
-        // 求值抛出且没有声明面回落 ⇒ 该包无信息 ⇒ 保留 fail-closed（BUG-072）：
-        // 不静默判绿。仍然只影响「这个包的导出表」，不是整文件网关失败以外的语义。
-        noteEvalFallback(thrown, "module", { loadFailure: true });
-      }
-      // 裸包 harvest 失败 ≠ 文件缺失（可能是未覆盖的包形态），不报 missing
     }
-  }
+  });
+
   void maxDepth;
   return modules;
 }

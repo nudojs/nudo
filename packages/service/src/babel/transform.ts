@@ -21,6 +21,7 @@ import {
   setSourceCompiler,
   transpileFileWithMeta,
   type CompiledSourceUnit,
+  type DependencySpecEntry,
   type SourceCompileContext,
   type TranspileMeta,
 } from "@nudojs/core/internal";
@@ -32,13 +33,14 @@ import {
   type BabelSourceFactsHolder,
 } from "./guards.ts";
 
-const NUDO_BABEL_ABI = 1;
+const NUDO_BABEL_ABI = 2;
 const MAX_COMPILED_UNITS = 512;
 
 type NudoBabelMetadata = {
   abi: number;
   code: string;
   meta: TranspileMeta;
+  injectedDependencies: DependencySpecEntry[];
 };
 
 const compiledCache = new BoundedLruMap<CompiledSourceUnit>(MAX_COMPILED_UNITS);
@@ -95,15 +97,18 @@ function createNudoBabelPlugin(
       if (!ast) {
         throw new Error("nudo Babel plugin: transformed Babel file has no AST");
       }
-      // 保守边界（ESM→CJS / Babel 注入依赖 / 行内指令失配）：违例直接抛错，
-      // 沿用模块装载失败 fail-closed 与现有回落观测通道。
-      assertTransformedProgramCompatible(ast, source, options, facts);
+      // 保守边界（ESM→CJS / 行内指令失配）：违例直接抛错，沿用模块装载失败
+      // fail-closed 与现有回落观测通道。转换后新增的模块依赖（JSX runtime、
+      // helper、自定义插件注入 import/require 等）不从源码导入表猜：由
+      // compileWithBabel 交给宿主模块图解析器装载，并在无解析器时 fail-closed。
+      const compatible = assertTransformedProgramCompatible(ast, source, options, facts);
       const compiled = transpileFileWithMeta(ast as File, options);
       const metadata = file.metadata;
       const unit: NudoBabelMetadata = {
         abi: NUDO_BABEL_ABI,
         code: compiled.code,
         meta: compiled.meta,
+        injectedDependencies: compatible.injectedDependencies,
       };
       metadata.nudo = unit;
     },
@@ -122,7 +127,51 @@ function readNudoMetadata(metadata: Record<string, unknown> | undefined): Compil
       `nudo Babel plugin did not emit a valid compiled unit (expected internal ABI ${NUDO_BABEL_ABI})`,
     );
   }
-  return { code: unit.code, meta: unit.meta };
+  const injected = unit.injectedDependencies;
+  if (
+    !Array.isArray(injected) ||
+    injected.some(
+      (d) =>
+        d === null ||
+        typeof d !== "object" ||
+        typeof d.spec !== "string" ||
+        (d.mode !== "import" && d.mode !== "require"),
+    )
+  ) {
+    throw new Error(
+      `nudo Babel plugin emitted invalid injected dependency metadata (expected internal ABI ${NUDO_BABEL_ABI})`,
+    );
+  }
+  return {
+    code: unit.code,
+    meta: unit.meta,
+    injectedDependencies: injected,
+  };
+}
+
+/**
+ * 转换后新增依赖必须在本轮求值前由宿主模块图装载。
+ *
+ * 无解析器（直接 `runTranspiled` 且未提供带解析器的 modules 表）时保持
+ * fail-closed，不能静默把新增 import/require 解析成 unknown；有解析器时
+ * 即使编译缓存命中也要把依赖装入**当前**调用方 modules 表（不同入口/宿主
+ * 的模块表可能不同）。
+ */
+function ensureInjectedDependenciesLoaded(
+  unit: CompiledSourceUnit,
+  resolveDependencies: SourceCompileContext["resolveDependencies"],
+): void {
+  const injected = unit.injectedDependencies;
+  if (injected === undefined || injected.length === 0) return;
+  if (resolveDependencies === undefined) {
+    const specs = [...new Set(injected.map((d) => d.spec))].sort();
+    throw new Error(
+      `nudo Babel integration: Babel configuration introduced module dependency(s) ${specs
+        .map((spec) => JSON.stringify(spec))
+        .join(", ")} that are not imported by the original source, and no module dependency resolver is available for this evaluation (fail-closed).`,
+    );
+  }
+  resolveDependencies(injected);
 }
 
 function sortedSet(set: ReadonlySet<string> | undefined): string {
@@ -187,6 +236,7 @@ export function compileWithBabel({
   source,
   options,
   rawAst,
+  resolveDependencies,
 }: SourceCompileContext): CompiledSourceUnit | undefined {
   if (!options.filename) return undefined;
   const filename = resolve(options.filename);
@@ -196,7 +246,10 @@ export function compileWithBabel({
   const cacheKey = compileCacheKey(source, options, config.fingerprint);
   if (cacheKey !== undefined) {
     const hit = compiledCache.get(cacheKey);
-    if (hit !== undefined) return hit;
+    if (hit !== undefined) {
+      ensureInjectedDependenciesLoaded(hit, resolveDependencies);
+      return hit;
+    }
   }
 
   const partialOptions = config.partial.options;
@@ -230,6 +283,7 @@ export function compileWithBabel({
     return undefined;
   }
   const compiled = readNudoMetadata(result.metadata);
+  ensureInjectedDependenciesLoaded(compiled, resolveDependencies);
   if (cacheKey !== undefined) compiledCache.set(cacheKey, compiled);
   return compiled;
 }
