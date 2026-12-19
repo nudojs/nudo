@@ -22,7 +22,7 @@ import { evalAbsModuleGraph, type AbsGraphOptions, type AbsModuleLoadIssue } fro
 import { applyMockModuleDirectives, applyMockModuleDirectivesFromSource } from "./mock-module.ts";
 import { mockScopeSelected, type FromMockError } from "./mock-abs.ts";
 import { defaultLoadModule, type LoadModule } from "./load-module.ts";
-import { sharedSourceAstFor } from "./analysis-source-ast.ts";
+import { runWithSharedSourceAstScope, sharedSourceAstFor } from "./analysis-source-ast.ts";
 import { collectEvalReplacementsFromProgram } from "./eval-injection.ts";
 import { cjsObjectExportMemberNames } from "./analyzer-ast.ts";
 import { applyPureMarkers, pureFnNamesOfAst } from "./eval-pure.ts";
@@ -271,7 +271,9 @@ export function tryRunEval(
 ): EvalRunResult | undefined {
   // collector 作用域（幂等）：本入口安装 collector，先开作用域再装才能隔离；
   // 嵌套（checkSource / 宿主外层已开）零开销复用外层 store。
-  return runWithCollectorScope(() => {
+  // 同一同步执行内共享 raw/prepared AST 作用域：模块图预转换的根 AST 与
+  // Babel 共享 raw AST 可被后续根 runTranspiled 直接复用（不二次 parse/transform）。
+  return runWithSharedSourceAstScope(() => runWithCollectorScope(() => {
     const mode = opts.mode ?? "analyze";
     // env 维度 = 名字 + 项目级 path env 的**内容**（Bug 501：env 文件改了
     // 类型必须跟着变——只编码名字会让 memo 命中陈旧导出表）
@@ -472,7 +474,7 @@ export function tryRunEval(
       }
     }
     return out ?? undefined;
-  });
+  }));
 }
 
 /**

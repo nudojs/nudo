@@ -1,63 +1,77 @@
 /**
- * Babel 隐式插件集成（service 内部；不发独立包、不对外暴露插件 API）。
+ * Babel 隐式集成（service 内部；不发独立包、不对外暴露插件 API）。
  *
- * 流程：`getBabelConfigState(filename)` 读取项目 Babel 配置 → 调 Babel SDK
- * （`ast: true`, `code: false`）：有共享原源码 AST 时用 `transformFromAstSync`
- * 直接消费（跳过 Babel 二次 parse），否则 `transformSync`；隐式追加 nudo 内部
- * 插件 → 插件在 `post(file)` 里用项目配置转换后的 AST 调 core
- * `transpileFileWithMeta` 直接产出求值代码 `{ code, meta }`，写入
- * `file.metadata.nudo`。
+ * 阶段拆成两步，但都由 nudo 调用同一个项目 Babel 配置完成：
+ * 1. `prepareBabelModule`：在**模块图依赖扫描前**用 Babel SDK
+ *    （`ast: true`, `code: false`）一次转换源文件，产出转换后 AST、原源码事实
+ *    和最终静态依赖表；有共享 raw AST 时用 `transformFromAstSync` 跳过 Babel
+ *    二次 parse（否则 `transformSync`）。隐式追加的原源码事实插件排在最前；
+ *    用户插件删除/改写的 import（如 `import "./style.css"`）直接反映在最终
+ *    依赖表中，不会留在模块图里。
+ * 2. `compileWithBabel`：对该转换后 AST 做边界检查并调 core
+ *    `transpileFileWithMeta` 发射求值代码；同一分析作用域内的 prepared AST
+ *    直接复用，不再次 Babel transform。转换后新增依赖仍交给宿主模块图解析器
+ *    （无解析器时 fail-closed）。
  *
- * 这样 Babel 负责一次 parse / 用户语法转换，nudo 不再二次 parse，也不把
- * Babel 生成的 JS 文本再交给 nudo parser。配置发现/缓存见 `config.ts`。
+ * 配置发现/缓存见 `config.ts`：配置、本地插件/预设模块或环境变化会改变
+ * `configFingerprint`，从而同时失效 prepared/compiled 缓存与模块图缓存。
  */
 import { resolve } from "node:path";
-import type { BabelFile, PluginObj, TransformOptions } from "@babel/core";
+import type { PluginObj, TransformOptions } from "@babel/core";
 import type { File, Program } from "@babel/types";
 import type { TranspileOptions } from "@nudojs/core";
 import {
   BoundedLruMap,
+  collectDependencySpecsWithMode,
+  getSourceCompiler,
   hashSource,
   setSourceCompiler,
   transpileFileWithMeta,
   type CompiledSourceUnit,
   type DependencySpecEntry,
   type SourceCompileContext,
-  type TranspileMeta,
 } from "@nudojs/core/internal";
-import { getBabelCore } from "./core.ts";
+import type { BabelConfigState } from "./config.ts";
 import { clearBabelConfigCache, getBabelConfigState } from "./config.ts";
+import { getBabelCore } from "./core.ts";
 import {
   assertTransformedProgramCompatible,
   collectOriginalProgramFacts,
   type BabelSourceFactsHolder,
 } from "./guards.ts";
+import {
+  preparedBabelTransformFor,
+  type PreparedBabelTransform,
+} from "../analysis-source-ast.ts";
 
-const NUDO_BABEL_ABI = 2;
+const BABEL_INTEGRATION_VERSION = 3;
 const MAX_COMPILED_UNITS = 512;
-
-type NudoBabelMetadata = {
-  abi: number;
-  code: string;
-  meta: TranspileMeta;
-  injectedDependencies: DependencySpecEntry[];
-};
+const MAX_PREPARED_TRANSFORMS = 256;
 
 const compiledCache = new BoundedLruMap<CompiledSourceUnit>(MAX_COMPILED_UNITS);
+/**
+ * 转换后 AST + 最终依赖表的跨分析复用层：WeakRef 值，内存压力下由 GC 回收；
+ * 强引用只由当前分析作用域 / 求值调用链持有。命中时依赖扫描与图后处理共享
+ * 同一棵转换后树；回收后下次按同一源码/config 重新转换，保持 AST/依赖一致。
+ */
+const preparedTransformCache = new BoundedLruMap<WeakRef<PreparedBabelTransform>>(
+  MAX_PREPARED_TRANSFORMS,
+);
 
-/** 清空 Babel 编译缓存与配置缓存（测试隔离 / 宿主 watch 配置变更）。 */
+/** 清空 Babel 编译/转换/配置缓存（测试隔离 / 宿主 watch 配置变更）。 */
 export function clearBabelTransformCache(): void {
   compiledCache.clear();
+  preparedTransformCache.clear();
   clearBabelConfigCache();
 }
 
-/** 方便测试/诊断观察当前缓存大小（不暴露为产品 API）。 */
+/** 方便测试/诊断观察当前编译单元缓存大小（不暴露为产品 API）。 */
 export function getBabelTransformCacheSize(): number {
   return compiledCache.size;
 }
 
 /**
- * nudo 内部 Babel 插件（第一顺位）：在用户插件 / preset 做任何转换前记录
+ * nudo 隐式源码事实插件（第一顺位）：在用户插件 / preset 做任何转换前记录
  * 原源码事实（运行期 ESM 声明数、静态依赖说明符、import.meta）。必须排在
  * 最前面，否则用户插件改写模块语法后采集不到原始形态。
  */
@@ -78,75 +92,128 @@ function createSourceFactsPlugin(source: string, facts: BabelSourceFactsHolder):
   });
 }
 
-/**
- * nudo 内部 Babel 插件：不导出为公共 API。
- *
- * 在 Babel 的 `post` 阶段运行时，用户配置里的 presets/plugins（TS、JSX、
- * decorators…）已经完成转换；此时直接消费最终 AST，把 nudo 发射结果写进
- * `file.metadata.nudo`。`code: false` 让 Babel 不生成普通 JS 文本。
- */
-function createNudoBabelPlugin(
-  options: TranspileOptions,
-  source: string,
-  facts: BabelSourceFactsHolder,
-): () => PluginObj {
-  return () => ({
-    name: "nudo-internal-emit",
-    post(file: BabelFile) {
-      const ast = file.ast;
-      if (!ast) {
-        throw new Error("nudo Babel plugin: transformed Babel file has no AST");
-      }
-      // 保守边界（ESM→CJS / 行内指令失配）：违例直接抛错，沿用模块装载失败
-      // fail-closed 与现有回落观测通道。转换后新增的模块依赖（JSX runtime、
-      // helper、自定义插件注入 import/require 等）不从源码导入表猜：由
-      // compileWithBabel 交给宿主模块图解析器装载，并在无解析器时 fail-closed。
-      const compatible = assertTransformedProgramCompatible(ast, source, options, facts);
-      const compiled = transpileFileWithMeta(ast as File, options);
-      const metadata = file.metadata;
-      const unit: NudoBabelMetadata = {
-        abi: NUDO_BABEL_ABI,
-        code: compiled.code,
-        meta: compiled.meta,
-        injectedDependencies: compatible.injectedDependencies,
-      };
-      metadata.nudo = unit;
-    },
-  });
+function readPreparedTransform(
+  key: string,
+): PreparedBabelTransform | undefined {
+  const ref = preparedTransformCache.get(key);
+  if (ref === undefined) return undefined;
+  const transform = ref.deref();
+  if (transform === undefined) {
+    preparedTransformCache.delete(key);
+    return undefined;
+  }
+  return transform;
 }
 
-function readNudoMetadata(metadata: Record<string, unknown> | undefined): CompiledSourceUnit {
-  const unit = metadata?.nudo as NudoBabelMetadata | undefined;
-  if (
-    unit === undefined ||
-    unit.abi !== NUDO_BABEL_ABI ||
-    typeof unit.code !== "string" ||
-    unit.meta === undefined
-  ) {
-    throw new Error(
-      `nudo Babel plugin did not emit a valid compiled unit (expected internal ABI ${NUDO_BABEL_ABI})`,
-    );
+function cachePreparedTransform(key: string, transform: PreparedBabelTransform): void {
+  preparedTransformCache.set(key, new WeakRef(transform));
+}
+
+/** prepared/依赖表缓存键（与编译选项无关：同一 Babel 转换结果可服务不同 nudo 选项）。 */
+function preparedCacheKey(
+  source: string,
+  filename: string,
+  configFingerprint: string,
+): string {
+  return [
+    `babel-prepared-v${BABEL_INTEGRATION_VERSION}`,
+    `config=${configFingerprint}`,
+    `filename=${filename}`,
+    `sourceHash=${hashSource(source)}:${source.length}`,
+  ].join("\u0000");
+}
+
+function transformWithBabel(
+  source: string,
+  filename: string,
+  config: BabelConfigState,
+  rawAst: File | undefined,
+): PreparedBabelTransform | undefined {
+  const partialOptions = config.partial.options;
+  const existingPlugins = partialOptions.plugins ?? [];
+  const sourceFacts: BabelSourceFactsHolder = {
+    collected: false,
+    runtimeEsmDecls: 0,
+    runtimeEsmImports: 0,
+    runtimeEsmExports: 0,
+    hasImportMeta: false,
+    dependencySpecs: new Set(),
+    requireCounts: new Map(),
+  };
+  const transformOptions: TransformOptions = {
+    ...partialOptions,
+    filename,
+    // 未由用户配置指定时与 Babel 默认的 module 区分：CJS 源码应在脚本语义下
+    // 解析，ESM 源仍由 import/export 自动判为 module（与 nudo 自身源类型
+    // 规则一致，避免 `.cjs` 合法顶层语法被 module 语法规则误拒）。
+    sourceType: partialOptions.sourceType ?? "unambiguous",
+    ast: true,
+    code: false,
+    sourceMaps: false,
+    plugins: [createSourceFactsPlugin(source, sourceFacts), ...existingPlugins],
+  };
+  const result = rawAst
+    ? getBabelCore().transformFromAstSync(rawAst, source, transformOptions)
+    : getBabelCore().transformSync(source, transformOptions);
+  if (result === null) return undefined;
+  const file = result.ast as File | null | undefined;
+  if (file === null || file === undefined || file.type !== "File" || !file.program) {
+    throw new Error("nudo Babel integration: transform did not produce a Babel File AST");
   }
-  const injected = unit.injectedDependencies;
-  if (
-    !Array.isArray(injected) ||
-    injected.some(
-      (d) =>
-        d === null ||
-        typeof d !== "object" ||
-        typeof d.spec !== "string" ||
-        (d.mode !== "import" && d.mode !== "require"),
-    )
-  ) {
+  if (!sourceFacts.collected) {
     throw new Error(
-      `nudo Babel plugin emitted invalid injected dependency metadata (expected internal ABI ${NUDO_BABEL_ABI})`,
+      "nudo Babel integration: original source facts were not collected before transform (fail-closed)",
     );
   }
   return {
-    code: unit.code,
-    meta: unit.meta,
-    injectedDependencies: injected,
+    source,
+    filename,
+    configFingerprint: config.fingerprint,
+    ast: file,
+    facts: sourceFacts,
+    dependencies: collectDependencySpecsWithMode(file),
   };
+}
+
+export type BabelPreparedModule = {
+  /** 转换后 AST（模块图依赖扫描与后续 nudo 发射/后处理共用）。 */
+  transform: PreparedBabelTransform;
+  /** 转换后 AST 的最终静态依赖（模块图据此扫描，已反映被删除/改写的 import）。 */
+  dependencies: readonly DependencySpecEntry[];
+};
+
+/**
+ * 模块图预扫描入口：在依赖扫描前用项目 Babel 配置转换源码并返回最终依赖表。
+ *
+ * - 无适用 Babel 配置 / Babel 忽略该文件 → undefined（调用方走原有源码依赖扫描）；
+ * - 转换失败 → 抛错（模块图调用方自行决定是否回退原依赖，编译期仍会按既有
+ *   fail-closed 报告同一错误）；
+ * - 转换成功 → 转换后 AST 记入弱缓存（JIT 生命周期），依赖表记入强缓存；
+ *   同一分析作用域后续的 nudo 发射可直接复用该 AST。
+ */
+export function prepareBabelModule(
+  source: string,
+  filename: string,
+  rawAst?: File,
+  configState?: BabelConfigState | null,
+): BabelPreparedModule | undefined {
+  const resolved = resolve(filename);
+  const config = configState === undefined ? getBabelConfigState(resolved) : configState;
+  if (config === null) return undefined;
+  const key = preparedCacheKey(source, resolved, config.fingerprint);
+  const cachedTransform = readPreparedTransform(key);
+  if (cachedTransform !== undefined) {
+    return { transform: cachedTransform, dependencies: cachedTransform.dependencies };
+  }
+  const prepared = transformWithBabel(source, resolved, config, rawAst);
+  if (prepared === undefined) return undefined;
+  cachePreparedTransform(key, prepared);
+  return { transform: prepared, dependencies: prepared.dependencies };
+}
+
+/** 当前生效的源编译器是否就是 Babel 集成（宿主测试替换编译器时不走预转换）。 */
+export function isBabelTransformActive(): boolean {
+  return getSourceCompiler() === compileWithBabel;
 }
 
 /**
@@ -201,7 +268,7 @@ function compileCacheKey(
     return undefined;
   }
   const parts = [
-    `abi=${NUDO_BABEL_ABI}`,
+    `v=${BABEL_INTEGRATION_VERSION}`,
     `config=${configFingerprint}`,
     `filename=${opts.filename ?? ""}`,
     `sourceHash=${hashSource(source)}:${source.length}`,
@@ -226,7 +293,7 @@ function compileCacheKey(
 }
 
 /**
- * 用项目 Babel 配置 + 隐式 nudo 插件编译一个源文件。
+ * 用项目 Babel 配置 + 隐式内部集成编译一个源文件。
  *
  * - 未发现适用 Babel 配置 → 返回 undefined（调用方走原有 nudo 路径）；
  * - Babel 配置存在但转换/插件失败 → 抛错（保持模块失败/fail-closed 语义）；
@@ -252,40 +319,32 @@ export function compileWithBabel({
     }
   }
 
-  const partialOptions = config.partial.options;
-  const existingPlugins = partialOptions.plugins ?? [];
-  const sourceFacts: BabelSourceFactsHolder = {
-    collected: false,
-    runtimeEsmDecls: 0,
-    hasImportMeta: false,
-    dependencySpecs: new Set(),
-  };
-  const transformOptions: TransformOptions = {
-    ...partialOptions,
-    filename,
-    // 未由用户配置指定时与 Babel 默认的 module 区分：CJS 源码应在脚本语义下
-    // 解析，ESM 源仍由 import/export 自动判为 module（与 nudo 自身源类型
-    // 规则一致，避免 `.cjs` 合法顶层语法被 module 语法规则误拒）。
-    sourceType: partialOptions.sourceType ?? "unambiguous",
-    ast: true,
-    code: false,
-    sourceMaps: false,
-    plugins: [
-      createSourceFactsPlugin(source, sourceFacts),
-      ...existingPlugins,
-      createNudoBabelPlugin(options, source, sourceFacts),
-    ],
-  };
-  const result = rawAst
-    ? getBabelCore().transformFromAstSync(rawAst, source, transformOptions)
-    : getBabelCore().transformSync(source, transformOptions);
-  if (result === null) {
-    return undefined;
+  let prepared = preparedBabelTransformFor(source, filename, config.fingerprint);
+  if (prepared === undefined) {
+    const prepKey = preparedCacheKey(source, filename, config.fingerprint);
+    prepared = readPreparedTransform(prepKey);
+    if (prepared === undefined) {
+      prepared = transformWithBabel(source, filename, config, rawAst);
+      if (prepared === undefined) return undefined;
+      cachePreparedTransform(prepKey, prepared);
+    }
   }
-  const compiled = readNudoMetadata(result.metadata);
-  ensureInjectedDependenciesLoaded(compiled, resolveDependencies);
-  if (cacheKey !== undefined) compiledCache.set(cacheKey, compiled);
-  return compiled;
+
+  const compatible = assertTransformedProgramCompatible(
+    prepared.ast,
+    source,
+    options,
+    prepared.facts,
+  );
+  const compiled = transpileFileWithMeta(prepared.ast, options);
+  const unit: CompiledSourceUnit = {
+    code: compiled.code,
+    meta: compiled.meta,
+    injectedDependencies: compatible.injectedDependencies,
+  };
+  ensureInjectedDependenciesLoaded(unit, resolveDependencies);
+  if (cacheKey !== undefined) compiledCache.set(cacheKey, unit);
+  return unit;
 }
 
 /**

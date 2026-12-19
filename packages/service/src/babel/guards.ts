@@ -20,10 +20,16 @@ import type { DependencySpecEntry } from "@nudojs/core/internal";
 export type BabelSourceFacts = {
   /** 原源码中运行期 ESM 声明数（import/export，不含 type-only）。 */
   runtimeEsmDecls: number;
+  /** 原源码运行期 ESM import 声明数（含副作用 import）。 */
+  runtimeEsmImports: number;
+  /** 原源码运行期 ESM export 声明数。 */
+  runtimeEsmExports: number;
   /** 原源码是否含 `import.meta`。 */
   hasImportMeta: boolean;
   /** 原源码的静态模块依赖说明符（与模块图 scan-deps 同口径）。 */
   dependencySpecs: Set<string>;
+  /** 原源码中静态 `require(spec)` / `require.resolve(spec)` 的出现次数（按 spec 计）。 */
+  requireCounts: Map<string, number>;
 };
 
 export type BabelSourceFactsHolder = BabelSourceFacts & { collected: boolean };
@@ -133,11 +139,39 @@ function isRuntimeEsmDeclaration(stmt: unknown): boolean {
   }
 }
 
-function countRuntimeEsmDeclarations(program: Program): number {
+function countRuntimeEsmDeclarations(program: Program): { imports: number; exports: number } {
   const body = (program as unknown as { body?: unknown[] }).body ?? [];
-  let count = 0;
-  for (const stmt of body) if (isRuntimeEsmDeclaration(stmt)) count++;
-  return count;
+  let imports = 0;
+  let exports = 0;
+  for (const stmt of body) {
+    if (!isRuntimeEsmDeclaration(stmt)) continue;
+    if ((stmt as LooseNode).type === "ImportDeclaration") imports++;
+    else exports++;
+  }
+  return { imports, exports };
+}
+
+function countTransformedRequires(program: Program): Map<string, number> {
+  const counts = new Map<string, number>();
+  walkAst(program, (node) => {
+    collectRequireSpec(node, (spec) => {
+      counts.set(spec, (counts.get(spec) ?? 0) + 1);
+    });
+  });
+  return counts;
+}
+
+/**
+ * Babel 输出是否新增了原源码没有的 CJS `require` 调用（典型 ESM→CJS
+ * 模块转换）。按 spec 计数比较：原源码本身已有的 require 不误判，转换后
+ * 多出来的 require 才判定为模块转换；导出声明丢失由独立计数检查覆盖。
+ */
+function hasIntroducedRequireCalls(program: Program, facts: BabelSourceFactsHolder): boolean {
+  const finalCounts = countTransformedRequires(program);
+  for (const [spec, count] of finalCounts) {
+    if (count > (facts.requireCounts.get(spec) ?? 0)) return true;
+  }
+  return false;
 }
 
 type DependencySink = (spec: string, mode: DependencySpecEntry["mode"]) => void;
@@ -206,17 +240,28 @@ export function collectOriginalProgramFacts(
   program: Program,
   source: string,
 ): BabelSourceFacts {
-  const runtimeEsmDecls = countRuntimeEsmDeclarations(program);
+  const counts = countRuntimeEsmDeclarations(program);
   const dependencySpecs = new Set<string>();
+  const requireCounts = new Map<string, number>();
   collectTopLevelModuleSpecs(program, (spec) => dependencySpecs.add(spec));
   let hasImportMeta = false;
   if (source.includes("require") || source.includes("import.meta")) {
     walkAst(program, (node) => {
       if (hasImportMetaProperty(node)) hasImportMeta = true;
-      collectRequireSpec(node, (spec) => dependencySpecs.add(spec));
+      collectRequireSpec(node, (spec, mode) => {
+        dependencySpecs.add(spec);
+        if (mode === "require") requireCounts.set(spec, (requireCounts.get(spec) ?? 0) + 1);
+      });
     });
   }
-  return { runtimeEsmDecls, hasImportMeta, dependencySpecs };
+  return {
+    runtimeEsmDecls: counts.imports + counts.exports,
+    runtimeEsmImports: counts.imports,
+    runtimeEsmExports: counts.exports,
+    hasImportMeta,
+    dependencySpecs,
+    requireCounts,
+  };
 }
 
 const EXPORT_WRAPPER_GAP_RE = /^export\s+(?:default\s+)?$/;
@@ -282,9 +327,15 @@ export function assertTransformedProgramCompatible(
   }
 
   const finalRuntimeEsm = countRuntimeEsmDeclarations(program);
-  if (facts.runtimeEsmDecls > 0 && finalRuntimeEsm < facts.runtimeEsmDecls) {
+  const lostExports =
+    facts.runtimeEsmExports > 0 && finalRuntimeEsm.exports < facts.runtimeEsmExports;
+  const lostImports =
+    facts.runtimeEsmImports > 0 && finalRuntimeEsm.imports < facts.runtimeEsmImports;
+  // 导出声明丢失必须拒绝；import 数减少（插件删除静态资源 / 未使用 import）只在
+  // 转换结果新增了原源码没有的 require 调用时判定为 ESM→CJS 改写并 fail-closed。
+  if (lostExports || (lostImports && hasIntroducedRequireCalls(program, facts))) {
     throw new Error(
-      `nudo Babel integration: source uses ESM module syntax (${facts.runtimeEsmDecls} import/export declaration(s)), but Babel output lost ESM module syntax (${finalRuntimeEsm} remaining) — the module is likely being rewritten to CommonJS. nudo requires static ESM semantics; remove the module transform (e.g. set modules: false / use a caller-aware config) and retry.`,
+      `nudo Babel integration: source uses ESM module syntax (${facts.runtimeEsmDecls} import/export declaration(s)), but Babel output lost ESM module syntax (${finalRuntimeEsm.imports + finalRuntimeEsm.exports} remaining) — the module is likely being rewritten to CommonJS. nudo requires static ESM semantics; remove the module transform (e.g. set modules: false / use a caller-aware config) and retry.`,
     );
   }
 
