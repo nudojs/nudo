@@ -406,3 +406,55 @@ type InstanceSummaryKey = {
 - 同 size + 同 mtime 依赖编辑仍依赖宿主显式逐出（`evictAnalysisCachesForFiles`/`evictForDependents` 传变更文件；CLI watch ABS-18 已传 `changedFiles`）；未注册 custom loader 不缓存。此残余与 `absModuleCache` 同口径并在 §5 / cache-invalidation.md 记录。
 - `depGraphFiles` / `depGraphSpecs` 固定 512 上限，未接入 service `session-cache-limits` 动态配置或内存压力按字节淘汰；大仓下为固定有界缓存，后续可在 Phase 2 统一会话预算。
 - hub-edit 大包收益不达预期（见 §7.2）；若继续 Phase 2，应先用 CPU profile 验证 hub/重文件的文件内求值主导点，而不是期待依赖图缓存解决。
+
+---
+
+## 8. Phase 2 准入评估：图事实共享 vs 冷启动/hub 热点（2026-12-19）
+
+**方法**：使用 `node:inspector` 的 500µs CPU profiler 在单进程内圈定阶段（预热不进入采样）：
+- `semver` cold（50 文件，清空全部分析缓存后 cold analyze）与 hub-edit（`classes/semver.js` dirty set 43 文件）；
+- `yargs` cold（23 文件）与 hub-edit（`build/lib/utils/is-promise.js` dirty set 8 文件）。
+- 采样绝对耗时含 profiler overhead，不用于和历史 wall-clock 报告比较；下表只使用相对占比、阶段内部 child 占比与共同调用路径。
+- 本轮只做 profile 与代码路径审计，未修改生产代码。
+
+### 8.1 热点占比
+
+| 场景 | profile 总耗时 | `evalAbsModuleGraph` | `evalDep` 内的 `tryRunTranspiled` | `loadModuleDepsFingerprint` | `readFileSync` / `hashSource` / `extractAllLoadSpecs` |
+|---|---:|---:|---:|---:|---:|
+| semver cold | 12.33s | 1.458s（11.8%） | 1.206s（占 evalDep 83.6%） | 0.200s（1.6%） | 0.013s / 0.009s / 0.060s |
+| semver hub（43 dirty） | 9.12s | 1.033s（11.3%） | 见 `evalAbsModuleGraph` | 未进前列 | 0.010s / 0.004s / 0.005s |
+| yargs cold | 14.88s | 2.133s（14.3%） | 见 `evalAbsModuleGraph` | 0.151s（1.0%） | 0.019s / 0.019s / 0.131s |
+| yargs hub（8 dirty） | 12.07s | 0.962s（8.0%） | 见 `evalAbsModuleGraph` | 0.015s（0.1%） | 0.002s / 0.012s / 0.001s |
+
+`analyzeFileUncachedInner` 的直接子调用占比（相对该函数自身样本）：
+
+| 场景 | `analyzeFileUncachedInner` 占全阶段 | 主要子项 |
+|---|---:|---|
+| semver cold | 81.2% | `flushFnReturnTrials` 41.4%、`evaluateEntryCase` 38.1%、`assembleModuleGraph` 11.2%、`collectAbsBindingsFromGraph` 6.7% |
+| semver hub | 75.0% | `flushFnReturnTrials` 43.4%、`evaluateEntryCase` 38.0%、`assembleModuleGraph` 9.5%、`collectAbsBindingsFromGraph` 8.4% |
+| yargs cold | 82.7% | `evaluateEntryCase` 77.5%、`assembleModuleGraph` 15.0%、`collectAbsBindingsFromGraph` 5.5% |
+| yargs hub | 75.9% | `evaluateEntryCase` 86.2%、`assembleModuleGraph` 6.4%、`collectAbsBindingsFromGraph` 6.3% |
+
+核心热点还包含（全阶段占比）：
+- yargs cold：`transpileModule` 59.1%、`transpileClass` / `classSpecOf` 51.8%、`scope-collect.ts` 17.5%、`generalizeFromAst` 11.2%；
+- yargs hub：`transpileModule` 52.8%、`transpileClass` 49.3%、`scope-collect.ts` 25.4%（其中 self 2.67s）、`live-imports.ts` 13.8%、`evaluateEntryCase` 65.4%；
+- semver cold/hub：入口 case/trial 与 core `$fork`/`$call`/`tryRunEval` 链主导（`$call` 53.5%、`$fork` 63.0% 等为包含式 union，仅说明主链）。
+
+### 8.2 图事实共享的收益上限与风险
+
+1. **磁盘事实复用上限低**：`depGraphFiles`/`depGraphSpecs` 能省的是 resolve/stat/内容读取/hash/`extractAllLoadSpecs` 这些叶子成本；四场景中 `loadModuleDepsFingerprint` 仅 0.1–1.6%，`readFileSync` + `hashSource` + `extractAllLoadSpecs` 合计更小（约 0.1–0.8%）。`evalAbsModuleGraph` 本身 8–14%，但 semver cold 的 `evalDep` 内 83.6% 花在首次依赖模块的 `tryRunTranspiled`，不是装载事实。
+2. **语义约束限制直接共享**：`absModuleCache` 的子树内容指纹复核用内容 hash 捕获「同 size + 同 mtime」编辑与 loader 覆写；`depGraphFiles` 只按 stat 复核且仅对磁盘等价 loader 有效。把图事实直接喂给 `depHash`/`depFingerprintCurrent` 会削弱 DESIGN-002 的 fail-closed 语义；安全做法只能是在 graph 节点额外存内容 hash 并在命中时重验，届时收益进一步缩小。
+3. **跨入口摘要与现有层重叠**：`absModuleCache` 已缓存依赖模块的导出表/issues，Phase 2 的 `ModuleExportSummary` 主要能替代/增强这一层，而 yargs/semver cold 的主要成本是每个依赖首次 transpile/eval 和入口 case 求值，不是跨入口重复解析。未证明存在可观的二次命中收益。
+4. **更小的就近机会**：`analyzeFileUncachedInner` 每次在 `assembleModuleGraph` 之后仍调用 `collectAbsBindingsFromGraph`，后者直接走原始 `evalAbsModuleGraph` + `tryRunTranspiled` 再跑一次根模块；四场景占全阶段约 4.6–8.4%。这是本次证据中比 Phase 2 跨入口摘要更明确、范围更小的去重候选。
+
+### 8.3 决定
+
+**不进入正式 Phase 2。** Phase 2 保持设计备选，当前不实现 `ModuleExportSummary` / 图节点替换/扩展；理由：
+- 现有 CPU profile 证明冷启动与 hub-edit 主导项在**入口 case/trial 求值、转译（尤其 class/scope-collect）与 core 运行时**，不是模块图/磁盘事实；
+- 图事实共享的可节省叶子上限约 1–2%，且直接复用有 DESIGN-002 / loader 语义风险；
+- `absModuleCache` 已覆盖跨入口依赖导出复用，新增摘要层在未证明二次命中前只会增加缓存/逐出/诊断重放复杂度。
+
+下一步优先级：
+1. 先做 `collectAbsBindingsFromGraph` 与 `assembleModuleGraph` 的**单次分析内根结果/绑定复用**（或至少让 `collectAbsBindingsFromGraph` 走 `evalGraphScope` 已有 composed/run），以小切片验证 4–8% 的潜在去重收益；
+2. 再按热点投入 core evaluator/transpiler：`flushFnReturnTrials`、`evaluateEntryCase`、`transpileClass`/`classSpecOf`、`scope-collect`、`live-imports`（按 A/B 与 0 FP 验证）；
+3. 只有出现明确证据表明跨入口 `absModuleCache` 命中/重验成为瓶颈时，才重新开启 Phase 2 的摘要层设计。
