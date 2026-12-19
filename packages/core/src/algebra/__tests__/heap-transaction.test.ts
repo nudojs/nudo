@@ -106,6 +106,20 @@ describe("heap transaction core", () => {
     expect(textOf(merged)).toContain("2");
   });
 
+  it("birth mark is non-enumerable, does not copy with spread, and reset invalidates it", () => {
+    beginHeapFork();
+    const fresh = objOf({ x: { value: numLit(0) } });
+    expect(heapAllocationSeqOf(fresh)).toBeDefined();
+    // 不可枚举 symbol 不随 `{ ...abs }` 派生（与 WeakMap 未登记副本同口径）
+    const copy = { ...fresh };
+    expect(heapAllocationSeqOf(copy)).toBeUndefined();
+    endHeapFork();
+    resetHeapTransactionForTest();
+    // reset 以 epoch 隔离旧对象，无需逐对象清理
+    expect(heapAllocationSeqOf(fresh)).toBeUndefined();
+    expect(currentHeapAllocationSeq()).toBe(0);
+  });
+
   it("arm-fresh objects are not rolled back or merged with baseline", () => {
     const baseline = objOf({ x: { value: numLit(0) } });
     beginHeapFork();

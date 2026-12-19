@@ -382,29 +382,54 @@ function confDigest(a: Abs, out: string[], seen: Set<object>): void {
  */
 export function absKeyWithConf(
   a: Abs,
-  seen: Set<object> = new Set(),
+  seen?: Set<object>,
   rename?: VarRename,
 ): string {
+  // 叶子 shape 无 Abs 子节点：confDigest 只产出顶层 conf（facets 的 gen* 仍
+  // 走慢路径）。省一次 Set 分配与递归。
+  const sk = a.shape.k;
+  if (
+    (sk === "prim" || sk === "never" || sk === "any" || sk === "unknown") &&
+    a.facets === undefined
+  ) {
+    return `${absKey(a, seen, rename)};c[${a.conf}]`;
+  }
   const confs: string[] = [];
   confDigest(a, confs, new Set());
   return `${absKey(a, seen, rename)};c[${confs.join(",")}]`;
 }
 
+/** 叶子 shape 的绝对键 fast path（无 Abs 子节点，无需环 seen 记账）。 */
+function leafAbsKey(a: Abs, sk: "prim" | "never" | "any" | "unknown", rename?: VarRename): string {
+  const shapePart = sk === "prim" ? `p:${(a.shape as { type: string }).type}` : sk;
+  const t = a.term ? `=${termKey(a.term, rename)}` : "";
+  const p = a.pred ? `@${predKey(a.pred, rename)}` : "";
+  // 空容器 ≡ 缺省：不进键，保证「无槽位」的旧键逐字节不变。
+  const fk = a.facets ? facetKey(a.facets) : "";
+  const f = fk ? `;f{${fk}}` : "";
+  return `${shapePart}${t}${p}${f}`;
+}
+
 export function absKey(
   a: Abs,
-  seen: Set<object> = new Set(),
+  seen?: Set<object>,
   rename?: VarRename,
 ): string {
-  if (seen.has(a)) return "cycle";
-  seen.add(a);
+  const sk = a.shape.k;
+  if (sk === "prim" || sk === "never" || sk === "any" || sk === "unknown") {
+    return leafAbsKey(a, sk, rename);
+  }
+  const activeSeen = seen ?? new Set<object>();
+  if (activeSeen.has(a)) return "cycle";
+  activeSeen.add(a);
   try {
     const t = a.term ? `=${termKey(a.term, rename)}` : "";
     const p = a.pred ? `@${predKey(a.pred, rename)}` : "";
     // 空容器 ≡ 缺省：不进键，保证「无槽位」的旧键逐字节不变。
     const fk = a.facets ? facetKey(a.facets) : "";
     const f = fk ? `;f{${fk}}` : "";
-    return `${shapeKey(a.shape, seen, rename)}${t}${p}${f}`;
+    return `${shapeKey(a.shape, activeSeen, rename)}${t}${p}${f}`;
   } finally {
-    seen.delete(a);
+    activeSeen.delete(a);
   }
 }

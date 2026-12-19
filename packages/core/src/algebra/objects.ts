@@ -888,7 +888,7 @@ export function makeSum(
       if (samePrim) return abs(first.shape, undefined, undefined, "path");
     }
   }
-  const members = flattenSum([a, b], keyCache);
+  const members = flattenSumPair(a, b, keyCache);
   // 构造器不变量：sum 不得空 members。双空（或 flatten 后为空）折 never
   //——下游分发 helper 对 members.map(...).reduce 无初值会抛宿主 TypeError。
   if (members.length === 0) return never;
@@ -925,11 +925,27 @@ export function makeSum(
   return out;
 }
 
-function flattenSum(xs: Abs[], keyCache?: Map<Abs, string>): Abs[] {
+function flattenSumPair(a: Abs, b: Abs, keyCache?: Map<Abs, string>): Abs[] {
   const out: Abs[] = [];
-  for (const x of xs) {
-    if (x.shape.k === "sum") out.push(...x.shape.members);
-    else out.push(x);
+  if (a.shape.k === "sum") {
+    for (const x of a.shape.members) out.push(x);
+  } else {
+    out.push(a);
+  }
+  if (b.shape.k === "sum") {
+    for (const x of b.shape.members) out.push(x);
+  } else {
+    out.push(b);
+  }
+  if (out.length === 0) return out;
+  // 双成员是 makeSum 常态：直接算两个键，免 Set 分配/哈希与 deduped 数组。
+  if (out.length === 2) {
+    const x = out[0]!;
+    const y = out[1]!;
+    if (x === y) return [x];
+    const kx = keyCache ? cachedSumDedupeKey(x, keyCache) : sumDedupeKey(x);
+    const ky = keyCache ? cachedSumDedupeKey(y, keyCache) : sumDedupeKey(y);
+    return kx === ky ? [x] : out;
   }
   // 去重按结构 key，不能按「shape 粗等」——`fn:2`/`sum:2`/`other` 会把
   // 不同重载 / 不同数组元素 / 不同 brand 塌缩成一个（历史 soundness bug）。
@@ -985,41 +1001,47 @@ function fnImplIdOf(impl: object): number {
 }
 
 /** 递归收集每个节点的 conf + fn 实现身份（sumDedupeKey 的附加面）。 */
-function identitySuffix(a: Abs, seen: Set<object> = new Set()): string {
-  if (seen.has(a)) return "";
-  seen.add(a);
+function identitySuffix(a: Abs, seen?: Set<object>): string {
+  const sk = a.shape.k;
+  // 叶子 shape 无 Abs 子节点：键只有 conf，不进 seen（省递归每节点的 Set 操作）。
+  if (sk === "prim" || sk === "never" || sk === "any" || sk === "unknown") {
+    return `|c:${a.conf}`;
+  }
+  const activeSeen = seen ?? new Set<object>();
+  if (activeSeen.has(a)) return "";
+  activeSeen.add(a);
   try {
     let out = `|c:${a.conf}`;
     const s = a.shape;
     switch (s.k) {
       case "arr":
-        out += identitySuffix(s.element, seen);
+        out += identitySuffix(s.element, activeSeen);
         break;
       case "tuple": {
-        out += `|t:${s.elements.map((e) => identitySuffix(e, seen)).join(",")}`;
-        if (s.rest) out += `|tr:${identitySuffix(s.rest, seen)}`;
+        out += `|t:${s.elements.map((e) => identitySuffix(e, activeSeen)).join(",")}`;
+        if (s.rest) out += `|tr:${identitySuffix(s.rest, activeSeen)}`;
         break;
       }
       case "fn": {
         const impl = getFnImpl(a);
         out += impl ? `|impl#${fnImplIdOf(impl as object)}` : "|impl:none";
         if (s.paramTypes) {
-          out += `|p:${s.paramTypes.map((t) => identitySuffix(t, seen)).join(",")}`;
+          out += `|p:${s.paramTypes.map((t) => identitySuffix(t, activeSeen)).join(",")}`;
         }
-        if (s.returnType) out += `|r:${identitySuffix(s.returnType, seen)}`;
+        if (s.returnType) out += `|r:${identitySuffix(s.returnType, activeSeen)}`;
         if (s.slots) {
           for (const k of Object.keys(s.slots).sort()) {
-            out += `|s:${k}${identitySuffix(s.slots[k]!.value, seen)}`;
+            out += `|s:${k}${identitySuffix(s.slots[k]!.value, activeSeen)}`;
           }
         }
         break;
       }
       case "obj": {
         for (const k of Object.keys(s.slots).sort()) {
-          out += `|o:${k}${identitySuffix(s.slots[k]!.value, seen)}`;
+          out += `|o:${k}${identitySuffix(s.slots[k]!.value, activeSeen)}`;
         }
         if (s.index) {
-          out += `|ik:${identitySuffix(s.index.key, seen)}|iv:${identitySuffix(s.index.value, seen)}${s.index.fromWrite ? "|iw" : ""}`;
+          out += `|ik:${identitySuffix(s.index.key, activeSeen)}|iv:${identitySuffix(s.index.value, activeSeen)}${s.index.fromWrite ? "|iw" : ""}`;
         }
         break;
       }
@@ -1027,26 +1049,26 @@ function identitySuffix(a: Abs, seen: Set<object> = new Set()): string {
         // 收割产物（带 qid）按身份取键 ⇒ 去重键的附加面同口径：成员面是共享 DAG，
         // 按路径展开 = 指数级（同 absKey）。实参是小值，照常进。
         if (s.qid !== undefined) {
-          out += `|q|a:${(s.args ?? []).map((x) => identitySuffix(x, seen)).join(",")}`;
+          out += `|q|a:${(s.args ?? []).map((x) => identitySuffix(x, activeSeen)).join(",")}`;
         } else {
-          out += identitySuffix(s.shape, seen);
+          out += identitySuffix(s.shape, activeSeen);
         }
         break;
       case "eff": {
-        out += identitySuffix(s.inner, seen);
-        if (s.rejected) out += `|rj:${identitySuffix(s.rejected, seen)}`;
+        out += identitySuffix(s.inner, activeSeen);
+        if (s.rejected) out += `|rj:${identitySuffix(s.rejected, activeSeen)}`;
         out += s.unsettled ? "|uns" : "";
         break;
       }
       case "sum":
-        out += `|m:${s.members.map((m) => identitySuffix(m, seen)).join(",")}`;
+        out += `|m:${s.members.map((m) => identitySuffix(m, activeSeen)).join(",")}`;
         break;
       default:
         break;
     }
     return out;
   } finally {
-    seen.delete(a);
+    activeSeen.delete(a);
   }
 }
 
@@ -1208,8 +1230,14 @@ function shapeBrief(a: Abs): string {
       return s.name;
     case "eff":
       return s.eff;
-    case "sum":
-      return s.members.map(shapeBrief).join("|");
+    case "sum": {
+      let out = "";
+      for (let i = 0; i < s.members.length; i++) {
+        if (i > 0) out += "|";
+        out += shapeBrief(s.members[i]!);
+      }
+      return out;
+    }
     default:
       return "·";
   }

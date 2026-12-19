@@ -217,6 +217,26 @@ function scopePrivateNames(node: unknown, scope: string): unknown {
   return carryTsSidecars(src, out);
 }
 
+/** 预检：子树是否存在本类需要改写的 PrivateName（嵌套类边界与
+ *  `scopePrivateNames` 一致：嵌套类自有私有名作用域独立，不进改写）。 */
+function subtreeHasPrivateName(node: unknown): boolean {
+  if (Array.isArray(node)) {
+    for (const n of node) if (subtreeHasPrivateName(n)) return true;
+    return false;
+  }
+  if (!node || typeof node !== "object") return false;
+  const rec = node as Record<string, unknown>;
+  const type = rec.type;
+  if (type === "PrivateName") return true;
+  if (type === "ClassDeclaration" || type === "ClassExpression") return false;
+  for (const k of Object.keys(rec)) {
+    if (k === "loc" || k === "start" || k === "end" || k === "range" || k === "extra") continue;
+    const v = rec[k];
+    if (v && typeof v === "object" && subtreeHasPrivateName(v)) return true;
+  }
+  return false;
+}
+
 /**
  * 类体成员 → $class spec 片段（类声明与类表达式共用，Bug 80）。
  * 返回 spec 行（不含 `let C = $class(...)` 包装）与静态块后置语句
@@ -228,6 +248,8 @@ export function classSpecOf(
     body: { body: unknown[] };
     superClass?: unknown;
     decorators?: unknown[];
+    start?: number;
+    end?: number;
   },
   depth: number,
   opts: TranspileOptions,
@@ -265,7 +287,18 @@ export function classSpecOf(
   // Bug 11：保留 superClass 节点——Identifier 走活引用（TDZ 语义），
   // 其余表达式（字面量/{}/箭头/…）发 transpile 源码，定义期求值。
   const superClassNode = stmt.superClass as { type: string; name?: string } | null | undefined;
-  const methods = scopePrivateNames(stmt.body.body, name) as Array<{
+  // 无私有名的类直接复用原 AST（无需深拷贝；私有名改写是唯一原因）。
+  // 源文本类体不含 '#' 即确定无 PrivateName（字符串/注释/URL 里的 '#' 只
+  // 触发一次只读 AST 扫描，仍可免深拷贝）；无 source/位置时保守深拷贝。
+  const hasPrivateName =
+    typeof opts.source !== "string" ||
+    typeof stmt.start !== "number" ||
+    typeof stmt.end !== "number" ||
+    (opts.source.slice(stmt.start, stmt.end).includes("#") &&
+      subtreeHasPrivateName(stmt.body.body));
+  const methods = (hasPrivateName
+    ? scopePrivateNames(stmt.body.body, name)
+    : stmt.body.body) as Array<{
     type: string;
     key?: unknown;
     params?: unknown[];

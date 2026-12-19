@@ -428,18 +428,21 @@ export function withAbstractForkArm<T>(fn: () => T): T {
   }
 }
 
-export class NudoLoopSignal extends Error {
+export class NudoLoopSignal {
   readonly kind: "break" | "continue";
   readonly label: string | undefined;
   readonly abstract: boolean;
   constructor(kind: "break" | "continue", label?: string) {
-    super("nudo:loop");
-    this.name = "NudoLoopSignal";
     this.kind = kind;
     this.label = label;
     this.abstract = loopSignalFromAbstractArm;
   }
 }
+/** 保持原 `extends Error` 的公开类型面。 */
+export interface NudoLoopSignal extends Error {}
+Object.setPrototypeOf(NudoLoopSignal.prototype, Error.prototype);
+(NudoLoopSignal.prototype as { name?: string }).name = "NudoLoopSignal";
+(NudoLoopSignal.prototype as { message?: string }).message = "nudo:loop";
 
 export function $loopBreak(label?: string): never {
   throw new NudoLoopSignal("break", label || undefined);

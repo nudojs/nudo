@@ -1,5 +1,5 @@
 import type { Node } from "@babel/types";
-import { TS_SIDECAR_KEY } from "./algebra/contract/ts-sidecar-keys.ts";
+import { TS_SIDECAR_KEY, markTsSidecarNode } from "./algebra/contract/ts-sidecar-keys.ts";
 
 /**
  * TS 剥除 pass（Babel typescript 插件 AST → 纯 JS AST）。
@@ -1414,6 +1414,7 @@ function setSidecar(node: Node & Record<string, unknown>, key: string, value: un
     configurable: true,
     writable: true,
   });
+  markTsSidecarNode(node);
 }
 
 function setTypeText(node: Node & Record<string, unknown>, key: string, text: string): void {

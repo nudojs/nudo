@@ -498,3 +498,38 @@ type InstanceSummaryKey = {
 
 剩余工作回到 §8.3 第 2 步：按 CPU profile 优化 core evaluator/transpiler 热点；
 Phase 2 跨入口摘要继续保持暂缓。
+
+### 8.5 已实施：§8.3 第 2 步 core 热点优化（2026-12-19）
+
+基于 `node:inspector` 500µs 采样 + esbuild source-map 行级映射（semver 20 文件 /
+yargs 23 文件冷分析），按收益/风险从高到低落地：
+
+| 改动 | 位置 | 解决的问题（改前 profile 自占比） |
+|---|---|---:|
+| 四路退出栈共享单一 AsyncLocalStorage frame，`ExitAls.run` 保留逐域覆盖语义 | `state/exit-stacks.ts` | `runWithLoopExits` 每函数 4 次 `.run` 建 4 层 `AsyncContextFrame`（semver 8.9%） |
+| `NudoReturn` / `NudoLoopSignal` 改为普通类 + 原型链接 `Error.prototype`（`instanceof Error`/`name`/`message` 保持；接口合并保留 TS 类型面） | `state/exit-stacks.ts`、`state/runtime-state.ts` | `new Error` 子类捕获栈（semver `NudoReturn` 3.6–5.3%、`NudoLoopSignal` ~1%） |
+| heap birth 由 `WeakMap` 改为不可枚举 symbol 属性 + 测试 reset epoch；spread 副本不带 birth（与 WeakMap 同口径） | `state/heap-birth.ts` | `WeakMap.set`（semver 8.9–11.4%） |
+| `makeSum` 改专用 `flattenSumPair`：双成员免 Set/deduped 数组；`absKey`/`absKeyWithConf`/`identitySuffix` 叶子 shape 快路径免 `seen` Set | `objects.ts`、`key/abs-key.ts` | sum 去重/键计算链（semver `flattenSum` 3.2%、`absKey` 2.9%、`identitySuffix` 2.2%） |
+| 类体私有名预检（源切片无 `#` 或子树无本类 `PrivateName` 时免深拷贝）；`carryTsSidecars` 用写方登记的 WeakSet 快判（JS 节点零循环） | `exec/transpile/class-emit.ts`、`contract/ts-sidecar-keys.ts`、`strip-types.ts` | yargs class 转译 `scopePrivateNames` + `carryTsSidecars`（11.9% → 消失出前列） |
+| `$callNamed` 实参 origin 批量打标（一次取作用域 WeakMap）；`callBudgetKey` 去 `args.map`；`shapeBrief` sum 去 map/join | `exec/member-diag.ts`、`exec/calls.ts`、`call-budget.ts`、`objects.ts` | 逐参 ALS/WeakMap 热点与临时数组 GC（semver ~4.5%） |
+
+保险与测试：
+- 新增/补充回归：heap birth 不可枚举/spread 不复制/reset epoch；`NudoReturn`/`NudoLoopSignal`
+  `instanceof Error` 与 name/message 保持；既有 private-name、class expr、strip-types、
+  sidecar、call-budget、abs-key、transpile 套件全部通过。
+- 初次尝试把 scope-collect/param-face/eval-injection 的 `Object.keys`/`Object.entries`
+  换成 `for...in` 在 yargs/semver 无稳定收益（且 AST 原型非 Object.prototype），已回退，
+  不保留该改写。
+
+本轮 profile 前后对比（同一 source-mapped bundle 采样；单次运行含采样噪声，作方向参考）：
+
+| 语料 | 优化前采样 | 优化后采样 | 变化 |
+|---|---:|---:|---:|
+| semver 20（冷 analyze） | 6.94s / 13,431 samples | 5.08s / 9,660 samples | 约 −27% |
+| yargs 23（冷 analyze） | 10.83s / 20,812 samples（已含前期数项） | 8.82s / 16,608 samples | 约 −19% |
+
+（对应未做优化的原始 HEAD 可能略高于首列；本轮之后可再以同一 bundle profile 基线复测。）
+
+验证：`NODE_OPTIONS=--max-old-space-size=8192 pnpm exec vitest run --changed --maxWorkers=4`
+→ 973 files / 13,455 tests passed（1 expected fail / 4 todo）；lint、lint:tests、hygiene、
+unsupported 基线、verify:links、face:matrix、host:parity、git diff --check 全通过。

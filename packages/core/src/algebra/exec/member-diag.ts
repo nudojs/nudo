@@ -61,6 +61,20 @@ export function tagAbsOrigin(a: Abs, loc: { line: number; column: number }): voi
   if (a && typeof a === "object") absOriginsSlot.get().set(a, loc);
 }
 
+/** 批量实参 provenance：每次调用只取一次作用域 map（逐参 get 走 ALS 读）。 */
+export function tagAbsOrigins(
+  args: readonly Abs[],
+  locs: ReadonlyArray<readonly [number, number] | null | undefined>,
+): void {
+  const map = absOriginsSlot.get();
+  const n = Math.min(args.length, locs.length);
+  for (let i = 0; i < n; i++) {
+    const al = locs[i];
+    const a = args[i];
+    if (al && a && typeof a === "object") map.set(a, { line: al[0], column: al[1] });
+  }
+}
+
 export function getAbsOrigin(a: Abs | undefined): { line: number; column: number } | undefined {
   if (!a || typeof a !== "object") return undefined;
   return absOriginsSlot.get().get(a);

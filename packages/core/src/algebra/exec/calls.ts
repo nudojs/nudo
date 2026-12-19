@@ -48,7 +48,7 @@ import {
   type CallBudget,
 } from "../call-budget.ts";
 import {
-  tagAbsOrigin,
+  tagAbsOrigins,
   pushCallLoc,
   popCallLoc,
 } from "./member-diag.ts";
@@ -1116,10 +1116,7 @@ export function $callNamed(
   // pure memo 捕获 mark：本帧新增 throwExits 即本调用的 throws 面
   const throwMark = throwExitsMark();
   if (argLocs) {
-    for (let i = 0; i < args.length; i++) {
-      const al = argLocs[i];
-      if (al) tagAbsOrigin(args[i]!, { line: al[0], column: al[1] });
-    }
+    tagAbsOrigins(args, argLocs);
   }
   // D1：调用前快照实参——mutator（pop/push）会就地改写，记录必须是入参态。
   // 同一次调用共享身份图 memo：`f(obj, obj)` 的两个实参保持别名。

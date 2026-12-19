@@ -555,13 +555,19 @@ export function callBudgetKey(kind: string, id: string, args: unknown[]): string
     // 也不能算出错误的命中——错误的命中 = 陈旧值 = Bug 281 的根因）
     return pureValueKey(args) ?? `${PURE_MEMO_KEY_KIND}v|uncomparable|${++_pureValueOpaqueSeq}`;
   }
-  const parts = args.map((a) => {
-    const sh = (a as { shape?: { k?: string }; term?: never } | null | undefined)?.shape;
-    if (!sh) return `js:${typeof a}`;
-    const t = (a as { term?: never }).term ? termToString((a as { term: never }).term) : "";
-    return `${sh.k}:${t}`;
-  });
-  return `${kind}|${id}|${parts.join(",")}`;
+  let out = `${kind}|${id}|`;
+  for (let i = 0; i < args.length; i++) {
+    if (i > 0) out += ",";
+    const a = args[i] as { shape?: { k?: string }; term?: never } | null | undefined;
+    const sh = a?.shape;
+    if (!sh) {
+      out += `js:${typeof a}`;
+      continue;
+    }
+    const t = a?.term ? termToString(a.term as never) : "";
+    out += `${sh.k}:${t}`;
+  }
+  return out;
 }
 
 /** 值基键的展开上限（防病态对象图无限展开：内存 / 超时） */
