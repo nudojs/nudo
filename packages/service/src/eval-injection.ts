@@ -120,6 +120,9 @@ function collectInto(
   source: string,
   opts?: { diags?: DirectiveDiag[] },
 ): void {
+  // 无 `@nudo:` 文本的源码不可能含行内指令（概率绝大多数文件）：跳过整棵
+  // AST 扫描（yargs 语料 perf profile 中该 walk 占 2.9% CPU）。
+  if (!source.includes("@nudo:")) return;
   // 通用下钻：遍历 AST 全部节点（语句 + 表达式 + 各类容器），
   // 只在**语句载体**上收集行内指令（Bug 454）。
   const seenNodes = new Set<object>();
@@ -296,6 +299,7 @@ export type EvalInjection = {
  * `collectAbsBindingsFromGraph` 的同款转译入口。
  */
 export function resolveEvalInjection(source: string): EvalInjection | undefined {
+  if (!source.includes("@nudo:")) return undefined;
   return injectionOf(collectEvalReplacements(source));
 }
 

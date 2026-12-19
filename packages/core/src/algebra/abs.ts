@@ -223,7 +223,9 @@ export type Abs = {
  *   exec/class/declare.ts `new <宿主值>`。
  */
 export function isAbsLike(v: unknown): v is Abs {
-  return typeof v === "object" && v !== null && "shape" in v && "conf" in v;
+  if (typeof v !== "object" || v === null) return false;
+  const a = v as { shape?: unknown; conf?: unknown };
+  return a.shape !== undefined && a.conf !== undefined;
 }
 
 /**

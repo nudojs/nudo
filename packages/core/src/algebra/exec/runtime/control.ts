@@ -93,6 +93,21 @@ export interface GenYieldCollector {
  *  override 的 save/restore 均在单次生成器求值（同步）内配对完成，跨分析
  *  串台只可能经 await 窗口交错——各开各的 store 后自然隔离。 */
 const yieldStackSlot = createScopedSlot<GenYieldCollector[]>(() => []);
+/** 跨作用域活跃 yield 收集器计数：行为与 promiseExecActiveDepth 同（同步
+ *  生成器体收集期 push/pop 配对，interleaved scopes 计数恒 >0 若有活跃）——
+ *  withIsolatedYields 在无生成器收集时跳过 slot.get（$fork 热路径常态）。 */
+let yieldCollectorDepth = 0;
+export function pushYieldCollector(ys: GenYieldCollector): void {
+  yieldStackSlot.get().push(ys);
+  yieldCollectorDepth++;
+}
+export function popYieldCollector(): void {
+  yieldStackSlot.get().pop();
+  if (yieldCollectorDepth > 0) yieldCollectorDepth--;
+}
+export function yieldCollectorsActive(): boolean {
+  return yieldCollectorDepth > 0;
+}
 const genPathSensitiveSlot = createScopedSlot<number>(() => 0);
 const genJoinOverrideSlot = createScopedSlot<Abs | null>(() => null);
 registerCollectorScopeParticipant((body) => yieldStackSlot.runScoped(body));
@@ -115,9 +130,10 @@ export function bumpGenPathSensitive(): void {
 }
 
 export function withIsolatedYields<T>(fn: () => T): { v: T; ys: GenYieldCollector | null } {
+  // 无生成器收集器：不换槽、不建 armYs（fork 热路径常态）
+  if (yieldCollectorDepth === 0) return { v: fn(), ys: null };
   const yieldStack = yieldStackSlot.get();
   const top = yieldStack[yieldStack.length - 1];
-  // 无收集器：不换槽、不建 armYs（fork 热路径常态）
   if (!top) return { v: fn(), ys: null };
   const armYs: GenYieldCollector = { els: [], ctxs: [], finals: [] };
   yieldStack[yieldStack.length - 1] = armYs;
@@ -326,6 +342,7 @@ export function $fork(test: Abs, consequent: () => Abs, alternate?: () => Abs): 
   };
 
   const exits = loopExitsAls.getStore();
+  const isolateYields = yieldCollectorDepth > 0;
   // 集合 side-table：抽象分支各自 overlay，结束后 join（防身份污染）
   // overlay 本身惰性分配——无 Map/Set 写入时零堆分配
   beginCollectionFork();
@@ -344,14 +361,25 @@ export function $fork(test: Abs, consequent: () => Abs, alternate?: () => Abs): 
     try {
       // 抽象双臂：臂内 break/continue 信号标记 abstract（兄弟臂未执行，
       // 循环捕获点据此宽化循环携带绑定，Bug 47/48）
-      const r = withExecPhi(phiTrue, () =>
-        withIsolatedYields(() => withAbstractForkArm(() => runForkArm(consequent))),
-      );
-      a = copyEscapedForkArm(r.v, throwMarkA);
-      armYsList.push(r.ys);
-      armAFallsThrough = r.v.kind === "val";
-      if (r.v.kind === "ret" || r.v.kind === "throw" || r.v.kind === "loop") {
-        markIterArmTerminated(r.v.kind);
+      if (isolateYields) {
+        const r = withExecPhi(phiTrue, () =>
+          withIsolatedYields(() => withAbstractForkArm(() => runForkArm(consequent))),
+        );
+        a = copyEscapedForkArm(r.v, throwMarkA);
+        armYsList.push(r.ys);
+        armAFallsThrough = r.v.kind === "val";
+        if (r.v.kind === "ret" || r.v.kind === "throw" || r.v.kind === "loop") {
+          markIterArmTerminated(r.v.kind);
+        }
+      } else {
+        const rv = withExecPhi(phiTrue, () =>
+          withAbstractForkArm(() => runForkArm(consequent)),
+        );
+        a = copyEscapedForkArm(rv, throwMarkA);
+        armAFallsThrough = rv.kind === "val";
+        if (rv.kind === "ret" || rv.kind === "throw" || rv.kind === "loop") {
+          markIterArmTerminated(rv.kind);
+        }
       }
     } finally {
       if (!armAFallsThrough) markIterArmTerminated();
@@ -372,14 +400,25 @@ export function $fork(test: Abs, consequent: () => Abs, alternate?: () => Abs): 
       const throwMarkB = throwExitsMark();
       let armBFallsThrough = false;
       try {
-        const r = withExecPhi(falsePhi(), () =>
-          withIsolatedYields(() => withAbstractForkArm(() => runForkArm(alternate))),
-        );
-        b = copyEscapedForkArm(r.v, throwMarkB);
-        armYsList.push(r.ys);
-        armBFallsThrough = r.v.kind === "val";
-        if (r.v.kind === "ret" || r.v.kind === "throw" || r.v.kind === "loop") {
-          markIterArmTerminated(r.v.kind);
+        if (isolateYields) {
+          const r = withExecPhi(falsePhi(), () =>
+            withIsolatedYields(() => withAbstractForkArm(() => runForkArm(alternate))),
+          );
+          b = copyEscapedForkArm(r.v, throwMarkB);
+          armYsList.push(r.ys);
+          armBFallsThrough = r.v.kind === "val";
+          if (r.v.kind === "ret" || r.v.kind === "throw" || r.v.kind === "loop") {
+            markIterArmTerminated(r.v.kind);
+          }
+        } else {
+          const rv = withExecPhi(falsePhi(), () =>
+            withAbstractForkArm(() => runForkArm(alternate)),
+          );
+          b = copyEscapedForkArm(rv, throwMarkB);
+          armBFallsThrough = rv.kind === "val";
+          if (rv.kind === "ret" || rv.kind === "throw" || rv.kind === "loop") {
+            markIterArmTerminated(rv.kind);
+          }
         }
       } finally {
         if (!armBFallsThrough) markIterArmTerminated();
@@ -403,7 +442,7 @@ export function $fork(test: Abs, consequent: () => Abs, alternate?: () => Abs): 
       let elseFallsThrough = false;
       try {
         b = promiseExecutorActive() ? runForkArm(() => undef()) : { kind: "val", v: undef() };
-        armYsList.push(null);
+        if (isolateYields) armYsList.push(null);
         elseFallsThrough = b.kind === "val";
         if (b.kind === "ret" || b.kind === "throw" || b.kind === "loop") {
           markIterArmTerminated(b.kind);
@@ -431,7 +470,7 @@ export function $fork(test: Abs, consequent: () => Abs, alternate?: () => Abs): 
         endHeapFork();
       }
     }
-    if (yieldStackSlot.get().length > 0) mergeArmYields(armYsList);
+    if (isolateYields) mergeArmYields(armYsList);
   }
 
   return settleForkArms(a, b, exits);
@@ -1055,7 +1094,7 @@ function beginSwitchArms(): {
           endHeapFork();
         }
       }
-      if (yieldStackSlot.get().length > 0) mergeArmYields(ysList);
+      if (yieldCollectorsActive()) mergeArmYields(ysList);
     },
   };
 }

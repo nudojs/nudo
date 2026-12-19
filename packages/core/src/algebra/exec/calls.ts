@@ -1079,6 +1079,15 @@ export function evalEnterCall(name: string, fn: unknown, args: Abs[]): { ok: boo
   return { ok: true, key };
 }
 
+/** 热路径版本：直接返回预算实例（失败 undefined），省掉结果对象与退出时
+ *  再查一次作用域槽；调用方 finally 里 `budget.exit()` 配对。 */
+export function evalEnterCallBudget(name: string, fn: unknown, args: Abs[]): CallBudget | undefined {
+  const key = evalCallBudgetKey(name, fn, args);
+  const budget = evalBudgetSlot.get().budget;
+  if (budget.enter(key, name) !== undefined) return undefined;
+  return budget;
+}
+
 export function evalExitCall(): void {
   evalBudgetSlot.get().budget.exit();
 }
@@ -1113,9 +1122,9 @@ export function $callNamed(
   }
   let result: Abs = unknown;
   let threw = false;
-  // pure memo 捕获 mark：本帧新增 throwExits 即本调用的 throws 面
-  const throwMark = throwExitsMark();
-  if (argLocs) {
+  let throwMark = -1;
+  if (memoEntry) throwMark = throwExitsMark();
+  if (argLocs && argLocs.length > 0) {
     tagAbsOrigins(args, argLocs);
   }
   // D1：调用前快照实参——mutator（pop/push）会就地改写，记录必须是入参态。
@@ -1129,7 +1138,7 @@ export function $callNamed(
   const collectorAtEntry = evalCallCollectorSlot.get();
   let argsSnapshot: Abs[] | undefined =
     collectorAtEntry && !skipRecord ? snapshotCallArgs(args) : undefined;
-  if (loc) pushCallLoc({ line: loc[0], column: loc[1] });
+  if (loc) pushCallLoc(loc);
   try {
     if (typeof fn === "function") {
       // 宿主全局函数（Number/String/parseInt…）：按身份识别，路由到 Abs builtin 表。
@@ -1169,10 +1178,11 @@ export function $callNamed(
         if (hit !== undefined) {
           result = hit;
         } else {
-          const entered = evalEnterCall(name, fn, execArgs);
-          if (!entered.ok) {
+          const budget = evalEnterCallBudget(name, fn, execArgs);
+          if (!budget) {
             result = evalTruncatedAbs();
           } else {
+            if (summaryReady) throwMark = throwExitsMark();
             try {
               // 嵌套 求值引擎函数：调用边界收 NudoReturn，不得污染 caller。
               // #123：执行实参 = 契约面采用后（仅无信息位被声明面替换）。
@@ -1185,22 +1195,22 @@ export function $callNamed(
                 storeNamedEvalSummary(plan, result);
               }
             } finally {
-              evalExitCall();
+              budget.exit();
             }
           }
         }
       }
     } else if (isAbsLike(fn)) {
       // Abs fn 分支同口径预算（编译递归经 $call 会绕到此处——cycle/深度守卫）
-      const entered = evalEnterCall(name, fn, execArgs);
-      if (!entered.ok) {
+      const budget = evalEnterCallBudget(name, fn, execArgs);
+      if (!budget) {
         result = evalTruncatedAbs();
       } else {
         try {
           // #123：execArgs 已按名 resolver 采用；$call 内对象面路径幂等
           result = $call(fn as Abs, execArgs);
         } finally {
-          evalExitCall();
+          budget.exit();
         }
       }
     }

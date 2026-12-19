@@ -523,19 +523,22 @@ function hasLexicalDecl(stmts: readonly Statement[]): boolean {
  * ——补集事实送达块之后的路径。块内有词法声明时不摊平（宁缺毋假）。
  */
 function flattenEarlyReturnBlocks(stmts: readonly Statement[]): Statement[] {
-  const out: Statement[] = [];
-  for (const s of stmts) {
+  // 无提前返回块时原样返回输入数组（保身份 ⇒ 下游 WeakMap 缓存可跨调用复用）。
+  let out: Statement[] | undefined;
+  for (let i = 0; i < stmts.length; i++) {
+    const s = stmts[i]!;
     if (
       s.type === "BlockStatement" &&
       !hasLexicalDecl(s.body) &&
       blockHasEarlyReturn(s.body)
     ) {
+      out ??= stmts.slice(0, i);
       out.push(...flattenEarlyReturnBlocks(s.body));
       continue;
     }
-    out.push(s);
+    if (out) out.push(s);
   }
-  return out;
+  return out ?? (stmts as Statement[]);
 }
 
 /**

@@ -153,6 +153,78 @@ export function esmObjectMemberSlotOf(fileAst: ReturnType<typeof babelParse>, fn
  *   不伪造成员域，也不产生假抛。
  * 同名方法多处出现时取文档序**最后一个**（与函数体登记 `env.fns.set` 的覆盖序一致）。
  */
+/** fileAst → 方法名 → 对象字面量宿主节点（支持方法命名的全文件索引）。
+ *  旧实现每次查一个方法名都重扫全 AST（`export const obj = { ... }` 有 N 个
+ *  方法时 O(N×AST) 遍历；yargs 冷分析中 `objectMethodHostAbsOf` 的 visit 占
+ *  2.2% CPU）。索引按 fileAst 身份缓存，`clearReceiverMemos` 一并清空。 */
+let astObjectHostIndexCache = new WeakMap<object, Map<string, { properties?: unknown[] }>>();
+
+const OBJ_HOST_INDEX_SKIP_KEYS = new Set([
+  "loc",
+  "extra",
+  "leadingComments",
+  "trailingComments",
+  "innerComments",
+  "comments",
+  "tokens",
+]);
+
+function buildObjectMethodHostIndex(
+  fileAst: ReturnType<typeof babelParse>,
+): Map<string, { properties?: unknown[] }> {
+  type ObjMember = {
+    type?: string;
+    computed?: boolean;
+    key?: { type?: string; name?: string; value?: unknown };
+    value?: { type?: string; params?: unknown[] };
+  };
+  type HostNode = { type?: string; properties?: unknown[] };
+  const isMethodMember = (p: ObjMember): p is ObjMember & { params?: unknown[] } =>
+    p.type === "ObjectMethod" ||
+    ((p.type === "ObjectProperty" || p.type === "Property") &&
+      (p.value?.type === "FunctionExpression" || p.value?.type === "ArrowFunctionExpression"));
+  const keyName = (k: ObjMember["key"]): string | undefined =>
+    k?.type === "Identifier"
+      ? k.name
+      : typeof k?.value === "string" || typeof k?.value === "number"
+        ? String(k.value)
+        : undefined;
+  const index = new Map<string, HostNode>();
+  const visit = (node: unknown): void => {
+    if (!node || typeof node !== "object") return;
+    if (Array.isArray(node)) {
+      for (const item of node) visit(item);
+      return;
+    }
+    const n = node as HostNode;
+    if (n.type === "ObjectExpression") {
+      for (const raw of n.properties ?? []) {
+        const p = raw as ObjMember;
+        const name = keyName(p.key);
+        if (name !== undefined && isMethodMember(p)) index.set(name, n);
+      }
+    }
+    for (const [key, value] of Object.entries(node as Record<string, unknown>)) {
+      if (OBJ_HOST_INDEX_SKIP_KEYS.has(key)) continue;
+      if (value !== null && typeof value === "object") visit(value);
+    }
+  };
+  visit(fileAst.program);
+  return index;
+}
+
+function objectMethodHostOf(
+  fileAst: ReturnType<typeof babelParse>,
+  fnName: string,
+): { properties?: unknown[] } | undefined {
+  let index = astObjectHostIndexCache.get(fileAst as object);
+  if (index === undefined) {
+    index = buildObjectMethodHostIndex(fileAst);
+    astObjectHostIndexCache.set(fileAst as object, index);
+  }
+  return index.get(fnName);
+}
+
 function objectMethodHostAbsOf(fileAst: ReturnType<typeof babelParse>, fnName: string): Abs | undefined {
   type ObjMember = {
     type?: string;
@@ -170,36 +242,7 @@ function objectMethodHostAbsOf(fileAst: ReturnType<typeof babelParse>, fnName: s
       : typeof k?.value === "string" || typeof k?.value === "number"
         ? String(k.value)
         : undefined;
-  let host: { properties?: unknown[] } | undefined;
-  const visit = (node: unknown): void => {
-    if (!node || typeof node !== "object") return;
-    if (Array.isArray(node)) {
-      for (const item of node) visit(item);
-      return;
-    }
-    const n = node as { type?: string; properties?: unknown[] };
-    if (n.type === "ObjectExpression") {
-      for (const raw of n.properties ?? []) {
-        const p = raw as ObjMember;
-        if (isMethodMember(p) && keyName(p.key) === fnName) host = n;
-      }
-    }
-    for (const [key, value] of Object.entries(node as Record<string, unknown>)) {
-      if (
-        key === "loc" ||
-        key === "extra" ||
-        key === "leadingComments" ||
-        key === "trailingComments" ||
-        key === "innerComments" ||
-        key === "comments" ||
-        key === "tokens"
-      ) {
-        continue;
-      }
-      if (value !== null && typeof value === "object") visit(value);
-    }
-  };
-  visit(fileAst.program);
+  const host = objectMethodHostOf(fileAst, fnName);
   if (!host) return undefined;
   const slots: Record<string, { value: Abs }> = {};
   for (const raw of host.properties ?? []) {
@@ -251,4 +294,5 @@ export function entryThisReceiverOf(
 export function clearReceiverMemos(): void {
   invalidateSourceFacts(RECEIVER_FACT_PREFIX);
   astReceiverMemo = new WeakMap();
+  astObjectHostIndexCache = new WeakMap();
 }

@@ -194,6 +194,22 @@ export function completeElseChain(ifStmt: Statement, tail: Statement[]): Stateme
 }
 
 export function completeElseChains(stmts: Statement[]): Statement[] {
+  // 快速路径：绝大多数函数体没有「早退 if 后跟终止尾句」。旧实现无条件逐句
+  // 浅拷贝（carryTsSidecars），使后续按 stmts 数组身份缓存的 var-hoist /
+  // function-decls / mutated-bindings 全部失效；仅确有可补全链时才走拷贝路径
+  // （保持补全链本身逐句 carryTsSidecars 的既有语义）。
+  let needsCompletion = false;
+  for (let i = 0; i < stmts.length; i++) {
+    const stmt = stmts[i]!;
+    if (stmt.type !== "IfStatement" || !stmtReturns(stmt.consequent)) continue;
+    const tail = stmts.slice(i + 1);
+    if (tail.length === 0) continue;
+    if (completeElseChain(stmt, tail) !== null) {
+      needsCompletion = true;
+      break;
+    }
+  }
+  if (!needsCompletion) return stmts;
   // 浅拷贝带不走不可枚举的类型旁路（函数声明的返回注解 / 类型谓词文本）
   // ⇒ 逐句显式搬运，否则嵌套声明的签名戳与谓词声明在补全后丢失。
   const out = stmts.map((s) => carryTsSidecars(s, { ...s }) as unknown as Statement);

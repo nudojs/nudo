@@ -217,6 +217,8 @@ function scopePrivateNames(node: unknown, scope: string): unknown {
   return carryTsSidecars(src, out);
 }
 
+const privateNameBodyCache = new WeakMap<object, boolean>();
+
 /** 预检：子树是否存在本类需要改写的 PrivateName（嵌套类边界与
  *  `scopePrivateNames` 一致：嵌套类自有私有名作用域独立，不进改写）。 */
 function subtreeHasPrivateName(node: unknown): boolean {
@@ -290,12 +292,25 @@ export function classSpecOf(
   // 无私有名的类直接复用原 AST（无需深拷贝；私有名改写是唯一原因）。
   // 源文本类体不含 '#' 即确定无 PrivateName（字符串/注释/URL 里的 '#' 只
   // 触发一次只读 AST 扫描，仍可免深拷贝）；无 source/位置时保守深拷贝。
-  const hasPrivateName =
+  const classBody = stmt.body.body;
+  let hasPrivateName: boolean;
+  if (
     typeof opts.source !== "string" ||
     typeof stmt.start !== "number" ||
-    typeof stmt.end !== "number" ||
-    (opts.source.slice(stmt.start, stmt.end).includes("#") &&
-      subtreeHasPrivateName(stmt.body.body));
+    typeof stmt.end !== "number"
+  ) {
+    hasPrivateName = true;
+  } else if (!opts.source.slice(stmt.start, stmt.end).includes("#")) {
+    hasPrivateName = false;
+  } else {
+    const hit = privateNameBodyCache.get(classBody as object);
+    if (hit !== undefined) {
+      hasPrivateName = hit;
+    } else {
+      hasPrivateName = subtreeHasPrivateName(classBody);
+      privateNameBodyCache.set(classBody as object, hasPrivateName);
+    }
+  }
   const methods = (hasPrivateName
     ? scopePrivateNames(stmt.body.body, name)
     : stmt.body.body) as Array<{

@@ -18,6 +18,7 @@ let trackingDepth = 0;
  * - 重设（仅测试 reset）用 epoch 前缀隔离旧序号，无需遍历清对象。
  */
 const HEAP_BIRTH = Symbol("nudo.heapBirth");
+const HEAP_SHARED = Symbol("nudo.heapShared");
 let birthEpochBase = 0;
 const BIRTH_EPOCH_SPAN = 0x100000000;
 const BIRTH_DESC: PropertyDescriptor = {
@@ -26,20 +27,37 @@ const BIRTH_DESC: PropertyDescriptor = {
   enumerable: false,
   configurable: true,
 };
-/** 跨 fork 身份稳定、不属于某一 arm 的共享节点（宿主函数稳定门面等）：
- *  birth 永不视为 arm-private，写屏障始终纳入基线/回滚/合并。 */
-let sharedObjs = new WeakSet<object>();
+const SHARED_DESC: PropertyDescriptor = {
+  value: true,
+  writable: false,
+  enumerable: false,
+  configurable: false,
+};
+/** markHeapShared 失败（不可扩展对象）时的兜底表；常态为空 ⇒ 热路径不查。 */
+let sharedFallback = new WeakSet<object>();
+let hasSharedFallback = false;
 
 export function markHeapShared(obj: object): void {
-  sharedObjs.add(obj);
+  if ((obj as Record<symbol, unknown>)[HEAP_SHARED] === true) return;
+  if (hasSharedFallback && sharedFallback.has(obj)) return;
+  try {
+    Object.defineProperty(obj, HEAP_SHARED, SHARED_DESC);
+  } catch {
+    sharedFallback.add(obj);
+    hasSharedFallback = true;
+  }
+}
+
+function isHeapShared(obj: object): boolean {
+  if ((obj as Record<symbol, unknown>)[HEAP_SHARED] === true) return true;
+  return hasSharedFallback && sharedFallback.has(obj);
 }
 
 export function noteHeapBorn(obj: object): void {
   if (trackingDepth === 0) return;
-  if (sharedObjs.has(obj)) return;
-  if ((obj as Record<symbol, unknown>)[HEAP_BIRTH] !== undefined) return;
-  // Leaf shapes are immutable and cannot be mutated in an arm; skipping them
-  // avoids marking masses of primitive literals during fork arms.
+  // Leaf shapes are immutable and cannot be mutated in an arm; most Abs nodes
+  // constructed in fork arms are primitives/never/unknown (semver profile:
+  // noteHeapBorn 4.6% before this fast reject). Check before symbol/WeakSet.
   const shape = (obj as { shape?: { k?: string } }).shape;
   if (
     shape !== undefined &&
@@ -47,6 +65,8 @@ export function noteHeapBorn(obj: object): void {
   ) {
     return;
   }
+  if (isHeapShared(obj)) return;
+  if ((obj as Record<symbol, unknown>)[HEAP_BIRTH] !== undefined) return;
   BIRTH_DESC.value = birthEpochBase + ++allocationSeq;
   Object.defineProperty(obj, HEAP_BIRTH, BIRTH_DESC);
 }
@@ -56,7 +76,7 @@ export function currentHeapAllocationSeq(): number {
 }
 
 export function heapAllocationSeqOf(obj: object): number | undefined {
-  if (sharedObjs.has(obj)) return undefined;
+  if (isHeapShared(obj)) return undefined;
   const code = (obj as Record<symbol, unknown>)[HEAP_BIRTH];
   if (typeof code !== "number") return undefined;
   const rel = code - birthEpochBase;
@@ -76,5 +96,9 @@ export function resetHeapBirthForTest(): void {
   allocationSeq = 0;
   trackingDepth = 0;
   birthEpochBase += BIRTH_EPOCH_SPAN;
-  sharedObjs = new WeakSet();
+  // Bootstrapped shared objects (host fn facades / prototypes) are re-marked
+  // lazily by their owners; only fallback entries need clearing. Symbol-marked
+  // shared objects carry the flag on the object already.
+  sharedFallback = new WeakSet();
+  hasSharedFallback = false;
 }

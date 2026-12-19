@@ -69,7 +69,8 @@ type ArmEntry = {
 
 type ArmFrame = {
   fork: ForkFrame;
-  touched: Map<Abs, ArmEntry>;
+  /** Lazy: most fork arms write no shared heap targets (no Map allocation). */
+  touched: Map<Abs, ArmEntry> | null;
   sharedWrites: boolean;
   /** Arm-end path-copy views shared by all bindings in this arm. */
   snapViews?: WeakMap<object, Abs | null>;
@@ -530,7 +531,8 @@ function buildArmView(root: Abs, top: ArmFrame): Abs {
   const views = (top.snapViews ??= new WeakMap<object, Abs | null>());
   const cached = views.get(root as object);
   if (cached !== undefined) return cached ?? root;
-  if (top.touched.size === 0) {
+  const touched = top.touched;
+  if (touched === null || touched.size === 0) {
     views.set(root as object, null);
     return root;
   }
@@ -545,7 +547,7 @@ function buildArmView(root: Abs, top: ArmFrame): Abs {
     const id = cur as object;
     if (seen.has(id)) continue;
     seen.add(id);
-    if (top.touched.has(cur)) anyTouched = true;
+    if (touched.has(cur)) anyTouched = true;
     const kids: Abs[] = [];
     eachMutableChild(cur, (ch) => {
       if (!isAbsLike(ch) || isLeafShape(ch.shape.k)) return;
@@ -569,7 +571,7 @@ function buildArmView(root: Abs, top: ArmFrame): Abs {
   const need = new Set<Abs>();
   const q: Abs[] = [];
   for (const n of nodes.keys()) {
-    if (top.touched.has(n)) {
+    if (touched.has(n as Abs)) {
       need.add(n);
       q.push(n);
     }
@@ -792,8 +794,13 @@ function noteHeapWriteImpl(target: Abs, seen?: Set<Abs>): void {
     // Arm-private (born after this fork began): never baseline/rollback/merged.
     if (birth !== undefined && birth > arm.fork.startSeq) continue;
     arm.sharedWrites = true;
-    if (!arm.touched.has(target)) {
-      arm.touched.set(target, { baseline: snapshotTarget(target) });
+    let touched = arm.touched;
+    if (touched === null) {
+      touched = new Map();
+      arm.touched = touched;
+    }
+    if (!touched.has(target)) {
+      touched.set(target, { baseline: snapshotTarget(target) });
     }
   }
   // Brand receivers own their inner Abs (class instance / Arguments / Proxy):
@@ -822,7 +829,7 @@ export function beginHeapFork(): void {
 export function pushHeapArm(): void {
   const fork = forkStack[forkStack.length - 1];
   if (!fork) return;
-  const arm: ArmFrame = { fork, touched: new Map(), sharedWrites: false };
+  const arm: ArmFrame = { fork, touched: null, sharedWrites: false };
   armStack.push(arm);
   syncWriteHandler();
 }
@@ -838,9 +845,12 @@ export function popHeapArm(): void {
   try {
     // Snapshot views must be isolated before baseline restore mutates targets.
     materializePendingSnapshots();
-    for (const [target, entry] of arm.touched) {
-      entry.after = snapshotTarget(target);
-      restoreTarget(target, entry.baseline);
+    arm.snapViews = undefined;
+    if (arm.touched !== null) {
+      for (const [target, entry] of arm.touched) {
+        entry.after = snapshotTarget(target);
+        restoreTarget(target, entry.baseline);
+      }
     }
   } finally {
     arm.snapViews = undefined;
@@ -852,12 +862,14 @@ export function popHeapArm(): void {
 function mergeForkFrame(frame: ForkFrame): void {
   if (frame.arms.length === 0) return;
   const targets = new Set<Abs>();
-  for (const arm of frame.arms) for (const target of arm.touched.keys()) targets.add(target);
+  for (const arm of frame.arms) {
+    if (arm.touched !== null) for (const target of arm.touched.keys()) targets.add(target);
+  }
   if (targets.size === 0) return;
   for (const target of targets) {
     let baseline: TargetSnapshot | undefined;
     for (const arm of frame.arms) {
-      const entry = arm.touched.get(target);
+      const entry = arm.touched?.get(target);
       if (entry) {
         baseline = entry.baseline;
         break;
@@ -867,7 +879,7 @@ function mergeForkFrame(frame: ForkFrame): void {
     const views: Abs[] = [];
     const armSide: HeapSideState[][] = [];
     for (const arm of frame.arms) {
-      const entry = arm.touched.get(target);
+      const entry = arm.touched?.get(target);
       if (entry?.after) {
         views.push(entry.after.view);
         armSide.push(entry.after.side);

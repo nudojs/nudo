@@ -149,8 +149,14 @@ const promiseExecStateSlot = createScopedStateSlot<PromiseExecState>({
   init: createPromiseExecState,
   publish: false,
 });
+/** 跨作用域活跃 executor 计数：求值全同步，0 时所有 executor 观测钩子可零成本跳过
+ *  slot.get（$fork/臂/退出路径在无 Promise executor 的代码上占多数）。交错作用域在
+ *  await 窗口可以并存，计数只增不减直到各作用域 finally leave ⇒ 任一作用域有活跃
+ *  executor 时计数恒 > 0，slot 本身仍按作用域隔离。 */
+let promiseExecActiveDepth = 0;
 
 function notePromiseSettle(token: number): void {
+  if (promiseExecActiveDepth === 0) return;
   const state = promiseExecStateSlot.get();
   if (state.execStack.length === 0) return;
   state.settleLogToken.push(token);
@@ -159,6 +165,7 @@ function notePromiseSettle(token: number): void {
 
 /** N5：runForkArm 捕获 throw/return 时打点（executor 外零开销） */
 export function notePromiseForkExit(token: number): void {
+  if (promiseExecActiveDepth === 0) return;
   const state = promiseExecStateSlot.get();
   if (state.execStack.length === 0) return;
   state.exitLogArm.push(token);
@@ -166,12 +173,14 @@ export function notePromiseForkExit(token: number): void {
 }
 
 export function enterPromiseExecutorScope(): void {
+  promiseExecActiveDepth++;
   const state = promiseExecStateSlot.get();
   state.execStack.push(0);
   state.execArms.push({ arms: [], hang: null, hangSettled: null, depth: state.execStack.length });
 }
 
 export function leavePromiseExecutorScope(settledArms: number[]): boolean {
+  if (promiseExecActiveDepth > 0) promiseExecActiveDepth--;
   const state = promiseExecStateSlot.get();
   const rec = state.execArms.pop() ?? null;
   state.execStack.pop();
@@ -192,7 +201,7 @@ export function leavePromiseExecutorScope(settledArms: number[]): boolean {
 
 /** executor scope 是否活跃（$fork/$switch 隐式臂打点的零开销门闩） */
 export function promiseExecutorActive(): boolean {
-  return promiseExecStateSlot.get().execStack.length > 0;
+  return promiseExecActiveDepth > 0 && promiseExecStateSlot.get().execStack.length > 0;
 }
 
 /**
@@ -201,6 +210,7 @@ export function promiseExecutorActive(): boolean {
  * 的 token-0 / 臂子树 settle 能证明其已 settle。executor 外零开销。
  */
 export function notePromiseExecutorHang(): void {
+  if (promiseExecActiveDepth === 0) return;
   const state = promiseExecStateSlot.get();
   if (state.execStack.length === 0) return;
   const rec = state.execArms[state.execArms.length - 1]!;
@@ -249,6 +259,7 @@ function armChildrenOf(state: PromiseExecState, scopeArms: number[]): Map<number
 
 /** $fork 在 executor 内发生时打点（多臂 resolve 需 join，不得 first-wins 假精确） */
 export function notePromiseExecutorFork(): void {
+  if (promiseExecActiveDepth === 0) return;
   const state = promiseExecStateSlot.get();
   if (state.execStack.length > 0) {
     state.execStack[state.execStack.length - 1]!++;
@@ -258,6 +269,7 @@ export function notePromiseExecutorFork(): void {
 /** N1：fork 臂执行区间（runForkArm）压入新路径 token；executor 外零开销。
  * N5：token 同时记入当前 executor scope 的臂表（覆盖判定用）。 */
 export function enterPromiseForkArm(): void {
+  if (promiseExecActiveDepth === 0) return;
   const state = promiseExecStateSlot.get();
   if (state.execStack.length === 0) return;
   state.settleArmCounter += 1;
@@ -268,6 +280,7 @@ export function enterPromiseForkArm(): void {
 }
 
 export function leavePromiseForkArm(): void {
+  if (promiseExecActiveDepth === 0) return;
   const state = promiseExecStateSlot.get();
   if (state.execStack.length === 0) return;
   state.currentSettleArm = state.settleArmParents.get(state.currentSettleArm) ?? 0;
@@ -277,6 +290,7 @@ export function leavePromiseForkArm(): void {
  * 路径 first-wins no-op。链走穿（防御环，token 树构造上无环）视为活——
  * 收集是过近似方向（sound）。 */
 export function promiseSettlePathHas(settledArms: number[]): boolean {
+  if (promiseExecActiveDepth === 0) return settledArms.includes(0);
   const state = promiseExecStateSlot.get();
   let t = state.currentSettleArm;
   for (let i = 0; i <= state.settleArmParents.size; i++) {
@@ -288,7 +302,7 @@ export function promiseSettlePathHas(settledArms: number[]): boolean {
 }
 
 export function currentPromiseSettleArm(): number {
-  return promiseExecStateSlot.get().currentSettleArm;
+  return promiseExecActiveDepth === 0 ? 0 : promiseExecStateSlot.get().currentSettleArm;
 }
 
 /**

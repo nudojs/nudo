@@ -83,9 +83,10 @@ export function noteLoopTruncation(label: string): void {
 export function withSpeculativeEvalObservability<R>(body: () => R): R {
   const prevQuiet = truncNoteQuietSlot.get();
   const loopTruncated = loopTruncatedSlot.get();
-  const forkCount = forkCountSlot.get();
-  const forkObs = forkObsCountSlot.get();
-  const forkNoted = forkTruncNotedSlot.get();
+  const forkState = forkBudgetSlot.get();
+  const forkCount = forkState.count;
+  const forkObs = forkState.obs;
+  const forkNoted = forkState.noted;
   const summarySuspended = evalSummarySuspendedSlot.get();
   truncNoteQuietSlot.set(true);
   evalSummarySuspendedSlot.set(true);
@@ -95,9 +96,9 @@ export function withSpeculativeEvalObservability<R>(body: () => R): R {
     truncNoteQuietSlot.set(prevQuiet);
     evalSummarySuspendedSlot.set(summarySuspended);
     loopTruncatedSlot.set(loopTruncated);
-    forkCountSlot.set(forkCount);
-    forkObsCountSlot.set(forkObs);
-    forkTruncNotedSlot.set(forkNoted);
+    forkState.count = forkCount;
+    forkState.obs = forkObs;
+    forkState.noted = forkNoted;
   }
 }
 
@@ -436,13 +437,14 @@ export function getAbsCallBudgetStats(): AbsBudgetStats {
   const b = _evalCallProbe?.stats();
   const a = aBudgetSlot.get().budget.stats();
   const loopTruncated = loopTruncatedSlot.get();
-  const forkTruncNoted = forkTruncNotedSlot.get();
+  const forkState = forkBudgetSlot.get();
+  const forkTruncNoted = forkState.noted;
   const unionTruncNoted = unionTruncNotedSlot.get();
   return {
     calls: a.calls,
     maxCalls: a.maxCalls,
-    forks: forkObsCountSlot.get(),
-    maxForks: evalForkBudgetLimitSlot.get(),
+    forks: forkState.obs,
+    maxForks: forkState.limit,
     callTruncated: a.callTruncated,
     forkTruncated: forkTruncNoted,
     truncated:
@@ -490,7 +492,7 @@ export function withFnBudgetOverride(
 ): void {
   const currentBudget = aBudgetSlot.get().budget;
   const prev = currentBudget.getLimits();
-  const prevForks = evalForkBudgetLimitSlot.get();
+  const prevForks = forkBudgetSlot.get().limit;
   if (typeof budget.depth === "number" && Number.isFinite(budget.depth) && budget.depth >= 1) {
     // BUG-172：抽象预算不得抬过宿主栈安全线（否则 RangeError 早于预算守卫）。
     currentBudget.setLimits({
@@ -1233,23 +1235,31 @@ function pureTranspiledFunctionNode(root: AstRec, selfName: string): boolean {
  */
 export const MAX_EVAL_TOTAL_FORKS = 5000;
 
-/** fork 上限是宿主配置（service 启动 / package.json / env 在作用域外写入），
- *  新分析作用域继承当前生效值；作用域内 @nudo:budget 覆盖不串台。 */
-const evalForkBudgetLimitSlot = createScopedStateSlot<number>({
-  init: () => MAX_EVAL_TOTAL_FORKS,
-  initScope: (fallback) => fallback,
-});
-const forkCountSlot = createScopedStateSlot<number>({
-  init: () => 0,
-});
-/** 宿主入口内跨 B 执行会话累计的 fork 次数（观测口径；会话预算计数 forkCountSlot
- *  每会话清零，stats 上屏必须反映整轮宿主入口而不是最后一个会话） */
-const forkObsCountSlot = createScopedStateSlot<number>({
-  init: () => 0,
-});
-/** 本轮是否已上报过 fork 截断（避免 collector 被同一轮刷屏） */
-const forkTruncNotedSlot = createScopedStateSlot<boolean>({
-  init: () => false,
+/** fork 预算状态（上限 / 会话计数 / 观测累计 / 截断已报）：四字段原先各占
+ *  一个 scoped state slot，`bumpEvalForkBudget` 每次 fork 要 4 次 ALS get +
+ *  多次 set（$fork 热路径）；合并成一个每作用域对象后一次 slot.get 即可原地
+ *  更新。initScope 只继承宿主配置的上限，计数/观测/旗标按新作用域清零；
+ *  publish 回写四字段（stats 在作用域外读 fallback 时保持原口径）。 */
+type ForkBudgetState = {
+  limit: number;
+  count: number;
+  obs: number;
+  noted: boolean;
+};
+const forkBudgetSlot = createScopedStateSlot<ForkBudgetState>({
+  init: () => ({ limit: MAX_EVAL_TOTAL_FORKS, count: 0, obs: 0, noted: false }),
+  initScope: (fallback) => ({
+    limit: fallback.limit,
+    count: 0,
+    obs: 0,
+    noted: false,
+  }),
+  publish: (scopeValue, fallback) => {
+    fallback.limit = scopeValue.limit;
+    fallback.count = scopeValue.count;
+    fallback.obs = scopeValue.obs;
+    fallback.noted = scopeValue.noted;
+  },
 });
 
 /**
@@ -1294,30 +1304,31 @@ export function setEvalForkBudgetLimit(n: number): number {
     typeof n === "number" && Number.isFinite(n) && n >= 1
       ? Math.floor(n)
       : MAX_EVAL_TOTAL_FORKS;
-  evalForkBudgetLimitSlot.set(next);
+  forkBudgetSlot.get().limit = next;
   return next;
 }
 
 export function getEvalForkBudgetLimit(): number {
-  return evalForkBudgetLimitSlot.get();
+  return forkBudgetSlot.get().limit;
 }
 
 export function getEvalForkCount(): number {
-  return forkCountSlot.get();
+  return forkBudgetSlot.get().count;
 }
 
 /** 会话边界（enterEvalCallBudgetSession）只清预算计数：新执行会话拿满额度；
  *  截断旗标 latch 到宿主入口（resetEvalForkBudget），否则 stats 会与已上报的
  *  nudo:fork-truncated 自相矛盾（#158 同族）。 */
 export function resetEvalForkCount(): void {
-  forkCountSlot.set(0);
+  forkBudgetSlot.get().count = 0;
 }
 
 /** 宿主入口前重置 fork 计数（与 resetAbsCallBudget / resetEvalCallBudget 同口径） */
 export function resetEvalForkBudget(): void {
-  resetEvalForkCount();
-  forkTruncNotedSlot.set(false);
-  forkObsCountSlot.set(0);
+  const state = forkBudgetSlot.get();
+  state.count = 0;
+  state.noted = false;
+  state.obs = 0;
   resetUnionWidthBudget();
 }
 
@@ -1379,12 +1390,12 @@ export function resetUnionWidthBudget(): void {
 /** $fork 入口：超限放弃该分支（调用方返回 unknown = 最保守，安全）。 */
 export function bumpEvalForkBudget(): boolean {
   // 观测口径 = 尝试次数（与预算计数同 ++，可超 maxForks——超限量本身就是信号）
-  forkObsCountSlot.set(forkObsCountSlot.get() + 1);
-  const next = forkCountSlot.get() + 1;
-  forkCountSlot.set(next);
-  if (next <= evalForkBudgetLimitSlot.get()) return true;
-  if (!forkTruncNotedSlot.get()) {
-    forkTruncNotedSlot.set(true);
+  const state = forkBudgetSlot.get();
+  state.obs++;
+  const next = ++state.count;
+  if (next <= state.limit) return true;
+  if (!state.noted) {
+    state.noted = true;
     noteEvalForkTruncation();
   }
   return false;

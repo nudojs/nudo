@@ -533,3 +533,33 @@ yargs 23 文件冷分析），按收益/风险从高到低落地：
 验证：`NODE_OPTIONS=--max-old-space-size=8192 pnpm exec vitest run --changed --maxWorkers=4`
 → 973 files / 13,455 tests passed（1 expected fail / 4 todo）；lint、lint:tests、hygiene、
 unsupported 基线、verify:links、face:matrix、host:parity、git diff --check 全通过。
+
+### 8.6 已实施：按 profile 深化 core/转译热点（第二轮，2026-12-19）
+
+同一 500µs inspector + source-map 采样下，对 semver 20 / yargs 23 冷分析做第二轮热点收敛；
+所有改动保持默认产物与 fail-closed 语义不变（无新公开 API，flag 仍默认关）。
+
+| 改动 | 位置 | 解决的问题（profile 自占比） |
+|---|---|---:|
+| 退出栈由 AsyncLocalStorage 改同步作用域帧（四域共享，`ExitAls.run` 仅覆盖本域）；求值全同步、微任务同步排干、生成器每步显式 `loopExitsAls.run`，与 ALS 等价 | `state/exit-stacks.ts` | `runWithLoopExits` 边界 `AsyncContextFrame`（semver 约 4.2% `AsyncContextFrame`+`getStore`） |
+| promise executor 活跃计数全局门闩（0 时跳过 `promiseExecStateSlot.get`）；yield 收集器计数 + `push/popYieldCollector`，`$fork` 无收集器时跳过 `withIsolatedYields` 闭包/结果对象；交错作用域仍各用各的 scoped slot | `builtins/promise.ts`、`exec/runtime/control.ts`、`exec/runtime/async.ts` | `$fork`/`runForkArm`/`withIsolatedYields` 的 slot.get 与闭包分配（yargs `$fork` 约 4.4%） |
+| fork 预算四槽（limit/count/obs/noted）合并成单 scoped state 对象，`bumpEvalForkBudget` 一次 `getStore` 原地更新 | `call-budget.ts` | 每次 `$fork` 的 4 次 slot.get/多次 slot.set |
+| heap arm / iter arm 的 `touched` Map 惰性化；untouched arm 不分配 Map，仍保留 arm 槽位参与多臂 join | `exec/runtime/heap-transaction.ts`、`state/iter-transaction.ts` | 每 fork 每臂 2 个空 Map 分配与 end 拷贝（`$fork`/GC） |
+| heap birth：叶子 shape 预检移到 shared/symbol 读之前；`markHeapShared` 改不可枚举 symbol + 不可扩展对象 WeakSet fallback（常态零 WeakSet 查询） | `state/heap-birth.ts` | `noteHeapBorn` 5.1%（semver） |
+| sum 去重：叶子 Abs 结构化快判（免键字符串构造）；`sumDedupeKey` 复用单个环检测 Set；`absShapeKey` 不再默认新建 Set；`flattenSumPair` 双普通成员免 out 数组 | `objects.ts` | `flattenSumPair`/`absKey`/`sumDedupeKey` 链（semver 约 5%） |
+| `tagAbsOrigins` 改存 `[line,column]` 元组（诊断读取时再转对象）、零参调用不取 slot；`callLocStack` 也存元组，`$callNamed` 直接传 tuple；`throwMark` 只在 pure memo/summary 路径计算；`evalEnterCallBudget` 直接返回预算实例省结果对象与退出时再次 `getStore` | `exec/member-diag.ts`、`exec/calls.ts`、`exec/class/construct.ts` | `tagAbsOrigins` 2.1%、`$callNamed` 对象/ALS 开销（semver） |
+| `computeTranspileMeta` 按解析 File 身份缓存与 runtimeImport 无关的基表（每次克隆数组防污染）；`shadowedIntrinsicsOf` 按节点缓存目标内建名；`completeElseChains`/`flattenEarlyReturnBlocks` 无变更时返回原数组身份（让 var-hoist/function-decls/mutated-bindings 缓存跨调用命中）；类私有名预检缓存按类体 | `exec/transpile/meta.ts`、`helper/scope-collect.ts`、`stmt/predicates-control.ts`、`stmt/fn-body.ts`、`class-emit.ts` | yargs 转译重复 AST walk（`transpileFnBodyStmtsInner`、`collectMutatedBindingsAndProps`、`meta visit2`） |
+| `eval-injection` 无 `@nudo:` 源码跳过整棵 AST 扫描（`collectInto`/`resolveEvalInjection`）；`objectMethodHostAbsOf` 按 fileAst 建方法名→宿主对象索引（一次遍历替代每个方法名重扫整 AST）；`collectDynamicCallSites` 将 declared/armFns/armClasses 三次子树扫描合并为一次 | `service/eval-injection.ts`、`generalize/receiver.ts`、`helper/scope-collect.ts` | yargs `visitNode` 2.9%、`receiver.ts` 2.2%、`collectDynamicCallSites` 链 1.9%+ |
+
+同条件 bundle A/B（当前仓库改动前 bundle vs 本轮后 bundle，各跑两次；冷 analyze，500µs 采样）：
+
+| 语料 | 改动前 | 本轮后 | 变化 |
+|---|---:|---:|---:|
+| semver 20 文件 | 5090 / 5046 ms（9700 / 9618 samples） | 4353 / 4293 ms（8338 / 8241 samples） | **约 −15%** |
+| yargs 23 文件 | 8830 / 9045 ms（16700 / 17041 samples） | 6846 / 6875 ms（13794 / 13766 samples） | **约 −23%** |
+
+验证（2026-12-19）：`NODE_OPTIONS=--max-old-space-size=8192 pnpm exec vitest run --changed --maxWorkers=4`
+→ **968 files / 13,315 tests passed**（1 expected fail / 4 todo）；`pnpm run lint`、`lint:tests`、
+`lint:hygiene`、`stats:unsupported:check`、`verify:links`、`face:matrix`、`host:parity`、
+`git diff --check` 全通过；`fuzz:diff --seed 20261219 --cases 100` 0 mismatch / 0 false-throw /
+0 missed-throw / 0 fallback。

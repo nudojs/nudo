@@ -37,7 +37,16 @@ import {
 import { leqAbs } from "../../leq.ts";
 import { noteHeapWrite } from "../../state/heap-barrier.ts";
 import { thenableAdoption, queuePromiseMicro, registerPendingPromise, isPendingPromiseShape, onPromiseSettled, flushPromiseWaiters } from "../../builtins/promise.ts";
-import { currentYieldStack, getGenJoinOverride, getGenPathSensitive, type GenYieldCollector, setGenJoinOverride, bumpGenPathSensitive } from "./control.ts";
+import {
+  currentYieldStack,
+  getGenJoinOverride,
+  getGenPathSensitive,
+  pushYieldCollector,
+  popYieldCollector,
+  type GenYieldCollector,
+  setGenJoinOverride,
+  bumpGenPathSensitive,
+} from "./control.ts";
 import { YIELD_TRY_FINALLY, YIELD_TRY_CATCH, YIELD_FINALLY_YIELDS, YIELD_FINALLY_RETURNS, YIELD_FINALLY_THROWS, YIELD_CATCH_YIELDS, YIELD_CATCH_RETHROWS, YIELD_CATCH_THROWS, YIELD_DELEGATED_GEN } from "../yield-bits.ts";
 import { $arr } from "./containers/arr-make.ts";
 import { $yieldStarElems } from "./containers/elems.ts";
@@ -2814,7 +2823,7 @@ function collectGenBody(
   const marker = getGenPathSensitive();
   const prevOverride = getGenJoinOverride();
   setGenJoinOverride(null);
-  currentYieldStack().push(ys);
+  pushYieldCollector(ys);
   // A1 步骤 4：挂起点时间轴帧（仅当转译侧提供了 capture/restore 钩子）
   const frame: GenSuspendFrame | undefined = hooks
     ? { hooks, timeline: [], enabled: true, lastApplied: 0 }
@@ -2867,7 +2876,7 @@ function collectGenBody(
     // soft 效果挂生成器对象（gate 面：消费点重记，见 registerGenDeferred）
     soft = popMayThrowFrame(controlToken !== undefined);
     genEffectStack.pop();
-    currentYieldStack().pop();
+    popYieldCollector();
     genDelegationStack.pop();
     genSuspendStack.pop();
     if (controlToken !== undefined) throw controlToken;

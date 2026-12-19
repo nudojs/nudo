@@ -64,7 +64,8 @@ interface ArmEntry {
 
 interface IterArm {
   fork: IterForkFrame;
-  touched: Map<IterRecord, ArmEntry>;
+  /** Lazy: most fork arms touch no registered iterator. */
+  touched: Map<IterRecord, ArmEntry> | null;
   /** Arm left abruptly. Return arms still carry escaped values (e.g. returned
    * iterators) whose final state must merge; throw/loop arms do not reach the
    * post-fork continuation. */
@@ -170,21 +171,23 @@ export function noteIterTouch(val: Abs | undefined): void {
     for (let i = armStack.length - 1; i >= 0; i--) {
       const arm = armStack[i]!;
       if (rec.birth !== undefined && rec.birth > arm.fork.startSeq) continue;
-      if (!arm.touched.has(rec)) arm.touched.set(rec, { unrecordable: true });
+      const touched = (arm.touched ??= new Map());
+      if (!touched.has(rec)) touched.set(rec, { unrecordable: true });
     }
     return;
   }
   for (let i = armStack.length - 1; i >= 0; i--) {
     const arm = armStack[i]!;
     if (rec.birth !== undefined && rec.birth > arm.fork.startSeq) continue;
-    if (arm.touched.has(rec)) continue;
+    const touched = (arm.touched ??= new Map());
+    if (touched.has(rec)) continue;
     const baseline = rec.hooks.capture();
     if (rec.hooks.canRestore && !rec.hooks.canRestore(baseline)) {
-      arm.touched.set(rec, { unrecordable: true });
+      touched.set(rec, { unrecordable: true });
       failClosedRecord(rec);
       continue;
     }
-    arm.touched.set(rec, { baseline });
+    touched.set(rec, { baseline });
     syncRecord(rec, baseline);
   }
 }
@@ -199,25 +202,27 @@ export function beginIterFork(): void {
 export function pushIterArm(): void {
   const fork = forkStack[forkStack.length - 1];
   if (!fork) return;
-  armStack.push({ fork, touched: new Map() });
+  armStack.push({ fork, touched: null });
 }
 
 export function popIterArm(): void {
   const arm = armStack.pop();
   if (!arm) return;
-  for (const [rec, entry] of arm.touched) {
-    if (entry.unrecordable || rec.hooks.irreversible) {
+  if (arm.touched !== null) {
+    for (const [rec, entry] of arm.touched) {
+      if (entry.unrecordable || rec.hooks.irreversible) {
+        entry.after = rec.hooks.capture();
+        continue;
+      }
       entry.after = rec.hooks.capture();
-      continue;
-    }
-    entry.after = rec.hooks.capture();
-    try {
-      rec.hooks.restore(entry.baseline);
-      syncRecord(rec, entry.baseline);
-    } catch (e) {
-      // Restore must not mask the arm result; fail closed conservatively.
-      failClosedRecord(rec);
-      throw e;
+      try {
+        rec.hooks.restore(entry.baseline);
+        syncRecord(rec, entry.baseline);
+      } catch (e) {
+        // Restore must not mask the arm result; fail closed conservatively.
+        failClosedRecord(rec);
+        throw e;
+      }
     }
   }
   arm.fork.arms.push(arm);
@@ -235,7 +240,10 @@ export function endIterFork(): void {
   endHeapAllocationTracking();
   if (frame.arms.length === 0) return;
   const records = new Set<IterRecord>();
-  for (const arm of frame.arms) for (const rec of arm.touched.keys()) records.add(rec);
+  for (const arm of frame.arms) {
+    if (arm.touched !== null) for (const rec of arm.touched.keys()) records.add(rec);
+  }
+  if (records.size === 0) return;
   // Merge older (source) states before newer wrappers so wrapper hooks can
   // query an already-merged child opaque element domain if needed.
   const ordered = [...records].sort((a, b) => (a.birth ?? -1) - (b.birth ?? -1));
@@ -247,7 +255,7 @@ export function endIterFork(): void {
     (arm) => arm.exitKind !== "throw" && arm.exitKind !== "loop",
   );
   for (const rec of ordered) {
-    const allEntries = frame.arms.map((arm) => arm.touched.get(rec));
+    const allEntries = frame.arms.map((arm) => arm.touched?.get(rec));
     let baseline: unknown;
     let hasBaseline = false;
     let irreversible = rec.hooks.irreversible;
@@ -272,7 +280,7 @@ export function endIterFork(): void {
     }
     const states: unknown[] = [];
     for (const arm of continuingArms) {
-      const e = arm.touched.get(rec);
+      const e = arm.touched?.get(rec);
       if (e && Object.prototype.hasOwnProperty.call(e, "after")) states.push(e.after);
       else states.push(baseline);
     }

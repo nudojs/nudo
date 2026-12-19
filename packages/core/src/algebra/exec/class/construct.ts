@@ -55,7 +55,7 @@ import { $call, routeApplyThrows } from "../call.ts";
 // 直连 calls.ts（不经 barrel）：原单文件（declare.ts）拓扑中本导入伴随
 // 「模块体加载期即回调 setter」的 vite SSR barrel 再导出陷阱注释——构造期
 // 代码移入本文件后沿用直连口径（与 invoke-arr.ts 的同类注释同源）。
-import { evalEnterCall, evalExitCall, evalTruncatedAbs, isHostGlobalFn, blockHostSideEffect } from "../calls.ts";
+import { evalEnterCallBudget, evalTruncatedAbs, isHostGlobalFn, blockHostSideEffect } from "../calls.ts";
 import { getFnImpl, absFunction, hostFnCtorFacet, isAbsApplyResult } from "../../abs-fn.ts";
 import { isDefinitelyUndefinedAbs } from "./value-predicates.ts";
 import { bindCtorFacetOf } from "./facets.ts";
@@ -731,13 +731,12 @@ export function constructClass(
     // this 读写（$get/$set/$idx/$idxSet/$invoke）据此硬抛 ReferenceError
     // （原生 GetThisBinding）。构造器返回/抛出后清登记。
     if (derived) notePendingSuper(tv, className);
-    const after = (() => {
-      try {
-        return spec.ctor(tv, ...args);
-      } finally {
-        if (derived) clearPendingSuper(tv, className);
-      }
-    })();
+    let after: Abs;
+    try {
+      after = spec.ctor(tv, ...args);
+    } finally {
+      if (derived) clearPendingSuper(tv, className);
+    }
     // 「构造体返回的就是本实例」判定：类构造器发射面**恒**以
     // `return <thisSlot>` 收尾（用户没写 return 时也一样），所以「返回值是
     // 对象」不等于「用户 return 了一个替代对象」——必须把**本实例**（同
@@ -1210,8 +1209,8 @@ export function $new(
       setInstanceProto(thisVal, hostFnProtoOf(asAbsVal(cls)));
       // new.target 帧：构造器体内 new.target = 被构造的函数值
       pushCtorFrame(asAbsVal(cls));
-      const entered = evalEnterCall(clsName, cls, args);
-      if (!entered.ok) {
+      const budgetA = evalEnterCallBudget(clsName, cls, args);
+      if (!budgetA) {
         popCtorFrame();
         return evalTruncatedAbs();
       }
@@ -1228,7 +1227,7 @@ export function $new(
         }
         return thisVal;
       } finally {
-        evalExitCall();
+        budgetA.exit();
         popCtorFrame();
       }
     }
@@ -1322,8 +1321,8 @@ export function $new(
           const proto = bindFacet.proto();
           if (proto) setInstanceProto(thisVal, proto);
           pushCtorFrame(cls as Abs);
-          const entered = evalEnterCall(instName, cls as Abs, args);
-          if (!entered.ok) {
+          const budgetB = evalEnterCallBudget(instName, cls as Abs, args);
+          if (!budgetB) {
             popCtorFrame();
             return evalTruncatedAbs();
           }
@@ -1333,7 +1332,7 @@ export function $new(
             if (isObjectLikeAbs(after)) return after;
             return thisVal;
           } finally {
-            evalExitCall();
+            budgetB.exit();
             popCtorFrame();
           }
         }
@@ -1350,8 +1349,8 @@ export function $new(
           // 同一载体）。
           setInstanceProto(thisVal, fnAbsCtorProtoOf(cls as Abs, instName));
           pushCtorFrame(cls as Abs);
-          const entered = evalEnterCall(instName, cls, args);
-          if (!entered.ok) {
+          const budgetC = evalEnterCallBudget(instName, cls, args);
+          if (!budgetC) {
             popCtorFrame();
             return evalTruncatedAbs();
           }
@@ -1385,7 +1384,7 @@ export function $new(
             // schema 产物（z.instanceof(伪名) ⇒ 加载即 ReferenceError））。
             return thisVal;
           } finally {
-            evalExitCall();
+            budgetC.exit();
             popCtorFrame();
           }
         }

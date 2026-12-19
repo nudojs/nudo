@@ -391,11 +391,43 @@ function collectFreeWriteTargets(program: Program): string[] {
   return [...targets];
 }
 
+type TranspileMetaBase = Omit<TranspileMeta, "runtimeImportName">;
+const metaBaseCache = new WeakMap<object, TranspileMetaBase>();
+
+function cloneMetaBase(base: TranspileMetaBase): TranspileMetaBase {
+  return {
+    ...base,
+    imports: base.imports.map((i) => ({ ...i })),
+    staticExportNames: base.staticExportNames.slice(),
+    explicitExportNames: base.explicitExportNames.slice(),
+    exportStars: base.exportStars.slice(),
+    topLevelFnNames: base.topLevelFnNames.slice(),
+    declaredNames: base.declaredNames.slice(),
+    assignedFreeNames: base.assignedFreeNames.slice(),
+  };
+}
+
 /** 源码 AST → TranspileMeta（一次顶层扫描 + 两个共享 helper）。 */
 export function computeTranspileMeta(
   file: File,
   opts: TranspileOptions = {},
 ): TranspileMeta {
+  const runtimeImportName =
+    opts.target === "host" || opts.runtimeImport === null
+      ? null
+      : (opts.runtimeImport ?? DEFAULT_RUNTIME_IMPORT);
+  // 源 AST 由 parseSource 进程内缓存复用；除 runtimeImportName 外全部字段只依赖
+  // AST。按 File 身份缓存基表并每次克隆返回（防调用方改数组污染缓存）。
+  const cached = metaBaseCache.get(file as object);
+  if (cached !== undefined) {
+    return { ...cloneMetaBase(cached), runtimeImportName };
+  }
+  const base = computeTranspileMetaBase(file);
+  metaBaseCache.set(file as object, base);
+  return { ...cloneMetaBase(base), runtimeImportName };
+}
+
+function computeTranspileMetaBase(file: File): TranspileMetaBase {
   const program = file.program;
   const imports: TranspileMeta["imports"] = [];
   const explicitExportNames: string[] = [];
@@ -460,11 +492,6 @@ export function computeTranspileMeta(
     }
   }
 
-  const runtimeImportName =
-    opts.target === "host" || opts.runtimeImport === null
-      ? null
-      : (opts.runtimeImport ?? DEFAULT_RUNTIME_IMPORT);
-
   const declaredNames = declaredNamesOf(program);
   // 自由写目标（带作用域链；不走 collectFreeAssignedNames 的共享缓存，见其文档）
   const assignedFreeNames = collectFreeWriteTargets(program);
@@ -480,6 +507,5 @@ export function computeTranspileMeta(
     assignedFreeNames,
     usesTopLevelThis: usesTopLevelThisOf(program),
     isEsm: isEsmProgram(program),
-    runtimeImportName,
   };
 }

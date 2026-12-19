@@ -4,7 +4,7 @@
  */
 
 import type { Abs, Shape, Confidence } from "./abs.ts";
-import { absKey, facetKey } from "./key/abs-key.ts";
+import { absKey, facetKey, predKey, termKey } from "./key/abs-key.ts";
 import { abs, cloneAbsFacets, confJoin, litValue, unknown, never, strLit } from "./abs.ts";
 import { noteDerivationJoin } from "./derivation.ts";
 import { enumOwnKeys, setPropFlags, getPropFlags } from "./builtins/invariants.ts";
@@ -926,6 +926,18 @@ export function makeSum(
 }
 
 function flattenSumPair(a: Abs, b: Abs, keyCache?: Map<Abs, string>): Abs[] {
+  const aSum = a.shape.k === "sum";
+  const bSum = b.shape.k === "sum";
+  if (!aSum && !bSum) {
+    // 双普通成员是 makeSum 常态：免临时 out 数组 push/索引。
+    if (a === b) return [a];
+    const leafEq = sameLeafForSumDedupe(a, b);
+    if (leafEq === true) return [a];
+    if (leafEq === false) return [a, b];
+    const kx = keyCache ? cachedSumDedupeKey(a, keyCache) : sumDedupeKey(a);
+    const ky = keyCache ? cachedSumDedupeKey(b, keyCache) : sumDedupeKey(b);
+    return kx === ky ? [a] : [a, b];
+  }
   const out: Abs[] = [];
   if (a.shape.k === "sum") {
     for (const x of a.shape.members) out.push(x);
@@ -987,7 +999,60 @@ function cachedSumDedupeKey(a: Abs, keyCache: Map<Abs, string>): string {
  * - 每个 Abs 节点的 conf 进键（同结构不同置信度不是同一值）。
  */
 function sumDedupeKey(a: Abs): string {
-  return `${absShapeKey(a)}${identitySuffix(a)}`;
+  const sk = a.shape.k;
+  if (sk === "prim" || sk === "never" || sk === "any" || sk === "unknown") {
+    return `${absKey(a)}|c:${a.conf}`;
+  }
+  // absKey 与 identitySuffix 各自会创建环检测 Set；复用同一个集合（两者
+  // finally 均会清理自身入栈节点）可省一次分配。
+  const seen = new Set<object>();
+  return `${absKey(a, seen)}${identitySuffix(a, seen)}`;
+}
+
+/**
+ * 两个叶子 Abs 的 sumDedupeKey 相等性快判（省去结构键字符串构造）。
+ * 返回 `undefined` 表示含 facets / 复杂形态，交给完整键路径判定；返回布尔
+ * 时与 `sumDedupeKey(a) === sumDedupeKey(b)` 严格等价。
+ */
+function sameLeafForSumDedupe(a: Abs, b: Abs): boolean | undefined {
+  const sa = a.shape;
+  const sb = b.shape;
+  const ak = sa.k;
+  const bk = sb.k;
+  const isLeaf = (k: string): boolean =>
+    k === "prim" || k === "never" || k === "any" || k === "unknown";
+  if (!isLeaf(ak) || !isLeaf(bk)) return undefined;
+  if (a.facets !== undefined || b.facets !== undefined) {
+    if (a.facets !== b.facets) return undefined;
+  }
+  if (ak !== bk) return false;
+  if (ak === "prim" && (sa as { type: string }).type !== (sb as { type: string }).type) {
+    return false;
+  }
+  if (a.conf !== b.conf) return false;
+  const pa = a.pred;
+  const pb = b.pred;
+  if (pa !== pb) {
+    if (pa === undefined || pb === undefined) return false;
+    // op==="true"/"false" 的 predKey 恒为 T/F（不同对象亦同键）
+    const simpleSame =
+      (pa.op === "true" && pb.op === "true") || (pa.op === "false" && pb.op === "false");
+    if (!simpleSame && predKey(pa) !== predKey(pb)) return false;
+  }
+  const ta = a.term;
+  const tb = b.term;
+  if (ta !== tb) {
+    if (ta === undefined || tb === undefined) return false;
+    if (ta.op === "lit" && tb.op === "lit") {
+      const va = ta.value;
+      const vb = tb.value;
+      if (typeof va !== "symbol" && typeof vb !== "symbol") {
+        return Object.is(va, vb);
+      }
+    }
+    if (termKey(ta) !== termKey(tb)) return false;
+  }
+  return true;
 }
 
 /** per-process fn impl id（同 impl = 同一函数值；$copy 副本共享 impl）。 */
@@ -1084,7 +1149,7 @@ let fnImplIdSeq = 0;
  * **纯结构**契约——fn 实现身份不进键（env-loader 的「同一声明」去重依赖
  * 结构相等）。makeSum/flattenSum 的去重键另有 sumDedupeKey 附加 impl 身份。
  */
-export function absShapeKey(a: Abs, seen: Set<object> = new Set()): string {
+export function absShapeKey(a: Abs, seen?: Set<object>): string {
   return absKey(a, seen);
 }
 

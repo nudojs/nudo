@@ -239,16 +239,40 @@ export function collectDeclaredBindingNames(node: unknown, acc: Set<string> = ne
  * `stmt/predicates.ts::nanGuardOf` 必须知道用户是否用同名绑定/形参遮蔽了它，
  * 否则会把自定义 `Number.isNaN` 当成内建 ⇒ 假 `ne(x, NaN)` 事实。
  */
+/** 节点/语句表身份 → 其中声明的目标内建遮蔽名（HOST_INTRINSIC_SET ∪ Number）。
+ *  AST 结构在转译期只读（completeElseChains 无补全时不复制数组 ⇒ 身份稳定），
+ *  同一函数体/表达式在多次转译或缓存重试间复用该扫描结果。缓存值只读。 */
+const declaredIntrinsicNamesCache = new WeakMap<object, ReadonlySet<string> | null>();
+
+function declaredIntrinsicNamesOf(node: unknown): ReadonlySet<string> | undefined {
+  if (!node || typeof node !== "object") return undefined;
+  const key = node as object;
+  if (declaredIntrinsicNamesCache.has(key)) {
+    return declaredIntrinsicNamesCache.get(key) ?? undefined;
+  }
+  let out: Set<string> | undefined;
+  for (const name of collectDeclaredBindingNames(node)) {
+    if (HOST_INTRINSIC_SET.has(name) || name === "Number") (out ??= new Set()).add(name);
+  }
+  declaredIntrinsicNamesCache.set(key, out ?? null);
+  return out;
+}
+
 export function shadowedIntrinsicsOf(
   node: unknown,
   extra?: ReadonlySet<string>,
 ): ReadonlySet<string> | undefined {
+  const base = declaredIntrinsicNamesOf(node);
+  if (base === undefined && (!extra || extra.size === 0)) return undefined;
   let out: Set<string> | undefined;
-  const track = (name: string): void => {
-    if (HOST_INTRINSIC_SET.has(name) || name === "Number") (out ??= new Set()).add(name);
-  };
-  for (const name of collectDeclaredBindingNames(node)) track(name);
-  if (extra) for (const name of extra) track(name);
+  if (base) {
+    for (const name of base) (out ??= new Set()).add(name);
+  }
+  if (extra) {
+    for (const name of extra) {
+      if (HOST_INTRINSIC_SET.has(name) || name === "Number") (out ??= new Set()).add(name);
+    }
+  }
   return out;
 }
 
@@ -2726,9 +2750,18 @@ function callbackArgIndex(callee: unknown): number | undefined {
   return SYNC_NON_STORING_HOF.has(prop) ? 0 : undefined;
 }
 
-/** 子树的声明名（遮蔽判定用；含嵌套函数体 / 块，过近似）。 */
-function collectSubtreeDeclNames(root: unknown): Set<string> {
-  const out = new Set<string>();
+/**
+ * 子树里的绑定事实（一次遍历同时收三类集合，替代原先 3 次独立整树扫描）：
+ * - declared：所有声明名（遮蔽判定用，过近似）；
+ * - armFns：函数绑定名（FunctionDeclaration / 函数值 VariableDeclarator）；
+ * - armClasses：类绑定名（ClassDeclaration）。
+ */
+function collectSubtreeBindingFacts(
+  root: unknown,
+  declared: Set<string>,
+  armFns: Set<string>,
+  armClasses: Set<string>,
+): void {
   const stack: unknown[] = [root];
   while (stack.length > 0) {
     const cur = stack.pop();
@@ -2738,37 +2771,49 @@ function collectSubtreeDeclNames(root: unknown): Set<string> {
       id?: unknown;
       param?: unknown;
       params?: unknown[];
-      local?: unknown;
+      init?: { type?: string } | null;
       left?: unknown;
-      declarations?: Array<{ id?: unknown }>;
       [k: string]: unknown;
     };
+    const id = n.id as { type?: string; name?: string } | null | undefined;
     switch (n.type) {
       case "VariableDeclarator":
-        collectPatternNames(n.id, out);
+        collectPatternNames(n.id, declared);
+        if (
+          id?.type === "Identifier" &&
+          typeof id.name === "string" &&
+          (n.init?.type === "FunctionExpression" || n.init?.type === "ArrowFunctionExpression")
+        ) {
+          armFns.add(id.name);
+        }
         break;
       case "FunctionDeclaration":
+        collectPatternNames(n.id, declared);
+        for (const p of n.params ?? []) collectPatternNames(p, declared);
+        if (id?.type === "Identifier" && typeof id.name === "string") armFns.add(id.name);
+        break;
       case "FunctionExpression":
       case "ArrowFunctionExpression":
       case "ObjectMethod":
       case "ClassMethod":
       case "ClassPrivateMethod":
-        collectPatternNames(n.id, out);
-        for (const p of n.params ?? []) collectPatternNames(p, out);
+        collectPatternNames(n.id, declared);
+        for (const p of n.params ?? []) collectPatternNames(p, declared);
         break;
       case "ClassDeclaration":
+        collectPatternNames(n.id, declared);
+        if (id?.type === "Identifier" && typeof id.name === "string") armClasses.add(id.name);
+        break;
       case "ClassExpression":
-        collectPatternNames(n.id, out);
+        collectPatternNames(n.id, declared);
         break;
       case "CatchClause":
-        collectPatternNames(n.param, out);
+        collectPatternNames(n.param, declared);
         break;
       case "ForOfStatement":
       case "ForInStatement": {
-        const left = n.left as
-          | { type?: string; declarations?: Array<{ id?: unknown }> }
-          | undefined;
-        if (left?.type !== "VariableDeclaration") collectPatternNames(left, out);
+        const left = n.left as { type?: string } | undefined;
+        if (left?.type !== "VariableDeclaration") collectPatternNames(left, declared);
         break;
       }
       default:
@@ -2782,68 +2827,6 @@ function collectSubtreeDeclNames(root: unknown): Set<string> {
       } else if (child && typeof child === "object") stack.push(child);
     }
   }
-  return out;
-}
-
-/** 子树里的**函数绑定**名（声明 + 函数值初始化）：其写已进臂的自由写集。 */
-function collectSubtreeFnBindingNames(root: unknown): Set<string> {
-  const out = new Set<string>();
-  const stack: unknown[] = [root];
-  while (stack.length > 0) {
-    const cur = stack.pop();
-    if (!cur || typeof cur !== "object") continue;
-    const n = cur as {
-      type?: string;
-      id?: { type?: string; name?: string } | null;
-      init?: { type?: string } | null;
-      [k: string]: unknown;
-    };
-    if (n.type === "FunctionDeclaration" && n.id?.type === "Identifier" && n.id.name) {
-      out.add(n.id.name);
-    }
-    if (
-      n.type === "VariableDeclarator" &&
-      n.id?.type === "Identifier" &&
-      n.id.name &&
-      (n.init?.type === "FunctionExpression" || n.init?.type === "ArrowFunctionExpression")
-    ) {
-      out.add(n.id.name);
-    }
-    for (const key of Object.keys(n)) {
-      if (key === "loc" || key === "start" || key === "end" || key === "range") continue;
-      const child = n[key];
-      if (Array.isArray(child)) {
-        for (const x of child) if (x && typeof x === "object") stack.push(x);
-      } else if (child && typeof child === "object") stack.push(child);
-    }
-  }
-  return out;
-}
-
-/** 子树里的**类绑定**名（`new C()` 在臂内声明 ⇒ 构造器写已进臂自由写集）。 */
-function collectSubtreeClassNames(root: unknown): Set<string> {
-  const out = new Set<string>();
-  const stack: unknown[] = [root];
-  while (stack.length > 0) {
-    const cur = stack.pop();
-    if (!cur || typeof cur !== "object") continue;
-    const n = cur as {
-      type?: string;
-      id?: { type?: string; name?: string } | null;
-      [k: string]: unknown;
-    };
-    if (n.type === "ClassDeclaration" && n.id?.type === "Identifier" && n.id.name) {
-      out.add(n.id.name);
-    }
-    for (const key of Object.keys(n)) {
-      if (key === "loc" || key === "start" || key === "end" || key === "range") continue;
-      const child = n[key];
-      if (Array.isArray(child)) {
-        for (const x of child) if (x && typeof x === "object") stack.push(x);
-      } else if (child && typeof child === "object") stack.push(child);
-    }
-  }
-  return out;
 }
 
 interface UntraceableCallSite {
@@ -2893,14 +2876,10 @@ function collectDynamicCallSites(
   table: ReadonlyMap<string, unknown> | undefined,
 ): { untraceableCalls: UntraceableCallSite[]; hasDirectEval: boolean } {
   const declared = new Set<string>();
-  for (const node of nodes) {
-    for (const name of collectSubtreeDeclNames(node)) declared.add(name);
-  }
   const armFns = new Set<string>();
   const armClasses = new Set<string>();
   for (const node of nodes) {
-    for (const name of collectSubtreeFnBindingNames(node)) armFns.add(name);
-    for (const name of collectSubtreeClassNames(node)) armClasses.add(name);
+    collectSubtreeBindingFacts(node, declared, armFns, armClasses);
   }
   const untraceableCalls: UntraceableCallSite[] = [];
   const seen = new Set<string>();
