@@ -603,6 +603,13 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
+      # 受控差分 fuzz：仅夜间/手动（本 job 的 if 已限定 schedule/workflow_dispatch），
+      # 限时 + 非阻断（continue-on-error）——只做回归观测，不进 PR/main 门禁。
+      - name: Differential fuzz (bounded, non-blocking)
+        continue-on-error: true
+        timeout-minutes: 5
+        run: pnpm run fuzz:diff -- --seed 20261219 --cases 200 --max-ms 120000
+
       - name: Upload coverage
         if: always()
         # v7

@@ -26,6 +26,7 @@
 | `check-corpus-freshness.mjs` | 真实包语料安装版本 ↔ npm latest 新鲜度提醒 | `docs/check-real-packages.md` 的刷新义务 |
 | `check-diff-face.mjs` | 加法预算门禁（源码净增 / 新增源码与测试文件 + PR 任务书完整性） | `.github/workflows/ci.yml`（pull_request）、`check:diff-face` |
 | `check-external-links.mjs` | 站点外链周检（不进 PR 门禁） | `.github/workflows/docs-links.yml` |
+| `fuzz-differential.ts` | 受控差分 fuzzer：seeded 生成合法 JS 函数体，走 differential harness 分类并最小化 mismatch/failure；不写仓库，`--out` 才落盘 | `fuzz:diff`、`.github/workflows/ci.yml`（schedule/workflow_dispatch 非阻断限时步骤）、手动 `--self-test` |
 | `check-fs-input-tests.mjs` | 经 `fs` 读仓库级输入的测试必须登记在 `fs-input-tests.mjs` | `lint:hygiene` |
 | `check-hygiene.mjs` | 静态卫生门禁（空 catch / 测试 harness / console.log / LSP 遍历白名单 / 已发布包清单） | `lint:hygiene` |
 | `check-test-names.mjs` | 测试文件名不得带缺陷/批次编号 | `lint:hygiene` |

@@ -427,7 +427,7 @@ export function emitFnBlockBody(
   body: Node | undefined | null,
   depth: number,
   opts: TranspileOptions,
-  o: { implicitReturn?: boolean; varParams?: ReadonlySet<string> } = {},
+  o: { implicitReturn?: boolean; varParams?: ReadonlySet<string>; tailReturn?: string } = {},
 ): string {
   const implicitReturn = o.implicitReturn !== false;
   // 方法/函数体是作用域边界：外层 NaN 守卫别名不继承（形参可同名遮蔽）
@@ -438,10 +438,16 @@ export function emitFnBlockBody(
   if (body.type !== "BlockStatement") {
     return `${indent(depth)}return ${emitTranspileExpression(body as Expression, bodyOpts)};`;
   }
-  const stmts = transpileFnBodyStmts(body.body as Statement[], depth, bodyOpts, {
-    // Bug 21：方法体 var 提升边界（varParams = 方法参数模式名）
-    skip: o.varParams ?? new Set(),
-  });
+  const stmts = transpileFnBodyStmts(
+    body.body as Statement[],
+    depth,
+    bodyOpts,
+    {
+      // Bug 21：方法体 var 提升边界（varParams = 方法参数模式名）
+      skip: o.varParams ?? new Set(),
+    },
+    o.tailReturn,
+  );
   return implicitReturn ? withImplicitReturn(body, stmts, depth) : stmts;
 }
 
@@ -544,10 +550,14 @@ export function transpileFnBodyStmts(
    *  已绑定，不得再提升重复声明）。嵌套块（transpileBlockAsThunk）不传——
    * var 已在函数级提升，块内按 hoistedVarNames 改发赋值（Bug 21）。 */
   varScope?: { skip: ReadonlySet<string> },
+  /** 构造器 fall-through 返回值（`__this`）：早退提升把后续语句收进 alt
+   *  臂时，该臂必须显式返回它（原生 ctor 无 return 时返回 this；此前 alt
+   *  臂落空返回 undefined ⇒ $new 丢构造器写入的实例字段）。 */
+  tailReturn?: string,
 ): string {
   const savedGuardAliases = guardAliasInitsOf();
   try {
-    return transpileFnBodyStmtsInner(stmtsIn, depth, opts, varScope);
+    return transpileFnBodyStmtsInner(stmtsIn, depth, opts, varScope, tailReturn);
   } finally {
     setGuardAliasInits(savedGuardAliases);
   }
@@ -561,6 +571,7 @@ function transpileFnBodyStmtsInner(
    *  已绑定，不得再提升重复声明）。嵌套块（transpileBlockAsThunk）不传——
    * var 已在函数级提升，块内按 hoistedVarNames 改发赋值（Bug 21）。 */
   varScope?: { skip: ReadonlySet<string> },
+  tailReturn?: string,
 ): string {
   // Bug 186：跨块早退摊平（内含早退 if 的无声明块 → 当前语句表），
   // 早退的补集事实由此送达块之后的路径
@@ -929,10 +940,20 @@ function transpileFnBodyStmtsInner(
       ? `() => { ${fkConsName} = true; return (${consNarrowed})(); }`
       : consNarrowed;
     const cons = forkArmThunkExpr(consMarked, 0, slots, padIn, scopedOpts);
-    const altBody = transpileFnBodyStmts(rest, depth + 1, {
-      ...armOpts,
-      inLoop: inCtrl ? (opts.inLoop ?? 0) + 1 : opts.inLoop,
-    });
+    const altBodyCore = transpileFnBodyStmts(
+      rest,
+      depth + 1,
+      {
+        ...armOpts,
+        inLoop: inCtrl ? (opts.inLoop ?? 0) + 1 : opts.inLoop,
+      },
+      undefined,
+      tailReturn,
+    );
+    const altBody =
+      tailReturn === undefined
+        ? altBodyCore
+        : `${altBodyCore}\n${indent(depth + 1)}return ${tailReturn};`;
     const altThunk = `() => {\n${altBody}\n${pad}}`;
     // Bug 1115：alt 臂 = **后续路径**（事实臂已 return / throw 提前退出 ⇒ 落到
     // alt 的路径上测试为**假**）——但**不得**在后续路径上断言**否定关系界**

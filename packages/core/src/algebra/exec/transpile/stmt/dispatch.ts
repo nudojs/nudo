@@ -20,6 +20,7 @@ type FnBodyFn = (
   depth: number,
   opts: TranspileOptions,
   varScope?: { skip: ReadonlySet<string> },
+  tailReturn?: string,
 ) => string;
 
 type Dispatch = {
@@ -52,8 +53,9 @@ export function emitTranspileFnBodyStmts(
   depth: number,
   opts: TranspileOptions,
   varScope?: { skip: ReadonlySet<string> },
+  tailReturn?: string,
 ): string {
   const fn = dispatch.fnBodyStmts;
   if (!fn) throw new Error("transpileFnBodyStmts not bound (fn-body.ts not loaded)");
-  return fn(stmts, depth, opts, varScope);
+  return fn(stmts, depth, opts, varScope, tailReturn);
 }

@@ -880,7 +880,11 @@ export function classSpecOf(
               m.body as Node | undefined,
               depth + 3,
               bindOpts,
-              { implicitReturn: !isCtor, varParams: paramNamesOf(mParamsNodes) },
+              {
+                implicitReturn: !isCtor,
+                varParams: paramNamesOf(mParamsNodes),
+                ...(isCtor ? { tailReturn: thisSlot } : {}),
+              },
             );
     } catch (e) {
       // 方法体级隔离：一个方法用了未建模语法，不连坐同类其它成员/字段，
