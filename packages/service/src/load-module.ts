@@ -13,7 +13,7 @@
 
 import { statSync, readFileSync, existsSync } from "node:fs";
 import { dirname, resolve, join, extname } from "node:path";
-import { BoundedLruMap, nodeNextSpecRewrites } from "@nudojs/core/internal";
+import { BoundedLruMap, nodeNextSpecRewrites, registerDiskLoadModule } from "@nudojs/core/internal";
 
 export type LoadModule = (spec: string, fromFile: string) => string | undefined;
 
@@ -137,11 +137,11 @@ export function moduleResolveCandidates(
  * `throwIfNoEntry: false`（Node ≥14.17）让 ENOENT/ENOTDIR 零异常返回
  * undefined，真实故障照抛——#135 语义不变，miss 成本回到 existsSync 量级。
  */
-export function resolveModuleFile(
+export function resolveModuleFileWithStat(
   spec: string,
   fromFile: string,
   mode?: ModuleLoadMode,
-): string | undefined {
+): { path: string; mtimeMs: number; size: number } | undefined {
   for (const cand of moduleResolveCandidates(spec, fromFile, mode)) {
     let st: ReturnType<typeof statSync> | undefined;
     try {
@@ -149,9 +149,23 @@ export function resolveModuleFile(
     } catch (e) {
       throw new ModuleReadError(cand, e);
     }
-    if (st !== undefined && !st.isDirectory()) return cand;
+    if (st !== undefined && !st.isDirectory()) {
+      return { path: cand, mtimeMs: st.mtimeMs, size: st.size };
+    }
   }
   return undefined;
+}
+
+/**
+ * 首个真实文件候选（路径形态）——委托 {@link resolveModuleFileWithStat}，
+ * 保持既有异常/候选表语义不变。
+ */
+export function resolveModuleFile(
+  spec: string,
+  fromFile: string,
+  mode?: ModuleLoadMode,
+): string | undefined {
+  return resolveModuleFileWithStat(spec, fromFile, mode)?.path;
 }
 
 /**
@@ -210,6 +224,17 @@ export function defaultLoadModule(
     throw new ModuleReadError(cand, e);
   }
 }
+
+/**
+ * 依赖图缓存（NUDO_DEP_GRAPH=1 opt-in）的磁盘验证钩子：与 defaultLoadModule
+ * 同一候选表/异常口径，只解析+stat 不读内容；缓存命中时用它复核 path/mtime/size。
+ */
+registerDiskLoadModule(defaultLoadModule, {
+  resolve(spec: string, fromFile: string) {
+    if (!spec.startsWith(".") && !spec.startsWith("/")) return undefined;
+    return resolveModuleFileWithStat(spec, fromFile);
+  },
+});
 
 /**
  * 依赖装载的三态结果：**区分「无此文件」与「存在但不可读」**。

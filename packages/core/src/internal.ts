@@ -124,6 +124,8 @@ export {
 export {
   type LoadDepsFingerprint, extractAllLoadSpecs, loadModuleDepsFingerprint,
   beginDepFingerprintEpoch, endDepFingerprintEpoch,
+  registerDiskLoadModule, registerDiskLoadModuleAlias,
+  clearDepGraphCache, evictDepGraphFiles, getDepGraphStats,
   normPath, resolveDepPath, sidecarSpecsOf, stablePathKey, stablePathKeyGraph
 } from "./algebra/key/load-deps-fp.ts";
 // TS NodeNext「声明相对说明符」改写表（service 运行时模块加载 / 类型注解解析与

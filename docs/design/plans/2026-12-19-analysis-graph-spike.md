@@ -1,6 +1,8 @@
 # 项目级按需分析图 / 模块摘要设计 spike（2026-12-19）
 
-> **状态**：spike 完成（只新增只读 profiler + 本设计文档；**未修改任何生产源码**，未改变默认语义）。
+> **状态**：Phase 0 spike 完成（2026-12-19）；**Phase 1 依赖图节点缓存已实现**（opt-in
+> `NUDO_DEP_GRAPH=1`，默认关；见 §4 Phase 1 与 §7）。未改变默认语义，正式 Phase 2
+> 模块导出摘要尚未开始。
 > **范围**：先量化现有 `analyzeFile` / `checkSource` 的冷/暖阶段、缓存边界与重复工作点，再判断项目级按需分析图 / 模块摘要是否值得做，给出节点/摘要合同、分阶段顺序与最小可控 A/B 首切片。
 > **复现脚本**：`benchmark/s1/profile-analysis-graph.mts`（只读；`--json` / `--out` 输出原始数据）。
 
@@ -266,7 +268,13 @@ type InstanceSummaryKey = {
 
 - 只新增只读 profiler 与本文档；不改生产源码/配置，不改变默认语义。
 
-### Phase 1 — 最小可控 A/B 首切片（建议先做）
+### Phase 1 — 最小可控 A/B 首切片（已实现，2026-12-19）
+
+> **实现**：`packages/core/src/algebra/key/load-deps-fp.ts`（`NUDO_DEP_GRAPH=1`，默认关）+
+> `packages/service/src/load-module.ts`（注册 `defaultLoadModule` 的磁盘验证钩子）+
+> `packages/service/src/session-cache.ts`（逐出/清空接线）。只缓存磁盘验证的文件事实
+> （解析路径、mtime/size、源码、稳定哈希、依赖说明符边），不缓存最终指纹/推理结论。
+> 详细结果与剩余边界见 §7。
 
 **切片名：项目级 `ModuleNode` 图节点 + 依赖指纹共享（只存图事实，不缓存推理结论）**
 
@@ -304,11 +312,11 @@ type InstanceSummaryKey = {
 
 - 磁盘持久化/跨进程摘要（需 schema 版本、内容指纹、迁移与安全签名）；大仓内存/冷条目 release；多项目隔离与宿主自定义 loader 性能回归覆盖。**不在本次 spike 范围。**
 
-## 5. 本轮未做 / 风险与残余问题
+## 5. Phase 0 本轮未做 / 风险与残余问题
 
-**未做**：
+**未做（Phase 0 当时）**：
 
-- 未改任何生产源码、测试、package.json 或其他 docs；未实现图节点/模块摘要/类摘要；未切默认行为。
+- 未改任何生产源码、测试、package.json 或其他 docs；未实现图节点/模块摘要/类摘要；未切默认行为。（Phase 1 实现与 A/B 见 §7。）
 - 未跑全量 12 包 profiler（只跑了 semver 20 文件；另做了 `--files` 2 文件 `--json` 输出冒烟验证）；未测 `@changesets/cli` / `yargs` / `commander` 的本脚本数字；未测 LSP 实际编辑链路、`dts`/`export` 消费方与跨进程磁盘缓存。
 - 未做未缓存的 `classes/range.js` / `bin/semver.js` CPU 栈归因（仅通过 `loadModule` 耗时排除了「装载主导」假设）。
 - 未做失败/边界矩阵单测（截断、readError、自定义 loader 覆写内容、mock/env 变化、同 size+mtime 编辑、循环图局部回填）；这些需要实现切片时补齐。
@@ -331,4 +339,67 @@ type InstanceSummaryKey = {
 - 主测量：`pnpm exec tsx benchmark/s1/profile-analysis-graph.mts --package semver --limit 20 --rounds 2 --isolated-limit 6 --out /tmp/nudo-analysis-graph-spike.json` → 成功，退出 0；上述所有阶段数字来自该次 stdout/JSON（JSON 写入 `/tmp/nudo-analysis-graph-spike.json`）。
 - `--files` + `--json` 冒烟：`pnpm exec tsx benchmark/s1/profile-analysis-graph.mts --files node_modules/semver/index.js,node_modules/semver/classes/semver.js --rounds 1 --isolated-limit 0 --json > /tmp/nudo-analysis-graph-files.json` → 成功，stdout 为合法 JSON。
 - 对照测试（仅用于 instrumented loader 影响评估）：`pnpm exec tsx benchmark/s1/profile-cold.mts --corpus node_modules/semver --limit 20 --rounds 1 --top 1 --instrument-loader` 与不带 `--instrument-loader` 的运行结果见 §5 风险段。
-- 本轮任务收尾验证：`pnpm run lint`、`git diff --check`（配合脚本运行无错误）；结果由主控汇总时复核。脚本不在 `tsconfig.lint.json` 的 include 范围内（benchmark 目录未纳入），运行用 `pnpm exec tsx` 验证。
+- 本轮任务收尾验证：`pnpm run lint`、`git diff --check`（配合脚本运行无错误）；结果由主控汇总时复核。脚本不在 `tsconfig.lint.json` 的 include 范围（benchmark 目录未纳入），运行用 `pnpm exec tsx` 验证。
+
+---
+
+## 7. Phase 1 实现与 A/B 结果（2026-12-19）
+
+### 7.1 已实现切片
+
+- **开关**：`NUDO_DEP_GRAPH=1` 显式 opt-in（默认关；默认路径输出逐字节不变）。
+- **core `load-deps-fp.ts`**：
+  - `registerDiskLoadModule(loader, hooks)` 注册磁盘验证钩子（只 `resolve(spec, fromFile)`，返回 `{path, mtimeMs, size}` 或 undefined，不读内容）；`registerDiskLoadModuleAlias` 供内容等价的观测包装器共享同一分区。
+  - `depGraphFiles`：有界 LRU（512）键 = `loaderId + stablePathKey(resolvedPath)`，值 = raw source / stableAnalyzeKeySource / hashSource / mtime+size 统计 / path。每次命中前重新 `hooks.resolve` 并比对 path/mtime/size；不匹配/缺失走 miss；`resolve` 抛错回退实际 loader 原路径（readError 语义不变）。**只缓存文件事实，不缓存指纹/诊断/推理结果**。
+  - `depGraphSpecs`：有界 LRU（512），按 `hashSource(source)+filename` 缓存 `extractAllLoadSpecs` 依赖边，并以 `source` 引用相等校验防哈希碰撞。
+  - 未注册 loader（LSP 未保存 buffer 等自定义 loader）不参与缓存：逐次调用实际 loader，保持既有 fail-closed；截断/读错误仍由调用方 fail-open 禁 memo 逻辑处理。
+- **service `load-module.ts`**：新增 `resolveModuleFileWithStat`（候选表/异常与 `resolveModuleFile` 逐字同口径，`resolveModuleFile` 委托它）；注册 `defaultLoadModule` 的磁盘验证钩子。
+- **service `session-cache.ts`**：`evictAnalysisCachesForFiles` 调用 `evictDepGraphFiles`；`clearAnalysisSessionCaches` 调用 `clearDepGraphCache`（含 `KeepingModules` 路径）。
+- **profiler**：`benchmark/s1/profile-analysis-graph.mts` 注册观测包装器 alias、在缓存快照/JSON 中报告 `depGraph` 命中/存储/逐出计数。
+- **测试**：
+  - `packages/core/src/algebra/__tests__/load-deps-fp-graph.test.ts`（10 tests）：默认关、开启复用与输出等价、未注册 loader 不缓存、loaderIdentity 包装共享、stat 失效、显式逐出覆盖同 size+mtime、缺失→出现、resolve 抛错回退 readError、ambientAllowed gating、清空。
+  - `packages/service/src/__tests__/dep-graph-cache.test.ts`（2 tests）：默认关、defaultLoadModule 复用、编辑 miss、同 size+mtime + `evictAnalysisCachesForFiles`、会话全清。
+
+### 7.2 A/B 实测（同机，默认 off vs `NUDO_DEP_GRAPH=1`）
+
+**semver 20 文件（`--rounds 2`，串行运行）**：
+
+| 阶段 | off 轮次 (ms) | on 轮次 (ms) | loadModule 调用 off → on | loadModule ms off → on |
+|---|---:|---:|---:|---:|
+| cold analyzeFile | 7368.48 / 6956.19 | 7343.12 / 6967.78 | 2939 → 348 | 92.03/86.81 → 9.38/8.37 |
+| warm analyzeFile | 57.86 / 57.27 | 41.62 / 42.28 | 1306 → 0 | 37.64/37.59 → 0 |
+| cold checkSource | 2633.94 / 2349.78 | 2558.12 / 2301.82 | 1201 → 328 | 38.01/38.85 → 9.51/9.23 |
+| warm checkSource | 50.36 / 51.13 | 36.12 / 34.22 | 1115 → 0 | 30.73/30.69 → 0 |
+| isolated cold analyze（3 抽样） | 2245.35 | 2189.81 | 376 → 83 | — |
+
+- 最终一轮 `depGraph`：`contentHits=1641`、`contentStores=99`、`resolveMisses=10864`（缺失的 TS 候选/侧车探测，不读内容）、`specHits=1916`、`resolveErrors=0`。
+- warm analyze / check 总耗时分别约 **−26~−28% / −28~−33%**；warm `loadModule` 调用 **100% 消除**（命中图事实缓存）；cold check **−2.0~−2.9%**，cold analyze 基本持平（−0.3% / +0.2%），loadModule 调用 cold analyze/check −88% / −73%。
+- 冷总耗时仍由重文件求值主导：首切片兑现暖态/装载重复，不承诺重文件冷分析显著下降。
+
+**12 包 OSS 基准（`pnpm run benchmark:oss`，off/on 各一次串行，报告文件跑后恢复）**：
+
+| 指标 | off | on | 变化 |
+|---|---:|---:|---:|
+| L1 FP（121 文件） | 0 | 0 | 0 |
+| cold analyze 总计 | 44303.03 ms | 43517.72 ms | **−1.77%** |
+| check all 总计 | 14943.37 ms | 14584.04 ms | **−2.40%** |
+| semver warm analyze | 178.98 ms | 121.36 ms | −32% |
+| commander / yargs / @changesets warm analyze | 14.63 / 35.40 / 21.48 | 3.54 / 11.53 / 6.82 | −76% / −67% / −68% |
+| hub-edit 中位（commander / yargs / semver / @changesets） | 7148.01 / 13427.81 / 9706.70 / 6721.35 | 7178.92 / 13672.84 / 9734.32 / 6707.84 | +0.4% / +1.8% / +0.3% / −0.2% |
+
+- OSS 暖分析普遍下降、L1 FP 为 0；**hub-edit 未达到 ≥−5% 的目标**（大包差异在 ±2% 噪声内），说明 hub 重算仍主要耗在文件内求值而非装载/指纹；因此该切片保持 **opt-in、默认关闭**，不据此启用默认行为或推进正式 Phase 2。
+
+**小样本（`--limit 8 --rounds 1`，串行）**：
+
+| 包 | cold analyze off → on | warm analyze off → on | cold check off → on | warm check off → on |
+|---|---:|---:|---:|---:|
+| commander | 8670.08 → 8650.46 ms（−0.2%） | 16.49 → 5.70 ms（−65%） | 974.36 → 864.73 ms（−11%） | 15.31 → 3.39 ms（−78%） |
+| yargs | 2547.01 → 2493.56 ms（−2.1%） | 29.21 → 12.23 ms（−58%） | 746.74 → 711.42 ms（−4.7%） | 23.45 → 10.58 ms（−55%） |
+
+### 7.3 未完成 / 仍待验证
+
+- `check-real-packages` 全量语义等价对照尚未以该 opt-in 单独跑；本轮已验证：`NUDO_DEP_GRAPH=1` 下 8 个 cache/sidecar 测试文件 + 3 个 differential 测试文件（185 tests）通过，12 包 OSS 基准 L1 FP = 0，默认（关）`--changed` 全套通过。
+- `abs-modules-graph` 自身的 `askMemo/diskMemo` 持久化边/内容校验尚未接入图节点（目前该层仍走既有 `absModuleCache` 子树复核；Phase 2 模块导出摘要时再收口）。
+- 同 size + 同 mtime 依赖编辑仍依赖宿主显式逐出（`evictAnalysisCachesForFiles`/`evictForDependents` 传变更文件；CLI watch ABS-18 已传 `changedFiles`）；未注册 custom loader 不缓存。此残余与 `absModuleCache` 同口径并在 §5 / cache-invalidation.md 记录。
+- `depGraphFiles` / `depGraphSpecs` 固定 512 上限，未接入 service `session-cache-limits` 动态配置或内存压力按字节淘汰；大仓下为固定有界缓存，后续可在 Phase 2 统一会话预算。
+- hub-edit 大包收益不达预期（见 §7.2）；若继续 Phase 2，应先用 CPU profile 验证 hub/重文件的文件内求值主导点，而不是期待依赖图缓存解决。

@@ -14,7 +14,12 @@ import {
   resetNudoModuleExecCache,
   resetParseSourceCache,
 } from "@nudojs/core";
-import { clearPureCallMemo, clearPureMemo } from "@nudojs/core/internal";
+import {
+  clearDepGraphCache,
+  clearPureCallMemo,
+  clearPureMemo,
+  evictDepGraphFiles,
+} from "@nudojs/core/internal";
 import { clearAbsModuleCache, evictAbsModuleCacheFiles } from "./abs-modules-graph.ts";
 import { clearEvalCache, evictEvalCacheForFiles, trimEvalCache } from "./eval-run.ts";
 import {
@@ -52,6 +57,7 @@ export function evictAnalysisCachesForFiles(files: string[]): void {
   evictAnalysisFileCacheForFiles(files);
   evictFnAnalysisCacheForFiles(files);
   evictAbsModuleCacheFiles(files);
+  evictDepGraphFiles(files);
   // path-env factory 进程全局且 sync analyze 不 mtime 失效：定向逐出若不
   // 清它，新 dep-hash 键会被旧 defineEnv 投毒（只 follow evictForDependents
   // 的宿主契约必须安全）。下次 async preload 会按 mtime 重建。
@@ -81,6 +87,7 @@ export function clearAnalysisSessionCachesKeepingModules(): void {
 
 function clearAnalysisSessionCachesWithOptions(preserveAbsModules: boolean): void {
   clearEvalCache(); // cascades analysis-file + fn-analysis
+  clearDepGraphCache();
   if (!preserveAbsModules) clearAbsModuleCache();
   clearPathEnvCaches();
   // 子路径导出表（harvest-to-abs 的 32 条 LRU）由缓存 env 派生，随 harvest 缓存一并丢弃

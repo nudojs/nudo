@@ -16,6 +16,7 @@ import {
 import { hashSource } from "./hash-source.ts";
 import { stableAnalyzeKeySource } from "./stable-source-key.ts";
 import { parseSource } from "../parse-source.ts";
+import { BoundedLruMap } from "./lru-map.ts";
 import { normPath, resolveDepPath, resolveSidecarBase, sidecarPathOf, stablePathKey, stablePathKeyGraph } from "../contract/sidecar-path.ts";
 
 // 单一定义在 sidecar-path.ts（leaf）；此处 re-export 维持公共导出面稳定
@@ -313,8 +314,136 @@ export function sidecarSpecsOf(source: string): string[] {
   );
 }
 
+// ---------------------------------------------------------------------------
+// Phase 1 项目级依赖图节点缓存（`NUDO_DEP_GRAPH=1` 显式 opt-in，默认关闭）
+// ---------------------------------------------------------------------------
+//
+// 只缓存**磁盘可验证的文件事实**：解析后的真实路径 + stat(mtimeMs,size) +
+// 源码 + 分析稳定投影/哈希 + 依赖说明符边。不缓存指纹结果、不跨越 loader 语义：
+// - 只有显式注册为磁盘等价（`registerDiskLoadModule`）的 loader 才参与
+//   （service `defaultLoadModule` 注册；自定义 buffer loader 默认不注册 ⇒
+//   走现状逐次装载，fail-closed）。
+// - 每次使用缓存内容前必须重新 `resolve(spec, from)` 并比对 path/mtime/size；
+//   解析失败/抛错/不匹配/缺失 → 回退实际 loader 的既有路径（readerr/trunc/
+//   miss 语义逐字节不变）。
+// - 宿主 `evictAnalysisCachesForFiles` / `clearAnalysisSessionCaches` 需同步
+//   调用 `evictDepGraphFiles` / `clearDepGraphCache`（同 size+同 mtime 编辑的
+//   已知残余缺口与 absModuleCache 同口径，由显式逐出兜底）。
+// - 内容/说明符边缓存均有界 LRU；截断结果仍由调用方 fail-open，本层不缓存
+//   最终指纹/诊断。
+
+export type DiskModuleResolve = {
+  path: string;
+  mtimeMs: number;
+  size: number;
+};
+
+export type DiskLoadModuleHooks = {
+  /** 与注册 loader 完全同口径的解析（无内容读取）：miss → undefined；真实读/stat 故障照抛。 */
+  resolve(spec: string, fromFile: string): DiskModuleResolve | undefined;
+};
+
+type RegisteredDiskHooks = {
+  id: number;
+  resolve: DiskLoadModuleHooks["resolve"];
+};
+
+type GraphContentEntry = {
+  path: string;
+  stablePath: string;
+  mtimeMs: number;
+  size: number;
+  source: string;
+  stable: string;
+  stableHash: string;
+};
+
+type GraphSpecsEntry = {
+  source: string;
+  filename: string | undefined;
+  specs: string[];
+};
+
+const diskHooksByLoader = new WeakMap<object, RegisteredDiskHooks>();
+let nextDiskHooksId = 1;
+
+/** 注册「磁盘等价 loader」的解析验证钩子（internal：service 默认 loader / 测试桩）。 */
+export function registerDiskLoadModule(loader: object, hooks: DiskLoadModuleHooks): void {
+  diskHooksByLoader.set(loader, {
+    id: nextDiskHooksId++,
+    resolve: hooks.resolve.bind(hooks),
+  });
+}
+
+/**
+ * 为与已注册 loader 内容严格等价的包装器共享同一图分区（如带计数的
+ * `defaultLoadModule` 包装器）；不改变 loader 契约，仅复用注册信息。
+ */
+export function registerDiskLoadModuleAlias(alias: object, base: object): void {
+  const h = diskHooksByLoader.get(base);
+  if (h !== undefined) diskHooksByLoader.set(alias, h);
+}
+
+const DEP_GRAPH_MAX_FILES = 512;
+const DEP_GRAPH_MAX_SPECS = 512;
+const depGraphFiles = new BoundedLruMap<GraphContentEntry>(DEP_GRAPH_MAX_FILES);
+const depGraphSpecs = new BoundedLruMap<GraphSpecsEntry>(DEP_GRAPH_MAX_SPECS);
+
+const depGraphStats = {
+  contentHits: 0,
+  contentMisses: 0,
+  contentStores: 0,
+  resolveMisses: 0,
+  resolveErrors: 0,
+  specHits: 0,
+  specMisses: 0,
+  evicted: 0,
+};
+
+export function getDepGraphStats(): typeof depGraphStats {
+  return { ...depGraphStats };
+}
+
+export function clearDepGraphCache(): void {
+  depGraphFiles.clear();
+  depGraphSpecs.clear();
+}
+
+/** 按变更文件定向逐出内容节点（路径统一 stablePathKey；specs 以内容源相等校验无需逐出）。 */
+export function evictDepGraphFiles(files: string[]): number {
+  if (files.length === 0) return 0;
+  const targets = new Set(files.map(stablePathKey));
+  let n = 0;
+  for (const [key, entry] of depGraphFiles.entries()) {
+    if (targets.has(entry.stablePath)) {
+      depGraphFiles.delete(key);
+      n++;
+    }
+  }
+  depGraphStats.evicted += n;
+  return n;
+}
+
+/** Phase 1 opt-in 开关：默认关；仅显式 `NUDO_DEP_GRAPH=1` 启用。 */
+function depGraphEnabled(): boolean {
+  const env = (globalThis as {
+    process?: { env?: Record<string, string | undefined> };
+  }).process?.env;
+  return env?.NUDO_DEP_GRAPH === "1";
+}
+
+function diskHooksFor(loader: object | undefined): RegisteredDiskHooks | undefined {
+  return loader === undefined ? undefined : diskHooksByLoader.get(loader);
+}
+
 /** 单次装载尝试：miss（undefined）与读错误（throw）必须区分（#135）。 */
-type LoadAttempt = { src: string | undefined; err: boolean };
+type LoadAttempt = {
+  src: string | undefined;
+  err: boolean;
+  /** 图缓存命中时随内容携带的分析稳定投影/哈希（仅内部优化，不改变取值）。 */
+  stable?: string;
+  stableHash?: string;
+};
 
 /**
  * 指纹遍历对 load I/O 错误 fail-safe：读失败的内容当 miss（过近似，绝不
@@ -367,6 +496,82 @@ export function loadModuleDepsFingerprint(
    * 不翻转。返回的 content 也是 `contents` 的口径（磁盘缓存键同源）。
    */
   const stableContent = (src: string): string => stableAnalyzeKeySource(src);
+  // Phase 1 依赖图节点缓存（opt-in）：只对注册为磁盘等价的 loader 生效；
+  // 未注册/自定义 loader 走原 tryLoadDeps 路径。图命中仍需 resolve 复核。
+  const graphOn = depGraphEnabled();
+  const mainLoaderIdentity = (opts?.loaderIdentity ?? loadModule) as object;
+  const mainHooks = graphOn ? diskHooksFor(mainLoaderIdentity) : undefined;
+  const ambientLoader = opts?.ambientLoadModule ?? loadModule;
+  const ambientHooks =
+    graphOn && (opts?.ambientLoadModule === undefined || opts?.ambientLoaderIdentity !== undefined)
+      ? diskHooksFor(
+          (opts?.ambientLoadModule !== undefined
+            ? opts.ambientLoaderIdentity
+            : mainLoaderIdentity) as object | undefined,
+        )
+      : undefined;
+  /** 依赖说明符边：按源内容 + 文件名同源缓存（仅图开启时；内容源引用相等校验防哈希碰撞）。 */
+  const specsOf = (src: string, filename?: string): string[] => {
+    if (!graphOn) return extractAllLoadSpecs(src, filename);
+    const key = `${hashSource(src)}\0${filename ?? ""}`;
+    const hit = depGraphSpecs.get(key);
+    if (hit !== undefined && hit.source === src && hit.filename === filename) {
+      depGraphStats.specHits++;
+      return hit.specs;
+    }
+    depGraphStats.specMisses++;
+    const specs = extractAllLoadSpecs(src, filename);
+    depGraphSpecs.set(key, { source: src, filename, specs });
+    return specs;
+  };
+  /** 图缓存装载：resolve 复核 path/mtime/size；miss/错误/未注册均回退实际 loader。 */
+  const graphAttempt = (
+    actualLoader: (spec: string, from: string) => string | undefined,
+    hooks: RegisteredDiskHooks | undefined,
+    spec: string,
+    from: string,
+  ): LoadAttempt => {
+    if (hooks === undefined) return tryLoadDeps(actualLoader, spec, from);
+    let resolved: DiskModuleResolve | undefined;
+    try {
+      resolved = hooks.resolve(spec, from);
+    } catch {
+      depGraphStats.resolveErrors++;
+      return tryLoadDeps(actualLoader, spec, from);
+    }
+    if (resolved === undefined) {
+      depGraphStats.resolveMisses++;
+      return { src: undefined, err: false };
+    }
+    const spath = stablePathKey(resolved.path);
+    const key = `${hooks.id}\0${spath}`;
+    const hit = depGraphFiles.get(key);
+    if (
+      hit !== undefined &&
+      hit.path === resolved.path &&
+      hit.mtimeMs === resolved.mtimeMs &&
+      hit.size === resolved.size
+    ) {
+      depGraphStats.contentHits++;
+      return { src: hit.source, err: false, stable: hit.stable, stableHash: hit.stableHash };
+    }
+    depGraphStats.contentMisses++;
+    const a = tryLoadDeps(actualLoader, spec, from);
+    if (a.err || a.src === undefined) return a;
+    const stable = stableContent(a.src);
+    const stableHash = hashSource(stable);
+    depGraphFiles.set(key, {
+      path: resolved.path,
+      stablePath: spath,
+      mtimeMs: resolved.mtimeMs,
+      size: resolved.size,
+      source: a.src,
+      stable,
+      stableHash,
+    });
+    depGraphStats.contentStores++;
+    return { src: a.src, err: false, stable, stableHash };
+  };
   // ABS-18：轮内 memo（见上方 epoch 说明）。
   const epoch = depFpEpoch;
   // loader 身份：包装器（per-call guard / cache）用调用方给的底层 loader 身份，
@@ -411,7 +616,7 @@ export function loadModuleDepsFingerprint(
   let readError = false;
   /** 统一装载口：任何 throw 都让本轮指纹不可信（readerr: 前缀，禁 memo） */
   const load = (spec: string, from: string): LoadAttempt => {
-    const a = tryLoadDeps(loadModule, spec, from);
+    const a = graphAttempt(loadModule, mainHooks, spec, from);
     if (a.err) readError = true;
     return a;
   };
@@ -421,8 +626,7 @@ export function loadModuleDepsFingerprint(
    * 但调用方可给它**未经降级闸**的 loader ⇒ 失败不升级成分析错误（Bug 1124）。
    */
   const ambientLoad = (spec: string, from: string): LoadAttempt => {
-    const fn = opts?.ambientLoadModule ?? loadModule;
-    const a = tryLoadDeps(fn, spec, from);
+    const a = graphAttempt(ambientLoader, ambientHooks, spec, from);
     if (a.err) readError = true;
     return a;
   };
@@ -434,7 +638,7 @@ export function loadModuleDepsFingerprint(
    * 不可读（依赖源码已在手，读不出来的候选不可能是它）。
    */
   const probe = (spec: string, from: string): string | undefined =>
-    tryLoadDeps(opts?.ambientLoadModule ?? loadModule, spec, from).src;
+    graphAttempt(ambientLoader, ambientHooks, spec, from).src;
   /**
    * 根自身也可能是说明符拼出的虚拟路径（跨文件被调方当 generalize 入口时，
    * `fromFile` 是 `lib.js`，源码在手）⇒ 与队列节点同一判据：与源码同源的 TS
@@ -451,9 +655,9 @@ export function loadModuleDepsFingerprint(
   const rootMatters =
     ambientAllowed === undefined ||
     ambientAllowed(rootSidecar) ||
-    extractAllLoadSpecs(source, fromFile).length > 0;
+    specsOf(source, fromFile).length > 0;
   const rootFile = rootMatters ? resolveSidecarBase(fromFile, source, probe) : fromFile;
-  for (const spec of extractAllLoadSpecs(source, rootFile)) queue.push({ spec, from: rootFile });
+  for (const spec of specsOf(source, rootFile)) queue.push({ spec, from: rootFile });
 
   const finish = (): LoadDepsFingerprint => {
     parts.sort();
@@ -506,8 +710,8 @@ export function loadModuleDepsFingerprint(
     }
     seen.add(sidecarPath);
     n++;
-    const stableSidecar = stableContent(sidecarSrc);
-    parts.push(`sidecar:${sidecarPath}=${hashSource(stableSidecar)}`);
+    const stableSidecar = root.stable ?? stableContent(sidecarSrc);
+    parts.push(`sidecar:${sidecarPath}=${root.stableHash ?? hashSource(stableSidecar)}`);
     paths.push(sidecarPath);
     contents.push({ path: sidecarPath, content: stableSidecar });
     const sidecarQueue: Array<{ spec: string; from: string }> = sidecarSpecsOf(
@@ -523,15 +727,20 @@ export function loadModuleDepsFingerprint(
       if (seen.has(path)) continue;
       seen.add(path);
       n++;
-      const src = ambientLoad(cur.spec, cur.from).src;
+      const sidecarAttempt = ambientLoad(cur.spec, cur.from);
+      const src = sidecarAttempt.src;
       // 同主 BFS 的 real：TS 侧车里 `./util.nudo.js` 形态的兄弟侧车可能由宿主
       // 改写回 `util.nudo.ts` 才命中。探测走 ambientLoad 的同一 loader。
       const real = src === undefined
         ? path
-        : resolveSidecarBase(path, src, (s, f) =>
-          tryLoadDeps(opts?.ambientLoadModule ?? loadModule, s, f).src);
-      const stableSrc = src === undefined ? undefined : stableContent(src);
-      parts.push(`sidecar:${real}=${stableSrc === undefined ? "miss" : hashSource(stableSrc)}`);
+        : resolveSidecarBase(path, src, probe);
+      const stableSrc = src === undefined
+        ? undefined
+        : (sidecarAttempt.stable ?? stableContent(src));
+      const srcHash = stableSrc === undefined
+        ? undefined
+        : (sidecarAttempt.stableHash ?? hashSource(stableSrc));
+      parts.push(`sidecar:${real}=${srcHash === undefined ? "miss" : srcHash}`);
       paths.push(real);
       contents.push({ path: real, content: stableSrc ?? null });
       if (src === undefined) continue;
@@ -552,7 +761,8 @@ export function loadModuleDepsFingerprint(
     if (seen.has(path)) continue;
     seen.add(path);
     n++;
-    const src = load(cur.spec, cur.from).src;
+    const depAttempt = load(cur.spec, cur.from);
+    const src = depAttempt.src;
     // 依赖的真实文件（TS 工程的 `./lib.js` 由宿主改写回 `lib.ts` 才命中，说明符
     // 拼出的 path 是虚拟路径）：后续跳、侧车闭包与逐出索引都按它——与
     // contract.ts 的侧车基址同一判据，否则被调方旁边的 `lib.nudo.ts` 不进指纹，
@@ -562,12 +772,17 @@ export function loadModuleDepsFingerprint(
     // 候选读失败不升级成 readError（依赖源码已在手，读不出的候选不可能是它，
     // 分析面也不看它）。
     const real = src === undefined ? path : resolveSidecarBase(path, src, probe);
-    const stableSrc = src === undefined ? undefined : stableContent(src);
-    parts.push(`${real}=${stableSrc === undefined ? "miss" : hashSource(stableSrc)}`);
+    const stableSrc = src === undefined
+      ? undefined
+      : (depAttempt.stable ?? stableContent(src));
+    const srcHash = stableSrc === undefined
+      ? undefined
+      : (depAttempt.stableHash ?? hashSource(stableSrc));
+    parts.push(`${real}=${srcHash === undefined ? "miss" : srcHash}`);
     paths.push(real);
     contents.push({ path: real, content: stableSrc ?? null });
     if (src === undefined) continue;
-    for (const next of extractAllLoadSpecs(src, real)) {
+    for (const next of specsOf(src, real)) {
       const nextPath = resolveDepPath(real, next);
       if (!seen.has(nextPath)) queue.push({ spec: next, from: real });
     }

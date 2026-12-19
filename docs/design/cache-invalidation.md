@@ -38,6 +38,7 @@
 | per-fn `FunctionAnalysis` | **是** | `fnDepSeg`（同口径指纹） | 内容变 → miss |
 | evaluator `evalRunCache` | **是** | `evalDepKey`（内容哈希；截断 → 禁 memo） | 内容变 → miss |
 | Abs 模块图 `absModuleCache` | **是**（DESIGN-002 子树指纹） | 自身：custom loader（`opts.loadModule`）接管时「loader 当前内容 hash == 插入时求值源码 hash」，否则 stat `mtimeMs + size` 严格相等；**且** 传递依赖闭包逐条复核——带装载证据（`via {spec, fromFile}`）的条目按原询问对重问当前 loader（loader 不接手回落磁盘），纯磁盘条目 `readFileSync + hashSource` | 自身或任一传递 dep 内容变（磁盘或 loader 覆写）→ miss；残余陈旧：默认路径「同 size + 同 mtime」自身编辑 |
+| 依赖图事实缓存 `depGraphFiles`（`NUDO_DEP_GRAPH=1`，默认关） | **否**（只存文件内容/说明符边事实，不存指纹结果） | `load-deps-fp` 仅对显式注册的磁盘等价 loader（service `defaultLoadModule`）缓存解析路径+mtime/size+源码+稳定哈希+依赖说明符边（有界 LRU 512）；每次复用前经 `resolve` 钩子复核 path/mtime/size | 文件 stat 变化/缺失自动 miss；残余陈旧：同 size+同 mtime 依赖编辑依赖宿主 `evictAnalysisCachesForFiles(changedFile)` 逐出；未注册 custom loader 不参与缓存 |
 | path-env factory | **否** | `path:mtime` + `lookupPathEnv` mtime 复核 | 文件 mtime 变 → 失效；进程全局残留 |
 | core generalize / checkSource / nudo-module exec | 按调用参数 | 本轮内 memo | 宿主 `clear`/`reset` 负责 |
 
@@ -107,7 +108,7 @@ C2/C7 从 1 层图升级为 2 层图（e→m→z，编辑 z、只逐出/只报 e
 
 | API | 语义 | 何时用 |
 |---|---|---|
-| `evictAnalysisCachesForFiles(entryPaths)` | 按**入口**（dependents）定向逐出 service 层缓存，并 **`clearPathEnvCaches()`** | 依赖内容变更，脏集=以这些文件为入口的 dependents |
+| `evictAnalysisCachesForFiles(entryPaths)` | 按**入口**（dependents）定向逐出 service 层缓存（含 `evictDepGraphFiles` 按变更文件逐出依赖图事实），并 **`clearPathEnvCaches()`** | 依赖内容变更，脏集=以这些文件为入口的 dependents / ABS-18 watch 传真实变更文件 |
 | `clearAnalysisSessionCaches()` | 清空 service + core 会话 memo（不含 AST LRU） | watch 批前 / vite buildStart / 测试隔离 |
 | `resetAllAnalysisCaches()` | 再丢 AST LRU | 进程复用 / 彻底重置 |
 | `getAnalysisSession().evictForDependents(files)` | 同 `evictAnalysisCachesForFiles` | CLI watch 等 session 宿主 |

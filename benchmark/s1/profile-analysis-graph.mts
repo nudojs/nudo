@@ -246,12 +246,27 @@ const core = (await import(join(ROOT, "packages/core/src/index.ts"))) as {
 };
 const coreInternal = (await import(join(ROOT, "packages/core/src/internal.ts"))) as {
   getEvalFallbackStats: () => { internal: number; unsupported: number; moduleThrow: number; total: number };
+  registerDiskLoadModuleAlias: (alias: object, base: object) => void;
+  getDepGraphStats: () => {
+    contentHits: number;
+    contentMisses: number;
+    contentStores: number;
+    resolveMisses: number;
+    resolveErrors: number;
+    specHits: number;
+    specMisses: number;
+    evicted: number;
+  };
 };
 const summaryMod = (await import(join(ROOT, "packages/core/src/algebra/key/fn-summary.ts"))) as {
   resetFnSummaryCache: () => void;
   fnSummaryStats: () => { size: number; hits: number; misses: number; stores: number };
   fnSummaryFnLevelStats: () => { hits: number; misses: number; stores: number; applied: number };
 };
+
+// 观测包装器与 defaultLoadModule 内容严格等价：依赖图 A/B 时共享磁盘验证钩子
+// （NUDO_DEP_GRAPH=1 下命中不再走 instrumentedLoad；默认关时注册不生效）。
+// 注册点必须在 instrumentedLoad 定义之后（下方）。
 
 // ---------------------------------------------------------------------------
 // 模块图（静态相对/裸包 import 边）：冷/暖构建 + hub/leaf 选择
@@ -379,6 +394,8 @@ const instrumentedLoad: LoadModule = (spec, fromFile) => {
   }
 };
 
+coreInternal.registerDiskLoadModuleAlias(instrumentedLoad, svc.defaultLoadModule);
+
 type SummarySnap = {
   inst: { size: number; hits: number; misses: number; stores: number };
   fn: { hits: number; misses: number; stores: number; applied: number };
@@ -412,6 +429,7 @@ const cacheSnap = () => {
     parseSource: core.getParseSourceCacheSize(),
     generalizeMemo: core.getGeneralizeMemoSize(),
     evalFallbacks: { total: fb.total, internal: fb.internal, unsupported: fb.unsupported, moduleThrow: fb.moduleThrow },
+    depGraph: coreInternal.getDepGraphStats(),
   };
 };
 const memorySnap = () => {
@@ -835,8 +853,10 @@ const payload = {
       isolatedLimit: ISOLATED_LIMIT,
       maxBytes: MAX_BYTES,
       entryThrows: ENTRY_THROWS,
+      depGraph: process.env.NUDO_DEP_GRAPH === "1" ? "on" : "off",
     },
   },
+  depGraphStats: coreInternal.getDepGraphStats(),
   corpus: {
     source: corpusDisplay,
     discoveredFiles: discovered.length,
@@ -875,7 +895,7 @@ const fmtLoad = (load: { calls: number; ms: number; bytes: number; uniquePairs?:
   (load.uniquePairs !== undefined ? ` (uniquePairs=${load.uniquePairs}, dupPairs=${load.duplicatePairs}, dupCalls=${load.duplicateCalls})` : "");
 
 const fmtCaches = (c: ReturnType<typeof cacheSnap>) =>
-  `analysisFile=${c.analysisFile} fnAnalysis=${c.fnAnalysis} eval=${c.evalCache} absModule=${c.absModuleCache} parse=${c.parseSource} generalize=${c.generalizeMemo} fallbacks=${c.evalFallbacks.total} (internal=${c.evalFallbacks.internal}, unsupported=${c.evalFallbacks.unsupported}, moduleThrow=${c.evalFallbacks.moduleThrow})`;
+  `analysisFile=${c.analysisFile} fnAnalysis=${c.fnAnalysis} eval=${c.evalCache} absModule=${c.absModuleCache} parse=${c.parseSource} generalize=${c.generalizeMemo} fallbacks=${c.evalFallbacks.total} (internal=${c.evalFallbacks.internal}, unsupported=${c.evalFallbacks.unsupported}, moduleThrow=${c.evalFallbacks.moduleThrow}) depGraph=${c.depGraph.contentHits}hit/${c.depGraph.contentMisses}miss/${c.depGraph.contentStores}store/${c.depGraph.resolveMisses}resMiss/${c.depGraph.specHits}specHit`;
 
 const fmtSummaryDelta = (d: ReturnType<typeof summaryDelta>) =>
   `inst hits/misses/stores=${d.inst.hits}/${d.inst.misses}/${d.inst.stores} (size=${d.inst.sizeAfter}); fn hits/misses/stores/applied=${d.fn.hits}/${d.fn.misses}/${d.fn.stores}/${d.fn.applied}`;
