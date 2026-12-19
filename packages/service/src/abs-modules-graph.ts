@@ -2253,6 +2253,31 @@ function importLocalBindings(
 }
 
 /**
+ * 把一次已完成的根 `run` 结果投影为顶层绑定表。
+ *
+ * 抽取自 {@link collectAbsBindingsFromGraph} 的后半段：`run` 是
+ * `tryRunEval` / `tryRunTranspiled` 返回的原始导出表（带 bindingsOf 分析槽），
+ * 允许分析编排复用 `assembleModuleGraph` 已经完成的根求值，避免同一次分析内
+ * 对根模块重复编译/求值。失败按 fail-closed 返回已收集部分（与旧实现同口径）。
+ *
+ * 仅供 service 内部复用，不在 `@nudojs/service` 公共面转出。
+ */
+export function collectAbsBindingsFromEvalRun(
+  source: string,
+  filePath: string,
+  run: Record<string, unknown>,
+  modules: Record<string, AbsModuleExports>,
+): Map<string, Abs> {
+  const out = new Map<string, Abs>();
+  try {
+    fillAbsBindingsFromRun(out, source, filePath, run, modules);
+  } catch {
+    /* fail-closed：保留已投影的部分（与 collectAbsBindingsFromGraph 同口径） */
+  }
+  return out;
+}
+
+/**
  * 收集顶层绑定名 → Abs（含相对 import / 裸包 harvest 注入）。
  * 供 bindings / hover 从 Abs 投影（求值引擎绑定表是唯一来源）。
  *
@@ -2286,56 +2311,66 @@ export function collectAbsBindingsFromGraph(
       ...inj,
     });
     if (!run) return out;
-    const file = parse(source, { filename: filePath });
-    // 顶层 const/let（$recordBinding 通道，Abs 值）+ 私有顶层函数声明
-    // （宿主 JS 函数，见 core bindingsOf）
-    const binds = bindingsOf(run);
-    const hostFns: Record<string, unknown> = {};
-    if (binds) {
-      for (const [name, v] of binds) {
-        if (isAbsVal(v)) out.set(name, v);
-        else if (typeof v === "function") hostFns[name] = v;
-      }
-    }
-    // 私有顶层函数：复用**导出面**的宿主 fn → Abs 转换（同一 source
-    // paramTable / ctor facet / apply 桥口径），不另立 second convention。
-    // 合成表是普通对象（无 ANALYSIS_SLOTS）⇒ apply 桥回落自身属性（直接调
-    // 宿主函数）；独立指纹前缀避免与真实导出桥的预算键撞车。
-    if (Object.keys(hostFns).length > 0) {
-      const fnExports = evalExportsToModuleExports(
-        hostFns,
-        file,
-        `eval:bindings-fn:${filePath}`,
-      );
-      for (const [name, v] of Object.entries(fnExports.named)) {
-        if (!out.has(name)) out.set(name, v);
-      }
-    }
-    // 导出名（export function/const + specifier/star/default）→ fn Abs 桥接。
-    // 与依赖装载同口径：转出被擦除的纯类型导入的本地再导出
-    // （`import { T } from "./dep.ts"; export { T };`）不进运行时导出表，
-    // 否则它会以伪绑定出现在 bindings / hover 面。
-    const exports = evalExportsToModuleExports(run, file, `eval:bindings:${filePath}`);
-    if (parseModeFor(filePath) !== "js") {
-      try {
-        pruneTypeOnlyReExports(
-          parse(source, { filename: filePath, keepTs: true }),
-          modules,
-          exports,
-        );
-      } catch {
-        /* 非常规源 keepTs 解析失败 ⇒ 不剪枝（保守，保留既有导出表） */
-      }
-    }
-    for (const [name, v] of Object.entries(exports.named)) {
-      if (!out.has(name)) out.set(name, v);
-    }
-    // import 本地名 → 依赖模块导出
-    for (const [local, absVal] of importLocalBindings(source, modules, filePath)) {
-      if (!out.has(local)) out.set(local, absVal);
-    }
+    fillAbsBindingsFromRun(out, source, filePath, run, modules);
   } catch {
     /* ignore */
   }
   return out;
+}
+
+function fillAbsBindingsFromRun(
+  out: Map<string, Abs>,
+  source: string,
+  filePath: string,
+  run: Record<string, unknown>,
+  modules: Record<string, AbsModuleExports>,
+): void {
+  const file = parse(source, { filename: filePath });
+  // 顶层 const/let（$recordBinding 通道，Abs 值）+ 私有顶层函数声明
+  // （宿主 JS 函数，见 core bindingsOf）
+  const binds = bindingsOf(run);
+  const hostFns: Record<string, unknown> = {};
+  if (binds) {
+    for (const [name, v] of binds) {
+      if (isAbsVal(v)) out.set(name, v);
+      else if (typeof v === "function") hostFns[name] = v;
+    }
+  }
+  // 私有顶层函数：复用**导出面**的宿主 fn → Abs 转换（同一 source
+  // paramTable / ctor facet / apply 桥口径），不另立 second convention。
+  // 合成表是普通对象（无 ANALYSIS_SLOTS）⇒ apply 桥回落自身属性（直接调
+  // 宿主函数）；独立指纹前缀避免与真实导出桥的预算键撞车。
+  if (Object.keys(hostFns).length > 0) {
+    const fnExports = evalExportsToModuleExports(
+      hostFns,
+      file,
+      `eval:bindings-fn:${filePath}`,
+    );
+    for (const [name, v] of Object.entries(fnExports.named)) {
+      if (!out.has(name)) out.set(name, v);
+    }
+  }
+  // 导出名（export function/const + specifier/star/default）→ fn Abs 桥接。
+  // 与依赖装载同口径：转出被擦除的纯类型导入的本地再导出
+  // （`import { T } from "./dep.ts"; export { T };`）不进运行时导出表，
+  // 否则它会以伪绑定出现在 bindings / hover 面。
+  const exports = evalExportsToModuleExports(run, file, `eval:bindings:${filePath}`);
+  if (parseModeFor(filePath) !== "js") {
+    try {
+      pruneTypeOnlyReExports(
+        parse(source, { filename: filePath, keepTs: true }),
+        modules,
+        exports,
+      );
+    } catch {
+      /* 非常规源 keepTs 解析失败 ⇒ 不剪枝（保守，保留既有导出表） */
+    }
+  }
+  for (const [name, v] of Object.entries(exports.named)) {
+    if (!out.has(name)) out.set(name, v);
+  }
+  // import 本地名 → 依赖模块导出
+  for (const [local, absVal] of importLocalBindings(source, modules, filePath)) {
+    if (!out.has(local)) out.set(local, absVal);
+  }
 }

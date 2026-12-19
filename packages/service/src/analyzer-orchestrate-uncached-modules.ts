@@ -20,6 +20,7 @@ import {
   type RootEvalFailure,
   collectEnvGlobals,
   type ComposedEvalModules,
+  type EvalRunResult,
 } from "./eval-run.ts";
 import { collectEvalDiagnostics } from "./eval-diagnostics.ts";
 import { mockSeedsToAbsMocks, type AbsMockSeeds } from "./mock-abs.ts";
@@ -50,6 +51,11 @@ export type ModuleGraphResult = {
   evalHosted: boolean;
   /** eval 顶层 $callNamed 记录（call@ 合成的唯一来源——单引擎无第二采集路径） */
   evalTopCallRecords: CallRecord[];
+  /**
+   * 整文件根求值结果（仅 evalHosted 时非 undefined）：调用方复用同一份原始
+   * run（`exports`/`modules`）做顶层绑定投影，不再二次 transpile 根模块。
+   */
+  evalRun?: EvalRunResult;
 };
 
 /**
@@ -140,6 +146,7 @@ export function assembleModuleGraph(args: {
   const evalTopCallRecords: CallRecord[] = [];
   /** 求值引擎成功宿主本文件（主流程分档用：调用记录来源 / nodeTypeMap 兜底） */
   let evalHosted = false;
+  let evalRunOut: EvalRunResult | undefined;
   // B 模块图：cycle/depth/missing + 顶层 memberDiags（注入 @nudo:mock，
   // 避免缩进 const 调到真 fetch；$callNamed 实参 loc 提供参数级 provenance）
   if (filePath) {
@@ -245,6 +252,7 @@ export function assembleModuleGraph(args: {
     }
     if (evalRun) {
       evalHosted = true;
+      evalRunOut = evalRun;
       if (evalRun.memberDiags?.length) {
         for (const d of evalRun.memberDiags) {
           pushBMemberDiag(d, 1);
@@ -258,7 +266,7 @@ export function assembleModuleGraph(args: {
       }
     }
   }
-  return { evalHosted, evalTopCallRecords };
+  return { evalHosted, evalTopCallRecords, ...(evalRunOut ? { evalRun: evalRunOut } : {}) };
 }
 
 export function pushEvalStaticDiagnostics(args: {

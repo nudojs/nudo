@@ -458,3 +458,43 @@ type InstanceSummaryKey = {
 1. 先做 `collectAbsBindingsFromGraph` 与 `assembleModuleGraph` 的**单次分析内根结果/绑定复用**（或至少让 `collectAbsBindingsFromGraph` 走 `evalGraphScope` 已有 composed/run），以小切片验证 4–8% 的潜在去重收益；
 2. 再按热点投入 core evaluator/transpiler：`flushFnReturnTrials`、`evaluateEntryCase`、`transpileClass`/`classSpecOf`、`scope-collect`、`live-imports`（按 A/B 与 0 FP 验证）；
 3. 只有出现明确证据表明跨入口 `absModuleCache` 命中/重验成为瓶颈时，才重新开启 Phase 2 的摘要层设计。
+
+### 8.4 已实施：单次分析内根 run 绑定复用（2026-12-19）
+
+动机来自 §8.2 第 4 点：`assembleModuleGraph` 的 `tryRunEval` 已完成根模块求值，随后
+`analyzeFileUncachedInner` 又调用 `collectAbsBindingsFromGraph` 重新走
+`evalAbsModuleGraph` + `tryRunTranspiled`，同一次分析内重复 transpile/求值根模块。
+
+实现（不改变 `collectAbsBindingsFromGraph` 公共签名与独立调用语义）：
+
+- `packages/service/src/abs-modules-graph.ts`：抽出 `fillAbsBindingsFromRun` 与内部
+  `collectAbsBindingsFromEvalRun`（后者不在 `@nudojs/service` 公共面转出），把一次已完成的
+  根 `run` 直接投影为顶层绑定（`bindingsOf`、导出桥、TS 纯类型剪枝、import 本地名），
+  fail-closed 口径与旧函数一致。
+- `packages/service/src/analyzer-orchestrate-uncached-modules.ts`：`assembleModuleGraph`
+  返回已经求得的 `evalRun`（`tryRunEval` 的原始 run/exports 与 modules）。
+- `packages/service/src/analyzer-orchestrate-uncached.ts`：`evalHosted` 路径优先用共享
+  `evalRun` 投影绑定；无 `evalRun` 时回落到原 `collectAbsBindingsFromGraph`。同时让绑定投影
+  使用实际分析的 composed 模块（含 env / mock-module 组装）而非第二套 raw graph。
+
+验证与测量（2026-12-19）：
+
+- 针对测试：`abs-modules-graph` / `service-mock-directive` / `eval-module-diags` /
+  `module-bridge-strict` / `service-core-misc` 5 files / 115 tests passed；
+  `analyzer` / `eval-hosted-skip` / `service-entry-fallback-class-method-and-rest` /
+  LSP `abs-bindings` 4 files / 29 tests passed。
+- 约算去重收益（同一进程，先跑 analyzeFile 使依赖缓存预热，再单独测旧候选
+  `collectAbsBindingsFromGraph` 的额外成本）：
+  - semver 20 文件：analyze 7.22s，旧候选重复投影 ~189ms（若保留旧路径约 2.6% 额外成本）；
+  - yargs 23 文件：analyze 12.19s，旧候选重复投影 ~619ms（约 4.8% 额外成本）。
+  这验证了 §8.2 预期的单次分析内重复求值成本量级；实际收益随文件/依赖图命中情况变化。
+- CPU profile（`semver` 20 / `yargs` 23，500µs）：分析路径中不再出现
+  `collectAbsBindingsFromGraph` 的二次 `evalAbsModuleGraph`/`tryRunTranspiled`；共享投影
+  落在 `fillAbsBindingsFromRun`，自测成本远小于旧重复根求值。
+- `NODE_OPTIONS=--max-old-space-size=8192 pnpm exec vitest run --changed --maxWorkers=4`：
+  **247 related files / 2670 tests passed**（0 failed；本次改动命中 3 个源文件相关的 247 个测试文件）。
+- `pnpm run lint`、`lint:tests`、`lint:hygiene`、`stats:unsupported:check`、`verify:links`、
+  `git diff --check` 全通过（默认基线仍 3 warnings / 9 events / 0 fallback）。
+
+剩余工作回到 §8.3 第 2 步：按 CPU profile 优化 core evaluator/transpiler 热点；
+Phase 2 跨入口摘要继续保持暂缓。

@@ -50,7 +50,7 @@ import {
   mockSeedsToAbsMocks,
 } from "./mock-abs.ts";
 import { defaultLoadModule } from "./load-module.ts";
-import { collectAbsBindingsFromGraph } from "./abs-modules-graph.ts";
+import { collectAbsBindingsFromGraph, collectAbsBindingsFromEvalRun } from "./abs-modules-graph.ts";
 import {
   tryRunEval,
   composeEvalModules,
@@ -454,7 +454,7 @@ export function analyzeFileUncachedInner(
 
   // B 模块图：cycle/depth/missing + 顶层 memberDiags（注入 @nudo:mock；
   // composeEvalModules 单一入口 + tryRunEval 复用）→ modules 文件
-  const { evalHosted, evalTopCallRecords } = assembleModuleGraph({
+  const { evalHosted, evalTopCallRecords, evalRun } = assembleModuleGraph({
     source,
     filePath,
     envNames,
@@ -542,11 +542,15 @@ export function analyzeFileUncachedInner(
   // 宿主已删。B 不可用 → 无补全（显式无信息）。
   try {
     // 绑定补全走 B 版 collectAbsBindingsFromGraph：recordBinding 顶层绑定
-    // + 导出桥 + import 局部名（静态解析依赖模块）——单一事实源
-    const absBinds = absBindsShared ?? collectAbsBindingsFromGraph(source, filePath, {
-      seedVars: seeds.seedVars,
-      seedFns: seeds.seedFns as never,
-    });
+    // + 导出桥 + import 局部名（静态解析依赖模块）——单一事实源。
+    // 分析路径已由 assembleModuleGraph 得到同一份根 run（含 env / mock-module
+    // 组装与模块图）⇒ 直接投影其绑定，避免再次 transpile/求值根模块。
+    const absBinds = absBindsShared ?? (evalRun
+      ? collectAbsBindingsFromEvalRun(source, filePath, evalRun.exports, evalRun.modules)
+      : collectAbsBindingsFromGraph(source, filePath, {
+          seedVars: seeds.seedVars,
+          seedFns: seeds.seedFns as never,
+        }));
     if (!absBinds) {
       /* fail-closed：无绑定补全 */
     } else for (const [name, absVal0] of absBinds) {
