@@ -1562,11 +1562,14 @@ function deleteTypeSyntaxFields(
     delete node.returnType;
   }
   // `a?: T` 的可选标记。只在这些模式节点上删：OptionalMemberExpression 等
-  // 表达式节点自己的 optional 语义（a?.b）不属于 TS 语法，不能动
+  // 表达式节点自己的 optional 语义（a?.b）不属于 TS 语法，不能动。
+  // 语法位（可省略）不属于类型注解：Route A 仍忽略注解类型域，但保留该
+  // 位供形参表面/元数检查消费（strip 后 AST 不再有 enumerable optional）。
   if (
     node.optional === true &&
     (type === "Identifier" || type === "ObjectPattern" || type === "ArrayPattern" || type === "RestElement")
   ) {
+    setSidecar(node, TS_SIDECAR_KEY.optional, true);
     delete node.optional;
   }
   // BUG-136：变量声明符上的确定赋值断言（`export let a!: number`）。

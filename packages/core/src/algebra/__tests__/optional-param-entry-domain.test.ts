@@ -104,6 +104,15 @@ const codesOf = (r: ReturnType<typeof checkSource>) =>
   r.issues.map((i) => `${i.severity}:${i.code}:${i.fn ?? ""}`).sort();
 
 describe("TS 可选形参的入口域", () => {
+  it("Route A：`x?: T` 的可选语法位进入元数面，注解类型域仍忽略", () => {
+    const src = `export function f(x?: number) { return 1; }
+export function g(y?: string) { return 2; }
+export function caller() { return f() + g(); }
+`;
+    const r = checkSource("/t/ts-optional-arity.ts", src, pTrue, {});
+    expect(r.issues.filter((i) => i.code === "nudo:arg-count")).toEqual([]);
+  });
+
   it("Route A：`x?: T` / `T | undefined` 注解被忽略，与剥除注解后的 .js 同为 any 入口域", () => {
     const r = checkSource("/t/optional-domain.ts", OPTIONAL, pTrue);
     const js = checkSource("/t/optional-domain.js", OPTIONAL_JS, pTrue);

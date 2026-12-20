@@ -43,6 +43,7 @@ import {
   thisCarrierOf,
 } from "../helpers.ts";
 import { emitParamBindingFromArgs, genOuterFreeWriteNames, genFreeWriteWrap, genSuspendTail, genLiveTail } from "../emit.ts";
+import { hasUseStrictDirective } from "../../../format/code-text.ts";
 import { emitTranspileExpression as transpileExpression } from "../transpile-dispatch.ts";
 import { emitFnBlockBody } from "../stmt/fn-body.ts";
 import { emitSetterAccessorThunk } from "../class-emit.ts";
@@ -210,6 +211,7 @@ export function transpileObjectExpr(
               : (staticKeyOf(prop.key as { type?: string; name?: string; value?: unknown }) ?? undefined);
           const methodOpts: TranspileOptions = {
             ...opts,
+            strictMode: opts.strictMode !== false || hasUseStrictDirective(prop.body),
             ...(methodScope !== undefined ? { unsupportedScopeHint: methodScope } : {}),
             inLoop: 0,
             inTry: 0,
@@ -477,6 +479,7 @@ export function transpileObjectExpr(
               (fn.params as unknown as Node[]).some((p) => (p as { type?: string } | undefined)?.type !== "Identifier");
             const methodOpts: TranspileOptions = {
               ...opts,
+              strictMode: opts.strictMode !== false || hasUseStrictDirective(fn.body),
               inLoop: 0,
               // 方法型函数表达式体是新函数边界：return 不携带外层 if 臂退出信号
               conditionalFlow: 0,

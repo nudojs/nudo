@@ -153,12 +153,14 @@ export {
 // ─── Case（debug 见证 / CaseJson / case 注入，非接口产品） ───────────
 export {
   serializeCaseJson,
+  serializeCaseJsonMulti,
   finalizeCaseJson,
   caseJsonFailureEnvelope,
   type CaseJson,
   type CaseJsonCase,
   type CaseJsonFunction,
   type CaseJsonEnvelope,
+  type CaseJsonMulti,
   type CaseJsonPathError,
 } from "./case-json.ts";
 

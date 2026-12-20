@@ -904,12 +904,17 @@ function runTranspiledInner(
   // `_d0` / 匿名默认 `__nudoDefaultFn` …）必须避开这些模块级注入名，否则
   // 重复词法声明 ⇒ new Function SyntaxError ⇒ 整文件 fail-closed。源级同名
   // 绑定由 meta.declaredNames 的撞名跳过处理（模块级绑定优先，Bug 273 口径）。
+  // 源级 strict 口径必须先于 transpile 确定（函数转译需要它决定 sloppy
+  // `this` 归一 / 宿主 strict 前缀）；meta.isEsm 在编译后才可得，文本口径
+  // sourceIsStrict 已覆盖 ESM 语法与 Program 指令序言。
+  const sourceStrictForEmit = sourceIsStrict(source);
   const transpileOptions: TranspileOptions = {
     target: "host",
     runtimeImport: null,
     ...(opts.filename ? { filename: opts.filename } : {}),
     mockNames,
     mode: opts.mode,
+    strictMode: sourceStrictForEmit,
     userIdents: new Set([
       ...injectNames,
       ...Object.keys(opts.envGlobals ?? {}),
@@ -984,7 +989,7 @@ function runTranspiledInner(
   // 指令留在 IIFE 内部，**不会**成为 new Function 的序言 ⇒ 必须在此补发
   // 前缀，否则 CJS+指令源按 sloppy 求值（原生抛的 ReferenceError 被折叠成
   // total）。CJS 无指令 ⇒ 保持 sloppy。
-  const sourceStrict = isEsmSource || sourceIsStrict(source);
+  const sourceStrict = isEsmSource || sourceStrictForEmit;
   // 源里有顶层 this（函数体内的 this 不折成本绑定）⇒ 该源需要顶层 this
   // 绑定（否则模块体引用它 → ReferenceError → 整文件求值失败）。
   const usesCjsThis = meta.usesTopLevelThis;

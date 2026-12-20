@@ -11,6 +11,7 @@ import {
   caseJsonFailureEnvelope,
   finalizeCaseJson,
   serializeCaseJson,
+  serializeCaseJsonMulti,
   type CaseJsonEnvelope,
   type CaseJsonPathError,
   type EmitResult,
@@ -180,6 +181,10 @@ async function runTest(
     jsonLines?: boolean;
     /** --both-paths：带 @nudo:case 的函数同轮也进合成路径（教学对比面） */
     alsoSynthesizeCases?: AlsoSynthesizeCases;
+    /** 多文件 --json：收集逐文件信封，由 action 统一输出 CaseJsonMulti */
+    jsonCollect?: CaseJsonEnvelope[];
+    /** 多文件 --json：收集读失败 / 语法错的路径错误（顶层 pathErrors） */
+    jsonPathErrors?: CaseJsonPathError[];
   } = {},
 ): Promise<void> {
   const filePath = resolve(file);
@@ -197,7 +202,11 @@ async function runTest(
         "check the path exists and is readable (file permissions / IO); fix the path or grant access, then re-run",
     };
     if (opts.json) {
-      emitJsonDoc(caseJsonFailureEnvelope(filePath, [pathError], opts.targetErrors), opts.jsonLines === true);
+      if (opts.jsonCollect) {
+        opts.jsonPathErrors?.push(pathError);
+      } else {
+        emitJsonDoc(caseJsonFailureEnvelope(filePath, [pathError], opts.targetErrors), opts.jsonLines === true);
+      }
     } else {
       reportPathErrors([pathError]);
     }
@@ -208,6 +217,17 @@ async function runTest(
   if (!analysis.ok) {
     // Bug 650：解析失败此前直接上浮到顶层 catch ⇒ 裸 message、无文件名、
     // `--json` 面 stdout 0 字节。现在复用 check 面的语法错分支。
+    if (opts.json && opts.jsonCollect) {
+      opts.jsonPathErrors?.push({
+        path: filePath,
+        code: SYNTAX_ERROR_CODE,
+        message: `${analysis.syntax.line}:${analysis.syntax.column + 1} — syntax error: ${analysis.syntax.essence}`,
+        suggestion:
+          "fix the syntax error; run `nudo test` without --json for a source excerpt with a caret",
+      });
+      process.exitCode = 1;
+      return;
+    }
     syntaxErrorExit(filePath, source, analysis.syntax, opts.json, opts.jsonLines === true);
     return;
   }
@@ -258,10 +278,15 @@ async function runTest(
       pathErrors,
       analysisErrorCount,
     );
-    // 63：watch 面 ⇒ **JSON Lines**（一行一份完整 JSON 文档）；非 watch
-    // 面 ⇒ 一份 pretty 文档（既有形态，逐字不变）。
-    emitJsonDoc(attachTargetErrors(json, targetErrors), opts.jsonLines === true);
-    process.exitCode = json.ok ? 0 : 1;
+    const envelope = attachTargetErrors(json, targetErrors);
+    if (opts.jsonCollect) {
+      opts.jsonCollect.push(envelope);
+    } else {
+      // 63：watch 面 ⇒ **JSON Lines**（一行一份完整 JSON 文档）；非 watch
+      // 面 ⇒ 一份 pretty 文档（既有形态，逐字不变）。
+      emitJsonDoc(envelope, opts.jsonLines === true);
+      process.exitCode = envelope.ok ? 0 : 1;
+    }
   } else if (opts.abs) {
     // 观察面仍走 abs，但声明断言失败必须可见 + 挡 exit（design §1.3 / §0）
     const report = buildTestReport(displayPathOf(filePath), result);
@@ -399,7 +424,7 @@ export function registerTestCommand(program: Command): void {
     .option("--freeze [mode]", "Solidify call-site witnesses as @nudo:case (mode: update | add; add is the default when the value is omitted)")
     .option("--dry-run", "With --freeze: print a unified diff instead of writing")
     .option("--exit-on-diff", "With --freeze --dry-run: exit 1 when the diff is non-empty")
-    .option("--json", "Output case facts as JSON (single file)")
+    .option("--json", "Output case facts as JSON (single file: CaseJson; multi-file: CaseJsonMulti)")
     .option("--abs", "Algebra face via check --abs")
     .option(
       "--both-paths",
@@ -475,24 +500,32 @@ export function registerTestCommand(program: Command): void {
         // **单独一摊**（`targetErrors`）：`--from` 路径错误**不**进这里
         // （它是**精确入口**，不是副本）；全集仍是 `allPathErrors`
         // （= 闸门错误 + `--from` 错误，顺序不变 ⇒ `pathErrors[]` 逐字不变）。
-        // Bug 79：跨位置参数收敛 ⇒ `test --json <f> <f>` 等价于只点名一次
-        // （不再因 targets.length > 1 误报「--json requires a single file」）。
+        // Bug 79：跨位置参数收敛 ⇒ `test --json <f> <f>` 等价于只点名一次。
+        // 多目标输出 CaseJsonMulti（单目标保持裸 CaseJson）；`--json requires
+        // a single file` 的旧限制已移除。
+        // --json 与 --abs 是两条互斥机器面：多目标收集前先拒绝，避免每个
+        // 文件各自打印一份 usage 信封后再拼 multi 信封。
+        if (opts.json && opts.abs) {
+          usageError(true, "error: --json cannot be combined with --abs", {
+            suggestion: "drop one of --json / --abs (they are two different machine faces)",
+          });
+          return;
+        }
         const { targets, errors: targetErrors } = collectTargets(paths);
         if (!opts.json) {
           reportPathErrors(targetErrors);
           if (targets.length === 0) return;
-        }
-        if (opts.json && targets.length > 1) {
-          usageError(true, "--json requires a single file", {
-            suggestion: "run `nudo test --json <file>` per file, or drop --json for the multi-file human face",
-          });
-          return;
         }
         const fromErrors: PathError[] = [];
         const externalRecords = opts.from?.length
           ? collectExternalRecords(opts.from, opts.json ? fromErrors : undefined)
           : undefined;
         const allPathErrors = [...targetErrors, ...fromErrors];
+        // 多目标 --json（非 watch）：逐文件收集 CaseJsonEnvelope，最后统一输出
+        // CaseJsonMulti 信封；单目标保持裸 CaseJson 以兼容既有消费方。
+        const multiJson = opts.json === true && opts.watch !== true && targets.length > 1;
+        const jsonCollect: CaseJsonEnvelope[] = [];
+        const jsonPathErrors: CaseJsonPathError[] = [...allPathErrors];
         if (opts.json && targets.length === 0) {
           // **任何**失败形态都必有 JSON body（绝不空 stdout + exit 1）：
           // 路径错误 / 用法错误 / 语法错共用这一条 CaseJson 失败信封。
@@ -599,9 +632,12 @@ export function registerTestCommand(program: Command): void {
             abs: opts.abs,
             envErrorSeen,
             ...(alsoSynthesizeCases !== undefined ? { alsoSynthesizeCases } : {}),
-            ...(opts.json && allPathErrors.length > 0 ? { pathErrors: allPathErrors } : {}),
+            ...(multiJson ? { jsonCollect, jsonPathErrors } : {}),
+            ...(opts.json && !multiJson && allPathErrors.length > 0
+              ? { pathErrors: allPathErrors }
+              : {}),
             // 63b：闸门错误的精确子集（`--from` 路径错误不在其中）
-            ...(opts.json && targetErrors.length > 0 ? { targetErrors } : {}),
+            ...(opts.json && !multiJson && targetErrors.length > 0 ? { targetErrors } : {}),
           });
         };
 
@@ -650,6 +686,11 @@ export function registerTestCommand(program: Command): void {
           return;
         }
         for (const t of targets) await runOne(t);
+        if (multiJson) {
+          const envelope = serializeCaseJsonMulti(jsonCollect, jsonPathErrors, targetErrors);
+          emitJsonDoc(envelope, false);
+          process.exitCode = envelope.ok ? 0 : 1;
+        }
       },
     );
 }

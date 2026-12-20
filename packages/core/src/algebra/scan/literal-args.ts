@@ -523,9 +523,11 @@ export function optionalParamNames(
 ): Set<string> {
   const decl = findFnDecl(fileAst, fnName);
   if (!decl) return new Set();
-  // 只读 JSDoc 的可选声明；TS `x?: T` 属于类型注解，默认分析不读取
-  // （剥除后运行时不带可选标记，与同形 JS 一致）。
-  return jsDocOptionalParams([decl.stmt, decl.fn]);
+  // JSDoc 方括号可选 + TS `x?: T` 的可选语法位（Route A 仅忽略类型注解
+  // 域，不忽略 `?` 这个可选语法位）。
+  const out = jsDocOptionalParams([decl.stmt, decl.fn]);
+  for (const name of tsOptionalParams(paramsOfFnNode(decl.fn), source)) out.add(name);
+  return out;
 }
 
 /** 标量字面量节点 → Abs（数值 / 一元负号 / 字符串 / 布尔 / null）；非标量 → undefined */

@@ -169,7 +169,7 @@ nudo test <paths...> [options]
 | `--freeze[=mode]` | 把合成用例写回为 `@nudo:case` 指令。模式：`update` 重新同步已生成指令；不给值 = add 模式，保留既有指令 |
 | `--both-paths` | 同一轮并排打印同一函数的指令见证**与**合成 `call@`/`entry@` 见证（教学对照面；退出语义不变；不能与 `--freeze` 组合）。默认互斥：函数同时有 `@nudo:case` 与调用点记录时，`nudo test` 会打印 `both-paths` 提示并点名这些函数 |
 | `--only <names>` | 搭配 `--both-paths`：把合成收敛到指定函数（逗号分隔）；不带 `--both-paths` 时为用法错误 |
-| `--json` | 结构化用例报告（单文件；不能与 `--abs` 或 `--freeze` 组合） |
+| `--json` | 结构化用例报告（单文件：`CaseJson`；多文件：`CaseJsonMulti`；不能与 `--abs` 或 `--freeze` 组合） |
 | `--abs` | 打印用例的 Abs 代数 |
 | `--dry-run` | 搭配 `--freeze`：打印 unified diff 而不写盘 |
 | `--exit-on-diff` | 搭配 `--freeze --dry-run`：diff 非空时退出 `1` |
@@ -440,7 +440,8 @@ setup 动词（对齐 `tsc` 的 `init` 命令心智）：向最近的 `package.j
 
 - **check --json** —— 签名（含 `any` 入口参数与 throws）、诊断码（如 `nudo:entry-may-throw`）、汇总计数、**`budget`**（call/fork 用量 + `truncated`）、逐 issue 的 **`actions[]`**（结构化下一步：`draft` / `relax` / `callsite` / `assume` / `mock` / …，可附可执行 `command`）。
 - **test --json** —— 逐函数用例（`entry@` / `call@` / 指令）、`assertions` 摘要（`passed`/`failed`/`unchecked`）、诊断、可选 Abs intension 块；声明断言失败仍 exit 1。
-- **check --json 文件数** —— 单文件输出裸 `CheckJson`；多文件（或展开为多个文件的目录）输出 **`CheckJsonMulti`** 信封：`kind:"multi"`、聚合 `summary`（追加 `files`、可选 `budgetTruncated`），以及逐文件 `CheckJson` 的 `reports[]`。`test --json` 仍仅支持单文件（`--json requires a single file`）。
+- **check --json 文件数** —— 单文件输出裸 `CheckJson`；多文件（或展开为多个文件的目录）输出 **`CheckJsonMulti`** 信封：`kind:"multi"`、聚合 `summary`（追加 `files`、可选 `budgetTruncated`），以及逐文件 `CheckJson` 的 `reports[]`。
+- **test --json 文件数** —— 单文件输出裸 `CaseJson`；多文件（或展开为多个文件的目录）输出 **`CaseJsonMulti`** 信封：`kind:"multi"`、聚合 `summary`（追加 `files`、`passed`/`failed`/`unchecked`，存在路径错误时追加 `pathErrors` 计数）、逐文件 `CaseJson` 的 `reports[]`，以及存在时的顶层 `pathErrors[]` / `targetErrors[]`。仅当全部报告 `ok` 且无路径错误时 `ok` 才为 true。
 
 ---
 

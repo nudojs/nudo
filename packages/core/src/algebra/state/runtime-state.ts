@@ -26,7 +26,7 @@
  *   builtins/object/descriptor.ts（enforceProxyOwnKeysInvariant）。
  */
 import type { Abs } from "../abs.ts";
-import { abs, litValue, isAbsLike, withProvenance, noteInPlaceWrite } from "../abs.ts";
+import { abs, litValue, isAbsLike, withProvenance, noteInPlaceWrite, unknown } from "../abs.ts";
 import "../term.ts";
 import { pTrue } from "../pred.ts";
 import { NudoThrow, isNudoThrow } from "../diagnostics/nudo-throw.ts";
@@ -149,12 +149,27 @@ export function confPartialPacked(a: Abs): Abs {
 /**
  * 宿主 this → Abs：函数体 prologue 用它承接 call/apply/bind 传入的 thisArg。
  * Abs 原样返回；宿主 undefined（普通调用/call 缺 thisArg）→ $lit(undefined)。
- * 求值引擎产物是 new Function 拼接（sloppy），裸调用的宿主 this 泄漏为
- * globalThis——归一到 $lit(undefined)（strict 模块语义下的 this）。
+ * 求值引擎产物是 new Function 拼接（模块体 strict 前缀只给 ESM / "use strict"
+ * 源），sloppy 源里裸调用的宿主 this 泄漏为 globalThis：
+ * - strict 函数（缺省 / `strict=true`）：globalThis → $lit(undefined)（strict
+ *   模块语义下的 this）；
+ * - sloppy 函数（`strict=false`）：globalThis / undefined / null 表示调用方
+ *   未给接收者 ⇒ 原生 sloppy 绑定为全局对象（开放宿主面）⇒ `unknown`，不
+ *   得折成 undefined（否则 `this.x` 假 TypeError）。
  */
-export function $rawThis(v: unknown): Abs {
-  if (v === undefined || v === globalThis) return $lit(undefined);
-  if (isAbsLike(v)) return v as Abs;
+export function $rawThis(v: unknown, strict = true): Abs {
+  if (v === globalThis) return strict ? $lit(undefined) : unknown;
+  if (v === undefined) return strict ? $lit(undefined) : unknown;
+  if (v === null) return strict ? $lit(null) : unknown;
+  if (isAbsLike(v)) {
+    if (!strict) {
+      // 引擎内 `f.call(null)` / `f.call(undefined)` 传进来的是 Abs 字面量
+      // null/undefined（不是宿主 raw 值）；sloppy 原生把它们归一为全局对象。
+      const lv = litValue(v as Abs);
+      if (lv.ok && (lv.value === null || lv.value === undefined)) return unknown;
+    }
+    return v as Abs;
+  }
   return $lit(v);
 }
 

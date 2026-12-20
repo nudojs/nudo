@@ -482,6 +482,8 @@ export function classSpecOf(
     : opts.constNames;
   const methodOptsBase: TranspileOptions = {
     ...opts,
+    // 类体恒为 strict mode code（原生 ClassDefinitionEvaluation）
+    strictMode: true,
     inLoop: 0,
     inTry: 0,
     // 方法体是新函数边界：return 不携带外层 if 臂退出信号

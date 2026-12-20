@@ -169,7 +169,7 @@ nudo test <paths...> [options]
 | `--freeze[=mode]` | Write synthesized cases back as `@nudo:case` directives. Mode: `update` re-synchronizes previously generated directives; no value = add mode, keeps existing directives |
 | `--both-paths` | Print directive witnesses **and** synthesized `call@`/`entry@` witnesses for the same function in one round (teaching comparison face; exit semantics unchanged; cannot combine with `--freeze`). Default runs are mutually exclusive: when a function has both `@nudo:case` and call-site records, `nudo test` prints a `both-paths` hint naming those functions |
 | `--only <names>` | With `--both-paths`: limit synthesis to the named functions (comma-separated); without `--both-paths` it is a usage error |
-| `--json` | Structured case report (single file; cannot combine with `--abs` or `--freeze`) |
+| `--json` | Structured case report (single file: `CaseJson`; multi-file: `CaseJsonMulti`; cannot combine with `--abs` or `--freeze`) |
 | `--abs` | Print Abs algebra for cases |
 | `--dry-run` | With `--freeze`: print a unified diff instead of writing |
 | `--exit-on-diff` | With `--freeze --dry-run`: exit `1` when the diff is non-empty |
@@ -440,7 +440,8 @@ An **explicit** `nudo init <container-root>` writes the baseline into that root 
 
 - **check --json** — signatures (including `any` entry params and throws), diagnostics with codes such as `nudo:entry-may-throw`, summary counts, **`budget`** (call/fork usage + `truncated`), and per-issue **`actions[]`** (structured next steps: `draft` / `relax` / `callsite` / `assume` / `mock` / … with optional executable `command`).
 - **test --json** — per-function cases (`entry@` / `call@` / directive), an `assertions` summary (`passed`/`failed`/`unchecked`), diagnostics, and optional Abs intension blocks. Declared assertion failures still exit 1.
-- **check --json file counts** — one file emits bare `CheckJson`; multiple files (or a directory expanding to several) emit a **`CheckJsonMulti`** envelope: `kind:"multi"`, aggregate `summary` (adds `files`, optional `budgetTruncated`), and `reports[]` of per-file `CheckJson`. `test --json` stays single-file (`--json requires a single file`).
+- **check --json file counts** — one file emits bare `CheckJson`; multiple files (or a directory expanding to several) emit a **`CheckJsonMulti`** envelope: `kind:"multi"`, aggregate `summary` (adds `files`, optional `budgetTruncated`), and `reports[]` of per-file `CheckJson`.
+- **test --json file counts** — one file emits bare `CaseJson`; multiple files (or a directory expanding to several) emit a **`CaseJsonMulti`** envelope: `kind:"multi"`, aggregate `summary` (adds `files`, `passed`/`failed`/`unchecked`, and `pathErrors` count when present), `reports[]` of per-file `CaseJson`, and top-level `pathErrors[]` / `targetErrors[]` when present. `ok` is true only when every report is ok and there are no path errors.
 
 ---
 

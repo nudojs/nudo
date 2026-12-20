@@ -113,6 +113,31 @@ export type CaseJsonPathError = {
 /** 带胜负判定的 CaseJson 信封（`nudo test --json` 的完整形状）。 */
 export type CaseJsonEnvelope = CaseJson & { ok: boolean };
 
+/**
+ * 多文件 `nudo test --json` 信封（CI / monorepo）。单文件仍输出裸
+ * `CaseJsonEnvelope`；多个目标（或目录展开为多个文件）输出本信封。
+ */
+export type CaseJsonMulti = {
+  version: 1;
+  kind: "multi";
+  ok: boolean;
+  summary: {
+    files: number;
+    functions: number;
+    externalFunctions: number;
+    cases: number;
+    diagnostics: number;
+    errors: number;
+    passed: number;
+    failed: number;
+    unchecked: number;
+    pathErrors?: number;
+  };
+  pathErrors?: CaseJsonPathError[];
+  targetErrors?: CaseJsonPathError[];
+  reports: CaseJsonEnvelope[];
+};
+
 function mapCase(c: CaseResult): CaseJsonCase {
   const out: CaseJsonCase = {
     name: c.name,
@@ -268,6 +293,48 @@ export function finalizeCaseJson(
   };
   out.summary = { ...out.summary, errors: analysisErrors };
   return out;
+}
+
+/** 多文件信封：逐文件求和 + 路径错误聚合（`ok` = 全绿且无路径错误）。 */
+export function serializeCaseJsonMulti(
+  reports: readonly CaseJsonEnvelope[],
+  pathErrors: readonly CaseJsonPathError[] = [],
+  targetErrors: readonly CaseJsonPathError[] = [],
+): CaseJsonMulti {
+  const summary = {
+    files: reports.length,
+    functions: 0,
+    externalFunctions: 0,
+    cases: 0,
+    diagnostics: 0,
+    errors: 0,
+    passed: 0,
+    failed: 0,
+    unchecked: 0,
+  };
+  for (const r of reports) {
+    summary.functions += r.summary.functions;
+    summary.externalFunctions += r.summary.externalFunctions;
+    summary.cases += r.summary.cases;
+    summary.diagnostics += r.summary.diagnostics;
+    summary.errors += r.summary.errors ?? 0;
+    summary.passed += r.assertions?.passed ?? 0;
+    summary.failed += r.assertions?.failed ?? 0;
+    summary.unchecked += r.assertions?.unchecked ?? 0;
+  }
+  const ok = pathErrors.length === 0 && targetErrors.length === 0 && reports.every((r) => r.ok);
+  return {
+    version: 1,
+    kind: "multi",
+    ok,
+    summary: {
+      ...summary,
+      ...(pathErrors.length > 0 ? { pathErrors: pathErrors.length } : {}),
+    },
+    ...(pathErrors.length > 0 ? { pathErrors: pathErrorEntries(pathErrors) } : {}),
+    ...(targetErrors.length > 0 ? { targetErrors: pathErrorEntries(targetErrors) } : {}),
+    reports: [...reports],
+  };
 }
 
 /**

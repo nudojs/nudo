@@ -361,6 +361,14 @@ export interface FlowCtx {
   /** 函数/箭头体内（顶层绑定表只收顶层作用域） */
   inFunction?: boolean;
   /**
+   * 当前词法上下文是否 **strict mode code**（缺省 true，保持既有 strict
+   * 语义）。ESM 源 / Program `"use strict"` 为 true；Node CJS 默认 sloppy
+   * 为 false。函数体进入时按 `外层 strict ∨ 自身 "use strict" 指令` 重算；
+   * 用于 `$rawThis(this, strict)`（sloppy 裸调用 this 是全局对象而非
+   * undefined）与需要时给宿主函数补 strict 前缀。
+   */
+  strictMode?: boolean;
+  /**
    * 当前**函数体作用域**的形参名（含解构 / rest 模式名）。
    *
    * 用途：标识符赋值的结构检查插桩（`$assignRecord` 第 7 实参

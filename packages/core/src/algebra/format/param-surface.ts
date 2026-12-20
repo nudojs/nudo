@@ -109,6 +109,8 @@ export type FormalParam =
 type AstParam = {
   type: string;
   name?: string;
+  start?: number;
+  end?: number;
   left?: AstParam;
   right?: unknown;
   argument?: AstParam;
@@ -116,6 +118,8 @@ type AstParam = {
   nudoTypeText?: string;
   /** 类型注解节点旁路（结构面；node→Abs 单点解析直接消费） */
   nudoTypeNode?: unknown;
+  /** TS 可选形参 `x?: T` 的语法位旁路（非枚举；strip 阶段写入） */
+  nudoOptional?: boolean;
   properties?: Array<{
     key?: AstParam;
     value?: AstParam;
@@ -328,7 +332,13 @@ export function formalParamsFromNodes(
        * standard / case 四个产物面同时对齐）。
        */
       if (p.name === "this") continue;
-      out.push({ kind: "id", name: p.name, index, optional: false, ...tsTypeOf(p) });
+      out.push({
+        kind: "id",
+        name: p.name,
+        index,
+        optional: isTsOptionalParam(p, source),
+        ...tsTypeOf(p),
+      });
       continue;
     }
     if (p?.type === "AssignmentPattern") {
@@ -418,15 +428,18 @@ export function formalParamsFromNodes(
       nested,
       nestedPaths,
       index,
-      // 无默认值的解构形参必填
-      optional: false,
+      // 无默认值的解构形参必填；TS `{ a }?: T` 是可选语法位
+      optional: isTsOptionalParam(p, source),
       ...tsTypeOf(p),
     });
   }
-  // TS 可选形参 `b?: T` 是类型注解语法：默认分析不读取（仅当显式保留注解
-  // 的模式下，才从源码文本恢复 `?` 的可选位）。
-  if (!preserveTsAnnotations) return out;
-  return withOptionalParams(out, tsOptionalParams(params as unknown[] | undefined, source)) ?? out;
+  // TS `x?: T` 的 `?` 是可选语法位（不是类型域）：无论是否显式保留注解，
+  // 都必须进入形参表面；注解类型域仍由 preserveTsAnnotations 单独控制。
+  const withTsOptional = withOptionalParams(
+    out,
+    tsOptionalParams(params as unknown[] | undefined, source),
+  ) ?? out;
+  return withTsOptional;
 }
 
 /**
@@ -524,6 +537,13 @@ function collectJsDocOptionalParams(text: string, out: Set<string>): void {
  * - 默认值里的 `?`（`x = c ? 1 : 2`）与类型里的 `?`（`x: (a?: T) => V`）
  *   都不在绑定名之后 ⇒ 不误判。
  */
+/** TS 形参可选语法位：strip 旁路优先，源码文本兜底（未 strip 的 AST）。 */
+function isTsOptionalParam(p: AstParam | undefined, source: string | undefined): boolean {
+  if (!p) return false;
+  if (p.nudoOptional === true) return true;
+  return source !== undefined && markIsOptional(source, p);
+}
+
 export function tsOptionalParams(
   params: Array<unknown> | undefined,
   source: string | undefined,
@@ -542,7 +562,19 @@ export function tsOptionalParams(
       continue;
     }
     if (!markIsOptional(source, node)) continue;
-    if (node.type === "Identifier" && typeof node.name === "string") out.add(node.name);
+    if (node.type === "Identifier" && typeof node.name === "string") {
+      out.add(node.name);
+      continue;
+    }
+    if (node.type === "ObjectPattern" || node.type === "ArrayPattern") {
+      const top: string[] = [];
+      const nested: string[] = [];
+      const propKey: Record<string, string> = Object.create(null);
+      const nestedPaths: string[] = [];
+      const boundIndex: Record<string, number> = Object.create(null);
+      collectPatternNames(node as unknown as AstParam, top, nested, 0, propKey, [], nestedPaths, boundIndex);
+      for (const name of top) out.add(name);
+    }
   }
   return out;
 }
@@ -590,11 +622,19 @@ export function withOptionalParams(
   if (optionalNames.size === 0) return formals;
   let changed = false;
   const out = formals.map((f) => {
-    if (f.kind !== "id") return f;
-    if (!optionalNames.has(f.name)) return f;
-    if (f.optional === true) return f;
-    changed = true;
-    return { ...f, optional: true };
+    if (f.kind === "id") {
+      if (!optionalNames.has(f.name)) return f;
+      if (f.optional === true) return f;
+      changed = true;
+      return { ...f, optional: true };
+    }
+    if (f.kind === "pattern") {
+      if (!f.bound.some((n) => optionalNames.has(n))) return f;
+      if (f.optional === true) return f;
+      changed = true;
+      return { ...f, optional: true };
+    }
+    return f;
   });
   return changed ? out : formals;
 }

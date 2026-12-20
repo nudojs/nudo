@@ -173,6 +173,10 @@ function markExternalSourceObjects(a: Abs, depth = 0): Abs {
  */
 export function withOptionalUndefined(a: Abs, f: FormalParam | undefined): Abs {
   if (f?.optional !== true || f.kind !== "id") return a;
+  // `any` / `unknown` 已包含 undefined：再 join 会把它降成 `any | undefined`
+  //（丢失 any 的成员/调用语义并让 Route A 的 `x?: T` 与剥除注解的 `.js`
+  // 形参面分叉）。
+  if (a.shape.k === "any" || a.shape.k === "unknown") return a;
   if (mayBeUndefinedAbs(a)) return a;
   // join 造新 Abs（不继承 prop-flags）⇒ 入口域标记必须重打；`x?: T` 的
   // undefined 臂正是 BUG-208 要进 throws 域的那一臂。

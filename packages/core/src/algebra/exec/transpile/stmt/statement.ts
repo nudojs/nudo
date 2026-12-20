@@ -121,6 +121,7 @@ import {
 import { UNDEF_LIT } from "../intrinsics.ts";
 import { quotedObjectKey } from "../../../format/codegen-escape.ts";
 import { NudoUnsupportedError } from "../../unsupported.ts";
+import { hasUseStrictDirective } from "../../../format/code-text.ts";
 import { declaredValueSource, noteUnsupported } from "../degrade.ts";
 import {
   emitStmtWritebackRebinds,
@@ -686,6 +687,10 @@ function emitFunctionDeclarationInner(
   // 五个 facet 一次遍历（同节点 memo）；形参默认值面 = hasParamsThis
   const facets = getFnFacets(stmt);
   const hasThis = facets.hasThis || facets.hasParamsThis;
+  // 函数声明 strictness = 外层 strict ∨ 自身 "use strict" 指令；sloppy 源中
+  // 声明了指令的函数体必须按 strict 处理 this（`$rawThis(..., true)`），且
+  // 宿主 function 包装需补 strict 指令以保留 `.call(null)` 的 null 语义。
+  const fnStrict = opts.strictMode !== false || hasUseStrictDirective(stmt.body);
   // `arguments`：体/嵌套箭头引用（含参数默认值）时建独立 tuple 槽（strict 映射，见 $arguments）
   const hasArgs = facets.hasOwnArguments;
   // Bug 201：async 体的挂起可行性——体（含 await）且所有 await 都在
@@ -729,6 +734,7 @@ function emitFunctionDeclarationInner(
   const thisSlot = thisCarrierOf(opts);
   const fnOpts: TranspileOptions = {
     ...opts,
+    strictMode: fnStrict,
     // 函数体是新作用域：外层 const 别名（NaN 守卫）不进入（形参可同名遮蔽）
     nanAliases: undefined,
     inLoop: 0,
@@ -774,8 +780,9 @@ function emitFunctionDeclarationInner(
   // Bug 201：生成器路径（asyncGen）——宿主生成器**不自带** `this` /
   // `arguments`（生成器函数有自己的 this 绑定、无 arguments 绑定）⇒
   // 两个槽提到**宿主函数作用域**（生成器体闭包读它们，语义不变）。
+  const rawThisCall = fnStrict ? "$rawThis(this)" : "$rawThis(this, false)";
   const thisPrologue = hasThis
-    ? `${indent(depth + 2)}let ${thisSlot} = $rawThis(this);\n`
+    ? `${indent(depth + 2)}let ${thisSlot} = ${rawThisCall};\n`
     : "";
   // 真实 function 有宿主 arguments → 投成独立 tuple（不破坏下方 restBind）
   const argsPrologue = hasArgs
@@ -783,9 +790,13 @@ function emitFunctionDeclarationInner(
     : "";
   // 生成器路径：宿主函数作用域里的 this / arguments 捕获（生成器体内不再发）
   const genHoist = [
-    ...(hasThis ? [`${indent(depth + 1)}let ${thisSlot} = $rawThis(this);`] : []),
+    ...(hasThis ? [`${indent(depth + 1)}let ${thisSlot} = ${rawThisCall};`] : []),
     ...(hasArgs ? [`${indent(depth + 1)}let ${argsSlot} = $arguments(arguments);`] : []),
   ];
+  // sloppy 源里函数自身声明 "use strict"：宿主 function 包装必须同样 strict，
+  // 才能让 `.call(null)` / 裸调用的宿主 this 按 strict 规则进入 $rawThis。
+  const strictLine =
+    opts.strictMode === false && fnStrict ? `${indent(depth + 1)}"use strict";` : "";
   const bodyStmts =
     stmt.body.type === "BlockStatement"
       ? withImplicitReturn(
@@ -865,6 +876,7 @@ function emitFunctionDeclarationInner(
       return [
         kindStamp,
         `${pad}${exportKw}function ${stmt.id.name}(${hostSig.join(", ")}) {`,
+        strictLine,
         restBind,
         ...genHoist,
         `${indent(depth + 1)}return $gen(function* () {`,
@@ -879,6 +891,7 @@ function emitFunctionDeclarationInner(
     return [
       kindStamp,
       `${pad}${exportKw}function ${stmt.id.name}(${hostSig.join(", ")}) {`,
+      strictLine,
       restBind,
       `${indent(depth + 1)}return $gen(() => {`,
       genBody,
@@ -899,6 +912,7 @@ function emitFunctionDeclarationInner(
       return [
         kindStamp,
         `${pad}${exportKw}function ${stmt.id.name}(${hostSig.join(", ")}) {`,
+        strictLine,
         restBind,
         ...genHoist,
         `${indent(depth + 1)}return $asyncGen(function* () {`,
@@ -912,6 +926,7 @@ function emitFunctionDeclarationInner(
     return [
       kindStamp,
       `${pad}${exportKw}function ${stmt.id.name}(${hostSig.join(", ")}) {`,
+      strictLine,
       restBind,
       `${indent(depth + 1)}return $async(() => {`,
       bodySrc,
@@ -924,6 +939,7 @@ function emitFunctionDeclarationInner(
   return [
     kindStamp,
     `${pad}${exportKw}function ${stmt.id.name}(${hostSig.join(", ")}) {`,
+    strictLine,
     restBind,
     bodySrc,
     `${pad}}`,

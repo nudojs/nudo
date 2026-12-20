@@ -22,7 +22,7 @@
 5. **门禁只出现在带门禁语义的命令上**（exit 1）。
 6. **Debug 能力可以存在，不得占据一级 help**。
 7. **`any` 与 `unknown` 在产品语义上永不混用**（见 §2）。
-8. TS 输入按纯 JS 语义分析：类型注解在解析期剥除，默认不进入入口 Abs / 返回域 / 局部声明 / 断言 / type predicate / 可选形参 / 重载，也不产生 `nudo:annotation-unresolved`。同形 `.ts` 与剥除注解的等价 `.js` 必须给出相同的 `check` / `test` / 投影结论；注解只在显式场景读取：`nudo contract --from-dts`（草稿来源）、`nudo export --format dts` 的 tsc 权威通道、LSP 导航 / 局部重构展示原文。CI 门禁是 `nudo check` 本身，不冒充 `tsc --noEmit`；check 成功时仍打印 signatures（不能静默）。
+8. TS 输入按纯 JS 语义分析：类型注解在解析期剥除，默认不进入入口 Abs / 返回域 / 局部声明 / 断言 / type predicate / 重载，也不产生 `nudo:annotation-unresolved`；唯一保留的是 TS 可选形参 `?` 的**可选语法位**（进入形参表面与元数面，类型域仍忽略）。除该语法位外，同形 `.ts` 与剥除注解的等价 `.js` 必须给出相同的 `check` / `test` / 投影结论；注解只在显式场景读取：`nudo contract --from-dts`（草稿来源）、`nudo export --format dts` 的 tsc 权威通道、LSP 导航 / 局部重构展示原文。CI 门禁是 `nudo check` 本身，不冒充 `tsc --noEmit`；check 成功时仍打印 signatures（不能静默）。
 
 ---
 
@@ -490,7 +490,8 @@ npx tsx scripts/scan-real-packages.ts commander
 - **ext**：`args` / `result` 为 `formatShape(Abs)` 字符串（有损兼容）；入口无约束参数序列化为 **`any`**  
 - **intension**：无损 Abs（`abs` / `term` / `pred` / `conf`）  
 - **assertions**：`{passed,failed,unchecked}` 声明断言计数（`test --json` 追加；只增字段）  
-- 实现：`packages/service/src/case-json.ts`（`serializeCaseJson`）；契约测试：`case-json.test.ts`
+- **多文件信封**：单文件仍输出裸 `CaseJsonEnvelope`；多个目标（或目录展开为多个文件）输出 `CaseJsonMulti`：`kind:"multi"`、聚合 `summary`（`files` / `functions` / `externalFunctions` / `cases` / `diagnostics` / `errors` / `passed` / `failed` / `unchecked`，路径错误时追加 `pathErrors` 计数）、`pathErrors[]` / `targetErrors[]`（仅有错误时出现）与逐文件 `reports[]`。`ok` = 全部报告 `ok` 且无路径错误。
+- 实现：`packages/service/src/emit/case-json.ts`（`serializeCaseJson` / `serializeCaseJsonMulti`）；契约测试：`case-json.test.ts`
 
 ### 6.3 Agent / LSP 通道
 
