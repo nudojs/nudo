@@ -3342,12 +3342,14 @@ export function assertForkDynamicWritesSafe(
   snapshotNames: Iterable<string>,
   opts: Pick<
     TranspileOptions,
-    | "checkDynamicCallees"
+    "checkDynamicCallees"
     | "forkCaptureScope"
     | "forkCapturedMutables"
     | "forkShadowCaptured"
     | "forkHasMutableLocals"
   >,
+  /** 被移入子 thunk 的局部词法名：不与兄弟臂共享绑定，不要求外层快照覆盖。 */
+  ignoredCapturedNames?: ReadonlySet<string>,
 ): void {
   if (opts.checkDynamicCallees !== true) return;
   let budget = false;
@@ -3396,6 +3398,7 @@ export function assertForkDynamicWritesSafe(
   const covered = new Set(snapshotNames);
   const unsnapshotted: string[] = [];
   for (const name of captured) {
+    if (ignoredCapturedNames?.has(name)) continue;
     if (shadowCaptured !== undefined && shadowCaptured.has(name)) {
       unsnapshotted.push(name);
       continue;

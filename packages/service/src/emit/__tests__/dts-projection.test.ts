@@ -381,6 +381,19 @@ export class B extends A {
     expect(check.ok, check.stderr).toBe(true);
   });
 
+  it("bare return in class method/getter does not crash dts surface scan", () => {
+    const SRC = `export class A {
+  get x() { return; }
+  m() { return; }
+}
+`;
+    const surface = dtsModuleSurface(SRC);
+    const cls = surface.classes.get("A");
+    expect(cls).toBeDefined();
+    expect(cls!.accessors?.find((a) => a.name === "x")?.type).toBe("unknown");
+    expect(cls!.instanceMethods.some((m) => m.name === "m")).toBe(true);
+  });
+
   it("分析面：getter 是零实参入口 case，结果 = getter 体的返回值；setter 不产生 case", () => {
     const result = analyzeFile("/test/getter-entry.js", `export class Acct {
   set balance(v) { this.v = v; }

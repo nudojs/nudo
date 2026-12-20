@@ -1367,19 +1367,27 @@ function emitIfStatement(
           "alt",
           narrowSkip,
         );
-  const cons = forkArmThunkExpr(consNarrowed, 0, slots, padIn, opts);
+  const consLazy =
+    slots.length === 0 && consNarrowed !== consRaw
+      ? `() => (${consNarrowed})()`
+      : consNarrowed;
+  const cons = forkArmThunkExpr(consLazy, 0, slots, padIn, opts);
   // 缺 else：names 空且无隐式臂窄化时省略 $fork 第三参（不得发裸 undefined
   // 哨兵）；有 fork 绑定或需在 fall-through 臂做堆槽原地窄化时发真 alternate。
   const implicitBase = `() => ${UNDEF_LIT}`;
+  const altNarrowedLazy =
+    altNarrowed !== null && slots.length === 0 && altNarrowed !== altRaw
+      ? `() => (${altNarrowed})()`
+      : altNarrowed;
   const implicitNarrowed =
-    altNarrowed === null
+    altNarrowedLazy === null
       ? narrowImplicitElseArmThunk(
           implicitBase,
           guards,
           tguard ? [tguard] : [],
           names,
         )
-      : altNarrowed;
+      : altNarrowedLazy;
   const needsImplicitAlt = altNarrowed === null && implicitNarrowed !== implicitBase;
   const altExpr = names.length
     ? forkArmThunkExpr(implicitNarrowed, 1, slots, padIn, opts)

@@ -444,6 +444,8 @@ function $idxSetInner(a: Abs, i: Abs, value: Abs): Abs {
   if (!isAbsLike(a)) {
     return a;
   }
+  // RHS 可能是宿主值（裸 undefined 等）：入口统一收成 Abs，与 $set 同口径。
+  value = asAbsVal(value);
   // sum 接收者（替代路径的并）：成员逐一写后 join。成员写抛（nullish / prim
   // 成员的严格写 TypeError）是 **throw 出口**（try/catch 可吸收、函数边界
   // 并入 throws），值只 join 未抛成员；全成员都抛 ⇒ 确定抛。此前无 sum 分支

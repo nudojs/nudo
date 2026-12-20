@@ -12,6 +12,7 @@
  */
 import { unknown, type Abs } from "./abs.ts";
 import { wrapFunctionBoundary } from "./state/runtime-state.ts";
+import { withCallBudgetFunction } from "./call-budget.ts";
 import { lookupObjAccessor, registerObjAccessor } from "./state/accessor-table.ts";
 
 export {
@@ -32,11 +33,13 @@ export function $objAccessor(
   set: ((t: Abs, v: Abs) => Abs) | null,
 ): Abs {
   if (!get && !set) return o;
+  const wrap = <T extends (t: Abs, ...rest: Abs[]) => Abs>(fn: T, kind: string): T =>
+    wrapFunctionBoundary(withCallBudgetFunction(fn, `accessor ${key} ${kind}`)) as unknown as T;
   return registerObjAccessor(
     o,
     key,
-    get ? wrapFunctionBoundary(get) : null,
-    set ? wrapFunctionBoundary(set) : null,
+    get ? wrap(get, "get") : null,
+    set ? wrap(set, "set") : null,
   );
 }
 

@@ -29,6 +29,7 @@ import { objOf, getSlot, setSlot } from "../../objects.ts";
 import { hostBuiltinCtorOf } from "../runtime/members.ts";
 import { builtinCtorNameOf } from "../../builtins.ts";
 import { asAbsVal, NudoThrow, wrapFunctionBoundary } from "../../state/runtime-state.ts";
+import { withCallBudgetFunction } from "../../call-budget.ts";
 import { $call } from "../call.ts";
 import { absFunction, hostFnCtorFacet } from "../../abs-fn.ts";
 import { errorTypeAbs, recordMayThrow } from "../may-throw.ts";
@@ -108,12 +109,14 @@ function ownRec<T>(rec: Record<string, T> | undefined): Record<string, T> | unde
  * 同一定义经 join/迁移复制不会重复包边界。
  */
 function wrapClassSpecFunctions(full: EvalClassSpec): void {
-  if (full.ctor) full.ctor = wrapFunctionBoundary(full.ctor);
+  const wrap = <T extends (...args: never[]) => Abs>(fn: T, label: string): T =>
+    wrapFunctionBoundary(withCallBudgetFunction(fn, label)) as unknown as T;
+  if (full.ctor) full.ctor = wrap(full.ctor, `${full.name}.constructor`);
   for (const rec of [full.methods, full.staticMethods]) {
     if (!rec) continue;
     for (const k of Object.keys(rec)) {
       const fn = rec[k];
-      if (fn !== undefined) rec[k] = wrapFunctionBoundary(fn);
+      if (fn !== undefined) rec[k] = wrap(fn, `${full.name}.${k}`);
     }
   }
   for (const rec of [full.accessors, full.staticAccessors]) {
@@ -122,8 +125,8 @@ function wrapClassSpecFunctions(full: EvalClassSpec): void {
       const acc = rec[k];
       if (acc === undefined) continue;
       rec[k] = {
-        ...(acc.get ? { get: wrapFunctionBoundary(acc.get) } : {}),
-        ...(acc.set ? { set: wrapFunctionBoundary(acc.set) } : {}),
+        ...(acc.get ? { get: wrap(acc.get, `${full.name}.${k} get`) } : {}),
+        ...(acc.set ? { set: wrap(acc.set, `${full.name}.${k} set`) } : {}),
       };
     }
   }

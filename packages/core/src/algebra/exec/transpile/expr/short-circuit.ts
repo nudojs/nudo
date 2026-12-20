@@ -263,10 +263,11 @@ export function transpileShortCircuitExpr(opts: TranspileOptions, parts: {
   // nullish 守卫臂剪影与 stmt.ts IfStatement 同源（#97 / #118 v3 多名）：
   // 任一守卫名在 fork 绑定集（mutator 重绑/臂内写）时不收窄——影子参数会
   // 吞掉臂内写（narrowNullishArmThunks 内统一跳过）
+  const consBase = forkArmThunk(consLines, 0, names, opts);
   const consFinal = narrowNotNaNArmThunk(
     narrowRelArmThunk(
       narrowDiscriminantArmThunks(
-        narrowNullishArmThunks(forkArmThunk(consLines, 0, names, opts), guards, "cons", names),
+        narrowNullishArmThunks(consBase, guards, "cons", names),
         parts.discGuards,
         "cons",
         names,
@@ -280,11 +281,12 @@ export function transpileShortCircuitExpr(opts: TranspileOptions, parts: {
     "cons",
     names,
   );
+  const altBase = forkArmThunk(altLines, 1, names, opts);
   const altFinal = narrowNotNaNArmThunk(
     narrowRelComplementArmThunk(
       narrowRelNegationArmThunk(
         narrowDiscriminantArmThunks(
-          narrowNullishArmThunks(forkArmThunk(altLines, 1, names, opts), guards, "alt", names),
+          narrowNullishArmThunks(altBase, guards, "alt", names),
           parts.discGuards,
           "alt",
           names,
@@ -300,12 +302,21 @@ export function transpileShortCircuitExpr(opts: TranspileOptions, parts: {
     "alt",
     names,
   );
+  const consArmRaw = narrowTypeArmThunks(
+    consFinal,
+    parts.typeGuards ?? (parts.typeGuard ? [parts.typeGuard] : []),
+    "cons",
+    names,
+  );
+  const altArmRaw = narrowTypeArmThunk(altFinal, parts.typeGuard, "alt", names);
+  const consArm = consArmRaw !== consBase ? `() => (${consArmRaw})()` : consArmRaw;
+  const altArm = altArmRaw !== altBase ? `() => (${altArmRaw})()` : altArmRaw;
   return [
     `(() => {`,
     `  const ${testName} = (${parts.alwaysSrc});`,
     ...alwaysRebinds.map((l) => `  ${l}`),
     ...(names.length ? forkBindingDecls(names, "  ", opts) : []),
-    `  const ${rName} = $fork(${forkTest}, ${narrowTypeArmThunks(consFinal, parts.typeGuards ?? (parts.typeGuard ? [parts.typeGuard] : []), "cons", names)}, ${narrowTypeArmThunk(altFinal, parts.typeGuard, "alt", names)});`,
+    `  const ${rName} = $fork(${forkTest}, ${consArm}, ${altArm});`,
     ...forkJoinBindings(names, "  ", opts),
     `  return ${rName};`,
     `})()`,

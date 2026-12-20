@@ -1,6 +1,7 @@
 # 真实仓库 adoption 纵向切片：React（2026-12-19）
 
 > 状态：进行中（首个切片已完成；阻塞项待产品裁决）。
+> 后续全仓端到端结果与剩余边界见 [真实仓库端到端采用闭环（2026-12-20）](./2026-12-20-real-repo-adoption-closure.md)。
 > 选定项目：[`suren-atoyan/monaco-react`](https://github.com/suren-atoyan/monaco-react)（`@monaco-editor/react`，React 19 组件库；本地发布包 4.7.0，源码树浅克隆 commit `93e129c`）。
 
 ## 范围与命令

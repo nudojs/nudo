@@ -122,18 +122,29 @@ export function moduleResolveCandidates(
   const rewrites = nodeNextSpecRewrites(spec, fromFile).map((s) =>
     resolve(dirname(resolve(fromFile)), s),
   );
+  // `.d.ts` 只声明不可执行：TS 引用方写 `./index.js` 且同目录既有 `index.js`
+  // 又有 `index.d.ts` 时，运行时模块必须命中可执行 JS；否则把声明文件当源码
+  // 求值（`export default function f();` 无函数体 ⇒ module-throw / 导出表空 ⇒
+  // 邻接测试文件假 `nudo:missing-export`）。没有 JS 时仍回落到声明文件（既有
+  // 解析口径）。
+  const executableRewrites: string[] = [];
+  const dtsRewrites: string[] = [];
+  for (const r of rewrites) {
+    (r.endsWith(".d.ts") ? dtsRewrites : executableRewrites).push(r);
+  }
   const table: ResolveTable = mode ? (mode === "import" ? "esm" : "cjs") : resolveTableOf(fromFile);
   if (table === "esm") {
     // ESM_RESOLVE：不猜扩展名、不做目录 import（Node 的 ESM 解析器口径）
-    return [...rewrites, p, ...ESM_RESOLVE_EXTS.map((e) => `${p}${e}`)];
+    return [...executableRewrites, p, ...dtsRewrites, ...ESM_RESOLVE_EXTS.map((e) => `${p}${e}`)];
   }
   const exts = [
     ...(table === "cjs" ? CJS_RESOLVE_EXTS : MODULE_RESOLVE_EXTS),
     ...jsxBabelExtsFor(fromFile),
   ];
   return [
-    ...rewrites,
+    ...executableRewrites,
     p,
+    ...dtsRewrites,
     ...exts.map((e) => `${p}${e}`),
     ...exts.map((e) => join(p, `index${e}`)),
   ];

@@ -127,6 +127,24 @@ describe("C: helpers fail-closed on undefined / host values", () => {
     expect(s).toBe(host);
   });
 
+  it("$set / $setKey / $idxSet absorb raw host RHS (undefined) instead of reading .conf", () => {
+    const g = globalThis as Record<string, unknown>;
+    g.__nudoRawUndef = undefined;
+    try {
+      for (const body of [
+        `const o = {}; o.x = __nudoRawUndef; return "x" in o`,
+        `const o = {}; const k = "a"; o[k] = __nudoRawUndef; return "a" in o`,
+        `const a = []; a[0] = __nudoRawUndef; return 0 in a`,
+      ]) {
+        const { result, fallbacks } = runBody(body);
+        expect(fallbacks.filter((f) => f.reason === "internal"), body).toEqual([]);
+        expect(result, body).toContain("true");
+      }
+    } finally {
+      delete g.__nudoRawUndef;
+    }
+  });
+
   it("litValue on undefined returns undefined (no host TypeError)", () => {
     expect(litValue(undefined as never)).toEqual({ ok: false });
     expect(litValue(null as never)).toEqual({ ok: false });

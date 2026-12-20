@@ -1,0 +1,57 @@
+# 真实仓库端到端采用闭环（2026-12-20）
+
+> 状态：现行（首轮闭环）；残余项按产品边界 / 环境 / 既有 soundness 延迟分类记录。
+> 前置切片：[React 采用纵向切片](./2026-12-19-react-adoption-slice.md)。
+
+## 范围
+
+在真实 npm 仓库上走完整采用链路：`check --profile adoption`、默认 `check`、`nudo test`、`nudo contract`、`nudo export --format dts`。发现引擎 bug 即修并补回归；产品边界 / 环境条件 / 采用成本如实记录，不通过放宽 soundness 换绿灯。
+
+本地克隆与安装状态（均不在本仓库内）：
+
+- `/tmp/nudo-adoption/p-limit`（7.3.3，运行时依赖已装）
+- `/tmp/nudo-adoption/debug`（4.4.3，运行时依赖已装）
+- `/tmp/nudo-adoption/ms`（4.0.0，运行时依赖已装）
+- `/tmp/nudo-adoption/yocto-queue`（1.2.2）
+- `/tmp/nudo-adoption/yargs`（18.2.1，完整 devDependencies 已装，`npm run compile` 已生成 `build/`）
+- `/tmp/nudo-react-adoption/monaco-react`（源码浅克隆；无 `dist/`、无 Babel 配置）
+- 本仓库内 `examples/react-frontend`（React 19 + TSX + Babel classic JSX runtime）
+
+## 本轮关闭的引擎阻塞
+
+| # | 真实仓库症状 | 根因与修复 | 回归 |
+|---|---|---|---|
+| 1 | `debug/src/browser.js` 顶层写宿主值崩溃：`Cannot read properties of undefined (reading 'conf')` | 成员 / 索引 / `this` / `super` 写入口未归一化裸宿主 RHS；`$set`、`$setKey`、`$idxSet`、`$setSuper*` 统一经 `asAbsVal` 收敛。文件：`packages/core/src/algebra/exec/runtime/containers/member.ts`、`arr-index.ts`、`packages/core/src/algebra/exec/class/this-member.ts`、`super.ts` | `eval-undef-binding-guard.test.ts`（raw `undefined` 写成员 / 索引 / 键） |
+| 2 | `yargs/lib/yargs-factory.ts` `YargsInstance.options ↔ option`、构造器 / 访问器自递归触发 `Maximum call stack size exceeded` / `nudo:internal` | 类方法、构造器、实例 / 静态访问器、对象访问器未进入 A 调用预算；新增 `callWithMethodBudget` / `withCallBudgetFunction`，并在声明包装层与 `$objAccessor` 统一包裹。文件：`packages/core/src/algebra/call-budget.ts`、`exec/class/declare.ts`、`accessors.ts` | `eval-call-budget.test.ts`（class instance/static 互递归、ctor、getter 均退化为有界 fallback，无 `internal`） |
+| 3 | `p-limit/index.js` `nudo test` 抛 `ReferenceError: activeCount is not defined` | early-exit lifting 把 `if (typeof rejectOnClear !== 'boolean') throw ...` 后的 rest 移进 alternate thunk；rest 顶层 `let activeCount` 成为 thunk 局部绑定，但闭包写经被调展开进入 `restEmit` 后，fork 快照在 `$fork` 外、声明前读取它。修复：从早期提升快照/动态写覆盖判定中剔除被移入 thunk 的 rest 顶层词法名（`var` 仍保留）；无返回值早退（throw / 裸 return）且 rest 有词法声明、本身无带值 return 时保持普通 if + 线性 rest，避免把不可追踪动态被调（如 `queue.dequeue().reject`）收进 fork 臂触发整体降级。文件：`packages/core/src/algebra/exec/transpile/stmt/fn-body.ts`、`helper/scope-collect.ts` | `method-early-return.test.ts`（early-exit if 后含 `let/const` 闭包写；`false` 路径返回 `1`，`true` 路径仍早退；裸 return + 动态被调不报 `nudo:unsupported-syntax`） |
+| 4 | `debug/src/browser.js` `useColors` 在 `if (typeof window !== 'undefined' && window.process)` 的窄化臂报假 `ReferenceError: window is not defined` | 无 fork 绑定槽时，窄化 guard 臂被 eager 求值成 IIFE 实参，在 `$fork` 前读了未声明全局。修复：if 语句、函数体 early-return 臂、短路表达式的已窄化臂改为惰性 `() => (${narrowed})()`；同时扩展纯函数摘要判定认识该惰性剪影 IIFE 包装（`pureFunctionValueExpr`），避免纯递归函数被误判为非纯而丢失摘要。文件：`exec/transpile/stmt/statement.ts`、`stmt/fn-body.ts`、`expr/short-circuit.ts`、`packages/core/src/algebra/call-budget.ts` | `eval-operator-guards.test.ts`（无绑定 if / block / return 三形态不再抛 `ReferenceError`）；`eval-summary.test.ts`（纯递归摘要命中仍成立） |
+| 5 | `p-limit/index.test-d.ts` 导入相对 `./index.js` 时命中了兄弟 `index.d.ts`，误报 `nudo:missing-export` | `moduleResolveCandidates` 把 `.d.ts` rewrites 排在可执行 `.js` 前；可执行候选（原 spec + 可执行 rewrites）置前，`.d.ts` 仅作回落。文件：`packages/service/src/load-module.ts` | `loadmodule-ext-drift.test.ts`（JS + `.d.ts` 并存命中 JS 且图求值无 missing；only-`.d.ts` 回落保留） |
+| 6 | `yargs/lib/yargs-factory.ts` `nudo export --format dts` 报 `Cannot read properties of null (reading 'type')` | Babel 对裸 `return;` 的 `argument` 为 `null`，dts class surface 只判 `undefined`；改为 `ret == null` 返回 undefined。文件：`packages/service/src/emit/dts-surface-class.ts` | `dts-projection.test.ts`（class getter / method 裸 `return;` 的 dts surface） |
+
+## 采用矩阵（本轮实测）
+
+| 仓库 / 输入 | `check --profile adoption` | `nudo test` | `nudo contract` | `nudo export --format dts` | 结论 |
+|---|---|---|---|---|---|
+| `p-limit` 整仓 | exit 0；0 error / 6 warning / 11 info；10 fn / 6 files；`budgetTruncated: true`，degraded 1（benchmark `using`） | `index.js` exit 0（4 synthetic cases；不再有 `activeCount` 崩溃） | `index.js` exit 0 | `index.js` exit 0（JS → nudo 通道，有效性闸门开启） | 闭包通过；默认 check 剩 2 条真实 `entry-may-throw`（访问可能为 `null` 的 `concurrency`，TypeError） |
+| `debug` 整仓 | exit 0；0 error / 16 warning / 14 info；14 fn / 7 files；degraded 2 | `src/browser.js` exit 0（0 error） | `src/browser.js` exit 0（browser 变体） | `src/browser.js` exit 0（`formatArgs.args` / `save.namespaces` 诚实 unknown note） | 闭包通过；默认 check 仍有 6 条 L2 `entry-may-throw`；`useColors` `m[1]` 仍报 `unknown-recv`，属精度缺口而非引擎崩溃 |
+| `ms` 整仓 / `src/index.ts` | 整仓 exit 1：123 error 全为 `nudo:arg-count`；单文件 `src/index.ts` exit 0（4 warning / 2 info / 7 fn） | `src/index.ts` exit 0（10 cases） | `src/index.ts` exit 0（7 entries） | `src/index.ts` exit 0（`dtsAuthority: tsc`） | 引擎路径通过；整仓红是 Route A 忽略 TS `x?: T` 的既定产品边界 |
+| `yargs` `lib/` / `lib/yargs-factory.ts` | `lib/` exit 1：28 error = 27 `nudo:arg-count` + 1 `nudo:module-throw`（Deno 平台 shim）；`yargs-factory.ts` 20 error 全为 `arg-count`（56 warning / 134 info / 87 fn） | `lib/yargs-factory.ts` exit 0（86 cases；动态键 `[k]` 为 `nudo:unnamed-entry` info） | `lib/yargs-factory.ts` exit 0（86 entries） | `lib/yargs-factory.ts` exit 0（`dtsAuthority: tsc`；裸 `return;` 不再崩） | 递归 / 投影阻塞已修；剩余红为 Route A 可选参 + 无 Deno 运行时；整仓含 `build/` 输出与测试语料，check 需按源码范围或配置排除构建目录 |
+| `yocto-queue` 整仓 | exit 0；0 error / 0 warning / 7 info；8 fn / 3 files | `index.js` exit 0 | `index.js` exit 0 | `index.js` exit 0 | 创建 / 消费 / 迭代路径平稳；无引擎阻塞 |
+| `examples/react-frontend` | exit 0；0 error / 0 warning / 2 info；2 fn / 3 files | `App.tsx` / `Counter.tsx` exit 0 | exit 0 | exit 0（`dtsAuthority: tsc`） | Babel 配置 + 项目侧 `react.nudo.js` 宿主模型可闭环 |
+| `monaco-react` 源码 | exit 1；无 Babel 配置时 `.tsx` 不在目标集，`.ts` barrel 引 `.tsx` 报 `module-missing` | 未跑 | 未跑 | 未跑 | 该克隆无 `dist/` 且无 Babel 配置；前置切片对发布产物的结果保留在 React 计划中，不把源码树缺配置误判为引擎回归 |
+
+### 残余分类（不是本轮引擎阻塞）
+
+1. **Route A TS 可选形参**：`x?: T` 的可选性被明确忽略，`ms` 123 条 / `yargs/lib` 27 条 `nudo:arg-count` 是同一政策结果。要支持必须改 Route A 契约与既有钉住测试，当前不静默改语义；见 `limitations.md` §1.4.1。
+2. **构建产物与环境**：`yargs` 新克隆未 `npm run compile` 前，入口引用 `build/` 会报 `module-missing`；编译后 `build/` 不在默认排除目录（仅 `node_modules` / `dist` / `coverage`），整仓 check 应限定 `lib/` 或用 `analysis.exclude`。`deno.ts` / Deno shim 在 Node 下报 `module-throw`，属运行时环境边界。`debug` browser 的 `window` / `localStorage` 与 `yargs` 的 Node/Deno 双入口同理；`p-limit` 的 `queueMicrotask` capability-denied、`AbortSignal` builtin-unknown、benchmark `using` unsupported 也属诚实边界。
+3. **React / JSX**：`.tsx` 目标准入与 JSX lowering 依赖项目 Babel 配置；hooks / JSX 返回值仍由项目侧宿主模型或独立适配层提供，core 不内置 React 模型。
+4. **既有 soundness 延迟**：fork 臂动态被调写词法绑定 fail-closed、生成器非绑定副作用时间轴（CPS）未做、Phase 4 `cellPrototype` flag 默认关闭；详见 `limitations.md` 与 `store-passing-evaluation.md`。
+
+## 验证
+
+本轮修复的回归与门禁（均在最后一次代码编辑后执行）：
+
+- `pnpm exec vitest run --changed --maxWorkers=4 method-early-return heap-residual-side-tables loop-pack-shadow-soundness fork-join-bindings` → 4 files / 53 passed
+- `NODE_OPTIONS=--max-old-space-size=8192 pnpm exec vitest run --changed --maxWorkers=4` → 972 files / 13351 passed（1 expected fail / 4 todo）
+- `pnpm run lint`、`pnpm run lint:tests`、`pnpm run lint:hygiene`、`pnpm run verify:links`、`git diff --check` → 全绿
+- 真实仓库命令见上表；临时调试日志已从 `packages/core/src/algebra/exec/run.ts` 清理。

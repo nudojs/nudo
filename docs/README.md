@@ -61,6 +61,7 @@
 | [design/plans/2026-12-05-dts-authority-and-host-parity.md](./design/plans/2026-12-05-dts-authority-and-host-parity.md) | **现行**：审计 58 条开放条目的处置（Phase 5–7、10 已交付；Phase 8 实施中，CommandRender 部分已交付；Phase 9 门禁已接线：`host:parity` + face-matrix 扩充；未闭环项见 §6）；决策 D1 dts 权威切换（TS 输入以 tsc 声明发射为准）、D2 宿主同源、D3 内建名单数据驱动、D4 守卫降级单一路径；TS-only 的 7 条 dts 条目转 legacy-only |
 | [design/plans/2026-12-12-production-readiness-and-escape-hatch.md](./design/plans/2026-12-12-production-readiness-and-escape-hatch.md) | **现行**：生产就绪收敛（Phase 0 P0 止血、Phase 1 局部语法逃生舱、Phase 2 JS dts 通道纯化删 TS 表面胶水、Phase 3 env 数据驱动对账与校验器往返门禁、Phase 4 Fork 降级与准入验收） |
 | [design/plans/2026-12-19-react-adoption-slice.md](./design/plans/2026-12-19-react-adoption-slice.md) | **进行中**：真实 React 仓库（`@monaco-editor/react`）采用纵向切片；React `export =` 具名导入已修；TSX 目标/解析与 React 组件返回面待裁决 |
+| [design/plans/2026-12-20-real-repo-adoption-closure.md](./design/plans/2026-12-20-real-repo-adoption-closure.md) | **现行**：真实仓库（p-limit / debug / ms / yargs / yocto-queue / React example）端到端采用闭环；6 类引擎阻塞已修并补回归；残余按 Route A 可选参、构建/运行时环境与既有 soundness 延迟分类 |
 
 ## CI 用法与报告（非设计）
 

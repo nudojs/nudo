@@ -508,6 +508,35 @@ function hasLexicalDecl(stmts: readonly Statement[]): boolean {
   );
 }
 
+/** 语句是否只以无返回值方式退出（throw / 裸 return / 以其结尾的块）。 */
+function isSimpleValuelessExit(stmt: Statement): boolean {
+  if (stmt.type === "ThrowStatement") return true;
+  if (stmt.type === "ReturnStatement") return stmt.argument == null;
+  if (stmt.type !== "BlockStatement") return false;
+  const last = stmt.body[stmt.body.length - 1];
+  return last !== undefined && isSimpleValuelessExit(last);
+}
+
+/** 子树里是否出现带值 return（含嵌套函数；保守用于跳过非法提升）。 */
+function containsValueReturn(node: unknown): boolean {
+  if (!node || typeof node !== "object") return false;
+  if (Array.isArray(node)) return node.some(containsValueReturn);
+  const n = node as { type?: string; argument?: unknown; [k: string]: unknown };
+  if (n.type === "ReturnStatement") return n.argument != null;
+  for (const key of Object.keys(n)) {
+    if (
+      key === "loc" ||
+      key === "leadingComments" ||
+      key === "trailingComments" ||
+      key === "innerComments"
+    ) {
+      continue;
+    }
+    if (containsValueReturn(n[key])) return true;
+  }
+  return false;
+}
+
 /**
  * 跨块早退摊平（Bug 186）：把「内含早退 if 且**无词法声明**」的块摊平到
  * 当前语句表。
@@ -799,6 +828,20 @@ function transpileFnBodyStmtsInner(
     if (!stmtReturns(stmt.consequent)) continue;
     const rest = stmts.slice(i + 1);
     if (rest.length === 0) continue;
+    const restThunkLexical = collectScopeShadowNames(rest);
+    // 无返回值早退（throw / 裸 return）且后续有词法声明、后续本身也没有带值
+    // return：保持普通的 if + 线性 rest。否则会把 rest（含不可追踪动态被调，
+    // 如 p-limit 的 `queue.dequeue().reject(...)`）收进 fork alt 臂，可能触发
+    // fork-dynamic-callee 对整个外层声明降级；此形态两路径返回值一致（void /
+    // throw），无需提升换 join 精度。带值早退仍走下方提升以保持分支结果 join。
+    if (
+      restThunkLexical.size > 0 &&
+      isSimpleValuelessExit(stmt.consequent) &&
+      !containsValueReturn(stmt.consequent) &&
+      !containsValueReturn(rest)
+    ) {
+      continue;
+    }
     const headStmts = stmts.slice(0, i);
     // BUG-425：head 内声明的 const 守卫别名（early 测试式按 head 末态提取）
     const headGuardAliases = guardAliasesBefore(headStmts, baseGuardAliases, writtenOf);
@@ -841,7 +884,20 @@ function transpileFnBodyStmtsInner(
     // P0.1：早退提升同样必须隔离臂间 mutator/普通绑定
     const consEmit = collectForkBindingNamesForEmitDetailed([stmt.consequent], scopedOpts);
     const testEmit = collectForkBindingNamesForEmitDetailed([stmt.test], scopedOpts);
-    const restEmit = collectForkBindingNamesForEmitDetailed(rest, scopedOpts);
+    const restEmitRaw = collectForkBindingNamesForEmitDetailed(rest, scopedOpts);
+    // rest 整体移入早退假值臂的 alt thunk 后，rest 顶层 let/const/function/class
+    // 声明成为 thunk 局部绑定：不能在 $fork 外提前快照/回写。闭包写会让被调
+    // 展开把它们收进 restEmit（p-limit `let activeCount` 被 `next` 写 ⇒
+    // `$forkBaseline(activeCount)` 在声明前 ReferenceError）。从快照名剔除这些
+    // thunk-local 词法名；var 仍是函数作用域绑定，保留在快照集。
+    const restEmit =
+      restThunkLexical.size === 0
+        ? restEmitRaw
+        : {
+            ...restEmitRaw,
+            names: restEmitRaw.names.filter((n) => !restThunkLexical.has(n)),
+            calleeNames: restEmitRaw.calleeNames.filter((n) => !restThunkLexical.has(n)),
+          };
     const recvSet = new Set<string>([
       ...consEmit.names,
       ...testEmit.names,
@@ -856,7 +912,7 @@ function transpileFnBodyStmtsInner(
     const names = [...recvSet];
     // 臂内不可追踪被调可能写本边界捕获的绑定（快照只覆盖 names）⇒ 局部降级；
     // 测试式只执行一次、写不回滚，不参与臂隔离判定。
-    assertForkDynamicWritesSafe([consEmit, restEmit], names, scopedOpts);
+    assertForkDynamicWritesSafe([consEmit, restEmit], names, scopedOpts, restThunkLexical);
     // 协议槽 = 普通名槽（不变）+ 访问器槽（仅经被调展开、且有可见访问器）
     const slots: ForkSlotSpec[] = forkSlotSpecs(names, calleeNames, scopedOpts.forkAccessors);
     const pad = indent(depth);
@@ -890,12 +946,13 @@ function transpileFnBodyStmtsInner(
       scopedOpts.shadowedIntrinsics,
       aliasesBefore,
     );
+    const consRaw = transpileBlockAsThunk(stmt.consequent, depth, armOpts);
     const consNarrowed = narrowNotNaNArmThunk(
       narrowRelArmThunk(
         narrowDiscriminantArmThunks(
           narrowTypeArmThunk(
             narrowNullishArmThunks(
-              transpileBlockAsThunk(stmt.consequent, depth, armOpts),
+              consRaw,
               earlyGuards,
               "cons",
               recvSet,
@@ -939,9 +996,13 @@ function transpileFnBodyStmtsInner(
     // - 只有 `__fkCons` 为真才 $loopReturn ⇒ 测试为假时**不**早退（后续路径
     //   照常跑完，函数继续）。
     // 抽象测试（双臂都跑）：cons 臂置标志 ⇒ 仍按 join 值早退（既有口径不变）。
+    const consLazy =
+      !inCtrl && slots.length === 0 && consNarrowed !== consRaw
+        ? `() => (${consNarrowed})()`
+        : consNarrowed;
     const consMarked = inCtrl
       ? `() => { ${fkConsName} = true; return (${consNarrowed})(); }`
-      : consNarrowed;
+      : consLazy;
     const cons = forkArmThunkExpr(consMarked, 0, slots, padIn, scopedOpts);
     const altBodyCore = transpileFnBodyStmts(
       rest,
@@ -1006,7 +1067,11 @@ function transpileFnBodyStmtsInner(
       "alt",
       recvSet,
     );
-    const alt = forkArmThunkExpr(altNarrowed, 1, slots, padIn, scopedOpts);
+    const altLazy =
+      slots.length === 0 && altNarrowed !== altThunk
+        ? `() => (${altNarrowed})()`
+        : altNarrowed;
+    const alt = forkArmThunkExpr(altLazy, 1, slots, padIn, scopedOpts);
     const applyJoin = names.length ? forkJoinBindings(slots, pad, scopedOpts).join("\n") : "";
     if (names.length === 0) {
       const promoted = [

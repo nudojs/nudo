@@ -792,6 +792,51 @@ export function exitCall(): void {
   aBudgetSlot.get().budget.exit();
 }
 
+/**
+ * 类方法 / 构造器 / 访问器体执行的调用预算包装（与 `$call` 同源）。
+ * 这些体是转译发射的裸宿主闭包，不经 `$call`：此前递归/互递归直接打爆
+ * 宿主栈（yargs `YargsInstance.options ↔ option` ⇒ nudo:internal）。入口统一
+ * 走 A 预算，cycle/depth 截断返回 opaque。
+ */
+export function callWithMethodBudget(
+  callee: object,
+  label: string,
+  args: Abs[],
+  body: () => Abs,
+): Abs {
+  const key = callBudgetKey("classmethod", stableCallId(callee), args);
+  if (!enterCall(key, label)) return truncatedAbs();
+  try {
+    return body();
+  } finally {
+    exitCall();
+  }
+}
+
+const budgetedFnCache = new WeakMap<object, Map<string, Function>>();
+
+/** 把同一函数体包上调用预算（按原函数 + label 记忆化；重复包装返回同一
+ *  包装，避免同一方法在多条注册路径上叠加多层预算）。 */
+export function withCallBudgetFunction<T extends (...args: never[]) => Abs>(
+  fn: T,
+  label: string,
+): T {
+  let byLabel = budgetedFnCache.get(fn as object);
+  if (byLabel === undefined) {
+    byLabel = new Map();
+    budgetedFnCache.set(fn as object, byLabel);
+  }
+  const hit = byLabel.get(label);
+  if (hit !== undefined) return hit as T;
+  const wrapped = function (this: unknown, ...args: never[]): Abs {
+    return callWithMethodBudget(fn as object, label, args as Abs[], () =>
+      (fn as (...a: never[]) => Abs).apply(this, args),
+    );
+  } as unknown as T;
+  byLabel.set(label, wrapped);
+  return wrapped;
+}
+
 // --- 递归/HOF 有界求值摘要（per-scope；fail-closed） -------------------------
 /**
  * 有界、健全的求值摘要缓存：
@@ -1029,6 +1074,37 @@ function pureSelfCall(node: AstRec, ctx: PureCtx): boolean {
   return true;
 }
 
+/**
+ * 求值结果是一个**纯函数值**的表达式（转译产物里的守卫剪影包装）：
+ * - 函数表达式本身且体纯；
+ * - `((x, …) => THUNK)(arg, …)` 形态的剪影 IIFE（返回 THUNK 函数；可嵌套），
+ *   其实参 / THUNK 体全纯。惰性臂包装 `() => ((x) => THUNK)(arg)()` 会
+ *   多一层「调用 IIFE 返回值」，无此判据会把纯递归函数误判为不纯。
+ */
+function pureFunctionValueExpr(node: AstRec, ctx: PureCtx): boolean {
+  if (node.type === "ArrowFunctionExpression" || node.type === "FunctionExpression") {
+    return pureNestedFn(node, ctx);
+  }
+  if (node.type !== "CallExpression") return false;
+  const callee = astRec(node.callee);
+  if (!callee || (callee.type !== "ArrowFunctionExpression" && callee.type !== "FunctionExpression")) {
+    return false;
+  }
+  if (callee.id !== undefined && callee.id !== null) return false;
+  const inner = pureFreshCtx(ctx);
+  for (const p of astRecs(callee.params)) {
+    if (p.type !== "Identifier" || typeof p.name !== "string") return false;
+    if (PURE_TRANSPILED_HELPERS.has(p.name) || p.name === inner.selfName) return false;
+    inner.locals.add(p.name);
+  }
+  for (const arg of astRecs(node.arguments)) {
+    if (!pureExpr(arg, ctx)) return false;
+  }
+  const body = astRec(callee.body);
+  if (!body || body.type === "BlockStatement") return false;
+  return pureFunctionValueExpr(body, inner);
+}
+
 function pureCall(node: AstRec, ctx: PureCtx): boolean {
   const callee = astRec(node.callee);
   if (!callee) return false;
@@ -1046,6 +1122,13 @@ function pureCall(node: AstRec, ctx: PureCtx): boolean {
   }
   if (callee.type === "ArrowFunctionExpression" || callee.type === "FunctionExpression") {
     if (!pureNestedFn(callee, ctx)) return false;
+    for (const a of args) {
+      if (!pureExpr(a, ctx)) return false;
+    }
+    return true;
+  }
+  if (callee.type === "CallExpression") {
+    if (!pureFunctionValueExpr(callee, ctx)) return false;
     for (const a of args) {
       if (!pureExpr(a, ctx)) return false;
     }

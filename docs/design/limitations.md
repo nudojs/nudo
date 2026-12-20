@@ -92,6 +92,8 @@
 - 局部变量 / 类字段声明域、`as` / `!` 断言域、TS 类型谓词推断；
 - TS 可选形参 `?` 的可选位与 `nudo:annotation-unresolved` 诊断。
 
+真实 TS 仓库采用影响：`x?: T` 仍按必填 `any` 入口检查，调用点省略参数会报 `nudo:arg-count`（实测 `ms` 整仓 123 条、`yargs/lib` 27 条，见 [真实仓库端到端采用闭环](./plans/2026-12-20-real-repo-adoption-closure.md)）。这是 Route A 的产品边界，不是引擎错误；若要支持可选形参需修改 Route A 契约与既有钉住测试，当前保持现行语义。
+
 `.ts` 与剥除注解后的等价 `.js` 必须给出相同的 `check` / `test` / 纯 Abs `export` 结论。类型注解只在显式场景读取：`nudo contract --from-dts`（仅生成不执法的草稿）、`nudo export --format dts` 对 TS 输入的 tsc 权威通道、LSP 导航 / 局部重构读取原文。
 
 内部仍保留 `packages/core/src/algebra/contract/ts-type-shape.ts` 作为显式类型映射工具（供显式调用方与内部 dts 基类建模复用），其支持边界与已知近似不再属于默认分析的输入契约；`nudo:annotation-unresolved` 保留诊断码但默认分析不发出它。

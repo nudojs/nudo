@@ -143,6 +143,9 @@ export function $staticInvoke(cls: Abs, method: string, args: Abs[]): Abs {
 
 /** 计算属性写：o[kAbs] = v。非字面量 key → open + index join（不得写成字面槽 "?"） */
 export function $setKey(o: Abs, key: Abs, value: Abs): Abs {
+  // RHS 可能是宿主值（裸 undefined 等）：与 $set 同口径先收成 Abs，避免
+  // 写门 / conf 合并读 `.conf` 时抛宿主 TypeError。
+  const val = asAbsVal(value);
   // ToPropertyKey：null/undefined/boolean 字面量 → "null"/"undefined"/"true"
   const pk = propertyKeyOf(key);
   const k = pk !== undefined ? pk : litValue(key);
@@ -153,13 +156,13 @@ export function $setKey(o: Abs, key: Abs, value: Abs): Abs {
     if (ks === "__proto__" && o.shape.k === "obj") {
       noteHeapWrite(o);
       setSlot((o.shape as { slots: Record<string, { value: Abs }> }).slots, ks, {
-        value: asAbsVal(value),
+        value: val,
       });
-      o.conf = confJoin(o.conf, value.conf);
+      o.conf = confJoin(o.conf, val.conf);
       clearStaleTermPred(o);
       return o;
     }
-    return $set(o, ks, value);
+    return $set(o, ks, val);
   }
   // BUG-259：**运行期 symbol 键**与 $idxSet（arr-index.ts）同口径——映射成
   // 具名内部槽键（@@X / @@sym#N，带 symbolKey 标记），不得落「抽象键 ⇒
@@ -168,16 +171,15 @@ export function $setKey(o: Abs, key: Abs, value: Abs): Abs {
   // 且与赋值写法 `o[s] = v` 两面结论相反。
   const symSlot = symbolSlotKeyOf(key);
   if (symSlot !== undefined) {
-    return $set(o, symSlot, asAbsVal(value), { symbolKey: true });
+    return $set(o, symSlot, val, { symbolKey: true });
   }
-  const val = asAbsVal(value);
   if (o.shape.k === "brand") {
-    const inner = $setKey(o.shape.shape, key, value);
+    const inner = $setKey(o.shape.shape, key, val);
     return abs(
       { k: "brand", name: o.shape.name, shape: inner },
       o.term,
       o.pred,
-      confJoin(o.conf, value.conf),
+      confJoin(o.conf, val.conf),
     );
   }
   if (o.shape.k !== "obj") {
@@ -193,7 +195,7 @@ export function $setKey(o: Abs, key: Abs, value: Abs): Abs {
         },
         undefined,
         undefined,
-        confJoin("path", value.conf),
+        confJoin("path", val.conf),
       ),
     );
   }
@@ -204,7 +206,7 @@ export function $setKey(o: Abs, key: Abs, value: Abs): Abs {
     index: { key: shape.index?.key ?? unknown, value: indexVal },
     open: true,
   });
-  next.conf = confJoin(o.conf, value.conf);
+  next.conf = confJoin(o.conf, val.conf);
   // BUG-199：抽象键**不可判** ⇒ 该键不进槽表，但它在原生侧是自有的（
   // `{[k]:1}` 的 `k`）⇒ 自有键集不完备。与 $idxSet 的抽象键臂
   // （containers/arr-index.ts）同一判据：不标 ⇒ 键家族把「只含字面键」的

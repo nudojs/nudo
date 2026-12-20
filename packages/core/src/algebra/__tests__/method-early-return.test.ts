@@ -153,6 +153,36 @@ export function f(k) { return new C(k).v; }`;
     expect(x?.display).not.toBe("unknown");
   });
 
+  it("early-exit if before rest lexical declarations does not snapshot thunk-local bindings", () => {
+    const src = `export function f(c) {
+  if (c) throw new Error("x");
+  let count = 0;
+  const inc = () => { count++; };
+  inc();
+  return count;
+}`;
+    expect(() => transpileSource(src)).not.toThrow();
+    expect(litValue(call(src, "f", [$lit(false)]).result)).toEqual({ ok: true, value: 1 });
+    expect(litValue(call(src, "f", [$lit(true)]).result)).toEqual({ ok: false });
+  });
+
+  it("valueless early exit + rest lexical loop keeps dynamic callee out of a fork arm", () => {
+    const src = `export function f(flag, queue) {
+  if (!flag) {
+    queue.clear();
+    return;
+  }
+  let count = 0;
+  while (count < 1) {
+    queue.dequeue().reject(1);
+    count++;
+  }
+}`;
+    expect(() => transpileSource(src)).not.toThrow();
+    const rep = checkSource("/t/valueless-early.js", src, pTrue, { entryThrows: "off" });
+    expect(rep.issues.filter((i) => i.code === "nudo:unsupported-syntax")).toEqual([]);
+  });
+
   it("native parity on the original repro", () => {
     const src = `export function f(n) {
   const o = { d(n) { if (n <= 0) { return 0; } return 1; } };

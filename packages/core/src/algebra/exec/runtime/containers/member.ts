@@ -2283,10 +2283,15 @@ export function $set(
   value: Abs,
   opts?: { internal?: boolean; symbolKey?: boolean },
 ): Abs {
+  // RHS 可能来自自由标识符读出的宿主值（转译侧原样发射）：落槽路径本就用
+  // `asAbsVal(value)` 收形，但写门 / conf 合并 / 访问器派发都直接读
+  // `value.conf`——裸 undefined 在此抛宿主 TypeError（整模块求值失败）。
+  // 写入口统一收成 Abs，与存储面同口径。
+  const val = asAbsVal(value);
   // Bug 82：sloppy 源对不可变目标的写原生是**静默失败**（不抛、不写）。
   // 写门抛 NudoSilentWrite 时在单次写操作边界吞掉，返回原接收者。
   try {
-    return $setInner(o, key, value, opts);
+    return $setInner(o, key, val, opts);
   } catch (e) {
     if (e instanceof NudoSilentWrite) return o;
     throw e;
