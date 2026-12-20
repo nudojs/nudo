@@ -365,17 +365,20 @@ export function registerContractCommand(program: Command): void {
     )
     .option("--exit-on-diff", "With --emit + --dry-run: exit 1 when the sidecar would change")
     .option("--from <paths...>", "Usage-site files feeding domain evidence")
-    // 族 20 · Bug 1147：帮助文本与**实现**对齐 —— `--json` 是**三形态**通用
-    // （print / `--draft` / `--emit`）且**顶层恒为数组**；元素形状按形态不同。
-    // 改前写的是 "With --draft: …" ⇒ 用户以为 `--json` 只能配 `--draft`。
-    // ⚠ 只改文案，**不改行为**（三形态的 JSON 载荷形状见
-    // `runContractPrint` / `contract-draft.ts` / `contract-emit.ts`）。
+    // 族 20 · Bug 1147：帮助文本与**实现**对齐 —— `--json` 是**四形态**通用
+    // （print / `--draft` / `--emit` / `--from-dts`）且**顶层恒为数组**；
+    // 元素形状按形态不同。
+    // ⚠ 只改文案，**不改行为**（各形态的 JSON 载荷形状见
+    // `runContractPrint` / `contract-draft.ts` / `contract-emit.ts` /
+    // `contract-from-dts.ts`）。
     .option(
       "--json",
-      "Machine face for print / --draft / --emit: the top level is always a JSON array (one element per input), and the element shape differs per mode. " +
+      "Machine face for print / --draft / --emit / --from-dts: the top level is always a JSON array (one element per input), and the element shape differs per mode. " +
         "print elements: { file, entries[] }. " +
         "--draft elements: { file, draftPath, draftSource, diff, entries[] }. " +
-        "--emit elements: { file, sidecar, changed, written, skipped[], issues[], diff? }.",
+        "--emit elements: { file, sidecar, changed, written, skipped[], issues[], diff? }. " +
+        "--from-dts elements: { file, files[], inputs[], label, draftPath, draftSource, diff, stats, exports[], acceptTargets[], requested, dryRun, changed, draftable, written, refused? }. " +
+        "Path/usage errors use { pathErrors: [{ path, code, message, suggestion? }] }.",
     )
     // 族 20 · Bug 944：`--from-dts --write` 现在拒绝覆盖既有草稿（存在性检查）
     // ⇒ 需要一条**显式**的覆盖通道（与 `NUDO_DRAFT_FORCE=1` 环境变量等价，
@@ -494,16 +497,7 @@ export function registerContractCommand(program: Command): void {
           usageError("--exit-on-diff requires --emit --dry-run");
           return;
         }
-        // ⑤ `--json` 与 `--from-dts` 互斥（`--from-dts` **没有** JSON 载荷契约
-        //    ⇒ 显式拒绝，不许「给了不生效且不报错」）
-        if (jsonMode && opts.fromDts) {
-          usageError(
-            "Usage error: --json cannot be combined with --from-dts",
-            "drop --json (--from-dts prints a reviewable draft, not a machine-readable payload)",
-          );
-          return;
-        }
-        // ⑥ BUG-100：`--from-dts` 与 `--emit` / `--fn` / `--all` 互斥
+        // ⑤ BUG-100：`--from-dts` 与 `--emit` / `--fn` / `--all` 互斥
         //
         // 改前：分派只把 `write` / `dryRun` / `force` 交给 `runContractFromDts`，
         // `opts.emit` / `opts.fn` / `opts.all` **既没转发也没校验** ⇒
@@ -512,8 +506,8 @@ export function registerContractCommand(program: Command): void {
         // 漂移门禁**恒绿**（`--exit-on-diff` 永不生效）；`--fn` / `--all` 的过滤
         // 同样被吞（以为在筛某个函数，实际是全量草稿）。
         //
-        // 改后：与 ⑤（`--json`）**同一条策略** —— 「不许『给了不生效且不报错』」
-        // ⇒ 显式拒绝并指明替代命令。
+        // 改后：与其它模式**同一条策略** —— 「不许『给了不生效且不报错』」
+        // ⇒ 显式拒绝并指明替代命令。`--json` 是 `--from-dts` 的机器面（不再互斥）。
         const fromDtsConflicts = [
           opts.emit ? "--emit" : undefined,
           opts.fn && opts.fn.length > 0 ? "--fn" : undefined,
@@ -527,13 +521,14 @@ export function registerContractCommand(program: Command): void {
           );
           return;
         }
-        // ⑦ 分派（校验之后）
+        // ⑥ 分派（校验之后）
         if (opts.fromDts) {
           await runContractFromDts(paths, {
             write: opts.write === true,
             dryRun: opts.dryRun === true,
             // 族 20 · Bug 944：显式覆盖通道（CLI 面可见；等价于 `NUDO_DRAFT_FORCE=1`）
             force: opts.force === true,
+            json: jsonMode,
           });
           return;
         }

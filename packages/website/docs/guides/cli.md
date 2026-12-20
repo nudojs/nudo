@@ -177,7 +177,7 @@ nudo contract --emit src/lib.js --all --dry-run --exit-on-diff  # CI drift gate
 - Handwritten sidecar bindings always win over generated segments.
 - `--emit --exit-on-diff` exits `1` when the write would produce a diff.
 - Usage-site evidence: `--from <paths…>`.
-- `--from-dts <paths…>` reverses TypeScript `.d.ts` / package types into a reviewable `@nudo:draft` — **not** enforced until you copy accepted exports into `*.nudo.js` (see [Migrate from TypeScript](./migrating-from-typescript.md)).
+- `--from-dts <paths…>` reverses TypeScript `.d.ts` / annotated TS sources / package types into a reviewable `@nudo:draft` (`*.nudo.draft.ts` beside the source; `[--write] [--dry-run] [--force] [--json]`) — **not** enforced until you copy accepted exports into the runtime sidecar (`*.nudo.ts` beside TS, `*.nudo.js` beside JS; see [Migrate from TypeScript](./migrating-from-typescript.md)).
 
 ---
 

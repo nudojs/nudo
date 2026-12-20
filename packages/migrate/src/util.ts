@@ -71,8 +71,18 @@ export function isJsxPath(path: string): boolean {
   return lower.endsWith(".tsx") || lower.endsWith(".jsx");
 }
 
+export function isTsxPath(path: string): boolean {
+  return path.toLowerCase().endsWith(".tsx");
+}
+
+export function isJsxOnlyPath(path: string): boolean {
+  return path.toLowerCase().endsWith(".jsx");
+}
+
 export function targetExtForSourceExt(sourceExt: string): string {
   const lower = sourceExt.toLowerCase();
+  if (lower.endsWith(".tsx")) return ".jsx";
+  if (lower.endsWith(".jsx")) return ".jsx";
   if (lower.endsWith(".mts")) return ".mjs";
   if (lower.endsWith(".cts")) return ".cjs";
   return ".js";
@@ -83,10 +93,11 @@ export function sourceExtOf(path: string): string {
   if (lower.endsWith(".d.mts")) return ".d.mts";
   if (lower.endsWith(".d.cts")) return ".d.cts";
   if (lower.endsWith(".d.ts")) return ".d.ts";
+  if (lower.endsWith(".tsx")) return ".tsx";
+  if (lower.endsWith(".jsx")) return ".jsx";
   if (lower.endsWith(".mts")) return ".mts";
   if (lower.endsWith(".cts")) return ".cts";
   if (lower.endsWith(".ts")) return ".ts";
-  if (lower.endsWith(".mts")) return ".mts";
   return "";
 }
 

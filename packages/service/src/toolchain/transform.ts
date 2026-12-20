@@ -95,16 +95,17 @@ function preparedCacheKey(
   ].join("\u0000");
 }
 
+function toolchainLabelOf(state: NonBabelProjectToolchainState): string {
+  if (state.kind === "swc") return "SWC";
+  if (state.provider === "vite") return "Vite/esbuild";
+  if (state.provider === "tsup") return "tsup/esbuild";
+  return "esbuild";
+}
+
 function transformError(state: NonBabelProjectToolchainState, filename: string, err: unknown): Error {
   const detail = err instanceof Error ? err.message : String(err);
-  const label =
-    state.kind === "swc"
-      ? "SWC"
-      : state.provider === "vite"
-        ? "Vite/esbuild"
-        : "esbuild";
   return new Error(
-    `nudo ${label} toolchain integration: failed to transform ${filename} (fail-closed): ${detail}`,
+    `nudo ${toolchainLabelOf(state)} toolchain integration: failed to transform ${filename} (fail-closed): ${detail}`,
     err instanceof Error ? { cause: err } : undefined,
   );
 }
@@ -113,15 +114,11 @@ function requireSdk(
   state: NonBabelProjectToolchainState,
   filename: string,
 ): NonBabelSdk {
-  const label =
-    state.kind === "swc"
-      ? "@swc/core"
-      : state.provider === "vite"
-        ? "Vite/esbuild"
-        : "esbuild";
+  const label = toolchainLabelOf(state);
   if (state.sdkEntry === undefined) {
+    const sdkName = state.kind === "swc" ? "@swc/core" : "esbuild";
     throw new Error(
-      `nudo ${state.kind === "swc" ? "SWC" : label} toolchain integration: ${label} toolchain detected for project root ${state.root}, but ${state.kind === "swc" ? "@swc/core" : "esbuild"} could not be resolved from the project (fail-closed; install it or remove the toolchain config): ${filename}`,
+      `nudo ${label} toolchain integration: ${label} toolchain detected for project root ${state.root}, but ${sdkName} could not be resolved from the project (fail-closed; install it or remove the toolchain config): ${filename}`,
     );
   }
   try {

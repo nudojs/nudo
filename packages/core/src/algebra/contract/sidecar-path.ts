@@ -117,6 +117,10 @@ export function sidecarPathOf(file: string): string {
   if (f.endsWith(".js")) return withExt(f.slice(0, -3), ".nudo.js");
   if (f.endsWith(".mts")) return declBase(f.slice(0, -4)) + ".nudo.ts";
   if (f.endsWith(".ts")) return declBase(f.slice(0, -3)) + ".nudo.ts";
+  // `.d.cts`（声明文件）同样剥掉 `.d`：`api.d.cts` ⇒ `api.nudo.ts`，
+  // 草稿面 ⇒ `api.nudo.draft.ts`（basename 不含 `.d.`）。`.cts` 源本身保持
+  // 既有 `api.cts.nudo.js` 约定（见 sidecar-load 测试）。
+  if (f.endsWith(".d.cts")) return declBase(f.slice(0, -6)) + ".nudo.ts";
   return withExt(f, ".nudo.js");
 }
 

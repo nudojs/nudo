@@ -11,7 +11,7 @@ description: nudo contract — print / draft / emit / reverse TypeScript into si
 npx nudojs contract <paths…> [--from paths…]
 npx nudojs contract --draft <paths…> [--write] [--fn name] [--json]
 npx nudojs contract --emit <paths…> [--fn name] [--all] [--dry-run] [--exit-on-diff]
-npx nudojs contract --from-dts <paths…> [--write] [--dry-run]
+npx nudojs contract --from-dts <paths…> [--write] [--dry-run] [--force] [--json]
 ```
 
 **Product rule:** handwritten contracts are obligations. Drafts and `@generated` segments are reviewable snapshots — they never silently become check errors.
@@ -316,7 +316,7 @@ The command exits `1` — a maintainer refreshes locally and commits. `--exit-on
 
 ## Reverse TypeScript declarations (--from-dts)
 
-Working with TypeScript sources? `--from-dts` reverse-engineers `.d.ts` files, annotated `.ts` / `.mts` sources, directories, or an npm package's types into a reviewable `@nudo:draft` — see [Migrate from TypeScript](./migrating-from-typescript.md). A small legacy module:
+Working with TypeScript sources? `--from-dts` reverse-engineers `.d.ts` / `.d.mts` / `.d.cts` declarations, annotated `.ts` / `.mts` / `.cts` sources, directories, or an npm package's types into a reviewable `@nudo:draft` — see [Migrate from TypeScript](./migrating-from-typescript.md). A small legacy module:
 
 ```ts
 export interface User {
@@ -348,7 +348,7 @@ npx nudojs contract --from-dts legacy/pricing.ts
 //
 // Reverse-engineered from TypeScript declarations — NOT a sidecar contract.
 // This file is never loaded for check. Review each export, then copy it
-// into <target>.nudo.js to accept (that is when obligations go live).
+// into pricing.nudo.ts to accept (that is when obligations go live).
 //
 // After accept: strengthen with Pred builders (number().gt(0) …) —
 // dts cannot express algebraic implications (x>0 ⇒ x+1>1).
@@ -365,28 +365,29 @@ export const badge = fn({ user: shape({ name: string(), admin: boolean().optiona
 export const findUser = fn({ id: number() }, any());
 
 // 3 projectable exports · 0 skipped · 1 d.ts
-// pass --write to save as pricing.nudo.draft.js; copy into *.nudo.js to enforce
+// pass --write to save as pricing.nudo.draft.ts; copy into pricing.nudo.ts to enforce
 ```
 
 Read the projection honestly: primitives, literal unions, arrays, and object literals map to builders; optional fields (`admin?: boolean`) become `boolean().optional()`; but `findUser`'s `User` return degrades to **`any()`** — an unmodeled type reference, flagged as such rather than guessed. Interfaces and type aliases are skipped entirely (types are not runtime contracts).
 
-**`--from-dts` does not enforce anything.** The draft prints (or with `--write`, lands as `pricing.nudo.draft.js` in the working directory — `next   review, then copy exports into a *.nudo.js sidecar to accept (not enforced until then)`) and is never ambient-loaded. Reviewing and copying accepted exports into a `*.nudo.js` sidecar is what makes them L1 — and that is also the moment to strengthen what `.d.ts` could never express: `qty: number` says nothing about positivity, `number().int().gt(0)` does (Preds enter Abs and participate in algebra — `x>0 ⇒ x+1>1`).
+**`--from-dts` does not enforce anything.** The draft prints (or with `--write`, lands as `pricing.nudo.draft.ts` next to the source — `next   review, then copy accepted exports into pricing.nudo.ts to accept (not enforced until then)`; a legacy JS module pairs with `*.nudo.js`) and is never ambient-loaded. `--json` emits the same draft plus path, accept target/sidecar, projectable/skipped counts and write/dry-run/force status as one JSON array element (with `pathErrors[]` on usage/path errors); `--write --dry-run` previews the diff without writing, and `--force` overwrites a differing machine-generated draft without touching a hand-edited one. Reviewing and copying accepted exports into the runtime sidecar (`*.nudo.ts` beside TS modules, `*.nudo.js` beside JS modules) is what makes them L1 — and that is also the moment to strengthen what `.d.ts` could never express: `qty: number` says nothing about positivity, `number().int().gt(0)` does (Preds enter Abs and participate in algebra — `x>0 ⇒ x+1>1`).
 
 ## Flags
 
 | Flag | With | Effect |
 |------|------|--------|
 | `--draft` | — | Print a reviewable draft from existing code (code-first) |
-| `--write` | `--draft` / `--from-dts` | Write `*.nudo.draft.js` to disk |
+| `--write` | `--draft` / `--from-dts` | Write the draft to disk (`*.nudo.draft.js` for JS `--draft`, `*.nudo.draft.ts` for TS sources / `--from-dts`, next to the source) |
 | `--emit` | — | Write/update `@generated` segments (default: refresh existing only) |
 | `--fn <name>` / `--all` | `--draft` / `--emit` | Restrict to export names / target every export |
 | `--from <paths…>` | print / `--draft` / `--emit` | Usage-site files feeding domain evidence |
-| `--from-dts` | — | Reverse `.d.ts` / annotated TS / package types into a draft (**not enforced**) |
-| `--dry-run` | `--emit` / `--draft --write` | Print instead of writing |
+| `--from-dts` | — | Reverse `.d.ts` / annotated TS / package types into a `.nudo.draft.ts` reviewable draft (**not enforced**) |
+| `--force` | `--from-dts --write` | Overwrite an existing differing machine-generated draft (hand-edited drafts stay untouched) |
+| `--dry-run` | `--emit` / `--draft --write` / `--from-dts --write` | Print a unified diff instead of writing |
 | `--exit-on-diff` | `--emit --dry-run` | Exit `1` when the sidecar would change |
-| `--json` | print / `--draft` / `--emit` | A **JSON array** for agent review. The top level is **always an array** (one element per input); for `--draft` each element is `{ file, draftPath, draftSource, diff, entries[] }`, for `--emit` it is `{ file, sidecar, changed, written, skipped[], issues[], diff? }`, and for the print form `{ file, entries[] }`. A failed target contributes `{ file, errors: [{ code, message }] }` and a usage/path error contributes `{ pathErrors: [{ path, code, message, suggestion }] }`. |
+| `--json` | print / `--draft` / `--emit` / `--from-dts` | A **JSON array** for agent review. The top level is **always an array** (one element per input); for `--draft` each element is `{ file, draftPath, draftSource, diff, entries[] }`, for `--emit` it is `{ file, sidecar, changed, written, skipped[], issues[], diff? }`, for `--from-dts` it is `{ file, files[], inputs[], label, draftPath, draftSource, diff, stats, exports[], acceptTargets[], requested, dryRun, changed, draftable, written, wouldWrite?, refused?, errors? }`, and for the print form `{ file, entries[] }`. A failed target contributes `{ file, errors: [{ code, message }] }` and a usage/path error contributes `{ pathErrors: [{ path, code, message, suggestion }] }`. |
 
-Print / `--draft` / `--from-dts` fail only on usage / IO errors; `--emit` additionally fails on `--exit-on-diff` with a diff — analysis diagnostics seen during emit are printed but never gate the exit. Full table: [CLI Reference](../api/cli-reference.md#nudo-contract).
+Print / `--draft` / `--from-dts` fail only on usage / IO errors (including `--from-dts --write` guard refusals: differing existing draft without `--force`, hand-edited drafts, or no writable exports); `--emit` additionally fails on `--exit-on-diff` with a diff — analysis diagnostics seen during emit are printed but never gate the exit. Full table: [CLI Reference](../api/cli-reference.md#nudo-contract).
 
 ## Gate with check
 

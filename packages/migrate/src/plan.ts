@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { parse } from "@nudojs/parser";
+import { isNudoTargetPathWithToolchain } from "@nudojs/service";
 import { unifiedDiff } from "@nudojs/service/emit";
 import { classifyFeatures } from "./features.ts";
 import { ModuleExports, analyzeReexports } from "./reexports.ts";
@@ -30,8 +31,10 @@ import {
 import {
   displayPath,
   errorDiagnostic,
+  isJsxOnlyPath,
   isJsxPath,
   isTsSourcePath,
+  isTsxPath,
   lineColOf,
   mappedTargetPath,
   resolveFromCwd,
@@ -275,7 +278,10 @@ export function computePlan(paths: readonly string[], opts: PlanOptions = {}): P
   const targetRelBySource = new Map<string, string>();
 
   for (const sourceAbs of scan.targets) {
-    if (!isTsSourcePath(sourceAbs)) continue;
+    const rewritable =
+      isTsSourcePath(sourceAbs) ||
+      (isTsxPath(sourceAbs) && isNudoTargetPathWithToolchain(sourceAbs));
+    if (!rewritable) continue;
     const targetAbs = mappedTargetPath(sourceAbs, cwd, opts.outDir);
     targetAbsBySource.set(sourceAbs, targetAbs);
     targetRelBySource.set(sourceAbs, displayPath(targetAbs, cwd));
@@ -292,24 +298,83 @@ export function computePlan(paths: readonly string[], opts: PlanOptions = {}): P
     const sourceRel = displayPath(sourceAbs, cwd);
 
     if (isJsxPath(sourceAbs)) {
-      let sourceSha: string | null = null;
-      try {
-        sourceSha = sha256(readFileSync(sourceAbs));
-      } catch (err) {
-        const d = errorDiagnostic(
-          MIGRATE_DIAG.ioError,
-          `Cannot read ${sourceRel}: ${err instanceof Error ? err.message : String(err)}`,
-          { file: sourceRel, suggestion: "check filesystem permissions and retry." },
-        );
+      const hasToolchain = isNudoTargetPathWithToolchain(sourceAbs);
+      const existingJsxInput = isJsxOnlyPath(sourceAbs);
+      if (!hasToolchain || existingJsxInput) {
+        let sourceSha: string | null = null;
+        try {
+          sourceSha = sha256(readFileSync(sourceAbs));
+        } catch (err) {
+          const d = errorDiagnostic(
+            MIGRATE_DIAG.ioError,
+            `Cannot read ${sourceRel}: ${err instanceof Error ? err.message : String(err)}`,
+            { file: sourceRel, suggestion: "check filesystem permissions and retry." },
+          );
+          entries.push({
+            sourceAbs,
+            sourceRel,
+            targetAbs: null,
+            targetRel: null,
+            action: "reject",
+            reason: d.code,
+            diagnostics: [d],
+            sourceSha256: null,
+            targetSha256: null,
+            outputSha256: null,
+            targetState: "absent",
+            targetExists: false,
+            specifiers: {},
+            typeOnlyReExports: [],
+            targetContentBefore: null,
+            generatedFinal: null,
+            needsWrite: false,
+            backup: false,
+          });
+          continue;
+        }
+        if (!hasToolchain) {
+          const d = errorDiagnostic(
+            MIGRATE_DIAG.unsupportedJsx,
+            `JSX source requires a supported project toolchain: ${sourceRel}`,
+            {
+              file: sourceRel,
+              suggestion:
+                "add a Babel config or a Vite/esbuild/tsup/SWC project signal, or keep .tsx/.jsx files on the original build pipeline.",
+            },
+          );
+          entries.push({
+            sourceAbs,
+            sourceRel,
+            targetAbs: null,
+            targetRel: null,
+            action: "reject",
+            reason: d.code,
+            diagnostics: [d],
+            sourceSha256: sourceSha,
+            targetSha256: null,
+            outputSha256: null,
+            targetState: "absent",
+            targetExists: false,
+            specifiers: {},
+            typeOnlyReExports: [],
+            targetContentBefore: null,
+            generatedFinal: null,
+            needsWrite: false,
+            backup: false,
+          });
+          continue;
+        }
+        // Existing `.jsx` is already JavaScript/JSX: leave it untouched so a
+        // mixed `.tsx` + `.jsx` project can migrate its TypeScript sources.
         entries.push({
           sourceAbs,
           sourceRel,
           targetAbs: null,
           targetRel: null,
-          action: "reject",
-          reason: d.code,
-          diagnostics: [d],
-          sourceSha256: null,
+          action: "skip",
+          reason: "already-jsx",
+          diagnostics: [],
+          sourceSha256: sourceSha,
           targetSha256: null,
           outputSha256: null,
           targetState: "absent",
@@ -323,35 +388,7 @@ export function computePlan(paths: readonly string[], opts: PlanOptions = {}): P
         });
         continue;
       }
-      const d = errorDiagnostic(
-        MIGRATE_DIAG.unsupportedJsx,
-        `JSX source is not supported by migrate: ${sourceRel}`,
-        {
-          file: sourceRel,
-          suggestion: "keep .tsx/.jsx files on the original build pipeline; migrate only handles .ts/.mts/.cts.",
-        },
-      );
-      entries.push({
-        sourceAbs,
-        sourceRel,
-        targetAbs: null,
-        targetRel: null,
-        action: "reject",
-        reason: d.code,
-        diagnostics: [d],
-        sourceSha256: sourceSha,
-        targetSha256: null,
-        outputSha256: null,
-        targetState: "absent",
-        targetExists: false,
-        specifiers: {},
-        typeOnlyReExports: [],
-        targetContentBefore: null,
-        generatedFinal: null,
-        needsWrite: false,
-        backup: false,
-      });
-      continue;
+      // Toolchain-backed `.tsx` continues through the rewrite pipeline below.
     }
 
     const targetAbs = targetAbsBySource.get(sourceAbs) ?? mappedTargetPath(sourceAbs, cwd, opts.outDir);
@@ -460,6 +497,7 @@ export function computePlan(paths: readonly string[], opts: PlanOptions = {}): P
 
     const features = classifyFeatures(ast, source, sourceRel, {
       allowConstEnum: opts.allowConstEnum === true,
+      allowJsx: isJsxOnlyPath(targetAbs),
     });
     const reexportAnalysis = analyzeReexports(ast, sourceAbs, sourceRel, exportsCache);
     const diagnostics: MigrateDiagnostic[] = [

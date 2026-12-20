@@ -21,6 +21,8 @@ export {
   walkProjectionAbs,
 } from "./support.ts";
 export type {
+  ProjectionObjIndex,
+  ProjectionObjMeta,
   ProjectionObjSlot,
   ProjectionSupportCode,
   ProjectionSupportContext,

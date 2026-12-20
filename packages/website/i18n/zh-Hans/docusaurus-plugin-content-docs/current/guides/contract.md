@@ -11,7 +11,7 @@ description: nudo contract —— 打印 / 草稿 / 固化 / 逆向 TypeScript �
 npx nudojs contract <paths…> [--from paths…]
 npx nudojs contract --draft <paths…> [--write] [--fn name] [--json]
 npx nudojs contract --emit <paths…> [--fn name] [--all] [--dry-run] [--exit-on-diff]
-npx nudojs contract --from-dts <paths…> [--write] [--dry-run]
+npx nudojs contract --from-dts <paths…> [--write] [--dry-run] [--force] [--json]
 ```
 
 **产品规则：** 手写契约即义务。草稿与 `@generated` 段是可审阅的快照 —— 它们绝不会静默变成 check 错误。
@@ -313,7 +313,7 @@ npx nudojs contract --emit src/tags.js --dry-run --exit-on-diff
 
 ## 逆向 TypeScript 声明（--from-dts）
 
-已在使用 TypeScript 源码？`--from-dts` 把 `.d.ts` 文件、带注解的 `.ts` / `.mts` 源、目录、或 npm 包的类型逆向成可审阅的 `@nudo:draft` —— 见[从 TypeScript 迁移](./migrating-from-typescript.md)。一个小型遗留模块：
+已在使用 TypeScript 源码？`--from-dts` 把 `.d.ts` / `.d.mts` / `.d.cts` 声明、带注解的 `.ts` / `.mts` / `.cts` 源、目录、或 npm 包的类型逆向成可审阅的 `@nudo:draft` —— 见[从 TypeScript 迁移](./migrating-from-typescript.md)。一个小型遗留模块：
 
 ```ts
 export interface User {
@@ -345,7 +345,7 @@ npx nudojs contract --from-dts legacy/pricing.ts
 //
 // Reverse-engineered from TypeScript declarations — NOT a sidecar contract.
 // This file is never loaded for check. Review each export, then copy it
-// into <target>.nudo.js to accept (that is when obligations go live).
+// into pricing.nudo.ts to accept (that is when obligations go live).
 //
 // After accept: strengthen with Pred builders (number().gt(0) …) —
 // dts cannot express algebraic implications (x>0 ⇒ x+1>1).
@@ -362,28 +362,29 @@ export const badge = fn({ user: shape({ name: string(), admin: boolean().optiona
 export const findUser = fn({ id: number() }, any());
 
 // 3 projectable exports · 0 skipped · 1 d.ts
-// pass --write to save as pricing.nudo.draft.js; copy into *.nudo.js to enforce
+// pass --write to save as pricing.nudo.draft.ts; copy into pricing.nudo.ts to enforce
 ```
 
 诚实地读这份投影：基元、字面量联合、数组与对象字面量映射为构建器；可选字段（`admin?: boolean`）变成 `boolean().optional()`；但 `findUser` 的 `User` 返回退化为 **`any()`** —— 未建模的类型引用，如实标注而非猜测。interface 与 type alias 整体跳过（类型不是运行时契约）。
 
-**`--from-dts` 不执法。** 草稿只打印（或经 `--write` 落为工作目录里的 `pricing.nudo.draft.js` —— `next   review, then copy exports into a *.nudo.js sidecar to accept (not enforced until then)`），永不 ambient 加载。审阅后把接受的导出拷进 `*.nudo.js` 侧车，它们才成为 L1 —— 那也是加强 `.d.ts` 永远表达不了的东西的时刻：`qty: number` 对正负只字未提，`number().int().gt(0)` 才有（Pred 进入 Abs 参与代数 —— `x>0 ⇒ x+1>1`）。
+**`--from-dts` 不执法。** 草稿只打印（或经 `--write` 落为源文件旁的 `pricing.nudo.draft.ts` —— `next   review, then copy accepted exports into pricing.nudo.ts to accept (not enforced until then)`；遗留 JS 模块对应 `*.nudo.js`），永不 ambient 加载。`--json` 以单个 JSON 数组元素给出同一草稿及路径、接受目标/侧车、projectable/skipped 计数与写盘/dry-run/force 状态（用法/路径错误进 `pathErrors[]`）；`--write --dry-run` 只预览 diff 不写盘，`--force` 覆盖内容不同的机器原稿但绝不覆盖人工改过的草稿。审阅后把接受的导出拷进运行时侧车（TS 模块旁 `*.nudo.ts`、JS 模块旁 `*.nudo.js`），它们才成为 L1 —— 那也是加强 `.d.ts` 永远表达不了的东西的时刻：`qty: number` 对正负只字未提，`number().int().gt(0)` 才有（Pred 进入 Abs 参与代数 —— `x>0 ⇒ x+1>1`）。
 
 ## 旗标
 
 | 旗标 | 配合 | 效果 |
 |------|------|--------|
 | `--draft` | — | 从现有代码打印可审阅草稿（代码优先） |
-| `--write` | `--draft` / `--from-dts` | 把 `*.nudo.draft.js` 写入磁盘 |
+| `--write` | `--draft` / `--from-dts` | 把草稿写入磁盘（`--draft` 的 JS 源写 `*.nudo.draft.js`，TS 源 / `--from-dts` 写 `*.nudo.draft.ts`，贴着源文件） |
 | `--emit` | — | 写入/更新 `@generated` 段（默认：只刷新已有段） |
 | `--fn <name>` / `--all` | `--draft` / `--emit` | 限定导出名 / 目标为全部导出 |
 | `--from <paths…>` | 打印 / `--draft` / `--emit` | 供域证据的使用处文件 |
-| `--from-dts` | — | 逆向 `.d.ts` / 带注解 TS / 包类型为草稿（**不执法**） |
-| `--dry-run` | `--emit` / `--draft --write` | 只打印不写盘 |
+| `--from-dts` | — | 逆向 `.d.ts` / 带注解 TS / 包类型为 `.nudo.draft.ts` 可审阅草稿（**不执法**） |
+| `--force` | `--from-dts --write` | 覆盖内容不同的既有机器原稿（人工改过的草稿永不覆盖） |
+| `--dry-run` | `--emit` / `--draft --write` / `--from-dts --write` | 打印 unified diff 而不写盘 |
 | `--exit-on-diff` | `--emit --dry-run` | 侧车将变化时退出码 `1` |
-| `--json` | 打印 / `--draft` / `--emit` | 供 agent 审阅的 **JSON 数组**。顶层**恒为数组**（每个输入一个元素）；`--draft` 下每个元素是 `{ file, draftPath, draftSource, diff, entries[] }`，`--emit` 下是 `{ file, sidecar, changed, written, skipped[], issues[], diff? }`，打印形态是 `{ file, entries[] }`。失败的目标贡献 `{ file, errors: [{ code, message }] }`，用法 / 路径错误贡献 `{ pathErrors: [{ path, code, message, suggestion }] }`。 |
+| `--json` | 打印 / `--draft` / `--emit` / `--from-dts` | 供 agent 审阅的 **JSON 数组**。顶层**恒为数组**（每个输入一个元素）；`--draft` 下每个元素是 `{ file, draftPath, draftSource, diff, entries[] }`，`--emit` 下是 `{ file, sidecar, changed, written, skipped[], issues[], diff? }`，`--from-dts` 下是 `{ file, files[], inputs[], label, draftPath, draftSource, diff, stats, exports[], acceptTargets[], requested, dryRun, changed, draftable, written, wouldWrite?, refused?, errors? }`，打印形态是 `{ file, entries[] }`。失败的目标贡献 `{ file, errors: [{ code, message }] }`，用法 / 路径错误贡献 `{ pathErrors: [{ path, code, message, suggestion }] }`。 |
 
-打印 / `--draft` / `--from-dts` 仅在用法 / IO 错误时失败；`--emit` 另在 `--exit-on-diff` 且有 diff 时失败 —— emit 期间看到的分析诊断只打印，绝不挡 exit。完整表：[CLI Reference](../api/cli-reference.md#nudo-contract)。
+打印 / `--draft` / `--from-dts` 仅在用法 / IO 错误时失败（含 `--from-dts --write` 守卫拒绝：既有不同草稿未带 `--force`、人工改过草稿或无可写导出）；`--emit` 另在 `--exit-on-diff` 且有 diff 时失败 —— emit 期间看到的分析诊断只打印，绝不挡 exit。完整表：[CLI Reference](../api/cli-reference.md#nudo-contract)。
 
 ## 用 check 门禁
 

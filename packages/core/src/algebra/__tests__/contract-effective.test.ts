@@ -37,6 +37,7 @@ describe("sidecarPathOf", () => {
     expect(sidecarPathOf("/t/a.mjs")).toBe("/t/a.nudo.js");
     expect(sidecarPathOf("/t/a.ts")).toBe("/t/a.nudo.ts");
     expect(sidecarPathOf("/t/a.mts")).toBe("/t/a.nudo.ts");
+    expect(sidecarPathOf("/t/a.d.cts")).toBe("/t/a.nudo.ts");
   });
 
   it("relative node_modules path is blocked by autoBind (no leading-slash bypass)", () => {

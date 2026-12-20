@@ -11,6 +11,7 @@ import {
   allocateProjectionIdent,
   analyzeProjectionEntry,
   walkProjectionAbs,
+  type ProjectionObjMeta,
   type ProjectionObjSlot,
   type ProjectionSupportIssue,
   type ProjectionVisitors,
@@ -56,16 +57,34 @@ function renderLiteral(value: LiteralValue): string {
   return "z.never()";
 }
 
+function indexRefine(index: string | undefined): string {
+  if (index === undefined) return "";
+  return (
+    `.superRefine((v, ctx) => {\n` +
+    `  for (const key of Object.keys(v)) {\n` +
+    `    if (!(${index}).safeParse(v[key]).success) {\n` +
+    `      ctx.addIssue({ code: "custom", path: [key], message: "invalid index signature value" });\n` +
+    `    }\n` +
+    `  }\n` +
+    `})`
+  );
+}
+
 function renderObject(
   slots: readonly ProjectionObjSlot<string>[],
-  _meta: { open: boolean },
+  meta: ProjectionObjMeta<string>,
   state: RenderState,
 ): string {
   // Structural semantics: every plain object shape validates declared own
   // slots and allows extra own keys. `meta.open` is analysis-only key-set
-  // completeness, not runtime exclusivity.
+  // completeness, not runtime exclusivity. `meta.index` validates every own
+  // enumerable string key's value (declared slots included).
+  const index = meta.index?.value;
   if (slots.length === 0) {
-    return "z.looseObject({})";
+    const base = index === undefined ? "z.looseObject({})" : `z.looseObject({})${indexRefine(index)}`;
+    if (index === undefined) return base;
+    state.needsOwnHelper = true;
+    return `z.preprocess(__own, ${base})`;
   }
 
   const protoSlot = slots.find((slot) => slot.key === "__proto__");
@@ -81,7 +100,7 @@ function renderObject(
   // extra own keys. `__own` strips inherited properties before zod's object
   // parser so inherited values are never validated as own slots.
   state.needsOwnHelper = true;
-  const base = `z.object({ ${shapeProps.join(", ")} }).passthrough()`;
+  const base = `z.object({ ${shapeProps.join(", ")} }).passthrough()${indexRefine(index)}`;
   if (protoSlot === undefined) {
     return `z.preprocess(__own, ${base})`;
   }
@@ -119,9 +138,16 @@ function makeRenderState(): RenderState {
     },
     sum: (_a, members) => (members.length === 1 ? members[0]! : `z.union([${members.join(", ")}])`),
     obj: (_a, slots, meta) => renderObject(slots, meta, state),
+    fn: () => `z.custom((v) => typeof v === "function")`,
     brand: (_a, name) => {
       state.needsBrandHelper = true;
       return `z.custom((v) => __isBrand(v, ${JSON.stringify(name)}))`;
+    },
+    eff: (_a, kind) => {
+      state.needsBrandHelper = true;
+      return kind === "promise"
+        ? `z.custom((v) => __isBrand(v, "Promise"))`
+        : `z.custom((v) => __isGenerator(v))`;
     },
   };
   return state;

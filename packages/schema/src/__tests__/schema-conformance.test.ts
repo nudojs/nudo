@@ -3,12 +3,15 @@ import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
+  abs,
   any,
   constraintToEntryAbs,
   litC,
   nullable,
+  num,
   number,
   shape,
+  str,
   string,
   type Abs,
 } from "@nudojs/core";
@@ -184,6 +187,121 @@ const FIXTURES: readonly ConformanceFixture[] = [
     returns: [
       { value: { a: 1 }, accepted: true },
       { value: { a: "1" }, accepted: false },
+    ],
+  },
+  {
+    name: "indexSignature",
+    source: `export function f(x) { return x; }`,
+    contract: contract(
+      [
+        {
+          name: "x",
+          abs: abs(
+            { k: "obj", slots: {}, index: { key: str(), value: num() } },
+            undefined,
+            undefined,
+            "exact",
+          ),
+        },
+      ],
+      entryAbs(number(), "return"),
+    ),
+    expectedDts: ["f(x: { [key: string]: number }): number"],
+    args: [
+      { args: [{ a: 1, b: 2 }], accepted: true },
+      { args: [{}], accepted: true },
+      { args: [{ a: "1" }], accepted: false },
+      { args: [{ a: 1, b: "2" }], accepted: false },
+      { args: [null], accepted: false },
+      { args: [[1]], accepted: false },
+    ],
+    returns: [
+      { value: 1, accepted: true },
+      { value: "1", accepted: false },
+    ],
+  },
+  {
+    name: "fnContainer",
+    source: `export function f(x) { return x; }`,
+    contract: contract(
+      [
+        {
+          name: "x",
+          abs: abs(
+            {
+              k: "fn",
+              params: ["x"],
+              paramTypes: [num()],
+              returnType: num(),
+              ctor: true,
+              slots: { tag: { value: num() } },
+            },
+            undefined,
+            undefined,
+            "exact",
+          ),
+        },
+      ],
+      entryAbs(number(), "return"),
+    ),
+    expectedDts: ["f(x: ((x: number) => number) & { tag: number }): number"],
+    args: [
+      { args: [() => 1], accepted: true },
+      { args: [class C {}], accepted: true },
+      { args: [{}], accepted: false },
+      { args: [1], accepted: false },
+      { args: [null], accepted: false },
+    ],
+    returns: [
+      { value: 1, accepted: true },
+      { value: "1", accepted: false },
+    ],
+  },
+  {
+    name: "promiseEff",
+    source: `export function f(x) { return x; }`,
+    contract: contract(
+      [
+        {
+          name: "x",
+          abs: abs({ k: "eff", eff: "promise", inner: num() }, undefined, undefined, "exact"),
+        },
+      ],
+      entryAbs(number(), "return"),
+    ),
+    expectedDts: ["f(x: Promise<number>): number"],
+    args: [
+      { args: [Promise.resolve(1)], accepted: true },
+      { args: [Promise.resolve("inner-not-validated")], accepted: true },
+      { args: [{ then() {} }], accepted: false },
+      { args: [1], accepted: false },
+    ],
+    returns: [
+      { value: 1, accepted: true },
+      { value: "1", accepted: false },
+    ],
+  },
+  {
+    name: "generatorEff",
+    source: `export function f(x) { return x; }`,
+    contract: contract(
+      [
+        {
+          name: "x",
+          abs: abs({ k: "eff", eff: "generator", inner: num() }, undefined, undefined, "exact"),
+        },
+      ],
+      entryAbs(number(), "return"),
+    ),
+    expectedDts: ["f(x: number): number"],
+    args: [
+      { args: [(function* () { yield "x"; })()], accepted: true },
+      { args: [{}], accepted: false },
+      { args: [function* () {}], accepted: false },
+    ],
+    returns: [
+      { value: 1, accepted: true },
+      { value: "1", accepted: false },
     ],
   },
 ];

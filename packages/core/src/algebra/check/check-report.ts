@@ -673,7 +673,8 @@ export function actionsForIssue(i: {
         {
           kind: "info",
           label:
-            "browser/node records do not cross files — analyze the entry you ship; mock or skip the other variant",
+            i.suggestion ??
+            "browser/node records do not cross files — analyze the entry you ship; browser entry files can add `/// @nudo:env web`, node entry files `/// @nudo:env node` (or project `package.json#nudo.env`); mock or skip the other variant",
         },
       ];
     default:

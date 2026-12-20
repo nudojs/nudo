@@ -7,6 +7,7 @@ import {
   num,
   number,
   shape,
+  str,
   string,
   union,
   array,
@@ -356,5 +357,136 @@ describe("guard runtime — standard runtime brands", () => {
     expect(mod.isTypeErrorBrand(new TypeError("x"))).toBe(true);
     expect(mod.isTypeErrorBrand(new Error("x"))).toBe(false);
     expect(mod.isTypeErrorBrand({ name: "TypeError", message: "x" })).toBe(false);
+  });
+});
+
+describe("guard runtime — index signatures, fn, eff", () => {
+  it("validates declared slots and every own enumerable index value, including nested values", async () => {
+    const indexObj = abs(
+      {
+        k: "obj",
+        slots: { id: { value: num() } },
+        index: { key: str(), value: num() },
+      },
+      undefined,
+      undefined,
+      "exact",
+    );
+    const nestedValue = abs(
+      { k: "obj", slots: { n: { value: num() } } },
+      undefined,
+      undefined,
+      "exact",
+    );
+    const nestedObj = abs(
+      {
+        k: "obj",
+        slots: { id: { value: nestedValue } },
+        index: { key: str(), value: nestedValue },
+      },
+      undefined,
+      undefined,
+      "exact",
+    );
+    const fromWriteObj = abs(
+      {
+        k: "obj",
+        slots: {},
+        index: { key: str(), value: num(), fromWrite: true },
+      },
+      undefined,
+      undefined,
+      "exact",
+    );
+    const projection = projectGuard([
+      manualEntry(indexObj, num(), "map"),
+      manualEntry(nestedObj, num(), "nested"),
+      manualEntry(fromWriteObj, num(), "fromWrite"),
+    ]);
+    expect(projection.diagnostics).toEqual([]);
+    const mod = await loadGuard(projection.code);
+    expect(mod.isMap({ id: 1 })).toBe(true);
+    expect(mod.isMap({ id: 1, a: 2 })).toBe(true);
+    expect(mod.isMap({ id: 1, a: "x" })).toBe(false);
+    expect(mod.isMap({ id: "x" })).toBe(false);
+    expect(mod.isMap({ a: 1 })).toBe(false);
+    expect(mod.isMap(null)).toBe(false);
+    expect(mod.isMap([1])).toBe(false);
+    const failed = (mod.validateMap as (v: unknown) => { ok: boolean; path?: string })({
+      id: 1,
+      a: "x",
+    });
+    expect(failed.ok).toBe(false);
+    expect(failed.path).toBe("args[0].a");
+
+    expect(mod.isNested({ id: { n: 0 }, a: { n: 1 }, b: { n: 2 } })).toBe(true);
+    expect(mod.isNested({ id: { n: 0 }, a: { n: "x" } })).toBe(false);
+    expect(mod.isNested({ id: { n: 0 }, a: {} })).toBe(false);
+
+    expect(mod.isFromWrite({ a: 1 })).toBe(true);
+    expect(mod.isFromWrite({ a: "x" })).toBe(false);
+  });
+
+  it("validates fn shapes as callable containers only (including ctor/slots)", async () => {
+    const unknownAbs = abs({ k: "unknown" }, undefined, undefined, "exact");
+    const fnAbs = abs(
+      {
+        k: "fn",
+        params: ["x"],
+        paramTypes: [unknownAbs],
+        returnType: unknownAbs,
+        ctor: true,
+        slots: { tag: { value: num() } },
+      },
+      undefined,
+      undefined,
+      "exact",
+    );
+    const projection = projectGuard([manualEntry(fnAbs, num(), "cb")]);
+    expect(projection.diagnostics).toEqual([]);
+    const mod = await loadGuard(projection.code);
+    expect(mod.isCb(() => 1)).toBe(true);
+    expect(mod.isCb(function named() {})).toBe(true);
+    expect(mod.isCb(class C {})).toBe(true);
+    expect(mod.isCb({})).toBe(false);
+    expect(mod.isCb(1)).toBe(false);
+    expect(mod.isCb(null)).toBe(false);
+  });
+
+  it("validates promise and generator effects as containers only", async () => {
+    const promiseAbs = abs(
+      { k: "eff", eff: "promise", inner: num() },
+      undefined,
+      undefined,
+      "exact",
+    );
+    const generatorAbs = abs(
+      { k: "eff", eff: "generator", inner: num() },
+      undefined,
+      undefined,
+      "exact",
+    );
+    const projection = projectGuard([
+      manualEntry(promiseAbs, num(), "promise"),
+      manualEntry(generatorAbs, num(), "gen"),
+    ]);
+    expect(projection.diagnostics).toEqual([]);
+    const mod = await loadGuard(projection.code);
+    expect(mod.isPromise(Promise.resolve(1))).toBe(true);
+    expect(mod.isPromise(Promise.resolve("inner-not-validated"))).toBe(true);
+    expect(mod.isPromise({ then() {} })).toBe(false);
+    expect(mod.isPromise(1)).toBe(false);
+
+    const gen = (function* () {
+      yield "x";
+    })();
+    const asyncGen = (async function* () {
+      yield 1;
+    })();
+    expect(mod.isGen(gen)).toBe(true);
+    expect(mod.isGen(asyncGen)).toBe(true);
+    expect(mod.isGen(function* () {})).toBe(false);
+    expect(mod.isGen({})).toBe(false);
+    expect(mod.isGen({ next() {}, return() {}, throw() {}, [Symbol.iterator]() {} })).toBe(false);
   });
 });

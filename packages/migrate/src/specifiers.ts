@@ -3,16 +3,17 @@ import { dirname, extname, resolve as resolvePath } from "node:path";
 import { resolveSourceModule } from "./reexports.ts";
 import { MIGRATE_DIAG, type MigrateDiagnostic } from "./types.ts";
 import {
-  isJsxPath,
+  isJsxOnlyPath,
   isRelativeSpecifier,
   isTsSourcePath,
+  isTsxPath,
   sourceExtOf,
   targetExtForSourceExt,
   warningDiagnostic,
 } from "./util.ts";
 
-const JS_SPECIFIER_EXTENSIONS = new Set([".js", ".mjs", ".cjs", ".json", ".node"]);
-const TS_SPECIFIER_EXTENSIONS = [".ts", ".mts", ".cts"];
+const JS_SPECIFIER_EXTENSIONS = new Set([".js", ".jsx", ".mjs", ".cjs", ".json", ".node"]);
+const TS_SPECIFIER_EXTENSIONS = [".tsx", ".ts", ".mts", ".cts"];
 
 export type SpecifierTargetInfo = {
   targetAbs: string;
@@ -81,6 +82,36 @@ export function makeSpecifierResolver(
   const resolve = (spec: string): string | undefined => {
     if (!isRelativeSpecifier(spec)) return undefined;
     const lower = spec.toLowerCase();
+    if (isJsxOnlyPath(lower)) {
+      // Existing `.jsx` specifiers are already output-shaped; keep them
+      // verbatim but still flag genuinely missing or out-of-set targets.
+      const explicit = resolvePath(dirname(ctx.fromFileAbs), spec);
+      if (existingFile(explicit)) return undefined;
+      const resolved = resolveSourceModule(ctx.fromFileAbs, spec);
+      if (resolved === null) {
+        emitWarning(
+          ctx,
+          warned,
+          MIGRATE_DIAG.specifierUnresolved,
+          spec,
+          `Relative specifier "${spec}" does not resolve to a file; it was left unchanged`,
+          "verify the referenced module path after migrating.",
+        );
+      } else if (isTsxPath(resolved)) {
+        const info = ctx.targets.get(resolved);
+        if (!info) {
+          emitWarning(
+            ctx,
+            warned,
+            MIGRATE_DIAG.specifierOutsideTarget,
+            spec,
+            `Relative specifier "${spec}" resolves to a .tsx module outside the migration target set; no extension rewrite was applied`,
+            "include the referenced .tsx module in the migration targets so both sides are rewritten together.",
+          );
+        }
+      }
+      return undefined;
+    }
     for (const ext of JS_SPECIFIER_EXTENSIONS) {
       if (lower.endsWith(ext)) return undefined;
     }
@@ -89,7 +120,7 @@ export function makeSpecifierResolver(
     if (tsExt !== null) {
       const stem = spec.slice(0, -tsExt.length);
       const resolved = resolveSourceModule(ctx.fromFileAbs, spec);
-      if (resolved && isTsSourcePath(resolved)) {
+      if (resolved && (isTsSourcePath(resolved) || isTsxPath(resolved))) {
         const info = ctx.targets.get(resolved);
         if (info) {
           return record(spec, `${stem}${info.targetExt}`);
@@ -100,18 +131,7 @@ export function makeSpecifierResolver(
           MIGRATE_DIAG.specifierOutsideTarget,
           spec,
           `Relative specifier "${spec}" points outside the migration target set; no safe extension rewrite was applied`,
-          "include the referenced .ts module in the migration targets so both sides are rewritten together.",
-        );
-        return undefined;
-      }
-      if (resolved && isJsxPath(resolved)) {
-        emitWarning(
-          ctx,
-          warned,
-          MIGRATE_DIAG.specifierOutsideTarget,
-          spec,
-          `Relative specifier "${spec}" points to an unsupported JSX module; no safe extension rewrite was applied`,
-          "keep JSX imports on the original build pipeline.",
+          `include the referenced ${isTsxPath(resolved) ? ".tsx" : ".ts"} module in the migration targets so both sides are rewritten together.`,
         );
         return undefined;
       }
@@ -137,7 +157,7 @@ export function makeSpecifierResolver(
 
     const resolved = resolveSourceModule(ctx.fromFileAbs, spec);
     if (resolved) {
-      if (isTsSourcePath(resolved)) {
+      if (isTsSourcePath(resolved) || isTsxPath(resolved)) {
         const info = ctx.targets.get(resolved);
         if (info) {
           return record(spec, `${spec}${info.targetExt}`);
@@ -148,22 +168,13 @@ export function makeSpecifierResolver(
           MIGRATE_DIAG.specifierOutsideTarget,
           spec,
           `Relative specifier "${spec}" points outside the migration target set; no safe extension rewrite was applied`,
-          "include the referenced .ts module in the migration targets so both sides are rewritten together.",
+          `include the referenced ${isTsxPath(resolved) ? ".tsx" : ".ts"} module in the migration targets so both sides are rewritten together.`,
         );
         return undefined;
       }
-      if (isJsxPath(resolved)) {
-        emitWarning(
-          ctx,
-          warned,
-          MIGRATE_DIAG.specifierOutsideTarget,
-          spec,
-          `Relative specifier "${spec}" points to an unsupported JSX module; no safe extension rewrite was applied`,
-        );
-        return undefined;
-      }
-      // Existing non-TS file resolved through the candidate table. Prefer the
-      // actual filename extension when the specifier had none.
+      // Existing non-TS file resolved through the candidate table (including an
+      // existing .jsx module). Prefer the actual filename extension when the
+      // specifier had none.
       const exact = resolvePath(dirname(ctx.fromFileAbs), spec);
       if (existingFile(exact)) return undefined;
       const resolvedExt = extname(resolved);

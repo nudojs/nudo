@@ -1,11 +1,14 @@
 import { describe, it, expect } from "vitest";
 import {
+  abs,
   any,
   constraintToEntryAbs,
   effectiveContract,
   litC,
   nullable,
+  num,
   number,
+  str,
   string,
   type Abs,
 } from "@nudojs/core";
@@ -16,6 +19,7 @@ import {
   resolveEntrySemanticsForContract,
 } from "../semantic/entry-semantics.ts";
 import type { DtsContractFace } from "../semantic/evidence.ts";
+import { normalizeProjectionAbs } from "../semantic/projection-domain.ts";
 
 function analyzed(source: string, name = "f") {
   const path = "/test/semantic-entry.js";
@@ -170,5 +174,34 @@ describe("semantic entry semantics", () => {
     expect(sem.returnRoute).toBe("contract");
     expect(sem.returnAbs.shape).toEqual({ k: "prim", type: "number" });
     expect(sem.returnDisplay).toBeDefined();
+  });
+
+  it("normalizeProjectionAbs normalizes index-bearing object slots and index key/value while leaving views untouched", () => {
+    const rawAny = abs({ k: "any" }, undefined, undefined, "exact");
+    const indexed = abs(
+      {
+        k: "obj",
+        slots: { a: { value: rawAny } },
+        index: { key: str(), value: rawAny, fromWrite: true },
+      },
+      undefined,
+      undefined,
+      "exact",
+    );
+    const normalized = normalizeProjectionAbs(indexed);
+    expect(normalized).not.toBe(indexed);
+    if (normalized.shape.k !== "obj") throw new Error("expected obj shape");
+    expect(normalized.shape.slots.a?.value.shape).toEqual({ k: "unknown" });
+    expect(normalized.shape.index?.key.shape).toEqual({ k: "prim", type: "string" });
+    expect(normalized.shape.index?.value.shape).toEqual({ k: "unknown" });
+    expect(normalized.shape.index?.fromWrite).toBe(true);
+
+    const view = abs(
+      { k: "obj", slots: {}, view: "array", index: { key: num(), value: num() } },
+      undefined,
+      undefined,
+      "exact",
+    );
+    expect(normalizeProjectionAbs(view)).toBe(view);
   });
 });

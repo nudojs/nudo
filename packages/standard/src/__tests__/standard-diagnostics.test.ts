@@ -143,9 +143,60 @@ describe("standard unsupported shapes fail closed with guard/schema-aligned diag
         ),
       },
       {
-        name: "indexed",
+        name: "indexUnknownKey",
         param: abs(
-          { k: "obj", slots: {}, index: { key: num(), value: num() } },
+          {
+            k: "obj",
+            slots: {},
+            index: { key: abs({ k: "unknown" }, undefined, undefined, "exact"), value: num() },
+          },
+          undefined,
+          undefined,
+          "exact",
+        ),
+      },
+      {
+        name: "indexAnyKey",
+        param: abs(
+          { k: "obj", slots: {}, index: { key: anyAbs, value: num() } },
+          undefined,
+          undefined,
+          "exact",
+        ),
+      },
+      {
+        name: "indexSymbolKey",
+        param: abs(
+          {
+            k: "obj",
+            slots: {},
+            index: {
+              key: abs({ k: "prim", type: "symbol" }, undefined, undefined, "exact"),
+              value: num(),
+            },
+          },
+          undefined,
+          undefined,
+          "exact",
+        ),
+      },
+      {
+        name: "indexObjectKey",
+        param: abs(
+          {
+            k: "obj",
+            slots: {},
+            index: { key: abs({ k: "obj", slots: {} }, undefined, undefined, "exact"), value: num() },
+          },
+          undefined,
+          undefined,
+          "exact",
+        ),
+      },
+      {
+        name: "badEff",
+        param: abs(
+          { k: "eff", eff: "stream" as never, inner: num() },
           undefined,
           undefined,
           "exact",
@@ -176,14 +227,6 @@ describe("standard unsupported shapes fail closed with guard/schema-aligned diag
       {
         name: "unknownBrand",
         param: abs({ k: "brand", name: "Nope", shape: obj({}) }, undefined, undefined, "exact"),
-      },
-      {
-        name: "fny",
-        param: abs({ k: "fn", params: ["x"] }, undefined, undefined, "exact"),
-      },
-      {
-        name: "promised",
-        param: abs({ k: "eff", eff: "promise", inner: num() }, undefined, undefined, "exact"),
       },
       {
         name: "internal",

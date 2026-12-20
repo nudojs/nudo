@@ -7,7 +7,7 @@ description: Using Nudo with TypeScript sources — annotations are stripped and
 
 **You'll leave with:** how Nudo treats `.ts` input, when to keep or drop `tsc`, and how to publish `.d.ts` declarations for consumers.
 
-**Nudo analyzes JavaScript semantics.** `.ts` input is accepted directly: annotations are stripped at parse time and **do not enter analysis** (no entry/return domains, local/class-field widening, assertions, type predicates, optional `?`, or overload domains) — analysis behaves the same as the equivalent stripped `.js`. Type annotations are only read on explicit paths: `nudo contract --from-dts` drafts (not enforced), `nudo export --format dts` (the TypeScript compiler's declaration authority for TS input), and editor navigation/refactor display. Adoption needs no migration step — it is ordinary `nudo check` / `nudo contract` usage. There is no `nudo migrate` command; an optional standalone `nudo-migrate` tool can mechanically retire `.ts` sources [below](#optional-nudo-migrate).
+**Nudo analyzes JavaScript semantics.** `.ts` input is accepted directly: annotations are stripped at parse time and **do not enter analysis** (no entry/return domains, local/class-field widening, assertions, type predicates, optional `?`, or overload domains) — analysis behaves the same as the equivalent stripped `.js`. Type annotations are only read on explicit paths: `nudo contract --from-dts` drafts (not enforced), `nudo export --format dts` (the TypeScript compiler's declaration authority for TS input), and editor navigation/refactor display. Optional TS parameters (`x?: T`) stay ignored by default `check` (`nudo:arg-count` until covered); express them only through an explicit reviewed sidecar generated with `contract --from-dts` (the draft keeps `.optional()`) and accepted into the runtime sidecar (`*.nudo.ts` beside TS, `*.nudo.js` beside JS). Adoption needs no migration step — it is ordinary `nudo check` / `nudo contract` usage. There is no `nudo migrate` command; an optional standalone `nudo-migrate` tool can mechanically retire `.ts` sources [below](#optional-nudo-migrate).
 
 Related: [Mental model](../getting-started/mental-model.md) · [Why Nudo](../why-nudo.md) · [Nudo vs TypeScript](./vs-typescript.md) · [Error faces](./error-faces.md) · [Migrating existing JS](./migrating-js.md)
 
@@ -41,7 +41,7 @@ Related: [Mental model](../getting-started/mental-model.md) · [Why Nudo](../why
 
 ## Optional source-retirement tool (`nudo-migrate`) {#optional-nudo-migrate}
 
-Retiring `.ts` files is optional. The standalone `nudo-migrate` binary rewrites `.ts`/`.mts`/`.cts` into sibling `.js`/`.mjs`/`.cjs` targets (or mirrors them under `--out`) using the same public strip pass as `nudo check`. It is not a `nudo migrate` verb, not required for adoption, and performs no type inference or type checking. It never deletes `.ts`/`.d.ts` files, never edits `package.json`, and never accepts contracts automatically. Unsupported constructs (`.tsx`/`.jsx`, decorators, class `accessor`, runtime namespaces, `import = require`, `export =`, and `const enum` by default) are rejected rather than guessed at.
+Retiring `.ts` files is optional. The standalone `nudo-migrate` binary rewrites `.ts`/`.mts`/`.cts` into sibling `.js`/`.mjs`/`.cjs` targets (or mirrors them under `--out`) using the same public strip pass as `nudo check`. With a supported project toolchain (Babel config, or Vite/esbuild / tsup / SWC project signals), `.tsx` sources rewrite to sibling `.jsx` targets with JSX preserved and TypeScript syntax stripped; relative specifiers rewrite `.tsx` → `.jsx` and extensionless imports resolving to `.tsx` append `.jsx`. Existing `.jsx` inputs are already JavaScript/JSX and are skipped unchanged so mixed `.tsx` + `.jsx` projects migrate together. Without a supported toolchain, `.tsx`/`.jsx` are rejected with `migrate:unsupported-jsx` and zero writes. It is not a `nudo migrate` verb, not required for adoption, and performs no type inference or type checking. It never lowers JSX, never deletes `.ts`/`.d.ts` files, never edits `package.json`, and never accepts contracts automatically. Unsupported constructs (decorators, class `accessor`, runtime namespaces, `import = require`, `export =`, and `const enum` by default) are rejected rather than guessed at.
 
 1. **Preflight declarations** (packages publishing types): capture `.d.ts` while `.ts` still exists; tsc declaration authority is lost after stripping.
 
@@ -49,7 +49,7 @@ Retiring `.ts` files is optional. The standalone `nudo-migrate` binary rewrites 
    npx nudojs export packages/tool/src/index.ts --format dts --out packages/tool/dist/types
    ```
 
-2. **Optional contract drafts**: `npx nudojs contract --from-dts packages/tool/src/index.ts` emits a reviewable `@nudo:draft`; copy accepted exports into `*.nudo.js` yourself.
+2. **Optional contract drafts**: `npx nudojs contract --from-dts packages/tool/src/index.ts [--write] [--json]` emits a reviewable `@nudo:draft` (`*.nudo.draft.ts` beside the source); review it and copy accepted exports into the runtime sidecar (`*.nudo.ts` for TS modules, `*.nudo.js` for JS) yourself. `--json` reports draft path/source, accept targets/sidecars, projectable/skipped counts, and write/dry-run/force status with `pathErrors[]` on usage/path errors.
 
 3. **Plan**: `nudo-migrate plan packages/tool/src --out plan.json` is read-only and emits a stable JSON envelope.
 
@@ -62,14 +62,14 @@ Retiring `.ts` files is optional. The standalone `nudo-migrate` binary rewrites 
    nudo-migrate verify packages/tool/src --json
    ```
 
-5. **Verify standalone**: `nudo-migrate verify <paths...>` spawns public `nudo check`, optional per-target `nudo test` (`--tests`), and optional per-target `nudo export --format dts --dts-gate on` (`--dts <dir>`). Project config is honored; a strict-config L2 annotation delta is reported with pointers to `nudo check --profile adoption` / `nudo init`, never silently overriding config. Set `NUDO_BIN` if `nudo` is not on `PATH` or in project `node_modules/.bin`.
+5. **Verify standalone**: `nudo-migrate verify <paths...>` spawns public `nudo check`, optional per-target `nudo test` (`--tests`), and optional per-target `nudo export --format dts --dts-gate on` (`--dts <dir>`). It admits `.tsx`/`.jsx` targets when the project has a supported toolchain (Babel / Vite / esbuild / tsup / SWC). Project config is honored; a strict-config L2 annotation delta is reported with pointers to `nudo check --profile adoption` / `nudo init`, never silently overriding config. Set `NUDO_BIN` if `nudo` is not on `PATH` or in project `node_modules/.bin`.
 
 6. **Retire by hand**: once verification is green, remove the `.ts` sources and update scripts/dependencies yourself.
 
 ## Adopting on a TypeScript package
 
 1. **Observe** — run `npx nudojs check ./my-pkg/src`. Read signatures; unconstrained entries are **`any`**.
-2. **Draft contracts from annotations** — `npx nudojs contract --from-dts ./my-pkg/src/index.ts` produces a reviewable `@nudo:draft` (not enforced until you copy accepted exports into `*.nudo.js`). Handwritten `*.nudo.js` always wins over drafts.
+2. **Draft contracts from annotations** — `npx nudojs contract --from-dts ./my-pkg/src/index.ts` produces a reviewable `@nudo:draft` (`*.nudo.draft.ts`, not enforced until you copy accepted exports into the runtime sidecar — `*.nudo.ts` for TS modules, `*.nudo.js` for JS). Handwritten sidecars always win over drafts.
 3. **Implement or refine** — add sidecars where obligations matter, or accept call-site evidence from tests via `--from test/`.
 4. **Gate** — run `nudo check` for that package path in your workflow.
 5. **Publish declarations** — if other packages consume types:
@@ -98,9 +98,9 @@ When a package's public surface is **type-level work** — React `props` gymnast
 | Question | Verified answer | Command |
 |----------|-----------------|---------|
 | Does `check` touch my declarations? | No — directory walks analyze `.js/.mjs/.ts` only; `types/*.d.ts` yields no diagnostics (fixture run listed `src/fixture.js` only, `OK`) | `npx nudojs check ./pkg` |
-| What if I pass one directly? | Rejected, exit 1: `Not an analysis target (need .js/.mjs/.ts, not sidecar/decl/JSX)` | `npx nudojs check types/foo.d.ts` |
+| What if I pass one directly? | Rejected, exit 1: `Not an analysis target (need .js/.mjs/.cjs/.ts/.mts/.cts, or .tsx/.jsx with a supported project toolchain; not sidecar/decl)` | `npx nudojs check types/foo.d.ts` |
 | Will `export --out` clobber them? | No — a same-name file without the `// nudo-export-module:` marker is refused (exit 1 + `fix:` hint); nudo-generated files do regenerate in place | `npx nudojs export src/index.js --format dts --out types/` |
-| Can declarations draft contracts? | Yes, drafts only: output is `@nudo:draft`, **never loaded for check**; obligations go live when you copy accepted exports into `*.nudo.js` | `npx nudojs contract --from-dts types/foo.d.ts` (`--write` saves `foo.nudo.draft.ts` beside it) |
+| Can declarations draft contracts? | Yes, drafts only: output is `@nudo:draft` (`*.nudo.draft.ts`), **never loaded for check**; obligations go live when you copy accepted exports into the runtime sidecar (`*.nudo.ts` for TS, `*.nudo.js` for JS) | `npx nudojs contract --from-dts types/foo.d.ts` (`--write` saves `foo.nudo.draft.ts` beside it; `--json` gives the machine payload) |
 
 Placement rule: keep handwritten declarations in their own directory (`types/`) with `package.json` `"types"` / `exports.types` pointing at it, and aim `nudo export --out` at a **different**, generated-only directory (`dist/types`) — the overwrite guard then never has to fire.
 

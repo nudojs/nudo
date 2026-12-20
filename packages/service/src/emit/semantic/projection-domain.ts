@@ -78,9 +78,11 @@ function normalizeNode(a: Abs, allowPredLiteral: boolean, seen: Set<Abs>): Abs {
       );
     }
     case "obj": {
-      // Array views / index signatures are rejected by the renderer's support
-      // policy; leave shape untouched so the diagnostic sees the original facts.
-      if (shape.view !== undefined || shape.index !== undefined) return a;
+      // Array views are rejected by the renderer's support policy; leave the
+      // shape untouched so the diagnostic sees the original facts. Index
+      // signatures stay supported (when their key is a primitive string or
+      // number shape), so slots and index key/value are normalized below.
+      if (shape.view !== undefined) return a;
       seen.add(a);
       const slots = Object.create(null) as Record<string, (typeof shape.slots)[string]>;
       for (const [k, slot] of Object.entries(shape.slots)) {
@@ -88,11 +90,20 @@ function normalizeNode(a: Abs, allowPredLiteral: boolean, seen: Set<Abs>): Abs {
         if (slot.optional === true) value = optionalSlotValueAbs(value);
         slots[k] = value === slot.value ? slot : { ...slot, value };
       }
+      let index = shape.index;
+      if (shape.index !== undefined) {
+        const key = normalizeNode(shape.index.key, false, seen);
+        const value = normalizeNode(shape.index.value, true, seen);
+        if (key !== shape.index.key || value !== shape.index.value) {
+          index = { ...shape.index, key, value };
+        }
+      }
       seen.delete(a);
       return makeAbs(
         {
           k: "obj",
           slots,
+          ...(index !== undefined ? { index } : {}),
           ...(shape.open === true ? { open: true } : {}),
         },
         a.term,

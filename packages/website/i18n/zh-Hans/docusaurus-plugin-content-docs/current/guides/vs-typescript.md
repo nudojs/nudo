@@ -112,7 +112,7 @@ Nudo 一侧的性能实务——预算、截断诊断与分析缓存——见[�
 | 显式契约 | `*.nudo.js` + `@nudo:contract`；手写即 L1 义务 |
 | 生成事实 | `nudo contract --emit` → `@generated` 段（drift 记录，不静默改写义务） |
 | npm / 编辑器类型 | `nudo export --format dts` — 单向投影 |
-| **TypeScript 输入** | 对 `.ts` 跑 `nudo check`（注解剥离）；`nudo contract --from-dts` 起草 `*.nudo.js` 绑定 |
+| **TypeScript 输入** | 对 `.ts` 跑 `nudo check`（注解剥离）；`nudo contract --from-dts` 起草可审阅的 `*.nudo.draft.ts`，接受进 `*.nudo.ts` / `*.nudo.js` 侧车 |
 | 性能基准 | 仓库 `benchmark` + `benchmark:gate` — 同一 case 集合规模；精确回归超过 1-case 抖动、unknown / error 计数上升、逐 case 顺序劣于基线、或均值 > 3.0× 基线时失败 |
 
 **不宣称**：一键迁移任意规模的 TS monorepo；以完整结构类型为主模型；第二套 IR；与 `tsc` 逐位同语义。

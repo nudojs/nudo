@@ -483,6 +483,40 @@ describe("migrate verify library", () => {
     expect(result.targets).toEqual(["src/view.tsx"]);
   });
 
+  it("admits .tsx/.jsx verify targets for Vite and tsup toolchains (not only Babel)", () => {
+    const toolchains: Array<{ name: string; config: Record<string, string> }> = [
+      { name: "vite", config: { "vite.config.ts": "export default {};\n" } },
+      { name: "tsup", config: { "tsup.config.ts": "export default {};\n" } },
+    ];
+    for (const toolchain of toolchains) {
+      const project = makeProject({
+        ...toolchain.config,
+        "src/view.tsx": "export const view = 1;\n",
+        "src/widget.jsx": "export const widget = 1;\n",
+      });
+      const stub = installNudoStub(project);
+
+      const byDir = verifyMigration(["src"], { cwd: project.root, nudoBin: stub });
+      expect(byDir.pathErrors, toolchain.name).toEqual([]);
+      expect(byDir.ok, toolchain.name).toBe(true);
+      expect(byDir.targets, toolchain.name).toEqual(["src/a.js", "src/view.tsx", "src/widget.jsx"]);
+
+      const explicit = verifyMigration(["src/view.tsx", "src/widget.jsx"], {
+        cwd: project.root,
+        nudoBin: stub,
+      });
+      expect(explicit.pathErrors, toolchain.name).toEqual([]);
+      expect(explicit.ok, toolchain.name).toBe(true);
+      expect(explicit.targets, toolchain.name).toEqual(["src/view.tsx", "src/widget.jsx"]);
+
+      const checkArgs = readStubCalls(project)
+        .filter((c) => c.command === "check")
+        .map((c) => c.args);
+      expect(checkArgs, toolchain.name).toContainEqual(["src/a.js", "src/view.tsx", "src/widget.jsx", "--json"]);
+      expect(checkArgs, toolchain.name).toContainEqual(["src/view.tsx", "src/widget.jsx", "--json"]);
+    }
+  });
+
   it("fails validation when verify options are combined with --no-verify or dry-run", () => {
     const project = makeTsProject();
     const noVerify = applyMigration(["src/a.ts"], {

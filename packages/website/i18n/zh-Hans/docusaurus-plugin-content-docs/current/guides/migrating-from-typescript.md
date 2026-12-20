@@ -7,7 +7,7 @@ description: 在 TypeScript 源码上使用 Nudo —— 注解被剥离并按 Ja
 
 **读完你能带走：** Nudo 如何处理 `.ts` 输入、何时保留或去掉 `tsc`，以及如何为消费方发布 `.d.ts` 声明。
 
-**Nudo 按 JavaScript 语义分析。** `.ts` 输入被直接接受：注解在解析期剥离，**不进入分析**（不作为形参/返回域、局部变量/类字段声明域、断言、type predicate、可选 `?` 或重载域），行为与剥除注解后的等价 `.js` 相同。类型注解只在显式场景读取：`nudo contract --from-dts` 草稿（不执法）、`nudo export --format dts` 对 TS 输入的 TypeScript 编译器声明权威通道、编辑器导航/重构展示原文。采用不需要迁移步骤 —— 就是普通的 `nudo check` / `nudo contract` 用法。没有 `nudo migrate` 命令；可选的独立 `nudo-migrate` 工具可以机械地退役 `.ts` 源码（见[下文](#optional-nudo-migrate)）。
+**Nudo 按 JavaScript 语义分析。** `.ts` 输入被直接接受：注解在解析期剥离，**不进入分析**（不作为形参/返回域、局部变量/类字段声明域、断言、type predicate、可选 `?` 或重载域），行为与剥除注解后的等价 `.js` 相同。类型注解只在显式场景读取：`nudo contract --from-dts` 草稿（不执法）、`nudo export --format dts` 对 TS 输入的 TypeScript 编译器声明权威通道、编辑器导航/重构展示原文。TS 可选形参（`x?: T`）在默认 `check` 中仍被忽略（未覆盖前报 `nudo:arg-count`）；只能用 `contract --from-dts` 生成显式草稿（保留 `.optional()`），审阅后接受进运行时侧车（TS 模块旁 `*.nudo.ts`、JS 模块旁 `*.nudo.js`）来表达。采用不需要迁移步骤 —— 就是普通的 `nudo check` / `nudo contract` 用法。没有 `nudo migrate` 命令；可选的独立 `nudo-migrate` 工具可以机械地退役 `.ts` 源码（见[下文](#optional-nudo-migrate)）。
 
 相关：[心智模型](../getting-started/mental-model.md) · [为什么选 Nudo](../why-nudo.md) · [Nudo 与 TypeScript](./vs-typescript.md) · [错误对照](./error-faces.md) · [迁移已有 JS](./migrating-js.md)
 
@@ -41,7 +41,7 @@ description: 在 TypeScript 源码上使用 Nudo —— 注解被剥离并按 Ja
 
 ## 可选源码退役工具（`nudo-migrate`） {#optional-nudo-migrate}
 
-退役 `.ts` 文件是可选的。独立二进制 `nudo-migrate` 使用与 `nudo check` 相同的公开剥离通道，把 `.ts`/`.mts`/`.cts` 改写成同目录的 `.js`/`.mjs`/`.cjs` 目标（或用 `--out` 镜像到目录）。它不是 `nudo migrate` 动词，不是采用前提，也不做类型推断或类型检查。它从不删除 `.ts`/`.d.ts` 文件，从不修改 `package.json`，也从不自动接受契约。无法机械翻译的构造（`.tsx`/`.jsx`、装饰器、class `accessor`、运行时 namespace、`import = require`、`export =`，以及默认拒绝的 `const enum`）会被直接拒绝，而不是猜测处理。
+退役 `.ts` 文件是可选的。独立二进制 `nudo-migrate` 使用与 `nudo check` 相同的公开剥离通道，把 `.ts`/`.mts`/`.cts` 改写成同目录的 `.js`/`.mjs`/`.cjs` 目标（或用 `--out` 镜像到目录）。当项目存在受支持的工具链（Babel 配置，或 Vite/esbuild / tsup / SWC 项目信号）时，`.tsx` 源码会剥离 TypeScript 语法并保留 JSX 改写成同目录 `.jsx` 目标；相对说明符按 `.tsx` → `.jsx` 改写，解析到 `.tsx` 的无扩展名导入追加 `.jsx`。既有 `.jsx` 输入本身已是 JavaScript/JSX，会原样跳过，便于 `.tsx` + `.jsx` 混合项目一起迁移。无受支持工具链时，`.tsx`/`.jsx` 以 `migrate:unsupported-jsx` 拒绝且零写入。它不是 `nudo migrate` 动词，不是采用前提，也不做类型推断或类型检查。它不做 JSX lowering、从不删除 `.ts`/`.d.ts` 文件、从不修改 `package.json`，也从不自动接受契约。无法机械翻译的构造（装饰器、class `accessor`、运行时 namespace、`import = require`、`export =`，以及默认拒绝的 `const enum`）会被直接拒绝，而不是猜测处理。
 
 1. **预检声明**（发布类型的包）：趁 `.ts` 还在时先捕获 `.d.ts`；剥离之后 tsc 的声明权威就丢失了。
 
@@ -49,7 +49,7 @@ description: 在 TypeScript 源码上使用 Nudo —— 注解被剥离并按 Ja
    npx nudojs export packages/tool/src/index.ts --format dts --out packages/tool/dist/types
    ```
 
-2. **可选契约草稿**：`npx nudojs contract --from-dts packages/tool/src/index.ts` 产出可审阅的 `@nudo:draft`；把接受的导出自行复制进 `*.nudo.js`。
+2. **可选契约草稿**：`npx nudojs contract --from-dts packages/tool/src/index.ts [--write] [--json]` 产出可审阅的 `@nudo:draft`（源文件旁 `*.nudo.draft.ts`）；审阅后把接受的导出自行复制进运行时侧车（TS 模块 `*.nudo.ts`、JS 模块 `*.nudo.js`）。`--json` 报告草稿路径/正文、接受目标/侧车、projectable/skipped 计数与写盘/dry-run/force 状态，用法/路径错误进 `pathErrors[]`。
 
 3. **计划**：`nudo-migrate plan packages/tool/src --out plan.json` 只读，输出稳定的 JSON 信封。
 
@@ -62,14 +62,14 @@ description: 在 TypeScript 源码上使用 Nudo —— 注解被剥离并按 Ja
    nudo-migrate verify packages/tool/src --json
    ```
 
-5. **独立验证**：`nudo-migrate verify <paths...>` 调用公开的 `nudo check`、可选的逐目标 `nudo test`（`--tests`）和可选的逐目标 `nudo export --format dts --dts-gate on`（`--dts <dir>`）。项目配置会被遵守；严格配置下的 L2 注解差异会连同 `nudo check --profile adoption` / `nudo init` 指引一起报告，绝不静默覆盖配置。`nudo` 不在 `PATH` 或项目 `node_modules/.bin` 时，可设置 `NUDO_BIN`。
+5. **独立验证**：`nudo-migrate verify <paths...>` 调用公开的 `nudo check`、可选的逐目标 `nudo test`（`--tests`）和可选的逐目标 `nudo export --format dts --dts-gate on`（`--dts <dir>`）。项目存在受支持工具链（Babel / Vite / esbuild / tsup / SWC）时接纳 `.tsx`/`.jsx` 目标。项目配置会被遵守；严格配置下的 L2 注解差异会连同 `nudo check --profile adoption` / `nudo init` 指引一起报告，绝不静默覆盖配置。`nudo` 不在 `PATH` 或项目 `node_modules/.bin` 时，可设置 `NUDO_BIN`。
 
 6. **手动退役**：验证全绿后，自行删除 `.ts` 源码并更新脚本/依赖。
 
 ## 在 TypeScript 包上采用
 
 1. **观察** —— 跑 `npx nudojs check ./my-pkg/src`。读签名；无约束入口是 **`any`**。
-2. **从注解起草契约** —— `npx nudojs contract --from-dts ./my-pkg/src/index.ts` 产出可审阅的 `@nudo:draft`（复制接受进 `*.nudo.js` 前不执法）。手写 `*.nudo.js` 永远优先于草稿。
+2. **从注解起草契约** —— `npx nudojs contract --from-dts ./my-pkg/src/index.ts` 产出可审阅的 `@nudo:draft`（`*.nudo.draft.ts`，复制接受进运行时侧车前不执法 —— TS 模块 `*.nudo.ts`、JS 模块 `*.nudo.js`）。手写侧车永远优先于草稿。
 3. **实现或精化** —— 在需要义务处加侧车，或用 `--from test/` 接受测试里的调用点证据。
 4. **门禁** —— 在 workflow 里对该包路径跑 `nudo check`。
 5. **发布声明** —— 如果其他包消费类型：
@@ -98,9 +98,9 @@ description: 在 TypeScript 源码上使用 Nudo —— 注解被剥离并按 Ja
 | 问题 | 已验证答案 | 命令 |
 |----------|-----------------|---------|
 | `check` 会碰我的声明吗？ | 不会 —— 目录遍历只分析 `.js/.mjs/.ts`；`types/*.d.ts` 不产生诊断（夹具运行只列出 `src/fixture.js`，`OK`） | `npx nudojs check ./pkg` |
-| 直接把声明传给它呢？ | 拒绝，exit 1：`Not an analysis target (need .js/.mjs/.ts, not sidecar/decl/JSX)` | `npx nudojs check types/foo.d.ts` |
+| 直接把声明传给它呢？ | 拒绝，exit 1：`Not an analysis target (need .js/.mjs/.cjs/.ts/.mts/.cts, or .tsx/.jsx with a supported project toolchain; not sidecar/decl)` | `npx nudojs check types/foo.d.ts` |
 | `export --out` 会覆盖它们吗？ | 不会 —— 同名但无 `// nudo-export-module:` marker 的文件被拒绝（exit 1 + `fix:` 提示）；nudo 生成的文件原地重新生成 | `npx nudojs export src/index.js --format dts --out types/` |
-| 声明可以起草契约吗？ | 可以，仅草稿：输出是 `@nudo:draft`，**永不加载进 check**；把接受的导出复制进 `*.nudo.js` 后才生效 | `npx nudojs contract --from-dts types/foo.d.ts`（`--write` 在旁边保存 `foo.nudo.draft.ts`） |
+| 声明可以起草契约吗？ | 可以，仅草稿：输出是 `@nudo:draft`（`*.nudo.draft.ts`），**永不加载进 check**；把接受的导出复制进运行时侧车（TS 用 `*.nudo.ts`，JS 用 `*.nudo.js`）后才生效 | `npx nudojs contract --from-dts types/foo.d.ts`（`--write` 在旁边保存 `foo.nudo.draft.ts`；`--json` 给机器面载荷） |
 
 放置规则：把手写声明放在自己的目录（`types/`），用 `package.json` `"types"` / `exports.types` 指向它，并让 `nudo export --out` 指向**另一个**仅生成目录（`dist/types`）—— 覆盖守卫就永远不必触发。
 

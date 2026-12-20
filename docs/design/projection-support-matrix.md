@@ -29,13 +29,17 @@
 | 定长 `tuple` | 长度精确匹配 + 逐位校验（无 `holes`） |
 | 带 rest 的 `tuple` | 长度下界 + 固定位逐位 + rest 段逐元素 |
 | 普通对象 `obj` | 非 null、非数组对象；按结构校验声明的自有槽位（必填键存在、可选键缺失允许/存在时校验）；允许额外自有键（`open` 仅用于分析层键集完整性）；`__proto__` 按自有属性处理（zod 走 `z.preprocess` 剥离继承属性） |
+| 对象 `index` 签名 | 仅当 `index.key` 是 primitive `string`/`number` 形状且 `index.value` 受支持时支持：对每个自有可枚举字符串键的值（含声明槽）按 `index.value` 校验；声明槽仍按原规则校验；`fromWrite` 不削弱校验。key 为 `unknown`/`any`/`symbol`/对象/字面量等显式诊断并 fail-closed |
+| `fn` 形状 | 仅做可调用容器检查（`typeof v === "function"`）；不校验形参/返回值；`ctor`/`slots` 不改变判定且不会导致崩溃 |
+| `eff`（`promise`） | 对 `globalThis.Promise` 做安全 `instanceof`（共享 `__isBrand`，全局缺失时失败关闭而非 `ReferenceError`）；只校验 Promise 容器，不校验 `inner`/`rejected`（异步内容不做同步校验） |
+| `eff`（`generator`） | 结构/运行时检查（共享 `__isGenerator`）：非 null 对象 + `[object Generator]`/`[object AsyncGenerator]` tag + `next`/`return`/`throw` 与对应 `iterator`/`asyncIterator` 方法（`Symbol` 缺失时失败关闭）；只校验生成器容器，不校验 `inner`；未列入支持集合的 `eff` 种类显式诊断 |
 | 标准运行时 `brand` | 对 `globalThis[name]` 构造器做安全 `instanceof` 检查（全局构造器缺失时拒绝而非抛 `ReferenceError`）：`Date`、`RegExp`、`Map`/`Set`/`WeakMap`/`WeakSet`、`ArrayBuffer`/`SharedArrayBuffer`/`DataView`、TypedArray 家族（`Int8Array`、`Uint8Array`、`Uint8ClampedArray`、`Int16Array`、`Uint16Array`、`Int32Array`、`Uint32Array`、`Float16Array`、`Float32Array`、`Float64Array`、`BigInt64Array`、`BigUint64Array`）、`Error` 及标准 Error 子类（`EvalError`/`RangeError`/`ReferenceError`/`SyntaxError`/`TypeError`/`URIError`/`AggregateError`）、`Promise`、`URL`/`URLSearchParams`、`TextEncoder`/`TextDecoder`；只校验品牌实例，不校验内层成员结构；同形普通对象与错误值拒绝 |
 | 可选参数 / rest 参数 | 可选位允许省略且显式 `undefined` 通过；rest 收集后逐元素校验 |
 | 返回校验 | 由 `includeReturn` 控制（默认开启；CLI `--include-return on\|off`） |
 
 ### 不支持（显式 error 诊断 + 该 entry fail-closed）
 
-`unknown` / 非声明 `any`、`fn`、未列入支持集合的 `brand`（用户/局部类实例如 `Counter`、带泛型实参的名字如 `Map<string, number>`、`ctor` 构造器形 brand、未知品牌名）、`eff`（Promise/Generator）、对象 `view` / `index` / `internal` / `symbolKey` 槽、带 `holes` 的 tuple、环或深度 > 64、`hof` / `restArgs` 签名、畸形字面量、空 entry 名。
+`unknown` / 非声明 `any`、未列入支持集合的 `brand`（用户/局部类实例如 `Counter`、带泛型实参的名字如 `Map<string, number>`、`ctor` 构造器形 brand、未知品牌名）、对象 `view` / `internal` / `symbolKey` 槽、对象 `index` 的非 primitive `string`/`number` key 形状（如 `unknown`/`any`/`symbol`/对象/字面量 key）、未列入支持集合的 `eff` 种类、带 `holes` 的 tuple、环或深度 > 64、`hof` / `restArgs` 签名、畸形字面量、空 entry 名。
 
 各面 fail-closed 产物形态（不会生成放行任何值或部分校验器）：
 
@@ -74,8 +78,9 @@
 
 `nudo-migrate` 是独立包与独立 CLI，不是 `nudo` 动词，不参与 `nudo export --format`。`plan` 只读扫描；`apply` 默认 dry-run，`--write` 事务写 + 备份 + `verify`（默认开启，失败整体回滚）；`verify` 委托公共 `nudo check` / `nudo test` / `nudo export --format dts`。
 
-- **默认拒绝且零写入**：装饰器、类 `accessor`、（默认配置下的）`const enum`、运行时 `namespace`、`import = require`、`export =`、`.tsx` / `.jsx` 与 JSX 语法、无法解析的 type-only 再导出、解析/格式错误、产物 gate 失败。
-- **明确不做**：类型推断/检查（交给 `nudo check`）、自动接受契约、删除 `.ts`/`.d.ts`、修改 `package.json`；`migrate rewrite` 仍拒绝 JSX，`verify` 仅在存在 Babel 配置时接纳 `.tsx`/`.jsx` 目标。
+- **默认拒绝且零写入**：装饰器、类 `accessor`、（默认配置下的）`const enum`、运行时 `namespace`、`import = require`、`export =`、无受支持项目工具链时的 `.tsx` / `.jsx`、无法解析的 type-only 再导出、解析/格式错误、产物 gate 失败。
+- **工具链感知的 JSX**：存在受支持项目工具链（Babel 配置，或 Vite/esbuild / tsup / SWC 项目信号）时，`.tsx` 会剥离 TS 语法并保留 JSX 改写为 `.jsx` 目标（`.tsx` 相对说明符改写为 `.jsx`）；既有 `.jsx` 输入视为已是 JS/JSX 而跳过，便于 `.tsx` + `.jsx` 混合项目迁移。无工具链时 `.tsx`/`.jsx` 以 `migrate:unsupported-jsx` 失败关闭且零写入。
+- **明确不做**：类型推断/检查（交给 `nudo check`）、JSX lowering、重写既有 `.jsx`、自动接受契约、删除 `.ts`/`.d.ts`、修改 `package.json`；`verify` 通过 `isNudoTargetPathWithToolchain` 在 Babel / Vite / esbuild / tsup / SWC 工具链存在时接纳 `.tsx`/`.jsx` 目标。
 - 诊断码由 `@nudojs/migrate` 独立的 `migrate-*`/`product-*` 集合承载，失败同样 fail-closed（exit 1、不落盘），见 [`packages/migrate/README.md`](../../packages/migrate/README.md) 与 [`../guides/migrating-from-typescript.md`](../../packages/website/docs/guides/migrating-from-typescript.md)。
 
 ## 5. 实验面清单
@@ -92,7 +97,7 @@
 - **生成器体时间轴**：线性安全体已编译为真挂起（`function*` + `$gen(..., live=true)`）；fallback 体（分支/循环/try/`yield*`/async generator）仍在首次消费点收集，外层绑定写按 yield 段号回放，显式 throw/may-throw 按段或保守首段记录。**未闭合**：fallback 体内任意宿主调用的非绑定副作用仍在首次消费点执行（全量 CPS 未做）。见 [`generator-laziness.md`](./generator-laziness.md)。
 - **fork 臂内动态被调写词法绑定**：无法静态证明被调写集时以 `nudo:unsupported-syntax` 局部降级（`fork-dynamic-callee` / `fork-dynamic-callee:eval` / `fork-callee-shadowed` / `fork-callee-budget`），不输出自信错值；`cellPrototype` 原型只作为默认关闭的实验 flag 保留。
 - **未支持语法 / 显式逃生**：`using`、类 `accessor`、装饰器、合并 `namespace` 等局部降级并报 `nudo:unsupported-syntax`；`@nudo:skip` / 侧车 escape / `// @nudo:opaque` 是显式逃生，均不静默跳过。见 [`limitations.md`](./limitations.md)。
-- **React / JSX 边界**：分析由项目 Babel 配置（及隐式注入的内部插件）完成语法转换，`@nudojs/core` 不内置 JSX lowering 或 React hooks/元素模型；缺失的运行时框架语义由项目侧宿主模型或独立适配包提供，无法建模时诚实报 `unknown` warning。
+- **React / JSX 边界**：分析语法转换由项目工具链完成（Babel 配置及隐式注入的内部插件，或无 Babel 配置时的 Vite/esbuild / tsup / SWC），`@nudojs/core` 不内置 JSX lowering 或 React hooks/元素模型；缺失的运行时框架语义由项目侧宿主模型或独立适配包提供，无法建模时诚实报 `unknown` warning。
 
 ## 7. 变更纪律
 

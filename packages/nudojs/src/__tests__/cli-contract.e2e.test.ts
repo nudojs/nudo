@@ -8,7 +8,7 @@ import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { mkdtempSync, readFileSync, writeFileSync, rmSync, mkdirSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { runCliNode as runCli, runCliTsx, repoRoot } from "./helpers/run-cli.ts";
+import { runCliNode as runCli, runCliTsx, writeSrcTsconfig, repoRoot } from "./helpers/run-cli.ts";
 import { runAbsViewCaptured } from "./helpers/abs-view.ts";
 
 // ---------------------------------------------------------------------------
@@ -1104,5 +1104,179 @@ function tmpDir(): string {
     expect(r.status).toBe(0);
     expect(r.stdout).toContain("copy into s.nudo.ts to enforce");
     expect(r.stdout).toContain("no runtime module found beside s.d.ts");
+  }, 120000);
+});
+
+describe("contract --from-dts JSON + explicit sidecar acceptance", () => {
+  function tsFixture(): string {
+    const dir = mkdtempSync(join(tmpdir(), "nudo-from-dts-e2e-"));
+    writeSrcTsconfig(dir);
+    writeFileSync(join(dir, "package.json"), '{"name":"sidecar-e2e","type":"module"}\n');
+    writeFileSync(
+      join(dir, "format.ts"),
+      `export function format(value: string, options?: { uppercase?: boolean }): string {
+  return options?.uppercase ? value.toUpperCase() : value;
+}
+export function callFormat() {
+  return format("hello");
+}
+`,
+      "utf-8",
+    );
+    writeFileSync(
+      join(dir, "format.d.ts"),
+      `export declare function format(value: string, options?: { uppercase?: boolean }): string;
+export declare function callFormat(): string;
+`,
+      "utf-8",
+    );
+    return dir;
+  }
+
+  it("从 .d.ts 接受可选形参契约清除 nudo:arg-count，且 Route A 默认分析不变", () => {
+    const dir = tsFixture();
+    try {
+      // Route A：可选 `?` 被忽略 ⇒ 2 个必填形参、调用少传 1 个报 arg-count。
+      const before = runCliTsx(["check", "format.ts"], { cwd: dir });
+      expect(before.status).toBe(1);
+      expect(before.stdout).toContain("nudo:arg-count");
+      expect(before.stdout).toContain("format expects 2 argument(s), got 1");
+      expect(before.stdout).toContain("format(value: any, options: any)");
+
+      const draftRes = runCliTsx(
+        ["contract", "--from-dts", "format.d.ts", "--write", "--json"],
+        { cwd: dir },
+      );
+      expect(draftRes.status).toBe(0);
+      expect(draftRes.stderr).toBe("");
+      const docs = JSON.parse(draftRes.stdout) as Array<Record<string, unknown>>;
+      expect(Array.isArray(docs)).toBe(true);
+      expect(docs).toHaveLength(1);
+      const doc = docs[0]!;
+      expect(doc).toMatchObject({
+        file: "format.d.ts",
+        draftPath: "format.nudo.draft.ts",
+        requested: true,
+        dryRun: false,
+        written: true,
+        changed: true,
+        stats: { files: 1, exports: 2, projectable: 2, skipped: 0 },
+      });
+      expect(doc.files).toEqual(["format.d.ts"]);
+      expect(doc.draftSource).toContain(
+        "options: shape({ uppercase: boolean().optional() }).optional()",
+      );
+      expect(doc.acceptTargets).toMatchObject([
+        { file: "format.d.ts", sidecar: "format.nudo.ts", bound: true },
+      ]);
+      expect(existsSync(join(dir, "format.nudo.draft.ts"))).toBe(true);
+
+      // Draft alone never enforces: Route A still reports arg-count.
+      const draftOnly = runCliTsx(["check", "format.ts"], { cwd: dir });
+      expect(draftOnly.status).toBe(1);
+      expect(draftOnly.stdout).toContain("nudo:arg-count");
+
+      // Accept: reviewable draft lines become the runtime sidecar contract.
+      const draft = readFileSync(join(dir, "format.nudo.draft.ts"), "utf-8").split("\n");
+      const start = draft.findIndex((l) => l.startsWith("import "));
+      expect(start).toBeGreaterThan(0);
+      writeFileSync(join(dir, "format.nudo.ts"), draft.slice(start).join("\n"), "utf-8");
+
+      const after = runCliTsx(["check", "format.ts"], { cwd: dir });
+      expect(after.status).toBe(0);
+      expect(after.stdout).not.toContain("nudo:arg-count");
+      expect(after.stdout).toContain("format(value: string, options:");
+      expect(after.stdout).toContain("=> string");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 120000);
+
+  it("--json 在用法/路径错误时仍输出可解析 JSON；write/dry-run/force 状态真实", () => {
+    const dir = tsFixture();
+    const noForce = { cwd: dir, env: { NUDO_DRAFT_FORCE: "" } };
+    try {
+      const noPaths = runCliTsx(["contract", "--from-dts", "--json"], noForce);
+      expect(noPaths.status).toBe(1);
+      const noPathsDocs = JSON.parse(noPaths.stdout) as Array<{
+        pathErrors?: Array<{ code: string; message: string }>;
+      }>;
+      expect(noPathsDocs[0]?.pathErrors?.[0]?.code).toBe("nudo:usage-error");
+
+      const missing = runCliTsx(["contract", "--from-dts", "missing.d.ts", "--json"], noForce);
+      expect(missing.status).toBe(1);
+      const missingDocs = JSON.parse(missing.stdout) as Array<{
+        pathErrors?: Array<{ path: string; code: string; message: string }>;
+      }>;
+      expect(missingDocs[0]?.pathErrors?.[0]).toMatchObject({
+        path: "missing.d.ts",
+        code: "nudo:path-not-found",
+      });
+      expect(missingDocs[0]?.pathErrors?.[0]?.message).toContain("path not found for --from-dts");
+
+      const dry = runCliTsx(
+        ["contract", "--from-dts", "format.d.ts", "--write", "--dry-run", "--json"],
+        noForce,
+      );
+      expect(dry.status).toBe(0);
+      const dryDoc = (JSON.parse(dry.stdout) as Array<Record<string, unknown>>)[0]!;
+      expect(dryDoc).toMatchObject({
+        requested: true,
+        dryRun: true,
+        changed: true,
+        draftable: true,
+        written: false,
+        wouldWrite: true,
+      });
+      expect(String(dryDoc.diff)).toContain("+export const format");
+      expect(existsSync(join(dir, "format.nudo.draft.ts"))).toBe(false);
+
+      const wrote = runCliTsx(
+        ["contract", "--from-dts", "format.d.ts", "--write", "--json"],
+        noForce,
+      );
+      expect(wrote.status).toBe(0);
+      expect((JSON.parse(wrote.stdout) as Array<Record<string, unknown>>)[0]).toMatchObject({
+        requested: true,
+        written: true,
+        changed: true,
+      });
+      const originalDraft = readFileSync(join(dir, "format.nudo.draft.ts"), "utf-8");
+
+      writeFileSync(
+        join(dir, "format.d.ts"),
+        "export declare function format(value: string, options?: { uppercase?: boolean }): string;\n" +
+          "export declare function extra(): number;\n",
+        "utf-8",
+      );
+      const refused = runCliTsx(
+        ["contract", "--from-dts", "format.d.ts", "--write", "--json"],
+        noForce,
+      );
+      expect(refused.status).toBe(1);
+      const refusedDoc = (JSON.parse(refused.stdout) as Array<Record<string, unknown>>)[0]!;
+      expect(refusedDoc.refused).toBe("exists-differs");
+      expect(Array.isArray(refusedDoc.errors)).toBe(true);
+      expect(String((refusedDoc.errors as Array<{ message: string }>)[0]?.message)).toContain(
+        "refusing to overwrite",
+      );
+      expect(readFileSync(join(dir, "format.nudo.draft.ts"), "utf-8")).toBe(originalDraft);
+
+      const forced = runCliTsx(
+        ["contract", "--from-dts", "format.d.ts", "--write", "--force", "--json"],
+        noForce,
+      );
+      expect(forced.status).toBe(0);
+      expect((JSON.parse(forced.stdout) as Array<Record<string, unknown>>)[0]).toMatchObject({
+        requested: true,
+        written: true,
+        changed: true,
+      });
+      expect(readFileSync(join(dir, "format.nudo.draft.ts"), "utf-8")).toContain(
+        "export const extra",
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   }, 120000);
 });

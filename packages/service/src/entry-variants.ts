@@ -287,10 +287,17 @@ export function entryVariantMessage(info: EntryVariantInfo): string {
   );
 }
 
-export function entryVariantSuggestion(): string {
+export function entryVariantSuggestion(role?: EntryVariantInfo["role"]): string {
+  const envGuidance =
+    role === "browser"
+      ? "browser entry files can add `/// @nudo:env web` (or set project `package.json#nudo.env` where appropriate)"
+      : role === "node"
+        ? "node entry files can add `/// @nudo:env node` (or set project `package.json#nudo.env` where appropriate)"
+        : "browser entry files can add `/// @nudo:env web`, node entry files can add `/// @nudo:env node` (or set project `package.json#nudo.env` where appropriate)";
   return (
     "analyze the entry you ship and mock or skip the other variant; " +
-    "browser/node records stay file-scoped (limits: dual package entrypoints)"
+    "browser/node records stay file-scoped (limits: dual package entrypoints); " +
+    envGuidance
   );
 }
 
@@ -326,7 +333,7 @@ export function entryVariantIssueForFile(filePath: string): EntryVariantIssue | 
     severity: "info",
     code: DIAG.dualEntry,
     message: entryVariantMessage(info),
-    suggestion: entryVariantSuggestion(),
+    suggestion: entryVariantSuggestion(info.role),
     line: DUAL_ENTRY_ANCHOR_LINE,
     column: DUAL_ENTRY_ANCHOR_COLUMN,
   };

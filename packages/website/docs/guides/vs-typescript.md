@@ -112,7 +112,7 @@ For a **package**, the full replacement checklist is:
 | Explicit contracts | `*.nudo.js` + `@nudo:contract`; handwritten = L1 obligation |
 | Generated facts | `nudo contract --emit` → `@generated` segments (drift records, not silent rewrites of obligations) |
 | npm / editor types | `nudo export --format dts` — one-way projection only |
-| **TypeScript input** | `nudo check` on `.ts` (annotations stripped); `nudo contract --from-dts` drafts `*.nudo.js` bindings |
+| **TypeScript input** | `nudo check` on `.ts` (annotations stripped); `nudo contract --from-dts` drafts reviewable `*.nudo.draft.ts` files that accept into `*.nudo.ts` / `*.nudo.js` sidecars |
 | Performance baseline | Repo `benchmark` + `benchmark:gate` — same case-set size; fail on exact regressions beyond 1-case jitter, rising unknown/error counts, per-case order worse than baseline, or average > 3.0× baseline |
 
 What is **not** claimed: one-click migration of a TS monorepo of any size; full structural typing as the primary model; a second IR; bit-for-bit `tsc` semantics.

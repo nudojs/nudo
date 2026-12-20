@@ -12,6 +12,7 @@ import {
   allocateProjectionIdent,
   analyzeProjectionEntry,
   walkProjectionAbs,
+  type ProjectionObjMeta,
   type ProjectionObjSlot,
   type ProjectionSupportIssue,
   type ProjectionVisitors,
@@ -87,12 +88,13 @@ function renderLiteral(value: LiteralValue, a: Abs, state: RenderState): string 
 
 function renderObject(
   slots: readonly ProjectionObjSlot<string>[],
-  _meta: { open: boolean },
+  meta: ProjectionObjMeta<string>,
   state: RenderState,
 ): string {
   // Structural semantics: every plain object shape validates declared own
   // slots and allows extra own keys. `meta.open` is analysis-only key-set
-  // completeness, not runtime exclusivity.
+  // completeness, not runtime exclusivity. `meta.index` validates every own
+  // enumerable string key's value (declared slots included).
   const body: string[] = [
     `if (v === null || typeof v !== "object" || Array.isArray(v)) return __issue(path, "object", __kind(v));`,
   ];
@@ -113,6 +115,13 @@ function renderObject(
       body.push(`  if (r !== null) return r;`);
       body.push(`}`);
     }
+  }
+  if (meta.index !== undefined) {
+    const indexChecker = meta.index.value;
+    body.push(`for (const key of Object.keys(v)) {`);
+    body.push(`  const r = ${indexChecker}(v[key], path.concat([key]));`);
+    body.push(`  if (r !== null) return r;`);
+    body.push(`}`);
   }
   body.push(`return null;`);
   return addChecker(state, body);
@@ -181,10 +190,24 @@ function makeRenderState(): RenderState {
       return addChecker(state, body);
     },
     obj: (_a, slots, meta) => renderObject(slots, meta, state),
+    fn: () =>
+      addChecker(state, [
+        `if (typeof v !== "function") return __issue(path, "function", __kind(v));`,
+        `return null;`,
+      ]),
     brand: (a, name) => {
       state.needsBrandHelper = true;
       return addChecker(state, [
         `if (!__isBrand(v, ${json(name)})) return __issue(path, ${json(expectedLabel(a))}, __kind(v));`,
+        `return null;`,
+      ]);
+    },
+    eff: (a, kind) => {
+      state.needsBrandHelper = true;
+      const check =
+        kind === "promise" ? `__isBrand(v, "Promise")` : `__isGenerator(v)`;
+      return addChecker(state, [
+        `if (!${check}) return __issue(path, ${json(expectedLabel(a))}, __kind(v));`,
         `return null;`,
       ]);
     },

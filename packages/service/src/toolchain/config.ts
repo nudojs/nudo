@@ -2,9 +2,9 @@
  * 项目源工具链发现（service 内部）。
  *
  * 优先级：Babel 配置（既有行为，`babel/config.ts`）最高；无适用 Babel 配置时
- * 探测 Vite/esbuild / SWC 项目信号：
- * - 配置文件：`vite.config.*` / `.swcrc`；
- * - package.json 依赖：`vite` / `esbuild` / `@swc/core`。
+ * 探测 Vite/esbuild / tsup / SWC 项目信号：
+ * - 配置文件：`vite.config.*` / `tsup.config.*` / `.swcrc`；
+ * - package.json 依赖：`vite` / `esbuild` / `tsup` / `@swc/core`。
  *
  * 只做轻量探测与 stat/版本指纹，不加载工具链 SDK（`esbuild` / `@swc/core`
  * 在真正转换时才按需 require）；无信号项目零额外开销。缓存按目录 + env，
@@ -31,6 +31,15 @@ const VITE_CONFIG_FILENAMES = [
   "vite.config.mts",
 ] as const;
 
+const TSUP_CONFIG_FILENAMES = [
+  "tsup.config.js",
+  "tsup.config.cjs",
+  "tsup.config.mjs",
+  "tsup.config.ts",
+  "tsup.config.cts",
+  "tsup.config.mts",
+] as const;
+
 const SWC_CONFIG_FILENAMES = [".swcrc"] as const;
 
 export type BabelProjectToolchainState = {
@@ -41,11 +50,11 @@ export type BabelProjectToolchainState = {
 
 export type NonBabelProjectToolchainState = {
   kind: "swc" | "esbuild";
-  /** 实际提供转换能力的包/配置来源（诊断用）：vite / esbuild / swc。 */
-  provider: "vite" | "esbuild" | "swc";
+  /** 实际提供转换能力的包/配置来源（诊断用）：vite / esbuild / tsup / swc。 */
+  provider: "vite" | "esbuild" | "tsup" | "swc";
   fingerprint: string;
   root: string;
-  /** 确立工具链信号的配置文件（`vite.config.*` / `.swcrc`）路径（若有）。 */
+  /** 确立工具链信号的配置文件（`vite.config.*` / `tsup.config.*` / `.swcrc`）路径（若有）。 */
   configFile?: string;
   /** 项目内可解析到的 SDK 入口（缺失 ⇒ undefined；转换时 fail-closed）。 */
   sdkEntry?: string;
@@ -113,6 +122,7 @@ function configCacheKey(dir: string): string {
 type PackageSignals = {
   vite: boolean;
   esbuild: boolean;
+  tsup: boolean;
   swc: boolean;
 };
 
@@ -137,6 +147,7 @@ function readPackageSignals(packageJsonPath: string): PackageSignals | undefined
     return {
       vite: names.has("vite"),
       esbuild: names.has("esbuild"),
+      tsup: names.has("tsup"),
       swc: names.has("@swc/core"),
     };
   } catch {
@@ -214,14 +225,15 @@ function resolveSdk(
     const version = packageVersionOf(direct);
     return { entry: direct, version: version.version, versionFile: version.versionFile, provider: "esbuild" };
   }
-  const viteEntry = resolveLocalPackage(root, "vite");
-  if (viteEntry !== undefined) {
-    const nested = resolveLocalPackage(dirname(viteEntry), "esbuild");
+  for (const provider of ["vite", "tsup"] as const) {
+    const hostEntry = resolveLocalPackage(root, provider);
+    if (hostEntry === undefined) continue;
+    const nested = resolveLocalPackage(dirname(hostEntry), "esbuild");
     if (nested !== undefined) {
       const version = packageVersionOf(nested);
-      return { entry: nested, version: version.version, versionFile: version.versionFile, provider: "vite" };
+      return { entry: nested, version: version.version, versionFile: version.versionFile, provider };
     }
-    return { provider: "vite" };
+    return { provider };
   }
   return { provider: fallbackProvider };
 }
@@ -233,26 +245,22 @@ type DirProbe = {
   files: string[];
 };
 
+function findFirstExisting(dir: string, names: readonly string[]): string | undefined {
+  for (const name of names) {
+    const candidate = join(dir, name);
+    if (existsSync(candidate)) return candidate;
+  }
+  return undefined;
+}
+
 function probeDir(dir: string): DirProbe {
   const files: string[] = [];
-  let swcConfig: string | undefined;
-  for (const name of SWC_CONFIG_FILENAMES) {
-    const candidate = join(dir, name);
-    if (existsSync(candidate)) {
-      swcConfig = candidate;
-      break;
-    }
-  }
-  let viteConfig: string | undefined;
-  for (const name of VITE_CONFIG_FILENAMES) {
-    const candidate = join(dir, name);
-    if (existsSync(candidate)) {
-      viteConfig = candidate;
-      break;
-    }
-  }
+  const swcConfig = findFirstExisting(dir, SWC_CONFIG_FILENAMES);
+  const viteConfig = findFirstExisting(dir, VITE_CONFIG_FILENAMES);
+  const tsupConfig = findFirstExisting(dir, TSUP_CONFIG_FILENAMES);
   if (swcConfig !== undefined) files.push(swcConfig);
   if (viteConfig !== undefined) files.push(viteConfig);
+  if (tsupConfig !== undefined) files.push(tsupConfig);
   const packageJsonPath = join(dir, "package.json");
   let packageSignals: PackageSignals | undefined;
   if (existsSync(packageJsonPath)) {
@@ -265,11 +273,17 @@ function probeDir(dir: string): DirProbe {
   if (viteConfig !== undefined) {
     return { kind: "esbuild", provider: "vite", configFile: viteConfig, files };
   }
+  if (tsupConfig !== undefined) {
+    return { kind: "esbuild", provider: "tsup", configFile: tsupConfig, files };
+  }
   if (packageSignals?.vite === true) {
     return { kind: "esbuild", provider: "vite", files };
   }
   if (packageSignals?.esbuild === true) {
     return { kind: "esbuild", provider: "esbuild", files };
+  }
+  if (packageSignals?.tsup === true) {
+    return { kind: "esbuild", provider: "tsup", files };
   }
   if (packageSignals?.swc === true) {
     return { kind: "swc", provider: "swc", files };

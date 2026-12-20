@@ -247,7 +247,7 @@ Print, draft, or emit each function's effective contract with its source layer.
 nudo contract <paths...> [--from <paths...>]
 nudo contract --emit <paths...> [--fn <name>] [--all] [--dry-run] [--exit-on-diff] [--from <paths...>]
 nudo contract --draft <paths...> [--write] [--json] [--fn <name>] [--dry-run] [--from <paths...>]
-nudo contract --from-dts <paths...> [--write] [--dry-run] [--force]
+nudo contract --from-dts <paths...> [--write] [--dry-run] [--force] [--json]
 ```
 
 **Layers:**
@@ -264,15 +264,15 @@ nudo contract --from-dts <paths...> [--write] [--dry-run] [--force]
 |--------|-------------|
 | `--emit` | Persist inferred domains as sidecar `@generated` segments |
 | `--draft` | Generate a reviewable contract draft from existing code (code-first / migration) |
-| `--from-dts` | Reverse TypeScript `.d.ts` / annotated `.ts` sources, or an npm package's types (the positional `<paths...>`), into a reviewable `@nudo:draft` (`*.nudo.draft.js`). **Not enforced** until you review it and copy accepted exports into a `*.nudo.js` sidecar — see [Migrate from TypeScript](../guides/migrating-from-typescript.md) |
-| `--write` | With `--draft` / `--from-dts`: write `*.nudo.draft.js` to disk. With `--from-dts`, the draft is written **next to the source `.d.ts`** (not into the current directory) and an **existing draft that differs is never silently overwritten** — the command refuses and exits `1`. |
+| `--from-dts` | Reverse TypeScript `.d.ts` / `.d.mts` / `.d.cts` declarations, annotated `.ts` / `.mts` / `.cts` sources, directories, or an npm package's types (the positional `<paths...>`), into a reviewable `@nudo:draft` (`*.nudo.draft.ts` beside the declaration/TS source; JS runtime inputs resolve their `.d.ts` / `.d.mts` / `.d.cts` sibling). **Not enforced** until you review it and copy accepted exports into the runtime module's sidecar (`*.nudo.ts` beside a TS module, `*.nudo.js` beside a JS module) — see [Migrate from TypeScript](../guides/migrating-from-typescript.md) |
+| `--write` | With `--draft` / `--from-dts`: write the draft to disk (`*.nudo.draft.js` for JS `--draft`, `*.nudo.draft.ts` for TS sources and `--from-dts`). With `--from-dts`, the draft is written **next to the source declaration/TS file** (not into the current directory) and an **existing draft that differs is never silently overwritten** — the command refuses and exits `1`. |
 | `--force` | With `--from-dts --write`: overwrite an existing **machine-generated** draft that differs (same escape hatch as `NUDO_DRAFT_FORCE=1`). A **hand-edited** draft is never overwritten — merge it manually or delete it to regenerate (exit `1`). |
 | `--fn <name>` | Restrict to one function (**repeatable**; may name a downstream derivation target when a handwritten root exists) |
 | `--all` | Emit all eligible functions |
 | `--dry-run` | Print a unified diff instead of writing |
 | `--exit-on-diff` | With `--emit --dry-run`: exit `1` when the diff is non-empty |
 | `--from <paths…>` | Usage-site evidence for domain projection |
-| `--json` | Machine face for **print / `--draft` / `--emit`**: the top level is always a JSON **array** (one element per input). `--draft` elements are `{ file, draftPath, draftSource, diff, entries[] }`, `--emit` elements are `{ file, sidecar, changed, written, skipped[], issues[], diff? }`, print elements are `{ file, entries[] }` (AI4) |
+| `--json` | Machine face for **print / `--draft` / `--emit` / `--from-dts`**: the top level is always a JSON **array** (one element per input). `--draft` elements are `{ file, draftPath, draftSource, diff, entries[] }`, `--emit` elements are `{ file, sidecar, changed, written, skipped[], issues[], diff? }`, print elements are `{ file, entries[] }` (AI4), and `--from-dts` elements are `{ file, files[], inputs[], label, draftPath, draftSource, diff, stats, exports[], acceptTargets[], requested, dryRun, changed, draftable, written, wouldWrite?, refused?, errors? }` with path/usage errors in `pathErrors[]`. |
 
 **Examples:**
 

@@ -73,9 +73,9 @@ type Family = {
 //
 // 族按**语言构造**命名（原始类型 / 数组 / 嵌套 / 可选与 nullish / 元组 /
 // 判别联合 / 解构 / 契约对象 / 字面量契约 / bigint / 声明 any / rest 参数）。
-// 当前 guard/schema/standard v1 支持矩阵不包含 Map/Set/Date 等 brand、对象
-// index 签名、`object` 关键字与泛型/HOF 入口（诊断 + fail-closed），因此
-// 这里只放当前 v1 真正会生成可执行校验器的构造。
+// 当前 guard/schema/standard v1 支持矩阵不包含 Map/Set/Date 等 brand、
+// `object` 关键字与泛型/HOF 入口（诊断 + fail-closed），因此这里只放当前
+// v1 真正会生成可执行校验器的构造。
 
 const FAMILIES: Family[] = [
   {

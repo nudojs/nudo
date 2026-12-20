@@ -315,6 +315,26 @@ describe("nudo init — React/TSX adoption recipe", () => {
     expect(out).toContain(".tsx/.jsx are admitted as analysis targets");
   });
 
+  it("React dependency + tsup toolchain: names tsup and admits .tsx/.jsx", async () => {
+    const dir = tmpPkg(
+      JSON.stringify(
+        {
+          name: "react-tsup",
+          dependencies: { react: "^19.0.0" },
+          devDependencies: { tsup: "^8.5.0" },
+        },
+        null,
+        2,
+      ) + "\n",
+    );
+    writeFileSync(join(dir, "tsup.config.ts"), "export default {};\n");
+    await runInitCli(["init", dir]);
+    expect(process.exitCode).toBe(0);
+    const out = logs.join("\n");
+    expect(out).toContain("react: React/TSX recipe (toolchain: tsup)");
+    expect(out).toContain(".tsx/.jsx are admitted as analysis targets");
+  });
+
   it("React dependency + SWC toolchain: names SWC and admits .tsx/.jsx", async () => {
     const dir = tmpPkg(
       JSON.stringify({ name: "react-swc", peerDependencies: { react: "^19.0.0" } }, null, 2) + "\n",
@@ -355,7 +375,7 @@ describe("nudo init — React/TSX adoption recipe", () => {
     expect(out).toContain("react: React/TSX recipe (toolchain: none)");
     expect(out).toContain(".tsx/.jsx are not analysis targets yet");
     expect(out).toContain("configure Babel");
-    expect(out).toContain("Vite / esbuild / SWC");
+    expect(out).toContain("Vite / tsup / esbuild / SWC");
     expect(out).toContain("examples/react-frontend/src/react.nudo.js");
   });
 
@@ -429,5 +449,122 @@ describe("nudo init — React/TSX adoption recipe", () => {
     expect(out).toContain("react: React/TSX recipe (toolchain: Babel)");
     expect(out).toContain("forced by --react");
     expect(out).toContain(".tsx/.jsx are admitted as analysis targets");
+  });
+});
+
+describe("nudo init — browser/dual-entry env recipe", () => {
+  it("browser string field prints env guidance and writes only package.json#nudo", async () => {
+    const dir = tmpPkg(
+      JSON.stringify(
+        {
+          name: "browser-string",
+          browser: "./browser.js",
+          main: "./node.js",
+        },
+        null,
+        2,
+      ) + "\n",
+    );
+    writeFileSync(join(dir, "browser.js"), "export const x = 1;\n");
+    await runInitCli(["init", dir]);
+    expect(process.exitCode).toBe(0);
+    const out = logs.join("\n");
+    expect(out).toContain("browser: browser/dual-entry package signals detected");
+    expect(out).toContain("browser entry files: `/// @nudo:env web`");
+    expect(out).toContain("node entry files: `/// @nudo:env node`");
+    expect(out).toContain("nudo.env");
+    expect(out).toContain("nudo:dual-entry");
+    expect(out.indexOf("next steps:")).toBeLessThan(out.indexOf("browser:"));
+    expect(JSON.parse(readFileSync(join(dir, "package.json"), "utf-8"))).toEqual({
+      name: "browser-string",
+      browser: "./browser.js",
+      main: "./node.js",
+      nudo: { check: { profile: "adoption" } },
+    });
+    expect(existsSync(join(dir, "nudo-env.js"))).toBe(false);
+  });
+
+  it("browser object remap prints the recipe without writing env config", async () => {
+    const dir = tmpPkg(
+      JSON.stringify({ name: "browser-object", browser: { "./node.js": "./browser.js" } }) + "\n",
+    );
+    await runInitCli(["init", dir]);
+    expect(process.exitCode).toBe(0);
+    const out = logs.join("\n");
+    expect(out).toContain("browser: browser/dual-entry package signals detected");
+    expect(out).toContain("/// @nudo:env web");
+    expect(JSON.parse(readFileSync(join(dir, "package.json"), "utf-8")).nudo).toEqual({
+      check: { profile: "adoption" },
+    });
+  });
+
+  it("exports browser condition prints the recipe", async () => {
+    const dir = tmpPkg(
+      JSON.stringify(
+        {
+          name: "exports-browser",
+          exports: {
+            ".": {
+              browser: "./browser.js",
+              node: "./node.js",
+              default: "./node.js",
+            },
+          },
+        },
+        null,
+        2,
+      ) + "\n",
+    );
+    await runInitCli(["init", dir]);
+    expect(process.exitCode).toBe(0);
+    const out = logs.join("\n");
+    expect(out).toContain("browser: browser/dual-entry package signals detected");
+    expect(out).toContain("/// @nudo:env web");
+    expect(out).toContain("/// @nudo:env node");
+  });
+
+  it("no browser/exports signal keeps output free of the recipe", async () => {
+    const dir = tmpPkg('{"name":"plain-node","main":"./index.js"}\n');
+    await runInitCli(["init", dir]);
+    expect(process.exitCode).toBe(0);
+    expect(logs.join("\n")).not.toContain("browser: browser/dual-entry");
+  });
+
+  it("project nudo.env suppresses the recipe even on the baseline write path", async () => {
+    const dir = tmpPkg(
+      JSON.stringify(
+        {
+          name: "env-configured",
+          browser: "./browser.js",
+          nudo: { env: ["web"], check: { profile: "invalid" } },
+        },
+        null,
+        2,
+      ) + "\n",
+    );
+    await runInitCli(["init", dir]);
+    expect(process.exitCode).toBe(0);
+    const out = logs.join("\n");
+    expect(out).toContain("nudo init: wrote adoption baseline");
+    expect(out).not.toContain("browser: browser/dual-entry");
+    expect(JSON.parse(readFileSync(join(dir, "package.json"), "utf-8")).nudo.env).toEqual(["web"]);
+  });
+
+  it("idempotent existing nudo config is untouched and prints no recipe by default", async () => {
+    const before =
+      JSON.stringify(
+        {
+          name: "browser-done",
+          browser: "./browser.js",
+          nudo: { check: { profile: "strict" } },
+        },
+        null,
+        2,
+      ) + "\n";
+    const dir = tmpPkg(before);
+    await runInitCli(["init", dir]);
+    expect(process.exitCode).toBe(0);
+    expect(readFileSync(join(dir, "package.json"), "utf-8")).toBe(before);
+    expect(logs.join("\n")).not.toContain("browser: browser/dual-entry");
   });
 });

@@ -644,7 +644,9 @@ function hasJsxSourceFiles(rootDir: string): boolean {
 function toolchainLabelOf(state: ProjectToolchainState): string {
   if (state.kind === "babel") return "Babel";
   if (state.kind === "swc") return "SWC";
-  return state.provider === "vite" ? "Vite" : "esbuild";
+  if (state.provider === "vite") return "Vite";
+  if (state.provider === "tsup") return "tsup";
+  return "esbuild";
 }
 
 /**
@@ -689,8 +691,56 @@ function printReactRecipe(
     io.out("  warning: .tsx/.jsx are not analysis targets yet (no supported project toolchain detected)");
   }
   io.out("  next        configure Babel (e.g. babel.config.cjs with @babel/preset-react and @babel/preset-typescript)");
-  io.out("              or a Vite / esbuild / SWC project toolchain, then re-run nudo init");
+  io.out("              or a Vite / tsup / esbuild / SWC project toolchain, then re-run nudo init");
   io.out("  host model  examples/react-frontend/src/react.nudo.js");
+  io.out("  docs        https://nudojs.github.io/nudo/");
+}
+
+/** package.json#browser signal: string override or remap object. */
+function hasBrowserField(pkg: Record<string, unknown>): boolean {
+  const browser = pkg.browser;
+  return typeof browser === "string" || isPlainObject(browser);
+}
+
+/** `exports` condition tree declares a concrete `browser` condition. */
+function exportsHasBrowserCondition(value: unknown): boolean {
+  if (Array.isArray(value)) return value.some(exportsHasBrowserCondition);
+  if (!isPlainObject(value)) return false;
+  for (const [key, child] of Object.entries(value)) {
+    if (key === "browser") return true;
+    if (exportsHasBrowserCondition(child)) return true;
+  }
+  return false;
+}
+
+function hasBrowserEntrySignal(pkg: Record<string, unknown>): boolean {
+  return hasBrowserField(pkg) || exportsHasBrowserCondition(pkg.exports);
+}
+
+/** Project-level `nudo.env` already selects env presets (do not nag/override). */
+function hasProjectEnvConfig(pkg: Record<string, unknown>): boolean {
+  const nudo = pkg.nudo;
+  if (!isPlainObject(nudo)) return false;
+  const env = nudo.env;
+  if (!Array.isArray(env)) return false;
+  return env.some((entry) => typeof entry === "string" && entry.length > 0);
+}
+
+/**
+ * browser / dual-entry 环境配方（只打印、不写盘、不自动选 env）。
+ *
+ * 信号：package.json `browser` 字段（字符串或对象）或 `exports` 条件树里的
+ * `browser` 条件；项目已有非空 `nudo.env` 时不重复提示。打印集中在写入路径，
+ * 幂等路径保持既有「不打印配方」纪律。
+ */
+function printBrowserEnvRecipe(pkg: Record<string, unknown>, io: InitIo): void {
+  if (!hasBrowserEntrySignal(pkg)) return;
+  if (hasProjectEnvConfig(pkg)) return;
+  io.out("");
+  io.out("browser: browser/dual-entry package signals detected (browser field or exports browser condition)");
+  io.out("  entry env   browser entry files: `/// @nudo:env web`; node entry files: `/// @nudo:env node`");
+  io.out("  project env `nudo.env` (e.g. [\"web\", \"node\"]) applies to every analyzed file — use it only when one env set fits the package");
+  io.out("  dual-entry  `nudo:dual-entry` (info) reports that call-site records stay file-scoped — analyze each entry you ship");
   io.out("  docs        https://nudojs.github.io/nudo/");
 }
 
@@ -856,6 +906,8 @@ export function runInit(
   printCoexistenceHint(pkgDir, io);
   // React/TSX 采用配方：写入后按信号（或 --react）追加，只打印不写盘
   printReactRecipe(pkgDir, read.pkg, io, options.forceReact === true);
+  // browser/dual-entry 环境配方：只打印、不写盘，不自动选择 env
+  printBrowserEnvRecipe(read.pkg, io);
   return 0;
 }
 

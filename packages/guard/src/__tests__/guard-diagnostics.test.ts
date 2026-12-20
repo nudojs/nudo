@@ -98,7 +98,7 @@ describe("guard v1 unsupported shapes fail closed with diagnostics", () => {
     expect(() => (mod.assertApply as (...args: unknown[]) => void)(1, 2)).toThrow(TypeError);
   });
 
-  it("tuple holes, index signatures, array views, and brands are diagnosed without silent acceptance", async () => {
+  it("tuple holes, unsupported index keys, array views, and brands are diagnosed without silent acceptance", async () => {
     const tupleHoles = abs(
       { k: "tuple", elements: [num(), undefAbs()], holes: [1] },
       undefined,
@@ -111,19 +111,40 @@ describe("guard v1 unsupported shapes fail closed with diagnostics", () => {
     const holesMod = await loadGuard(holes.code);
     expect(holesMod.isHoles([1, undefined])).toBe(false);
 
-    const indexed = abs(
+    const badIndexKeys: Array<{ label: string; key: Abs }> = [
+      { label: "unknown", key: abs({ k: "unknown" }, undefined, undefined, "exact") },
+      { label: "any", key: anyAbs },
       {
-        k: "obj",
-        slots: {},
-        index: { key: num(), value: num() },
+        label: "symbol",
+        key: abs({ k: "prim", type: "symbol" }, undefined, undefined, "exact"),
       },
+      { label: "object", key: abs({ k: "obj", slots: {} }, undefined, undefined, "exact") },
+    ];
+    for (const { label, key } of badIndexKeys) {
+      const indexed = abs(
+        { k: "obj", slots: {}, index: { key, value: num() } },
+        undefined,
+        undefined,
+        "exact",
+      );
+      const projection = projectGuard([entry(indexed, num(), "indexed")]);
+      expect(projection.entries[0]?.ok, label).toBe(false);
+      expect(projection.diagnostics[0]!.code, label).toBe("guard-unsupported");
+      expect(projection.diagnostics[0]!.path, label).toBe("args[0][index]");
+      expect(projection.diagnostics[0]!.message, label).toContain("index signature keys");
+      expect((await loadGuard(projection.code)).isIndexed({ a: 1 }), label).toBe(false);
+    }
+
+    const badEff = abs(
+      { k: "eff", eff: "stream" as never, inner: num() },
       undefined,
       undefined,
       "exact",
     );
-    const index = projectGuard([entry(indexed, num(), "indexed")]);
-    expect(index.diagnostics[0]!.message).toContain("index signatures");
-    expect((await loadGuard(index.code)).isIndexed({ a: 1 })).toBe(false);
+    const eff = projectGuard([entry(badEff, num(), "streamed")]);
+    expect(eff.entries[0]?.ok).toBe(false);
+    expect(eff.diagnostics[0]!.message).toContain("effect shape");
+    expect((await loadGuard(eff.code)).isStreamed(Promise.resolve(1))).toBe(false);
 
     const view = abs(
       {

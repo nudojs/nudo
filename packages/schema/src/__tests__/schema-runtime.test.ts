@@ -12,6 +12,7 @@ import {
   num,
   number,
   shape,
+  str,
   string,
   union,
   type Abs,
@@ -500,5 +501,138 @@ describe("schema runtime — standard runtime brands", () => {
     expect(argsOf("typeErrorBrand").safeParse([{ name: "TypeError", message: "x" }]).success).toBe(
       false,
     );
+  });
+});
+
+describe("schema runtime — index signatures, fn, eff", () => {
+  it("validates declared slots and every own enumerable index value, including nested values", async () => {
+    const indexObj = abs(
+      {
+        k: "obj",
+        slots: { id: { value: num() } },
+        index: { key: str(), value: num() },
+      },
+      undefined,
+      undefined,
+      "exact",
+    );
+    const nestedValue = abs(
+      { k: "obj", slots: { n: { value: num() } } },
+      undefined,
+      undefined,
+      "exact",
+    );
+    const nestedObj = abs(
+      {
+        k: "obj",
+        slots: { id: { value: nestedValue } },
+        index: { key: str(), value: nestedValue },
+      },
+      undefined,
+      undefined,
+      "exact",
+    );
+    const fromWriteObj = abs(
+      {
+        k: "obj",
+        slots: {},
+        index: { key: str(), value: num(), fromWrite: true },
+      },
+      undefined,
+      undefined,
+      "exact",
+    );
+    const projection = projectSchema([
+      manualEntry(indexObj, num(), "map"),
+      manualEntry(nestedObj, num(), "nested"),
+      manualEntry(fromWriteObj, num(), "fromWrite"),
+    ]);
+    expect(projection.diagnostics).toEqual([]);
+    const mod = await loadSchema(projection.code);
+    const mapArgs = schemaOf(mod, "MapArgs");
+    expect(mapArgs.safeParse([{ id: 1 }]).success).toBe(true);
+    expect(mapArgs.safeParse([{ id: 1, a: 2 }]).success).toBe(true);
+    expect(mapArgs.safeParse([{ id: 1, a: "x" }]).success).toBe(false);
+    expect(mapArgs.safeParse([{ id: "x" }]).success).toBe(false);
+    expect(mapArgs.safeParse([{ a: 1 }]).success).toBe(false);
+    expect(mapArgs.safeParse([null]).success).toBe(false);
+    expect(mapArgs.safeParse([[1]]).success).toBe(false);
+
+    const nestedArgs = schemaOf(mod, "NestedArgs");
+    expect(nestedArgs.safeParse([{ id: { n: 0 }, a: { n: 1 }, b: { n: 2 } }]).success).toBe(true);
+    expect(nestedArgs.safeParse([{ id: { n: 0 }, a: { n: "x" } }]).success).toBe(false);
+    expect(nestedArgs.safeParse([{ id: { n: 0 }, a: {} }]).success).toBe(false);
+
+    const fromWriteArgs = schemaOf(mod, "FromWriteArgs");
+    expect(fromWriteArgs.safeParse([{ a: 1 }]).success).toBe(true);
+    expect(fromWriteArgs.safeParse([{ a: "x" }]).success).toBe(false);
+  });
+
+  it("validates fn shapes as callable containers only (including ctor/slots)", async () => {
+    const unknownAbs = abs({ k: "unknown" }, undefined, undefined, "exact");
+    const fnAbs = abs(
+      {
+        k: "fn",
+        params: ["x"],
+        paramTypes: [unknownAbs],
+        returnType: unknownAbs,
+        ctor: true,
+        slots: { tag: { value: num() } },
+      },
+      undefined,
+      undefined,
+      "exact",
+    );
+    const projection = projectSchema([manualEntry(fnAbs, num(), "cb")]);
+    expect(projection.diagnostics).toEqual([]);
+    const mod = await loadSchema(projection.code);
+    const args = schemaOf(mod, "CbArgs");
+    expect(args.safeParse([() => 1]).success).toBe(true);
+    expect(args.safeParse([function named() {}]).success).toBe(true);
+    expect(args.safeParse([class C {}]).success).toBe(true);
+    expect(args.safeParse([{}]).success).toBe(false);
+    expect(args.safeParse([1]).success).toBe(false);
+    expect(args.safeParse([null]).success).toBe(false);
+  });
+
+  it("validates promise and generator effects as containers only", async () => {
+    const promiseAbs = abs(
+      { k: "eff", eff: "promise", inner: num() },
+      undefined,
+      undefined,
+      "exact",
+    );
+    const generatorAbs = abs(
+      { k: "eff", eff: "generator", inner: num() },
+      undefined,
+      undefined,
+      "exact",
+    );
+    const projection = projectSchema([
+      manualEntry(promiseAbs, num(), "promise"),
+      manualEntry(generatorAbs, num(), "gen"),
+    ]);
+    expect(projection.diagnostics).toEqual([]);
+    const mod = await loadSchema(projection.code);
+    const promiseArgs = schemaOf(mod, "PromiseArgs");
+    expect(promiseArgs.safeParse([Promise.resolve(1)]).success).toBe(true);
+    expect(promiseArgs.safeParse([Promise.resolve("inner-not-validated")]).success).toBe(true);
+    expect(promiseArgs.safeParse([{ then() {} }]).success).toBe(false);
+    expect(promiseArgs.safeParse([1]).success).toBe(false);
+
+    const genArgs = schemaOf(mod, "GenArgs");
+    const gen = (function* () {
+      yield "x";
+    })();
+    const asyncGen = (async function* () {
+      yield 1;
+    })();
+    expect(genArgs.safeParse([gen]).success).toBe(true);
+    expect(genArgs.safeParse([asyncGen]).success).toBe(true);
+    expect(genArgs.safeParse([function* () {}]).success).toBe(false);
+    expect(genArgs.safeParse([{}]).success).toBe(false);
+    expect(
+      genArgs.safeParse([{ next() {}, return() {}, throw() {}, [Symbol.iterator]() {} }]).success,
+    ).toBe(false);
   });
 });

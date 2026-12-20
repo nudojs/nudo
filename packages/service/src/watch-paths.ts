@@ -43,6 +43,12 @@ const PROJECT_CONFIG_BASENAMES = new Set([
   "vite.config.ts",
   "vite.config.cts",
   "vite.config.mts",
+  "tsup.config.js",
+  "tsup.config.cjs",
+  "tsup.config.mjs",
+  "tsup.config.ts",
+  "tsup.config.cts",
+  "tsup.config.mts",
 ]);
 
 /**

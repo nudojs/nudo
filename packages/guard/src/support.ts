@@ -66,8 +66,14 @@ export function isSupportedProjectionBrand(name: string): boolean {
 }
 
 /**
- * Shared runtime brand check emitted by every projection when a supported brand
- * is rendered. Safe when the global constructor is absent (no ReferenceError).
+ * Shared runtime brand / effect check emitted by every projection when a
+ * supported brand or effect shape is rendered. Both helpers are safe when the
+ * relevant globals are absent (no ReferenceError); a missing global fails closed.
+ *
+ * `__isGenerator` checks the generator object protocol (next/return/throw and
+ * the sync/async iterator method) plus the intrinsic `[object Generator]` /
+ * `[object AsyncGenerator]` tag. It validates the generator container only,
+ * never yielded/returned values.
  */
 export const PROJECTION_BRAND_HELPER = [
   "function __isBrand(v, name) {",
@@ -76,6 +82,16 @@ export const PROJECTION_BRAND_HELPER = [
   "  const proto = ctor.prototype;",
   '  if (proto === null || (typeof proto !== "object" && typeof proto !== "function")) return false;',
   "  return v instanceof ctor;",
+  "}",
+  "function __isGenerator(v) {",
+  '  if (v === null || typeof v !== "object") return false;',
+  "  const tag = Object.prototype.toString.call(v);",
+  '  if (tag !== "[object Generator]" && tag !== "[object AsyncGenerator]") return false;',
+  '  if (typeof v.next !== "function" || typeof v.return !== "function" || typeof v.throw !== "function") return false;',
+  "  const sym = globalThis.Symbol;",
+  "  if (sym === undefined) return false;",
+  '  const iter = tag === "[object Generator]" ? sym.iterator : sym.asyncIterator;',
+  '  return typeof iter === "symbol" && typeof v[iter] === "function";',
   "}",
 ].join("\n");
 
@@ -100,6 +116,16 @@ export type ProjectionObjSlot<R> = {
   value: R;
 };
 
+export type ProjectionObjIndex<R> = {
+  key: "string" | "number";
+  value: R;
+};
+
+export type ProjectionObjMeta<R> = {
+  open: boolean;
+  index?: ProjectionObjIndex<R>;
+};
+
 /**
  * Output visitor for the canonical traversal. Composites receive already
  * rendered children; a visitor is only invoked when all children are supported.
@@ -116,8 +142,10 @@ export type ProjectionVisitors<R> = {
   arr: (a: Abs, element: R) => R;
   tuple: (a: Abs, elements: readonly R[], rest: R | undefined, hasRest: boolean) => R;
   sum: (a: Abs, members: readonly R[]) => R;
-  obj: (a: Abs, slots: readonly ProjectionObjSlot<R>[], meta: { open: boolean }) => R;
+  obj: (a: Abs, slots: readonly ProjectionObjSlot<R>[], meta: ProjectionObjMeta<R>) => R;
+  fn: (a: Abs) => R;
   brand: (a: Abs, name: string) => R;
+  eff: (a: Abs, kind: "promise" | "generator") => R;
 };
 
 function push(
@@ -127,6 +155,12 @@ function push(
   message: string,
 ): void {
   ctx.issues.push({ code, entry: ctx.entry, path, message });
+}
+
+function supportedIndexKeyType(a: Abs): "string" | "number" | undefined {
+  if (a.term !== undefined) return undefined;
+  if (a.shape.k !== "prim") return undefined;
+  return a.shape.type === "string" || a.shape.type === "number" ? a.shape.type : undefined;
 }
 
 function literalMatchesPrimShape(a: Abs): boolean {
@@ -235,11 +269,24 @@ function walkNode<R>(
           push(ctx, "unsupported", path, "array-view object shapes are not supported by guard v1");
           return undefined;
         }
-        if (shape.index !== undefined) {
-          push(ctx, "unsupported", path, "index signatures are not supported by guard v1");
-          return undefined;
-        }
         let ok = true;
+        let index: ProjectionObjIndex<R> | undefined;
+        if (shape.index !== undefined) {
+          const keyType = supportedIndexKeyType(shape.index.key);
+          if (keyType === undefined) {
+            push(
+              ctx,
+              "unsupported",
+              `${path}[index]`,
+              "index signature keys are only supported for primitive string or number shapes",
+            );
+            ok = false;
+          } else {
+            const value = walkNode(shape.index.value, `${path}[*]`, ctx, visitors, seen, depth + 1);
+            if (value === undefined) ok = false;
+            else index = { key: keyType, value };
+          }
+        }
         const slots: ProjectionObjSlot<R>[] = [];
         for (const [key, slot] of Object.entries(shape.slots)) {
           if (slot.internal === true) {
@@ -257,11 +304,15 @@ function walkNode<R>(
           else slots.push({ key, optional: slot.optional === true, value });
         }
         if (!ok) return undefined;
-        return visitors.obj(a, slots, { open: shape.open === true });
+        return visitors.obj(a, slots, {
+          open: shape.open === true,
+          ...(index !== undefined ? { index } : {}),
+        });
       }
       case "fn":
-        push(ctx, "unsupported", path, "function-valued shapes are not supported by guard v1");
-        return undefined;
+        // Function shapes are validated as callable containers only; parameter
+        // and return types are not enforced at runtime.
+        return visitors.fn(a);
       case "brand":
         if (shape.ctor === true) {
           push(ctx, "unsupported", path, `branded shape "${shape.name}" (constructor value) is not supported by guard v1`);
@@ -273,7 +324,17 @@ function walkNode<R>(
         }
         return visitors.brand(a, shape.name);
       case "eff":
-        push(ctx, "unsupported", path, `${shape.eff} effect shapes are not supported by guard v1`);
+        if (shape.eff === "promise" || shape.eff === "generator") {
+          // Effect shapes are validated as containers only (Promise brand /
+          // generator protocol); inner element types are not inspected.
+          return visitors.eff(a, shape.eff);
+        }
+        push(
+          ctx,
+          "unsupported",
+          path,
+          `effect shape "${String(shape.eff)}" is not supported by guard v1`,
+        );
         return undefined;
       default: {
         const exhaustive: never = shape;
@@ -306,7 +367,9 @@ const SUPPORT_VISITORS: ProjectionVisitors<boolean> = {
   tuple: () => true,
   sum: () => true,
   obj: () => true,
+  fn: () => true,
   brand: () => true,
+  eff: () => true,
 };
 
 /**

@@ -150,6 +150,8 @@ function buildChecker(a: Abs, state: GenState): string {
         optional: slot.optional === true,
         checker: buildChecker(slot.value, state),
       }));
+      const indexChecker =
+        shape.index === undefined ? undefined : buildChecker(shape.index.value, state);
       body.push(
         `if (v === null || typeof v !== "object" || Array.isArray(v)) return __fail(path, "object", __kind(v));`,
       );
@@ -172,14 +174,40 @@ function buildChecker(a: Abs, state: GenState): string {
           body.push(`}`);
         }
       }
+      if (indexChecker !== undefined) {
+        body.push(`for (const key of Object.keys(v)) {`);
+        body.push(`  const r = ${indexChecker}(v[key], path + "." + key);`);
+        body.push(`  if (r !== null) return r;`);
+        body.push(`}`);
+      }
       body.push(`return null;`);
       break;
     }
+    case "fn":
+      body.push(`if (typeof v !== "function") return __fail(path, "function", __kind(v));`);
+      body.push(`return null;`);
+      break;
     case "brand": {
       state.needsBrandHelper = true;
       body.push(
         `if (!__isBrand(v, ${json(shape.name)})) return __fail(path, ${json(expectedLabel(a))}, __kind(v));`,
       );
+      body.push(`return null;`);
+      break;
+    }
+    case "eff": {
+      state.needsBrandHelper = true;
+      if (shape.eff === "promise") {
+        body.push(
+          `if (!__isBrand(v, "Promise")) return __fail(path, ${json(expectedLabel(a))}, __kind(v));`,
+        );
+      } else if (shape.eff === "generator") {
+        body.push(
+          `if (!__isGenerator(v)) return __fail(path, ${json(expectedLabel(a))}, __kind(v));`,
+        );
+      } else {
+        body.push(`return __fail(path, "unsupported", __kind(v));`);
+      }
       body.push(`return null;`);
       break;
     }

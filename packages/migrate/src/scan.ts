@@ -115,7 +115,8 @@ export function scanMigrationTargets(paths: readonly string[], cwd: string): Sca
           code: MIGRATE_DIAG.pathNotFound,
           path: displayPath(resolved, cwd),
           message: `Not found: ${displayPath(resolved, cwd)}`,
-          suggestion: "check the path; pass .ts/.mts/.cts files or directories containing them",
+          suggestion:
+            "check the path; pass .ts/.mts/.cts files, .tsx files with a supported project toolchain, or directories containing them",
         });
         continue;
       }
@@ -141,7 +142,7 @@ export function scanMigrationTargets(paths: readonly string[], cwd: string): Sca
         code: MIGRATE_DIAG.pathNotTarget,
         path: displayPath(resolved, cwd),
         message: `Not a regular file or directory: ${displayPath(resolved, cwd)}`,
-        suggestion: "pass a .ts/.mts/.cts source file or a directory",
+        suggestion: "pass a .ts/.mts/.cts source file, a toolchain-backed .tsx file, or a directory",
       });
       continue;
     }
@@ -172,8 +173,8 @@ export function scanMigrationTargets(paths: readonly string[], cwd: string): Sca
     pathErrors.push({
       code: MIGRATE_DIAG.pathNotTarget,
       path: displayPath(resolved, cwd),
-      message: `Not a TypeScript migration source (.ts/.mts/.cts): ${displayPath(resolved, cwd)}`,
-      suggestion: "pass a .ts/.mts/.cts source file or a directory containing them",
+      message: `Not a TypeScript migration source (.ts/.mts/.cts, or toolchain-backed .tsx): ${displayPath(resolved, cwd)}`,
+      suggestion: "pass a .ts/.mts/.cts source file, a .tsx file with a supported project toolchain, or a directory containing them",
     });
   }
 
@@ -182,7 +183,10 @@ export function scanMigrationTargets(paths: readonly string[], cwd: string): Sca
       warningDiagnostic(
         MIGRATE_DIAG.noTargets,
         "No TypeScript migration targets found in the given directory.",
-        { suggestion: "pass a directory containing .ts/.mts/.cts sources (not .d.ts, sidecars, or JSX)." },
+        {
+          suggestion:
+            "pass a directory containing .ts/.mts/.cts sources, or .tsx sources with a supported project toolchain (not .d.ts, sidecars, or untoolchained JSX).",
+        },
       ),
     );
   }

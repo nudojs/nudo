@@ -642,8 +642,6 @@ type ParamSlot = {
   raw?: boolean;
   /** 是否完整建模（false ⇒ 不参与按位合并） */
   modeled: boolean;
-  /** 原样写（不做可选化）——「无类型标注」位的既有措辞 */
-  plain?: boolean;
 };
 
 function paramSlots(
@@ -675,7 +673,7 @@ function paramSlots(
     const d = typeToDsl(p.type, child(ctx));
     if (!d) {
       ctx.notes.push(`${name}: no type annotation → any()`);
-      out.push({ name, optional, dsl: "any()", modeled: false, plain: true });
+      out.push({ name, optional, dsl: "any()", modeled: false });
       return;
     }
     out.push({
@@ -689,9 +687,8 @@ function paramSlots(
   return out;
 }
 
-/** 形参槽 ⇒ 契约文本（可选位在这里才可选化） */
+/** 形参槽 ⇒ 契约文本（可选位在这里才可选化——无类型标注的可选位也要保留） */
 function slotText(s: ParamSlot): string {
-  if (s.plain) return s.dsl;
   if (!s.optional) return s.dsl;
   return optionalize({
     dsl: s.dsl,
@@ -1690,7 +1687,7 @@ function readDtsFiles(paths: string[]): DtsScan {
         continue;
       }
       if (st.isDirectory()) walk(p, depth + 1);
-      else if (name.endsWith(".d.ts") && !name.endsWith(".d.ts.map")) {
+      else if (/\.d\.[mc]?ts$/.test(name)) {
         found.push(p);
       }
     }
@@ -1702,8 +1699,8 @@ function readDtsFiles(paths: string[]): DtsScan {
     const st = statSync(p, { throwIfNoEntry: false });
     if (st === undefined) continue;
     if (st.isDirectory()) walk(p, 0);
-    else if (/\.d\.ts$/.test(p) || /\.(m)?ts$/.test(p)) {
-      if (!p.endsWith(".d.ts.map")) found.push(p);
+    else if (/\.(?:d\.)?[mc]?ts$/.test(p)) {
+      found.push(p);
     }
   }
   // 顺序确定（与收割面 harvest-package.ts 同口径）——不依赖 readdir 顺序

@@ -55,9 +55,11 @@ const viteEntry = createRequire(
 ).resolve("vite");
 const esbuildEntry = createRequire(viteEntry).resolve("esbuild");
 const swcEntry = createRequire(rootRequire.resolve("tsup")).resolve("@swc/core");
+const tsupEntry = rootRequire.resolve("tsup");
 const vitePkgRoot = packageRootOf(viteEntry);
 const esbuildPkgRoot = packageRootOf(esbuildEntry);
 const swcPkgRoot = packageRootOf(swcEntry);
+const tsupPkgRoot = packageRootOf(tsupEntry);
 
 const presetTsPath = requireFromHere.resolve("@babel/preset-typescript");
 const presetReactPath = requireFromHere.resolve("@babel/preset-react");
@@ -165,6 +167,112 @@ export function box(n: number) { return <div id="dep">{n}</div>; }
     const box = analysis.functions.find((f) => f.name === "box");
     expect(box?.combinedAbs).toBeDefined();
     expect(formatAbs(box!.combinedAbs!)).toContain('id: "dep"');
+  });
+});
+
+describe("tsup project toolchain (no Babel config)", () => {
+  it("detects tsup.config.ts + tsup dependency and resolves esbuild through the tsup package", () => {
+    const dir = tmpProject("nudo-tsup-tsx-", {
+      "package.json": JSON.stringify({
+        name: "nudo-tsup-tsx",
+        private: true,
+        type: "module",
+        devDependencies: { tsup: "^8.5.0" },
+      }),
+      "tsup.config.ts": `export default { entry: ["src/index.ts"], format: ["esm"] };\n`,
+      "src/App.tsx": TSX_SOURCE,
+    });
+    // 只安装 tsup：esbuild SDK 必须经 tsup 的包位置解析，而不是项目根直装 esbuild。
+    linkPackage(dir, "tsup", tsupPkgRoot);
+    const appFile = join(dir, "src/App.tsx");
+
+    const state = getProjectToolchainStateForDir(dir);
+    expect(state?.kind).toBe("esbuild");
+    if (state?.kind !== "esbuild") throw new Error("expected esbuild state");
+    expect(state.provider).toBe("tsup");
+    expect(state.configFile).toBe(join(dir, "tsup.config.ts"));
+    expect(state.sdkEntry).toBeDefined();
+    expect(state.sdkEntry).toContain("esbuild");
+    expect(state.sdkVersion).toBeDefined();
+    expect(isNudoTargetPathWithToolchain(appFile)).toBe(true);
+
+    const analysis = analyzeFile(appFile, TSX_SOURCE, undefined, undefined, undefined, "none");
+    const box = analysis.functions.find((f) => f.name === "box");
+    expect(box?.combinedAbs).toBeDefined();
+    expect(formatAbs(box!.combinedAbs!)).toContain('tag: "div"');
+  });
+
+  it("detects the tsup package dependency signal without a config file", () => {
+    const dir = tmpProject("nudo-tsup-dep-signal-", {
+      "package.json": JSON.stringify({
+        name: "nudo-tsup-dep-signal",
+        private: true,
+        type: "module",
+        devDependencies: { tsup: "^8.5.0" },
+      }),
+      "App.tsx": TSX_SOURCE,
+    });
+    linkPackage(dir, "tsup", tsupPkgRoot);
+    const appFile = join(dir, "App.tsx");
+    const state = getProjectToolchainStateForDir(dir);
+    expect(state?.kind).toBe("esbuild");
+    if (state?.kind !== "esbuild") throw new Error("expected esbuild state");
+    expect(state.provider).toBe("tsup");
+    expect(state.configFile).toBeUndefined();
+    expect(isNudoTargetPathWithToolchain(appFile)).toBe(true);
+
+    const analysis = analyzeFile(appFile, TSX_SOURCE, undefined, undefined, undefined, "none");
+    expect(analysis.functions.find((f) => f.name === "box")?.combinedAbs).toBeDefined();
+  });
+
+  it("fails closed when tsup is detected but no project-local esbuild SDK exists", () => {
+    const dir = tmpProject("nudo-tsup-missing-sdk-", {
+      "package.json": JSON.stringify({
+        name: "nudo-tsup-missing-sdk",
+        private: true,
+        type: "module",
+        devDependencies: { tsup: "^8.5.0" },
+      }),
+      "tsup.config.ts": `export default {};\n`,
+      "App.tsx": TSX_SOURCE,
+    });
+    const appFile = join(dir, "App.tsx");
+    const state = getProjectToolchainStateForDir(dir);
+    expect(state?.kind).toBe("esbuild");
+    if (state?.kind !== "esbuild") throw new Error("expected esbuild state");
+    expect(state.provider).toBe("tsup");
+    expect(state.sdkEntry).toBeUndefined();
+    expect(isNudoTargetPathWithToolchain(appFile)).toBe(true);
+    expect(() => runTranspiled(TSX_SOURCE, { filename: appFile, mode: "analyze" })).toThrow(
+      /tsup\/esbuild|esbuild.*could not be resolved|fail-closed/,
+    );
+    expect(tryRunTranspiled(TSX_SOURCE, { filename: appFile, mode: "analyze" })).toBeUndefined();
+  });
+
+  it("prefers Babel config over tsup detection", () => {
+    const src = `/** @jsx h */
+function h(tag: string, props: unknown, ...children: unknown[]) { return { tag, props, children }; }
+function h2(tag: string, props: unknown, ...children: unknown[]) { return { second: tag, props, children }; }
+export function box() { return <div />; }
+`;
+    const dir = tmpProject("nudo-babel-over-tsup-", {
+      "package.json": JSON.stringify({
+        name: "nudo-babel-over-tsup",
+        private: true,
+        type: "module",
+        devDependencies: { tsup: "^8.5.0" },
+      }),
+      "tsup.config.ts": `export default {};\n`,
+      "babel.config.cjs": babelConfigSource("h"),
+      "App.tsx": src,
+    });
+    linkPackage(dir, "tsup", tsupPkgRoot);
+    const appFile = join(dir, "App.tsx");
+    expect(getProjectToolchainStateForDir(dir)?.kind).toBe("babel");
+    const analysis = analyzeFile(appFile, src, undefined, undefined, undefined, "none");
+    const display = formatAbs(analysis.functions.find((f) => f.name === "box")!.combinedAbs!);
+    expect(display).toContain('tag: "div"');
+    expect(display).not.toContain("second:");
   });
 });
 
@@ -460,7 +568,9 @@ export function box() { return <div />; }
     // watch/config invalidation gates include Vite/SWC config basenames.
     expect(isProjectConfigPath("/p/vite.config.ts")).toBe(true);
     expect(isProjectConfigPath("/p/.swcrc")).toBe(true);
+    expect(isProjectConfigPath("/p/tsup.config.ts")).toBe(true);
     expect(isWatchRelevantPath("/p/vite.config.mts")).toBe(true);
     expect(isWatchRelevantPath("/p/.swcrc")).toBe(true);
+    expect(isWatchRelevantPath("/p/tsup.config.mts")).toBe(true);
   });
 });

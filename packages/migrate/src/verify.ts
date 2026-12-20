@@ -1222,7 +1222,7 @@ function resolveVerifyTargets(paths: readonly string[], cwd: string): ResolveVer
               : `Cannot access ${shown}: ${st.error}`,
         suggestion:
           st.code === MIGRATE_DIAG.pathNotTarget
-            ? "pass a .js/.mjs/.cjs/.ts/.mts/.cts file, or a .tsx/.jsx file with a Babel config, or a directory containing them"
+            ? "pass a .js/.mjs/.cjs/.ts/.mts/.cts file, or a .tsx/.jsx file backed by a supported project toolchain (Babel / Vite / esbuild / tsup / SWC), or a directory containing them"
             : "check the path and filesystem permissions, then retry.",
       });
       continue;
@@ -1246,7 +1246,7 @@ function resolveVerifyTargets(paths: readonly string[], cwd: string): ResolveVer
             path: shown,
             message: `No analysis targets found under ${shown}`,
             suggestion:
-              "pass a directory containing .js/.mjs/.cjs/.ts/.mts/.cts (or Babel-configured .tsx/.jsx) analysis targets.",
+              "pass a directory containing .js/.mjs/.cjs/.ts/.mts/.cts (or toolchain-backed .tsx/.jsx) analysis targets.",
           });
         }
       }
@@ -1256,9 +1256,9 @@ function resolveVerifyTargets(paths: readonly string[], cwd: string): ResolveVer
       pathErrors.push({
         code: MIGRATE_DIAG.pathNotTarget,
         path: shown,
-        message: `Not an analysis target (need .js/.mjs/.cjs/.ts/.mts/.cts, or .tsx/.jsx with a Babel config; not sidecar/decl): ${shown}`,
+        message: `Not an analysis target (need .js/.mjs/.cjs/.ts/.mts/.cts, or .tsx/.jsx with a supported project toolchain; not sidecar/decl): ${shown}`,
         suggestion:
-          "pass a .js/.mjs/.cjs/.ts/.mts/.cts file, or a .tsx/.jsx file with a Babel config, or a directory containing them.",
+          "pass a .js/.mjs/.cjs/.ts/.mts/.cts file, or a .tsx/.jsx file with a supported project toolchain, or a directory containing them.",
       });
       continue;
     }

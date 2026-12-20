@@ -207,3 +207,39 @@ describe("dtsToContractDraft：namespace 成员", () => {
     expect(draft.stats.skipped).toBe(1);
   });
 });
+
+describe("dtsToContractDraft：可选位与声明扩展名", () => {
+  it("无类型标注的可选/默认形参仍保留 .optional()（不能比 TS 更严）", () => {
+    const dir = mkdtempSync(join(tmpdir(), "nudo-from-dts-opt-"));
+    dirs.push(dir);
+    const dts = join(dir, "opt.d.ts");
+    writeFileSync(
+      dts,
+      "export declare function format(value: string, options?): string;\n" +
+        "export declare function withDefault(value: string, options = {}): string;\n",
+      "utf-8",
+    );
+    const draft = dtsToContractDraft([dts], "opt");
+    expect(draft.draftSource).toContain(
+      "export const format = fn({ value: string(), options: any().optional() }, string());",
+    );
+    expect(draft.draftSource).toContain(
+      "export const withDefault = fn({ value: string(), options: any().optional() }, string());",
+    );
+  });
+
+  it("目录模式收集 .d.mts / .d.cts 声明（不再只认 .d.ts）", () => {
+    const dir = mkdtempSync(join(tmpdir(), "nudo-from-dts-exts-"));
+    dirs.push(dir);
+    mkdirSync(join(dir, "types"));
+    writeFileSync(join(dir, "types", "a.d.ts"), "export declare function a(x: number): number;\n");
+    writeFileSync(join(dir, "types", "b.d.mts"), "export declare function b(x: string): string;\n");
+    writeFileSync(join(dir, "types", "c.d.cts"), "export declare function c(x: boolean): boolean;\n");
+    const draft = dtsPathToContractDraft(join(dir, "types"), "types");
+    expect(draft.files.map((f) => f.split("/").pop())).toEqual(["a.d.ts", "b.d.mts", "c.d.cts"]);
+    expect(draft.draftSource).toContain("export const b = fn({ x: string() }, string());");
+    expect(draft.draftSource).toContain("export const c = fn({ x: boolean() }, boolean());");
+    expect(draft.stats.files).toBe(3);
+    expect(draft.stats.exports).toBe(3);
+  });
+});

@@ -45,4 +45,54 @@ describe("contract --from-dts 路径 miss 分类", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("显式模块扩展名：.mjs 兄弟解析 .d.mts；.d.cts 直接输入产出可审阅草稿和绑定侧车目标", () => {
+    const dir = mkdtempSync(join(tmpdir(), "nudo-fromdts-exts-"));
+    try {
+      writeFileSync(
+        join(dir, "m.mjs"),
+        "export function m(a, b) { return a + b; }\n",
+        "utf-8",
+      );
+      writeFileSync(
+        join(dir, "m.d.mts"),
+        "export declare function m(a: number, b?: number): number;\n",
+        "utf-8",
+      );
+      const m = runCli(
+        ["contract", "--from-dts", "m.mjs", "--json"],
+        { cwd: dir },
+      );
+      expect(m.status).toBe(0);
+      const mDoc = (JSON.parse(m.stdout) as Array<Record<string, unknown>>)[0]!;
+      expect(mDoc.files).toEqual(["m.d.mts"]);
+      expect(mDoc.acceptTargets).toMatchObject([
+        { file: "m.d.mts", sidecar: "m.nudo.js", bound: true },
+      ]);
+
+      writeFileSync(
+        join(dir, "c.cjs"),
+        "export function c(a, b) { return a + b; }\n",
+        "utf-8",
+      );
+      writeFileSync(
+        join(dir, "c.d.cts"),
+        "export declare function c(a: number, b?: number): number;\n",
+        "utf-8",
+      );
+      const c = runCli(
+        ["contract", "--from-dts", "c.d.cts", "--json"],
+        { cwd: dir },
+      );
+      expect(c.status).toBe(0);
+      const cDoc = (JSON.parse(c.stdout) as Array<Record<string, unknown>>)[0]!;
+      expect(cDoc.draftPath).toBe("c.nudo.draft.ts");
+      expect(String(cDoc.draftSource)).toContain("b: number().optional()");
+      expect(cDoc.acceptTargets).toMatchObject([
+        { file: "c.d.cts", sidecar: "c.cjs.nudo.js", bound: true },
+      ]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

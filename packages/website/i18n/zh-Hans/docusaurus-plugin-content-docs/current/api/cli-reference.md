@@ -247,7 +247,7 @@ nudo test lib.js --from test.js --freeze=update
 nudo contract <paths...> [--from <paths...>]
 nudo contract --emit <paths...> [--fn <name>] [--all] [--dry-run] [--exit-on-diff] [--from <paths...>]
 nudo contract --draft <paths...> [--write] [--json] [--fn <name>] [--dry-run] [--from <paths...>]
-nudo contract --from-dts <paths...> [--write] [--dry-run] [--force]
+nudo contract --from-dts <paths...> [--write] [--dry-run] [--force] [--json]
 ```
 
 **分层：**
@@ -264,15 +264,15 @@ nudo contract --from-dts <paths...> [--write] [--dry-run] [--force]
 |------|------|
 | `--emit` | 把推断域固化为侧车 `@generated` 段 |
 | `--draft` | 从已有逻辑生成可审阅契约草稿（代码优先 / 迁移） |
-| `--from-dts` | 把 TypeScript `.d.ts` / 带注解的 `.ts` 源或 npm 包类型（位置参数 `<paths...>`）逆向为可审阅的 `@nudo:draft`（`*.nudo.draft.js`）。**不执法** —— 审阅并把接受的导出复制进 `*.nudo.js` 侧车后才生效 —— 见[从 TypeScript 迁移](../guides/migrating-from-typescript.md) |
-| `--write` | 搭配 `--draft` / `--from-dts`：写入 `*.nudo.draft.js`。搭配 `--from-dts` 时，草稿写在**源 `.d.ts` 旁边**（不是当前目录），且**内容不同的既有草稿绝不被静默覆盖** —— 命令报错并退出 `1`。 |
+| `--from-dts` | 把 TypeScript `.d.ts` / `.d.mts` / `.d.cts` 声明、带注解的 `.ts` / `.mts` / `.cts` 源、目录或 npm 包类型（位置参数 `<paths...>`）逆向为可审阅的 `@nudo:draft`（`*.nudo.draft.ts`，写在声明/TS 源旁边；JS 运行时输入解析其 `.d.ts` / `.d.mts` / `.d.cts` 兄弟）。**不执法** —— 审阅并把接受的导出复制进运行时模块的侧车（TS 模块旁 `*.nudo.ts`、JS 模块旁 `*.nudo.js`）后才生效 —— 见[从 TypeScript 迁移](../guides/migrating-from-typescript.md) |
+| `--write` | 搭配 `--draft` / `--from-dts`：写入草稿（`--draft` 的 JS 源写 `*.nudo.draft.js`，TS 源与 `--from-dts` 写 `*.nudo.draft.ts`）。搭配 `--from-dts` 时，草稿写在**源声明/TS 文件旁边**（不是当前目录），且**内容不同的既有草稿绝不被静默覆盖** —— 命令报错并退出 `1`。 |
 | `--force` | 搭配 `--from-dts --write`：覆盖内容不同的既有**机器原稿**（与 `NUDO_DRAFT_FORCE=1` 同一逃生口）。**人工改过的草稿永不覆盖** —— 请手工合并或删掉后重新生成（exit `1`）。 |
 | `--fn <name>` | 限定单个函数（**可重复**；有手写根时可命名下游派生目标） |
 | `--all` | emit 所有合格函数 |
 | `--dry-run` | 打印 unified diff 而不写盘 |
 | `--exit-on-diff` | 搭配 `--emit --dry-run`：diff 非空时退出 `1` |
 | `--from <paths…>` | 使用处证据，供域投影 |
-| `--json` | **打印 / `--draft` / `--emit`** 的机器面：顶层恒为 JSON **数组**（每个输入一个元素）。`--draft` 元素是 `{ file, draftPath, draftSource, diff, entries[] }`，`--emit` 元素是 `{ file, sidecar, changed, written, skipped[], issues[], diff? }`，打印元素是 `{ file, entries[] }`（AI4） |
+| `--json` | **打印 / `--draft` / `--emit` / `--from-dts`** 的机器面：顶层恒为 JSON **数组**（每个输入一个元素）。`--draft` 元素是 `{ file, draftPath, draftSource, diff, entries[] }`，`--emit` 元素是 `{ file, sidecar, changed, written, skipped[], issues[], diff? }`，打印元素是 `{ file, entries[] }`（AI4），`--from-dts` 元素是 `{ file, files[], inputs[], label, draftPath, draftSource, diff, stats, exports[], acceptTargets[], requested, dryRun, changed, draftable, written, wouldWrite?, refused?, errors? }`；路径/用法错误进 `pathErrors[]`。 |
 
 **示例：**
 

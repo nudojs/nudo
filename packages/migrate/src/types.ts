@@ -4,8 +4,11 @@
  * Migrate is an optional authoring/retirement tool (not an adoption
  * requirement): it mechanically erases TypeScript syntax using the public
  * `stripTypes` pass, rewrites relative specifiers, gates the emitted product as
- * strict JavaScript, and writes sibling/`--out` targets with marker + backup
- * safety. It performs no type inference, no type checking, and never deletes
+ * strict JavaScript (or JSX for `.jsx` targets), and writes sibling/`--out`
+ * targets with marker + backup safety. Toolchain-backed `.tsx` sources are
+ * emitted as `.jsx` with JSX preserved; existing `.jsx` inputs are skipped.
+ * Without a supported project toolchain, `.tsx`/`.jsx` are rejected. It
+ * performs no type inference, no type checking, and never deletes
  * `.ts`/`.d.ts` sources or edits `package.json`.
  */
 
@@ -109,7 +112,7 @@ export type MigrateReexportOutcome = {
 export type MigrateFilePlan = {
   /** Source path relative to the plan root (POSIX separators). */
   source: string;
-  /** Planned output path relative to the plan root; null for rejected non-TS sources. */
+  /** Planned output path relative to the plan root; null for rejected sources and skipped existing .jsx inputs. */
   target: string | null;
   action: MigrateAction;
   reason?: string;

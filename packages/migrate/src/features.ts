@@ -12,6 +12,8 @@ import {
 
 export type FeatureOptions = {
   allowConstEnum?: boolean;
+  /** Preserve JSX for `.jsx` output targets; reject JSX in `.js` targets. */
+  allowJsx?: boolean;
 };
 
 export type FeatureReport = {
@@ -277,12 +279,14 @@ export function classifyFeatures(
       default:
         if (typeof node.type === "string" && node.type.startsWith("JSX")) {
           reportFlags.hasJsx = true;
-          pushOnce(
-            MIGRATE_DIAG.unsupportedJsx,
-            "JSX is not translated by migrate",
-            node,
-            "keep JSX files on the original build pipeline (.tsx/.jsx are not migration targets)",
-          );
+          if (opts.allowJsx !== true) {
+            pushOnce(
+              MIGRATE_DIAG.unsupportedJsx,
+              "JSX is not supported by the migration target",
+              node,
+              "emit JSX only from toolchain-backed .tsx sources to .jsx targets; keep other JSX on the original build pipeline",
+            );
+          }
         }
         if (typeof node.type === "string" && node.type.startsWith("Class")) {
           if (node.accessor === true) {

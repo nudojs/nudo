@@ -322,7 +322,7 @@ export function resolveSourceModule(fromFileAbs: string, spec: string): string |
     candidates.push(`${stem}.cts`, `${stem}.d.cts`, base);
   } else if (lower.endsWith(".jsx")) {
     const stem = base.slice(0, -4);
-    candidates.push(`${stem}.tsx`, base);
+    candidates.push(`${stem}.tsx`, `${stem}.ts`, base);
   } else if (lower.endsWith(".ts") || lower.endsWith(".mts") || lower.endsWith(".cts") || lower.endsWith(".tsx")) {
     candidates.push(base);
   } else {
@@ -332,6 +332,7 @@ export function resolveSourceModule(fromFileAbs: string, spec: string): string |
       `${base}.mts`,
       `${base}.cts`,
       `${base}.tsx`,
+      `${base}.jsx`,
       `${base}.d.ts`,
       `${base}.js`,
       `${base}.mjs`,

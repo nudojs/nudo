@@ -56,8 +56,8 @@ nudo 不再要求在分析前自行完成所有语法转译；由 nudo **作为�
 ## 3. 实现范围（Babel 优先 + Vite/esbuild/SWC）
 
 - **配置发现**：按被分析文件名解析 Babel 配置；支持 `babel.config.*`、`.babelrc*`、`package.json` 的 `babel` 字段等 Babel 自身配置发现规则；未找到配置时进入非 Babel 工具链探测，仍无工具链则沿用原有路径。Babel 配置文件名（含 `.babelrc.*` 全列表）已纳入 watch/LSP 的项目配置失效面。
-- **非 Babel 工具链（Vite/esbuild/SWC）**：无 Babel 配置时按 `vite.config.*` / `.swcrc` / 项目 `package.json` 依赖（`vite` / `esbuild` / `@swc/core`）探测；SDK 只从项目目录树内解析（不回退全局/NODE_PATH）。esbuild/Vite 用 `transformSync` 并强制 `format: "esm"`；SWC 合并 `.swcrc`、按扩展名推断 parser、强制 `module.type: "es6"`。`prepareNonBabelModule` 在模块图依赖扫描前转换并产出 prepared AST/最终依赖表，`compileWithNonBabel` 复用同一转换结果并做既有边界检查；配置/包版本/环境变化使缓存失效；SDK 缺失或转换失败 fail-closed。
-- **JSX / TSX 目标准入**：没有受支持工具链时 `.jsx/.tsx` 仍按旧边界排除；发现适用 Babel 配置或 Vite/esbuild/SWC 工具链后，`isNudoTargetPathWithToolchain` 允许它们作为分析目标，模块解析候选表在这些项目里额外探测 `.tsx/.jsx`（包括 `.ts` 中的无扩展名 import）。CLI、service 目标收集、watch、LSP（诊断/hover/导航/agent/emit 门禁）与 `nudo-migrate verify` 已同步使用 toolchain-aware 目标准入（旧 `isNudoTargetPathWithBabel` 保留为兼容包装）；`nudo-migrate` 的 rewrite（plan/apply）仍有意拒绝 `.tsx/.jsx`（`migrate:unsupported-jsx`），不负责 JSX 转换。
+- **非 Babel 工具链（Vite/esbuild/tsup/SWC）**：无 Babel 配置时按 `vite.config.*` / `tsup.config.*` / `.swcrc` / 项目 `package.json` 依赖（`vite` / `esbuild` / `tsup` / `@swc/core`）探测；`tsup` 项目按 esbuild 工具链处理。esbuild SDK 只从项目目录树内解析，依次尝试直接 `esbuild`、`vite` 包位置、`tsup` 包位置（不回退全局/NODE_PATH）。esbuild/Vite/tsup 用 `transformSync` 并强制 `format: "esm"`；SWC 合并 `.swcrc`、按扩展名推断 parser、强制 `module.type: "es6"`。`prepareNonBabelModule` 在模块图依赖扫描前转换并产出 prepared AST/最终依赖表，`compileWithNonBabel` 复用同一转换结果并做既有边界检查；配置/包版本/环境变化使缓存失效；SDK 缺失或转换失败 fail-closed。
+- **JSX / TSX 目标准入**：没有受支持工具链时 `.jsx/.tsx` 仍按旧边界排除；发现适用 Babel 配置或 Vite/esbuild/tsup/SWC 工具链后，`isNudoTargetPathWithToolchain` 允许它们作为分析目标，模块解析候选表在这些项目里额外探测 `.tsx/.jsx`（包括 `.ts` 中的无扩展名 import）。CLI、service 目标收集、watch、LSP（诊断/hover/导航/agent/emit 门禁）与 `nudo-migrate verify` 已同步使用 toolchain-aware 目标准入（旧 `isNudoTargetPathWithBabel` 保留为兼容包装）；`nudo-migrate` 的 rewrite（plan/apply）仍有意拒绝 `.tsx/.jsx`（`migrate:unsupported-jsx`），不负责 JSX 转换。
 - **共享 raw AST（单次 parse）**：service 新增内部共享作用域（`analysis-source-ast.ts`）；分析入口（`analyzeFileUncachedInner`、依赖模块图 `evalAbsModuleGraph`）在发现 Babel 配置时解析一次 `keepTs` raw AST，core `parseSource` 从同源 raw 树 clone + stripTypes 派生分析 AST；`tryRunEval` / 模块图求值通过 `RunTranspiledOptions.rawAst` 把 raw AST 传到 `SourceCompileContext.rawAst`。无 Babel 配置时零额外 parse/clone。
 - **SDK 调用与两阶段分工**：使用 `@babel/core` 的 `loadPartialConfigSync` 读取项目配置。`prepareBabelModule` 在模块图依赖扫描前运行 Babel（`ast: true`, `code: false`，有 `rawAst` 时用 `transformFromAstSync(rawAst, source, …)`，无 `rawAst` 时用 `transformSync(source, …)`），产出转换后 AST、原源码事实和最终静态依赖表；`compileWithBabel` 再对该 AST 做边界检查并调 core `transpileFileWithMeta` 产出 `{ code, meta }`。Babel 默认 `cloneInputAst` 不改写共享 raw 树；prepared AST 在分析作用域内复用，不二次 transform。`compileWithBabel` 的编译缓存仍按源码/选项/配置指纹复用。
 - **内部插件**：nudo 只隐式追加原源码事实插件（在 `Program` 进入时采集运行期 ESM import/export 数、静态依赖、`import.meta`）。边界检查和依赖收集不再依赖 Babel `post` 阶段的 `metadata.nudo` ABI；它们直接读取转换后 AST，并保留转换后 AST 的静态依赖表（与 core `collectDependencySpecsWithMode` 同源）。
@@ -107,8 +107,8 @@ Babel 转换后的保留节点通常保留原始 `start/end`/`loc`（TS 注解�
 - Babel 配置/插件文件变化（源码与 stat 未变）同时使 prepared/编译缓存与 `absModuleCache` 条目/子树指纹失效，返回到新插件结果。
 - Babel 注入依赖（自动 JSX runtime、`@babel/runtime` helpers、`core-js`、自定义插件注入的其他 import/require）：在模块图求值路径自动装载入当前 modules 表并参与依赖指纹/缓存重放；依赖模块内注入的依赖同样递归装载。
 - 插件为隐式注入：用户 Babel 配置未注册 nudo 插件时仍能工作；插件不增加公共包出口。
-- `.tsx/.jsx` 目标准入：无受支持工具链时 CLI/LSP/migrate verify 均拒绝；有 Babel 或 Vite/esbuild/SWC 工具链时接受；migrate rewrite 仍拒绝 JSX。
-- 非 Babel 工具链（Vite/esbuild/SWC）：`toolchain-transform.test.ts` 覆盖 `.tsx` 目标准入、无扩展名 `.tsx` 解析、配置/版本缓存失效、注入 runtime 依赖解析与无解析器 fail-closed、SDK 缺失/转换失败 fail-closed；Babel 配置存在时仍优先走 Babel。
+- `.tsx/.jsx` 目标准入：无受支持工具链时 CLI/LSP/migrate verify 均拒绝；有 Babel 或 Vite/esbuild/tsup/SWC 工具链时接受；migrate rewrite 仍拒绝 JSX。
+- 非 Babel 工具链（Vite/esbuild/tsup/SWC）：`toolchain-transform.test.ts` 覆盖 `.tsx` 目标准入、无扩展名 `.tsx` 解析、配置/版本缓存失效、注入 runtime 依赖解析与无解析器 fail-closed、SDK 缺失/转换失败 fail-closed、`tsup.config.*` / `tsup` 依赖探测与经 tsup 包位置解析 esbuild；Babel 配置存在时仍优先走 Babel。
 
 ## 6. 后续拆分条件
 
