@@ -158,6 +158,30 @@ const CJS = [
   }
 });
 
+  it("sloppy 源 frozen / sealed 的 delete 静默返回 false（不抛）", () => {
+    const CJS_FROZEN_DELETE = [
+      `function frozenDelete() { const o = { a: 1 }; Object.freeze(o); return delete o.a; }`,
+      `function sealedDelete() { const o = { a: 1 }; Object.seal(o); return delete o.a; }`,
+      `module.exports = { frozenDelete, sealedDelete };`,
+    ].join("\n");
+    for (const fn of ["frozenDelete", "sealedDelete"]) {
+      const r = call(CJS_FROZEN_DELETE, fn);
+      expect(litValue(r.result), fn).toEqual({ ok: true, value: false });
+      expect(isNever(r.throws), fn).toBe(true);
+    }
+  });
+
+  it("负控制：ESM（strict）下 frozen / sealed 的 delete 仍确定抛 TypeError", () => {
+    for (const src of [
+      `export function f() { const o = { a: 1 }; Object.freeze(o); return delete o.a; }`,
+      `export function f() { const o = { a: 1 }; Object.seal(o); return delete o.a; }`,
+    ]) {
+      const r = call(src);
+      expect(isNever(r.result)).toBe(true);
+      expect(throwsError(r.throws, "TypeError")).toBe(true);
+    }
+  });
+
 }
 });
 

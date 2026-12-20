@@ -688,11 +688,15 @@ C2 的收益是根除「未来新增的按值遍历器」这一类漏网点（Bu
   2 条（非 sum 的写 / 下标写 / 删除在 sloppy 源下确定抛；sum 接收者对象臂写成功 +
   抛进 throws 面）。**残余**：①`$arrRest` / `$idx` 的 sum 分支值域仍带
   throwing 臂（`unknown` / 透传的 nullish 成员）——precision 而非 soundness；
-  ②try 体只有 fall-through（体内不 return）时，catch 分支里的 `return` 会吞掉正常臂
-  的后续路径（`try { o.a = 2 } catch { return -1 } return o.a` 只报 `-1`；既有 `$get`
-  同形态同限，非本批引入）；③sloppy 源对 frozen / sealed 目标的 `delete`（非 sum 的
-  `delInner` 路径）把 `NudoSilentWrite` 漏成宿主 `Error` 进 throws（原生静默返回
-  false）——既有假阳性，未修；④**性能**（2026-12-04，信封重播种后记录）：成员抛改「出口 +
+  ~~②try 体只有 fall-through（体内不 return）时，catch 分支里的 `return` 会吞掉正常臂
+  的后续路径~~（2026-12-20 已修：post-try 抽象 throw 回放块的 catch 体经
+  `returnAsExit` 发 `$loopReturn`，由局部 `$pushLoopExit($catchReturn(e))` 收进
+  loopExits，正常路径继续；回归 `eval-fork-try-return-join.test.ts`「try fall-through ×
+  catch return keeps normal arm」）；~~③sloppy 源对 frozen / sealed 目标的 `delete`
+  把 `NudoSilentWrite` 漏成宿主 `Error` 进 throws~~（2026-12-20 已修：`$del`/`$delRes`
+  在写操作边界吞 `NudoSilentWrite` ⇒ 写回原接收者 / 返回 `false`，strict 源仍抛
+  `TypeError`；回归 `algebra-host-modules.test.ts`「sloppy 源 frozen / sealed 的 delete
+  静默返回 false」）；④**性能**（2026-12-04，信封重播种后记录）：成员抛改「出口 +
   继续」后 catch / promise 拒绝两条续行都要建模——`@changesets/cli` 冷分析
   5.9 → 18.6 s（其余 11 个 OSS 包不变；总冷分析 24.7 → 35 s），`benchmark/oss/baseline.json`
   已按静默 run（4 次）逐指标 max×1.10 重播种、且不收紧旧信封（`maxFpCount` 保持 0，

@@ -59,6 +59,16 @@ describe("fork-arm × try-region early-return join", () => {
     expect(val(`export function f() { const k = 1; if (k > 0) { return 3; } return 0; }`))
       .toEqual({ ok: true, value: 3 });
   });
+
+  it("try fall-through × catch return keeps normal arm (abstract throw replay)", () => {
+    const r = call(
+      `export function f(c) { let o; if (c) o = { a: 1 }; try { o.a = 2; } catch { return -1; } return o.a; }`,
+      "f",
+      [anyAbs],
+    );
+    expect(formatShape(r.result)).toBe("2 | -1");
+    expect(isNever(r.throws)).toBe(true);
+  });
 });
 
 describe("fork-arm × try-region sibling shapes", () => {

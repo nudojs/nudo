@@ -305,6 +305,12 @@ export interface FlowCtx {
   /** 分支/循环体内深度（赋值记录 conditional 标记；inLoop 也计入） */
   conditionalFlow?: number;
   /**
+   * 当前发射位于 try 之后对抽象 throw 的 catch 回放块：catch 体内 `return`
+   * 只退出该条件路径（经 `$loopReturn` 记入 loopExits，继续正常路径），
+   * 不得当成整个函数的硬 return 吞掉正常完成臂。
+   */
+  returnAsExit?: boolean;
+  /**
    * 当前处在 **async 函数体**内（Bug 201）。
    *
    * async 体内的 `await` 是**真挂起点**：发射 `yield <operand>`（宿主生成器

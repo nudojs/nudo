@@ -948,7 +948,9 @@ function emitReturnStatement(
   // kind:"ret" 处理：确定臂直抛 NudoReturn，抽象臂 exits.push 后兄弟
   // 臂/fall-through 继续探索）。
   const prefix =
-    (opts.inLoop ?? 0) > 0 || (opts.conditionalFlow ?? 0) > 0 ? "$loopReturn" : "return";
+    (opts.inLoop ?? 0) > 0 || (opts.conditionalFlow ?? 0) > 0 || opts.returnAsExit === true
+      ? "$loopReturn"
+      : "return";
   const markExpr = opts.tryMarkName ?? "$tryCurrentMark()";
   // return 表达式推导 hover：把返回值记到 **`return` 关键字起始位**
   // （不是 argument 起始位——后者与内部根标识符值读记录同键，

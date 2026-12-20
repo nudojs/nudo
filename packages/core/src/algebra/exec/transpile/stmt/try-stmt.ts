@@ -389,7 +389,14 @@ export function emitTryStatement(
   }
   // try/catch/finally 之后再 drain 未吸收的抽象 throw
   if (stmt.handler) {
-    const catchBody = transpileCatchBody(depth + 2, catchOpts);
+    // 抽象 throw 回放块里的 `return` 只是 catch 条件路径的出口：记入
+    // loopExits 后正常路径继续（原生：try 正常完成 + catch 路径 return
+    // 两臂并存）；直接 JS return 会吞掉正常完成臂。
+    const catchHasReturn = finalizerBits(stmt.handler.body as Node).returns;
+    const postCatchOpts: TranspileOptions = catchHasReturn
+      ? { ...catchOpts, returnAsExit: true }
+      : catchOpts;
+    const catchBody = transpileCatchBody(depth + 2, postCatchOpts);
     // Bug 1058：post 序列临时名避开用户标识符（配对：声明 / .length /
     // .reduce 三处同名）
     const postName = internalTmpName(`__post_${markName}`, opts);
@@ -414,12 +421,26 @@ export function emitTryStatement(
         opts.destrTmpSeq ?? { n: 0 },
       );
     }
-    lines.push(
-      catchBody
-        .split("\n")
-        .map((l) => (l ? `${indent(depth + 2)}${l.trimStart()}` : l))
-        .join("\n"),
-    );
+    if (catchHasReturn) {
+      const postRet = internalTmpName(`__ret_${markName}`, opts);
+      lines.push(`${indent(depth + 2)}try {`);
+      lines.push(
+        catchBody
+          .split("\n")
+          .map((l) => (l ? `${indent(depth + 3)}${l.trimStart()}` : l))
+          .join("\n"),
+      );
+      lines.push(`${indent(depth + 2)}} catch (${postRet}) {`);
+      lines.push(`${indent(depth + 3)}$pushLoopExit($catchReturn(${postRet}));`);
+      lines.push(`${indent(depth + 2)}}`);
+    } else {
+      lines.push(
+        catchBody
+          .split("\n")
+          .map((l) => (l ? `${indent(depth + 2)}${l.trimStart()}` : l))
+          .join("\n"),
+      );
+    }
     lines.push(`${indent(depth + 1)}}`);
     lines.push(`${pad}}`);
   } else {

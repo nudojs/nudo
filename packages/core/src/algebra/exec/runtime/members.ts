@@ -48,7 +48,7 @@ import { invalidateLenTerm } from "./containers/tuple-view.ts";
 import { arrayLengthIsNonConfigurable } from "./array-length.ts";
 import { getEvalClass, lookupClassValue, BUILTIN_ERROR_SUPER, fnProtoOf, fnPrototypeSlotOf, isFnProtoAbs, markKnownEmptyInstanceCtor, classSpecOfAbs, type EvalClassSpec } from "../../state/class-registry.ts";
 import { classNameOfValue } from "../../class-mark.ts";
-import { NudoThrow, noBody, throwStrictWrite, clearStaleTermPred, asAbsVal, $lit, litTruth, proxyTargetInnerObj } from "../../state/runtime-state.ts";
+import { NudoThrow, NudoSilentWrite, noBody, throwStrictWrite, clearStaleTermPred, asAbsVal, $lit, litTruth, proxyTargetInnerObj } from "../../state/runtime-state.ts";
 import { $objAccessor, lookupObjAccessor, accessorTable } from "../../accessors.ts";
 // Bug 230：Proxy [[Delete]] 规范不变量的单一实现（S9 落在 builtins/object/
 // descriptor.ts）——delete 运算符路径（$delRes）接线；Reflect.deleteProperty
@@ -1720,8 +1720,17 @@ function delReceiver(o: Abs): Abs {
   return typeof o === "function" ? (hostFnWriteTarget(o as Function) ?? o) : o;
 }
 
-/** `delete o[k]` 表达式值通道（入口同 $delResHost；宿主函数接收者先归一）。 */
-export const $delRes: (o: Abs, _key: Abs) => Abs = (o, key) => $delResHost(delReceiver(o), key);
+/** `delete o[k]` 表达式值通道（入口同 $delResHost；宿主函数接收者先归一）。
+ *  sloppy 源对不可变目标的 delete 原生返回 false（不抛）；写门抛出的
+ *  NudoSilentWrite 在此收口为 false，strict 源的 NudoThrow 仍上抛。 */
+export const $delRes: (o: Abs, _key: Abs) => Abs = (o, key) => {
+  try {
+    return $delResHost(delReceiver(o), key);
+  } catch (e) {
+    if (e instanceof NudoSilentWrite) return boolLit(false);
+    throw e;
+  }
+};
 function delResInner(o: Abs, _key: Abs): Abs {
   const st = extStateOf(o);
   const kvR = litValue(_key);
@@ -1819,8 +1828,17 @@ const $delHost: (o: Abs, key: Abs) => Abs = guardedPrologueEntry(
   delInner,
 );
 
-/** `delete o[k]` 写回通道（入口同 $delHost；宿主函数接收者先归一）。 */
-export const $del: (o: Abs, key: Abs) => Abs = (o, key) => $delHost(delReceiver(o), key);
+/** `delete o[k]` 写回通道（入口同 $delHost；宿主函数接收者先归一）。
+ *  sloppy 源的不可变删除是静默 no-op（写回原接收者）；strict 仍抛。 */
+export const $del: (o: Abs, key: Abs) => Abs = (o, key) => {
+  const receiver = delReceiver(o);
+  try {
+    return $delHost(receiver, key);
+  } catch (e) {
+    if (e instanceof NudoSilentWrite) return receiver;
+    throw e;
+  }
+};
 
 function delInner(o: Abs, key: Abs): Abs {
   // ToPropertyKey：null/undefined/boolean → "null"/"undefined"/"true"
