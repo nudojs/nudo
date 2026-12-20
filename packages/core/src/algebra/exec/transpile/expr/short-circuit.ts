@@ -151,7 +151,12 @@ export function transpileShortCircuitExpr(opts: TranspileOptions, parts: {
   const altEmits: ForkBindingNames[] = [];
   for (const n of parts.altNodes) altEmits.push(collectForkBindingNamesForEmitDetailed([n], opts));
   const alwaysNames = new Set<string>(collectForkBindingNamesForEmit(parts.alwaysNodes, opts));
-  const branchNames = new Set<string>(alwaysNames);
+  // 仅臂内（条件执行的 RHS / 三元分支）可能写的绑定需要 fork 快照/join；
+  // 左侧 always 表达式在快照前已求值并写回（alwaysRebinds），其写不属于
+  // 分支间隔离。此前把 alwaysNames 并入快照集导致测试式自身写的守卫名
+  // （`(m = s.match(re)) && m[1]`）被当作 fork 绑定 ⇒ 臂入口 `$forkArmInit`
+  // 覆盖守卫形参、narrowNullishArmThunks 整体跳过，短路臂丢失赋值即守卫。
+  const branchNames = new Set<string>();
   for (const d of consEmits) for (const id of d.names) branchNames.add(id);
   for (const d of altEmits) for (const id of d.names) branchNames.add(id);
   // 保留臂的类型面窄化已走原地槽（assignment.ts），不再需要额外根重绑名。

@@ -80,6 +80,22 @@ export function ifAssign(v) {
     expect(sigOf(r, "ifAssign")).not.toMatch(/throws/);
   });
 
+  it("短路赋值即守卫：`(m = content.match(re)) && parseInt(m[1])` 真值链零 L2", () => {
+    const r = check(`
+/**
+ * @nudo:contract content contentShape
+ */
+export function shortCircuitAssign(content) {
+  const re = /firefox\\/(\\d+)/;
+  let m;
+  return !!((content && (m = content.match(re)) && parseInt(m[1], 10) >= 31));
+}
+`);
+    expect(l2Count(r, "shortCircuitAssign")).toBe(0);
+    expect(r.summary.errors).toBe(0);
+    expect(sigOf(r, "shortCircuitAssign")).not.toMatch(/throws/);
+  });
+
   it("while 单语句体（非块）赋值守卫：m[1] 直读成员面（Bug 3 口径拆分）", () => {
     // 单语句体（非块）同样进 IIFE 收窄；块体形态见上例。
     // #118 主题（赋值即守卫压掉 m 自身的 null 臂误报）仍由上两例钉住；
