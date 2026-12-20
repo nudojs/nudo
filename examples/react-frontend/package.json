@@ -1,0 +1,20 @@
+{
+  "name": "nudo-react-frontend-example",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "check": "pnpm --dir ../.. run check examples/react-frontend/src",
+    "test": "pnpm --dir ../.. run test:cli examples/react-frontend/src"
+  },
+  "dependencies": {
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@babel/core": "^7.29.0",
+    "@babel/preset-react": "^7.28.5",
+    "@babel/preset-typescript": "^7.28.5",
+    "@types/react": "^19.3.3",
+    "typescript": "^6.0.3"
+  }
+}

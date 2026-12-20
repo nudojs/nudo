@@ -36,6 +36,17 @@
 - `abs-modules-graph.ts`：裸包 JS 入口执行得到 `cjsMain` 且无 named 时，合并声明面的具名成员；执行面优先。
 - 回归：`harvest-package.test.ts`（`export = namespace` 与 `export default` 对照）、`abs-modules-graph.test.ts`（React-like CJS 包装包，named import + 运行结果 `"dts"`）。
 
+## 简易 React 前端切片（2026-12-20）
+
+新增独立示例 `examples/react-frontend/`（React 19 + TSX + Babel classic JSX runtime），用于区分“能直接跑”和“有精确组件签”：
+
+| 配置 | `nudo check examples/react-frontend/src` |
+|---|---|
+| 直接使用真实 `react` + `@types/react`（不加 mock） | exit 0 / 0 errors / 2 warnings；`App`、`Counter` 均为 `unknown-inference`（hooks/JSX 无模型） |
+| 加 `src/react.nudo.js` + `@nudo:mock-module "react"` | exit 0 / 0 errors / 0 warnings；`Counter` 推断 `{ type: "button", props: { type: "button", onClick: () => 1 }, children: [0] }`，`App` 推断嵌套元素树 |
+
+结论：React 运行时/具名导入在 Babel 隐式接入后可运行（不再 missing-export）；但 hooks/JSX 直接分析只能是 unknown warning。按产品边界不把 React 模型内置 core，用一份普通 JS 的 `react.nudo.js` 宿主模型即可获得精确值；后续如需框架语义应走独立适配包/项目侧车。
+
 ## 仍需处理（按阻塞程度）
 
 1. **`.tsx` / `.jsx` 目标准入**：已随 Babel 隐式插件接入：有适用 Babel 配置时允许 `.jsx/.tsx` 目标并扩展模块解析候选；无 Babel 配置时仍按旧边界排除。CLI / service / watch / LSP 已同步使用 Babel-aware 目标准入；`nudo-migrate verify` 在有 Babel 配置时接纳 `.tsx/.jsx`，migrate rewrite（plan/apply）仍有意拒绝 JSX。
