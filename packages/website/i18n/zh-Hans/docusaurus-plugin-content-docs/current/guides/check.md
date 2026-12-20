@@ -107,7 +107,7 @@ onboarding
 | `nudo:contract-drift` | L1 | warning | 固化 `@generated` 段 ≠ 今日重算契约（`nudo health` 亦上浮；不挡 exit） |
 | `nudo:contract-entry-only` | L1 | info | 导出无契约根且无调用点域（仅合成 `entry@`）—— 覆盖缺口，不是门禁失败 |
 | `nudo:contract-setter-only` | L1 | warning | 侧车契约指向只有 setter 的类访问器 —— setter 不是入口（getter 才是），该契约不会被执法；不挡 exit |
-| `nudo:dual-entry` | L1 | info | browser/node 双入口：调用点记录不跨文件 —— 分析只观察一个入口变体 |
+| `nudo:dual-entry` | L1 | info | browser/node 双入口：调用点记录不跨文件 —— 分析只观察一个入口变体。browser 入口可加 `/// @nudo:env web`，node 入口 `/// @nudo:env node`（或项目 `nudo.env`） |
 | `nudo:contract-emit-denied` | L1 | warning | `contract --emit` 目标在 `package.json#nudo.contract.emit` 允许列表之外 —— 跳过写入 |
 | `nudo:contract-multi-declarator` | L1 | warning | `@generated` 段被手工合并成多声明导出 —— 原样保留 |
 | `nudo:contract-not-projectable` | L1 | error | 组装侧车 round-trip 重解析失败 —— 不写任何文件（引擎债） |

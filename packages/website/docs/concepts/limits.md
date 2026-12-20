@@ -32,7 +32,7 @@ Unconstrained entry params display as **`any`**; true **`unknown`** means infere
 | Runtime / native callbacks | No call records → `entry@` fallback |
 | Functions never touched by tests | `entry@` (`any` params) — coverage gap, not inference failure |
 | Nested functions | Not attributed from outer call records (correctness first) |
-| Dual package entrypoints | browser/node records do not cross files. **Now signaled** — analyzing/checking one entry variant emits `nudo:dual-entry` (info; zero false-positives on single-entry packages). Still a ceiling, just no longer silent |
+| Dual package entrypoints | browser/node records do not cross files. **Now signaled** — analyzing/checking one entry variant emits `nudo:dual-entry` (info; zero false-positives on single-entry packages). Its suggestion and `nudo init` (for a `browser` field or `exports` `browser` condition) point at per-entry `/// @nudo:env web` / `/// @nudo:env node` or project `nudo.env`. Still a ceiling, just no longer silent |
 | Dynamic `require` / native | Literal / constant-folded specs resolve; computed specs stay honest `unknown`. Env may type the name; side effects need mocks |
 
 ## Evaluator gaps (summary)

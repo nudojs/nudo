@@ -169,7 +169,7 @@ records do not cross files — analysis observes only the browser entry variant
 
 该包发布 **browser/node 双入口**（package.json `exports` 条件或 `browser` 字段指向与 `main`/`node` 不同的文件），且本次分析跑在其中一个变体上。调用点记录按文件归因：另一入口上的证据**不会**注入到这里。**Info** —— 观察信号，不是门禁失败。单入口包、以及不是入口目标的共享 helper 上**绝不**触发。
 
-**修复：** 分析你实际发布的入口，另一变体 mock 或跳过；不要期望 `--from` 记录跨两个面合并。这仍是天花板 —— 见[边界与非目标](../concepts/limits.md)。
+**修复：** 分析你实际发布的入口，另一变体 mock 或跳过；不要期望 `--from` 记录跨两个面合并。browser 入口文件可加 `/// @nudo:env web`；node 入口文件可加 `/// @nudo:env node`（或在适合整包时设置项目级 `package.json#nudo.env`）。`package.json` 声明 `browser` 字段或 `exports` 含 `browser` 条件且项目未配置 env 时，`nudo init` 会打印该只读配方。这仍是天花板 —— 见[边界与非目标](../concepts/limits.md)。
 
 Context: [调用点发现上限](../concepts/limits.md#调用点发现上限)
 

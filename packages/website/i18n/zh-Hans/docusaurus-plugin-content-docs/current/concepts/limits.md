@@ -33,7 +33,7 @@ description: 边界与非目标 — Nudo 不宣称什么、调用点上限、求
 | 运行时 / 原生回调 | 无调用记录 → `entry@` 回退 |
 | 测试从未触及的函数 | `entry@`（`any` 参数）—— 覆盖缺口，不是推导失败 |
 | 嵌套函数 | 不从外层调用记录归因（正确性优先） |
-| 双入口包 | browser/node 记录不跨文件。**现已上信号** —— 分析/check 其一入口变体时发 `nudo:dual-entry`（info；单入口包零误报）。仍是天花板，只是不再静默 |
+| 双入口包 | browser/node 记录不跨文件。**现已上信号** —— 分析/check 其一入口变体时发 `nudo:dual-entry`（info；单入口包零误报）。其建议文本和 `nudo init`（检测到 `browser` 字段或 `exports` 含 `browser` 条件时）会指向按入口的 `/// @nudo:env web` / `/// @nudo:env node` 或项目级 `nudo.env`。仍是天花板，只是不再静默 |
 | 动态 `require` / 原生 | 字面量 / 常量折叠子集已解析；计算说明符诚实 `unknown`。Env 可为名称提供类型；副作用需要 mock |
 
 ## 求值器缺口（摘要）

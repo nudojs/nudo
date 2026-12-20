@@ -123,7 +123,7 @@ npx nudojs check src/
 | 流机器回调（Transform 内部） | `data` / `error` 事件由机器驱动（见[边界](../concepts/limits.md)） | mock 你依赖的载荷 |
 | 动态 `require` / 计算模块图 | 模块图不静态 | `@nudo:mock-module` 或路径 `/// @nudo:env` |
 | 原生 addon / binding | 不会被求值 | mock 该 binding 面 |
-| 浏览器/Node 双入口变体 | 调用点记录不跨文件 | mock 另一入口，或两侧分开分析 |
+| 浏览器/Node 双入口变体 | 调用点记录不跨文件 | 加 `/// @nudo:env web`（browser 入口）/ `/// @nudo:env node`（node 入口）或项目 `nudo.env`；mock 另一入口，或两侧分开分析 |
 | 签名级 `any` 叶（`util.format`、`util.inspect`、`util.types.isDate`、`assert.*`） | 已解析，但 format 仍含 `any` | 接受该叶，或 mock 换更紧的面 |
 
 ## 下一步

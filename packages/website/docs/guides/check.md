@@ -107,7 +107,7 @@ The `onboarding` block is printed only when the whole run is pristine — zero `
 | `nudo:contract-drift` | L1 | warning | Persisted `@generated` segment ≠ today's recomputed contract (also surfaced by `nudo health`; does not gate exit) |
 | `nudo:contract-entry-only` | L1 | info | Export has no contract root and no call-site domain (only synthesized `entry@`) — coverage gap, not a gate failure |
 | `nudo:contract-setter-only` | L1 | warning | A sidecar contract targets a setter-only class accessor — setters are not entries (a getter is), so the contract is not enforced; does not gate exit |
-| `nudo:dual-entry` | L1 | info | Browser/node dual entrypoints: call-site records do not cross files — analysis observes only one entry variant |
+| `nudo:dual-entry` | L1 | info | Browser/node dual entrypoints: call-site records do not cross files — analysis observes only one entry variant. Browser entries can add `/// @nudo:env web`, node entries `/// @nudo:env node` (or project `nudo.env`) |
 | `nudo:contract-emit-denied` | L1 | warning | `contract --emit` target outside the `package.json#nudo.contract.emit` allowlist — write skipped |
 | `nudo:contract-multi-declarator` | L1 | warning | `@generated` section hand-merged into one multi-declarator export — kept verbatim |
 | `nudo:contract-not-projectable` | L1 | error | Assembled sidecar failed round-trip re-parse — nothing written (engine debt) |

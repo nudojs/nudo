@@ -152,7 +152,7 @@ Still **recommended** for handwritten mock (aligned with `docs/design/limitation
 - Native bindings (`child_process.spawn`, native addons) — env may hold a signature, not side effects
 - Dynamic `require` / computed module graphs (literal / constant-folded specs resolve; the rest stay honest `unknown`)
 - Stream machine callbacks (Node Transform internals driven by the runtime)
-- Dual-entry browser/node variants — call-site records do not cross files
+- Dual-entry browser/node variants — call-site records do not cross files; add `/// @nudo:env web` / `/// @nudo:env node` (or project `nudo.env`) for the entry's host globals
 - Functions with **no call-site usage** — `entry@` fallback is an honest observation with **unconstrained `any`** params; entry may-throw on that surface is still L2 (`nudo:entry-may-throw`), not a free pass.
 
 See also [Language Semantics — mock boundary](../concepts/semantics.md#mock-boundary-still-recommended).
