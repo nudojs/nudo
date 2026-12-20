@@ -18,7 +18,7 @@
  */
 import type { Abs } from "../../../abs.ts";
 import { abs, confJoin, litValue, str, strLit, unknown, isAbsLike } from "../../../abs.ts";
-import { termEquals } from "../../../term.ts";
+import { termEquals, type Term } from "../../../term.ts";
 import { type Pred } from "../../../pred.ts";
 import { conjAtoms } from "../../../conj.ts";
 import { numericBounds } from "../../../arithmetic/bounds.ts";
@@ -69,6 +69,7 @@ import { widenTupleToArr } from "./arr-make.ts";
 import {
   invalidateLenTerm,
   lenTermOf,
+  provableLengthMin,
   tupleElementAt,
   tupleElementDomain,
   tupleView,
@@ -76,10 +77,36 @@ import {
 import { $set, $get } from "./member.ts";
 import { symbolSlotKeyOf } from "./symbol-slot.ts";
 
+/** `.int()` 整性谓词的原子形态：`eq((t % 1), 0)`（与 constraint.ts 同源）。 */
+function isIntModOnePred(p: Pred, t: Term): boolean {
+  if (p.op !== "eq") return false;
+  const zero = (x: Term): boolean => x.op === "lit" && x.value === 0;
+  const modOne = (x: Term): boolean =>
+    x.op === "app" &&
+    x.fn === "%" &&
+    x.args.length === 2 &&
+    termEquals(x.args[0]!, t) &&
+    x.args[1]!.op === "lit" &&
+    x.args[1]!.value === 1;
+  return (modOne(p.a) && zero(p.b)) || (modOne(p.b) && zero(p.a));
+}
+
+/** 下标可证为整数：整数 numeric literal，或自身 / Φ 带 `.int()` 整性谓词
+ * （`eq(t % 1, 0)`，与 `constraint.ts::intPredOnTerm` 同一编码）。 */
+function isProvablyIntegerIndex(i: Abs): boolean {
+  const t = i.term;
+  if (!t) return false;
+  if (t.op === "lit") return typeof t.value === "number" && Number.isInteger(t.value);
+  if (i.pred && conjAtoms(i.pred).some((p) => isIntModOnePred(p, t))) return true;
+  return conjAtoms(currentExecPhi()).some((p) => isIntModOnePred(p, t));
+}
+
 /**
- * 抽象 arr 下标读的**界内证明**：`i ≥ 0` 且 `i < len(a)`。
+ * 抽象 arr 下标读的**界内证明**：`i` 可证为整数且 `i ≥ 0` 且 `i < len(a)`。
  *
  * 事实来自既有通道，不引入第二套表示：
+ * - 整性：下标 term 为整数 literal，或自身 pred / Φ 含 `.int()` 整性谓词
+ *   （非整数下标 `0.5` / NaN 不是数组下标属性，读原生为 undefined）；
  * - 下界：`numericBounds(i, Φ)`（i 自身 pred ∪ Φ 数值界）证 `lo ≥ 0`
  *   （严格 `i > 0` 亦蕴含 `≥ 0`）；
  * - 上界：`i.pred` / Φ 的合取原子里有 `lt(i, len)` 或 `gt(len, i)`，其
@@ -89,11 +116,16 @@ import { symbolSlotKeyOf } from "./symbol-slot.ts";
  * 只认直系 lt / gt：补集（`¬(i ≥ len)`）含 NaN 可能，不作证据。
  * 就地变异后旧事实自动失效——`lenTermOf` 的 memo 被 invalidateLenTerm
  * 清除，新读得到新项，与守卫里的旧项对不上。
+ *
+ * 常量下标（`xs[0]`）走同类长度下界证明（`provableLengthMin`）：Φ 证得
+ * `len > idx` 时元素必在，否则仍并入 OOB marker。
  */
 function indexProvablyInBounds(a: Abs, i: Abs): boolean {
   if (isDomainShared(a)) return false;
   const it = i.term;
   if (!it || it.op === "lit") return false;
+  // 非整数下标（0.5 / NaN / Infinity）不是数组下标属性 ⇒ 读 undefined，不得折元素域
+  if (!isProvablyIntegerIndex(i)) return false;
   const lb = numericBounds(i, currentExecPhi());
   if (!lb?.lo || lb.lo.value < 0) return false;
   const lenTerm = lenTermOf(a);
@@ -269,9 +301,12 @@ export function $idx(
     }
     // 具体下标同样可能越界（arr 无已知长度/可为空）：元素域 ∪ OOB
     // marker，不再假精确成元素域（`xs[0]` 读空数组得 undefined）。
+    // 但守卫证得长度 > idx（同一长度项 + Φ，如 `if (xs.length > 0) xs[0]`）
+    // 时元素必在——常量下标参与界内证明，不再无谓并入 undefined。
     // #175：下标读的元素投影是域分发（xs[0]/xs[1] 同一 element Abs、
     // 不同具体值）——标记后 abstractLen 不 memo 共享 len#N。
     const element = markDomainShared(a.shape.element);
+    if (provableLengthMin(a) > idx) return element;
     return markDomainShared(joinArrIndexRead(element));
   }
   // TypedArray brand：元素域 = 元素 prim ∪ undefined（长度未建模，下标可能

@@ -188,8 +188,8 @@ vitest 只跑改动相关的既有测试文件且经全局锁串行（`flock /tm
   `ArrayBuffer.slice`）；RegExp 品牌的 `exec` 元素 `unknown`；`globalThis` 未在 `exec/capabilities.ts` 建模；
   `format.ts` 没有构造签名渲染（`new (…) => T` 与调用签名同显示，行为已区分）；`typeof parseInt` 类函数值仍是 `any`。
   Route A 下默认分析在解析期剥除 TS 形参注解（无约束入口显示 `any`），不属此列。
-- 假绿一条：纯 `Iterator<T>`（没有 `[Symbol.iterator]`）被 spread 时原生抛 TypeError，引擎给 `T[]` 且
-  不记——该写法在 TS 下本就不可 spread，但引擎不该替它背书。
+- 已收口（2026-12-20）：纯 `Iterator<T>` / `AsyncIterator<T>` 不保证 `[Symbol.iterator]`，映射的
+  `@@iterator` 槽为可选 ⇒ spread / for-of 保留 `T[]` 元素域但记 may TypeError（不再假绿）。
 - 入口域：计算键对象方法（`[k](x) {}`）仍 `nudo:opaque-result`。
 - 守卫：用户类型谓词只收模块顶层声明（`predicates-typeguard.ts` 按源码重解析后只走 `program.body`），
   函数体内嵌套的 `function isNum(v): v is number` 不参与收窄 ⇒ 调用它之后的成员访问仍记 L2

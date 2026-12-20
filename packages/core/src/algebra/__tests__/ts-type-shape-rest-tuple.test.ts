@@ -192,7 +192,7 @@ describe("注解面的协议成员与构造签名", () => {
     const slots = (mapped as unknown as { shape: { slots: Record<string, unknown> } }).shape.slots;
     expect(Object.keys(slots)).toEqual(["@@iterator"]);
     expect(shaped("{ [Symbol.iterator](): Iterator<number> }")).toBe(
-      '{ "@@iterator": () => { next: () => ?, "@@iterator": () => …cycle } }',
+      '{ "@@iterator": () => { next: () => ?, "@@iterator"?: () => …cycle } }',
     );
     expect(elementDomain("{ [Symbol.iterator](): Iterator<number> }")).toBe("number");
     expect(elementDomain("{ [Symbol.asyncIterator](): AsyncIterator<string> }")).toBe("string");

@@ -126,24 +126,41 @@ function normalizedLenAtoms(lenTerm: Term, phi: Phi): Pred[] {
   return out;
 }
 
-/** rest 元组的长度界（Φ 守卫 ∪ 自身 pred）：min = 确定存在的最小长度，max = 确定缺席的最小下标 */
-function restLenBounds(a: Abs, s: TupleShape): { min: number; max: number | undefined } {
-  const n = s.elements.length;
+/** 长度项在 Φ 中的整数界（rest 元组 / arr 下标界共用）。 */
+function lenBoundsOf(a: Abs): { min: number | undefined; max: number | undefined } {
   const lenAbs = tupleLenAbs(a);
   const lenTerm = lenAbs.term!;
   const atoms = normalizedLenAtoms(lenTerm, currentExecPhi());
   const b = numericBounds(lenAbs, atoms.length > 0 ? and(...atoms) : { op: "true" });
-  let min = n;
+  let min: number | undefined;
   let max: number | undefined;
   if (b?.lo && Number.isFinite(b.lo.value)) {
-    min = Math.max(n, b.lo.strict ? Math.floor(b.lo.value) + 1 : Math.ceil(b.lo.value));
+    min = b.lo.strict ? Math.floor(b.lo.value) + 1 : Math.ceil(b.lo.value);
   }
   // 上界 → 最大可能长度（整数域）：len ≤ v ⇒ floor(v)；len < v ⇒ ceil(v) − 1
   if (b?.hi && Number.isFinite(b.hi.value)) {
     max = b.hi.strict ? Math.ceil(b.hi.value) - 1 : Math.floor(b.hi.value);
   }
+  return { min, max };
+}
+
+/** rest 元组的长度界（Φ 守卫 ∪ 自身 pred）：min = 确定存在的最小长度，max = 确定缺席的最小下标 */
+function restLenBounds(a: Abs, s: TupleShape): { min: number; max: number | undefined } {
+  const n = s.elements.length;
+  const { min: lower, max: upper } = lenBoundsOf(a);
+  let min = n;
+  if (lower !== undefined) min = Math.max(n, lower);
+  let max = upper;
   if (max !== undefined && max < n) max = n;
   return { min, max };
+}
+
+/** 接收者长度的可证下界（整数，0 表示无证据）：与 `.length` 读同源的
+ * 长度项 + 当前 Φ。域共享接收者（跨读不保证同值）不信任缓存长度项。 */
+export function provableLengthMin(a: Abs): number {
+  if (isDomainShared(a)) return 0;
+  const lower = lenBoundsOf(a).min;
+  return lower !== undefined && lower > 0 ? lower : 0;
 }
 
 /** tuple 形状的读面视图（非 tuple → undefined）。定长元组不做 Φ 推理。 */

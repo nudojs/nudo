@@ -25,6 +25,7 @@ import { numericBounds } from "../arithmetic.ts";
 
 const SIDECAR = `
 export const num = number();
+export const int = number().int();
 export const ge3 = number().ge(3);
 export const ge2 = number().ge(2);
 export const nonNeg = number().ge(0);
@@ -146,22 +147,25 @@ function h(x, y) { if (!(x >= 1 && (y = y - 10) > -999)) { return 3; } else { re
 });
 
 /**
- * arr 符号下标读的界内证明：`i ≥ 0 ∧ i < xs.length` 同时可得时读元素域
- * （TS `noUncheckedIndexedAccess off` 的 `xs[i]: T` 口径），不再并入 OOB
- * undefined marker；缺任一事实保持旧行为（`element ∪ marker`）。
+ * arr 符号下标读的界内证明：下标可证为整数且 `i ≥ 0 ∧ i < xs.length` 同时
+ * 可得时读元素域（TS `noUncheckedIndexedAccess off` 的 `xs[i]: T` 口径），
+ * 不再并入 OOB undefined marker；缺任一事实保持旧行为（`element ∪ marker`）。
  *
- * 两个事实的来源必须是既有通道：下界经 `numericBounds`（i 自身 pred ∪ Φ），
- * 上界经 Φ / i.pred 里与 `.length` 读**同源**的长度项（`lenTermOf`）。
- * 就地变异后旧长度项被作废 ⇒ 事实对不上 ⇒ 回落 OOB。
+ * 事实来源必须是既有通道：整性来自整数 literal / `.int()` 谓词，下界经
+ * `numericBounds`（i 自身 pred ∪ Φ），上界经 Φ / i.pred 里与 `.length` 读
+ * **同源**的长度项（`lenTermOf`）。常量下标 `xs[0]` 用同一长度下界证明
+ * （`len > idx`）。就地变异后旧长度项被作废 ⇒ 事实对不上 ⇒ 回落 OOB。
  */
-describe("arr 符号下标读：界内守卫（i≥0 ∧ i<xs.length）不报假 may-throw", () => {
+describe("arr 符号下标读：整数界内守卫与常量下标证明", () => {
   const F = "/t/arr-index-inbounds.js";
-  const IMP = `/// @nudo:import { num, strArr } from "./issue185.nudo.js"\n`;
+  const IMP = `/// @nudo:import { num, int, strArr } from "./issue185.nudo.js"\n`;
   const check = (src: string) => checkSource(F, IMP + src, pTrue, opts);
-  const fn = (name: string, body: string) =>
-    `/**\n * @nudo:contract xs strArr\n * @nudo:contract i num\n */\nexport function ${name}(xs, i) { ${body} }\n`;
+  const fn = (name: string, body: string, iContract = "int") =>
+    `/**\n * @nudo:contract xs strArr\n * @nudo:contract i ${iContract}\n */\nexport function ${name}(xs, i) { ${body} }\n`;
+  const xsFn = (name: string, body: string) =>
+    `/**\n * @nudo:contract xs strArr\n */\nexport function ${name}(xs) { ${body} }\n`;
 
-  it("合取守卫 g：xs[i].length 折元素域 number，零 entry-may-throw", () => {
+  it("合取守卫 g：整数下标 xs[i].length 折元素域 number，零 entry-may-throw", () => {
     const r = check(fn("g", "if (i >= 0 && i < xs.length) return xs[i].length; return 0;"));
     expect(l2Count(r)).toBe(0);
     expect(sigOf(r, "g")).toBe("number | 0");
@@ -177,6 +181,16 @@ describe("arr 符号下标读：界内守卫（i≥0 ∧ i<xs.length）不报假
     const r = check(fn("n", "if (i >= 0) { if (i < xs.length) return xs[i].length; } return 0;"));
     expect(l2Count(r)).toBe(0);
     expect(sigOf(r, "n")).toBe("0 | number");
+  });
+
+  it("非整数下标可能（仅 number 契约）：保留 undefined 臂，不折精确元素域", () => {
+    // 0.5 / NaN 不是数组下标属性，原生读 undefined；无 .int() 证据时不得
+    // 凭 i >= 0 ∧ i < length 就折成精确元素域（假绿）。
+    const r = check(
+      fn("gfrac", "if (i >= 0 && i < xs.length) return xs[i].length; return 0;", "num"),
+    );
+    expect(l2Count(r, "gfrac")).toBe(0);
+    expect(sigOf(r, "gfrac")).toBe("number | undefined | 0");
   });
 
   it("单守卫 i < xs.length：负下标仍进 undefined 臂（marker 按 #98 抑制 may-throw）", () => {
@@ -223,5 +237,38 @@ describe("arr 符号下标读：界内守卫（i≥0 ∧ i<xs.length）不报假
     expect(l2Count(r, "gl")).toBe(0);
     expect(l2Count(r, "gw")).toBe(0);
     expect(l2Count(r, "gd")).toBe(1);
+  });
+
+  it("常量下标：长度守卫证得 len > idx 时取元素域（零 undefined / may-throw）", () => {
+    const r = check(
+      [
+        xsFn("c0", "if (xs.length > 0) return xs[0].length; return 0;"),
+        xsFn("c1", "if (xs.length >= 2) return xs[1].length; return 0;"),
+        xsFn("ceq", "if (xs.length === 1) return xs[0].length; return 0;"),
+      ].join(""),
+    );
+    expect(l2Count(r)).toBe(0);
+    expect(sigOf(r, "c0")).toBe("number | 0");
+    expect(sigOf(r, "c1")).toBe("number | 0");
+    expect(sigOf(r, "ceq")).toBe("number | 0");
+  });
+
+  it("常量下标无守卫或守卫后变异：仍保留 undefined 臂", () => {
+    const r = check(
+      [
+        xsFn("cnone", "return xs[0].length;"),
+        xsFn("cpush", `if (xs.length > 0) { xs.push("x"); return xs[0].length; } return 0;`),
+        xsFn("clen", `if (xs.length > 0) { xs.length = 0; return xs[0].length; } return 0;`),
+        xsFn("cdele", `if (xs.length > 0) { delete xs[0]; return xs[0].length; } return 0;`),
+      ].join(""),
+    );
+    expect(sigOf(r, "cnone")).toBe("number | undefined");
+    expect(sigOf(r, "cpush")).toContain("undefined");
+    expect(sigOf(r, "clen")).toBe("number | undefined | 0");
+    expect(sigOf(r, "cdele")).toBe("number | undefined | 0 throws TypeError");
+    expect(l2Count(r, "cnone")).toBe(0);
+    expect(l2Count(r, "cpush")).toBe(0);
+    expect(l2Count(r, "clen")).toBe(0);
+    expect(l2Count(r, "cdele")).toBe(1);
   });
 });

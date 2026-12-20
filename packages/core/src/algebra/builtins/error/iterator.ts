@@ -1565,7 +1565,14 @@ export function abstractSeqElementOf(a: Abs): Abs | undefined {
  * （解构假抛）、dts 发 `IterableIterator<unknown>`。现在按「单代表元素域」
  * 登记（abstractSeqElemTables + facets.genElements），长度语义不变。
  */
-export function abstractSeqIteratorAbs(el: Abs): Abs {
+export type SeqIteratorAbsOptions = {
+  /** 同步 `@@iterator` 槽：required（默认，必有）/ optional（可能缺）/ absent */
+  syncIterator?: "required" | "optional" | "absent";
+  /** 异步 `@@asyncIterator` 槽：默认 absent */
+  asyncIterator?: "required" | "optional" | "absent";
+};
+
+export function abstractSeqIteratorAbs(el: Abs, opts?: SeqIteratorAbsOptions): Abs {
   const next = absFunction(
     [],
     {
@@ -1586,10 +1593,24 @@ export function abstractSeqIteratorAbs(el: Abs): Abs {
     },
     { ctor: false },
   );
-  const slots: Record<string, { value: Abs }> = {
+  const syncMode = opts?.syncIterator ?? "required";
+  const asyncMode = opts?.asyncIterator ?? "absent";
+  const placeholder = (): Abs => absFunction([], { body: noBody }, { ctor: false });
+  const slots: Record<string, { value: Abs; optional?: boolean }> = {
     next: { value: next },
-    "@@iterator": { value: absFunction([], { body: noBody }, { ctor: false }) },
   };
+  if (syncMode !== "absent") {
+    slots["@@iterator"] = {
+      value: placeholder(),
+      ...(syncMode === "optional" ? { optional: true } : {}),
+    };
+  }
+  if (asyncMode !== "absent") {
+    slots["@@asyncIterator"] = {
+      value: placeholder(),
+      ...(asyncMode === "optional" ? { optional: true } : {}),
+    };
+  }
   const iter = abs(
     {
       k: "obj",
@@ -1599,10 +1620,18 @@ export function abstractSeqIteratorAbs(el: Abs): Abs {
     undefined,
     "partial",
   );
-  // Bug 314：同 collectionIteratorAbs——@@iterator 返自身
-  setSlot(slots, "@@iterator", { value: selfIteratorFn(iter) });
+  // Bug 314：同 collectionIteratorAbs——@@iterator 返自身；异步迭代协议同理。
+  const setProtocol = (key: string, mode: "required" | "optional" | "absent"): void => {
+    if (mode === "absent") return;
+    setSlot(slots, key, {
+      value: selfIteratorFn(iter),
+      ...(mode === "optional" ? { optional: true } : {}),
+    });
+    setPropFlags(iter, key, { enumerable: false });
+  };
+  setProtocol("@@iterator", syncMode);
+  setProtocol("@@asyncIterator", asyncMode);
   setPropFlags(iter, "next", { enumerable: false });
-  setPropFlags(iter, "@@iterator", { enumerable: false });
   // BUG-364：元素域代表（消费面 `$elems` 读本表；长度仍未知，见上）。
   setAbstractSeqElement(iter, el);
   // dts 的 `IterableIterator<T>` 元素域真值源（facets.genElements）。
