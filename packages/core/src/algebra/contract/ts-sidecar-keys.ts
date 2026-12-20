@@ -19,8 +19,6 @@ export const TS_SIDECAR_KEY = {
   returnTypeNode: "nudoReturnTypeNode",
   typeArguments: "nudoTypeArguments",
   typeArgumentNodes: "nudoTypeArgumentNodes",
-  /** TS 形参 `x?: T` 的可选语法位（不是类型域；Route A 仍忽略注解类型） */
-  optional: "nudoOptional",
 } as const;
 
 /** 全部旁路键名（深拷贝 / 遍历搬运用；顺序即写入面的声明顺序）。 */
@@ -31,7 +29,6 @@ export const TS_SIDECAR_KEYS: readonly string[] = Object.freeze([
   TS_SIDECAR_KEY.returnTypeNode,
   TS_SIDECAR_KEY.typeArguments,
   TS_SIDECAR_KEY.typeArgumentNodes,
-  TS_SIDECAR_KEY.optional,
 ]);
 
 /**

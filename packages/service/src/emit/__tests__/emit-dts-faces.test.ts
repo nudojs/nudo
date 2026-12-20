@@ -346,12 +346,12 @@ describe("dts 成员名键的可选槽保真", () => {
 });
 
 // ---------------------------------------------------------------------------
-// Route A：TS 可选形参语法位进入 dts 产物面；JS 默认值仍可选
+// Route A：TS 可选形参注解不产生可省性；JS 默认值仍进 dts 产物面
 // ---------------------------------------------------------------------------
-describe("Route A：TS 可选形参语法位保留（JS 默认值仍可选）", () => {
+describe("Route A：TS 可选形参注解被剥除（JS 默认值仍可选）", () => {
 /**
- * Route A：默认分析剥除 TS 类型注解，但 `b?: string` 的 `?` 是可选语法位，
- * 进入 `FormalParam.optional` 与 dts 产物面（类型域仍按 Route A 忽略）。
+ * Route A：默认分析剥除全部 TS 类型注解，`.ts` 形参的 `?` 不再进入
+ * `FormalParam.optional`——与剥除注解的 `.js` 同语义（`b?: string` ⇒ 必填）。
  * JS 默认值初始化式仍是可省性证据：`b = 2` ⇒ `b` 可选，dts 印 `b?: number`。
  */
 
@@ -370,11 +370,11 @@ function formalsOf(name: string): Array<[string, boolean | undefined]> {
   return (fn.formals ?? []).map((f) => [f.kind, f.optional]);
 }
 
-  it("Route A：TS `?` 置可选（f 的 b 可选、dts 印 `b?:`）；JS 默认值仍置可选（g 的 b 可选、dts 印 `b?:`）", () => {
+  it("Route A：TS `?` 不置可选（f 的 b 必填、dts 无 `?`）；JS 默认值仍置可选（g 的 b 可选、dts 印 `b?:`）", () => {
   {
     expect(formalsOf("f")).toEqual([
       ["id", false],
-      ["id", true],
+      ["id", false],
     ]);
     expect(formalsOf("g")).toEqual([
       ["id", false],
@@ -385,7 +385,8 @@ function formalsOf(name: string): Array<[string, boolean | undefined]> {
     const result = analyzeFile("/test/optional-param.ts", SRC);
     const f = result.functions.find((x) => x.name === "f")!;
     const fLines = projectFunctionDts(f, undefined, dtsModuleSurface(SRC)).lines.join("\n");
-    expect(fLines).toMatch(/f\(a: unknown, b\?: unknown\)/);
+    expect(fLines).toMatch(/f\(a: unknown, b: unknown\)/);
+    expect(fLines).not.toMatch(/b\?: string/);
     const g = result.functions.find((x) => x.name === "g")!;
     const gLines = projectFunctionDts(g, undefined, dtsModuleSurface(SRC)).lines.join("\n");
     expect(gLines).toMatch(/g\(a: unknown, b\?: number\)/);

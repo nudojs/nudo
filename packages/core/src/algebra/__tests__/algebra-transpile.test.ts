@@ -1649,7 +1649,7 @@ function check(src: string, file: string) {
 }
 
 
-  it("JSDoc @param {number} [x] ⇒ h() 不报元数错；JSDoc @param {string} [y=\"a\"] ⇒ 带默认值的方括号形态也算可选；TS x?: number 可选语法位 ⇒ h() 不报元数错；TS export function h(x?: number) 同样可选；负控制：必需形参少传实参仍然报元数错；负控制：JSDoc 的非方括号 @param 是必填 ⇒ 仍报元数错", () => {
+  it("JSDoc @param {number} [x] ⇒ h() 不报元数错；JSDoc @param {string} [y=\"a\"] ⇒ 带默认值的方括号形态也算可选；TS x?: number 注解默认忽略 ⇒ 与剥离 JS 同口径报元数错；TS export function h(x?: number) 同样报（注解不再提供可选位）；负控制：必需形参少传实参仍然报元数错；负控制：JSDoc 的非方括号 @param 是必填 ⇒ 仍报元数错", () => {
   {
   resetEngineCaches();
   takeRefineDiags();
@@ -1692,7 +1692,7 @@ export function caller() { return h(); }
 `,
       "/t/ts-optional.ts",
     );
-    expect(argCountIssues(r)).toBe(0);
+    expect(argCountIssues(r)).toBe(1);
   }
   {
   resetEngineCaches();
@@ -1706,7 +1706,7 @@ export function caller() { return h(); }
 `,
       "/t/ts-optional-export.ts",
     );
-    expect(argCountIssues(r)).toBe(0);
+    expect(argCountIssues(r)).toBe(1);
   }
   {
   resetEngineCaches();

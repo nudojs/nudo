@@ -34,22 +34,21 @@
 |---|---|---|---|---|---|
 | `p-limit` 整仓 | exit 0；0 error / 6 warning / 11 info；10 fn / 6 files；`budgetTruncated: true`，degraded 1（benchmark `using`） | `index.js` exit 0（4 synthetic cases；不再有 `activeCount` 崩溃） | `index.js` exit 0 | `index.js` exit 0（JS → nudo 通道，有效性闸门开启） | 闭包通过；默认 check 剩 2 条真实 `entry-may-throw`（访问可能为 `null` 的 `concurrency`，TypeError） |
 | `debug` 整仓 | exit 0；0 error / 16 warning / 14 info；14 fn / 7 files；degraded 2 | `src/browser.js` exit 0（0 error） | `src/browser.js` exit 0（browser 变体） | `src/browser.js` exit 0（`formatArgs.args` / `save.namespaces` 诚实 unknown note） | 闭包通过；默认 check 仍有 6 条 L2 `entry-may-throw`；`useColors` `m[1]` 仍报 `unknown-recv`，属精度缺口而非引擎崩溃 |
-| `ms` 整仓 / `src/index.ts` | 整仓 exit 0；0 error / 4 warning / 2 info；7 fn / 8 files | `src/index.ts` exit 0（10 cases） | `src/index.ts` exit 0（7 entries） | `src/index.ts` exit 0（`dtsAuthority: tsc`） | 全链路通过；Route A 保留 TS `x?: T` 可选语法位后，`format(value, options?)` 的假 `arg-count` 清零 |
-| `yargs` `lib/` / `lib/yargs-factory.ts` | `lib/` exit 1：1 error 仅 `nudo:module-throw`（Deno 平台 shim，138 warning / 250 info / 193 fn）；`yargs-factory.ts` exit 0（0 error / 56 warning / 134 info / 87 fn） | `lib/yargs-factory.ts` exit 0（86 cases；动态键 `[k]` 为 `nudo:unnamed-entry` info） | `lib/yargs-factory.ts` exit 0（86 entries） | `lib/yargs-factory.ts` exit 0（`dtsAuthority: tsc`；裸 `return;` 不再崩） | 递归 / 投影 / 可选参阻塞已修；仅剩无 Deno 运行时与构建产物范围提示 |
+| `ms` 整仓 / `src/index.ts` | 整仓 exit 1：123 error 全为 `nudo:arg-count`；单文件 `src/index.ts` exit 0（4 warning / 2 info / 7 fn） | `src/index.ts` exit 0（10 cases） | `src/index.ts` exit 0（7 entries） | `src/index.ts` exit 0（`dtsAuthority: tsc`） | 引擎路径通过；整仓红是 Route A 忽略 TS `x?: T` 的既定产品边界 |
+| `yargs` `lib/` / `lib/yargs-factory.ts` | `lib/` exit 1：28 error = 27 `nudo:arg-count` + 1 `nudo:module-throw`（Deno 平台 shim）；`yargs-factory.ts` 20 error 全为 `arg-count`（56 warning / 134 info / 87 fn） | `lib/yargs-factory.ts` exit 0（86 cases；动态键 `[k]` 为 `nudo:unnamed-entry` info） | `lib/yargs-factory.ts` exit 0（86 entries） | `lib/yargs-factory.ts` exit 0（`dtsAuthority: tsc`；裸 `return;` 不再崩） | 递归 / 投影阻塞已修；剩余红为 Route A 可选参 + 无 Deno 运行时；整仓含 `build/` 输出与测试语料，check 需按源码范围或配置排除构建目录 |
 | `yocto-queue` 整仓 | exit 0；0 error / 0 warning / 7 info；8 fn / 3 files | `index.js` exit 0 | `index.js` exit 0 | `index.js` exit 0 | 创建 / 消费 / 迭代路径平稳；无引擎阻塞 |
 | `examples/react-frontend` | exit 0；0 error / 0 warning / 2 info；2 fn / 3 files | `App.tsx` / `Counter.tsx` exit 0 | exit 0 | exit 0（`dtsAuthority: tsc`） | Babel 配置 + 项目侧 `react.nudo.js` 宿主模型可闭环 |
 | `monaco-react` 源码 | exit 1；无 Babel 配置时 `.tsx` 不在目标集，`.ts` barrel 引 `.tsx` 报 `module-missing` | 未跑 | 未跑 | 未跑 | 该克隆无 `dist/` 且无 Babel 配置；前置切片对发布产物的结果保留在 React 计划中，不把源码树缺配置误判为引擎回归 |
 
 ### 残余分类（不是本轮引擎阻塞）
 
-1. **Route A TS 可选形参与类型域**：`x?: T` 的**可选语法位**现已保留（调用点少传不再报 `nudo:arg-count`，`ms` 123 条 / `yargs/lib` 27 条假红已清零）；`T` 的类型注解域仍按 Route A 忽略（入口仍为 `any`，见 `limitations.md` §1.4.1）。
+1. **Route A TS 可选形参**：`x?: T` 的可选性被明确忽略，`ms` 123 条 / `yargs/lib` 27 条 `nudo:arg-count` 是同一政策结果。要支持必须改 Route A 契约与既有钉住测试，当前不静默改语义；见 `limitations.md` §1.4.1。
 2. **构建产物与环境**：`yargs` 新克隆未 `npm run compile` 前，入口引用 `build/` 会报 `module-missing`；编译后 `build/` 不在默认排除目录（仅 `node_modules` / `dist` / `coverage`），整仓 check 应限定 `lib/` 或用 `analysis.exclude`。`deno.ts` / Deno shim 在 Node 下报 `module-throw`，属运行时环境边界。`debug` browser 的 `window` / `localStorage` 与 `yargs` 的 Node/Deno 双入口同理；`p-limit` 的 `queueMicrotask` capability-denied、`AbortSignal` builtin-unknown、benchmark `using` unsupported 也属诚实边界。
 3. **React / JSX**：`.tsx` 目标准入与 JSX lowering 依赖项目 Babel 配置；hooks / JSX 返回值仍由项目侧宿主模型或独立适配层提供，core 不内置 React 模型。
 4. **既有 soundness 延迟**：fork 臂动态被调写词法绑定 fail-closed、生成器非绑定副作用时间轴（CPS）未做、Phase 4 `cellPrototype` flag 默认关闭；详见 `limitations.md` 与 `store-passing-evaluation.md`。
 
-## 后续：2026-12-20 三项产品面收口
+## 后续：2026-12-20 产品面收口
 
-- **Route A 可选形参语法位**：`strip-types` 把 `x?: T` 的 `?` 以非枚举旁路保留，`formalParamsFromNodes` 无论是否保留注解都把该位写入 `optional`；`ms` / `yargs` 的 `arg-count` 假红清零，`x?: T` 与剥除注解 `.js` 的入口类型域仍同为 `any`。
 - **sloppy CJS 函数 `this`**：`run.ts` 把源级 strictness 传入 transpile；函数声明 / 表达式 / 对象方法按「外层 strict ∨ 自身 `"use strict"`」计算 strictness，类方法恒 strict；`$rawThis(this, strict)` 对 sloppy 的 globalThis / nullish 绑定返回开放宿主 `unknown`（不折 undefined），sloppy 函数自身声明 `"use strict"` 时宿主包装补 strict 前缀。CJS 入口 `this.x` 不再假报 `entry-may-throw`。
 - **`nudo test --json` 多文件信封**：单文件仍裸 `CaseJson`；多文件 / 目录输出 `CaseJsonMulti`（`kind:"multi"`、聚合 `summary`、逐文件 `reports[]`、顶层 `pathErrors[]` / `targetErrors[]`），`ok` 与 exit 同源；新增 `serializeCaseJsonMulti` 与 CLI e2e 覆盖。
 
