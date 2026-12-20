@@ -240,6 +240,10 @@ function sigChildren(a: Abs): Abs[] {
 export function harvestEnvWithinDiskBudget(env: HarvestedEnv): boolean {
   const memo = new Map<Abs, number>();
   const visiting = new Set<Abs>();
+  // 路径预算按 **env 总序列化树** 计：每个 root（globals / modules 各导出）
+  // 各自 ≤ 上限但根间相加超限时，`serializeHarvestJson` 仍会展开成超大树
+  // （vitest.d.ts：单根 ~2.5M、多根合计 ~38M ⇒ 逐根判会放行，写盘 OOM）。
+  let total = 0;
   let over = false;
   const count = (a: Abs): number => {
     if (over) return 0;
@@ -247,23 +251,23 @@ export function harvestEnvWithinDiskBudget(env: HarvestedEnv): boolean {
     if (hit !== undefined) return hit;
     if (visiting.has(a)) return 1; // 环：算一条路径（不记忆）
     visiting.add(a);
-    let total = 1;
+    let sum = 1;
     for (const k of sigChildren(a)) {
-      total += count(k);
-      if (total > MAX_HARVEST_DISK_SIG_NODES) {
+      sum += count(k);
+      if (sum > MAX_HARVEST_DISK_SIG_NODES) {
         over = true;
         break;
       }
     }
     visiting.delete(a);
-    if (!over) memo.set(a, total);
-    return total;
+    if (!over) memo.set(a, sum);
+    return sum;
   };
   const roots: Abs[] = [...Object.values(env.globals)];
   for (const rec of Object.values(env.modules)) roots.push(...Object.values(rec));
   for (const r of roots) {
-    count(r);
-    if (over) return false;
+    total += count(r);
+    if (over || total > MAX_HARVEST_DISK_SIG_NODES) return false;
   }
   return true;
 }

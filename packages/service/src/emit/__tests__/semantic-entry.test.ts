@@ -153,6 +153,22 @@ describe("semantic entry semantics", () => {
     expect(sem.signatureKind).toBe("hof");
   });
 
+  it("skipped entries resolve to restArgs semantics with a rest array container", () => {
+    const source = `/** @nudo:skip => number() */\nexport function f(...xs) { return xs.length; }`;
+    const { fn, surface } = analyzed(source);
+    const sem = resolveEntrySemantics(fn, undefined, surface);
+    expect(sem.signatureKind).toBe("restArgs");
+    expect(sem.params).toHaveLength(1);
+    expect(sem.params[0]!.name).toBe("args");
+    expect(sem.params[0]!.rest).toBe(true);
+    expect(sem.params[0]!.optional).toBe(false);
+    expect(sem.params[0]!.abs.shape.k).toBe("arr");
+    if (sem.params[0]!.abs.shape.k === "arr") {
+      expect(sem.params[0]!.abs.shape.element.shape.k).toBe("unknown");
+    }
+    expect(sem.returnAbs.shape.k).toBe("prim");
+  });
+
   it("resolveEntrySemanticsForContract consumes contract enforcement and return display", () => {
     const source = `export function f(x) { return 1; }\nf(1);\n`;
     const filePath = "/test/semantic-entry-sidecar.js";

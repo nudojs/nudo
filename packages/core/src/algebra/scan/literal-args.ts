@@ -53,6 +53,7 @@ import { absLit, anyAbs, bigintLit, confJoin, numLit } from "../abs.ts";
 import type { Abs, Confidence } from "../abs.ts";
 import type { CheckIssue } from "../check/check-report.ts";
 import type { CallResolve } from "./scan-call-graph.ts";
+import type { RunTranspiledOptions } from "../exec/run.ts";
 import { findTopLevelFnDecl } from "./file-facts.ts";
 import { jsDocOptionalParams, tsOptionalParams } from "../format/param-surface.ts";
 
@@ -79,6 +80,13 @@ export interface ScanLiteralCallsOptions {
   autoBind?: boolean;
   /** 项目根：树外侧车不 ambient 绑定 */
   projectDir?: string;
+  /**
+   * checkSource 的求值注入包（env 全局 / mock / modules / replace/as）。
+   * 调用点扫描会对源码重跑 generalizeFromAst（模块体求值）⇒ 缺 envGlobals
+   * 时顶层 `document`/`window` 在 Node 宿主下抛 ReferenceError，整条调用点
+   * 检查退化。透传与 checkSource 同一份 inject，保持同源。
+   */
+  inject?: RunTranspiledOptions;
 }
 
 /** 三个内部模块共享的**显式 ctx**（契约①；S0 冻结）。 */

@@ -249,6 +249,32 @@ describe("schema runtime — arrays, tuples, optional/nullish, rest", () => {
     expect(args.safeParse([1, "x"]).success).toBe(false);
     expect(schemaOf(mod, "FReturn").safeParse(2).success).toBe(true);
   });
+
+  it("validates restArgs signature entries as the collected argument array plus element domain", async () => {
+    const sem: EntrySemantics = {
+      name: "f",
+      signatureKind: "restArgs",
+      params: [
+        { name: "args", abs: abs({ k: "arr", element: num() }, undefined, undefined, "exact"), optional: false, rest: true, route: "degraded" },
+      ],
+      returnAbs: num(),
+      returnRoute: "degraded",
+    };
+    const projection = projectSchema([sem]);
+    expect(projection.diagnostics).toEqual([]);
+    expect(projection.entries[0]?.ok).toBe(true);
+    const mod = await loadSchema(projection.code);
+    const args = schemaOf(mod, "FArgs");
+    const ret = schemaOf(mod, "FReturn");
+    expect(args.safeParse([]).success).toBe(true);
+    expect(args.safeParse([1, 2, 3]).success).toBe(true);
+    expect(args.safeParse([NaN]).success).toBe(true);
+    expect(args.safeParse(["x"]).success).toBe(false);
+    expect(args.safeParse([1, "x"]).success).toBe(false);
+    expect(args.safeParse([[1]]).success).toBe(false);
+    expect(ret.safeParse(1).success).toBe(true);
+    expect(ret.safeParse("1").success).toBe(false);
+  });
 });
 
 describe("schema runtime — plain objects", () => {

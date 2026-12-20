@@ -5,6 +5,7 @@ import { pathToFileURL } from "node:url";
 import {
   abs,
   any,
+  array,
   constraintToEntryAbs,
   litC,
   nullable,
@@ -13,6 +14,7 @@ import {
   shape,
   str,
   string,
+  withProvenance,
   type Abs,
 } from "@nudojs/core";
 import { analyzeFile } from "@nudojs/service";
@@ -21,6 +23,7 @@ import {
   projectFunctionDts,
   resolveEntrySemantics,
   type DtsContractFace,
+  type EntrySemantics,
 } from "@nudojs/service/emit";
 import { projectGuard } from "@nudojs/guard";
 import { projectSchema } from "../index.ts";
@@ -57,11 +60,31 @@ function contract(
 const entryAbs = (c: Parameters<typeof constraintToEntryAbs>[0], name: string): Abs =>
   constraintToEntryAbs(c, name);
 
+function restArgsEntry(element: Abs, ret: Abs, name = "f"): EntrySemantics {
+  return {
+    name,
+    signatureKind: "restArgs",
+    params: [
+      {
+        name: "args",
+        abs: abs({ k: "arr", element }, undefined, undefined, "exact"),
+        optional: false,
+        rest: true,
+        route: "degraded",
+      },
+    ],
+    returnAbs: ret,
+    returnRoute: "degraded",
+  };
+}
+
 type ConformanceFixture = {
   name: string;
-  source: string;
+  source?: string;
   contract?: DtsContractFace;
-  expectedDts: string[];
+  /** Explicit entry for shapes only constructible from resolved semantics (e.g. restArgs). */
+  entry?: EntrySemantics;
+  expectedDts?: string[];
   args: Array<{ args: unknown[]; accepted: boolean }>;
   returns: Array<{ value: unknown; accepted: boolean }>;
 };
@@ -304,22 +327,81 @@ const FIXTURES: readonly ConformanceFixture[] = [
       { value: "1", accepted: false },
     ],
   },
+  {
+    name: "restArgs",
+    entry: restArgsEntry(num(), num()),
+    args: [
+      { args: [], accepted: true },
+      { args: [1, 2, 3], accepted: true },
+      { args: [-1, NaN], accepted: true },
+      { args: ["x"], accepted: false },
+      { args: [1, "x"], accepted: false },
+      { args: [[1]], accepted: false },
+    ],
+    returns: [
+      { value: 1, accepted: true },
+      { value: "1", accepted: false },
+    ],
+  },
+  {
+    name: "restArgsDeclaredAny",
+    entry: restArgsEntry(withProvenance(abs({ k: "any" }, undefined, undefined, "exact"), "declared"), num()),
+    args: [
+      { args: [], accepted: true },
+      { args: [1, "x", null, undefined], accepted: true },
+    ],
+    returns: [
+      { value: 1, accepted: true },
+      { value: "1", accepted: false },
+    ],
+  },
+  {
+    name: "optionalPlusRest",
+    source: `export function f(x, ...xs) { return xs.length; }`,
+    contract: contract(
+      [
+        { name: "x", abs: entryAbs(number().optional(), "x"), optional: true },
+        { name: "xs", abs: entryAbs(array(string()), "xs") },
+      ],
+      entryAbs(number(), "return"),
+    ),
+    expectedDts: ["f(x?: number, ...xs: string[]): number"],
+    args: [
+      { args: [], accepted: true },
+      { args: [undefined], accepted: true },
+      { args: [1], accepted: true },
+      { args: [1, "a", "b"], accepted: true },
+      { args: ["a"], accepted: false },
+      { args: [1, 2], accepted: false },
+      { args: [1, "a", 2], accepted: false },
+      { args: ["a", "b"], accepted: false },
+    ],
+    returns: [
+      { value: 1, accepted: true },
+      { value: "1", accepted: false },
+    ],
+  },
 ];
 
 describe("schema (zod) conformance with dts, guard and semantic decisions", () => {
   for (const fixture of FIXTURES) {
     it(fixture.name, async () => {
-      const path = `/test/schema-conformance-${fixture.name}.js`;
-      const result = analyzeFile(path, fixture.source);
-      const fn = result.functions.find((f) => f.name === "f");
-      if (!fn) throw new Error("fixture function f not found");
-      const surface = dtsModuleSurface(fixture.source);
-      const dts = projectFunctionDts(fn, fixture.contract, surface).lines.join("\n");
-      for (const expected of fixture.expectedDts) {
-        expect(dts).toContain(expected);
+      let sem: EntrySemantics;
+      if (fixture.entry !== undefined) {
+        sem = fixture.entry;
+      } else {
+        if (fixture.source === undefined) throw new Error(`fixture ${fixture.name} missing source`);
+        const path = `/test/schema-conformance-${fixture.name}.js`;
+        const result = analyzeFile(path, fixture.source);
+        const fn = result.functions.find((f) => f.name === "f");
+        if (!fn) throw new Error("fixture function f not found");
+        const surface = dtsModuleSurface(fixture.source);
+        const dts = projectFunctionDts(fn, fixture.contract, surface).lines.join("\n");
+        for (const expected of fixture.expectedDts ?? []) {
+          expect(dts).toContain(expected);
+        }
+        sem = resolveEntrySemantics(fn, fixture.contract, surface);
       }
-
-      const sem = resolveEntrySemantics(fn, fixture.contract, surface);
 
       const guardProjection = projectGuard([sem]);
       expect(guardProjection.diagnostics).toEqual([]);

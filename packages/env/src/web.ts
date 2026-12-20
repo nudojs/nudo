@@ -239,6 +239,57 @@ export function defineEnv(): EnvDefinition {
     length: prim.num(),
   }), "Storage");
 
+  /**
+   * `CSSStyleDeclaration`（`HTMLElement.style` / `getComputedStyle(...)`）。
+   *
+   * 模型只收标准方法 + 常用属性；其余 CSS 属性（含 Blink/WebKit 的
+   * `Webkit*` 大写厂商别名，生成表已补）由 `withHostSurface` 闭合为
+   * `unknown`——不把未建模的浏览器属性折成 exact `undefined`。
+   */
+  const CSSStyleDeclaration = withHostSurface(objAbs({
+    cssText: prim.str(),
+    length: prim.num(),
+    parentRule: unionOf(prim.unknown, nullLit()),
+    getPropertyValue: envFn([prim.str()], prim.str()),
+    getPropertyPriority: envFn([prim.str()], prim.str()),
+    setProperty: envFn([prim.str(), prim.str(), prim.str()], undef()),
+    removeProperty: envFn([prim.str()], prim.str()),
+    item: envFn([prim.num()], prim.str()),
+  }), "CSSStyleDeclaration");
+
+  /**
+   * `HTMLElement`（`document.documentElement` / `body` / `head` 与
+   * `createElement` 返回值）。`style` 槽精确指向 `CSSStyleDeclaration`，
+   * 其余 DOM 成员按 `HTMLElement` 宿主名字集闭合（未建模 ⇒ unknown）。
+   */
+  const HTMLElement = withHostSurface(objAbs({
+    style: CSSStyleDeclaration,
+    tagName: prim.str(),
+    id: prim.str(),
+    className: prim.str(),
+    innerHTML: prim.str(),
+    outerHTML: prim.str(),
+    innerText: prim.str(),
+    textContent: unionOf(prim.str(), nullLit()),
+    children: arrOf(prim.unknown),
+    childNodes: arrOf(prim.unknown),
+    parentNode: unionOf(prim.unknown, nullLit()),
+    parentElement: unionOf(prim.unknown, nullLit()),
+    firstChild: unionOf(prim.unknown, nullLit()),
+    firstElementChild: unionOf(prim.unknown, nullLit()),
+    dataset: prim.unknown,
+    classList: prim.unknown,
+    getAttribute: envFn([prim.str()], unionOf(prim.str(), nullLit())),
+    setAttribute: envFn([prim.str(), prim.str()], undef()),
+    removeAttribute: envFn([prim.str()], undef()),
+    hasAttribute: envFn([prim.str()], prim.bool()),
+    appendChild: envFn([prim.unknown], prim.unknown),
+    removeChild: envFn([prim.unknown], prim.unknown),
+    addEventListener: envFn([prim.str(), prim.unknown], undef()),
+    removeEventListener: envFn([prim.str(), prim.unknown], undef()),
+    dispatchEvent: envFn([prim.unknown], prim.bool()),
+  }), "HTMLElement");
+
   // EventTarget / Event / CustomEvent 的构造器全局与实例面**单源在
   // whatwg.ts**（web 侧：unknown 监听器形参、无 ctor 形参标签——Bug 860
   // 的 ctor:true 面由工厂统一盖章；Event 槽表 canonical 在 abs-helpers
@@ -545,18 +596,18 @@ export function defineEnv(): EnvDefinition {
     document: withHostSurface(objAbs({
       getElementById: envFn(
         [prim.str()],
-        unionOf(prim.unknown, nullLit()),
+        unionOf(HTMLElement, nullLit()),
       ),
       querySelector: envFn(
         [prim.str()],
-        unionOf(prim.unknown, nullLit()),
+        unionOf(HTMLElement, nullLit()),
       ),
-      querySelectorAll: envFn([prim.str()], prim.unknown),
+      querySelectorAll: envFn([prim.str()], arrOf(HTMLElement)),
       // 类数组（HTMLCollection / NodeList）按数组面建模。
-      getElementsByTagName: envFn([prim.str()], arrOf(prim.unknown)),
-      getElementsByClassName: envFn([prim.str()], arrOf(prim.unknown)),
-      getElementsByName: envFn([prim.str()], arrOf(prim.unknown)),
-      createElement: envFn([prim.str()], prim.unknown),
+      getElementsByTagName: envFn([prim.str()], arrOf(HTMLElement)),
+      getElementsByClassName: envFn([prim.str()], arrOf(HTMLElement)),
+      getElementsByName: envFn([prim.str()], arrOf(HTMLElement)),
+      createElement: envFn([prim.str()], HTMLElement),
       createTextNode: envFn([prim.str()], prim.unknown),
       forms: arrOf(prim.unknown),
       links: arrOf(prim.unknown),
@@ -565,9 +616,9 @@ export function defineEnv(): EnvDefinition {
       write: envFn([prim.unknown], undef()),
       open: envFn([prim.unknown], prim.unknown),
       close: envFn([], undef()),
-      body: prim.unknown,
-      head: prim.unknown,
-      documentElement: prim.unknown,
+      body: HTMLElement,
+      head: HTMLElement,
+      documentElement: HTMLElement,
       // 族 15 · BUG-148：`document.location` 与独立全局 `location` 同一对象
       // （DOM 规范）；旧槽表里没有它 ⇒ `document.location.href` 判「确定抛
       // TypeError」（假红），而 `document.title` 是绿的。
@@ -579,8 +630,6 @@ export function defineEnv(): EnvDefinition {
       removeEventListener: envFn([prim.str(), prim.unknown], undef()),
     }), "HTMLDocument"),
 
-    window: prim.unknown,
-    self: prim.unknown,
     // navigator 刻意不并入 whatwg.ts：两侧成员面各自补齐过（web 的 locks/
     // clipboard 带 NotAllowedError reason，node 的 navigator 面不同）——值域
     // 分叉，见 node.ts navigatorObj。
@@ -870,7 +919,7 @@ export function defineEnv(): EnvDefinition {
         requestPermission: envFn([prim.unknown], promiseOf(prim.str())),
       },
     }),
-    getComputedStyle: envFn([prim.unknown], prim.unknown),
+    getComputedStyle: envFn([prim.unknown], CSSStyleDeclaration),
     indexedDB: objAbs({
       open: envFn([prim.str(), prim.unknown], prim.unknown),
       deleteDatabase: envFn([prim.str(), prim.unknown], prim.unknown),
@@ -885,6 +934,39 @@ export function defineEnv(): EnvDefinition {
       keys: envFn([prim.str()], promiseOf(prim.unknown)),
     }),
   };
+
+  // Window / self：浏览器主线程的 DOM 全局对象（`window === self`）。槽位
+  // 复用上面已建模的全局 Abs（同一对象身份：`window.document === document`、
+  // `window.console === console` …）；未建模的 DOM Window 成员由
+  // `withHostSurface("Window")` 闭合为 unknown。非 DOM 名字（如 Electron /
+  // Node 注入的 `window.process`）在 web env 下是确定缺失——混合宿主需自定义
+  // env 或 mock，不在这里假装存在。
+  const windowGlobal = withHostSurface(objAbs({
+    document: webGlobals.document,
+    navigator: webGlobals.navigator,
+    location: webGlobals.location,
+    history: webGlobals.history,
+    localStorage: webGlobals.localStorage,
+    sessionStorage: webGlobals.sessionStorage,
+    console: esEnv.globals.console,
+    crypto: webGlobals.crypto,
+    performance: webGlobals.performance,
+    screen: webGlobals.screen,
+    setTimeout: webGlobals.setTimeout,
+    setInterval: webGlobals.setInterval,
+    clearTimeout: webGlobals.clearTimeout,
+    clearInterval: webGlobals.clearInterval,
+    requestAnimationFrame: webGlobals.requestAnimationFrame,
+    cancelAnimationFrame: webGlobals.cancelAnimationFrame,
+    alert: webGlobals.alert,
+    matchMedia: webGlobals.matchMedia,
+    getComputedStyle: webGlobals.getComputedStyle,
+    fetch: webGlobals.fetch,
+    indexedDB: webGlobals.indexedDB,
+    caches: webGlobals.caches,
+  }), "Window");
+  webGlobals.window = windowGlobal;
+  webGlobals.self = windowGlobal;
 
   return {
     globals: { ...esEnv.globals, ...webGlobals },

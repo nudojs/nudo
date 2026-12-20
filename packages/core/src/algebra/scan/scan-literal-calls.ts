@@ -570,6 +570,7 @@ function scanLiteralCallsInSession(
     const g = generalizeFromAst(fnName, source, {
       file,
       depsFp: depsFpOfSameFile(),
+      ...(opts?.inject ? { inject: opts.inject } : {}),
       refine: {
         loadModule: opts?.loadModule,
         fromFile: opts?.fromFile ?? "",
@@ -663,7 +664,10 @@ function scanLiteralCallsInSession(
 
     const fwd = forwards.get(fnName);
     if (fwd) {
-      const tg = generalizeFromAst(fwd.target, source, file ? { file } : {});
+      const tg = generalizeFromAst(fwd.target, source, {
+        ...(file ? { file } : {}),
+        ...(opts?.inject ? { inject: opts.inject } : {}),
+      });
       const tParams = tg?.params ?? [];
       const tEi = effectiveContractOf(fwd.target, source, optsR);
       const tFull = isEnforcedContract(tEi)
@@ -758,7 +762,9 @@ function scanLiteralCallsInSession(
     > = [];
     let paramNames: string[] = [];
     try {
-      const g = generalizeFromAst(ext.fnName, ext.source);
+      const g = generalizeFromAst(ext.fnName, ext.source, {
+        ...(opts?.inject ? { inject: opts.inject } : {}),
+      });
       paramNames = g?.params ?? [];
       // 跨文件侧车只在拿到定义文件路径时 ambient 绑定（防误绑到本文件侧车）
       const eiOpts: EffectiveContractOpts = {
@@ -923,6 +929,7 @@ function scanLiteralCallsInSession(
         fnSource,
         {
           ...(sameFile && file ? { file } : {}),
+          ...(opts?.inject ? { inject: opts.inject } : {}),
           // 同文件实参的依赖指纹与本次扫描共用（一次 BFS 而非每调用点一次）；
           // 跨文件被调方的 refine 基准是定义文件 ⇒ 由 generalize 现算。
           ...(sameFile ? { depsFp: depsFpOfSameFile() } : {}),

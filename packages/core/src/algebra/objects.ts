@@ -988,8 +988,68 @@ function cachedSumDedupeKey(a: Abs, keyCache: Map<Abs, string>): string {
   keyCache.set(a, key);
   return key;
 }
+/** 结构路径数上限：与 harvest-dts 的 MAX_JOIN_PATHS 同口径。
+ *
+ * `absKey`/`identitySuffix` 的 `seen` 是路径级（只断环、不记忆共享节点）：
+ * 共享 DAG（如收割的 `typescript` 命名空间 500+ 导出 / 递归簇）上键长随
+ * 路径数指数增长（单个成员实测 48MB，join 整个命名空间直接 OOM）。只对
+ * 超过上限的对象改用**对象身份**键：同一对象仍能去重；两个结构相等但
+ * 不同的超限对象不再合并（保留两臂是保守的并集超近似，绝不假精确）。
+ */
+const MAX_SUM_KEY_PATHS = 256;
 
-/** makeSum 去重键：结构键 + 递归的 fn 实现身份与 conf。
+/** 结构路径数（按对象身份断环，不记忆共享访问——与键生成同口径）。 */
+function sumKeyPathCost(a: Abs, cap: number, stack: Set<object>): number {
+  if (cap <= 0) return 1;
+  if (stack.has(a)) return 1;
+  stack.add(a);
+  try {
+    const s = a.shape;
+    const kids: Abs[] = [];
+    if (s.k === "arr") kids.push(s.element);
+    else if (s.k === "tuple") {
+      kids.push(...s.elements);
+      if (s.rest) kids.push(s.rest);
+    } else if (s.k === "sum") kids.push(...s.members);
+    else if (s.k === "obj") {
+      for (const sl of Object.values(s.slots)) kids.push(sl.value);
+      if (s.index) kids.push(s.index.key, s.index.value);
+    } else if (s.k === "fn") {
+      kids.push(...(s.paramTypes ?? []));
+      if (s.returnType) kids.push(s.returnType);
+      if (s.slots) for (const sl of Object.values(s.slots)) kids.push(sl.value);
+    } else if (s.k === "brand") {
+      // 带 qid 的收割身份 brand：键只看 qid + args，不展开 shape。
+      if (s.qid !== undefined) kids.push(...(s.args ?? []));
+      else kids.push(s.shape);
+    } else if (s.k === "eff") {
+      kids.push(s.inner);
+      if (s.rejected) kids.push(s.rejected);
+    }
+    let total = 1;
+    for (const k of kids) {
+      total += sumKeyPathCost(k, cap - total, stack);
+      if (total > cap) return total;
+    }
+    return total;
+  } finally {
+    stack.delete(a);
+  }
+}
+
+const bigSumKeyIds = new WeakMap<Abs, number>();
+let nextBigSumKeyId = 1;
+function bigSumKeyId(a: Abs): number {
+  let id = bigSumKeyIds.get(a);
+  if (id === undefined) {
+    id = nextBigSumKeyId++;
+    bigSumKeyIds.set(a, id);
+  }
+  return id;
+}
+
+/**
+ * makeSum 去重键：结构键 + 递归的 fn 实现身份与 conf。
  *
  * absShapeKey 是**纯结构**键（env-loader 的「同一 env 声明」去重依赖它；
  * 不含函数体/conf）。makeSum 还必须区分「结构相同但值不同」的情形：
@@ -1002,6 +1062,9 @@ function sumDedupeKey(a: Abs): string {
   const sk = a.shape.k;
   if (sk === "prim" || sk === "never" || sk === "any" || sk === "unknown") {
     return `${absKey(a)}|c:${a.conf}`;
+  }
+  if (sumKeyPathCost(a, MAX_SUM_KEY_PATHS, new Set()) > MAX_SUM_KEY_PATHS) {
+    return `big#${bigSumKeyId(a)}|c:${a.conf}`;
   }
   // absKey 与 identitySuffix 各自会创建环检测 Set；复用同一个集合（两者
   // finally 均会清理自身入栈节点）可省一次分配。

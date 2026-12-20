@@ -467,4 +467,20 @@ describe("brand 身份随磁盘往返 + 落盘预算", () => {
     expect(harvestPackageWithDisk("pkg-ok", proj)).not.toBeNull();
     expect(diskFiles()).toBe(1);
   });
+
+  it("落盘预算跨 root 累加：单根未超但多根相加超限 ⇒ 不落盘（vitest 多导出形态）", () => {
+    const dir = mkdtempSync(join(tmpdir(), "nudo-budget-roots-"));
+    dirs.push(dir);
+    const lines: string[] = [];
+    for (let i = 0; i < 18; i++) lines.push(`export interface L${i} { a: L${i + 1}; b: L${i + 1}; }`);
+    lines.push(
+      "export interface L18 { v: string; }",
+      "export declare const r0: L0, r1: L0, r2: L0, r3: L0;",
+    );
+    const file = join(dir, "index.d.ts");
+    writeFileSync(file, lines.join("\n"));
+    const env = harvestDts([file], { pkgName: "pkg-roots" });
+    expect(Object.keys(env.globals).length).toBe(4);
+    expect(harvestEnvWithinDiskBudget(env)).toBe(false);
+  });
 });

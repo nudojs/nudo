@@ -215,4 +215,71 @@ describe("guard v1 unsupported shapes fail closed with diagnostics", () => {
     expect(projection.diagnostics[0]?.code).toBe("guard-invalid-entry");
     expect(projection.entries[0]?.ok).toBe(false);
   });
+
+  it("supports restArgs signatures only with a supported rest element domain", async () => {
+    const skipped = semanticsOf(
+      `/** @nudo:skip => number() */\nexport function f(...xs) { return xs.length; }`,
+    );
+    expect(skipped.signatureKind).toBe("restArgs");
+    const unknownRest = projectGuard([skipped]);
+    expect(unknownRest.entries[0]?.ok).toBe(false);
+    expect(unknownRest.diagnostics.map((d) => [d.code, d.path])).toEqual([
+      ["guard-unsupported", "args[0][]"],
+    ]);
+    expect(unknownRest.diagnostics[0]!.message).toContain("unknown");
+    const unknownMod = await loadGuard(unknownRest.code);
+    expect(unknownMod.isF(1, 2)).toBe(false);
+    expect(unknownMod.isFReturn(1)).toBe(false);
+
+    const rawAnyRest = projectGuard([
+      {
+        name: "anyRest",
+        signatureKind: "restArgs",
+        params: [
+          { name: "args", abs: abs({ k: "arr", element: anyAbs }, undefined, undefined, "exact"), optional: false, rest: true, route: "degraded" },
+        ],
+        returnAbs: num(),
+        returnRoute: "degraded",
+      },
+    ]);
+    expect(rawAnyRest.entries[0]?.ok).toBe(false);
+    expect(rawAnyRest.diagnostics.map((d) => d.path)).toEqual(["args[0][]"]);
+    expect(rawAnyRest.diagnostics[0]!.message).toContain("non-declared any");
+    expect((await loadGuard(rawAnyRest.code)).isAnyRest(1)).toBe(false);
+  });
+
+  it("malformed rest bindings fail closed with explicit diagnostics", async () => {
+    const cases: Array<{ label: string; params: EntrySemantics["params"][number][] }> = [
+      {
+        label: "nonArray",
+        params: [{ name: "args", abs: num(), optional: false, rest: true, route: "observed" }],
+      },
+      {
+        label: "notLast",
+        params: [
+          { name: "args", abs: abs({ k: "arr", element: num() }, undefined, undefined, "exact"), optional: false, rest: true, route: "observed" },
+          { name: "x", abs: num(), optional: false, rest: false, route: "observed" },
+        ],
+      },
+      {
+        label: "optionalRest",
+        params: [{ name: "args", abs: abs({ k: "arr", element: num() }, undefined, undefined, "exact"), optional: true, rest: true, route: "observed" }],
+      },
+    ];
+    for (const { label, params } of cases) {
+      const sem: EntrySemantics = {
+        name: "f",
+        signatureKind: "restArgs",
+        params,
+        returnAbs: num(),
+        returnRoute: "observed",
+      };
+      const projection = projectGuard([sem]);
+      expect(projection.entries[0]?.ok, label).toBe(false);
+      expect(projection.diagnostics[0]?.code, label).toBe("guard-unsupported");
+      expect(projection.diagnostics[0]?.path, label).toBe("args[0]");
+      expect(projection.diagnostics[0]?.message, label).toContain("malformed rest parameter");
+      expect((await loadGuard(projection.code)).isF(), label).toBe(false);
+    }
+  });
 });

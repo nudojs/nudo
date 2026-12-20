@@ -243,3 +243,105 @@ describe("dtsToContractDraft：可选位与声明扩展名", () => {
     expect(draft.stats.exports).toBe(3);
   });
 });
+
+describe("dtsToContractDraft：default 导出与类重载", () => {
+  it("`export default local` / `export = local` 解析本地声明并投影为 default（不再整条 skipped）", () => {
+    const dir = mkdtempSync(join(tmpdir(), "nudo-from-dts-default-assign-"));
+    dirs.push(dir);
+    const esm = join(dir, "esm.d.ts");
+    writeFileSync(
+      esm,
+      "declare function localFn(x: number, y?: string): number;\nexport default localFn;\n",
+      "utf-8",
+    );
+    const cjs = join(dir, "cjs.d.ts");
+    writeFileSync(
+      cjs,
+      "declare function cjsFn(x: number, y?: string): number;\nexport = cjsFn;\n",
+      "utf-8",
+    );
+    for (const [file, label, fn] of [
+      [esm, "esm", "localFn"],
+      [cjs, "cjs", "cjsFn"],
+    ] as const) {
+      const draft = dtsToContractDraft([file], label);
+      expect(draft.stats).toMatchObject({ exports: 1, skipped: 0 });
+      expect(draft.exports[0]).toMatchObject({
+        name: "default",
+        dsl: "fn({ x: number(), y: string().optional() }, number())",
+      });
+      expect(draft.draftSource).toContain(`const _default = fn({ x: number(), y: string().optional() }, number());`);
+      expect(draft.draftSource).toContain(`export { _default as default };`);
+      expect(draft.draftSource).not.toContain(fn);
+    }
+  });
+
+  it("未解析的 export default 标识符仍如实 skipped；可投影的 default 值（browser.d.ts 形态）draftable", () => {
+    const dir = mkdtempSync(join(tmpdir(), "nudo-from-dts-default-val-"));
+    dirs.push(dir);
+    const missing = join(dir, "missing.d.ts");
+    writeFileSync(missing, "export default missing;\n", "utf-8");
+    const missDraft = dtsToContractDraft([missing], "missing");
+    expect(missDraft.stats).toMatchObject({ exports: 0, skipped: 1 });
+    expect(missDraft.exports[0]?.note).toContain("local declaration was not found");
+
+    const value = join(dir, "value.d.ts");
+    writeFileSync(
+      value,
+      "declare function factory(): unknown;\ndeclare const Yargs: ReturnType<typeof factory>;\nexport default Yargs;\n",
+      "utf-8",
+    );
+    const valueDraft = dtsToContractDraft([value], "value");
+    expect(valueDraft.stats).toMatchObject({ exports: 1, skipped: 1 });
+    expect(valueDraft.exports[0]).toMatchObject({ name: "default", dsl: "any()", partial: true });
+    expect(valueDraft.draftSource).toContain("const _default = any();");
+    expect(valueDraft.draftSource).toContain("export { _default as default };");
+  });
+
+  it("类方法 / 构造器重载与顶层函数同口径合并：标注窄口径并计入 lost", () => {
+    const dir = mkdtempSync(join(tmpdir(), "nudo-from-dts-class-overloads-"));
+    dirs.push(dir);
+    const dts = join(dir, "cls.d.ts");
+    writeFileSync(
+      dts,
+      `export declare class Calc {
+  constructor(a: number, b?: string);
+  constructor(a: string, b: number, c: boolean);
+  add(x: number, y?: number): number;
+  add(x: string, y: string): string;
+  run(x: number): void;
+  run(x: string, y: number): boolean;
+}
+`,
+      "utf-8",
+    );
+    const draft = dtsToContractDraft([dts], "cls");
+    expect(draft.stats).toMatchObject({ exports: 3, skipped: 4 });
+    expect(draft.draftSource).toContain(
+      "export const Calc_add = fn({ x: number(), y: number().optional() }, union(number(), string()));",
+    );
+    expect(draft.draftSource).toContain("2 overloads merged");
+    expect(draft.draftSource).toContain("arity 1 — calls with more arguments are not covered");
+    expect(draft.draftSource).toContain("constructor signature");
+  });
+
+  it("具名 `export default class Named` 用本地类名作为类/方法侧车键（default 槽不是可调用入口）", () => {
+    const dir = mkdtempSync(join(tmpdir(), "nudo-from-dts-default-class-"));
+    dirs.push(dir);
+    const dts = join(dir, "named.d.ts");
+    writeFileSync(
+      dts,
+      `export default class Named {
+  constructor(a: number, b?: string);
+  m(x: number, y?: string): void;
+}
+`,
+      "utf-8",
+    );
+    const draft = dtsToContractDraft([dts], "named");
+    expect(draft.exports.map((e) => e.name)).toEqual(["Named", "Named.m"]);
+    expect(draft.draftSource).toContain("export const Named = fn(");
+    expect(draft.draftSource).toContain("export const Named_m = fn(");
+    expect(draft.draftSource).not.toContain("export const default");
+  });
+});

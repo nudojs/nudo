@@ -1005,8 +1005,13 @@ function enumShape(decl: TS.EnumDeclaration, ctx: DraftCtx): string {
  * 审阅者看得见「这里本来有 N 条」。被合并掉的 overload **计入 lost**
  * ⇒ 汇总行的 `skipped` 如实反映丢失。
  */
+type OverloadDecl = {
+  parameters: readonly TS.ParameterDeclaration[];
+  type?: TS.TypeNode | undefined;
+};
+
 function mergeOverloads(
-  decls: readonly TS.FunctionDeclaration[],
+  decls: readonly OverloadDecl[],
   ctx: DraftCtx,
 ): {
   dsl: Dsl;
@@ -1072,8 +1077,20 @@ function mergeOverloads(
   };
 }
 
+function overloadNote(
+  m: ReturnType<typeof mergeOverloads>,
+  count: number,
+): string {
+  const paramNote = m.paramsMerged
+    ? "parameters merged position by position (union per position)"
+    : m.arityDiffers
+      ? `parameters from the first (arity ${m.arity} — calls with more arguments are not covered; the contract DSL has no overload set)`
+      : "parameters from the first (the overload parameter types could not be merged)";
+  return `${count} overloads merged — ${paramNote}, return = union of all; overloads: ${m.sigs.join(" | ")}`;
+}
+
 /** 函数声明的元数（`this` 形参不是实参位 ⇒ 不计） */
-function arityOf(d: TS.FunctionDeclaration): number {
+function arityOf(d: OverloadDecl): number {
   let n = 0;
   for (const p of d.parameters) {
     if (p.name && ts.isIdentifier(p.name) && p.name.text === "this") continue;
@@ -1203,7 +1220,12 @@ function collectExports(sourceFile: TS.SourceFile): {
       }
       if (ts.isClassDeclaration(stmt)) {
         if (!isExported(stmt) && !isDefaultExported(stmt)) continue;
-        const name = isDefaultExported(stmt) ? "default" : pickName(stmt);
+        const isDefault = isDefaultExported(stmt);
+        const localName = pickName(stmt);
+        // 具名 default 类：core 的类方法入口挂在**本地类名**下（`Named.m`）；
+        // `default` 只是导出槽、不是可调用入口（写 `default_m` 永不绑定）。
+        // 匿名 default 类的本地名就是导出槽 `default`。
+        const name = isDefault ? (localName ?? "default") : localName;
         if (!name) {
           pushScoped(
             { name: `${prefix}default`, note: "anonymous class is not projected", kind: "class" },
@@ -1215,39 +1237,60 @@ function collectExports(sourceFile: TS.SourceFile): {
         // `new Thing(…)` 零义务（且汇总行还报「0 skipped」⇒ 丢失零信号）。
         // 收割面把类值建成**构造器 fn**（ctor facet + 构造器形参表）⇒
         // 草稿面同款：投影构造器的形参表（实例侧 DSL 无从表达 ⇒ 如实标注）。
-        const ctor = stmt.members.find(ts.isConstructorDeclaration);
-        if (ctor) {
-          const slots = paramSlots(ctor.parameters, ctx);
+        const ctors = stmt.members.filter(ts.isConstructorDeclaration);
+        if (ctors.length > 0) {
+          const m = mergeOverloads(ctors, ctx);
+          if (ctors.length > 1) ctx.lost.n += ctors.length - 1;
           pushScoped(
             {
               name: `${prefix}${name}`,
-              dsl: `fn(${slotsToDsl(slots)}, any())`,
+              dsl: m.dsl.dsl,
               kind: "class",
-              note: "constructor signature projected as a plain fn — the contract DSL has no `new` semantics, and the instance side is not modeled",
+              note:
+                "constructor signature projected as a plain fn — the contract DSL has no `new` semantics, and the instance side is not modeled" +
+                (ctors.length > 1 ? `; ${overloadNote(m, ctors.length)}` : ""),
               partial: true,
             },
             ambient,
           );
         }
-        let anyMethod = false;
+        // 类方法可能重载（`.d.ts` 里是多条同名 MethodSignature）⇒ 与顶层
+        // 函数同口径按名分组：同元数按位合并、异元数取首个并标注窄口径，
+        // 被合并的重载计入 lost（不再静默丢弃）。
+        const methodGroups = new Map<
+          string,
+          Array<TS.MethodDeclaration | TS.MethodSignature>
+        >();
+        const methodOrder: string[] = [];
         for (const m of stmt.members) {
-          if (ts.isMethodDeclaration(m) || ts.isMethodSignature(m)) {
-            const mname = pickName(m);
-            if (!mname) continue;
-            anyMethod = true;
-            const d = fnSignatureDsl(m.parameters, (m as TS.MethodDeclaration).type, ctx);
-            pushScoped(
-              {
-                name: `${prefix}${name}.${mname}`,
-                dsl: d.dsl,
-                kind: "function",
-                ...(d.modeled ? {} : { partial: true }),
-              },
-              ambient,
-            );
+          if (!ts.isMethodDeclaration(m) && !ts.isMethodSignature(m)) continue;
+          const mname = pickName(m);
+          if (!mname) continue;
+          const group = methodGroups.get(mname);
+          if (group) group.push(m);
+          else {
+            methodGroups.set(mname, [m]);
+            methodOrder.push(mname);
           }
         }
-        if (!anyMethod && !ctor) {
+        let anyMethod = false;
+        for (const mname of methodOrder) {
+          const decls = methodGroups.get(mname)!;
+          anyMethod = true;
+          const m = mergeOverloads(decls, ctx);
+          if (decls.length > 1) ctx.lost.n += decls.length - 1;
+          pushScoped(
+            {
+              name: `${prefix}${name}.${mname}`,
+              dsl: m.dsl.dsl,
+              kind: "function",
+              ...(decls.length > 1 ? { note: overloadNote(m, decls.length) } : {}),
+              ...(m.dsl.modeled ? {} : { partial: true }),
+            },
+            ambient,
+          );
+        }
+        if (!anyMethod && ctors.length === 0) {
           pushScoped(
             {
               name: `${prefix}${name}`,
@@ -1409,7 +1452,27 @@ function collectExports(sourceFile: TS.SourceFile): {
         continue;
       }
       if (ts.isExportAssignment(stmt)) {
-        // export = / export default expr
+        // `export default local` / `export = local` —— 同文件本地声明可投影时
+        // 按 sidecar 的 `default` 身份投影（与 `export { local as default }`
+        // 同口径）；找不到本地声明或非标识符表达式才如实标注丢弃。
+        if (stmt.expression && ts.isIdentifier(stmt.expression)) {
+          const localName = stmt.expression.text;
+          const local = locals.get(localName);
+          if (local) {
+            const projected = projectLocal(local, localName, "default", ctx);
+            pushScoped({ ...projected, name: `${prefix}${projected.name}` }, ambient);
+            continue;
+          }
+          pushScoped(
+            {
+              name: `${prefix}default`,
+              note: `export assignment of '${localName}' — the local declaration was not found`,
+              kind: "other",
+            },
+            ambient,
+          );
+          continue;
+        }
         pushScoped(
           {
             name: `${prefix}default`,
@@ -1455,20 +1518,13 @@ function collectExports(sourceFile: TS.SourceFile): {
       ctx.lost.n += decls.length - 1;
     }
     // 形参口径必须**写明**：按位合并（与收割面同口径）／还是取首个（窄口径）
-    const paramNote = m.paramsMerged
-      ? "parameters merged position by position (union per position)"
-      : m.arityDiffers
-        ? `parameters from the first (arity ${m.arity} — calls with more arguments are not covered; the contract DSL has no overload set)`
-        : "parameters from the first (the overload parameter types could not be merged)";
     pushScoped(
       {
         name,
         dsl: m.dsl.dsl,
         kind: "function",
         ...(decls.length > 1
-          ? {
-              note: `${decls.length} overloads merged — ${paramNote}, return = union of all; overloads: ${m.sigs.join(" | ")}`,
-            }
+          ? { note: overloadNote(m, decls.length) }
           : {}),
         ...(m.dsl.modeled ? {} : { partial: true }),
       },

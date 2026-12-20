@@ -293,6 +293,140 @@ export function run() { return probe(); }
     expect(litValue(runProbe(dir))).toEqual({ ok: true, value: "js" });
   });
 
+  const chainMain = `import { probe } from "probe-chain";
+export function run() { return probe(); }
+export function local() { return 7; }
+`;
+  const chainFiles = (pad = ""): Record<string, string> => ({
+    "node_modules/probe-chain/package.json": JSON.stringify({
+      name: "probe-chain",
+      version: "1.0.0",
+      main: "index.js",
+      types: "index.d.ts",
+    }),
+    "node_modules/probe-chain/index.js": `${pad}import { val } from "./helper.js";\nexport function probe() { return val(); }\n`,
+    "node_modules/probe-chain/helper.js": `export function val() { return "js"; }\n`,
+    "node_modules/probe-chain/index.d.ts": `export declare function probe(): "chain-dts";\n`,
+    "local.js": `export function seven() { return 7; }\n`,
+    "main.js": `${chainMain}import { seven } from "./local.js";\nexport function localViaDep() { return seven(); }\n`,
+  });
+
+  function runChain(dir: string, src: string) {
+    const { modules } = evalAbsModuleGraph(src, join(dir, "main.js"));
+    const run = runTranspiled(src, { mode: "analyze", modules: modules as never });
+    return {
+      probe: callTranspiledExportFull(run, "run", []).result,
+      local: callTranspiledExportFull(run, "local", []).result,
+      localViaDep: callTranspiledExportFull(run, "localViaDep", []).result,
+    };
+  }
+
+  it("package graph module budget: below budget JS wins; exceeding falls back the whole package to .d.ts", () => {
+    const sample = chainFiles();
+    const mainSrc = sample["main.js"]!;
+    // 包图 = probe-chain/index.js (1) + helper.js (2)。预算 2 允许求值；预算 1 在 helper 越界。
+    vi.stubEnv("NUDO_PACKAGE_GRAPH_MAX_MODULES", "2");
+    try {
+      const okDir = tmpProject(chainFiles());
+      expect(litValue(runChain(okDir, mainSrc).probe)).toEqual({ ok: true, value: "js" });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    vi.stubEnv("NUDO_PACKAGE_GRAPH_MAX_MODULES", "1");
+    try {
+      const dir = tmpProject(chainFiles());
+      const out = runChain(dir, mainSrc);
+      expect(litValue(out.probe)).toEqual({ ok: true, value: "chain-dts" });
+      // 预算只作用于 node_modules 包图：仓库自身源文件仍完整求值，不被丢弃。
+      expect(litValue(out.local)).toEqual({ ok: true, value: 7 });
+      expect(litValue(out.localViaDep)).toEqual({ ok: true, value: 7 });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("package graph char budget: exact boundary counts the whole package graph", () => {
+    const sample = chainFiles();
+    const mainSrc = sample["main.js"]!;
+    const indexLen = sample["node_modules/probe-chain/index.js"]!.length;
+    const helperLen = sample["node_modules/probe-chain/helper.js"]!.length;
+    vi.stubEnv("NUDO_PACKAGE_GRAPH_MAX_CHARS", String(indexLen + helperLen));
+    try {
+      const okDir = tmpProject(chainFiles());
+      expect(litValue(runChain(okDir, mainSrc).probe)).toEqual({ ok: true, value: "js" });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    vi.stubEnv("NUDO_PACKAGE_GRAPH_MAX_CHARS", String(indexLen + helperLen - 1));
+    try {
+      const dir = tmpProject(chainFiles());
+      expect(litValue(runChain(dir, mainSrc).probe)).toEqual({ ok: true, value: "chain-dts" });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("over-budget package JS is treated as opaque: its dependencies are not scanned/harvested", () => {
+    const files = {
+      "node_modules/probe-big/package.json": JSON.stringify({
+        name: "probe-big",
+        version: "1.0.0",
+        main: "index.js",
+        types: "index.d.ts",
+      }),
+      "node_modules/probe-big/index.js": `/* ${"x".repeat(4096)} */\nimport { ghost } from "missing-dep";\nexport function probe() { return ghost(); }\n`,
+      "node_modules/probe-big/index.d.ts": `export declare function probe(): "big-dts";\n`,
+      "main.js": `import { probe } from "probe-big";\nexport function run() { return probe(); }\n`,
+    };
+    vi.stubEnv("NUDO_JS_EVAL_MAX_CHARS", "512");
+    try {
+      const dir = tmpProject(files);
+      const mainSrc = files["main.js"];
+      const { modules, issues } = evalAbsModuleGraph(mainSrc, join(dir, "main.js"));
+      // 不透明包不解析内部 import：不会把 missing-dep 报成装载问题。
+      expect(issues.filter((i) => i.kind === "missing")).toEqual([]);
+      const run = runTranspiled(mainSrc, { mode: "analyze", modules: modules as never });
+      expect(litValue(callTranspiledExportFull(run, "run", []).result)).toEqual({
+        ok: true,
+        value: "big-dts",
+      });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("nested node_modules package entries are opaque: JS not evaluated, top-level package still is", () => {
+    const files = {
+      "node_modules/outer/package.json": JSON.stringify({
+        name: "outer",
+        version: "1.0.0",
+        main: "index.js",
+        types: "index.d.ts",
+      }),
+      // 顶层包自身 JS 仍求值（"outer-js:" 前缀）；嵌套包 inner 的 JS 不求值，
+      // 回落声明面（"inner-dts" 而不是 "inner-js"）。
+      "node_modules/outer/index.js": `import { probe } from "inner";\nexport function run() { return "outer-js:" + probe(); }\n`,
+      "node_modules/outer/index.d.ts": `export declare function run(): string;\n`,
+      "node_modules/outer/node_modules/inner/package.json": JSON.stringify({
+        name: "inner",
+        version: "1.0.0",
+        main: "index.js",
+        types: "index.d.ts",
+      }),
+      "node_modules/outer/node_modules/inner/index.js": `export function probe() { return "inner-js"; }\n`,
+      "node_modules/outer/node_modules/inner/index.d.ts": `export declare function probe(): "inner-dts";\n`,
+      "main.js": `import { run } from "outer";\nexport function go() { return run(); }\n`,
+    };
+    const dir = tmpProject(files);
+    const mainSrc = files["main.js"];
+    const { modules } = evalAbsModuleGraph(mainSrc, join(dir, "main.js"));
+    const run = runTranspiled(mainSrc, { mode: "analyze", modules: modules as never });
+    expect(litValue(callTranspiledExportFull(run, "go", []).result)).toEqual({
+      ok: true,
+      value: "outer-js:inner-dts",
+    });
+  });
+
   it("a CJS package with top-level export= declarations merges named members into the executed CJS default", () => {
     const files = {
       "node_modules/react-like/package.json": JSON.stringify({

@@ -182,6 +182,32 @@ describe("guard runtime — arrays, tuples, optional/nullish", () => {
     expect(mod.isF(1, 2, 3)).toBe(true);
     expect(mod.isF(1, "x")).toBe(false);
   });
+
+  it("validates restArgs signature entries as the collected argument array plus element domain", async () => {
+    const sem: EntrySemantics = {
+      name: "f",
+      signatureKind: "restArgs",
+      params: [
+        { name: "args", abs: abs({ k: "arr", element: num() }, undefined, undefined, "exact"), optional: false, rest: true, route: "degraded" },
+      ],
+      returnAbs: num(),
+      returnRoute: "degraded",
+    };
+    const projection = projectGuard([sem]);
+    expect(projection.diagnostics).toEqual([]);
+    expect(projection.entries[0]?.ok).toBe(true);
+    const mod = await loadGuard(projection.code);
+    const isF = mod.isF as (...args: unknown[]) => boolean;
+    const isFReturn = mod.isFReturn as (value: unknown) => boolean;
+    expect(isF()).toBe(true);
+    expect(isF(1, 2, 3)).toBe(true);
+    expect(isF(NaN)).toBe(true);
+    expect(isF("x")).toBe(false);
+    expect(isF(1, "x")).toBe(false);
+    expect(isF([1])).toBe(false);
+    expect(isFReturn(1)).toBe(true);
+    expect(isFReturn("1")).toBe(false);
+  });
 });
 
 describe("guard runtime — plain objects", () => {

@@ -198,6 +198,11 @@ describe("宿主名字集闭合 —— 宿主实有、模型未收录的成员�
     ["history.scrollRestoration", "export function f(){ return history.scrollRestoration; }"],
     ["location.ancestorOrigins", "export function f(){ return location.ancestorOrigins; }"],
     ["Event.composedPath", 'export function f(){ return new Event("x").composedPath(); }'],
+    ["window.innerWidth", "export function f(){ return window.innerWidth; }"],
+    ["window.requestIdleCallback", "export function f(){ return window.requestIdleCallback(() => {}); }"],
+    ["window.scrollTo", "export function f(){ return window.scrollTo(0, 0); }"],
+    ["document.documentElement.offsetWidth", "export function f(){ return document.documentElement.offsetWidth; }"],
+    ["document.documentElement.style.WebkitAppearance", "export function f(){ return document.documentElement.style.WebkitAppearance; }"],
   ];
   for (const [label, src] of HOST_ONLY) {
     it(`${label}：读 unknown / 调用不判必抛`, () => {
@@ -218,6 +223,12 @@ describe("宿主名字集闭合 —— 宿主实有、模型未收录的成员�
     expect(displayOf(checkWeb('export function f(){ return "notARealMember" in document; }'))).toBe("false");
     expect(displayOf(checkWeb("export function f(){ return document.title; }"))).toBe("string");
     expect(displayOf(checkWeb("export function f(){ return history.length; }"))).toBe("number");
+    expect(displayOf(checkWeb("export function f(){ return window.notARealMember; }"))).toMatch(/^undefined/);
+    expect(displayOf(checkWeb('export function f(){ return "requestIdleCallback" in window; }'))).toBe("true");
+    expect(displayOf(checkWeb('export function f(){ return "notARealMember" in window; }'))).toBe("false");
+    expect(displayOf(checkWeb("export function f(){ return document.documentElement.notARealMember; }"))).toMatch(/^undefined/);
+    // 非 DOM 成员（Electron/Node 注入的 window.process）在 web env 下确定缺失。
+    expect(displayOf(checkWeb("export function f(){ return window.process; }"))).toMatch(/^undefined/);
   });
 });
 

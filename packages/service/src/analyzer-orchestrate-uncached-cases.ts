@@ -136,6 +136,8 @@ export type UncachedCaseEnv = {
   source: string;
   filePath: string;
   envNames: string[];
+  /** 本次分析上下文 env 全局（envNames → Abs；无 env 为空对象） */
+  envGlobals: Record<string, Abs>;
   seeds: AbsMockSeeds;
   loadModule?: AnalyzeLoadModule;
   /** dep 内容指纹段（evaluator 缓存键；模块图组装产物） */
@@ -1391,6 +1393,7 @@ export function evaluateCaseDirectives(
     source,
     filePath,
     envNames,
+    envGlobals,
     seeds,
     loadModule,
     fnDepSeg,
@@ -1486,6 +1489,7 @@ export function evaluateCaseDirectives(
             mockSeedsToAbsMocks(seeds),
             undefined,
             loadModule,
+            envNames,
           );
           const weak = !!absFull && isWeakUnknownAbs(absFull.result);
           const absOk =
@@ -1531,7 +1535,7 @@ export function evaluateCaseDirectives(
       // 求值结束后才补全 ⇒ 由这个值派生的落账面（无损 Abs 文本 / 见证标签 /
       // 期望判定）先按现值落账，补全后重算
       const pendingTrial = registerFnReturnTrials(caseAbs, env);
-      tryAttachIntension(caseEntry, source, fn.name);
+      tryAttachIntension(caseEntry, source, fn.name, envGlobals);
       attachAbsToIntension(caseEntry, caseAbs, fn.name);
       if (pendingTrial) {
         deferUntilFnReturnTrials(env, analysis, undefined, () =>
@@ -1697,7 +1701,7 @@ export function synthesizeCallSiteCases(
   records: CallRecord[],
   callSiteBudget: number,
 ): void {
-  const { source, filePath, envNames, seeds, loadModule, fnDepSeg, evalHosted } = env;
+  const { source, filePath, envNames, envGlobals, seeds, loadModule, fnDepSeg, evalHosted } = env;
       // 案例选择偏好：结果有信息量的记录优先（精确/字面量/结构化），
       // unknown 结果的排后——收集顺序里错误路径或 undefined 形态的测试
       // 常排在前面，slice 截断会把 concrete-precise 记录挤掉（hoek clone
@@ -1744,7 +1748,7 @@ export function synthesizeCallSiteCases(
         let absRaw: Abs | undefined;
         let absResult: Abs | undefined;
         if (rec.resultAbs.shape.k !== "never" && rec.argAbs.length > 0) {
-          absRaw = tryEvalAbsRaw(source, candidate.name, rec.argAbs, filePath, mockSeedsToAbsMocks(seeds), undefined, loadModule);
+          absRaw = tryEvalAbsRaw(source, candidate.name, rec.argAbs, filePath, mockSeedsToAbsMocks(seeds), undefined, loadModule, envNames);
           if (absRaw) {
             if (absIsBetter(absRaw, rec.resultAbs)) {
               absResult = absRaw;
@@ -1769,7 +1773,7 @@ export function synthesizeCallSiteCases(
           throwsAbs: rec.throwsAbs,
           source: "callsite",
         };
-        tryAttachIntension(caseResult, source, candidate.name);
+        tryAttachIntension(caseResult, source, candidate.name, envGlobals);
         // 挂**闸门后**的值（caseAbs），不挂重求值原值：后者会在闸门判定
         // 「观测值已足够精确」时用**目标语境**的值覆盖**现场语境**的观测值
         // （模块状态不同时值不同 ⇒ 报告出的调用点真值与实际调用结果矛盾）。
@@ -1829,6 +1833,7 @@ export function synthesizeCallSiteCases(
             mockSeedsToAbsMocks(seeds),
             undefined,
             loadModule,
+            envNames,
           );
           const weak = !!absTry && isWeakUnknownAbs(absTry);
           if (absTry && !weak && absTry.shape.k !== "never" && absTry.conf !== "opaque") {
@@ -1847,7 +1852,7 @@ export function synthesizeCallSiteCases(
           source: "callsite",
           aggregatedFrom: remaining.length,
         };
-        tryAttachIntension(symCase, source, candidate.name);
+        tryAttachIntension(symCase, source, candidate.name, envGlobals);
         if (symAbs) attachAbsToIntension(symCase, symAbs, candidate.name);
         if (pendingTrial && symAbs) {
           deferUntilFnReturnTrials(env, candidate.analysis, undefined, () =>
@@ -1901,6 +1906,7 @@ export function evaluateEntryCase(env: UncachedCaseEnv, candidate: SynthCandidat
     source,
     filePath,
     envNames,
+    envGlobals,
     seeds,
     loadModule,
     fnDepSeg,
@@ -2026,7 +2032,7 @@ export function evaluateEntryCase(env: UncachedCaseEnv, candidate: SynthCandidat
           entryAbs = absUnknown;
           entryThrowsAbs = makeAbsVal({ k: "never" }, undefined, undefined, "exact");
         } else {
-          const absEntry = tryEvalEntryAbs(source, candidate.analysis.name, argAbsEntry, filePath, seeds.seedVars, candidate.assignedName, loadModule);
+          const absEntry = tryEvalEntryAbs(source, candidate.analysis.name, argAbsEntry, filePath, seeds.seedVars, candidate.assignedName, loadModule, envNames);
           if (absEntry) {
             // 任何成功求值（含 any 入参透传）都不回落 unknown（design §2）
             entryAbs = absEntry;
@@ -2084,7 +2090,7 @@ export function evaluateEntryCase(env: UncachedCaseEnv, candidate: SynthCandidat
       throwsAbs: entryThrowsAbs,
     };
     // display 来自 generalize；attachAbs 补无损 abs 字段（后写覆盖 abs/conf）
-    tryAttachIntension(caseResult, source, candidate.analysis.name);
+    tryAttachIntension(caseResult, source, candidate.analysis.name, envGlobals);
     attachAbsToIntension(caseResult, entryWitnessAbs, candidate.analysis.name);
     if (pendingTrial) {
       deferUntilFnReturnTrials(env, candidate.analysis, undefined, () =>
@@ -2094,7 +2100,7 @@ export function evaluateEntryCase(env: UncachedCaseEnv, candidate: SynthCandidat
     candidate.analysis.cases.push(caseResult);
     candidate.analysis.entryOnly = true;
     candidate.analysis.combinedAbs = entryWitnessAbs;
-    attachHofSnapshot(candidate.analysis, source);
+    attachHofSnapshot(candidate.analysis, source, envGlobals);
     // 登记为「已回落 entry@」：调用点证据可能**稍后**才出现（调用点在
     // 别的函数体内 ⇒ 被调方先于调用方被处理）——见 settleEntryOnlyCandidates。
     env.entryOnlyCandidates ??= new Map();

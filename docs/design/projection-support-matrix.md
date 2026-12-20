@@ -35,11 +35,12 @@
 | `eff`（`generator`） | 结构/运行时检查（共享 `__isGenerator`）：非 null 对象 + `[object Generator]`/`[object AsyncGenerator]` tag + `next`/`return`/`throw` 与对应 `iterator`/`asyncIterator` 方法（`Symbol` 缺失时失败关闭）；只校验生成器容器，不校验 `inner`；未列入支持集合的 `eff` 种类显式诊断 |
 | 标准运行时 `brand` | 对 `globalThis[name]` 构造器做安全 `instanceof` 检查（全局构造器缺失时拒绝而非抛 `ReferenceError`）：`Date`、`RegExp`、`Map`/`Set`/`WeakMap`/`WeakSet`、`ArrayBuffer`/`SharedArrayBuffer`/`DataView`、TypedArray 家族（`Int8Array`、`Uint8Array`、`Uint8ClampedArray`、`Int16Array`、`Uint16Array`、`Int32Array`、`Uint32Array`、`Float16Array`、`Float32Array`、`Float64Array`、`BigInt64Array`、`BigUint64Array`）、`Error` 及标准 Error 子类（`EvalError`/`RangeError`/`ReferenceError`/`SyntaxError`/`TypeError`/`URIError`/`AggregateError`）、`Promise`、`URL`/`URLSearchParams`、`TextEncoder`/`TextDecoder`；只校验品牌实例，不校验内层成员结构；同形普通对象与错误值拒绝 |
 | 可选参数 / rest 参数 | 可选位允许省略且显式 `undefined` 通过；rest 收集后逐元素校验 |
+| `restArgs` 签名（legacy skip / 无 case rest-args） | 参数按 rest 容器规则校验：rest 位必须位于末位、非可选且绑定 `array` Abs；对收集后的实参数组逐元素校验（空参数列表通过）。`arr` 元素域为受支持域时生成可执行校验器；元素域为 `unknown` / 非声明 `any` 等不支持形状、或 rest 绑定畸形（非 `array` / 非末位 / 可选）时显式诊断并 fail-closed |
 | 返回校验 | 由 `includeReturn` 控制（默认开启；CLI `--include-return on\|off`） |
 
 ### 不支持（显式 error 诊断 + 该 entry fail-closed）
 
-`unknown` / 非声明 `any`、未列入支持集合的 `brand`（用户/局部类实例如 `Counter`、带泛型实参的名字如 `Map<string, number>`、`ctor` 构造器形 brand、未知品牌名）、对象 `view` / `internal` / `symbolKey` 槽、对象 `index` 的非 primitive `string`/`number` key 形状（如 `unknown`/`any`/`symbol`/对象/字面量 key）、未列入支持集合的 `eff` 种类、带 `holes` 的 tuple、环或深度 > 64、`hof` / `restArgs` 签名、畸形字面量、空 entry 名。
+`unknown` / 非声明 `any`、未列入支持集合的 `brand`（用户/局部类实例如 `Counter`、带泛型实参的名字如 `Map<string, number>`、`ctor` 构造器形 brand、未知品牌名）、对象 `view` / `internal` / `symbolKey` 槽、对象 `index` 的非 primitive `string`/`number` key 形状（如 `unknown`/`any`/`symbol`/对象/字面量 key）、未列入支持集合的 `eff` 种类、带 `holes` 的 tuple、环或深度 > 64、`hof` 签名、畸形 rest 绑定（非 `array` / 非末位 / 可选 rest）、畸形字面量、空 entry 名。
 
 各面 fail-closed 产物形态（不会生成放行任何值或部分校验器）：
 

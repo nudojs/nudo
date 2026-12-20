@@ -124,6 +124,7 @@ export function composeEvalModules(
   } = {},
 ): ComposedEvalModules {
   const g = evalAbsModuleGraph(source, filePath, {
+    ...(opts.envNames && opts.envNames.length > 0 ? { envNames: opts.envNames } : {}),
     ...(opts.seedVars ? { seedVars: opts.seedVars } : {}),
     ...(opts.seedFns ? { seedFns: opts.seedFns } : {}),
     ...(opts.loadModule ? { loadModule: opts.loadModule } : {}),

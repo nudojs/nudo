@@ -293,6 +293,9 @@ export function resolveEntrySemantics(
   if (fn.skipped || fn.cases.length === 0) {
     if (hasContractParams) return contractOnlyEntrySemantics(fn, contract!, surface);
     const rawReturn = fn.combinedAbs ?? unknown;
+    // Legacy rest-args surface: one rest container over the collected arguments.
+    // The element domain is unknown when no typed evidence exists; validator
+    // projections fail closed unless a supported rest element domain is supplied.
     return withReturnDisplay(
       {
         name: fn.name,

@@ -1365,6 +1365,7 @@ function checkSourceInner(
         bCalls: bCalls.slice(bodyCallCount),
         ...(autoBind !== undefined ? { autoBind } : {}),
         ...(projectDir !== undefined ? { projectDir } : {}),
+        ...(opts.inject ? { inject: opts.inject } : {}),
       });
   issues.push(...callIssues);
 

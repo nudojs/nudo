@@ -308,6 +308,34 @@ describe("standard runtime — arrays, tuples, optional/nullish, rest", () => {
     expect(issuesOf(badRest)[0]?.path).toEqual([1]);
     expect(accepted(validate(schemaOf(mod, "FReturn"), 2))).toBe(true);
   });
+
+  it("validates restArgs signature entries as the collected argument array plus element domain", async () => {
+    const sem: EntrySemantics = {
+      name: "f",
+      signatureKind: "restArgs",
+      params: [
+        { name: "args", abs: abs({ k: "arr", element: num() }, undefined, undefined, "exact"), optional: false, rest: true, route: "degraded" },
+      ],
+      returnAbs: num(),
+      returnRoute: "degraded",
+    };
+    const projection = projectStandard([sem]);
+    expect(projection.diagnostics).toEqual([]);
+    expect(projection.entries[0]?.ok).toBe(true);
+    const mod = await loadStandard(projection.code);
+    const args = schemaOf(mod, "FArgs");
+    const ret = schemaOf(mod, "FReturn");
+    expect(accepted(validate(args, []))).toBe(true);
+    expect(accepted(validate(args, [1, 2, 3]))).toBe(true);
+    expect(accepted(validate(args, [NaN]))).toBe(true);
+    expect(accepted(validate(args, ["x"]))).toBe(false);
+    const bad = validate(args, [1, "x"]);
+    expect(accepted(bad)).toBe(false);
+    expect(issuesOf(bad)[0]?.path).toEqual([1]);
+    expect(accepted(validate(args, [[1]]))).toBe(false);
+    expect(accepted(validate(ret, 1))).toBe(true);
+    expect(accepted(validate(ret, "1"))).toBe(false);
+  });
 });
 
 describe("standard runtime — plain objects", () => {

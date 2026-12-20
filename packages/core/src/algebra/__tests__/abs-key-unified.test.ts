@@ -547,6 +547,26 @@ describe("brand 身份键：带 qid 的 brand 只按身份取键、不展开成�
     expect(performance.now() - started).toBeLessThan(200);
   });
 
+  it("makeSum 去重键对超路径预算的普通对象 DAG 退回对象身份（不展开整图键；不同对象保守保留两臂）", () => {
+    // 纯 obj 菱形 DAG（无 brand qid 身份短路）：路径数 2^24，展开结构键会直接 OOM。
+    let node: Abs = num(0);
+    for (let i = 0; i < 24; i++) {
+      node = obj({ a: { value: node }, b: { value: node } });
+    }
+    const left = obj({ x: { value: node } });
+    const right = obj({ y: { value: node } });
+    const started = performance.now();
+    const joined = makeSum(left, right);
+    expect(joined.shape.k).toBe("sum");
+    expect(joined.shape.k === "sum" ? joined.shape.members.length : 0).toBe(2);
+    // 两个结构相等但不同身份的超预算对象不并成一个（保守超近似，绝不假精确）。
+    const sameShape = obj({ y: { value: node } });
+    const kept = makeSum(right, sameShape);
+    expect(kept.shape.k).toBe("sum");
+    expect(kept.shape.k === "sum" ? kept.shape.members.length : 0).toBe(2);
+    expect(performance.now() - started).toBeLessThan(200);
+  });
+
   // 身份键只主张「同键 ⇒ 成员面相等」。单例天然满足；副本生成后任一侧的就地写
   // 都会让它们分叉——副本生成点登记源与副本的身份子树，就地写屏障
   // （clearStaleTermPred / writeInPlace / setBrandInstanceMember）沿登记摘身份。

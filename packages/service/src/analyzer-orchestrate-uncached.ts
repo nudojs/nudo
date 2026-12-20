@@ -519,6 +519,7 @@ export function analyzeFileUncachedInner(
     source,
     filePath,
     envNames,
+    envGlobals,
     seeds,
     ...(loadModule ? { loadModule } : {}),
     fnDepSeg,
@@ -560,6 +561,7 @@ export function analyzeFileUncachedInner(
       : collectAbsBindingsFromGraph(source, filePath, {
           seedVars: seeds.seedVars,
           seedFns: seeds.seedFns as never,
+          ...(envNames.length > 0 ? { envNames } : {}),
         }));
     if (!absBinds) {
       /* fail-closed：无绑定补全 */
@@ -870,7 +872,7 @@ export function analyzeFileUncachedInner(
     }
 
     // hof 泛型快照是推断面产物（dts 泛型投影源）——skip 函数不采集
-    if (!skipped) attachHofSnapshot(analysis, source);
+    if (!skipped) attachHofSnapshot(analysis, source, envGlobals);
 
     // 快照**延后到合成之后**落盘（BUG-184）：entry@/call@ 合成会就地改
     // analysis.cases / combinedAbs，且它发生在函数循环之后的合成阶段 ⇒ 此处

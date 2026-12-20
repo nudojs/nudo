@@ -756,8 +756,18 @@ export function tryEvalAbsRaw(
   mocks?: Record<string, Abs>,
   assignedName?: string,
   loadModule?: LoadModule,
+  envNames?: string[],
 ): Abs | undefined {
-  return tryEvalAbsFull(source, fnName, args, filePath, mocks, assignedName, loadModule)?.result;
+  return tryEvalAbsFull(
+    source,
+    fnName,
+    args,
+    filePath,
+    mocks,
+    assignedName,
+    loadModule,
+    envNames,
+  )?.result;
 }
 
 /**
@@ -776,6 +786,7 @@ export function tryEvalAbsFull(
   mocks?: Record<string, Abs>,
   assignedName?: string,
   loadModule?: LoadModule,
+  envNames?: string[],
 ): { result: Abs; throws: Abs; throwLoc?: { line: number; column: number } } | undefined {
   // 真实 require 源码不走 Abs（字符串/注释里的 require( 文本不是依赖）
   if (sourceHasRequireCall(source)) return undefined;
@@ -789,11 +800,13 @@ export function tryEvalAbsFull(
       const viaB =
         tryEvalCallFull(source, filePath, fnName, args, {
           mocks: mocks ? mockScopeSelected(mocks, fnName) : undefined,
+          ...(envNames && envNames.length > 0 ? { envNames } : {}),
           ...(loadModule ? { loadModule } : {}),
         }) ??
         (assignedName
           ? tryEvalCallFull(source, filePath, assignedName, args, {
               mocks: mocks ? mockScopeSelected(mocks, assignedName) : undefined,
+              ...(envNames && envNames.length > 0 ? { envNames } : {}),
               ...(loadModule ? { loadModule } : {}),
             })
           : undefined);
@@ -823,8 +836,9 @@ export function tryEvalEntryAbs(
   mocks?: Record<string, Abs>,
   assignedName?: string,
   loadModule?: LoadModule,
+  envNames?: string[],
 ): Abs | undefined {
-  return tryEvalAbsRaw(source, fnName, args, filePath, mocks, assignedName, loadModule);
+  return tryEvalAbsRaw(source, fnName, args, filePath, mocks, assignedName, loadModule, envNames);
 }
 
 /**
@@ -871,9 +885,14 @@ export function tryAttachIntension(
   caseResult: CaseResult,
   source: string,
   fnName: string,
+  envGlobals?: Record<string, Abs>,
 ): void {
   try {
-    const g = generalizeFromAst(fnName, source);
+    const g = generalizeFromAst(fnName, source, {
+      ...(envGlobals && Object.keys(envGlobals).length > 0
+        ? { inject: { envGlobals } }
+        : {}),
+    });
     if (!g) return;
     const sym = g.symbolic;
     const intension: NonNullable<CaseResult["intension"]> = {
@@ -903,10 +922,18 @@ export function tryAttachIntension(
  * C3.3：把 generalize 的 fnRels / entryShapes / symbolic 挂到 FunctionAnalysis，
  * 供 dts 泛型投影。无关系时不写 hof（避免空壳噪音）。
  */
-export function attachHofSnapshot(analysis: FunctionAnalysis, source: string): void {
+export function attachHofSnapshot(
+  analysis: FunctionAnalysis,
+  source: string,
+  envGlobals?: Record<string, Abs>,
+): void {
   if (analysis.hof) return;
   try {
-    const g = generalizeFromAst(analysis.name, source);
+    const g = generalizeFromAst(analysis.name, source, {
+      ...(envGlobals && Object.keys(envGlobals).length > 0
+        ? { inject: { envGlobals } }
+        : {}),
+    });
     if (!g) return;
     const fnRels = g.fnRels
       ? [...g.fnRels.entries()].map(([param, rec]) => ({ param, abs: rec.abs }))

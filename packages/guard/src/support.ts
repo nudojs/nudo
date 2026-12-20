@@ -390,16 +390,41 @@ export function analyzeProjectionEntry(
     push(ctx, "invalid-entry", "entry", "entry name must be a non-empty string");
     return false;
   }
-  if (entry.signatureKind !== "main" && entry.signatureKind !== "contractOnly") {
+  if (
+    entry.signatureKind !== "main" &&
+    entry.signatureKind !== "contractOnly" &&
+    entry.signatureKind !== "restArgs"
+  ) {
     push(
       ctx,
       "unsupported",
       "entry",
-      `signature kind "${entry.signatureKind}" (generic/HOF/rest-args) is not supported by guard v1`,
+      `signature kind "${entry.signatureKind}" (generic/HOF) is not supported by guard v1`,
     );
     return false;
   }
   entry.params.forEach((param, i) => {
+    if (param.rest) {
+      // Rest arguments are projected as the collected argument array (guard
+      // slices `args`; schema/standard render tuple-rest/element loops). That
+      // container must bind an array shape at the tail, and the element domain
+      // is walked as `args[i][]` (unknown/any elements fail closed like any
+      // other unsupported sub-shape).
+      const malformed: string[] = [];
+      if (param.abs.shape.k !== "arr") {
+        malformed.push("rest parameter must bind an array shape");
+      }
+      if (i !== entry.params.length - 1) {
+        malformed.push("rest parameter must be the last parameter");
+      }
+      if (param.optional === true) {
+        malformed.push("rest parameter cannot be optional");
+      }
+      if (malformed.length > 0) {
+        push(ctx, "unsupported", `args[${i}]`, `malformed rest parameter: ${malformed.join("; ")}`);
+        return;
+      }
+    }
     walkProjectionAbs(param.abs, `args[${i}]`, ctx, SUPPORT_VISITORS);
   });
   if (includeReturn) {

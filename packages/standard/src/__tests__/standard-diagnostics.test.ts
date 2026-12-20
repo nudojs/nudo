@@ -292,4 +292,70 @@ describe("standard unsupported shapes fail closed with guard/schema-aligned diag
     expect(standard.entries[0]?.ok).toBe(false);
     expect(comparable(standard.diagnostics)).toEqual(comparable(guard.diagnostics));
   });
+
+  it("supports restArgs signatures only with a supported rest element domain", async () => {
+    const skipped = semanticsOf(
+      `/** @nudo:skip => number() */\nexport function f(...xs) { return xs.length; }`,
+    );
+    expect(skipped.signatureKind).toBe("restArgs");
+    const unknownRest = projectStandard([skipped]);
+    expect(unknownRest.entries[0]?.ok).toBe(false);
+    expect(unknownRest.diagnostics.map((d) => [d.code, d.path])).toEqual([
+      ["standard-unsupported", "args[0][]"],
+    ]);
+    expect(unknownRest.diagnostics[0]!.message).toContain("unknown");
+    await expectAlignedForUnsupported(skipped);
+
+    const rawAnyRest: EntrySemantics = {
+      name: "anyRest",
+      signatureKind: "restArgs",
+      params: [
+        { name: "args", abs: abs({ k: "arr", element: anyAbs }, undefined, undefined, "exact"), optional: false, rest: true, route: "degraded" },
+      ],
+      returnAbs: num(),
+      returnRoute: "degraded",
+    };
+    await expectAlignedForUnsupported(rawAnyRest);
+    const rawAnyProjection = projectStandard([rawAnyRest]);
+    expect(rawAnyProjection.diagnostics.map((d) => d.path)).toEqual(["args[0][]"]);
+    expect(rawAnyProjection.diagnostics[0]!.message).toContain("non-declared any");
+  });
+
+  it("malformed rest bindings fail closed with explicit diagnostics", async () => {
+    const cases: Array<{ label: string; params: EntrySemantics["params"][number][] }> = [
+      {
+        label: "nonArray",
+        params: [{ name: "args", abs: num(), optional: false, rest: true, route: "observed" }],
+      },
+      {
+        label: "notLast",
+        params: [
+          { name: "args", abs: abs({ k: "arr", element: num() }, undefined, undefined, "exact"), optional: false, rest: true, route: "observed" },
+          { name: "x", abs: num(), optional: false, rest: false, route: "observed" },
+        ],
+      },
+      {
+        label: "optionalRest",
+        params: [{ name: "args", abs: abs({ k: "arr", element: num() }, undefined, undefined, "exact"), optional: true, rest: true, route: "observed" }],
+      },
+    ];
+    for (const { label, params } of cases) {
+      const sem: EntrySemantics = {
+        name: "f",
+        signatureKind: "restArgs",
+        params,
+        returnAbs: num(),
+        returnRoute: "observed",
+      };
+      await expectAlignedForUnsupported(sem);
+      const projection = projectStandard([sem]);
+      expect(projection.diagnostics[0]?.code, label).toBe("standard-unsupported");
+      expect(projection.diagnostics[0]?.path, label).toBe("args[0]");
+      expect(projection.diagnostics[0]?.message, label).toContain("malformed rest parameter");
+      const mod = await loadStandard(projection.code);
+      const args = mod.FArgs;
+      if (!args) throw new Error("stub missing");
+      expect("issues" in args["~standard"].validate([1]), label).toBe(true);
+    }
+  });
 });

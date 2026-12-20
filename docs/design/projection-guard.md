@@ -57,7 +57,7 @@
 | `eff`（`promise`/`generator`） | `promise` 走共享 `__isBrand("Promise")` 安全 `instanceof`；`generator` 走共享 `__isGenerator`（生成器协议 + `[object Generator]`/`[object AsyncGenerator]` tag）；只校验容器，不校验 inner；其他 `eff` 种类显式诊断 fail-closed |
 | 标准运行时 `brand` | 对 `globalThis[name]` 构造器做安全 `instanceof`（缺失全局安全拒绝）：Date/RegExp/Map/Set/WeakMap/WeakSet/ArrayBuffer/SharedArrayBuffer/DataView/TypedArray 家族/Error 家族/Promise/URL/URLSearchParams/TextEncoder/TextDecoder；普通对象与错误值拒绝 |
 | 可选参数 | 尾部可省略；显式 `undefined` 通过（语义层已并入域）；必需位缺失/多余实参拒绝（rest 位开放上界） |
-| rest 参数 | 校验收集后的实参数组（语义层决定元素/数组域） |
+| rest 参数 / `signatureKind: "restArgs"` | 校验收集后的实参数组（语义层决定元素/数组域）；rest 位必须为末位、非可选且绑定 `array` Abs，逐元素按元素域校验；元素域 `unknown`/非声明 `any` 或畸形 rest 绑定显式诊断 fail-closed |
 | 返回校验 | 由 `includeReturn` 控制（默认开启）；与参数同域规则 |
 
 ### 不支持（产生 error 诊断 + 该 entry 生成 fail-closed stub）
@@ -73,7 +73,7 @@
 | 带 `holes` 的 `tuple` | tuple holes unsupported |
 | 环 / 嵌套超过 64 层 | cyclic / depth limit |
 | `signatureKind: "hof"`（泛型/HOF 主签名） | generic/HOF signature unsupported |
-| `signatureKind: "restArgs"`（skip/无 case 且无契约参数） | rest-args signature unsupported |
+| 畸形 rest 绑定（非 `array` / 非末位 / 可选 rest） | malformed rest parameter unsupported |
 | 字面量与 prim shape 不匹配 | malformed literal shape |
 | 空 entry 名 | `guard-invalid-entry` |
 
@@ -81,10 +81,10 @@
 
 ## 运行时与一致性测试
 
-- `packages/guard/src/__tests__/guard-runtime.test.ts`：真正 `import()` 生成代码（data URL）执行正/负值：primitive、字面量、union、tuple vs array、optional/nullish、rest、对象 required/optional/extra、对象 index（含嵌套 value 与 `fromWrite`）、`fn`、`eff`（Promise/Generator）、`assert` 抛错。
-- `packages/guard/src/__tests__/guard-conformance.test.ts`：fixture 表同时断言 `projectFunctionDts` 的声明文本与 guard 对同一组输入的接受/拒绝集合一致（observed→contract 优先级、observed widen、契约字面量、声明 any、tuple/array、optional/nullish、对象可选字段、index/fn/Promise/Generator 容器）。
-- `packages/guard/src/__tests__/guard-diagnostics.test.ts`：unknown、HOF、tuple holes、不支持的 index key/eff 种类、view/未支持 brand、裸 any、空 entry 的诊断与 fail-closed 行为。
-- `packages/service/src/emit/__tests__/semantic-entry.test.ts`：语义层入口解析（evidence route、widen、tuple 折叠、optional/nullish、unknown、HOF kind、`resolveEntrySemanticsForContract` 复核路径）。
+- `packages/guard/src/__tests__/guard-runtime.test.ts`：真正 `import()` 生成代码（data URL）执行正/负值：primitive、字面量、union、tuple vs array、optional/nullish、rest、`restArgs` 签名、对象 required/optional/extra、对象 index（含嵌套 value 与 `fromWrite`）、`fn`、`eff`（Promise/Generator）、`assert` 抛错。
+- `packages/guard/src/__tests__/guard-conformance.test.ts`：fixture 表同时断言 `projectFunctionDts` 的声明文本与 guard 对同一组输入的接受/拒绝集合一致（observed→contract 优先级、observed widen、契约字面量、声明 any、tuple/array、optional/nullish、optional+rest、`restArgs`、对象可选字段、index/fn/Promise/Generator 容器）。
+- `packages/guard/src/__tests__/guard-diagnostics.test.ts`：unknown、HOF、tuple holes、不支持的 index key/eff 种类、view/未支持 brand、裸 any、rest 未知/非声明 any 元素、畸形 rest、空 entry 的诊断与 fail-closed 行为。
+- `packages/service/src/emit/__tests__/semantic-entry.test.ts`：语义层入口解析（evidence route、widen、tuple 折叠、optional/nullish、unknown、HOF kind、`restArgs` rest 容器形态、`resolveEntrySemanticsForContract` 复核路径）。
 
 ## CLI 接入（已落地，2026-12-16）
 
