@@ -22,7 +22,7 @@
 5. **门禁只出现在带门禁语义的命令上**（exit 1）。
 6. **Debug 能力可以存在，不得占据一级 help**。
 7. **`any` 与 `unknown` 在产品语义上永不混用**（见 §2）。
-8. TS 输入按纯 JS 语义分析：类型注解在解析期剥除，默认不进入入口 Abs / 返回域 / 局部声明 / 断言 / type predicate / 重载 / 可选形参 `?` 的可选位，也不产生 `nudo:annotation-unresolved`。同形 `.ts` 与剥除注解的等价 `.js` 必须给出相同的 `check` / `test` / 投影结论；注解只在显式场景读取：`nudo contract --from-dts`（草稿来源）、`nudo export --format dts` 的 tsc 权威通道、LSP 导航 / 局部重构展示原文。需要表达 TS 可选形参时只能走显式侧车：`contract --from-dts` 草稿保留 `.optional()`，审阅并接受进运行时侧车后才生效，默认分析语义不变。CI 门禁是 `nudo check` 本身，不冒充 `tsc --noEmit`；check 成功时仍打印 signatures（不能静默）。
+8. TS 输入按纯 JS 语义分析：类型注解在解析期剥除，不进入入口 Abs / 返回域 / 局部声明 / 断言 / type predicate / 重载 / 可选形参 `?` 的可选位，也不产生 `nudo:annotation-unresolved`。同形 `.ts` 与剥除注解的等价 `.js` 必须给出相同的 `check` / `test` / 投影结论；注解只在显式场景读取：`nudo contract --from-dts`（草稿来源）、`nudo export --format dts` 的 tsc 权威通道、LSP 导航 / 局部重构展示原文。需要表达 TS 可选形参时只能走显式侧车：`contract --from-dts` 草稿保留 `.optional()`，审阅并接受进运行时侧车后才生效；分析路径没有启用 TS 注解语义的开关。CI 门禁是 `nudo check` 本身，不冒充 `tsc --noEmit`；check 成功时仍打印 signatures（不能静默）。
 
 ---
 

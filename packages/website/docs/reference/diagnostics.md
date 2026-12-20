@@ -357,7 +357,7 @@ Context: [`any` vs `unknown`](../concepts/limits.md#any-vs-unknown) · [Dependen
 
 ### `nudo:annotation-unresolved` {#nudo-annotation-unresolved}
 
-> **Not emitted by default analysis (Route A).** TypeScript annotations are stripped and ignored by `nudo check` / `nudo test` / pure-Abs projections; `.ts` behaves like the equivalent stripped `.js`. This code remains reserved for explicit TypeScript-annotation mapping APIs and `contract --from-dts`-style tooling; unresolved source annotations no longer produce this warning.
+> **Not emitted by Route A analysis.** TypeScript annotations are stripped and ignored by `nudo check` / `nudo test` / pure-Abs projections; `.ts` behaves like the equivalent stripped `.js`. This code remains reserved for explicit TypeScript-annotation mapping APIs and `contract --from-dts`-style tooling; unresolved source annotations no longer produce this warning.
 
 Legacy meaning: a TypeScript type annotation could not be mapped into an Abs domain; the analyzer fell back to `any` / observed inference and emitted this warning.
 
@@ -472,7 +472,7 @@ Context: [Analysis budgets](../guides/performance.md#analysis-budgets)
 
 ### `nudo:type-expansion-truncated` {#nudo-type-expansion-truncated}
 
-> **Not emitted by default analysis (Route A).** TypeScript annotations are stripped and ignored by `nudo check` / `nudo test` / pure-Abs projections; this code remains for explicit TypeScript-annotation mapping APIs and `contract --from-dts`-style tooling.
+> **Not emitted by Route A analysis.** TypeScript annotations are stripped and ignored by `nudo check` / `nudo test` / pure-Abs projections; this code remains for explicit TypeScript-annotation mapping APIs and `contract --from-dts`-style tooling.
 
 A type annotation names a type that the engine unfolds structurally, and the unfolding hit a bound: a recursive type reached its unrolling limit (the message names the declaration — `Recursive type 'Abs' was unfolded up to its depth bound`), or the annotation exceeded the expansion budget (nesting depth 32, 128 nodes per declaration, 32768 nodes per annotation). Positions past the bound in the declared domain are widened to `any` (bounded, not exact). **Info.** This is a *type-expansion* bound, not the call budget — `@nudo:budget calls=…/depth=…` cannot lift it. Pin the domain with `@nudo:contract`, or accept the bounded unfolding — non-blocking.
 

@@ -343,9 +343,9 @@ Context: [`any` 与 `unknown`](../concepts/limits.md#any-与-unknown) · [依赖
 
 ### `nudo:annotation-unresolved` {#nudo-annotation-unresolved}
 
-> **默认分析不再发出（Route A）。** `nudo check` / `nudo test` / 纯 Abs 投影会剥除并忽略 TS 类型注解；`.ts` 与等价 `.js` 行为一致。该诊断码仅保留给显式 TypeScript 注解映射 API 与 `contract --from-dts` 类工具；未解析的源码注解不再产生此 warning。
+> **Route A 分析面不发出。** `nudo check` / `nudo test` / 纯 Abs 投影会剥除并忽略 TS 类型注解；`.ts` 与等价 `.js` 行为一致。该诊断码仅保留给显式 TypeScript 注解映射 API 与 `contract --from-dts` 类工具；未解析的源码注解不再产生此 warning。
 
-旧语义：TypeScript 类型注解无法映射为 Abs 域，分析回落到 `any` / 观测推断并发出 warning。详见维护者限制文档中的 §1.4.1 TypeScript 类型注解的默认处理（Route A）。
+旧语义：TypeScript 类型注解无法映射为 Abs 域，分析回落到 `any` / 观测推断并发出 warning。详见维护者限制文档中的 §1.4.1 TypeScript 类型注解的处理（Route A）。
 
 ### `nudo:unsupported-syntax` {#nudo-unsupported-syntax}
 
@@ -458,7 +458,7 @@ Context: [分析预算](../guides/performance.md#分析预算)
 
 ### `nudo:type-expansion-truncated` {#nudo-type-expansion-truncated}
 
-> **默认分析不再发出（Route A）。** `nudo check` / `nudo test` / 纯 Abs 投影会剥除并忽略 TS 类型注解；该诊断码仅保留给显式 TypeScript 注解映射 API 与 `contract --from-dts` 类工具。
+> **Route A 分析面不发出。** `nudo check` / `nudo test` / 纯 Abs 投影会剥除并忽略 TS 类型注解；该诊断码仅保留给显式 TypeScript 注解映射 API 与 `contract --from-dts` 类工具。
 
 类型注解引用的类型被引擎按结构展开时触及上限：递归类型到达层数上限（message 点名该声明——`Recursive type 'Abs' was unfolded up to its depth bound`），或注解超出展开预算（嵌套深度 32、单个声明 128 个节点、单条注解 32768 个节点）。声明域中越过上限的位置被放宽为 `any`（有界、非 exact）。**info**。这是**类型展开上限**，不是调用预算——`@nudo:budget calls=…/depth=…` 抬不动。用 `@nudo:contract` 钉住该域，或接受有界展开——非阻塞。
 
