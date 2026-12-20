@@ -213,7 +213,14 @@ function hostProtoOwnKeys(ctorName: string): { strings: string[]; symbols: strin
  *  **这份规格**的方法 / 访问器 / 源码定义序——同名类的另一个绑定不会
  *  顶掉本绑定的 gOPN 面）。 */
 function specProtoOwnStringKeys(spec: EvalClassSpec): string[] | undefined {
-  if (spec.protoMemberOrder) return ["constructor", ...spec.protoMemberOrder];
+  if (spec.protoMemberOrder) {
+    const keys = ["constructor"];
+    for (const k of spec.protoMemberOrder) {
+      if (k === "constructor" || keys.includes(k)) continue;
+      keys.push(k);
+    }
+    return keys;
+  }
   const methods = Object.keys(spec.methods ?? {});
   const accessors = Object.keys(spec.accessors ?? {});
   if (methods.length > 0 && accessors.length > 0) return undefined;

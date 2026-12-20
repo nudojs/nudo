@@ -426,13 +426,13 @@ it("类方法的行号 = 方法成员行", () => {
 
 it("对象成员的 opaque-result 也带行号（人类面 L 前缀）", () => {
   // opaque-result 的 push 点此前不取位置 ⇒ 对象成员 / 方法面印 `[INFO m]`。
-  // 具名对象方法现在以宿主对象为接收者可判（不再 opaque）；计算键方法的键不是
-  // 字面量成员名 ⇒ 仍然 opaque——用它钉行号。
+  // 计算键 const 成员现已按真实入口求值；用体内未解析全局调用（推导失败/
+  // fail-closed）保持对象成员 opaque-result 并钉住行号。
   const file = "/t/precision/opaque-member.ts";
-  const src = `const k = "m";
+  const src = `const unused = 0;
 export const api = {
-  [k](x) {
-    return x + 1;
+  m(x) {
+    return missingCall(x);
   },
 };
 `;

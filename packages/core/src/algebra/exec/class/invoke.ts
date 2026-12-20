@@ -34,7 +34,7 @@ import { withNewTargetReset, undef, asAbsVal, hostFnSigOf } from "../../state/ru
 import { $call, routeApplyThrows } from "../call.ts";
 import { callHostGlobalFn } from "../calls.ts";
 import { getFnImpl, absFunction, hostFnCtorFacet, isAbsApplyResult } from "../../abs-fn.ts";
-import { evalNamespaceCall, evalBuiltinInstanceMethod, isSymbolAbs, stringOfSymbol, evalPromiseMethod, boxedPrimitiveValue, sumHasPrimMember, collectionIteratorAbs, abstractSeqIteratorAbs, protoBrandAbs, setPropFlags } from "../../builtins.ts";
+import { evalNamespaceCall, evalBuiltinInstanceMethod, isSymbolAbs, stringOfSymbol, evalPromiseMethod, boxedPrimitiveValue, sumHasPrimMember, collectionIteratorAbs, abstractSeqIteratorAbs, protoBrandAbs, setPropFlags, builtinCtorNameOf } from "../../builtins.ts";
 import {
   validateCallableArg,
   setRawArgNormalizer,
@@ -85,7 +85,7 @@ import {
   fnProtoOf,
 } from "../../state/class-registry.ts";
 // BUG-188：绑定级原型身份（类规格 → 原型 brand）直连 ctor 叶子。
-import { protoBrandForSpec } from "../../builtins/ctor.ts";
+import { protoBrandForSpec, protoBrandSpecOf } from "../../builtins/ctor.ts";
 
 import { invokePrimitive } from "./prim-methods.ts";
 import { invokeArrMethod } from "./invoke-arr.ts";
@@ -1323,6 +1323,12 @@ function dispatchInstanceMethod(
   args: Abs[],
   loc?: [number, number],
 ): Abs | undefined {
+  // `C.prototype.m()` 的接收者是原型 brand（`C.prototype`），不是类实例；
+  // 方法面挂在所属类规格上（`spec.methods`），按 owner 类名 / 随身规格解析。
+  const ownerName = brandName.endsWith(".prototype")
+    ? brandName.slice(0, -".prototype".length)
+    : brandName;
+  const recvSpec = classSpecOfAbs(thisVal) ?? protoBrandSpecOf(thisVal);
   // Bug 244：实例 / 原型上的**方法写**（monkey-patch）优先于注册表
   // 方法体——原生查找序 own → prototype。写侧（$set /
   // Object.defineProperty）把值落进 brand 内层 obj 槽面（实例 = 实例
@@ -1333,14 +1339,14 @@ function dispatchInstanceMethod(
   // 非函数 ⇒ 原生定抛 TypeError（`a.m is not a function`）。
   // 域限**注册用户类**（内建 brand 的原型写语义归 Bug 208 的
   // builtinProtoOwnWrite；内建实例自有写的缺口不在本片）。
-  if (getEvalClass(brandName) !== undefined) {
-    const written = userClassWrittenMember(thisVal, brandName, method);
+  if (getEvalClass(ownerName) !== undefined) {
+    const written = userClassWrittenMember(thisVal, ownerName, method);
     if (written !== undefined) {
       if (!isCallableValue(written)) throw new NudoThrow(errorTypeAbs("TypeError"));
       return $call(written, args, thisVal);
     }
   }
-  const m = findMethod(brandName, method, classSpecOfAbs(thisVal));
+  const m = findMethod(ownerName, method, recvSpec);
   if (m) {
     // 类实例方法调用点收集（T5）：`Class.method`
     let result: Abs = unknown;
@@ -1727,7 +1733,16 @@ function userClassWrittenMember(
     const inner = s.shape;
     if (inner?.shape.k === "obj") {
       const own = getSlot(inner.shape.slots, method);
-      if (own && !own.optional) return own.value;
+      // 原型 brand 内层 obj 的 `constructor` 槽默认装的是内建构造器占位
+      // （`makeProtoBrand`），不是用户写入的方法/数据属性；计算键
+      // `["constructor"]()` 等用户原型方法走 spec.methods 派发。
+      if (
+        own &&
+        !own.optional &&
+        !(method === "constructor" && builtinCtorNameOf(own.value) !== undefined)
+      ) {
+        return own.value;
+      }
     }
   }
   // BUG-188：原型数据槽按接收者的**绑定身份**（规格 + 构造期记录的

@@ -17,6 +17,8 @@ This note records how the post-rebuild ecosystem surfaces are versioned and what
 
 Shared export contract:
 
+- **Canonical cross-face index**: support subsets, fail-closed behavior, diagnostic codes, legacy-only `--dts-authority nudo`, and the experimental-surface inventory live in [`projection-support-matrix.md`](./projection-support-matrix.md).
+- **Experimental exception (`@nudojs/core/exec`)**: the Phase 4 cell-prototype helpers `$cellNew`, `$cellGet`, `$cellSet`, `$cellPostUpdateAdd`, `$cellPostUpdateSub` (and `TranspileOptions.cellPrototype` / `RunTranspiledOptions.cellPrototype` / `NUDO_CELL_PROTOTYPE=1`, default off) are experimental. They are pinned in `public-api.snapshot.json` only to catch accidental drift and are **not** covered by the `./exec` freeze promise; default transcompile output never references them. Formal full Phase 4 remains deferred.
 - Formats are `dts | guard | schema | standard`; **`--format all` is not offered** (callers run one format per invocation).
 - `--include-return on|off` applies only to `guard` / `schema` / `standard`; `--dialect zod` applies only to `schema`; `--dts-authority` / `--dts-gate` apply only to `dts`. Invalid combinations are usage errors (exit 1).
 - `--out <dir>` writes `<stem>.d.ts` for `dts`, and a paired `<stem>.nudo.<format>.js` + sibling `<stem>.nudo.<format>.d.ts` for `guard` / `schema` / `standard` (`written` lists both, JS first); stdout prints only the generated runtime module without the module marker.

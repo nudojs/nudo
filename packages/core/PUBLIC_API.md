@@ -101,7 +101,15 @@ changing the signature of any row below is **major**.
 
 `./exec` is a **published, frozen surface**: its export names are pinned in
 `public-api.snapshot.json` (§5) and generated code imports the `$op` runtime
-from it by name. It does **not** re-export may-throw / member-diag collectors;
+from it by name. **Single experimental exception:** the five Phase 4
+cell-prototype helpers in the `$cell*` row above (`cellPrototype` /
+`NUDO_CELL_PROTOTYPE=1`, default off) are pinned only so accidental additions
+or removals are visible; they carry **no stability promise**, default generated
+output never references them, and they may be renamed or removed with a
+changeset/snapshot update until a formal Phase 4 decision. Cross-face support
+and diagnostic conventions live in
+[`docs/design/projection-support-matrix.md`](../../docs/design/projection-support-matrix.md).
+It does **not** re-export may-throw / member-diag collectors;
 those live on `./internal`.
 
 ## 3. Internal — `@nudojs/core/internal`

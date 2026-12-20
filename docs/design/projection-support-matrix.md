@@ -1,0 +1,101 @@
+# 投影面、支持矩阵与诊断口径（跨面单一索引）
+
+> 状态：现行（2026-12-20）。本文件是 **dts / guard / schema / standard / migrate** 的支持范围、失败关闭口径、诊断码与实验面稳定性的跨面索引；各面的实现细节仍以 [`projection-guard.md`](./projection-guard.md)、[`projection-validators.md`](./projection-validators.md)、[`cli-semantics.md`](./cli-semantics.md) 与 [`release-strategy.md`](./release-strategy.md) 为准。新增投影面或改变支持/降级口径时，必须同时更新这里与对应面文档。
+
+## 1. 面与稳定性
+
+| 面 | 入口 / 包 | 版本线 | 稳定性 |
+|---|---|---|---|
+| dts | `nudo export --format dts`（默认）；`nudojs` / `@nudojs/service` | 1.x | **稳定** |
+| guard | `nudo export --format guard`；`@nudojs/guard`（`projectGuard`） | 0.x | 实验（pre-1.0；minor 可破坏） |
+| schema | `nudo export --format schema --dialect zod`；`@nudojs/schema`（`projectSchema`） | 0.x | 实验（pre-1.0；minor 可破坏） |
+| standard | `nudo export --format standard`；`@nudojs/standard`（`projectStandard`） | 0.x | 实验（pre-1.0；minor 可破坏） |
+| migrate | 独立 CLI `nudo-migrate`；`@nudojs/migrate` | 0.x | 可选独立工具；pre-1.0；不是 `nudo` 动词，也不属于 `--format` |
+
+三种校验器投影（guard / schema / standard）输入同一份 `EntrySemantics[]`（`resolveEntrySemantics` / `resolveEntrySemanticsForContract` + `normalizeProjectionAbs` 的共享语义决策层），支持检查与递归遍历只来自 `@nudojs/guard` 的 `analyzeProjectionEntry` / `walkProjectionAbs`；各投影只实现自身输出语法，不重新决定 observed vs contract 优先级、widen、tuple 折叠、optional/nullish 或诊断策略。
+
+## 2. 校验器投影支持矩阵（guard / schema / standard 同一子集）
+
+### 支持
+
+| 形状 / 特性 | 运行时语义 |
+|---|---|
+| `prim` | `number`（含 `NaN` / `±Infinity`；schema 用 zod union 显式含这些值）、`string`、`boolean`、`bigint`、`symbol` |
+| 字面量 | 有限 `number` / `string` / `boolean` / `bigint` 精确相等；`null` / `undefined` |
+| 声明 `any` | 无条件接受（仅语义层标记为声明 any 时；裸 any 仍诊断） |
+| `never` | 无条件拒绝 |
+| `sum`（联合） | 任一臂通过；任一臂不支持则整个 entry fail-closed |
+| `arr` | `Array.isArray` + 逐元素校验；长度任意 |
+| 定长 `tuple` | 长度精确匹配 + 逐位校验（无 `holes`） |
+| 带 rest 的 `tuple` | 长度下界 + 固定位逐位 + rest 段逐元素 |
+| 普通对象 `obj` | 非 null、非数组对象；按结构校验声明的自有槽位（必填键存在、可选键缺失允许/存在时校验）；允许额外自有键（`open` 仅用于分析层键集完整性）；`__proto__` 按自有属性处理（zod 走 `z.preprocess` 剥离继承属性） |
+| 可选参数 / rest 参数 | 可选位允许省略且显式 `undefined` 通过；rest 收集后逐元素校验 |
+| 返回校验 | 由 `includeReturn` 控制（默认开启；CLI `--include-return on\|off`） |
+
+### 不支持（显式 error 诊断 + 该 entry fail-closed）
+
+`unknown` / 非声明 `any`、`fn`、`brand`（Map/Set/Date/类实例）、`eff`（Promise/Generator）、对象 `view` / `index` / `internal` / `symbolKey` 槽、带 `holes` 的 tuple、环或深度 > 64、`hof` / `restArgs` 签名、畸形字面量、空 entry 名。
+
+各面 fail-closed 产物形态（不会生成放行任何值或部分校验器）：
+
+| 面 | 参数 / 返回资源 | unsupported 行为 |
+|---|---|---|
+| guard | `validate<Ident>` / `is<Ident>` / `assert<Ident>`（及 `*Return`） | `is*` 恒 `false`；`validate*` 返回 `ok:false` + 诊断；`assert*` 抛 `TypeError` |
+| schema | `<Ident>Args` / `<Ident>Return` zod schema | 值为 `z.never()`，`safeParse` 恒失败；文件头注释记录诊断 |
+| standard | `<Ident>Args` / `<Ident>Return` Standard Schema v1 对象 | `~standard.validate` 恒返回非空 `issues`；文件头注释记录诊断 |
+
+### 诊断码与 CLI 行为
+
+共享支持层输出 `ProjectionSupportCode = "unsupported" \| "invalid-entry"`，各面按前缀投影：
+
+| 共享分类 | guard | schema | standard |
+|---|---|---|---|
+| 不支持的形状 / 特性 | `guard-unsupported` | `schema-unsupported` | `standard-unsupported` |
+| 畸形 / 空 entry 名 | `guard-invalid-entry` | `schema-invalid-entry` | `standard-invalid-entry` |
+
+- 库 API：诊断随 projection 结果一起返回（`diagnostics[]`），每个 entry 的 `entries[]` 标明 `ok`；诊断消息/路径同源。
+- CLI：`nudo export --format guard|schema|standard` 任一投影诊断即整体 fail-closed：stderr `error: [code] <entry> <path>: <message>` + `fix:`，exit `1`，stdout 不打印产物，`--out` 不建目录/不落盘（无 `--allow-unsupported`）。
+- 一致性语料：`packages/guard/src/__tests__/guard-conformance.test.ts` / `packages/schema/src/__tests__/schema-conformance.test.ts` / `packages/standard/src/__tests__/standard-conformance.test.ts` 使用同一组 fixture（源码 + 契约 + dts 期望 + 正负值分类），同时断言 dts 文本、guard 运行结果及各面接受/拒绝分类一致；诊断对齐见各包的 `*-diagnostics.test.ts`。
+
+## 3. dts 面（稳定）
+
+| 输入 / 路径 | 权威与行为 | 失败关闭 |
+|---|---|---|
+| TS 族输入 `.ts` / `.tsx` / `.mts` / `.cts`，`--dts-authority auto\|tsc`（默认） | `.d.ts` 唯一权威 = TypeScript 编译器 emit；nudo 只补充观测不到导出的事实（tsc 声明保留，nudo 未观测值导出列在 `unobservedExports`） | 无法解析 `typescript` 或 tsc 发射失败 ⇒ exit 1，不写回退产物 |
+| `--dts-authority nudo`（TS 输入的 legacy-only 通道） | 纯 Abs 观测输出，不承诺还原 `namespace` / `enum` / 重载 / 泛型约束 / TS 注解原文；模块 marker 行后落 `// nudo:dts-authority nudo — <原因>` 台账 | 未支持的 TS 专有导出逐一点名（`unpublishedExports`）；产物仍需通过 dts 有效性闸门 |
+| JS 族输入 `.js` / `.mjs` / `.cjs` | Abs + `SemanticIndex` → 最小合法 `.d.ts` | `--dts-gate on`（默认）强制产物自编译通过；`typescript` 不可解析时 fail-closed 或按 CLI 契约记 `note:`，不把非法产物当作有效声明 |
+
+- **TS-only legacy 条目**：只可能在显式 `--dts-authority nudo` 通道出现的 7 条旧残余（`BUG-437 / 454 / 461 / 472 / 482 / 493 / 502`，详见 `plans/2026-12-05-dts-authority-and-host-parity.md`）按 legacy-only 记档，不再承诺补齐；`--dts-authority auto` 下 TS 族输入不再经过该通道，默认由 tsc 权威覆盖。TS 族输入的 tsc 声明若含 nudo 未观测到的值导出，保留 tsc 声明并列入 `unobservedExports`。
+- **旗标组合**：`--include-return on|off`、`--dialect zod` 只作用于校验器格式；`--dts-authority` / `--dts-gate` 只作用于 dts；非法组合为用法错误（exit 1）。不提供 `--format all`。
+- 细节见 [`cli-semantics.md`](./cli-semantics.md) §`export`、[`limitations.md`](./limitations.md)「`.d.ts` 权威与纯 JS 推断通道」与 [`2026-12-05-dts-authority-and-host-parity.md`](./plans/2026-12-05-dts-authority-and-host-parity.md)。
+
+## 4. migrate 面（独立可选 0.x 工具）
+
+`nudo-migrate` 是独立包与独立 CLI，不是 `nudo` 动词，不参与 `nudo export --format`。`plan` 只读扫描；`apply` 默认 dry-run，`--write` 事务写 + 备份 + `verify`（默认开启，失败整体回滚）；`verify` 委托公共 `nudo check` / `nudo test` / `nudo export --format dts`。
+
+- **默认拒绝且零写入**：装饰器、类 `accessor`、（默认配置下的）`const enum`、运行时 `namespace`、`import = require`、`export =`、`.tsx` / `.jsx` 与 JSX 语法、无法解析的 type-only 再导出、解析/格式错误、产物 gate 失败。
+- **明确不做**：类型推断/检查（交给 `nudo check`）、自动接受契约、删除 `.ts`/`.d.ts`、修改 `package.json`；`migrate rewrite` 仍拒绝 JSX，`verify` 仅在存在 Babel 配置时接纳 `.tsx`/`.jsx` 目标。
+- 诊断码由 `@nudojs/migrate` 独立的 `migrate-*`/`product-*` 集合承载，失败同样 fail-closed（exit 1、不落盘），见 [`packages/migrate/README.md`](../../packages/migrate/README.md) 与 [`../guides/migrating-from-typescript.md`](../../packages/website/docs/guides/migrating-from-typescript.md)。
+
+## 5. 实验面清单
+
+| 面 | 状态 / 开关 | 冻结与发布口径 |
+|---|---|---|
+| `$cellNew`, `$cellGet`, `$cellSet`, `$cellPostUpdateAdd`, `$cellPostUpdateSub`（`@nudojs/core/exec`）+ `TranspileOptions.cellPrototype` / `RunTranspiledOptions.cellPrototype` / `NUDO_CELL_PROTOTYPE=1` | **实验，默认关闭**；仅显式开启时转译产物才引用/导入这些名字，默认产物逐字不变 | 刻意列入 `public-api.snapshot.json` 只为让误增/误删可见；**不受 `./exec` 冻结承诺保护**，可在正式 Phase 4 决策前随 changeset 改名/移除。Phase 4 全量 cell 化仍暂缓 |
+| guard / schema / standard 0.x | 实验 pre-1.0，支持矩阵见 §2 | minor 可破坏；不承诺与 1.x 同等兼容 |
+| inlay / template / denote / language 等渲染面 | 实验性展示辅助（`packages/core/PUBLIC_API.md`） | 无兼容承诺；不进入分析/校验决策 |
+| `--dts-authority nudo` | TS 输入 legacy-only 观测通道 | 不承诺还原 TS 专有表面；失败关闭 / 产物 gate 仍适用 |
+
+## 6. 已接受的语义边界（不是静默跳过）
+
+- **生成器体时间轴**：线性安全体已编译为真挂起（`function*` + `$gen(..., live=true)`）；fallback 体（分支/循环/try/`yield*`/async generator）仍在首次消费点收集，外层绑定写按 yield 段号回放，显式 throw/may-throw 按段或保守首段记录。**未闭合**：fallback 体内任意宿主调用的非绑定副作用仍在首次消费点执行（全量 CPS 未做）。见 [`generator-laziness.md`](./generator-laziness.md)。
+- **fork 臂内动态被调写词法绑定**：无法静态证明被调写集时以 `nudo:unsupported-syntax` 局部降级（`fork-dynamic-callee` / `fork-dynamic-callee:eval` / `fork-callee-shadowed` / `fork-callee-budget`），不输出自信错值；`cellPrototype` 原型只作为默认关闭的实验 flag 保留。
+- **未支持语法 / 显式逃生**：`using`、类 `accessor`、装饰器、合并 `namespace` 等局部降级并报 `nudo:unsupported-syntax`；`@nudo:skip` / 侧车 escape / `// @nudo:opaque` 是显式逃生，均不静默跳过。见 [`limitations.md`](./limitations.md)。
+- **React / JSX 边界**：分析由项目 Babel 配置（及隐式注入的内部插件）完成语法转换，`@nudojs/core` 不内置 JSX lowering 或 React hooks/元素模型；缺失的运行时框架语义由项目侧宿主模型或独立适配包提供，无法建模时诚实报 `unknown` warning。
+
+## 7. 变更纪律
+
+1. 新的语义/投影能力先落共享语义层（`packages/service/src/emit/semantic/`）与共享支持检查（`@nudojs/guard` 的 `analyzeProjectionEntry` / `walkProjectionAbs`），渲染器只实现输出；不得在某个渲染器里另写优先级/支持判定。
+2. 不支持形状必须产生该面的显式诊断并按本文件 fail-closed；不得静默跳过或退化成放行任何值的校验器。
+3. 改变公共 API / CLI 行为时同步更新本索引、对应面文档、`public-api.snapshot.json`（若导出变化）及 changeset。
+4. 发现跨面不一致时，先补共享 fixture / 语义层测试，再让各面消费同一事实。

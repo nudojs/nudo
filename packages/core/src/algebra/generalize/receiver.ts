@@ -2,6 +2,7 @@ import { parseSource as babelParse } from "../parse-source.ts";
 import { abs, unknown, type Abs } from "../abs.ts";
 import { absFunction } from "../abs-fn.ts";
 import { widenForAssign } from "../check/check-assign.ts";
+import { classMemberKeyOf, moduleLiteralConstsOf } from "./class-members.ts";
 import { annotationAbsOf } from "./annotation-domain.ts";
 import { defaultEntryAbsOf } from "./param-domains.ts";
 import {
@@ -74,13 +75,10 @@ export function esmObjectMemberSlotOf(fileAst: ReturnType<typeof babelParse>, fn
         value?: { type?: string };
       };
       if (p.type === "SpreadElement" || p.type === "SpreadProperty") continue;
-      const k = p.key;
-      const name =
-        k?.type === "Identifier"
-          ? (p.computed === true ? undefined : k.name)
-          : typeof k?.value === "string" || typeof k?.value === "number"
-            ? String(k.value)
-            : undefined;
+      const name = classMemberKeyOf(
+        p as Parameters<typeof classMemberKeyOf>[0],
+        moduleLiteralConstsOf(fileAst),
+      );
       if (name !== fnName) continue;
       if (p.kind === "set") continue; // setter 不是入口
       if (

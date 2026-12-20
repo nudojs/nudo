@@ -863,8 +863,10 @@ export function classSpecOf(
       }
       continue;
     }
-    // ctor 有显式 `return __this`（下方追加）——不得加隐式 return 抢行
-    const isCtor = m.kind === "constructor" || mname === "constructor";
+    // 只有非计算 `constructor` 才是类构造器（`["constructor"]()` 是普通原型
+    // 方法，原生会覆盖 prototype.constructor 数据属性）。用 m.kind 判而不按
+    // mname 判，避免把计算键字面量 "constructor" 误当构造器。
+    const isCtor = m.kind === "constructor";
     const mHasArgs = fnBodyHasOwnArguments({
       body: m.body as Node,
       params: m.params as Node[] | undefined,

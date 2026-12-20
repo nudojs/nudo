@@ -3,6 +3,7 @@
 > **状态（2026-12-16）**：**guard v1、schema（zod dialect）v1 与 standard v1 已落地并接入 CLI**：guard 在独立包 `@nudojs/guard`，schema 在独立包 `@nudojs/schema`（`projectSchema`，见下文「Schema（zod dialect）实现状态」），standard 在独立包 `@nudojs/standard`（`projectStandard`，见下文「Standard 实现状态」）；`nudo export --format guard|schema|standard` 共享同一语义入口准备与失败关闭诊断（见 [projection-guard.md](./projection-guard.md)「CLI 接入」）。**migrate v1 已作为独立包 `@nudojs/migrate` 落地**（bin `nudo-migrate`，见 [ecosystem-rebuild-roadmap.md](./ecosystem-rebuild-roadmap.md) §4；不属 `nudo export --format`）；`--format all` 未恢复；未恢复旧 `schema-generator` / `standard-schema` / `projection-policy` 文件。校验器往返门禁 `pnpm run validator:roundtrip`（`scripts/validator-roundtrip.ts`，CI `Validator roundtrip`）已恢复，覆盖 guard / zod / standard 运行时正负值往返。
 > **前置**：guard v1（[projection-guard.md](./projection-guard.md)）与语义决策层（[semantic-decision-layer.md](./semantic-decision-layer.md)）。
 > **约束**：Abs 仍是唯一类型表示；渲染器只投影语义层决策，不新增第二个 IR，不读回产物。
+> **跨面支持矩阵、诊断码与实验面索引**见 [`projection-support-matrix.md`](./projection-support-matrix.md)。
 
 ## 为什么复用 guard 而不是并行重建
 

@@ -1369,10 +1369,19 @@ function getBrandProtoMember(ctx: GetCtx): Abs | undefined {
     if (ownTableEntry(BUILTIN_PROTO_METHODS, ctorName)?.has(key)) {
       return protoMethodValueAbs(ctorName, key);
     }
-    // P3b：constructor → 注册类值优先（B.prototype.constructor === B 折
-    // exact——protoBrandAbs 的 constructor 槽是 builtinCtorAbs 名义面，
-    // 与 $class 类值不同引用）。类值/内建名未注册 → 沿旧口径。
+    // constructor：用户类定义了同名（含计算键 `["constructor"]()`）实例方法
+    // 时，原型自有 constructor 已被方法函数覆盖；否则回退注册类值
+    // （B.prototype.constructor === B）。
     if (key === "constructor") {
+      const spec = protoBrandSpecOf(o) ?? getEvalClass(ctorName);
+      if (spec && ownRecValue(spec.methods, "constructor") !== undefined) {
+        return classMethodValueAbs(
+          spec,
+          "inst",
+          "constructor",
+          ownRecValue(spec.methodParams, "constructor"),
+        );
+      }
       const cv = lookupClassValue(ctorName);
       if (cv) return cv;
     }

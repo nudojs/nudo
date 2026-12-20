@@ -159,7 +159,7 @@ vitest 只跑改动相关的既有测试文件且经全局锁串行（`flock /tm
 
 **第二波遗留与复核（2026-12-11 实测，2026-12-17 复核）**
 
-- `["constructor"]` 计算键方法的求值退化（`C.constructor() => unknown`）。
+- ~~`["constructor"]` 计算键方法的求值退化（`C.constructor() => unknown`）~~（2026-12-20 已修：`class-emit` 仅按 `kind === "constructor"` 判构造器，计算键同名方法进 `spec.methods`；实例 / 原型 `constructor` 读与调用经 spec 方法派发，原型默认构造器占位不再被判作用户写）。
 - 490：dts 可选成员名槽的类型是 `T | Function`，`z.output` 一侧未同步放宽（需要新的机制类型断言）。
 - CollectionsBuiltins 的 report-only 四条：原型链数据 `__proto__` 遮蔽、`G.__proto__ = H` 类值写未建模、
   `g instanceof G` 仍 `boolean`、frozen getter-only 的严格模式路径未钉。
@@ -182,7 +182,7 @@ vitest 只跑改动相关的既有测试文件且经全局锁串行（`flock /tm
 - **`nudo health` 内存**：默认堆预算（V8 堆上限 1/4，可调）+ 冷逐出使大仓 `nudo health` 在默认堆内完成；
   残余（重建墙钟 / 单文件瞬峰）见 `limitations.md` §1.4。
 
-**已知精度缺口（记档，不阻塞）**
+**已知精度缺口（记档，不阻塞；跨面支持矩阵与实验面索引见 [`projection-support-matrix.md`](../projection-support-matrix.md)）**
 
 - 注解折叠（显式映射工具）：TypedArray 品牌成员面（`fill` / `subarray` / `slice` / `at` / `join`、`u.buffer.byteLength`、
   `ArrayBuffer.slice`）；RegExp 品牌的 `exec` 元素 `unknown`；`globalThis` 未在 `exec/capabilities.ts` 建模；
@@ -190,10 +190,9 @@ vitest 只跑改动相关的既有测试文件且经全局锁串行（`flock /tm
   Route A 下默认分析在解析期剥除 TS 形参注解（无约束入口显示 `any`），不属此列。
 - 已收口（2026-12-20）：纯 `Iterator<T>` / `AsyncIterator<T>` 不保证 `[Symbol.iterator]`，映射的
   `@@iterator` 槽为可选 ⇒ spread / for-of 保留 `T[]` 元素域但记 may TypeError（不再假绿）。
-- 入口域：计算键对象方法（`[k](x) {}`）仍 `nudo:opaque-result`。
-- 守卫：用户类型谓词只收模块顶层声明（`predicates-typeguard.ts` 按源码重解析后只走 `program.body`），
-  函数体内嵌套的 `function isNum(v): v is number` 不参与收窄 ⇒ 调用它之后的成员访问仍记 L2
-  （实测既有口径；与语句拷贝丢类型旁路无关——后者已修）。
+- ~~入口域：计算键对象方法（`[k](x) {}`）仍 `nudo:opaque-result`~~（2026-12-20 已修：`esmObjectMemberSlotOf` 改用共享 `classMemberKeyOf` 解析顶层字面量 const 计算键，与入口表/求值桥同口径；动态键仍走 `unnamedExportMembers`）。
+- ~~守卫：用户类型谓词只收模块顶层声明（`predicates-typeguard.ts` 按源码重解析后只走 `program.body`），
+  函数体内嵌套的 `function isNum(v): v is number` 不参与收窄 ⇒ 调用它之后的成员访问仍记 L2~~（2026-12-20 已修：全作用域收集候选，调用点经 `SemanticIndex` 的词法绑定身份解析；嵌套声明按可见作用域生效，被参数 / 局部遮蔽的调用不再错误窄化；偏移不可用的外部重排 AST 只保留模块顶层回退）。
 - 容器：`new Set(xs)[0]` 数字下标读（`arr-index.ts` 的历史口径）、`Object.groupBy` / `Map.groupBy`、
   forEach 回落快照。
 - 求值器的 fork 臂隔离仍有未覆盖形态（见根因根除计划 §2.6：动态被调、`.bind`、回调、对象别名、

@@ -751,4 +751,34 @@ export function useJsInfer(x) { return isStringInfer(x) ? x.toUpperCase() : ""; 
     expect(sigOf(r, "useJsInfer")).toBe("string");
     expect(r.summary.errors).toBe(0);
   });
+
+  it("narrows nested inferred predicates by lexical binding and refuses shadowed callees", () => {
+    const r = checkSource(
+      "/t/nested-inferred-predicate.js",
+      `export function applyNested(v) {
+  function isNum(x) { return typeof x === "number"; }
+  if (isNum(v)) return v.toFixed();
+  return "";
+}
+export function arrowNested(v) {
+  const isNum = (x) => typeof x === "number";
+  if (isNum(v)) return v.toFixed();
+  return "";
+}
+export function shadowed(isNum, v) {
+  if (isNum(v)) return v.toFixed();
+  return "";
+}
+`,
+      pTrue,
+    );
+
+    expect(l2Count(r, "applyNested")).toBe(0);
+    expect(sigOf(r, "applyNested")).toBe("string");
+    expect(l2Count(r, "arrowNested")).toBe(0);
+    expect(sigOf(r, "arrowNested")).toBe("string");
+    expect(l2Count(r, "shadowed")).toBe(1);
+    expect(sigOf(r, "shadowed")).toMatch(/throws/);
+    expect(r.summary.errors).toBe(1);
+  });
 });

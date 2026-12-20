@@ -2988,8 +2988,31 @@ call("export function f() { delete Array.prototype.push; delete Array.prototype.
   }
 });
 
-
-
+  it("计算键 constructor 方法与普通原型方法同口径：覆盖 prototype.constructor，不归类构造器", () => {
+    expect(
+      v(wrap(`class C { ["constructor"]() { return 7; } } return new C().constructor();`)),
+    ).toEqual({ ok: true, value: 7 });
+    expect(
+      v(wrap(`class C { ["constructor"]() { return 7; } } return C.prototype.constructor();`)),
+    ).toEqual({ ok: true, value: 7 });
+    expect(
+      v(wrap(`class C { ["constructor"]() { return 7; } } return new C().constructor === C;`)),
+    ).toEqual({ ok: true, value: false });
+    expect(
+      v(
+        wrap(
+          `class C { ["constructor"]() { return 7; } } return new C().constructor === C.prototype.constructor;`,
+        ),
+      ),
+    ).toEqual({ ok: true, value: true });
+    expect(
+      v(
+        wrap(
+          `const k = "constructor"; class C { [k]() { return 9; } } return new C().constructor();`,
+        ),
+      ),
+    ).toEqual({ ok: true, value: 9 });
+  });
 });
 });
 

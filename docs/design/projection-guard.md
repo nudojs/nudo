@@ -1,6 +1,7 @@
 # Guard v1 projection
 
 > **状态（2026-12-16）**：v1 库实现与 CLI 接线已落地（`@nudojs/guard` 独立包；`nudo export --format guard`）；schema（zod）与 standard 投影 v1 也已落地并共享本包的支持分析/遍历，CLI 通过同一 `--format schema|standard` 接入（见文末「CLI 接入」）。
+> **跨面支持矩阵、诊断码与实验面索引**见 [`projection-support-matrix.md`](./projection-support-matrix.md)。
 > **Owner modules**：
 > - 语义输入：`packages/service/src/emit/semantic/entry-semantics.ts`、`param-slots.ts`、`projection-domain.ts`、`decisions.ts`、`evidence.ts`、`contract-entry.ts`、`widen.ts`
 - 渲染器：`packages/guard/src/`（`projectGuard`）

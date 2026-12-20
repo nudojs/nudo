@@ -7,6 +7,7 @@
 > （git 历史可查）。
 >
 > 产品命令面与 L1/L2：[`cli-semantics.md`](./cli-semantics.md)。
+> 跨面支持矩阵、诊断码与实验面索引（dts / guard / schema / standard / migrate）：[`projection-support-matrix.md`](./projection-support-matrix.md)。
 > 执行模型与信任边界：[`kernel-merge.md`](./kernel-merge.md)「执行模型与信任边界」。
 > 现行计划未闭环项：[`plans/2026-09-19-close-remaining-dx-gaps.md`](./plans/2026-09-19-close-remaining-dx-gaps.md)。
 > Abs 改进 16 项：[`plans/2026-11-09-abs-improvement-plan.md`](./plans/2026-11-09-abs-improvement-plan.md)。

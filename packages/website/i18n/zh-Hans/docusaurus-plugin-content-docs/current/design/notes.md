@@ -31,6 +31,7 @@ description: "仓库设计笔记索引——产品页背后的架构真源（Abs
 | [`semantic-decision-layer.md`](https://github.com/nudojs/nudo/blob/main/docs/design/semantic-decision-layer.md) | 投影语义决策层：Evidence 优先级、单一 widen site 策略、共享 tuple/optional/入口语义判定 | 已落地（dts + guard v1 入口语义） |
 | [`projection-guard.md`](https://github.com/nudojs/nudo/blob/main/docs/design/projection-guard.md) | Guard v1 投影：语义 `EntrySemantics` 输入、支持/不支持矩阵、fail-closed 诊断、一致性 fixtures、CLI 后续 | 已落地（v1 库 + CLI） |
 | [`projection-validators.md`](https://github.com/nudojs/nudo/blob/main/docs/design/projection-validators.md) | schema（zod）与 standard 在 guard v1 之后复用遍历、诊断策略与一致性 fixtures 的规划 | 已落地（schema/zod 与 standard v1；CLI 已接入） |
+| [`projection-support-matrix.md`](https://github.com/nudojs/nudo/blob/main/docs/design/projection-support-matrix.md) | 跨面单一索引：支持子集、失败关闭口径、诊断码、`dts` legacy 权威通道、migrate 边界与实验面策略（`$cell*`） | 现行（2026-12-20） |
 | [`ecosystem-rebuild-roadmap.md`](https://github.com/nudojs/nudo/blob/main/docs/design/ecosystem-rebuild-roadmap.md) | 必需生态面（guard / schema / standard / migrate）在语义层之上的重建路线 | 已落地（guard / schema / standard / migrate v1；migrate 为可选独立工具） |
 | [`release-strategy.md`](https://github.com/nudojs/nudo/blob/main/docs/design/release-strategy.md) | 重建后的生态能力发布策略：`dts` 稳定，`guard` / `schema` / `standard` 实验性（0.x），可选独立 `migrate`；版本兼容与 changeset 规则 | 现行 |
 
