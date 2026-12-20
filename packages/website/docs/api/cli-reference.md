@@ -45,7 +45,7 @@ nudo check <paths...> [options]
 
 | Argument | Description |
 |----------|-------------|
-| `<paths...>` | One or more `.js`, `.mjs`, or `.ts` files or directories (scanned recursively; `.d.ts` excluded). TypeScript annotations are stripped and ignored by analysis (plain JS semantics); annotations are only read on explicit paths (`contract --from-dts`, tsc dts authority, editor display). |
+| `<paths...>` | One or more `.js`, `.mjs`, or `.ts` files or directories (scanned recursively; `.d.ts` excluded). With a supported project toolchain (Babel, Vite/esbuild, or SWC), `.jsx`/`.tsx` are also analysis targets. TypeScript annotations are stripped and ignored by analysis (plain JS semantics); annotations are only read on explicit paths (`contract --from-dts`, tsc dts authority, editor display). |
 
 **Options:**
 
@@ -421,7 +421,7 @@ Result: FAIL (drift or errors found)
 ### nudo init
 
 ```text
-nudo init [path]
+nudo init [path] [--react]
 ```
 
 Setup verb (aligned with `tsc`'s `init` command): write an adoption baseline into the nearest `package.json` — `"nudo": { "check": { "profile": "adoption" } }` (L2 entry may-throw demoted to warning; L1 contract violations stay `error`).
@@ -429,6 +429,8 @@ Setup verb (aligned with `tsc`'s `init` command): write an adoption baseline int
 Idempotent: re-running on a `package.json` that already has a `nudo` key prints the current config without writing. An **invalid** `nudo` value (`null` / scalar / array) is replaced by the baseline with a warning; an **inheritable** ancestor `nudo` config is never shadowed (refused); a workspace / container root is never written across (refused).
 
 An **explicit** `nudo init <container-root>` writes the baseline into that root with a scope warning (the `nudo` key then applies to every package below it); only writing **across** the boundary from a subdirectory is refused.
+
+**React/TSX recipe:** when the package declares `react` in any dependency table or contains `.tsx`/`.jsx` files (bounded scan; `node_modules` / `dist` / `coverage` skipped, `build` scanned), init prints a print-only recipe naming the detected toolchain (Babel / Vite / esbuild / SWC / none). With a toolchain, `.tsx`/`.jsx` are admitted analysis targets and a project-side host model (`examples/react-frontend/src/react.nudo.js`) plus `@nudo:mock-module "react"` is recommended for precise component signatures; without one, init warns that `.tsx`/`.jsx` are not analysis targets yet and points to Babel / Vite / esbuild / SWC setup. No Babel config or host-model file is written. `--react` forces the recipe without automatic signals (the idempotent path prints it only with `--react`).
 
 **Exit codes:** `0` on success and idempotent re-runs; `1` on usage / IO errors (no `package.json` found, malformed JSON, shadowing an inheritable ancestor config, writing across a workspace / container root).
 

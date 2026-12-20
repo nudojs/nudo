@@ -1,11 +1,11 @@
-# 工具链转译集成（Babel 先行）
+# 工具链转译集成（Babel 优先 + Vite/esbuild/SWC）
 
-> 状态：**现行**（Phase 1：Babel SDK 隐式集成；2026-12-20 补齐单次 parse AST 共享、模块图依赖扫描前的转换与静态资源/缓存边界；esbuild / SWC 后续）。
+> 状态：**现行**（2026-12-20：Babel SDK 隐式集成；Vite/esbuild/SWC 非 Babel 工具链适配器；单次 parse AST 共享、模块图依赖扫描前转换、静态资源/缓存边界；独立适配包后续）。
 > 关联：[React adoption 切片](./plans/2026-12-19-react-adoption-slice.md)、[evaluation.md](./evaluation.md)、[limitations.md](./limitations.md)。
 
 ## 1. 决策
 
-nudo 不再要求在分析前自行完成所有语法转译；由 nudo **作为调用方**使用项目已有的转译工具配置（先支持 Babel）。在调用工具 SDK 时**隐式注入 nudo 内部集成**：先完成一次用户语法转换并产出最终依赖表/AST，再由 nudo 发射求值代码。nudo 只负责执行/求值，不二次解析原始源码，也不二次执行用户语法转换。
+nudo 不再要求在分析前自行完成所有语法转译；由 nudo **作为调用方**使用项目已有的转译工具配置（Babel 优先；无 Babel 配置时支持 Vite/esbuild/SWC）。在调用工具 SDK 时**隐式注入 nudo 内部集成**：先完成一次用户语法转换并产出最终依赖表/AST，再由 nudo 发射求值代码。nudo 只负责执行/求值，不二次解析原始源码，也不二次执行用户语法转换。
 
 要点：
 
@@ -53,10 +53,11 @@ nudo 不再要求在分析前自行完成所有语法转译；由 nudo **作为�
 7. **模块语义优先**：调用 Babel 时传 `caller` 声明 `supportsStaticESM` 等能力，尽量阻止 preset 把 ESM 转成 CJS。若原源码含运行期 ESM 导出声明而转换后丢失（用户显式强制 ESM→CJS 等），或 import 声明丢失且转换结果新增了原源码没有的 `require` / `require.resolve` 调用（按 spec 与原源码计数比较），内部边界检查抛出清晰错误并保持 fail-closed；纯 CJS/script 源码配同一配置仍正常工作。
 8. **配置缓存与失效**：编译缓存键至少包含源码、文件名、影响发射的转译选项、Babel 配置指纹与环境名；指纹包含已发现配置文件与 `partial.options.plugins/presets` 解析到的本地模块文件（`file.resolved`）的 `mtimeMs:size`。任一变更时清对应 require 缓存、重建 Babel ConfigItem，并失效编译/prepared 缓存及模块图依赖缓存（`AbsModuleCacheEntry` 与 `AbsModuleDepFingerprint` 都携带该指纹）。
 
-## 3. 第一阶段实现范围（Babel）
+## 3. 实现范围（Babel 优先 + Vite/esbuild/SWC）
 
-- **配置发现**：按被分析文件名解析 Babel 配置；支持 `babel.config.*`、`.babelrc*`、`package.json` 的 `babel` 字段等 Babel 自身配置发现规则；未找到配置时返回“无 Babel 编译”，沿用原有路径。Babel 配置文件名（含 `.babelrc.*` 全列表）已纳入 watch/LSP 的项目配置失效面。
-- **JSX / TSX 目标准入**：没有 Babel 配置时 `.jsx/.tsx` 仍按旧边界排除；发现适用 Babel 配置后，`isNudoTargetPathWithBabel` 允许它们作为分析目标，模块解析候选表在这些项目里额外探测 `.tsx/.jsx`（包括 `.ts` 中的无扩展名 import）。CLI、service 目标收集、watch、LSP（诊断/hover/导航/agent/emit 门禁）与 `nudo-migrate verify` 已同步使用 Babel-aware 目标准入；`nudo-migrate` 的 rewrite（plan/apply）仍有意拒绝 `.tsx/.jsx`（`migrate:unsupported-jsx`），不负责 JSX 转换。
+- **配置发现**：按被分析文件名解析 Babel 配置；支持 `babel.config.*`、`.babelrc*`、`package.json` 的 `babel` 字段等 Babel 自身配置发现规则；未找到配置时进入非 Babel 工具链探测，仍无工具链则沿用原有路径。Babel 配置文件名（含 `.babelrc.*` 全列表）已纳入 watch/LSP 的项目配置失效面。
+- **非 Babel 工具链（Vite/esbuild/SWC）**：无 Babel 配置时按 `vite.config.*` / `.swcrc` / 项目 `package.json` 依赖（`vite` / `esbuild` / `@swc/core`）探测；SDK 只从项目目录树内解析（不回退全局/NODE_PATH）。esbuild/Vite 用 `transformSync` 并强制 `format: "esm"`；SWC 合并 `.swcrc`、按扩展名推断 parser、强制 `module.type: "es6"`。`prepareNonBabelModule` 在模块图依赖扫描前转换并产出 prepared AST/最终依赖表，`compileWithNonBabel` 复用同一转换结果并做既有边界检查；配置/包版本/环境变化使缓存失效；SDK 缺失或转换失败 fail-closed。
+- **JSX / TSX 目标准入**：没有受支持工具链时 `.jsx/.tsx` 仍按旧边界排除；发现适用 Babel 配置或 Vite/esbuild/SWC 工具链后，`isNudoTargetPathWithToolchain` 允许它们作为分析目标，模块解析候选表在这些项目里额外探测 `.tsx/.jsx`（包括 `.ts` 中的无扩展名 import）。CLI、service 目标收集、watch、LSP（诊断/hover/导航/agent/emit 门禁）与 `nudo-migrate verify` 已同步使用 toolchain-aware 目标准入（旧 `isNudoTargetPathWithBabel` 保留为兼容包装）；`nudo-migrate` 的 rewrite（plan/apply）仍有意拒绝 `.tsx/.jsx`（`migrate:unsupported-jsx`），不负责 JSX 转换。
 - **共享 raw AST（单次 parse）**：service 新增内部共享作用域（`analysis-source-ast.ts`）；分析入口（`analyzeFileUncachedInner`、依赖模块图 `evalAbsModuleGraph`）在发现 Babel 配置时解析一次 `keepTs` raw AST，core `parseSource` 从同源 raw 树 clone + stripTypes 派生分析 AST；`tryRunEval` / 模块图求值通过 `RunTranspiledOptions.rawAst` 把 raw AST 传到 `SourceCompileContext.rawAst`。无 Babel 配置时零额外 parse/clone。
 - **SDK 调用与两阶段分工**：使用 `@babel/core` 的 `loadPartialConfigSync` 读取项目配置。`prepareBabelModule` 在模块图依赖扫描前运行 Babel（`ast: true`, `code: false`，有 `rawAst` 时用 `transformFromAstSync(rawAst, source, …)`，无 `rawAst` 时用 `transformSync(source, …)`），产出转换后 AST、原源码事实和最终静态依赖表；`compileWithBabel` 再对该 AST 做边界检查并调 core `transpileFileWithMeta` 产出 `{ code, meta }`。Babel 默认 `cloneInputAst` 不改写共享 raw 树；prepared AST 在分析作用域内复用，不二次 transform。`compileWithBabel` 的编译缓存仍按源码/选项/配置指纹复用。
 - **内部插件**：nudo 只隐式追加原源码事实插件（在 `Program` 进入时采集运行期 ESM import/export 数、静态依赖、`import.meta`）。边界检查和依赖收集不再依赖 Babel `post` 阶段的 `metadata.nudo` ABI；它们直接读取转换后 AST，并保留转换后 AST 的静态依赖表（与 core `collectDependencySpecsWithMode` 同源）。
@@ -67,11 +68,10 @@ nudo 不再要求在分析前自行完成所有语法转译；由 nudo **作为�
 - **跳过范围**：`node_modules` 路径、无文件名的内存源不走 Babel 配置发现（保持原有 core 路径）；JSON / `.d.ts` 等非分析源不进入该路径；静态资源扩展名的模块依赖按外部资源跳过（不当作 JS 源解析）。
 - **缓存与边界检查**：service 内部有界 LRU 缓存编译结果、prepared AST（WeakRef 值，强引用限当前分析作用域/调用链）和最终依赖表；含 `skips` / `@nudo:replace` / `@nudo:as` / `@nudo:opaque` 目标表的复杂注入选项时保守不缓存编译结果，避免把不同 Abs/语句区间的产物串用。模块图 `absModuleCache` 条目及其传递依赖指纹包含 Babel 配置指纹，配置/插件变化即使模块源码/stat 未变也会失效重算。边界检查规则见 §2 不变量 7。
 
-暂不在第一阶段：
+暂不在当前范围：
 
-- esbuild / SWC 插件；
-- 独立 npm 包与对外插件 API；
-- React/Preact 等框架元素语义模型（运行时/框架语义由独立适配包或宿主契约提供，core 只执行 Babel 已转换的普通调用）；
+- 独立 npm 包与对外插件 API（Babel 与 Vite/esbuild/SWC 适配器当前均在 `@nudojs/service` 内部）；
+- React/Preact 等框架元素语义模型（运行时/框架语义由独立适配包或宿主契约提供，core 只执行已转换的普通调用）；
 - 插件/预设内部再动态 require 的嵌套本地模块跟踪，以及宿主仅调用清缓存、不经过指纹检查时的 Babel 描述项重建；
 - 被 Babel 改写/生成并丢失原始区间的指令的完整位置映射（当前显式 fail-closed）；
 - 由 bundler 转换、但不在 Babel 阶段改变的资源语义（如 CSS modules 的导出对象或图片 URL）：当前按外部资源跳过，不建模其值。
@@ -107,7 +107,8 @@ Babel 转换后的保留节点通常保留原始 `start/end`/`loc`（TS 注解�
 - Babel 配置/插件文件变化（源码与 stat 未变）同时使 prepared/编译缓存与 `absModuleCache` 条目/子树指纹失效，返回到新插件结果。
 - Babel 注入依赖（自动 JSX runtime、`@babel/runtime` helpers、`core-js`、自定义插件注入的其他 import/require）：在模块图求值路径自动装载入当前 modules 表并参与依赖指纹/缓存重放；依赖模块内注入的依赖同样递归装载。
 - 插件为隐式注入：用户 Babel 配置未注册 nudo 插件时仍能工作；插件不增加公共包出口。
-- `.tsx/.jsx` 目标准入：无配置时 CLI/LSP/migrate verify 均拒绝；有 Babel 配置时 CLI/LSP/migrate verify 接受；migrate rewrite 仍拒绝 JSX。
+- `.tsx/.jsx` 目标准入：无受支持工具链时 CLI/LSP/migrate verify 均拒绝；有 Babel 或 Vite/esbuild/SWC 工具链时接受；migrate rewrite 仍拒绝 JSX。
+- 非 Babel 工具链（Vite/esbuild/SWC）：`toolchain-transform.test.ts` 覆盖 `.tsx` 目标准入、无扩展名 `.tsx` 解析、配置/版本缓存失效、注入 runtime 依赖解析与无解析器 fail-closed、SDK 缺失/转换失败 fail-closed；Babel 配置存在时仍优先走 Babel。
 
 ## 6. 后续拆分条件
 

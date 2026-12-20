@@ -14,7 +14,7 @@ import {
   formatContractSurfaceLine,
   type ContractSurfaceEntry,
 } from "@nudojs/service/emit";
-import { isNudoTargetPathWithBabel, USAGE_ERROR_CODE, type CallRecord } from "@nudojs/service";
+import { isNudoTargetPathWithToolchain, USAGE_ERROR_CODE, type CallRecord } from "@nudojs/service";
 import {
   collectExternalRecords,
   collectTargets,
@@ -556,7 +556,7 @@ export function registerContractCommand(program: Command): void {
           usageError(signErr);
           return;
         }
-        const roots = targets.filter((t) => isNudoTargetPathWithBabel(t));
+        const roots = targets.filter((t) => isNudoTargetPathWithToolchain(t));
         if (roots.length === 0) {
           if (jsonMode) {
             // --json：路径错误也必须有 body（绝不空 stdout + exit 1）

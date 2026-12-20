@@ -23,9 +23,7 @@ import type { TranspileOptions } from "@nudojs/core";
 import {
   BoundedLruMap,
   collectDependencySpecsWithMode,
-  getSourceCompiler,
   hashSource,
-  setSourceCompiler,
   transpileFileWithMeta,
   type CompiledSourceUnit,
   type DependencySpecEntry,
@@ -40,9 +38,11 @@ import {
   type BabelSourceFactsHolder,
 } from "./guards.ts";
 import {
-  preparedBabelTransformFor,
-  type PreparedBabelTransform,
+  preparedTransformFor,
+  type PreparedSourceTransform,
 } from "../analysis-source-ast.ts";
+import { clearNonBabelTransformCache } from "../toolchain/transform.ts";
+import { compileCacheKeyFor } from "../toolchain/compile-cache-key.ts";
 
 const BABEL_INTEGRATION_VERSION = 3;
 const MAX_COMPILED_UNITS = 512;
@@ -54,7 +54,7 @@ const compiledCache = new BoundedLruMap<CompiledSourceUnit>(MAX_COMPILED_UNITS);
  * 强引用只由当前分析作用域 / 求值调用链持有。命中时依赖扫描与图后处理共享
  * 同一棵转换后树；回收后下次按同一源码/config 重新转换，保持 AST/依赖一致。
  */
-const preparedTransformCache = new BoundedLruMap<WeakRef<PreparedBabelTransform>>(
+const preparedTransformCache = new BoundedLruMap<WeakRef<PreparedSourceTransform>>(
   MAX_PREPARED_TRANSFORMS,
 );
 
@@ -63,6 +63,7 @@ export function clearBabelTransformCache(): void {
   compiledCache.clear();
   preparedTransformCache.clear();
   clearBabelConfigCache();
+  clearNonBabelTransformCache();
 }
 
 /** 方便测试/诊断观察当前编译单元缓存大小（不暴露为产品 API）。 */
@@ -94,7 +95,7 @@ function createSourceFactsPlugin(source: string, facts: BabelSourceFactsHolder):
 
 function readPreparedTransform(
   key: string,
-): PreparedBabelTransform | undefined {
+): PreparedSourceTransform | undefined {
   const ref = preparedTransformCache.get(key);
   if (ref === undefined) return undefined;
   const transform = ref.deref();
@@ -105,7 +106,7 @@ function readPreparedTransform(
   return transform;
 }
 
-function cachePreparedTransform(key: string, transform: PreparedBabelTransform): void {
+function cachePreparedTransform(key: string, transform: PreparedSourceTransform): void {
   preparedTransformCache.set(key, new WeakRef(transform));
 }
 
@@ -128,7 +129,7 @@ function transformWithBabel(
   filename: string,
   config: BabelConfigState,
   rawAst: File | undefined,
-): PreparedBabelTransform | undefined {
+): PreparedSourceTransform | undefined {
   const partialOptions = config.partial.options;
   const existingPlugins = partialOptions.plugins ?? [];
   const sourceFacts: BabelSourceFactsHolder = {
@@ -169,6 +170,7 @@ function transformWithBabel(
     source,
     filename,
     configFingerprint: config.fingerprint,
+    toolchain: "babel",
     ast: file,
     facts: sourceFacts,
     dependencies: collectDependencySpecsWithMode(file),
@@ -177,7 +179,7 @@ function transformWithBabel(
 
 export type BabelPreparedModule = {
   /** 转换后 AST（模块图依赖扫描与后续 nudo 发射/后处理共用）。 */
-  transform: PreparedBabelTransform;
+  transform: PreparedSourceTransform;
   /** 转换后 AST 的最终静态依赖（模块图据此扫描，已反映被删除/改写的 import）。 */
   dependencies: readonly DependencySpecEntry[];
 };
@@ -211,11 +213,6 @@ export function prepareBabelModule(
   return { transform: prepared, dependencies: prepared.dependencies };
 }
 
-/** 当前生效的源编译器是否就是 Babel 集成（宿主测试替换编译器时不走预转换）。 */
-export function isBabelTransformActive(): boolean {
-  return getSourceCompiler() === compileWithBabel;
-}
-
 /**
  * 转换后新增依赖必须在本轮求值前由宿主模块图装载。
  *
@@ -241,57 +238,6 @@ function ensureInjectedDependenciesLoaded(
   resolveDependencies(injected);
 }
 
-function sortedSet(set: ReadonlySet<string> | undefined): string {
-  return set === undefined ? "-" : [...set].sort().join(",");
-}
-
-/**
- * 编译缓存键。
- *
- * 任何改变发射结果的选项都必须进键；含 Abs/区间注入表的选项无法做可靠
- * 内容键，保守不缓存（返回 undefined）。`filename` 也进键：Babel overrides
- * 与 nudo parse 模式都可能按文件区分。
- */
-function compileCacheKey(
-  source: string,
-  opts: TranspileOptions,
-  configFingerprint: string,
-): string | undefined {
-  if (
-    (opts.replacements !== undefined && opts.replacements.length > 0) ||
-    (opts.asOverrides !== undefined && opts.asOverrides.length > 0) ||
-    (opts.opaqueOverrides !== undefined && opts.opaqueOverrides.length > 0) ||
-    (opts.skips !== undefined && opts.skips.size > 0) ||
-    (opts.anchorDeclNodes !== undefined && opts.anchorDeclNodes.size > 0) ||
-    opts.unsupportedRecords !== undefined
-  ) {
-    return undefined;
-  }
-  const parts = [
-    `v=${BABEL_INTEGRATION_VERSION}`,
-    `config=${configFingerprint}`,
-    `filename=${opts.filename ?? ""}`,
-    `sourceHash=${hashSource(source)}:${source.length}`,
-    `target=${opts.target ?? ""}`,
-    `runtimeImport=${opts.runtimeImport === null ? "null" : (opts.runtimeImport ?? "")}`,
-    `mode=${opts.mode ?? ""}`,
-    `degrade=${opts.degradeUnsupported === true ? "1" : "0"}`,
-    `lenient=${opts.lenientGlobals === true ? "1" : "0"}`,
-    `positions=${opts.recordPositions === true ? "1" : "0"}`,
-    `cell=${opts.cellPrototype === true ? "1" : opts.cellPrototype === false ? "0" : "auto"}`,
-    `cellEnv=${process.env.NUDO_CELL_PROTOTYPE ?? ""}`,
-    `asyncGen=${opts.disableAsyncGen === true ? "0" : "1"}`,
-    `genLive=${opts.disableGenLive === true ? "0" : "1"}`,
-    `iters=${opts.maxLoopIters ?? ""}`,
-    `thisParam=${opts.thisParam ?? ""}`,
-    `assumeFile=${opts.assumeDirectiveFile === true ? "1" : "0"}`,
-    `mockNames=${sortedSet(opts.mockNames)}`,
-    `userIds=${sortedSet(opts.userIdents)}`,
-    `shadowed=${sortedSet(opts.shadowedIntrinsics)}`,
-  ];
-  return parts.join("\u0000");
-}
-
 /**
  * 用项目 Babel 配置 + 隐式内部集成编译一个源文件。
  *
@@ -310,7 +256,12 @@ export function compileWithBabel({
   const config = getBabelConfigState(filename);
   if (config === null) return undefined;
 
-  const cacheKey = compileCacheKey(source, options, config.fingerprint);
+  const cacheKey = compileCacheKeyFor(
+    String(BABEL_INTEGRATION_VERSION),
+    source,
+    options,
+    config.fingerprint,
+  );
   if (cacheKey !== undefined) {
     const hit = compiledCache.get(cacheKey);
     if (hit !== undefined) {
@@ -319,7 +270,7 @@ export function compileWithBabel({
     }
   }
 
-  let prepared = preparedBabelTransformFor(source, filename, config.fingerprint);
+  let prepared = preparedTransformFor(source, filename, config.fingerprint);
   if (prepared === undefined) {
     const prepKey = preparedCacheKey(source, filename, config.fingerprint);
     prepared = readPreparedTransform(prepKey);
@@ -345,14 +296,4 @@ export function compileWithBabel({
   ensureInjectedDependenciesLoaded(unit, resolveDependencies);
   if (cacheKey !== undefined) compiledCache.set(cacheKey, unit);
   return unit;
-}
-
-/**
- * 注册 Babel 源编译器（service 模块加载时调用一次）。
- *
- * 只注册内部钩子；core 不依赖 Babel。无 Babel 配置时 `compileWithBabel`
- * 返回 undefined，由 `runTranspiledInner` 回退原有 parse/emit 路径。
- */
-export function registerBabelSourceCompiler(): void {
-  setSourceCompiler(compileWithBabel);
 }

@@ -190,6 +190,7 @@ export {
   applyBForkBudgetFromConfig,
   currentBForkBudgetLimit,
   DEFAULT_ANALYSIS_MODE,
+  DEFAULT_ANALYSIS_EXCLUDE,
   type NudoConfig,
   type NudoCacheConfig,
   type DiskCacheSignState,
@@ -266,7 +267,17 @@ export {
 } from "./disk-cache.ts";
 
 // ─── Paths / targets / watch / env-deps ─────────────────────────────
-export { isNudoTargetPath, isNudoTargetPathWithBabel } from "./target-path.ts";
+export {
+  isNudoTargetPath,
+  isNudoTargetPathWithBabel,
+  isNudoTargetPathWithToolchain,
+} from "./target-path.ts";
+export {
+  getProjectToolchainStateForDir,
+  type BabelProjectToolchainState,
+  type NonBabelProjectToolchainState,
+  type ProjectToolchainState,
+} from "./toolchain/config.ts";
 export {
   collectNudoFiles,
   resolveTargetsCollect,

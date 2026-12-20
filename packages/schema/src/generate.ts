@@ -7,6 +7,7 @@
  */
 import type { Abs, LiteralValue } from "@nudojs/core";
 import {
+  PROJECTION_BRAND_HELPER,
   allocateProjectionIdent,
   analyzeProjectionEntry,
   walkProjectionAbs,
@@ -37,6 +38,7 @@ const OWN_HELPER = [
 
 type RenderState = {
   needsOwnHelper: boolean;
+  needsBrandHelper: boolean;
   visitors: ProjectionVisitors<string>;
 };
 
@@ -102,6 +104,7 @@ function renderObject(
 function makeRenderState(): RenderState {
   const state = {
     needsOwnHelper: false,
+    needsBrandHelper: false,
     visitors: undefined as unknown as ProjectionVisitors<string>,
   };
   state.visitors = {
@@ -116,6 +119,10 @@ function makeRenderState(): RenderState {
     },
     sum: (_a, members) => (members.length === 1 ? members[0]! : `z.union([${members.join(", ")}])`),
     obj: (_a, slots, meta) => renderObject(slots, meta, state),
+    brand: (_a, name) => {
+      state.needsBrandHelper = true;
+      return `z.custom((v) => __isBrand(v, ${JSON.stringify(name)}))`;
+    },
   };
   return state;
 }
@@ -237,6 +244,7 @@ export function projectSchema(
   const headerText = header.join("\n");
   const parts: string[] = [headerText, 'import { z } from "zod";'];
   if (state.needsOwnHelper) parts.push(OWN_HELPER);
+  if (state.needsBrandHelper) parts.push(PROJECTION_BRAND_HELPER);
   for (const lines of entryCode) parts.push(lines.join("\n"));
   const code = parts.join("\n\n") + "\n";
 

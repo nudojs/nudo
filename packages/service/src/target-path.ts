@@ -1,4 +1,4 @@
-import { getBabelConfigState } from "./babel/config.ts";
+import { getProjectToolchainState } from "./toolchain/config.ts";
 
 /**
  * nudo 推断目标文件判定（纯扩展名规则，路径无需存在）。
@@ -51,17 +51,25 @@ export function isNudoTargetPath(path: string): boolean {
 }
 
 /**
- * 在 `isNudoTargetPath` 基础上，允许项目已配置 Babel 时的 `.jsx` / `.tsx`。
+ * 在 `isNudoTargetPath` 基础上，允许项目检测到源工具链时的 `.jsx` / `.tsx`。
  *
- * 无 Babel 配置时 JSX 源仍不是分析目标（保持 fail-closed 与旧集合）；发现
- * 适用 Babel 配置后，JSX/TSX 可由项目 Babel 配置完成转换，因此可作为目标。
- * 保留原 `isNudoTargetPath` 为纯扩展名规则，供无配置/快速判定路径使用。
+ * 无工具链信号时 JSX 源仍不是分析目标（保持 fail-closed 与旧集合）；发现
+ * 适用 Babel 配置或 Vite/esbuild / SWC 工具链后，JSX/TSX 可由项目工具链
+ * 完成转换，因此可作为目标。保留原 `isNudoTargetPath` 为纯扩展名规则。
  */
-export function isNudoTargetPathWithBabel(path: string): boolean {
+export function isNudoTargetPathWithToolchain(path: string): boolean {
   if (isNudoTargetPath(path)) return true;
   const lower = path.toLowerCase();
   if (!lower.endsWith(".jsx") && !lower.endsWith(".tsx")) return false;
   // 侧车/draft 命名仍需排除（例如 foo.nudo.tsx 不属于源码目标）。
   if (lower.includes(".nudo.")) return false;
-  return getBabelConfigState(path) !== null;
+  return getProjectToolchainState(path) !== null;
+}
+
+/**
+ * 历史导出名（保持现有调用方兼容）；等同于 {@link isNudoTargetPathWithToolchain}，
+ * 现同时涵盖 Babel 与 Vite/esbuild / SWC 工具链。
+ */
+export function isNudoTargetPathWithBabel(path: string): boolean {
+  return isNudoTargetPathWithToolchain(path);
 }

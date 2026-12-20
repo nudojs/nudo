@@ -50,20 +50,24 @@ import { analysisGeneration } from "./analysis-generation.ts";
 import { mockDirectivesToAbsSeeds, mockSeedsToAbsMocks } from "./mock-abs.ts";
 import {
   prepareSharedSourceAst,
-  preparedBabelTransformFor,
-  recordPreparedBabelTransform,
+  preparedTransformFor,
+  recordPreparedTransform,
   runWithSharedSourceAstScope,
   sharedSourceAstFor,
-  withPreparedBabelTransform,
-  type PreparedBabelTransform,
+  withPreparedTransform,
+  type PreparedSourceTransform,
 } from "./analysis-source-ast.ts";
 import { setModuleDependencyResolver } from "./module-dependency-resolver.ts";
-import { getBabelConfigState, type BabelConfigState } from "./babel/config.ts";
 import {
-  isBabelTransformActive,
-  prepareBabelModule,
-  type BabelPreparedModule,
-} from "./babel/transform.ts";
+  getProjectToolchainState,
+  getTransformToolchainState,
+  type ProjectToolchainState,
+} from "./toolchain/config.ts";
+import {
+  isToolchainTransformActive,
+  prepareToolchainModule,
+  type PreparedToolchainModule,
+} from "./source-toolchain.ts";
 
 /**
  * 模块 AST 的**源面严格性**（原生 strict mode code 判据）：
@@ -205,30 +209,30 @@ function isStaticAssetSpecifier(spec: string): boolean {
   return match !== null && STATIC_ASSET_EXTENSIONS.has(match[1]!.toLowerCase());
 }
 
-type BabelConfigLookup = { state: BabelConfigState | null; fingerprint: string };
+type ToolchainLookup = { state: ProjectToolchainState | null; fingerprint: string };
 
 /**
- * 单轮模块图内按路径记忆当前 Babel 配置状态/指纹（含本地插件-预设模块）。
+ * 单轮模块图内按路径记忆当前源工具链状态/指纹（Babel 优先，其次 Vite/esbuild/SWC）。
  * 配置读取失败记哨兵指纹：不匹配任何旧缓存条目（宁冷勿陈旧），实际编译仍按
- * 原路径抛错/fail-closed；无 Babel 集成激活（宿主测试替换编译器）时不探测。
+ * 原路径抛错/fail-closed；无源工具链集成激活（宿主测试替换编译器）时不探测。
  */
-function makeBabelConfigLookup(): (absPath: string) => BabelConfigLookup {
-  const memo = new Map<string, BabelConfigLookup>();
-  return (absPath: string): BabelConfigLookup => {
+function makeToolchainLookup(): (absPath: string) => ToolchainLookup {
+  const memo = new Map<string, ToolchainLookup>();
+  return (absPath: string): ToolchainLookup => {
     const hit = memo.get(absPath);
     if (hit !== undefined) return hit;
-    let out: BabelConfigLookup;
+    let out: ToolchainLookup;
     if (getSourceCompiler() === undefined) {
       out = { state: null, fingerprint: "" };
     } else {
       try {
-        const state = getBabelConfigState(absPath);
+        const state = getProjectToolchainState(absPath);
         out =
           state === null
             ? { state: null, fingerprint: "" }
             : { state, fingerprint: state.fingerprint };
       } catch {
-        out = { state: null, fingerprint: "\u0000babel-config-error" };
+        out = { state: null, fingerprint: "\u0000toolchain-config-error" };
       }
     }
     memo.set(absPath, out);
@@ -236,13 +240,13 @@ function makeBabelConfigLookup(): (absPath: string) => BabelConfigLookup {
   };
 }
 
-type GraphBabelPreparation = {
-  babelFingerprint: string;
-  prepared?: BabelPreparedModule;
+type GraphToolchainPreparation = {
+  toolchainFingerprint: string;
+  prepared?: PreparedToolchainModule;
 };
 
 /**
- * 在依赖扫描前准备单个模块的 Babel 转换。转换失败不在此处抛出：调用方回退
+ * 在依赖扫描前准备单个模块的工具链转换。转换失败不在此处抛出：调用方回退
  * 原源码依赖扫描，后续编译仍走原有 fail-closed 路径并报告同一错误；成功时
  * 返回转换后的最终依赖表供 `buildModulesForFile` 使用。
  */
@@ -250,20 +254,20 @@ function prepareGraphModule(
   source: string,
   absPath: string,
   rawAst: File | undefined,
-  lookup: (absPath: string) => BabelConfigLookup,
-  skipBabel: boolean,
-): GraphBabelPreparation {
+  lookup: (absPath: string) => ToolchainLookup,
+  skipTransform: boolean,
+): GraphToolchainPreparation {
   const info = lookup(absPath);
-  if (skipBabel || info.state === null || !isBabelTransformActive()) {
-    return { babelFingerprint: info.fingerprint };
+  if (skipTransform || info.state === null || !isToolchainTransformActive()) {
+    return { toolchainFingerprint: info.fingerprint };
   }
   try {
-    const prepared = prepareBabelModule(source, absPath, rawAst, info.state);
+    const prepared = prepareToolchainModule(source, absPath, rawAst, info.state);
     return prepared === undefined
-      ? { babelFingerprint: info.fingerprint }
-      : { babelFingerprint: info.fingerprint, prepared };
+      ? { toolchainFingerprint: info.fingerprint }
+      : { toolchainFingerprint: info.fingerprint, prepared };
   } catch {
-    return { babelFingerprint: info.fingerprint };
+    return { toolchainFingerprint: info.fingerprint };
   }
 }
 
@@ -489,7 +493,7 @@ export type AbsModuleDepFingerprint = {
   path: string;
   hash: string;
   /** 该依赖文件适用的 Babel 配置指纹（无配置 ""；配置/插件变更使父条目失效）。 */
-  babelFingerprint: string;
+  toolchainFingerprint: string;
   via?: { spec: string; fromFile: string };
 };
 
@@ -506,7 +510,7 @@ export type AbsModuleCacheEntry = {
    */
   contentHash: string;
   /** 该模块适用 Babel 配置/插件指纹；配置变更使条目失效（模块导出由 Babel 转换决定）。 */
-  babelFingerprint: string;
+  toolchainFingerprint: string;
   /**
    * 传递本地依赖闭包（自身除外）的 path → 内容 hash + 装载询问证据
    * （DESIGN-002，loader 感知复核见 depFingerprintCurrent）。命中时逐项
@@ -831,7 +835,7 @@ function applyDependencyScopedMocks(
   rawAst?: File,
   /** 转换后 AST（导出参数桥接与运行时一致） */
   exportAst?: (filename?: string) => File,
-  preparedTransform?: PreparedBabelTransform,
+  preparedTransform?: PreparedSourceTransform,
 ): void {
   try {
     const directives = extractDirectivesQuiet(
@@ -853,7 +857,7 @@ function applyDependencyScopedMocks(
         seedFns: scopeSeeds.seedFns,
       });
       if (Object.keys(mocks).length === 0) continue;
-      const scopedRun = withPreparedBabelTransform(source, absPath, preparedTransform, () =>
+      const scopedRun = withPreparedTransform(source, absPath, preparedTransform, () =>
         tryRunTranspiled(source, {
           mode: "analyze",
           filename: absPath,
@@ -1900,7 +1904,7 @@ function evalAbsModuleGraphUnscoped(
   const maxDepth = opts.maxDepth !== undefined && Number.isFinite(opts.maxDepth) ? opts.maxDepth : Number.POSITIVE_INFINITY;
   const cache = new Map<string, AbsModuleExports>();
   const loading: string[] = [];
-  const lookupBabelConfig = makeBabelConfigLookup();
+  const lookupToolchain = makeToolchainLookup();
   /**
    * 当前求值链是否在**包 JS**（裸包入口及其相对依赖）里。`evalDep` 据此做两件事：
    * 装载失败不设 gate-fatal（包里顶层副作用引用宿主缺失的全局不该判死整文件）、
@@ -1922,7 +1926,7 @@ function evalAbsModuleGraphUnscoped(
   // fail-closed：不可追踪的模块不进会话缓存（宁冷勿陈旧）。
   const depMeta = new Map<
     string,
-    | { contentHash: string; babelFingerprint: string; depFingerprints: AbsModuleDepFingerprint[]; via?: { spec: string; fromFile: string } }
+    | { contentHash: string; toolchainFingerprint: string; depFingerprints: AbsModuleDepFingerprint[]; via?: { spec: string; fromFile: string } }
     | null
   >();
 
@@ -1988,7 +1992,7 @@ function evalAbsModuleGraphUnscoped(
     for (const d of deps) {
       // Babel 配置/插件变化会改变该依赖的转换结果（即使文件内容/stat 未动）。
       // 无配置 "" 与配置出现/消失同样必须逐项比对，保证暖缓存不陈旧。
-      if (lookupBabelConfig(d.path).fingerprint !== d.babelFingerprint) return false;
+      if (lookupToolchain(d.path).fingerprint !== d.toolchainFingerprint) return false;
       let hash: string;
       try {
         const via = customLoad ? d.via : undefined;
@@ -2053,7 +2057,7 @@ function evalAbsModuleGraphUnscoped(
     // 本轮已定出导出表的模块：直接返回（环内 / 已走过的子树不重走）。
     if (cache.has(absPath)) return cache.get(absPath)!;
 
-    const babelFingerprint = lookupBabelConfig(absPath).fingerprint;
+    const toolchainFingerprint = lookupToolchain(absPath).fingerprint;
 
     // 会话缓存命中：自身指纹 + 子树内容指纹（DESIGN-002）逐项复核，跳过重读
     // 重解析；byPath 也回填完整导出。指纹翻转（任何传递依赖内容变更）→
@@ -2068,7 +2072,7 @@ function evalAbsModuleGraphUnscoped(
     // 不对同一 loader 二次调用。
     let preloaded: string | undefined;
     if (shared) {
-      let hit = shared.babelFingerprint === babelFingerprint;
+      let hit = shared.toolchainFingerprint === toolchainFingerprint;
       if (hit) {
         try {
           const viaLoader = askLoader(spec, fromFile);
@@ -2105,7 +2109,7 @@ function evalAbsModuleGraphUnscoped(
         // 的 loader 不接管——父条目复核按当前 loader 重问同一对。
         depMeta.set(absPath, {
           contentHash: shared.contentHash,
-          babelFingerprint: shared.babelFingerprint,
+          toolchainFingerprint: shared.toolchainFingerprint,
           depFingerprints: shared.depFingerprints,
           via: { spec, fromFile },
         });
@@ -2212,18 +2216,22 @@ function evalAbsModuleGraphUnscoped(
     // 有 Babel 配置才 parse raw keepTs AST（登记给外部源编译器并供下面的
     // parse 经 core 缓存 clone+stripTypes 派生分析树）。JSON 不是 JS 源，跳过。
     // 单轮 lookup 已判定无配置时不重复探测配置；有配置时复用 lookup 结果。
+    const transformState = getTransformToolchainState(
+      absPath,
+      lookupToolchain(absPath).state,
+    );
     const sharedRawAst =
-      isJsonModulePath(absPath) || lookupBabelConfig(absPath).state === null
+      isJsonModulePath(absPath) || transformState === null
         ? undefined
         : (sharedSourceAstFor(source, absPath) ??
           prepareSharedSourceAst(source, absPath, { configPresent: true }));
     // 依赖扫描前先用项目 Babel 配置转换（转换后的最终依赖表才反映被删除/
     // 改写的 import/require）。包 JS 超体积预算时不执行也不白跑 Babel。
     const skipBabelForBudget = pkgJsDepth > 0 && source.length > packageJsMaxChars();
-    const graphBabel: GraphBabelPreparation = isJsonModulePath(absPath)
-      ? { babelFingerprint: lookupBabelConfig(absPath).fingerprint }
-      : prepareGraphModule(source, absPath, sharedRawAst, lookupBabelConfig, skipBabelForBudget);
-    const preparedTransform = graphBabel.prepared?.transform;
+    const graphToolchain: GraphToolchainPreparation = isJsonModulePath(absPath)
+      ? { toolchainFingerprint: lookupToolchain(absPath).fingerprint }
+      : prepareGraphModule(source, absPath, sharedRawAst, lookupToolchain, skipBabelForBudget);
+    const preparedTransform = graphToolchain.prepared?.transform;
     // 本模块的 AST 每轮只解析一次，各消费方共用（装载说明符表 / 导出表桥接 /
     // mock 作用域 / 歧义剪枝 / 缺名）。不变量：同一轮内 source 不变。filename
     // 决定解析模式（`.js` 跳过 strip-types），按实参分别记忆（此前 5 个消费方
@@ -2256,7 +2264,7 @@ function evalAbsModuleGraphUnscoped(
       },
       localDeps,
       depParse,
-      graphBabel.prepared?.dependencies,
+      graphToolchain.prepared?.dependencies,
     );
     let exports: AbsModuleExports;
     if (isJsonModulePath(absPath)) {
@@ -2291,7 +2299,7 @@ function evalAbsModuleGraphUnscoped(
         // （导出表留空，裸包分支回落 harvest）。体积是可查事实，不是失败，不记回落。
         exports = { named: {} };
       } else {
-        const evalRun = withPreparedBabelTransform(source, absPath, preparedTransform, () =>
+        const evalRun = withPreparedTransform(source, absPath, preparedTransform, () =>
           tryRunTranspiled(source, {
             mode: "analyze",
             filename: absPath,
@@ -2408,7 +2416,7 @@ function evalAbsModuleGraphUnscoped(
         const direct: AbsModuleDepFingerprint = {
           path: depPath,
           hash: meta.contentHash,
-          babelFingerprint: meta.babelFingerprint,
+          toolchainFingerprint: meta.toolchainFingerprint,
           ...(meta.via ? { via: meta.via } : {}),
         };
         depFingerprints.push(direct);
@@ -2423,7 +2431,7 @@ function evalAbsModuleGraphUnscoped(
       ? null
       : {
           contentHash: hashSource(source),
-          babelFingerprint,
+          toolchainFingerprint,
           depFingerprints,
           via: viaLoadPair,
         };
@@ -2439,7 +2447,7 @@ function evalAbsModuleGraphUnscoped(
       absModuleCache.set(absPath, {
         ...fingerprint,
         contentHash: subtree.contentHash,
-        babelFingerprint: subtree.babelFingerprint,
+        toolchainFingerprint: subtree.toolchainFingerprint,
         depFingerprints: subtree.depFingerprints,
         exports: placeholder,
         issues: issueFlow.slice(issueStart),
@@ -2452,17 +2460,21 @@ function evalAbsModuleGraphUnscoped(
   // 根模块同样先经 Babel 转换再扫描依赖（根源码里的删除/改写 import 必须
   // 立即反映在图依赖表里）；转换后 AST 登记到当前分析作用域，后续根求值
   // 直接复用不再 Babel transform。
+  const rootTransformState = getTransformToolchainState(
+    entryFile,
+    lookupToolchain(entryFile).state,
+  );
   const rootSharedRawAst =
-    isJsonModulePath(entryFile) || lookupBabelConfig(entryFile).state === null
+    isJsonModulePath(entryFile) || rootTransformState === null
       ? undefined
       : (sharedSourceAstFor(entrySource, entryFile) ??
         prepareSharedSourceAst(entrySource, entryFile, { configPresent: true }));
-  const rootBabel: GraphBabelPreparation = isJsonModulePath(entryFile)
-    ? { babelFingerprint: lookupBabelConfig(entryFile).fingerprint }
-    : prepareGraphModule(entrySource, entryFile, rootSharedRawAst, lookupBabelConfig, false);
-  const rootPreparedTransform = rootBabel.prepared?.transform;
+  const rootToolchain: GraphToolchainPreparation = isJsonModulePath(entryFile)
+    ? { toolchainFingerprint: lookupToolchain(entryFile).fingerprint }
+    : prepareGraphModule(entrySource, entryFile, rootSharedRawAst, lookupToolchain, false);
+  const rootPreparedTransform = rootToolchain.prepared?.transform;
   if (rootPreparedTransform !== undefined) {
-    recordPreparedBabelTransform(entrySource, entryFile, rootPreparedTransform);
+    recordPreparedTransform(entrySource, entryFile, rootPreparedTransform);
   }
   const modules = buildModulesForFile(
     entrySource,
@@ -2477,7 +2489,7 @@ function evalAbsModuleGraphUnscoped(
     },
     undefined,
     undefined,
-    rootBabel.prepared?.dependencies,
+    rootToolchain.prepared?.dependencies,
   );
   // 入口文件自身的 named import / re-export 缺名（用转换后 AST，避免把
   // Babel 已删除/改写的原 import 当运行时依赖面）
@@ -2624,11 +2636,11 @@ export function collectAbsBindingsFromGraph(
 function activePreparedTransform(
   source: string,
   filePath: string,
-): PreparedBabelTransform | undefined {
-  if (!isBabelTransformActive()) return undefined;
+): PreparedSourceTransform | undefined {
+  if (!isToolchainTransformActive()) return undefined;
   try {
-    const config = getBabelConfigState(filePath);
-    return config === null ? undefined : preparedBabelTransformFor(source, filePath, config.fingerprint);
+    const state = getTransformToolchainState(filePath);
+    return state === null ? undefined : preparedTransformFor(source, filePath, state.fingerprint);
   } catch {
     return undefined;
   }

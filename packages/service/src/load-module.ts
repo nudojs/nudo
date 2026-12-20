@@ -14,7 +14,7 @@
 import { statSync, readFileSync, existsSync } from "node:fs";
 import { dirname, resolve, join, extname } from "node:path";
 import { BoundedLruMap, nodeNextSpecRewrites, registerDiskLoadModule } from "@nudojs/core/internal";
-import { getBabelConfigState } from "./babel/config.ts";
+import { getProjectToolchainState } from "./toolchain/config.ts";
 
 export type LoadModule = (spec: string, fromFile: string) => string | undefined;
 
@@ -93,16 +93,16 @@ function resolveTableOf(fromFile: string): ResolveTable {
 }
 
 /**
- * 合并/ CJS 解析的扩展名候选：Babel 配置存在时追加 `.tsx` / `.jsx`。
- * 无 Babel 配置保持既有候选表不变（JSX 源不是分析目标）。
+ * 合并/CJS 解析的扩展名候选：项目检测到源工具链（Babel 配置或 Vite/esbuild / SWC）
+ * 时追加 `.tsx` / `.jsx`。无工具链信号保持既有候选表不变（JSX 源不是分析目标）。
  */
-function jsxBabelExtsFor(fromFile: string): readonly string[] {
-  return getBabelConfigState(fromFile) !== null ? [".tsx", ".jsx"] : [];
+function jsxToolchainExtsFor(fromFile: string): readonly string[] {
+  return getProjectToolchainState(fromFile) !== null ? [".tsx", ".jsx"] : [];
 }
 
 /** 供手动目录解析（analyzer-module-load / 包入口）复用同一候选表。 */
 export function moduleResolutionExtensionsFor(fromFile: string): readonly string[] {
-  return [...MODULE_RESOLVE_EXTS, ...jsxBabelExtsFor(fromFile)];
+  return [...MODULE_RESOLVE_EXTS, ...jsxToolchainExtsFor(fromFile)];
 }
 
 /**
@@ -139,7 +139,7 @@ export function moduleResolveCandidates(
   }
   const exts = [
     ...(table === "cjs" ? CJS_RESOLVE_EXTS : MODULE_RESOLVE_EXTS),
-    ...jsxBabelExtsFor(fromFile),
+    ...jsxToolchainExtsFor(fromFile),
   ];
   return [
     ...executableRewrites,

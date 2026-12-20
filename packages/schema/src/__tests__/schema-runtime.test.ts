@@ -396,3 +396,109 @@ describe("schema output — imports, return toggle, naming", () => {
     expect(projection.entries.map((e) => e.args)).toEqual(["MyFnArgs", "MyFn2Args"]);
   });
 });
+
+describe("schema runtime — standard runtime brands", () => {
+  const brandAbs = (name: string): Abs =>
+    abs(
+      { k: "brand", name, shape: abs({ k: "obj", slots: {} }, undefined, undefined, "exact") },
+      undefined,
+      undefined,
+      "exact",
+    );
+
+  const cases: ReadonlyArray<{ name: string; sample: () => unknown }> = [
+    { name: "Date", sample: () => new Date() },
+    { name: "RegExp", sample: () => /x/ },
+    { name: "Map", sample: () => new Map() },
+    { name: "Set", sample: () => new Set() },
+    { name: "WeakMap", sample: () => new WeakMap() },
+    { name: "WeakSet", sample: () => new WeakSet() },
+    { name: "ArrayBuffer", sample: () => new ArrayBuffer(8) },
+    { name: "SharedArrayBuffer", sample: () => new SharedArrayBuffer(8) },
+    { name: "DataView", sample: () => new DataView(new ArrayBuffer(8)) },
+    { name: "Int8Array", sample: () => new Int8Array(1) },
+    { name: "Uint8Array", sample: () => new Uint8Array(1) },
+    { name: "Uint8ClampedArray", sample: () => new Uint8ClampedArray(1) },
+    { name: "Int16Array", sample: () => new Int16Array(1) },
+    { name: "Uint16Array", sample: () => new Uint16Array(1) },
+    { name: "Int32Array", sample: () => new Int32Array(1) },
+    { name: "Uint32Array", sample: () => new Uint32Array(1) },
+    { name: "Float16Array", sample: () => new Float16Array(1) },
+    { name: "Float32Array", sample: () => new Float32Array(1) },
+    { name: "Float64Array", sample: () => new Float64Array(1) },
+    { name: "BigInt64Array", sample: () => new BigInt64Array(1) },
+    { name: "BigUint64Array", sample: () => new BigUint64Array(1) },
+    { name: "Error", sample: () => new Error("boom") },
+    { name: "EvalError", sample: () => new EvalError("boom") },
+    { name: "RangeError", sample: () => new RangeError("boom") },
+    { name: "ReferenceError", sample: () => new ReferenceError("boom") },
+    { name: "SyntaxError", sample: () => new SyntaxError("boom") },
+    { name: "TypeError", sample: () => new TypeError("boom") },
+    { name: "URIError", sample: () => new URIError("boom") },
+    { name: "AggregateError", sample: () => new AggregateError([], "boom") },
+    { name: "Promise", sample: () => Promise.resolve(1) },
+    { name: "URL", sample: () => new URL("https://example.com") },
+    { name: "URLSearchParams", sample: () => new URLSearchParams("a=1") },
+    { name: "TextEncoder", sample: () => new TextEncoder() },
+    { name: "TextDecoder", sample: () => new TextDecoder() },
+  ];
+
+  it("accepts real instances and rejects plain objects and wrong values for every supported brand", async () => {
+    const active = cases.filter(
+      (c) => typeof (globalThis as Record<string, unknown>)[c.name] === "function",
+    );
+    const entries = active.map((c) => manualEntry(brandAbs(c.name), brandAbs(c.name), c.name));
+    const projection = projectSchema(entries);
+    expect(projection.diagnostics).toEqual([]);
+    const mod = await loadSchema(projection.code);
+    for (const c of active) {
+      const ident = projection.entries.find((e) => e.name === c.name)!.ident;
+      const args = schemaOf(mod, `${ident}Args`);
+      const ret = schemaOf(mod, `${ident}Return`);
+      const sample = c.sample();
+      expect(args.safeParse([sample]).success, `${c.name} args accept instance`).toBe(true);
+      expect(ret.safeParse(sample).success, `${c.name} return accepts instance`).toBe(true);
+      expect(args.safeParse([{}]).success, `${c.name} args reject plain object`).toBe(false);
+      expect(ret.safeParse({}).success, `${c.name} return rejects plain object`).toBe(false);
+      expect(args.safeParse([null]).success, `${c.name} rejects null`).toBe(false);
+      expect(args.safeParse(["x"]).success, `${c.name} rejects wrong value`).toBe(false);
+    }
+  });
+
+  it("distinguishes sibling brands and supports the Error constructor chain", async () => {
+    const names: Array<[name: string, entryName: string]> = [
+      ["Map", "mapBrand"],
+      ["Set", "setBrand"],
+      ["Date", "dateBrand"],
+      ["RegExp", "regexpBrand"],
+      ["Error", "errorBrand"],
+      ["TypeError", "typeErrorBrand"],
+    ];
+    const projection = projectSchema(
+      names.map(([name, entryName]) => manualEntry(brandAbs(name), num(), entryName)),
+    );
+    expect(projection.diagnostics).toEqual([]);
+    const mod = await loadSchema(projection.code);
+    const argsOf = (entryName: string) => {
+      const ident = projection.entries.find((e) => e.name === entryName)!.ident;
+      return schemaOf(mod, `${ident}Args`);
+    };
+    expect(argsOf("mapBrand").safeParse([new Map()]).success).toBe(true);
+    expect(argsOf("mapBrand").safeParse([new Set()]).success).toBe(false);
+    expect(argsOf("mapBrand").safeParse([{}]).success).toBe(false);
+    expect(argsOf("setBrand").safeParse([new Set()]).success).toBe(true);
+    expect(argsOf("setBrand").safeParse([new Map()]).success).toBe(false);
+    expect(argsOf("dateBrand").safeParse([new Date()]).success).toBe(true);
+    expect(argsOf("dateBrand").safeParse([{}]).success).toBe(false);
+    expect(argsOf("regexpBrand").safeParse([/x/]).success).toBe(true);
+    expect(argsOf("regexpBrand").safeParse([new Date()]).success).toBe(false);
+    expect(argsOf("errorBrand").safeParse([new Error("x")]).success).toBe(true);
+    expect(argsOf("errorBrand").safeParse([new TypeError("x")]).success).toBe(true);
+    expect(argsOf("errorBrand").safeParse([{ name: "Error", message: "x" }]).success).toBe(false);
+    expect(argsOf("typeErrorBrand").safeParse([new TypeError("x")]).success).toBe(true);
+    expect(argsOf("typeErrorBrand").safeParse([new Error("x")]).success).toBe(false);
+    expect(argsOf("typeErrorBrand").safeParse([{ name: "TypeError", message: "x" }]).success).toBe(
+      false,
+    );
+  });
+});

@@ -14,7 +14,7 @@
 import { existsSync, statSync } from "node:fs";
 import { resolve as resolvePath } from "node:path";
 import { DIAG } from "@nudojs/core/internal";
-import { isNudoTargetPathWithBabel } from "./target-path.ts";
+import { isNudoTargetPathWithToolchain } from "./target-path.ts";
 
 /** 路径错误码（与 CLI 的 `PathError` 码集一致）。 */
 export type PathErrorCode =
@@ -74,7 +74,7 @@ export function targetPathError(path: string): PathError | undefined {
       suggestion: `pass a single .js/.mjs/.ts analysis file (not .nudo.js sidecars, .d.ts decls, or .jsx/.tsx)`,
     };
   }
-  if (!isNudoTargetPathWithBabel(resolved)) {
+  if (!isNudoTargetPathWithToolchain(resolved)) {
     return {
       path: resolved,
       code: DIAG.pathNotTarget,

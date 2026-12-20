@@ -12,8 +12,11 @@
 export { projectGuard } from "./generate.ts";
 export {
   GUARD_MAX_DEPTH,
+  PROJECTION_BRAND_HELPER,
+  SUPPORTED_PROJECTION_BRANDS,
   allocateProjectionIdent,
   analyzeProjectionEntry,
+  isSupportedProjectionBrand,
   sanitizeProjectionIdent,
   walkProjectionAbs,
 } from "./support.ts";

@@ -14,7 +14,7 @@ import {
   type DiagnosticsLevel,
 } from "./evaluator/config.ts";
 import { compileAnyMatcher, compilePattern } from "./glob.ts";
-import { isNudoTargetPathWithBabel } from "./target-path.ts";
+import { isNudoTargetPathWithToolchain } from "./target-path.ts";
 import { DIAG, stripCommentsAndStrings, stripStringsKeepComments } from "@nudojs/core/internal";
 
 /**
@@ -97,7 +97,7 @@ export function shouldAnalyzeFile(
   source: string | undefined,
   config?: AnalysisConfig,
 ): boolean {
-  if (!isNudoTargetPathWithBabel(filePath)) return false;
+  if (!isNudoTargetPathWithToolchain(filePath)) return false;
   const proj = findProjectConfig(dirname(filePath));
   const cfg = config ?? analysisConfig(proj?.config);
   const projectDir = proj?.projectDir;

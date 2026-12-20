@@ -5,33 +5,53 @@
  * JS 声明通道不带 TypeScript 注解 / 重载 / 类型形参子句——只有 Abs 与手写
  * 契约证据。
  */
+import type { Abs } from "@nudojs/core";
 import type { FunctionAnalysis } from "../analyzer.ts";
 import { absToTSTypeIr, dropLedgerLines, pushDrop, withDtsContext } from "./dts-context.ts";
 import { brandScopeOf, type DtsDrop } from "./dts-type.ts";
 import { contractJSDocLines, generateJSDoc } from "./dts-jsdoc.ts";
 import {
+  absUnionUndefined,
+  bindingPatternText,
   computeHofSignature,
   computeMainSignature,
   contractOnlySignature,
+  contractParamMap,
+  contractParamType,
   contractReturnTSType,
+  declaredParams,
+  getParamName,
+  lookupContractSlot,
+  restParamType,
   typeParamDecls,
   type DtsContractFace,
   type DtsFunctionProjection,
+  type MainSignature,
 } from "./dts-signature.ts";
 import {
   dtsExportDeclaration,
+  dtsExportDeclarations,
   dtsExportForm,
   dtsFormExportName,
   type DtsExportForm,
 } from "./dts-module-emit.ts";
-import { classMemberEntryPartsOf, dtsIdentifier } from "./dts-text.ts";
+import { classMemberEntryPartsOf, dtsIdentifier, sanitizeParamName } from "./dts-text.ts";
 import { contractParamsSupersedeHof } from "./semantic/evidence.ts";
 import {
+  dropUndefinedArmAbs,
+  optionalContractParamRenderAbs,
+  widenForSite,
+} from "./semantic/index.ts";
+import {
   dtsReturnWidenOf,
+  renderDtsParams,
   renderDtsSignature,
   type DtsParam,
 } from "./dts-ir.ts";
 import type { DtsModuleSurface } from "./dts-ir.ts";
+
+type FnShape = Extract<Abs["shape"], { k: "fn" }>;
+type FnOverload = NonNullable<FnShape["overloads"]>[number];
 
 /**
  * 为单个函数生成 .d.ts 投影（JSDoc + 单一 widen 主签名）。
@@ -149,6 +169,129 @@ export function projectFunctionDtsInner(
 }
 
 /**
+ * 权威 Abs（`combinedAbs`）fn 形状上的重载集：只有 >1 arm 才算重载声明面；
+ * 单 arm / 缺省保持既有单一主签名投影逐字节不变。
+ */
+function overloadArmsOf(fn: FunctionAnalysis): { shape: FnShape; arms: FnOverload[] } | undefined {
+  const a = fn.combinedAbs;
+  if (!a || a.shape.k !== "fn") return undefined;
+  const arms = a.shape.overloads;
+  if (!arms || arms.length <= 1) return undefined;
+  return { shape: a.shape, arms };
+}
+
+/** 单条重载 arm 的参数位：名字 / 可选 / rest 来自源码形参表，类型取 arm Abs。 */
+function overloadParamSlots(
+  paramTypes: readonly Abs[],
+  fn: FunctionAnalysis,
+  contract: DtsContractFace | undefined,
+  shape: FnShape,
+): DtsParam[] {
+  const declared = declaredParams(fn);
+  const contractByParam = contractParamMap(contract);
+  const usedNames = new Set<string>();
+  const slots: DtsParam[] = [];
+  for (let i = 0; i < paramTypes.length; i++) {
+    const decl = declared[i];
+    const rawName =
+      decl?.name ?? fn.paramNames?.[i] ?? shape.params?.[i] ?? getParamName(fn, i);
+    const isRest = decl?.isRest === true || rawName.startsWith("...");
+    const optionalFromName = !isRest && rawName.endsWith("?");
+    const baseRawName = optionalFromName ? rawName.slice(0, -1) : rawName;
+    const contractHit = lookupContractSlot(decl, baseRawName, contractByParam);
+    const contractRender = optionalContractParamRenderAbs(contractHit);
+    let name: string;
+    if (decl?.isPattern === true && decl.bound.length > 0) {
+      name = bindingPatternText(decl);
+    } else {
+      name = sanitizeParamName(baseRawName, i);
+    }
+    if (usedNames.has(name)) {
+      const fallback = decl?.name ?? `arg${i}`;
+      if (!usedNames.has(fallback)) {
+        name = fallback;
+      } else {
+        let n = 2;
+        while (usedNames.has(`${name}${n}`)) n++;
+        name = `${name}${n}`;
+      }
+    }
+    usedNames.add(name);
+    const optional =
+      !isRest &&
+      (decl?.hasDefault === true || contractHit.optional === true || optionalFromName);
+    let typeStr: string;
+    if (contractRender !== undefined) {
+      typeStr = contractParamType(contractRender, isRest);
+    } else {
+      const armAbs = paramTypes[i]!;
+      // TS 可选位在 arm Abs 里带 `| undefined`：已标可选时去掉重复臂，
+      // 输出 tsc 同形的 `x?: T`；非可选位保留 arm 原类型。
+      const renderAbs = optional ? dropUndefinedArmAbs(armAbs) : armAbs;
+      typeStr = restParamType(renderAbs, isRest);
+    }
+    slots.push({
+      name,
+      type: typeStr,
+      optional,
+      ...(isRest ? { isRest: true } : {}),
+      ...(optional && contractRender !== undefined
+        ? { unionText: absUnionUndefined(widenForSite(contractRender, "contractParam")) }
+        : {}),
+    });
+  }
+  return slots;
+}
+
+/** 单条重载 arm → `(params): ret` 签名文本（契约参数/返回优先于 arm 面）。 */
+function renderOverloadArm(
+  arm: FnOverload,
+  fn: FunctionAnalysis,
+  contract: DtsContractFace | undefined,
+  shape: FnShape,
+): { signature: string; params: Array<{ name: string; type: string }> } {
+  const slots = overloadParamSlots(arm.paramTypes, fn, contract, shape);
+  const returnType =
+    contract?.return !== undefined
+      ? contractReturnTSType(contract.return)
+      : absToTSTypeIr(arm.returnType);
+  return {
+    signature: renderDtsSignature({
+      params: slots,
+      returnType: { type: returnType, widen: "none" },
+    }),
+    params: slots.map((s) => ({ name: s.name, type: s.type })),
+  };
+}
+
+/**
+ * 重载声明的 JSDoc 摘要签名：参数 / 返回取 fn 形状的 union 权威面
+ * （`shape.paramTypes` / `shape.returnType`），契约覆盖同主签名口径。
+ */
+function overloadSummarySignature(
+  fn: FunctionAnalysis,
+  contract: DtsContractFace | undefined,
+  shape: FnShape,
+  arms: readonly FnOverload[],
+): MainSignature {
+  const unionParams = shape.paramTypes ?? arms[0]!.paramTypes;
+  const slots = overloadParamSlots(unionParams, fn, contract, shape);
+  const returnType =
+    contract?.return !== undefined
+      ? contractReturnTSType(contract.return)
+      : shape.returnType !== undefined
+        ? absToTSTypeIr(shape.returnType)
+        : absToTSTypeIr(arms[0]!.returnType);
+  return {
+    params: renderDtsParams(slots),
+    paramSlots: slots,
+    paramNames: slots.map((s) => s.name),
+    paramTypes: slots.map((s) => s.type),
+    returnType,
+  };
+}
+
+/**
  * 单函数声明面（签名 + 声明行）：声明**写法**由导出形态决定
  * （具名 / default / 别名 / 类成员），签名口径不变。
  */
@@ -158,6 +301,31 @@ export function dtsFunctionDeclaration(
   form: DtsExportForm,
   surface?: DtsModuleSurface,
 ): { lines: string[]; params: Array<{ name: string; type: string }> } {
+  // A6 残余收口：权威 Abs 带重载集（声明序）⇒ 逐 arm 发射重载声明。
+  // 匿名 default 无法合法承载多条 `export default function`（TS2528）⇒
+  // 回落 fn 形状 union 面（`paramTypes` / `returnType`）的单一声明。
+  const overloads = overloadArmsOf(fn);
+  if (overloads) {
+    const { shape, arms } = overloads;
+    const anonymousDefault = form.kind === "default" && !form.localName;
+    const renderArms: readonly FnOverload[] = anonymousDefault
+      ? [
+          {
+            paramTypes: shape.paramTypes ?? arms[0]!.paramTypes,
+            returnType: shape.returnType ?? arms[0]!.returnType,
+          },
+        ]
+      : arms;
+    const rendered = renderArms.map((arm) => renderOverloadArm(arm, fn, contract, shape));
+    const lines: string[] = [...contractJSDocLines(contract)];
+    if (fn.cases.length > 0) {
+      const jsdoc = generateJSDoc(fn, overloadSummarySignature(fn, contract, shape, arms));
+      if (jsdoc) lines.push(jsdoc);
+    }
+    lines.push(...dtsExportDeclarations(form, rendered.map((r) => r.signature)));
+    return { lines, params: rendered[0]?.params ?? [] };
+  }
+
   // 手写契约参数面优先于 HOF 泛型快照：契约是用户申报的调用面；混合投影
   // （部分契约位 + 部分泛型位）会让泛型变元失去与 promoted 形参的定义关系
   const hasContractParams = contractParamsSupersedeHof(contract);

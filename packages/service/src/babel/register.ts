@@ -1,4 +1,4 @@
-/** service 模块加载时注册 Babel 源编译器（隐式插件，内部钩子）。 */
-import { registerBabelSourceCompiler } from "./transform.ts";
+/** service 模块加载时注册项目源工具链编译器（Babel / Vite-esbuild / SWC 隐式钩子）。 */
+import { registerToolchainSourceCompiler } from "../source-toolchain.ts";
 
-registerBabelSourceCompiler();
+registerToolchainSourceCompiler();

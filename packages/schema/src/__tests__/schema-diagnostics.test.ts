@@ -143,7 +143,20 @@ describe("schema (zod) unsupported shapes fail closed with guard-aligned diagnos
       },
       {
         name: "branded",
-        param: abs({ k: "brand", name: "Map", shape: obj({}) }, undefined, undefined, "exact"),
+        param: abs({ k: "brand", name: "Counter", shape: obj({}) }, undefined, undefined, "exact"),
+      },
+      {
+        name: "genericBrand",
+        param: abs(
+          { k: "brand", name: "Map<string, number>", shape: obj({}) },
+          undefined,
+          undefined,
+          "exact",
+        ),
+      },
+      {
+        name: "unknownBrand",
+        param: abs({ k: "brand", name: "Nope", shape: obj({}) }, undefined, undefined, "exact"),
       },
       {
         name: "fny",

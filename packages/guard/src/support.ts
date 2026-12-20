@@ -18,6 +18,67 @@ import type { EntrySemantics } from "./types.ts";
 
 export const GUARD_MAX_DEPTH = 64;
 
+/**
+ * Standard runtime brands expressible by the validator projections. A brand is
+ * rendered as an `instanceof` check against the corresponding `globalThis`
+ * constructor; names are exact (generic spellings like `Map<string, number>`
+ * are not in this set and remain unsupported).
+ */
+export const SUPPORTED_PROJECTION_BRANDS: ReadonlySet<string> = new Set([
+  "Date",
+  "RegExp",
+  "Map",
+  "Set",
+  "WeakMap",
+  "WeakSet",
+  "ArrayBuffer",
+  "SharedArrayBuffer",
+  "DataView",
+  "Int8Array",
+  "Uint8Array",
+  "Uint8ClampedArray",
+  "Int16Array",
+  "Uint16Array",
+  "Int32Array",
+  "Uint32Array",
+  "Float16Array",
+  "Float32Array",
+  "Float64Array",
+  "BigInt64Array",
+  "BigUint64Array",
+  "Error",
+  "EvalError",
+  "RangeError",
+  "ReferenceError",
+  "SyntaxError",
+  "TypeError",
+  "URIError",
+  "AggregateError",
+  "Promise",
+  "URL",
+  "URLSearchParams",
+  "TextEncoder",
+  "TextDecoder",
+]);
+
+export function isSupportedProjectionBrand(name: string): boolean {
+  return SUPPORTED_PROJECTION_BRANDS.has(name);
+}
+
+/**
+ * Shared runtime brand check emitted by every projection when a supported brand
+ * is rendered. Safe when the global constructor is absent (no ReferenceError).
+ */
+export const PROJECTION_BRAND_HELPER = [
+  "function __isBrand(v, name) {",
+  "  const ctor = globalThis[name];",
+  '  if (typeof ctor !== "function") return false;',
+  "  const proto = ctor.prototype;",
+  '  if (proto === null || (typeof proto !== "object" && typeof proto !== "function")) return false;',
+  "  return v instanceof ctor;",
+  "}",
+].join("\n");
+
 export type ProjectionSupportCode = "unsupported" | "invalid-entry";
 
 /** Renderer-neutral support issue; guard/schema prefix the code on output. */
@@ -56,6 +117,7 @@ export type ProjectionVisitors<R> = {
   tuple: (a: Abs, elements: readonly R[], rest: R | undefined, hasRest: boolean) => R;
   sum: (a: Abs, members: readonly R[]) => R;
   obj: (a: Abs, slots: readonly ProjectionObjSlot<R>[], meta: { open: boolean }) => R;
+  brand: (a: Abs, name: string) => R;
 };
 
 function push(
@@ -201,8 +263,15 @@ function walkNode<R>(
         push(ctx, "unsupported", path, "function-valued shapes are not supported by guard v1");
         return undefined;
       case "brand":
-        push(ctx, "unsupported", path, `branded shape "${shape.name}" is not supported by guard v1`);
-        return undefined;
+        if (shape.ctor === true) {
+          push(ctx, "unsupported", path, `branded shape "${shape.name}" (constructor value) is not supported by guard v1`);
+          return undefined;
+        }
+        if (!isSupportedProjectionBrand(shape.name)) {
+          push(ctx, "unsupported", path, `branded shape "${shape.name}" is not supported by guard v1`);
+          return undefined;
+        }
+        return visitors.brand(a, shape.name);
       case "eff":
         push(ctx, "unsupported", path, `${shape.eff} effect shapes are not supported by guard v1`);
         return undefined;
@@ -237,6 +306,7 @@ const SUPPORT_VISITORS: ProjectionVisitors<boolean> = {
   tuple: () => true,
   sum: () => true,
   obj: () => true,
+  brand: () => true,
 };
 
 /**

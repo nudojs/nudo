@@ -37,7 +37,7 @@ import {
   diagnosticsLevelForFile,
   getSessionCacheLimits,
   isProjectConfigPath,
-  isNudoTargetPathWithBabel,
+  isNudoTargetPathWithToolchain,
   checkSourceWithEvalGate,
   SYNTAX_ERROR_CODE,
   type AnalysisResult,
@@ -429,7 +429,7 @@ export async function handleNudoDepFileChanged(
     const open = deps.listOpenDocuments?.() ?? [];
     for (const doc of open) {
       const fp = uriToFilePath(doc.uri);
-      if (!fp || !isNudoTargetPathWithBabel(fp)) continue;
+      if (!fp || !isNudoTargetPathWithToolchain(fp)) continue;
       await validateText(
         fp,
         doc.uri,
@@ -468,7 +468,7 @@ export async function handleNudoDepFileChanged(
   }
   // 普通 import/实现文件：从 module graph 取 transitive dependents
   // （外部编辑 utils.js 时打开中的 parent 必须失效）
-  if (isNudoTargetPathWithBabel(p)) {
+  if (isNudoTargetPathWithToolchain(p)) {
     try {
       const { dependents } = buildModuleGraph([...knownFiles], moduleGraphCache);
       // 边目标是 resolveModuleFile 的 fs 原生形态，与 knownFiles 的 cacheKey 形态

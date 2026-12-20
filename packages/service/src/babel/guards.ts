@@ -28,6 +28,8 @@ export type BabelSourceFacts = {
   hasImportMeta: boolean;
   /** 原源码的静态模块依赖说明符（与模块图 scan-deps 同口径）。 */
   dependencySpecs: Set<string>;
+  /** 原源码运行期 ESM 导出名集合（export default 记为 "default"，export * 记为 "*"）。 */
+  runtimeEsmExportNames?: string[];
   /** 原源码中静态 `require(spec)` / `require.resolve(spec)` 的出现次数（按 spec 计）。 */
   requireCounts: Map<string, number>;
 };
@@ -151,6 +153,93 @@ function countRuntimeEsmDeclarations(program: Program): { imports: number; expor
   return { imports, exports };
 }
 
+function patternNames(pattern: unknown, out: Set<string>): void {
+  if (!pattern || typeof pattern !== "object") return;
+  const rec = pattern as { type?: string; name?: string; elements?: unknown[]; properties?: unknown[]; argument?: unknown; left?: unknown; right?: unknown };
+  switch (rec.type) {
+    case "Identifier":
+      if (typeof rec.name === "string") out.add(rec.name);
+      return;
+    case "ObjectPattern":
+      for (const prop of rec.properties ?? []) {
+        const p = prop as { type?: string; value?: unknown; argument?: unknown };
+        patternNames(p.type === "RestElement" ? p.argument : p.value, out);
+      }
+      return;
+    case "ArrayPattern":
+      for (const el of rec.elements ?? []) patternNames(el, out);
+      return;
+    case "RestElement":
+      patternNames(rec.argument, out);
+      return;
+    case "AssignmentPattern":
+      patternNames(rec.left, out);
+      return;
+    default:
+      return;
+  }
+}
+
+function declaredPatternNames(decl: unknown): string[] {
+  if (!decl || typeof decl !== "object") return [];
+  const d = decl as LooseNode & { id?: unknown; declarations?: Array<{ id?: unknown }> };
+  const out = new Set<string>();
+  if (d.type === "VariableDeclaration") {
+    for (const item of d.declarations ?? []) patternNames(item.id, out);
+  } else if (d.type === "FunctionDeclaration" || d.type === "ClassDeclaration") {
+    patternNames(d.id, out);
+  }
+  return [...out];
+}
+
+/** 运行期 ESM 导出名（含 export * / export * as ns / default），忽略 type-only。 */
+function runtimeExportNames(program: Program): string[] {
+  const out = new Set<string>();
+  const body = (program as unknown as { body?: unknown[] }).body ?? [];
+  for (const raw of body) {
+    if (!raw || typeof raw !== "object") continue;
+    const stmt = raw as LooseNode & { declaration?: unknown; specifiers?: unknown[] };
+    switch (stmt.type) {
+      case "ExportDefaultDeclaration":
+        out.add("default");
+        break;
+      case "ExportAllDeclaration":
+        if (stmt.exportKind !== "type") out.add("*");
+        break;
+      case "ExportNamedDeclaration": {
+        if (stmt.exportKind === "type") break;
+        if (stmt.declaration !== undefined && stmt.declaration !== null) {
+          if (!isTypeOnlyDeclaration(stmt.declaration)) {
+            for (const name of declaredPatternNames(stmt.declaration)) out.add(name);
+          }
+        }
+        for (const specRaw of stmt.specifiers ?? []) {
+          const spec = specRaw as {
+            type?: string;
+            exportKind?: string;
+            exported?: { type?: string; name?: string; value?: string };
+            local?: { name?: string };
+          } | null;
+          if (!spec || spec.exportKind === "type") continue;
+          if (spec.type === "ExportNamespaceSpecifier" || spec.type === "ExportDefaultSpecifier") {
+            if (typeof spec.exported?.name === "string") out.add(spec.exported.name);
+            continue;
+          }
+          const name =
+            spec.exported?.type === "StringLiteral"
+              ? spec.exported.value
+              : (spec.exported?.name ?? spec.local?.name);
+          if (typeof name === "string") out.add(name);
+        }
+        break;
+      }
+      default:
+        break;
+    }
+  }
+  return [...out];
+}
+
 function countTransformedRequires(program: Program): Map<string, number> {
   const counts = new Map<string, number>();
   walkAst(program, (node) => {
@@ -261,6 +350,7 @@ export function collectOriginalProgramFacts(
     hasImportMeta,
     dependencySpecs,
     requireCounts,
+    runtimeEsmExportNames: runtimeExportNames(program),
   };
 }
 
@@ -315,27 +405,40 @@ export function assertTransformedProgramCompatible(
   source: string,
   options: TranspileOptions,
   facts: BabelSourceFactsHolder,
+  label = "Babel",
+  exportCheck: "declarations" | "names" = "declarations",
 ): { injectedDependencies: DependencySpecEntry[] } {
   if (!facts.collected) {
     throw new Error(
-      "nudo Babel integration: original source facts were not collected before transform (fail-closed)",
+      `nudo ${label} integration: original source facts were not collected before transform (fail-closed)`,
     );
   }
   const program = (ast as { program?: Program } | null | undefined)?.program;
   if (!program) {
-    throw new Error("nudo Babel integration: transformed Babel AST has no Program");
+    throw new Error(`nudo ${label} integration: transformed AST has no Program`);
   }
 
   const finalRuntimeEsm = countRuntimeEsmDeclarations(program);
-  const lostExports =
-    facts.runtimeEsmExports > 0 && finalRuntimeEsm.exports < facts.runtimeEsmExports;
+  let lostExports: boolean;
+  if (exportCheck === "names") {
+    const originalNames = new Set(facts.runtimeEsmExportNames ?? []);
+    if (originalNames.size === 0) {
+      lostExports = false;
+    } else {
+      const finalNames = new Set(runtimeExportNames(program));
+      lostExports = [...originalNames].some((name) => !finalNames.has(name));
+    }
+  } else {
+    lostExports =
+      facts.runtimeEsmExports > 0 && finalRuntimeEsm.exports < facts.runtimeEsmExports;
+  }
   const lostImports =
     facts.runtimeEsmImports > 0 && finalRuntimeEsm.imports < facts.runtimeEsmImports;
   // 导出声明丢失必须拒绝；import 数减少（插件删除静态资源 / 未使用 import）只在
   // 转换结果新增了原源码没有的 require 调用时判定为 ESM→CJS 改写并 fail-closed。
   if (lostExports || (lostImports && hasIntroducedRequireCalls(program, facts))) {
     throw new Error(
-      `nudo Babel integration: source uses ESM module syntax (${facts.runtimeEsmDecls} import/export declaration(s)), but Babel output lost ESM module syntax (${finalRuntimeEsm.imports + finalRuntimeEsm.exports} remaining) — the module is likely being rewritten to CommonJS. nudo requires static ESM semantics; remove the module transform (e.g. set modules: false / use a caller-aware config) and retry.`,
+      `nudo ${label} integration: source uses ESM module syntax (${facts.runtimeEsmDecls} import/export declaration(s)), but output lost ESM module syntax (${finalRuntimeEsm.imports + finalRuntimeEsm.exports} remaining) — the module is likely being rewritten to CommonJS. nudo requires static ESM semantics; remove the module transform (e.g. set modules: false / use a caller-aware config) and retry.`,
     );
   }
 
@@ -446,7 +549,7 @@ export function assertTransformedProgramCompatible(
 
   if (facts.hasImportMeta && !finalHasImportMeta) {
     throw new Error(
-      "nudo Babel integration: source uses import.meta but Babel output removed it (module syntax was rewritten); nudo requires static ESM semantics (fail-closed)",
+      `nudo ${label} integration: source uses import.meta but output removed it (module syntax was rewritten); nudo requires static ESM semantics (fail-closed)`,
     );
   }
 
@@ -472,7 +575,7 @@ export function assertTransformedProgramCompatible(
   }
   if (missingDirectives.length > 0) {
     throw new Error(
-      `nudo Babel integration: Babel transform rewrote or removed nodes targeted by inline directives, so the directive(s) would have no effect: ${missingDirectives.join("; ")}. Failing closed instead of silently dropping the override.`,
+      `nudo ${label} integration: transform rewrote or removed nodes targeted by inline directives, so the directive(s) would have no effect: ${missingDirectives.join("; ")}. Failing closed instead of silently dropping the override.`,
     );
   }
 

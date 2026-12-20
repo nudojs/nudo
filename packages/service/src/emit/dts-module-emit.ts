@@ -218,3 +218,60 @@ export function dtsExportDeclaration(
       return [];
   }
 }
+
+/**
+ * 重载声明行：同一导出形态下逐条发射签名，但导出语句只写一次。
+ *
+ * - named / member：每条 arm 各自带声明写法；
+ * - default（具名本地）：多条 `declare function local…` + 一条 `export default local;`
+ *   （多条 `export default function` 触发 TS2528）；
+ * - alias / exportEquals：多条 `declare function local…` + 一条导出语句。
+ *
+ * 单签名直接委托 {@link dtsExportDeclaration}，保持既有产物逐字节不变。
+ * 匿名 default 无法合法承载多条声明——调用方应先回落单一 union 签名。
+ */
+export function dtsExportDeclarations(
+  form: DtsExportForm,
+  signatures: readonly string[],
+  compatSignature?: string,
+): string[] {
+  if (signatures.length === 0) return [];
+  if (signatures.length === 1) return dtsExportDeclaration(form, signatures[0]!, compatSignature);
+  switch (form.kind) {
+    case "named":
+      return [
+        ...signatures.map((signature) => `export declare function ${form.exportName}${signature};`),
+        ...(compatSignature
+          ? [`export declare function ${form.exportName}${compatSignature};`]
+          : []),
+        ...dtsExtraExportLines(form.exportName, form.extras),
+      ];
+    case "member":
+      return signatures.map(
+        (signature) => `${memberKeyText(form.memberName, form.symbolKey)}${signature};`,
+      );
+    case "default":
+      if (!form.localName) {
+        // 匿名 default 只能有一条声明；调用方应已回落 union 签名。
+        return dtsExportDeclaration(form, signatures[0]!);
+      }
+      return [
+        ...signatures.map((signature) => `declare function ${form.localName}${signature};`),
+        `export default ${form.localName};`,
+        ...dtsExtraExportLines(form.localName, form.extras),
+      ];
+    case "alias":
+      return [
+        ...signatures.map((signature) => `declare function ${form.localName}${signature};`),
+        `export { ${form.localName} as ${form.exportNameRepr} };`,
+        ...dtsExtraExportLines(form.localName, form.extras),
+      ];
+    case "exportEquals":
+      return [
+        ...signatures.map((signature) => `declare function ${form.localName}${signature};`),
+        `export = ${form.localName};`,
+      ];
+    default:
+      return [];
+  }
+}

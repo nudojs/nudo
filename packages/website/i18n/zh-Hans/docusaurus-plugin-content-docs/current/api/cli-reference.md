@@ -421,7 +421,7 @@ Result: FAIL (drift or errors found)
 ### nudo init
 
 ```text
-nudo init [path]
+nudo init [path] [--react]
 ```
 
 setup 动词（对齐 `tsc` 的 `init` 命令心智）：向最近的 `package.json` 写入 adoption 基线 —— `"nudo": { "check": { "profile": "adoption" } }`（L2 入口 may-throw 降为 warning；L1 契约违例仍是 `error`）。
@@ -429,6 +429,8 @@ setup 动词（对齐 `tsc` 的 `init` 命令心智）：向最近的 `package.j
 幂等：`package.json` 已有 `nudo` 键时只打印当前配置、不写盘；**形状非法**的 `nudo` 值（null / 标量 / 数组）被替换成基线并告警；祖先**可继承**的 `nudo` 配置不被遮蔽（拒绝写盘）；workspace / 容器根不被越界写入（拒绝写盘）。
 
 **显式**指向容器根的 `nudo init <容器根>` 会写入基线并给作用域告警（该 `nudo` 键对下层所有包生效）；只有「从子目录越界写」才拒绝。
+
+**React/TSX 配方：** 包在任一依赖表声明 `react` 或包含 `.tsx`/`.jsx` 文件（有界扫描；跳过 `node_modules` / `dist` / `coverage`，扫描 `build`）时，init 追加只打印不写盘的配方，并点名检测到的工具链（Babel / Vite / esbuild / SWC / none）。检测到工具链时说明 `.tsx`/`.jsx` 已作为分析目标准入，并建议项目侧宿主模型（`examples/react-frontend/src/react.nudo.js`）+ `@nudo:mock-module "react"` 获得精确组件签名；未检测到时警告 `.tsx`/`.jsx` 尚不是分析目标，并指向 Babel / Vite / esbuild / SWC 配置。不会自动写 Babel 配置或宿主模型文件。`--react` 可在无自动信号时强制打印配方（幂等路径仅显式 `--react` 时打印）。
 
 **退出码：** 成功与幂等重跑 `0`；用法 / IO 错误（找不到 `package.json`、JSON 非法、遮蔽祖先可继承配置、越界写 workspace / 容器根）`1`。
 

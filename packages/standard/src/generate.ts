@@ -8,6 +8,7 @@
  */
 import { formatShape, type Abs, type LiteralValue } from "@nudojs/core";
 import {
+  PROJECTION_BRAND_HELPER,
   allocateProjectionIdent,
   analyzeProjectionEntry,
   walkProjectionAbs,
@@ -26,6 +27,7 @@ import type {
 type RenderState = {
   fns: string[];
   counter: number;
+  needsBrandHelper: boolean;
   visitors: ProjectionVisitors<string>;
 };
 
@@ -120,6 +122,7 @@ function makeRenderState(): RenderState {
   const state = {
     fns: [],
     counter: 0,
+    needsBrandHelper: false,
     visitors: undefined as unknown as ProjectionVisitors<string>,
   } as RenderState;
   state.visitors = {
@@ -178,6 +181,13 @@ function makeRenderState(): RenderState {
       return addChecker(state, body);
     },
     obj: (_a, slots, meta) => renderObject(slots, meta, state),
+    brand: (a, name) => {
+      state.needsBrandHelper = true;
+      return addChecker(state, [
+        `if (!__isBrand(v, ${json(name)})) return __issue(path, ${json(expectedLabel(a))}, __kind(v));`,
+        `return null;`,
+      ]);
+    },
   };
   return state;
 }
@@ -420,6 +430,7 @@ export function projectStandard(
   }
   const headerText = header.join("\n");
   const parts: string[] = [headerText, PREAMBLE];
+  if (state.needsBrandHelper) parts.push(PROJECTION_BRAND_HELPER);
   if (state.fns.length > 0) parts.push(state.fns.join("\n"));
   for (const lines of entryCode) parts.push(lines.join("\n"));
   const code = parts.join("\n\n") + "\n";

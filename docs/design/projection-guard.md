@@ -52,6 +52,7 @@
 | 定长 `tuple` | `Array.isArray` + `length === elements.length` + 逐位校验 |
 | 带 rest 的 `tuple` | 长度 `>= elements.length`，固定位逐位 + 尾段按 `rest` 域校验 |
 | 普通对象 `obj` | 非 null、非数组对象；按结构校验声明的自有槽位（必填键存在；可选键缺失允许、存在时校验；显式 `undefined` 由语义层纳入域）；任意普通对象形状（空/非空、`open` 开/闭）均允许额外自有键；`open` 仅用于分析层键集完整性，不构成运行时排他约束 |
+| 标准运行时 `brand` | 对 `globalThis[name]` 构造器做安全 `instanceof`（缺失全局安全拒绝）：Date/RegExp/Map/Set/WeakMap/WeakSet/ArrayBuffer/SharedArrayBuffer/DataView/TypedArray 家族/Error 家族/Promise/URL/URLSearchParams/TextEncoder/TextDecoder；普通对象与错误值拒绝 |
 | 可选参数 | 尾部可省略；显式 `undefined` 通过（语义层已并入域）；必需位缺失/多余实参拒绝（rest 位开放上界） |
 | rest 参数 | 校验收集后的实参数组（语义层决定元素/数组域） |
 | 返回校验 | 由 `includeReturn` 控制（默认开启）；与参数同域规则 |
@@ -62,7 +63,7 @@
 |---|---|
 | `unknown` / 非声明 `any`（含无证据入口） | 无推断证据，不静默接受任何值 |
 | `fn` 形状 | function-valued shapes unsupported |
-| `brand`（Map/Set/Date/类实例等） | branded shape unsupported |
+| 未列入支持集合的 `brand`（用户/局部类实例如 `Counter`、泛型名如 `Map<string, number>`、`ctor` 构造器形、未知品牌名） | branded shape unsupported |
 | `eff`（Promise/Generator） | effect shapes unsupported |
 | 对象 `view`（数组视图 / 正则结果等） | array-view object unsupported |
 | 对象 `index` 签名 | index signatures unsupported |
@@ -80,7 +81,7 @@
 
 - `packages/guard/src/__tests__/guard-runtime.test.ts`：真正 `import()` 生成代码（data URL）执行正/负值：primitive、字面量、union、tuple vs array、optional/nullish、rest、对象 required/optional/extra、`assert` 抛错。
 - `packages/guard/src/__tests__/guard-conformance.test.ts`：fixture 表同时断言 `projectFunctionDts` 的声明文本与 guard 对同一组输入的接受/拒绝集合一致（observed→contract 优先级、observed widen、契约字面量、声明 any、tuple/array、optional/nullish、对象可选字段）。
-- `packages/guard/src/__tests__/guard-diagnostics.test.ts`：unknown、HOF、tuple holes、index/view/brand、裸 any、空 entry 的诊断与 fail-closed 行为。
+- `packages/guard/src/__tests__/guard-diagnostics.test.ts`：unknown、HOF、tuple holes、index/view/未支持 brand、裸 any、空 entry 的诊断与 fail-closed 行为。
 - `packages/service/src/emit/__tests__/semantic-entry.test.ts`：语义层入口解析（evidence route、widen、tuple 折叠、optional/nullish、unknown、HOF kind、`resolveEntrySemanticsForContract` 复核路径）。
 
 ## CLI 接入（已落地，2026-12-16）

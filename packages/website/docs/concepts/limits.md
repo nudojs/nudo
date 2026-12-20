@@ -37,7 +37,7 @@ Unconstrained entry params display as **`any`**; true **`unknown`** means infere
 
 ## Evaluator gaps (summary)
 
-Some constructs still degrade (with honest shapes, not false precision): JSX → `unknown`; `import.meta` → `{ url: string }`; `import()` → `Promise` of an open module namespace; mixed `+` that cannot decide number vs concat → `number | string`. Prefer the modeled alternatives in [Language semantics](../concepts/semantics.md).
+Some constructs still degrade (with honest shapes, not false precision): JSX without a supported toolchain → `unknown` (with Babel / Vite-esbuild / SWC it is transformed to ordinary calls first); `import.meta` → `{ url: string }`; `import()` → `Promise` of an open module namespace; mixed `+` that cannot decide number vs concat → `number | string`. Prefer the modeled alternatives in [Language semantics](../concepts/semantics.md).
 
 **Unsupported syntax degrades one declaration, not the module.** A construct the transpile/eval path does not model (`using` / `await using`, class `accessor`, decorators, merged `namespace` / `enum`) makes the containing declaration `unknown` and reports `nudo:unsupported-syntax` ([warning](../reference/diagnostics.md#nudo-unsupported-syntax)) — sibling declarations keep their full analysis and L2 throw checks. An exported degraded entry still fails L2 (`nudo:entry-may-throw`); opt a declaration out explicitly with `@nudo:skip => T`, `// @nudo:opaque => T`, or the sidecar markers `{ skip: true }` / `{ opaque: true }` ([Directives](../concepts/directives.md#escape-markers)).
 

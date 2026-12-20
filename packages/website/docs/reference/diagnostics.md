@@ -751,7 +751,7 @@ Context: [nudo check](../api/cli-reference.md#nudo-check) · [What it checks](..
 No nudo files found in directory: /abs/dir
 ```
 
-The directory exists but holds no analysis targets. **Error** (usage) — add `.js`/`.mjs`/`.ts` sources (or point at a directory that has them); sidecar/decl/JSX are skipped.
+The directory exists but holds no analysis targets. **Error** (usage) — add `.js`/`.mjs`/`.ts` sources (or `.jsx`/`.tsx` with a supported project toolchain, or point at a directory that has them); sidecar/decl are skipped.
 
 Context: [nudo check](../api/cli-reference.md#nudo-check) · [What it checks](../guides/check.md#what-it-checks)
 
@@ -761,7 +761,7 @@ Context: [nudo check](../api/cli-reference.md#nudo-check) · [What it checks](..
 Not an analysis target (need .js/.mjs/.ts, not sidecar/decl/JSX): /abs/file.nudo.js
 ```
 
-The file exists but is not an analysis target (`.nudo.js` sidecars, `.d.ts` decls, and `.jsx`/`.tsx` are excluded). **Error** (usage) — pass a `.js`/`.mjs`/`.ts` analysis file.
+The file exists but is not an analysis target (`.nudo.js` sidecars, `.d.ts` decls, and `.jsx`/`.tsx` without a supported project toolchain are excluded). **Error** (usage) — pass a `.js`/`.mjs`/`.ts` analysis file, or configure Babel / Vite-esbuild / SWC for `.jsx`/`.tsx`.
 
 Context: [nudo check](../api/cli-reference.md#nudo-check) · [What it checks](../guides/check.md#what-it-checks)
 

@@ -16,12 +16,12 @@ nudo — JavaScript types, computed
   nudo contract <path>             # 契约：打印 / draft / emit 侧车契约
   nudo export <path>               # 投影：.d.ts 声明与运行时校验器
   nudo health [paths]              # 体检：分析错误 + 固化漂移
-  nudo init [path]                 # setup：向 package.json 写入 adoption 基线
+  nudo init [path] [--react]       # setup：向 package.json 写入 adoption 基线
 ```
 
 观察落在 `check` / `test` 的输出与 IDE hover，不设独立观察动词。
 
-**初始化：** `nudo init [path]` —— 向最近的 `package.json` 写入 adoption 基线（`nudo.check.profile: "adoption"`）。幂等：已存在 `nudo` 键时只打印、绝不覆写；**形状非法**的 `nudo` 值（null / 标量 / 数组）被替换成基线并告警；祖先 `package.json` 已有**可继承**的 `nudo` 配置时拒绝写遮蔽键（exit 1）；最近的 `package.json` 是 workspace / 容器根时拒绝越界写盘（exit 1）。**显式**指向容器根的 `nudo init <容器根>` 会写入基线并给作用域告警；只有「从子目录越界写」才拒绝。零配置、零指令项目里 `nudo check` 失败时会打印 `onboarding` 块指向这里。
+**初始化：** `nudo init [path]` —— 向最近的 `package.json` 写入 adoption 基线（`nudo.check.profile: "adoption"`）。幂等：已存在 `nudo` 键时只打印、绝不覆写；**形状非法**的 `nudo` 值（null / 标量 / 数组）被替换成基线并告警；祖先 `package.json` 已有**可继承**的 `nudo` 配置时拒绝写遮蔽键（exit 1）；最近的 `package.json` 是 workspace / 容器根时拒绝越界写盘（exit 1）。**显式**指向容器根的 `nudo init <容器根>` 会写入基线并给作用域告警；只有「从子目录越界写」才拒绝。包声明 `react` 或包含 `.tsx`/`.jsx` 文件时，init 还会追加只打印不写盘的 React/TSX 配方并点名检测到的工具链（Babel / Vite / esbuild / SWC / none）：有工具链时说明 `.tsx`/`.jsx` 已准入并推荐项目侧宿主模型（`examples/react-frontend/src/react.nudo.js`）+ `@nudo:mock-module "react"`，无工具链时警告 `.tsx`/`.jsx` 尚不是分析目标。`--react` 可在无自动信号时强制打印配方。零配置、零指令项目里 `nudo check` 失败时会打印 `onboarding` 块指向这里。
 **观察层：** `nudo check`（签名 + 门禁）。可选调试：`nudo test`（用例见证）。
 **契约层：** `nudo contract` + `nudo check`。
 **生态：** `nudo export`（`.d.ts` 声明与 `guard` / `schema` / `standard` 校验器）。

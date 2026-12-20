@@ -30,8 +30,14 @@
  * runInit 与 commander 解耦（返回退出码），测试可进程内直驱。
  */
 import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import type { Dirent } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import type { Command } from "commander";
+import {
+  DEFAULT_ANALYSIS_EXCLUDE,
+  getProjectToolchainStateForDir,
+  type ProjectToolchainState,
+} from "@nudojs/service";
 import { displayPathOf } from "./shared.ts";
 import { parseJsonText } from "../read-json.ts";
 import {
@@ -49,6 +55,11 @@ const ADOPTION_BASELINE = { check: { profile: "adoption" } } as const;
 export type InitIo = {
   out: (line: string) => void;
   err: (line: string) => void;
+};
+
+/** init 选项（`--react` 强制打印 React/TSX 配方；默认按信号自动触发） */
+export type InitOptions = {
+  forceReact?: boolean;
 };
 
 const defaultIo: InitIo = {
@@ -576,11 +587,122 @@ function printCoexistenceHint(pkgDir: string, io: InitIo): void {
   io.out("  recipe   https://nudojs.github.io/nudo/docs/guides/coexistence");
 }
 
+const REACT_DEPENDENCY_FIELDS = [
+  "dependencies",
+  "devDependencies",
+  "peerDependencies",
+  "optionalDependencies",
+] as const;
+
+const JSX_SCAN_MAX_DEPTH = 8;
+const JSX_SCAN_MAX_ENTRIES = 4000;
+
+/** 与 service 默认安全排除同源（node_modules / dist / coverage）；不排除 build。 */
+const JSX_SCAN_SKIP_DIRS: ReadonlySet<string> = new Set([
+  ...DEFAULT_ANALYSIS_EXCLUDE.map((p) => /^\*\*\/([^/]+)\/\*\*$/.exec(p)?.[1]).filter(
+    (name): name is string => name !== undefined,
+  ),
+  ".git",
+]);
+
+function hasReactDependency(pkg: Record<string, unknown>): boolean {
+  for (const field of REACT_DEPENDENCY_FIELDS) {
+    const table = pkg[field];
+    if (isPlainObject(table) && Object.prototype.hasOwnProperty.call(table, "react")) return true;
+  }
+  return false;
+}
+
+/** 有界扫描包目录中的 .tsx/.jsx 文件（跳过默认排除目录与 .git）。 */
+function hasJsxSourceFiles(rootDir: string): boolean {
+  let visited = 0;
+  const stack: Array<{ dir: string; depth: number }> = [{ dir: rootDir, depth: 0 }];
+  while (stack.length > 0) {
+    const { dir, depth } = stack.pop()!;
+    let entries: Dirent[];
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      visited++;
+      if (visited > JSX_SCAN_MAX_ENTRIES) return false;
+      if (entry.isDirectory()) {
+        if (depth >= JSX_SCAN_MAX_DEPTH || JSX_SCAN_SKIP_DIRS.has(entry.name)) continue;
+        stack.push({ dir: join(dir, entry.name), depth: depth + 1 });
+        continue;
+      }
+      if (!entry.isFile()) continue;
+      const lower = entry.name.toLowerCase();
+      if (lower.endsWith(".tsx") || lower.endsWith(".jsx")) return true;
+    }
+  }
+  return false;
+}
+
+function toolchainLabelOf(state: ProjectToolchainState): string {
+  if (state.kind === "babel") return "Babel";
+  if (state.kind === "swc") return "SWC";
+  return state.provider === "vite" ? "Vite" : "esbuild";
+}
+
+/**
+ * React/TSX 采用配方（只打印、不写盘）。
+ *
+ * 写入基线后按信号自动打印；幂等路径默认不打印（与共存提示同口径），
+ * 仅显式 `--react` 强制打印。不自动写 Babel 配置或宿主模型，保持 init
+ * 只改 package.json#nudo 的最小写盘纪律。
+ */
+function printReactRecipe(
+  pkgDir: string,
+  pkg: Record<string, unknown>,
+  io: InitIo,
+  forceReact: boolean,
+): void {
+  const hasSignal = hasReactDependency(pkg) || hasJsxSourceFiles(pkgDir);
+  if (!hasSignal && !forceReact) return;
+  let state: ProjectToolchainState | null = null;
+  let detectionError: string | undefined;
+  try {
+    state = getProjectToolchainStateForDir(pkgDir);
+  } catch (err) {
+    detectionError = errorText(err);
+  }
+  const signalText = hasSignal ? "React/JSX signals detected" : "forced by --react";
+  io.out("");
+  if (state !== null) {
+    const label = toolchainLabelOf(state);
+    io.out(`react: React/TSX recipe (toolchain: ${label}) — ${signalText}`);
+    io.out("  .tsx/.jsx are admitted as analysis targets by this project toolchain.");
+    io.out("  For precise component signatures, add a project-side React host model and");
+    io.out('  /// @nudo:mock-module "react" from "./react.nudo.js"');
+    io.out("  host model  examples/react-frontend/src/react.nudo.js");
+    io.out("  docs        https://nudojs.github.io/nudo/");
+    io.out("  note        Nudo core does not bundle React/JSX element semantics; the host model supplies them.");
+    return;
+  }
+  io.out(`react: React/TSX recipe (toolchain: none) — ${signalText}`);
+  if (detectionError !== undefined) {
+    io.out(`  warning: .tsx/.jsx are not analysis targets yet (toolchain detection failed: ${detectionError})`);
+  } else {
+    io.out("  warning: .tsx/.jsx are not analysis targets yet (no supported project toolchain detected)");
+  }
+  io.out("  next        configure Babel (e.g. babel.config.cjs with @babel/preset-react and @babel/preset-typescript)");
+  io.out("              or a Vite / esbuild / SWC project toolchain, then re-run nudo init");
+  io.out("  host model  examples/react-frontend/src/react.nudo.js");
+  io.out("  docs        https://nudojs.github.io/nudo/");
+}
+
 /**
  * init 主体：返回进程退出码（0 = 成功/幂等，1 = usage / IO 错误）。
  * 只在「无**有效** nudo 配置且作用域安全」这一条路径写盘。
  */
-export function runInit(startPath: string, io: InitIo = defaultIo): number {
+export function runInit(
+  startPath: string,
+  io: InitIo = defaultIo,
+  options: InitOptions = {},
+): number {
   let pkgPath: string | null;
   try {
     pkgPath = findPackageJsonUp(startPath);
@@ -645,6 +767,7 @@ export function runInit(startPath: string, io: InitIo = defaultIo): number {
       io.out(`${display} already has a nudo config — nothing written.`);
       io.out("");
       io.out(JSON.stringify({ nudo: state.value }, null, 2));
+      if (options.forceReact === true) printReactRecipe(pkgDir, read.pkg, io, true);
       return 0;
     }
     io.err(
@@ -731,6 +854,8 @@ export function runInit(startPath: string, io: InitIo = defaultIo): number {
   io.out("  docs                           https://nudojs.github.io/nudo/");
   // LSP-G4：写入后按需追加共存指引（打印不写盘）
   printCoexistenceHint(pkgDir, io);
+  // React/TSX 采用配方：写入后按信号（或 --react）追加，只打印不写盘
+  printReactRecipe(pkgDir, read.pkg, io, options.forceReact === true);
   return 0;
 }
 
@@ -739,7 +864,10 @@ export function registerInitCommand(program: Command): void {
     .command("init")
     .description("Write an adoption baseline nudo config into package.json")
     .argument("[path]", "Start directory/file (default: current directory); the nearest package.json upward is used")
-    .action((path?: string) => {
-      process.exitCode = runInit(path ?? process.cwd());
+    .option("--react", "Print the React/TSX adoption recipe even without React/JSX signals")
+    .action((path: string | undefined, opts: { react?: boolean }) => {
+      process.exitCode = runInit(path ?? process.cwd(), defaultIo, {
+        forceReact: opts?.react === true,
+      });
     });
 }

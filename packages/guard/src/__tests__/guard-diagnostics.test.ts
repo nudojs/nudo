@@ -140,7 +140,7 @@ describe("guard v1 unsupported shapes fail closed with diagnostics", () => {
     expect((await loadGuard(arrayView.code)).isView([1])).toBe(false);
 
     const brand = abs(
-      { k: "brand", name: "Map", shape: obj({}) },
+      { k: "brand", name: "Counter", shape: obj({}) },
       undefined,
       undefined,
       "exact",
@@ -148,6 +148,19 @@ describe("guard v1 unsupported shapes fail closed with diagnostics", () => {
     const branded = projectGuard([entry(brand, num(), "branded")]);
     expect(branded.diagnostics[0]!.message).toContain("branded shape");
     expect((await loadGuard(branded.code)).isBranded(new Map())).toBe(false);
+
+    for (const name of ["Map<string, number>", "Nope"]) {
+      const unsupported = abs(
+        { k: "brand", name, shape: obj({}) },
+        undefined,
+        undefined,
+        "exact",
+      );
+      const projection = projectGuard([entry(unsupported, num(), "branded")]);
+      expect(projection.diagnostics[0]!.code).toBe("guard-unsupported");
+      expect(projection.diagnostics[0]!.message).toContain("branded shape");
+      expect((await loadGuard(projection.code)).isBranded(new Map())).toBe(false);
+    }
   });
 
   it("a raw non-declared any is rejected rather than silently accepted; unknown is rejected too", () => {

@@ -14,33 +14,36 @@
  * 作用域按分析同步执行生命周期（AsyncLocalStorage；嵌套复用外层）。登记项按
  * 规范化文件路径索引并核验源码文本，绝不把不同源码的 raw AST 串给编译器。
  *
- * 同一作用域还保存 Babel 转换后的 AST/依赖（`PreparedBabelTransform`）：模块图
- * 在依赖扫描前转换一次，后续 nudo 发射直接消费同一棵转换后树，避免二次
- * parse/transform；作用域结束即释放，不做跨分析强引用。
+ * 同一作用域还保存源工具链（Babel / SWC / esbuild）转换后的 AST/依赖
+ * （`PreparedSourceTransform`）：模块图在依赖扫描前转换一次，后续 nudo 发射
+ * 直接消费同一棵转换后树，避免二次 parse/transform；作用域结束即释放，
+ * 不做跨分析强引用。
  */
 import { AsyncLocalStorage } from "node:async_hooks";
 import { resolve } from "node:path";
 import { parseSource } from "@nudojs/core";
 import { getSourceCompiler, type DependencySpecEntry } from "@nudojs/core/internal";
 import type { File } from "@babel/types";
-import { getBabelConfigState } from "./babel/config.ts";
+import { getTransformToolchainState } from "./toolchain/config.ts";
 import type { BabelSourceFactsHolder } from "./babel/guards.ts";
 
-/** 经项目 Babel 配置转换后的单文件结果（依赖扫描与 nudo 发射共用）。 */
-export type PreparedBabelTransform = {
+/** 经项目工具链（Babel / SWC / esbuild）转换后的单文件结果（依赖扫描与 nudo 发射共用）。 */
+export type PreparedSourceTransform = {
   source: string;
   filename: string;
   configFingerprint: string;
-  /** Babel 输出 AST（用户插件已执行；nudo 发射直接消费，不二次转换）。 */
+  /** 实际执行转换的工具链（诊断 / 缓存隔离）。 */
+  toolchain: "babel" | "swc" | "esbuild";
+  /** 工具链输出 AST（Babel 插件已执行；nudo 发射直接消费，不二次转换）。 */
   ast: File;
-  /** 用户转换前的原源码事实（ESM/import.meta/原始依赖集），供边界检查。 */
+  /** 转换前的原源码事实（ESM/import.meta/原始依赖集），供边界检查。 */
   facts: BabelSourceFactsHolder;
   /** 转换后 AST 的全部静态模块依赖（ESM import/re-export + 静态 require）。 */
   dependencies: readonly DependencySpecEntry[];
 };
 
 type SharedSourceAstEntry = { source: string; ast: File };
-type SharedPreparedEntry = { source: string; transform: PreparedBabelTransform };
+type SharedPreparedEntry = { source: string; transform: PreparedSourceTransform };
 type SharedSourceAstScope = {
   rawAst: Map<string, SharedSourceAstEntry>;
   prepared: Map<string, SharedPreparedEntry>;
@@ -54,9 +57,9 @@ export function runWithSharedSourceAstScope<R>(body: () => R): R {
   return scopeStorage.run({ rawAst: new Map(), prepared: new Map() }, body);
 }
 
-function hasBabelConfig(filePath: string): boolean {
+function hasSourceTransformToolchain(filePath: string): boolean {
   try {
-    return getBabelConfigState(filePath) !== null;
+    return getTransformToolchainState(filePath) !== null;
   } catch {
     // 配置读取失败：不共享 raw AST（后续外部编译器按既有路径报错/fail-closed）。
     return false;
@@ -64,7 +67,7 @@ function hasBabelConfig(filePath: string): boolean {
 }
 
 /**
- * 若该文件命中 Babel 配置，解析 raw keepTs AST（core 共享只读缓存）并登记到
+ * 若该文件命中源工具链（Babel / 非 Babel 转换），解析 raw keepTs AST（core 共享只读缓存）并登记到
  * 当前作用域，返回 raw AST；否则返回 undefined（零额外 parse / clone）。
  * 解析失败返回 undefined，由调用方原有 parse 路径照常抛错（fail-closed 不变）。
  */
@@ -74,7 +77,7 @@ export function prepareSharedSourceAst(
   opts?: { configPresent?: boolean },
 ): File | undefined {
   if (!filePath || getSourceCompiler() === undefined) return undefined;
-  if (opts?.configPresent !== true && !hasBabelConfig(filePath)) return undefined;
+  if (opts?.configPresent !== true && !hasSourceTransformToolchain(filePath)) return undefined;
   let ast: File;
   try {
     ast = parseSource(source, { filename: filePath, keepTs: true, shared: true });
@@ -102,13 +105,13 @@ export function sharedSourceAstFor(
 }
 
 /**
- * 在当前作用域登记 Babel 转换结果（根模块在模块图预扫描后仍需交给后续
+ * 在当前作用域登记工具链转换结果（根模块在模块图预扫描后仍需交给后续
  * nudo 发射/诊断消费；路径 + 源码 + 配置指纹三重匹配）。
  */
-export function recordPreparedBabelTransform(
+export function recordPreparedTransform(
   source: string,
   filePath: string | undefined,
-  transform: PreparedBabelTransform,
+  transform: PreparedSourceTransform,
 ): void {
   if (!filePath) return;
   const store = scopeStorage.getStore();
@@ -116,12 +119,12 @@ export function recordPreparedBabelTransform(
   store.prepared.set(resolve(filePath), { source, transform });
 }
 
-/** 取当前作用域内匹配源码与当前 Babel 配置指纹的 prepared 转换；不匹配即 undefined。 */
-export function preparedBabelTransformFor(
+/** 取当前作用域内匹配源码与当前工具链配置指纹的 prepared 转换；不匹配即 undefined。 */
+export function preparedTransformFor(
   source: string,
   filePath: string | undefined,
   configFingerprint: string,
-): PreparedBabelTransform | undefined {
+): PreparedSourceTransform | undefined {
   if (!filePath) return undefined;
   const entry = scopeStorage.getStore()?.prepared.get(resolve(filePath));
   if (
@@ -136,12 +139,12 @@ export function preparedBabelTransformFor(
 
 /**
  * 在本次同步调用期间临时登记 prepared 转换（模块图求值依赖模块时，避免
- * 编译阶段二次 Babel transform）；调用结束恢复原条目。
+ * 编译阶段二次工具链 transform）；调用结束恢复原条目。
  */
-export function withPreparedBabelTransform<R>(
+export function withPreparedTransform<R>(
   source: string,
   filePath: string | undefined,
-  transform: PreparedBabelTransform | undefined,
+  transform: PreparedSourceTransform | undefined,
   body: () => R,
 ): R {
   if (filePath === undefined || transform === undefined) return body();

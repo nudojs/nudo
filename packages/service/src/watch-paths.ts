@@ -2,7 +2,7 @@
  * CLI watch 路径门禁：推断目标之外，侧车契约、项目配置、path-based
  * `@nudo:env` 模板变更也必须让分析 memo 失效。
  */
-import { isNudoTargetPathWithBabel } from "./target-path.ts";
+import { isNudoTargetPathWithToolchain } from "./target-path.ts";
 import { isEnvTemplatePath } from "./env-path-deps.ts";
 
 const PROJECT_CONFIG_BASENAMES = new Set([
@@ -35,6 +35,14 @@ const PROJECT_CONFIG_BASENAMES = new Set([
   ".babelrc.ts",
   ".babelrc.cts",
   ".babelrc.mts",
+  // 非 Babel 源工具链配置（Vite/esbuild / SWC）：变更需要失效会话缓存。
+  ".swcrc",
+  "vite.config.js",
+  "vite.config.cjs",
+  "vite.config.mjs",
+  "vite.config.ts",
+  "vite.config.cts",
+  "vite.config.mts",
 ]);
 
 /**
@@ -84,7 +92,7 @@ export function isProjectConfigPath(path: string): boolean {
 /** Watch accept gate: analysis targets + sidecar/config/env-template invalidators */
 export function isWatchRelevantPath(path: string): boolean {
   return (
-    isNudoTargetPathWithBabel(path) ||
+    isNudoTargetPathWithToolchain(path) ||
     isSidecarPath(path) ||
     isProjectConfigPath(path) ||
     isEnvTemplatePath(path)

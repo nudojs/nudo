@@ -12,7 +12,7 @@ import {
 } from "vscode-languageserver/node";
 import type { TextDocument } from "vscode-languageserver-textdocument";
 import { parse } from "@nudojs/parser";
-import { isNudoTargetPathWithBabel } from "@nudojs/service";
+import { isNudoTargetPathWithToolchain } from "@nudojs/service";
 import {
   documentSymbols,
   findIdentifierAtPosition,
@@ -346,12 +346,12 @@ connection.onWorkspaceSymbol((params) => {
   for (const d of documents.all()) files.add(cacheKey(d.uri));
   for (const filePath of files) {
     // 门禁（Bug 751）：与其它导航请求**同一判据**——`isNudoFile` 的**路径层**
-    // `isNudoTargetPathWithBabel`（同样**排除侧车** `*.nudo.js` / `*.nudo.mjs` /
-    // `*.nudo.ts` 与 `*.nudo.draft.*`；`.jsx`/`.tsx` 仅在项目已配置 Babel 时纳入）。
+    // `isNudoTargetPathWithToolchain`（同样**排除侧车** `*.nudo.js` / `*.nudo.mjs` /
+    // `*.nudo.ts` 与 `*.nudo.draft.*`；`.jsx`/`.tsx` 仅在项目已配置 Babel 或 Vite/esbuild/SWC 工具链时纳入）。
     // ⚠ 本面扫的是**文件路径集合**（`knownFiles` + 已打开文档）⇒ 可能含
     //   **未打开**的文件 ⇒ **不能**用 `isNudoFile`（它要求文档已打开 ⇒ 会把
     //   未打开的文件**整片误杀**）⇒ 只用**路径层**。
-    if (!isNudoTargetPathWithBabel(filePath)) continue;
+    if (!isNudoTargetPathWithToolchain(filePath)) continue;
     const doc = documents.all().find((d) => cacheKey(d.uri) === cacheKey(filePath));
     let source: string | undefined;
     if (doc) {

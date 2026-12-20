@@ -516,6 +516,25 @@ pack/unpack、direct eval 等需要运行时 env/cell 协议整体迁移，不�
 import 根深拷贝不会自动消失；loop/generator/setter full 写集需重构运行时协议，
 不是 cell 化自动收益。
 
+**2026-12-20 `debug` 残余 adoption 分诊**（`nudo check --json --profile adoption
+/tmp/nudo-adoption/debug`）：默认 16 warnings / 14 fn；`NUDO_CELL_PROTOTYPE=1`
+只消掉 `common.js` 2 条 `unsupported-syntax`（`debug`/`createDebug` 的
+`fork-dynamic-callee`），warning 16→14，且 `setup` 从 fail-closed
+`may throw Error` 变为 `Object.keys(env)`（`env: any` 未约束）`may throw
+TypeError`；browser/node 签名与 warning 不变。剩余 14 条归因：未约束入口形参 /
+裸 `this`（`default(config)`、`formatArgs(args)`/`this.color`、`init(debug)`、
+`setup(env)`，契约/守卫面）、capability 边界（`module` / `localStorage` / `tty`）、
+以及环境模型未声明（debug 源无 `@nudo:env`：`browser.js useColors` 的
+`navigator.userAgent` 落未建模宿主全局 ⇒ `.match`/`parseInt(m[1])` 记
+`ToString may throw (Symbol)` + 返回 `unknown`；node `load`/`log` 的 `process`
+/ `util` 为 `unknown`）。实测加 `/// @nudo:env web` 后 browser `useColors`
+`parseInt` TypeError 与 `localStorage` capability warning 消失，仍有
+`window: prim.unknown` / `document.documentElement: prim.unknown`（含 Electron
+`window.process` 探测）造成的 `unknown`；加 `/// @nudo:env node` 后 `load`/`log`
+转精确，`useColors` 仍因 capability-denied `tty` 保留 `unknown`。结论：这些残余
+均非词法绑定 cell 化缺口，属诚实环境 / 能力 / 未约束入口边界；正式全量 Phase 4
+继续暂缓，`cellPrototype` 保持默认关闭，不因 debug 残余改默认或触发条件。
+
 ### 1.4.2 残余边界评估与处理顺序
 
 以下按已复现证据分级（2026-12-17 只读探针；未改仓库代码）：

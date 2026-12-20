@@ -30,7 +30,7 @@
 | [design/persistent-cache.md](./design/persistent-cache.md) | 持久化分析缓存（`.nudo/cache` / `~/.cache/nudo/deps`） | 摘要（L2 harvest 已落地） |
 | [design/cache-invalidation.md](./design/cache-invalidation.md) | 宿主缓存失效契约（进程内 session cache：内容指纹 / 子树指纹；非产品 API） | 摘要（设计契约 + 回归钉扎） |
 | [design/evaluation.md](./design/evaluation.md) | 求值引擎与集合语义（单引擎；ast-eval 已删除） | 摘要 |
-| [design/babel-transform-integration.md](./design/babel-transform-integration.md) | 工具链转译集成：nudo 调用 Babel SDK 并隐式注入内部插件，直接产出求值单元（TS 声明不保留） | 现行（Phase 1 Babel） |
+| [design/babel-transform-integration.md](./design/babel-transform-integration.md) | 工具链转译集成：Babel 优先，Vite/esbuild/SWC 非 Babel 适配器；隐式调用项目配置并共享 prepared AST/依赖表（TS 声明不保留） | 现行（Babel + Vite/esbuild/SWC） |
 | [design/store-passing-evaluation.md](./design/store-passing-evaluation.md) | fork 臂隔离 / store-passing（事务堆）求值模型评估与 Phase 0/1 实施状态（模型 B 已部分落地；不是全量 store-passing，Phase 2–4 未做） | 评估 + Phase 0/1 已落地（部分，2026-12-17） |
 | [design/heap-write-inventory.md](./design/heap-write-inventory.md) | Phase 0/1 堆写点、侧表 codec、`noteHeapBorn` 调用点与待审计残余清单（配套 `scripts/check-heap-write-points.mjs` 报告型扫描器） | 审计（2026-12-17） |
 | [design/generator-laziness.md](./design/generator-laziness.md) | 生成器体惰性语义（Bug 212：步骤 1–3 已落地，全量真挂起未闭合） | 摘要（部分落地） |

@@ -42,15 +42,18 @@
 
 ### 残余分类（不是本轮引擎阻塞）
 
-1. **Route A TS 可选形参**：`x?: T` 的可选性被明确忽略，`ms` 123 条 / `yargs/lib` 27 条 `nudo:arg-count` 是同一政策结果。要支持必须改 Route A 契约与既有钉住测试，当前不静默改语义；见 `limitations.md` §1.4.1。
+1. **Route A TS 可选形参**：`x?: T` 的可选性被明确忽略，`ms` 123 条 / `yargs/lib` 27 条 `nudo:arg-count` 是同一政策结果。Nudo 定位为取代 TS，Route A 不退化为支持 TS 语法；需要表达 TS 可选形参时，走显式 `nudo contract --from-dts` 生成侧车 contract（草稿评审后再接受为 `*.nudo.js`），不静默改默认分析语义；见 `limitations.md` §1.4.1。
 2. **构建产物与环境**：`yargs` 新克隆未 `npm run compile` 前，入口引用 `build/` 会报 `module-missing`；编译后 `build/` 不在默认排除目录（仅 `node_modules` / `dist` / `coverage`），整仓 check 应限定 `lib/` 或用 `analysis.exclude`。`deno.ts` / Deno shim 在 Node 下报 `module-throw`，属运行时环境边界。`debug` browser 的 `window` / `localStorage` 与 `yargs` 的 Node/Deno 双入口同理；`p-limit` 的 `queueMicrotask` capability-denied、`AbortSignal` builtin-unknown、benchmark `using` unsupported 也属诚实边界。
-3. **React / JSX**：`.tsx` 目标准入与 JSX lowering 依赖项目 Babel 配置；hooks / JSX 返回值仍由项目侧宿主模型或独立适配层提供，core 不内置 React 模型。
+3. **React / JSX**：`.tsx` 目标准入与 JSX lowering 现支持项目 Babel 或 Vite/esbuild/SWC 工具链；hooks / JSX 返回值仍由项目侧宿主模型或独立适配层提供，core 不内置 React 模型。
 4. **既有 soundness 延迟**：fork 臂动态被调写词法绑定 fail-closed、生成器非绑定副作用时间轴（CPS）未做、Phase 4 `cellPrototype` flag 默认关闭；详见 `limitations.md` 与 `store-passing-evaluation.md`。
 
 ## 后续：2026-12-20 产品面收口
 
 - **sloppy CJS 函数 `this`**：`run.ts` 把源级 strictness 传入 transpile；函数声明 / 表达式 / 对象方法按「外层 strict ∨ 自身 `"use strict"`」计算 strictness，类方法恒 strict；`$rawThis(this, strict)` 对 sloppy 的 globalThis / nullish 绑定返回开放宿主 `unknown`（不折 undefined），sloppy 函数自身声明 `"use strict"` 时宿主包装补 strict 前缀。CJS 入口 `this.x` 不再假报 `entry-may-throw`。
 - **`nudo test --json` 多文件信封**：单文件仍裸 `CaseJson`；多文件 / 目录输出 `CaseJsonMulti`（`kind:"multi"`、聚合 `summary`、逐文件 `reports[]`、顶层 `pathErrors[]` / `targetErrors[]`），`ok` 与 exit 同源；新增 `serializeCaseJsonMulti` 与 CLI e2e 覆盖。
+- **Vite/esbuild/SWC 工具链与 React/TSX 配方**：service 工具链发现/转换层支持无 Babel 配置的 Vite/esbuild/SWC 项目；`.tsx/.jsx` 目标准入与模块解析统一到 `isNudoTargetPathWithToolchain`；`nudo init` 检测 React/JSX 信号并打印工具链感知的宿主模型配方（只打印不写盘，`--react` 可强制）。
+- **校验器 brand 与 dts 重载**：guard/schema/standard 共享支持标准运行时 brand（Date/RegExp/Map/Set/WeakMap/WeakSet/ArrayBuffer/DataView/TypedArray/Error 家族/Promise/URL/TextEncoder 等；用户类实例仍 fail-closed）；dts 顶层函数在权威 Abs 带 `overloads` 时逐 arm 发射重载声明（无 overloads 输出不变）。
+- **debug 残余分诊**：剩余 debug adoption 警告归因为未约束入口参数、能力边界与未声明 env 的宿主全局，不是词法绑定 cell 化缺口；正式全量 Phase 4 继续暂缓，`cellPrototype` 保持默认关闭（详见 `store-passing-evaluation.md` §1.4.1 的 2026-12-20 分诊）。
 
 ## 验证
 

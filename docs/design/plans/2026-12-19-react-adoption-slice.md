@@ -1,6 +1,6 @@
 # 真实仓库 adoption 纵向切片：React（2026-12-19）
 
-> 状态：进行中（首个切片已完成；阻塞项待产品裁决）。
+> 状态：已推进（2026-12-20：Vite/esbuild/SWC 工具链与 `nudo init` React/TSX 配方已落地；组件返回面 unknown 等残余见下）。
 > 后续全仓端到端结果与剩余边界见 [真实仓库端到端采用闭环（2026-12-20）](./2026-12-20-real-repo-adoption-closure.md)。
 > 选定项目：[`suren-atoyan/monaco-react`](https://github.com/suren-atoyan/monaco-react)（`@monaco-editor/react`，React 19 组件库；本地发布包 4.7.0，源码树浅克隆 commit `93e129c`）。
 
@@ -50,10 +50,16 @@
 
 ## 仍需处理（按阻塞程度）
 
-1. **`.tsx` / `.jsx` 目标准入**：已随 Babel 隐式插件接入：有适用 Babel 配置时允许 `.jsx/.tsx` 目标并扩展模块解析候选；无 Babel 配置时仍按旧边界排除。CLI / service / watch / LSP 已同步使用 Babel-aware 目标准入；`nudo-migrate verify` 在有 Babel 配置时接纳 `.tsx/.jsx`，migrate rewrite（plan/apply）仍有意拒绝 JSX。
-2. **`.ts` 导入 `.tsx` 的模块解析**：Babel 项目已在模块解析候选表加入 `.tsx/.jsx`（含无扩展名 import）；无 Babel 配置时保持旧候选。dirty graph / watcher 走同一解析表，避免 `.tsx` 编辑后陈旧。
+1. **`.tsx` / `.jsx` 目标准入**：已随 Babel 及 Vite/esbuild/SWC 工具链接入：有任一受支持工具链时允许 `.jsx/.tsx` 目标并扩展模块解析候选；无工具链时仍按旧边界排除。CLI / service / watch / LSP 使用共享 `isNudoTargetPathWithToolchain`（旧 `isNudoTargetPathWithBabel` 保留兼容）；`nudo-migrate verify` 同步接纳，migrate rewrite（plan/apply）仍有意拒绝 JSX。
+2. **`.ts` 导入 `.tsx` 的模块解析**：受支持工具链项目已在模块解析候选表加入 `.tsx/.jsx`（含无扩展名 import）；无工具链时保持旧候选。dirty graph / watcher 走同一解析表，避免 `.tsx` 编辑后陈旧。
 3. **React 组件返回面 unknown**：修复导入后 `React.createElement` / hooks 在 `@types/react` 的泛型返回上映射为 `unknown`；组件签名目前只能诚实报 warning，不能提供可用契约。运行时元素/框架语义应由独立适配包或宿主契约提供，不内置进 core。
 4. **Vite 配置 `__dirname`**：`playground/vite.config.ts` 在引擎里按 ESM 装载时缺 `__dirname` 而报 `module-throw`；需要区分 config 的打包器上下文与普通 ESM 模块，或保持诊断但不把它当源码契约错误。
+
+## 2026-12-20 后续（工具链与初始化配方）
+
+- **Vite/esbuild/SWC 非 Babel 工具链**：`packages/service/src/toolchain/` 在无 Babel 配置时按 `vite.config.*` / `.swcrc` / 项目依赖探测工具链，调用项目内 SDK 转换 TS/JSX/TSX 并保留 ESM；`packages/service/src/source-toolchain.ts` 统一 Babel 优先的分派；`.tsx/.jsx` 目标准入与模块解析已统一到 `isNudoTargetPathWithToolchain`。
+- **`nudo init` React/TSX 配方**：检测 `react` 依赖与 `.tsx/.jsx` 文件（有界扫描，跳过 `node_modules`/`dist`/`coverage`/`.git`，不排除 `build`），命名检测到的工具链并打印宿主模型 + `@nudo:mock-module "react"` 指引；无工具链时给出配置下一步。`--react` 可强制打印；只打印不写盘，仍只修改 `package.json#nudo`。
+- 仍保留：React 组件返回面 `unknown`（hooks/JSX 语义由项目侧宿主模型提供，core 不内置）；Vite 配置在 Node 引擎中的 `__dirname` 上下文边界；无工具链项目仍不接纳 `.tsx/.jsx`。
 
 ## 转译链修正
 
@@ -63,4 +69,4 @@
 
 ## 结论
 
-React 仓库的真实 adoption 不是单个解析 bug；当前最大硬阻塞是 **JSX/TSX 能力边界**。本轮先消除了 React 具名导入的确定假红（发布产物 check 从 5 errors → 0 errors），并保留诚实 unknown warning；后续通过 Babel 隐式插件接入与 JSX/TSX 目标准入另行推进，不能通过静默跳过 `.tsx` 或把 `unknown` 伪装成可执行契约来换取绿灯。
+React 仓库的真实 adoption 不是单个解析 bug；本轮消除了 React 具名导入的确定假红（发布产物 check 从 5 errors → 0 errors），并保留诚实 unknown warning；后续 2026-12-20 已补齐 Vite/esbuild/SWC 非 Babel 工具链与 `nudo init` React/TSX 配方，`.tsx/.jsx` 在受支持工具链项目成为分析目标；hooks/JSX 返回面仍由项目侧宿主模型或独立适配层提供，不通过静默跳过 `.tsx` 或把 `unknown` 伪装成可执行契约来换取绿灯。

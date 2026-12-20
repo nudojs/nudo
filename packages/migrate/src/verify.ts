@@ -10,7 +10,7 @@ import {
 } from "node:fs";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { checkConfig, findProjectConfig, isNudoTargetPathWithBabel } from "@nudojs/service";
+import { checkConfig, findProjectConfig, isNudoTargetPathWithToolchain } from "@nudojs/service";
 import { DEFAULT_EXCLUDED_DIR_NAMES } from "./scan.ts";
 import {
   MIGRATE_DIAG,
@@ -1191,7 +1191,7 @@ function collectVerifyDirectory(
     }
     if (!isRegular) continue;
     if (isSidecarPath(full) || isDeclarationPath(full)) continue;
-    if (!isNudoTargetPathWithBabel(full)) continue;
+    if (!isNudoTargetPathWithToolchain(full)) continue;
     const abs = resolve(full);
     if (!out.has(abs)) {
       out.set(abs, abs);
@@ -1252,7 +1252,7 @@ function resolveVerifyTargets(paths: readonly string[], cwd: string): ResolveVer
       }
       continue;
     }
-    if (isSidecarPath(resolved) || isDeclarationPath(resolved) || !isNudoTargetPathWithBabel(resolved)) {
+    if (isSidecarPath(resolved) || isDeclarationPath(resolved) || !isNudoTargetPathWithToolchain(resolved)) {
       pathErrors.push({
         code: MIGRATE_DIAG.pathNotTarget,
         path: shown,

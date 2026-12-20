@@ -258,3 +258,103 @@ describe("guard runtime — plain objects", () => {
     expect(nonEmptyMod.isNonEmptyClosed([])).toBe(false);
   });
 });
+
+describe("guard runtime — standard runtime brands", () => {
+  const brandAbs = (name: string): Abs =>
+    abs(
+      { k: "brand", name, shape: abs({ k: "obj", slots: {} }, undefined, undefined, "exact") },
+      undefined,
+      undefined,
+      "exact",
+    );
+
+  const cases: ReadonlyArray<{ name: string; sample: () => unknown }> = [
+    { name: "Date", sample: () => new Date() },
+    { name: "RegExp", sample: () => /x/ },
+    { name: "Map", sample: () => new Map() },
+    { name: "Set", sample: () => new Set() },
+    { name: "WeakMap", sample: () => new WeakMap() },
+    { name: "WeakSet", sample: () => new WeakSet() },
+    { name: "ArrayBuffer", sample: () => new ArrayBuffer(8) },
+    { name: "SharedArrayBuffer", sample: () => new SharedArrayBuffer(8) },
+    { name: "DataView", sample: () => new DataView(new ArrayBuffer(8)) },
+    { name: "Int8Array", sample: () => new Int8Array(1) },
+    { name: "Uint8Array", sample: () => new Uint8Array(1) },
+    { name: "Uint8ClampedArray", sample: () => new Uint8ClampedArray(1) },
+    { name: "Int16Array", sample: () => new Int16Array(1) },
+    { name: "Uint16Array", sample: () => new Uint16Array(1) },
+    { name: "Int32Array", sample: () => new Int32Array(1) },
+    { name: "Uint32Array", sample: () => new Uint32Array(1) },
+    { name: "Float16Array", sample: () => new Float16Array(1) },
+    { name: "Float32Array", sample: () => new Float32Array(1) },
+    { name: "Float64Array", sample: () => new Float64Array(1) },
+    { name: "BigInt64Array", sample: () => new BigInt64Array(1) },
+    { name: "BigUint64Array", sample: () => new BigUint64Array(1) },
+    { name: "Error", sample: () => new Error("boom") },
+    { name: "EvalError", sample: () => new EvalError("boom") },
+    { name: "RangeError", sample: () => new RangeError("boom") },
+    { name: "ReferenceError", sample: () => new ReferenceError("boom") },
+    { name: "SyntaxError", sample: () => new SyntaxError("boom") },
+    { name: "TypeError", sample: () => new TypeError("boom") },
+    { name: "URIError", sample: () => new URIError("boom") },
+    { name: "AggregateError", sample: () => new AggregateError([], "boom") },
+    { name: "Promise", sample: () => Promise.resolve(1) },
+    { name: "URL", sample: () => new URL("https://example.com") },
+    { name: "URLSearchParams", sample: () => new URLSearchParams("a=1") },
+    { name: "TextEncoder", sample: () => new TextEncoder() },
+    { name: "TextDecoder", sample: () => new TextDecoder() },
+  ];
+
+  it("accepts real instances and rejects plain objects and wrong values for every supported brand", async () => {
+    const active = cases.filter(
+      (c) => typeof (globalThis as Record<string, unknown>)[c.name] === "function",
+    );
+    const entries = active.map((c) => manualEntry(brandAbs(c.name), brandAbs(c.name), c.name));
+    const projection = projectGuard(entries);
+    expect(projection.diagnostics).toEqual([]);
+    const mod = await loadGuard(projection.code);
+    for (const c of active) {
+      const ident = projection.entries.find((e) => e.name === c.name)!.ident;
+      const is = mod[`is${ident}`] as (v: unknown) => boolean;
+      const isReturn = mod[`is${ident}Return`] as (v: unknown) => boolean;
+      const sample = c.sample();
+      expect(is(sample), `${c.name} accepts instance`).toBe(true);
+      expect(isReturn(sample), `${c.name} return accepts instance`).toBe(true);
+      expect(is({}), `${c.name} rejects plain object`).toBe(false);
+      expect(isReturn({}), `${c.name} return rejects plain object`).toBe(false);
+      expect(is(null), `${c.name} rejects null`).toBe(false);
+      expect(is("x"), `${c.name} rejects wrong value`).toBe(false);
+    }
+  });
+
+  it("distinguishes sibling brands and supports the Error constructor chain", async () => {
+    const names: Array<[name: string, entryName: string]> = [
+      ["Map", "mapBrand"],
+      ["Set", "setBrand"],
+      ["Date", "dateBrand"],
+      ["RegExp", "regexpBrand"],
+      ["Error", "errorBrand"],
+      ["TypeError", "typeErrorBrand"],
+    ];
+    const projection = projectGuard(
+      names.map(([name, entryName]) => manualEntry(brandAbs(name), num(), entryName)),
+    );
+    expect(projection.diagnostics).toEqual([]);
+    const mod = await loadGuard(projection.code);
+    expect(mod.isMapBrand(new Map())).toBe(true);
+    expect(mod.isMapBrand(new Set())).toBe(false);
+    expect(mod.isMapBrand({})).toBe(false);
+    expect(mod.isSetBrand(new Set())).toBe(true);
+    expect(mod.isSetBrand(new Map())).toBe(false);
+    expect(mod.isDateBrand(new Date())).toBe(true);
+    expect(mod.isDateBrand({})).toBe(false);
+    expect(mod.isRegexpBrand(/x/)).toBe(true);
+    expect(mod.isRegexpBrand(new Date())).toBe(false);
+    expect(mod.isErrorBrand(new Error("x"))).toBe(true);
+    expect(mod.isErrorBrand(new TypeError("x"))).toBe(true);
+    expect(mod.isErrorBrand({ name: "Error", message: "x" })).toBe(false);
+    expect(mod.isTypeErrorBrand(new TypeError("x"))).toBe(true);
+    expect(mod.isTypeErrorBrand(new Error("x"))).toBe(false);
+    expect(mod.isTypeErrorBrand({ name: "TypeError", message: "x" })).toBe(false);
+  });
+});

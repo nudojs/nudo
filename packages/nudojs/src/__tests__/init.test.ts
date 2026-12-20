@@ -4,7 +4,7 @@
  * 错误不写盘；进程内驱动 commander action（与 check-gitlab 同型）。
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Command } from "commander";
@@ -263,5 +263,171 @@ describe("nudo init — typo'd config keys (BUG-165)", () => {
     expect(readFileSync(join(dir, "package.json"), "utf-8")).toBe(before);
     expect(logs.some((l) => l.endsWith("already has a nudo config — nothing written."))).toBe(true);
     expect(errs.join("\n")).toContain('unknown config key "nudo.extra"');
+  });
+});
+
+describe("nudo init — React/TSX adoption recipe", () => {
+  it("React dependency + Babel config: names Babel, admits .tsx/.jsx, recommends host model, writes only package.json#nudo", async () => {
+    const dir = tmpPkg(
+      JSON.stringify({ name: "react-babel", dependencies: { react: "^19.0.0" } }, null, 2) + "\n",
+    );
+    const babelConfig = '{"plugins":[]}\n';
+    writeFileSync(join(dir, "babel.config.json"), babelConfig);
+    writeFileSync(join(dir, "tsconfig.json"), "{}\n");
+    await runInitCli(["init", dir]);
+    expect(process.exitCode).toBe(0);
+    const out = logs.join("\n");
+    expect(out).toContain("react: React/TSX recipe (toolchain: Babel)");
+    expect(out).toContain(".tsx/.jsx are admitted as analysis targets");
+    expect(out).toContain('@nudo:mock-module "react"');
+    expect(out).toContain("examples/react-frontend/src/react.nudo.js");
+    expect(out).toContain("https://nudojs.github.io/nudo/");
+    expect(out).toContain("Nudo core does not bundle React/JSX element semantics");
+    expect(out.indexOf("next steps:")).toBeLessThan(out.indexOf("coexistence:"));
+    expect(out.indexOf("coexistence:")).toBeLessThan(out.indexOf("react:"));
+    // 只打印不写盘：不自动生成 Babel 配置或宿主模型
+    expect(existsSync(join(dir, "react.nudo.js"))).toBe(false);
+    expect(readFileSync(join(dir, "babel.config.json"), "utf-8")).toBe(babelConfig);
+    expect(JSON.parse(readFileSync(join(dir, "package.json"), "utf-8"))).toEqual({
+      name: "react-babel",
+      dependencies: { react: "^19.0.0" },
+      nudo: { check: { profile: "adoption" } },
+    });
+  });
+
+  it("React dependency + Vite toolchain: names Vite and admits .tsx/.jsx", async () => {
+    const dir = tmpPkg(
+      JSON.stringify(
+        {
+          name: "react-vite",
+          dependencies: { react: "^19.0.0" },
+          devDependencies: { vite: "^7.0.0" },
+        },
+        null,
+        2,
+      ) + "\n",
+    );
+    writeFileSync(join(dir, "vite.config.ts"), "export default {};\n");
+    await runInitCli(["init", dir]);
+    expect(process.exitCode).toBe(0);
+    const out = logs.join("\n");
+    expect(out).toContain("react: React/TSX recipe (toolchain: Vite)");
+    expect(out).toContain(".tsx/.jsx are admitted as analysis targets");
+  });
+
+  it("React dependency + SWC toolchain: names SWC and admits .tsx/.jsx", async () => {
+    const dir = tmpPkg(
+      JSON.stringify({ name: "react-swc", peerDependencies: { react: "^19.0.0" } }, null, 2) + "\n",
+    );
+    writeFileSync(
+      join(dir, ".swcrc"),
+      JSON.stringify({ jsc: { parser: { syntax: "typescript", tsx: true } } }) + "\n",
+    );
+    await runInitCli(["init", dir]);
+    expect(process.exitCode).toBe(0);
+    const out = logs.join("\n");
+    expect(out).toContain("react: React/TSX recipe (toolchain: SWC)");
+    expect(out).toContain(".tsx/.jsx are admitted as analysis targets");
+  });
+
+  it("detects react in dependencies/devDependencies/peerDependencies/optionalDependencies", () => {
+    const fields = [
+      "dependencies",
+      "devDependencies",
+      "peerDependencies",
+      "optionalDependencies",
+    ] as const;
+    for (const field of fields) {
+      const dir = tmpPkg(JSON.stringify({ name: `dep-${field}`, [field]: { react: "^19.0.0" } }) + "\n");
+      const out: string[] = [];
+      expect(runInit(dir, { out: (line) => out.push(line), err: () => {} })).toBe(0);
+      expect(out.join("\n")).toContain("React/TSX recipe (toolchain: none)");
+    }
+  });
+
+  it("React/TSX files with no toolchain: warns and gives concrete next steps", async () => {
+    const dir = tmpPkg('{"name":"tsx-no-toolchain"}\n');
+    mkdirSync(join(dir, "src"), { recursive: true });
+    writeFileSync(join(dir, "src", "App.tsx"), "export function App() { return null; }\n");
+    await runInitCli(["init", dir]);
+    expect(process.exitCode).toBe(0);
+    const out = logs.join("\n");
+    expect(out).toContain("react: React/TSX recipe (toolchain: none)");
+    expect(out).toContain(".tsx/.jsx are not analysis targets yet");
+    expect(out).toContain("configure Babel");
+    expect(out).toContain("Vite / esbuild / SWC");
+    expect(out).toContain("examples/react-frontend/src/react.nudo.js");
+  });
+
+  it("skips node_modules/dist/coverage JSX files but scans build/", () => {
+    const skipped = tmpPkg('{"name":"only-excluded"}\n');
+    for (const rel of ["node_modules/pkg", "dist", "coverage"]) {
+      mkdirSync(join(skipped, rel), { recursive: true });
+      writeFileSync(join(skipped, rel, "App.tsx"), "export const x = 1;\n");
+    }
+    let out: string[] = [];
+    expect(runInit(skipped, { out: (line) => out.push(line), err: () => {} })).toBe(0);
+    expect(out.join("\n")).not.toContain("react: React/TSX recipe");
+
+    const built = tmpPkg('{"name":"build-jsx"}\n');
+    mkdirSync(join(built, "build"), { recursive: true });
+    writeFileSync(join(built, "build", "App.jsx"), "export const x = 1;\n");
+    out = [];
+    expect(runInit(built, { out: (line) => out.push(line), err: () => {} })).toBe(0);
+    expect(out.join("\n")).toContain("react: React/TSX recipe (toolchain: none)");
+  });
+
+  it("plain project keeps existing output without recipe", async () => {
+    const dir = tmpPkg('{"name":"plain"}\n');
+    await runInitCli(["init", dir]);
+    expect(process.exitCode).toBe(0);
+    expect(logs.join("\n")).not.toContain("react: React/TSX recipe");
+  });
+
+  it("idempotent path (existing valid nudo config) does not print the recipe by default", async () => {
+    const dir = tmpPkg(
+      JSON.stringify(
+        {
+          name: "react-done",
+          dependencies: { react: "^19.0.0" },
+          nudo: { check: { profile: "strict" } },
+        },
+        null,
+        2,
+      ) + "\n",
+    );
+    writeFileSync(join(dir, "babel.config.json"), '{"plugins":[]}\n');
+    const before = readFileSync(join(dir, "package.json"), "utf-8");
+    await runInitCli(["init", dir]);
+    expect(process.exitCode).toBe(0);
+    expect(readFileSync(join(dir, "package.json"), "utf-8")).toBe(before);
+    expect(logs.join("\n")).not.toContain("react: React/TSX recipe");
+  });
+
+  it("idempotent path honors explicit --react without writing", async () => {
+    const dir = tmpPkg(
+      JSON.stringify({ name: "react-done-forced", nudo: { check: { profile: "strict" } } }, null, 2) +
+        "\n",
+    );
+    writeFileSync(join(dir, "babel.config.json"), '{"plugins":[]}\n');
+    const before = readFileSync(join(dir, "package.json"), "utf-8");
+    await runInitCli(["init", dir, "--react"]);
+    expect(process.exitCode).toBe(0);
+    expect(readFileSync(join(dir, "package.json"), "utf-8")).toBe(before);
+    const out = logs.join("\n");
+    expect(out).toContain("already has a nudo config — nothing written.");
+    expect(out).toContain("react: React/TSX recipe (toolchain: Babel)");
+    expect(out).toContain("forced by --react");
+  });
+
+  it("--react forces the recipe on a plain project without signals", async () => {
+    const dir = tmpPkg('{"name":"forced"}\n');
+    writeFileSync(join(dir, "babel.config.json"), '{"plugins":[]}\n');
+    await runInitCli(["init", dir, "--react"]);
+    expect(process.exitCode).toBe(0);
+    const out = logs.join("\n");
+    expect(out).toContain("react: React/TSX recipe (toolchain: Babel)");
+    expect(out).toContain("forced by --react");
+    expect(out).toContain(".tsx/.jsx are admitted as analysis targets");
   });
 });

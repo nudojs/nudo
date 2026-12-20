@@ -29,12 +29,13 @@
 | 定长 `tuple` | 长度精确匹配 + 逐位校验（无 `holes`） |
 | 带 rest 的 `tuple` | 长度下界 + 固定位逐位 + rest 段逐元素 |
 | 普通对象 `obj` | 非 null、非数组对象；按结构校验声明的自有槽位（必填键存在、可选键缺失允许/存在时校验）；允许额外自有键（`open` 仅用于分析层键集完整性）；`__proto__` 按自有属性处理（zod 走 `z.preprocess` 剥离继承属性） |
+| 标准运行时 `brand` | 对 `globalThis[name]` 构造器做安全 `instanceof` 检查（全局构造器缺失时拒绝而非抛 `ReferenceError`）：`Date`、`RegExp`、`Map`/`Set`/`WeakMap`/`WeakSet`、`ArrayBuffer`/`SharedArrayBuffer`/`DataView`、TypedArray 家族（`Int8Array`、`Uint8Array`、`Uint8ClampedArray`、`Int16Array`、`Uint16Array`、`Int32Array`、`Uint32Array`、`Float16Array`、`Float32Array`、`Float64Array`、`BigInt64Array`、`BigUint64Array`）、`Error` 及标准 Error 子类（`EvalError`/`RangeError`/`ReferenceError`/`SyntaxError`/`TypeError`/`URIError`/`AggregateError`）、`Promise`、`URL`/`URLSearchParams`、`TextEncoder`/`TextDecoder`；只校验品牌实例，不校验内层成员结构；同形普通对象与错误值拒绝 |
 | 可选参数 / rest 参数 | 可选位允许省略且显式 `undefined` 通过；rest 收集后逐元素校验 |
 | 返回校验 | 由 `includeReturn` 控制（默认开启；CLI `--include-return on\|off`） |
 
 ### 不支持（显式 error 诊断 + 该 entry fail-closed）
 
-`unknown` / 非声明 `any`、`fn`、`brand`（Map/Set/Date/类实例）、`eff`（Promise/Generator）、对象 `view` / `index` / `internal` / `symbolKey` 槽、带 `holes` 的 tuple、环或深度 > 64、`hof` / `restArgs` 签名、畸形字面量、空 entry 名。
+`unknown` / 非声明 `any`、`fn`、未列入支持集合的 `brand`（用户/局部类实例如 `Counter`、带泛型实参的名字如 `Map<string, number>`、`ctor` 构造器形 brand、未知品牌名）、`eff`（Promise/Generator）、对象 `view` / `index` / `internal` / `symbolKey` 槽、带 `holes` 的 tuple、环或深度 > 64、`hof` / `restArgs` 签名、畸形字面量、空 entry 名。
 
 各面 fail-closed 产物形态（不会生成放行任何值或部分校验器）：
 

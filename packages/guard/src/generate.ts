@@ -12,11 +12,16 @@ import type {
   GuardOptions,
   GuardProjection,
 } from "./types.ts";
-import { allocateProjectionIdent, analyzeGuardEntry } from "./support.ts";
+import {
+  PROJECTION_BRAND_HELPER,
+  allocateProjectionIdent,
+  analyzeGuardEntry,
+} from "./support.ts";
 
 type GenState = {
   fns: string[];
   counter: number;
+  needsBrandHelper: boolean;
 };
 
 function json(v: string | number | boolean): string {
@@ -167,6 +172,14 @@ function buildChecker(a: Abs, state: GenState): string {
           body.push(`}`);
         }
       }
+      body.push(`return null;`);
+      break;
+    }
+    case "brand": {
+      state.needsBrandHelper = true;
+      body.push(
+        `if (!__isBrand(v, ${json(shape.name)})) return __fail(path, ${json(expectedLabel(a))}, __kind(v));`,
+      );
       body.push(`return null;`);
       break;
     }
@@ -336,7 +349,7 @@ export function projectGuard(
 ): GuardProjection {
   const includeReturn = options.includeReturn !== false;
   const diagnostics: GuardDiagnostic[] = [];
-  const state: GenState = { fns: [], counter: 0 };
+  const state: GenState = { fns: [], counter: 0, needsBrandHelper: false };
   const usedIdents = new Set<string>();
   const entryCode: string[][] = [];
   const reports: GuardEntryReport[] = [];
@@ -379,6 +392,7 @@ export function projectGuard(
   const parts: string[] = [];
   parts.push(headerText);
   parts.push(preamble.join("\n"));
+  if (state.needsBrandHelper) parts.push(PROJECTION_BRAND_HELPER);
   if (state.fns.length > 0) parts.push(state.fns.join("\n"));
   for (const lines of entryCode) parts.push(lines.join("\n"));
   const code = parts.join("\n\n") + "\n";
