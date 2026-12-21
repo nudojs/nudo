@@ -11,8 +11,10 @@
  * `"nudo"` 条件 > legacy `.d.ts` harvest/观测（由调用方回退，本模块只返回
  * `none`/`found`/`error`，不静默吞掉 manifest 错误）。
  */
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { tmpdir } from "node:os";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { pathToFileURL, fileURLToPath } from "node:url";
@@ -1772,10 +1774,180 @@ function sanitizedInheritedExecArgv(): string[] {
   });
 }
 
+type OsSandboxConfig = {
+  bwrap: string;
+  baseArgs: string[];
+};
+
+let cachedOsSandboxConfig: OsSandboxConfig | null | undefined;
+
+function bwrapBaseArgs(): string[] {
+  const args = [
+    "--die-with-parent",
+    "--unshare-pid",
+    "--unshare-net",
+    "--unshare-ipc",
+    "--unshare-uts",
+    "--new-session",
+    "--clearenv",
+  ];
+  const addRoMount = (p: string): void => {
+    const abs = resolve(p);
+    if (existsSync(abs)) args.push("--ro-bind", abs, abs);
+  };
+  const usr = existsSync("/usr") ? "/usr" : undefined;
+  if (usr !== undefined) {
+    args.push("--ro-bind", usr, usr, "--symlink", "usr/bin", "/bin", "--symlink", "usr/sbin", "/sbin");
+  }
+  for (const d of ["/lib", "/lib64"]) addRoMount(d);
+  const nodeDir = dirname(resolve(process.execPath));
+  if (nodeDir !== "/" && !nodeDir.startsWith("/usr/")) addRoMount(nodeDir);
+  args.push("--proc", "/proc", "--dev", "/dev");
+  return args;
+}
+
+function resolveOsSandboxConfig(): OsSandboxConfig | undefined {
+  if (process.env.NUDO_PACKAGE_CONTRACT_OS_SANDBOX === "0") return undefined;
+  if (process.platform !== "linux") return undefined;
+  if (cachedOsSandboxConfig !== undefined) return cachedOsSandboxConfig ?? undefined;
+  const candidates: string[] = [];
+  const override = process.env.NUDO_PACKAGE_CONTRACT_BWRAP;
+  if (override !== undefined && override.length > 0) candidates.push(override);
+  candidates.push("/usr/bin/bwrap", "/bin/bwrap");
+  const bwrap = candidates.find((p) => existsSync(p));
+  if (bwrap === undefined) {
+    cachedOsSandboxConfig = null;
+    return undefined;
+  }
+  const baseArgs = bwrapBaseArgs();
+  try {
+    const probe = spawnSync(
+      bwrap,
+      [...baseArgs, "--chdir", "/", process.execPath, "-e", "process.exit(0)"],
+      { timeout: 5000, encoding: "utf8", stdio: ["ignore", "ignore", "pipe"] },
+    );
+    if (probe.error || probe.status !== 0) {
+      cachedOsSandboxConfig = null;
+      return undefined;
+    }
+  } catch {
+    cachedOsSandboxConfig = null;
+    return undefined;
+  }
+  cachedOsSandboxConfig = { bwrap, baseArgs };
+  return cachedOsSandboxConfig;
+}
+
+function bwrapMountRoots(readRoots: string[]): string[] {
+  const existing = readRoots
+    .map((p) => resolve(p))
+    .filter((p) => existsSync(p))
+    .sort((a, b) => a.length - b.length);
+  const out: string[] = [];
+  for (const p of existing) {
+    if (out.some((parent) => p === parent || p.startsWith(`${parent}${sep}`))) continue;
+    out.push(p);
+  }
+  return out;
+}
+
+function executeTrustedContractRuntimeOsSandbox(
+  contractPath: string,
+  pkgRoot: string,
+): LoadedContract | undefined {
+  const config = resolveOsSandboxConfig();
+  if (config === undefined) return undefined;
+  const timeoutMs = Math.max(
+    1,
+    envPositiveInt("NUDO_PACKAGE_CONTRACT_WORKER_TIMEOUT_MS", PACKAGE_CONTRACT_WORKER_TIMEOUT_MS),
+  );
+  const maxOldMb = envPositiveInt(
+    "NUDO_PACKAGE_CONTRACT_WORKER_MAX_OLD_MB",
+    PACKAGE_CONTRACT_WORKER_MAX_OLD_MB,
+  );
+  const workerEntry = resolveTrustedWorkerEntry();
+  if (workerEntry === undefined) {
+    const message = "trusted package contract worker entry is not available";
+    return { ok: false, path: contractPath, message, fingerprint: hashText(message) };
+  }
+  const { readRoots, allowWorker, workspaceRoot } = collectTrustedWorkerReadRoots(
+    workerEntry,
+    contractPath,
+    pkgRoot,
+  );
+  const permissionArgs = buildWorkerPermissionExecArgv(readRoots, allowWorker);
+  if (permissionArgs === undefined) {
+    const message =
+      "trusted package contract worker requires Node permission-model support (--permission / --experimental-permission)";
+    return { ok: false, path: contractPath, message, fingerprint: hashText(message) };
+  }
+  const tempDir = mkdtempSync(join(tmpdir(), "nudo-contract-osbox-"));
+  const hostResult = join(tempDir, "result.json");
+  const sandboxResult = "/out/result.json";
+  try {
+    const bwrapArgs = [...config.baseArgs];
+    const chdir = workerEntry.isTsSource && workspaceRoot !== undefined ? workspaceRoot : pkgRoot;
+    bwrapArgs.push("--chdir", resolve(chdir));
+    bwrapArgs.push("--bind", tempDir, "/out");
+    for (const root of bwrapMountRoots(readRoots)) {
+      bwrapArgs.push("--ro-bind", root, root);
+    }
+    const env = trustedWorkerEnvironment(workerEntry.isTsSource, workspaceRoot);
+    for (const [k, v] of Object.entries(env)) bwrapArgs.push("--setenv", k, v);
+    const nodeArgs = [
+      ...(workerEntry.isTsSource
+        ? ["--import", sourceTsxLoaderSpecifier()]
+        : sanitizedInheritedExecArgv()),
+      ...permissionArgs,
+      `--allow-fs-write=${sandboxResult}`,
+      ...(maxOldMb > 0 ? [`--max-old-space-size=${maxOldMb}`] : []),
+      fileURLToPath(workerEntry.url),
+      contractPath,
+      pkgRoot,
+      sandboxResult,
+    ];
+    const result = spawnSync(config.bwrap, [...bwrapArgs, process.execPath, ...nodeArgs], {
+      timeout: timeoutMs,
+      encoding: "utf8",
+      maxBuffer: 1024 * 1024,
+      stdio: ["ignore", "ignore", "pipe"],
+    });
+    const timedOut =
+      result.error !== undefined &&
+      (result.error as NodeJS.ErrnoException).code === "ETIMEDOUT";
+    if (timedOut) {
+      const message = `trusted package contract worker timed out after ${timeoutMs}ms`;
+      return { ok: false, path: contractPath, message, fingerprint: hashText(message) };
+    }
+    if (!existsSync(hostResult)) {
+      const detail =
+        result.error !== undefined
+          ? result.error.message
+          : result.status !== 0
+            ? `exit ${String(result.status)}${result.stderr ? `: ${result.stderr.trim().slice(0, 240)}` : ""}`
+            : "missing result";
+      const message = `trusted package contract OS sandbox failed: ${detail}`;
+      return { ok: false, path: contractPath, message, fingerprint: hashText(message) };
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(readFileSync(hostResult, "utf-8"));
+    } catch (e) {
+      const message = `trusted package contract OS sandbox returned invalid JSON: ${e instanceof Error ? e.message : String(e)}`;
+      return { ok: false, path: contractPath, message, fingerprint: hashText(message) };
+    }
+    return decodeWorkerResponse(parsed, contractPath);
+  } finally {
+    rmSync(tempDir, { recursive: true, force: true });
+  }
+}
+
 function executeTrustedContractRuntimeIsolated(
   contractPath: string,
   pkgRoot: string,
 ): LoadedContract {
+  const osSandboxResult = executeTrustedContractRuntimeOsSandbox(contractPath, pkgRoot);
+  if (osSandboxResult !== undefined) return osSandboxResult;
   const timeoutMs = Math.max(
     1,
     envPositiveInt("NUDO_PACKAGE_CONTRACT_WORKER_TIMEOUT_MS", PACKAGE_CONTRACT_WORKER_TIMEOUT_MS),
