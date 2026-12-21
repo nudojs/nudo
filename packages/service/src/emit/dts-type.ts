@@ -528,6 +528,19 @@ function dtsTypeOfAbsInner(a: Abs, opts: DtsTypeOpts): DtsType {
         if (s === null) continue;
         slots.push(s);
       }
+      // TS2411: an optional property (`T | undefined`) is not assignable to a
+      // string/number index signature unless undefined is part of the index
+      // value. Keep the exact contract by intersecting the declared slots with
+      // the index signature instead of weakening the index value type.
+      if (index !== undefined && slots.some((s) => s.optional === true)) {
+        return {
+          kind: "intersection",
+          members: [
+            { kind: "object", slots },
+            { kind: "object", slots: [], index },
+          ],
+        };
+      }
       return { kind: "object", slots, ...(index ? { index } : {}) };
     }
     default: {

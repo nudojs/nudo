@@ -51,6 +51,8 @@ const GRAMMAR_CASES: { name: string; cases: { expr: string; shape: string; verif
     name: "结构字面量与构建器",
     cases: [
       { expr: "shape({ id: number() })", shape: "obj" },
+      { expr: "shape({ id: number().readonly() })", shape: "obj", verify: (a) => { if (a.shape.k === "obj") expect(a.shape.slots.id?.readonly).toBe(true); } },
+      { expr: "record(string(), number())", shape: "obj", verify: (a) => { if (a.shape.k === "obj") expect(a.shape.index?.key.shape).toEqual({ k: "prim", type: "string" }); } },
       { expr: "array(number())", shape: "arr" },
       { expr: "{ id: number() }", shape: "obj" },
       { expr: "[number(), string()]", shape: "tuple" },
@@ -105,6 +107,7 @@ const SAMPLES: Record<string, { expr: string; shapeK: string }> = {
   any: { expr: "any()", shapeK: "any" },
   array: { expr: "array(number())", shapeK: "arr" },
   shape: { expr: "shape({ a: number() })", shapeK: "obj" },
+  record: { expr: "record(string(), number())", shapeK: "obj" },
   lit: { expr: "lit(42)", shapeK: "prim" },
   union: { expr: "union(number(), string())", shapeK: "sum" },
   nullable: { expr: "nullable(number())", shapeK: "sum" },
@@ -137,7 +140,7 @@ describe("builder 名单与实现不漂移", () => {
   });
 
   it("幽灵 builder 不在名单，也不被正则接受", () => {
-    for (const phantom of ["record", "required", "readonly", "nonNullable"]) {
+    for (const phantom of ["required", "readonly", "nonNullable"]) {
       expect(CONSTRAINT_BUILDER_NAMES).not.toContain(phantom);
       expect(CONSTRAINT_EXPR_RE.test(`${phantom}(...)`), phantom).toBe(false);
     }

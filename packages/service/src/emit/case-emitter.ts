@@ -611,7 +611,7 @@ function witnessViolation(
   param: string,
 ): string | undefined {
   const cc = derefDeepConstraint(constraint);
-  if (cc.fields || cc.element || cc.fn) return undefined;
+  if (cc.fields || cc.index || cc.element || cc.fn) return undefined;
   const term = arg.term;
   if (!term || term.op !== "lit") return undefined;
   const lv = term.value;

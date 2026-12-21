@@ -1,6 +1,6 @@
 # P1.2 · JS-native type-level contract combinators
 
-> **Status**: design proposal (2026-12-21), implementation partially landed. P1.2.0 (`tuple` / `brand` / `eff` IR + builders + Abs/check/projection) is implemented; later slices in §3 are proposed here. No behavior described below is implemented unless it already exists in `packages/core/src/algebra/constraint.ts` or the P1.2.0 changeset.
+> **Status**: design proposal (2026-12-21), implementation partially landed. P1.2.0 (`tuple` / `brand` / `eff`) and P1.2.1 (`record`/index + `readonly` field modifier) are implemented; later slices in §3 are proposed here. No behavior described below is implemented unless it already exists in `packages/core/src/algebra/constraint.ts` or the P1.2.0 / P1.2.1 changesets.
 > **Owners / sources**: [ADR 0002](../adr-0002-contract-first-package-ecosystem.md), [roadmap](./2026-12-21-js-contract-ecosystem.md), [`constraint.ts`](../../../packages/core/src/algebra/constraint.ts), [`abs.ts`](../../../packages/core/src/algebra/abs.ts), [`pred.ts`](../../../packages/core/src/algebra/pred.ts), [`hof-relations.md`](../hof-relations.md), [`projection-support-matrix.md`](../projection-support-matrix.md).
 
 ## 0. Hard constraints and layering
@@ -246,7 +246,7 @@ All three consume the shared `EntrySemantics` / normalized projection Abs; no re
 | Slice | Scope | IR / Abs change | Required wiring / tests |
 |---|---|---|---|
 | **P1.2.0 (agreed first slice)** | `tuple`, `brand`, `eff` builders and fields | additive `NudoConstraint` fields only; maps to existing `Shape` tuple/brand/eff | `innerData`/`toPlainConstraint`, `andTwo` conflict/merge, all `instantiate*` + `constraintToEntryAbs` + `constraintOnTermAbs`, `collectBinders`/nullish, `CONSTRAINT_BUILDERS` + chain parity if needed, contract-surface codec + version bump; focused core/service tests; projection conformance fixtures |
-| **P1.2.1** | `record`/index, `readonly` field modifier | additive `index` field + `readonly`; maps to `obj.index` and `slot.readonly` | object lowering/encode/decode, `andC` shape+record merge, validator key-domain support checks, dts index/readonly tests, unsupported key diagnostics |
+| **P1.2.1 (implemented 2026-12-21)** | `record`/index, `readonly` field modifier | additive `index` field + `readonly`; maps to `obj.index` and `slot.readonly` | object lowering/encode/decode, `andC` shape+record merge, validator key-domain support checks, dts index/readonly tests, unsupported key diagnostics |
 | **P1.2.2** | `fn` optional/rest arity, `overloads` | `fn.overloads`; maps to `fn.optionalParams`/`fn.overloads` | union-face construction, lowering to Abs `FnOverload[]`, dts overload output, check dispatch fallback tests, mixed-arity error |
 | **P1.2.3** | `bind`/`ref`/`rel` hardening + macros `keySet`, `indexed`, `mapped`, `template`, `when` | none (pure macros over normalized constraints; result ordinary IR) | builder injection/parser allowlist/`.nudo.ts` declarations, macro validation/cap tests, binder ambiguity diagnostics, sidecar load error mapping; no second evaluator |
 | **P1.2.4** | class/this decisions and `klass`/ctor facet; generic conditional decision | requires owner-approved Abs facet and/or vocabulary extension | only after §5 decisions; otherwise ship explicit unsupported diagnostics with fixtures |

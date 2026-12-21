@@ -314,6 +314,7 @@ function constraintIsAnyLike(c: NudoConstraint): boolean {
     c.preds.length === 0 &&
     (c.members?.length ?? 0) === 0 &&
     !c.fields &&
+    !c.index &&
     !c.element &&
     !c.tuple &&
     !c.brand &&
@@ -362,8 +363,8 @@ function witnessViolations(
     }
     return first;
   }
-  // shape：逐字段对账（缺字段 / 字段值 ⊭ 字段约束）
-  if (cc.fields) {
+  // shape / record：逐字段对账（缺字段 / 字段值 ⊭ 字段约束）+ index 值对账
+  if (cc.fields || cc.index) {
     const shape = w.shape.k === "brand" ? w.shape.shape.shape : w.shape;
     if (shape.k !== "obj") {
       if (witnessNoInfo(w)) return [];
@@ -391,7 +392,7 @@ function witnessViolations(
       return undefined;
     };
     const out: WitnessViolation[] = [];
-    for (const [key, field] of Object.entries(cc.fields)) {
+    for (const [key, field] of Object.entries(cc.fields ?? {})) {
       const slot = getSlot(shape.slots, key) ?? chainSlotOf(w, key);
       const fieldPath = path === "" ? key : `${path}.${key}`;
       if (!slot) {
@@ -419,6 +420,20 @@ function witnessViolations(
           : [slot.value];
       for (const fieldValue of fieldValues) {
         out.push(...witnessViolations(field.constraint, fieldValue, fieldPath, depth + 1));
+      }
+    }
+    if (cc.index) {
+      const actualSlots = (shape as { slots: Record<string, { value: Abs; internal?: boolean; symbolKey?: boolean }> }).slots;
+      for (const [key, slot] of Object.entries(actualSlots)) {
+        if (slot.internal === true || slot.symbolKey === true) continue;
+        const fieldPath = path === "" ? key : `${path}.${key}`;
+        out.push(...witnessViolations(cc.index.value, slot.value, fieldPath, depth + 1));
+      }
+      const actualIndex = (shape as { index?: { value: Abs } }).index;
+      if (actualIndex !== undefined) {
+        out.push(
+          ...witnessViolations(cc.index.value, actualIndex.value, path === "" ? "<index>" : `${path}.<index>`, depth + 1),
+        );
       }
     }
     return out;
@@ -711,7 +726,7 @@ export function scanCaseInconsistency(
       //    永不上报（假绿）。
       // 现在两者合流到同一条逐字段对账通道（口径对齐调用点面）。
       const cc = derefDeepConstraint(entry.constraint);
-      if (cc.fields || cc.tuple || cc.brand || cc.eff || witnessIsStructure(arg)) {
+      if (cc.fields || cc.index || cc.tuple || cc.brand || cc.eff || witnessIsStructure(arg)) {
         for (const v of witnessViolations(cc, arg, "", 0)) {
           out.push({
             severity: "error",

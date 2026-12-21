@@ -341,7 +341,7 @@ function constraintMatchesStructuralArm(arm: Abs, c: NudoConstraint): boolean {
   if (c.tuple) return arm.shape.k === "tuple";
   if (c.brand) return arm.shape.k === "brand";
   if (c.eff) return arm.shape.k === "eff";
-  if (c.fields) return arm.shape.k === "obj";
+  if (c.fields || c.index) return arm.shape.k === "obj";
   if (c.members) {
     return c.members.some((m) => constraintMatchesStructuralArm(arm, derefConstraint(m)));
   }
@@ -380,7 +380,7 @@ function provesBarePrimDomain(arm: Abs, constraint: NudoConstraint): boolean {
   if (!constraint.prim || constraint.preds.length > 0 || isIntFlag(constraint)) {
     return false;
   }
-  if (constraint.fields || constraint.element || constraint.fn || constraint.tuple || constraint.brand || constraint.eff) {
+  if (constraint.fields || constraint.index || constraint.element || constraint.fn || constraint.tuple || constraint.brand || constraint.eff) {
     return false;
   }
   return arm.shape.k === "prim" && arm.shape.type === constraint.prim;
@@ -615,8 +615,8 @@ function assertImpliesSingle(
   if (constraint.brand) return assertBrandConstraint(arm, constraint, opts, phi);
   if (constraint.eff) return assertEffConstraint(arm, constraint, opts, phi);
 
-  // --- shape 契约：结构字段对账 ---
-  if (constraint.fields) {
+  // --- shape / record 契约：结构字段 + 索引值对账 ---
+  if (constraint.fields || constraint.index) {
     const r = assertShapeFields(arm, constraint, opts);
     if (r.status !== "proved") return r;
     // Bug 005：`shape(...).min/max(n)` 的长度界住在约束自身的 `preds` 里
@@ -885,6 +885,7 @@ function isAnyConstraint(c: NudoConstraint): boolean {
     !c.prim &&
     c.preds.length === 0 &&
     !c.fields &&
+    !c.index &&
     !c.element &&
     !c.members &&
     !c.fn &&
@@ -907,16 +908,21 @@ function assertShapeFields(
 ): PostProof {
   type ObjSlots = Record<string, { value: Abs; optional?: boolean }>;
   let slots: ObjSlots | undefined;
+  let actualObj: Extract<Abs["shape"], { k: "obj" }> | undefined;
   if (ret.shape.k === "obj") {
+    actualObj = ret.shape;
     slots = (ret.shape as { slots: ObjSlots }).slots;
   } else if (ret.shape.k === "brand") {
     const inner = ret.shape.shape;
-    if (inner.shape.k === "obj") slots = (inner.shape as { slots: ObjSlots }).slots;
+    if (inner.shape.k === "obj") {
+      actualObj = inner.shape;
+      slots = (inner.shape as { slots: ObjSlots }).slots;
+    }
   }
   if (!slots) {
     return disproved(`return shape ${ret.shape.k} ⊭ object shape`);
   }
-  for (const [key, field] of Object.entries(constraint.fields!) as Array<
+  for (const [key, field] of Object.entries(constraint.fields ?? {}) as Array<
     [string, NudoField]
   >) {
     const slot = getSlot(slots, key);
@@ -935,6 +941,28 @@ function assertShapeFields(
     // unprovable 字段：整体降级为 unprovable（不伪装成功）
     if (r.status === "unprovable") {
       return unprovable(`field ${key}: ${r.reason}`);
+    }
+  }
+  if (constraint.index) {
+    // Known own slots must satisfy the index value domain (declared and extra
+    // slots alike). Actual index signatures remain as symbolic value domains.
+    for (const [key, slot] of Object.entries(slots)) {
+      const r = assertImplies(slot.value, constraint.index.value, opts);
+      if (r.status === "disproved") {
+        return disproved(`index value ${key} ⊭ ${formatConstraint(constraint.index.value)} (${r.reason})`);
+      }
+      if (r.status === "unprovable") {
+        return unprovable(`index value ${key}: ${r.reason}`);
+      }
+    }
+    if (actualObj?.index !== undefined) {
+      const r = assertImplies(actualObj.index.value, constraint.index.value, opts);
+      if (r.status === "disproved") {
+        return disproved(`index signature value ⊭ ${formatConstraint(constraint.index.value)} (${r.reason})`);
+      }
+      if (r.status === "unprovable") {
+        return unprovable(`index signature value: ${r.reason}`);
+      }
     }
   }
   return proved();
@@ -968,6 +996,7 @@ function assertStructuralPreds(
     {
       ...constraint,
       fields: undefined,
+      index: undefined,
       element: undefined,
       members: undefined,
       prim: undefined,

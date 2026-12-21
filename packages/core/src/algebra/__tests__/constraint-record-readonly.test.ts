@@ -102,6 +102,12 @@ describe("record/readonly builders", () => {
     expect(() => andC(record(string(), number()), record(number(), number()))).toThrow(
       /same bare primitive key/,
     );
+    expect(() => andC(union(number(), string()), shape({ a: number() }))).toThrow(
+      /union × non-scalar/,
+    );
+    expect(() => andC(record(string(), number()), union(number(), string()))).toThrow(
+      /union × non-scalar/,
+    );
     expect(() =>
       andC(shape({ a: number().readonly() }), shape({ a: number() })),
     ).toThrow(/readonly/);

@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
   abs,
+  andC,
   any,
   array,
   constraintToEntryAbs,
@@ -8,6 +9,7 @@ import {
   nullable,
   num,
   number,
+  record,
   shape,
   str,
   string,
@@ -217,6 +219,32 @@ const FIXTURES: readonly ConformanceFixture[] = [
       { value: { a: 1 }, accepted: true },
       { value: { a: "1" }, accepted: false },
     ],
+  },
+  {
+    name: "recordReadonly",
+    source: `export function f(x) { return x; }`,
+    contract: contract(
+      [
+        {
+          name: "x",
+          abs: entryAbs(
+            andC(shape({ n: number().readonly() }), record(string(), number())),
+            "x",
+          ),
+        },
+      ],
+      entryAbs(number(), "return"),
+    ),
+    expectedDts: ["f(x: { readonly n: number; [key: string]: number }): number"],
+    args: [
+      { args: [{ n: 1 }], accepted: true },
+      { args: [{ n: 1, extra: 2 }], accepted: true },
+      { args: [{ n: 1, extra: "x" }], accepted: false },
+      { args: [{ n: "x" }], accepted: false },
+      { args: [{}], accepted: false },
+      { args: [null], accepted: false },
+    ],
+    returns: [{ value: 1, accepted: true }],
   },
   {
     name: "indexSignature",

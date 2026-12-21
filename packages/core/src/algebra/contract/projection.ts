@@ -332,7 +332,11 @@ function projectObj(
     // 读域（否则 zod / standard 面产出 z.undefined() 拒收函数自己的返回值）。
     const fc = absToConstraint(accessorReadDomain(a, k) ?? slot.value, budget);
     if (!fc) return undefined; // Phase 1 保守：任一字段不可投影 → 整体放弃
-    fields[k] = { constraint: fc, ...(slot.optional ? { optional: true } : {}) };
+    fields[k] = {
+      constraint: fc,
+      ...(slot.optional ? { optional: true } : {}),
+      ...(slot.readonly === true ? { readonly: true } : {}),
+    };
   }
   return { __nudoConstraint: true, preds: [], fields };
 }

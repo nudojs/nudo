@@ -2001,7 +2001,13 @@ function conjoinReturnContracts(
 
 /** 非标量形态（shape / array / union / fn）：Phase 1 的 and() 合不了 */
 function isNonScalarConstraint(c: NudoConstraint): boolean {
-  return c.fields !== undefined || c.element !== undefined || c.members !== undefined || c.fn !== undefined;
+  return (
+    c.fields !== undefined ||
+    c.index !== undefined ||
+    c.element !== undefined ||
+    c.members !== undefined ||
+    c.fn !== undefined
+  );
 }
 
 /**

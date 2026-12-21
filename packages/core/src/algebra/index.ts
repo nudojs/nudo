@@ -165,7 +165,7 @@ export {
   constraintToEntryAbs, derefConstraint, eff, fn,
   fnConstraintToEntryReqs, getTerm, instantiateConstraint, isIntFlag,
   isNudoConstraint, lazy, lenTerm, litC,
-  nullable, number, omit, partial, pick, ref, rel, resolveRefChain, shape,
+  nullable, number, omit, partial, pick, record, ref, rel, resolveRefChain, shape,
   string, throwConstraintToKinds, tuple,
   union
 } from "./constraint.ts";

@@ -130,7 +130,7 @@ export {
   noteEvalCallRecord, noteEvalFallback, noteCollectionWrite,
   notePromiseExecutorFork, nullable, num, numLit, numVar, number, obj, objOf,
   objectProtoBrand, objectProtoMethodAbs, omit, or, pFalse, pTrue,
-  partial, phiAnd, pick, popCollectionArm, powAbs,
+  partial, phiAnd, pick, popCollectionArm, powAbs, record,
   predEquals, predToString, predVars, primToTypeof, projectFlatMapResult,
   protoBrandAbs, protoOfRecv, ptypeof, pureFnNameOf,
   pushCollectionArm, pushLoopExit, pushThrowExit,

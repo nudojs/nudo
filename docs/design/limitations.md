@@ -58,6 +58,7 @@
 | NaN 感知契约词汇（issue #185） | **已提供** | 顺序早退 / De Morgan 拼写的 fall-through 补集断言需**非 NaN 证据**（`NaN` 使 `x < k` 为假）；契约侧用 `number().finite()`（数值界也自带证据）。无 `.finite()` 时保持 unproven/可证伪。实现与残余见 [`nan-finite-contracts.md`](./nan-finite-contracts.md) |
 | 闭包跨调用状态合流 | **已建模** | evaluator 顺序调用共享闭包 `let`（`closure-state.test.ts`）。残余：**未调用前**方法槽 `returnType` 诚实 `?`（形参名已展示，如 `(n) => ?`）；首次调用后渐进 join 填入（`engine-precision-residuals.test.ts` T7） |
 | HOF `constraint` 表达 fn 形状 | **已开** | `fn()` → entry Abs 落 `shape.fn`；refine→**error** 可测（`hof-refine-error.test.ts`）；promote 仍只 warning |
+| 契约层 `record` / `readonly`（P1.2.1） | **已落地（2026-12-21）；readonly 仅投影元数据** | `record(string()/number(), V)` 降为 `obj.index`；有限字面量 key 合集展开为 `shape`；非 primitive key（symbol/union/unknown 等）显式拒绝。`shape` 字段 `.readonly()` 写入 `slot.readonly` 并由 dts 发射；**check 不执行运行时只读/写拒绝**（readonly 是投影元数据）。`obj.index` 反向 Abs→契约投影仍保守为 `undefined`；校验器对 index 的 key 支持限定 primitive `string`/`number`，其余 key fail-closed |
 | 调用点经验泛化（P3） | **明确不做** | 不入主路径（hof-relations） |
 | 手写 Node env leaf-clean | **已收窄** | 高频面 options/Date/null/Record 具体化；残余 `any` 仅真无约束参（`assert.*` value、`util.format` 混参、`util.types.*` 谓词入参）— 见 `tmp/reports/env-coverage-baseline.md`（`pnpm run coverage:env` 生成） |
 | 混合 `+` 粗化 | **已收窄** | number⊗obj/unknown 等 → `number\|string`（不再纯 unknown）；粗化本身仍是纪律 |

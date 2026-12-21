@@ -15,15 +15,18 @@ import {
   decodeConstraint,
 } from "../contract-surface.ts";
 import {
+  andC,
   array,
   brand,
   eff,
   numLit,
+  record,
   strLit,
   abs as makeAbs,
   number,
   shape,
   fn,
+  string,
   tuple,
 } from "@nudojs/core";
 
@@ -292,5 +295,29 @@ describe("契约编解码保留 __proto__ 键", () => {
     expect(params.p!.eff?.inner.element?.prim).toBe("number");
     expect(params.g!.eff?.kind).toBe("generator");
     expect(params.g!.eff?.inner.prim).toBe("number");
+  });
+
+  it("encode / decode round-trips record index and readonly field flags", () => {
+    const c = fn(
+      {
+        rec: record(string(), number()),
+        obj: andC(
+          shape({ n: number().readonly(), opt: string().optional() }),
+          record(number(), string()),
+        ),
+      },
+      number(),
+    );
+    const codec = { nodes: [], thunkIndex: new Map() };
+    const enc = encodeConstraint(c, codec);
+    const dec = decodeConstraint(enc, codec.nodes);
+    const params = dec.fn!.params;
+    expect(params.rec!.index?.key.prim).toBe("string");
+    expect(params.rec!.index?.value.prim).toBe("number");
+    expect(params.obj!.index?.key.prim).toBe("number");
+    expect(params.obj!.index?.value.prim).toBe("string");
+    expect(params.obj!.fields?.n?.readonly).toBe(true);
+    expect(params.obj!.fields?.opt?.optional).toBe(true);
+    expect(params.obj!.fields?.n?.constraint.prim).toBe("number");
   });
 });

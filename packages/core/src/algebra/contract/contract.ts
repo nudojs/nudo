@@ -2053,6 +2053,7 @@ function isNonScalarForm(c: NudoConstraint): boolean {
   const d = derefConstraint(c);
   return (
     d.fields !== undefined ||
+    d.index !== undefined ||
     d.element !== undefined ||
     d.members !== undefined ||
     d.fn !== undefined ||
@@ -2082,38 +2083,65 @@ function mergeShapeFields(
 ): NudoConstraint | undefined {
   const a = derefConstraint(prev);
   const b = derefConstraint(next);
-  if (a.fields === undefined || b.fields === undefined) return undefined;
-  // shape 只认 fields（element / members / fn / tuple / brand / eff 是别的形态，不可混）
+  const aObj = a.fields !== undefined || a.index !== undefined;
+  const bObj = b.fields !== undefined || b.index !== undefined;
+  if (!aObj || !bObj) return undefined;
+  // shape/index 只认 object 形态（element / members / fn / tuple / brand / eff 是别的形态，不可混）
   if (a.element !== undefined || b.element !== undefined) return undefined;
   if (a.members !== undefined || b.members !== undefined) return undefined;
   if (a.fn !== undefined || b.fn !== undefined) return undefined;
   if (a.tuple !== undefined || b.tuple !== undefined) return undefined;
   if (a.brand !== undefined || b.brand !== undefined) return undefined;
   if (a.eff !== undefined || b.eff !== undefined) return undefined;
-  // 带 preds 的不是纯 shape（合并不保语义）⇒ 不走这条路
+  // 带 preds 的不是纯 object（合并不保语义）⇒ 不走这条路
   if (a.preds.length > 0 || b.preds.length > 0) return undefined;
   const fields: Record<string, NudoField> = Object.create(null);
-  for (const key of Object.keys(a.fields)) {
-    const fa = a.fields[key]!;
-    const fb = b.fields[key];
+  for (const key of Object.keys(a.fields ?? {})) {
+    const fa = a.fields![key]!;
+    const fb = b.fields?.[key];
     if (fb === undefined) {
       fields[key] = fa;
       continue;
+    }
+    if ((fa.readonly === true) !== (fb.readonly === true)) {
+      onConflict();
+      return prev;
     }
     fields[key] = {
       constraint: conjoinOrConflict(fa.constraint, fb.constraint, onConflict),
       // 交集语义：只有**两侧都**可选才算可选（任一侧要求 ⇒ 必填）
       optional: fa.optional === true && fb.optional === true ? true : undefined,
+      ...(fa.readonly === true ? { readonly: true } : {}),
     };
   }
-  for (const key of Object.keys(b.fields)) {
-    if (a.fields[key] !== undefined) continue;
-    fields[key] = b.fields[key]!;
+  for (const key of Object.keys(b.fields ?? {})) {
+    if (a.fields?.[key] !== undefined) continue;
+    fields[key] = b.fields![key]!;
+  }
+  let index = a.index ?? b.index;
+  if (a.index !== undefined && b.index !== undefined) {
+    const ka = a.index.key;
+    const kb = b.index.key;
+    if (
+      ka.prim === undefined ||
+      kb.prim === undefined ||
+      ka.prim !== kb.prim ||
+      ka.preds.length > 0 ||
+      kb.preds.length > 0
+    ) {
+      onConflict();
+      return prev;
+    }
+    index = {
+      key: ka,
+      value: conjoinOrConflict(a.index.value, b.index.value, onConflict),
+    };
   }
   return {
     __nudoConstraint: true,
     preds: [],
-    fields,
+    ...(Object.keys(fields).length > 0 ? { fields } : {}),
+    ...(index !== undefined ? { index } : {}),
     ...(a.isOptional === true && b.isOptional === true ? { isOptional: true } : {}),
   };
 }
@@ -2131,6 +2159,7 @@ function mergeArrayElement(
   const b = derefConstraint(next);
   if (a.element === undefined || b.element === undefined) return undefined;
   if (a.fields !== undefined || b.fields !== undefined) return undefined;
+  if (a.index !== undefined || b.index !== undefined) return undefined;
   if (a.members !== undefined || b.members !== undefined) return undefined;
   if (a.fn !== undefined || b.fn !== undefined) return undefined;
   if (a.tuple !== undefined || b.tuple !== undefined) return undefined;
@@ -2769,13 +2798,24 @@ function fmtConstraint(c: NudoConstraint, depth: number = LAZY_DISPLAY_DEPTH): s
   // union(m1, m2, …)
   if (c.members)
     return withChain(`union(${c.members.map((m) => fmtConstraint(m, depth)).join(", ")})`);
-  // shape({ x: …, y?: … })（isOptional 字段加 ?）
-  if (c.fields) {
-    const fs = Object.entries(c.fields).map(([k, f]) => {
-      const opt = f.optional || f.constraint.isOptional ? "?" : "";
-      return `${contractKeyTextOf(k)}${opt}: ${fmtConstraint(f.constraint, depth)}`;
-    });
-    return withChain(`shape({ ${fs.join(", ")} })`);
+  // record(key, value) / shape({ ... }) + record(…) / shape({ x: …, y?: … })
+  if (c.fields || c.index) {
+    let base: string;
+    if (c.fields) {
+      const fs = Object.entries(c.fields).map(([k, f]) => {
+        const opt = f.optional || f.constraint.isOptional ? "?" : "";
+        const ro = f.readonly === true ? ".readonly()" : "";
+        return `${contractKeyTextOf(k)}${opt}: ${fmtConstraint(f.constraint, depth)}${ro}`;
+      });
+      base = `shape({ ${fs.join(", ")} })`;
+    } else {
+      base = "";
+    }
+    if (c.index) {
+      const rec = `record(${fmtConstraint(c.index.key, depth)}, ${fmtConstraint(c.index.value, depth)})`;
+      base = base === "" ? rec : `and(${base}, ${rec})`;
+    }
+    return withChain(base);
   }
   // array(…)
   if (c.element) return withChain(`array(${fmtConstraint(c.element, depth)})`);

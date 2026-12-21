@@ -61,6 +61,8 @@ export function lenTerm(t: Term): Term {
 export type NudoField = {
   constraint: NudoConstraint;
   optional?: boolean;
+  /** readonly field modifier (shape field context only) */
+  readonly?: boolean;
 };
 
 export type NudoConstraint = {
@@ -69,6 +71,13 @@ export type NudoConstraint = {
   readonly preds: Pred[];
   /** object 形状：字段名 → 嵌套约束 */
   readonly fields?: Record<string, NudoField>;
+  /** object index signature：key/value 约束（record() 构建器产出） */
+  readonly index?: {
+    readonly key: NudoConstraint;
+    readonly value: NudoConstraint;
+  };
+  /** shape 字段只读修饰位（仅字段上下文合法；归一化为 NudoField.readonly） */
+  readonly readonly?: boolean;
   /** array 元素约束 */
   readonly element?: NudoConstraint;
   /** 整数（number 链式 .int()） */
@@ -177,6 +186,8 @@ export type ConstraintBuilder = NudoConstraint & {
   shift(n: number): ConstraintBuilder;
   /** 字段可选（仅在 shape 内有意义） */
   optional(): ConstraintBuilder;
+  /** 字段只读（仅 shape 字段上下文合法） */
+  readonly(): ConstraintBuilder;
   /**
    * ABS-01：ref 的路径投影（`ref("a").at("id")`）——只对 `ref(...)` 构建器
    * 合法（其余形态 throw）。路径段是字段名。
@@ -197,12 +208,34 @@ export type ConstraintInput =
 /** 已链 .int() 的 builder 对象（int 数据标志与链式方法同名，WeakSet 承载） */
 const intFlaggedBuilders = new WeakSet<object>();
 
+/** 已链 .readonly() 的 builder（readonly 方法名会覆盖数据位；WeakSet 承载） */
+const readonlyFlaggedBuilders = new WeakSet<object>();
+
 /**
  * builder 与纯数据形态统一的 int 标志读取：纯数据看 `int === true`，
  * builder（int 是链式方法）查 WeakSet。toPlainConstraint 归一化后只剩前者。
  */
 export function isIntFlag(c: NudoConstraint): boolean {
   return c.int === true || intFlaggedBuilders.has(c as object);
+}
+
+/** builder 与纯数据形态统一的 readonly 标志读取 */
+export function isReadonlyFlag(c: NudoConstraint): boolean {
+  return c.readonly === true || readonlyFlaggedBuilders.has(c as object);
+}
+
+function assertNoReadonly(c: NudoConstraint, ctx: string): void {
+  if (isReadonlyFlag(c)) {
+    throw new Error(
+      `nudo ${ctx}: .readonly() is only supported on shape fields (e.g. shape({ x: number().readonly() }))`,
+    );
+  }
+}
+
+function stripReadonlyFlag(c: NudoConstraint): NudoConstraint {
+  if (!isReadonlyFlag(c)) return c;
+  const { readonly: _r, ...rest } = c;
+  return rest as NudoConstraint;
 }
 
 /**
@@ -224,6 +257,8 @@ function makeBuilder(
   preds: Pred[],
   extra?: {
     fields?: Record<string, NudoField>;
+    index?: { readonly key: NudoConstraint; readonly value: NudoConstraint };
+    readonly?: boolean;
     element?: NudoConstraint;
     int?: boolean;
     optional?: boolean;
@@ -239,6 +274,8 @@ function makeBuilder(
   },
 ): ConstraintBuilder {
   const fields = extra?.fields;
+  const indexSlot = extra?.index;
+  const readonlySlot = extra?.readonly;
   const element = extra?.element;
   const isInt = extra?.int;
   const optional = extra?.optional;
@@ -258,6 +295,8 @@ function makeBuilder(
     ...(prim ? { prim } : {}),
     preds: [...preds],
     ...(fields ? { fields } : {}),
+    ...(indexSlot ? { index: indexSlot } : {}),
+    ...(readonlySlot ? { readonly: true } : {}),
     ...(element ? { element } : {}),
     ...(optional ? { isOptional: true } : {}),
     ...(members ? { members } : {}),
@@ -284,7 +323,7 @@ function makeBuilder(
    * 恒假契约。
    */
   const numericBound = (method: string, n: number): number => {
-    if (fields || element || members || fnSlot || tupleSlot || brandSlot || effSlot || lazySlot)
+    if (fields || indexSlot || element || members || fnSlot || tupleSlot || brandSlot || effSlot || lazySlot)
       throw new Error(
         `nudo ${method}(): only numeric scalar constraint chains are allowed (shape/array/union/fn are not supported)`,
       );
@@ -307,7 +346,7 @@ function makeBuilder(
    * `fn` 是结构型，长度界无意义 ⇒ 与数值界同口径拒绝。
    */
   const lengthChain = (method: string): void => {
-    if (fields || members || fnSlot || tupleSlot || brandSlot || effSlot || lazySlot)
+    if (fields || indexSlot || members || fnSlot || tupleSlot || brandSlot || effSlot || lazySlot)
       throw new Error(
         `nudo ${method}(): only string / array length chains are allowed (shape/union/fn are not supported)`,
       );
@@ -352,7 +391,7 @@ function makeBuilder(
         // 暴露 ⇒ `string().int()` 造出「域面忽略 / Abs 面生成 `x % 1 === 0`」的
         // **同一约束两个裁决**（口径分裂）。此处与 `shift()` 同口径拒绝 ⇒ 非数值链
         // 上 `.int()` 直接报错，不再静默产出互相矛盾的契约。
-        if (fields || element || members || fnSlot || tupleSlot || brandSlot || effSlot || lazySlot)
+        if (fields || indexSlot || element || members || fnSlot || tupleSlot || brandSlot || effSlot || lazySlot)
           throw new Error(
             "nudo int(): only numeric scalar constraint chains are allowed (shape/array/union/fn are not supported)",
           );
@@ -363,7 +402,7 @@ function makeBuilder(
       finite: () => {
         // 与 .int() / .shift() 同口径：只在数值标量链上成立。字符串 /
         // 布尔 / 结构链上的「有限数」恒假（构造期拒绝，避免假红）。
-        if (fields || element || members || fnSlot || tupleSlot || brandSlot || effSlot || lazySlot)
+        if (fields || indexSlot || element || members || fnSlot || tupleSlot || brandSlot || effSlot || lazySlot)
           throw new Error(
             "nudo finite(): only numeric scalar constraint chains are allowed (shape/array/union/fn are not supported)",
           );
@@ -387,13 +426,14 @@ function makeBuilder(
       },
       shift: (n: number) => {
         finiteBoundArg("shift", n);
-        if (fields || element || members || fnSlot || tupleSlot || brandSlot || effSlot || lazySlot)
+        if (fields || indexSlot || element || members || fnSlot || tupleSlot || brandSlot || effSlot || lazySlot)
           throw new Error("nudo shift(): only numeric scalar constraint chains are allowed (shape/array/union/fn are not supported)");
         if (prim !== undefined && prim !== "number")
           throw new Error(`nudo shift(): only numeric chains are allowed (prim=${prim})`);
         return makeBuilder(prim, shiftBoundPreds(preds, n), extra);
       },
       optional: () => makeBuilder(prim, preds, { ...extra, optional: true }),
+      readonly: () => makeBuilder(prim, preds, { ...extra, readonly: true }),
       at: (...path: string[]) => {
         // ABS-01：路径投影只对 ref 有意义；其它链上 `.at()` 是误用 ⇒ 构造期报错
         if (!refSlot)
@@ -417,6 +457,7 @@ function makeBuilder(
     },
   ) as ConstraintBuilder;
   if (isInt) intFlaggedBuilders.add(builder as object);
+  if (readonlySlot === true) readonlyFlaggedBuilders.add(builder as object);
   return builder;
 }
 
@@ -470,6 +511,7 @@ export function bind(
       `nudo bind(): the binder name must be a JS binding name, got ${JSON.stringify(name)}`,
     );
   const inner = asNestedConstraint(c, "bind(name, constraint)");
+  assertNoReadonly(inner, "bind(name, constraint)");
   return makeBuilder(inner.prim, inner.preds, { ...innerData(inner), binder: name });
 }
 
@@ -515,6 +557,8 @@ export function rel(
 /** 约束的纯数据附加位（binder/ref/relational 的搬运源） */
 function innerData(c: NudoConstraint): {
   fields?: Record<string, NudoField>;
+  index?: { readonly key: NudoConstraint; readonly value: NudoConstraint };
+  readonly?: boolean;
   element?: NudoConstraint;
   int?: boolean;
   optional?: boolean;
@@ -530,6 +574,8 @@ function innerData(c: NudoConstraint): {
 } {
   return {
     ...(c.fields ? { fields: c.fields } : {}),
+    ...(c.index ? { index: c.index } : {}),
+    ...(isReadonlyFlag(c) ? { readonly: true } : {}),
     ...(c.element ? { element: c.element } : {}),
     ...(isIntFlag(c) ? { int: true } : {}),
     ...(c.isOptional ? { optional: true } : {}),
@@ -572,9 +618,9 @@ export function array(
     throw new Error(
       `nudo array(): takes exactly one element constraint, got ${rest.length + 1} argument(s)`,
     );
-  return makeBuilder(undefined, [], {
-    element: asNestedConstraint(item, "array(item)"),
-  });
+  const element = asNestedConstraint(item, "array(item)");
+  assertNoReadonly(element, "array(item)");
+  return makeBuilder(undefined, [], { element });
 }
 
 /**
@@ -601,14 +647,136 @@ export function shape(
   // 契约被静默削弱成空 shape（门禁假绿 + 契约面 / dts / zod 三面丢字段）。
   const mapped: Record<string, NudoField> = Object.create(null);
   for (const [k, v] of Object.entries(source)) {
-    const constraint = asNestedConstraint(v, `shape 字段 '${k}'`);
+    const raw = asNestedConstraint(v, `shape 字段 '${k}'`);
+    const readonly = isReadonlyFlag(raw);
+    const constraint = readonly ? stripReadonlyFlag(raw) : raw;
     mapped[k] = {
       constraint,
       ...(constraint.isOptional ? { optional: true } : {}),
+      ...(readonly ? { readonly: true } : {}),
     };
   }
   assertFieldTableIntact("shape", Object.keys(source).length, mapped);
   return makeBuilder(undefined, [], { fields: mapped });
+}
+
+/** bare primitive key `string()` / `number()` (no predicates, no modifiers) */
+function isBarePrimKey(c: NudoConstraint, type: "string" | "number"): boolean {
+  return (
+    c.prim === type &&
+    c.preds.length === 0 &&
+    !c.fields &&
+    !c.index &&
+    !c.element &&
+    !c.members &&
+    !c.fn &&
+    !c.tuple &&
+    !c.brand &&
+    !c.eff &&
+    !c.lazy &&
+    c.binder === undefined &&
+    !c.ref &&
+    !c.relational &&
+    !isIntFlag(c) &&
+    !isReadonlyFlag(c) &&
+    !c.isOptional
+  );
+}
+
+/** finite string/number literal key set for `record(...)` (canonical property keys) */
+function finiteRecordKeysOf(
+  c: NudoConstraint,
+  out: string[] = [],
+  seen: Map<string, string | number> = new Map(),
+): string[] | undefined {
+  if (c.lazy || c.binder !== undefined || c.ref || c.relational) return undefined;
+  if (c.members) {
+    for (const m of c.members) {
+      if (finiteRecordKeysOf(m, out, seen) === undefined) return undefined;
+    }
+    return out;
+  }
+  if (
+    c.fields ||
+    c.index ||
+    c.element ||
+    c.fn ||
+    c.tuple ||
+    c.brand ||
+    c.eff ||
+    c.preds.length !== 1
+  )
+    return undefined;
+  const lit = memberLitValue(c);
+  if (!lit.ok) return undefined;
+  const raw = lit.v;
+  if (typeof raw !== "string" && typeof raw !== "number") return undefined;
+  const key = String(raw);
+  const prev = seen.get(key);
+  if (prev !== undefined) {
+    if (Object.is(prev, raw) || prev === raw) return out;
+    throw new Error(
+      `nudo record(): literal keys ${JSON.stringify(prev)} and ${JSON.stringify(raw)} collide on property key ${JSON.stringify(key)}`,
+    );
+  }
+  seen.set(key, raw);
+  out.push(key);
+  return out;
+}
+
+/**
+ * record(key, value) —— object index signature / finite record constraint.
+ *
+ * - `record(string(), V)` / `record(number(), V)` lowers to an Abs object index
+ *   signature (`obj.index`) with a bare primitive key.
+ * - `record("a" | "b", V)` (a finite union of string/number literals) expands to
+ *   an ordinary closed shape with one field per canonical property key.
+ */
+export function record(
+  key: ConstraintInput,
+  value: ConstraintInput,
+): ConstraintBuilder {
+  if (key === undefined)
+    throw new Error(
+      "nudo record(): a key constraint is required (e.g. record(string(), number()))",
+    );
+  if (value === undefined)
+    throw new Error(
+      "nudo record(): a value constraint is required (e.g. record(string(), number()))",
+    );
+  const keyC = asNestedConstraint(key, "record key");
+  assertNoReadonly(keyC, "record key");
+  const valueC = asNestedConstraint(value, "record value");
+  assertNoReadonly(valueC, "record value");
+  if (isBarePrimKey(keyC, "string") || isBarePrimKey(keyC, "number")) {
+    if (valueC.isOptional)
+      throw new Error(
+        "nudo record(): an index signature value cannot be optional (absence vs undefined index entries is not representable)",
+      );
+    return makeBuilder(undefined, [], {
+      index: { key: keyC, value: valueC },
+    });
+  }
+  const keys = finiteRecordKeysOf(keyC);
+  if (keys === undefined)
+    throw new Error(
+      `nudo record(): key must be string(), number(), or a finite union of string/number literals, got ${formatConstraintShape(keyC)}`,
+    );
+  const fields: Record<string, NudoField> = Object.create(null);
+  for (const k of keys) {
+    fields[k] = {
+      constraint: valueC,
+      ...(valueC.isOptional ? { optional: true } : {}),
+    };
+  }
+  return makeBuilder(undefined, [], { fields });
+}
+
+/** compact description for record() error diagnostics */
+function formatConstraintShape(c: NudoConstraint): string {
+  if (c.members) return `union(${c.members.length} member(s))`;
+  if (c.prim) return `${c.prim}()`;
+  return "a non-literal constraint";
 }
 
 /**
@@ -634,13 +802,16 @@ export function tuple(
     throw new Error(
       `nudo tuple(): options must be an object { rest?, holes? }, got ${describeValue(options)}`,
     );
-  const normalized = elements.map((el, i) =>
-    asNestedConstraint(el, `tuple element [${i}]`),
-  );
+  const normalized = elements.map((el, i) => {
+    const c = asNestedConstraint(el, `tuple element [${i}]`);
+    assertNoReadonly(c, `tuple element [${i}]`);
+    return c;
+  });
   const rest =
     options?.rest !== undefined
       ? asNestedConstraint(options.rest, "tuple rest")
       : undefined;
+  if (rest !== undefined) assertNoReadonly(rest, "tuple rest");
   let holes: number[] | undefined;
   if (options?.holes !== undefined) {
     if (!Array.isArray(options.holes))
@@ -692,12 +863,9 @@ export function brand(name: string, shape: ConstraintInput): ConstraintBuilder {
     throw new Error(
       'nudo brand(): a shape constraint is required (e.g. brand("Date", shape({ ... })))',
     );
-  return makeBuilder(undefined, [], {
-    brand: {
-      name,
-      shape: asNestedConstraint(shape, "brand(name, shape)"),
-    },
-  });
+  const inner = asNestedConstraint(shape, "brand(name, shape)");
+  assertNoReadonly(inner, "brand(name, shape)");
+  return makeBuilder(undefined, [], { brand: { name, shape: inner } });
 }
 
 /**
@@ -715,12 +883,9 @@ export function eff(
     throw new Error(
       'nudo eff(): an inner constraint is required (e.g. eff("promise", number()))',
     );
-  return makeBuilder(undefined, [], {
-    eff: {
-      kind,
-      inner: asNestedConstraint(inner, "eff(kind, inner)"),
-    },
-  });
+  const innerC = asNestedConstraint(inner, "eff(kind, inner)");
+  assertNoReadonly(innerC, "eff(kind, inner)");
+  return makeBuilder(undefined, [], { eff: { kind, inner: innerC } });
 }
 
 /**
@@ -768,6 +933,8 @@ function toPlainConstraint(c: NudoConstraint): NudoConstraint {
     ...(c.prim ? { prim: c.prim } : {}),
     preds: [...c.preds],
     ...(c.fields ? { fields: c.fields } : {}),
+    ...(c.index ? { index: c.index } : {}),
+    ...(isReadonlyFlag(c) ? { readonly: true } : {}),
     ...(c.element ? { element: c.element } : {}),
     // isIntFlag 统一读取：builder（int 是方法）查 WeakSet，纯数据看 === true
     ...(isIntFlag(c) ? { int: true } : {}),
@@ -826,7 +993,11 @@ export function union(
   if (cs.length === 0)
     throw new Error("nudo union(): at least one member constraint is required");
   return makeBuilder(undefined, [], {
-    members: cs.map((c) => asNestedConstraint(c, "union member")),
+    members: cs.map((c) => {
+      const m = asNestedConstraint(c, "union member");
+      assertNoReadonly(m, "union member");
+      return m;
+    }),
   });
 }
 
@@ -839,9 +1010,11 @@ export function union(
 export function nullable(
   c: NudoConstraint | ConstraintBuilder | number | string | boolean,
 ): ConstraintBuilder {
+  const inner = asNestedConstraint(c, "nullable()");
+  assertNoReadonly(inner, "nullable()");
   return makeBuilder(undefined, [], {
     members: [
-      asNestedConstraint(c, "nullable()"),
+      inner,
       toPlainConstraint(litC(null)),
       toPlainConstraint(litC(undefined)),
     ],
@@ -938,6 +1111,7 @@ export function constraintAdmitsNullish(
     !c.prim &&
     c.preds.length === 0 &&
     !c.fields &&
+    !c.index &&
     !c.element &&
     !c.fn &&
     !c.tuple &&
@@ -989,7 +1163,9 @@ export function fn(
   // 形参表无原型：__proto__ 键不落原型 setter
   const normalized: Record<string, NudoConstraint> = Object.create(null);
   for (const [k, v] of Object.entries(fields)) {
-    normalized[k] = asNestedConstraint(v, `fn param '${k}'`);
+    const c = asNestedConstraint(v, `fn param '${k}'`);
+    assertNoReadonly(c, `fn param '${k}'`);
+    normalized[k] = c;
   }
   let throwsSlot: NudoConstraint | undefined;
   if (opts !== undefined) {
@@ -1000,6 +1176,7 @@ export function fn(
     }
     if (opts.throws !== undefined) {
       const declared = asNestedConstraint(opts.throws, "fn throws");
+      assertNoReadonly(declared, "fn throws");
       if (throwConstraintToKinds(declared) === undefined) {
         throw new Error(
           'nudo fn(): the throws declaration does not name an error kind — use lit("TypeError"), "TypeError", or a union of them (a numeric / nullish literal carries no error name)',
@@ -1017,12 +1194,15 @@ export function fn(
       throw new Error("nudo fn(): skip and opaque are mutually exclusive");
     }
   }
+  const returnC =
+    returns !== undefined
+      ? asNestedConstraint(returns, "fn return value")
+      : undefined;
+  if (returnC !== undefined) assertNoReadonly(returnC, "fn return value");
   return makeBuilder(undefined, [], {
     fn: {
       params: normalized,
-      ...(returns !== undefined
-        ? { returns: asNestedConstraint(returns, "fn return value") }
-        : {}),
+      ...(returnC !== undefined ? { returns: returnC } : {}),
       ...(throwsSlot !== undefined ? { throws: throwsSlot } : {}),
       ...(opts?.skip === true ? { escape: "skip" as const } : {}),
       ...(opts?.opaque === true ? { escape: "opaque" as const } : {}),
@@ -1068,6 +1248,20 @@ export function andC(
  * shape / array / union / fn（结构级递归）→ 单侧结构 + 谓词 → 标量。
  */
 function andTwo(a: NudoConstraint, b: NudoConstraint): NudoConstraint {
+  const ra = isReadonlyFlag(a);
+  const rb = isReadonlyFlag(b);
+  if (ra !== rb) {
+    throw new Error(
+      "nudo and(): readonly modifier must agree on both sides of a conjunction",
+    );
+  }
+  const aa = ra ? stripReadonlyFlag(a) : a;
+  const bb = rb ? stripReadonlyFlag(b) : b;
+  const out = andTwoCore(aa, bb);
+  return ra ? { ...out, readonly: true } : out;
+}
+
+function andTwoCore(a: NudoConstraint, b: NudoConstraint): NudoConstraint {
   // binder / ref / relational：合取语义未定义（异名 / 异形态 = conflict）
   if (
     a.binder !== undefined ||
@@ -1095,7 +1289,7 @@ function andTwo(a: NudoConstraint, b: NudoConstraint): NudoConstraint {
   }
   // 结构型 × 结构型（不同 kind 不可合取：shape × array / shape × fn …）
   const kindOf = (c: NudoConstraint): string | undefined =>
-    c.fields ? "shape"
+    c.fields || c.index ? "shape"
     : c.element ? "array"
     : c.tuple ? "tuple"
     : c.brand ? "brand"
@@ -1111,27 +1305,53 @@ function andTwo(a: NudoConstraint, b: NudoConstraint): NudoConstraint {
     );
   }
   // 结构型 × 结构型
-  if (a.fields || b.fields) {
-    if (a.fields && b.fields) {
-      assertNoPrimOnStructure(a, "shape");
-      assertNoPrimOnStructure(b, "shape");
-      const fields: Record<string, NudoField> = Object.create(null);
-      for (const [k, f] of Object.entries(a.fields)) fields[k] = f;
-      for (const [k, g] of Object.entries(b.fields)) {
-        const prev = fields[k];
-        fields[k] = prev
-          ? {
-              constraint: andTwo(prev.constraint, g.constraint),
-              optional: prev.optional === true || g.optional === true,
-            }
-          : g;
+  if ((a.fields || a.index || b.fields || b.index) && !a.members && !b.members) {
+    assertNoPrimOnStructure(a, "shape");
+    assertNoPrimOnStructure(b, "shape");
+    const fields: Record<string, NudoField> = Object.create(null);
+    for (const [k, f] of Object.entries(a.fields ?? {})) fields[k] = f;
+    for (const [k, g] of Object.entries(b.fields ?? {})) {
+      const prev = fields[k];
+      if (prev) {
+        if ((prev.readonly === true) !== (g.readonly === true)) {
+          throw new Error(
+            `nudo and(): readonly field modifier disagrees for field ${JSON.stringify(k)}`,
+          );
+        }
+        fields[k] = {
+          constraint: andTwo(prev.constraint, g.constraint),
+          optional: prev.optional === true || g.optional === true,
+          ...(prev.readonly === true ? { readonly: true } : {}),
+        };
+      } else {
+        fields[k] = g;
       }
-      return scalarAnd(
-        { ...a, fields },
-        { ...b, fields: undefined },
-      );
     }
-    return shapeWithScalar(a.fields ? a : b, a.fields ? b : a);
+    let index = a.index ?? b.index;
+    if (a.index && b.index) {
+      const ka = a.index.key;
+      const kb = b.index.key;
+      if (
+        ka.prim === undefined ||
+        kb.prim === undefined ||
+        ka.prim !== kb.prim ||
+        ka.preds.length > 0 ||
+        kb.preds.length > 0
+      ) {
+        throw new Error(
+          "nudo and(): record/index signatures require the same bare primitive key constraint (string() or number())",
+        );
+      }
+      index = { key: ka, value: andTwo(a.index.value, b.index.value) };
+    }
+    const { fields: _af, index: _ai, ...restA } = a;
+    const { fields: _bf, index: _bi, ...restB } = b;
+    const merged = scalarAnd(restA as NudoConstraint, restB as NudoConstraint);
+    return {
+      ...merged,
+      ...(Object.keys(fields).length > 0 ? { fields } : {}),
+      ...(index !== undefined ? { index } : {}),
+    };
   }
   if (a.element || b.element) {
     if (a.element && b.element) {
@@ -1243,7 +1463,7 @@ function andTwo(a: NudoConstraint, b: NudoConstraint): NudoConstraint {
     // 单侧 union：把另一侧合到每个成员上（等价于分配律）
     const u = a.members ? a : b;
     const other = a.members ? b : a;
-    if (other.prim || other.fields || other.element || other.tuple || other.brand || other.eff || other.fn) {
+    if (other.prim || other.fields || other.index || other.element || other.tuple || other.brand || other.eff || other.fn) {
       throw new Error(
         "nudo and(): union × non-scalar form is not supported — narrow the union first",
       );
@@ -1313,7 +1533,7 @@ function shapeWithScalar(
       "nudo and(): union × non-scalar form is not supported — narrow the union first",
     );
   }
-  if (other.fields || other.element || other.tuple || other.brand || other.eff || other.fn) {
+  if (other.fields || other.index || other.element || other.tuple || other.brand || other.eff || other.fn) {
     throw new Error(
       "nudo and(): structural constraint forms cannot be conjoined with different structural forms",
     );
@@ -1344,6 +1564,7 @@ function scalarAnd(a: NudoConstraint, b: NudoConstraint): NudoConstraint {
     ...(a.prim ?? b.prim ? { prim: a.prim ?? b.prim } : {}),
     preds: [...a.preds, ...b.preds],
     ...(a.fields ?? b.fields ? { fields: a.fields ?? b.fields } : {}),
+    ...(a.index ?? b.index ? { index: a.index ?? b.index } : {}),
     ...(a.element ?? b.element ? { element: a.element ?? b.element } : {}),
     ...(a.members ?? b.members ? { members: a.members ?? b.members } : {}),
     ...(a.fn ?? b.fn ? { fn: a.fn ?? b.fn } : {}),
@@ -1375,6 +1596,7 @@ export function partial(c: NudoConstraint | ConstraintBuilder): ConstraintBuilde
     fields[k] = {
       constraint: { ...toPlainConstraint(f.constraint), isOptional: true },
       optional: true,
+      ...(f.readonly ? { readonly: true } : {}),
     };
   }
   assertFieldTableIntact("partial", Object.keys(d.fields).length, fields);
@@ -1384,6 +1606,7 @@ export function partial(c: NudoConstraint | ConstraintBuilder): ConstraintBuilde
   // 静默收紧 ⇒ 合法调用被判违约（假红）+ 签名 / dts 少一个 `?`）。
   return makeBuilder(d.prim, d.preds, {
     fields,
+    ...(d.index ? { index: d.index } : {}),
     ...(d.isOptional ? { optional: true } : {}),
   });
 }
@@ -1454,6 +1677,7 @@ export function pick(
   // 收紧 ⇒ 合法调用被判违约（假红）+ 签名 / dts 少一个 `?`）。
   return makeBuilder(d.prim, d.preds, {
     fields,
+    ...(d.index ? { index: d.index } : {}),
     ...(d.isOptional ? { optional: true } : {}),
   });
 }
@@ -1488,6 +1712,7 @@ export function omit(
   // 收紧 ⇒ 合法调用被判违约（假红）+ 签名 / dts 少一个 `?`）。
   return makeBuilder(d.prim, d.preds, {
     fields,
+    ...(d.index ? { index: d.index } : {}),
     ...(d.isOptional ? { optional: true } : {}),
   });
 }
@@ -1507,6 +1732,7 @@ export const CONSTRAINT_BUILDERS: Record<string, unknown> = {
   any,
   array,
   shape,
+  record,
   tuple,
   brand,
   eff,
@@ -1549,6 +1775,7 @@ export const CONSTRAINT_CHAIN_METHOD_NAMES: readonly string[] = [
   "length",
   "shift",
   "optional",
+  "readonly",
   "at",
 ];
 
@@ -1673,6 +1900,10 @@ export function collectBinders(
   }
   if (c.binder !== undefined && !out.has(c.binder)) out.set(c.binder, stripBinder(c));
   for (const f of Object.values(c.fields ?? {})) collectBinders(f.constraint, out, seen);
+  if (c.index) {
+    collectBinders(c.index.key, out, seen);
+    collectBinders(c.index.value, out, seen);
+  }
   if (c.element) collectBinders(c.element, out, seen);
   if (c.tuple) {
     for (const el of c.tuple.elements) collectBinders(el, out, seen);
@@ -1710,6 +1941,10 @@ export function collectUnboundRefs(
     }
     if (x.ref && !table.has(x.ref.name) && !out.includes(x.ref.name)) out.push(x.ref.name);
     for (const f of Object.values(x.fields ?? {})) walk(f.constraint);
+    if (x.index) {
+      walk(x.index.key);
+      walk(x.index.value);
+    }
     if (x.element) walk(x.element);
     if (x.tuple) {
       for (const el of x.tuple.elements) walk(el);
@@ -1851,6 +2086,9 @@ function instantiateConstraintScoped(
     }
     return c.isOptional ? optionalizePredOn(base, target) : base;
   }
+  if (c.index && !c.fields) {
+    return c.isOptional ? optionalizePredOn({ op: "true" }, target) : { op: "true" };
+  }
   // shape：展开为 and(字段 preds)。optional 字段不进硬 pred（缺省可接受）——
   // 与 constraintToEntryAbs 的 slot.optional 对齐，避免缺失可选字段误报。
   if (c.fields) {
@@ -1957,6 +2195,9 @@ function instantiateOnTermScoped(
       base = pFalse;
     }
     return c.isOptional ? optionalizePredOn(base, target) : base;
+  }
+  if (c.index && !c.fields) {
+    return c.isOptional ? optionalizePredOn({ op: "true" }, target) : { op: "true" };
   }
   // SELF 占位符替换（递归进 app 实参 / or / not 分支——同 instantiateConstraint）
   const subst = (p: Pred): Pred => substPredOn(p, target);
@@ -2073,6 +2314,11 @@ function constraintToEntryAbsOn(
   depth: number,
   binders: BinderTable,
 ): Abs {
+  if (isReadonlyFlag(c0)) {
+    throw new Error(
+      "nudo: .readonly() is only supported on shape fields (top-level/other positional constraints cannot carry readonly)",
+    );
+  }
   // ABS-01：ref 复用同树 bind 的域，锚在 binder 的稳定项上（跨槽归一：
   // 形参位 / 返回位的同一 binder 共享同一 term ⇒ dts 泛型投影可统一）
   if (c0.ref) {
@@ -2085,10 +2331,11 @@ function constraintToEntryAbsOn(
   const c = stripBinder(c0);
   // binder：本槽位的项重锚到 binder 的稳定项（同一别名跨槽共享域）
   const at = c0.binder !== undefined ? binderTerm(c0.binder) : t;
-  if (c.fields) {
+  if (c.fields || c.index) {
     // 槽表无原型：__proto__ 键不落原型 setter
-    const slots: Record<string, { value: Abs; optional?: boolean }> = Object.create(null);
-    for (const [key, field] of Object.entries(c.fields)) {
+    const slots: Record<string, { value: Abs; optional?: boolean; readonly?: boolean }> =
+      Object.create(null);
+    for (const [key, field] of Object.entries(c.fields ?? {})) {
       // lazy 字段预算耗尽 → 缺席槽（整键不发；不伪造 undefined 值槽）——
       // 与手写有限层模板同语义：缺席键读出 undefined，守卫递归干净剪枝
       if (field.constraint.lazy && depth <= 0) continue;
@@ -2098,9 +2345,21 @@ function constraintToEntryAbsOn(
         ...(field.optional || field.constraint.isOptional
           ? { optional: true }
           : {}),
+        ...(field.readonly === true ? { readonly: true } : {}),
       };
     }
-    const objAbs = abs({ k: "obj", slots }, at, undefined, "path");
+    const index = c.index
+      ? {
+          key: constraintOnTermAbs(c.index.key, getTerm(at, "key"), depth, binders),
+          value: constraintOnTermAbs(c.index.value, getTerm(at, "value"), depth, binders),
+        }
+      : undefined;
+    const objAbs = abs(
+      { k: "obj", slots, ...(index !== undefined ? { index } : {}) },
+      at,
+      undefined,
+      "path",
+    );
     return c.isOptional ? joinAbs(objAbs, undefinedArmAbs(t)) : objAbs;
   }
   // lazy（issue #120）：预算内解一层 ⇒ 内层的可选位语义随之而来
@@ -2216,6 +2475,11 @@ function constraintOnTermAbs(
   depth: number,
   binders: BinderTable,
 ): Abs {
+  if (isReadonlyFlag(c0)) {
+    throw new Error(
+      "nudo: .readonly() is only supported on shape fields (top-level/other positional constraints cannot carry readonly)",
+    );
+  }
   // ABS-01：ref 复用同树 bind 的域（锚在 binder 稳定项上）
   if (c0.ref) {
     const bound = resolveRef(c0, binders)!;
@@ -2261,10 +2525,11 @@ function constraintOnTermAbs(
     const inner = constraintOnTermAbs(c.eff.inner, termVar("x"), depth, binders);
     return abs({ k: "eff", eff: c.eff.kind, inner }, at, undefined, "path");
   }
-  if (c.fields) {
+  if (c.fields || c.index) {
     // 槽表无原型：__proto__ 键不落原型 setter
-    const slots: Record<string, { value: Abs; optional?: boolean }> = Object.create(null);
-    for (const [key, field] of Object.entries(c.fields)) {
+    const slots: Record<string, { value: Abs; optional?: boolean; readonly?: boolean }> =
+      Object.create(null);
+    for (const [key, field] of Object.entries(c.fields ?? {})) {
       // lazy 字段预算耗尽 → 缺席槽（同 constraintToEntryAbs）
       if (field.constraint.lazy && depth <= 0) continue;
       slots[key] = {
@@ -2272,9 +2537,21 @@ function constraintOnTermAbs(
         ...(field.optional || field.constraint.isOptional
           ? { optional: true }
           : {}),
+        ...(field.readonly === true ? { readonly: true } : {}),
       };
     }
-    return abs({ k: "obj", slots }, at, undefined, "path");
+    const index = c.index
+      ? {
+          key: constraintOnTermAbs(c.index.key, getTerm(at, "key"), depth, binders),
+          value: constraintOnTermAbs(c.index.value, getTerm(at, "value"), depth, binders),
+        }
+      : undefined;
+    return abs(
+      { k: "obj", slots, ...(index !== undefined ? { index } : {}) },
+      at,
+      undefined,
+      "path",
+    );
   }
   // union：成员析取
   if (c.members) {

@@ -375,7 +375,9 @@ type EncodedConstraint = {
   __nudoConstraint: true;
   prim?: string;
   preds?: EncodedPred[];
-  fields?: Record<string, { constraint: EncodedConstraint; optional?: boolean }>;
+  fields?: Record<string, { constraint: EncodedConstraint; optional?: boolean; readonly?: boolean }>;
+  index?: { key: EncodedConstraint; value: EncodedConstraint };
+  readonly?: boolean;
   element?: EncodedConstraint;
   int?: boolean;
   isOptional?: boolean;
@@ -539,16 +541,26 @@ export function encodeConstraint(c: NudoConstraint, codec: ConstraintCodec): Enc
   if (c.preds.length > 0) out.preds = c.preds.map(encodePred);
   if (c.fields) {
     // 字段表无原型：__proto__ 键不落原型 setter
-    const fields: Record<string, { constraint: EncodedConstraint; optional?: boolean }> =
-      Object.create(null);
+    const fields: Record<
+      string,
+      { constraint: EncodedConstraint; optional?: boolean; readonly?: boolean }
+    > = Object.create(null);
     for (const [k, f] of Object.entries(c.fields)) {
       fields[k] = {
         constraint: encodeConstraint(f.constraint, codec),
         ...(f.optional ? { optional: true } : {}),
+        ...(f.readonly ? { readonly: true } : {}),
       };
     }
     out.fields = fields;
   }
+  if (c.index) {
+    out.index = {
+      key: encodeConstraint(c.index.key, codec),
+      value: encodeConstraint(c.index.value, codec),
+    };
+  }
+  if (c.readonly === true) out.readonly = true;
   if (c.element !== undefined) out.element = encodeConstraint(c.element, codec);
   if (isIntFlag(c)) out.int = true;
   if (c.isOptional) out.isOptional = true;
@@ -608,10 +620,22 @@ function fillConstraint(
     for (const [k, f] of Object.entries(src.fields)) {
       const nested: MutableConstraint = { __nudoConstraint: true, preds: [] };
       fillConstraint(nested, f.constraint, built, nodeBase);
-      fields[k] = { constraint: nested, ...(f.optional ? { optional: true } : {}) };
+      fields[k] = {
+        constraint: nested,
+        ...(f.optional ? { optional: true } : {}),
+        ...(f.readonly ? { readonly: true } : {}),
+      };
     }
     dst.fields = fields;
   }
+  if (src.index !== undefined) {
+    const key: MutableConstraint = { __nudoConstraint: true, preds: [] };
+    fillConstraint(key, src.index.key, built, nodeBase);
+    const value: MutableConstraint = { __nudoConstraint: true, preds: [] };
+    fillConstraint(value, src.index.value, built, nodeBase);
+    dst.index = { key, value };
+  }
+  if (src.readonly === true) dst.readonly = true;
   if (src.element !== undefined) {
     const nested: MutableConstraint = { __nudoConstraint: true, preds: [] };
     fillConstraint(nested, src.element, built, nodeBase);
@@ -735,8 +759,11 @@ type CachedEffectiveContract = {
  *
  * v6（2026-12-21 · P1）：约束编码新增 `tuple` / `brand` / `eff` 三shape槽
  * （P1 契约首片）；旧表缺这些字段 ⇒ 命中会读回成缺义务的普通约束 ⇒ 整层 miss。
+ *
+ * v7（2026-12-21 · P1.2.1）：约束编码新增 `index`（record）与 `readonly`
+ * 字段修饰/节点标志 ⇒ 旧表必须整层 miss。
  */
-const IFACE_TABLE_VERSION = 6;
+const IFACE_TABLE_VERSION = 7;
 
 /** null = implicit 负缓存 */
 type ContractTableJson = {

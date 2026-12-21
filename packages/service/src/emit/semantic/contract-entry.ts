@@ -355,8 +355,8 @@ function constraintDisproved(actual: Abs, constraint: NudoConstraint): boolean {
     // union 契约：任一成员不被证否即不违约
     return !constraint.members.some((m) => !constraintDisproved(actual, m));
   }
-  if (constraint.fields) {
-    // shape 契约：非对象即证否；对象的字段细节不判。
+  if (constraint.fields || constraint.index) {
+    // shape / record 契约：非对象即证否；对象字段细节不判。
     //
     // union 实际值（BUG-121）：与上面 `prim` 分支的 sum 处理**对称** —— 任一
     // 成员可能是对象 ⇒ 不可判定（不证否）。缺这道判定时 identity 函数把

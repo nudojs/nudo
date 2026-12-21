@@ -2,7 +2,7 @@
  * 模块套件：dts 投影面（声明形态 × 可编译性 × 负控制）。
  */
 import { describe, it, expect } from "vitest";
-import { abs, num, objOf, type Abs, localNamedExports, str, v, formatAbs } from "@nudojs/core";
+import { andC, abs, constraintToEntryAbs, num, number, objOf, record, shape, string, type Abs, localNamedExports, str, v, formatAbs } from "@nudojs/core";
 import { dtsModuleSurface, projectFunctionDts, projectModuleDts, generateDts, type DtsContractFace } from "../dts-generator.ts";
 import { absToDtsTypeText as absToTSType, WELL_KNOWN_SYMBOLS } from "../dts-type.ts";
 import { WELL_KNOWN_SYMBOLS as CORE_WELL_KNOWN_SYMBOLS } from "@nudojs/core/internal";
@@ -2271,6 +2271,38 @@ describe("导出的函数值带自有成员（expando）", () => {
         'import { make, set } from "./lib";\nconst m: Map<string, number> = make();\nconst s: Set<number> = set();\nexport { m, s };\n',
       ),
     ).toEqual([]);
+  });
+
+  it("契约 record + readonly 投影为 index signature 与 readonly 字段", () => {
+    const source = `export function f(x) { return x; }\n`;
+    const result = analyzeFile("/test/record-readonly.js", source);
+    const fn = result.functions.find((f) => f.name === "f");
+    expect(fn).toBeDefined();
+    const arg = constraintToEntryAbs(
+      andC(
+        shape({ n: number().readonly(), opt: number().optional() }),
+        record(string(), number()),
+      ),
+      "x",
+    );
+    const surface = dtsModuleSurface(source);
+    const lines = projectFunctionDts(
+      fn!,
+      {
+        params: [{ name: "x", abs: arg }],
+        return: constraintToEntryAbs(number(), "return"),
+      },
+      surface,
+    ).lines;
+    const dts = lines.join("\n");
+    expect(dts).toContain("readonly n: number");
+    expect(dts).toContain("opt?: number");
+    expect(dts).toContain("[key: string]: number");
+    const check = tscNoEmit({
+      "lib.d.ts": lines.join("\n"),
+      "use.ts": `import { f } from "./lib.js";\nconst x = f({ n: 1 });\nexport { x };\n`,
+    });
+    expect(check.ok, check.stderr).toBe(true);
   });
 
   it("稀疏元组的 hole 在 dts 里是 undefined 位：不泄漏内部标记，与显式 undefined 同形", () => {

@@ -117,6 +117,7 @@ export function checkInjectedDomainEvidence(
   for (const { param, constraint } of enforcedContractParams(ei)) {
     if (
       constraint.fields ||
+      constraint.index ||
       constraint.element ||
       constraint.tuple ||
       constraint.brand ||

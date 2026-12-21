@@ -38,6 +38,8 @@
 | `restArgs` 签名（legacy skip / 无 case rest-args） | 参数按 rest 容器规则校验：rest 位必须位于末位、非可选且绑定 `array` Abs；对收集后的实参数组逐元素校验（空参数列表通过）。`arr` 元素域为受支持域时生成可执行校验器；元素域为 `unknown` / 非声明 `any` 等不支持形状、或 rest 绑定畸形（非 `array` / 非末位 / 可选）时显式诊断并 fail-closed |
 | 返回校验 | 由 `includeReturn` 控制（默认开启；CLI `--include-return on\|off`） |
 
+**契约层 P1.2.1 接入（2026-12-21）**：`record(string()\|number(), V)` 降为 `obj.index`（key 仅接受裸 primitive `string`/`number`；有限字面量键合集展开为普通 `shape`）；`shape({ k: C.readonly() })` 把 `readonly` 放入 `slot.readonly`，运行时三面校验器忽略该显示元数据（仍然校验值域）。`record` 非 primitive/非法 key 在构建期显式报错 fail-closed；`shape + record` 通过 `andC`/`and(...)` 合并，同键冲突或 readonly 不一致由构造/合取期拒绝。dts 对可选字段 + index signature 采用“声明槽对象 ∩ index 对象”发射，避免 TS2411 让合法声明不可编译。
+
 ### 不支持（显式 error 诊断 + 该 entry fail-closed）
 
 `unknown` / 非声明 `any`、未列入支持集合的 `brand`（用户/局部类实例如 `Counter`、带泛型实参的名字如 `Map<string, number>`、`ctor` 构造器形 brand、未知品牌名）、对象 `view` / `internal` / `symbolKey` 槽、对象 `index` 的非 primitive `string`/`number` key 形状（如 `unknown`/`any`/`symbol`/对象/字面量 key）、未列入支持集合的 `eff` 种类、环或深度 > 64、`hof` 签名、畸形 rest 绑定（非 `array` / 非末位 / 可选 rest）、畸形字面量、空 entry 名。

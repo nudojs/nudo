@@ -168,7 +168,7 @@ function argFormOf(a: Abs): ArgForm {
 type MemberForm = "shape" | "array" | "scalar" | "eff" | "any";
 
 function memberFormOf(m: NudoConstraint): MemberForm {
-  if (m.fields || m.brand) return "shape";
+  if (m.fields || m.index || m.brand) return "shape";
   if (m.element || m.tuple) return "array";
   if (m.eff) return "eff";
   if (m.prim !== undefined || m.preds.length > 0) return "scalar";
@@ -961,7 +961,7 @@ export function checkShapeAgainstAbs(
   // Bug 439：`lazy(() => shape(...))` 的结构信息在 thunk 里 ⇒ 先 deref
   // （包装自身 `fields` 为空 ⇒ 不 deref 就被下面的 `!constraint.fields` 丢掉）
   const c = derefDeep(constraint);
-  if (!c.fields) return false;
+  if (!c.fields && !c.index) return false;
   // Bug 17：契约级可选位（`shape(...).optional()`）明确允许 `undefined`
   // ⇒ dts 写 `x?`、guard 接受 undefined、check 签名写 `{…} | undefined`。
   // `undefined` 的 Abs 是「unknown 形状 + lit term」，会被下面 1021 的
@@ -1012,7 +1012,8 @@ export function checkShapeAgainstAbs(
     return false;
   }
 
-  for (const [key, field] of Object.entries(c.fields) as Array<
+  const failedFieldKeys = new Set<string>();
+  for (const [key, field] of Object.entries(c.fields ?? {}) as Array<
     [string, NudoField]
   >) {
     const slot = getSlot(slots, key);
@@ -1056,12 +1057,44 @@ export function checkShapeAgainstAbs(
         ? nonUndefinedAbsValues(fieldValue)
         : [fieldValue];
     for (const v of fieldValues) {
+      const before = out.length;
       checkFieldConstraint(
         ctx,
         displayName,
         paramName,
         field.constraint,
         v,
+        fieldPath,
+        loc,
+      );
+      if (out.length > before) failedFieldKeys.add(key);
+    }
+  }
+  if (c.index) {
+    const actualIndex = value.shape.k === "obj" ? value.shape.index : undefined;
+    if (actualIndex !== undefined) {
+      checkFieldConstraint(
+        ctx,
+        displayName,
+        paramName,
+        c.index.value,
+        actualIndex.value,
+        `${path}[*]`,
+        loc,
+      );
+    }
+    for (const [key, slot] of Object.entries(slots) as Array<
+      [string, { value: Abs; optional?: boolean; internal?: boolean; symbolKey?: boolean }]
+    >) {
+      if (slot.internal === true || slot.symbolKey === true) continue;
+      if (failedFieldKeys.has(key)) continue;
+      const fieldPath = path === paramName ? `${paramName}.${key}` : `${path}.${key}`;
+      checkFieldConstraint(
+        ctx,
+        displayName,
+        paramName,
+        c.index.value,
+        slot.value,
         fieldPath,
         loc,
       );
@@ -1282,8 +1315,8 @@ export function checkFieldConstraint(
     }
   }
 
-  // 嵌套 shape
-  if (c.fields) {
+  // 嵌套 shape / record
+  if (c.fields || c.index) {
     checkShapeAgainstAbs(ctx, displayName, paramName, c, fieldAbs, fieldPath, loc);
   }
 
@@ -1432,6 +1465,7 @@ export function checkShapeReqs(
     const c = derefDeep(entry.constraint);
     if (
       !c.fields &&
+      !c.index &&
       !c.element &&
       !c.tuple &&
       !c.brand &&
@@ -1484,8 +1518,8 @@ export function checkShapeReqs(
       continue;
     }
     // 裸 prim 已由 checkReqs 的 typeof pred 覆盖；此处只处理 shape/array/int
-    // shape 字段
-    if (c.fields) {
+    // shape 字段 / record 索引
+    if (c.fields || c.index) {
       if (checkShapeAgainstAbs(ctx, displayName, paramName, c, arg, paramName, loc)) {
         notObject.add(idx);
       }
@@ -1586,7 +1620,7 @@ function checkUnionMembers(
   // `any()` 成员：接受一切 ⇒ union 无结构义务
   if (members.some((m) => memberFormOf(m) === "any")) return;
   const structural = members.filter(
-    (m) => m.fields || m.element || m.tuple || m.brand || m.eff,
+    (m) => m.fields || m.index || m.element || m.tuple || m.brand || m.eff,
   );
   if (structural.length === 0) return;
   const form = argFormOf(arg);
@@ -1641,7 +1675,7 @@ function checkUnionMembers(
 function unionMemberMayAcceptNumber(m: NudoConstraint): boolean {
   if (m.lazy) return true; // 判不准 ⇒ 放行（不猜）
   if (m.members) return m.members.some(unionMemberMayAcceptNumber);
-  if (m.fields || m.element || m.fn) return false;
+  if (m.fields || m.index || m.element || m.fn) return false;
   if (isIntFlag(m)) return false;
   if (m.prim === "number") return true;
   if (m.prim !== undefined) return false;
