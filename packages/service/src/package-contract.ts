@@ -14,6 +14,13 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { createHash } from "node:crypto";
+import { createRequire } from "node:module";
+import { pathToFileURL, fileURLToPath } from "node:url";
+import {
+  MessageChannel,
+  Worker,
+  receiveMessageOnPort,
+} from "node:worker_threads";
 import { parse } from "@nudojs/parser";
 import {
   CONSTRAINT_BUILDERS,
@@ -54,11 +61,18 @@ import {
   parseCjsAssignmentTarget,
   rewriteTrustedPackageContractSource,
 } from "./package-contract-rewrite.ts";
+import {
+  decodePackageContractGraph,
+  encodePackageContractGraph,
+  type PackageContractGraph,
+} from "./package-contract-transfer.ts";
 
 export const PACKAGE_CONTRACT_MAX_MODULES = 64;
 export const PACKAGE_CONTRACT_MAX_SOURCE_CHARS = 256 * 1024;
 export const PACKAGE_CONTRACT_MAX_STEPS = 200_000;
 export const PACKAGE_CONTRACT_MAX_CALL_DEPTH = 64;
+export const PACKAGE_CONTRACT_WORKER_TIMEOUT_MS = 10_000;
+export const PACKAGE_CONTRACT_WORKER_MAX_OLD_MB = 512;
 
 function envPositiveInt(name: string, fallback: number): number {
   const raw = process.env[name];
@@ -1398,6 +1412,241 @@ function executeTrustedContractRuntime(
   }
 }
 
+export type PackageContractWorkerTaskResult =
+  | {
+      ok: true;
+      path: string;
+      fingerprint: string;
+      files: FileGlass[];
+      graph: PackageContractGraph;
+    }
+  | {
+      ok: false;
+      path: string;
+      message: string;
+      fingerprint?: string;
+      files?: FileGlass[];
+    };
+
+/**
+ * Executed inside the worker thread: run the shared trusted JS runtime, then
+ * encode exports as a plain graph (including cyclic lazy thunks).
+ */
+export function executeTrustedPackageContractWorkerTask(
+  contractPath: string,
+  pkgRoot: string,
+): PackageContractWorkerTaskResult {
+  const loaded = executeTrustedContractRuntime(contractPath, pkgRoot);
+  if (!loaded.ok) {
+    return {
+      ok: false,
+      path: contractPath,
+      message: loaded.message,
+      fingerprint: loaded.fingerprint,
+      ...(loaded.files !== undefined ? { files: loaded.files } : {}),
+    };
+  }
+  try {
+    const graph = encodePackageContractGraph(loaded.exports);
+    return {
+      ok: true,
+      path: contractPath,
+      fingerprint: loaded.fingerprint,
+      files: loaded.files,
+      graph,
+    };
+  } catch (e) {
+    const message = `package contract exports could not be serialized: ${e instanceof Error ? e.message : String(e)}`;
+    return {
+      ok: false,
+      path: contractPath,
+      message,
+      fingerprint: hashText(`trusted-encode|${message}`),
+      files: loaded.files,
+    };
+  }
+}
+
+function parseWorkerFileList(raw: unknown): FileGlass[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: FileGlass[] = [];
+  for (const item of raw) {
+    if (item === null || typeof item !== "object") return undefined;
+    const rec = item as Record<string, unknown>;
+    if (
+      typeof rec.path !== "string" ||
+      typeof rec.mtimeMs !== "number" ||
+      typeof rec.size !== "number"
+    ) {
+      return undefined;
+    }
+    out.push({ path: rec.path, mtimeMs: rec.mtimeMs, size: rec.size });
+  }
+  return out;
+}
+
+function decodeWorkerResponse(msg: unknown, contractPath: string): LoadedContract {
+  if (msg === null || typeof msg !== "object") {
+    const message = "trusted package contract worker returned an invalid response";
+    return { ok: false, path: contractPath, message, fingerprint: hashText(message) };
+  }
+  const rec = msg as Record<string, unknown>;
+  if (rec.ok === false) {
+    const message =
+      typeof rec.message === "string"
+        ? rec.message
+        : "trusted package contract worker failed without a message";
+    const files = parseWorkerFileList(rec.files);
+    const fingerprint =
+      typeof rec.fingerprint === "string" ? rec.fingerprint : hashText(message);
+    return {
+      ok: false,
+      path: contractPath,
+      message,
+      fingerprint,
+      ...(files !== undefined ? { files } : {}),
+    };
+  }
+  if (rec.ok !== true) {
+    const message = "trusted package contract worker returned an invalid response";
+    return { ok: false, path: contractPath, message, fingerprint: hashText(message) };
+  }
+  const files = parseWorkerFileList(rec.files);
+  if (typeof rec.fingerprint !== "string" || files === undefined) {
+    const message = "trusted package contract worker response is missing metadata";
+    return { ok: false, path: contractPath, message, fingerprint: hashText(message) };
+  }
+  try {
+    const exports = decodePackageContractGraph(rec.graph);
+    return {
+      ok: true,
+      path: contractPath,
+      exports,
+      fingerprint: rec.fingerprint,
+      files,
+    };
+  } catch (e) {
+    const message = `trusted package contract worker graph is invalid: ${e instanceof Error ? e.message : String(e)}`;
+    return { ok: false, path: contractPath, message, fingerprint: hashText(message) };
+  }
+}
+
+let resolvedTsxLoader: string | undefined;
+
+function sourceTsxLoaderSpecifier(): string {
+  if (resolvedTsxLoader !== undefined) return resolvedTsxLoader;
+  try {
+    const req = createRequire(import.meta.url);
+    resolvedTsxLoader = pathToFileURL(req.resolve("tsx")).href;
+  } catch {
+    resolvedTsxLoader = "tsx";
+  }
+  return resolvedTsxLoader;
+}
+
+function resolveTrustedWorkerEntry(): { url: URL; isTsSource: boolean } | undefined {
+  const isTsSource = new URL(import.meta.url).pathname.endsWith(".ts");
+  const candidates: URL[] = [
+    new URL(
+      isTsSource ? "./package-contract-worker.ts" : "./package-contract-worker.js",
+      import.meta.url,
+    ),
+  ];
+  if (!isTsSource) {
+    try {
+      const req = createRequire(import.meta.url);
+      const serviceEntry = req.resolve("@nudojs/service");
+      const sibling = join(dirname(serviceEntry), "package-contract-worker.js");
+      const siblingUrl = pathToFileURL(sibling);
+      if (!candidates.some((c) => c.href === siblingUrl.href)) candidates.push(siblingUrl);
+    } catch {
+      // Fall through to the sibling candidate only.
+    }
+  }
+  for (const url of candidates) {
+    try {
+      if (existsSync(fileURLToPath(url))) return { url, isTsSource };
+    } catch {
+      // Try the next candidate.
+    }
+  }
+  return undefined;
+}
+
+function executeTrustedContractRuntimeIsolated(
+  contractPath: string,
+  pkgRoot: string,
+): LoadedContract {
+  const timeoutMs = Math.max(
+    1,
+    envPositiveInt("NUDO_PACKAGE_CONTRACT_WORKER_TIMEOUT_MS", PACKAGE_CONTRACT_WORKER_TIMEOUT_MS),
+  );
+  const maxOldMb = envPositiveInt(
+    "NUDO_PACKAGE_CONTRACT_WORKER_MAX_OLD_MB",
+    PACKAGE_CONTRACT_WORKER_MAX_OLD_MB,
+  );
+  const workerEntry = resolveTrustedWorkerEntry();
+  if (workerEntry === undefined) {
+    const message = "trusted package contract worker entry is not available";
+    return { ok: false, path: contractPath, message, fingerprint: hashText(message) };
+  }
+  const { url: workerUrl, isTsSource } = workerEntry;
+  const inheritedExecArgv = isTsSource
+    ? ["--import", sourceTsxLoaderSpecifier()]
+    : process.execArgv.filter((arg) => !arg.startsWith("--input-type"));
+  const stateBuffer = new SharedArrayBuffer(4);
+  const state = new Int32Array(stateBuffer);
+  const { port1, port2 } = new MessageChannel();
+  let worker: Worker;
+  try {
+    worker = new Worker(workerUrl, {
+      workerData: { contractPath, pkgRoot, state: stateBuffer, port: port2 },
+      transferList: [port2],
+      execArgv: inheritedExecArgv,
+      ...(maxOldMb > 0
+        ? { resourceLimits: { maxOldGenerationSizeMb: maxOldMb } }
+        : {}),
+    });
+  } catch (e) {
+    port1.close();
+    port2.close();
+    const message = `trusted package contract worker could not start: ${e instanceof Error ? e.message : String(e)}`;
+    return { ok: false, path: contractPath, message, fingerprint: hashText(message) };
+  }
+  // Worker failures before the state notification are surfaced by the timeout
+  // below; keep an error listener so Node does not throw an unhandled 'error'.
+  worker.on("error", () => {});
+
+  let waitStatus: "ok" | "not-equal" | "timed-out";
+  try {
+    waitStatus = Atomics.wait(state, 0, 0, timeoutMs);
+  } catch (e) {
+    void worker.terminate();
+    worker.unref();
+    port1.close();
+    const message = `trusted package contract worker wait failed: ${e instanceof Error ? e.message : String(e)}`;
+    return { ok: false, path: contractPath, message, fingerprint: hashText(message) };
+  }
+  if (waitStatus === "timed-out") {
+    void worker.terminate();
+    worker.unref();
+    port1.close();
+    const message = `trusted package contract worker timed out after ${timeoutMs}ms`;
+    return { ok: false, path: contractPath, message, fingerprint: hashText(message) };
+  }
+  const received = receiveMessageOnPort(port1);
+  port1.close();
+  // The response is already received; terminate the worker so timers/promises
+  // started by trusted JS cannot linger past the contract load.
+  void worker.terminate();
+  worker.unref();
+  if (received === undefined) {
+    const message = "trusted package contract worker produced no result";
+    return { ok: false, path: contractPath, message, fingerprint: hashText(message) };
+  }
+  return decodeWorkerResponse(received.message, contractPath);
+}
+
 function loadContractRuntime(
   contractPath: string,
   pkgRoot: string,
@@ -1421,7 +1670,7 @@ function loadContractRuntime(
         fingerprint: hashText(`trusted-restricted|${restricted.fingerprint}`),
       };
     } else {
-      const trustedResult = executeTrustedContractRuntime(contractPath, pkgRoot);
+      const trustedResult = executeTrustedContractRuntimeIsolated(contractPath, pkgRoot);
       result = trustedResult.ok
         ? trustedResult
         : {

@@ -28,11 +28,14 @@ describe("export 路径 / IO 错误面", () => {
     expect(r.stderr).not.toMatch(/\bError:/);
   });
 
-  it("non-target input (.nudo.js sidecar) → nudo:path-not-target face, exit 1", () => {
+  it("non-target input (.nudo.js sidecar with --format guard) → nudo:path-not-target face, exit 1", () => {
     const dir = mkdtempSync(join(tmpdir(), "nudo-export-nt-"));
     const sidecar = join(dir, "scale.nudo.js");
     writeFileSync(sidecar, `export {};\n`, "utf-8");
-    const r = runCli(["export", sidecar]);
+    // `export --format dts` accepts explicit package contract modules as
+    // projection inputs (tested in export-package-contract-dts.e2e); analysis
+    // projection formats must still reject sidecars as non-target inputs.
+    const r = runCli(["export", sidecar, "--format", "guard"]);
     expect(r.status).toBe(1);
     expect(r.stderr).toContain("Not an analysis target");
     expect(r.stderr).toContain("fix:");

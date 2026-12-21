@@ -1,7 +1,7 @@
 # 包级契约协议（`*.nudo.js`）— 规范
 
-> 状态：P0 规范（2026-12-21，依据 [ADR 0002](./adr-0002-contract-first-package-ecosystem.md)）；P2.0 首批实现（manifest 解析优先级/校验 + 受限运行时 + 模块图/check 消费 + 缓存指纹）；P2.1 显式消费者 trust allowlist（`nudo.packageContractTrust` opt-in 可信 JS 路径）已落地；P2.2 包契约→`.d.ts` 单向投影（`nudo export --format dts <file.nudo.js>`）已落地；P2.3 包治理（确定性 API hash、`nudo.contractApiHashes` 版本校验、保守 API diff、包契约健康检查 CLI/API）已落地；P2.4 导出级 `.deprecated(reason?)` 标记、P2.5 `nudo check` 调用点弃用告警、P2.6 Ed25519 包契约签名/消费者 key pin、P2.7 escape marker `deprecated` 字段与 P2.8 CommonJS 静态导出/可信具名 re-export 改写已落地。
-> 当前仍未实现：worker/沙箱隔离（对象/类袋与构造器 dts 投影仍待 `ctorSig` 决策）。`node_modules` 未声明侧车仍永不 ambient 加载；TS 输入 `export --format dts` 仍走 `tsc` 过渡权威。
+> 状态：P0 规范（2026-12-21，依据 [ADR 0002](./adr-0002-contract-first-package-ecosystem.md)）；P2.0 首批实现（manifest 解析优先级/校验 + 受限运行时 + 模块图/check 消费 + 缓存指纹）；P2.1 显式消费者 trust allowlist（`nudo.packageContractTrust` opt-in 可信 JS 路径）已落地；P2.2 包契约→`.d.ts` 单向投影（`nudo export --format dts <file.nudo.js>`）已落地；P2.3 包治理（确定性 API hash、`nudo.contractApiHashes` 版本校验、保守 API diff、包契约健康检查 CLI/API）已落地；P2.4 导出级 `.deprecated(reason?)` 标记、P2.5 `nudo check` 调用点弃用告警、P2.6 Ed25519 包契约签名/消费者 key pin、P2.7 escape marker `deprecated` 字段、P2.8 CommonJS 静态导出/可信具名 re-export 改写与 P2.9 可信 JS worker 执行隔离已落地。
+> 当前仍未实现：OS 权限/安全沙箱（对象/类袋与构造器 dts 投影仍待 `ctorSig` 决策）。`node_modules` 未声明侧车仍永不 ambient 加载；TS 输入 `export --format dts` 仍走 `tsc` 过渡权威。
 > 真源：[ADR 0002](./adr-0002-contract-first-package-ecosystem.md)、[cli-semantics.md](./cli-semantics.md)、[refine-derivation.md](./refine-derivation.md)。
 
 ## 1. 目标
@@ -124,7 +124,7 @@ export default fn({ id: string() }, shape({ name: string() }));
 - 只注入 `@nudojs/core` 契约构建器和相对 `.nudo.js` 契约模块；
 - 不暴露 `process`、`require`、`module`、`fs`、网络、定时器、环境变量、任意 `globalThis` 宿主对象；
 - 限制模块数、源码体积、执行时间/内存；超限 fail-closed；
-- 契约模块中的副作用不得影响宿主进程；加载器需隔离/沙箱化执行；
+- 契约模块中的副作用不得影响宿主进程；默认受限解释器无宿主能力，可信回退经独立 worker 隔离堆/超时（P2.9，非安全沙箱）；
 - 源码本地侧车仍是可信本地 JS，保持现有执行路径；
 - 如包需要更丰富 JS，必须显式 opt-in trust/allowlist（P2 决定配置形态），不得改变默认受限策略。
 
@@ -159,11 +159,12 @@ export default fn({ id: string() }, shape({ name: string() }));
 
 - 从调用方/依赖路径向上找最近的含 `nudo` 键的 `package.json`（跳过 `node_modules` 内部目录；依赖包**不能**通过自己的 `package.json` 自授信）；配置形状非法、`keys` 为空/非法/非 Ed25519 公钥均按空 trust 策略处理（fail-closed 到受限运行时，不静默放宽）。
 - 匹配包名（精确名或简单 `*` 通配）；默认只跑 §5 的受限 AST 声明子集。
-- 显式信任后，先尝试受限运行时；仅当受限子集无法表达该契约时才回退到既有完整 sidecar JS 执行路径（`execNudoModule`），并保留模块数/源码体积预算与包根相对 `.nudo.js`/`.nudo.mjs` 边界。信任模式仍可能调用宿主 JS，只能用于已审查的包。
+- 显式信任后，先尝试受限运行时；仅当受限子集无法表达该契约时才回退到完整 sidecar JS 执行路径（`execNudoModule`），并保留模块数/源码体积预算与包根相对 `.nudo.js`/`.nudo.mjs` 边界。信任模式仍可能调用宿主 JS，只能用于已审查的包。
+- **worker 执行隔离（P2.9）**：可信 JS 回退在独立 `worker_threads` worker 中执行（仅受限运行时失败后启动；成功结果按文件指纹缓存）；worker 内执行同一 `execNudoModule` + 静态 CJS/re-export 改写，导出约束通过 plain graph 经 `SharedArrayBuffer` + `MessagePort` 同步回传主线程——保留共享身份、循环 `lazy()` thunk 与 `int`/`readonly` 归一化，重建为主机 plain `NudoConstraint`；函数/非法值导出 fail-closed。worker 受 `NUDO_PACKAGE_CONTRACT_WORKER_TIMEOUT_MS`（默认 10000ms，超时强制 terminate）与 `NUDO_PACKAGE_CONTRACT_WORKER_MAX_OLD_MB`（默认 512，0 不设）约束；回传后强制终止，避免定时器/异步任务残留。**该隔离不是安全沙箱**：worker 仍有 Node 宿主进程权限（环境变量/文件系统/网络等未剥离），只隔离堆/事件循环并提供有界执行；受信任包仍需审查与固定公钥。
 - **签名强制**：`keys` 存在时，受信任包的每次契约加载（在受限/可信两种运行时执行**之前**）都必须有 `package.json#nudo.contractSignatures[subpath]` 且由 `keys` 中对应 `keyId` 的 Ed25519 公钥验证通过；缺失签名、未知 keyId、载荷/闭包文件被篡改一律 fail-closed 为 `nudo:contract-signature`。签名载荷绑定静态相对 `.nudo.js`/`.nudo.mjs` 闭包；受信任 JS 通过宿主 API 动态读取的非契约代码不在闭包覆盖内（信任本身仍需人工审查）。
 - 推荐发布流程：先 `nudo contract --api-hash <file>` 更新 `nudo.contractApiHashes[subpath]`，再 `nudo contract --sign <file> --key-id <id> --key <private.pem>` 把打印声明并入 `nudo.contractSignatures`；以后契约或 apiHash 变化都必须重新签名。显式本地文件加载 API（`loadPackageContractFile` / `export --format dts` / `--health`）不读取消费者 trust 配置，不强制 key pin。
 - 信任 allowlist/key pin 状态进入包契约指纹与缓存键（`keySet.fingerprint`）；配置变化会使相关 `generalize`/check 缓存失效。
-- 当前仍没有 worker/沙箱隔离；签名只证明“与已固定公钥匹配的契约源”，不消除信任模式宿主 JS 权限风险。
+- 当前无 OS 权限/沙箱隔离；签名只证明“与已固定公钥匹配的契约源”，worker 仅隔离堆/超时，不消除信任模式宿主 JS 权限风险。
 
 ### 5.2 缓存与失效
 
@@ -202,7 +203,7 @@ export default fn({ id: string() }, shape({ name: string() }));
 - 具体诊断码在实现时统一登记到 core `DIAG` 并同步诊断术语表；本文不预先冻结未实现的码名。
 - 必须覆盖的错误类别：manifest 无效/路径越界、契约文件缺失、导出名不匹配、契约加载失败/循环、版本不匹配、签名缺失/未知 key/篡改、受限运行时越权/超预算、缓存失效。
 - 对未声明契约的旧包：走 legacy harvest/观测并给出可操作提示，不假装存在包契约。
-- **仍待实现**：worker/沙箱隔离。
+- **仍待实现**：OS 权限/安全沙箱。
 
 ## 8. 迁移与实施边界
 
@@ -210,7 +211,7 @@ export default fn({ id: string() }, shape({ name: string() }));
   - 未在 manifest/`exports.nudo` 声明的 `node_modules/**/*.nudo.js` 仍不加载；
   - 显式声明且通过受限运行时校验的包契约可加载；
   - 加载失败/越权/缺失/非法 manifest fail-closed（`nudo:contract-load`）；
-  - `nudo.contractApiHashes` 版本不匹配 fail-closed（`nudo:contract-version-mismatch`）；worker 隔离仍属后续 P2 切片，签名/key pin 见 §5.1 与 §8.6。
+  - `nudo.contractApiHashes` 版本不匹配 fail-closed（`nudo:contract-version-mismatch`）；worker 执行隔离已落地（§8.9，非安全沙箱），签名/key pin 见 §5.1 与 §8.6。
 - P1 先补齐契约表达力（`NudoConstraint`/builder 与 `Shape`/Abs 的覆盖差），否则包契约无法表达完整公共 API（P1.2.0–P1.2.4 已落地）。
 - P0 文档同步：修正 re-export/default/CJS 绑定规则冲突，移除旧“类型级编程 non-goal”口径，明确目标与当前过渡状态。
 
@@ -220,7 +221,7 @@ export default fn({ id: string() }, shape({ name: string() }));
 - **受限运行时**：`packages/service/src/package-contract.ts` 用 AST 树解释器执行包契约模块，**不在宿主全局域 `new Function`**。允许：`@nudojs/core` 构建器 named/namespace import、包内相对 `.nudo.js` import、常量/对象/数组/模板/纯算术与比较、箭头/函数 helper、`if`/块/`return`、对象 bag、named/default/alias/re-export/`export *`、顶层 CommonJS 静态导出（`exports.foo = …` / `module.exports.foo = …` / `module.exports = { foo: … }` / `module.exports = <expr>`）、构建器链方法；拒绝：任意宿主标识符（`process`/`require`/`globalThis`/`eval`/`Function` 等）、非白名单 import、`constructor`/`__proto__` 成员访问、越出包根的相对 import、环、循环/`try`/class/async 等未建模语法。预算：64 模块 / 256 KiB 累计源码 / 200k 步 / 64 调用深度（`NUDO_PACKAGE_CONTRACT_MAX_*` 可调）。加载时强制展开 `lazy()` 树，避免坏 thunk 延后泄漏成普通 warning。
 - **模块图与 check 消费**：`abs-modules-graph.ts` 对裸依赖优先加载 manifest 声明契约（契约导出转 Abs 模块面），失败时不执行包 JS/不回退 harvest；core 的 `effectiveContract` 通过 host `loadModule.packageContract` 能力消费包契约绑定（`export*`/默认/类方法/default-import 本地名桥接），包契约形参按声明顺序位置映射（不要求实现 minified 形参同名）；本地 `*.nudo.js` 侧车通道不变。
 - **缓存与指纹**：契约运行缓存按文件 `mtimeMs+size` 校验；依赖指纹 `loadModuleDepsFingerprint` 纳入 `packageContract.fingerprintForSpec`（manifest 内容 + 契约闭包内容哈希），`generalize`/check memo 键随包契约指纹失效。
-- **仍受限**：默认只执行上述声明子集；P2.1 已加入 `nudo.packageContractTrust` 显式 opt-in 可信 JS 回退路径（§5.1），P2.6 加入 Ed25519 签名/key pin，但仍无 worker 隔离。`files` 校验采用基础路径/通配匹配；API diff/API hash/版本不匹配校验与包健康检查已由 P2.3 落地（§7），导出级 deprecation 标记传播由 P2.4 落地、`nudo check` 调用点弃用告警由 P2.5 落地（§8.4/§8.5）。未声明 `node_modules/**/*.nudo.js` 保持不加载。
+- **仍受限**：默认只执行上述声明子集；P2.1 已加入 `nudo.packageContractTrust` 显式 opt-in 可信 JS 回退路径（§5.1），P2.6 加入 Ed25519 签名/key pin，P2.9 加入 worker 执行隔离（非安全沙箱）。`files` 校验采用基础路径/通配匹配；API diff/API hash/版本不匹配校验与包健康检查已由 P2.3 落地（§7），导出级 deprecation 标记传播由 P2.4 落地、`nudo check` 调用点弃用告警由 P2.5 落地（§8.4/§8.5）。未声明 `node_modules/**/*.nudo.js` 保持不加载。
 
 ## 8.2 当前实现（P2.2，2026-12-21）
 
@@ -267,6 +268,12 @@ export default fn({ id: string() }, shape({ name: string() }));
 - **可信 JS 回退**：`rewriteTrustedPackageContractSource` 在执行前把静态 CJS 导出改为本地临时 `const` + 别名导出（不泄漏内部名），并同样预处理相对 `.nudo.js` 依赖；指纹仍按原始文件内容计算。具名 `export { … } from` 同样改写为 `import` + 别名导出；`export *`/`export * as` 在可信回退显式拒绝为 `nudo:contract-load`（受限运行时仍支持），避免静默缺导出。
 - **投影与治理**：CJS 导出解析后进入同一 `exports` 表，因此 `nudo check`、包契约 → `.d.ts` 单向投影、API hash/diff/健康检查、deprecation/调用点告警与签名路径无需分支。解析/改写错误统一为 `nudo:contract-load`。
 - **发布边界**：本地源码同名侧车继续按 [refine-derivation.md](./refine-derivation.md)（re-export/barrel 不绑定，CJS 静态导出参与绑定）；依赖包契约核心以公共入口导出名为准，允许相对 `.nudo.js` 复用与静态命名重导出；需可信 JS 回退时避免 `export *`，改用显式具名重导出或显式 `import` + 别名导出。
+
+## 8.9 当前实现（P2.9，2026-12-23）
+
+- **worker 隔离**：`packages/service/src/package-contract.ts` 的 `executeTrustedContractRuntimeIsolated` 在受限运行时失败后创建独立 `worker_threads` worker；`package-contract-worker.ts` 执行 `executeTrustedPackageContractWorkerTask`（同一 `executeTrustedContractRuntime` + CJS/re-export 改写 + `validateContractExports`）并通过 `MessageChannel`/`SharedArrayBuffer` 回传 plain graph。主线程 `Atomics.wait` 有界等待（`NUDO_PACKAGE_CONTRACT_WORKER_TIMEOUT_MS`，默认 10000ms）后 `receiveMessageOnPort` 解码，并强制 `worker.terminate()` 清理定时器/异步残留；旧生代内存上限 `NUDO_PACKAGE_CONTRACT_WORKER_MAX_OLD_MB`（默认 512，0 不设）。worker 启动失败/超时/异常响应均 fail-closed 为 `nudo:contract-load`（不退回主线程执行）。
+- **图编解码**：`packages/service/src/package-contract-transfer.ts`（`nudo-package-contract-graph-v1`）将约束（经 core 归一化剥除链式方法与 `int`/`readonly` WeakSet 标志）、plain 对象/数组、BigInt/特殊数值与循环 `lazy()` thunk 编成带节点引用的 plain graph；thunk 目标在 worker 内展开发现并在主机重建为普通 thunk 函数，保留 `derefConstraint` memo 身份；函数/符号/非 plain 对象/访问器属性/超大图 fail-closed。受限运行时路径不变，仅可信回退启动 worker。
+- **边界**：worker 隔离解决堆/事件循环污染、异步残留与失控 JS 超时；Node worker 仍拥有宿主进程权限，**不是安全沙箱**；OS 权限沙箱仍待后续。`package.json` 构建脚本已加入 `src/package-contract-worker.ts` 入口。
 
 ## 9. 示例：消费者视角
 

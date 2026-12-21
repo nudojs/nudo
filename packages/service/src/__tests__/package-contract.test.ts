@@ -5,7 +5,13 @@
 import { describe, it, expect } from "vitest";
 import { join } from "node:path";
 import { writeFileSync } from "node:fs";
-import { checkSource, pTrue, type CheckReport } from "@nudojs/core";
+import {
+  checkSource,
+  derefConstraint,
+  isNudoConstraint,
+  pTrue,
+  type CheckReport,
+} from "@nudojs/core";
 import { loadModuleDepsFingerprint } from "@nudojs/core/internal";
 import { defaultLoadModule } from "../load-module.ts";
 import { resolveNpmNudo, resolveNpmNudoDetailed } from "../evaluator/resolve-npm.ts";
@@ -686,6 +692,114 @@ export const f = fn({ x: number().gt(limit) }, number());
       setConsumerConfig(dir, { packageContractTrust: ["tiny-lib"] });
       const trusted = resolvePackageContractForFile(join(pkgDir, "index.js"), "f");
       expect(trusted.kind, `trusted ${label}`).toBe("error");
+    }
+  });
+});
+
+describe("package contract trusted worker isolation", () => {
+  function setConsumerConfig(dir: string, nudo: unknown): void {
+    writeFileSync(
+      join(dir, "package.json"),
+      JSON.stringify({ name: "app", type: "module", private: true, nudo }),
+      "utf-8",
+    );
+  }
+
+  it("runs trusted JS in an isolated worker without leaking globals into the host process", () => {
+    const { dir, pkgDir } = packageFixture(
+      { nudo: { contracts: { ".": "./index.nudo.js" } } },
+      {
+        "index.js": "export function f(x) { return x; }\n",
+        "index.nudo.js": `import { fn, number } from "@nudojs/core";
+const limit = Math.max(1, 2);
+globalThis.__nudoWorkerLeak = "leaked";
+module.exports = { f: fn({ x: number().gt(limit) }, number()) };
+`,
+      },
+    );
+    const host = globalThis as Record<string, unknown>;
+    delete host.__nudoWorkerLeak;
+    setConsumerConfig(dir, { packageContractTrust: ["tiny-lib"] });
+    const resolved = resolvePackageContractForFile(join(pkgDir, "index.js"), "f");
+    expect(resolved.kind).toBe("found");
+    expect(host.__nudoWorkerLeak).toBeUndefined();
+  });
+
+  it("times out runaway trusted JS in the worker and fails closed", () => {
+    const { dir, pkgDir } = packageFixture(
+      { nudo: { contracts: { ".": "./index.nudo.js" } } },
+      {
+        "index.js": "export function f(x) { return x; }\n",
+        "index.nudo.js": `import { fn, number } from "@nudojs/core";
+while (true) {}
+export const f = fn({ x: number() }, number());
+`,
+      },
+    );
+    setConsumerConfig(dir, { packageContractTrust: ["tiny-lib"] });
+    const previous = process.env.NUDO_PACKAGE_CONTRACT_WORKER_TIMEOUT_MS;
+    process.env.NUDO_PACKAGE_CONTRACT_WORKER_TIMEOUT_MS = "300";
+    try {
+      const resolved = resolvePackageContractForFile(join(pkgDir, "index.js"), "f");
+      expect(resolved.kind).toBe("error");
+      if (resolved.kind === "error") {
+        expect(resolved.message).toMatch(/worker timed out/);
+        expect(resolved.message).toMatch(/restricted runtime:/);
+      }
+    } finally {
+      if (previous === undefined) delete process.env.NUDO_PACKAGE_CONTRACT_WORKER_TIMEOUT_MS;
+      else process.env.NUDO_PACKAGE_CONTRACT_WORKER_TIMEOUT_MS = previous;
+    }
+  });
+
+  it("round-trips recursive lazy constraints through the worker graph", () => {
+    const { dir, pkgDir } = packageFixture(
+      { nudo: { contracts: { ".": "./index.nudo.js" } } },
+      {
+        "index.js": "export function f(x) { return x; }\n",
+        "index.nudo.js": `import { fn, lazy, number, shape } from "@nudojs/core";
+const node = shape({ value: number(), next: lazy(() => node).optional() });
+const limit = Math.max(1, 1);
+module.exports = { f: fn({ x: number().gt(limit) }, node) };
+`,
+      },
+    );
+    setConsumerConfig(dir, { packageContractTrust: ["tiny-lib"] });
+    const resolved = resolvePackageContractForFile(join(pkgDir, "index.js"), "f");
+    expect(resolved.kind).toBe("found");
+    if (resolved.kind !== "found") return;
+    const f = resolved.exports.f;
+    expect(isNudoConstraint(f)).toBe(true);
+    if (!isNudoConstraint(f)) return;
+    const returns = f.fn?.returns;
+    expect(returns && isNudoConstraint(returns)).toBe(true);
+    const next = returns?.fields?.next?.constraint;
+    expect(next && typeof next.lazy).toBe("function");
+    if (!next) return;
+    const expanded = derefConstraint(next);
+    expect(isNudoConstraint(expanded)).toBe(true);
+    expect(expanded.fields?.value).toBeDefined();
+    expect(derefConstraint(next)).toBe(expanded);
+  });
+
+  it("fails closed when worker export serialization encounters a function value", () => {
+    const { dir, pkgDir } = packageFixture(
+      { nudo: { contracts: { ".": "./index.nudo.js" } } },
+      {
+        "index.js": "export function f(x) { return x; }\n",
+        "index.nudo.js": `import { fn, number } from "@nudojs/core";
+const limit = Math.max(1, 1);
+export const helper = () => limit;
+export const f = fn({ x: number().gt(limit) }, number());
+`,
+      },
+    );
+    setConsumerConfig(dir, { packageContractTrust: ["tiny-lib"] });
+    const resolved = resolvePackageContractForFile(join(pkgDir, "index.js"), "f");
+    expect(resolved.kind).toBe("error");
+    if (resolved.kind === "error") {
+      expect(resolved.message).toMatch(/could not be serialized/);
+      expect(resolved.message).toMatch(/unsupported function value/);
     }
   });
 });
