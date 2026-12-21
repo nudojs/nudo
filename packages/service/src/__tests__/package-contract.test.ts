@@ -542,3 +542,150 @@ export const f = n.fn({ x: n.number().gt(limit) }, n.number());
     expect(contractErrors(report)).toHaveLength(0);
   });
 });
+
+describe("package contract CommonJS static exports", () => {
+  function setConsumerConfig(dir: string, nudo: unknown): void {
+    writeFileSync(
+      join(dir, "package.json"),
+      JSON.stringify({ name: "app", type: "module", private: true, nudo }),
+      "utf-8",
+    );
+  }
+
+  it("supports exports.x, module.exports.x, object module.exports and default module.exports", () => {
+    const { dir, pkgDir } = packageFixture(
+      { nudo: { contracts: { ".": "./cjs.nudo.js" } } },
+      {
+        "index.js":
+          "export function add(a) { return a; }\nexport function scale(x) { return x; }\nexport function label(x) { return x; }\nexport default function main(flag) { return String(flag); }\n",
+        "cjs.nudo.js": `import { boolean, fn, number, string } from "@nudojs/core";
+const extra = fn({ z: number() }, number());
+exports.add = fn({ a: number() }, number());
+module.exports.scale = fn({ x: number() }, number());
+module.exports = { label: fn({ x: string() }, string()), extra };
+module.exports = fn({ flag: boolean() }, string());
+`,
+      },
+    );
+    const resolved = resolvePackageContractForFile(join(pkgDir, "index.js"), "add");
+    expect(resolved.kind).toBe("found");
+    if (resolved.kind === "found") {
+      expect(Object.keys(resolved.exports).sort()).toEqual([
+        "add",
+        "default",
+        "extra",
+        "label",
+        "scale",
+      ]);
+    }
+    const report = checkConsumer(
+      dir,
+      `import main, { add, scale, label } from "tiny-lib";
+export function bad() {
+  const a = add("x");
+  const b = main(1);
+  const c = scale(2);
+  const d = label("ok");
+  return [a, b, c, d];
+}
+`,
+    );
+    const errs = contractErrors(report);
+    expect(errs.some((e) => e.message.includes("add[a]"))).toBe(true);
+    expect(errs.some((e) => e.message.includes("main[flag]"))).toBe(true);
+  });
+
+  it("trusted fallback supports CJS exports across relative contract imports", () => {
+    const { dir, pkgDir } = packageFixture(
+      { nudo: { contracts: { ".": "./index.nudo.js" } } },
+      {
+        "index.js": "export function f(x) { return x; }\n",
+        "dep.nudo.js": `import { number } from "@nudojs/core";
+const limit = Math.max(2, 1);
+exports.base = number().gt(limit);
+`,
+        "index.nudo.js": `import { fn, number } from "@nudojs/core";
+import { base } from "./dep.nudo.js";
+export { base as baseConstraint } from "./dep.nudo.js";
+module.exports = { f: fn({ x: base }, number()) };
+module.exports = fn({ flag: number() }, number());
+`,
+      },
+    );
+    expect(resolvePackageContractForFile(join(pkgDir, "index.js"), "f").kind).toBe("error");
+    setConsumerConfig(dir, { packageContractTrust: ["tiny-lib"] });
+    const trusted = resolvePackageContractForFile(join(pkgDir, "index.js"), "f");
+    expect(trusted.kind).toBe("found");
+    if (trusted.kind === "found") {
+      expect(Object.keys(trusted.exports).sort()).toEqual(["baseConstraint", "default", "f"]);
+    }
+    const bad = checkConsumer(
+      dir,
+      'import { f } from "tiny-lib";\nexport function run() { return f(2); }\n',
+    );
+    const errs = contractErrors(bad);
+    expect(errs).toHaveLength(1);
+    expect(errs[0]!.expected).toContain("x > 2");
+  });
+
+  it("trusted fallback rejects export * from explicitly while restricted runtime accepts it", () => {
+    const { dir, pkgDir } = packageFixture(
+      { nudo: { contracts: { ".": "./index.nudo.js" } } },
+      {
+        "index.js": "export function f(x) { return x; }\n",
+        "dep.nudo.js": `import { number } from "@nudojs/core";
+export const base = number();
+`,
+        "index.nudo.js": `import { fn, number } from "@nudojs/core";
+export * from "./dep.nudo.js";
+const limit = Math.max(1, 2);
+export const f = fn({ x: number().gt(limit) }, number());
+`,
+      },
+    );
+    const restricted = resolvePackageContractForFile(join(pkgDir, "index.js"), "f");
+    expect(restricted.kind).toBe("error");
+    if (restricted.kind === "error") expect(restricted.message).toMatch(/Math/);
+    setConsumerConfig(dir, { packageContractTrust: ["tiny-lib"] });
+    const trusted = resolvePackageContractForFile(join(pkgDir, "index.js"), "f");
+    expect(trusted.kind).toBe("error");
+    if (trusted.kind === "error") expect(trusted.message).toMatch(/export \* from/);
+  });
+
+  it("fails closed on unsupported CommonJS assignment forms and duplicate exports", () => {
+    const cases: Array<[string, string, RegExp]> = [
+      [
+        "dynamic key",
+        'import { fn, number } from "@nudojs/core";\nconst k = "f";\nexports[k] = fn({ x: number() }, number());\n',
+        /static string\/number key/,
+      ],
+      [
+        "nested assignment",
+        'import { fn, number } from "@nudojs/core";\nif (true) exports.f = fn({ x: number() }, number());\n',
+        /ExportStatement|AssignmentExpression|direct top-level/,
+      ],
+      [
+        "reassign exports",
+        'import { fn, number } from "@nudojs/core";\nexports = { f: fn({ x: number() }, number()) };\n',
+        /reassigning 'exports'/,
+      ],
+      [
+        "duplicate export",
+        'import { fn, number } from "@nudojs/core";\nexports.f = fn({ x: number() }, number());\nmodule.exports = { f: fn({ x: number() }, number()) };\n',
+        /duplicate export 'f'/,
+      ],
+    ];
+    for (const [label, source, pattern] of cases) {
+      const { dir, pkgDir } = packageFixture(
+        { nudo: { contracts: { ".": "./bad.nudo.js" } } },
+        { "index.js": "export function f(x) { return x; }\n", "bad.nudo.js": source },
+      );
+      const restricted = resolvePackageContractForFile(join(pkgDir, "index.js"), "f");
+      expect(restricted.kind, label).toBe("error");
+      if (restricted.kind === "error") expect(restricted.message, label).toMatch(pattern);
+      setConsumerConfig(dir, { packageContractTrust: ["tiny-lib"] });
+      const trusted = resolvePackageContractForFile(join(pkgDir, "index.js"), "f");
+      expect(trusted.kind, `trusted ${label}`).toBe("error");
+    }
+  });
+});

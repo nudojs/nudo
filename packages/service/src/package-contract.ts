@@ -50,6 +50,10 @@ import {
   verifyPackageContractSignature,
   type PackageContractKeySet,
 } from "./package-contract-signature.ts";
+import {
+  parseCjsAssignmentTarget,
+  rewriteTrustedPackageContractSource,
+} from "./package-contract-rewrite.ts";
 
 export const PACKAGE_CONTRACT_MAX_MODULES = 64;
 export const PACKAGE_CONTRACT_MAX_SOURCE_CHARS = 256 * 1024;
@@ -339,8 +343,51 @@ class PackageContractInterpreter {
     for (const raw of body) {
       const stmt = raw as Record<string, unknown>;
       if (stmt.type === "ImportDeclaration" || stmt.type === "EmptyStatement") continue;
+      if (this.tryExecuteCjsExportStatement(stmt, env, exports, filePath)) continue;
       this.executeTopLevelStatement(stmt, env, exports, filePath, chain);
     }
+  }
+
+  private tryExecuteCjsExportStatement(
+    stmt: Record<string, unknown>,
+    env: InterpreterEnv,
+    exports: Record<string, unknown>,
+    filePath: string,
+  ): boolean {
+    if (stmt.type !== "ExpressionStatement") return false;
+    const expr = stmt.expression as Record<string, unknown> | undefined;
+    if (!expr || expr.type !== "AssignmentExpression") return false;
+    const target = parseCjsAssignmentTarget(expr.left);
+    if (!target) return false;
+    if (target.kind === "unsupported") {
+      throw new PackageContractRuntimeError(
+        `package contract CommonJS export form is not supported: ${target.detail} (in ${filePath})`,
+      );
+    }
+    if (expr.operator !== "=") {
+      throw new PackageContractRuntimeError(
+        `package contract CommonJS export assignment must use '=' (in ${filePath})`,
+      );
+    }
+    if (target.kind === "named") {
+      const value = this.evalExpr(expr.right, env);
+      this.defineExport(exports, target.name, value);
+      return true;
+    }
+    const right = expr.right as Record<string, unknown> | undefined;
+    if (right && right.type === "ObjectExpression") {
+      const value = this.evalExpr(right, env);
+      if (!isPlainRecord(value)) {
+        throw new PackageContractRuntimeError(
+          `package contract CommonJS module.exports object did not evaluate to a plain object (in ${filePath})`,
+        );
+      }
+      for (const [k, v] of Object.entries(value)) this.defineExport(exports, k, v);
+      return true;
+    }
+    const value = this.evalExpr(expr.right, env);
+    this.defineExport(exports, "default", value);
+    return true;
   }
 
   private executeImport(
@@ -433,6 +480,11 @@ class PackageContractInterpreter {
       case "FunctionDeclaration": {
         const id = (stmt.id as { name?: unknown } | null | undefined)?.name;
         if (typeof id !== "string") throw new PackageContractRuntimeError("package contract function declaration requires a name");
+        if (env.parent === undefined && (id === "module" || id === "exports")) {
+          throw new PackageContractRuntimeError(
+            `package contract binding name '${id}' conflicts with CommonJS export syntax`,
+          );
+        }
         const closure = this.closureFromFunction(stmt, env, id);
         env.define(id, closure);
         return;
@@ -612,6 +664,11 @@ class PackageContractInterpreter {
       }
       if (id.name === "__proto__" || id.name === "constructor" || id.name === "prototype") {
         throw new PackageContractRuntimeError(`package contract binding name '${id.name}' is not allowed`);
+      }
+      if (env.parent === undefined && (id.name === "module" || id.name === "exports")) {
+        throw new PackageContractRuntimeError(
+          `package contract binding name '${id.name}' conflicts with CommonJS export syntax`,
+        );
       }
       const value = d.init ? this.evalExpr(d.init, env) : undefined;
       env.define(id.name, value);
@@ -1284,7 +1341,7 @@ function executeTrustedContractRuntime(
   };
   try {
     const rootAbs = resolve(contractPath);
-    const rootSource = recordFile(rootAbs);
+    const rootSource = rewriteTrustedPackageContractSource(recordFile(rootAbs), rootAbs);
     const trustedLoader = (spec: string, fromFile: string): string | undefined => {
       if (!spec.startsWith(".") && !spec.startsWith("/")) return undefined;
       if (!CONTRACT_TARGET_EXT.test(spec)) {
@@ -1298,7 +1355,7 @@ function executeTrustedContractRuntime(
           `trusted package contract import '${spec}' escapes package root`,
         );
       }
-      return recordFile(target);
+      return rewriteTrustedPackageContractSource(recordFile(target), target);
     };
     const exports = execNudoModule(rootSource, {
       loadModule: trustedLoader,

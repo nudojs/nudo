@@ -79,6 +79,24 @@ export default fn({ flag: boolean() }, string());
     ]);
   });
 
+  it("projects CommonJS module.exports/exports static contracts", () => {
+    const { result } = projectContract(
+      {
+        "cjs.nudo.js": `
+import { fn, number } from "@nudojs/core";
+exports.add = fn({ a: number() }, number());
+module.exports = { mul: fn({ x: number(), y: number() }, number()) };
+module.exports = fn({ flag: number() }, number());
+`,
+      },
+      "cjs.nudo.js",
+    );
+    expect(result.diagnostics).toEqual([]);
+    expect(result.code).toContain("export declare function add(a: number): number;");
+    expect(result.code).toContain("export declare function mul(x: number, y: number): number;");
+    expect(result.code).toContain("export default function (flag: number): number;");
+  });
+
   it("loads restricted declarations by default and requires explicit trusted opt-in for trusted JS", () => {
     const body = `
 import { fn, number } from "@nudojs/core";

@@ -1,6 +1,6 @@
 # 包级契约协议（`*.nudo.js`）— 规范
 
-> 状态：P0 规范（2026-12-21，依据 [ADR 0002](./adr-0002-contract-first-package-ecosystem.md)）；P2.0 首批实现（manifest 解析优先级/校验 + 受限运行时 + 模块图/check 消费 + 缓存指纹）；P2.1 显式消费者 trust allowlist（`nudo.packageContractTrust` opt-in 可信 JS 路径）已落地；P2.2 包契约→`.d.ts` 单向投影（`nudo export --format dts <file.nudo.js>`）已落地；P2.3 包治理（确定性 API hash、`nudo.contractApiHashes` 版本校验、保守 API diff、包契约健康检查 CLI/API）已落地；P2.4 导出级 `.deprecated(reason?)` 标记、P2.5 `nudo check` 调用点弃用告警、P2.6 Ed25519 包契约签名/消费者 key pin 与 P2.7 escape marker `deprecated` 字段已落地。
+> 状态：P0 规范（2026-12-21，依据 [ADR 0002](./adr-0002-contract-first-package-ecosystem.md)）；P2.0 首批实现（manifest 解析优先级/校验 + 受限运行时 + 模块图/check 消费 + 缓存指纹）；P2.1 显式消费者 trust allowlist（`nudo.packageContractTrust` opt-in 可信 JS 路径）已落地；P2.2 包契约→`.d.ts` 单向投影（`nudo export --format dts <file.nudo.js>`）已落地；P2.3 包治理（确定性 API hash、`nudo.contractApiHashes` 版本校验、保守 API diff、包契约健康检查 CLI/API）已落地；P2.4 导出级 `.deprecated(reason?)` 标记、P2.5 `nudo check` 调用点弃用告警、P2.6 Ed25519 包契约签名/消费者 key pin、P2.7 escape marker `deprecated` 字段与 P2.8 CommonJS 静态导出/可信具名 re-export 改写已落地。
 > 当前仍未实现：worker/沙箱隔离（对象/类袋与构造器 dts 投影仍待 `ctorSig` 决策）。`node_modules` 未声明侧车仍永不 ambient 加载；TS 输入 `export --format dts` 仍走 `tsc` 过渡权威。
 > 真源：[ADR 0002](./adr-0002-contract-first-package-ecosystem.md)、[cli-semantics.md](./cli-semantics.md)、[refine-derivation.md](./refine-derivation.md)。
 
@@ -82,11 +82,11 @@ export default fn({ id: string() }, shape({ name: string() }));
 
 - 具名公共导出 `foo` → `export const foo = fn(...)`；
 - 默认导出 → `export default fn(...)`（绑定到公共 `"default"` 槽）；
-- CJS 静态导出（`module.exports.foo` / `exports.foo`）按公共入口导出名绑定；
-- 别名/re-export 按**公共入口导出名**绑定，契约模块无需复刻 barrel/定义文件图；
+- CJS 静态导出（`module.exports.foo` / `exports.foo` / `module.exports = { foo: … }` / `module.exports = <expr>`）按公共入口导出名绑定：前两者与对象字面量属性展开为具名导出，非对象字面量的 `module.exports = <expr>` 绑定到公共 `"default"` 槽；静态 CJS 赋值按声明顺序并入同一导出命名空间，重名/保留名 fail-closed。只支持顶层直接赋值；非顶层、复合赋值、动态键、重赋值 `exports` 与 object method/computed/generator 属性 fail-closed；
+- 别名/re-export 按**公共入口导出名**绑定，契约模块无需复刻 barrel/定义文件图；受限运行时支持静态相对 `export { … } from` / `export *` 并在加载期扁平化；可信 JS 回退会把静态具名 `export { … } from` 改写为 `import` + 别名导出，但显式拒绝 `export *`（`nudo:contract-load`），因此需可信回退的契约应显式列出命名重导出而不是依赖 `export *`；
 - 类/方法使用既有 `Class.method`、`Class` bag 或 `Class_method` 约定；
-- 契约模块可以 import `@nudojs/core` 的构建器与相对 `.nudo.js` 契约模块；不得 import 任意第三方运行时、Node 内置模块或宿主能力；
-- 同一模块内允许纯 JS 计算（常量、helper、循环、`lazy` thunk），但执行受受限运行时约束（§5）。
+- 契约模块可以 import `@nudojs/core` 的构建器与相对 `.nudo.js` 契约模块；不得 import 任意第三方运行时、Node 内置模块或宿主能力（可信 JS 回退仍等价宿主 JS 权限，见 §5.1）；
+- 同一模块内允许纯 JS 计算（常量、helper、循环、`lazy` thunk），但执行受受限运行时约束（§5）；
 
 ## 4. 解析算法
 
@@ -217,7 +217,7 @@ export default fn({ id: string() }, shape({ name: string() }));
 ## 8.1 当前实现（P2.0，2026-12-21）
 
 - **入口解析**：`packages/service/src/evaluator/resolve-npm.ts` 新增 manifest 扫描与详细结果：`package.json#nudo.contracts` 同名子路径权威，`exports` 的 `"nudo"` 条件回退；校验键必须是 `"."` / `"./sub"`（不含模式）、目标为包内相对 `*.nudo.js`/`*.nudo.mjs` 文件、文件存在且是普通文件、若声明了 `package.json#files` 则必须包含目标。声明损坏/缺失一律 fail-closed（`nudo:contract-load`），不静默回退 `.d.ts`/实现观测。
-- **受限运行时**：`packages/service/src/package-contract.ts` 用 AST 树解释器执行包契约模块，**不在宿主全局域 `new Function`**。允许：`@nudojs/core` 构建器 named/namespace import、包内相对 `.nudo.js` import、常量/对象/数组/模板/纯算术与比较、箭头/函数 helper、`if`/块/`return`、对象 bag、named/default/alias/re-export/`export *`、构建器链方法；拒绝：任意宿主标识符（`process`/`require`/`globalThis`/`eval`/`Function` 等）、非白名单 import、`constructor`/`__proto__` 成员访问、越出包根的相对 import、环、循环/`try`/class/async 等未建模语法。预算：64 模块 / 256 KiB 累计源码 / 200k 步 / 64 调用深度（`NUDO_PACKAGE_CONTRACT_MAX_*` 可调）。加载时强制展开 `lazy()` 树，避免坏 thunk 延后泄漏成普通 warning。
+- **受限运行时**：`packages/service/src/package-contract.ts` 用 AST 树解释器执行包契约模块，**不在宿主全局域 `new Function`**。允许：`@nudojs/core` 构建器 named/namespace import、包内相对 `.nudo.js` import、常量/对象/数组/模板/纯算术与比较、箭头/函数 helper、`if`/块/`return`、对象 bag、named/default/alias/re-export/`export *`、顶层 CommonJS 静态导出（`exports.foo = …` / `module.exports.foo = …` / `module.exports = { foo: … }` / `module.exports = <expr>`）、构建器链方法；拒绝：任意宿主标识符（`process`/`require`/`globalThis`/`eval`/`Function` 等）、非白名单 import、`constructor`/`__proto__` 成员访问、越出包根的相对 import、环、循环/`try`/class/async 等未建模语法。预算：64 模块 / 256 KiB 累计源码 / 200k 步 / 64 调用深度（`NUDO_PACKAGE_CONTRACT_MAX_*` 可调）。加载时强制展开 `lazy()` 树，避免坏 thunk 延后泄漏成普通 warning。
 - **模块图与 check 消费**：`abs-modules-graph.ts` 对裸依赖优先加载 manifest 声明契约（契约导出转 Abs 模块面），失败时不执行包 JS/不回退 harvest；core 的 `effectiveContract` 通过 host `loadModule.packageContract` 能力消费包契约绑定（`export*`/默认/类方法/default-import 本地名桥接），包契约形参按声明顺序位置映射（不要求实现 minified 形参同名）；本地 `*.nudo.js` 侧车通道不变。
 - **缓存与指纹**：契约运行缓存按文件 `mtimeMs+size` 校验；依赖指纹 `loadModuleDepsFingerprint` 纳入 `packageContract.fingerprintForSpec`（manifest 内容 + 契约闭包内容哈希），`generalize`/check memo 键随包契约指纹失效。
 - **仍受限**：默认只执行上述声明子集；P2.1 已加入 `nudo.packageContractTrust` 显式 opt-in 可信 JS 回退路径（§5.1），P2.6 加入 Ed25519 签名/key pin，但仍无 worker 隔离。`files` 校验采用基础路径/通配匹配；API diff/API hash/版本不匹配校验与包健康检查已由 P2.3 落地（§7），导出级 deprecation 标记传播由 P2.4 落地、`nudo check` 调用点弃用告警由 P2.5 落地（§8.4/§8.5）。未声明 `node_modules/**/*.nudo.js` 保持不加载。
@@ -260,6 +260,13 @@ export default fn({ id: string() }, shape({ name: string() }));
 - **传播**：独立 marker 归一后的 `deprecation` 进入 `SidecarEscapeMarker`，`effectiveContract` 写入 `EffectiveContract.deprecation` 并剥离到 `escape` 之外（dts/check/contract 面单源）；契约面缓存升级 v11。`package-contract-api.ts` 的 `parsePackageContractEscapeMarker` 校验 `deprecated` 并纳入 canonical API hash/display/健康检查 `deprecations`。
 - **dts**：独立 escape marker 投影为 `...args: unknown[]` 时根据 `deprecated` 发射 `@deprecated` JSDoc（含可选 reason）；`nudo export --format dts` 不落盘于错误诊断。
 - **调用点**：独立 marker 绑定的导出在 `nudo check` 调用点同样发出非门禁 `nudo:contract-deprecated` warning。
+
+## 8.8 当前实现（P2.8，2026-12-22）
+
+- **CommonJS 静态导出**：`packages/service/src/package-contract-rewrite.ts` 与受限解释器共用静态目标模型。支持顶层 `exports.foo = <expr>`、`module.exports.foo = <expr>`、`module.exports = { foo: <expr>, bar }`（对象属性展开为命名导出）与 `module.exports = <expr>`（绑定 `default`）；全部按声明顺序并入同一导出命名空间，重复/保留名（`__proto__`/`constructor`/`prototype`）fail-closed。动态键、复合赋值、非顶层赋值、重赋值 `exports`、object method/getter/computed/spread 属性与顶层 `module`/`exports` 重绑定均显式报错。
+- **可信 JS 回退**：`rewriteTrustedPackageContractSource` 在执行前把静态 CJS 导出改为本地临时 `const` + 别名导出（不泄漏内部名），并同样预处理相对 `.nudo.js` 依赖；指纹仍按原始文件内容计算。具名 `export { … } from` 同样改写为 `import` + 别名导出；`export *`/`export * as` 在可信回退显式拒绝为 `nudo:contract-load`（受限运行时仍支持），避免静默缺导出。
+- **投影与治理**：CJS 导出解析后进入同一 `exports` 表，因此 `nudo check`、包契约 → `.d.ts` 单向投影、API hash/diff/健康检查、deprecation/调用点告警与签名路径无需分支。解析/改写错误统一为 `nudo:contract-load`。
+- **发布边界**：本地源码同名侧车继续按 [refine-derivation.md](./refine-derivation.md)（re-export/barrel 不绑定，CJS 静态导出参与绑定）；依赖包契约核心以公共入口导出名为准，允许相对 `.nudo.js` 复用与静态命名重导出；需可信 JS 回退时避免 `export *`，改用显式具名重导出或显式 `import` + 别名导出。
 
 ## 9. 示例：消费者视角
 
