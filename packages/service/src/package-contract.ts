@@ -11,8 +11,8 @@
  * `"nudo"` 条件 > legacy `.d.ts` harvest/观测（由调用方回退，本模块只返回
  * `none`/`found`/`error`，不静默吞掉 manifest 错误）。
  */
-import { existsSync, readFileSync, statSync } from "node:fs";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { pathToFileURL, fileURLToPath } from "node:url";
@@ -1573,6 +1573,205 @@ function resolveTrustedWorkerEntry(): { url: URL; isTsSource: boolean } | undefi
   return undefined;
 }
 
+function invertPathCase(p: string): string {
+  let out = "";
+  for (const ch of p) {
+    const upper = ch.toUpperCase();
+    out += ch === upper ? ch.toLowerCase() : upper;
+  }
+  return out;
+}
+
+function packageRootOfEntry(entryPath: string): string | undefined {
+  let dir = dirname(resolve(entryPath));
+  for (let i = 0; i < 32; i++) {
+    if (existsSync(join(dir, "package.json"))) return dir;
+    const up = dirname(dir);
+    if (up === dir) return undefined;
+    dir = up;
+  }
+  return undefined;
+}
+
+function findWorkspaceRoot(startDir: string): string | undefined {
+  let dir = resolve(startDir);
+  for (let i = 0; i < 16; i++) {
+    if (
+      existsSync(join(dir, "pnpm-workspace.yaml")) ||
+      (existsSync(join(dir, "package.json")) && existsSync(join(dir, "tsconfig.paths.json")))
+    ) {
+      return dir;
+    }
+    const up = dirname(dir);
+    if (up === dir) return undefined;
+    dir = up;
+  }
+  return undefined;
+}
+
+function collectTrustedWorkerReadRoots(
+  workerEntry: { url: URL; isTsSource: boolean },
+  contractPath: string,
+  pkgRoot: string,
+): { readRoots: string[]; allowWorker: boolean; workspaceRoot?: string } {
+  const roots = new Set<string>();
+  const addExisting = (p: string): void => {
+    const abs = resolve(p);
+    if (!existsSync(abs)) return;
+    roots.add(abs);
+    try {
+      roots.add(realpathSync(abs));
+    } catch {
+      // Keep the unresolved path; child failure will be fail-closed.
+    }
+  };
+  const addPackageRoot = (p: string): void => {
+    addExisting(p);
+    // pnpm symlinks point from a package's ancestor node_modules to .pnpm
+    // targets; allow the symlink path and target path (node_modules only, not
+    // project source files outside runtime packages).
+    let dir = dirname(resolve(p));
+    for (let i = 0; i < 32; i++) {
+      if (existsSync(dir) && basename(dir) === "node_modules") {
+        addExisting(dir);
+      }
+      const up = dirname(dir);
+      if (up === dir) break;
+      dir = up;
+    }
+  };
+  const addPath = (p: string): void => {
+    roots.add(resolve(p));
+  };
+  const entryFile = fileURLToPath(workerEntry.url);
+  addExisting(dirname(entryFile));
+  addExisting(pkgRoot);
+  addPath(contractPath);
+  let allowWorker = false;
+  let workspaceRoot: string | undefined;
+
+  if (workerEntry.isTsSource) {
+    // Source mode runs via tsx; tsx probes tsconfig directories and uses an
+    // esbuild worker thread, so it requires recursive workspace read plus
+    // `--allow-worker`. Dist mode has none of those requirements.
+    allowWorker = true;
+    workspaceRoot = findWorkspaceRoot(dirname(entryFile));
+    if (workspaceRoot !== undefined) {
+      addExisting(workspaceRoot);
+      roots.add(invertPathCase(workspaceRoot));
+    }
+    // tsx probes filesystem case sensitivity by inverting the case of the
+    // config/cwd path even when TSX_TSCONFIG_PATH is fixed; allow that
+    // inverted spelling only (a non-existent path on case-sensitive filesystems).
+    roots.add(invertPathCase(resolve(process.cwd())));
+    return { readRoots: [...roots], allowWorker, workspaceRoot };
+  }
+
+  const serviceRoot = packageRootOfEntry(entryFile);
+  if (serviceRoot !== undefined) {
+    addPackageRoot(serviceRoot);
+    const queue: Array<{ name: string; from: string }> = [];
+    const seen = new Set<string>();
+    const enqueueDeps = (root: string): void => {
+      const pkgFile = join(root, "package.json");
+      try {
+        const raw = JSON.parse(readFileSync(pkgFile, "utf-8")) as {
+          dependencies?: unknown;
+        };
+        if (raw.dependencies && typeof raw.dependencies === "object") {
+          for (const name of Object.keys(raw.dependencies as Record<string, unknown>)) {
+            queue.push({ name, from: pkgFile });
+          }
+        }
+      } catch {
+        // Missing/invalid package metadata: worker load will fail closed.
+      }
+    };
+    enqueueDeps(serviceRoot);
+    const servicePkg = join(serviceRoot, "package.json");
+    for (const name of ["@nudojs/core", "@nudojs/parser", "@babel/types", "@babel/parser"]) {
+      queue.push({ name, from: servicePkg });
+    }
+    while (queue.length > 0 && seen.size < 256) {
+      const item = queue.shift()!;
+      const key = `${item.from}\0${item.name}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      let resolved: string;
+      try {
+        resolved = createRequire(pathToFileURL(item.from)).resolve(item.name);
+      } catch {
+        continue;
+      }
+      const root = packageRootOfEntry(resolved);
+      if (root === undefined) continue;
+      addPackageRoot(root);
+      enqueueDeps(root);
+    }
+  }
+  return { readRoots: [...roots], allowWorker };
+}
+
+function buildWorkerPermissionExecArgv(
+  readRoots: string[],
+  allowWorker: boolean,
+): string[] | undefined {
+  const flags = process.allowedNodeEnvironmentFlags;
+  const flag = flags.has("--permission")
+    ? "--permission"
+    : flags.has("--experimental-permission")
+      ? "--experimental-permission"
+      : undefined;
+  if (flag === undefined) return undefined;
+  if (allowWorker && !flags.has("--allow-worker")) return undefined;
+  const args = [flag];
+  if (allowWorker) args.push("--allow-worker");
+  for (const p of [...new Set(readRoots)].sort()) {
+    args.push(`--allow-fs-read=${p}`);
+  }
+  // Intentionally no --allow-net / --allow-child-process / --allow-addons /
+  // --allow-worker (dist mode) / --allow-fs-write / --allow-wasi / --allow-ffi.
+  return args;
+}
+
+function trustedWorkerEnvironment(
+  isTsSource: boolean,
+  workspaceRoot: string | undefined,
+): Record<string, string> {
+  const env: Record<string, string> = {};
+  const pathValue = process.env.PATH;
+  if (pathValue !== undefined) env.PATH = pathValue;
+  for (const key of [
+    "NUDO_PACKAGE_CONTRACT_MAX_MODULES",
+    "NUDO_PACKAGE_CONTRACT_MAX_CHARS",
+    "NUDO_PACKAGE_CONTRACT_MAX_STEPS",
+    "NUDO_PACKAGE_CONTRACT_MAX_DEPTH",
+  ]) {
+    const value = process.env[key];
+    if (value !== undefined) env[key] = value;
+  }
+  if (isTsSource && workspaceRoot !== undefined) {
+    env.TSX_TSCONFIG_PATH = join(workspaceRoot, "tsconfig.json");
+    env.TSX_DISABLE_CACHE = "1";
+  }
+  return env;
+}
+
+function sanitizedInheritedExecArgv(): string[] {
+  return process.execArgv.filter((arg) => {
+    if (arg === "--input-type" || arg.startsWith("--input-type=")) return false;
+    if (
+      arg === "--permission" ||
+      arg === "--experimental-permission" ||
+      arg === "--permission-audit"
+    ) {
+      return false;
+    }
+    if (arg.startsWith("--allow-")) return false;
+    return true;
+  });
+}
+
 function executeTrustedContractRuntimeIsolated(
   contractPath: string,
   pkgRoot: string,
@@ -1591,9 +1790,22 @@ function executeTrustedContractRuntimeIsolated(
     return { ok: false, path: contractPath, message, fingerprint: hashText(message) };
   }
   const { url: workerUrl, isTsSource } = workerEntry;
+  const { readRoots, allowWorker, workspaceRoot } = collectTrustedWorkerReadRoots(
+    workerEntry,
+    contractPath,
+    pkgRoot,
+  );
+  const permissionArgs = buildWorkerPermissionExecArgv(readRoots, allowWorker);
+  if (permissionArgs === undefined) {
+    const message =
+      "trusted package contract worker requires Node permission-model support (--permission / --experimental-permission)";
+    return { ok: false, path: contractPath, message, fingerprint: hashText(message) };
+  }
   const inheritedExecArgv = isTsSource
     ? ["--import", sourceTsxLoaderSpecifier()]
-    : process.execArgv.filter((arg) => !arg.startsWith("--input-type"));
+    : sanitizedInheritedExecArgv();
+  const execArgv = [...inheritedExecArgv, ...permissionArgs];
+  const env = trustedWorkerEnvironment(isTsSource, workspaceRoot);
   const stateBuffer = new SharedArrayBuffer(4);
   const state = new Int32Array(stateBuffer);
   const { port1, port2 } = new MessageChannel();
@@ -1602,11 +1814,16 @@ function executeTrustedContractRuntimeIsolated(
     worker = new Worker(workerUrl, {
       workerData: { contractPath, pkgRoot, state: stateBuffer, port: port2 },
       transferList: [port2],
-      execArgv: inheritedExecArgv,
+      execArgv,
+      env,
+      stdout: true,
+      stderr: true,
       ...(maxOldMb > 0
         ? { resourceLimits: { maxOldGenerationSizeMb: maxOldMb } }
         : {}),
     });
+    worker.stdout?.resume();
+    worker.stderr?.resume();
   } catch (e) {
     port1.close();
     port2.close();

@@ -4,7 +4,8 @@
  */
 import { describe, it, expect } from "vitest";
 import { join } from "node:path";
-import { writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import {
   checkSource,
   derefConstraint,
@@ -780,6 +781,49 @@ module.exports = { f: fn({ x: number().gt(limit) }, node) };
     expect(isNudoConstraint(expanded)).toBe(true);
     expect(expanded.fields?.value).toBeDefined();
     expect(derefConstraint(next)).toBe(expanded);
+  });
+
+  it("enforces Node permission sandbox and sanitized env inside the trusted worker", () => {
+    const secretDir = mkdtempSync(join(tmpdir(), "nudo-sandbox-secret-"));
+    const secretPath = join(secretDir, "secret.txt");
+    writeFileSync(secretPath, "top-secret", "utf-8");
+    const envKey = "NUDO_SANDBOX_ENV_PROBE";
+    const previousEnv = process.env[envKey];
+    process.env[envKey] = "leaked";
+    const writeProbe = join(secretDir, "write-probe.txt");
+    try {
+      const { dir, pkgDir } = packageFixture(
+        { nudo: { contracts: { ".": "./index.nudo.js" } } },
+        {
+          "index.js": "export function f(x) { return x; }\n",
+          "index.nudo.js": `import { fn, number } from "@nudojs/core";
+const fs = process.getBuiltinModule("node:fs");
+let state = 0;
+try { fs.readFileSync(${JSON.stringify(secretPath)}, "utf8"); } catch (e) { if (e && e.code === "ERR_ACCESS_DENIED") state += 1; }
+try { fs.writeFileSync(${JSON.stringify(writeProbe)}, "x"); } catch (e) { if (e && e.code === "ERR_ACCESS_DENIED") state += 2; }
+try { process.getBuiltinModule("node:child_process").spawnSync("node", ["-v"]); } catch (e) { if (e && e.code === "ERR_ACCESS_DENIED") state += 4; }
+if (process.env.NUDO_SANDBOX_ENV_PROBE === undefined) state += 8;
+const limit = state === 15 ? 7 : 0;
+module.exports = { f: fn({ x: number().gt(limit) }, number()) };
+`,
+        },
+      );
+      setConsumerConfig(dir, { packageContractTrust: ["tiny-lib"] });
+      const resolved = resolvePackageContractForFile(join(pkgDir, "index.js"), "f");
+      expect(resolved.kind).toBe("found");
+      const report = checkConsumer(
+        dir,
+        'import { f } from "tiny-lib";\nexport function run() { return f(6); }\n',
+      );
+      const errs = contractErrors(report);
+      expect(errs).toHaveLength(1);
+      expect(errs[0]!.expected).toContain("x > 7");
+      expect(existsSync(writeProbe)).toBe(false);
+    } finally {
+      if (previousEnv === undefined) delete process.env[envKey];
+      else process.env[envKey] = previousEnv;
+      rmSync(secretDir, { recursive: true, force: true });
+    }
   });
 
   it("fails closed when worker export serialization encounters a function value", () => {
