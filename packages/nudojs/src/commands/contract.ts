@@ -28,6 +28,11 @@ import {
 import { runContractDraft } from "./contract-draft.ts";
 import { runContractEmit } from "./contract-emit.ts";
 import { runContractFromDts } from "./contract-from-dts.ts";
+import {
+  runContractApiHash,
+  runContractApiDiff,
+  runContractHealth,
+} from "./contract-governance.ts";
 
 // ---------------------------------------------------------------------------
 // contract — 契约：打印 / draft / emit
@@ -384,6 +389,26 @@ export function registerContractCommand(program: Command): void {
     // ⇒ 需要一条**显式**的覆盖通道（与 `NUDO_DRAFT_FORCE=1` 环境变量等价，
     // 但走 CLI 面可见、可被脚本审计）。仅对 `--from-dts --write` 生效。
     .option("--force", "With --from-dts --write: overwrite an existing draft")
+    .option(
+      "--api-hash",
+      "Package governance mode: compute deterministic API hashes for explicit *.nudo.js / *.nudo.mjs paths",
+    )
+    .option(
+      "--api-diff <base>",
+      "Package governance mode: compare one target contract path against baseline <base> (additions compatible; removals/changes breaking)",
+    )
+    .option(
+      "--health",
+      "Package governance mode: check package contract health for a package directory (default: current directory)",
+    )
+    .option(
+      "--trusted",
+      "With --api-hash / --api-diff / --health: allow trusted sidecar-JS fallback after restricted runtime failure",
+    )
+    .option(
+      "--fail-on-breaking",
+      "With --api-diff: exit 1 when breaking API changes are reported",
+    )
     .action(
       async (
         paths: string[],
@@ -399,6 +424,11 @@ export function registerContractCommand(program: Command): void {
           exitOnDiff?: boolean;
           from?: string[];
           json?: boolean;
+          apiHash?: boolean;
+          apiDiff?: string;
+          health?: boolean;
+          trusted?: boolean;
+          failOnBreaking?: boolean;
         },
       ) => {
         const jsonMode = opts.json === true;
@@ -437,6 +467,85 @@ export function registerContractCommand(program: Command): void {
         // `--from-dts --json` 的 stdout 是 draft 文本、不是 JSON）。
         // 改后 `--from-dts` 与其它模式**共用同一套校验**，分派在校验**之后**。
         //
+        // ⓪ 包契约治理模式（P2）：`--api-hash` / `--api-diff <base>` / `--health`
+        // 是独立模式，显式拒绝与 print/draft/emit/from-dts 组合（不许静默吞旗标）。
+        const governanceModes = [
+          opts.apiHash === true ? "--api-hash" : undefined,
+          opts.apiDiff !== undefined ? "--api-diff" : undefined,
+          opts.health === true ? "--health" : undefined,
+        ].filter((m): m is string => m !== undefined);
+        if (governanceModes.length > 1) {
+          usageError(
+            `Usage error: ${governanceModes.join(" / ")} are mutually exclusive`,
+          );
+          return;
+        }
+        if (governanceModes.length === 0) {
+          if (opts.trusted === true) {
+            usageError("Usage error: --trusted requires --api-hash, --api-diff, or --health");
+            return;
+          }
+          if (opts.failOnBreaking === true) {
+            usageError("Usage error: --fail-on-breaking requires --api-diff <base>");
+            return;
+          }
+        } else {
+          const governanceConflicts = [
+            opts.emit ? "--emit" : undefined,
+            opts.draft ? "--draft" : undefined,
+            opts.fromDts ? "--from-dts" : undefined,
+            opts.write ? "--write" : undefined,
+            opts.fn && opts.fn.length > 0 ? "--fn" : undefined,
+            opts.all ? "--all" : undefined,
+            opts.dryRun ? "--dry-run" : undefined,
+            opts.exitOnDiff ? "--exit-on-diff" : undefined,
+            opts.from && opts.from.length > 0 ? "--from" : undefined,
+            opts.force ? "--force" : undefined,
+          ].filter((m): m is string => m !== undefined);
+          if (governanceConflicts.length > 0) {
+            usageError(
+              `Usage error: ${governanceModes[0]} cannot be combined with ${governanceConflicts.join(" / ")}`,
+            );
+            return;
+          }
+          if (opts.failOnBreaking === true && opts.apiDiff === undefined) {
+            usageError("Usage error: --fail-on-breaking requires --api-diff <base>");
+            return;
+          }
+          if (opts.apiHash === true) {
+            if (paths.length === 0) {
+              usageError("Usage error: `nudo contract --api-hash` needs at least one contract file path");
+              return;
+            }
+            runContractApiHash(paths, { trusted: opts.trusted === true, json: jsonMode });
+            return;
+          }
+          if (opts.apiDiff !== undefined) {
+            if (paths.length !== 1) {
+              usageError(
+                "Usage error: `nudo contract <next> --api-diff <base>` needs exactly one target contract path",
+              );
+              return;
+            }
+            runContractApiDiff(opts.apiDiff, paths[0]!, {
+              trusted: opts.trusted === true,
+              failOnBreaking: opts.failOnBreaking === true,
+              json: jsonMode,
+            });
+            return;
+          }
+          if (opts.health === true) {
+            if (paths.length > 1) {
+              usageError("Usage error: `nudo contract --health` accepts at most one package directory path");
+              return;
+            }
+            runContractHealth(paths[0] ?? ".", {
+              trusted: opts.trusted === true,
+              json: jsonMode,
+            });
+            return;
+          }
+        }
         // ① 路径面（`--from-dts` 自带专属用法错误 ⇒ 交给 runContractFromDts）
         if (!opts.fromDts && paths.length === 0) {
           // BUG-024：--from variadic 吞噬其后的位置参数——

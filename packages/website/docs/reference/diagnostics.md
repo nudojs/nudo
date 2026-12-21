@@ -114,6 +114,18 @@ Handwritten contract conjunction is unsatisfiable. Simplify the sidecar / refine
 
 Context: [Contracts first](../guides/contract.md#contracts-first-contracts-style) · [Contract diagnostics](../guides/check.md#contract-diagnostics)
 
+### `nudo:contract-missing` {#nudo-contract-missing}
+
+Package contract health found no `nudo.contracts` or `exports.nudo` declaration in `package.json`. **Info** (non-gating) — legacy `.d.ts` harvest / observation fallback applies; publish `*.nudo.js` declarations to make the contract explicit.
+
+Context: [Contracts first](../guides/contract.md#contracts-first-contracts-style) · [Contract diagnostics](../guides/check.md#contract-diagnostics)
+
+### `nudo:contract-version-mismatch` {#nudo-contract-version-mismatch}
+
+`package.json#nudo.contractApiHashes[subpath]` expects a different API hash than the loaded package contract (`sha256:<hex>`). **Error** (fail-closed, no observation fallback). Fix: update the contract or the manifest hash from `nudo contract --api-hash`, then re-run `nudo contract --health`.
+
+Context: [Contracts first](../guides/contract.md#contracts-first-contracts-style) · [Contract diagnostics](../guides/check.md#contract-diagnostics)
+
 ### `nudo:contract-load` {#nudo-contract-load}
 
 Sidecar file failed to load (parse / import / resolution error). **Error.** Fix the sidecar, or remove the binding if the contract is gone.

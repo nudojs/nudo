@@ -621,6 +621,8 @@ export type PackageContractManifestScan = {
   manifestPath: string;
   pkgName?: string;
   version?: string;
+  /** `nudo.contractApiHashes`: subpath → expected `sha256:<hex>` API hash. */
+  apiHashes?: Record<string, string>;
   /** 按协议优先级解析后的有效契约入口（同子路径 nudo.contracts 覆盖 exports.nudo）。 */
   entries: NpmNudoContractCandidate[];
   /** 决定终态的 manifest/目标校验错误（fail-closed）。 */
@@ -824,6 +826,42 @@ export function scanPackageContractManifest(pkgDir: string): PackageContractMani
             bySubpath.set(subpath, { subpath, path: v.path, source: "nudo.contracts" });
           }
         }
+      }
+    }
+    const rawApiHashes = (nudo as Record<string, unknown>).contractApiHashes;
+    if (rawApiHashes !== undefined) {
+      if (
+        rawApiHashes === null ||
+        typeof rawApiHashes !== "object" ||
+        Array.isArray(rawApiHashes)
+      ) {
+        scan.errors.push({
+          message: `package manifest nudo.contractApiHashes must be an object mapping subpaths to sha256:<hex> API hashes`,
+          path: manifestPath,
+        });
+      } else {
+        const apiHashes: Record<string, string> = {};
+        for (const [rawSubpath, rawHash] of Object.entries(
+          rawApiHashes as Record<string, unknown>,
+        )) {
+          const subpath = normalizeContractSubpath(rawSubpath);
+          if (!subpath) {
+            scan.errors.push({
+              message: `package manifest nudo.contractApiHashes has invalid subpath key ${JSON.stringify(rawSubpath)} (expected "." or "./subpath" without patterns)`,
+              path: manifestPath,
+            });
+            continue;
+          }
+          if (typeof rawHash !== "string" || !/^sha256:[0-9a-f]{64}$/.test(rawHash)) {
+            scan.errors.push({
+              message: `package manifest nudo.contractApiHashes[${JSON.stringify(subpath)}] must be a sha256:<64 lowercase hex> API hash string`,
+              path: manifestPath,
+            });
+            continue;
+          }
+          apiHashes[subpath] = rawHash;
+        }
+        if (Object.keys(apiHashes).length > 0) scan.apiHashes = apiHashes;
       }
     }
   }

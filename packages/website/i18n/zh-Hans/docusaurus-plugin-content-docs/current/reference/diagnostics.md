@@ -114,6 +114,18 @@ Context: [契约优先](../guides/contract.md#契约优先契约层风格) · [�
 
 Context: [契约优先](../guides/contract.md#契约优先契约层风格) · [契约诊断](../guides/check.md#契约诊断)
 
+### `nudo:contract-missing` {#nudo-contract-missing}
+
+包契约健康检查未在 `package.json` 找到 `nudo.contracts` 或 `exports.nudo` 声明。**Info**（不挡门禁）——回退 legacy `.d.ts` harvest / 观测；发布 `*.nudo.js` 声明即可显式化契约。
+
+Context: [契约优先](../guides/contract.md#契约优先契约层风格) · [契约诊断](../guides/check.md#契约诊断)
+
+### `nudo:contract-version-mismatch` {#nudo-contract-version-mismatch}
+
+`package.json#nudo.contractApiHashes[subpath]` 声明的 API hash 与加载到的包契约不一致（`sha256:<hex>`）。**Error**（fail-closed，不回退观测）。修复：用 `nudo contract --api-hash` 重算并更新契约或 manifest hash，再跑 `nudo contract --health`。
+
+Context: [契约优先](../guides/contract.md#契约优先契约层风格) · [契约诊断](../guides/check.md#契约诊断)
+
 ### `nudo:contract-load` {#nudo-contract-load}
 
 侧车文件加载失败（解析 / import / 解析路径错误）。**Error。** 修侧车；若契约已废弃则删除绑定。

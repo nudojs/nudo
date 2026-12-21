@@ -248,6 +248,9 @@ nudo contract <paths...> [--from <paths...>]
 nudo contract --emit <paths...> [--fn <name>] [--all] [--dry-run] [--exit-on-diff] [--from <paths...>]
 nudo contract --draft <paths...> [--write] [--json] [--fn <name>] [--dry-run] [--from <paths...>]
 nudo contract --from-dts <paths...> [--write] [--dry-run] [--force] [--json]
+nudo contract --api-hash <*.nudo.js...> [--trusted] [--json]
+nudo contract <next.nudo.js> --api-diff <base.nudo.js> [--fail-on-breaking] [--trusted] [--json]
+nudo contract --health [pkgDir] [--trusted] [--json]
 ```
 
 **Layers:**
@@ -272,7 +275,12 @@ nudo contract --from-dts <paths...> [--write] [--dry-run] [--force] [--json]
 | `--dry-run` | Print a unified diff instead of writing |
 | `--exit-on-diff` | With `--emit --dry-run`: exit `1` when the diff is non-empty |
 | `--from <paths…>` | Usage-site evidence for domain projection |
-| `--json` | Machine face for **print / `--draft` / `--emit` / `--from-dts`**: the top level is always a JSON **array** (one element per input). `--draft` elements are `{ file, draftPath, draftSource, diff, entries[] }`, `--emit` elements are `{ file, sidecar, changed, written, skipped[], issues[], diff? }`, print elements are `{ file, entries[] }` (AI4), and `--from-dts` elements are `{ file, files[], inputs[], label, draftPath, draftSource, diff, stats, exports[], acceptTargets[], requested, dryRun, changed, draftable, written, wouldWrite?, refused?, errors? }` with path/usage errors in `pathErrors[]`. |
+| `--api-hash` | Package governance mode: compute deterministic `sha256:<hex>` API hashes (`nudo-package-api-v1`) for explicit `*.nudo.js` / `*.nudo.mjs` files. Defaults to the restricted runtime; `--trusted` allows trusted sidecar-JS fallback. `--json` emits an array of `{ file, algorithm, hash, entries[] }` / `{ file, errors[] }`. |
+| `--api-diff <base>` | Package governance mode: compare the single target contract path against baseline `<base>`. Additions are `compatible`; removals and any changed export are conservatively `breaking`. `--fail-on-breaking` makes breaking diffs exit `1`. `--json` emits the diff report (or `{ errors[] }`). |
+| `--health` | Package governance mode: check package contract health for a package directory (default `.`; accepts `package.json`): manifest entries, contract loadability, `nudo.contractApiHashes` verification, derived API hashes. Missing declarations produce only the non-gating info `nudo:contract-missing`; load/version errors exit `1`. Defaults to restricted runtime; `--trusted` opts into trusted JS fallback. |
+| `--trusted` | With `--api-hash` / `--api-diff` / `--health`: allow trusted sidecar-JS fallback after restricted runtime failure (local explicit/reviewed package check; not a sandbox). |
+| `--fail-on-breaking` | With `--api-diff`: exit `1` when breaking changes are reported. |
+| `--json` | Machine face for **print / `--draft` / `--emit` / `--from-dts` / governance modes**: the top level is always a JSON **array** for print/draft/emit/from-dts/`--api-hash` (one element per input). `--draft` elements are `{ file, draftPath, draftSource, diff, entries[] }`, `--emit` elements are `{ file, sidecar, changed, written, skipped[], issues[], diff? }`, print elements are `{ file, entries[] }` (AI4), and `--from-dts` elements are `{ file, files[], inputs[], label, draftPath, draftSource, diff, stats, exports[], acceptTargets[], requested, dryRun, changed, draftable, written, wouldWrite?, refused?, errors? }` with path/usage errors in `pathErrors[]`. `--api-hash` emits an array of `{ file, algorithm, hash, entries[] }`; `--api-diff` emits `{ baseFile, nextFile, algorithm, baseHash, nextHash, compatible, added, removed, changed, changes[] }`; `--health` emits the health report object. |
 
 **Examples:**
 
@@ -281,6 +289,9 @@ nudo contract calc.js
 nudo contract --draft double.js --write
 nudo contract --from-dts ./my-pkg/src/index.ts
 nudo contract --emit lib.js --fn add2
+nudo contract --api-hash dist/index.nudo.js
+nudo contract dist/index.nudo.js --api-diff old/index.nudo.js --fail-on-breaking
+nudo contract --health .
 ```
 
 Generated sidecar comment form:

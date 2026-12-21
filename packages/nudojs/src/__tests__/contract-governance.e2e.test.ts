@@ -1,0 +1,199 @@
+/**
+ * `nudo contract api-hash` / `api-diff` / `health` — package contract governance
+ * CLI surfaces: deterministic hashing, conservative compatibility gate, manifest
+ * API-hash verification, and restricted/trusted health loading.
+ */
+import { describe, it, expect } from "vitest";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { runCliTsx, writeSrcTsconfig } from "./helpers/run-cli.ts";
+
+function fixtureDir(files: Record<string, string>): string {
+  const dir = mkdtempSync(join(tmpdir(), "nudo-contract-governance-"));
+  writeSrcTsconfig(dir);
+  writeFileSync(
+    join(dir, "package.json"),
+    JSON.stringify({ name: "governance-fixture", version: "1.0.0", type: "module", private: true }),
+    "utf-8",
+  );
+  for (const [name, content] of Object.entries(files)) writeFileSync(join(dir, name), content, "utf-8");
+  return dir;
+}
+
+const V1 = `import { fn, number, string } from "@nudojs/core";
+export const add = fn({ a: number() }, number());
+export const old = fn({ x: string() }, string());
+`;
+
+const V2_ADD = `import { fn, number, boolean, string } from "@nudojs/core";
+export const add = fn({ a: number() }, number());
+export const old = fn({ x: boolean() }, string());
+export const extra = fn({ ok: number() }, number());
+`;
+
+const LOOP = `import { fn, number } from "@nudojs/core";
+const bounded = () => {
+  let total = 3;
+  for (let i = 0; i < 2; i++) total += i;
+  return number().gt(total);
+};
+export const f = fn({ x: bounded() }, number());
+`;
+
+describe("contract governance CLI", () => {
+  it("api-hash emits deterministic array JSON and fails closed on load errors", () => {
+    const dir = fixtureDir({ "v1.nudo.js": V1, "bad.nudo.js": "export const x = ;\n" });
+    try {
+      const a = runCliTsx(["contract", "--api-hash", "v1.nudo.js", "--json"], { cwd: dir });
+      expect(a.status, a.stderr).toBe(0);
+      const doc = JSON.parse(a.stdout);
+      expect(Array.isArray(doc)).toBe(true);
+      expect(doc).toHaveLength(1);
+      expect(doc[0].file).toContain("v1.nudo.js");
+      expect(doc[0].algorithm).toBe("nudo-package-api-v1");
+      expect(doc[0].hash).toMatch(/^sha256:[0-9a-f]{64}$/);
+      expect(doc[0].entries.map((e: { exportName: string }) => e.exportName)).toEqual(["add", "old"]);
+
+      const again = runCliTsx(["contract", "--api-hash", "v1.nudo.js", "--json"], { cwd: dir });
+      expect(again.status).toBe(0);
+      expect(JSON.parse(again.stdout)[0].hash).toBe(doc[0].hash);
+
+      const bad = runCliTsx(["contract", "--api-hash", "v1.nudo.js", "bad.nudo.js", "--json"], {
+        cwd: dir,
+      });
+      expect(bad.status).toBe(1);
+      const badDoc = JSON.parse(bad.stdout);
+      expect(badDoc).toHaveLength(2);
+      expect(badDoc[1].errors[0].code).toBe("nudo:contract-load");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60000);
+
+  it("api-diff reports additions as compatible and changed exports as breaking; --fail-on-breaking gates exit", () => {
+    const dir = fixtureDir({
+      "v1.nudo.js": V1,
+      "v2.nudo.js": `import { fn, number, string } from "@nudojs/core";
+export const add = fn({ a: number() }, number());
+export const old = fn({ x: string() }, string());
+export const extra = fn({ count: number() }, number());
+`,
+      "v3.nudo.js": V2_ADD,
+    });
+    try {
+      const added = runCliTsx(
+        ["contract", "--api-diff", "v1.nudo.js", "v2.nudo.js", "--fail-on-breaking", "--json"],
+        { cwd: dir },
+      );
+      expect(added.status, added.stderr).toBe(0);
+      const addedDoc = JSON.parse(added.stdout);
+      expect(addedDoc.compatible).toBe(true);
+      expect(addedDoc.added).toEqual(["extra"]);
+      expect(addedDoc.removed).toEqual([]);
+      expect(addedDoc.changed).toEqual([]);
+      expect(addedDoc.baseHash).toMatch(/^sha256:/);
+
+      const changed = runCliTsx(["contract", "--api-diff", "v1.nudo.js", "v3.nudo.js", "--json"], {
+        cwd: dir,
+      });
+      expect(changed.status).toBe(0);
+      const changedDoc = JSON.parse(changed.stdout);
+      expect(changedDoc.compatible).toBe(false);
+      expect(changedDoc.changed).toEqual(["old"]);
+      expect(changedDoc.added).toEqual(["extra"]);
+      expect(changedDoc.changes.find((c: { exportName: string }) => c.exportName === "old").compatibility).toBe(
+        "breaking",
+      );
+
+      const gated = runCliTsx(
+        ["contract", "--api-diff", "v1.nudo.js", "v3.nudo.js", "--fail-on-breaking"],
+        { cwd: dir },
+      );
+      expect(gated.status).toBe(1);
+      expect(gated.stdout).toContain("~ old (breaking)");
+      expect(gated.stdout).toContain("API breaking: 0 removed, 1 changed");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60000);
+
+  it("health verifies manifest API hashes, reports mismatches/missing contracts, and supports --trusted", () => {
+    const dir = fixtureDir({ "v1.nudo.js": V1, "loop.nudo.js": LOOP });
+    try {
+      const hashed = runCliTsx(["contract", "--api-hash", "v1.nudo.js", "--json"], { cwd: dir });
+      expect(hashed.status).toBe(0);
+      const hash = JSON.parse(hashed.stdout)[0].hash as string;
+
+      writeFileSync(
+        join(dir, "package.json"),
+        JSON.stringify({
+          name: "governance-fixture",
+          version: "1.0.0",
+          type: "module",
+          nudo: { contracts: { ".": "./v1.nudo.js" }, contractApiHashes: { ".": hash } },
+        }),
+        "utf-8",
+      );
+      const ok = runCliTsx(["contract", "--health", ".", "--json"], { cwd: dir });
+      expect(ok.status, ok.stderr).toBe(0);
+      const okDoc = JSON.parse(ok.stdout);
+      expect(okDoc.ok).toBe(true);
+      expect(okDoc.apiHash).toMatch(/^sha256:[0-9a-f]{64}$/);
+      expect(okDoc.entries[0].apiHash).toBe(hash);
+      expect(okDoc.entries[0].expectedApiHash).toBe(hash);
+      expect(okDoc.diagnostics).toEqual([]);
+
+      writeFileSync(
+        join(dir, "package.json"),
+        JSON.stringify({
+          name: "governance-fixture",
+          version: "1.0.0",
+          type: "module",
+          nudo: {
+            contracts: { ".": "./v1.nudo.js" },
+            contractApiHashes: { ".": `sha256:${"0".repeat(64)}` },
+          },
+        }),
+        "utf-8",
+      );
+      const mismatch = runCliTsx(["contract", "--health", "."], { cwd: dir });
+      expect(mismatch.status).toBe(1);
+      expect(mismatch.stderr).toContain("nudo:contract-version-mismatch");
+      expect(mismatch.stdout).toContain("summary: error");
+
+      writeFileSync(
+        join(dir, "package.json"),
+        JSON.stringify({
+          name: "governance-fixture",
+          version: "1.0.0",
+          type: "module",
+          nudo: { contracts: { ".": "./loop.nudo.js" } },
+        }),
+        "utf-8",
+      );
+      const restricted = runCliTsx(["contract", "--health", "."], { cwd: dir });
+      expect(restricted.status).toBe(1);
+      expect(restricted.stderr).toContain("nudo:contract-load");
+      const trusted = runCliTsx(["contract", "--health", ".", "--trusted", "--json"], { cwd: dir });
+      expect(trusted.status, trusted.stderr).toBe(0);
+      const trustedDoc = JSON.parse(trusted.stdout);
+      expect(trustedDoc.ok).toBe(true);
+      expect(trustedDoc.trusted).toBe(true);
+      expect(trustedDoc.entries).toHaveLength(1);
+
+      writeFileSync(
+        join(dir, "package.json"),
+        JSON.stringify({ name: "governance-fixture", version: "1.0.0", type: "module" }),
+        "utf-8",
+      );
+      const none = runCliTsx(["contract", "--health", ".", "--json"], { cwd: dir });
+      expect(none.status).toBe(0);
+      const noneDoc = JSON.parse(none.stdout);
+      expect(noneDoc.ok).toBe(true);
+      expect(noneDoc.diagnostics.map((d: { code: string }) => d.code)).toEqual(["nudo:contract-missing"]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60000);
+});

@@ -1,0 +1,319 @@
+/**
+ * P2 package governance: deterministic API hash/model, conservative API diff,
+ * manifest `nudo.contractApiHashes` verification, and package health checks.
+ */
+import { describe, it, expect } from "vitest";
+import { join } from "node:path";
+import { writeFileSync } from "node:fs";
+import { checkSource, pTrue, type CheckReport } from "@nudojs/core";
+import { defaultLoadModule } from "../load-module.ts";
+import {
+  PACKAGE_CONTRACT_API_ALGORITHM,
+  PackageContractApiError,
+  describePackageContractApi,
+  diffPackageContractApis,
+  packageContractApiHash,
+} from "../package-contract-api.ts";
+import { checkPackageContractHealth } from "../package-contract-governance.ts";
+import {
+  resolvePackageContractForFile,
+  resolvePackageContractForSpec,
+} from "../package-contract.ts";
+import { tmpProject } from "./tmp-project.ts";
+
+const HASH_RE = /^sha256:[0-9a-f]{64}$/;
+
+function pkgFixture(
+  manifest: Record<string, unknown>,
+  files: Record<string, string>,
+  pkg = "governance-lib",
+): { dir: string; pkgDir: string; app: string } {
+  const entries: Record<string, string> = {
+    "package.json": JSON.stringify({ name: "app", type: "module", private: true }),
+    [`node_modules/${pkg}/package.json`]: JSON.stringify({
+      name: pkg,
+      version: "1.0.0",
+      type: "module",
+      exports: { ".": { import: "./index.js" } },
+      ...manifest,
+    }),
+  };
+  for (const [rel, content] of Object.entries(files)) {
+    entries[`node_modules/${pkg}/${rel}`] = content;
+  }
+  const dir = tmpProject("nudo-package-governance-", entries);
+  return { dir, pkgDir: join(dir, "node_modules", pkg), app: join(dir, "app.js") };
+}
+
+describe("package contract API model and hash", () => {
+  it("is deterministic across export order and shape field order, and distinguishes constraint changes", async () => {
+    const exportsA: Record<string, unknown> = {};
+    const exportsB: Record<string, unknown> = {};
+    const core = await import("@nudojs/core");
+    exportsA.b = core.fn({ x: core.number() }, core.number());
+    exportsA.a = core.fn({ input: core.shape({ z: core.string(), a: core.number().gt(0) }) }, core.boolean());
+    exportsB.a = core.fn({ input: core.shape({ a: core.number().gt(0), z: core.string() }) }, core.boolean());
+    exportsB.b = core.fn({ x: core.number() }, core.number());
+    const da = describePackageContractApi(exportsA);
+    const db = describePackageContractApi(exportsB);
+    expect(da.algorithm).toBe(PACKAGE_CONTRACT_API_ALGORITHM);
+    expect(da.hash).toMatch(HASH_RE);
+    expect(da.hash).toBe(db.hash);
+    expect(da.exports.map((e) => e.exportName)).toEqual(["a", "b"]);
+    expect(da.exports[0]!.kind).toBe("fn");
+    expect(da.exports[0]!.hash).toMatch(HASH_RE);
+    expect(da.exports[0]!.display).toContain("shape({");
+
+    exportsB.b = core.fn({ x: core.number().gt(0) }, core.number());
+    const db2 = describePackageContractApi(exportsB);
+    expect(db2.hash).not.toBe(da.hash);
+    expect(db2.exports.find((e) => e.exportName === "b")!.hash).not.toBe(
+      da.exports.find((e) => e.exportName === "b")!.hash,
+    );
+  });
+
+  it("models fn/value/escape/bag exports, expands lazy constraints, and fails closed on invalid/cyclic values", async () => {
+    const core = await import("@nudojs/core");
+    const exports: Record<string, unknown> = {
+      f: core.fn({ x: core.number().optional() }, core.string()),
+      answer: core.number().ge(0),
+      escaped: { skip: true, returns: core.number() },
+      Bag: { inc: core.fn({ n: core.number() }, core.number()) },
+    };
+    const desc = describePackageContractApi(exports);
+    expect(desc.exports.map((e) => [e.exportName, e.kind])).toEqual([
+      ["Bag", "bag"],
+      ["answer", "value"],
+      ["escaped", "escape"],
+      ["f", "fn"],
+    ]);
+    expect(desc.exports.find((e) => e.exportName === "escaped")!.display).toContain("(skip)");
+
+    const lazyExports = { n: core.lazy(() => core.number().gt(1)) };
+    const direct = { n: core.number().gt(1) };
+    expect(packageContractApiHash(lazyExports)).toBe(packageContractApiHash(direct));
+
+    expect(() => describePackageContractApi({ bad: { skip: false } })).toThrow(PackageContractApiError);
+    expect(() => describePackageContractApi({ bad: { skip: true, extra: 1 } })).toThrow(
+      PackageContractApiError,
+    );
+    expect(() => describePackageContractApi({ bad: () => 1 })).toThrow(PackageContractApiError);
+    const cyclic: Record<string, unknown> = {};
+    cyclic.self = cyclic;
+    expect(() => describePackageContractApi({ bad: cyclic })).toThrow(/cyclic/);
+  });
+
+  it("diffs additions as compatible and removals/changes as breaking (conservative)", () => {
+    const base = {
+      keep: { __nudoConstraint: true, prim: "number", preds: [] },
+      removed: { __nudoConstraint: true, prim: "string", preds: [] },
+      changed: { __nudoConstraint: true, prim: "number", preds: [] },
+    };
+    const next = {
+      keep: { __nudoConstraint: true, prim: "number", preds: [] },
+      changed: { __nudoConstraint: true, prim: "string", preds: [] },
+      added: { __nudoConstraint: true, prim: "boolean", preds: [] },
+    };
+    const diff = diffPackageContractApis(base, next);
+    expect(diff.added).toEqual(["added"]);
+    expect(diff.removed).toEqual(["removed"]);
+    expect(diff.changed).toEqual(["changed"]);
+    expect(diff.compatible).toBe(false);
+    expect(diff.changes.find((c) => c.exportName === "added")!.compatibility).toBe("compatible");
+    expect(diff.changes.find((c) => c.exportName === "removed")!.compatibility).toBe("breaking");
+    expect(diff.changes.find((c) => c.exportName === "changed")!.compatibility).toBe("breaking");
+
+    const additionOnly = diffPackageContractApis(base, { ...base, extra: { __nudoConstraint: true, prim: "boolean", preds: [] } });
+    expect(additionOnly.compatible).toBe(true);
+    expect(additionOnly.added).toEqual(["extra"]);
+    expect(additionOnly.removed).toEqual([]);
+    expect(additionOnly.changed).toEqual([]);
+
+    const unchanged = diffPackageContractApis(base, base);
+    expect(unchanged.compatible).toBe(true);
+    expect(unchanged.changes).toEqual([]);
+  });
+});
+
+describe("package contract manifest API hash verification", () => {
+  it("accepts a matching declared API hash and fails closed with version-mismatch on drift", async () => {
+    const core = await import("@nudojs/core");
+    const contract = core.fn({ x: core.number() }, core.number());
+    const expected = packageContractApiHash({ f: contract });
+    const files = {
+      "index.js": "export function f(x) { return x; }\n",
+      "index.nudo.js":
+        'import { fn, number } from "@nudojs/core";\nexport const f = fn({ x: number() }, number());\n',
+    };
+    const good = pkgFixture(
+      {
+        nudo: {
+          contracts: { ".": "./index.nudo.js" },
+          contractApiHashes: { ".": expected },
+        },
+      },
+      files,
+    );
+    expect(resolvePackageContractForSpec("governance-lib", good.dir).kind).toBe("found");
+    expect(resolvePackageContractForFile(join(good.pkgDir, "index.js"), "f").kind).toBe("found");
+
+    const wrongHash = `sha256:${"0".repeat(64)}`;
+    const bad = pkgFixture(
+      {
+        nudo: {
+          contracts: { ".": "./index.nudo.js" },
+          contractApiHashes: { ".": wrongHash },
+        },
+      },
+      files,
+      "governance-bad",
+    );
+    const spec = resolvePackageContractForSpec("governance-bad", bad.dir);
+    expect(spec.kind).toBe("error");
+    if (spec.kind === "error") {
+      expect(spec.code).toBe("nudo:contract-version-mismatch");
+      expect(spec.message).toContain("API hash mismatch");
+      expect(spec.message).toContain(expected);
+      expect(spec.message).toContain(wrongHash);
+    }
+    const file = resolvePackageContractForFile(join(bad.pkgDir, "index.js"), "f");
+    expect(file.kind).toBe("error");
+    if (file.kind === "error") {
+      expect(file.code).toBe("nudo:contract-version-mismatch");
+    }
+
+    const appSource = 'import { f } from "governance-bad";\nf(1);\n';
+    writeFileSync(bad.app, appSource, "utf-8");
+    const report: CheckReport = checkSource(bad.app, appSource, pTrue, {
+      loadModule: defaultLoadModule,
+      fromFile: bad.app,
+      entryThrows: "off",
+    });
+    expect(
+      report.issues.some(
+        (i) => i.code === "nudo:contract-version-mismatch" && i.severity === "error",
+      ),
+    ).toBe(true);
+  });
+
+  it("rejects malformed nudo.contractApiHashes fail-closed", () => {
+    const { dir } = pkgFixture(
+      {
+        nudo: {
+          contracts: { ".": "./index.nudo.js" },
+          contractApiHashes: { ".": "not-a-hash", "bad key": "sha256:" + "a".repeat(64) },
+        },
+      },
+      {
+        "index.js": "export function f(x){return x;}\n",
+        "index.nudo.js":
+          'import { fn, number } from "@nudojs/core";\nexport const f = fn({ x: number() }, number());\n',
+      },
+      "governance-malformed",
+    );
+    const r = resolvePackageContractForSpec("governance-malformed", dir);
+    expect(r.kind).toBe("error");
+    if (r.kind === "error") expect(r.message).toMatch(/contractApiHashes/);
+  });
+});
+
+describe("package contract health", () => {
+  it("reports healthy contracts, aggregate API hash, mismatch diagnostics, and missing-contract legacy info", async () => {
+    const core = await import("@nudojs/core");
+    const contractFile =
+      'import { fn, number } from "@nudojs/core";\nexport const f = fn({ x: number() }, number());\n';
+    const expected = packageContractApiHash({ f: core.fn({ x: core.number() }, core.number()) });
+    const good = pkgFixture(
+      {
+        nudo: {
+          contracts: { ".": "./index.nudo.js" },
+          contractApiHashes: { ".": expected },
+        },
+      },
+      {
+        "index.js": "export function f(x){return x;}\n",
+        "index.nudo.js": contractFile,
+      },
+      "health-good",
+    );
+    const report = checkPackageContractHealth(good.pkgDir);
+    expect(report.ok).toBe(true);
+    expect(report.trusted).toBe(false);
+    expect(report.pkgName).toBe("health-good");
+    expect(report.version).toBe("1.0.0");
+    expect(report.apiHash).toMatch(HASH_RE);
+    expect(report.entries).toHaveLength(1);
+    expect(report.entries[0]).toMatchObject({
+      subpath: ".",
+      source: "nudo.contracts",
+      ok: true,
+      apiHash: expected,
+      expectedApiHash: expected,
+      exports: ["f"],
+    });
+    expect(report.diagnostics).toEqual([]);
+
+    const mismatched = pkgFixture(
+      {
+        nudo: {
+          contracts: { ".": "./index.nudo.js" },
+          contractApiHashes: { ".": `sha256:${"f".repeat(64)}` },
+        },
+      },
+      { "index.js": "export function f(x){return x;}\n", "index.nudo.js": contractFile },
+      "health-mismatch",
+    );
+    const bad = checkPackageContractHealth(mismatched.pkgDir);
+    expect(bad.ok).toBe(false);
+    expect(bad.diagnostics.some((d) => d.code === "nudo:contract-version-mismatch")).toBe(true);
+    expect(bad.entries[0]!.ok).toBe(false);
+
+    const none = pkgFixture({}, { "index.js": "export function f(x){return x;}\n" }, "health-none");
+    const empty = checkPackageContractHealth(none.pkgDir);
+    expect(empty.ok).toBe(true);
+    expect(empty.entries).toEqual([]);
+    expect(empty.diagnostics).toEqual([
+      expect.objectContaining({ code: "nudo:contract-missing", severity: "info" }),
+    ]);
+  });
+
+  it("reports load failures and supports explicit trusted fallback for reviewed local contracts", () => {
+    const loopContract = `
+import { fn, number } from "@nudojs/core";
+const bounded = () => {
+  let total = 3;
+  for (let i = 0; i < 2; i++) total += i;
+  return number().gt(total);
+};
+export const f = fn({ x: bounded() }, number());
+`;
+    const fixture = pkgFixture(
+      {
+        nudo: {
+          contracts: { ".": "./loop.nudo.js" },
+        },
+      },
+      { "index.js": "export function f(x){return x;}\n", "loop.nudo.js": loopContract },
+      "health-loop",
+    );
+    const restricted = checkPackageContractHealth(fixture.pkgDir);
+    expect(restricted.ok).toBe(false);
+    expect(restricted.diagnostics[0]!.code).toBe("nudo:contract-load");
+
+    const trusted = checkPackageContractHealth(fixture.pkgDir, { trusted: true });
+    expect(trusted.ok).toBe(true);
+    expect(trusted.trusted).toBe(true);
+    expect(trusted.entries[0]!.apiHash).toMatch(HASH_RE);
+
+    const broken = pkgFixture(
+      { nudo: { contracts: { ".": "./missing.nudo.js" } } },
+      { "index.js": "export function f(x){return x;}\n" },
+      "health-broken",
+    );
+    const failed = checkPackageContractHealth(join(broken.pkgDir, "package.json"));
+    expect(failed.ok).toBe(false);
+    expect(failed.diagnostics.some((d) => d.severity === "error" && d.code === "nudo:contract-load")).toBe(
+      true,
+    );
+  });
+});

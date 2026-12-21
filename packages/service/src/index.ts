@@ -108,11 +108,35 @@ export {
 export {
   resolvePackageContractForFile,
   resolvePackageContractForSpec,
+  loadPackageContractFile,
   loadPackageContractFileForProjection,
   type PackageContractFileLookup,
   type PackageContractSpecResult,
   type PackageContractProjectionLoad,
 } from "./package-contract.ts";
+export {
+  PACKAGE_CONTRACT_API_ALGORITHM,
+  PackageContractApiError,
+  parsePackageContractEscapeMarker,
+  describePackageContractApi,
+  packageContractApiHash,
+  diffPackageContractApis,
+  type PackageContractEscapeMarker,
+  type PackageContractApiExportKind,
+  type PackageContractApiEntry,
+  type PackageContractApiDescription,
+  type PackageContractApiChangeKind,
+  type PackageContractApiCompatibility,
+  type PackageContractApiChange,
+  type PackageContractApiDiff,
+} from "./package-contract-api.ts";
+export {
+  checkPackageContractHealth,
+  type PackageContractHealthSeverity,
+  type PackageContractHealthDiagnostic,
+  type PackageContractHealthEntry,
+  type PackageContractHealthReport,
+} from "./package-contract-governance.ts";
 export { collectLoadDepContents, type DepContent } from "./dep-contents.ts";
 
 // ─── Evaluator（Abs-native evaluator：evalAbsModuleGraph / runTranspiled） ─

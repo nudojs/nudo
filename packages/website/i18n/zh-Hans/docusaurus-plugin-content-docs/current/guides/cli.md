@@ -208,6 +208,8 @@ nudo export src/user.js --format standard --json
 
 包契约模块（`*.nudo.js` / `*.nudo.mjs`）可直接传给 `nudo export --format dts`：经包契约运行时装载（先受限运行时；本地显式文件失败后回退可信侧车 JS），再经同一 dts 契约面投影。`--out` 的 stem 去掉 `.nudo`（`api.nudo.js` → `api.d.ts`）；对象/类袋等不可投影导出以 `nudo:contract-not-projectable` fail-closed，加载/语法/marker 错误为 `nudo:contract-load`。
 
+包治理位于 `nudo contract`：`--api-hash <files...>` 计算确定性 `sha256:<hex>` API hash（`nudo-package-api-v1`），`nudo contract <next> --api-diff <base> [--fail-on-breaking]` 报告保守兼容性（新增兼容；删除/变化即破坏性），`--health [pkgDir]` 校验 manifest 声明、契约加载与 `package.json#nudo.contractApiHashes`（manifest 错误 `nudo:contract-load`，hash 不匹配 `nudo:contract-version-mismatch`）。治理模式默认仅受限运行时；对已审阅的本地契约显式加 `--trusted` 才允许可信侧车 JS 回退。
+
 `guard`、`schema` 与 `standard` 消费与 `dts` 相同的语义入口层；不支持的 entry 产生诊断并 fail-closed（不发布产物，exit `1`）。`--out` 成对落盘每个校验器格式：`<stem>.nudo.guard.js` + 兄弟 `<stem>.nudo.guard.d.ts`（`schema` / `standard` 同构），两文件都带 marker + 生成横幅；stdout 只打印运行时模块。`schema` 引入 `zod`，`guard` 与 `standard` 为零 import ESM。`--include-return off` 省略返回校验器/schema；`--dialect zod` 仅对 `schema` 有效。
 
 语义与退出码：[CLI 参考](../api/cli-reference.md#nudo-export)。

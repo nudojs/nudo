@@ -1,7 +1,7 @@
 # 包级契约协议（`*.nudo.js`）— 规范
 
-> 状态：P0 规范（2026-12-21，依据 [ADR 0002](./adr-0002-contract-first-package-ecosystem.md)）；P2.0 首批实现（manifest 解析优先级/校验 + 受限运行时 + 模块图/check 消费 + 缓存指纹）；P2.1 显式消费者 trust allowlist（`nudo.packageContractTrust` opt-in 可信 JS 路径）已落地；P2.2 包契约→`.d.ts` 单向投影（`nudo export --format dts <file.nudo.js>`）已落地。
-> 当前仍未实现：包版本/API diff/deprecation/健康检查、签名/worker 沙箱隔离、信任配置的签名校验。`node_modules` 未声明侧车仍永不 ambient 加载；TS 输入 `export --format dts` 仍走 `tsc` 过渡权威。
+> 状态：P0 规范（2026-12-21，依据 [ADR 0002](./adr-0002-contract-first-package-ecosystem.md)）；P2.0 首批实现（manifest 解析优先级/校验 + 受限运行时 + 模块图/check 消费 + 缓存指纹）；P2.1 显式消费者 trust allowlist（`nudo.packageContractTrust` opt-in 可信 JS 路径）已落地；P2.2 包契约→`.d.ts` 单向投影（`nudo export --format dts <file.nudo.js>`）已落地；P2.3 包治理（确定性 API hash、`nudo.contractApiHashes` 版本校验、保守 API diff、包契约健康检查 CLI/API）已落地。
+> 当前仍未实现：deprecation 标记/传播、签名/worker 沙箱隔离、信任配置的签名校验。`node_modules` 未声明侧车仍永不 ambient 加载；TS 输入 `export --format dts` 仍走 `tsc` 过渡权威。
 > 真源：[ADR 0002](./adr-0002-contract-first-package-ecosystem.md)、[cli-semantics.md](./cli-semantics.md)、[refine-derivation.md](./refine-derivation.md)。
 
 ## 1. 目标
@@ -39,6 +39,7 @@
 - 值是相对包根的契约文件路径；不得越出包根，不得指向目录或缺失文件。
 - 契约文件必须包含在发布文件集合（`files` / 打包配置）中。
 - `nudo.contracts` 与现有 `package.json#nudo` 配置共存；不新增独立配置文件。
+- 可选 `nudo.contractApiHashes`：子路径 → `sha256:<64 hex>` 期望 API hash（由 `nudo contract --api-hash` 生成）。声明后加载/健康检查必须校验实际契约 API hash；不匹配 fail-closed 为 `nudo:contract-version-mismatch`，不回退观测/`.d.ts`。缺失该字段保持可加载（仅缓存指纹包含实际 API hash）。
 
 ### 2.2 回退入口：`exports` 的 `"nudo"` 条件
 
@@ -158,8 +159,8 @@ export default fn({ id: string() }, shape({ name: string() }));
 
 ### 5.2 缓存与失效
 
-- 缓存键至少包含包版本、契约文件内容哈希、构建器版本、相对契约依赖闭包哈希；
-- 包升级、契约内容变化、依赖闭包变化必须失效；
+- 缓存键至少包含包版本、契约文件内容哈希、构建器/API hash 算法版本（`nudo-package-api-v1`）、契约导出 API hash、相对契约依赖闭包哈希；
+- 包升级、契约内容变化、依赖闭包变化、信任状态变化或 API hash 变化必须失效；
 - 失败结果可按同一键缓存，但不得缓存成“无契约”而绕过 manifest 错误诊断。
 
 ## 6. `.d.ts` 互操作
@@ -176,9 +177,16 @@ export default fn({ id: string() }, shape({ name: string() }));
 ## 7. 版本、兼容性与诊断（P2 实现）
 
 - 包契约需要携带/可推导版本与 API 指纹；支持 API 兼容性 diff、deprecation 标记与包健康检查。
+- **P2.3 已实现（2026-12-21）**：
+  - `describePackageContractApi(exports)` / `packageContractApiHash(exports)`（`@nudojs/service`）：对导出名排序、shape 字段排序、lazy 展开（深度上限 64，环/非纯对象/函数/符号 fail-closed）规范化；输出 `algorithm: "nudo-package-api-v1"`、`sha256:<64hex>` 总 hash 与逐导出 hash/kind（`fn`/`value`/`escape`/`bag`）/display。
+  - `diffPackageContractApis(base, next)`：**保守**兼容性分类——新增导出 `compatible`；删除导出与任何变化的导出一律 `breaking`（不声称未经审阅的语义兼容）。CLI：`nudo contract --api-hash <files...>`、`nudo contract <next> --api-diff <base> [--fail-on-breaking]`（均支持 `--json`、`--trusted`；显式本地文件默认仅受限运行时，`--trusted` 才允许可信 JS 回退）。
+  - `nudo.contractApiHashes` 声明版本校验：解析失败（非对象、非法子路径、非 `sha256:<64hex>`）按 manifest 错误 fail-closed（`nudo:contract-load`）；实际 hash 不匹配按 `nudo:contract-version-mismatch` fail-closed，依赖解析（spec/file）与健康检查一致；信任状态与 API hash 均进入 `fingerprintForScan` / 缓存指纹（前缀升级到 `nudo-package-api-v1`）。
+  - `checkPackageContractHealth(pkgDir, { trusted? })` 与 `nudo contract --health [pkgDir]`：扫描 manifest、逐子路径加载契约（默认受限，`--trusted` 显式允许可信 JS 回退）、派生 API model/hash、校验 `contractApiHashes`、报告聚合 API hash；无任何契约声明时仅发 `nudo:contract-missing`（info，legacy 回退提示），不假装存在契约；错误使 `ok:false` / exit 1。
+  - 诊断码登记：`nudo:contract-version-mismatch`（error）、`nudo:contract-missing`（info）。
 - 具体诊断码在实现时统一登记到 core `DIAG` 并同步诊断术语表；本文不预先冻结未实现的码名。
 - 必须覆盖的错误类别：manifest 无效/路径越界、契约文件缺失、导出名不匹配、契约加载失败/循环、版本不匹配、受限运行时越权/超预算、缓存失效。
 - 对未声明契约的旧包：走 legacy harvest/观测并给出可操作提示，不假装存在包契约。
+- **仍待实现**：deprecation 标记（契约/tooling 传播）、worker/签名隔离与信任来源证明。
 
 ## 8. 迁移与实施边界
 
@@ -186,7 +194,7 @@ export default fn({ id: string() }, shape({ name: string() }));
   - 未在 manifest/`exports.nudo` 声明的 `node_modules/**/*.nudo.js` 仍不加载；
   - 显式声明且通过受限运行时校验的包契约可加载；
   - 加载失败/越权/缺失/非法 manifest fail-closed（`nudo:contract-load`）；
-  - 版本不匹配、worker/签名隔离等仍属后续 P2 切片（trust allowlist 见 §5.1）。
+  - `nudo.contractApiHashes` 版本不匹配 fail-closed（`nudo:contract-version-mismatch`）；worker/签名隔离仍属后续 P2 切片（trust allowlist 见 §5.1）。
 - P1 先补齐契约表达力（`NudoConstraint`/builder 与 `Shape`/Abs 的覆盖差），否则包契约无法表达完整公共 API（P1.2.0–P1.2.4 已落地）。
 - P0 文档同步：修正 re-export/default/CJS 绑定规则冲突，移除旧“类型级编程 non-goal”口径，明确目标与当前过渡状态。
 
@@ -196,7 +204,7 @@ export default fn({ id: string() }, shape({ name: string() }));
 - **受限运行时**：`packages/service/src/package-contract.ts` 用 AST 树解释器执行包契约模块，**不在宿主全局域 `new Function`**。允许：`@nudojs/core` 构建器 named/namespace import、包内相对 `.nudo.js` import、常量/对象/数组/模板/纯算术与比较、箭头/函数 helper、`if`/块/`return`、对象 bag、named/default/alias/re-export/`export *`、构建器链方法；拒绝：任意宿主标识符（`process`/`require`/`globalThis`/`eval`/`Function` 等）、非白名单 import、`constructor`/`__proto__` 成员访问、越出包根的相对 import、环、循环/`try`/class/async 等未建模语法。预算：64 模块 / 256 KiB 累计源码 / 200k 步 / 64 调用深度（`NUDO_PACKAGE_CONTRACT_MAX_*` 可调）。加载时强制展开 `lazy()` 树，避免坏 thunk 延后泄漏成普通 warning。
 - **模块图与 check 消费**：`abs-modules-graph.ts` 对裸依赖优先加载 manifest 声明契约（契约导出转 Abs 模块面），失败时不执行包 JS/不回退 harvest；core 的 `effectiveContract` 通过 host `loadModule.packageContract` 能力消费包契约绑定（`export*`/默认/类方法/default-import 本地名桥接），包契约形参按声明顺序位置映射（不要求实现 minified 形参同名）；本地 `*.nudo.js` 侧车通道不变。
 - **缓存与指纹**：契约运行缓存按文件 `mtimeMs+size` 校验；依赖指纹 `loadModuleDepsFingerprint` 纳入 `packageContract.fingerprintForSpec`（manifest 内容 + 契约闭包内容哈希），`generalize`/check memo 键随包契约指纹失效。
-- **仍受限**：默认只执行上述声明子集；P2.1 已加入 `nudo.packageContractTrust` 显式 opt-in 可信 JS 回退路径（§5.1），但尚无 worker 隔离/签名校验。`files` 校验采用基础路径/通配匹配；API diff/deprecation 仍属后续 P2 切片。未声明 `node_modules/**/*.nudo.js` 保持不加载。
+- **仍受限**：默认只执行上述声明子集；P2.1 已加入 `nudo.packageContractTrust` 显式 opt-in 可信 JS 回退路径（§5.1），但尚无 worker 隔离/签名校验。`files` 校验采用基础路径/通配匹配；API diff/API hash/版本不匹配校验与包健康检查已由 P2.3 落地（§7），deprecation 仍属后续 P2 切片。未声明 `node_modules/**/*.nudo.js` 保持不加载。
 
 ## 8.2 当前实现（P2.2，2026-12-21）
 
@@ -204,6 +212,12 @@ export default fn({ id: string() }, shape({ name: string() }));
 - **共享语义**：每项 `fn()` 经 core `constraintToEntryAbs` 降到 Abs 再构造 `DtsContractFace`，复用既有 `projectFunctionDts`/`projectModuleDts`、JSDoc、overload 逐 arm、泛型 `<T>`、零形参契约 `()` 投影与值声明发射；不新增第二套类型 IR。零形参 `fn({}, T)` 由 dts 发射器契约面直接走 `contractOnlySignature`（不回落 `(...args: unknown[])`）。
 - **拒绝面**：对象/类袋、任意非约束值、非法/非标识符导出名为 `nudo:contract-not-projectable`；契约语法、受限/可信加载失败、非法 escape marker 为 `nudo:contract-load`；诊断非空时不输出声明也不落盘。当前不生成 `declare class`（`klass()`/构造器契约仍 unsupported）。
 - **产物**：stdout 沿用 `printExportStdout` 的 ambient 化（默认导出写成 `declare function _default` + `export { _default as default }`）；`--out` 沿用 `writeExportArtifacts` 的模块 marker、覆盖策略与 `api.nudo.js → api.d.ts` stem；`--dts-gate` 默认 on，门禁失败 exit 1 且不落盘（stdout 仍显示供检查）。
+
+## 8.3 当前实现（P2.3，2026-12-21）
+
+- **模块布局**：`packages/service/src/package-contract-api.ts` 为纯叶子（API model/hash/diff + 共享 escape marker 校验）；`package-contract-governance.ts` 复用 `scanPackageContractManifest` 与 `loadPackageContractFile` 做健康检查；`package-contract.ts` 在 manifest 入口加载/指纹中校验 `contractApiHashes` 并纳入 API hash。`contract-dts.ts` 复用同一 marker 校验器（未知 marker 键 fail-closed）。
+- **CLI**：`nudo contract --api-hash <files...>`、`nudo contract <next> --api-diff <base> [--fail-on-breaking]`、`nudo contract --health [pkgDir]`；与 print/draft/emit/from-dts 互斥并显式报 usage error；`--trusted` 仅治理模式有效且需显式给出；`--fail-on-breaking` 仅 `--api-diff` 有效。
+- **缓存/指纹**：`fingerprintForScan` 前缀 `nudo-package-api-v1`，纳入 manifest 内容、期望 API hash、每个入口运行指纹与实际 API hash（失败用 `error:` 标记）；trusted/restricted 继续分键；版本哈希变化同时使依赖指纹与 check/generalize 缓存失效。
 
 ## 9. 示例：消费者视角
 

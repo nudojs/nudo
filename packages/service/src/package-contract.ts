@@ -34,12 +34,17 @@ import {
   type AbsModuleExports,
   type NudoConstraint,
 } from "@nudojs/core";
+import { DIAG } from "@nudojs/core/internal";
 import {
   resolveNpmNudoDetailed,
   resolveNpmJsEntryDetailed,
   scanPackageContractManifest,
   type NpmLoadMode,
 } from "./evaluator/resolve-npm.ts";
+import {
+  PACKAGE_CONTRACT_API_ALGORITHM,
+  packageContractApiHash,
+} from "./package-contract-api.ts";
 
 export const PACKAGE_CONTRACT_MAX_MODULES = 64;
 export const PACKAGE_CONTRACT_MAX_SOURCE_CHARS = 256 * 1024;
@@ -1522,12 +1527,20 @@ function packageContractError(
   return { kind: "error", message: first.message, path: first.path, fingerprint };
 }
 
+function apiHashForFingerprint(exports: Record<string, unknown>): string {
+  try {
+    return packageContractApiHash(exports);
+  } catch (e) {
+    return `error:${e instanceof Error ? e.message : String(e)}`;
+  }
+}
+
 function fingerprintForScan(
   scan: ReturnType<typeof scanPackageContractManifest>,
   trusted = false,
 ): string {
   const h = createHash("sha256");
-  h.update(`nudo-pkg-contract-v1:${trusted ? "trusted" : "restricted"}\0`);
+  h.update(`${PACKAGE_CONTRACT_API_ALGORITHM}:${trusted ? "trusted" : "restricted"}\0`);
   try {
     h.update(readFileSync(scan.manifestPath, "utf-8"));
   } catch {
@@ -1536,12 +1549,59 @@ function fingerprintForScan(
   if (scan.errors.length > 0) {
     for (const e of scan.errors) h.update(`error:${e.path ?? ""}:${e.message}\0`);
   }
+  for (const [subpath, expected] of Object.entries(scan.apiHashes ?? {}).sort(([a], [b]) =>
+    a.localeCompare(b),
+  )) {
+    h.update(`expected:${subpath}=${expected}\0`);
+  }
   for (const entry of scan.entries) {
     const loaded = loadContractRuntime(entry.path, scan.pkgDir, trusted);
-    if (loaded.ok) h.update(`${entry.subpath}=${entry.source}:${loaded.fingerprint}\0`);
-    else h.update(`${entry.subpath}=${entry.source}:error:${loaded.fingerprint}\0`);
+    if (loaded.ok) {
+      h.update(
+        `${entry.subpath}=${entry.source}:${loaded.fingerprint}:api:${apiHashForFingerprint(loaded.exports)}\0`,
+      );
+    } else {
+      h.update(`${entry.subpath}=${entry.source}:error:${loaded.fingerprint}\0`);
+    }
   }
   return h.digest("hex");
+}
+
+/**
+ * Verify a loaded manifest-declared contract against `nudo.contractApiHashes`
+ * when the manifest declares one for that subpath. Missing expected hash is not
+ * an error; malformed manifest hash entries are rejected by manifest scanning.
+ */
+function verifyContractApiHash(
+  scan: ReturnType<typeof scanPackageContractManifest>,
+  subpath: string,
+  loaded: Extract<LoadedContract, { ok: true }>,
+  trusted: boolean,
+): { ok: true } | { ok: false; code: string; message: string; fingerprint: string } {
+  const expected = scan.apiHashes?.[subpath];
+  if (expected === undefined) return { ok: true };
+  const scanFp = fingerprintForScan(scan, trusted);
+  const fpWithLoaded = hashText(`${scanFp}|${loaded.fingerprint}`);
+  let actual: string;
+  try {
+    actual = packageContractApiHash(loaded.exports);
+  } catch (e) {
+    return {
+      ok: false,
+      code: DIAG.contractLoad,
+      message: `package contract ${JSON.stringify(subpath)} API hash cannot be derived: ${e instanceof Error ? e.message : String(e)}`,
+      fingerprint: fpWithLoaded,
+    };
+  }
+  if (actual !== expected) {
+    return {
+      ok: false,
+      code: DIAG.contractVersionMismatch,
+      message: `package contract ${JSON.stringify(subpath)} API hash mismatch (version mismatch): manifest declares ${expected}, loaded contract has ${actual}`,
+      fingerprint: hashText(`${fpWithLoaded}|api:${actual}`),
+    };
+  }
+  return { ok: true };
 }
 
 export type PackageContractFileLookup =
@@ -1738,6 +1798,16 @@ export function resolvePackageContractForFile(
       fingerprint: fp,
     };
   }
+  const hashCheck = verifyContractApiHash(scan, chosen.subpath, loaded, trusted);
+  if (!hashCheck.ok) {
+    return {
+      kind: "error",
+      code: hashCheck.code,
+      message: hashCheck.message,
+      path: chosen.path,
+      fingerprint: hashCheck.fingerprint,
+    };
+  }
   return {
     kind: "found",
     path: chosen.path,
@@ -1802,7 +1872,13 @@ export const packageContractResolver = Object.assign(
 export type PackageContractSpecResult =
   | { kind: "none" }
   | { kind: "found"; path: string; pkgRoot: string; exports: Record<string, unknown>; fingerprint: string }
-  | { kind: "error"; message: string; path?: string; fingerprint?: string };
+  | {
+      kind: "error";
+      code?: string;
+      message: string;
+      path?: string;
+      fingerprint?: string;
+    };
 
 /** 按裸说明符解析依赖包契约（供模块图优先使用契约而非 JS/.d.ts）。 */
 export function resolvePackageContractForSpec(
@@ -1832,7 +1908,18 @@ export function resolvePackageContractForSpec(
       fingerprint: loaded.fingerprint,
     };
   }
-  const manifestFp = fingerprintForScan(scanPackageRoot(detailed.pkgDir), trusted);
+  const scan = scanPackageRoot(detailed.pkgDir);
+  const hashCheck = verifyContractApiHash(scan, detailed.subpath, loaded, trusted);
+  if (!hashCheck.ok) {
+    return {
+      kind: "error",
+      code: hashCheck.code,
+      message: hashCheck.message,
+      path: detailed.path,
+      fingerprint: hashCheck.fingerprint,
+    };
+  }
+  const manifestFp = fingerprintForScan(scan, trusted);
   return {
     kind: "found",
     path: detailed.path,
@@ -1853,16 +1940,16 @@ export type PackageContractProjectionLoad =
   | { kind: "error"; message: string; path: string; fingerprint?: string };
 
 /**
- * Load one explicit `*.nudo.js` / `*.nudo.mjs` file for one-way `.d.ts`
- * projection. Unlike dependency lookup this does not require a manifest
- * mapping or placement under `node_modules`; the caller already selected the
- * contract file. Trust still follows the same runtime split:
+ * Load one explicit `*.nudo.js` / `*.nudo.mjs` contract file. Unlike
+ * dependency lookup this does not require a manifest mapping or placement
+ * under `node_modules`; the caller already selected the contract file. Trust
+ * still follows the same runtime split:
  *   - default: restricted AST declaration subset only;
  *   - `trusted: true`: restricted first, trusted sidecar-JS fallback.
  */
-export function loadPackageContractFileForProjection(
+export function loadPackageContractFile(
   contractPath: string,
-  opts?: { trusted?: boolean },
+  opts?: { pkgRoot?: string; trusted?: boolean },
 ): PackageContractProjectionLoad {
   const absPath = resolve(contractPath);
   let st: ReturnType<typeof statSync>;
@@ -1890,7 +1977,7 @@ export function loadPackageContractFileForProjection(
       message: `package contract file must be a *.nudo.js or *.nudo.mjs module: ${absPath}`,
     };
   }
-  const pkgRoot = findNearestPackageRoot(absPath) ?? dirname(absPath);
+  const pkgRoot = opts?.pkgRoot !== undefined ? resolve(opts.pkgRoot) : findNearestPackageRoot(absPath) ?? dirname(absPath);
   const trusted = opts?.trusted === true;
   const loaded = loadContractRuntime(absPath, pkgRoot, trusted);
   if (!loaded.ok) {
@@ -1908,6 +1995,17 @@ export function loadPackageContractFileForProjection(
     exports: loaded.exports,
     fingerprint: loaded.fingerprint,
   };
+}
+
+/**
+ * Load one explicit contract file for `.d.ts` projection (same semantics as
+ * `loadPackageContractFile`; retained as the projection-specific name).
+ */
+export function loadPackageContractFileForProjection(
+  contractPath: string,
+  opts?: { trusted?: boolean },
+): PackageContractProjectionLoad {
+  return loadPackageContractFile(contractPath, opts);
 }
 
 // ---------------------------------------------------------------------------

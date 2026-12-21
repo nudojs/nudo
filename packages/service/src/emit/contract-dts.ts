@@ -29,6 +29,7 @@ import type {
 import { contractLiteralTSType } from "./dts-signature.ts";
 import type { DtsOverloadFace } from "./semantic/evidence.ts";
 import type { DtsModuleSurface } from "./dts-ir.ts";
+import { parsePackageContractEscapeMarker } from "../package-contract-api.ts";
 
 export type PackageContractDtsDiagnostic = {
   readonly code: string;
@@ -45,32 +46,7 @@ export interface PackageContractDtsResult extends DtsModuleProjection {
   readonly diagnostics: PackageContractDtsDiagnostic[];
 }
 
-function escapeMarkerOf(
-  value: unknown,
-): { ok: true; returns?: unknown } | { ok: false; reason: string } | undefined {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) return undefined;
-  if (isNudoConstraint(value)) return undefined;
-  const record = value as Record<string, unknown>;
-  if (!Object.hasOwn(record, "skip") && !Object.hasOwn(record, "opaque")) return undefined;
-  const skip = record.skip;
-  const opaque = record.opaque;
-  if (skip !== undefined && skip !== true) {
-    return { ok: false, reason: "skip must be true when present" };
-  }
-  if (opaque !== undefined && opaque !== true) {
-    return { ok: false, reason: "opaque must be true when present" };
-  }
-  if (skip === true && opaque === true) {
-    return { ok: false, reason: "skip and opaque are mutually exclusive" };
-  }
-  if (record.returns !== undefined && !isNudoConstraint(record.returns)) {
-    return { ok: false, reason: "returns must be a NudoConstraint when present" };
-  }
-  return {
-    ok: true,
-    ...(record.returns !== undefined ? { returns: record.returns } : {}),
-  };
-}
+const escapeMarkerOf = parsePackageContractEscapeMarker;
 
 function restAnyAbs(): Abs {
   return abs({ k: "arr", element: anyAbs }, undefined, undefined, "path");
@@ -220,8 +196,8 @@ export function projectPackageContractDts(
       try {
         const restAbs = restAnyAbs();
         const returnAbs =
-          marker.returns !== undefined
-            ? constraintToEntryAbs(marker.returns as NudoConstraint, "return")
+          marker.marker.returns !== undefined
+            ? constraintToEntryAbs(marker.marker.returns, "return")
             : unknown;
         const paramNames = ["...args"];
         const face: DtsContractFace = {
