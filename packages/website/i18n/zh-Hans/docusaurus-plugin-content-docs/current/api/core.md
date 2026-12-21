@@ -209,19 +209,20 @@ createEnvironment(parent?, bindings?)
 | <a id="abstoconstraint"></a>`absToConstraint` | fn | one-way projections | `absToConstraint( a: Abs, budget: ProjectionBudget = new ProjectionBudget(), ): NudoConstraint \| undefined` |
 | <a id="abstostring"></a>`absToString` | fn | one-way projections | `absToString(a: Abs): string` |
 | <a id="analysisexplanation"></a>`AnalysisExplanation` | type | unknown / any origin explanation (observation-only side channel — ABS-02) | `AnalysisExplanation = { fn?: string; reason: UnknownReason; detail: string; suggestion?: string; }` |
-| <a id="and"></a>`and` | fn | `@nudo:contract` builder grammar (structural conjunction: shape∧shape / array∧array / union∧union / fn∧fn — ABS-11) | `and(...preds: Pred[]): Pred` |
-| <a id="andc"></a>`andC` | fn | `@nudo:contract` builder grammar (structural conjunction: shape∧shape / array∧array / union∧union / fn∧fn — ABS-11) | `andC( ...cs: (NudoConstraint \| ConstraintBuilder)[] ): ConstraintBuilder` |
+| <a id="and"></a>`and` | fn | `@nudo:contract` builder grammar (structural conjunction: shape∧shape / array∧array / union∧union / fn∧fn — ABS-11; P1 shapes: tuple / brand / eff) | `and(...preds: Pred[]): Pred` |
+| <a id="andc"></a>`andC` | fn | `@nudo:contract` builder grammar (structural conjunction: shape∧shape / array∧array / union∧union / fn∧fn — ABS-11; P1 shapes: tuple / brand / eff) | `andC( ...cs: (NudoConstraint \| ConstraintBuilder)[] ): ConstraintBuilder` |
 | <a id="any"></a>`any` | fn | Abs constructors / faces | `any(): ConstraintBuilder` |
 | <a id="anyabs"></a>`anyAbs` | const | Abs constructors / faces | `const anyAbs` |
 | <a id="anyvar"></a>`anyVar` | fn | Abs constructors / faces | `anyVar(id: string, conf: Confidence = "path"): Abs` |
 | <a id="app"></a>`app` | const | term / shape builders | `const app` |
 | <a id="array"></a>`array` | fn | term / shape builders | `array( item: NudoConstraint \| ConstraintBuilder \| number \| string \| boolean \| null \| undefined, ...rest: unknown[] ): ConstraintBuilder` |
 | <a id="bigintlit"></a>`bigintLit` | fn | literal Abs; `litValue` → `LitValueResult` tagged (`&#123;ok:true,value&#125;\ | `bigintLit(value: bigint): Abs` |
-| <a id="bind"></a>`bind` | const | `@nudo:contract` builder grammar (structural conjunction: shape∧shape / array∧array / union∧union / fn∧fn — ABS-11) | — |
+| <a id="bind"></a>`bind` | const | `@nudo:contract` builder grammar (structural conjunction: shape∧shape / array∧array / union∧union / fn∧fn — ABS-11; P1 shapes: tuple / brand / eff) | — |
 | <a id="bindertable"></a>`BinderTable` | type | contract checking (binder scope = one constraint tree; unbound refs fail closed) | — |
 | <a id="bool"></a>`bool` | fn | Abs constructors / faces | `bool(): Abs` |
-| <a id="boolean"></a>`boolean` | fn | `@nudo:contract` builder grammar (structural conjunction: shape∧shape / array∧array / union∧union / fn∧fn — ABS-11) | `boolean(): ConstraintBuilder` |
+| <a id="boolean"></a>`boolean` | fn | `@nudo:contract` builder grammar (structural conjunction: shape∧shape / array∧array / union∧union / fn∧fn — ABS-11; P1 shapes: tuple / brand / eff) | `boolean(): ConstraintBuilder` |
 | <a id="boollit"></a>`boolLit` | fn | literal Abs; `litValue` → `LitValueResult` tagged (`&#123;ok:true,value&#125;\ | `boolLit(value: boolean): Abs` |
+| <a id="brand"></a>`brand` | fn | `@nudo:contract` builder grammar (structural conjunction: shape∧shape / array∧array / union∧union / fn∧fn — ABS-11; P1 shapes: tuple / brand / eff) | `brand(name: string, shape: ConstraintInput): ConstraintBuilder` |
 | <a id="buildunknownexplanations"></a>`buildUnknownExplanations` | fn | unknown / any origin explanation (observation-only side channel — ABS-02) | `buildUnknownExplanations(input: ExplainInput): AnalysisExplanation[]` |
 | <a id="calltranspiledexport"></a>`callTranspiledExport` | fn | evaluator execution (analyze mode); `callTranspiledExportApply` is the only apply-wrap of `callTranspiledExportFull` (throws channel, H1); construct AbsApplyResult only via `makeAbsApplyResult` (brand) | `callTranspiledExport( exports: Record<string, unknown>, name: string, args: Abs[], ): Abs` |
 | <a id="calltranspiledexportapply"></a>`callTranspiledExportApply` | fn | evaluator execution (analyze mode); `callTranspiledExportApply` is the only apply-wrap of `callTranspiledExportFull` (throws channel, H1); construct AbsApplyResult only via `makeAbsApplyResult` (brand) | `callTranspiledExportApply( exports: Record<string, unknown> \| (() => Record<string, unknown>), name: string, )` |
@@ -237,10 +238,11 @@ createEnvironment(parent?, bindings?)
 | <a id="collectunboundrefs"></a>`collectUnboundRefs` | const | contract checking (binder scope = one constraint tree; unbound refs fail closed) | — |
 | <a id="confidence"></a>`Confidence` | type | Abs = shape × term × pred × conf; `LiteralValue` 含 bigint | `Confidence = "exact" \| "path" \| "widened" \| "mock" \| "partial" \| "opaque"` |
 | <a id="confjoin"></a>`confJoin` | fn | assignability / join | `confJoin(a: Confidence, b: Confidence): Confidence` |
-| <a id="constraintbuilder"></a>`ConstraintBuilder` | type | `@nudo:contract` builder grammar (structural conjunction: shape∧shape / array∧array / union∧union / fn∧fn — ABS-11) | `ConstraintBuilder = NudoConstraint & { gt(n: number): ConstraintBuilder; ge(n: number): ConstraintBuilder; lt(n: number): ConstraintBuild...` |
+| <a id="constraintbuilder"></a>`ConstraintBuilder` | type | `@nudo:contract` builder grammar (structural conjunction: shape∧shape / array∧array / union∧union / fn∧fn — ABS-11; P1 shapes: tuple / brand / eff) | `ConstraintBuilder = NudoConstraint & { gt(n: number): ConstraintBuilder; ge(n: number): ConstraintBuilder; lt(n: number): ConstraintBuild...` |
 | <a id="contracttierinfo"></a>`ContractTierInfo` | type | contract tiers | `ContractTierInfo = { source: ContractSource; display?: string; sidecarPath?: string; sidecarLine?: number; }` |
 | <a id="contracttierof"></a>`contractTierOf` | fn | contract tiers | `contractTierOf( source: string, fnName: string, fromFile: string, opts: ContractTierOpts = {}, ): ContractTierInfo \| undefined` |
 | <a id="createenvironment"></a>`createEnvironment` | fn | env host surface | `createEnvironment( parent?: Environment, bindings: Map<string, Abs> = new Map(), ): Environment` |
+| <a id="eff"></a>`eff` | fn | `@nudo:contract` builder grammar (structural conjunction: shape∧shape / array∧array / union∧union / fn∧fn — ABS-11; P1 shapes: tuple / brand / eff) | `eff( kind: "promise" \| "generator", inner: ConstraintInput, ): ConstraintBuilder` |
 | <a id="effectivecontract"></a>`effectiveContract` | fn | contract tiers | `effectiveContract( source: string, fnName: string, opts: EffectiveContractOpts = {}, ): EffectiveContract \| undefined` |
 | <a id="effectivecontract"></a>`EffectiveContract` | type | contract tiers | `EffectiveContract = { fnName: string; params: Array<{ param: string; constraint: NudoConstraint; display?: string }>; returns?: { constra...` |
 | <a id="environment"></a>`Environment` | type | env host surface | `Environment = { lookup(name: string): Abs; bind(name: string, value: Abs): Environment; update(name: string, value: Abs): boolean; extend...` |
@@ -269,7 +271,7 @@ createEnvironment(parent?, bindings?)
 | <a id="leqabs"></a>`leqAbs` | fn | assignability / join | `leqAbs( src: Abs, tgt: Abs, opts: { phi?: Phi; env?: AstEnv } = {}, ): LeqResult` |
 | <a id="listfndirectivescopes"></a>`listFnDirectiveScopes` | fn | G2 directive scope binding (nearest AST Function, incl. nested / class method) | `listFnDirectiveScopes(file: File): FnDirectiveScope[]` |
 | <a id="lit"></a>`lit` | const | term / shape builders | `const lit` |
-| <a id="litc"></a>`litC` | fn | `@nudo:contract` builder grammar (structural conjunction: shape∧shape / array∧array / union∧union / fn∧fn — ABS-11) | `litC(v: import("./term.ts").LiteralValue): ConstraintBuilder` |
+| <a id="litc"></a>`litC` | fn | `@nudo:contract` builder grammar (structural conjunction: shape∧shape / array∧array / union∧union / fn∧fn — ABS-11; P1 shapes: tuple / brand / eff) | `litC(v: import("./term.ts").LiteralValue): ConstraintBuilder` |
 | <a id="literalvalue"></a>`LiteralValue` | type | Abs = shape × term × pred × conf; `LiteralValue` 含 bigint | `LiteralValue = string \| number \| boolean \| bigint \| null \| undefined` |
 | <a id="litvalue"></a>`litValue` | fn | literal Abs; `litValue` → `LitValueResult` tagged (`&#123;ok:true,value&#125;\ | `litValue(a: Abs): LitValueResult` |
 | <a id="litvalueresult"></a>`LitValueResult` | type | Abs = shape × term × pred × conf; `LiteralValue` 含 bigint | `LitValueResult = \| { ok: true; value: LiteralValue } \| { ok: false }` |
@@ -282,7 +284,7 @@ createEnvironment(parent?, bindings?)
 | <a id="nudoconstraint"></a>`NudoConstraint` | type | contract checking (binder scope = one constraint tree; unbound refs fail closed) | `NudoConstraint = { readonly __nudoConstraint: true; readonly prim?: PrimName; readonly preds: Pred[]; readonly fields?: Record<string, Nu...` |
 | <a id="nudoimportrecord"></a>`NudoImportRecord` | type | single-source `@nudo:` directive grammar (see `docs/design/directive-scope.md`) | `NudoImportRecord = { names: string[]; importedOfLocal: Record<string, string>; spec: string; }` |
 | <a id="num"></a>`num` | fn | Abs constructors / faces | `num(): Abs` |
-| <a id="number"></a>`number` | fn | `@nudo:contract` builder grammar (structural conjunction: shape∧shape / array∧array / union∧union / fn∧fn — ABS-11) | `number(): ConstraintBuilder` |
+| <a id="number"></a>`number` | fn | `@nudo:contract` builder grammar (structural conjunction: shape∧shape / array∧array / union∧union / fn∧fn — ABS-11; P1 shapes: tuple / brand / eff) | `number(): ConstraintBuilder` |
 | <a id="numlit"></a>`numLit` | fn | literal Abs; `litValue` → `LitValueResult` tagged (`&#123;ok:true,value&#125;\ | `numLit(value: number): Abs` |
 | <a id="obj"></a>`obj` | fn | term / shape builders | `obj( slots: Record<string, { value: Abs; optional?: boolean }>, ): Abs` |
 | <a id="objshape"></a>`ObjShape` | type | Abs = shape × term × pred × conf; `LiteralValue` 含 bigint | `ObjShape = { k: "obj"; slots: Record<string, Slot>; index?: { key: Abs; value: Abs; fromWrite?: boolean }; open?: boolean; }` |
@@ -292,9 +294,9 @@ createEnvironment(parent?, bindings?)
 | <a id="parsesource"></a>`parseSource` | fn | Babel parse + memo | `parseSource(source: string, opts?: ParseSourceOptions): File` |
 | <a id="phi"></a>`Phi` | type | Abs = shape × term × pred × conf; `LiteralValue` 含 bigint | `Phi = Pred` |
 | <a id="pred"></a>`Pred` | type | Abs = shape × term × pred × conf; `LiteralValue` 含 bigint | `Pred = \| { op: "true" } \| { op: "false" } \| { op: "eq"; a: Term; b: Term } \| { op: "ne"; a: Term; b: Term } \| { op: "lt"; a: Term; b: Ter...` |
-| <a id="ref"></a>`ref` | const | `@nudo:contract` builder grammar (structural conjunction: shape∧shape / array∧array / union∧union / fn∧fn — ABS-11) | — |
+| <a id="ref"></a>`ref` | const | `@nudo:contract` builder grammar (structural conjunction: shape∧shape / array∧array / union∧union / fn∧fn — ABS-11; P1 shapes: tuple / brand / eff) | — |
 | <a id="refineabsforreltrue"></a>`refineAbsForRelTrue` | fn | refinement gate | `refineAbsForRelTrue( a: Abs, op: "gt" \| "ge" \| "lt" \| "le", k: number, ): Abs` |
-| <a id="rel"></a>`rel` | const | `@nudo:contract` builder grammar (structural conjunction: shape∧shape / array∧array / union∧union / fn∧fn — ABS-11) | — |
+| <a id="rel"></a>`rel` | const | `@nudo:contract` builder grammar (structural conjunction: shape∧shape / array∧array / union∧union / fn∧fn — ABS-11; P1 shapes: tuple / brand / eff) | — |
 | <a id="resetparsesourcecache"></a>`resetParseSourceCache` | fn | Babel parse + memo | `resetParseSourceCache(): void` |
 | <a id="resolverefchain"></a>`resolveRefChain` | const | contract checking (binder scope = one constraint tree; unbound refs fail closed) | — |
 | <a id="runtranspiled"></a>`runTranspiled` | fn | evaluator execution (analyze mode); `callTranspiledExportApply` is the only apply-wrap of `callTranspiledExportFull` (throws channel, H1); construct AbsApplyResult only via `makeAbsApplyResult` (brand) | `runTranspiled( source: string, opts: RunTranspiledOptions = {}, ): Record<string, unknown>` |
@@ -309,13 +311,14 @@ createEnvironment(parent?, bindings?)
 | <a id="slot"></a>`Slot` | type | Abs = shape × term × pred × conf; `LiteralValue` 含 bigint | `Slot = { value: Abs; optional?: boolean; readonly?: boolean; internal?: boolean; inherited?: boolean; symbolKey?: boolean; }` |
 | <a id="spy"></a>`spy` | fn | test mock helpers | `spy(): MockHelper` |
 | <a id="str"></a>`str` | fn | Abs constructors / faces | `str(): Abs` |
-| <a id="string"></a>`string` | fn | `@nudo:contract` builder grammar (structural conjunction: shape∧shape / array∧array / union∧union / fn∧fn — ABS-11) | `string(): ConstraintBuilder` |
+| <a id="string"></a>`string` | fn | `@nudo:contract` builder grammar (structural conjunction: shape∧shape / array∧array / union∧union / fn∧fn — ABS-11; P1 shapes: tuple / brand / eff) | `string(): ConstraintBuilder` |
 | <a id="stripoptions"></a>`StripOptions` | type | `stripTypes` options: diagnostic report flags, relative-specifier / type-only re-export hooks, `exportAssignment`, merged-enum flags | `StripOptions = { report?: { enumRemoved?: boolean; enumSynthesized?: boolean; enumComputedMemberRewritten?: boolean; namespaceKept?: bool...` |
 | <a id="striptypes"></a>`stripTypes` | fn | AST TS-stripping helper | `stripTypes<T extends Node>(ast: T, source?: string, opts?: StripOptions): T` |
 | <a id="strlit"></a>`strLit` | fn | literal Abs; `litValue` → `LitValueResult` tagged (`&#123;ok:true,value&#125;\ | `strLit(value: string): Abs` |
 | <a id="stub"></a>`stub` | fn | test mock helpers | `stub(): MockHelper` |
 | <a id="term"></a>`Term` | type | Abs = shape × term × pred × conf; `LiteralValue` 含 bigint | `Term = \| { op: "lit"; value: LiteralValue } \| { op: "var"; id: string } \| { op: "app"; fn: string; args: Term[] }` |
 | <a id="transpiledcallresult"></a>`TranspiledCallResult` | type | evaluator execution (analyze mode); `callTranspiledExportApply` is the only apply-wrap of `callTranspiledExportFull` (throws channel, H1); construct AbsApplyResult only via `makeAbsApplyResult` (brand) | `TranspiledCallResult = { result: Abs; throws: Abs; }` |
+| <a id="tuple"></a>`tuple` | fn | `@nudo:contract` builder grammar (structural conjunction: shape∧shape / array∧array / union∧union / fn∧fn — ABS-11; P1 shapes: tuple / brand / eff) | `tuple( elements: ConstraintInput[], options?: { rest?: ConstraintInput; holes?: number[] }, ): ConstraintBuilder` |
 | <a id="union"></a>`union` | fn | term / shape builders | `union( ...cs: (NudoConstraint \| ConstraintBuilder \| number \| string \| boolean \| null \| undefined)[] ): ConstraintBuilder` |
 | <a id="unknown"></a>`unknown` | const | Abs constructors / faces | `const unknown` |
 | <a id="unknownreason"></a>`UnknownReason` | type | unknown / any origin explanation (observation-only side channel — ABS-02) | `UnknownReason = \| "budget" \| "missing-env" \| "unsupported" \| "eval-failure" \| "no-contract" \| "explicit-any" \| "inference-failure"` |
@@ -336,9 +339,14 @@ createEnvironment(parent?, bindings?)
 | <a id="$await"></a>`$await` | fn | async / generator | `$await(v: Abs): Abs` |
 | <a id="$callnamed"></a>`$callNamed` | fn | call-site recording for analyze | `$callNamed( name: string, fn: unknown, args: Abs[], loc?: [number, number], argLocs?: Array<[number, number] \| null \| undefined>, ): Abs` |
 | <a id="$catchval"></a>`$catchVal` | fn | control-signal / throw | `$catchVal(e: unknown): Abs` |
+| <a id="$cellget"></a>`$cellGet` | const | Phase 4 lexical-binding cell prototype (`cellPrototype` / `NUDO_CELL_PROTOTYPE=1`, default off; experimental helpers emitted only by flag) | — |
+| <a id="$cellnew"></a>`$cellNew` | const | Phase 4 lexical-binding cell prototype (`cellPrototype` / `NUDO_CELL_PROTOTYPE=1`, default off; experimental helpers emitted only by flag) | — |
+| <a id="$cellpostupdateadd"></a>`$cellPostUpdateAdd` | const | Phase 4 lexical-binding cell prototype (`cellPrototype` / `NUDO_CELL_PROTOTYPE=1`, default off; experimental helpers emitted only by flag) | — |
+| <a id="$cellpostupdatesub"></a>`$cellPostUpdateSub` | const | Phase 4 lexical-binding cell prototype (`cellPrototype` / `NUDO_CELL_PROTOTYPE=1`, default off; experimental helpers emitted only by flag) | — |
+| <a id="$cellset"></a>`$cellSet` | const | Phase 4 lexical-binding cell prototype (`cellPrototype` / `NUDO_CELL_PROTOTYPE=1`, default off; experimental helpers emitted only by flag) | — |
 | <a id="$classexpr"></a>`$classExpr` | fn | value / class runtime | `$classExpr(name?: string): Abs` |
 | <a id="$concat"></a>`$concat` | fn | object / member runtime | `$concat(a: Abs, b: Abs): Abs` |
-| <a id="$copy"></a>`$copy` | fn | array runtime | `$copy(a: Abs, memo?: WeakMap<object, Abs>): Abs` |
+| <a id="$copy"></a>`$copy` | fn | array runtime | `$copy( a: Abs, memo?: WeakMap<object, Abs>, ): Abs` |
 | <a id="$del"></a>`$del` | fn | object / member runtime | `$del: (o: Abs, key: Abs) => Abs` |
 | <a id="$elems"></a>`$elems` | fn | object / member runtime | `$elems(a: Abs): Abs[]` |
 | <a id="$eq"></a>`$eq` | fn | operator runtime | `$eq(a: Abs, b: Abs): Abs` |
@@ -346,7 +354,7 @@ createEnvironment(parent?, bindings?)
 | <a id="$for"></a>`$for` | fn | control-flow lowering | `$for( init: Abs, test: (s: Abs) => Abs, step: (s: Abs) => Abs, body: (s: Abs) => Abs, maxIters: number = DEFAULT_MAX_LOOP_ITERS, opts?: ForLoopOpts, ): Abs` |
 | <a id="$fork"></a>`$fork` | fn | control-flow lowering | `$fork(test: Abs, consequent: () => Abs, alternate?: () => Abs): Abs` |
 | <a id="$ge"></a>`$ge` | fn | operator runtime | `$ge(a: Abs, b: Abs): Abs` |
-| <a id="$gen"></a>`$gen` | fn | async / generator | `$gen(body: () => Abs, asyncMode = false, hooks?: GenSuspendHooks): Abs` |
+| <a id="$gen"></a>`$gen` | fn | async / generator | `$gen( body: (() => Abs) \| (() => Generator), asyncMode = false, hooks?: GenSuspendHooks, live = false, ): Abs` |
 | <a id="$get"></a>`$get` | fn | object / member runtime | `$get: ( o: Abs, key: string, opts?: Parameters<typeof $getInner>[2], receiver?: Parameters<typeof $getInner>[3], ) => ReturnType<typeof $getInner>` |
 | <a id="$idx"></a>`$idx` | fn | array runtime | `$idx: (a: Abs, i: Abs, opts?: { silent?: boolean }) => Abs` |
 | <a id="$idxset"></a>`$idxSet` | fn | array runtime | `$idxSet: ( o: Abs, i: Abs, v: Abs, ) => ReturnType<typeof $idxSetInner>` |
@@ -366,7 +374,7 @@ createEnvironment(parent?, bindings?)
 | <a id="$obj"></a>`$obj` | fn | object / member runtime | `$obj(slots: Record<string, Abs>): Abs` |
 | <a id="$objrest"></a>`$objRest` | fn | object / member runtime | `$objRest(o: Abs, keys: Array<string \| Abs>): Abs` |
 | <a id="$pow"></a>`$pow` | fn | operator runtime | `$pow(a: Abs, b: Abs): Abs` |
-| <a id="$rawthis"></a>`$rawThis` | fn | value / class runtime | `$rawThis(v: unknown): Abs` |
+| <a id="$rawthis"></a>`$rawThis` | fn | value / class runtime | `$rawThis(v: unknown, strict = true): Abs` |
 | <a id="$recordbinding"></a>`$recordBinding` | fn | call-site recording for analyze | `$recordBinding(name: string, value: unknown): void` |
 | <a id="$refinenotnan"></a>`$refineNotNaN` | const | guard-arm narrowing (relation facts / non-NaN-gated complements / typeof / discriminant / nullish) | — |
 | <a id="$refinerel"></a>`$refineRel` | const | guard-arm narrowing (relation facts / non-NaN-gated complements / typeof / discriminant / nullish) | — |
@@ -390,10 +398,10 @@ createEnvironment(parent?, bindings?)
 | <a id="foldrequirespecarg"></a>`foldRequireSpecArg` | fn | static folding helpers | `foldRequireSpecArg(arg: unknown): string \| undefined` |
 | <a id="foldstaticstringexpr"></a>`foldStaticStringExpr` | fn | static folding helpers | `foldStaticStringExpr(node: unknown): string \| undefined` |
 | <a id="isarrmutator"></a>`isArrMutator` | fn | array runtime | `isArrMutator(name: string): boolean` |
-| <a id="nudoloopsignal"></a>`NudoLoopSignal` | type | control-signal / throw | `NudoLoopSignal extends Error { readonly kind: "break" \| "continue"; readonly label: string \| undefined; readonly abstract: boolean; const...` |
-| <a id="nudoreturn"></a>`NudoReturn` | type | control-signal / throw | `NudoReturn extends Error { readonly absValue: Abs; constructor(absValue: Abs) { super("nudo:return"); this.name = "NudoReturn"; this.absV...` |
+| <a id="nudoloopsignal"></a>`NudoLoopSignal` | type | control-signal / throw | `NudoLoopSignal { readonly kind: "break" \| "continue"; readonly label: string \| undefined; readonly abstract: boolean; constructor(kind: "...` |
+| <a id="nudoreturn"></a>`NudoReturn` | type | control-signal / throw | `NudoReturn { readonly absValue: Abs; constructor(absValue: Abs) { this.absValue = absValue; } }` |
 | <a id="nudothrow"></a>`NudoThrow` | type | control-signal / throw | — |
-| <a id="runtimeimportof"></a>`runtimeImportOf` | fn | JS AST → `$op` program | `runtimeImportOf( runtime: string, renames?: ReadonlyMap<string, string>, ): string` |
+| <a id="runtimeimportof"></a>`runtimeImportOf` | fn | JS AST → `$op` program | `runtimeImportOf( runtime: string, renames?: ReadonlyMap<string, string>, extraNames?: readonly string[], ): string` |
 | <a id="setevalcallcollector"></a>`setEvalCallCollector` | fn | call-site recording for analyze | `setEvalCallCollector( collector: ((r: EvalCallRecord) => void) \| null, )` |
 | <a id="transpilebodynode"></a>`transpileBodyNode` | fn | JS AST → `$op` program | `transpileBodyNode(node: Node, opts: TranspileOptions): string` |
 | <a id="transpileexpression"></a>`transpileExpression` | fn | JS AST → `$op` program | `transpileExpression(expr: Expression, opts: TranspileOptions = {}): string` |
@@ -402,7 +410,7 @@ createEnvironment(parent?, bindings?)
 | <a id="transpilesource"></a>`transpileSource` | fn | JS AST → `$op` program | `transpileSource(source: string, opts: TranspileOptions = {}): string` |
 
 <details>
-<summary>src/index.ts 其余导出（334）</summary>
+<summary>src/index.ts 其余导出（335）</summary>
 
 | 名称 | 种类 | 说明 | 签名 |
 |------|------|------|------|
@@ -412,7 +420,7 @@ createEnvironment(parent?, bindings?)
 | <a id="absfnimpl"></a>`AbsFnImpl` | type | — | `AbsFnImpl = { params: string[]; body?: Node; async?: boolean; env?: AstEnv; kind?: string; fnKind?: "function" \| "async" \| "generator" \| ...` |
 | <a id="absfunction"></a>`absFunction` | fn | 造一个带实现的 Abs 函数值 | `absFunction( params: string[], impl: Omit<AbsFnImpl, "params">, opts?: { name?: string; paramTypes?: Abs[]; returnType?: Abs; slots?: Record<string, { value: Abs; optional?: boolean; readonly?: boolean }>; conf?: Confidence; ctor?: boolean; length?: number; }, ): Abs` |
 | <a id="absmoduleexports"></a>`AbsModuleExports` | type | — | `AbsModuleExports = { named: Record<string, Abs>; default?: Abs; evaluated?: boolean; cjsMain?: boolean; interopDefault?: boolean; }` |
-| <a id="absshapekey"></a>`absShapeKey` | fn | 结构键的最小面（join 去重 / 槽相等 / env 声明去重共用）。 | `absShapeKey(a: Abs, seen: Set<object> = new Set()): string` |
+| <a id="absshapekey"></a>`absShapeKey` | fn | 结构键的最小面（join 去重 / 槽相等 / env 声明去重共用）。 | `absShapeKey(a: Abs, seen?: Set<object>): string` |
 | <a id="abssigimpl"></a>`AbsSigImpl` | type | Abs 原生 env/builtin 实现（evaluator 优先） | `AbsSigImpl = (args: Abs[], thisVal?: Abs) => Abs \| undefined` |
 | <a id="actionsforissue"></a>`actionsForIssue` | fn | 诊断码 → 结构化动作（AI1）；未知码给 info 提示 | `actionsForIssue(i: { code: string; expected?: string; suggestion?: string; fn?: string; reason?: string; }): CheckAction[]` |
 | <a id="add"></a>`add` | fn | — | `add(a: Abs, b: Abs, phi: Phi = pTrue): Abs` |
@@ -452,6 +460,7 @@ createEnvironment(parent?, bindings?)
 | <a id="constraint_chain_method_names"></a>`CONSTRAINT_CHAIN_METHOD_NAMES` | const | 链式方法名表（单一真源）：`builder(...).method(...)` 链上允许的方法。 | `const CONSTRAINT_CHAIN_METHOD_NAMES` |
 | <a id="constraint_expr_re"></a>`CONSTRAINT_EXPR_RE` | const | 约束表达式头：`name(` 形态。由 CONSTRAINT_BUILDER_NAMES 生成—— 名单只在 CONSTRAINT_BUILDERS 一处维护。 | `const CONSTRAINT_EXPR_RE` |
 | <a id="constraintadmitsnullish"></a>`constraintAdmitsNullish` | fn | 契约域是否包含 nullish（null / undefined）。 | `constraintAdmitsNullish( c: NudoConstraint, seen?: Set<object>, ): boolean` |
+| <a id="constraintinput"></a>`ConstraintInput` | type | 构建器嵌套实参统一输入面（约束 / builder / 字面量） | `ConstraintInput = \| NudoConstraint \| ConstraintBuilder \| number \| string \| boolean \| null \| undefined` |
 | <a id="constrainttoentryabs"></a>`constraintToEntryAbs` | fn | 契约 → 函数入口 param Abs（infer/hover 用）。 | `constraintToEntryAbs( c: NudoConstraint, paramName: string, depth: number = LAZY_TEMPLATE_DEPTH, binders?: BinderTable, ): Abs` |
 | <a id="contract_source_abbr"></a>`CONTRACT_SOURCE_ABBR` | const | 档位源缩写：handwritten=hw / generated=gen / implicit=imp | `const CONTRACT_SOURCE_ABBR` |
 | <a id="contractdiag"></a>`ContractDiag` | type | contract 推导诊断（severity 由消费方按 code 定档，形状对齐 Issue 子集） | `ContractDiag = { code: string; message: string; file?: string; line?: number; column?: number; }` |
@@ -517,7 +526,7 @@ createEnvironment(parent?, bindings?)
 | <a id="fnconstrainttoentryreqs"></a>`fnConstraintToEntryReqs` | fn | fn 约束 → 逐参约束表（contract 推导 / 入口签名消费）。 | `fnConstraintToEntryReqs( c: NudoConstraint, ): Array<{ param: string; constraint: NudoConstraint }>` |
 | <a id="formalparam"></a>`FormalParam` | type | C4.1：函数形参表面（contract surface）—— 侧车 `fn({…})` / `@nudo:contract` 参数名与求值形参的对齐基线。 | `FormalParam = \| { kind: "id"; name: string; index: number; tsType?: string; tsTypeNode?: unknown; optional?: boolean; } \| { kind: "defaul...` |
 | <a id="formalparamdisplaynames"></a>`formalParamDisplayNames` | fn | 求值/签名用形参名（与 analyzer extractParamNames / dts 对齐） | `formalParamDisplayNames(formals: FormalParam[]): string[]` |
-| <a id="formalparamsfromnodes"></a>`formalParamsFromNodes` | fn | — | `formalParamsFromNodes( params: AstParam[] \| undefined \| null, source?: string, ): FormalParam[]` |
+| <a id="formalparamsfromnodes"></a>`formalParamsFromNodes` | fn | — | `formalParamsFromNodes( params: AstParam[] \| undefined \| null, source?: string, opts?: { preserveTsAnnotations?: boolean }, ): FormalParam[]` |
 | <a id="formalparamsignaturenames"></a>`formalParamSignatureNames` | fn | 签名展示名（C4.1 #64）：解构形参渲染为 `{ grade, findings }`， 不落回求值占位 `_p0`——否则读签名的人以为没有契约。 | `formalParamSignatureNames(formals: FormalParam[]): string[]` |
 | <a id="formatabsmultiline"></a>`formatAbsMultiline` | fn | 多行展示，CLI 用 | `formatAbsMultiline(a: Abs, label?: string): string` |
 | <a id="formatcontracttierline"></a>`formatContractTierLine` | fn | CodeLens / hover 首行标题（design-refine-derivation §8）：`● contract / hw\|gen\|imp`。 | `formatContractTierLine(source: ContractSource, active = true): string` |
@@ -585,7 +594,7 @@ createEnvironment(parent?, bindings?)
 | <a id="littruth"></a>`litTruth` | fn | JS 真值：字面量按 Boolean(v)；对象形恒真；不可判 → undefined | `litTruth(a: Abs): boolean \| undefined` |
 | <a id="localnamedexports"></a>`localNamedExports` | fn | 源文件本地导出名表（侧车自动绑定边界）——语义索引导出事实的投影，不另扫 AST： - 导出槽表（`exportSlotInfos`）：ESM 导出名与声明侧本地名（`export { f as g }` ⇒ g + f，L2 isEntry 按本地名；`export default f` ⇒ default + f）、 `export * as ns from` 的 ns、CJS 出口槽（`exports.a` / `module.exports.a`、 `module.exports = {…}` 的静态键、`module.exports = f` 的 f）；import 的本地名 是再导出，不绑源码； - 入口表里导出可达的名字（`entryInfos` 的 exported 项）：导出类的方法 （`C.m` / `default.m`）、导出对象的可调用成员（含 const 计算键 / 模板键）、 非语句位的槽赋值（`if (c) exports.x = fn` / `\|\|=` / 赋值链）、`exports.default`、 `module.exports = <fn \| class \| require(…)>` 的 default； - 导出可达对象字面量的全部成员键（`exportedObjectMembers`：数据属性不论值 是否可调用——`export const pkg = { version }` 的 version；访问器不是值）。 | `localNamedExports(source: string, filename?: string): Set<string>` |
 | <a id="locatecontractparam"></a>`locateContractParam` | fn | 契约参数名 → 形参定位。 | `locateContractParam( formals: FormalParam[], contractName: string, )` |
-| <a id="lookupobjaccessor"></a>`lookupObjAccessor` | fn | 对象字面量访问器查询（供 $get/$set/$spread/Object.assign 共用） | `lookupObjAccessor( o: Abs, key: string, )` |
+| <a id="lookupobjaccessor"></a>`lookupObjAccessor` | fn | 对象字面量访问器查询（供 $get/$set/$spread/Object.assign 共用） | `lookupObjAccessor(o: Abs, key: string): ObjAccessor \| undefined` |
 | <a id="looseeqabs"></a>`looseEqAbs` | fn | 宽松相等 `==`（C2.3）：双 lit 走 Abstract Equality；否则回落严格相等判定。 | `looseEqAbs(a: Abs, b: Abs): boolean \| undefined` |
 | <a id="lt"></a>`lt` | const | — | `const lt` |
 | <a id="ltnum"></a>`ltNum` | fn | — | `ltNum(term: Term, n: number): Pred` |

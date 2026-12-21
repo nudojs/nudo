@@ -157,16 +157,16 @@ export {
 } from "./directive-scan.ts";
 
 export {
-  type BinderTable, type ConstraintBuilder, type NudoConstraint, type NudoField,
-  type NudoFnConstraint, CONSTRAINT_BUILDERS, CONSTRAINT_BUILDER_NAMES,
+  type BinderTable, type ConstraintBuilder, type ConstraintInput, type NudoConstraint,
+  type NudoField, type NudoFnConstraint, CONSTRAINT_BUILDERS, CONSTRAINT_BUILDER_NAMES,
   CONSTRAINT_CHAIN_METHOD_NAMES,
-  CONSTRAINT_EXPR_RE, SELF, andC, any, array, bind, boolean,
+  CONSTRAINT_EXPR_RE, SELF, andC, any, array, bind, boolean, brand,
   collectBinders, collectUnboundRefs, constraintAdmitsNullish,
-  constraintToEntryAbs, derefConstraint, fn,
+  constraintToEntryAbs, derefConstraint, eff, fn,
   fnConstraintToEntryReqs, getTerm, instantiateConstraint, isIntFlag,
   isNudoConstraint, lazy, lenTerm, litC,
   nullable, number, omit, partial, pick, ref, rel, resolveRefChain, shape,
-  string, throwConstraintToKinds,
+  string, throwConstraintToKinds, tuple,
   union
 } from "./constraint.ts";
 

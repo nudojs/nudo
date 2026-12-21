@@ -385,6 +385,13 @@ type EncodedConstraint = {
     returns?: EncodedConstraint;
     throws?: EncodedConstraint;
   };
+  tuple?: {
+    elements: EncodedConstraint[];
+    rest?: EncodedConstraint;
+    holes?: number[];
+  };
+  brand?: { name: string; shape: EncodedConstraint };
+  eff?: { kind: "promise" | "generator"; inner: EncodedConstraint };
   /** lazy 槽 → 节点表下标（thunk 身份去重后的展开节点） */
   lazy?: number;
 };
@@ -556,6 +563,25 @@ export function encodeConstraint(c: NudoConstraint, codec: ConstraintCodec): Enc
       ...(c.fn.throws !== undefined ? { throws: encodeConstraint(c.fn.throws, codec) } : {}),
     };
   }
+  if (c.tuple) {
+    out.tuple = {
+      elements: c.tuple.elements.map((el) => encodeConstraint(el, codec)),
+      ...(c.tuple.rest !== undefined ? { rest: encodeConstraint(c.tuple.rest, codec) } : {}),
+      ...(c.tuple.holes !== undefined ? { holes: [...c.tuple.holes] } : {}),
+    };
+  }
+  if (c.brand) {
+    out.brand = {
+      name: c.brand.name,
+      shape: encodeConstraint(c.brand.shape, codec),
+    };
+  }
+  if (c.eff) {
+    out.eff = {
+      kind: c.eff.kind,
+      inner: encodeConstraint(c.eff.inner, codec),
+    };
+  }
   if (c.lazy) out.lazy = encodeLazySlot(c, codec);
   return out;
 }
@@ -621,6 +647,34 @@ function fillConstraint(
     }
     dst.fn = fnSlot;
   }
+  if (src.tuple !== undefined) {
+    const elements = src.tuple.elements.map((el) => {
+      const nested: MutableConstraint = { __nudoConstraint: true, preds: [] };
+      fillConstraint(nested, el, built, nodeBase);
+      return nested as NudoConstraint;
+    });
+    let rest: NudoConstraint | undefined;
+    if (src.tuple.rest !== undefined) {
+      const nested: MutableConstraint = { __nudoConstraint: true, preds: [] };
+      fillConstraint(nested, src.tuple.rest, built, nodeBase);
+      rest = nested;
+    }
+    dst.tuple = {
+      elements,
+      ...(rest !== undefined ? { rest } : {}),
+      ...(src.tuple.holes !== undefined ? { holes: [...src.tuple.holes] } : {}),
+    };
+  }
+  if (src.brand !== undefined) {
+    const shape: MutableConstraint = { __nudoConstraint: true, preds: [] };
+    fillConstraint(shape, src.brand.shape, built, nodeBase);
+    dst.brand = { name: src.brand.name, shape };
+  }
+  if (src.eff !== undefined) {
+    const inner: MutableConstraint = { __nudoConstraint: true, preds: [] };
+    fillConstraint(inner, src.eff.inner, built, nodeBase);
+    dst.eff = { kind: src.eff.kind, inner };
+  }
   if (src.lazy !== undefined) {
     const target = built[src.lazy + nodeBase];
     if (!target) {
@@ -678,8 +732,11 @@ type CachedEffectiveContract = {
  *
  * v5（2026-12-13）：行里新增 `escape`（侧车逃生标记）；旧表没有该字段，
  * 命中会把标记条目读回成普通契约 ⇒ 整层 miss。
+ *
+ * v6（2026-12-21 · P1）：约束编码新增 `tuple` / `brand` / `eff` 三shape槽
+ * （P1 契约首片）；旧表缺这些字段 ⇒ 命中会读回成缺义务的普通约束 ⇒ 整层 miss。
  */
-const IFACE_TABLE_VERSION = 5;
+const IFACE_TABLE_VERSION = 6;
 
 /** null = implicit 负缓存 */
 type ContractTableJson = {

@@ -47,7 +47,7 @@
 
 ### 已落地机制要点
 
-- 构建器：`fn` / `lit` / `union` / `shift` + utility（`partial` / `pick` / `omit` 等），与 Abs 代数共用，不另写一套。
+- 构建器：`fn` / `lit` / `union` / `shift` / `tuple` / `brand` / `eff` + utility（`partial` / `pick` / `omit` 等），与 Abs 代数共用，不另写一套。P1 的 `tuple` / `brand` / `eff` 映射到既有 Abs 形状（`NudoConstraint` 增量槽位）。
 - `fn` 是一等 `NudoConstraint`（`fn.params` / `fn.returns`），可 import、可嵌 shape。
 - 下行推导：root 入口 Abs 上求值 body，实参/返回投影回约束；求值期维护**推导图**（side-channel collector），emit 打印其组合式，**禁止**从 Abs 反编译 shift 链。
 - **check 与工件分轨**：check 沿每条 root 链独立推导、**不经 join**；join 只发生在落盘工件聚合，不回灌任何链。

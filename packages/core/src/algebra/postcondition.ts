@@ -25,6 +25,7 @@ import type { NudoConstraint, NudoField } from "./constraint.ts";
 import {
   SELF,
   constraintAdmitsNullish,
+  constraintToEntryAbs,
   derefConstraint,
   intPredOnTerm,
   isIntFlag,
@@ -35,7 +36,7 @@ import { isNullishLitAbs } from "./surface.ts";
 import { isOobUndef } from "./state/runtime-state.ts";
 import { literalMeetsConstraint } from "./domain-membership.ts";
 import { getSlot } from "./objects.ts";
-import { primOf } from "./leq.ts";
+import { leqAbs, primOf } from "./leq.ts";
 import { accessorReadDomain } from "./accessors.ts";
 import { termEquals, termToString } from "./term.ts";
 import { formatAbs } from "./format/format.ts";
@@ -148,7 +149,14 @@ function isBoundedEvidenceMissing(
   phi: Phi,
 ): boolean {
   // 契约无 pred 义务：裸 prim 合格即可
-  if (constraint.preds.length === 0 && !constraint.members) return false;
+  if (
+    constraint.preds.length === 0 &&
+    !constraint.members &&
+    !constraint.tuple &&
+    !constraint.brand &&
+    !constraint.eff
+  )
+    return false;
   // 字面量有确定值，可走域隶属 → 不算证据缺失
   if (ret.term?.op === "lit") return false;
   // 值域事实（Bug 1116）：`ret.pred` 有事实 ⇒ 该项的值域**已知**
@@ -330,6 +338,9 @@ function isWidenedSumArm(m: Abs, parent: Abs): boolean {
  * union 成员递归穿透 lazy） */
 function constraintMatchesStructuralArm(arm: Abs, c: NudoConstraint): boolean {
   if (c.element) return arm.shape.k === "arr" || arm.shape.k === "tuple";
+  if (c.tuple) return arm.shape.k === "tuple";
+  if (c.brand) return arm.shape.k === "brand";
+  if (c.eff) return arm.shape.k === "eff";
   if (c.fields) return arm.shape.k === "obj";
   if (c.members) {
     return c.members.some((m) => constraintMatchesStructuralArm(arm, derefConstraint(m)));
@@ -369,7 +380,7 @@ function provesBarePrimDomain(arm: Abs, constraint: NudoConstraint): boolean {
   if (!constraint.prim || constraint.preds.length > 0 || isIntFlag(constraint)) {
     return false;
   }
-  if (constraint.fields || constraint.element || constraint.fn) {
+  if (constraint.fields || constraint.element || constraint.fn || constraint.tuple || constraint.brand || constraint.eff) {
     return false;
   }
   return arm.shape.k === "prim" && arm.shape.type === constraint.prim;
@@ -599,6 +610,11 @@ function assertImpliesSingle(
       : disproved(`return ⊭ union(${constraint.members.map((m) => formatConstraint(m)).join(", ")})`);
   }
 
+  // --- tuple / brand / eff 契约：P1 形状后置对账 ---
+  if (constraint.tuple) return assertTupleConstraint(arm, constraint, opts, phi);
+  if (constraint.brand) return assertBrandConstraint(arm, constraint, opts, phi);
+  if (constraint.eff) return assertEffConstraint(arm, constraint, opts, phi);
+
   // --- shape 契约：结构字段对账 ---
   if (constraint.fields) {
     const r = assertShapeFields(arm, constraint, opts);
@@ -665,6 +681,175 @@ function assertImpliesSingle(
 }
 
 /**
+ * tuple 契约后置对账：固定无洞布局逐位精确对账；rest 布局在结构化可判时
+ * 逐位/尾段对账，复杂 rest↔rest 用 constraintToEntryAbs + leqAbs 兜底，
+ * 证不出则返回 unprovable（不得伪装 proved）。
+ */
+function assertTupleConstraint(
+  arm: Abs,
+  constraint: NudoConstraint,
+  opts: AssertOpts | undefined,
+  phi: Phi,
+): PostProof {
+  const tc = constraint.tuple!;
+  if (arm.shape.k !== "tuple") {
+    if (arm.shape.k === "arr") {
+      return unprovable("tuple contract: array shape has no fixed element layout");
+    }
+    return disproved(
+      `return shape ${arm.shape.k} ⊭ ${formatConstraint(constraint)}`,
+    );
+  }
+  const ts = arm.shape;
+  const targetHoles = new Set(tc.holes ?? []);
+  const armHoles = new Set(ts.holes ?? []);
+  if (!tc.rest) {
+    if (ts.rest !== undefined) {
+      return unprovable(
+        "tuple contract: source rest tail cannot prove fixed arity",
+      );
+    }
+    if (ts.elements.length !== tc.elements.length) {
+      return disproved(
+        `return tuple length ${ts.elements.length} ⊭ ${tc.elements.length}`,
+      );
+    }
+    for (let i = 0; i < tc.elements.length; i++) {
+      const wantHole = targetHoles.has(i);
+      const gotHole = armHoles.has(i);
+      if (wantHole !== gotHole) {
+        return disproved(
+          `return tuple hole at [${i}] ⊭ ${formatConstraint(constraint)}`,
+        );
+      }
+      if (wantHole) continue;
+      const r = assertImplies(ts.elements[i]!, tc.elements[i]!, opts);
+      if (r.status === "disproved") {
+        return disproved(
+          `tuple element [${i}] ⊭ ${formatConstraint(tc.elements[i]!)} (${r.reason})`,
+        );
+      }
+      if (r.status === "unprovable") {
+        return unprovable(`tuple element [${i}]: ${r.reason}`);
+      }
+    }
+    return constraint.preds.length > 0
+      ? assertStructuralPreds(arm, constraint, phi, opts?.binders)
+      : proved();
+  }
+  // 目标带 rest：源无 rest 时可对固定前缀与尾段逐项对账。
+  if (ts.rest === undefined) {
+    if (ts.elements.length < tc.elements.length) {
+      return disproved(
+        `return tuple arity ${ts.elements.length} ⊭ ${tc.elements.length} (target requires at least ${tc.elements.length})`,
+      );
+    }
+    for (let i = 0; i < tc.elements.length; i++) {
+      const wantHole = targetHoles.has(i);
+      const gotHole = armHoles.has(i);
+      if (wantHole !== gotHole) {
+        return disproved(
+          `return tuple hole at [${i}] ⊭ ${formatConstraint(constraint)}`,
+        );
+      }
+      if (wantHole) continue;
+      const r = assertImplies(ts.elements[i]!, tc.elements[i]!, opts);
+      if (r.status === "disproved") {
+        return disproved(
+          `tuple element [${i}] ⊭ ${formatConstraint(tc.elements[i]!)} (${r.reason})`,
+        );
+      }
+      if (r.status === "unprovable") {
+        return unprovable(`tuple element [${i}]: ${r.reason}`);
+      }
+    }
+    for (let i = tc.elements.length; i < ts.elements.length; i++) {
+      if (armHoles.has(i)) {
+        return unprovable("tuple rest tail hole cannot be proven");
+      }
+      const r = assertImplies(ts.elements[i]!, tc.rest, opts);
+      if (r.status === "disproved") {
+        return disproved(
+          `tuple rest element [${i}] ⊭ ${formatConstraint(tc.rest)} (${r.reason})`,
+        );
+      }
+      if (r.status === "unprovable") {
+        return unprovable(`tuple rest element [${i}]: ${r.reason}`);
+      }
+    }
+    return constraint.preds.length > 0
+      ? assertStructuralPreds(arm, constraint, phi, opts?.binders)
+      : proved();
+  }
+  // 源与目标都带 rest：交给共享 Abs 关系判定（元数 / rest 协变 / holes）。
+  const entry = constraintToEntryAbs(constraint, "return", undefined, opts?.binders);
+  if (leqAbs(arm, entry).ok) return proved();
+  return unprovable(
+    `cannot prove return tuple satisfies ${formatConstraint(constraint)}`,
+  );
+}
+
+/** brand 契约后置对账：同名品牌逐内层；单名不匹配时保守 unprovable（可能继承）。 */
+function assertBrandConstraint(
+  arm: Abs,
+  constraint: NudoConstraint,
+  opts: AssertOpts | undefined,
+  phi: Phi,
+): PostProof {
+  const bc = constraint.brand!;
+  if (arm.shape.k !== "brand") {
+    return disproved(
+      `return shape ${arm.shape.k} ⊭ ${formatConstraint(constraint)}`,
+    );
+  }
+  if (arm.shape.name !== bc.name) {
+    return unprovable(
+      `return brand ${JSON.stringify(arm.shape.name)} ⊭ ${formatConstraint(constraint)} (nominal identity not provable)`,
+    );
+  }
+  const r = assertImplies(arm.shape.shape, bc.shape, opts);
+  if (r.status === "disproved") {
+    return disproved(`brand ${bc.name} inner shape: ${r.reason}`);
+  }
+  if (r.status === "unprovable") {
+    return unprovable(`brand ${bc.name} inner shape: ${r.reason}`);
+  }
+  return constraint.preds.length > 0
+    ? assertStructuralPreds(arm, constraint, phi, opts?.binders)
+    : proved();
+}
+
+/** eff 契约后置对账：效应 kind 必须一致，内层逐项对账。 */
+function assertEffConstraint(
+  arm: Abs,
+  constraint: NudoConstraint,
+  opts: AssertOpts | undefined,
+  phi: Phi,
+): PostProof {
+  const ec = constraint.eff!;
+  if (arm.shape.k !== "eff") {
+    return disproved(
+      `return shape ${arm.shape.k} ⊭ ${formatConstraint(constraint)}`,
+    );
+  }
+  if (arm.shape.eff !== ec.kind) {
+    return disproved(
+      `return eff(${arm.shape.eff}) ⊭ ${formatConstraint(constraint)}`,
+    );
+  }
+  const r = assertImplies(arm.shape.inner, ec.inner, opts);
+  if (r.status === "disproved") {
+    return disproved(`eff(${ec.kind}) inner value: ${r.reason}`);
+  }
+  if (r.status === "unprovable") {
+    return unprovable(`eff(${ec.kind}) inner value: ${r.reason}`);
+  }
+  return constraint.preds.length > 0
+    ? assertStructuralPreds(arm, constraint, phi, opts?.binders)
+    : proved();
+}
+
+/**
  * Bug 001：union 契约的**整体蕴含**判定——「臂的值域事实 ⇒ union 的合并析取」。
  *
  * union 的语义在 Abs 面上落在**析取谓词**里（`samePrimLiteralUnionAbs` 把同 prim
@@ -703,6 +888,9 @@ function isAnyConstraint(c: NudoConstraint): boolean {
     !c.element &&
     !c.members &&
     !c.fn &&
+    !c.tuple &&
+    !c.brand &&
+    !c.eff &&
     !c.lazy &&
     // ABS-01：ref / 关系式是真实义务（ref 需解析 binder），不得当成 any()
     !c.ref &&
@@ -784,6 +972,9 @@ function assertStructuralPreds(
       members: undefined,
       prim: undefined,
       fn: undefined,
+      tuple: undefined,
+      brand: undefined,
+      eff: undefined,
       int: undefined,
     },
     t,

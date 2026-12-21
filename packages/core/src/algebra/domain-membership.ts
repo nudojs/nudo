@@ -54,8 +54,8 @@ export function literalMeetsConstraint(
     return literalMeetsConstraint(lv, derefConstraint(c), s);
   }
   const ext = c as ExtendedConstraint;
-  // 对象 / 数组 / 函数域：Phase 1 不做隶属判定
-  if (c.fields || c.element) return false;
+  // 对象 / 数组 / 函数 / 元组 / 品牌 / 效应域：Phase 1 不做隶属判定（保守 false）
+  if (c.fields || c.element || c.tuple || c.brand || c.eff) return false;
   if (ext.fn) return false;
   // union：任一成员满足即可
   if (Array.isArray(ext.members) && ext.members.length > 0) {

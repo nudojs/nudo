@@ -11,10 +11,12 @@
  * encode); semantic precedence / widen / optional / nullish decisions already
  * happened in `resolveEntrySemantics`. Renderers must not fork or widen it.
  */
-import { isDeclaredAnyAbs } from "@nudojs/service/emit";
+import { isDeclaredAnyAbs, normalizeProjectionTupleHoles } from "@nudojs/service/emit";
 import type { Abs, LiteralValue, PrimName } from "@nudojs/core";
 import type { GuardDiagnostic, GuardDiagnosticCode } from "./types.ts";
 import type { EntrySemantics } from "./types.ts";
+
+export { normalizeProjectionTupleHoles };
 
 export const GUARD_MAX_DEPTH = 64;
 
@@ -156,23 +158,6 @@ export type ProjectionVisitors<R> = {
   eff: (a: Abs, kind: "promise" | "generator") => R;
 };
 
-/**
- * Normalize tuple hole indices to sorted unique valid fixed-prefix positions.
- * Out-of-range or malformed indices are ignored: holes only live in the fixed
- * tuple prefix (rest elements are validated unchanged).
- */
-export function normalizeProjectionTupleHoles(
-  holes: readonly number[] | undefined,
-  elementCount: number,
-): number[] {
-  if (!Array.isArray(holes) || holes.length === 0 || elementCount <= 0) return [];
-  const valid = new Set<number>();
-  for (const index of holes) {
-    if (Number.isInteger(index) && index >= 0 && index < elementCount) valid.add(index);
-  }
-  return [...valid].sort((left, right) => left - right);
-}
-
 function push(
   ctx: ProjectionSupportContext,
   code: ProjectionSupportCode,
@@ -255,10 +240,15 @@ function walkNode<R>(
       }
       case "tuple": {
         const holes = normalizeProjectionTupleHoles(shape.holes, shape.elements.length);
+        const holeSet = new Set(holes);
         let ok = true;
         const elements: R[] = [];
         shape.elements.forEach((el, i) => {
-          const rendered = walkNode(el, `${path}[${i}]`, ctx, visitors, seen, depth + 1);
+          // A hole slot is absent at runtime (`i in v === false`); its element
+          // Abs is not part of the projected domain and must not be diagnosed.
+          const rendered = holeSet.has(i)
+            ? visitors.lit(el, undefined)
+            : walkNode(el, `${path}[${i}]`, ctx, visitors, seen, depth + 1);
           if (rendered === undefined) ok = false;
           else elements.push(rendered);
         });

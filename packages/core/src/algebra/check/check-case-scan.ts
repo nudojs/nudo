@@ -315,6 +315,9 @@ function constraintIsAnyLike(c: NudoConstraint): boolean {
     (c.members?.length ?? 0) === 0 &&
     !c.fields &&
     !c.element &&
+    !c.tuple &&
+    !c.brand &&
+    !c.eff &&
     !c.fn
   );
 }
@@ -441,6 +444,75 @@ function witnessViolations(
       out.push(...witnessViolations(cc.element!, el, `${path}[${i}]`, depth + 1));
     });
     return out;
+  }
+  // tuple：固定前缀 / 洞位 / rest 逐位对账
+  if (cc.tuple) {
+    const tc = cc.tuple;
+    if (w.shape.k !== "tuple") {
+      if (witnessNoInfo(w)) return [];
+      return [{ actual: w, expected: formatConstraint(cc), path, missing: false }];
+    }
+    const ws = w.shape;
+    const out: WitnessViolation[] = [];
+    const targetHoles = new Set(tc.holes ?? []);
+    const witnessHoles = new Set(ws.holes ?? []);
+    if (!tc.rest) {
+      if (ws.rest !== undefined) return [];
+      if (ws.elements.length !== tc.elements.length) {
+        return [{ actual: w, expected: formatConstraint(cc), path, missing: false }];
+      }
+      for (let i = 0; i < tc.elements.length; i++) {
+        const wantHole = targetHoles.has(i);
+        if (wantHole !== witnessHoles.has(i)) {
+          return [{ actual: w, expected: formatConstraint(cc), path, missing: false }];
+        }
+        if (wantHole) continue;
+        out.push(
+          ...witnessViolations(tc.elements[i]!, ws.elements[i]!, `${path}[${i}]`, depth + 1),
+        );
+      }
+      return out;
+    }
+    if (ws.rest !== undefined) return [];
+    if (ws.elements.length < tc.elements.length) {
+      return [{ actual: w, expected: formatConstraint(cc), path, missing: false }];
+    }
+    for (let i = 0; i < tc.elements.length; i++) {
+      const wantHole = targetHoles.has(i);
+      if (wantHole !== witnessHoles.has(i)) {
+        return [{ actual: w, expected: formatConstraint(cc), path, missing: false }];
+      }
+      if (wantHole) continue;
+      out.push(
+        ...witnessViolations(tc.elements[i]!, ws.elements[i]!, `${path}[${i}]`, depth + 1),
+      );
+    }
+    for (let i = tc.elements.length; i < ws.elements.length; i++) {
+      if (witnessHoles.has(i)) return [];
+      out.push(
+        ...witnessViolations(tc.rest, ws.elements[i]!, `${path}[${i}]`, depth + 1),
+      );
+    }
+    return out;
+  }
+  // brand：名义 + 内层
+  if (cc.brand) {
+    if (w.shape.k !== "brand") {
+      if (witnessNoInfo(w)) return [];
+      return [{ actual: w, expected: formatConstraint(cc), path, missing: false }];
+    }
+    if (w.shape.name !== cc.brand.name) {
+      return [{ actual: w, expected: formatConstraint(cc), path, missing: false }];
+    }
+    return witnessViolations(cc.brand.shape, w.shape.shape, path, depth + 1);
+  }
+  // eff：效应 kind + 内层
+  if (cc.eff) {
+    if (w.shape.k !== "eff" || w.shape.eff !== cc.eff.kind) {
+      if (witnessNoInfo(w)) return [];
+      return [{ actual: w, expected: formatConstraint(cc), path, missing: false }];
+    }
+    return witnessViolations(cc.eff.inner, w.shape.inner, path, depth + 1);
   }
   // fn 约束：Phase 1 只展示不执法 ⇒ 判不了，不猜
   if (cc.fn) return [];
@@ -639,7 +711,7 @@ export function scanCaseInconsistency(
       //    永不上报（假绿）。
       // 现在两者合流到同一条逐字段对账通道（口径对齐调用点面）。
       const cc = derefDeepConstraint(entry.constraint);
-      if (cc.fields || witnessIsStructure(arg)) {
+      if (cc.fields || cc.tuple || cc.brand || cc.eff || witnessIsStructure(arg)) {
         for (const v of witnessViolations(cc, arg, "", 0)) {
           out.push({
             severity: "error",

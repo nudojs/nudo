@@ -33,6 +33,7 @@ export { WELL_KNOWN_SYMBOLS };
 import { isHiddenInternalSlot } from "./internal-slot.ts";
 import {
   isDeclaredAnyAbs,
+  normalizeProjectionTupleHoles,
   optionalSlotPrototypeCollision,
   publishesDeclaredAnyAbs,
 } from "./semantic/decisions.ts";
@@ -368,7 +369,12 @@ function dtsTypeOfAbsInner(a: Abs, opts: DtsTypeOpts): DtsType {
       };
     }
     case "tuple": {
-      const elements = a.shape.elements.map((el) => dtsTypeOfAbs(el, opts));
+      const holes = new Set(
+        normalizeProjectionTupleHoles(a.shape.holes, a.shape.elements.length),
+      );
+      const elements: DtsType[] = a.shape.elements.map((el, i) =>
+        holes.has(i) ? { kind: "literal", text: "undefined" } : dtsTypeOfAbs(el, opts),
+      );
       const rest = a.shape.rest ? dtsTypeOfAbs(a.shape.rest, opts) : undefined;
       return {
         kind: "tuple",
@@ -773,18 +779,19 @@ export function renderDtsType(t: DtsType): string {
     }
     case "tuple": {
       // 类型面没有「空位」写法：hole 位与显式 undefined 同形（不把内部 hole
-      // 标记写进公开声明）。
+      // 标记写进公开声明）。hole 位在 dtsTypeOfAbs 已归一成 literal undefined。
       const parts = t.elements.map((el) => renderDtsType(el));
       if (t.rest) {
-        const restText =
-          t.rest.kind === "array"
-            ? renderDtsType(t.rest)
-            : t.rest.kind === "union" ||
-                t.rest.kind === "fn" ||
-                t.rest.kind === "intersection"
-              ? `(${renderDtsType(t.rest)})[]`
-              : `${renderDtsType(t.rest)}[]`;
-        parts.push(`...${restText}`);
+        // Abs tuple rest 槽是**元素域**（`[A, ...B[]]` ⇒ elements:[A], rest:B）
+        // ⇒ 与 core formatShape / 运行时校验面同一口径：渲染 `...B[]`。
+        // 若 B 本身是数组类型，仍要再追加一层 `[]`（`[A, ...B[][]]`）。
+        const restText = renderDtsType(t.rest);
+        const wrap =
+          t.rest.kind === "union" ||
+          t.rest.kind === "fn" ||
+          t.rest.kind === "intersection" ||
+          (t.rest.kind === "array" && t.rest.readonly === true);
+        parts.push(`...${wrap ? `(${restText})` : restText}[]`);
       }
       return `${t.readonly ? "readonly " : ""}[${parts.join(", ")}]`;
     }

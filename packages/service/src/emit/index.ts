@@ -107,6 +107,7 @@ export {
   isWidenableLiteralAbs,
   lookupContractSlot,
   normalizeProjectionAbs,
+  normalizeProjectionTupleHoles,
   observedReturnFace,
   optionalContractParamRenderAbs,
   optionalSlotPrototypeCollision,

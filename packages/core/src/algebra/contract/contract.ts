@@ -1967,7 +1967,15 @@ function finiteLitSetOf(
     }
     return acc;
   }
-  if (d.fields !== undefined || d.element !== undefined || d.fn !== undefined) return undefined;
+  if (
+    d.fields !== undefined ||
+    d.element !== undefined ||
+    d.fn !== undefined ||
+    d.tuple !== undefined ||
+    d.brand !== undefined ||
+    d.eff !== undefined
+  )
+    return undefined;
   // 恰好一条 eq(self, lit)：域 = {v}（eq 与其它界并存仍是单元素域）
   const eqs = eqLitsOf(c);
   if (eqs.length !== 1) return undefined;
@@ -2043,7 +2051,15 @@ function selfBoundConflict(c: NudoConstraint): boolean {
  */
 function isNonScalarForm(c: NudoConstraint): boolean {
   const d = derefConstraint(c);
-  return d.fields !== undefined || d.element !== undefined || d.members !== undefined || d.fn !== undefined;
+  return (
+    d.fields !== undefined ||
+    d.element !== undefined ||
+    d.members !== undefined ||
+    d.fn !== undefined ||
+    d.tuple !== undefined ||
+    d.brand !== undefined ||
+    d.eff !== undefined
+  );
 }
 
 /**
@@ -2067,10 +2083,13 @@ function mergeShapeFields(
   const a = derefConstraint(prev);
   const b = derefConstraint(next);
   if (a.fields === undefined || b.fields === undefined) return undefined;
-  // shape 只认 fields（element / members / fn 是别的形态，不可混）
+  // shape 只认 fields（element / members / fn / tuple / brand / eff 是别的形态，不可混）
   if (a.element !== undefined || b.element !== undefined) return undefined;
   if (a.members !== undefined || b.members !== undefined) return undefined;
   if (a.fn !== undefined || b.fn !== undefined) return undefined;
+  if (a.tuple !== undefined || b.tuple !== undefined) return undefined;
+  if (a.brand !== undefined || b.brand !== undefined) return undefined;
+  if (a.eff !== undefined || b.eff !== undefined) return undefined;
   // 带 preds 的不是纯 shape（合并不保语义）⇒ 不走这条路
   if (a.preds.length > 0 || b.preds.length > 0) return undefined;
   const fields: Record<string, NudoField> = Object.create(null);
@@ -2114,6 +2133,9 @@ function mergeArrayElement(
   if (a.fields !== undefined || b.fields !== undefined) return undefined;
   if (a.members !== undefined || b.members !== undefined) return undefined;
   if (a.fn !== undefined || b.fn !== undefined) return undefined;
+  if (a.tuple !== undefined || b.tuple !== undefined) return undefined;
+  if (a.brand !== undefined || b.brand !== undefined) return undefined;
+  if (a.eff !== undefined || b.eff !== undefined) return undefined;
   if (a.preds.length > 0 || b.preds.length > 0) return undefined;
   return {
     __nudoConstraint: true,
@@ -2121,6 +2143,31 @@ function mergeArrayElement(
     element: conjoinOrConflict(a.element, b.element, onConflict),
     ...(a.isOptional === true && b.isOptional === true ? { isOptional: true } : {}),
   };
+}
+
+/**
+ * tuple / brand / eff 同形合取：交给 andC 做语义级合并（layout / 名称 /
+ * 效应 kind 相同 ⇒ 逐位/内层合取；不同 ⇒ 判定为不可满足 conflict）。
+ * 返回 undefined = 不是同形新结构对。
+ */
+function mergeNewStructuralForms(
+  prev: NudoConstraint,
+  next: NudoConstraint,
+  onConflict: () => void,
+): NudoConstraint | undefined {
+  const a = derefConstraint(prev);
+  const b = derefConstraint(next);
+  const sameFamily =
+    (a.tuple !== undefined && b.tuple !== undefined) ||
+    (a.brand !== undefined && b.brand !== undefined) ||
+    (a.eff !== undefined && b.eff !== undefined);
+  if (!sameFamily) return undefined;
+  try {
+    return andC(prev, next);
+  } catch {
+    onConflict();
+    return prev;
+  }
 }
 
 /**
@@ -2149,8 +2196,11 @@ function conjoinOrConflict(
   onConflict: () => void,
   onUndecidable?: () => void,
 ): NudoConstraint {
-  // 结构型：字段级 / 元素级合并（Bug 1141）——义务不丢、不误报 conflict。
-  const merged = mergeShapeFields(prev, next, onConflict) ?? mergeArrayElement(prev, next, onConflict);
+  // 结构型：字段级 / 元素级 / 新结构同形合并（Bug 1141）——义务不丢、不误报 conflict。
+  const merged =
+    mergeShapeFields(prev, next, onConflict) ??
+    mergeArrayElement(prev, next, onConflict) ??
+    mergeNewStructuralForms(prev, next, onConflict);
   if (merged !== undefined) return merged;
   // 形态不支持：不是矛盾 ⇒ 不标 conflict（保 prev，义务继续执法）；
   // 但另一侧的义务**没被执法** ⇒ 显式报出（不得静默宽松，Bug 1141）。
@@ -2683,6 +2733,28 @@ function fmtConstraint(c: NudoConstraint, depth: number = LAZY_DISPLAY_DEPTH): s
     if (c.isOptional) out += ".optional()";
     return out;
   };
+  // tuple([e0, e1], { rest?, holes? })
+  if (c.tuple) {
+    const els = c.tuple.elements.map((e) => fmtConstraint(e, depth)).join(", ");
+    const opts: string[] = [];
+    if (c.tuple.rest !== undefined)
+      opts.push(`rest: ${fmtConstraint(c.tuple.rest, depth)}`);
+    if (c.tuple.holes !== undefined && c.tuple.holes.length > 0)
+      opts.push(`holes: [${c.tuple.holes.join(", ")}]`);
+    return withChain(
+      `tuple([${els}]${opts.length > 0 ? `, { ${opts.join(", ")} }` : ""})`,
+    );
+  }
+  // brand("Name", shape)
+  if (c.brand)
+    return withChain(
+      `brand(${JSON.stringify(c.brand.name)}, ${fmtConstraint(c.brand.shape, depth)})`,
+    );
+  // eff("promise"|"generator", inner)
+  if (c.eff)
+    return withChain(
+      `eff(${JSON.stringify(c.eff.kind)}, ${fmtConstraint(c.eff.inner, depth)})`,
+    );
   // fn({ p: … }, returns, { throws: … })
   if (c.fn) {
     const args = [

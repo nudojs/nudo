@@ -77,7 +77,7 @@ describe("absToTSType", () => {
   }
   {
     expect(absToTSType(tupleOf([str()], arrOf(unionOf(num(), str()))))).toBe(
-      "[string, ...(number | string)[]]",
+      "[string, ...(number | string)[][]]",
     );
   }
   {

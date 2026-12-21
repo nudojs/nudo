@@ -70,7 +70,7 @@ changing the signature of any row below is **major**.
 | `MockHelper`, `stub`, `spy`, `mock` | value/type | test mock helpers | **public** |
 | `stripTypes` | value | AST TS-stripping helper | **public** |
 | `StripOptions` | type | `stripTypes` options: diagnostic report flags, relative-specifier / type-only re-export hooks, `exportAssignment`, merged-enum flags | **public** |
-| `ConstraintBuilder`, `number`, `string`, `boolean`, `litC()` (sidecar key `lit()`), `andC()` (sidecar key `and()`), `shape()`, `union()`, `bind()`/`ref()`/`rel()` (contract-internal binders — ABS-01), … | value/type | `@nudo:contract` builder grammar (structural conjunction: shape∧shape / array∧array / union∧union / fn∧fn — ABS-11) | **public** |
+| `ConstraintBuilder`, `number`, `string`, `boolean`, `litC()` (sidecar key `lit()`), `andC()` (sidecar key `and()`), `shape()`, `union()`, `tuple()`, `brand()`, `eff()`, `bind()`/`ref()`/`rel()` (contract-internal binders — ABS-01), … | value/type | `@nudo:contract` builder grammar (structural conjunction: shape∧shape / array∧array / union∧union / fn∧fn — ABS-11; P1 shapes: tuple / brand / eff) | **public** |
 | `NudoConstraint`, `instantiateConstraint`, `checkArg`, `checkCall`, `BinderTable`, `collectBinders`, `collectUnboundRefs`, `resolveRefChain` | value/type | contract checking (binder scope = one constraint tree; unbound refs fail closed) | **public** |
 | `buildUnknownExplanations`, `formatUnknownExplanations`, `AnalysisExplanation`, `UnknownReason` | value/type | unknown / any origin explanation (observation-only side channel — ABS-02) | **public** |
 | `contractTierOf`, `effectiveContract`, `EffectiveContract`, `ContractTierInfo` | value/type | contract tiers | **public** |

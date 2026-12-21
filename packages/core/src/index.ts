@@ -51,7 +51,7 @@ export {
   type EvalFallback, type CheckAction, type CheckIssue, type CheckJson,
   type ExplainInput, type UnknownReason,
   type CheckJsonMulti, type CheckOptions, type CheckReport,
-  type Confidence, type ConstraintBuilder, DEFAULT_MAX_LOOP_ITERS,
+  type Confidence, type ConstraintBuilder, type ConstraintInput, DEFAULT_MAX_LOOP_ITERS,
   type Diagnostic, type EffectiveContract, type EffectiveContractOpts,
   type ExtState, type FnAbs, type FormalParam, type FormatOptions,
   type GitlabCodeQualityIssue, type HofSite,
@@ -71,7 +71,7 @@ export {
   applyCallbackValue, array, asAbs, asAbsVal, assignSourceSlots,
   assumeFinite, attachFnImpl, beginCollectionFork, bigintLit, bindImports,
   bindingsOf, bitandAbs, bitnotAbs, bitorAbs, bitxorAbs, bool, boolLit,
-  boolean, buildArgsFromAssume, builtinCtorAbs, builtinCtorNameOf,
+  boolean, brand, buildArgsFromAssume, builtinCtorAbs, builtinCtorNameOf,
   callAbsMethod, callAtFunctionBoundary, callTranspiledExport,
   callTranspiledExportApply,
   callTranspiledExportFull, canonicalArrayIndex, propertyKeyOf, checkArg, checkCall,
@@ -81,7 +81,7 @@ export {
   CONSTRAINT_BUILDERS, CONSTRAINT_BUILDER_NAMES, CONSTRAINT_CHAIN_METHOD_NAMES, CONSTRAINT_EXPR_RE,
   ctorArgDefinitelyInvalid, ctorNameOfRecv,
   currentExecPhi, definitelyNotNullishShape, derefConstraint, div,
-  drainPromiseMicros, effectiveContract, emptyEnv, emptyPhi,
+  drainPromiseMicros, effectiveContract, eff, emptyEnv, emptyPhi,
   endCollectionFork, enterPromiseExecutorScope, eq, errorBrandAbs,
   evalArrayStatic, evalBuiltinInstanceMethod, evalBuiltinNew, evalDateCtor,
   evalDateMethod, evalDateStatic, evalExprAbs, evalGlobalFn,
@@ -154,7 +154,7 @@ export {
   termToString, throwConstraintToKinds, toNumberAbs,
   transpileBodyNode, transpileExpression, transpileFile, transpileSource,
   trueConstraint, tryMakeRegexAbs,
-  tryRunTranspiled, typeofAbs, undefAbs, union, unknown, ushrAbs, v,
+  tryRunTranspiled, tuple, typeofAbs, undefAbs, union, unknown, ushrAbs, v,
   provenanceOf, withExecPhi, withProvenance, withVar
 } from "./algebra/index.ts";
 

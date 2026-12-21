@@ -565,8 +565,8 @@ Includes the `@nudojs/service` (`src/index.ts`) face and public emit faces re-ex
 | <a id="absevidence"></a>`AbsEvidence` | type | — | — |
 | <a id="absgraphoptions"></a>`AbsGraphOptions` | type | — | `AbsGraphOptions = { loadModule?: AbsLoadModule; seedVars?: Record<string, Abs>; seedFns?: Record<string, { params: string[]; body: Node; ...` |
 | <a id="absmockseeds"></a>`AbsMockSeeds` | type | — | `AbsMockSeeds = { seedVars: Record<string, Abs>; seedFns: Record<string, { params: string[]; body: Node; async?: boolean; fingerprint?: st...` |
-| <a id="absmodulecacheentry"></a>`AbsModuleCacheEntry` | type | 会话级依赖模块缓存条目：自身 stat 指纹 + 子树内容指纹 + 导出 + 子树装载 issue。 | `AbsModuleCacheEntry = { mtimeMs: number; size: number; contentHash: string; depFingerprints: AbsModuleDepFingerprint[]; exports: AbsModul...` |
-| <a id="absmoduledepfingerprint"></a>`AbsModuleDepFingerprint` | type | 单条本地依赖的内容指纹：解析后稳定路径 + 求值时源码的 hashSource （与 loadModuleDepsFingerprint 同一 hash 口径，DESIGN-002 不另起第二套）。 | `AbsModuleDepFingerprint = { path: string; hash: string; via?: { spec: string; fromFile: string }; }` |
+| <a id="absmodulecacheentry"></a>`AbsModuleCacheEntry` | type | 会话级依赖模块缓存条目：自身 stat 指纹 + 子树内容指纹 + 导出 + 子树装载 issue。 | `AbsModuleCacheEntry = { mtimeMs: number; size: number; ownEnvNames: string[]; envNames: string[]; envKey: string; contentHash: string; to...` |
+| <a id="absmoduledepfingerprint"></a>`AbsModuleDepFingerprint` | type | 单条本地依赖的内容指纹：解析后稳定路径 + 求值时源码的 hashSource （与 loadModuleDepsFingerprint 同一 hash 口径，DESIGN-002 不另起第二套）。 | `AbsModuleDepFingerprint = { path: string; hash: string; toolchainFingerprint: string; via?: { spec: string; fromFile: string }; envNames?...` |
 | <a id="absmodulegraphresult"></a>`AbsModuleGraphResult` | type | — | `AbsModuleGraphResult = { modules: Record<string, AbsModuleExports>; byPath: Map<string, AbsModuleExports>; issues: AbsModuleLoadIssue[]; }` |
 | <a id="absmoduleloadissue"></a>`AbsModuleLoadIssue` | type | 模块装载问题分类（求值引擎是唯一上报源；analyzer 映射诊断用） | `AbsModuleLoadIssue = { kind: \| "cycle" \| "depth" \| "missing" \| "missing-export" \| "exports-unresolved" \| "unreadable" \| "json-invalid"; l...` |
 | <a id="absprovenance"></a>`AbsProvenance` | type | — | — |
@@ -594,6 +594,7 @@ Includes the `@nudojs/service` (`src/index.ts`) face and public emit faces re-ex
 | <a id="applymockmoduledirectivesfromsource"></a>`applyMockModuleDirectivesFromSource` | fn | Source string → apply mock-module (CLI / one-shot hosts). | `applyMockModuleDirectivesFromSource( source: string, base: Record<string, AbsModuleExports>, opts: { fromFile: string; loadModule?: LoadModule }, ): MockModuleApplyResult` |
 | <a id="applysessioncacheconfig"></a>`applySessionCacheConfig` | fn | 接线 package.json#nudo.sessionCache（进程内 LRU 上限）并立刻 trim。 | `applySessionCacheConfig(config: NudoConfig \| null \| undefined): SessionCacheLimits` |
 | <a id="applytextedits"></a>`applyTextEdits` | fn | 把 edits 应用到源码（按 start 从后往前） | `applyTextEdits(source: string, edits: TextEdit[]): string` |
+| <a id="babelprojecttoolchainstate"></a>`BabelProjectToolchainState` | type | — | `BabelProjectToolchainState = { kind: "babel"; fingerprint: string; babel: BabelConfigState; }` |
 | <a id="bindinginfo"></a>`BindingInfo` | type | — | `BindingInfo = { abs: Abs; loc?: SourceLocation; }` |
 | <a id="bindingpatterntext"></a>`bindingPatternText` | fn | — | `bindingPatternText( decl: Pick<DeclaredParam, "patternKind" \| "bound" \| "propKey">, ): string` |
 | <a id="blankgeneratedcasedirectives"></a>`blankGeneratedCaseDirectives` | fn | 供**分析**使用的源码视图：把生成态 `call@` case 指令抹成空注释行（行数 不变）。BUG-076：混合块（手写 case + 生成见证）不参与剥离，但分析若仍把 旧见证当 directive case 读到，就不再合成当前调用点证据 ⇒ 陈旧见证永远 不刷新。写盘基源仍用 `stripGeneratedCaseDirectives` 的结果（手写块原样）。 | `blankGeneratedCaseDirectives(source: string): string` |
@@ -612,6 +613,7 @@ Includes the `@nudojs/service` (`src/index.ts`) face and public emit faces re-ex
 | <a id="casejsonenvelope"></a>`CaseJsonEnvelope` | type | 带胜负判定的 CaseJson 信封（`nudo test --json` 的完整形状）。 | `CaseJsonEnvelope = CaseJson & { ok: boolean }` |
 | <a id="casejsonfailureenvelope"></a>`caseJsonFailureEnvelope` | fn | `nudo test --json` 的**失败信封**（路径 / 用法 / 语法错共用一条）：与既有 「路径错误」信封逐字同构（version / ok / file / summary / functions / diagnostics / assertions / pathErrors）⇒ `--json` 下绝不出现「空 stdout + 非零 exit」，且带 `ok:false` 与 `summary.errors`（Bug 108）。 | `caseJsonFailureEnvelope( file: string, failures: readonly CaseJsonPathError[], targetErrors?: readonly CaseJsonPathError[], ): CaseJsonEnvelope` |
 | <a id="casejsonfunction"></a>`CaseJsonFunction` | type | — | `CaseJsonFunction = { name: string; loc: SourceLocation; entryOnly: boolean; noDeclaration?: boolean; cases: CaseJsonCase[]; combined?: st...` |
+| <a id="casejsonmulti"></a>`CaseJsonMulti` | type | 多文件 `nudo test --json` 信封（CI / monorepo）。单文件仍输出裸 `CaseJsonEnvelope`；多个目标（或目录展开为多个文件）输出本信封。 | `CaseJsonMulti = { version: 1; kind: "multi"; ok: boolean; summary: { files: number; functions: number; externalFunctions: number; cases: ...` |
 | <a id="casejsonpatherror"></a>`CaseJsonPathError` | type | 信封里的路径错误条目（`pathErrors[]` / `targetErrors[]` 的元素形状）。 | `CaseJsonPathError = { path: string; code: string; message: string; suggestion: string; }` |
 | <a id="caseresult"></a>`CaseResult` | type | — | `CaseResult = { name: string; argAbs: Abs[]; abs: Abs; throwsAbs: Abs; throwLoc?: SourceLocation; source?: "directive" \| "callsite"; expec...` |
 | <a id="casetestoutcome"></a>`CaseTestOutcome` | type | — | `CaseTestOutcome = { fn: string; caseName: string; ok: boolean; unchecked: boolean; uncheckedReason?: "no-expectation" \| "inference-failed...` |
@@ -686,6 +688,7 @@ Includes the `@nudojs/service` (`src/index.ts`) face and public emit faces re-ex
 | <a id="currentbforkbudgetlimit"></a>`currentBForkBudgetLimit` | fn | 当前生效 fork 上限（调试/测试；与 core getEvalForkBudgetLimit 同源） | `currentBForkBudgetLimit(): number` |
 | <a id="declaredparam"></a>`DeclaredParam` | type | — | `DeclaredParam = { name: string; hasDefault: boolean; isRest: boolean; isPattern: boolean; patternKind?: "object" \| "array"; bound: string...` |
 | <a id="declaredparams"></a>`declaredParams` | fn | 声明形参表（fn.formals 优先；paramNames 兜底——旧缓存 / 合成函数无 formals） | `declaredParams(fn: FunctionAnalysis): DeclaredParam[]` |
+| <a id="default_analysis_exclude"></a>`DEFAULT_ANALYSIS_EXCLUDE` | const | 默认安全排除（analysis-scope 的 exclude 消费端**始终叠加**这组保护， 自定义 `nudo.analysis.exclude` 只收紧不放松）。 | `const DEFAULT_ANALYSIS_EXCLUDE` |
 | <a id="default_analysis_mode"></a>`DEFAULT_ANALYSIS_MODE` | const | ", ]; /** A1 产品默认：exports — 普通带导出的 .js 进 IDE；directives/all 需显式 | `const DEFAULT_ANALYSIS_MODE` |
 | <a id="default_session_cache_limits"></a>`DEFAULT_SESSION_CACHE_LIMITS` | const | 保守默认：多项目共存时不悄悄吃内存（大仓请显式调高） | `const DEFAULT_SESSION_CACHE_LIMITS` |
 | <a id="defaultabsloadmodule"></a>`defaultAbsLoadModule` | fn | 相对说明符 → 源码（与 defaultLoadModule 同一扩展名/入口候选表） | `defaultAbsLoadModule(spec: string, fromFile: string): string \| undefined` |
@@ -795,6 +798,7 @@ Includes the `@nudojs/service` (`src/index.ts`) face and public emit faces re-ex
 | <a id="getpathenvcachesizes"></a>`getPathEnvCacheSizes` | fn | 测试/诊断：path-env 驻留规模（均 ≤ 对应上限） | `getPathEnvCacheSizes()` |
 | <a id="getpathenvdepcontents"></a>`getPathEnvDepContents` | fn | 已成功预载的 path env 文件（供 check 磁盘缓存指纹纳入 sha）。 | `getPathEnvDepContents(baseDir?: string): Array<{ path: string; content: string \| null }>` |
 | <a id="getpathenvloaderrors"></a>`getPathEnvLoadErrors` | fn | path env 加载失败诊断（check/test 打印 nudo:env-unresolved warning 用）。 | `getPathEnvLoadErrors(baseDir?: string): Array<{ path: string; error: string; baseDir: string }>` |
+| <a id="getprojecttoolchainstatefordir"></a>`getProjectToolchainStateForDir` | fn | 目录级项目工具链探测（init 等没有具体源文件路径的调用方）。 | `getProjectToolchainStateForDir(dir: string): ProjectToolchainState \| null` |
 | <a id="getsessioncachelimits"></a>`getSessionCacheLimits` | fn | — | `getSessionCacheLimits( env: NodeJS.ProcessEnv = process.env, ): SessionCacheLimits` |
 | <a id="inferencefailed"></a>`inferenceFailed` | fn | Bug 950 第三态：**引擎未能推断实测值**（⇒ 无法判定，不是「不匹配」）。 | `inferenceFailed(actual: Abs): boolean` |
 | <a id="injectbindings"></a>`injectBindings` | fn | — | `injectBindings( source: string, bindings: TypeBinding[], )` |
@@ -810,6 +814,8 @@ Includes the `@nudojs/service` (`src/index.ts`) face and public emit faces re-ex
 | <a id="isgatefatalevalfallback"></a>`isGateFatalEvalFallback` | fn | 一条回落是否让闸门**无法裁决该文件**（必须 fail-closed）。 | `isGateFatalEvalFallback(f: EvalFallback): boolean` |
 | <a id="isnoinfoabs"></a>`isNoInfoAbs` | fn | No-information projection predicate: `unknown`, non-declared `any`, or an array of no-information values. | `isNoInfoAbs(a: Abs): boolean` |
 | <a id="isnudotargetpath"></a>`isNudoTargetPath` | fn | nudo 推断目标文件判定（纯扩展名规则，路径无需存在）。 | `isNudoTargetPath(path: string): boolean` |
+| <a id="isnudotargetpathwithbabel"></a>`isNudoTargetPathWithBabel` | fn | 历史导出名（保持现有调用方兼容）；等同于 &#123;@link isNudoTargetPathWithToolchain&#125;， 现同时涵盖 Babel 与 Vite/esbuild / SWC 工具链。 | `isNudoTargetPathWithBabel(path: string): boolean` |
+| <a id="isnudotargetpathwithtoolchain"></a>`isNudoTargetPathWithToolchain` | fn | 在 `isNudoTargetPath` 基础上，允许项目检测到源工具链时的 `.jsx` / `.tsx`。 | `isNudoTargetPathWithToolchain(path: string): boolean` |
 | <a id="isoptionalparamslot"></a>`isOptionalParamSlot` | fn | — | `isOptionalParamSlot(input: OptionalParamSlotInput): boolean` |
 | <a id="isprojectconfigpath"></a>`isProjectConfigPath` | fn | — | `isProjectConfigPath(path: string): boolean` |
 | <a id="issidecarpath"></a>`isSidecarPath` | fn | Formal sidecar contracts only — drafts never ambient-bind and need not reanalyze | `isSidecarPath(path: string): boolean` |
@@ -836,7 +842,9 @@ Includes the `@nudojs/service` (`src/index.ts`) face and public emit faces re-ex
 | <a id="modulegraphcache"></a>`ModuleGraphCache` | type | mtime 边缓存：key 为文件路径，edges 为已抽取的相对 import 边（与 buildModuleGraph 返回语义一致）。 | `ModuleGraphCache = Map<string, { mtimeMs: number; size: number; edges: string[] }>` |
 | <a id="modulereaderror"></a>`ModuleReadError` | fn | 路径 stat 或文件读失败（EACCES / EMFILE / ESTALE / EIO …）。 | `ModuleReadError extends Error { readonly code: string; readonly path: string; constructor(path: string, cause: unknown) { const code = (c...` |
 | <a id="moduleresolvecandidates"></a>`moduleResolveCandidates` | fn | 统一候选表：spec + 引用方文件 → 依次尝试的路径。 | `moduleResolveCandidates( spec: string, fromFile: string, mode?: ModuleLoadMode, ): string[]` |
+| <a id="nonbabelprojecttoolchainstate"></a>`NonBabelProjectToolchainState` | type | — | `NonBabelProjectToolchainState = { kind: "swc" \| "esbuild"; provider: "vite" \| "esbuild" \| "tsup" \| "swc"; fingerprint: string; root: stri...` |
 | <a id="normalizeprojectionabs"></a>`normalizeProjectionAbs` | fn | — | `normalizeProjectionAbs(a: Abs): Abs` |
+| <a id="normalizeprojectiontupleholes"></a>`normalizeProjectionTupleHoles` | fn | Normalize tuple hole indices to sorted unique valid fixed-prefix positions. | `normalizeProjectionTupleHoles( holes: readonly number[] \| undefined, elementCount: number, ): number[]` |
 | <a id="normalizerealpath"></a>`normalizeRealPath` | fn | — | `normalizeRealPath(p: string): string` |
 | <a id="normposixpath"></a>`normPosixPath` | fn | posix 化（`\` → `/`）——等值比较前先统一分隔符 | `normPosixPath(p: string): string` |
 | <a id="noteenvpathdeps"></a>`noteEnvPathDeps` | fn | 源码里的 path-based load specs 解析为绝对路径后登记反向边 | `noteEnvPathDeps(sourcePath: string, source: string): void` |
@@ -865,6 +873,7 @@ Includes the `@nudojs/service` (`src/index.ts`) face and public emit faces re-ex
 | <a id="projectconfigmemostats"></a>`projectConfigMemoStats` | fn | 诊断/测试：memo 条目数 + 实际读盘（readFileSync+JSON.parse）次数 | `projectConfigMemoStats()` |
 | <a id="projectfunctiondts"></a>`projectFunctionDts` | fn | 为单个函数生成 .d.ts 投影（JSDoc + 单一 widen 主签名）。 | `projectFunctionDts( fn: FunctionAnalysis, contract?: DtsContractFace, surface?: DtsModuleSurface, ): DtsFunctionProjection` |
 | <a id="projectmoduledts"></a>`projectModuleDts` | fn | 模块面 dts 投影：逐函数投影 + 模块面 → 一份 .d.ts。 | `projectModuleDts( surface: DtsModuleSurface \| undefined, entries: ReadonlyArray<{ fn: FunctionAnalysis; projection: DtsFunctionProjection; contract?: DtsContractFace; }>, extras?: DtsModuleExtras, ): DtsModuleProjection` |
+| <a id="projecttoolchainstate"></a>`ProjectToolchainState` | type | — | `ProjectToolchainState = \| BabelProjectToolchainState \| NonBabelProjectToolchainState` |
 | <a id="publishesdeclaredanyabs"></a>`publishesDeclaredAnyAbs` | fn | Decision inside an already-known `any` shape (see `dtsTypeOfAbs` case `"any"`). | `publishesDeclaredAnyAbs(a: Abs, declaredCtx: boolean): boolean` |
 | <a id="quickfixplan"></a>`QuickfixPlan` | type | — | `QuickfixPlan = { titleKind: QuickfixTitleKind; title: string; edits: TextEdit[]; sidecar?: { path: string; newText: string }; openPath?: ...` |
 | <a id="quickfixtitlekind"></a>`QuickfixTitleKind` | type | — | `QuickfixTitleKind = "fix" \| "silence" \| "review" \| "adjust" \| "scaffold"` |
@@ -887,6 +896,7 @@ Includes the `@nudojs/service` (`src/index.ts`) face and public emit faces re-ex
 | <a id="safeloadmodule"></a>`safeLoadModule` | fn | loadModule 容错包装：读失败当 miss，避免 I/O 错误炸穿指纹/图遍历。 | `safeLoadModule( loadModule: (spec: string, fromFile: string) => string \| undefined, spec: string, fromFile: string, ): string \| undefined` |
 | <a id="serializecasearg"></a>`serializeCaseArg` | fn | 单个 Abs → parseCaseArgExpr 可解析回去的表达式文本；不可表达返回 null | `serializeCaseArg(a: Abs): string \| null` |
 | <a id="serializecasejson"></a>`serializeCaseJson` | fn | — | `serializeCaseJson( result: AnalysisResult, file: string, ): CaseJson` |
+| <a id="serializecasejsonmulti"></a>`serializeCaseJsonMulti` | fn | 多文件信封：逐文件求和 + 路径错误聚合（`ok` = 全绿且无路径错误）。 | `serializeCaseJsonMulti( reports: readonly CaseJsonEnvelope[], pathErrors: readonly CaseJsonPathError[] = [], targetErrors: readonly CaseJsonPathError[] = [], ): CaseJsonMulti` |
 | <a id="sessioncachelimits"></a>`SessionCacheLimits` | type | 会话级内存 LRU 上限（进程内，非磁盘 cache）。 | `SessionCacheLimits = { maxFiles: number; maxFns: number; maxEvalRuns: number; }` |
 | <a id="setanalysismemorybudget"></a>`setAnalysisMemoryBudget` | fn | 接线内存预算（字节）。传 undefined / 非正数 / 非有限数 = 关闭。 | `setAnalysisMemoryBudget(bytes: number \| undefined): void` |
 | <a id="setanalysissession"></a>`setAnalysisSession` | fn | 测试：替换默认 session（返回旧值以便恢复） | `setAnalysisSession(session: AnalysisSession \| undefined): AnalysisSession \| undefined` |

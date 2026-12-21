@@ -65,6 +65,7 @@
 | [design/plans/2026-12-19-react-adoption-slice.md](./design/plans/2026-12-19-react-adoption-slice.md) | **进行中**：真实 React 仓库（`@monaco-editor/react`）采用纵向切片；React `export =` 具名导入已修；TSX 目标/解析与 React 组件返回面待裁决 |
 | [design/plans/2026-12-20-real-repo-adoption-closure.md](./design/plans/2026-12-20-real-repo-adoption-closure.md) | **现行**：真实仓库（p-limit / debug / ms / yargs / yocto-queue / React example）端到端采用闭环；6 类引擎阻塞已修并补回归；采用影响按 Route A 对 TS 可选参的预期 `arg-count`、构建/运行时环境与既有 soundness 延迟分类 |
 | [design/plans/2026-12-21-js-contract-ecosystem.md](./design/plans/2026-12-21-js-contract-ecosystem.md) | **现行路线图**：JS + 一等 contract 替代 TS 生态；P0 规范/信任、P1 契约表达力、P2 包级 `.nudo.js` 发布/解析、P3 编写/迁移/IDE、P4 默认门禁/性能/生态 |
+| [design/plans/2026-12-21-contract-type-level-design.md](./design/plans/2026-12-21-contract-type-level-design.md) | **现行设计**：P1.2 JS-native type-level contract combinators 设计；P1.2.0 `tuple` / `brand` / `eff` 已落地，其余切片待实施 |
 
 ## CI 用法与报告（非设计）
 

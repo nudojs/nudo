@@ -118,9 +118,9 @@ describe("absToTSType legality (E1)", () => {
     expect(c2.ok, c2.stderr).toBe(true);
   });
 
-  it("keeps arr-shaped tuple rest unchanged (BUG-005)", () => {
+  it("wraps array-shaped tuple rest element domains (BUG-005)", () => {
     const ts = absToTSType(tupleOf([str()], arrOf(unionOf(num(), str()))));
-    expect(ts).toBe("[string, ...(number | string)[]]");
+    expect(ts).toBe("[string, ...(number | string)[][]]");
     const check = tscNoEmit(`export type T = ${ts};`);
     expect(check.ok, check.stderr).toBe(true);
   });

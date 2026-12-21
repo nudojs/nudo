@@ -117,6 +117,9 @@ const SAMPLES: Record<string, { expr: string; shapeK: string }> = {
   bind: { expr: 'bind("a", number())', shapeK: "prim" },
   ref: { expr: 'ref("a")', shapeK: "unknown" },
   rel: { expr: 'rel(">", "x")', shapeK: "unknown" },
+  tuple: { expr: "tuple([number(), string()])", shapeK: "tuple" },
+  brand: { expr: 'brand("Date", shape({}))', shapeK: "brand" },
+  eff: { expr: 'eff("promise", number())', shapeK: "eff" },
 };
 
 describe("builder 名单与实现不漂移", () => {

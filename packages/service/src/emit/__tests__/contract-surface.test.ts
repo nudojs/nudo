@@ -14,7 +14,18 @@ import {
   encodeConstraint,
   decodeConstraint,
 } from "../contract-surface.ts";
-import { numLit, strLit, abs as makeAbs, number, shape, fn } from "@nudojs/core";
+import {
+  array,
+  brand,
+  eff,
+  numLit,
+  strLit,
+  abs as makeAbs,
+  number,
+  shape,
+  fn,
+  tuple,
+} from "@nudojs/core";
 
 const dirs: string[] = [];
 afterAll(() => {
@@ -253,5 +264,33 @@ describe("契约编解码保留 __proto__ 键", () => {
     const decFn = dec.fields!.cb!.constraint.fn!;
     expect(Object.keys(decFn.params)).toContain("__proto__");
     expect(Object.getPrototypeOf(decFn.params)).toBeNull();
+  });
+
+  it("encode / decode round-trips tuple, brand and eff constraints with nested fields and holes", () => {
+    const c = fn(
+      {
+        t: tuple([number(), shape({ k: number() }), number()], {
+          rest: array(number()),
+          holes: [1],
+        }),
+        d: brand("Date", shape({ tag: number() })),
+        p: eff("promise", array(number())),
+        g: eff("generator", number()),
+      },
+      number(),
+    );
+    const codec = { nodes: [], thunkIndex: new Map() };
+    const enc = encodeConstraint(c, codec);
+    const dec = decodeConstraint(enc, codec.nodes);
+    const params = dec.fn!.params;
+    expect(params.t!.tuple?.holes).toEqual([1]);
+    expect(params.t!.tuple?.elements).toHaveLength(3);
+    expect(params.t!.tuple?.rest?.element?.prim).toBe("number");
+    expect(params.d!.brand?.name).toBe("Date");
+    expect(params.d!.brand?.shape.fields?.tag?.constraint.prim).toBe("number");
+    expect(params.p!.eff?.kind).toBe("promise");
+    expect(params.p!.eff?.inner.element?.prim).toBe("number");
+    expect(params.g!.eff?.kind).toBe("generator");
+    expect(params.g!.eff?.inner.prim).toBe("number");
   });
 });

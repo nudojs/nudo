@@ -30,6 +30,7 @@ import {
   primToTypeof,
   ptypeof,
   pTrue,
+  pFalse,
   assumeFinite,
 } from "./pred.ts";
 import { v as termVar, lit as termLit, app as termApp, type Term } from "./term.ts";
@@ -78,6 +79,22 @@ export type NudoConstraint = {
   readonly members?: NudoConstraint[];
   /** 一等函数约束（fn() 构建器产出） */
   readonly fn?: NudoFnConstraint;
+  /** 定长/带 rest 元组约束（tuple() 构建器产出）；holes 为固定前缀内的洞位 */
+  readonly tuple?: {
+    readonly elements: NudoConstraint[];
+    readonly rest?: NudoConstraint;
+    readonly holes?: number[];
+  };
+  /** 名义品牌约束（brand() 构建器产出）：名称 + 内层约束 */
+  readonly brand?: {
+    readonly name: string;
+    readonly shape: NudoConstraint;
+  };
+  /** 效应容器约束（eff() 构建器产出）：Promise / Generator + 内层约束 */
+  readonly eff?: {
+    readonly kind: "promise" | "generator";
+    readonly inner: NudoConstraint;
+  };
   /**
    * 自引用模板 thunk（issue #120）：侧车以真 JS 执行，thunk 闭包引用的
    * const 在 derefConstraint 调用时已初始化——递归结构一句声明。
@@ -167,6 +184,16 @@ export type ConstraintBuilder = NudoConstraint & {
   at(...path: string[]): ConstraintBuilder;
 };
 
+/** 构建器嵌套实参统一输入面（约束 / builder / 字面量） */
+export type ConstraintInput =
+  | NudoConstraint
+  | ConstraintBuilder
+  | number
+  | string
+  | boolean
+  | null
+  | undefined;
+
 /** 已链 .int() 的 builder 对象（int 数据标志与链式方法同名，WeakSet 承载） */
 const intFlaggedBuilders = new WeakSet<object>();
 
@@ -202,6 +229,9 @@ function makeBuilder(
     optional?: boolean;
     members?: NudoConstraint[];
     fn?: NudoFnConstraint;
+    tuple?: { readonly elements: NudoConstraint[]; readonly rest?: NudoConstraint; readonly holes?: number[] };
+    brand?: { readonly name: string; readonly shape: NudoConstraint };
+    eff?: { readonly kind: "promise" | "generator"; readonly inner: NudoConstraint };
     lazy?: () => NudoConstraint | ConstraintBuilder;
     binder?: string;
     ref?: { readonly name: string; readonly path?: readonly string[] };
@@ -214,6 +244,9 @@ function makeBuilder(
   const optional = extra?.optional;
   const members = extra?.members;
   const fnSlot = extra?.fn;
+  const tupleSlot = extra?.tuple;
+  const brandSlot = extra?.brand;
+  const effSlot = extra?.eff;
   const lazySlot = extra?.lazy;
   const binderSlot = extra?.binder;
   const refSlot = extra?.ref;
@@ -229,6 +262,9 @@ function makeBuilder(
     ...(optional ? { isOptional: true } : {}),
     ...(members ? { members } : {}),
     ...(fnSlot ? { fn: fnSlot } : {}),
+    ...(tupleSlot ? { tuple: tupleSlot } : {}),
+    ...(brandSlot ? { brand: brandSlot } : {}),
+    ...(effSlot ? { eff: effSlot } : {}),
     ...(lazySlot ? { lazy: lazySlot } : {}),
     ...(binderSlot !== undefined ? { binder: binderSlot } : {}),
     ...(refSlot ? { ref: refSlot } : {}),
@@ -248,7 +284,7 @@ function makeBuilder(
    * 恒假契约。
    */
   const numericBound = (method: string, n: number): number => {
-    if (fields || element || members || fnSlot || lazySlot)
+    if (fields || element || members || fnSlot || tupleSlot || brandSlot || effSlot || lazySlot)
       throw new Error(
         `nudo ${method}(): only numeric scalar constraint chains are allowed (shape/array/union/fn are not supported)`,
       );
@@ -271,7 +307,7 @@ function makeBuilder(
    * `fn` 是结构型，长度界无意义 ⇒ 与数值界同口径拒绝。
    */
   const lengthChain = (method: string): void => {
-    if (fields || members || fnSlot || lazySlot)
+    if (fields || members || fnSlot || tupleSlot || brandSlot || effSlot || lazySlot)
       throw new Error(
         `nudo ${method}(): only string / array length chains are allowed (shape/union/fn are not supported)`,
       );
@@ -316,7 +352,7 @@ function makeBuilder(
         // 暴露 ⇒ `string().int()` 造出「域面忽略 / Abs 面生成 `x % 1 === 0`」的
         // **同一约束两个裁决**（口径分裂）。此处与 `shift()` 同口径拒绝 ⇒ 非数值链
         // 上 `.int()` 直接报错，不再静默产出互相矛盾的契约。
-        if (fields || element || members || fnSlot || lazySlot)
+        if (fields || element || members || fnSlot || tupleSlot || brandSlot || effSlot || lazySlot)
           throw new Error(
             "nudo int(): only numeric scalar constraint chains are allowed (shape/array/union/fn are not supported)",
           );
@@ -327,7 +363,7 @@ function makeBuilder(
       finite: () => {
         // 与 .int() / .shift() 同口径：只在数值标量链上成立。字符串 /
         // 布尔 / 结构链上的「有限数」恒假（构造期拒绝，避免假红）。
-        if (fields || element || members || fnSlot || lazySlot)
+        if (fields || element || members || fnSlot || tupleSlot || brandSlot || effSlot || lazySlot)
           throw new Error(
             "nudo finite(): only numeric scalar constraint chains are allowed (shape/array/union/fn are not supported)",
           );
@@ -351,7 +387,7 @@ function makeBuilder(
       },
       shift: (n: number) => {
         finiteBoundArg("shift", n);
-        if (fields || element || members || fnSlot || lazySlot)
+        if (fields || element || members || fnSlot || tupleSlot || brandSlot || effSlot || lazySlot)
           throw new Error("nudo shift(): only numeric scalar constraint chains are allowed (shape/array/union/fn are not supported)");
         if (prim !== undefined && prim !== "number")
           throw new Error(`nudo shift(): only numeric chains are allowed (prim=${prim})`);
@@ -484,6 +520,9 @@ function innerData(c: NudoConstraint): {
   optional?: boolean;
   members?: NudoConstraint[];
   fn?: NudoFnConstraint;
+  tuple?: { readonly elements: NudoConstraint[]; readonly rest?: NudoConstraint; readonly holes?: number[] };
+  brand?: { readonly name: string; readonly shape: NudoConstraint };
+  eff?: { readonly kind: "promise" | "generator"; readonly inner: NudoConstraint };
   lazy?: () => NudoConstraint | ConstraintBuilder;
   binder?: string;
   ref?: { readonly name: string; readonly path?: readonly string[] };
@@ -496,6 +535,9 @@ function innerData(c: NudoConstraint): {
     ...(c.isOptional ? { optional: true } : {}),
     ...(c.members ? { members: c.members } : {}),
     ...(c.fn ? { fn: c.fn } : {}),
+    ...(c.tuple ? { tuple: c.tuple } : {}),
+    ...(c.brand ? { brand: c.brand } : {}),
+    ...(c.eff ? { eff: c.eff } : {}),
     ...(c.lazy ? { lazy: c.lazy } : {}),
     ...(c.binder !== undefined ? { binder: c.binder } : {}),
     ...(c.ref ? { ref: c.ref } : {}),
@@ -570,6 +612,118 @@ export function shape(
 }
 
 /**
+ * tuple(elements, options?) —— 定长/带 rest 元组约束。
+ *
+ * elements 可为约束构建器 / 嵌套约束 / 指令文法字面量（逐位归一化为纯数据）。
+ * 洞位（holes）必须是非负、严格递增且落在固定前缀内的整数索引：
+ * 洞表示该下标**不存在**（`i in v` 为 false），与显式 undefined 元素不同。
+ * 非法 hole（越界 / 非整数 / 重复 / 乱序）直接报错，不静默归一化掉。
+ */
+export function tuple(
+  elements: ConstraintInput[],
+  options?: { rest?: ConstraintInput; holes?: number[] },
+): ConstraintBuilder {
+  if (!Array.isArray(elements))
+    throw new Error(
+      `nudo tuple(): elements must be an array of constraints, got ${describeValue(elements)}`,
+    );
+  if (
+    options !== undefined &&
+    (typeof options !== "object" || options === null || Array.isArray(options))
+  )
+    throw new Error(
+      `nudo tuple(): options must be an object { rest?, holes? }, got ${describeValue(options)}`,
+    );
+  const normalized = elements.map((el, i) =>
+    asNestedConstraint(el, `tuple element [${i}]`),
+  );
+  const rest =
+    options?.rest !== undefined
+      ? asNestedConstraint(options.rest, "tuple rest")
+      : undefined;
+  let holes: number[] | undefined;
+  if (options?.holes !== undefined) {
+    if (!Array.isArray(options.holes))
+      throw new Error(
+        `nudo tuple(): holes must be an array of fixed indices, got ${describeValue(options.holes)}`,
+      );
+    const out: number[] = [];
+    let prev = -1;
+    for (const h of options.holes) {
+      if (typeof h !== "number" || !Number.isInteger(h) || h < 0) {
+        throw new Error(
+          `nudo tuple(): hole index must be a non-negative integer, got ${describeValue(h)}`,
+        );
+      }
+      if (h >= normalized.length) {
+        throw new Error(
+          `nudo tuple(): hole index ${h} is outside the fixed prefix (elements length ${normalized.length})`,
+        );
+      }
+      if (h <= prev) {
+        throw new Error(
+          "nudo tuple(): holes must be sorted unique fixed indices",
+        );
+      }
+      prev = h;
+      out.push(h);
+    }
+    if (out.length > 0) holes = out;
+  }
+  return makeBuilder(undefined, [], {
+    tuple: {
+      elements: normalized,
+      ...(rest !== undefined ? { rest } : {}),
+      ...(holes !== undefined ? { holes } : {}),
+    },
+  });
+}
+
+/**
+ * brand(name, shape) —— 名义品牌约束：值必须是名为 name 的品牌实例，
+ * 且其内层形状满足 shape。
+ */
+export function brand(name: string, shape: ConstraintInput): ConstraintBuilder {
+  if (typeof name !== "string" || name.trim().length === 0)
+    throw new Error(
+      `nudo brand(): the brand name must be a non-empty string, got ${describeValue(name)}`,
+    );
+  if (shape === undefined)
+    throw new Error(
+      'nudo brand(): a shape constraint is required (e.g. brand("Date", shape({ ... })))',
+    );
+  return makeBuilder(undefined, [], {
+    brand: {
+      name,
+      shape: asNestedConstraint(shape, "brand(name, shape)"),
+    },
+  });
+}
+
+/**
+ * eff(kind, inner) —— 效应容器约束：Promise / Generator，内层值满足 inner。
+ */
+export function eff(
+  kind: "promise" | "generator",
+  inner: ConstraintInput,
+): ConstraintBuilder {
+  if (kind !== "promise" && kind !== "generator")
+    throw new Error(
+      `nudo eff(): kind must be "promise" or "generator", got ${describeValue(kind)}`,
+    );
+  if (inner === undefined)
+    throw new Error(
+      'nudo eff(): an inner constraint is required (e.g. eff("promise", number()))',
+    );
+  return makeBuilder(undefined, [], {
+    eff: {
+      kind,
+      inner: asNestedConstraint(inner, "eff(kind, inner)"),
+    },
+  });
+}
+
+/**
  * 对象型构造器实参守卫（Bug 352 / 353）——**切片① 的共用校验**，
  * S2 切片的 `fn()` 实参守卫可直接复用（本函数在同文件内可见）。
  *
@@ -620,6 +774,9 @@ function toPlainConstraint(c: NudoConstraint): NudoConstraint {
     ...(c.isOptional ? { isOptional: true } : {}),
     ...(c.members ? { members: c.members } : {}),
     ...(c.fn ? { fn: c.fn } : {}),
+    ...(c.tuple ? { tuple: c.tuple } : {}),
+    ...(c.brand ? { brand: c.brand } : {}),
+    ...(c.eff ? { eff: c.eff } : {}),
     ...(c.lazy ? { lazy: c.lazy } : {}),
     ...(c.binder !== undefined ? { binder: c.binder } : {}),
     ...(c.ref ? { ref: c.ref } : {}),
@@ -777,7 +934,18 @@ export function constraintAdmitsNullish(
   if (c.members)
     return c.members.some((m) => constraintAdmitsNullish(m, seen));
   // any()（无 prim、无 preds、无 shape、无关系义务）接受一切含 nullish
-  if (!c.prim && c.preds.length === 0 && !c.fields && !c.element && !c.fn && !c.relational) return true;
+  if (
+    !c.prim &&
+    c.preds.length === 0 &&
+    !c.fields &&
+    !c.element &&
+    !c.fn &&
+    !c.tuple &&
+    !c.brand &&
+    !c.eff &&
+    !c.relational
+  )
+    return true;
   // eq(self, null) / eq(self, undefined) 谓词
   for (const p of c.preds) {
     for (const flat of p.op === "and" ? p.args : [p]) {
@@ -927,7 +1095,14 @@ function andTwo(a: NudoConstraint, b: NudoConstraint): NudoConstraint {
   }
   // 结构型 × 结构型（不同 kind 不可合取：shape × array / shape × fn …）
   const kindOf = (c: NudoConstraint): string | undefined =>
-    c.fields ? "shape" : c.element ? "array" : c.members ? "union" : c.fn ? "fn" : undefined;
+    c.fields ? "shape"
+    : c.element ? "array"
+    : c.tuple ? "tuple"
+    : c.brand ? "brand"
+    : c.eff ? "eff"
+    : c.members ? "union"
+    : c.fn ? "fn"
+    : undefined;
   const ka = kindOf(a);
   const kb = kindOf(b);
   if (ka !== undefined && kb !== undefined && ka !== kb && ka !== "union" && kb !== "union") {
@@ -969,6 +1144,88 @@ function andTwo(a: NudoConstraint, b: NudoConstraint): NudoConstraint {
     }
     return shapeWithScalar(a.element ? a : b, a.element ? b : a);
   }
+  if (a.tuple || b.tuple) {
+    if (a.tuple && b.tuple) {
+      assertNoPrimOnStructure(a, "tuple");
+      assertNoPrimOnStructure(b, "tuple");
+      const ta = a.tuple;
+      const tb = b.tuple;
+      const sameHoles =
+        (ta.holes?.length ?? 0) === (tb.holes?.length ?? 0) &&
+        (ta.holes ?? []).every((h, i) => h === (tb.holes ?? [])[i]);
+      if (ta.elements.length !== tb.elements.length || !sameHoles) {
+        throw new Error(
+          "nudo and(): cannot conjoin tuple constraints with different fixed layouts (elements/holes)",
+        );
+      }
+      if (ta.rest !== undefined && tb.rest !== undefined) {
+        const elements = ta.elements.map((el, i) => andTwo(el, tb.elements[i]!));
+        const rest = andTwo(ta.rest, tb.rest);
+        return scalarAnd(
+          {
+            ...a,
+            tuple: {
+              elements,
+              rest,
+              ...(ta.holes !== undefined ? { holes: [...ta.holes] } : {}),
+            },
+          },
+          { ...b, tuple: undefined },
+        );
+      }
+      // 无 rest 的一侧要求精确长度 ⇒ 交集只保留固定前缀（rest 不使用）
+      const elements = ta.elements.map((el, i) => andTwo(el, tb.elements[i]!));
+      return scalarAnd(
+        {
+          ...a,
+          tuple: {
+            elements,
+            ...(ta.holes !== undefined ? { holes: [...ta.holes] } : {}),
+          },
+        },
+        { ...b, tuple: undefined },
+      );
+    }
+    return shapeWithScalar(a.tuple ? a : b, a.tuple ? b : a);
+  }
+  if (a.brand || b.brand) {
+    if (a.brand && b.brand) {
+      assertNoPrimOnStructure(a, "brand");
+      assertNoPrimOnStructure(b, "brand");
+      if (a.brand.name !== b.brand.name) {
+        throw new Error(
+          `nudo and(): cannot conjoin brand(${JSON.stringify(a.brand.name)}) with brand(${JSON.stringify(b.brand.name)})`,
+        );
+      }
+      return scalarAnd(
+        {
+          ...a,
+          brand: { name: a.brand.name, shape: andTwo(a.brand.shape, b.brand.shape) },
+        },
+        { ...b, brand: undefined },
+      );
+    }
+    return shapeWithScalar(a.brand ? a : b, a.brand ? b : a);
+  }
+  if (a.eff || b.eff) {
+    if (a.eff && b.eff) {
+      assertNoPrimOnStructure(a, "eff");
+      assertNoPrimOnStructure(b, "eff");
+      if (a.eff.kind !== b.eff.kind) {
+        throw new Error(
+          `nudo and(): cannot conjoin eff(${JSON.stringify(a.eff.kind)}) with eff(${JSON.stringify(b.eff.kind)})`,
+        );
+      }
+      return scalarAnd(
+        {
+          ...a,
+          eff: { kind: a.eff.kind, inner: andTwo(a.eff.inner, b.eff.inner) },
+        },
+        { ...b, eff: undefined },
+      );
+    }
+    return shapeWithScalar(a.eff ? a : b, a.eff ? b : a);
+  }
   if (a.members || b.members) {
     if (a.members && b.members) {
       if (a.members.length * b.members.length > 16) {
@@ -986,7 +1243,7 @@ function andTwo(a: NudoConstraint, b: NudoConstraint): NudoConstraint {
     // 单侧 union：把另一侧合到每个成员上（等价于分配律）
     const u = a.members ? a : b;
     const other = a.members ? b : a;
-    if (other.prim || other.fields || other.element || other.fn) {
+    if (other.prim || other.fields || other.element || other.tuple || other.brand || other.eff || other.fn) {
       throw new Error(
         "nudo and(): union × non-scalar form is not supported — narrow the union first",
       );
@@ -1056,6 +1313,11 @@ function shapeWithScalar(
       "nudo and(): union × non-scalar form is not supported — narrow the union first",
     );
   }
+  if (other.fields || other.element || other.tuple || other.brand || other.eff || other.fn) {
+    throw new Error(
+      "nudo and(): structural constraint forms cannot be conjoined with different structural forms",
+    );
+  }
   return {
     ...structural,
     preds: [...structural.preds, ...other.preds],
@@ -1085,6 +1347,9 @@ function scalarAnd(a: NudoConstraint, b: NudoConstraint): NudoConstraint {
     ...(a.element ?? b.element ? { element: a.element ?? b.element } : {}),
     ...(a.members ?? b.members ? { members: a.members ?? b.members } : {}),
     ...(a.fn ?? b.fn ? { fn: a.fn ?? b.fn } : {}),
+    ...(a.tuple ?? b.tuple ? { tuple: a.tuple ?? b.tuple } : {}),
+    ...(a.brand ?? b.brand ? { brand: a.brand ?? b.brand } : {}),
+    ...(a.eff ?? b.eff ? { eff: a.eff ?? b.eff } : {}),
     ...(a.lazy ?? b.lazy ? { lazy: a.lazy ?? b.lazy } : {}),
     ...(isIntFlag(a) || isIntFlag(b) ? { int: true } : {}),
     // 合取的可选性：两侧都可省才可省
@@ -1242,6 +1507,9 @@ export const CONSTRAINT_BUILDERS: Record<string, unknown> = {
   any,
   array,
   shape,
+  tuple,
+  brand,
+  eff,
   lit: litC,
   union,
   nullable,
@@ -1406,6 +1674,12 @@ export function collectBinders(
   if (c.binder !== undefined && !out.has(c.binder)) out.set(c.binder, stripBinder(c));
   for (const f of Object.values(c.fields ?? {})) collectBinders(f.constraint, out, seen);
   if (c.element) collectBinders(c.element, out, seen);
+  if (c.tuple) {
+    for (const el of c.tuple.elements) collectBinders(el, out, seen);
+    if (c.tuple.rest) collectBinders(c.tuple.rest, out, seen);
+  }
+  if (c.brand) collectBinders(c.brand.shape, out, seen);
+  if (c.eff) collectBinders(c.eff.inner, out, seen);
   for (const m of c.members ?? []) collectBinders(m, out, seen);
   if (c.fn) {
     for (const p of Object.values(c.fn.params)) collectBinders(p, out, seen);
@@ -1437,6 +1711,12 @@ export function collectUnboundRefs(
     if (x.ref && !table.has(x.ref.name) && !out.includes(x.ref.name)) out.push(x.ref.name);
     for (const f of Object.values(x.fields ?? {})) walk(f.constraint);
     if (x.element) walk(x.element);
+    if (x.tuple) {
+      for (const el of x.tuple.elements) walk(el);
+      if (x.tuple.rest) walk(x.tuple.rest);
+    }
+    if (x.brand) walk(x.brand.shape);
+    if (x.eff) walk(x.eff.inner);
     for (const m of x.members ?? []) walk(m);
     if (x.fn) {
       for (const p of Object.values(x.fn.params)) walk(p);
@@ -1555,6 +1835,22 @@ function instantiateConstraintScoped(
     if (depth <= 0) return pTrue;
     return instantiateConstraintScoped(derefConstraint(c), target, depth - 1, binders);
   }
+  // tuple：固定前缀且无洞位时可声明的谓词 = 长度精确 + 逐位实例化。
+  // 带 rest（尾段无限）或 holes（`in` 可观察的存在性）无法用 Pred 代数
+  // 声音地表达 ⇒ fail-closed（pFalse），不得退化成 pTrue。
+  // brand / eff：Pred 没有名义品牌 / 效应容器算子 ⇒ 同样 fail-closed。
+  if (c.tuple || c.brand || c.eff) {
+    let base: Pred;
+    if (c.tuple) {
+      base = tuplePredicateOn(c.tuple, target, depth, binders);
+      if (c.preds.length > 0) {
+        base = pAnd(...c.preds.map((p) => substPredOn(p, target)), base);
+      }
+    } else {
+      base = pFalse;
+    }
+    return c.isOptional ? optionalizePredOn(base, target) : base;
+  }
   // shape：展开为 and(字段 preds)。optional 字段不进硬 pred（缺省可接受）——
   // 与 constraintToEntryAbs 的 slot.optional 对齐，避免缺失可选字段误报。
   if (c.fields) {
@@ -1649,6 +1945,19 @@ function instantiateOnTermScoped(
     if (depth <= 0) return pTrue;
     return instantiateOnTermScoped(derefConstraint(c), target, depth - 1, binders);
   }
+  // 同 instantiateConstraintScoped：tuple 固定无洞可表达；rest/holes/brand/eff fail-closed
+  if (c.tuple || c.brand || c.eff) {
+    let base: Pred;
+    if (c.tuple) {
+      base = tuplePredicateOn(c.tuple, target, depth, binders);
+      if (c.preds.length > 0) {
+        base = pAnd(...c.preds.map((p) => substPredOn(p, target)), base);
+      }
+    } else {
+      base = pFalse;
+    }
+    return c.isOptional ? optionalizePredOn(base, target) : base;
+  }
   // SELF 占位符替换（递归进 app 实参 / or / not 分支——同 instantiateConstraint）
   const subst = (p: Pred): Pred => substPredOn(p, target);
   if (c.fields) {
@@ -1690,6 +1999,39 @@ function instantiateOnTermScoped(
   // - shape 字段的类型义务由执法侧的字段 prim 检查单独兜住，不靠本谓词。
   if (c.prim && c.preds.length === 0) return ptypeof(target, primToTypeof(c.prim));
   return preds.length === 0 ? { op: "true" } : preds.length === 1 ? preds[0]! : pAnd(...preds);
+}
+
+/**
+ * 固定元组（无 rest / 无 holes）的声音谓词：
+ *   length(target) ≥ n ∧ length(target) ≤ n ∧ ⋀ᵢ el_i(get(target, i))
+ * rest / holes 无法在 Pred 代数里表达 ⇒ pFalse（fail-closed；不接受任何值，
+ * 绝不退化成 pTrue 让契约静默失效）。
+ */
+function tuplePredicateOn(
+  tuple: NonNullable<NudoConstraint["tuple"]>,
+  target: Term,
+  depth: number,
+  binders: BinderTable,
+): Pred {
+  if (tuple.rest !== undefined || (tuple.holes !== undefined && tuple.holes.length > 0)) {
+    return pFalse;
+  }
+  const n = tuple.elements.length;
+  const parts: Pred[] = [
+    ge(lenTerm(target), termLit(n)),
+    le(lenTerm(target), termLit(n)),
+  ];
+  for (let i = 0; i < n; i++) {
+    parts.push(
+      instantiateOnTermScoped(
+        tuple.elements[i]!,
+        getTerm(target, String(i)),
+        depth,
+        binders,
+      ),
+    );
+  }
+  return pAnd(...parts);
 }
 
 /**
@@ -1889,6 +2231,36 @@ function constraintOnTermAbs(
     if (depth <= 0) return abs({ k: "any" }, at, undefined, "path");
     return constraintOnTermAbs(derefConstraint(c), at, depth - 1, binders);
   }
+  // P1 形状映射：tuple / brand / eff 直接投影到 Abs 唯一形状本体，
+  // 保留 term（外锚 at）与 conf="path"；可选位由 constraintToEntryAbs 的
+  // undefined 臂统一承载（与既有标量/结构约定一致）。
+  if (c.tuple) {
+    const elements = c.tuple.elements.map((el, i) =>
+      constraintOnTermAbs(el, termVar(`x[${i}]`), depth, binders),
+    );
+    const rest = c.tuple.rest
+      ? constraintOnTermAbs(c.tuple.rest, termVar("x[]"), depth, binders)
+      : undefined;
+    return abs(
+      {
+        k: "tuple",
+        elements,
+        ...(rest !== undefined ? { rest } : {}),
+        ...(c.tuple.holes !== undefined ? { holes: [...c.tuple.holes] } : {}),
+      },
+      at,
+      undefined,
+      "path",
+    );
+  }
+  if (c.brand) {
+    const inner = constraintOnTermAbs(c.brand.shape, at, depth, binders);
+    return abs({ k: "brand", name: c.brand.name, shape: inner }, at, undefined, "path");
+  }
+  if (c.eff) {
+    const inner = constraintOnTermAbs(c.eff.inner, termVar("x"), depth, binders);
+    return abs({ k: "eff", eff: c.eff.kind, inner }, at, undefined, "path");
+  }
   if (c.fields) {
     // 槽表无原型：__proto__ 键不落原型 setter
     const slots: Record<string, { value: Abs; optional?: boolean }> = Object.create(null);
@@ -2087,6 +2459,20 @@ export function throwConstraintToKinds(
     }
     if (x.members) {
       for (const m of x.members) walk(m);
+      return;
+    }
+    if (x.brand) {
+      // brand("TypeError", shape(...)) 声明的 throws kind 即品牌名。
+      note(x.brand.name);
+      return;
+    }
+    if (x.tuple) {
+      for (const el of x.tuple.elements) walk(el);
+      if (x.tuple.rest) walk(x.tuple.rest);
+      return;
+    }
+    if (x.eff) {
+      walk(x.eff.inner);
       return;
     }
     // `"Error"` / lit("Error") → eq(self, lit)；从 preds 抠字面量名
