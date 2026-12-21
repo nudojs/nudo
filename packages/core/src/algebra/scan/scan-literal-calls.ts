@@ -509,6 +509,34 @@ function scanLiteralCallsInSession(
     bucket.set(targetNode.name, absUnknown());
   };
 
+  /**
+   * P2.5 调用点弃用告警：被调方有效契约带导出根 `.deprecated(reason?)` 时
+   * 在每次调用点发 warning（不挡门禁，不改 Abs/执法）。仅沿解析到的被调方
+   * 契约元数据判定，不从源码推断。
+   */
+  const contractDeprecationIssue = (
+    eff: EffectiveContract | undefined,
+    displayName: string,
+    loc?: { start: { line: number; column: number } },
+  ): CheckIssue | undefined => {
+    const deprecation = eff?.deprecation;
+    if (!deprecation) return undefined;
+    const reason =
+      typeof deprecation.reason === "string" ? deprecation.reason.trim() : undefined;
+    return {
+      severity: "warning",
+      code: DIAG.contractDeprecated,
+      message: reason
+        ? `deprecated contract: ${displayName} is marked @deprecated — ${reason}`
+        : `deprecated contract: ${displayName} is marked @deprecated`,
+      suggestion: `replace calls to ${displayName} with a supported API`,
+      fn: displayName,
+      ...(loc
+        ? { line: loc.start.line, column: loc.start.column }
+        : {}),
+    };
+  };
+
   const checkOneCall = (
     fnName: string,
     args: Array<Record<string, unknown>>,
@@ -598,6 +626,8 @@ function scanLiteralCallsInSession(
       ...(opts?.projectDir !== undefined ? { projectDir: opts.projectDir } : {}),
     };
     const ownEi = effectiveContractOf(fnName, source, optsR);
+    const ownDeprecation = contractDeprecationIssue(ownEi, fnName, loc);
+    if (ownDeprecation) out.push(ownDeprecation);
     const contractOptional = enforcedContractOptionalIndexes(
       ownEi,
       g?.params ?? [],
@@ -775,6 +805,8 @@ function scanLiteralCallsInSession(
         ...(opts?.projectDir !== undefined ? { projectDir: opts.projectDir } : {}),
       };
       const ei = effectiveContractOf(ext.fnName, ext.source, eiOpts);
+      const extDeprecation = contractDeprecationIssue(ei, displayName, loc);
+      if (extDeprecation) out.push(extDeprecation);
       if (ei?.positionalParams === true && paramNames.length === 0) {
         paramNames = ei.params
           .filter((p) => p.param && !p.param.includes(".") && !p.param.startsWith("..."))

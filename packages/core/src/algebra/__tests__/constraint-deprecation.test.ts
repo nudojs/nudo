@@ -13,6 +13,8 @@ import {
   string,
 } from "../constraint.ts";
 import { CONSTRAINT_CHAIN_METHOD_NAMES } from "../constraint.ts";
+import { checkSource } from "../index.ts";
+import { pTrue } from "../pred.ts";
 
 describe("export-root .deprecated(reason?) marker", () => {
   it("is exposed in chain method registry and attaches normalized metadata", () => {
@@ -68,5 +70,37 @@ describe("export-root .deprecated(reason?) marker", () => {
     expect(() => pick(deprecatedShape, ["x"])).toThrow(/only supported on export root/);
     expect(() => omit(deprecatedShape, ["x"])).toThrow(/only supported on export root/);
     expect(() => keySet(deprecatedShape)).toThrow(/cannot contain \.deprecated\(\)/);
+  });
+
+  it("emits warning diagnostics at local and indirect call sites, not declarations or fresh exports", () => {
+    const source = [
+      "export function legacy(x) { return x; }",
+      "export function fresh(x) { return x; }",
+      "export function use(v) {",
+      "  const a = legacy(v);",
+      "  const b = legacy.call(null, v);",
+      "  return fresh(v) + a + b;",
+      "}",
+    ].join("\n");
+    const sidecar = [
+      'import { fn, number } from "@nudojs/core";',
+      'export const legacy = fn({ x: number() }, number()).deprecated("use fresh");',
+      'export const fresh = fn({ x: number() }, number());',
+    ].join("\n");
+    const report = checkSource("/t/caller.js", source, pTrue, {
+      loadModule: (spec) => (spec.endsWith("caller.nudo.js") ? sidecar : undefined),
+      fromFile: "/t/caller.js",
+      entryThrows: "off",
+    });
+    const warnings = report.issues.filter((i) => i.code === "nudo:contract-deprecated");
+    expect(warnings).toHaveLength(2);
+    expect(warnings.map((i) => i.line)).toEqual([4, 5]);
+    for (const issue of warnings) {
+      expect(issue.severity).toBe("warning");
+      expect(issue.fn).toBe("legacy");
+      expect(issue.message).toContain("@deprecated");
+      expect(issue.message).toContain("use fresh");
+      expect(issue.suggestion).toContain("legacy");
+    }
   });
 });

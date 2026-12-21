@@ -405,6 +405,50 @@ describe("consumer check enforcement and binding shapes", () => {
   });
 });
 
+describe("package contract call-site deprecation warnings", () => {
+  it("warns for deprecated package exports with per-call reason and no warning for fresh exports", () => {
+    const { dir } = packageFixture(
+      { nudo: { contracts: { ".": "./index.nudo.js" } } },
+      {
+        "index.js": "export function legacy(x) { return x; }\nexport function bare(x) { return x; }\nexport function fresh(x) { return x; }\n",
+        "index.nudo.js": `import { fn, number } from "@nudojs/core";
+export const legacy = fn({ x: number() }, number()).deprecated("use fresh");
+export const bare = fn({ x: number() }, number()).deprecated();
+export const fresh = fn({ x: number() }, number());
+`,
+      },
+    );
+    const report = checkConsumer(
+      dir,
+      `import { legacy, bare, fresh } from "tiny-lib";
+export function calls() {
+  const a = legacy(1);
+  const b = bare(2);
+  return fresh(3) + a + b;
+}
+`,
+    );
+    const warnings = report.issues.filter((i) => i.code === "nudo:contract-deprecated");
+    expect(warnings).toHaveLength(2);
+    expect(warnings.map((i) => i.line)).toEqual([3, 4]);
+    const legacy = warnings.find((i) => i.fn === "legacy")!;
+    expect(legacy.severity).toBe("warning");
+    expect(legacy.message).toContain("@deprecated");
+    expect(legacy.message).toContain("use fresh");
+    expect(legacy.suggestion).toContain("legacy");
+    const bare = warnings.find((i) => i.fn === "bare")!;
+    expect(bare.severity).toBe("warning");
+    expect(bare.message).toContain("@deprecated");
+    expect(bare.message).not.toContain("—");
+    expect(warnings.some((i) => i.fn === "fresh")).toBe(false);
+    expect(
+      report.issues.some(
+        (i) => i.code === "nudo:contract-deprecated" && i.severity === "error",
+      ),
+    ).toBe(false);
+  });
+});
+
 describe("package contract trust allowlist (opt-in trusted JS)", () => {
   const LOOP_CONTRACT = `import * as n from "@nudojs/core";
 let limit = 0;

@@ -100,6 +100,7 @@ onboarding
 | `nudo:partial-result` | L1 | info | 结果 Abs 携带 `#partial` 置信 —— 仅观察 |
 | `nudo:contract-param-mismatch` | L1 | error | 手写契约参数名不在形式参数面上 |
 | `nudo:contract-conflict` | L1 | error | 手写契约合取不可满足 |
+| `nudo:contract-deprecated` | L1 | warning | 解析到的调用目标契约导出带 `.deprecated(reason?)` —— 不挡门禁的逐调用提示；本地与包契约同口径 |
 | `nudo:contract-load` | L1 | error | 侧车文件加载失败（解析 / import / 路径解析错误） |
 | `nudo:contract-name-clash` | L1 | error | 侧车导出名与源码导出冲突，或 emit 会覆盖手写绑定（手写优先，跳过写入） |
 | `nudo:contract-cycle` | L1 | error | 侧车 `@nudo:import` 链成环 |

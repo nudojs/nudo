@@ -122,7 +122,12 @@ Context: [Contracts first](../guides/contract.md#contracts-first-contracts-style
 
 ### `nudo:contract-deprecated` {#nudo-contract-deprecated}
 
-Package contract health check found an export marked `.deprecated(reason?)` in a loaded contract. **Info** (non-gating) — reported with the export name and optional reason; `.d.ts` projection emits `@deprecated` JSDoc and API hashes include the marker. Call-site deprecation warnings are not emitted by `nudo check` yet.
+Contract export declared `.deprecated(reason?)`.
+
+- **Warning** at call sites in `nudo check` (non-gating): every resolved call to a deprecated contract — local sidecar, cross-file sidecar/call, or package contract, including `.call` / `.apply` — emits `nudo:contract-deprecated` with the export name, optional reason, line/column, and a replacement suggestion. Declarations and non-deprecated exports are not flagged.
+- **Info** in `nudo contract --health` for loaded package contracts (`deprecations[]`).
+
+The marker also emits `@deprecated` JSDoc in `.d.ts` projection and participates in package API hashes/diffs.
 
 Context: [Contracts first](../guides/contract.md#contracts-first-contracts-style) · [Contract diagnostics](../guides/check.md#contract-diagnostics)
 

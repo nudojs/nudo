@@ -1,6 +1,6 @@
 # JS Contract 生态替代 TypeScript 路线图（2026-12-21）
 
-> 状态：现行路线图；P0 规范与决策已落地（2026-12-21：ADR 0002 + package-contract-protocol.md）；P1.2.0–P1.2.4 契约表达力已落地；P2.0 包级 `.nudo.js` 首批实现（manifest 解析/校验、受限 AST 运行时、模块图/check 消费、缓存指纹）、P2.1 消费者 trust allowlist（`nudo.packageContractTrust` 显式 opt-in 可信 JS 回退）、P2.2 包契约→`.d.ts` 单向投影、P2.3 包治理（API hash/diff/健康检查）与 P2.4 导出级 `.deprecated(reason?)` 标记传播已落地；P1 其余与 P2 其余、P3–P4 待实施。
+> 状态：现行路线图；P0 规范与决策已落地（2026-12-21：ADR 0002 + package-contract-protocol.md）；P1.2.0–P1.2.4 契约表达力已落地；P2.0 包级 `.nudo.js` 首批实现（manifest 解析/校验、受限 AST 运行时、模块图/check 消费、缓存指纹）、P2.1 消费者 trust allowlist（`nudo.packageContractTrust` 显式 opt-in 可信 JS 回退）、P2.2 包契约→`.d.ts` 单向投影、P2.3 包治理（API hash/diff/健康检查）、P2.4 导出级 `.deprecated(reason?)` 标记传播与 P2.5 `nudo check` 调用点弃用告警已落地；P1 其余与 P2 其余、P3–P4 待实施。
 > 定位修正：Nudo 的目标语言是 **JavaScript**，目标不是替换 `tsc` 在 TS 项目里的位置，而是以 **JS + 一等 contract** 替代整个 TypeScript 生态（契约/类型表达、包声明与消费、IDE、CI、迁移与周边工具）。
 > 相关真源与基线：[kernel-merge.md](../kernel-merge.md)、[cli-semantics.md](../cli-semantics.md)、[refine-derivation.md](../refine-derivation.md)、[limitations.md](../limitations.md)、[projection-support-matrix.md](../projection-support-matrix.md)、[ecosystem-rebuild-roadmap.md](../ecosystem-rebuild-roadmap.md)、[hof-relations.md](../hof-relations.md)、[ADR 0002](../adr-0002-contract-first-package-ecosystem.md)、[package-contract-protocol.md](../package-contract-protocol.md)、[2026-12-20 真实仓库采用闭环](./2026-12-20-real-repo-adoption-closure.md)。
 
@@ -130,7 +130,8 @@
 - P2.2 已落地：`nudo export --format dts <file.nudo.js|file.nudo.mjs>` 经共享 `constraintToEntryAbs`/dts face 单向生成 `.d.ts`（`fn` 参数/返回/可选/rest/overloads/bind·ref/readonly/index/tuple/eff/brand 既有降级、值约束、escape marker、default/re-export 扁平化；`--out`/gate/json/本地先受限后可信加载）；对象/类袋、非约束值 `nudo:contract-not-projectable`，加载/marker 错误 `nudo:contract-load`，诊断非空不输出不落盘；不生成 `declare class`。
 - P2.3 已落地：确定性包契约 API hash（`nudo-package-api-v1`，导出/shape 字段规范排序、lazy 展开、非法值 fail-closed）；保守 API 兼容性 diff（新增 compatible；删除/变化 breaking）；manifest `nudo.contractApiHashes` 期望 hash 校验（非法 manifest `nudo:contract-load`，不匹配 `nudo:contract-version-mismatch` fail-closed，纳入指纹）；包健康检查服务 API 与 `nudo contract --api-hash` / `--api-diff <base> [--fail-on-breaking]` / `--health [pkgDir]` CI 门禁（默认受限运行时，`--trusted` 显式 opt-in；无契约仅 info 提示）。
 - P2.4 已落地：导出级 `.deprecated(reason?)`（`fn(...)`/值约束根；嵌套/宏/非法 reason fail-closed；不改变 Abs/check 义务）；经 `EffectiveContract.deprecation`、契约缓存 v10 传播到 `nudo contract` 行/JSON、dts `@deprecated` JSDoc（函数/重载/默认/值声明）、API hash/display 与健康检查 `nudo:contract-deprecated` info。
-- 仍待实施：check 调用点弃用告警；worker/沙箱隔离、签名/信任来源证明；re-export/CJS 包契约发布边界文档；契约→`.d.ts` 的对象/类袋与构造器支持（依赖后续 `ctorSig` 决策）。
+- P2.5 已落地：`nudo check` 解析到被调方 `EffectiveContract.deprecation` 时在每个调用点发不挡门禁的 `nudo:contract-deprecated` warning（含 reason、行列号、替换建议）；覆盖同文件/侧车本地调用、`.call`/`.apply` 间接调用、跨文件导入及包契约调用；声明处/非弃用导出不告警，不改变 Abs/执法。
+- 仍待实施：worker/沙箱隔离、签名/信任来源证明；escape marker `deprecated` 字段；re-export/CJS 包契约发布边界文档；契约→`.d.ts` 的对象/类袋与构造器支持（依赖后续 `ctorSig` 决策）。
 
 ### P3：契约编写、迁移与 IDE
 

@@ -122,7 +122,12 @@ Context: [契约优先](../guides/contract.md#契约优先契约层风格) · [�
 
 ### `nudo:contract-deprecated` {#nudo-contract-deprecated}
 
-包契约健康检查发现已加载契约中有用 `.deprecated(reason?)` 标记的导出。**Info**（不挡门禁）——报告导出名与原因；`.d.ts` 投影发射 `@deprecated` JSDoc，API hash 包含该标记。`nudo check` 目前还不发调用点弃用告警。
+契约导出声明了 `.deprecated(reason?)`。
+
+- `nudo check` 调用点 **Warning**（不挡门禁）：每次解析到已弃用契约的调用——本地侧车、跨文件侧车/调用或包契约，含 `.call` / `.apply`——都发 `nudo:contract-deprecated`，带导出名、可选原因、行列号与替换建议；声明处与非弃用导出不告警。
+- `nudo contract --health` 对已加载包契约报 **Info**（`deprecations[]`）。
+
+该标记还会在 `.d.ts` 投影发 `@deprecated` JSDoc，并参与包 API hash/diff。
 
 Context: [契约优先](../guides/contract.md#契约优先契约层风格) · [契约诊断](../guides/check.md#契约诊断)
 
