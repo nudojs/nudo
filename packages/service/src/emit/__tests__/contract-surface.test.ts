@@ -5,7 +5,7 @@
  * 真实临时目录夹具（defaultLoadModule 真实读盘，与 CLI 路径一致）。
  */
 import { describe, it, expect, afterAll } from "vitest";
-import { mkdtempSync, writeFileSync, mkdirSync, rmSync, existsSync } from "node:fs";
+import { mkdtempSync, writeFileSync, mkdirSync, rmSync, existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import {
@@ -319,5 +319,52 @@ describe("契约编解码保留 __proto__ 键", () => {
     expect(params.obj!.fields?.n?.readonly).toBe(true);
     expect(params.obj!.fields?.opt?.optional).toBe(true);
     expect(params.obj!.fields?.n?.constraint.prim).toBe("number");
+  });
+});
+
+describe("contractSurface binder cache round-trip", () => {
+  const allFiles = (dir: string): string[] => {
+    if (!existsSync(dir)) return [];
+    const out: string[] = [];
+    for (const name of readdirSync(dir)) {
+      const p = join(dir, name);
+      if (statSync(p).isDirectory()) out.push(...allFiles(p));
+      else out.push(p);
+    }
+    return out;
+  };
+
+  it("persists cross-slot binders in the contract cache and serves identical cold/warm surfaces", async () => {
+    const src = `
+export function read(c) {
+  return c.value;
+}
+`;
+    const sidecar = `import { bind, brand, fn, number, ref, shape } from "@nudojs/core";
+const R = bind("R", brand("Counter", shape({ value: number() })));
+export const read = fn({ c: R }, ref("R").at("value"));
+`;
+    const root = makeFixture({
+      "package.json": JSON.stringify({
+        name: "d",
+        type: "module",
+        private: true,
+        nudo: { cache: true },
+      }),
+      "lib.js": src,
+      "lib.nudo.js": sidecar,
+    });
+    const file = join(root, "lib.js");
+    const cold = await contractSurface(file);
+    const warm = await contractSurface(file);
+    expect(formatContractSurfaceLine(warm.find((e) => e.fn === "read")!)).toBe(
+      formatContractSurfaceLine(cold.find((e) => e.fn === "read")!),
+    );
+    const cacheFiles = allFiles(join(root, ".nudo", "cache"));
+    expect(cacheFiles.length).toBeGreaterThan(0);
+    const raw = cacheFiles.map((p) => readFileSync(p, "utf8")).join("\n");
+    expect(raw).toContain('"v":9');
+    expect(raw).toContain('"binders"');
+    expect(raw).toContain('"brand"');
   });
 });

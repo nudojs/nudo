@@ -137,6 +137,8 @@ const SAMPLES: Record<string, { expr: string; shapeK: string }> = {
     expr: 'when(union(number(), string()), number(), string(), number())',
     shapeK: "sum",
   },
+  // klass throws explicit unsupported; inline grammar fails closed to unknown.
+  klass: { expr: 'klass("Counter", shape({}), fn({}, brand("Counter", shape({}))))', shapeK: "unknown" },
 };
 
 describe("builder 名单与实现不漂移", () => {

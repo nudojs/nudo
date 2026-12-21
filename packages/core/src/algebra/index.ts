@@ -164,7 +164,7 @@ export {
   collectBinders, collectUnboundRefs, constraintAdmitsNullish,
   constraintToEntryAbs, derefConstraint, eff, fn,
   fnConstraintToEntryReqs, getTerm, indexed, instantiateConstraint, isIntFlag,
-  isNudoConstraint, keySet, lazy, lenTerm, litC, mapped,
+  isNudoConstraint, keySet, klass, lazy, lenTerm, litC, mapped,
   nullable, number, omit, overloads, partial, pick, record, ref, rel, resolveRefChain, shape,
   string, template, throwConstraintToKinds, tuple,
   union, when

@@ -397,6 +397,12 @@ type EncodedConstraint = {
   };
   brand?: { name: string; shape: EncodedConstraint };
   eff?: { kind: "promise" | "generator"; inner: EncodedConstraint };
+  /** `bind(name, ...)` wrapper (stripBinder removes it on resolution). */
+  binder?: string;
+  /** `ref(name).at(path)?` reference into the same constraint tree. */
+  ref?: { name: string; path?: string[] };
+  /** Dependent comparison relation anchored on the current slot term. */
+  relational?: { rel: "gt" | "ge" | "lt" | "le"; term: EncodedTerm };
   /** lazy 槽 → 节点表下标（thunk 身份去重后的展开节点） */
   lazy?: number;
 };
@@ -636,6 +642,19 @@ export function encodeConstraint(c: NudoConstraint, codec: ConstraintCodec): Enc
       inner: encodeConstraint(c.eff.inner, codec),
     };
   }
+  if (c.binder !== undefined) out.binder = c.binder;
+  if (c.ref) {
+    out.ref = {
+      name: c.ref.name,
+      ...(c.ref.path !== undefined ? { path: [...c.ref.path] } : {}),
+    };
+  }
+  if (c.relational) {
+    out.relational = {
+      rel: c.relational.rel,
+      term: encodeTerm(c.relational.term),
+    };
+  }
   if (c.lazy) out.lazy = encodeLazySlot(c, codec);
   return out;
 }
@@ -723,6 +742,19 @@ function fillConstraint(
     fillConstraint(inner, src.eff.inner, built, nodeBase);
     dst.eff = { kind: src.eff.kind, inner };
   }
+  if (src.binder !== undefined) dst.binder = src.binder;
+  if (src.ref !== undefined) {
+    dst.ref = {
+      name: src.ref.name,
+      ...(src.ref.path !== undefined ? { path: [...src.ref.path] } : {}),
+    };
+  }
+  if (src.relational !== undefined) {
+    dst.relational = {
+      rel: src.relational.rel,
+      term: decodeTerm(src.relational.term),
+    };
+  }
   if (src.lazy !== undefined) {
     const target = built[src.lazy + nodeBase];
     if (!target) {
@@ -769,6 +801,8 @@ type CachedEffectiveContract = {
   escape?: { kind: "skip" | "opaque"; returns?: { constraint: EncodedConstraint } };
   /** Sidecar overload arms (declaration order); canonical params/returns remain union face. */
   overloads?: EncodedFnConstraint[];
+  /** Cross-slot binders (`bind(...)` table), including implicit class-instance `This`. */
+  binders?: Record<string, EncodedConstraint>;
 };
 
 /**
@@ -791,8 +825,12 @@ type CachedEffectiveContract = {
  *
  * v8（2026-12-21 · P1.2.2）：约束/有效契约编码新增 fn `overloads` 重载臂
  * 与可选/剩余形参派生布局 ⇒ 旧表必须整层 miss。
+ *
+ * v9（2026-12-21 · P1.2.4）：约束编码补齐 `binder` / `ref` / `relational`
+ * 槽且有效契约编码新增 `binders`（含实例方法隐式 `This`）⇒ 旧表命中会
+ * 静默丢 bind/ref 变 any ⇒ 整层 miss。
  */
-const IFACE_TABLE_VERSION = 8;
+const IFACE_TABLE_VERSION = 9;
 
 /** null = implicit 负缓存 */
 type ContractTableJson = {
@@ -825,6 +863,16 @@ function cachedToEffective(
       ? { returns: { constraint: decodeConstraint(e.returns.constraint, nodes) } }
       : {}),
     source: e.source,
+    ...(e.binders
+      ? {
+          binders: Object.fromEntries(
+            Object.entries(e.binders).map(([name, c]) => [
+              name,
+              decodeConstraint(c, nodes),
+            ]),
+          ),
+        }
+      : {}),
     ...(e.overloads
       ? {
           overloads: e.overloads.map(
@@ -990,6 +1038,16 @@ async function contractSurfaceInSession(
               : {}),
             // 磁盘表保留真实分档；implicit 也可序列化（展示层用）
             source: eff.source,
+            ...(eff.binders && Object.keys(eff.binders).length > 0
+              ? {
+                  binders: Object.fromEntries(
+                    Object.entries(eff.binders).map(([name, c]) => [
+                      name,
+                      constraintToJson(c, codec),
+                    ]),
+                  ),
+                }
+              : {}),
             ...(eff.overloads
               ? {
                   overloads: eff.overloads.map((arm) => encodeFnConstraint(arm, codec)),

@@ -2688,10 +2688,23 @@ export function when(
   if (arguments.length !== 4) {
     throw new Error(`nudo when(): expected exactly 4 arguments, got ${arguments.length}`);
   }
-  const targetC = macroConstraintValue(target, "when", "target", true);
-  const testC = macroConstraintValue(test, "when", "test", true);
-  const yesC = macroConstraintValue(yes, "when", "yes branch", true);
-  const noC = macroConstraintValue(no, "when", "no branch", true);
+  const whenArg = (value: ConstraintInput, role: string): NudoConstraint => {
+    try {
+      return macroConstraintValue(value, "when", role, true);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      if (msg.includes("unresolved ref(") || msg.includes("cannot contain bind(")) {
+        throw new Error(
+          `nudo when(): conditional not statically decidable — generic/symbolic ${role} cannot be decided (${msg.replace(/^nudo when\(\): /, "")}); instantiate the type parameter before calling when()`,
+        );
+      }
+      throw e;
+    }
+  };
+  const targetC = whenArg(target, "target");
+  const testC = whenArg(test, "test");
+  const yesC = whenArg(yes, "yes branch");
+  const noC = whenArg(no, "no branch");
   if (targetC.relational || testC.relational) {
     throw new Error(
       "nudo when(): conditional not statically decidable — rel(...) cannot be a target or test",
@@ -2734,6 +2747,19 @@ export function when(
 }
 
 /**
+ * klass(...) —— 类值 / 构造器签名契约占位。
+ *
+ * Abs 尚无契约可见的构造器签名槽（`ctorSig` facet 属于待批准的设计 §5 决策，
+ * 见 design-type-level §1.6），因此显式 fail-closed：不让侧车在导入未定义标识符
+ * 时只得到通用错误，也不把类值降级成实例 brand / 静态 shape。
+ */
+export function klass(..._args: unknown[]): ConstraintBuilder {
+  throw new Error(
+    'nudo klass(): class value / constructor signature contracts are unsupported — the ctorSig Abs facet is not approved; describe instances with brand(name, shape(...)) and methods with fn(...) / bind() / ref("This")',
+  );
+}
+
+/**
  * 约束构建器表面名表（单一真源）：case 实参文法、mock 类型表达式识别与
  * 侧车注入共用的名字 → 实现映射。键名是 *.nudo.js / 指令里的用户写法
  * （`lit`/`and` 而非内部的 litC/andC）。
@@ -2768,6 +2794,7 @@ export const CONSTRAINT_BUILDERS: Record<string, unknown> = {
   mapped,
   template,
   when,
+  klass,
   // ABS-01：契约内 binder / ref / 关系式
   bind,
   ref,
@@ -3098,16 +3125,40 @@ function resolveRefTarget(
   const path = [...base.path];
   let optional = base.optional;
   for (const seg of ref.path ?? []) {
-    if (!constraint.fields || !Object.hasOwn(constraint.fields, seg)) {
+    // 沿 brand 内层形状投影字段（实例 brand(name, shape(...)).at("field")）。
+    let owner = constraint;
+    for (let guard = 0; owner.brand && guard < 8; guard++) {
+      owner = stripBinder(owner.brand.shape);
+    }
+    let found: NudoConstraint | undefined;
+    let foundOptional = false;
+    if (owner.fields && Object.hasOwn(owner.fields, seg)) {
+      const field = owner.fields[seg]!;
+      found = stripBinder(field.constraint);
+      foundOptional = field.optional === true || field.constraint.isOptional === true;
+    } else if (owner.index) {
+      const key = stripBinder(owner.index.key);
+      const bareString = isBarePrimKey(key, "string");
+      let finiteHit = false;
+      if (!bareString) {
+        try {
+          finiteHit = finiteRecordKeysOf(key)?.includes(seg) === true;
+        } catch {
+          finiteHit = false;
+        }
+      }
+      if (bareString || finiteHit) {
+        found = stripBinder(owner.index.value);
+        foundOptional = owner.index.value.isOptional === true;
+      }
+    }
+    if (found === undefined) {
       throw new Error(
         `nudo ref(${JSON.stringify(ref.name)}).at(${JSON.stringify(seg)}): the binder constraint has no field '${seg}'`,
       );
     }
-    const field = constraint.fields[seg]!;
-    if (field.optional === true || field.constraint.isOptional === true) {
-      optional = true;
-    }
-    constraint = stripBinder(field.constraint);
+    if (foundOptional) optional = true;
+    constraint = found;
     path.push(seg);
   }
   seen.delete(ref.name);

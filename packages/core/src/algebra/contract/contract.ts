@@ -58,7 +58,13 @@ import {
   isIntFlag,
   collectBinders,
   analyzeConstraintBinders,
+  brand,
+  any as anyC,
 } from "../constraint.ts";
+import {
+  classMethodIsStatic,
+  classMethodNameOf,
+} from "../generalize/class-members.ts";
 import {
   execNudoModule,
   NudoSidecarError,
@@ -1462,6 +1468,32 @@ function sourceEntryIsClass(source: string, fnName: string): boolean {
   return false;
 }
 
+/**
+ * 类实例方法侧车契约的隐式 `This` 接收者 binder：`ref("This")` 构造期按
+ * `bind("This", brand(className, any()))` 解析（实例方法专属，静态方法/普通
+ * 函数不自动绑定）。只补未绑定且无显式 bind("This") 的情形；其它未绑定 ref
+ * 仍 fail-closed。`ref("This").at("field")` 需要契约树里显式绑定具体 receiver
+ * shape，隐式 brand(any()) 无字段可投影，仍显式报缺字段而非放过。
+ */
+function classInstanceThisBinderFor(
+  source: string,
+  fnName: string,
+): Map<string, NudoConstraint> | undefined {
+  if (!fnName.includes(".")) return undefined;
+  const { clsName, methodName, explicitStatic } = classMethodNameOf(fnName);
+  if (explicitStatic) return undefined;
+  let ast: ReturnType<typeof parseSource>;
+  try {
+    ast = parseSource(source, { errorRecovery: true });
+  } catch {
+    return undefined;
+  }
+  if (classMethodIsStatic(ast, clsName, methodName) !== false) return undefined;
+  return new Map([
+    ["This", brand(clsName, anyC())],
+  ]);
+}
+
 const SIDECAR_ESCAPE_KEYS = new Set(["skip", "opaque", "returns"]);
 
 /**
@@ -2310,9 +2342,17 @@ export function effectiveContract(
   }
   // ABS-01/P1.2.3 fail-closed：未绑定 ref / 环 / 缺字段 / 重复 bind 冲突 /
   // union 分支歧义 → 加载期诊断，该侧车不参与执法（不得退化成 any() = 假绿）
-  const binderAnalysis = sidecarFnRaw
+  let binderAnalysis = sidecarFnRaw
     ? analyzeConstraintBinders(sidecarFnRaw)
     : { binders: new Map<string, NudoConstraint>(), unbound: [], issues: [] };
+  let classThisBinder: Map<string, NudoConstraint> | undefined;
+  if (sidecarFnRaw && binderAnalysis.unbound.includes("This")) {
+    const extra = classInstanceThisBinderFor(source, fnName);
+    if (extra) {
+      classThisBinder = extra;
+      binderAnalysis = analyzeConstraintBinders(sidecarFnRaw, extra);
+    }
+  }
   const unboundRefs = binderAnalysis.unbound;
   const binderIssues = binderAnalysis.issues;
   if (unboundRefs.length > 0 || binderIssues.length > 0) {
@@ -2330,7 +2370,12 @@ export function effectiveContract(
   }
   const sidecarFn =
     unboundRefs.length > 0 || binderIssues.length > 0 ? undefined : sidecarFnRaw;
-  const sidecarBinders = sidecarFn ? collectBinders(sidecarFn) : new Map<string, NudoConstraint>();
+  const sidecarBinders = sidecarFn
+    ? new Map<string, NudoConstraint>([
+        ...(classThisBinder ?? []),
+        ...collectBinders(sidecarFn),
+      ])
+    : new Map<string, NudoConstraint>();
   const bindersField =
     sidecarBinders.size > 0 ? { binders: Object.fromEntries(sidecarBinders) } : {};
   const sidecarParamTexts = sidecar.ok ? sidecar.paramTexts : undefined;

@@ -131,7 +131,7 @@ export {
   notePromiseExecutorFork, nullable, num, numLit, numVar, number, obj, objOf,
   objectProtoBrand, objectProtoMethodAbs, omit, or, overloads, pFalse, pTrue,
   partial, phiAnd, pick, popCollectionArm, powAbs, record,
-  keySet, indexed, mapped, template, when, TEMPLATE_EXPANSION_CAP,
+  keySet, indexed, klass, mapped, template, when, TEMPLATE_EXPANSION_CAP,
   predEquals, predToString, predVars, primToTypeof, projectFlatMapResult,
   protoBrandAbs, protoOfRecv, ptypeof, pureFnNameOf,
   pushCollectionArm, pushLoopExit, pushThrowExit,
