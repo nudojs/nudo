@@ -1,0 +1,175 @@
+# 包级契约协议（`*.nudo.js`）— 规范
+
+> 状态：P0 规范（2026-12-21，依据 [ADR 0002](./adr-0002-contract-first-package-ecosystem.md)）；P2 实施。
+> 本文定义目标协议，不改变当前实现：当前 `node_modules` 侧车仍不 ambient 加载，TS 输入的 `export --format dts` 仍走 `tsc` 过渡权威。
+> 真源：[ADR 0002](./adr-0002-contract-first-package-ecosystem.md)、[cli-semantics.md](./cli-semantics.md)、[refine-derivation.md](./refine-derivation.md)。
+
+## 1. 目标
+
+- 包作者发布一份 `*.nudo.js` 契约，等价或超过对应 `.d.ts` 的公共 API 面，并携带运行时谓词、throws、依赖关系等 Nudo 契约能力。
+- Nudo 消费者从依赖包解析契约，无需本地重写 sidecar、无需 `.d.ts` 作为真源。
+- `.d.ts` 是从同一份契约单向生成的 TS 互操作投影。
+- 解析、执行、缓存与诊断可复现；第三方契约默认在受限运行时执行。
+
+## 2. 产物与 `package.json`
+
+### 2.1 规范入口：`nudo.contracts`
+
+```json
+{
+  "name": "tiny-lib",
+  "version": "1.0.0",
+  "exports": {
+    ".": { "import": "./dist/index.js", "types": "./dist/index.d.ts" },
+    "./sub": "./dist/sub.js"
+  },
+  "files": ["dist"],
+  "nudo": {
+    "contracts": {
+      ".": "./dist/index.nudo.js",
+      "./sub": "./dist/sub.nudo.js"
+    }
+  }
+}
+```
+
+约束：
+
+- 键是公共子路径：根为 `"."`，子路径为 `"./sub"`；规范化后不得重复。
+- 值是相对包根的契约文件路径；不得越出包根，不得指向目录或缺失文件。
+- 契约文件必须包含在发布文件集合（`files` / 打包配置）中。
+- `nudo.contracts` 与现有 `package.json#nudo` 配置共存；不新增独立配置文件。
+
+### 2.2 回退入口：`exports` 的 `"nudo"` 条件
+
+```json
+{
+  "exports": {
+    ".": {
+      "nudo": "./dist/index.nudo.js",
+      "import": "./dist/index.js",
+      "types": "./dist/index.d.ts"
+    }
+  }
+}
+```
+
+- 同一子路径同时有 `nudo.contracts` 与 `exports.nudo` 时，以 `nudo.contracts` 为准。
+- `exports.nudo` 仅作为未在 `nudo.contracts` 声明的子路径回退；不改变 Node/其他工具对 `exports` 的常规解析。
+- 非 `.nudo.js` 目标文件不视为合法包契约产物。
+
+### 2.3 契约文件命名
+
+- 发布包使用 `*.nudo.js`（ESM 语法由 Nudo sidecar 加载器解析，不依赖宿主 Node 直接执行）。
+- TS 源码项目中的本地源侧车仍可使用 `*.nudo.ts`；它不进入 npm 发布契约产物。
+- 包契约模块不得以 `.d.ts` 伪装；`.d.ts` 只作为互操作投影或迁移输入。
+
+## 3. 契约模块形态
+
+包契约模块是受控的 ESM 风格 JS 模块，导出与公共入口导出名对应的 `fn()` 绑定：
+
+```js
+import { fn, number, shape, string } from "@nudojs/core";
+
+export const add = fn({ a: number(), b: number() }, number());
+export const format = fn({ value: string(), options: shape({}) }, string());
+export default fn({ id: string() }, shape({ name: string() }));
+```
+
+规则：
+
+- 具名公共导出 `foo` → `export const foo = fn(...)`；
+- 默认导出 → `export default fn(...)`（绑定到公共 `"default"` 槽）；
+- CJS 静态导出（`module.exports.foo` / `exports.foo`）按公共入口导出名绑定；
+- 别名/re-export 按**公共入口导出名**绑定，契约模块无需复刻 barrel/定义文件图；
+- 类/方法使用既有 `Class.method`、`Class` bag 或 `Class_method` 约定；
+- 契约模块可以 import `@nudojs/core` 的构建器与相对 `.nudo.js` 契约模块；不得 import 任意第三方运行时、Node 内置模块或宿主能力；
+- 同一模块内允许纯 JS 计算（常量、helper、循环、`lazy` thunk），但执行受受限运行时约束（§5）。
+
+## 4. 解析算法
+
+### 4.1 源码本地（保持现状）
+
+本地源码 `foo.js` / `foo.mjs` / `foo.ts` / `foo.mts` 的同名侧车自动绑定仍按 [refine-derivation.md](./refine-derivation.md)：
+
+- `foo.nudo.js` / `foo.nudo.ts` 同名导出绑定本地 named export；
+- `export default` 本地名 + `"default"` 双登记；
+- CJS 静态导出参与绑定；
+- re-export / barrel 不绑定（契约跟定义文件）；
+- `autoBind=false` 可整体关闭；
+- `node_modules` 侧车不通过本地 auto-bind 路径加载。
+
+### 4.2 依赖包（P2 实施）
+
+消费者导入 `pkg` 或 `pkg/subpath` 时，包契约解析按以下优先级：
+
+1. 定位包根与公共子路径，读取 `package.json#nudo.contracts[subpath]`；
+2. 若未声明，读取 `exports` 对应子路径的 `"nudo"` 条件；
+3. 若仍未声明，回退到当前 `.d.ts` harvest / JS 观测（legacy 路径），并保留显式诊断表示“无包契约”；
+4. 若 manifest 声明了契约但文件缺失/越界/无效/版本不匹配：**fail-closed 报错**，不静默回退成 `.d.ts` 精确结论。
+
+解析约束：
+
+- 只有 manifest / `exports.nudo` 显式声明的契约产物自动加载；不扫描 `node_modules/**/*.nudo.js` 猜测契约。
+- 契约优先于 harvested `.d.ts` / 观测 Abs 作为依赖公共入口声明。
+- 解析结果需能被 CLI、LSP、agent、缓存共享；同一 spec/subpath 在不同入口必须得到同一契约路径。
+- 契约加载失败、循环导入、未绑定 ref、非法导出形态均产生诊断；不得静默丢弃契约。
+
+## 5. 受限契约运行时与信任模型
+
+依赖包契约是 JS，默认不得拥有宿主能力：
+
+- 只注入 `@nudojs/core` 契约构建器和相对 `.nudo.js` 契约模块；
+- 不暴露 `process`、`require`、`module`、`fs`、网络、定时器、环境变量、任意 `globalThis` 宿主对象；
+- 限制模块数、源码体积、执行时间/内存；超限 fail-closed；
+- 契约模块中的副作用不得影响宿主进程；加载器需隔离/沙箱化执行；
+- 源码本地侧车仍是可信本地 JS，保持现有执行路径；
+- 如包需要更丰富 JS，必须显式 opt-in trust/allowlist（P2 决定配置形态），不得改变默认受限策略。
+
+缓存与失效：
+
+- 缓存键至少包含包版本、契约文件内容哈希、构建器版本、相对契约依赖闭包哈希；
+- 包升级、契约内容变化、依赖闭包变化必须失效；
+- 失败结果可按同一键缓存，但不得缓存成“无契约”而绕过 manifest 错误诊断。
+
+## 6. `.d.ts` 互操作
+
+- 目标态：从同一份 contract 通过共享语义决策层单向生成 `.d.ts`；TS 消费者可使用，Nudo 消费者不依赖它。
+- `nudo export --format dts` 作为生成入口；`--out` 用于发布产物目录。
+- `nudo contract --from-dts` 只作为迁移草稿：生成可审阅草稿，审阅后接受为运行时 `*.nudo.js` / `*.nudo.ts`。
+- 在 P2/P3 完成前，TS 输入的 `export --format dts` 仍保留 `tsc` 过渡权威；不得把该过渡实现写成目标态。
+
+## 7. 版本、兼容性与诊断（P2 实现）
+
+- 包契约需要携带/可推导版本与 API 指纹；支持 API 兼容性 diff、deprecation 标记与包健康检查。
+- 具体诊断码在实现时统一登记到 core `DIAG` 并同步诊断术语表；本文不预先冻结未实现的码名。
+- 必须覆盖的错误类别：manifest 无效/路径越界、契约文件缺失、导出名不匹配、契约加载失败/循环、版本不匹配、受限运行时越权/超预算、缓存失效。
+- 对未声明契约的旧包：走 legacy harvest/观测并给出可操作提示，不假装存在包契约。
+
+## 8. 迁移与实施边界
+
+- **当前行为保持到 P2**：`node_modules` 侧车不自动加载；`package.json#nudo.contract.*` 仍只有 `autoBind` / `emit`。
+- P2 实施时需要把现有“node_modules 永不加载侧车”的测试拆成：
+  - 未在 manifest/`exports.nudo` 声明的 `node_modules/**/*.nudo.js` 仍不加载；
+  - 显式声明且通过受限运行时校验的包契约可加载；
+  - 加载失败/越权/版本不匹配 fail-closed。
+- P1 先补齐契约表达力（`NudoConstraint`/builder 与 `Shape`/Abs 的覆盖差），否则包契约无法表达完整公共 API。
+- P0 文档同步：修正 re-export/default/CJS 绑定规则冲突，移除旧“类型级编程 non-goal”口径，明确目标与当前过渡状态。
+
+## 9. 示例：消费者视角
+
+`consumer/package.json` 依赖 `tiny-lib`，`tiny-lib` 发布 `dist/index.nudo.js` 并在 `nudo.contracts["."]` 指向它。消费者 `src/app.js`：
+
+```js
+import { add } from "tiny-lib";
+
+add(1, 2);
+add("x", 2); // 由 tiny-lib 的包契约判定，而不是依赖消费者本地 sidecar
+```
+
+期望：
+
+- `nudo check src/app.js` 能解析 `tiny-lib` 的包契约，报告第二个调用的契约违例；
+- 不需要在消费者仓库复制 `tiny-lib.nudo.js`；
+- 没有 `.d.ts` 时仍能得到公共入口契约；
+- 若 `tiny-lib` 未发布契约，回退到 legacy harvest/观测并明确提示。

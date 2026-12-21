@@ -91,7 +91,7 @@ If you still need `tsc` for type-level work, keep it as a separate gate; scope `
 
 ## Keeping handwritten .d.ts (the escape hatch) {#keeping-handwritten-dts}
 
-When a package's public surface is **type-level work** — React `props` gymnastics, conditional or mapped types as the API — Nudo does not ask you to translate it (see [capability bounds](./vs-typescript.md#capability-bounds-engine-non-goals)). The supported coexistence is narrow and verified:
+When a package's public surface is **type-level work** — React `props` gymnastics, conditional or mapped types as the API — Nudo does not require translating it during migration (see [capability bounds](./vs-typescript.md#capability-bounds-engine-non-goals)). The target is JS-native contract expressiveness and package-level `*.nudo.js`; until those constructs land, keep handwritten `.d.ts` for TS consumers. The supported coexistence is narrow and verified:
 
 **Handwritten `.d.ts` serves TS-ecosystem consumers; `nudo check` gates only the JS.**
 

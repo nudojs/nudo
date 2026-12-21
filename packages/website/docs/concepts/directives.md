@@ -358,7 +358,7 @@ Sidecars are real JS modules: they may import builders from `@nudojs/core` and c
 
 **Auto-binding rules:**
 
-- Binds only **same-name local named exports** of the source file (`export function` / `export const`). Re-exports, `export default`, and CJS are out of scope.
+- Binds **local exports** of the source file: same-name named exports (`export function` / `export const`), local export lists/aliases, named `export default` (registered under both its local name and `default`), and static CJS `module.exports` / `exports.x`. Re-exports/barrels are not bound here (the contract follows the defining file); dependency package contracts use explicit manifest resolution instead.
 - Inside `fn({ ... })`, keys bind by parameter name: plain identifiers, destructured binding names, or **dot-path keys** for nested destructuring. The outer key of a nested pattern stays bindable as a whole-object `shape(...)`; array elements have no path form. Flat names always win over a dotted key that would spell the same string.
 
 ```javascript
@@ -375,7 +375,7 @@ import { fn, string } from "@nudojs/core";
 export const nested = fn({ "card.grade": string() }, string());
 ```
 
-- Sidecars under `node_modules/` are never auto-loaded.
+- Sidecars under `node_modules/` are never loaded by local auto-binding. Dependency package contracts are resolved only through the explicit package contract manifest (`nudo.contracts` / `exports.nudo`) and restricted runtime (protocol: `docs/design/package-contract-protocol.md`).
 - Same-parameter annotations from source and sidecar are **conjoined**; a contradictory conjunction (e.g. `x > 0` ∧ `x < 0`) reports `nudo:contract-conflict`.
 - A sidecar binding wins over nothing else — merge order is: handwritten (source annotation ∪ sidecar binding) > generated segment > implicit inference. The layer is shown by `nudo contract` (`[handwritten]` / `[generated]` / `[implicit]`).
 

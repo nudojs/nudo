@@ -509,7 +509,7 @@ npx tsx scripts/scan-real-packages.ts commander
 ## 7. 分析范围与噪声档（IDE / watch）
 
 > 配置入口：`package.json#nudo`（不引入 `nudo.json`）。
-> 与 `nudo.contract.autoBind` / `nudo.contract.emit` 同源。实现：`service/evaluator/config.ts` + `analysis-scope.ts`。
+> 与 `nudo.contract.autoBind` / `nudo.contract.emit` 同源。实现：`service/evaluator/config.ts` + `analysis-scope.ts`。包级契约产物入口 `nudo.contracts` 见 [package-contract-protocol.md](./package-contract-protocol.md)（P2 实施）。
 
 ```jsonc
 {
@@ -539,6 +539,7 @@ npx tsx scripts/scan-real-packages.ts commander
 |---|---|---|
 | `nudo.contract.autoBind` | 侧车 ambient 执行 | 是否分析该文件 |
 | `nudo.contract.emit` | emit 写盘白名单 | 分析范围 |
+| `nudo.contracts` | 包级契约产物入口映射（P2；规范见 [package-contract-protocol.md](./package-contract-protocol.md)） | 本地侧车 / 分析范围 |
 | `nudo.analysis.*` | **是否分析 + 诊断噪声 + C0.5** | 契约语义 |
 | `nudo.check.ignoreThrows` | L2 入口 throws 类型名过滤 | L1 / 分析范围 |
 | `nudo.check.entryThrows` | L2 入口 throws 严重级（`error`\|`warning`\|`off`） | L1 |

@@ -91,7 +91,7 @@ description: 在 TypeScript 源码上使用 Nudo —— 注解被剥离并按 Ja
 
 ## 保留手写 .d.ts（逃生口） {#keeping-handwritten-dts}
 
-当包的公开面是**类型级工作** —— React `props` 体操、条件或映射类型即 API —— Nudo 不会要求你翻译它（见[能力边界](./vs-typescript.md#capability-bounds-engine-non-goals)）。支持的是窄而经过验证的共存：
+当包的公开面是**类型级工作** —— React `props` 体操、条件或映射类型即 API —— Nudo 在迁移期不会要求你翻译它（见[能力边界](./vs-typescript.md#capability-bounds-engine-non-goals)）。目标是 JS-native 契约表达力与包级 `*.nudo.js`；这些构造落地前，为 TS 消费者保留手写 `.d.ts`。支持的是窄而经过验证的共存：
 
 **手写 `.d.ts` 服务 TS 生态消费方；`nudo check` 只门禁 JS。**
 

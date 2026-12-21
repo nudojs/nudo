@@ -1,0 +1,186 @@
+# JS Contract 生态替代 TypeScript 路线图（2026-12-21）
+
+> 状态：现行路线图；P0 规范与决策已落地（2026-12-21：ADR 0002 + package-contract-protocol.md），P1–P4 待实施；实施时按阶段更新。
+> 定位修正：Nudo 的目标语言是 **JavaScript**，目标不是替换 `tsc` 在 TS 项目里的位置，而是以 **JS + 一等 contract** 替代整个 TypeScript 生态（契约/类型表达、包声明与消费、IDE、CI、迁移与周边工具）。
+> 相关真源与基线：[kernel-merge.md](../kernel-merge.md)、[cli-semantics.md](../cli-semantics.md)、[refine-derivation.md](../refine-derivation.md)、[limitations.md](../limitations.md)、[projection-support-matrix.md](../projection-support-matrix.md)、[ecosystem-rebuild-roadmap.md](../ecosystem-rebuild-roadmap.md)、[hof-relations.md](../hof-relations.md)、[ADR 0002](../adr-0002-contract-first-package-ecosystem.md)、[package-contract-protocol.md](../package-contract-protocol.md)、[2026-12-20 真实仓库采用闭环](./2026-12-20-real-repo-adoption-closure.md)。
+
+## 1. 目标与硬约束
+
+### 1.1 目标
+
+1. 开发者写可直接运行的 JS，不写 TS 注解；Nudo 通过执行式分析、显式 contract、环境/宿主模型提供不低于并最终超过 TS 的开发体验与工程效率。
+2. **contract 是 Nudo 生态的一等公民**：`*.nudo.js` / `@nudo:contract` 表达公共 API 的契约；npm 包发布 `*.nudo.js` 作为公共契约，应能覆盖并超过等价 `.d.ts` 的 API 面，同时携带运行时谓词、throws 和依赖关系。
+3. **`.d.ts` 只是给仍使用 TS 的消费者的单向互操作投影**，不是 Nudo 的真源；`--from-dts` 只作为迁移草稿入口。
+4. 替代范围包括：契约/类型表达力、包级契约发布与消费、默认门禁、契约编写与迁移、IDE/LSP、性能与规模、信任边界和周边生态工具。
+5. 不需要 Nudo 自建 JS 编译器、emit、source map、打包器；JS 直接运行是优势。Nudo 应深度集成现有 JS 工具链（Babel/Vite/esbuild/SWC/tsup 等），而不是复刻 `tsc`。
+
+### 1.2 硬约束 / 非目标
+
+- **Route A 不变**：分析面永远剥除并忽略 TS 类型注解；`x?: T` 不保留可选位；`check` / `test` / 纯 Abs `export` 没有启用 TS 注解语义的开关。TS 输入只能通过显式 contract 侧车进入执法。
+- **不把 TS 类型语法搬进 JS**：契约用 JS-native API/DSL/组合器表达；Route A 不因“支持 TS 写法”而放宽。
+- **不把 `.d.ts` 做成一等公民**；不把 `tsc` 声明权威作为目标态（当前 TS 输入的 `tsc` 权威是过渡实现，见 [2026-12-05 dts 权威计划](./2026-12-05-dts-authority-and-host-parity.md)）。
+- **不默认排除 `build`**；构建产物/工具链配置的范围由项目模型或显式配置控制，不靠静默默认排除换绿灯。
+- **不引入第二套类型/语义 IR**：`Abs` 仍是唯一类型本体；`check` / `dts` / `guard` / `schema` / `standard` 共享语义决策层；不支持的形状必须显式诊断并 fail-closed。
+- **不放宽 soundness**；不把 `any` / `unknown` / 预算截断包装成可信精确结论。
+- **Phase 4 `cellPrototype` 保持默认关闭**，生成器全量 CPS、fork 动态词法写等既有 soundness 延迟不阻塞本路线图；只有真实采用证据触发时再立项。
+- **第三方 `.nudo.js` 是 JS**：不能在无信任策略下自动执行依赖包契约；包级契约必须同时具备安全/信任模型。
+
+## 2. 当前基线（证据）
+
+| 维度 | 当前状态 | 证据 |
+|---|---|---|
+| 侧车编写自由度 | 侧车是真正 JS 模块，可 import `@nudojs/core` builder/其他侧车，可用任意 JS 计算、`lazy` thunk；加载失败/循环导入显式报 `nudo:contract-load` / `nudo:contract-cycle` | [directives.md](../../../packages/website/docs/concepts/directives.md)、`packages/core/src/algebra/constraint.ts` |
+| 侧车已有能力 | `number/string/boolean/lit/shape/array/union/fn/lazy`、数值/长度界、`optional/partial/pick/omit/andC`、`bind/ref/rel`、`fn.throws`；`bind/ref` 已能表达跨槽泛型/依赖关系 | `packages/core/src/algebra/constraint.ts`、[directives.md](../../../packages/website/docs/concepts/directives.md)（`bind/ref/rel` 示例） |
+| 契约内核词汇表 | 侧车导出必须满足 `isNudoConstraint` 且为 `fn()` 形态；`NudoConstraint` / `Pred` 是固定字段/固定谓词代数，不能由侧车增加新语义节点 | `packages/core/src/algebra/contract/contract.ts`、`constraint.ts`、`pred.ts` |
+| Abs/执行层与契约层差 | `Shape` 已承载 `tuple`、对象 `index`、`eff`、`brand`、`fn.overloads`、`readonly`/`internal`/`symbolKey` 等；当前侧车 builder 尚无对应完整词汇 | `packages/core/src/algebra/abs.ts` |
+| 包级契约 | 侧车绑定仍是源码本地同名导出；`node_modules` 下 `.nudo.js` **永不**自动加载；re-export/default/CJS 规则在文档间尚未统一；`package.json#nudo.contract.*` 只有 `autoBind` / `emit` | [refine-derivation.md](../refine-derivation.md)、[directives.md](../../../packages/website/docs/concepts/directives.md) |
+| 草稿与迁移 | `--draft` 只把 `callsite` / `directive` 证据投影为义务，`body` / `symbolic` 仅作注释；`--from-dts` 只生成不执法草稿，需审阅后接受进运行时侧车 | [contract.md](../../../packages/website/docs/guides/contract.md)、[cli-semantics.md](../cli-semantics.md) |
+| HOF 关系推断 | 不提供用户可写 `<T,U>`、条件类型、`infer`、完整 HM 或跨文件自动归纳；`bind/ref` 的显式 binder 不等于完整类型级计算 | [hof-relations.md](../hof-relations.md) |
+| TS 互操作过渡态 | TS 输入的 `export --format dts` 仍以 `tsc` 为唯一权威；JS 输入由 Abs 观测投影；`.d.ts` 尚未成为 contract 的单向派生 | [limitations.md](../limitations.md)、[2026-12-05 dts 权威计划](./2026-12-05-dts-authority-and-host-parity.md) |
+
+**结论**：侧车作为 JS 的编写自由度不是短板；真正的短板是 **contract 语义词汇表、包级 `.nudo.js` 发布/解析/信任协议，以及契约编写、迁移和 IDE 闭环**。
+
+## 3. 路线图总览
+
+| 阶段 | 主题 | 核心交付 | 依赖 | 退出条件 |
+|---|---|---|---|---|
+| **P0** | 规范与决策 | contract 一等公民 ADR；包契约发布/解析/信任规范；契约 IR 与投影边界；修正旧文档中的类型级 non-goal 口径 | 无 | ADR/规范落地；包布局与信任模型无歧义；硬约束保持 |
+| **P1** | 契约表达力 | `NudoConstraint`/builder 覆盖 `Shape`/Abs 已有形状；JS-native 类型级组合；自定义谓词/品牌投影策略；单语义层一致性 | P0（IR 方向） | 公共 API 构造语料可表达、可执法、可投影或显式诊断 |
+| **P2** | 包级 `.nudo.js` 生态 | 包发布 `*.nudo.js` 协议；`node_modules` 契约解析；信任/沙箱；`.d.ts` 单向互操作生成；版本/API diff | P0；与 P1 并行推进发布格式 | 依赖包契约可被消费；无 `.d.ts` 也能完成 API 契约；信任测试通过 |
+| **P3** | 编写、迁移与 IDE | 官方模板/草稿/覆盖率；TS→JS+contract 迁移；包契约 IDE 解析、workspace diagnostics、契约补全/重构 | P1 + P2 | 真实 TS 仓库迁移闭环；IDE 可解析依赖契约并提供工作区反馈 |
+| **P4** | 规模、默认门禁与生态 | 默认严格门禁与覆盖度量；持久化项目图/缓存；大图内存；guard/schema/standard/migrate 1.0；信任/CI 与生态集成 | P1–P3 | 默认体验可替代 TS 的日常安全网；性能/信任/生态指标可复现 |
+
+## 4. 阶段详情
+
+### P0：契约一等公民规范与决策
+
+**交付**
+
+1. 新增 ADR（建议 `adr-0002-contract-first-package-ecosystem.md`）明确：
+   - contract 是 Nudo 生态真源；`.d.ts` 是单向互操作投影；
+   - `*.nudo.js` 是包公共契约产物；源码侧车与发布产物的关系、入口/子路径/re-export/default/CJS 绑定规则；
+   - `package.json` 契约入口约定（例如 `nudo.contracts` 或 `exports` 条件；需 ADR 二选一，不能长期隐式约定）。
+2. 包契约规范草案：
+   - 产物命名/布局、可发布文件清单、确定性/哈希/版本/ABI；
+   - API 兼容性/弃用/API diff 语义；
+   - 包契约缺失、损坏、版本不匹配、循环依赖时的诊断与 fail-closed 行为。
+3. 信任模型草案：
+   - 依赖包 `.nudo.js` 是 JS；定义受限声明子集、沙箱/worker 隔离、签名/allowlist/trust 配置；
+   - 禁止在默认情况下静默执行未知 `node_modules` 契约；
+   - 明确缓存可信边界（缓存失效、依赖指纹、缓存投毒）。
+4. 契约 IR 方向：
+   - 扩展 `NudoConstraint`/`Pred` 还是引入可投影的契约 AST；无论选哪种，必须与 `Abs` 语义一致、不造第二套类型 IR；
+   - 自定义谓词/品牌/不可投影节点的投影规则（guard/schema/standard/dts 要么翻译，要么显式 unsupported）；
+   - `contract --from-dts` / `--draft` 只作为迁移/编写辅助，不是运行时真源。
+5. 同步修正文档口径：更新 [refine-derivation.md](../refine-derivation.md)、[cli-semantics.md](../cli-semantics.md)、[limitations.md](../limitations.md)、[projection-support-matrix.md](../projection-support-matrix.md)、[hof-relations.md](../hof-relations.md) 与网站 limits/vs-typescript 中“类型级编程 non-goal”的旧表述；解决 re-export/default/CJS 绑定规则文档冲突。
+
+**验收**
+
+- ADR 与包契约规范评审通过；`*.nudo.js` 包布局、入口解析、信任模型无未决歧义；
+- 硬约束（Route A、不排除 `build`、单 Abs、fail-closed、Phase 4 默认关闭）逐条写入规范；
+- 现有测试与采用矩阵不回归。
+
+### P1：契约表达力与语义内核
+
+**交付**
+
+1. **形状/公共 API 覆盖**：补齐侧车 builder/`NudoConstraint` 对 `Shape`/Abs 已有及公共 API 常见构造的表达：
+   - `tuple`（固定前缀/rest/洞位）与对象 `index` 签名（string/number key）；
+   - `eff`（Promise/Generator 容器）、`brand`（内建/用户品牌）、`class`/构造器/`this`/继承；
+   - `fn.overloads`、`readonly`/协变逆变、`optional`/rest/默认参数、`any`/`unknown`/`never` 语义；
+   - 对象 `view`/`internal`/`symbolKey` 等公共 API 可能出现但当前侧车缺少的形状。
+2. **JS-native 符号类型级组合**：
+   - 在 `bind/ref/rel` 显式 binder 之上补齐公共 API 所需的泛型参数、条件/映射/`keyof`/indexed access/`infer`/模板字面量/关系返回的 JS-native 等价表达；
+   - 不引入 TS 类型语法；不要求逐位复刻 TS 编译器 IR；
+   - 对任意/复杂类型级计算设定明确支持边界与显式诊断，不用静默 `any` 代替。
+3. **自定义谓词/品牌策略**：
+   - 允许侧车表达运行时品牌/谓词/数值界/长度界等 TS 类型做不到的约束；
+   - 明确哪些节点可投影到 guard/schema/standard/dts，哪些只在 check/contract 执法；不可投影时显式 fail-closed 诊断。
+4. **单语义层一致性**：
+   - 扩展 Abs/契约映射，check/dts/guard/schema/standard 共享同一语义决策；
+   - 建立契约语料与跨面 conformance：每个新增构造都要有 check 执法、投影结果或显式 unsupported 诊断。
+
+**验收**
+
+- 公共 API 语料（泛型/HOF 关系、条件/映射/keyof/indexed/infer、模板字面量、tuple/rest、index signature、overloads、class/this、brand、eff）全部有可执行契约与回归；
+- 新增构造在 check 与各投影面之间无静默分歧；不支持项有诊断码和文档；
+- `Abs` 仍是唯一类型本体，没有新增平行类型系统。
+
+### P2：包级 `.nudo.js` 发布、解析与信任
+
+**交付**
+
+1. **发布协议**：包发布 `*.nudo.js`（或经规范允许的 contract bundle）；`package.json` 声明契约入口/子路径映射；确定性、版本/API hash、可复现发布；npm 包不再必须发布 `.d.ts` 才能被 Nudo 消费。
+2. **解析与绑定**：从 `node_modules` 解析依赖契约，覆盖 package entry、subpath exports、re-export、`export default`、CJS 静态导出；契约优先于 `.d.ts` harvest；缺失/损坏/版本不匹配按规范 fail-closed 或显式诊断；CLI/LSP/agent 使用同一 resolver。
+3. **信任/隔离**：实现依赖契约的信任策略（受限契约模块、worker/sandbox、签名/allowlist/trust 配置、capability 限制）；默认不静默执行未知依赖契约；缓存与依赖指纹/失效规则同源。
+4. **`.d.ts` 互操作**：从同一份 contract 单向生成 `.d.ts` 供 TS 消费者；保留 `--from-dts` 作为迁移草稿入口；提供包级契约测试/导出工作流（`contract --emit` / `export --format dts`）。
+5. **包治理**：包版本/API 兼容性 diff、deprecation、包契约健康检查；契约变更进入 CI/健康门禁。
+
+**验收**
+
+- 构造依赖包 fixture：B 发布 `*.nudo.js`（含子路径/re-export/default/CJS），A 无需本地侧车、无需 `.d.ts` 即可在 `check`/LSP 中消费 B 的契约；
+- 契约缺失/损坏/版本不匹配/循环/不受信包均有确定诊断；
+- 信任/沙箱测试通过；`.d.ts` 可由契约生成且无 drift；
+- `build` 仍不在默认排除列表。
+
+### P3：契约编写、迁移与 IDE
+
+**交付**
+
+1. **契约编写体验**：官方契约模板/风格；`--draft` 在现有 callsite/directive 证据之外提供 body-read/symbolic 建议（仍保持“建议不发明义务”）；接受/推广工作流；契约覆盖率报告/门禁；contract lint/format；侧车 import/复用。
+2. **迁移路径**：`nudo-migrate` 从“机械 TS→JS”扩展为“TS→JS + contract 草稿/发布”；复用 `.d.ts` 迁移 preflight；迁移后不依赖 TS 注解；不静默改 `package.json`，但给出契约发布/依赖替换步骤。
+3. **IDE/LSP**：
+   - 解析依赖包 `.nudo.js` 契约；workspace diagnostics 与项目图；
+   - 契约 hover/completion/inlay/CodeLens/rename/code actions（创建/更新/修复契约）；
+   - open-buffer 侧车真值；普通 JS 文件默认分析（`analysis.mode=all` 的可用体验）；
+   - 与 VS Code/Zed/Neovim/Helix 客户端缺口对齐。
+4. **Agent/CI 闭环**：`check`/`contract`/`test` JSON 信封中的契约修复 actions；包契约缺失/漂移可机器处理。
+
+**验收**
+
+- 选取真实 TS 仓库（如 `ms` / `yargs` 或等价 fixture）完成“JS + contract”迁移：`check` / `test` / `contract` / `export` 通过，TS 注解不再参与分析；
+- IDE 能解析依赖包契约、提供工作区诊断和契约补全/修复；
+- 迁移/编写文档与官网指南同步。
+
+### P4：规模、默认门禁与生态收口
+
+**交付**
+
+1. **默认门禁**：从 `profile adoption` 过渡到可用的“近 strict”默认门禁档与覆盖度量；内部/未使用代码、未约束入口、预算截断有明确信号；官方契约模板与覆盖门禁（原 backlog S2 落地）。
+2. **性能与增量**：持久化项目图/增量分析；`check`/`test`/`export`/`contract` 缓存；包契约图解析缓存；大依赖图内存与 worker 并行；公开冷/热/CI/内存基准。
+3. **生态工具**：`@nudojs/guard` / `schema` / `standard` / `migrate` 稳定版；Vite 插件、VS Code/编辑器集成；typed lint/API 文档/契约注册表/发布工具；公开成功案例。
+4. **信任与 CI**：不可信 PR 的隔离执行/worker、缓存签名、CI 配方；明确可信仓库与不可信仓库的采用边界。
+5. **证据驱动残余**：生成器 CPS、fork 动态写、Phase 4 等只在真实采用触发且通过设计评审后推进，不作为路线图前置。
+
+**验收指标**
+
+- 默认 `nudo check` 的覆盖/误报/漏报有可复现基线，足以替代团队日常 TS strict 检查的主要安全网；
+- 真实仓库冷/热/CI/内存基准和 TS/替代方案对比可重复；
+- 包契约解析、信任隔离、IDE 工作区体验和迁移闭环均有端到端 fixture；
+- 公开文档明确“可信仓库/不可信仓库”的边界，不用 soundness 或默认排除换绿灯。
+
+## 5. 跨阶段验收与门禁
+
+- 每个阶段先写规范/支持矩阵/诊断，再改实现；新构造必须有 check、投影、CLI/LSP 至少一条端到端回归；
+- 聚焦/`--changed` 测试、`pnpm run lint`、`lint:tests`、`lint:hygiene`、`verify:links`、`git diff --check` 为合并门禁；
+- 所有投影面共享语义层，不允许逐面复制 widen/optional/tuple/evidence 判定；
+- 每个行为变化配 changeset；文档与测试同步，不保留过期 non-goal/矛盾绑定规则；
+- 采用复测固定记录真实仓库矩阵，但不把真实仓库的预期 Route A `arg-count` 当作引擎 bug。
+
+## 6. 待决策清单
+
+1. 包契约入口格式：`package.json#nudo.contracts`、`exports` 的 `nudo` 条件，还是两者兼容？
+2. 发布产物是逐文件 `*.nudo.js`、包级 bundle，还是两者都支持？源码侧车与发布契约如何映射？
+3. 依赖契约信任模型：受限声明子集、worker/sandbox、签名/allowlist，默认策略是什么？
+4. 契约 IR 扩展方式：扩展 `NudoConstraint`/`Pred`，还是引入可投影契约 AST？自定义谓词如何跨面表达？
+5. `.d.ts` 从 contract 生成的覆盖目标与 tsc 权威退出时间表；`--from-dts` 的迁移边界。
+6. 包契约版本/API 兼容性/deprecation 语义；缓存失效与依赖指纹。
+7. IDE 项目图/workspace diagnostics 与包契约解析的实现边界；是否默认 `mode=all` 及迁移节奏。
+
+## 7. 明确不做 / 暂缓
+
+- 不恢复 Route A 的 TS 注解语义，不把 TS 语法/类型体操语法搬进分析面；
+- 不把 `.d.ts` 作为一等真源，不为 TS 生态复刻 `tsc` 编译器/emit/声明发布链；
+- 不默认排除 `build`，不靠静默跳过构建产物换绿；
+- 不默认启用 Phase 4 `cellPrototype`，不把生成器全量 CPS 作为前置；
+- 不为追求绿灯放宽 fail-closed、把 `unknown` 伪装成精确契约，或在无信任策略下自动执行第三方 `.nudo.js`。

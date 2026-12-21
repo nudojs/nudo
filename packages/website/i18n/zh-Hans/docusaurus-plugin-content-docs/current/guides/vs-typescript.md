@@ -9,7 +9,7 @@ description: Nudo 与 TypeScript 对照 — 替代发生在哪些维度、两者
 
 相关：[从 TypeScript 迁移](./migrating-from-typescript.md) · [为什么选 Nudo](../why-nudo.md) · [错误对照](./error-faces.md)。
 
-Nudo 的目标是：**替代 TypeScript 作为日常类型检查门禁**，而非复刻 TypeScript 编译器。双门可以在评估期共存；每个包的门禁是 `nudo check`。**现有代码是 JS 还是 TS，不是选型理由**——Nudo 直接分析 TS（剥离标注后按 JS 语义）。下文按竞争维度说明替代如何成立，以及引擎的范围边界。
+Nudo 以 JavaScript 为目标语言，目标是**用 JS + 一等 contract 替代整个 TypeScript 生态**，而不是复刻 TypeScript 编译器。今天日常检查门禁是 `nudo check`；路线图进一步覆盖包级 `*.nudo.js` 契约、`.d.ts` 单向互操作、IDE 与周边工具。双门可以在评估期共存；每个包的门禁是 `nudo check`。**现有代码是 JS 还是 TS，不是选型理由**——Nudo 直接分析 TS（剥离标注后按 JS 语义）。下文按竞争维度说明替代如何成立，以及当前范围边界。
 
 ## 定位
 
@@ -20,7 +20,7 @@ Nudo 的目标是：**替代 TypeScript 作为日常类型检查门禁**，而�
 | **契约** | `interface` / `type` 语言 | `*.nudo.js` 构建器（`fn` / `shape` / `number().gt(0)`）+ 可选 `@nudo:contract` |
 | **推断** | 标注 + 局部推断 | 在符号 Abs 上**执行**代码（evaluator） |
 | **检查诊断** | `tsc --noEmit` | `nudo check`（Abs 上 `actual ⊭ expected`；成功亦打印 signatures） |
-| **生态出口** | `.d.ts` 即模型 | `.ts` 输入的 `.d.ts` 来自 TypeScript 编译器，`.js` 输入则是观测投影（`absToTSType`）——都不是真源 |
+| **生态出口** | `.d.ts` 即模型 | `*.nudo.js` 契约是真源；`.d.ts` 是单向互操作投影（当前 TS 输入仍过渡性使用 `tsc`） |
 | **TypeScript 输入** | — | `nudo check` 直接分析 `.ts`（注解剥离） |
 
 目标不是「在 JS 上书写 TS 语法」，而是：**JavaScript 保持为 JavaScript**；义务来自显式契约（L1）与 JS 运行时导出边界（L2 入口 throws）；引擎以求值推理，不引入第二套类型语言。
@@ -53,7 +53,7 @@ Microsoft 的 [TypeScript Design Goals](https://github.com/microsoft/TypeScript/
 | 约束表达 | 结构类型为主（`number`） | 可计算 Pred（`ms > 0`、返回 `> 0`） |
 | 语义来源 | 标注 + 局部推断 | 在 Abs 上执行；调用点是证据 |
 | 错误形态 | “Not assignable to type …” | `actual` / `expected` / `fix:` |
-| 真源 | 源码标注 | Abs；`.ts` 输入的 `.d.ts` 是编译器自己的发射，其余情况是观测投影 |
+| 真源 | 源码标注 | `*.nudo.js` 契约；`.d.ts` 是单向互操作投影（当前 TS 输入过渡性使用 `tsc`） |
 | 编辑路径成本 | 全程序结构类型常驻（`tsserver`） | 单文件 / 脏集 Abs 求值；内存有界 |
 | Agent 循环成本 | 叙述式诊断；全工程多轮 | 结构化 `actions[]`；门禁载荷更省（见下） |
 | 采用成本 | — | 对现有 JS/TS 跑 `nudo check`；契约经 `contract --draft` / `--from-dts` |
@@ -89,16 +89,16 @@ Microsoft 的 [TypeScript Design Goals](https://github.com/microsoft/TypeScript/
 
 Nudo 一侧的性能实务——预算、截断诊断与分析缓存——见[性能](./performance.md)。
 
-## 能力边界（引擎非目标） {#capability-bounds-engine-non-goals}
+## 能力边界（当前缺口） {#capability-bounds-engine-non-goals}
 
-以下能力是 **Nudo 引擎的非目标**，与「某个业务包是否应长期以 `tsc` 作门禁」不是同一个问题：
+以下能力是**当前缺口**，不是永久非目标——目标是用 **JavaScript + 一等 contract** 替代 TypeScript 生态（路线图：`docs/design/plans/2026-12-21-js-contract-ecosystem.md`）：
 
-1. **完整 TS 类型语言编程**：条件类型、模板字面量类型编程、映射类型等作为编程手段——表面就是这类工作的包保留手写声明即可：[保留手写 `.d.ts`](./migrating-from-typescript.md#keeping-handwritten-dts)。
+1. **JS-native 契约表达力**：条件/映射/模板字面量式类型级组合、tuple/index 签名、重载、类/`this` 等相关形状尚未完全由契约构建器表达。落地前，不支持的构造保持 fail-closed；类型级工作密集的包在迁移期可为 TS 消费者保留手写 `.d.ts`：[保留手写 `.d.ts`](./migrating-from-typescript.md#keeping-handwritten-dts)。
 2. **与 `tsc` 可赋值性逐位一致**：Nudo 的门禁是 Abs 上的 Pred 蕴含与部分 `leqAbs`。
-3. **declaration merging / project references 作为产品 IR**：不复刻 TypeScript 工程模型。
+3. **declaration merging / project references 作为产品 IR**：不复刻 TypeScript 工程模型；包契约使用显式 manifest 协议。
 4. **健全性证明**：不承诺 soundness，也不以「更严的类型系统」与 TS 正面比较。
 
-若**产品本身就是类型语言**（编写类型体操库、维护 DefinitelyTyped 式声明表面），TypeScript 是该工作的工具。对常规业务逻辑与工具包，检查门禁是 **`nudo check`**——不需要永久双门。
+方向是用 **JavaScript + 一等契约** 替代 TypeScript 生态；`.d.ts` 是单向互操作投影，不是真源。对常规业务逻辑与工具包，检查门禁是 **`nudo check`**——不需要永久双门。
 
 ## 「替代 TypeScript」的具体含义
 

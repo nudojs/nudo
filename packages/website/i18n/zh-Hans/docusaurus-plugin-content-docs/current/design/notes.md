@@ -18,6 +18,7 @@ description: "仓库设计笔记索引——产品页背后的架构真源（Abs
 | [`evaluation.md`](https://github.com/nudojs/nudo/blob/main/docs/design/evaluation.md) | 单求值引擎（transpile → exec）、集合语义、fail-closed 行为 | 已落地 |
 | [`babel-transform-integration.md`](https://github.com/nudojs/nudo/blob/main/docs/design/babel-transform-integration.md) | 工具链转译集成：nudo 调用项目 Babel SDK 并隐式注入内部插件，共享 raw AST 做单次 parse 转换，校验配置边界；仅在有配置时准入 JSX/TSX 目标 | 现行（Babel Phase 1） |
 | [`refine-derivation.md`](https://github.com/nudojs/nudo/blob/main/docs/design/refine-derivation.md) | 三层有效契约：手写 → 生成 → 隐式；侧车绑定；drift 诊断码 | 已落地 |
+| [`package-contract-protocol.md`](https://github.com/nudojs/nudo/blob/main/docs/design/package-contract-protocol.md) | 包级契约协议：`*.nudo.js` 发布布局、`nudo.contracts` / `exports.nudo` 解析、受限运行时与 `.d.ts` 互操作 | 规范（P0 决策；P2 实施） |
 | [`hof-relations.md`](https://github.com/nudojs/nudo/blob/main/docs/design/hof-relations.md) | HOF 关系（`fnRels` / `entryShapes`），不造泛型语言 | 已实施（P3 暂缓） |
 | [`persistent-cache.md`](https://github.com/nudojs/nudo/blob/main/docs/design/persistent-cache.md) | `.nudo/cache` 磁盘层 + `~/.cache/nudo/deps` harvest；fail-open 规则 | 已落地 |
 | [`cache-invalidation.md`](https://github.com/nudojs/nudo/blob/main/docs/design/cache-invalidation.md) | 进程内会话缓存的失效契约 | 契约 + 回归钉扎 |
@@ -40,6 +41,7 @@ description: "仓库设计笔记索引——产品页背后的架构真源（Abs
 | ADR | 覆盖内容 | 状态 |
 |---|---|---|
 | [`adr-0001-semantic-index-and-evidence.md`](https://github.com/nudojs/nudo/blob/main/docs/design/adr-0001-semantic-index-and-evidence.md) | 分析面事实一致性：单一绑定索引（`SemanticIndex`）+ 显式降级证据（`Evidence<T>`），2026-11-14 审计 34 条 bug 的根因方案 | 已接受（阶段 1 切片 4.2） |
+| [`adr-0002-contract-first-package-ecosystem.md`](https://github.com/nudojs/nudo/blob/main/docs/design/adr-0002-contract-first-package-ecosystem.md) | Contract 一等公民与包级契约生态：`*.nudo.js` 发布/解析/受限运行时、`.d.ts` 单向互操作、单 Abs 语义层上的契约表达力 | 已接受（2026-12-21；P0 规范已落地） |
 
 ## 过程记录
 

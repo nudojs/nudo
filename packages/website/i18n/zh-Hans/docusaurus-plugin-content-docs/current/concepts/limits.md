@@ -1,6 +1,6 @@
 ---
 slug: /concepts/limits
-description: 边界与非目标 — Nudo 不宣称什么、调用点上限、求值缺口，以及与 TypeScript 类型语言的分界。
+description: 边界与非目标 — Nudo 不宣称什么、调用点上限、求值缺口，以及与 TypeScript 生态的边界。
 ---
 
 # 边界与非目标
@@ -75,16 +75,18 @@ setImplicationOracle((phi, pred) => mySolverImplies(phi, pred));
 
 这道门禁所在的代数：[Abs](./abs.md)。为什么这不是 prover：[竞争格局](../guides/competitive-landscape.md)。
 
-## 与 TypeScript 类型语言的分界
+## 与 TypeScript 生态的边界
 
-Nudo 替代的是 **`tsc` 检查门禁**，不重实现 TypeScript 的**类型语言**：
+Nudo 以 JavaScript 为目标语言，目标是用 **JS + 一等 contract** 替代整个 TypeScript 生态，而不是把 `tsc` 当编译器重实现。`.d.ts` 是给 TS 消费者的单向互操作投影；`*.nudo.js` 契约才是真源。
 
-- 条件 / 映射 / 模板字面量类型作为编程手段，均为**非目标**
-- declaration merging 与 project references 不是产品 IR
-- 门禁是 Abs 上的 Pred 蕴含（及部分 `leqAbs`），不是与 `tsc` 逐位同语义
-- 不承诺健全性
+当前边界（跟踪于 `docs/design/plans/2026-12-21-js-contract-ecosystem.md`）：
 
-若**产品本身就是类型语言**（类型体操库、DefinitelyTyped 式声明表面），该工作使用 TypeScript。对常规包，门禁终点是 `nudo check`——仓库里今天是 `.ts` 不是保留 `tsc` 作为唯一门禁的理由（标注可剥离；`nudo check` 直接分析 TypeScript 输入）。
+- 当前契约构建器尚未覆盖所有公共 API 构造——条件/映射/模板字面量式类型级组合、tuple/index 签名、重载、类/`this` 等属于路线图目标，不再是永久非目标。落地前，不支持的构造必须显式诊断/fail-closed。
+- declaration merging 与 project references 不作为 TS 工程模型复制；包契约改用显式 manifest 协议。
+- 门禁是 Abs 上的 Pred 蕴含（及部分 `leqAbs`），不是与 `tsc` 逐位同语义。
+- 不承诺健全性。
+
+Route A 下 TS 注解仍被剥除/忽略；TS 输入只通过显式侧车契约参与。迁移期，类型级工作密集的包可以为 TS 消费者保留手写 `.d.ts`，但目标是 JS-native 契约表达力和包级 `*.nudo.js`。
 
 对照：[Nudo vs TypeScript](../guides/vs-typescript.md)。迁移期共存：[指南](../guides/coexistence.md)。
 

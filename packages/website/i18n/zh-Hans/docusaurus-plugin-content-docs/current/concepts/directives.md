@@ -358,7 +358,7 @@ calc.js
 
 **自动绑定规则：**
 
-- 只绑定源码文件**同名本地 named export**（`export function` / `export const`）。re-export、`export default`、CJS 不参与。
+- 绑定源码文件的**本地导出**：同名 named export（`export function` / `export const`）、本地 export 列表/别名、具名 `export default`（本地名与 `default` 双登记）以及静态 CJS `module.exports` / `exports.x`。re-export/barrel 不在此绑定（契约跟定义文件）；依赖包的公共契约改由显式 manifest 解析。
 - `fn({ ... })` 的键按参数名绑定：普通标识符、解构绑定名，或嵌套解构的**点路径键**。嵌套 pattern 的外层键仍可整体绑定 `shape(...)`；数组元素没有路径形态。平铺名与同拼写的点键冲突时平铺名优先。
 
 ```javascript
@@ -375,7 +375,7 @@ import { fn, string } from "@nudojs/core";
 export const nested = fn({ "card.grade": string() }, string());
 ```
 
-- `node_modules/` 下的侧车永不自动加载。
+- `node_modules/` 下的侧车不会被本地 auto-binding 自动加载。依赖包契约只能通过显式包契约 manifest（`nudo.contracts` / `exports.nudo`）和受限运行时解析（协议见 `docs/design/package-contract-protocol.md`）。
 - 源码注解与侧车对同参的约束**合取**；矛盾合取（如 `x > 0` ∧ `x < 0`）报 `nudo:contract-conflict`。
 - 合并序：手写（源码注解 ∪ 侧车绑定）> 生成段 > 隐式推导。`nudo contract` 按层标注（`[handwritten]` / `[generated]` / `[implicit]`）。
 

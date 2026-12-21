@@ -25,7 +25,7 @@ This page is the **canonical flag / option / exit-code specification**. Tutorial
 | [`nudo contract`](#nudo-contract) | Print / draft / emit effective contracts — `[handwritten]` / `[generated]` / `[implicit]` layers |
 | [`nudo export`](#nudo-export) | Project Abs into `dts` declarations and runtime validators (`guard` / `schema` / `standard`) |
 | [`nudo health`](#nudo-health) | Health-check files: analysis errors, call-site solidification drift |
-| [`nudo init`](#nudo-init) | Setup: write an adoption baseline `nudo` config into `package.json` (idempotent) |
+| [`nudo init`](#nudo-init) | Setup: write an adoption baseline `nudo` config into `package.json` (idempotent); explicit opt-ins maintain `nudo.env` / project-side React host model |
 
 There is **no** observation verb. Observation is `check` signatures, `test` case reports, and IDE hover.
 
@@ -456,5 +456,5 @@ An **explicit** `nudo init <container-root>` writes the baseline into that root 
 | `contract` / `export` (read-only) | Usage / IO errors; `export` also: a failed dts authority (fail-closed) or a nudo-channel `.d.ts` rejected by the validity gate |
 | `contract --emit --exit-on-diff` | Would write and a diff exists |
 | `health` | Drift or analysis errors |
-| `init` | Usage / IO errors (no `package.json`, malformed JSON, shadowing an inheritable ancestor config, writing across a workspace / container root) |
+| `init` | Usage / IO errors (no `package.json`, malformed JSON, shadowing an inheritable ancestor config, writing across a workspace / container root, invalid `--project-env`, conflicting existing `nudo.env`, invalid/conflicting `--write-react-model`) |
 

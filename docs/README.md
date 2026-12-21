@@ -26,6 +26,7 @@
 | [design/limitations.md](./design/limitations.md) | **仍有效**的限制、诚实边界、未决（已解决行为以测试为准） | 现行 |
 | [design/lsp-client-gaps.md](./design/lsp-client-gaps.md) | LSP 客户端 UI 缺口跟踪（LSP-G1…）+ 关闭条件 | 现行 |
 | [design/refine-derivation.md](./design/refine-derivation.md) | 契约分层推导 / 侧车 / `contract --draft`·`--emit` | 摘要 |
+| [design/package-contract-protocol.md](./design/package-contract-protocol.md) | **包级契约协议**：`*.nudo.js` 发布布局、`nudo.contracts` / `exports.nudo` 解析、受限运行时与 `.d.ts` 互操作 | 规范（P0 决策；P2 实施） |
 | [design/hof-relations.md](./design/hof-relations.md) | HOF 关系 Abs（非 TS 泛型语言） | 摘要 |
 | [design/persistent-cache.md](./design/persistent-cache.md) | 持久化分析缓存（`.nudo/cache` / `~/.cache/nudo/deps`） | 摘要（L2 harvest 已落地） |
 | [design/cache-invalidation.md](./design/cache-invalidation.md) | 宿主缓存失效契约（进程内 session cache：内容指纹 / 子树指纹；非产品 API） | 摘要（设计契约 + 回归钉扎） |
@@ -49,6 +50,7 @@
 | 文档 | 内容 | 状态 |
 |------|------|------|
 | [design/adr-0001-semantic-index-and-evidence.md](./design/adr-0001-semantic-index-and-evidence.md) | 分析面事实一致性：单一绑定索引（`SemanticIndex`）+ 显式降级证据（`Evidence<T>`），审计批次 34 条 bug 的根因方案 | 已接受 · 阶段 1 切片 4.2 已落地 |
+| [design/adr-0002-contract-first-package-ecosystem.md](./design/adr-0002-contract-first-package-ecosystem.md) | Contract 一等公民与包级契约生态：`*.nudo.js` 发布/解析/受限运行时、`.d.ts` 单向互操作、契约表达力与单 Abs 语义层 | 已接受（2026-12-21；P0 规范已落地） |
 
 ### 计划
 
@@ -62,6 +64,7 @@
 | [design/plans/2026-12-12-production-readiness-and-escape-hatch.md](./design/plans/2026-12-12-production-readiness-and-escape-hatch.md) | **现行**：生产就绪收敛（Phase 0 P0 止血、Phase 1 局部语法逃生舱、Phase 2 JS dts 通道纯化删 TS 表面胶水、Phase 3 env 数据驱动对账与校验器往返门禁、Phase 4 Fork 降级与准入验收） |
 | [design/plans/2026-12-19-react-adoption-slice.md](./design/plans/2026-12-19-react-adoption-slice.md) | **进行中**：真实 React 仓库（`@monaco-editor/react`）采用纵向切片；React `export =` 具名导入已修；TSX 目标/解析与 React 组件返回面待裁决 |
 | [design/plans/2026-12-20-real-repo-adoption-closure.md](./design/plans/2026-12-20-real-repo-adoption-closure.md) | **现行**：真实仓库（p-limit / debug / ms / yargs / yocto-queue / React example）端到端采用闭环；6 类引擎阻塞已修并补回归；采用影响按 Route A 对 TS 可选参的预期 `arg-count`、构建/运行时环境与既有 soundness 延迟分类 |
+| [design/plans/2026-12-21-js-contract-ecosystem.md](./design/plans/2026-12-21-js-contract-ecosystem.md) | **现行路线图**：JS + 一等 contract 替代 TS 生态；P0 规范/信任、P1 契约表达力、P2 包级 `.nudo.js` 发布/解析、P3 编写/迁移/IDE、P4 默认门禁/性能/生态 |
 
 ## CI 用法与报告（非设计）
 

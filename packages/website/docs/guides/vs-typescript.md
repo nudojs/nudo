@@ -9,7 +9,7 @@ Code understanding, robustness, and language continuity — how those needs divi
 
 Related: [Migrate from TypeScript](./migrating-from-typescript.md) · [Why Nudo](../why-nudo.md) · [Error faces](./error-faces.md).
 
-Nudo is built to **replace TypeScript as the day-to-day type check gate** — not to reimplement the TypeScript compiler. Dual gates can coexist while you evaluate; each package’s gate is `nudo check`. **Whether the tree is JS or TS today is not a selection criterion** — Nudo analyzes TypeScript directly by stripping and ignoring annotations (plain JS semantics; annotations are only used by explicit paths such as `contract --from-dts`, tsc declaration emit, and editor display). The sections below compare dimensions and state engine scope, not a permanent “keep tsc” checklist.
+Nudo targets JavaScript directly and aims to **replace the TypeScript ecosystem with JS + first-class contracts** — not to reimplement the TypeScript compiler. Today the day-to-day check gate is `nudo check`; the roadmap extends to package-level `*.nudo.js` contracts, `.d.ts` one-way interop, IDE and ecosystem tooling. Dual gates can coexist while you evaluate; each package’s gate is `nudo check`. **Whether the tree is JS or TS today is not a selection criterion** — Nudo analyzes TypeScript directly by stripping and ignoring annotations (plain JS semantics; annotations are only used by explicit paths such as `contract --from-dts`, tsc declaration emit, and editor display). The sections below compare dimensions and state current scope, not a permanent “keep tsc” checklist.
 
 ## Positioning
 
@@ -20,7 +20,7 @@ Nudo is built to **replace TypeScript as the day-to-day type check gate** — no
 | **Contracts** | `interface` / `type` language | `*.nudo.js` builders (`fn`, `shape`, `number().gt(0)`) + optional `@nudo:contract` |
 | **Inference** | Annotations + local inference | **Executing** code on symbolic Abs (evaluator) |
 | **Check / diagnostics** | `tsc --noEmit` | `nudo check` (`actual ⊭ expected` on Abs; signatures even on success) |
-| **Ecosystem exit** | `.d.ts` is the model | `.d.ts` comes from the TypeScript compiler for `.ts` input, and is an observed projection (`absToTSType`) for `.js` input — never the source of truth |
+| **Ecosystem exit** | `.d.ts` is the model | `*.nudo.js` contract is the source of truth; `.d.ts` is a one-way interop projection (current TS input still uses `tsc` transitionally) |
 | **TypeScript input** | — | `nudo check` analyzes `.ts` directly (annotations stripped) |
 
 The goal is not “TypeScript syntax on JavaScript.” The goal is: **JavaScript remains JavaScript**; obligations come from explicit contracts (L1) and the JS runtime export boundary (L2 entry throws); the engine reasons by evaluation, not by a second type language.
@@ -53,7 +53,7 @@ The comparison is **developer experience and fact quality**, not file extensions
 | Constraint expression | Structural types (`number`) | Computable Pred (`ms > 0`, returns `> 0`) |
 | Semantic source | Annotations + local inference | Execution on Abs; call sites are evidence |
 | Error shape | “Not assignable to type …” | `actual` / `expected` / `fix:` |
-| Source of truth | Source annotations | Abs; the `.d.ts` is the compiler's own emit for `.ts` input, an observed projection otherwise |
+| Source of truth | Source annotations | `*.nudo.js` contracts; `.d.ts` is a one-way interop projection (current TS input uses `tsc` transitionally) |
 | Edit-path cost | Whole-program structural residency (`tsserver`) | Per-file / dirty-set Abs evaluation; bounded memory |
 | Agent loop cost | Prose diagnostics; full-project rounds | Structured `actions[]`; cheaper gate payloads (see below) |
 | Adoption cost | — | `nudo check` on existing JS/TS; contracts via `contract --draft` / `--from-dts` |
@@ -89,16 +89,16 @@ Full comparative suites are still incomplete. Direction is established by **arch
 
 The Nudo-side performance story — budgets, truncation diagnostics, and the analysis cache — is covered in [Performance](./performance.md).
 
-## Capability bounds (engine non-goals)
+## Capability bounds (current gaps) {#capability-bounds-engine-non-goals}
 
-These are **Nudo engine non-goals** — not the same question as “should this package keep `tsc` as its gate forever”:
+These are **current capability gaps**, not permanent non-goals — the target is JS + first-class contracts across the TypeScript ecosystem (roadmap: `docs/design/plans/2026-12-21-js-contract-ecosystem.md`):
 
-1. **Full TS type-language programming**: conditional types, template-literal type programming, mapped types as programming devices — packages whose surface is that work keep handwritten declarations: [Keeping handwritten `.d.ts`](./migrating-from-typescript.md#keeping-handwritten-dts).
+1. **JS-native contract expressiveness**: conditional/mapped/template-literal-style type-level composition, tuples/index signatures, overloads, classes/`this`, and related shapes are not yet fully expressible by the contract builder. Until they land, unsupported constructs stay fail-closed and type-level-heavy packages can keep handwritten `.d.ts` for TS consumers during migration: [Keeping handwritten `.d.ts`](./migrating-from-typescript.md#keeping-handwritten-dts).
 2. **Bit-for-bit `tsc` assignability**: Nudo’s gate is Pred implication on Abs and some `leqAbs` shapes.
-3. **Declaration merging / project references as product IR**: the TypeScript project model is not reimplemented.
+3. **Declaration merging / project references as product IR**: the TypeScript project model is not reimplemented; package contracts use an explicit manifest protocol.
 4. **Soundness proofs**: no soundness claim, and no head-to-head contest on “a stricter type system.”
 
-If **the product is the type language itself** (type-level libraries, DefinitelyTyped-style declaration surfaces), TypeScript is the tool for that work. For ordinary application and tooling packages, the check gate is **`nudo check`** — no permanent dual gates required.
+The direction is to replace the TypeScript ecosystem with **JavaScript + first-class contracts**; `.d.ts` is a one-way interop projection, not the source of truth. For ordinary application and tooling packages, the check gate is **`nudo check`** — no permanent dual gates required.
 
 ## What “replace TypeScript” means here
 

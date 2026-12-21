@@ -25,7 +25,7 @@ nudo check ./src/utils.js
 | [`nudo contract`](#nudo-contract) | 打印 / draft / emit 有效契约 —— `[handwritten]` / `[generated]` / `[implicit]` 分层 |
 | [`nudo export`](#nudo-export) | 把 Abs 投影为 `dts` 声明与运行时校验器（`guard` / `schema` / `standard`） |
 | [`nudo health`](#nudo-health) | 健康检查：分析错误、调用点固化漂移 |
-| [`nudo init`](#nudo-init) | setup：向 `package.json` 写入 adoption 基线 nudo 配置（幂等） |
+| [`nudo init`](#nudo-init) | setup：向 `package.json` 写入 adoption 基线 nudo 配置（幂等）；显式 opt-in 维护 `nudo.env` / 项目侧 React 宿主模型 |
 
 观察 = `check` 签名 + `test` 用例报告 + IDE hover。
 
@@ -421,7 +421,7 @@ Result: FAIL (drift or errors found)
 ### nudo init
 
 ```text
-nudo init [path] [--react]
+nudo init [path] [--react] [--project-env <names>] [--write-react-model <file>]
 ```
 
 setup 动词（对齐 `tsc` 的 `init` 命令心智）：向最近的 `package.json` 写入 adoption 基线 —— `"nudo": { "check": { "profile": "adoption" } }`（L2 入口 may-throw 降为 warning；L1 契约违例仍是 `error`）。
@@ -430,9 +430,9 @@ setup 动词（对齐 `tsc` 的 `init` 命令心智）：向最近的 `package.j
 
 **显式**指向容器根的 `nudo init <容器根>` 会写入基线并给作用域告警（该 `nudo` 键对下层所有包生效）；只有「从子目录越界写」才拒绝。
 
-**React/TSX 配方：** 包在任一依赖表声明 `react` 或包含 `.tsx`/`.jsx` 文件（有界扫描；跳过 `node_modules` / `dist` / `coverage`，扫描 `build`）时，init 追加只打印不写盘的配方，并点名检测到的工具链（Babel / Vite / esbuild / SWC / none）。检测到工具链时说明 `.tsx`/`.jsx` 已作为分析目标准入，并建议项目侧宿主模型（`examples/react-frontend/src/react.nudo.js`）+ `@nudo:mock-module "react"` 获得精确组件签名；未检测到时警告 `.tsx`/`.jsx` 尚不是分析目标，并指向 Babel / Vite / esbuild / SWC 配置。不会自动写 Babel 配置或宿主模型文件。`--react` 可在无自动信号时强制打印配方（幂等路径仅显式 `--react` 时打印）。
+**React/TSX 配方：** 包在任一依赖表声明 `react` 或包含 `.tsx`/`.jsx` 文件（有界扫描；跳过 `node_modules` / `dist` / `coverage`，扫描 `build`）时，init 追加只打印不写盘的配方，并点名检测到的工具链（Babel / Vite / esbuild / SWC / none）。检测到工具链时说明 `.tsx`/`.jsx` 已作为分析目标准入，并建议项目侧宿主模型（`examples/react-frontend/src/react.nudo.js`）+ `@nudo:mock-module "react"` 获得精确组件签名；未检测到时警告 `.tsx`/`.jsx` 尚不是分析目标，并指向 Babel / Vite / esbuild / SWC 配置。不会自动写 Babel 配置或宿主模型文件，除非显式 opt-in：`--project-env <names>`（逗号分隔内置预设 `es`、`web`、`node`）写入/校验 `package.json#nudo.env`，拒绝替换已有不同非空 env；`--write-react-model <file>` 在包内相对路径写入最小项目侧宿主模型模板，拒绝绝对/越界路径或已有不同内容文件。不会编辑源码。`--react` 可在无自动信号时强制打印配方（幂等路径仅显式 `--react` 时打印）。
 
-**退出码：** 成功与幂等重跑 `0`；用法 / IO 错误（找不到 `package.json`、JSON 非法、遮蔽祖先可继承配置、越界写 workspace / 容器根）`1`。
+**退出码：** 成功与幂等重跑 `0`；用法 / IO 错误（找不到 `package.json`、JSON 非法、遮蔽祖先可继承配置、越界写 workspace / 容器根、非法 `--project-env`、已有不同非空 `nudo.env` 冲突、`--write-react-model` 路径越界/已有不同内容）`1`。
 
 ---
 
@@ -456,4 +456,4 @@ setup 动词（对齐 `tsc` 的 `init` 命令心智）：向最近的 `package.j
 | `contract` / `export`（只读） | 用法 / IO 错误；`export` 另加：dts 权威失败（fail-closed）或 nudo 通道 `.d.ts` 未过有效性闸门 |
 | `contract --emit --exit-on-diff` | 将写盘且有 diff |
 | `health` | 漂移或分析错误 |
-| `init` | 用法 / IO 错误（找不到 `package.json`、JSON 非法、遮蔽祖先可继承配置、越界写 workspace / 容器根） |
+| `init` | 用法 / IO 错误（找不到 `package.json`、JSON 非法、遮蔽祖先可继承配置、越界写 workspace / 容器根、非法 `--project-env`、已有不同非空 `nudo.env` 冲突、`--write-react-model` 路径越界/已有不同内容） |

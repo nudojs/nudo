@@ -1,6 +1,6 @@
 ---
 slug: /concepts/limits
-description: Limits, non-goals, and "not the right tool when…" — engine boundaries, call-site ceilings, evaluator gaps, and the TypeScript type-language boundary.
+description: Limits, non-goals, and "not the right tool when…" — engine boundaries, call-site ceilings, evaluator gaps, and the TypeScript ecosystem boundary.
 ---
 
 # Limits & non-goals
@@ -74,16 +74,18 @@ setImplicationOracle((phi, pred) => mySolverImplies(phi, pred));
 
 The algebra this gate sits on: [Abs](./abs.md). Why this is not a prover: [Competitive landscape](../guides/competitive-landscape.md).
 
-## TypeScript type-language boundary
+## TypeScript ecosystem boundary
 
-Nudo replaces `tsc` as the **check gate**; it does not reimplement the TypeScript **type language**:
+Nudo targets JavaScript directly and aims to replace the TypeScript ecosystem with **JS + first-class contracts**, not to reimplement `tsc` as a compiler. `.d.ts` is a one-way interop projection for TS consumers; `*.nudo.js` contracts are the source of truth.
 
-- Conditional / mapped / template-literal types as programming devices are **non-goals**
-- Declaration merging and project references are not product IR
-- The gate is Pred implication on Abs (and some `leqAbs`), not bit-for-bit `tsc` assignability
-- No soundness claims
+Current boundaries (tracked in `docs/design/plans/2026-12-21-js-contract-ecosystem.md`):
 
-If **the product is the type language itself** (type-level libraries, DefinitelyTyped-style surfaces), use TypeScript for that work. For ordinary packages, the gate ends at `nudo check` — the tree being `.ts` today is not a reason to keep `tsc` as the only gate (annotations strip; `nudo check` analyzes TypeScript input directly).
+- The current contract builder does not yet cover every public API construct — conditional/mapped/template-literal-style type-level composition, tuples/index signatures, overloads, classes/`this`, and related shapes are roadmap targets, not permanent non-goals. Until they land, unsupported constructs must stay explicit/fail-closed.
+- Declaration merging and project references are not copied as a TS project model; package contracts use an explicit manifest protocol instead.
+- The gate is Pred implication on Abs (and some `leqAbs`), not bit-for-bit `tsc` assignability.
+- No soundness claims.
+
+TypeScript annotations remain stripped/ignored under Route A; TS input participates only through explicit sidecar contracts. During migration, type-level-heavy packages can keep handwritten `.d.ts` for TS consumers, but the target is JS-native contract expressiveness and package-level `*.nudo.js`.
 
 Comparison: [Nudo vs TypeScript](../guides/vs-typescript.md). Migration coexistence: [guide](../guides/coexistence.md).
 

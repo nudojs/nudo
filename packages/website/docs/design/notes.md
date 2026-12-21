@@ -18,6 +18,7 @@ Architecture truth lives in the repository, not on this site: [`docs/design/`](h
 | [`evaluation.md`](https://github.com/nudojs/nudo/blob/main/docs/design/evaluation.md) | Single evaluation engine (transpile → exec), set semantics, fail-closed behavior | Landed |
 | [`babel-transform-integration.md`](https://github.com/nudojs/nudo/blob/main/docs/design/babel-transform-integration.md) | Toolchain transform integration: nudo invokes the project Babel SDK with an implicit internal plugin, shares the raw AST for single-parse Babel transforms, guards config boundaries, and admits JSX/TSX targets only when configured | Current (Babel Phase 1) |
 | [`refine-derivation.md`](https://github.com/nudojs/nudo/blob/main/docs/design/refine-derivation.md) | Three-tier effective contract: handwritten → generated → implicit; sidecar binding; drift codes | Landed |
+| [`package-contract-protocol.md`](https://github.com/nudojs/nudo/blob/main/docs/design/package-contract-protocol.md) | Package-level contract protocol: `*.nudo.js` publication layout, `nudo.contracts` / `exports.nudo` resolution, restricted runtime, `.d.ts` interop | Spec (P0 decision; P2 implementation) |
 | [`hof-relations.md`](https://github.com/nudojs/nudo/blob/main/docs/design/hof-relations.md) | HOF relations (`fnRels` / `entryShapes`) instead of a generic language | Implemented (P3 deferred) |
 | [`persistent-cache.md`](https://github.com/nudojs/nudo/blob/main/docs/design/persistent-cache.md) | `.nudo/cache` disk layer + `~/.cache/nudo/deps` harvest; fail-open rules | Landed |
 | [`cache-invalidation.md`](https://github.com/nudojs/nudo/blob/main/docs/design/cache-invalidation.md) | In-process session-cache invalidation contract | Contract + regression pins |
@@ -40,6 +41,7 @@ Architecture truth lives in the repository, not on this site: [`docs/design/`](h
 | ADR | Covers | Status |
 |---|---|---|
 | [`adr-0001-semantic-index-and-evidence.md`](https://github.com/nudojs/nudo/blob/main/docs/design/adr-0001-semantic-index-and-evidence.md) | Analysis-face consistency: one binding index (`SemanticIndex`) + typed evidence with fail-closed degradation (`Evidence<T>`); root-cause plan for the 34-bug audit (2026-11-14) | Accepted (stage 1 slice 4.2) |
+| [`adr-0002-contract-first-package-ecosystem.md`](https://github.com/nudojs/nudo/blob/main/docs/design/adr-0002-contract-first-package-ecosystem.md) | Contract-first package ecosystem: `*.nudo.js` publication/resolution/restricted runtime, `.d.ts` one-way interop, contract expressiveness on the single Abs semantic layer | Accepted (2026-12-21; P0 spec landed) |
 
 ## Process notes
 
