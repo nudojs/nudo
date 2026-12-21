@@ -32,6 +32,7 @@ import {
   runContractApiHash,
   runContractApiDiff,
   runContractHealth,
+  runContractSign,
 } from "./contract-governance.ts";
 
 // ---------------------------------------------------------------------------
@@ -403,6 +404,15 @@ export function registerContractCommand(program: Command): void {
       "Package governance mode: check package contract health for a package directory (default: current directory)",
     )
     .option(
+      "--sign <file>",
+      "Package governance mode: sign one declared package contract file (--key-id and --key required); prints the manifest signature declaration",
+    )
+    .option("--key-id <id>", "With --sign: signing key id recorded in nudo.contractSignatures")
+    .option(
+      "--key <path>",
+      "With --sign: path to the Ed25519 private key PEM (PKCS8)",
+    )
+    .option(
       "--trusted",
       "With --api-hash / --api-diff / --health: allow trusted sidecar-JS fallback after restricted runtime failure",
     )
@@ -428,6 +438,9 @@ export function registerContractCommand(program: Command): void {
           apiHash?: boolean;
           apiDiff?: string;
           health?: boolean;
+          sign?: string;
+          keyId?: string;
+          key?: string;
           trusted?: boolean;
           failOnBreaking?: boolean;
         },
@@ -474,11 +487,20 @@ export function registerContractCommand(program: Command): void {
           opts.apiHash === true ? "--api-hash" : undefined,
           opts.apiDiff !== undefined ? "--api-diff" : undefined,
           opts.health === true ? "--health" : undefined,
+          opts.sign !== undefined ? "--sign" : undefined,
         ].filter((m): m is string => m !== undefined);
         if (governanceModes.length > 1) {
           usageError(
             `Usage error: ${governanceModes.join(" / ")} are mutually exclusive`,
           );
+          return;
+        }
+        if (opts.keyId !== undefined && opts.sign === undefined) {
+          usageError("Usage error: --key-id requires --sign <file>");
+          return;
+        }
+        if (opts.key !== undefined && opts.sign === undefined) {
+          usageError("Usage error: --key requires --sign <file>");
           return;
         }
         if (governanceModes.length === 0) {
@@ -511,6 +533,24 @@ export function registerContractCommand(program: Command): void {
           }
           if (opts.failOnBreaking === true && opts.apiDiff === undefined) {
             usageError("Usage error: --fail-on-breaking requires --api-diff <base>");
+            return;
+          }
+          if (opts.sign !== undefined) {
+            if (opts.trusted === true) {
+              usageError("Usage error: --trusted is not accepted with --sign");
+              return;
+            }
+            if (paths.length > 0) {
+              usageError(
+                "Usage error: `nudo contract --sign <file>` does not accept extra positional paths",
+              );
+              return;
+            }
+            runContractSign(opts.sign, {
+              keyId: opts.keyId,
+              keyPath: opts.key,
+              json: jsonMode,
+            });
             return;
           }
           if (opts.apiHash === true) {

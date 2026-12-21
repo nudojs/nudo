@@ -251,6 +251,7 @@ nudo contract --from-dts <paths...> [--write] [--dry-run] [--force] [--json]
 nudo contract --api-hash <*.nudo.js...> [--trusted] [--json]
 nudo contract <next.nudo.js> --api-diff <base.nudo.js> [--fail-on-breaking] [--trusted] [--json]
 nudo contract --health [pkgDir] [--trusted] [--json]
+nudo contract --sign <file> --key-id <id> --key <private.pem> [--json]
 ```
 
 **Layers:**
@@ -278,9 +279,12 @@ nudo contract --health [pkgDir] [--trusted] [--json]
 | `--api-hash` | Package governance mode: compute deterministic `sha256:<hex>` API hashes (`nudo-package-api-v1`) for explicit `*.nudo.js` / `*.nudo.mjs` files. Defaults to the restricted runtime; `--trusted` allows trusted sidecar-JS fallback. `--json` emits an array of `{ file, algorithm, hash, entries[] }` / `{ file, errors[] }`; entries include `deprecation: { reason? }` and a `[deprecated: …]` display suffix when the export is marked `.deprecated(reason?)`. |
 | `--api-diff <base>` | Package governance mode: compare the single target contract path against baseline `<base>`. Additions are `compatible`; removals and any changed export are conservatively `breaking`. `--fail-on-breaking` makes breaking diffs exit `1`. `--json` emits the diff report (or `{ errors[] }`). |
 | `--health` | Package governance mode: check package contract health for a package directory (default `.`; accepts `package.json`): manifest entries, contract loadability, `nudo.contractApiHashes` verification, derived API hashes, deprecated exports (`deprecations[]` + non-gating `nudo:contract-deprecated` info diagnostics). Missing declarations produce only the non-gating info `nudo:contract-missing`; load/version errors exit `1`. Defaults to restricted runtime; `--trusted` opts into trusted JS fallback. |
+| `--sign <file>` | Package governance mode: sign one manifest-declared `*.nudo.js` / `*.nudo.mjs` contract file with Ed25519 (`--key-id` and `--key` required). The signed payload binds the manifest's current `nudo.contractApiHashes[subpath]` (or null) — update that hash from `--api-hash` before signing. Prints the `nudo.contractSignatures[subpath]` declaration without modifying `package.json`; `--json` emits `{ file, package, version, subpath, keyId, signature, payloadHash }`. Rejects `--trusted`, extra positional paths, and other mode flags. Generate keys with `openssl genpkey -algorithm ED25519 -out release.pem` + `openssl pkey -in release.pem -pubout`; keep the private key outside the repo. |
+| `--key-id <id>` | With `--sign`: trust key id recorded in the manifest signature declaration (and pinned by consumers under `nudo.packageContractTrust.keys`). |
+| `--key <path>` | With `--sign`: path to the Ed25519 PKCS8 private key PEM. Never printed; public key goes to consumer trust config. |
 | `--trusted` | With `--api-hash` / `--api-diff` / `--health`: allow trusted sidecar-JS fallback after restricted runtime failure (local explicit/reviewed package check; not a sandbox). |
 | `--fail-on-breaking` | With `--api-diff`: exit `1` when breaking changes are reported. |
-| `--json` | Machine face for **print / `--draft` / `--emit` / `--from-dts` / governance modes**: the top level is always a JSON **array** for print/draft/emit/from-dts/`--api-hash` (one element per input). `--draft` elements are `{ file, draftPath, draftSource, diff, entries[] }`, `--emit` elements are `{ file, sidecar, changed, written, skipped[], issues[], diff? }`, print elements are `{ file, entries[] }` (AI4), and `--from-dts` elements are `{ file, files[], inputs[], label, draftPath, draftSource, diff, stats, exports[], acceptTargets[], requested, dryRun, changed, draftable, written, wouldWrite?, refused?, errors? }` with path/usage errors in `pathErrors[]`. `--api-hash` emits an array of `{ file, algorithm, hash, entries[] }`; `--api-diff` emits `{ baseFile, nextFile, algorithm, baseHash, nextHash, compatible, added, removed, changed, changes[] }`; `--health` emits the health report object. |
+| `--json` | Machine face for **print / `--draft` / `--emit` / `--from-dts` / governance modes**: the top level is always a JSON **array** for print/draft/emit/from-dts/`--api-hash` (one element per input), while `--sign` emits one `{ file, package, version, subpath, keyId, signature, payloadHash }` object (or `{ errors[] }`). `--draft` elements are `{ file, draftPath, draftSource, diff, entries[] }`, `--emit` elements are `{ file, sidecar, changed, written, skipped[], issues[], diff? }`, print elements are `{ file, entries[] }` (AI4), and `--from-dts` elements are `{ file, files[], inputs[], label, draftPath, draftSource, diff, stats, exports[], acceptTargets[], requested, dryRun, changed, draftable, written, wouldWrite?, refused?, errors? }` with path/usage errors in `pathErrors[]`. `--api-hash` emits an array of `{ file, algorithm, hash, entries[] }`; `--api-diff` emits `{ baseFile, nextFile, algorithm, baseHash, nextHash, compatible, added, removed, changed, changes[] }`; `--health` emits the health report object. |
 
 **Examples:**
 
@@ -292,6 +296,7 @@ nudo contract --emit lib.js --fn add2
 nudo contract --api-hash dist/index.nudo.js
 nudo contract dist/index.nudo.js --api-diff old/index.nudo.js --fail-on-breaking
 nudo contract --health .
+nudo contract --sign dist/index.nudo.js --key-id acme-2026 --key release.pem --json
 ```
 
 Generated sidecar comment form:

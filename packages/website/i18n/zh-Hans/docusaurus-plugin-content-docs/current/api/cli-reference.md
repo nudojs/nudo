@@ -251,6 +251,7 @@ nudo contract --from-dts <paths...> [--write] [--dry-run] [--force] [--json]
 nudo contract --api-hash <*.nudo.js...> [--trusted] [--json]
 nudo contract <next.nudo.js> --api-diff <base.nudo.js> [--fail-on-breaking] [--trusted] [--json]
 nudo contract --health [pkgDir] [--trusted] [--json]
+nudo contract --sign <file> --key-id <id> --key <private.pem> [--json]
 ```
 
 **分层：**
@@ -278,9 +279,12 @@ nudo contract --health [pkgDir] [--trusted] [--json]
 | `--api-hash` | 包治理模式：为显式 `*.nudo.js` / `*.nudo.mjs` 计算确定性 `sha256:<hex>` API hash（`nudo-package-api-v1`）。默认仅受限运行时；`--trusted` 允许可信侧车 JS 回退。`--json` 输出 `{ file, algorithm, hash, entries[] }` / `{ file, errors[] }` 数组；条目在导出标记 `.deprecated(reason?)` 时包含 `deprecation: { reason? }` 与 display 后缀 `[deprecated: …]`。 |
 | `--api-diff <base>` | 包治理模式：把唯一目标契约路径与基线 `<base>` 比对。新增导出为 `compatible`；删除与任何变化导出保守标为 `breaking`。`--fail-on-breaking` 在破坏性变更时 exit `1`。`--json` 输出 diff 报告（或 `{ errors[] }`）。 |
 | `--health` | 包治理模式：检查包目录（默认 `.`，也接受 `package.json` 路径）的包契约健康度：manifest 入口、契约加载、`nudo.contractApiHashes` 校验、派生 API hash、弃用导出（`deprecations[]` + 不挡门禁的 `nudo:contract-deprecated` info 诊断）。无契约声明仅发不挡门禁的 `nudo:contract-missing` info；加载/版本错误 exit `1`。默认仅受限运行时；`--trusted` 显式允许可信 JS 回退。 |
+| `--sign <file>` | 包治理模式：用 Ed25519 签一个 manifest 声明的 `*.nudo.js` / `*.nudo.mjs` 契约文件（必须同时给 `--key-id` 与 `--key`）。签名载荷绑定 manifest 当前的 `nudo.contractApiHashes[subpath]`（无则 null）——签名前先用 `--api-hash` 更新该 hash。打印 `nudo.contractSignatures[subpath]` 声明，不修改 `package.json`；`--json` 输出 `{ file, package, version, subpath, keyId, signature, payloadHash }`。拒绝与 `--trusted`、额外位置路径或其它模式旗标组合。用 `openssl genpkey -algorithm ED25519 -out release.pem` + `openssl pkey -in release.pem -pubout` 生成密钥；私钥留在仓库外。 |
+| `--key-id <id>` | 搭配 `--sign`：写进 manifest 签名声明的信任 key id（消费者在 `nudo.packageContractTrust.keys` 固定其公钥）。 |
+| `--key <path>` | 搭配 `--sign`：Ed25519 PKCS8 私钥 PEM 路径。不会打印；公钥放进消费者 trust 配置。 |
 | `--trusted` | 搭配 `--api-hash` / `--api-diff` / `--health`：受限运行时失败后允许可信侧车 JS 回退（本地显式/已审阅包检查；非沙箱）。 |
 | `--fail-on-breaking` | 搭配 `--api-diff`：报告破坏性变更时 exit `1`。 |
-| `--json` | **打印 / `--draft` / `--emit` / `--from-dts` / 治理模式** 的机器面：打印/draft/emit/from-dts/`--api-hash` 顶层恒为 JSON **数组**（每个输入一个元素）。`--draft` 元素是 `{ file, draftPath, draftSource, diff, entries[] }`，`--emit` 元素是 `{ file, sidecar, changed, written, skipped[], issues[], diff? }`，打印元素是 `{ file, entries[] }`（AI4），`--from-dts` 元素是 `{ file, files[], inputs[], label, draftPath, draftSource, diff, stats, exports[], acceptTargets[], requested, dryRun, changed, draftable, written, wouldWrite?, refused?, errors? }`；路径/用法错误进 `pathErrors[]`。`--api-hash` 输出 `{ file, algorithm, hash, entries[] }` 数组；`--api-diff` 输出 `{ baseFile, nextFile, algorithm, baseHash, nextHash, compatible, added, removed, changed, changes[] }`；`--health` 输出健康报告对象。 |
+| `--json` | **打印 / `--draft` / `--emit` / `--from-dts` / 治理模式** 的机器面：打印/draft/emit/from-dts/`--api-hash` 顶层恒为 JSON **数组**（每个输入一个元素）；`--sign` 输出单个 `{ file, package, version, subpath, keyId, signature, payloadHash }` 对象（或 `{ errors[] }`）。`--draft` 元素是 `{ file, draftPath, draftSource, diff, entries[] }`，`--emit` 元素是 `{ file, sidecar, changed, written, skipped[], issues[], diff? }`，打印元素是 `{ file, entries[] }`（AI4），`--from-dts` 元素是 `{ file, files[], inputs[], label, draftPath, draftSource, diff, stats, exports[], acceptTargets[], requested, dryRun, changed, draftable, written, wouldWrite?, refused?, errors? }`；路径/用法错误进 `pathErrors[]`。`--api-hash` 输出 `{ file, algorithm, hash, entries[] }` 数组；`--api-diff` 输出 `{ baseFile, nextFile, algorithm, baseHash, nextHash, compatible, added, removed, changed, changes[] }`；`--health` 输出健康报告对象。 |
 
 **示例：**
 
@@ -292,6 +296,7 @@ nudo contract --emit lib.js --fn add2
 nudo contract --api-hash dist/index.nudo.js
 nudo contract dist/index.nudo.js --api-diff old/index.nudo.js --fail-on-breaking
 nudo contract --health .
+nudo contract --sign dist/index.nudo.js --key-id acme-2026 --key release.pem --json
 ```
 
 生成段注释形式：

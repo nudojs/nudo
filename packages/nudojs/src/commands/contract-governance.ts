@@ -8,14 +8,17 @@
  * runtime by default; `--trusted` opts into the existing trusted sidecar-JS
  * fallback after restricted failure (not a sandbox).
  */
-import { resolve } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import {
   describePackageContractApi,
   diffPackageContractApis,
   checkPackageContractHealth,
   loadPackageContractFile,
+  signPackageContract,
 } from "@nudojs/service";
 import { DIAG } from "@nudojs/core/internal";
+import { scanPackageContractManifest } from "@nudojs/service/evaluator";
 import { relFromCwd } from "./shared.ts";
 
 type ExportsLoad =
@@ -154,6 +157,116 @@ export function runContractApiDiff(
     );
   }
   if (opts.failOnBreaking === true && !report.compatible) process.exitCode = 1;
+}
+
+function nearestPackageRoot(startDir: string): string | undefined {
+  let dir = resolve(startDir);
+  const root = resolve("/");
+  for (;;) {
+    if (existsSync(join(dir, "package.json"))) return dir;
+    if (dir === root) return undefined;
+    const parent = dirname(dir);
+    if (parent === dir) return undefined;
+    dir = parent;
+  }
+}
+
+/**
+ * `nudo contract --sign <file> --key-id <id> --key <private.pem>`: sign the
+ * deterministic package contract payload and print the manifest signature
+ * declaration (never mutates package.json).
+ */
+export function runContractSign(
+  file: string,
+  opts: { keyId?: string; keyPath?: string; json?: boolean },
+): void {
+  const jsonMode = opts.json === true;
+  const error = (message: string): void => {
+    if (jsonMode) {
+      console.log(
+        JSON.stringify(
+          { errors: [{ code: DIAG.contractSignature, message }] },
+          null,
+          2,
+        ),
+      );
+    } else {
+      console.error(`error: [${DIAG.contractSignature}] ${message}`);
+    }
+    process.exitCode = 1;
+  };
+  const abs = resolve(file);
+  const rel = relFromCwd(abs) || abs;
+  const pkgRoot = nearestPackageRoot(dirname(abs));
+  if (!pkgRoot) {
+    error(`contract file '${rel}' is not inside a package with package.json`);
+    return;
+  }
+  const scan = scanPackageContractManifest(pkgRoot);
+  if (scan.errors.length > 0) {
+    error(`package manifest is invalid: ${scan.errors[0]!.message}`);
+    return;
+  }
+  const entry = scan.entries.find((e) => resolve(e.path) === abs);
+  if (!entry) {
+    error(
+      `contract file '${rel}' is not declared in package.json nudo.contracts or exports.nudo`,
+    );
+    return;
+  }
+  if (!opts.keyId || opts.keyId.trim().length === 0) {
+    error("signing requires --key-id <id>");
+    return;
+  }
+  if (!opts.keyPath || opts.keyPath.trim().length === 0) {
+    error("signing requires --key <private-key.pem>");
+    return;
+  }
+  let privateKey: string;
+  try {
+    privateKey = readFileSync(resolve(opts.keyPath), "utf-8");
+  } catch (e) {
+    error(
+      `signing key file cannot be read (${opts.keyPath}): ${e instanceof Error ? e.message : String(e)}`,
+    );
+    return;
+  }
+  try {
+    const result = signPackageContract({
+      pkgDir: pkgRoot,
+      packageName: scan.pkgName ?? "",
+      packageVersion: scan.version ?? "",
+      subpath: entry.subpath,
+      entryPath: abs,
+      apiHash: scan.apiHashes?.[entry.subpath] ?? null,
+      keyId: opts.keyId,
+      privateKey,
+    });
+    const output = {
+      file: rel,
+      package: scan.pkgName,
+      version: scan.version,
+      subpath: entry.subpath,
+      keyId: result.signature.keyId,
+      signature: result.signature,
+      payloadHash: result.payloadHash,
+    };
+    if (jsonMode) {
+      console.log(JSON.stringify(output, null, 2));
+      return;
+    }
+    console.log(`${rel}  ${entry.subpath}  key=${result.signature.keyId}`);
+    console.log(`payload: ${result.payloadHash}`);
+    console.log(
+      JSON.stringify(
+        { nudo: { contractSignatures: { [entry.subpath]: result.signature } } },
+        null,
+        2,
+      ),
+    );
+  } catch (e) {
+    error(e instanceof Error ? e.message : String(e));
+  }
 }
 
 export function runContractHealth(

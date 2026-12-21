@@ -101,6 +101,7 @@ The `onboarding` block is printed only when the whole run is pristine — zero `
 | `nudo:contract-param-mismatch` | L1 | error | Handwritten contract param name is not on the formal surface |
 | `nudo:contract-conflict` | L1 | error | Handwritten contract conjunction unsatisfiable |
 | `nudo:contract-deprecated` | L1 | warning | Resolved call targets a contract export marked `.deprecated(reason?)` — non-gating per-call nudge; local and package contracts share the rule |
+| `nudo:contract-signature` | L1 / package | error | Signed package-contract required by pinned trust keys is missing/tampered/unknown-key; fails before execution |
 | `nudo:contract-load` | L1 | error | Sidecar file failed to load (parse / import / resolution error) |
 | `nudo:contract-name-clash` | L1 | error | Sidecar export name collides with a source export, or emit would overwrite a handwritten binding (handwritten wins, write skipped) |
 | `nudo:contract-cycle` | L1 | error | Sidecar `@nudo:import` chain forms a cycle |

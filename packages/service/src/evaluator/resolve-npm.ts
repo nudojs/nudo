@@ -1,5 +1,9 @@
 import { readFileSync, existsSync, statSync } from "node:fs";
 import { resolve, join, dirname, relative, isAbsolute, sep } from "node:path";
+import {
+  parsePackageContractSignature,
+  type PackageContractSignature,
+} from "../package-contract-api.ts";
 
 /** target 必须落在 dir 内（禁止 `..` 逃逸出包目录）。 */
 function isInsideDir(dir: string, target: string): boolean {
@@ -623,6 +627,8 @@ export type PackageContractManifestScan = {
   version?: string;
   /** `nudo.contractApiHashes`: subpath → expected `sha256:<hex>` API hash. */
   apiHashes?: Record<string, string>;
+  /** `nudo.contractSignatures`: subpath → Ed25519 signature declaration. */
+  signatures?: Record<string, PackageContractSignature>;
   /** 按协议优先级解析后的有效契约入口（同子路径 nudo.contracts 覆盖 exports.nudo）。 */
   entries: NpmNudoContractCandidate[];
   /** 决定终态的 manifest/目标校验错误（fail-closed）。 */
@@ -864,6 +870,43 @@ export function scanPackageContractManifest(pkgDir: string): PackageContractMani
         if (Object.keys(apiHashes).length > 0) scan.apiHashes = apiHashes;
       }
     }
+    const rawSignatures = (nudo as Record<string, unknown>).contractSignatures;
+    if (rawSignatures !== undefined) {
+      if (
+        rawSignatures === null ||
+        typeof rawSignatures !== "object" ||
+        Array.isArray(rawSignatures)
+      ) {
+        scan.errors.push({
+          message: `package manifest nudo.contractSignatures must be an object mapping subpaths to Ed25519 signature declarations`,
+          path: manifestPath,
+        });
+      } else {
+        const signatures: Record<string, PackageContractSignature> = {};
+        for (const [rawSubpath, rawSignature] of Object.entries(
+          rawSignatures as Record<string, unknown>,
+        )) {
+          const subpath = normalizeContractSubpath(rawSubpath);
+          if (!subpath) {
+            scan.errors.push({
+              message: `package manifest nudo.contractSignatures has invalid subpath key ${JSON.stringify(rawSubpath)} (expected "." or "./subpath" without patterns)`,
+              path: manifestPath,
+            });
+            continue;
+          }
+          const parsed = parsePackageContractSignature(rawSignature);
+          if (!parsed.ok) {
+            scan.errors.push({
+              message: `package manifest nudo.contractSignatures[${JSON.stringify(subpath)}] is invalid: ${parsed.reason}`,
+              path: manifestPath,
+            });
+            continue;
+          }
+          signatures[subpath] = parsed.signature;
+        }
+        if (Object.keys(signatures).length > 0) scan.signatures = signatures;
+      }
+    }
   }
 
   // ② exports 的 "nudo" 条件（未由 nudo.contracts 声明的子路径回退）
@@ -919,6 +962,16 @@ export function scanPackageContractManifest(pkgDir: string): PackageContractMani
   scan.entries = [...bySubpath.values()].sort((a, b) =>
     a.subpath === "." ? -1 : b.subpath === "." ? 1 : a.subpath.localeCompare(b.subpath),
   );
+  if (scan.signatures !== undefined) {
+    for (const subpath of Object.keys(scan.signatures)) {
+      if (!bySubpath.has(subpath)) {
+        scan.errors.push({
+          message: `package manifest nudo.contractSignatures[${JSON.stringify(subpath)}] does not match any declared explicit contract entry`,
+          path: manifestPath,
+        });
+      }
+    }
+  }
   return scan;
 }
 

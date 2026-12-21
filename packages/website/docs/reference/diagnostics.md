@@ -137,6 +137,12 @@ Context: [Contracts first](../guides/contract.md#contracts-first-contracts-style
 
 Context: [Contracts first](../guides/contract.md#contracts-first-contracts-style) · [Contract diagnostics](../guides/check.md#contract-diagnostics)
 
+### `nudo:contract-signature` {#nudo-contract-signature}
+
+Package contract Ed25519 signature check failed: a `nudo.contractSignatures[subpath]` declaration is missing while consumer `packageContractTrust.keys` require signed contracts, the key id is not pinned, the signed payload/static closure was tampered with, or `nudo contract --sign` could not sign the declared file. **Error** (fail-closed, before any trusted JS execution). Fix: sign the contract with `nudo contract --sign <file> --key-id <id> --key <private.pem>`, publish the declaration and matching `nudo.contractApiHashes`, and pin the public key in the consumer trust config; or remove the key pin for reviewed unsigned packages.
+
+Context: [Contracts first](../guides/contract.md#contracts-first-contracts-style) · [Contract diagnostics](../guides/check.md#contract-diagnostics)
+
 ### `nudo:contract-load` {#nudo-contract-load}
 
 Sidecar file failed to load (parse / import / resolution error). **Error.** Fix the sidecar, or remove the binding if the contract is gone.

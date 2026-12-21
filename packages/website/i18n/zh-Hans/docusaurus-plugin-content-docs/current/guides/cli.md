@@ -210,6 +210,8 @@ nudo export src/user.js --format standard --json
 
 包治理位于 `nudo contract`：`--api-hash <files...>` 计算确定性 `sha256:<hex>` API hash（`nudo-package-api-v1`），`nudo contract <next> --api-diff <base> [--fail-on-breaking]` 报告保守兼容性（新增兼容；删除/变化即破坏性），`--health [pkgDir]` 校验 manifest 声明、契约加载与 `package.json#nudo.contractApiHashes`（manifest 错误 `nudo:contract-load`，hash 不匹配 `nudo:contract-version-mismatch`）。治理模式默认仅受限运行时；对已审阅的本地契约显式加 `--trusted` 才允许可信侧车 JS 回退。导出级 `.deprecated(reason?)` 标记会传播到 `.d.ts` `@deprecated` JSDoc、契约面行/JSON、包 API hash/display、`nudo:contract-deprecated` 健康检查 info 诊断，以及 `nudo check` 每次解析到已弃用契约的调用点上的不挡门禁 `nudo:contract-deprecated` warning。
 
+受信任包还可通过 `nudo.packageContractTrust: { allow: [...], keys: { "<keyId>": "<public key PEM>" } }` 固定 Ed25519 发布公钥；配置了 `keys` 后，每次加载受信任包契约都要求有匹配的 `nudo.contractSignatures[subpath]`，签名覆盖确定性载荷（包名/版本/子路径/apiHash + 静态相对 `.nudo.js` 闭包的 SHA-256）。缺失签名、未知 key 或篡改都在执行前以 `nudo:contract-signature` fail-closed；非法 keys 配置按空 trust 策略处理。用 `nudo contract --sign <file> --key-id <id> --key <private.pem>` 签署 manifest 声明的文件——只打印 manifest 声明，不修改 `package.json`。签名前先设置/更新 `nudo.contractApiHashes[subpath]`，因为当前声明的 hash 会进入签名载荷。用 `openssl genpkey -algorithm ED25519 -out release.pem` 与 `openssl pkey -in release.pem -pubout` 生成密钥对；私钥留在仓库外。
+
 `guard`、`schema` 与 `standard` 消费与 `dts` 相同的语义入口层；不支持的 entry 产生诊断并 fail-closed（不发布产物，exit `1`）。`--out` 成对落盘每个校验器格式：`<stem>.nudo.guard.js` + 兄弟 `<stem>.nudo.guard.d.ts`（`schema` / `standard` 同构），两文件都带 marker + 生成横幅；stdout 只打印运行时模块。`schema` 引入 `zod`，`guard` 与 `standard` 为零 import ESM。`--include-return off` 省略返回校验器/schema；`--dialect zod` 仅对 `schema` 有效。
 
 语义与退出码：[CLI 参考](../api/cli-reference.md#nudo-export)。

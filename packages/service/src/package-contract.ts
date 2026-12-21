@@ -45,6 +45,11 @@ import {
   PACKAGE_CONTRACT_API_ALGORITHM,
   packageContractApiHash,
 } from "./package-contract-api.ts";
+import {
+  parsePackageContractTrustKeys,
+  verifyPackageContractSignature,
+  type PackageContractKeySet,
+} from "./package-contract-signature.ts";
 
 export const PACKAGE_CONTRACT_MAX_MODULES = 64;
 export const PACKAGE_CONTRACT_MAX_SOURCE_CHARS = 256 * 1024;
@@ -1122,7 +1127,14 @@ class PackageContractInterpreter {
 
 type LoadedContract =
   | { ok: true; path: string; exports: Record<string, unknown>; fingerprint: string; files: FileGlass[] }
-  | { ok: false; path: string; message: string; fingerprint: string; files?: FileGlass[] };
+  | {
+      ok: false;
+      path: string;
+      message: string;
+      fingerprint: string;
+      files?: FileGlass[];
+      code?: string;
+    };
 
 type CacheEntry =
   | { ok: true; exports: Record<string, unknown>; fingerprint: string; files: FileGlass[] }
@@ -1402,16 +1414,36 @@ function outsideNodeModulesDir(startDir: string): string {
   return dir;
 }
 
-function parseTrustList(raw: unknown): string[] {
+type ConsumerTrustPolicy = {
+  allow: string[];
+  keySet?: PackageContractKeySet;
+};
+
+const EMPTY_TRUST_POLICY: ConsumerTrustPolicy = { allow: [] };
+
+function parseConsumerTrustPolicy(raw: unknown): ConsumerTrustPolicy {
   let list: unknown = raw;
+  let keySet: PackageContractKeySet | undefined;
   if (raw && typeof raw === "object" && !Array.isArray(raw)) {
-    list = (raw as Record<string, unknown>).allow;
+    const rec = raw as Record<string, unknown>;
+    list = rec.allow;
+    if (Object.hasOwn(rec, "keys")) {
+      const parsed = parsePackageContractTrustKeys(rec.keys);
+      // Invalid key config fails closed to an empty trust policy (no trusted
+      // package execution and no signature bypass).
+      if (!parsed.ok) return EMPTY_TRUST_POLICY;
+      keySet = parsed.keySet;
+    }
   }
-  if (!Array.isArray(list)) return [];
-  return list.filter((p): p is string => typeof p === "string" && p.trim().length > 0).map((p) => p.trim());
+  if (!Array.isArray(list)) return EMPTY_TRUST_POLICY;
+  const allow = list
+    .filter((p): p is string => typeof p === "string" && p.trim().length > 0)
+    .map((p) => p.trim());
+  if (allow.length === 0) return EMPTY_TRUST_POLICY;
+  return { allow, ...(keySet !== undefined ? { keySet } : {}) };
 }
 
-function consumerTrustAllowlist(fromPath: string, isDir: boolean): string[] {
+function consumerTrustPolicy(fromPath: string, isDir: boolean): ConsumerTrustPolicy {
   let dir = outsideNodeModulesDir(isDir ? resolve(fromPath) : dirname(resolve(fromPath)));
   const root = resolve("/");
   for (;;) {
@@ -1421,25 +1453,29 @@ function consumerTrustAllowlist(fromPath: string, isDir: boolean): string[] {
       raw = readFileSync(pkgPath, "utf-8");
     } catch (e) {
       const code = (e as NodeJS.ErrnoException | undefined)?.code;
-      if (code !== "ENOENT" && code !== "ENOTDIR") return [];
+      if (code !== "ENOENT" && code !== "ENOTDIR") return EMPTY_TRUST_POLICY;
     }
     if (raw !== undefined) {
       let pkg: unknown;
       try {
         pkg = JSON.parse(raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw);
       } catch {
-        return [];
+        return EMPTY_TRUST_POLICY;
       }
-      if (!pkg || typeof pkg !== "object" || Array.isArray(pkg)) return [];
+      if (!pkg || typeof pkg !== "object" || Array.isArray(pkg)) return EMPTY_TRUST_POLICY;
       if (Object.hasOwn(pkg, "nudo")) {
         const nudo = (pkg as Record<string, unknown>).nudo;
-        if (!nudo || typeof nudo !== "object" || Array.isArray(nudo)) return [];
-        return parseTrustList((nudo as Record<string, unknown>).packageContractTrust);
+        if (!nudo || typeof nudo !== "object" || Array.isArray(nudo)) {
+          return EMPTY_TRUST_POLICY;
+        }
+        return parseConsumerTrustPolicy(
+          (nudo as Record<string, unknown>).packageContractTrust,
+        );
       }
     }
-    if (dir === root) return [];
+    if (dir === root) return EMPTY_TRUST_POLICY;
     const parent = dirname(dir);
-    if (parent === dir) return [];
+    if (parent === dir) return EMPTY_TRUST_POLICY;
     dir = parent;
   }
 }
@@ -1471,10 +1507,23 @@ function trustPatternMatches(pkgName: string, pattern: string): boolean {
   return new RegExp(`^${escaped}$`).test(pkgName);
 }
 
-function isTrustedPackage(pkgName: string | undefined, fromPath: string, isDir: boolean): boolean {
-  if (!pkgName) return false;
-  const allow = consumerTrustAllowlist(fromPath, isDir);
-  return allow.some((pattern) => trustPatternMatches(pkgName, pattern));
+type TrustEvaluation = {
+  trusted: boolean;
+  keySet?: PackageContractKeySet;
+};
+
+function evaluateTrust(
+  pkgName: string | undefined,
+  fromPath: string,
+  isDir: boolean,
+): TrustEvaluation {
+  if (!pkgName) return { trusted: false };
+  const policy = consumerTrustPolicy(fromPath, isDir);
+  const trusted = policy.allow.some((pattern) => trustPatternMatches(pkgName, pattern));
+  return {
+    trusted,
+    ...(trusted && policy.keySet !== undefined ? { keySet: policy.keySet } : {}),
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -1535,12 +1584,36 @@ function apiHashForFingerprint(exports: Record<string, unknown>): string {
   }
 }
 
+function verifyContractEntrySignature(
+  scan: ReturnType<typeof scanPackageContractManifest>,
+  pkgRoot: string,
+  pkgName: string | undefined,
+  version: string | undefined,
+  subpath: string,
+  entryPath: string,
+  keySet: PackageContractKeySet,
+): ReturnType<typeof verifyPackageContractSignature> {
+  return verifyPackageContractSignature({
+    pkgDir: pkgRoot,
+    packageName: pkgName ?? "",
+    packageVersion: version ?? "",
+    subpath,
+    entryPath,
+    apiHash: scan.apiHashes?.[subpath] ?? null,
+    signature: scan.signatures?.[subpath],
+    keySet,
+  });
+}
+
 function fingerprintForScan(
   scan: ReturnType<typeof scanPackageContractManifest>,
   trusted = false,
+  keySet?: PackageContractKeySet,
 ): string {
   const h = createHash("sha256");
-  h.update(`${PACKAGE_CONTRACT_API_ALGORITHM}:${trusted ? "trusted" : "restricted"}\0`);
+  h.update(
+    `${PACKAGE_CONTRACT_API_ALGORITHM}:${trusted ? "trusted" : "restricted"}:${keySet?.fingerprint ?? "nokeys"}\0`,
+  );
   try {
     h.update(readFileSync(scan.manifestPath, "utf-8"));
   } catch {
@@ -1555,6 +1628,26 @@ function fingerprintForScan(
     h.update(`expected:${subpath}=${expected}\0`);
   }
   for (const entry of scan.entries) {
+    if (keySet) {
+      const sig = verifyContractEntrySignature(
+        scan,
+        scan.pkgDir,
+        scan.pkgName,
+        scan.version,
+        entry.subpath,
+        entry.path,
+        keySet,
+      );
+      if (!sig.ok) {
+        h.update(
+          `${entry.subpath}=${entry.source}:signature-error:${sig.fingerprint}\0`,
+        );
+        continue;
+      }
+      h.update(
+        `${entry.subpath}=${entry.source}:signature:${sig.keyId}:${sig.fingerprint}\0`,
+      );
+    }
     const loaded = loadContractRuntime(entry.path, scan.pkgDir, trusted);
     if (loaded.ok) {
       h.update(
@@ -1577,10 +1670,11 @@ function verifyContractApiHash(
   subpath: string,
   loaded: Extract<LoadedContract, { ok: true }>,
   trusted: boolean,
+  keySet?: PackageContractKeySet,
 ): { ok: true } | { ok: false; code: string; message: string; fingerprint: string } {
   const expected = scan.apiHashes?.[subpath];
   if (expected === undefined) return { ok: true };
-  const scanFp = fingerprintForScan(scan, trusted);
+  const scanFp = fingerprintForScan(scan, trusted, keySet);
   const fpWithLoaded = hashText(`${scanFp}|${loaded.fingerprint}`);
   let actual: string;
   try {
@@ -1710,13 +1804,15 @@ export function resolvePackageContractForFile(
   const pkgRoot = findNearestPackageRoot(fromFile);
   if (!pkgRoot) return { kind: "none" };
   const scan = scanPackageRoot(pkgRoot);
-  const trusted = isTrustedPackage(
+  const trust = evaluateTrust(
     packageNameFromRoot(pkgRoot) ?? scan.pkgName,
     fromFile,
     false,
   );
+  const trusted = trust.trusted;
+  const keySet = trust.keySet;
   if (scan.errors.length > 0) {
-    const fp = fingerprintForScan(scan, trusted);
+    const fp = fingerprintForScan(scan, trusted, keySet);
     return packageContractError(scan, fp);
   }
   const fromAbs = resolve(fromFile);
@@ -1728,7 +1824,7 @@ export function resolvePackageContractForFile(
       kind: "error",
       message: pattern.error,
       path: join(pkgRoot, "package.json"),
-      fingerprint: fingerprintForScan(scan, trusted),
+      fingerprint: fingerprintForScan(scan, trusted, keySet),
     };
   }
   if (pattern && !scanEntries.some((e) => resolve(e.path) === resolve(pattern.path))) {
@@ -1742,8 +1838,31 @@ export function resolvePackageContractForFile(
       })
     : [];
 
-  const loadEntry = (entry: { path: string }) => loadContractRuntime(entry.path, pkgRoot, trusted);
+  const loadEntry = (entry: { subpath: string; path: string }): LoadedContract => {
+    if (keySet) {
+      const sig = verifyContractEntrySignature(
+        scan,
+        pkgRoot,
+        pkgName ?? packageNameFromRoot(pkgRoot),
+        scan.version,
+        entry.subpath,
+        entry.path,
+        keySet,
+      );
+      if (!sig.ok) {
+        return {
+          ok: false,
+          path: entry.path,
+          message: sig.message,
+          fingerprint: sig.fingerprint,
+          code: DIAG.contractSignature,
+        };
+      }
+    }
+    return loadContractRuntime(entry.path, pkgRoot, trusted);
+  };
   let chosen: { subpath: string; path: string; source: string } | undefined;
+  let signatureFailure: Extract<LoadedContract, { ok: false }> | undefined;
   if (pattern) {
     const matchedPattern = scanEntries.find((e) => resolve(e.path) === resolve(pattern.path));
     if (matchedPattern) chosen = matchedPattern;
@@ -1755,15 +1874,30 @@ export function resolvePackageContractForFile(
     // and disambiguate by export binding, else fail closed.
     const bound = matches.filter((entry) => {
       const loaded = loadEntry(entry);
-      return loaded.ok && Object.hasOwn(loaded.exports, fnName);
+      if (!loaded.ok) {
+        if (loaded.code === DIAG.contractSignature && signatureFailure === undefined) {
+          signatureFailure = loaded;
+        }
+        return false;
+      }
+      return Object.hasOwn(loaded.exports, fnName);
     });
     if (bound.length === 1) chosen = bound[0]!;
-    else {
+    else if (signatureFailure !== undefined) {
+      const scanFp = fingerprintForScan(scan, trusted, keySet);
+      return {
+        kind: "error",
+        code: DIAG.contractSignature,
+        message: signatureFailure.message,
+        path: signatureFailure.path,
+        fingerprint: hashText(`${scanFp}|sig-error:${signatureFailure.fingerprint}`),
+      };
+    } else {
       return {
         kind: "error",
         message: `package contract for ${JSON.stringify(pkgName)} subpath is ambiguous for '${fnName}' (multiple public entries resolve to ${fromAbs})`,
         path: scan.manifestPath,
-        fingerprint: fingerprintForScan(scan, trusted),
+        fingerprint: fingerprintForScan(scan, trusted, keySet),
       };
     }
   } else {
@@ -1772,33 +1906,52 @@ export function resolvePackageContractForFile(
     const bound: Array<(typeof scanEntries)[number]> = [];
     for (const entry of scanEntries) {
       const loaded = loadEntry(entry);
-      if (loaded.ok && Object.hasOwn(loaded.exports, fnName)) bound.push(entry);
+      if (!loaded.ok) {
+        if (loaded.code === DIAG.contractSignature && signatureFailure === undefined) {
+          signatureFailure = loaded;
+        }
+        continue;
+      }
+      if (Object.hasOwn(loaded.exports, fnName)) bound.push(entry);
     }
     if (bound.length === 1) chosen = bound[0]!;
     else if (bound.length === 0 && scanEntries.length === 1) chosen = scanEntries[0]!;
-    else if (bound.length > 1) {
+    else if (bound.length === 0 && signatureFailure !== undefined) {
+      const scanFp = fingerprintForScan(scan, trusted, keySet);
+      return {
+        kind: "error",
+        code: DIAG.contractSignature,
+        message: signatureFailure.message,
+        path: signatureFailure.path,
+        fingerprint: hashText(`${scanFp}|sig-error:${signatureFailure.fingerprint}`),
+      };
+    } else if (bound.length > 1) {
       return {
         kind: "error",
         message: `package contract for ${JSON.stringify(pkgName)} is ambiguous for '${fnName}': multiple declared subpaths export it`,
         path: scan.manifestPath,
-        fingerprint: fingerprintForScan(scan, trusted),
+        fingerprint: fingerprintForScan(scan, trusted, keySet),
       };
     }
   }
   if (!chosen) return { kind: "none" };
   const loaded = loadEntry(chosen);
+  const scanFp = fingerprintForScan(scan, trusted, keySet);
   const fp = loaded.ok
-    ? hashText(`${fingerprintForScan(scan, trusted)}|${loaded.fingerprint}`)
-    : fingerprintForScan(scan, trusted);
+    ? hashText(`${scanFp}|${loaded.fingerprint}`)
+    : loaded.code === DIAG.contractSignature
+      ? hashText(`${scanFp}|sig-error:${loaded.fingerprint}`)
+      : scanFp;
   if (!loaded.ok) {
     return {
       kind: "error",
+      ...(loaded.code !== undefined ? { code: loaded.code } : {}),
       message: `package contract '${chosen.path}' failed to load: ${loaded.message}`,
       path: chosen.path,
       fingerprint: fp,
     };
   }
-  const hashCheck = verifyContractApiHash(scan, chosen.subpath, loaded, trusted);
+  const hashCheck = verifyContractApiHash(scan, chosen.subpath, loaded, trusted, keySet);
   if (!hashCheck.ok) {
     return {
       kind: "error",
@@ -1822,12 +1975,14 @@ function packageContractFingerprintForFile(fromFile: string): string | undefined
   const pkgRoot = findNearestPackageRoot(fromFile);
   if (!pkgRoot) return undefined;
   const scan = scanPackageRoot(pkgRoot);
-  const trusted = isTrustedPackage(
+  const trust = evaluateTrust(
     packageNameFromRoot(pkgRoot) ?? scan.pkgName,
     fromFile,
     false,
   );
-  if (scan.errors.length > 0 || scan.entries.length > 0) return fingerprintForScan(scan, trusted);
+  if (scan.errors.length > 0 || scan.entries.length > 0) {
+    return fingerprintForScan(scan, trust.trusted, trust.keySet);
+  }
   return undefined;
 }
 
@@ -1839,24 +1994,47 @@ function packageContractFingerprintForSpec(
     return undefined;
   }
   const fromDir = fromFile ? dirname(resolve(fromFile)) : process.cwd();
-  const trusted = fromFile
-    ? isTrustedPackage(packageNameFromSpec(spec), fromFile, false)
-    : isTrustedPackage(packageNameFromSpec(spec), process.cwd(), true);
+  const trust = fromFile
+    ? evaluateTrust(packageNameFromSpec(spec), fromFile, false)
+    : evaluateTrust(packageNameFromSpec(spec), process.cwd(), true);
+  const trusted = trust.trusted;
+  const keySet = trust.keySet;
+  const keyFp = keySet?.fingerprint ?? "nokeys";
   const detailed = resolveNpmNudoDetailed(spec, fromDir);
   if (detailed.error) {
     return hashText(
-      `spec-error:${trusted ? "trusted" : "restricted"}:${detailed.error.path ?? ""}|${detailed.error.message}`,
+      `spec-error:${trusted ? "trusted" : "restricted"}:${keyFp}:${detailed.error.path ?? ""}|${detailed.error.message}`,
     );
   }
   if (!detailed.pkgDir) return undefined;
   const scan = scanPackageRoot(detailed.pkgDir);
   if (detailed.path) {
+    if (keySet) {
+      const sig = verifyContractEntrySignature(
+        scan,
+        detailed.pkgDir,
+        scan.pkgName ?? packageNameFromSpec(spec),
+        scan.version,
+        detailed.subpath,
+        detailed.path,
+        keySet,
+      );
+      if (!sig.ok) {
+        return hashText(
+          `${fingerprintForScan(scan, trusted, keySet)}|sig-error:${sig.fingerprint}`,
+        );
+      }
+    }
     const loaded = loadContractRuntime(detailed.path, detailed.pkgDir, trusted);
     if (loaded.ok || scan.errors.length > 0 || scan.entries.length > 0) {
-      return hashText(`${fingerprintForScan(scan, trusted)}|${loaded.fingerprint}`);
+      return hashText(
+        `${fingerprintForScan(scan, trusted, keySet)}|${loaded.fingerprint}`,
+      );
     }
   }
-  if (scan.errors.length > 0 || scan.entries.length > 0) return fingerprintForScan(scan, trusted);
+  if (scan.errors.length > 0 || scan.entries.length > 0) {
+    return fingerprintForScan(scan, trusted, keySet);
+  }
   return undefined;
 }
 
@@ -1887,29 +2065,62 @@ export function resolvePackageContractForSpec(
   mode?: NpmLoadMode,
 ): PackageContractSpecResult {
   const detailed = resolveNpmNudoDetailed(spec, fromDir, mode);
-  const trusted = isTrustedPackage(packageNameFromSpec(spec), fromDir, true);
+  const trust = evaluateTrust(packageNameFromSpec(spec), fromDir, true);
+  const trusted = trust.trusted;
+  const keySet = trust.keySet;
+  const keyFp = keySet?.fingerprint ?? "nokeys";
   if (detailed.error) {
     return {
       kind: "error",
       message: detailed.error.message,
       ...(detailed.error.path ? { path: detailed.error.path } : {}),
       fingerprint: hashText(
-        `${trusted ? "trusted" : "restricted"}:${detailed.error.path ?? ""}\0${detailed.error.message}`,
+        `${trusted ? "trusted" : "restricted"}:${keyFp}:${detailed.error.path ?? ""}\0${detailed.error.message}`,
       ),
     };
   }
   if (!detailed.path || !detailed.pkgDir) return { kind: "none" };
+  const scan = scanPackageRoot(detailed.pkgDir);
+  if (keySet) {
+    const sig = verifyContractEntrySignature(
+      scan,
+      detailed.pkgDir,
+      scan.pkgName ?? packageNameFromSpec(spec),
+      scan.version,
+      detailed.subpath,
+      detailed.path,
+      keySet,
+    );
+    if (!sig.ok) {
+      return {
+        kind: "error",
+        code: DIAG.contractSignature,
+        message: sig.message,
+        path: detailed.path,
+        fingerprint: hashText(
+          `${fingerprintForScan(scan, trusted, keySet)}|sig-error:${sig.fingerprint}`,
+        ),
+      };
+    }
+  }
   const loaded = loadContractRuntime(detailed.path, detailed.pkgDir, trusted);
   if (!loaded.ok) {
     return {
       kind: "error",
       message: `package contract '${detailed.path}' failed to load: ${loaded.message}`,
       path: detailed.path,
-      fingerprint: loaded.fingerprint,
+      fingerprint: hashText(
+        `${fingerprintForScan(scan, trusted, keySet)}|${loaded.fingerprint}`,
+      ),
     };
   }
-  const scan = scanPackageRoot(detailed.pkgDir);
-  const hashCheck = verifyContractApiHash(scan, detailed.subpath, loaded, trusted);
+  const hashCheck = verifyContractApiHash(
+    scan,
+    detailed.subpath,
+    loaded,
+    trusted,
+    keySet,
+  );
   if (!hashCheck.ok) {
     return {
       kind: "error",
@@ -1919,7 +2130,7 @@ export function resolvePackageContractForSpec(
       fingerprint: hashCheck.fingerprint,
     };
   }
-  const manifestFp = fingerprintForScan(scan, trusted);
+  const manifestFp = fingerprintForScan(scan, trusted, keySet);
   return {
     kind: "found",
     path: detailed.path,

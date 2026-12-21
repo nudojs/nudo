@@ -28,6 +28,76 @@ export class PackageContractApiError extends Error {
   }
 }
 
+export const PACKAGE_CONTRACT_SIGNATURE_ALGORITHM = "ed25519";
+
+export type PackageContractSignature = {
+  readonly algorithm: typeof PACKAGE_CONTRACT_SIGNATURE_ALGORITHM;
+  readonly keyId: string;
+  /** Canonical base64url Ed25519 signature (64 raw bytes / 86 chars). */
+  readonly signature: string;
+};
+
+const SIGNATURE_KEYS = new Set(["algorithm", "keyId", "signature"]);
+const SIGNATURE_KEY_ID_MAX_CHARS = 128;
+
+/**
+ * Validate a manifest `nudo.contractSignatures[subpath]` declaration. Shape
+ * errors fail closed (manifest scan error / `nudo:contract-load`); cryptographic
+ * verification happens later against consumer-trusted keys.
+ */
+export function parsePackageContractSignature(
+  value: unknown,
+): { ok: true; signature: PackageContractSignature } | { ok: false; reason: string } {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    return { ok: false, reason: "signature declaration must be an object" };
+  }
+  const rec = value as Record<string, unknown>;
+  const unknown = Object.keys(rec).filter((k) => !SIGNATURE_KEYS.has(k));
+  if (unknown.length > 0) {
+    return {
+      ok: false,
+      reason: `unknown key(s) ${unknown.map((k) => JSON.stringify(k)).join(", ")}; allowed keys are algorithm, keyId, signature`,
+    };
+  }
+  if (rec.algorithm !== PACKAGE_CONTRACT_SIGNATURE_ALGORITHM) {
+    return {
+      ok: false,
+      reason: `algorithm must be ${JSON.stringify(PACKAGE_CONTRACT_SIGNATURE_ALGORITHM)}`,
+    };
+  }
+  if (typeof rec.keyId !== "string" || rec.keyId.trim().length === 0) {
+    return { ok: false, reason: "keyId must be a non-empty string" };
+  }
+  const keyId = rec.keyId.trim();
+  if (keyId.length > SIGNATURE_KEY_ID_MAX_CHARS) {
+    return {
+      ok: false,
+      reason: `keyId exceeds ${SIGNATURE_KEY_ID_MAX_CHARS} characters`,
+    };
+  }
+  if (typeof rec.signature !== "string") {
+    return { ok: false, reason: "signature must be a base64url string" };
+  }
+  if (!/^[A-Za-z0-9_-]+$/.test(rec.signature)) {
+    return { ok: false, reason: "signature must be unpadded base64url" };
+  }
+  const bytes = Buffer.from(rec.signature, "base64url");
+  if (bytes.length !== 64 || bytes.toString("base64url") !== rec.signature) {
+    return {
+      ok: false,
+      reason: "signature must be a canonical 64-byte Ed25519 base64url value",
+    };
+  }
+  return {
+    ok: true,
+    signature: {
+      algorithm: PACKAGE_CONTRACT_SIGNATURE_ALGORITHM,
+      keyId,
+      signature: rec.signature,
+    },
+  };
+}
+
 export type PackageContractEscapeMarker = {
   readonly kind: "skip" | "opaque";
   readonly returns?: NudoConstraint;

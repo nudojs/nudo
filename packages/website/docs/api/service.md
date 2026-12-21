@@ -686,6 +686,7 @@ Includes the `@nudojs/service` (`src/index.ts`) face and public emit faces re-ex
 | <a id="contractsurface"></a>`contractSurface` | fn | 单文件 contract 表面：analyzer 推断结果给出函数清单与 implicit 展示， effectiveContract 给出契约命中（手写 &gt; 生成段）。 | `contractSurface( filePath: string, opts: ContractSurfaceOpts = {}, ): Promise<ContractSurfaceEntry[]>` |
 | <a id="contractsurfaceentry"></a>`ContractSurfaceEntry` | type | — | `ContractSurfaceEntry = { fn: string; identity?: string; kind: "export" \| "local"; source: "handwritten" \| "generated" \| "implicit"; param...` |
 | <a id="contractsurfaceopts"></a>`ContractSurfaceOpts` | type | — | `ContractSurfaceOpts = { autoBind?: boolean; loadModule?: LoadModule; records?: CallRecord[]; source?: string; diagnostics?: ContractFaceD...` |
+| <a id="createpackagecontractsigningpayload"></a>`createPackageContractSigningPayload` | fn | Deterministic signing payload for one package contract subpath. | `createPackageContractSigningPayload( args: PackageContractPayloadArgs, ): PackageContractSigningPayload` |
 | <a id="currentbforkbudgetlimit"></a>`currentBForkBudgetLimit` | fn | 当前生效 fork 上限（调试/测试；与 core getEvalForkBudgetLimit 同源） | `currentBForkBudgetLimit(): number` |
 | <a id="declaredparam"></a>`DeclaredParam` | type | — | `DeclaredParam = { name: string; hasDefault: boolean; isRest: boolean; isPattern: boolean; patternKind?: "object" \| "array"; bound: string...` |
 | <a id="declaredparams"></a>`declaredParams` | fn | 声明形参表（fn.formals 优先；paramNames 兜底——旧缓存 / 合成函数无 formals） | `declaredParams(fn: FunctionAnalysis): DeclaredParam[]` |
@@ -788,6 +789,7 @@ Includes the `@nudojs/service` (`src/index.ts`) face and public emit faces re-ex
 | <a id="functionanalysis"></a>`FunctionAnalysis` | type | — | `FunctionAnalysis = { name: string; loc: SourceLocation; paramNames: string[]; formals?: FormalParam[]; declaredReturnType?: string; decla...` |
 | <a id="generatedts"></a>`generateDts` | fn | — | `generateDts(result: AnalysisResult): string` |
 | <a id="generatefunctiondtslines"></a>`generateFunctionDtsLines` | fn | — | `generateFunctionDtsLines( fn: FunctionAnalysis, contract?: DtsContractFace, ): string[]` |
+| <a id="generatepackagecontractkeypair"></a>`generatePackageContractKeyPair` | fn | Generate an Ed25519 keypair as SPKI public PEM / PKCS8 private PEM. | `generatePackageContractKeyPair()` |
 | <a id="getabsmodulecachesize"></a>`getAbsModuleCacheSize` | fn | 测试/诊断：当前条目数（≤ ABS_MODULE_CACHE_MAX） | `getAbsModuleCacheSize(): number` |
 | <a id="getanalysisfilecachesize"></a>`getAnalysisFileCacheSize` | fn | — | `getAnalysisFileCacheSize(): number` |
 | <a id="getanalysismemorybudget"></a>`getAnalysisMemoryBudget` | fn | — | `getAnalysisMemoryBudget(): number \| undefined` |
@@ -864,6 +866,9 @@ Includes the `@nudojs/service` (`src/index.ts`) face and public emit faces re-ex
 | <a id="optionalslotprototypecollision"></a>`optionalSlotPrototypeCollision` | fn | Optional object slot whose key collides with `Object.prototype` needs a `Function` union (TS treats the inherited member as present). | `optionalSlotPrototypeCollision( optional: boolean, key: string, typeKind: string, ): boolean` |
 | <a id="optionalslotvalueabs"></a>`optionalSlotValueAbs` | fn | Runtime domain of an optional param / object slot: absent is handled by the caller's optionality flag, while an explicit `undefined` value is admitted (TS optional-property / optional-param semantics). | `optionalSlotValueAbs(a: Abs): Abs` |
 | <a id="package_contract_api_algorithm"></a>`PACKAGE_CONTRACT_API_ALGORITHM` | const | — | `const PACKAGE_CONTRACT_API_ALGORITHM` |
+| <a id="package_contract_signature_algorithm"></a>`PACKAGE_CONTRACT_SIGNATURE_ALGORITHM` | const | — | `const PACKAGE_CONTRACT_SIGNATURE_ALGORITHM` |
+| <a id="package_contract_signature_kind"></a>`PACKAGE_CONTRACT_SIGNATURE_KIND` | const | — | `const PACKAGE_CONTRACT_SIGNATURE_KIND` |
+| <a id="package_contract_signature_payload_version"></a>`PACKAGE_CONTRACT_SIGNATURE_PAYLOAD_VERSION` | const | — | `const PACKAGE_CONTRACT_SIGNATURE_PAYLOAD_VERSION` |
 | <a id="packagecontractapichange"></a>`PackageContractApiChange` | type | — | `PackageContractApiChange = { readonly exportName: string; readonly kind: PackageContractApiChangeKind; readonly compatibility: PackageCon...` |
 | <a id="packagecontractapichangekind"></a>`PackageContractApiChangeKind` | type | — | `PackageContractApiChangeKind = "added" \| "removed" \| "changed"` |
 | <a id="packagecontractapicompatibility"></a>`PackageContractApiCompatibility` | type | — | `PackageContractApiCompatibility = "compatible" \| "breaking"` |
@@ -883,8 +888,18 @@ Includes the `@nudojs/service` (`src/index.ts`) face and public emit faces re-ex
 | <a id="packagecontracthealthentry"></a>`PackageContractHealthEntry` | type | — | `PackageContractHealthEntry = { readonly subpath: string; readonly source: string; readonly path: string; readonly ok: boolean; readonly f...` |
 | <a id="packagecontracthealthreport"></a>`PackageContractHealthReport` | type | — | `PackageContractHealthReport = { readonly ok: boolean; readonly pkgDir: string; readonly manifestPath: string; readonly pkgName?: string; ...` |
 | <a id="packagecontracthealthseverity"></a>`PackageContractHealthSeverity` | type | — | `PackageContractHealthSeverity = "error" \| "warning" \| "info"` |
+| <a id="packagecontractkeyset"></a>`PackageContractKeySet` | type | — | `PackageContractKeySet = { readonly keys: ReadonlyMap<string, KeyObject>; readonly fingerprint: string; }` |
+| <a id="packagecontractpayloadargs"></a>`PackageContractPayloadArgs` | type | — | `PackageContractPayloadArgs = { pkgDir: string; packageName: string; packageVersion: string; subpath: string; entryPath: string; apiHash?:...` |
 | <a id="packagecontractprojectionload"></a>`PackageContractProjectionLoad` | type | — | `PackageContractProjectionLoad = \| { kind: "found"; path: string; pkgRoot: string; exports: Record<string, unknown>; fingerprint: string; ...` |
+| <a id="packagecontractsignargs"></a>`PackageContractSignArgs` | type | — | `PackageContractSignArgs = PackageContractPayloadArgs & { keyId: string; privateKey: string \| KeyObject; }` |
+| <a id="packagecontractsignature"></a>`PackageContractSignature` | type | — | `PackageContractSignature = { readonly algorithm: typeof PACKAGE_CONTRACT_SIGNATURE_ALGORITHM; readonly keyId: string; readonly signature:...` |
+| <a id="packagecontractsigningfile"></a>`PackageContractSigningFile` | type | — | `PackageContractSigningFile = { readonly path: string; readonly sha256: string; }` |
+| <a id="packagecontractsigningpayload"></a>`PackageContractSigningPayload` | type | — | `PackageContractSigningPayload = { readonly v: typeof PACKAGE_CONTRACT_SIGNATURE_PAYLOAD_VERSION; readonly kind: typeof PACKAGE_CONTRACT_S...` |
+| <a id="packagecontractsigningpayloadtext"></a>`packageContractSigningPayloadText` | fn | Canonical UTF-8 text signed/verified by Ed25519. | `packageContractSigningPayloadText( payload: PackageContractSigningPayload, ): string` |
+| <a id="packagecontractsignresult"></a>`PackageContractSignResult` | type | — | `PackageContractSignResult = { readonly signature: PackageContractSignature; readonly payload: PackageContractSigningPayload; readonly pay...` |
 | <a id="packagecontractspecresult"></a>`PackageContractSpecResult` | type | — | `PackageContractSpecResult = \| { kind: "none" } \| { kind: "found"; path: string; pkgRoot: string; exports: Record<string, unknown>; finger...` |
+| <a id="packagecontractverifyargs"></a>`PackageContractVerifyArgs` | type | — | `PackageContractVerifyArgs = { pkgDir: string; packageName: string; packageVersion: string; subpath: string; entryPath: string; apiHash?: ...` |
+| <a id="packagecontractverifyresult"></a>`PackageContractVerifyResult` | type | — | `PackageContractVerifyResult = \| { readonly ok: true; readonly keyId: string; readonly fingerprint: string } \| { readonly ok: false; reado...` |
 | <a id="paramcontractevidence"></a>`ParamContractEvidence` | type | 参数契约证据（quickfix 侧车发射面）： - array：参数被当数组方法接收者调用（`items.reduce(…)`）；element 为 回调元素位合成的元素契约（无证据 → array(any())） - shape：参数被成员读取（既有 body-read 字段面） - scalar：参数本体直接用法（`1 + tax` → number()）——多参函数只收窄 一个参数仍消不掉 L2（残余 may-throw 来自其余未约束位） 优先级：array &gt; shape &gt; scalar（数组方法读是最强形态证据）。 | `ParamContractEvidence = \| { kind: "array"; element?: ParamContractEvidence } \| { kind: "shape"; fields: BodyReadField[] } \| { kind: "scal...` |
 | <a id="paramcontracts"></a>`ParamContracts` | type | fnName → paramName → 契约证据（参数按声明序插入） | `ParamContracts = Map<string, Map<string, ParamContractEvidence>>` |
 | <a id="paramdefaulttype"></a>`paramDefaultType` | fn | 形参**默认值**的类型证据（`f(x = 1)` ⇒ `number`）。 | `paramDefaultType( fn: FunctionAnalysis, index: number, isRest: boolean, surface: DtsModuleSurface \| undefined, ): string \| undefined` |
@@ -892,6 +907,8 @@ Includes the `@nudojs/service` (`src/index.ts`) face and public emit faces re-ex
 | <a id="parseignorethrows"></a>`parseIgnoreThrows` | fn | `--ignore-throws` / `package.json#nudo.check.ignoreThrows` 解析的 **单一实现**（CLI / LSP / vite-plugin 三面共享）。 | `parseIgnoreThrows(raw?: unknown): string[] \| undefined` |
 | <a id="parsepackagecontractdeprecation"></a>`parsePackageContractDeprecation` | fn | Validate an export-root deprecation metadata object (`NudoConstraint.deprecation` from `.deprecated(reason?)`). | `parsePackageContractDeprecation( value: unknown, )` |
 | <a id="parsepackagecontractescapemarker"></a>`parsePackageContractEscapeMarker` | fn | Validate an independent escape-marker export (`{ skip: true }` / `{ opaque: true, returns: <constraint> }`). | `parsePackageContractEscapeMarker( value: unknown, )` |
+| <a id="parsepackagecontractsignature"></a>`parsePackageContractSignature` | fn | Validate a manifest `nudo.contractSignatures[subpath]` declaration. | `parsePackageContractSignature( value: unknown, )` |
+| <a id="parsepackagecontracttrustkeys"></a>`parsePackageContractTrustKeys` | fn | Parse consumer `nudo.packageContractTrust.keys`: non-empty map of key id → Ed25519 public key PEM. | `parsePackageContractTrustKeys( raw: unknown, )` |
 | <a id="pathenvpreloadfingerprint"></a>`pathEnvPreloadFingerprint` | fn | **预载状态**指纹（已驻留的 path env 文件：路径 + mtimeMs）。 | `pathEnvPreloadFingerprint(): string` |
 | <a id="patherror"></a>`PathError` | type | 路径错误（--json 信封的 pathErrors 面；非 JSON 面走 usage error）。 | `PathError = { path: string; code: PathErrorCode; message: string; suggestion: string; }` |
 | <a id="patherrorcode"></a>`PathErrorCode` | type | 路径错误码（与 CLI 的 `PathError` 码集一致）。 | `PathErrorCode = \| typeof DIAG.pathNotFound \| typeof DIAG.pathEmptyDir \| typeof DIAG.pathNotTarget \| typeof DIAG.pathMissingCallsite \| typ...` |
@@ -940,6 +957,7 @@ Includes the `@nudojs/service` (`src/index.ts`) face and public emit faces re-ex
 | <a id="shouldanalyzefile"></a>`shouldAnalyzeFile` | fn | 是否应对该文件跑分析（自动路径，如 LSP validate）。 | `shouldAnalyzeFile( filePath: string, source: string \| undefined, config?: AnalysisConfig, ): boolean` |
 | <a id="shouldseeddtscontractreturn"></a>`shouldSeedDtsContractReturn` | fn | dts 面 seed fallback 条件：已复核契约返回面不可用（无返回契约或实现违约）、 契约有参数面、且不是 rest 形参（BUG-102：固定种子无法表达实参收集）。 | `shouldSeedDtsContractReturn( fn: Pick<FunctionAnalysis, "paramNames">, contractParams: readonly ParamFace[], contractReturn: Abs \| undefined, ): boolean` |
 | <a id="sidecardraftpath"></a>`sidecarDraftPath` | fn | `lib.js\|ts` → `lib.nudo.draft.js\|ts`（不进 ambient sidecar 表） | `sidecarDraftPath(filePath: string): string` |
+| <a id="signpackagecontract"></a>`signPackageContract` | fn | Sign the deterministic payload for one contract entry with an Ed25519 key. | `signPackageContract(args: PackageContractSignArgs): PackageContractSignResult` |
 | <a id="sourcehasnudodirectives"></a>`sourceHasNudoDirectives` | fn | — | `hasNudoDirectives(source: string): boolean` |
 | <a id="sourcelocation"></a>`SourceLocation` | type | — | `SourceLocation = { start: { line: number; column: number }; end: { line: number; column: number }; }` |
 | <a id="stablepathkey"></a>`stablePathKey` | const | — | — |
@@ -968,6 +986,7 @@ Includes the `@nudojs/service` (`src/index.ts`) face and public emit faces re-ex
 | <a id="unifieddiff"></a>`unifiedDiff` | fn | — | `unifiedDiff(a: string, b: string, path: string): string` |
 | <a id="unifyhofwithcontract"></a>`unifyHofWithContract` | fn | ABS-11：契约 × HOF 关系合取（dts 投影层，guard 入口语义共用）。 | `unifyHofWithContract( pattern: Abs, concrete: Abs, out: Map<string, Abs>, ): void` |
 | <a id="usage_error_code"></a>`USAGE_ERROR_CODE` | const | — | `const USAGE_ERROR_CODE` |
+| <a id="verifypackagecontractsignature"></a>`verifyPackageContractSignature` | fn | Verify the signed payload for one contract entry against consumer trust keys. | `verifyPackageContractSignature( args: PackageContractVerifyArgs, ): PackageContractVerifyResult` |
 | <a id="widenforsite"></a>`widenForSite` | fn | — | `widenForSite( abs: Abs, site: WidenSite, opts: WidenSiteOptions = {}, ): Abs` |
 | <a id="widensite"></a>`WidenSite` | type | — | `WidenSite = \| "observation" \| "param" \| "contractParam" \| "return" \| "contractReturn" \| "element" \| "module" \| "hofParam" \| "hofReturn" \|...` |
 | <a id="widensiteoptions"></a>`WidenSiteOptions` | type | — | `WidenSiteOptions = { readonly deep?: boolean; readonly budget?: ProjectionBudget; readonly keepDeclared?: boolean; readonly declaredCtx?:...` |

@@ -137,6 +137,12 @@ Context: [契约优先](../guides/contract.md#契约优先契约层风格) · [�
 
 Context: [契约优先](../guides/contract.md#契约优先契约层风格) · [契约诊断](../guides/check.md#契约诊断)
 
+### `nudo:contract-signature` {#nudo-contract-signature}
+
+包契约 Ed25519 签名校验失败：消费者 `packageContractTrust.keys` 要求签名时缺少 `nudo.contractSignatures[subpath]` 声明、key id 未被信任、签名载荷/静态闭包被篡改，或 `nudo contract --sign` 无法签署声明的文件。**Error**（fail-closed，发生在任何可信 JS 执行之前）。修复：用 `nudo contract --sign <file> --key-id <id> --key <private.pem>` 签名契约，发布声明与匹配的 `nudo.contractApiHashes`，并在消费者 trust 配置中固定公钥；或对已审阅的未签名包移除 key pin。
+
+Context: [契约优先](../guides/contract.md#契约优先契约层风格) · [契约诊断](../guides/check.md#契约诊断)
+
 ### `nudo:contract-load` {#nudo-contract-load}
 
 侧车文件加载失败（解析 / import / 解析路径错误）。**Error。** 修侧车；若契约已废弃则删除绑定。
