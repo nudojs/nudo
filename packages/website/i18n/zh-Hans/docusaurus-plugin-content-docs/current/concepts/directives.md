@@ -375,7 +375,7 @@ import { fn, string } from "@nudojs/core";
 export const nested = fn({ "card.grade": string() }, string());
 ```
 
-- `node_modules/` 下的侧车不会被本地 auto-binding 自动加载。依赖包契约只能通过显式包契约 manifest（`nudo.contracts` / `exports.nudo`）和受限运行时解析（协议见 `docs/design/package-contract-protocol.md`）。
+- `node_modules/` 下的侧车不会被本地 auto-binding 自动加载。依赖包契约只能通过显式包契约 manifest（`nudo.contracts` / `exports.nudo`）和默认受限运行时解析；消费者可用 `package.json#nudo.packageContractTrust` 显式允许指定包走可信宿主 JS（协议见 `docs/design/package-contract-protocol.md`）。
 - 源码注解与侧车对同参的约束**合取**；矛盾合取（如 `x > 0` ∧ `x < 0`）报 `nudo:contract-conflict`。
 - 合并序：手写（源码注解 ∪ 侧车绑定）> 生成段 > 隐式推导。`nudo contract` 按层标注（`[handwritten]` / `[generated]` / `[implicit]`）。
 

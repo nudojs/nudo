@@ -279,7 +279,7 @@ const sidecarInjects: Record<string, unknown> = {
 };
 
 function isSidecarSpec(spec: string): boolean {
-  return spec.endsWith(".nudo.js") || spec.endsWith(".nudo.ts");
+  return spec.endsWith(".nudo.js") || spec.endsWith(".nudo.mjs") || spec.endsWith(".nudo.ts");
 }
 
 /** import 绑定：named（含 alias）/ namespace / default（侧车无默认导出概念） */
@@ -878,13 +878,16 @@ function execSidecar(
       // 裸包名 / @nudojs/core：注入
       for (const n of imp.names) {
         if (n.ns) {
-          // namespace import 绑成整个 inject 表会静默把 fs/path 等本地名
-          // 变成构建器袋——显式诊断，不再静默错绑
-          diags.push({
-            code: DIAG.contractLoad,
-            message: `sidecar namespace import '${n.local}' from '${imp.spec}' is not supported (import named builders only)`,
-            file: fromFile,
-          });
+          // `@nudojs/core` 的 namespace 就是纯构建器表，允许（包契约信任模式
+          // 与受限运行时都支持）；其它裸包名的 namespace 仍 heap 到同一
+          // 注入袋会误导（fs/path 变构建器），显式诊断不静默错绑。
+          if (imp.spec !== "@nudojs/core") {
+            diags.push({
+              code: DIAG.contractLoad,
+              message: `sidecar namespace import '${n.local}' from '${imp.spec}' is not supported (import named builders only)`,
+              file: fromFile,
+            });
+          }
           prologue.push(`var ${n.local} = __nudoInjects;`);
           explicitlyBound.add(n.local);
           importBound.set(n.local, imp.spec);
@@ -940,7 +943,7 @@ function execSidecar(
       continue;
     }
     const canonical = resolveDepPath(fromFile, imp.spec);
-    if (isNodeModulesPath(canonical)) {
+    if (isNodeModulesPath(canonical) && opts?.allowNodeModulesImports !== true) {
       diags.push({
         code: DIAG.contractLoad,
         message: `sidecar import '${imp.spec}' resolves into node_modules (${canonical}); ambient sidecar loading never crosses node_modules`,
@@ -978,7 +981,11 @@ function execSidecar(
     try {
       depOut = execSidecar(
         depSrc,
-        { loadModule: load, fromFile: canonical },
+        {
+          loadModule: load,
+          fromFile: canonical,
+          ...(opts?.allowNodeModulesImports === true ? { allowNodeModulesImports: true } : {}),
+        },
         [...chain, canonical],
         preloaded,
         diags,
@@ -1103,6 +1110,12 @@ export type RefineResolveOpts = {
   loadModule?: (spec: string, fromFile: string) => string | undefined;
   /** 侧车自身的路径（相对 spec 解析基准 + 环检测链起点） */
   fromFile?: string;
+  /**
+   * 显式信任的依赖包契约（consumer `nudo.packageContractTrust` opt-in）：
+   * 仅 host 对已信任包设置，允许相对 `.nudo.js` import 穿过 node_modules。
+   * 默认 false（ambient 侧车永不过界）。
+   */
+  allowNodeModulesImports?: boolean;
 };
 
 /** *.nudo.js 构建器执行结果（LRU）。键 = 依赖闭包内容指纹；无 loadModule 退化为 src。
@@ -1185,11 +1198,12 @@ function execNudoModuleCached(src: string, opts: RefineResolveOpts): Record<stri
         .map(([p, s]) => `${p}=${s === undefined ? "miss" : hashSource(s)}`)
         .sort()
         .join(",");
-      key = `${hashSource(src)}|${depPart}`;
+      const trustMode = opts.allowNodeModulesImports === true ? "|nm1" : "";
+      key = `${hashSource(src)}|${depPart}${trustMode}`;
       preloaded = deps;
     }
   } else {
-    key = src; // 无 loader：单文件内容键（旧行为）
+    key = opts.allowNodeModulesImports === true ? `${src}|nm1` : src; // 无 loader：单文件内容键（旧行为）
   }
 
   if (key !== undefined) {

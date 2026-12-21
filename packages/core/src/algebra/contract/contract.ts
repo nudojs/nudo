@@ -2866,7 +2866,7 @@ function enqueueSidecarDeps(
     if (stmt.type !== "ImportDeclaration") continue;
     const spec = stmt.source.value;
     if (!(spec.startsWith(".") || spec.startsWith("/"))) continue;
-    if (!(spec.endsWith(".nudo.js") || spec.endsWith(".nudo.ts"))) continue;
+    if (!(spec.endsWith(".nudo.js") || spec.endsWith(".nudo.mjs") || spec.endsWith(".nudo.ts"))) continue;
     const depPath = resolveDepPath(path, spec);
     if (seen.has(depPath)) continue;
     seen.add(depPath);

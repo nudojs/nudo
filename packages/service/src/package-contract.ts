@@ -23,6 +23,7 @@ import {
   confJoin,
   constraintToEntryAbs,
   derefConstraint,
+  execNudoModule,
   getFnImpl,
   instantiateReturn,
   isAbsVal,
@@ -1116,7 +1117,7 @@ class PackageContractInterpreter {
 
 type LoadedContract =
   | { ok: true; path: string; exports: Record<string, unknown>; fingerprint: string; files: FileGlass[] }
-  | { ok: false; path: string; message: string; fingerprint: string };
+  | { ok: false; path: string; message: string; fingerprint: string; files?: FileGlass[] };
 
 type CacheEntry =
   | { ok: true; exports: Record<string, unknown>; fingerprint: string; files: FileGlass[] }
@@ -1208,26 +1209,16 @@ function validateContractExports(exports: Record<string, unknown>): void {
   }
 }
 
-function loadContractRuntime(contractPath: string, pkgRoot: string): LoadedContract {
-  const key = `${resolve(pkgRoot)}\0${resolve(contractPath)}`;
-  const hit = contractCache.get(key);
-  if (hit && filesUnchanged(hit.files)) {
-    return hit.ok
-      ? { ok: true, path: contractPath, exports: hit.exports, fingerprint: hit.fingerprint, files: hit.files }
-      : { ok: false, path: contractPath, message: hit.message, fingerprint: hit.fingerprint };
-  }
-  if (hit) contractCache.delete(key);
+function executeRestrictedContractRuntime(
+  contractPath: string,
+  pkgRoot: string,
+): LoadedContract {
   const interp = new PackageContractInterpreter(resolve(pkgRoot));
   try {
     const exports = interp.loadRoot(contractPath);
     validateContractExports(exports);
     const files = interp.getFiles();
     const fingerprint = interp.sourceFingerprint();
-    contractCache.set(key, { ok: true, exports, fingerprint, files });
-    if (contractCache.size > MAX_CONTRACT_CACHE) {
-      const oldest = contractCache.keys().next().value;
-      if (oldest !== undefined) contractCache.delete(oldest);
-    }
     return { ok: true, path: contractPath, exports, fingerprint, files };
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
@@ -1237,12 +1228,248 @@ function loadContractRuntime(contractPath: string, pkgRoot: string): LoadedContr
     } catch {
       files = [];
     }
-    if (files.length > 0) {
-      // Don't cache failed execution permanently without file validation; use same stat guard.
-      contractCache.set(key, { ok: false, message, fingerprint: hashText(message), files });
-    }
-    return { ok: false, path: contractPath, message, fingerprint: hashText(message) };
+    return { ok: false, path: contractPath, message, fingerprint: hashText(message), files };
   }
+}
+
+function executeTrustedContractRuntime(
+  contractPath: string,
+  pkgRoot: string,
+): LoadedContract {
+  const root = resolve(pkgRoot);
+  const files = new Map<string, string>();
+  let totalChars = 0;
+  const recordFile = (filePath: string): string => {
+    const abs = resolve(filePath);
+    const existing = files.get(abs);
+    if (existing !== undefined) return existing;
+    if (files.size >= maxModules()) {
+      throw new PackageContractRuntimeError(
+        `trusted package contract exceeds module budget (${maxModules()})`,
+      );
+    }
+    let source: string;
+    try {
+      source = readFileSync(abs, "utf-8");
+    } catch (e) {
+      throw new PackageContractRuntimeError(
+        `trusted package contract file is unreadable: ${abs} (${e instanceof Error ? e.message : String(e)})`,
+      );
+    }
+    totalChars += source.length;
+    if (totalChars > maxSourceChars()) {
+      throw new PackageContractRuntimeError(
+        `trusted package contract exceeds source budget (${maxSourceChars()} chars)`,
+      );
+    }
+    files.set(abs, source);
+    return source;
+  };
+  try {
+    const rootAbs = resolve(contractPath);
+    const rootSource = recordFile(rootAbs);
+    const trustedLoader = (spec: string, fromFile: string): string | undefined => {
+      if (!spec.startsWith(".") && !spec.startsWith("/")) return undefined;
+      if (!CONTRACT_TARGET_EXT.test(spec)) {
+        throw new PackageContractRuntimeError(
+          `trusted package contract relative import must target a *.nudo.js (or *.nudo.mjs) file: ${spec}`,
+        );
+      }
+      const target = isAbsolute(spec) ? resolve(spec) : resolve(dirname(resolve(fromFile)), spec);
+      if (!isInsideRoot(root, target)) {
+        throw new PackageContractRuntimeError(
+          `trusted package contract import '${spec}' escapes package root`,
+        );
+      }
+      return recordFile(target);
+    };
+    const exports = execNudoModule(rootSource, {
+      loadModule: trustedLoader,
+      fromFile: rootAbs,
+      allowNodeModulesImports: true,
+    });
+    validateContractExports(exports);
+    const fileStats: FileGlass[] = [];
+    for (const p of [...files.keys()].sort()) {
+      const st = statSync(p);
+      fileStats.push({ path: p, mtimeMs: st.mtimeMs, size: st.size });
+    }
+    const h = createHash("sha256");
+    h.update("trusted-package-contract-v1\0");
+    for (const p of [...files.keys()].sort()) {
+      h.update(relative(root, p).replace(/\\/g, "/"));
+      h.update("\0");
+      h.update(files.get(p)!);
+      h.update("\0");
+    }
+    return {
+      ok: true,
+      path: contractPath,
+      exports,
+      fingerprint: h.digest("hex"),
+      files: fileStats,
+    };
+  } catch (e) {
+    const message = e instanceof Error ? e.message : String(e);
+    let fileStats: FileGlass[] = [];
+    try {
+      for (const p of [...files.keys()].sort()) {
+        const st = statSync(p);
+        fileStats.push({ path: p, mtimeMs: st.mtimeMs, size: st.size });
+      }
+    } catch {
+      fileStats = [];
+    }
+    return { ok: false, path: contractPath, message, fingerprint: hashText(message), files: fileStats };
+  }
+}
+
+function loadContractRuntime(
+  contractPath: string,
+  pkgRoot: string,
+  trusted = false,
+): LoadedContract {
+  const key = `${resolve(pkgRoot)}\0${resolve(contractPath)}\0${trusted ? "trusted" : "restricted"}`;
+  const hit = contractCache.get(key);
+  if (hit && filesUnchanged(hit.files)) {
+    return hit.ok
+      ? { ok: true, path: contractPath, exports: hit.exports, fingerprint: hit.fingerprint, files: hit.files }
+      : { ok: false, path: contractPath, message: hit.message, fingerprint: hit.fingerprint };
+  }
+  if (hit) contractCache.delete(key);
+
+  let result: LoadedContract;
+  if (trusted) {
+    const restricted = executeRestrictedContractRuntime(contractPath, pkgRoot);
+    if (restricted.ok) {
+      result = {
+        ...restricted,
+        fingerprint: hashText(`trusted-restricted|${restricted.fingerprint}`),
+      };
+    } else {
+      const trustedResult = executeTrustedContractRuntime(contractPath, pkgRoot);
+      result = trustedResult.ok
+        ? trustedResult
+        : {
+            ok: false,
+            path: contractPath,
+            message: `restricted runtime: ${restricted.message}; trusted JS runtime: ${trustedResult.message}`,
+            fingerprint: hashText(`${restricted.fingerprint}|${trustedResult.fingerprint}`),
+          };
+    }
+  } else {
+    result = executeRestrictedContractRuntime(contractPath, pkgRoot);
+  }
+
+  if (result.ok) {
+    contractCache.set(key, {
+      ok: true,
+      exports: result.exports,
+      fingerprint: result.fingerprint,
+      files: result.files,
+    });
+  } else if (result.files && result.files.length > 0) {
+    contractCache.set(key, {
+      ok: false,
+      message: result.message,
+      fingerprint: result.fingerprint,
+      files: result.files,
+    });
+  }
+  if (contractCache.size > MAX_CONTRACT_CACHE) {
+    const oldest = contractCache.keys().next().value;
+    if (oldest !== undefined) contractCache.delete(oldest);
+  }
+  return result;
+}
+
+// ---------------------------------------------------------------------------
+// Consumer trust allowlist (`package.json#nudo.packageContractTrust`)
+// ---------------------------------------------------------------------------
+
+function outsideNodeModulesDir(startDir: string): string {
+  const dir = resolve(startDir);
+  const norm = dir.replace(/\\/g, "/");
+  const marker = "/node_modules/";
+  const idx = norm.indexOf(marker);
+  if (idx >= 0) return resolve(norm.slice(0, idx) || "/");
+  if (norm.endsWith("/node_modules")) return resolve(norm.slice(0, -"/node_modules".length) || "/");
+  return dir;
+}
+
+function parseTrustList(raw: unknown): string[] {
+  let list: unknown = raw;
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    list = (raw as Record<string, unknown>).allow;
+  }
+  if (!Array.isArray(list)) return [];
+  return list.filter((p): p is string => typeof p === "string" && p.trim().length > 0).map((p) => p.trim());
+}
+
+function consumerTrustAllowlist(fromPath: string, isDir: boolean): string[] {
+  let dir = outsideNodeModulesDir(isDir ? resolve(fromPath) : dirname(resolve(fromPath)));
+  const root = resolve("/");
+  for (;;) {
+    const pkgPath = join(dir, "package.json");
+    let raw: string | undefined;
+    try {
+      raw = readFileSync(pkgPath, "utf-8");
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException | undefined)?.code;
+      if (code !== "ENOENT" && code !== "ENOTDIR") return [];
+    }
+    if (raw !== undefined) {
+      let pkg: unknown;
+      try {
+        pkg = JSON.parse(raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw);
+      } catch {
+        return [];
+      }
+      if (!pkg || typeof pkg !== "object" || Array.isArray(pkg)) return [];
+      if (Object.hasOwn(pkg, "nudo")) {
+        const nudo = (pkg as Record<string, unknown>).nudo;
+        if (!nudo || typeof nudo !== "object" || Array.isArray(nudo)) return [];
+        return parseTrustList((nudo as Record<string, unknown>).packageContractTrust);
+      }
+    }
+    if (dir === root) return [];
+    const parent = dirname(dir);
+    if (parent === dir) return [];
+    dir = parent;
+  }
+}
+
+function packageNameFromSpec(spec: string): string | undefined {
+  if (!spec || spec.startsWith(".") || spec.startsWith("/") || spec.startsWith("node:")) return undefined;
+  const parts = spec.split("/");
+  if (spec.startsWith("@")) return parts.length >= 2 ? `${parts[0]}/${parts[1]}` : undefined;
+  return parts[0];
+}
+
+function packageNameFromRoot(pkgRoot: string): string | undefined {
+  const norm = resolve(pkgRoot).replace(/\\/g, "/");
+  const marker = "/node_modules/";
+  const idx = norm.lastIndexOf(marker);
+  if (idx < 0) return undefined;
+  const tail = norm.slice(idx + marker.length).split("/");
+  if (tail[0]?.startsWith("@") && tail.length >= 2) return `${tail[0]}/${tail[1]}`;
+  return tail[0] || undefined;
+}
+
+function trustPatternMatches(pkgName: string, pattern: string): boolean {
+  if (pattern === pkgName) return true;
+  if (!pattern.includes("*")) return false;
+  const escaped = pattern
+    .split("*")
+    .map((part) => part.replace(/[.+?^${}()|[\]\\]/g, "\\$&"))
+    .join(".*");
+  return new RegExp(`^${escaped}$`).test(pkgName);
+}
+
+function isTrustedPackage(pkgName: string | undefined, fromPath: string, isDir: boolean): boolean {
+  if (!pkgName) return false;
+  const allow = consumerTrustAllowlist(fromPath, isDir);
+  return allow.some((pattern) => trustPatternMatches(pkgName, pattern));
 }
 
 // ---------------------------------------------------------------------------
@@ -1297,9 +1524,10 @@ function packageContractError(
 
 function fingerprintForScan(
   scan: ReturnType<typeof scanPackageContractManifest>,
+  trusted = false,
 ): string {
   const h = createHash("sha256");
-  h.update("nudo-pkg-contract-v1\0");
+  h.update(`nudo-pkg-contract-v1:${trusted ? "trusted" : "restricted"}\0`);
   try {
     h.update(readFileSync(scan.manifestPath, "utf-8"));
   } catch {
@@ -1309,7 +1537,7 @@ function fingerprintForScan(
     for (const e of scan.errors) h.update(`error:${e.path ?? ""}:${e.message}\0`);
   }
   for (const entry of scan.entries) {
-    const loaded = loadContractRuntime(entry.path, scan.pkgDir);
+    const loaded = loadContractRuntime(entry.path, scan.pkgDir, trusted);
     if (loaded.ok) h.update(`${entry.subpath}=${entry.source}:${loaded.fingerprint}\0`);
     else h.update(`${entry.subpath}=${entry.source}:error:${loaded.fingerprint}\0`);
   }
@@ -1422,8 +1650,13 @@ export function resolvePackageContractForFile(
   const pkgRoot = findNearestPackageRoot(fromFile);
   if (!pkgRoot) return { kind: "none" };
   const scan = scanPackageRoot(pkgRoot);
+  const trusted = isTrustedPackage(
+    packageNameFromRoot(pkgRoot) ?? scan.pkgName,
+    fromFile,
+    false,
+  );
   if (scan.errors.length > 0) {
-    const fp = fingerprintForScan(scan);
+    const fp = fingerprintForScan(scan, trusted);
     return packageContractError(scan, fp);
   }
   const fromAbs = resolve(fromFile);
@@ -1435,7 +1668,7 @@ export function resolvePackageContractForFile(
       kind: "error",
       message: pattern.error,
       path: join(pkgRoot, "package.json"),
-      fingerprint: fingerprintForScan(scan),
+      fingerprint: fingerprintForScan(scan, trusted),
     };
   }
   if (pattern && !scanEntries.some((e) => resolve(e.path) === resolve(pattern.path))) {
@@ -1449,7 +1682,7 @@ export function resolvePackageContractForFile(
       })
     : [];
 
-  const loadEntry = (entry: { path: string }) => loadContractRuntime(entry.path, pkgRoot);
+  const loadEntry = (entry: { path: string }) => loadContractRuntime(entry.path, pkgRoot, trusted);
   let chosen: { subpath: string; path: string; source: string } | undefined;
   if (pattern) {
     const matchedPattern = scanEntries.find((e) => resolve(e.path) === resolve(pattern.path));
@@ -1470,7 +1703,7 @@ export function resolvePackageContractForFile(
         kind: "error",
         message: `package contract for ${JSON.stringify(pkgName)} subpath is ambiguous for '${fnName}' (multiple public entries resolve to ${fromAbs})`,
         path: scan.manifestPath,
-        fingerprint: fingerprintForScan(scan),
+        fingerprint: fingerprintForScan(scan, trusted),
       };
     }
   } else {
@@ -1488,15 +1721,15 @@ export function resolvePackageContractForFile(
         kind: "error",
         message: `package contract for ${JSON.stringify(pkgName)} is ambiguous for '${fnName}': multiple declared subpaths export it`,
         path: scan.manifestPath,
-        fingerprint: fingerprintForScan(scan),
+        fingerprint: fingerprintForScan(scan, trusted),
       };
     }
   }
   if (!chosen) return { kind: "none" };
   const loaded = loadEntry(chosen);
   const fp = loaded.ok
-    ? hashText(`${fingerprintForScan(scan)}|${loaded.fingerprint}`)
-    : fingerprintForScan(scan);
+    ? hashText(`${fingerprintForScan(scan, trusted)}|${loaded.fingerprint}`)
+    : fingerprintForScan(scan, trusted);
   if (!loaded.ok) {
     return {
       kind: "error",
@@ -1519,7 +1752,12 @@ function packageContractFingerprintForFile(fromFile: string): string | undefined
   const pkgRoot = findNearestPackageRoot(fromFile);
   if (!pkgRoot) return undefined;
   const scan = scanPackageRoot(pkgRoot);
-  if (scan.errors.length > 0 || scan.entries.length > 0) return fingerprintForScan(scan);
+  const trusted = isTrustedPackage(
+    packageNameFromRoot(pkgRoot) ?? scan.pkgName,
+    fromFile,
+    false,
+  );
+  if (scan.errors.length > 0 || scan.entries.length > 0) return fingerprintForScan(scan, trusted);
   return undefined;
 }
 
@@ -1531,19 +1769,24 @@ function packageContractFingerprintForSpec(
     return undefined;
   }
   const fromDir = fromFile ? dirname(resolve(fromFile)) : process.cwd();
+  const trusted = fromFile
+    ? isTrustedPackage(packageNameFromSpec(spec), fromFile, false)
+    : isTrustedPackage(packageNameFromSpec(spec), process.cwd(), true);
   const detailed = resolveNpmNudoDetailed(spec, fromDir);
   if (detailed.error) {
-    return hashText(`spec-error:${detailed.error.path ?? ""}|${detailed.error.message}`);
+    return hashText(
+      `spec-error:${trusted ? "trusted" : "restricted"}:${detailed.error.path ?? ""}|${detailed.error.message}`,
+    );
   }
   if (!detailed.pkgDir) return undefined;
   const scan = scanPackageRoot(detailed.pkgDir);
   if (detailed.path) {
-    const loaded = loadContractRuntime(detailed.path, detailed.pkgDir);
+    const loaded = loadContractRuntime(detailed.path, detailed.pkgDir, trusted);
     if (loaded.ok || scan.errors.length > 0 || scan.entries.length > 0) {
-      return hashText(`${fingerprintForScan(scan)}|${loaded.fingerprint}`);
+      return hashText(`${fingerprintForScan(scan, trusted)}|${loaded.fingerprint}`);
     }
   }
-  if (scan.errors.length > 0 || scan.entries.length > 0) return fingerprintForScan(scan);
+  if (scan.errors.length > 0 || scan.entries.length > 0) return fingerprintForScan(scan, trusted);
   return undefined;
 }
 
@@ -1568,16 +1811,19 @@ export function resolvePackageContractForSpec(
   mode?: NpmLoadMode,
 ): PackageContractSpecResult {
   const detailed = resolveNpmNudoDetailed(spec, fromDir, mode);
+  const trusted = isTrustedPackage(packageNameFromSpec(spec), fromDir, true);
   if (detailed.error) {
     return {
       kind: "error",
       message: detailed.error.message,
       ...(detailed.error.path ? { path: detailed.error.path } : {}),
-      fingerprint: hashText(`${detailed.error.path ?? ""}\0${detailed.error.message}`),
+      fingerprint: hashText(
+        `${trusted ? "trusted" : "restricted"}:${detailed.error.path ?? ""}\0${detailed.error.message}`,
+      ),
     };
   }
   if (!detailed.path || !detailed.pkgDir) return { kind: "none" };
-  const loaded = loadContractRuntime(detailed.path, detailed.pkgDir);
+  const loaded = loadContractRuntime(detailed.path, detailed.pkgDir, trusted);
   if (!loaded.ok) {
     return {
       kind: "error",
@@ -1586,7 +1832,7 @@ export function resolvePackageContractForSpec(
       fingerprint: loaded.fingerprint,
     };
   }
-  const manifestFp = fingerprintForScan(scanPackageRoot(detailed.pkgDir));
+  const manifestFp = fingerprintForScan(scanPackageRoot(detailed.pkgDir), trusted);
   return {
     kind: "found",
     path: detailed.path,

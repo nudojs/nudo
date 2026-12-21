@@ -404,3 +404,97 @@ describe("consumer check enforcement and binding shapes", () => {
     expect(contractErrors(second)).toHaveLength(0);
   });
 });
+
+describe("package contract trust allowlist (opt-in trusted JS)", () => {
+  const LOOP_CONTRACT = `import * as n from "@nudojs/core";
+let limit = 0;
+for (let i = 0; i < 4; i++) limit = i;
+export const f = n.fn({ x: n.number().gt(limit) }, n.number());
+`;
+
+  function setConsumerConfig(dir: string, nudo: unknown): void {
+    writeFileSync(
+      join(dir, "package.json"),
+      JSON.stringify({ name: "app", type: "module", private: true, nudo }),
+      "utf-8",
+    );
+  }
+
+  it("keeps unsupported JS fail-closed by default and executes it only with consumer opt-in", () => {
+    const { dir, pkgDir } = packageFixture(
+      { nudo: { contracts: { ".": "./index.nudo.js" } } },
+      {
+        "index.js": "export function f(x) { return x; }\n",
+        "index.nudo.js": LOOP_CONTRACT,
+      },
+    );
+    const untrusted = resolvePackageContractForFile(join(pkgDir, "index.js"), "f");
+    expect(untrusted.kind).toBe("error");
+    if (untrusted.kind === "error") expect(untrusted.message).toMatch(/ForStatement.*not supported/);
+
+    setConsumerConfig(dir, { packageContractTrust: ["tiny-lib"] });
+    const trusted = resolvePackageContractForFile(join(pkgDir, "index.js"), "f");
+    expect(trusted.kind).toBe("found");
+    const report = checkConsumer(
+      dir,
+      'import { f } from "tiny-lib";\nexport function bad() { return f(1); }\nexport function ok() { return f(5); }\n',
+    );
+    const errs = contractErrors(report);
+    expect(errs).toHaveLength(1);
+    expect(errs[0]!.message).toContain("f[x]");
+    expect(errs[0]!.expected).toContain("x > 3");
+  });
+
+  it("supports object allowlist/pattern forms and invalidates check cache on trust change", () => {
+    const { dir, pkgDir, app } = packageFixture(
+      { nudo: { contracts: { ".": "./index.nudo.js" } } },
+      {
+        "index.js": "export function f(x) { return x; }\n",
+        "index.nudo.js": LOOP_CONTRACT,
+      },
+      "@acme/lib",
+    );
+    const src = 'import { f } from "@acme/lib";\nexport function bad() { return f(1); }\n';
+    const before = checkSource(app, src, pTrue, {
+      loadModule: defaultLoadModule,
+      fromFile: app,
+      entryThrows: "off",
+    });
+    expect(before.issues.some((i) => i.code === "nudo:contract-load")).toBe(true);
+    const fp1 = loadModuleDepsFingerprint(src, defaultLoadModule, app).fp;
+
+    setConsumerConfig(dir, { packageContractTrust: { allow: ["@acme/*"] } });
+    const fp2 = loadModuleDepsFingerprint(src, defaultLoadModule, app).fp;
+    expect(fp2).not.toBe(fp1);
+    const after = checkSource(app, src, pTrue, {
+      loadModule: defaultLoadModule,
+      fromFile: app,
+      entryThrows: "off",
+    });
+    expect(after.issues.some((i) => i.code === "nudo:contract-load")).toBe(false);
+    expect(contractErrors(after)).toHaveLength(1);
+    expect(resolvePackageContractForFile(join(pkgDir, "index.js"), "f").kind).toBe("found");
+  });
+
+  it("does not allow a dependency package to self-trust via its own package.json", () => {
+    const { dir, pkgDir } = packageFixture(
+      {
+        nudo: {
+          contracts: { ".": "./index.nudo.js" },
+          packageContractTrust: ["tiny-lib"],
+        },
+      },
+      {
+        "index.js": "export function f(x) { return x; }\n",
+        "index.nudo.js": LOOP_CONTRACT,
+      },
+    );
+    expect(resolvePackageContractForFile(join(pkgDir, "index.js"), "f").kind).toBe("error");
+    const report = checkConsumer(
+      dir,
+      'import { f } from "tiny-lib";\nexport function run() { return f(5); }\n',
+    );
+    expect(report.issues.some((i) => i.code === "nudo:contract-load")).toBe(true);
+    expect(contractErrors(report)).toHaveLength(0);
+  });
+});

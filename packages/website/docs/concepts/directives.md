@@ -375,7 +375,7 @@ import { fn, string } from "@nudojs/core";
 export const nested = fn({ "card.grade": string() }, string());
 ```
 
-- Sidecars under `node_modules/` are never loaded by local auto-binding. Dependency package contracts are resolved only through the explicit package contract manifest (`nudo.contracts` / `exports.nudo`) and restricted runtime (protocol: `docs/design/package-contract-protocol.md`).
+- Sidecars under `node_modules/` are never loaded by local auto-binding. Dependency package contracts are resolved only through the explicit package contract manifest (`nudo.contracts` / `exports.nudo`) and the default restricted runtime; a consumer may explicitly opt a package into trusted host JS via `package.json#nudo.packageContractTrust` (protocol: `docs/design/package-contract-protocol.md`).
 - Same-parameter annotations from source and sidecar are **conjoined**; a contradictory conjunction (e.g. `x > 0` ∧ `x < 0`) reports `nudo:contract-conflict`.
 - A sidecar binding wins over nothing else — merge order is: handwritten (source annotation ∪ sidecar binding) > generated segment > implicit inference. The layer is shown by `nudo contract` (`[handwritten]` / `[generated]` / `[implicit]`).
 

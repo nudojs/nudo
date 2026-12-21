@@ -26,7 +26,7 @@
 | [design/limitations.md](./design/limitations.md) | **仍有效**的限制、诚实边界、未决（已解决行为以测试为准） | 现行 |
 | [design/lsp-client-gaps.md](./design/lsp-client-gaps.md) | LSP 客户端 UI 缺口跟踪（LSP-G1…）+ 关闭条件 | 现行 |
 | [design/refine-derivation.md](./design/refine-derivation.md) | 契约分层推导 / 侧车 / `contract --draft`·`--emit` | 摘要 |
-| [design/package-contract-protocol.md](./design/package-contract-protocol.md) | **包级契约协议**：`*.nudo.js` 发布布局、`nudo.contracts` / `exports.nudo` 解析、受限运行时与 `.d.ts` 互操作 | 规范（P0 决策；P2.0 首批已实现） |
+| [design/package-contract-protocol.md](./design/package-contract-protocol.md) | **包级契约协议**：`*.nudo.js` 发布布局、`nudo.contracts` / `exports.nudo` 解析、受限运行时、消费者 trust allowlist 与 `.d.ts` 互操作 | 规范（P0 决策；P2.0/P2.1 已实现） |
 | [design/hof-relations.md](./design/hof-relations.md) | HOF 关系 Abs（非 TS 泛型语言） | 摘要 |
 | [design/persistent-cache.md](./design/persistent-cache.md) | 持久化分析缓存（`.nudo/cache` / `~/.cache/nudo/deps`） | 摘要（L2 harvest 已落地） |
 | [design/cache-invalidation.md](./design/cache-invalidation.md) | 宿主缓存失效契约（进程内 session cache：内容指纹 / 子树指纹；非产品 API） | 摘要（设计契约 + 回归钉扎） |
