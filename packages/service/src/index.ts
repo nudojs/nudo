@@ -108,8 +108,10 @@ export {
 export {
   resolvePackageContractForFile,
   resolvePackageContractForSpec,
+  loadPackageContractFileForProjection,
   type PackageContractFileLookup,
   type PackageContractSpecResult,
+  type PackageContractProjectionLoad,
 } from "./package-contract.ts";
 export { collectLoadDepContents, type DepContent } from "./dep-contents.ts";
 

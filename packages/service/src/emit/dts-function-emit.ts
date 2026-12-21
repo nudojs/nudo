@@ -393,6 +393,13 @@ export function dtsFunctionDeclaration(
   // 手写契约参数面优先于 HOF 泛型快照：契约是用户申报的调用面；混合投影
   // （部分契约位 + 部分泛型位）会让泛型变元失去与 promoted 形参的定义关系
   const hasContractParams = contractParamsSupersedeHof(contract);
+  // 零形参契约 + 声明返回（`fn({}, T)`）：契约面就是完整调用签名，不得回落
+  // rest-args（`(...args: unknown[])`）谎报形参元数。
+  const contractOnlyEmptyParams =
+    contract !== undefined &&
+    contract.params.length === 0 &&
+    (fn.paramNames?.length ?? 0) === 0 &&
+    contract.return !== undefined;
   const hofSig = hasContractParams ? undefined : computeHofSignature(fn);
   if (hofSig) {
     const returnType = contract?.return ? contractReturnTSType(contract.return) : hofSig.returnType;
@@ -439,7 +446,7 @@ export function dtsFunctionDeclaration(
     // #176：skip 即使带 @nudo:case（运行时见证已照常求值）也走声明面——
     // combinedAbs 来自 @nudo:skip => 声明，case 不参与 dts 面合成。
     // 例外：手写契约参数位是申报面的一部分，具名投影。
-    if (hasContractParams) {
+    if (hasContractParams || contractOnlyEmptyParams) {
       const sig = contractOnlySignature(fn, contract!, surface);
       // ABS-03：契约面类型形参（只含被签名引用的变元）
       const contractTParams =

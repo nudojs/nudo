@@ -6,7 +6,7 @@
  * 本文件是**薄调度器**：产物面的实现在 `./export/` 下按面切分
  * （selection / contract-face / dts-face / projection-face / diagnostics / io / stdout）。
  */
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { resolve, basename } from "node:path";
 import type { Command } from "commander";
 import { displayPathOf, reportPathErrors, resolveTargetsCollect } from "./shared.ts";
@@ -15,10 +15,15 @@ import {
   localNamedExports,
   type Abs,
 } from "@nudojs/core";
-import { analyzeFileAsync, type FunctionAnalysis } from "@nudojs/service";
+import {
+  analyzeFileAsync,
+  loadPackageContractFileForProjection,
+  type FunctionAnalysis,
+} from "@nudojs/service";
 import {
   classMemberEntryPartsOf,
   dtsModuleSurface,
+  projectPackageContractDts,
 } from "@nudojs/service/emit";
 import {
   EXPORT_FORMATS,
@@ -60,6 +65,7 @@ import { printExportStdout } from "./export/stdout.ts";
 import {
   collectEntryMayThrowKinds,
   createDtsEvidence,
+  DTS_AUTHORITY_FALLBACK_REASONS,
   dtsThrowsNotes,
   fitDeclarationsToModule,
   loadTypescript,
@@ -113,6 +119,141 @@ export function normalizeDtsGate(raw: string | undefined): boolean | undefined {
   if (raw === undefined) return true;
   if (raw === "on") return true;
   return raw === "off" ? false : undefined;
+}
+
+/** `*.nudo.js` / `*.nudo.mjs` package contract modules are dts projection inputs. */
+export function isPackageContractDtsInput(filePath: string): boolean {
+  return /\.nudo\.(?:js|mjs)$/i.test(filePath);
+}
+
+/**
+ * `nudo export --format dts <contract.nudo.js>`: project the package contract
+ * module directly to a one-way `.d.ts`. The contract file was selected
+ * explicitly on the local CLI (same trust level as a local sidecar), so the
+ * loader tries the restricted runtime first and falls back to trusted JS.
+ */
+async function runPackageContractDtsExport(
+  contractPath: string,
+  output: string | undefined,
+  dts: ExportDtsOptions,
+): Promise<void> {
+  const emitJson = (extra: Record<string, unknown>): void => {
+    console.log(
+      JSON.stringify(
+        { file: displayPathOf(contractPath), format: "dts", ...extra },
+        null,
+        2,
+      ),
+    );
+  };
+  const authorityReason =
+    dts.authority === "tsc" ? DTS_AUTHORITY_FALLBACK_REASONS.javascriptInput : undefined;
+  if (authorityReason !== undefined) {
+    console.error(`dts authority: nudo — ${authorityReason}`);
+  }
+  const jsonAuthorityFields = (): Record<string, unknown> => ({
+    dtsAuthority: "nudo",
+    ...(authorityReason !== undefined ? { dtsAuthorityReason: authorityReason } : {}),
+  });
+
+  const loaded = loadPackageContractFileForProjection(contractPath, { trusted: true });
+  if (loaded.kind !== "found") {
+    if (dts.json) {
+      emitJson({
+        ...jsonAuthorityFields(),
+        diagnostics: [{ code: DIAG.contractLoad, exportName: "", message: loaded.message }],
+        message: loaded.message,
+      });
+    } else {
+      console.error(
+        `error: ${displayPathOf(contractPath)}: ${DIAG.contractLoad}: ${loaded.message}`,
+      );
+      console.error(
+        "fix:  fix the package contract module so it loads (manifest/imports/syntax), then re-run",
+      );
+    }
+    process.exitCode = 1;
+    return;
+  }
+
+  const projected = projectPackageContractDts(loaded.exports);
+  if (projected.diagnostics.length > 0) {
+    if (dts.json) {
+      emitJson({ ...jsonAuthorityFields(), diagnostics: projected.diagnostics });
+    } else {
+      for (const d of projected.diagnostics) {
+        console.error(
+          `error: ${displayPathOf(contractPath)}: ${d.code}: ${d.message}`,
+        );
+      }
+      console.error(
+        "fix:  restrict the contract exports to fn(...) / escape markers / value constraints that can be projected",
+      );
+    }
+    process.exitCode = 1;
+    return;
+  }
+
+  let dtsValidity: DtsValidityReport | undefined;
+  let gateBlocked = false;
+  if (projected.lines.length > 0) {
+    const verdict = judgeDtsValidity(
+      projected.code + "\n",
+      contractPath,
+      dts.gate,
+      dts.gate ? loadTypescript(contractPath) : undefined,
+      displayPathOf,
+    );
+    dtsValidity = verdict.report;
+    for (const line of verdict.stderrLines) console.error(line);
+    gateBlocked = verdict.blocked;
+    if (gateBlocked) process.exitCode = 1;
+  }
+  const jsonDtsFields = (): Record<string, unknown> => ({
+    ...jsonAuthorityFields(),
+    ...(dtsValidity !== undefined ? { dtsValidity } : {}),
+  });
+
+  if (projected.lines.length === 0) {
+    const message = "No exported declarations found — contract module declares no exports.";
+    if (dts.json) emitJson({ ...jsonDtsFields(), message });
+    else console.log(message);
+    return;
+  }
+
+  if (output) {
+    let source = "";
+    try {
+      source = readFileSync(contractPath, "utf-8");
+    } catch {
+      /* moduleIdOf falls back to stem-only identity when unreadable */
+    }
+    const stem = basename(contractPath).replace(/\.nudo\.(?:js|mjs)$/i, "");
+    const written = writeExportArtifacts(resolve(output), {
+      stem,
+      moduleKey: moduleIdOf(contractPath, source),
+      sourcePath: contractPath,
+      dtsChunks: gateBlocked ? [] : [projected.code],
+    });
+    if (!written.ok) return;
+    if (dts.json) {
+      emitJson({
+        ...jsonDtsFields(),
+        written: written.written.map((p) => displayPathOf(p)),
+      });
+      return;
+    }
+    for (const line of writtenPathLines(written.written)) {
+      console.log(line);
+    }
+    return;
+  }
+
+  if (dts.json) {
+    emitJson(jsonDtsFields());
+    return;
+  }
+  printExportStdout({ dtsChunks: [projected.code] });
 }
 
 async function runExport(
@@ -688,6 +829,27 @@ export function registerExportCommand(program: Command): void {
             `--dts-authority / --dts-gate are only valid with --format dts (got ${format})`,
           );
           process.exitCode = 1;
+          return;
+        }
+        // Package contract modules are explicit one-way `.d.ts` projection
+        // inputs for `export --format dts` (not analysis targets for other verbs).
+        const contractInput = resolve(file);
+        let contractFile = false;
+        try {
+          contractFile =
+            format === "dts" &&
+            isPackageContractDtsInput(contractInput) &&
+            existsSync(contractInput) &&
+            statSync(contractInput).isFile();
+        } catch {
+          contractFile = false;
+        }
+        if (contractFile) {
+          await runPackageContractDtsExport(contractInput, options.out, {
+            authority,
+            gate,
+            json: options.json === true,
+          });
           return;
         }
         // BUG-023：export 是唯一完全绕开 PathError 面的主命令——

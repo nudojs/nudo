@@ -1,7 +1,7 @@
 # 包级契约协议（`*.nudo.js`）— 规范
 
-> 状态：P0 规范（2026-12-21，依据 [ADR 0002](./adr-0002-contract-first-package-ecosystem.md)）；P2.0 首批实现（manifest 解析优先级/校验 + 受限运行时 + 模块图/check 消费 + 缓存指纹）；P2.1 显式消费者 trust allowlist（`nudo.packageContractTrust` opt-in 可信 JS 路径）已落地。
-> 当前仍未实现：约束→`.d.ts` 单向生成、包版本/API diff/deprecation/健康检查、签名/worker 沙箱隔离、信任配置的签名校验。`node_modules` 未声明侧车仍永不 ambient 加载；TS 输入 `export --format dts` 仍走 `tsc` 过渡权威。
+> 状态：P0 规范（2026-12-21，依据 [ADR 0002](./adr-0002-contract-first-package-ecosystem.md)）；P2.0 首批实现（manifest 解析优先级/校验 + 受限运行时 + 模块图/check 消费 + 缓存指纹）；P2.1 显式消费者 trust allowlist（`nudo.packageContractTrust` opt-in 可信 JS 路径）已落地；P2.2 包契约→`.d.ts` 单向投影（`nudo export --format dts <file.nudo.js>`）已落地。
+> 当前仍未实现：包版本/API diff/deprecation/健康检查、签名/worker 沙箱隔离、信任配置的签名校验。`node_modules` 未声明侧车仍永不 ambient 加载；TS 输入 `export --format dts` 仍走 `tsc` 过渡权威。
 > 真源：[ADR 0002](./adr-0002-contract-first-package-ecosystem.md)、[cli-semantics.md](./cli-semantics.md)、[refine-derivation.md](./refine-derivation.md)。
 
 ## 1. 目标
@@ -165,7 +165,11 @@ export default fn({ id: string() }, shape({ name: string() }));
 ## 6. `.d.ts` 互操作
 
 - 目标态：从同一份 contract 通过共享语义决策层单向生成 `.d.ts`；TS 消费者可使用，Nudo 消费者不依赖它。
-- `nudo export --format dts` 作为生成入口；`--out` 用于发布产物目录。
+- **P2.2 已实现（2026-12-21）**：`nudo export --format dts <file.nudo.js|file.nudo.mjs>` 将显式选择的包契约模块投影为 `.d.ts`；`--out` 沿用既有产物命名（stem 去掉 `.nudo`，`api.nudo.js` → `api.d.ts`）、模块 marker 与覆盖策略；`--json` / `--dts-gate` 行为与 JS 通道一致。
+  - 投影与 check 共用 `constraintToEntryAbs` → 共享 dts contract face/发射器：支持 `fn()` 形参/返回（可选、rest、`overloads` 逐 arm、`bind`/`ref` 泛型、`readonly` 字段、`record`/index、`tuple`、`brand` 在本地无声明时沿既有 dts 降级台账、`eff`）、非函数值约束（`export declare const`）、escape marker（`{ skip/opaque: true, returns? }` → `...args: unknown[]`）与 `export default`。re-export 在加载期已按公共导出名扁平化；输出不复刻源码 re-export 语句。
+  - 对象/类袋（object/class bag）等无法从契约单独确定类构造器/静态成员语义的导出，以及任意非约束值，显式 fail-closed 为 `nudo:contract-not-projectable`；契约加载/语法/marker 非法为 `nudo:contract-load`。任一诊断 ⇒ exit 1，stdout 不打印声明，`--out` 不写产物。
+  - 显式本地文件路径按本地可信输入处理：加载器先试受限运行时，失败后回退可信 sidecar JS（等价本地侧车宿主 JS 权限，**不是沙箱**；`nudo export` 不读取消费者 `nudo.packageContractTrust`）。编程 API `loadPackageContractFileForProjection(path)` 默认仅受限运行时，显式 `{ trusted: true }` 才允许可信 JS 回退。
+  - `klass()`/类值构造器契约仍 unsupported，因此不从契约生成 `declare class`/constructor；对象/类袋契约当前不自动降级投影（需改写为扁平 `fn(...)` 导出或等待后续构造器语义批准）。
 - `nudo contract --from-dts` 只作为迁移草稿：生成可审阅草稿，审阅后接受为运行时 `*.nudo.js` / `*.nudo.ts`。
 - 在 P2/P3 完成前，TS 输入的 `export --format dts` 仍保留 `tsc` 过渡权威；不得把该过渡实现写成目标态。
 
@@ -192,7 +196,14 @@ export default fn({ id: string() }, shape({ name: string() }));
 - **受限运行时**：`packages/service/src/package-contract.ts` 用 AST 树解释器执行包契约模块，**不在宿主全局域 `new Function`**。允许：`@nudojs/core` 构建器 named/namespace import、包内相对 `.nudo.js` import、常量/对象/数组/模板/纯算术与比较、箭头/函数 helper、`if`/块/`return`、对象 bag、named/default/alias/re-export/`export *`、构建器链方法；拒绝：任意宿主标识符（`process`/`require`/`globalThis`/`eval`/`Function` 等）、非白名单 import、`constructor`/`__proto__` 成员访问、越出包根的相对 import、环、循环/`try`/class/async 等未建模语法。预算：64 模块 / 256 KiB 累计源码 / 200k 步 / 64 调用深度（`NUDO_PACKAGE_CONTRACT_MAX_*` 可调）。加载时强制展开 `lazy()` 树，避免坏 thunk 延后泄漏成普通 warning。
 - **模块图与 check 消费**：`abs-modules-graph.ts` 对裸依赖优先加载 manifest 声明契约（契约导出转 Abs 模块面），失败时不执行包 JS/不回退 harvest；core 的 `effectiveContract` 通过 host `loadModule.packageContract` 能力消费包契约绑定（`export*`/默认/类方法/default-import 本地名桥接），包契约形参按声明顺序位置映射（不要求实现 minified 形参同名）；本地 `*.nudo.js` 侧车通道不变。
 - **缓存与指纹**：契约运行缓存按文件 `mtimeMs+size` 校验；依赖指纹 `loadModuleDepsFingerprint` 纳入 `packageContract.fingerprintForSpec`（manifest 内容 + 契约闭包内容哈希），`generalize`/check memo 键随包契约指纹失效。
-- **仍受限**：默认只执行上述声明子集；P2.1 已加入 `nudo.packageContractTrust` 显式 opt-in 可信 JS 回退路径（§5.1），但尚无 worker 隔离/签名校验。`files` 校验采用基础路径/通配匹配；API diff/deprecation、`.d.ts` 派生仍属后续 P2 切片。未声明 `node_modules/**/*.nudo.js` 保持不加载。
+- **仍受限**：默认只执行上述声明子集；P2.1 已加入 `nudo.packageContractTrust` 显式 opt-in 可信 JS 回退路径（§5.1），但尚无 worker 隔离/签名校验。`files` 校验采用基础路径/通配匹配；API diff/deprecation 仍属后续 P2 切片。未声明 `node_modules/**/*.nudo.js` 保持不加载。
+
+## 8.2 当前实现（P2.2，2026-12-21）
+
+- **投影入口**：`packages/service/src/emit/contract-dts.ts` 提供纯函数 `projectPackageContractDts(exports)`；`packages/service/src/package-contract.ts` 提供 `loadPackageContractFileForProjection(path, { trusted? })`（默认受限运行时；`trusted: true` 先受限后可信 JS）。CLI 在 `nudo export --format dts <file.nudo.js|file.nudo.mjs>` 拦截该显式文件输入，按本地可信文件加载（先受限、失败回退可信 JS）。
+- **共享语义**：每项 `fn()` 经 core `constraintToEntryAbs` 降到 Abs 再构造 `DtsContractFace`，复用既有 `projectFunctionDts`/`projectModuleDts`、JSDoc、overload 逐 arm、泛型 `<T>`、零形参契约 `()` 投影与值声明发射；不新增第二套类型 IR。零形参 `fn({}, T)` 由 dts 发射器契约面直接走 `contractOnlySignature`（不回落 `(...args: unknown[])`）。
+- **拒绝面**：对象/类袋、任意非约束值、非法/非标识符导出名为 `nudo:contract-not-projectable`；契约语法、受限/可信加载失败、非法 escape marker 为 `nudo:contract-load`；诊断非空时不输出声明也不落盘。当前不生成 `declare class`（`klass()`/构造器契约仍 unsupported）。
+- **产物**：stdout 沿用 `printExportStdout` 的 ambient 化（默认导出写成 `declare function _default` + `export { _default as default }`）；`--out` 沿用 `writeExportArtifacts` 的模块 marker、覆盖策略与 `api.nudo.js → api.d.ts` stem；`--dts-gate` 默认 on，门禁失败 exit 1 且不落盘（stdout 仍显示供检查）。
 
 ## 9. 示例：消费者视角
 

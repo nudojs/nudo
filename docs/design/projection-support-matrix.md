@@ -78,6 +78,7 @@
 | TS 族输入 `.ts` / `.tsx` / `.mts` / `.cts`，`--dts-authority auto\|tsc`（默认） | `.d.ts` 唯一权威 = TypeScript 编译器 emit；nudo 只补充观测不到导出的事实（tsc 声明保留，nudo 未观测值导出列在 `unobservedExports`） | 无法解析 `typescript` 或 tsc 发射失败 ⇒ exit 1，不写回退产物 |
 | `--dts-authority nudo`（TS 输入的 legacy-only 通道） | 纯 Abs 观测输出，不承诺还原 `namespace` / `enum` / 重载 / 泛型约束 / TS 注解原文；模块 marker 行后落 `// nudo:dts-authority nudo — <原因>` 台账 | 未支持的 TS 专有导出逐一点名（`unpublishedExports`）；产物仍需通过 dts 有效性闸门 |
 | JS 族输入 `.js` / `.mjs` / `.cjs` | Abs + `SemanticIndex` → 最小合法 `.d.ts` | `--dts-gate on`（默认）强制产物自编译通过；`typescript` 不可解析时 fail-closed 或按 CLI 契约记 `note:`，不把非法产物当作有效声明 |
+| 包契约输入 `*.nudo.js` / `*.nudo.mjs`（P2.2） | 契约导出经共享 `constraintToEntryAbs` → dts face：`fn`（optional/rest/overloads/bind·ref/readonly/index/tuple/eff/brand 既有降级）、值约束 `const`、escape marker、default/re-export 扁平化 → `.d.ts`；`--out` stem 去 `.nudo` | 对象/类袋/任意值 `nudo:contract-not-projectable`；加载/语法/非法 marker `nudo:contract-load`；诊断非空不输出/不落盘；`klass`/ctor 不生成 `declare class` |
 
 - **TS-only legacy 条目**：只可能在显式 `--dts-authority nudo` 通道出现的 7 条旧残余（`BUG-437 / 454 / 461 / 472 / 482 / 493 / 502`，详见 `plans/2026-12-05-dts-authority-and-host-parity.md`）按 legacy-only 记档，不再承诺补齐；`--dts-authority auto` 下 TS 族输入不再经过该通道，默认由 tsc 权威覆盖。TS 族输入的 tsc 声明若含 nudo 未观测到的值导出，保留 tsc 声明并列入 `unobservedExports`。
 - **旗标组合**：`--include-return on|off`、`--dialect zod` 只作用于校验器格式；`--dts-authority` / `--dts-gate` 只作用于 dts；非法组合为用法错误（exit 1）。不提供 `--format all`。

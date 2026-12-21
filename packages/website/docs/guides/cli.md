@@ -206,6 +206,8 @@ nudo export src/user.js --format standard --json
 
 `.d.ts` is a **one-way, lossy projection** — Abs is the source of truth. Export is a one-shot shipping command and does not take `--watch`.
 
+A package contract module (`*.nudo.js` / `*.nudo.mjs`) can be passed directly to `nudo export --format dts`: it is loaded through the package-contract runtime (restricted-first, then trusted local sidecar JS when given explicitly on the local CLI) and projected through the same dts contract face. `--out` strips `.nudo` from the stem (`api.nudo.js` → `api.d.ts`); unsupported object/class bags fail closed as `nudo:contract-not-projectable`, load/parse/marker errors as `nudo:contract-load`.
+
 `guard`, `schema`, and `standard` consume the same semantic entry layer as `dts`; unsupported entries are diagnosed and fail closed (no artifact, exit `1`). `--out` writes each validator format as a pair — `<stem>.nudo.guard.js` + sibling `<stem>.nudo.guard.d.ts`, and likewise for `schema` and `standard` — with the marker + generated banner on both; stdout prints only the runtime module. `schema` imports `zod`, while `guard` and `standard` are zero-import ESM. `--include-return off` omits return validators/schemas; `--dialect zod` is accepted only for `schema`.
 
 Full semantics and exit codes: [CLI Reference](../api/cli-reference.md#nudo-export).

@@ -206,6 +206,8 @@ nudo export src/user.js --format standard --json
 
 `.d.ts` 是**单向、有损投影** —— Abs 才是真理源。export 是一次性出货命令，不接受 `--watch`。
 
+包契约模块（`*.nudo.js` / `*.nudo.mjs`）可直接传给 `nudo export --format dts`：经包契约运行时装载（先受限运行时；本地显式文件失败后回退可信侧车 JS），再经同一 dts 契约面投影。`--out` 的 stem 去掉 `.nudo`（`api.nudo.js` → `api.d.ts`）；对象/类袋等不可投影导出以 `nudo:contract-not-projectable` fail-closed，加载/语法/marker 错误为 `nudo:contract-load`。
+
 `guard`、`schema` 与 `standard` 消费与 `dts` 相同的语义入口层；不支持的 entry 产生诊断并 fail-closed（不发布产物，exit `1`）。`--out` 成对落盘每个校验器格式：`<stem>.nudo.guard.js` + 兄弟 `<stem>.nudo.guard.d.ts`（`schema` / `standard` 同构），两文件都带 marker + 生成横幅；stdout 只打印运行时模块。`schema` 引入 `zod`，`guard` 与 `standard` 为零 import ESM。`--include-return off` 省略返回校验器/schema；`--dialect zod` 仅对 `schema` 有效。
 
 语义与退出码：[CLI 参考](../api/cli-reference.md#nudo-export)。

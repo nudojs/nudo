@@ -26,7 +26,7 @@
 | [design/limitations.md](./design/limitations.md) | **仍有效**的限制、诚实边界、未决（已解决行为以测试为准） | 现行 |
 | [design/lsp-client-gaps.md](./design/lsp-client-gaps.md) | LSP 客户端 UI 缺口跟踪（LSP-G1…）+ 关闭条件 | 现行 |
 | [design/refine-derivation.md](./design/refine-derivation.md) | 契约分层推导 / 侧车 / `contract --draft`·`--emit` | 摘要 |
-| [design/package-contract-protocol.md](./design/package-contract-protocol.md) | **包级契约协议**：`*.nudo.js` 发布布局、`nudo.contracts` / `exports.nudo` 解析、受限运行时、消费者 trust allowlist 与 `.d.ts` 互操作 | 规范（P0 决策；P2.0/P2.1 已实现） |
+| [design/package-contract-protocol.md](./design/package-contract-protocol.md) | **包级契约协议**：`*.nudo.js` 发布布局、`nudo.contracts` / `exports.nudo` 解析、受限运行时、消费者 trust allowlist 与 `.d.ts` 单向投影 | 规范（P0 决策；P2.0/P2.1/P2.2 已实现） |
 | [design/hof-relations.md](./design/hof-relations.md) | HOF 关系 Abs（非 TS 泛型语言） | 摘要 |
 | [design/persistent-cache.md](./design/persistent-cache.md) | 持久化分析缓存（`.nudo/cache` / `~/.cache/nudo/deps`） | 摘要（L2 harvest 已落地） |
 | [design/cache-invalidation.md](./design/cache-invalidation.md) | 宿主缓存失效契约（进程内 session cache：内容指纹 / 子树指纹；非产品 API） | 摘要（设计契约 + 回归钉扎） |
@@ -64,7 +64,7 @@
 | [design/plans/2026-12-12-production-readiness-and-escape-hatch.md](./design/plans/2026-12-12-production-readiness-and-escape-hatch.md) | **现行**：生产就绪收敛（Phase 0 P0 止血、Phase 1 局部语法逃生舱、Phase 2 JS dts 通道纯化删 TS 表面胶水、Phase 3 env 数据驱动对账与校验器往返门禁、Phase 4 Fork 降级与准入验收） |
 | [design/plans/2026-12-19-react-adoption-slice.md](./design/plans/2026-12-19-react-adoption-slice.md) | **进行中**：真实 React 仓库（`@monaco-editor/react`）采用纵向切片；React `export =` 具名导入已修；TSX 目标/解析与 React 组件返回面待裁决 |
 | [design/plans/2026-12-20-real-repo-adoption-closure.md](./design/plans/2026-12-20-real-repo-adoption-closure.md) | **现行**：真实仓库（p-limit / debug / ms / yargs / yocto-queue / React example）端到端采用闭环；6 类引擎阻塞已修并补回归；采用影响按 Route A 对 TS 可选参的预期 `arg-count`、构建/运行时环境与既有 soundness 延迟分类 |
-| [design/plans/2026-12-21-js-contract-ecosystem.md](./design/plans/2026-12-21-js-contract-ecosystem.md) | **现行路线图**：JS + 一等 contract 替代 TS 生态；P0 规范/信任、P1.2.0–P1.2.4 契约表达力与 P2.0 包级 `.nudo.js` 解析/受限运行时/消费已落地；其余 P2 与 P3–P4 待实施 |
+| [design/plans/2026-12-21-js-contract-ecosystem.md](./design/plans/2026-12-21-js-contract-ecosystem.md) | **现行路线图**：JS + 一等 contract 替代 TS 生态；P0 规范/信任、P1.2.0–P1.2.4 契约表达力与 P2.0–P2.2 包级 `.nudo.js` 解析/受限运行时/消费/trust/`.d.ts` 派生已落地；其余 P2 与 P3–P4 待实施 |
 | [design/plans/2026-12-21-contract-type-level-design.md](./design/plans/2026-12-21-contract-type-level-design.md) | **现行设计**：P1.2 JS-native type-level contract combinators 设计；P1.2.0 `tuple` / `brand` / `eff`、P1.2.1 `record`/index + `readonly`、P1.2.2 `fn` optional/rest + `overloads`、P1.2.3 binder/ref/rel hardening + `keySet`/`indexed`/`mapped`/`template`/`when` 宏与 P1.2.4 实例/方法/`this` + `klass`/泛型条件显式 unsupported 边界已落地 |
 
 ## CI 用法与报告（非设计）

@@ -56,6 +56,12 @@ export {
   type TypeBinding,
 } from "../what-if.ts";
 
+export {
+  projectPackageContractDts,
+  type PackageContractDtsDiagnostic,
+  type PackageContractDtsResult,
+} from "./contract-dts.ts";
+
 // ─── DTS（外延投影，单向） ───────────────────────────────────────────
 export { dtsModuleSurface } from "./dts-surface-module.ts";
 export { anonDefaultLocalName } from "./dts-module-emit.ts";

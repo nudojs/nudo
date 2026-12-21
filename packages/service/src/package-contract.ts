@@ -1842,6 +1842,74 @@ export function resolvePackageContractForSpec(
   };
 }
 
+export type PackageContractProjectionLoad =
+  | {
+      kind: "found";
+      path: string;
+      pkgRoot: string;
+      exports: Record<string, unknown>;
+      fingerprint: string;
+    }
+  | { kind: "error"; message: string; path: string; fingerprint?: string };
+
+/**
+ * Load one explicit `*.nudo.js` / `*.nudo.mjs` file for one-way `.d.ts`
+ * projection. Unlike dependency lookup this does not require a manifest
+ * mapping or placement under `node_modules`; the caller already selected the
+ * contract file. Trust still follows the same runtime split:
+ *   - default: restricted AST declaration subset only;
+ *   - `trusted: true`: restricted first, trusted sidecar-JS fallback.
+ */
+export function loadPackageContractFileForProjection(
+  contractPath: string,
+  opts?: { trusted?: boolean },
+): PackageContractProjectionLoad {
+  const absPath = resolve(contractPath);
+  let st: ReturnType<typeof statSync>;
+  try {
+    st = statSync(absPath);
+  } catch (e) {
+    const reason = e instanceof Error ? e.message : String(e);
+    return {
+      kind: "error",
+      path: absPath,
+      message: `package contract file cannot be read: ${absPath} (${reason})`,
+    };
+  }
+  if (!st.isFile()) {
+    return {
+      kind: "error",
+      path: absPath,
+      message: `package contract path is not a file: ${absPath}`,
+    };
+  }
+  if (!CONTRACT_TARGET_EXT.test(absPath)) {
+    return {
+      kind: "error",
+      path: absPath,
+      message: `package contract file must be a *.nudo.js or *.nudo.mjs module: ${absPath}`,
+    };
+  }
+  const pkgRoot = findNearestPackageRoot(absPath) ?? dirname(absPath);
+  const trusted = opts?.trusted === true;
+  const loaded = loadContractRuntime(absPath, pkgRoot, trusted);
+  if (!loaded.ok) {
+    return {
+      kind: "error",
+      path: absPath,
+      message: `package contract '${absPath}' failed to load: ${loaded.message}`,
+      fingerprint: loaded.fingerprint,
+    };
+  }
+  return {
+    kind: "found",
+    path: absPath,
+    pkgRoot,
+    exports: loaded.exports,
+    fingerprint: loaded.fingerprint,
+  };
+}
+
 // ---------------------------------------------------------------------------
 // 契约导出 → AbsModuleExports（供依赖模块图消费）
 // ---------------------------------------------------------------------------

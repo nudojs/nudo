@@ -1,0 +1,158 @@
+/**
+ * Package contract → `.d.ts` one-way projection:
+ * explicit-file loading (restricted/trusted runtime split), shared contract face
+ * lowering, overload/optional/rest/readonly/index/tuple/bind/ref projection,
+ * value exports, escape markers, default export, fail-closed unsupported shapes.
+ */
+import { describe, it, expect } from "vitest";
+import { join } from "node:path";
+import { loadPackageContractFileForProjection } from "../package-contract.ts";
+import { projectPackageContractDts } from "../emit/contract-dts.ts";
+import { tmpProject } from "./tmp-project.ts";
+
+function projectContract(files: Record<string, string>, entry = "index.nudo.js", trusted = false) {
+  const dir = tmpProject("nudo-pkg-dts-", {
+    "package.json": JSON.stringify({ name: "fixture-lib", type: "module", private: true }),
+    ...files,
+  });
+  const contractPath = join(dir, entry);
+  const loaded = loadPackageContractFileForProjection(contractPath, { trusted });
+  expect(loaded.kind, loaded.kind === "error" ? loaded.message : "").toBe("found");
+  if (loaded.kind !== "found") throw new Error("unreachable");
+  return { dir, contractPath, loaded, result: projectPackageContractDts(loaded.exports) };
+}
+
+describe("package contract → dts projection", () => {
+  it("projects fn params/optional/rest/readonly/record/tuple/overloads/bind/default/value/marker", () => {
+    const { result } = projectContract({
+      "index.nudo.js": `
+import {
+  fn, number, string, boolean, shape, array, overloads, bind, ref, any,
+  record, tuple, lit,
+} from "@nudojs/core";
+export const add = fn({ a: number(), b: string().optional() }, number());
+export const join = fn({ parts: array(string()), "...rest": array(number()) }, string());
+export const conv = overloads(fn({ x: number() }, string()), fn({ x: string() }, number()));
+export const id = fn({ item: bind("T", any()), other: ref("T") }, ref("T"));
+export const cfg = fn(
+  { input: shape({ id: number().readonly(), tags: record(string(), number()) }) },
+  tuple([number(), string()]),
+);
+export const zero = fn({}, string());
+export const version = lit("1.0");
+export const escaped = { skip: true, returns: number() };
+export default fn({ flag: boolean() }, string());
+`,
+    });
+    expect(result.diagnostics).toEqual([]);
+    const text = result.code;
+    expect(text).toContain("export declare function add(a: number, b?: string): number;");
+    expect(text).toContain("export declare function join(parts: string[], ...rest: number[]): string;");
+    expect(text).toContain("export declare function conv(x: number): string;");
+    expect(text).toContain("export declare function conv(x: string): number;");
+    expect(text).toContain("export declare function id<T>(item: T, other: T): T;");
+    expect(text).toContain(
+      "export declare function cfg(input: { readonly id: number; tags: { [key: string]: number } }): [number, string];",
+    );
+    // zero-param contract is a real `()` signature, not rest-args fallback
+    expect(text).toContain("export declare function zero(): string;");
+    expect(text).not.toContain("function zero(...args");
+    expect(text).toContain("export declare function escaped(...args: unknown[]): number;");
+    expect(text).toContain('export declare const version: "1.0";');
+    expect(text).toContain("export default function (flag: boolean): string;");
+    expect(result.exportNames).toEqual([
+      "add",
+      "join",
+      "conv",
+      "id",
+      "cfg",
+      "zero",
+      "version",
+      "escaped",
+      "default",
+    ]);
+  });
+
+  it("loads restricted declarations by default and requires explicit trusted opt-in for trusted JS", () => {
+    const body = `
+import { fn, number } from "@nudojs/core";
+const bounded = () => {
+  let total = 3;
+  for (let i = 0; i < 2; i++) total += i;
+  return number().gt(total);
+};
+export const f = fn({ x: bounded() }, number());
+`;
+    const restrictedDir = tmpProject("nudo-pkg-dts-restricted-", {
+      "package.json": JSON.stringify({ name: "fixture", type: "module" }),
+      "index.nudo.js": body,
+    });
+    const restricted = loadPackageContractFileForProjection(
+      join(restrictedDir, "index.nudo.js"),
+    );
+    expect(restricted.kind).toBe("error");
+    if (restricted.kind === "error") expect(restricted.message).toMatch(/ForStatement.*not supported/);
+
+    const trustedDir = tmpProject("nudo-pkg-dts-trusted-", {
+      "package.json": JSON.stringify({ name: "fixture", type: "module" }),
+      "index.nudo.js": body,
+    });
+    const trusted = loadPackageContractFileForProjection(
+      join(trustedDir, "index.nudo.js"),
+      { trusted: true },
+    );
+    expect(trusted.kind).toBe("found");
+    if (trusted.kind !== "found") return;
+    const result = projectPackageContractDts(trusted.exports);
+    expect(result.diagnostics).toEqual([]);
+    expect(result.code).toContain("export declare function f(x: number): number;");
+    expect(result.code).toContain("number().gt(4)");
+  });
+
+  it("fails closed on object bags/invalid markers/non-projectable exports without emitting declarations", () => {
+    const { result } = projectContract({
+      "index.nudo.js": `
+import { fn, number } from "@nudojs/core";
+export const good = fn({ x: number() }, number());
+export const bag = { inc: fn({ n: number() }, number()) };
+export const badMarker = { skip: false };
+export const notAConstraint = 42;
+`,
+    });
+    expect(result.lines).toEqual([]);
+    expect(result.code).toBe("");
+    expect(result.diagnostics.map((d) => d.exportName)).toEqual([
+      "bag",
+      "badMarker",
+      "notAConstraint",
+    ]);
+    expect(result.diagnostics.find((d) => d.exportName === "bag")?.code).toBe(
+      "nudo:contract-not-projectable",
+    );
+    expect(result.diagnostics.find((d) => d.exportName === "badMarker")?.code).toBe(
+      "nudo:contract-load",
+    );
+    expect(result.diagnostics.find((d) => d.exportName === "notAConstraint")?.message).toContain(
+      "not a fn(...) constraint",
+    );
+  });
+
+  it("rejects invalid export identifiers and invalid contract file paths fail closed", () => {
+    const direct = projectPackageContractDts({
+      "not-an-identifier": { __nudoConstraint: true, prim: "number", preds: [] },
+    });
+    expect(direct.lines).toEqual([]);
+    expect(direct.diagnostics[0]?.message).toContain("not a valid JS binding");
+
+    const dir = tmpProject("nudo-pkg-dts-path-", {
+      "plain.js": "export const x = 1;\n",
+      "dir.nudo.js/keep": "",
+    });
+    const wrongExt = loadPackageContractFileForProjection(join(dir, "plain.js"));
+    expect(wrongExt.kind).toBe("error");
+    if (wrongExt.kind === "error") expect(wrongExt.message).toContain("*.nudo.js or *.nudo.mjs");
+    const missing = loadPackageContractFileForProjection(join(dir, "missing.nudo.js"));
+    expect(missing.kind).toBe("error");
+    if (missing.kind === "error") expect(missing.message).toContain("cannot be read");
+  });
+});
