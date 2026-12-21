@@ -720,7 +720,7 @@ type SymbolTable = {
 | <a id="draftcontract"></a>`draftContract` | fn | 为单文件顶层导出生成 contract 草稿（不写盘）。 | `draftContract( filePath: string, opts: ContractDraftOpts = {}, ): Promise<ContractDraftResult>` |
 | <a id="draftevidence"></a>`DraftEvidence` | type | DraftEvidence `body` = 仅来自函数体对形参的成员读取（草稿建议，非义务）。 | `DraftEvidence = "callsite" \| "directive" \| "symbolic" \| "body" \| "none"` |
 | <a id="dropundefinedarmabs"></a>`dropUndefinedArmAbs` | fn | Remove one literal `undefined` arm from a top-level union (`optional` contract slot). | `dropUndefinedArmAbs(a: Abs): Abs` |
-| <a id="dtsclasssurface"></a>`DtsClassSurface` | type | 类声明面（成员面 + 导出形态）。 | `DtsClassSurface extends DtsClassMemberSurface { exportName?: string; exportNames?: string[]; isDefault: boolean; isExpression?: boolean; }` |
+| <a id="dtsclasssurface"></a>`DtsClassSurface` | type | 类声明面（成员面 + 导出形态）。 | `DtsClassSurface extends DtsClassMemberSurface { exportName?: string; exportNames?: string[]; isDefault: boolean; isExpression?: boolean; ...` |
 | <a id="dtscontractface"></a>`DtsContractFace` | type | Contract param face: declared params + optional reviewed contract return + readable return display. | `DtsContractFace { params: Array<{ name: string; abs: Abs; optional?: boolean; display?: string }>; return?: Abs; returnDisplay?: string; ...` |
 | <a id="dtsfunctionprojection"></a>`DtsFunctionProjection` | type | projectFunctionDts 的返回面：声明行 + 主签名参数位（unknown = 无证据） | `DtsFunctionProjection { lines: string[]; params: Array<{ name: string; type: string }>; exportName?: string; classMember?: { className: s...` |
 | <a id="dtsmoduleextras"></a>`DtsModuleExtras` | type | 模块面合成的**分析面补充证据**（函数入口之外的事实：模块级绑定 Abs）。 | `DtsModuleExtras { values?: ReadonlyMap<string, Abs>; localFunctions?: ReadonlyMap<string, FunctionAnalysis>; }` |
@@ -876,7 +876,7 @@ type SymbolTable = {
 | <a id="packagecontractapidiff"></a>`PackageContractApiDiff` | type | — | `PackageContractApiDiff = { readonly algorithm: typeof PACKAGE_CONTRACT_API_ALGORITHM; readonly baseHash: string; readonly nextHash: strin...` |
 | <a id="packagecontractapientry"></a>`PackageContractApiEntry` | type | — | `PackageContractApiEntry = { readonly exportName: string; readonly kind: PackageContractApiExportKind; readonly hash: string; readonly dis...` |
 | <a id="packagecontractapierror"></a>`PackageContractApiError` | fn | — | `PackageContractApiError extends Error { constructor(message: string) { super(message); this.name = "PackageContractApiError"; } }` |
-| <a id="packagecontractapiexportkind"></a>`PackageContractApiExportKind` | type | — | `PackageContractApiExportKind = "fn" \| "value" \| "escape" \| "bag"` |
+| <a id="packagecontractapiexportkind"></a>`PackageContractApiExportKind` | type | — | `PackageContractApiExportKind = "fn" \| "class" \| "value" \| "escape" \| "bag"` |
 | <a id="packagecontractapihash"></a>`packageContractApiHash` | fn | Deterministic package-contract API hash (`sha256:<hex>`). | `packageContractApiHash(exports: Record<string, unknown>): string` |
 | <a id="packagecontractdeprecation"></a>`PackageContractDeprecation` | type | — | `PackageContractDeprecation = { readonly reason?: string; }` |
 | <a id="packagecontractdtsdiagnostic"></a>`PackageContractDtsDiagnostic` | type | — | `PackageContractDtsDiagnostic = { readonly code: string; readonly exportName: string; readonly message: string; }` |

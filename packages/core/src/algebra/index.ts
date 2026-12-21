@@ -158,13 +158,15 @@ export {
 
 export {
   type BinderTable, type ConstraintBuilder, type ConstraintInput, type NudoConstraint,
-  type NudoField, type NudoFnConstraint, CONSTRAINT_BUILDERS, CONSTRAINT_BUILDER_NAMES,
+  type NudoField, type NudoFnConstraint, type NudoKlassConstraint,
+  CONSTRAINT_BUILDERS, CONSTRAINT_BUILDER_NAMES,
   CONSTRAINT_CHAIN_METHOD_NAMES,
   CONSTRAINT_EXPR_RE, SELF, TEMPLATE_EXPANSION_CAP, andC, any, array, bind, boolean, brand,
   collectBinders, collectUnboundRefs, constraintAdmitsNullish,
   constraintToEntryAbs, derefConstraint, eff, fn,
   fnConstraintToEntryReqs, getTerm, indexed, instantiateConstraint, isIntFlag,
-  isNudoConstraint, keySet, klass, lazy, lenTerm, litC, mapped,
+  isNudoConstraint, keySet, klass, klassInstanceBrandConstraint,
+  klassMemberConstraintOf, klassThisBinders, lazy, lenTerm, litC, mapped,
   nullable, number, omit, overloads, partial, pick, record, ref, rel, resolveRefChain, shape,
   string, template, throwConstraintToKinds, tuple,
   union, when

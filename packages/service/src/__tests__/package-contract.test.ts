@@ -846,4 +846,83 @@ export const f = fn({ x: number().gt(limit) }, number());
       expect(resolved.message).toMatch(/unsupported function value/);
     }
   });
+
+  it("consumes klass package contracts for constructors, instance methods, and static methods", () => {
+    const { dir, pkgDir } = packageFixture(
+      { nudo: { contracts: { ".": "./index.nudo.js" } } },
+      {
+        "index.js": `export class Counter {
+  constructor(n) { this.n = n; }
+  inc(by) { this.n += by; return this; }
+  static make(from) { return new Counter(from); }
+}
+`,
+        "index.nudo.js": `import { klass, shape, fn, number, ref } from "@nudojs/core";
+export const Counter = klass(
+  "Counter",
+  shape({ n: number(), inc: fn({ by: number() }, ref("This")) }),
+  fn({ n: number().gt(0) }),
+  { make: fn({ from: number() }, number()) },
+);
+`,
+      },
+    );
+    expect(resolvePackageContractForFile(join(pkgDir, "index.js"), "Counter").kind).toBe("found");
+    expect(resolvePackageContractForFile(join(pkgDir, "index.js"), "Counter.inc").kind).toBe("found");
+    expect(resolvePackageContractForFile(join(pkgDir, "index.js"), "Counter.make").kind).toBe("found");
+
+    const report = checkConsumer(
+      dir,
+      `import { Counter } from "tiny-lib";
+export function badCtor() { return new Counter(0); }
+export function badInstance() { return new Counter(1).inc("x"); }
+export function badStatic() { return Counter.make("x"); }
+export function good() { return new Counter(1).inc(2); }
+export function bare() { return Counter(1); }
+`,
+    );
+    const errs = contractErrors(report);
+    expect(errs.map((e) => e.fn).sort()).toEqual(
+      ["Counter", "Counter", "Counter.inc", "Counter.make"].sort(),
+    );
+    expect(errs.some((e) => e.message.includes("must be called with new"))).toBe(true);
+    expect(errs.some((e) => e.fn === "Counter.inc")).toBe(true);
+    expect(errs.some((e) => e.fn === "Counter.make")).toBe(true);
+    expect(errs.filter((e) => e.line === 5 || e.message.includes("good"))).toEqual([]);
+  });
+
+  it("consumes a default-exported klass package contract for a default-exported class", () => {
+    const { dir, pkgDir } = packageFixture(
+      { nudo: { contracts: { ".": "./index.nudo.js" } } },
+      {
+        "index.js": `export default class Counter {
+  constructor(n) { this.n = n; }
+  inc(by) { this.n += by; return this; }
+}
+`,
+        "index.nudo.js": `import { klass, shape, fn, number, ref } from "@nudojs/core";
+export default klass(
+  "Counter",
+  shape({ n: number(), inc: fn({ by: number() }, ref("This")) }),
+  fn({ n: number().gt(0) }),
+);
+`,
+      },
+    );
+    expect(resolvePackageContractForFile(join(pkgDir, "index.js"), "Counter").kind).toBe("found");
+    expect(resolvePackageContractForFile(join(pkgDir, "index.js"), "Counter.inc").kind).toBe("found");
+
+    const report = checkConsumer(
+      dir,
+      `import Counter from "tiny-lib";
+export function bad() { return new Counter(0); }
+export function good() { return new Counter(1); }
+`,
+    );
+    const errs = contractErrors(report);
+    expect(errs).toHaveLength(1);
+    expect(errs[0]!.fn).toBe("Counter");
+    expect(errs[0]!.message).toContain("Counter[n]");
+    expect(errs[0]!.line).toBe(2);
+  });
 });

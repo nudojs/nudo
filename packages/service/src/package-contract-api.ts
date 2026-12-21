@@ -211,7 +211,7 @@ export function parsePackageContractEscapeMarker(
   };
 }
 
-export type PackageContractApiExportKind = "fn" | "value" | "escape" | "bag";
+export type PackageContractApiExportKind = "fn" | "class" | "value" | "escape" | "bag";
 
 export type PackageContractApiEntry = {
   readonly exportName: string;
@@ -424,6 +424,27 @@ function canonConstraint(c: NudoConstraint, state: CanonState, where: string): u
         inner: canonConstraint(c.eff.inner, state, `${where}.eff.inner`),
       };
     }
+    if (c.klass !== undefined) {
+      out.klass = {
+        name: c.klass.name,
+        instance: canonConstraint(c.klass.instance, state, `${where}.klass.instance`),
+        ctor: canonFn(c.klass.ctor, state, `${where}.klass.ctor`),
+        ...(c.klass.statics !== undefined
+          ? {
+              statics: Object.keys(c.klass.statics)
+                .sort()
+                .map((key) => [
+                  key,
+                  canonConstraint(
+                    c.klass!.statics![key]!,
+                    state,
+                    `${where}.klass.statics.${key}`,
+                  ),
+                ]),
+            }
+          : {}),
+      };
+    }
     return out;
   } finally {
     state.depth -= 1;
@@ -536,13 +557,17 @@ export function describePackageContractApi(
         throw new PackageContractApiError(`${where}.deprecation is invalid: ${parsedDeprecation.reason}`);
       }
       const state: CanonState = { active: new Set(), depth: 0 };
-      const canonical = { kind: value.fn ? "fn" : "value", constraint: canonConstraint(value, state, where) };
+      const classKind = value.klass !== undefined;
+      const canonical = {
+        kind: classKind ? "class" : value.fn ? "fn" : "value",
+        constraint: canonConstraint(value, state, where),
+      };
       const depSuffix = parsedDeprecation.deprecation
         ? ` [deprecated${parsedDeprecation.deprecation.reason ? `: ${parsedDeprecation.deprecation.reason}` : ""}]`
         : "";
       return {
         exportName,
-        kind: value.fn ? ("fn" as const) : ("value" as const),
+        kind: classKind ? ("class" as const) : value.fn ? ("fn" as const) : ("value" as const),
         hash: sha256Tagged(`${PACKAGE_CONTRACT_API_ALGORITHM}\0export\0${exportName}\0${stableJson(canonical)}`),
         display: `${displayOfConstraint(value)}${depSuffix}`,
         ...(parsedDeprecation.deprecation !== undefined

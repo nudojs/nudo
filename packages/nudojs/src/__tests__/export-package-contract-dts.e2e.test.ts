@@ -101,10 +101,10 @@ export const f = fn({ x: bounded() }, number());
     }
   }, 60000);
 
-  it("fails closed on invalid contract JS and unsupported object bags", () => {
+  it("fails closed on invalid contract JS and invalid object bags", () => {
     const dir = fixtureDir({
       "broken.nudo.js": 'import { fn, number } from "@nudojs/core";\nexport const f = fn({ x: number() }, number());\nexport const bad = ;\n',
-      "bag.nudo.js": 'import { fn, number } from "@nudojs/core";\nexport const Bag = { inc: fn({ n: number() }, number()) };\n',
+      "bag.nudo.js": 'import { fn, number } from "@nudojs/core";\nexport const BadBag = { inc: fn({ n: number() }, number()), bad: () => 1 };\n',
     });
     try {
       const broken = runCliTsx(["export", "broken.nudo.js", "--format", "dts"], { cwd: dir });

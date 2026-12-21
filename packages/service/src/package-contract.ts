@@ -38,6 +38,7 @@ import {
   isAbsVal,
   isNodeModulesPath,
   isNudoConstraint,
+  klassMemberConstraintOf,
   unknown,
   type Abs,
   type AbsModuleExports,
@@ -1232,7 +1233,12 @@ function hashText(text: string): string {
   return createHash("sha256").update(text).digest("hex");
 }
 
-function assertLazyThunksSafe(value: unknown, seen: Set<unknown>, depth: number): void {
+function assertLazyThunksSafe(
+  value: unknown,
+  seen: Set<unknown>,
+  depth: number,
+  allowKlass: boolean = false,
+): void {
   if (depth > 64) {
     throw new PackageContractRuntimeError("package contract lazy nesting exceeds 64");
   }
@@ -1253,7 +1259,7 @@ function assertLazyThunksSafe(value: unknown, seen: Set<unknown>, depth: number)
           `package contract lazy() thunk failed: ${e instanceof Error ? e.message : String(e)}`,
         );
       }
-      assertLazyThunksSafe(c, seen, depth + 1);
+      assertLazyThunksSafe(c, seen, depth + 1, allowKlass);
       return;
     }
     for (const field of Object.values(c.fields ?? {})) assertLazyThunksSafe(field.constraint, seen, depth);
@@ -1279,6 +1285,22 @@ function assertLazyThunksSafe(value: unknown, seen: Set<unknown>, depth: number)
     }
     if (c.brand) assertLazyThunksSafe(c.brand.shape, seen, depth);
     if (c.eff) assertLazyThunksSafe(c.eff.inner, seen, depth);
+    if (c.klass) {
+      if (!allowKlass) {
+        throw new PackageContractRuntimeError(
+          "klass() class contracts are only supported as export-root constraints",
+        );
+      }
+      assertLazyThunksSafe(c.klass.instance, seen, depth);
+      for (const p of Object.values(c.klass.ctor.params)) {
+        assertLazyThunksSafe(p, seen, depth);
+      }
+      if (c.klass.ctor.returns) assertLazyThunksSafe(c.klass.ctor.returns, seen, depth);
+      if (c.klass.ctor.throws) assertLazyThunksSafe(c.klass.ctor.throws, seen, depth);
+      for (const s of Object.values(c.klass.statics ?? {})) {
+        assertLazyThunksSafe(s, seen, depth);
+      }
+    }
     return;
   }
   const rec = value as Record<string, unknown>;
@@ -1290,7 +1312,7 @@ function validateContractExports(exports: Record<string, unknown>): void {
   const seen = new Set<unknown>();
   for (const [name, value] of Object.entries(exports)) {
     try {
-      assertLazyThunksSafe(value, seen, 0);
+      assertLazyThunksSafe(value, seen, 0, true);
     } catch (e) {
       throw new PackageContractRuntimeError(
         `package contract export '${name}': ${e instanceof Error ? e.message : String(e)}`,
@@ -2556,6 +2578,29 @@ export function resolvePackageContractForFile(
     }
     return loadContractRuntime(entry.path, pkgRoot, trusted);
   };
+  const exportBindsName = (exports: Record<string, unknown>, name: string): boolean => {
+    if (Object.hasOwn(exports, name)) return true;
+    const defaultValue = Object.hasOwn(exports, "default") ? exports.default : undefined;
+    if (
+      isNudoConstraint(defaultValue) &&
+      defaultValue.klass !== undefined &&
+      defaultValue.klass.name === name
+    ) {
+      return true;
+    }
+    if (!name.includes(".")) return false;
+    const parts = name.split(".");
+    const explicitStatic = parts.length === 3 && parts[1] === "static";
+    const cls = parts[0];
+    const member = explicitStatic ? parts[2] : parts[1];
+    if (cls === undefined || member === undefined) return false;
+    const owner = Object.hasOwn(exports, cls)
+      ? exports[cls]
+      : exports.default;
+    if (!isNudoConstraint(owner) || owner.klass === undefined) return false;
+    if (owner.klass.name !== cls && cls !== "default") return false;
+    return klassMemberConstraintOf(owner.klass, member, { static: explicitStatic }) !== undefined;
+  };
   let chosen: { subpath: string; path: string; source: string } | undefined;
   let signatureFailure: Extract<LoadedContract, { ok: false }> | undefined;
   if (pattern) {
@@ -2575,7 +2620,7 @@ export function resolvePackageContractForFile(
         }
         return false;
       }
-      return Object.hasOwn(loaded.exports, fnName);
+      return exportBindsName(loaded.exports, fnName);
     });
     if (bound.length === 1) chosen = bound[0]!;
     else if (signatureFailure !== undefined) {
@@ -2607,7 +2652,7 @@ export function resolvePackageContractForFile(
         }
         continue;
       }
-      if (Object.hasOwn(loaded.exports, fnName)) bound.push(entry);
+      if (exportBindsName(loaded.exports, fnName)) bound.push(entry);
     }
     if (bound.length === 1) chosen = bound[0]!;
     else if (bound.length === 0 && scanEntries.length === 1) chosen = scanEntries[0]!;

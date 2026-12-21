@@ -179,6 +179,28 @@ function ctorFacetOfTarget(t: Abs | undefined): boolean | undefined {
 }
 
 /**
+ * P2.13: construct a contract-only class value (`brand(..., ctor:true)` with
+ * `facets.ctorSig`). The constructor signature carries the declared instance
+ * return brand; no host class spec is registered. Returns undefined when the
+ * callee is not a contract class value.
+ */
+function contractClassInstanceViaCtorSig(clsAbs: Abs): Abs | undefined {
+  const sh = clsAbs.shape;
+  if (sh.k !== "brand" || sh.ctor !== true) return undefined;
+  const ctorSig = clsAbs.facets?.ctorSig;
+  if (ctorSig === undefined || ctorSig.shape.k !== "fn") return undefined;
+  const rt = ctorSig.shape.returnType;
+  if (rt === undefined) return undefined;
+  if (rt.shape.k === "brand" && rt.shape.name === sh.name) {
+    return markFreshInstance({ ...rt });
+  }
+  if (rt.shape.k === "brand" || rt.shape.k === "obj") {
+    return { ...rt };
+  }
+  return undefined;
+}
+
+/**
  * BUG-151：callee 是**构造器值**的证据（brand 形）。
  *
  * brand 形同时承载三种原生语义完全不同的值：类值（`ctor: true`，可构造）、
@@ -1040,6 +1062,12 @@ export function $new(
       // absent：无陷阱 → 靶的 [[Construct]]（IsConstructor 校验在递归里
       // 自然发生：obj/arr/tuple 靶 → TypeError，fn 靶 → ctor 旗标分支）
       return $new(parts.target, args);
+    }
+    // P2.13: contract-only class values carry their constructor signature in
+    // the additive `ctorSig` facet; construct directly from its instance return.
+    if (cs.k === "brand" && cs.ctor === true) {
+      const viaCtorSig = contractClassInstanceViaCtorSig(cls as Abs);
+      if (viaCtorSig !== undefined) return viaCtorSig;
     }
     const ctorName =
       cs.k === "brand"

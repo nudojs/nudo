@@ -49,6 +49,7 @@ import {
   type NudoConstraint,
   type NudoField,
   type NudoFnConstraint,
+  type NudoKlassConstraint,
   type Pred,
   type PrimName,
   type Term,
@@ -387,6 +388,13 @@ type EncodedFnConstraint = {
   overloads?: EncodedFnConstraint[];
 };
 
+type EncodedKlassConstraint = {
+  name: string;
+  instance: EncodedConstraint;
+  ctor: EncodedFnConstraint;
+  statics?: Record<string, EncodedConstraint>;
+};
+
 type EncodedConstraint = {
   __nudoConstraint: true;
   prim?: string;
@@ -406,6 +414,7 @@ type EncodedConstraint = {
   };
   brand?: { name: string; shape: EncodedConstraint };
   eff?: { kind: "promise" | "generator"; inner: EncodedConstraint };
+  klass?: EncodedKlassConstraint;
   /** `bind(name, ...)` wrapper (stripBinder removes it on resolution). */
   binder?: string;
   /** `ref(name).at(path)?` reference into the same constraint tree. */
@@ -653,6 +662,23 @@ export function encodeConstraint(c: NudoConstraint, codec: ConstraintCodec): Enc
       inner: encodeConstraint(c.eff.inner, codec),
     };
   }
+  if (c.klass) {
+    out.klass = {
+      name: c.klass.name,
+      instance: encodeConstraint(c.klass.instance, codec),
+      ctor: encodeFnConstraint(c.klass.ctor, codec),
+      ...(c.klass.statics !== undefined
+        ? {
+            statics: Object.fromEntries(
+              Object.entries(c.klass.statics).map(([name, constraint]) => [
+                name,
+                encodeConstraint(constraint, codec),
+              ]),
+            ),
+          }
+        : {}),
+    };
+  }
   if (c.binder !== undefined) out.binder = c.binder;
   if (c.ref) {
     out.ref = {
@@ -758,6 +784,23 @@ function fillConstraint(
     fillConstraint(inner, src.eff.inner, built, nodeBase);
     dst.eff = { kind: src.eff.kind, inner };
   }
+  if (src.klass !== undefined) {
+    const instance: MutableConstraint = { __nudoConstraint: true, preds: [] };
+    fillConstraint(instance, src.klass.instance, built, nodeBase);
+    const ctor = fillFnConstraint(src.klass.ctor, built, nodeBase);
+    const statics: Record<string, NudoConstraint> = Object.create(null);
+    for (const [name, stat] of Object.entries(src.klass.statics ?? {})) {
+      const nested: MutableConstraint = { __nudoConstraint: true, preds: [] };
+      fillConstraint(nested, stat, built, nodeBase);
+      statics[name] = nested;
+    }
+    dst.klass = {
+      name: src.klass.name,
+      instance,
+      ctor,
+      ...(Object.keys(statics).length > 0 ? { statics } : {}),
+    };
+  }
   if (src.binder !== undefined) dst.binder = src.binder;
   if (src.ref !== undefined) {
     dst.ref = {
@@ -826,6 +869,8 @@ type CachedEffectiveContract = {
   binders?: Record<string, EncodedConstraint>;
   /** Export-root deprecation metadata (`EffectiveContract.deprecation`). */
   deprecation?: { reason?: string };
+  /** P2.13 class value contract (`EffectiveContract.klass`). */
+  klass?: EncodedKlassConstraint;
 };
 
 /**
@@ -858,8 +903,11 @@ type CachedEffectiveContract = {
  *
  * v11（2026-12-22 · P2.7）：escape marker `{ skip/opaque, deprecated }` 也
  * 进入 `EffectiveContract.deprecation` ⇒ v10 旧表会丢标记条目的弃用元数据 ⇒ 整层 miss。
+ *
+ * v12（2026-12-22 · P2.13）：约束/有效契约编码新增 `klass`（类值/构造器契约）
+ * ⇒ 旧表命中会静默丢类契约（退化成 implicit/any）⇒ 整层 miss。
  */
-const IFACE_TABLE_VERSION = 11;
+const IFACE_TABLE_VERSION = 12;
 
 /** null = implicit 负缓存 */
 type ContractTableJson = {
@@ -868,6 +916,51 @@ type ContractTableJson = {
   /** lazy thunk 展开表：下标 → 约束节点（lazy 槽按下标回指） */
   nodes?: EncodedConstraint[];
 };
+
+function encodeKlassCache(
+  k: NudoKlassConstraint,
+  codec: ConstraintCodec,
+): EncodedKlassConstraint {
+  return {
+    name: k.name,
+    instance: encodeConstraint(k.instance, codec),
+    ctor: encodeFnConstraint(k.ctor, codec),
+    ...(k.statics !== undefined
+      ? {
+          statics: Object.fromEntries(
+            Object.entries(k.statics).map(([name, c]) => [name, encodeConstraint(c, codec)]),
+          ),
+        }
+      : {}),
+  };
+}
+
+function decodeKlassCache(
+  src: EncodedKlassConstraint,
+  nodes: EncodedConstraint[],
+): NudoKlassConstraint {
+  const instance = decodeConstraint(src.instance, nodes);
+  const ctorConstraint = decodeConstraint(
+    { __nudoConstraint: true, preds: [], fn: src.ctor },
+    nodes,
+  );
+  const ctor = ctorConstraint.fn;
+  if (ctor === undefined) {
+    throw new Error("nudo: corrupted contract cache (klass ctor missing)");
+  }
+  const statics =
+    src.statics !== undefined
+      ? Object.fromEntries(
+          Object.entries(src.statics).map(([name, c]) => [name, decodeConstraint(c, nodes)]),
+        )
+      : undefined;
+  return {
+    name: src.name,
+    instance,
+    ctor,
+    ...(statics !== undefined ? { statics } : {}),
+  };
+}
 
 /** 约束 → 缓存 JSON（无损：lazy 槽 / bigint 等字面量皆可还原） */
 function constraintToJson(
@@ -916,6 +1009,7 @@ function cachedToEffective(
           },
         }
       : {}),
+    ...(e.klass ? { klass: decodeKlassCache(e.klass, nodes) } : {}),
     ...(e.conflict ? { conflict: e.conflict } : {}),
     ...(e.undecidable ? { undecidable: e.undecidable } : {}),
     ...(e.escape
@@ -1098,6 +1192,7 @@ async function contractSurfaceInSession(
                   },
                 }
               : {}),
+            ...(eff.klass ? { klass: encodeKlassCache(eff.klass, codec) } : {}),
             ...(eff.conflict ? { conflict: eff.conflict } : {}),
             ...(eff.undecidable ? { undecidable: eff.undecidable } : {}),
             ...(eff.escape

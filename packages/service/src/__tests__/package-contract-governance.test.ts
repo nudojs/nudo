@@ -79,14 +79,21 @@ describe("package contract API model and hash", () => {
       answer: core.number().ge(0),
       escaped: { skip: true, returns: core.number() },
       Bag: { inc: core.fn({ n: core.number() }, core.number()) },
+      Counter: core.klass(
+        "Counter",
+        core.shape({ value: core.number() }),
+        core.fn({ start: core.number() }),
+      ),
     };
     const desc = describePackageContractApi(exports);
     expect(desc.exports.map((e) => [e.exportName, e.kind])).toEqual([
       ["Bag", "bag"],
+      ["Counter", "class"],
       ["answer", "value"],
       ["escaped", "escape"],
       ["f", "fn"],
     ]);
+    expect(desc.exports.find((e) => e.exportName === "Counter")!.display).toContain("klass(");
     expect(desc.exports.find((e) => e.exportName === "escaped")!.display).toContain("(skip)");
 
     const lazyExports = { n: core.lazy(() => core.number().gt(1)) };

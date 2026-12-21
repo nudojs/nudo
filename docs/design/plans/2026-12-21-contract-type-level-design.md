@@ -1,6 +1,6 @@
 # P1.2 · JS-native type-level contract combinators
 
-> **Status**: design proposal (2026-12-21), implementation partially landed. P1.2.0 (`tuple` / `brand` / `eff`), P1.2.1 (`record`/index + `readonly` field modifier), P1.2.2 (`fn` optional/rest arity + `overloads`), P1.2.3 (`bind`/`ref`/`rel` hardening + `keySet`/`indexed`/`mapped`/`template`/`when` macros), and P1.2.4 (class/`this` supported subset + explicit unsupported `klass`/generic-conditional diagnostics) are implemented; later slices in §3 are proposed here. No behavior described below is implemented unless it already exists in `packages/core/src/algebra/constraint.ts` or the P1.2.0–P1.2.4 changesets.
+> **Status**: design proposal (2026-12-21), implementation partially landed. P1.2.0 (`tuple` / `brand` / `eff`), P1.2.1 (`record`/index + `readonly` field modifier), P1.2.2 (`fn` optional/rest arity + `overloads`), P1.2.3 (`bind`/`ref`/`rel` hardening + `keySet`/`indexed`/`mapped`/`template`/`when` macros), P1.2.4 (class/`this` supported subset + generic-conditional diagnostics), and P2.13 (approved `klass` + additive `ctorSig` facet) are implemented; later slices in §3 are proposed here. No behavior described below is implemented unless it already exists in `packages/core/src/algebra/constraint.ts` or the P1.2.0–P1.2.4/P2.13 changesets.
 > **Owners / sources**: [ADR 0002](../adr-0002-contract-first-package-ecosystem.md), [roadmap](./2026-12-21-js-contract-ecosystem.md), [`constraint.ts`](../../../packages/core/src/algebra/constraint.ts), [`abs.ts`](../../../packages/core/src/algebra/abs.ts), [`pred.ts`](../../../packages/core/src/algebra/pred.ts), [`hof-relations.md`](../hof-relations.md), [`projection-support-matrix.md`](../projection-support-matrix.md).
 
 ## 0. Hard constraints and layering
@@ -179,24 +179,27 @@ Rules for all macros:
 - No macro may return `any()` or drop a member on failure. Every unsupported/undecidable case throws a deterministic `nudo <name>(): …` error (surfaces as `nudo:contract-load` for sidecars, `nudo:contract-syntax` in directive/parser contexts).
 - Because macros expand before lowering, all resulting constraints automatically reuse existing check enforcement and projection rules; no projection face may special-case a macro.
 
-### 1.6 Class / constructor / `this` (bounded P1.2; full class values need approval)
+### 1.6 Class / constructor / `this` (P2.13 `ctorSig` approved)
 
 JS-native representation split:
 
-- **Instance type**: `brand(name, shape({ fields, methods }))` (first slice) is the nominal instance shape. Methods are `fn(...)` fields; `this` is the enclosing binder (§1.2). Statics can be represented as a `shape` on the class-value side. This covers class **instances, methods, fluent `this` returns, and static member types** using existing builders.
-- **Class value / constructor**: Abs represents a class value as `{ k: "brand", name, shape: obj(statics), ctor: true }` (and functions may carry `fn.ctor`). Abs currently has no contract-visible constructor signature slot/facet; lowering a contract to a class value requires a constructor-signature carrier. Proposed (not approved, §5):
+- **Instance type**: `brand(name, shape({ fields, methods }))` is the nominal instance shape. Methods are `fn(...)` fields; `this` is the enclosing binder (§1.2). Statics can be represented as a `shape` on the class-value side. This covers class **instances, methods, fluent `this` returns, and static member types** using existing builders.
+- **Class value / constructor**: Abs represents a class value as `{ k: "brand", name, shape: obj(statics), ctor: true }` (and functions may carry `fn.ctor`). P2.13 (owner approval 2026-12-22, Option A) adds the following contract slot and additive Abs facet:
 
 ```ts
-// proposed additive contract slot (later slice; name avoids reserved `class`)
+// export-root contract slot (name avoids reserved `class`)
 readonly klass?: {
   readonly name: string;
-  readonly instance: NudoConstraint;   // normalized shape or brand
-  readonly ctor?: NudoFnConstraint;    // constructor params/returns
+  readonly instance: NudoConstraint;   // normalized shape (fields; index signatures rejected)
+  readonly ctor: NudoFnConstraint;     // constructor params; no return declaration
   readonly statics?: Record<string, NudoConstraint>;
 };
 ```
 
-Proposed lowering: instance = `brand(name, instanceShape)`; class value = `brand(name, staticObject, ctor: true)` plus a new additive Abs facet `ctorSig` (registered in `FACET_SPECS`, an `abs-ref` to the constructor `fn` Abs) consumed by `$new`/check and dts class emission. Until that facet is approved and wired, a contract `klass` / explicit class-constructor value is **unsupported** (`nudo:contract-not-projectable` / load error), while instance/method/`this` contracts work through `brand` + `shape` + `fn` + `bind`/`ref`. Inheritance is not added as a contract field in P1.2: expand inherited members in JS or use observed class analysis; nominal `extends` without Abs support must fail closed (open decision).
+Public builder: `klass(name, instance, ctor?, statics?)`.
+
+- **Lowering**: instance = `brand(name, instanceShape)`; class value = `brand(name, staticObject, ctor: true)` plus the additive Abs facet `ctorSig` (registered in `FACET_SPECS` as `abs-ref`, pointing at the constructor `fn` Abs whose `returnType` is the instance brand). The class-value Abs also carries `facets.callable = false`. `$new` reads `ctorSig.shape.returnType` to produce the instance brand; check treats `klass` as a constructor contract (calls without `new` fail; constructor params use existing call-site enforcement; method contracts are extracted from `klass.instance` / `klass.statics` with implicit `This` binding to the instance brand); dts emits `declare class` with constructor/instance/static members; package contract API hashing includes the `klass` slot.
+- **Boundaries**: `klass` is export-root only (nested class values fail closed); constructor must be `fn(...)` with no return declaration and no overloads; instance methods cannot be optional/readonly and static members cannot use `ref("This")`; inheritance/`extends` is not modeled (nominal inheritance stays fail-closed). Class values are not validators-projected by guard/schema/standard (they remain unsupported shapes there).
 
 ## 2. Semantics and enforcement map
 
@@ -208,7 +211,7 @@ Proposed lowering: instance = `brand(name, instanceShape)`; class value = `brand
 - **fn / overloads / optional / rest**: entry Abs carries `paramTypes`, `returnType`, `optionalParams`, `ctor` (if/when supported), and overload arms. Calls check against the canonical face; overload arms refine dispatch only, never weaken the canonical face. Rest/optional lowering must match Abs arity rules; malformed signatures throw at construction.
 - **readonly**: not enforced at runtime; no check-time write rejection promise. dts metadata only.
 - **macros**: no check-time semantics of their own; they must have already expanded to ordinary constraints at load. If expansion is undecidable, load fails (no contract exists to enforce).
-- **class**: instance/brand/method/`this` as above; constructor/class values require the Abs facet or are rejected.
+- **class**: instance/brand/method/`this` as above; export-root `klass` + `ctorSig` models class values/constructors (P2.13); inheritance remains fail-closed and runtime validator projections reject class values.
 
 ### 2.2 Runtime projections (`guard` / `schema` / `standard`)
 
@@ -224,10 +227,11 @@ All three consume the shared `EntrySemantics` / normalized projection Abs; no re
 | `readonly` | ignored | no runtime effect; do not diagnose unsupported |
 | `rel` | check-only obligation | must not claim runtime validation; if the contract's meaning depends on `rel`, emit unsupported/fail-closed rather than checking only `number` |
 | macros | follow expanded constraint | if expanded constraint is supported, all projections work; otherwise the existing construct rule applies |
-| `klass`/class value | unsupported until approved mapping | fail-closed |
+| `klass`/class value (P2.13) | unsupported (fail-closed) | `klass`/`ctorSig` are check + dts + API-hash constructs; guard/schema/standard do not generate class-value validators |
 
 ### 2.3 dts projection
 
+- `klass` (P2.13) → `declare class` (constructor params, instance fields/methods, static members, `@deprecated`, method `ref("This")` resolving to the class name); plain object bags project as object types without class semantics. `brand` with `ctor: true` alone is not a class contract.
 - `tuple` → TS tuple (rest/holes as supported by existing `dts-type.ts`); `eff` → `Promise<inner>` for promise, existing generator projection for generator (note: current `dts-type.ts` emits the generator inner type rather than `Generator<inner>`; changing that is separate and must be an explicit decision); `brand` → named type only when resolvable in the brand/class scope or standard alias table, otherwise unsupported (never silently `unknown` for a new contract brand).
 - `record`/index → `[key: string]: V` / `[key: number]: V`; key unsupported domains diagnosed.
 - `fn.overloads` → overload signatures using existing `FnOverload` projection; if any arm is not dts-representable, fail the entry with unsupported rather than emitting only the union signature silently. Optional/rest signatures render via `optionalParams`/rest convention; malformed ordering is rejected at contract construction.
@@ -249,7 +253,8 @@ All three consume the shared `EntrySemantics` / normalized projection Abs; no re
 | **P1.2.1 (implemented 2026-12-21)** | `record`/index, `readonly` field modifier | additive `index` field + `readonly`; maps to `obj.index` and `slot.readonly` | object lowering/encode/decode, `andC` shape+record merge, validator key-domain support checks, dts index/readonly tests, unsupported key diagnostics |
 | **P1.2.2 (implemented 2026-12-21)** | `fn` optional/rest arity, `overloads` | `fn.overloads`; maps to `fn.optionalParams`/`fn.overloads` | builders validate optional/rest layout and shared arm layout; canonical union face + Abs `FnOverload[]` lowering; optional/rest-aware unique-arm dispatch with union-face fallback; dts overload declarations for sidecar arms; parser/sidecar injection, codec v8 and cache round-trip |
 | **P1.2.3 (implemented 2026-12-21)** | `bind`/`ref`/`rel` hardening + macros `keySet`, `indexed`, `mapped`, `template`, `when` | none (pure macros over normalized constraints; result ordinary IR) | builder injection/parser coverage/`.nudo.ts` execution, `TEMPLATE_EXPANSION_CAP = 256`, `when` static subset/disjointness decisions with fail-closed overlap diagnostics, duplicate/ambiguous binder analysis + union branch coverage, cycle/missing-field ref errors, sidecar/directive `contract-load` mapping; no second evaluator |
-| **P1.2.4 (implemented 2026-12-21)** | class/this decisions and `klass`/ctor facet; generic conditional decision | no approved Abs facet/vocabulary extension: `klass()` throws explicit unsupported; instance methods use `brand`/`shape`/`fn`/`bind`/`ref`, with instance class-method `ref("This")` auto-bound to the instance brand; `ref.at` resolves brand/index fields; codec caches binder/ref/relational slots + binders (v9) | explicit unsupported diagnostics + fixtures (`klass` direct/sidecar, class value projection), positive/negative fluent `this` checks, static/ordinary-function unbound `This` fail-closed, generic `when(ref/bind)` non-decidable diagnostics, cache round-trip |
+| **P1.2.4 (implemented 2026-12-21)** | class/`this` decisions; generic conditional decision | instance methods use `brand`/`shape`/`fn`/`bind`/`ref`, with instance class-method `ref("This")` auto-bound to the instance brand; `ref.at` resolves brand/index fields; codec caches binder/ref/relational slots + binders (v9) | positive/negative fluent `this` checks, static/ordinary-function unbound `This` fail-closed, generic `when(ref/bind)` non-decidable diagnostics, cache round-trip |
+| **P2.13 (implemented 2026-12-22, approved Option A)** | `klass(name, instance, ctor?, statics?)`, additive Abs facet `ctorSig` | export-root `klass` slot; lowers to class-value `brand(..., ctor:true)` + `facets.ctorSig` (constructor fn Abs); instance brand return; `$new` + check + dts `declare class` + package API hash; no inheritance; static `This`/ctor returns fail closed | core/service builder+lowering+check fixtures, local and package class contract enforcement, dts class/object-bag projection, API hash/diff/health, cache codec v12 round-trip |
 
 ## 4. Acceptance fixtures / tests (focused; no full-suite requirement in the design)
 
@@ -265,15 +270,15 @@ Use existing focused test homes plus new fixture files; each fixture must cover 
    - record/index: declared field + index value both enforced; unsupported key fails load; open index does not waive required fields.
    - overloads: each arm accepted, union-face fallback when ambiguous, wrong argument rejected, mixed arity fails load.
    - macros: expanded results enforce exactly like hand-written unions/shapes; conditional distributions; no `ref` / free binder accepted by macros.
-   - class/this: instance method `this` fluent return checked; class value emits unsupported until approved facet.
-4. **Cross-face conformance fixtures**: one shared fixture group per construct consumed by check + guard + schema + standard + dts (per `projection-support-matrix.md` discipline): expected accepts/rejects and expected diagnostic code for unsupported cases (custom brand, rel-only contract, generator inner not runtime-checked, symbol index, class value).
+   - class/this: instance method `this` fluent return checked; class value emits `declare class`/constructor through the approved `klass` + `ctorSig` facet; legacy class bag projects only as an object value (no class guessing).
+4. **Cross-face conformance fixtures**: one shared fixture group per construct consumed by check + guard + schema + standard + dts (per `projection-support-matrix.md` discipline): expected accepts/rejects and expected diagnostic code for unsupported cases (custom brand, rel-only contract, generator inner not runtime-checked, symbol index, class value on validator faces).
 5. **Service/emit tests**: sidecar injection includes new names; `.nudo.js` and `.nudo.ts` paths both work; directive/DSL parser accepts builder names and chain methods; contract-draft/emitter ordering/allowlist tests; dts emits tuple/brand/eff/index/overloads/readonly where supported and fails closed otherwise; cached effective contract round-trips.
 6. **Regression guard**: existing `hof.test.ts` / `hof-relation*.test.ts` / refine/dts tests remain unchanged; no relation slots written by contract lowering; `build` exclusion and `cellPrototype` defaults untouched.
 
 ## 5. Open decisions (require ADR / owner approval)
 
 1. **Generic conditionals and symbolic type-level evaluation**: P1.2 supports only statically decidable `when` / finite-union expansion. Supporting `T extends U ? X : Y` for open type parameters requires a symbolic Abs/contract representation (e.g. conditional facets with evaluation rules) and projection semantics for dts; **P1.2.4 disposition (2026-12-21): not approved; keep explicit unsupported** — `when` rejects unresolved `ref`/free `bind`/any/unknown/partial overlap with a `conditional not statically decidable` error.
-2. **Class values / constructor signature**: approve the proposed `klass` contract slot plus additive Abs `ctorSig` facet (or an alternative single-IR representation), including `$new`/check, dts class emission, and inheritance policy. **P1.2.4 disposition (2026-12-21): not approved; keep fail-closed** — `klass()` throws an explicit unsupported builder error (sidecar load → `nudo:contract-load`), class-value Abs projection remains undefined (`nudo:contract-not-projectable` on emit), while instances/methods/`this` work through `brand` + `shape` + `fn` + `bind`/`ref` (instance method `ref("This")` auto-binds to the class instance brand; static methods are not auto-bound).
+2. **Class values / constructor signature**: **approved 2026-12-22 (Option A)** — added the `klass(name, instance, ctor?, statics?)` contract slot plus additive Abs `ctorSig` facet, `$new` construction, check (constructor parameters, class methods, bare-call failure), `declare class` dts emission, package API model/hash, and cache codec v12. Inheritance remains unmodeled and fail-closed; static `ref("This")` and constructor return declarations are rejected; class value Abs→contract reverse projection remains conservative (`undefined`). Instances/methods/`this` continue to work through `brand` + `shape` + `fn` + `bind`/`ref` (instance method `ref("This")` auto-binds to the class instance brand; static methods are not auto-bound).
 3. **Custom brands / custom predicates**: P1.2 only allows standard runtime brand names for validator projections and user brand names for check/dts if resolvable. Allowing custom runtime predicates/validators in guard/schema/standard requires a trust/serialization policy (no arbitrary JS in generated validators) and registry design.
 4. **Overload arity/name policy**: settled for P1.2.2 — arms must share parameter names/order/optional-rest layout and arity (mismatch fails contract load); differing-arity overloads remain out of scope. Per-arm throws are retained in `fn.overloads` and unioned on the canonical face.
 5. **`rel` projection policy**: confirm that relation-only obligations force an unsupported projection diagnostic (rather than the current entry-Abs number-domain approximation), or approve a representable relational projection.

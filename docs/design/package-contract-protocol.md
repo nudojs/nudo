@@ -1,7 +1,7 @@
 # 包级契约协议（`*.nudo.js`）— 规范
 
-> 状态：P0 规范（2026-12-21，依据 [ADR 0002](./adr-0002-contract-first-package-ecosystem.md)）；P2.0 首批实现（manifest 解析优先级/校验 + 受限运行时 + 模块图/check 消费 + 缓存指纹）；P2.1 显式消费者 trust allowlist（`nudo.packageContractTrust` opt-in 可信 JS 路径）已落地；P2.2 包契约→`.d.ts` 单向投影（`nudo export --format dts <file.nudo.js>`）已落地；P2.3 包治理（确定性 API hash、`nudo.contractApiHashes` 版本校验、保守 API diff、包契约健康检查 CLI/API）已落地；P2.4 导出级 `.deprecated(reason?)` 标记、P2.5 `nudo check` 调用点弃用告警、P2.6 Ed25519 包契约签名/消费者 key pin、P2.7 escape marker `deprecated` 字段、P2.8 CommonJS 静态导出/可信具名 re-export 改写、P2.9 可信 JS worker 执行隔离、P2.10 Node 权限模型沙箱（非 OS 级 seccomp/容器沙箱）、P2.11 LSP buffer-aware loader 能力透传（LSP 消费包契约）与 P2.12 Linux bubblewrap OS 沙箱（可用时，自动回退权限模型 worker）已落地。
-> 当前仍未实现：非 Linux / 无 bwrap 环境下的原生 OS 级沙箱与自定义 seccomp；对象/类袋与构造器 dts 投影仍待 `ctorSig` 决策。`node_modules` 未声明侧车仍永不 ambient 加载；TS 输入 `export --format dts` 仍走 `tsc` 过渡权威。
+> 状态：P0 规范（2026-12-21，依据 [ADR 0002](./adr-0002-contract-first-package-ecosystem.md)）；P2.0 首批实现（manifest 解析优先级/校验 + 受限运行时 + 模块图/check 消费 + 缓存指纹）；P2.1 显式消费者 trust allowlist（`nudo.packageContractTrust` opt-in 可信 JS 路径）已落地；P2.2 包契约→`.d.ts` 单向投影（`nudo export --format dts <file.nudo.js>`）已落地；P2.3 包治理（确定性 API hash、`nudo.contractApiHashes` 版本校验、保守 API diff、包契约健康检查 CLI/API）已落地；P2.4 导出级 `.deprecated(reason?)` 标记、P2.5 `nudo check` 调用点弃用告警、P2.6 Ed25519 包契约签名/消费者 key pin、P2.7 escape marker `deprecated` 字段、P2.8 CommonJS 静态导出/可信具名 re-export 改写、P2.9 可信 JS worker 执行隔离、P2.10 Node 权限模型沙箱（非 OS 级 seccomp/容器沙箱）、P2.11 LSP buffer-aware loader 能力透传（LSP 消费包契约）与 P2.12 Linux bubblewrap OS 沙箱（可用时，自动回退权限模型 worker）及 P2.13 `klass`/`ctorSig` 类值契约 + 对象/类袋 `.d.ts` 投影已落地。
+> 当前仍未实现：非 Linux / 无 bwrap 环境下的原生 OS 级沙箱与自定义 seccomp；继承/`extends` 与类值 validator 面投影未建模。`node_modules` 未声明侧车仍永不 ambient 加载；TS 输入 `export --format dts` 仍走 `tsc` 过渡权威。
 > 真源：[ADR 0002](./adr-0002-contract-first-package-ecosystem.md)、[cli-semantics.md](./cli-semantics.md)、[refine-derivation.md](./refine-derivation.md)。
 
 ## 1. 目标
@@ -180,9 +180,9 @@ export default fn({ id: string() }, shape({ name: string() }));
 - 目标态：从同一份 contract 通过共享语义决策层单向生成 `.d.ts`；TS 消费者可使用，Nudo 消费者不依赖它。
 - **P2.2 已实现（2026-12-21）**：`nudo export --format dts <file.nudo.js|file.nudo.mjs>` 将显式选择的包契约模块投影为 `.d.ts`；`--out` 沿用既有产物命名（stem 去掉 `.nudo`，`api.nudo.js` → `api.d.ts`）、模块 marker 与覆盖策略；`--json` / `--dts-gate` 行为与 JS 通道一致。
   - 投影与 check 共用 `constraintToEntryAbs` → 共享 dts contract face/发射器：支持 `fn()` 形参/返回（可选、rest、`overloads` 逐 arm、`bind`/`ref` 泛型、`readonly` 字段、`record`/index、`tuple`、`brand` 在本地无声明时沿既有 dts 降级台账、`eff`）、非函数值约束（`export declare const`）、escape marker（`{ skip/opaque: true, returns? }` → `...args: unknown[]`）与 `export default`。re-export 在加载期已按公共导出名扁平化；输出不复刻源码 re-export 语句。
-  - 对象/类袋（object/class bag）等无法从契约单独确定类构造器/静态成员语义的导出，以及任意非约束值，显式 fail-closed 为 `nudo:contract-not-projectable`；契约加载/语法/marker 非法为 `nudo:contract-load`。任一诊断 ⇒ exit 1，stdout 不打印声明，`--out` 不写产物。
+  - 类值/构造器契约必须显式使用导出根 `klass(name, instance, ctor?, statics?)`（消除对象袋与类袋歧义）：发射 `declare class`（constructor 参数、实例字段/方法、静态成员、`@deprecated`；实例方法返回 `ref("This")` 解析为类名），类值经 `brand(name, statics, ctor:true)` + `ctorSig` facet 模型；普通对象袋递归投影为对象类型/值约束（不猜测 class 语义，成员非法时 fail-closed）。任意非约束值/非法对象袋/非法类契约形态显式 fail-closed 为 `nudo:contract-not-projectable` 或 `nudo:contract-load`；任一诊断 ⇒ exit 1，stdout 不打印声明，`--out` 不写产物。
   - 显式本地文件路径按本地可信输入处理：加载器先试受限运行时，失败后回退可信 sidecar JS（P2.9/P2.10 在独立 worker + Node 权限模型沙箱中执行，Linux+bwrap 可用时 P2.12 叠加 OS namespace 沙箱，**非全平台/无自定义 seccomp**；`nudo export` 不读取消费者 `nudo.packageContractTrust`）。编程 API `loadPackageContractFileForProjection(path)` 默认仅受限运行时，显式 `{ trusted: true }` 才允许可信 JS 回退。
-  - `klass()`/类值构造器契约仍 unsupported，因此不从契约生成 `declare class`/constructor；对象/类袋契约当前不自动降级投影（需改写为扁平 `fn(...)` 导出或等待后续构造器语义批准）。
+  - `klass()`/类值构造器契约已由 P2.13 支持（批准 Option A，additive `Abs.facets.ctorSig`），生成 `declare class`/constructor；类契约仅支持导出根、无继承/`extends`、构造器无返回声明/overloads、静态成员不使用 `ref("This")`。类值在 guard/schema/standard 面仍显式 unsupported；对象袋仅作为对象值投影，不被推断为类。
 - `nudo contract --from-dts` 只作为迁移草稿：生成可审阅草稿，审阅后接受为运行时 `*.nudo.js` / `*.nudo.ts`。
 - 在 P2/P3 完成前，TS 输入的 `export --format dts` 仍保留 `tsc` 过渡权威；不得把该过渡实现写成目标态。
 
@@ -230,7 +230,7 @@ export default fn({ id: string() }, shape({ name: string() }));
 
 - **投影入口**：`packages/service/src/emit/contract-dts.ts` 提供纯函数 `projectPackageContractDts(exports)`；`packages/service/src/package-contract.ts` 提供 `loadPackageContractFileForProjection(path, { trusted? })`（默认受限运行时；`trusted: true` 先受限后可信 JS）。CLI 在 `nudo export --format dts <file.nudo.js|file.nudo.mjs>` 拦截该显式文件输入，按本地可信文件加载（先受限、失败回退可信 JS）。
 - **共享语义**：每项 `fn()` 经 core `constraintToEntryAbs` 降到 Abs 再构造 `DtsContractFace`，复用既有 `projectFunctionDts`/`projectModuleDts`、JSDoc、overload 逐 arm、泛型 `<T>`、零形参契约 `()` 投影与值声明发射；不新增第二套类型 IR。零形参 `fn({}, T)` 由 dts 发射器契约面直接走 `contractOnlySignature`（不回落 `(...args: unknown[])`）。
-- **拒绝面**：对象/类袋、任意非约束值、非法/非标识符导出名为 `nudo:contract-not-projectable`；契约语法、受限/可信加载失败、非法 escape marker 为 `nudo:contract-load`；诊断非空时不输出声明也不落盘。当前不生成 `declare class`（`klass()`/构造器契约仍 unsupported）。
+- **拒绝面**：任意非约束值、非法对象袋、非法/非标识符导出名为 `nudo:contract-not-projectable`；契约语法、受限/可信加载失败、非法 escape marker、非法 `klass` 形态（嵌套/构造器返回/overload/静态 `This`/继承等）为 `nudo:contract-load`；诊断非空时不输出声明也不落盘。P2.13 起 `klass` 生成 `declare class`（constructor/实例/静态成员），普通对象袋递归投影为对象类型。
 - **产物**：stdout 沿用 `printExportStdout` 的 ambient 化（默认导出写成 `declare function _default` + `export { _default as default }`）；`--out` 沿用 `writeExportArtifacts` 的模块 marker、覆盖策略与 `api.nudo.js → api.d.ts` stem；`--dts-gate` 默认 on，门禁失败 exit 1 且不落盘（stdout 仍显示供检查）。
 
 ## 8.3 当前实现（P2.3，2026-12-21）
@@ -290,6 +290,13 @@ export default fn({ id: string() }, shape({ name: string() }));
 - **Linux bwrap OS 沙箱**：`package-contract.ts` 用 `spawnSync` + `bwrap` 在 `--unshare-pid --unshare-net --unshare-ipc --unshare-uts --die-with-parent --new-session --clearenv` 下执行可信 JS；只读挂载系统运行时/Node/依赖包/契约根，临时结果目录 `--bind` 到 `/out`，内部 Node 权限模型仅额外允许写 `/out/result.json`；`/proc`、`/dev` 为新挂载，`--chdir` 指向已挂载的 workspace/package root。
 - **回退与开关**：bwrap preflight（最小 Node 启动探测）失败或非 Linux 自动回退 P2.9/P2.10 worker+权限模型；`NUDO_PACKAGE_CONTRACT_OS_SANDBOX=0` 禁用 OS 沙箱，`NUDO_PACKAGE_CONTRACT_BWRAP` 可指定 bwrap 路径。超时/非零退出/缺失/非法 JSON 结果均 fail-closed 为 `nudo:contract-load`；child 模式输出 plain graph JSON，主机仍是同一 `decodeWorkerResponse`/图编解码。
 - **边界**：bwrap 属于 OS namespace + 只读 bind 沙箱，不提供自定义 seccomp 或非 Linux 等价实现；无 bwrap 环境下仍有 Node 权限模型限制。
+
+## 8.13 当前实现（P2.13，2026-12-22）
+
+- **决策**：owner 批准 Option A — additive Abs facet `ctorSig`（`FACET_SPECS` 注册为 `abs-ref`）+ 导出根契约构建器 `klass(name, instance, ctor?, statics?)`。类值 Abs 为 `brand(name, statics, ctor:true)`、`facets.callable:false`、`facets.ctorSig` 指向构造器 `fn` Abs（`returnType` 为实例 `brand(name, instance)`）；`brand.ctor` 函数不再隐式支持类投影，类值/构造器必须走 `klass`。
+- **检查/执行面**：`$new` 读取 `ctorSig` 返回实例 brand 并标记 fresh 实例；check 将 `klass` 作为构造器契约（无 `new` 调用显式失败、构造参数与实例/静态方法契约分别执法，实例方法 `ref("This")` 绑定到类实例 brand；静态 `ref("This")` 与构造器返回声明 fail-closed）。
+- **投影面**：`nudo export --format dts` / `projectPackageContractDts` 对 `klass` 导出 `declare class`（constructor/实例字段与方法/静态成员/`@deprecated`，实例方法 `This` 解析为类名）；普通对象袋递归发射对象类型；包契约 API model/hash/diff/health 将 `klass` 视为 `class` 导出并纳入类模型；契约缓存升至 v12（缓存 `klass` 字段）。
+- **边界**：`klass` 仅导出根可用，嵌套于字段/参数/返回/union/宏/utility 均 fail-closed；构造器必须为无返回声明、无 overloads 的 `fn(...)`；实例方法不能 optional/readonly；静态成员不能使用 `ref("This")`；继承/`extends` 与类值反向投影仍未支持；guard/schema/standard 对类值显式 unsupported。
 
 ## 9. 示例：消费者视角
 

@@ -6,7 +6,7 @@
  */
 import { describe, it, expect } from "vitest";
 import { join } from "node:path";
-import { fn, number } from "@nudojs/core";
+import { fn, klass, number, shape } from "@nudojs/core";
 import { loadPackageContractFileForProjection } from "../package-contract.ts";
 import { projectPackageContractDts } from "../emit/contract-dts.ts";
 import { tmpProject } from "./tmp-project.ts";
@@ -133,12 +133,76 @@ export const f = fn({ x: bounded() }, number());
     expect(result.code).toContain("number().gt(4)");
   });
 
-  it("fails closed on object bags/invalid markers/non-projectable exports without emitting declarations", () => {
+  it("projects klass contracts to declare class and plain object bags to object types", () => {
+    const { result } = projectContract({
+      "index.nudo.js": `
+import { klass, shape, fn, number, string, ref } from "@nudojs/core";
+export const Counter = klass(
+  "Counter",
+  shape({
+    value: number().readonly(),
+    inc: fn({ by: number() }, ref("This")),
+  }),
+  fn({ start: number() }),
+  { make: fn({}), version: string() },
+);
+export const bag = {
+  inc: fn({ n: number() }, number()),
+  label: string(),
+  opt: number().optional(),
+  ro: string().readonly(),
+  nested: { flag: string() },
+};
+export default klass("DefaultThing", shape({ n: number() }), fn({}));
+`,
+    });
+    expect(result.diagnostics).toEqual([]);
+    const text = result.code;
+    expect(text).toContain("export declare class Counter {");
+    expect(text).toContain("constructor(start: number);");
+    expect(text).toContain("inc(by: number): Counter;");
+    expect(text).toContain("static make(): unknown;");
+    expect(text).toContain("static version: string;");
+    expect(text).toContain("readonly value: number;");
+    expect(text).toContain("export declare const bag: {");
+    expect(text).toContain("inc: (n: number) => number;");
+    expect(text).toContain("opt?: number;");
+    expect(text).toContain("readonly ro: string;");
+    expect(text).toContain("nested: { flag: string }");
+    expect(text).toContain("export default class DefaultThing {");
+    expect(text).toContain("constructor();");
+  });
+
+  it("projects deprecated klass declarations and rejects malformed/duplicate class contracts", () => {
+    const ok = projectContract({
+      "index.nudo.js": `
+import { klass, shape, fn, number } from "@nudojs/core";
+export const Old = klass("Old", shape({ n: number() }), fn({})).deprecated("use New");
+`,
+    });
+    expect(ok.result.diagnostics).toEqual([]);
+    expect(ok.result.code).toContain("/**\n * @deprecated use New\n */\nexport declare class Old {");
+
+    const dup = projectPackageContractDts({
+      A: klass("Same", shape({}), fn({})),
+      B: klass("Same", shape({}), fn({})),
+    });
+    expect(dup.diagnostics.some((d) => d.message.includes("duplicate class declaration name"))).toBe(true);
+    const overloaded = projectContract({
+      "over.nudo.js": `
+import { klass, shape, fn, number, string, overloads } from "@nudojs/core";
+export const C = klass("C", shape({ m: overloads(fn({ x: number() }, string()), fn({ x: string() }, number())) }), fn({}));
+`,
+    }, "over.nudo.js");
+    expect(overloaded.result.diagnostics[0]?.message).toContain("overloaded instance method");
+  });
+
+  it("fails closed on invalid markers/arbitrary values/invalid object bags without emitting declarations", () => {
     const { result } = projectContract({
       "index.nudo.js": `
 import { fn, number } from "@nudojs/core";
 export const good = fn({ x: number() }, number());
-export const bag = { inc: fn({ n: number() }, number()) };
+export const badBag = { inc: fn({ n: number() }, number()), bad: () => 1 };
 export const badMarker = { skip: false };
 export const badDeprecated = { skip: true, deprecated: 42 };
 export const notAConstraint = 42;
@@ -147,12 +211,12 @@ export const notAConstraint = 42;
     expect(result.lines).toEqual([]);
     expect(result.code).toBe("");
     expect(result.diagnostics.map((d) => d.exportName)).toEqual([
-      "bag",
+      "badBag",
       "badMarker",
       "badDeprecated",
       "notAConstraint",
     ]);
-    expect(result.diagnostics.find((d) => d.exportName === "bag")?.code).toBe(
+    expect(result.diagnostics.find((d) => d.exportName === "badBag")?.code).toBe(
       "nudo:contract-not-projectable",
     );
     expect(result.diagnostics.find((d) => d.exportName === "badMarker")?.code).toBe(
@@ -165,7 +229,7 @@ export const notAConstraint = 42;
       "deprecated must be true or a string reason",
     );
     expect(result.diagnostics.find((d) => d.exportName === "notAConstraint")?.message).toContain(
-      "not a fn(...) constraint",
+      "neither a constraint",
     );
   });
 

@@ -366,6 +366,7 @@ function confDigest(a: Abs, out: string[], seen: Set<object>): void {
       if (a.facets.genReturn) confDigest(a.facets.genReturn, out, seen);
       if (a.facets.genNext) confDigest(a.facets.genNext, out, seen);
       for (const e of a.facets.genElements ?? []) confDigest(e, out, seen);
+      if (a.facets.ctorSig) confDigest(a.facets.ctorSig, out, seen);
     }
   } finally {
     seen.delete(a);

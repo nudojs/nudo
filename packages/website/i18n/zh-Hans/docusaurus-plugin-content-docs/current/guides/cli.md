@@ -206,7 +206,7 @@ nudo export src/user.js --format standard --json
 
 `.d.ts` 是**单向、有损投影** —— Abs 才是真理源。export 是一次性出货命令，不接受 `--watch`。
 
-包契约模块（`*.nudo.js` / `*.nudo.mjs`）可直接传给 `nudo export --format dts`：经包契约运行时装载（先受限运行时；本地显式文件失败后回退可信侧车 JS），再经同一 dts 契约面投影。`--out` 的 stem 去掉 `.nudo`（`api.nudo.js` → `api.d.ts`）；对象/类袋等不可投影导出以 `nudo:contract-not-projectable` fail-closed，加载/语法/marker 错误为 `nudo:contract-load`。
+包契约模块（`*.nudo.js` / `*.nudo.mjs`）可直接传给 `nudo export --format dts`：经包契约运行时装载（先受限运行时；本地显式文件失败后回退可信侧车 JS），再经同一 dts 契约面投影。`--out` 的 stem 去掉 `.nudo`（`api.nudo.js` → `api.d.ts`）；`klass(...)` 发射 `declare class`，普通对象袋递归投影为对象类型；非约束值/非法对象袋以 `nudo:contract-not-projectable` fail-closed，加载/语法/marker/klass 错误为 `nudo:contract-load`。
 
 包治理位于 `nudo contract`：`--api-hash <files...>` 计算确定性 `sha256:<hex>` API hash（`nudo-package-api-v1`），`nudo contract <next> --api-diff <base> [--fail-on-breaking]` 报告保守兼容性（新增兼容；删除/变化即破坏性），`--health [pkgDir]` 校验 manifest 声明、契约加载与 `package.json#nudo.contractApiHashes`（manifest 错误 `nudo:contract-load`，hash 不匹配 `nudo:contract-version-mismatch`）。治理模式默认仅受限运行时；对已审阅的本地契约显式加 `--trusted` 才允许可信侧车 JS 回退。导出级 `.deprecated(reason?)` 标记会传播到 `.d.ts` `@deprecated` JSDoc、契约面行/JSON、包 API hash/display、`nudo:contract-deprecated` 健康检查 info 诊断，以及 `nudo check` 每次解析到已弃用契约的调用点上的不挡门禁 `nudo:contract-deprecated` warning。
 

@@ -11,6 +11,7 @@ import {
   any,
   bind,
   brand,
+  constraintToEntryAbs,
   fn,
   klass,
   litC,
@@ -61,30 +62,124 @@ export class Counter {
 }
 `;
 
-describe("klass / class value unsupported diagnostic", () => {
-  it("registers klass as a fail-closed builder with an explicit unsupported message", () => {
+describe("klass / class value contract (P2.13)", () => {
+  it("registers klass and lowers to a class-value brand with the ctorSig facet", () => {
     expect(CONSTRAINT_BUILDERS.klass).toBe(klass);
     expect(CONSTRAINT_BUILDER_NAMES).toContain("klass");
-    expect(() => klass("Counter", shape({}))).toThrow(
-      /nudo klass\(\): class value \/ constructor signature contracts are unsupported.*ctorSig/,
+    const c = klass(
+      "Counter",
+      shape({ value: number(), inc: fn({ by: number() }, ref("This")) }),
+      fn({ start: number() }),
+      { version: string(), make: fn({}) },
     );
+    const value = constraintToEntryAbs(c, "Counter");
+    expect(value.shape.k).toBe("brand");
+    if (value.shape.k !== "brand") return;
+    expect(value.shape.name).toBe("Counter");
+    expect(value.shape.ctor).toBe(true);
+    expect(value.facets?.callable).toBe(false);
+    const ctorSig = value.facets?.ctorSig;
+    expect(ctorSig?.shape.k).toBe("fn");
+    if (ctorSig?.shape.k !== "fn") return;
+    expect(ctorSig.shape.ctor).toBe(true);
+    expect(ctorSig.shape.paramTypes?.[0]?.shape).toMatchObject({ k: "prim", type: "number" });
+    const ret = ctorSig.shape.returnType;
+    expect(ret?.shape.k).toBe("brand");
+    if (ret?.shape.k !== "brand") return;
+    expect(ret.shape.name).toBe("Counter");
+    expect(ret.shape.ctor).toBeUndefined();
+    const statics = value.shape.shape;
+    expect(statics.shape.k).toBe("obj");
+    if (statics.shape.k !== "obj") return;
+    expect(Object.keys(statics.shape.slots).sort()).toEqual(["make", "version"]);
   });
 
-  it("sidecar klass() surfaces nudo:contract-load instead of silently degrading to any", () => {
-    const src = `export function f(x) { return x; }\n`;
+  it("rejects invalid klass contracts and nested class values", () => {
+    expect(() => klass("class", shape({}))).toThrow(/class name must be a JS binding identifier/);
+    expect(() => klass("Counter", number())).toThrow(/instance must be a shape/);
+    expect(() =>
+      klass("Counter", shape({}), fn({ x: number() }, number())),
+    ).toThrow(/constructor must not declare a return/);
+    expect(() =>
+      klass("Counter", shape({}), {
+        a: fn({}),
+      } as never),
+    ).toThrow(/klass constructor/);
+    expect(() =>
+      klass("Counter", shape({}), fn({}), { make: fn({}, ref("This")) }),
+    ).toThrow(/static member 'make' cannot use ref\("This"\)/);
+    expect(() =>
+      klass("Counter", shape({}), fn({}), new Date() as never),
+    ).toThrow(/statics must be a plain object/);
+    const withThrows = klass(
+      "Counter",
+      shape({}),
+      fn({ x: number() }, undefined, { throws: "RangeError" }),
+    );
+    expect(withThrows.klass?.ctor.throws).toBeDefined();
+    expect(() =>
+      fn({ x: number() }, klass("Counter", shape({}))),
+    ).toThrow(/export-root constraints/);
+  });
+
+  it("sidecar klass() binds constructor/method checks and rejects bare class calls", () => {
+    const src = `
+export class Counter {
+  constructor(n) { this.n = n; }
+  inc(by) { this.n += by; return this; }
+}
+`;
+    const sidecar = `import { klass, shape, fn, number, ref } from "@nudojs/core";
+export const Counter = klass(
+  "Counter",
+  shape({ n: number(), inc: fn({ by: number() }, ref("This")) }),
+  fn({ n: number().gt(0) }),
+);`;
     const r = runCheck(
       src,
-      `import { fn, klass } from "@nudojs/core";
-export const f = fn({ x: number() }, klass("Counter", shape({})));`,
+      sidecar,
     );
-    const hit = r.issues.find((i) => i.code === "nudo:contract-load");
-    expect(hit).toBeDefined();
-    expect(hit!.severity).toBe("error");
-    expect(hit!.message).toContain("nudo klass()");
-    expect(hit!.message).toContain("unsupported");
+    expect(r.ok).toBe(true); // no call sites in source itself
   });
 
-  it("class value Abs stays non-projectable to a contract until the ctor facet is approved", () => {
+  it("binds a default-exported klass contract to a default-exported class", () => {
+    const src = `
+export default class Counter {
+  constructor(n) { this.n = n; }
+  inc(by) { this.n += by; return this; }
+}
+export function bad() { return new Counter("x"); }
+export function good() { return new Counter(1); }
+export function bare() { return Counter(1); }
+`;
+    const sidecar = `import { klass, shape, fn, number, ref } from "@nudojs/core";
+export default klass(
+  "Counter",
+  shape({ n: number(), inc: fn({ by: number() }, ref("This")) }),
+  fn({ n: number() }),
+);`;
+    const r = runCheck(src, sidecar);
+    const errs = r.issues.filter((i) => i.severity === "error");
+    expect(
+      errs.some(
+        (i) =>
+          i.fn === "Counter" &&
+          i.line === 6 &&
+          i.code === "nudo:constraint-violated",
+      ),
+    ).toBe(true);
+    expect(
+      errs.some(
+        (i) =>
+          i.fn === "Counter" &&
+          i.line === 8 &&
+          i.message.includes("must be called with new"),
+      ),
+    ).toBe(true);
+    expect(errs.some((i) => i.line === 7)).toBe(false);
+  });
+
+  it("plain ctor brand without ctorSig stays non-projectable to a contract", () => {
     const classValue = abs(
       { k: "brand", name: "Counter", shape: obj({}), ctor: true },
       undefined,

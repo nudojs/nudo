@@ -123,6 +123,9 @@ export interface DtsImportSurface {
 export interface DtsClassFieldSurface {
   name: string;
   type: string;
+  /** P2.13: contract class fields may be optional/readonly (shape modifiers). */
+  optional?: boolean;
+  readonly?: boolean;
   /** well-known symbol 键（`[Symbol.iterator]` ⇒ `@@iterator`）；发射还原括号形态 */
   symbolKey?: boolean;
   /** 模块级 unique symbol const 的计算键（`[s]`）：发射保留 `[name]` 原文 */
@@ -174,6 +177,8 @@ export interface DtsClassSurface extends DtsClassMemberSurface {
   isDefault: boolean;
   /** `export const C = class { … }`：值是构造器，不是类型名 */
   isExpression?: boolean;
+  /** P2.13 export-root `.deprecated(reason?)` → `@deprecated` JSDoc on the class. */
+  deprecated?: { readonly reason?: string };
 }
 
 /** 模块导出面（导出名 → 本地绑定 + 类 / 值 / 导入）。 */

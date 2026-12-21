@@ -19,13 +19,13 @@ import { memberKeyText, paramDeclsOf } from "./dts-text.ts";
  * 静态字段修饰符前缀（BUG-041）：`static` 必须排在 `readonly` 之前
  * （TS1029 "'static' modifier must precede 'readonly' modifier"）。
  */
-export function staticFieldPrefix(_f: DtsClassFieldSurface): string {
-  return "static ";
+export function staticFieldPrefix(f: DtsClassFieldSurface): string {
+  return f.readonly === true ? "static readonly " : "static ";
 }
 
-/** 字段修饰符前缀（JavaScript 类字段没有修饰符） */
-export function fieldPrefix(_f: DtsClassFieldSurface): string {
-  return "";
+/** 字段修饰符前缀（TS readonly modifier；JavaScript class field 本身无修饰符） */
+export function fieldPrefix(f: DtsClassFieldSurface): string {
+  return f.readonly === true ? "readonly " : "";
 }
 
 /**
@@ -64,7 +64,9 @@ export function classMethodDeclLines(
 
 /** 类字段声明行 */
 export function classFieldDeclLines(f: DtsClassFieldSurface, prefix: string): string[] {
-  return [`${prefix}${memberKeyText(f.name, f.symbolKey, f.computedKey)}: ${f.type};`];
+  return [
+    `${prefix}${memberKeyText(f.name, f.symbolKey, f.computedKey)}${f.optional === true ? "?" : ""}: ${f.type};`,
+  ];
 }
 
 /**
@@ -181,6 +183,16 @@ export function dtsClassDeclaration(
       : "";
   const declaredName =
     className === ANON_DEFAULT_CENSUS ? anonDefaultLocalName(takenNames) : className;
+  const doc =
+    cls?.deprecated !== undefined
+      ? [
+          "/**",
+          cls.deprecated.reason !== undefined
+            ? ` * @deprecated ${sanitizeCommentText(cls.deprecated.reason)}`
+            : " * @deprecated",
+          " */",
+        ]
+      : [];
   const superExpr = cls?.superExpressionText;
   const baseName = `__nudo_base_${declaredName}`;
   const degradedSuper = superText === "" && superExpr !== undefined;
@@ -198,12 +210,13 @@ export function dtsClassDeclaration(
   const extras = exportNames
     .slice(1)
     .map((n) => `export { ${declaredName} as ${exportNameRepr(n)} };`);
-  if (exportName === undefined) return [...prelude, `declare class ${header} {${inner}}`];
+  if (exportName === undefined) return [...doc, ...prelude, `declare class ${header} {${inner}}`];
   if (exportName === "default")
-    return [...prelude, `export default class ${header} {${inner}}`, ...extras];
+    return [...doc, ...prelude, `export default class ${header} {${inner}}`, ...extras];
   if (exportName === className)
-    return [...prelude, `export declare class ${header} {${inner}}`, ...extras];
+    return [...doc, ...prelude, `export declare class ${header} {${inner}}`, ...extras];
   return [
+    ...doc,
     ...prelude,
     `declare class ${header} {${inner}}`,
     `export { ${declaredName} as ${exportNameRepr(exportName)} };`,

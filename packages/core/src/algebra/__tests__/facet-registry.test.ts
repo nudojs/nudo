@@ -39,6 +39,7 @@ const SAMPLE: { [K in keyof AbsFacets]-?: AbsFacets[K] } = {
   frozen: true,
   objKind: "object",
   hostSurface: { props: ["deviceMemory"], methods: ["evaluate"] },
+  ctorSig: numLit(3),
 };
 
 describe("ABS-15 · 登记表覆盖与声明序", () => {
@@ -59,6 +60,7 @@ describe("ABS-15 · 登记表覆盖与声明序", () => {
       "frozen",
       "objKind",
       "hostSurface",
+      "ctorSig",
     ]);
   });
 
@@ -104,7 +106,9 @@ describe("ABS-15 · facetKey 编码逐字节稳定", () => {
     expect(facetKey({ genReturn: one })).toBe(`v1:gr:${absKey(one)}`);
     expect(facetKey({ genNext: one })).toBe(`v1:gn:${absKey(one)}`);
     expect(facetKey({ genElements: [one, two] })).toBe(`v1:ge:${absKey(one)}|${absKey(two)}`);
+    expect(facetKey({ ctorSig: one })).toBe(`v1:cs:${absKey(one)}`);
     expect(absKey(withFacets({ genReturn: one }))).not.toBe(absKey(withFacets({ genReturn: two })));
+    expect(absKey(withFacets({ ctorSig: one }))).not.toBe(absKey(withFacets({ ctorSig: two })));
     expect(absKey(withFacets({ genElements: [one] }))).not.toBe(
       absKey(withFacets({ genElements: [two] })),
     );

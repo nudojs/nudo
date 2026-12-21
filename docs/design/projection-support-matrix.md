@@ -44,7 +44,7 @@
 
 **契约层 P1.2.3 接入（2026-12-21）**：`keySet` / `indexed` / `mapped` / `template` / `when` 是纯契约层结构宏，执行期展开为普通 `shape`/`record`/`union`/`lit` 约束（不新增 Abs 形状、无检查期求值器）；三面校验器与 dts 仅消费展开后的普通约束，无宏特判。`when` 只接受静态子类型/可证 disjoint 判定，部分重叠或 any/unknown 显式抛“conditional not statically decidable”；`template` 受 `TEMPLATE_EXPANSION_CAP = 256` 硬上限保护；宏输入拒绝 `ref`/`bind`/`lazy`。binder 重复同名不同构、union 分支缺 binder、ref 环/缺字段在加载期 fail-closed 为 `contract-load`；`ref(...).at(path)` 在 check 与 Abs 投影中按字段域投影并保留字段可选位。
 
-**契约层 P1.2.4 接入（2026-12-21）**：实例 / 方法 / fluent `this` 契约走既有 `brand(name, shape({ fields, methods }))` + `fn` + `bind`/`ref`；实例类方法侧车的未绑定 `ref("This")` 自动绑定到类实例 brand（静态方法/普通函数不自动绑定）。`ref(...).at(path)` 支持沿 brand 内层 shape 与 string/finite-key index 投影字段。类值/构造器契约仍不支持：`klass()` 显式抛 unsupported（侧车加载报 `contract-load`），class-value Abs→契约投影保持不可投影；泛型条件类型继续用静态 `when` 子集，其余显式 unsupported。三面运行时校验器对实例 brand/method 契约沿用标准 brand 支持表（自定义类名 fail-closed），dts 对可解析本地类名发射实例类型。
+**契约层 P1.2.4 接入（2026-12-21）**：实例 / 方法 / fluent `this` 契约走既有 `brand(name, shape({ fields, methods }))` + `fn` + `bind`/`ref`；实例类方法侧车的未绑定 `ref("This")` 自动绑定到类实例 brand（静态方法/普通函数不自动绑定）。`ref(...).at(path)` 支持沿 brand 内层 shape 与 string/finite-key index 投影字段。类值/构造器契约自 P2.13 起经 `klass` + additive Abs `ctorSig` facet 支持（`declare class` 投影、`$new`/check/API hash/缓存 v12；继承/静态 `ref("This")`/构造器返回声明/嵌套 class 仍 fail-closed，class-value Abs→契约反向投影保持不可投影）；泛型条件类型继续用静态 `when` 子集，其余显式 unsupported。三面运行时校验器对实例 brand/method 契约沿用标准 brand 支持表（自定义类名 fail-closed），dts 对可解析本地类名发射实例类型。
 
 ### 不支持（显式 error 诊断 + 该 entry fail-closed）
 
@@ -78,7 +78,7 @@
 | TS 族输入 `.ts` / `.tsx` / `.mts` / `.cts`，`--dts-authority auto\|tsc`（默认） | `.d.ts` 唯一权威 = TypeScript 编译器 emit；nudo 只补充观测不到导出的事实（tsc 声明保留，nudo 未观测值导出列在 `unobservedExports`） | 无法解析 `typescript` 或 tsc 发射失败 ⇒ exit 1，不写回退产物 |
 | `--dts-authority nudo`（TS 输入的 legacy-only 通道） | 纯 Abs 观测输出，不承诺还原 `namespace` / `enum` / 重载 / 泛型约束 / TS 注解原文；模块 marker 行后落 `// nudo:dts-authority nudo — <原因>` 台账 | 未支持的 TS 专有导出逐一点名（`unpublishedExports`）；产物仍需通过 dts 有效性闸门 |
 | JS 族输入 `.js` / `.mjs` / `.cjs` | Abs + `SemanticIndex` → 最小合法 `.d.ts` | `--dts-gate on`（默认）强制产物自编译通过；`typescript` 不可解析时 fail-closed 或按 CLI 契约记 `note:`，不把非法产物当作有效声明 |
-| 包契约输入 `*.nudo.js` / `*.nudo.mjs`（P2.2/P2.7） | 契约导出经共享 `constraintToEntryAbs` → dts face：`fn`（optional/rest/overloads/bind·ref/readonly/index/tuple/eff/brand 既有降级）、值约束 `const`、escape marker（含 `deprecated` → `@deprecated`）、default/re-export 扁平化 → `.d.ts`；`--out` stem 去 `.nudo` | 对象/类袋/任意值 `nudo:contract-not-projectable`；加载/语法/非法 marker `nudo:contract-load`；诊断非空不输出/不落盘；`klass`/ctor 不生成 `declare class` |
+| 包契约输入 `*.nudo.js` / `*.nudo.mjs`（P2.2/P2.7/P2.13） | 契约导出经共享 `constraintToEntryAbs` → dts face：`fn`（optional/rest/overloads/bind·ref/readonly/index/tuple/eff/brand 既有降级）、`klass` → `declare class`（constructor/实例/静态/`@deprecated`，方法 `This` 解析为类名）、普通对象袋递归为对象类型、值约束 `const`、escape marker（含 `deprecated` → `@deprecated`）、default/re-export 扁平化 → `.d.ts`；`--out` stem 去 `.nudo` | 任意非约束值/非法对象袋/非法导出名 `nudo:contract-not-projectable`；加载/语法/非法 marker/非法 `klass` 形态 `nudo:contract-load`；诊断非空不输出/不落盘；类值不走 `klass` 不猜测为 class |
 
 - **TS-only legacy 条目**：只可能在显式 `--dts-authority nudo` 通道出现的 7 条旧残余（`BUG-437 / 454 / 461 / 472 / 482 / 493 / 502`，详见 `plans/2026-12-05-dts-authority-and-host-parity.md`）按 legacy-only 记档，不再承诺补齐；`--dts-authority auto` 下 TS 族输入不再经过该通道，默认由 tsc 权威覆盖。TS 族输入的 tsc 声明若含 nudo 未观测到的值导出，保留 tsc 声明并列入 `unobservedExports`。
 - **旗标组合**：`--include-return on|off`、`--dialect zod` 只作用于校验器格式；`--dts-authority` / `--dts-gate` 只作用于 dts；非法组合为用法错误（exit 1）。不提供 `--format all`。

@@ -542,6 +542,7 @@ function scanLiteralCallsInSession(
     args: Array<Record<string, unknown>>,
     loc?: { start: { line: number; column: number } },
     chain: ScopeChain = [""],
+    viaNew: boolean = false,
   ): void => {
     if (!scanKnownFns.includes(fnName)) return;
 
@@ -628,6 +629,16 @@ function scanLiteralCallsInSession(
     const ownEi = effectiveContractOf(fnName, source, optsR);
     const ownDeprecation = contractDeprecationIssue(ownEi, fnName, loc);
     if (ownDeprecation) out.push(ownDeprecation);
+    if (ownEi?.klass !== undefined && viaNew !== true) {
+      out.push({
+        severity: "error",
+        code: DIAG.constraintViolated,
+        message: `${fnName} is a class constructor and must be called with new`,
+        fn: fnName,
+        line: loc?.start.line,
+        column: loc?.start.column,
+      });
+    }
     const contractOptional = enforcedContractOptionalIndexes(
       ownEi,
       g?.params ?? [],
@@ -748,6 +759,7 @@ function scanLiteralCallsInSession(
     displayName: string,
     loc?: { start: { line: number; column: number } },
     chain: ScopeChain = [""],
+    viaNew: boolean = false,
   ): void => {
     checkArgStructures(ext.fnName, ext.source, args, loc, displayName, ext.fromFile);
     const parsedExt = parseCallArgs(scopedCtx(chain), args);
@@ -807,6 +819,16 @@ function scanLiteralCallsInSession(
       const ei = effectiveContractOf(ext.fnName, ext.source, eiOpts);
       const extDeprecation = contractDeprecationIssue(ei, displayName, loc);
       if (extDeprecation) out.push(extDeprecation);
+      if (ei?.klass !== undefined && viaNew !== true) {
+        out.push({
+          severity: "error",
+          code: DIAG.constraintViolated,
+          message: `${displayName} is a class constructor and must be called with new`,
+          fn: displayName,
+          line: loc?.start.line,
+          column: loc?.start.column,
+        });
+      }
       if (ei?.positionalParams === true && paramNames.length === 0) {
         paramNames = ei.params
           .filter((p) => p.param && !p.param.includes(".") && !p.param.startsWith("..."))
@@ -1079,12 +1101,13 @@ function indirectCallOf(
     ) {
       const callee = obj.callee as Record<string, unknown>;
       const args = (obj.arguments as Array<Record<string, unknown>>) ?? [];
+      const isNewCall = obj.type === "NewExpression";
       const resolved = resolveCalleeFn(callee, resolve, knownSet, chain);
       if (typeof resolved === "string") {
-        checkOneCall(resolved, args, obj.loc, chain);
+        checkOneCall(resolved, args, obj.loc, chain, isNewCall);
       } else if (resolved?.external) {
         const name = resolved.external.fnName || "require()";
-        checkExternalCall(resolved.external, args, name, obj.loc, chain);
+        checkExternalCall(resolved.external, args, name, obj.loc, chain, isNewCall);
       }
       // BUG-045：`f.call(null, -1)` / `f.apply(null, [-1])` 的**真实**被调者是
       // 接收者 `f`（实参去掉 thisArg / 展开字面量数组）⇒ 与直接调用共用同一

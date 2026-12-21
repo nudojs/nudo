@@ -44,7 +44,7 @@ import {
 } from "./term.ts";
 import { leqAbs } from "./leq.ts";
 import type { Abs } from "./abs.ts";
-import { abs, unknown } from "./abs.ts";
+import { abs, cloneAbsFacets, unknown } from "./abs.ts";
 import { joinAbs, joinValues } from "./objects.ts";
 // ABS-01：binder / ref 的名字文法与源内指令（@nudo:assume 等）同源——
 // codegen-escape 是 leaf 模块，无环。
@@ -145,6 +145,12 @@ export type NudoConstraint = {
    * 只承载比较，不引入第二套类型语法。
    */
   readonly relational?: { readonly rel: "gt" | "ge" | "lt" | "le"; readonly term: Term };
+  /**
+   * P2.13 (approved Option A): class value / constructor signature contract
+   * (`klass(name, instance, ctor?, statics?)`). Export-root only; lowered to a
+   * class-value `brand(name, statics, ctor: true)` plus the `ctorSig` Abs facet.
+   */
+  readonly klass?: NudoKlassConstraint;
 };
 
 /** fn(params, returns?, { throws? }) 的一等函数约束形态 */
@@ -160,6 +166,21 @@ export type NudoFnConstraint = {
    * 该声明，不转译、不求值原函数体；`returns` 即声明的返回位。
    */
   escape?: "skip" | "opaque";
+};
+
+/**
+ * Class value / constructor signature contract (P2.13, approved `ctorSig`
+ * facet). `instance` is a normalized shape constraint (fields only);
+ * `ctor` is a normalized constructor fn constraint with no return declaration
+ * (the constructed instance is always `brand(name, instance)`); `statics` is a
+ * normalized record of static member constraints. Inheritance is intentionally
+ * absent (nominal `extends` fails closed).
+ */
+export type NudoKlassConstraint = {
+  readonly name: string;
+  readonly instance: NudoConstraint;
+  readonly ctor: NudoFnConstraint;
+  readonly statics?: Record<string, NudoConstraint>;
 };
 
 function isConstraint(x: unknown): x is NudoConstraint {
@@ -289,6 +310,15 @@ function assertNoDeprecation(c: NudoConstraint, ctx: string): void {
   }
 }
 
+/** P2.13: `klass()` is export-root only (nested class-value contracts are rejected). */
+function assertNoNestedKlass(c: NudoConstraint, ctx: string): void {
+  if (c.klass !== undefined) {
+    throw new Error(
+      `nudo ${ctx}: klass() class contracts are only supported as export-root constraints (nested class values are not supported)`,
+    );
+  }
+}
+
 function stripReadonlyFlag(c: NudoConstraint): NudoConstraint {
   if (!isReadonlyFlag(c)) return c;
   const { readonly: _r, ...rest } = c;
@@ -329,6 +359,7 @@ function makeBuilder(
     ref?: { readonly name: string; readonly path?: readonly string[] };
     relational?: { readonly rel: "gt" | "ge" | "lt" | "le"; readonly term: Term };
     deprecation?: { readonly reason?: string };
+    klass?: NudoKlassConstraint;
   },
 ): ConstraintBuilder {
   const fields = extra?.fields;
@@ -347,6 +378,7 @@ function makeBuilder(
   const refSlot = extra?.ref;
   const relationalSlot = extra?.relational;
   const deprecationSlot = extra?.deprecation;
+  const klassSlot = extra?.klass;
   // base 不携带 int 键（methods-last 下会被同名方法覆盖，信息反而丢失）：
   // int 标志经 intFlaggedBuilders WeakSet 承载，归一化时由 isIntFlag 落回数据
   const base: NudoConstraint = {
@@ -368,6 +400,7 @@ function makeBuilder(
     ...(refSlot ? { ref: refSlot } : {}),
     ...(relationalSlot ? { relational: relationalSlot } : {}),
     ...(deprecationSlot ? { deprecation: deprecationSlot } : {}),
+    ...(klassSlot ? { klass: klassSlot } : {}),
   };
   const add = (p: Pred): ConstraintBuilder =>
     makeBuilder(prim, [...preds, p], extra);
@@ -383,9 +416,9 @@ function makeBuilder(
    * 恒假契约。
    */
   const numericBound = (method: string, n: number): number => {
-    if (fields || indexSlot || element || members || fnSlot || tupleSlot || brandSlot || effSlot || lazySlot)
+    if (fields || indexSlot || element || members || fnSlot || tupleSlot || brandSlot || effSlot || lazySlot || klassSlot)
       throw new Error(
-        `nudo ${method}(): only numeric scalar constraint chains are allowed (shape/array/union/fn are not supported)`,
+        `nudo ${method}(): only numeric scalar constraint chains are allowed (shape/array/union/fn/klass are not supported)`,
       );
     if (prim !== undefined && prim !== "number")
       throw new Error(`nudo ${method}(): only numeric chains are allowed (prim=${prim})`);
@@ -406,9 +439,9 @@ function makeBuilder(
    * `fn` 是结构型，长度界无意义 ⇒ 与数值界同口径拒绝。
    */
   const lengthChain = (method: string): void => {
-    if (fields || indexSlot || members || fnSlot || tupleSlot || brandSlot || effSlot || lazySlot)
+    if (fields || indexSlot || members || fnSlot || tupleSlot || brandSlot || effSlot || lazySlot || klassSlot)
       throw new Error(
-        `nudo ${method}(): only string / array length chains are allowed (shape/union/fn are not supported)`,
+        `nudo ${method}(): only string / array length chains are allowed (shape/union/fn/klass are not supported)`,
       );
     if (prim !== undefined && prim !== "string")
       throw new Error(
@@ -451,9 +484,9 @@ function makeBuilder(
         // 暴露 ⇒ `string().int()` 造出「域面忽略 / Abs 面生成 `x % 1 === 0`」的
         // **同一约束两个裁决**（口径分裂）。此处与 `shift()` 同口径拒绝 ⇒ 非数值链
         // 上 `.int()` 直接报错，不再静默产出互相矛盾的契约。
-        if (fields || indexSlot || element || members || fnSlot || tupleSlot || brandSlot || effSlot || lazySlot)
+        if (fields || indexSlot || element || members || fnSlot || tupleSlot || brandSlot || effSlot || lazySlot || klassSlot)
           throw new Error(
-            "nudo int(): only numeric scalar constraint chains are allowed (shape/array/union/fn are not supported)",
+            "nudo int(): only numeric scalar constraint chains are allowed (shape/array/union/fn/klass are not supported)",
           );
         if (prim !== undefined && prim !== "number")
           throw new Error(`nudo int(): only numeric chains are allowed (prim=${prim})`);
@@ -462,9 +495,9 @@ function makeBuilder(
       finite: () => {
         // 与 .int() / .shift() 同口径：只在数值标量链上成立。字符串 /
         // 布尔 / 结构链上的「有限数」恒假（构造期拒绝，避免假红）。
-        if (fields || indexSlot || element || members || fnSlot || tupleSlot || brandSlot || effSlot || lazySlot)
+        if (fields || indexSlot || element || members || fnSlot || tupleSlot || brandSlot || effSlot || lazySlot || klassSlot)
           throw new Error(
-            "nudo finite(): only numeric scalar constraint chains are allowed (shape/array/union/fn are not supported)",
+            "nudo finite(): only numeric scalar constraint chains are allowed (shape/array/union/fn/klass are not supported)",
           );
         if (prim !== undefined && prim !== "number")
           throw new Error(`nudo finite(): only numeric chains are allowed (prim=${prim})`);
@@ -486,14 +519,20 @@ function makeBuilder(
       },
       shift: (n: number) => {
         finiteBoundArg("shift", n);
-        if (fields || indexSlot || element || members || fnSlot || tupleSlot || brandSlot || effSlot || lazySlot)
-          throw new Error("nudo shift(): only numeric scalar constraint chains are allowed (shape/array/union/fn are not supported)");
+        if (fields || indexSlot || element || members || fnSlot || tupleSlot || brandSlot || effSlot || lazySlot || klassSlot)
+          throw new Error("nudo shift(): only numeric scalar constraint chains are allowed (shape/array/union/fn/klass are not supported)");
         if (prim !== undefined && prim !== "number")
           throw new Error(`nudo shift(): only numeric chains are allowed (prim=${prim})`);
         return makeBuilder(prim, shiftBoundPreds(preds, n), extra);
       },
-      optional: () => makeBuilder(prim, preds, { ...extra, optional: true }),
-      readonly: () => makeBuilder(prim, preds, { ...extra, readonly: true }),
+      optional: () => {
+        if (klassSlot) throw new Error("nudo optional(): .optional() is not supported on klass() class contracts");
+        return makeBuilder(prim, preds, { ...extra, optional: true });
+      },
+      readonly: () => {
+        if (klassSlot) throw new Error("nudo readonly(): .readonly() is not supported on klass() class contracts");
+        return makeBuilder(prim, preds, { ...extra, readonly: true });
+      },
       at: (...path: string[]) => {
         // ABS-01：路径投影只对 ref 有意义；其它链上 `.at()` 是误用 ⇒ 构造期报错
         if (!refSlot)
@@ -638,6 +677,7 @@ function innerData(c: NudoConstraint): {
   ref?: { readonly name: string; readonly path?: readonly string[] };
   relational?: { readonly rel: "gt" | "ge" | "lt" | "le"; readonly term: Term };
   deprecation?: { readonly reason?: string };
+  klass?: NudoKlassConstraint;
 } {
   return {
     ...(c.fields ? { fields: c.fields } : {}),
@@ -645,6 +685,7 @@ function innerData(c: NudoConstraint): {
     ...(isReadonlyFlag(c) ? { readonly: true } : {}),
     ...(c.element ? { element: c.element } : {}),
     ...(isIntFlag(c) ? { int: true } : {}),
+    ...(c.klass ? { klass: c.klass } : {}),
     ...(c.isOptional ? { optional: true } : {}),
     ...(c.members ? { members: c.members } : {}),
     ...(c.fn ? { fn: c.fn } : {}),
@@ -1030,6 +1071,7 @@ function toPlainConstraint(c: NudoConstraint): NudoConstraint {
     ...(c.ref ? { ref: c.ref } : {}),
     ...(c.relational ? { relational: c.relational } : {}),
     ...(c.deprecation ? { deprecation: c.deprecation } : {}),
+    ...(c.klass ? { klass: c.klass } : {}),
   };
 }
 
@@ -1053,7 +1095,10 @@ export function litC(v: import("./term.ts").LiteralValue): ConstraintBuilder {
  * （5 / "hi" / true / null / undefined）。字面量归一为 litC(v) 约束。
  */
 export function asNestedConstraint(x: unknown, ctx: string): NudoConstraint {
-  if (isConstraint(x)) return toPlainConstraint(x);
+  if (isConstraint(x)) {
+    assertNoNestedKlass(x, ctx);
+    return toPlainConstraint(x);
+  }
   if (
     x === null ||
     x === undefined ||
@@ -1206,6 +1251,7 @@ export function constraintAdmitsNullish(
     !c.tuple &&
     !c.brand &&
     !c.eff &&
+    !c.klass &&
     !c.relational
   )
     return true;
@@ -1513,6 +1559,14 @@ function andTwo(a: NudoConstraint, b: NudoConstraint): NudoConstraint {
 
 function andTwoCore(a: NudoConstraint, b: NudoConstraint): NudoConstraint {
   // binder / ref / relational：合取语义未定义（异名 / 异形态 = conflict）
+  if (
+    a.klass !== undefined ||
+    b.klass !== undefined
+  ) {
+    throw new Error(
+      "nudo and(): klass() class contracts cannot be conjoined with other constraints",
+    );
+  }
   if (
     a.binder !== undefined ||
     a.ref !== undefined ||
@@ -1851,6 +1905,7 @@ export function partial(c: NudoConstraint | ConstraintBuilder): ConstraintBuilde
   if (!d.fields)
     throw new Error("nudo partial(): only shape(...) constraints are accepted");
   assertNoDeprecation(d, "partial() input");
+  assertNoNestedKlass(d, "partial() input");
   const fields: Record<string, NudoField> = Object.create(null);
   for (const [k, f] of Object.entries(d.fields)) {
     fields[k] = {
@@ -1920,6 +1975,7 @@ export function pick(
   if (!d.fields)
     throw new Error("nudo pick(): only shape(...) constraints are accepted");
   assertNoDeprecation(d, "pick() input");
+  assertNoNestedKlass(d, "pick() input");
   const wanted = assertKeysArray("pick", keys);
   // 无原型字段表（Bug 1027）：pick 是「读旧表 ⇒ 写新表」，新表若是普通
   // 对象，字段名 `__proto__` 会被原型 setter 吞掉 ⇒ 契约被削弱成空 shape。
@@ -1960,6 +2016,7 @@ export function omit(
   if (!d.fields)
     throw new Error("nudo omit(): only shape(...) constraints are accepted");
   assertNoDeprecation(d, "omit() input");
+  assertNoNestedKlass(d, "omit() input");
   const drop = new Set(assertKeysArray("omit", keys));
   const fields: Record<string, NudoField> = Object.create(null);
   let kept = 0;
@@ -2004,6 +2061,11 @@ function macroConstraintValue(
     if (raw.binder !== undefined) {
       throw new Error(
         `nudo ${macro}(): ${role} cannot contain bind(...) — free binders are not accepted by macros`,
+      );
+    }
+    if (raw.klass !== undefined) {
+      throw new Error(
+        `nudo ${macro}(): ${role} cannot contain klass() — class contracts are export-root only`,
       );
     }
     const plain = toPlainConstraint(raw);
@@ -2053,6 +2115,11 @@ function assertMacroSafeTree(
   if (c.deprecation !== undefined) {
     throw new Error(
       `nudo ${macro}(): ${role} cannot contain .deprecated() — apply deprecation to the final export constraint`,
+    );
+  }
+  if (c.klass !== undefined) {
+    throw new Error(
+      `nudo ${macro}(): ${role} cannot contain klass() — class contracts are export-root only`,
     );
   }
   for (const f of Object.values(c.fields ?? {})) assertMacroSafeTree(f.constraint, macro, role, seen);
@@ -2112,7 +2179,7 @@ function macroObjectSource(value: unknown, macro: string): NudoConstraint {
       `nudo ${macro}(): primitive domain ${plain.prim}() is not an object shape/record`,
     );
   }
-  if (plain.element || plain.fn || plain.tuple || plain.brand || plain.eff) {
+  if (plain.element || plain.fn || plain.tuple || plain.brand || plain.eff || plain.klass) {
     throw new Error(
       `nudo ${macro}(): expected a closed shape(...) or record(...) constraint`,
     );
@@ -2145,7 +2212,8 @@ function macroPureLiteral(c: NudoConstraint): { ok: true; value: LiteralValue } 
     c.isOptional ||
     isIntFlag(c) ||
     isReadonlyFlag(c) ||
-    c.deprecation !== undefined
+    c.deprecation !== undefined ||
+    c.klass !== undefined
   ) {
     return { ok: false };
   }
@@ -2842,17 +2910,286 @@ export function when(
   return macroUnionResult(selected, "when");
 }
 
+function constraintReferencesRef(
+  c: NudoConstraint,
+  name: string,
+  seen: Set<object> = new Set(),
+): boolean {
+  if (seen.has(c)) return false;
+  seen.add(c);
+  if (c.lazy) {
+    try {
+      return constraintReferencesRef(derefConstraint(c), name, seen);
+    } catch {
+      return true; // unreadable lazy tree cannot be proven free of ref(name)
+    }
+  }
+  if (c.ref?.name === name) return true;
+  for (const f of Object.values(c.fields ?? {})) {
+    if (constraintReferencesRef(f.constraint, name, seen)) return true;
+  }
+  if (c.index) {
+    if (constraintReferencesRef(c.index.key, name, seen)) return true;
+    if (constraintReferencesRef(c.index.value, name, seen)) return true;
+  }
+  if (c.element && constraintReferencesRef(c.element, name, seen)) return true;
+  if (c.tuple) {
+    for (const el of c.tuple.elements) {
+      if (constraintReferencesRef(el, name, seen)) return true;
+    }
+    if (c.tuple.rest && constraintReferencesRef(c.tuple.rest, name, seen)) return true;
+  }
+  if (c.brand && constraintReferencesRef(c.brand.shape, name, seen)) return true;
+  if (c.eff && constraintReferencesRef(c.eff.inner, name, seen)) return true;
+  for (const m of c.members ?? []) {
+    if (constraintReferencesRef(m, name, seen)) return true;
+  }
+  if (c.fn) {
+    const visitFn = (fn: NudoFnConstraint): boolean => {
+      for (const p of Object.values(fn.params)) {
+        if (constraintReferencesRef(p, name, seen)) return true;
+      }
+      if (fn.returns && constraintReferencesRef(fn.returns, name, seen)) return true;
+      if (fn.throws && constraintReferencesRef(fn.throws, name, seen)) return true;
+      for (const arm of fn.overloads ?? []) if (visitFn(arm)) return true;
+      return false;
+    };
+    if (visitFn(c.fn)) return true;
+  }
+  if (c.klass) {
+    if (constraintReferencesRef(c.klass.instance, name, seen)) return true;
+    if (
+      c.klass.statics &&
+      Object.values(c.klass.statics).some((s) => constraintReferencesRef(s, name, seen))
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function normalizeKlassInstanceShape(instance: unknown, name: string): NudoConstraint {
+  const raw = asNestedConstraint(instance, "klass(name, instance)");
+  assertNoReadonly(raw, "klass instance");
+  assertNoDeprecation(raw, "klass instance");
+  let shapeC: NudoConstraint = raw;
+  if (raw.brand) {
+    if (raw.brand.name !== name) {
+      throw new Error(
+        `nudo klass(): instance brand ${JSON.stringify(raw.brand.name)} must match class name ${JSON.stringify(name)}`,
+      );
+    }
+    shapeC = raw.brand.shape;
+  }
+  if (
+    !shapeC.fields ||
+    shapeC.index !== undefined ||
+    shapeC.prim !== undefined ||
+    shapeC.preds.length > 0 ||
+    shapeC.element !== undefined ||
+    shapeC.members !== undefined ||
+    shapeC.fn !== undefined ||
+    shapeC.tuple !== undefined ||
+    shapeC.brand !== undefined ||
+    shapeC.eff !== undefined ||
+    shapeC.lazy !== undefined ||
+    shapeC.binder !== undefined ||
+    shapeC.ref !== undefined ||
+    shapeC.relational !== undefined
+  ) {
+    throw new Error(
+      "nudo klass(): instance must be a shape(...) field constraint (index signatures are not supported on class instances)",
+    );
+  }
+  for (const fieldName of Object.keys(shapeC.fields)) {
+    if (fieldName === "__proto__" || fieldName === "constructor" || fieldName === "prototype") {
+      throw new Error(
+        `nudo klass(): instance field ${JSON.stringify(fieldName)} is not allowed`,
+      );
+    }
+  }
+  for (const [fieldName, field] of Object.entries(shapeC.fields)) {
+    if (
+      field.constraint.fn &&
+      (field.optional === true || field.readonly === true || field.constraint.isOptional === true)
+    ) {
+      throw new Error(
+        `nudo klass(): instance method '${fieldName}' cannot be optional()/readonly()`,
+      );
+    }
+    if (field.constraint.fn?.escape !== undefined) {
+      throw new Error(
+        `nudo klass(): instance method '${fieldName}' cannot carry fn() escape markers`,
+      );
+    }
+  }
+  return shapeC;
+}
+
+function normalizeKlassCtor(value: unknown, className: string): NudoFnConstraint {
+  if (value === undefined) return { params: Object.create(null) as Record<string, NudoConstraint> };
+  const raw = asNestedConstraint(value, "klass constructor");
+  assertNoReadonly(raw, "klass constructor");
+  assertNoDeprecation(raw, "klass constructor");
+  if (!raw.fn) {
+    throw new Error(
+      "nudo klass(): constructor must be a fn({ ... }) constraint when provided",
+    );
+  }
+  if (
+    raw.prim !== undefined ||
+    raw.preds.length > 0 ||
+    raw.fields !== undefined ||
+    raw.index !== undefined ||
+    raw.element !== undefined ||
+    raw.members !== undefined ||
+    raw.tuple !== undefined ||
+    raw.brand !== undefined ||
+    raw.eff !== undefined
+  ) {
+    throw new Error("nudo klass(): constructor must be a plain fn({ ... }) constraint");
+  }
+  const fn = raw.fn;
+  if (fn.returns !== undefined) {
+    throw new Error(
+      `nudo klass(): constructor must not declare a return constraint — new ${className}() returns brand(${JSON.stringify(className)}, instance)`,
+    );
+  }
+  if (fn.escape !== undefined) {
+    throw new Error("nudo klass(): constructor cannot carry fn() escape markers");
+  }
+  if (fn.overloads !== undefined && fn.overloads.length > 0) {
+    throw new Error("nudo klass(): constructor overloads are not supported");
+  }
+  validateFnParams(fn.params, "klass constructor");
+  const params: Record<string, NudoConstraint> = Object.create(null);
+  for (const [k, v] of Object.entries(fn.params)) params[k] = v;
+  return {
+    params,
+    ...(fn.throws !== undefined ? { throws: fn.throws } : {}),
+  };
+}
+
+function normalizeKlassStatics(value: unknown): Record<string, NudoConstraint> | undefined {
+  if (value === undefined) return undefined;
+  if (value === null || typeof value !== "object" || Array.isArray(value) || isConstraint(value)) {
+    throw new Error(
+      "nudo klass(): statics must be a plain object of member constraints when provided",
+    );
+  }
+  const proto = Object.getPrototypeOf(value);
+  if (proto !== null && proto !== Object.prototype) {
+    throw new Error(
+      "nudo klass(): statics must be a plain object of member constraints when provided",
+    );
+  }
+  if (Object.getOwnPropertySymbols(value).length > 0) {
+    throw new Error("nudo klass(): statics symbol keys are not supported");
+  }
+  const out: Record<string, NudoConstraint> = Object.create(null);
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    if (k === "__proto__" || k === "constructor" || k === "prototype") {
+      throw new Error(`nudo klass(): static member ${JSON.stringify(k)} is not allowed`);
+    }
+    const c = asNestedConstraint(v, `klass statics field '${k}'`);
+    assertNoReadonly(c, `klass statics field '${k}'`);
+    assertNoDeprecation(c, `klass statics field '${k}'`);
+    if (c.isOptional) {
+      throw new Error(`nudo klass(): static member '${k}' cannot be optional()`);
+    }
+    if (constraintReferencesRef(c, "This")) {
+      throw new Error(
+        `nudo klass(): static member '${k}' cannot use ref("This") — static this is not modeled`,
+      );
+    }
+    out[k] = c;
+  }
+  return out;
+}
+
 /**
- * klass(...) —— 类值 / 构造器签名契约占位。
+ * P2.13 (approved Option A) class value / constructor signature contract:
  *
- * Abs 尚无契约可见的构造器签名槽（`ctorSig` facet 属于待批准的设计 §5 决策，
- * 见 design-type-level §1.6），因此显式 fail-closed：不让侧车在导入未定义标识符
- * 时只得到通用错误，也不把类值降级成实例 brand / 静态 shape。
+ *   klass(name, instanceShape, ctorFn?, staticsRecord?)
+ *
+ * - `name`: JS binding identifier used as the nominal instance brand name;
+ * - `instanceShape` / `brand(name, shape)`: instance member shape (fields /
+ *   methods; optional data fields and readonly fields allowed);
+ * - `ctorFn?: fn({ param: constraint, ... })`: constructor parameter signature
+ *   (no return declaration; constructed value is always `brand(name, instance)`);
+ * - `staticsRecord?: { member: constraint }`: static fields / methods.
+ *
+ * Lowering: class value = `brand(name, statics, ctor: true)` + Abs facet
+ * `ctorSig` (abs-ref to the constructor fn Abs whose returnType is the
+ * instance brand). Export-root only; inheritance is not modeled.
  */
-export function klass(..._args: unknown[]): ConstraintBuilder {
-  throw new Error(
-    'nudo klass(): class value / constructor signature contracts are unsupported — the ctorSig Abs facet is not approved; describe instances with brand(name, shape(...)) and methods with fn(...) / bind() / ref("This")',
-  );
+export function klass(
+  name: string,
+  instance: unknown,
+  ctor?: unknown,
+  statics?: unknown,
+): ConstraintBuilder {
+  if (arguments.length < 2 || arguments.length > 4) {
+    throw new Error(
+      `nudo klass(): expected 2 to 4 arguments (name, instance, ctor?, statics?), got ${arguments.length}`,
+    );
+  }
+  if (typeof name !== "string" || !isJsBindingIdent(name)) {
+    throw new Error(
+      `nudo klass(): the class name must be a JS binding identifier, got ${describeValue(name)}`,
+    );
+  }
+  const instanceC = normalizeKlassInstanceShape(instance, name);
+  const ctorC = normalizeKlassCtor(ctor, name);
+  const staticsC = normalizeKlassStatics(statics);
+  return makeBuilder(undefined, [], {
+    klass: {
+      name,
+      instance: instanceC,
+      ctor: ctorC,
+      ...(staticsC !== undefined ? { statics: staticsC } : {}),
+    },
+  });
+}
+
+/** The instance brand constraint for a `klass` contract (`brand(name, instance)`). */
+export function klassInstanceBrandConstraint(k: NudoKlassConstraint): NudoConstraint {
+  return {
+    __nudoConstraint: true,
+    preds: [],
+    brand: { name: k.name, shape: k.instance },
+  };
+}
+
+/** Implicit `This` binder table for a class contract's instance members. */
+export function klassThisBinders(k: NudoKlassConstraint): Map<string, NudoConstraint> {
+  return new Map([["This", klassInstanceBrandConstraint(k)]]);
+}
+
+/** Resolve a static/instance member constraint from a `klass` contract. */
+export function klassMemberConstraintOf(
+  k: NudoKlassConstraint,
+  member: string,
+  opts?: { static?: boolean },
+): { constraint: NudoConstraint; owner: "static" | "instance" } | undefined {
+  const staticC =
+    k.statics !== undefined && Object.hasOwn(k.statics, member)
+      ? k.statics[member]
+      : undefined;
+  if (opts?.static === true) {
+    return staticC !== undefined ? { constraint: staticC, owner: "static" } : undefined;
+  }
+  const instField =
+    k.instance.fields !== undefined && Object.hasOwn(k.instance.fields, member)
+      ? k.instance.fields[member]
+      : undefined;
+  if (instField !== undefined) {
+    return { constraint: instField.constraint, owner: "instance" };
+  }
+  if (staticC !== undefined) {
+    return { constraint: staticC, owner: "static" };
+  }
+  return undefined;
 }
 
 /**
@@ -3133,6 +3470,20 @@ function sameNudoConstraint(
   }
   if ((a.fn === undefined) !== (b.fn === undefined)) return false;
   if (a.fn && b.fn && !sameFnConstraint(a.fn, b.fn, seen)) return false;
+  if ((a.klass === undefined) !== (b.klass === undefined)) return false;
+  if (a.klass && b.klass) {
+    if (a.klass.name !== b.klass.name) return false;
+    if (!sameNudoConstraint(a.klass.instance, b.klass.instance, seen)) return false;
+    if (!sameFnConstraint(a.klass.ctor, b.klass.ctor, seen)) return false;
+    const as = a.klass.statics ?? {};
+    const bs = b.klass.statics ?? {};
+    const ak = Object.keys(as).sort();
+    const bk = Object.keys(bs).sort();
+    if (ak.length !== bk.length || ak.some((k, i) => k !== bk[i])) return false;
+    for (const k of ak) {
+      if (!sameNudoConstraint(as[k]!, bs[k]!, seen)) return false;
+    }
+  }
   return true;
 }
 
@@ -3288,6 +3639,13 @@ function declaredBinderNames(
     }
     if (x.brand) walk(x.brand.shape);
     if (x.eff) walk(x.eff.inner);
+    if (x.klass) {
+      walk(x.klass.instance);
+      for (const p of Object.values(x.klass.ctor.params)) walk(p);
+      if (x.klass.ctor.returns) walk(x.klass.ctor.returns);
+      if (x.klass.ctor.throws) walk(x.klass.ctor.throws);
+      for (const s of Object.values(x.klass.statics ?? {})) walk(s);
+    }
     for (const m of x.members ?? []) walk(m);
     if (x.fn) {
       for (const p of Object.values(x.fn.params)) walk(p);
@@ -3360,6 +3718,13 @@ export function analyzeConstraintBinders(
     }
     if (x.brand) walk(x.brand.shape);
     if (x.eff) walk(x.eff.inner);
+    if (x.klass) {
+      walk(x.klass.instance);
+      for (const p of Object.values(x.klass.ctor.params)) walk(p);
+      if (x.klass.ctor.returns) walk(x.klass.ctor.returns);
+      if (x.klass.ctor.throws) walk(x.klass.ctor.throws);
+      for (const s of Object.values(x.klass.statics ?? {})) walk(s);
+    }
     for (const m of x.members ?? []) walk(m);
     if (x.fn) {
       for (const p of Object.values(x.fn.params)) walk(p);
@@ -3375,6 +3740,7 @@ export function analyzeConstraintBinders(
   walk(c);
   const binders = new Map<string, NudoConstraint>();
   const own = new Map<string, NudoConstraint>();
+  if (c.klass) binders.set("This", klassInstanceBrandConstraint(c.klass));
   if (extra) {
     for (const [name, constraint] of extra) binders.set(name, constraint);
   }
@@ -3442,6 +3808,13 @@ export function collectBinders(
   }
   if (c.brand) collectBinders(c.brand.shape, out, seen);
   if (c.eff) collectBinders(c.eff.inner, out, seen);
+  if (c.klass) {
+    collectBinders(c.klass.instance, out, seen);
+    for (const p of Object.values(c.klass.ctor.params)) collectBinders(p, out, seen);
+    if (c.klass.ctor.returns) collectBinders(c.klass.ctor.returns, out, seen);
+    if (c.klass.ctor.throws) collectBinders(c.klass.ctor.throws, out, seen);
+    for (const s of Object.values(c.klass.statics ?? {})) collectBinders(s, out, seen);
+  }
   for (const m of c.members ?? []) collectBinders(m, out, seen);
   if (c.fn) {
     for (const p of Object.values(c.fn.params)) collectBinders(p, out, seen);
@@ -3466,7 +3839,8 @@ export function collectUnboundRefs(
   seen: Set<object> = new Set(),
 ): string[] {
   const own = collectBinders(c);
-  const table = mergeBinderTables(own, extra);
+  const withKlass = c.klass ? klassThisBinders(c.klass) : undefined;
+  const table = mergeBinderTables(mergeBinderTables(own, extra), withKlass);
   const out: string[] = [];
   const walk = (x: NudoConstraint): void => {
     if (x.lazy) {
@@ -3488,6 +3862,13 @@ export function collectUnboundRefs(
     }
     if (x.brand) walk(x.brand.shape);
     if (x.eff) walk(x.eff.inner);
+    if (x.klass) {
+      walk(x.klass.instance);
+      for (const p of Object.values(x.klass.ctor.params)) walk(p);
+      if (x.klass.ctor.returns) walk(x.klass.ctor.returns);
+      if (x.klass.ctor.throws) walk(x.klass.ctor.throws);
+      for (const s of Object.values(x.klass.statics ?? {})) walk(s);
+    }
     for (const m of x.members ?? []) walk(m);
     if (x.fn) {
       for (const p of Object.values(x.fn.params)) walk(p);
@@ -3583,7 +3964,7 @@ function instantiateConstraintScoped(
   // 带 rest（尾段无限）或 holes（`in` 可观察的存在性）无法用 Pred 代数
   // 声音地表达 ⇒ fail-closed（pFalse），不得退化成 pTrue。
   // brand / eff：Pred 没有名义品牌 / 效应容器算子 ⇒ 同样 fail-closed。
-  if (c.tuple || c.brand || c.eff) {
+  if (c.tuple || c.brand || c.eff || c.klass) {
     let base: Pred;
     if (c.tuple) {
       base = tuplePredicateOn(c.tuple, target, depth, binders);
@@ -3697,7 +4078,7 @@ function instantiateOnTermScoped(
     return instantiateOnTermScoped(derefConstraint(c), target, depth - 1, binders);
   }
   // 同 instantiateConstraintScoped：tuple 固定无洞可表达；rest/holes/brand/eff fail-closed
-  if (c.tuple || c.brand || c.eff) {
+  if (c.tuple || c.brand || c.eff || c.klass) {
     let base: Pred;
     if (c.tuple) {
       base = tuplePredicateOn(c.tuple, target, depth, binders);
@@ -3813,11 +4194,13 @@ export function constraintToEntryAbs(
   depth: number = LAZY_TEMPLATE_DEPTH,
   binders?: BinderTable,
 ): Abs {
+  const own = collectBinders(c);
+  const withKlass = c.klass ? klassThisBinders(c.klass) : undefined;
   return constraintToEntryAbsOn(
     c,
     termVar(paramName),
     depth,
-    mergeBinderTables(collectBinders(c), binders),
+    mergeBinderTables(mergeBinderTables(own, binders), withKlass),
   );
 }
 
@@ -4060,7 +4443,118 @@ function stripRedundantPrimTypePred(a: Abs): Abs {
   ) {
     return a;
   }
-  return abs(nextShape, nextTerm, nextPred, a.conf);
+  const out = abs(nextShape, nextTerm, nextPred, a.conf);
+  if (a.facets !== undefined) out.facets = cloneAbsFacets(a.facets);
+  return out;
+}
+
+/** Lower fn()/constructor constraints into a single fn Abs shape. */
+function lowerFnConstraintAbs(
+  fn: NudoFnConstraint,
+  t: Term,
+  depth: number,
+  binders: BinderTable,
+  opts: { returnOverride?: Abs; ctorName?: string } = {},
+): Abs {
+  const paramNames = Object.keys(fn.params);
+  const paramTypes = paramNames.map((p, i) =>
+    stripRedundantPrimTypePred(
+      constraintOnTermAbs(fn.params[p]!, termVar(`x${i}`), depth, binders),
+    ),
+  );
+  const returnType =
+    opts.returnOverride ??
+    (fn.returns !== undefined
+      ? stripRedundantPrimTypePred(
+          constraintOnTermAbs(fn.returns, termVar("ret"), depth, binders),
+        )
+      : unknown);
+  const optionalFlags = paramNames.map(
+    (p) => p.startsWith("...") || fn.params[p]!.isOptional === true,
+  );
+  const shape: {
+    k: "fn";
+    params: string[];
+    name?: string;
+    paramTypes: Abs[];
+    returnType: Abs;
+    optionalParams?: boolean[];
+    overloads?: Array<{ paramTypes: Abs[]; returnType: Abs }>;
+    ctor?: boolean;
+  } = {
+    k: "fn",
+    params: paramNames,
+    paramTypes,
+    returnType,
+  };
+  if (opts.ctorName !== undefined) {
+    shape.name = opts.ctorName;
+    shape.ctor = true;
+  }
+  if (optionalFlags.some(Boolean)) shape.optionalParams = optionalFlags;
+  if (fn.overloads !== undefined && fn.overloads.length > 0) {
+    shape.overloads = fn.overloads.map((arm) => {
+      const armNames = Object.keys(arm.params);
+      const armParamTypes = armNames.map((p, i) =>
+        stripRedundantPrimTypePred(
+          constraintOnTermAbs(arm.params[p]!, termVar(`x${i}`), depth, binders),
+        ),
+      );
+      const armReturnType =
+        arm.returns !== undefined
+          ? stripRedundantPrimTypePred(
+              constraintOnTermAbs(arm.returns, termVar("ret"), depth, binders),
+            )
+          : unknown;
+      return { paramTypes: armParamTypes, returnType: armReturnType };
+    });
+  }
+  return abs(shape, t, undefined, "path");
+}
+
+/**
+ * Lower a `klass` contract to a class-value Abs: brand(name, statics, ctor:true)
+ * with the additive `ctorSig` facet (constructor fn Abs whose returnType is the
+ * instance brand). Instance methods resolve implicit `This` to the instance brand.
+ */
+function lowerKlassConstraintAbs(
+  k: NudoKlassConstraint,
+  t: Term,
+  depth: number,
+  binders: BinderTable,
+): Abs {
+  const scoped = new Map<string, NudoConstraint>(binders);
+  if (!scoped.has("This")) scoped.set("This", klassInstanceBrandConstraint(k));
+  const instanceTerm = termVar("bind:This");
+  const instanceShapeAbs = constraintOnTermAbs(k.instance, instanceTerm, depth, scoped);
+  const instanceBrandAbs = abs(
+    { k: "brand", name: k.name, shape: instanceShapeAbs },
+    instanceTerm,
+    undefined,
+    "path",
+  );
+  const staticFields: Record<string, NudoField> = Object.create(null);
+  for (const [name, constraint] of Object.entries(k.statics ?? {})) {
+    staticFields[name] = { constraint };
+  }
+  const staticsConstraint: NudoConstraint = {
+    __nudoConstraint: true,
+    preds: [],
+    fields: staticFields,
+  };
+  const staticsAbs = constraintOnTermAbs(staticsConstraint, t, depth, binders);
+  const ctorSig = lowerFnConstraintAbs(k.ctor, termVar("bind:new"), depth, scoped, {
+    returnOverride: instanceBrandAbs,
+    ctorName: k.name,
+  });
+  const out = abs(
+    { k: "brand", name: k.name, shape: staticsAbs, ctor: true },
+    t,
+    undefined,
+    "path",
+  );
+  out.facets = { callable: false, ctorSig };
+  return out;
 }
 
 function constraintOnTermAbs(
@@ -4091,6 +4585,9 @@ function constraintOnTermAbs(
   if (c.lazy) {
     if (depth <= 0) return abs({ k: "any" }, at, undefined, "path");
     return constraintOnTermAbs(derefConstraint(c), at, depth - 1, binders);
+  }
+  if (c.klass) {
+    return lowerKlassConstraintAbs(c.klass, at, depth, binders);
   }
   // P1 形状映射：tuple / brand / eff 直接投影到 Abs 唯一形状本体，
   // 保留 term（外锚 at）与 conf="path"；可选位由 constraintToEntryAbs 的

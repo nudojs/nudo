@@ -26,6 +26,7 @@ import {
   number,
   shape,
   fn,
+  klass,
   string,
   tuple,
 } from "@nudojs/core";
@@ -375,7 +376,7 @@ export const read = fn({ c: R }, ref("R").at("value"));
     const cacheFiles = allFiles(join(root, ".nudo", "cache"));
     expect(cacheFiles.length).toBeGreaterThan(0);
     const raw = cacheFiles.map((p) => readFileSync(p, "utf8")).join("\n");
-    expect(raw).toContain('"v":11');
+    expect(raw).toContain('"v":12');
     expect(raw).toContain('"binders"');
     expect(raw).toContain('"brand"');
   });
@@ -420,5 +421,23 @@ export const legacy = fn({ x: number() }, number()).deprecated("use modern");
     );
     const decoded = decodeConstraint(encoded, codec.nodes);
     expect(decoded.deprecation).toEqual({ reason: "codec reason" });
+  });
+
+  it("round-trips klass class contracts through the contract-surface constraint codec", () => {
+    const codec = { nodes: [], thunkIndex: new Map() };
+    const contract = klass(
+      "Counter",
+      shape({ n: number(), inc: fn({ by: number() }, number()) }),
+      fn({ n: number() }),
+      { version: string() },
+    );
+    const encoded = encodeConstraint(contract, codec as never);
+    expect(encoded.klass?.name).toBe("Counter");
+    const decoded = decodeConstraint(encoded, codec.nodes);
+    expect(decoded.klass?.name).toBe("Counter");
+    expect(decoded.klass?.instance.fields?.n?.constraint.prim).toBe("number");
+    expect(decoded.klass?.ctor.params.n?.prim).toBe("number");
+    expect(decoded.klass?.statics?.version?.prim).toBe("string");
+    expect(decoded.klass?.instance.fields?.inc?.constraint.fn?.returns?.prim).toBe("number");
   });
 });
