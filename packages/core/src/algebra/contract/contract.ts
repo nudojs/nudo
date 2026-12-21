@@ -57,7 +57,7 @@ import {
   andC,
   isIntFlag,
   collectBinders,
-  collectUnboundRefs,
+  analyzeConstraintBinders,
 } from "../constraint.ts";
 import {
   execNudoModule,
@@ -2308,18 +2308,28 @@ export function effectiveContract(
       escape: sidecarEscape,
     };
   }
-  // ABS-01 fail-closed：ref 找不到同树 bind ⇒ 加载期诊断，该侧车不参与执法
-  // （不得退化成 any() = 假绿）
-  const unboundRefs = sidecarFnRaw ? collectUnboundRefs(sidecarFnRaw) : [];
-  if (unboundRefs.length > 0) {
+  // ABS-01/P1.2.3 fail-closed：未绑定 ref / 环 / 缺字段 / 重复 bind 冲突 /
+  // union 分支歧义 → 加载期诊断，该侧车不参与执法（不得退化成 any() = 假绿）
+  const binderAnalysis = sidecarFnRaw
+    ? analyzeConstraintBinders(sidecarFnRaw)
+    : { binders: new Map<string, NudoConstraint>(), unbound: [], issues: [] };
+  const unboundRefs = binderAnalysis.unbound;
+  const binderIssues = binderAnalysis.issues;
+  if (unboundRefs.length > 0 || binderIssues.length > 0) {
+    const parts: string[] = [];
+    if (unboundRefs.length > 0) {
+      parts.push(
+        `has ref(${unboundRefs.map((n) => JSON.stringify(n)).join(", ")}) without a matching bind(...) in the same constraint tree`,
+      );
+    }
+    for (const issue of binderIssues) parts.push(issue);
     collectDiag({
       code: DIAG.contractLoad,
-      message: `sidecar '${opts.fromFile ?? ""}' constraint for '${fnName}' has ref(${unboundRefs
-        .map((n) => JSON.stringify(n))
-        .join(", ")}) without a matching bind(...) in the same constraint tree`,
+      message: `sidecar '${opts.fromFile ?? ""}' constraint for '${fnName}' ${parts.join("; ")}`,
     });
   }
-  const sidecarFn = unboundRefs.length > 0 ? undefined : sidecarFnRaw;
+  const sidecarFn =
+    unboundRefs.length > 0 || binderIssues.length > 0 ? undefined : sidecarFnRaw;
   const sidecarBinders = sidecarFn ? collectBinders(sidecarFn) : new Map<string, NudoConstraint>();
   const bindersField =
     sidecarBinders.size > 0 ? { binders: Object.fromEntries(sidecarBinders) } : {};

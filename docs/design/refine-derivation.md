@@ -47,7 +47,8 @@
 
 ### 已落地机制要点
 
-- 构建器：`fn` / `overloads` / `lit` / `union` / `shift` / `tuple` / `brand` / `eff` / `record` + `shape(...).readonly()` / utility（`partial` / `pick` / `omit` 等），与 Abs 代数共用，不另写一套。P1 的 `tuple` / `brand` / `eff` / 对象 `index` / `readonly` / `fn` optional·rest 与 `overloads` 映射到既有 Abs 形状/槽位（`NudoConstraint` 增量槽位）。
+- 构建器：`fn` / `overloads` / `lit` / `union` / `shift` / `tuple` / `brand` / `eff` / `record` + `shape(...).readonly()` / utility（`partial` / `pick` / `omit` 等）与 P1.2.3 结构宏（`keySet` / `indexed` / `mapped` / `template` / `when`，展开为普通约束、无第二 IR/求值器），与 Abs 代数共用，不另写一套。P1 的 `tuple` / `brand` / `eff` / 对象 `index` / `readonly` / `fn` optional·rest / `overloads` / binder/ref 投影与宏展开映射到既有 Abs 形状/槽位（`NudoConstraint` 增量槽位）。
+- `bind`/`ref`/`rel`：跨槽 binder 作用域单树；`ref(...).at(path)` 投影字段域；重复同名 binder 不同构、union 分支缺 binder、未绑定/环/缺字段 ref 在加载期 fail-closed（`contract-load` / `contract-syntax` 通道）。
 - `fn` 是一等 `NudoConstraint`（`fn.params` / `fn.returns`，P1.2.2 起支持尾随 optional、末位 array rest 与 `fn.overloads` 声明序重载臂；重载臂必须共享形参名/顺序/可选性/元数，非法布局在构建期 fail-closed），可 import、可嵌 shape。
 - 下行推导：root 入口 Abs 上求值 body，实参/返回投影回约束；求值期维护**推导图**（side-channel collector），emit 打印其组合式，**禁止**从 Abs 反编译 shift 链。
 - **check 与工件分轨**：check 沿每条 root 链独立推导、**不经 join**；join 只发生在落盘工件聚合，不回灌任何链。

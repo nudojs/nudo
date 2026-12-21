@@ -127,6 +127,16 @@ const SAMPLES: Record<string, { expr: string; shapeK: string }> = {
   tuple: { expr: "tuple([number(), string()])", shapeK: "tuple" },
   brand: { expr: 'brand("Date", shape({}))', shapeK: "brand" },
   eff: { expr: 'eff("promise", number())', shapeK: "eff" },
+  keySet: { expr: "keySet(shape({ a: number(), b: string() }))", shapeK: "sum" },
+  indexed: { expr: 'indexed(shape({ a: number() }), "a")', shapeK: "prim" },
+  // mapped takes a JS callback; inline directive grammar rejects arrow mapper
+  // (safe-expression whitelist), so the builder call fails closed to unknown.
+  mapped: { expr: "mapped(shape({ a: number() }), number())", shapeK: "unknown" },
+  template: { expr: 'template(["a", union("b", "c")])', shapeK: "sum" },
+  when: {
+    expr: 'when(union(number(), string()), number(), string(), number())',
+    shapeK: "sum",
+  },
 };
 
 describe("builder 名单与实现不漂移", () => {

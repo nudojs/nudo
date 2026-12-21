@@ -32,8 +32,17 @@ import {
   pTrue,
   pFalse,
   assumeFinite,
+  predEquals,
 } from "./pred.ts";
-import { v as termVar, lit as termLit, app as termApp, type Term } from "./term.ts";
+import {
+  v as termVar,
+  lit as termLit,
+  app as termApp,
+  termEquals,
+  type LiteralValue,
+  type Term,
+} from "./term.ts";
+import { leqAbs } from "./leq.ts";
 import type { Abs } from "./abs.ts";
 import { abs, unknown } from "./abs.ts";
 import { joinAbs, joinValues } from "./objects.ts";
@@ -644,6 +653,9 @@ export function shape(
   >,
 ): ConstraintBuilder {
   const source = requireFieldsObject("shape", fields);
+  if (Object.getOwnPropertySymbols(source).length > 0) {
+    throw new Error("nudo shape(): symbol keys are not supported");
+  }
   // 无原型字段表（Bug 1027）：普通对象上 `mapped["__proto__"] = …` 触发
   // Object.prototype.__proto__ 的 setter ⇒ 字段被写成原型而非自有键 ⇒
   // 契约被静默削弱成空 shape（门禁假绿 + 契约面 / dts / zod 三面丢字段）。
@@ -1097,10 +1109,15 @@ export function constraintAdmitsNullish(
   // （假红），且修复建议把用户引向 `nullable(number().optional())` 绕过
   // ——因为引擎**没读懂** `.optional()`。
   if (c.isOptional) return true;
-  // ABS-01：ref 的域 = 绑定约束的域（不得按「无约束」误判成接受 nullish）
+  // ABS-01：ref 的域 = 绑定约束（含 .at 路径投影）的域
   if (c.ref) {
-    const bound = collectBinders(c).get(c.ref.name);
-    if (bound) return constraintAdmitsNullish(bound, seen);
+    try {
+      const resolved = resolveRefTarget(c, collectBinders(c));
+      if (resolved.optional) return true;
+      return constraintAdmitsNullish(resolved.constraint, seen);
+    } catch {
+      return false;
+    }
   }
   if (c.binder !== undefined) {
     const { binder: _b, ...rest } = c;
@@ -1874,6 +1891,848 @@ export function omit(
   });
 }
 
+/** template() 笛卡尔展开硬上限（防指数爆炸；契约层静态词汇上限） */
+export const TEMPLATE_EXPANSION_CAP = 256;
+
+/** 宏输入约束：拒绝 lazy/ref/bind 与非约束值（可选原始字面量）。 */
+function macroConstraintValue(
+  value: unknown,
+  macro: string,
+  role: string,
+  allowLiteral: boolean = false,
+): NudoConstraint {
+  if (isConstraint(value)) {
+    const raw = value as NudoConstraint;
+    if (raw.lazy) {
+      throw new Error(
+        `nudo ${macro}(): ${role} cannot contain lazy(...) — expand the lazy template before calling the macro`,
+      );
+    }
+    if (raw.ref) {
+      throw new Error(
+        `nudo ${macro}(): ${role} cannot contain unresolved ref(...) — pass the bound constraint, or use ref("T").at("literalKey") in the contract tree`,
+      );
+    }
+    if (raw.binder !== undefined) {
+      throw new Error(
+        `nudo ${macro}(): ${role} cannot contain bind(...) — free binders are not accepted by macros`,
+      );
+    }
+    const plain = toPlainConstraint(raw);
+    assertMacroSafeTree(plain, macro, role);
+    return plain;
+  }
+  if (
+    allowLiteral &&
+    (value === null ||
+      value === undefined ||
+      typeof value === "string" ||
+      typeof value === "number" ||
+      typeof value === "boolean" ||
+      typeof value === "bigint")
+  ) {
+    return toPlainConstraint(litC(value as LiteralValue));
+  }
+  throw new Error(
+    `nudo ${macro}(): ${role} must be a constraint value (shape/record/union/lit/…), got ${describeValue(value)}`,
+  );
+}
+
+/** 宏树上禁止出现 ref / bind / lazy（任何嵌套位置 fail-closed）。 */
+function assertMacroSafeTree(
+  c: NudoConstraint,
+  macro: string,
+  role: string,
+  seen: Set<object> = new Set(),
+): void {
+  if (seen.has(c)) return;
+  seen.add(c);
+  if (c.lazy) {
+    throw new Error(
+      `nudo ${macro}(): ${role} cannot contain lazy(...) — expand the lazy template before calling the macro`,
+    );
+  }
+  if (c.ref) {
+    throw new Error(
+      `nudo ${macro}(): ${role} cannot contain unresolved ref(...) — pass the bound constraint or use .at() in the contract tree`,
+    );
+  }
+  if (c.binder !== undefined) {
+    throw new Error(
+      `nudo ${macro}(): ${role} cannot contain bind(...) — free binders are not accepted by macros`,
+    );
+  }
+  for (const f of Object.values(c.fields ?? {})) assertMacroSafeTree(f.constraint, macro, role, seen);
+  if (c.index) {
+    assertMacroSafeTree(c.index.key, macro, role, seen);
+    assertMacroSafeTree(c.index.value, macro, role, seen);
+  }
+  if (c.element) assertMacroSafeTree(c.element, macro, role, seen);
+  if (c.tuple) {
+    for (const el of c.tuple.elements) assertMacroSafeTree(el, macro, role, seen);
+    if (c.tuple.rest) assertMacroSafeTree(c.tuple.rest, macro, role, seen);
+  }
+  if (c.brand) assertMacroSafeTree(c.brand.shape, macro, role, seen);
+  if (c.eff) assertMacroSafeTree(c.eff.inner, macro, role, seen);
+  for (const m of c.members ?? []) assertMacroSafeTree(m, macro, role, seen);
+  if (c.fn) {
+    for (const p of Object.values(c.fn.params)) assertMacroSafeTree(p, macro, role, seen);
+    if (c.fn.returns) assertMacroSafeTree(c.fn.returns, macro, role, seen);
+    if (c.fn.throws) assertMacroSafeTree(c.fn.throws, macro, role, seen);
+    for (const arm of c.fn.overloads ?? []) {
+      for (const p of Object.values(arm.params)) assertMacroSafeTree(p, macro, role, seen);
+      if (arm.returns) assertMacroSafeTree(arm.returns, macro, role, seen);
+      if (arm.throws) assertMacroSafeTree(arm.throws, macro, role, seen);
+    }
+  }
+}
+
+function constraintBuilderFromPlain(c: NudoConstraint): ConstraintBuilder {
+  const plain = toPlainConstraint(c);
+  return makeBuilder(plain.prim, [...plain.preds], innerData(plain));
+}
+
+/** 宏结果 union：去重、单元素直接返回该约束（避免无意义单成员 union）。 */
+function macroUnionResult(items: readonly NudoConstraint[], macro: string): ConstraintBuilder {
+  const unique: NudoConstraint[] = [];
+  for (const item of items) {
+    const plain = toPlainConstraint(item);
+    if (!unique.some((u) => sameNudoConstraint(u, plain))) unique.push(plain);
+  }
+  if (unique.length === 0) {
+    throw new Error(`nudo ${macro}(): empty branch set — no representing constraint`);
+  }
+  if (unique.length === 1) return constraintBuilderFromPlain(unique[0]!);
+  return union(...unique);
+}
+
+/** keySet/indexed/mapped 的公共对象输入验证：闭包 shape or record。 */
+function macroObjectSource(value: unknown, macro: string): NudoConstraint {
+  const plain = macroConstraintValue(value, macro, "input");
+  if (plain.members) {
+    throw new Error(
+      `nudo ${macro}(): union(...) inputs are not supported — pass one closed shape(...) or record(...)`,
+    );
+  }
+  if (plain.prim !== undefined) {
+    throw new Error(
+      `nudo ${macro}(): primitive domain ${plain.prim}() is not an object shape/record`,
+    );
+  }
+  if (plain.element || plain.fn || plain.tuple || plain.brand || plain.eff) {
+    throw new Error(
+      `nudo ${macro}(): expected a closed shape(...) or record(...) constraint`,
+    );
+  }
+  if (!plain.fields && !plain.index) {
+    throw new Error(
+      `nudo ${macro}(): expected a closed shape(...) or record(...) constraint`,
+    );
+  }
+  if (plain.fields && Object.getOwnPropertySymbols(plain.fields).length > 0) {
+    throw new Error(`nudo ${macro}(): symbol keys are not supported`);
+  }
+  return plain;
+}
+
+function macroPureLiteral(c: NudoConstraint): { ok: true; value: LiteralValue } | { ok: false } {
+  if (
+    c.fields ||
+    c.index ||
+    c.element ||
+    c.members ||
+    c.fn ||
+    c.tuple ||
+    c.brand ||
+    c.eff ||
+    c.lazy ||
+    c.binder !== undefined ||
+    c.ref ||
+    c.relational ||
+    c.isOptional ||
+    isIntFlag(c) ||
+    isReadonlyFlag(c)
+  ) {
+    return { ok: false };
+  }
+  const lit = memberLitValue(c);
+  if (!lit.ok) return { ok: false };
+  const v = lit.v as LiteralValue;
+  if (v === null) return c.prim === undefined ? { ok: true, value: null } : { ok: false };
+  if (v === undefined) return c.prim === undefined ? { ok: true, value: undefined } : { ok: false };
+  const expected =
+    typeof v === "number" ? "number"
+    : typeof v === "string" ? "string"
+    : typeof v === "boolean" ? "boolean"
+    : typeof v === "bigint" ? "bigint"
+    : undefined;
+  if (expected === undefined) return { ok: false };
+  if (c.prim !== undefined && c.prim !== expected) return { ok: false };
+  return { ok: true, value: v };
+}
+
+function macroLitPlain(v: LiteralValue): NudoConstraint {
+  return toPlainConstraint(litC(v));
+}
+
+/**
+ * keySet(c)：形似 keyof 的结构宏。返回闭包 shape 的字段字面量键并集；
+ * record/index 返回索引键 primitive 域；两者并存时并集。
+ */
+export function keySet(c: ConstraintInput): ConstraintBuilder {
+  if (arguments.length !== 1) {
+    throw new Error(`nudo keySet(): expected exactly 1 argument, got ${arguments.length}`);
+  }
+  const src = macroObjectSource(c, "keySet");
+  const items: NudoConstraint[] = [];
+  for (const k of Object.keys(src.fields ?? {})) {
+    if (k in Object.prototype) {
+      throw new Error(
+        `nudo keySet(): prototype key ${JSON.stringify(k)} is not supported`,
+      );
+    }
+    items.push(macroLitPlain(k));
+  }
+  if (src.index) {
+    if (isBarePrimKey(src.index.key, "string") || isBarePrimKey(src.index.key, "number")) {
+      items.push(toPlainConstraint(src.index.key));
+    } else {
+      throw new Error(
+        "nudo keySet(): index signature key must be a bare string() or number() primitive",
+      );
+    }
+  }
+  if (items.length === 0) {
+    throw new Error(
+      "nudo keySet(): empty closed shape has no representable key set",
+    );
+  }
+  return macroUnionResult(items, "keySet");
+}
+
+type MacroIndexedKey =
+  | { kind: "literals"; keys: string[] }
+  | { kind: "prim"; prim: "string" | "number" };
+
+function macroIndexedKeySpec(raw: unknown, macro: string): MacroIndexedKey {
+  if (typeof raw === "string" || typeof raw === "number") {
+    return { kind: "literals", keys: [String(raw)] };
+  }
+  if (!isConstraint(raw)) {
+    throw new Error(
+      `nudo ${macro}(): key must be a string/number literal, a finite union of them, or an index key primitive string()/number(), got ${describeValue(raw)}`,
+    );
+  }
+  const plain = macroConstraintValue(raw, macro, "key");
+  if (plain.members) {
+    const keys: string[] = [];
+    const addMember = (m: NudoConstraint, depth: number): void => {
+      if (depth > 32) {
+        throw new Error(`nudo ${macro}(): key union nesting is too deep`);
+      }
+      if (m.members) {
+        for (const nested of m.members) addMember(nested, depth + 1);
+        return;
+      }
+      const lit = macroPureLiteral(m);
+      if (
+        !lit.ok ||
+        (typeof lit.value !== "string" && typeof lit.value !== "number")
+      ) {
+        throw new Error(
+          `nudo ${macro}(): key union members must be string/number literals`,
+        );
+      }
+      const key = String(lit.value);
+      if (!keys.includes(key)) keys.push(key);
+    };
+    for (const member of plain.members) addMember(member, 0);
+    if (keys.length === 0) {
+      throw new Error(`nudo ${macro}(): key union has no literal members`);
+    }
+    return { kind: "literals", keys };
+  }
+  const lit = macroPureLiteral(plain);
+  if (lit.ok) {
+    if (typeof lit.value !== "string" && typeof lit.value !== "number") {
+      throw new Error(
+        `nudo ${macro}(): key literal must be a string or number, got ${describeValue(lit.value)}`,
+      );
+    }
+    return { kind: "literals", keys: [String(lit.value)] };
+  }
+  if (isBarePrimKey(plain, "string")) return { kind: "prim", prim: "string" };
+  if (isBarePrimKey(plain, "number")) return { kind: "prim", prim: "number" };
+  throw new Error(
+    `nudo ${macro}(): key must be a string/number literal, a finite union of them, or an index key primitive string()/number(), got ${formatConstraintShape(plain)}`,
+  );
+}
+
+/**
+ * indexed(c, key)：返回闭包 shape 中字面量键对应字段约束（多键并集；
+ * 可选字段补 undefined 臂）；key 为索引键 primitive 时返回 index.value。
+ */
+export function indexed(c: ConstraintInput, key: ConstraintInput): ConstraintBuilder {
+  if (arguments.length !== 2) {
+    throw new Error(`nudo indexed(): expected exactly 2 arguments, got ${arguments.length}`);
+  }
+  const src = macroObjectSource(c, "indexed");
+  const spec = macroIndexedKeySpec(key, "indexed");
+  if (spec.kind === "prim") {
+    if (!src.index) {
+      throw new Error(
+        `nudo indexed(): non-literal key ${spec.prim}() requires a matching index signature`,
+      );
+    }
+    if (!isBarePrimKey(src.index.key, spec.prim)) {
+      throw new Error(
+        `nudo indexed(): key ${spec.prim}() does not match the index signature key (${formatConstraintShape(src.index.key)})`,
+      );
+    }
+    if (src.index.value.isOptional) {
+      throw new Error(
+        "nudo indexed(): index signature value cannot be optional",
+      );
+    }
+    return constraintBuilderFromPlain(src.index.value);
+  }
+  const fields = src.fields ?? {};
+  const selected: NudoConstraint[] = [];
+  for (const k of spec.keys) {
+    if (!Object.hasOwn(fields, k)) {
+      throw new Error(
+        `nudo indexed(): missing closed key ${JSON.stringify(k)} in the shape`,
+      );
+    }
+    const field = fields[k]!;
+    selected.push(clearOptionalMarker(field.constraint));
+    if (field.optional === true || field.constraint.isOptional === true) {
+      selected.push(macroLitPlain(undefined));
+    }
+  }
+  return macroUnionResult(selected, "indexed");
+}
+
+/**
+ * mapped(c, mapper)：对闭包 shape 字段逐项映射（支持重命名 / 丢弃 / 改
+ * optional/readonly）；index 签名映射其 value 约束。
+ */
+export function mapped(
+  c: ConstraintInput,
+  mapper: (
+    key: string,
+    field: {
+      readonly constraint: NudoConstraint;
+      readonly optional?: boolean;
+      readonly readonly?: boolean;
+    },
+  ) => {
+    constraint: ConstraintInput;
+    optional?: boolean;
+    readonly?: boolean;
+    key?: string | null;
+  },
+): ConstraintBuilder {
+  if (arguments.length !== 2) {
+    throw new Error(`nudo mapped(): expected exactly 2 arguments, got ${arguments.length}`);
+  }
+  const src = macroObjectSource(c, "mapped");
+  if (typeof mapper !== "function") {
+    throw new Error(
+      `nudo mapped(): mapper must be a function (key, field) => ({ constraint, key? }), got ${describeValue(mapper)}`,
+    );
+  }
+  const fieldsOut: Record<string, NudoField> = Object.create(null);
+  let outCount = 0;
+  for (const [key, field] of Object.entries(src.fields ?? {})) {
+    const fieldOptional = field.optional === true || field.constraint.isOptional === true;
+    const result = mapper(key, {
+      constraint: field.constraint,
+      ...(fieldOptional ? { optional: true } : {}),
+      ...(field.readonly === true ? { readonly: true } : {}),
+    });
+    if (result === null || typeof result !== "object" || Array.isArray(result)) {
+      throw new Error(
+        `nudo mapped(): mapper result for ${JSON.stringify(key)} must be an object ({ constraint, key? })`,
+      );
+    }
+    const res = result as Record<string, unknown>;
+    if (!Object.hasOwn(res, "constraint")) {
+      throw new Error(
+        `nudo mapped(): mapper result for ${JSON.stringify(key)} must have a constraint`,
+      );
+    }
+    const constraint = asNestedConstraint(
+      res.constraint,
+      `mapped() result constraint for ${JSON.stringify(key)}`,
+    );
+    assertNoReadonly(constraint, `mapped() result constraint for ${JSON.stringify(key)}`);
+    assertMacroSafeTree(constraint, "mapped", `result constraint for ${JSON.stringify(key)}`);
+    let optional = fieldOptional || constraint.isOptional === true;
+    if (Object.hasOwn(res, "optional") && res.optional !== undefined) {
+      if (typeof res.optional !== "boolean") {
+        throw new Error(
+          `nudo mapped(): optional for ${JSON.stringify(key)} must be a boolean, got ${describeValue(res.optional)}`,
+        );
+      }
+      optional = res.optional;
+    }
+    let readonly = field.readonly === true;
+    if (Object.hasOwn(res, "readonly") && res.readonly !== undefined) {
+      if (typeof res.readonly !== "boolean") {
+        throw new Error(
+          `nudo mapped(): readonly for ${JSON.stringify(key)} must be a boolean, got ${describeValue(res.readonly)}`,
+        );
+      }
+      readonly = res.readonly;
+    }
+    let outKey = key;
+    if (Object.hasOwn(res, "key") && res.key !== undefined) {
+      if (res.key === null) continue;
+      if (typeof res.key !== "string") {
+        throw new Error(
+          `nudo mapped(): key rename for ${JSON.stringify(key)} must be a string or null, got ${describeValue(res.key)}`,
+        );
+      }
+      outKey = res.key;
+    }
+    if (Object.hasOwn(fieldsOut, outKey)) {
+      throw new Error(
+        `nudo mapped(): duplicate mapped key ${JSON.stringify(outKey)}`,
+      );
+    }
+    fieldsOut[outKey] = {
+      constraint: clearOptionalMarker(constraint),
+      ...(optional ? { optional: true } : {}),
+      ...(readonly ? { readonly: true } : {}),
+    };
+    outCount++;
+  }
+  assertFieldTableIntact("mapped", outCount, fieldsOut);
+
+  let indexOut = src.index;
+  if (src.index) {
+    const label = src.index.key.prim === "number" ? "number" : "string";
+    const result = mapper(label, {
+      constraint: src.index.value,
+    });
+    if (result === null || typeof result !== "object" || Array.isArray(result)) {
+      throw new Error(
+        "nudo mapped(): mapper result for the index signature must be an object ({ constraint })",
+      );
+    }
+    const res = result as Record<string, unknown>;
+    if (!Object.hasOwn(res, "constraint")) {
+      throw new Error(
+        "nudo mapped(): mapper result for the index signature must have a constraint",
+      );
+    }
+    if (Object.hasOwn(res, "key") && res.key === null) {
+      indexOut = undefined;
+    } else {
+      if (Object.hasOwn(res, "key") && res.key !== undefined && typeof res.key !== "string") {
+        throw new Error(
+          `nudo mapped(): index signature key must be null or a string, got ${describeValue(res.key)}`,
+        );
+      }
+      if (Object.hasOwn(res, "optional") && res.optional !== undefined) {
+        if (typeof res.optional !== "boolean") {
+          throw new Error(
+            `nudo mapped(): optional for the index signature must be a boolean, got ${describeValue(res.optional)}`,
+          );
+        }
+        if (res.optional) {
+          throw new Error(
+            "nudo mapped(): index signature mapped value cannot be optional",
+          );
+        }
+      }
+      if (Object.hasOwn(res, "readonly") && res.readonly !== undefined) {
+        if (typeof res.readonly !== "boolean") {
+          throw new Error(
+            `nudo mapped(): readonly for the index signature must be a boolean, got ${describeValue(res.readonly)}`,
+          );
+        }
+        if (res.readonly) {
+          throw new Error(
+            "nudo mapped(): readonly index signatures are not supported",
+          );
+        }
+      }
+      const value = asNestedConstraint(
+        res.constraint,
+        "mapped() result constraint for the index signature",
+      );
+      assertNoReadonly(value, "mapped() result constraint for the index signature");
+      assertMacroSafeTree(value, "mapped", "result constraint for the index signature");
+      if (value.isOptional) {
+        throw new Error(
+          "nudo mapped(): index signature mapped value cannot be optional",
+        );
+      }
+      indexOut = { key: src.index.key, value };
+    }
+  }
+  const asShape = src.fields !== undefined || outCount > 0 || !indexOut;
+  return makeBuilder(undefined, [], {
+    ...(asShape ? { fields: fieldsOut } : {}),
+    ...(indexOut ? { index: indexOut } : {}),
+    ...(src.isOptional ? { optional: true } : {}),
+  });
+}
+
+/**
+ * template(parts, opts?)：有限字符串字面量模板展开（笛卡尔积去重）。
+ * 每段必须是字符串/数字/布尔/bigint 字面量或它们的有限 union；上限 256。
+ */
+export function template(
+  parts: unknown,
+  opts?: { max?: number; [key: string]: unknown },
+): ConstraintBuilder {
+  if (arguments.length < 1 || arguments.length > 2) {
+    throw new Error(`nudo template(): expected 1 or 2 arguments, got ${arguments.length}`);
+  }
+  if (!Array.isArray(parts) || parts.length === 0) {
+    throw new Error(
+      `nudo template(): parts must be a non-empty array of literals / finite literal unions, got ${describeValue(parts)}`,
+    );
+  }
+  let cap = TEMPLATE_EXPANSION_CAP;
+  if (opts !== undefined) {
+    if (typeof opts !== "object" || opts === null || Array.isArray(opts)) {
+      throw new Error(
+        `nudo template(): opts must be an object { max? }, got ${describeValue(opts)}`,
+      );
+    }
+    for (const key of Object.keys(opts)) {
+      if (key !== "max") {
+        throw new Error(
+          `nudo template(): unsupported option ${JSON.stringify(key)} (expected max)`,
+        );
+      }
+    }
+    if (opts.max !== undefined) {
+      if (
+        typeof opts.max !== "number" ||
+        !Number.isInteger(opts.max) ||
+        opts.max < 1 ||
+        opts.max > TEMPLATE_EXPANSION_CAP
+      ) {
+        throw new Error(
+          `nudo template(): max must be an integer between 1 and TEMPLATE_EXPANSION_CAP (${TEMPLATE_EXPANSION_CAP})`,
+        );
+      }
+      cap = opts.max;
+    }
+  }
+  const partValues = (raw: unknown, index: number): string[] => {
+    const values = new Set<string>();
+    const add = (v: unknown): void => {
+      if (v === null || v === undefined) {
+        throw new Error(
+          `nudo template(): part ${index} contains a non-literal value (${String(v)}) — null/undefined are not supported`,
+        );
+      }
+      if (
+        typeof v === "string" ||
+        typeof v === "number" ||
+        typeof v === "boolean" ||
+        typeof v === "bigint"
+      ) {
+        values.add(String(v));
+        return;
+      }
+      throw new Error(
+        `nudo template(): part ${index} is not a finite literal set — use string/number/boolean/bigint literals or union(lit(…), …)`,
+      );
+    };
+    if (isConstraint(raw)) {
+      const plain = macroConstraintValue(raw, "template", `part ${index}`);
+      const walk = (c: NudoConstraint, depth: number): void => {
+        if (depth > 32) {
+          throw new Error(`nudo template(): union nesting is too deep in part ${index}`);
+        }
+        if (c.members) {
+          for (const m of c.members) walk(m, depth + 1);
+          return;
+        }
+        const lit = macroPureLiteral(c);
+        if (!lit.ok) {
+          throw new Error(
+            `nudo template(): part ${index} is not a finite literal set — use string/number/boolean/bigint literals or union(lit(…), …)`,
+          );
+        }
+        add(lit.value);
+      };
+      walk(plain, 0);
+    } else {
+      add(raw);
+    }
+    if (values.size === 0) {
+      throw new Error(`nudo template(): part ${index} has no literal values`);
+    }
+    return [...values];
+  };
+  let acc = new Set<string>([""]);
+  for (let i = 0; i < parts.length; i++) {
+    const alts = partValues(parts[i], i);
+    const next = new Set<string>();
+    for (const prefix of acc) {
+      for (const alt of alts) {
+        next.add(prefix + alt);
+        if (next.size > cap) {
+          throw new Error(
+            `nudo template(): expansion exceeds TEMPLATE_EXPANSION_CAP (${cap})`,
+          );
+        }
+      }
+    }
+    acc = next;
+  }
+  if (acc.size === 0) {
+    throw new Error("nudo template(): expansion produced no literals");
+  }
+  return macroUnionResult(
+    [...acc].map((s) => macroLitPlain(s)),
+    "template",
+  );
+}
+
+function absPrimitiveGroup(a: Abs): string {
+  if (a.term?.op === "lit") {
+    const v = a.term.value;
+    if (v === null) return "null";
+    if (v === undefined) return "undefined";
+    const t = typeof v;
+    if (t === "number" || t === "string" || t === "boolean" || t === "bigint" || t === "symbol") {
+      return t;
+    }
+  }
+  const s = a.shape;
+  if (s.k === "prim") return s.type;
+  if (s.k === "any" || s.k === "unknown" || s.k === "never") return "unknown";
+  return "object";
+}
+
+/** 保守 disjoint 判定：只在可证不相交时返回 true（partial overlap → false）。 */
+function disjointAbs(a: Abs, b: Abs, depth: number = 0): boolean {
+  if (depth > 16) return false;
+  if (a.shape.k === "never" || b.shape.k === "never") return true;
+  if (a.shape.k === "sum") {
+    return a.shape.members.every((m) => disjointAbs(m, b, depth + 1));
+  }
+  if (b.shape.k === "sum") {
+    return b.shape.members.every((m) => disjointAbs(a, m, depth + 1));
+  }
+  if (
+    a.shape.k === "any" ||
+    a.shape.k === "unknown" ||
+    b.shape.k === "any" ||
+    b.shape.k === "unknown"
+  ) {
+    return false;
+  }
+  const ga = absPrimitiveGroup(a);
+  const gb = absPrimitiveGroup(b);
+  if (ga === "unknown" || gb === "unknown") return false;
+  if (a.term?.op === "lit" && b.term?.op === "lit") {
+    return !termEquals(a.term, b.term);
+  }
+  const aObj = ga === "object";
+  const bObj = gb === "object";
+  if (aObj !== bObj) return true;
+  if (!aObj) return ga !== gb;
+  if (a.shape.k === "obj" && b.shape.k === "obj") {
+    for (const [k, sa] of Object.entries(a.shape.slots)) {
+      const sb = b.shape.slots[k];
+      if (!sb) continue;
+      if (!sa.optional && !sb.optional && disjointAbs(sa.value, sb.value, depth + 1)) {
+        return true;
+      }
+    }
+    return false;
+  }
+  if (a.shape.k === "eff" && b.shape.k === "eff") {
+    return a.shape.eff !== b.shape.eff;
+  }
+  return false;
+}
+
+function whenLiteralAbs(v: LiteralValue): Abs | undefined {
+  if (v === null || v === undefined) {
+    return abs({ k: "unknown" }, termLit(v), undefined, "path");
+  }
+  const prim =
+    typeof v === "number" ? "number"
+    : typeof v === "string" ? "string"
+    : typeof v === "boolean" ? "boolean"
+    : typeof v === "bigint" ? "bigint"
+    : undefined;
+  return prim ? abs({ k: "prim", type: prim }, termLit(v), undefined, "path") : undefined;
+}
+
+function literalPredicateValue(a: Abs): LiteralValue | undefined {
+  if (!a.term) return undefined;
+  const leaves = a.pred?.op === "and" ? a.pred.args : a.pred ? [a.pred] : [];
+  if (leaves.length !== 1) return undefined;
+  const p = leaves[0]!;
+  if (p.op !== "eq") return undefined;
+  if (p.a.op === "lit" && termEquals(p.b, a.term)) return p.a.value;
+  if (p.b.op === "lit" && termEquals(p.a, a.term)) return p.b.value;
+  return undefined;
+}
+
+function normalizeConditionLiteralAbs(a: Abs, depth: number = 0): Abs {
+  if (depth > 32) return a;
+  const s = a.shape;
+  let nextShape = s;
+  if (s.k === "obj") {
+    const slots: typeof s.slots = Object.create(null);
+    for (const [k, slot] of Object.entries(s.slots)) {
+      slots[k] = { ...slot, value: normalizeConditionLiteralAbs(slot.value, depth + 1) };
+    }
+    nextShape = {
+      ...s,
+      slots,
+      ...(s.index
+        ? {
+            index: {
+              ...s.index,
+              key: normalizeConditionLiteralAbs(s.index.key, depth + 1),
+              value: normalizeConditionLiteralAbs(s.index.value, depth + 1),
+            },
+          }
+        : {}),
+    };
+  } else if (s.k === "arr") {
+    nextShape = { ...s, element: normalizeConditionLiteralAbs(s.element, depth + 1) };
+  } else if (s.k === "tuple") {
+    nextShape = {
+      ...s,
+      elements: s.elements.map((e) => normalizeConditionLiteralAbs(e, depth + 1)),
+      ...(s.rest ? { rest: normalizeConditionLiteralAbs(s.rest, depth + 1) } : {}),
+    };
+  } else if (s.k === "sum") {
+    nextShape = {
+      ...s,
+      members: s.members.map((m) => normalizeConditionLiteralAbs(m, depth + 1)),
+    };
+  } else if (s.k === "brand") {
+    nextShape = { ...s, shape: normalizeConditionLiteralAbs(s.shape, depth + 1) };
+  } else if (s.k === "eff") {
+    nextShape = { ...s, inner: normalizeConditionLiteralAbs(s.inner, depth + 1) };
+  }
+  const base = nextShape === s && a.pred === undefined ? a : abs(nextShape, a.term, a.pred, a.conf);
+  const lit = literalPredicateValue(base);
+  if (lit !== undefined) {
+    const literalAbs = whenLiteralAbs(lit);
+    if (literalAbs) return literalAbs;
+  }
+  return base;
+}
+
+function whenConditionAbs(c: NudoConstraint, name: string): Abs {
+  const lit = macroPureLiteral(c);
+  if (lit.ok) {
+    const literalAbs = whenLiteralAbs(lit.value);
+    if (literalAbs) return literalAbs;
+  }
+  return normalizeConditionLiteralAbs(
+    stripRedundantPrimTypePred(constraintToEntryAbs(c, name)),
+  );
+}
+
+function conditionDomainUndecidable(a: Abs, depth: number = 0): boolean {
+  if (depth > 16) return true;
+  const s = a.shape;
+  if (s.k === "any") return true;
+  if (s.k === "unknown") return !(a.term?.op === "lit");
+  if (s.k === "sum") return s.members.some((m) => conditionDomainUndecidable(m, depth + 1));
+  if (s.k === "obj") {
+    return Object.values(s.slots).some((slot) =>
+      conditionDomainUndecidable(slot.value, depth + 1),
+    );
+  }
+  if (s.k === "arr") return conditionDomainUndecidable(s.element, depth + 1);
+  if (s.k === "tuple") {
+    return (
+      s.elements.some((el) => conditionDomainUndecidable(el, depth + 1)) ||
+      (s.rest !== undefined && conditionDomainUndecidable(s.rest, depth + 1))
+    );
+  }
+  if (s.k === "brand") return conditionDomainUndecidable(s.shape, depth + 1);
+  if (s.k === "eff") return conditionDomainUndecidable(s.inner, depth + 1);
+  return false;
+}
+
+function whenTargetConstraints(c: NudoConstraint): NudoConstraint[] {
+  if (c.members && c.members.length > 0) {
+    const out: NudoConstraint[] = [];
+    for (const m of c.members) out.push(...whenTargetConstraints(m));
+    return out;
+  }
+  return [c];
+}
+
+/**
+ * when(target, test, yes, no)：有限可判定条件分支展开。
+ * 目标可分布 union；每成员要么 ≤ test（取 yes），要么可证 disjoint（取 no），
+ * 否则显式 "conditional not statically decidable" fail-closed。
+ */
+export function when(
+  target: ConstraintInput,
+  test: ConstraintInput,
+  yes: ConstraintInput,
+  no: ConstraintInput,
+): ConstraintBuilder {
+  if (arguments.length !== 4) {
+    throw new Error(`nudo when(): expected exactly 4 arguments, got ${arguments.length}`);
+  }
+  const targetC = macroConstraintValue(target, "when", "target", true);
+  const testC = macroConstraintValue(test, "when", "test", true);
+  const yesC = macroConstraintValue(yes, "when", "yes branch", true);
+  const noC = macroConstraintValue(no, "when", "no branch", true);
+  if (targetC.relational || testC.relational) {
+    throw new Error(
+      "nudo when(): conditional not statically decidable — rel(...) cannot be a target or test",
+    );
+  }
+  const targetBranches = whenTargetConstraints(targetC);
+  if (targetBranches.length === 0) {
+    throw new Error("nudo when(): empty branch set");
+  }
+  const testAbs = whenConditionAbs(testC, "when:test");
+  if (conditionDomainUndecidable(testAbs)) {
+    throw new Error(
+      "nudo when(): conditional not statically decidable — test domain is any/unknown or otherwise undecidable",
+    );
+  }
+  const selected: NudoConstraint[] = [];
+  for (const branch of targetBranches) {
+    if (branch.relational) {
+      throw new Error(
+        "nudo when(): conditional not statically decidable — rel(...) cannot be a target",
+      );
+    }
+    const targetAbs = whenConditionAbs(branch, "when:target");
+    if (conditionDomainUndecidable(targetAbs)) {
+      throw new Error(
+        "nudo when(): conditional not statically decidable — target domain is any/unknown or otherwise undecidable",
+      );
+    }
+    if (disjointAbs(targetAbs, testAbs)) {
+      selected.push(noC);
+    } else if (leqAbs(targetAbs, testAbs).ok) {
+      selected.push(yesC);
+    } else {
+      throw new Error(
+        "nudo when(): conditional not statically decidable — target partially overlaps or is undecidable against test",
+      );
+    }
+  }
+  return macroUnionResult(selected, "when");
+}
+
 /**
  * 约束构建器表面名表（单一真源）：case 实参文法、mock 类型表达式识别与
  * 侧车注入共用的名字 → 实现映射。键名是 *.nudo.js / 指令里的用户写法
@@ -1903,6 +2762,12 @@ export const CONSTRAINT_BUILDERS: Record<string, unknown> = {
   partial,
   pick,
   omit,
+  // P1.2.3 structural macros (expand to ordinary constraints; no new IR)
+  keySet,
+  indexed,
+  mapped,
+  template,
+  when,
   // ABS-01：契约内 binder / ref / 关系式
   bind,
   ref,
@@ -2041,10 +2906,361 @@ export function binderTerm(name: string): Term {
   return termVar(`bind:${name}`);
 }
 
+/** 浅去可选标记（结构比较 / 投影辅助；不修改原约束）。 */
+function clearOptionalMarker(c: NudoConstraint): NudoConstraint {
+  if (c.isOptional !== true) return c;
+  const { isOptional: _o, ...rest } = c;
+  return rest as NudoConstraint;
+}
+
+/** 给约束补上 undefined 臂（用于可选字段投影 / ref.at 可选槽）。 */
+function constraintWithUndefined(c: NudoConstraint): NudoConstraint {
+  const base = clearOptionalMarker(c);
+  return toPlainConstraint(union(base, litC(undefined)));
+}
+
+/**
+ * 约束数据结构等价（用于重复 bind 兼容判断与宏结果去重）。
+ * `lazy` 只按 thunk 身份比较；builder 方法位不参与。
+ */
+function sameNudoConstraint(
+  a: NudoConstraint,
+  b: NudoConstraint,
+  seen: Map<NudoConstraint, NudoConstraint> = new Map(),
+): boolean {
+  if (a === b) return true;
+  if (seen.get(a) === b) return true;
+  if (a.__nudoConstraint !== true || b.__nudoConstraint !== true) return false;
+  seen.set(a, b);
+  if (a.lazy !== undefined || b.lazy !== undefined) return a.lazy === b.lazy;
+  if ((a.prim ?? null) !== (b.prim ?? null)) return false;
+  if (a.preds.length !== b.preds.length) return false;
+  for (let i = 0; i < a.preds.length; i++) {
+    if (!predEquals(a.preds[i]!, b.preds[i]!)) return false;
+  }
+  if ((a.isOptional === true) !== (b.isOptional === true)) return false;
+  if (isIntFlag(a) !== isIntFlag(b)) return false;
+  if (isReadonlyFlag(a) !== isReadonlyFlag(b)) return false;
+  if ((a.binder ?? null) !== (b.binder ?? null)) return false;
+  if ((a.ref === undefined) !== (b.ref === undefined)) return false;
+  if (a.ref && b.ref) {
+    if (a.ref.name !== b.ref.name) return false;
+    const ap = a.ref.path ?? [];
+    const bp = b.ref.path ?? [];
+    if (ap.length !== bp.length || ap.some((seg, i) => seg !== bp[i])) return false;
+  }
+  if ((a.relational === undefined) !== (b.relational === undefined)) return false;
+  if (a.relational && b.relational) {
+    if (a.relational.rel !== b.relational.rel) return false;
+    if (!termEquals(a.relational.term, b.relational.term)) return false;
+  }
+  const af = a.fields;
+  const bf = b.fields;
+  if ((af === undefined) !== (bf === undefined)) return false;
+  if (af && bf) {
+    const ak = Object.keys(af).sort();
+    const bk = Object.keys(bf).sort();
+    if (ak.length !== bk.length || ak.some((k, i) => k !== bk[i])) return false;
+    for (const k of ak) {
+      const fa = af[k]!;
+      const fb = bf[k]!;
+      if ((fa.optional === true) !== (fb.optional === true)) return false;
+      if ((fa.readonly === true) !== (fb.readonly === true)) return false;
+      if (!sameNudoConstraint(fa.constraint, fb.constraint, seen)) return false;
+    }
+  }
+  if ((a.index === undefined) !== (b.index === undefined)) return false;
+  if (a.index && b.index) {
+    if (!sameNudoConstraint(a.index.key, b.index.key, seen)) return false;
+    if (!sameNudoConstraint(a.index.value, b.index.value, seen)) return false;
+  }
+  if ((a.element === undefined) !== (b.element === undefined)) return false;
+  if (a.element && b.element && !sameNudoConstraint(a.element, b.element, seen)) return false;
+  if ((a.members === undefined) !== (b.members === undefined)) return false;
+  if (a.members && b.members) {
+    if (a.members.length !== b.members.length) return false;
+    for (let i = 0; i < a.members.length; i++) {
+      if (!sameNudoConstraint(a.members[i]!, b.members[i]!, seen)) return false;
+    }
+  }
+  if ((a.tuple === undefined) !== (b.tuple === undefined)) return false;
+  if (a.tuple && b.tuple) {
+    if (a.tuple.elements.length !== b.tuple.elements.length) return false;
+    for (let i = 0; i < a.tuple.elements.length; i++) {
+      if (!sameNudoConstraint(a.tuple.elements[i]!, b.tuple.elements[i]!, seen)) return false;
+    }
+    if ((a.tuple.rest === undefined) !== (b.tuple.rest === undefined)) return false;
+    if (a.tuple.rest && b.tuple.rest && !sameNudoConstraint(a.tuple.rest, b.tuple.rest, seen)) {
+      return false;
+    }
+    const ah = a.tuple.holes ?? [];
+    const bh = b.tuple.holes ?? [];
+    if (ah.length !== bh.length || ah.some((h, i) => h !== bh[i])) return false;
+  }
+  if ((a.brand === undefined) !== (b.brand === undefined)) return false;
+  if (a.brand && b.brand) {
+    if (a.brand.name !== b.brand.name) return false;
+    if (!sameNudoConstraint(a.brand.shape, b.brand.shape, seen)) return false;
+  }
+  if ((a.eff === undefined) !== (b.eff === undefined)) return false;
+  if (a.eff && b.eff) {
+    if (a.eff.kind !== b.eff.kind) return false;
+    if (!sameNudoConstraint(a.eff.inner, b.eff.inner, seen)) return false;
+  }
+  if ((a.fn === undefined) !== (b.fn === undefined)) return false;
+  if (a.fn && b.fn && !sameFnConstraint(a.fn, b.fn, seen)) return false;
+  return true;
+}
+
+function sameFnConstraint(
+  a: NonNullable<NudoConstraint["fn"]>,
+  b: NonNullable<NudoConstraint["fn"]>,
+  seen: Map<NudoConstraint, NudoConstraint>,
+): boolean {
+  if (a.escape !== b.escape) return false;
+  const ak = Object.keys(a.params);
+  const bk = Object.keys(b.params);
+  if (ak.length !== bk.length || ak.some((k, i) => k !== bk[i])) return false;
+  for (const k of ak) {
+    if (!sameNudoConstraint(a.params[k]!, b.params[k]!, seen)) return false;
+  }
+  if ((a.returns === undefined) !== (b.returns === undefined)) return false;
+  if (a.returns && b.returns && !sameNudoConstraint(a.returns, b.returns, seen)) return false;
+  if ((a.throws === undefined) !== (b.throws === undefined)) return false;
+  if (a.throws && b.throws && !sameNudoConstraint(a.throws, b.throws, seen)) return false;
+  const ao = a.overloads ?? [];
+  const bo = b.overloads ?? [];
+  if (ao.length !== bo.length) return false;
+  for (let i = 0; i < ao.length; i++) {
+    if (!sameFnConstraint(ao[i]!, bo[i]!, seen)) return false;
+  }
+  return true;
+}
+
+/** 路径投影后的项：get(get(bind:a, "x"), "y") */
+function termAtPath(base: Term, path: readonly string[]): Term {
+  let out = base;
+  for (const seg of path) out = getTerm(out, seg);
+  return out;
+}
+
+type ResolvedRefTarget = {
+  rootName: string;
+  path: string[];
+  constraint: NudoConstraint;
+  optional: boolean;
+};
+
+/**
+ * 解析 ref（可带 `.at()` 路径链）：沿 binder 定义链找到最终约束，并按路径
+ * 投影字段；未绑定 / 环 / 缺字段全部显式 throw（fail-closed）。
+ */
+function resolveRefTarget(
+  c: NudoConstraint,
+  binders: BinderTable,
+  depth: number = 8,
+  seen: Set<string> = new Set(),
+): ResolvedRefTarget {
+  const ref = c.ref;
+  if (!ref) {
+    throw new Error("nudo ref(): resolveRefTarget requires a ref constraint");
+  }
+  if (depth <= 0) {
+    throw new Error(
+      `nudo ref(${JSON.stringify(ref.name)}): ref chain too deep (cycle in binder definitions?)`,
+    );
+  }
+  if (seen.has(ref.name)) {
+    throw new Error(
+      `nudo ref(${JSON.stringify(ref.name)}): ref chain too deep (cycle in binder definitions?)`,
+    );
+  }
+  const boundRaw = binders.get(ref.name);
+  if (!boundRaw) {
+    throw new Error(
+      `nudo ref(${JSON.stringify(ref.name)}): no bind(...) with this name in the same constraint tree`,
+    );
+  }
+  seen.add(ref.name);
+  const bound = stripBinder(boundRaw);
+  let base: ResolvedRefTarget;
+  if (bound.ref) {
+    base = resolveRefTarget(bound, binders, depth - 1, seen);
+  } else {
+    base = {
+      rootName: ref.name,
+      path: [],
+      constraint: bound,
+      optional: false,
+    };
+  }
+  let constraint = base.constraint;
+  const path = [...base.path];
+  let optional = base.optional;
+  for (const seg of ref.path ?? []) {
+    if (!constraint.fields || !Object.hasOwn(constraint.fields, seg)) {
+      throw new Error(
+        `nudo ref(${JSON.stringify(ref.name)}).at(${JSON.stringify(seg)}): the binder constraint has no field '${seg}'`,
+      );
+    }
+    const field = constraint.fields[seg]!;
+    if (field.optional === true || field.constraint.isOptional === true) {
+      optional = true;
+    }
+    constraint = stripBinder(field.constraint);
+    path.push(seg);
+  }
+  seen.delete(ref.name);
+  return { rootName: base.rootName, path, constraint, optional };
+}
+
+/** 递归收集约束子树中声明的 binder 名（union 分支覆盖检查用）。 */
+function declaredBinderNames(
+  c: NudoConstraint,
+  seen: Set<object> = new Set(),
+): Set<string> {
+  const out = new Set<string>();
+  const walk = (x: NudoConstraint): void => {
+    if (x.lazy) {
+      if (seen.has(x.lazy)) return;
+      seen.add(x.lazy);
+      walk(derefConstraint(x));
+      return;
+    }
+    if (x.binder !== undefined) out.add(x.binder);
+    for (const f of Object.values(x.fields ?? {})) walk(f.constraint);
+    if (x.index) {
+      walk(x.index.key);
+      walk(x.index.value);
+    }
+    if (x.element) walk(x.element);
+    if (x.tuple) {
+      for (const el of x.tuple.elements) walk(el);
+      if (x.tuple.rest) walk(x.tuple.rest);
+    }
+    if (x.brand) walk(x.brand.shape);
+    if (x.eff) walk(x.eff.inner);
+    for (const m of x.members ?? []) walk(m);
+    if (x.fn) {
+      for (const p of Object.values(x.fn.params)) walk(p);
+      if (x.fn.returns) walk(x.fn.returns);
+      if (x.fn.throws) walk(x.fn.throws);
+      for (const arm of x.fn.overloads ?? []) {
+        for (const p of Object.values(arm.params)) walk(p);
+        if (arm.returns) walk(arm.returns);
+        if (arm.throws) walk(arm.throws);
+      }
+    }
+  };
+  walk(c);
+  return out;
+}
+
+/**
+ * 约束树 binder 完整性分析（加载期诊断用）：
+ * - 重复 bind 同名但结构不同 → 显式冲突；
+ * - union 分支部分声明 binder → 显式分支歧义；
+ * - 未绑定 ref / 缺字段 ref / 环 → 收集为 unbound / issues。
+ */
+export function analyzeConstraintBinders(
+  c: NudoConstraint,
+  extra?: BinderTable,
+): { binders: Map<string, NudoConstraint>; unbound: string[]; issues: string[] } {
+  const decls: Array<{ name: string; constraint: NudoConstraint }> = [];
+  const refNodes: NudoConstraint[] = [];
+  const issues: string[] = [];
+  const issueSet = new Set<string>();
+  const seenLazy = new Set<object>();
+  const addIssue = (msg: string): void => {
+    if (!issueSet.has(msg)) {
+      issueSet.add(msg);
+      issues.push(msg);
+    }
+  };
+  const walk = (x: NudoConstraint): void => {
+    if (x.lazy) {
+      if (seenLazy.has(x.lazy)) return;
+      seenLazy.add(x.lazy);
+      walk(derefConstraint(x));
+      return;
+    }
+    if (x.binder !== undefined) {
+      decls.push({ name: x.binder, constraint: stripBinder(x) });
+    }
+    if (x.ref) refNodes.push(x);
+    if (x.members && x.members.length > 0) {
+      const branchNames = x.members.map((m) => declaredBinderNames(m));
+      const allNames = new Set<string>();
+      for (const names of branchNames) for (const n of names) allNames.add(n);
+      for (const name of allNames) {
+        if (branchNames.some((names) => !names.has(name))) {
+          addIssue(
+            `ambiguous binder ${JSON.stringify(name)}: union branches must all declare the same bind() name`,
+          );
+        }
+      }
+    }
+    for (const f of Object.values(x.fields ?? {})) walk(f.constraint);
+    if (x.index) {
+      walk(x.index.key);
+      walk(x.index.value);
+    }
+    if (x.element) walk(x.element);
+    if (x.tuple) {
+      for (const el of x.tuple.elements) walk(el);
+      if (x.tuple.rest) walk(x.tuple.rest);
+    }
+    if (x.brand) walk(x.brand.shape);
+    if (x.eff) walk(x.eff.inner);
+    for (const m of x.members ?? []) walk(m);
+    if (x.fn) {
+      for (const p of Object.values(x.fn.params)) walk(p);
+      if (x.fn.returns) walk(x.fn.returns);
+      if (x.fn.throws) walk(x.fn.throws);
+      for (const arm of x.fn.overloads ?? []) {
+        for (const p of Object.values(arm.params)) walk(p);
+        if (arm.returns) walk(arm.returns);
+        if (arm.throws) walk(arm.throws);
+      }
+    }
+  };
+  walk(c);
+  const binders = new Map<string, NudoConstraint>();
+  const own = new Map<string, NudoConstraint>();
+  if (extra) {
+    for (const [name, constraint] of extra) binders.set(name, constraint);
+  }
+  for (const { name, constraint } of decls) {
+    const prev = binders.get(name);
+    if (!prev) {
+      binders.set(name, constraint);
+      own.set(name, constraint);
+    } else if (!sameNudoConstraint(prev, constraint)) {
+      addIssue(
+        `ambiguous binder ${JSON.stringify(name)}: duplicate bind() declarations have different constraints`,
+      );
+    }
+  }
+  const unbound: string[] = [];
+  for (const refNode of refNodes) {
+    const ref = refNode.ref!;
+    if (!binders.has(ref.name)) {
+      if (!unbound.includes(ref.name)) unbound.push(ref.name);
+      continue;
+    }
+    try {
+      resolveRefTarget(refNode, binders);
+    } catch (e) {
+      addIssue(e instanceof Error ? e.message : String(e));
+    }
+  }
+  return { binders: own, unbound, issues };
+}
+
 /**
  * 收集一条约束树里的全部 binder（含 fn 参数 / 返回 / throws、lazy 展开、
- * union / shape / array 嵌套）。同名保留首个绑定（「同名二次 bind 追加
- * leq 义务」的保守实现：首个域为准，其余槽位的义务仍各自执法）。
+ * union / shape / array 嵌套）。重复同名同构允许；不同构显式 throw
+ * （ambiguous binder fail-closed，不再 first-wins 静默吞并）。
  */
 export function collectBinders(
   c: NudoConstraint,
@@ -2056,7 +3272,16 @@ export function collectBinders(
     seen.add(c.lazy);
     return collectBinders(derefConstraint(c), out, seen);
   }
-  if (c.binder !== undefined && !out.has(c.binder)) out.set(c.binder, stripBinder(c));
+  if (c.binder !== undefined) {
+    const normalized = stripBinder(c);
+    const prev = out.get(c.binder);
+    if (prev === undefined) out.set(c.binder, normalized);
+    else if (!sameNudoConstraint(prev, normalized)) {
+      throw new Error(
+        `nudo bind(): ambiguous binder ${JSON.stringify(c.binder)} — duplicate bind() declarations have different constraints`,
+      );
+    }
+  }
   for (const f of Object.values(c.fields ?? {})) collectBinders(f.constraint, out, seen);
   if (c.index) {
     collectBinders(c.index.key, out, seen);
@@ -2148,30 +3373,13 @@ export function resolveRefChain(
   binders?: BinderTable,
   depth: number = 8,
 ): NudoConstraint {
-  let cur = c;
-  let d = depth;
-  while (cur.ref) {
-    if (d-- <= 0)
-      throw new Error(
-        `nudo ref(${JSON.stringify(cur.ref.name)}): ref chain too deep (cycle in binder definitions?)`,
-      );
-    const bound = binders?.get(cur.ref.name) ?? collectBinders(c).get(cur.ref.name);
-    if (!bound)
-      throw new Error(
-        `nudo ref(${JSON.stringify(cur.ref.name)}): no bind(...) with this name in the same constraint tree`,
-      );
-    let resolved = stripBinder(bound);
-    for (const seg of cur.ref.path ?? []) {
-      const field = resolved.fields?.[seg];
-      if (!field)
-        throw new Error(
-          `nudo ref(${JSON.stringify(cur.ref.name)}).at(${JSON.stringify(seg)}): the binder constraint has no field '${seg}'`,
-        );
-      resolved = stripBinder(field.constraint);
-    }
-    cur = resolved;
-  }
-  return cur;
+  if (!c.ref) return c;
+  const own = collectBinders(c);
+  const table = mergeBinderTables(own, binders);
+  const resolved = resolveRefTarget(c, table, depth);
+  return resolved.optional
+    ? constraintWithUndefined(resolved.constraint)
+    : resolved.constraint;
 }
 
 /** 去掉 binder 标记（义务语义不变，只剥别名包装） */
@@ -2179,26 +3387,6 @@ function stripBinder(c: NudoConstraint): NudoConstraint {
   if (c.binder === undefined) return c;
   const { binder: _drop, ...rest } = c;
   return rest as NudoConstraint;
-}
-
-/** ref 的路径投影：ref("a").at("id") → get(bindTerm(a), "id") */
-function projectRefTerm(t: Term, c: NudoConstraint): Term {
-  let out = t;
-  for (const seg of c.ref?.path ?? []) out = getTerm(out, seg);
-  return out;
-}
-
-function resolveRef(
-  c: NudoConstraint,
-  table: BinderTable,
-): NudoConstraint | undefined {
-  if (!c.ref) return undefined;
-  const bound = table.get(c.ref.name);
-  if (!bound)
-    throw new Error(
-      `nudo ref(${JSON.stringify(c.ref.name)}): no bind(...) with this name in the same constraint tree`,
-    );
-  return bound;
 }
 
 /**
@@ -2226,13 +3414,17 @@ function instantiateConstraintScoped(
   depth: number,
   binders: BinderTable,
 ): Pred {
-  // ABS-01：ref 先解析（复用同树 bind 的域，锚在 ref 自己的项上）
-  const refBound = resolveRef(c0, binders);
-  const c = refBound !== undefined ? refBound : stripBinder(c0);
-  const target = refBound !== undefined ? projectRefTerm(t, c0) : t;
-  if (refBound !== undefined) {
-    return instantiateConstraintScoped(c, target, depth, binders);
+  // ABS-01：ref 解析为绑定域（含 .at 投影）后实例化在当前值项上
+  if (c0.ref) {
+    const resolved = resolveRefTarget(c0, binders);
+    const selected =
+      resolved.optional || c0.isOptional
+        ? constraintWithUndefined(resolved.constraint)
+        : resolved.constraint;
+    return instantiateConstraintScoped(selected, t, depth, binders);
   }
+  const c = stripBinder(c0);
+  const target = t;
   // lazy（issue #120）：预算内解一层递归；预算耗尽 → 恒真（宽松——
   // optional 字段本就不进硬 pred，必填 lazy 字段截断处不误报）
   if (c.lazy) {
@@ -2340,13 +3532,17 @@ function instantiateOnTermScoped(
   depth: number,
   binders: BinderTable,
 ): Pred {
-  // ABS-01：ref 先解析（复用同树 bind 的域，锚在 ref 自己的项上）
-  const refBound = resolveRef(c0, binders);
-  const c = refBound !== undefined ? refBound : stripBinder(c0);
-  const target = refBound !== undefined ? projectRefTerm(t, c0) : t;
-  if (refBound !== undefined) {
-    return instantiateOnTermScoped(c, target, depth, binders);
+  // ABS-01：ref 解析为绑定域（含 .at 投影）后实例化在当前值项上
+  if (c0.ref) {
+    const resolved = resolveRefTarget(c0, binders);
+    const selected =
+      resolved.optional || c0.isOptional
+        ? constraintWithUndefined(resolved.constraint)
+        : resolved.constraint;
+    return instantiateOnTermScoped(selected, t, depth, binders);
   }
+  const c = stripBinder(c0);
+  const target = t;
   // lazy（issue #120）：预算内解一层；预算耗尽 → 恒真
   if (c.lazy) {
     if (depth <= 0) return pTrue;
@@ -2491,10 +3687,13 @@ function constraintToEntryAbsOn(
   // ABS-01：ref 复用同树 bind 的域，锚在 binder 的稳定项上（跨槽归一：
   // 形参位 / 返回位的同一 binder 共享同一 term ⇒ dts 泛型投影可统一）
   if (c0.ref) {
-    const bound = resolveRef(c0, binders)!;
-    if (depth <= 0) return abs({ k: "any" }, binderTerm(c0.ref.name), undefined, "path");
-    const bt = projectRefTerm(binderTerm(c0.ref.name), c0);
-    const inner = constraintToEntryAbsOn(bound, bt, depth - 1, binders);
+    const resolved = resolveRefTarget(c0, binders);
+    const bt = termAtPath(binderTerm(resolved.rootName), resolved.path);
+    if (depth <= 0) return abs({ k: "any" }, bt, undefined, "path");
+    const selected = resolved.optional
+      ? constraintWithUndefined(resolved.constraint)
+      : resolved.constraint;
+    const inner = constraintToEntryAbsOn(selected, bt, depth - 1, binders);
     return c0.isOptional ? joinAbs(inner, undefinedArmAbs(t)) : inner;
   }
   const c = stripBinder(c0);
@@ -2729,10 +3928,13 @@ function constraintOnTermAbs(
   }
   // ABS-01：ref 复用同树 bind 的域（锚在 binder 稳定项上）
   if (c0.ref) {
-    const bound = resolveRef(c0, binders)!;
-    if (depth <= 0) return abs({ k: "any" }, binderTerm(c0.ref.name), undefined, "path");
-    const bt = projectRefTerm(binderTerm(c0.ref.name), c0);
-    return constraintOnTermAbs(bound, bt, depth - 1, binders);
+    const resolved = resolveRefTarget(c0, binders);
+    const bt = termAtPath(binderTerm(resolved.rootName), resolved.path);
+    if (depth <= 0) return abs({ k: "any" }, bt, undefined, "path");
+    const selected = resolved.optional
+      ? constraintWithUndefined(resolved.constraint)
+      : resolved.constraint;
+    return constraintOnTermAbs(selected, bt, depth - 1, binders);
   }
   const c = stripBinder(c0);
   const at = c0.binder !== undefined ? binderTerm(c0.binder) : t;

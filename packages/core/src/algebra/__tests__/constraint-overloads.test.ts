@@ -200,7 +200,7 @@ describe("Abs lowering and dispatch", () => {
   it("walks overload arms in collectBinders/collectUnboundRefs", () => {
     const c = overloads(
       fn({ x: bind("T", number()) }, ref("T")),
-      fn({ x: bind("T", string()) }, string()),
+      fn({ x: bind("T", number()) }, string()),
     );
     const binder = c as unknown as NudoConstraint;
     expect(collectBinders(binder).has("T")).toBe(true);

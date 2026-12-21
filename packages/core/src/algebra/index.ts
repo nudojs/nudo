@@ -160,14 +160,14 @@ export {
   type BinderTable, type ConstraintBuilder, type ConstraintInput, type NudoConstraint,
   type NudoField, type NudoFnConstraint, CONSTRAINT_BUILDERS, CONSTRAINT_BUILDER_NAMES,
   CONSTRAINT_CHAIN_METHOD_NAMES,
-  CONSTRAINT_EXPR_RE, SELF, andC, any, array, bind, boolean, brand,
+  CONSTRAINT_EXPR_RE, SELF, TEMPLATE_EXPANSION_CAP, andC, any, array, bind, boolean, brand,
   collectBinders, collectUnboundRefs, constraintAdmitsNullish,
   constraintToEntryAbs, derefConstraint, eff, fn,
-  fnConstraintToEntryReqs, getTerm, instantiateConstraint, isIntFlag,
-  isNudoConstraint, lazy, lenTerm, litC,
+  fnConstraintToEntryReqs, getTerm, indexed, instantiateConstraint, isIntFlag,
+  isNudoConstraint, keySet, lazy, lenTerm, litC, mapped,
   nullable, number, omit, overloads, partial, pick, record, ref, rel, resolveRefChain, shape,
-  string, throwConstraintToKinds, tuple,
-  union
+  string, template, throwConstraintToKinds, tuple,
+  union, when
 } from "./constraint.ts";
 
 export {

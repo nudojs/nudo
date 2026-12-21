@@ -51,8 +51,7 @@ import {
   isNudoConstraint,
   instantiateConstraint,
   andC,
-  collectBinders,
-  collectUnboundRefs,
+  analyzeConstraintBinders,
   CONSTRAINT_BUILDERS,
 } from "./constraint.ts";
 // JS 绑定名文法（Unicode 合法，如 `小数` / `$x`）——Bug 350：三条源码指令
@@ -1906,14 +1905,20 @@ export function extractRefinesFromSource(
         });
         continue;
       }
-      // ABS-01 fail-closed：ref 找不到同树 bind ⇒ 诊断并跳过该段（不得 any()）
-      const unbound = collectUnboundRefs(c);
-      if (unbound.length > 0) {
+      // ABS-01/P1.2.3 fail-closed：ref 未绑定 / 环 / 缺字段 / bind 冲突 / union
+      // 分支歧义 ⇒ 诊断并跳过该段（不得 any()）
+      const binderAnalysis = analyzeConstraintBinders(c);
+      if (binderAnalysis.unbound.length > 0 || binderAnalysis.issues.length > 0) {
+        const parts: string[] = [];
+        if (binderAnalysis.unbound.length > 0) {
+          parts.push(
+            `has ref(${binderAnalysis.unbound.map((n) => JSON.stringify(n)).join(", ")}) without a matching bind(...) in the same constraint tree`,
+          );
+        }
+        for (const issue of binderAnalysis.issues) parts.push(issue);
         collectDiag({
           code: DIAG.contractLoad,
-          message: `Constraint '${cName!}' has ref(${unbound
-            .map((n) => JSON.stringify(n))
-            .join(", ")}) without a matching bind(...) in the same constraint tree`,
+          message: `Constraint '${cName!}' ${parts.join("; ")}`,
           ...pos,
         });
         continue;
@@ -2085,13 +2090,23 @@ export function extractRefineReturnFromSource(
       // fn 形态模板没有 returns 声明 ⇒ 没有返回义务（不进返回槽）
       if (obligation === undefined) continue;
       // fn() 模板的 binder 作用域 = 整条模板（形参树里的 bind 对返回树可见）
-      const unbound = collectUnboundRefs(obligation, collectBinders(c));
-      if (unbound.length > 0) {
+      const fullAnalysis = analyzeConstraintBinders(c);
+      const obligationAnalysis = analyzeConstraintBinders(obligation, fullAnalysis.binders);
+      const unbound = obligationAnalysis.unbound;
+      const issues = [
+        ...new Set([...fullAnalysis.issues, ...obligationAnalysis.issues]),
+      ];
+      if (unbound.length > 0 || issues.length > 0) {
+        const parts: string[] = [];
+        if (unbound.length > 0) {
+          parts.push(
+            `has ref(${unbound.map((n) => JSON.stringify(n)).join(", ")}) without a matching bind(...) in the same constraint tree (bind it in the return constraint)`,
+          );
+        }
+        for (const issue of issues) parts.push(issue);
         collectDiag({
           code: DIAG.contractLoad,
-          message: `Constraint '${cName}' has ref(${unbound
-            .map((n) => JSON.stringify(n))
-            .join(", ")}) without a matching bind(...) in the same constraint tree (bind it in the return constraint)`,
+          message: `Constraint '${cName}' ${parts.join("; ")}`,
         });
         continue;
       }
