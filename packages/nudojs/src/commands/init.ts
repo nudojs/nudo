@@ -4,7 +4,9 @@
  * `nudo init [path]`：从 path（默认 cwd）向上找最近 package.json，
  * **该包没有有效 nudo 配置**时把 `"nudo": { "check": { "profile": "adoption" } }`
  * 写进去（最小改动：只插入/替换目标键，其余字节逐字保留）；已有**有效**
- * nudo 配置则幂等打印现状（exit 0，不写盘）。
+ * nudo 配置则幂等打印现状（exit 0，不写盘）。显式 opt-in `--project-env`
+ * 维护 `nudo.env`，`--write-react-model` 写出项目侧 React 宿主模型模板；
+ * 默认无 flag 时仍只处理基线。
  *
  * 三条边界（本文件的所有权范围，族 21 C5）：
  * - **幂等判据 = 配置加载器的真值判据**（Bug 676）：真源是
@@ -29,9 +31,9 @@
  *
  * runInit 与 commander 解耦（返回退出码），测试可进程内直驱。
  */
-import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import type { Dirent } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Command } from "commander";
 import {
   DEFAULT_ANALYSIS_EXCLUDE,
@@ -60,7 +62,175 @@ export type InitIo = {
 /** init 选项（`--react` 强制打印 React/TSX 配方；默认按信号自动触发） */
 export type InitOptions = {
   forceReact?: boolean;
+  /** Explicit opt-in comma-separated built-in env preset list (`es` / `web` / `node`). */
+  projectEnv?: string;
+  /** Explicit opt-in project-side React host model path (relative to the target package). */
+  writeReactModel?: string;
 };
+
+const BUILTIN_PROJECT_ENVS = new Set(["es", "web", "node"]);
+
+const REACT_HOST_MODEL_TEMPLATE = `// A minimal host model for React used by this project's \`@nudo:mock-module\`.
+// It is ordinary JavaScript analyzed by nudo; it is not a browser/runtime shim.
+export function createElement(type, props, ...children) {
+  return { type, props, children };
+}
+
+export function useState(initial) {
+  function setState(next) {
+    return next;
+  }
+  return [initial, setState];
+}
+
+export function useCallback(fn) {
+  return fn;
+}
+
+export function useEffect(_effect) {
+  return undefined;
+}
+
+export function memo(component) {
+  return component;
+}
+
+export const Fragment = "Fragment";
+
+export default {
+  createElement,
+  useState,
+  useCallback,
+  useEffect,
+  memo,
+  Fragment,
+};
+`;
+
+type ProjectEnvParseResult =
+  | { ok: true; names: string[] }
+  | { ok: false; message: string };
+
+function parseProjectEnvOption(raw: string): ProjectEnvParseResult {
+  const names: string[] = [];
+  for (const part of raw.split(",")) {
+    const name = part.trim();
+    if (name.length === 0) {
+      return {
+        ok: false,
+        message: `invalid --project-env value ${JSON.stringify(raw)} (empty env name)`,
+      };
+    }
+    if (!BUILTIN_PROJECT_ENVS.has(name)) {
+      return {
+        ok: false,
+        message: `invalid --project-env value ${JSON.stringify(raw)} (unknown env "${name}"; built-in envs: es, web, node)`,
+      };
+    }
+    if (!names.includes(name)) names.push(name);
+  }
+  return { ok: true, names };
+}
+
+type ReactModelPlan =
+  | { kind: "create"; absPath: string; relPath: string }
+  | { kind: "unchanged"; absPath: string; relPath: string }
+  | { kind: "error"; message: string; fix: string };
+
+function planReactHostModel(pkgDir: string, rawTarget: string): ReactModelPlan {
+  if (rawTarget.trim().length === 0) {
+    return {
+      kind: "error",
+      message: "--write-react-model requires a non-empty file path — nothing written",
+      fix: "fix:  pass a file path relative to the target package, e.g. --write-react-model src/react.nudo.js",
+    };
+  }
+  if (isAbsolute(rawTarget)) {
+    return {
+      kind: "error",
+      message: `--write-react-model must be relative to the target package, got absolute path ${JSON.stringify(rawTarget)} — nothing written`,
+      fix: "fix:  pass a relative file path such as src/react.nudo.js",
+    };
+  }
+  const absPath = resolve(pkgDir, rawTarget);
+  const rel = relative(pkgDir, absPath);
+  if (rel === "" || rel === "." || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+    return {
+      kind: "error",
+      message: `--write-react-model path ${JSON.stringify(rawTarget)} escapes the target package directory — nothing written`,
+      fix: "fix:  keep the host model inside the target package (e.g. --write-react-model src/react.nudo.js)",
+    };
+  }
+  const relPath = rel.split(sep).join("/");
+  if (existsSync(absPath)) {
+    let stat: ReturnType<typeof statSync>;
+    try {
+      stat = statSync(absPath);
+    } catch (err) {
+      return {
+        kind: "error",
+        message: `cannot inspect existing react host model ${displayPathOf(absPath)} (${errorText(err)}) — nothing written`,
+        fix: "fix:  check the path's permissions, then re-run",
+      };
+    }
+    if (!stat.isFile()) {
+      return {
+        kind: "error",
+        message: `cannot write react host model to ${displayPathOf(absPath)} (target is not a regular file) — nothing written`,
+        fix: "fix:  choose a file path, not a directory, then re-run",
+      };
+    }
+    let existing: string;
+    try {
+      existing = readFileSync(absPath, "utf-8");
+    } catch (err) {
+      return {
+        kind: "error",
+        message: `cannot read existing react host model ${displayPathOf(absPath)} (${errorText(err)}) — nothing written`,
+        fix: "fix:  check the file's read permissions, then re-run",
+      };
+    }
+    if (existing !== REACT_HOST_MODEL_TEMPLATE) {
+      return {
+        kind: "error",
+        message: `react host model ${displayPathOf(absPath)} already exists with different contents — not overwriting; nothing written`,
+        fix: "fix:  choose another --write-react-model path, or remove/align the existing file, then re-run",
+      };
+    }
+    return { kind: "unchanged", absPath, relPath };
+  }
+  return { kind: "create", absPath, relPath };
+}
+
+function writeReactHostModel(plan: ReactModelPlan | undefined, io: InitIo): number {
+  if (!plan || plan.kind === "error") return 0;
+  if (plan.kind === "unchanged") return 0;
+  try {
+    mkdirSync(dirname(plan.absPath), { recursive: true });
+    writeFileSync(plan.absPath, REACT_HOST_MODEL_TEMPLATE);
+  } catch (err) {
+    io.err(
+      `error: cannot write react host model to ${displayPathOf(plan.absPath)} (${errorText(err)}) — nothing written`,
+    );
+    io.err("fix:  check the directory/file permissions, then re-run");
+    return 1;
+  }
+  return 0;
+}
+
+function printReactHostModelInfo(plan: ReactModelPlan | undefined, io: InitIo): void {
+  if (!plan || plan.kind === "error") return;
+  const status =
+    plan.kind === "create"
+      ? "wrote project-side React host model"
+      : "already up to date (unchanged)";
+  io.out("");
+  io.out("host model  " + plan.relPath + " — " + status);
+  io.out(
+    'attach      add `/// @nudo:mock-module "react" from "<path relative to each source file>"` to React source files',
+  );
+  io.out(`            model path ${plan.relPath} relative to package root; ordinary JavaScript analyzed by nudo, not a browser/runtime shim`);
+}
 
 const defaultIo: InitIo = {
   out: (line) => console.log(line),
@@ -753,6 +923,18 @@ export function runInit(
   io: InitIo = defaultIo,
   options: InitOptions = {},
 ): number {
+  let projectEnvNames: string[] | undefined;
+  if (options.projectEnv !== undefined) {
+    const parsedEnv = parseProjectEnvOption(options.projectEnv);
+    if (!parsedEnv.ok) {
+      io.err(`error: ${parsedEnv.message} — nothing written`);
+      io.err(
+        "fix:  pass --project-env a comma-separated list of built-in env names (es, web, node), e.g. --project-env web,node",
+      );
+      return 1;
+    }
+    projectEnvNames = parsedEnv.names;
+  }
   let pkgPath: string | null;
   try {
     pkgPath = findPackageJsonUp(startPath);
@@ -786,6 +968,15 @@ export function runInit(
     return 1;
   }
   const state = readNudoKeyState(read.pkg);
+  const reactModelPlan =
+    options.writeReactModel !== undefined
+      ? planReactHostModel(pkgDir, options.writeReactModel)
+      : undefined;
+  if (reactModelPlan?.kind === "error") {
+    io.err(`error: ${reactModelPlan.message}`);
+    io.err(reactModelPlan.fix);
+    return 1;
+  }
   let typo: ReturnType<typeof configTypoOf> | undefined;
   if (state.valid) {
     typo = configTypoOf(state.value);
@@ -812,17 +1003,51 @@ export function runInit(
         `warning: package.json nudo.check.ignoreThrows: invalid value "${typo.invalidCheck.ignoreThrows}" (expected: a throw type name, a comma-separated string, or an array of them)`,
       );
     }
-    if (!typo.needsBaseline) {
-      // 幂等：**有效**配置在场 ⇒ 只打印现状，不写盘
-      io.out(`${display} already has a nudo config — nothing written.`);
-      io.out("");
-      io.out(JSON.stringify({ nudo: state.value }, null, 2));
-      if (options.forceReact === true) printReactRecipe(pkgDir, read.pkg, io, true);
-      return 0;
+  }
+  // Explicit --project-env: preflight any existing non-empty nudo.env before
+  // writing anything (never silently replace a different env selection).
+  const existingEnv =
+    state.valid && isPlainObject(state.value) ? state.value.env : undefined;
+  const hasExistingNonEmptyEnv = Array.isArray(existingEnv) && existingEnv.length > 0;
+  let envAlreadyEqual = false;
+  if (projectEnvNames !== undefined && hasExistingNonEmptyEnv) {
+    const existingStrings = existingEnv.filter((entry): entry is string => typeof entry === "string");
+    const existingSet = new Set(existingStrings);
+    const equal =
+      existingStrings.length === existingEnv.length &&
+      existingSet.size === projectEnvNames.length &&
+      projectEnvNames.every((entry) => existingSet.has(entry));
+    if (!equal) {
+      io.err(
+        `error: ${display} already sets nudo.env to ${JSON.stringify(existingEnv)} (requested ${JSON.stringify(projectEnvNames)}) — nothing written`,
+      );
+      io.err(
+        `fix:  edit nudo.env in ${display} yourself if you want a different env selection, then re-run`,
+      );
+      return 1;
     }
+    envAlreadyEqual = true;
+  }
+  const needsBaselineWrite = !state.valid || typo?.needsBaseline === true;
+  const needsEnvWrite = projectEnvNames !== undefined && !envAlreadyEqual;
+  const needsPackageWrite = needsBaselineWrite || needsEnvWrite;
+
+  if (needsBaselineWrite && typo?.needsBaseline === true) {
     io.err(
       `warning: ${display} has no effective nudo.check key (typo?) — writing the adoption baseline`,
     );
+  }
+
+  if (!needsPackageWrite) {
+    // 幂等：**有效**配置在场（且没有显式 env 变更）⇒ 只打印现状，不写盘
+    io.out(`${display} already has a nudo config — nothing written.`);
+    io.out("");
+    io.out(JSON.stringify({ nudo: state.value }, null, 2));
+    if (options.forceReact === true) printReactRecipe(pkgDir, read.pkg, io, true);
+    const modelStatus = writeReactHostModel(reactModelPlan, io);
+    if (modelStatus !== 0) return modelStatus;
+    printReactHostModelInfo(reactModelPlan, io);
+    return 0;
   }
   // Bug 678：作用域不外溢——最近的 package.json 是 workspace / 容器根时，
   // 往那里写等于给**整仓**改门禁档（用户以为只初始化了一个包）。
@@ -844,7 +1069,7 @@ export function runInit(
     );
   }
   // Bug 677：祖先已有可继承的 nudo 配置 ⇒ 写入会**遮蔽**它
-  // （加载器取「最近的有 nudo 键的 package.json」）⇒ 门禁由红翻绿。
+  // （加载器取「最近有 nudo 键的 package.json」）⇒ 门禁由红翻绿。
   //
   // ⚠ 只在**本包没有 `nudo` 键**时才算「祖先可继承」（Bug 1144）：
   // 加载器（packages/service/src/evaluator/config.ts 的 findProjectConfig）
@@ -866,12 +1091,30 @@ export function runInit(
       return 1;
     }
   }
-  const baseline = state.present
-    ? state.valid
-      ? withAdoptionBaseline(state.value)
-      : ADOPTION_BASELINE
-    : ADOPTION_BASELINE;
-  const { content, collapsedDuplicates } = writeNudoKeyMinimally(read.raw, baseline);
+  let nextNudo: unknown;
+  if (needsBaselineWrite) {
+    const baseline = state.present
+      ? state.valid
+        ? withAdoptionBaseline(state.value)
+        : ADOPTION_BASELINE
+      : ADOPTION_BASELINE;
+    nextNudo =
+      projectEnvNames !== undefined && isPlainObject(baseline)
+        ? { ...baseline, env: projectEnvNames }
+        : baseline;
+  } else {
+    // Valid existing config, explicit env addition/replacement: preserve all
+    // other nudo keys (known and unknown).
+    nextNudo = {
+      ...(state.value as Record<string, unknown>),
+      env: projectEnvNames!,
+    };
+  }
+  // Write explicit host model before package.json so a model write failure
+  // leaves the package config untouched.
+  const modelStatus = writeReactHostModel(reactModelPlan, io);
+  if (modelStatus !== 0) return modelStatus;
+  const { content, collapsedDuplicates } = writeNudoKeyMinimally(read.raw, nextNudo);
   try {
     writeFileSync(pkgPath, content);
   } catch (err) {
@@ -894,7 +1137,14 @@ export function runInit(
       `warning: ${display} had an invalid "nudo" value (${describeValue(state.value)}) — replaced with the adoption baseline`,
     );
   }
-  io.out(`nudo init: wrote adoption baseline to ${display}`);
+  const updatedPkg: Record<string, unknown> = isPlainObject(nextNudo)
+    ? { ...read.pkg, nudo: nextNudo }
+    : read.pkg;
+  if (needsBaselineWrite) {
+    io.out(`nudo init: wrote adoption baseline to ${display}`);
+  } else {
+    io.out(`nudo init: wrote project env (nudo.env) to ${display}`);
+  }
   io.out("");
   io.out(content.trimEnd());
   io.out("");
@@ -905,9 +1155,10 @@ export function runInit(
   // LSP-G4：写入后按需追加共存指引（打印不写盘）
   printCoexistenceHint(pkgDir, io);
   // React/TSX 采用配方：写入后按信号（或 --react）追加，只打印不写盘
-  printReactRecipe(pkgDir, read.pkg, io, options.forceReact === true);
+  printReactRecipe(pkgDir, updatedPkg, io, options.forceReact === true);
   // browser/dual-entry 环境配方：只打印、不写盘，不自动选择 env
-  printBrowserEnvRecipe(read.pkg, io);
+  printBrowserEnvRecipe(updatedPkg, io);
+  printReactHostModelInfo(reactModelPlan, io);
   return 0;
 }
 
@@ -917,9 +1168,26 @@ export function registerInitCommand(program: Command): void {
     .description("Write an adoption baseline nudo config into package.json")
     .argument("[path]", "Start directory/file (default: current directory); the nearest package.json upward is used")
     .option("--react", "Print the React/TSX adoption recipe even without React/JSX signals")
-    .action((path: string | undefined, opts: { react?: boolean }) => {
-      process.exitCode = runInit(path ?? process.cwd(), defaultIo, {
-        forceReact: opts?.react === true,
-      });
-    });
+    .option(
+      "--project-env <names>",
+      "Explicitly write/maintain package.json#nudo.env (comma-separated built-in envs: es, web, node)",
+    )
+    .option(
+      "--write-react-model <file>",
+      "Explicitly write a minimal project-side React host model at <file> (relative to the target package)",
+    )
+    .action(
+      (
+        path: string | undefined,
+        opts: { react?: boolean; projectEnv?: string; writeReactModel?: string },
+      ) => {
+        process.exitCode = runInit(path ?? process.cwd(), defaultIo, {
+          forceReact: opts?.react === true,
+          ...(opts?.projectEnv !== undefined ? { projectEnv: opts.projectEnv } : {}),
+          ...(opts?.writeReactModel !== undefined
+            ? { writeReactModel: opts.writeReactModel }
+            : {}),
+        });
+      },
+    );
 }

@@ -132,9 +132,17 @@ function makeRenderState(): RenderState {
     never: () => "z.never()",
     prim: (_a, type) => (type === "number" ? ZOD_NUMBER : `z.${type}()`),
     arr: (_a, element) => `z.array(${element})`,
-    tuple: (_a, elements, rest, hasRest) => {
-      const list = `[${elements.join(", ")}]`;
-      return hasRest ? `z.tuple(${list}, ${rest})` : `z.tuple(${list})`;
+    tuple: (_a, elements, rest, hasRest, holes) => {
+      const holeSet = new Set(holes);
+      const list = `[${elements
+        .map((element, i) => (holeSet.has(i) ? "z.undefined()" : element))
+        .join(", ")}]`;
+      const base = hasRest ? `z.tuple(${list}, ${rest})` : `z.tuple(${list})`;
+      if (holes.length === 0) return base;
+      // The tuple parser reads holes as undefined and refines after densifying;
+      // intersect with an input-level custom guard to require absent own indices.
+      const absent = holes.map((i) => `!(${i} in v)`).join(" && ");
+      return `${base}.and(z.custom((v) => Array.isArray(v) && ${absent}))`;
     },
     sum: (_a, members) => (members.length === 1 ? members[0]! : `z.union([${members.join(", ")}])`),
     obj: (_a, slots, meta) => renderObject(slots, meta, state),

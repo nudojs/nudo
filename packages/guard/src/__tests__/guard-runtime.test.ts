@@ -9,6 +9,7 @@ import {
   shape,
   str,
   string,
+  undefAbs,
   union,
   array,
   type Abs,
@@ -134,6 +135,78 @@ describe("guard runtime — arrays, tuples, optional/nullish", () => {
     expect(mod.isF(["x", 2])).toBe(false);
     expect(mod.isFReturn([1, "a"])).toBe(true);
     expect(mod.isFReturn([1, "a", 3])).toBe(false);
+  });
+
+  it("supports tuple holes: sparse passes while explicit undefined, present values, and dense tuples fail", async () => {
+    const holesAbs = abs(
+      { k: "tuple", elements: [num(), undefAbs(), num()], holes: [1] },
+      undefined,
+      undefined,
+      "exact",
+    );
+    const projection = projectGuard([manualEntry(holesAbs, holesAbs)]);
+    expect(projection.diagnostics).toEqual([]);
+    expect(projection.entries[0]?.ok).toBe(true);
+    const mod = await loadGuard(projection.code);
+    const isF = mod.isF as (...args: unknown[]) => boolean;
+    const isFReturn = mod.isFReturn as (value: unknown) => boolean;
+    const validateF = mod.validateF as (...args: unknown[]) => {
+      ok: boolean;
+      path?: string;
+      expected?: string;
+      actual?: string;
+    };
+    expect(isF([1, , 3])).toBe(true);
+    expect(isF([1, undefined, 3])).toBe(false);
+    expect(isF([1, 2, 3])).toBe(false);
+    expect(isF([1, , 3, 4])).toBe(false);
+    expect(isF([1, "x", 3])).toBe(false);
+    expect(validateF([1, undefined, 3])).toMatchObject({
+      ok: false,
+      path: "args[0][1]",
+      expected: "array hole",
+      actual: "undefined",
+    });
+    expect(validateF([1, 2, 3])).toMatchObject({
+      ok: false,
+      path: "args[0][1]",
+      expected: "array hole",
+      actual: "number",
+    });
+    expect(isFReturn([1, , 3])).toBe(true);
+    expect(isFReturn([1, undefined, 3])).toBe(false);
+    expect(isFReturn([1, 2, 3])).toBe(false);
+
+    const restAbs = abs(
+      { k: "tuple", elements: [num(), undefAbs(), num()], rest: num(), holes: [1] },
+      undefined,
+      undefined,
+      "exact",
+    );
+    const rest = projectGuard([manualEntry(restAbs, restAbs, "rest")]);
+    expect(rest.diagnostics).toEqual([]);
+    const restMod = await loadGuard(rest.code);
+    const isRest = restMod.isRest as (...args: unknown[]) => boolean;
+    expect(isRest([1, , 3])).toBe(true);
+    expect(isRest([1, , 3, 4, 5])).toBe(true);
+    expect(isRest([1, undefined, 3])).toBe(false);
+    expect(isRest([1, 2, 3])).toBe(false);
+    expect(isRest([1, , 3, "x"])).toBe(false);
+    expect(isRest([1, , 3, , 5])).toBe(false);
+
+    const denseAbs = abs(
+      { k: "tuple", elements: [num(), num()] },
+      undefined,
+      undefined,
+      "exact",
+    );
+    const dense = projectGuard([manualEntry(denseAbs, denseAbs, "dense")]);
+    expect(dense.diagnostics).toEqual([]);
+    const denseMod = await loadGuard(dense.code);
+    const isDense = denseMod.isDense as (...args: unknown[]) => boolean;
+    expect(isDense([1, 2])).toBe(true);
+    expect(isDense([1, undefined])).toBe(false);
+    expect(isDense([1, "x"])).toBe(false);
   });
 
   it("admits omitted/undefined optional params and nullable return values, rejects required gaps", async () => {

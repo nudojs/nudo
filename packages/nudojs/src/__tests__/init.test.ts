@@ -568,3 +568,246 @@ describe("nudo init — browser/dual-entry env recipe", () => {
     expect(logs.join("\n")).not.toContain("browser: browser/dual-entry");
   });
 });
+
+describe("nudo init — explicit --project-env", () => {
+  it("fresh write: writes baseline + trimmed comma-separated built-in env array", async () => {
+    const dir = tmpPkg('{\n  "name": "demo"\n}\n');
+    await runInitCli(["init", dir, "--project-env", " web , node "]);
+    expect(process.exitCode).toBe(0);
+    const parsed = JSON.parse(readFileSync(join(dir, "package.json"), "utf-8"));
+    expect(parsed).toEqual({
+      name: "demo",
+      nudo: { check: { profile: "adoption" }, env: ["web", "node"] },
+    });
+    expect(logs.join("\n")).toContain("nudo init: wrote adoption baseline");
+  });
+
+  it("invalid nudo value: replaces with baseline + env", async () => {
+    const dir = tmpPkg('{"name":"broken","nudo":"oops"}\n');
+    await runInitCli(["init", dir, "--project-env", "es"]);
+    expect(process.exitCode).toBe(0);
+    expect(JSON.parse(readFileSync(join(dir, "package.json"), "utf-8"))).toEqual({
+      name: "broken",
+      nudo: { check: { profile: "adoption" }, env: ["es"] },
+    });
+  });
+
+  it("existing valid config without env or with empty env adds env preserving all other nudo keys", async () => {
+    for (const nudo of [
+      { check: { profile: "strict", ignoreThrows: ["TypeError"] }, extra: 1 },
+      { check: { profile: "strict" }, extra: { keep: true }, env: [] },
+    ]) {
+      const before =
+        JSON.stringify(
+          { name: "existing", scripts: { test: "vitest" }, nudo },
+          null,
+          2,
+        ) + "\n";
+      const dir = tmpPkg(before);
+      await runInitCli(["init", dir, "--project-env", "es,web"]);
+      expect(process.exitCode).toBe(0);
+      const parsed = JSON.parse(readFileSync(join(dir, "package.json"), "utf-8"));
+      expect(parsed.name).toBe("existing");
+      expect(parsed.scripts).toEqual({ test: "vitest" });
+      expect(parsed.nudo).toEqual({ ...nudo, env: ["es", "web"] });
+      expect(logs.join("\n")).toContain("nudo init: wrote project env (nudo.env)");
+    }
+  });
+
+  it("existing non-empty env equal to requested is idempotent (no write)", async () => {
+    const before =
+      JSON.stringify(
+        { name: "same-env", nudo: { check: { profile: "strict" }, env: ["web", "node"] } },
+        null,
+        2,
+      ) + "\n";
+    const dir = tmpPkg(before);
+    await runInitCli(["init", dir, "--project-env", "web,node"]);
+    expect(process.exitCode).toBe(0);
+    expect(readFileSync(join(dir, "package.json"), "utf-8")).toBe(before);
+    expect(logs.join("\n")).toContain("already has a nudo config — nothing written.");
+    expect(logs.join("\n")).not.toContain("wrote project env");
+  });
+
+  it("existing non-empty env different from requested: error exit 1, no write", async () => {
+    const before =
+      JSON.stringify(
+        { name: "diff-env", nudo: { check: { profile: "strict" }, env: ["web"] } },
+        null,
+        2,
+      ) + "\n";
+    const dir = tmpPkg(before);
+    await runInitCli(["init", dir, "--project-env", "web,node"]);
+    expect(process.exitCode).toBe(1);
+    expect(readFileSync(join(dir, "package.json"), "utf-8")).toBe(before);
+    expect(errs.join("\n")).toContain("already sets nudo.env");
+    expect(errs.join("\n")).toContain("fix:  edit nudo.env");
+    expect(logs).toHaveLength(0);
+  });
+
+  it("env conflict with --write-react-model: fails before any write", async () => {
+    const before =
+      JSON.stringify(
+        { name: "diff-env-model", nudo: { check: { profile: "strict" }, env: ["web"] } },
+        null,
+        2,
+      ) + "\n";
+    const dir = tmpPkg(before);
+    await runInitCli([
+      "init",
+      dir,
+      "--project-env",
+      "node",
+      "--write-react-model",
+      "src/react.nudo.js",
+    ]);
+    expect(process.exitCode).toBe(1);
+    expect(readFileSync(join(dir, "package.json"), "utf-8")).toBe(before);
+    expect(existsSync(join(dir, "src", "react.nudo.js"))).toBe(false);
+  });
+
+  it("invalid / empty env value: error exit 1 with fix, no write", async () => {
+    for (const bad of ["web,bogus", "web,", ""]) {
+      const before = '{"name":"bad-env"}\n';
+      const dir = tmpPkg(before);
+      await runInitCli(["init", dir, "--project-env", bad]);
+      expect(process.exitCode).toBe(1);
+      expect(readFileSync(join(dir, "package.json"), "utf-8")).toBe(before);
+      expect(errs.join("\n")).toContain("invalid --project-env value");
+      expect(errs.join("\n")).toContain("fix:  pass --project-env");
+      expect(logs).toHaveLength(0);
+    }
+  });
+});
+
+describe("nudo init — explicit --write-react-model", () => {
+  it("fresh nested path: writes minimal React host model and prints attachment guidance", async () => {
+    const dir = tmpPkg('{"name":"react-model"}\n');
+    await runInitCli(["init", dir, "--write-react-model", "src/models/react.nudo.js"]);
+    expect(process.exitCode).toBe(0);
+    const modelPath = join(dir, "src", "models", "react.nudo.js");
+    expect(existsSync(modelPath)).toBe(true);
+    const model = readFileSync(modelPath, "utf-8");
+    for (const fn of [
+      "export function createElement",
+      "export function useState",
+      "export function useCallback",
+      "export function useEffect",
+      "export function memo",
+      'export const Fragment = "Fragment"',
+      "export default {",
+    ]) {
+      expect(model).toContain(fn);
+    }
+    expect(JSON.parse(readFileSync(join(dir, "package.json"), "utf-8"))).toEqual({
+      name: "react-model",
+      nudo: { check: { profile: "adoption" } },
+    });
+    const out = logs.join("\n");
+    expect(out).toContain("host model  src/models/react.nudo.js");
+    expect(out).toContain('/// @nudo:mock-module "react" from "<path relative to each source file>"');
+  });
+
+  it("multiple explicit writes are idempotent (same bytes, exit 0)", async () => {
+    const dir = tmpPkg('{"name":"react-repeat"}\n');
+    await runInitCli(["init", dir, "--write-react-model", "react.nudo.js"]);
+    expect(process.exitCode).toBe(0);
+    const pkgAfterFirst = readFileSync(join(dir, "package.json"), "utf-8");
+    const modelAfterFirst = readFileSync(join(dir, "react.nudo.js"), "utf-8");
+    logs = [];
+    errs = [];
+    await runInitCli(["init", dir, "--write-react-model", "react.nudo.js"]);
+    expect(process.exitCode).toBe(0);
+    expect(readFileSync(join(dir, "package.json"), "utf-8")).toBe(pkgAfterFirst);
+    expect(readFileSync(join(dir, "react.nudo.js"), "utf-8")).toBe(modelAfterFirst);
+    expect(logs.join("\n")).toContain("host model  react.nudo.js — already up to date");
+  });
+
+  it("existing different model: error exit 1, does not overwrite or write package.json", async () => {
+    const before = '{"name":"react-conflict"}\n';
+    const dir = tmpPkg(before);
+    mkdirSync(join(dir, "src"), { recursive: true });
+    writeFileSync(join(dir, "src", "react.nudo.js"), "// custom model\n");
+    await runInitCli(["init", dir, "--write-react-model", "src/react.nudo.js"]);
+    expect(process.exitCode).toBe(1);
+    expect(readFileSync(join(dir, "package.json"), "utf-8")).toBe(before);
+    expect(readFileSync(join(dir, "src", "react.nudo.js"), "utf-8")).toBe("// custom model\n");
+    expect(errs.join("\n")).toContain("already exists with different contents");
+    expect(errs.join("\n")).toContain("not overwriting");
+    expect(logs).toHaveLength(0);
+  });
+
+  it("rejects absolute and escaping model paths before writing anything", async () => {
+    const dir = tmpPkg('{"name":"react-path"}\n');
+    const before = readFileSync(join(dir, "package.json"), "utf-8");
+    const absolute = join(dir, "react.nudo.js");
+    await runInitCli(["init", dir, "--write-react-model", absolute]);
+    expect(process.exitCode).toBe(1);
+    expect(readFileSync(join(dir, "package.json"), "utf-8")).toBe(before);
+    expect(errs.join("\n")).toContain("must be relative to the target package");
+    expect(existsSync(absolute)).toBe(false);
+    expect(logs).toHaveLength(0);
+
+    errs = [];
+    await runInitCli(["init", dir, "--write-react-model", "../outside-react.nudo.js"]);
+    expect(process.exitCode).toBe(1);
+    expect(readFileSync(join(dir, "package.json"), "utf-8")).toBe(before);
+    expect(errs.join("\n")).toContain("escapes the target package directory");
+    expect(existsSync(join(dir, "..", "outside-react.nudo.js"))).toBe(false);
+  });
+});
+
+describe("nudo init — combined opt-in flags and no-flag invariants", () => {
+  it("combines --project-env and --write-react-model and is idempotent on re-run", async () => {
+    const dir = tmpPkg('{"name":"combined","main":"./index.js"}\n');
+    const args = [
+      "init",
+      dir,
+      "--project-env",
+      "web,node",
+      "--write-react-model",
+      "src/react.nudo.js",
+    ];
+    await runInitCli(args);
+    expect(process.exitCode).toBe(0);
+    const pkgAfterFirst = readFileSync(join(dir, "package.json"), "utf-8");
+    const modelAfterFirst = readFileSync(join(dir, "src", "react.nudo.js"), "utf-8");
+    expect(JSON.parse(pkgAfterFirst).nudo).toEqual({
+      check: { profile: "adoption" },
+      env: ["web", "node"],
+    });
+    expect(logs.join("\n")).toContain("host model  src/react.nudo.js");
+    expect(logs.join("\n")).toContain('/// @nudo:mock-module "react"');
+
+    logs = [];
+    errs = [];
+    await runInitCli(args);
+    expect(process.exitCode).toBe(0);
+    expect(readFileSync(join(dir, "package.json"), "utf-8")).toBe(pkgAfterFirst);
+    expect(readFileSync(join(dir, "src", "react.nudo.js"), "utf-8")).toBe(modelAfterFirst);
+    expect(logs.join("\n")).toContain("already has a nudo config — nothing written.");
+    expect(logs.join("\n")).toContain("already up to date");
+  });
+
+  it("no flags writes no env, no host model, and leaves output free of host model lines", async () => {
+    const dir = tmpPkg(
+      JSON.stringify(
+        {
+          name: "no-flags",
+          dependencies: { react: "^19.0.0" },
+          browser: "./browser.js",
+        },
+        null,
+        2,
+      ) + "\n",
+    );
+    writeFileSync(join(dir, "babel.config.json"), '{"plugins":[]}\n');
+    await runInitCli(["init", dir]);
+    expect(process.exitCode).toBe(0);
+    const parsed = JSON.parse(readFileSync(join(dir, "package.json"), "utf-8"));
+    expect(parsed.nudo).toEqual({ check: { profile: "adoption" } });
+    expect("env" in parsed.nudo).toBe(false);
+    expect(existsSync(join(dir, "react.nudo.js"))).toBe(false);
+    expect(logs.join("\n")).not.toContain("wrote project-side React host model");
+  });
+});

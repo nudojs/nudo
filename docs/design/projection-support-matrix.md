@@ -26,7 +26,7 @@
 | `never` | 无条件拒绝 |
 | `sum`（联合） | 任一臂通过；任一臂不支持则整个 entry fail-closed |
 | `arr` | `Array.isArray` + 逐元素校验；长度任意 |
-| 定长 `tuple` | 长度精确匹配 + 逐位校验（无 `holes`） |
+| 定长 `tuple` | 长度精确匹配 + 逐位校验；`holes` 固定前缀洞位要求 `!(i in v)`（显式 `undefined` / 有值拒绝），非洞位逐位校验 |
 | 带 rest 的 `tuple` | 长度下界 + 固定位逐位 + rest 段逐元素 |
 | 普通对象 `obj` | 非 null、非数组对象；按结构校验声明的自有槽位（必填键存在、可选键缺失允许/存在时校验）；允许额外自有键（`open` 仅用于分析层键集完整性）；`__proto__` 按自有属性处理（zod 走 `z.preprocess` 剥离继承属性） |
 | 对象 `index` 签名 | 仅当 `index.key` 是 primitive `string`/`number` 形状且 `index.value` 受支持时支持：对每个自有可枚举字符串键的值（含声明槽）按 `index.value` 校验；声明槽仍按原规则校验；`fromWrite` 不削弱校验。key 为 `unknown`/`any`/`symbol`/对象/字面量等显式诊断并 fail-closed |
@@ -40,7 +40,7 @@
 
 ### 不支持（显式 error 诊断 + 该 entry fail-closed）
 
-`unknown` / 非声明 `any`、未列入支持集合的 `brand`（用户/局部类实例如 `Counter`、带泛型实参的名字如 `Map<string, number>`、`ctor` 构造器形 brand、未知品牌名）、对象 `view` / `internal` / `symbolKey` 槽、对象 `index` 的非 primitive `string`/`number` key 形状（如 `unknown`/`any`/`symbol`/对象/字面量 key）、未列入支持集合的 `eff` 种类、带 `holes` 的 tuple、环或深度 > 64、`hof` 签名、畸形 rest 绑定（非 `array` / 非末位 / 可选 rest）、畸形字面量、空 entry 名。
+`unknown` / 非声明 `any`、未列入支持集合的 `brand`（用户/局部类实例如 `Counter`、带泛型实参的名字如 `Map<string, number>`、`ctor` 构造器形 brand、未知品牌名）、对象 `view` / `internal` / `symbolKey` 槽、对象 `index` 的非 primitive `string`/`number` key 形状（如 `unknown`/`any`/`symbol`/对象/字面量 key）、未列入支持集合的 `eff` 种类、环或深度 > 64、`hof` 签名、畸形 rest 绑定（非 `array` / 非末位 / 可选 rest）、畸形字面量、空 entry 名。
 
 各面 fail-closed 产物形态（不会生成放行任何值或部分校验器）：
 

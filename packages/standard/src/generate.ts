@@ -152,8 +152,9 @@ function makeRenderState(): RenderState {
         `}`,
         `return null;`,
       ]),
-    tuple: (_a, elements, rest, hasRest) => {
+    tuple: (_a, elements, rest, hasRest, holes) => {
       const n = elements.length;
+      const holeSet = new Set(holes);
       const body: string[] = [];
       const expected = `tuple of length ${hasRest ? ">= " : ""}${n}`;
       if (hasRest) {
@@ -165,12 +166,19 @@ function makeRenderState(): RenderState {
           `if (!Array.isArray(v) || v.length !== ${n}) return __issue(path, ${json(expected)}, Array.isArray(v) ? "array length " + v.length : __kind(v));`,
         );
       }
-      elements.forEach((checker, i) => {
+      for (let i = 0; i < n; i++) {
+        if (holeSet.has(i)) {
+          body.push(
+            `if (${i} in v) return __issue(path.concat([${i}]), "array hole", __kind(v[${i}]));`,
+          );
+          continue;
+        }
+        const checker = elements[i]!;
         body.push(`{`);
         body.push(`  const r = ${checker}(v[${i}], path.concat([${i}]));`);
         body.push(`  if (r !== null) return r;`);
         body.push(`}`);
-      });
+      }
       if (rest !== undefined) {
         body.push(`for (let i = ${n}; i < v.length; i++) {`);
         body.push(`  const r = ${rest}(v[i], path.concat([i]));`);

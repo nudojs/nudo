@@ -1,6 +1,6 @@
 # 真实仓库 adoption 纵向切片：React（2026-12-19）
 
-> 状态：已推进（2026-12-20：Vite/esbuild/SWC 工具链与 `nudo init` React/TSX 配方已落地；组件返回面 unknown 等残余见下）。
+> 状态：已推进（2026-12-20：Vite/esbuild/SWC 工具链与 `nudo init` React/TSX 配方已落地；2026-12-21：显式 `--write-react-model` / `--project-env` opt-in 与 monaco demo/playground 采用探针已落地；组件返回面 unknown 等残余见下）。
 > 后续全仓端到端结果与剩余边界见 [真实仓库端到端采用闭环（2026-12-20）](./2026-12-20-real-repo-adoption-closure.md)。
 > 选定项目：[`suren-atoyan/monaco-react`](https://github.com/suren-atoyan/monaco-react)（`@monaco-editor/react`，React 19 组件库；本地发布包 4.7.0，源码树浅克隆 commit `93e129c`）。
 
@@ -58,7 +58,7 @@
 ## 2026-12-20 后续（工具链与初始化配方）
 
 - **Vite/esbuild/SWC 非 Babel 工具链**：`packages/service/src/toolchain/` 在无 Babel 配置时按 `vite.config.*` / `.swcrc` / 项目依赖探测工具链，调用项目内 SDK 转换 TS/JSX/TSX 并保留 ESM；`packages/service/src/source-toolchain.ts` 统一 Babel 优先的分派；`.tsx/.jsx` 目标准入与模块解析已统一到 `isNudoTargetPathWithToolchain`。
-- **`nudo init` React/TSX 配方**：检测 `react` 依赖与 `.tsx/.jsx` 文件（有界扫描，跳过 `node_modules`/`dist`/`coverage`/`.git`，不排除 `build`），命名检测到的工具链并打印宿主模型 + `@nudo:mock-module "react"` 指引；无工具链时给出配置下一步。`--react` 可强制打印；只打印不写盘，仍只修改 `package.json#nudo`。
+- **`nudo init` React/TSX 配方**：检测 `react` 依赖与 `.tsx/.jsx` 文件（有界扫描，跳过 `node_modules`/`dist`/`coverage`/`.git`，不排除 `build`），命名检测到的工具链并打印宿主模型 + `@nudo:mock-module "react"` 指引；无工具链时给出配置下一步。`--react` 可强制打印；默认只打印不写盘，显式 `--write-react-model <file>` 可写项目侧宿主模型模板，`--project-env <names>` 可维护 `nudo.env`。
 - 仍保留：React 组件返回面 `unknown`（hooks/JSX 语义由项目侧宿主模型提供，core 不内置）；Vite 配置在 Node 引擎中的 `__dirname` 上下文边界；无工具链项目仍不接纳 `.tsx/.jsx`。
 
 ## 转译链修正

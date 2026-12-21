@@ -421,7 +421,7 @@ Result: FAIL (drift or errors found)
 ### nudo init
 
 ```text
-nudo init [path] [--react]
+nudo init [path] [--react] [--project-env <names>] [--write-react-model <file>]
 ```
 
 Setup verb (aligned with `tsc`'s `init` command): write an adoption baseline into the nearest `package.json` — `"nudo": { "check": { "profile": "adoption" } }` (L2 entry may-throw demoted to warning; L1 contract violations stay `error`).
@@ -430,9 +430,9 @@ Idempotent: re-running on a `package.json` that already has a `nudo` key prints 
 
 An **explicit** `nudo init <container-root>` writes the baseline into that root with a scope warning (the `nudo` key then applies to every package below it); only writing **across** the boundary from a subdirectory is refused.
 
-**React/TSX recipe:** when the package declares `react` in any dependency table or contains `.tsx`/`.jsx` files (bounded scan; `node_modules` / `dist` / `coverage` skipped, `build` scanned), init prints a print-only recipe naming the detected toolchain (Babel / Vite / esbuild / SWC / none). With a toolchain, `.tsx`/`.jsx` are admitted analysis targets and a project-side host model (`examples/react-frontend/src/react.nudo.js`) plus `@nudo:mock-module "react"` is recommended for precise component signatures; without one, init warns that `.tsx`/`.jsx` are not analysis targets yet and points to Babel / Vite / esbuild / SWC setup. No Babel config or host-model file is written. `--react` forces the recipe without automatic signals (the idempotent path prints it only with `--react`).
+**React/TSX recipe:** when the package declares `react` in any dependency table or contains `.tsx`/`.jsx` files (bounded scan; `node_modules` / `dist` / `coverage` skipped, `build` scanned), init prints a print-only recipe naming the detected toolchain (Babel / Vite / esbuild / SWC / none). With a toolchain, `.tsx`/`.jsx` are admitted analysis targets and a project-side host model (`examples/react-frontend/src/react.nudo.js`) plus `@nudo:mock-module "react"` is recommended for precise component signatures; without one, init warns that `.tsx`/`.jsx` are not analysis targets yet and points to Babel / Vite / esbuild / SWC setup. No Babel config or host-model file is written unless you pass explicit opt-in flags: `--project-env <names>` (comma-separated built-in presets `es`, `web`, `node`) writes/validates `package.json#nudo.env` and refuses to replace an existing different non-empty env; `--write-react-model <file>` writes a minimal project-side host-model template at a package-relative path, refusing absolute/escaping paths or existing files with different contents. Source files are never edited. `--react` forces the recipe without automatic signals (the idempotent path prints it only with `--react`).
 
-**Exit codes:** `0` on success and idempotent re-runs; `1` on usage / IO errors (no `package.json` found, malformed JSON, shadowing an inheritable ancestor config, writing across a workspace / container root).
+**Exit codes:** `0` on success and idempotent re-runs; `1` on usage / IO errors (no `package.json` found, malformed JSON, shadowing an inheritable ancestor config, writing across a workspace / container root, invalid `--project-env`, conflicting existing `nudo.env`, or invalid/conflicting `--write-react-model` paths).
 
 ---
 

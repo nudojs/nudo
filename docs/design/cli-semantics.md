@@ -31,7 +31,7 @@
 ```text
 nudo — JavaScript types, computed
 
-  nudo init [path]                 # setup：写 adoption 基线配置进 package.json（幂等）
+  nudo init [path] [--react] [--project-env <names>] [--write-react-model <file>]  # setup：写 adoption 基线配置（显式 opt-in 可维护 env / React 宿主模型）
   nudo check <path> [--watch|-w]   # 门禁 + 签名表（Day 0/CI 唯一终端入口）
   nudo test <path> [--watch|-w]    # 逐 case 调用点真值 + 可选断言（debug；--both-paths 同轮对照指令/调用点见证）
   nudo contract <path>             # 契约：打印 / draft / emit 侧车契约
@@ -88,7 +88,7 @@ assertions
 
 | 命令 | 产品职责 |
 |------|----------|
-| `nudo init` | setup：写 `package.json#nudo = { check: { profile: "adoption" } }` 基线（幂等：**已有** nudo 键只打印不写；**形状非法**的 nudo 值（null / 标量 / 数组）被替换成基线并告警；祖先 package.json 已有**可继承**的 nudo 配置 ⇒ 拒绝写遮蔽键（exit 1）；最近的 package.json 是 workspace / 容器根 ⇒ 拒绝越界写盘（exit 1）） |
+| `nudo init` | setup：写 `package.json#nudo = { check: { profile: "adoption" } }` 基线（显式 `--project-env <names>` 维护 `nudo.env`、`--write-react-model <file>` 写项目侧 React 宿主模型模板；默认无 flag 不写这两项）；幂等：**已有** nudo 键只打印不写；**形状非法**的 nudo 值（null / 标量 / 数组）被替换成基线并告警；祖先 package.json 已有**可继承**的 nudo 配置 ⇒ 拒绝写遮蔽键（exit 1）；最近的 package.json 是 workspace / 容器根 ⇒ 拒绝越界写盘（exit 1） |
 | `nudo check` | Day 0 / CI 门禁；默认打印 signatures + L2 entry may-throw |
 | `nudo test` | case 报告 + 声明断言；`--from` 注入使用处；`--freeze` 固化见证 |
 | `nudo contract` | 打印 / `--draft` / `--emit` 侧车契约；`--from` 供域证据；**`--from-dts`** 逆向 `.d.ts`/TS 注解 → `@nudo:draft`（草稿 `.nudo.draft.ts`，接在源声明/TS 源旁，**不执法**；审阅后复制进运行时 `*.nudo.ts` / `*.nudo.js` 侧车才是 L1；支持 `.d.mts`/`.d.cts`/`.mts`/`.cts` 与目录/包输入，TS 无类型标注可选形参保留 `.optional()`；`export default <本地声明>`/`export =` 解析本地声明投影为 `default`，具名 default 类以本地类名作为类/方法侧车键，类方法/构造器重载与顶层函数同口径合并并计入 `skipped`）；`--json` 覆盖 print / `--draft` / `--emit` / `--from-dts`（顶层恒为数组；`--from-dts` 元素含 `files`/`inputs`、`draftPath`/`draftSource`/`diff`、`acceptTargets`、`stats`（projectable/skipped）、`exports`、`requested`/`dryRun`/`changed`/`draftable`/`written`/`refused` 状态；路径/用法错误进 `pathErrors[]`） |
@@ -99,7 +99,7 @@ assertions
 
 | 命令 | exit 1 |
 |------|--------|
-| `nudo init` | 用法 / IO 错误（无 package.json、目标 package.json 非法 JSON、**遮蔽祖先可继承配置**、**越界写容器根**）；幂等重跑 exit 0 |
+| `nudo init` | 用法 / IO 错误（无 package.json、目标 package.json 非法 JSON、**遮蔽祖先可继承配置**、**越界写容器根**、非法 `--project-env`、已有不同非空 `nudo.env` 冲突、`--write-react-model` 路径越界/已有不同内容）；幂等重跑 exit 0 |
 | `export` / `contract`（只读） | 用法 / IO 错误；`export` 另加：dts 权威失败（fail-closed，不落盘）、nudo 通道 `.d.ts` 未过 dts 有效性闸门，或 `guard` / `schema` / `standard` 任一投影诊断（fail-closed，不发布产物）；`contract --from-dts --write` 拒绝覆盖既有不同草稿、人工改过草稿、无可写导出或写盘守卫拒绝时也 exit 1（`--json` 下仍输出合法 JSON 并携带 refuse/errors 状态） |
 | `check`（含 `--abs` / `--json`） | 任一 error 级诊断（L1 或未 ignore 的 L2）；`--abs` 是观察面，**不是**关 CI 的旁路；路径/IO/语法错也 exit 1（`--json` 下并入 `pathErrors` 且 `ok:false`；语法错人类面为 tsc 风格 `path:line:col` 块） |
 | `check --fix[ --write]` | 物化后**残余** error 级诊断 > 0（物化前的 error 不直接挡 exit——能被 [fix]/[adjust] 吃掉的已落盘计划）。**dry-run 反映磁盘未变的真实门禁状态**（计划中尚未应用的 error 仍计入残余，CI 门禁不因「可修」转绿）；`--write` 反映应用后剩余。`--fix` 与 `--json` / `--abs` / `--gha` / `--gitlab` / `--watch` / `--verbose` / `--from` / `--what-if` 组合为 usage error（物化面不与观察/机器面组合） |

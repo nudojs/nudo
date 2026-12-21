@@ -11,6 +11,7 @@ import {
   shape,
   str,
   string,
+  undefAbs,
   withProvenance,
   type Abs,
 } from "@nudojs/core";
@@ -59,6 +60,27 @@ function restArgsEntry(element: Abs, ret: Abs, name = "f"): EntrySemantics {
     ],
     returnAbs: ret,
     returnRoute: "degraded",
+  };
+}
+
+function tupleHolesEntry(withRest = false): EntrySemantics {
+  const tuple = abs(
+    {
+      k: "tuple",
+      elements: [num(), undefAbs(), num()],
+      holes: [1],
+      ...(withRest ? { rest: num() } : {}),
+    },
+    undefined,
+    undefined,
+    "exact",
+  );
+  return {
+    name: "f",
+    signatureKind: "main",
+    params: [{ name: "x", abs: tuple, optional: false, rest: false, route: "observed" }],
+    returnAbs: tuple,
+    returnRoute: "observed",
   };
 }
 
@@ -337,6 +359,40 @@ const FIXTURES: readonly ConformanceFixture[] = [
     returns: [
       { value: 1, accepted: true },
       { value: "1", accepted: false },
+    ],
+  },
+  {
+    name: "tupleHoles",
+    entry: tupleHolesEntry(),
+    args: [
+      { args: [[1, , 3]], accepted: true },
+      { args: [[1, undefined, 3]], accepted: false },
+      { args: [[1, 2, 3]], accepted: false },
+      { args: [[1, , 3, 4]], accepted: false },
+      { args: [[1, "x", 3]], accepted: false },
+    ],
+    returns: [
+      { value: [1, , 3], accepted: true },
+      { value: [1, undefined, 3], accepted: false },
+      { value: [1, 2, 3], accepted: false },
+    ],
+  },
+  {
+    name: "tupleHolesRest",
+    entry: tupleHolesEntry(true),
+    args: [
+      { args: [[1, , 3]], accepted: true },
+      { args: [[1, undefined, 3]], accepted: false },
+      { args: [[1, 2, 3]], accepted: false },
+      { args: [[1, , 3, 4, 5]], accepted: true },
+      { args: [[1, , 3, "x"]], accepted: false },
+      { args: [[1, , 3, , 5]], accepted: false },
+    ],
+    returns: [
+      { value: [1, , 3], accepted: true },
+      { value: [1, , 3, 4], accepted: true },
+      { value: [1, undefined, 3], accepted: false },
+      { value: [1, 2, 3], accepted: false },
     ],
   },
   {

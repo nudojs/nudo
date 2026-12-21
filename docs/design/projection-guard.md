@@ -49,8 +49,8 @@
 | `never` | 无条件拒绝 |
 | `sum`（联合） | 任一臂通过；任一臂不支持则整个 entry fail-closed |
 | `arr` | `Array.isArray` + 逐元素校验；长度任意 |
-| 定长 `tuple` | `Array.isArray` + `length === elements.length` + 逐位校验 |
-| 带 rest 的 `tuple` | 长度 `>= elements.length`，固定位逐位 + 尾段按 `rest` 域校验 |
+| 定长 `tuple` | `Array.isArray` + `length === elements.length` + 逐位校验；`holes` 固定前缀洞位要求 `!(i in v)`（显式 `undefined` / 有值拒绝），非洞位逐位校验 |
+| 带 rest 的 `tuple` | 长度 `>= elements.length`，固定位逐位 + 尾段按 `rest` 域校验；固定前缀 `holes` 同上 |
 | 普通对象 `obj` | 非 null、非数组对象；按结构校验声明的自有槽位（必填键存在；可选键缺失允许、存在时校验；显式 `undefined` 由语义层纳入域）；任意普通对象形状（空/非空、`open` 开/闭）均允许额外自有键；`open` 仅用于分析层键集完整性，不构成运行时排他约束 |
 | 对象 `index` 签名 | 仅支持 primitive `string`/`number` 形状的 `index.key`（`index.value` 仍按共享矩阵校验）；对每个自有可枚举字符串键的值（含声明槽）校验；`fromWrite` 不削弱校验；不支持的 key 形状显式诊断 fail-closed |
 | `fn` 形状 | 仅 `typeof v === "function"` 可调用容器检查；不校验形参/返回值；`ctor`/`slots` 不改变判定 |
@@ -70,7 +70,6 @@
 | 对象 `view`（数组视图 / 正则结果等） | array-view object unsupported |
 | 对象 `index` 的非 primitive `string`/`number` key 形状 | index signature key unsupported |
 | 对象 `symbolKey` / `internal` 槽 | symbol/internal slots unsupported |
-| 带 `holes` 的 `tuple` | tuple holes unsupported |
 | 环 / 嵌套超过 64 层 | cyclic / depth limit |
 | `signatureKind: "hof"`（泛型/HOF 主签名） | generic/HOF signature unsupported |
 | 畸形 rest 绑定（非 `array` / 非末位 / 可选 rest） | malformed rest parameter unsupported |
@@ -81,9 +80,9 @@
 
 ## 运行时与一致性测试
 
-- `packages/guard/src/__tests__/guard-runtime.test.ts`：真正 `import()` 生成代码（data URL）执行正/负值：primitive、字面量、union、tuple vs array、optional/nullish、rest、`restArgs` 签名、对象 required/optional/extra、对象 index（含嵌套 value 与 `fromWrite`）、`fn`、`eff`（Promise/Generator）、`assert` 抛错。
+- `packages/guard/src/__tests__/guard-runtime.test.ts`：真正 `import()` 生成代码（data URL）执行正/负值：primitive、字面量、union、tuple vs array、tuple holes、optional/nullish、rest、`restArgs` 签名、对象 required/optional/extra、对象 index（含嵌套 value 与 `fromWrite`）、`fn`、`eff`（Promise/Generator）、`assert` 抛错。
 - `packages/guard/src/__tests__/guard-conformance.test.ts`：fixture 表同时断言 `projectFunctionDts` 的声明文本与 guard 对同一组输入的接受/拒绝集合一致（observed→contract 优先级、observed widen、契约字面量、声明 any、tuple/array、optional/nullish、optional+rest、`restArgs`、对象可选字段、index/fn/Promise/Generator 容器）。
-- `packages/guard/src/__tests__/guard-diagnostics.test.ts`：unknown、HOF、tuple holes、不支持的 index key/eff 种类、view/未支持 brand、裸 any、rest 未知/非声明 any 元素、畸形 rest、空 entry 的诊断与 fail-closed 行为。
+- `packages/guard/src/__tests__/guard-diagnostics.test.ts`：unknown、HOF、不支持的 index key/eff 种类、view/未支持 brand、裸 any、rest 未知/非声明 any 元素、畸形 rest、空 entry 的诊断与 fail-closed 行为。
 - `packages/service/src/emit/__tests__/semantic-entry.test.ts`：语义层入口解析（evidence route、widen、tuple 折叠、optional/nullish、unknown、HOF kind、`restArgs` rest 容器形态、`resolveEntrySemanticsForContract` 复核路径）。
 
 ## CLI 接入（已落地，2026-12-16）

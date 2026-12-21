@@ -11,6 +11,7 @@ import {
   shape,
   str,
   string,
+  undefAbs,
   union,
   type Abs,
 } from "@nudojs/core";
@@ -254,6 +255,66 @@ describe("standard runtime — arrays, tuples, optional/nullish, rest", () => {
     expect(accepted(validate(arrayArgs, [[]]))).toBe(true);
     expect(accepted(validate(arrayArgs, [[1, "x"]]))).toBe(false);
     expect(accepted(validate(arrayArgs, [{}]))).toBe(false);
+  });
+
+  it("supports tuple holes, including rest tuples, without densifying into acceptance", async () => {
+    const holesAbs = abs(
+      { k: "tuple", elements: [num(), undefAbs(), num()], holes: [1] },
+      undefined,
+      undefined,
+      "exact",
+    );
+    const projection = projectStandard([manualEntry(holesAbs, holesAbs)]);
+    expect(projection.diagnostics).toEqual([]);
+    expect(projection.entries[0]?.ok).toBe(true);
+    const mod = await loadStandard(projection.code);
+    const args = schemaOf(mod, "FArgs");
+    const ret = schemaOf(mod, "FReturn");
+    expect(accepted(validate(args, [[1, , 3]]))).toBe(true);
+    const badUndefined = validate(args, [[1, undefined, 3]]);
+    expect(accepted(badUndefined)).toBe(false);
+    expect(issuesOf(badUndefined)[0]?.path).toEqual([0, 1]);
+    expect(issuesOf(badUndefined)[0]?.message).toContain("array hole");
+    expect(accepted(validate(args, [[1, 2, 3]]))).toBe(false);
+    expect(accepted(validate(args, [[1, , 3, 4]]))).toBe(false);
+    expect(accepted(validate(args, [[1, "x", 3]]))).toBe(false);
+    expect(accepted(validate(ret, [1, , 3]))).toBe(true);
+    expect(accepted(validate(ret, [1, undefined, 3]))).toBe(false);
+    expect(accepted(validate(ret, [1, 2, 3]))).toBe(false);
+
+    const restAbs = abs(
+      { k: "tuple", elements: [num(), undefAbs(), num()], rest: num(), holes: [1] },
+      undefined,
+      undefined,
+      "exact",
+    );
+    const rest = projectStandard([manualEntry(restAbs, restAbs, "rest")]);
+    expect(rest.diagnostics).toEqual([]);
+    const restMod = await loadStandard(rest.code);
+    const restArgs = schemaOf(restMod, "RestArgs");
+    const restReturn = schemaOf(restMod, "RestReturn");
+    expect(accepted(validate(restArgs, [[1, , 3]]))).toBe(true);
+    expect(accepted(validate(restArgs, [[1, , 3, 4, 5]]))).toBe(true);
+    expect(accepted(validate(restArgs, [[1, undefined, 3, 4]]))).toBe(false);
+    expect(accepted(validate(restArgs, [[1, 2, 3, 4]]))).toBe(false);
+    expect(accepted(validate(restArgs, [[1, , 3, "x"]]))).toBe(false);
+    expect(accepted(validate(restArgs, [[1, , 3, , 5]]))).toBe(false);
+    expect(accepted(validate(restReturn, [1, , 3, 4]))).toBe(true);
+    expect(accepted(validate(restReturn, [1, undefined, 3, 4]))).toBe(false);
+
+    const denseAbs = abs(
+      { k: "tuple", elements: [num(), num()] },
+      undefined,
+      undefined,
+      "exact",
+    );
+    const dense = projectStandard([manualEntry(denseAbs, denseAbs, "dense")]);
+    expect(dense.diagnostics).toEqual([]);
+    const denseMod = await loadStandard(dense.code);
+    const denseArgs = schemaOf(denseMod, "DenseArgs");
+    expect(accepted(validate(denseArgs, [[1, 2]]))).toBe(true);
+    expect(accepted(validate(denseArgs, [[1, undefined]]))).toBe(false);
+    expect(accepted(validate(denseArgs, [[1, "x"]]))).toBe(false);
   });
 
   it("admits omitted/undefined optional params and nullable returns, rejecting required gaps", async () => {

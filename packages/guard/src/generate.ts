@@ -16,6 +16,7 @@ import {
   PROJECTION_BRAND_HELPER,
   allocateProjectionIdent,
   analyzeGuardEntry,
+  normalizeProjectionTupleHoles,
 } from "./support.ts";
 
 type GenState = {
@@ -101,10 +102,7 @@ function buildChecker(a: Abs, state: GenState): string {
     case "tuple": {
       const n = shape.elements.length;
       const rest = shape.rest;
-      const elementChecks = shape.elements.map((el, i) => ({
-        i,
-        checker: buildChecker(el, state),
-      }));
+      const holes = new Set(normalizeProjectionTupleHoles(shape.holes, n));
       const restChecker = rest === undefined ? undefined : buildChecker(rest, state);
       if (rest === undefined) {
         body.push(
@@ -115,7 +113,14 @@ function buildChecker(a: Abs, state: GenState): string {
           `if (!Array.isArray(v) || v.length < ${n}) return __fail(path, ${json(`tuple of length >= ${n}`)}, Array.isArray(v) ? "array length " + v.length : __kind(v));`,
         );
       }
-      for (const { i, checker } of elementChecks) {
+      for (let i = 0; i < n; i++) {
+        if (holes.has(i)) {
+          body.push(
+            `if (${i} in v) return __fail(path + "[${i}]", "array hole", __kind(v[${i}]));`,
+          );
+          continue;
+        }
+        const checker = buildChecker(shape.elements[i]!, state);
         body.push(`{`);
         body.push(`  const r = ${checker}(v[${i}], path + "[${i}]");`);
         body.push(`  if (r !== null) return r;`);

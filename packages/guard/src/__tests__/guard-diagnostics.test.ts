@@ -98,19 +98,37 @@ describe("guard v1 unsupported shapes fail closed with diagnostics", () => {
     expect(() => (mod.assertApply as (...args: unknown[]) => void)(1, 2)).toThrow(TypeError);
   });
 
-  it("tuple holes, unsupported index keys, array views, and brands are diagnosed without silent acceptance", async () => {
+  it("tuple holes are accepted while non-hole tuples keep dense validation", async () => {
     const tupleHoles = abs(
-      { k: "tuple", elements: [num(), undefAbs()], holes: [1] },
+      { k: "tuple", elements: [num(), undefAbs(), num()], holes: [1] },
       undefined,
       undefined,
       "exact",
     );
     const holes = projectGuard([entry(tupleHoles, num(), "holes")]);
-    expect(holes.diagnostics).toHaveLength(1);
-    expect(holes.diagnostics[0]!.message).toContain("tuple holes");
+    expect(holes.diagnostics).toEqual([]);
+    expect(holes.entries[0]?.ok).toBe(true);
     const holesMod = await loadGuard(holes.code);
-    expect(holesMod.isHoles([1, undefined])).toBe(false);
+    expect(holesMod.isHoles([1, , 3])).toBe(true);
+    expect(holesMod.isHoles([1, undefined, 3])).toBe(false);
+    expect(holesMod.isHoles([1, 2, 3])).toBe(false);
 
+    const denseTuple = abs(
+      { k: "tuple", elements: [num(), num()] },
+      undefined,
+      undefined,
+      "exact",
+    );
+    const dense = projectGuard([entry(denseTuple, num(), "dense")]);
+    expect(dense.diagnostics).toEqual([]);
+    expect(dense.entries[0]?.ok).toBe(true);
+    const denseMod = await loadGuard(dense.code);
+    expect(denseMod.isDense([1, 2])).toBe(true);
+    expect(denseMod.isDense([1, undefined])).toBe(false);
+    expect(denseMod.isDense([1, "x"])).toBe(false);
+  });
+
+  it("unsupported index keys, array views, and brands are diagnosed without silent acceptance", async () => {
     const badIndexKeys: Array<{ label: string; key: Abs }> = [
       { label: "unknown", key: abs({ k: "unknown" }, undefined, undefined, "exact") },
       { label: "any", key: anyAbs },

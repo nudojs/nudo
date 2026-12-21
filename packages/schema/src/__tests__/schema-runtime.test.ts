@@ -14,6 +14,7 @@ import {
   shape,
   str,
   string,
+  undefAbs,
   union,
   type Abs,
 } from "@nudojs/core";
@@ -195,6 +196,63 @@ describe("schema runtime — arrays, tuples, optional/nullish, rest", () => {
       expect(arrayArgs.safeParse([[1, "x"]]).success).toBe(false);
       expect(arrayArgs.safeParse([{}]).success).toBe(false);
     }
+  });
+
+  it("supports tuple holes, including rest tuples, without densifying into acceptance", async () => {
+    const holesAbs = abs(
+      { k: "tuple", elements: [num(), undefAbs(), num()], holes: [1] },
+      undefined,
+      undefined,
+      "exact",
+    );
+    const projection = projectSchema([manualEntry(holesAbs, holesAbs)]);
+    expect(projection.diagnostics).toEqual([]);
+    expect(projection.entries[0]?.ok).toBe(true);
+    const mod = await loadSchema(projection.code);
+    const args = schemaOf(mod, "FArgs");
+    const ret = schemaOf(mod, "FReturn");
+    expect(args.safeParse([[1, , 3]]).success).toBe(true);
+    expect(args.safeParse([[1, undefined, 3]]).success).toBe(false);
+    expect(args.safeParse([[1, 2, 3]]).success).toBe(false);
+    expect(args.safeParse([[1, , 3, 4]]).success).toBe(false);
+    expect(args.safeParse([[1, "x", 3]]).success).toBe(false);
+    expect(ret.safeParse([1, , 3]).success).toBe(true);
+    expect(ret.safeParse([1, undefined, 3]).success).toBe(false);
+    expect(ret.safeParse([1, 2, 3]).success).toBe(false);
+
+    const restAbs = abs(
+      { k: "tuple", elements: [num(), undefAbs(), num()], rest: num(), holes: [1] },
+      undefined,
+      undefined,
+      "exact",
+    );
+    const rest = projectSchema([manualEntry(restAbs, restAbs, "rest")]);
+    expect(rest.diagnostics).toEqual([]);
+    const restMod = await loadSchema(rest.code);
+    const restArgs = schemaOf(restMod, "RestArgs");
+    const restReturn = schemaOf(restMod, "RestReturn");
+    expect(restArgs.safeParse([[1, , 3]]).success).toBe(true);
+    expect(restArgs.safeParse([[1, , 3, 4, 5]]).success).toBe(true);
+    expect(restArgs.safeParse([[1, undefined, 3, 4]]).success).toBe(false);
+    expect(restArgs.safeParse([[1, 2, 3, 4]]).success).toBe(false);
+    expect(restArgs.safeParse([[1, , 3, "x"]]).success).toBe(false);
+    expect(restArgs.safeParse([[1, , 3, , 5]]).success).toBe(false);
+    expect(restReturn.safeParse([1, , 3, 4]).success).toBe(true);
+    expect(restReturn.safeParse([1, undefined, 3, 4]).success).toBe(false);
+
+    const denseAbs = abs(
+      { k: "tuple", elements: [num(), num()] },
+      undefined,
+      undefined,
+      "exact",
+    );
+    const dense = projectSchema([manualEntry(denseAbs, denseAbs, "dense")]);
+    expect(dense.diagnostics).toEqual([]);
+    const denseMod = await loadSchema(dense.code);
+    const denseArgs = schemaOf(denseMod, "DenseArgs");
+    expect(denseArgs.safeParse([[1, 2]]).success).toBe(true);
+    expect(denseArgs.safeParse([[1, undefined]]).success).toBe(false);
+    expect(denseArgs.safeParse([[1, "x"]]).success).toBe(false);
   });
 
   it("admits omitted/undefined optional params and nullable return values, rejecting required gaps", async () => {

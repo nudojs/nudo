@@ -131,17 +131,42 @@ describe("standard unsupported shapes fail closed with guard/schema-aligned diag
     await expectAlignedForUnsupported(sem);
   });
 
+  it("tuple holes are accepted and enforce absence at hole positions", async () => {
+    const holesParam = abs(
+      { k: "tuple", elements: [num(), undefAbs(), num()], holes: [1] },
+      undefined,
+      undefined,
+      "exact",
+    );
+    const projection = projectStandard([entry(holesParam, num(), "holes")]);
+    expect(projection.diagnostics).toEqual([]);
+    expect(projection.entries[0]?.ok).toBe(true);
+    const mod = await loadStandard(projection.code);
+    const args = mod[projection.entries[0]!.args];
+    if (!args) throw new Error("generated tuple holes schema missing");
+    expect("issues" in args["~standard"].validate([[1, , 3]])).toBe(false);
+    expect("issues" in args["~standard"].validate([[1, undefined, 3]])).toBe(true);
+    expect("issues" in args["~standard"].validate([[1, 2, 3]])).toBe(true);
+    expect("issues" in args["~standard"].validate([[1, , 3, 4]])).toBe(true);
+
+    const denseParam = abs(
+      { k: "tuple", elements: [num(), num()] },
+      undefined,
+      undefined,
+      "exact",
+    );
+    const dense = projectStandard([entry(denseParam, num(), "dense")]);
+    expect(dense.diagnostics).toEqual([]);
+    const denseMod = await loadStandard(dense.code);
+    const denseArgs = denseMod[dense.entries[0]!.args];
+    if (!denseArgs) throw new Error("generated dense tuple schema missing");
+    expect("issues" in denseArgs["~standard"].validate([[1, 2]])).toBe(false);
+    expect("issues" in denseArgs["~standard"].validate([[1, undefined]])).toBe(true);
+    expect("issues" in denseArgs["~standard"].validate([[1, "x"]])).toBe(true);
+  });
+
   it("every unsupported Abs shape matches guard/schema diagnostics and rejects all values", async () => {
     const cases: Array<{ name: string; param: Abs }> = [
-      {
-        name: "holes",
-        param: abs(
-          { k: "tuple", elements: [num(), undefAbs()], holes: [1] },
-          undefined,
-          undefined,
-          "exact",
-        ),
-      },
       {
         name: "indexUnknownKey",
         param: abs(

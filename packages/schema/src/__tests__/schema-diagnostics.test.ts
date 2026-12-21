@@ -112,17 +112,42 @@ describe("schema (zod) unsupported shapes fail closed with guard-aligned diagnos
     expectAlignedForUnsupported(sem);
   });
 
+  it("tuple holes are accepted and enforce absence at hole positions", async () => {
+    const holesParam = abs(
+      { k: "tuple", elements: [num(), undefAbs(), num()], holes: [1] },
+      undefined,
+      undefined,
+      "exact",
+    );
+    const projection = projectSchema([entry(holesParam, num(), "holes")]);
+    expect(projection.diagnostics).toEqual([]);
+    expect(projection.entries[0]?.ok).toBe(true);
+    const mod = await loadSchema(projection.code);
+    const args = mod[projection.entries[0]!.args];
+    if (!args) throw new Error("generated tuple holes schema missing");
+    expect(args.safeParse([[1, , 3]]).success).toBe(true);
+    expect(args.safeParse([[1, undefined, 3]]).success).toBe(false);
+    expect(args.safeParse([[1, 2, 3]]).success).toBe(false);
+    expect(args.safeParse([[1, , 3, 4]]).success).toBe(false);
+
+    const denseParam = abs(
+      { k: "tuple", elements: [num(), num()] },
+      undefined,
+      undefined,
+      "exact",
+    );
+    const dense = projectSchema([entry(denseParam, num(), "dense")]);
+    expect(dense.diagnostics).toEqual([]);
+    const denseMod = await loadSchema(dense.code);
+    const denseArgs = denseMod[dense.entries[0]!.args];
+    if (!denseArgs) throw new Error("generated dense tuple schema missing");
+    expect(denseArgs.safeParse([[1, 2]]).success).toBe(true);
+    expect(denseArgs.safeParse([[1, undefined]]).success).toBe(false);
+    expect(denseArgs.safeParse([[1, "x"]]).success).toBe(false);
+  });
+
   it("every unsupported Abs shape matches guard diagnostics and rejects all values", async () => {
     const cases: Array<{ name: string; param: Abs }> = [
-      {
-        name: "holes",
-        param: abs(
-          { k: "tuple", elements: [num(), undefAbs()], holes: [1] },
-          undefined,
-          undefined,
-          "exact",
-        ),
-      },
       {
         name: "indexUnknownKey",
         param: abs(

@@ -130,9 +130,11 @@ export type ProjectionObjMeta<R> = {
  * Output visitor for the canonical traversal. Composites receive already
  * rendered children; a visitor is only invoked when all children are supported.
  * `tuple` passes `hasRest` separately so an explicit rest schema can be
- * distinguished from an absent one. For `obj`, `meta.open` is analysis-only
- * key-set completeness; runtime validators are structural like TS: every plain
- * object shape validates declared own slots and allows extra own keys.
+ * distinguished from an absent one, and `holes` as normalized sorted unique
+ * hole indices inside the fixed tuple prefix. For `obj`, `meta.open` is
+ * analysis-only key-set completeness; runtime validators are structural like
+ * TS: every plain object shape validates declared own slots and allows extra
+ * own keys.
  */
 export type ProjectionVisitors<R> = {
   lit: (a: Abs, value: LiteralValue) => R;
@@ -140,13 +142,36 @@ export type ProjectionVisitors<R> = {
   never: (a: Abs) => R;
   prim: (a: Abs, type: PrimName) => R;
   arr: (a: Abs, element: R) => R;
-  tuple: (a: Abs, elements: readonly R[], rest: R | undefined, hasRest: boolean) => R;
+  tuple: (
+    a: Abs,
+    elements: readonly R[],
+    rest: R | undefined,
+    hasRest: boolean,
+    holes: readonly number[],
+  ) => R;
   sum: (a: Abs, members: readonly R[]) => R;
   obj: (a: Abs, slots: readonly ProjectionObjSlot<R>[], meta: ProjectionObjMeta<R>) => R;
   fn: (a: Abs) => R;
   brand: (a: Abs, name: string) => R;
   eff: (a: Abs, kind: "promise" | "generator") => R;
 };
+
+/**
+ * Normalize tuple hole indices to sorted unique valid fixed-prefix positions.
+ * Out-of-range or malformed indices are ignored: holes only live in the fixed
+ * tuple prefix (rest elements are validated unchanged).
+ */
+export function normalizeProjectionTupleHoles(
+  holes: readonly number[] | undefined,
+  elementCount: number,
+): number[] {
+  if (!Array.isArray(holes) || holes.length === 0 || elementCount <= 0) return [];
+  const valid = new Set<number>();
+  for (const index of holes) {
+    if (Number.isInteger(index) && index >= 0 && index < elementCount) valid.add(index);
+  }
+  return [...valid].sort((left, right) => left - right);
+}
 
 function push(
   ctx: ProjectionSupportContext,
@@ -229,10 +254,7 @@ function walkNode<R>(
         return element === undefined ? undefined : visitors.arr(a, element);
       }
       case "tuple": {
-        if (shape.holes !== undefined && shape.holes.length > 0) {
-          push(ctx, "unsupported", path, "tuple holes are not supported by guard v1");
-          return undefined;
-        }
+        const holes = normalizeProjectionTupleHoles(shape.holes, shape.elements.length);
         let ok = true;
         const elements: R[] = [];
         shape.elements.forEach((el, i) => {
@@ -247,7 +269,7 @@ function walkNode<R>(
           else rest = rendered;
         }
         if (!ok) return undefined;
-        return visitors.tuple(a, elements, rest, shape.rest !== undefined);
+        return visitors.tuple(a, elements, rest, shape.rest !== undefined, holes);
       }
       case "sum": {
         if (shape.members.length === 0) {
