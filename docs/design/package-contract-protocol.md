@@ -1,6 +1,6 @@
 # 包级契约协议（`*.nudo.js`）— 规范
 
-> 状态：P0 规范（2026-12-21，依据 [ADR 0002](./adr-0002-contract-first-package-ecosystem.md)）；P2.0 首批实现（manifest 解析优先级/校验 + 受限运行时 + 模块图/check 消费 + 缓存指纹）；P2.1 显式消费者 trust allowlist（`nudo.packageContractTrust` opt-in 可信 JS 路径）已落地；P2.2 包契约→`.d.ts` 单向投影（`nudo export --format dts <file.nudo.js>`）已落地；P2.3 包治理（确定性 API hash、`nudo.contractApiHashes` 版本校验、保守 API diff、包契约健康检查 CLI/API）已落地；P2.4 导出级 `.deprecated(reason?)` 标记、P2.5 `nudo check` 调用点弃用告警、P2.6 Ed25519 包契约签名/消费者 key pin、P2.7 escape marker `deprecated` 字段、P2.8 CommonJS 静态导出/可信具名 re-export 改写、P2.9 可信 JS worker 执行隔离与 P2.10 Node 权限模型沙箱（非 OS 级 seccomp/容器沙箱）已落地。
+> 状态：P0 规范（2026-12-21，依据 [ADR 0002](./adr-0002-contract-first-package-ecosystem.md)）；P2.0 首批实现（manifest 解析优先级/校验 + 受限运行时 + 模块图/check 消费 + 缓存指纹）；P2.1 显式消费者 trust allowlist（`nudo.packageContractTrust` opt-in 可信 JS 路径）已落地；P2.2 包契约→`.d.ts` 单向投影（`nudo export --format dts <file.nudo.js>`）已落地；P2.3 包治理（确定性 API hash、`nudo.contractApiHashes` 版本校验、保守 API diff、包契约健康检查 CLI/API）已落地；P2.4 导出级 `.deprecated(reason?)` 标记、P2.5 `nudo check` 调用点弃用告警、P2.6 Ed25519 包契约签名/消费者 key pin、P2.7 escape marker `deprecated` 字段、P2.8 CommonJS 静态导出/可信具名 re-export 改写、P2.9 可信 JS worker 执行隔离、P2.10 Node 权限模型沙箱（非 OS 级 seccomp/容器沙箱）与 P2.11 LSP buffer-aware loader 能力透传（LSP 消费包契约）已落地。
 > 当前仍未实现：原生 OS 级沙箱（seccomp/namespace/容器；对象/类袋与构造器 dts 投影仍待 `ctorSig` 决策）。`node_modules` 未声明侧车仍永不 ambient 加载；TS 输入 `export --format dts` 仍走 `tsc` 过渡权威。
 > 真源：[ADR 0002](./adr-0002-contract-first-package-ecosystem.md)、[cli-semantics.md](./cli-semantics.md)、[refine-derivation.md](./refine-derivation.md)。
 
@@ -301,3 +301,7 @@ add("x", 2); // 由 tiny-lib 的包契约判定，而不是依赖消费者本地
 - 不需要在消费者仓库复制 `tiny-lib.nudo.js`；
 - 没有 `.d.ts` 时仍能得到公共入口契约；
 - 若 `tiny-lib` 未发布契约，回退到 legacy harvest/观测并明确提示。
+
+## 8.11 当前实现（P2.11，2026-12-23）
+
+- **LSP 能力透传**：`packages/lsp/src/validation.ts` 的 `makeBufferAwareLoadModule` 在保留 open-buffer 优先级与磁盘回退的同时，非枚举透传 `defaultLoadModule` 的 `resolvePath`、`loadExternalModule` 与 `packageContract` 能力（与 service guarded loader 同口径）。因此 LSP 的 check 诊断、module graph/agent 通道与依赖指纹使用同一包契约 resolver/trust/签名路径；未改变 open buffer 的候选解析顺序。

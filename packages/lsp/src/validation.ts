@@ -927,7 +927,11 @@ export function makeBufferAwareLoadModule(
     const open = openText(p);
     return open;
   };
-  return (spec: string, fromFile: string) => {
+  const wrapped: ((spec: string, fromFile: string) => string | undefined) & {
+    resolvePath?: (spec: string, fromFile: string) => string | undefined;
+    loadExternalModule?: (spec: string, fromFile: string, mode?: unknown) => string | undefined;
+    packageContract?: unknown;
+  } = (spec: string, fromFile: string) => {
     try {
       // 只在解析结果等于候选路径时用 buffer；禁止「任意 .nudo.js spec → 父侧车」
       // （否则 @nudo:import ./std.nudo.js 会串到打开中的 lib.nudo.js）
@@ -960,6 +964,42 @@ export function makeBufferAwareLoadModule(
     }
     return defaultLoadModule(spec, fromFile);
   };
+  // Core check/scan/fingerprint paths read host capabilities from the
+  // loadModule function object (`packageContract`, `resolvePath`,
+  // `loadExternalModule`). The open-buffer wrapper must keep those capabilities
+  // (CLI passes defaultLoadModule directly) or LSP loses package-contract
+  // enforcement/cache invalidation. Copy non-enumerably, matching service's
+  // guarded loader wrapper.
+  const defaultCaps = defaultLoadModule as unknown as {
+    resolvePath?: (spec: string, fromFile: string) => string | undefined;
+    loadExternalModule?: (spec: string, fromFile: string, mode?: unknown) => string | undefined;
+    packageContract?: unknown;
+  };
+  if (defaultCaps.resolvePath !== undefined) {
+    Object.defineProperty(wrapped, "resolvePath", {
+      value: defaultCaps.resolvePath,
+      enumerable: false,
+      configurable: true,
+      writable: true,
+    });
+  }
+  if (defaultCaps.loadExternalModule !== undefined) {
+    Object.defineProperty(wrapped, "loadExternalModule", {
+      value: defaultCaps.loadExternalModule,
+      enumerable: false,
+      configurable: true,
+      writable: true,
+    });
+  }
+  if (defaultCaps.packageContract !== undefined) {
+    Object.defineProperty(wrapped, "packageContract", {
+      value: defaultCaps.packageContract,
+      enumerable: false,
+      configurable: true,
+      writable: true,
+    });
+  }
+  return wrapped;
 }
 
 /**

@@ -1,6 +1,6 @@
 # JS Contract 生态替代 TypeScript 路线图（2026-12-21）
 
-> 状态：现行路线图；P0 规范与决策已落地（2026-12-21：ADR 0002 + package-contract-protocol.md）；P1.2.0–P1.2.4 契约表达力已落地；P2.0 包级 `.nudo.js` 首批实现（manifest 解析/校验、受限 AST 运行时、模块图/check 消费、缓存指纹）、P2.1 消费者 trust allowlist（`nudo.packageContractTrust` 显式 opt-in 可信 JS 回退）、P2.2 包契约→`.d.ts` 单向投影、P2.3 包治理（API hash/diff/健康检查）、P2.4 导出级 `.deprecated(reason?)` 标记传播、P2.5 `nudo check` 调用点弃用告警、P2.6 Ed25519 包契约签名/key pin、P2.7 escape marker `deprecated` 字段、P2.8 CommonJS 静态导出/可信具名 re-export 改写、P2.9 可信 JS worker 执行隔离与 P2.10 Node 权限模型沙箱已落地；P1 其余与 P2 其余（原生 OS 级沙箱、对象/类袋→dts）、P3–P4 待实施。
+> 状态：现行路线图；P0 规范与决策已落地（2026-12-21：ADR 0002 + package-contract-protocol.md）；P1.2.0–P1.2.4 契约表达力已落地；P2.0 包级 `.nudo.js` 首批实现（manifest 解析/校验、受限 AST 运行时、模块图/check 消费、缓存指纹）、P2.1 消费者 trust allowlist（`nudo.packageContractTrust` 显式 opt-in 可信 JS 回退）、P2.2 包契约→`.d.ts` 单向投影、P2.3 包治理（API hash/diff/健康检查）、P2.4 导出级 `.deprecated(reason?)` 标记传播、P2.5 `nudo check` 调用点弃用告警、P2.6 Ed25519 包契约签名/key pin、P2.7 escape marker `deprecated` 字段、P2.8 CommonJS 静态导出/可信具名 re-export 改写、P2.9 可信 JS worker 执行隔离、P2.10 Node 权限模型沙箱与 P2.11 LSP buffer-aware loader 能力透传已落地；P1 其余与 P2 其余（原生 OS 级沙箱、对象/类袋→dts）、P3–P4 待实施。
 > 定位修正：Nudo 的目标语言是 **JavaScript**，目标不是替换 `tsc` 在 TS 项目里的位置，而是以 **JS + 一等 contract** 替代整个 TypeScript 生态（契约/类型表达、包声明与消费、IDE、CI、迁移与周边工具）。
 > 相关真源与基线：[kernel-merge.md](../kernel-merge.md)、[cli-semantics.md](../cli-semantics.md)、[refine-derivation.md](../refine-derivation.md)、[limitations.md](../limitations.md)、[projection-support-matrix.md](../projection-support-matrix.md)、[ecosystem-rebuild-roadmap.md](../ecosystem-rebuild-roadmap.md)、[hof-relations.md](../hof-relations.md)、[ADR 0002](../adr-0002-contract-first-package-ecosystem.md)、[package-contract-protocol.md](../package-contract-protocol.md)、[2026-12-20 真实仓库采用闭环](./2026-12-20-real-repo-adoption-closure.md)。
 
@@ -136,7 +136,8 @@
 - P2.8 已落地：依赖包契约 CommonJS 静态导出（`exports.foo` / `module.exports.foo` / `module.exports = {…}` / `module.exports = <expr>` → `default`）进入受限解释器与可信 JS 重写（含相对 `.nudo.js` 依赖）；静态导出按声明顺序合并、重复/保留名与动态/嵌套/非顶层赋值 fail-closed；可信回退把具名 `export { … } from` 改写为 `import` + 别名导出、显式拒绝 `export *`（`nudo:contract-load`）；CJS/re-export 发布边界写入协议 §3/§8.8。
 - P2.9 已落地：可信 JS 回退在独立 `worker_threads` worker 中执行（受限运行时仍优先；仅失败后启动）；worker 执行同一 `execNudoModule` + CJS/re-export 改写 + 校验，plain graph（`nudo-package-contract-graph-v1`）经 `SharedArrayBuffer`+`MessagePort` 同步回传，保留约束身份/循环 `lazy()` thunk/`int`/`readonly`/deprecation；非法导出值 fail-closed；有界等待（`NUDO_PACKAGE_CONTRACT_WORKER_TIMEOUT_MS`）与内存上限（`NUDO_PACKAGE_CONTRACT_WORKER_MAX_OLD_MB`），超时/启动失败/非法响应均 `nudo:contract-load` 且强制终止 worker（不回退主线程执行）；**仍非安全沙箱**。
 - P2.10 已落地：可信 worker `execArgv` 强制 Node `--permission`（Node 22 回退 `--experimental-permission`），不授予 fs 写/子进程/addons/WASI/FFI/inspector、支持版本的网络与 dist 模式 worker；dist 只读 service dist + 运行依赖包根（含 pnpm symlink/祖先 node_modules）+ 契约包根/契约文件；source 模式因 tsx/esbuild 放宽工作区读与 worker；`env` 仅传 `PATH`/预算变量/tsx 配置，stdout/stderr 隔离；无权限模型支持 fail-closed。
-- 仍待实施：原生 OS 级沙箱（seccomp/namespace/容器）；契约→`.d.ts` 的对象/类袋与构造器支持（依赖后续 `ctorSig` 决策）。
+- P2.11 已落地：LSP `makeBufferAwareLoadModule` 将 `defaultLoadModule` 的 `resolvePath` / `loadExternalModule` / `packageContract` 非枚举能力透传到 buffer-aware loader；LSP check/agent/诊断与依赖指纹消费依赖包契约（与 CLI 同一 resolver/trust）；新增 LSP package-contract loader 回归。
+- 仍待实施：原生 OS 级沙箱（seccomp/namespace/容器）；契约→`.d.ts` 的对象/类袋与构造器支持（依赖后续 `ctorSig` 决策）；LSP workspace 全量契约补全/重构仍归 P3。
 
 ### P3：契约编写、迁移与 IDE
 
