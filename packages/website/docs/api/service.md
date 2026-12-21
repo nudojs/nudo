@@ -873,10 +873,12 @@ Includes the `@nudojs/service` (`src/index.ts`) face and public emit faces re-ex
 | <a id="packagecontractapierror"></a>`PackageContractApiError` | fn | — | `PackageContractApiError extends Error { constructor(message: string) { super(message); this.name = "PackageContractApiError"; } }` |
 | <a id="packagecontractapiexportkind"></a>`PackageContractApiExportKind` | type | — | `PackageContractApiExportKind = "fn" \| "value" \| "escape" \| "bag"` |
 | <a id="packagecontractapihash"></a>`packageContractApiHash` | fn | Deterministic package-contract API hash (`sha256:<hex>`). | `packageContractApiHash(exports: Record<string, unknown>): string` |
+| <a id="packagecontractdeprecation"></a>`PackageContractDeprecation` | type | — | `PackageContractDeprecation = { readonly reason?: string; }` |
 | <a id="packagecontractdtsdiagnostic"></a>`PackageContractDtsDiagnostic` | type | — | `PackageContractDtsDiagnostic = { readonly code: string; readonly exportName: string; readonly message: string; }` |
 | <a id="packagecontractdtsresult"></a>`PackageContractDtsResult` | type | — | `PackageContractDtsResult extends DtsModuleProjection { readonly code: string; readonly exportNames: string[]; readonly diagnostics: Packa...` |
 | <a id="packagecontractescapemarker"></a>`PackageContractEscapeMarker` | type | — | `PackageContractEscapeMarker = { readonly kind: "skip" \| "opaque"; readonly returns?: NudoConstraint; }` |
 | <a id="packagecontractfilelookup"></a>`PackageContractFileLookup` | type | — | `PackageContractFileLookup = \| { kind: "none" } \| { kind: "found"; path: string; exports: Record<string, unknown>; fingerprint: string; ge...` |
+| <a id="packagecontracthealthdeprecation"></a>`PackageContractHealthDeprecation` | type | — | `PackageContractHealthDeprecation = { readonly exportName: string; readonly reason?: string; }` |
 | <a id="packagecontracthealthdiagnostic"></a>`PackageContractHealthDiagnostic` | type | — | `PackageContractHealthDiagnostic = { readonly code: string; readonly severity: PackageContractHealthSeverity; readonly message: string; re...` |
 | <a id="packagecontracthealthentry"></a>`PackageContractHealthEntry` | type | — | `PackageContractHealthEntry = { readonly subpath: string; readonly source: string; readonly path: string; readonly ok: boolean; readonly f...` |
 | <a id="packagecontracthealthreport"></a>`PackageContractHealthReport` | type | — | `PackageContractHealthReport = { readonly ok: boolean; readonly pkgDir: string; readonly manifestPath: string; readonly pkgName?: string; ...` |
@@ -888,6 +890,7 @@ Includes the `@nudojs/service` (`src/index.ts`) face and public emit faces re-ex
 | <a id="paramdefaulttype"></a>`paramDefaultType` | fn | 形参**默认值**的类型证据（`f(x = 1)` ⇒ `number`）。 | `paramDefaultType( fn: FunctionAnalysis, index: number, isRest: boolean, surface: DtsModuleSurface \| undefined, ): string \| undefined` |
 | <a id="paramface"></a>`ParamFace` | type | 契约参数面的一条：槽位键 + entry Abs + 可选性。 | `ParamFace = { name: string; abs: Abs; optional?: boolean; display?: string; }` |
 | <a id="parseignorethrows"></a>`parseIgnoreThrows` | fn | `--ignore-throws` / `package.json#nudo.check.ignoreThrows` 解析的 **单一实现**（CLI / LSP / vite-plugin 三面共享）。 | `parseIgnoreThrows(raw?: unknown): string[] \| undefined` |
+| <a id="parsepackagecontractdeprecation"></a>`parsePackageContractDeprecation` | fn | Validate an export-root deprecation metadata object (`NudoConstraint.deprecation` from `.deprecated(reason?)`). | `parsePackageContractDeprecation( value: unknown, )` |
 | <a id="parsepackagecontractescapemarker"></a>`parsePackageContractEscapeMarker` | fn | Validate an independent escape-marker export (`{ skip: true }` / `{ opaque: true, returns: <constraint> }`). | `parsePackageContractEscapeMarker( value: unknown, )` |
 | <a id="pathenvpreloadfingerprint"></a>`pathEnvPreloadFingerprint` | fn | **预载状态**指纹（已驻留的 path env 文件：路径 + mtimeMs）。 | `pathEnvPreloadFingerprint(): string` |
 | <a id="patherror"></a>`PathError` | type | 路径错误（--json 信封的 pathErrors 面；非 JSON 面走 usage error）。 | `PathError = { path: string; code: PathErrorCode; message: string; suggestion: string; }` |

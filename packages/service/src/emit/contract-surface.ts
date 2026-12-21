@@ -120,6 +120,8 @@ export type ContractSurfaceEntry = {
    * 但**另一侧**的义务没被执法 ⇒ 契约面不得静默（check 面是 warning）。
    */
   undecidable?: { params: string[]; returns?: boolean };
+  /** P2.4 export-root deprecation flag (`.deprecated(reason?)`). */
+  deprecation?: { readonly reason?: string };
 };
 
 /**
@@ -202,6 +204,12 @@ export function formatContractSurfaceLine(e: ContractSurfaceEntry): string {
   // 逃生标记紧跟形参表（与 core 的 `() => skip → R` 同读法）：
   // `f  [handwritten]  (x: any)  [skip] → number()`
   if (e.escape !== undefined) line += `  [${e.escape}]`;
+  if (e.deprecation !== undefined) {
+    line +=
+      e.deprecation.reason !== undefined
+        ? `  [deprecated: ${e.deprecation.reason}]`
+        : "  [deprecated]";
+  }
   if (e.returns !== undefined) line += ` → ${e.returns}`;
   if (e.extraParams && e.extraParams.length > 0) {
     const extra = e.extraParams
@@ -326,6 +334,7 @@ function effectiveEntry(
     // 在打印边界被丢掉）。
     ...(eff.conflict !== undefined ? { conflict: eff.conflict } : {}),
     ...(eff.undecidable !== undefined ? { undecidable: eff.undecidable } : {}),
+    ...(eff.deprecation !== undefined ? { deprecation: eff.deprecation } : {}),
   };
 }
 
@@ -401,6 +410,8 @@ type EncodedConstraint = {
   binder?: string;
   /** `ref(name).at(path)?` reference into the same constraint tree. */
   ref?: { name: string; path?: string[] };
+  /** Export-root deprecation metadata (`deprecated(reason?)`). */
+  deprecation?: { reason?: string };
   /** Dependent comparison relation anchored on the current slot term. */
   relational?: { rel: "gt" | "ge" | "lt" | "le"; term: EncodedTerm };
   /** lazy 槽 → 节点表下标（thunk 身份去重后的展开节点） */
@@ -649,6 +660,11 @@ export function encodeConstraint(c: NudoConstraint, codec: ConstraintCodec): Enc
       ...(c.ref.path !== undefined ? { path: [...c.ref.path] } : {}),
     };
   }
+  if (c.deprecation) {
+    out.deprecation = {
+      ...(c.deprecation.reason !== undefined ? { reason: c.deprecation.reason } : {}),
+    };
+  }
   if (c.relational) {
     out.relational = {
       rel: c.relational.rel,
@@ -749,6 +765,11 @@ function fillConstraint(
       ...(src.ref.path !== undefined ? { path: [...src.ref.path] } : {}),
     };
   }
+  if (src.deprecation !== undefined) {
+    dst.deprecation = {
+      ...(src.deprecation.reason !== undefined ? { reason: src.deprecation.reason } : {}),
+    };
+  }
   if (src.relational !== undefined) {
     dst.relational = {
       rel: src.relational.rel,
@@ -803,6 +824,8 @@ type CachedEffectiveContract = {
   overloads?: EncodedFnConstraint[];
   /** Cross-slot binders (`bind(...)` table), including implicit class-instance `This`. */
   binders?: Record<string, EncodedConstraint>;
+  /** Export-root deprecation metadata (`EffectiveContract.deprecation`). */
+  deprecation?: { reason?: string };
 };
 
 /**
@@ -829,8 +852,11 @@ type CachedEffectiveContract = {
  * v9（2026-12-21 · P1.2.4）：约束编码补齐 `binder` / `ref` / `relational`
  * 槽且有效契约编码新增 `binders`（含实例方法隐式 `This`）⇒ 旧表命中会
  * 静默丢 bind/ref 变 any ⇒ 整层 miss。
+ *
+ * v10（2026-12-21 · P2.4）：约束/有效契约编码新增导出级 `deprecation`
+ * （`.deprecated(reason?)`）⇒ 旧表命中会静默丢 `@deprecated` 元数据 ⇒ 整层 miss。
  */
-const IFACE_TABLE_VERSION = 9;
+const IFACE_TABLE_VERSION = 10;
 
 /** null = implicit 负缓存 */
 type ContractTableJson = {
@@ -878,6 +904,13 @@ function cachedToEffective(
           overloads: e.overloads.map(
             (arm) => decodeConstraint({ __nudoConstraint: true, fn: arm }, nodes).fn!,
           ),
+        }
+      : {}),
+    ...(e.deprecation
+      ? {
+          deprecation: {
+            ...(e.deprecation.reason !== undefined ? { reason: e.deprecation.reason } : {}),
+          },
         }
       : {}),
     ...(e.conflict ? { conflict: e.conflict } : {}),
@@ -1051,6 +1084,15 @@ async function contractSurfaceInSession(
             ...(eff.overloads
               ? {
                   overloads: eff.overloads.map((arm) => encodeFnConstraint(arm, codec)),
+                }
+              : {}),
+            ...(eff.deprecation
+              ? {
+                  deprecation: {
+                    ...(eff.deprecation.reason !== undefined
+                      ? { reason: eff.deprecation.reason }
+                      : {}),
+                  },
                 }
               : {}),
             ...(eff.conflict ? { conflict: eff.conflict } : {}),

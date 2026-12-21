@@ -6,6 +6,7 @@
  */
 import { describe, it, expect } from "vitest";
 import { join } from "node:path";
+import { fn, number } from "@nudojs/core";
 import { loadPackageContractFileForProjection } from "../package-contract.ts";
 import { projectPackageContractDts } from "../emit/contract-dts.ts";
 import { tmpProject } from "./tmp-project.ts";
@@ -154,5 +155,46 @@ export const notAConstraint = 42;
     const missing = loadPackageContractFileForProjection(join(dir, "missing.nudo.js"));
     expect(missing.kind).toBe("error");
     if (missing.kind === "error") expect(missing.message).toContain("cannot be read");
+  });
+
+  it("projects .deprecated(reason?) into @deprecated JSDoc for functions and values, and rejects malformed metadata", () => {
+    const { result } = projectContract({
+      "index.nudo.js": `
+import { fn, number, string, overloads } from "@nudojs/core";
+export const legacy = fn({ x: number() }, number()).deprecated("  use modern\\nAPI  ");
+export const bare = fn({ x: number() }, number()).deprecated();
+export const legacyValue = string().deprecated("use newValue");
+export const oldOverload = overloads(fn({ x: number() }, string()), fn({ x: string() }, number())).deprecated("use overloaded");
+export default fn({ x: number() }, string()).deprecated("default deprecated");
+`,
+    });
+    expect(result.diagnostics).toEqual([]);
+    const text = result.code;
+    expect(text).toContain(
+      "/**\n * @deprecated use modern API\n * Contract: x: number()\n * Contract: return: number()\n */\nexport declare function legacy(x: number): number;",
+    );
+    expect(text).toContain(
+      "/**\n * @deprecated\n * Contract: x: number()\n * Contract: return: number()\n */\nexport declare function bare(x: number): number;",
+    );
+    expect(text).toContain(" * @deprecated use newValue\n */\nexport declare const legacyValue: string;");
+    expect(text).toContain(
+      "/**\n * @deprecated use overloaded\n * Contract: x: union(number(), string())\n * Contract: return: union(string(), number())\n */\nexport declare function oldOverload(x: number): string;",
+    );
+    expect(text).toContain("export declare function oldOverload(x: string): number;");
+    expect(text).toContain(
+      "/**\n * @deprecated default deprecated\n * Contract: x: number()\n * Contract: return: string()\n */\nexport default function (x: number): string;",
+    );
+
+    const rawFn = fn({ x: number() }, number()) as Record<string, unknown>;
+    const malformed = projectPackageContractDts({
+      bad: { ...rawFn, deprecation: { reason: 42 } } as unknown as Record<string, unknown>,
+      unknownKey: { ...rawFn, deprecation: { reason: "ok", extra: true } },
+    });
+    expect(malformed.lines).toEqual([]);
+    expect(malformed.diagnostics.map((d) => d.code)).toEqual([
+      "nudo:contract-load",
+      "nudo:contract-load",
+    ]);
+    expect(malformed.diagnostics[0]!.message).toContain("deprecation");
   });
 });

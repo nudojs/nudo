@@ -29,7 +29,10 @@ import type {
 import { contractLiteralTSType } from "./dts-signature.ts";
 import type { DtsOverloadFace } from "./semantic/evidence.ts";
 import type { DtsModuleSurface } from "./dts-ir.ts";
-import { parsePackageContractEscapeMarker } from "../package-contract-api.ts";
+import {
+  parsePackageContractDeprecation,
+  parsePackageContractEscapeMarker,
+} from "../package-contract-api.ts";
 
 export type PackageContractDtsDiagnostic = {
   readonly code: string;
@@ -71,6 +74,10 @@ function contractFnFace(raw: NudoConstraint, exportName: string): {
   }
   const fn = raw.fn;
   if (!fn) throw new Error("export is not a fn(...) contract");
+  const deprecation = parsePackageContractDeprecation(raw.deprecation);
+  if (!deprecation.ok) {
+    throw new Error(`invalid deprecation marker: ${deprecation.reason}`);
+  }
   const paramNames = Object.keys(fn.params);
   const paramTypes = absValue.shape.paramTypes;
   const params = paramNames.map((name, i) => {
@@ -111,6 +118,7 @@ function contractFnFace(raw: NudoConstraint, exportName: string): {
     ...(returnAbs !== undefined ? { return: returnAbs } : {}),
     ...(returnDisplay !== undefined ? { returnDisplay } : {}),
     ...(overloads !== undefined ? { overloads } : {}),
+    ...(deprecation.deprecation !== undefined ? { deprecated: deprecation.deprecation } : {}),
   };
   return { face, abs: absValue, paramNames };
 }
@@ -240,11 +248,18 @@ export function projectPackageContractDts(
 
     if (!raw.fn) {
       try {
+        const deprecation = parsePackageContractDeprecation(raw.deprecation);
+        if (!deprecation.ok) {
+          throw new Error(`invalid deprecation marker: ${deprecation.reason}`);
+        }
         const value = constraintToEntryAbs(raw, exportName);
         const literalType = contractLiteralTSType(value);
         surface.values.set(exportName, {
           kind: "const",
           ...(literalType !== undefined ? { typeText: literalType } : {}),
+          ...(deprecation.deprecation !== undefined
+            ? { deprecated: deprecation.deprecation }
+            : {}),
         });
         valueAbs.set(exportName, value);
       } catch (e) {

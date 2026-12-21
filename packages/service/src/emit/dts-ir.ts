@@ -105,6 +105,9 @@ export interface DtsValueSurface {
   userSymbolKeys?: string[];
 
   nonFunctionValue?: boolean;
+
+  /** Export-root deprecation marker (`.deprecated(reason?)`) → `@deprecated` JSDoc. */
+  deprecated?: { readonly reason?: string };
 }
 
 export interface DtsImportSurface {

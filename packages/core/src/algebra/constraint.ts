@@ -133,6 +133,12 @@ export type NudoConstraint = {
    */
   readonly ref?: { readonly name: string; readonly path?: readonly string[] };
   /**
+   * 导出级弃用标记（P2.4，`.deprecated(reason?)`）：仅根导出约束携带；
+   * 属声明性元数据，不改变 Abs 域/校验义务，供 dts `@deprecated`、API hash/diff
+   * 与包健康检查传播。嵌套位置（字段/形参/返回等）构造期拒绝。
+   */
+  readonly deprecation?: { readonly reason?: string };
+  /**
    * ABS-01 依赖式关系约束（`@nudo:contract return > x` 的侧车形态
    * `rel(">", "x")`）：本槽位与外部绑定名（参数 / 顶层局部）的比较义务。
    * 只承载比较，不引入第二套类型语法。
@@ -204,6 +210,12 @@ export type ConstraintBuilder = NudoConstraint & {
    * 合法（其余形态 throw）。路径段是字段名。
    */
   at(...path: string[]): ConstraintBuilder;
+  /**
+   * 导出级弃用标记（P2.4）：`fn(...).deprecated("use newApi")`。只允许出现在
+   * 导出根约束（嵌套进 shape/fn 字段/形参/返回等 ⇒ 构造期 throw）；不改变
+   * 推断/校验域，只进入 dts `@deprecated`、包 API hash/diff 与健康检查。
+   */
+  deprecated(reason?: string): ConstraintBuilder;
 };
 
 /** 构建器嵌套实参统一输入面（约束 / builder / 字面量） */
@@ -239,6 +251,33 @@ function assertNoReadonly(c: NudoConstraint, ctx: string): void {
   if (isReadonlyFlag(c)) {
     throw new Error(
       `nudo ${ctx}: .readonly() is only supported on shape fields (e.g. shape({ x: number().readonly() }))`,
+    );
+  }
+}
+
+const DEPRECATION_REASON_MAX_CHARS = 512;
+
+function normalizeDeprecationReason(reason: unknown): { readonly reason?: string } {
+  if (reason === undefined) return {};
+  if (typeof reason !== "string") {
+    throw new Error(
+      `nudo deprecated(): reason must be a string when provided, got ${typeof reason}`,
+    );
+  }
+  const trimmed = reason.trim();
+  if (trimmed.length > DEPRECATION_REASON_MAX_CHARS) {
+    throw new Error(
+      `nudo deprecated(): reason exceeds ${DEPRECATION_REASON_MAX_CHARS} characters`,
+    );
+  }
+  return trimmed.length > 0 ? { reason: trimmed } : {};
+}
+
+/** `.deprecated()` 只允许挂在导出根约束上——嵌套进字段/形参等一律拒绝 */
+function assertNoDeprecation(c: NudoConstraint, ctx: string): void {
+  if (c.deprecation !== undefined) {
+    throw new Error(
+      `nudo ${ctx}: .deprecated() is only supported on export root constraints (apply it after building the export constraint)`,
     );
   }
 }
@@ -282,6 +321,7 @@ function makeBuilder(
     binder?: string;
     ref?: { readonly name: string; readonly path?: readonly string[] };
     relational?: { readonly rel: "gt" | "ge" | "lt" | "le"; readonly term: Term };
+    deprecation?: { readonly reason?: string };
   },
 ): ConstraintBuilder {
   const fields = extra?.fields;
@@ -299,6 +339,7 @@ function makeBuilder(
   const binderSlot = extra?.binder;
   const refSlot = extra?.ref;
   const relationalSlot = extra?.relational;
+  const deprecationSlot = extra?.deprecation;
   // base 不携带 int 键（methods-last 下会被同名方法覆盖，信息反而丢失）：
   // int 标志经 intFlaggedBuilders WeakSet 承载，归一化时由 isIntFlag 落回数据
   const base: NudoConstraint = {
@@ -319,6 +360,7 @@ function makeBuilder(
     ...(binderSlot !== undefined ? { binder: binderSlot } : {}),
     ...(refSlot ? { ref: refSlot } : {}),
     ...(relationalSlot ? { relational: relationalSlot } : {}),
+    ...(deprecationSlot ? { deprecation: deprecationSlot } : {}),
   };
   const add = (p: Pred): ConstraintBuilder =>
     makeBuilder(prim, [...preds, p], extra);
@@ -465,6 +507,11 @@ function makeBuilder(
           },
         });
       },
+      deprecated: (reason?: string) =>
+        makeBuilder(prim, preds, {
+          ...extra,
+          deprecation: normalizeDeprecationReason(reason),
+        }),
     },
   ) as ConstraintBuilder;
   if (isInt) intFlaggedBuilders.add(builder as object);
@@ -523,6 +570,7 @@ export function bind(
     );
   const inner = asNestedConstraint(c, "bind(name, constraint)");
   assertNoReadonly(inner, "bind(name, constraint)");
+  assertNoDeprecation(inner, "bind(name, constraint)");
   return makeBuilder(inner.prim, inner.preds, { ...innerData(inner), binder: name });
 }
 
@@ -582,6 +630,7 @@ function innerData(c: NudoConstraint): {
   binder?: string;
   ref?: { readonly name: string; readonly path?: readonly string[] };
   relational?: { readonly rel: "gt" | "ge" | "lt" | "le"; readonly term: Term };
+  deprecation?: { readonly reason?: string };
 } {
   return {
     ...(c.fields ? { fields: c.fields } : {}),
@@ -599,6 +648,7 @@ function innerData(c: NudoConstraint): {
     ...(c.binder !== undefined ? { binder: c.binder } : {}),
     ...(c.ref ? { ref: c.ref } : {}),
     ...(c.relational ? { relational: c.relational } : {}),
+    ...(c.deprecation ? { deprecation: c.deprecation } : {}),
   };
 }
 
@@ -631,6 +681,7 @@ export function array(
     );
   const element = asNestedConstraint(item, "array(item)");
   assertNoReadonly(element, "array(item)");
+  assertNoDeprecation(element, "array(item)");
   return makeBuilder(undefined, [], { element });
 }
 
@@ -662,6 +713,7 @@ export function shape(
   const mapped: Record<string, NudoField> = Object.create(null);
   for (const [k, v] of Object.entries(source)) {
     const raw = asNestedConstraint(v, `shape 字段 '${k}'`);
+    assertNoDeprecation(raw, `shape field '${k}'`);
     const readonly = isReadonlyFlag(raw);
     const constraint = readonly ? stripReadonlyFlag(raw) : raw;
     mapped[k] = {
@@ -760,8 +812,10 @@ export function record(
     );
   const keyC = asNestedConstraint(key, "record key");
   assertNoReadonly(keyC, "record key");
+  assertNoDeprecation(keyC, "record key");
   const valueC = asNestedConstraint(value, "record value");
   assertNoReadonly(valueC, "record value");
+  assertNoDeprecation(valueC, "record value");
   if (isBarePrimKey(keyC, "string") || isBarePrimKey(keyC, "number")) {
     if (valueC.isOptional)
       throw new Error(
@@ -819,13 +873,17 @@ export function tuple(
   const normalized = elements.map((el, i) => {
     const c = asNestedConstraint(el, `tuple element [${i}]`);
     assertNoReadonly(c, `tuple element [${i}]`);
+    assertNoDeprecation(c, `tuple element [${i}]`);
     return c;
   });
   const rest =
     options?.rest !== undefined
       ? asNestedConstraint(options.rest, "tuple rest")
       : undefined;
-  if (rest !== undefined) assertNoReadonly(rest, "tuple rest");
+  if (rest !== undefined) {
+    assertNoReadonly(rest, "tuple rest");
+    assertNoDeprecation(rest, "tuple rest");
+  }
   let holes: number[] | undefined;
   if (options?.holes !== undefined) {
     if (!Array.isArray(options.holes))
@@ -879,6 +937,7 @@ export function brand(name: string, shape: ConstraintInput): ConstraintBuilder {
     );
   const inner = asNestedConstraint(shape, "brand(name, shape)");
   assertNoReadonly(inner, "brand(name, shape)");
+  assertNoDeprecation(inner, "brand(name, shape)");
   return makeBuilder(undefined, [], { brand: { name, shape: inner } });
 }
 
@@ -899,6 +958,7 @@ export function eff(
     );
   const innerC = asNestedConstraint(inner, "eff(kind, inner)");
   assertNoReadonly(innerC, "eff(kind, inner)");
+  assertNoDeprecation(innerC, "eff(kind, inner)");
   return makeBuilder(undefined, [], { eff: { kind, inner: innerC } });
 }
 
@@ -962,6 +1022,7 @@ function toPlainConstraint(c: NudoConstraint): NudoConstraint {
     ...(c.binder !== undefined ? { binder: c.binder } : {}),
     ...(c.ref ? { ref: c.ref } : {}),
     ...(c.relational ? { relational: c.relational } : {}),
+    ...(c.deprecation ? { deprecation: c.deprecation } : {}),
   };
 }
 
@@ -1010,6 +1071,7 @@ export function union(
     members: cs.map((c) => {
       const m = asNestedConstraint(c, "union member");
       assertNoReadonly(m, "union member");
+      assertNoDeprecation(m, "union member");
       return m;
     }),
   });
@@ -1026,6 +1088,7 @@ export function nullable(
 ): ConstraintBuilder {
   const inner = asNestedConstraint(c, "nullable()");
   assertNoReadonly(inner, "nullable()");
+  assertNoDeprecation(inner, "nullable()");
   return makeBuilder(undefined, [], {
     members: [
       inner,
@@ -1329,6 +1392,7 @@ export function fn(
   for (const [k, v] of Object.entries(fields)) {
     const c = asNestedConstraint(v, `fn param '${k}'`);
     assertNoReadonly(c, `fn param '${k}'`);
+    assertNoDeprecation(c, `fn param '${k}'`);
     normalized[k] = c;
   }
   let throwsSlot: NudoConstraint | undefined;
@@ -1341,6 +1405,7 @@ export function fn(
     if (opts.throws !== undefined) {
       const declared = asNestedConstraint(opts.throws, "fn throws");
       assertNoReadonly(declared, "fn throws");
+      assertNoDeprecation(declared, "fn throws");
       if (throwConstraintToKinds(declared) === undefined) {
         throw new Error(
           'nudo fn(): the throws declaration does not name an error kind — use lit("TypeError"), "TypeError", or a union of them (a numeric / nullish literal carries no error name)',
@@ -1362,7 +1427,10 @@ export function fn(
     returns !== undefined
       ? asNestedConstraint(returns, "fn return value")
       : undefined;
-  if (returnC !== undefined) assertNoReadonly(returnC, "fn return value");
+  if (returnC !== undefined) {
+    assertNoReadonly(returnC, "fn return value");
+    assertNoDeprecation(returnC, "fn return value");
+  }
   validateFnParams(normalized, "fn()");
   return makeBuilder(undefined, [], {
     fn: {
@@ -1400,6 +1468,7 @@ export function andC(
     if (!isConstraint(c))
       throw new Error("nudo: expected a constraint value (number()/string()/… or a combinator)");
     const plain = derefConstraint(c);
+    assertNoDeprecation(plain, "andC constraint");
     acc = acc === undefined ? plain : andTwo(acc, plain);
   }
   const out = acc!;
@@ -1765,6 +1834,7 @@ export function partial(c: NudoConstraint | ConstraintBuilder): ConstraintBuilde
   const d = derefConstraint(c);
   if (!d.fields)
     throw new Error("nudo partial(): only shape(...) constraints are accepted");
+  assertNoDeprecation(d, "partial() input");
   const fields: Record<string, NudoField> = Object.create(null);
   for (const [k, f] of Object.entries(d.fields)) {
     fields[k] = {
@@ -1833,6 +1903,7 @@ export function pick(
   const d = derefConstraint(c);
   if (!d.fields)
     throw new Error("nudo pick(): only shape(...) constraints are accepted");
+  assertNoDeprecation(d, "pick() input");
   const wanted = assertKeysArray("pick", keys);
   // 无原型字段表（Bug 1027）：pick 是「读旧表 ⇒ 写新表」，新表若是普通
   // 对象，字段名 `__proto__` 会被原型 setter 吞掉 ⇒ 契约被削弱成空 shape。
@@ -1872,6 +1943,7 @@ export function omit(
   const d = derefConstraint(c);
   if (!d.fields)
     throw new Error("nudo omit(): only shape(...) constraints are accepted");
+  assertNoDeprecation(d, "omit() input");
   const drop = new Set(assertKeysArray("omit", keys));
   const fields: Record<string, NudoField> = Object.create(null);
   let kept = 0;
@@ -1960,6 +2032,11 @@ function assertMacroSafeTree(
   if (c.binder !== undefined) {
     throw new Error(
       `nudo ${macro}(): ${role} cannot contain bind(...) — free binders are not accepted by macros`,
+    );
+  }
+  if (c.deprecation !== undefined) {
+    throw new Error(
+      `nudo ${macro}(): ${role} cannot contain .deprecated() — apply deprecation to the final export constraint`,
     );
   }
   for (const f of Object.values(c.fields ?? {})) assertMacroSafeTree(f.constraint, macro, role, seen);
@@ -2051,7 +2128,8 @@ function macroPureLiteral(c: NudoConstraint): { ok: true; value: LiteralValue } 
     c.relational ||
     c.isOptional ||
     isIntFlag(c) ||
-    isReadonlyFlag(c)
+    isReadonlyFlag(c) ||
+    c.deprecation !== undefined
   ) {
     return { ok: false };
   }
@@ -2267,6 +2345,7 @@ export function mapped(
       `mapped() result constraint for ${JSON.stringify(key)}`,
     );
     assertNoReadonly(constraint, `mapped() result constraint for ${JSON.stringify(key)}`);
+    assertNoDeprecation(constraint, `mapped() result constraint for ${JSON.stringify(key)}`);
     assertMacroSafeTree(constraint, "mapped", `result constraint for ${JSON.stringify(key)}`);
     let optional = fieldOptional || constraint.isOptional === true;
     if (Object.hasOwn(res, "optional") && res.optional !== undefined) {
@@ -2364,6 +2443,7 @@ export function mapped(
         "mapped() result constraint for the index signature",
       );
       assertNoReadonly(value, "mapped() result constraint for the index signature");
+      assertNoDeprecation(value, "mapped() result constraint for the index signature");
       assertMacroSafeTree(value, "mapped", "result constraint for the index signature");
       if (value.isOptional) {
         throw new Error(
@@ -2827,6 +2907,7 @@ export const CONSTRAINT_CHAIN_METHOD_NAMES: readonly string[] = [
   "optional",
   "readonly",
   "at",
+  "deprecated",
 ];
 
 /**

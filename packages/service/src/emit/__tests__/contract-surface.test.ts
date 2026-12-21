@@ -363,8 +363,50 @@ export const read = fn({ c: R }, ref("R").at("value"));
     const cacheFiles = allFiles(join(root, ".nudo", "cache"));
     expect(cacheFiles.length).toBeGreaterThan(0);
     const raw = cacheFiles.map((p) => readFileSync(p, "utf8")).join("\n");
-    expect(raw).toContain('"v":9');
+    expect(raw).toContain('"v":10');
     expect(raw).toContain('"binders"');
     expect(raw).toContain('"brand"');
+  });
+
+  it("persists export-root deprecation metadata across constraint cache round-trip and surface output", async () => {
+    const src = `
+export function legacy(x) {
+  return x + 1;
+}
+`;
+    const sidecar = `import { fn, number } from "@nudojs/core";
+export const legacy = fn({ x: number() }, number()).deprecated("use modern");
+`;
+    const root = makeFixture({
+      "package.json": JSON.stringify({
+        name: "d",
+        type: "module",
+        private: true,
+        nudo: { cache: true },
+      }),
+      "lib.js": src,
+      "lib.nudo.js": sidecar,
+    });
+    const file = join(root, "lib.js");
+    const cold = await contractSurface(file);
+    const warm = await contractSurface(file);
+    const coldLegacy = cold.find((e) => e.fn === "legacy")!;
+    const warmLegacy = warm.find((e) => e.fn === "legacy")!;
+    expect(coldLegacy.deprecation).toEqual({ reason: "use modern" });
+    expect(warmLegacy.deprecation).toEqual({ reason: "use modern" });
+    expect(formatContractSurfaceLine(warmLegacy)).toContain("[deprecated: use modern]");
+    expect(formatContractSurfaceLine(warmLegacy)).toBe(formatContractSurfaceLine(coldLegacy));
+    const cacheFiles = allFiles(join(root, ".nudo", "cache"));
+    const raw = cacheFiles.map((p) => readFileSync(p, "utf8")).join("\n");
+    expect(raw).toContain('"deprecation"');
+    expect(raw).toContain("use modern");
+
+    const codec = { nodes: [], thunkIndex: new Map() };
+    const encoded = encodeConstraint(
+      fn({ x: number() }, number()).deprecated("codec reason"),
+      codec as never,
+    );
+    const decoded = decodeConstraint(encoded, codec.nodes);
+    expect(decoded.deprecation).toEqual({ reason: "codec reason" });
   });
 });

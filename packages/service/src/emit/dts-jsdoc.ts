@@ -56,6 +56,13 @@ export function generateJSDoc(fn: FunctionAnalysis, sig: MainSignature): string 
 export function contractJSDocLines(contract: DtsContractFace | undefined): string[] {
   if (!contract) return [];
   const rows: string[] = [];
+  if (contract.deprecated) {
+    rows.push(
+      contract.deprecated.reason !== undefined
+        ? ` * @deprecated ${sanitizeCommentText(contract.deprecated.reason)}`
+        : " * @deprecated",
+    );
+  }
   for (const p of contract.params) {
     if (p.display) {
       rows.push(` * Contract: ${sanitizeCommentText(`${p.name}: ${p.display}`)}`);

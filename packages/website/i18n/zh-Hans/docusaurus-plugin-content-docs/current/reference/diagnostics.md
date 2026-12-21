@@ -120,6 +120,12 @@ Context: [契约优先](../guides/contract.md#契约优先契约层风格) · [�
 
 Context: [契约优先](../guides/contract.md#契约优先契约层风格) · [契约诊断](../guides/check.md#契约诊断)
 
+### `nudo:contract-deprecated` {#nudo-contract-deprecated}
+
+包契约健康检查发现已加载契约中有用 `.deprecated(reason?)` 标记的导出。**Info**（不挡门禁）——报告导出名与原因；`.d.ts` 投影发射 `@deprecated` JSDoc，API hash 包含该标记。`nudo check` 目前还不发调用点弃用告警。
+
+Context: [契约优先](../guides/contract.md#契约优先契约层风格) · [契约诊断](../guides/check.md#契约诊断)
+
 ### `nudo:contract-version-mismatch` {#nudo-contract-version-mismatch}
 
 `package.json#nudo.contractApiHashes[subpath]` 声明的 API hash 与加载到的包契约不一致（`sha256:<hex>`）。**Error**（fail-closed，不回退观测）。修复：用 `nudo contract --api-hash` 重算并更新契约或 manifest hash，再跑 `nudo contract --health`。

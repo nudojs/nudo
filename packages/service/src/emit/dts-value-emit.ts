@@ -1,5 +1,6 @@
 /** 模块级值声明发射器（Abs 投影与上下文由调用方注入）。 */
 import type { Abs } from "@nudojs/core";
+import { sanitizeCommentText } from "@nudojs/core/internal";
 import type { DtsModuleSurface } from "./dts-ir.ts";
 import { exportNameRepr } from "./export-binding.ts";
 import {
@@ -71,12 +72,21 @@ export function dtsValueDeclarations(
         : deps.withContext({ userSymbolKeys: [...value.userSymbolKeys] }, renderAbs);
     const typeText = value.uniqueSymbol === true ? "unique symbol" : (value.typeText ?? renderWith());
     const decl = `declare ${value.kind} ${local}: ${typeText};`;
+    const doc = value.deprecated
+      ? [
+          "/**",
+          value.deprecated.reason !== undefined
+            ? ` * @deprecated ${sanitizeCommentText(value.deprecated.reason)}`
+            : " * @deprecated",
+          " */",
+        ]
+      : [];
     if (primary === local) {
-      out.push(`export ${decl}`);
+      out.push(...doc, `export ${decl}`);
       out.push(...names.slice(1).map((n) => `export { ${local} as ${exportNameRepr(n)} };`));
       continue;
     }
-    out.push(decl);
+    out.push(...doc, decl);
     out.push(`export { ${local} as ${exportNameRepr(primary)} };`);
     out.push(...names.slice(1).map((n) => `export { ${local} as ${exportNameRepr(n)} };`));
   }

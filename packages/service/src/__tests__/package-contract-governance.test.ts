@@ -316,4 +316,54 @@ export const f = fn({ x: bounded() }, number());
       true,
     );
   });
+
+  it("propagates .deprecated(reason?) through API hash/diff/display and health info diagnostics", async () => {
+    const core = await import("@nudojs/core");
+    const legacyA = {
+      legacy: core.fn({ x: core.number() }, core.number()).deprecated("use modern"),
+      gone: core.string().deprecated(),
+    };
+    const legacyB = {
+      legacy: core.fn({ x: core.number() }, core.number()).deprecated("use newer"),
+      gone: core.string().deprecated(),
+    };
+    const descA = describePackageContractApi(legacyA);
+    const legacyEntry = descA.exports.find((e) => e.exportName === "legacy")!;
+    expect(legacyEntry.deprecation).toEqual({ reason: "use modern" });
+    expect(legacyEntry.display).toContain("[deprecated: use modern]");
+    expect(descA.exports.find((e) => e.exportName === "gone")!.deprecation).toEqual({});
+    expect(descA.exports.find((e) => e.exportName === "gone")!.display).toContain("[deprecated]");
+    const descB = describePackageContractApi(legacyB);
+    expect(descB.hash).not.toBe(descA.hash);
+    const diff = diffPackageContractApis(legacyA, legacyB);
+    expect(diff.changed).toEqual(["legacy"]);
+    const changed = diff.changes.find((c) => c.exportName === "legacy")!;
+    expect(changed.compatibility).toBe("breaking");
+    expect(changed.nextDisplay).toContain("[deprecated: use newer]");
+
+    const fixture = pkgFixture(
+      {
+        nudo: {
+          contracts: { ".": "./index.nudo.js" },
+        },
+      },
+      {
+        "index.js": "export function legacy(x){return x;}\n",
+        "index.nudo.js": `
+import { fn, number } from "@nudojs/core";
+export const legacy = fn({ x: number() }, number()).deprecated("use modern");
+`,
+      },
+      "health-deprecated",
+    );
+    const health = checkPackageContractHealth(fixture.pkgDir);
+    expect(health.ok).toBe(true);
+    expect(health.entries[0]!.deprecations).toEqual([
+      { exportName: "legacy", reason: "use modern" },
+    ]);
+    const info = health.diagnostics.find((d) => d.code === "nudo:contract-deprecated");
+    expect(info?.severity).toBe("info");
+    expect(info?.message).toContain("legacy");
+    expect(info?.message).toContain("use modern");
+  });
 });

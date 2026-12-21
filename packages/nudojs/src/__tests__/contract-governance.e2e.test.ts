@@ -196,4 +196,61 @@ export const extra = fn({ count: number() }, number());
       rmSync(dir, { recursive: true, force: true });
     }
   }, 60000);
+
+  it("propagates .deprecated markers through --api-hash, --api-diff and --health output", () => {
+    const DEPRECATED = `
+import { fn, number } from "@nudojs/core";
+export const old = fn({ x: number() }, number()).deprecated("use fresh");
+export const retired = fn({ x: number() }, number()).deprecated();
+`;
+    const FRESH = `
+import { fn, number } from "@nudojs/core";
+export const old = fn({ x: number() }, number()).deprecated("use brand-new");
+export const retired = fn({ x: number() }, number()).deprecated();
+`;
+    const dir = fixtureDir({ "old.nudo.js": DEPRECATED, "fresh.nudo.js": FRESH });
+    try {
+      const hash = runCliTsx(["contract", "--api-hash", "old.nudo.js", "--json"], { cwd: dir });
+      expect(hash.status, hash.stderr).toBe(0);
+      const hashDoc = JSON.parse(hash.stdout);
+      const entries = hashDoc[0].entries as Array<{ exportName: string; deprecation?: { reason?: string }; display: string }>;
+      expect(entries.find((e) => e.exportName === "old")?.deprecation).toEqual({ reason: "use fresh" });
+      expect(entries.find((e) => e.exportName === "old")?.display).toContain("[deprecated: use fresh]");
+      expect(entries.find((e) => e.exportName === "retired")?.deprecation).toEqual({});
+
+      const diff = runCliTsx(
+        ["contract", "--api-diff", "old.nudo.js", "fresh.nudo.js", "--json"],
+        { cwd: dir },
+      );
+      expect(diff.status, diff.stderr).toBe(0);
+      const diffDoc = JSON.parse(diff.stdout);
+      expect(diffDoc.changed).toEqual(["old"]);
+      expect(diffDoc.changes[0].nextDisplay).toContain("[deprecated: use brand-new]");
+
+      writeFileSync(
+        join(dir, "package.json"),
+        JSON.stringify({
+          name: "governance-fixture",
+          version: "1.0.0",
+          type: "module",
+          nudo: { contracts: { ".": "./old.nudo.js" } },
+        }),
+        "utf-8",
+      );
+      const health = runCliTsx(["contract", "--health", ".", "--json"], { cwd: dir });
+      expect(health.status, health.stderr).toBe(0);
+      const healthDoc = JSON.parse(health.stdout);
+      expect(healthDoc.ok).toBe(true);
+      expect(healthDoc.entries[0].deprecations).toEqual([
+        { exportName: "old", reason: "use fresh" },
+        { exportName: "retired" },
+      ]);
+      expect(healthDoc.diagnostics.map((d: { code: string }) => d.code)).toEqual([
+        "nudo:contract-deprecated",
+        "nudo:contract-deprecated",
+      ]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60000);
 });

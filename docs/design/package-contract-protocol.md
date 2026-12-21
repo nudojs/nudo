@@ -1,7 +1,7 @@
 # 包级契约协议（`*.nudo.js`）— 规范
 
-> 状态：P0 规范（2026-12-21，依据 [ADR 0002](./adr-0002-contract-first-package-ecosystem.md)）；P2.0 首批实现（manifest 解析优先级/校验 + 受限运行时 + 模块图/check 消费 + 缓存指纹）；P2.1 显式消费者 trust allowlist（`nudo.packageContractTrust` opt-in 可信 JS 路径）已落地；P2.2 包契约→`.d.ts` 单向投影（`nudo export --format dts <file.nudo.js>`）已落地；P2.3 包治理（确定性 API hash、`nudo.contractApiHashes` 版本校验、保守 API diff、包契约健康检查 CLI/API）已落地。
-> 当前仍未实现：deprecation 标记/传播、签名/worker 沙箱隔离、信任配置的签名校验。`node_modules` 未声明侧车仍永不 ambient 加载；TS 输入 `export --format dts` 仍走 `tsc` 过渡权威。
+> 状态：P0 规范（2026-12-21，依据 [ADR 0002](./adr-0002-contract-first-package-ecosystem.md)）；P2.0 首批实现（manifest 解析优先级/校验 + 受限运行时 + 模块图/check 消费 + 缓存指纹）；P2.1 显式消费者 trust allowlist（`nudo.packageContractTrust` opt-in 可信 JS 路径）已落地；P2.2 包契约→`.d.ts` 单向投影（`nudo export --format dts <file.nudo.js>`）已落地；P2.3 包治理（确定性 API hash、`nudo.contractApiHashes` 版本校验、保守 API diff、包契约健康检查 CLI/API）已落地；P2.4 导出级 `.deprecated(reason?)` 标记（dts `@deprecated`/API hash/健康检查传播）已落地。
+> 当前仍未实现：check 调用点弃用告警、签名/worker 沙箱隔离、信任配置的签名校验。`node_modules` 未声明侧车仍永不 ambient 加载；TS 输入 `export --format dts` 仍走 `tsc` 过渡权威。
 > 真源：[ADR 0002](./adr-0002-contract-first-package-ecosystem.md)、[cli-semantics.md](./cli-semantics.md)、[refine-derivation.md](./refine-derivation.md)。
 
 ## 1. 目标
@@ -182,11 +182,15 @@ export default fn({ id: string() }, shape({ name: string() }));
   - `diffPackageContractApis(base, next)`：**保守**兼容性分类——新增导出 `compatible`；删除导出与任何变化的导出一律 `breaking`（不声称未经审阅的语义兼容）。CLI：`nudo contract --api-hash <files...>`、`nudo contract <next> --api-diff <base> [--fail-on-breaking]`（均支持 `--json`、`--trusted`；显式本地文件默认仅受限运行时，`--trusted` 才允许可信 JS 回退）。
   - `nudo.contractApiHashes` 声明版本校验：解析失败（非对象、非法子路径、非 `sha256:<64hex>`）按 manifest 错误 fail-closed（`nudo:contract-load`）；实际 hash 不匹配按 `nudo:contract-version-mismatch` fail-closed，依赖解析（spec/file）与健康检查一致；信任状态与 API hash 均进入 `fingerprintForScan` / 缓存指纹（前缀升级到 `nudo-package-api-v1`）。
   - `checkPackageContractHealth(pkgDir, { trusted? })` 与 `nudo contract --health [pkgDir]`：扫描 manifest、逐子路径加载契约（默认受限，`--trusted` 显式允许可信 JS 回退）、派生 API model/hash、校验 `contractApiHashes`、报告聚合 API hash；无任何契约声明时仅发 `nudo:contract-missing`（info，legacy 回退提示），不假装存在契约；错误使 `ok:false` / exit 1。
-  - 诊断码登记：`nudo:contract-version-mismatch`（error）、`nudo:contract-missing`（info）。
+  - 诊断码登记：`nudo:contract-version-mismatch`（error）、`nudo:contract-missing`（info）、`nudo:contract-deprecated`（info）。
+- **P2.4 已实现（2026-12-21）**：
+  - 构建器新增导出级 `.deprecated(reason?)`（`ConstraintBuilder` / `CONSTRAINT_CHAIN_METHOD_NAMES`）；reason 可选字符串、trim、上限 512 字符，非字符串/超长构造期 throw；只允许挂在导出根约束（嵌套进字段/形参/返回/array/union/bind/record/tuple/brand/eff/宏输入均 fail-closed）；不改变 Abs 域与 check 义务。
+  - 传播面：`EffectiveContract.deprecation`、契约面缓存（v10）、`DtsContractFace.deprecated` → 函数 `@deprecated` JSDoc（含重载/默认导出）、`DtsValueSurface.deprecated` → 值声明 `@deprecated` JSDoc；`nudo contract` 人类面 `[deprecated]` / `[deprecated: reason]` 与 `--json` `deprecation` 字段；包 API canonical hash 纳入 deprecation（`PackageContractApiEntry.deprecation`、display 后缀），改动即 changed；健康检查 `deprecations` + `nudo:contract-deprecated` info 诊断；受限运行时与可信 JS 加载均支持 `.deprecated(...)`。
+  - 仍待实现：`nudo check` 调用点弃用告警（当前仅声明面/工具链传播）；escape marker (`{ skip, opaque }`) 不支持 deprecation 字段。
 - 具体诊断码在实现时统一登记到 core `DIAG` 并同步诊断术语表；本文不预先冻结未实现的码名。
 - 必须覆盖的错误类别：manifest 无效/路径越界、契约文件缺失、导出名不匹配、契约加载失败/循环、版本不匹配、受限运行时越权/超预算、缓存失效。
 - 对未声明契约的旧包：走 legacy harvest/观测并给出可操作提示，不假装存在包契约。
-- **仍待实现**：deprecation 标记（契约/tooling 传播）、worker/签名隔离与信任来源证明。
+- **仍待实现**：`nudo check` 调用点弃用诊断、worker/签名隔离与信任来源证明。
 
 ## 8. 迁移与实施边界
 
@@ -204,7 +208,7 @@ export default fn({ id: string() }, shape({ name: string() }));
 - **受限运行时**：`packages/service/src/package-contract.ts` 用 AST 树解释器执行包契约模块，**不在宿主全局域 `new Function`**。允许：`@nudojs/core` 构建器 named/namespace import、包内相对 `.nudo.js` import、常量/对象/数组/模板/纯算术与比较、箭头/函数 helper、`if`/块/`return`、对象 bag、named/default/alias/re-export/`export *`、构建器链方法；拒绝：任意宿主标识符（`process`/`require`/`globalThis`/`eval`/`Function` 等）、非白名单 import、`constructor`/`__proto__` 成员访问、越出包根的相对 import、环、循环/`try`/class/async 等未建模语法。预算：64 模块 / 256 KiB 累计源码 / 200k 步 / 64 调用深度（`NUDO_PACKAGE_CONTRACT_MAX_*` 可调）。加载时强制展开 `lazy()` 树，避免坏 thunk 延后泄漏成普通 warning。
 - **模块图与 check 消费**：`abs-modules-graph.ts` 对裸依赖优先加载 manifest 声明契约（契约导出转 Abs 模块面），失败时不执行包 JS/不回退 harvest；core 的 `effectiveContract` 通过 host `loadModule.packageContract` 能力消费包契约绑定（`export*`/默认/类方法/default-import 本地名桥接），包契约形参按声明顺序位置映射（不要求实现 minified 形参同名）；本地 `*.nudo.js` 侧车通道不变。
 - **缓存与指纹**：契约运行缓存按文件 `mtimeMs+size` 校验；依赖指纹 `loadModuleDepsFingerprint` 纳入 `packageContract.fingerprintForSpec`（manifest 内容 + 契约闭包内容哈希），`generalize`/check memo 键随包契约指纹失效。
-- **仍受限**：默认只执行上述声明子集；P2.1 已加入 `nudo.packageContractTrust` 显式 opt-in 可信 JS 回退路径（§5.1），但尚无 worker 隔离/签名校验。`files` 校验采用基础路径/通配匹配；API diff/API hash/版本不匹配校验与包健康检查已由 P2.3 落地（§7），deprecation 仍属后续 P2 切片。未声明 `node_modules/**/*.nudo.js` 保持不加载。
+- **仍受限**：默认只执行上述声明子集；P2.1 已加入 `nudo.packageContractTrust` 显式 opt-in 可信 JS 回退路径（§5.1），但尚无 worker 隔离/签名校验。`files` 校验采用基础路径/通配匹配；API diff/API hash/版本不匹配校验与包健康检查已由 P2.3 落地（§7），导出级 deprecation 标记传播由 P2.4 落地（§7；无调用点告警）。未声明 `node_modules/**/*.nudo.js` 保持不加载。
 
 ## 8.2 当前实现（P2.2，2026-12-21）
 
@@ -218,6 +222,13 @@ export default fn({ id: string() }, shape({ name: string() }));
 - **模块布局**：`packages/service/src/package-contract-api.ts` 为纯叶子（API model/hash/diff + 共享 escape marker 校验）；`package-contract-governance.ts` 复用 `scanPackageContractManifest` 与 `loadPackageContractFile` 做健康检查；`package-contract.ts` 在 manifest 入口加载/指纹中校验 `contractApiHashes` 并纳入 API hash。`contract-dts.ts` 复用同一 marker 校验器（未知 marker 键 fail-closed）。
 - **CLI**：`nudo contract --api-hash <files...>`、`nudo contract <next> --api-diff <base> [--fail-on-breaking]`、`nudo contract --health [pkgDir]`；与 print/draft/emit/from-dts 互斥并显式报 usage error；`--trusted` 仅治理模式有效且需显式给出；`--fail-on-breaking` 仅 `--api-diff` 有效。
 - **缓存/指纹**：`fingerprintForScan` 前缀 `nudo-package-api-v1`，纳入 manifest 内容、期望 API hash、每个入口运行指纹与实际 API hash（失败用 `error:` 标记）；trusted/restricted 继续分键；版本哈希变化同时使依赖指纹与 check/generalize 缓存失效。
+
+## 8.4 当前实现（P2.4，2026-12-21）
+
+- **核心元数据**：`NudoConstraint.deprecation?: { reason?: string }`（slug 设计：builder 链方法名 `deprecated` 不与方法数据位冲突）；仅根约束合法，`andC` / 嵌套构造器 / 宏输入拒绝，避免被静默吞掉。`constraintToEntryAbs` 不改 Abs 语义。
+- **有效契约/缓存**：`EffectiveContract.deprecation` 从 sidecar 根 fn 约束透传；`contract-surface.ts` codec v10 编解码约束与有效契约的 deprecation；`ContractSurfaceEntry.deprecation` 进入 `formatContractSurfaceLine` / `nudo contract --json`。
+- **dts/治理**：`DtsContractFace.deprecated` / `DtsValueSurface.deprecated` 发射 `@deprecated` JSDoc；`package-contract-api.ts` 的 `parsePackageContractDeprecation` 同时校验 builder 元数据与可信 JS 原始对象（未知键/非法 reason fail-closed）；`describePackageContractApi` display 追加 `[deprecated: …]`、健康检查发 `nudo:contract-deprecated` info 并列 `deprecations`。
+- **受限运行时**：复用 `CONSTRAINT_CHAIN_METHOD_NAMES` 自动放行 `.deprecated(...)`；无需解释器特判。
 
 ## 9. 示例：消费者视角
 

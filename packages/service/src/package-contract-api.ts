@@ -33,6 +33,48 @@ export type PackageContractEscapeMarker = {
   readonly returns?: NudoConstraint;
 };
 
+export type PackageContractDeprecation = {
+  readonly reason?: string;
+};
+
+const DEPRECATION_REASON_MAX_CHARS = 512;
+const DEPRECATION_KEYS = new Set(["reason"]);
+
+/**
+ * Validate an export-root deprecation metadata object
+ * (`NudoConstraint.deprecation` from `.deprecated(reason?)`). Shared by API
+ * hashing, `.d.ts` projection and health checks; malformed/unknown keys fail
+ * closed instead of being silently ignored.
+ */
+export function parsePackageContractDeprecation(
+  value: unknown,
+): { ok: true; deprecation?: PackageContractDeprecation } | { ok: false; reason: string } {
+  if (value === undefined) return { ok: true };
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    return { ok: false, reason: "deprecation must be an object { reason?: string }" };
+  }
+  const rec = value as Record<string, unknown>;
+  const unknown = Object.keys(rec).filter((k) => !DEPRECATION_KEYS.has(k));
+  if (unknown.length > 0) {
+    return {
+      ok: false,
+      reason: `unknown key(s) ${unknown.map((k) => JSON.stringify(k)).join(", ")}; allowed key is reason`,
+    };
+  }
+  if (rec.reason === undefined) return { ok: true, deprecation: {} };
+  if (typeof rec.reason !== "string") {
+    return { ok: false, reason: "deprecation reason must be a string" };
+  }
+  const trimmed = rec.reason.trim();
+  if (trimmed.length > DEPRECATION_REASON_MAX_CHARS) {
+    return {
+      ok: false,
+      reason: `deprecation reason exceeds ${DEPRECATION_REASON_MAX_CHARS} characters`,
+    };
+  }
+  return { ok: true, deprecation: trimmed.length > 0 ? { reason: trimmed } : {} };
+}
+
 const ESCAPE_MARKER_KEYS = new Set(["skip", "opaque", "returns"]);
 
 /**
@@ -86,6 +128,8 @@ export type PackageContractApiEntry = {
   readonly hash: string;
   /** Human-readable contract display (not part of the hash identity). */
   readonly display: string;
+  /** Export-root deprecation marker (`fn(...).deprecated(reason?)`) when present. */
+  readonly deprecation?: PackageContractDeprecation;
 };
 
 export type PackageContractApiDescription = {
@@ -229,6 +273,13 @@ function canonConstraint(c: NudoConstraint, state: CanonState, where: string): u
     if (isIntFlag(c)) out.int = true;
     if (c.readonly === true) out.readonly = true;
     if (c.isOptional === true) out.isOptional = true;
+    if (c.deprecation !== undefined) {
+      const parsed = parsePackageContractDeprecation(c.deprecation);
+      if (!parsed.ok) {
+        throw new PackageContractApiError(`${where}.deprecation is invalid: ${parsed.reason}`);
+      }
+      out.deprecation = parsed.deprecation ?? {};
+    }
     if (c.preds.length > 0) {
       out.preds = c.preds.map((p, i) => canonTermOrPred(p, state, `${where}.preds[${i}]`));
     }
@@ -379,13 +430,23 @@ export function describePackageContractApi(
       };
     }
     if (isNudoConstraint(value)) {
+      const parsedDeprecation = parsePackageContractDeprecation(value.deprecation);
+      if (!parsedDeprecation.ok) {
+        throw new PackageContractApiError(`${where}.deprecation is invalid: ${parsedDeprecation.reason}`);
+      }
       const state: CanonState = { active: new Set(), depth: 0 };
       const canonical = { kind: value.fn ? "fn" : "value", constraint: canonConstraint(value, state, where) };
+      const depSuffix = parsedDeprecation.deprecation
+        ? ` [deprecated${parsedDeprecation.deprecation.reason ? `: ${parsedDeprecation.deprecation.reason}` : ""}]`
+        : "";
       return {
         exportName,
         kind: value.fn ? ("fn" as const) : ("value" as const),
         hash: sha256Tagged(`${PACKAGE_CONTRACT_API_ALGORITHM}\0export\0${exportName}\0${stableJson(canonical)}`),
-        display: displayOfConstraint(value),
+        display: `${displayOfConstraint(value)}${depSuffix}`,
+        ...(parsedDeprecation.deprecation !== undefined
+          ? { deprecation: parsedDeprecation.deprecation }
+          : {}),
       };
     }
     const state: CanonState = { active: new Set(), depth: 0 };

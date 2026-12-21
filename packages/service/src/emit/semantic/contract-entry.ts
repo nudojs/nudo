@@ -440,10 +440,12 @@ export function resolveDtsContractFace(
       : {};
     return { params, ...armReturn };
   });
+  const deprecation = eff?.deprecation;
+  const attachDeprecation = (f: DtsContractFace): DtsContractFace =>
+    deprecation !== undefined ? { ...f, deprecated: deprecation } : f;
   if (overloads !== undefined && overloads.length > 0) {
-    return face !== undefined
-      ? { ...face, overloads }
-      : { params: [], overloads };
+    return attachDeprecation(face !== undefined ? { ...face, overloads } : { params: [], overloads });
   }
-  return face;
+  if (face !== undefined) return attachDeprecation(face);
+  return deprecation !== undefined ? { params: [], deprecated: deprecation } : undefined;
 }

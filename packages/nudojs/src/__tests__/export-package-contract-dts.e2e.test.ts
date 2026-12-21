@@ -129,4 +129,36 @@ export const f = fn({ x: bounded() }, number());
       rmSync(dir, { recursive: true, force: true });
     }
   }, 60000);
+
+  it("emits @deprecated JSDoc from package contracts and local sidecar contracts", () => {
+    const dir = fixtureDir({
+      "api.nudo.js": `import { fn, number, string } from "@nudojs/core";
+export const legacy = fn({ x: number() }, number()).deprecated("use modern");
+export const oldValue = string().deprecated();
+`,
+      "side.js": `export function oldSide(x) { return x; }\n`,
+      "side.nudo.js": `import { fn, number } from "@nudojs/core";
+export const oldSide = fn({ x: number() }, number()).deprecated("sidecar reason");
+`,
+    });
+    try {
+      const pkg = runCliTsx(
+        ["export", "api.nudo.js", "--format", "dts", "--dts-gate", "off"],
+        { cwd: dir },
+      );
+      expect(pkg.status, pkg.stderr).toBe(0);
+      expect(pkg.stdout).toContain("/**\n * @deprecated use modern\n * Contract: x: number()\n * Contract: return: number()\n */\nexport declare function legacy(x: number): number;");
+      expect(pkg.stdout).toContain("/**\n * @deprecated\n */\nexport declare const oldValue: string;");
+
+      const side = runCliTsx(
+        ["export", "side.js", "--format", "dts", "--dts-gate", "off"],
+        { cwd: dir },
+      );
+      expect(side.status, side.stderr).toBe(0);
+      expect(side.stdout).toContain(" * @deprecated sidecar reason\n");
+      expect(side.stdout).toContain("export declare function oldSide(x: number): number;");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60000);
 });

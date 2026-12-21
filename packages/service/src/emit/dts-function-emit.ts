@@ -399,11 +399,11 @@ export function dtsFunctionDeclaration(
     contract !== undefined &&
     contract.params.length === 0 &&
     (fn.paramNames?.length ?? 0) === 0 &&
-    contract.return !== undefined;
+    (contract.return !== undefined || contract.deprecated !== undefined);
   const hofSig = hasContractParams ? undefined : computeHofSignature(fn);
   if (hofSig) {
     const returnType = contract?.return ? contractReturnTSType(contract.return) : hofSig.returnType;
-    const lines: string[] = [];
+    const lines: string[] = [...contractJSDocLines(contract)];
     const hofSlots: DtsParam[] = hofSig.paramNames.map((name, i) => ({
       name,
       type: hofSig.paramTypes[i] ?? "unknown",

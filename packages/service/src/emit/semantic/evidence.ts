@@ -114,6 +114,8 @@ export interface DtsContractFace {
    * canonical union face; the arm Abs values are already per-arm constraints.
    */
   overloads?: DtsOverloadFace[];
+  /** Export-root deprecation marker (`.deprecated(reason?)`) → `@deprecated` JSDoc. */
+  deprecated?: { readonly reason?: string };
 }
 
 /** Contract param slot (Abs + optionality flag). */

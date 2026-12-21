@@ -326,6 +326,12 @@ export type EffectiveContract = {
    * 参数名可与实现 minified 名不同）。本地侧车保持按名匹配 + mismatch 诊断。
    */
   positionalParams?: boolean;
+  /**
+   * P2.4 export-root deprecation marker (`fn(...).deprecated(reason?)`).
+   * Descriptive metadata only: does not alter check obligations; propagated to
+   * `.d.ts` `@deprecated` JSDoc and contract surfaces.
+   */
+  deprecation?: { readonly reason?: string };
 };
 
 /**
@@ -2665,6 +2671,7 @@ export function effectiveContract(
             }
           : {}),
         source: "generated",
+        ...(sidecarFn.deprecation !== undefined ? { deprecation: sidecarFn.deprecation } : {}),
         ...(sidecarEscape !== undefined ? { escape: sidecarEscape } : {}),
         ...bindersField,
         ...overloadsField,
@@ -2816,6 +2823,7 @@ export function effectiveContract(
       : {}),
     source: "handwritten",
     ...(sidecar.ok && sidecar.positionalParams ? { positionalParams: true } : {}),
+    ...(sidecarFn?.deprecation !== undefined ? { deprecation: sidecarFn.deprecation } : {}),
     ...(sidecarEscape !== undefined ? { escape: sidecarEscape } : {}),
     ...bindersField,
     ...overloadsField,

@@ -29,6 +29,11 @@ export type PackageContractHealthDiagnostic = {
   readonly subpath?: string;
 };
 
+export type PackageContractHealthDeprecation = {
+  readonly exportName: string;
+  readonly reason?: string;
+};
+
 export type PackageContractHealthEntry = {
   readonly subpath: string;
   readonly source: string;
@@ -38,6 +43,7 @@ export type PackageContractHealthEntry = {
   readonly apiHash?: string;
   readonly expectedApiHash?: string;
   readonly exports?: readonly string[];
+  readonly deprecations?: readonly PackageContractHealthDeprecation[];
 };
 
 export type PackageContractHealthReport = {
@@ -116,10 +122,29 @@ export function checkPackageContractHealth(
     }
     let apiHash: string | undefined;
     let exportNames: string[] | undefined;
+    let deprecations: PackageContractHealthDeprecation[] | undefined;
     try {
       const desc = describePackageContractApi(loaded.exports);
       apiHash = desc.hash;
       exportNames = desc.exports.map((e) => e.exportName);
+      const deprecated = desc.exports
+        .filter((e) => e.deprecation !== undefined)
+        .map((e) => ({
+          exportName: e.exportName,
+          ...(e.deprecation?.reason !== undefined ? { reason: e.deprecation.reason } : {}),
+        }));
+      if (deprecated.length > 0) {
+        deprecations = deprecated;
+        for (const d of deprecated) {
+          diagnostics.push({
+            code: DIAG.contractDeprecated,
+            severity: "info",
+            message: `package contract ${JSON.stringify(entry.subpath)} export ${JSON.stringify(d.exportName)} is deprecated${d.reason !== undefined ? `: ${d.reason}` : ""}`,
+            path: entry.path,
+            subpath: entry.subpath,
+          });
+        }
+      }
     } catch (e) {
       diagnostics.push({
         code: DIAG.contractLoad,
@@ -150,6 +175,7 @@ export function checkPackageContractHealth(
       ...(apiHash !== undefined ? { apiHash } : {}),
       ...(expectedApiHash !== undefined ? { expectedApiHash } : {}),
       ...(exportNames !== undefined ? { exports: exportNames } : {}),
+      ...(deprecations !== undefined ? { deprecations } : {}),
     });
   }
   if (scan.errors.length === 0 && scan.entries.length === 0) {

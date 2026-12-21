@@ -120,6 +120,12 @@ Package contract health found no `nudo.contracts` or `exports.nudo` declaration 
 
 Context: [Contracts first](../guides/contract.md#contracts-first-contracts-style) · [Contract diagnostics](../guides/check.md#contract-diagnostics)
 
+### `nudo:contract-deprecated` {#nudo-contract-deprecated}
+
+Package contract health check found an export marked `.deprecated(reason?)` in a loaded contract. **Info** (non-gating) — reported with the export name and optional reason; `.d.ts` projection emits `@deprecated` JSDoc and API hashes include the marker. Call-site deprecation warnings are not emitted by `nudo check` yet.
+
+Context: [Contracts first](../guides/contract.md#contracts-first-contracts-style) · [Contract diagnostics](../guides/check.md#contract-diagnostics)
+
 ### `nudo:contract-version-mismatch` {#nudo-contract-version-mismatch}
 
 `package.json#nudo.contractApiHashes[subpath]` expects a different API hash than the loaded package contract (`sha256:<hex>`). **Error** (fail-closed, no observation fallback). Fix: update the contract or the manifest hash from `nudo contract --api-hash`, then re-run `nudo contract --health`.

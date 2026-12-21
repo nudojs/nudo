@@ -176,8 +176,12 @@ export function runContractHealth(
         entry.expectedApiHash !== undefined && entry.expectedApiHash !== entry.apiHash
           ? ` expected=${entry.expectedApiHash}`
           : "";
+      const deprecated =
+        entry.deprecations !== undefined
+          ? `  deprecated=[${entry.deprecations.map((d) => d.exportName).join(", ")}]`
+          : "";
       console.log(
-        `  ${entry.subpath}  ${label}${expected}  [${entry.source}]  ${relFromCwd(entry.path) || entry.path}`,
+        `  ${entry.subpath}  ${label}${expected}  [${entry.source}]  ${relFromCwd(entry.path) || entry.path}${deprecated}`,
       );
     }
     for (const d of report.diagnostics) {
