@@ -371,6 +371,13 @@ type EncodedPred =
   | { op: "assumeFinite"; t: EncodedTerm };
 
 /** 约束节点编码：lazy 槽 = 节点表下标（自引用靠下标回指成环） */
+type EncodedFnConstraint = {
+  params: Record<string, EncodedConstraint>;
+  returns?: EncodedConstraint;
+  throws?: EncodedConstraint;
+  overloads?: EncodedFnConstraint[];
+};
+
 type EncodedConstraint = {
   __nudoConstraint: true;
   prim?: string;
@@ -382,11 +389,7 @@ type EncodedConstraint = {
   int?: boolean;
   isOptional?: boolean;
   members?: EncodedConstraint[];
-  fn?: {
-    params: Record<string, EncodedConstraint>;
-    returns?: EncodedConstraint;
-    throws?: EncodedConstraint;
-  };
+  fn?: EncodedFnConstraint;
   tuple?: {
     elements: EncodedConstraint[];
     rest?: EncodedConstraint;
@@ -535,6 +538,52 @@ function encodeLazySlot(c: NudoConstraint, codec: ConstraintCodec): number {
   return idx;
 }
 
+function encodeFnConstraint(
+  fn: NudoFnConstraint,
+  codec: ConstraintCodec,
+): EncodedFnConstraint {
+  // 形参表无原型：__proto__ 键不落原型 setter
+  const params: Record<string, EncodedConstraint> = Object.create(null);
+  for (const [k, v] of Object.entries(fn.params)) params[k] = encodeConstraint(v, codec);
+  return {
+    params,
+    ...(fn.returns !== undefined ? { returns: encodeConstraint(fn.returns, codec) } : {}),
+    ...(fn.throws !== undefined ? { throws: encodeConstraint(fn.throws, codec) } : {}),
+    ...(fn.overloads !== undefined && fn.overloads.length > 0
+      ? { overloads: fn.overloads.map((arm) => encodeFnConstraint(arm, codec)) }
+      : {}),
+  };
+}
+
+function fillFnConstraint(
+  src: EncodedFnConstraint,
+  built: NudoConstraint[],
+  nodeBase: number,
+): NudoFnConstraint {
+  // 形参表无原型：__proto__ 键不落原型 setter
+  const params: Record<string, NudoConstraint> = Object.create(null);
+  for (const [k, v] of Object.entries(src.params)) {
+    const nested: MutableConstraint = { __nudoConstraint: true, preds: [] };
+    fillConstraint(nested, v, built, nodeBase);
+    params[k] = nested;
+  }
+  const fnSlot: NudoFnConstraint = { params };
+  if (src.returns !== undefined) {
+    const nested: MutableConstraint = { __nudoConstraint: true, preds: [] };
+    fillConstraint(nested, src.returns, built, nodeBase);
+    fnSlot.returns = nested;
+  }
+  if (src.throws !== undefined) {
+    const nested: MutableConstraint = { __nudoConstraint: true, preds: [] };
+    fillConstraint(nested, src.throws, built, nodeBase);
+    fnSlot.throws = nested;
+  }
+  if (src.overloads !== undefined && src.overloads.length > 0) {
+    fnSlot.overloads = src.overloads.map((arm) => fillFnConstraint(arm, built, nodeBase));
+  }
+  return fnSlot;
+}
+
 export function encodeConstraint(c: NudoConstraint, codec: ConstraintCodec): EncodedConstraint {
   const out: EncodedConstraint = { __nudoConstraint: true };
   if (c.prim !== undefined) out.prim = c.prim;
@@ -566,14 +615,7 @@ export function encodeConstraint(c: NudoConstraint, codec: ConstraintCodec): Enc
   if (c.isOptional) out.isOptional = true;
   if (c.members) out.members = c.members.map((m) => encodeConstraint(m, codec));
   if (c.fn) {
-    // 形参表无原型：__proto__ 键不落原型 setter
-    const params: Record<string, EncodedConstraint> = Object.create(null);
-    for (const [k, v] of Object.entries(c.fn.params)) params[k] = encodeConstraint(v, codec);
-    out.fn = {
-      params,
-      ...(c.fn.returns !== undefined ? { returns: encodeConstraint(c.fn.returns, codec) } : {}),
-      ...(c.fn.throws !== undefined ? { throws: encodeConstraint(c.fn.throws, codec) } : {}),
-    };
+    out.fn = encodeFnConstraint(c.fn, codec);
   }
   if (c.tuple) {
     out.tuple = {
@@ -651,25 +693,7 @@ function fillConstraint(
     });
   }
   if (src.fn) {
-    // 形参表无原型：__proto__ 键不落原型 setter
-    const params: Record<string, NudoConstraint> = Object.create(null);
-    for (const [k, v] of Object.entries(src.fn.params)) {
-      const nested: MutableConstraint = { __nudoConstraint: true, preds: [] };
-      fillConstraint(nested, v, built, nodeBase);
-      params[k] = nested;
-    }
-    const fnSlot: NudoFnConstraint = { params };
-    if (src.fn.returns !== undefined) {
-      const nested: MutableConstraint = { __nudoConstraint: true, preds: [] };
-      fillConstraint(nested, src.fn.returns, built, nodeBase);
-      fnSlot.returns = nested;
-    }
-    if (src.fn.throws !== undefined) {
-      const nested: MutableConstraint = { __nudoConstraint: true, preds: [] };
-      fillConstraint(nested, src.fn.throws, built, nodeBase);
-      fnSlot.throws = nested;
-    }
-    dst.fn = fnSlot;
+    dst.fn = fillFnConstraint(src.fn, built, nodeBase);
   }
   if (src.tuple !== undefined) {
     const elements = src.tuple.elements.map((el) => {
@@ -743,6 +767,8 @@ type CachedEffectiveContract = {
    * 的打印面分裂（冷跑印 `[skip]`、热跑不印）。
    */
   escape?: { kind: "skip" | "opaque"; returns?: { constraint: EncodedConstraint } };
+  /** Sidecar overload arms (declaration order); canonical params/returns remain union face. */
+  overloads?: EncodedFnConstraint[];
 };
 
 /**
@@ -762,8 +788,11 @@ type CachedEffectiveContract = {
  *
  * v7（2026-12-21 · P1.2.1）：约束编码新增 `index`（record）与 `readonly`
  * 字段修饰/节点标志 ⇒ 旧表必须整层 miss。
+ *
+ * v8（2026-12-21 · P1.2.2）：约束/有效契约编码新增 fn `overloads` 重载臂
+ * 与可选/剩余形参派生布局 ⇒ 旧表必须整层 miss。
  */
-const IFACE_TABLE_VERSION = 7;
+const IFACE_TABLE_VERSION = 8;
 
 /** null = implicit 负缓存 */
 type ContractTableJson = {
@@ -796,6 +825,13 @@ function cachedToEffective(
       ? { returns: { constraint: decodeConstraint(e.returns.constraint, nodes) } }
       : {}),
     source: e.source,
+    ...(e.overloads
+      ? {
+          overloads: e.overloads.map(
+            (arm) => decodeConstraint({ __nudoConstraint: true, fn: arm }, nodes).fn!,
+          ),
+        }
+      : {}),
     ...(e.conflict ? { conflict: e.conflict } : {}),
     ...(e.undecidable ? { undecidable: e.undecidable } : {}),
     ...(e.escape
@@ -954,6 +990,11 @@ async function contractSurfaceInSession(
               : {}),
             // 磁盘表保留真实分档；implicit 也可序列化（展示层用）
             source: eff.source,
+            ...(eff.overloads
+              ? {
+                  overloads: eff.overloads.map((arm) => encodeFnConstraint(arm, codec)),
+                }
+              : {}),
             ...(eff.conflict ? { conflict: eff.conflict } : {}),
             ...(eff.undecidable ? { undecidable: eff.undecidable } : {}),
             ...(eff.escape

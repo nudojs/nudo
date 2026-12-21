@@ -287,7 +287,7 @@ function constraintPreview(c: NudoConstraint): string {
   if (c.members) return "union(…)";
   if (c.fields) return "shape({ … })";
   if (c.index) return "record(…)";
-  if (c.fn) return "fn(…)";
+  if (c.fn) return c.fn.overloads && c.fn.overloads.length > 0 ? "overloads(…)" : "fn(…)";
   return c.prim ? `${c.prim}()` : "constraint";
 }
 

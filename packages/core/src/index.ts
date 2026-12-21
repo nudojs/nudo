@@ -129,7 +129,7 @@ export {
   namespaceAbsOf, namespaceNameOf, ne, negAbs, negatePred, never, not, notAbs,
   noteEvalCallRecord, noteEvalFallback, noteCollectionWrite,
   notePromiseExecutorFork, nullable, num, numLit, numVar, number, obj, objOf,
-  objectProtoBrand, objectProtoMethodAbs, omit, or, pFalse, pTrue,
+  objectProtoBrand, objectProtoMethodAbs, omit, or, overloads, pFalse, pTrue,
   partial, phiAnd, pick, popCollectionArm, powAbs, record,
   predEquals, predToString, predVars, primToTypeof, projectFlatMapResult,
   protoBrandAbs, protoOfRecv, ptypeof, pureFnNameOf,

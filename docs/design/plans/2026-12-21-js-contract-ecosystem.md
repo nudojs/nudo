@@ -1,6 +1,6 @@
 # JS Contract 生态替代 TypeScript 路线图（2026-12-21）
 
-> 状态：现行路线图；P0 规范与决策已落地（2026-12-21：ADR 0002 + package-contract-protocol.md）；P1.2.0（`tuple` / `brand` / `eff`）与 P1.2.1（`record`/index + `readonly` 字段修饰）契约构建器 + Abs 映射 + 投影/检查已落地；P1 其余与 P2–P4 待实施。
+> 状态：现行路线图；P0 规范与决策已落地（2026-12-21：ADR 0002 + package-contract-protocol.md）；P1.2.0（`tuple` / `brand` / `eff`）、P1.2.1（`record`/index + `readonly` 字段修饰）与 P1.2.2（`fn` optional/rest arity + `overloads`）契约构建器 + Abs 映射 + 投影/检查已落地；P1 其余与 P2–P4 待实施。
 > 定位修正：Nudo 的目标语言是 **JavaScript**，目标不是替换 `tsc` 在 TS 项目里的位置，而是以 **JS + 一等 contract** 替代整个 TypeScript 生态（契约/类型表达、包声明与消费、IDE、CI、迁移与周边工具）。
 > 相关真源与基线：[kernel-merge.md](../kernel-merge.md)、[cli-semantics.md](../cli-semantics.md)、[refine-derivation.md](../refine-derivation.md)、[limitations.md](../limitations.md)、[projection-support-matrix.md](../projection-support-matrix.md)、[ecosystem-rebuild-roadmap.md](../ecosystem-rebuild-roadmap.md)、[hof-relations.md](../hof-relations.md)、[ADR 0002](../adr-0002-contract-first-package-ecosystem.md)、[package-contract-protocol.md](../package-contract-protocol.md)、[2026-12-20 真实仓库采用闭环](./2026-12-20-real-repo-adoption-closure.md)。
 
@@ -32,7 +32,7 @@
 | 侧车编写自由度 | 侧车是真正 JS 模块，可 import `@nudojs/core` builder/其他侧车，可用任意 JS 计算、`lazy` thunk；加载失败/循环导入显式报 `nudo:contract-load` / `nudo:contract-cycle` | [directives.md](../../../packages/website/docs/concepts/directives.md)、`packages/core/src/algebra/constraint.ts` |
 | 侧车已有能力 | `number/string/boolean/lit/shape/array/union/fn/lazy`、数值/长度界、`optional/partial/pick/omit/andC`、`bind/ref/rel`、`fn.throws`；`bind/ref` 已能表达跨槽泛型/依赖关系 | `packages/core/src/algebra/constraint.ts`、[directives.md](../../../packages/website/docs/concepts/directives.md)（`bind/ref/rel` 示例） |
 | 契约内核词汇表 | 侧车导出必须满足 `isNudoConstraint` 且为 `fn()` 形态；`NudoConstraint` / `Pred` 是固定字段/固定谓词代数，不能由侧车增加新语义节点 | `packages/core/src/algebra/contract/contract.ts`、`constraint.ts`、`pred.ts` |
-| Abs/执行层与契约层差 | `Shape` 已承载 `tuple`、对象 `index`、`eff`、`brand`、`fn.overloads`、`readonly`/`internal`/`symbolKey` 等；P1.2.0 / P1.2.1 已把 `tuple`、`brand`、`eff`、`record`/index、`readonly` 字段接入契约层，`class`/构造器/`this`、`fn.overloads`、`view`/`internal`/`symbolKey` 等仍未完整进入 | `packages/core/src/algebra/abs.ts`、`constraint.ts` |
+| Abs/执行层与契约层差 | `Shape` 已承载 `tuple`、对象 `index`、`eff`、`brand`、`fn.overloads`、`readonly`/`internal`/`symbolKey` 等；P1.2.0 / P1.2.1 / P1.2.2 已把 `tuple`、`brand`、`eff`、`record`/index、`readonly` 字段、`fn` optional/rest 与 `overloads` 接入契约层，`class`/构造器/`this`、`view`/`internal`/`symbolKey` 等仍未完整进入 | `packages/core/src/algebra/abs.ts`、`constraint.ts` |
 | 包级契约 | 侧车绑定仍是源码本地同名导出；`node_modules` 下 `.nudo.js` **永不**自动加载；re-export/default/CJS 规则在文档间尚未统一；`package.json#nudo.contract.*` 只有 `autoBind` / `emit` | [refine-derivation.md](../refine-derivation.md)、[directives.md](../../../packages/website/docs/concepts/directives.md) |
 | 草稿与迁移 | `--draft` 只把 `callsite` / `directive` 证据投影为义务，`body` / `symbolic` 仅作注释；`--from-dts` 只生成不执法草稿，需审阅后接受进运行时侧车 | [contract.md](../../../packages/website/docs/guides/contract.md)、[cli-semantics.md](../cli-semantics.md) |
 | HOF 关系推断 | 不提供用户可写 `<T,U>`、条件类型、`infer`、完整 HM 或跨文件自动归纳；`bind/ref` 的显式 binder 不等于完整类型级计算 | [hof-relations.md](../hof-relations.md) |

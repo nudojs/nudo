@@ -945,18 +945,52 @@ export function instantiateReturn(fn: Abs, args: Abs[]): Abs {
   // 命中判据只用可证的 leq，宁可欠精确不可假红）。
   const overloads = shape.overloads;
   if (overloads && overloads.length > 1) {
+    const paramNames = shape.params ?? [];
+    const optionalFlags = shape.optionalParams;
+    const restPos = paramNames.findIndex((p) => p.startsWith("..."));
     for (const arm of overloads) {
-      if (arm.paramTypes.length !== args.length) continue;
+      const armArity = arm.paramTypes.length;
+      const hasRest = restPos >= 0 && restPos < armArity;
+      const fixedArity = hasRest ? restPos : armArity;
+      // Minimum arity is the last required position + 1 (optional markers and
+      // rest absorb missing trailing arguments). Mirrors leq.ts::fnMinArity.
+      let required = 0;
+      for (let i = 0; i < armArity; i++) {
+        const p = paramNames[i] ?? "";
+        if (i === restPos || p.startsWith("...")) continue;
+        const optional =
+          optionalFlags !== undefined ? optionalFlags[i] === true : p.endsWith("?");
+        if (optional) continue;
+        required = i + 1;
+      }
+      if (args.length < required) continue;
+      if (!hasRest && args.length > armArity) continue;
+      if (restPos >= armArity && args.length > armArity) continue;
       const armMap = new Map<string, Abs>();
-      arm.paramTypes.forEach((p, i) => {
-        bindTypeVars(p, normalizeCallArg(args[i] ?? unknown), armMap);
-      });
+      for (let i = 0; i < fixedArity && i < args.length; i++) {
+        bindTypeVars(arm.paramTypes[i]!, normalizeCallArg(args[i]!), armMap);
+      }
       let hit = true;
-      for (let i = 0; i < arm.paramTypes.length; i++) {
+      for (let i = 0; i < fixedArity && i < args.length; i++) {
         const want = substAbs(arm.paramTypes[i]!, armMap);
-        if (!leqAbs(normalizeCallArg(args[i] ?? unknown), want).ok) {
+        if (!leqAbs(normalizeCallArg(args[i]!), want).ok) {
           hit = false;
           break;
+        }
+      }
+      if (!hit) continue;
+      if (hasRest) {
+        const restAbs = arm.paramTypes[restPos]!;
+        const elemAbs = restAbs.shape.k === "arr" ? restAbs.shape.element : restAbs;
+        for (let j = fixedArity; j < args.length; j++) {
+          bindTypeVars(elemAbs, normalizeCallArg(args[j]!), armMap);
+        }
+        for (let j = fixedArity; j < args.length; j++) {
+          const want = substAbs(elemAbs, armMap);
+          if (!leqAbs(normalizeCallArg(args[j]!), want).ok) {
+            hit = false;
+            break;
+          }
         }
       }
       if (hit) return substAbs(arm.returnType, armMap);

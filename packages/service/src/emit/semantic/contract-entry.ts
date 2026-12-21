@@ -30,7 +30,11 @@ import { wrapPromise } from "@nudojs/core/internal";
 import type { CaseResult, FunctionAnalysis } from "../../analyzer-types.ts";
 import { tryEvalCall } from "../../eval-run.ts";
 import { domainEvidenceCases } from "../domain-cases.ts";
-import { contractFaceOf, type DtsContractFace } from "./evidence.ts";
+import {
+  contractFaceOf,
+  type DtsContractFace,
+  type DtsOverloadFace,
+} from "./evidence.ts";
 
 /** 契约参数面的一条：槽位键 + entry Abs + 可选性。 */
 export type ParamFace = {
@@ -417,9 +421,29 @@ export function resolveDtsContractFace(
   const contractReturn = shouldSeedDtsContractReturn(fn, contractParams, reviewedReturn)
     ? seedDtsContractReturn(fn, eff, ctx)
     : reviewedReturn;
-  return contractFaceOf(
+  const face = contractFaceOf(
     contractParams,
     contractReturn,
     eff?.returns ? formatConstraint(eff.returns.constraint) : undefined,
   );
+  const overloads: DtsOverloadFace[] | undefined = eff?.overloads?.map((arm) => {
+    const binders = eff.binders ? new Map(Object.entries(eff.binders)) : undefined;
+    const params = Object.entries(arm.params).map(([name, constraint]) => ({
+      name,
+      abs: constraintToEntryAbs(constraint, name, undefined, binders),
+      ...(constraint.isOptional === true && !name.startsWith("...")
+        ? { optional: true }
+        : {}),
+    }));
+    const armReturn = arm.returns
+      ? { return: constraintToEntryAbs(arm.returns, "return", undefined, binders) }
+      : {};
+    return { params, ...armReturn };
+  });
+  if (overloads !== undefined && overloads.length > 0) {
+    return face !== undefined
+      ? { ...face, overloads }
+      : { params: [], overloads };
+  }
+  return face;
 }

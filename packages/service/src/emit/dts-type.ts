@@ -122,7 +122,12 @@ export type DtsType =
     }
   | {
       kind: "overloads";
-      arms: Array<{ paramTypes: DtsType[]; returnType: DtsType }>;
+      arms: Array<{
+        paramTypes: DtsType[];
+        returnType: DtsType;
+        optionalParams?: boolean[];
+        restIndex?: number;
+      }>;
     }
   | { kind: "union"; members: DtsType[] };
 
@@ -423,9 +428,21 @@ function dtsTypeOfAbsInner(a: Abs, opts: DtsTypeOpts): DtsType {
     }
     case "fn": {
       if (a.shape.overloads !== undefined && a.shape.overloads.length > 0) {
+        const paramNames = a.shape.params ?? [];
+        const restIndex = paramNames.findIndex((p) => p.startsWith("..."));
+        const optionalParams = a.shape.optionalParams;
         const arms = a.shape.overloads.map((arm) => ({
-          paramTypes: arm.paramTypes.map((pt) => dtsTypeOfAbs(pt, opts)),
+          paramTypes: arm.paramTypes.map((pt, i) => {
+            const t = dtsTypeOfAbs(pt, opts);
+            return i === restIndex && pt.shape.k !== "arr"
+              ? { kind: "array" as const, element: t }
+              : t;
+          }),
           returnType: dtsTypeOfAbs(arm.returnType, opts),
+          ...(optionalParams !== undefined
+            ? { optionalParams: [...optionalParams] }
+            : {}),
+          ...(restIndex >= 0 ? { restIndex } : {}),
         }));
         return { kind: "overloads", arms };
       }
@@ -434,16 +451,19 @@ function dtsTypeOfAbsInner(a: Abs, opts: DtsTypeOpts): DtsType {
       for (let i = 0; i < names.length; i++) {
         const raw = names[i] ?? `arg${i}`;
         const isRest = raw.startsWith("...");
+        const optionalMarked = a.shape.optionalParams?.[i] === true;
+        const displayRaw =
+          optionalMarked && !isRest && !raw.endsWith("?") ? `${raw}?` : raw;
         const pt = a.shape.paramTypes?.[i];
         if (pt) {
           const t = dtsTypeOfAbs(pt, opts);
           params.push({
-            name: sanitizeFnParam(raw, i),
+            name: sanitizeFnParam(displayRaw, i),
             type: isRest && pt.shape.k !== "arr" ? { kind: "array", element: t } : t,
           });
         } else {
           params.push({
-            name: sanitizeFnParam(raw, i),
+            name: sanitizeFnParam(displayRaw, i),
             type: isRest ? { kind: "array", element: { kind: "unknown" } } : { kind: "unknown" },
           });
         }
@@ -858,10 +878,16 @@ export function renderDtsType(t: DtsType): string {
       return `(${params.join(", ")}) => ${renderDtsType(t.returnType)}`;
     }
     case "overloads": {
-      const arms = t.arms.map(
-        (a) =>
-          `(${a.paramTypes.map((p, i) => `a${i}: ${renderDtsType(p)}`).join(", ")}): ${renderDtsType(a.returnType)}`,
-      );
+      const arms = t.arms.map((a) => {
+        const params = a.paramTypes
+          .map((p, i) => {
+            const isRest = a.restIndex === i;
+            const optional = !isRest && a.optionalParams?.[i] === true;
+            return `${isRest ? "..." : ""}a${i}${optional ? "?" : ""}: ${renderDtsType(p)}`;
+          })
+          .join(", ");
+        return `(${params}): ${renderDtsType(a.returnType)}`;
+      });
       return `{ ${arms.join("; ")} }`;
     }
     case "union": {

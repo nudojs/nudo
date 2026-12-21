@@ -36,7 +36,10 @@ import {
   type DtsExportForm,
 } from "./dts-module-emit.ts";
 import { classMemberEntryPartsOf, dtsIdentifier, sanitizeParamName } from "./dts-text.ts";
-import { contractParamsSupersedeHof } from "./semantic/evidence.ts";
+import {
+  contractParamsSupersedeHof,
+  type DtsOverloadFace,
+} from "./semantic/evidence.ts";
 import {
   dropUndefinedArmAbs,
   optionalContractParamRenderAbs,
@@ -291,6 +294,49 @@ function overloadSummarySignature(
   };
 }
 
+/** Render one sidecar contract overload arm into a declaration signature. */
+function renderContractOverloadArm(arm: DtsOverloadFace): {
+  signature: string;
+  params: Array<{ name: string; type: string }>;
+} {
+  const usedNames = new Set<string>();
+  const slots: DtsParam[] = [];
+  for (let i = 0; i < arm.params.length; i++) {
+    const p = arm.params[i]!;
+    const isRest = p.name.startsWith("...");
+    const baseRawName = isRest ? p.name.slice(3) : p.name;
+    const optional = !isRest && p.optional === true;
+    let name = sanitizeParamName(isRest ? `...${baseRawName}` : baseRawName, i);
+    if (usedNames.has(name)) {
+      let n = 2;
+      while (usedNames.has(`${name}${n}`)) n++;
+      name = `${name}${n}`;
+    }
+    usedNames.add(name);
+    const renderAbs =
+      optionalContractParamRenderAbs({ abs: p.abs, optional }) ?? p.abs;
+    const typeStr = contractParamType(renderAbs, isRest);
+    slots.push({
+      name,
+      type: typeStr,
+      optional,
+      ...(isRest ? { isRest: true } : {}),
+      ...(optional
+        ? { unionText: absUnionUndefined(widenForSite(renderAbs, "contractParam")) }
+        : {}),
+    });
+  }
+  const returnType =
+    arm.return !== undefined ? contractReturnTSType(arm.return) : "unknown";
+  return {
+    signature: renderDtsSignature({
+      params: slots,
+      returnType: { type: returnType, widen: "none" },
+    }),
+    params: slots.map((s) => ({ name: s.name, type: s.type })),
+  };
+}
+
 /**
  * 单函数声明面（签名 + 声明行）：声明**写法**由导出形态决定
  * （具名 / default / 别名 / 类成员），签名口径不变。
@@ -301,6 +347,24 @@ export function dtsFunctionDeclaration(
   form: DtsExportForm,
   surface?: DtsModuleSurface,
 ): { lines: string[]; params: Array<{ name: string; type: string }> } {
+  // Sidecar overload set: render one declaration per contract arm. Contract
+  // arms are declaration-order authority over the canonical union face.
+  const contractOverloads = contract?.overloads;
+  const anonymousContractDefault = form.kind === "default" && !form.localName;
+  if (
+    contractOverloads !== undefined &&
+    contractOverloads.length > 1 &&
+    !anonymousContractDefault
+  ) {
+    const rendered = contractOverloads.map(renderContractOverloadArm);
+    const lines: string[] = [...contractJSDocLines(contract)];
+    if (fn.cases.length > 0) {
+      const jsdoc = generateJSDoc(fn, computeMainSignature(fn, contract, surface));
+      if (jsdoc) lines.push(jsdoc);
+    }
+    lines.push(...dtsExportDeclarations(form, rendered.map((r) => r.signature)));
+    return { lines, params: rendered[0]?.params ?? [] };
+  }
   // A6 残余收口：权威 Abs 带重载集（声明序）⇒ 逐 arm 发射重载声明。
   // 匿名 default 无法合法承载多条 `export default function`（TS2528）⇒
   // 回落 fn 形状 union 面（`paramTypes` / `returnType`）的单一声明。

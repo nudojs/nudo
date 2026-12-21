@@ -93,6 +93,12 @@ export function chooseContractOnlyReturnRoute(
   return "unknown";
 }
 
+/** One contract-level overload arm face (shared layout; per-arm param/return Abs). */
+export type DtsOverloadFace = {
+  params: Array<{ name: string; abs: Abs; optional?: boolean }>;
+  return?: Abs;
+};
+
 /**
  * Contract param face: declared params + optional reviewed contract return + readable
  * return display. Returns undefined when there is no declared evidence at all.
@@ -102,6 +108,12 @@ export interface DtsContractFace {
   return?: Abs;
   /** Readable contract text for JSDoc only (does not participate in type projection). */
   returnDisplay?: string;
+  /**
+   * Sidecar `overloads(...)` arms (declaration order). When present, top-level
+   * dts emission renders one signature per arm instead of collapsing to the
+   * canonical union face; the arm Abs values are already per-arm constraints.
+   */
+  overloads?: DtsOverloadFace[];
 }
 
 /** Contract param slot (Abs + optionality flag). */

@@ -40,6 +40,8 @@
 
 **契约层 P1.2.1 接入（2026-12-21）**：`record(string()\|number(), V)` 降为 `obj.index`（key 仅接受裸 primitive `string`/`number`；有限字面量键合集展开为普通 `shape`）；`shape({ k: C.readonly() })` 把 `readonly` 放入 `slot.readonly`，运行时三面校验器忽略该显示元数据（仍然校验值域）。`record` 非 primitive/非法 key 在构建期显式报错 fail-closed；`shape + record` 通过 `andC`/`and(...)` 合并，同键冲突或 readonly 不一致由构造/合取期拒绝。dts 对可选字段 + index signature 采用“声明槽对象 ∩ index 对象”发射，避免 TS2411 让合法声明不可编译。
 
+**契约层 P1.2.2 接入（2026-12-21）**：`fn` 参数支持尾随 `.optional()` 与末位 `...name: array(...)` rest；非法顺序（必选在可选后）、非末位/非数组 rest、可选 rest 在构建期显式拒绝。Lowering 在 fn shape 上写 `optionalParams` 并把 rest 保持为数组 Abs；`overloads(fn(...), ...)` 要求同形参名/顺序/可选-rest 布局与元数（不再支持嵌套 overloads/escape/非 fn 臂，布局错配 fail-closed），canonical face 位置/返回/throws 取各臂并集，`fn.overloads` 按声明序保留各臂。三面运行时校验器对 `fn` 仍只做可调用容器检查（不校验参数/返回/overloads）；dts 顶层声明按 `overloads` 声明序逐臂发射重载签名，单臂/无重载保持原签名面，`optionalParams`/rest 按既有渲染约定输出。
+
 ### 不支持（显式 error 诊断 + 该 entry fail-closed）
 
 `unknown` / 非声明 `any`、未列入支持集合的 `brand`（用户/局部类实例如 `Counter`、带泛型实参的名字如 `Map<string, number>`、`ctor` 构造器形 brand、未知品牌名）、对象 `view` / `internal` / `symbolKey` 槽、对象 `index` 的非 primitive `string`/`number` key 形状（如 `unknown`/`any`/`symbol`/对象/字面量 key）、未列入支持集合的 `eff` 种类、环或深度 > 64、`hof` 签名、畸形 rest 绑定（非 `array` / 非末位 / 可选 rest）、畸形字面量、空 entry 名。

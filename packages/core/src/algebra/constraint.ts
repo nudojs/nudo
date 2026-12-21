@@ -136,6 +136,8 @@ export type NudoFnConstraint = {
   params: Record<string, NudoConstraint>;
   returns?: NudoConstraint;
   throws?: NudoConstraint;
+  /** P1.2.2: overload arms in declaration order (canonical face stays params/returns/throws) */
+  overloads?: NudoFnConstraint[];
   /**
    * 逃生标记（侧车 `fn(..., { skip: true })` / `{ opaque: true }`）：与独立标记
    * 导出 `{ skip: true }` / `{ opaque: true }` 同义——宿主在转译期直接 stub
@@ -1133,6 +1135,151 @@ export function constraintAdmitsNullish(
 }
 
 /**
+ * Validate a fn parameter table layout:
+ * - rest parameter (`...name`) must be last and bind an `array(...)` constraint;
+ * - optional parameters (`.optional()` on param constraint) may only be followed
+ *   by optional parameters (rest may follow).
+ * Returns the ordered layout used by both fn() and overloads().
+ */
+function validateFnParams(
+  params: Record<string, NudoConstraint>,
+  ctx: string,
+): { names: string[]; optionalFlags: boolean[]; restIndex: number | undefined } {
+  const names = Object.keys(params);
+  const optionalFlags: boolean[] = [];
+  let restIndex: number | undefined;
+  let seenOptional = false;
+  for (let i = 0; i < names.length; i++) {
+    const name = names[i]!;
+    const c = params[name]!;
+    const isRest = name.startsWith("...");
+    if (isRest) {
+      if (restIndex !== undefined)
+        throw new Error(`nudo ${ctx}(): multiple rest parameters are not supported`);
+      if (i !== names.length - 1)
+        throw new Error(
+          `nudo ${ctx}(): rest parameter ${JSON.stringify(name)} must be the last parameter`,
+        );
+      if (name.length <= 3)
+        throw new Error(
+          `nudo ${ctx}(): rest parameter must have a name after '...', got ${JSON.stringify(name)}`,
+        );
+      if (c.isOptional)
+        throw new Error(
+          `nudo ${ctx}(): rest parameter ${JSON.stringify(name)} cannot be optional`,
+        );
+      if (c.element === undefined)
+        throw new Error(
+          `nudo ${ctx}(): rest parameter ${JSON.stringify(name)} must use an array(...) constraint`,
+        );
+      restIndex = i;
+      optionalFlags.push(true);
+      continue;
+    }
+    const optional = c.isOptional === true;
+    if (optional) seenOptional = true;
+    else if (seenOptional)
+      throw new Error(
+        `nudo ${ctx}(): required parameter ${JSON.stringify(name)} cannot follow an optional parameter`,
+      );
+    optionalFlags.push(optional);
+  }
+  return { names, optionalFlags, restIndex };
+}
+
+function unionOrSingleConstraints(cs: NudoConstraint[]): NudoConstraint {
+  if (cs.length === 1) return toPlainConstraint(cs[0]!);
+  return toPlainConstraint(union(...cs));
+}
+
+/**
+ * overloads(...arms) —— P1.2.2 overload set constrained to one shared
+ * parameter layout. Arms must be plain fn(...) constraints (no nested overloads,
+ * no escape markers); each arm may vary parameter/return/throws constraints.
+ * The builder stores both the canonical union face and the ordered arms.
+ */
+export function overloads(
+  ...arms: (NudoConstraint | ConstraintBuilder)[]
+): ConstraintBuilder {
+  if (arms.length === 0)
+    throw new Error("nudo overloads(): at least one fn() arm is required");
+  const normalized: NudoFnConstraint[] = [];
+  let baseLayout:
+    | { names: string[]; optionalFlags: boolean[]; restIndex: number | undefined }
+    | undefined;
+  for (let i = 0; i < arms.length; i++) {
+    const arm = arms[i];
+    if (!isConstraint(arm))
+      throw new Error(
+        `nudo overloads(): arm ${i + 1} must be a fn(...) constraint (number()/shape(...) are not allowed)`,
+      );
+    const plain = derefConstraint(arm);
+    if (!plain.fn)
+      throw new Error(
+        `nudo overloads(): arm ${i + 1} must be a fn(...) constraint`,
+      );
+    if (plain.fn.overloads !== undefined && plain.fn.overloads.length > 0)
+      throw new Error("nudo overloads(): nested overloads(...) are not supported");
+    if (plain.fn.escape !== undefined)
+      throw new Error("nudo overloads(): escape markers (skip/opaque) are not allowed on arms");
+    const layout = validateFnParams(plain.fn.params, "overloads()");
+    if (baseLayout === undefined) {
+      baseLayout = layout;
+    } else {
+      const same =
+        layout.names.length === baseLayout.names.length &&
+        layout.names.every((n, j) => n === baseLayout!.names[j]) &&
+        layout.optionalFlags.every((f, j) => f === baseLayout!.optionalFlags[j]) &&
+        layout.restIndex === baseLayout.restIndex;
+      if (!same) {
+        throw new Error(
+          "nudo overloads(): all arms must share the same parameter names, order, optional/rest markers and arity",
+        );
+      }
+    }
+    normalized.push({
+      params: plain.fn.params,
+      ...(plain.fn.returns !== undefined ? { returns: plain.fn.returns } : {}),
+      ...(plain.fn.throws !== undefined ? { throws: plain.fn.throws } : {}),
+    });
+  }
+  const layout = baseLayout!;
+  const params: Record<string, NudoConstraint> = Object.create(null);
+  for (let i = 0; i < layout.names.length; i++) {
+    const name = layout.names[i]!;
+    const members = normalized.map((arm) => arm.params[name]!);
+    let constraint = unionOrSingleConstraints(members);
+    if (layout.optionalFlags[i] === true && !name.startsWith("...") && !constraint.isOptional) {
+      constraint = { ...constraint, isOptional: true };
+    }
+    params[name] = constraint;
+  }
+  const returnsList = normalized.map((arm) => arm.returns);
+  if (returnsList.some((r) => r === undefined) && returnsList.some((r) => r !== undefined)) {
+    throw new Error(
+      "nudo overloads(): every arm must declare a return constraint when any arm does",
+    );
+  }
+  const returns =
+    returnsList.length > 0 && returnsList.every((r) => r !== undefined)
+      ? unionOrSingleConstraints(returnsList as NudoConstraint[])
+      : undefined;
+  const throwsList = normalized
+    .map((arm) => arm.throws)
+    .filter((t): t is NudoConstraint => t !== undefined);
+  const throwsC =
+    throwsList.length > 0 ? unionOrSingleConstraints(throwsList) : undefined;
+  return makeBuilder(undefined, [], {
+    fn: {
+      params,
+      ...(returns !== undefined ? { returns } : {}),
+      ...(throwsC !== undefined ? { throws: throwsC } : {}),
+      overloads: normalized,
+    },
+  });
+}
+
+/**
  * fn(params, returns?, { throws?, skip?, opaque? })：一等函数约束。
  * Phase 1 只展示不执法：参数位 instantiate 恒真（pTrue），
  * 逐参约束经 fnConstraintToEntryReqs 消费。
@@ -1199,6 +1346,7 @@ export function fn(
       ? asNestedConstraint(returns, "fn return value")
       : undefined;
   if (returnC !== undefined) assertNoReadonly(returnC, "fn return value");
+  validateFnParams(normalized, "fn()");
   return makeBuilder(undefined, [], {
     fn: {
       params: normalized,
@@ -1478,12 +1626,21 @@ function andTwoCore(a: NudoConstraint, b: NudoConstraint): NudoConstraint {
     if (a.fn && b.fn) {
       assertNoPrimOnStructure(a, "fn");
       assertNoPrimOnStructure(b, "fn");
+      if (
+        (a.fn.overloads !== undefined && a.fn.overloads.length > 0) ||
+        (b.fn.overloads !== undefined && b.fn.overloads.length > 0)
+      ) {
+        throw new Error(
+          "nudo and(): conjoining fn() constraints with overloads is not supported — keep one overload set per slot",
+        );
+      }
       // 形参表无原型：__proto__ 键不落原型 setter
       const params: Record<string, NudoConstraint> = Object.create(null);
       for (const [k, v] of Object.entries(a.fn.params)) params[k] = v;
       for (const [k, v] of Object.entries(b.fn.params)) {
         params[k] = params[k] === undefined ? v : andTwo(params[k]!, v);
       }
+      validateFnParams(params, "and()");
       const returns =
         a.fn.returns !== undefined && b.fn.returns !== undefined
           ? andTwo(a.fn.returns, b.fn.returns)
@@ -1738,6 +1895,7 @@ export const CONSTRAINT_BUILDERS: Record<string, unknown> = {
   eff,
   lit: litC,
   union,
+  overloads,
   nullable,
   lazy,
   fn,
@@ -1916,6 +2074,11 @@ export function collectBinders(
     for (const p of Object.values(c.fn.params)) collectBinders(p, out, seen);
     if (c.fn.returns) collectBinders(c.fn.returns, out, seen);
     if (c.fn.throws) collectBinders(c.fn.throws, out, seen);
+    for (const arm of c.fn.overloads ?? []) {
+      for (const p of Object.values(arm.params)) collectBinders(p, out, seen);
+      if (arm.returns) collectBinders(arm.returns, out, seen);
+      if (arm.throws) collectBinders(arm.throws, out, seen);
+    }
   }
   return out;
 }
@@ -1956,6 +2119,12 @@ export function collectUnboundRefs(
     if (x.fn) {
       for (const p of Object.values(x.fn.params)) walk(p);
       if (x.fn.returns) walk(x.fn.returns);
+      if (x.fn.throws) walk(x.fn.throws);
+      for (const arm of x.fn.overloads ?? []) {
+        for (const p of Object.values(arm.params)) walk(p);
+        if (arm.returns) walk(arm.returns);
+        if (arm.throws) walk(arm.throws);
+      }
     }
   };
   walk(c);
@@ -2469,6 +2638,84 @@ function andPreds(a: Pred | undefined, b: Pred | undefined): Pred | undefined {
   return pAnd(a, b);
 }
 
+/** Strip the redundant `typeof v = <prim>` predicate that lowering anchors on
+ * each primitive node when a shape already states the same primitive type.
+ * Free-var anchors make `leqAbs` unable to dispatch contract-lowered overload
+ * arms; the shape alone is the same domain evidence. Explicit constraints stay. */
+function stripRedundantPrimTypePred(a: Abs): Abs {
+  const shape = a.shape;
+  let nextShape: Abs["shape"] = shape;
+  if (shape.k === "obj") {
+    const slots: typeof shape.slots = Object.create(null);
+    for (const [k, slot] of Object.entries(shape.slots)) {
+      slots[k] = { ...slot, value: stripRedundantPrimTypePred(slot.value) };
+    }
+    nextShape = {
+      ...shape,
+      slots,
+      ...(shape.index
+        ? {
+            index: {
+              ...shape.index,
+              key: stripRedundantPrimTypePred(shape.index.key),
+              value: stripRedundantPrimTypePred(shape.index.value),
+            },
+          }
+        : {}),
+    };
+  } else if (shape.k === "arr") {
+    nextShape = { ...shape, element: stripRedundantPrimTypePred(shape.element) };
+  } else if (shape.k === "tuple") {
+    nextShape = {
+      ...shape,
+      elements: shape.elements.map(stripRedundantPrimTypePred),
+      ...(shape.rest !== undefined ? { rest: stripRedundantPrimTypePred(shape.rest) } : {}),
+    };
+  } else if (shape.k === "brand") {
+    nextShape = { ...shape, shape: stripRedundantPrimTypePred(shape.shape) };
+  } else if (shape.k === "eff") {
+    nextShape = { ...shape, inner: stripRedundantPrimTypePred(shape.inner) };
+  } else if (shape.k === "sum") {
+    nextShape = { ...shape, members: shape.members.map(stripRedundantPrimTypePred) };
+  }
+  let nextPred = a.pred;
+  if (shape.k === "prim" && nextPred !== undefined) {
+    const typeName = primToTypeof(shape.type);
+    const strip = (p: Pred): Pred | undefined => {
+      if (p.op === "typeof" && p.type === typeName) return undefined;
+      if (p.op === "and") {
+        const kept = p.args
+          .map(strip)
+          .filter((x): x is Pred => x !== undefined);
+        if (kept.length === 0) return undefined;
+        if (kept.length === 1) return kept[0]!;
+        return { ...p, args: kept };
+      }
+      return p;
+    };
+    nextPred = strip(nextPred);
+  }
+  // Lowering anchors positional constraints on synthetic term vars (`x0`,
+  // `ret`, `x[]`, ...). Keep real contract binders (`bind:*`) and generic α
+  // names intact, but drop synthetic anchors so Leq/alpha substitution do not
+  // mistake them for type variables during overload dispatch.
+  let nextTerm = a.term;
+  if (
+    nextTerm?.op === "var" &&
+    /^(?:x\d+|x\[\d*\]|x|ret|key|value)$/.test(nextTerm.id)
+  ) {
+    nextTerm = undefined;
+  }
+  if (
+    nextShape === shape &&
+    nextPred === a.pred &&
+    nextTerm === a.term
+  ) {
+    return a;
+  }
+  return abs(nextShape, nextTerm, nextPred, a.conf);
+}
+
 function constraintOnTermAbs(
   c0: NudoConstraint,
   t: Term,
@@ -2586,17 +2833,50 @@ function constraintOnTermAbs(
   if (c.fn) {
     const paramNames = Object.keys(c.fn.params);
     const paramTypes = paramNames.map((p, i) =>
-      constraintOnTermAbs(c.fn!.params[p]!, termVar(`x${i}`), depth, binders),
+      stripRedundantPrimTypePred(
+        constraintOnTermAbs(c.fn!.params[p]!, termVar(`x${i}`), depth, binders),
+      ),
     );
     const returnType = c.fn.returns
-      ? constraintOnTermAbs(c.fn.returns, termVar("ret"), depth, binders)
+      ? stripRedundantPrimTypePred(
+          constraintOnTermAbs(c.fn.returns, termVar("ret"), depth, binders),
+        )
       : unknown;
-    return abs(
-      { k: "fn", params: paramNames, paramTypes, returnType },
-      at,
-      undefined,
-      "path",
+    const optionalFlags = paramNames.map(
+      (p) => p.startsWith("...") || c.fn!.params[p]!.isOptional === true,
     );
+    const shape: {
+      k: "fn";
+      params: string[];
+      paramTypes: Abs[];
+      returnType: Abs;
+      optionalParams?: boolean[];
+      overloads?: Array<{ paramTypes: Abs[]; returnType: Abs }>;
+    } = {
+      k: "fn",
+      params: paramNames,
+      paramTypes,
+      returnType,
+    };
+    if (optionalFlags.some(Boolean)) shape.optionalParams = optionalFlags;
+    if (c.fn.overloads !== undefined && c.fn.overloads.length > 0) {
+      shape.overloads = c.fn.overloads.map((arm) => {
+        const armNames = Object.keys(arm.params);
+        const armParamTypes = armNames.map((p, i) =>
+          stripRedundantPrimTypePred(
+            constraintOnTermAbs(arm.params[p]!, termVar(`x${i}`), depth, binders),
+          ),
+        );
+        const armReturnType =
+          arm.returns !== undefined
+            ? stripRedundantPrimTypePred(
+                constraintOnTermAbs(arm.returns, termVar("ret"), depth, binders),
+              )
+            : unknown;
+        return { paramTypes: armParamTypes, returnType: armReturnType };
+      });
+    }
+    return abs(shape, at, undefined, "path");
   }
   // array(item) → arr(element)；元素项独立，不继承外层 term
   if (c.element) {

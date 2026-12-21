@@ -48,6 +48,7 @@ import {
 import {
   type NudoConstraint,
   type NudoField,
+  type NudoFnConstraint,
   isNudoConstraint,
   asNestedConstraint,
   fnConstraintToEntryReqs,
@@ -239,6 +240,11 @@ export type EffectiveContract = {
    * fn() 导出，跨导出不复用）。缺省 = 无跨槽 binder。
    */
   binders?: Record<string, NudoConstraint>;
+  /**
+   * 侧车 `overloads(fn(...), fn(...))` 的声明序 arm（canonical params/returns
+   * 仍是并集外延面；overloads 只供派发 / dts 重载签名投影）。
+   */
+  overloads?: NudoFnConstraint[];
   /**
    * 侧车逃生标记（`{ skip: true }` / `{ opaque: true }` 独立导出，或
    * `fn(..., { skip: true })` 第三参）：本条目不执法形参 / 返回义务，宿主在
@@ -2319,6 +2325,11 @@ export function effectiveContract(
     sidecarBinders.size > 0 ? { binders: Object.fromEntries(sidecarBinders) } : {};
   const sidecarParamTexts = sidecar.ok ? sidecar.paramTexts : undefined;
   const sidecarGenerated = sidecar.ok && sidecar.generated;
+  const sidecarOverloads =
+    sidecarFn?.fn.overloads !== undefined && sidecarFn.fn.overloads.length > 0
+      ? sidecarFn.fn.overloads
+      : undefined;
+  const overloadsField = sidecarOverloads !== undefined ? { overloads: sidecarOverloads } : {};
   const sidecarParams = sidecarFn ? fnConstraintToEntryReqs(sidecarFn) : [];
   const sidecarParamSet = new Set(sidecarParams.map((p) => p.param));
   /** 侧车形参表达式原文（param → 原文；缺席 = 派生形参，回落 pred 全展） */
@@ -2391,6 +2402,7 @@ export function effectiveContract(
         source: "generated",
         ...(sidecarEscape !== undefined ? { escape: sidecarEscape } : {}),
         ...bindersField,
+        ...overloadsField,
         ...(generatedSegment !== undefined ? { generated: generatedSegment } : {}),
       };
     }
@@ -2540,6 +2552,7 @@ export function effectiveContract(
     source: "handwritten",
     ...(sidecarEscape !== undefined ? { escape: sidecarEscape } : {}),
     ...bindersField,
+    ...overloadsField,
     ...(conflictParams.length > 0 || conflictReturns
       ? {
           conflict: {
@@ -2784,16 +2797,22 @@ function fmtConstraint(c: NudoConstraint, depth: number = LAZY_DISPLAY_DEPTH): s
     return withChain(
       `eff(${JSON.stringify(c.eff.kind)}, ${fmtConstraint(c.eff.inner, depth)})`,
     );
-  // fn({ p: … }, returns, { throws: … })
+  // fn({ p: … }, returns, { throws: … }) / overloads(fn(…), fn(…))
   if (c.fn) {
-    const args = [
-      `{ ${Object.entries(c.fn.params)
-        .map(([k, v]) => `${contractKeyTextOf(k)}: ${fmtConstraint(v, depth)}`)
-        .join(", ")} }`,
-    ];
-    if (c.fn.returns !== undefined) args.push(fmtConstraint(c.fn.returns, depth));
-    if (c.fn.throws !== undefined) args.push(`{ throws: ${fmtConstraint(c.fn.throws, depth)} }`);
-    return withChain(`fn(${args.join(", ")})`);
+    const fmtFn = (fn: NudoFnConstraint): string => {
+      const args = [
+        `{ ${Object.entries(fn.params)
+          .map(([k, v]) => `${contractKeyTextOf(k)}: ${fmtConstraint(v, depth)}`)
+          .join(", ")} }`,
+      ];
+      if (fn.returns !== undefined) args.push(fmtConstraint(fn.returns, depth));
+      if (fn.throws !== undefined) args.push(`{ throws: ${fmtConstraint(fn.throws, depth)} }`);
+      return `fn(${args.join(", ")})`;
+    };
+    if (c.fn.overloads !== undefined && c.fn.overloads.length > 0) {
+      return withChain(`overloads(${c.fn.overloads.map(fmtFn).join(", ")})`);
+    }
+    return withChain(fmtFn(c.fn));
   }
   // union(m1, m2, …)
   if (c.members)

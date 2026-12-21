@@ -194,6 +194,45 @@ describe("dts overload declaration emission", () => {
     ]);
   });
 
+  it("emits sidecar contract overload arms with optional/rest positions", () => {
+    const fn = overloadedFn("f", {
+      paramNames: ["a", "b", "...rest"],
+      combinedAbs: undefined,
+    });
+    const surface = dtsModuleSurface("export function f(a, b, ...rest) {}\n");
+    const contract = {
+      params: [
+        { name: "a", abs: unionOf(num(), str()) },
+        { name: "b", abs: str(), optional: true },
+        { name: "...rest", abs: arrOf(unionOf(num(), str())) },
+      ],
+      return: unionOf(num(), str()),
+      overloads: [
+        {
+          params: [
+            { name: "a", abs: num() },
+            { name: "b", abs: str(), optional: true },
+            { name: "...rest", abs: arrOf(num()) },
+          ],
+          return: num(),
+        },
+        {
+          params: [
+            { name: "a", abs: str() },
+            { name: "b", abs: str(), optional: true },
+            { name: "...rest", abs: arrOf(str()) },
+          ],
+          return: str(),
+        },
+      ],
+    };
+    const lines = projectFunctionDts(fn, contract, surface).lines;
+    expect(lines).toEqual([
+      "export declare function f(a: number, b?: string, ...rest: number[]): number;",
+      "export declare function f(a: string, b?: string, ...rest: string[]): string;",
+    ]);
+  });
+
   it("leaves no-overload function output unchanged", () => {
     const result = analyzeFile(
       "/test/no-overload.js",

@@ -112,6 +112,10 @@ const SAMPLES: Record<string, { expr: string; shapeK: string }> = {
   union: { expr: "union(number(), string())", shapeK: "sum" },
   nullable: { expr: "nullable(number())", shapeK: "sum" },
   fn: { expr: "fn({ x: number() }, number())", shapeK: "fn" },
+  overloads: {
+    expr: "overloads(fn({ x: number() }, number()), fn({ x: string() }, string()))",
+    shapeK: "fn",
+  },
   lazy: { expr: "lazy(() => number())", shapeK: "unknown" },
   and: { expr: "and(number(), number().gt(0))", shapeK: "prim" },
   partial: { expr: "partial(shape({ a: number() }))", shapeK: "obj" },
