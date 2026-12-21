@@ -1,0 +1,1682 @@
+/**
+ * P2 依赖包契约（`*.nudo.js`）解析与受限运行时。
+ *
+ * 包契约是第三方 JS，绝不能在宿主全局域执行（即使 manifest 显式声明，默认
+ * 也只允许纯声明子集）：这里用 AST 树解释器只求值受限子集——构建器调用、
+ * 字面量/对象/数组/纯算术、箭头/函数 helper、`lazy` 桥与相对 `.nudo.js`
+ * 导入；不暴露 `process` / `require` / `globalThis` / `eval` / Function /
+ * 成员通用访问。任何不认识的语法或越界都 fail-closed 为 `nudo:contract-load`。
+ *
+ * 优先级：`package.json#nudo.contracts`（同名子路径）> `exports` 的
+ * `"nudo"` 条件 > legacy `.d.ts` harvest/观测（由调用方回退，本模块只返回
+ * `none`/`found`/`error`，不静默吞掉 manifest 错误）。
+ */
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { createHash } from "node:crypto";
+import { parse } from "@nudojs/parser";
+import {
+  CONSTRAINT_BUILDERS,
+  CONSTRAINT_CHAIN_METHOD_NAMES,
+  abs,
+  absFunction,
+  confJoin,
+  constraintToEntryAbs,
+  derefConstraint,
+  getFnImpl,
+  instantiateReturn,
+  isAbsVal,
+  isNodeModulesPath,
+  isNudoConstraint,
+  unknown,
+  type Abs,
+  type AbsModuleExports,
+  type NudoConstraint,
+} from "@nudojs/core";
+import {
+  resolveNpmNudoDetailed,
+  resolveNpmJsEntryDetailed,
+  scanPackageContractManifest,
+  type NpmLoadMode,
+} from "./evaluator/resolve-npm.ts";
+
+export const PACKAGE_CONTRACT_MAX_MODULES = 64;
+export const PACKAGE_CONTRACT_MAX_SOURCE_CHARS = 256 * 1024;
+export const PACKAGE_CONTRACT_MAX_STEPS = 200_000;
+export const PACKAGE_CONTRACT_MAX_CALL_DEPTH = 64;
+
+function envPositiveInt(name: string, fallback: number): number {
+  const raw = process.env[name];
+  if (raw === undefined) return fallback;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? Math.floor(n) : fallback;
+}
+
+function maxModules(): number {
+  return Math.max(1, envPositiveInt("NUDO_PACKAGE_CONTRACT_MAX_MODULES", PACKAGE_CONTRACT_MAX_MODULES));
+}
+function maxSourceChars(): number {
+  return Math.max(1, envPositiveInt("NUDO_PACKAGE_CONTRACT_MAX_CHARS", PACKAGE_CONTRACT_MAX_SOURCE_CHARS));
+}
+function maxSteps(): number {
+  return Math.max(1, envPositiveInt("NUDO_PACKAGE_CONTRACT_MAX_STEPS", PACKAGE_CONTRACT_MAX_STEPS));
+}
+function maxCallDepth(): number {
+  return Math.max(1, envPositiveInt("NUDO_PACKAGE_CONTRACT_MAX_DEPTH", PACKAGE_CONTRACT_MAX_CALL_DEPTH));
+}
+
+const CONTRACT_TARGET_EXT = /\.nudo\.(?:js|mjs)$/;
+
+class PackageContractRuntimeError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "PackageContractRuntimeError";
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 受限解释器的值模型
+// ---------------------------------------------------------------------------
+
+type ModuleNamespace = { kind: "module-namespace"; exports: Record<string, unknown> };
+type CoreNamespace = { kind: "core-namespace" };
+
+class NativeBuilderFn {
+  constructor(readonly fn: (...args: unknown[]) => unknown) {}
+}
+
+class ContractClosure {
+  constructor(
+    readonly interpreter: PackageContractInterpreter,
+    readonly params: string[],
+    readonly body: unknown,
+    readonly env: InterpreterEnv,
+    readonly isBlock: boolean,
+    readonly name?: string,
+  ) {}
+}
+
+class InterpreterEnv {
+  readonly vars = new Map<string, unknown>();
+  readonly parent: InterpreterEnv | undefined;
+  constructor(parent?: InterpreterEnv) {
+    this.parent = parent;
+  }
+  has(name: string): boolean {
+    return this.vars.has(name) || this.parent?.has(name) === true;
+  }
+  get(name: string): { found: true; value: unknown } | { found: false } {
+    if (this.vars.has(name)) return { found: true, value: this.vars.get(name) };
+    if (this.parent) return this.parent.get(name);
+    return { found: false };
+  }
+  define(name: string, value: unknown): void {
+    this.vars.set(name, value);
+  }
+}
+
+class ReturnSignal {
+  constructor(readonly value: unknown) {}
+}
+
+function isPlainRecord(v: unknown): v is Record<string, unknown> {
+  return (
+    typeof v === "object" &&
+    v !== null &&
+    !Array.isArray(v) &&
+    (Object.getPrototypeOf(v) === null || Object.getPrototypeOf(v) === Object.prototype) &&
+    !(v instanceof NativeBuilderFn) &&
+    !(v instanceof ContractClosure) &&
+    !isNudoConstraint(v)
+  );
+}
+
+function isTrustedBuilder(v: unknown): boolean {
+  return typeof v === "object" && v !== null && isNudoConstraint(v);
+}
+
+/** 解释器值 → host 构建器实参（只转 Closure 为桥；数组/对象防原型污染拷贝）。 */
+function toHostArg(v: unknown): unknown {
+  if (v instanceof ContractClosure) {
+    const bridge = (...args: unknown[]): unknown => v.interpreter.invokeClosure(v, args);
+    return bridge;
+  }
+  if (Array.isArray(v)) return v.map(toHostArg);
+  if (isPlainRecord(v) && !isTrustedBuilder(v)) {
+    const out: Record<string, unknown> = Object.create(null);
+    for (const [k, val] of Object.entries(v)) {
+      Object.defineProperty(out, k, { value: toHostArg(val), enumerable: true, writable: true, configurable: true });
+    }
+    return out;
+  }
+  return v;
+}
+
+/** host 构建器回调（lazy/mapped）回传值 → 解释器值。 */
+function fromHostArg(v: unknown): unknown {
+  if (v === null || v === undefined) return v;
+  const t = typeof v;
+  if (t === "string" || t === "number" || t === "boolean" || t === "bigint") return v;
+  if (Array.isArray(v)) return v.map(fromHostArg);
+  if (isPlainRecord(v)) {
+    const out: Record<string, unknown> = Object.create(null);
+    for (const [k, val] of Object.entries(v)) {
+      Object.defineProperty(out, k, { value: fromHostArg(val), enumerable: true, writable: true, configurable: true });
+    }
+    return out;
+  }
+  if (isTrustedBuilder(v)) return v;
+  throw new PackageContractRuntimeError("host callback returned an unsupported value to package contract");
+}
+
+const CORE_BUILDERS = new Map<string, (...args: unknown[]) => unknown>();
+for (const [name, fn] of Object.entries(CONSTRAINT_BUILDERS)) {
+  if (typeof fn === "function") CORE_BUILDERS.set(name, fn as (...args: unknown[]) => unknown);
+}
+CORE_BUILDERS.set("litC", CORE_BUILDERS.get("lit")!);
+CORE_BUILDERS.set("andC", CORE_BUILDERS.get("and")!);
+const CORE_NAMESPACE: CoreNamespace = { kind: "core-namespace" };
+const CHAIN_METHODS = new Set(CONSTRAINT_CHAIN_METHOD_NAMES);
+
+// ---------------------------------------------------------------------------
+// 解释器实现
+// ---------------------------------------------------------------------------
+
+type FileGlass = { path: string; mtimeMs: number; size: number };
+
+class PackageContractInterpreter {
+  private readonly modules = new Map<string, Record<string, unknown>>();
+  private readonly loading = new Set<string>();
+  private readonly files: Array<{ path: string; source: string }> = [];
+  private steps = 0;
+  private callDepth = 0;
+  private readonly pkgRoot: string;
+
+  constructor(pkgRoot: string) {
+    this.pkgRoot = pkgRoot;
+  }
+
+  getFiles(): FileGlass[] {
+    return this.files.map(({ path }) => {
+      const st = statSync(path);
+      return { path, mtimeMs: st.mtimeMs, size: st.size };
+    });
+  }
+
+  sourceFingerprint(): string {
+    const h = createHash("sha256");
+    for (const f of [...this.files].sort((a, b) => (a.path < b.path ? -1 : 1))) {
+      h.update(relative(this.pkgRoot, f.path).replace(/\\/g, "/"));
+      h.update("\0");
+      h.update(f.source);
+      h.update("\0");
+    }
+    return h.digest("hex");
+  }
+
+  getTotalChars(): number {
+    return this.files.reduce((sum, f) => sum + f.source.length, 0);
+  }
+
+  loadRoot(rootPath: string): Record<string, unknown> {
+    return this.loadModuleFile(rootPath, true, []);
+  }
+
+  private loadModuleFile(filePath: string, isRoot: boolean, chain: string[]): Record<string, unknown> {
+    const canonical = resolve(filePath);
+    if (this.loading.has(canonical)) {
+      throw new PackageContractRuntimeError(
+        `package contract import cycle: ${[...chain, canonical].join(" → ")}`,
+      );
+    }
+    const cached = this.modules.get(canonical);
+    if (cached !== undefined) return cached;
+    if (this.modules.size >= maxModules()) {
+      throw new PackageContractRuntimeError(
+        `package contract exceeds module budget (${maxModules()})`,
+      );
+    }
+    if (!isRoot) {
+      const rel = relative(this.pkgRoot, canonical);
+      if (rel === "" || rel.startsWith("..") || isAbsolute(rel) || rel.includes(`..${sep}`)) {
+        throw new PackageContractRuntimeError(
+          `package contract import escapes package root: ${filePath}`,
+        );
+      }
+      if (!CONTRACT_TARGET_EXT.test(canonical)) {
+        throw new PackageContractRuntimeError(
+          `package contract relative import must target a *.nudo.js (or *.nudo.mjs) file: ${filePath}`,
+        );
+      }
+    }
+    let source: string;
+    try {
+      const st = statSync(canonical);
+      if (!st.isFile()) throw new PackageContractRuntimeError(`package contract is not a file: ${canonical}`);
+      source = readFileSync(canonical, "utf-8");
+    } catch (e) {
+      if (e instanceof PackageContractRuntimeError) throw e;
+      throw new PackageContractRuntimeError(
+        `package contract file is unreadable: ${canonical} (${e instanceof Error ? e.message : String(e)})`,
+      );
+    }
+    if (this.getTotalChars() + source.length > maxSourceChars()) {
+      throw new PackageContractRuntimeError(
+        `package contract exceeds source budget (${maxSourceChars()} chars)`,
+      );
+    }
+    this.files.push({ path: canonical, source });
+
+    let ast: ReturnType<typeof parse>;
+    try {
+      ast = parse(source, { filename: canonical });
+    } catch (e) {
+      throw new PackageContractRuntimeError(
+        `package contract syntax error in ${canonical}: ${e instanceof Error ? e.message : String(e)}`,
+      );
+    }
+    const program = (ast as unknown as { program: { body: unknown[] } }).program;
+    this.loading.add(canonical);
+    try {
+      this.executeModule(canonical, program.body, chain);
+    } finally {
+      this.loading.delete(canonical);
+    }
+    // executeModule registers exports into this.modules
+    return this.modules.get(canonical) ?? {};
+  }
+
+  private resolveImportSpec(spec: string, fromPath: string): string {
+    if (spec === "@nudojs/core") {
+      throw new PackageContractRuntimeError("@nudojs/core is injected, not a file import");
+    }
+    if (!spec.startsWith(".") && !spec.startsWith("/")) {
+      throw new PackageContractRuntimeError(
+        `package contract import '${spec}' is not allowed — only @nudojs/core builders and relative .nudo.js contracts are permitted`,
+      );
+    }
+    if (isAbsolute(spec)) {
+      throw new PackageContractRuntimeError(`package contract absolute import is not allowed: ${spec}`);
+    }
+    if (!CONTRACT_TARGET_EXT.test(spec)) {
+      throw new PackageContractRuntimeError(
+        `package contract relative import must target a *.nudo.js (or *.nudo.mjs) file: ${spec}`,
+      );
+    }
+    const target = resolve(dirname(fromPath), spec);
+    const rel = relative(this.pkgRoot, target);
+    if (rel === "" || rel.startsWith("..") || isAbsolute(rel) || rel.includes(`..${sep}`)) {
+      throw new PackageContractRuntimeError(
+        `package contract import '${spec}' escapes package root (${target})`,
+      );
+    }
+    return target;
+  }
+
+  private executeModule(filePath: string, body: unknown[], chain: string[]): void {
+    const env = new InterpreterEnv();
+    const exports: Record<string, unknown> = Object.create(null);
+    this.modules.set(filePath, exports);
+
+    // ESM imports are hoisted; execute all import declarations first.
+    for (const raw of body) {
+      const stmt = raw as Record<string, unknown>;
+      if (stmt.type !== "ImportDeclaration") continue;
+      this.executeImport(stmt, filePath, env, chain);
+    }
+
+    for (const raw of body) {
+      const stmt = raw as Record<string, unknown>;
+      if (stmt.type === "ImportDeclaration" || stmt.type === "EmptyStatement") continue;
+      this.executeTopLevelStatement(stmt, env, exports, filePath, chain);
+    }
+  }
+
+  private executeImport(
+    stmt: Record<string, unknown>,
+    filePath: string,
+    env: InterpreterEnv,
+    chain: string[],
+  ): void {
+    const src = stmt.source as { value?: unknown } | undefined;
+    const spec = typeof src?.value === "string" ? src.value : "";
+    const specifiers = (stmt.specifiers as Array<Record<string, unknown>> | undefined) ?? [];
+    if (spec === "@nudojs/core") {
+      for (const sp of specifiers) {
+        const local = (sp.local as { name?: unknown } | undefined)?.name;
+        if (typeof local !== "string") continue;
+        if (sp.type === "ImportDefaultSpecifier") {
+          throw new PackageContractRuntimeError(
+            `package contract cannot default-import @nudojs/core (use named builder imports) in ${filePath}`,
+          );
+        }
+        if (sp.type === "ImportNamespaceSpecifier") {
+          env.define(local, CORE_NAMESPACE);
+          continue;
+        }
+        const importedRaw = sp.imported as { type?: string; name?: unknown; value?: unknown } | undefined;
+        const imported =
+          importedRaw?.type === "StringLiteral"
+            ? String(importedRaw.value)
+            : typeof importedRaw?.name === "string"
+              ? importedRaw.name
+              : undefined;
+        if (imported === undefined) continue;
+        const fn = CORE_BUILDERS.get(imported);
+        if (!fn) {
+          throw new PackageContractRuntimeError(
+            `package contract imports '${imported}' from @nudojs/core, which is not an injected builder`,
+          );
+        }
+        env.define(local, new NativeBuilderFn(fn));
+      }
+      return;
+    }
+    const target = this.resolveImportSpec(spec, filePath);
+    const modExports = this.loadModuleFile(target, false, [...chain, filePath]);
+    for (const sp of specifiers) {
+      const local = (sp.local as { name?: unknown } | undefined)?.name;
+      if (typeof local !== "string") continue;
+      if (sp.type === "ImportDefaultSpecifier") {
+        if (!Object.hasOwn(modExports, "default")) {
+          throw new PackageContractRuntimeError(
+            `package contract import '${spec}' has no default export (from ${filePath})`,
+          );
+        }
+        env.define(local, modExports.default);
+        continue;
+      }
+      if (sp.type === "ImportNamespaceSpecifier") {
+        env.define(local, { kind: "module-namespace", exports: { ...modExports } } satisfies ModuleNamespace);
+        continue;
+      }
+      const importedRaw = sp.imported as { type?: string; name?: unknown; value?: unknown } | undefined;
+      const imported =
+        importedRaw?.type === "StringLiteral"
+          ? String(importedRaw.value)
+          : typeof importedRaw?.name === "string"
+            ? importedRaw.name
+            : undefined;
+      if (imported === undefined) continue;
+      if (!Object.hasOwn(modExports, imported)) {
+        throw new PackageContractRuntimeError(
+          `package contract '${spec}' has no export '${imported}' (imported by ${filePath})`,
+        );
+      }
+      env.define(local, modExports[imported]);
+    }
+  }
+
+  private executeTopLevelStatement(
+    stmt: Record<string, unknown>,
+    env: InterpreterEnv,
+    exports: Record<string, unknown>,
+    filePath: string,
+    chain: string[],
+  ): void {
+    switch (stmt.type) {
+      case "VariableDeclaration": {
+        this.executeVariableDeclaration(stmt, env);
+        return;
+      }
+      case "FunctionDeclaration": {
+        const id = (stmt.id as { name?: unknown } | null | undefined)?.name;
+        if (typeof id !== "string") throw new PackageContractRuntimeError("package contract function declaration requires a name");
+        const closure = this.closureFromFunction(stmt, env, id);
+        env.define(id, closure);
+        return;
+      }
+      case "ExportNamedDeclaration": {
+        if (stmt.source !== undefined && stmt.source !== null) {
+          const spec = (stmt.source as { value?: unknown }).value;
+          if (typeof spec !== "string") throw new PackageContractRuntimeError("package contract re-export source must be a string");
+          const target = this.resolveImportSpec(spec, filePath);
+          const modExports = this.loadModuleFile(target, false, [...chain, filePath]);
+          const specifiers = (stmt.specifiers as Array<Record<string, unknown>> | undefined) ?? [];
+          for (const sp of specifiers) {
+            if (sp.type === "ExportNamespaceSpecifier") {
+              const exported = this.exportedNameOf(sp.exported);
+              if (exported === undefined) continue;
+              this.defineExport(exports, exported, { kind: "module-namespace", exports: { ...modExports } } satisfies ModuleNamespace);
+              continue;
+            }
+            if (sp.type !== "ExportSpecifier") continue;
+            const local = this.exportedNameOf(sp.local);
+            const exported = this.exportedNameOf(sp.exported) ?? local;
+            if (local === undefined || exported === undefined) continue;
+            if (!Object.hasOwn(modExports, local)) {
+              throw new PackageContractRuntimeError(
+                `package contract '${spec}' has no export '${local}' to re-export (from ${filePath})`,
+              );
+            }
+            this.defineExport(exports, exported, modExports[local]);
+          }
+          return;
+        }
+        const decl = stmt.declaration as Record<string, unknown> | null | undefined;
+        if (decl) {
+          const names = this.declaredNamesOf(decl);
+          switch (decl.type) {
+            case "VariableDeclaration":
+              this.executeVariableDeclaration(decl, env);
+              break;
+            case "FunctionDeclaration": {
+              const id = (decl.id as { name?: unknown } | null | undefined)?.name;
+              if (typeof id !== "string") throw new PackageContractRuntimeError("package contract exported function requires a name");
+              const closure = this.closureFromFunction(decl, env, id);
+              env.define(id, closure);
+              break;
+            }
+            default:
+              throw new PackageContractRuntimeError(
+                `package contract does not support exported ${String(decl.type)} declarations`,
+              );
+          }
+          for (const name of names) {
+            if (!env.has(name)) continue;
+            const got = env.get(name);
+            if (got.found) this.defineExport(exports, name, got.value);
+          }
+          return;
+        }
+        const specifiers = (stmt.specifiers as Array<Record<string, unknown>> | undefined) ?? [];
+        for (const sp of specifiers) {
+          if (sp.type !== "ExportSpecifier") {
+            throw new PackageContractRuntimeError(`package contract does not support ${String(sp.type)} exports`);
+          }
+          const local = this.exportedNameOf(sp.local);
+          const exported = this.exportedNameOf(sp.exported) ?? local;
+          if (local === undefined || exported === undefined) continue;
+          const got = env.get(local);
+          if (!got.found) {
+            throw new PackageContractRuntimeError(
+              `package contract exports local binding '${local}' that is not defined (in ${filePath})`,
+            );
+          }
+          this.defineExport(exports, exported, got.value);
+        }
+        return;
+      }
+      case "ExportDefaultDeclaration": {
+        const decl = stmt.declaration as Record<string, unknown> | undefined;
+        if (!decl) throw new PackageContractRuntimeError("package contract default export is missing");
+        if (decl.type === "FunctionDeclaration" || decl.type === "FunctionExpression" || decl.type === "ArrowFunctionExpression") {
+          throw new PackageContractRuntimeError("package contract default export must be a constraint expression, not a function");
+        }
+        const value = this.evalExpr(decl, env);
+        this.defineExport(exports, "default", value);
+        return;
+      }
+      case "ExportAllDeclaration": {
+        const spec = (stmt.source as { value?: unknown } | undefined)?.value;
+        if (typeof spec !== "string") throw new PackageContractRuntimeError("package contract export * source must be a string");
+        const target = this.resolveImportSpec(spec, filePath);
+        const modExports = this.loadModuleFile(target, false, [...chain, filePath]);
+        for (const [k, v] of Object.entries(modExports)) {
+          if (k === "default") continue;
+          if (Object.hasOwn(exports, k)) {
+            throw new PackageContractRuntimeError(
+              `package contract export * from '${spec}' conflicts on export '${k}'`,
+            );
+          }
+          this.defineExport(exports, k, v);
+        }
+        return;
+      }
+      case "ExpressionStatement": {
+        this.evalExpr(stmt.expression, env);
+        return;
+      }
+      case "BlockStatement": {
+        const child = new InterpreterEnv(env);
+        for (const inner of (stmt.body as unknown[] | undefined) ?? []) {
+          this.executeTopLevelStatement(inner as Record<string, unknown>, child, exports, filePath, chain);
+        }
+        return;
+      }
+      case "IfStatement": {
+        const test = this.truthy(this.evalExpr(stmt.test, env));
+        const branch = test ? stmt.consequent : stmt.alternate;
+        if (branch) {
+          if ((branch as { type?: string }).type === "BlockStatement") {
+            const child = new InterpreterEnv(env);
+            for (const inner of (((branch as Record<string, unknown>).body as unknown[] | undefined) ?? [])) {
+              this.executeTopLevelStatement(inner as Record<string, unknown>, child, exports, filePath, chain);
+            }
+          } else {
+            this.executeTopLevelStatement(branch as Record<string, unknown>, env, exports, filePath, chain);
+          }
+        }
+        return;
+      }
+      default:
+        throw new PackageContractRuntimeError(
+          `package contract top-level ${String(stmt.type ?? "statement")} is not supported by the restricted runtime (in ${filePath})`,
+        );
+    }
+  }
+
+  private defineExport(exports: Record<string, unknown>, name: string, value: unknown): void {
+    if (name === "__proto__" || name === "constructor" || name === "prototype") {
+      throw new PackageContractRuntimeError(`package contract export name '${name}' is not allowed`);
+    }
+    if (Object.hasOwn(exports, name)) {
+      throw new PackageContractRuntimeError(`package contract has duplicate export '${name}'`);
+    }
+    Object.defineProperty(exports, name, { value, enumerable: true, writable: false, configurable: false });
+  }
+
+  private exportedNameOf(node: unknown): string | undefined {
+    const n = node as { type?: string; name?: unknown; value?: unknown } | undefined;
+    if (!n) return undefined;
+    if (n.type === "Identifier" && typeof n.name === "string") return n.name;
+    if (n.type === "StringLiteral" && typeof n.value === "string") return n.value;
+    return undefined;
+  }
+
+  private declaredNamesOf(decl: Record<string, unknown>): string[] {
+    if (decl.type === "VariableDeclaration") {
+      const out: string[] = [];
+      for (const d of ((decl.declarations as Array<Record<string, unknown>> | undefined) ?? [])) {
+        const id = d.id as { type?: string; name?: unknown } | undefined;
+        if (id?.type === "Identifier" && typeof id.name === "string") out.push(id.name);
+      }
+      return out;
+    }
+    if (decl.type === "FunctionDeclaration") {
+      const id = (decl.id as { name?: unknown } | null | undefined)?.name;
+      return typeof id === "string" ? [id] : [];
+    }
+    return [];
+  }
+
+  private executeVariableDeclaration(decl: Record<string, unknown>, env: InterpreterEnv): void {
+    const declarations = (decl.declarations as Array<Record<string, unknown>> | undefined) ?? [];
+    for (const d of declarations) {
+      const id = d.id as { type?: string; name?: unknown } | undefined;
+      if (id?.type !== "Identifier" || typeof id.name !== "string") {
+        throw new PackageContractRuntimeError(
+          "package contract variable declarations only support simple identifier bindings",
+        );
+      }
+      if (id.name === "__proto__" || id.name === "constructor" || id.name === "prototype") {
+        throw new PackageContractRuntimeError(`package contract binding name '${id.name}' is not allowed`);
+      }
+      const value = d.init ? this.evalExpr(d.init, env) : undefined;
+      env.define(id.name, value);
+    }
+  }
+
+  private closureFromFunction(
+    node: Record<string, unknown>,
+    env: InterpreterEnv,
+    name?: string,
+  ): ContractClosure {
+    if (node.async || node.generator) {
+      throw new PackageContractRuntimeError("package contract async/generator functions are not supported");
+    }
+    if (node.type === "FunctionDeclaration" || node.type === "FunctionExpression") {
+      const params = this.paramsOf(node.params);
+      return new ContractClosure(this, params, node.body, env, true, name);
+    }
+    // ArrowFunctionExpression
+    const params = this.paramsOf(node.params);
+    const body = node.body;
+    const isBlock = (body as { type?: string } | undefined)?.type === "BlockStatement";
+    return new ContractClosure(this, params, body, env, isBlock, name);
+  }
+
+  private paramsOf(raw: unknown): string[] {
+    const params = (raw as Array<Record<string, unknown>> | undefined) ?? [];
+    const out: string[] = [];
+    for (const p of params) {
+      if (p.type === "Identifier" && typeof p.name === "string") {
+        out.push(p.name);
+        continue;
+      }
+      throw new PackageContractRuntimeError(
+        "package contract function parameters must be simple identifiers (destructuring/default/rest unsupported)",
+      );
+    }
+    return out;
+  }
+
+  private truthy(v: unknown): boolean {
+    return Boolean(v);
+  }
+
+  private tick(): void {
+    this.steps++;
+    if (this.steps > maxSteps()) {
+      throw new PackageContractRuntimeError(
+        `package contract exceeds execution step budget (${maxSteps()})`,
+      );
+    }
+  }
+
+  invokeClosure(closure: ContractClosure, hostArgs: unknown[]): unknown {
+    try {
+      if (this.callDepth >= maxCallDepth()) {
+        throw new PackageContractRuntimeError(
+          `package contract exceeds call depth budget (${maxCallDepth()})`,
+        );
+      }
+      this.callDepth++;
+      const env = new InterpreterEnv(closure.env);
+      for (let i = 0; i < closure.params.length; i++) {
+        env.define(closure.params[i]!, fromHostArg(hostArgs[i]));
+      }
+      if (!closure.isBlock) {
+        return this.evalExpr(closure.body, env);
+      }
+      const body = (closure.body as { body?: unknown[] } | undefined)?.body ?? [];
+      try {
+        this.execFunctionBody(body, env);
+        return undefined;
+      } catch (e) {
+        if (e instanceof ReturnSignal) return e.value;
+        throw e;
+      }
+    } finally {
+      this.callDepth--;
+    }
+  }
+
+  private execFunctionBody(body: unknown[], env: InterpreterEnv): void {
+    for (const raw of body) {
+      const stmt = raw as Record<string, unknown>;
+      switch (stmt.type) {
+        case "VariableDeclaration":
+          this.executeVariableDeclaration(stmt, env);
+          break;
+        case "FunctionDeclaration": {
+          const id = (stmt.id as { name?: unknown } | null | undefined)?.name;
+          if (typeof id !== "string") throw new PackageContractRuntimeError("package contract function declaration requires a name");
+          env.define(id, this.closureFromFunction(stmt, env, id));
+          break;
+        }
+        case "ReturnStatement":
+          throw new ReturnSignal(stmt.argument ? this.evalExpr(stmt.argument, env) : undefined);
+        case "ExpressionStatement":
+          this.evalExpr(stmt.expression, env);
+          break;
+        case "EmptyStatement":
+          break;
+        case "IfStatement": {
+          const test = this.truthy(this.evalExpr(stmt.test, env));
+          const branch = test ? stmt.consequent : stmt.alternate;
+          if (branch) this.execFunctionStmt(branch, env);
+          break;
+        }
+        case "BlockStatement": {
+          const child = new InterpreterEnv(env);
+          this.execFunctionBody((stmt.body as unknown[] | undefined) ?? [], child);
+          break;
+        }
+        default:
+          throw new PackageContractRuntimeError(
+            `package contract function body statement ${String(stmt.type ?? "unknown")} is not supported`,
+          );
+      }
+    }
+  }
+
+  private execFunctionStmt(stmt: unknown, env: InterpreterEnv): void {
+    if ((stmt as { type?: string }).type === "BlockStatement") {
+      const child = new InterpreterEnv(env);
+      this.execFunctionBody(((stmt as Record<string, unknown>).body as unknown[] | undefined) ?? [], child);
+    } else {
+      this.execFunctionBody([stmt], env);
+    }
+  }
+
+  private evalExpr(raw: unknown, env: InterpreterEnv): unknown {
+    this.tick();
+    if (raw === null || raw === undefined) return undefined;
+    const node = raw as Record<string, unknown>;
+    switch (node.type) {
+      case "StringLiteral":
+      case "NumericLiteral":
+      case "BooleanLiteral":
+        return node.value;
+      case "NullLiteral":
+        return null;
+      case "BigIntLiteral":
+        return typeof node.value === "string" ? BigInt(node.value) : typeof node.value === "bigint" ? node.value : undefined;
+      case "Identifier": {
+        const name = node.name;
+        if (typeof name !== "string") return undefined;
+        if (name === "undefined") return undefined;
+        if (name === "NaN") return Number.NaN;
+        if (name === "Infinity") return Number.POSITIVE_INFINITY;
+        const got = env.get(name);
+        if (!got.found) {
+          throw new PackageContractRuntimeError(
+            `package contract references unsupported identifier '${name}' (host globals/require/process/eval are not available)`,
+          );
+        }
+        return got.value;
+      }
+      case "TemplateLiteral": {
+        const quasis = (node.quasis as Array<{ value?: { cooked?: unknown; raw?: unknown } }> | undefined) ?? [];
+        const exprs = (node.expressions as unknown[] | undefined) ?? [];
+        let out = "";
+        for (let i = 0; i < quasis.length; i++) {
+          const cooked = quasis[i]?.value?.cooked;
+          out += typeof cooked === "string" ? cooked : String(quasis[i]?.value?.raw ?? "");
+          if (i < exprs.length) {
+            const v = this.evalExpr(exprs[i], env);
+            if (typeof v !== "string" && typeof v !== "number" && typeof v !== "boolean" && typeof v !== "bigint") {
+              throw new PackageContractRuntimeError("package contract template interpolation requires a primitive value");
+            }
+            out += String(v);
+          }
+        }
+        return out;
+      }
+      case "ArrayExpression": {
+        const elems = (node.elements as unknown[] | undefined) ?? [];
+        const out: unknown[] = [];
+        for (const el of elems) {
+          if (!el) throw new PackageContractRuntimeError("package contract array holes are not supported");
+          if ((el as { type?: string }).type === "SpreadElement") {
+            throw new PackageContractRuntimeError("package contract array spread is not supported");
+          }
+          out.push(this.evalExpr(el, env));
+        }
+        return out;
+      }
+      case "ObjectExpression": {
+        const out: Record<string, unknown> = Object.create(null);
+        const props = (node.properties as Array<Record<string, unknown>> | undefined) ?? [];
+        for (const prop of props) {
+          if (prop.type !== "ObjectProperty" || prop.computed === true || prop.method === true) {
+            throw new PackageContractRuntimeError(
+              "package contract object literals only support plain non-computed properties",
+            );
+          }
+          const keyNode = prop.key as { type?: string; name?: unknown; value?: unknown } | undefined;
+          const key =
+            keyNode?.type === "Identifier"
+              ? typeof keyNode.name === "string"
+                ? keyNode.name
+                : undefined
+              : keyNode?.type === "StringLiteral" || keyNode?.type === "NumericLiteral"
+                ? String(keyNode.value)
+                : undefined;
+          if (key === undefined) {
+            throw new PackageContractRuntimeError("package contract object literal key must be a static identifier/string/number");
+          }
+          if (Object.hasOwn(out, key)) {
+            throw new PackageContractRuntimeError(`package contract object literal has duplicate key '${key}'`);
+          }
+          Object.defineProperty(out, key, {
+            value: this.evalExpr(prop.value, env),
+            enumerable: true,
+            writable: true,
+            configurable: true,
+          });
+        }
+        return out;
+      }
+      case "ArrowFunctionExpression":
+      case "FunctionExpression":
+        return this.closureFromFunction(node, env);
+      case "UnaryExpression": {
+        const arg = this.evalExpr(node.argument, env);
+        switch (node.operator) {
+          case "!":
+            return !arg;
+          case "-":
+            if (typeof arg !== "number" && typeof arg !== "bigint") throw new PackageContractRuntimeError("package contract unary '-' requires a number/bigint");
+            return -arg;
+          case "+":
+            if (typeof arg !== "number") throw new PackageContractRuntimeError("package contract unary '+' requires a number");
+            return +arg;
+          case "~":
+            if (typeof arg !== "number" && typeof arg !== "bigint") throw new PackageContractRuntimeError("package contract unary '~' requires a number/bigint");
+            return ~arg;
+          case "typeof":
+            return typeof arg;
+          case "void":
+            return undefined;
+          default:
+            throw new PackageContractRuntimeError(`package contract unary operator '${String(node.operator)}' is not supported`);
+        }
+      }
+      case "BinaryExpression": {
+        const l = this.evalExpr(node.left, env);
+        const r = this.evalExpr(node.right, env);
+        return this.evalBinary(node.operator as string, l, r);
+      }
+      case "LogicalExpression": {
+        const l = this.evalExpr(node.left, env);
+        if (node.operator === "&&") return this.truthy(l) ? this.evalExpr(node.right, env) : l;
+        if (node.operator === "||") return this.truthy(l) ? l : this.evalExpr(node.right, env);
+        if (node.operator === "??") return l === null || l === undefined ? this.evalExpr(node.right, env) : l;
+        throw new PackageContractRuntimeError(`package contract logical operator '${String(node.operator)}' is not supported`);
+      }
+      case "ConditionalExpression":
+        return this.truthy(this.evalExpr(node.test, env))
+          ? this.evalExpr(node.consequent, env)
+          : this.evalExpr(node.alternate, env);
+      case "CallExpression": {
+        if (node.optional === true) {
+          throw new PackageContractRuntimeError("package contract optional calls are not supported");
+        }
+        const args = (node.arguments as unknown[] | undefined) ?? [];
+        const evalArgs = args.map((a) => {
+          if ((a as { type?: string }).type === "SpreadElement") {
+            throw new PackageContractRuntimeError("package contract call spread arguments are not supported");
+          }
+          return this.evalExpr(a, env);
+        });
+        return this.evalCall(node.callee, env, evalArgs);
+      }
+      case "MemberExpression":
+        return this.evalMember(node, env);
+      case "SequenceExpression": {
+        const exprs = (node.expressions as unknown[] | undefined) ?? [];
+        let v: unknown = undefined;
+        for (const e of exprs) v = this.evalExpr(e, env);
+        return v;
+      }
+      case "ParenthesizedExpression":
+        return this.evalExpr(node.expression, env);
+      default:
+        throw new PackageContractRuntimeError(
+          `package contract expression ${String(node.type ?? "unknown")} is not supported by the restricted runtime`,
+        );
+    }
+  }
+
+  private evalBinary(op: string, l: unknown, r: unknown): unknown {
+    switch (op) {
+      case "+":
+      case "-":
+      case "*":
+      case "/":
+      case "%":
+      case "**":
+      case "<<":
+      case ">>":
+      case ">>>":
+      case "&":
+      case "|":
+      case "^": {
+        if (op === "+" && (typeof l === "string" || typeof r === "string")) {
+          if (
+            (typeof l !== "string" && typeof l !== "number" && typeof l !== "bigint" && typeof l !== "boolean") ||
+            (typeof r !== "string" && typeof r !== "number" && typeof r !== "bigint" && typeof r !== "boolean")
+          ) {
+            throw new PackageContractRuntimeError("package contract operator '+' requires primitive operands");
+          }
+          return String(l) + String(r);
+        }
+        const numeric = (v: unknown): v is number | bigint =>
+          typeof v === "number" || typeof v === "bigint";
+        if (!numeric(l) || !numeric(r)) {
+          throw new PackageContractRuntimeError(`package contract operator '${op}' requires numeric operands`);
+        }
+        const bothBig = typeof l === "bigint" && typeof r === "bigint";
+        const bothNum = typeof l === "number" && typeof r === "number";
+        if (!bothBig && !bothNum) {
+          throw new PackageContractRuntimeError(`package contract operator '${op}' cannot mix number and bigint`);
+        }
+        try {
+          if (bothNum) {
+            const a = l as number;
+            const b = r as number;
+            switch (op) {
+              case "+": return a + b;
+              case "-": return a - b;
+              case "*": return a * b;
+              case "/": return a / b;
+              case "%": return a % b;
+              case "**": return a ** b;
+              case "<<": return a << b;
+              case ">>": return a >> b;
+              case ">>>": return a >>> b;
+              case "&": return a & b;
+              case "|": return a | b;
+              case "^": return a ^ b;
+            }
+          }
+          const a = l as bigint;
+          const b = r as bigint;
+          switch (op) {
+            case "+": return a + b;
+            case "-": return a - b;
+            case "*": return a * b;
+            case "/": return a / b;
+            case "%": return a % b;
+            case "**": return a ** b;
+            case "<<": return a << b;
+            case ">>": return a >> b;
+            case "&": return a & b;
+            case "|": return a | b;
+            case "^": return a ^ b;
+            default:
+              throw new PackageContractRuntimeError(`package contract operator '${op}' is not supported on bigint`);
+          }
+        } catch (e) {
+          if (e instanceof PackageContractRuntimeError) throw e;
+          throw new PackageContractRuntimeError(`package contract operator '${op}' failed: ${e instanceof Error ? e.message : String(e)}`);
+        }
+      }
+      case "==":
+        return l == r;
+      case "!=":
+        return l != r;
+      case "===":
+        return l === r;
+      case "!==":
+        return l !== r;
+      case "<":
+      case "<=":
+      case ">":
+      case ">=": {
+        const primitive = (v: unknown): v is number | bigint | string =>
+          typeof v === "number" || typeof v === "bigint" || typeof v === "string";
+        if (!primitive(l) || !primitive(r)) {
+          throw new PackageContractRuntimeError(`package contract comparison '${op}' requires primitive operands`);
+        }
+        if (op === "<") return l < r;
+        if (op === "<=") return l <= r;
+        if (op === ">") return l > r;
+        return l >= r;
+      }
+      default:
+        throw new PackageContractRuntimeError(`package contract binary operator '${op}' is not supported`);
+    }
+  }
+
+  private evalMember(node: Record<string, unknown>, env: InterpreterEnv): unknown {
+    const object = this.evalExpr(node.object, env);
+    const prop = this.memberPropertyName(node);
+    if (prop === undefined) {
+      throw new PackageContractRuntimeError("package contract member access requires a static property name");
+    }
+    if (prop === "__proto__" || prop === "constructor" || prop === "prototype") {
+      throw new PackageContractRuntimeError(`package contract member access '${prop}' is not allowed`);
+    }
+    if (object === CORE_NAMESPACE || (object && typeof object === "object" && (object as { kind?: string }).kind === "core-namespace")) {
+      const fn = CORE_BUILDERS.get(prop);
+      if (!fn) throw new PackageContractRuntimeError(`@nudojs/core has no injected builder '${prop}'`);
+      return new NativeBuilderFn(fn);
+    }
+    if (object && typeof object === "object" && (object as { kind?: string }).kind === "module-namespace") {
+      const exports = (object as ModuleNamespace).exports;
+      if (!Object.hasOwn(exports, prop)) {
+        throw new PackageContractRuntimeError(`package contract module namespace has no export '${prop}'`);
+      }
+      return exports[prop];
+    }
+    if (isPlainRecord(object) && !isTrustedBuilder(object) && Object.hasOwn(object, prop)) {
+      return object[prop];
+    }
+    if (Array.isArray(object) && prop === "length") return object.length;
+    if (typeof object === "string" && prop === "length") return object.length;
+    throw new PackageContractRuntimeError(`package contract member access '.${prop}' is not supported`);
+  }
+
+  private memberPropertyName(node: Record<string, unknown>): string | undefined {
+    if (node.computed === true) {
+      const p = node.property as { type?: string; value?: unknown } | undefined;
+      if ((p?.type === "StringLiteral" || p?.type === "NumericLiteral") && p.value !== undefined) return String(p.value);
+      return undefined;
+    }
+    const p = node.property as { type?: string; name?: unknown } | undefined;
+    return p?.type === "Identifier" && typeof p.name === "string" ? p.name : undefined;
+  }
+
+  private evalCall(calleeRaw: unknown, env: InterpreterEnv, args: unknown[]): unknown {
+    this.tick();
+      const callee = calleeRaw as Record<string, unknown>;
+      if (callee.type === "MemberExpression") {
+        const object = this.evalExpr(callee.object, env);
+        const prop = this.memberPropertyName(callee);
+        if (prop === undefined) {
+          throw new PackageContractRuntimeError("package contract member call requires a static property name");
+        }
+        if (prop === "__proto__" || prop === "constructor" || prop === "prototype") {
+          throw new PackageContractRuntimeError(`package contract member call '.${prop}' is not allowed`);
+        }
+        const isCoreNs =
+          object === CORE_NAMESPACE ||
+          (typeof object === "object" && object !== null && (object as { kind?: string }).kind === "core-namespace");
+        if (isCoreNs) {
+          const fn = CORE_BUILDERS.get(prop);
+          if (!fn) throw new PackageContractRuntimeError(`@nudojs/core has no injected builder '${prop}'`);
+          return this.callNativeBuilder(fn, args);
+        }
+        if (
+          typeof object === "object" &&
+          object !== null &&
+          (object as { kind?: string }).kind === "module-namespace"
+        ) {
+          const exports = (object as ModuleNamespace).exports;
+          if (!Object.hasOwn(exports, prop)) {
+            throw new PackageContractRuntimeError(`package contract module namespace has no export '${prop}'`);
+          }
+          const member = exports[prop];
+          if (member instanceof NativeBuilderFn) return this.callNativeBuilder(member.fn, args);
+          if (member instanceof ContractClosure) return this.invokeClosure(member, args);
+          throw new PackageContractRuntimeError(`package contract namespace member '${prop}' is not callable`);
+        }
+        if (isTrustedBuilder(object) && CHAIN_METHODS.has(prop)) {
+          const method = (object as Record<string, unknown>)[prop];
+          if (typeof method !== "function") {
+            throw new PackageContractRuntimeError(`package contract builder has no chain method '${prop}'`);
+          }
+          try {
+            const result = (method as (...a: unknown[]) => unknown).apply(object, args.map(toHostArg));
+            if (isTrustedBuilder(result)) return result;
+            throw new PackageContractRuntimeError(`builder chain '${prop}' did not return a builder`);
+          } catch (e) {
+            if (e instanceof PackageContractRuntimeError) throw e;
+            throw new PackageContractRuntimeError(e instanceof Error ? e.message : String(e));
+          }
+        }
+        throw new PackageContractRuntimeError("package contract call target is not a permitted builder or helper function");
+      }
+      if (callee.type === "Identifier") {
+        const name = callee.name;
+        if (typeof name !== "string") throw new PackageContractRuntimeError("invalid call target");
+        const got = env.get(name);
+        if (!got.found) {
+          throw new PackageContractRuntimeError(
+            `package contract calls unsupported function '${name}' (host globals/require/process/eval are not available)`,
+          );
+        }
+        if (got.value instanceof ContractClosure) return this.invokeClosure(got.value, args);
+        if (got.value instanceof NativeBuilderFn) return this.callNativeBuilder(got.value.fn, args);
+        throw new PackageContractRuntimeError(`package contract call target '${name}' is not callable`);
+      }
+    throw new PackageContractRuntimeError("package contract supports only builder/helper calls");
+  }
+
+  private callNativeBuilder(fn: (...args: unknown[]) => unknown, args: unknown[]): unknown {
+    try {
+      const result = fn(...args.map(toHostArg));
+      if (!isTrustedBuilder(result)) {
+        throw new PackageContractRuntimeError("package contract builder did not return a NudoConstraint builder");
+      }
+      return result;
+    } catch (e) {
+      if (e instanceof PackageContractRuntimeError) throw e;
+      throw new PackageContractRuntimeError(e instanceof Error ? e.message : String(e));
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 模块加载缓存
+// ---------------------------------------------------------------------------
+
+type LoadedContract =
+  | { ok: true; path: string; exports: Record<string, unknown>; fingerprint: string; files: FileGlass[] }
+  | { ok: false; path: string; message: string; fingerprint: string };
+
+type CacheEntry =
+  | { ok: true; exports: Record<string, unknown>; fingerprint: string; files: FileGlass[] }
+  | { ok: false; message: string; fingerprint: string; files: FileGlass[] };
+
+const contractCache = new Map<string, CacheEntry>();
+const MAX_CONTRACT_CACHE = 64;
+
+function filesUnchanged(files: FileGlass[]): boolean {
+  for (const f of files) {
+    try {
+      const st = statSync(f.path);
+      if (st.mtimeMs !== f.mtimeMs || st.size !== f.size) return false;
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
+function hashText(text: string): string {
+  return createHash("sha256").update(text).digest("hex");
+}
+
+function assertLazyThunksSafe(value: unknown, seen: Set<unknown>, depth: number): void {
+  if (depth > 64) {
+    throw new PackageContractRuntimeError("package contract lazy nesting exceeds 64");
+  }
+  if (value === null || typeof value !== "object") return;
+  if (seen.has(value)) return;
+  seen.add(value);
+  if (Array.isArray(value)) {
+    for (const item of value) assertLazyThunksSafe(item, seen, depth);
+    return;
+  }
+  if (isNudoConstraint(value)) {
+    let c: NudoConstraint = value;
+    if (c.lazy) {
+      try {
+        c = derefConstraint(c);
+      } catch (e) {
+        throw new PackageContractRuntimeError(
+          `package contract lazy() thunk failed: ${e instanceof Error ? e.message : String(e)}`,
+        );
+      }
+      assertLazyThunksSafe(c, seen, depth + 1);
+      return;
+    }
+    for (const field of Object.values(c.fields ?? {})) assertLazyThunksSafe(field.constraint, seen, depth);
+    if (c.index) {
+      assertLazyThunksSafe(c.index.key, seen, depth);
+      assertLazyThunksSafe(c.index.value, seen, depth);
+    }
+    if (c.element) assertLazyThunksSafe(c.element, seen, depth);
+    if (c.members) for (const m of c.members) assertLazyThunksSafe(m, seen, depth);
+    if (c.fn) {
+      for (const p of Object.values(c.fn.params)) assertLazyThunksSafe(p, seen, depth);
+      if (c.fn.returns) assertLazyThunksSafe(c.fn.returns, seen, depth);
+      if (c.fn.throws) assertLazyThunksSafe(c.fn.throws, seen, depth);
+      for (const arm of c.fn.overloads ?? []) {
+        for (const p of Object.values(arm.params)) assertLazyThunksSafe(p, seen, depth);
+        if (arm.returns) assertLazyThunksSafe(arm.returns, seen, depth);
+        if (arm.throws) assertLazyThunksSafe(arm.throws, seen, depth);
+      }
+    }
+    if (c.tuple) {
+      for (const el of c.tuple.elements) assertLazyThunksSafe(el, seen, depth);
+      if (c.tuple.rest) assertLazyThunksSafe(c.tuple.rest, seen, depth);
+    }
+    if (c.brand) assertLazyThunksSafe(c.brand.shape, seen, depth);
+    if (c.eff) assertLazyThunksSafe(c.eff.inner, seen, depth);
+    return;
+  }
+  const rec = value as Record<string, unknown>;
+  // Skip host builder objects (already handled by isNudoConstraint) and functions.
+  for (const v of Object.values(rec)) assertLazyThunksSafe(v, seen, depth);
+}
+
+function validateContractExports(exports: Record<string, unknown>): void {
+  const seen = new Set<unknown>();
+  for (const [name, value] of Object.entries(exports)) {
+    try {
+      assertLazyThunksSafe(value, seen, 0);
+    } catch (e) {
+      throw new PackageContractRuntimeError(
+        `package contract export '${name}': ${e instanceof Error ? e.message : String(e)}`,
+      );
+    }
+  }
+}
+
+function loadContractRuntime(contractPath: string, pkgRoot: string): LoadedContract {
+  const key = `${resolve(pkgRoot)}\0${resolve(contractPath)}`;
+  const hit = contractCache.get(key);
+  if (hit && filesUnchanged(hit.files)) {
+    return hit.ok
+      ? { ok: true, path: contractPath, exports: hit.exports, fingerprint: hit.fingerprint, files: hit.files }
+      : { ok: false, path: contractPath, message: hit.message, fingerprint: hit.fingerprint };
+  }
+  if (hit) contractCache.delete(key);
+  const interp = new PackageContractInterpreter(resolve(pkgRoot));
+  try {
+    const exports = interp.loadRoot(contractPath);
+    validateContractExports(exports);
+    const files = interp.getFiles();
+    const fingerprint = interp.sourceFingerprint();
+    contractCache.set(key, { ok: true, exports, fingerprint, files });
+    if (contractCache.size > MAX_CONTRACT_CACHE) {
+      const oldest = contractCache.keys().next().value;
+      if (oldest !== undefined) contractCache.delete(oldest);
+    }
+    return { ok: true, path: contractPath, exports, fingerprint, files };
+  } catch (e) {
+    const message = e instanceof Error ? e.message : String(e);
+    let files: FileGlass[] = [];
+    try {
+      files = interp.getFiles();
+    } catch {
+      files = [];
+    }
+    if (files.length > 0) {
+      // Don't cache failed execution permanently without file validation; use same stat guard.
+      contractCache.set(key, { ok: false, message, fingerprint: hashText(message), files });
+    }
+    return { ok: false, path: contractPath, message, fingerprint: hashText(message) };
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 包/文件 → 契约解析（供 loadModule.packageContract 与 abs-modules-graph）
+// ---------------------------------------------------------------------------
+
+function findNearestPackageRoot(fromFile: string): string | undefined {
+  let dir = dirname(resolve(fromFile));
+  const root = resolve("/");
+  for (;;) {
+    if (existsSync(join(dir, "package.json"))) return dir;
+    if (dir === root) return undefined;
+    const parent = dirname(dir);
+    if (parent === dir) return undefined;
+    dir = parent;
+  }
+}
+
+function isInsideRoot(root: string, filePath: string): boolean {
+  const rel = relative(root, filePath);
+  return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
+}
+
+function packageSpecForSubpath(pkgName: string, subpath: string): string {
+  return subpath === "." ? pkgName : `${pkgName}/${subpath.slice(2)}`;
+}
+
+function resolveEntryPathInPkg(
+  pkgName: string,
+  subpath: string,
+  fromDir: string,
+): string | null {
+  const spec = packageSpecForSubpath(pkgName, subpath);
+  const r = resolveNpmJsEntryDetailed(spec, fromDir);
+  return r.path ? resolve(r.path) : null;
+}
+
+/** 从包根+manifest 找一个子路径的契约候选。 */
+function scanPackageRoot(
+  pkgRoot: string,
+): ReturnType<typeof scanPackageContractManifest> {
+  return scanPackageContractManifest(pkgRoot);
+}
+
+function packageContractError(
+  scan: ReturnType<typeof scanPackageContractManifest>,
+  fingerprint: string,
+): { kind: "error"; message: string; path?: string; fingerprint: string } {
+  const first = scan.errors[0]!;
+  return { kind: "error", message: first.message, path: first.path, fingerprint };
+}
+
+function fingerprintForScan(
+  scan: ReturnType<typeof scanPackageContractManifest>,
+): string {
+  const h = createHash("sha256");
+  h.update("nudo-pkg-contract-v1\0");
+  try {
+    h.update(readFileSync(scan.manifestPath, "utf-8"));
+  } catch {
+    h.update("manifest:unreadable");
+  }
+  if (scan.errors.length > 0) {
+    for (const e of scan.errors) h.update(`error:${e.path ?? ""}:${e.message}\0`);
+  }
+  for (const entry of scan.entries) {
+    const loaded = loadContractRuntime(entry.path, scan.pkgDir);
+    if (loaded.ok) h.update(`${entry.subpath}=${entry.source}:${loaded.fingerprint}\0`);
+    else h.update(`${entry.subpath}=${entry.source}:error:${loaded.fingerprint}\0`);
+  }
+  return h.digest("hex");
+}
+
+export type PackageContractFileLookup =
+  | { kind: "none" }
+  | { kind: "found"; path: string; exports: Record<string, unknown>; fingerprint: string; generated?: boolean }
+  | { kind: "error"; code?: string; message: string; path?: string; fingerprint?: string };
+
+function normalizeRelTarget(t: string): string {
+  return t.replace(/\\/g, "/").replace(/^\.\//, "");
+}
+
+function collectExportTargets(node: unknown, inNudo: boolean, all: string[], nudo: string[]): void {
+  if (typeof node === "string") {
+    all.push(node);
+    if (inNudo) nudo.push(node);
+    return;
+  }
+  if (Array.isArray(node)) {
+    for (const item of node) collectExportTargets(item, inNudo, all, nudo);
+    return;
+  }
+  if (node && typeof node === "object") {
+    for (const [k, v] of Object.entries(node as Record<string, unknown>)) {
+      collectExportTargets(v, inNudo || k === "nudo", all, nudo);
+    }
+  }
+}
+
+function patternRegExp(relPattern: string): RegExp {
+  const escaped = relPattern
+    .split("*")
+    .map((part) => part.replace(/[.+?^${}()|[\]\\]/g, "\\$&"))
+    .join("(.*)");
+  return new RegExp(`^${escaped}$`);
+}
+
+function resolvePatternContractEntry(
+  pkgRoot: string,
+  fromFile: string,
+): { subpath: string; path: string } | { error: string } | undefined {
+  let manifest: Record<string, unknown>;
+  try {
+    manifest = JSON.parse(readFileSync(join(pkgRoot, "package.json"), "utf-8")) as Record<string, unknown>;
+  } catch {
+    return undefined;
+  }
+  const exportsField = manifest.exports;
+  if (!exportsField || typeof exportsField !== "object" || Array.isArray(exportsField)) return undefined;
+  const rel = normalizeRelTarget(relative(pkgRoot, resolve(fromFile)));
+  const hits: Array<{ subpath: string; path: string }> = [];
+  let firstError: string | undefined;
+  for (const [key, target] of Object.entries(exportsField as Record<string, unknown>)) {
+    if (!key.includes("*") || !key.startsWith("./")) continue;
+    const all: string[] = [];
+    const nudoTargets: string[] = [];
+    collectExportTargets(target, false, all, nudoTargets);
+    const implTargets = all.filter(
+      (t) => !t.includes(".nudo.") && /\.(?:m?js|cjs)$/.test(t) && t.includes("*"),
+    );
+    for (const impl of implTargets) {
+      const m = patternRegExp(normalizeRelTarget(impl)).exec(rel);
+      if (!m) continue;
+      for (const nudoRaw of nudoTargets) {
+        let candidate = normalizeRelTarget(nudoRaw);
+        // substitute every `*` with first capture (Node single-* patterns)
+        const capture = m[1] ?? "";
+        candidate = candidate.split("*").join(capture);
+        if (!CONTRACT_TARGET_EXT.test(candidate)) {
+          firstError ??= `package contract exports.nudo pattern ${JSON.stringify(key)} resolved to a non-*.nudo.js target: ${JSON.stringify(candidate)}`;
+          continue;
+        }
+        const abs = resolve(pkgRoot, candidate);
+        if (!isInsideRoot(pkgRoot, abs)) {
+          firstError ??= `package contract exports.nudo pattern ${JSON.stringify(key)} escapes package root`;
+          continue;
+        }
+        let exists = false;
+        try {
+          exists = statSync(abs, { throwIfNoEntry: false })?.isFile() === true;
+        } catch {
+          exists = false;
+        }
+        if (!exists) {
+          firstError ??= `package contract exports.nudo pattern ${JSON.stringify(key)} target does not exist: ${JSON.stringify(candidate)}`;
+          continue;
+        }
+        const subpath = "./" + key.slice(2).replace("*", capture);
+        hits.push({ subpath, path: abs });
+      }
+    }
+  }
+  if (hits.length > 1) {
+    hits.sort((a, b) => a.path.localeCompare(b.path));
+    return { error: `package contract exports.nudo pattern is ambiguous for ${JSON.stringify(rel)}: ${hits.map((h) => h.path).join(", ")}` };
+  }
+  if (hits.length === 1) return hits[0]!;
+  return firstError ? { error: firstError } : undefined;
+}
+
+/** 从实现文件路径解析所属包 manifest 契约（供 core effectiveContract 回调）。 */
+export function resolvePackageContractForFile(
+  fromFile: string,
+  fnName: string,
+): PackageContractFileLookup {
+  if (!isNodeModulesPath(fromFile)) return { kind: "none" };
+  const pkgRoot = findNearestPackageRoot(fromFile);
+  if (!pkgRoot) return { kind: "none" };
+  const scan = scanPackageRoot(pkgRoot);
+  if (scan.errors.length > 0) {
+    const fp = fingerprintForScan(scan);
+    return packageContractError(scan, fp);
+  }
+  const fromAbs = resolve(fromFile);
+  const pkgName = scan.pkgName;
+  const scanEntries: Array<{ subpath: string; path: string; source: string }> = [...scan.entries];
+  const pattern = resolvePatternContractEntry(pkgRoot, fromAbs);
+  if (pattern && "error" in pattern) {
+    return {
+      kind: "error",
+      message: pattern.error,
+      path: join(pkgRoot, "package.json"),
+      fingerprint: fingerprintForScan(scan),
+    };
+  }
+  if (pattern && !scanEntries.some((e) => resolve(e.path) === resolve(pattern.path))) {
+    scanEntries.push({ subpath: pattern.subpath, path: pattern.path, source: "exports.nudo" });
+  }
+  if (scanEntries.length === 0) return { kind: "none" };
+  const matches = pkgName
+    ? scanEntries.filter((entry) => {
+        const expected = resolveEntryPathInPkg(pkgName, entry.subpath, dirname(fromAbs));
+        return expected !== null && resolve(expected) === fromAbs;
+      })
+    : [];
+
+  const loadEntry = (entry: { path: string }) => loadContractRuntime(entry.path, pkgRoot);
+  let chosen: { subpath: string; path: string; source: string } | undefined;
+  if (pattern) {
+    const matchedPattern = scanEntries.find((e) => resolve(e.path) === resolve(pattern.path));
+    if (matchedPattern) chosen = matchedPattern;
+  }
+  if (!chosen && matches.length === 1) {
+    chosen = matches[0]!;
+  } else if (!chosen && matches.length > 1) {
+    // Ambiguous public entries resolving to same implementation file ⇒ load all
+    // and disambiguate by export binding, else fail closed.
+    const bound = matches.filter((entry) => {
+      const loaded = loadEntry(entry);
+      return loaded.ok && Object.hasOwn(loaded.exports, fnName);
+    });
+    if (bound.length === 1) chosen = bound[0]!;
+    else {
+      return {
+        kind: "error",
+        message: `package contract for ${JSON.stringify(pkgName)} subpath is ambiguous for '${fnName}' (multiple public entries resolve to ${fromAbs})`,
+        path: scan.manifestPath,
+        fingerprint: fingerprintForScan(scan),
+      };
+    }
+  } else {
+    // Re-export: implementation file isn't the public entry. Match unique contract
+    // exporting fnName; a single contract is also acceptable (binding check happens in core).
+    const bound: Array<(typeof scanEntries)[number]> = [];
+    for (const entry of scanEntries) {
+      const loaded = loadEntry(entry);
+      if (loaded.ok && Object.hasOwn(loaded.exports, fnName)) bound.push(entry);
+    }
+    if (bound.length === 1) chosen = bound[0]!;
+    else if (bound.length === 0 && scanEntries.length === 1) chosen = scanEntries[0]!;
+    else if (bound.length > 1) {
+      return {
+        kind: "error",
+        message: `package contract for ${JSON.stringify(pkgName)} is ambiguous for '${fnName}': multiple declared subpaths export it`,
+        path: scan.manifestPath,
+        fingerprint: fingerprintForScan(scan),
+      };
+    }
+  }
+  if (!chosen) return { kind: "none" };
+  const loaded = loadEntry(chosen);
+  const fp = loaded.ok
+    ? hashText(`${fingerprintForScan(scan)}|${loaded.fingerprint}`)
+    : fingerprintForScan(scan);
+  if (!loaded.ok) {
+    return {
+      kind: "error",
+      message: `package contract '${chosen.path}' failed to load: ${loaded.message}`,
+      path: chosen.path,
+      fingerprint: fp,
+    };
+  }
+  return {
+    kind: "found",
+    path: chosen.path,
+    exports: loaded.exports,
+    fingerprint: fp,
+    generated: false,
+  };
+}
+
+function packageContractFingerprintForFile(fromFile: string): string | undefined {
+  if (!isNodeModulesPath(fromFile)) return undefined;
+  const pkgRoot = findNearestPackageRoot(fromFile);
+  if (!pkgRoot) return undefined;
+  const scan = scanPackageRoot(pkgRoot);
+  if (scan.errors.length > 0 || scan.entries.length > 0) return fingerprintForScan(scan);
+  return undefined;
+}
+
+function packageContractFingerprintForSpec(
+  spec: string,
+  fromFile: string,
+): string | undefined {
+  if (!spec || spec.startsWith(".") || spec.startsWith("/") || spec.startsWith("node:")) {
+    return undefined;
+  }
+  const fromDir = fromFile ? dirname(resolve(fromFile)) : process.cwd();
+  const detailed = resolveNpmNudoDetailed(spec, fromDir);
+  if (detailed.error) {
+    return hashText(`spec-error:${detailed.error.path ?? ""}|${detailed.error.message}`);
+  }
+  if (!detailed.pkgDir) return undefined;
+  const scan = scanPackageRoot(detailed.pkgDir);
+  if (detailed.path) {
+    const loaded = loadContractRuntime(detailed.path, detailed.pkgDir);
+    if (loaded.ok || scan.errors.length > 0 || scan.entries.length > 0) {
+      return hashText(`${fingerprintForScan(scan)}|${loaded.fingerprint}`);
+    }
+  }
+  if (scan.errors.length > 0 || scan.entries.length > 0) return fingerprintForScan(scan);
+  return undefined;
+}
+
+export const packageContractResolver = Object.assign(
+  (fromFile: string, fnName: string): PackageContractFileLookup =>
+    resolvePackageContractForFile(fromFile, fnName),
+  {
+    fingerprint: packageContractFingerprintForFile,
+    fingerprintForSpec: packageContractFingerprintForSpec,
+  },
+);
+
+export type PackageContractSpecResult =
+  | { kind: "none" }
+  | { kind: "found"; path: string; pkgRoot: string; exports: Record<string, unknown>; fingerprint: string }
+  | { kind: "error"; message: string; path?: string; fingerprint?: string };
+
+/** 按裸说明符解析依赖包契约（供模块图优先使用契约而非 JS/.d.ts）。 */
+export function resolvePackageContractForSpec(
+  spec: string,
+  fromDir: string,
+  mode?: NpmLoadMode,
+): PackageContractSpecResult {
+  const detailed = resolveNpmNudoDetailed(spec, fromDir, mode);
+  if (detailed.error) {
+    return {
+      kind: "error",
+      message: detailed.error.message,
+      ...(detailed.error.path ? { path: detailed.error.path } : {}),
+      fingerprint: hashText(`${detailed.error.path ?? ""}\0${detailed.error.message}`),
+    };
+  }
+  if (!detailed.path || !detailed.pkgDir) return { kind: "none" };
+  const loaded = loadContractRuntime(detailed.path, detailed.pkgDir);
+  if (!loaded.ok) {
+    return {
+      kind: "error",
+      message: `package contract '${detailed.path}' failed to load: ${loaded.message}`,
+      path: detailed.path,
+      fingerprint: loaded.fingerprint,
+    };
+  }
+  const manifestFp = fingerprintForScan(scanPackageRoot(detailed.pkgDir));
+  return {
+    kind: "found",
+    path: detailed.path,
+    pkgRoot: detailed.pkgDir,
+    exports: loaded.exports,
+    fingerprint: hashText(`${manifestFp}|${loaded.fingerprint}`),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 契约导出 → AbsModuleExports（供依赖模块图消费）
+// ---------------------------------------------------------------------------
+
+function contractValueToAbs(value: unknown, label: string): Abs {
+  if (isNudoConstraint(value)) {
+    if (value.fn) {
+      const paramNames = Object.keys(value.fn.params);
+      const shapeAbs = constraintToEntryAbs(value, label);
+      const returnAbs: Abs =
+        shapeAbs.shape.k === "fn"
+          ? (shapeAbs.shape.returnType ?? unknown)
+          : unknown;
+      const dummyBody = { type: "BlockStatement", body: [], directives: [] } as never;
+      const built = absFunction(
+        paramNames,
+        {
+          body: dummyBody,
+          apply: (args) => {
+            const impl = getFnImpl(shapeAbs);
+            const ret = impl?.relation ? instantiateReturn(shapeAbs, args) : { ...returnAbs };
+            return { ...ret, conf: confJoin(ret.conf, "mock") };
+          },
+          ...(shapeAbs.shape.k === "fn" && shapeAbs.shape.optionalParams
+            ? { optionalParams: shapeAbs.shape.optionalParams }
+            : {}),
+        },
+        {
+          name: label,
+          ...(shapeAbs.shape.k === "fn"
+            ? {
+                ...(shapeAbs.shape.paramTypes ? { paramTypes: shapeAbs.shape.paramTypes } : {}),
+                ...(shapeAbs.shape.returnType ? { returnType: shapeAbs.shape.returnType } : {}),
+              }
+            : {}),
+        },
+      );
+      if (shapeAbs.shape.k === "fn" && shapeAbs.shape.overloads) {
+        (built.shape as { overloads?: unknown }).overloads = shapeAbs.shape.overloads;
+      }
+      return built;
+    }
+    return constraintToEntryAbs(value, label);
+  }
+  if (Array.isArray(value)) {
+    return abs({ k: "any" }, undefined, undefined, "partial");
+  }
+  if (isPlainRecord(value) && !isAbsVal(value)) {
+    const slots: Record<string, { value: Abs }> = Object.create(null);
+    for (const [k, v] of Object.entries(value)) {
+      slots[k] = { value: contractValueToAbs(v, `${label}.${k}`) };
+    }
+    return abs({ k: "obj", slots }, undefined, undefined, "partial");
+  }
+  if (isAbsVal(value)) return value;
+  return unknown;
+}
+
+export function contractExportsToAbsModule(
+  exports: Record<string, unknown>,
+  pkgLabel = "package-contract",
+): AbsModuleExports {
+  const named: Record<string, Abs> = {};
+  for (const [name, value] of Object.entries(exports)) {
+    if (name === "default") continue;
+    if (
+      value !== null &&
+      typeof value === "object" &&
+      !isNudoConstraint(value) &&
+      (typeof (value as { skip?: unknown }).skip === "boolean" ||
+        typeof (value as { opaque?: unknown }).opaque === "boolean")
+    ) {
+      const ret = (value as { returns?: unknown }).returns;
+      named[name] = isNudoConstraint(ret) ? constraintToEntryAbs(ret, name) : unknown;
+      continue;
+    }
+    named[name] = contractValueToAbs(value, `${pkgLabel}.${name}`);
+  }
+  const out: AbsModuleExports = { named, evaluated: true };
+  if (Object.hasOwn(exports, "default")) {
+    out.default = contractValueToAbs(exports.default, `${pkgLabel}.default`);
+  }
+  return out;
+}

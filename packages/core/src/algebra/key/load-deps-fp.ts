@@ -624,6 +624,23 @@ export function loadModuleDepsFingerprint(
   };
   /** ambient 绑定资格（缺省 = 允许） */
   const ambientAllowed = opts?.ambientAllowed;
+  const pkgContractResolver = (
+    loadModule as unknown as {
+      packageContract?: {
+        fingerprintForSpec?: (spec: string, fromFile: string) => string | undefined;
+      };
+    }
+  ).packageContract;
+  const notePackageContractFp = (spec: string, from: string): void => {
+    if (!pkgContractResolver?.fingerprintForSpec) return;
+    if (!spec || spec.startsWith(".") || spec.startsWith("/") || spec.startsWith("node:")) return;
+    try {
+      const fp = pkgContractResolver.fingerprintForSpec(spec, from);
+      if (fp !== undefined) parts.push(`pkgcontract:${spec}=${fp}`);
+    } catch {
+      parts.push(`pkgcontract:${spec}=error`);
+    }
+  };
   /**
    * 同源探测口（见下方 BFS 的 real）：只读内容，throw 当作「不是它」。走**推测性**
    * loader（调用方给了就用）——候选是「可能不是它」的读：读失败不得记成依赖
@@ -749,6 +766,7 @@ export function loadModuleDepsFingerprint(
       break;
     }
     const cur = queue.shift()!;
+    notePackageContractFp(cur.spec, cur.from);
     const path = resolveDepPath(cur.from, cur.spec);
     if (seen.has(path)) continue;
     seen.add(path);

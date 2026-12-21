@@ -15,6 +15,8 @@ import { statSync, readFileSync, existsSync } from "node:fs";
 import { dirname, resolve, join, extname } from "node:path";
 import { BoundedLruMap, nodeNextSpecRewrites, registerDiskLoadModule } from "@nudojs/core/internal";
 import { getProjectToolchainState } from "./toolchain/config.ts";
+import { resolveNpmJsEntryDetailed } from "./evaluator/resolve-npm.ts";
+import { packageContractResolver } from "./package-contract.ts";
 
 export type LoadModule = (spec: string, fromFile: string) => string | undefined;
 
@@ -242,7 +244,7 @@ export function defaultLoadModule(
 ): string | undefined {
   if (!spec.startsWith(".") && !spec.startsWith("/")) return undefined;
   // stat 级真实 fs 故障以 ModuleReadError 上抛（不得折叠成「无此文件」）
-  const cand = resolveModuleFile(spec, fromFile, mode);
+  const cand = resolveDefaultLoadModulePath(spec, fromFile, mode);
   if (!cand) return undefined;
   try {
     return readFileSync(cand, "utf-8");
@@ -251,6 +253,32 @@ export function defaultLoadModule(
     if ((e as { code?: string } | undefined)?.code === "ENOENT") return undefined;
     throw new ModuleReadError(cand, e);
   }
+}
+
+/** 裸包说明符 → 包入口 JS 路径（与 relative 候选表同口径的 host 路径能力）。 */
+function resolveBareModulePath(
+  spec: string,
+  fromFile: string,
+  mode?: ModuleLoadMode,
+): string | undefined {
+  if (!spec || spec.startsWith("node:") || spec.startsWith("#")) return undefined;
+  try {
+    return resolveNpmJsEntryDetailed(spec, dirname(resolve(fromFile)), mode).path ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Host loader path capability: relative/absolute file or bare package JS entry. */
+export function resolveDefaultLoadModulePath(
+  spec: string,
+  fromFile: string,
+  mode?: ModuleLoadMode,
+): string | undefined {
+  if (spec.startsWith(".") || spec.startsWith("/")) {
+    return resolveModuleFile(spec, fromFile, mode);
+  }
+  return resolveBareModulePath(spec, fromFile, mode);
 }
 
 /**
@@ -263,6 +291,39 @@ registerDiskLoadModule(defaultLoadModule, {
     return resolveModuleFileWithStat(spec, fromFile);
   },
 });
+
+// Loader capabilities consumed by core contract/scan paths without threading
+// resolver callbacks through every CheckOptions call site. Core guard wrappers
+// copy these own properties.
+function loadExternalModuleWithMode(
+  spec: string,
+  fromFile: string,
+  mode?: ModuleLoadMode,
+): string | undefined {
+  if (spec.startsWith(".") || spec.startsWith("/")) {
+    return defaultLoadModule(spec, fromFile, mode);
+  }
+  const cand = resolveBareModulePath(spec, fromFile, mode);
+  if (!cand) return undefined;
+  try {
+    return readFileSync(cand, "utf-8");
+  } catch (e) {
+    if ((e as { code?: string } | undefined)?.code === "ENOENT") return undefined;
+    throw new ModuleReadError(cand, e);
+  }
+}
+
+type DefaultLoadModuleCapabilities = typeof defaultLoadModule & {
+  resolvePath?: (spec: string, fromFile: string) => string | undefined;
+  loadExternalModule?: (spec: string, fromFile: string) => string | undefined;
+  packageContract?: typeof packageContractResolver;
+};
+const defaultLoadModuleWithCaps = defaultLoadModule as DefaultLoadModuleCapabilities;
+defaultLoadModuleWithCaps.resolvePath = (spec, fromFile) =>
+  resolveDefaultLoadModulePath(spec, fromFile);
+defaultLoadModuleWithCaps.loadExternalModule = (spec, fromFile) =>
+  loadExternalModuleWithMode(spec, fromFile);
+defaultLoadModuleWithCaps.packageContract = packageContractResolver;
 
 /**
  * 依赖装载的三态结果：**区分「无此文件」与「存在但不可读」**。
@@ -350,7 +411,7 @@ export function guardedLoadModule(
   loadModule: LoadModule,
   onFailure?: (failure: { path: string; code: string; message: string }) => void,
 ): LoadModule {
-  return (spec, fromFile) => {
+  const guarded: LoadModule = (spec, fromFile) => {
     try {
       return loadModule(spec, fromFile);
     } catch (e) {
@@ -367,4 +428,11 @@ export function guardedLoadModule(
       return undefined;
     }
   };
+  for (const key of ["resolvePath", "loadExternalModule", "packageContract"] as const) {
+    const value = (loadModule as unknown as Record<string, unknown>)[key];
+    if (value !== undefined) {
+      Object.defineProperty(guarded, key, { value, enumerable: false, configurable: true, writable: true });
+    }
+  }
+  return guarded;
 }

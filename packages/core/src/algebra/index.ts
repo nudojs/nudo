@@ -223,6 +223,7 @@ export {
 
 export {
   type EffectiveContract, type EffectiveContractOpts, type ContractDiag,
+  type PackageContractLookup, type PackageContractResolver,
   type ContractSource, type ContractTierInfo, type ContractTierOpts,
   effectiveContract, formatConstraint, formatEffectiveContractDisplay,
   formatContractTierLine, generatedExportNames, contractDiagCount,

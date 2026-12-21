@@ -68,7 +68,7 @@ export function guardLoadModule(
   load: (spec: string, fromFile: string) => string | undefined,
   onFailure?: (failure: LoadReadFailure) => void,
 ): (spec: string, fromFile: string) => string | undefined {
-  return (spec, fromFile) => {
+  const guarded = (spec: string, fromFile: string): string | undefined => {
     try {
       return load(spec, fromFile);
     } catch (e) {
@@ -79,4 +79,22 @@ export function guardLoadModule(
       return undefined;
     }
   };
+  return copyLoaderCapabilities(load, guarded);
+}
+
+/** Host loader capabilities attached as function properties (guarded/wrapped loaders must retain them). */
+const LOADER_CAPABILITY_KEYS = ["resolvePath", "loadExternalModule", "packageContract"] as const;
+
+export function copyLoaderCapabilities<F extends (spec: string, fromFile: string) => string | undefined>(
+  from: ((spec: string, fromFile: string) => string | undefined) | undefined,
+  to: F,
+): F {
+  if (!from) return to;
+  for (const key of LOADER_CAPABILITY_KEYS) {
+    const value = (from as unknown as Record<string, unknown>)[key];
+    if (value !== undefined) {
+      Object.defineProperty(to, key, { value, enumerable: false, configurable: true, writable: true });
+    }
+  }
+  return to;
 }

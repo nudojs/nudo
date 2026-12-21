@@ -1,7 +1,7 @@
 import { parseSource as babelParse } from "../parse-source.ts";
 import type { Abs } from "../abs.ts";
 import type { AbsModuleExports } from "../abs-modules.ts";
-import { sidecarClosureFingerprint, sidecarPathOf, type EffectiveContractOpts } from "../contract/contract.ts";
+import { sidecarClosureFingerprint, sidecarPathOf, packageContractFingerprintOf, type EffectiveContractOpts } from "../contract/contract.ts";
 import { autoBindIdentityKey } from "../contract/session.ts";
 import { defaultLeakBudget, type LeakBudget } from "../diagnostics/leak.ts";
 import { effectiveRunInjection, runTranspiledOptionsMemoKey, type RunTranspiledOptions } from "../exec/run.ts";
@@ -71,6 +71,7 @@ export function generalizeMemoKey(
   const sc =
     opts.sidecarFp ??
     (r?.loadModule && r.fromFile ? sidecarClosureFingerprint(r.fromFile, r) : undefined);
+  const pkgFp = r ? packageContractFingerprintOf(r) : undefined;
   const scPath =
     sc !== undefined && !sc.startsWith("trunc:") && r?.fromFile
       ? sidecarPathOf(r.fromFile)
@@ -89,6 +90,7 @@ export function generalizeMemoKey(
     r ? `${loadModuleId(r.loadModule)}:${r.fromFile ?? ""}:${autoBindPart}:${projectDirPart}` : "-",
     deps.fp,
     sc ?? "-",
+    pkgFp ?? "-",
     `${budget.maxDepth}/${budget.maxNodes}`,
     moduleMapId(opts.modules),
     // 实际执行的注入包（宿主显式表优先，缺省按源码派生逃生舱）——派生内容

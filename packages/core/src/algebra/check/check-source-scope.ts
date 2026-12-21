@@ -34,7 +34,7 @@ import {
   normPath,
   type LoadDepsFingerprint,
 } from "../key/load-deps-fp.ts";
-import { guardLoadModule, type LoadReadFailure } from "../load-guard.ts";
+import { guardLoadModule, copyLoaderCapabilities, type LoadReadFailure } from "../load-guard.ts";
 import type { Phi } from "../pred.ts";
 import { buildEntryExportIndex } from "../scan/semantic-index.ts";
 import { DIAG } from "../diagnostics/diag-codes.ts";
@@ -109,11 +109,14 @@ export function makeCheckSourceScope(
       const loadCache = new Map<string, string | undefined>();
       const raw = opts.loadModule;
       /** 单次装载口（per-call 缓存）：抛错不进缓存 ⇒ 下一消费者重试 */
-      const cachedLoad = (spec: string, from: string): string | undefined => {
-        const k = `${from}\0${spec}`;
-        if (!loadCache.has(k)) loadCache.set(k, raw(spec, from));
-        return loadCache.get(k);
-      };
+      const cachedLoad = copyLoaderCapabilities(
+        raw,
+        (spec: string, from: string): string | undefined => {
+          const k = `${from}\0${spec}`;
+          if (!loadCache.has(k)) loadCache.set(k, raw(spec, from));
+          return loadCache.get(k);
+        },
+      );
       callOpts = {
         ...opts,
         loadModule: guardLoadModule(cachedLoad, (failure) => {

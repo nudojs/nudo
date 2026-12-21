@@ -43,4 +43,10 @@ export {
   type DiagnosticsLevel,
 } from "./config.ts";
 
-export { resolveNpmNudo } from "./resolve-npm.ts";
+export {
+  resolveNpmNudo,
+  resolveNpmNudoDetailed,
+  scanPackageContractManifest,
+  type NpmNudoResolution,
+  type PackageContractManifestScan,
+} from "./resolve-npm.ts";

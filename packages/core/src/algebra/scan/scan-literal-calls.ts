@@ -775,6 +775,11 @@ function scanLiteralCallsInSession(
         ...(opts?.projectDir !== undefined ? { projectDir: opts.projectDir } : {}),
       };
       const ei = effectiveContractOf(ext.fnName, ext.source, eiOpts);
+      if (ei?.positionalParams === true && paramNames.length === 0) {
+        paramNames = ei.params
+          .filter((p) => p.param && !p.param.includes(".") && !p.param.startsWith("..."))
+          .map((p) => p.param);
+      }
       // BUG-197：契约级可选位 —— 与本地调用**共用** `enforcedContractOptionalIndexes`
       // （同一套位次映射 + 同一 handwritten 档）⇒ 本地 / 跨文件两面同结论。
       const contractOptional = enforcedContractOptionalIndexes(

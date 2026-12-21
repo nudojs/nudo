@@ -105,6 +105,12 @@ export {
   ModuleReadError,
   type LoadModule,
 } from "./load-module.ts";
+export {
+  resolvePackageContractForFile,
+  resolvePackageContractForSpec,
+  type PackageContractFileLookup,
+  type PackageContractSpecResult,
+} from "./package-contract.ts";
 export { collectLoadDepContents, type DepContent } from "./dep-contents.ts";
 
 // ─── Evaluator（Abs-native evaluator：evalAbsModuleGraph / runTranspiled） ─

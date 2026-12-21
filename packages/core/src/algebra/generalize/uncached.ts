@@ -7,7 +7,7 @@ import { leqAbs } from "../leq.ts";
 import { joinAbs, markEntryDomainAbs } from "../objects.ts";
 import { snapshotAbs, undefAbs, type RelSource, type HofSite } from "../hof.ts";
 import { locateContractParam, formalParamSignatureNames } from "../format/param-surface.ts";
-import { sidecarClosureFingerprint, type EffectiveContractOpts } from "../contract/contract.ts";
+import { sidecarClosureFingerprint, packageContractFingerprintOf, type EffectiveContractOpts } from "../contract/contract.ts";
 import { resolveEffectiveContract } from "../contract/session.ts";
 import { LAZY_TEMPLATE_DEPTH, constraintToEntryAbs, instantiateConstraint } from "../constraint.ts";
 import { MAX_SAFE_CALL_DEPTH, withFnBudgetOverride } from "../call-budget.ts";
@@ -219,8 +219,9 @@ export function generalizeFromAstUncached(
         (r.loadModule && r.fromFile
           ? sidecarClosureFingerprint(r.fromFile, r)
           : undefined);
+      const pkgFp = packageContractFingerprintOf(r);
       const eff =
-        hasDirective || sc !== undefined
+        hasDirective || sc !== undefined || pkgFp !== undefined
           ? resolveEffectiveContract(source, fnName, r, {
               ...(opts.depsFp !== undefined ? { depsFp: opts.depsFp.fp } : {}),
               ...(sc !== undefined ? { sidecarFp: sc } : {}),

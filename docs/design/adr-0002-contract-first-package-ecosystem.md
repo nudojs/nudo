@@ -10,7 +10,7 @@ Nudo 的目标语言是 JavaScript，目标不是替换 `tsc` 在 TS 项目里�
 
 - 侧车是真实 JS 模块，可 import `@nudojs/core` 构建器/其他侧车，可执行任意 JS 计算；已有 `shape`/`array`/`union`/`fn`/`lazy`/`bind`/`ref`/`rel` 等表达方式。
 - 但侧车最终必须落成固定的 `NudoConstraint`/`Pred` 词汇表，不能通过 JS 增加新的语义节点；执行层 `Abs`/`Shape` 已支持的 `tuple`、对象 `index`、`eff`、`brand`、`fn.overloads`、`readonly` 等，已由 P1.2.0–P1.2.3 接入契约层（binder/ref 投影与结构宏展开仍归约到同一 IR；P1.2.4 补上实例/方法/`this` 契约与 `klass()` 显式 unsupported 边界；`class` 类值/构造器（待 `ctorSig` facet 批准）、`view`/`internal`/`symbolKey` 等仍待补齐）。
-- `node_modules` 下的 `.nudo.js` 当前永不 ambient 加载；侧车自动绑定面向源码本地同名导出；`package.json#nudo.contract.*` 只有 `autoBind`/`emit`，没有包级契约发布/解析协议。
+- `node_modules` 下的 `.nudo.js` 不通过本地 auto-bind 加载；P2.0 起仅显式 `package.json#nudo.contracts` / `exports.nudo` 声明的包契约经受限 AST 运行时加载（见 [package-contract-protocol.md](./package-contract-protocol.md) §8.1）。`package.json#nudo.contract.*` 仍只有 `autoBind`/`emit` 配置。
 - `.d.ts` 当前仍承担 TS 输入声明权威；`.d.ts` 作为 Nudo 生态一等公民的定位不再成立；但 contract → `.d.ts` 的单向互操作尚未成为主路径。
 - 文档中仍存在 re-export/default/CJS 绑定规则不一致，以及“类型级编程为 non-goal”的旧口径。
 

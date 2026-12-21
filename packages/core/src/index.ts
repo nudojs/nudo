@@ -53,6 +53,7 @@ export {
   type CheckJsonMulti, type CheckOptions, type CheckReport,
   type Confidence, type ConstraintBuilder, type ConstraintInput, DEFAULT_MAX_LOOP_ITERS,
   type Diagnostic, type EffectiveContract, type EffectiveContractOpts,
+  type PackageContractLookup, type PackageContractResolver,
   type ExtState, type FnAbs, type FormalParam, type FormatOptions,
   type GitlabCodeQualityIssue, type HofSite,
   type ImplicationOracle, type ContractDiag, type ContractSource,

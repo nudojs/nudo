@@ -32,6 +32,23 @@ import type { CheckOptions } from "./check-types.ts";
 
 type ParsedFile = ReturnType<typeof parse>;
 
+function loaderResolvedPath(
+  load: ((spec: string, fromFile: string) => string | undefined) | undefined,
+  spec: string,
+  fromFile: string,
+): string {
+  const resolvePath = (load as unknown as { resolvePath?: (spec: string, fromFile: string) => string | undefined } | undefined)?.resolvePath;
+  if (resolvePath) {
+    try {
+      const hit = resolvePath(spec, fromFile);
+      if (hit) return hit;
+    } catch {
+      /* fall through to virtual path */
+    }
+  }
+  return resolveDepPath(fromFile, spec);
+}
+
 /**
  * 被分析文件自身的同名契约 → 位置化契约面（按名 memo）。$callNamed 在
  * 同文件调用点消费（跨模块桥接走 $call 的对象注册面）。仅 handwritten；
@@ -243,7 +260,14 @@ export function attachCrossModuleContractFaces(
         ...(autoBind !== undefined ? { autoBind } : {}),
         ...(projectDir !== undefined ? { projectDir } : {}),
       });
-      if (eff) faces = contractFacesFromEffectiveContract(eff, paramNames);
+      if (eff) {
+        if (eff.positionalParams === true && paramNames.length === 0) {
+          paramNames = eff.params
+            .filter((p) => p.param && !p.param.includes(".") && !p.param.startsWith("..."))
+            .map((p) => p.param);
+        }
+        faces = contractFacesFromEffectiveContract(eff, paramNames);
+      }
     } catch {
       faces = undefined;
       eff = undefined;
@@ -271,7 +295,7 @@ export function attachCrossModuleContractFaces(
     const { faces, eff } = facesFor(depSource, depPath, name, paramNames);
     if (faces) attachContractFaces(v as object, faces);
     else clearContractFaces(v as object);
-    if (isEnforcedContract(eff)) {
+    if (isEnforcedContract(eff) && eff.positionalParams !== true) {
       const unknownParams = unmatchedContractParams(eff, paramNames, formals);
       if (unknownParams.length > 0) {
         mismatchIssues.push(
@@ -288,11 +312,22 @@ export function attachCrossModuleContractFaces(
       let depSource: string | undefined;
       try {
         depSource = loadModule(spec, fromFile);
+        if (
+          depSource === undefined &&
+          !spec.startsWith(".") &&
+          !spec.startsWith("/") &&
+          !spec.startsWith("node:")
+        ) {
+          const ext = (loadModule as unknown as {
+            loadExternalModule?: (spec: string, fromFile: string) => string | undefined;
+          }).loadExternalModule;
+          if (ext) depSource = ext(spec, fromFile);
+        }
       } catch {
         depSource = undefined;
       }
       if (!depSource) continue;
-      const depPath = resolveDepPath(fromFile, spec);
+      const depPath = loaderResolvedPath(loadModule, spec, fromFile);
       for (const [name, v] of Object.entries(named)) {
         attachFnAbs(v, depSource, depPath, name);
       }

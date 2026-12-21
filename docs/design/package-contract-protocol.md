@@ -1,7 +1,7 @@
 # 包级契约协议（`*.nudo.js`）— 规范
 
-> 状态：P0 规范（2026-12-21，依据 [ADR 0002](./adr-0002-contract-first-package-ecosystem.md)）；P2 实施。
-> 本文定义目标协议，不改变当前实现：当前 `node_modules` 侧车仍不 ambient 加载，TS 输入的 `export --format dts` 仍走 `tsc` 过渡权威。
+> 状态：P0 规范（2026-12-21，依据 [ADR 0002](./adr-0002-contract-first-package-ecosystem.md)）；P2.0 首批实现（2026-12-21：manifest 解析优先级/校验 + 受限运行时 + 模块图/check 消费 + 缓存指纹）。
+> 当前仍未实现：显式信任/allowlist 放宽运行（默认只有受限声明子集）、约束→`.d.ts` 单向生成、包版本/API diff/deprecation/健康检查、签名/worker 隔离。`node_modules` 未声明侧车仍永不 ambient 加载；TS 输入 `export --format dts` 仍走 `tsc` 过渡权威。
 > 真源：[ADR 0002](./adr-0002-contract-first-package-ecosystem.md)、[cli-semantics.md](./cli-semantics.md)、[refine-derivation.md](./refine-derivation.md)。
 
 ## 1. 目标
@@ -148,13 +148,21 @@ export default fn({ id: string() }, shape({ name: string() }));
 
 ## 8. 迁移与实施边界
 
-- **当前行为保持到 P2**：`node_modules` 侧车不自动加载；`package.json#nudo.contract.*` 仍只有 `autoBind` / `emit`。
-- P2 实施时需要把现有“node_modules 永不加载侧车”的测试拆成：
+- **P0 时的基线行为**（保留为未声明侧车断言）：`node_modules` 侧车不经本地 auto-binding 加载。P2.0 已实现显式 manifest/`exports.nudo` 声明的受限包契约加载（§8.1）：
   - 未在 manifest/`exports.nudo` 声明的 `node_modules/**/*.nudo.js` 仍不加载；
   - 显式声明且通过受限运行时校验的包契约可加载；
-  - 加载失败/越权/版本不匹配 fail-closed。
-- P1 先补齐契约表达力（`NudoConstraint`/builder 与 `Shape`/Abs 的覆盖差），否则包契约无法表达完整公共 API。
+  - 加载失败/越权/缺失/非法 manifest fail-closed（`nudo:contract-load`）；
+  - 版本不匹配与信任/allowlist/worker 隔离等仍属后续 P2 切片。
+- P1 先补齐契约表达力（`NudoConstraint`/builder 与 `Shape`/Abs 的覆盖差），否则包契约无法表达完整公共 API（P1.2.0–P1.2.4 已落地）。
 - P0 文档同步：修正 re-export/default/CJS 绑定规则冲突，移除旧“类型级编程 non-goal”口径，明确目标与当前过渡状态。
+
+## 8.1 当前实现（P2.0，2026-12-21）
+
+- **入口解析**：`packages/service/src/evaluator/resolve-npm.ts` 新增 manifest 扫描与详细结果：`package.json#nudo.contracts` 同名子路径权威，`exports` 的 `"nudo"` 条件回退；校验键必须是 `"."` / `"./sub"`（不含模式）、目标为包内相对 `*.nudo.js`/`*.nudo.mjs` 文件、文件存在且是普通文件、若声明了 `package.json#files` 则必须包含目标。声明损坏/缺失一律 fail-closed（`nudo:contract-load`），不静默回退 `.d.ts`/实现观测。
+- **受限运行时**：`packages/service/src/package-contract.ts` 用 AST 树解释器执行包契约模块，**不在宿主全局域 `new Function`**。允许：`@nudojs/core` 构建器 named/namespace import、包内相对 `.nudo.js` import、常量/对象/数组/模板/纯算术与比较、箭头/函数 helper、`if`/块/`return`、对象 bag、named/default/alias/re-export/`export *`、构建器链方法；拒绝：任意宿主标识符（`process`/`require`/`globalThis`/`eval`/`Function` 等）、非白名单 import、`constructor`/`__proto__` 成员访问、越出包根的相对 import、环、循环/`try`/class/async 等未建模语法。预算：64 模块 / 256 KiB 累计源码 / 200k 步 / 64 调用深度（`NUDO_PACKAGE_CONTRACT_MAX_*` 可调）。加载时强制展开 `lazy()` 树，避免坏 thunk 延后泄漏成普通 warning。
+- **模块图与 check 消费**：`abs-modules-graph.ts` 对裸依赖优先加载 manifest 声明契约（契约导出转 Abs 模块面），失败时不执行包 JS/不回退 harvest；core 的 `effectiveContract` 通过 host `loadModule.packageContract` 能力消费包契约绑定（`export*`/默认/类方法/default-import 本地名桥接），包契约形参按声明顺序位置映射（不要求实现 minified 形参同名）；本地 `*.nudo.js` 侧车通道不变。
+- **缓存与指纹**：契约运行缓存按文件 `mtimeMs+size` 校验；依赖指纹 `loadModuleDepsFingerprint` 纳入 `packageContract.fingerprintForSpec`（manifest 内容 + 契约闭包内容哈希），`generalize`/check memo 键随包契约指纹失效。
+- **仍受限**：默认只执行上述声明子集；需要更丰富 JS 的包需后续显式 trust/allowlist 模型。`files` 校验采用基础路径/通配匹配；签名、worker 隔离、API diff/deprecation、`.d.ts` 派生仍属后续 P2 切片。未声明 `node_modules/**/*.nudo.js` 保持不加载。
 
 ## 9. 示例：消费者视角
 

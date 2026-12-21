@@ -1,0 +1,406 @@
+/**
+ * P2 依赖包契约（*.nudo.js）：manifest 解析优先级/校验、受限运行时、
+ * 消费端 check 执法、默认/子路径/re-export 绑定、缓存指纹失效与越权边界。
+ */
+import { describe, it, expect } from "vitest";
+import { join } from "node:path";
+import { writeFileSync } from "node:fs";
+import { checkSource, pTrue, type CheckReport } from "@nudojs/core";
+import { loadModuleDepsFingerprint } from "@nudojs/core/internal";
+import { defaultLoadModule } from "../load-module.ts";
+import { resolveNpmNudo, resolveNpmNudoDetailed } from "../evaluator/resolve-npm.ts";
+import {
+  resolvePackageContractForFile,
+  resolvePackageContractForSpec,
+} from "../package-contract.ts";
+import { tmpProject } from "./tmp-project.ts";
+
+function pkgManifest(extra: Record<string, unknown>, name = "tiny-lib"): string {
+  return JSON.stringify({
+    name,
+    version: "1.0.0",
+    type: "module",
+    exports: { ".": { import: "./index.js" } },
+    ...extra,
+  });
+}
+
+function checkConsumer(dir: string, source: string): CheckReport {
+  const app = join(dir, "app.js");
+  writeFileSync(app, source, "utf-8");
+  return checkSource(app, source, pTrue, {
+    loadModule: defaultLoadModule,
+    fromFile: app,
+    entryThrows: "off",
+  });
+}
+
+function contractErrors(report: CheckReport) {
+  return report.issues.filter(
+    (i) => i.severity === "error" && i.code === "nudo:constraint-violated",
+  );
+}
+
+function packageFixture(
+  manifest: Record<string, unknown>,
+  files: Record<string, string>,
+  pkg = "tiny-lib",
+): { dir: string; pkgDir: string; app: string } {
+  const entries: Record<string, string> = {
+    "package.json": JSON.stringify({ name: "app", type: "module", private: true }),
+    [`node_modules/${pkg}/package.json`]: pkgManifest(manifest, pkg),
+  };
+  for (const [rel, content] of Object.entries(files)) {
+    entries[`node_modules/${pkg}/${rel}`] = content;
+  }
+  const dir = tmpProject("nudo-package-contract-", entries);
+  return {
+    dir,
+    pkgDir: join(dir, "node_modules", pkg),
+    app: join(dir, "app.js"),
+  };
+}
+
+describe("package contract manifest resolution", () => {
+  it("prefers package.json#nudo.contracts over exports.nudo and resolves subpaths", () => {
+    const { dir, pkgDir } = packageFixture(
+      {
+        exports: {
+          ".": { nudo: "./exports.nudo.js", import: "./index.js" },
+          "./sub": { nudo: "./sub.nudo.js", import: "./sub.js" },
+        },
+        nudo: { contracts: { ".": "./contracts.nudo.js", "./sub": "./sub-contract.nudo.js" } },
+      },
+      {
+        "index.js": "export function f(x){return x;}\n",
+        "sub.js": "export function g(x){return x;}\n",
+        "exports.nudo.js": 'import { fn, string } from "@nudojs/core";\nexport const f = fn({ x: string() }, string());\n',
+        "contracts.nudo.js": 'import { fn, number } from "@nudojs/core";\nexport const f = fn({ x: number() }, number());\n',
+        "sub.nudo.js": 'import { fn, string } from "@nudojs/core";\nexport const g = fn({ x: string() }, string());\n',
+        "sub-contract.nudo.js": 'import { fn, number } from "@nudojs/core";\nexport const g = fn({ x: number() }, number());\n',
+      },
+    );
+    expect(resolveNpmNudo("tiny-lib", dir)).toBe(join(pkgDir, "contracts.nudo.js"));
+    const root = resolveNpmNudoDetailed("tiny-lib", dir);
+    expect(root.source).toBe("nudo.contracts");
+    expect(root.path).toBe(join(pkgDir, "contracts.nudo.js"));
+    const sub = resolveNpmNudoDetailed("tiny-lib/sub", dir);
+    expect(sub.source).toBe("nudo.contracts");
+    expect(sub.path).toBe(join(pkgDir, "sub-contract.nudo.js"));
+    const spec = resolvePackageContractForSpec("tiny-lib/sub", dir);
+    expect(spec.kind).toBe("found");
+    if (spec.kind === "found") expect(spec.path).toBe(join(pkgDir, "sub-contract.nudo.js"));
+  });
+
+  it("falls back to exports.nudo only for subpaths not declared in nudo.contracts", () => {
+    const { dir, pkgDir } = packageFixture(
+      {
+        exports: {
+          ".": { nudo: "./exports.nudo.js", import: "./index.js" },
+          "./extra": { nudo: "./extra.nudo.js", import: "./extra.js" },
+        },
+        nudo: { contracts: { ".": "./contracts.nudo.js" } },
+      },
+      {
+        "index.js": "export function f(x){return x;}\n",
+        "extra.js": "export function h(x){return x;}\n",
+        "exports.nudo.js": 'import { fn, string } from "@nudojs/core";\nexport const f = fn({ x: string() }, string());\n',
+        "contracts.nudo.js": 'import { fn, number } from "@nudojs/core";\nexport const f = fn({ x: number() }, number());\n',
+        "extra.nudo.js": 'import { fn, number } from "@nudojs/core";\nexport const h = fn({ x: number() }, number());\n',
+      },
+    );
+    expect(resolveNpmNudo("tiny-lib", dir)).toBe(join(pkgDir, "contracts.nudo.js"));
+    expect(resolveNpmNudo("tiny-lib/extra", dir)).toBe(join(pkgDir, "extra.nudo.js"));
+    expect(resolveNpmNudoDetailed("tiny-lib/extra", dir).source).toBe("exports.nudo");
+  });
+
+  it("fails closed on escape, missing file, invalid extension, malformed nudo.contracts and missing exports.nudo target", () => {
+    const cases: Array<{ name: string; manifest: Record<string, unknown>; file?: string; re: RegExp }> = [
+      {
+        name: "escape",
+        manifest: { nudo: { contracts: { ".": "../outside.nudo.js" } } },
+        file: "index.js",
+        re: /escapes package root/,
+      },
+      {
+        name: "missing",
+        manifest: { nudo: { contracts: { ".": "./missing.nudo.js" } } },
+        file: "index.js",
+        re: /target does not exist/,
+      },
+      {
+        name: "extension",
+        manifest: { nudo: { contracts: { ".": "./index.js" } } },
+        file: "index.js",
+        re: /must target a \*\.nudo\.js/,
+      },
+      {
+        name: "malformed",
+        manifest: { nudo: { contracts: "./index.nudo.js" } },
+        file: "index.nudo.js",
+        re: /nudo\.contracts must be an object/,
+      },
+      {
+        name: "exports-nudo-missing",
+        manifest: { exports: { ".": { nudo: "./missing.nudo.js", import: "./index.js" } } },
+        file: "index.js",
+        re: /exports\.nudo target for "\." is missing or invalid/,
+      },
+      {
+        name: "unpublished",
+        manifest: {
+          files: ["src"],
+          nudo: { contracts: { ".": "./index.nudo.js" } },
+        },
+        file: "index.nudo.js",
+        re: /not included in package\.json#files/,
+      },
+    ];
+    for (const c of cases) {
+      const files: Record<string, string> = {
+        "index.js": "export function f(x){return x;}\n",
+      };
+      if (c.file) files[c.file] = "export const marker = 1;\n";
+      const { dir, pkgDir } = packageFixture(c.manifest, files, `pkg-${c.name}`);
+      const r = resolvePackageContractForFile(join(pkgDir, c.file ?? "index.js"), "f");
+      expect(r.kind, c.name).toBe("error");
+      if (r.kind === "error") expect(r.message).toMatch(c.re);
+      expect(resolveNpmNudo(`pkg-${c.name}`, dir), c.name).toBeNull();
+    }
+  });
+});
+
+describe("restricted package contract runtime", () => {
+  it("evaluates builders, relative nudo imports, helpers, object literals, lazy thunks and namespace imports", () => {
+    const { dir, pkgDir } = packageFixture(
+      { nudo: { contracts: { ".": "./index.nudo.js" } } },
+      {
+        "index.js": "export function f(x, y) { return x + y; }\n",
+        "contracts/base.nudo.js": 'import { number } from "@nudojs/core";\nexport const positive = number().gt(0);\n',
+        "index.nudo.js": `import * as n from "@nudojs/core";
+import { positive } from "./contracts/base.nudo.js";
+const limits = { max: 3 };
+const bounded = n.lazy(() => n.number().lt(limits.max + 1));
+const checkPositive = () => positive;
+export const f = n.fn({ x: bounded, y: checkPositive() }, n.number());
+`,
+      },
+    );
+    const found = resolvePackageContractForFile(join(pkgDir, "index.js"), "f");
+    expect(found.kind).toBe("found");
+    const report = checkConsumer(
+      dir,
+      'import { f } from "tiny-lib";\nexport function bad() { return f(1, 0); }\nexport function ok() { return f(3, 2); }\n',
+    );
+    const errs = contractErrors(report);
+    expect(errs).toHaveLength(1);
+    expect(errs[0]!.message).toContain("f[y]");
+    expect(errs[0]!.expected).toContain("y > 0");
+  });
+
+  it("rejects host capability access and unsupported imports/syntax", () => {
+    const malicious = [
+      {
+        name: "process",
+        body: 'import { fn, number } from "@nudojs/core";\nconst leaked = process.env.NUDO_PKG_CONTRACT_PWNED;\nexport const f = fn({ x: number() }, number());\n',
+        re: /unsupported identifier 'process'/,
+      },
+      {
+        name: "function-ctor",
+        body: 'import { fn, number } from "@nudojs/core";\nconst f2 = Function;\nexport const f = fn({ x: number() }, number());\n',
+        re: /unsupported identifier 'Function'/,
+      },
+      {
+        name: "proto-chain",
+        body: 'import { fn, number } from "@nudojs/core";\nconst p = number().constructor;\nexport const f = fn({ x: number() }, number());\n',
+        re: /constructor.*not allowed/,
+      },
+      {
+        name: "node-import",
+        body: 'import fs from "node:fs";\nimport { fn, number } from "@nudojs/core";\nexport const f = fn({ x: number() }, number());\n',
+        re: /import 'node:fs' is not allowed/,
+      },
+      {
+        name: "escape-import",
+        body: 'import { fn, number } from "@nudojs/core";\nimport { x } from "../../../outside.nudo.js";\nexport const f = fn({ x: number() }, number());\n',
+        re: /escapes package root/,
+      },
+    ];
+    for (const c of malicious) {
+      const { pkgDir } = packageFixture(
+        { nudo: { contracts: { ".": "./index.nudo.js" } } },
+        {
+          "index.js": "export function f(x) { return x; }\n",
+          "index.nudo.js": c.body,
+        },
+        `pkg-${c.name}`,
+      );
+      const r = resolvePackageContractForFile(join(pkgDir, "index.js"), "f");
+      expect(r.kind, c.name).toBe("error");
+      if (r.kind === "error") expect(r.message).toMatch(c.re);
+    }
+    expect(process.env.NUDO_PKG_CONTRACT_PWNED).toBeUndefined();
+  });
+
+  it("rejects relative import cycles and recursive helper calls via runtime budgets", () => {
+    const cycle = packageFixture(
+      { nudo: { contracts: { ".": "./index.nudo.js" } } },
+      {
+        "index.js": "export function f(x) { return x; }\n",
+        "index.nudo.js": 'import "./a.nudo.js";\nimport { fn, number } from "@nudojs/core";\nexport const f = fn({ x: number() }, number());\n',
+        "a.nudo.js": 'import "./index.nudo.js";\nexport const a = 1;\n',
+      },
+    );
+    const r1 = resolvePackageContractForFile(join(cycle.pkgDir, "index.js"), "f");
+    expect(r1.kind).toBe("error");
+    if (r1.kind === "error") expect(r1.message).toMatch(/import cycle/);
+
+    const rec = packageFixture(
+      { nudo: { contracts: { ".": "./index.nudo.js" } } },
+      {
+        "index.js": "export function f(x) { return x; }\n",
+        "index.nudo.js":
+          'import { fn, number } from "@nudojs/core";\nconst loop = (n) => loop(n);\nexport const f = fn({ x: loop(0) }, number());\n',
+      },
+      "pkg-rec",
+    );
+    const r2 = resolvePackageContractForFile(join(rec.pkgDir, "index.js"), "f");
+    expect(r2.kind).toBe("error");
+    if (r2.kind === "error") expect(r2.message).toMatch(/call depth budget|step budget/);
+  });
+});
+
+describe("consumer check enforcement and binding shapes", () => {
+  it("enforces package contract in nudo check and maps contract params positionally", () => {
+    const { dir } = packageFixture(
+      { nudo: { contracts: { ".": "./index.nudo.js" } } },
+      {
+        "index.js": "export function add(x, y) { return x + y; }\n",
+        "index.nudo.js": 'import { fn, number } from "@nudojs/core";\nexport const add = fn({ a: number(), b: number().gt(0) }, number());\n',
+      },
+    );
+    const report = checkConsumer(
+      dir,
+      'import { add } from "tiny-lib";\nexport function bad() { return add(1, 0); }\nexport function ok() { return add(1, 2); }\n',
+    );
+    const errs = contractErrors(report);
+    expect(errs).toHaveLength(1);
+    expect(errs[0]!.message).toContain("add[b]");
+    expect(errs[0]!.actual).toContain("0");
+    expect(errs.some((i) => i.message.includes("ok"))).toBe(false);
+  });
+
+  it("binds default exports, subpaths and package re-exports via the package contract", () => {
+    const { dir } = packageFixture(
+      {
+        exports: {
+          ".": { import: "./index.js" },
+          "./sub": { import: "./sub.js" },
+        },
+        nudo: {
+          contracts: {
+            ".": "./root.nudo.js",
+            "./sub": "./sub.nudo.js",
+          },
+        },
+      },
+      {
+        "index.js": 'export { add } from "./impl.js";\n',
+        "impl.js": "export function add(x, y) { return x + y; }\n",
+        "sub.js": "export function sub(x) { return x; }\n",
+        "root.nudo.js": 'import { fn, number } from "@nudojs/core";\nexport const add = fn({ a: number(), b: number() }, number());\n',
+        "sub.nudo.js": 'import { fn, number } from "@nudojs/core";\nexport const sub = fn({ a: number() }, number());\n',
+      },
+    );
+    const report = checkConsumer(
+      dir,
+      'import { add } from "tiny-lib";\nimport { sub } from "tiny-lib/sub";\nexport function bad() { return add("x", 2) + sub("y"); }\nexport function ok() { return add(1, 2) + sub(3); }\n',
+    );
+    const errs = contractErrors(report);
+    expect(errs).toHaveLength(2);
+    expect(errs.map((i) => i.message).join("\n")).toContain("add[a]");
+    expect(errs.map((i) => i.message).join("\n")).toContain("sub[a]");
+
+    const def = packageFixture(
+      { nudo: { contracts: { ".": "./index.nudo.js" } } },
+      {
+        "index.js": "export default function mul(x, y) { return x * y; }\n",
+        "index.nudo.js":
+          'import { fn, number } from "@nudojs/core";\nexport default fn({ a: number(), b: number() }, number());\n',
+      },
+      "default-lib",
+    );
+    const defReport = checkConsumer(
+      def.dir,
+      'import mul from "default-lib";\nexport function bad() { return mul("x", 2); }\nexport function ok() { return mul(2, 3); }\n',
+    );
+    const defErrs = contractErrors(defReport);
+    expect(defErrs).toHaveLength(1);
+    expect(defErrs[0]!.message).toContain("mul[a]");
+  });
+
+  it("does not load undeclared node_modules sidecars as ambient local contracts", () => {
+    const { dir } = packageFixture(
+      {},
+      {
+        "index.js": "export function add(x, y) { return x + y; }\n",
+        "index.nudo.js": 'import { fn, number } from "@nudojs/core";\nexport const add = fn({ a: number() }, number());\n',
+      },
+    );
+    const report = checkConsumer(
+      dir,
+      'import { add } from "tiny-lib";\nexport function run() { return add("x", 2); }\n',
+    );
+    expect(report.issues.some((i) => i.code === "nudo:constraint-violated")).toBe(false);
+    expect(report.issues.some((i) => i.code === "nudo:contract-load")).toBe(false);
+  });
+
+  it("invalid package contract produces nudo:contract-load and does not fall back to implementation", () => {
+    const { dir } = packageFixture(
+      { nudo: { contracts: { ".": "./missing.nudo.js" } } },
+      { "index.js": "export function f(x) { return x; }\n" },
+    );
+    const report = checkConsumer(
+      dir,
+      'import { f } from "tiny-lib";\nexport function run() { return f(1); }\n',
+    );
+    const loadErrors = report.issues.filter(
+      (i) => i.severity === "error" && i.code === "nudo:contract-load",
+    );
+    expect(loadErrors.length).toBeGreaterThanOrEqual(1);
+    expect(loadErrors[0]!.message).toMatch(/does not exist|package contract/);
+  });
+
+  it("invalidates dependency fingerprint and check memo when the contract file changes", () => {
+    const { dir, pkgDir, app } = packageFixture(
+      { nudo: { contracts: { ".": "./index.nudo.js" } } },
+      {
+        "index.js": "export function f(x) { return x; }\n",
+        "index.nudo.js": 'import { fn, number } from "@nudojs/core";\nexport const f = fn({ x: number().gt(0) }, number());\n',
+      },
+    );
+    const src = 'import { f } from "tiny-lib";\nexport function run() { return f(0); }\n';
+    const first = checkSource(app, src, pTrue, {
+      loadModule: defaultLoadModule,
+      fromFile: app,
+      entryThrows: "off",
+    });
+    expect(contractErrors(first)).toHaveLength(1);
+    const fp1 = loadModuleDepsFingerprint(src, defaultLoadModule, app).fp;
+
+    // Change contract semantics (and size) -> fingerprint + check report must refresh.
+    writeFileSync(
+      join(pkgDir, "index.nudo.js"),
+      'import { fn, number } from "@nudojs/core";\nexport const f = fn({ x: number().gt(-5) }, number());\n',
+      "utf-8",
+    );
+    const fp2 = loadModuleDepsFingerprint(src, defaultLoadModule, app).fp;
+    expect(fp2).not.toBe(fp1);
+    const second = checkSource(app, src, pTrue, {
+      loadModule: defaultLoadModule,
+      fromFile: app,
+      entryThrows: "off",
+    });
+    expect(contractErrors(second)).toHaveLength(0);
+  });
+});

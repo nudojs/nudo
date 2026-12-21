@@ -31,7 +31,7 @@
 - CJS 静态 `module.exports` / `exports.x` 参与绑定；动态导出名不猜。
 - 源码 `@nudo:contract` 仍支持（全量，不限 exported）；与侧车并存时**合取**，不可满足报冲突码。
 - 加载路径：`loadModule` → 受控 `execNudoModule`（真 parser 改写 import/export，注入构建器）；**不**走用户 `node_modules` 的 Node require。
-- 执行边界：本地 auto-bind 不加载 `node_modules` 下侧车；依赖包契约按 [package-contract-protocol.md](./package-contract-protocol.md) 仅通过显式 `nudo.contracts` / `exports.nudo` 的受限运行时加载（P2 实施；当前尚未启用）。`package.json#nudo.contract.autoBind`（默认 `true`）可整体关闭，并透传到 `check` 与 LSP 执法路径。
+- 执行边界：本地 auto-bind 不加载 `node_modules` 下侧车；依赖包契约按 [package-contract-protocol.md](./package-contract-protocol.md) 仅通过显式 `nudo.contracts` / `exports.nudo` 的受限运行时加载（P2.0 已启用受限声明子集运行时；未声明 `node_modules/**/*.nudo.js` 仍不加载）。`package.json#nudo.contract.autoBind`（默认 `true`）可整体关闭，并透传到 `check` 与 LSP 执法路径。
 
 ### 产品命令面（契约）
 
@@ -86,7 +86,7 @@
 7. **推导图数据，不是反编译**；无图时只 emit 域本身，不编造链。
 8. **drift 比语义**：instantiate 后 entry Abs 上双向 `leqAbs`，不比源码字符串。
 9. **自动绑定必须登记隐式依赖边**，否则逐出图缺边 → 静默陈旧结果。
-10. **本地 auto-bind 不加载 `node_modules` 侧车**；依赖包契约只走显式 manifest/`exports.nudo` 的受限运行时（P2）；`autoBind=false` 退回显式指令模式。
+10. **本地 auto-bind 不加载 `node_modules` 侧车**；依赖包契约只走显式 manifest/`exports.nudo` 的受限运行时（P2.0 已实现受限子集）；`autoBind=false` 退回显式指令模式。
 11. **配置键是 `package.json#nudo.contract.*`**，不另设配置文件。
 12. **`test --freeze` 不是契约固化路径**；契约固化是 `contract --emit`。
 13. gold 门禁：`constraint-violated` 码名与语义不动；`contract-*` 只增夹具。

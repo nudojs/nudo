@@ -24,6 +24,7 @@ import {
 } from "@nudojs/core";
 import { type File, type Node, type Program } from "@babel/types";
 import { bareSpecToAbsModules } from "@nudojs/harvester";
+import { resolvePackageContractForSpec, contractExportsToAbsModule } from "./package-contract.ts";
 import {
   hashSource,
   stablePathKey,
@@ -407,6 +408,20 @@ function buildModulesForFile(
       const exports = evalDep(childPath, spec, fromFile, depth + 1, envNames);
       localDepsOut?.push(stablePathKey(childPath));
       return { kind: "loaded", exports };
+    }
+    // P2：manifest 声明的依赖包契约（`nudo.contracts` / `exports.nudo`）是
+    // 公共入口权威面（先于包 JS 观测与 .d.ts harvest）。manifest 声明损坏/加载
+    // 失败 ⇒ fail-closed（不执行 JS 也不退回 harvest；check 面由 core 契约诊断
+    // 通道报 nudo:contract-load）。
+    const pkgContract = resolvePackageContractForSpec(spec, dirname(fromFile), mode);
+    if (pkgContract.kind === "found") {
+      return {
+        kind: "loaded",
+        exports: contractExportsToAbsModule(pkgContract.exports, pkgContract.path),
+      };
+    }
+    if (pkgContract.kind === "error") {
+      return { kind: "loaded", exports: { named: {} } };
     }
     // A3：优先执行包入口 JS（ms/debug 等纯 JS 包返回面可折叠）；无入口 / **求值抛出**
     // / **超体积预算**（`evalDep` 内部按 `pkgJsDepth` + `packageJsMaxChars` 跳过）再

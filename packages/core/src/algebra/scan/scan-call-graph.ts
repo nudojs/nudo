@@ -979,6 +979,28 @@ function dynamicImportSpec(node: Record<string, unknown>): string | undefined {
  * `sub/b.js` → `./c.js` 的目标是 `sub/c.js`，不是与 `a.js` 同目录的 `c.js`。
  */
 /** 沿 re-export 链解析 fn 的定义源（导出测试 / 侧车基址用） */
+type LoaderWithResolvePath = {
+  resolvePath?: (spec: string, fromFile: string) => string | undefined;
+};
+
+/** Host loader path resolver (capability on loadModule); falls back to virtual path rule. */
+function resolveExternalFile(
+  load: ((spec: string, fromFile: string) => string | undefined) | undefined,
+  spec: string,
+  fromFile: string,
+): string {
+  const resolvePath = (load as unknown as LoaderWithResolvePath | undefined)?.resolvePath;
+  if (resolvePath) {
+    try {
+      const hit = resolvePath(spec, fromFile);
+      if (hit) return hit;
+    } catch {
+      /* fall through to pure virtual path */
+    }
+  }
+  return resolveDepPath(fromFile, spec);
+}
+
 export function resolveExportSource(
   modSrc: string,
   fnName: string,
@@ -986,6 +1008,8 @@ export function resolveExportSource(
   depth = 0,
   baseFromFile = "",
   modFromFile = "",
+  resolveFromPath: (spec: string, fromFile: string) => string = (spec, fromFile) =>
+    resolveDepPath(fromFile, spec),
 ): { source: string; fromFile: string } {
   const here = (): { source: string; fromFile: string } => ({
     source: modSrc,
@@ -1056,7 +1080,7 @@ export function resolveExportSource(
   const hopFrom = modFromFile || baseFromFile;
   const next = hopFrom ? loadSpecFrom(nextSpec, hopFrom) : undefined;
   if (!next) return here();
-  const nextFromFile = hopFrom ? resolveDepPath(hopFrom, nextSpec) : "";
+  const nextFromFile = hopFrom ? resolveFromPath(nextSpec, hopFrom) : "";
   return resolveExportSource(
     next,
     nextFnName,
@@ -1064,6 +1088,7 @@ export function resolveExportSource(
     depth + 1,
     baseFromFile,
     nextFromFile,
+    resolveFromPath,
   );
 }
 
@@ -1218,15 +1243,35 @@ export function collectCallResolvers(
    * 按缺依赖处理；check 面另有 nudo:module-missing 诊断收口可见性）。
    */
   const loadGuarded = load ? guardLoadModule(load) : undefined;
+  type ExternalLoader = {
+    loadExternalModule?: (spec: string, fromFile: string) => string | undefined;
+  };
+  const externalLoad = (load as unknown as ExternalLoader | undefined)?.loadExternalModule;
   const loadSpecFrom = (spec: string, from: string): string | undefined => {
     if (!loadGuarded) return undefined;
     const key = from + "\0" + spec;
-    if (!modCache.has(key)) modCache.set(key, loadGuarded(spec, from));
+    if (!modCache.has(key)) {
+      let hit = loadGuarded(spec, from);
+      if (
+        hit === undefined &&
+        externalLoad &&
+        !spec.startsWith(".") &&
+        !spec.startsWith("/") &&
+        !spec.startsWith("node:")
+      ) {
+        try {
+          hit = externalLoad(spec, from);
+        } catch {
+          hit = undefined;
+        }
+      }
+      modCache.set(key, hit);
+    }
     return modCache.get(key);
   };
-  /** import spec → 被引模块的虚拟路径（contract 侧车解析基；无 fromFile 时不可得） */
+  /** import spec → 被引模块路径（host loader resolvePath 优先；无 fromFile 时不可得） */
   const extFromFile = (spec: string): string | undefined =>
-    fromFile ? resolveDepPath(fromFile, spec) : undefined;
+    fromFile ? resolveExternalFile(load, spec, fromFile) : undefined;
   /** 当前走查节点所属作用域的帧（`visit` 每轮更新；`bindExternal` 用它落外部绑定） */
   let currentFrame: ScopeFrame | undefined = moduleFrame;
   /**
@@ -1308,7 +1353,15 @@ export function collectCallResolvers(
     }
   };
   const bindExternal = (local: string, modSrc: string, fnName: string, spec: string): void => {
-    const r = resolveExportSource(modSrc, fnName, loadSpecFrom, 0, fromFile, extFromFile(spec) ?? "");
+    const r = resolveExportSource(
+      modSrc,
+      fnName,
+      loadSpecFrom,
+      0,
+      fromFile,
+      extFromFile(spec) ?? "",
+      (s, f) => resolveExternalFile(load, s, f),
+    );
     const ref: ExternalFnRef = {
       source: r.source,
       fnName,

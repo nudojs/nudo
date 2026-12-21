@@ -182,6 +182,68 @@ import { extractNudoImportRecords } from "../directive-scan.ts";
 // effectiveContract
 // ---------------------------------------------------------------------------
 
+/** 依赖包契约解析结果（host 受限运行时求值，core 只消费绑定）。 */
+export type PackageContractLookup =
+  | { kind: "none" }
+  | {
+      kind: "found";
+      /** manifest 声明的契约文件路径（诊断锚 + 源码链接） */
+      path: string;
+      /** 受限运行时求值得到的契约模块导出表（名字 → builder/约束） */
+      exports: Record<string, unknown>;
+      /** 包版本 + 契约闭包内容指纹（进 generalize memo 键） */
+      fingerprint: string;
+      generated?: boolean;
+    }
+  | {
+      kind: "error";
+      code?: string;
+      message: string;
+      path?: string;
+      fingerprint?: string;
+    };
+
+/**
+ * 依赖包契约解析器（host 提供，通常挂在 loadModule 函数的
+ * `packageContract` 属性上，随 guard 包装透传）。只对 node_modules 依赖路径
+ * 生效；源码侧车仍走既有可信本地路径。
+ */
+export type PackageContractResolver = {
+  (fromFile: string, fnName: string): PackageContractLookup;
+  fingerprint?(fromFile: string): string | undefined;
+};
+
+type LoaderWithPackageContract = {
+  packageContract?: PackageContractResolver;
+};
+
+/** 从 opts.loadModule 上读取 host 注入的包契约解析器（guard 包装需透传属性）。 */
+export function packageContractResolverOf(
+  opts: EffectiveContractOpts,
+): PackageContractResolver | undefined {
+  if (opts.packageContract !== undefined) return opts.packageContract;
+  const load = opts.loadModule as (LoaderWithPackageContract & ((...a: never[]) => unknown)) | undefined;
+  return load?.packageContract;
+}
+
+/**
+ * 依赖包契约内容指纹：仅 node_modules 依赖路径参与。resolver.fingerprint 缺省
+ * 时回退固定哨兵（仍触发契约解析，但调用方需知无法细粒度失效）。
+ */
+export function packageContractFingerprintOf(
+  opts: EffectiveContractOpts,
+): string | undefined {
+  const fromFile = opts.fromFile;
+  if (!fromFile || !isNodeModulesPath(fromFile)) return undefined;
+  const resolver = packageContractResolverOf(opts);
+  if (!resolver) return undefined;
+  try {
+    return resolver.fingerprint?.(fromFile) ?? "present";
+  } catch {
+    return "error";
+  }
+}
+
 export type EffectiveContractOpts = RefineResolveOpts & {
   /** false（或谓词返回 false）→ 不 ambient 加载侧车；默认 true */
   autoBind?: boolean | ((sidecarPath: string) => boolean);
@@ -190,6 +252,8 @@ export type EffectiveContractOpts = RefineResolveOpts & {
    * 树内侧车；树外 → 不加载。undefined = 不限（测试/脚本；node_modules 仍拦）。
    */
   projectDir?: string;
+  /** 显式覆盖依赖包契约解析器（缺省读取 loadModule.packageContract）。 */
+  packageContract?: PackageContractResolver;
 };
 
 /**
@@ -257,6 +321,11 @@ export type EffectiveContract = {
    * 转译期直接 stub 该声明；`returns`（若有）是声明的返回位。
    */
   escape?: SidecarEscapeMarker;
+  /**
+   * P2 依赖包契约：形参按契约声明顺序位置映射到被调实现形参（包公共 API
+   * 参数名可与实现 minified 名不同）。本地侧车保持按名匹配 + mismatch 诊断。
+   */
+  positionalParams?: boolean;
 };
 
 /**
@@ -362,6 +431,8 @@ type SidecarBinding =
       /** 绑定声明行（1-based；契约原文链接 `#L<n>` 跳转目标；
        *  未登记 → 缺席，链接只到文件） */
       sidecarLine?: number;
+      /** P2 依赖包契约：参数按声明顺序映射（见 EffectiveContract.positionalParams） */
+      positionalParams?: boolean;
     }
   | { ok: false };
 
@@ -2284,6 +2355,139 @@ function conjoinOrConflict(
 }
 
 /**
+ * 依赖包契约导出表 → 绑定（公开导出名/类方法/default；不含 local source alias 桥接）。
+ * 返回 undefined = 导出表里没有该名字。
+ */
+function packageExportBindingOf(
+  exports: Record<string, unknown>,
+  fnName: string,
+): { binding: unknown; label: string } | undefined {
+  if (Object.hasOwn(exports, fnName)) return { binding: exports[fnName], label: fnName };
+  if (fnName.includes(".")) {
+    const [cls, method] = fnName.split(".", 2);
+    if (cls !== undefined && method !== undefined) {
+      if (Object.hasOwn(exports, `${cls}_${method}`)) {
+        return { binding: exports[`${cls}_${method}`], label: `${cls}_${method}` };
+      }
+      if (Object.hasOwn(exports, `${cls}.${method}`)) {
+        return { binding: exports[`${cls}.${method}`], label: `${cls}.${method}` };
+      }
+      const bag = Object.hasOwn(exports, cls) ? exports[cls] : undefined;
+      if (bag !== undefined && bag !== null && typeof bag === "object" && !isNudoConstraint(bag)) {
+        if (Object.hasOwn(bag, method)) {
+          return { binding: (bag as Record<string, unknown>)[method], label: cls };
+        }
+      }
+    }
+  }
+  return undefined;
+}
+
+/**
+ * 依赖包契约解析（P2）：manifest 校验/沙箱执行由 host resolver 完成；这里把
+ * 结果按既有侧车绑定语义消费（escape marker / fn() 形态 / 诊断通道同口径）。
+ */
+function loadPackageContractBinding(
+  source: string,
+  fnName: string,
+  opts: EffectiveContractOpts,
+): { handled: boolean; binding: SidecarBinding } {
+  const resolver = packageContractResolverOf(opts);
+  const fromFile = opts.fromFile;
+  if (!resolver || !fromFile || !isNodeModulesPath(fromFile)) {
+    return { handled: false, binding: { ok: false } };
+  }
+  let result: PackageContractLookup;
+  try {
+    result = resolver(fromFile, fnName);
+  } catch (e) {
+    const reason = e instanceof Error ? e.message : String(e);
+    const path = fromFile;
+    if (noteSidecarLoadFailure(path, reason)) {
+      collectDiag({
+        code: DIAG.contractLoad,
+        message: `package contract resolution failed for '${fromFile}': ${reason}`,
+        file: path,
+      });
+    }
+    return { handled: true, binding: { ok: false } };
+  }
+  if (result.kind === "none") return { handled: false, binding: { ok: false } };
+  if (result.kind === "error") {
+    const path = result.path ?? fromFile;
+    if (noteSidecarLoadFailure(path, result.message)) {
+      collectDiag({
+        code: result.code ?? DIAG.contractLoad,
+        message: result.message,
+        ...(result.path ? { file: result.path } : {}),
+      });
+    }
+    return { handled: true, binding: { ok: false } };
+  }
+  const path = result.path;
+  let hit = packageExportBindingOf(result.exports, fnName);
+  if (hit === undefined && Object.hasOwn(result.exports, "default")) {
+    // `export default function mul` 的跨文件 fnName 是本地声明名（`mul`），包契约
+    // 的默认槽固定为 `default` ⇒ 按同一个 default 判据桥接。
+    if (fnName === "default" || isDefaultExportLocal(source, fnName)) {
+      hit = { binding: result.exports.default, label: "default" };
+    }
+  }
+  if (hit === undefined) {
+    const reason = `package contract '${path}' has no binding for '${fnName}'`;
+    if (noteSidecarLoadFailure(path, reason)) {
+      collectDiag({ code: DIAG.contractLoad, message: reason, file: path });
+    }
+    return { handled: true, binding: { ok: false } };
+  }
+  const boundExport = hit.label;
+  const srcFnSuffix = boundExport === fnName ? "" : ` (binding '${fnName}')`;
+  const marker = sidecarEscapeMarkerOf(hit.binding);
+  if (marker !== undefined) {
+    if (!marker.ok) {
+      const reason = `package contract '${path}' export '${boundExport}' has an invalid escape marker: ${marker.reason}${srcFnSuffix} — use { skip: true } / { opaque: true }, optionally with returns: <constraint>`;
+      if (noteSidecarLoadFailure(path, reason)) {
+        collectDiag({ code: DIAG.contractLoad, message: reason, file: path });
+      }
+      return { handled: true, binding: { ok: false } };
+    }
+    return {
+      handled: true,
+      binding: {
+        ok: true,
+        sidecarPath: path,
+        escape: marker.marker,
+        generated: result.generated === true,
+      },
+    };
+  }
+  if (!isNudoConstraint(hit.binding)) {
+    const reason = `package contract '${path}' export '${boundExport}' is not a Nudo constraint${srcFnSuffix}`;
+    if (noteSidecarLoadFailure(path, reason)) {
+      collectDiag({ code: DIAG.contractLoad, message: reason, file: path });
+    }
+    return { handled: true, binding: { ok: false } };
+  }
+  if (!hit.binding.fn) {
+    const reason = `package contract '${path}' binding '${boundExport}' is not fn() form (package contracts consume fn({ … }, …) bindings)${srcFnSuffix}`;
+    if (noteSidecarLoadFailure(path, reason)) {
+      collectDiag({ code: DIAG.contractLoad, message: reason, file: path });
+    }
+    return { handled: true, binding: { ok: false } };
+  }
+  return {
+    handled: true,
+    binding: {
+      ok: true,
+      sidecarPath: path,
+      constraint: hit.binding as NudoConstraint & { fn: NonNullable<NudoConstraint["fn"]> },
+      generated: result.generated === true,
+      positionalParams: true,
+    },
+  };
+}
+
+/**
  * 单点读取口：手写 ∪ 侧车同名 ∪ 生成段 → 有效契约（含来源标注）。
  * 无任何契约 → undefined（implicit 由调用方处理）。
  */
@@ -2300,8 +2504,13 @@ export function effectiveContract(
   const sourceReturn = extractRefineReturnFromSource(source, fnName, opts);
   const sourceThrows = extractDeclaredThrows(source, fnName);
 
-  // 手写来源 ② ∪ 生成段：侧车同名自动绑定
-  const sidecar = loadSidecarBinding(source, fnName, opts);
+  // 手写来源 ② ∪ 生成段：侧车同名自动绑定；node_modules 依赖优先走 manifest
+  // 声明的包契约（受限运行时结果），本地侧车守卫不跨 node_modules。
+  let sidecar = loadSidecarBinding(source, fnName, opts);
+  if (!sidecar.ok) {
+    const pkg = loadPackageContractBinding(source, fnName, opts);
+    if (pkg.handled) sidecar = pkg.binding;
+  }
   for (const d of takeRefineDiagsSince(refineSince)) {
     // 同一物理侧车环只报一次（Bug 334）：ambient 加载通道已报过同链 ⇒ 跳过
     // （否则一个环 = 两条同码 error，门禁摘要虚增一倍）。
@@ -2338,6 +2547,7 @@ export function effectiveContract(
         : {}),
       source: "handwritten",
       escape: sidecarEscape,
+      ...(sidecar.ok && sidecar.positionalParams ? { positionalParams: true } : {}),
     };
   }
   // ABS-01/P1.2.3 fail-closed：未绑定 ref / 环 / 缺字段 / 重复 bind 冲突 /
@@ -2605,6 +2815,7 @@ export function effectiveContract(
         }
       : {}),
     source: "handwritten",
+    ...(sidecar.ok && sidecar.positionalParams ? { positionalParams: true } : {}),
     ...(sidecarEscape !== undefined ? { escape: sidecarEscape } : {}),
     ...bindersField,
     ...overloadsField,
