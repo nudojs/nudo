@@ -855,8 +855,11 @@ type CachedEffectiveContract = {
  *
  * v10（2026-12-21 · P2.4）：约束/有效契约编码新增导出级 `deprecation`
  * （`.deprecated(reason?)`）⇒ 旧表命中会静默丢 `@deprecated` 元数据 ⇒ 整层 miss。
+ *
+ * v11（2026-12-22 · P2.7）：escape marker `{ skip/opaque, deprecated }` 也
+ * 进入 `EffectiveContract.deprecation` ⇒ v10 旧表会丢标记条目的弃用元数据 ⇒ 整层 miss。
  */
-const IFACE_TABLE_VERSION = 10;
+const IFACE_TABLE_VERSION = 11;
 
 /** null = implicit 负缓存 */
 type ContractTableJson = {

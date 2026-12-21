@@ -196,7 +196,7 @@ export function projectPackageContractDts(
       if (!marker.ok) {
         fail(
           exportName,
-          `invalid escape marker export '${exportName}': ${marker.reason} — use { skip: true } / { opaque: true }, optionally with returns: <constraint>`,
+          `invalid escape marker export '${exportName}': ${marker.reason} — use { skip: true } / { opaque: true }, optionally with returns: <constraint> or deprecated: true | reason`,
           DIAG.contractLoad,
         );
         continue;
@@ -211,6 +211,9 @@ export function projectPackageContractDts(
         const face: DtsContractFace = {
           params: [{ name: "...args", abs: restAbs }],
           ...(returnAbs !== undefined ? { return: returnAbs } : {}),
+          ...(marker.marker.deprecation !== undefined
+            ? { deprecated: marker.marker.deprecation }
+            : {}),
         };
         const shapeAbs = abs(
           {

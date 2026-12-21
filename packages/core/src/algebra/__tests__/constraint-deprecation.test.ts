@@ -72,6 +72,47 @@ describe("export-root .deprecated(reason?) marker", () => {
     expect(() => keySet(deprecatedShape)).toThrow(/cannot contain \.deprecated\(\)/);
   });
 
+
+  it("supports escape-marker deprecation via fn options and independent markers", () => {
+    const fromOpts = fn({ x: number() }, number(), { skip: true, deprecated: "  use v2  " });
+    expect(fromOpts.fn?.escape).toBe("skip");
+    expect(fromOpts.deprecation).toEqual({ reason: "use v2" });
+    expect(fn({ x: number() }, number(), { deprecated: true }).deprecation).toEqual({});
+    expect(fn({ x: number() }, number(), { deprecated: "  " }).deprecation).toEqual({});
+    expect(() =>
+      fn({ x: number() }, number(), { deprecated: 42 as unknown as string }),
+    ).toThrow(/deprecated must be true or a string/);
+    expect(() =>
+      fn({ x: number() }, number(), { deprecated: "x".repeat(513) }),
+    ).toThrow(/exceeds 512/);
+
+    const source = [
+      "export function legacy() { return 1; }",
+      "export function use() { return legacy(); }",
+    ].join("\n");
+    const sidecar = 'export const legacy = { skip: true, deprecated: "  use modern  " };\n';
+    const report = checkSource("/t/caller.js", source, pTrue, {
+      loadModule: (spec) => (spec.endsWith("caller.nudo.js") ? sidecar : undefined),
+      fromFile: "/t/caller.js",
+      entryThrows: "off",
+    });
+    const warning = report.issues.find((i) => i.code === "nudo:contract-deprecated");
+    expect(warning).toBeDefined();
+    expect(warning?.severity).toBe("warning");
+    expect(warning?.line).toBe(2);
+    expect(warning?.message).toContain("use modern");
+
+    const invalidSidecar = 'export const legacy = { skip: true, deprecated: 42 };\n';
+    const invalid = checkSource("/t/caller.js", source, pTrue, {
+      loadModule: (spec) =>
+        spec.endsWith("caller.nudo.js") ? invalidSidecar : undefined,
+      fromFile: "/t/caller.js",
+      entryThrows: "off",
+    });
+    const loadError = invalid.issues.find((i) => i.code === "nudo:contract-load");
+    expect(loadError?.message).toContain("deprecated must be true or a string reason");
+  });
+
   it("emits warning diagnostics at local and indirect call sites, not declarations or fresh exports", () => {
     const source = [
       "export function legacy(x) { return x; }",

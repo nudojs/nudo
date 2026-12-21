@@ -42,6 +42,7 @@ export const cfg = fn(
 export const zero = fn({}, string());
 export const version = lit("1.0");
 export const escaped = { skip: true, returns: number() };
+export const oldEscaped = { skip: true, deprecated: "use add", returns: number() };
 export default fn({ flag: boolean() }, string());
 `,
     });
@@ -59,6 +60,9 @@ export default fn({ flag: boolean() }, string());
     expect(text).toContain("export declare function zero(): string;");
     expect(text).not.toContain("function zero(...args");
     expect(text).toContain("export declare function escaped(...args: unknown[]): number;");
+    expect(text).toContain(
+      "/**\n * @deprecated use add\n */\nexport declare function oldEscaped(...args: unknown[]): number;",
+    );
     expect(text).toContain('export declare const version: "1.0";');
     expect(text).toContain("export default function (flag: boolean): string;");
     expect(result.exportNames).toEqual([
@@ -70,6 +74,7 @@ export default fn({ flag: boolean() }, string());
       "zero",
       "version",
       "escaped",
+      "oldEscaped",
       "default",
     ]);
   });
@@ -117,6 +122,7 @@ import { fn, number } from "@nudojs/core";
 export const good = fn({ x: number() }, number());
 export const bag = { inc: fn({ n: number() }, number()) };
 export const badMarker = { skip: false };
+export const badDeprecated = { skip: true, deprecated: 42 };
 export const notAConstraint = 42;
 `,
     });
@@ -125,6 +131,7 @@ export const notAConstraint = 42;
     expect(result.diagnostics.map((d) => d.exportName)).toEqual([
       "bag",
       "badMarker",
+      "badDeprecated",
       "notAConstraint",
     ]);
     expect(result.diagnostics.find((d) => d.exportName === "bag")?.code).toBe(
@@ -132,6 +139,12 @@ export const notAConstraint = 42;
     );
     expect(result.diagnostics.find((d) => d.exportName === "badMarker")?.code).toBe(
       "nudo:contract-load",
+    );
+    expect(result.diagnostics.find((d) => d.exportName === "badDeprecated")?.code).toBe(
+      "nudo:contract-load",
+    );
+    expect(result.diagnostics.find((d) => d.exportName === "badDeprecated")?.message).toContain(
+      "deprecated must be true or a string reason",
     );
     expect(result.diagnostics.find((d) => d.exportName === "notAConstraint")?.message).toContain(
       "not a fn(...) constraint",

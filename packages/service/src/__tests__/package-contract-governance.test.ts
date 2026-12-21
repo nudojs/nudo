@@ -97,6 +97,9 @@ describe("package contract API model and hash", () => {
     expect(() => describePackageContractApi({ bad: { skip: true, extra: 1 } })).toThrow(
       PackageContractApiError,
     );
+    expect(() =>
+      describePackageContractApi({ bad: { skip: true, deprecated: 42 } }),
+    ).toThrow(PackageContractApiError);
     expect(() => describePackageContractApi({ bad: () => 1 })).toThrow(PackageContractApiError);
     const cyclic: Record<string, unknown> = {};
     cyclic.self = cyclic;
@@ -322,10 +325,12 @@ export const f = fn({ x: bounded() }, number());
     const legacyA = {
       legacy: core.fn({ x: core.number() }, core.number()).deprecated("use modern"),
       gone: core.string().deprecated(),
+      escaped: { skip: true, deprecated: "use legacy", returns: core.number() },
     };
     const legacyB = {
       legacy: core.fn({ x: core.number() }, core.number()).deprecated("use newer"),
       gone: core.string().deprecated(),
+      escaped: { skip: true, deprecated: "use legacy v2", returns: core.number() },
     };
     const descA = describePackageContractApi(legacyA);
     const legacyEntry = descA.exports.find((e) => e.exportName === "legacy")!;
@@ -333,10 +338,14 @@ export const f = fn({ x: bounded() }, number());
     expect(legacyEntry.display).toContain("[deprecated: use modern]");
     expect(descA.exports.find((e) => e.exportName === "gone")!.deprecation).toEqual({});
     expect(descA.exports.find((e) => e.exportName === "gone")!.display).toContain("[deprecated]");
+    const escapedEntry = descA.exports.find((e) => e.exportName === "escaped")!;
+    expect(escapedEntry.kind).toBe("escape");
+    expect(escapedEntry.deprecation).toEqual({ reason: "use legacy" });
+    expect(escapedEntry.display).toContain("[deprecated: use legacy]");
     const descB = describePackageContractApi(legacyB);
     expect(descB.hash).not.toBe(descA.hash);
     const diff = diffPackageContractApis(legacyA, legacyB);
-    expect(diff.changed).toEqual(["legacy"]);
+    expect(diff.changed).toEqual(["escaped", "legacy"]);
     const changed = diff.changes.find((c) => c.exportName === "legacy")!;
     expect(changed.compatibility).toBe("breaking");
     expect(changed.nextDisplay).toContain("[deprecated: use newer]");
@@ -352,6 +361,7 @@ export const f = fn({ x: bounded() }, number());
         "index.nudo.js": `
 import { fn, number } from "@nudojs/core";
 export const legacy = fn({ x: number() }, number()).deprecated("use modern");
+export const oldEscape = { skip: true, deprecated: "use legacy", returns: number() };
 `,
       },
       "health-deprecated",
@@ -360,6 +370,7 @@ export const legacy = fn({ x: number() }, number()).deprecated("use modern");
     expect(health.ok).toBe(true);
     expect(health.entries[0]!.deprecations).toEqual([
       { exportName: "legacy", reason: "use modern" },
+      { exportName: "oldEscape", reason: "use legacy" },
     ]);
     const info = health.diagnostics.find((d) => d.code === "nudo:contract-deprecated");
     expect(info?.severity).toBe("info");

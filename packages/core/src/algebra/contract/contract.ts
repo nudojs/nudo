@@ -337,12 +337,18 @@ export type EffectiveContract = {
 /**
  * 侧车逃生标记：`skip` 只跳过函数体（保留调用与形参义务），`opaque` 把整条
  * 声明替换为声明值（纯替换，不求值原语句）。`returns` 可选——缺省时 skip
- * 发布 any、opaque 发布 unknown。
+ * 发布 any、opaque 发布 unknown。`deprecation`（P2.7）来自独立标记的
+ * `deprecated: true | reason`；`effectiveContract` 将其提升为
+ * `EffectiveContract.deprecation`，escape 本体保持无重复字段。
  */
 export type SidecarEscapeMarker = {
   kind: "skip" | "opaque";
   returns?: NudoConstraint;
+  /** P2.7 export-root deprecation metadata (`deprecated: true | reason`). */
+  deprecation?: { readonly reason?: string };
 };
+
+const ESCAPE_DEPRECATION_REASON_MAX_CHARS = 512;
 
 /** 路径是否落在 projectDir 内（含根本身）；分隔符归一后前缀比较 */
 function isUnderProjectRoot(sidecarPath: string, projectDir: string): boolean {
@@ -1571,7 +1577,7 @@ function classInstanceThisBinderFor(
   ]);
 }
 
-const SIDECAR_ESCAPE_KEYS = new Set(["skip", "opaque", "returns"]);
+const SIDECAR_ESCAPE_KEYS = new Set(["skip", "opaque", "returns", "deprecated"]);
 
 /**
  * 独立标记导出 `{ skip: true }` / `{ opaque: true, returns: T }` 的形态判定。
@@ -1603,7 +1609,7 @@ function sidecarEscapeMarkerOf(
   if (unknown.length > 0) {
     return {
       ok: false,
-      reason: `unknown key(s) ${unknown.map((k) => JSON.stringify(k)).join(", ")}; allowed keys are skip, opaque, returns`,
+      reason: `unknown key(s) ${unknown.map((k) => JSON.stringify(k)).join(", ")}; allowed keys are skip, opaque, returns, deprecated`,
     };
   }
   let returns: NudoConstraint | undefined;
@@ -1617,11 +1623,33 @@ function sidecarEscapeMarkerOf(
       };
     }
   }
+  let deprecation: { readonly reason?: string } | undefined;
+  if (Object.hasOwn(rec, "deprecated")) {
+    const raw = rec.deprecated;
+    if (raw === true) {
+      deprecation = {};
+    } else if (typeof raw === "string") {
+      const trimmed = raw.trim();
+      if (trimmed.length > ESCAPE_DEPRECATION_REASON_MAX_CHARS) {
+        return {
+          ok: false,
+          reason: `deprecated reason exceeds ${ESCAPE_DEPRECATION_REASON_MAX_CHARS} characters`,
+        };
+      }
+      deprecation = trimmed.length > 0 ? { reason: trimmed } : {};
+    } else {
+      return {
+        ok: false,
+        reason: `deprecated must be true or a string reason, got ${describeMarkerValue(raw)}`,
+      };
+    }
+  }
   return {
     ok: true,
     marker: {
       kind: hasSkip ? "skip" : "opaque",
       ...(returns !== undefined ? { returns } : {}),
+      ...(deprecation !== undefined ? { deprecation } : {}),
     },
   };
 }
@@ -1902,7 +1930,7 @@ function loadSidecarBinding(
     if (!marker.ok) {
       collectDiag({
         code: DIAG.contractLoad,
-        message: `sidecar '${spec}' export '${boundExport}' has an invalid escape marker: ${marker.reason}${srcFnSuffix} — use { skip: true } / { opaque: true }, optionally with returns: <constraint>`,
+        message: `sidecar '${spec}' export '${boundExport}' has an invalid escape marker: ${marker.reason}${srcFnSuffix} — use { skip: true } / { opaque: true }, optionally with returns: <constraint> or deprecated: true | reason`,
         file: sidecarPath,
       });
       return { ok: false };
@@ -2451,7 +2479,7 @@ function loadPackageContractBinding(
   const marker = sidecarEscapeMarkerOf(hit.binding);
   if (marker !== undefined) {
     if (!marker.ok) {
-      const reason = `package contract '${path}' export '${boundExport}' has an invalid escape marker: ${marker.reason}${srcFnSuffix} — use { skip: true } / { opaque: true }, optionally with returns: <constraint>`;
+      const reason = `package contract '${path}' export '${boundExport}' has an invalid escape marker: ${marker.reason}${srcFnSuffix} — use { skip: true } / { opaque: true }, optionally with returns: <constraint> or deprecated: true | reason`;
       if (noteSidecarLoadFailure(path, reason)) {
         collectDiag({ code: DIAG.contractLoad, message: reason, file: path });
       }
@@ -2552,7 +2580,11 @@ export function effectiveContract(
           }
         : {}),
       source: "handwritten",
-      escape: sidecarEscape,
+      escape: {
+        kind: sidecarEscape.kind,
+        ...(sidecarEscape.returns !== undefined ? { returns: sidecarEscape.returns } : {}),
+      },
+      ...(sidecarEscape.deprecation !== undefined ? { deprecation: sidecarEscape.deprecation } : {}),
       ...(sidecar.ok && sidecar.positionalParams ? { positionalParams: true } : {}),
     };
   }
@@ -2823,8 +2855,19 @@ export function effectiveContract(
       : {}),
     source: "handwritten",
     ...(sidecar.ok && sidecar.positionalParams ? { positionalParams: true } : {}),
-    ...(sidecarFn?.deprecation !== undefined ? { deprecation: sidecarFn.deprecation } : {}),
-    ...(sidecarEscape !== undefined ? { escape: sidecarEscape } : {}),
+    ...(sidecarFn?.deprecation !== undefined
+      ? { deprecation: sidecarFn.deprecation }
+      : sidecarEscape?.deprecation !== undefined
+        ? { deprecation: sidecarEscape.deprecation }
+        : {}),
+    ...(sidecarEscape !== undefined
+      ? {
+          escape: {
+            kind: sidecarEscape.kind,
+            ...(sidecarEscape.returns !== undefined ? { returns: sidecarEscape.returns } : {}),
+          },
+        }
+      : {}),
     ...bindersField,
     ...overloadsField,
     ...(conflictParams.length > 0 || conflictReturns

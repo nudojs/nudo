@@ -260,7 +260,7 @@ nudo contract --sign <file> --key-id <id> --key <private.pem> [--json]
 - `[generated]` —— 固化的 `@generated` 侧车段
 - `[implicit]` —— 调用点推断
 
-**逃生标记。** 手写侧车绑定可以让一个函数退出函数体分析：`export const f = { skip: true }` 保留声明与义务但跳过 `f` 的函数体分析；`export const g = { opaque: true }` 在转译期用声明值整体替换声明。两者都接受可选的 `returns: <constraint>`（默认：`skip` → `any`，`opaque` → `unknown`）；类方法通过类绑定标记（`export const C = { m: { skip: true } }`），同一绑定上同时写 `skip` + `opaque` 是错误（`nudo:contract-load`）。被标记的函数在参数列表后打印 `[skip]` / `[opaque]` 徽标，其 `--json` 条目带 `"escape": "skip"` / `"escape": "opaque"`。源码形态 `@nudo:skip` / `// @nudo:opaque` 不产生徽标——见 [指令](../concepts/directives.md#escape-markers)。
+**逃生标记。** 手写侧车绑定可以让一个函数退出函数体分析：`export const f = { skip: true }` 保留声明与义务但跳过 `f` 的函数体分析；`export const g = { opaque: true }` 在转译期用声明值整体替换声明。两者都接受可选的 `returns: <constraint>`（默认：`skip` → `any`，`opaque` → `unknown`）；类方法通过类绑定标记（`export const C = { m: { skip: true } }`），同一绑定上同时写 `skip` + `opaque` 是错误（`nudo:contract-load`）。被标记的函数在参数列表后打印 `[skip]` / `[opaque]` 徽标，其 `--json` 条目带 `"escape": "skip"` / `"escape": "opaque"`。逃生标记也接受 `deprecated: true | "<reason>"`（`fn(..., { deprecated })` 等价于 `.deprecated(reason?)`），会打印 `[deprecated]` / `[deprecated: reason]`、传播到 `.d.ts` `@deprecated` JSDoc、包 API hash 与 `nudo check` 调用点告警。源码形态 `@nudo:skip` / `// @nudo:opaque` 不产生徽标——见 [指令](../concepts/directives.md#escape-markers)。
 
 **选项：**
 

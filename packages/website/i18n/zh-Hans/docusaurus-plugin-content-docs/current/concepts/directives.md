@@ -252,6 +252,7 @@ import { number } from "@nudojs/core";
 export const f = { skip: true };
 export const g = { opaque: true };
 export const h = { skip: true, returns: number() };
+export const old = { skip: true, deprecated: "use /v2" };
 ```
 
 | 标记 | 作用 | 默认发布返回值 |
@@ -259,8 +260,10 @@ export const h = { skip: true, returns: number() };
 | `{ skip: true }` | 声明保留其义务（形参、调用面）；其函数体不针对该声明分析 | `any` |
 | `{ opaque: true }` | 整个声明在转译期被声明值替换；原始函数体永不运行 | `unknown` |
 | `returns: <constraint>` | 为任一标记声明发布返回值 | （该标记的默认值） |
+| `deprecated: true \| "<reason>"` | 标记导出已弃用（reason 会 trim，上限 512 字符；空串等价无 reason） | — |
 
 - 同一绑定上 `skip` 与 `opaque` 互斥：`{ skip: true, opaque: true }` 会让契约加载失败并给出 `skip and opaque are mutually exclusive — use { skip: true } / { opaque: true }, optionally with returns: <constraint>`（`nudo:contract-load`）。
+- `deprecated` 只接受 `true` 或字符串 reason；`false`、数字、对象与超过 512 字符的 reason 一律 fail-closed 为 `nudo:contract-load`。根 `fn(..., { deprecated })` 选项等价于链式 `.deprecated(reason?)`。被标记导出会打印 `[deprecated]` / `[deprecated: reason]` 后缀、在 `.d.ts` 中发射 `@deprecated` JSDoc、进入包 API hash，并在 `nudo check` 调用点触发不挡门禁的 `nudo:contract-deprecated` warning。
 - 类方法通过类绑定标记：`export const C = { m: { skip: true } }`。
 
 `nudo contract` 会把逃生标记印在绑定层旁边，`--json` 条目带 `"escape": "skip"` / `"escape": "opaque"`：

@@ -252,6 +252,7 @@ import { number } from "@nudojs/core";
 export const f = { skip: true };
 export const g = { opaque: true };
 export const h = { skip: true, returns: number() };
+export const old = { skip: true, deprecated: "use /v2" };
 ```
 
 | Marker | Effect | Default published return |
@@ -259,8 +260,10 @@ export const h = { skip: true, returns: number() };
 | `{ skip: true }` | The declaration keeps its obligations (parameters, call surface); its body is not analyzed for this declaration | `any` |
 | `{ opaque: true }` | The whole declaration is replaced by the declared value at transpile time; the original body never runs | `unknown` |
 | `returns: <constraint>` | Declares the published return for either marker | (the marker default) |
+| `deprecated: true \| "<reason>"` | Marks the export deprecated (trimmed reason ≤ 512 chars; empty string = no reason) | — |
 
 - `skip` and `opaque` are mutually exclusive on one binding: `{ skip: true, opaque: true }` fails the contract load with `skip and opaque are mutually exclusive — use { skip: true } / { opaque: true }, optionally with returns: <constraint>` (`nudo:contract-load`).
+- `deprecated` accepts only `true` or a string reason; `false`, numbers, objects and reasons over 512 characters fail closed with `nudo:contract-load`. The root `fn(..., { deprecated })` option is equivalent to chaining `.deprecated(reason?)`. Marked exports print a `[deprecated]` / `[deprecated: reason]` suffix, emit `@deprecated` JSDoc in `.d.ts`, include the marker in package API hashes, and trigger non-gating `nudo:contract-deprecated` check warnings at call sites.
 - Class methods are marked through the class binding: `export const C = { m: { skip: true } }`.
 
 `nudo contract` prints the escape next to the binding layer, and `--json` entries carry `"escape": "skip"` / `"escape": "opaque"`:

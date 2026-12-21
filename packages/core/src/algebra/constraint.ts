@@ -133,7 +133,8 @@ export type NudoConstraint = {
    */
   readonly ref?: { readonly name: string; readonly path?: readonly string[] };
   /**
-   * 导出级弃用标记（P2.4，`.deprecated(reason?)`）：仅根导出约束携带；
+   * 导出级弃用标记（P2.4/P2.7，`.deprecated(reason?)` 或 `fn(..., { deprecated })`，
+   * escape marker 的 `deprecated` 也归一到这里）：仅根导出约束携带；
    * 属声明性元数据，不改变 Abs 域/校验义务，供 dts `@deprecated`、API hash/diff
    * 与包健康检查传播。嵌套位置（字段/形参/返回等）构造期拒绝。
    */
@@ -271,6 +272,12 @@ function normalizeDeprecationReason(reason: unknown): { readonly reason?: string
     );
   }
   return trimmed.length > 0 ? { reason: trimmed } : {};
+}
+
+function normalizeDeprecationFlag(value: unknown, ctx: string): { readonly reason?: string } {
+  if (value === true) return {};
+  if (typeof value === "string") return normalizeDeprecationReason(value);
+  throw new Error(`nudo ${ctx}: deprecated must be true or a string reason when provided, got ${typeof value}`);
 }
 
 /** `.deprecated()` 只允许挂在导出根约束上——嵌套进字段/形参等一律拒绝 */
@@ -1360,7 +1367,7 @@ export function overloads(
 }
 
 /**
- * fn(params, returns?, { throws?, skip?, opaque? })：一等函数约束。
+ * fn(params, returns?, { throws?, skip?, opaque?, deprecated? })：一等函数约束。
  * Phase 1 只展示不执法：参数位 instantiate 恒真（pTrue），
  * 逐参约束经 fnConstraintToEntryReqs 消费。
  *
@@ -1371,6 +1378,8 @@ export function overloads(
  * - opts.skip / opts.opaque 只接受字面 `true` 且互斥 —— 侧车逃生标记
  *   （与独立 `{ skip: true }` / `{ opaque: true }` 导出同义），形态错必须
  *   显式失败而不是静默丢掉逃生意图。
+ * - opts.deprecated 只接受字面 `true` 或字符串 reason（等价根约束
+ *   `.deprecated(reason?)`；写入 `NudoConstraint.deprecation`）。
  */
 export function fn(
   params: Record<string, NudoConstraint | ConstraintBuilder | number | string | boolean | null | undefined>,
@@ -1381,6 +1390,8 @@ export function fn(
     skip?: boolean;
     /** 逃生标记：纯替换整条声明，不求值原语句 */
     opaque?: boolean;
+    /** 导出级弃用标记（等价根约束 `.deprecated(reason?)`） */
+    deprecated?: boolean | string;
   },
 ): ConstraintBuilder {
   // 字段表实参守卫（Bug 352 / 353 同源，Bug 1112）：缺参 / 非对象 ⇒ 点名构造器 +
@@ -1396,6 +1407,7 @@ export function fn(
     normalized[k] = c;
   }
   let throwsSlot: NudoConstraint | undefined;
+  let deprecationSlot: { readonly reason?: string } | undefined;
   if (opts !== undefined) {
     if (typeof opts !== "object" || opts === null || Array.isArray(opts)) {
       throw new Error(
@@ -1422,6 +1434,9 @@ export function fn(
     if (opts.skip === true && opts.opaque === true) {
       throw new Error("nudo fn(): skip and opaque are mutually exclusive");
     }
+    if (opts.deprecated !== undefined) {
+      deprecationSlot = normalizeDeprecationFlag(opts.deprecated, "fn()");
+    }
   }
   const returnC =
     returns !== undefined
@@ -1440,6 +1455,7 @@ export function fn(
       ...(opts?.skip === true ? { escape: "skip" as const } : {}),
       ...(opts?.opaque === true ? { escape: "opaque" as const } : {}),
     },
+    ...(deprecationSlot !== undefined ? { deprecation: deprecationSlot } : {}),
   });
 }
 

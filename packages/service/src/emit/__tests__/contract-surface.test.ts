@@ -125,6 +125,10 @@ export function g() {
   return 2;
 }
 
+export function h() {
+  return 3;
+}
+
 export function add(a) {
   return a + 1;
 }
@@ -134,6 +138,7 @@ import { fn, number } from "@nudojs/core";
 export const f = { skip: true, returns: number() };
 export const g = { opaque: true };
 export const add = fn({ a: number() }, number());
+export const h = { opaque: true, deprecated: "use g" };
 `,
     });
     const file = join(root, "lib.js");
@@ -145,12 +150,19 @@ export const add = fn({ a: number() }, number());
       const f = entries.find((e) => e.fn === "f");
       const g = entries.find((e) => e.fn === "g");
       const add = entries.find((e) => e.fn === "add");
+      const h = entries.find((e) => e.fn === "h");
       expect(f).toBeDefined();
       expect(g).toBeDefined();
       expect(add).toBeDefined();
+      expect(h).toBeDefined();
       expect(f!.escape).toBe("skip");
       expect(g!.escape).toBe("opaque");
       expect(add!.escape).toBeUndefined();
+      expect(h!.escape).toBe("opaque");
+      expect(h!.deprecation).toEqual({ reason: "use g" });
+      expect(formatContractSurfaceLine(h!)).toBe(
+        "  h  [handwritten]  ()  [opaque]  [deprecated: use g]",
+      );
       expect(formatContractSurfaceLine(f!)).toBe(
         "  f  [handwritten]  (x: any)  [skip] → number()",
       );
@@ -363,7 +375,7 @@ export const read = fn({ c: R }, ref("R").at("value"));
     const cacheFiles = allFiles(join(root, ".nudo", "cache"));
     expect(cacheFiles.length).toBeGreaterThan(0);
     const raw = cacheFiles.map((p) => readFileSync(p, "utf8")).join("\n");
-    expect(raw).toContain('"v":10');
+    expect(raw).toContain('"v":11');
     expect(raw).toContain('"binders"');
     expect(raw).toContain('"brand"');
   });

@@ -101,6 +101,8 @@ export function parsePackageContractSignature(
 export type PackageContractEscapeMarker = {
   readonly kind: "skip" | "opaque";
   readonly returns?: NudoConstraint;
+  /** P2.7 export-root deprecation metadata (`deprecated: true | reason`). */
+  readonly deprecation?: PackageContractDeprecation;
 };
 
 export type PackageContractDeprecation = {
@@ -145,12 +147,13 @@ export function parsePackageContractDeprecation(
   return { ok: true, deprecation: trimmed.length > 0 ? { reason: trimmed } : {} };
 }
 
-const ESCAPE_MARKER_KEYS = new Set(["skip", "opaque", "returns"]);
+const ESCAPE_MARKER_KEYS = new Set(["skip", "opaque", "returns", "deprecated"]);
 
 /**
  * Validate an independent escape-marker export (`{ skip: true }` /
- * `{ opaque: true, returns: <constraint> }`). Shared by `.d.ts` projection,
- * API hashing and health checks; unknown keys fail closed.
+ * `{ opaque: true, returns: <constraint>, deprecated: true | reason }`).
+ * Shared by `.d.ts` projection, API hashing and health checks; unknown keys and
+ * invalid `returns`/`deprecated` fail closed.
  */
 export function parsePackageContractEscapeMarker(
   value: unknown,
@@ -163,7 +166,7 @@ export function parsePackageContractEscapeMarker(
   if (unknown.length > 0) {
     return {
       ok: false,
-      reason: `unknown key(s) ${unknown.map((k) => JSON.stringify(k)).join(", ")}; allowed keys are skip, opaque, returns`,
+      reason: `unknown key(s) ${unknown.map((k) => JSON.stringify(k)).join(", ")}; allowed keys are skip, opaque, returns, deprecated`,
     };
   }
   const skip = record.skip;
@@ -180,11 +183,30 @@ export function parsePackageContractEscapeMarker(
   if (record.returns !== undefined && !isNudoConstraint(record.returns)) {
     return { ok: false, reason: "returns must be a NudoConstraint when present" };
   }
+  let deprecation: PackageContractDeprecation | undefined;
+  if (Object.hasOwn(record, "deprecated")) {
+    const raw = record.deprecated;
+    if (raw === true) {
+      deprecation = {};
+    } else if (typeof raw === "string") {
+      const trimmed = raw.trim();
+      if (trimmed.length > DEPRECATION_REASON_MAX_CHARS) {
+        return {
+          ok: false,
+          reason: `deprecated reason exceeds ${DEPRECATION_REASON_MAX_CHARS} characters`,
+        };
+      }
+      deprecation = trimmed.length > 0 ? { reason: trimmed } : {};
+    } else {
+      return { ok: false, reason: "deprecated must be true or a string reason when present" };
+    }
+  }
   return {
     ok: true,
     marker: {
       kind: skip === true ? "skip" : "opaque",
       ...(record.returns !== undefined ? { returns: record.returns as NudoConstraint } : {}),
+      ...(deprecation !== undefined ? { deprecation } : {}),
     },
   };
 }
@@ -489,14 +511,23 @@ export function describePackageContractApi(
         ...(marker.marker.returns !== undefined
           ? { returns: canonConstraint(marker.marker.returns, state, `${where}.returns`) }
           : {}),
+        ...(marker.marker.deprecation !== undefined
+          ? { deprecation: marker.marker.deprecation }
+          : {}),
       };
       const returnsDisplay =
         marker.marker.returns !== undefined ? ` -> ${displayOfConstraint(marker.marker.returns)}` : "";
+      const depSuffix = marker.marker.deprecation
+        ? ` [deprecated${marker.marker.deprecation.reason ? `: ${marker.marker.deprecation.reason}` : ""}]`
+        : "";
       return {
         exportName,
         kind: "escape" as const,
         hash: sha256Tagged(`${PACKAGE_CONTRACT_API_ALGORITHM}\0export\0${exportName}\0${stableJson(canonical)}`),
-        display: `(${marker.marker.kind})${returnsDisplay}`,
+        display: `(${marker.marker.kind})${returnsDisplay}${depSuffix}`,
+        ...(marker.marker.deprecation !== undefined
+          ? { deprecation: marker.marker.deprecation }
+          : {}),
       };
     }
     if (isNudoConstraint(value)) {
