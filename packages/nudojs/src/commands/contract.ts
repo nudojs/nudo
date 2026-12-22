@@ -28,6 +28,7 @@ import {
 import { runContractDraft } from "./contract-draft.ts";
 import { runContractEmit } from "./contract-emit.ts";
 import { runContractFromDts } from "./contract-from-dts.ts";
+import { runContractCoverage } from "./contract-coverage.ts";
 import {
   runContractApiHash,
   runContractApiDiff,
@@ -355,6 +356,14 @@ export function registerContractCommand(program: Command): void {
       "--from-dts",
       "Reverse TypeScript .d.ts / package types into a reviewable contract draft (NOT enforced)",
     )
+    .option(
+      "--coverage",
+      "Report exported callable contract coverage (handwritten/generated vs implicit)",
+    )
+    .option(
+      "--min-coverage <percent>",
+      "With --coverage: exit 1 when aggregate coverage is below <percent> (0-100)",
+    )
     .option("--write", "With --draft / --from-dts: write draft on disk")
     .option(
       "--fn <name>",
@@ -380,11 +389,12 @@ export function registerContractCommand(program: Command): void {
     // `contract-from-dts.ts`）。
     .option(
       "--json",
-      "Machine face for print / --draft / --emit / --from-dts: the top level is always a JSON array (one element per input), and the element shape differs per mode. " +
+      "Machine face for print / --draft / --emit / --from-dts / --coverage: for print / --draft / --emit / --from-dts the top level is always a JSON array (one element per input), and the element shape differs per mode. " +
         "print elements: { file, entries[] }. " +
         "--draft elements: { file, draftPath, draftSource, diff, entries[] }. " +
         "--emit elements: { file, sidecar, changed, written, skipped[], issues[], diff? }. " +
         "--from-dts elements: { file, files[], inputs[], label, draftPath, draftSource, diff, stats, exports[], acceptTargets[], requested, dryRun, changed, draftable, written, refused? }. " +
+        "--coverage emits one { ok, minCoverage?, total, covered, handwritten, generated, implicit, coverage, files[], pathErrors?, targetErrors?, diagnostics? } object. " +
         "Path/usage errors use { pathErrors: [{ path, code, message, suggestion? }] }.",
     )
     // 族 20 · Bug 944：`--from-dts --write` 现在拒绝覆盖既有草稿（存在性检查）
@@ -427,6 +437,8 @@ export function registerContractCommand(program: Command): void {
           emit?: boolean;
           draft?: boolean;
           fromDts?: boolean;
+          coverage?: boolean;
+          minCoverage?: string;
           write?: boolean;
           force?: boolean;
           fn?: string[];
@@ -475,6 +487,88 @@ export function registerContractCommand(program: Command): void {
           }
           process.exitCode = 1;
         };
+        /**
+         * `--coverage` machine face is one object (not the array used by the
+         * print/draft/emit/from-dts faces). Usage failures still carry a
+         * machine-readable reason in `pathErrors[]`.
+         */
+        const coverageUsageError = (message: string, suggestion?: string): void => {
+          if (jsonMode) {
+            console.log(
+              JSON.stringify(
+                {
+                  ok: false,
+                  pathErrors: [
+                    {
+                      path: "",
+                      code: USAGE_ERROR_CODE,
+                      message,
+                      ...(suggestion ? { suggestion } : {}),
+                    },
+                  ],
+                },
+                null,
+                2,
+              ),
+            );
+          } else {
+            console.error(message);
+            if (suggestion !== undefined) console.error(`fix:  ${suggestion}`);
+          }
+          process.exitCode = 1;
+        };
+        if (opts.minCoverage !== undefined && opts.coverage !== true) {
+          usageError("Usage error: --min-coverage requires --coverage");
+          return;
+        }
+        let minCoverage: number | undefined;
+        if (opts.coverage === true) {
+          const coverageConflicts = [
+            opts.emit ? "--emit" : undefined,
+            opts.draft ? "--draft" : undefined,
+            opts.fromDts ? "--from-dts" : undefined,
+            opts.write ? "--write" : undefined,
+            opts.fn && opts.fn.length > 0 ? "--fn" : undefined,
+            opts.all ? "--all" : undefined,
+            opts.dryRun ? "--dry-run" : undefined,
+            opts.exitOnDiff ? "--exit-on-diff" : undefined,
+            opts.from && opts.from.length > 0 ? "--from" : undefined,
+            opts.force ? "--force" : undefined,
+            opts.apiHash === true ? "--api-hash" : undefined,
+            opts.apiDiff !== undefined ? "--api-diff" : undefined,
+            opts.health === true ? "--health" : undefined,
+            opts.sign !== undefined ? "--sign" : undefined,
+            opts.keyId !== undefined ? "--key-id" : undefined,
+            opts.key !== undefined ? "--key" : undefined,
+            opts.trusted === true ? "--trusted" : undefined,
+            opts.failOnBreaking === true ? "--fail-on-breaking" : undefined,
+          ].filter((flag): flag is string => flag !== undefined);
+          if (coverageConflicts.length > 0) {
+            coverageUsageError(
+              `Usage error: --coverage cannot be combined with ${coverageConflicts.join(" / ")}`,
+            );
+            return;
+          }
+          if (opts.minCoverage !== undefined) {
+            const raw = opts.minCoverage.trim();
+            const parsed = Number(raw);
+            if (raw === "" || !Number.isFinite(parsed) || parsed < 0 || parsed > 100) {
+              coverageUsageError(
+                "Usage error: --min-coverage expects a number between 0 and 100",
+                "use e.g. --min-coverage 80",
+              );
+              return;
+            }
+            minCoverage = parsed;
+          }
+          if (paths.length === 0) {
+            coverageUsageError(
+              "Usage error: `nudo contract --coverage` needs at least one path",
+              "pass a file or directory to measure contract coverage",
+            );
+            return;
+          }
+        }
         // ---- 族 20 · Bug 659：模式分派顺序 = 「**先校验、后分派**」----
         // 改前 `--from-dts` 在**所有用法校验之前**短路 ⇒ `--emit` / `--draft` /
         // `--json` 被静默吞掉（`--from-dts --emit --draft` 不报互斥、exit 0；
@@ -693,15 +787,32 @@ export function registerContractCommand(program: Command): void {
         // Bug 79：跨位置参数收敛 ⇒ 同一模块只打印/分析一遍。
         const { targets, errors: targetErrors } = collectTargets(paths);
         const allPathErrors = [...targetErrors, ...fromErrors];
-        if (!jsonMode) reportPathErrors(allPathErrors);
+        const roots = targets.filter((t) => isNudoTargetPathWithToolchain(t));
         // `nudo.cache.sign` 预检（B3 信任面）：签名开但 NUDO_CACHE_KEY 缺席 ⇒
         // 拒绝运行（打印面同样会开 iface 磁盘缓存；安全旋钮不静默降级）
         const signErr = diskCacheSignConfigError(targets);
+        if (opts.coverage === true) {
+          if (signErr) {
+            coverageUsageError(signErr);
+            return;
+          }
+          await runContractCoverage(roots, {
+            ...(minCoverage !== undefined ? { minCoverage } : {}),
+            json: jsonMode,
+            targetErrors,
+            ...(roots.length === 0 && targets.length > 0 && targetErrors.length === 0
+              ? {
+                  noTargetsMessage: `Usage error: no nudo analysis targets in the given paths: ${paths.join(", ")}`,
+                }
+              : {}),
+          });
+          return;
+        }
+        if (!jsonMode) reportPathErrors(allPathErrors);
         if (signErr) {
           usageError(signErr);
           return;
         }
-        const roots = targets.filter((t) => isNudoTargetPathWithToolchain(t));
         if (roots.length === 0) {
           if (jsonMode) {
             // --json：路径错误也必须有 body（绝不空 stdout + exit 1）

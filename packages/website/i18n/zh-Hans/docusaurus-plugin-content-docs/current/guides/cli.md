@@ -163,6 +163,7 @@ assertions
 ```bash
 nudo contract <path> [--emit] [--draft] [--write] [--fn name] [--all]
               [--dry-run] [--exit-on-diff] [--from paths…] [--from-dts]
+              [--coverage] [--min-coverage percent]
 ```
 
 ```bash
@@ -178,6 +179,7 @@ nudo contract --emit src/lib.js --all --dry-run --exit-on-diff  # CI 漂移门�
 - `--emit --exit-on-diff`：将写盘且有 diff 时退出 `1`。
 - 使用处证据：`--from <paths…>`。
 - `--from-dts <paths…>`：把 TypeScript `.d.ts` / 带注解 TS 源 / 包类型逆向为可审阅的 `@nudo:draft`（源文件旁 `*.nudo.draft.ts`；`[--write] [--dry-run] [--force] [--json]`）—— 复制进运行时侧车（TS 模块旁 `*.nudo.ts`、JS 模块旁 `*.nudo.js`）前**不**执法（见[从 TypeScript 迁移](./migrating-from-typescript.md)）。
+- `--coverage <paths…> [--min-coverage <percent>] [--json]` 报告导出可调用契约覆盖率（`handwritten`/`generated` vs `implicit`），并可选对聚合覆盖率设门禁；见[契约覆盖率](./contract.md)。
 
 ---
 

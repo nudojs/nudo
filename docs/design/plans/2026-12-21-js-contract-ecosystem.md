@@ -1,6 +1,6 @@
 # JS Contract 生态替代 TypeScript 路线图（2026-12-21）
 
-> 状态：现行路线图；P0 规范与决策已落地（2026-12-21：ADR 0002 + package-contract-protocol.md）；P1.2.0–P1.2.4 契约表达力已落地；P2.0 包级 `.nudo.js` 首批实现（manifest 解析/校验、受限 AST 运行时、模块图/check 消费、缓存指纹）、P2.1 消费者 trust allowlist（`nudo.packageContractTrust` 显式 opt-in 可信 JS 回退）、P2.2 包契约→`.d.ts` 单向投影、P2.3 包治理（API hash/diff/健康检查）、P2.4 导出级 `.deprecated(reason?)` 标记传播、P2.5 `nudo check` 调用点弃用告警、P2.6 Ed25519 包契约签名/key pin、P2.7 escape marker `deprecated` 字段、P2.8 CommonJS 静态导出/可信具名 re-export 改写、P2.9 可信 JS worker 执行隔离、P2.10 Node 权限模型沙箱、P2.11 LSP buffer-aware loader 能力透传与 P2.12 Linux bubblewrap OS 沙箱与 P2.13 `klass`/`ctorSig` 类值契约 + 对象/类袋 `.d.ts` 投影已落地；P1 其余与 P2 其余（非 Linux/无 bwrap 原生沙箱与自定义 seccomp）、P3–P4 待实施。
+> 状态：现行路线图；P0 规范与决策已落地（2026-12-21：ADR 0002 + package-contract-protocol.md）；P1.2.0–P1.2.4 契约表达力已落地；P2.0 包级 `.nudo.js` 首批实现（manifest 解析/校验、受限 AST 运行时、模块图/check 消费、缓存指纹）、P2.1 消费者 trust allowlist（`nudo.packageContractTrust` 显式 opt-in 可信 JS 回退）、P2.2 包契约→`.d.ts` 单向投影、P2.3 包治理（API hash/diff/健康检查）、P2.4 导出级 `.deprecated(reason?)` 标记传播、P2.5 `nudo check` 调用点弃用告警、P2.6 Ed25519 包契约签名/key pin、P2.7 escape marker `deprecated` 字段、P2.8 CommonJS 静态导出/可信具名 re-export 改写、P2.9 可信 JS worker 执行隔离、P2.10 Node 权限模型沙箱、P2.11 LSP buffer-aware loader 能力透传与 P2.12 Linux bubblewrap OS 沙箱与 P2.13 `klass`/`ctorSig` 类值契约 + 对象/类袋 `.d.ts` 投影、P3.1 契约覆盖率报告/门禁（`nudo contract --coverage`）已落地；P1 其余与 P2 其余（非 Linux/无 bwrap 原生沙箱与自定义 seccomp）、P3 其余与 P4 待实施。
 > 定位修正：Nudo 的目标语言是 **JavaScript**，目标不是替换 `tsc` 在 TS 项目里的位置，而是以 **JS + 一等 contract** 替代整个 TypeScript 生态（契约/类型表达、包声明与消费、IDE、CI、迁移与周边工具）。
 > 相关真源与基线：[kernel-merge.md](../kernel-merge.md)、[cli-semantics.md](../cli-semantics.md)、[refine-derivation.md](../refine-derivation.md)、[limitations.md](../limitations.md)、[projection-support-matrix.md](../projection-support-matrix.md)、[ecosystem-rebuild-roadmap.md](../ecosystem-rebuild-roadmap.md)、[hof-relations.md](../hof-relations.md)、[ADR 0002](../adr-0002-contract-first-package-ecosystem.md)、[package-contract-protocol.md](../package-contract-protocol.md)、[2026-12-20 真实仓库采用闭环](./2026-12-20-real-repo-adoption-closure.md)。
 
@@ -159,6 +159,11 @@
 - 选取真实 TS 仓库（如 `ms` / `yargs` 或等价 fixture）完成“JS + contract”迁移：`check` / `test` / `contract` / `export` 通过，TS 注解不再参与分析；
 - IDE 能解析依赖包契约、提供工作区诊断和契约补全/修复；
 - 迁移/编写文档与官网指南同步。
+
+**当前进度（2026-12-22）**
+
+- P3.1（首片）已落地：`nudo contract --coverage <paths...> [--min-coverage <percent>] [--json]` 报告导出可调用契约覆盖率（`handwritten`/`generated` 计为已覆盖，`implicit` 未覆盖；本地条目排除），支持聚合阈值门禁、单对象 JSON 报告、路径/用法错误 `pathErrors[]` 与侧车装载诊断 fail-closed；服务 API `contractCoverage` 复用 `contractSurface`。覆盖率只是编写信号，不是质量证明；无导出可调用条目显式报告 `total: 0` / `100%`。
+- 仍待实施：官方契约模板/风格、contract lint/format、侧车 import/复用工作流；`nudo-migrate` 的 contract 草稿/发布集成；LSP workspace diagnostics/项目图与契约 hover/completion/CodeLens/rename/code actions 补齐；Agent/CI 契约修复 actions。
 
 ### P4：规模、默认门禁与生态收口
 

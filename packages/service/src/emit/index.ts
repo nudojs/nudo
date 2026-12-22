@@ -16,6 +16,13 @@ export {
 } from "./contract-surface.ts";
 
 export {
+  contractCoverage,
+  type ContractCoverageEntry,
+  type ContractCoverageReport,
+  type ContractCoverageSource,
+} from "./contract-coverage.ts";
+
+export {
   emitContract,
   formatEmitSummary,
   type EmitContractOpts,

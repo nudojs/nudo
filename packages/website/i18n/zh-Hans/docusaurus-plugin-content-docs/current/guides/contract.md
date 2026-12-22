@@ -12,6 +12,7 @@ npx nudojs contract <paths…> [--from paths…]
 npx nudojs contract --draft <paths…> [--write] [--fn name] [--json]
 npx nudojs contract --emit <paths…> [--fn name] [--all] [--dry-run] [--exit-on-diff]
 npx nudojs contract --from-dts <paths…> [--write] [--dry-run] [--force] [--json]
+npx nudojs contract --coverage <paths…> [--min-coverage <percent>] [--json]
 ```
 
 **产品规则：** 手写契约即义务。草稿与 `@generated` 段是可审阅的快照 —— 它们绝不会静默变成 check 错误。
@@ -369,6 +370,14 @@ export const findUser = fn({ id: number() }, any());
 
 **`--from-dts` 不执法。** 草稿只打印（或经 `--write` 落为源文件旁的 `pricing.nudo.draft.ts` —— `next   review, then copy accepted exports into pricing.nudo.ts to accept (not enforced until then)`；遗留 JS 模块对应 `*.nudo.js`），永不 ambient 加载。`--json` 以单个 JSON 数组元素给出同一草稿及路径、接受目标/侧车、projectable/skipped 计数与写盘/dry-run/force 状态（用法/路径错误进 `pathErrors[]`）；`--write --dry-run` 只预览 diff 不写盘，`--force` 覆盖内容不同的机器原稿但绝不覆盖人工改过的草稿。审阅后把接受的导出拷进运行时侧车（TS 模块旁 `*.nudo.ts`、JS 模块旁 `*.nudo.js`），它们才成为 L1 —— 那也是加强 `.d.ts` 永远表达不了的东西的时刻：`qty: number` 对正负只字未提，`number().int().gt(0)` 才有（Pred 进入 Abs 参与代数 —— `x>0 ⇒ x+1>1`）。
 
+## 契约覆盖率（--coverage）
+
+`nudo contract --coverage <paths…> [--min-coverage <percent>] [--json]` 报告 `nudo contract` 暴露的导出可调用面（函数及类/对象方法）中，有多少具备显式契约层（`handwritten` 或 `generated`），多少仍是 `implicit`。本地辅助函数不计入。它复用同一契约面与侧车加载：坏侧车仍报 `nudo:contract-load` 并退出 `1`。
+
+覆盖率是编写信号，不是质量证明：弱手写契约仍算已覆盖，`implicit` 条目只是观察而非义务。没有导出可调用条目的文件报告 `total: 0` 与 `100%`，让空表面显式可见。
+
+`--min-coverage <percent>`（0–100）对聚合覆盖率设门禁：低于阈值退出 `1`。`--json` 输出单个对象 `{ ok, minCoverage?, total, covered, handwritten, generated, implicit, coverage, files[], pathErrors?, targetErrors?, diagnostics? }`；每个文件条目含 `entries[]` 与 `uncovered[]`。`--coverage` 与 `--emit`、`--draft`、`--from-dts`、治理模式、`--from` 及其它模式旗标互斥；`--min-coverage` 需要搭配 `--coverage`。
+
 ## 旗标
 
 | 旗标 | 配合 | 效果 |
@@ -379,12 +388,14 @@ export const findUser = fn({ id: number() }, any());
 | `--fn <name>` / `--all` | `--draft` / `--emit` | 限定导出名 / 目标为全部导出 |
 | `--from <paths…>` | 打印 / `--draft` / `--emit` | 供域证据的使用处文件 |
 | `--from-dts` | — | 逆向 `.d.ts` / 带注解 TS / 包类型为 `.nudo.draft.ts` 可审阅草稿（**不执法**） |
+| `--coverage` | — | 报告导出可调用契约覆盖率（`handwritten`/`generated` vs `implicit`） |
+| `--min-coverage <percent>` | `--coverage` | 聚合覆盖率低于 `<percent>`（0–100）时退出 `1` |
 | `--force` | `--from-dts --write` | 覆盖内容不同的既有机器原稿（人工改过的草稿永不覆盖） |
 | `--dry-run` | `--emit` / `--draft --write` / `--from-dts --write` | 打印 unified diff 而不写盘 |
 | `--exit-on-diff` | `--emit --dry-run` | 侧车将变化时退出码 `1` |
-| `--json` | 打印 / `--draft` / `--emit` / `--from-dts` | 供 agent 审阅的 **JSON 数组**。顶层**恒为数组**（每个输入一个元素）；`--draft` 下每个元素是 `{ file, draftPath, draftSource, diff, entries[] }`，`--emit` 下是 `{ file, sidecar, changed, written, skipped[], issues[], diff? }`，`--from-dts` 下是 `{ file, files[], inputs[], label, draftPath, draftSource, diff, stats, exports[], acceptTargets[], requested, dryRun, changed, draftable, written, wouldWrite?, refused?, errors? }`，打印形态是 `{ file, entries[] }`。失败的目标贡献 `{ file, errors: [{ code, message }] }`，用法 / 路径错误贡献 `{ pathErrors: [{ path, code, message, suggestion }] }`。 |
+| `--json` | 打印 / `--draft` / `--emit` / `--from-dts` / `--coverage` | 打印 / `--draft` / `--emit` / `--from-dts` 为供 agent 审阅的 **JSON 数组**（顶层**恒为数组**，每个输入一个元素）；`--draft` 下每个元素是 `{ file, draftPath, draftSource, diff, entries[] }`，`--emit` 下是 `{ file, sidecar, changed, written, skipped[], issues[], diff? }`，`--from-dts` 下是 `{ file, files[], inputs[], label, draftPath, draftSource, diff, stats, exports[], acceptTargets[], requested, dryRun, changed, draftable, written, wouldWrite?, refused?, errors? }`，打印形态是 `{ file, entries[] }`。`--coverage` 输出单个 `{ ok, minCoverage?, total, covered, handwritten, generated, implicit, coverage, files[], pathErrors?, targetErrors?, diagnostics? }` 对象。失败的目标贡献 `{ file, errors: [{ code, message }] }`，用法 / 路径错误贡献 `{ pathErrors: [{ path, code, message, suggestion }] }`。 |
 
-打印 / `--draft` / `--from-dts` 仅在用法 / IO 错误时失败（含 `--from-dts --write` 守卫拒绝：既有不同草稿未带 `--force`、人工改过草稿或无可写导出）；`--emit` 另在 `--exit-on-diff` 且有 diff 时失败 —— emit 期间看到的分析诊断只打印，绝不挡 exit。完整表：[CLI Reference](../api/cli-reference.md#nudo-contract)。
+打印 / `--draft` / `--from-dts` 仅在用法 / IO 错误时失败（含 `--from-dts --write` 守卫拒绝：既有不同草稿未带 `--force`、人工改过草稿或无可写导出）；`--emit` 另在 `--exit-on-diff` 且有 diff 时失败 —— emit 期间看到的分析诊断只打印，绝不挡 exit。`--coverage` 另在侧车装载错误或（配合 `--min-coverage` 时）聚合覆盖率低于阈值时失败。完整表：[CLI Reference](../api/cli-reference.md#nudo-contract)。
 
 ## 用 check 门禁
 

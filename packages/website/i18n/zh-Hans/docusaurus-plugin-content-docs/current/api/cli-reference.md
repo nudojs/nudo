@@ -22,7 +22,7 @@ nudo check ./src/utils.js
 |------|------|
 | [`nudo check`](#nudo-check) | 门禁契约 + 入口 throws；成功与失败都打印 signatures（CI 门禁） |
 | [`nudo test`](#nudo-test) | 报告全部推断用例；断言已声明的 `@nudo:case` 期望 |
-| [`nudo contract`](#nudo-contract) | 打印 / draft / emit 有效契约 —— `[handwritten]` / `[generated]` / `[implicit]` 分层 |
+| [`nudo contract`](#nudo-contract) | 打印 / draft / emit 有效契约 —— `[handwritten]` / `[generated]` / `[implicit]` 分层；报告覆盖率（`--coverage`） |
 | [`nudo export`](#nudo-export) | 把 Abs 投影为 `dts` 声明与运行时校验器（`guard` / `schema` / `standard`） |
 | [`nudo health`](#nudo-health) | 健康检查：分析错误、调用点固化漂移 |
 | [`nudo init`](#nudo-init) | setup：向 `package.json` 写入 adoption 基线 nudo 配置（幂等）；显式 opt-in 维护 `nudo.env` / 项目侧 React 宿主模型 |
@@ -248,6 +248,7 @@ nudo contract <paths...> [--from <paths...>]
 nudo contract --emit <paths...> [--fn <name>] [--all] [--dry-run] [--exit-on-diff] [--from <paths...>]
 nudo contract --draft <paths...> [--write] [--json] [--fn <name>] [--dry-run] [--from <paths...>]
 nudo contract --from-dts <paths...> [--write] [--dry-run] [--force] [--json]
+nudo contract --coverage <paths...> [--min-coverage <percent>] [--json]
 nudo contract --api-hash <*.nudo.js...> [--trusted] [--json]
 nudo contract <next.nudo.js> --api-diff <base.nudo.js> [--fail-on-breaking] [--trusted] [--json]
 nudo contract --health [pkgDir] [--trusted] [--json]
@@ -269,6 +270,8 @@ nudo contract --sign <file> --key-id <id> --key <private.pem> [--json]
 | `--emit` | 把推断域固化为侧车 `@generated` 段 |
 | `--draft` | 从已有逻辑生成可审阅契约草稿（代码优先 / 迁移） |
 | `--from-dts` | 把 TypeScript `.d.ts` / `.d.mts` / `.d.cts` 声明、带注解的 `.ts` / `.mts` / `.cts` 源、目录或 npm 包类型（位置参数 `<paths...>`）逆向为可审阅的 `@nudo:draft`（`*.nudo.draft.ts`，写在声明/TS 源旁边；JS 运行时输入解析其 `.d.ts` / `.d.mts` / `.d.cts` 兄弟）。**不执法** —— 审阅并把接受的导出复制进运行时模块的侧车（TS 模块旁 `*.nudo.ts`、JS 模块旁 `*.nudo.js`）后才生效 —— 见[从 TypeScript 迁移](../guides/migrating-from-typescript.md) |
+| `--coverage` | 报告导出可调用契约覆盖率（`nudo contract` 暴露的函数及类/对象方法）：`handwritten`/`generated` 计为已覆盖，`implicit` 为未覆盖；本地辅助函数不计入。没有导出可调用条目的文件报告 `total: 0` 与 `100%`。侧车装载诊断仍以 exit `1` 失败；与其它 contract 模式及 `--from`/`--trusted` 互斥。 |
+| `--min-coverage <percent>` | 搭配 `--coverage`：聚合覆盖率低于 `<percent>`（0–100）时 exit `1`。 |
 | `--write` | 搭配 `--draft` / `--from-dts`：写入草稿（`--draft` 的 JS 源写 `*.nudo.draft.js`，TS 源与 `--from-dts` 写 `*.nudo.draft.ts`）。搭配 `--from-dts` 时，草稿写在**源声明/TS 文件旁边**（不是当前目录），且**内容不同的既有草稿绝不被静默覆盖** —— 命令报错并退出 `1`。 |
 | `--force` | 搭配 `--from-dts --write`：覆盖内容不同的既有**机器原稿**（与 `NUDO_DRAFT_FORCE=1` 同一逃生口）。**人工改过的草稿永不覆盖** —— 请手工合并或删掉后重新生成（exit `1`）。 |
 | `--fn <name>` | 限定单个函数（**可重复**；有手写根时可命名下游派生目标） |
@@ -284,7 +287,7 @@ nudo contract --sign <file> --key-id <id> --key <private.pem> [--json]
 | `--key <path>` | 搭配 `--sign`：Ed25519 PKCS8 私钥 PEM 路径。不会打印；公钥放进消费者 trust 配置。 |
 | `--trusted` | 搭配 `--api-hash` / `--api-diff` / `--health`：受限运行时失败后允许可信侧车 JS 回退（本地显式/已审阅包检查；非沙箱）。 |
 | `--fail-on-breaking` | 搭配 `--api-diff`：报告破坏性变更时 exit `1`。 |
-| `--json` | **打印 / `--draft` / `--emit` / `--from-dts` / 治理模式** 的机器面：打印/draft/emit/from-dts/`--api-hash` 顶层恒为 JSON **数组**（每个输入一个元素）；`--sign` 输出单个 `{ file, package, version, subpath, keyId, signature, payloadHash }` 对象（或 `{ errors[] }`）。`--draft` 元素是 `{ file, draftPath, draftSource, diff, entries[] }`，`--emit` 元素是 `{ file, sidecar, changed, written, skipped[], issues[], diff? }`，打印元素是 `{ file, entries[] }`（AI4），`--from-dts` 元素是 `{ file, files[], inputs[], label, draftPath, draftSource, diff, stats, exports[], acceptTargets[], requested, dryRun, changed, draftable, written, wouldWrite?, refused?, errors? }`；路径/用法错误进 `pathErrors[]`。`--api-hash` 输出 `{ file, algorithm, hash, entries[] }` 数组；`--api-diff` 输出 `{ baseFile, nextFile, algorithm, baseHash, nextHash, compatible, added, removed, changed, changes[] }`；`--health` 输出健康报告对象。 |
+| `--json` | **打印 / `--draft` / `--emit` / `--from-dts` / `--coverage` / 治理模式** 的机器面：打印/draft/emit/from-dts/`--api-hash` 顶层恒为 JSON **数组**（每个输入一个元素）；`--coverage` 输出单个覆盖率报告对象；`--sign` 输出单个 `{ file, package, version, subpath, keyId, signature, payloadHash }` 对象（或 `{ errors[] }`）。`--draft` 元素是 `{ file, draftPath, draftSource, diff, entries[] }`，`--emit` 元素是 `{ file, sidecar, changed, written, skipped[], issues[], diff? }`，打印元素是 `{ file, entries[] }`（AI4），`--from-dts` 元素是 `{ file, files[], inputs[], label, draftPath, draftSource, diff, stats, exports[], acceptTargets[], requested, dryRun, changed, draftable, written, wouldWrite?, refused?, errors? }`；路径/用法错误进 `pathErrors[]`。`--api-hash` 输出 `{ file, algorithm, hash, entries[] }` 数组；`--api-diff` 输出 `{ baseFile, nextFile, algorithm, baseHash, nextHash, compatible, added, removed, changed, changes[] }`；`--health` 输出健康报告对象。 |
 
 **示例：**
 
@@ -292,6 +295,7 @@ nudo contract --sign <file> --key-id <id> --key <private.pem> [--json]
 nudo contract calc.js
 nudo contract --draft double.js --write
 nudo contract --from-dts ./my-pkg/src/index.ts
+nudo contract --coverage src/ --min-coverage 80 --json
 nudo contract --emit lib.js --fn add2
 nudo contract --api-hash dist/index.nudo.js
 nudo contract dist/index.nudo.js --api-diff old/index.nudo.js --fail-on-breaking
@@ -312,7 +316,7 @@ nudo contract --sign dist/index.nudo.js --key-id acme-2026 --key release.pem --j
 | 码 | 含义 |
 |----|------|
 | `0` | 成功 |
-| `1` | 用法 / IO 错误；或 `--exit-on-diff` 且将写盘有 diff |
+| `1` | 用法 / IO 错误；或 `--exit-on-diff` 且将写盘有 diff；或 `--coverage` 侧车装载错误 / 低于 `--min-coverage` |
 
 ---
 

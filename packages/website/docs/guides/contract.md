@@ -12,6 +12,7 @@ npx nudojs contract <paths…> [--from paths…]
 npx nudojs contract --draft <paths…> [--write] [--fn name] [--json]
 npx nudojs contract --emit <paths…> [--fn name] [--all] [--dry-run] [--exit-on-diff]
 npx nudojs contract --from-dts <paths…> [--write] [--dry-run] [--force] [--json]
+npx nudojs contract --coverage <paths…> [--min-coverage <percent>] [--json]
 ```
 
 **Product rule:** handwritten contracts are obligations. Drafts and `@generated` segments are reviewable snapshots — they never silently become check errors.
@@ -372,6 +373,14 @@ Read the projection honestly: primitives, literal unions, arrays, and object lit
 
 **`--from-dts` does not enforce anything.** The draft prints (or with `--write`, lands as `pricing.nudo.draft.ts` next to the source — `next   review, then copy accepted exports into pricing.nudo.ts to accept (not enforced until then)`; a legacy JS module pairs with `*.nudo.js`) and is never ambient-loaded. `--json` emits the same draft plus path, accept target/sidecar, projectable/skipped counts and write/dry-run/force status as one JSON array element (with `pathErrors[]` on usage/path errors); `--write --dry-run` previews the diff without writing, and `--force` overwrites a differing machine-generated draft without touching a hand-edited one. Reviewing and copying accepted exports into the runtime sidecar (`*.nudo.ts` beside TS modules, `*.nudo.js` beside JS modules) is what makes them L1 — and that is also the moment to strengthen what `.d.ts` could never express: `qty: number` says nothing about positivity, `number().int().gt(0)` does (Preds enter Abs and participate in algebra — `x>0 ⇒ x+1>1`).
 
+## Contract coverage (--coverage)
+
+`nudo contract --coverage <paths…> [--min-coverage <percent>] [--json]` reports how many exported callable surface entries (functions plus class/object methods surfaced by `nudo contract`) have an explicit contract tier (`handwritten` or `generated`) versus remain `implicit`. Local helpers are excluded. It reuses the same contract surface and sidecar loading as `nudo contract`; broken sidecars still surface `nudo:contract-load` and exit `1`.
+
+Coverage is an authoring signal, not a quality proof: a weak handwritten contract counts as covered, and `implicit` entries are observations, not obligations. A file with no exported callable entries reports `total: 0` and `100%` so the empty surface is explicit.
+
+`--min-coverage <percent>` (0–100) gates the aggregate: below the threshold exits `1`. `--json` emits one object `{ ok, minCoverage?, total, covered, handwritten, generated, implicit, coverage, files[], pathErrors?, targetErrors?, diagnostics? }`; each file entry includes `entries[]` and `uncovered[]`. `--coverage` is exclusive with `--emit`, `--draft`, `--from-dts`, governance modes, `--from`, and the other mode flags; `--min-coverage` requires `--coverage`.
+
 ## Flags
 
 | Flag | With | Effect |
@@ -382,12 +391,14 @@ Read the projection honestly: primitives, literal unions, arrays, and object lit
 | `--fn <name>` / `--all` | `--draft` / `--emit` | Restrict to export names / target every export |
 | `--from <paths…>` | print / `--draft` / `--emit` | Usage-site files feeding domain evidence |
 | `--from-dts` | — | Reverse `.d.ts` / annotated TS / package types into a `.nudo.draft.ts` reviewable draft (**not enforced**) |
+| `--coverage` | — | Report exported callable contract coverage (`handwritten`/`generated` vs `implicit`) |
+| `--min-coverage <percent>` | `--coverage` | Exit `1` when aggregate coverage is below `<percent>` (0–100) |
 | `--force` | `--from-dts --write` | Overwrite an existing differing machine-generated draft (hand-edited drafts stay untouched) |
 | `--dry-run` | `--emit` / `--draft --write` / `--from-dts --write` | Print a unified diff instead of writing |
 | `--exit-on-diff` | `--emit --dry-run` | Exit `1` when the sidecar would change |
-| `--json` | print / `--draft` / `--emit` / `--from-dts` | A **JSON array** for agent review. The top level is **always an array** (one element per input); for `--draft` each element is `{ file, draftPath, draftSource, diff, entries[] }`, for `--emit` it is `{ file, sidecar, changed, written, skipped[], issues[], diff? }`, for `--from-dts` it is `{ file, files[], inputs[], label, draftPath, draftSource, diff, stats, exports[], acceptTargets[], requested, dryRun, changed, draftable, written, wouldWrite?, refused?, errors? }`, and for the print form `{ file, entries[] }`. A failed target contributes `{ file, errors: [{ code, message }] }` and a usage/path error contributes `{ pathErrors: [{ path, code, message, suggestion }] }`. |
+| `--json` | print / `--draft` / `--emit` / `--from-dts` / `--coverage` | A **JSON array** for agent review on print / `--draft` / `--emit` / `--from-dts` (top level is **always an array**, one element per input); for `--draft` each element is `{ file, draftPath, draftSource, diff, entries[] }`, for `--emit` it is `{ file, sidecar, changed, written, skipped[], issues[], diff? }`, for `--from-dts` it is `{ file, files[], inputs[], label, draftPath, draftSource, diff, stats, exports[], acceptTargets[], requested, dryRun, changed, draftable, written, wouldWrite?, refused?, errors? }`, and for the print form `{ file, entries[] }`. `--coverage` emits one object `{ ok, minCoverage?, total, covered, handwritten, generated, implicit, coverage, files[], pathErrors?, targetErrors?, diagnostics? }`. A failed target contributes `{ file, errors: [{ code, message }] }` and a usage/path error contributes `{ pathErrors: [{ path, code, message, suggestion }] }`. |
 
-Print / `--draft` / `--from-dts` fail only on usage / IO errors (including `--from-dts --write` guard refusals: differing existing draft without `--force`, hand-edited drafts, or no writable exports); `--emit` additionally fails on `--exit-on-diff` with a diff — analysis diagnostics seen during emit are printed but never gate the exit. Full table: [CLI Reference](../api/cli-reference.md#nudo-contract).
+Print / `--draft` / `--from-dts` fail only on usage / IO errors (including `--from-dts --write` guard refusals: differing existing draft without `--force`, hand-edited drafts, or no writable exports); `--emit` additionally fails on `--exit-on-diff` with a diff — analysis diagnostics seen during emit are printed but never gate the exit. `--coverage` additionally fails on sidecar load errors and, with `--min-coverage`, when aggregate coverage is below the threshold. Full table: [CLI Reference](../api/cli-reference.md#nudo-contract).
 
 ## Gate with check
 
