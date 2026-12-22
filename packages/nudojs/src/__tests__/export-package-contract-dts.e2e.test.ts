@@ -4,7 +4,7 @@
  * trusted local JS fallback, gate default, and fail-closed diagnostics.
  */
 import { describe, it, expect } from "vitest";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runCliTsx, writeSrcTsconfig } from "./helpers/run-cli.ts";
@@ -45,6 +45,40 @@ describe("export --format dts from package contract", () => {
       expect(r.stdout).toContain("declare function _default(flag: boolean): string;");
       expect(r.stdout).toContain("export { _default as default };");
       expect(r.stderr).toBe("");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60000);
+
+  it("persists the package contract graph under nudo.cache and reuses it on the next run", () => {
+    const dir = fixtureDir({
+      "api.nudo.js": 'import { fn, number } from "@nudojs/core";\nexport const one = fn({ x: number() }, number());\n',
+    });
+    writeFileSync(
+      join(dir, "package.json"),
+      JSON.stringify({
+        name: "contract-fixture",
+        version: "1.0.0",
+        type: "module",
+        private: true,
+        nudo: { cache: true },
+      }),
+      "utf-8",
+    );
+    try {
+      const first = runCliTsx(
+        ["export", "api.nudo.js", "--format", "dts", "--dts-gate", "off"],
+        { cwd: dir },
+      );
+      expect(first.status, first.stderr).toBe(0);
+      expect(first.stdout).toContain("export declare function one(x: number): number;");
+      expect(existsSync(join(dir, ".nudo/cache/package-contract"))).toBe(true);
+      const second = runCliTsx(
+        ["export", "api.nudo.js", "--format", "dts", "--dts-gate", "off"],
+        { cwd: dir },
+      );
+      expect(second.status, second.stderr).toBe(0);
+      expect(second.stdout).toBe(first.stdout);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

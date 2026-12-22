@@ -65,6 +65,12 @@ import {
   rewriteTrustedPackageContractSource,
 } from "./package-contract-rewrite.ts";
 import {
+  DiskCache,
+  openDiskCache,
+  relativizePath,
+} from "./disk-cache.ts";
+import { findProjectConfig } from "./evaluator/config.ts";
+import {
   decodePackageContractGraph,
   encodePackageContractGraph,
   type PackageContractGraph,
@@ -214,7 +220,7 @@ const CHAIN_METHODS = new Set(CONSTRAINT_CHAIN_METHOD_NAMES);
 // 解释器实现
 // ---------------------------------------------------------------------------
 
-type FileGlass = { path: string; mtimeMs: number; size: number };
+type FileGlass = { path: string; mtimeMs: number; size: number; sha256?: string };
 
 class PackageContractInterpreter {
   private readonly modules = new Map<string, Record<string, unknown>>();
@@ -229,9 +235,9 @@ class PackageContractInterpreter {
   }
 
   getFiles(): FileGlass[] {
-    return this.files.map(({ path }) => {
+    return this.files.map(({ path, source }) => {
       const st = statSync(path);
-      return { path, mtimeMs: st.mtimeMs, size: st.size };
+      return { path, mtimeMs: st.mtimeMs, size: st.size, sha256: hashText(source) };
     });
   }
 
@@ -1404,7 +1410,7 @@ function executeTrustedContractRuntime(
     const fileStats: FileGlass[] = [];
     for (const p of [...files.keys()].sort()) {
       const st = statSync(p);
-      fileStats.push({ path: p, mtimeMs: st.mtimeMs, size: st.size });
+      fileStats.push({ path: p, mtimeMs: st.mtimeMs, size: st.size, sha256: hashText(files.get(p)!) });
     }
     const h = createHash("sha256");
     h.update("trusted-package-contract-v1\0");
@@ -1427,7 +1433,7 @@ function executeTrustedContractRuntime(
     try {
       for (const p of [...files.keys()].sort()) {
         const st = statSync(p);
-        fileStats.push({ path: p, mtimeMs: st.mtimeMs, size: st.size });
+        fileStats.push({ path: p, mtimeMs: st.mtimeMs, size: st.size, sha256: hashText(files.get(p)!) });
       }
     } catch {
       fileStats = [];
@@ -1504,7 +1510,12 @@ function parseWorkerFileList(raw: unknown): FileGlass[] | undefined {
     ) {
       return undefined;
     }
-    out.push({ path: rec.path, mtimeMs: rec.mtimeMs, size: rec.size });
+    out.push({
+      path: rec.path,
+      mtimeMs: rec.mtimeMs,
+      size: rec.size,
+      ...(typeof rec.sha256 === "string" ? { sha256: rec.sha256 } : {}),
+    });
   }
   return out;
 }
@@ -2058,10 +2069,186 @@ function executeTrustedContractRuntimeIsolated(
   return decodeWorkerResponse(received.message, contractPath);
 }
 
+/**
+ * Persistent package-contract graph cache (P4.2).
+ *
+ * Only successful loads are written. The value is the same data-only graph
+ * codec used for worker transfer; the disk key binds entry/pkgRoot identity,
+ * trusted mode, execution budgets and the entry source hash, and every closure
+ * file is re-hashed from disk before a hit is accepted. Disabled unless the
+ * consumer project opts into `nudo.cache`; corrupted/stale entries fail-open
+ * to the normal runtime. Signed-cache settings are honored by DiskCache.
+ */
+type PackageContractRuntimeCache = { disk: DiskCache; projectDir: string };
+const PACKAGE_CONTRACT_DISK_CACHE_VERSION = 1;
+type PackageContractDiskCacheValue = {
+  v: number;
+  fingerprint: string;
+  files: Array<{ path: string; sha256: string }>;
+  graph: PackageContractGraph;
+};
+
+function packageContractRuntimeCacheFor(
+  startDir: string,
+): PackageContractRuntimeCache | undefined {
+  let proj: ReturnType<typeof findProjectConfig>;
+  try {
+    // Dependency packages commonly carry their own `nudo` key (contracts), so
+    // resolve the cache-owning project from the consumer root outside
+    // node_modules rather than stopping at the dependency manifest.
+    proj = findProjectConfig(outsideNodeModulesDir(startDir));
+  } catch {
+    return undefined;
+  }
+  if (proj === null) return undefined;
+  let disk: DiskCache;
+  try {
+    disk = openDiskCache({
+      config: proj.config,
+      projectDir: proj.projectDir,
+      namespace: "package-contract",
+    });
+  } catch {
+    return undefined;
+  }
+  return disk.enabled ? { disk, projectDir: proj.projectDir } : undefined;
+}
+
+function packageContractDiskKey(
+  contractPath: string,
+  pkgRoot: string,
+  trusted: boolean,
+  entrySourceHash: string,
+  cache: PackageContractRuntimeCache,
+): string {
+  const caps = `${maxModules()}/${maxSourceChars()}/${maxSteps()}/${maxCallDepth()}`;
+  return hashText(
+    [
+      "nudo-pkg-contract-disk-cache-v1",
+      relativizePath(resolve(contractPath), cache.projectDir),
+      relativizePath(resolve(pkgRoot), cache.projectDir),
+      trusted ? "trusted" : "restricted",
+      entrySourceHash,
+      caps,
+    ].join("\0"),
+  );
+}
+
+function rememberContractCache(key: string, entry: CacheEntry): void {
+  contractCache.set(key, entry);
+  if (contractCache.size > MAX_CONTRACT_CACHE) {
+    const oldest = contractCache.keys().next().value;
+    if (oldest !== undefined) contractCache.delete(oldest);
+  }
+}
+
+function readCachedPackageContract(
+  contractPath: string,
+  pkgRoot: string,
+  cache: PackageContractRuntimeCache,
+  key: string,
+  entrySourceHash: string,
+): Extract<LoadedContract, { ok: true }> | undefined {
+  let entry: PackageContractDiskCacheValue | undefined;
+  try {
+    entry = cache.disk.get<PackageContractDiskCacheValue>(key);
+  } catch {
+    return undefined;
+  }
+  if (
+    entry === undefined ||
+    entry.v !== PACKAGE_CONTRACT_DISK_CACHE_VERSION ||
+    typeof entry.fingerprint !== "string" ||
+    !Array.isArray(entry.files) ||
+    entry.files.length === 0 ||
+    entry.files.length > maxModules()
+  ) {
+    return undefined;
+  }
+  const root = resolve(pkgRoot);
+  const entryAbs = resolve(contractPath);
+  const files: FileGlass[] = [];
+  let hasEntry = false;
+  for (const f of entry.files) {
+    if (
+      f === null ||
+      typeof f !== "object" ||
+      typeof f.path !== "string" ||
+      typeof f.sha256 !== "string"
+    ) {
+      return undefined;
+    }
+    const abs = resolve(f.path);
+    if (!isInsideRoot(root, abs)) return undefined;
+    let source: string;
+    let st: ReturnType<typeof statSync>;
+    try {
+      source = readFileSync(abs, "utf-8");
+      st = statSync(abs);
+    } catch {
+      return undefined;
+    }
+    if (hashText(source) !== f.sha256) return undefined;
+    if (abs === entryAbs && f.sha256 === entrySourceHash) hasEntry = true;
+    files.push({ path: abs, mtimeMs: st.mtimeMs, size: st.size, sha256: f.sha256 });
+  }
+  if (!hasEntry) return undefined;
+  let exports: Record<string, unknown>;
+  try {
+    exports = decodePackageContractGraph(entry.graph);
+    validateContractExports(exports);
+  } catch {
+    return undefined;
+  }
+  return {
+    ok: true,
+    path: contractPath,
+    exports,
+    fingerprint: entry.fingerprint,
+    files,
+  };
+}
+
+function writeCachedPackageContract(
+  contractPath: string,
+  pkgRoot: string,
+  trusted: boolean,
+  cache: PackageContractRuntimeCache,
+  key: string,
+  entrySourceHash: string,
+  result: Extract<LoadedContract, { ok: true }>,
+): void {
+  try {
+    const files: Array<{ path: string; sha256: string }> = [];
+    let hasEntry = false;
+    for (const f of result.files) {
+      const abs = resolve(f.path);
+      let sha = f.sha256;
+      if (sha === undefined) {
+        sha = hashText(readFileSync(abs, "utf-8"));
+      }
+      if (abs === resolve(contractPath) && sha === entrySourceHash) hasEntry = true;
+      files.push({ path: abs, sha256: sha });
+    }
+    if (!hasEntry) return;
+    const graph = encodePackageContractGraph(result.exports);
+    const value: PackageContractDiskCacheValue = {
+      v: PACKAGE_CONTRACT_DISK_CACHE_VERSION,
+      fingerprint: result.fingerprint,
+      files,
+      graph,
+    };
+    cache.disk.set(key, value);
+  } catch {
+    // Cache write is an optimization: unreadable/unsupported closure → skip
+  }
+}
+
 function loadContractRuntime(
   contractPath: string,
   pkgRoot: string,
   trusted = false,
+  cache?: PackageContractRuntimeCache,
 ): LoadedContract {
   const key = `${resolve(pkgRoot)}\0${resolve(contractPath)}\0${trusted ? "trusted" : "restricted"}`;
   const hit = contractCache.get(key);
@@ -2071,6 +2258,29 @@ function loadContractRuntime(
       : { ok: false, path: contractPath, message: hit.message, fingerprint: hit.fingerprint };
   }
   if (hit) contractCache.delete(key);
+
+  let diskKey: string | undefined;
+  let entrySourceHash: string | undefined;
+  if (cache !== undefined) {
+    try {
+      entrySourceHash = hashText(readFileSync(resolve(contractPath), "utf-8"));
+      diskKey = packageContractDiskKey(contractPath, pkgRoot, trusted, entrySourceHash, cache);
+    } catch {
+      /* unreadable entry: let the runtime report it */
+    }
+    if (diskKey !== undefined && entrySourceHash !== undefined) {
+      const cached = readCachedPackageContract(contractPath, pkgRoot, cache, diskKey, entrySourceHash);
+      if (cached !== undefined) {
+        rememberContractCache(key, {
+          ok: true,
+          exports: cached.exports,
+          fingerprint: cached.fingerprint,
+          files: cached.files,
+        });
+        return cached;
+      }
+    }
+  }
 
   let result: LoadedContract;
   if (trusted) {
@@ -2096,23 +2306,30 @@ function loadContractRuntime(
   }
 
   if (result.ok) {
-    contractCache.set(key, {
+    rememberContractCache(key, {
       ok: true,
       exports: result.exports,
       fingerprint: result.fingerprint,
       files: result.files,
     });
+    if (cache !== undefined && diskKey !== undefined && entrySourceHash !== undefined) {
+      writeCachedPackageContract(
+        contractPath,
+        pkgRoot,
+        trusted,
+        cache,
+        diskKey,
+        entrySourceHash,
+        result,
+      );
+    }
   } else if (result.files && result.files.length > 0) {
-    contractCache.set(key, {
+    rememberContractCache(key, {
       ok: false,
       message: result.message,
       fingerprint: result.fingerprint,
       files: result.files,
     });
-  }
-  if (contractCache.size > MAX_CONTRACT_CACHE) {
-    const oldest = contractCache.keys().next().value;
-    if (oldest !== undefined) contractCache.delete(oldest);
   }
   return result;
 }
@@ -2326,6 +2543,7 @@ function fingerprintForScan(
   scan: ReturnType<typeof scanPackageContractManifest>,
   trusted = false,
   keySet?: PackageContractKeySet,
+  cache?: PackageContractRuntimeCache,
 ): string {
   const h = createHash("sha256");
   h.update(
@@ -2365,7 +2583,7 @@ function fingerprintForScan(
         `${entry.subpath}=${entry.source}:signature:${sig.keyId}:${sig.fingerprint}\0`,
       );
     }
-    const loaded = loadContractRuntime(entry.path, scan.pkgDir, trusted);
+    const loaded = loadContractRuntime(entry.path, scan.pkgDir, trusted, cache);
     if (loaded.ok) {
       h.update(
         `${entry.subpath}=${entry.source}:${loaded.fingerprint}:api:${apiHashForFingerprint(loaded.exports)}\0`,
@@ -2388,10 +2606,11 @@ function verifyContractApiHash(
   loaded: Extract<LoadedContract, { ok: true }>,
   trusted: boolean,
   keySet?: PackageContractKeySet,
+  cache?: PackageContractRuntimeCache,
 ): { ok: true } | { ok: false; code: string; message: string; fingerprint: string } {
   const expected = scan.apiHashes?.[subpath];
   if (expected === undefined) return { ok: true };
-  const scanFp = fingerprintForScan(scan, trusted, keySet);
+  const scanFp = fingerprintForScan(scan, trusted, keySet, cache);
   const fpWithLoaded = hashText(`${scanFp}|${loaded.fingerprint}`);
   let actual: string;
   try {
@@ -2520,6 +2739,7 @@ export function resolvePackageContractForFile(
   if (!isNodeModulesPath(fromFile)) return { kind: "none" };
   const pkgRoot = findNearestPackageRoot(fromFile);
   if (!pkgRoot) return { kind: "none" };
+  const runtimeCache = packageContractRuntimeCacheFor(dirname(resolve(fromFile)));
   const scan = scanPackageRoot(pkgRoot);
   const trust = evaluateTrust(
     packageNameFromRoot(pkgRoot) ?? scan.pkgName,
@@ -2529,7 +2749,7 @@ export function resolvePackageContractForFile(
   const trusted = trust.trusted;
   const keySet = trust.keySet;
   if (scan.errors.length > 0) {
-    const fp = fingerprintForScan(scan, trusted, keySet);
+    const fp = fingerprintForScan(scan, trusted, keySet, runtimeCache);
     return packageContractError(scan, fp);
   }
   const fromAbs = resolve(fromFile);
@@ -2541,7 +2761,7 @@ export function resolvePackageContractForFile(
       kind: "error",
       message: pattern.error,
       path: join(pkgRoot, "package.json"),
-      fingerprint: fingerprintForScan(scan, trusted, keySet),
+      fingerprint: fingerprintForScan(scan, trusted, keySet, runtimeCache),
     };
   }
   if (pattern && !scanEntries.some((e) => resolve(e.path) === resolve(pattern.path))) {
@@ -2576,7 +2796,7 @@ export function resolvePackageContractForFile(
         };
       }
     }
-    return loadContractRuntime(entry.path, pkgRoot, trusted);
+    return loadContractRuntime(entry.path, pkgRoot, trusted, runtimeCache);
   };
   const exportBindsName = (exports: Record<string, unknown>, name: string): boolean => {
     if (Object.hasOwn(exports, name)) return true;
@@ -2624,7 +2844,7 @@ export function resolvePackageContractForFile(
     });
     if (bound.length === 1) chosen = bound[0]!;
     else if (signatureFailure !== undefined) {
-      const scanFp = fingerprintForScan(scan, trusted, keySet);
+      const scanFp = fingerprintForScan(scan, trusted, keySet, runtimeCache);
       return {
         kind: "error",
         code: DIAG.contractSignature,
@@ -2637,7 +2857,7 @@ export function resolvePackageContractForFile(
         kind: "error",
         message: `package contract for ${JSON.stringify(pkgName)} subpath is ambiguous for '${fnName}' (multiple public entries resolve to ${fromAbs})`,
         path: scan.manifestPath,
-        fingerprint: fingerprintForScan(scan, trusted, keySet),
+        fingerprint: fingerprintForScan(scan, trusted, keySet, runtimeCache),
       };
     }
   } else {
@@ -2657,7 +2877,7 @@ export function resolvePackageContractForFile(
     if (bound.length === 1) chosen = bound[0]!;
     else if (bound.length === 0 && scanEntries.length === 1) chosen = scanEntries[0]!;
     else if (bound.length === 0 && signatureFailure !== undefined) {
-      const scanFp = fingerprintForScan(scan, trusted, keySet);
+      const scanFp = fingerprintForScan(scan, trusted, keySet, runtimeCache);
       return {
         kind: "error",
         code: DIAG.contractSignature,
@@ -2670,13 +2890,13 @@ export function resolvePackageContractForFile(
         kind: "error",
         message: `package contract for ${JSON.stringify(pkgName)} is ambiguous for '${fnName}': multiple declared subpaths export it`,
         path: scan.manifestPath,
-        fingerprint: fingerprintForScan(scan, trusted, keySet),
+        fingerprint: fingerprintForScan(scan, trusted, keySet, runtimeCache),
       };
     }
   }
   if (!chosen) return { kind: "none" };
   const loaded = loadEntry(chosen);
-  const scanFp = fingerprintForScan(scan, trusted, keySet);
+  const scanFp = fingerprintForScan(scan, trusted, keySet, runtimeCache);
   const fp = loaded.ok
     ? hashText(`${scanFp}|${loaded.fingerprint}`)
     : loaded.code === DIAG.contractSignature
@@ -2691,7 +2911,14 @@ export function resolvePackageContractForFile(
       fingerprint: fp,
     };
   }
-  const hashCheck = verifyContractApiHash(scan, chosen.subpath, loaded, trusted, keySet);
+  const hashCheck = verifyContractApiHash(
+    scan,
+    chosen.subpath,
+    loaded,
+    trusted,
+    keySet,
+    runtimeCache,
+  );
   if (!hashCheck.ok) {
     return {
       kind: "error",
@@ -2714,6 +2941,7 @@ function packageContractFingerprintForFile(fromFile: string): string | undefined
   if (!isNodeModulesPath(fromFile)) return undefined;
   const pkgRoot = findNearestPackageRoot(fromFile);
   if (!pkgRoot) return undefined;
+  const runtimeCache = packageContractRuntimeCacheFor(dirname(resolve(fromFile)));
   const scan = scanPackageRoot(pkgRoot);
   const trust = evaluateTrust(
     packageNameFromRoot(pkgRoot) ?? scan.pkgName,
@@ -2721,7 +2949,7 @@ function packageContractFingerprintForFile(fromFile: string): string | undefined
     false,
   );
   if (scan.errors.length > 0 || scan.entries.length > 0) {
-    return fingerprintForScan(scan, trust.trusted, trust.keySet);
+    return fingerprintForScan(scan, trust.trusted, trust.keySet, runtimeCache);
   }
   return undefined;
 }
@@ -2734,6 +2962,7 @@ function packageContractFingerprintForSpec(
     return undefined;
   }
   const fromDir = fromFile ? dirname(resolve(fromFile)) : process.cwd();
+  const runtimeCache = packageContractRuntimeCacheFor(fromDir);
   const trust = fromFile
     ? evaluateTrust(packageNameFromSpec(spec), fromFile, false)
     : evaluateTrust(packageNameFromSpec(spec), process.cwd(), true);
@@ -2761,19 +2990,19 @@ function packageContractFingerprintForSpec(
       );
       if (!sig.ok) {
         return hashText(
-          `${fingerprintForScan(scan, trusted, keySet)}|sig-error:${sig.fingerprint}`,
+          `${fingerprintForScan(scan, trusted, keySet, runtimeCache)}|sig-error:${sig.fingerprint}`,
         );
       }
     }
-    const loaded = loadContractRuntime(detailed.path, detailed.pkgDir, trusted);
+    const loaded = loadContractRuntime(detailed.path, detailed.pkgDir, trusted, runtimeCache);
     if (loaded.ok || scan.errors.length > 0 || scan.entries.length > 0) {
       return hashText(
-        `${fingerprintForScan(scan, trusted, keySet)}|${loaded.fingerprint}`,
+        `${fingerprintForScan(scan, trusted, keySet, runtimeCache)}|${loaded.fingerprint}`,
       );
     }
   }
   if (scan.errors.length > 0 || scan.entries.length > 0) {
-    return fingerprintForScan(scan, trusted, keySet);
+    return fingerprintForScan(scan, trusted, keySet, runtimeCache);
   }
   return undefined;
 }
@@ -2805,6 +3034,7 @@ export function resolvePackageContractForSpec(
   mode?: NpmLoadMode,
 ): PackageContractSpecResult {
   const detailed = resolveNpmNudoDetailed(spec, fromDir, mode);
+  const runtimeCache = packageContractRuntimeCacheFor(fromDir);
   const trust = evaluateTrust(packageNameFromSpec(spec), fromDir, true);
   const trusted = trust.trusted;
   const keySet = trust.keySet;
@@ -2838,19 +3068,19 @@ export function resolvePackageContractForSpec(
         message: sig.message,
         path: detailed.path,
         fingerprint: hashText(
-          `${fingerprintForScan(scan, trusted, keySet)}|sig-error:${sig.fingerprint}`,
+          `${fingerprintForScan(scan, trusted, keySet, runtimeCache)}|sig-error:${sig.fingerprint}`,
         ),
       };
     }
   }
-  const loaded = loadContractRuntime(detailed.path, detailed.pkgDir, trusted);
+  const loaded = loadContractRuntime(detailed.path, detailed.pkgDir, trusted, runtimeCache);
   if (!loaded.ok) {
     return {
       kind: "error",
       message: `package contract '${detailed.path}' failed to load: ${loaded.message}`,
       path: detailed.path,
       fingerprint: hashText(
-        `${fingerprintForScan(scan, trusted, keySet)}|${loaded.fingerprint}`,
+        `${fingerprintForScan(scan, trusted, keySet, runtimeCache)}|${loaded.fingerprint}`,
       ),
     };
   }
@@ -2860,6 +3090,7 @@ export function resolvePackageContractForSpec(
     loaded,
     trusted,
     keySet,
+    runtimeCache,
   );
   if (!hashCheck.ok) {
     return {
@@ -2870,7 +3101,7 @@ export function resolvePackageContractForSpec(
       fingerprint: hashCheck.fingerprint,
     };
   }
-  const manifestFp = fingerprintForScan(scan, trusted, keySet);
+  const manifestFp = fingerprintForScan(scan, trusted, keySet, runtimeCache);
   return {
     kind: "found",
     path: detailed.path,
@@ -2930,7 +3161,8 @@ export function loadPackageContractFile(
   }
   const pkgRoot = opts?.pkgRoot !== undefined ? resolve(opts.pkgRoot) : findNearestPackageRoot(absPath) ?? dirname(absPath);
   const trusted = opts?.trusted === true;
-  const loaded = loadContractRuntime(absPath, pkgRoot, trusted);
+  const runtimeCache = packageContractRuntimeCacheFor(dirname(absPath));
+  const loaded = loadContractRuntime(absPath, pkgRoot, trusted, runtimeCache);
   if (!loaded.ok) {
     return {
       kind: "error",

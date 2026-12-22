@@ -25,7 +25,7 @@
 加速边界（诚实声明）：
 
 - 服务的是：`contract` **打印/契约读取**冷启动、opt-in 的 `check` 冷路径、以及 harvest 依赖层（L2 已落地）。
-- **不**加速：`test` / `contract --emit` / `health` 的完整 evaluator 分析；`export` 整条投影链。
+- **不**加速：`test` / `contract --emit` / `health` 的完整 evaluator 分析；`export` 整条投影链（但包契约输入文件本身的受限/可信 JS 加载在开启 `nudo.cache` 后走 L1 `package-contract` 图缓存）。
 - Abs 本体、AST、PolyFn、AnalysisResult、截断/opaque/mock 改道的**分析**结果——**不进磁盘**。
 
 ### 与 check / 契约配置的关系
@@ -74,6 +74,7 @@ L2 依赖磁盘      ~/.cache/nudo/deps/   node_modules 投影  ← 跨项目（
 | 层 | 缓存什么（值形态） | 默认 |
 |---|---|---|
 | L1 contract | 整文件 `fns` 表 + implicit 负缓存（plain JSON） | 随 `nudo.cache` 开启 |
+| L1 package-contract | 成功加载的包契约导出图（`PackageContractGraph`）+ 闭包内容哈希 | 随 `nudo.cache` 开启；`export --format dts`、`contract --health` 与依赖包契约解析冷启动 |
 | L1 derive | 导出约束投影（无 Abs） | 设计已列，随 L1 基建 |
 | L1 check | `CheckJson`（`serializeCheckJson`） | **`false`**，需显式开 |
 | L2 harvest | **HarvestJson**（纯 JSON 签名投影；读回 materialize 为 mock Abs 导出表） | **已落地**（harvest 路径默认走盘） |
@@ -105,6 +106,7 @@ globalPrefix = "nudo-" + kind + "-v" + schema + "@" + analysisAbi
 L2 harvest : prefix + pkg + version + harvestKnobs + dtsClosureHash
 L1 contract   : prefix + relFile + srcSha256 + sidecarFp + diskDepsFp + autoBind
 L1 check   : prefix + relFile + stableSrcSha256 + diskDepsFp + sidecarFp + autoBind
+L1 package-contract : package-contract-v1 + entryRelPath + pkgRootRelPath + trusted|restricted + entrySrcSha256 + budgets
 ```
 
 红线：
@@ -126,7 +128,8 @@ L1 check   : prefix + relFile + stableSrcSha256 + diskDepsFp + sidecarFp + autoB
 | `autoBind` 变 | 进 L1 键 → miss |
 | emit 白名单变 | 不进 contract 键；**磁盘命中不得绕过白名单** |
 | `analysisAbi` / schema / typescript 升 | 全局前缀变 → 全 miss |
-| 损坏 JSON / 未知节点 | miss，不 throw |
+| 损坏 JSON / 未知节点 | miss，不 throw（package-contract 图解码/导出校验失败同样 miss） |
+| package-contract 闭包任一文件内容变 | 条目录入全部闭包文件 sha256，命中前逐文件重哈希；任一不符 → miss 重执行 |
 | 截断 / opaque 证据 | 不读不写 |
 | 用户删缓存目录 | 全 miss，行为不变 |
 
@@ -139,6 +142,7 @@ L1 check   : prefix + relFile + stableSrcSha256 + diskDepsFp + sidecarFp + autoB
 ## 未决 / 未实施
 
 - ~~L2 harvest 磁盘层~~ **已落地**：HarvestJson 签名投影 + materialize mock Abs；键 = pkg+version+knobs+dtsClosureHash；`harvestPackageCached` 自动走 L2。
+- L1 package-contract 图缓存已落地（P4.2 首片）：仅存成功加载的导出图（`PackageContractGraph` 数据编解码，不存 Abs/源码），键绑定入口/包根身份、`trusted` 模式、执行预算与入口内容哈希；命中前对闭包文件逐一重哈希校验，未命中/校验失败 fail-open 回原运行时（受限解释器或可信 worker/bwrap）；由 `nudo.cache` 显式开启并继承 `nudo.cache.sign`。
 - L2 与 env 包生成路径（`@nudojs/harvester`）的 round-trip 验收、`typescript` 版本进 ABI 的完整 CI 策略。
 - `.nudo/cache` 与契约侧「隐式 refine 跨会话缓存」的用户文档边界：契约文件进 git，缓存不进——已定原则。
 - 精确依赖反向逐出、远程缓存、跨 ABI 迁移器：**明确不做**。

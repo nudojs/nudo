@@ -2,9 +2,16 @@
  * P2 依赖包契约（*.nudo.js）：manifest 解析优先级/校验、受限运行时、
  * 消费端 check 执法、默认/子路径/re-export 绑定、缓存指纹失效与越权边界。
  */
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { join } from "node:path";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import {
   checkSource,
@@ -17,6 +24,7 @@ import { loadModuleDepsFingerprint } from "@nudojs/core/internal";
 import { defaultLoadModule } from "../load-module.ts";
 import { resolveNpmNudo, resolveNpmNudoDetailed } from "../evaluator/resolve-npm.ts";
 import {
+  loadPackageContractFile,
   resolvePackageContractForFile,
   resolvePackageContractForSpec,
 } from "../package-contract.ts";
@@ -496,6 +504,29 @@ export const f = n.fn({ x: n.number().gt(limit) }, n.number());
     expect(errs[0]!.expected).toContain("x > 3");
   });
 
+  it("persists trusted JS fallback export graph in the disk cache and reloads it", async () => {
+    const { dir, pkgDir } = packageFixture(
+      { nudo: { contracts: { ".": "./index.nudo.js" } } },
+      {
+        "index.js": "export function f(x) { return x; }\n",
+        "index.nudo.js": LOOP_CONTRACT,
+      },
+    );
+    setConsumerConfig(dir, { packageContractTrust: ["tiny-lib"], cache: true });
+    const first = resolvePackageContractForFile(join(pkgDir, "index.js"), "f");
+    expect(first.kind).toBe("found");
+    if (first.kind !== "found") throw new Error("expected trusted contract");
+    expect(existsSync(join(dir, ".nudo/cache/package-contract"))).toBe(true);
+
+    vi.resetModules();
+    const fresh = (await import("../package-contract.ts")) as typeof import("../package-contract.ts");
+    const second = fresh.resolvePackageContractForFile(join(pkgDir, "index.js"), "f");
+    expect(second.kind).toBe("found");
+    if (second.kind !== "found") throw new Error("expected cached trusted contract");
+    expect(second.fingerprint).toBe(first.fingerprint);
+    expect(second.exports.f).toBeDefined();
+  });
+
   it("supports object allowlist/pattern forms and invalidates check cache on trust change", () => {
     const { dir, pkgDir, app } = packageFixture(
       { nudo: { contracts: { ".": "./index.nudo.js" } } },
@@ -889,6 +920,75 @@ export function bare() { return Counter(1); }
     expect(errs.some((e) => e.fn === "Counter.inc")).toBe(true);
     expect(errs.some((e) => e.fn === "Counter.make")).toBe(true);
     expect(errs.filter((e) => e.line === 5 || e.message.includes("good"))).toEqual([]);
+  });
+
+  it("reuses package contract graph from disk cache and invalidates on closure content change", async () => {
+    const base = `import { number } from "@nudojs/core";\nexport const base = number().gt(0);\n`;
+    const entry = `import { fn, number } from "@nudojs/core";\nimport { base } from "./base.nudo.js";\nexport const f = fn({ n: base }, number());\n`;
+    const dir = tmpProject("nudo-pkg-contract-disk-cache-", {
+      "package.json": JSON.stringify({
+        name: "cache-app",
+        private: true,
+        nudo: { cache: true },
+      }),
+      "node_modules/tiny-cache/package.json": JSON.stringify({
+        name: "tiny-cache",
+        version: "1.0.0",
+        nudo: { contracts: { ".": "./index.nudo.js" } },
+      }),
+      "node_modules/tiny-cache/index.nudo.js": entry,
+      "node_modules/tiny-cache/base.nudo.js": base,
+    });
+    const contractPath = join(dir, "node_modules/tiny-cache/index.nudo.js");
+    const basePath = join(dir, "node_modules/tiny-cache/base.nudo.js");
+    const first = loadPackageContractFile(contractPath);
+    expect(first.kind).toBe("found");
+
+    const cacheDir = join(dir, ".nudo/cache/package-contract");
+    const walk = (p: string): string[] => {
+      const out: string[] = [];
+      for (const ent of readdirSync(p, { withFileTypes: true })) {
+        const child = join(p, ent.name);
+        if (ent.isDirectory()) out.push(...walk(child));
+        else if (child.endsWith(".json")) out.push(child);
+      }
+      return out;
+    };
+    const cacheFiles = walk(cacheDir);
+    expect(cacheFiles).toHaveLength(1);
+    const cacheFile = cacheFiles[0]!;
+    const cached = JSON.parse(readFileSync(cacheFile, "utf-8")) as {
+      value: { fingerprint: string };
+    };
+    const originalFingerprint = cached.value.fingerprint;
+    // Tamper the stored fingerprint: a fresh module can only observe it if it
+    // actually reads the disk cache (the in-process cache lives in the module).
+    cached.value.fingerprint = "tampered-disk-fingerprint";
+    writeFileSync(cacheFile, JSON.stringify(cached), "utf-8");
+
+    vi.resetModules();
+    const fresh = (await import("../package-contract.ts")) as typeof import("../package-contract.ts");
+    const hit = fresh.loadPackageContractFile(contractPath);
+    expect(hit.kind).toBe("found");
+    if (hit.kind !== "found") throw new Error("expected cache hit");
+    expect(hit.fingerprint).toBe("tampered-disk-fingerprint");
+
+    // Closure content change must invalidate the disk hit (fresh module again
+    // so the in-process cache cannot mask the disk validation).
+    writeFileSync(
+      basePath,
+      `import { string } from "@nudojs/core";\nexport const base = string();\n`,
+      "utf-8",
+    );
+    vi.resetModules();
+    const freshAgain = (await import(
+      "../package-contract.ts"
+    )) as typeof import("../package-contract.ts");
+    const reloaded = freshAgain.loadPackageContractFile(contractPath);
+    expect(reloaded.kind).toBe("found");
+    if (reloaded.kind !== "found") throw new Error("expected reloaded contract");
+    expect(reloaded.fingerprint).not.toBe("tampered-disk-fingerprint");
+    expect(reloaded.fingerprint).not.toBe(originalFingerprint);
   });
 
   it("consumes a default-exported klass package contract for a default-exported class", () => {

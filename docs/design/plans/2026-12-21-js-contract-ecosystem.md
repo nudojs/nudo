@@ -204,7 +204,8 @@
 **当前进度（2026-12-22）**
 
 - P4.1（首片）已落地：`near-strict` 门禁 profile——`nudo init` 默认写入 `nudo.check.profile: "near-strict"`；L1 契约违例保持 error，L2 `nudo:entry-may-throw` 对有显式契约（侧车 `fn(...)` / generated 侧车 / `@nudo:contract` / `@nudo:throws`）的入口保持 error、未约束入口降为 warning；`nudo:module-throw` 保持 error；`adoption` 仍是显式全入口迁移档，`strict` 仍是 CLI 默认真值源；显式 `--entry-throws` 覆盖 profile。官方契约模板（P3.4）与 `nudo contract --coverage --min-coverage`（P3.1）已覆盖“模板 + 覆盖门禁”两项；预算截断/未约束入口/内部降级已有 `budget` 摘要与 `nudo:entry-may-throw` / `nudo:unnamed-entry` / `nudo:internal` 等显式信号。
-- 仍待实施：P4.2 增量/性能缓存面扩展（`test`/`export`/`contract --emit`/`health` 冷路径与公开冷/热/CI/内存基准）、P4.3 生态稳定版与工具、P4.4 信任/CI 隔离执行与缓存签名深化；P4.5 证据驱动残余（生成器 CPS、fork 动态写、Phase 4）保持暂缓。
+- P4.2（首片，2026-12-22）：包契约图解析磁盘缓存——`nudo.cache` 开启时，成功加载的包契约导出图（`PackageContractGraph` 数据编解码）落到 `package-contract` 命名空间；键绑定入口/包根身份、`trusted|restricted`、执行预算与入口内容哈希，命中前对闭包文件逐一重哈希，损坏/陈旧 fail-open 回受限解释器或可信 worker/bwrap；服务 `export --format dts <file.nudo.js>`、`contract --health` 与依赖包契约解析，继承 `nudo.cache.sign`。
+- 仍待实施：P4.2 其余增量/性能面（`test`/`export`/`contract --emit`/`health` 的完整 evaluator 冷路径与公开冷/热/CI/内存基准）、P4.3 生态稳定版与工具、P4.4 信任/CI 隔离执行与缓存签名深化；P4.5 证据驱动残余（生成器 CPS、fork 动态写、Phase 4）保持暂缓。
 
 ## 5. 跨阶段验收与门禁
 

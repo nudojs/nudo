@@ -152,6 +152,7 @@ key 建议：lockfile hash 钉依赖面、源码 `hashFiles` glob 钉源面 —�
 边界：
 
 - **不可信 runner 上照抄本配方不安全**：结构合法的伪造 `CheckJson` 可制造假阴性。保持 `nudo.cache` 关闭（或 `NUDO_CACHE_DIR=off`）；仍想要缓存就开条目签名（`nudo.cache.sign: true` + CI secret 的 `NUDO_CACHE_KEY`，篡改条目验签失败当 miss）。
+- 开启 `nudo.cache` 后，重复运行的包契约加载（`export --format dts <file.nudo.js>`、依赖包契约解析、`contract --health`）复用 `package-contract` 命名空间中的导出图缓存：键绑定入口/包根身份、`trusted|restricted`、执行预算与入口内容哈希，命中前对闭包文件逐一重哈希；只缓存成功加载，失败/任何校验不符 fail-open 回原运行时，并继承 `nudo.cache.sign`。
 - 契约文件（`*.nudo.js`）进 git；`.nudo/cache` 绝不进。
 - 依赖层（`~/.cache/nudo/deps`，`NUDO_DEPS_CACHE_DIR` 指向 restore 出的目录）默认开、跨项目，同样值得在 CI 里 restore。
 
