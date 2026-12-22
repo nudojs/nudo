@@ -382,12 +382,21 @@ describe("B3 Phase B contract table cache", () => {
 describe("B3/B4 config", () => {
   it("diskCacheRoot / callSiteBudget / import specs / dep content key", () => {
     const prev = process.env.NUDO_CACHE_DIR;
+    const prevIsolated = process.env.NUDO_ISOLATED_CHILD;
     delete process.env.NUDO_CACHE_DIR;
+    delete process.env.NUDO_ISOLATED_CHILD;
     try {
       expect(diskCacheRoot({ cache: true }, "/proj")).toBe(join("/proj", ".nudo/cache"));
       expect(diskCacheRoot({ cache: false }, "/proj")).toBeUndefined();
       expect(diskCacheRoot({}, "/proj")).toBeUndefined();
-    } finally { if (prev !== undefined) process.env.NUDO_CACHE_DIR = prev; }
+      process.env.NUDO_ISOLATED_CHILD = "1";
+      expect(diskCacheRoot({ cache: true }, "/proj")).toBeUndefined();
+      expect(diskCacheRoot({ cache: ".nudo-cache" }, "/proj")).toBeUndefined();
+    } finally {
+      if (prev !== undefined) process.env.NUDO_CACHE_DIR = prev;
+      if (prevIsolated === undefined) delete process.env.NUDO_ISOLATED_CHILD;
+      else process.env.NUDO_ISOLATED_CHILD = prevIsolated;
+    }
     expect(analysisConfig(null).callSiteBudget).toBe(3);
     expect(analysisConfig({ analysis: { callSiteBudget: 10 } }).callSiteBudget).toBe(10);
     expect(analysisConfig({ analysis: { callSiteBudget: 0 } }).callSiteBudget).toBe(3);

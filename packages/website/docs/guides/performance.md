@@ -113,6 +113,7 @@ Honest boundary:
 - **Does not serve:** `export`'s tsc-authority `.d.ts` channel; `test --freeze` / `test --abs`; any `--from` live evidence mode; buffer-source or custom-loader emit/derive calls.
 - **Never on disk:** Abs bodies, ASTs, `PolyFn`, `AnalysisResult`, and truncated / opaque / mock-rerouted analysis results. `test` / `health` / `export` store only JSON report / projection facts.
 - `--from` (live call-site evidence) skips whole-report cache read/write entirely (`check`, `test`, `health`).
+- `nudo check --isolated` disables all project/deps disk caches in the isolated child (`NUDO_ISOLATED_CHILD=1`); it never reads or writes shared cache entries.
 
 The cache makes repeated checks of unchanged files cheaper on the algebra surface. It is not a general "make Nudo fast" switch — first check the budgets and the contracts.
 

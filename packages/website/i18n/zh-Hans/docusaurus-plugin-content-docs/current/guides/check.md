@@ -18,7 +18,7 @@ npx nudojs check path/to/file.js
 ```
 
 ```bash
-nudo check <path> [--watch|-w] [--json] [--quiet] [--verbose] [--abs]
+nudo check <path> [--watch|-w] [--isolated] [--json] [--quiet] [--verbose] [--abs]
            [--from paths…] [--ignore-throws names] [--entry-throws error|warning|off]
            [--profile adoption|near-strict|strict]
 ```
@@ -285,6 +285,7 @@ L2 entry-throws 严重级按首个命中解析：
 | `--entry-throws error\|warning\|off` | L2 严重级别（默认 `error`） |
 | `--profile adoption\|near-strict\|strict` | 门禁档（默认 `strict`）；`near-strict` = 有契约入口 L2 error / 未约束入口 warning；`adoption` ≡ L2 entry-throws `warning`，L1 仍 error —— 见[门禁 profile](./check.md#profiles-adoption-vs-strict) |
 | `--capabilities strict\|trusted` | 不可信源码的能力档（默认 `strict`）：有副作用的宿主全局与 `node:` 模块被隐藏（`nudo:capability-denied`，值 `unknown`）；`trusted` 退回旧 `builtin-unknown` 面。不是 sandbox。 |
+| `--isolated` | 在 Node 权限模型的隔离子进程中执行本次检查（只读文件系统、禁止写盘/网络/子进程/addons，构建后的 CLI 同时禁止 worker，环境仅白名单，缓存关闭）。拒绝写盘/watch 旗标（`--fix`、`--write`、`--only`、`--dry-run`、`--gitlab`、`--watch`）。要求 Node 支持 `--allow-net`（Node 25+）；否则 fail-closed。宿主文件仍可读；请在无密钥的一次性 runner 上使用。 |
 | `--gha` | GitHub Actions 行内注解（`::error` / `::warning`）；`GITHUB_ACTIONS=true` 时自动开 |
 | `--gitlab` | stdout 输出 GitLab Code Quality JSON 数组 —— 重定向到 `gl-code-quality-report.json` |
 

@@ -25,6 +25,7 @@ const GROUPS: ReadonlyArray<{ heading: string; flags: readonly string[] }> = [
     heading: COMMON_HEADING,
     flags: [
       "--watch",
+      "--isolated",
       "--json",
       "--quiet",
       "--profile",

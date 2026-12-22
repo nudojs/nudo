@@ -52,6 +52,7 @@ nudo check <paths...> [options]
 | Option | Description |
 |--------|-------------|
 | `--watch` / `-w` | Re-run on file changes (flag, not a verb) |
+| `--isolated` | Run this check in an isolated child process under the Node permission model: read-only filesystem (no writes), no network/child processes/addons/WASI/inspector/FFI, worker threads denied in the built CLI, allowlisted environment (cache/signing secrets are not forwarded), disk caches disabled. Refuses `--watch` / `--fix` / `--write` / `--only` / `--dry-run` / `--gitlab`. Requires a Node with permission-model network denial (`--allow-net`, Node 25+); fails closed on unsupported runtimes. Host files remain readable (read-only, not a secret-hiding jail) — run on a disposable no-secret runner |
 | `--json` | Structured diagnostics + signatures — `CheckJson` (1 file) or `CheckJsonMulti` envelope (N files); cannot combine with `--abs`. Each issue may carry `actions[]` (structured next steps; commands are targeted at the file — see [Agent API](./agent.md#nudo-check)). |
 | `--quiet` | Suppress the signature table — issues + summary + gate exit unchanged; a clean run prints one summary line. Human text face only (`--json` / `--gitlab` machine contracts unaffected) |
 | `--gha` | GitHub Actions inline annotations (`::error` / `::warning`); auto-enabled when `GITHUB_ACTIONS=true` |

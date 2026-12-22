@@ -371,6 +371,9 @@ export function diskCacheRoot(
   config: NudoConfig | null | undefined,
   projectDir: string | undefined,
 ): string | undefined {
+  // `nudo check --isolated` child: caches are off regardless of project
+  // config/env (read-only process; must not read or trust shared disk entries).
+  if (process.env.NUDO_ISOLATED_CHILD === "1") return undefined;
   const raw = config?.cache;
   if (raw !== undefined) {
     if (raw === false) return undefined;

@@ -153,6 +153,8 @@ L1 derive : sha256(ANALYSIS_ABI + "derive" + L1 contract base + sidecarContentSh
 
 **不做**主动逐出图：磁盘层靠键完备性；内存层的 dep-parent 逐出与磁盘职责不重叠。
 
+`nudo check --isolated` 子进程设 `NUDO_ISOLATED_CHILD=1`（+ `NUDO_DEPS_CACHE_DIR=off`）：`diskCacheRoot` 恒返回 undefined，所有共享磁盘缓存不读不写。
+
 **投毒红线（check 门禁）**：结构合法的假 `CheckJson` 可制造假阴性。因此 L1 check **默认关**；开启后仅用于可信本地/CI；`.nudo/cache` 必须 `gitignore`；不可信 runner 上用 `NUDO_CACHE=0` 或保持 `check: false`。**签名面（2026-11 起）**：不可信 runner 但仍想复用缓存时开 `nudo.cache.sign: true` + CI secret 的 `NUDO_CACHE_KEY`——篡改条目验签失败当 miss 回算，伪造的「绿」永远进不了门禁；密钥永不进仓库/缓存目录，轮换 = 全量 miss（无脏命中）。
 
 ---

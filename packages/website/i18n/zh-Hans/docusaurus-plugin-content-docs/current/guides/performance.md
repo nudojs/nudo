@@ -113,6 +113,7 @@ env 覆盖（配置未设时）：`NUDO_CACHE_DIR` —— 绝对路径，或 `of
 - **不服务的面**：`export` 的 tsc 权威 `.d.ts` 通道；`test --freeze` / `test --abs`；任何 `--from` 现场证据形态；缓冲源或自定义 loader 的 emit/派生调用。
 - **绝不落盘**：Abs 本体、AST、`PolyFn`、`AnalysisResult`，以及被截断 / opaque / mock 改道的分析结果；`test` / `health` / `export` 只存可 JSON 化的报告 / 投影事实。
 - `--from`（现场调用点证据）完全跳过整报告缓存读写（`check`、`test`、`health`）。
+- `nudo check --isolated` 在隔离子进程中关闭全部项目/依赖磁盘缓存（`NUDO_ISOLATED_CHILD=1`）；绝不读写共享缓存条目。
 
 缓存让未变更文件的重复 check 在代数面上更便宜。它不是「让 Nudo 变快」的通用开关 —— 先看预算和契约。
 

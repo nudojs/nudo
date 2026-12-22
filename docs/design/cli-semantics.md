@@ -32,7 +32,7 @@
 nudo — JavaScript types, computed
 
   nudo init [path] [--react] [--project-env <names>] [--write-react-model <file>]  # setup：写 adoption 基线配置（显式 opt-in 可维护 env / React 宿主模型）
-  nudo check <path> [--watch|-w]   # 门禁 + 签名表（Day 0/CI 唯一终端入口）
+  nudo check <path> [--watch|-w] [--isolated]   # 门禁 + 签名表（Day 0/CI 唯一终端入口）
   nudo test <path> [--watch|-w]    # 逐 case 调用点真值 + 可选断言（debug；--both-paths 同轮对照指令/调用点见证）
   nudo contract <path>             # 契约：打印 / draft / emit 侧车契约
   nudo export <path>               # 投影：dts | guard | schema | standard
@@ -102,6 +102,7 @@ assertions
 | `nudo init` | 用法 / IO 错误（无 package.json、目标 package.json 非法 JSON、**遮蔽祖先可继承配置**、**越界写容器根**、非法 `--project-env`、已有不同非空 `nudo.env` 冲突、`--write-react-model` 路径越界/已有不同内容）；幂等重跑 exit 0 |
 | `export` / `contract`（只读） | 用法 / IO 错误；`export` 另加：dts 权威失败（fail-closed，不落盘）、nudo 通道 `.d.ts` 未过 dts 有效性闸门，或 `guard` / `schema` / `standard` 任一投影诊断（fail-closed，不发布产物）；`contract --from-dts --write` 拒绝覆盖既有不同草稿、人工改过草稿、无可写导出或写盘守卫拒绝时也 exit 1（`--json` 下仍输出合法 JSON 并携带 refuse/errors 状态） |
 | `check`（含 `--abs` / `--json`） | 任一 error 级诊断（L1 或未 ignore 的 L2）；`--abs` 是观察面，**不是**关 CI 的旁路；路径/IO/语法错也 exit 1（`--json` 下并入 `pathErrors` 且 `ok:false`；语法错人类面为 tsc 风格 `path:line:col` 块） |
+| `check --isolated` | 同普通 `check`（子进程退出状态原样透传）；冲突旗标 / 启动或运行时权限能力不支持时 usage/启动错误 exit 1（fail-closed，不退回进程内分析） |
 | `check --fix[ --write]` | 物化后**残余** error 级诊断 > 0（物化前的 error 不直接挡 exit——能被 [fix]/[adjust] 吃掉的已落盘计划）。**dry-run 反映磁盘未变的真实门禁状态**（计划中尚未应用的 error 仍计入残余，CI 门禁不因「可修」转绿）；`--write` 反映应用后剩余。`--fix` 与 `--json` / `--abs` / `--gha` / `--gitlab` / `--watch` / `--verbose` / `--from` / `--what-if` 组合为 usage error（物化面不与观察/机器面组合） |
 | `test`（含 `--json` / `--abs`） | 任一**声明断言**失败（合成 case / entry@ 不挡 exit） |
 | `health` | drift 或 analysis error；`--from` 路径错误（缺文件）也 exit 1（`--json` 下并入 `pathErrors[]` 且 `ok:false`） |
@@ -115,6 +116,7 @@ CI 门禁只认 `check`（及 `test` 的声明断言、`health` 的 drift）。
 | 旗标 | 作用 |
 |------|------|
 | `--watch` / `-w` | 持续重跑（模式旗标，不是一级动词） |
+| `--isolated` | 在 Node 权限模型隔离子进程中执行整条 check（只读文件系统、禁写盘/网络/子进程/addons/WASI/inspector/FFI；构建后的 CLI 禁 worker；仅传白名单 env、磁盘缓存关闭；子进程退出码透传）。拒绝 `--watch` / `--fix` / `--write` / `--only` / `--dry-run` / `--gitlab` 组合（usage error）；当前 Node 无 `--permission`/`--allow-net` 时 fail-closed（exit 1）。宿主文件只读仍可读；不作为 secrets 隔离 |
 | `--json` | CheckJson v1；**多文件**输出 `CheckJsonMulti` 信封（`kind:"multi"` + `reports[]`）。路径错误进信封 `pathErrors[]`（additive）并强制 `ok:false`；`--json` 下 stdout 永不为空 |
 | `--gha` | GitHub Actions 行内注解 `::error`/`::warning`（`GITHUB_ACTIONS=true` 时**自动**开；`--json` 下注解走 stderr） |
 | `--gitlab` | GitLab Code Quality JSON 数组（可写 `gl-code-quality-report.json`） |

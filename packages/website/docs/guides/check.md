@@ -18,7 +18,7 @@ npx nudojs check path/to/file.js
 ```
 
 ```bash
-nudo check <path> [--watch|-w] [--json] [--quiet] [--verbose] [--abs]
+nudo check <path> [--watch|-w] [--isolated] [--json] [--quiet] [--verbose] [--abs]
            [--from paths…] [--ignore-throws names] [--entry-throws error|warning|off]
            [--profile adoption|near-strict|strict]
 ```
@@ -285,6 +285,7 @@ All flags and `package.json#nudo.check` config are specified once in the [CLI Re
 | `--entry-throws error\|warning\|off` | L2 severity (default `error`) |
 | `--profile adoption\|near-strict\|strict` | Gate profile (default `strict`); `near-strict` = L2 error for contracted entries / warning for unconstrained entries; `adoption` ≡ L2 entry-throws `warning`, L1 stays error — see [Profiles](./check.md#profiles-adoption-vs-strict) |
 | `--capabilities strict\|trusted` | Capability policy for untrusted source (default `strict`): side-effectful host globals and `node:` modules are hidden (`nudo:capability-denied`, value `unknown`); `trusted` restores the legacy `builtin-unknown` surface. Not a sandbox. |
+| `--isolated` | Run this check in an isolated child process under the Node permission model (read-only FS, no writes/network/child processes/addons, workers denied in the built CLI, allowlisted env, caches off). Refuses write/watch flags (`--fix`, `--write`, `--only`, `--dry-run`, `--gitlab`, `--watch`). Requires Node with `--allow-net` (Node 25+); fails closed otherwise. Host files stay readable; use a disposable no-secret runner. |
 | `--gha` | GitHub Actions inline annotations (`::error` / `::warning`); auto-enabled when `GITHUB_ACTIONS=true` |
 | `--gitlab` | GitLab Code Quality JSON array on stdout — redirect to `gl-code-quality-report.json` |
 

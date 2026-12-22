@@ -43,7 +43,7 @@ Observation lives in the output of `check` / `test` and in IDE hover — not a s
 Gate contracts and entry throws. On success **and** failure, `check` prints signatures — it is not silent.
 
 ```bash
-nudo check <path> [--watch|-w] [--json] [--quiet] [--verbose] [--abs]
+nudo check <path> [--watch|-w] [--isolated] [--json] [--quiet] [--verbose] [--abs]
            [--from paths…] [--ignore-throws names] [--entry-throws error|warning|off]
            [--profile adoption|near-strict|strict] [--capabilities strict|trusted] [--gha] [--gitlab] [--what-if name:type… [--target name]]
 ```
@@ -51,6 +51,7 @@ nudo check <path> [--watch|-w] [--json] [--quiet] [--verbose] [--abs]
 Further flags, one line each (full tables in the [CLI Reference](../api/cli-reference.md#nudo-check)):
 
 - `--profile adoption|near-strict|strict` — gate profile (default `strict`): `near-strict` keeps L2 entry may-throw error for contracted entries and demotes unconstrained entries to warning; `adoption` demotes all L2 entry may-throw to warning; L1 stays error; an explicit `--entry-throws` value overrides.
+- `--isolated` — run the check in an isolated child process under the Node permission model (read-only FS, no writes/network/child processes/addons, allowlisted env, caches off); refuses `--watch`/`--fix`/`--write`/`--only`/`--dry-run`/`--gitlab`; requires Node with `--allow-net` (Node 25+) and fails closed otherwise.
 - `--quiet` — suppress the signature table (issues + summary + gate exit unchanged; a clean run prints one summary line) for large CI logs.
 - `--gha` — GitHub Actions inline annotations (`::error` / `::warning`); auto-enabled when `GITHUB_ACTIONS=true`.
 - `--gitlab` — GitLab Code Quality JSON array on stdout; redirect to `gl-code-quality-report.json` in CI.

@@ -180,7 +180,7 @@ pnpm run check src/ --ignore-throws TypeError,RangeError
 `nudo check` / `test` / `contract` / `export` 的分析都会**在分析进程内执行目标代码与侧车 JS**（Abs 求值不是沙箱）；包契约的 worker + Node 权限模型 / bwrap 隔离也只用于**明确受信任**的依赖契约，trust ≠ sandbox。
 
 - **可信仓库 / 受审查 PR**：可在无 secrets 的常规 CI job 上运行门禁与缓存配方（上文）；缓存开启时按 `nudo.cache.sign` + `NUDO_CACHE_KEY` 签名。
-- **不可信 PR / 外部提交**：不要在带 secrets 的 `pull_request_target` 或共享 runner 上执行 nudo；需要反馈时在**无密钥、一次性隔离 worker** 上运行，或仅用不执行代码的审查流程。
+- **不可信 PR / 外部提交**：不要在带 secrets 的 `pull_request_target` 或共享 runner 上执行 nudo；需要反馈时在**无密钥、一次性隔离 worker** 上运行，或仅用不执行代码的审查流程。在一次性无密钥 runner 上可加 `nudo check --isolated`（Node 权限模型子进程：只读文件系统、禁写/网络/子进程/addons，构建 CLI 禁 worker；仅白名单环境、缓存关闭；拒绝 `--fix`/`--write`/`--only`/`--dry-run`/`--gitlab`/`--watch`；需要 Node 25+ `--allow-net`，否则 fail-closed）。`--isolated` 仍执行目标与侧车 JS，宿主文件只读仍可读，**不是** secrets 隔离或容器替代品。
 - 完整边界与威胁模型以 [`design/kernel-merge.md`](./design/kernel-merge.md) 与 [`design/limitations.md`](./design/limitations.md) 为准。
 
 ## 缓存基准（冷 / 热 / CI / 内存）

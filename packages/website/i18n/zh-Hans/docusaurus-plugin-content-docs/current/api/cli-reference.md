@@ -52,6 +52,7 @@ nudo check <paths...> [options]
 | 选项 | 说明 |
 |------|------|
 | `--watch` / `-w` | 变更时重跑（旗标，不是动词） |
+| `--isolated` | 在 Node 权限模型的隔离子进程中执行本次检查：只读文件系统（禁止写盘）、禁止网络/子进程/addons/WASI/inspector/FFI（构建后的 CLI 同时禁止 worker 线程）、仅传白名单环境（不回传缓存/签名密钥）、磁盘缓存关闭。拒绝 `--watch` / `--fix` / `--write` / `--only` / `--dry-run` / `--gitlab`。要求 Node 权限模型支持网络拒绝（`--allow-net`，Node 25+）；不支持的运行时 fail-closed。宿主文件仍可读（只读、不是隐藏秘密的监牢）——只在无密钥的一次性 runner 上运行 |
 | `--json` | 结构化诊断 + 签名 —— `CheckJson`（1 文件）或 `CheckJsonMulti` 信封（N 文件）；不能与 `--abs` 组合。每条 issue 可带 `actions[]`（结构化下一步；命令以该文件为目标 —— 见 [Agent API](./agent.md#nudo-check)）。 |
 | `--quiet` | 压制 signatures 表 —— issues + summary + 门禁退出码不变；干净文件只打一行摘要。仅人类文本面（`--json` / `--gitlab` 机器契约不受影响） |
 | `--gha` | GitHub Actions 行内注解（`::error` / `::warning`）；`GITHUB_ACTIONS=true` 时自动启用 |

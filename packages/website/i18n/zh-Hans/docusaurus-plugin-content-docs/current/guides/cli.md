@@ -43,7 +43,7 @@ nudo — JavaScript types, computed
 门禁契约与入口 throws。成功与失败都会打印 signatures —— **不是静默**。
 
 ```bash
-nudo check <path> [--watch|-w] [--json] [--quiet] [--verbose] [--abs]
+nudo check <path> [--watch|-w] [--isolated] [--json] [--quiet] [--verbose] [--abs]
            [--from paths…] [--ignore-throws names] [--entry-throws error|warning|off]
            [--profile adoption|near-strict|strict] [--capabilities strict|trusted] [--gha] [--gitlab] [--what-if name:type… [--target name]]
 ```
@@ -51,6 +51,7 @@ nudo check <path> [--watch|-w] [--json] [--quiet] [--verbose] [--abs]
 其余旗标各一句（完整表见 [CLI 参考](../api/cli-reference.md#nudo-check)）：
 
 - `--profile adoption|near-strict|strict` —— 门禁 profile（默认 `strict`）：`near-strict` 对有契约入口保持 L2 入口 may-throw error、未约束入口降为 warning；`adoption` 把所有 L2 入口 may-throw 降为 warning；L1 仍为 error；显式 `--entry-throws` 值可覆盖。
+- `--isolated` —— 在 Node 权限模型的隔离子进程中执行本次检查（只读文件系统、禁止写盘/网络/子进程/addons、环境仅白名单、缓存关闭）；拒绝 `--watch`/`--fix`/`--write`/`--only`/`--dry-run`/`--gitlab`；要求 Node 支持 `--allow-net`（Node 25+），否则 fail-closed。
 - `--quiet` —— 压制 signatures 表（issues + summary + 门禁退出码不变；干净文件只打一行摘要），大仓 CI 日志降噪。
 - `--gha` —— GitHub Actions 行内注解（`::error` / `::warning`）；`GITHUB_ACTIONS=true` 时自动启用。
 - `--gitlab` —— GitLab Code Quality JSON 数组打到 stdout；CI 中重定向为 `gl-code-quality-report.json`。

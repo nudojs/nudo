@@ -34,6 +34,7 @@ import {
 } from "../check-gate-config.ts";
 import { attachPathErrors } from "../check-json-map.ts";
 import { createCheckInjectionCache } from "./check-injection-cache.ts";
+import { runIsolatedCheck } from "./isolated-check.ts";
 import { DIAG } from "@nudojs/core/internal";
 import { shouldEmitGha } from "../check-ci-flags.ts";
 import {
@@ -324,6 +325,10 @@ export function registerCheckCommand(program: Command): void {
     .description("Gate contracts + entry throws; print signatures (CI). Day 0 observation lives here.")
     .argument("[paths...]", "File(s) or directory(s) to check")
     .option("--watch, -w", "Watch files and re-run check on change")
+    .option(
+      "--isolated",
+      "Run this check in an isolated child process: Node permission sandbox (read-only FS, no writes/network/child processes/addons, sanitized env, caches disabled); refuses --watch/--fix/--write/--only/--dry-run/--gitlab",
+    )
     .option("--json", "Emit stable CheckJson (1 file) or CheckJsonMulti envelope (N files) for CI / Agent")
     .option(
       "--quiet",
@@ -374,6 +379,7 @@ export function registerCheckCommand(program: Command): void {
         paths: string[],
         opts: {
           watch?: boolean;
+          isolated?: boolean;
           json?: boolean;
           gha?: boolean;
           gitlab?: boolean;
@@ -453,6 +459,35 @@ export function registerCheckCommand(program: Command): void {
                 "separate variadic flags from paths with `--` (e.g. `nudo check --only nudo:entry-may-throw -- a.js b.js`) or list paths before the flags",
             },
           );
+          return;
+        }
+        // P4.4：`--isolated` 在 Node 权限模型子进程中执行整条 check；只读分析
+        // 形态，拒绝写盘/长驻/watch 旗标，继承 stdio 与子进程退出码。
+        if (opts.isolated) {
+          const conflictFlags = [
+            ...(opts.watch ? ["--watch"] : []),
+            ...(opts.fix ? ["--fix"] : []),
+            ...(opts.write ? ["--write"] : []),
+            ...(opts.only && opts.only.length > 0 ? ["--only"] : []),
+            ...(opts.dryRun ? ["--dry-run"] : []),
+            ...(opts.gitlab ? ["--gitlab"] : []),
+          ];
+          if (conflictFlags.length > 0) {
+            usageErrorExit(
+              opts.json,
+              `error: --isolated cannot be combined with ${conflictFlags.join("/")} (isolated check is read-only; materialization and watch modes are refused)`,
+            );
+            return;
+          }
+          const outcome = runIsolatedCheck({ rawArgs: process.argv.slice(2) });
+          if (!outcome.ok) {
+            usageErrorExit(opts.json, `error: ${outcome.error}`, {
+              suggestion:
+                "use a Node.js runtime with the permission model (--permission/--allow-net) or run without --isolated on a trusted workspace",
+            });
+            return;
+          }
+          process.exitCode = outcome.status;
           return;
         }
         // BUG-048：`--only` 的取值必须落在诊断码注册表（DIAG）内——旧实现里

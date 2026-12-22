@@ -244,7 +244,8 @@ function portOf(cfg) { return cfg?.server?.port ?? 8080; }
 | 可以宣称 | 不可以宣称 |
 |---|---|
 | 纯 JS / TS（注解剥离后按 JS 语义）上，基于真实调用点给出签名与 L1/L2 门禁 | 「不需要任何注解就能推出完整类型」——义务只来自显式契约或调用点事实（§1.1） |
-| 在**可信**仓库里作为 CI 门禁（与跑项目测试同信任级） | 「可用于不可信 PR / 用户提交」——分析会执行目标代码、sidecar 与 mock（信任边界见 `kernel-merge.md`） |
+| 在**可信**仓库里作为 CI 门禁（与跑项目测试同信任级） | 「默认可用于不可信 PR / 用户提交」——分析会执行目标代码、sidecar 与 mock（信任边界见 `kernel-merge.md`） |
+| `nudo check --isolated` 在 Node 权限模型隔离子进程中执行（只读文件系统、禁写/网络/子进程/addons，构建 CLI 禁 worker；白名单环境、缓存关闭；须 Node 25+ `--allow-net` 否则 fail-closed）作为无密钥一次性 runner 上的额外防线 | 「`--isolated` 是隐藏宿主秘密的只读监牢 / 替代容器」——宿主文件只读仍可读，且仍会执行目标代码与侧车 JS；不要与 secrets 同 runner，不要组合 `--fix`/`--watch`（文中拒绝） |
 | 已覆盖的内建 API 面可给出精确结果 | 「等价于完整 `@types` / Node 运行时」——env/harvest 覆盖有限，mock 不可替代（§2） |
 | 对可枚举调用点的函数给出 `call@` 见证 | 「全程序精确」——native 回调、动态 `require`、递归预算、闭包首次调用前返回面等均有天花板（§2、§3） |
 
