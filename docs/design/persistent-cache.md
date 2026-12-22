@@ -24,9 +24,9 @@
 
 加速边界（诚实声明）：
 
-- 服务的是：`contract` **打印/契约读取**冷启动、opt-in 的 `check` 冷路径、以及 harvest 依赖层（L2 已落地）。
-- **不**加速：`test` / `contract --emit` / `health` 的完整 evaluator 分析；`export` 整条投影链（但包契约输入文件本身的受限/可信 JS 加载在开启 `nudo.cache` 后走 L1 `package-contract` 图缓存）。
-- Abs 本体、AST、PolyFn、AnalysisResult、截断/opaque/mock 改道的**分析**结果——**不进磁盘**。
+- 服务的是：`contract` **打印/契约读取**冷启动、opt-in 的 `check` 冷路径、opt-in 的 `test` 报告冷路径（`CaseJson` + 断言报告 + env 失败记录）、opt-in 的 `health` 报告冷路径（`HealthReport`）、包契约导出图冷路径，以及 harvest 依赖层（L2 已落地）。
+- **不**加速：`contract --emit` 的完整 evaluator 分析与写盘判定；`export` 整条投影链（但包契约输入文件本身的受限/可信 JS 加载在开启 `nudo.cache` 后走 L1 `package-contract` 图缓存）；`test --freeze` / `test --abs` / `test --from` 与 `health --from`（写回/观察面/现场证据不入盘）。
+- Abs 本体、AST、PolyFn、AnalysisResult、截断/opaque/mock 改道的**分析**结果——**不进磁盘**（`test`/`health` 只存可 JSON 化的报告事实，不存 Abs）。
 
 ### 与 check / 契约配置的关系
 
@@ -77,6 +77,8 @@ L2 依赖磁盘      ~/.cache/nudo/deps/   node_modules 投影  ← 跨项目（
 | L1 package-contract | 成功加载的包契约导出图（`PackageContractGraph`）+ 闭包内容哈希 | 随 `nudo.cache` 开启；`export --format dts`、`contract --health` 与依赖包契约解析冷启动 |
 | L1 derive | 导出约束投影（无 Abs） | 设计已列，随 L1 基建 |
 | L1 check | `CheckJson`（`serializeCheckJson`） | **`false`**，需显式开 |
+| L1 test | `CaseJson` + 断言报告数据 + env 加载失败记录（无 Abs/AnalysisResult） | 随 `nudo.cache` 开启；仅普通分析形态（`--from` / `--freeze` / `--abs` 不读不写） |
+| L1 health | `HealthReport`（不含 `file`；`configShape` 命中时实时重算） | 随 `nudo.cache` 开启；`--from` 不读不写 |
 | L2 harvest | **HarvestJson**（纯 JSON 签名投影；读回 materialize 为 mock Abs 导出表） | **已落地**（harvest 路径默认走盘） |
 
 L2 harvest 落地形态（与实现对齐）：
@@ -106,6 +108,8 @@ globalPrefix = "nudo-" + kind + "-v" + schema + "@" + analysisAbi
 L2 harvest : prefix + pkg + version + harvestKnobs + dtsClosureHash
 L1 contract   : prefix + relFile + srcSha256 + sidecarFp + diskDepsFp + autoBind
 L1 check   : prefix + relFile + stableSrcSha256 + diskDepsFp + sidecarFp + autoBind
+L1 test    : sha256(ANALYSIS_ABI + "test" + L1 check base + bothPathsSelection + diagnosticsTier)
+L1 health  : sha256(ANALYSIS_ABI + "health" + L1 check base + diagnosticsTier)
 L1 package-contract : package-contract-v1 + entryRelPath + pkgRootRelPath + trusted|restricted + entrySrcSha256 + budgets
 ```
 
@@ -128,8 +132,11 @@ L1 package-contract : package-contract-v1 + entryRelPath + pkgRootRelPath + trus
 | `autoBind` 变 | 进 L1 键 → miss |
 | emit 白名单变 | 不进 contract 键；**磁盘命中不得绕过白名单** |
 | `analysisAbi` / schema / typescript 升 | 全局前缀变 → 全 miss |
-| 损坏 JSON / 未知节点 | miss，不 throw（package-contract 图解码/导出校验失败同样 miss） |
+| 损坏 JSON / 未知节点 | miss，不 throw（package-contract 图解码/导出校验失败、test/health 条目结构非法同样 miss） |
 | package-contract 闭包任一文件内容变 | 条目录入全部闭包文件 sha256，命中前逐文件重哈希；任一不符 → miss 重执行 |
+| `test --both-paths` / `--only` 选择变 | 进 test 键（排序去重后的函数名集）→ miss 重算 |
+| `health` 的 package.json 配置形状变 | 不进键；命中时实时重算 `configShape`（有则覆盖、无则清除），不带出陈旧形状 |
+| `test` / `health` 的 `--from` 注入 | 跳过缓存读写（外部调用证据不可作为整报告复用） |
 | 截断 / opaque 证据 | 不读不写 |
 | 用户删缓存目录 | 全 miss，行为不变 |
 
@@ -143,6 +150,7 @@ L1 package-contract : package-contract-v1 + entryRelPath + pkgRootRelPath + trus
 
 - ~~L2 harvest 磁盘层~~ **已落地**：HarvestJson 签名投影 + materialize mock Abs；键 = pkg+version+knobs+dtsClosureHash；`harvestPackageCached` 自动走 L2。
 - L1 package-contract 图缓存已落地（P4.2 首片）：仅存成功加载的导出图（`PackageContractGraph` 数据编解码，不存 Abs/源码），键绑定入口/包根身份、`trusted` 模式、执行预算与入口内容哈希；命中前对闭包文件逐一重哈希校验，未命中/校验失败 fail-open 回原运行时（受限解释器或可信 worker/bwrap）；由 `nudo.cache` 显式开启并继承 `nudo.cache.sign`。
+- L1 test / health 报告缓存已落地（P4.2 第二片）：`nudo test` 缓存 `CaseJson` + 断言报告 + env 加载失败记录（`test` 命名空间；`--both-paths` 选择进键；`--from` / `--freeze` / `--abs` 不读写）；`nudo health` 缓存 `HealthReport`（`health` 命名空间；不含 `file`，`configShape` 命中时实时重算；`--from` 不读写）；两者继承 `nudo.cache.sign`，配置错误时 CLI 预检 fail-closed。
 - L2 与 env 包生成路径（`@nudojs/harvester`）的 round-trip 验收、`typescript` 版本进 ABI 的完整 CI 策略。
 - `.nudo/cache` 与契约侧「隐式 refine 跨会话缓存」的用户文档边界：契约文件进 git，缓存不进——已定原则。
 - 精确依赖反向逐出、远程缓存、跨 ABI 迁移器：**明确不做**。
@@ -185,6 +193,11 @@ L1 package-contract : package-contract-v1 + entryRelPath + pkgRootRelPath + trus
 
 - packages/service/src/disk-cache.ts
 - packages/service/src/__tests__/disk-cache.test.ts
+- packages/nudojs/src/commands/cache-inputs.ts
+- packages/nudojs/src/commands/test-cache.ts
+- packages/nudojs/src/commands/health-cache.ts
+- packages/nudojs/src/__tests__/test-cache-roundtrip.e2e.test.ts
+- packages/nudojs/src/__tests__/health-cache-roundtrip.e2e.test.ts
 - packages/service/src/harvest-json.ts
 - packages/service/src/harvest-disk.ts
 - packages/service/src/harvest-node.ts

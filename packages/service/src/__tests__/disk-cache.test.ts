@@ -13,6 +13,8 @@ import {
   checkCacheKey,
   extractNudoImportSpecs,
   contractCacheKey,
+  testCacheKey,
+  healthCacheKey,
   sha256Hex,
   relativizePath,
   ANALYSIS_ABI,
@@ -122,6 +124,79 @@ describe("B3 disk cache atomic write", () => {
       expect(JSON.parse(readFileSync(target, "utf8")).value).toEqual({ v: 2 });
       expect(readdirSync(dirname(target))).toEqual([`${key}.json`]);
     });
+  });
+});
+
+describe("test cache key", () => {
+  it("sensitive to sidecar/deps/env/analysis config/autoBind/both-paths; name order stable", () => {
+    const src = "export function add(a, b) { return a + b; }\n";
+    const baseOpts = {
+      autoBind: true,
+      projectDir: "/p",
+      sidecarContent: "export const add = fn({ a: number() }, number());\n",
+      depContents: [{ path: "/p/dep.js", content: "export const x = 1;\n" }],
+      projectEnvNames: ["es"],
+      analysisCfg: {
+        mode: "exports",
+        evalMissingSlot: "off",
+        callSiteBudget: 3,
+        maxForks: 5000,
+        diagnostics: "default",
+      },
+    };
+    const base = testCacheKey("/p/a.js", src, baseOpts);
+    expect(base).toHaveLength(64);
+    expect(testCacheKey("/p/a.js", src + "\n", baseOpts)).not.toBe(base);
+    expect(
+      testCacheKey("/p/a.js", src, { ...baseOpts, sidecarContent: "different" }),
+    ).not.toBe(base);
+    expect(
+      testCacheKey("/p/a.js", src, {
+        ...baseOpts,
+        depContents: [{ path: "/p/dep.js", content: "export const x = 2;\n" }],
+      }),
+    ).not.toBe(base);
+    expect(
+      testCacheKey("/p/a.js", src, { ...baseOpts, projectEnvNames: ["node"] }),
+    ).not.toBe(base);
+    expect(
+      testCacheKey("/p/a.js", src, { ...baseOpts, autoBind: false }),
+    ).not.toBe(base);
+    expect(
+      testCacheKey("/p/a.js", src, {
+        ...baseOpts,
+        analysisCfg: { ...baseOpts.analysisCfg, diagnostics: "errors" },
+      }),
+    ).not.toBe(base);
+    expect(
+      testCacheKey("/p/a.js", src, {
+        ...baseOpts,
+        analysisCfg: { ...baseOpts.analysisCfg, mode: "all" },
+      }),
+    ).not.toBe(base);
+    const namesA = testCacheKey("/p/a.js", src, {
+      ...baseOpts,
+      alsoSynthesizeCases: ["b", "a"],
+    });
+    const namesB = testCacheKey("/p/a.js", src, {
+      ...baseOpts,
+      alsoSynthesizeCases: ["a", "b", "a"],
+    });
+    expect(namesA).toBe(namesB);
+    expect(namesA).not.toBe(base);
+    expect(
+      testCacheKey("/p/a.js", src, { ...baseOpts, alsoSynthesizeCases: true }),
+    ).not.toBe(namesA);
+
+    const healthBase = healthCacheKey("/p/a.js", src, baseOpts);
+    expect(healthBase).toHaveLength(64);
+    expect(healthBase).not.toBe(base);
+    expect(
+      healthCacheKey("/p/a.js", src, {
+        ...baseOpts,
+        analysisCfg: { ...baseOpts.analysisCfg, diagnostics: "errors" },
+      }),
+    ).not.toBe(healthBase);
   });
 });
 

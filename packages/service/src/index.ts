@@ -315,6 +315,8 @@ export {
   DiskCacheSignError,
   checkCacheKey,
   contractCacheKey,
+  testCacheKey,
+  healthCacheKey,
   openDiskCache,
   sha256Hex,
   relativizePath,

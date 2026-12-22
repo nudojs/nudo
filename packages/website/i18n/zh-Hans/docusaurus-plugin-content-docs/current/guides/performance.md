@@ -8,7 +8,7 @@ description: Nudo 分析性能 —— 预算（fork / 调用 / 调用点）、�
 两个常被混淆的独立杠杆：
 
 - **预算**管**精度**。Nudo 分析的是（可能无限的）执行的有限近似。预算用尽时，受影响的结果拓宽（`#widened`），并有诊断码说明 —— 绝不静默。
-- **磁盘缓存**（`.nudo/cache`）管一部分冷路径的**重复运行延迟**。**默认关闭**，且绝不加速 `test` / `export` / `health` 背后的完整分析。
+- **磁盘缓存**（`.nudo/cache`）管一部分冷路径的**重复运行延迟**：契约读取、包契约导出图，以及整文件 `check` / `test` / `health` 报告。**默认关闭**，且绝不加速 `contract --emit` 或 `export` 的整条投影链。
 
 ## 分析预算
 
@@ -66,6 +66,8 @@ env 覆盖（配置未设时）：`NUDO_CACHE_DIR` —— 绝对路径，或 `of
 | `contract` | 整文件 effectiveContract 表（导出 → 契约 JSON，或 implicit 负缓存） | `nudo contract` 打印 / 契约读取冷启动 |
 | `package-contract` | 成功加载的包契约导出图（`PackageContractGraph`）+ 闭包内容哈希 | `export --format dts <file.nudo.js>`、`contract --health` 与依赖包契约解析冷启动（命中前逐文件重哈希闭包；只存成功加载；`trusted` 模式与预算进入键） |
 | `check` | 整文件 `CheckJson` 报告 | 未变更文件在 `nudo check` 冷路径 —— 带 `--from` 时绝不读写（现场注入的证据不可作为整报告复用） |
+| `test` | `CaseJson` + 断言报告数据 + env 加载失败记录（无 Abs / `AnalysisResult`） | `nudo test` 冷路径 —— 带 `--from` / `--freeze` / `--abs` 时不读写；`--both-paths` / `--only` 选择进入键 |
+| `health` | `HealthReport` 事实（不含 `file`；命中时实时重算 `configShape`） | `nudo health` 冷路径 —— 带 `--from` 时不读写 |
 
 **键是内容寻址的**：对源码 + 侧车 + 依赖内容 + 配置维度（如 `contract.autoBind`）取 sha256，并带分析 ABI 前缀（`nudo-check-cache-v…+<version>`，其中含 TypeScript 版本 —— 不是 `package.json#version`）。升级 `@nudojs/*` → 前缀变 → 整层干净 miss。改源码、侧车或任一依赖 → 键变 → 自然 miss。
 
@@ -85,7 +87,7 @@ env 覆盖（配置未设时）：`NUDO_CACHE_DIR` —— 绝对路径，或 `of
 ```
 
 ```yaml
-# CI：打码 secret → env；check / contract / health 都读它
+# CI：打码 secret → env；check / test / contract / health 都读它
 - run: pnpm exec nudo check src/
   env:
     NUDO_CACHE_KEY: ${{ secrets.NUDO_CACHE_KEY }}
@@ -93,7 +95,7 @@ env 覆盖（配置未设时）：`NUDO_CACHE_DIR` —— 绝对路径，或 `of
 
 - 每条条目带内容签名；验签失败（值被篡改、签名被剥、密钥不对）= **miss** —— 重算，绝不采信。伪造的「绿」过不了签名，进不了门禁。
 - 签名与未签名条目**键空间分离**：轮换密钥（或开关签名）= 同路径干净的全量 miss —— 不脏命中、无孤儿要清理。
-- 配置 fail-closed：`sign: true` 却没有 `NUDO_CACHE_KEY`、或 `sign` 值不是布尔，`check` / `contract` / `health` **拒绝运行**（exit 1；`--json` 面走既有信封）。安全旋钮绝不静默退回无签名。
+- 配置 fail-closed：`sign: true` 却没有 `NUDO_CACHE_KEY`、或 `sign` 值不是布尔，`check` / `test` / `contract` / `health` 的缓存使用形态 **拒绝运行**（exit 1；`--json` 面走既有信封）。安全旋钮绝不静默退回无签名。
 - 密钥卫生：只放 env 或打码 CI secret —— 永不进仓库、绝不放进缓存目录本身。
 
 ### 依赖层（默认开启）
@@ -104,10 +106,10 @@ env 覆盖（配置未设时）：`NUDO_CACHE_DIR` —— 绝对路径，或 `of
 
 诚实边界：
 
-- **服务的面**：`contract` 打印 / 契约读取冷启动；opt-in 的 `check` 冷路径（未变更文件）；harvest 依赖层。
-- **不服务的面**：`test` / `contract --emit` / `health` 的完整求值器分析；`export` 的整条投影链。
-- **绝不进盘**：Abs 本体、AST、`PolyFn`、`AnalysisResult`，以及截断 / opaque / mock 改道的分析结果。
-- `--from`（现场调用点证据）完全跳过 `CheckJson` 读写。
+- **服务的面**：`contract` 打印 / 契约读取冷启动；包契约导出图加载；opt-in 的 `check` / `test` / `health` 冷路径（未变更文件）；harvest 依赖层。
+- **不服务的面**：`contract --emit` 的完整求值器分析与写盘判定；`export` 的整条投影链；`test --freeze` / `test --abs`；任何 `--from` 现场证据形态。
+- **绝不落盘**：Abs 本体、AST、`PolyFn`、`AnalysisResult`，以及被截断 / opaque / mock 改道的分析结果；`test` / `health` 只存可 JSON 化的报告事实。
+- `--from`（现场调用点证据）完全跳过整报告缓存读写（`check`、`test`、`health`）。
 
 缓存让未变更文件的重复 check 在代数面上更便宜。它不是「让 Nudo 变快」的通用开关 —— 先看预算和契约。
 
@@ -163,7 +165,7 @@ jobs:
           key: nudo-check-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-${{ hashFiles('src/**') }}
 ```
 
-把 `src/**`（与 lockfile 文件名）换成你实际 check 的布局。用单个 `actions/cache@v4` 步骤也可以 —— `restore`/`save` 拆开只是把保存变成显式、可加条件的步骤。不可信 runner 上**不要**照抄这份配方：结构合法的伪造 `CheckJson` 能制造假阴性 —— 在那里保持缓存关闭（`nudo.cache: false` / `NUDO_CACHE_DIR=off`），或加条目签名（见上「条目签名」）。
+把 `src/**`（与 lockfile 文件名）换成你实际 check 的布局。用单个 `actions/cache@v4` 步骤也可以 —— `restore`/`save` 拆开只是把保存变成显式、可加条件的步骤。同一份 restore 出来的层也服务 opt-in 的 `nudo test` / `nudo health` 报告缓存（`test` / `health` 命名空间）。不可信 runner 上**不要**照抄这份配方：结构合法的伪造 `CheckJson` 能制造假阴性 —— 在那里保持缓存关闭（`nudo.cache: false` / `NUDO_CACHE_DIR=off`），或加条目签名（见上「条目签名」）。
 
 ## 会话缓存上限（进程内 LRU）
 

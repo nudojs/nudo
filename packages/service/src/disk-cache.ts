@@ -476,6 +476,92 @@ export function checkCacheKey(
 }
 
 /**
+ * `nudo test` 报告键（L1，design-persistent-cache）：test 面复用 check 键的
+ * 输入维度（相对路径/源码/侧车/依赖/env/analysis 配置/能力档）并追加
+ * `--both-paths` 选择维度（`true` 或排序后的函数名集；不同选择会合成不同
+ * 见证集）。`test` 的分析固定走 `caseMode="all"`，不随 `nudo.analysis.mode`
+ * 改变 case 观察面；配置 mode 仍随 check 键维度保留（防未来口径变化串味）。
+ */
+export function testCacheKey(
+  filePath: string,
+  source: string,
+  opts: {
+    autoBind: boolean;
+    projectDir?: string;
+    sidecarContent?: string | null;
+    depContents?: Array<{ path: string; content: string | null }>;
+    projectEnvNames?: string[];
+    analysisCfg?: {
+      mode?: string;
+      evalMissingSlot?: string;
+      callSiteBudget?: number;
+      maxForks?: number;
+      diagnostics?: string;
+    };
+    alsoSynthesizeCases?: boolean | readonly string[];
+  },
+): string {
+  const also =
+    opts.alsoSynthesizeCases === true
+      ? "all"
+      : Array.isArray(opts.alsoSynthesizeCases)
+        ? [...new Set(opts.alsoSynthesizeCases)].sort().join(",")
+        : "none";
+  const base = checkCacheKey(filePath, source, {
+    autoBind: opts.autoBind,
+    ...(opts.projectDir !== undefined ? { projectDir: opts.projectDir } : {}),
+    ...(opts.sidecarContent !== undefined ? { sidecarContent: opts.sidecarContent } : {}),
+    ...(opts.depContents !== undefined ? { depContents: opts.depContents } : {}),
+    ...(opts.projectEnvNames !== undefined ? { projectEnvNames: opts.projectEnvNames } : {}),
+    ...(opts.analysisCfg !== undefined
+      ? { analysisCfg: { ...opts.analysisCfg, entryThrows: "off", ignoreThrows: "" } }
+      : {}),
+  });
+  return sha256Hex(
+    [ANALYSIS_ABI, "test", base, also, opts.analysisCfg?.diagnostics ?? "-"].join("\0"),
+  );
+}
+
+/**
+ * `nudo health` 报告键（L1，design-persistent-cache）：与 test 同款输入维度
+ * （health 固定用 `caseMode="none"` 的无约束分析面；domain 段隔离其他命令），
+ * 另把 `diagnostics` tier 独立哈希（与内存 analysis cache 同维度）。
+ * `--from` 注入外部调用记录时调用方不走缓存。
+ */
+export function healthCacheKey(
+  filePath: string,
+  source: string,
+  opts: {
+    autoBind: boolean;
+    projectDir?: string;
+    sidecarContent?: string | null;
+    depContents?: Array<{ path: string; content: string | null }>;
+    projectEnvNames?: string[];
+    analysisCfg?: {
+      mode?: string;
+      evalMissingSlot?: string;
+      callSiteBudget?: number;
+      maxForks?: number;
+      diagnostics?: string;
+    };
+  },
+): string {
+  const base = checkCacheKey(filePath, source, {
+    autoBind: opts.autoBind,
+    ...(opts.projectDir !== undefined ? { projectDir: opts.projectDir } : {}),
+    ...(opts.sidecarContent !== undefined ? { sidecarContent: opts.sidecarContent } : {}),
+    ...(opts.depContents !== undefined ? { depContents: opts.depContents } : {}),
+    ...(opts.projectEnvNames !== undefined ? { projectEnvNames: opts.projectEnvNames } : {}),
+    ...(opts.analysisCfg !== undefined
+      ? { analysisCfg: { ...opts.analysisCfg, entryThrows: "off", ignoreThrows: "" } }
+      : {}),
+  });
+  return sha256Hex(
+    [ANALYSIS_ABI, "health", base, opts.analysisCfg?.diagnostics ?? "-"].join("\0"),
+  );
+}
+
+/**
  * effectiveContract 表键（L1 Phase B，design-persistent-cache）。
  * 维度：相对路径 + 源码 sha256 + autoBind + 侧车内容 sha256 + import 依赖
  * （dep 路径相对化，与 checkCacheKey 同口径）。

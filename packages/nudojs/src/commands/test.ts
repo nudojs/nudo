@@ -19,12 +19,12 @@ import {
 import {
   analysisErrorCountOf,
   analyzeFileForTest,
-  getPathEnvLoadErrors,
   SYNTAX_ERROR_CODE,
   USAGE_ERROR_CODE,
   type AlsoSynthesizeCases,
   type AnalysisResult,
   type CallRecord,
+  type TestReport,
 } from "@nudojs/service";
 import { ENV_UNRESOLVED_CODE } from "../check-json-map.ts";
 import { DIAG } from "@nudojs/core/internal";
@@ -36,6 +36,7 @@ import {
   attachTargetErrors,
   collectExternalRecords,
   collectTargets,
+  diskCacheSignConfigError,
   emitJsonDoc,
   reportPathErrors,
   startWatch,
@@ -48,6 +49,12 @@ import {
   type EmitCasesOptions,
   type PathError,
 } from "./shared.ts";
+import {
+  prepareTestCache,
+  storeTestCache,
+  testEnvLoadErrors,
+  type CachedTestFile,
+} from "./test-cache.ts";
 
 // ---------------------------------------------------------------------------
 // test — 逐 case 调用点真值 + 可选断言
@@ -157,6 +164,102 @@ async function analyzeForTest(
   }
 }
 
+/** 输出 path-env 加载失败告警（与 check 同格式；--json 走 stderr）。 */
+function printTestEnvWarnings(
+  errors: Array<{ path: string; error: string; baseDir: string }>,
+  opts: { json?: boolean; envErrorSeen?: Set<string> },
+): void {
+  const seen = opts.envErrorSeen ?? new Set<string>();
+  const fresh = errors.filter((e) => !seen.has(`${e.baseDir}\0${e.path}\0${e.error}`));
+  if (fresh.length === 0) return;
+  const emit = opts.json ? console.error : console.log;
+  emit("");
+  emit("env warnings");
+  for (const e of fresh) {
+    seen.add(`${e.baseDir}\0${e.path}\0${e.error}`);
+    emit(`  [WARNING] path env failed to load: ${e.path} — ${e.error}  (${ENV_UNRESOLVED_CODE})`);
+  }
+}
+
+/** 人类面分析诊断（缓存命中轮直接消费 CaseJson.diagnostics 的形状）。 */
+function printHumanDiagnostics(
+  diags: Array<{
+    range: { start: { line: number; column: number } };
+    severity: string;
+    message: string;
+    code?: string;
+  }>,
+  filePath: string,
+): void {
+  if (diags.length === 0) return;
+  console.log("\ndiagnostics");
+  for (const d of diags) {
+    const loc = `${displayPathOf(filePath)}:${d.range.start.line}:${d.range.start.column}`;
+    console.log(paintOne(`  [${d.severity}] ${loc} ${d.message}${d.code ? ` (${d.code})` : ""}`));
+  }
+}
+
+function printBothPathsHint(hint: readonly string[] | undefined): void {
+  if (!hint || hint.length === 0) return;
+  console.log("\nboth-paths");
+  const n = hint.length;
+  console.log(
+    paintOne(
+      `  ${n} function${n === 1 ? "" : "s"} also ${n === 1 ? "has" : "have"} call-site records: ${hint.join(", ")} (directive cases and call@/entry@ were reported separately)`,
+    ),
+  );
+  console.log(
+    paintOne(
+      "  → rerun with --both-paths to report both paths in one round (sources stay labeled: directive vs callsite)",
+    ),
+  );
+}
+
+/** 命中 test 磁盘缓存：复用 miss 轮的输出面，不重跑分析器。 */
+function emitCachedTest(
+  filePath: string,
+  cached: CachedTestFile,
+  opts: {
+    json?: boolean;
+    jsonLines?: boolean;
+    jsonCollect?: CaseJsonEnvelope[];
+    pathErrors?: CaseJsonPathError[];
+    targetErrors?: CaseJsonPathError[];
+    envErrorSeen?: Set<string>;
+    alsoSynthesizeCases?: AlsoSynthesizeCases;
+  },
+): void {
+  const report: TestReport = {
+    ...cached.report,
+    file: opts.json ? filePath : displayPathOf(filePath),
+  };
+  if (opts.json) {
+    const pathErrors = opts.pathErrors ?? [];
+    const targetErrors = opts.targetErrors ?? [];
+    const envelope = finalizeCaseJson(cached.json, report, pathErrors, cached.analysisErrors);
+    const withTarget = attachTargetErrors(envelope, targetErrors);
+    if (opts.jsonCollect) {
+      opts.jsonCollect.push(withTarget);
+    } else {
+      emitJsonDoc(withTarget, opts.jsonLines === true);
+      process.exitCode = withTarget.ok ? 0 : 1;
+    }
+  } else {
+    console.log(paint(formatTestReport(report)));
+    if (report.failed > 0 || cached.analysisErrors > 0) process.exitCode = 1;
+  }
+  printTestEnvWarnings(cached.envLoadErrors, {
+    json: opts.json,
+    envErrorSeen: opts.envErrorSeen,
+  });
+  if (!opts.json) {
+    printHumanDiagnostics(cached.json.diagnostics, filePath);
+    if (opts.alsoSynthesizeCases === undefined) {
+      printBothPathsHint(cached.bothPathsHint);
+    }
+  }
+}
+
 async function runTest(
   file: string,
   opts: {
@@ -213,6 +316,27 @@ async function runTest(
     process.exitCode = 1;
     return;
   }
+  const cache = await prepareTestCache(filePath, source, {
+    from: opts.from,
+    hasFreeze: opts.freeze !== undefined,
+    abs: opts.abs === true,
+    ...(opts.alsoSynthesizeCases !== undefined
+      ? { alsoSynthesizeCases: opts.alsoSynthesizeCases }
+      : {}),
+  });
+  if (cache.cached) {
+    emitCachedTest(filePath, cache.cached, {
+      json: opts.json,
+      jsonLines: opts.jsonLines,
+      jsonCollect: opts.jsonCollect,
+      pathErrors: opts.pathErrors,
+      targetErrors: opts.targetErrors,
+      envErrorSeen: opts.envErrorSeen,
+      alsoSynthesizeCases: opts.alsoSynthesizeCases,
+    });
+    return;
+  }
+
   const analysis = await analyzeForTest(filePath, source, opts.from, opts.alsoSynthesizeCases);
   if (!analysis.ok) {
     // Bug 650：解析失败此前直接上浮到顶层 catch ⇒ 裸 message、无文件名、
@@ -254,6 +378,33 @@ async function runTest(
     }
   }
 
+  const cacheWritable =
+    cache.disk !== undefined &&
+    cache.key !== undefined &&
+    cache.cached === undefined &&
+    opts.freeze === undefined &&
+    opts.abs !== true;
+  let cacheEntry: CachedTestFile | undefined;
+  if (cacheWritable) {
+    const report = buildTestReport(filePath, result, {
+      entryContractNotes: entryContractNoteFns(filePath, source, result),
+    });
+    cacheEntry = {
+      v: 1,
+      json: serializeCaseJson(result, filePath),
+      report: {
+        passed: report.passed,
+        failed: report.failed,
+        unchecked: report.unchecked,
+        outcomes: report.outcomes,
+        caseLines: report.caseLines,
+      },
+      analysisErrors: analysisErrorCount,
+      bothPathsHint: result.bothPathsHint ?? [],
+      envLoadErrors: testEnvLoadErrors(filePath),
+    };
+  }
+
   if (opts.json) {
     if (opts.abs) {
       // Bug 957：用法错误在 `--json` 下也必须有机器可读产物（绝不空 stdout）。
@@ -262,7 +413,9 @@ async function runTest(
       });
       return;
     }
-    const report = buildTestReport(filePath, result);
+    const report: TestReport = cacheEntry
+      ? { ...cacheEntry.report, file: filePath }
+      : buildTestReport(filePath, result);
     // 信封（assertions → pathErrors → ok → summary.errors）与 agent `nudo/test`
     // 同一份构造器（service 的 `finalizeCaseJson`）。
     const pathErrors = opts.pathErrors ?? [];
@@ -273,7 +426,7 @@ async function runTest(
     // health 的「模块级求值失败必须红」同口径；`--json` 面同时带 `ok` 与
     // error 计数（CI 消费方不必解析 diagnostics[] 才能发现失败）。
     const json: CaseJsonEnvelope = finalizeCaseJson(
-      serializeCaseJson(result, filePath),
+      cacheEntry?.json ?? serializeCaseJson(result, filePath),
       report,
       pathErrors,
       analysisErrorCount,
@@ -305,9 +458,11 @@ async function runTest(
   } else {
     // 人类默认面：entry@ 回退 × 有效契约（check 同判定）加注解行；
     // --json / --abs 输出面不碰
-    const report = buildTestReport(displayPathOf(filePath), result, {
-      entryContractNotes: entryContractNoteFns(filePath, source, result),
-    });
+    const report: TestReport = cacheEntry
+      ? { ...cacheEntry.report, file: displayPathOf(filePath) }
+      : buildTestReport(displayPathOf(filePath), result, {
+          entryContractNotes: entryContractNoteFns(filePath, source, result),
+        });
     console.log(paint(formatTestReport(report)));
     if (report.failed > 0 || analysisErrorCount > 0) process.exitCode = 1;
   }
@@ -316,21 +471,10 @@ async function runTest(
   // 仅告警——不改退出码、不改 case 输出结构（--json 面走 stderr，stdout
   // 保持机器契约）。preload 点在 analyzeFileAsync 内部（baseDir=dirname），
   // 此处按同 baseDir 过滤；seen 表跨文件去重（同 baseDir 多文件只报一次）。
-  {
-    const seen = opts.envErrorSeen ?? new Set<string>();
-    const envLoadErrors = getPathEnvLoadErrors(dirname(filePath)).filter(
-      (e) => !seen.has(`${e.baseDir}\0${e.path}\0${e.error}`),
-    );
-    if (envLoadErrors.length > 0) {
-      const emit = opts.json ? console.error : console.log;
-      emit("");
-      emit("env warnings");
-      for (const e of envLoadErrors) {
-        seen.add(`${e.baseDir}\0${e.path}\0${e.error}`);
-        emit(`  [WARNING] path env failed to load: ${e.path} — ${e.error}  (${ENV_UNRESOLVED_CODE})`);
-      }
-    }
-  }
+  printTestEnvWarnings(testEnvLoadErrors(filePath), {
+    json: opts.json,
+    envErrorSeen: opts.envErrorSeen,
+  });
 
   // diagnostics：分析错误上屏
   //
@@ -340,14 +484,8 @@ async function runTest(
   // Bug 919：`--abs` **不**排除诊断上屏 ⇒ 默认面 / `--json` 面 / `--abs`
   // 面**对**同一文件的**诊断条数一致**（此前 `--abs` 把整段 diagnostics 吞掉
   // ⇒ 期望写错在观察面上是「屏幕上零提示」的假绿）。
-  if (!opts.json && result.diagnostics.length > 0) {
-    console.log("\ndiagnostics");
-    for (const d of result.diagnostics) {
-      // #7 路径口径与 check 同规：cwd 内相对展示；目标在 cwd 外打绝对路径
-      //（displayPathOf：relative 以 .. 开头即逃出 cwd，回落原值）
-      const loc = `${displayPathOf(filePath)}:${d.range.start.line}:${d.range.start.column}`;
-      console.log(paintOne(`  [${d.severity}] ${loc} ${d.message}${d.code ? ` (${d.code})` : ""}`));
-    }
+  if (!opts.json) {
+    printHumanDiagnostics(result.diagnostics, filePath);
   }
 
   // ABS-04：默认互斥（@nudo:case × call@/entry@）的可发现性提示——
@@ -360,18 +498,7 @@ async function runTest(
     opts.alsoSynthesizeCases === undefined &&
     result.bothPathsHint?.length
   ) {
-    console.log("\nboth-paths");
-    const n = result.bothPathsHint.length;
-    console.log(
-      paintOne(
-        `  ${n} function${n === 1 ? "" : "s"} also ${n === 1 ? "has" : "have"} call-site records: ${result.bothPathsHint.join(", ")} (directive cases and call@/entry@ were reported separately)`,
-      ),
-    );
-    console.log(
-      paintOne(
-        "  → rerun with --both-paths to report both paths in one round (sources stay labeled: directive vs callsite)",
-      ),
-    );
+    printBothPathsHint(result.bothPathsHint);
   }
 
   if (opts.freeze && emitOut) {
@@ -408,6 +535,7 @@ async function runTest(
     for (const name of removedWitnesses) console.log(`  - ${name}`);
     for (const line of skippedLines) console.log(line);
   }
+  if (cacheEntry) storeTestCache(cache, cacheEntry);
 }
 
 export function registerTestCommand(program: Command): void {
@@ -621,6 +749,16 @@ export function registerTestCommand(program: Command): void {
           freeze = { mode, dryRun: opts.dryRun === true, exitOnDiff: opts.exitOnDiff === true };
         }
 
+        // `nudo.cache.sign` 预检（B3 信任面）：test 报告缓存只在正常分析形态
+        // 启用（--from / --freeze / --abs 不走缓存）；签名开但 NUDO_CACHE_KEY
+        // 缺席 ⇒ 拒绝运行（安全旋钮不静默降级）。
+        if (opts.abs !== true && freeze === undefined && opts.from === undefined) {
+          const signErr = diskCacheSignConfigError(targets);
+          if (signErr) {
+            usageError(opts.json, signErr);
+            return;
+          }
+        }
         // env-unresolved 告警去重表：单次批跑共享（同 baseDir 多文件只报
         // 一次）；watch 每轮开跑前清空（console.clear 后告警需重印）
         const envErrorSeen = new Set<string>();
