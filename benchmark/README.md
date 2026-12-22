@@ -14,6 +14,7 @@
 | **S1 per-file profile** (ABS-17) | Where does a full-tree cold run actually spend its time? | per-file ms / `loadModule` calls / CPU self-time | No (diagnostic) | `benchmark/s1/profile-cold.mts` |
 | **S1 bundle fixtures** (ABS-17) | Is getter-style bundler output the pathological input? | 5 function-export morphologies + `--objects N` object-export repro, per-file ms / CPU stack | No (control + repro) | `benchmark/s1/generate-bundle-fixtures.mts` → `benchmark/s1/.bundles/` (gitignored) |
 | **OSS real packages** | Cold / check / hub-edit + **L1 zero-FP** on real code | wall-clock + FP count (12 packages: commander / yargs / semver / @changesets/cli / …) | **Regression gate** | `pnpm run benchmark:oss` / `benchmark:oss:gate` → `docs/reports/oss-perf-baseline.{md,json}` (generated locally; gitignored) |
+| **Cache CLI** | Project disk-cache cold / warm / CI one-file edit + child max RSS | wall-clock + maxRSS + cache size (synthetic fixture; `nudo.cache`) | No (measurement only) | `pnpm run benchmark:cache` → `docs/reports/cache-perf-baseline.{md,json}` (generated locally; gitignored) |
 | **micro vs tsc** | Single-file analyze vs `tsc` program cost | median ms | No | `benchmark/micro/` |
 | **agent-dx** | Agent red→green loops Nudo vs TS | detectRate / silentGreen / rounds / tokens | No (DX ops metric) | `pnpm run agent-dx` |
 | **legacy infer** (`results/`) | *Old* “infer type string” accuracy on 24 synth cases | exact% against type-string expected | **No — different oracle** | `pnpm run benchmark` → `benchmark/results/latest.json` |
@@ -64,6 +65,7 @@ benchmark/
   src/               ← legacy infer runner / gate / compare
   s1/                ← monorepo cold/warm/edit (synthetic + `--corpus` real mode)
   oss/               ← real OSS packages (10-pkg corpus, see oss/packages.mts) + regression gate
+  cache/             ← CLI project disk-cache cold/warm/CI-edit + memory (`nudo.cache`)
   micro/             ← micro benches (incl. vs tsc)
   agent-dx/          ← Nudo vs TS agent repair loops
   lsp-rounds/        ← OSS bug-repair / PRD race harness outputs

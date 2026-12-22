@@ -193,6 +193,10 @@ L1 package-contract : package-contract-v1 + entryRelPath + pkgRootRelPath + trus
 
 ---
 
+### 公开缓存基准
+
+`pnpm build && pnpm run benchmark:cache`（`benchmark/cache/run.mts`）在生成式 fixture 上跑真实 CLI 进程：无缓存 / 冷缓存 / 热缓存（CI restore）/ CI 单文件编辑，同时记录子进程 max RSS 与 `.nudo-cache` 体积/命名空间；报告写 `docs/reports/cache-perf-baseline.{md,json}`（gitignored）。`benchmark/cache/README.md` 说明各 workload 的可加速边界与噪声口径。
+
 ## 源码锚点
 
 - packages/service/src/disk-cache.ts
@@ -205,6 +209,9 @@ L1 package-contract : package-contract-v1 + entryRelPath + pkgRootRelPath + trus
 - packages/nudojs/src/__tests__/health-cache-roundtrip.e2e.test.ts
 - packages/nudojs/src/__tests__/contract-emit-cache.e2e.test.ts
 - packages/service/src/__tests__/contract-emit-cache.test.ts
+- benchmark/cache/run.mts
+- benchmark/cache/generate-fixture.mts
+- benchmark/cache/README.md
 - packages/service/src/harvest-json.ts
 - packages/service/src/harvest-disk.ts
 - packages/service/src/harvest-node.ts

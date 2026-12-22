@@ -183,6 +183,15 @@ pnpm run check src/ --ignore-throws TypeError,RangeError
 - **不可信 PR / 外部提交**：不要在带 secrets 的 `pull_request_target` 或共享 runner 上执行 nudo；需要反馈时在**无密钥、一次性隔离 worker** 上运行，或仅用不执行代码的审查流程。
 - 完整边界与威胁模型以 [`design/kernel-merge.md`](./design/kernel-merge.md) 与 [`design/limitations.md`](./design/limitations.md) 为准。
 
+## 缓存基准（冷 / 热 / CI / 内存）
+
+```bash
+pnpm build && pnpm run benchmark:cache -- --quick
+# 报告：docs/reports/cache-perf-baseline.{md,json}（gitignored）
+```
+
+`benchmark/cache/README.md` 记录生成式 fixture、各 workload 的四相（无缓存 / 冷 / 热=CI restore / 单文件编辑）与 max RSS 采样口径；它是测量而非门禁，不改变可信/不可信 runner 的缓存策略（上文）。
+
 ## 精度门禁（本仓库）
 
 | 门禁 | 位置 |

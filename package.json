@@ -48,6 +48,7 @@
     "benchmark:s1:real": "tsx benchmark/s1/bench-monorepo.mts --corpus .",
     "benchmark:s1:real:quick": "tsx benchmark/s1/bench-monorepo.mts --corpus . --quick",
     "benchmark:s1:real:clean": "tsx benchmark/s1/run-clean.mts --corpus . --quick --clean-corpus --report clean",
+    "benchmark:cache": "tsx benchmark/cache/run.mts",
     "benchmark:oss": "tsx benchmark/oss/bench-oss.mts",
     "benchmark:oss:gate": "node benchmark/oss/gate.mjs",
     "ci:version": "node scripts/gate-major.mjs --save-baseline && changeset version && node scripts/gate-major.mjs --check-baseline && node scripts/bump-vscode-version.mjs && node scripts/gen-releases.mjs && node scripts/gen-api-docs.mjs",

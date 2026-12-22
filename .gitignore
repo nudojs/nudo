@@ -37,6 +37,7 @@ benchmark/results
 benchmark/micro/out
 benchmark/s1/.corpus
 benchmark/s1/.bundles
+benchmark/cache/.corpus
 
 .wrangler/
 

@@ -190,6 +190,19 @@ jobs:
 
 `NUDO_MEMORY_BUDGET_MB` 覆盖预算（`512` = 512 MiB；`0` / `off` 关闭预算；其它取值回落默认）。每次释放向 stderr 打一行（`nudo: memory budget reached …`）；stdout（含 `--json`）不受影响。
 
+## 缓存基准（冷 / 热 / CI / 内存）
+
+`benchmark/cache` 提供一条可复现的 CLI 基准：
+
+```bash
+pnpm build                      # 基准默认跑 packages/nudojs/dist/index.js
+pnpm run benchmark:cache        # 32 个生成模块，3 次 warm 采样
+pnpm run benchmark:cache -- --quick
+pnpm run benchmark:cache -- --source   # 开发模式：tsx loader（含约 0.7s 启动开销）
+```
+
+它用全新 CLI 进程依次跑 `check`、`test`、`contract --coverage`、`contract --emit --all --dry-run` 与 `export --format dts`（包契约图），分四相采样：**无缓存**基线、**冷缓存**（空 `.nudo-cache`）、**热缓存**（保留缓存 = CI restore）、**CI 单文件编辑**（改一个源码/契约文件）。每相记录墙钟毫秒与子进程 **max RSS**（经 Node `--import` exit hook），报告附缓存条目数、体积与命名空间，输出到 `docs/reports/cache-perf-baseline.{md,json}`（本地生成、gitignored）。哪些被加速、哪些不被加速（例如 `contract --coverage` 仍会逐文件分析，warm 近乎持平是预期）见 `benchmark/cache/README.md`。
+
 ## 配置速查
 
 | 想要 | 设置 |

@@ -207,7 +207,8 @@
 - P4.2（首片，2026-12-22）：包契约图解析磁盘缓存——`nudo.cache` 开启时，成功加载的包契约导出图（`PackageContractGraph` 数据编解码）落到 `package-contract` 命名空间；键绑定入口/包根身份、`trusted|restricted`、执行预算与入口内容哈希，命中前对闭包文件逐一重哈希，损坏/陈旧 fail-open 回受限解释器或可信 worker/bwrap；服务 `export --format dts <file.nudo.js>`、`contract --health` 与依赖包契约解析，继承 `nudo.cache.sign`。
 - P4.2（第二片，2026-12-22）：`test` / `health` 报告磁盘缓存——`nudo test` 缓存 `CaseJson` + 断言报告 + env 失败记录（`test` 命名空间；键含 `--both-paths`/`--only` 选择、analysis 配置与 diagnostics tier；`--from`/`--freeze`/`--abs` 不读写；`nudo.cache.sign` 预检 fail-closed）；`nudo health` 缓存 `HealthReport`（`health` 命名空间；不含 `file`，命中时实时重算 `configShape`；`--from` 不读写）；两者只存可 JSON 化报告事实（不存 Abs/AnalysisResult），损坏/版本不符/结构非法 fail-open 重算。
 - P4.2（第三片，2026-12-22）：`contract --emit` 直写分支缓存——`emitContract` 结果落 `contract-emit` 命名空间；键绑定源码/侧车/依赖/env/analysis 配置/能力档 + `mode`/`all`/有序 `fnNames`/cwd；`--from`/缓冲源/自定义 loader 不读写；命中非 dryRun 时补执行原子写盘（写盘副作用不丢）；root 驱动派生分支仍现场分析；损坏/结构非法 fail-open 重算。
-- 仍待实施：P4.2 其余性能面（`export` 整条投影链与 `contract --emit` root 驱动派生分支缓存，以及公开冷/热/CI/内存基准）、P4.3 生态稳定版与工具、P4.4 信任/CI 隔离执行与缓存签名深化；P4.5 证据驱动残余（生成器 CPS、fork 动态写、Phase 4）保持暂缓。
+- P4.2（第四片，2026-12-22）：公开缓存基准——`benchmark/cache/run.mts`（`pnpm run benchmark:cache`）用真实 CLI 进程跑 `check`/`test`/`contract --coverage`/`contract --emit --all --dry-run`/`export --format dts`（包契约图）四相（无缓存基线 / 冷缓存 / 热缓存=CI restore / CI 单文件编辑），经 `--import` exit hook 记录子进程 max RSS 与 `.nudo-cache` 体积/命名空间，输出 `docs/reports/cache-perf-baseline.{md,json}`（gitignored）；`benchmark/cache/README.md` 钉住可加速边界（`coverage` 仍逐文件分析、近持平诚实体现在报告中）。
+- 仍待实施：P4.2 其余性能面（`export` 整条投影链与 `contract --emit` root 驱动派生分支缓存）、P4.3 生态稳定版与工具、P4.4 信任/CI 隔离执行与缓存签名深化；P4.5 证据驱动残余（生成器 CPS、fork 动态写、Phase 4）保持暂缓。
 
 ## 5. 跨阶段验收与门禁
 

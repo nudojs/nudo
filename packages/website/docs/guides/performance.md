@@ -192,6 +192,19 @@ The `nudo` CLI wires a **memory budget** (a quarter of the V8 heap limit, so it 
 
 `NUDO_MEMORY_BUDGET_MB` overrides the budget (`512` = 512 MiB; `0` / `off` disables the budget; any other value falls back to the default). Each release prints one line on stderr (`nudo: memory budget reached …`); stdout — including `--json` — is unaffected.
 
+## Benchmarking the cache (cold / warm / CI / memory)
+
+A reproducible CLI benchmark lives in `benchmark/cache`:
+
+```bash
+pnpm build                      # the benchmark defaults to packages/nudojs/dist/index.js
+pnpm run benchmark:cache        # 32 generated modules, 3 warm samples
+pnpm run benchmark:cache -- --quick
+pnpm run benchmark:cache -- --source   # dev mode: tsx loader (includes ~0.7 s startup)
+```
+
+It runs fresh CLI processes for `check`, `test`, `contract --coverage`, `contract --emit --all --dry-run`, and `export --format dts` (package-contract graph) in four phases: **no cache** baseline, **cold** (empty `.nudo-cache`), **warm** (retained cache = CI restore), and **CI one-file edit** (one source/contract file changed). Each phase records wall-clock ms and child **max RSS** (via a Node `--import` exit hook), and the report includes cache entries, size, and namespaces under `docs/reports/cache-perf-baseline.{md,json}` (gitignored). See `benchmark/cache/README.md` for what is and is not accelerated (for example, `contract --coverage` still analyzes every file; its near-flat warm time is expected).
+
 ## Config summary
 
 | Want | Set |
