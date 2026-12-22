@@ -95,6 +95,7 @@ import {
   mergeIgnoreThrows,
   resolveEntryThrows,
   type EntryThrowsMode,
+  type EntryThrowsPolicy,
   type GateProfile,
 } from "../check-gate-config.ts";
 import {
@@ -192,7 +193,7 @@ export const CACHE_HINT =
 /** CLI 门禁选项形状（--entry-throws / --profile / --ignore-throws） */
 type GateCliOptions = {
   ignoreThrows?: string[];
-  entryThrows?: EntryThrowsMode;
+  entryThrows?: EntryThrowsPolicy;
   profile?: GateProfile;
 };
 
@@ -212,7 +213,7 @@ type GateCliOptions = {
 const warnedGateConfig = new Set<string>();
 function warnInvalidGateConfig(
   config: Parameters<typeof checkConfig>[0],
-  effective: { mode: EntryThrowsMode; isDefault: boolean },
+  effective: { mode: EntryThrowsPolicy; isDefault: boolean },
 ): void {
   const invalid = invalidGateConfig(config);
   if (invalid.profile === undefined) return;
@@ -224,7 +225,7 @@ function warnInvalidGateConfig(
   if (warnedGateConfig.has(key)) return;
   warnedGateConfig.add(key);
   console.error(
-    `warning: package.json nudo.check.profile: unknown value "${invalid.profile}" (expected: adoption | strict) — ${suffix}`,
+    `warning: package.json nudo.check.profile: unknown value "${invalid.profile}" (expected: adoption | near-strict | strict) — ${suffix}`,
   );
 }
 
@@ -263,7 +264,7 @@ function warnInvalidIgnoreThrowsConfig(
 function resolveGateForConfig(
   config: Parameters<typeof checkConfig>[0],
   cli: GateCliOptions,
-): { entryThrows: EntryThrowsMode; ignoreThrows: string[] } {
+): { entryThrows: EntryThrowsPolicy; ignoreThrows: string[] } {
   const cCfg = checkConfig(config);
   const gate = checkGateFromConfig(config);
   const entryThrows = resolveEntryThrows(cli, gate, cCfg.entryThrows);
@@ -289,7 +290,7 @@ function resolveGateForConfig(
 function resolveGateForFile(
   file: string,
   cli: GateCliOptions,
-): { entryThrows: EntryThrowsMode; ignoreThrows: string[] } {
+): { entryThrows: EntryThrowsPolicy; ignoreThrows: string[] } {
   return resolveGateForConfig(findProjectConfig(dirname(file))?.config, cli);
 }
 
@@ -336,7 +337,7 @@ export type RunCheckOptions = {
   abs?: boolean;
   absView?: { fn?: string; assume?: string[]; generalize?: boolean };
   ignoreThrows?: string[];
-  entryThrows?: EntryThrowsMode;
+  entryThrows?: EntryThrowsPolicy;
   /** 门禁命名档（CLI --profile）；与 entryThrows 在 runCheck 内组合 */
   profile?: GateProfile;
   /** GitHub Actions 行内注解（或 GITHUB_ACTIONS=true 自动） */
@@ -392,7 +393,7 @@ export type CheckCacheState = {
   allEnvNames: string[];
   /** env 装配（项目级 / 文件级分层——Bug 647）：基准目录供诊断过滤与 --fix 面复用 */
   envs: EnvAssembly;
-  entryThrows: EntryThrowsMode;
+  entryThrows: EntryThrowsPolicy;
   ignoreThrows: string[];
   disk: DiskCache;
   cacheKey: string | undefined;
@@ -857,8 +858,8 @@ type CheckSourceInputs = {
   autoBind: ReturnType<typeof contractConfig>["autoBind"];
   /** 项目根（ambient 侧车 / 模块解析的项目基准） */
   projectDir: string | undefined;
-  /** L2 门禁档（error / warning / ignore） */
-  entryThrows: EntryThrowsMode;
+  /** L2 门禁档（error / warning / off / near-strict） */
+  entryThrows: EntryThrowsPolicy;
   /** 忽略的 throws 类 */
   ignoreThrows: string[];
   /** eval 注入包（modules / mocks / envGlobals / replacements / asOverrides） */

@@ -59,11 +59,11 @@ issues
   [ERROR L5 formatName] formatName (export): may throw TypeError  (nudo:entry-may-throw)
 
 onboarding
-  every error above is an L2 entry may-throw — unconstrained entry points, not broken contracts.
+  every error above is an L2 entry may-throw — either an unconstrained entry point or a contracted entry that can throw.
   no @nudo:* directives and no package.json#nudo config found in this project yet. next steps:
-    nudo init                      write an adoption baseline config (L2 → warning)
+    nudo init                      write a near-strict baseline config (unconstrained L2 → warning)
     nudo contract --draft <file>   draft a *.nudo.js sidecar contract for one file
-    nudo check --profile adoption  preview the gate with L2 as warnings
+    nudo check --profile near-strict  preview the gate with unconstrained L2 as warnings
 ```
 
 The `onboarding` block appears only in a pristine project — no `@nudo:*` directives and no `nudo` config anywhere. Add either (the next section does) and it disappears; the gate result itself is unchanged.
@@ -190,9 +190,10 @@ npx nudojs export calc.js --format dts --out dist/types
 
 Schema libraries still manage boundary data; Nudo manages facts computed inside. Full story: [Export: bridge to the ecosystem](../guides/export-ecosystem.md).
 
-Legacy JS too noisy under L2? Use the named migration gate profile — L1 contract violations stay **error**, only entry may-throw drops to warning:
+Legacy JS too noisy under L2? `nudo init` writes the `near-strict` baseline (unconstrained entries warn; contracted entries stay error); for a stricter migration pass use the named `adoption` profile — L1 contract violations stay **error**, only entry may-throw drops to warning:
 
 ```bash
+npx nudojs check calc.js --profile near-strict
 npx nudojs check calc.js --profile adoption
 ```
 

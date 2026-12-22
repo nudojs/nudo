@@ -1,8 +1,8 @@
 /**
- * nudo init — 写入 adoption 基线配置（#8）。
+ * nudo init — 写入 near-strict 基线配置（#8 / P4）。
  *
  * `nudo init [path]`：从 path（默认 cwd）向上找最近 package.json，
- * **该包没有有效 nudo 配置**时把 `"nudo": { "check": { "profile": "adoption" } }`
+ * **该包没有有效 nudo 配置**时把 `"nudo": { "check": { "profile": "near-strict" } }`
  * 写进去（最小改动：只插入/替换目标键，其余字节逐字保留）；已有**有效**
  * nudo 配置则幂等打印现状（exit 0，不写盘）。显式 opt-in `--project-env`
  * 维护 `nudo.env`，`--write-react-model` 写出项目侧 React 宿主模型模板；
@@ -50,8 +50,11 @@ import {
   isGateProfile,
 } from "../check-gate-config.ts";
 
-/** init 写入的 adoption 基线（profile: L2 entry may-throw → warning，L1 不变） */
-const ADOPTION_BASELINE = { check: { profile: "adoption" } } as const;
+/**
+ * init 写入的 near-strict 基线（P4）：L1 不变；L2 entry may-throw 对有显式
+ * 契约的入口保持 error、未约束入口降 warning（adoption 仍是显式迁移档）。
+ */
+const NEAR_STRICT_BASELINE = { check: { profile: "near-strict" } } as const;
 
 /** 输出面注入（测试捕获 stdout/stderr；默认走 console） */
 export type InitIo = {
@@ -325,7 +328,7 @@ function describeValue(value: unknown): string {
 /**
  * 已知配置键（BUG-165）：init 的幂等判据不能只看「nudo 键存在」——
  * `nudo: { chek: { … } }` / `nudo.check.profil` 都是拼写错误，加载器会
- * 静默回落 strict，init 又拒绝写 adoption 基线 ⇒ 项目永远红。
+ * 静默回落 strict，init 又拒绝写 near-strict 基线 ⇒ 项目永远红。
  */
 const NUDO_CONFIG_KEYS = new Set([
   "env",
@@ -414,17 +417,17 @@ function configTypoOf(value: unknown): {
 }
 
 /**
- * 在既有 nudo 值上补 adoption 基线（保留其它已知/未知键，不删除用户数据）。
+ * 在既有 nudo 值上补 near-strict 基线（保留其它已知/未知键，不删除用户数据）。
  * 若 `check.entryThrows` / `check.ignoreThrows` 为非法值，一并移除，避免它们在
- * 后续 `nudo check` 中继续触发加载器告警或与写入的 `profile: "adoption"` 产生噪音。
+ * 后续 `nudo check` 中继续触发加载器告警或与写入的 `profile: "near-strict"` 产生噪音。
  */
-function withAdoptionBaseline(value: unknown): unknown {
-  if (!isPlainObject(value)) return ADOPTION_BASELINE;
+function withNearStrictBaseline(value: unknown): unknown {
+  if (!isPlainObject(value)) return NEAR_STRICT_BASELINE;
   const check: Record<string, unknown> = isPlainObject(value.check) ? { ...value.check } : {};
   const invalidGate = invalidGateConfig({ check });
   if (invalidGate.entryThrows !== undefined) delete check.entryThrows;
   if (invalidIgnoreThrowsConfig({ check }) !== undefined) delete check.ignoreThrows;
-  return { ...value, check: { ...check, ...ADOPTION_BASELINE.check } };
+  return { ...value, check: { ...check, ...NEAR_STRICT_BASELINE.check } };
 }
 
 /**
@@ -662,7 +665,7 @@ function indentOf(lead: string): string {
  *
  * BUG-229：**重复的同名 `nudo` 成员**（合并冲突残留）——加载器按
  * `JSON.parse` 读 ⇒ **后者胜** ⇒ 生效成员是**最后一个**；旧口径改的是
- * **第一个** ⇒ 写入被后面的同名成员遮蔽 ⇒ init 报「已写入 adoption
+ * **第一个** ⇒ 写入被后面的同名成员遮蔽 ⇒ init 报「已写入 near-strict
  * baseline」而**生效配置仍是旧的非法值**（陈述与事实相反）。
  * 现在：**改生效成员（最后一个）**，并把前面的重复成员**删掉** ⇒ 落盘只剩
  * 一个 `nudo` 成员（不再主动写出带重复键的 package.json）。
@@ -990,7 +993,7 @@ export function runInit(
     }
     if (typo.invalidCheck.profile !== undefined) {
       io.err(
-        `warning: package.json nudo.check.profile: unknown value "${typo.invalidCheck.profile}" (expected: adoption | strict)`,
+        `warning: package.json nudo.check.profile: unknown value "${typo.invalidCheck.profile}" (expected: adoption | near-strict | strict)`,
       );
     }
     if (typo.invalidCheck.entryThrows !== undefined) {
@@ -1034,7 +1037,7 @@ export function runInit(
 
   if (needsBaselineWrite && typo?.needsBaseline === true) {
     io.err(
-      `warning: ${display} has no effective nudo.check key (typo?) — writing the adoption baseline`,
+      `warning: ${display} has no effective nudo.check key (typo?) — writing the near-strict baseline`,
     );
   }
 
@@ -1095,9 +1098,9 @@ export function runInit(
   if (needsBaselineWrite) {
     const baseline = state.present
       ? state.valid
-        ? withAdoptionBaseline(state.value)
-        : ADOPTION_BASELINE
-      : ADOPTION_BASELINE;
+        ? withNearStrictBaseline(state.value)
+        : NEAR_STRICT_BASELINE
+      : NEAR_STRICT_BASELINE;
     nextNudo =
       projectEnvNames !== undefined && isPlainObject(baseline)
         ? { ...baseline, env: projectEnvNames }
@@ -1134,14 +1137,14 @@ export function runInit(
   if (state.present && !state.valid) {
     // 键存在但形状非法 ⇒ 加载器按「无配置」处理 ⇒ 这里替换成基线
     io.err(
-      `warning: ${display} had an invalid "nudo" value (${describeValue(state.value)}) — replaced with the adoption baseline`,
+      `warning: ${display} had an invalid "nudo" value (${describeValue(state.value)}) — replaced with the near-strict baseline`,
     );
   }
   const updatedPkg: Record<string, unknown> = isPlainObject(nextNudo)
     ? { ...read.pkg, nudo: nextNudo }
     : read.pkg;
   if (needsBaselineWrite) {
-    io.out(`nudo init: wrote adoption baseline to ${display}`);
+    io.out(`nudo init: wrote near-strict baseline to ${display}`);
   } else {
     io.out(`nudo init: wrote project env (nudo.env) to ${display}`);
   }
@@ -1149,7 +1152,7 @@ export function runInit(
   io.out(content.trimEnd());
   io.out("");
   io.out("next steps:");
-  io.out("  nudo check .                   run the gate (adoption profile)");
+  io.out("  nudo check .                   run the gate (near-strict profile)");
   io.out("  nudo contract --draft <file>   draft a contract from inferred types");
   io.out("  docs                           https://nudojs.github.io/nudo/");
   // LSP-G4：写入后按需追加共存指引（打印不写盘）
@@ -1165,7 +1168,7 @@ export function runInit(
 export function registerInitCommand(program: Command): void {
   program
     .command("init")
-    .description("Write an adoption baseline nudo config into package.json")
+    .description("Write a near-strict baseline nudo config into package.json")
     .argument("[path]", "Start directory/file (default: current directory); the nearest package.json upward is used")
     .option("--react", "Print the React/TSX adoption recipe even without React/JSX signals")
     .option(

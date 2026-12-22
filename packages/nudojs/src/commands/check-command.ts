@@ -358,7 +358,7 @@ export function registerCheckCommand(program: Command): void {
     )
     .option(
       "--profile <profile>",
-      "Gate profile: adoption | strict (default strict). adoption = L2 entry may-throw → warning; L1 stays error. --entry-throws overrides",
+      "Gate profile: adoption | near-strict | strict (default strict). adoption = L2 entry may-throw → warning; near-strict = L2 error for entries with an explicit contract, warning for unconstrained entries; L1 stays error. --entry-throws overrides",
     )
     .option(
       "--what-if <binding...>",

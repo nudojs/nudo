@@ -20,7 +20,7 @@ npx nudojs check path/to/file.js
 ```bash
 nudo check <path> [--watch|-w] [--json] [--quiet] [--verbose] [--abs]
            [--from paths…] [--ignore-throws names] [--entry-throws error|warning|off]
-           [--profile adoption|strict]
+           [--profile adoption|near-strict|strict]
 ```
 
 ![check 校验 vs export 投影](/img/check-vs-export.svg)
@@ -68,11 +68,11 @@ issues
   [INFO L5] export 'subtract' has no contract root and no call-site domain (entry-only)  (nudo:contract-entry-only)
 
 onboarding
-  every error above is an L2 entry may-throw — unconstrained entry points, not broken contracts.
+  every error above is an L2 entry may-throw — either an unconstrained entry point or a contracted entry that can throw.
   no @nudo:* directives and no package.json#nudo config found in this project yet. next steps:
-    nudo init                      write an adoption baseline config (L2 → warning)
+    nudo init                      write a near-strict baseline config (unconstrained L2 → warning)
     nudo contract --draft <file>   draft a *.nudo.js sidecar contract for one file
-    nudo check --profile adoption  preview the gate with L2 as warnings
+    nudo check --profile near-strict  preview the gate with unconstrained L2 as warnings
 ```
 
 `onboarding` 块只在整场运行「纯净」时打印——零 `@nudo:*` 指令、零 `nudo` 配置，且所有 error 都是 L2。它不改变退出码，出现任一指令或配置后即消失。
@@ -227,14 +227,16 @@ nudo check src/ --entry-throws off
 
 把这些持久化到 `package.json#nudo.check` —— 配置块见 [CLI 参考](../api/cli-reference.md#nudo-check)。
 
-### 门禁 profile：adoption 与 strict {#profiles-adoption-vs-strict}
+### 门禁 profile：near-strict、adoption 与 strict {#profiles-adoption-vs-strict}
 
 `--profile` 是**L2 命名档** —— 不是关掉门禁的方式：
 
 - `strict`（默认）—— L2 `entry-may-throw` 为 **error**。
-- `adoption` —— 迁移档：L2 入口 may-throw 降为 **warning**（exit 0），**L1 显式契约违例仍是 error**。adoption 绝不吞 L1。
+- `near-strict`（`nudo init` 写入）—— 有显式契约（侧车 `fn(...)`、`@nudo:contract` 或 `@nudo:throws`）的入口 L2 `entry-may-throw` 保持 **error**，未约束入口降为 **warning**（exit 0）；**L1 显式契约违例保持 error**，`nudo:module-throw` 保持 error。
+- `adoption` —— 迁移档：所有入口 L2 入口 may-throw 降为 **warning**（exit 0），**L1 显式契约违例仍是 error**。adoption 绝不吞 L1。
 
 ```bash
+nudo check src/ --profile near-strict
 nudo check src/ --profile adoption
 ```
 
@@ -244,7 +246,7 @@ nudo check src/ --profile adoption
 {
   "nudo": {
     "check": {
-      "profile": "adoption"
+      "profile": "near-strict"
     }
   }
 }
@@ -253,7 +255,7 @@ nudo check src/ --profile adoption
 L2 entry-throws 严重级按首个命中解析：
 
 1. CLI `--entry-throws` —— 显式值压过任何 profile
-2. CLI `--profile`（`adoption` → `warning`，`strict` → `error`）
+2. CLI `--profile`（`adoption` → `warning`，`near-strict` → `near-strict`，`strict` → `error`）
 3. `package.json#nudo.check.entryThrows`
 4. `package.json#nudo.check.profile`
 5. 默认 `strict`（`error`）
@@ -281,7 +283,7 @@ L2 entry-throws 严重级按首个命中解析：
 | `--from <paths…>` | 使用处文件注入调用记录 |
 | `--ignore-throws <names>` | 逗号分隔、可忽略的 L2 throws 类型 |
 | `--entry-throws error\|warning\|off` | L2 严重级别（默认 `error`） |
-| `--profile adoption\|strict` | 门禁档（默认 `strict`）；`adoption` ≡ L2 entry-throws `warning`，L1 仍 error —— 见[门禁 profile](./check.md#profiles-adoption-vs-strict) |
+| `--profile adoption\|near-strict\|strict` | 门禁档（默认 `strict`）；`near-strict` = 有契约入口 L2 error / 未约束入口 warning；`adoption` ≡ L2 entry-throws `warning`，L1 仍 error —— 见[门禁 profile](./check.md#profiles-adoption-vs-strict) |
 | `--capabilities strict\|trusted` | 不可信源码的能力档（默认 `strict`）：有副作用的宿主全局与 `node:` 模块被隐藏（`nudo:capability-denied`，值 `unknown`）；`trusted` 退回旧 `builtin-unknown` 面。不是 sandbox。 |
 | `--gha` | GitHub Actions 行内注解（`::error` / `::warning`）；`GITHUB_ACTIONS=true` 时自动开 |
 | `--gitlab` | stdout 输出 GitLab Code Quality JSON 数组 —— 重定向到 `gl-code-quality-report.json` |
@@ -339,9 +341,10 @@ nudo check src/lib.js --json
 npx nudojs check packages/*/src
 ```
 
-**L2 渐进策略** —— L2（`nudo:entry-may-throw`）默认 error。在遗留 JS 上渐进采用？`--profile adoption` 只把入口 may-throw 降为 warning，L1 保持 error —— 语义、持久化与解析顺序见[门禁 profile](./check.md#profiles-adoption-vs-strict)：
+**L2 渐进策略** —— L2（`nudo:entry-may-throw`）默认 error。新包采用？`nudo init` 写入 `near-strict` 基线：未约束入口变为 warning，而有显式契约的入口保持 error。在遗留 JS 上，`--profile adoption` 只把入口 may-throw 降为 warning，L1 保持 error —— 语义、持久化与解析顺序见[门禁 profile](./check.md#profiles-adoption-vs-strict)：
 
 ```bash
+npx nudojs check . --profile near-strict
 npx nudojs check . --profile adoption
 ```
 

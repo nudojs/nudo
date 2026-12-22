@@ -79,7 +79,7 @@ nudo check src/lib.js --json
 ```
 
 - **handwritten** 违例 → 构建失败。
-- **L2** 入口 may-throw 默认是 error —— 可捕获、声明 `@nudo:throws`，或单次运行加 `--ignore-throws`。迁移窗口内优先 `check --profile adoption`：L2 降为 warning（exit 0）、L1 仍是 error；迁移落定后回到默认 strict。详见 [Check 指南](./check.md)。
+- **L2** 入口 may-throw 默认是 error —— 可捕获、声明 `@nudo:throws`，或单次运行加 `--ignore-throws`。`nudo init` 写入 `check.profile: "near-strict"`（未约束入口 warning，有契约入口保持 error）；迁移窗口内优先 `check --profile adoption`：L2 降为 warning（exit 0）、L1 仍是 error；迁移落定后回到默认 strict。详见 [Check 指南](./check.md)。
 - **generated** 漂移 → warning（事实 + 刷新），不是新义务。
 - **implicit** 展示本身不发明 error。
 

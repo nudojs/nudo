@@ -47,6 +47,44 @@ describe("check --profile", () => {
     expect(r.status, out).toBe(0);
   });
 
+  it("--profile near-strict demotes unconstrained L2 to warning, exit 0", () => {
+    const p = write("p-near-unconstrained.js", L2_SRC);
+    const r = runCli(["check", p, "--profile", "near-strict"]);
+    const out = r.stdout + r.stderr;
+    expect(out).toContain("nudo:entry-may-throw");
+    expect(out).toMatch(/warning/i);
+    expect(r.status, out).toBe(0);
+  });
+
+  it("--profile near-strict keeps L2 error for entries with an explicit sidecar contract", () => {
+    const d = mkdtempSync(join(tmpdir(), "nudo-cli-near-contracted-"));
+    const p = join(d, "risky.js");
+    writeFileSync(p, 'export function risky(x){ throw new Error("boom"); }\n');
+    writeFileSync(
+      join(d, "risky.nudo.js"),
+      'import { fn, number, string } from "@nudojs/core";\nexport const risky = fn({ x: number() }, string());\n',
+    );
+    const r = runCli(["check", p, "--profile", "near-strict"]);
+    const out = r.stdout + r.stderr;
+    expect(out).toContain("nudo:entry-may-throw");
+    expect(out).toMatch(/error/i);
+    expect(r.status, out).toBe(1);
+  });
+
+  it("--entry-throws error overrides --profile near-strict for unconstrained entries", () => {
+    const p = write("p-near-override.js", L2_SRC);
+    const r = runCli([
+      "check",
+      p,
+      "--profile",
+      "near-strict",
+      "--entry-throws",
+      "error",
+    ]);
+    expect(r.stdout + r.stderr).toContain("nudo:entry-may-throw");
+    expect(r.status).toBe(1);
+  });
+
   it("--entry-throws error overrides --profile adoption", () => {
     const p = write("p-override.js", L2_SRC);
     const r = runCli([

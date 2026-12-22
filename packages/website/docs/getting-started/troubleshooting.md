@@ -69,7 +69,7 @@ L2 requires entry/export functions not to carry **undeclared, uncaptured** throw
 
 1. Declare it: `@nudo:throws RangeError` above the function — [`@nudo:throws`](../concepts/directives.md#nudothrows--declare-intentional-throws)
 2. Digest it: `try`/`catch` at the boundary, or refine the parameter so the throwing path narrows away
-3. Migration relief only: `--ignore-throws`, `--entry-throws warning`, or `--profile adoption`, persisted in `package.json#nudo.check` ([CLI Reference](../api/cli-reference.md#nudo-check))
+3. Migration relief only: `--profile near-strict` (unconstrained entries warn; entries with an explicit contract stay error), `--ignore-throws`, `--entry-throws warning`, or `--profile adoption`, persisted in `package.json#nudo.check` ([CLI Reference](../api/cli-reference.md#nudo-check))
 
 ## Where did `infer` / `types` / `interface` / `refine` go?
 

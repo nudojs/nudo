@@ -20,7 +20,7 @@ npx nudojs check path/to/file.js
 ```bash
 nudo check <path> [--watch|-w] [--json] [--quiet] [--verbose] [--abs]
            [--from paths…] [--ignore-throws names] [--entry-throws error|warning|off]
-           [--profile adoption|strict]
+           [--profile adoption|near-strict|strict]
 ```
 
 ![check validate vs export project](/img/check-vs-export.svg)
@@ -68,11 +68,11 @@ issues
   [INFO L5] export 'subtract' has no contract root and no call-site domain (entry-only)  (nudo:contract-entry-only)
 
 onboarding
-  every error above is an L2 entry may-throw — unconstrained entry points, not broken contracts.
+  every error above is an L2 entry may-throw — either an unconstrained entry point or a contracted entry that can throw.
   no @nudo:* directives and no package.json#nudo config found in this project yet. next steps:
-    nudo init                      write an adoption baseline config (L2 → warning)
+    nudo init                      write a near-strict baseline config (unconstrained L2 → warning)
     nudo contract --draft <file>   draft a *.nudo.js sidecar contract for one file
-    nudo check --profile adoption  preview the gate with L2 as warnings
+    nudo check --profile near-strict  preview the gate with unconstrained L2 as warnings
 ```
 
 The `onboarding` block is printed only when the whole run is pristine — zero `@nudo:*` directives, zero `nudo` config — and every error is L2. It never changes the exit code and disappears once a directive or config exists.
@@ -227,14 +227,16 @@ Semantics:
 
 Persist these in `package.json#nudo.check` — config block: [CLI Reference](../api/cli-reference.md#nudo-check).
 
-### Profiles: adoption vs strict
+### Profiles: near-strict, adoption, and strict {#profiles-adoption-vs-strict}
 
 `--profile` is a **named L2 preset** — it is not a way to turn the gate off:
 
 - `strict` (default) — L2 `entry-may-throw` is **error**.
-- `adoption` — migration profile: L2 entry may-throw demoted to **warning** (exit 0), while **L1 explicit contract violations stay error**. Adoption never swallows L1.
+- `near-strict` (written by `nudo init`) — L2 `entry-may-throw` stays **error** for entries with an explicit contract (sidecar `fn(...)`, `@nudo:contract`, or `@nudo:throws`), and is demoted to **warning** (exit 0) for unconstrained entries; **L1 explicit contract violations stay error** and `nudo:module-throw` stays error.
+- `adoption` — migration profile: L2 entry may-throw demoted to **warning** (exit 0) for all entries, while **L1 explicit contract violations stay error**. Adoption never swallows L1.
 
 ```bash
+nudo check src/ --profile near-strict
 nudo check src/ --profile adoption
 ```
 
@@ -244,7 +246,7 @@ Persist it under `package.json#nudo.check.profile` instead of passing the flag:
 {
   "nudo": {
     "check": {
-      "profile": "adoption"
+      "profile": "near-strict"
     }
   }
 }
@@ -253,7 +255,7 @@ Persist it under `package.json#nudo.check.profile` instead of passing the flag:
 L2 entry-throws severity resolves first-match:
 
 1. CLI `--entry-throws` — an explicit value overrides any profile
-2. CLI `--profile` (`adoption` → `warning`, `strict` → `error`)
+2. CLI `--profile` (`adoption` → `warning`, `near-strict` → `near-strict`, `strict` → `error`)
 3. `package.json#nudo.check.entryThrows`
 4. `package.json#nudo.check.profile`
 5. default `strict` (`error`)
@@ -281,7 +283,7 @@ All flags and `package.json#nudo.check` config are specified once in the [CLI Re
 | `--from <paths…>` | Usage-site files injecting call records |
 | `--ignore-throws <names>` | Comma-separated L2 throw types to ignore (never swallows L1) |
 | `--entry-throws error\|warning\|off` | L2 severity (default `error`) |
-| `--profile adoption\|strict` | Gate profile (default `strict`); `adoption` ≡ L2 entry-throws `warning`, L1 stays error — see [Profiles](./check.md#profiles-adoption-vs-strict) |
+| `--profile adoption\|near-strict\|strict` | Gate profile (default `strict`); `near-strict` = L2 error for contracted entries / warning for unconstrained entries; `adoption` ≡ L2 entry-throws `warning`, L1 stays error — see [Profiles](./check.md#profiles-adoption-vs-strict) |
 | `--capabilities strict\|trusted` | Capability policy for untrusted source (default `strict`): side-effectful host globals and `node:` modules are hidden (`nudo:capability-denied`, value `unknown`); `trusted` restores the legacy `builtin-unknown` surface. Not a sandbox. |
 | `--gha` | GitHub Actions inline annotations (`::error` / `::warning`); auto-enabled when `GITHUB_ACTIONS=true` |
 | `--gitlab` | GitLab Code Quality JSON array on stdout — redirect to `gl-code-quality-report.json` |
@@ -339,9 +341,10 @@ nudo check src/lib.js --json
 npx nudojs check packages/*/src
 ```
 
-**L2 adoption policy** — by default L2 (`nudo:entry-may-throw`) is error. Adopting on legacy JS? `--profile adoption` demotes only entry may-throw to warning while L1 stays error — semantics, persistence, and resolution order in [Profiles](./check.md#profiles-adoption-vs-strict):
+**L2 adoption policy** — by default L2 (`nudo:entry-may-throw`) is error. Adopting on a new package? `nudo init` writes the `near-strict` baseline: unconstrained entries become warnings while entries with an explicit contract stay error. On legacy JS, `--profile adoption` demotes only entry may-throw to warning while L1 stays error — semantics, persistence, and resolution order in [Profiles](./check.md#profiles-adoption-vs-strict):
 
 ```bash
+npx nudojs check . --profile near-strict
 npx nudojs check . --profile adoption
 ```
 

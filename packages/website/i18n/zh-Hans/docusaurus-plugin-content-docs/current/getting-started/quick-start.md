@@ -59,11 +59,11 @@ issues
   [ERROR L5 formatName] formatName (export): may throw TypeError  (nudo:entry-may-throw)
 
 onboarding
-  every error above is an L2 entry may-throw — unconstrained entry points, not broken contracts.
+  every error above is an L2 entry may-throw — either an unconstrained entry point or a contracted entry that can throw.
   no @nudo:* directives and no package.json#nudo config found in this project yet. next steps:
-    nudo init                      write an adoption baseline config (L2 → warning)
+    nudo init                      write a near-strict baseline config (unconstrained L2 → warning)
     nudo contract --draft <file>   draft a *.nudo.js sidecar contract for one file
-    nudo check --profile adoption  preview the gate with L2 as warnings
+    nudo check --profile near-strict  preview the gate with unconstrained L2 as warnings
 ```
 
 `onboarding` 块只出现在「纯净」项目——没有任何 `@nudo:*` 指令、任何位置都没有 `nudo` 配置。加上二者之一（下一节就会加）它即消失；门禁结果本身不变。
@@ -190,9 +190,10 @@ npx nudojs export calc.js --format dts --out dist/types
 
 schema 库仍管边界数据；Nudo 管内部算出来的事实。完整故事：[Export：通向生态的桥](../guides/export-ecosystem.md)。
 
-遗留 JS 在 L2 下太吵？用命名的迁移门禁档位——L1 契约违例保持 **error**，只有入口 may-throw 降到 warning：
+遗留 JS 在 L2 下太吵？`nudo init` 写入 `near-strict` 基线（未约束入口 warning，有契约入口保持 error）；更宽松的迁移趟可用命名 `adoption` 档位——L1 契约违例保持 **error**，只有入口 may-throw 降到 warning：
 
 ```bash
+npx nudojs check calc.js --profile near-strict
 npx nudojs check calc.js --profile adoption
 ```
 

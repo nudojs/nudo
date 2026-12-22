@@ -25,7 +25,7 @@
 | ID | 项 | 重新拉起条件 |
 |----|----|--------------|
 | **S1** | 真实 monorepo cold/warm/edit 性能基线 | ~~押后~~ **已落地**（`pnpm run benchmark:s1`；报告按需生成，口径见 `benchmark/s1/README.md`） |
-| **S2** | 近 strict 默认门禁档 / 官方契约模板 | 侧手写契约成本成为采用阻塞时 |
+| **S2** | ~~近 strict 默认门禁档 / 官方契约模板~~ | **已落地**（P4.1 `near-strict` 引导基线 + P3.4 `nudo contract --template`） |
 | **S3** | 公开成功样板（真实 JS 包迁移故事） | 覆盖报告达标且有外部包愿意公开时 |
 | **S4** | `analysis.mode=all` 大仓 IDE 体验 | 有明确用户需要脚本级全量分析时 |
 | **S5** | 闭包跨调用状态合流等 limitations P2 | ~~押后~~ **B-path 已建模**（`closure-state.test.ts`）；残余仅方法槽展示 `() => ?` |

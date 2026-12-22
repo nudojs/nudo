@@ -119,7 +119,7 @@ describe("check 零配置 onboarding 块 (#1)", () => {
       expect(out).toContain("onboarding");
       expect(out).toContain("nudo init");
       expect(out).toContain("nudo contract --draft <file>");
-      expect(out).toContain("nudo check --profile adoption");
+      expect(out).toContain("nudo check --profile near-strict");
       // 位置：issues 段（ERROR 行）之后、docs 段之前
       const idxIssue = out.indexOf("[ERROR");
       const idxOnboarding = out.indexOf("onboarding");

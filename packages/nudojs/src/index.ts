@@ -38,7 +38,7 @@ program
   .addHelpText(
     "after",
     `
-Setup   nudo init [path]     (write an adoption baseline nudo config into package.json)
+Setup   nudo init [path]     (write a near-strict baseline nudo config into package.json)
 Day 0   nudo check <path>   (signatures + L1/L2 gate)
         nudo test <path>    (every inferred case)
 Day 1   nudo contract + check

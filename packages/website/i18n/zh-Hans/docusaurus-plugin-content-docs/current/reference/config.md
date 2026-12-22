@@ -20,7 +20,7 @@ Nudo 从 `package.json` 的 `nudo` 键读取项目配置 —— 没有 `nudo.jso
   "name": "my-app",
   "nudo": {
     "check": {
-      "profile": "adoption",
+      "profile": "near-strict",
       "ignoreThrows": ["TypeError"]
     },
     "analysis": {
@@ -38,7 +38,7 @@ Nudo 从 `package.json` 的 `nudo` 键读取项目配置 —— 没有 `nudo.jso
 
 | 键 | 取值 | 默认 | 含义 |
 |---|---|---|---|
-| `check.profile` | `"adoption"` \| `"strict"` | `"strict"` | 门禁命名档。`adoption` 把 L2 入口 may-throw 降为 **warning**；`strict` 保持 error。两个档位都**不吞 L1** —— 显式契约违例始终是 error。 |
+| `check.profile` | `"adoption"` \| `"near-strict"` \| `"strict"` | `"strict"` | 门禁命名档。`near-strict` 对有显式契约的入口 L2 entry-may-throw 保持 **error**、未约束入口降为 **warning**；`adoption` 把所有入口 L2 entry-may-throw 降为 **warning**；`strict` 保持 error。所有档位都**不吞 L1** —— 显式契约违例始终是 error；`near-strict` 下 `nudo:module-throw` 仍为 error。 |
 | `check.entryThrows` | `"error"` \| `"warning"` \| `"off"` | `"error"` | L2 `nudo:entry-may-throw` 诊断的严重级。同层的显式值压过 `profile`。非法值在 stderr 告警并使用 `"error"`。 |
 | `check.ignoreThrows` | string[]（throw 类型名） | `[]` | 仅作用 L2 的 throw 类型名过滤（如 `["TypeError", "RangeError"]`）。CLI 旗标 `--ignore-throws` 与该列表**加法合并**（并集），项目配置可按次调用收紧或扩展。从不过滤 L1 违例。 |
 
@@ -49,7 +49,7 @@ Nudo 从 `package.json` 的 `nudo` 键读取项目配置 —— 没有 `nudo.jso
 生效的 L2 严重级取以下第一个已设置的来源：
 
 1. CLI `--entry-throws`（显式 —— 压过任何 profile）
-2. CLI `--profile` 预设（`adoption` → `warning`，`strict` → `error`）
+2. CLI `--profile` 预设（`adoption` → `warning`，`near-strict` → `near-strict`，`strict` → `error`）
 3. `package.json#nudo.check.entryThrows`
 4. `package.json#nudo.check.profile`
 5. 默认 `strict`（`error`）

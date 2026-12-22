@@ -25,7 +25,7 @@ nudo check ./src/utils.js
 | [`nudo contract`](#nudo-contract) | 打印 / draft / emit 有效契约 —— `[handwritten]` / `[generated]` / `[implicit]` 分层；报告覆盖率（`--coverage`） |
 | [`nudo export`](#nudo-export) | 把 Abs 投影为 `dts` 声明与运行时校验器（`guard` / `schema` / `standard`） |
 | [`nudo health`](#nudo-health) | 健康检查：分析错误、调用点固化漂移 |
-| [`nudo init`](#nudo-init) | setup：向 `package.json` 写入 adoption 基线 nudo 配置（幂等）；显式 opt-in 维护 `nudo.env` / 项目侧 React 宿主模型 |
+| [`nudo init`](#nudo-init) | setup：向 `package.json` 写入 near-strict 基线 nudo 配置（幂等）；显式 opt-in 维护 `nudo.env` / 项目侧 React 宿主模型 |
 
 观察 = `check` 签名 + `test` 用例报告 + IDE hover。
 
@@ -65,7 +65,7 @@ nudo check <paths...> [options]
 | `--from <paths…>` | 使用处文件（tests/apps）；其调用记录并入分析 |
 | `--ignore-throws <names>` | 逗号分隔、可忽略的 L2 throws 类型（如 `TypeError,RangeError`）。不吞 L1 契约违例。 |
 | `--entry-throws error\|warning\|off` | L2 入口 may-throw 严重级别（默认 `error`） |
-| `--profile adoption\|strict` | 门禁 profile（默认 `strict`）。`adoption` = L2 入口 may-throw 降为 warning；L1 仍为 error。显式 `--entry-throws` 值覆盖 profile |
+| `--profile adoption\|near-strict\|strict` | 门禁 profile（默认 `strict`）。`near-strict` = 有显式契约（侧车 `fn(...)` / `@nudo:contract` / `@nudo:throws`）的入口 L2 entry may-throw 保持 error、未约束入口降为 warning（`nudo:module-throw` 仍为 error）；`adoption` = 所有入口 L2 entry may-throw 降为 warning；L1 仍为 error。显式 `--entry-throws` 值覆盖 profile |
 | `--capabilities strict\|trusted` | 不可信源码的能力策略（默认 `strict`）：有副作用的宿主全局与 `node:` 模块被隐藏（`nudo:capability-denied`，值降为 `unknown`）；`trusted` 恢复旧表面。不是沙箱 |
 | `--what-if <binding...>` | AI3：假设 `name:type` 绑定并报告 `--target`（与 LSP `nudo.whatIf` 同语义） |
 | `--target <name>` | 搭配 `--what-if`：要打印其推导类型的绑定名 |
@@ -456,7 +456,7 @@ Result: FAIL (drift or errors found)
 nudo init [path] [--react] [--project-env <names>] [--write-react-model <file>]
 ```
 
-setup 动词（对齐 `tsc` 的 `init` 命令心智）：向最近的 `package.json` 写入 adoption 基线 —— `"nudo": { "check": { "profile": "adoption" } }`（L2 入口 may-throw 降为 warning；L1 契约违例仍是 `error`）。
+setup 动词（对齐 `tsc` 的 `init` 命令心智）：向最近的 `package.json` 写入 near-strict 基线 —— `"nudo": { "check": { "profile": "near-strict" } }`（有显式契约的入口 L2 entry may-throw 保持 `error`，未约束入口降为 warning；L1 契约违例仍是 `error`；`adoption` 仍是显式的全入口迁移档）。
 
 幂等：`package.json` 已有 `nudo` 键时只打印当前配置、不写盘；**形状非法**的 `nudo` 值（null / 标量 / 数组）被替换成基线并告警；祖先**可继承**的 `nudo` 配置不被遮蔽（拒绝写盘）；workspace / 容器根不被越界写入（拒绝写盘）。
 

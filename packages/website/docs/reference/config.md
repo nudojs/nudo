@@ -20,7 +20,7 @@ Keys are normalized leniently: invalid values fall back to the default (and `nud
   "name": "my-app",
   "nudo": {
     "check": {
-      "profile": "adoption",
+      "profile": "near-strict",
       "ignoreThrows": ["TypeError"]
     },
     "analysis": {
@@ -38,7 +38,7 @@ Keys are normalized leniently: invalid values fall back to the default (and `nud
 
 | Key | Values | Default | Meaning |
 |---|---|---|---|
-| `check.profile` | `"adoption"` \| `"strict"` | `"strict"` | Named gate preset. `adoption` demotes L2 entry-may-throw to **warning**; `strict` keeps it an error. Never swallows L1 contract violations — those stay errors under both profiles. |
+| `check.profile` | `"adoption"` \| `"near-strict"` \| `"strict"` | `"strict"` | Named gate preset. `near-strict` keeps L2 entry-may-throw an **error** for entries with an explicit contract and demotes unconstrained entries to **warning**; `adoption` demotes all L2 entry-may-throw to **warning**; `strict` keeps it an error. Never swallows L1 contract violations — those stay errors under all profiles; `nudo:module-throw` stays error under `near-strict`. |
 | `check.entryThrows` | `"error"` \| `"warning"` \| `"off"` | `"error"` | Severity of the L2 `nudo:entry-may-throw` diagnostic. An explicit value beats `profile` at the same layer. Invalid values warn on stderr and use `"error"`. |
 | `check.ignoreThrows` | string[] (throw type names) | `[]` | L2-only filter of throw type names (e.g. `["TypeError", "RangeError"]`). The CLI flag `--ignore-throws` **merges additively** with this list (union), so a project config can be tightened or extended per invocation. Never filters L1 violations. |
 
@@ -49,7 +49,7 @@ See [CLI reference — `nudo check`](../api/cli-reference.md) for the flags thes
 The effective L2 severity is the first of these that is set:
 
 1. CLI `--entry-throws` (explicit — beats any profile)
-2. CLI `--profile` preset (`adoption` → `warning`, `strict` → `error`)
+2. CLI `--profile` preset (`adoption` → `warning`, `near-strict` → `near-strict`, `strict` → `error`)
 3. `package.json#nudo.check.entryThrows`
 4. `package.json#nudo.check.profile`
 5. Default `strict` (`error`)

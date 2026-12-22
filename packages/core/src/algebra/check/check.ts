@@ -529,6 +529,23 @@ function checkSourceInner(
    * 差异 = actual 行：兜底是固定 `name(…) throws …`，成功路是
    * formatEntrySigLine 的真实签名行）。
    */
+  /**
+   * P4 near-strict：入口是否带显式契约（侧车 fn / generated 侧车 /
+   * `@nudo:contract` / `@nudo:throws`）。有契约 ⇒ L2 保持 error；
+   * 未约束入口 ⇒ 降 warning。
+   */
+  const entryHasExplicitContract = (name: string): boolean =>
+    effectiveContractCached(name) !== undefined ||
+    declaredThrowsForEntry(source, name) !== undefined;
+  const entryMayThrowSeverity = (
+    name: string,
+  ): "error" | "warning" => {
+    if (entryThrowsMode === "warning") return "warning";
+    if (entryThrowsMode === "near-strict" && !entryHasExplicitContract(name)) {
+      return "warning";
+    }
+    return "error";
+  };
   const pushEntryMayThrowIssue = (
     name: string,
     gateDisplay: string,
@@ -537,7 +554,7 @@ function checkSourceInner(
   ): CheckIssue => {
     const loc = findFnLoc(file, name);
     const issue: CheckIssue = {
-      severity: entryThrowsMode === "warning" ? "warning" : "error",
+      severity: entryMayThrowSeverity(name),
       code: DIAG.entryMayThrow,
       message: `${name} (export): may throw ${gateDisplay}`,
       actual,

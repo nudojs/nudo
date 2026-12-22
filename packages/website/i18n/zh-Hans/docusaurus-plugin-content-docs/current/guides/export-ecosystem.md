@@ -179,8 +179,9 @@ jobs:
 把遗留 JS 包带上 Nudo 的过程中，L2 入口 may-throw 可能很吵。命名门禁档位可以保持 L1 严格、只软化 L2：
 
 ```bash
-nudo check src/ --profile adoption   # L2 → warning；L1 契约违例仍是 error
-nudo check src/ --profile strict     # 默认：L1 + L2 error
+nudo check src/ --profile near-strict   # 未约束 L2 warning；有契约入口 + L1 error
+nudo check src/ --profile adoption      # 全部 L2 → warning；L1 契约违例仍是 error
+nudo check src/ --profile strict        # 默认：L1 + L2 error
 ```
 
 显式 `--entry-throws error|warning|off` 覆盖档位。见 [nudo check](./check.md)。

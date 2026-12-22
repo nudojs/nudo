@@ -534,8 +534,8 @@ function ancestorWithInvalidChild(): { root: string; sub: string } {
     const code = runInit(sub, { out: () => {}, err: (l) => errors.push(l) });
     expect(code).toBe(0);
     const parsed = JSON.parse(readFileSync(join(sub, "package.json"), "utf-8"));
-    expect(parsed.nudo).toEqual({ check: { profile: "adoption" } });
-    expect(errors.join("\n")).toContain("replaced with the adoption baseline");
+    expect(parsed.nudo).toEqual({ check: { profile: "near-strict" } });
+    expect(errors.join("\n")).toContain("replaced with the near-strict baseline");
   }
   {
     const { sub } = ancestorWithInvalidChild();
@@ -576,7 +576,7 @@ function ancestorWithInvalidChild(): { root: string; sub: string } {
     const code = runInit(root, { out: () => {}, err: (l) => errors.push(l) });
     expect(code).toBe(0);
     const parsed = JSON.parse(readFileSync(join(root, "package.json"), "utf-8"));
-    expect(parsed.nudo).toEqual({ check: { profile: "adoption" } });
+    expect(parsed.nudo).toEqual({ check: { profile: "near-strict" } });
     // 作用域必须说清（nudo 键对下层所有包生效）
     expect(errors.join("\n")).toContain("workspace / container root");
   }

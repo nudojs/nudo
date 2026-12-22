@@ -74,9 +74,12 @@ export type NudoConfig = {
   };
   /** check 门禁（design-cli-semantics §3） */
   check?: {
-    /** L2 预设：adoption → entryThrows=warning，strict → error（显式 entryThrows 优先） */
-    profile?: "adoption" | "strict";
-    /** L2 入口 may-throw：error | warning | off（默认 error） */
+    /**
+     * L2 预设：adoption → entryThrows=warning；near-strict → 未约束入口
+     * 降 warning、有显式契约入口保持 error；strict → error（显式 entryThrows 优先）
+     */
+    profile?: "adoption" | "near-strict" | "strict";
+    /** L2 入口 may-throw：error | warning | off（默认 error；near-strict 仅由 profile 派生） */
     entryThrows?: "error" | "warning" | "off";
     /** L2 --ignore-throws 类型名列表 */
     ignoreThrows?: string[];
@@ -105,9 +108,15 @@ export type AnalysisConfig = {
   maxForks: number;
 };
 
+/**
+ * 生效的 L2 entry may-throw 策略（P4）：显式档 + profile 派生的
+ * `near-strict`（未约束入口 warning / 有显式契约入口 error）。
+ */
+export type EntryThrowsPolicy = "error" | "warning" | "off" | "near-strict";
+
 export type CheckConfig = {
   /** L2 入口 may-throw 执法档；默认 error */
-  entryThrows: "error" | "warning" | "off";
+  entryThrows: EntryThrowsPolicy;
   /** L2 ignoreThrows 类型名；默认空 */
   ignoreThrows: string[];
 };
@@ -190,10 +199,19 @@ export function checkConfig(config: NudoConfig | null | undefined): CheckConfig 
     // 「L2 entryThrows resolution order」第 3/4 步：config 值 → config 预设）。
     // 先算出最终生效档位，告警文案再按**生效值**拼——文案写死 "error" 会与
     // 生效值矛盾（#467：adoption 预设下报 error、门禁实际 warning）。
-    if (rawProfile === "adoption" || rawProfile === "strict") {
+    if (
+      rawProfile === "adoption" ||
+      rawProfile === "near-strict" ||
+      rawProfile === "strict"
+    ) {
       // profile 预设（design-cli-semantics §1.4）：CLI 与 LSP 必须同口径，
       // 否则 IDE 把 CLI 已降级的 L2 显示为 error
-      entryThrows = rawProfile === "adoption" ? "warning" : "error";
+      entryThrows =
+        rawProfile === "adoption"
+          ? "warning"
+          : rawProfile === "near-strict"
+            ? "near-strict"
+            : "error";
     }
     // 非法 entryThrows 始终告警——不得因 profile 合法而被吞掉。
     // **进程内去重**（Bug 639）：同族 `profile` typo 走 `warnedGateConfig`

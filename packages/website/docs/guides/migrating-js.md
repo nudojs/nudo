@@ -83,7 +83,7 @@ nudo check src/lib.js --json   # CI
 ```
 
 - Violations on **handwritten** contracts fail the build (L1).
-- **L2** entry may-throw on exports is an error by default — catch it, declare `@nudo:throws`, or pass `--ignore-throws` for a single run. For the migration window, prefer `check --profile adoption`: L2 drops to a warning (exit 0) while L1 stays error; return to strict (the default) once the migration settles. Details: [nudo check](./check.md).
+- **L2** entry may-throw on exports is an error by default — catch it, declare `@nudo:throws`, or pass `--ignore-throws` for a single run. `nudo init` writes `check.profile: "near-strict"` (unconstrained entries warn, contracted entries stay error); for the migration window, prefer `check --profile adoption`: L2 drops to a warning (exit 0) while L1 stays error; return to strict (the default) once the migration settles. Details: [nudo check](./check.md).
 - **generated** segments report drift as warnings (facts + refresh), not as new obligations.
 - **implicit** display never invents errors by itself.
 

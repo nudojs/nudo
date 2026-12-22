@@ -5,13 +5,15 @@
  * CLI / LSP / vite-plugin 三面共享），本文件只 re-export，不重复实现。
  */
 
-export type GateProfile = "adoption" | "strict";
+export type GateProfile = "adoption" | "near-strict" | "strict";
 export type EntryThrowsMode = "error" | "warning" | "off";
+/** 生效策略：显式三档 + profile 派生的 `near-strict`。 */
+export type EntryThrowsPolicy = EntryThrowsMode | "near-strict";
 
 export { parseIgnoreThrows, configIgnoreThrows } from "@nudojs/service";
 
 export function isGateProfile(raw: string | undefined): raw is GateProfile {
-  return raw === "adoption" || raw === "strict";
+  return raw === "adoption" || raw === "near-strict" || raw === "strict";
 }
 
 export function isEntryThrowsMode(raw: string | undefined): raw is EntryThrowsMode {
@@ -19,8 +21,10 @@ export function isEntryThrowsMode(raw: string | undefined): raw is EntryThrowsMo
 }
 
 /** profile 是 L2 预设；不吞 L1 */
-export function profileEntryThrows(profile: GateProfile): EntryThrowsMode {
-  return profile === "adoption" ? "warning" : "error";
+export function profileEntryThrows(profile: GateProfile): EntryThrowsPolicy {
+  if (profile === "adoption") return "warning";
+  if (profile === "near-strict") return "near-strict";
+  return "error";
 }
 
 /**
@@ -93,17 +97,17 @@ export function invalidIgnoreThrowsConfig(
 /**
  * L2 entryThrows 解析顺序（design-cli-semantics §1.4）：
  * 1. CLI `--entry-throws`（显式，压过 profile）
- * 2. CLI `--profile` 预设（adoption→warning / strict→error）
+ * 2. CLI `--profile` 预设（adoption→warning / near-strict→near-strict / strict→error）
  * 3. `package.json#nudo.check.entryThrows`
  * 4. `package.json#nudo.check.profile` 预设
  * 5. 默认 strict（error）
  * L1 契约违例不受 profile 影响，始终 error。
  */
 export function resolveEntryThrows(
-  opts: { entryThrows?: EntryThrowsMode; profile?: GateProfile },
+  opts: { entryThrows?: EntryThrowsPolicy; profile?: GateProfile },
   pkg: { profile?: GateProfile; entryThrows?: EntryThrowsMode },
-  pkgEntryNormalized: EntryThrowsMode,
-): EntryThrowsMode {
+  pkgEntryNormalized: EntryThrowsPolicy,
+): EntryThrowsPolicy {
   return (
     opts.entryThrows ??
     (opts.profile ? profileEntryThrows(opts.profile) : undefined) ??
@@ -132,7 +136,7 @@ export function validateGateFlags(opts: {
     return `Invalid --entry-throws value: ${opts.entryThrows} (expected: error | warning | off)`;
   }
   if (opts.profile !== undefined && !isGateProfile(opts.profile)) {
-    return `Invalid --profile value: ${opts.profile} (expected: adoption | strict)`;
+    return `Invalid --profile value: ${opts.profile} (expected: adoption | near-strict | strict)`;
   }
   return null;
 }

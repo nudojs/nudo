@@ -25,7 +25,7 @@ This page is the **canonical flag / option / exit-code specification**. Tutorial
 | [`nudo contract`](#nudo-contract) | Print / draft / emit effective contracts — `[handwritten]` / `[generated]` / `[implicit]` layers; report coverage (`--coverage`) |
 | [`nudo export`](#nudo-export) | Project Abs into `dts` declarations and runtime validators (`guard` / `schema` / `standard`) |
 | [`nudo health`](#nudo-health) | Health-check files: analysis errors, call-site solidification drift |
-| [`nudo init`](#nudo-init) | Setup: write an adoption baseline `nudo` config into `package.json` (idempotent); explicit opt-ins maintain `nudo.env` / project-side React host model |
+| [`nudo init`](#nudo-init) | Setup: write a near-strict baseline `nudo` config into `package.json` (idempotent); explicit opt-ins maintain `nudo.env` / project-side React host model |
 
 There is **no** observation verb. Observation is `check` signatures, `test` case reports, and IDE hover.
 
@@ -65,7 +65,7 @@ nudo check <paths...> [options]
 | `--from <paths…>` | Usage-site files (tests/apps); their call records join the analysis |
 | `--ignore-throws <names>` | Comma-separated L2 throw types to ignore (e.g. `TypeError,RangeError`). Does not swallow L1 contract violations. |
 | `--entry-throws error\|warning\|off` | Severity for L2 entry may-throw (default `error`) |
-| `--profile adoption\|strict` | Gate profile (default `strict`). `adoption` = L2 entry may-throw demoted to warning; L1 stays error. An explicit `--entry-throws` value overrides the profile |
+| `--profile adoption\|near-strict\|strict` | Gate profile (default `strict`). `near-strict` = L2 entry may-throw error for entries with an explicit contract (sidecar `fn(...)` / `@nudo:contract` / `@nudo:throws`), warning for unconstrained entries (`nudo:module-throw` stays error); `adoption` = L2 entry may-throw demoted to warning for all entries; L1 stays error. An explicit `--entry-throws` value overrides the profile |
 | `--capabilities strict\|trusted` | Capability policy for untrusted source (default `strict`): side-effectful host globals and `node:` modules are hidden (`nudo:capability-denied`, value `unknown`); `trusted` restores the legacy surface. Not a sandbox |
 | `--what-if <binding...>` | AI3: assume `name:type` bindings and report `--target` (same semantics as LSP `nudo.whatIf`) |
 | `--target <name>` | With `--what-if`: binding whose inferred type to print |
@@ -456,7 +456,7 @@ Result: FAIL (drift or errors found)
 nudo init [path] [--react] [--project-env <names>] [--write-react-model <file>]
 ```
 
-Setup verb (aligned with `tsc`'s `init` command): write an adoption baseline into the nearest `package.json` — `"nudo": { "check": { "profile": "adoption" } }` (L2 entry may-throw demoted to warning; L1 contract violations stay `error`).
+Setup verb (aligned with `tsc`'s `init` command): write a near-strict baseline into the nearest `package.json` — `"nudo": { "check": { "profile": "near-strict" } }` (L2 entry may-throw stays `error` for entries with an explicit contract and is demoted to warning for unconstrained entries; L1 contract violations stay `error`; `adoption` remains the explicit all-entries migration profile).
 
 Idempotent: re-running on a `package.json` that already has a `nudo` key prints the current config without writing. An **invalid** `nudo` value (`null` / scalar / array) is replaced by the baseline with a warning; an **inheritable** ancestor `nudo` config is never shadowed (refused); a workspace / container root is never written across (refused).
 

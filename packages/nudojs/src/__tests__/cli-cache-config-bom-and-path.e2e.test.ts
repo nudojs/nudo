@@ -59,14 +59,14 @@ describe("package.json 带 BOM 仍正常读配置", () => {
     },
   );
 
-  it("init 写入 adoption 基线且保留 BOM（最小写盘字节保真）", { timeout: 60_000 }, () => {
+  it("init 写入 near-strict 基线且保留 BOM（最小写盘字节保真）", { timeout: 60_000 }, () => {
     const dir = makeBomProject(false);
     const init = runCliTsx(["init", dir], { env: NEUTRAL_ENV });
     expect(init.status).toBe(0);
     const raw = readFileSync(join(dir, "package.json"), "utf-8");
     expect(raw.startsWith(BOM)).toBe(true);
     expect((JSON.parse(raw.slice(BOM.length)) as { nudo: unknown }).nudo).toEqual({
-      check: { profile: "adoption" },
+      check: { profile: "near-strict" },
     });
   });
 });

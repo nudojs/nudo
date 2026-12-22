@@ -93,14 +93,14 @@ function printOnboardingBlock(): void {
   console.log("");
   console.log("onboarding");
   console.log(
-    "  every error above is an L2 entry may-throw — unconstrained entry points, not broken contracts.",
+    "  every error above is an L2 entry may-throw — either an unconstrained entry point or a contracted entry that can throw.",
   );
   console.log(
     "  no @nudo:* directives and no package.json#nudo config found in this project yet. next steps:",
   );
-  console.log("    nudo init                      write an adoption baseline config (L2 → warning)");
+  console.log("    nudo init                      write a near-strict baseline config (unconstrained L2 → warning)");
   console.log("    nudo contract --draft <file>   draft a *.nudo.js sidecar contract for one file");
-  console.log("    nudo check --profile adoption  preview the gate with L2 as warnings");
+  console.log("    nudo check --profile near-strict  preview the gate with unconstrained L2 as warnings");
 }
 
 // ---------------------------------------------------------------------------

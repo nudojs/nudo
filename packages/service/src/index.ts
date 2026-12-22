@@ -253,6 +253,7 @@ export {
   type ContractConfig,
   type AnalysisConfig,
   type CheckConfig,
+  type EntryThrowsPolicy,
   type AnalysisMode,
   type DiagnosticsLevel,
 } from "./evaluator/config.ts";

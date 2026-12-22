@@ -950,7 +950,7 @@ function makeProject(nudoCheck: string): { cwd: string; file: string } {
     try {
       const r = runCli(["check", file], { cwd });
       expect(r.stderr).toContain(
-        'warning: package.json nudo.check.profile: unknown value "bogus" (expected: adoption | strict) — using warning',
+        'warning: package.json nudo.check.profile: unknown value "bogus" (expected: adoption | near-strict | strict) — using warning',
       );
       expect(r.stderr).not.toContain("using default strict");
       // 生效档位 = warning ⇒ L2 降级 ⇒ exit 0（文案与实际一致）
@@ -965,7 +965,7 @@ function makeProject(nudoCheck: string): { cwd: string; file: string } {
     try {
       const r = runCli(["check", file], { cwd });
       expect(r.stderr).toContain(
-        'warning: package.json nudo.check.profile: unknown value "bogus" (expected: adoption | strict) — using default strict',
+        'warning: package.json nudo.check.profile: unknown value "bogus" (expected: adoption | near-strict | strict) — using default strict',
       );
       expect(r.status).toBe(1);
     } finally {

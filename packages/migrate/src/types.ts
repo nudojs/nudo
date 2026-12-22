@@ -293,7 +293,7 @@ export type MigrateVerifyBaselineResult = {
 
 export type MigrateVerifyL2Result = {
   strictConfig: boolean;
-  entryThrows: "error" | "warning" | "off";
+  entryThrows: "error" | "warning" | "off" | "near-strict";
   baseline: number | null;
   current: number;
   delta: number | null;

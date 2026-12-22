@@ -1107,7 +1107,7 @@ export function runVerificationTargets(
         `L2 entry may-throw diagnostics appeared after stripping annotations: ${l2.current} under strict config${deltaText}.`,
         {
           suggestion:
-            "config was not changed. Preview with `nudo check --profile adoption`, or write the adoption baseline with `nudo init` (L2 entry may-throw becomes warning; L1 stays error), or add contracts/cases.",
+            "config was not changed. Preview with `nudo check --profile near-strict` (unconstrained entries warn; contracted entries stay error) or `--profile adoption` (all L2 entry may-throw becomes warning), or write the near-strict baseline with `nudo init`; L1 stays error. Or add contracts/cases.",
         },
       ),
     );

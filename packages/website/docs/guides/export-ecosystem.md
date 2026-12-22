@@ -179,8 +179,9 @@ Or wire generation into package scripts and keep artifacts out of review:
 While bringing a legacy JS package onto Nudo, L2 entry may-throw can be noisy. Named gate profiles keep L1 strict while softening only L2:
 
 ```bash
-nudo check src/ --profile adoption   # L2 → warning; L1 contract violations still error
-nudo check src/ --profile strict     # default: L1 + L2 error
+nudo check src/ --profile near-strict   # unconstrained L2 warning; contracted entries + L1 error
+nudo check src/ --profile adoption      # all L2 → warning; L1 contract violations still error
+nudo check src/ --profile strict        # default: L1 + L2 error
 ```
 
 Explicit `--entry-throws error|warning|off` overrides the profile. See [nudo check](./check.md).

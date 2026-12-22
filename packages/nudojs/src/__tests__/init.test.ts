@@ -62,10 +62,10 @@ describe("nudo init — fresh write", () => {
     expect(process.exitCode).toBe(0);
     const written = readFileSync(join(dir, "package.json"), "utf-8");
     const parsed = JSON.parse(written);
-    expect(parsed).toEqual({ name: "demo", version: "0.1.0", nudo: { check: { profile: "adoption" } } });
+    expect(parsed).toEqual({ name: "demo", version: "0.1.0", nudo: { check: { profile: "near-strict" } } });
     expect(Object.keys(parsed)).toEqual(["name", "version", "nudo"]);
     expect(written.endsWith("\n")).toBe(true);
-    expect(logs.some((l) => l.startsWith("nudo init: wrote adoption baseline to"))).toBe(true);
+    expect(logs.some((l) => l.startsWith("nudo init: wrote near-strict baseline to"))).toBe(true);
     expect(logs.join("\n")).toContain('"nudo": {');
     expect(logs.join("\n")).toContain("next steps:");
     expect(logs.some((l) => l.includes("nudo check ."))).toBe(true);
@@ -80,7 +80,7 @@ describe("nudo init — fresh write", () => {
     expect(runInit(deep, { out: () => {}, err: () => {} })).toBe(0);
     expect(JSON.parse(readFileSync(join(dir, "package.json"), "utf-8"))).toEqual({
       name: "up",
-      nudo: { check: { profile: "adoption" } },
+      nudo: { check: { profile: "near-strict" } },
     });
     // 文件路径：从其 dirname 起向上找（deep 无 package.json → 命中 dir，
     // 已带 nudo 键走幂等路径；旁边的 sibling-pkg 不在向上路径上，不受影响）
@@ -106,7 +106,7 @@ describe("nudo init — fresh write", () => {
     expect(process.exitCode).toBe(0);
     expect(JSON.parse(readFileSync(join(dir, "package.json"), "utf-8"))).toEqual({
       name: "cwd",
-      nudo: { check: { profile: "adoption" } },
+      nudo: { check: { profile: "near-strict" } },
     });
   });
 });
@@ -182,7 +182,7 @@ describe("nudo init — coexistence hint (LSP-G4)", () => {
     expect(readFileSync(join(dir, "tsconfig.json"), "utf-8")).toBe(tsconfig);
     expect(JSON.parse(readFileSync(join(dir, "package.json"), "utf-8"))).toEqual({
       name: "ts-pkg",
-      nudo: { check: { profile: "adoption" } },
+      nudo: { check: { profile: "near-strict" } },
     });
   });
 
@@ -232,10 +232,10 @@ describe("nudo init — typo'd config keys (BUG-165)", () => {
     await runInitCli(["init", dir]);
     expect(process.exitCode).toBe(0);
     const pkg = JSON.parse(readFileSync(join(dir, "package.json"), "utf-8"));
-    expect(pkg.nudo.check.profile).toBe("adoption");
+    expect(pkg.nudo.check.profile).toBe("near-strict");
     expect(pkg.nudo.check.profil).toBe("adoption");
     expect(errs.join("\n")).toContain('unknown config key "nudo.check.profil"');
-    expect(errs.join("\n")).toContain("writing the adoption baseline");
+    expect(errs.join("\n")).toContain("writing the near-strict baseline");
   });
 
   it("nudo.chek top-level typo: warns and adds the baseline under nudo.check", async () => {
@@ -246,7 +246,7 @@ describe("nudo init — typo'd config keys (BUG-165)", () => {
     expect(process.exitCode).toBe(0);
     const pkg = JSON.parse(readFileSync(join(dir, "package.json"), "utf-8"));
     expect(pkg.nudo.chek.profile).toBe("adoption");
-    expect(pkg.nudo.check).toEqual({ profile: "adoption" });
+    expect(pkg.nudo.check).toEqual({ profile: "near-strict" });
     expect(errs.join("\n")).toContain('unknown config key "nudo.chek"');
   });
 
@@ -291,7 +291,7 @@ describe("nudo init — React/TSX adoption recipe", () => {
     expect(JSON.parse(readFileSync(join(dir, "package.json"), "utf-8"))).toEqual({
       name: "react-babel",
       dependencies: { react: "^19.0.0" },
-      nudo: { check: { profile: "adoption" } },
+      nudo: { check: { profile: "near-strict" } },
     });
   });
 
@@ -479,7 +479,7 @@ describe("nudo init — browser/dual-entry env recipe", () => {
       name: "browser-string",
       browser: "./browser.js",
       main: "./node.js",
-      nudo: { check: { profile: "adoption" } },
+      nudo: { check: { profile: "near-strict" } },
     });
     expect(existsSync(join(dir, "nudo-env.js"))).toBe(false);
   });
@@ -494,7 +494,7 @@ describe("nudo init — browser/dual-entry env recipe", () => {
     expect(out).toContain("browser: browser/dual-entry package signals detected");
     expect(out).toContain("/// @nudo:env web");
     expect(JSON.parse(readFileSync(join(dir, "package.json"), "utf-8")).nudo).toEqual({
-      check: { profile: "adoption" },
+      check: { profile: "near-strict" },
     });
   });
 
@@ -545,7 +545,7 @@ describe("nudo init — browser/dual-entry env recipe", () => {
     await runInitCli(["init", dir]);
     expect(process.exitCode).toBe(0);
     const out = logs.join("\n");
-    expect(out).toContain("nudo init: wrote adoption baseline");
+    expect(out).toContain("nudo init: wrote near-strict baseline");
     expect(out).not.toContain("browser: browser/dual-entry");
     expect(JSON.parse(readFileSync(join(dir, "package.json"), "utf-8")).nudo.env).toEqual(["web"]);
   });
@@ -577,9 +577,9 @@ describe("nudo init — explicit --project-env", () => {
     const parsed = JSON.parse(readFileSync(join(dir, "package.json"), "utf-8"));
     expect(parsed).toEqual({
       name: "demo",
-      nudo: { check: { profile: "adoption" }, env: ["web", "node"] },
+      nudo: { check: { profile: "near-strict" }, env: ["web", "node"] },
     });
-    expect(logs.join("\n")).toContain("nudo init: wrote adoption baseline");
+    expect(logs.join("\n")).toContain("nudo init: wrote near-strict baseline");
   });
 
   it("invalid nudo value: replaces with baseline + env", async () => {
@@ -588,7 +588,7 @@ describe("nudo init — explicit --project-env", () => {
     expect(process.exitCode).toBe(0);
     expect(JSON.parse(readFileSync(join(dir, "package.json"), "utf-8"))).toEqual({
       name: "broken",
-      nudo: { check: { profile: "adoption" }, env: ["es"] },
+      nudo: { check: { profile: "near-strict" }, env: ["es"] },
     });
   });
 
@@ -701,7 +701,7 @@ describe("nudo init — explicit --write-react-model", () => {
     }
     expect(JSON.parse(readFileSync(join(dir, "package.json"), "utf-8"))).toEqual({
       name: "react-model",
-      nudo: { check: { profile: "adoption" } },
+      nudo: { check: { profile: "near-strict" } },
     });
     const out = logs.join("\n");
     expect(out).toContain("host model  src/models/react.nudo.js");
@@ -773,7 +773,7 @@ describe("nudo init — combined opt-in flags and no-flag invariants", () => {
     const pkgAfterFirst = readFileSync(join(dir, "package.json"), "utf-8");
     const modelAfterFirst = readFileSync(join(dir, "src", "react.nudo.js"), "utf-8");
     expect(JSON.parse(pkgAfterFirst).nudo).toEqual({
-      check: { profile: "adoption" },
+      check: { profile: "near-strict" },
       env: ["web", "node"],
     });
     expect(logs.join("\n")).toContain("host model  src/react.nudo.js");
@@ -805,7 +805,7 @@ describe("nudo init — combined opt-in flags and no-flag invariants", () => {
     await runInitCli(["init", dir]);
     expect(process.exitCode).toBe(0);
     const parsed = JSON.parse(readFileSync(join(dir, "package.json"), "utf-8"));
-    expect(parsed.nudo).toEqual({ check: { profile: "adoption" } });
+    expect(parsed.nudo).toEqual({ check: { profile: "near-strict" } });
     expect("env" in parsed.nudo).toBe(false);
     expect(existsSync(join(dir, "react.nudo.js"))).toBe(false);
     expect(logs.join("\n")).not.toContain("wrote project-side React host model");
