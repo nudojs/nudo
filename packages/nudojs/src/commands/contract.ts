@@ -32,6 +32,7 @@ import { runContractFromDts } from "./contract-from-dts.ts";
 import { runContractCoverage } from "./contract-coverage.ts";
 import { runContractLint } from "./contract-lint.ts";
 import { runContractFormat } from "./contract-format.ts";
+import { runContractApiDocs } from "./contract-api-docs.ts";
 import { CONTRACT_TEMPLATE_KINDS, resolveContractTemplate } from "./contract-template.ts";
 import {
   runContractApiHash,
@@ -374,6 +375,14 @@ export function registerContractCommand(program: Command): void {
       "--template <kind>",
       `Print an official contract template to stdout (${CONTRACT_TEMPLATE_KINDS.join("|")})`,
     )
+    .option(
+      "--api-docs",
+      "Generate deterministic Markdown API reference from exported contract surface entries (read-only; fail-closed)",
+    )
+    .option(
+      "--out <file>",
+      "With --api-docs: write Markdown to this file atomically instead of stdout",
+    )
     .option("--write", "With --draft / --from-dts / --format: write output on disk")
     .option(
       "--fn <name>",
@@ -399,7 +408,8 @@ export function registerContractCommand(program: Command): void {
     // `contract-from-dts.ts`）。
     .option(
       "--json",
-      "Machine face for print / --draft / --emit / --from-dts / --coverage / --lint / --format: for print / --draft / --emit / --from-dts the top level is always a JSON array (one element per input), and the element shape differs per mode. " +
+      "Machine face for print / --draft / --emit / --from-dts / --coverage / --lint / --format / --api-docs: for print / --draft / --emit / --from-dts the top level is always a JSON array (one element per input), and the element shape differs per mode. " +
+        "--api-docs emits one { ok, files[], out?, written?, pathErrors?, targetErrors?, diagnostics? } object. " +
         "print elements: { file, entries[] }. " +
         "--draft elements: { file, draftPath, draftSource, diff, entries[] }. " +
         "--emit elements: { file, sidecar, changed, written, skipped[], issues[], diff? }. " +
@@ -454,6 +464,8 @@ export function registerContractCommand(program: Command): void {
           lint?: boolean;
           format?: boolean;
           template?: string;
+          apiDocs?: boolean;
+          out?: string;
           write?: boolean;
           force?: boolean;
           fn?: string[];
@@ -541,6 +553,8 @@ export function registerContractCommand(program: Command): void {
             opts.minCoverage !== undefined ? "--min-coverage" : undefined,
             opts.lint === true ? "--lint" : undefined,
             opts.format === true ? "--format" : undefined,
+            opts.apiDocs === true ? "--api-docs" : undefined,
+            opts.out !== undefined ? "--out" : undefined,
             opts.write ? "--write" : undefined,
             opts.force ? "--force" : undefined,
             opts.fn && opts.fn.length > 0 ? "--fn" : undefined,
@@ -593,6 +607,69 @@ export function registerContractCommand(program: Command): void {
           } else {
             process.stdout.write(template.source);
           }
+          return;
+        }
+        if (opts.apiDocs === true) {
+          const apiDocsConflicts = [
+            opts.emit ? "--emit" : undefined,
+            opts.draft ? "--draft" : undefined,
+            opts.fromDts ? "--from-dts" : undefined,
+            opts.coverage === true ? "--coverage" : undefined,
+            opts.minCoverage !== undefined ? "--min-coverage" : undefined,
+            opts.lint === true ? "--lint" : undefined,
+            opts.format === true ? "--format" : undefined,
+            opts.write ? "--write" : undefined,
+            opts.force ? "--force" : undefined,
+            opts.fn && opts.fn.length > 0 ? "--fn" : undefined,
+            opts.all ? "--all" : undefined,
+            opts.dryRun ? "--dry-run" : undefined,
+            opts.exitOnDiff ? "--exit-on-diff" : undefined,
+            opts.from && opts.from.length > 0 ? "--from" : undefined,
+            opts.apiHash === true ? "--api-hash" : undefined,
+            opts.apiDiff !== undefined ? "--api-diff" : undefined,
+            opts.health === true ? "--health" : undefined,
+            opts.sign !== undefined ? "--sign" : undefined,
+            opts.keyId !== undefined ? "--key-id" : undefined,
+            opts.key !== undefined ? "--key" : undefined,
+            opts.trusted === true ? "--trusted" : undefined,
+            opts.failOnBreaking === true ? "--fail-on-breaking" : undefined,
+          ].filter((flag): flag is string => flag !== undefined);
+          if (apiDocsConflicts.length > 0) {
+            coverageUsageError(
+              `Usage error: --api-docs cannot be combined with ${apiDocsConflicts.join(" / ")}`,
+            );
+            return;
+          }
+          if (opts.out !== undefined && opts.out.trim() === "") {
+            coverageUsageError(
+              "Usage error: --out needs a file path",
+              "use e.g. --out docs/api.md",
+            );
+            return;
+          }
+          if (paths.length === 0) {
+            coverageUsageError(
+              "Usage error: `nudo contract --api-docs` needs at least one path",
+              "pass one or more .js/.mjs/.cjs/.ts analysis targets (or a directory containing them)",
+            );
+            return;
+          }
+          const { targets, errors: targetErrors } = collectTargets(paths);
+          const roots = targets.filter((t) => isNudoTargetPathWithToolchain(t));
+          await runContractApiDocs(roots, {
+            ...(opts.out !== undefined ? { out: opts.out } : {}),
+            json: jsonMode,
+            targetErrors,
+            ...(roots.length === 0 && targets.length > 0 && targetErrors.length === 0
+              ? {
+                  noTargetsMessage: `Usage error: no nudo analysis targets in the given paths: ${paths.join(", ")}`,
+                }
+              : {}),
+          });
+          return;
+        }
+        if (opts.out !== undefined) {
+          usageError("Usage error: --out requires --api-docs");
           return;
         }
         if (

@@ -253,6 +253,7 @@ nudo contract --coverage <paths...> [--min-coverage <percent>] [--json]
 nudo contract --lint <paths...> [--json]
 nudo contract --format <paths...> [--write] [--json]
 nudo contract --template <kind> [--json]
+nudo contract --api-docs <paths...> [--out <file>] [--json]
 nudo contract --api-hash <*.nudo.js...> [--trusted] [--json]
 nudo contract <next.nudo.js> --api-diff <base.nudo.js> [--fail-on-breaking] [--trusted] [--json]
 nudo contract --health [pkgDir] [--trusted] [--json]
@@ -279,6 +280,8 @@ nudo contract --sign <file> --key-id <id> --key <private.pem> [--json]
 | `--lint` | 报告契约装载/绑定/表面错误（额外形参、矛盾/不可判定合取）以及目标 `*.nudo.js` / `*.nudo.ts` 侧车的生成段元数据漂移。样式发现使用 `nudo:contract-lint`（退出 `1`）；规范元数据用 `--format` 修复，缺失/陈旧元数据用 `--emit`。只读；与其它 contract 模式及 `--from`/`--trusted` 互斥。`--json` 输出单个 `{ ok, summary, files[], pathErrors?, targetErrors? }` 对象。 每条诊断带 `actions[]`（与 `check --json` 同一枚举；命令以信封文件为目标）与 `fix`（主要动作的文本形式）。 |
 | `--format` | 规范化侧车里的生成段段头与 `// source:` / `// evidence:` / `// derived-from:` 元数据行。默认仅预览（unified diff，仅格式将变化时退出 `0`）；`--write` 原子写入。手写代码、约束表达式、注释、BOM 与行尾保持不变；缺失元数据绝不发明；不可解析侧车以 `nudo:contract-load` fail-closed。与其它 contract 模式互斥；可与 `--write`、`--json` 同用。 |
 | `--template <kind>` | 向 stdout 输出官方起步模板（`fn` / `shapes` / `klass` / `package` / `directive`）；`--json` 输出单个 `{ ok, kind, summary, filename, source }` 对象。不能与其它契约模式或位置参数组合。 |
+| `--api-docs` | 从导出契约表面条目生成确定性 Markdown API 文档（省略本地辅助函数；仍包含 `implicit` 条目并标注）。只读；与其它契约模式、`--from`、`--fn`、`--all`、`--write`、`--force`、`--dry-run`、`--exit-on-diff` 及治理旗标互斥。路径错误、侧车装载/绑定/分析错误及不可满足（`nudo:contract-conflict`）的导出契约均 fail-closed（退出 `1`，不写 `--out`）。`--json` 输出单个 `{ ok, files[], out?, written?, pathErrors?, targetErrors?, diagnostics? }` 对象。 |
+| `--out <file>` | 搭配 `--api-docs`：把 Markdown 原子写入 `<file>`（自动创建父目录）而不是 stdout；错误/警告仍走 stderr（或 JSON `diagnostics[]`）。 |
 | `--write` | 搭配 `--draft` / `--from-dts`：写入草稿（`--draft` 的 JS 源写 `*.nudo.draft.js`，TS 源与 `--from-dts` 写 `*.nudo.draft.ts`）。搭配 `--from-dts` 时，草稿写在**源声明/TS 文件旁边**（不是当前目录），且**内容不同的既有草稿绝不被静默覆盖** —— 命令报错并退出 `1`。搭配 `--format`：把规范化的生成元数据原子写入侧车（默认仅预览）。 |
 | `--force` | 搭配 `--from-dts --write`：覆盖内容不同的既有**机器原稿**（与 `NUDO_DRAFT_FORCE=1` 同一逃生口）。**人工改过的草稿永不覆盖** —— 请手工合并或删掉后重新生成（exit `1`）。 |
 | `--fn <name>` | 限定单个函数（**可重复**；有手写根时可命名下游派生目标） |
@@ -306,6 +309,7 @@ nudo contract --coverage src/ --min-coverage 80 --json
 nudo contract --lint src/ --json
 nudo contract --format src/ --write --json
 nudo contract --template fn > api.nudo.js
+nudo contract --api-docs src/lib.js --out docs/API.md
 nudo contract --emit lib.js --fn add2
 nudo contract --api-hash dist/index.nudo.js
 nudo contract dist/index.nudo.js --api-diff old/index.nudo.js --fail-on-breaking
@@ -326,7 +330,7 @@ nudo contract --sign dist/index.nudo.js --key-id acme-2026 --key release.pem --j
 | 码 | 含义 |
 |----|------|
 | `0` | 成功 |
-| `1` | 用法 / IO 错误；或 `--exit-on-diff` 且将写盘有 diff；或 `--coverage` 侧车装载错误 / 低于 `--min-coverage`；或 `--lint` 契约/表面/样式错误；或 `--format` 侧车不可解析 / 写盘错误 |
+| `1` | 用法 / IO 错误；或 `--exit-on-diff` 且将写盘有 diff；或 `--coverage` 侧车装载错误 / 低于 `--min-coverage`；或 `--lint` 契约/表面/样式错误；或 `--format` 侧车不可解析 / 写盘错误；或 `--api-docs` 路径/侧车/分析错误、不可满足导出契约或 `--out` 写盘错误 |
 
 ---
 
