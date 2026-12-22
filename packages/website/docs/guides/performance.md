@@ -69,6 +69,7 @@ What lands on disk (namespaced subdirectories under the root):
 | `test` | `CaseJson` + assertion report data + env-load failure records (no Abs / `AnalysisResult`) | `nudo test` cold path — never with `--from` / `--freeze` / `--abs`; `--both-paths` / `--only` selections are part of the key |
 | `health` | `HealthReport` facts (no `file`; `configShape` recomputed live on hit) | `nudo health` cold path — never with `--from` |
 | `contract-emit` | `emitContract` direct-branch result (`written` / `skipped` / `issues` / `finalContent` / `diff`; no Abs / `AnalysisResult`) | `contract --emit` / `emitContract` cold path — never with `--from`, buffer sources, or a custom loader; non-dry-run hits still perform the atomic sidecar write |
+| `derive` | `deriveFromRoot` derived rows (`roots` / `dsl` / `prelude` / `imports` / constraint projections; no Abs / AST / `AnalysisResult`; chain methods stripped before storing) | `contract --emit` root-driven derivation / `emitDerivedFromRoot` cold path — default loader only; entries with function closures (e.g. `lazy`) or `graphError` are not stored; corrupted / invalid entries fail open |
 
 **Keys are content-addressed:** sha256 over source + sidecar + dependency contents + config dimensions (e.g. `contract.autoBind`), prefixed with the analysis ABI (`nudo-check-cache-v…+<version>`, which includes the TypeScript version — not `package.json#version`). Upgrading `@nudojs/*` changes the prefix → the whole layer misses cleanly. Change source, sidecar, or a dependency → the key changes → natural miss.
 
@@ -107,8 +108,8 @@ A separate cross-project cache at `~/.cache/nudo/deps` (override: `NUDO_DEPS_CAC
 
 Honest boundary:
 
-- **Serves:** `contract` printing / contract-read cold start; `contract --emit` direct-branch results; package-contract graph loads; opt-in `check` / `test` / `health` cold paths (unchanged files); the harvest dependency layer.
-- **Does not serve:** `contract --emit`'s root-driven derivation pass; `export`'s whole projection chain; `test --freeze` / `test --abs`; any `--from` live evidence mode; buffer-source or custom-loader emit calls.
+- **Serves:** `contract` printing / contract-read cold start; `contract --emit` direct-branch and root-driven derivation results; package-contract graph loads; opt-in `check` / `test` / `health` cold paths (unchanged files); the harvest dependency layer.
+- **Does not serve:** `export`'s whole projection chain; `test --freeze` / `test --abs`; any `--from` live evidence mode; buffer-source or custom-loader emit/derive calls.
 - **Never on disk:** Abs bodies, ASTs, `PolyFn`, `AnalysisResult`, and truncated / opaque / mock-rerouted analysis results. `test` / `health` store only JSON report facts.
 - `--from` (live call-site evidence) skips whole-report cache read/write entirely (`check`, `test`, `health`).
 

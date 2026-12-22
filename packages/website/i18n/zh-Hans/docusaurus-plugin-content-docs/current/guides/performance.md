@@ -69,6 +69,7 @@ env 覆盖（配置未设时）：`NUDO_CACHE_DIR` —— 绝对路径，或 `of
 | `test` | `CaseJson` + 断言报告数据 + env 加载失败记录（无 Abs / `AnalysisResult`） | `nudo test` 冷路径 —— 带 `--from` / `--freeze` / `--abs` 时不读写；`--both-paths` / `--only` 选择进入键 |
 | `health` | `HealthReport` 事实（不含 `file`；命中时实时重算 `configShape`） | `nudo health` 冷路径 —— 带 `--from` 时不读写 |
 | `contract-emit` | `emitContract` 直写分支结果（`written` / `skipped` / `issues` / `finalContent` / `diff`；无 Abs / `AnalysisResult`） | `contract --emit` / `emitContract` 冷路径 —— 带 `--from`、缓冲源或自定义 loader 时不读写；非 dryRun 命中仍补执行原子写盘 |
+| `derive` | `deriveFromRoot` 派生行（`roots` / `dsl` / `prelude` / `imports` / 约束投影；无 Abs / AST / `AnalysisResult`；落盘前剥离约束链式方法） | `contract --emit` root 驱动派生分支 / `emitDerivedFromRoot` 冷路径 —— 仅默认 loader；含函数闭包（如 `lazy`）或 `graphError` 不入盘；损坏 / 结构非法 fail-open |
 
 **键是内容寻址的**：对源码 + 侧车 + 依赖内容 + 配置维度（如 `contract.autoBind`）取 sha256，并带分析 ABI 前缀（`nudo-check-cache-v…+<version>`，其中含 TypeScript 版本 —— 不是 `package.json#version`）。升级 `@nudojs/*` → 前缀变 → 整层干净 miss。改源码、侧车或任一依赖 → 键变 → 自然 miss。
 
@@ -107,8 +108,8 @@ env 覆盖（配置未设时）：`NUDO_CACHE_DIR` —— 绝对路径，或 `of
 
 诚实边界：
 
-- **服务的面**：`contract` 打印 / 契约读取冷启动；`contract --emit` 直写分支结果；包契约导出图加载；opt-in 的 `check` / `test` / `health` 冷路径（未变更文件）；harvest 依赖层。
-- **不服务的面**：`contract --emit` 的 root 驱动派生分支；`export` 的整条投影链；`test --freeze` / `test --abs`；任何 `--from` 现场证据形态；缓冲源或自定义 loader 的 emit 调用。
+- **服务的面**：`contract` 打印 / 契约读取冷启动；`contract --emit` 直写分支与 root 驱动派生分支结果；包契约导出图加载；opt-in 的 `check` / `test` / `health` 冷路径（未变更文件）；harvest 依赖层。
+- **不服务的面**：`export` 的整条投影链；`test --freeze` / `test --abs`；任何 `--from` 现场证据形态；缓冲源或自定义 loader 的 emit/派生调用。
 - **绝不落盘**：Abs 本体、AST、`PolyFn`、`AnalysisResult`，以及被截断 / opaque / mock 改道的分析结果；`test` / `health` 只存可 JSON 化的报告事实。
 - `--from`（现场调用点证据）完全跳过整报告缓存读写（`check`、`test`、`health`）。
 

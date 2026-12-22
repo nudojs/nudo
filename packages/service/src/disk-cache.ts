@@ -658,6 +658,40 @@ export function contractCacheKey(
   );
 }
 
+/**
+ * root 驱动契约推导键（L1 derive，design-persistent-cache）：输入维度与
+ * contract 键同口径（源码 / autoBind / 相对路径 / 依赖闭包 / 项目 env 名），
+ * 另把 **侧车内容**（即便 autoBind=false，deriveFromRoot 仍从侧车读取 root
+ * 形参表达式）与有序去重的 `fnNames` 放进键。结果不含 Abs，只含可 JSON 化
+ * 的派生行（dsl/prelude/imports/约束投影）。
+ */
+export function deriveCacheKey(
+  filePath: string,
+  source: string,
+  opts: {
+    autoBind: boolean;
+    projectDir?: string;
+    sidecarSource?: string;
+    depContents?: Array<{ path: string; content: string | null }>;
+    projectEnvNames?: string[];
+    fnNames?: readonly string[];
+  },
+): string {
+  const base = contractCacheKey(filePath, source, {
+    autoBind: opts.autoBind,
+    ...(opts.projectDir !== undefined ? { projectDir: opts.projectDir } : {}),
+    ...(opts.sidecarSource !== undefined ? { sidecarSource: opts.sidecarSource } : {}),
+    ...(opts.depContents !== undefined ? { depContents: opts.depContents } : {}),
+    ...(opts.projectEnvNames !== undefined ? { projectEnvNames: opts.projectEnvNames } : {}),
+  });
+  const sidecarSeg =
+    opts.sidecarSource !== undefined ? sha256Hex(opts.sidecarSource) : "nosidecar";
+  const fnNames = [...new Set(opts.fnNames ?? [])].sort();
+  return sha256Hex(
+    [ANALYSIS_ABI, "derive", base, sidecarSeg, JSON.stringify(fnNames)].join("\0"),
+  );
+}
+
 /** 从源码提取 `@nudo:import` / `@nudo:import * as` 的 specifier */
 export function extractNudoImportSpecs(source: string): string[] {
   const specs = new Set<string>();

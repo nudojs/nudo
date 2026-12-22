@@ -16,6 +16,7 @@ import {
   testCacheKey,
   healthCacheKey,
   contractEmitCacheKey,
+  deriveCacheKey,
   sha256Hex,
   relativizePath,
   ANALYSIS_ABI,
@@ -232,6 +233,47 @@ describe("test cache key", () => {
         fnNames: ["beta", "alpha"],
       }),
     );
+
+    const deriveBase = deriveCacheKey("/p/a.js", src, {
+      autoBind: baseOpts.autoBind,
+      projectDir: baseOpts.projectDir,
+      sidecarSource: baseOpts.sidecarContent ?? undefined,
+      depContents: baseOpts.depContents,
+      projectEnvNames: baseOpts.projectEnvNames,
+      fnNames: ["alpha", "beta"],
+    });
+    expect(deriveBase).toHaveLength(64);
+    expect(deriveBase).not.toBe(emitBase);
+    expect(
+      deriveCacheKey("/p/a.js", src, {
+        autoBind: baseOpts.autoBind,
+        projectDir: baseOpts.projectDir,
+        sidecarSource: baseOpts.sidecarContent ?? undefined,
+        depContents: baseOpts.depContents,
+        projectEnvNames: baseOpts.projectEnvNames,
+        fnNames: ["beta", "alpha", "alpha"],
+      }),
+    ).toBe(deriveBase);
+    expect(
+      deriveCacheKey("/p/a.js", src, {
+        autoBind: baseOpts.autoBind,
+        projectDir: baseOpts.projectDir,
+        sidecarSource: baseOpts.sidecarContent ?? undefined,
+        depContents: baseOpts.depContents,
+        projectEnvNames: baseOpts.projectEnvNames,
+        fnNames: ["alpha"],
+      }),
+    ).not.toBe(deriveBase);
+    expect(
+      deriveCacheKey("/p/a.js", src, {
+        autoBind: false,
+        projectDir: baseOpts.projectDir,
+        sidecarSource: "different",
+        depContents: baseOpts.depContents,
+        projectEnvNames: baseOpts.projectEnvNames,
+        fnNames: ["alpha", "beta"],
+      }),
+    ).not.toBe(deriveBase);
   });
 });
 

@@ -318,6 +318,7 @@ export {
   testCacheKey,
   healthCacheKey,
   contractEmitCacheKey,
+  deriveCacheKey,
   openDiskCache,
   sha256Hex,
   relativizePath,
