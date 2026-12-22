@@ -343,7 +343,13 @@ export function openDiskCache(opts: {
   /** 密钥 env（默认 process.env；测试可注入） */
   env?: NodeJS.ProcessEnv;
 }): DiskCache {
-  const sign = diskCacheSignState(opts.config, opts.env);
+  const env = opts.env ?? process.env;
+  // Isolated check children strip cache/signing secrets by design and run
+  // with caches disabled; do not fail on a project's sign setting there.
+  if (env.NUDO_ISOLATED_CHILD === "1") {
+    return new DiskCache({ root: undefined, namespace: opts.namespace });
+  }
+  const sign = diskCacheSignState(opts.config, env);
   if (sign.kind === "error") throw new DiskCacheSignError(sign.message);
   return new DiskCache({
     root: diskCacheRoot(opts.config, opts.projectDir),

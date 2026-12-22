@@ -98,7 +98,7 @@ For **untrusted runners where you still want the cache**: opt in to per-entry HM
 
 - Each entry carries a signature over its content; verification failure (tampered value, stripped signature, wrong key) is a **miss** — recomputed, never trusted. A forged "green" fails the signature and cannot pass the gate.
 - Signed and unsigned entries live in **separate key spaces**: rotating the key (or toggling signing) is a clean full miss on the same paths — no stale hits, no orphan cleanup.
-- Fail-closed configuration: `sign: true` without `NUDO_CACHE_KEY`, or a non-boolean `sign` value, makes the cache-using modes of `check` / `test` / `contract` / `health` / `export` **refuse to run** (exit 1; on `--json` the error rides the usual envelope). A security knob never degrades silently to unsigned.
+- Fail-closed configuration: `sign: true` without `NUDO_CACHE_KEY`, or a non-boolean `sign` value, makes the cache-using modes of `check` / `test` / `contract` / `health` / `export` **refuse to run** (exit 1; on `--json` the error rides the usual envelope). A security knob never degrades silently to unsigned. The remaining `contract` cache-using modes (`--api-docs`, `--api-hash`, `--api-diff`, `--health`, `--registry`) preflight the same way and write no `--out` on failure; package-contract graph loading propagates signing errors instead of silently dropping the cache; `check --isolated` skips the key because the isolated child disables all caches.
 - Key hygiene: env or masked CI secret only — never in the repo, never inside the cache directory itself.
 
 ### The dependency layer (default ON)

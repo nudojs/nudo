@@ -166,7 +166,8 @@ L1 derive : sha256(ANALYSIS_ABI + "derive" + L1 contract base + sidecarContentSh
 - L1 test / health 报告缓存已落地（P4.2 第二片）：`nudo test` 缓存 `CaseJson` + 断言报告 + env 加载失败记录（`test` 命名空间；`--both-paths` 选择进键；`--from` / `--freeze` / `--abs` 不读写）；`nudo health` 缓存 `HealthReport`（`health` 命名空间；不含 `file`，`configShape` 命中时实时重算；`--from` 不读写）；两者继承 `nudo.cache.sign`，配置错误时 CLI 预检 fail-closed。
 - L1 contract-emit 缓存已落地（P4.2 第三片）：`emitContract` 缓存直写分支结果（`contract-emit` 命名空间；键绑定源码/侧车/依赖/env/analysis 配置/能力档 + `mode`/`all`/有序 `fnNames`/cwd；`--from`/缓冲源/自定义 loader 不读写）；命中非 dryRun 时补执行原子写盘；继承 `nudo.cache.sign`。
 - L1 derive 缓存已落地（P4.2 第五片）：`deriveFromRoot` 缓存 `roots`/`DerivedExport` 行（`derive` 命名空间；键绑定源码/autoBind/侧车内容/依赖闭包/项目 env 名/有序去重 `fnNames`；约束对象上的链式方法在落盘前剥离，含 `lazy` 等函数闭包或 `graphError` 不入盘；损坏/结构非法 fail-open 现场重算；默认 loader 以外不读写）；`emitDerivedFromRoot` 与 `contract --emit` root 驱动分支消费该缓存。
-- L1 export 缓存已落地（P4.2 第六片）：`nudo export` 投影结果写入 `export` 命名空间（源码分析入口的键复用源码/侧车/依赖/env/analysis 配置/能力档 + `diagnostics` 档，并绑定格式/投影选项；`.d.ts` 绑定权威请求、闸门开关与 TypeScript 版本/最近 tsconfig/ambient 声明指纹；包契约输入 `*.nudo.js` 绑定包契约加载指纹与同一闸门指纹、缓存项目按 `node_modules` 外沿消费者项目解析）；命中跳过分析器/投影包/有效性闸门，按当前调用形态重放（stdout/`--out`/`--json`，`--out` 补写盘、诊断与 stderr 文案单源）；tsc 权威通道不缓存；损坏/结构非法 fail-open；CLI 预检 `nudo.cache.sign` fail-closed（覆盖 `node_modules` 内包契约所属消费者项目）。
+- L1 export 缓存已落地（P4.2 第六片）：`nudo export` 投影结果写入 `export` 命名空间（源码分析入口的键复用源码/侧车/依赖/env/analysis 配置/能力档 + `diagnostics` 档，并绑定格式/投影选项；`.d.ts` 绑定权威请求、闸门开关与 TypeScript 版本/最近 tsconfig/ambient 声明指纹；包契约输入 `*.nudo.js` 绑定包契约加载指纹与同一闸门指纹、缓存项目按 `node_modules` 外沿消费者项目解析）；命中跳过分析器/投影包/有效性闸门，按当前调用形态重放（stdout/`--out`/`--json`，`--out` 补写盘、诊断与 stderr 文案单源）；tsc 权威通道不缓存；损坏/结构非法 fail-open；CLI 预检 `nudo.cache.sign` fail-closed（覆盖 `node_modules` 包契约输入）。
+- `nudo.cache.sign` 预检收口（P4.4 第二片）：`nudo contract` 的 `--api-docs` 与其治理/注册表模式（`--api-hash` / `--api-diff` / `--health` / `--registry`）在分析/加载前按缓存所属项目做签名预检（目录、`package.json`、显式 `*.nudo.js` 与 `node_modules` 内消费者项目均覆盖），缺 key 或非布尔 `sign` 走各自 usage-error 信封且不写 `--out`；`package-contract` 图缓存解析不再吞掉 `DiskCacheSignError`（服务/library 面 fail-closed）；隔离 check 子进程（`NUDO_ISOLATED_CHILD=1`）缓存被禁用且刻意剥离 `NUDO_CACHE_KEY`，跳过签名预检（signed 项目仍可隔离运行，不读写缓存）。
 - L2 与 env 包生成路径（`@nudojs/harvester`）的 round-trip 验收、`typescript` 版本进 ABI 的完整 CI 策略。
 - `.nudo/cache` 与契约侧「隐式 refine 跨会话缓存」的用户文档边界：契约文件进 git，缓存不进——已定原则。
 - 精确依赖反向逐出、远程缓存、跨 ABI 迁移器：**明确不做**。
@@ -222,6 +223,8 @@ L1 derive : sha256(ANALYSIS_ABI + "derive" + L1 contract base + sidecarContentSh
 - packages/nudojs/src/__tests__/health-cache-roundtrip.e2e.test.ts
 - packages/nudojs/src/__tests__/contract-emit-cache.e2e.test.ts
 - packages/nudojs/src/__tests__/contract-derive-cache.e2e.test.ts
+- packages/service/src/__tests__/package-contract-cache-sign.test.ts
+- packages/nudojs/src/__tests__/contract-cache-sign-coverage.e2e.test.ts
 - packages/nudojs/src/__tests__/export-cache.e2e.test.ts
 - packages/nudojs/src/commands/export-cache.ts
 - packages/service/src/__tests__/contract-emit-cache.test.ts

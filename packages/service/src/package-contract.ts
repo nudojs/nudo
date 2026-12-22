@@ -66,6 +66,7 @@ import {
 } from "./package-contract-rewrite.ts";
 import {
   DiskCache,
+  DiskCacheSignError,
   openDiskCache,
   relativizePath,
 } from "./disk-cache.ts";
@@ -2108,7 +2109,10 @@ function packageContractRuntimeCacheFor(
       projectDir: proj.projectDir,
       namespace: "package-contract",
     });
-  } catch {
+  } catch (error) {
+    // Signing configuration errors must fail closed instead of silently
+    // dropping the cache and running unsigned (openDiskCache contract).
+    if (error instanceof DiskCacheSignError) throw error;
     return undefined;
   }
   return disk.enabled ? { disk, projectDir: proj.projectDir } : undefined;

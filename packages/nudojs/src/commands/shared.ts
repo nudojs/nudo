@@ -190,9 +190,57 @@ export function diffPathOf(p: string): { path: string; outside: boolean } {
  * `findProjectConfig` 自带目录链 memo）。
  */
 export function diskCacheSignConfigError(files: readonly string[]): string | null {
+  // Isolated check children deliberately drop NUDO_CACHE_KEY and disable all
+  // disk cache layers; the signing key is not required when no cache is used.
+  if (process.env.NUDO_ISOLATED_CHILD === "1") return null;
   const seen = new Set<string>();
   for (const f of files) {
     const proj = findProjectConfig(dirname(f));
+    if (!proj?.projectDir) continue;
+    if (seen.has(proj.projectDir)) continue;
+    seen.add(proj.projectDir);
+    const st = diskCacheSignState(proj.config);
+    if (st.kind === "error") return st.message;
+  }
+  return null;
+}
+
+/**
+ * 缓存所属项目配置（sign 预检与缓存解析同口径）：目标可为文件或目录；
+ * 包契约路径位于 `node_modules` 时从 `node_modules` 外沿（消费者项目）查找，
+ * 不把依赖包自带的 `package.json#nudo` 当缓存配置所有者。
+ */
+function cacheProjectConfigForTarget(targetPath: string): ReturnType<typeof findProjectConfig> {
+  const abs = resolve(targetPath);
+  let dir: string;
+  try {
+    dir = statSync(abs).isDirectory() ? abs : dirname(abs);
+  } catch {
+    dir = dirname(abs);
+  }
+  const norm = dir.replace(/\\/g, "/");
+  const marker = "/node_modules/";
+  const idx = norm.indexOf(marker);
+  if (idx >= 0) {
+    dir = resolve(norm.slice(0, idx) || "/");
+  } else if (norm.endsWith("/node_modules")) {
+    dir = resolve(norm.slice(0, -"/node_modules".length) || "/");
+  }
+  return findProjectConfig(dir);
+}
+
+/**
+ * `nudo.cache.sign` 预检（目录 / 包契约 / 包治理面）：按每个目标的缓存所属
+ * 项目检查签名配置；支持包目录、`package.json`、显式 `*.nudo.js` 与
+ * `node_modules` 内包契约（消费者项目为所有者）。
+ */
+export function diskCacheSignConfigErrorForTargets(
+  targets: readonly string[],
+): string | null {
+  if (process.env.NUDO_ISOLATED_CHILD === "1") return null;
+  const seen = new Set<string>();
+  for (const target of targets) {
+    const proj = cacheProjectConfigForTarget(target);
     if (!proj?.projectDir) continue;
     if (seen.has(proj.projectDir)) continue;
     seen.add(proj.projectDir);

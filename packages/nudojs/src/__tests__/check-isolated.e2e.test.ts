@@ -135,6 +135,34 @@ export const fChild = fn({ x: childLeak ? number() : string() }, number());
   );
 
   it(
+    "runs a signed project without NUDO_CACHE_KEY because isolated mode disables caches",
+    { timeout: 60_000 },
+    () => {
+      const dir = fixture({
+        "package.json": JSON.stringify({
+          name: "iso-signed-cache",
+          private: true,
+          nudo: { cache: { sign: true } },
+        }),
+        "a.js": ADD_SOURCE,
+        "a.nudo.js": ADD_SIDECAR,
+      });
+      const file = join(dir, "a.js");
+      const env = { NUDO_CACHE_KEY: "" };
+      try {
+        const normal = runCliTsx(["check", file], { cwd: dir, env });
+        expect(normal.status).toBe(1);
+        expect(normal.stderr).toContain("nudo.cache.sign is enabled but NUDO_CACHE_KEY is not set");
+        const isolated = runCliTsx(["check", file, "--isolated"], { cwd: dir, env });
+        expect(isolated.status, isolated.stderr).toBe(0);
+        expect(existsSync(join(dir, ".nudo", "cache"))).toBe(false);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it(
     "rejects read-only isolation conflicts before spawning",
     { timeout: 60_000 },
     () => {

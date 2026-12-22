@@ -98,7 +98,7 @@ env 覆盖（配置未设时）：`NUDO_CACHE_DIR` —— 绝对路径，或 `of
 
 - 每条条目带内容签名；验签失败（值被篡改、签名被剥、密钥不对）= **miss** —— 重算，绝不采信。伪造的「绿」过不了签名，进不了门禁。
 - 签名与未签名条目**键空间分离**：轮换密钥（或开关签名）= 同路径干净的全量 miss —— 不脏命中、无孤儿要清理。
-- 配置 fail-closed：`sign: true` 却没有 `NUDO_CACHE_KEY`、或 `sign` 值不是布尔，`check` / `test` / `contract` / `health` / `export` 的缓存使用形态 **拒绝运行**（exit 1；`--json` 面走既有信封）。安全旋钮绝不静默退回无签名。
+- 配置 fail-closed：`sign: true` 却没有 `NUDO_CACHE_KEY`、或 `sign` 值不是布尔，`check` / `test` / `contract` / `health` / `export` 的缓存使用形态 **拒绝运行**（exit 1；`--json` 面走既有信封）。安全旋钮绝不静默退回无签名。`contract` 的其余缓存使用模式（`--api-docs` / `--api-hash` / `--api-diff` / `--health` / `--registry`）按同一预检处理，失败时不写 `--out`；包契约图加载遇签名配置错误同样 fail-closed（不再静默丢弃缓存）；`check --isolated` 子进程禁用全部缓存，因此不要求签名密钥。
 - 密钥卫生：只放 env 或打码 CI secret —— 永不进仓库、绝不放进缓存目录本身。
 
 ### 依赖层（默认开启）

@@ -20,6 +20,7 @@ import {
   collectExternalRecords,
   collectTargets,
   diskCacheSignConfigError,
+  diskCacheSignConfigErrorForTargets,
   pathErrorEntry,
   reportPathErrors,
   relFromCwd,
@@ -665,6 +666,11 @@ export function registerContractCommand(program: Command): void {
           }
           const { targets, errors: targetErrors } = collectTargets(paths);
           const roots = targets.filter((t) => isNudoTargetPathWithToolchain(t));
+          const signErr = diskCacheSignConfigErrorForTargets(targets);
+          if (signErr) {
+            coverageUsageError(signErr);
+            return;
+          }
           await runContractApiDocs(roots, {
             ...(opts.out !== undefined ? { out: opts.out } : {}),
             json: jsonMode,
@@ -901,6 +907,11 @@ export function registerContractCommand(program: Command): void {
               usageError("Usage error: `nudo contract --api-hash` needs at least one contract file path");
               return;
             }
+            const signErr = diskCacheSignConfigErrorForTargets(paths);
+            if (signErr) {
+              usageError(signErr);
+              return;
+            }
             runContractApiHash(paths, { trusted: opts.trusted === true, json: jsonMode });
             return;
           }
@@ -909,6 +920,11 @@ export function registerContractCommand(program: Command): void {
               usageError(
                 "Usage error: `nudo contract <next> --api-diff <base>` needs exactly one target contract path",
               );
+              return;
+            }
+            const signErr = diskCacheSignConfigErrorForTargets([opts.apiDiff, paths[0]!]);
+            if (signErr) {
+              usageError(signErr);
               return;
             }
             runContractApiDiff(opts.apiDiff, paths[0]!, {
@@ -923,6 +939,11 @@ export function registerContractCommand(program: Command): void {
               usageError("Usage error: `nudo contract --health` accepts at most one package directory path");
               return;
             }
+            const signErr = diskCacheSignConfigErrorForTargets(paths.length > 0 ? paths : ["."]);
+            if (signErr) {
+              usageError(signErr);
+              return;
+            }
             runContractHealth(paths[0] ?? ".", {
               trusted: opts.trusted === true,
               json: jsonMode,
@@ -935,6 +956,11 @@ export function registerContractCommand(program: Command): void {
                 "Usage error: `nudo contract --registry` needs at least one package directory or contract file path",
                 "pass a package directory, package.json, or explicit *.nudo.js / *.nudo.mjs contract file(s)",
               );
+              return;
+            }
+            const signErr = diskCacheSignConfigErrorForTargets(paths);
+            if (signErr) {
+              coverageUsageError(signErr);
               return;
             }
             if (opts.out !== undefined && opts.out.trim() === "") {
