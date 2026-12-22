@@ -7,6 +7,8 @@
  * covered, implicit observations remain uncovered. A failed gate exits 1 and
  * the JSON face always emits one object (including path/usage failures).
  */
+import { actionsForIssue, type CheckAction } from "@nudojs/core";
+import { DIAG } from "@nudojs/core/internal";
 import { USAGE_ERROR_CODE } from "@nudojs/service";
 import {
   contractCoverage,
@@ -23,6 +25,8 @@ type CoverageDiagnostic = {
   severity: "error" | "warning" | "info";
   message: string;
   file?: string;
+  /** 结构化下一步：与 `check --json` / `--lint --json` 同一枚举、同一来源。 */
+  actions?: CheckAction[];
 };
 
 type CoveragePathError = {
@@ -79,7 +83,7 @@ export async function runContractCoverage(
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       rootDiagnostics.push({
-        code: "nudo:contract-analysis-failed",
+        code: DIAG.contractAnalysisFailed,
         severity: "error",
         message,
       });
@@ -96,7 +100,12 @@ export async function runContractCoverage(
       });
     }
     for (const diagnostic of rootDiagnostics) {
-      diagnostics.push({ ...diagnostic, file: rel });
+      const actions = actionsForIssue({ code: diagnostic.code, file: rel });
+      diagnostics.push({
+        ...diagnostic,
+        file: rel,
+        ...(actions.length > 0 ? { actions } : {}),
+      });
     }
   }
 

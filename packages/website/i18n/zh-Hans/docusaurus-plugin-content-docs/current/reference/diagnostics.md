@@ -149,6 +149,12 @@ Context: [契约优先](../guides/contract.md#契约优先契约层风格) · [�
 
 Context: [契约覆盖率](../guides/contract.md) · [契约 lint/format](../guides/contract.md)
 
+### `nudo:contract-json-payload-invalid` {#nudo-contract-json-payload-invalid}
+
+`nudo contract --json` 下某个目标的分支层输出不是 JSON 文档，机器面拿不到它的合法载荷。**Error** —— 聚合信封在 `pathErrors[]` 里报告（stdout 绝不为空）并退出 `1`。修复：去掉 `--json` 重跑以查看该目标的分支层报错，修好后再带 `--json` 重跑。
+
+Context: [契约优先](../guides/contract.md#契约优先契约层风格) · [CLI 参考](../api/cli-reference.md#nudo-contract)
+
 ### `nudo:contract-load` {#nudo-contract-load}
 
 侧车文件加载失败（解析 / import / 解析路径错误）。**Error。** 修侧车；若契约已废弃则删除绑定。

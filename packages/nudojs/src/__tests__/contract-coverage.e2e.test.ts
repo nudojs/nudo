@@ -158,6 +158,12 @@ describe("contract coverage CLI", () => {
       const doc = JSON.parse(json.stdout);
       expect(doc.ok).toBe(false);
       expect(doc.diagnostics.some((d: { code: string; severity: string }) => d.code === "nudo:contract-load" && d.severity === "error")).toBe(true);
+      // 侧车装载失败：结构化动作 = 带目标的只读 lint（与 check --json 同一枚举）
+      expect(
+        doc.diagnostics.find((d: { code: string }) => d.code === "nudo:contract-load").actions,
+      ).toEqual([
+        { kind: "info", command: "nudo contract --lint lib.js", label: expect.any(String) },
+      ]);
       expect(doc.files[0].covered).toBe(0);
 
       const human = runCliTsx(["contract", "--coverage", "lib.js"], { cwd: bad });

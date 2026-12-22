@@ -7,7 +7,7 @@
  * - argsAbs / resultAbs：CaseResult 上的无损 Abs（formatAbs）；有则补齐
  */
 
-import { formatAbs, formatShape, type Abs } from "@nudojs/core";
+import { actionsForIssue, formatAbs, formatShape, type Abs, type CheckAction } from "@nudojs/core";
 import type { AnalysisResult, CaseResult, FunctionAnalysis, SourceLocation } from "../analyzer.ts";
 import type { TestReport } from "../test-report.ts";
 
@@ -72,6 +72,12 @@ export type CaseJson = {
     suggestions?: string[];
     tags?: string[];
     origin?: { line: number; column: number };
+    /**
+     * 结构化下一步（additive）：与 `check --json` 的 `issues[].actions` 同一枚举、
+     * 同一来源（`actionsForIssue`），目标 = 本信封的分析目标。仅带 `code` 的
+     * 诊断派生；无动作 ⇒ 键不出现。
+     */
+    actions?: CheckAction[];
   }>;
   /**
    * 断言汇总（passed / failed / unchecked）——**additive**。
@@ -218,15 +224,27 @@ export function serializeCaseJson(
       diagnostics: result.diagnostics.length,
     },
     functions,
-    diagnostics: result.diagnostics.map((d) => ({
-      range: d.range,
-      severity: d.severity,
-      message: d.message,
-      ...(d.code !== undefined ? { code: d.code } : {}),
-      ...(d.suggestions ? { suggestions: d.suggestions } : {}),
-      ...(d.tags ? { tags: d.tags } : {}),
-      ...(d.origin ? { origin: d.origin } : {}),
-    })),
+    diagnostics: result.diagnostics.map((d) => {
+      const firstSuggestion = d.suggestions?.[0];
+      const actions =
+        d.code !== undefined
+          ? actionsForIssue({
+              code: d.code,
+              ...(firstSuggestion !== undefined ? { suggestion: firstSuggestion } : {}),
+              file,
+            })
+          : [];
+      return {
+        range: d.range,
+        severity: d.severity,
+        message: d.message,
+        ...(d.code !== undefined ? { code: d.code } : {}),
+        ...(d.suggestions ? { suggestions: d.suggestions } : {}),
+        ...(d.tags ? { tags: d.tags } : {}),
+        ...(d.origin ? { origin: d.origin } : {}),
+        ...(actions.length > 0 ? { actions } : {}),
+      };
+    }),
   };
   if (external) json.externalFunctions = external;
   return json;

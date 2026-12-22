@@ -81,4 +81,46 @@ const r = add(2, 3);
     expect(add!.cases[0]!.args.length).toBe(2);
     expect(add!.cases[0]!.result).toBe("5");
   });
+
+  it("attaches structured actions to coded diagnostics from the same source as check --json", () => {
+    const base = analyzeFile("/t/add.js", "function add(a, b) { return a + b; }\n");
+    const at = { start: { line: 1, column: 0 }, end: { line: 1, column: 0 } };
+    const result = {
+      ...base,
+      diagnostics: [
+        { range: at, severity: "error", message: "sidecar failed", code: "nudo:contract-load" },
+        {
+          range: at,
+          severity: "info",
+          message: "entry only",
+          code: "nudo:contract-entry-only",
+          suggestions: ["exercise it"],
+        },
+        { range: at, severity: "info", message: "uncoded", suggestions: ["plain suggestion"] },
+        { range: at, severity: "info", message: "bare" },
+      ],
+    } as typeof base;
+    const json = serializeCaseJson(result, "/t/add.js");
+    const [load, entryOnly, uncoded, bare] = json.diagnostics;
+    // 目标 = 本信封的分析目标 ⇒ 命令可直接执行
+    expect(load!.actions).toEqual([
+      {
+        kind: "info",
+        command: "nudo contract --lint /t/add.js",
+        label: expect.stringContaining("does not load"),
+      },
+    ]);
+    expect(entryOnly!.actions).toEqual([
+      {
+        kind: "draft",
+        command: "nudo contract --draft /t/add.js",
+        label: expect.stringContaining("contract root"),
+      },
+    ]);
+    // 无 code ⇒ 不派生（机器面不得凭 message 猜动作）
+    expect(uncoded).not.toHaveProperty("actions");
+    expect(bare).not.toHaveProperty("actions");
+    // 既有字段不变
+    expect(entryOnly!.suggestions).toEqual(["exercise it"]);
+  });
 });

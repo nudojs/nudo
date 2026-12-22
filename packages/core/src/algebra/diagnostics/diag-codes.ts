@@ -109,6 +109,8 @@ export const DIAG = {
   contractEntryOnly: "nudo:contract-entry-only",
   contractLoad: "nudo:contract-load",
   contractLint: "nudo:contract-lint",
+  contractAnalysisFailed: "nudo:contract-analysis-failed",
+  contractJsonPayloadInvalid: "nudo:contract-json-payload-invalid",
   contractSignature: "nudo:contract-signature",
   contractMissing: "nudo:contract-missing",
   contractDeprecated: "nudo:contract-deprecated",

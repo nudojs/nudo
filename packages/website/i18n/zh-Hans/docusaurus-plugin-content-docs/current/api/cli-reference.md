@@ -52,7 +52,7 @@ nudo check <paths...> [options]
 | 选项 | 说明 |
 |------|------|
 | `--watch` / `-w` | 变更时重跑（旗标，不是动词） |
-| `--json` | 结构化诊断 + 签名 —— `CheckJson`（1 文件）或 `CheckJsonMulti` 信封（N 文件）；不能与 `--abs` 组合 |
+| `--json` | 结构化诊断 + 签名 —— `CheckJson`（1 文件）或 `CheckJsonMulti` 信封（N 文件）；不能与 `--abs` 组合。每条 issue 可带 `actions[]`（结构化下一步；命令以该文件为目标 —— 见 [Agent API](./agent.md#nudo-check)）。 |
 | `--quiet` | 压制 signatures 表 —— issues + summary + 门禁退出码不变；干净文件只打一行摘要。仅人类文本面（`--json` / `--gitlab` 机器契约不受影响） |
 | `--gha` | GitHub Actions 行内注解（`::error` / `::warning`）；`GITHUB_ACTIONS=true` 时自动启用 |
 | `--gitlab` | GitLab Code Quality JSON 数组，用于 `gl-code-quality-report.json`（打到 stdout —— CI 中重定向落盘） |
@@ -169,7 +169,7 @@ nudo test <paths...> [options]
 | `--freeze[=mode]` | 把合成用例写回为 `@nudo:case` 指令。模式：`update` 重新同步已生成指令；不给值 = add 模式，保留既有指令 |
 | `--both-paths` | 同一轮并排打印同一函数的指令见证**与**合成 `call@`/`entry@` 见证（教学对照面；退出语义不变；不能与 `--freeze` 组合）。默认互斥：函数同时有 `@nudo:case` 与调用点记录时，`nudo test` 会打印 `both-paths` 提示并点名这些函数 |
 | `--only <names>` | 搭配 `--both-paths`：把合成收敛到指定函数（逗号分隔）；不带 `--both-paths` 时为用法错误 |
-| `--json` | 结构化用例报告（单文件：`CaseJson`；多文件：`CaseJsonMulti`；不能与 `--abs` 或 `--freeze` 组合） |
+| `--json` | 结构化用例报告（单文件：`CaseJson`；多文件：`CaseJsonMulti`；不能与 `--abs` 或 `--freeze` 组合）。带 `code` 的 `diagnostics[]` 条目可带 `actions[]`（与 `check --json` 同一枚举、同一来源）。 |
 | `--abs` | 打印用例的 Abs 代数 |
 | `--dry-run` | 搭配 `--freeze`：打印 unified diff 而不写盘 |
 | `--exit-on-diff` | 搭配 `--freeze --dry-run`：diff 非空时退出 `1` |
@@ -272,9 +272,9 @@ nudo contract --sign <file> --key-id <id> --key <private.pem> [--json]
 | `--emit` | 把推断域固化为侧车 `@generated` 段 |
 | `--draft` | 从已有逻辑生成可审阅契约草稿（代码优先 / 迁移） |
 | `--from-dts` | 把 TypeScript `.d.ts` / `.d.mts` / `.d.cts` 声明、带注解的 `.ts` / `.mts` / `.cts` 源、目录或 npm 包类型（位置参数 `<paths...>`）逆向为可审阅的 `@nudo:draft`（`*.nudo.draft.ts`，写在声明/TS 源旁边；JS 运行时输入解析其 `.d.ts` / `.d.mts` / `.d.cts` 兄弟）。**不执法** —— 审阅并把接受的导出复制进运行时模块的侧车（TS 模块旁 `*.nudo.ts`、JS 模块旁 `*.nudo.js`）后才生效 —— 见[从 TypeScript 迁移](../guides/migrating-from-typescript.md) |
-| `--coverage` | 报告导出可调用契约覆盖率（`nudo contract` 暴露的函数及类/对象方法）：`handwritten`/`generated` 计为已覆盖，`implicit` 为未覆盖；本地辅助函数不计入。没有导出可调用条目的文件报告 `total: 0` 与 `100%`。侧车装载诊断仍以 exit `1` 失败；与其它 contract 模式及 `--from`/`--trusted` 互斥。 |
+| `--coverage` | 报告导出可调用契约覆盖率（`nudo contract` 暴露的函数及类/对象方法）：`handwritten`/`generated` 计为已覆盖，`implicit` 为未覆盖；本地辅助函数不计入。没有导出可调用条目的文件报告 `total: 0` 与 `100%`。侧车装载诊断仍以 exit `1` 失败；与其它 contract 模式及 `--from`/`--trusted` 互斥。 `diagnostics[]` 条目带 `actions[]`。 |
 | `--min-coverage <percent>` | 搭配 `--coverage`：聚合覆盖率低于 `<percent>`（0–100）时 exit `1`。 |
-| `--lint` | 报告契约装载/绑定/表面错误（额外形参、矛盾/不可判定合取）以及目标 `*.nudo.js` / `*.nudo.ts` 侧车的生成段元数据漂移。样式发现使用 `nudo:contract-lint`（退出 `1`）；规范元数据用 `--format` 修复，缺失/陈旧元数据用 `--emit`。只读；与其它 contract 模式及 `--from`/`--trusted` 互斥。`--json` 输出单个 `{ ok, summary, files[], pathErrors?, targetErrors? }` 对象。 |
+| `--lint` | 报告契约装载/绑定/表面错误（额外形参、矛盾/不可判定合取）以及目标 `*.nudo.js` / `*.nudo.ts` 侧车的生成段元数据漂移。样式发现使用 `nudo:contract-lint`（退出 `1`）；规范元数据用 `--format` 修复，缺失/陈旧元数据用 `--emit`。只读；与其它 contract 模式及 `--from`/`--trusted` 互斥。`--json` 输出单个 `{ ok, summary, files[], pathErrors?, targetErrors? }` 对象。 每条诊断带 `actions[]`（与 `check --json` 同一枚举；命令以信封文件为目标）与 `fix`（主要动作的文本形式）。 |
 | `--format` | 规范化侧车里的生成段段头与 `// source:` / `// evidence:` / `// derived-from:` 元数据行。默认仅预览（unified diff，仅格式将变化时退出 `0`）；`--write` 原子写入。手写代码、约束表达式、注释、BOM 与行尾保持不变；缺失元数据绝不发明；不可解析侧车以 `nudo:contract-load` fail-closed。与其它 contract 模式互斥；可与 `--write`、`--json` 同用。 |
 | `--write` | 搭配 `--draft` / `--from-dts`：写入草稿（`--draft` 的 JS 源写 `*.nudo.draft.js`，TS 源与 `--from-dts` 写 `*.nudo.draft.ts`）。搭配 `--from-dts` 时，草稿写在**源声明/TS 文件旁边**（不是当前目录），且**内容不同的既有草稿绝不被静默覆盖** —— 命令报错并退出 `1`。搭配 `--format`：把规范化的生成元数据原子写入侧车（默认仅预览）。 |
 | `--force` | 搭配 `--from-dts --write`：覆盖内容不同的既有**机器原稿**（与 `NUDO_DRAFT_FORCE=1` 同一逃生口）。**人工改过的草稿永不覆盖** —— 请手工合并或删掉后重新生成（exit `1`）。 |
@@ -285,7 +285,7 @@ nudo contract --sign <file> --key-id <id> --key <private.pem> [--json]
 | `--from <paths…>` | 使用处证据，供域投影 |
 | `--api-hash` | 包治理模式：为显式 `*.nudo.js` / `*.nudo.mjs` 计算确定性 `sha256:<hex>` API hash（`nudo-package-api-v1`）。默认仅受限运行时；`--trusted` 允许可信侧车 JS 回退。`--json` 输出 `{ file, algorithm, hash, entries[] }` / `{ file, errors[] }` 数组；条目在导出标记 `.deprecated(reason?)` 时包含 `deprecation: { reason? }` 与 display 后缀 `[deprecated: …]`。 |
 | `--api-diff <base>` | 包治理模式：把唯一目标契约路径与基线 `<base>` 比对。新增导出为 `compatible`；删除与任何变化导出保守标为 `breaking`。`--fail-on-breaking` 在破坏性变更时 exit `1`。`--json` 输出 diff 报告（或 `{ errors[] }`）。 |
-| `--health` | 包治理模式：检查包目录（默认 `.`，也接受 `package.json` 路径）的包契约健康度：manifest 入口、契约加载、`nudo.contractApiHashes` 校验、派生 API hash、弃用导出（`deprecations[]` + 不挡门禁的 `nudo:contract-deprecated` info 诊断）。无契约声明仅发不挡门禁的 `nudo:contract-missing` info；加载/版本错误 exit `1`。默认仅受限运行时；`--trusted` 显式允许可信 JS 回退。 |
+| `--health` | 包治理模式：检查包目录（默认 `.`，也接受 `package.json` 路径）的包契约健康度：manifest 入口、契约加载、`nudo.contractApiHashes` 校验、派生 API hash、弃用导出（`deprecations[]` + 不挡门禁的 `nudo:contract-deprecated` info 诊断）。无契约声明仅发不挡门禁的 `nudo:contract-missing` info；加载/版本错误 exit `1`。默认仅受限运行时；`--trusted` 显式允许可信 JS 回退。 `diagnostics[]` 条目带 `actions[]`（缺失 → `draft`，hash 漂移 → `nudo contract --api-hash <contract>`）。 |
 | `--sign <file>` | 包治理模式：用 Ed25519 签一个 manifest 声明的 `*.nudo.js` / `*.nudo.mjs` 契约文件（必须同时给 `--key-id` 与 `--key`）。签名载荷绑定 manifest 当前的 `nudo.contractApiHashes[subpath]`（无则 null）——签名前先用 `--api-hash` 更新该 hash。打印 `nudo.contractSignatures[subpath]` 声明，不修改 `package.json`；`--json` 输出 `{ file, package, version, subpath, keyId, signature, payloadHash }`。拒绝与 `--trusted`、额外位置路径或其它模式旗标组合。用 `openssl genpkey -algorithm ED25519 -out release.pem` + `openssl pkey -in release.pem -pubout` 生成密钥；私钥留在仓库外。 |
 | `--key-id <id>` | 搭配 `--sign`：写进 manifest 签名声明的信任 key id（消费者在 `nudo.packageContractTrust.keys` 固定其公钥）。 |
 | `--key <path>` | 搭配 `--sign`：Ed25519 PKCS8 私钥 PEM 路径。不会打印；公钥放进消费者 trust 配置。 |

@@ -159,9 +159,19 @@ export type CheckIssue = Diagnostic & {
   actions?: CheckAction[];
 };
 
-/** 结构化修复动作（AI1；稳定枚举，只增不改语义） */
+/**
+ * 结构化修复动作（AI1；稳定枚举，只增不改语义）。
+ *
+ * `command` 是 agent 可直接执行的命令：带目标的动作把目标作为路径参数附在
+ * 末尾（`nudo contract --format --write lib.js`）；目标未知时，可脱离目标的
+ * 命令保持裸命令，必需目标的旗标则省略 `command`。
+ */
 export type CheckAction = {
-  /** draft=生成侧车草稿 · relax=放宽契约 · callsite=改实参 · adjust=按诊断调预算 · assume/mock/emit/ignore=辅助 */
+  /**
+   * draft=生成侧车草稿 · relax=放宽/改写契约 · callsite=改实参 · adjust=按诊断
+   * 调预算 · format=规范化生成段元数据（只动 `// source:` / `// evidence:` 等元数据行）
+   * · assume/mock/emit/ignore-throws=辅助 · info=只读说明
+   */
   kind:
     | "draft"
     | "relax"
@@ -170,6 +180,7 @@ export type CheckAction = {
     | "assume"
     | "mock"
     | "emit"
+    | "format"
     | "ignore-throws"
     | "info";
   /** agent 可执行命令（无则只读 label/hint） */
@@ -481,6 +492,25 @@ export type CheckJson = {
   budget?: CheckReport["budget"];
 };
 
+/**
+ * 动作命令的路径参数：无需引用的安全字符集原样输出，否则按 POSIX 单引号
+ * 引用（内部 `'` 写成 `'\''`）——单引号内 `$` / `` ` `` / `!` / `\` 全是字面量。
+ */
+function shellArg(value: string): string {
+  return /^[A-Za-z0-9_@%+=:,./-]+$/.test(value)
+    ? value
+    : `'${value.replace(/'/g, "'\\''")}'`;
+}
+
+/**
+ * 给动作命令附上目标：已知时追加为末位参数（`nudo contract --format --write
+ * lib.js` 的 `--format <paths…>` 口径），未知时保持裸命令（与既有
+ * `nudo contract --draft` 同口径）。
+ */
+function actionCommand(command: string, file?: string): string {
+  return file === undefined || file === "" ? command : `${command} ${shellArg(file)}`;
+}
+
 /** 诊断码 → 结构化动作（AI1）；未知码给 info 提示 */
 export function actionsForIssue(i: {
   code: string;
@@ -488,10 +518,21 @@ export function actionsForIssue(i: {
   suggestion?: string;
   fn?: string;
   reason?: string;
+  /** `nudo:contract-deprecated`：弃用原因 / 替代 API（作为 callsite 的 hint） */
+  deprecationReason?: string;
+  /** 实参名 / 实际值（`contract-param-mismatch` 里对不上的契约形参名等） */
+  actual?: string;
+  /**
+   * 诊断所属的目标路径（分析目标 / 侧车 / 契约文件）：带目标的动作把它作为
+   * command 的末位参数；未知时保持裸命令（必需目标的动作省略 command）。
+   */
+  file?: string;
+  /** `nudo:contract-lint`：该发现能否由 `nudo contract --format` 修复（否则 `--emit`） */
+  fixable?: boolean;
 }): CheckAction[] {
   const draft: CheckAction = {
     kind: "draft",
-    command: "nudo contract --draft",
+    command: actionCommand("nudo contract --draft", i.file),
     label: "emit a sidecar draft you can edit",
   };
   switch (i.code) {
@@ -522,7 +563,7 @@ export function actionsForIssue(i: {
       return [
         {
           kind: "draft",
-          command: "nudo contract --draft",
+          command: actionCommand("nudo contract --draft", i.file),
           label:
             "narrow the entry with a sidecar fn({ … }) param contract — most honest fix for helpers (also tightens the signature)",
           ...(i.fn ? { hint: i.fn } : {}),
@@ -656,7 +697,7 @@ export function actionsForIssue(i: {
       return [
         {
           kind: "emit",
-          command: "nudo contract --emit",
+          command: actionCommand("nudo contract --emit", i.file),
           label: "refresh the @generated segment",
         },
       ];
@@ -666,6 +707,133 @@ export function actionsForIssue(i: {
           kind: "info",
           label:
             "constrain the getter's return value instead (add `get member()` and keep the key on it), or remove the key — a setter is not an entry",
+        },
+      ];
+    // ---- 契约族（P3.3）：装载 / 形参 / 合取 / 弃用 / lint / 治理 ----
+    // 契约文本是用户意图 ⇒ 这些分支没有一条替用户改写契约语义；可执行的
+    // command 只指向只读或元数据级命令（lint / format / emit / api-hash）。
+    case DIAG.contractLoad:
+      // 装载失败没有安全的自动改写：lint 报告带行号与逐条后续动作。
+      return [
+        {
+          kind: "info",
+          ...(i.file !== undefined ? { command: actionCommand("nudo contract --lint", i.file) } : {}),
+          label:
+            i.suggestion ??
+            "the sidecar / directive contract does not load — no automatic rewrite is safe for contract text; fix the reported contract error",
+        },
+      ];
+    case DIAG.contractParamMismatch:
+      return [
+        {
+          kind: "relax",
+          label: `rename the contract parameter to a formal parameter name${
+            i.actual ? ` (${i.actual} is not in the formal list)` : ""
+          }`,
+          ...(i.expected ? { hint: i.expected } : {}),
+        },
+        draft,
+      ];
+    case DIAG.contractConflict:
+      // 同码两义：不可满足（error）/ 不可判定（warning）——两侧义务都只能手工合并。
+      return [
+        {
+          kind: "relax",
+          label:
+            i.suggestion ??
+            "merge the source @nudo:contract and the sidecar binding by hand — contradictory bounds are unsatisfiable, and structural combinations leave one side unenforced",
+          ...(i.fn ? { hint: i.fn } : {}),
+        },
+        draft,
+      ];
+    case DIAG.contractDeprecated: {
+      const reason = i.deprecationReason?.trim();
+      return [
+        {
+          kind: "callsite",
+          label: reason
+            ? `replace calls to ${i.fn ?? "the deprecated export"} with the supported API named in the deprecation reason`
+            : `replace calls to ${i.fn ?? "the deprecated export"} with a supported API`,
+          ...(reason ? { hint: reason } : {}),
+        },
+      ];
+    }
+    case DIAG.contractLint: {
+      // 元数据级动作：可格式化 ⇒ `--format --write`（只动元数据行）；缺失 /
+      // 非法元数据 ⇒ `--emit` 刷新生成段。两者都不碰手写契约。
+      const emit: CheckAction = {
+        kind: "emit",
+        command: actionCommand("nudo contract --emit", i.file),
+        label: "refresh the @generated segment",
+      };
+      if (i.fixable !== true) return [emit];
+      return [
+        {
+          kind: "format",
+          command: actionCommand("nudo contract --format --write", i.file),
+          label: "canonicalize the generated-section metadata (header / source / evidence lines)",
+        },
+        emit,
+      ];
+    }
+    case DIAG.contractMissing:
+      return [
+        {
+          kind: "draft",
+          ...(i.file !== undefined ? { command: actionCommand("nudo contract --draft", i.file) } : {}),
+          label:
+            "declare a package contract (package.json#nudo.contracts or exports.nudo → *.nudo.js) and draft it from the package entry",
+        },
+      ];
+    case DIAG.contractVersionMismatch:
+      return [
+        {
+          kind: "emit",
+          ...(i.file !== undefined
+            ? { command: actionCommand("nudo contract --api-hash", i.file) }
+            : {}),
+          label:
+            "recompute the contract API hash and update package.json#nudo.contractApiHashes (or depend on the package version whose hash the manifest declares)",
+        },
+      ];
+    case DIAG.contractSignature:
+      return [
+        {
+          kind: "info",
+          label:
+            "the package contract signature failed verification — pin the publisher key in nudo.packageContractTrust.keys, or depend on an authentic package version",
+        },
+      ];
+    case DIAG.contractNameClash:
+      return [
+        {
+          kind: "info",
+          label:
+            i.suggestion ??
+            "rename one of the duplicate @nudo:import bindings — native ESM rejects a duplicate declaration",
+        },
+      ];
+    case DIAG.contractCycle:
+      return [
+        {
+          kind: "info",
+          label: "break the ref()/binder cycle in the sidecar — a ref must resolve without cycling back to its own binder",
+        },
+      ];
+    case DIAG.contractEntryOnly:
+      return [
+        {
+          kind: "draft",
+          ...(i.file !== undefined ? { command: actionCommand("nudo contract --draft", i.file) } : {}),
+          label: "give the export a contract root (sidecar fn() / @nudo:contract), or exercise it from a call site",
+          ...(i.fn ? { hint: i.fn } : {}),
+        },
+      ];
+    case DIAG.contractAnalysisFailed:
+      return [
+        {
+          kind: "info",
+          label: "the target could not be analyzed — fix the reported source / sidecar error and rerun",
         },
       ];
     case DIAG.dualEntry:
@@ -743,7 +911,8 @@ export function serializeCheckJson(r: CheckReport): CheckJson {
       ...(s.entry ? { entry: true } : {}),
     })),
     issues: r.issues.map((i) => {
-      const acts = i.actions ?? actionsForIssue(i);
+      // 带目标的动作（lint / format / draft …）以本信封的分析目标为路径参数。
+      const acts = i.actions ?? actionsForIssue({ ...i, file: r.file });
       // 可选字段经 CHECK_ISSUE_OPTIONAL_KEYS 单源拷贝（键序=元组序）；
       // 独立 sink 消解「联合键写入收敛成 undefined」的 tsc 限制。
       const out: CheckJson["issues"][number] = {

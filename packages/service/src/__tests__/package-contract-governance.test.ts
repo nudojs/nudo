@@ -276,6 +276,17 @@ describe("package contract health", () => {
     const bad = checkPackageContractHealth(mismatched.pkgDir);
     expect(bad.ok).toBe(false);
     expect(bad.diagnostics.some((d) => d.code === "nudo:contract-version-mismatch")).toBe(true);
+    // hash 漂移：动作指向出问题的契约文件（`--api-hash <file>` 可直接执行）
+    expect(
+      bad.diagnostics.find((d) => d.code === "nudo:contract-version-mismatch"),
+    ).toMatchObject({
+      actions: [
+        {
+          kind: "emit",
+          command: expect.stringMatching(/^nudo contract --api-hash .*index\.nudo\.js$/),
+        },
+      ],
+    });
     expect(bad.entries[0]!.ok).toBe(false);
 
     const none = pkgFixture({}, { "index.js": "export function f(x){return x;}\n" }, "health-none");
@@ -283,7 +294,18 @@ describe("package contract health", () => {
     expect(empty.ok).toBe(true);
     expect(empty.entries).toEqual([]);
     expect(empty.diagnostics).toEqual([
-      expect.objectContaining({ code: "nudo:contract-missing", severity: "info" }),
+      expect.objectContaining({
+        code: "nudo:contract-missing",
+        severity: "info",
+        // 缺失包契约：机器可处理的下一步 = 对包目录起草契约（命令带目标）
+        actions: [
+          {
+            kind: "draft",
+            command: `nudo contract --draft ${none.pkgDir}`,
+            label: expect.stringContaining("package contract"),
+          },
+        ],
+      }),
     ]);
   });
 
@@ -383,5 +405,13 @@ export const oldEscape = { skip: true, deprecated: "use legacy", returns: number
     expect(info?.severity).toBe("info");
     expect(info?.message).toContain("legacy");
     expect(info?.message).toContain("use modern");
+    expect(info?.reason).toBe("use modern");
+    expect(info?.actions).toEqual([
+      {
+        kind: "callsite",
+        label: expect.stringContaining("replace calls to legacy"),
+        hint: "use modern",
+      },
+    ]);
   });
 });

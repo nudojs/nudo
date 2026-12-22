@@ -378,7 +378,7 @@ export const findUser = fn({ id: number() }, any());
 
 覆盖率是编写信号，不是质量证明：弱手写契约仍算已覆盖，`implicit` 条目只是观察而非义务。没有导出可调用条目的文件报告 `total: 0` 与 `100%`，让空表面显式可见。
 
-`--min-coverage <percent>`（0–100）对聚合覆盖率设门禁：低于阈值退出 `1`。`--json` 输出单个对象 `{ ok, minCoverage?, total, covered, handwritten, generated, implicit, coverage, files[], pathErrors?, targetErrors?, diagnostics? }`；每个文件条目含 `entries[]` 与 `uncovered[]`。`--coverage` 与 `--emit`、`--draft`、`--from-dts`、治理模式、`--from` 及其它模式旗标互斥；`--min-coverage` 需要搭配 `--coverage`。
+`--min-coverage <percent>`（0–100）对聚合覆盖率设门禁：低于阈值退出 `1`。`--json` 输出单个对象 `{ ok, minCoverage?, total, covered, handwritten, generated, implicit, coverage, files[], pathErrors?, targetErrors?, diagnostics? }`；每个文件条目含 `entries[]` 与 `uncovered[]`。`--coverage` 与 `--emit`、`--draft`、`--from-dts`、治理模式、`--from` 及其它模式旗标互斥；`--min-coverage` 需要搭配 `--coverage`。 其 `diagnostics[]` 条目同样带 `actions[]`。
 
 ## 契约 lint/format（--lint / --format）
 
@@ -386,7 +386,7 @@ export const findUser = fn({ id: number() }, any());
 
 `nudo contract --format <paths…> [--write] [--json]` 默认预览 unified diff；`--write` 原子写盘。它只规范化生成段段头与 `// source:`、`// evidence:`、`// derived-from:` 元数据行（空白与小写 evidence）。手写代码、约束表达式、其他注释、BOM 与行尾保持逐字节不变；缺失元数据绝不发明，不可解析的侧车 fail-closed（`nudo:contract-load`）且不写盘。
 
-`--json` 对 `--lint` 输出单个对象 `{ ok, summary, files[], pathErrors?, targetErrors? }`，对 `--format` 输出 `{ ok, changed, written, files[], pathErrors?, targetErrors? }`；每个文件条目包含 `sidecar`、`diagnostics[]`、`changed`、`written` 与 `diff?`。两种模式均与其它 contract 模式及 `--from`/`--trusted` 互斥；`--format` 可接受 `--write`（包括与 `--json` 同用）。
+`--json` 对 `--lint` 输出单个对象 `{ ok, summary, files[], pathErrors?, targetErrors? }`，对 `--format` 输出 `{ ok, changed, written, files[], pathErrors?, targetErrors? }`；每个文件条目包含 `sidecar`、`diagnostics[]`、`changed`、`written` 与 `diff?`。两种模式均与其它 contract 模式及 `--from`/`--trusted` 互斥；`--format` 可接受 `--write`（包括与 `--json` 同用）。 `--lint` 的诊断带 `actions[]` —— 与 `check --json` 同一套结构化词汇（逐码表见 [Agent API](../api/agent.md#nudo-check)），命令以信封文件为目标（`nudo contract --format --write lib.js`、`nudo contract --emit lib.js`）；另带 `fix`，即主要动作的文本形式，供人类面阅读。`--format` 的失败诊断保留自己的只读 `fix`（其 `actions[]` 为空 —— `--format` 不派生后续命令）。
 
 ## 旗标
 

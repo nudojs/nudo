@@ -15,6 +15,7 @@ import {
   type ContractSurfaceEntry,
 } from "@nudojs/service/emit";
 import { isNudoTargetPathWithToolchain, USAGE_ERROR_CODE, type CallRecord } from "@nudojs/service";
+import { DIAG } from "@nudojs/core/internal";
 import {
   collectExternalRecords,
   collectTargets,
@@ -269,12 +270,6 @@ type ContractJsonError = {
   suggestion?: string;
 };
 
-/** 某个 root 分析失败（解析 / 分析抛错）的机器面码。 */
-const CONTRACT_ANALYSIS_FAILED_CODE = "nudo:contract-analysis-failed";
-
-/** 某个 root 的分支层输出**不是 JSON 文档**（机器面拿不到合法载荷）的机器面码。 */
-const CONTRACT_JSON_PAYLOAD_INVALID_CODE = "nudo:contract-json-payload-invalid";
-
 /**
  * 错误条目（`pathErrors[]`）——路径错误与用法错误同字段（`check` 面同款）。
  *
@@ -329,7 +324,7 @@ async function captureRootDocument(
   try {
     await run();
   } catch (err) {
-    failure = { code: CONTRACT_ANALYSIS_FAILED_CODE, message: (err as Error).message };
+    failure = { code: DIAG.contractAnalysisFailed, message: (err as Error).message };
   } finally {
     console.log = original;
   }
@@ -340,7 +335,7 @@ async function captureRootDocument(
   } catch {
     return {
       ok: false,
-      code: CONTRACT_JSON_PAYLOAD_INVALID_CODE,
+      code: DIAG.contractJsonPayloadInvalid,
       message: "branch output is not a JSON document",
       raw,
     };
@@ -1026,7 +1021,7 @@ export function registerContractCommand(program: Command): void {
           } else {
             // Bug 664：失败的 root 也必须进载荷（否则机器面看不到哪个文件失败）
             const shown = relFromCwd(t);
-            if (captured.code === CONTRACT_ANALYSIS_FAILED_CODE) {
+            if (captured.code === DIAG.contractAnalysisFailed) {
               console.error(`Error analyzing ${shown}: ${captured.message}`);
             } else {
               console.error(`Error: ${shown}: ${captured.message}`);

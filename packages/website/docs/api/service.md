@@ -678,7 +678,7 @@ Includes the `@nudojs/service` (`src/index.ts`) face and public emit faces re-ex
 | <a id="contractformatopts"></a>`ContractFormatOpts` | type | — | `ContractFormatOpts = { write?: boolean; diffPath?: string; }` |
 | <a id="contractformatresult"></a>`ContractFormatResult` | type | — | `ContractFormatResult = { file: string; sidecarPath: string; exists: boolean; changed: boolean; written: boolean; ok: boolean; diff?: stri...` |
 | <a id="contractlintdiagnostic"></a>`ContractLintDiagnostic` | type | — | `ContractLintDiagnostic = { code: string; severity: "error" \| "warning" \| "info"; rule: ContractLintRule; message: string; file: string; l...` |
-| <a id="contractlintopts"></a>`ContractLintOpts` | type | — | `ContractLintOpts = Omit<ContractSurfaceOpts, "diagnostics"> & { sidecarSource?: string; }` |
+| <a id="contractlintopts"></a>`ContractLintOpts` | type | — | `ContractLintOpts = Omit<ContractSurfaceOpts, "diagnostics"> & { sidecarSource?: string; commandFile?: string; }` |
 | <a id="contractlintresult"></a>`ContractLintResult` | type | — | `ContractLintResult = { file: string; sidecarPath: string \| null; ok: boolean; summary: ContractLintSummary; diagnostics: ContractLintDiag...` |
 | <a id="contractlintrule"></a>`ContractLintRule` | type | — | `ContractLintRule = \| "load" \| "param-mismatch" \| "conflict" \| "undecidable" \| GeneratedMetadataRule \| "write"` |
 | <a id="contractlintsummary"></a>`ContractLintSummary` | type | — | `ContractLintSummary = { errors: number; warnings: number; infos: number; }` |

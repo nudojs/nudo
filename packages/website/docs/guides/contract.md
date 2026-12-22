@@ -381,7 +381,7 @@ Read the projection honestly: primitives, literal unions, arrays, and object lit
 
 Coverage is an authoring signal, not a quality proof: a weak handwritten contract counts as covered, and `implicit` entries are observations, not obligations. A file with no exported callable entries reports `total: 0` and `100%` so the empty surface is explicit.
 
-`--min-coverage <percent>` (0–100) gates the aggregate: below the threshold exits `1`. `--json` emits one object `{ ok, minCoverage?, total, covered, handwritten, generated, implicit, coverage, files[], pathErrors?, targetErrors?, diagnostics? }`; each file entry includes `entries[]` and `uncovered[]`. `--coverage` is exclusive with `--emit`, `--draft`, `--from-dts`, governance modes, `--from`, and the other mode flags; `--min-coverage` requires `--coverage`.
+`--min-coverage <percent>` (0–100) gates the aggregate: below the threshold exits `1`. `--json` emits one object `{ ok, minCoverage?, total, covered, handwritten, generated, implicit, coverage, files[], pathErrors?, targetErrors?, diagnostics? }`; each file entry includes `entries[]` and `uncovered[]`. `--coverage` is exclusive with `--emit`, `--draft`, `--from-dts`, governance modes, `--from`, and the other mode flags; `--min-coverage` requires `--coverage`. Its `diagnostics[]` entries carry `actions[]` too.
 
 ## Contract lint/format (--lint / --format)
 
@@ -389,7 +389,7 @@ Coverage is an authoring signal, not a quality proof: a weak handwritten contrac
 
 `nudo contract --format <paths…> [--write] [--json]` previews a unified diff by default; `--write` applies atomically. It canonicalizes only generated-section headers and the `// source:`, `// evidence:`, `// derived-from:` metadata lines (whitespace and lowercased evidence). Handwritten code, constraint expressions, other comments, BOM, and line endings stay byte-identical; missing metadata is never invented, and an unparseable sidecar fails closed (`nudo:contract-load`) without writing.
 
-`--json` emits one object `{ ok, summary, files[], pathErrors?, targetErrors? }` for `--lint` and `{ ok, changed, written, files[], pathErrors?, targetErrors? }` for `--format`; each file entry carries `sidecar`, `diagnostics[]`, `changed`, `written`, and `diff?`. Both modes are exclusive with other contract modes and `--from`/`--trusted`; `--format` accepts `--write` (including with `--json`).
+`--json` emits one object `{ ok, summary, files[], pathErrors?, targetErrors? }` for `--lint` and `{ ok, changed, written, files[], pathErrors?, targetErrors? }` for `--format`; each file entry carries `sidecar`, `diagnostics[]`, `changed`, `written`, and `diff?`. Both modes are exclusive with other contract modes and `--from`/`--trusted`; `--format` accepts `--write` (including with `--json`). `--lint` diagnostics carry `actions[]` — the same structured vocabulary as `check --json` (per-code table: [Agent API](../api/agent.md#nudo-check)), with commands targeted at the envelope file (`nudo contract --format --write lib.js`, `nudo contract --emit lib.js`) — plus `fix`, the primary action rendered as text for the human face; `--format` failure diagnostics keep their own read-only `fix` (their `actions[]` is empty — `--format` never derives a follow-up command).
 
 ## Flags
 

@@ -68,10 +68,24 @@ Constraint gate on **Abs** (type-as-computation). Same contract as CLI `nudo che
 
 | Field | Description |
 |-------|-------------|
-| `actions[].kind` | `draft` \| `relax` \| `callsite` \| `adjust` \| `assume` \| `mock` \| `emit` \| `ignore-throws` \| `info` |
-| `actions[].command` | Optional executable command (e.g. `nudo contract --draft`); omit → label/hint only |
+| `actions[].kind` | `draft` \| `relax` \| `callsite` \| `adjust` \| `assume` \| `mock` \| `emit` \| `format` \| `ignore-throws` \| `info` |
+| `actions[].command` | Optional executable command. When the action takes a target and the envelope knows its file, that file is appended as the last argument (`nudo contract --draft file.js`, `nudo contract --lint file.js`, `nudo contract --format --write file.js`, `nudo contract --emit file.js`, `nudo contract --api-hash pkg/index.nudo.js`; POSIX-single-quoted when the path needs it); otherwise the bare verb when the command works without one (`nudo contract --draft`); actions whose flag needs a target (`--api-hash`) omit `command` when the target is unknown. Omit → label/hint only |
 | `actions[].label` | One-line instruction (same source as `suggestion`, often shorter) |
 | `actions[].hint` | Optional target Pred / field name for programmatic rewrites |
+
+**Contract repair actions.** Contract-family codes use this one vocabulary in every machine face — `check --json`, `test --json` (`diagnostics[].actions`), `contract --lint --json`, `contract --coverage --json`, `contract --health --json` — derived from a single source. None of them rewrites contract text: every command is read-only or metadata-level.
+
+| Code | Actions |
+|------|---------|
+| `nudo:contract-load` | `info` — inspect with `nudo contract --lint <file>`; no automatic rewrite is safe for contract text |
+| `nudo:contract-param-mismatch` | `relax` (`hint` = the valid formal names; the label names the unknown one) + `draft` |
+| `nudo:contract-conflict` | `relax` (merge the two sides by hand) + `draft` |
+| `nudo:contract-deprecated` | `callsite` (`hint` = the deprecation reason / replacement) |
+| `nudo:contract-entry-only` | `draft` (`hint` = the export) — give the export a contract root or exercise it from a call site |
+| `nudo:contract-lint` | `format` + `emit` when `nudo contract --format` fixes the finding; `emit` only when the generated segment must be refreshed |
+| `nudo:contract-missing` | `draft` — declare a package contract and draft it |
+| `nudo:contract-version-mismatch` | `emit` — `nudo contract --api-hash <contract>`, then update `package.json#nudo.contractApiHashes` |
+| `nudo:contract-signature` · `nudo:contract-name-clash` · `nudo:contract-cycle` · `nudo:contract-analysis-failed` | `info` only (no safe executable next step) |
 
 ```json
 {
@@ -95,7 +109,7 @@ Whole-file case report — same data as CLI `nudo test --json`. Prefer CLI `nudo
 | `format` | `"text" \| "json"` | `"json"` → CaseJson only |
 | `functions` | `string[]?` | Filter to these function names |
 
-**Returns (CaseJson v1):** `cases[].intension` carries `abs` / `term` / `pred` / `conf` (lossless); `args` / `result` are extensional strings (`formatShape` projections). Entry params without constraints are `any`; `unknown` means inference failed.
+**Returns (CaseJson v1):** `cases[].intension` carries `abs` / `term` / `pred` / `conf` (lossless); `args` / `result` are extensional strings (`formatShape` projections). Entry params without constraints are `any`; `unknown` means inference failed. `diagnostics[]` entries that carry a `code` may also carry `actions[]` — the same vocabulary and single source as `check`, with commands targeted at the file; the key is omitted when there is no action.
 
 ```json
 {

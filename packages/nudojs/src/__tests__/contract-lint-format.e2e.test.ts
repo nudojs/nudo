@@ -1,6 +1,7 @@
 /**
  * `nudo contract --lint` / `--format` — contract surface lint, generated
- * metadata formatting, JSON object face, mode validation, and path errors.
+ * metadata formatting, JSON object face, mode validation, path errors, and
+ * contract repair `actions[]` in the check/test JSON envelopes.
  */
 import { describe, it, expect } from "vitest";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -51,7 +52,8 @@ describe("contract lint/format CLI", () => {
       expect(lintHuman.status).toBe(1);
       expect(lintHuman.stdout).toContain("lib.nudo.js");
       expect(lintHuman.stderr).toContain("[nudo:contract-lint]");
-      expect(lintHuman.stderr).toContain("run `nudo contract --format <source>`");
+      // fix 行由首个动作派生；命令带 cwd 相对目标（与 JSON 的 file 字段同口径）
+      expect(lintHuman.stderr).toContain("run `nudo contract --format --write lib.js`");
 
       const lintJson = runCliTsx(["contract", "--lint", "--json", "lib.js"], { cwd: dir });
       expect(lintJson.status).toBe(1);
@@ -65,6 +67,18 @@ describe("contract lint/format CLI", () => {
         "generated-metadata",
         "generated-metadata",
       ]);
+      // 结构化动作：与 check --json 同一枚举；可格式化 ⇒ format 为主 + emit 兜底
+      expect(lintDoc.files[0].diagnostics[0].actions).toEqual([
+        {
+          kind: "format",
+          command: "nudo contract --format --write lib.js",
+          label: expect.any(String),
+        },
+        { kind: "emit", command: "nudo contract --emit lib.js", label: expect.any(String) },
+      ]);
+      expect(lintDoc.files[0].diagnostics[0].fix).toContain(
+        "run `nudo contract --format --write lib.js`",
+      );
 
       const preview = runCliTsx(["contract", "--format", "--json", "lib.js"], { cwd: dir });
       expect(preview.status, preview.stderr).toBe(0);
@@ -192,6 +206,92 @@ export const add = fn({ x: number() }, number());
       const noSidecarDoc = JSON.parse(noSidecar.stdout);
       expect(noSidecarDoc.ok).toBe(true);
       expect(noSidecarDoc.files[0].exists).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60000);
+});
+
+const FN_SIDECAR = `import { fn, number } from "@nudojs/core";
+export const add = fn({ wrong: number() }, number());
+`;
+
+type Action = { kind: string; command?: string; label: string; hint?: string };
+
+/** `check` / `test` 信封的 `file` 是绝对路径 ⇒ 命令以它为目标。 */
+const lintCommand = expect.stringMatching(/^nudo contract --lint .*lib\.js$/);
+const draftCommand = /^nudo contract --draft .*lib\.js$/;
+
+describe("contract repair actions in check/test JSON envelopes", () => {
+  it("check --json: contract-load gets a targeted read-only lint command", () => {
+    const dir = fixture({ "lib.js": LIB, "lib.nudo.js": "export const add = number().gt(0);\n" });
+    try {
+      const r = runCliTsx(["check", "--json", "lib.js"], { cwd: dir });
+      expect(r.status, r.stderr).toBe(1);
+      const issue = JSON.parse(r.stdout).issues.find(
+        (i: { code: string }) => i.code === "nudo:contract-load",
+      );
+      expect(issue.actions).toEqual([
+        { kind: "info", command: lintCommand, label: expect.any(String) },
+      ]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60000);
+
+  it("check --json: param-mismatch names the unknown parameter and targets the draft", () => {
+    const dir = fixture({ "lib.js": LIB, "lib.nudo.js": FN_SIDECAR });
+    try {
+      const r = runCliTsx(["check", "--json", "lib.js"], { cwd: dir });
+      expect(r.status, r.stderr).toBe(1);
+      const issue = JSON.parse(r.stdout).issues.find(
+        (i: { code: string }) => i.code === "nudo:contract-param-mismatch",
+      );
+      const actions: Action[] = issue.actions;
+      expect(actions.map((a) => a.kind)).toEqual(["relax", "draft"]);
+      expect(actions[0]!.label).toContain("wrong is not in the formal list");
+      expect(actions[0]!.hint).toBe("x");
+      expect(actions[1]!.command).toMatch(draftCommand);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60000);
+
+  it("check --json: deprecated callsite action carries the replacement as hint", () => {
+    const dir = fixture({
+      "lib.js": `import { old } from "./dep.js";\nexport function add(x) { return old(x) + 1; }\n`,
+      "dep.js": "export function old(v) { return v; }\n",
+      "dep.nudo.js": `import { fn, number } from "@nudojs/core";\nexport const old = fn({ v: number() }, number()).deprecated("use fresh instead");\n`,
+    });
+    try {
+      const r = runCliTsx(["check", "--json", "lib.js"], { cwd: dir });
+      expect(r.status, r.stderr).toBe(0);
+      const issue = JSON.parse(r.stdout).issues.find(
+        (i: { code: string }) => i.code === "nudo:contract-deprecated",
+      );
+      expect(issue.actions).toEqual([
+        {
+          kind: "callsite",
+          label: expect.stringContaining("replace calls to old"),
+          hint: "use fresh instead",
+        },
+      ]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60000);
+
+  it("test --json: contract-load diagnostics carry the same action vocabulary", () => {
+    const dir = fixture({ "lib.js": LIB, "lib.nudo.js": "export const add = number().gt(0);\n" });
+    try {
+      const r = runCliTsx(["test", "--json", "lib.js"], { cwd: dir });
+      expect(r.status, r.stderr).toBe(1);
+      const diagnostic = JSON.parse(r.stdout).diagnostics.find(
+        (d: { code?: string }) => d.code === "nudo:contract-load",
+      );
+      expect(diagnostic.actions).toEqual([
+        { kind: "info", command: lintCommand, label: expect.any(String) },
+      ]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

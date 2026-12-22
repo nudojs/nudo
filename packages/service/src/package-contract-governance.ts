@@ -11,6 +11,7 @@
 import { createHash } from "node:crypto";
 import { statSync } from "node:fs";
 import { basename, resolve } from "node:path";
+import { actionsForIssue, type CheckAction } from "@nudojs/core";
 import { DIAG } from "@nudojs/core/internal";
 import { scanPackageContractManifest } from "./evaluator/resolve-npm.ts";
 import { loadPackageContractFile } from "./package-contract.ts";
@@ -27,6 +28,15 @@ export type PackageContractHealthDiagnostic = {
   readonly message: string;
   readonly path?: string;
   readonly subpath?: string;
+  /** `nudo:contract-deprecated`：被弃用的导出名。 */
+  readonly exportName?: string;
+  /** `nudo:contract-deprecated`：弃用原因 / 替代 API。 */
+  readonly reason?: string;
+  /**
+   * 结构化下一步（additive）：与 `check --json` / `contract --lint --json`
+   * 同一枚举、同一来源（`actionsForIssue`）。无动作 ⇒ 键不出现。
+   */
+  readonly actions?: readonly CheckAction[];
 };
 
 export type PackageContractHealthDeprecation = {
@@ -142,6 +152,8 @@ export function checkPackageContractHealth(
             message: `package contract ${JSON.stringify(entry.subpath)} export ${JSON.stringify(d.exportName)} is deprecated${d.reason !== undefined ? `: ${d.reason}` : ""}`,
             path: entry.path,
             subpath: entry.subpath,
+            exportName: d.exportName,
+            ...(d.reason !== undefined ? { reason: d.reason } : {}),
           });
         }
       }
@@ -187,6 +199,24 @@ export function checkPackageContractHealth(
       path: scan.manifestPath,
     });
   }
+  // 结构化下一步：装载 / manifest 类失败不带目标（包契约的下一步是修契约
+  // 文件或 manifest 本身，不是对包目录跑 lint）；缺包契约时 `--draft` 的目标
+  // 是包目录；hash 漂移的动作指向出问题的契约文件（`nudo contract --api-hash <file>`）。
+  const healthDiagnostics = diagnostics.map((d) => {
+    const target =
+      d.code === DIAG.contractLoad
+        ? undefined
+        : d.code === DIAG.contractMissing
+          ? root
+          : d.path;
+    const actions = actionsForIssue({
+      code: d.code,
+      ...(target !== undefined ? { file: target } : {}),
+      ...(d.exportName !== undefined ? { fn: d.exportName } : {}),
+      ...(d.reason !== undefined ? { deprecationReason: d.reason } : {}),
+    });
+    return actions.length > 0 ? { ...d, actions } : d;
+  });
   const apiHash = aggregateApiHash(entries);
   return {
     ok: !diagnostics.some((d) => d.severity === "error"),
@@ -197,6 +227,6 @@ export function checkPackageContractHealth(
     trusted,
     ...(apiHash !== undefined ? { apiHash } : {}),
     entries,
-    diagnostics,
+    diagnostics: healthDiagnostics,
   };
 }

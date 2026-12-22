@@ -71,6 +71,7 @@ export function formatContractFile(
         error instanceof Error ? error.message : String(error)
       }`,
       file: sidecarPath,
+      actions: [],
       fix: "check the sidecar file permissions and rerun `nudo contract --format`",
     });
     return {
@@ -95,6 +96,7 @@ export function formatContractFile(
         error instanceof Error ? error.message : String(error)
       }`,
       file: sidecarPath,
+      actions: [],
       fix: "fix the sidecar syntax before running `nudo contract --format`",
     });
     return {
@@ -127,6 +129,7 @@ export function formatContractFile(
           error instanceof Error ? error.message : String(error)
         }`,
         file: sidecarPath,
+        actions: [],
         fix: "check the sidecar file permissions and retry",
       });
     }

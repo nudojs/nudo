@@ -303,7 +303,14 @@ const CHECK_CLEAN_JSON_BEFORE = `{
       "code": "nudo:contract-entry-only",
       "message": "export 'id' has no contract root and no call-site domain (entry-only)",
       "line": 1,
-      "column": 7
+      "column": 7,
+      "actions": [
+        {
+          "kind": "draft",
+          "command": "nudo contract --draft <DIR>/clean.js",
+          "label": "give the export a contract root (sidecar fn() / @nudo:contract), or exercise it from a call site"
+        }
+      ]
     }
   ],
   "budget": {
@@ -397,7 +404,14 @@ const TEST_CLEAN_JSON_BEFORE = `{
       },
       "severity": "info",
       "message": "export 'id' has no contract root and no call-site domain (entry-only)",
-      "code": "nudo:contract-entry-only"
+      "code": "nudo:contract-entry-only",
+      "actions": [
+        {
+          "kind": "draft",
+          "command": "nudo contract --draft <DIR>/clean.js",
+          "label": "give the export a contract root (sidecar fn() / @nudo:contract), or exercise it from a call site"
+        }
+      ]
     }
   ],
   "assertions": {

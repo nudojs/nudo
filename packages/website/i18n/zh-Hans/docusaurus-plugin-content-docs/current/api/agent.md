@@ -68,10 +68,24 @@ description: "Agent API —— 语言服务器内的 nudo.* 命令：check（Abs
 
 | 字段 | 描述 |
 |------|------|
-| `actions[].kind` | `draft` \| `relax` \| `callsite` \| `assume` \| `mock` \| `emit` \| `ignore-throws` \| `info` |
-| `actions[].command` | 可选的可执行命令（如 `nudo contract --draft`）；省略则只读 label/hint |
+| `actions[].kind` | `draft` \| `relax` \| `callsite` \| `adjust` \| `assume` \| `mock` \| `emit` \| `format` \| `ignore-throws` \| `info` |
+| `actions[].command` | 可选的可执行命令。动作带目标且信封知道目标文件时，文件作为末位参数追加（`nudo contract --draft file.js`、`nudo contract --lint file.js`、`nudo contract --format --write file.js`、`nudo contract --emit file.js`、`nudo contract --api-hash pkg/index.nudo.js`；路径需要时做 POSIX 单引号引用）；否则是能脱离目标运行的裸动词（`nudo contract --draft`）；旗标必需目标的动作（`--api-hash`）在目标未知时省略 `command`。省略则只读 label/hint |
 | `actions[].label` | 一行说明（与 `suggestion` 同源，通常更短） |
 | `actions[].hint` | 可选：目标 Pred / 字段名等，供程序化改写 |
+
+**契约修复动作。** 契约族诊断码在每个机器面使用同一套词汇 —— `check --json`、`test --json`（`diagnostics[].actions`）、`contract --lint --json`、`contract --coverage --json`、`contract --health --json` —— 由单一来源派生。没有任何一条会改写契约文本：所有命令都是只读或元数据级的。
+
+| 诊断码 | 动作 |
+|------|---------|
+| `nudo:contract-load` | `info` —— 用 `nudo contract --lint <file>` 定位；对契约文本没有安全的自动改写 |
+| `nudo:contract-param-mismatch` | `relax`（`hint` = 合法形参名；label 点名对不上的那个）+ `draft` |
+| `nudo:contract-conflict` | `relax`（两侧手工合并）+ `draft` |
+| `nudo:contract-deprecated` | `callsite`（`hint` = 弃用原因 / 替代 API） |
+| `nudo:contract-entry-only` | `draft`（`hint` = 导出名）—— 给导出一个契约根，或从调用点触发它 |
+| `nudo:contract-lint` | `nudo contract --format` 能修时为 `format` + `emit`；需要刷新生成段时只有 `emit` |
+| `nudo:contract-missing` | `draft` —— 声明并起草包契约 |
+| `nudo:contract-version-mismatch` | `emit` —— `nudo contract --api-hash <contract>`，再更新 `package.json#nudo.contractApiHashes` |
+| `nudo:contract-signature` · `nudo:contract-name-clash` · `nudo:contract-cycle` · `nudo:contract-analysis-failed` | 只有 `info`（没有安全的可执行下一步） |
 
 ```json
 {
@@ -95,7 +109,7 @@ description: "Agent API —— 语言服务器内的 nudo.* 命令：check（Abs
 | `format` | `"text" \| "json"` | `"json"` → 只返回 CaseJson |
 | `functions` | `string[]?` | 过滤到这些函数名 |
 
-**返回（CaseJson v1）：** `cases[].intension` 携带 `abs` / `term` / `pred` / `conf`（无损）；`args` / `result` 是外延字符串（`formatShape` 投影）。无约束的入口参数是 `any`；`unknown` 表示推断失败。
+**返回（CaseJson v1）：** `cases[].intension` 携带 `abs` / `term` / `pred` / `conf`（无损）；`args` / `result` 是外延字符串（`formatShape` 投影）。无约束的入口参数是 `any`；`unknown` 表示推断失败。带 `code` 的 `diagnostics[]` 条目可再带 `actions[]` —— 与 `check` 同一枚举、同一来源，命令以该文件为目标；没有动作时该键不出现。
 
 ```json
 {

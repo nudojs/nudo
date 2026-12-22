@@ -149,6 +149,12 @@ A contract command could not analyze one target, so its JSON `files[]` entry car
 
 Context: [Contract coverage](../guides/contract.md#contract-coverage---coverage) · [Contract lint/format](../guides/contract.md#contract-lintformat---lint----format)
 
+### `nudo:contract-json-payload-invalid` {#nudo-contract-json-payload-invalid}
+
+Under `nudo contract --json`, one target's branch-layer output was not a JSON document, so the machine face cannot get a valid payload for it. **Error** — the aggregate envelope reports it in `pathErrors[]` (never an empty stdout) and exits `1`. Fix: rerun without `--json` to see the branch-layer error for that target, fix it, then rerun with `--json`.
+
+Context: [Contracts first](../guides/contract.md#contracts-first-contracts-style) · [CLI reference](../api/cli-reference.md#nudo-contract)
+
 ### `nudo:contract-load` {#nudo-contract-load}
 
 Sidecar file failed to load (parse / import / resolution error). **Error.** Fix the sidecar, or remove the binding if the contract is gone.

@@ -5,6 +5,7 @@
  */
 import { resolve } from "node:path";
 import { sidecarPathOf } from "@nudojs/core";
+import { DIAG } from "@nudojs/core/internal";
 import { USAGE_ERROR_CODE } from "@nudojs/service";
 import {
   formatContractFile,
@@ -99,11 +100,12 @@ export async function runContractFormat(
         ok: false,
         diagnostics: [
           {
-            code: "nudo:contract-lint",
+            code: DIAG.contractAnalysisFailed,
             severity: "error",
             rule: "load",
             message,
             file: sidecarRel,
+            actions: [],
             fix: "fix the target or sidecar, then rerun `nudo contract --format`",
           },
         ],

@@ -7,6 +7,8 @@
  * `nudo:contract-lint` and are fixable by `nudo contract --format` (canonical
  * metadata) or `--emit` (missing/stale metadata).
  */
+import { actionsForIssue } from "@nudojs/core";
+import { DIAG } from "@nudojs/core/internal";
 import { USAGE_ERROR_CODE } from "@nudojs/service";
 import {
   lintContractFile,
@@ -66,7 +68,7 @@ export async function runContractLint(
   for (const root of roots) {
     const rel = relOf(root);
     try {
-      const result = await lintContractFile(root);
+      const result = await lintContractFile(root, { commandFile: rel });
       const diagnostics: CliLintDiagnostic[] = result.diagnostics.map((d) => ({
         ...d,
         file: relOf(d.file),
@@ -92,11 +94,12 @@ export async function runContractLint(
         summary,
         diagnostics: [
           {
-            code: "nudo:contract-lint",
+            code: DIAG.contractAnalysisFailed,
             severity: "error",
             rule: "load",
             message,
             file: rel,
+            actions: actionsForIssue({ code: DIAG.contractAnalysisFailed, file: rel }),
             fix: "fix the target or sidecar, then rerun `nudo contract --lint`",
           },
         ],

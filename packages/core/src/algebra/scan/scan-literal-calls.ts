@@ -54,7 +54,7 @@ import { withOptionalParams, type FormalParam } from "../format/param-surface.ts
 import type { Abs } from "../abs.ts";
 import type { Phi, Pred } from "../pred.ts";
 import { formatAbs, formatShape } from "../format/format.ts";
-import type { CheckIssue } from "../check/check-report.ts";
+import { actionsForIssue, type CheckIssue } from "../check/check-report.ts";
 import { getFnImpl } from "../abs-fn.ts";
 import {
   collectCallResolvers,
@@ -531,6 +531,12 @@ function scanLiteralCallsInSession(
         : `deprecated contract: ${displayName} is marked @deprecated`,
       suggestion: `replace calls to ${displayName} with a supported API`,
       fn: displayName,
+      // 弃用原因通常点名替代 API ⇒ 作为 callsite 动作的 hint（机器面不必再解析散文）。
+      actions: actionsForIssue({
+        code: DIAG.contractDeprecated,
+        fn: displayName,
+        ...(reason ? { deprecationReason: reason } : {}),
+      }),
       ...(loc
         ? { line: loc.start.line, column: loc.start.column }
         : {}),

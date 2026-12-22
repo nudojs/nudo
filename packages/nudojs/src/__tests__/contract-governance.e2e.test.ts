@@ -162,6 +162,17 @@ export const extra = fn({ count: number() }, number());
       expect(mismatch.stderr).toContain("nudo:contract-version-mismatch");
       expect(mismatch.stdout).toContain("summary: error");
 
+      const mismatchJson = runCliTsx(["contract", "--health", ".", "--json"], { cwd: dir });
+      expect(mismatchJson.status).toBe(1);
+      // hash 漂移：机器可处理的下一步 = 对出问题的契约文件重算 `--api-hash`
+      expect(JSON.parse(mismatchJson.stdout).diagnostics[0].actions).toEqual([
+        {
+          kind: "emit",
+          command: expect.stringMatching(/^nudo contract --api-hash .*v1\.nudo\.js$/),
+          label: expect.any(String),
+        },
+      ]);
+
       writeFileSync(
         join(dir, "package.json"),
         JSON.stringify({
@@ -192,6 +203,14 @@ export const extra = fn({ count: number() }, number());
       const noneDoc = JSON.parse(none.stdout);
       expect(noneDoc.ok).toBe(true);
       expect(noneDoc.diagnostics.map((d: { code: string }) => d.code)).toEqual(["nudo:contract-missing"]);
+      // 缺失包契约：机器可处理的下一步 = 对包目录起草契约
+      expect(noneDoc.diagnostics[0].actions).toEqual([
+        {
+          kind: "draft",
+          command: `nudo contract --draft ${dir}`,
+          label: expect.any(String),
+        },
+      ]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -249,6 +268,11 @@ export const retired = fn({ x: number() }, number()).deprecated();
         "nudo:contract-deprecated",
         "nudo:contract-deprecated",
       ]);
+      expect(
+        healthDoc.diagnostics.map(
+          (d: { actions?: Array<{ hint?: string }> }) => d.actions?.[0]?.hint,
+        ),
+      ).toEqual(["use fresh", undefined]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
