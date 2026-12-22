@@ -103,6 +103,8 @@ export type ExportProjectionOptions = {
   includeReturn: boolean;
   /** schema dialect（固定 zod；显式 `--dialect zod` 兼容）。 */
   dialect: SchemaDialect;
+  /** 自定义 brand 谓词注册表模块 specifier（`--brand-registry`；仅 guard/schema/standard）。 */
+  brandRegistry?: string;
 };
 
 /** `--dts-authority` 的合法值。 */
@@ -448,9 +450,15 @@ async function runExport(
     });
     const projection = await projectEntries(format, projectionEntries, {
       includeReturn: projectionOptions.includeReturn,
+      ...(projectionOptions.brandRegistry !== undefined
+        ? { brandRegistry: projectionOptions.brandRegistry }
+        : {}),
     });
     const projectionJsonFields = (): Record<string, unknown> => ({
       ...(format === "schema" ? { dialect: projectionOptions.dialect } : {}),
+      ...(projectionOptions.brandRegistry !== undefined
+        ? { brandRegistry: projectionOptions.brandRegistry }
+        : {}),
       diagnostics: projection.diagnostics,
       entries: projection.entries,
     });
@@ -745,6 +753,10 @@ export function registerExportCommand(program: Command): void {
       "--dialect <dialect>",
       "Schema dialect for --format schema: zod (default; only supported dialect)",
     )
+    .option(
+      "--brand-registry <specifier>",
+      "Module specifier exporting predicate functions keyed by contract brand name; lets guard/schema/standard resolve non-standard brand(name, ...) by name at runtime (generated code imports the module and references brand names only)",
+    )
     .option("--out <dir>", "Write projection files to this directory (omit for stdout)")
     .option(
       "--dts-authority <authority>",
@@ -768,6 +780,7 @@ export function registerExportCommand(program: Command): void {
           dtsGate?: string;
           includeReturn?: string;
           dialect?: string;
+          brandRegistry?: string;
           json?: boolean;
         },
       ) => {
@@ -820,6 +833,19 @@ export function registerExportCommand(program: Command): void {
           console.error("--dialect only applies to --format schema");
           process.exitCode = 1;
           return;
+        }
+        const brandRegistry = options.brandRegistry;
+        if (brandRegistry !== undefined) {
+          if (brandRegistry.trim().length === 0) {
+            console.error("--brand-registry requires a non-empty module specifier");
+            process.exitCode = 1;
+            return;
+          }
+          if (format === "dts") {
+            console.error("--brand-registry only applies to --format guard | schema | standard");
+            process.exitCode = 1;
+            return;
+          }
         }
         if (
           format !== "dts" &&
@@ -881,7 +907,7 @@ export function registerExportCommand(program: Command): void {
             gate,
             json: options.json === true,
           },
-          { includeReturn, dialect },
+          { includeReturn, dialect, ...(brandRegistry !== undefined ? { brandRegistry } : {}) },
         );
       },
     );

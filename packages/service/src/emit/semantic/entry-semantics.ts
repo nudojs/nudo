@@ -74,6 +74,12 @@ export type EntrySemantics = {
   returnRoute: EntrySemanticRoute;
   /** Human-readable contract return display (dts JSDoc / guard diagnostics). */
   returnDisplay?: string;
+  /**
+   * Check-only relational obligations (`rel(op, name)`) declared by the contract,
+   * as `slot: display` entries. Validator projections (guard/schema/standard)
+   * fail closed on entries carrying them.
+   */
+  relational?: readonly string[];
 };
 
 function contractPublishedParamAbs(a: Abs, isRest: boolean): Abs {
@@ -129,10 +135,14 @@ function domainAbs(raw: Abs, optional: boolean): Abs {
 }
 
 function withReturnDisplay<T extends EntrySemantics>(sem: T, contract: DtsContractFace | undefined): T {
+  let out = sem;
   if (contract?.returnDisplay !== undefined) {
-    return { ...sem, returnDisplay: contract.returnDisplay };
+    out = { ...out, returnDisplay: contract.returnDisplay };
   }
-  return sem;
+  if (contract?.relational !== undefined && contract.relational.length > 0) {
+    out = { ...out, relational: contract.relational };
+  }
+  return out;
 }
 
 function mainEntrySemantics(

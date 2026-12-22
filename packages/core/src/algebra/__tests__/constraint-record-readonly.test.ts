@@ -18,6 +18,7 @@ import {
   collectUnboundRefs,
   constraintAdmitsNullish,
   constraintToEntryAbs,
+  fn,
   instantiateConstraint,
   isNudoConstraint,
   number,
@@ -225,5 +226,79 @@ export const g = fn({ x: and(shape({ n: number() }), record(string(), number()))
       (i) => i.code === "nudo:constraint-violated",
     );
     expect(violations.map((i) => i.line)).toEqual([3, 4]);
+  });
+});
+
+describe("P1.2.7 readonly arrays/tuples", () => {
+  it("array()/tuple() roots carry readonly into Abs; other positional readonly still fails closed", () => {
+    const arr = constraintToEntryAbs(array(number()).readonly(), "xs");
+    expect(arr.shape).toMatchObject({ k: "arr", readonly: true });
+    const tup = constraintToEntryAbs(tuple([string()]).readonly(), "t");
+    expect(tup.shape).toMatchObject({ k: "tuple", readonly: true });
+    // Nested readonly array as element is allowed and preserved.
+    const nested = constraintToEntryAbs(array(array(number()).readonly()), "m");
+    expect(nested.shape.k).toBe("arr");
+    if (nested.shape.k === "arr") {
+      expect(nested.shape.element.shape).toMatchObject({ k: "arr", readonly: true });
+    }
+    // Conjunction requires readonly agreement.
+    const both = andC(array(number()).readonly(), array(number()).readonly());
+    expect(constraintToEntryAbs(both, "xs").shape).toMatchObject({ k: "arr", readonly: true });
+    expect(() => andC(array(number()).readonly(), array(number()))).toThrow(/readonly/);
+    // Non-field, non-container readonly is still rejected.
+    expect(() => fn({ x: number().readonly() }, number())).toThrow(/readonly/);
+    expect(() => constraintToEntryAbs(number().readonly(), "x")).toThrow(/readonly/);
+    // Plain array/tuple stay without the flag.
+    expect(constraintToEntryAbs(array(number()), "xs").shape).not.toHaveProperty("readonly");
+  });
+
+  it("check reports nudo:readonly-write on readonly arrays, tuples and fields (and not on plain ones)", () => {
+    const { loadModule } = makeFiles({
+      "/t/ro.nudo.js": `import { fn, array, number, shape, tuple, string } from "@nudojs/core";
+export const grow = fn({ xs: array(number()).readonly() }, array(number()));
+export const setField = fn({ user: shape({ id: number().readonly() }) }, number());
+export const put = fn({ t: tuple([string()]).readonly(), extra: string() }, tuple([string()]).readonly());
+export const ok = fn({ xs: array(number()) }, array(number()));
+`,
+    });
+    const src = [
+      `export function grow(xs) {`,
+      `  xs.push(1);`,
+      `  xs[0] = 2;`,
+      `  delete xs[1];`,
+      `  return xs;`,
+      `}`,
+      `export function setField(user) {`,
+      `  user.id = 2;`,
+      `  return user.id;`,
+      `}`,
+      `export function put(t, extra) {`,
+      `  t[0] = extra;`,
+      `  t.push(extra);`,
+      `  return t;`,
+      `}`,
+      `export function ok(xs) {`,
+      `  xs.push(1);`,
+      `  return xs;`,
+      `}`,
+    ].join("\n");
+    const report = checkSource("/t/ro.js", src, pTrue, { loadModule, fromFile: "/t/ro.js" });
+    const writes = report.issues.filter((i) => i.code === "nudo:readonly-write");
+    expect(writes.every((i) => i.severity === "error")).toBe(true);
+    expect(writes.filter((i) => i.fn === "grow").map((i) => i.message)).toEqual(
+      expect.arrayContaining([
+        "Cannot call mutating method 'push' on a readonly array or tuple",
+        "Cannot write or delete readonly '0'",
+        "Cannot write or delete readonly '1'",
+      ]),
+    );
+    expect(writes.filter((i) => i.fn === "setField").map((i) => i.message)).toEqual([
+      "Cannot write or delete readonly 'id'",
+    ]);
+    expect(writes.filter((i) => i.fn === "put").map((i) => i.message).sort()).toEqual([
+      "Cannot call mutating method 'push' on a readonly array or tuple",
+      "Cannot write or delete readonly '0'",
+    ]);
+    expect(writes.filter((i) => i.fn === "ok")).toEqual([]);
   });
 });

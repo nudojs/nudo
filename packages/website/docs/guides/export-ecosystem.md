@@ -20,7 +20,7 @@ Export is a one-shot shipping command — no `--watch`.
 ## Command surface
 
 ```bash
-nudo export <path> [--format dts|guard|schema|standard] [--out dir] [--include-return on|off] [--dialect zod] [--json]
+nudo export <path> [--format dts|guard|schema|standard] [--out dir] [--include-return on|off] [--dialect zod] [--brand-registry specifier] [--json]
 ```
 
 `--format dts` is the default; `guard`, `schema`, and `standard` emit runtime validators from the same semantic layer. `--out dir` writes the files; without it, export prints to stdout. Flag/exit contract: [CLI Reference](../api/cli-reference.md#nudo-export).
@@ -36,7 +36,7 @@ nudo export <path> [--format dts|guard|schema|standard] [--out dir] [--include-r
 
 `guard`, `schema`, and `standard` share one semantic entry preparation path with `dts`: contracts and call-site evidence are resolved once, and each projection package renders only its own syntax. `--out` writes each validator format as a pair — runtime module + sibling declaration: `<stem>.nudo.guard.js` + `<stem>.nudo.guard.d.ts` (likewise `schema` / `standard`) — with the module marker + banner on both; stdout prints the same generated runtime module without the module marker.
 
-Any unsupported entry produces a projection diagnostic (`guard-unsupported` / `schema-unsupported` / `standard-unsupported`, or `*-invalid-entry`). The command prints diagnostics to stderr (or carries them in the `--json` document), exits `1`, and publishes no artifact — stdout stays empty and `--out` writes nothing. `--include-return off` omits return validators/schemas; `--dialect zod` is accepted only for `schema` (the dialect is fixed to `zod`). `--json` emits `{ file, format, dialect?, diagnostics[], entries[], written? }`; for validator formats `written` lists the runtime `.js` and its sibling `.d.ts`, JS first.
+Any unsupported entry produces a projection diagnostic (`guard-unsupported` / `schema-unsupported` / `standard-unsupported`, or `*-invalid-entry`). The command prints diagnostics to stderr (or carries them in the `--json` document), exits `1`, and publishes no artifact — stdout stays empty and `--out` writes nothing. `--include-return off` omits return validators/schemas; `--dialect zod` is accepted only for `schema` (the dialect is fixed to `zod`). `--brand-registry <specifier>` lets non-standard contract brand names resolve through a consumer-supplied module: the generated module imports it as `__nudoBrands` and calls the predicate keyed by brand name (missing export or throwing predicate fails closed; without the flag such brands stay unsupported). `--json` emits `{ file, format, dialect?, brandRegistry?, diagnostics[], entries[], written? }`; for validator formats `written` lists the runtime `.js` and its sibling `.d.ts`, JS first.
 
 ## Contracts-first: declarations from your sidecar
 

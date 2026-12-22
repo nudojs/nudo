@@ -81,6 +81,51 @@ function expectAlignedForUnsupported(sem: EntrySemantics): void {
 }
 
 describe("schema (zod) unsupported shapes fail closed with guard-aligned diagnostics", () => {
+  it("check-only relational obligations fail closed and align with guard diagnostics", async () => {
+    const sem: EntrySemantics = {
+      ...entry(num(), num()),
+      relational: ['return: rel(">", "lo")'],
+    };
+    const projection = projectSchema([sem]);
+    expect(projection.entries[0]?.ok).toBe(false);
+    expect(projection.diagnostics.map((d) => [d.code, d.entry, d.path])).toEqual([
+      ["schema-unsupported", "f", "entry"],
+    ]);
+    expectAlignedForUnsupported(sem);
+    const mod = await loadSchema(projection.code);
+    const args = mod.FArgs;
+    if (!args) throw new Error("fail-closed stub missing");
+    expect(args.safeParse([1, 0]).success).toBe(false);
+  });
+
+  it("custom brands resolve by name when brandRegistry is configured and stay aligned with guard", async () => {
+    const brand = abs(
+      { k: "brand", name: "UserId", shape: obj({}) },
+      undefined,
+      undefined,
+      "exact",
+    );
+    const sem = entry(brand, num(), "branded");
+    expectAlignedForUnsupported(sem);
+
+    const projection = projectSchema([sem], { brandRegistry: "./brands.js" });
+    expect(projection.entries[0]?.ok).toBe(true);
+    expect(projection.diagnostics).toEqual([]);
+    expect(projection.code).toContain('import * as __nudoBrands from "./brands.js";');
+    expect(projection.code).toContain('__isRegistryBrand(v, "UserId")');
+    expect(projection.code).not.toContain('__isBrand(v, "UserId")');
+
+    const registryUrl = `data:text/javascript;base64,${Buffer.from(
+      "export function UserId(v) { return typeof v === 'number' && Number.isInteger(v); }\n",
+      "utf8",
+    ).toString("base64")}`;
+    const mod = await loadSchema(
+      projection.code.replace('"./brands.js"', JSON.stringify(registryUrl)),
+    );
+    expect(mod.BrandedArgs!.safeParse([3]).success).toBe(true);
+    expect(mod.BrandedArgs!.safeParse([1.5]).success).toBe(false);
+  });
+
   it("unconstrained unknown params/returns produce diagnostics and z.never stubs", async () => {
     const sem = semanticsOf(`export function f(x) { return x; }`);
     const projection = projectSchema([sem]);

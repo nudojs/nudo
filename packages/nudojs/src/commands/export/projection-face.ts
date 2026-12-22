@@ -77,7 +77,7 @@ export function prepareProjectionEntries(input: ProjectionPreparationInput): Ent
 export async function projectEntries(
   format: ProjectionFormat,
   entries: readonly EntrySemantics[],
-  options: { includeReturn: boolean },
+  options: { includeReturn: boolean; brandRegistry?: string },
 ): Promise<ProjectionResult> {
   switch (format) {
     case "guard": {

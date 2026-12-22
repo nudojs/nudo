@@ -14,6 +14,7 @@ import {
   isNudoConstraint,
   type NudoConstraint,
   type NudoFnConstraint,
+  type NudoKlassConstraint,
 } from "@nudojs/core";
 
 export const PACKAGE_CONTRACT_API_ALGORITHM = "nudo-package-api-v1";
@@ -308,6 +309,42 @@ function canonTermOrPred(value: unknown, state: CanonState, where: string): unkn
   return out;
 }
 
+/**
+ * P2.14: canonical klass constraint — `extends` (base klass tree) and
+ * `ctorInherited` are part of the API surface (they change the emitted .d.ts
+ * and constructor signature), so they enter the hash.
+ */
+function canonKlass(k: NudoKlassConstraint, state: CanonState, where: string): unknown {
+  if (state.depth > API_CONSTRAINT_MAX_DEPTH) {
+    throw new PackageContractApiError(`constraint nesting exceeds ${API_CONSTRAINT_MAX_DEPTH} at ${where}`);
+  }
+  state.depth += 1;
+  try {
+    const out: Record<string, unknown> = {
+      name: k.name,
+      instance: canonConstraint(k.instance, state, `${where}.instance`),
+      ctor: canonFn(k.ctor, state, `${where}.ctor`),
+      ...(k.ctorInherited === true ? { ctorInherited: true } : {}),
+      ...(k.statics !== undefined
+        ? {
+            statics: Object.keys(k.statics)
+              .sort()
+              .map((key) => [
+                key,
+                canonConstraint(k.statics![key]!, state, `${where}.statics.${key}`),
+              ]),
+          }
+        : {}),
+      ...(k.extends !== undefined
+        ? { extends: canonKlass(k.extends, state, `${where}.extends`) }
+        : {}),
+    };
+    return out;
+  } finally {
+    state.depth -= 1;
+  }
+}
+
 function canonFn(fn: NudoFnConstraint, state: CanonState, where: string): unknown {
   if (state.depth > API_CONSTRAINT_MAX_DEPTH) {
     throw new PackageContractApiError(`constraint nesting exceeds ${API_CONSTRAINT_MAX_DEPTH} at ${where}`);
@@ -425,25 +462,7 @@ function canonConstraint(c: NudoConstraint, state: CanonState, where: string): u
       };
     }
     if (c.klass !== undefined) {
-      out.klass = {
-        name: c.klass.name,
-        instance: canonConstraint(c.klass.instance, state, `${where}.klass.instance`),
-        ctor: canonFn(c.klass.ctor, state, `${where}.klass.ctor`),
-        ...(c.klass.statics !== undefined
-          ? {
-              statics: Object.keys(c.klass.statics)
-                .sort()
-                .map((key) => [
-                  key,
-                  canonConstraint(
-                    c.klass!.statics![key]!,
-                    state,
-                    `${where}.klass.statics.${key}`,
-                  ),
-                ]),
-            }
-          : {}),
-      };
+      out.klass = canonKlass(c.klass, state, `${where}.klass`);
     }
     return out;
   } finally {

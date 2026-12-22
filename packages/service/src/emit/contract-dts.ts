@@ -241,23 +241,33 @@ function classSurfaceFromKlass(
         );
       }
     }
-    const ctorRaw: NudoConstraint = {
-      __nudoConstraint: true,
-      preds: [],
-      fn: k.ctor,
-    };
-    const ctorFace = contractFnFace(ctorRaw, "new", mappedBinders).face;
-    if (ctorFace.overloads !== undefined && ctorFace.overloads.length > 0) {
-      throw new Error("overloaded constructors are not supported in class .d.ts projection");
+    if (k.extends !== undefined && !classNames.has(k.extends.name)) {
+      throw new Error(
+        `base class ${JSON.stringify(k.extends.name)} must be another exported klass(...) in the same package contract module`,
+      );
     }
-    const ctorParams: string[] = [];
-    const ctorParamTypes: Array<string | undefined> = [];
-    for (const p of ctorFace.params) {
-      const isRest = p.name.startsWith("...");
-      const baseName = isRest ? p.name.slice(3) : p.name;
-      const optional = !isRest && p.optional === true;
-      ctorParams.push(isRest ? `...${baseName}` : optional ? `${baseName}?` : baseName);
-      ctorParamTypes.push(contractParamType(p.abs, isRest));
+    let ctorParams: string[] | undefined;
+    let ctorParamTypes: Array<string | undefined> = [];
+    // P2.14: an extending klass that omitted its constructor inherits the base
+    // constructor — emit `extends Base` without a redundant `constructor(...)`.
+    if (k.ctorInherited !== true) {
+      const ctorRaw: NudoConstraint = {
+        __nudoConstraint: true,
+        preds: [],
+        fn: k.ctor,
+      };
+      const ctorFace = contractFnFace(ctorRaw, "new", mappedBinders).face;
+      if (ctorFace.overloads !== undefined && ctorFace.overloads.length > 0) {
+        throw new Error("overloaded constructors are not supported in class .d.ts projection");
+      }
+      ctorParams = [];
+      for (const p of ctorFace.params) {
+        const isRest = p.name.startsWith("...");
+        const baseName = isRest ? p.name.slice(3) : p.name;
+        const optional = !isRest && p.optional === true;
+        ctorParams.push(isRest ? `...${baseName}` : optional ? `${baseName}?` : baseName);
+        ctorParamTypes.push(contractParamType(p.abs, isRest));
+      }
     }
     const surface: DtsClassSurface = {
       exportName,
@@ -265,10 +275,11 @@ function classSurfaceFromKlass(
       isDefault: exportName === "default",
       instanceMethods,
       staticMethods,
-      ctorParams,
+      ...(ctorParams !== undefined ? { ctorParams } : {}),
       ...(ctorParamTypes.length > 0 ? { ctorParamTypes } : {}),
       ...(instanceFields.length > 0 ? { instanceFields } : {}),
       ...(staticFields.length > 0 ? { staticFields } : {}),
+      ...(k.extends !== undefined ? { superClass: k.extends.name } : {}),
       ...(deprecation !== undefined ? { deprecated: deprecation } : {}),
     };
     return { className: k.name, surface };

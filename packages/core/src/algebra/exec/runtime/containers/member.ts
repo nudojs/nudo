@@ -140,6 +140,8 @@ import {
   arrayProtoMemberForKey,
   OBJECT_PROTO_NAMES,
 } from "../../member-diag.ts";
+import { recordMemberDiag } from "../../member-diag.ts";
+import { DIAG } from "../../../diagnostics/diag-codes.ts";
 import { errorTypeAbs, recordMayThrow } from "../../may-throw.ts";
 import { getEvalClass, lookupClassValue, fnProtoOf, fnPrototypeSlotOf, classSpecOfAbs, type EvalClassSpec } from "../../../state/class-registry.ts";
 import { classNameOfValue } from "../../../class-mark.ts";
@@ -2760,6 +2762,9 @@ function setBrandInnerMember(ctx: SetCtx): Abs {
 
 /** tuple length 写：域校验（RangeError/TypeError）、sealed 截断门、物化上限与抽象回退。 */
 function setTupleMember({ o, key, value }: SetCtx): Abs | undefined {
+  if (o.shape.k === "tuple" && o.shape.readonly === true) {
+    recordMemberDiag({ kind: "property", name: key, receiver: "readonly", code: DIAG.readonlyWrite });
+  }
   // a.length = n：合法域是非负整数 ≤ 2^32-1（4294967295），其余原生 RangeError；
   // 合法且巨大（原生稀疏数组）不物化——就地降 arr（元素 ∪ undefined、长度未知）。
   // 抽象值按 sound 回退：元素与 undefined 取并、长度未知
@@ -2801,7 +2806,7 @@ function setTupleMember({ o, key, value }: SetCtx): Abs | undefined {
           });
         }
         if (v > TUPLE_MATERIALIZE_CAP) {
-          o.shape = widenTupleToArr(o.shape.elements, o.shape.holes, undefined, rest);
+          o.shape = widenTupleToArr(o.shape.elements, o.shape.holes, undefined, rest, o.shape.readonly === true);
           o.conf = confJoin(o.conf, "path");
           invalidateLenTerm(o);
           clearStaleTermPred(o);
@@ -2817,14 +2822,18 @@ function setTupleMember({ o, key, value }: SetCtx): Abs | undefined {
               joinAbs(markDomainShared(rest), $lit(undefined)),
             ),
           ];
-          o.shape = { k: "tuple", elements: els };
+          o.shape = {
+            k: "tuple",
+            elements: els,
+            ...(o.shape.readonly === true ? { readonly: true as const } : {}),
+          };
           clearStaleTermPred(o);
           return o;
         }
         invalidateLenTerm(o);
       } else if (v > TUPLE_MATERIALIZE_CAP) {
         // 合法但巨大：不物化巨 tuple
-        o.shape = widenTupleToArr(o.shape.elements, o.shape.holes, undefined);
+        o.shape = widenTupleToArr(o.shape.elements, o.shape.holes, undefined, undefined, o.shape.readonly === true);
         o.conf = confJoin(o.conf, "path");
         invalidateLenTerm(o);
         clearStaleTermPred(o);
@@ -2841,13 +2850,14 @@ function setTupleMember({ o, key, value }: SetCtx): Abs | undefined {
         k: "tuple",
         elements: els,
         holes: holes.length > 0 ? holes : undefined,
+        ...(o.shape.readonly === true ? { readonly: true as const } : {}),
       };
       clearStaleTermPred(o);
       return o;
     }
     // 抽象长度：长度不可知 ⇒ arr（元素域 = 前缀 ∪ 尾域 ∪ hole 的 undefined）
     noteHeapWrite(o);
-    o.shape = widenTupleToArr(o.shape.elements, o.shape.holes, $lit(undefined), o.shape.rest);
+    o.shape = widenTupleToArr(o.shape.elements, o.shape.holes, $lit(undefined), o.shape.rest, o.shape.readonly === true);
     o.conf = "partial";
     invalidateLenTerm(o);
     clearStaleTermPred(o);
@@ -2858,6 +2868,9 @@ function setTupleMember({ o, key, value }: SetCtx): Abs | undefined {
 
 /** arr length 写：同一个域判定（不物化、不截断，元素域保持）。 */
 function setArrMember({ o, key, value }: SetCtx): Abs | undefined {
+  if (o.shape.k === "arr" && o.shape.readonly === true) {
+    recordMemberDiag({ kind: "property", name: key, receiver: "readonly", code: DIAG.readonlyWrite });
+  }
   if (o.shape.k === "arr" && key === "length") {
     // 抽象数组也是数组：非法 length 同样原生 RangeError（Bug 231：域判定
     // 统一走 lengthToNumber——具体非数值（undefined / {}）也定抛）。
@@ -2940,7 +2953,7 @@ function setNonObjMember({ o, key, value }: SetCtx): Abs {
     if (sk === "tuple") {
       noteHeapWrite(o);
       setArrayExpando(o, key, asAbsVal(value));
-      o.shape = widenTupleToArr(o.shape.elements, o.shape.holes, value, o.shape.rest);
+      o.shape = widenTupleToArr(o.shape.elements, o.shape.holes, value, o.shape.rest, o.shape.readonly === true);
       o.conf = confJoin(o.conf, "path");
       clearStaleTermPred(o);
       return o;
@@ -2965,6 +2978,9 @@ function setObjMember({ o, key, value, opts }: SetCtx): Abs {
   // frozen 原型会被静默写穿（`Object.create({get a(){return 7}}).a = 5` 原生
   // 定抛 TypeError）。
   const ownSlotAtWrite = getSlot(shape.slots, key);
+  if (ownSlotAtWrite?.readonly === true) {
+    recordMemberDiag({ kind: "property", name: key, receiver: "readonly", code: DIAG.readonlyWrite });
+  }
   const hasKey = ownSlotAtWrite !== undefined && ownSlotAtWrite.inherited !== true;
   // 自有访问器先于结构门禁 / 数据面 writable 标志派发（原生 freeze/seal 不改
   // 访问器可调用性；frozen 目标上的 setter 仍被调用，且 writable 标志只述数据面）。

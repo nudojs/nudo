@@ -14,16 +14,27 @@ import type {
 } from "./types.ts";
 import {
   PROJECTION_BRAND_HELPER,
+  PROJECTION_REGISTRY_BRAND_HELPER,
   allocateProjectionIdent,
   analyzeGuardEntry,
+  isSupportedProjectionBrand,
   normalizeProjectionTupleHoles,
+  projectionBrandRegistryImport,
 } from "./support.ts";
 
 type GenState = {
   fns: string[];
   counter: number;
   needsBrandHelper: boolean;
+  needsRegistryBrand: boolean;
 };
+
+function nonEmptyRegistrySpecifier(brandRegistry: string): string {
+  if (brandRegistry.trim().length === 0) {
+    throw new TypeError("guard brandRegistry must be a non-empty module specifier");
+  }
+  return brandRegistry;
+}
 
 function json(v: string | number | boolean): string {
   return JSON.stringify(v);
@@ -193,9 +204,17 @@ function buildChecker(a: Abs, state: GenState): string {
       body.push(`return null;`);
       break;
     case "brand": {
-      state.needsBrandHelper = true;
+      const supported = isSupportedProjectionBrand(shape.name);
+      if (supported) {
+        state.needsBrandHelper = true;
+      } else {
+        state.needsRegistryBrand = true;
+      }
+      const check = supported
+        ? `__isBrand(v, ${json(shape.name)})`
+        : `__isRegistryBrand(v, ${json(shape.name)})`;
       body.push(
-        `if (!__isBrand(v, ${json(shape.name)})) return __fail(path, ${json(expectedLabel(a))}, __kind(v));`,
+        `if (!${check}) return __fail(path, ${json(expectedLabel(a))}, __kind(v));`,
       );
       body.push(`return null;`);
       break;
@@ -381,8 +400,18 @@ export function projectGuard(
   options: GuardOptions = {},
 ): GuardProjection {
   const includeReturn = options.includeReturn !== false;
+  const brandRegistry =
+    options.brandRegistry === undefined
+      ? undefined
+      : nonEmptyRegistrySpecifier(options.brandRegistry);
+  const supportOptions = brandRegistry === undefined ? {} : { brandRegistry: true };
   const diagnostics: GuardDiagnostic[] = [];
-  const state: GenState = { fns: [], counter: 0, needsBrandHelper: false };
+  const state: GenState = {
+    fns: [],
+    counter: 0,
+    needsBrandHelper: false,
+    needsRegistryBrand: false,
+  };
   const usedIdents = new Set<string>();
   const entryCode: string[][] = [];
   const reports: GuardEntryReport[] = [];
@@ -391,7 +420,7 @@ export function projectGuard(
     const name = typeof entry.name === "string" ? entry.name : "<unnamed>";
     const ident = allocateProjectionIdent(name, usedIdents);
     const before = diagnostics.length;
-    const ok = analyzeGuardEntry(entry, includeReturn, diagnostics);
+    const ok = analyzeGuardEntry(entry, includeReturn, diagnostics, supportOptions);
     if (ok) {
       const built = buildSupportedEntry(entry, ident, includeReturn, state);
       entryCode.push(built.code);
@@ -424,8 +453,12 @@ export function projectGuard(
   ];
   const parts: string[] = [];
   parts.push(headerText);
+  if (state.needsRegistryBrand) {
+    parts.push(projectionBrandRegistryImport(brandRegistry!));
+  }
   parts.push(preamble.join("\n"));
   if (state.needsBrandHelper) parts.push(PROJECTION_BRAND_HELPER);
+  if (state.needsRegistryBrand) parts.push(PROJECTION_REGISTRY_BRAND_HELPER);
   if (state.fns.length > 0) parts.push(state.fns.join("\n"));
   for (const lines of entryCode) parts.push(lines.join("\n"));
   const code = parts.join("\n\n") + "\n";

@@ -30,7 +30,7 @@ export type EvalMemberDiag = {
   column?: number;
   /** 调用点来源（provenance）：实参字面量 loc 优先，否则最近 $callNamed loc */
   origin?: { line: number; column: number };
-  /** 覆盖默认 no-method 码；C0.5 用 nudo:missing-slot */
+  /** 覆盖默认 no-method 码；C0.5 用 nudo:missing-slot；写 readonly 目标用 nudo:readonly-write */
   code?: string;
 };
 

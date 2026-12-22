@@ -750,6 +750,17 @@ Field 'name' is missing on the evaluated object shape
 
 Context: [Non-goals](../concepts/limits.md#non-goals)
 
+### `nudo:readonly-write` {#nudo-readonly-write}
+
+```text
+Cannot call mutating method 'push' on a readonly array or tuple
+Cannot write or delete readonly 'id'
+```
+
+**Error.** A write, `delete`, or mutating array method (`push`/`pop`/`shift`/`unshift`/`splice`/`sort`/`reverse`/`fill`/`copyWithin`) targets a value whose contract slot is declared `readonly`: a `shape({ id: number().readonly() })` field, or an `array(...).readonly()` / `tuple(...).readonly()` container. `readonly` is static contract metadata (same runtime semantics as TypeScript `readonly` — the write still executes); dts emits `readonly` fields / `readonly T[]` / `readonly [...]`, validator projections ignore the modifier. Fix: drop the write, or remove `.readonly()` from the slot if mutation is intended.
+
+Context: [Contracts first](../guides/contract.md#contracts-first-contracts-style)
+
 ## Test assertions (`nudo test`)
 
 ### `nudo:case-expected` {#nudo-case-expected}

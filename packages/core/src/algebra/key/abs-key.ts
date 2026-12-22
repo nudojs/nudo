@@ -84,6 +84,10 @@ export function predKey(p: Pred, rename?: VarRename): string {
       return `not(${predKey(p.arg, rename)})`;
     case "typeof":
       return `typeof(${termKey(p.t, rename)},${p.type})`;
+    case "startsWith":
+      return `startsWith(${termKey(p.t, rename)},${JSON.stringify(p.prefix)})`;
+    case "endsWith":
+      return `endsWith(${termKey(p.t, rename)},${JSON.stringify(p.suffix)})`;
     case "assumeFinite":
       return `assumeFinite(${termKey(p.t, rename)})`;
   }
@@ -152,7 +156,7 @@ export function shapeKey(
       return `e:${s.eff}<${absKey(s.inner, seen, rename)}>${rejected}${unsettled}`;
     }
     case "arr":
-      return `arr(${absKey(s.element, seen, rename)})`;
+      return `arr${s.readonly === true ? "!" : ""}(${absKey(s.element, seen, rename)})`;
     case "tuple": {
       const els = s.elements
         .map((e) => absKey(e, seen, rename))
@@ -163,7 +167,7 @@ export function shapeKey(
         s.holes && s.holes.length > 0
           ? `;holes:${[...s.holes].sort((a, b) => a - b).join(",")}`
           : "";
-      return `tup[${els}${rest}${holes}]`;
+      return `tup${s.readonly === true ? "!" : ""}[${els}${rest}${holes}]`;
     }
     case "fn": {
       const pts = (s.paramTypes ?? [])

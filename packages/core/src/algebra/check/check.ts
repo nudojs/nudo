@@ -122,6 +122,10 @@ import { withAssumePremises, withInvariantSpecs } from "../state/phi.ts";
 import { setEvalAssignCollector, setEvalCallCollector, type EvalCallRecord } from "../exec/calls.ts";
 import { createFnReturnTrials, type FnDeclaredArgs } from "../exec/fn-return-trial.ts";
 import {
+  setMemberDiagCollector,
+  type EvalMemberDiag,
+} from "../exec/member-diag.ts";
+import {
   filterGateThrows,
   isThrowsIgnored,
   mayThrowEffectsToAbs,
@@ -689,21 +693,53 @@ function checkSourceInner(
     }
     // assume 前提喂独立槽：generalize 内部 callTranspiledExportFull 的入口
     // invoke 动态域内 div 等关系折叠消费（currentAssumePremises）
-    const g = runSeeded(() =>
-      generalizeFromAst(name, source, {
-        file,
-        refine: {
-          loadModule: refineLoad,
-          fromFile: refineFrom,
-          ...(autoBind !== undefined ? { autoBind } : {}),
-          ...(projectDir !== undefined ? { projectDir } : {}),
-        },
-        depsFp,
-        sidecarFp,
-        modules: opts.modules,
-        ...(checkOpts.inject ? { inject: checkOpts.inject } : {}),
-      }),
-    );
+    // P1.2.7：body 求值期收集契约 readonly 目标（对象字段 / 只读写容器）上的
+    // 写、删与 mutator 调用；仅映射 nudo:readonly-write，其余成员诊断照旧走
+    // module/callsite 通道。
+    const bodyWriteDiags: EvalMemberDiag[] = [];
+    const prevMemberDiag = setMemberDiagCollector((d) => bodyWriteDiags.push(d));
+    let g: PolyFn | undefined;
+    try {
+      g = runSeeded(() =>
+        generalizeFromAst(name, source, {
+          file,
+          refine: {
+            loadModule: refineLoad,
+            fromFile: refineFrom,
+            ...(autoBind !== undefined ? { autoBind } : {}),
+            ...(projectDir !== undefined ? { projectDir } : {}),
+          },
+          depsFp,
+          sidecarFp,
+          modules: opts.modules,
+          ...(checkOpts.inject ? { inject: checkOpts.inject } : {}),
+        }),
+      );
+    } finally {
+      setMemberDiagCollector(prevMemberDiag);
+    }
+    if (g) {
+      const seenWrites = new Set<string>();
+      for (const d of bodyWriteDiags) {
+        if (d.code !== DIAG.readonlyWrite) continue;
+        const line = d.line ?? d.origin?.line;
+        const column = d.column ?? d.origin?.column;
+        const key = `${d.kind}:${d.name}:${line ?? 0}:${column ?? 0}`;
+        if (seenWrites.has(key)) continue;
+        seenWrites.add(key);
+        issues.push({
+          severity: "error",
+          code: DIAG.readonlyWrite,
+          fn: name,
+          message:
+            d.kind === "method"
+              ? `Cannot call mutating method '${d.name}' on a readonly array or tuple`
+              : `Cannot write or delete readonly '${d.name}'`,
+          ...(line !== undefined ? { line } : {}),
+          ...(column !== undefined ? { column } : {}),
+        });
+      }
+    }
     if (!g) {
       if (nonCallableAliasEntries.has(name)) continue;
       const isEntryCandidate =

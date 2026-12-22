@@ -46,6 +46,88 @@ function entry(
 }
 
 describe("guard v1 unsupported shapes fail closed with diagnostics", () => {
+  it("check-only relational obligations fail closed instead of checking only the number domain", async () => {
+    const sem: EntrySemantics = {
+      ...entry(num(), num()),
+      relational: ['return: rel(">", "lo")'],
+    };
+    const projection = projectGuard([sem]);
+    expect(projection.entries[0]?.ok).toBe(false);
+    expect(projection.diagnostics).toEqual([
+      {
+        code: "guard-unsupported",
+        severity: "error",
+        entry: "f",
+        path: "entry",
+        message:
+          'relational contract obligation(s) return: rel(">", "lo") are check-only and cannot be validated at runtime',
+      },
+    ]);
+    expect(projection.code).toContain("guard v1 unsupported");
+    const mod = await loadGuard(projection.code);
+    expect(mod.isF!(1)).toBe(false);
+  });
+
+  it("custom brands fail closed without a registry and resolve by name with brandRegistry", async () => {
+    const brand = abs(
+      { k: "brand", name: "UserId", shape: obj({}) },
+      undefined,
+      undefined,
+      "exact",
+    );
+    const sem = entry(brand, num(), "branded");
+
+    const without = projectGuard([sem]);
+    expect(without.entries[0]?.ok).toBe(false);
+    expect(without.diagnostics[0]).toMatchObject({ code: "guard-unsupported", path: "args[0]" });
+
+    const withRegistry = projectGuard([sem], { brandRegistry: "./brands.js" });
+    expect(withRegistry.entries[0]?.ok).toBe(true);
+    expect(withRegistry.diagnostics).toEqual([]);
+    expect(withRegistry.code).toContain('import * as __nudoBrands from "./brands.js";');
+    expect(withRegistry.code).toContain('__isRegistryBrand(v, "UserId")');
+    expect(withRegistry.code).toContain("function __isRegistryBrand(v, name)");
+    expect(withRegistry.code).not.toContain('__isBrand(v, "UserId")');
+
+    const registryUrl = `data:text/javascript;base64,${Buffer.from(
+      "export function UserId(v) { return typeof v === 'number' && Number.isInteger(v); }\n",
+      "utf8",
+    ).toString("base64")}`;
+    const withUserIds = await loadGuard(
+      withRegistry.code.replace('"./brands.js"', JSON.stringify(registryUrl)),
+    );
+    expect(withUserIds.isBranded!(3)).toBe(true);
+    expect(withUserIds.isBranded!(1.5)).toBe(false);
+    expect(withUserIds.isBranded!("3")).toBe(false);
+
+    const missingUrl = `data:text/javascript;base64,${Buffer.from(
+      "export const Other = () => true;\n",
+      "utf8",
+    ).toString("base64")}`;
+    const missing = await loadGuard(
+      withRegistry.code.replace('"./brands.js"', JSON.stringify(missingUrl)),
+    );
+    expect(missing.isBranded!(3)).toBe(false);
+
+    const throwingUrl = `data:text/javascript;base64,${Buffer.from(
+      "export function UserId() { throw new Error('boom'); }\n",
+      "utf8",
+    ).toString("base64")}`;
+    const throwing = await loadGuard(
+      withRegistry.code.replace('"./brands.js"', JSON.stringify(throwingUrl)),
+    );
+    expect(throwing.isBranded!(3)).toBe(false);
+  });
+
+  it("brandRegistry stays unused without custom brands and rejects empty specifiers", () => {
+    const projection = projectGuard([entry(num(), num(), "plain")], { brandRegistry: "./brands.js" });
+    expect(projection.entries[0]?.ok).toBe(true);
+    expect(projection.code).not.toContain("__nudoBrands");
+    expect(() => projectGuard([entry(num(), num(), "plain")], { brandRegistry: "   " })).toThrow(
+      TypeError,
+    );
+  });
+
   it("unconstrained unknown params/returns produce diagnostics and fail-closed stubs", async () => {
     const sem = semanticsOf(`export function f(x) { return x; }`);
     const projection = projectGuard([sem]);

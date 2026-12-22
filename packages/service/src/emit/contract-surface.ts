@@ -378,6 +378,8 @@ type EncodedPred =
   | { op: "and" | "or"; args: EncodedPred[] }
   | { op: "not"; arg: EncodedPred }
   | { op: "typeof"; t: EncodedTerm; type: string }
+  | { op: "startsWith"; t: EncodedTerm; prefix: string }
+  | { op: "endsWith"; t: EncodedTerm; suffix: string }
   | { op: "assumeFinite"; t: EncodedTerm };
 
 /** 约束节点编码：lazy 槽 = 节点表下标（自引用靠下标回指成环） */
@@ -393,6 +395,8 @@ type EncodedKlassConstraint = {
   instance: EncodedConstraint;
   ctor: EncodedFnConstraint;
   statics?: Record<string, EncodedConstraint>;
+  extends?: EncodedKlassConstraint;
+  ctorInherited?: boolean;
 };
 
 type EncodedConstraint = {
@@ -518,6 +522,10 @@ function encodePred(p: Pred): EncodedPred {
       return { op: "not", arg: encodePred(p.arg) };
     case "typeof":
       return { op: "typeof", t: encodeTerm(p.t), type: p.type };
+    case "startsWith":
+      return { op: "startsWith", t: encodeTerm(p.t), prefix: p.prefix };
+    case "endsWith":
+      return { op: "endsWith", t: encodeTerm(p.t), suffix: p.suffix };
     case "assumeFinite":
       return { op: "assumeFinite", t: encodeTerm(p.t) };
   }
@@ -547,6 +555,16 @@ function decodePred(p: EncodedPred): Pred {
       }
       return { op: "typeof", t: decodeTerm(p.t), type: name };
     }
+    case "startsWith":
+      if (typeof p.prefix !== "string") {
+        throw new Error("nudo: corrupted contract cache (startsWith prefix must be a string)");
+      }
+      return { op: "startsWith", t: decodeTerm(p.t), prefix: p.prefix };
+    case "endsWith":
+      if (typeof p.suffix !== "string") {
+        throw new Error("nudo: corrupted contract cache (endsWith suffix must be a string)");
+      }
+      return { op: "endsWith", t: decodeTerm(p.t), suffix: p.suffix };
     case "assumeFinite":
       return { op: "assumeFinite", t: decodeTerm(p.t) };
   }
@@ -677,6 +695,10 @@ export function encodeConstraint(c: NudoConstraint, codec: ConstraintCodec): Enc
             ),
           }
         : {}),
+      ...(c.klass.extends !== undefined
+        ? { extends: encodeKlassCache(c.klass.extends, codec) }
+        : {}),
+      ...(c.klass.ctorInherited === true ? { ctorInherited: true } : {}),
     };
   }
   if (c.binder !== undefined) out.binder = c.binder;
@@ -703,6 +725,33 @@ export function encodeConstraint(c: NudoConstraint, codec: ConstraintCodec): Enc
 
 /** 可写目标（编解码就地填充；NudoConstraint 的 readonly 在此局部放开） */
 type MutableConstraint = { -readonly [K in keyof NudoConstraint]: NudoConstraint[K] };
+
+/** 解码 `klass` 槽（P2.14：`extends` 递归还原基类 klass）。 */
+function fillKlassConstraint(
+  src: EncodedKlassConstraint,
+  built: NudoConstraint[],
+  nodeBase: number,
+): NudoKlassConstraint {
+  const instance: MutableConstraint = { __nudoConstraint: true, preds: [] };
+  fillConstraint(instance, src.instance, built, nodeBase);
+  const ctor = fillFnConstraint(src.ctor, built, nodeBase);
+  const statics: Record<string, NudoConstraint> = Object.create(null);
+  for (const [name, stat] of Object.entries(src.statics ?? {})) {
+    const nested: MutableConstraint = { __nudoConstraint: true, preds: [] };
+    fillConstraint(nested, stat, built, nodeBase);
+    statics[name] = nested;
+  }
+  return {
+    name: src.name,
+    instance,
+    ctor,
+    ...(Object.keys(statics).length > 0 ? { statics } : {}),
+    ...(src.extends !== undefined
+      ? { extends: fillKlassConstraint(src.extends, built, nodeBase) }
+      : {}),
+    ...(src.ctorInherited === true ? { ctorInherited: true } : {}),
+  };
+}
 
 /**
  * 就地填充一个约束节点：`lazy` 槽按节点表下标**重建 thunk**
@@ -785,21 +834,7 @@ function fillConstraint(
     dst.eff = { kind: src.eff.kind, inner };
   }
   if (src.klass !== undefined) {
-    const instance: MutableConstraint = { __nudoConstraint: true, preds: [] };
-    fillConstraint(instance, src.klass.instance, built, nodeBase);
-    const ctor = fillFnConstraint(src.klass.ctor, built, nodeBase);
-    const statics: Record<string, NudoConstraint> = Object.create(null);
-    for (const [name, stat] of Object.entries(src.klass.statics ?? {})) {
-      const nested: MutableConstraint = { __nudoConstraint: true, preds: [] };
-      fillConstraint(nested, stat, built, nodeBase);
-      statics[name] = nested;
-    }
-    dst.klass = {
-      name: src.klass.name,
-      instance,
-      ctor,
-      ...(Object.keys(statics).length > 0 ? { statics } : {}),
-    };
+    dst.klass = fillKlassConstraint(src.klass, built, nodeBase);
   }
   if (src.binder !== undefined) dst.binder = src.binder;
   if (src.ref !== undefined) {
@@ -906,8 +941,16 @@ type CachedEffectiveContract = {
  *
  * v12（2026-12-22 · P2.13）：约束/有效契约编码新增 `klass`（类值/构造器契约）
  * ⇒ 旧表命中会静默丢类契约（退化成 implicit/any）⇒ 整层 miss。
+ *
+ * v13（2026-12-22 · P1.2.7）：readonly 数组/tuple 语义生效（`arr`/`tuple` 形状的
+ * `readonly` 标记进入 Abs 语义）⇒ 旧表整层 miss。
+ *
+ * v14（2026-12-22 · P1.2.8）：Pred 新增 `startsWith`/`endsWith` ⇒ 旧表整层 miss。
+ *
+ * v15（2026-12-22 · P2.14）：`klass` 新增 `extends` / `ctorInherited`（单继承）
+ * ⇒ 旧表整层 miss。
  */
-const IFACE_TABLE_VERSION = 12;
+const IFACE_TABLE_VERSION = 15;
 
 /** null = implicit 负缓存 */
 type ContractTableJson = {
@@ -932,6 +975,8 @@ function encodeKlassCache(
           ),
         }
       : {}),
+    ...(k.extends !== undefined ? { extends: encodeKlassCache(k.extends, codec) } : {}),
+    ...(k.ctorInherited === true ? { ctorInherited: true } : {}),
   };
 }
 
@@ -959,6 +1004,8 @@ function decodeKlassCache(
     instance,
     ctor,
     ...(statics !== undefined ? { statics } : {}),
+    ...(src.extends !== undefined ? { extends: decodeKlassCache(src.extends, nodes) } : {}),
+    ...(src.ctorInherited === true ? { ctorInherited: true } : {}),
   };
 }
 

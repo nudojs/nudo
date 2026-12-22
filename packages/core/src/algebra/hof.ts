@@ -251,7 +251,8 @@ function predAnyVar(p: Pred, f: (id: string) => boolean): boolean {
       case "not":
         return walk(q.arg);
       case "typeof":
-        return walkTerm(q.t);
+      case "startsWith":
+      case "endsWith":
       case "assumeFinite":
         return walkTerm(q.t);
     }
@@ -337,6 +338,13 @@ export function substPredAbs(
       }
       case "typeof":
         return q;
+      case "startsWith":
+      case "endsWith": {
+        const value = litOfTerm(q.t);
+        if (typeof value !== "string") return q;
+        const ok = q.op === "startsWith" ? value.startsWith(q.prefix) : value.endsWith(q.suffix);
+        return ok ? pTrue : pFalse;
+      }
       case "assumeFinite":
         return q;
     }

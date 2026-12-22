@@ -189,7 +189,7 @@ nudo contract --emit src/lib.js --all --dry-run --exit-on-diff  # CI 漂移门�
 把 Abs 投影为 TypeScript 声明文件（`.d.ts`）或运行时校验器模块（`guard` / `schema` / `standard`）。这是 CLI 上发布投影产物的**唯一**路径；`dts` 是默认格式。
 
 ```bash
-nudo export <path> [--format dts|guard|schema|standard] [--out dir] [--include-return on|off] [--dialect zod] [--json]
+nudo export <path> [--format dts|guard|schema|standard] [--out dir] [--include-return on|off] [--dialect zod] [--brand-registry specifier] [--json]
 ```
 
 ```bash
@@ -215,7 +215,7 @@ nudo export src/user.js --format standard --json
 
 受信任包还可通过 `nudo.packageContractTrust: { allow: [...], keys: { "<keyId>": "<public key PEM>" } }` 固定 Ed25519 发布公钥；配置了 `keys` 后，每次加载受信任包契约都要求有匹配的 `nudo.contractSignatures[subpath]`，签名覆盖确定性载荷（包名/版本/子路径/apiHash + 静态相对 `.nudo.js` 闭包的 SHA-256）。缺失签名、未知 key 或篡改都在执行前以 `nudo:contract-signature` fail-closed；非法 keys 配置按空 trust 策略处理。用 `nudo contract --sign <file> --key-id <id> --key <private.pem>` 签署 manifest 声明的文件——只打印 manifest 声明，不修改 `package.json`。签名前先设置/更新 `nudo.contractApiHashes[subpath]`，因为当前声明的 hash 会进入签名载荷。可信 JS 回退（包 trust 与本地 `--trusted` 流程）在独立 worker 线程中执行，带等待/内存上限、净化 env/stdio 与 Node 权限模型（`--permission`：只读运行包与契约根，支持版本的 Node 上禁止 fs 写/子进程/网络），返回结果后终止；这**不是完整 OS 沙箱**（无 seccomp/namespace/容器；source 开发态 TS 加载仍允许工作区较宽读取）。用 `openssl genpkey -algorithm ED25519 -out release.pem` 与 `openssl pkey -in release.pem -pubout` 生成密钥对；私钥留在仓库外。
 
-`guard`、`schema` 与 `standard` 消费与 `dts` 相同的语义入口层；不支持的 entry 产生诊断并 fail-closed（不发布产物，exit `1`）。`--out` 成对落盘每个校验器格式：`<stem>.nudo.guard.js` + 兄弟 `<stem>.nudo.guard.d.ts`（`schema` / `standard` 同构），两文件都带 marker + 生成横幅；stdout 只打印运行时模块。`schema` 引入 `zod`，`guard` 与 `standard` 为零 import ESM。`--include-return off` 省略返回校验器/schema；`--dialect zod` 仅对 `schema` 有效。
+`guard`、`schema` 与 `standard` 消费与 `dts` 相同的语义入口层；不支持的 entry 产生诊断并 fail-closed（不发布产物，exit `1`）。`--out` 成对落盘每个校验器格式：`<stem>.nudo.guard.js` + 兄弟 `<stem>.nudo.guard.d.ts`（`schema` / `standard` 同构），两文件都带 marker + 生成横幅；stdout 只打印运行时模块。`schema` 引入 `zod`，`guard` 与 `standard` 为零 import ESM，除非用 `--brand-registry <specifier>` 解析自定义 brand（此时 import 该消费者模块且生成代码只引用 brand 名字）。`--include-return off` 省略返回校验器/schema；`--dialect zod` 仅对 `schema` 有效。
 
 语义与退出码：[CLI 参考](../api/cli-reference.md#nudo-export)。
 

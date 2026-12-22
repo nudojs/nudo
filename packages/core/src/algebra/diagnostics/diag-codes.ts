@@ -100,6 +100,12 @@ export const DIAG = {
   // --- 成员 / 槽位 ---
   missingSlot: "nudo:missing-slot",
   noMethod: "nudo:no-method",
+  /**
+   * 写入/删除/调用 mutator 于契约声明为 `readonly` 的目标（对象字段、
+   * `array()/tuple()` 只读容器）。静态契约违规（error，挡门禁）：TS 的
+   * readonly 同口径，不改变运行时语义。
+   */
+  readonlyWrite: "nudo:readonly-write",
   // --- 契约（sidecar / 契约面） ---
   contractConflict: "nudo:contract-conflict",
   contractCycle: "nudo:contract-cycle",
@@ -194,6 +200,7 @@ export type DiagCode = (typeof DIAG)[keyof typeof DIAG];
 export const CHECK_FACE_DIAG_CODES: readonly DiagCode[] = [
   // contract 家族
   DIAG.contractDomainExceeds,
+  DIAG.readonlyWrite,
   DIAG.contractEntryOnly,
   DIAG.contractSetterOnly,
   // 引擎内部异常的最低限度可观测面（makeSameFileFaceResolver 的

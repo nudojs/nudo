@@ -8,8 +8,11 @@
 import type { Abs, LiteralValue } from "@nudojs/core";
 import {
   PROJECTION_BRAND_HELPER,
+  PROJECTION_REGISTRY_BRAND_HELPER,
   allocateProjectionIdent,
   analyzeProjectionEntry,
+  isSupportedProjectionBrand,
+  projectionBrandRegistryImport,
   walkProjectionAbs,
   type ProjectionObjMeta,
   type ProjectionObjSlot,
@@ -40,8 +43,17 @@ const OWN_HELPER = [
 type RenderState = {
   needsOwnHelper: boolean;
   needsBrandHelper: boolean;
+  needsRegistryBrand: boolean;
+  brandRegistry: boolean;
   visitors: ProjectionVisitors<string>;
 };
+
+function nonEmptyRegistrySpecifier(brandRegistry: string): string {
+  if (brandRegistry.trim().length === 0) {
+    throw new TypeError("schema brandRegistry must be a non-empty module specifier");
+  }
+  return brandRegistry;
+}
 
 function renderLiteral(value: LiteralValue): string {
   if (value === null) return "z.null()";
@@ -120,10 +132,12 @@ function renderObject(
   );
 }
 
-function makeRenderState(): RenderState {
+function makeRenderState(brandRegistry: boolean): RenderState {
   const state = {
     needsOwnHelper: false,
     needsBrandHelper: false,
+    needsRegistryBrand: false,
+    brandRegistry,
     visitors: undefined as unknown as ProjectionVisitors<string>,
   };
   state.visitors = {
@@ -148,8 +162,12 @@ function makeRenderState(): RenderState {
     obj: (_a, slots, meta) => renderObject(slots, meta, state),
     fn: () => `z.custom((v) => typeof v === "function")`,
     brand: (_a, name) => {
-      state.needsBrandHelper = true;
-      return `z.custom((v) => __isBrand(v, ${JSON.stringify(name)}))`;
+      if (isSupportedProjectionBrand(name)) {
+        state.needsBrandHelper = true;
+        return `z.custom((v) => __isBrand(v, ${JSON.stringify(name)}))`;
+      }
+      state.needsRegistryBrand = true;
+      return `z.custom((v) => __isRegistryBrand(v, ${JSON.stringify(name)}))`;
     },
     eff: (_a, kind) => {
       state.needsBrandHelper = true;
@@ -163,7 +181,12 @@ function makeRenderState(): RenderState {
 
 function renderAbs(a: Abs, entry: string, state: RenderState): string {
   const issues: ProjectionSupportIssue[] = [];
-  const rendered = walkProjectionAbs(a, "schema", { entry, issues }, state.visitors);
+  const rendered = walkProjectionAbs(
+    a,
+    "schema",
+    { entry, issues, ...(state.brandRegistry ? { brandRegistry: true } : {}) },
+    state.visitors,
+  );
   // Unreachable for entries that passed analyzeProjectionEntry; stay fail-closed.
   return rendered ?? "z.never()";
 }
@@ -241,17 +264,22 @@ export function projectSchema(
   options: SchemaOptions = {},
 ): SchemaProjection {
   const includeReturn = options.includeReturn !== false;
+  const brandRegistry =
+    options.brandRegistry === undefined
+      ? undefined
+      : nonEmptyRegistrySpecifier(options.brandRegistry);
+  const supportOptions = brandRegistry === undefined ? {} : { brandRegistry: true };
   const diagnostics: SchemaDiagnostic[] = [];
   const usedIdents = new Set<string>();
   const entryCode: string[][] = [];
   const reports: SchemaEntryReport[] = [];
-  const state = makeRenderState();
+  const state = makeRenderState(brandRegistry !== undefined);
 
   for (const entry of entries) {
     const name = typeof entry.name === "string" ? entry.name : "<unnamed>";
     const ident = allocateProjectionIdent(name, usedIdents);
     const issues: ProjectionSupportIssue[] = [];
-    const ok = analyzeProjectionEntry(entry, includeReturn, issues);
+    const ok = analyzeProjectionEntry(entry, includeReturn, issues, supportOptions);
     for (const issue of issues) {
       diagnostics.push({
         code: issue.code === "invalid-entry" ? "schema-invalid-entry" : "schema-unsupported",
@@ -277,8 +305,10 @@ export function projectSchema(
   }
   const headerText = header.join("\n");
   const parts: string[] = [headerText, 'import { z } from "zod";'];
+  if (state.needsRegistryBrand) parts.push(projectionBrandRegistryImport(brandRegistry!));
   if (state.needsOwnHelper) parts.push(OWN_HELPER);
   if (state.needsBrandHelper) parts.push(PROJECTION_BRAND_HELPER);
+  if (state.needsRegistryBrand) parts.push(PROJECTION_REGISTRY_BRAND_HELPER);
   for (const lines of entryCode) parts.push(lines.join("\n"));
   const code = parts.join("\n\n") + "\n";
 

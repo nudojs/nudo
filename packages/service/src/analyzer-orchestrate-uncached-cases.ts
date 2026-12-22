@@ -606,6 +606,10 @@ function renderExpectedPred(p: Pred, selfIds: Set<string>): string | undefined {
     }
     case "typeof":
       return `typeof = "${p.type}"`;
+    case "startsWith":
+      return `startsWith ${JSON.stringify(p.prefix)}`;
+    case "endsWith":
+      return `endsWith ${JSON.stringify(p.suffix)}`;
     case "and": {
       const parts = p.args.map((a) => renderExpectedPred(a, selfIds)).filter(Boolean);
       return parts.length > 0 ? parts.join(" ∧ ") : undefined;

@@ -113,6 +113,46 @@ describe("package contract API model and hash", () => {
     expect(() => describePackageContractApi({ bad: cyclic })).toThrow(/cyclic/);
   });
 
+  it("includes klass extends and ctorInherited in the canonical API hash", async () => {
+    const core = await import("@nudojs/core");
+    const base = core.klass(
+      "Base",
+      core.shape({ id: core.number() }),
+      core.fn({ id: core.number() }),
+    );
+    const plain = {
+      Base: base,
+      Derived: core.klass("Derived", core.shape({ tag: core.string() }), core.fn({})),
+    };
+    const extended = {
+      Base: base,
+      Derived: core.klass(
+        "Derived",
+        core.shape({ tag: core.string() }),
+        core.fn({}),
+        undefined,
+        { extends: base },
+      ),
+    };
+    const inherited = {
+      Base: base,
+      Derived: core.klass(
+        "Derived",
+        core.shape({ tag: core.string() }),
+        undefined,
+        undefined,
+        { extends: base },
+      ),
+    };
+    expect(packageContractApiHash(extended)).not.toBe(packageContractApiHash(plain));
+    expect(packageContractApiHash(inherited)).not.toBe(packageContractApiHash(extended));
+    expect(
+      describePackageContractApi(extended).exports.find((e) => e.exportName === "Derived")!.display,
+    ).toContain("extends:");
+    const diff = diffPackageContractApis(plain, extended);
+    expect(diff.changed).toEqual(["Derived"]);
+  });
+
   it("diffs additions as compatible and removals/changes as breaking (conservative)", () => {
     const base = {
       keep: { __nudoConstraint: true, prim: "number", preds: [] },

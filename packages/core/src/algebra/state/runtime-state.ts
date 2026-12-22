@@ -99,7 +99,16 @@ import { isNudoReturn } from "./exit-stacks.ts";
 
 export function writeInPlace(target: Abs, next: Abs): Abs {
   noteHeapWrite(target);
-  target.shape = next.shape;
+  // P1.2.7：readonly 是契约声明在容器上的元数据（不因 mutator/method 结果
+  // 重建形状而丢失）；目标为只读 arr/tuple 时把标记搬到新形状上。
+  const tgtRo =
+    (target.shape.k === "arr" || target.shape.k === "tuple") && target.shape.readonly === true;
+  const nextRo =
+    (next.shape.k === "arr" || next.shape.k === "tuple") && next.shape.readonly === true;
+  target.shape =
+    tgtRo && !nextRo && (next.shape.k === "arr" || next.shape.k === "tuple")
+      ? ({ ...next.shape, readonly: true as const } as Abs["shape"])
+      : next.shape;
   target.conf = next.conf;
   target.term = undefined;
   target.pred = undefined;

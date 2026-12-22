@@ -33,6 +33,8 @@ import {
   pFalse,
   assumeFinite,
   predEquals,
+  startsWith,
+  endsWith,
 } from "./pred.ts";
 import {
   v as termVar,
@@ -43,6 +45,7 @@ import {
   type Term,
 } from "./term.ts";
 import { leqAbs } from "./leq.ts";
+import type { AstEnv } from "./ast-env.ts";
 import type { Abs } from "./abs.ts";
 import { abs, cloneAbsFacets, unknown } from "./abs.ts";
 import { joinAbs, joinValues } from "./objects.ts";
@@ -181,6 +184,14 @@ export type NudoKlassConstraint = {
   readonly instance: NudoConstraint;
   readonly ctor: NudoFnConstraint;
   readonly statics?: Record<string, NudoConstraint>;
+  /**
+   * P2.14 single inheritance: the base klass contract (pure klass, distinct
+   * name; validated at construction). Instance/static member tables are merged
+   * via `klassEffectiveInstanceFields` / `klassEffectiveStatics`.
+   */
+  readonly extends?: NudoKlassConstraint;
+  /** True when `ctor` was omitted on an extending klass and inherited from the base. */
+  readonly ctorInherited?: boolean;
 };
 
 function isConstraint(x: unknown): x is NudoConstraint {
@@ -218,6 +229,10 @@ export type ConstraintBuilder = NudoConstraint & {
   max(n: number): ConstraintBuilder;
   /** string：精确长度 */
   length(n: number): ConstraintBuilder;
+  /** string：前缀模式（P1.2.8；check 字面量判定 / dts 模板字面量类型 / 校验器只查 string 域） */
+  startsWith(prefix: string): ConstraintBuilder;
+  /** string：后缀模式（P1.2.8） */
+  endsWith(suffix: string): ConstraintBuilder;
   /**
    * 界平移：term 平移 n 后重写常数界（x>0 ⇒ x+n>n）。
    * 仅数值标量界链合法；length 界 / shape / array / union / fn → throw。
@@ -270,11 +285,13 @@ export function isReadonlyFlag(c: NudoConstraint): boolean {
 }
 
 function assertNoReadonly(c: NudoConstraint, ctx: string): void {
-  if (isReadonlyFlag(c)) {
-    throw new Error(
-      `nudo ${ctx}: .readonly() is only supported on shape fields (e.g. shape({ x: number().readonly() }))`,
-    );
-  }
+  if (!isReadonlyFlag(c)) return;
+  // readonly is valid on shape fields (normalized to NudoField.readonly) and on
+  // array() / tuple() constraint roots (projection metadata + check write gate).
+  if (c.element !== undefined || c.tuple !== undefined) return;
+  throw new Error(
+    `nudo ${ctx}: .readonly() is only supported on shape fields and array()/tuple() constraints (e.g. shape({ x: number().readonly() }), array(number()).readonly())`,
+  );
 }
 
 const DEPRECATION_REASON_MAX_CHARS = 512;
@@ -505,6 +522,30 @@ function makeBuilder(
       },
       min: (n: number) => add(ge(lenTerm(selfTerm()), termLit(lengthBound("min", n)))),
       max: (n: number) => add(le(lenTerm(selfTerm()), termLit(lengthBound("max", n)))),
+      startsWith: (prefix: string) => {
+        if (typeof prefix !== "string") {
+          throw new Error(`nudo startsWith(): prefix must be a string, got ${typeof prefix}`);
+        }
+        if (fields || indexSlot || element || members || fnSlot || tupleSlot || brandSlot || effSlot || lazySlot || klassSlot)
+          throw new Error(
+            "nudo startsWith(): only string scalar constraint chains are allowed (shape/array/union/fn/klass are not supported)",
+          );
+        if (prim !== undefined && prim !== "string")
+          throw new Error(`nudo startsWith(): only string chains are allowed (prim=${prim})`);
+        return add(startsWith(selfTerm(), prefix));
+      },
+      endsWith: (suffix: string) => {
+        if (typeof suffix !== "string") {
+          throw new Error(`nudo endsWith(): suffix must be a string, got ${typeof suffix}`);
+        }
+        if (fields || indexSlot || element || members || fnSlot || tupleSlot || brandSlot || effSlot || lazySlot || klassSlot)
+          throw new Error(
+            "nudo endsWith(): only string scalar constraint chains are allowed (shape/array/union/fn/klass are not supported)",
+          );
+        if (prim !== undefined && prim !== "string")
+          throw new Error(`nudo endsWith(): only string chains are allowed (prim=${prim})`);
+        return add(endsWith(selfTerm(), suffix));
+      },
       length: (n: number) => {
         // 有限数值界护栏（Bug 336 / 341）：与 gt/ge/lt/le/min/max 同源。
         // 缺护栏时 length(NaN) 造出恒假契约（每个合法字符串都判违规 = 假红），
@@ -2964,6 +3005,16 @@ function constraintReferencesRef(
     ) {
       return true;
     }
+    if (
+      c.klass.extends !== undefined &&
+      constraintReferencesRef(
+        { __nudoConstraint: true, preds: [], klass: c.klass.extends },
+        name,
+        seen,
+      )
+    ) {
+      return true;
+    }
   }
   return false;
 }
@@ -3107,31 +3158,233 @@ function normalizeKlassStatics(value: unknown): Record<string, NudoConstraint> |
   return out;
 }
 
+/** P2.14: maximum single-inheritance chain length (constructor-time cap). */
+const KLASS_EXTENDS_MAX_DEPTH = 16;
+
 /**
- * P2.13 (approved Option A) class value / constructor signature contract:
+ * P2.14: effective instance field table of a `klass` contract — base class
+ * members first, then this class's declared members (overrides replace).
+ */
+export function klassEffectiveInstanceFields(k: NudoKlassConstraint): Record<string, NudoField> {
+  const out: Record<string, NudoField> = Object.create(null);
+  if (k.extends !== undefined) {
+    for (const [name, field] of Object.entries(klassEffectiveInstanceFields(k.extends))) {
+      out[name] = field;
+    }
+  }
+  for (const [name, field] of Object.entries(k.instance.fields ?? {})) out[name] = field;
+  return out;
+}
+
+/** P2.14: merged instance shape constraint (inherited members flattened). */
+export function klassEffectiveInstanceConstraint(k: NudoKlassConstraint): NudoConstraint {
+  return {
+    __nudoConstraint: true,
+    preds: [],
+    fields: klassEffectiveInstanceFields(k),
+  };
+}
+
+/** P2.14: effective statics table (base statics first, derived overrides). */
+export function klassEffectiveStatics(k: NudoKlassConstraint): Record<string, NudoConstraint> {
+  const out: Record<string, NudoConstraint> = Object.create(null);
+  if (k.extends !== undefined) {
+    for (const [name, constraint] of Object.entries(klassEffectiveStatics(k.extends))) {
+      out[name] = constraint;
+    }
+  }
+  for (const [name, constraint] of Object.entries(k.statics ?? {})) out[name] = constraint;
+  return out;
+}
+
+function normalizeKlassExtends(value: unknown, className: string): NudoKlassConstraint {
+  // `extends` is the one nested position that legitimately carries a klass
+  // constraint (the base class), so it bypasses the nested-klass guard.
+  if (!isConstraint(value)) {
+    throw new Error(
+      `nudo klass(): options.extends must be another klass(...) contract, got ${describeValue(value)}`,
+    );
+  }
+  const raw = toPlainConstraint(value);
+  const base = raw.klass;
+  const pureKlass =
+    base !== undefined &&
+    raw.prim === undefined &&
+    raw.preds.length === 0 &&
+    raw.fields === undefined &&
+    raw.index === undefined &&
+    raw.element === undefined &&
+    raw.members === undefined &&
+    raw.fn === undefined &&
+    raw.tuple === undefined &&
+    raw.brand === undefined &&
+    raw.eff === undefined &&
+    raw.lazy === undefined &&
+    raw.binder === undefined &&
+    raw.ref === undefined &&
+    raw.relational === undefined &&
+    raw.deprecation === undefined &&
+    raw.isOptional !== true &&
+    !isIntFlag(raw) &&
+    !isReadonlyFlag(raw);
+  if (!pureKlass || base === undefined) {
+    throw new Error(
+      `nudo klass(): options.extends must be another klass(...) contract, got ${describeValue(value)}`,
+    );
+  }
+  // Chain checks: no self-extension, no repeated class names, bounded depth.
+  const seen = new Set<string>([className]);
+  let cur: NudoKlassConstraint | undefined = base;
+  let depth = 0;
+  while (cur !== undefined) {
+    if (seen.has(cur.name)) {
+      throw new Error(
+        `nudo klass(): class ${JSON.stringify(className)} cannot extend ${JSON.stringify(cur.name)} (cyclic or duplicate class name in the inheritance chain)`,
+      );
+    }
+    seen.add(cur.name);
+    depth += 1;
+    if (depth > KLASS_EXTENDS_MAX_DEPTH) {
+      throw new Error(
+        `nudo klass(): inheritance chain for class ${JSON.stringify(className)} exceeds ${KLASS_EXTENDS_MAX_DEPTH} levels`,
+      );
+    }
+    cur = cur.extends;
+  }
+  return base;
+}
+
+function inheritKlassCtor(ctor: NudoFnConstraint): NudoFnConstraint {
+  const params: Record<string, NudoConstraint> = Object.create(null);
+  for (const [name, constraint] of Object.entries(ctor.params)) params[name] = constraint;
+  return {
+    params,
+    ...(ctor.throws !== undefined ? { throws: ctor.throws } : {}),
+  };
+}
+
+/** Synthetic class-chain env so `leqAbs(brand(Derived), brand(Base))` holds. */
+function klassChainEnv(k: NudoKlassConstraint): AstEnv {
+  const classes = new Map<string, unknown>();
+  let cur: NudoKlassConstraint | undefined = k;
+  while (cur !== undefined) {
+    const parent = cur.extends?.name;
+    classes.set(cur.name, {
+      name: cur.name,
+      instanceShape: abs({ k: "any" }, undefined, undefined, "path"),
+      ctorParams: [],
+      methods: new Map(),
+      ...(parent !== undefined ? { superClass: parent } : {}),
+    });
+    cur = cur.extends;
+  }
+  return { classes } as unknown as AstEnv;
+}
+
+function klassMemberAbs(
+  k: NudoKlassConstraint,
+  constraint: NudoConstraint,
+  memberName: string,
+): Abs {
+  return constraintToEntryAbs(constraint, memberName, undefined, klassThisBinders(k));
+}
+
+/**
+ * P2.14: validate overridden instance/static members against the base class.
+ * An override must keep the optional/readonly modifiers, keep field-vs-method
+ * kind, and be assignable to the base member (single Abs semantics via
+ * `leqAbs`, with the contract inheritance chain visible to brand subtyping).
+ */
+function validateKlassOverrides(k: NudoKlassConstraint): void {
+  const base = k.extends;
+  if (base === undefined) return;
+  const env = klassChainEnv(k);
+  const baseFields = klassEffectiveInstanceFields(base);
+  for (const [member, field] of Object.entries(k.instance.fields ?? {})) {
+    const baseField = baseFields[member];
+    if (baseField === undefined) continue;
+    if ((field.optional === true) !== (baseField.optional === true)) {
+      throw new Error(
+        `nudo klass(): instance member '${member}' in class '${k.name}' must keep the base optional modifier`,
+      );
+    }
+    if ((field.readonly === true) !== (baseField.readonly === true)) {
+      throw new Error(
+        `nudo klass(): instance member '${member}' in class '${k.name}' must keep the base readonly modifier`,
+      );
+    }
+    const derivedIsMethod = field.constraint.fn !== undefined;
+    const baseIsMethod = baseField.constraint.fn !== undefined;
+    if (derivedIsMethod !== baseIsMethod) {
+      throw new Error(
+        `nudo klass(): instance member '${member}' in class '${k.name}' cannot override a base ${baseIsMethod ? "method" : "field"} with a ${derivedIsMethod ? "method" : "field"}`,
+      );
+    }
+    const result = leqAbs(
+      klassMemberAbs(k, field.constraint, member),
+      klassMemberAbs(base, baseField.constraint, member),
+      { env },
+    );
+    if (!result.ok) {
+      throw new Error(
+        `nudo klass(): instance member '${member}' in class '${k.name}' is not compatible with base class '${base.name}' (${result.reason})`,
+      );
+    }
+  }
+  const baseStatics = klassEffectiveStatics(base);
+  for (const [member, constraint] of Object.entries(k.statics ?? {})) {
+    const baseStatic = baseStatics[member];
+    if (baseStatic === undefined) continue;
+    const derivedIsMethod = constraint.fn !== undefined;
+    const baseIsMethod = baseStatic.fn !== undefined;
+    if (derivedIsMethod !== baseIsMethod) {
+      throw new Error(
+        `nudo klass(): static member '${member}' in class '${k.name}' cannot override a base ${baseIsMethod ? "method" : "field"} with a ${derivedIsMethod ? "method" : "field"}`,
+      );
+    }
+    const result = leqAbs(
+      constraintToEntryAbs(constraint, member),
+      constraintToEntryAbs(baseStatic, member),
+      { env },
+    );
+    if (!result.ok) {
+      throw new Error(
+        `nudo klass(): static member '${member}' in class '${k.name}' is not compatible with base class '${base.name}' (${result.reason})`,
+      );
+    }
+  }
+}
+
+/**
+ * P2.13/P2.14 class value / constructor signature contract:
  *
- *   klass(name, instanceShape, ctorFn?, staticsRecord?)
+ *   klass(name, instanceShape, ctorFn?, staticsRecord?, { extends }?)
  *
  * - `name`: JS binding identifier used as the nominal instance brand name;
  * - `instanceShape` / `brand(name, shape)`: instance member shape (fields /
  *   methods; optional data fields and readonly fields allowed);
  * - `ctorFn?: fn({ param: constraint, ... })`: constructor parameter signature
  *   (no return declaration; constructed value is always `brand(name, instance)`);
- * - `staticsRecord?: { member: constraint }`: static fields / methods.
+ *   omitted on an extending klass ⇒ inherits the base constructor;
+ * - `staticsRecord?: { member: constraint }`: static fields / methods;
+ * - `options?: { extends: klass(...) }`: P2.14 single inheritance — the base
+ *   klass contract (validated against a pure klass; members are merged and
+ *   overrides must stay assignable to the base member).
  *
  * Lowering: class value = `brand(name, statics, ctor: true)` + Abs facet
  * `ctorSig` (abs-ref to the constructor fn Abs whose returnType is the
- * instance brand). Export-root only; inheritance is not modeled.
+ * instance brand). Export-root only.
  */
 export function klass(
   name: string,
   instance: unknown,
   ctor?: unknown,
   statics?: unknown,
+  options?: unknown,
 ): ConstraintBuilder {
-  if (arguments.length < 2 || arguments.length > 4) {
+  if (arguments.length < 2 || arguments.length > 5) {
     throw new Error(
-      `nudo klass(): expected 2 to 4 arguments (name, instance, ctor?, statics?), got ${arguments.length}`,
+      `nudo klass(): expected 2 to 5 arguments (name, instance, ctor?, statics?, options?), got ${arguments.length}`,
     );
   }
   if (typeof name !== "string" || !isJsBindingIdent(name)) {
@@ -3139,25 +3392,59 @@ export function klass(
       `nudo klass(): the class name must be a JS binding identifier, got ${describeValue(name)}`,
     );
   }
+  let base: NudoKlassConstraint | undefined;
+  if (options !== undefined) {
+    if (
+      options === null ||
+      typeof options !== "object" ||
+      Array.isArray(options) ||
+      isConstraint(options)
+    ) {
+      throw new Error(
+        "nudo klass(): options must be a plain object { extends: klass(...) }",
+      );
+    }
+    const proto = Object.getPrototypeOf(options);
+    if (proto !== null && proto !== Object.prototype) {
+      throw new Error(
+        "nudo klass(): options must be a plain object { extends: klass(...) }",
+      );
+    }
+    if (Object.getOwnPropertySymbols(options).length > 0) {
+      throw new Error("nudo klass(): options symbol keys are not supported");
+    }
+    for (const key of Object.keys(options)) {
+      if (key !== "extends") {
+        throw new Error(
+          `nudo klass(): unsupported option ${JSON.stringify(key)} (only extends is supported)`,
+        );
+      }
+    }
+    const extendsVal = (options as { extends?: unknown }).extends;
+    if (extendsVal !== undefined) base = normalizeKlassExtends(extendsVal, name);
+  }
   const instanceC = normalizeKlassInstanceShape(instance, name);
-  const ctorC = normalizeKlassCtor(ctor, name);
+  const ctorInherited = base !== undefined && ctor === undefined;
+  const ctorC = ctorInherited ? inheritKlassCtor(base!.ctor) : normalizeKlassCtor(ctor, name);
   const staticsC = normalizeKlassStatics(statics);
-  return makeBuilder(undefined, [], {
-    klass: {
-      name,
-      instance: instanceC,
-      ctor: ctorC,
-      ...(staticsC !== undefined ? { statics: staticsC } : {}),
-    },
-  });
+  const k: NudoKlassConstraint = {
+    name,
+    instance: instanceC,
+    ctor: ctorC,
+    ...(staticsC !== undefined ? { statics: staticsC } : {}),
+    ...(base !== undefined ? { extends: base } : {}),
+    ...(ctorInherited ? { ctorInherited: true } : {}),
+  };
+  validateKlassOverrides(k);
+  return makeBuilder(undefined, [], { klass: k });
 }
 
-/** The instance brand constraint for a `klass` contract (`brand(name, instance)`). */
+/** The instance brand constraint for a `klass` contract (`brand(name, effectiveInstance)`). */
 export function klassInstanceBrandConstraint(k: NudoKlassConstraint): NudoConstraint {
   return {
     __nudoConstraint: true,
     preds: [],
-    brand: { name: k.name, shape: k.instance },
+    brand: { name: k.name, shape: klassEffectiveInstanceConstraint(k) },
   };
 }
 
@@ -3166,7 +3453,7 @@ export function klassThisBinders(k: NudoKlassConstraint): Map<string, NudoConstr
   return new Map([["This", klassInstanceBrandConstraint(k)]]);
 }
 
-/** Resolve a static/instance member constraint from a `klass` contract. */
+/** Resolve a static/instance member constraint from a `klass` contract (walks the base chain). */
 export function klassMemberConstraintOf(
   k: NudoKlassConstraint,
   member: string,
@@ -3177,7 +3464,10 @@ export function klassMemberConstraintOf(
       ? k.statics[member]
       : undefined;
   if (opts?.static === true) {
-    return staticC !== undefined ? { constraint: staticC, owner: "static" } : undefined;
+    if (staticC !== undefined) return { constraint: staticC, owner: "static" };
+    return k.extends !== undefined
+      ? klassMemberConstraintOf(k.extends, member, opts)
+      : undefined;
   }
   const instField =
     k.instance.fields !== undefined && Object.hasOwn(k.instance.fields, member)
@@ -3189,7 +3479,9 @@ export function klassMemberConstraintOf(
   if (staticC !== undefined) {
     return { constraint: staticC, owner: "static" };
   }
-  return undefined;
+  return k.extends !== undefined
+    ? klassMemberConstraintOf(k.extends, member, opts)
+    : undefined;
 }
 
 /**
@@ -3256,6 +3548,8 @@ export const CONSTRAINT_CHAIN_METHOD_NAMES: readonly string[] = [
   "min",
   "max",
   "length",
+  "startsWith",
+  "endsWith",
   "shift",
   "optional",
   "readonly",
@@ -3323,6 +3617,12 @@ function substPredOn(p: Pred, target: Term): Pred {
     }
     case "typeof": {
       return { op: "typeof", t: substSelf(p.t, target), type: p.type };
+    }
+    case "startsWith": {
+      return { op: "startsWith", t: substSelf(p.t, target), prefix: p.prefix };
+    }
+    case "endsWith": {
+      return { op: "endsWith", t: substSelf(p.t, target), suffix: p.suffix };
     }
     case "assumeFinite": {
       // `number().finite()`：SELF 必须重锚到实际项，否则入口 Abs 带着
@@ -3473,6 +3773,7 @@ function sameNudoConstraint(
   if ((a.klass === undefined) !== (b.klass === undefined)) return false;
   if (a.klass && b.klass) {
     if (a.klass.name !== b.klass.name) return false;
+    if ((a.klass.ctorInherited === true) !== (b.klass.ctorInherited === true)) return false;
     if (!sameNudoConstraint(a.klass.instance, b.klass.instance, seen)) return false;
     if (!sameFnConstraint(a.klass.ctor, b.klass.ctor, seen)) return false;
     const as = a.klass.statics ?? {};
@@ -3482,6 +3783,18 @@ function sameNudoConstraint(
     if (ak.length !== bk.length || ak.some((k, i) => k !== bk[i])) return false;
     for (const k of ak) {
       if (!sameNudoConstraint(as[k]!, bs[k]!, seen)) return false;
+    }
+    if ((a.klass.extends === undefined) !== (b.klass.extends === undefined)) return false;
+    if (
+      a.klass.extends !== undefined &&
+      b.klass.extends !== undefined &&
+      !sameNudoConstraint(
+        { __nudoConstraint: true, preds: [], klass: a.klass.extends },
+        { __nudoConstraint: true, preds: [], klass: b.klass.extends },
+        seen,
+      )
+    ) {
+      return false;
     }
   }
   return true;
@@ -3645,6 +3958,9 @@ function declaredBinderNames(
       if (x.klass.ctor.returns) walk(x.klass.ctor.returns);
       if (x.klass.ctor.throws) walk(x.klass.ctor.throws);
       for (const s of Object.values(x.klass.statics ?? {})) walk(s);
+      if (x.klass.extends !== undefined) {
+        walk({ __nudoConstraint: true, preds: [], klass: x.klass.extends });
+      }
     }
     for (const m of x.members ?? []) walk(m);
     if (x.fn) {
@@ -3724,6 +4040,9 @@ export function analyzeConstraintBinders(
       if (x.klass.ctor.returns) walk(x.klass.ctor.returns);
       if (x.klass.ctor.throws) walk(x.klass.ctor.throws);
       for (const s of Object.values(x.klass.statics ?? {})) walk(s);
+      if (x.klass.extends !== undefined) {
+        walk({ __nudoConstraint: true, preds: [], klass: x.klass.extends });
+      }
     }
     for (const m of x.members ?? []) walk(m);
     if (x.fn) {
@@ -3814,6 +4133,13 @@ export function collectBinders(
     if (c.klass.ctor.returns) collectBinders(c.klass.ctor.returns, out, seen);
     if (c.klass.ctor.throws) collectBinders(c.klass.ctor.throws, out, seen);
     for (const s of Object.values(c.klass.statics ?? {})) collectBinders(s, out, seen);
+    if (c.klass.extends !== undefined) {
+      collectBinders(
+        { __nudoConstraint: true, preds: [], klass: c.klass.extends },
+        out,
+        seen,
+      );
+    }
   }
   for (const m of c.members ?? []) collectBinders(m, out, seen);
   if (c.fn) {
@@ -3868,6 +4194,9 @@ export function collectUnboundRefs(
       if (x.klass.ctor.returns) walk(x.klass.ctor.returns);
       if (x.klass.ctor.throws) walk(x.klass.ctor.throws);
       for (const s of Object.values(x.klass.statics ?? {})) walk(s);
+      if (x.klass.extends !== undefined) {
+        walk({ __nudoConstraint: true, preds: [], klass: x.klass.extends });
+      }
     }
     for (const m of x.members ?? []) walk(m);
     if (x.fn) {
@@ -4210,9 +4539,9 @@ function constraintToEntryAbsOn(
   depth: number,
   binders: BinderTable,
 ): Abs {
-  if (isReadonlyFlag(c0)) {
+  if (isReadonlyFlag(c0) && c0.element === undefined && c0.tuple === undefined) {
     throw new Error(
-      "nudo: .readonly() is only supported on shape fields (top-level/other positional constraints cannot carry readonly)",
+      "nudo: .readonly() is only supported on shape fields, array() and tuple() constraints (other positional constraints cannot carry readonly)",
     );
   }
   // ABS-01：ref 复用同树 bind 的域，锚在 binder 的稳定项上（跨槽归一：
@@ -4526,7 +4855,12 @@ function lowerKlassConstraintAbs(
   const scoped = new Map<string, NudoConstraint>(binders);
   if (!scoped.has("This")) scoped.set("This", klassInstanceBrandConstraint(k));
   const instanceTerm = termVar("bind:This");
-  const instanceShapeAbs = constraintOnTermAbs(k.instance, instanceTerm, depth, scoped);
+  const instanceShapeAbs = constraintOnTermAbs(
+    klassEffectiveInstanceConstraint(k),
+    instanceTerm,
+    depth,
+    scoped,
+  );
   const instanceBrandAbs = abs(
     { k: "brand", name: k.name, shape: instanceShapeAbs },
     instanceTerm,
@@ -4534,7 +4868,7 @@ function lowerKlassConstraintAbs(
     "path",
   );
   const staticFields: Record<string, NudoField> = Object.create(null);
-  for (const [name, constraint] of Object.entries(k.statics ?? {})) {
+  for (const [name, constraint] of Object.entries(klassEffectiveStatics(k))) {
     staticFields[name] = { constraint };
   }
   const staticsConstraint: NudoConstraint = {
@@ -4563,9 +4897,9 @@ function constraintOnTermAbs(
   depth: number,
   binders: BinderTable,
 ): Abs {
-  if (isReadonlyFlag(c0)) {
+  if (isReadonlyFlag(c0) && c0.element === undefined && c0.tuple === undefined) {
     throw new Error(
-      "nudo: .readonly() is only supported on shape fields (top-level/other positional constraints cannot carry readonly)",
+      "nudo: .readonly() is only supported on shape fields, array() and tuple() constraints (other positional constraints cannot carry readonly)",
     );
   }
   // ABS-01：ref 复用同树 bind 的域（锚在 binder 稳定项上）
@@ -4605,6 +4939,7 @@ function constraintOnTermAbs(
         elements,
         ...(rest !== undefined ? { rest } : {}),
         ...(c.tuple.holes !== undefined ? { holes: [...c.tuple.holes] } : {}),
+        ...(isReadonlyFlag(c0) ? { readonly: true as const } : {}),
       },
       at,
       undefined,
@@ -4733,7 +5068,7 @@ function constraintOnTermAbs(
     // ⇒ 契约面 / 产物面看得见这条界，执法面也能按数组长度判。
     const arrPred = instantiateOnTerm(c, at, depth, binders);
     return abs(
-      { k: "arr", element: elem },
+      { k: "arr", element: elem, ...(isReadonlyFlag(c0) ? { readonly: true as const } : {}) },
       at,
       arrPred.op === "true" ? undefined : arrPred,
       "path",

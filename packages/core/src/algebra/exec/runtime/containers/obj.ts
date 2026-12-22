@@ -305,6 +305,7 @@ function copyWithMemo(a: Abs, memo: WeakMap<object, Abs>): Abs {
         k: "tuple",
         elements,
         holes: s.holes ? [...s.holes] : undefined,
+        ...(s.readonly === true ? { readonly: true as const } : {}),
       },
       a.term,
       a.pred,
@@ -320,7 +321,12 @@ function copyWithMemo(a: Abs, memo: WeakMap<object, Abs>): Abs {
     return next;
   }
   if (s.k === "arr") {
-    const next = abs({ k: "arr", element: unknown }, a.term, a.pred, a.conf);
+    const next = abs(
+      { k: "arr", element: unknown, ...(s.readonly === true ? { readonly: true as const } : {}) },
+      a.term,
+      a.pred,
+      a.conf,
+    );
     memo.set(a, next);
     (next.shape as Extract<Shape, { k: "arr" }>).element = copyWithMemo(s.element, memo);
     if (a.facets !== undefined) next.facets = a.facets;

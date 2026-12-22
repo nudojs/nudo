@@ -14,6 +14,9 @@ import {
   constraintToEntryAbs,
   fn,
   klass,
+  klassEffectiveInstanceFields,
+  klassEffectiveStatics,
+  klassMemberConstraintOf,
   litC,
   number,
   ref,
@@ -23,6 +26,7 @@ import {
   when,
 } from "../constraint.ts";
 import { abs, obj } from "../abs.ts";
+import { formatConstraint } from "../contract/contract.ts";
 import { absToConstraint } from "../contract/projection.ts";
 import { checkSource, pTrue } from "../index.ts";
 import { resetEngineCaches } from "./eval-helpers.ts";
@@ -308,5 +312,110 @@ describe("generic conditional decision remains fail-closed", () => {
     expect(() =>
       when(union(number(), string()), string(), litC("y"), litC("n")),
     ).not.toThrow();
+  });
+});
+
+describe("klass single inheritance (P2.14)", () => {
+  const makeBase = () =>
+    klass(
+      "Base",
+      shape({ id: number(), describe: fn({}, string()) }),
+      fn({ id: number() }),
+      { kind: string() },
+    );
+
+  it("merges base instance/static members and inherits the constructor when omitted", () => {
+    const Base = makeBase();
+    const Derived = klass(
+      "Derived",
+      shape({ tag: string() }),
+      undefined,
+      { extra: number() },
+      { extends: Base },
+    );
+    expect(Object.keys(klassEffectiveInstanceFields(Derived.klass!)).sort()).toEqual([
+      "describe",
+      "id",
+      "tag",
+    ]);
+    expect(Object.keys(klassEffectiveStatics(Derived.klass!)).sort()).toEqual(["extra", "kind"]);
+    expect(Object.keys(Derived.klass!.ctor.params)).toEqual(["id"]);
+    expect(Derived.klass!.ctorInherited).toBe(true);
+    expect(Derived.klass!.extends?.name).toBe("Base");
+    expect(klassMemberConstraintOf(Derived.klass!, "describe")?.owner).toBe("instance");
+    expect(klassMemberConstraintOf(Derived.klass!, "kind", { static: true })?.owner).toBe("static");
+
+    const value = constraintToEntryAbs(Derived, "Derived");
+    if (value.shape.k !== "brand") throw new Error("expected brand");
+    expect(value.shape.name).toBe("Derived");
+    const staticsShape = value.shape.shape;
+    if (staticsShape.shape.k !== "obj") throw new Error("expected statics obj");
+    expect(Object.keys(staticsShape.shape.slots).sort()).toEqual(["extra", "kind"]);
+    const ctorSig = value.facets?.ctorSig;
+    if (ctorSig?.shape.k !== "fn") throw new Error("expected ctorSig fn");
+    expect(ctorSig.shape.paramTypes?.[0]?.shape).toMatchObject({ k: "prim", type: "number" });
+    const ret = ctorSig.shape.returnType;
+    if (ret?.shape.k !== "brand") throw new Error("expected brand return");
+    expect(ret.shape.name).toBe("Derived");
+    const instShape = ret.shape.shape;
+    if (instShape.shape.k !== "obj") throw new Error("expected instance obj");
+    expect(Object.keys(instShape.shape.slots).sort()).toEqual(["describe", "id", "tag"]);
+
+    const display = formatConstraint(Derived as never);
+    expect(display).toContain("{ extends: klass(\"Base\"");
+  });
+
+  it("rejects malformed extends and incompatible overrides", () => {
+    const Base = makeBase();
+    expect(() =>
+      klass("D", shape({}), undefined, undefined, { extends: number() }),
+    ).toThrow(/extends must be another klass/);
+    expect(() =>
+      klass("D", shape({}), undefined, undefined, { extends: { x: 1 } }),
+    ).toThrow(/extends must be another klass/);
+    expect(() =>
+      klass("Base", shape({}), undefined, undefined, { extends: Base }),
+    ).toThrow(/cannot extend/);
+    expect(() =>
+      klass("D", shape({}), undefined, undefined, { unknownKey: true }),
+    ).toThrow(/unsupported option/);
+    expect(() =>
+      klass("D", shape({}), undefined, undefined, { extends: Base, extra: 1 }),
+    ).toThrow(/unsupported option/);
+    expect(() =>
+      klass("D", shape({ describe: fn({}, number()) }), fn({}), undefined, { extends: Base }),
+    ).toThrow(/not compatible with base class 'Base'/);
+    expect(() =>
+      klass("D", shape({ describe: number() }), fn({}), undefined, { extends: Base }),
+    ).toThrow(/cannot override a base method with a field/);
+    expect(() =>
+      klass("D", shape({ id: number().optional() }), fn({}), undefined, { extends: Base }),
+    ).toThrow(/must keep the base optional modifier/);
+    expect(() =>
+      klass("D", shape({}), fn({}), { kind: number() }, { extends: Base }),
+    ).toThrow(/static member 'kind'.*not compatible/);
+
+    const compatible = klass(
+      "D",
+      shape({ describe: fn({}, litC("x")) }),
+      fn({}),
+      undefined,
+      { extends: Base },
+    );
+    expect(compatible.klass?.instance.fields?.describe).toBeDefined();
+    expect(compatible.klass?.ctorInherited).toBeUndefined();
+  });
+
+  it("check resolves inherited instance members through the base klass contract", () => {
+    const report = runCheck(
+      `export class Base { constructor(id) { this.id = id; } describe() { return "base"; } }
+export class Derived extends Base { constructor() { super(1); } }
+new Derived().describe();
+`,
+      `export const Base = klass("Base", shape({ id: number(), describe: fn({}, string()) }), fn({ id: number() }));
+export const Derived = klass("Derived", shape({}), fn({}), undefined, { extends: Base });
+`,
+    );
+    expect(report.issues.filter((i) => i.severity === "error")).toEqual([]);
   });
 });

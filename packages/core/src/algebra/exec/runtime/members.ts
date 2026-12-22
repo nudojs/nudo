@@ -28,7 +28,8 @@ import { protoBrandForSpec, protoBrandSpecOf } from "../../builtins/ctor.ts";
 import { errorTypeAbs, recordMayThrow } from "../may-throw.ts";
 import { evalSumMembers, evalSumMembersInPlace } from "./sum-parts.ts";
 import { TYPED_ARRAY_ELEMENT } from "../../builtins/shared.ts";
-import { OBJECT_PROTO_NAMES, arrayProtoMemberForKey } from "../member-diag.ts";
+import { OBJECT_PROTO_NAMES, arrayProtoMemberForKey, recordMemberDiag } from "../member-diag.ts";
+import { DIAG } from "../../diagnostics/diag-codes.ts";
 import { $call } from "../call.ts";
 import { proxyPartsOf, proxyTrapOf } from "../../state/match-iter.ts";
 // 族 57 · 第 6 条 ②：符号键的**槽寻址键**（well-known → "@@X"；用户符号 →
@@ -1848,6 +1849,17 @@ function delInner(o: Abs, key: Abs): Abs {
   // ——此前 propertyKeyOf(symbol) 恒 undefined ⇒ obj 臂整段跳过 ⇒ 符号槽
   // **删不掉**（原生 `delete o[Symbol.iterator]` 把槽删掉）。
   const keyStr = propertyKeyOf(key) ?? symbolSlotKeyOf(key);
+  if (
+    ((o.shape.k === "arr" || o.shape.k === "tuple") && o.shape.readonly === true) ||
+    (o.shape.k === "obj" && keyStr !== undefined && getSlot(o.shape.slots, keyStr)?.readonly === true)
+  ) {
+    recordMemberDiag({
+      kind: "property",
+      name: keyStr ?? "key",
+      receiver: "readonly",
+      code: DIAG.readonlyWrite,
+    });
+  }
   // Bug 124：deleteProperty 陷阱优先于一切靶判定——陷阱在场时删除责任
   // 在陷阱（引擎不动靶）；falsy 字面量结果 strict 定抛（与 $delRes 同口径）；
   // absent → 靶语义（下方 brand 递归删靶槽）
@@ -1937,6 +1949,7 @@ function delInner(o: Abs, key: Abs): Abs {
     o.shape = {
       k: "arr",
       element: joinAbs(o.shape.element, $lit(undefined)),
+      ...(o.shape.readonly === true ? { readonly: true as const } : {}),
     };
     o.conf = "partial";
     // 删除留下 hole（读回 undefined）且 length 面证据可能失配 ⇒ 旧长度项

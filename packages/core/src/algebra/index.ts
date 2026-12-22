@@ -9,10 +9,10 @@ export {
 
 export {
   type ImplicationOracle, type Phi, type Pred, type PrimName, TYPEOF_NAMES,
-  type TypeofName, and, assumeFinite, emptyPhi, eq, ge, geNum,
+  type TypeofName, and, assumeFinite, conjAtoms, emptyPhi, endsWith, eq, ge, geNum,
   getImplicationOracle, gt, gtNum, implies, le, leNum, lt, ltNum, ne,
   negatePred, not, or, pFalse, pTrue, phiAnd, predEquals, predToString,
-  predVars, primToTypeof, ptypeof, setImplicationOracle, substPred
+  predVars, primToTypeof, ptypeof, setImplicationOracle, startsWith, substPred
 } from "./pred.ts";
 
 export {
@@ -165,7 +165,8 @@ export {
   collectBinders, collectUnboundRefs, constraintAdmitsNullish,
   constraintToEntryAbs, derefConstraint, eff, fn,
   fnConstraintToEntryReqs, getTerm, indexed, instantiateConstraint, isIntFlag,
-  isNudoConstraint, keySet, klass, klassInstanceBrandConstraint,
+  isNudoConstraint, keySet, klass, klassEffectiveInstanceConstraint,
+  klassEffectiveInstanceFields, klassEffectiveStatics, klassInstanceBrandConstraint,
   klassMemberConstraintOf, klassThisBinders, lazy, lenTerm, litC, mapped,
   nullable, number, omit, overloads, partial, pick, record, ref, rel, resolveRefChain, shape,
   string, template, throwConstraintToKinds, tuple,

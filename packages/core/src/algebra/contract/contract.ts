@@ -3311,6 +3311,13 @@ function fmtConstraint(c: NudoConstraint, depth: number = LAZY_DISPLAY_DEPTH): s
           .join(", ")} }`,
       );
     }
+    if (k.extends !== undefined) {
+      while (parts.length < 3) parts.push("undefined");
+      if (parts.length < 4) parts.push("undefined");
+      parts.push(
+        `{ extends: ${fmtConstraint({ __nudoConstraint: true, preds: [], klass: k.extends }, depth)} }`,
+      );
+    }
     return withChain(`klass(${parts.join(", ")})`);
   }
   // eff("promise"|"generator", inner)

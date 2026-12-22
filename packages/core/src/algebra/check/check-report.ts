@@ -70,6 +70,8 @@ function stablePred(p: Pred): Pred {
     case "not":
       return { ...p, arg: stablePred(p.arg) };
     case "typeof":
+    case "startsWith":
+    case "endsWith":
       return { ...p, t: stableTerm(p.t) };
     case "assumeFinite":
       return { ...p, t: stableTerm(p.t) };

@@ -107,6 +107,49 @@ async function expectAlignedForUnsupported(sem: EntrySemantics): Promise<void> {
 }
 
 describe("standard unsupported shapes fail closed with guard/schema-aligned diagnostics", () => {
+  it("check-only relational obligations fail closed and align with guard diagnostics", async () => {
+    const sem: EntrySemantics = {
+      ...entry(num(), num()),
+      relational: ['return: rel(">", "lo")'],
+    };
+    const projection = projectStandard([sem]);
+    expect(projection.entries[0]?.ok).toBe(false);
+    expect(projection.diagnostics.map((d) => [d.code, d.entry, d.path])).toEqual([
+      ["standard-unsupported", "f", "entry"],
+    ]);
+    await expectAlignedForUnsupported(sem);
+    await expectFailClosed(projection);
+  });
+
+  it("custom brands resolve by name when brandRegistry is configured and stay aligned with guard", async () => {
+    const brand = abs(
+      { k: "brand", name: "UserId", shape: obj({}) },
+      undefined,
+      undefined,
+      "exact",
+    );
+    const sem = entry(brand, num(), "branded");
+    await expectAlignedForUnsupported(sem);
+
+    const projection = projectStandard([sem], { brandRegistry: "./brands.js" });
+    expect(projection.entries[0]?.ok).toBe(true);
+    expect(projection.diagnostics).toEqual([]);
+    expect(projection.code).toContain('import * as __nudoBrands from "./brands.js";');
+    expect(projection.code).toContain('__isRegistryBrand(v, "UserId")');
+    expect(projection.code).not.toContain('__isBrand(v, "UserId")');
+
+    const registryUrl = `data:text/javascript;base64,${Buffer.from(
+      "export function UserId(v) { return typeof v === 'number' && Number.isInteger(v); }\n",
+      "utf8",
+    ).toString("base64")}`;
+    const mod = await loadStandard(
+      projection.code.replace('"./brands.js"', JSON.stringify(registryUrl)),
+    );
+    const schema = mod.BrandedArgs!;
+    expect("issues" in schema["~standard"].validate([3])).toBe(false);
+    expect("issues" in schema["~standard"].validate([1.5])).toBe(true);
+  });
+
   it("unconstrained unknown params/returns produce diagnostics and always-issue validators", async () => {
     const sem = semanticsOf(`export function f(x) { return x; }`);
     const projection = projectStandard([sem]);

@@ -6,6 +6,7 @@
  * 环与超深结构发合法的截断标记；不存在旧渲染器回落。
  */
 import {
+  conjAtoms,
   extStateOf,
   isMapAbs,
   isSetAbs,
@@ -337,6 +338,13 @@ function dtsTypeOfAbsInner(a: Abs, opts: DtsTypeOpts): DtsType {
     }
     return { kind: "template", parts };
   }
+  // P1.2.8：契约 `string().startsWith("on")` / `.endsWith(".md")` → 模板字面量
+  // 类型（`` `on${string}` `` / `` `${string}.md` ``）；两者并存取交集（不合并为
+  // 单个模板——前缀与后缀可重叠，合并会排除合法短串）。
+  if (a.shape.k === "prim" && a.shape.type === "string" && a.pred !== undefined) {
+    const patternType = stringPatternDtsType(a);
+    if (patternType !== undefined) return patternType;
+  }
   if (a.term?.op === "lit") {
     const v = a.term.value;
     if (v === null) return { kind: "literal", text: "null" };
@@ -370,7 +378,9 @@ function dtsTypeOfAbsInner(a: Abs, opts: DtsTypeOpts): DtsType {
       return {
         kind: "array",
         element,
-        ...(opts.readonlyValues || isFrozen(a) ? { readonly: true } : {}),
+        ...(opts.readonlyValues || isFrozen(a) || a.shape.readonly === true
+          ? { readonly: true }
+          : {}),
       };
     }
     case "tuple": {
@@ -385,7 +395,9 @@ function dtsTypeOfAbsInner(a: Abs, opts: DtsTypeOpts): DtsType {
         kind: "tuple",
         elements,
         ...(rest ? { rest } : {}),
-        ...(opts.readonlyValues || isFrozen(a) ? { readonly: true } : {}),
+        ...(opts.readonlyValues || isFrozen(a) || a.shape.readonly === true
+          ? { readonly: true }
+          : {}),
       };
     }
     case "eff": {
@@ -686,6 +698,49 @@ function objectSlotOf(
     t = { kind: "union", members: [t, { kind: "named", text: "Function" }] };
   }
   return { key: formatObjectKey(k), type: t, ...flags };
+}
+
+/** P1.2.8：契约字符串前缀/后缀谓词 → 模板字面量类型（不合并前缀+后缀）。 */
+function stringPatternDtsType(a: Abs): DtsType | undefined {
+  const self = a.term;
+  const pred = a.pred;
+  if (self === undefined || pred === undefined) return undefined;
+  const prefixes: string[] = [];
+  const suffixes: string[] = [];
+  for (const p of conjAtoms(pred)) {
+    if (p.op === "startsWith" && termEquals(p.t, self) && p.prefix.length > 0) {
+      prefixes.push(p.prefix);
+    } else if (p.op === "endsWith" && termEquals(p.t, self) && p.suffix.length > 0) {
+      suffixes.push(p.suffix);
+    }
+  }
+  if (prefixes.length === 0 && suffixes.length === 0) return undefined;
+  const stringPrim: DtsType = { kind: "prim", name: "string" };
+  const members: DtsType[] = [];
+  for (const prefix of prunePatterns(prefixes, true)) {
+    members.push({
+      kind: "template",
+      parts: [{ fixed: escapeTemplateTypeFixed(prefix) }, { type: stringPrim }],
+    });
+  }
+  for (const suffix of prunePatterns(suffixes, false)) {
+    members.push({
+      kind: "template",
+      parts: [{ type: stringPrim }, { fixed: escapeTemplateTypeFixed(suffix) }],
+    });
+  }
+  return members.length === 1 ? members[0]! : { kind: "intersection", members };
+}
+
+/** 去重并按紧度剪枝：前缀组保留互不为前缀的值（更长即更紧），后缀组镜像。 */
+function prunePatterns(values: readonly string[], prefix: boolean): string[] {
+  const uniq = [...new Set(values)].sort((x, y) => y.length - x.length);
+  const kept: string[] = [];
+  for (const v of uniq) {
+    const subsumed = kept.some((k) => (prefix ? k.startsWith(v) : k.endsWith(v)));
+    if (!subsumed) kept.push(v);
+  }
+  return kept;
 }
 
 /** 契约字面量槽（`eq(self, lit(v))` / and / or）→ 字面量类型。 */

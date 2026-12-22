@@ -245,7 +245,16 @@ export function stripSyntheticOobArms(a: Abs): Abs {
   }
   if (a.shape.k === "arr") {
     const element = stripSyntheticOobArms(a.shape.element);
-    return element === a.shape.element ? a : { ...a, shape: { k: "arr", element } };
+    return element === a.shape.element
+      ? a
+      : {
+          ...a,
+          shape: {
+            k: "arr",
+            element,
+            ...(a.shape.readonly === true ? { readonly: true as const } : {}),
+          },
+        };
   }
   if (a.shape.k === "tuple") {
     let changed = false;

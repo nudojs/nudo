@@ -189,7 +189,7 @@ nudo contract --emit src/lib.js --all --dry-run --exit-on-diff  # CI drift gate
 Project Abs into TypeScript declaration files (`.d.ts`) or runtime validator modules (`guard` / `schema` / `standard`). This is the **only** CLI path for publishing projection artifacts; `dts` is the default format.
 
 ```bash
-nudo export <path> [--format dts|guard|schema|standard] [--out dir] [--include-return on|off] [--dialect zod] [--json]
+nudo export <path> [--format dts|guard|schema|standard] [--out dir] [--include-return on|off] [--dialect zod] [--brand-registry specifier] [--json]
 ```
 
 ```bash
@@ -215,7 +215,7 @@ Package governance lives on `nudo contract`: `--api-hash <files...>` computes de
 
 Trusted packages may additionally pin Ed25519 publisher keys via `nudo.packageContractTrust: { allow: [...], keys: { "<keyId>": "<public key PEM>" } }`; when `keys` is present, every trusted package-contract load requires a matching `nudo.contractSignatures[subpath]` over the deterministic payload (package/version/subpath/apiHash + SHA-256 of the static relative `.nudo.js` closure). Missing, unknown-key, or tampered signatures fail closed as `nudo:contract-signature` before any execution; invalid keys config fails closed to an empty trust policy. Sign a manifest-declared file with `nudo contract --sign <file> --key-id <id> --key <private.pem>` — it prints the manifest declaration without modifying `package.json`. Set/update `nudo.contractApiHashes[subpath]` before signing because the current declared hash is part of the signed payload. Generate a keypair with `openssl genpkey -algorithm ED25519 -out release.pem` and `openssl pkey -in release.pem -pubout`; keep private keys outside the repository. Trusted JS fallback (package trust and local `--trusted` flows) runs in a dedicated worker thread with bounded wait/memory, sanitized env/stdio, and the Node permission model (`--permission`: read-only runtime packages + contract root, no fs write/child-process/network on supporting Node) before being terminated after the result; this is **not a full OS sandbox** (no seccomp/namespace/container; source-mode dev TS loading still permits broader workspace reads).
 
-`guard`, `schema`, and `standard` consume the same semantic entry layer as `dts`; unsupported entries are diagnosed and fail closed (no artifact, exit `1`). `--out` writes each validator format as a pair — `<stem>.nudo.guard.js` + sibling `<stem>.nudo.guard.d.ts`, and likewise for `schema` and `standard` — with the marker + generated banner on both; stdout prints only the runtime module. `schema` imports `zod`, while `guard` and `standard` are zero-import ESM. `--include-return off` omits return validators/schemas; `--dialect zod` is accepted only for `schema`.
+`guard`, `schema`, and `standard` consume the same semantic entry layer as `dts`; unsupported entries are diagnosed and fail closed (no artifact, exit `1`). `--out` writes each validator format as a pair — `<stem>.nudo.guard.js` + sibling `<stem>.nudo.guard.d.ts`, and likewise for `schema` and `standard` — with the marker + generated banner on both; stdout prints only the runtime module. `schema` imports `zod`, while `guard` and `standard` are zero-import ESM unless `--brand-registry <specifier>` resolves custom brands (then they import that consumer module and reference brand names only). `--include-return off` omits return validators/schemas; `--dialect zod` is accepted only for `schema`.
 
 Full semantics and exit codes: [CLI Reference](../api/cli-reference.md#nudo-export).
 

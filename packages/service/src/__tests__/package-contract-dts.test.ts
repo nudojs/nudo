@@ -173,6 +173,41 @@ export default klass("DefaultThing", shape({ n: number() }), fn({}));
     expect(text).toContain("constructor();");
   });
 
+  it("projects klass single inheritance to extends and omits an inherited constructor", () => {
+    const { result } = projectContract({
+      "index.nudo.js": `
+import { klass, shape, fn, number, string } from "@nudojs/core";
+export const Base = klass("Base", shape({ id: number(), describe: fn({}, string()) }), fn({ id: number() }));
+export const Derived = klass("Derived", shape({ tag: string() }), undefined, { kind: string() }, { extends: Base });
+export const Own = klass("Own", shape({ extra: number() }), fn({ name: string() }), undefined, { extends: Base });
+`,
+    });
+    expect(result.diagnostics).toEqual([]);
+    const text = result.code;
+    expect(text).toContain("export declare class Base {");
+    expect(text).toContain("export declare class Derived extends Base {");
+    expect(text).toContain("static kind: string;");
+    expect(text).toContain("tag: string;");
+    const derivedBlock = text.slice(text.indexOf("class Derived"), text.indexOf("class Own"));
+    expect(derivedBlock).not.toContain("describe(");
+    expect(derivedBlock).not.toContain("constructor(");
+    const ownBlock = text.slice(text.indexOf("class Own"));
+    expect(ownBlock).toContain("constructor(name: string);");
+  });
+
+  it("rejects klass extends whose base is not an exported klass contract", () => {
+    const { result } = projectContract({
+      "index.nudo.js": `
+import { klass, shape, fn, number } from "@nudojs/core";
+const Base = klass("Base", shape({ n: number() }), fn({}));
+export const Derived = klass("Derived", shape({}), fn({}), undefined, { extends: Base });
+`,
+    });
+    expect(
+      result.diagnostics.some((d) => d.message.includes("must be another exported klass")),
+    ).toBe(true);
+  });
+
   it("projects deprecated klass declarations and rejects malformed/duplicate class contracts", () => {
     const ok = projectContract({
       "index.nudo.js": `

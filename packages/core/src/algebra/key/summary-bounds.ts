@@ -34,6 +34,8 @@ function predTerms(p: Pred): Term[] {
       return predTerms(p.arg);
     case "assumeFinite":
     case "typeof":
+    case "startsWith":
+    case "endsWith":
       return [p.t];
     default:
       return [p.a, p.b];

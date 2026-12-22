@@ -58,13 +58,14 @@ export type Shape =
        */
       view?: "array";
     }
-  | { k: "arr"; element: Abs }
+  | { k: "arr"; element: Abs; readonly?: true }
   | {
       k: "tuple";
       elements: Abs[];
       rest?: Abs;
       /** 已删除下标（delete a[i] / 字面量空洞）：读值为 undefined，`in` 判定 false */
       holes?: number[];
+      readonly?: true;
     }
   | {
       k: "fn";

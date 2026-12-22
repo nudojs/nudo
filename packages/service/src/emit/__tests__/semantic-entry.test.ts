@@ -192,6 +192,28 @@ describe("semantic entry semantics", () => {
     expect(sem.returnDisplay).toBeDefined();
   });
 
+  it("resolveEntrySemanticsForContract records check-only relational obligations on the contract face", () => {
+    const source = `export function f(x, lo) { return x > lo ? x : lo; }\nf(1, 0);\n`;
+    const filePath = "/test/semantic-entry-relational.js";
+    const { fn, surface } = analyzed(source);
+    const loadRel = (spec: string): string | undefined =>
+      spec.endsWith(".nudo.js")
+        ? `import { fn, number, rel } from "@nudojs/core";\nexport const f = fn({ x: number(), lo: number() }, rel(">", "lo"));\n`
+        : undefined;
+    const withRel = effectiveContract(source, "f", { loadModule: loadRel, fromFile: filePath });
+    expect(withRel).toBeDefined();
+    const sem = resolveEntrySemanticsForContract(fn, withRel, { source, filePath }, surface);
+    expect(sem.relational).toEqual(['return: rel(">", "lo")']);
+
+    const loadPlain = (spec: string): string | undefined =>
+      spec.endsWith(".nudo.js")
+        ? `import { fn, number } from "@nudojs/core";\nexport const f = fn({ x: number(), lo: number() }, number());\n`
+        : undefined;
+    const plain = effectiveContract(source, "f", { loadModule: loadPlain, fromFile: filePath });
+    const noRel = resolveEntrySemanticsForContract(fn, plain, { source, filePath }, surface);
+    expect(noRel.relational).toBeUndefined();
+  });
+
   it("normalizeProjectionAbs normalizes index-bearing object slots and index key/value while leaving views untouched", () => {
     const rawAny = abs({ k: "any" }, undefined, undefined, "exact");
     const indexed = abs(

@@ -736,6 +736,17 @@ Field 'name' is missing on the evaluated object shape
 
 Context: [非目标](../concepts/limits.md#非目标)
 
+### `nudo:readonly-write` {#nudo-readonly-write}
+
+```text
+Cannot call mutating method 'push' on a readonly array or tuple
+Cannot write or delete readonly 'id'
+```
+
+**Error。** 写、`delete` 或数组 mutator（`push`/`pop`/`shift`/`unshift`/`splice`/`sort`/`reverse`/`fill`/`copyWithin`）落在契约声明为 `readonly` 的目标上：`shape({ id: number().readonly() })` 字段，或 `array(...).readonly()` / `tuple(...).readonly()` 容器。`readonly` 是静态契约元数据（运行时语义与 TypeScript `readonly` 相同——写仍会执行）；dts 发射 `readonly` 字段 / `readonly T[]` / `readonly [...]`，校验器投影忽略该修饰位。修复：去掉这次写，或若确实要改就移除该槽的 `.readonly()`。
+
+Context: [契约优先](../guides/contract.md#契约优先契约层风格)
+
 ## 测试断言（`nudo test`）
 
 ### `nudo:case-expected` {#nudo-case-expected}

@@ -100,6 +100,8 @@ function rewritePred(p: Pred | undefined, oldT: Term, nt: Term): Pred | undefine
       case "ge":
         return { ...q, a: rt(q.a), b: rt(q.b) };
       case "typeof":
+      case "startsWith":
+      case "endsWith":
       case "assumeFinite":
         return { ...q, t: rt(q.t) };
       case "and":

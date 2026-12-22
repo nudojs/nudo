@@ -2,7 +2,7 @@
  * 模块套件：dts 投影面（声明形态 × 可编译性 × 负控制）。
  */
 import { describe, it, expect } from "vitest";
-import { andC, abs, constraintToEntryAbs, num, number, objOf, record, shape, string, type Abs, localNamedExports, str, v, formatAbs } from "@nudojs/core";
+import { andC, abs, array, constraintToEntryAbs, num, number, objOf, record, shape, string, tuple, type Abs, localNamedExports, str, v, formatAbs } from "@nudojs/core";
 import { dtsModuleSurface, projectFunctionDts, projectModuleDts, generateDts, type DtsContractFace } from "../dts-generator.ts";
 import { absToDtsTypeText as absToTSType, WELL_KNOWN_SYMBOLS } from "../dts-type.ts";
 import { WELL_KNOWN_SYMBOLS as CORE_WELL_KNOWN_SYMBOLS } from "@nudojs/core/internal";
@@ -2301,6 +2301,47 @@ describe("导出的函数值带自有成员（expando）", () => {
     const check = tscNoEmit({
       "lib.d.ts": lines.join("\n"),
       "use.ts": `import { f } from "./lib.js";\nconst x = f({ n: 1 });\nexport { x };\n`,
+    });
+    expect(check.ok, check.stderr).toBe(true);
+  });
+
+  it("契约 readonly array()/tuple() 投影为 readonly T[] / readonly [...]", () => {
+    const source = `export function f(xs) { return xs; }\n`;
+    const result = analyzeFile("/test/readonly-arr.js", source);
+    const fn = result.functions.find((f) => f.name === "f");
+    expect(fn).toBeDefined();
+    const arg = constraintToEntryAbs(array(number()).readonly(), "xs");
+    const ret = constraintToEntryAbs(tuple([string(), number()]).readonly(), "return");
+    const surface = dtsModuleSurface(source);
+    const lines = projectFunctionDts(fn!, { params: [{ name: "xs", abs: arg }], return: ret }, surface).lines;
+    const dts = lines.join("\n");
+    expect(dts).toContain("xs: readonly number[]");
+    expect(dts).toContain(": readonly [string, number]");
+    const check = tscNoEmit({
+      "lib.d.ts": lines.join("\n"),
+      "use.ts": `import { f } from "./lib.js";\nconst x = f([1]);\nexport { x };\n`,
+    });
+    expect(check.ok, check.stderr).toBe(true);
+  });
+
+  it("契约 string().startsWith/endsWith 投影为模板字面量类型", () => {
+    const source = `export function h(name) { return name; }\n`;
+    const result = analyzeFile("/test/pattern-str.js", source);
+    const fn = result.functions.find((f) => f.name === "h");
+    expect(fn).toBeDefined();
+    const surface = dtsModuleSurface(source);
+    const arg = constraintToEntryAbs(string().startsWith("on"), "name");
+    const ret = constraintToEntryAbs(
+      andC(string().startsWith("on"), string().endsWith(".md")),
+      "return",
+    );
+    const lines = projectFunctionDts(fn!, { params: [{ name: "name", abs: arg }], return: ret }, surface).lines;
+    const dts = lines.join("\n");
+    expect(dts).toContain("name: `on${string}`");
+    expect(dts).toContain(": `on${string}` & `${string}.md`");
+    const check = tscNoEmit({
+      "lib.d.ts": lines.join("\n"),
+      "use.ts": `import { h } from "./lib.js";\nconst ok = h("on.md");\nexport { ok };\n`,
     });
     expect(check.ok, check.stderr).toBe(true);
   });

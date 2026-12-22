@@ -376,7 +376,7 @@ export const read = fn({ c: R }, ref("R").at("value"));
     const cacheFiles = allFiles(join(root, ".nudo", "cache"));
     expect(cacheFiles.length).toBeGreaterThan(0);
     const raw = cacheFiles.map((p) => readFileSync(p, "utf8")).join("\n");
-    expect(raw).toContain('"v":12');
+    expect(raw).toContain('"v":15');
     expect(raw).toContain('"binders"');
     expect(raw).toContain('"brand"');
   });
@@ -439,5 +439,30 @@ export const legacy = fn({ x: number() }, number()).deprecated("use modern");
     expect(decoded.klass?.ctor.params.n?.prim).toBe("number");
     expect(decoded.klass?.statics?.version?.prim).toBe("string");
     expect(decoded.klass?.instance.fields?.inc?.constraint.fn?.returns?.prim).toBe("number");
+  });
+
+  it("round-trips klass extends through the contract-surface constraint codec", () => {
+    const codec = { nodes: [], thunkIndex: new Map() };
+    const base = klass(
+      "Base",
+      shape({ id: number() }),
+      fn({ id: number() }),
+      { kind: string() },
+    );
+    const derived = klass(
+      "Derived",
+      shape({ tag: string() }),
+      undefined,
+      undefined,
+      { extends: base },
+    );
+    const encoded = encodeConstraint(derived, codec as never);
+    expect(encoded.klass?.extends?.name).toBe("Base");
+    expect(encoded.klass?.ctorInherited).toBe(true);
+    const decoded = decodeConstraint(encoded, codec.nodes);
+    expect(decoded.klass?.extends?.name).toBe("Base");
+    expect(decoded.klass?.ctorInherited).toBe(true);
+    expect(Object.keys(decoded.klass!.ctor.params)).toEqual(["id"]);
+    expect(decoded.klass?.extends?.statics?.kind?.prim).toBe("string");
   });
 });

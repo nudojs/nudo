@@ -460,6 +460,87 @@ describe("export projection formats — diagnostics and flags", () => {
     expect(existsSync(out)).toBe(false);
   });
 
+  it("check-only rel contracts fail closed on guard/schema/standard while dts stays domain + comment", () => {
+    const dir = tmpProject("nudo-export-proj-rel-", {
+      "package.json": `{"name":"fixture","type":"module"}\n`,
+      "lib.js": `export function clampAbove(x, lo) { return x > lo ? x : lo; }\n`,
+      "lib.nudo.js": `export const clampAbove = fn({ x: number(), lo: number() }, rel(">", "lo"));\n`,
+    });
+    for (const format of FORMATS) {
+      const r = runCli(["export", join(dir, "lib.js"), "--format", format]);
+      expect(r.status, r.stderr).toBe(1);
+      expect(r.stdout).toBe("");
+      expect(r.stderr).toContain(`error: [${format}-unsupported]`);
+      expect(r.stderr).toContain("clampAbove");
+      expect(r.stderr).toContain("check-only");
+    }
+    const dts = runCli(["export", join(dir, "lib.js"), "--format", "dts"]);
+    expect(dts.status, dts.stderr).toBe(0);
+    expect(dts.stdout).toContain("export declare function clampAbove(x: number, lo: number): number;");
+    expect(dts.stdout).toContain('Contract: return: rel(">", "lo")');
+  });
+
+  it("--brand-registry resolves custom brand names by name and surfaces the import in every validator format", () => {
+    const dir = tmpProject("nudo-export-proj-registry-", {
+      "package.json": `{"name":"fixture","type":"module"}\n`,
+      "lib.js": `export function id(x) { return x; }\n`,
+      "lib.nudo.js": `export const id = fn({ x: brand("UserId", number()) }, number());\n`,
+      "brands.js": `export function UserId(v) { return typeof v === "number" && Number.isInteger(v); }\n`,
+    });
+    for (const format of FORMATS) {
+      const without = runCli(["export", join(dir, "lib.js"), "--format", format]);
+      expect(without.status, without.stderr).toBe(1);
+      expect(without.stderr).toContain(`error: [${format}-unsupported]`);
+      expect(without.stderr).toContain("UserId");
+
+      const withRegistry = runCli([
+        "export",
+        join(dir, "lib.js"),
+        "--format",
+        format,
+        "--brand-registry",
+        "./brands.js",
+      ]);
+      expect(withRegistry.status, withRegistry.stderr).toBe(0);
+      expect(withRegistry.stdout).toContain('import * as __nudoBrands from "./brands.js";');
+      expect(withRegistry.stdout).toContain('__isRegistryBrand(v, "UserId")');
+    }
+
+    const json = runCli([
+      "export",
+      join(dir, "lib.js"),
+      "--format",
+      "guard",
+      "--brand-registry",
+      "./brands.js",
+      "--json",
+    ]);
+    expect(json.status, json.stderr).toBe(0);
+    expect(jsonOf(json.stdout).brandRegistry).toBe("./brands.js");
+
+    const dts = runCli([
+      "export",
+      join(dir, "lib.js"),
+      "--format",
+      "dts",
+      "--brand-registry",
+      "./brands.js",
+    ]);
+    expect(dts.status).toBe(1);
+    expect(dts.stderr).toContain("--brand-registry only applies to --format guard | schema | standard");
+
+    const empty = runCli([
+      "export",
+      join(dir, "lib.js"),
+      "--format",
+      "guard",
+      "--brand-registry",
+      "  ",
+    ]);
+    expect(empty.status).toBe(1);
+    expect(empty.stderr).toContain("--brand-registry requires a non-empty module specifier");
+  });
+
   it("schema accepts --dialect zod and rejects unknown dialects / non-schema use", () => {
     const dir = project();
     const ok = runCli([

@@ -352,6 +352,7 @@ calc.js
 | `.gt(n)` `.ge(n)` `.lt(n)` `.le(n)` `.int()` | 数值界（链式） | `number().gt(0).int()` |
 | `.min(n)` `.max(n)` | 长度界——`length(s)` pred（字符串/数组） | `string().min(1)` |
 | `.length(n)` | 长度等值界（`length(s) = n`） | `string().length(3)` |
+| `.startsWith(s)` `.endsWith(s)` | 字符串前缀/后缀谓词（check 对字面量与更紧谓词可判定；dts 发射 `` `on${string}` `` 等模板字面量类型；运行时校验器忽略该谓词、只校验 `string` 域） | `string().startsWith("on")` |
 | `.shift(n)` | 每个常数界整体 `+n` 平移 | `positive.shift(1)` |
 | `and(...cs)` | 标量合取（顶层函数，不是链式方法） | `and(positive, number().lt(10))` |
 | `partial(c)` / `pick(c, keys)` / `omit(c, keys)` | 形状工具 | `partial(user)` |
@@ -393,8 +394,8 @@ export const nested = fn({ "card.grade": string() }, string());
 - **param** — 参数名，或字面量 `return` 表示后置
 - **constraint** — 来自 `*.nudo.js` 的导出名，经 `/// @nudo:import` 引入
 - **`return <rel> <expr>`** — **依赖式返回**义务，比较对象是返回项（`return >= x`、`return > x + 1`）。`x ± c` 上的 `>=` / `<=` 可由 IEEE 舍入单调性证明（`c >= 0` 时 `round(b + c) >= b`）；无界操作数上的严格 `>` / `<` 诚实证不出（`2^53 + 1 = 2^53`），报 `nudo:unproven-return`，绝不判违例。
-- **契约内 binder（侧车）** — `bind("a", constraint)` 在单条约束树里给槽位域命名；`ref("a")` 复用，`ref("a").at("field")` 投影字段。作用域 = 单个侧车导出；找不到 binder 的 `ref` fail-closed（`nudo:contract-load`），绝不退化成 `any()`。跨位形态：`fn({ items: array(bind("a", any())), transform: fn({ x: ref("a") }, bind("b", any())) }, array(ref("b")))` 投影为 `<A, B>(items: A[], transform: (x: A) => B) => B[]`。依赖式返回的侧车形态是 `rel(">", "x")`。
-- **类实例、方法与 `this`（侧车）** — 用 `brand(ClassName, shape({ fields, methods }))` 描述实例；方法是 `fn(...)` 字段，fluent `this` 返回可用 `ref("This")`。实例类方法侧车绑定中未绑定 `ref("This")` 自动绑定到类实例 brand；静态方法与普通函数不自动绑定，仍报 `nudo:contract-load`。`ref(...).at(path)` 可投影 brand 字段与 index 键。类值 / 构造器签名已通过导出根 `klass(name, instance, ctor?, statics?)` 契约支持（获批准的 `ctorSig` Abs facet）：降级为类值 brand + 构造器签名，执法构造器/实例/静态成员契约（含无 `new` 调用失败），并投影为 `declare class`。`klass` 仅导出根可用；构造器返回声明/overloads、静态 `ref("This")`、继承/`extends` 与 guard/schema/standard 面类值投影均 fail-closed。普通对象袋仅投影为对象值，不会被猜测为类；泛型条件类型仍不支持：`when(...)` 对未解析 `ref`、自由 `bind`、`any`/`unknown` 或部分重叠以 `conditional not statically decidable` fail-closed。
+- **契约内 binder（侧车）** — `bind("a", constraint)` 在单条约束树里给槽位域命名；`ref("a")` 复用，`ref("a").at("field")` 投影字段。作用域 = 单个侧车导出；找不到 binder 的 `ref` fail-closed（`nudo:contract-load`），绝不退化成 `any()`。跨位形态：`fn({ items: array(bind("a", any())), transform: fn({ x: ref("a") }, bind("b", any())) }, array(ref("b")))` 投影为 `<A, B>(items: A[], transform: (x: A) => B) => B[]`。依赖式返回的侧车形态是 `rel(">", "x")`。`rel` 是 check 专用义务（在定义处按 `nudo:unproven-return` 执法）；运行时投影 fail-closed：契约带 `rel` 的 entry 在 guard/schema/standard 一律 unsupported，不会只校验 `number` 域；`.d.ts` 发射域类型并保留 `Contract:` 注释。
+- **类实例、方法与 `this`（侧车）** — 用 `brand(ClassName, shape({ fields, methods }))` 描述实例；方法是 `fn(...)` 字段，fluent `this` 返回可用 `ref("This")`。实例类方法侧车绑定中未绑定 `ref("This")` 自动绑定到类实例 brand；静态方法与普通函数不自动绑定，仍报 `nudo:contract-load`。`ref(...).at(path)` 可投影 brand 字段与 index 键。类值 / 构造器签名已通过导出根 `klass(name, instance, ctor?, statics?)` 契约支持（获批准的 `ctorSig` Abs facet）：降级为类值 brand + 构造器签名，执法构造器/实例/静态成员契约（含无 `new` 调用失败），并投影为 `declare class`。`klass` 支持单继承：`klass(name, instance, ctor?, statics?, { extends: Base })` 在加载期合并基类实例/静态成员（override 须保持兼容；optional/readonly 与字段↔方法修饰须一致），省略构造器时继承基类构造器，包 `.d.ts` 投影发射 `class D extends B` 且不重复基类成员（Base 须为同模块另一个导出 `klass`）。`klass` 仅导出根可用（`extends` 是唯一的嵌套 `klass` 槽）；多继承/mixin、构造器返回声明/overloads、静态 `ref("This")` 与 guard/schema/standard 面类值投影均 fail-closed。普通对象袋仅投影为对象值，不会被猜测为类；泛型条件类型仍不支持：`when(...)` 对未解析 `ref`、自由 `bind`、`any`/`unknown` 或部分重叠以 `conditional not statically decidable` fail-closed。
 
 ### 示例
 

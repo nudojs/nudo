@@ -35,6 +35,8 @@ import {
 import { TUPLE_MATERIALIZE_CAP, filterResultElementOf } from "../../../containers.ts";
 import { TYPED_ARRAY_ELEMENT } from "../../../builtins/shared.ts";
 import { proxyPartsOf, proxyTrapOf } from "../../../state/match-iter.ts";
+import { recordMemberDiag } from "../../member-diag.ts";
+import { DIAG } from "../../../diagnostics/diag-codes.ts";
 import {
   extStateOf,
   getPropFlags,
@@ -458,6 +460,14 @@ function $idxSetInner(a: Abs, i: Abs, value: Abs): Abs {
   // 不得只用 propertyKeyOf —— 那会把 1 变成 "1"，tuple 数值门失效（洞写丢失）。
   const pk = propertyKeyOf(i);
   const raw = i.term?.op === "lit" ? i.term.value : undefined;
+  if ((a.shape.k === "arr" || a.shape.k === "tuple") && a.shape.readonly === true) {
+    recordMemberDiag({
+      kind: "property",
+      name: pk ?? "index",
+      receiver: "readonly",
+      code: DIAG.readonlyWrite,
+    });
+  }
   let numIdx: number | undefined;
   if (typeof raw === "number") numIdx = raw;
   else if (typeof raw === "bigint") numIdx = Number(raw);
@@ -521,7 +531,7 @@ function $idxSetInner(a: Abs, i: Abs, value: Abs): Abs {
     // i ≥ 2^32-1：非数组下标，原生是 expando 属性（length 不变、`i in a` 可见）。
     // 数组模型无 expando 槽：就地降 arr（读/keys/in 全保守），不得假精确
     if (numIdx >= 4294967295) {
-      a.shape = widenTupleToArr(a.shape.elements, a.shape.holes, value, rest);
+      a.shape = widenTupleToArr(a.shape.elements, a.shape.holes, value, rest, a.shape.readonly === true);
       a.conf = confJoin(a.conf, "path");
       invalidateLenTerm(a);
       clearStaleTermPred(a);
@@ -530,7 +540,7 @@ function $idxSetInner(a: Abs, i: Abs, value: Abs): Abs {
     // 巨大合法下标：原生 length 增长到 iv+1 的稀疏数组；
     // 分析不物化巨 tuple（OOM/DoS），就地降 arr
     if (numIdx + 1 > TUPLE_MATERIALIZE_CAP) {
-      a.shape = widenTupleToArr(a.shape.elements, a.shape.holes, value, rest);
+      a.shape = widenTupleToArr(a.shape.elements, a.shape.holes, value, rest, a.shape.readonly === true);
       a.conf = confJoin(a.conf, "path");
       invalidateLenTerm(a);
       clearStaleTermPred(a);
@@ -540,7 +550,7 @@ function $idxSetInner(a: Abs, i: Abs, value: Abs): Abs {
       // rest 元组的前缀段之内插不进固定写位：位置 n..i-1 是「尾域或 hole」
       // （长度未知），tuple 形状只有「必在前缀 + 尾随 rest」⇒ 降 arr（元素域
       // = 前缀 ∪ 尾域 ∪ 写入值）
-      a.shape = widenTupleToArr(a.shape.elements, a.shape.holes, value, rest);
+      a.shape = widenTupleToArr(a.shape.elements, a.shape.holes, value, rest, a.shape.readonly === true);
       a.conf = confJoin(a.conf, "path");
       invalidateLenTerm(a);
       clearStaleTermPred(a);
@@ -558,7 +568,13 @@ function $idxSetInner(a: Abs, i: Abs, value: Abs): Abs {
     if (hi >= 0) holes.splice(hi, 1);
     // 就地写回：别名（const b=a）同步（JS 引用语义）。rest 槽随形状迁移
     // （写前缀位 / 恰写前缀末的下一位都不改变尾段语义）
-    a.shape = { k: "tuple", elements: els, holes: holes.length > 0 ? holes : undefined, ...(rest ? { rest } : {}) };
+    a.shape = {
+      k: "tuple",
+      elements: els,
+      holes: holes.length > 0 ? holes : undefined,
+      ...(rest ? { rest } : {}),
+      ...(a.shape.readonly === true ? { readonly: true as const } : {}),
+    };
     if (rest !== undefined) invalidateLenTerm(a);
     clearStaleTermPred(a);
     return a;
@@ -643,7 +659,7 @@ function $idxSetInner(a: Abs, i: Abs, value: Abs): Abs {
     // 非整数/抽象下标（expando 属性）：就地降 arr（长度/元素保持；rest 元组
     // 的尾域并入元素域）
     noteHeapWrite(a);
-    a.shape = widenTupleToArr(a.shape.elements, a.shape.holes, value, a.shape.rest);
+    a.shape = widenTupleToArr(a.shape.elements, a.shape.holes, value, a.shape.rest, a.shape.readonly === true);
     a.conf = confJoin(a.conf, "path");
     invalidateLenTerm(a);
     clearStaleTermPred(a);

@@ -13,10 +13,13 @@ export { projectGuard } from "./generate.ts";
 export {
   GUARD_MAX_DEPTH,
   PROJECTION_BRAND_HELPER,
+  PROJECTION_BRAND_REGISTRY_IMPORT,
+  PROJECTION_REGISTRY_BRAND_HELPER,
   SUPPORTED_PROJECTION_BRANDS,
   allocateProjectionIdent,
   analyzeProjectionEntry,
   isSupportedProjectionBrand,
+  projectionBrandRegistryImport,
   sanitizeProjectionIdent,
   walkProjectionAbs,
 } from "./support.ts";
@@ -27,6 +30,7 @@ export type {
   ProjectionSupportCode,
   ProjectionSupportContext,
   ProjectionSupportIssue,
+  ProjectionSupportOptions,
   ProjectionVisitors,
 } from "./support.ts";
 export type {

@@ -39,4 +39,10 @@ export type SchemaProjection = {
 export type SchemaOptions = {
   /** Emit and validate the return schema; default true. */
   includeReturn?: boolean;
+  /**
+   * Module specifier exporting predicate functions (`(v: unknown) => boolean`)
+   * keyed by contract brand name. When set, non-standard `brand(name, ...)`
+   * names resolve by name at runtime; when absent they stay unsupported.
+   */
+  brandRegistry?: string;
 };

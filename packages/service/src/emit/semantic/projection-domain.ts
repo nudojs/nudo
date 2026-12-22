@@ -53,7 +53,12 @@ function normalizeNode(a: Abs, allowPredLiteral: boolean, seen: Set<Abs>): Abs {
       seen.delete(a);
       return element === shape.element
         ? a
-        : makeAbs({ k: "arr", element }, a.term, a.pred, a.conf);
+        : makeAbs(
+            { k: "arr", element, ...(shape.readonly === true ? { readonly: true as const } : {}) },
+            a.term,
+            a.pred,
+            a.conf,
+          );
     }
     case "tuple": {
       seen.add(a);
@@ -71,6 +76,7 @@ function normalizeNode(a: Abs, allowPredLiteral: boolean, seen: Set<Abs>): Abs {
           elements,
           ...(rest !== undefined ? { rest } : {}),
           ...(shape.holes !== undefined ? { holes: [...shape.holes] } : {}),
+          ...(shape.readonly === true ? { readonly: true as const } : {}),
         },
         a.term,
         a.pred,

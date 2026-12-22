@@ -1,7 +1,7 @@
 # 包级契约协议（`*.nudo.js`）— 规范
 
-> 状态：P0 规范（2026-12-21，依据 [ADR 0002](./adr-0002-contract-first-package-ecosystem.md)）；P2.0 首批实现（manifest 解析优先级/校验 + 受限运行时 + 模块图/check 消费 + 缓存指纹）；P2.1 显式消费者 trust allowlist（`nudo.packageContractTrust` opt-in 可信 JS 路径）已落地；P2.2 包契约→`.d.ts` 单向投影（`nudo export --format dts <file.nudo.js>`）已落地；P2.3 包治理（确定性 API hash、`nudo.contractApiHashes` 版本校验、保守 API diff、包契约健康检查 CLI/API）已落地；P2.4 导出级 `.deprecated(reason?)` 标记、P2.5 `nudo check` 调用点弃用告警、P2.6 Ed25519 包契约签名/消费者 key pin、P2.7 escape marker `deprecated` 字段、P2.8 CommonJS 静态导出/可信具名 re-export 改写、P2.9 可信 JS worker 执行隔离、P2.10 Node 权限模型沙箱（非 OS 级 seccomp/容器沙箱）、P2.11 LSP buffer-aware loader 能力透传（LSP 消费包契约）与 P2.12 Linux bubblewrap OS 沙箱（可用时，自动回退权限模型 worker）及 P2.13 `klass`/`ctorSig` 类值契约 + 对象/类袋 `.d.ts` 投影已落地。
-> 当前仍未实现：非 Linux / 无 bwrap 环境下的原生 OS 级沙箱与自定义 seccomp；继承/`extends` 与类值 validator 面投影未建模。`node_modules` 未声明侧车仍永不 ambient 加载；TS 输入 `export --format dts` 仍走 `tsc` 过渡权威。
+> 状态：P0 规范（2026-12-21，依据 [ADR 0002](./adr-0002-contract-first-package-ecosystem.md)）；P2.0 首批实现（manifest 解析优先级/校验 + 受限运行时 + 模块图/check 消费 + 缓存指纹）；P2.1 显式消费者 trust allowlist（`nudo.packageContractTrust` opt-in 可信 JS 路径）已落地；P2.2 包契约→`.d.ts` 单向投影（`nudo export --format dts <file.nudo.js>`）已落地；P2.3 包治理（确定性 API hash、`nudo.contractApiHashes` 版本校验、保守 API diff、包契约健康检查 CLI/API）已落地；P2.4 导出级 `.deprecated(reason?)` 标记、P2.5 `nudo check` 调用点弃用告警、P2.6 Ed25519 包契约签名/消费者 key pin、P2.7 escape marker `deprecated` 字段、P2.8 CommonJS 静态导出/可信具名 re-export 改写、P2.9 可信 JS worker 执行隔离、P2.10 Node 权限模型沙箱（非 OS 级 seccomp/容器沙箱）、P2.11 LSP buffer-aware loader 能力透传（LSP 消费包契约）与 P2.12 Linux bubblewrap OS 沙箱（可用时，自动回退权限模型 worker）、P2.13 `klass`/`ctorSig` 类值契约 + 对象/类袋 `.d.ts` 投影与 P2.14 `klass` 单继承（`{ extends }` 合并、dts `extends`、API hash、缓存 v15）已落地。
+> 当前仍未实现：非 Linux / 无 bwrap 环境下的原生 OS 级沙箱与自定义 seccomp；类值 validator 面投影未建模（`klass` 单继承 P2.14 已支持）。`node_modules` 未声明侧车仍永不 ambient 加载；TS 输入 `export --format dts` 仍走 `tsc` 过渡权威。
 > 真源：[ADR 0002](./adr-0002-contract-first-package-ecosystem.md)、[cli-semantics.md](./cli-semantics.md)、[refine-derivation.md](./refine-derivation.md)。
 
 ## 1. 目标
@@ -182,7 +182,7 @@ export default fn({ id: string() }, shape({ name: string() }));
   - 投影与 check 共用 `constraintToEntryAbs` → 共享 dts contract face/发射器：支持 `fn()` 形参/返回（可选、rest、`overloads` 逐 arm、`bind`/`ref` 泛型、`readonly` 字段、`record`/index、`tuple`、`brand` 在本地无声明时沿既有 dts 降级台账、`eff`）、非函数值约束（`export declare const`）、escape marker（`{ skip/opaque: true, returns? }` → `...args: unknown[]`）与 `export default`。re-export 在加载期已按公共导出名扁平化；输出不复刻源码 re-export 语句。
   - 类值/构造器契约必须显式使用导出根 `klass(name, instance, ctor?, statics?)`（消除对象袋与类袋歧义）：发射 `declare class`（constructor 参数、实例字段/方法、静态成员、`@deprecated`；实例方法返回 `ref("This")` 解析为类名），类值经 `brand(name, statics, ctor:true)` + `ctorSig` facet 模型；普通对象袋递归投影为对象类型/值约束（不猜测 class 语义，成员非法时 fail-closed）。任意非约束值/非法对象袋/非法类契约形态显式 fail-closed 为 `nudo:contract-not-projectable` 或 `nudo:contract-load`；任一诊断 ⇒ exit 1，stdout 不打印声明，`--out` 不写产物。
   - 显式本地文件路径按本地可信输入处理：加载器先试受限运行时，失败后回退可信 sidecar JS（P2.9/P2.10 在独立 worker + Node 权限模型沙箱中执行，Linux+bwrap 可用时 P2.12 叠加 OS namespace 沙箱，**非全平台/无自定义 seccomp**；`nudo export` 不读取消费者 `nudo.packageContractTrust`）。编程 API `loadPackageContractFileForProjection(path)` 默认仅受限运行时，显式 `{ trusted: true }` 才允许可信 JS 回退。
-  - `klass()`/类值构造器契约已由 P2.13 支持（批准 Option A，additive `Abs.facets.ctorSig`），生成 `declare class`/constructor；类契约仅支持导出根、无继承/`extends`、构造器无返回声明/overloads、静态成员不使用 `ref("This")`。类值在 guard/schema/standard 面仍显式 unsupported；对象袋仅作为对象值投影，不被推断为类。
+  - `klass()`/类值构造器契约已由 P2.13 支持（批准 Option A，additive `Abs.facets.ctorSig`），生成 `declare class`/constructor；类契约仅支持导出根（`extends` 槽为唯一嵌套 `klass`）、单继承经 `{ extends }`（P2.14，多继承/mixin fail-closed）、构造器无返回声明/overloads、静态成员不使用 `ref("This")`。类值在 guard/schema/standard 面仍显式 unsupported；对象袋仅作为对象值投影，不被推断为类。
 - `nudo contract --from-dts` 只作为迁移草稿：生成可审阅草稿，审阅后接受为运行时 `*.nudo.js` / `*.nudo.ts`。
 - 在 P2/P3 完成前，TS 输入的 `export --format dts` 仍保留 `tsc` 过渡权威；不得把该过渡实现写成目标态。
 
@@ -295,8 +295,17 @@ export default fn({ id: string() }, shape({ name: string() }));
 
 - **决策**：owner 批准 Option A — additive Abs facet `ctorSig`（`FACET_SPECS` 注册为 `abs-ref`）+ 导出根契约构建器 `klass(name, instance, ctor?, statics?)`。类值 Abs 为 `brand(name, statics, ctor:true)`、`facets.callable:false`、`facets.ctorSig` 指向构造器 `fn` Abs（`returnType` 为实例 `brand(name, instance)`）；`brand.ctor` 函数不再隐式支持类投影，类值/构造器必须走 `klass`。
 - **检查/执行面**：`$new` 读取 `ctorSig` 返回实例 brand 并标记 fresh 实例；check 将 `klass` 作为构造器契约（无 `new` 调用显式失败、构造参数与实例/静态方法契约分别执法，实例方法 `ref("This")` 绑定到类实例 brand；静态 `ref("This")` 与构造器返回声明 fail-closed）。
-- **投影面**：`nudo export --format dts` / `projectPackageContractDts` 对 `klass` 导出 `declare class`（constructor/实例字段与方法/静态成员/`@deprecated`，实例方法 `This` 解析为类名）；普通对象袋递归发射对象类型；包契约 API model/hash/diff/health 将 `klass` 视为 `class` 导出并纳入类模型；契约缓存升至 v12（缓存 `klass` 字段）。
-- **边界**：`klass` 仅导出根可用，嵌套于字段/参数/返回/union/宏/utility 均 fail-closed；构造器必须为无返回声明、无 overloads 的 `fn(...)`；实例方法不能 optional/readonly；静态成员不能使用 `ref("This")`；继承/`extends` 与类值反向投影仍未支持；guard/schema/standard 对类值显式 unsupported。
+- **投影面**：`nudo export --format dts` / `projectPackageContractDts` 对 `klass` 导出 `declare class`（constructor/实例字段与方法/静态成员/`@deprecated`，实例方法 `This` 解析为类名）；普通对象袋递归发射对象类型；包契约 API model/hash/diff/health 将 `klass` 视为 `class` 导出并纳入类模型；契约缓存升至 v15（缓存 `klass`/`extends`/`ctorInherited` 字段）。
+- **边界**：`klass` 仅导出根可用，嵌套于字段/参数/返回/union/宏/utility 均 fail-closed；构造器必须为无返回声明、无 overloads 的 `fn(...)`；实例方法不能 optional/readonly；静态成员不能使用 `ref("This")`；单继承经 `{ extends: Base }` 支持（P2.14：基类须同模块导出 `klass`，省略构造器时继承基类、dts 发射 `extends` 且不重复基类成员、API hash 纳入 `extends`/`ctorInherited`），多继承/mixin 与类值反向投影仍未支持；guard/schema/standard 对类值显式 unsupported。
+
+## 8.14 当前实现（P2.14，2026-12-22）
+
+- **决策**：owner 批准单继承 — `klass(name, instance, ctor?, statics?, { extends: Base })`；`options` 仅允许 `extends`（值为另一个纯 `klass(...)` 约束构建器/约束），其他键/符号键 fail-closed；类名须为 JS 绑定标识符且与自身/链上重复、链深 > 16 均抛错。
+- **合并与校验**：加载期由 `klassEffectiveInstanceConstraint` / `klassEffectiveStatics` 合并基类实例/静态成员（derived 覆盖在前，基类按链补齐）；对每个覆盖成员用 `leqAbs(derivedAbs, baseAbs, { env: klassChainEnv(...) })` 校验兼容性（fn 返回值协变/参数逆变沿用既有 `leqAbs`；optional/readonly 修饰与字段↔方法不可变必须一致，静态同规则）；省略 `ctor` 时继承基类构造器并标 `ctorInherited: true`。
+- **check**：`klassEffective*` 参与 lower（`instanceBrand` / `ctorSig` / statics），实例/静态成员查询 `klassMemberConstraintOf` 沿 `extends` 链解析；名义类链 `leq` 走既有 `getClassChain` + `env.classes`（源码 `class Derived extends Base` 实例可赋给 `brand("Base", ...)` 契约）。
+- **投影**：`projectPackageContractDts` / `nudo export --format dts` 发射 `export declare class Derived extends Base`（仅 derived 自有成员；继承构造器时不发射 `constructor`；基类名须为同模块导出 `klass`，否则 `nudo:contract-load`）。
+- **治理/缓存**：`package-contract-api.ts` `canonKlass` 将 `extends` 递归纳入 canonical form/hash（`extends`/`ctorInherited` 变化即 `breaking` diff）；契约面编解码新增 `extends`/`ctorInherited`，`IFACE_TABLE_VERSION` 升至 15。
+- **边界**：多继承/mixin、嵌套 `klass`（`extends` 槽除外）、类值 validator 面投影与类值 Abs→契约反向投影仍 fail-closed；受限运行时直接调用真实 `klass` 构建器（对象字面量含构建器值可用），无需新增解释器语法。
 
 ## 9. 示例：消费者视角
 

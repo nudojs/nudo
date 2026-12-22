@@ -67,6 +67,33 @@ export function isSupportedProjectionBrand(name: string): boolean {
   return SUPPORTED_PROJECTION_BRANDS.has(name);
 }
 
+/** Module binding name for the consumer brand-registry namespace import. */
+export const PROJECTION_BRAND_REGISTRY_IMPORT = "__nudoBrands";
+
+/** ESM import line for the consumer brand-registry module. */
+export function projectionBrandRegistryImport(specifier: string): string {
+  return `import * as ${PROJECTION_BRAND_REGISTRY_IMPORT} from ${JSON.stringify(specifier)};`;
+}
+
+/**
+ * Shared consumer-registry brand check emitted by every projection when a
+ * non-standard brand name is rendered with a configured brand registry. The
+ * generated code references the brand name only (never serialized JS); a
+ * missing/non-function registry export, or a predicate that throws, fails
+ * closed (returns false).
+ */
+export const PROJECTION_REGISTRY_BRAND_HELPER = [
+  "function __isRegistryBrand(v, name) {",
+  `  const check = ${PROJECTION_BRAND_REGISTRY_IMPORT}[name];`,
+  '  if (typeof check !== "function") return false;',
+  "  try {",
+  "    return check(v) === true;",
+  "  } catch {",
+  "    return false;",
+  "  }",
+  "}",
+].join("\n");
+
 /**
  * Shared runtime brand / effect check emitted by every projection when a
  * supported brand or effect shape is rendered. Both helpers are safe when the
@@ -110,6 +137,8 @@ export type ProjectionSupportIssue = {
 export type ProjectionSupportContext = {
   entry: string;
   issues: ProjectionSupportIssue[];
+  /** Consumer brand registry configured: non-standard brand names resolve by name. */
+  brandRegistry?: boolean;
 };
 
 export type ProjectionObjSlot<R> = {
@@ -330,7 +359,7 @@ function walkNode<R>(
           push(ctx, "unsupported", path, `branded shape "${shape.name}" (constructor value) is not supported by guard v1`);
           return undefined;
         }
-        if (!isSupportedProjectionBrand(shape.name)) {
+        if (!isSupportedProjectionBrand(shape.name) && ctx.brandRegistry !== true) {
           push(ctx, "unsupported", path, `branded shape "${shape.name}" is not supported by guard v1`);
           return undefined;
         }
@@ -388,15 +417,22 @@ const SUPPORT_VISITORS: ProjectionVisitors<boolean> = {
  * Canonical supported-subset analysis for one EntrySemantics entry. Issues are
  * appended in traversal order; exactly the same checks run for guard and schema.
  */
+export type ProjectionSupportOptions = {
+  /** A consumer brand-registry module is configured (non-standard brands resolve by name). */
+  brandRegistry?: boolean;
+};
+
 export function analyzeProjectionEntry(
   entry: EntrySemantics,
   includeReturn: boolean,
   issues: ProjectionSupportIssue[],
+  options: ProjectionSupportOptions = {},
 ): boolean {
   const before = issues.length;
   const ctx: ProjectionSupportContext = {
     entry: typeof entry.name === "string" ? entry.name : "<unnamed>",
     issues,
+    ...(options.brandRegistry === true ? { brandRegistry: true } : {}),
   };
   if (typeof entry.name !== "string" || entry.name.length === 0) {
     push(ctx, "invalid-entry", "entry", "entry name must be a non-empty string");
@@ -412,6 +448,15 @@ export function analyzeProjectionEntry(
       "unsupported",
       "entry",
       `signature kind "${entry.signatureKind}" (generic/HOF) is not supported by guard v1`,
+    );
+    return false;
+  }
+  if (entry.relational !== undefined && entry.relational.length > 0) {
+    push(
+      ctx,
+      "unsupported",
+      "entry",
+      `relational contract obligation(s) ${entry.relational.join(", ")} are check-only and cannot be validated at runtime`,
     );
     return false;
   }
@@ -471,9 +516,10 @@ export function analyzeGuardEntry(
   entry: EntrySemantics,
   includeReturn: boolean,
   diagnostics: GuardDiagnostic[],
+  options: ProjectionSupportOptions = {},
 ): boolean {
   const issues: ProjectionSupportIssue[] = [];
-  const ok = analyzeProjectionEntry(entry, includeReturn, issues);
+  const ok = analyzeProjectionEntry(entry, includeReturn, issues, options);
   for (const issue of issues) {
     const code: GuardDiagnosticCode =
       issue.code === "invalid-entry" ? "guard-invalid-entry" : "guard-unsupported";

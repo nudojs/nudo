@@ -275,6 +275,8 @@ function predOnVar(p: Pred): boolean {
     case "ne":
       return p.a.op === "var" || p.b.op === "var";
     case "typeof":
+    case "startsWith":
+    case "endsWith":
       return p.t.op === "var";
     case "gt":
     case "ge":
@@ -449,6 +451,9 @@ function memberDomainKind(q: Pred): string | undefined {
     }
     case "typeof":
       return q.t.op === "var" ? q.type : undefined;
+    case "startsWith":
+    case "endsWith":
+      return q.t.op === "var" ? "string" : undefined;
     case "gt":
     case "ge":
     case "lt":
@@ -649,6 +654,25 @@ export function checkReqs(
             formatAbs(arg),
             `typeof ${paramName} = "${expected}"`,
             `use a value of type ${expected}, or relax the refine on ${paramName}`,
+          );
+        }
+        continue;
+      }
+      // P1.2.8：字符串前缀/后缀通道（`string().startsWith(...)` / `.endsWith(...)`）：
+      // 字面量实参直接判定（字符串前缀/后缀；非字符串字面量确定违反），非字面量
+      // 实参判不了（不猜）；typeof 通道已报时让位（同一条违例只报一次）。
+      if (p.op === "startsWith" || p.op === "endsWith") {
+        if (p.t.op !== "var" || typeofReported) continue;
+        const r = judgeLiteralPred(p, arg, argLen);
+        if (r === false) {
+          pushPrecondIssue(
+            out,
+            displayName,
+            paramName,
+            loc,
+            formatAbs(arg),
+            predToString(p),
+            `use a value satisfying ${predToString(p)}, or relax the precondition on ${paramName}`,
           );
         }
         continue;

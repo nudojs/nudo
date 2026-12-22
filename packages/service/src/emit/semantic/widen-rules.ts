@@ -98,6 +98,7 @@ export function widenParamAbsInner(
       // holes 必须透传：洞/显式 undefined 是可观察不同的（`in` / Object.keys），
       // 同构退化成 array 会把稀疏位抹平成稠密元素。
       // rest 参与同构判定：只有 rest 元素与固定位同型时才退化（`[1, ...number]` → number[]）。
+      const ro = s.readonly === true ? ({ readonly: true } as const) : {};
       if (
         isCollapsibleTuple(
           {
@@ -108,7 +109,7 @@ export function widenParamAbsInner(
           (x, y) => absToTSTypeIr(x) === absToTSTypeIr(y),
         )
       ) {
-        return makeAbs({ k: "arr", element: widened[0]! }, undefined, undefined, "exact");
+        return makeAbs({ k: "arr", element: widened[0]!, ...ro }, undefined, undefined, "exact");
       }
       return makeAbs(
         {
@@ -116,6 +117,7 @@ export function widenParamAbsInner(
           elements: widened,
           ...(widenedRest ? { rest: widenedRest } : {}),
           ...(holes?.length ? { holes: [...holes] } : {}),
+          ...ro,
         },
         undefined,
         undefined,
@@ -123,7 +125,16 @@ export function widenParamAbsInner(
       );
     }
     case "arr":
-      return makeAbs({ k: "arr", element: widenParamAbs(s.element, budget, keepDeclared, innerCtx) }, undefined, undefined, "exact");
+      return makeAbs(
+        {
+          k: "arr",
+          element: widenParamAbs(s.element, budget, keepDeclared, innerCtx),
+          ...(s.readonly === true ? { readonly: true } : {}),
+        },
+        undefined,
+        undefined,
+        "exact",
+      );
     case "obj": {
       // 槽表无原型（与 core `contract/projection.ts` 同一族口径）：普通对象上
       // `slots["__proto__"] = …` 命中 `Object.prototype.__proto__` 的原型 setter

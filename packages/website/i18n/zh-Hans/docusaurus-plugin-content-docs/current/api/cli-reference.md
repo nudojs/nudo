@@ -331,7 +331,7 @@ nudo contract --sign dist/index.nudo.js --key-id acme-2026 --key release.pem --j
 把 Abs 投影为 TypeScript 声明文件（`.d.ts`）或运行时校验器模块（`guard` / `schema` / `standard`）。export 是发布投影产物的**唯一** CLI 路径；`dts` 是默认格式。
 
 ```bash
-nudo export <path> [--format dts|guard|schema|standard] [--out dir] [--include-return on|off] [--dialect zod] [--json]
+nudo export <path> [--format dts|guard|schema|standard] [--out dir] [--include-return on|off] [--dialect zod] [--brand-registry specifier] [--json]
 ```
 
 **选项：**
@@ -341,6 +341,7 @@ nudo export <path> [--format dts|guard|schema|standard] [--out dir] [--include-r
 | `--format` | `dts`（默认）、`guard`、`schema` 或 `standard` |
 | `--include-return <on\|off>` | 对 `guard` / `schema` / `standard`：是否包含返回校验器/schema 与返回诊断（默认 `on`，`off` 跳过）；对 `dts` 为用法错误 |
 | `--dialect <zod>` | `--format schema` 的 schema dialect：`zod`（默认且唯一支持）；未知值或非 schema 格式为用法错误 |
+| `--brand-registry <specifier>` | 对 `guard` / `schema` / `standard`：导出谓词函数（`(v) => boolean`，按契约 brand 名索引）的模块 specifier。非标准 `brand(name, ...)` 名字随之在运行时按名解析（生成模块 import 该注册表为 `__nudoBrands`，只含 brand 名字、不含 JS）；未配置注册表、缺导出或谓词抛错都 fail-closed。对 `dts` 或空 specifier 为用法错误 |
 | `--out <dir>` | 把产物写入该目录，而非 stdout：`dts` → `<stem>.d.ts`；校验器格式 → 成对的 `<stem>.nudo.guard.js` + 兄弟 `<stem>.nudo.guard.d.ts`（`schema` / `standard` 同构） |
 | `--dts-authority <auto\|tsc\|nudo>` | `dts` 的声明文本来源（默认 `auto`）。`auto`：TS 家族输入（`.ts` / `.mts` / `.cts`）⇒ TypeScript 编译器的声明发射（沿用最近的 `tsconfig.json`：编译选项与它包含的声明文件），按导出面裁剪（没有任何导出声明引用的声明、以及裁剪后不再被引用的 import 被剔除），nudo 证据（`@throws`）以 JSDoc 叠加；JavaScript 输入 ⇒ nudo 推断，不变。`tsc` / `nudo` 强制走单一通道。对 TS 家族输入，nudo 通道是**回落**：仅当你显式要求（`--dts-authority nudo`）、输入是 CJS 风格的 TypeScript（`module.exports = …` / `exports.name = …`）时启用；它只发布 Abs 观测到的声明（不镜像 `interface` / `type` / `enum` / `namespace` / 重载），并点名它未发布的 TypeScript 专有导出。`auto` / `tsc` 下该通道是 fail-closed：`typescript` 解析不到或声明发射失败时不写任何文件，命令 exit `1` |
 | `--dts-gate <on\|off>` | nudo 通道 `.d.ts` 的有效性闸门（默认 `on`）——包括所有 JavaScript 输入，以及落入 nudo 通道的 TS 家族输入（显式请求 / CJS 风格）：进程内按 TypeScript strict 模式、沿用最近 `tsconfig.json` 的类型口径（`lib` / `types` / `paths` 与它包含的声明文件）自编译；工程配置自身的错误不拦。有 error 时 `--out` 不落这份 `.d.ts`（不写任何产物），每条 error 以 `nudo:dts-invalid <file>(l,c): TSxxxx: …` 上屏，退出码 `1`；stdout 模式照常打印文本。`off` 关闭闸门。源文件本身有类型错误时，tsc 发射的声明文本也过同一道门（编译器会把没解析的名字写进声明），`fix:` 行如实点名它是 tsc 发射的产物而非 nudo 推断的。从输入文件所在目录（或 nudojs 自身安装位置）解析不到 `typescript` 时闸门跳过并给 `note: dts validity gate skipped — typescript not resolvable`，`.d.ts` 照常发布。JavaScript 输入只在这道闸门上加载 `typescript`（闸门开着且有 `.d.ts` 可检时） |
@@ -359,7 +360,7 @@ nudo 通道的 `.d.ts` 是 Abs 的单向有损投影（不会比它替代的注�
 
 包契约输入（`*.nudo.js` / `*.nudo.mjs`）经包契约加载器（先受限 AST 运行时；本地 CLI 显式文件失败后回退可信侧车 JS）并复用同一 dts 契约面/发射器：`fn()` 参数/返回（可选、rest、overload 逐臂、bind/ref、readonly 字段、record/index、tuple、eff、brand 既有降级）、值约束（`export declare const`）、escape marker（`...args: unknown[]`）与 default 导出；re-export 按公共导出名扁平化。`--out` 的 stem 去掉 `.nudo`（`api.nudo.js` → `api.d.ts`）。`klass(...)` 发射 `declare class`；普通对象袋递归投影为对象类型（不猜测类）。非约束值/非法对象袋以 `nudo:contract-not-projectable` fail-closed；加载/语法/非法 marker/非法 `klass` 形态为 `nudo:contract-load`；诊断非空时不输出声明且不落盘。
 
-**校验器投影。** `guard`、`schema` 与 `standard` 消费与 `dts` 相同的语义入口层，输出 ESM 源码模块：`guard` 导出 `validate<Ident>` / `is<Ident>` / `assert<Ident>`（零 import），`schema` 导出 zod schema（`<Ident>Args` / `<Ident>Return`；`import { z } from "zod";`），`standard` 导出 Standard Schema v1 对象（`~standard`，零 import）。`--include-return off` 会省略返回校验器/schema；`--dialect zod` 仅对 `schema` 有效。`--out` 成对落盘：`<stem>.nudo.guard.js` + 兄弟 `<stem>.nudo.guard.d.ts`（`schema` / `standard` 同构），两文件都带模块 marker + 生成横幅；stdout 只打印同一生成运行时模块（不含 module marker）。任何投影诊断（`guard-unsupported` / `schema-unsupported` / `standard-unsupported`，或 `*-invalid-entry`）都是 error：诊断上屏到 stderr（或进入 `--json` 文档），命令退出 `1`，不打印也不落盘任何产物。
+**校验器投影。** `guard`、`schema` 与 `standard` 消费与 `dts` 相同的语义入口层，输出 ESM 源码模块：`guard` 导出 `validate<Ident>` / `is<Ident>` / `assert<Ident>`（零 import），`schema` 导出 zod schema（`<Ident>Args` / `<Ident>Return`；`import { z } from "zod";`），`standard` 导出 Standard Schema v1 对象（`~standard`，零 import）。`--include-return off` 会省略返回校验器/schema；`--dialect zod` 仅对 `schema` 有效。`--brand-registry <specifier>` 让非标准契约 brand 名字经消费者提供的模块解析（生成代码 import 它并按名调用谓词；不带该参数时仍 unsupported）。`--out` 成对落盘：`<stem>.nudo.guard.js` + 兄弟 `<stem>.nudo.guard.d.ts`（`schema` / `standard` 同构），两文件都带模块 marker + 生成横幅；stdout 只打印同一生成运行时模块（不含 module marker）。任何投影诊断（`guard-unsupported` / `schema-unsupported` / `standard-unsupported`，或 `*-invalid-entry`）都是 error：诊断上屏到 stderr（或进入 `--json` 文档），命令退出 `1`，不打印也不落盘任何产物。
 
 **dts 权威。** TS 家族输入在 `auto` 下走 **TypeScript 编译器**：stderr 打 `dts authority: tsc`。**nudo 通道**是 TypeScript 的回落——仅当你显式要求（`--dts-authority nudo`）、输入是 CJS 风格的 TypeScript（TypeScript 文件里的 `module.exports = …` / `exports.name = …`）时启用——stderr 打 `dts authority: nudo — <原因>`。它只发布 Abs 观测到的声明：TypeScript 专有导出（`interface` / `type` / `enum` / `namespace` / `export =` / `export type { … }`）不进入 `.d.ts`，只在 stderr 点名；重载收敛为观测到的签名。tsc 声明里有 nudo 没观测到的值导出（如 `export import X = N.x` 这类 TypeScript 专有写法）时仍走编译器通道：`.d.ts` 保留这些声明。对于只有 interface 一种 TypeScript 专有导出的文件，提示为
 

@@ -362,6 +362,20 @@ export function analyzeFileUncachedInner(
     const key = `${d.kind}:${d.name}:${d.receiver}:${d.line ?? fallbackLine}:${d.column ?? 0}:${d.code ?? ""}`;
     if (evalMemberDiagSeen.has(key)) return;
     evalMemberDiagSeen.add(key);
+    // 契约 readonly 目标（对象字段 / array()/tuple() 只读容器）上的写、删或 mutator 调用
+    if (d.code === DIAG.readonlyWrite) {
+      diagnostics.push({
+        range: rangeOf(d, fallbackLine),
+        severity: "error",
+        message:
+          d.kind === "method"
+            ? `Cannot call mutating method '${d.name}' on a readonly array or tuple`
+            : `Cannot write or delete readonly '${d.name}'`,
+        code: DIAG.readonlyWrite,
+        ...(d.origin ? { origin: d.origin } : {}),
+      });
+      return;
+    }
     // C0.5：求值命中闭 shape 缺槽（默认 off；per-analysis ALS 已就绪）
     if (d.code === DIAG.missingSlot) {
       diagnostics.push({

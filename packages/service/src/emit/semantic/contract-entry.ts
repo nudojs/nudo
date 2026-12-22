@@ -441,11 +441,46 @@ export function resolveDtsContractFace(
     return { params, ...armReturn };
   });
   const deprecation = eff?.deprecation;
-  const attachDeprecation = (f: DtsContractFace): DtsContractFace =>
-    deprecation !== undefined ? { ...f, deprecated: deprecation } : f;
+  const relational = contractRelationalObligations(eff);
+  const attachMeta = (f: DtsContractFace): DtsContractFace => {
+    let out = f;
+    if (deprecation !== undefined) out = { ...out, deprecated: deprecation };
+    if (relational.length > 0) out = { ...out, relational };
+    return out;
+  };
   if (overloads !== undefined && overloads.length > 0) {
-    return attachDeprecation(face !== undefined ? { ...face, overloads } : { params: [], overloads });
+    return attachMeta(face !== undefined ? { ...face, overloads } : { params: [], overloads });
   }
-  if (face !== undefined) return attachDeprecation(face);
-  return deprecation !== undefined ? { params: [], deprecated: deprecation } : undefined;
+  if (face !== undefined) return attachMeta(face);
+  if (deprecation === undefined && relational.length === 0) return undefined;
+  return attachMeta({ params: [] });
+}
+
+/**
+ * Check-only relational obligations on contract slots (`rel(op, name)`), in
+ * declaration order: params, return, then overload arms. Displays are the same
+ * `formatConstraint` text used in dts JSDoc.
+ */
+function contractRelationalObligations(eff: EffectiveContract | undefined): string[] {
+  if (!eff) return [];
+  const out: string[] = [];
+  for (const p of eff.params) {
+    if (p.constraint.relational !== undefined) {
+      out.push(`${p.param}: ${formatConstraint(p.constraint)}`);
+    }
+  }
+  if (eff.returns?.constraint.relational !== undefined) {
+    out.push(`return: ${formatConstraint(eff.returns.constraint)}`);
+  }
+  for (const arm of eff.overloads ?? []) {
+    for (const [name, constraint] of Object.entries(arm.params)) {
+      if (constraint.relational !== undefined) {
+        out.push(`overload ${name}: ${formatConstraint(constraint)}`);
+      }
+    }
+    if (arm.returns?.relational !== undefined) {
+      out.push(`overload return: ${formatConstraint(arm.returns)}`);
+    }
+  }
+  return out;
 }

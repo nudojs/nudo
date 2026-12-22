@@ -163,6 +163,10 @@ function predHolds(lv: LiteralValue, p: Pred): boolean {
     // 都判「不满足」，契约恒红且不可满足。
     case "assumeFinite":
       return isSelfVar(p.t) && typeof lv === "number" && Number.isFinite(lv);
+    case "startsWith":
+      return isSelfVar(p.t) && typeof lv === "string" && lv.startsWith(p.prefix);
+    case "endsWith":
+      return isSelfVar(p.t) && typeof lv === "string" && lv.endsWith(p.suffix);
     // and 是合取：逐参数按同一规则判定（string().length(n) 的 preds 是
     // and 包裹的两个长度界，叶子仍是 gt/ge/lt/le，无假阳性风险）
     case "and":

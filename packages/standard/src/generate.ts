@@ -9,8 +9,11 @@
 import { formatShape, type Abs, type LiteralValue } from "@nudojs/core";
 import {
   PROJECTION_BRAND_HELPER,
+  PROJECTION_REGISTRY_BRAND_HELPER,
   allocateProjectionIdent,
   analyzeProjectionEntry,
+  isSupportedProjectionBrand,
+  projectionBrandRegistryImport,
   walkProjectionAbs,
   type ProjectionObjMeta,
   type ProjectionObjSlot,
@@ -29,8 +32,17 @@ type RenderState = {
   fns: string[];
   counter: number;
   needsBrandHelper: boolean;
+  needsRegistryBrand: boolean;
+  brandRegistry: boolean;
   visitors: ProjectionVisitors<string>;
 };
+
+function nonEmptyRegistrySpecifier(brandRegistry: string): string {
+  if (brandRegistry.trim().length === 0) {
+    throw new TypeError("standard brandRegistry must be a non-empty module specifier");
+  }
+  return brandRegistry;
+}
 
 function json(v: string | number | boolean): string {
   return JSON.stringify(v);
@@ -127,11 +139,13 @@ function renderObject(
   return addChecker(state, body);
 }
 
-function makeRenderState(): RenderState {
+function makeRenderState(brandRegistry: boolean): RenderState {
   const state = {
     fns: [],
     counter: 0,
     needsBrandHelper: false,
+    needsRegistryBrand: false,
+    brandRegistry,
     visitors: undefined as unknown as ProjectionVisitors<string>,
   } as RenderState;
   state.visitors = {
@@ -204,9 +218,12 @@ function makeRenderState(): RenderState {
         `return null;`,
       ]),
     brand: (a, name) => {
-      state.needsBrandHelper = true;
+      const supported = isSupportedProjectionBrand(name);
+      if (supported) state.needsBrandHelper = true;
+      else state.needsRegistryBrand = true;
+      const check = supported ? `__isBrand(v, ${json(name)})` : `__isRegistryBrand(v, ${json(name)})`;
       return addChecker(state, [
-        `if (!__isBrand(v, ${json(name)})) return __issue(path, ${json(expectedLabel(a))}, __kind(v));`,
+        `if (!${check}) return __issue(path, ${json(expectedLabel(a))}, __kind(v));`,
         `return null;`,
       ]);
     },
@@ -225,7 +242,12 @@ function makeRenderState(): RenderState {
 
 function renderAbs(a: Abs, entry: string, state: RenderState): string {
   const issues: ProjectionSupportIssue[] = [];
-  const rendered = walkProjectionAbs(a, "standard", { entry, issues }, state.visitors);
+  const rendered = walkProjectionAbs(
+    a,
+    "standard",
+    { entry, issues, ...(state.brandRegistry ? { brandRegistry: true } : {}) },
+    state.visitors,
+  );
   // Unreachable for entries that passed analyzeProjectionEntry; stay fail-closed.
   if (rendered !== undefined) return rendered;
   return addChecker(state, [`return __issue(path, "unsupported", __kind(v));`]);
@@ -424,18 +446,23 @@ export function projectStandard(
   options: StandardOptions = {},
 ): StandardProjection {
   const includeReturn = options.includeReturn !== false;
+  const brandRegistry =
+    options.brandRegistry === undefined
+      ? undefined
+      : nonEmptyRegistrySpecifier(options.brandRegistry);
+  const supportOptions = brandRegistry === undefined ? {} : { brandRegistry: true };
   const diagnostics: StandardDiagnostic[] = [];
   const usedIdents = new Set<string>();
   const entryCode: string[][] = [];
   const reports: StandardEntryReport[] = [];
-  const state = makeRenderState();
+  const state = makeRenderState(brandRegistry !== undefined);
 
   for (const entry of entries) {
     const name = typeof entry.name === "string" ? entry.name : "<unnamed>";
     const ident = allocateProjectionIdent(name, usedIdents);
     const before = diagnostics.length;
     const issues: ProjectionSupportIssue[] = [];
-    const ok = analyzeProjectionEntry(entry, includeReturn, issues);
+    const ok = analyzeProjectionEntry(entry, includeReturn, issues, supportOptions);
     for (const issue of issues) {
       diagnostics.push({
         code: issue.code === "invalid-entry" ? "standard-invalid-entry" : "standard-unsupported",
@@ -460,8 +487,11 @@ export function projectStandard(
     }
   }
   const headerText = header.join("\n");
-  const parts: string[] = [headerText, PREAMBLE];
+  const parts: string[] = [headerText];
+  if (state.needsRegistryBrand) parts.push(projectionBrandRegistryImport(brandRegistry!));
+  parts.push(PREAMBLE);
   if (state.needsBrandHelper) parts.push(PROJECTION_BRAND_HELPER);
+  if (state.needsRegistryBrand) parts.push(PROJECTION_REGISTRY_BRAND_HELPER);
   if (state.fns.length > 0) parts.push(state.fns.join("\n"));
   for (const lines of entryCode) parts.push(lines.join("\n"));
   const code = parts.join("\n\n") + "\n";

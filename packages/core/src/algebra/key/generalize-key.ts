@@ -136,6 +136,10 @@ export function renamePred(p: Pred, map: VarRename): Pred {
       return { op: "not", arg: renamePred(p.arg, map) };
     case "typeof":
       return { op: "typeof", t: renameTerm(p.t, map), type: p.type };
+    case "startsWith":
+      return { op: "startsWith", t: renameTerm(p.t, map), prefix: p.prefix };
+    case "endsWith":
+      return { op: "endsWith", t: renameTerm(p.t, map), suffix: p.suffix };
     case "assumeFinite":
       return { op: "assumeFinite", t: renameTerm(p.t, map) };
   }
