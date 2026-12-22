@@ -16,6 +16,7 @@ npx nudojs contract --coverage <paths…> [--min-coverage <percent>] [--json]
 npx nudojs contract --lint <paths…> [--json]
 npx nudojs contract --format <paths…> [--write] [--json]
 npx nudojs contract --api-docs <paths…> [--out <file>] [--json]
+npx nudojs contract --registry <paths…> [--out <file>] [--json]
 ```
 
 **Product rule:** handwritten contracts are obligations. Drafts and `@generated` segments are reviewable snapshots — they never silently become check errors.
@@ -430,6 +431,21 @@ nudo contract --api-docs src/ --out docs/API.md
 nudo contract --api-docs src/lib.js --json
 ```
 
+## Contract registry and publish readiness (--registry)
+
+`nudo contract --registry <paths…> [--out <file>] [--json] [--trusted]` builds a deterministic JSON catalog (`nudo-contract-registry-v1`) of package contracts. Inputs are package directories (or their `package.json`) and explicit `*.nudo.js` / `*.nudo.mjs` files.
+
+- Package inputs go through the same manifest scan as `--health`: `nudo.contracts` / `exports.nudo`, `package.json#files`, and `nudo.contractApiHashes` are validated; missing/invalid declarations, load errors, and expected-hash mismatches fail closed (exit `1`, no `--out` write).
+- Explicit contract files are loaded directly and carry the nearest package's `package` / `version` when readable; they have no `subpath`, `source`, or manifest hash check.
+- Entries are sorted by `file` then `subpath` and carry `package`, `version`, `subpath`, `source`, `algorithm`, `apiHash`, `declaredApiHash` / `apiHashMatches` (when declared), `fingerprint`, and per-export `{ exportName, kind, hash, display, deprecation? }`.
+- `--out <file>` writes canonical `{ schema, entries }` JSON atomically (parent directories created) only when `ok`; `--json` emits `{ ok, schema, entries[], out?, written?, pathErrors?, diagnostics? }` with structured `actions[]` on diagnostics. The command never edits `package.json` or contract files.
+
+```bash
+nudo contract --registry . --out contracts.json
+nudo contract --registry dist/index.nudo.js --json
+nudo contract --registry . --trusted --json
+```
+
 ## Flags
 
 | Flag | With | Effect |
@@ -446,13 +462,14 @@ nudo contract --api-docs src/lib.js --json
 | `--format` | — | Canonicalize generated-section metadata (preview diff by default; `--write` applies atomically) |
 | `--template <kind>` | — | Print an official starter template (`fn` / `shapes` / `klass` / `package` / `directive`) to stdout; `--json` echoes `{ ok, kind, summary, filename, source }` |
 | `--api-docs` | — | Generate deterministic Markdown API reference from exported contracts (read-only; fail-closed; optional `--out <file>`) |
-| `--out <file>` | `--api-docs` | Write Markdown atomically (parent directories created) instead of stdout |
+| `--registry` | — | Build a deterministic JSON contract registry from package directories / package.json and explicit `*.nudo.js` / `*.nudo.mjs` files (read-only; manifest/load/hash errors fail closed; optional `--out <file>`) |
+| `--out <file>` | `--api-docs` / `--registry` | Write the artifact atomically (parent directories created) instead of stdout |
 | `--force` | `--from-dts --write` | Overwrite an existing differing machine-generated draft (hand-edited drafts stay untouched) |
 | `--dry-run` | `--emit` / `--draft --write` / `--from-dts --write` | Print a unified diff instead of writing |
 | `--exit-on-diff` | `--emit --dry-run` | Exit `1` when the sidecar would change |
-| `--json` | print / `--draft` / `--emit` / `--from-dts` / `--coverage` / `--lint` / `--format` / `--api-docs` | A **JSON array** for agent review on print / `--draft` / `--emit` / `--from-dts` (top level is **always an array**, one element per input); for `--draft` each element is `{ file, draftPath, draftSource, diff, entries[] }`, for `--emit` it is `{ file, sidecar, changed, written, skipped[], issues[], diff? }`, for `--from-dts` it is `{ file, files[], inputs[], label, draftPath, draftSource, diff, stats, exports[], acceptTargets[], requested, dryRun, changed, draftable, written, wouldWrite?, refused?, errors? }`, and for the print form `{ file, entries[] }`. `--coverage` emits one object `{ ok, minCoverage?, total, covered, handwritten, generated, implicit, coverage, files[], pathErrors?, targetErrors?, diagnostics? }`; `--lint` emits one object `{ ok, summary, files[], pathErrors?, targetErrors? }`; `--format` emits one object `{ ok, changed, written, files[], pathErrors?, targetErrors? }`. `--api-docs` emits one object `{ ok, files[], out?, written?, pathErrors?, targetErrors?, diagnostics? }`. Path/usage errors use `{ pathErrors: [{ path, code, message, suggestion? }] }`. |
+| `--json` | print / `--draft` / `--emit` / `--from-dts` / `--coverage` / `--lint` / `--format` / `--api-docs` / `--registry` | A **JSON array** for agent review on print / `--draft` / `--emit` / `--from-dts` (top level is **always an array**, one element per input); for `--draft` each element is `{ file, draftPath, draftSource, diff, entries[] }`, for `--emit` it is `{ file, sidecar, changed, written, skipped[], issues[], diff? }`, for `--from-dts` it is `{ file, files[], inputs[], label, draftPath, draftSource, diff, stats, exports[], acceptTargets[], requested, dryRun, changed, draftable, written, wouldWrite?, refused?, errors? }`, and for the print form `{ file, entries[] }`. `--coverage` emits one object `{ ok, minCoverage?, total, covered, handwritten, generated, implicit, coverage, files[], pathErrors?, targetErrors?, diagnostics? }`; `--lint` emits one object `{ ok, summary, files[], pathErrors?, targetErrors? }`; `--format` emits one object `{ ok, changed, written, files[], pathErrors?, targetErrors? }`. `--api-docs` emits one object `{ ok, files[], out?, written?, pathErrors?, targetErrors?, diagnostics? }`. `--registry` emits one object `{ ok, schema, entries[], out?, written?, pathErrors?, diagnostics? }`. Path/usage errors use `{ pathErrors: [{ path, code, message, suggestion? }] }`. |
 
-Print / `--draft` / `--from-dts` fail only on usage / IO errors (including `--from-dts --write` guard refusals: differing existing draft without `--force`, hand-edited drafts, or no writable exports); `--emit` additionally fails on `--exit-on-diff` with a diff — analysis diagnostics seen during emit are printed but never gate the exit. `--coverage` additionally fails on sidecar load errors and, with `--min-coverage`, when aggregate coverage is below the threshold. `--lint` fails on contract load/surface errors and `nudo:contract-lint` style findings; `--format` fails on usage / IO errors or an unparseable sidecar (preview changes alone exit `0`). `--api-docs` fails on path/sidecar/analysis errors, unsatisfiable exported contracts, and `--out` write errors. Full table: [CLI Reference](../api/cli-reference.md#nudo-contract).
+Print / `--draft` / `--from-dts` fail only on usage / IO errors (including `--from-dts --write` guard refusals: differing existing draft without `--force`, hand-edited drafts, or no writable exports); `--emit` additionally fails on `--exit-on-diff` with a diff — analysis diagnostics seen during emit are printed but never gate the exit. `--coverage` additionally fails on sidecar load errors and, with `--min-coverage`, when aggregate coverage is below the threshold. `--lint` fails on contract load/surface errors and `nudo:contract-lint` style findings; `--format` fails on usage / IO errors or an unparseable sidecar (preview changes alone exit `0`). `--api-docs` fails on path/sidecar/analysis errors, unsatisfiable exported contracts, and `--out` write errors. `--registry` fails on path errors, manifest/load/API-hash errors, and `--out` write errors. Full table: [CLI Reference](../api/cli-reference.md#nudo-contract).
 
 ## Gate with check
 

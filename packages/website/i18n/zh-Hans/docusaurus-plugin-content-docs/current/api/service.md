@@ -603,6 +603,7 @@ type SymbolTable = {
 | <a id="buildcasedirective"></a>`buildCaseDirective` | fn | 组装单行 ` * @nudo:case "name" (a, b)` 指令文本（无尾换行）。 | `buildCaseDirective(name: string, argsAbs: Abs[]): string \| null` |
 | <a id="buildevalinjection"></a>`buildEvalInjection` | fn | — | `buildEvalInjection( filePath: string, source: string, allEnvNames: string[], dirDiags: DirectiveDiag[], parseAst: (filePath: string, source: string) => ReturnType<typeof parse>, loadModule?: LoadModule, )` |
 | <a id="buildmodulegraph"></a>`buildModuleGraph` | fn | Statically extract each file's relative import edges (extension resolution identical to CLI resolveModule: ''/'.js'/'.ts'/'.mjs'; bare npm specifiers skipped). | `buildModuleGraph( files: string[], cache?: ModuleGraphCache, )` |
+| <a id="buildpackagecontractregistry"></a>`buildPackageContractRegistry` | fn | Build a deterministic registry report for package directories and explicit contract files. | `buildPackageContractRegistry( sources: readonly PackageContractRegistrySource[], opts?: { trusted?: boolean }, ): PackageContractRegistryReport` |
 | <a id="buildtestreport"></a>`buildTestReport` | fn | 汇总一份 case 报告的断言结果（+ 逐函数展示行）。 | `buildTestReport( file: string, result: AnalysisResult, opts: TestReportOptions = {}, ): TestReport` |
 | <a id="callrecord"></a>`CallRecord` | type | — | `CallRecord = { fnName: string; argAbs: Abs[]; resultAbs: Abs; throwsAbs: Abs; callLoc?: { line: number; column: number }; targetModule?: ...` |
 | <a id="callsiterecords"></a>`CallsiteRecords` | type | 采集结果：记录 + 路径错误（两者必须分开呈现）。 | `CallsiteRecords = { records: CallRecord[]; errors: Array<{ path: string; message: string }>; }` |
@@ -884,6 +885,7 @@ type SymbolTable = {
 | <a id="optionalslotprototypecollision"></a>`optionalSlotPrototypeCollision` | fn | Optional object slot whose key collides with `Object.prototype` needs a `Function` union (TS treats the inherited member as present). | `optionalSlotPrototypeCollision( optional: boolean, key: string, typeKind: string, ): boolean` |
 | <a id="optionalslotvalueabs"></a>`optionalSlotValueAbs` | fn | Runtime domain of an optional param / object slot: absent is handled by the caller's optionality flag, while an explicit `undefined` value is admitted (TS optional-property / optional-param semantics). | `optionalSlotValueAbs(a: Abs): Abs` |
 | <a id="package_contract_api_algorithm"></a>`PACKAGE_CONTRACT_API_ALGORITHM` | const | — | `const PACKAGE_CONTRACT_API_ALGORITHM` |
+| <a id="package_contract_registry_schema"></a>`PACKAGE_CONTRACT_REGISTRY_SCHEMA` | const | — | `const PACKAGE_CONTRACT_REGISTRY_SCHEMA` |
 | <a id="package_contract_signature_algorithm"></a>`PACKAGE_CONTRACT_SIGNATURE_ALGORITHM` | const | — | `const PACKAGE_CONTRACT_SIGNATURE_ALGORITHM` |
 | <a id="package_contract_signature_kind"></a>`PACKAGE_CONTRACT_SIGNATURE_KIND` | const | — | `const PACKAGE_CONTRACT_SIGNATURE_KIND` |
 | <a id="package_contract_signature_payload_version"></a>`PACKAGE_CONTRACT_SIGNATURE_PAYLOAD_VERSION` | const | — | `const PACKAGE_CONTRACT_SIGNATURE_PAYLOAD_VERSION` |
@@ -909,6 +911,11 @@ type SymbolTable = {
 | <a id="packagecontractkeyset"></a>`PackageContractKeySet` | type | — | `PackageContractKeySet = { readonly keys: ReadonlyMap<string, KeyObject>; readonly fingerprint: string; }` |
 | <a id="packagecontractpayloadargs"></a>`PackageContractPayloadArgs` | type | — | `PackageContractPayloadArgs = { pkgDir: string; packageName: string; packageVersion: string; subpath: string; entryPath: string; apiHash?:...` |
 | <a id="packagecontractprojectionload"></a>`PackageContractProjectionLoad` | type | — | `PackageContractProjectionLoad = \| { kind: "found"; path: string; pkgRoot: string; exports: Record<string, unknown>; fingerprint: string; ...` |
+| <a id="packagecontractregistrydiagnostic"></a>`PackageContractRegistryDiagnostic` | type | — | `PackageContractRegistryDiagnostic = { readonly code: string; readonly severity: "error" \| "warning" \| "info"; readonly message: string; r...` |
+| <a id="packagecontractregistryentry"></a>`PackageContractRegistryEntry` | type | — | `PackageContractRegistryEntry = { readonly file: string; readonly package?: string; readonly version?: string; readonly subpath?: string; ...` |
+| <a id="packagecontractregistryexport"></a>`PackageContractRegistryExport` | type | — | `PackageContractRegistryExport = { readonly exportName: string; readonly kind: PackageContractApiExportKind; readonly hash: string; readon...` |
+| <a id="packagecontractregistryreport"></a>`PackageContractRegistryReport` | type | — | `PackageContractRegistryReport = { readonly schema: typeof PACKAGE_CONTRACT_REGISTRY_SCHEMA; readonly ok: boolean; readonly entries: reado...` |
+| <a id="packagecontractregistrysource"></a>`PackageContractRegistrySource` | type | — | `PackageContractRegistrySource = \| { readonly kind: "package"; readonly root: string } \| { readonly kind: "file"; readonly file: string }` |
 | <a id="packagecontractsignargs"></a>`PackageContractSignArgs` | type | — | `PackageContractSignArgs = PackageContractPayloadArgs & { keyId: string; privateKey: string \| KeyObject; }` |
 | <a id="packagecontractsignature"></a>`PackageContractSignature` | type | — | `PackageContractSignature = { readonly algorithm: typeof PACKAGE_CONTRACT_SIGNATURE_ALGORITHM; readonly keyId: string; readonly signature:...` |
 | <a id="packagecontractsigningfile"></a>`PackageContractSigningFile` | type | — | `PackageContractSigningFile = { readonly path: string; readonly sha256: string; }` |

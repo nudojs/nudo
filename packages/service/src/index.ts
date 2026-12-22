@@ -154,6 +154,15 @@ export {
   type PackageContractVerifyResult,
 } from "./package-contract-signature.ts";
 export {
+  PACKAGE_CONTRACT_REGISTRY_SCHEMA,
+  buildPackageContractRegistry,
+  type PackageContractRegistrySource,
+  type PackageContractRegistryExport,
+  type PackageContractRegistryEntry,
+  type PackageContractRegistryDiagnostic,
+  type PackageContractRegistryReport,
+} from "./package-contract-registry.ts";
+export {
   checkPackageContractHealth,
   type PackageContractHealthSeverity,
   type PackageContractHealthDiagnostic,

@@ -307,6 +307,14 @@ export default fn({ id: string() }, shape({ name: string() }));
 - **治理/缓存**：`package-contract-api.ts` `canonKlass` 将 `extends` 递归纳入 canonical form/hash（`extends`/`ctorInherited` 变化即 `breaking` diff）；契约面编解码新增 `extends`/`ctorInherited`，`IFACE_TABLE_VERSION` 升至 15。
 - **边界**：多继承/mixin、嵌套 `klass`（`extends` 槽除外）、类值 validator 面投影与类值 Abs→契约反向投影仍 fail-closed；受限运行时直接调用真实 `klass` 构建器（对象字面量含构建器值可用），无需新增解释器语法。
 
+## 8.15 当前实现（P4.3 契约注册表，2026-12-22）
+
+- **注册表模型**：`packages/service/src/package-contract-registry.ts` 导出 `buildPackageContractRegistry(sources, { trusted? })` / `PACKAGE_CONTRACT_REGISTRY_SCHEMA = "nudo-contract-registry-v1"`。输入为 `{ kind: "package", root }`（复用 `scanPackageContractManifest`：`nudo.contracts` / `exports.nudo`、`files`、`contractApiHashes`）或 `{ kind: "file", file }`（直接 `loadPackageContractFile` + 最近包 name/version）。
+- **条目**：按 `file`、`subpath`、`source` 排序；含 `package` / `version` / `subpath?` / `source?` / `algorithm` / `apiHash` / `declaredApiHash?` / `apiHashMatches?` / `fingerprint` 与逐导出 `{ exportName, kind, hash, display, deprecation? }`。不存 Abs/AST/JS。
+- **fail-closed**：manifest 错误 / 契约加载失败 / `describePackageContractApi` 失败为 `nudo:contract-load` error；期望 hash 不匹配为 `nudo:contract-version-mismatch` error（带 `emit` 动作）；无契约声明为不挡门禁的 `nudo:contract-missing` info。`ok` 只由 error 诊断决定。
+- **CLI**：`nudo contract --registry <paths…> [--out <file>] [--json] [--trusted]` 接受包目录、`package.json` 或显式 `*.nudo.js` / `*.nudo.mjs`；缺失路径 `nudo:path-not-found`，其它文件 `nudo:path-not-target`；`--json` 输出 `{ ok, schema, entries[], out?, written?, pathErrors?, diagnostics? }`（文件/诊断路径相对 cwd，actions 保持服务生成的命令）；`--out` 仅在 `ok` 时原子写入 `{ schema, entries }`。与其它 contract 模式及治理旗标互斥；绝不修改 `package.json` 或契约文件。
+- **发布就绪**：包目录输入的 manifest 校验覆盖发布文件集合与期望 API hash，因此同一命令可用于发布前检查与外部 registry/文档/agent 喂料。
+
 ## 9. 示例：消费者视角
 
 `consumer/package.json` 依赖 `tiny-lib`，`tiny-lib` 发布 `dist/index.nudo.js` 并在 `nudo.contracts["."]` 指向它。消费者 `src/app.js`：

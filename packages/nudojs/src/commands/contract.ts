@@ -33,6 +33,7 @@ import { runContractCoverage } from "./contract-coverage.ts";
 import { runContractLint } from "./contract-lint.ts";
 import { runContractFormat } from "./contract-format.ts";
 import { runContractApiDocs } from "./contract-api-docs.ts";
+import { runContractRegistry } from "./contract-registry.ts";
 import { CONTRACT_TEMPLATE_KINDS, resolveContractTemplate } from "./contract-template.ts";
 import {
   runContractApiHash,
@@ -381,7 +382,7 @@ export function registerContractCommand(program: Command): void {
     )
     .option(
       "--out <file>",
-      "With --api-docs: write Markdown to this file atomically instead of stdout",
+      "With --api-docs or --registry: write the artifact to this file atomically instead of stdout",
     )
     .option("--write", "With --draft / --from-dts / --format: write output on disk")
     .option(
@@ -408,8 +409,9 @@ export function registerContractCommand(program: Command): void {
     // `contract-from-dts.ts`）。
     .option(
       "--json",
-      "Machine face for print / --draft / --emit / --from-dts / --coverage / --lint / --format / --api-docs: for print / --draft / --emit / --from-dts the top level is always a JSON array (one element per input), and the element shape differs per mode. " +
+      "Machine face for print / --draft / --emit / --from-dts / --coverage / --lint / --format / --api-docs / --registry: for print / --draft / --emit / --from-dts the top level is always a JSON array (one element per input), and the element shape differs per mode. " +
         "--api-docs emits one { ok, files[], out?, written?, pathErrors?, targetErrors?, diagnostics? } object. " +
+        "--registry emits one { ok, schema, entries[], out?, written?, pathErrors?, diagnostics? } object. " +
         "print elements: { file, entries[] }. " +
         "--draft elements: { file, draftPath, draftSource, diff, entries[] }. " +
         "--emit elements: { file, sidecar, changed, written, skipped[], issues[], diff? }. " +
@@ -436,6 +438,10 @@ export function registerContractCommand(program: Command): void {
       "Package governance mode: check package contract health for a package directory (default: current directory)",
     )
     .option(
+      "--registry",
+      "Package governance mode: build a deterministic JSON registry from package directories (or package.json) and explicit *.nudo.js / *.nudo.mjs files",
+    )
+    .option(
       "--sign <file>",
       "Package governance mode: sign one declared package contract file (--key-id and --key required); prints the manifest signature declaration",
     )
@@ -446,7 +452,7 @@ export function registerContractCommand(program: Command): void {
     )
     .option(
       "--trusted",
-      "With --api-hash / --api-diff / --health: allow trusted sidecar-JS fallback after restricted runtime failure",
+      "With --api-hash / --api-diff / --health / --registry: allow trusted sidecar-JS fallback after restricted runtime failure",
     )
     .option(
       "--fail-on-breaking",
@@ -477,6 +483,7 @@ export function registerContractCommand(program: Command): void {
           apiHash?: boolean;
           apiDiff?: string;
           health?: boolean;
+          registry?: boolean;
           sign?: string;
           keyId?: string;
           key?: string;
@@ -565,6 +572,7 @@ export function registerContractCommand(program: Command): void {
             opts.apiHash === true ? "--api-hash" : undefined,
             opts.apiDiff !== undefined ? "--api-diff" : undefined,
             opts.health === true ? "--health" : undefined,
+            opts.registry === true ? "--registry" : undefined,
             opts.sign !== undefined ? "--sign" : undefined,
             opts.keyId !== undefined ? "--key-id" : undefined,
             opts.key !== undefined ? "--key" : undefined,
@@ -628,6 +636,7 @@ export function registerContractCommand(program: Command): void {
             opts.apiHash === true ? "--api-hash" : undefined,
             opts.apiDiff !== undefined ? "--api-diff" : undefined,
             opts.health === true ? "--health" : undefined,
+            opts.registry === true ? "--registry" : undefined,
             opts.sign !== undefined ? "--sign" : undefined,
             opts.keyId !== undefined ? "--key-id" : undefined,
             opts.key !== undefined ? "--key" : undefined,
@@ -668,8 +677,8 @@ export function registerContractCommand(program: Command): void {
           });
           return;
         }
-        if (opts.out !== undefined) {
-          usageError("Usage error: --out requires --api-docs");
+        if (opts.out !== undefined && opts.registry !== true) {
+          usageError("Usage error: --out requires --api-docs or --registry");
           return;
         }
         if (
@@ -699,6 +708,7 @@ export function registerContractCommand(program: Command): void {
             opts.apiHash === true ? "--api-hash" : undefined,
             opts.apiDiff !== undefined ? "--api-diff" : undefined,
             opts.health === true ? "--health" : undefined,
+            opts.registry === true ? "--registry" : undefined,
             opts.sign !== undefined ? "--sign" : undefined,
             opts.keyId !== undefined ? "--key-id" : undefined,
             opts.key !== undefined ? "--key" : undefined,
@@ -749,6 +759,7 @@ export function registerContractCommand(program: Command): void {
             opts.apiHash === true ? "--api-hash" : undefined,
             opts.apiDiff !== undefined ? "--api-diff" : undefined,
             opts.health === true ? "--health" : undefined,
+            opts.registry === true ? "--registry" : undefined,
             opts.sign !== undefined ? "--sign" : undefined,
             opts.keyId !== undefined ? "--key-id" : undefined,
             opts.key !== undefined ? "--key" : undefined,
@@ -785,6 +796,7 @@ export function registerContractCommand(program: Command): void {
             opts.apiHash === true ? "--api-hash" : undefined,
             opts.apiDiff !== undefined ? "--api-diff" : undefined,
             opts.health === true ? "--health" : undefined,
+            opts.registry === true ? "--registry" : undefined,
             opts.sign !== undefined ? "--sign" : undefined,
             opts.keyId !== undefined ? "--key-id" : undefined,
             opts.key !== undefined ? "--key" : undefined,
@@ -817,6 +829,7 @@ export function registerContractCommand(program: Command): void {
           opts.apiHash === true ? "--api-hash" : undefined,
           opts.apiDiff !== undefined ? "--api-diff" : undefined,
           opts.health === true ? "--health" : undefined,
+          opts.registry === true ? "--registry" : undefined,
           opts.sign !== undefined ? "--sign" : undefined,
         ].filter((m): m is string => m !== undefined);
         if (governanceModes.length > 1) {
@@ -835,7 +848,7 @@ export function registerContractCommand(program: Command): void {
         }
         if (governanceModes.length === 0) {
           if (opts.trusted === true) {
-            usageError("Usage error: --trusted requires --api-hash, --api-diff, or --health");
+            usageError("Usage error: --trusted requires --api-hash, --api-diff, --health, or --registry");
             return;
           }
           if (opts.failOnBreaking === true) {
@@ -911,6 +924,28 @@ export function registerContractCommand(program: Command): void {
               return;
             }
             runContractHealth(paths[0] ?? ".", {
+              trusted: opts.trusted === true,
+              json: jsonMode,
+            });
+            return;
+          }
+          if (opts.registry === true) {
+            if (paths.length === 0) {
+              coverageUsageError(
+                "Usage error: `nudo contract --registry` needs at least one package directory or contract file path",
+                "pass a package directory, package.json, or explicit *.nudo.js / *.nudo.mjs contract file(s)",
+              );
+              return;
+            }
+            if (opts.out !== undefined && opts.out.trim() === "") {
+              coverageUsageError(
+                "Usage error: --out needs a file path",
+                "use e.g. --out contracts.json",
+              );
+              return;
+            }
+            runContractRegistry(paths, {
+              ...(opts.out !== undefined ? { out: opts.out } : {}),
               trusted: opts.trusted === true,
               json: jsonMode,
             });

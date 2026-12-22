@@ -97,12 +97,14 @@ assertions
 
 `nudo contract --api-docs <paths…> [--out <file>] [--json]`：从导出契约表面生成确定性 Markdown API 文档（与 `nudo contract` 打印同一批条目；省略本地辅助函数、包含并标注 `implicit`；路径/侧车/分析错误与不可满足导出契约 fail-closed exit 1 且不写 `--out`；`--out` 原子写盘并创建父目录；`--json` 输出 `{ ok, files[], out?, written?, pathErrors?, targetErrors?, diagnostics? }`）。
 
+`nudo contract --registry <paths…> [--out <file>] [--json] [--trusted]`：从包目录（或其 `package.json`）与显式 `*.nudo.js` / `*.nudo.mjs` 构建确定性 JSON 契约注册表（`nudo-contract-registry-v1`）。包输入复用 `--health` 的 manifest 扫描（`nudo.contracts` / `exports.nudo`、`files`、`contractApiHashes`），缺失/非法声明、加载错误与期望 hash 不匹配 fail-closed exit 1 且不写 `--out`；显式文件附带最近包 name/version。条目按 file/subpath 排序，含 `apiHash`/`declaredApiHash`/`apiHashMatches`/`fingerprint` 与逐导出 `{ exportName, kind, hash, display, deprecation? }`；`--json` 输出 `{ ok, schema, entries[], out?, written?, pathErrors?, diagnostics? }`（诊断带 `actions[]`），`--out` 仅在 ok 时原子写入 `{ schema, entries }`。
+
 ### 1.3 exit code 契约
 
 | 命令 | exit 1 |
 |------|--------|
 | `nudo init` | 用法 / IO 错误（无 package.json、目标 package.json 非法 JSON、**遮蔽祖先可继承配置**、**越界写容器根**、非法 `--project-env`、已有不同非空 `nudo.env` 冲突、`--write-react-model` 路径越界/已有不同内容）；幂等重跑 exit 0 |
-| `export` / `contract`（只读） | 用法 / IO 错误；`export` 另加：dts 权威失败（fail-closed，不落盘）、nudo 通道 `.d.ts` 未过 dts 有效性闸门，或 `guard` / `schema` / `standard` 任一投影诊断（fail-closed，不发布产物）；`contract --from-dts --write` 拒绝覆盖既有不同草稿、人工改过草稿、无可写导出或写盘守卫拒绝时也 exit 1（`--json` 下仍输出合法 JSON 并携带 refuse/errors 状态）；`--api-docs` 路径/侧车/分析错误、不可满足导出契约或 `--out` 写盘错误也 exit 1 |
+| `export` / `contract`（只读） | 用法 / IO 错误；`export` 另加：dts 权威失败（fail-closed，不落盘）、nudo 通道 `.d.ts` 未过 dts 有效性闸门，或 `guard` / `schema` / `standard` 任一投影诊断（fail-closed，不发布产物）；`contract --from-dts --write` 拒绝覆盖既有不同草稿、人工改过草稿、无可写导出或写盘守卫拒绝时也 exit 1（`--json` 下仍输出合法 JSON 并携带 refuse/errors 状态）；`--api-docs` 路径/侧车/分析错误、不可满足导出契约或 `--out` 写盘错误也 exit 1；`--registry` 路径错误、manifest/加载/API hash 错误或 `--out` 写盘错误也 exit 1 |
 | `check`（含 `--abs` / `--json`） | 任一 error 级诊断（L1 或未 ignore 的 L2）；`--abs` 是观察面，**不是**关 CI 的旁路；路径/IO/语法错也 exit 1（`--json` 下并入 `pathErrors` 且 `ok:false`；语法错人类面为 tsc 风格 `path:line:col` 块） |
 | `check --isolated` | 同普通 `check`（子进程退出状态原样透传）；冲突旗标 / 启动或运行时权限能力不支持时 usage/启动错误 exit 1（fail-closed，不退回进程内分析） |
 | `check --fix[ --write]` | 物化后**残余** error 级诊断 > 0（物化前的 error 不直接挡 exit——能被 [fix]/[adjust] 吃掉的已落盘计划）。**dry-run 反映磁盘未变的真实门禁状态**（计划中尚未应用的 error 仍计入残余，CI 门禁不因「可修」转绿）；`--write` 反映应用后剩余。`--fix` 与 `--json` / `--abs` / `--gha` / `--gitlab` / `--watch` / `--verbose` / `--from` / `--what-if` 组合为 usage error（物化面不与观察/机器面组合） |

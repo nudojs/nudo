@@ -16,6 +16,7 @@ npx nudojs contract --coverage <paths…> [--min-coverage <percent>] [--json]
 npx nudojs contract --lint <paths…> [--json]
 npx nudojs contract --format <paths…> [--write] [--json]
 npx nudojs contract --api-docs <paths…> [--out <file>] [--json]
+npx nudojs contract --registry <paths…> [--out <file>] [--json]
 ```
 
 **产品规则：** 手写契约即义务。草稿与 `@generated` 段是可审阅的快照 —— 它们绝不会静默变成 check 错误。
@@ -427,6 +428,21 @@ nudo contract --api-docs src/ --out docs/API.md
 nudo contract --api-docs src/lib.js --json
 ```
 
+## 契约注册表与发布就绪检查（--registry）
+
+`nudo contract --registry <paths…> [--out <file>] [--json] [--trusted]` 构建确定性 JSON 包契约目录（`nudo-contract-registry-v1`）。输入为包目录（或其 `package.json`）与显式 `*.nudo.js` / `*.nudo.mjs` 文件。
+
+- 包输入走与 `--health` 相同的 manifest 扫描：校验 `nudo.contracts` / `exports.nudo`、`package.json#files` 与 `nudo.contractApiHashes`；缺失/非法声明、加载错误与期望 hash 不匹配均 fail-closed（退出 `1`，不写 `--out`）。
+- 显式契约文件直接加载，可读时附带最近包的 `package` / `version`；不含 `subpath`、`source` 或 manifest hash 校验。
+- 条目按 `file` 再 `subpath` 排序，含 `package`、`version`、`subpath`、`source`、`algorithm`、`apiHash`、`declaredApiHash` / `apiHashMatches`（有声明时）、`fingerprint` 以及逐导出 `{ exportName, kind, hash, display, deprecation? }`。
+- `--out <file>` 仅在 `ok` 时原子写入规范 `{ schema, entries }` JSON（自动创建父目录）；`--json` 输出 `{ ok, schema, entries[], out?, written?, pathErrors?, diagnostics? }`，诊断带结构化 `actions[]`。命令绝不修改 `package.json` 或契约文件。
+
+```bash
+nudo contract --registry . --out contracts.json
+nudo contract --registry dist/index.nudo.js --json
+nudo contract --registry . --trusted --json
+```
+
 ## 旗标
 
 | 旗标 | 配合 | 效果 |
@@ -443,13 +459,14 @@ nudo contract --api-docs src/lib.js --json
 | `--format` | — | 规范化生成段元数据（默认预览 diff；`--write` 原子写盘） |
 | `--template <kind>` | — | 向 stdout 输出官方起步模板（`fn` / `shapes` / `klass` / `package` / `directive`）；`--json` 回显 `{ ok, kind, summary, filename, source }` |
 | `--api-docs` | — | 从导出契约生成确定性 Markdown API 文档（只读；fail-closed；可配 `--out <file>`） |
-| `--out <file>` | `--api-docs` | 原子写入 Markdown（自动创建父目录），而不是 stdout |
+| `--registry` | — | 从包目录 / package.json 与显式 `*.nudo.js` / `*.nudo.mjs` 文件构建确定性 JSON 契约注册表（只读；manifest/加载/hash 错误 fail-closed；可配 `--out <file>`） |
+| `--out <file>` | `--api-docs` / `--registry` | 原子写入产物（自动创建父目录），而不是 stdout |
 | `--force` | `--from-dts --write` | 覆盖内容不同的既有机器原稿（人工改过的草稿永不覆盖） |
 | `--dry-run` | `--emit` / `--draft --write` / `--from-dts --write` | 打印 unified diff 而不写盘 |
 | `--exit-on-diff` | `--emit --dry-run` | 侧车将变化时退出码 `1` |
-| `--json` | 打印 / `--draft` / `--emit` / `--from-dts` / `--coverage` / `--lint` / `--format` / `--api-docs` | 打印 / `--draft` / `--emit` / `--from-dts` 为供 agent 审阅的 **JSON 数组**（顶层**恒为数组**，每个输入一个元素）；`--draft` 下每个元素是 `{ file, draftPath, draftSource, diff, entries[] }`，`--emit` 下是 `{ file, sidecar, changed, written, skipped[], issues[], diff? }`，`--from-dts` 下是 `{ file, files[], inputs[], label, draftPath, draftSource, diff, stats, exports[], acceptTargets[], requested, dryRun, changed, draftable, written, wouldWrite?, refused?, errors? }`，打印形态是 `{ file, entries[] }`。`--coverage` 输出单个 `{ ok, minCoverage?, total, covered, handwritten, generated, implicit, coverage, files[], pathErrors?, targetErrors?, diagnostics? }` 对象；`--lint` 输出单个 `{ ok, summary, files[], pathErrors?, targetErrors? }` 对象；`--format` 输出单个 `{ ok, changed, written, files[], pathErrors?, targetErrors? }` 对象。`--api-docs` 输出单个 `{ ok, files[], out?, written?, pathErrors?, targetErrors?, diagnostics? }` 对象。路径 / 用法错误使用 `{ pathErrors: [{ path, code, message, suggestion? }] }`。 |
+| `--json` | 打印 / `--draft` / `--emit` / `--from-dts` / `--coverage` / `--lint` / `--format` / `--api-docs` / `--registry` | 打印 / `--draft` / `--emit` / `--from-dts` 为供 agent 审阅的 **JSON 数组**（顶层**恒为数组**，每个输入一个元素）；`--draft` 下每个元素是 `{ file, draftPath, draftSource, diff, entries[] }`，`--emit` 下是 `{ file, sidecar, changed, written, skipped[], issues[], diff? }`，`--from-dts` 下是 `{ file, files[], inputs[], label, draftPath, draftSource, diff, stats, exports[], acceptTargets[], requested, dryRun, changed, draftable, written, wouldWrite?, refused?, errors? }`，打印形态是 `{ file, entries[] }`。`--coverage` 输出单个 `{ ok, minCoverage?, total, covered, handwritten, generated, implicit, coverage, files[], pathErrors?, targetErrors?, diagnostics? }` 对象；`--lint` 输出单个 `{ ok, summary, files[], pathErrors?, targetErrors? }` 对象；`--format` 输出单个 `{ ok, changed, written, files[], pathErrors?, targetErrors? }` 对象。`--api-docs` 输出单个 `{ ok, files[], out?, written?, pathErrors?, targetErrors?, diagnostics? }` 对象。`--registry` 输出单个 `{ ok, schema, entries[], out?, written?, pathErrors?, diagnostics? }` 对象。路径 / 用法错误使用 `{ pathErrors: [{ path, code, message, suggestion? }] }`。 |
 
-打印 / `--draft` / `--from-dts` 仅在用法 / IO 错误时失败（含 `--from-dts --write` 守卫拒绝：既有不同草稿未带 `--force`、人工改过草稿或无可写导出）；`--emit` 另在 `--exit-on-diff` 且有 diff 时失败 —— emit 期间看到的分析诊断只打印，绝不挡 exit。`--coverage` 另在侧车装载错误或（配合 `--min-coverage` 时）聚合覆盖率低于阈值时失败。`--lint` 在契约装载/表面错误与 `nudo:contract-lint` 样式发现时失败；`--format` 在用法 / IO 错误或侧车不可解析时失败（预览有变化本身退出 `0`）。`--api-docs` 在路径/侧车/分析错误、不可满足导出契约与 `--out` 写盘错误时失败。完整表：[CLI Reference](../api/cli-reference.md#nudo-contract)。
+打印 / `--draft` / `--from-dts` 仅在用法 / IO 错误时失败（含 `--from-dts --write` 守卫拒绝：既有不同草稿未带 `--force`、人工改过草稿或无可写导出）；`--emit` 另在 `--exit-on-diff` 且有 diff 时失败 —— emit 期间看到的分析诊断只打印，绝不挡 exit。`--coverage` 另在侧车装载错误或（配合 `--min-coverage` 时）聚合覆盖率低于阈值时失败。`--lint` 在契约装载/表面错误与 `nudo:contract-lint` 样式发现时失败；`--format` 在用法 / IO 错误或侧车不可解析时失败（预览有变化本身退出 `0`）。`--api-docs` 在路径/侧车/分析错误、不可满足导出契约与 `--out` 写盘错误时失败。`--registry` 在路径错误、manifest/加载/API hash 错误与 `--out` 写盘错误时失败。完整表：[CLI Reference](../api/cli-reference.md#nudo-contract)。
 
 ## 用 check 门禁
 
