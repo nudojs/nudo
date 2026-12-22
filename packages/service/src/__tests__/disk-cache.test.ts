@@ -17,6 +17,7 @@ import {
   healthCacheKey,
   contractEmitCacheKey,
   deriveCacheKey,
+  exportCacheKey,
   sha256Hex,
   relativizePath,
   ANALYSIS_ABI,
@@ -274,6 +275,85 @@ describe("test cache key", () => {
         fnNames: ["alpha", "beta"],
       }),
     ).not.toBe(deriveBase);
+
+    const exportGuard = exportCacheKey("/p/a.js", src, {
+      ...baseOpts,
+      format: "guard",
+      includeReturn: true,
+      dialect: "zod",
+    });
+    expect(exportGuard).toHaveLength(64);
+    expect(exportGuard).not.toBe(emitBase);
+    expect(
+      exportCacheKey("/p/a.js", src, {
+        ...baseOpts,
+        format: "guard",
+        includeReturn: false,
+        dialect: "zod",
+      }),
+    ).not.toBe(exportGuard);
+    expect(
+      exportCacheKey("/p/a.js", src, {
+        ...baseOpts,
+        format: "schema",
+        includeReturn: true,
+        dialect: "zod",
+      }),
+    ).not.toBe(exportGuard);
+    expect(
+      exportCacheKey("/p/a.js", src, {
+        ...baseOpts,
+        format: "guard",
+        includeReturn: true,
+        dialect: "zod",
+        brandRegistry: "./brands.js",
+      }),
+    ).not.toBe(exportGuard);
+    expect(
+      exportCacheKey("/p/a.js", src, {
+        ...baseOpts,
+        analysisCfg: { ...baseOpts.analysisCfg, diagnostics: "errors" },
+        format: "guard",
+        includeReturn: true,
+        dialect: "zod",
+      }),
+    ).not.toBe(exportGuard);
+    const exportDts = exportCacheKey("/p/a.js", src, {
+      ...baseOpts,
+      format: "dts",
+      dtsAuthority: "auto",
+      dtsGate: true,
+      dtsGateEnv: "ts:5.0",
+    });
+    expect(exportDts).toHaveLength(64);
+    expect(exportDts).not.toBe(exportGuard);
+    expect(
+      exportCacheKey("/p/a.js", src, {
+        ...baseOpts,
+        format: "dts",
+        dtsAuthority: "nudo",
+        dtsGate: true,
+        dtsGateEnv: "ts:5.0",
+      }),
+    ).not.toBe(exportDts);
+    expect(
+      exportCacheKey("/p/a.js", src, {
+        ...baseOpts,
+        format: "dts",
+        dtsAuthority: "auto",
+        dtsGate: false,
+        dtsGateEnv: "ts:5.0",
+      }),
+    ).not.toBe(exportDts);
+    expect(
+      exportCacheKey("/p/a.js", src, {
+        ...baseOpts,
+        format: "dts",
+        dtsAuthority: "auto",
+        dtsGate: true,
+        dtsGateEnv: "ts:5.1",
+      }),
+    ).not.toBe(exportDts);
   });
 });
 

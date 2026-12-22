@@ -103,6 +103,26 @@ const WORKLOADS: WorkloadDef[] = [
     ],
     editFile: "node_modules/bench-dep/index.nudo.js",
   },
+  {
+    id: "projection",
+    label: "export --format guard src/mod00.js",
+    args: ["export", "--format", "guard", "src/mod00.js", "--json"],
+    editFile: "src/mod00.js",
+  },
+  {
+    id: "dts-src",
+    label: "export --format dts src/mod00.js",
+    args: [
+      "export",
+      "--format",
+      "dts",
+      "src/mod00.js",
+      "--dts-gate",
+      "off",
+      "--json",
+    ],
+    editFile: "src/mod00.js",
+  },
 ];
 
 function usage(): string {

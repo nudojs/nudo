@@ -43,6 +43,8 @@ Workloads:
 | `coverage` | `nudo contract --coverage src --min-coverage 100 --json` |
 | `emit` | `nudo contract --emit emitme.js --all --dry-run --json` |
 | `dts` | `nudo export --format dts node_modules/bench-dep/index.nudo.js --dts-gate off --json` |
+| `projection` | `nudo export --format guard src/mod00.js --json` |
+| `dts-src` | `nudo export --format dts src/mod00.js --dts-gate off --json` |
 
 Reported columns:
 
@@ -52,9 +54,12 @@ Reported columns:
   `benchmark/cache/rss-hook.mjs`, reported in MiB);
 - `.nudo-cache` entries, bytes and namespaces left after the warm phase.
 
-`--dts-gate off` isolates the package-contract graph cache from the TypeScript
-declaration validity gate (which spawns/loads `typescript` and dominates and
-is not cached).
+`--dts-gate off` isolates the package-contract graph / export caches from the
+TypeScript declaration validity gate (which loads `typescript`). The `dts-src`
+workload uses the nudo-authority JavaScript `.d.ts` path (`export` cache);
+`projection` exercises the runtime-validator projection cache (`guard`).
+Package-contract source export (`dts`) still combines the `package-contract`
+graph cache with its projection.
 
 ## Reading the numbers honestly
 

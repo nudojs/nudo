@@ -104,7 +104,7 @@ VS Code 设置 `nudo.inlayHints.parameters`（Zed 对应 `language-servers.nudo.
 
 **条目签名（opt-in，`nudo.cache.sign: true` + `NUDO_CACHE_KEY`）：** 每条缓存条目都用从 `NUDO_CACHE_KEY` 秘密派生的密钥做 HMAC-SHA256 签名。被篡改或伪造的条目验签失败即按 **miss** 处理（重新计算，绝不采信）—— 结构合法的假绿再也过不了门禁。签名与未签名条目键空间分离，轮换密钥 = 干净的全量 miss，不会脏命中。
 
-安全旋钮只大声失败、绝不静默：开了 `sign` 却没有 `NUDO_CACHE_KEY`，或 `sign` 值不是布尔，都是**配置错误** —— `nudo check` / `test` / `contract` / `health` 的缓存使用形态拒绝运行（exit 1，`--json` 面机器可读），而不是悄悄退回无签名。密钥放在 env 或打码的 CI secret 里 —— 永不进仓库、绝不放进缓存目录。
+安全旋钮只大声失败、绝不静默：开了 `sign` 却没有 `NUDO_CACHE_KEY`，或 `sign` 值不是布尔，都是**配置错误** —— `nudo check` / `test` / `contract` / `health` / `export` 的缓存使用形态拒绝运行（exit 1，`--json` 面机器可读），而不是悄悄退回无签名。密钥放在 env 或打码的 CI secret 里 —— 永不进仓库、绝不放进缓存目录。
 
 默认关闭 —— 伪造的缓存报告可能掩盖违例，只在可信机器上开启，并将 `.nudo/cache` 加入 gitignore。落盘内容、fail-open 语义与 CI 指引见[性能 —— `.nudo/cache` 磁盘缓存](../guides/performance.md)。
 
