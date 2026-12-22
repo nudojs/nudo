@@ -608,8 +608,10 @@ export function getCachedOrAnalyze(
   // 活 Abs 已是陈旧世界——先让 service 丢弃会话缓存（本表的条目随之被清），再读。
   enforceSharedWriteBoundary();
   const key = cacheKey(filePath);
-  // 版本 + activeCases 指纹同时命中才复用：case 切换不 bump 文档 version，
-  // 漏掉 casesHash 会把上一 case 的分析结果/lens 原样吐回（B2）
+  // 版本 + source/cases/侧车/项目配置指纹同时命中才复用。sourceHash 必须参与：
+  // workspace/diagnostic 对未打开文件传固定 version=0，若只比 version，磁盘内容
+  // 变化后仍会命中旧 AnalysisResult（编辑器工作区诊断陈旧）。
+  const fp = sourceFingerprint(source);
   const casesHash = casesFingerprint(activeCases);
   const depsHash = depsFingerprint(filePath, source, loadModule);
   const cfgHash = projectConfigFingerprint(filePath);
@@ -620,6 +622,7 @@ export function getCachedOrAnalyze(
   if (
     cached &&
     cached.version === version &&
+    cached.sourceHash === fp &&
     (cached.casesHash ?? "-") === casesHash &&
     (cached.depsHash ?? "-") === depsHash &&
     (cached.cfgHash ?? "-") === cfgHash

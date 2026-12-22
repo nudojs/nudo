@@ -15,6 +15,7 @@
  * directories; results are sorted by file path so reports are deterministic.
  */
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type {
@@ -26,11 +27,60 @@ import { contractConfig, findProjectConfig } from "@nudojs/service";
 import {
   collectPullDiagnostics,
   parseFailureDiagnostic,
+  projectConfigFingerprint,
   type ValidateTextDeps,
 } from "./validation.ts";
 
 export const WORKSPACE_SCAN_MAX_TARGETS = 200;
 export const WORKSPACE_SCAN_MAX_DIRS = 4000;
+
+/** One previous workspace pull result id (LSP `previousResultIds` entry). */
+export type WorkspacePreviousResultId = { uri: string; value: string };
+
+type CachedWorkspaceReport = {
+  /** Content/config inputs used to compute the cached report. */
+  inputKey: string;
+  resultId: string;
+  items: LspDiagnostic[];
+};
+
+/**
+ * Session-scoped workspace diagnostic cache. Owned by one LSP server instance
+ * (not module-global) so separate servers/tests cannot observe each other.
+ */
+export type WorkspaceDiagnosticsCache = Map<string, CachedWorkspaceReport>;
+
+export function createWorkspaceDiagnosticsCache(): WorkspaceDiagnosticsCache {
+  return new Map();
+}
+
+function textFingerprint(text: string): string {
+  return createHash("sha1").update(text).digest("hex");
+}
+
+function reportResultId(
+  uri: string,
+  version: number | null,
+  items: LspDiagnostic[],
+): string {
+  return createHash("sha256")
+    .update(JSON.stringify({ uri, version, items }))
+    .digest("hex");
+}
+
+function inputKeyFor(
+  filePath: string,
+  kind: "source" | "contract",
+  text: string,
+  version: number | null,
+): string {
+  return [
+    kind,
+    textFingerprint(text),
+    version ?? "null",
+    projectConfigFingerprint(filePath),
+  ].join("\0");
+}
 
 export type WorkspaceDiagnosticTarget = {
   filePath: string;
@@ -123,10 +173,20 @@ export async function collectWorkspaceDiagnostics(opts: {
   loadModule?: ValidateTextDeps["loadModule"];
   workspaceRoots?: string[];
   limits?: { maxTargets?: number; maxDirs?: number };
+  /** LSP `previousResultIds`; matching reports return `kind: "unchanged"`. */
+  previousResultIds?: readonly WorkspacePreviousResultId[];
+  /** Optional server-owned cache to avoid recomputing unchanged targets. */
+  cache?: WorkspaceDiagnosticsCache;
 }): Promise<WorkspaceDocumentDiagnosticReport[]> {
   const targets = discoverWorkspaceContractTargets(opts.roots, opts.limits);
+  const previous = new Map<string, string>();
+  for (const prev of opts.previousResultIds ?? []) previous.set(prev.uri, prev.value);
+  const cache = opts.cache;
+  const livePaths = new Set<string>();
   const reports: WorkspaceDocumentDiagnosticReport[] = [];
   for (const target of targets) {
+    const cachePath = resolve(target.filePath);
+    livePaths.add(cachePath);
     const open = opts.openDocument?.(target.filePath);
     let text = open?.text;
     const version = open?.version ?? null;
@@ -138,23 +198,44 @@ export async function collectWorkspaceDiagnostics(opts: {
       }
     }
     const uri = pathToFileURL(target.filePath).href;
+    const inputKey = inputKeyFor(target.filePath, target.kind, text, version);
+    const cached = cache?.get(cachePath);
     let items: LspDiagnostic[];
-    try {
-      items =
-        target.kind === "source"
-          ? await collectPullDiagnostics({
-              filePath: target.filePath,
-              uri,
-              text,
-              version: open?.version ?? 0,
-              ...(opts.loadModule ? { loadModule: opts.loadModule } : {}),
-              ...(opts.workspaceRoots ? { workspaceRoots: opts.workspaceRoots } : {}),
-            })
-          : contractSyntaxDiagnostics(target.filePath, text);
-    } catch (err) {
-      items = [parseFailureDiagnostic(target.filePath, text, err)];
+    let resultId: string;
+    if (cached && cached.inputKey === inputKey) {
+      items = cached.items;
+      resultId = cached.resultId;
+    } else {
+      try {
+        items =
+          target.kind === "source"
+            ? await collectPullDiagnostics({
+                filePath: target.filePath,
+                uri,
+                text,
+                version: open?.version ?? 0,
+                ...(opts.loadModule ? { loadModule: opts.loadModule } : {}),
+                ...(opts.workspaceRoots ? { workspaceRoots: opts.workspaceRoots } : {}),
+              })
+            : contractSyntaxDiagnostics(target.filePath, text);
+      } catch (err) {
+        items = [parseFailureDiagnostic(target.filePath, text, err)];
+      }
+      resultId = reportResultId(uri, version, items);
+      cache?.set(cachePath, { inputKey, resultId, items });
     }
-    reports.push({ uri, version, kind: "full", items });
+    if (previous.get(uri) === resultId) {
+      reports.push({ kind: "unchanged", uri, version, resultId });
+    } else {
+      reports.push({ kind: "full", uri, version, items, resultId });
+    }
+  }
+  if (cache) {
+    // Bounded to the current workspace target set: removed/moved files do not
+    // leave stale reports behind.
+    for (const key of cache.keys()) {
+      if (!livePaths.has(key)) cache.delete(key);
+    }
   }
   return reports;
 }

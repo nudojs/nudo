@@ -39,7 +39,7 @@ Nudo 只交付**一个**语言服务器（`@nudojs/lsp`）。编辑器差异仅�
 
 | 能力 | 服务器 handler | 说明 |
 |------|----------------|------|
-| Diagnostics | `validateText`（push）+ `diagnosticProvider`（pull） | 自适应防抖 300/400/800 ms；过期 generation 可取消（A8）；pull 仅在 version + casesHash + depsHash 全匹配时命中缓存 |
+| Diagnostics | `validateText`（push）+ `diagnosticProvider`（pull） | 自适应防抖 300/400/800 ms；过期 generation 可取消（A8）；pull 仅在 version + sourceHash + casesHash + depsHash + config 全匹配时命中缓存 |
 | Hover | `onHover` | Abs / intension；导出函数名首行 `● contract / hw\|gen\|imp`（A7） |
 | 补全（`.`） | `onCompletion` | 按推断类型给出 property/method；侧车契约形参 shape 驱动函数体内成员补全 |
 | CodeLens | `onCodeLens` | **观察选择器**：`●/○ contract / hw\|gen\|imp`（默认激活）+ persist/update；`●/○ case "…"` 选项跟随（`nudo.selectCase` / `nudo.selectContract`） |
@@ -51,7 +51,7 @@ Nudo 只交付**一个**语言服务器（`@nudojs/lsp`）。编辑器差异仅�
 | Semantic tokens（full） | `languages.semanticTokens` | 图例含 `contract` / `generated` / `derived` contract modifier（A7） |
 | Execute command | `nudo.*` | `selectCase`、`contract`、`contract.draft`、`contract.emit`、agent 工具 |
 | Custom request | `nudo/…` | 与 command 同一 handler（E5）；协议契约用 slash 形式 |
-| Pull diagnostics | `diagnosticProvider` | `interFileDependencies: false`；`textDocument/diagnostic` 按打开文档，`workspace/diagnostic` 有界工作区扫描（带侧车源文件 + 契约模块） |
+| Pull diagnostics | `diagnosticProvider` | `interFileDependencies: false`；`textDocument/diagnostic` 按打开文档，`workspace/diagnostic` 有界工作区扫描（带侧车源文件 + 契约模块；`resultId`/`previousResultIds` 增量 unchanged 报告） |
 
 **文件检测（A1/A2）：** 目标为 `.js` / `.mjs` / `.ts`。**出厂默认 `nudo.analysis.mode = "exports"`** — 完整门禁语义：[共存](../guides/coexistence.md#何时用-modedirectives-vs-modeexports)。CodeLens contract 档使用更宽的目标路径——诊断可对无指令文件保持安静，档位仍可见。
 

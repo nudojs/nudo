@@ -215,7 +215,8 @@
 - P4.3（第三片，2026-12-22）：Vite 插件依赖监视与 HMR——分析侧读取的侧车、path-env 模板、项目 `package.json` 与 `@nudo:` 加载模块经 `addWatchFile` 进入 Rollup/Vite watch；dev 模式 `hotUpdate`（Vite 6+）与 `handleHotUpdate`（Vite 5）把这些非运行时文件变更映射回受影响源模块重新 transform；普通运行时模块 HMR 保持由 Vite 处理；依赖反向表在 `buildStart`/config 解析清空、跨 `watchChange` 保留；`addWatchFile` 缺失的宿主上下文安全跳过。
 - P4.4（首片，2026-12-22）：`nudo check --isolated`——在 Node 权限模型子进程中执行整条 check（只读文件系统、禁写/网络/子进程/addons/WASI/inspector/FFI，构建后的 CLI 禁 worker；仅传白名单环境、缓存关闭；继承 stdio 与退出码）；拒绝 `--watch`/`--fix`/`--write`/`--only`/`--dry-run`/`--gitlab`；缺少 `--permission`/`--allow-net` 时 fail-closed；隔离测试覆盖输出对等、env/写盘/子进程阻断与缓存关闭；文档明确宿主文件只读仍可读、不替代无密钥一次性 runner 与容器。
 - P4.4（第二片，2026-12-22）：缓存签名预检与 fail-closed 收口——`nudo contract` 的 `--api-docs` 与治理/注册表模式（`--api-hash` / `--api-diff` / `--health` / `--registry`）加入 `nudo.cache.sign` 预检（目录/包契约路径按缓存所属项目解析，`node_modules` 内契约归消费者项目；缺 key 或 sign 形状非法时走各自 usage-error 信封且不写 `--out`）；`package-contract` 图缓存解析不再 catch 吞掉 `DiskCacheSignError`，服务/library 调用面 fail-closed；隔离 check 子进程因缓存被禁用而跳过签名预检（signed 项目无 `NUDO_CACHE_KEY` 仍可隔离运行）。
-- 仍待实施：P4.3 生态稳定版与工具（`contract --api-docs`、`contract --registry`、Vite 依赖监视/HMR 已落地；其余 guard/schema/standard/migrate 稳定版、Vite 插件/编辑器客户端集成其余深化、typed lint/发布流程其余工具、公开成功案例）、P4.4 其余（更强 OS 级隔离/容器配方、不可信 PR 默认流水线集成）、P4.5 证据驱动残余（生成器 CPS、fork 动态写、Phase 4）保持暂缓。
+- P4.3（第四片，2026-12-23）：LSP 增量 workspace 诊断与 stale 缓存修复——`workspace/diagnostic` 报告带确定性 `resultId`，按客户端 `previousResultIds` 返回 `kind: "unchanged"`（省略 items）；每个 LSP server 实例持有按目标路径有界的报告缓存，键含内容指纹、打开文档版本与项目配置，watched 文件/依赖 buffer/配置/工作区根变更时清空；修复未打开文件在固定版本下源码变化仍命中旧 `AnalysisResult` 的 stale 结果（`sourceHash` 纳入 `getCachedOrAnalyze` 命中条件）。
+- 仍待实施：P4.3 生态稳定版与工具（`contract --api-docs`、`contract --registry`、Vite 依赖监视/HMR、LSP 增量 workspace 诊断已落地；其余 guard/schema/standard/migrate 稳定版、Vite 插件/编辑器客户端集成其余深化、typed lint/发布流程其余工具、公开成功案例）、P4.4 其余（更强 OS 级隔离/容器配方、不可信 PR 默认流水线集成）、P4.5 证据驱动残余（生成器 CPS、fork 动态写、Phase 4）保持暂缓。
 
 ## 5. 跨阶段验收与门禁
 

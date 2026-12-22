@@ -72,7 +72,7 @@ import {
   type AgentToolResult,
 } from "./agent-tools.ts";
 import { NUDO_EXECUTE_COMMANDS, NUDO_AGENT_TOOL_NAMES } from "./public-api.ts";
-import { collectWorkspaceDiagnostics } from "./workspace-diagnostics.ts";
+import { collectWorkspaceDiagnostics, createWorkspaceDiagnosticsCache } from "./workspace-diagnostics.ts";
 import { SEMANTIC_TOKEN_TYPES as TOKEN_TYPES, SEMANTIC_TOKEN_MODIFIERS as TOKEN_MODIFIERS } from "./semantic-tokens.ts";
 import {
   watchedFilesListeners,
@@ -198,6 +198,8 @@ export function createNudoServer(connection: Connection): NudoServerHandle {
    * 诊断，无上次则标单条 Analysis error（与 push 的 validateText catch 同口径）。
    */
   const lastPullItems = new Map<string, ReturnType<typeof toLspDiagnostic>[]>();
+  /** Workspace pull cache + result ids; cleared when inputs may have changed. */
+  const workspaceDiagnosticsCache = createWorkspaceDiagnosticsCache();
 
   function getActiveCasesForUri(uri: string): Map<string, number> {
     const existing = activeCases.get(uri);
@@ -449,6 +451,7 @@ export function createNudoServer(connection: Connection): NudoServerHandle {
     // 根集合变了 ⇒ 授权边界与脱敏根都变了：新纳入的已打开文档重检一次
     // （新纳入 → 出诊断；新排除 → 清诊断），并让客户端重拉 pull 诊断。
     nudoFileCache.clear();
+    workspaceDiagnosticsCache.clear();
     for (const doc of documents.all()) {
       const fp = uriToFilePath(doc.uri);
       if (!fp || !isNudoTargetPathWithToolchain(fp)) continue;
@@ -541,6 +544,7 @@ export function createNudoServer(connection: Connection): NudoServerHandle {
     // 回声（同一 version + 同一内容）不再重复跑一遍校验（Bug 776）。
     validatedFingerprints.set(event.document.uri, documentFingerprint(event.document));
     const openPath = uriToFilePath(event.document.uri);
+    if (isNudoDepPath(openPath)) workspaceDiagnosticsCache.clear();
     // A4：打开侧车（含新建 buffer）→ 立即尝试重检已登记 parent
     if (isNudoDepPath(openPath)) {
       void handleNudoDepFileChanged(openPath, validationDeps())
@@ -564,6 +568,7 @@ export function createNudoServer(connection: Connection): NudoServerHandle {
     validatedFingerprints.set(uri, documentFingerprint(change.document));
     const filePath = uriToFilePath(uri);
     nudoFileCache.delete(uri);
+    if (isNudoDepPath(filePath)) workspaceDiagnosticsCache.clear();
     const existing = debounceTimers.get(uri);
     if (existing) clearTimeout(existing);
 
@@ -600,6 +605,9 @@ export function createNudoServer(connection: Connection): NudoServerHandle {
     debounceTimers.delete(event.document.uri);
     nudoFileCache.delete(event.document.uri);
     lastPullItems.delete(event.document.uri);
+    if (isNudoDepPath(uriToFilePath(event.document.uri))) {
+      workspaceDiagnosticsCache.clear();
+    }
     const key = cacheKey(event.document.uri);
     analysisCache.delete(key);
     activeCases.delete(event.document.uri);
@@ -738,6 +746,7 @@ export function createNudoServer(connection: Connection): NudoServerHandle {
     }
     // gate 结果失效：重检打开文档（新纳入 → 出诊断；新排除 → 清诊断）
     nudoFileCache.clear();
+    workspaceDiagnosticsCache.clear();
     for (const doc of documents.all()) {
       const fp = uriToFilePath(doc.uri);
       if (!fp || !isNudoTargetPathWithToolchain(fp)) continue;
@@ -753,6 +762,7 @@ export function createNudoServer(connection: Connection): NudoServerHandle {
     nudoFileCache,
     validationDeps,
     refreshPullDiagnostics,
+    invalidateWorkspaceDiagnostics: () => workspaceDiagnosticsCache.clear(),
     onDidChangeWatchedFiles: (handler) => {
       connection.onDidChangeWatchedFiles((event) => handler(event));
     },
@@ -1101,7 +1111,7 @@ export function createNudoServer(connection: Connection): NudoServerHandle {
     }
   });
 
-  connection.languages.diagnostics.onWorkspace(async () => {
+  connection.languages.diagnostics.onWorkspace(async (params) => {
     if (workspaceRoots.length === 0) return { items: [] };
     try {
       const openByPath = new Map<string, ReturnType<typeof documents.get>>();
@@ -1115,6 +1125,8 @@ export function createNudoServer(connection: Connection): NudoServerHandle {
         },
         loadModule: validationDeps().loadModule,
         workspaceRoots,
+        previousResultIds: params?.previousResultIds ?? [],
+        cache: workspaceDiagnosticsCache,
       });
       return { items };
     } catch (err) {
