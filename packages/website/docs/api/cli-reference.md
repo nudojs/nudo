@@ -249,6 +249,8 @@ nudo contract --emit <paths...> [--fn <name>] [--all] [--dry-run] [--exit-on-dif
 nudo contract --draft <paths...> [--write] [--json] [--fn <name>] [--dry-run] [--from <paths...>]
 nudo contract --from-dts <paths...> [--write] [--dry-run] [--force] [--json]
 nudo contract --coverage <paths...> [--min-coverage <percent>] [--json]
+nudo contract --lint <paths...> [--json]
+nudo contract --format <paths...> [--write] [--json]
 nudo contract --api-hash <*.nudo.js...> [--trusted] [--json]
 nudo contract <next.nudo.js> --api-diff <base.nudo.js> [--fail-on-breaking] [--trusted] [--json]
 nudo contract --health [pkgDir] [--trusted] [--json]
@@ -272,7 +274,9 @@ nudo contract --sign <file> --key-id <id> --key <private.pem> [--json]
 | `--from-dts` | Reverse TypeScript `.d.ts` / `.d.mts` / `.d.cts` declarations, annotated `.ts` / `.mts` / `.cts` sources, directories, or an npm package's types (the positional `<paths...>`), into a reviewable `@nudo:draft` (`*.nudo.draft.ts` beside the declaration/TS source; JS runtime inputs resolve their `.d.ts` / `.d.mts` / `.d.cts` sibling). **Not enforced** until you review it and copy accepted exports into the runtime module's sidecar (`*.nudo.ts` beside a TS module, `*.nudo.js` beside a JS module) — see [Migrate from TypeScript](../guides/migrating-from-typescript.md) |
 | `--coverage` | Report exported callable contract coverage (functions and class/object methods surfaced by `nudo contract`): `handwritten`/`generated` count as covered, `implicit` is uncovered; local helpers are excluded. A file with no exported callable entries reports `total: 0` and `100%`. Sidecar load diagnostics still fail with exit `1`; exclusive with other contract modes and `--from`/`--trusted`. |
 | `--min-coverage <percent>` | With `--coverage`: exit `1` when aggregate coverage is below `<percent>` (0–100). |
-| `--write` | With `--draft` / `--from-dts`: write the draft to disk (`*.nudo.draft.js` for JS `--draft`, `*.nudo.draft.ts` for TS sources and `--from-dts`). With `--from-dts`, the draft is written **next to the source declaration/TS file** (not into the current directory) and an **existing draft that differs is never silently overwritten** — the command refuses and exits `1`. |
+| `--lint` | Report contract load/binding/surface errors (extra params, unsatisfiable/undecidable conjunctions) and generated-section metadata drift in the target's `*.nudo.js` / `*.nudo.ts` sidecar. Style findings use `nudo:contract-lint` (exit `1`); fix canonical metadata with `--format`, missing/stale metadata with `--emit`. Read-only; exclusive with other contract modes and `--from`/`--trusted`. `--json` emits one `{ ok, summary, files[], pathErrors?, targetErrors? }` object. |
+| `--format` | Canonicalize generated-section header and `// source:` / `// evidence:` / `// derived-from:` metadata lines in sidecars. Default is preview (unified diff, exit `0` when only formatting would change); `--write` applies atomically. Handwritten code, constraint expressions, comments, BOM, and line endings stay untouched; missing metadata is never invented; an unparseable sidecar fails closed with `nudo:contract-load`. Exclusive with other contract modes; `--write` and `--json` may be combined. |
+| `--write` | With `--draft` / `--from-dts`: write the draft to disk (`*.nudo.draft.js` for JS `--draft`, `*.nudo.draft.ts` for TS sources and `--from-dts`). With `--from-dts`, the draft is written **next to the source declaration/TS file** (not into the current directory) and an **existing draft that differs is never silently overwritten** — the command refuses and exits `1`. With `--format`: apply canonical generated metadata to the sidecar atomically (default is preview). |
 | `--force` | With `--from-dts --write`: overwrite an existing **machine-generated** draft that differs (same escape hatch as `NUDO_DRAFT_FORCE=1`). A **hand-edited** draft is never overwritten — merge it manually or delete it to regenerate (exit `1`). |
 | `--fn <name>` | Restrict to one function (**repeatable**; may name a downstream derivation target when a handwritten root exists) |
 | `--all` | Emit all eligible functions |
@@ -287,7 +291,7 @@ nudo contract --sign <file> --key-id <id> --key <private.pem> [--json]
 | `--key <path>` | With `--sign`: path to the Ed25519 PKCS8 private key PEM. Never printed; public key goes to consumer trust config. |
 | `--trusted` | With `--api-hash` / `--api-diff` / `--health`: allow trusted sidecar-JS fallback after restricted runtime failure (local explicit/reviewed package check; not a sandbox). |
 | `--fail-on-breaking` | With `--api-diff`: exit `1` when breaking changes are reported. |
-| `--json` | Machine face for **print / `--draft` / `--emit` / `--from-dts` / `--coverage` / governance modes**: the top level is always a JSON **array** for print/draft/emit/from-dts/`--api-hash` (one element per input), `--coverage` emits one coverage report object, while `--sign` emits one `{ file, package, version, subpath, keyId, signature, payloadHash }` object (or `{ errors[] }`). `--draft` elements are `{ file, draftPath, draftSource, diff, entries[] }`, `--emit` elements are `{ file, sidecar, changed, written, skipped[], issues[], diff? }`, print elements are `{ file, entries[] }` (AI4), and `--from-dts` elements are `{ file, files[], inputs[], label, draftPath, draftSource, diff, stats, exports[], acceptTargets[], requested, dryRun, changed, draftable, written, wouldWrite?, refused?, errors? }` with path/usage errors in `pathErrors[]`. `--api-hash` emits an array of `{ file, algorithm, hash, entries[] }`; `--api-diff` emits `{ baseFile, nextFile, algorithm, baseHash, nextHash, compatible, added, removed, changed, changes[] }`; `--health` emits the health report object. |
+| `--json` | Machine face for **print / `--draft` / `--emit` / `--from-dts` / `--coverage` / `--lint` / `--format` / governance modes**: the top level is always a JSON **array** for print/draft/emit/from-dts/`--api-hash` (one element per input); `--coverage` emits one coverage report object; `--lint` emits one `{ ok, summary, files[], pathErrors?, targetErrors? }` object; `--format` emits one `{ ok, changed, written, files[], pathErrors?, targetErrors? }` object; while `--sign` emits one `{ file, package, version, subpath, keyId, signature, payloadHash }` object (or `{ errors[] }`). `--draft` elements are `{ file, draftPath, draftSource, diff, entries[] }`, `--emit` elements are `{ file, sidecar, changed, written, skipped[], issues[], diff? }`, print elements are `{ file, entries[] }` (AI4), and `--from-dts` elements are `{ file, files[], inputs[], label, draftPath, draftSource, diff, stats, exports[], acceptTargets[], requested, dryRun, changed, draftable, written, wouldWrite?, refused?, errors? }` with path/usage errors in `pathErrors[]`. `--api-hash` emits an array of `{ file, algorithm, hash, entries[] }`; `--api-diff` emits `{ baseFile, nextFile, algorithm, baseHash, nextHash, compatible, added, removed, changed, changes[] }`; `--health` emits the health report object. |
 
 **Examples:**
 
@@ -296,6 +300,8 @@ nudo contract calc.js
 nudo contract --draft double.js --write
 nudo contract --from-dts ./my-pkg/src/index.ts
 nudo contract --coverage src/ --min-coverage 80 --json
+nudo contract --lint src/ --json
+nudo contract --format src/ --write --json
 nudo contract --emit lib.js --fn add2
 nudo contract --api-hash dist/index.nudo.js
 nudo contract dist/index.nudo.js --api-diff old/index.nudo.js --fail-on-breaking
@@ -316,7 +322,7 @@ Handwritten bindings always win; emit refuses to overwrite them (`nudo:contract-
 | Code | Meaning |
 |------|---------|
 | `0` | Success |
-| `1` | Usage / IO error; or `--exit-on-diff` with a non-empty would-be write; or `--coverage` sidecar load error / below `--min-coverage` |
+| `1` | Usage / IO error; or `--exit-on-diff` with a non-empty would-be write; or `--coverage` sidecar load error / below `--min-coverage`; or `--lint` contract/surface/style errors; or `--format` unparseable sidecar / write error |
 
 ---
 

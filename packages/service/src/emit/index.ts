@@ -23,6 +23,21 @@ export {
 } from "./contract-coverage.ts";
 
 export {
+  lintContractFile,
+  type ContractLintDiagnostic,
+  type ContractLintOpts,
+  type ContractLintResult,
+  type ContractLintRule,
+  type ContractLintSummary,
+} from "./contract-lint.ts";
+
+export {
+  formatContractFile,
+  type ContractFormatOpts,
+  type ContractFormatResult,
+} from "./contract-format.ts";
+
+export {
   emitContract,
   formatEmitSummary,
   type EmitContractOpts,

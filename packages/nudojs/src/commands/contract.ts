@@ -29,6 +29,8 @@ import { runContractDraft } from "./contract-draft.ts";
 import { runContractEmit } from "./contract-emit.ts";
 import { runContractFromDts } from "./contract-from-dts.ts";
 import { runContractCoverage } from "./contract-coverage.ts";
+import { runContractLint } from "./contract-lint.ts";
+import { runContractFormat } from "./contract-format.ts";
 import {
   runContractApiHash,
   runContractApiDiff,
@@ -364,7 +366,15 @@ export function registerContractCommand(program: Command): void {
       "--min-coverage <percent>",
       "With --coverage: exit 1 when aggregate coverage is below <percent> (0-100)",
     )
-    .option("--write", "With --draft / --from-dts: write draft on disk")
+    .option(
+      "--lint",
+      "Lint contract loading, surface consistency, and generated-section metadata (read-only)",
+    )
+    .option(
+      "--format",
+      "Canonicalize @generated section metadata in sidecars (preview by default; use --write)",
+    )
+    .option("--write", "With --draft / --from-dts / --format: write output on disk")
     .option(
       "--fn <name>",
       "With --emit/--draft: only these export names (repeatable)",
@@ -389,12 +399,14 @@ export function registerContractCommand(program: Command): void {
     // `contract-from-dts.ts`）。
     .option(
       "--json",
-      "Machine face for print / --draft / --emit / --from-dts / --coverage: for print / --draft / --emit / --from-dts the top level is always a JSON array (one element per input), and the element shape differs per mode. " +
+      "Machine face for print / --draft / --emit / --from-dts / --coverage / --lint / --format: for print / --draft / --emit / --from-dts the top level is always a JSON array (one element per input), and the element shape differs per mode. " +
         "print elements: { file, entries[] }. " +
         "--draft elements: { file, draftPath, draftSource, diff, entries[] }. " +
         "--emit elements: { file, sidecar, changed, written, skipped[], issues[], diff? }. " +
         "--from-dts elements: { file, files[], inputs[], label, draftPath, draftSource, diff, stats, exports[], acceptTargets[], requested, dryRun, changed, draftable, written, refused? }. " +
         "--coverage emits one { ok, minCoverage?, total, covered, handwritten, generated, implicit, coverage, files[], pathErrors?, targetErrors?, diagnostics? } object. " +
+        "--lint emits one { ok, summary, files[], pathErrors?, targetErrors? } object. " +
+        "--format emits one { ok, changed, written, files[], pathErrors?, targetErrors? } object. " +
         "Path/usage errors use { pathErrors: [{ path, code, message, suggestion? }] }.",
     )
     // 族 20 · Bug 944：`--from-dts --write` 现在拒绝覆盖既有草稿（存在性检查）
@@ -439,6 +451,8 @@ export function registerContractCommand(program: Command): void {
           fromDts?: boolean;
           coverage?: boolean;
           minCoverage?: string;
+          lint?: boolean;
+          format?: boolean;
           write?: boolean;
           force?: boolean;
           fn?: string[];
@@ -488,9 +502,9 @@ export function registerContractCommand(program: Command): void {
           process.exitCode = 1;
         };
         /**
-         * `--coverage` machine face is one object (not the array used by the
-         * print/draft/emit/from-dts faces). Usage failures still carry a
-         * machine-readable reason in `pathErrors[]`.
+         * `--coverage` / `--lint` / `--format` machine face is one object (not
+         * the array used by the print/draft/emit/from-dts faces). Usage
+         * failures still carry a machine-readable reason in `pathErrors[]`.
          */
         const coverageUsageError = (message: string, suggestion?: string): void => {
           if (jsonMode) {
@@ -517,7 +531,12 @@ export function registerContractCommand(program: Command): void {
           }
           process.exitCode = 1;
         };
-        if (opts.minCoverage !== undefined && opts.coverage !== true) {
+        if (
+          opts.minCoverage !== undefined &&
+          opts.coverage !== true &&
+          opts.lint !== true &&
+          opts.format !== true
+        ) {
           usageError("Usage error: --min-coverage requires --coverage");
           return;
         }
@@ -527,6 +546,8 @@ export function registerContractCommand(program: Command): void {
             opts.emit ? "--emit" : undefined,
             opts.draft ? "--draft" : undefined,
             opts.fromDts ? "--from-dts" : undefined,
+            opts.lint === true ? "--lint" : undefined,
+            opts.format === true ? "--format" : undefined,
             opts.write ? "--write" : undefined,
             opts.fn && opts.fn.length > 0 ? "--fn" : undefined,
             opts.all ? "--all" : undefined,
@@ -565,6 +586,80 @@ export function registerContractCommand(program: Command): void {
             coverageUsageError(
               "Usage error: `nudo contract --coverage` needs at least one path",
               "pass a file or directory to measure contract coverage",
+            );
+            return;
+          }
+        }
+        if (opts.lint === true) {
+          const lintConflicts = [
+            opts.emit ? "--emit" : undefined,
+            opts.draft ? "--draft" : undefined,
+            opts.fromDts ? "--from-dts" : undefined,
+            opts.coverage ? "--coverage" : undefined,
+            opts.format ? "--format" : undefined,
+            opts.minCoverage !== undefined ? "--min-coverage" : undefined,
+            opts.write ? "--write" : undefined,
+            opts.fn && opts.fn.length > 0 ? "--fn" : undefined,
+            opts.all ? "--all" : undefined,
+            opts.dryRun ? "--dry-run" : undefined,
+            opts.exitOnDiff ? "--exit-on-diff" : undefined,
+            opts.from && opts.from.length > 0 ? "--from" : undefined,
+            opts.force ? "--force" : undefined,
+            opts.apiHash === true ? "--api-hash" : undefined,
+            opts.apiDiff !== undefined ? "--api-diff" : undefined,
+            opts.health === true ? "--health" : undefined,
+            opts.sign !== undefined ? "--sign" : undefined,
+            opts.keyId !== undefined ? "--key-id" : undefined,
+            opts.key !== undefined ? "--key" : undefined,
+            opts.trusted === true ? "--trusted" : undefined,
+            opts.failOnBreaking === true ? "--fail-on-breaking" : undefined,
+          ].filter((flag): flag is string => flag !== undefined);
+          if (lintConflicts.length > 0) {
+            coverageUsageError(
+              `Usage error: --lint cannot be combined with ${lintConflicts.join(" / ")}`,
+            );
+            return;
+          }
+          if (paths.length === 0) {
+            coverageUsageError(
+              "Usage error: `nudo contract --lint` needs at least one path",
+              "pass a file or directory to lint contracts",
+            );
+            return;
+          }
+        }
+        if (opts.format === true) {
+          const formatConflicts = [
+            opts.emit ? "--emit" : undefined,
+            opts.draft ? "--draft" : undefined,
+            opts.fromDts ? "--from-dts" : undefined,
+            opts.coverage ? "--coverage" : undefined,
+            opts.minCoverage !== undefined ? "--min-coverage" : undefined,
+            opts.force ? "--force" : undefined,
+            opts.fn && opts.fn.length > 0 ? "--fn" : undefined,
+            opts.all ? "--all" : undefined,
+            opts.dryRun ? "--dry-run" : undefined,
+            opts.exitOnDiff ? "--exit-on-diff" : undefined,
+            opts.from && opts.from.length > 0 ? "--from" : undefined,
+            opts.apiHash === true ? "--api-hash" : undefined,
+            opts.apiDiff !== undefined ? "--api-diff" : undefined,
+            opts.health === true ? "--health" : undefined,
+            opts.sign !== undefined ? "--sign" : undefined,
+            opts.keyId !== undefined ? "--key-id" : undefined,
+            opts.key !== undefined ? "--key" : undefined,
+            opts.trusted === true ? "--trusted" : undefined,
+            opts.failOnBreaking === true ? "--fail-on-breaking" : undefined,
+          ].filter((flag): flag is string => flag !== undefined);
+          if (formatConflicts.length > 0) {
+            coverageUsageError(
+              `Usage error: --format cannot be combined with ${formatConflicts.join(" / ")}`,
+            );
+            return;
+          }
+          if (paths.length === 0) {
+            coverageUsageError(
+              "Usage error: `nudo contract --format` needs at least one path",
+              "pass a file or directory whose sidecars should be formatted",
             );
             return;
           }
@@ -730,10 +825,10 @@ export function registerContractCommand(program: Command): void {
           );
           return;
         }
-        // ③ `--write` 需要草稿模式：**`--draft` 或 `--from-dts`**
-        //    （help 与 cli-reference 的口径都是「With --draft / --from-dts」）
-        if (opts.write === true && !opts.draft && !opts.fromDts) {
-          usageError("Usage error: --write requires --draft");
+        // ③ `--write` 需要草稿/格式模式：**`--draft` / `--from-dts` / `--format`**
+        //    （help 与 cli-reference 的口径都是「With --draft / --from-dts / --format」）
+        if (opts.write === true && !opts.draft && !opts.fromDts && !opts.format) {
+          usageError("Usage error: --write requires --draft, --from-dts, or --format");
           return;
         }
         // ④ `--exit-on-diff` 需要 `--emit --dry-run`（对所有模式生效，含 `--from-dts`）
@@ -791,6 +886,32 @@ export function registerContractCommand(program: Command): void {
         // `nudo.cache.sign` 预检（B3 信任面）：签名开但 NUDO_CACHE_KEY 缺席 ⇒
         // 拒绝运行（打印面同样会开 iface 磁盘缓存；安全旋钮不静默降级）
         const signErr = diskCacheSignConfigError(targets);
+        if (opts.lint === true || opts.format === true) {
+          if (signErr) {
+            coverageUsageError(signErr);
+            return;
+          }
+          const common = {
+            json: jsonMode,
+            targetErrors,
+            ...(roots.length === 0 &&
+            targets.length > 0 &&
+            targetErrors.length === 0
+              ? {
+                  noTargetsMessage: `Usage error: no nudo analysis targets in the given paths: ${paths.join(", ")}`,
+                }
+              : {}),
+          };
+          if (opts.lint === true) {
+            await runContractLint(roots, common);
+          } else {
+            await runContractFormat(roots, {
+              ...common,
+              write: opts.write === true,
+            });
+          }
+          return;
+        }
         if (opts.coverage === true) {
           if (signErr) {
             coverageUsageError(signErr);

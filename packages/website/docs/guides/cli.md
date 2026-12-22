@@ -163,7 +163,7 @@ Draft, print, or emit effective contracts (handwritten / generated / implicit la
 ```bash
 nudo contract <path> [--emit] [--draft] [--write] [--fn name] [--all]
               [--dry-run] [--exit-on-diff] [--from paths…] [--from-dts]
-              [--coverage] [--min-coverage percent]
+              [--coverage] [--min-coverage percent] [--lint] [--format]
 ```
 
 ```bash
@@ -180,6 +180,7 @@ nudo contract --emit src/lib.js --all --dry-run --exit-on-diff  # CI drift gate
 - Usage-site evidence: `--from <paths…>`.
 - `--from-dts <paths…>` reverses TypeScript `.d.ts` / annotated TS sources / package types into a reviewable `@nudo:draft` (`*.nudo.draft.ts` beside the source; `[--write] [--dry-run] [--force] [--json]`) — **not** enforced until you copy accepted exports into the runtime sidecar (`*.nudo.ts` beside TS, `*.nudo.js` beside JS; see [Migrate from TypeScript](./migrating-from-typescript.md)).
 - `--coverage <paths…> [--min-coverage <percent>] [--json]` reports exported callable contract coverage (`handwritten`/`generated` vs `implicit`) and optionally gates the aggregate; see [Contract coverage](./contract.md#contract-coverage---coverage).
+- `--lint <paths…> [--json]` reports contract load/surface errors and generated-section metadata drift; `--format <paths…> [--write] [--json]` previews and writes canonical generated metadata only; see [Contract lint/format](./contract.md#contract-lintformat---lint----format).
 
 ---
 
