@@ -8,7 +8,7 @@ description: Nudo analysis performance — budgets (forks, calls, call sites), t
 Two separate levers, often confused:
 
 - **Budgets** govern **precision**. Nudo analyzes finite approximations of (possibly infinite) executions. When a budget is hit, the affected results widen (`#widened`) and a diagnostic says so — never silently.
-- **The disk cache** (`.nudo/cache`) governs **repeat-run latency** for a subset of cold paths: contract reads, package-contract graphs, and whole-file `check` / `test` / `health` reports. It is **off by default** and never accelerates `contract --emit` or `export`'s whole projection chain.
+- **The disk cache** (`.nudo/cache`) governs **repeat-run latency** for a subset of cold paths: contract reads, `contract --emit` direct-branch results, package-contract graphs, and whole-file `check` / `test` / `health` reports. It is **off by default** and never accelerates `contract --emit`'s root-driven derivation pass or `export`'s whole projection chain.
 
 ## Analysis budgets
 
@@ -68,6 +68,7 @@ What lands on disk (namespaced subdirectories under the root):
 | `check` | whole-file `CheckJson` reports | `nudo check` cold path for unchanged files — never with `--from` (live-injected evidence is not reusable as a whole report) |
 | `test` | `CaseJson` + assertion report data + env-load failure records (no Abs / `AnalysisResult`) | `nudo test` cold path — never with `--from` / `--freeze` / `--abs`; `--both-paths` / `--only` selections are part of the key |
 | `health` | `HealthReport` facts (no `file`; `configShape` recomputed live on hit) | `nudo health` cold path — never with `--from` |
+| `contract-emit` | `emitContract` direct-branch result (`written` / `skipped` / `issues` / `finalContent` / `diff`; no Abs / `AnalysisResult`) | `contract --emit` / `emitContract` cold path — never with `--from`, buffer sources, or a custom loader; non-dry-run hits still perform the atomic sidecar write |
 
 **Keys are content-addressed:** sha256 over source + sidecar + dependency contents + config dimensions (e.g. `contract.autoBind`), prefixed with the analysis ABI (`nudo-check-cache-v…+<version>`, which includes the TypeScript version — not `package.json#version`). Upgrading `@nudojs/*` changes the prefix → the whole layer misses cleanly. Change source, sidecar, or a dependency → the key changes → natural miss.
 
@@ -106,8 +107,8 @@ A separate cross-project cache at `~/.cache/nudo/deps` (override: `NUDO_DEPS_CAC
 
 Honest boundary:
 
-- **Serves:** `contract` printing / contract-read cold start; package-contract graph loads; opt-in `check` / `test` / `health` cold paths (unchanged files); the harvest dependency layer.
-- **Does not serve:** `contract --emit`'s full evaluator analysis and write decision; `export`'s whole projection chain; `test --freeze` / `test --abs`; any `--from` live evidence mode.
+- **Serves:** `contract` printing / contract-read cold start; `contract --emit` direct-branch results; package-contract graph loads; opt-in `check` / `test` / `health` cold paths (unchanged files); the harvest dependency layer.
+- **Does not serve:** `contract --emit`'s root-driven derivation pass; `export`'s whole projection chain; `test --freeze` / `test --abs`; any `--from` live evidence mode; buffer-source or custom-loader emit calls.
 - **Never on disk:** Abs bodies, ASTs, `PolyFn`, `AnalysisResult`, and truncated / opaque / mock-rerouted analysis results. `test` / `health` store only JSON report facts.
 - `--from` (live call-site evidence) skips whole-report cache read/write entirely (`check`, `test`, `health`).
 
@@ -167,7 +168,7 @@ jobs:
           key: nudo-check-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-${{ hashFiles('src/**') }}
 ```
 
-Adapt `src/**` (and the lockfile name) to the layout you check. A single `actions/cache@v4` step works too — the `restore`/`save` split just makes saving an explicit, conditionable step. The same restored layer also serves opt-in `nudo test` and `nudo health` report caches (`test` / `health` namespaces). On untrusted runners this recipe is **not** appropriate as-is: a forged, structurally valid `CheckJson` can manufacture a false negative — keep the cache off there (`nudo.cache: false` / `NUDO_CACHE_DIR=off`) or add entry signing (*Entry signing* above).
+Adapt `src/**` (and the lockfile name) to the layout you check. A single `actions/cache@v4` step works too — the `restore`/`save` split just makes saving an explicit, conditionable step. The same restored layer also serves opt-in `nudo test` / `nudo health` report caches and `contract --emit` direct-branch results (`test` / `health` / `contract-emit` namespaces). On untrusted runners this recipe is **not** appropriate as-is: a forged, structurally valid cache entry can manufacture a false negative or rewrite emitted content — keep the cache off there (`nudo.cache: false` / `NUDO_CACHE_DIR=off`) or add entry signing (*Entry signing* above).
 
 ## Session cache limits (in-process LRU)
 

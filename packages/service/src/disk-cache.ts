@@ -562,6 +562,57 @@ export function healthCacheKey(
 }
 
 /**
+ * `nudo contract --emit` 直写分支键（L1，design-persistent-cache）：输入维度
+ * 同 check/health（源码/侧车/依赖/env/analysis 配置/能力档），另绑定
+ * `mode`/`all`/有序 `fnNames` 与 cwd（结果 diff 头部相对 cwd 渲染）。
+ * `--from` / 缓冲源 / 自定义 loader 调用方禁用缓存。
+ */
+export function contractEmitCacheKey(
+  filePath: string,
+  source: string,
+  opts: {
+    autoBind: boolean;
+    projectDir?: string;
+    sidecarContent?: string | null;
+    depContents?: Array<{ path: string; content: string | null }>;
+    projectEnvNames?: string[];
+    analysisCfg?: {
+      mode?: string;
+      evalMissingSlot?: string;
+      callSiteBudget?: number;
+      maxForks?: number;
+      diagnostics?: string;
+    };
+    mode: "add" | "update";
+    all?: boolean;
+    fnNames?: readonly string[];
+  },
+): string {
+  const base = checkCacheKey(filePath, source, {
+    autoBind: opts.autoBind,
+    ...(opts.projectDir !== undefined ? { projectDir: opts.projectDir } : {}),
+    ...(opts.sidecarContent !== undefined ? { sidecarContent: opts.sidecarContent } : {}),
+    ...(opts.depContents !== undefined ? { depContents: opts.depContents } : {}),
+    ...(opts.projectEnvNames !== undefined ? { projectEnvNames: opts.projectEnvNames } : {}),
+    ...(opts.analysisCfg !== undefined
+      ? { analysisCfg: { ...opts.analysisCfg, entryThrows: "off", ignoreThrows: "" } }
+      : {}),
+  });
+  return sha256Hex(
+    [
+      ANALYSIS_ABI,
+      "contract-emit",
+      base,
+      opts.analysisCfg?.diagnostics ?? "-",
+      opts.mode,
+      opts.all === true ? "all" : "notall",
+      JSON.stringify(opts.fnNames ?? []),
+      sha256Hex(stablePathKey(process.cwd())),
+    ].join("\0"),
+  );
+}
+
+/**
  * effectiveContract 表键（L1 Phase B，design-persistent-cache）。
  * 维度：相对路径 + 源码 sha256 + autoBind + 侧车内容 sha256 + import 依赖
  * （dep 路径相对化，与 checkCacheKey 同口径）。

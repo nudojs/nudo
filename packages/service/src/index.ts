@@ -317,6 +317,7 @@ export {
   contractCacheKey,
   testCacheKey,
   healthCacheKey,
+  contractEmitCacheKey,
   openDiskCache,
   sha256Hex,
   relativizePath,

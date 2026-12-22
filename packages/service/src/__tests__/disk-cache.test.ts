@@ -15,6 +15,7 @@ import {
   contractCacheKey,
   testCacheKey,
   healthCacheKey,
+  contractEmitCacheKey,
   sha256Hex,
   relativizePath,
   ANALYSIS_ABI,
@@ -197,6 +198,40 @@ describe("test cache key", () => {
         analysisCfg: { ...baseOpts.analysisCfg, diagnostics: "errors" },
       }),
     ).not.toBe(healthBase);
+
+    const emitBase = contractEmitCacheKey("/p/a.js", src, {
+      ...baseOpts,
+      mode: "update",
+      all: true,
+    });
+    expect(emitBase).toHaveLength(64);
+    expect(emitBase).not.toBe(healthBase);
+    expect(
+      contractEmitCacheKey("/p/a.js", src, { ...baseOpts, mode: "add", all: true }),
+    ).not.toBe(emitBase);
+    expect(
+      contractEmitCacheKey("/p/a.js", src, { ...baseOpts, mode: "update", all: false }),
+    ).not.toBe(emitBase);
+    expect(
+      contractEmitCacheKey("/p/a.js", src, {
+        ...baseOpts,
+        mode: "update",
+        fnNames: ["alpha"],
+      }),
+    ).not.toBe(emitBase);
+    expect(
+      contractEmitCacheKey("/p/a.js", src, {
+        ...baseOpts,
+        mode: "update",
+        fnNames: ["alpha", "beta"],
+      }),
+    ).not.toBe(
+      contractEmitCacheKey("/p/a.js", src, {
+        ...baseOpts,
+        mode: "update",
+        fnNames: ["beta", "alpha"],
+      }),
+    );
   });
 });
 

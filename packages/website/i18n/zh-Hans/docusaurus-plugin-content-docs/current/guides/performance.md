@@ -8,7 +8,7 @@ description: Nudo 分析性能 —— 预算（fork / 调用 / 调用点）、�
 两个常被混淆的独立杠杆：
 
 - **预算**管**精度**。Nudo 分析的是（可能无限的）执行的有限近似。预算用尽时，受影响的结果拓宽（`#widened`），并有诊断码说明 —— 绝不静默。
-- **磁盘缓存**（`.nudo/cache`）管一部分冷路径的**重复运行延迟**：契约读取、包契约导出图，以及整文件 `check` / `test` / `health` 报告。**默认关闭**，且绝不加速 `contract --emit` 或 `export` 的整条投影链。
+- **磁盘缓存**（`.nudo/cache`）管一部分冷路径的**重复运行延迟**：契约读取、`contract --emit` 直写分支结果、包契约导出图，以及整文件 `check` / `test` / `health` 报告。**默认关闭**，且绝不加速 `contract --emit` 的 root 驱动派生分支或 `export` 的整条投影链。
 
 ## 分析预算
 
@@ -68,6 +68,7 @@ env 覆盖（配置未设时）：`NUDO_CACHE_DIR` —— 绝对路径，或 `of
 | `check` | 整文件 `CheckJson` 报告 | 未变更文件在 `nudo check` 冷路径 —— 带 `--from` 时绝不读写（现场注入的证据不可作为整报告复用） |
 | `test` | `CaseJson` + 断言报告数据 + env 加载失败记录（无 Abs / `AnalysisResult`） | `nudo test` 冷路径 —— 带 `--from` / `--freeze` / `--abs` 时不读写；`--both-paths` / `--only` 选择进入键 |
 | `health` | `HealthReport` 事实（不含 `file`；命中时实时重算 `configShape`） | `nudo health` 冷路径 —— 带 `--from` 时不读写 |
+| `contract-emit` | `emitContract` 直写分支结果（`written` / `skipped` / `issues` / `finalContent` / `diff`；无 Abs / `AnalysisResult`） | `contract --emit` / `emitContract` 冷路径 —— 带 `--from`、缓冲源或自定义 loader 时不读写；非 dryRun 命中仍补执行原子写盘 |
 
 **键是内容寻址的**：对源码 + 侧车 + 依赖内容 + 配置维度（如 `contract.autoBind`）取 sha256，并带分析 ABI 前缀（`nudo-check-cache-v…+<version>`，其中含 TypeScript 版本 —— 不是 `package.json#version`）。升级 `@nudojs/*` → 前缀变 → 整层干净 miss。改源码、侧车或任一依赖 → 键变 → 自然 miss。
 
@@ -106,8 +107,8 @@ env 覆盖（配置未设时）：`NUDO_CACHE_DIR` —— 绝对路径，或 `of
 
 诚实边界：
 
-- **服务的面**：`contract` 打印 / 契约读取冷启动；包契约导出图加载；opt-in 的 `check` / `test` / `health` 冷路径（未变更文件）；harvest 依赖层。
-- **不服务的面**：`contract --emit` 的完整求值器分析与写盘判定；`export` 的整条投影链；`test --freeze` / `test --abs`；任何 `--from` 现场证据形态。
+- **服务的面**：`contract` 打印 / 契约读取冷启动；`contract --emit` 直写分支结果；包契约导出图加载；opt-in 的 `check` / `test` / `health` 冷路径（未变更文件）；harvest 依赖层。
+- **不服务的面**：`contract --emit` 的 root 驱动派生分支；`export` 的整条投影链；`test --freeze` / `test --abs`；任何 `--from` 现场证据形态；缓冲源或自定义 loader 的 emit 调用。
 - **绝不落盘**：Abs 本体、AST、`PolyFn`、`AnalysisResult`，以及被截断 / opaque / mock 改道的分析结果；`test` / `health` 只存可 JSON 化的报告事实。
 - `--from`（现场调用点证据）完全跳过整报告缓存读写（`check`、`test`、`health`）。
 
@@ -165,7 +166,7 @@ jobs:
           key: nudo-check-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-${{ hashFiles('src/**') }}
 ```
 
-把 `src/**`（与 lockfile 文件名）换成你实际 check 的布局。用单个 `actions/cache@v4` 步骤也可以 —— `restore`/`save` 拆开只是把保存变成显式、可加条件的步骤。同一份 restore 出来的层也服务 opt-in 的 `nudo test` / `nudo health` 报告缓存（`test` / `health` 命名空间）。不可信 runner 上**不要**照抄这份配方：结构合法的伪造 `CheckJson` 能制造假阴性 —— 在那里保持缓存关闭（`nudo.cache: false` / `NUDO_CACHE_DIR=off`），或加条目签名（见上「条目签名」）。
+把 `src/**`（与 lockfile 文件名）换成你实际 check 的布局。用单个 `actions/cache@v4` 步骤也可以 —— `restore`/`save` 拆开只是把保存变成显式、可加条件的步骤。同一份 restore 出来的层也服务 opt-in 的 `nudo test` / `nudo health` 报告缓存与 `contract --emit` 直写分支结果（`test` / `health` / `contract-emit` 命名空间）。不可信 runner 上**不要**照抄这份配方：结构合法的伪造缓存条目能制造假阴性或改写发射内容 —— 在那里保持缓存关闭（`nudo.cache: false` / `NUDO_CACHE_DIR=off`），或加条目签名（见上「条目签名」一节）。
 
 ## 会话缓存上限（进程内 LRU）
 
