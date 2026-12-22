@@ -75,6 +75,8 @@ nudo-migrate plan src --contracts --json
 nudo-migrate apply src --write --contracts --json
 ```
 
+完整闭环由仓库内包 fixture 钉住：迁移一个带类、可选选项 shape、默认导出与 `@nudo:case` 见证的 TypeScript 包；把草稿审阅为手写 `*.nudo.js`；退役 `.ts`/`.d.ts`；随后 `nudo check`、`nudo test`、`nudo contract --lint` / `--coverage --min-coverage 100` / `--health` 与 `nudo export --format dts` 必须全绿，且 JS 中不再保留 TS 注解。
+
 ## 在 TypeScript 包上采用
 
 1. **观察** —— 跑 `npx nudojs check ./my-pkg/src`。读签名；无约束入口是 **`any`**。

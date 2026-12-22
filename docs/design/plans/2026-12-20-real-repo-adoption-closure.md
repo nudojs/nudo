@@ -96,3 +96,14 @@
   - `NODE_OPTIONS=--max-old-space-size=2048 node node_modules/tsx/dist/cli.mjs packages/nudojs/src/index.ts check --json --profile adoption /tmp/nudo-react-adoption/monaco-react` → 完成无 OOM（50.3 s / RSS 约 2.2 GB）；53 files / 24 fn / 6 error / 28 warning / 28 info；6 error 全在 demo/playground（`document is not defined`、`__dirname is not defined`、缺失 `../../dist`），`src/` 0 error、`eslint.config.mjs` 0 error；`tsup.config.ts` 6 warning 均为依赖 `module-cycle`，非 error。
   - `monaco-react/src`：`NODE_OPTIONS=--max-old-space-size=1024 ... check --json --profile adoption /tmp/nudo-react-adoption/monaco-react/src` → exit 0，23 files / 13 fn / 0 error / 10 warning / 10 info（12.7 s）。
   - 代表性面：`nudo test --json src/utils/index.ts`（exit 0，6 cases）、`src/Editor/Editor.tsx`（exit 0，18 cases）；`nudo contract --json src/utils/index.ts`（exit 0）；`nudo export --format dts --json src/index.ts`（exit 0，`dtsAuthority: tsc`）。
+
+## 后续：2026-12-22 P3 迁移闭环验收 fixture
+
+真实仓库（`ms`/`yargs`）复测继续按上表记录；P3 的「TS→JS + contract」闭环验收用仓库内等价真实包 fixture 钉成回归：`packages/nudojs/src/__tests__/migration-contract-acceptance.e2e.test.ts`（`mini-format`：带 `Formatter` 类、可选 `FormatOptions` shape、默认导出与 `@nudo:case` 见证的 TS 包 + `.d.ts`）。
+
+- `nudo-migrate apply src/format.ts --write --contracts --no-verify --json`：写出 `src/format.js`（无 TS 参数/返回注解，保留 `@nudo:case`）与不可 ambient 绑定的 `src/format.nudo.draft.js`；
+- 审阅草稿为手写 `src/format.nudo.js`（`klass` + `fn` + `shape`），退役 `src/format.ts`/`src/format.d.ts`，按 `--contracts` 建议手写 `package.json#nudo.contracts` / `nudo.contractApiHashes`；
+- `nudo check src/format.js --json` → exit 0，0 error / 0 warning；`nudo test src/format.js --json` → exit 0，case 全过；
+- `nudo contract --lint src/format.js --json` → exit 0；`nudo contract --coverage --min-coverage 100 src/format.js --json` → 100%（`implicit: 0`）；`nudo contract --health --json` → `ok: true`、无诊断；
+- `nudo export --format dts src/format.nudo.js --out types` → 生成 `types/format.d.ts`（`export declare function format`、默认导出、`export declare class Formatter` 与 `format(value: number): string`）。
+- IDE 侧对应回归：`packages/lsp/src/__tests__/lsp-contract-completion.test.ts`（侧车契约形参 shape 驱动函数体内 `user.` 成员补全，含实现体未读取的契约字段）；`workspace/diagnostic`、契约 quickfix 见 P3.6/P3.7。

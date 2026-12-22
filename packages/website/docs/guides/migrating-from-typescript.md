@@ -75,6 +75,8 @@ nudo-migrate plan src --contracts --json
 nudo-migrate apply src --write --contracts --json
 ```
 
+The full loop is pinned by a package fixture: migrate a typed package with a class, optional option shape, default export, and `@nudo:case` witnesses; review the draft into a handwritten `*.nudo.js`; retire `.ts`/`.d.ts`; then `nudo check`, `nudo test`, `nudo contract --lint` / `--coverage --min-coverage 100` / `--health`, and `nudo export --format dts` must all pass with no TS annotations left in the JS.
+
 ## Adopting on a TypeScript package
 
 1. **Observe** — run `npx nudojs check ./my-pkg/src`. Read signatures; unconstrained entries are **`any`**.
