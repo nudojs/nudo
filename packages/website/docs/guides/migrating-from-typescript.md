@@ -66,6 +66,15 @@ Retiring `.ts` files is optional. The standalone `nudo-migrate` binary rewrites 
 
 6. **Retire by hand**: once verification is green, remove the `.ts` sources and update scripts/dependencies yourself.
 
+### Contract draft & publish lap (`--contracts`)
+
+Add `--contracts` to `plan` / `apply` to attach an advisory contract workflow to the JSON/human report: per-target sidecar/draft paths and `draft` / `lint` / `emit` / `coverage` / `api-hash` commands, `.d.ts` preflight commands (`nudo contract --from-dts <file.d.ts> --write`) for sibling/output declarations, and suggested `nudo.contracts` entries. `migrate` never edits `package.json` (copy the suggested manifest entries and `nudo.contractApiHashes` by hand after reviewing), and `apply --write --contracts` writes reviewable `*.nudo.draft.js` sidecars — never promoted to ambient `*.nudo.js` contracts.
+
+```bash
+nudo-migrate plan src --contracts --json
+nudo-migrate apply src --write --contracts --json
+```
+
 ## Adopting on a TypeScript package
 
 1. **Observe** — run `npx nudojs check ./my-pkg/src`. Read signatures; unconstrained entries are **`any`**.

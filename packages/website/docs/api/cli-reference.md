@@ -251,6 +251,7 @@ nudo contract --from-dts <paths...> [--write] [--dry-run] [--force] [--json]
 nudo contract --coverage <paths...> [--min-coverage <percent>] [--json]
 nudo contract --lint <paths...> [--json]
 nudo contract --format <paths...> [--write] [--json]
+nudo contract --template <kind> [--json]
 nudo contract --api-hash <*.nudo.js...> [--trusted] [--json]
 nudo contract <next.nudo.js> --api-diff <base.nudo.js> [--fail-on-breaking] [--trusted] [--json]
 nudo contract --health [pkgDir] [--trusted] [--json]
@@ -276,6 +277,7 @@ nudo contract --sign <file> --key-id <id> --key <private.pem> [--json]
 | `--min-coverage <percent>` | With `--coverage`: exit `1` when aggregate coverage is below `<percent>` (0–100). |
 | `--lint` | Report contract load/binding/surface errors (extra params, unsatisfiable/undecidable conjunctions) and generated-section metadata drift in the target's `*.nudo.js` / `*.nudo.ts` sidecar. Style findings use `nudo:contract-lint` (exit `1`); fix canonical metadata with `--format`, missing/stale metadata with `--emit`. Read-only; exclusive with other contract modes and `--from`/`--trusted`. `--json` emits one `{ ok, summary, files[], pathErrors?, targetErrors? }` object. Each diagnostic carries `actions[]` (same vocabulary as `check --json`; commands targeted at the envelope file) and `fix` (the primary action as text). |
 | `--format` | Canonicalize generated-section header and `// source:` / `// evidence:` / `// derived-from:` metadata lines in sidecars. Default is preview (unified diff, exit `0` when only formatting would change); `--write` applies atomically. Handwritten code, constraint expressions, comments, BOM, and line endings stay untouched; missing metadata is never invented; an unparseable sidecar fails closed with `nudo:contract-load`. Exclusive with other contract modes; `--write` and `--json` may be combined. |
+| `--template <kind>` | Print an official starter template to stdout (`fn` / `shapes` / `klass` / `package` / `directive`); `--json` emits one `{ ok, kind, summary, filename, source }` object. Cannot be combined with other contract modes or positional paths. |
 | `--write` | With `--draft` / `--from-dts`: write the draft to disk (`*.nudo.draft.js` for JS `--draft`, `*.nudo.draft.ts` for TS sources and `--from-dts`). With `--from-dts`, the draft is written **next to the source declaration/TS file** (not into the current directory) and an **existing draft that differs is never silently overwritten** — the command refuses and exits `1`. With `--format`: apply canonical generated metadata to the sidecar atomically (default is preview). |
 | `--force` | With `--from-dts --write`: overwrite an existing **machine-generated** draft that differs (same escape hatch as `NUDO_DRAFT_FORCE=1`). A **hand-edited** draft is never overwritten — merge it manually or delete it to regenerate (exit `1`). |
 | `--fn <name>` | Restrict to one function (**repeatable**; may name a downstream derivation target when a handwritten root exists) |
@@ -284,7 +286,7 @@ nudo contract --sign <file> --key-id <id> --key <private.pem> [--json]
 | `--exit-on-diff` | With `--emit --dry-run`: exit `1` when the diff is non-empty |
 | `--from <paths…>` | Usage-site evidence for domain projection |
 | `--api-hash` | Package governance mode: compute deterministic `sha256:<hex>` API hashes (`nudo-package-api-v1`) for explicit `*.nudo.js` / `*.nudo.mjs` files. Defaults to the restricted runtime; `--trusted` allows trusted sidecar-JS fallback. `--json` emits an array of `{ file, algorithm, hash, entries[] }` / `{ file, errors[] }`; entries include `deprecation: { reason? }` and a `[deprecated: …]` display suffix when the export is marked `.deprecated(reason?)`. |
-| `--api-diff <base>` | Package governance mode: compare the single target contract path against baseline `<base>`. Additions are `compatible`; removals and any changed export are conservatively `breaking`. `--fail-on-breaking` makes breaking diffs exit `1`. `--json` emits the diff report (or `{ errors[] }`). |
+| `--api-diff <base>` | Package governance mode: compare the single target contract path against baseline `<base>`. Additions are `compatible`; removals and any changed export are conservatively `breaking`. `--fail-on-breaking` makes breaking diffs exit `1`. `--json` emits the diff report (or `{ errors[] }`), with per-change `actions[]` and a top-level `actions[]`: breaking changes (removals/changes) add a `callsite` action (`hint` = export name) and every change adds an `emit` action running `nudo contract --api-hash <target>`. |
 | `--health` | Package governance mode: check package contract health for a package directory (default `.`; accepts `package.json`): manifest entries, contract loadability, `nudo.contractApiHashes` verification, derived API hashes, deprecated exports (`deprecations[]` + non-gating `nudo:contract-deprecated` info diagnostics). Missing declarations produce only the non-gating info `nudo:contract-missing`; load/version errors exit `1`. Defaults to restricted runtime; `--trusted` opts into trusted JS fallback. `diagnostics[]` entries carry `actions[]` (missing → `draft`, hash drift → `nudo contract --api-hash <contract>`). |
 | `--sign <file>` | Package governance mode: sign one manifest-declared `*.nudo.js` / `*.nudo.mjs` contract file with Ed25519 (`--key-id` and `--key` required). The signed payload binds the manifest's current `nudo.contractApiHashes[subpath]` (or null) — update that hash from `--api-hash` before signing. Prints the `nudo.contractSignatures[subpath]` declaration without modifying `package.json`; `--json` emits `{ file, package, version, subpath, keyId, signature, payloadHash }`. Rejects `--trusted`, extra positional paths, and other mode flags. Generate keys with `openssl genpkey -algorithm ED25519 -out release.pem` + `openssl pkey -in release.pem -pubout`; keep the private key outside the repo. |
 | `--key-id <id>` | With `--sign`: trust key id recorded in the manifest signature declaration (and pinned by consumers under `nudo.packageContractTrust.keys`). |
@@ -302,6 +304,7 @@ nudo contract --from-dts ./my-pkg/src/index.ts
 nudo contract --coverage src/ --min-coverage 80 --json
 nudo contract --lint src/ --json
 nudo contract --format src/ --write --json
+nudo contract --template fn > api.nudo.js
 nudo contract --emit lib.js --fn add2
 nudo contract --api-hash dist/index.nudo.js
 nudo contract dist/index.nudo.js --api-diff old/index.nudo.js --fail-on-breaking

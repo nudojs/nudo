@@ -15,7 +15,7 @@ API reference for the Nudo Language Server Protocol package. `@nudojs/lsp` wraps
 | Freeze row | Summary |
 |------------|---------|
 | npm surface | `exports["."]` → `dist/server.js`; `bin.nudo-lsp`; `files: ["dist"]`; importing the entry **starts** the server |
-| initialize capabilities | `textDocumentSync` (Full), hover, completion (trigger `.`), codeLens, inlayHint, definition/references/rename, document/workspace symbols, code actions (`quickfix`), signatureHelp, semanticTokens (full), executeCommand, pull `diagnosticProvider` |
+| initialize capabilities | `textDocumentSync` (Full), hover, completion (trigger `.`), codeLens, inlayHint, definition/references/rename, document/workspace symbols, code actions (`quickfix`), signatureHelp, semanticTokens (full), executeCommand, pull `diagnosticProvider` (document + workspace diagnostics) |
 | executeCommand | **dot form** `nudo.check`, `nudo.test`, `nudo.hover`, `nudo.whatIf`, `nudo.suggestCase`, `nudo.trace`, `nudo.contract`, `nudo.contract.draft`, `nudo.contract.emit`, `nudo.selectCase`, `nudo.selectContract`, `nudo.getActiveCases` |
 | custom requests | **slash form is the protocol contract**: `nudo/check`, `nudo/test`, `nudo/hover`, `nudo/whatIf`, `nudo/suggestCase`, `nudo/trace`, `nudo/contract`, `nudo/contract.draft`, `nudo/contract.emit`, `nudo/selectCase`, `nudo/selectContract`, `nudo/getActiveCases` — each has a matching executeCommand (`nudo/X` ↔ `nudo.X`) |
 | agent tools | `AGENT_TOOL_SOURCES` keys: `whatIf`, `suggestCase`, `trace`, `check`, `hover`, `test`, `contract`, `contract.draft`, `contract.emit`, `codeLens` (server-only) |
@@ -237,7 +237,7 @@ Validation shares the evaluator with the CLI, and module loading there is guarde
 
 ### `interFileDependencies: false`
 
-`initialize` declares `diagnosticProvider: { interFileDependencies: false, workspaceDiagnostics: false }`: each file's diagnostics are correct for that file alone, and contracts come from `*.nudo.js` sidecars / `@nudo:contract`. `@nudo:case` is a debug / optional `nudo test` sub-layer, not the contract product. This is the structural difference from `tsserver`, whose whole-`Program` residency is forced by structural typing: any cross-file shape can change any decision, so everything must stay loaded and current. Nudo trades that for single-file correctness with bounded memory — which is precisely what lets both servers run side by side in the same editor. Nudo does not aim to replace `tsserver`.
+`initialize` declares `diagnosticProvider: { interFileDependencies: false, workspaceDiagnostics: true }`: each file's diagnostics are correct for that file alone, and contracts come from `*.nudo.js` sidecars / `@nudo:contract`. `workspace/diagnostic` serves a bounded, deterministic workspace scan of sidecar-paired source files (full pull diagnostics via the same shared collector as `textDocument/diagnostic`) and contract modules (`*.nudo.js` / `*.nudo.mjs` / `*.nudo.ts`: syntax errors only); `node_modules`, `.git` and dot-directories are skipped, while `dist`/`build` are not. `@nudo:case` is a debug / optional `nudo test` sub-layer, not the contract product. This is the structural difference from `tsserver`, whose whole-`Program` residency is forced by structural typing: any cross-file shape can change any decision, so everything must stay loaded and current. Nudo trades that for single-file correctness with bounded memory — which is precisely what lets both servers run side by side in the same editor. Nudo does not aim to replace `tsserver`.
 
 ## Relation to Editor Extensions
 

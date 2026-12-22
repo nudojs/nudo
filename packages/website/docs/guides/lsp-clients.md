@@ -51,7 +51,7 @@ Declared on `initialize` (see [@nudojs/lsp API](../api/lsp.md)):
 | Semantic tokens (full) | `languages.semanticTokens` | Legend includes `contract` / `generated` / `derived` contract modifiers (A7) |
 | Execute command | `nudo.*` | `selectCase`, `contract`, `contract.draft`, `contract.emit`, agent tools |
 | Custom requests | `nudo/…` | Same handlers as commands (E5); slash-form is the protocol contract |
-| Pull diagnostics | `diagnosticProvider` | `interFileDependencies: false` |
+| Pull diagnostics | `diagnosticProvider` | `interFileDependencies: false`; `textDocument/diagnostic` per open document, `workspace/diagnostic` bounded workspace scan (sidecar-paired sources + contract modules) |
 
 **File detection (A1/A2):** targets are `.js` / `.mjs` / `.ts`. Shipped default is `nudo.analysis.mode = "exports"` — full gate semantics: [Coexistence](../guides/coexistence.md#when-to-use-modedirectives-vs-modeexports). CodeLens contract tier uses the broader target path even when diagnostics stay quiet for directive-less files.
 

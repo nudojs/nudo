@@ -391,6 +391,32 @@ Coverage is an authoring signal, not a quality proof: a weak handwritten contrac
 
 `--json` emits one object `{ ok, summary, files[], pathErrors?, targetErrors? }` for `--lint` and `{ ok, changed, written, files[], pathErrors?, targetErrors? }` for `--format`; each file entry carries `sidecar`, `diagnostics[]`, `changed`, `written`, and `diff?`. Both modes are exclusive with other contract modes and `--from`/`--trusted`; `--format` accepts `--write` (including with `--json`). `--lint` diagnostics carry `actions[]` — the same structured vocabulary as `check --json` (per-code table: [Agent API](../api/agent.md#nudo-check)), with commands targeted at the envelope file (`nudo contract --format --write lib.js`, `nudo contract --emit lib.js`) — plus `fix`, the primary action rendered as text for the human face; `--format` failure diagnostics keep their own read-only `fix` (their `actions[]` is empty — `--format` never derives a follow-up command).
 
+## Official templates and sidecar reuse (--template)
+
+`nudo contract --template <kind>` prints a read-only starter template to stdout (redirect it to a file to start a sidecar); `--json` returns `{ ok, kind, summary, filename, source }`. Unknown kinds, positional paths, and combinations with other contract modes are usage errors. Templates are syntax-valid snippets — they never assert obligations for an existing project.
+
+| Kind | Suggested file | Shows |
+|------|----------------|-------|
+| `fn` | `api.nudo.js` | function sidecar bindings: param shape, return constraint, `.optional()`, quoted `"...rest": array(...)`, `{ throws }` |
+| `shapes` | `shapes.nudo.js` | reusable value templates (for `@nudo:import` and sidecar imports) |
+| `klass` | `models.nudo.js` | class contracts with single inheritance `{ extends }` (inherited constructor, statics) |
+| `package` | `index.nudo.js` | published package contract entry: `fn`, value constraint, `.deprecated(reason)` |
+| `directive` | `api.js` | in-source `@nudo:contract` directives with `/// @nudo:import` |
+
+```bash
+nudo contract --template fn > api.nudo.js
+nudo contract --template shapes > shapes.nudo.js
+nudo contract --template klass --json
+```
+
+**Sidecar import/reuse workflow:**
+
+1. Put shared domain templates in one sidecar module (e.g. `shapes.nudo.js`, created from `--template shapes`) and export them as value constraints (`export const positive = number().gt(0);`).
+2. Reuse them from a function sidecar with a relative `.nudo.js` import: `import { positive } from "./shapes.nudo.js";` then `export const f = fn({ x: positive }, positive);`.
+3. Reuse them from source via `/// @nudo:import { positive } from "./shapes.nudo.js"` plus `@nudo:contract x positive` (templates referenced by `@nudo:contract` must be imported; the sidecar auto-binds only same-name `fn` exports).
+4. Check and normalize with `nudo contract --lint <file>` / `nudo contract --format --write <file>`; drafts (`--draft`) and generated segments (`--emit`) stay reviewable and never overwrite handwritten exports.
+5. Package contracts (`nudo.contracts` / `exports.nudo`) may import only relative `.nudo.js` / `.nudo.mjs` inside the package root; dependency contracts are never loaded ambiently from `node_modules`.
+
 ## Flags
 
 | Flag | With | Effect |
@@ -405,6 +431,7 @@ Coverage is an authoring signal, not a quality proof: a weak handwritten contrac
 | `--min-coverage <percent>` | `--coverage` | Exit `1` when aggregate coverage is below `<percent>` (0–100) |
 | `--lint` | — | Report contract load/binding/surface issues and generated-section metadata drift (read-only; exit `1` on errors) |
 | `--format` | — | Canonicalize generated-section metadata (preview diff by default; `--write` applies atomically) |
+| `--template <kind>` | — | Print an official starter template (`fn` / `shapes` / `klass` / `package` / `directive`) to stdout; `--json` echoes `{ ok, kind, summary, filename, source }` |
 | `--force` | `--from-dts --write` | Overwrite an existing differing machine-generated draft (hand-edited drafts stay untouched) |
 | `--dry-run` | `--emit` / `--draft --write` / `--from-dts --write` | Print a unified diff instead of writing |
 | `--exit-on-diff` | `--emit --dry-run` | Exit `1` when the sidecar would change |

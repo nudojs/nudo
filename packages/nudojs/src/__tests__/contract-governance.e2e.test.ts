@@ -105,6 +105,27 @@ export const extra = fn({ count: number() }, number());
       expect(changedDoc.changes.find((c: { exportName: string }) => c.exportName === "old").compatibility).toBe(
         "breaking",
       );
+      // machine actions: breaking changes carry a callsite action; every change
+      // carries an emit action pointing at the target file's api-hash command.
+      const breakingChange = changedDoc.changes.find(
+        (c: { exportName: string }) => c.exportName === "old",
+      );
+      expect(breakingChange.actions[0]).toMatchObject({
+        kind: "callsite",
+        hint: "old",
+      });
+      expect(breakingChange.actions[1]).toMatchObject({
+        kind: "emit",
+      });
+      expect(breakingChange.actions[1].command).toContain("nudo contract --api-hash");
+      expect(breakingChange.actions[1].command).toContain("v3.nudo.js");
+      expect(Array.isArray(changedDoc.actions)).toBe(true);
+      expect(changedDoc.actions.some((a: { kind: string }) => a.kind === "callsite")).toBe(true);
+      const addedOnly = addedDoc.changes.find(
+        (c: { exportName: string }) => c.exportName === "extra",
+      );
+      expect(addedOnly.actions.some((a: { kind: string }) => a.kind === "callsite")).toBe(false);
+      expect(addedOnly.actions.some((a: { kind: string }) => a.kind === "emit")).toBe(true);
 
       const gated = runCliTsx(
         ["contract", "--api-diff", "v1.nudo.js", "v3.nudo.js", "--fail-on-breaking"],

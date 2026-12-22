@@ -17,6 +17,7 @@ import {
   loadPackageContractFile,
   signPackageContract,
 } from "@nudojs/service";
+import type { CheckAction } from "@nudojs/core";
 import { DIAG } from "@nudojs/core/internal";
 import { scanPackageContractManifest } from "@nudojs/service/evaluator";
 import { relFromCwd } from "./shared.ts";
@@ -89,6 +90,45 @@ export function runContractApiHash(
   if (results.some((r) => r.kind === "error")) process.exitCode = 1;
 }
 
+/** Shell-safe argument rendering for action commands (same discipline as check). */
+function shellArg(p: string): string {
+  return /^[A-Za-z0-9_./:@%+=,-]+$/.test(p) ? p : `'${p.replace(/'/g, "'\\''")}'`;
+}
+
+type ApiDiffChangeLike = {
+  exportName: string;
+  kind: "added" | "removed" | "changed";
+  compatibility: "compatible" | "breaking";
+};
+
+/**
+ * 包 API diff 的机器动作（P3）：breaking 变化给出调用点更新动作；所有变化
+ * 给出重算 API hash 的 `emit` 动作（命令指向 target 文件）。只读/可执行，
+ * 不自动改写契约或 package.json。
+ */
+function apiDiffChangeActions(change: ApiDiffChangeLike, nextFile: string): CheckAction[] {
+  const actions: CheckAction[] = [];
+  if (change.compatibility === "breaking") {
+    actions.push({
+      kind: "callsite",
+      label:
+        change.kind === "removed"
+          ? `update or remove consumers of removed export '${change.exportName}'`
+          : `update consumers of changed export '${change.exportName}' to the new contract`,
+      hint: change.exportName,
+    });
+  }
+  actions.push({
+    kind: "emit",
+    command: `nudo contract --api-hash ${shellArg(nextFile)}`,
+    label:
+      change.compatibility === "breaking"
+        ? "after updating consumers and bumping the package version, recompute package.json#nudo.contractApiHashes"
+        : "record the compatible API hash in package.json#nudo.contractApiHashes",
+  });
+  return actions;
+}
+
 export function runContractApiDiff(
   baseFile: string,
   nextFile: string,
@@ -139,7 +179,17 @@ export function runContractApiDiff(
     return;
   }
   if (opts.json === true) {
-    console.log(JSON.stringify(report, null, 2));
+    const changes = report.changes.map((change) => ({
+      ...change,
+      actions: apiDiffChangeActions(change, report.nextFile),
+    }));
+    console.log(
+      JSON.stringify(
+        { ...report, changes, actions: changes.flatMap((change) => change.actions) },
+        null,
+        2,
+      ),
+    );
   } else {
     console.log(`${report.baseFile}  ${report.baseHash}`);
     console.log(`${report.nextFile}  ${report.nextHash}`);

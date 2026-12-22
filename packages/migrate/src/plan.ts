@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import { parse } from "@nudojs/parser";
 import { isNudoTargetPathWithToolchain } from "@nudojs/service";
 import { unifiedDiff } from "@nudojs/service/emit";
+import { buildContractWorkflow } from "./contracts.ts";
 import { classifyFeatures } from "./features.ts";
 import { ModuleExports, analyzeReexports } from "./reexports.ts";
 import { rewriteSource } from "./rewrite.ts";
@@ -263,6 +264,7 @@ function planOptionsRecord(opts: PlanOptions): MigratePlanOptionsRecord {
   return {
     allowConstEnum: opts.allowConstEnum === true,
     ...(opts.outDir !== undefined ? { outDir: opts.outDir } : {}),
+    ...(opts.contracts === true ? { contracts: true } : {}),
   };
 }
 
@@ -622,6 +624,7 @@ export function computePlan(paths: readonly string[], opts: PlanOptions = {}): P
     files,
     diagnostics: topDiagnostics,
     pathErrors,
+    ...(opts.contracts === true ? { contracts: buildContractWorkflow(files, cwd) } : {}),
   };
   return { plan, entries };
 }
@@ -654,6 +657,7 @@ function applyOptionsRecord(opts: ApplyOptions): MigrateApplyResult["options"] {
     tests: opts.tests === true,
     ...(opts.dtsDir !== undefined ? { dtsDir: opts.dtsDir } : {}),
     ...(opts.baseline !== undefined ? { baseline: opts.baseline } : {}),
+    ...(opts.contracts === true ? { contracts: true } : {}),
   };
 }
 
@@ -722,6 +726,9 @@ function buildApplyResult(args: {
     verification: args.verification,
     diagnostics: args.diagnostics,
     pathErrors: args.pathErrors,
+    ...(args.opts.contracts === true
+      ? { contracts: buildContractWorkflow(args.files, args.cwd) }
+      : {}),
   };
 }
 
@@ -1132,6 +1139,9 @@ export function applyMigration(
   const allowConstEnum =
     opts.allowConstEnum !== undefined ? opts.allowConstEnum : plan.options.allowConstEnum === true;
   const outDir = opts.outDir !== undefined ? opts.outDir : plan.options.outDir;
+  const contracts = opts.contracts === true || plan.options.contracts === true;
+  const effectiveOpts: ApplyOptions =
+    contracts && opts.contracts !== true ? { ...opts, contracts: true } : opts;
   const recomputed = computePlan(
     plan.files.map((f) => f.source),
     {
@@ -1141,9 +1151,10 @@ export function applyMigration(
       backup: opts.backup,
       force: opts.force,
       diff: includeDiff,
+      ...(contracts ? { contracts: true } : {}),
     },
   );
-  return applyComputation(recomputed, opts, cwd);
+  return applyComputation(recomputed, effectiveOpts, cwd);
 }
 
 export function applyErrorResult(

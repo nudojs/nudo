@@ -1514,6 +1514,7 @@ export async function runCheckFix(opts: {
           sidecarPath: sidecar,
           action,
           throwsKind,
+          actual: issue.actual,
           expected: issue.expected,
           suggestion: issue.suggestion,
           reason: issue.reason,

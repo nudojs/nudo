@@ -37,6 +37,7 @@ import {
   evictModuleGraphCacheEntries,
   forgetValidatedFile,
   getCachedOrAnalyze,
+  collectPullDiagnostics,
   handleNudoDepFileChanged,
   makeBufferAwareLoadModule,
   registerNudoImportDeps,
@@ -71,6 +72,7 @@ import {
   type AgentToolResult,
 } from "./agent-tools.ts";
 import { NUDO_EXECUTE_COMMANDS, NUDO_AGENT_TOOL_NAMES } from "./public-api.ts";
+import { collectWorkspaceDiagnostics } from "./workspace-diagnostics.ts";
 import { SEMANTIC_TOKEN_TYPES as TOKEN_TYPES, SEMANTIC_TOKEN_MODIFIERS as TOKEN_MODIFIERS } from "./semantic-tokens.ts";
 import {
   watchedFilesListeners,
@@ -390,7 +392,7 @@ export function createNudoServer(connection: Connection): NudoServerHandle {
       },
       diagnosticProvider: {
         interFileDependencies: false,
-        workspaceDiagnostics: false,
+        workspaceDiagnostics: true,
       },
     },
     };
@@ -1062,54 +1064,15 @@ export function createNudoServer(connection: Connection): NudoServerHandle {
     }
 
     try {
-      const text = document.getText();
-      const level = diagnosticsLevelForFile(filePath);
-      const items: ReturnType<typeof toLspDiagnostic>[] = [];
-      const seen = new Set<string>();
-      // 先建/命中 analysisCache 条目（与 push validateText 同源），check 通道
-      // 才能走条目内 checkDiags 缓存——pull 不再每次全量 checkSource
-      const result = getCachedOrAnalyze(
+      const items = await collectPullDiagnostics({
         filePath,
-        text,
-        document.version,
-        getActiveCasesForUri(document.uri),
-        validationDeps().loadModule,
-      );
-      // Abs check 通道（与 push checkToLspDiagnostics 同源）
-      try {
-        const checkDiags = getCachedCheckDiags(
-          filePath,
-          text,
-          validationDeps().loadModule,
-          workspaceRoots,
-        );
-        // P2：与 push（validateText）同一档过滤 helper，避免 pull/push 诊断面不一致
-        for (const d of filterCheckLspByLevel(checkDiags, level)) {
-          seen.add(`${d.code ?? ""}\0${d.message}`);
-          items.push(d);
-        }
-      } catch {
-        /* check 通道失败不影响 evaluator 面 */
-      }
-      // path env 通道（Bug 781 / Bug 992）：push 侧（validateText）会把
-      // `@nudo:env` 指向的 path env 加载失败/缺失作为 `nudo:env-unresolved`
-      // 告警发出去；pull 侧此前**完全没有**这一通道 ⇒ 同一文件 push 有、
-      // pull 没有 ⇒ 两个诊断面互相打脸（IDE 与 CI 结论不一致）。
-      // 这里与 push 同源同档过滤（filterCheckLspByLevel + 同一 level）。
-      for (const d of filterCheckLspByLevel(
-        await envUnresolvedDiags(filePath, text),
-        level,
-      )) {
-        seen.add(`${d.code ?? ""}\0${d.message}`);
-        items.push(d);
-      }
-      const filtered = filterDiagnosticsByLevel(result.diagnostics, level);
-      for (const d of filtered) {
-        const ld = toLspDiagnostic(d, document.uri);
-        // 指令文法诊断双通道（check 显式 extract / analyzer drain）去重
-        if (seen.has(`${ld.code ?? ""}\0${ld.message}`)) continue;
-        items.push(ld);
-      }
+        uri: document.uri,
+        text: document.getText(),
+        version: document.version,
+        activeCases: getActiveCasesForUri(document.uri),
+        loadModule: validationDeps().loadModule,
+        workspaceRoots,
+      });
       lastPullItems.set(params.textDocument.uri, items);
       return { kind: "full", items, version: document.version };
     } catch (err) {
@@ -1135,6 +1098,30 @@ export function createNudoServer(connection: Connection): NudoServerHandle {
       // 不得标当前 version——宿主据此无法分辨新旧。留空表示
       // 「新鲜度未知」；成功路径才带 document.version。
       return { kind: "full", items, version: undefined };
+    }
+  });
+
+  connection.languages.diagnostics.onWorkspace(async () => {
+    if (workspaceRoots.length === 0) return { items: [] };
+    try {
+      const openByPath = new Map<string, ReturnType<typeof documents.get>>();
+      for (const doc of documents.all()) openByPath.set(uriToFilePath(doc.uri), doc);
+      const items = await collectWorkspaceDiagnostics({
+        roots: workspaceRoots,
+        openDocument: (filePath) => {
+          const doc = openByPath.get(filePath);
+          if (!doc) return undefined;
+          return { text: doc.getText(), version: doc.version };
+        },
+        loadModule: validationDeps().loadModule,
+        workspaceRoots,
+      });
+      return { items };
+    } catch (err) {
+      connection.console.error(
+        `nudo workspace diagnostics failed: ${(err as Error).message}`,
+      );
+      return { items: [] };
     }
   });
 

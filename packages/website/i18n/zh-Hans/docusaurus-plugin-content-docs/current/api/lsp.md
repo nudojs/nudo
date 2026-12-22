@@ -15,7 +15,7 @@ Nudo 语言服务器协议（LSP）包的 API 参考。`@nudojs/lsp` 把[服务�
 | 冻结行 | 摘要 |
 |--------|------|
 | npm 表面 | `exports["."]` → `dist/server.js`；`bin.nudo-lsp`；`files: ["dist"]`；导入入口 **会启动** 服务器 |
-| initialize capabilities | `textDocumentSync` (Full)、hover、completion（触发 `.`）、codeLens、inlayHint、definition/references/rename、document/workspace symbols、code actions（`quickfix`）、signatureHelp、semanticTokens（full）、executeCommand、pull `diagnosticProvider` |
+| initialize capabilities | `textDocumentSync` (Full)、hover、completion（触发 `.`）、codeLens、inlayHint、definition/references/rename、document/workspace symbols、code actions（`quickfix`）、signatureHelp、semanticTokens（full）、executeCommand、pull diagnostics（文档 + 工作区；`diagnosticProvider`） |
 | executeCommand | **点号形** `nudo.check` / `nudo.test` / `nudo.hover` / `nudo.whatIf` / `nudo.suggestCase` / `nudo.trace` / `nudo.contract` / `nudo.contract.draft` / `nudo.contract.emit` / `nudo.selectCase` / `nudo.selectContract` / `nudo.getActiveCases` |
 | custom requests | **斜杠形是协议契约**：`nudo/check`、`nudo/test`、`nudo/hover`、`nudo/whatIf`、`nudo/suggestCase`、`nudo/trace`、`nudo/contract`、`nudo/contract.draft`、`nudo/contract.emit`、`nudo/selectCase`、`nudo/selectContract`、`nudo/getActiveCases` — 均有匹配的 executeCommand（`nudo/X` ↔ `nudo.X`） |
 | agent tools | `AGENT_TOOL_SOURCES` 键：`whatIf`、`suggestCase`、`trace`、`check`、`hover`、`test`、`contract`、`contract.draft`、`contract.emit`、`codeLens`（仅 server） |
@@ -237,7 +237,7 @@ encodeSemanticTokens(tokens: SemanticToken[]): number[];
 
 ### `interFileDependencies: false`
 
-`initialize` 声明 `diagnosticProvider: { interFileDependencies: false, workspaceDiagnostics: false }`：每个文件的诊断对该文件独立正确，契约来自 `*.nudo.js` 侧车与 `@nudo:contract`。`@nudo:case` 是调试 / 可选 `nudo test` 子层，不是契约产品。这是与 `tsserver` 的结构性差异：tsserver 的全 `Program` 常驻是结构化类型所迫 —— 任何跨文件形状都可能改变任何决策，因此一切都必须保持加载且最新。Nudo 用单文件正确性换取有界内存 —— 这正是两台服务器能在同一编辑器里并排运行的原因。Nudo 不以替代 `tsserver` 为目标。
+`initialize` 声明 `diagnosticProvider: { interFileDependencies: false, workspaceDiagnostics: true }`：每个文件的诊断对该文件独立正确，契约来自 `*.nudo.js` 侧车与 `@nudo:contract`。`workspace/diagnostic` 提供有界且确定性的工作区扫描：带同名侧车的源文件复用与 `textDocument/diagnostic` 相同的共享 pull 收集器，契约模块（`*.nudo.js` / `*.nudo.mjs` / `*.nudo.ts`）只做语法检查；跳过 `node_modules`、`.git` 与点目录，`dist`/`build` 不跳过。`@nudo:case` 是调试 / 可选 `nudo test` 子层，不是契约产品。这是与 `tsserver` 的结构性差异：tsserver 的全 `Program` 常驻是结构化类型所迫 —— 任何跨文件形状都可能改变任何决策，因此一切都必须保持加载且最新。Nudo 用单文件正确性换取有界内存 —— 这正是两台服务器能在同一编辑器里并排运行的原因。Nudo 不以替代 `tsserver` 为目标。
 
 ## 与编辑器扩展的关系
 

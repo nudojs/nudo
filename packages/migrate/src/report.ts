@@ -1,5 +1,6 @@
 import type {
   MigrateApplyResult,
+  MigrateContractWorkflow,
   MigrateDiagnostic,
   MigrateFilePlan,
   MigratePathError,
@@ -57,6 +58,34 @@ function planFileLabel(file: MigrateFilePlan | MigrateApplyResult["files"][numbe
   return fileLine(file);
 }
 
+function contractWorkflowLines(workflow: MigrateContractWorkflow): string[] {
+  const lines: string[] = [
+    `  contracts: ${workflow.steps.length} step(s) — advisory; package.json is never edited`,
+  ];
+  for (const step of workflow.steps) {
+    lines.push(`    ${step.target} -> ${step.sidecar} (suggested subpath ${step.subpath})`);
+    lines.push(`      draft: ${step.commands.draft}`);
+    lines.push(`      lint: ${step.commands.lint}`);
+    lines.push(`      emit: ${step.commands.emit}`);
+    lines.push(`      coverage: ${step.commands.coverage}`);
+    lines.push(`      apiHash: ${step.commands.apiHash}`);
+  }
+  for (const d of workflow.fromDts) {
+    lines.push(`    from-dts: ${d.declaration} -> ${d.command}`);
+  }
+  if (Object.keys(workflow.publish.contracts).length > 0) {
+    lines.push(`    suggested nudo.contracts: ${JSON.stringify(workflow.publish.contracts)}`);
+  }
+  for (const command of workflow.publish.commands) lines.push(`    publish: ${command}`);
+  for (const note of workflow.publish.notes) lines.push(`    note: ${note}`);
+  if (workflow.drafts !== undefined) {
+    for (const d of workflow.drafts) {
+      lines.push(`    draft ${d.status}: ${d.draft}${d.error ? ` (${d.error})` : ""}`);
+    }
+  }
+  return lines;
+}
+
 export function formatPlanReport(plan: MigratePlan, opts: { diff?: boolean } = {}): string {
   const s = plan.summary;
   const lines: string[] = [
@@ -71,6 +100,7 @@ export function formatPlanReport(plan: MigratePlan, opts: { diff?: boolean } = {
   }
   for (const d of plan.diagnostics) lines.push(formatDiagnostic(d));
   for (const e of plan.pathErrors) lines.push(formatPathError(e));
+  if (plan.contracts !== undefined) lines.push(...contractWorkflowLines(plan.contracts));
   return `${lines.join("\n")}\n`;
 }
 
@@ -146,6 +176,7 @@ export function formatApplyReport(result: MigrateApplyResult, opts: { diff?: boo
   for (const d of result.diagnostics) lines.push(formatDiagnostic(d));
   for (const e of result.pathErrors) lines.push(formatPathError(e));
   lines.push(...verificationLines(result.verification));
+  if (result.contracts !== undefined) lines.push(...contractWorkflowLines(result.contracts));
   return `${lines.join("\n")}\n`;
 }
 

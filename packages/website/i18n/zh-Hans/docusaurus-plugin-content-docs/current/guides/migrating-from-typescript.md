@@ -66,6 +66,15 @@ description: 在 TypeScript 源码上使用 Nudo —— 注解被剥离并按 Ja
 
 6. **手动退役**：验证全绿后，自行删除 `.ts` 源码并更新脚本/依赖。
 
+### 契约草稿 / 发布收尾（`--contracts`）
+
+给 `plan` / `apply` 加 `--contracts` 会在 JSON/人类面报告中附带建议性契约工作流：逐目标侧车/草稿路径与 `draft` / `lint` / `emit` / `coverage` / `api-hash` 命令、同级/产物 `.d.ts` 的预检命令（`nudo contract --from-dts <file.d.ts> --write`）以及建议的 `nudo.contracts` 条目。`migrate` 绝不改 `package.json`（审阅后手动复制 manifest 条目与 `nudo.contractApiHashes`），`apply --write --contracts` 只写可审阅的 `*.nudo.draft.js` 侧车——不会被提升为 ambient `*.nudo.js` 契约。
+
+```bash
+nudo-migrate plan src --contracts --json
+nudo-migrate apply src --write --contracts --json
+```
+
 ## 在 TypeScript 包上采用
 
 1. **观察** —— 跑 `npx nudojs check ./my-pkg/src`。读签名；无约束入口是 **`any`**。

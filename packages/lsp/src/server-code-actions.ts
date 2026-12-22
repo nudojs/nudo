@@ -425,6 +425,7 @@ connection.onCodeAction((params) => {
           sidecarPath,
           action,
           throwsKind,
+          actual: data.actual,
           expected: data.expected,
           suggestion: data.suggestion,
           reason: data.reason,

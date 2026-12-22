@@ -388,6 +388,32 @@ export const findUser = fn({ id: number() }, any());
 
 `--json` 对 `--lint` 输出单个对象 `{ ok, summary, files[], pathErrors?, targetErrors? }`，对 `--format` 输出 `{ ok, changed, written, files[], pathErrors?, targetErrors? }`；每个文件条目包含 `sidecar`、`diagnostics[]`、`changed`、`written` 与 `diff?`。两种模式均与其它 contract 模式及 `--from`/`--trusted` 互斥；`--format` 可接受 `--write`（包括与 `--json` 同用）。 `--lint` 的诊断带 `actions[]` —— 与 `check --json` 同一套结构化词汇（逐码表见 [Agent API](../api/agent.md#nudo-check)），命令以信封文件为目标（`nudo contract --format --write lib.js`、`nudo contract --emit lib.js`）；另带 `fix`，即主要动作的文本形式，供人类面阅读。`--format` 的失败诊断保留自己的只读 `fix`（其 `actions[]` 为空 —— `--format` 不派生后续命令）。
 
+## 官方模板与侧车复用（--template）
+
+`nudo contract --template <kind>` 向 stdout 输出只读起步模板（可直接重定向为文件）；`--json` 返回 `{ ok, kind, summary, filename, source }`。未知 kind、位置参数或与其他契约模式混用都按用法错误拒绝。模板是语法合法的片段，不会为现有项目发明义务。
+
+| Kind | 建议文件 | 展示内容 |
+|------|----------|----------|
+| `fn` | `api.nudo.js` | 函数侧车绑定：形参 shape、返回约束、`.optional()`、引号 `"...rest": array(...)`、`{ throws }` |
+| `shapes` | `shapes.nudo.js` | 可复用值模板（供 `@nudo:import` 与侧车导入） |
+| `klass` | `models.nudo.js` | 单继承 `{ extends }` 的类契约（继承构造器、静态成员） |
+| `package` | `index.nudo.js` | 发布用包契约入口：`fn`、值约束、`.deprecated(reason)` |
+| `directive` | `api.js` | 源码内 `@nudo:contract` 指令 + `/// @nudo:import` |
+
+```bash
+nudo contract --template fn > api.nudo.js
+nudo contract --template shapes > shapes.nudo.js
+nudo contract --template klass --json
+```
+
+**侧车导入/复用工作流：**
+
+1. 共享域模板集中在一个侧车模块（如用 `--template shapes` 生成 `shapes.nudo.js`），导出为值约束（`export const positive = number().gt(0);`）。
+2. 函数侧车用相对 `.nudo.js` 导入复用：`import { positive } from "./shapes.nudo.js";`，再写 `export const f = fn({ x: positive }, positive);`。
+3. 源码内用 `/// @nudo:import { positive } from "./shapes.nudo.js"` + `@nudo:contract x positive` 复用（`@nudo:contract` 引用的模板必须显式导入；侧车只自动绑定同名 `fn` 导出）。
+4. 用 `nudo contract --lint <file>` / `nudo contract --format --write <file>` 检查与规范化；草稿（`--draft`）与生成段（`--emit`）保持可审阅，永不覆盖手写导出。
+5. 包契约（`nudo.contracts` / `exports.nudo`）只允许导入包根内的相对 `.nudo.js` / `.nudo.mjs`；依赖契约永不会从 `node_modules` ambient 加载。
+
 ## 旗标
 
 | 旗标 | 配合 | 效果 |
@@ -402,6 +428,7 @@ export const findUser = fn({ id: number() }, any());
 | `--min-coverage <percent>` | `--coverage` | 聚合覆盖率低于 `<percent>`（0–100）时退出 `1` |
 | `--lint` | — | 报告契约装载/绑定/表面问题与生成段元数据漂移（只读；出错退出 `1`） |
 | `--format` | — | 规范化生成段元数据（默认预览 diff；`--write` 原子写盘） |
+| `--template <kind>` | — | 向 stdout 输出官方起步模板（`fn` / `shapes` / `klass` / `package` / `directive`）；`--json` 回显 `{ ok, kind, summary, filename, source }` |
 | `--force` | `--from-dts --write` | 覆盖内容不同的既有机器原稿（人工改过的草稿永不覆盖） |
 | `--dry-run` | `--emit` / `--draft --write` / `--from-dts --write` | 打印 unified diff 而不写盘 |
 | `--exit-on-diff` | `--emit --dry-run` | 侧车将变化时退出码 `1` |

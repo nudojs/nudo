@@ -251,6 +251,7 @@ nudo contract --from-dts <paths...> [--write] [--dry-run] [--force] [--json]
 nudo contract --coverage <paths...> [--min-coverage <percent>] [--json]
 nudo contract --lint <paths...> [--json]
 nudo contract --format <paths...> [--write] [--json]
+nudo contract --template <kind> [--json]
 nudo contract --api-hash <*.nudo.js...> [--trusted] [--json]
 nudo contract <next.nudo.js> --api-diff <base.nudo.js> [--fail-on-breaking] [--trusted] [--json]
 nudo contract --health [pkgDir] [--trusted] [--json]
@@ -276,6 +277,7 @@ nudo contract --sign <file> --key-id <id> --key <private.pem> [--json]
 | `--min-coverage <percent>` | 搭配 `--coverage`：聚合覆盖率低于 `<percent>`（0–100）时 exit `1`。 |
 | `--lint` | 报告契约装载/绑定/表面错误（额外形参、矛盾/不可判定合取）以及目标 `*.nudo.js` / `*.nudo.ts` 侧车的生成段元数据漂移。样式发现使用 `nudo:contract-lint`（退出 `1`）；规范元数据用 `--format` 修复，缺失/陈旧元数据用 `--emit`。只读；与其它 contract 模式及 `--from`/`--trusted` 互斥。`--json` 输出单个 `{ ok, summary, files[], pathErrors?, targetErrors? }` 对象。 每条诊断带 `actions[]`（与 `check --json` 同一枚举；命令以信封文件为目标）与 `fix`（主要动作的文本形式）。 |
 | `--format` | 规范化侧车里的生成段段头与 `// source:` / `// evidence:` / `// derived-from:` 元数据行。默认仅预览（unified diff，仅格式将变化时退出 `0`）；`--write` 原子写入。手写代码、约束表达式、注释、BOM 与行尾保持不变；缺失元数据绝不发明；不可解析侧车以 `nudo:contract-load` fail-closed。与其它 contract 模式互斥；可与 `--write`、`--json` 同用。 |
+| `--template <kind>` | 向 stdout 输出官方起步模板（`fn` / `shapes` / `klass` / `package` / `directive`）；`--json` 输出单个 `{ ok, kind, summary, filename, source }` 对象。不能与其它契约模式或位置参数组合。 |
 | `--write` | 搭配 `--draft` / `--from-dts`：写入草稿（`--draft` 的 JS 源写 `*.nudo.draft.js`，TS 源与 `--from-dts` 写 `*.nudo.draft.ts`）。搭配 `--from-dts` 时，草稿写在**源声明/TS 文件旁边**（不是当前目录），且**内容不同的既有草稿绝不被静默覆盖** —— 命令报错并退出 `1`。搭配 `--format`：把规范化的生成元数据原子写入侧车（默认仅预览）。 |
 | `--force` | 搭配 `--from-dts --write`：覆盖内容不同的既有**机器原稿**（与 `NUDO_DRAFT_FORCE=1` 同一逃生口）。**人工改过的草稿永不覆盖** —— 请手工合并或删掉后重新生成（exit `1`）。 |
 | `--fn <name>` | 限定单个函数（**可重复**；有手写根时可命名下游派生目标） |
@@ -284,7 +286,7 @@ nudo contract --sign <file> --key-id <id> --key <private.pem> [--json]
 | `--exit-on-diff` | 搭配 `--emit --dry-run`：diff 非空时退出 `1` |
 | `--from <paths…>` | 使用处证据，供域投影 |
 | `--api-hash` | 包治理模式：为显式 `*.nudo.js` / `*.nudo.mjs` 计算确定性 `sha256:<hex>` API hash（`nudo-package-api-v1`）。默认仅受限运行时；`--trusted` 允许可信侧车 JS 回退。`--json` 输出 `{ file, algorithm, hash, entries[] }` / `{ file, errors[] }` 数组；条目在导出标记 `.deprecated(reason?)` 时包含 `deprecation: { reason? }` 与 display 后缀 `[deprecated: …]`。 |
-| `--api-diff <base>` | 包治理模式：把唯一目标契约路径与基线 `<base>` 比对。新增导出为 `compatible`；删除与任何变化导出保守标为 `breaking`。`--fail-on-breaking` 在破坏性变更时 exit `1`。`--json` 输出 diff 报告（或 `{ errors[] }`）。 |
+| `--api-diff <base>` | 包治理模式：把唯一目标契约路径与基线 `<base>` 比对。新增导出为 `compatible`；删除与任何变化导出保守标为 `breaking`。`--fail-on-breaking` 在破坏性变更时 exit `1`。`--json` 输出 diff 报告（或 `{ errors[] }`），每个 change 与顶层都带 `actions[]`：破坏性变更（删除/变化）加 `callsite` 动作（`hint` = 导出名），每项变化都带 `emit` 动作运行 `nudo contract --api-hash <target>`。 |
 | `--health` | 包治理模式：检查包目录（默认 `.`，也接受 `package.json` 路径）的包契约健康度：manifest 入口、契约加载、`nudo.contractApiHashes` 校验、派生 API hash、弃用导出（`deprecations[]` + 不挡门禁的 `nudo:contract-deprecated` info 诊断）。无契约声明仅发不挡门禁的 `nudo:contract-missing` info；加载/版本错误 exit `1`。默认仅受限运行时；`--trusted` 显式允许可信 JS 回退。 `diagnostics[]` 条目带 `actions[]`（缺失 → `draft`，hash 漂移 → `nudo contract --api-hash <contract>`）。 |
 | `--sign <file>` | 包治理模式：用 Ed25519 签一个 manifest 声明的 `*.nudo.js` / `*.nudo.mjs` 契约文件（必须同时给 `--key-id` 与 `--key`）。签名载荷绑定 manifest 当前的 `nudo.contractApiHashes[subpath]`（无则 null）——签名前先用 `--api-hash` 更新该 hash。打印 `nudo.contractSignatures[subpath]` 声明，不修改 `package.json`；`--json` 输出 `{ file, package, version, subpath, keyId, signature, payloadHash }`。拒绝与 `--trusted`、额外位置路径或其它模式旗标组合。用 `openssl genpkey -algorithm ED25519 -out release.pem` + `openssl pkey -in release.pem -pubout` 生成密钥；私钥留在仓库外。 |
 | `--key-id <id>` | 搭配 `--sign`：写进 manifest 签名声明的信任 key id（消费者在 `nudo.packageContractTrust.keys` 固定其公钥）。 |
@@ -302,6 +304,7 @@ nudo contract --from-dts ./my-pkg/src/index.ts
 nudo contract --coverage src/ --min-coverage 80 --json
 nudo contract --lint src/ --json
 nudo contract --format src/ --write --json
+nudo contract --template fn > api.nudo.js
 nudo contract --emit lib.js --fn add2
 nudo contract --api-hash dist/index.nudo.js
 nudo contract dist/index.nudo.js --api-diff old/index.nudo.js --fail-on-breaking

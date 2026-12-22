@@ -1379,6 +1379,60 @@ export async function envUnresolvedDiags(
 }
 
 /**
+ * Shared pull-diagnostics computation for one document text (no LSP
+ * transport): Abs check channel + env channel + evaluator channel, deduped
+ * and filtered by the file's `analysis.diagnostics` level.
+ *
+ * Used by `textDocument/diagnostic` (server) and workspace diagnostics
+ * (`workspace/diagnostic`) so the two pull faces cannot drift.
+ */
+export async function collectPullDiagnostics(opts: {
+  filePath: string;
+  uri: string;
+  text: string;
+  version: number;
+  activeCases?: Map<string, number>;
+  loadModule?: ValidateTextDeps["loadModule"];
+  workspaceRoots?: string[];
+}): Promise<LspDiagnostic[]> {
+  const { filePath, uri, text, version, activeCases, loadModule, workspaceRoots } = opts;
+  const level = diagnosticsLevelForFile(filePath);
+  const items: LspDiagnostic[] = [];
+  const seen = new Set<string>();
+  // 先建/命中 analysisCache 条目（与 push validateText 同源），check 通道
+  // 才能走条目内 checkDiags 缓存——pull 不再每次全量 checkSource
+  const result = getCachedOrAnalyze(filePath, text, version, activeCases, loadModule);
+  // Abs check 通道（与 push checkToLspDiagnostics 同源）
+  try {
+    const checkDiags = getCachedCheckDiags(filePath, text, loadModule, workspaceRoots);
+    // P2：与 push（validateText）同一档过滤 helper，避免 pull/push 诊断面不一致
+    for (const d of filterCheckLspByLevel(checkDiags, level)) {
+      seen.add(`${d.code ?? ""}\0${d.message}`);
+      items.push(d);
+    }
+  } catch {
+    /* check 通道失败不影响 evaluator 面 */
+  }
+  // path env 通道（Bug 781 / Bug 992）：push 侧（validateText）会把
+  // `@nudo:env` 指向的 path env 加载失败/缺失作为 `nudo:env-unresolved`
+  // 告警发出去；pull 侧此前**完全没有**这一通道 ⇒ 同一文件 push 有、
+  // pull 没有 ⇒ 两个诊断面互相打脸（IDE 与 CI 结论不一致）。
+  // 这里与 push 同源同档过滤（filterCheckLspByLevel + 同一 level）。
+  for (const d of filterCheckLspByLevel(await envUnresolvedDiags(filePath, text), level)) {
+    seen.add(`${d.code ?? ""}\0${d.message}`);
+    items.push(d);
+  }
+  const filtered = filterDiagnosticsByLevel(result.diagnostics, level);
+  for (const d of filtered) {
+    const ld = toLspDiagnostic(d, uri, text);
+    // 指令文法诊断双通道（check 显式 extract / analyzer drain）去重
+    if (seen.has(`${ld.code ?? ""}\0${ld.message}`)) continue;
+    items.push(ld);
+  }
+  return items;
+}
+
+/**
  * Analyze one document (async so path-based `@nudo:env` files preload),
  * publish diagnostics, refresh the analysis cache, and — when `propagate` —
  * revalidate open dependents of the changed file once. Propagation-triggered

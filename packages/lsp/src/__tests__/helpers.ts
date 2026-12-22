@@ -127,6 +127,7 @@ export function createMockConnection() {
     languages: {
       diagnostics: {
         on: (h: AnyHandler) => byName("textDocument/diagnostic", h),
+        onWorkspace: (h: AnyHandler) => byName("workspace/diagnostic", h),
       },
       inlayHint: {
         on: (h: AnyHandler) => byName("textDocument/inlayHint", h),

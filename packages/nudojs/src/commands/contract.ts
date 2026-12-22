@@ -32,6 +32,7 @@ import { runContractFromDts } from "./contract-from-dts.ts";
 import { runContractCoverage } from "./contract-coverage.ts";
 import { runContractLint } from "./contract-lint.ts";
 import { runContractFormat } from "./contract-format.ts";
+import { CONTRACT_TEMPLATE_KINDS, resolveContractTemplate } from "./contract-template.ts";
 import {
   runContractApiHash,
   runContractApiDiff,
@@ -369,6 +370,10 @@ export function registerContractCommand(program: Command): void {
       "--format",
       "Canonicalize @generated section metadata in sidecars (preview by default; use --write)",
     )
+    .option(
+      "--template <kind>",
+      `Print an official contract template to stdout (${CONTRACT_TEMPLATE_KINDS.join("|")})`,
+    )
     .option("--write", "With --draft / --from-dts / --format: write output on disk")
     .option(
       "--fn <name>",
@@ -448,6 +453,7 @@ export function registerContractCommand(program: Command): void {
           minCoverage?: string;
           lint?: boolean;
           format?: boolean;
+          template?: string;
           write?: boolean;
           force?: boolean;
           fn?: string[];
@@ -526,6 +532,69 @@ export function registerContractCommand(program: Command): void {
           }
           process.exitCode = 1;
         };
+        if (opts.template !== undefined) {
+          const templateConflicts = [
+            opts.emit ? "--emit" : undefined,
+            opts.draft ? "--draft" : undefined,
+            opts.fromDts ? "--from-dts" : undefined,
+            opts.coverage === true ? "--coverage" : undefined,
+            opts.minCoverage !== undefined ? "--min-coverage" : undefined,
+            opts.lint === true ? "--lint" : undefined,
+            opts.format === true ? "--format" : undefined,
+            opts.write ? "--write" : undefined,
+            opts.force ? "--force" : undefined,
+            opts.fn && opts.fn.length > 0 ? "--fn" : undefined,
+            opts.all ? "--all" : undefined,
+            opts.dryRun ? "--dry-run" : undefined,
+            opts.exitOnDiff ? "--exit-on-diff" : undefined,
+            opts.from && opts.from.length > 0 ? "--from" : undefined,
+            opts.apiHash === true ? "--api-hash" : undefined,
+            opts.apiDiff !== undefined ? "--api-diff" : undefined,
+            opts.health === true ? "--health" : undefined,
+            opts.sign !== undefined ? "--sign" : undefined,
+            opts.keyId !== undefined ? "--key-id" : undefined,
+            opts.key !== undefined ? "--key" : undefined,
+            opts.trusted === true ? "--trusted" : undefined,
+            opts.failOnBreaking === true ? "--fail-on-breaking" : undefined,
+          ].filter((flag): flag is string => flag !== undefined);
+          if (templateConflicts.length > 0) {
+            coverageUsageError(
+              `Usage error: --template cannot be combined with ${templateConflicts.join(" / ")}`,
+            );
+            return;
+          }
+          if (paths.length > 0) {
+            coverageUsageError(
+              "Usage error: `nudo contract --template <kind>` does not accept positional paths",
+              "redirect stdout to a file instead (e.g. `nudo contract --template fn > api.nudo.js`)",
+            );
+            return;
+          }
+          const resolved = resolveContractTemplate(opts.template, USAGE_ERROR_CODE);
+          if (resolved.kind === "error") {
+            coverageUsageError(resolved.error.message, resolved.error.suggestion);
+            return;
+          }
+          const template = resolved.template;
+          if (jsonMode) {
+            console.log(
+              JSON.stringify(
+                {
+                  ok: true,
+                  kind: template.kind,
+                  summary: template.summary,
+                  filename: template.filename,
+                  source: template.source,
+                },
+                null,
+                2,
+              ),
+            );
+          } else {
+            process.stdout.write(template.source);
+          }
+          return;
+        }
         if (
           opts.minCoverage !== undefined &&
           opts.coverage !== true &&

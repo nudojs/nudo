@@ -1158,7 +1158,7 @@ afterAll(() => {
     expect(result.capabilities.completionProvider.triggerCharacters).toEqual([".", "@"]);
     expect(result.capabilities.diagnosticProvider).toEqual({
       interFileDependencies: false,
-      workspaceDiagnostics: false,
+      workspaceDiagnostics: true,
     });
   }
   {
