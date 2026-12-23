@@ -119,25 +119,38 @@ function projectLocalNamedExports(source: string, filename?: string): Set<string
  * undefined。
  */
 export function exportedNameOfLocal(source: string, localName: string): string | undefined {
+  return getSourceRecord(source)
+    .getFact(
+      `${EXPORTED_ALIASES_FACT_PREFIX}`,
+      () => projectExportedNameAliases(source),
+      { sizeBytes: 128 },
+    )
+    .get(localName);
+}
+
+function projectExportedNameAliases(source: string): Map<string, string> {
+  const out = new Map<string, string>();
   let ast: ReturnType<typeof parseSource>;
   try {
     ast = parseSource(source, { errorRecovery: true });
   } catch {
-    return undefined;
+    return out;
   }
   for (const stmt of ast.program.body) {
     if (stmt.type !== "ExportNamedDeclaration" || stmt.source) continue;
     for (const spec of stmt.specifiers) {
       if (spec.type !== "ExportSpecifier") continue;
-      if (spec.local.type !== "Identifier" || spec.local.name !== localName) continue;
+      if (spec.local.type !== "Identifier") continue;
       const name =
         spec.exported.type === "Identifier" ? spec.exported.name : spec.exported.value;
-      if (name === undefined || name === localName || name === "default") continue;
-      return name;
+      if (name === undefined || name === spec.local.name || name === "default") continue;
+      out.set(spec.local.name, name);
     }
   }
-  return undefined;
+  return out;
 }
+
+const EXPORTED_ALIASES_FACT_PREFIX = "scanNamedExports:aliases:";
 
 /**
  * 侧车源码的生成段导出名：export 之前（跳过紧邻的 import 链与**被 export
@@ -156,6 +169,18 @@ export function exportedNameOfLocal(source: string, localName: string): string |
  * （`class` / string 名），不是绑定别名。
  */
 export function generatedExportNames(sidecarSrc: string): Set<string> {
+  const factKey = `${GENERATED_EXPORTS_FACT_PREFIX}`;
+  const cached = getSourceRecord(sidecarSrc).getFact(
+    factKey,
+    () => projectGeneratedExportNames(sidecarSrc),
+    { sizeBytes: estimateLocalExportsBytes },
+  );
+  return new Set(cached);
+}
+
+const GENERATED_EXPORTS_FACT_PREFIX = "scanNamedExports:generated:";
+
+function projectGeneratedExportNames(sidecarSrc: string): Set<string> {
   const out = new Set<string>();
   let ast: ReturnType<typeof parseSource>;
   try {

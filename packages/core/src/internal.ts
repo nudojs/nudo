@@ -153,6 +153,11 @@ export {
   runWithContractSession, withContractSession,
 } from "./algebra/contract/session.ts";
 
+export {
+  beginCheckFaceEpoch,
+  endCheckFaceEpoch,
+} from "./algebra/check/check-face-attach.ts";
+
 // derivation sessions + rendering experiments
 export {
   type ArgDerivation, type DerivationNode, abortDerivationSession,

@@ -35,7 +35,13 @@ import {
 import { attachPathErrors } from "../check-json-map.ts";
 import { createCheckInjectionCache } from "./check-injection-cache.ts";
 import { runIsolatedCheck } from "./isolated-check.ts";
-import { DIAG, beginDepFingerprintEpoch, endDepFingerprintEpoch } from "@nudojs/core/internal";
+import {
+  DIAG,
+  beginCheckFaceEpoch,
+  beginDepFingerprintEpoch,
+  endCheckFaceEpoch,
+  endDepFingerprintEpoch,
+} from "@nudojs/core/internal";
 import { shouldEmitGha } from "../check-ci-flags.ts";
 import {
   attachTargetErrors,
@@ -64,12 +70,14 @@ import {
   emitHardErrorCiAnnotations,
 } from "./check-report.ts";
 
-/** Run a read-only multi-file batch under one dependency fingerprint epoch. */
+/** Run a read-only multi-file batch under one dependency-fingerprint + face epoch. */
 async function withDepFingerprintEpoch<T>(run: () => Promise<T>): Promise<T> {
   beginDepFingerprintEpoch();
+  beginCheckFaceEpoch();
   try {
     return await run();
   } finally {
+    endCheckFaceEpoch();
     endDepFingerprintEpoch();
   }
 }

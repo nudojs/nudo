@@ -2499,11 +2499,78 @@ function resolveEntryPathInPkg(
   return r.path ? resolve(r.path) : null;
 }
 
-/** 从包根+manifest 找一个子路径的契约候选。 */
+type PackageScanCacheEntry = {
+  manifestMtimeMs: number;
+  manifestSize: number;
+  entryStats: Array<{ path: string; mtimeMs: number; size: number }>;
+  scan: ReturnType<typeof scanPackageContractManifest>;
+};
+const packageScanCache = new Map<string, PackageScanCacheEntry>();
+const MAX_PACKAGE_SCAN_CACHE = 64;
+
+function scanPackageEntryStats(
+  scan: ReturnType<typeof scanPackageContractManifest>,
+): Array<{ path: string; mtimeMs: number; size: number }> | undefined {
+  const out: Array<{ path: string; mtimeMs: number; size: number }> = [];
+  for (const entry of scan.entries) {
+    try {
+      const st = statSync(entry.path);
+      out.push({ path: entry.path, mtimeMs: st.mtimeMs, size: st.size });
+    } catch {
+      return undefined;
+    }
+  }
+  return out;
+}
+
+/** 从包根+manifest 找一个子路径的契约候选（成功扫描按 manifest/入口 stat 缓存）。 */
 function scanPackageRoot(
   pkgRoot: string,
 ): ReturnType<typeof scanPackageContractManifest> {
-  return scanPackageContractManifest(pkgRoot);
+  const absRoot = resolve(pkgRoot);
+  const manifestPath = join(absRoot, "package.json");
+  let manifestStat: ReturnType<typeof statSync>;
+  try {
+    manifestStat = statSync(manifestPath);
+  } catch {
+    packageScanCache.delete(absRoot);
+    return scanPackageContractManifest(pkgRoot);
+  }
+  const hit = packageScanCache.get(absRoot);
+  if (
+    hit !== undefined &&
+    hit.manifestMtimeMs === manifestStat.mtimeMs &&
+    hit.manifestSize === manifestStat.size &&
+    hit.entryStats.every((entry) => {
+      try {
+        const st = statSync(entry.path);
+        return st.mtimeMs === entry.mtimeMs && st.size === entry.size;
+      } catch {
+        return false;
+      }
+    })
+  ) {
+    return hit.scan;
+  }
+  const scan = scanPackageContractManifest(pkgRoot);
+  if (scan.errors.length === 0) {
+    const entryStats = scanPackageEntryStats(scan);
+    if (entryStats !== undefined) {
+      if (packageScanCache.size >= MAX_PACKAGE_SCAN_CACHE) {
+        const oldest = packageScanCache.keys().next().value;
+        if (oldest !== undefined) packageScanCache.delete(oldest);
+      }
+      packageScanCache.set(absRoot, {
+        manifestMtimeMs: manifestStat.mtimeMs,
+        manifestSize: manifestStat.size,
+        entryStats,
+        scan,
+      });
+    }
+  } else {
+    packageScanCache.delete(absRoot);
+  }
+  return scan;
 }
 
 function packageContractError(

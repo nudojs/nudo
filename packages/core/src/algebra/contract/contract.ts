@@ -33,6 +33,7 @@ import type { Term } from "../term.ts";
 import { litKeyString, termEquals, termToString } from "../term.ts";
 import { parseSource } from "../parse-source.ts";
 import { hashSource } from "../key/hash-source.ts";
+import { getSourceRecord } from "../key/source-record.ts";
 import { identBoundaryRegex } from "../format/code-text.ts";
 import { contractKeyTextOf } from "../format/codegen-escape.ts";
 import { WELL_KNOWN_SYMBOLS, memberKeyNameOf } from "../scan/member-keys.ts";
@@ -468,6 +469,7 @@ type SidecarBinding =
 
 /** 本地声明名是否以 default 形态导出（C4.4：`export { x as default }` / `export default function x`） */
 function isDefaultExportLocal(source: string, localName: string): boolean {
+  if (!source.includes("default")) return false;
   // JS 标识符含 `$`：`\b` 把 `$` 当非词，`export { $fn as default }` 会漏。
   // 边界统一走 identBoundaryRegex（`Store.get` 的 `.` 由 escapeRegExp 处理）。
   const name = identBoundaryRegex(localName);
@@ -494,12 +496,25 @@ function isDefaultExportLocal(source: string, localName: string): boolean {
  * 侧车源码可能绑定的导出名（解析导出名，不执行）。
  * 解析失败 → undefined（调用方回落到尝试 exec，让加载诊断照常浮出）。
  */
+const sidecarExportNamesMemo = new Map<string, Set<string> | undefined>();
+const MAX_SIDECAR_EXPORT_NAMES_MEMO = 128;
+
 function sidecarExportNames(sidecarSrc: string): Set<string> | undefined {
-  try {
-    return localNamedExports(sidecarSrc);
-  } catch {
-    return undefined;
+  if (sidecarExportNamesMemo.has(sidecarSrc)) {
+    return sidecarExportNamesMemo.get(sidecarSrc);
   }
+  let names: Set<string> | undefined;
+  try {
+    names = localNamedExports(sidecarSrc);
+  } catch {
+    names = undefined;
+  }
+  if (sidecarExportNamesMemo.size >= MAX_SIDECAR_EXPORT_NAMES_MEMO) {
+    const oldest = sidecarExportNamesMemo.keys().next().value;
+    if (oldest !== undefined) sidecarExportNamesMemo.delete(oldest);
+  }
+  sidecarExportNamesMemo.set(sidecarSrc, names);
+  return names;
 }
 
 /**
@@ -855,7 +870,40 @@ function classMemberKindsOf(node: ContractAstNode): {
   return { members, setterOnly };
 }
 
+const SOURCE_CONTRACT_FACTS_FACT_PREFIX = "contract:sourceFacts:v1";
+
+function sourceContractFactsBytes(facts: SourceContractFacts): number {
+  let bytes = 256;
+  for (const s of [
+    facts.exports,
+    facts.entries,
+    facts.entryObjectGetters,
+    facts.objectOwners,
+  ]) {
+    for (const n of s) bytes += n.length * 2 + 24;
+  }
+  for (const [k, v] of facts.aliasOfEntry) bytes += (k.length + v.length) * 2 + 32;
+  for (const [owner, members] of facts.membersByOwner) {
+    bytes += owner.length * 2 + 32;
+    for (const m of members.keys()) bytes += m.length * 2 + 24;
+  }
+  for (const key of facts.memberByName.keys()) bytes += key.length * 2 + 32;
+  for (const [owner, members] of facts.setterOnlyByOwner) {
+    bytes += owner.length * 2 + 32;
+    for (const m of members) bytes += m.length * 2 + 24;
+  }
+  return bytes;
+}
+
 function sourceContractFactsOf(source: string): SourceContractFacts {
+  return getSourceRecord(source).getFact(
+    SOURCE_CONTRACT_FACTS_FACT_PREFIX,
+    () => computeSourceContractFacts(source),
+    { sizeBytes: sourceContractFactsBytes },
+  );
+}
+
+function computeSourceContractFacts(source: string): SourceContractFacts {
   let exportsSet: Set<string>;
   try {
     exportsSet = localNamedExports(source);
