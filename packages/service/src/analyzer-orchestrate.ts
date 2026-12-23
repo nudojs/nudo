@@ -157,6 +157,58 @@ export async function analyzeFileAsync(
 }
 
 /**
+ * Diagnostics-only analysis entry for `nudo check`: same env preload,
+ * collector scope, dep-fingerprint epoch and internal-fallback accounting as
+ * {@link analyzeFileAsync}, but skips the per-function case/entry synthesis
+ * (which checkSource performs itself) and bypasses the shared in-memory
+ * analysis cache. CLI disk cache + checkSource handle file/function reuse.
+ */
+export async function analyzeFileCheckDiagnosticsAsync(
+  filePath: string,
+  source: string,
+  externalCallRecords?: CallRecord[],
+  loadModule?: AnalyzeLoadModule,
+  precomposed?: ComposedEvalModules,
+): Promise<AnalysisResult> {
+  return runWithCollectorScope(async () => {
+    if (isAnalysisMemoryBudgetArmed()) await yieldAnalysisMacrotask();
+    enforceSharedWriteBoundary();
+    releaseAnalysisCachesUnderMemoryPressure();
+    await preloadAnalysisEnvs(filePath, source);
+    return asNestedRootAnalysis(() =>
+      withDepFingerprintEpoch(() => {
+        const internalBefore = getEvalFallbackStats().internal;
+        let result = analyzeFileUncached(
+          filePath,
+          source,
+          undefined,
+          externalCallRecords,
+          loadModule,
+          "none",
+          undefined,
+          precomposed,
+          true,
+        );
+        const internalFallbacks = Math.max(
+          0,
+          getEvalFallbackStats().internal - internalBefore,
+        );
+        if (internalFallbacks > 0) {
+          result = {
+            ...result,
+            diagnostics: [
+              ...result.diagnostics,
+              internalEvalFailureDiagnostic(filePath, internalFallbacks),
+            ],
+          };
+        }
+        return result;
+      }),
+    );
+  });
+}
+
+/**
  * 引擎内部回落（`internal` fallback）→ **error 级 `nudo:internal` 诊断**
  * （1145 / BUG-140）。
  *

@@ -77,4 +77,11 @@ export type CheckOptions = {
    * callLoc 省略 = 跨文件调用点在本文件内无位置）。
    */
   from?: readonly AbsCallRecord[];
+  /**
+   * Internal CLI check option: emit `nudo:contract-entry-only` in the check
+   * pipeline itself (from generalized entries + observed call records) so the
+   * analyzer can run in diagnostics-only mode without per-function synthesis.
+   * Not enabled for LSP/agent/vite callers, which keep analyzer diagnostics.
+   */
+  emitContractEntryOnly?: boolean;
 };

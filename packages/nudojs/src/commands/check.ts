@@ -33,6 +33,7 @@ import {
   analysisConfig,
   analysisFileCacheKey,
   analyzeFileAsync,
+  analyzeFileCheckDiagnosticsAsync,
   buildEvalInjection,
   checkCacheKey,
   checkConfig,
@@ -899,6 +900,8 @@ type CheckSourceInputs = {
   inject: RunTranspiledOptions | undefined;
   /** `--from` 采集的执行态调用点证据（仅 plain check 有） */
   from?: AbsCallRecord[];
+  /** Diagnostics-only analyzer mode: emit entry-only in checkSource. */
+  emitContractEntryOnly?: boolean;
 };
 
 function checkSourceOptions(inputs: CheckSourceInputs): CheckOptions {
@@ -915,6 +918,7 @@ function checkSourceOptions(inputs: CheckSourceInputs): CheckOptions {
       ? { modules: inputs.inject.modules as never, inject: inputs.inject }
       : {}),
     ...(inputs.from && inputs.from.length > 0 ? { from: inputs.from } : {}),
+    ...(inputs.emitContractEntryOnly ? { emitContractEntryOnly: true } : {}),
     skips: collectSkipReturns(source),
   };
 }
@@ -1152,17 +1156,28 @@ export async function runCheck(file: string, opts: RunCheckOptions = {}): Promis
     //
     // 白名单仍是 domainIssuesFromDiagnostics（contract 家族的唯一入口）——
     // 分析器的其它诊断不进 check 面，不放大诊断面。
+    const useDiagnosticsOnlyAnalyzer =
+      !(opts.from && opts.from.length > 0) &&
+      !(opts.fromPaths && opts.fromPaths.length > 0);
     try {
-      const analysis = await analyzeFileAsync(
-        filePath,
-        source,
-        undefined,
-        opts.from,
-        undefined,
-        "none",
-        undefined,
-        precomposed,
-      );
+      const analysis = useDiagnosticsOnlyAnalyzer
+        ? await analyzeFileCheckDiagnosticsAsync(
+            filePath,
+            source,
+            undefined,
+            undefined,
+            precomposed,
+          )
+        : await analyzeFileAsync(
+            filePath,
+            source,
+            undefined,
+            opts.from,
+            undefined,
+            "none",
+            undefined,
+            precomposed,
+          );
       markCheckPhase("analyze");
       domainIssues = domainIssuesFromDiagnostics(analysis.diagnostics);
     } catch {
@@ -1200,6 +1215,7 @@ export async function runCheck(file: string, opts: RunCheckOptions = {}): Promis
           ignoreThrows: cache.ignoreThrows,
           inject,
           from: externalAbsRecords,
+          emitContractEntryOnly: useDiagnosticsOnlyAnalyzer,
         }),
       ),
     );

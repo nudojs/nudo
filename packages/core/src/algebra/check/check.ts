@@ -85,7 +85,7 @@ import {
   unnamedEntryTexts,
 } from "./check-report.ts";
 import type { PolyFn } from "../generalize.ts";
-import { scanLiteralCalls } from "../scan/scan.ts";
+import { defaultExportLocalName, scanLiteralCalls } from "../scan/scan.ts";
 // Bug 1096：**类导出入口**（`new C()`）是真实的 L2 入口——构造器必抛必须能
 // 归因到它（否则构造器证据被丢弃 ⇒ 闸门假绿）。入口表本身读语义索引
 // （唯一来源；类入口名 = 入口表的 `class` 形态）；这里只取「名字在源码里
@@ -606,6 +606,8 @@ function checkSourceInner(
   // 签名行的「有声明面」判据（见 synthetic 分支）：类入口名一次算好
   //（入口表的 `class` 形态 = 以类声明名导出的类）。
   const localClassEntries = new Set(entryInfos.filter((e) => e.form === "class").map((e) => e.name));
+  /** Candidates for nudo:contract-entry-only (emitted after call records are known). */
+  const entryOnlyCandidates: Array<{ name: string }> = [];
   /**
    * 非可调用 CJS 别名槽（`exports.version = version` 的普通值绑定）：入口表
    * 保留这些槽名用于导出面/执法对齐，但它们没有函数体可泛化；`entryInfos`
@@ -768,6 +770,17 @@ function checkSourceInner(
         entryNames.has(name) ||
         name === "default" ||
         (entryNames.has("default") && isDefaultExportName(source, name));
+      if (
+        opts.emitContractEntryOnly &&
+        isEntryCandidate &&
+        (name === "default" ||
+          name.includes(".") ||
+          localClassEntries.has(name) ||
+          extractFn(source, name, file) !== undefined) &&
+        effectiveContractCached(name) === undefined
+      ) {
+        entryOnlyCandidates.push({ name });
+      }
       if (isEntryCandidate && entryThrowsMode !== "off") {
         const paramCount = estimateEntryParamCount(source, name, file);
         const anyParams = Array.from({ length: paramCount }, () =>
@@ -830,6 +843,16 @@ function checkSourceInner(
       name === "default" ||
       (entryNames.has("default") && isDefaultExportName(source, name)) ||
       (name.includes(".") && entryNames.has(name));
+    if (
+      opts.emitContractEntryOnly &&
+      isEntry &&
+      (name === "default" ||
+        name.includes(".") ||
+        extractFn(source, name, file) !== undefined) &&
+      effectiveContractCached(name) === undefined
+    ) {
+      entryOnlyCandidates.push({ name });
+    }
     // L2 入口 throws：any/nullish 危险操作的效果（design-cli-semantics §3）
     let throwsDisplay: string | undefined;
     if (isEntry && entryThrowsMode !== "off") {
@@ -1569,6 +1592,26 @@ function checkSourceInner(
   // 求值能观察到这次改动，也没有判定会读到改动之前的占位（见
   // flushFnReturnTrials 处的说明）。
   flushFnReturnTrials();
+
+  if (opts.emitContractEntryOnly && entryOnlyCandidates.length > 0) {
+    const calledNames = new Set<string>();
+    for (const r of callRecords) calledNames.add(r.fnName);
+    for (const r of bodyCallRecords) calledNames.add(r.fnName);
+    for (const r of opts.from ?? []) calledNames.add(r.fnName);
+    const defaultLocal = defaultExportLocalName(source);
+    for (const c of entryOnlyCandidates) {
+      if (calledNames.has(c.name)) continue;
+      if (c.name === "default" && defaultLocal !== undefined && calledNames.has(defaultLocal)) continue;
+      const loc = findFnLoc(file, c.name);
+      issues.push({
+        severity: "info",
+        code: DIAG.contractEntryOnly,
+        message: `export '${c.name}' has no contract root and no call-site domain (entry-only)`,
+        ...(loc.line !== undefined ? { line: loc.line } : {}),
+        ...(loc.column !== undefined ? { column: loc.column } : {}),
+      });
+    }
+  }
 
   const errors = issues.filter((i) => i.severity === "error").length;
   const warnings = issues.filter((i) => i.severity === "warning").length;

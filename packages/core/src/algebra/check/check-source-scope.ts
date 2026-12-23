@@ -286,6 +286,21 @@ export function makeCheckSourceScope(
           ...takeRefineDiagsSince(refineSince),
           ...takeContractDiagsSince(contractSince),
         ]);
+        if (
+          opts.emitContractEntryOnly &&
+          diagIssues.some((i) => i.code === DIAG.contractLoad)
+        ) {
+          // Bad/unloadable sidecar: a contract root exists on disk, so the
+          // "no contract root" entry-only info must not accompany the error.
+          for (let i = report.issues.length - 1; i >= 0; i--) {
+            if (report.issues[i]?.code === DIAG.contractEntryOnly) report.issues.splice(i, 1);
+          }
+          const errors = report.issues.filter((i) => i.severity === "error").length;
+          const warnings = report.issues.filter((i) => i.severity === "warning").length;
+          const infos = report.issues.filter((i) => i.severity === "info").length;
+          report.ok = errors === 0;
+          report.summary = { ...report.summary, errors, warnings, infos };
+        }
         // Bug 499：依赖不可读（EACCES/EIO/…）——降级为一条明确诊断，不再
         // 让异常炸穿整轮 check。诊断码沿用既有的 nudo:module-missing（依赖
         // 「不可用」），但消息写明**读失败**的事实与 errno（不得谎报

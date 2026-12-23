@@ -33,6 +33,7 @@ export {
   type SymbolTable,
   analyzeFile,
   analyzeFileAsync,
+  analyzeFileCheckDiagnosticsAsync,
   collectCallRecords,
   type CallRecord,
   buildModuleGraph,

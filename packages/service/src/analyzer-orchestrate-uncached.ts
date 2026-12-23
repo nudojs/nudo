@@ -204,6 +204,7 @@ export function analyzeFileUncached(
   caseMode: DirectiveCaseMode = "all",
   alsoSynthesizeCases?: AlsoSynthesizeCases,
   precomposed?: ComposedEvalModules,
+  diagnosticsOnly = false,
 ): AnalysisResult {
   // 共享写边界（推荐 3）：上一轮把缓存 env 的身份 brand 就地写了 ⇒ 先丢弃会话缓存，
   // 再读（模块图 / eval / harvest 都会命中它们）。代数没变 ⇒ 零成本。
@@ -230,6 +231,7 @@ export function analyzeFileUncached(
             caseMode,
             alsoSynthesizeCases,
             precomposed,
+            diagnosticsOnly,
           ),
         ),
       ),
@@ -246,6 +248,7 @@ export function analyzeFileUncachedInner(
   caseMode: DirectiveCaseMode = "all",
   alsoSynthesizeCases?: AlsoSynthesizeCases,
   precomposed?: ComposedEvalModules,
+  diagnosticsOnly = false,
 ): AnalysisResult {
   // 有 Babel 配置才 parse raw keepTs AST（登记给外部源编译器）；下一次 parse
   // 命中同源 raw 缓存并 clone+stripTypes 派生分析 AST（单次 parse）。无 Babel
@@ -532,6 +535,26 @@ export function analyzeFileUncachedInner(
   // 求值引擎静态诊断接管 unreachable + builtin-unknown（env/mock 已覆盖的
   // 全局不在 builtin-unknown 之列）→ modules 文件
   pushEvalStaticDiagnostics({ source, envNames, seeds, diagnostics, filePath });
+
+  if (diagnosticsOnly) {
+    // CLI check only consumes CHECK_FACE_DIAG_CODES analyzer diagnostics. Module
+    // graph + root evaluation + static diagnostics above already produce them
+    // (module/mock/capability/unreachable/module-eval-aborted/top-level-call-
+    // throws/env-harvest); per-function entry/call synthesis is checkSource's
+    // job there, so skip the duplicate symbolic function pass and caches.
+    setEnvHarvestConflictCollector(prevHarvestConflictCollector);
+    setAbsTruncationCollector(prevTruncationCollector);
+    for (const issue of envHarvestConflictDiagnostics(envHarvestConflicts, source)) {
+      diagnostics.push(issue);
+    }
+    return {
+      functions: [],
+      diagnostics,
+      bindings,
+      nodeAbsMap,
+      caseHints,
+    };
+  }
 
   // case 合成 / entry 分析共享求值环境（模块图产物 + 诊断通道按引用共享）
   const caseEnv: UncachedCaseEnv = {

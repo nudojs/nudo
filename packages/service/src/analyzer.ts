@@ -88,6 +88,7 @@ export {
 export {
   collectEnvNames,
   analyzeFileAsync,
+  analyzeFileCheckDiagnosticsAsync,
   analyzeFile,
   collectCallRecords,
   analyzeFileWithEvalFailures,
