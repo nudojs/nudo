@@ -13,14 +13,31 @@
 const loadModuleIds = new WeakMap<object, number>();
 let nextLoadModuleId = 1;
 
+/** Hidden root-loader link propagated by guarded/cached loader wrappers. */
+export const LOAD_MODULE_IDENTITY: unique symbol = Symbol("nudo.loadModuleIdentity");
+
+export function aliasLoadModuleIdentity<F extends Function>(from: Function, to: F): F {
+  const root = (from as unknown as Record<symbol, unknown>)[LOAD_MODULE_IDENTITY] ?? from;
+  Object.defineProperty(to, LOAD_MODULE_IDENTITY, {
+    value: root,
+    enumerable: false,
+    configurable: true,
+    writable: true,
+  });
+  return to;
+}
+
 export function loadModuleId(
   fn?: (spec: string, fromFile: string) => string | undefined,
 ): number {
   if (!fn) return 0;
-  let id = loadModuleIds.get(fn);
+  const root = ((fn as unknown as Record<symbol, unknown>)[LOAD_MODULE_IDENTITY] as
+    | ((spec: string, fromFile: string) => string | undefined)
+    | undefined) ?? fn;
+  let id = loadModuleIds.get(root);
   if (id === undefined) {
     id = nextLoadModuleId++;
-    loadModuleIds.set(fn, id);
+    loadModuleIds.set(root, id);
   }
   return id;
 }

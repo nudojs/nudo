@@ -24,6 +24,8 @@
  * 也会给出明确的失败信息），把它们一并吞掉会掩盖真实缺陷。
  */
 
+import { aliasLoadModuleIdentity } from "./key/memo-identity.ts";
+
 /** 一次读失败的最小结构（与 service 的 ModuleReadError 字段同名同义） */
 export type LoadReadFailure = {
   /** 出错路径（loader 报的候选路径；缺失时退回说明符） */
@@ -96,5 +98,6 @@ export function copyLoaderCapabilities<F extends (spec: string, fromFile: string
       Object.defineProperty(to, key, { value, enumerable: false, configurable: true, writable: true });
     }
   }
+  aliasLoadModuleIdentity(from, to);
   return to;
 }

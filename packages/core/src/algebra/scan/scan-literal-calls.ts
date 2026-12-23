@@ -101,6 +101,49 @@ function hofFnArgOk(src: Abs, tgt: Abs): boolean {
   return true;
 }
 
+/** Conservative recursive check: can this constraint contribute an entry fn shape? */
+function contractMayProduceFnRel(c: NudoConstraint, depth = 0): boolean {
+  if (depth > 8) return true;
+  if (c.fn !== undefined || c.lazy !== undefined || c.ref !== undefined) return true;
+  if (c.members?.some((m) => contractMayProduceFnRel(m, depth + 1))) return true;
+  if (c.eff && contractMayProduceFnRel(c.eff.inner, depth + 1)) return true;
+  if (c.brand && contractMayProduceFnRel(c.brand.shape, depth + 1)) return true;
+  if (c.element && contractMayProduceFnRel(c.element, depth + 1)) return true;
+  if (c.index && (contractMayProduceFnRel(c.index.key, depth + 1) || contractMayProduceFnRel(c.index.value, depth + 1))) return true;
+  if (c.tuple) {
+    if (c.tuple.elements.some((e) => contractMayProduceFnRel(e, depth + 1))) return true;
+    if (c.tuple.rest && contractMayProduceFnRel(c.tuple.rest, depth + 1)) return true;
+  }
+  if (c.fields) {
+    for (const field of Object.values(c.fields)) {
+      const inner = (field as { constraint?: NudoConstraint }).constraint;
+      if (inner && contractMayProduceFnRel(inner, depth + 1)) return true;
+    }
+  }
+  return false;
+}
+
+/** True when the constraint is a pure any()/unknown-like shape (allows promotion). */
+function constraintIsAnyLike(c: NudoConstraint): boolean {
+  return (
+    c.prim === undefined &&
+    c.preds.length === 0 &&
+    c.fields === undefined &&
+    c.index === undefined &&
+    c.element === undefined &&
+    c.int !== true &&
+    c.members === undefined &&
+    c.fn === undefined &&
+    c.tuple === undefined &&
+    c.brand === undefined &&
+    c.eff === undefined &&
+    !c.lazy &&
+    c.ref === undefined &&
+    c.klass === undefined &&
+    c.relational === undefined
+  );
+}
+
 // ---------------------------------------------------------------------------
 // 字面量调用点违例扫描（scanLiteralCalls）
 // ---------------------------------------------------------------------------
@@ -769,7 +812,6 @@ function scanLiteralCallsInSession(
     chain: ScopeChain = [""],
     viaNew: boolean = false,
   ): void => {
-    checkArgStructures(ext.fnName, ext.source, args, loc, displayName, ext.fromFile);
     const parsedExt = parseCallArgs(scopedCtx(chain), args);
     // Bug 364：实参个数按**语法实参个数**判定（同 checkOneCall）
     // Bug 1105：非字面量展开 ⇒ 个数不可判 ⇒ 元数检查跳过（NaN）。
@@ -825,6 +867,36 @@ function scanLiteralCallsInSession(
         ...(opts?.projectDir !== undefined ? { projectDir: opts.projectDir } : {}),
       };
       const ei = effectiveContractOf(ext.fnName, ext.source, eiOpts);
+      // HOF fn-relation arg shape check: reuse the already-computed PolyFn when
+      // no contract constraint can contribute fnRels. Refine also pins non-any
+      // param shapes before promote-scan, so params with such contracts are
+      // filtered out of the unrefined promote fnRels (matching refine-first).
+      const contractMayAddFnRel =
+        ei?.params.some((p) => contractMayProduceFnRel(p.constraint)) ?? false;
+      if (contractMayAddFnRel) {
+        checkArgStructures(ext.fnName, ext.source, args, loc, displayName, ext.fromFile);
+      } else if (g?.fnRels && g.fnRels.size > 0) {
+        const contractPinned = new Set(
+          (ei?.params ?? [])
+            .filter((p) => !constraintIsAnyLike(p.constraint))
+            .map((p) => p.param),
+        );
+        let fnRels = g.fnRels;
+        if (contractPinned.size > 0) {
+          fnRels = new Map(
+            [...g.fnRels].filter(([param]) => !contractPinned.has(param)),
+          );
+        }
+        if (fnRels.size > 0) {
+          checkHofFnRelArgs(
+            { ...g, fnRels },
+            args,
+            loc,
+            displayName,
+            (n) => evalArgAbs(n, (x) => varAbs.get(x)),
+          );
+        }
+      }
       const extDeprecation = contractDeprecationIssue(ei, displayName, loc);
       if (extDeprecation) out.push(extDeprecation);
       if (ei?.klass !== undefined && viaNew !== true) {
