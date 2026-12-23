@@ -495,6 +495,25 @@ function checkSourceInner(
       : mergedSkips !== opts.skips
         ? { ...opts, ...(mergedSkips !== undefined ? { skips: mergedSkips } : {}) }
         : opts;
+  const preRoot = opts.precomputedRootEval;
+  const canUsePreRoot =
+    preRoot !== undefined &&
+    (opts.skips === undefined || opts.skips.size === 0) &&
+    sidecarSkips.size === 0 &&
+    sidecarOpaques.length === 0 &&
+    Object.keys(checkOpts.inject?.mocks ?? {}).length === 0 &&
+    Object.keys(checkOpts.inject?.envGlobals ?? {}).length === 0 &&
+    Object.keys(checkOpts.inject?.replacements ?? {}).length === 0 &&
+    (checkOpts.inject?.replacementTargets?.length ?? 0) === 0 &&
+    Object.keys(checkOpts.inject?.asOverrides ?? {}).length === 0 &&
+    (checkOpts.inject?.asOverrideTargets?.length ?? 0) === 0 &&
+    (checkOpts.inject?.opaqueOverrides?.length ?? 0) === 0;
+  /** Entry may-throw may reuse the captured root run only when checkSource
+   * itself can safely reuse it; otherwise force the original fresh evaluation. */
+  const mayThrowOpts =
+    preRoot !== undefined && !canUsePreRoot
+      ? { ...checkOpts, precomputedRootEval: undefined }
+      : checkOpts;
   /**
    * L2 **申报集合** = 源码 `@nudo:throws` ∪ 有效接口的 throws（并集口径）。
    *
@@ -792,7 +811,7 @@ function checkSourceInner(
           symbolic: abs({ k: "any" }, undefined, undefined, "path"),
           formals: [],
         } as unknown as PolyFn;
-        const effects = collectEntryMayThrows(source, name, synthetic, file, phi, checkOpts);
+        const effects = collectEntryMayThrows(source, name, synthetic, file, phi, mayThrowOpts);
         const throwsDisplayFallback = formatThrowsAbs(mayThrowEffectsToAbs(effects));
         const declared = declaredThrowsMerged(name);
         const remaining = filterGateThrows(effects, declared, ignoreThrows);
@@ -856,7 +875,7 @@ function checkSourceInner(
     // L2 入口 throws：any/nullish 危险操作的效果（design-cli-semantics §3）
     let throwsDisplay: string | undefined;
     if (isEntry && entryThrowsMode !== "off") {
-      const effects = runSeeded(() => collectEntryMayThrows(source, name, g, file, phi, checkOpts));
+      const effects = runSeeded(() => collectEntryMayThrows(source, name, g, file, phi, mayThrowOpts));
       // 展示层始终上屏未过滤 throws（门禁过滤 ≠ 藏事实）
       throwsDisplay = formatThrowsAbs(mayThrowEffectsToAbs(effects));
       const declared = declaredThrowsMerged(name);
@@ -869,7 +888,7 @@ function checkSourceInner(
       }
     } else if (isEntry) {
       // 展示层仍上屏 throws（off 只关执法，不藏事实）
-      const effects = runSeeded(() => collectEntryMayThrows(source, name, g, file, phi, checkOpts));
+      const effects = runSeeded(() => collectEntryMayThrows(source, name, g, file, phi, mayThrowOpts));
       throwsDisplay = formatThrowsAbs(mayThrowEffectsToAbs(effects));
     }
 
@@ -1336,19 +1355,6 @@ function checkSourceInner(
   const evalAnalyze = evalAnalyzeOpts(checkOpts);
   /** 模块**装载期必然抛**的句法证据（A#1）；只在 `module-throw` 回落时勘测 */
   let moduleThrow: DefiniteModuleThrow | undefined;
-  const preRoot = opts.precomputedRootEval;
-  const canUsePreRoot =
-    preRoot !== undefined &&
-    (opts.skips === undefined || opts.skips.size === 0) &&
-    sidecarSkips.size === 0 &&
-    sidecarOpaques.length === 0 &&
-    Object.keys(checkOpts.inject?.mocks ?? {}).length === 0 &&
-    Object.keys(checkOpts.inject?.envGlobals ?? {}).length === 0 &&
-    Object.keys(checkOpts.inject?.replacements ?? {}).length === 0 &&
-    (checkOpts.inject?.replacementTargets?.length ?? 0) === 0 &&
-    Object.keys(checkOpts.inject?.asOverrides ?? {}).length === 0 &&
-    (checkOpts.inject?.asOverrideTargets?.length ?? 0) === 0 &&
-    (checkOpts.inject?.opaqueOverrides?.length ?? 0) === 0;
   const toCallRecord = (r: EvalCallRecord): AbsCallRecord => ({
     fnName: r.fnName,
     args: r.args,

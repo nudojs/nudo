@@ -1099,7 +1099,14 @@ function computeFileEnvNames(source: string, filename?: string): string[] {
   return out;
 }
 
+const NUDO_DIRECTIVE_PREFIX_RE = /@nudo\s*:/;
+
+function hasNudoDirectivePrefix(source: string): boolean {
+  return NUDO_DIRECTIVE_PREFIX_RE.test(source);
+}
+
 export function extractFileEnvNames(source: string, filename?: string): string[] {
+  if (!hasNudoDirectivePrefix(source)) return [];
   const variant = filenameFactVariant(filename);
   const cached = getSourceFact<string[]>(
     source,
@@ -1130,6 +1137,7 @@ function computeMockModuleRecords(source: string, filename?: string): MockModule
 }
 
 export function extractMockModuleRecords(source: string, filename?: string): MockModuleRecord[] {
+  if (!hasNudoDirectivePrefix(source)) return [];
   const variant = filenameFactVariant(filename);
   const cached = getSourceFact<MockModuleRecord[]>(
     source,
@@ -1279,6 +1287,7 @@ function computeNudoImportRecords(source: string, filename?: string): NudoImport
 
 /** `@nudo:import` 命名/namespace 记录（refine 与 load-deps 共用单源） */
 export function extractNudoImportRecords(source: string, filename?: string): NudoImportRecord[] {
+  if (!hasNudoDirectivePrefix(source)) return [];
   const variant = filenameFactVariant(filename);
   const cached = getSourceFact<NudoImportRecord[]>(
     source,
@@ -1297,6 +1306,7 @@ export function scanMalformedNudoImports(
   source: string,
   filename?: string,
 ): Array<"malformed-default" | "malformed"> {
+  if (!hasNudoDirectivePrefix(source)) return [];
   const variant = filenameFactVariant(filename);
   const cached = getSourceFact<Array<"malformed-default" | "malformed">>(
     source,

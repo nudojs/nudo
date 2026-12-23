@@ -15,7 +15,8 @@ import {
 } from "../directive-scan.ts";
 import { hashSource } from "./hash-source.ts";
 import { stableAnalyzeKeySource } from "./stable-source-key.ts";
-import { parseSource } from "../parse-source.ts";
+import { filenameParseVariant, parseSource } from "../parse-source.ts";
+import { getSourceRecord } from "./source-record.ts";
 import { BoundedLruMap } from "./lru-map.ts";
 import { normPath, resolveDepPath, resolveSidecarBase, sidecarPathOf, stablePathKey, stablePathKeyGraph } from "../contract/sidecar-path.ts";
 
@@ -329,23 +330,30 @@ function astSpecsNeeded(source: string): boolean {
  * （仅副作用 import / 模板字符串 require）⇒ 正则集**并**AST 集（Bug 452）：
  * 并集只可能比现状**多**（more misses），不会比现状**少**（never a stale hit）。
  */
-export function extractAllLoadSpecs(source: string, filename?: string): string[] {
+const EXTRACT_SPECS_FACT_PREFIX = "key:extractAllLoadSpecs:v1:";
+
+function computeExtractAllLoadSpecs(source: string, filename?: string): string[] {
   const specs = new Set<string>();
-  for (const imp of extractNudoImports(source, filename)) specs.add(imp.spec);
-  // @nudo:env 路径模板（/// @nudo:env ./custom.env.ts）与
-  // @nudo:mock-module "mod" from "./mock.js" 的 from 路径会改变分析结果。
-  // 命名 env（es/node/web）不是 loadModule 可解析文件，只收 path-like。
-  // D5=F1：env / mock-module 文法在 directive-scan 单源，此处只消费。
-  const isPathLikeSpec = (spec: string): boolean =>
-    spec.startsWith("./") ||
-    spec.startsWith("../") ||
-    spec.startsWith("/") ||
-    /\.(ts|js|mjs|cjs|tsx|jsx)$/.test(spec);
-  for (const name of extractFileEnvNames(source, filename)) {
-    if (isPathLikeSpec(name)) specs.add(name);
-  }
-  for (const rec of extractMockModuleRecords(source, filename)) {
-    if (rec.fromPath) specs.add(rec.fromPath);
+  // Directive scanners parse comment/string masks and body ranges. Plain
+  // modules without any `@nudo:` marker cannot contribute directives; skip
+  // those scans and avoid source-fact churn on the common path.
+  if (/@nudo\s*:/.test(source)) {
+    for (const imp of extractNudoImports(source, filename)) specs.add(imp.spec);
+    // @nudo:env 路径模板（/// @nudo:env ./custom.env.ts）与
+    // @nudo:mock-module "mod" from "./mock.js" 的 from 路径会改变分析结果。
+    // 命名 env（es/node/web）不是 loadModule 可解析文件，只收 path-like。
+    // D5=F1：env / mock-module 文法在 directive-scan 单源，此处只消费。
+    const isPathLikeSpec = (spec: string): boolean =>
+      spec.startsWith("./") ||
+      spec.startsWith("../") ||
+      spec.startsWith("/") ||
+      /\.(ts|js|mjs|cjs|tsx|jsx)$/.test(spec);
+    for (const name of extractFileEnvNames(source, filename)) {
+      if (isPathLikeSpec(name)) specs.add(name);
+    }
+    for (const rec of extractMockModuleRecords(source, filename)) {
+      if (rec.fromPath) specs.add(rec.fromPath);
+    }
   }
   const patterns = [
     /\bfrom\s*['"]([^'"]+)['"]/g,
@@ -361,6 +369,22 @@ export function extractAllLoadSpecs(source: string, filename?: string): string[]
     for (const spec of astLoadSpecs(source, filename)) specs.add(spec);
   }
   return [...specs];
+}
+
+export function extractAllLoadSpecs(source: string, filename?: string): string[] {
+  const record = getSourceRecord(source);
+  const key = `${EXTRACT_SPECS_FACT_PREFIX}${filenameParseVariant(filename)}`;
+  return record.getFact(
+    key,
+    (r) => computeExtractAllLoadSpecs(r.source, filename),
+    {
+      sizeBytes: (specs) => {
+        let bytes = 64;
+        for (const spec of specs) bytes += spec.length * 2 + 16;
+        return bytes;
+      },
+    },
+  );
 }
 
 /**

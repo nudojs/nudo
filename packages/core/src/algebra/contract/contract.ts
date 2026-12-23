@@ -1282,6 +1282,11 @@ function reportSetterOnlyAccessorContracts(
   loadModule: EffectiveContractOpts["loadModule"],
 ): void {
   if (!scNames || scNames.size === 0) return;
+  // Setter-only accessors require a `set` token in source syntax. Avoid the
+  // full semantic-index projection for simple functions/modules that cannot
+  // contain an accessor; comments/strings containing the word still take the
+  // full path (conservative).
+  if (!/\bset\b/.test(source)) return;
   const facts = sourceContractFactsOf(source);
   if (facts.setterOnlyByOwner.size === 0) return;
   const scanned = sidecarSetterScanSlot.get();

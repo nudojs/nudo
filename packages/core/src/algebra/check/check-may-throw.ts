@@ -385,7 +385,14 @@ export function evalThrowsOutcome(
     const oldest = memo.keys().next().value;
     if (oldest !== undefined) memo.delete(oldest);
   }
-  let exports = memo.get(runKey);
+  // Read-only modules (iso === undefined) may reuse the caller-verified root
+  // run instead of transpiling/evaluating the module a second time for entry
+  // throws. Mutable-module isolation and unguarded callers keep the old path.
+  let exports =
+    iso === undefined ? opts.precomputedRootEval?.run : memo.get(runKey);
+  if (exports === undefined) {
+    exports = memo.get(runKey);
+  }
   if (exports === undefined) {
     const analyzeOpts = evalAnalyzeOpts(opts);
     const freshModules = iso?.freshModules?.();
