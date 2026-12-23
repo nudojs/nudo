@@ -595,7 +595,8 @@ export function scanCaseInconsistency(
 ): CheckIssue[] {
   const out: CheckIssue[] = [];
   // 快路径：无 case 指令则免整树 walk；无契约来源时 case 不可能 ⊄ 契约
-  // 指令住注释——字符串里的同形文本不算命中
+  // 指令住注释——字符串里的同形文本不算
+  if (!source.includes("@nudo:case")) return out;
   const directiveSrc = stripStringsKeepComments(source);
   if (!directiveSrc.includes("@nudo:case")) return out;
   const hasContractOrigin =

@@ -690,9 +690,12 @@ function settleEntryOnlyCandidates(env: UncachedCaseEnv): void {
     entry.settledAtRecordCount = env.callRecords.length;
     // 只处理**导出**函数：调用点域丢失的缺陷面是「导出函数没有调用点域
     // ⇒ 误报 entry-only / 无法固化」；本地非导出函数的入口面保持原样。
-    exportNames ??= localNamedExports(env.source);
+    exportNames ??= localNamedExports(env.source, env.filePath);
     if (!exportNames.has(name)) continue;
-    const routes = { defaultExportName: defaultExportLocalName(env.source) ?? undefined };
+    const routes = {
+      defaultExportName:
+        defaultExportLocalName(env.source, undefined, env.filePath) ?? undefined,
+    };
     const records = dedupeCallRecords(
       env.callRecords.filter(
         (r) => !isLeakedCallRecord(r) && recordMatchesCandidate(r, name, currentModulePath, routes),
@@ -1666,7 +1669,8 @@ function synthesizeFrozenCallSiteCases(env: UncachedCaseEnv, fn: CaseDirectiveTa
         !isLeakedCallRecord(r) &&
         (normalizeModulePath(r.fnModule ?? r.targetModule ?? "") === currentModulePath) &&
         recordMatchesCandidate(r, fn.name, currentModulePath, {
-          defaultExportName: defaultExportLocalName(env.source) ?? undefined,
+          defaultExportName:
+            defaultExportLocalName(env.source, undefined, filePath) ?? undefined,
         }),
     ),
   );
@@ -2111,7 +2115,7 @@ export function evaluateEntryCase(env: UncachedCaseEnv, candidate: SynthCandidat
     env.entryOnlyCandidates.set(candidate.analysis.name, { candidate, entryCase: caseResult });
     // nudo:contract-entry-only：导出无根且无域（无手写/生成契约 + 无调用点证据）
     try {
-      const exportNames = localNamedExports(source);
+      const exportNames = localNamedExports(source, filePath);
       const isEntry =
         exportNames.has(candidate.analysis.name) ||
         (candidate.assignedName !== undefined && exportNames.has(candidate.assignedName));

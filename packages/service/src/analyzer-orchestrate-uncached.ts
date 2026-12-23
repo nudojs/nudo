@@ -1013,7 +1013,7 @@ export function analyzeFileUncachedInner(
   // BUG-013：`export default function f` 的本地名。记录里的 `targetExport` 是
   // 导出名 `"default"`，而这里按**函数名**匹配 ⇒ 重命名默认导入（`import other
   // from`）/ `import {default as g}` / `ns.default(...)` 的跨文件证据全被丢弃。
-  const defaultExportName = defaultExportLocalName(source) ?? undefined;
+  const defaultExportName = defaultExportLocalName(source, ast) ?? undefined;
 
   // T10b：跨文件注入的调用点域证据 ⊄ 手写契约 → nudo:contract-domain-exceeds
   // （error）。带 @nudo:case 的函数同样检查——case 路径只覆盖本文件内 case

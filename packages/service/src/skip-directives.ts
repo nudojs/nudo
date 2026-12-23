@@ -28,11 +28,15 @@ import {
  * 最浅深度按**全部** scope 统计（不只是带指令的那些）——外层没有 skip 时
  * 它仍然占据该名的绑定位置。
  */
-export function collectSkipReturns(source: string): Map<string, Abs | null> {
+export function collectSkipReturns(
+  source: string,
+  fileAst?: ReturnType<typeof parse>,
+): Map<string, Abs | null> {
   const out = new Map<string, Abs | null>();
+  if (!source.includes("@nudo")) return out;
   let ast: ReturnType<typeof parse>;
   try {
-    ast = parse(source);
+    ast = fileAst ?? parse(source);
   } catch {
     return out;
   }

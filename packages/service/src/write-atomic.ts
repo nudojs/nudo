@@ -1,4 +1,4 @@
-import { existsSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, renameSync, unlinkSync, writeFileSync, promises as fsp } from "node:fs";
 import { randomBytes } from "node:crypto";
 
 /**
@@ -23,6 +23,26 @@ export function writeFileAtomic(path: string, data: string): void {
   } catch (e) {
     try {
       if (existsSync(tmp)) unlinkSync(tmp);
+    } catch {
+      /* best-effort tmp cleanup */
+    }
+    throw e;
+  }
+}
+
+/**
+ * Async twin of {@link writeFileAtomic} for batched cache flushes. Offloading
+ * write/rename to libuv lets independent cache entries overlap with ongoing
+ * analysis instead of blocking the main thread on every target.
+ */
+export async function writeFileAtomicAsync(path: string, data: string): Promise<void> {
+  const tmp = `${path}.tmp-${process.pid}-${randomBytes(4).toString("hex")}`;
+  try {
+    await fsp.writeFile(tmp, data, "utf-8");
+    await fsp.rename(tmp, path);
+  } catch (e) {
+    try {
+      await fsp.unlink(tmp);
     } catch {
       /* best-effort tmp cleanup */
     }

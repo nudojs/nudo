@@ -18,10 +18,11 @@ import {
   readFileSync,
   existsSync,
   rmSync,
+  promises as fsp,
 } from "node:fs";
 import { join, dirname, relative, sep, isAbsolute } from "node:path";
 import { getCapabilityMode, stablePathKey } from "@nudojs/core/internal";
-import { writeFileAtomic } from "./write-atomic.ts";
+import { writeFileAtomic, writeFileAtomicAsync } from "./write-atomic.ts";
 import {
   diskCacheRoot,
   diskCacheSignState,
@@ -306,6 +307,19 @@ export class DiskCache {
     }
   }
 
+  private encodePayload(key: string, value: unknown): string {
+    return this.keyMat !== undefined
+      ? (() => {
+          const valueJson = JSON.stringify(value);
+          return JSON.stringify({
+            abi: ANALYSIS_ABI,
+            value,
+            sig: entrySig(this.keyMat, ANALYSIS_ABI, key, valueJson),
+          });
+        })()
+      : JSON.stringify({ abi: ANALYSIS_ABI, value });
+  }
+
   set(key: string, value: unknown): void {
     if (!this.enabled || !this.root) return;
     try {
@@ -314,17 +328,7 @@ export class DiskCache {
       // 条目不会变成半截 JSON；孤儿 tmp 由其内部清理后 rethrow。
       // 签名覆盖 `abi\0key\0JSON(value)`——对象内嵌序列化与独立序列化同串，
       // 且绑定条目键（Bug 1）：跨键复制的条目在别的键下验签必失败。
-      const payload =
-        this.keyMat !== undefined
-          ? (() => {
-              const valueJson = JSON.stringify(value);
-              return JSON.stringify({
-                abi: ANALYSIS_ABI,
-                value,
-                sig: entrySig(this.keyMat, ANALYSIS_ABI, key, valueJson),
-              });
-            })()
-          : JSON.stringify({ abi: ANALYSIS_ABI, value });
+      const payload = this.encodePayload(key, value);
       try {
         writeFileAtomic(p, payload);
       } catch (err) {
@@ -334,6 +338,27 @@ export class DiskCache {
         if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
         mkdirSync(dirname(p), { recursive: true });
         writeFileAtomic(p, payload);
+      }
+    } catch {
+      // fail-open：写失败不影响分析
+    }
+  }
+
+  /**
+   * Async twin of {@link set} for batched CLI cache writes. Same ABI / signing
+   * payload and atomic rename semantics; failures stay fail-open.
+   */
+  async setAsync(key: string, value: unknown): Promise<void> {
+    if (!this.enabled || !this.root) return;
+    try {
+      const p = this.pathFor(this.storageKey(key));
+      const payload = this.encodePayload(key, value);
+      try {
+        await writeFileAtomicAsync(p, payload);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+        await fsp.mkdir(dirname(p), { recursive: true });
+        await writeFileAtomicAsync(p, payload);
       }
     } catch {
       // fail-open：写失败不影响分析

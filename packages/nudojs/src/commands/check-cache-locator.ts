@@ -243,13 +243,18 @@ export function writeCheckCacheLocator(
  * (caller then writes the legacy report-only entry).
  */
 export function writeCheckCacheBundle(
-  disk: { set(key: string, value: unknown): void },
+  disk: {
+    set(key: string, value: unknown): void;
+    setAsync?(key: string, value: unknown): Promise<void>;
+  },
   opts: {
     locatorKey: string;
     cacheKey: string;
     sourcePath: string;
     depContents: ReadonlyArray<{ path: string; content: string | null }>;
     report: unknown;
+    /** Optional batch scheduler; when it accepts the task, the write runs async. */
+    defer?: (task: () => Promise<void>) => boolean;
   },
 ): boolean {
   try {
@@ -260,6 +265,11 @@ export function writeCheckCacheBundle(
       locator,
       report: opts.report,
     };
+    const setAsync = disk.setAsync?.bind(disk);
+    if (setAsync !== undefined && opts.defer !== undefined) {
+      const task = () => setAsync(opts.locatorKey, bundle);
+      if (opts.defer(task)) return true;
+    }
     disk.set(opts.locatorKey, bundle);
     return true;
   } catch {

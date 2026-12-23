@@ -503,7 +503,9 @@ function hasAnyCallLike(node: unknown, depth = 0): boolean {
  */
 export function canSkipLiteralCallScan(source: string, file: File): boolean {
   // 指令住注释：字符串里的 `@nudo:contract` 不挡跳过
-  if (stripStringsKeepComments(source).includes("@nudo:contract")) return false;
+  if (source.includes("@nudo:contract") && stripStringsKeepComments(source).includes("@nudo:contract")) {
+    return false;
+  }
   if (fileHasModuleSyntax(file)) return false;
   if (
     getFileFact(file, "key:fn-fp:hasAnyCallLike", () => hasAnyCallLike(file))

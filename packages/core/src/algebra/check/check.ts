@@ -217,7 +217,9 @@ function checkSourceInner(
 ): CheckReport {
   // 整文件一次判定，避免 per-function includes 全文扫
   // 指令住注释：字符串里的 `@nudo:contract` 不是契约来源
-  const hasRefineDirective = stripStringsKeepComments(source).includes("@nudo:contract");
+  const hasRefineDirective =
+    source.includes("@nudo:contract") &&
+    stripStringsKeepComments(source).includes("@nudo:contract");
   // L2：模块边界入口表（export / default / CJS exports）— 只执法这些函数；
   // ambient 侧车同名绑定与入口表同源（localNamedExports），复用同一次 parse。
   // 入口表的导出事实（ADR 0001 D1）并入门禁候选：这些名字在签名面可见，
@@ -227,7 +229,7 @@ function checkSourceInner(
   const entryIndex = buildEntryExportIndex(file);
   const entryInfos = entryIndex.entryInfos;
   const entryNames = new Set<string>([
-    ...localNamedExports(source),
+    ...localNamedExports(source, opts.fromFile ?? filePath),
     ...entryInfos.filter((e) => e.exported).map((e) => e.name),
   ]);
   // 导出可达对象 / 类上键不能静态定名的可调用成员：没有入口名 ⇒ 不在入口表
@@ -256,8 +258,8 @@ function checkSourceInner(
   // 整文件判一次，逐函数消费；其余场景维持原始 hint。
   const opaqueEnvHint =
     Object.keys(opts.inject?.envGlobals ?? {}).length === 0 &&
-    extractFileEnvNames(source).length === 0 &&
-    extractAllLoadSpecs(source).some(isBuiltinModuleSpec);
+    extractFileEnvNames(source, opts.fromFile ?? filePath).length === 0 &&
+    extractAllLoadSpecs(source, opts.fromFile ?? filePath).some(isBuiltinModuleSpec);
   // T10a：generated 事实快照的 drift 候选（每函数级，统一在拿到 varAbs 后判定）
   const driftCandidates: DriftCandidate[] = [];
   // 返回后置：符号返回（body  widen）之外，eval 执行态调用点 result 也要对账
@@ -756,6 +758,9 @@ function checkSourceInner(
           sidecarFp,
           modules: opts.modules,
           ...(checkOpts.inject ? { inject: checkOpts.inject } : {}),
+          ...(canUsePreRoot && preRoot !== undefined
+            ? { precomputedEvalRun: preRoot.run }
+            : {}),
         }),
       );
     } finally {
@@ -1636,7 +1641,7 @@ function checkSourceInner(
     for (const r of callRecords) calledNames.add(r.fnName);
     for (const r of bodyCallRecords) calledNames.add(r.fnName);
     for (const r of opts.from ?? []) calledNames.add(r.fnName);
-    const defaultLocal = defaultExportLocalName(source);
+    const defaultLocal = defaultExportLocalName(source, file);
     for (const c of entryOnlyCandidates) {
       if (calledNames.has(c.name)) continue;
       if (c.name === "default" && defaultLocal !== undefined && calledNames.has(defaultLocal)) continue;

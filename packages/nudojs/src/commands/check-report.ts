@@ -32,6 +32,7 @@ import {
 } from "@nudojs/service";
 import { runAbsView } from "./shared.ts";
 import { writeCheckCacheBundle } from "./check-cache-locator.ts";
+import { scheduleBatchWrite } from "./check-batch-cache.ts";
 import {
   docsDiagnosticCodes,
   dualEntryIssue,
@@ -681,6 +682,7 @@ export async function emitCheckReport(
           sourcePath: filePath,
           depContents: cache.locatorDepContents,
           report: serialized,
+          defer: scheduleBatchWrite,
         });
       if (!bundled) cache.disk.set(cache.cacheKey, serialized);
     } catch {

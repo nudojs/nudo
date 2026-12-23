@@ -1483,3 +1483,11 @@ export function bumpEvalForkBudget(): boolean {
   }
   return false;
 }
+
+/**
+ * Replay a cached read-only summary's fork-budget observation so multi-target
+ * budget telemetry matches an uncached single run.
+ */
+export function replayEvalForkBudget(count: number): void {
+  for (let i = 0; i < count; i++) bumpEvalForkBudget();
+}

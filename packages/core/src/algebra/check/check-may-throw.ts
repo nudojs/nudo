@@ -291,7 +291,7 @@ function degradedRecordFallsInside(
   // 同名 class / function / enum 自身照常分析 ⇒ 这条记录不说明该入口未分析。
   if (rec.reason === "namespace-merge") return false;
   if (fnName === "default") {
-    const local = defaultExportLocalName(source);
+    const local = defaultExportLocalName(source, file);
     return local === undefined || scope === local;
   }
   if (scope === fnName) return true;

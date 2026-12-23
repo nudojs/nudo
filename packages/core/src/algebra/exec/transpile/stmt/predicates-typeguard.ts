@@ -1,6 +1,6 @@
 /** typeof / in / 用户类型谓词守卫与臂 thunk。 */
 import { VISITOR_KEYS, type File } from "@babel/types";
-import { parseSource } from "../../../parse-source.ts";
+import { filenameParseVariant, parseSource } from "../../../parse-source.ts";
 import { getSourceRecord, type SourceRecord } from "../../../key/source-record.ts";
 import { buildSemanticIndex, type SymbolId } from "../../../scan/semantic-index.ts";
 import { isStrictIllegalBinding, narrowArmShadowWrap } from "./narrow-arm.ts";
@@ -67,17 +67,24 @@ interface PredicateTable {
  *  body-fn 单元（无 source）沿用最近一次模块转译的记录——同一文件的第一个
  *  body 编译必然发生在其模块转译之后；跨文件顺序由 statement 入口刷新。 */
 let typePredicateRecord: SourceRecord | undefined;
+let typePredicateFilename: string | undefined;
 
 /** 记录 → 谓词表（挂在统一 SourceRecord fact 下，不再按完整源码重复持有）。 */
-const TYPE_PREDICATE_FACT = "transpile:typePredicates";
+const TYPE_PREDICATE_FACT = "transpile:typePredicates:";
 const EMPTY_PREDICATE_TABLE: PredicateTable = {
   byName: new Map(),
   candidatesByName: new Map(),
 };
 
 /** statement 入口喂入当前源码（undefined 不清空——body-fn 单元无 source）。 */
-export function setTypePredicateSource(source: string | undefined): void {
-  if (source) typePredicateRecord = getSourceRecord(source);
+export function setTypePredicateSource(
+  source: string | undefined,
+  filename?: string,
+): void {
+  if (source) {
+    typePredicateRecord = getSourceRecord(source);
+    typePredicateFilename = filename;
+  }
 }
 
 /** 谓词目标类型文本 → typeof 名（只认 typeof 可健全表达的分类；`x is
@@ -302,11 +309,13 @@ function collectPredicateCandidates(
 function typePredicatesOf(record: SourceRecord | undefined): PredicateTable {
   if (!record) return EMPTY_PREDICATE_TABLE;
   try {
+    const filename = typePredicateFilename;
+    const variant = filenameParseVariant(filename);
     return record.getFact(
-      TYPE_PREDICATE_FACT,
+      `${TYPE_PREDICATE_FACT}${variant}`,
       () => {
         const candidatesByName = new Map<string, PredicateCandidate[]>();
-        const ast = parseSource(record.source);
+        const ast = parseSource(record.source, filename ? { filename } : undefined);
         collectPredicateCandidates(ast, candidatesByName);
         const byName = new Map<string, TypePredicateDecl>();
         for (const [name, list] of candidatesByName) {

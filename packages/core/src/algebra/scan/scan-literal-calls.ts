@@ -47,8 +47,12 @@ import {
 import { generalizeFromAst, type PolyFn } from "../generalize.ts";
 import {
   loadModuleDepsFingerprint,
+  memoizeDepFingerprintEpoch,
   type LoadDepsFingerprint,
 } from "../key/load-deps-fp.ts";
+import { hashSource } from "../key/hash-source.ts";
+import { getAbsCallBudgetStats, replayEvalForkBudget } from "../call-budget.ts";
+import { runTranspiledOptionsMemoKey, type RunTranspiledOptions } from "../exec/run.ts";
 import { checkCallSite } from "../diagnostics/diagnostics.ts";
 import { withOptionalParams, type FormalParam } from "../format/param-surface.ts";
 import type { Abs } from "../abs.ts";
@@ -169,6 +173,76 @@ function withLocalClassMembers(
 }
 
 /** 找 `name(literalArgs)` / `alias(lit)` / `obj.fn(lit)` / require 导入，检查约束 */
+type ExternalGeneralizeSummary = {
+  g: PolyFn | undefined;
+  forks: number;
+  cacheable: boolean;
+};
+
+function budgetsEqualExceptForks(
+  a: ReturnType<typeof getAbsCallBudgetStats>,
+  b: ReturnType<typeof getAbsCallBudgetStats>,
+): boolean {
+  const sameArray = (x: readonly string[], y: readonly string[]): boolean =>
+    x.length === y.length && x.every((v, i) => v === y[i]);
+  return (
+    a.calls === b.calls &&
+    a.maxCalls === b.maxCalls &&
+    a.callTruncated === b.callTruncated &&
+    a.forkTruncated === b.forkTruncated &&
+    a.truncated === b.truncated &&
+    a.evalCalls === b.evalCalls &&
+    a.maxEvalCalls === b.maxEvalCalls &&
+    a.evalCallTruncated === b.evalCallTruncated &&
+    a.cycleTruncated === b.cycleTruncated &&
+    a.loopTruncated === b.loopTruncated &&
+    a.unionTruncated === b.unionTruncated &&
+    a.unions === b.unions &&
+    a.maxUnions === b.maxUnions &&
+    a.maxForks === b.maxForks &&
+    a.depth === b.depth &&
+    a.maxDepth === b.maxDepth &&
+    a.evalDepth === b.evalDepth &&
+    a.maxEvalDepth === b.maxEvalDepth &&
+    sameArray(a.reasons, b.reasons) &&
+    sameArray(a.callReasons, b.callReasons) &&
+    sameArray(a.evalReasons, b.evalReasons)
+  );
+}
+
+/**
+ * Summarize an external dependency function once per read-only batch. Reuses
+ * the generalized result only when the eval's budget delta is fork-count-only;
+ * the fork counters are replayed on hit so per-target budget telemetry matches
+ * an uncached single run. Anything else falls back to a fresh generalize.
+ */
+function generalizeExternalCached(
+  fnName: string,
+  source: string,
+  inject: RunTranspiledOptions | undefined,
+): PolyFn | undefined {
+  const key = `scan-ext-generalize:v1:${hashSource(source)}\u0000${fnName}\u0000${runTranspiledOptionsMemoKey(inject)}`;
+  let computed = false;
+  const entry = memoizeDepFingerprintEpoch(key, (): ExternalGeneralizeSummary => {
+    computed = true;
+    const before = getAbsCallBudgetStats();
+    const g = generalizeFromAst(fnName, source, inject ? { inject } : {});
+    const after = getAbsCallBudgetStats();
+    const forks = after.forks - before.forks;
+    return {
+      g,
+      forks,
+      cacheable: forks >= 0 && budgetsEqualExceptForks(before, after),
+    };
+  });
+  if (computed) return entry.g;
+  if (!entry.cacheable) {
+    return generalizeFromAst(fnName, source, inject ? { inject } : {});
+  }
+  replayEvalForkBudget(entry.forks);
+  return entry.g;
+}
+
 export function scanLiteralCalls(
   source: string,
   knownFns: string[],
@@ -854,9 +928,7 @@ function scanLiteralCallsInSession(
     > = [];
     let paramNames: string[] = [];
     try {
-      const g = generalizeFromAst(ext.fnName, ext.source, {
-        ...(opts?.inject ? { inject: opts.inject } : {}),
-      });
+      const g = generalizeExternalCached(ext.fnName, ext.source, opts?.inject);
       paramNames = g?.params ?? [];
       // 跨文件侧车只在拿到定义文件路径时 ambient 绑定（防误绑到本文件侧车）
       const eiOpts: EffectiveContractOpts = {

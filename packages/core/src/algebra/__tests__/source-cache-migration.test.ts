@@ -198,8 +198,9 @@ describe("local named exports fact variants", () => {
       "scanNamedExports:local:ts:other",
       "scanNamedExports:local:js:other",
     ]);
-    // The js-mode parse also adds its own sourceType fact; two facts total.
-    expect(record.factCount).toBe(before + 2);
+    // The js-mode parse now caches the normal AST fact (read-only source facts
+    // parse cleanly first), plus its sourceType fact and the local exports fact.
+    expect(record.factCount).toBe(before + 3);
     expect(localNamedExports(src, "/x/a.js")).not.toBe(js);
   });
 });

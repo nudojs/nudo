@@ -17,23 +17,96 @@ type BatchStore = {
   dirs: Map<string, BatchDirFingerprint | undefined>;
   depShas: Map<string, { content: string; sha: string }>;
   texts: Map<string, string | undefined>;
+  writeQueue: Array<() => Promise<void>>;
+  activeWrites: number;
+  writeWaiters: Array<() => void>;
 };
 
+const MAX_BATCH_WRITES = 16;
+
 const batchStore = new AsyncLocalStorage<BatchStore>();
+
+function makeStore(): BatchStore {
+  return {
+    dirs: new Map(),
+    depShas: new Map(),
+    texts: new Map(),
+    writeQueue: [],
+    activeWrites: 0,
+    writeWaiters: [],
+  };
+}
+
+function flushWriteWaiters(store: BatchStore): void {
+  if (store.activeWrites !== 0 || store.writeQueue.length !== 0) return;
+  const waiters = store.writeWaiters.splice(0);
+  for (const wake of waiters) wake();
+}
+
+function pumpBatchWrites(store: BatchStore): void {
+  while (store.activeWrites < MAX_BATCH_WRITES && store.writeQueue.length > 0) {
+    const task = store.writeQueue.shift()!;
+    store.activeWrites++;
+    void task()
+      .catch(() => {
+        /* cache writes are best-effort; callers already fail open */
+      })
+      .finally(() => {
+        store.activeWrites--;
+        pumpBatchWrites(store);
+        flushWriteWaiters(store);
+      });
+  }
+  flushWriteWaiters(store);
+}
+
+async function flushBatchWrites(store: BatchStore): Promise<void> {
+  pumpBatchWrites(store);
+  if (store.activeWrites === 0 && store.writeQueue.length === 0) return;
+  await new Promise<void>((resolve) => {
+    store.writeWaiters.push(resolve);
+    flushWriteWaiters(store);
+  });
+}
+
+/**
+ * Queue an async write (e.g. a cache bundle) in the active read-only batch.
+ * Returns false outside a batch scope so callers can fall back to a sync write;
+ * inside a batch the returned task is started under a bounded concurrency cap
+ * and awaited before the batch scope resolves.
+ */
+export function scheduleBatchWrite(task: () => Promise<void>): boolean {
+  const store = batchStore.getStore();
+  if (store === undefined) return false;
+  store.writeQueue.push(task);
+  pumpBatchWrites(store);
+  return true;
+}
 
 export function runWithCheckBatchCache<T>(
   body: () => T,
   opts?: { disabled?: boolean },
 ): T {
   if (opts?.disabled === true || batchStore.getStore() !== undefined) return body();
-  return batchStore.run(
-    {
-      dirs: new Map(),
-      depShas: new Map(),
-      texts: new Map(),
-    },
-    body,
-  );
+  const store = makeStore();
+  const result = batchStore.run(store, body);
+  if (
+    result !== null &&
+    (typeof result === "object" || typeof result === "function") &&
+    typeof (result as unknown as PromiseLike<unknown>).then === "function"
+  ) {
+    return (result as unknown as Promise<unknown>).then(
+      async (value) => {
+        await flushBatchWrites(store);
+        return value;
+      },
+      async (err) => {
+        await flushBatchWrites(store);
+        throw err;
+      },
+    ) as T;
+  }
+  return result;
 }
 
 export function getBatchDirFingerprint(

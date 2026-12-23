@@ -33,6 +33,7 @@ import {
   getSourceCompiler,
   isEsmProgram,
   collectDependencySpecsWithMode,
+  memoizeDepFingerprintEpoch,
   parseModeFor,
   type DependencySpecEntry,
 } from "@nudojs/core/internal";
@@ -415,9 +416,13 @@ function buildModulesForFile(
     // 通道报 nudo:contract-load）。
     const pkgContract = resolvePackageContractForSpec(spec, dirname(fromFile), mode);
     if (pkgContract.kind === "found") {
+      const contractModule = memoizeDepFingerprintEpoch(
+        `pkg-contract-abs:${pkgContract.path}\u0000${pkgContract.fingerprint}`,
+        () => contractExportsToAbsModule(pkgContract.exports, pkgContract.path),
+      );
       return {
         kind: "loaded",
-        exports: contractExportsToAbsModule(pkgContract.exports, pkgContract.path),
+        exports: contractModule,
       };
     }
     if (pkgContract.kind === "error") {

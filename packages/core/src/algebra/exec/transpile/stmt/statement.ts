@@ -259,7 +259,7 @@ function emitNamespace(
 export function transpileStatement(stmt: Statement, depth: number, opts: TranspileOptions): string {
   // BUG-282：用户类型谓词（`x is string`）的调用点收窄需要声明表——
   // typeGuardOf 的签名无 opts，按当前转译单元源码查表（parseSource 缓存）。
-  setTypePredicateSource(opts.source);
+  setTypePredicateSource(opts.source, opts.filename);
   const pad = indent(depth);
   // 语句级 `// @nudo:opaque => T`：不转译、不求值原语句，直接替换为声明值。
   const opaque = matchOpaqueOverride(stmt, opts);

@@ -516,7 +516,7 @@ async function assembleEnvs(
   const projectEnvNames = Array.isArray(rawProjectEnv) ? rawProjectEnv : [];
   // 文件级 @nudo:env 命名 env（es/node/web）与项目配置合并——check 的
   // 符号面必须与 test 同口径注入，否则 @nudo:env 文件整体退化 unknown。
-  const fileEnvNames = extractFileEnvNames(source);
+  const fileEnvNames = extractFileEnvNames(source, filePath);
   const fileEnvBaseDir = dirname(filePath);
   const projectEnvBaseDir = proj?.projectDir ?? fileEnvBaseDir;
   const projectEnvSpec = projectEnvNames.map((name) =>
@@ -940,7 +940,7 @@ function checkSourceOptions(inputs: CheckSourceInputs): CheckOptions {
     ...(inputs.precomputedRootEval !== undefined
       ? { precomputedRootEval: inputs.precomputedRootEval }
       : {}),
-    skips: collectSkipReturns(source),
+    skips: collectSkipReturns(source, inputs.parsedFile),
   };
 }
 
@@ -1243,7 +1243,7 @@ export async function runCheck(file: string, opts: RunCheckOptions = {}): Promis
     const externalAbsRecords = externalAbsCallRecords(
       filePath,
       opts.from,
-      defaultExportLocalName(source),
+      defaultExportLocalName(source, parsedFile, filePath),
     );
     // 分析输入装配**单源**（checkSourceOptions）——`--fix` 面走同一构造
     // （Bug 640：两条命令喂给分析器的输入集必须一致）。

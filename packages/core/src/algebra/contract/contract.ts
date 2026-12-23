@@ -31,13 +31,14 @@ import type { Pred } from "../pred.ts";
 import { predToString } from "../pred.ts";
 import type { Term } from "../term.ts";
 import { litKeyString, termEquals, termToString } from "../term.ts";
-import { parseSource } from "../parse-source.ts";
+import { parseSource, parseSourceLenient } from "../parse-source.ts";
 import { hashSource } from "../key/hash-source.ts";
 import { getSourceRecord } from "../key/source-record.ts";
 import { identBoundaryRegex } from "../format/code-text.ts";
 import { contractKeyTextOf } from "../format/codegen-escape.ts";
 import { WELL_KNOWN_SYMBOLS, memberKeyNameOf } from "../scan/member-keys.ts";
 import { buildSemanticIndex } from "../scan/semantic-index.ts";
+import { filenameFactVariant } from "../scan/file-facts.ts";
 import { isNodeModulesPath, resolveDepPath, resolveSidecarBase, sidecarPathOf } from "./sidecar-path.ts";
 // 诊断 side-channel 共享原语（与 refine 通道同一实现，leaf 无环）
 import { createScopedDiagChannel } from "../diagnostics/diag-channel.ts";
@@ -401,7 +402,7 @@ export function sidecarAutoBindAllowed(
 function markerExportLineOf(src: string, name: string): number | undefined {
   let ast: ReturnType<typeof parseSource>;
   try {
-    ast = parseSource(src, { errorRecovery: true });
+    ast = parseSourceLenient(src);
   } catch {
     return undefined;
   }
@@ -527,13 +528,14 @@ function sidecarMayBind(
   sidecarNames: Set<string> | undefined,
   fnName: string,
   source: string,
+  sourceFilename?: string,
 ): boolean {
   if (!sidecarNames) return true; // 未知导出面：保守尝试
   if (sidecarNames.size === 0) return true; // 解析空表：可能是坏源，让 exec 报
   if (sidecarNames.has(fnName)) return true;
   // DESIGN-003：`export { _c as class }` 的函数身份是本地名 _c，侧车身份是
   // 导出名 class（绑定名可能是别名 _nudo_1）——本地名查询按导出名桥接
-  const aliasExport = exportedNameOfLocal(source, fnName);
+  const aliasExport = exportedNameOfLocal(source, fnName, sourceFilename);
   if (aliasExport !== undefined && sidecarNames.has(aliasExport)) return true;
   if (sidecarNames.has("default") && isDefaultExportLocal(source, fnName)) return true;
   if (fnName.includes(".")) {
@@ -656,11 +658,11 @@ function claimSidecarCycle(message: string): boolean {
  * - `@nudo:import` 从**同一个侧车**引用的名字（模板/契约库导出不是孤儿）
  * 含 "*" ⇒ 整个侧车导出面被 namespace import 认领（无孤儿可言）。
  */
-function sourceClaimedSidecarNames(source: string): Set<string> {
+function sourceClaimedSidecarNames(source: string, filename?: string): Set<string> {
   const claimed = new Set<string>();
-  for (const name of localNamedExports(source)) {
+  for (const name of localNamedExports(source, filename)) {
     claimed.add(name);
-    const aliasExport = exportedNameOfLocal(source, name);
+    const aliasExport = exportedNameOfLocal(source, name, filename);
     if (aliasExport !== undefined) claimed.add(aliasExport);
     if (isDefaultExportLocal(source, name)) claimed.add("default");
     if (name.includes(".")) {
@@ -895,18 +897,18 @@ function sourceContractFactsBytes(facts: SourceContractFacts): number {
   return bytes;
 }
 
-function sourceContractFactsOf(source: string): SourceContractFacts {
+function sourceContractFactsOf(source: string, filename?: string): SourceContractFacts {
   return getSourceRecord(source).getFact(
-    SOURCE_CONTRACT_FACTS_FACT_PREFIX,
-    () => computeSourceContractFacts(source),
+    `${SOURCE_CONTRACT_FACTS_FACT_PREFIX}:${filenameFactVariant(filename)}`,
+    () => computeSourceContractFacts(source, filename),
     { sizeBytes: sourceContractFactsBytes },
   );
 }
 
-function computeSourceContractFacts(source: string): SourceContractFacts {
+function computeSourceContractFacts(source: string, filename?: string): SourceContractFacts {
   let exportsSet: Set<string>;
   try {
-    exportsSet = localNamedExports(source);
+    exportsSet = localNamedExports(source, filename);
   } catch {
     exportsSet = new Set();
   }
@@ -938,7 +940,9 @@ function computeSourceContractFacts(source: string): SourceContractFacts {
 
   let ast: ReturnType<typeof parseSource> | undefined;
   try {
-    ast = parseSource(source, { errorRecovery: true });
+    ast = parseSourceLenient(source, {
+      ...(filename ? { filename } : {}),
+    });
   } catch {
     ast = undefined;
   }
@@ -1280,6 +1284,7 @@ function reportSetterOnlyAccessorContracts(
   spec: string,
   source: string,
   loadModule: EffectiveContractOpts["loadModule"],
+  sourceFilename?: string,
 ): void {
   if (!scNames || scNames.size === 0) return;
   // Setter-only accessors require a `set` token in source syntax. Avoid the
@@ -1287,7 +1292,7 @@ function reportSetterOnlyAccessorContracts(
   // contain an accessor; comments/strings containing the word still take the
   // full path (conservative).
   if (!/\bset\b/.test(source)) return;
-  const facts = sourceContractFactsOf(source);
+  const facts = sourceContractFactsOf(source, sourceFilename);
   if (facts.setterOnlyByOwner.size === 0) return;
   const scanned = sidecarSetterScanSlot.get();
   if (scanned.has(sidecarPath)) return;
@@ -1366,7 +1371,7 @@ function reportOrphanSidecarExports(
   if (scanned.has(sidecarPath)) return;
   const scNames = sidecarExportNames(sidecarSrc);
   if (!scNames || scNames.size === 0) return;
-  const srcClaimed = sourceClaimedSidecarNames(source);
+  const srcClaimed = sourceClaimedSidecarNames(source, fromFile);
   const importClaimed = importClaimedSidecarNames(source, fromFile, sidecarPath);
   if (importClaimed.has("*") || srcClaimed.has("*")) return;
   let exps = exports;
@@ -1378,7 +1383,7 @@ function reportOrphanSidecarExports(
     }
   }
   scanned.add(sidecarPath);
-  const facts = sourceContractFactsOf(source);
+  const facts = sourceContractFactsOf(source, fromFile);
   const srcExports = [...facts.exports];
   const setterOnlyOwnerOf = (member: string): string | undefined => {
     for (const [owner, members] of facts.setterOnlyByOwner) {
@@ -1565,10 +1570,12 @@ function bagMethodOf(bag: object, method: string): unknown {
  * 普通函数 / 默认导出 / 标量条目的同名袋不是类形态 ⇒ 契约会被静默丢弃，
  * 必须照旧报 `not a Nudo constraint`。
  */
-function sourceEntryIsClass(source: string, fnName: string): boolean {
+function sourceEntryIsClass(source: string, fnName: string, filename?: string): boolean {
   let ast: ReturnType<typeof parseSource>;
   try {
-    ast = parseSource(source, { errorRecovery: true });
+    ast = parseSourceLenient(source, {
+      ...(filename ? { filename } : {}),
+    });
   } catch {
     return false;
   }
@@ -1639,13 +1646,16 @@ function sourceEntryIsClass(source: string, fnName: string): boolean {
 function classInstanceThisBinderFor(
   source: string,
   fnName: string,
+  filename?: string,
 ): Map<string, NudoConstraint> | undefined {
   if (!fnName.includes(".")) return undefined;
   const { clsName, methodName, explicitStatic } = classMethodNameOf(fnName);
   if (explicitStatic) return undefined;
   let ast: ReturnType<typeof parseSource>;
   try {
-    ast = parseSource(source, { errorRecovery: true });
+    ast = parseSourceLenient(source, {
+      ...(filename ? { filename } : {}),
+    });
   } catch {
     return undefined;
   }
@@ -1759,6 +1769,7 @@ function reportSidecarExecFailure(
   sidecarPath: string,
   spec: string,
   error: unknown,
+  sourceFilename?: string,
 ): void {
   const reason = error instanceof Error ? error.message : String(error);
   const code = error instanceof NudoSidecarError ? error.code : DIAG.contractLoad;
@@ -1769,10 +1780,10 @@ function reportSidecarExecFailure(
   // 影响面 = 侧车导出名 ∩ 源本地导出名（静态近似；exec 失败时无法枚举真实绑定）。
   let affected = 1;
   if (scNames && scNames.size > 0) {
-    const srcExports = localNamedExports(source);
+    const srcExports = localNamedExports(source, sourceFilename);
     let n = 0;
     for (const name of srcExports) {
-      if (sidecarMayBind(scNames, name, source)) n++;
+      if (sidecarMayBind(scNames, name, source, sourceFilename)) n++;
     }
     if (n > 0) affected = n;
   }
@@ -1795,7 +1806,7 @@ function reportSidecarExecFailure(
 export function auditSidecarContractBindings(source: string, opts: EffectiveContractOpts = {}): void {
   const { loadModule, fromFile, autoBind, projectDir } = opts;
   if (!loadModule || !fromFile) return;
-  if (localNamedExports(source).size === 0) return;
+  if (localNamedExports(source, fromFile).size === 0) return;
   const sidecarPath = sidecarPathOf(sidecarBaseOf(fromFile, source, loadModule));
   if (!sidecarAutoBindAllowed(sidecarPath, autoBind, projectDir)) return;
   if (sidecarOrphanScanSlot.get().has(sidecarPath)) return;
@@ -1821,10 +1832,10 @@ export function auditSidecarContractBindings(source: string, opts: EffectiveCont
   try {
     exps = execNudoModule(sidecarSrc, { loadModule, fromFile: sidecarPath });
   } catch (e) {
-    reportSidecarExecFailure(source, scNames, sidecarPath, spec, e);
+    reportSidecarExecFailure(source, scNames, sidecarPath, spec, e, fromFile);
     return;
   }
-  reportSetterOnlyAccessorContracts(sidecarSrc, scNames, sidecarPath, spec, source, loadModule);
+  reportSetterOnlyAccessorContracts(sidecarSrc, scNames, sidecarPath, spec, source, loadModule, fromFile);
   reportOrphanSidecarExports(sidecarSrc, sidecarPath, spec, source, fromFile, loadModule, exps);
 }
 
@@ -1835,7 +1846,7 @@ function loadSidecarBinding(
 ): SidecarBinding {
   const { loadModule, fromFile, autoBind, projectDir } = opts;
   if (!loadModule || !fromFile) return { ok: false };
-  if (!localNamedExports(source).has(fnName)) return { ok: false };
+  if (!localNamedExports(source, fromFile).has(fnName)) return { ok: false };
   // 侧车按**宿主 loader 真正命中的文件**派生，不按说明符拼出的路径：TS 工程里
   // `import { f } from "./lib.js"` 的依赖路径是 `lib.js`（盘上没有），宿主改写回
   // `lib.ts` 才命中 ⇒ 侧车在 `lib.nudo.ts`，按虚拟路径派生只会去找 `lib.nudo.js`
@@ -1867,8 +1878,8 @@ function loadSidecarBinding(
   // 先按导出名静态过滤；exec 失败也按 (路径, 原因) 去重，措辞不点名函数。
   const scNames = sidecarExportNames(sidecarSrc);
   // 只有 setter 的访问器上的侧车契约绑不到入口（不执法）⇒ info 点名（每个侧车一次）
-  reportSetterOnlyAccessorContracts(sidecarSrc, scNames, sidecarPath, spec, source, loadModule);
-  if (!sidecarMayBind(scNames, fnName, source)) {
+  reportSetterOnlyAccessorContracts(sidecarSrc, scNames, sidecarPath, spec, source, loadModule, fromFile);
+  if (!sidecarMayBind(scNames, fnName, source, fromFile)) {
     // 侧车里没有这个名字的绑定 ⇒ 顺手扫一遍孤儿导出（Bug 339：名字打错的
     // 契约在这里被静默丢弃，签名退化成 any 且修复提示指向错误方向）。
     reportOrphanSidecarExports(sidecarSrc, sidecarPath, spec, source, fromFile, loadModule, undefined);
@@ -1878,7 +1889,7 @@ function loadSidecarBinding(
   try {
     exports = execNudoModule(sidecarSrc, { loadModule, fromFile: sidecarPath });
   } catch (e) {
-    reportSidecarExecFailure(source, scNames, sidecarPath, spec, e);
+    reportSidecarExecFailure(source, scNames, sidecarPath, spec, e, fromFile);
     return { ok: false };
   }
   // 孤儿导出扫描（Bug 339）：本侧车可能还带着**没人认领**的 fn() 契约
@@ -1906,8 +1917,8 @@ function loadSidecarBinding(
     binding !== undefined &&
     !isNudoConstraint(binding) &&
     isNestedConstraintBag(binding) &&
-    (sourceEntryIsClass(source, fnName) ||
-      sourceContractFactsOf(source).membersByOwner.has(fnName))
+    (sourceEntryIsClass(source, fnName, fromFile) ||
+      sourceContractFactsOf(source, fromFile).membersByOwner.has(fnName))
   ) {
     binding = undefined;
   }
@@ -1926,7 +1937,7 @@ function loadSidecarBinding(
   // _c，侧车契约身份是导出名 class——本地名查询按导出名桥接（旧侧车按本地
   // 名发射的形态仍走上方同名直查，两代侧车都可绑定）
   if (binding === undefined) {
-    const aliasExport = exportedNameOfLocal(source, fnName);
+    const aliasExport = exportedNameOfLocal(source, fnName, fromFile);
     if (aliasExport !== undefined && Object.hasOwn(exports, aliasExport)) {
       binding = exports[aliasExport];
       bindingKey = aliasExport;
@@ -1952,7 +1963,7 @@ function loadSidecarBinding(
   // double = fn(…)` 外，也接受宿主对象袋 `export const api = { double: fn(…) }`
   // （与类 getter 的类名袋同口径；对象方法袋仍不绑定）。
   if (binding === undefined && !fnName.includes(".")) {
-    const facts = sourceContractFactsOf(source);
+    const facts = sourceContractFactsOf(source, fromFile);
     if (facts.entryObjectGetters.has(fnName)) {
       for (const [owner, members] of facts.membersByOwner) {
         if (members.get(fnName) !== "get") continue;
@@ -2082,7 +2093,7 @@ function loadSidecarBinding(
   // generated 判定与绑定键解析同构：`Class.method` / `Class_method` / 嵌套对象；
   // DESIGN-003：别名导出的本地名查询按导出名桥接（生成段身份=导出名）
   const generatedNames = generatedExportNames(sidecarSrc);
-  const aliasExport = exportedNameOfLocal(source, fnName);
+  const aliasExport = exportedNameOfLocal(source, fnName, fromFile);
   const isGenerated =
     generatedNames.has(fnName) ||
     (aliasExport !== undefined ? generatedNames.has(aliasExport) : false) ||
@@ -2827,7 +2838,7 @@ export function effectiveContract(
     : { binders: new Map<string, NudoConstraint>(), unbound: [], issues: [] };
   let classThisBinder: Map<string, NudoConstraint> | undefined;
   if (sidecarFnRaw && binderAnalysis.unbound.includes("This")) {
-    const extra = classInstanceThisBinderFor(source, fnName);
+    const extra = classInstanceThisBinderFor(source, fnName, opts.fromFile);
     if (extra && !baseExtraBinders.has("This")) {
       classThisBinder = extra;
       const merged = new Map(baseExtraBinders);
@@ -3144,6 +3155,7 @@ function enqueueSidecarDeps(
   seen: Set<string>,
   queue: Array<{ spec: string; from: string }>,
 ): void {
+  if (!src.includes(".nudo.")) return;
   let ast: ReturnType<typeof parseSource>;
   try {
     ast = parseSource(src);
@@ -3516,7 +3528,7 @@ export function contractTierOf(
   fromFile: string,
   opts: ContractTierOpts = {},
 ): ContractTierInfo | undefined {
-  if (!localNamedExports(source).has(fnName)) return undefined;
+  if (!localNamedExports(source, fromFile).has(fnName)) return undefined;
   const eff = effectiveContract(source, fnName, { fromFile, ...opts });
   const src: ContractSource = eff?.source ?? "implicit";
   if (eff && src !== "implicit") {
@@ -3548,7 +3560,7 @@ export function contractTierOf(
 function isTopLevelFunctionBinding(source: string, name: string): boolean {
   let ast: ReturnType<typeof parseSource>;
   try {
-    ast = parseSource(source, { errorRecovery: true });
+    ast = parseSourceLenient(source);
   } catch {
     return false; // 解析失败：不冒充 implicit 档（宁可不在档里）
   }

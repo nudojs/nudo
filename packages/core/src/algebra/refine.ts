@@ -1188,6 +1188,9 @@ function sidecarDepClosure(
   loadModule: (spec: string, fromFile: string) => string | undefined,
   out: Map<string, string | undefined>,
 ): { truncated: boolean } {
+  // No `.nudo.` substring anywhere means no relative sidecar dependency can be
+  // named (all entries end in .nudo.js/.mjs/.ts); skip the AST walk entirely.
+  if (!src.includes(".nudo.")) return { truncated: false };
   let ast: ReturnType<typeof parseSource>;
   try {
     ast = parseSource(src);
@@ -1551,6 +1554,7 @@ export function contractSegmentLocs(
   source: string,
   fnName: string,
 ): Array<{ segment: string; loc?: DirectiveLoc }> {
+  if (!source.includes("@nudo:contract")) return [];
   const scope = fnDirectiveScopeOf(source, fnName);
   if (!scope) return [];
   return scanContractSegments(scope.commentLines).map((segment) => ({
@@ -1679,6 +1683,7 @@ function parseRelationalSeg(
 export function extractAssumeSegs(source: string, fnName: string): AssumeSeg[] {
   // 快路径：整文件无 @nudo:assume 时免 parse 全文（与 extractRefinesFromSource 同口径）
   // 指令住注释——字符串里的同形文本不算
+  if (!source.includes("@nudo:assume")) return [];
   if (!stripStringsKeepComments(source).includes("@nudo:assume")) return [];
   const scope = fnDirectiveScopeOf(source, fnName);
   const out: AssumeSeg[] = [];
@@ -1805,6 +1810,7 @@ function parseInvariantSeg(seg: string): {
 export function extractInvariantSegs(source: string, fnName: string): InvariantSeg[] {
   // 快路径：整文件无 @nudo:invariant 时免 regex 扫全文（与 extractAssumeSegs 同口径）
   // 指令住注释——字符串里的同形文本不算
+  if (!source.includes("@nudo:invariant")) return [];
   if (!stripStringsKeepComments(source).includes("@nudo:invariant")) return [];
   const out: InvariantSeg[] = [];
   const scope = fnDirectiveScopeOf(source, fnName);
@@ -1896,6 +1902,7 @@ export function extractRefinesFromSource(
 ): RefineEntry[] {
   // 快路径：整文件无 @nudo:contract 时免 regex 扫全文（after-edit 批量 check）
   // 指令住注释——字符串里的同形文本不算
+  if (!source.includes("@nudo:contract")) return [];
   if (!stripStringsKeepComments(source).includes("@nudo:contract")) return [];
   const constraints = collectConstraints(source, opts);
   const scope = fnDirectiveScopeOf(source, fnName);
@@ -2076,6 +2083,7 @@ export function extractRefineReturnFromSource(
   fnName: string,
   opts: RefineResolveOpts = {},
 ): { name: string; constraint: NudoConstraint } | undefined {
+  if (!source.includes("@nudo:contract")) return undefined;
   if (!stripStringsKeepComments(source).includes("@nudo:contract")) return undefined;
   const constraints = collectConstraints(source, opts);
   const hits: Array<{ name: string; constraint: NudoConstraint }> = [];
@@ -2186,6 +2194,7 @@ export function extractDeclaredThrows(
   source: string,
   fnName: string,
 ): string[] | "*" | undefined {
+  if (!source.includes("@nudo") && !source.includes("!! throws")) return undefined;
   const directiveSrc = stripStringsKeepComments(source);
   if (!directiveSrc.includes("@nudo:throws") && !directiveSrc.includes("!! throws")) {
     return undefined;
@@ -2233,6 +2242,7 @@ export function extractFnBudget(
   source: string,
   fnName: string,
 ): { forks?: number; calls?: number; depth?: number } | undefined {
+  if (!source.includes("@nudo:budget")) return undefined;
   const directiveSrc = stripStringsKeepComments(source);
   if (!directiveSrc.includes("@nudo:budget")) return undefined;
   const lines = fnDirectiveCommentLines(source, fnName);

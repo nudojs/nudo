@@ -546,7 +546,20 @@ function deriveAnalysisAstFromRaw(
 }
 
 export function parseSource(source: string, opts?: ParseSourceOptions): File {
-  // errorRecovery 是兜底路径，不进缓存；keepTs 只在调用方声明只读（shared）时共享
+  // errorRecovery is a non-caching fallback path. If the exact same source/variant
+  // is already parsed normally (valid source), reuse that cached tree instead of
+  // paying a second Babel parse for source-fact scans. A cold errorRecovery call
+  // still bypasses the cache and creates no pooled record (fail-open semantics
+  // unchanged for malformed input).
+  if (opts?.errorRecovery === true && opts?.keepTs !== true) {
+    if (source.length <= MAX_AST_SOURCE_CHARS) {
+      const shape = opts?.preserveTypeAnnotations === true ? "ann" : "stripped";
+      const key = `${AST_FACT_PREFIX}${filenameParseVariant(opts?.filename)}:${shape}`;
+      const cached = peekSourceRecord(source)?.peekFact<File>(key);
+      if (cached !== undefined) return cached;
+    }
+    return parseUncached(source, opts);
+  }
   if (opts?.errorRecovery === true || (opts?.keepTs === true && opts?.shared !== true)) {
     return parseUncached(source, opts);
   }
@@ -582,4 +595,32 @@ export function parseSource(source: string, opts?: ParseSourceOptions): File {
     },
     { sizeBytes: estimateAstBytes },
   );
+}
+
+/**
+ * Parse for read-only source-fact scans: prefer the normal cached AST (so a
+ * following transpile/analysis reuses it) and fall back to error recovery only
+ * when the source does not parse cleanly. Invalid input keeps the lenient
+ * behavior these scanners relied on.
+ */
+export function parseSourceLenient(source: string, opts?: ParseSourceOptions): File {
+  try {
+    return parseSource(source, { ...opts, errorRecovery: false });
+  } catch {
+    // Preserve the historical lenient behavior: source-fact scans used a
+    // filename-less TS-plugin parse with error recovery when strict parsing
+    // failed (decorators / sidecar collision fixtures / partial sources).
+    try {
+      return parseSource(source, {
+        ...opts,
+        filename: undefined,
+        errorRecovery: true,
+      });
+    } catch {
+      if (opts?.filename !== undefined) {
+        return parseSource(source, { ...opts, errorRecovery: true });
+      }
+      throw new Error("parseSourceLenient: unreachable");
+    }
+  }
 }

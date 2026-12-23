@@ -84,6 +84,13 @@ export function buildEvalInjection(
     const ast = parseAst(filePath, source);
     parsedAst = ast;
     reps = collectEvalReplacementsFromProgram(ast.program, source, { diags: dirDiags });
+    if (!source.includes("@nudo")) {
+      // No directive marker anywhere in the source: skip directive/comment
+      // scanners entirely (empty directive lists + empty mock seeds).
+      extractedFunctions = [];
+      fileDirectives = [];
+      return { seedVars: {}, seedFns: {} };
+    }
     extractedFunctions = extractDirectives(ast);
     const seeds = mockDirectivesToAbsSeeds(extractedFunctions, {
       fromFile: filePath,

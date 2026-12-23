@@ -120,6 +120,8 @@ export function generalizeFromAstUncached(
     /** B run 注入包（modules/mocks/envGlobals/replacements/as）——透传
      *  runTranspiled；对象身份进 memo 键（调用方同文件内复用同一对象） */
     inject?: RunTranspiledOptions;
+    /** Caller-verified root run reused only when the module is read-only. */
+    precomputedEvalRun?: Record<string, unknown>;
   } = {},
   /** ABS-10：跨实例摘要作用域指纹（私有通道；由 `generalizeFromAst` 判定） */
   summaryScope?: string,
@@ -213,7 +215,9 @@ export function generalizeFromAstUncached(
       // 入口面，非执法）。无源码指令且无 ambient 侧车时保持旧快路径行为。
       const r = opts.refine;
       // 指令住注释：字符串里的 `@nudo:contract` 不是契约来源
-      const hasDirective = stripStringsKeepComments(source).includes("@nudo:contract");
+      const hasDirective =
+        source.includes("@nudo:contract") &&
+        stripStringsKeepComments(source).includes("@nudo:contract");
       const sc =
         opts.sidecarFp ??
         (r.loadModule && r.fromFile
@@ -472,7 +476,9 @@ export function generalizeFromAstUncached(
   // 函数 mock 与模块 mock 分门：mock-module 的注入面是 modules（导出表覆盖），
   // 不是 inject.mocks——混用会把仅有 mock-module 的文件误门成 fail-closed。
   // 指令探测同 hasNudoDirectives：注释算命中，字符串/模板里的同形文本不算。
-  const directiveSrc = stripStringsKeepComments(source);
+  // Sources without any `@nudo` marker cannot contain these directives, so skip
+  // the whole-source string/comment masker on that common path.
+  const directiveSrc = source.includes("@nudo") ? stripStringsKeepComments(source) : source;
   const hasFnMockDirective = /@nudo:mock\s+\w+\s*(?:=|from\b)/.test(directiveSrc);
   const hasModMockDirective = /@nudo:mock-module\b/.test(directiveSrc);
   const hasModInject =
@@ -519,13 +525,25 @@ export function generalizeFromAstUncached(
       // 同名 mock 按作用域各生效（Bug 455）：覆盖存在时按作用域名分键求值
       const scopedInject = scopeSelectedInject(opts.inject, fnName, fileAst);
       const evalInject = withEntryCompiler(scopedInject);
-      const evalRun = evalRunOf(
+      const iso = entryIsolationOf(
         source,
-        opts.modules,
-        evalInject,
-        scopedInject === opts.inject ? undefined : fnName,
-        entryIsolationOf(source, fileAst, opts.modules ?? opts.inject?.modules, opts.refine, fnName),
+        fileAst,
+        opts.modules ?? opts.inject?.modules,
+        opts.refine,
+        fnName,
       );
+      const evalRun =
+        iso === undefined &&
+        scopedInject === opts.inject &&
+        opts.precomputedEvalRun !== undefined
+          ? opts.precomputedEvalRun
+          : evalRunOf(
+              source,
+              opts.modules,
+              evalInject,
+              scopedInject === opts.inject ? undefined : fnName,
+              iso,
+            );
       // BUG-248：自递归函数的 B 路径**有界试算**（见 runEvalCallBudgetTrial）。
       // 收敛（环检测收住）⇒ 采用；撞 depth/calls ⇒ 回落 fail-closed。
       const invoke = (): Abs | undefined => {

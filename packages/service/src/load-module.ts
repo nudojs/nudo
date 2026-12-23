@@ -172,8 +172,9 @@ export function resolveModuleFileWithStat(
   fromFile: string,
   mode?: ModuleLoadMode,
 ): { path: string; mtimeMs: number; size: number } | undefined {
+  const fromDir = dirname(resolve(fromFile));
   return memoizeDepFingerprintEpoch(
-    `module-file-stat:${spec}\u0000${fromFile}\u0000${mode ?? ""}`,
+    `module-file-stat:${spec}\u0000${fromDir}\u0000${mode ?? ""}`,
     () => resolveModuleFileWithStatUncached(spec, fromFile, mode),
   );
 }
@@ -254,8 +255,9 @@ export function defaultLoadModule(
   mode?: ModuleLoadMode,
 ): string | undefined {
   if (!spec.startsWith(".") && !spec.startsWith("/")) return undefined;
+  const fromDir = dirname(resolve(fromFile));
   return memoizeDepFingerprintEpoch(
-    `module-content:${spec}\u0000${fromFile}\u0000${mode ?? ""}`,
+    `module-content:${spec}\u0000${fromDir}\u0000${mode ?? ""}`,
     () => defaultLoadModuleUncached(spec, fromFile, mode),
   );
 }
@@ -298,10 +300,16 @@ export function resolveDefaultLoadModulePath(
   fromFile: string,
   mode?: ModuleLoadMode,
 ): string | undefined {
-  if (spec.startsWith(".") || spec.startsWith("/")) {
-    return resolveModuleFile(spec, fromFile, mode);
-  }
-  return resolveBareModulePath(spec, fromFile, mode);
+  const fromDir = dirname(resolve(fromFile));
+  return memoizeDepFingerprintEpoch(
+    `module-path:${spec}\u0000${fromDir}\u0000${mode ?? ""}`,
+    () => {
+      if (spec.startsWith(".") || spec.startsWith("/")) {
+        return resolveModuleFile(spec, fromFile, mode);
+      }
+      return resolveBareModulePath(spec, fromFile, mode);
+    },
+  );
 }
 
 /**
@@ -326,7 +334,7 @@ function loadExternalModuleWithMode(
   if (spec.startsWith(".") || spec.startsWith("/")) {
     return defaultLoadModule(spec, fromFile, mode);
   }
-  const cand = resolveBareModulePath(spec, fromFile, mode);
+  const cand = resolveDefaultLoadModulePath(spec, fromFile, mode);
   if (!cand) return undefined;
   const resolvedCand = resolve(cand);
   return memoizeDepFingerprintEpoch(`module-external:${resolvedCand}`, () => {

@@ -295,11 +295,12 @@ function mayHaveModuleSpec(source: string): boolean {
  */
 function astSpecsNeeded(source: string): boolean {
   if (!mayHaveModuleSpec(source)) return false;
-  if (source.includes("`")) return true;
   if (/\brequire\s*\.\s*resolve\b/.test(source)) return true;
   for (const m of source.matchAll(/\bimport\b/g)) {
     const rest = source.slice(m.index + 6);
     if (/^\s*\(/.test(rest)) {
+      // Dynamic import: only directly quoted literals are covered by the
+      // regex union; template/expression forms still need the AST fallback.
       if (!/^\s*\(\s*["']/.test(rest)) return true;
       continue;
     }

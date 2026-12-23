@@ -6,7 +6,7 @@
  * （index.ts / internal.ts 不变形）。
  */
 
-import { parseSource } from "../parse-source.ts";
+import { parseSource, parseSourceLenient } from "../parse-source.ts";
 import { getSourceRecord } from "../key/source-record.ts";
 import { buildSemanticIndex } from "./semantic-index.ts";
 import { filenameFactVariant } from "./file-facts.ts";
@@ -74,7 +74,7 @@ function projectLocalNamedExports(source: string, filename?: string): Set<string
   const out = new Set<string>();
   let ast: ReturnType<typeof parseSource>;
   try {
-    ast = parseSource(source, { errorRecovery: true, ...(filename ? { filename } : {}) });
+    ast = parseSourceLenient(source, { ...(filename ? { filename } : {}) });
   } catch {
     return out; // 解析失败：无本地导出信息，不阻断（refine 行走 regex 路径）
   }
@@ -118,21 +118,27 @@ function projectLocalNamedExports(source: string, filename?: string): Set<string
  * 本地名/default 双键绑定，身份保持本地名。解析失败 / 无别名子句 →
  * undefined。
  */
-export function exportedNameOfLocal(source: string, localName: string): string | undefined {
+export function exportedNameOfLocal(
+  source: string,
+  localName: string,
+  filename?: string,
+): string | undefined {
   return getSourceRecord(source)
     .getFact(
-      `${EXPORTED_ALIASES_FACT_PREFIX}`,
-      () => projectExportedNameAliases(source),
+      `${EXPORTED_ALIASES_FACT_PREFIX}${filenameFactVariant(filename)}`,
+      () => projectExportedNameAliases(source, filename),
       { sizeBytes: 128 },
     )
     .get(localName);
 }
 
-function projectExportedNameAliases(source: string): Map<string, string> {
+function projectExportedNameAliases(source: string, filename?: string): Map<string, string> {
   const out = new Map<string, string>();
   let ast: ReturnType<typeof parseSource>;
   try {
-    ast = parseSource(source, { errorRecovery: true });
+    ast = parseSourceLenient(source, {
+      ...(filename ? { filename } : {}),
+    });
   } catch {
     return out;
   }
@@ -168,11 +174,11 @@ const EXPORTED_ALIASES_FACT_PREFIX = "scanNamedExports:aliases:";
  * `const _nudo_1 = …; export { _nudo_1 as class };` —— 身份恒为**导出名**
  * （`class` / string 名），不是绑定别名。
  */
-export function generatedExportNames(sidecarSrc: string): Set<string> {
-  const factKey = `${GENERATED_EXPORTS_FACT_PREFIX}`;
+export function generatedExportNames(sidecarSrc: string, filename?: string): Set<string> {
+  const factKey = `${GENERATED_EXPORTS_FACT_PREFIX}${filenameFactVariant(filename)}`;
   const cached = getSourceRecord(sidecarSrc).getFact(
     factKey,
-    () => projectGeneratedExportNames(sidecarSrc),
+    () => projectGeneratedExportNames(sidecarSrc, filename),
     { sizeBytes: estimateLocalExportsBytes },
   );
   return new Set(cached);
@@ -180,11 +186,13 @@ export function generatedExportNames(sidecarSrc: string): Set<string> {
 
 const GENERATED_EXPORTS_FACT_PREFIX = "scanNamedExports:generated:";
 
-function projectGeneratedExportNames(sidecarSrc: string): Set<string> {
+function projectGeneratedExportNames(sidecarSrc: string, filename?: string): Set<string> {
   const out = new Set<string>();
   let ast: ReturnType<typeof parseSource>;
   try {
-    ast = parseSource(sidecarSrc, { errorRecovery: true });
+    ast = parseSourceLenient(sidecarSrc, {
+      ...(filename ? { filename } : {}),
+    });
   } catch {
     return out;
   }
