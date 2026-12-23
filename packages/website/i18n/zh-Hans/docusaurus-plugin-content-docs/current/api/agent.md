@@ -33,7 +33,7 @@ description: "Agent API —— 语言服务器内的 nudo.* 命令：check（Abs
 
 ---
 
-## nudo.check
+## nudo.check {#nudo-check}
 
 在 **Abs**（类型即计算）上的约束门禁。契约与 CLI `nudo check --json` 一致。见 [nudo check](../guides/check.md)。
 

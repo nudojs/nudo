@@ -33,7 +33,7 @@ Reference for the agent-facing surface of `@nudojs/lsp`. All agent commands live
 
 ---
 
-## nudo.check
+## nudo.check {#nudo-check}
 
 Constraint gate on **Abs** (type-as-computation). Same contract as CLI `nudo check --json`. See [nudo check](../guides/check.md).
 

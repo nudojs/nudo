@@ -374,6 +374,8 @@ export const findUser = fn({ id: number() }, any());
 
 **`--from-dts` 不执法。** 草稿只打印（或经 `--write` 落为源文件旁的 `pricing.nudo.draft.ts` —— `next   review, then copy accepted exports into pricing.nudo.ts to accept (not enforced until then)`；遗留 JS 模块对应 `*.nudo.js`），永不 ambient 加载。`--json` 以单个 JSON 数组元素给出同一草稿及路径、接受目标/侧车、projectable/skipped 计数与写盘/dry-run/force 状态（用法/路径错误进 `pathErrors[]`）；`--write --dry-run` 只预览 diff 不写盘，`--force` 覆盖内容不同的机器原稿但绝不覆盖人工改过的草稿。审阅后把接受的导出拷进运行时侧车（TS 模块旁 `*.nudo.ts`、JS 模块旁 `*.nudo.js`），它们才成为 L1 —— 那也是加强 `.d.ts` 永远表达不了的东西的时刻：`qty: number` 对正负只字未提，`number().int().gt(0)` 才有（Pred 进入 Abs 参与代数 —— `x>0 ⇒ x+1>1`）。
 
+审阅草稿后显式提升：`nudo contract --accept <draft.nudo.draft.ts> --write`（不带 `--write` 时仅预览；`--force` 允许替换既有目标）。草稿本身保持不变，提升后的侧车会剥除仅供草稿使用的头部；见[从 TypeScript 迁移](./migrating-from-typescript.md)。
+
 ## 契约覆盖率（--coverage）
 
 `nudo contract --coverage <paths…> [--min-coverage <percent>] [--json]` 报告 `nudo contract` 暴露的导出可调用面（函数及类/对象方法）中，有多少具备显式契约层（`handwritten` 或 `generated`），多少仍是 `implicit`。本地辅助函数不计入。它复用同一契约面与侧车加载：坏侧车仍报 `nudo:contract-load` 并退出 `1`。

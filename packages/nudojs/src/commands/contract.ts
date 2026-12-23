@@ -30,6 +30,7 @@ import {
 import { runContractDraft } from "./contract-draft.ts";
 import { runContractEmit } from "./contract-emit.ts";
 import { runContractFromDts } from "./contract-from-dts.ts";
+import { runContractAccept } from "./contract-accept.ts";
 import { runContractCoverage } from "./contract-coverage.ts";
 import { runContractLint } from "./contract-lint.ts";
 import { runContractFormat } from "./contract-format.ts";
@@ -358,6 +359,10 @@ export function registerContractCommand(program: Command): void {
       "Reverse TypeScript .d.ts / package types into a reviewable contract draft (NOT enforced)",
     )
     .option(
+      "--accept",
+      "Promote reviewed *.nudo.draft.js / *.nudo.draft.ts drafts to formal sidecars (preview by default; use --write)",
+    )
+    .option(
       "--coverage",
       "Report exported callable contract coverage (handwritten/generated vs implicit)",
     )
@@ -385,7 +390,7 @@ export function registerContractCommand(program: Command): void {
       "--out <file>",
       "With --api-docs or --registry: write the artifact to this file atomically instead of stdout",
     )
-    .option("--write", "With --draft / --from-dts / --format: write output on disk")
+    .option("--write", "With --draft / --from-dts / --format / --accept: write output on disk")
     .option(
       "--fn <name>",
       "With --emit/--draft: only these export names (repeatable)",
@@ -398,7 +403,7 @@ export function registerContractCommand(program: Command): void {
     .option("--all", "With --emit: target every top-level export (prefer --fn)")
     .option(
       "--dry-run",
-      "With --emit, --draft --write or --from-dts --write: print a unified diff instead of writing",
+      "With --emit, --draft --write, --from-dts --write or --accept --write: print a unified diff instead of writing",
     )
     .option("--exit-on-diff", "With --emit + --dry-run: exit 1 when the sidecar would change")
     .option("--from <paths...>", "Usage-site files feeding domain evidence")
@@ -410,7 +415,7 @@ export function registerContractCommand(program: Command): void {
     // `contract-from-dts.ts`）。
     .option(
       "--json",
-      "Machine face for print / --draft / --emit / --from-dts / --coverage / --lint / --format / --api-docs / --registry: for print / --draft / --emit / --from-dts the top level is always a JSON array (one element per input), and the element shape differs per mode. " +
+      "Machine face for print / --draft / --emit / --from-dts / --coverage / --lint / --format / --accept / --api-docs / --registry: for print / --draft / --emit / --from-dts the top level is always a JSON array (one element per input), and the element shape differs per mode. " +
         "--api-docs emits one { ok, files[], out?, written?, pathErrors?, targetErrors?, diagnostics? } object. " +
         "--registry emits one { ok, schema, entries[], out?, written?, pathErrors?, diagnostics? } object. " +
         "print elements: { file, entries[] }. " +
@@ -420,12 +425,13 @@ export function registerContractCommand(program: Command): void {
         "--coverage emits one { ok, minCoverage?, total, covered, handwritten, generated, implicit, coverage, files[], pathErrors?, targetErrors?, diagnostics? } object. " +
         "--lint emits one { ok, summary, files[], pathErrors?, targetErrors? } object. " +
         "--format emits one { ok, changed, written, files[], pathErrors?, targetErrors? } object. " +
+        "--accept emits one { ok, dryRun, force, items[{ input, target, valid, changed, written, dryRun, targetExists, wouldWrite, diff, refused?, errors? }], pathErrors?, targetErrors? } object. " +
         "Path/usage errors use { pathErrors: [{ path, code, message, suggestion? }] }.",
     )
     // 族 20 · Bug 944：`--from-dts --write` 现在拒绝覆盖既有草稿（存在性检查）
     // ⇒ 需要一条**显式**的覆盖通道（与 `NUDO_DRAFT_FORCE=1` 环境变量等价，
     // 但走 CLI 面可见、可被脚本审计）。仅对 `--from-dts --write` 生效。
-    .option("--force", "With --from-dts --write: overwrite an existing draft")
+    .option("--force", "With --from-dts --write or --accept --write: overwrite an existing draft/target")
     .option(
       "--api-hash",
       "Package governance mode: compute deterministic API hashes for explicit *.nudo.js / *.nudo.mjs paths",
@@ -466,6 +472,7 @@ export function registerContractCommand(program: Command): void {
           emit?: boolean;
           draft?: boolean;
           fromDts?: boolean;
+          accept?: boolean;
           coverage?: boolean;
           minCoverage?: string;
           lint?: boolean;
@@ -552,6 +559,57 @@ export function registerContractCommand(program: Command): void {
           }
           process.exitCode = 1;
         };
+        // `--accept` is its own promotion mode: it accepts draft sidecars
+        // (`*.nudo.draft.js` / `*.nudo.draft.ts`) and must never silently
+        // combine with any other contract mode or flag.
+        if (opts.accept === true) {
+          const acceptConflicts = [
+            opts.template !== undefined ? "--template" : undefined,
+            opts.emit ? "--emit" : undefined,
+            opts.draft ? "--draft" : undefined,
+            opts.fromDts ? "--from-dts" : undefined,
+            opts.coverage === true ? "--coverage" : undefined,
+            opts.minCoverage !== undefined ? "--min-coverage" : undefined,
+            opts.lint === true ? "--lint" : undefined,
+            opts.format === true ? "--format" : undefined,
+            opts.apiDocs === true ? "--api-docs" : undefined,
+            opts.out !== undefined ? "--out" : undefined,
+            opts.fn && opts.fn.length > 0 ? "--fn" : undefined,
+            opts.all ? "--all" : undefined,
+            opts.exitOnDiff ? "--exit-on-diff" : undefined,
+            opts.from && opts.from.length > 0 ? "--from" : undefined,
+            opts.apiHash === true ? "--api-hash" : undefined,
+            opts.apiDiff !== undefined ? "--api-diff" : undefined,
+            opts.health === true ? "--health" : undefined,
+            opts.registry === true ? "--registry" : undefined,
+            opts.sign !== undefined ? "--sign" : undefined,
+            opts.keyId !== undefined ? "--key-id" : undefined,
+            opts.key !== undefined ? "--key" : undefined,
+            opts.trusted === true ? "--trusted" : undefined,
+            opts.failOnBreaking === true ? "--fail-on-breaking" : undefined,
+          ].filter((flag): flag is string => flag !== undefined);
+          if (acceptConflicts.length > 0) {
+            coverageUsageError(
+              `Usage error: --accept cannot be combined with ${acceptConflicts.join(" / ")}`,
+              "run --accept alone (only --write / --dry-run / --force / --json may accompany it)",
+            );
+            return;
+          }
+          if (paths.length === 0) {
+            coverageUsageError(
+              "Usage error: `nudo contract --accept` needs at least one draft file",
+              "pass one or more *.nudo.draft.js / *.nudo.draft.ts files generated by --from-dts or nudo-migrate",
+            );
+            return;
+          }
+          await runContractAccept(paths, {
+            write: opts.write === true,
+            dryRun: opts.dryRun === true,
+            force: opts.force === true,
+            json: jsonMode,
+          });
+          return;
+        }
         if (opts.template !== undefined) {
           const templateConflicts = [
             opts.emit ? "--emit" : undefined,

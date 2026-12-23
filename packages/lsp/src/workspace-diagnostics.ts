@@ -30,6 +30,7 @@ import {
   projectConfigFingerprint,
   type ValidateTextDeps,
 } from "./validation.ts";
+import { diagnosticReportResultId } from "./diagnostic-result-id.ts";
 
 export const WORKSPACE_SCAN_MAX_TARGETS = 200;
 export const WORKSPACE_SCAN_MAX_DIRS = 4000;
@@ -56,16 +57,6 @@ export function createWorkspaceDiagnosticsCache(): WorkspaceDiagnosticsCache {
 
 function textFingerprint(text: string): string {
   return createHash("sha1").update(text).digest("hex");
-}
-
-function reportResultId(
-  uri: string,
-  version: number | null,
-  items: LspDiagnostic[],
-): string {
-  return createHash("sha256")
-    .update(JSON.stringify({ uri, version, items }))
-    .digest("hex");
 }
 
 function inputKeyFor(
@@ -221,7 +212,7 @@ export async function collectWorkspaceDiagnostics(opts: {
       } catch (err) {
         items = [parseFailureDiagnostic(target.filePath, text, err)];
       }
-      resultId = reportResultId(uri, version, items);
+      resultId = diagnosticReportResultId(uri, version, items);
       cache?.set(cachePath, { inputKey, resultId, items });
     }
     if (previous.get(uri) === resultId) {

@@ -394,6 +394,20 @@ and the call site will evaluate normally.
 
 Context: [L2 — entry throws](../guides/check.md#l2--entry-throws) · [`nudo:module-eval-aborted`](#nudo-module-eval-aborted)
 
+## Typed lint (`nudo check --lint`)
+
+### `nudo:lint-unconstrained-param` {#nudo-lint-unconstrained-param}
+
+`nudo check --lint` reports an exported function parameter whose signature is `any` because no explicit contract constrains it. **Warning** — additive lint; it does not change the gate exit code. Fix: declare the parameter domain in a sidecar `fn({ x: number() })` contract or with `@nudo:contract x: number()`, or draft one with `nudo contract --draft`.
+
+Context: [nudo check](../guides/check.md#what-it-checks) · [Contracts](../guides/contract.md)
+
+### `nudo:lint-unknown-inference` {#nudo-lint-unknown-inference}
+
+`nudo check --lint` reports an exported function signature whose parameter or return position contains true `unknown` (inference failed, not unconstrained `any`). **Warning** — additive lint; it does not change the gate exit code. Fix: add `@nudo:case`, `@nudo:mock`, or a refine/guard, or declare an explicit `@nudo:contract` / sidecar `fn()` for that slot.
+
+Context: [nudo check](../guides/check.md#what-it-checks) · [`any` vs `unknown`](../concepts/abs.md#any-vs-unknown)
+
 ## Engine debt / observation
 
 ### `nudo:unknown-inference` {#nudo-unknown-inference}

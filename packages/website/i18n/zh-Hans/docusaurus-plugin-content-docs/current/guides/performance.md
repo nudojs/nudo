@@ -206,6 +206,18 @@ pnpm run benchmark:cache -- --source   # 开发模式：tsx loader（含约 0.7s
 
 它用全新 CLI 进程依次跑 `check`、`test`、`contract --coverage`、`contract --emit --all --dry-run`、`export --format dts`（包契约图与 JS 源）与 `export --format guard`，分四相采样：**无缓存**基线、**冷缓存**（空 `.nudo-cache`）、**热缓存**（保留缓存 = CI restore）、**CI 单文件编辑**（改一个源码/契约文件）。每相记录墙钟毫秒与子进程 **max RSS**（经 Node `--import` exit hook），报告附缓存条目数、体积与命名空间，输出到 `docs/reports/cache-perf-baseline.{md,json}`（本地生成、gitignored）。哪些被加速、哪些不被加速（例如 `contract --coverage` 仍会逐文件分析，warm 近乎持平是预期）见 `benchmark/cache/README.md`。
 
+## Nudo 与 TypeScript 对比（DX 基线）
+
+一条可复现的门禁对比基准位于 `benchmark/dx-compare`：
+
+```bash
+pnpm build
+pnpm run benchmark:dx           # 3 samples per phase
+pnpm run benchmark:dx -- --quick --json
+```
+
+它把同一个 7 模块小包生成两份（JS + `*.nudo.js` 契约与 strict TS），然后用全新 CLI 进程冷/热运行 Nudo `check --json` 与 `tsc --noEmit --incremental`，记录墙钟、子进程峰值 RSS 与诊断计数到 `benchmark/dx-compare/out/dx-compare.{json,md}`（gitignored）。这是合成、启动占比很高的夹具与可复现基线，不是通用性能或准确率结论；见 `benchmark/dx-compare/README.md`。
+
 ## 配置速查
 
 | 想要 | 设置 |

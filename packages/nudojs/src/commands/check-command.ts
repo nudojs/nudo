@@ -7,7 +7,7 @@
  */
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { resolve } from "node:path";
-import type { Command } from "commander";
+import { Option, type Command } from "commander";
 import {
   resetGeneralizeMemo,
   serializeCheckJsonMulti,
@@ -334,6 +334,12 @@ export function registerCheckCommand(program: Command): void {
       "--quiet",
       "Suppress the signature table (issues + summary + gate exit unchanged); clean run prints one summary line",
     )
+    .addOption(
+      new Option(
+        "--lint",
+        "Typed lint warnings from Abs signatures (unconstrained any params, inference-failure unknown); additive warnings, gate exit unchanged",
+      ).helpGroup("Observation options:"),
+    )
     .option("--gha", "GitHub Actions inline annotations (::error/::warning). Auto when GITHUB_ACTIONS=true")
     .option("--gitlab", "GitLab Code Quality JSON array (write as gl-code-quality-report.json)")
     .option("--verbose", "Expand Abs signatures (term/pred/conf detail)")
@@ -400,6 +406,7 @@ export function registerCheckCommand(program: Command): void {
           write?: boolean;
           dryRun?: boolean;
           quiet?: boolean;
+          lint?: boolean;
           capabilities?: string;
         },
       ) => {
@@ -520,6 +527,7 @@ export function registerCheckCommand(program: Command): void {
             opts.gitlab ||
             opts.watch ||
             opts.verbose ||
+            opts.lint ||
             (opts.from && opts.from.length > 0) ||
             (opts.whatIf && opts.whatIf.length > 0))
         ) {
@@ -527,7 +535,7 @@ export function registerCheckCommand(program: Command): void {
           // 弱分析（无调用记录注入）落盘契约
           usageErrorExit(
             opts.json,
-            "error: --fix cannot be combined with --json/--abs/--gha/--gitlab/--watch/--verbose/--from/--what-if (materialization face; the CI gate is plain `nudo check`)",
+            "error: --fix cannot be combined with --json/--abs/--gha/--gitlab/--watch/--verbose/--lint/--from/--what-if (materialization face; the CI gate is plain `nudo check`)",
           );
           return;
         }
@@ -545,6 +553,7 @@ export function registerCheckCommand(program: Command): void {
             ...(opts.from?.length ? ["--from"] : []),
             ...(opts.watch ? ["--watch"] : []),
             ...(opts.verbose ? ["--verbose"] : []),
+            ...(opts.lint ? ["--lint"] : []),
           ];
           if (machineFlags.length > 0) {
             usageErrorExit(
@@ -702,6 +711,7 @@ export function registerCheckCommand(program: Command): void {
           gha?: boolean;
           gitlab?: boolean;
           quiet?: boolean;
+          lint?: boolean;
         } = {
           from: externalRecords,
           // Bug 643：`--from` 的**路径**与执行态记录是两条通道，不可混用——
@@ -713,6 +723,7 @@ export function registerCheckCommand(program: Command): void {
           gha: opts.gha,
           gitlab: opts.gitlab,
           ...(opts.quiet ? { quiet: true } : {}),
+          ...(opts.lint ? { lint: true } : {}),
           ...(opts.abs
             ? {
                 abs: true,

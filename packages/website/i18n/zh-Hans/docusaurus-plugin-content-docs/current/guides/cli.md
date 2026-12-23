@@ -43,7 +43,7 @@ nudo — JavaScript types, computed
 门禁契约与入口 throws。成功与失败都会打印 signatures —— **不是静默**。
 
 ```bash
-nudo check <path> [--watch|-w] [--isolated] [--json] [--quiet] [--verbose] [--abs]
+nudo check <path> [--watch|-w] [--isolated] [--json] [--quiet] [--lint] [--verbose] [--abs]
            [--from paths…] [--ignore-throws names] [--entry-throws error|warning|off]
            [--profile adoption|near-strict|strict] [--capabilities strict|trusted] [--gha] [--gitlab] [--what-if name:type… [--target name]]
 ```
@@ -53,6 +53,7 @@ nudo check <path> [--watch|-w] [--isolated] [--json] [--quiet] [--verbose] [--ab
 - `--profile adoption|near-strict|strict` —— 门禁 profile（默认 `strict`）：`near-strict` 对有契约入口保持 L2 入口 may-throw error、未约束入口降为 warning；`adoption` 把所有 L2 入口 may-throw 降为 warning；L1 仍为 error；显式 `--entry-throws` 值可覆盖。
 - `--isolated` —— 在 Node 权限模型的隔离子进程中执行本次检查（只读文件系统、禁止写盘/网络/子进程/addons、环境仅白名单、缓存关闭）；拒绝 `--watch`/`--fix`/`--write`/`--only`/`--dry-run`/`--gitlab`；要求 Node 支持 `--allow-net`（Node 25+），否则 fail-closed。
 - `--quiet` —— 压制 signatures 表（issues + summary + 门禁退出码不变；干净文件只打一行摘要），大仓 CI 日志降噪。
+- `--lint` —— 从 Abs 签名派生类型 lint 告警：`nudo:lint-unconstrained-param` 标出仍无约束 `any` 的导出形参，`nudo:lint-unknown-inference` 标出形参/返回位含推导失败 `unknown` 的签名；告警不改变门禁退出码，也不写入缓存。
 - `--gha` —— GitHub Actions 行内注解（`::error` / `::warning`）；`GITHUB_ACTIONS=true` 时自动启用。
 - `--gitlab` —— GitLab Code Quality JSON 数组打到 stdout；CI 中重定向为 `gl-code-quality-report.json`。
 - `--what-if <name:type…>` —— 假设 `name:type` 绑定（如 `raw:string`）；配合 `--target <name>` 打印该绑定的推导类型（AI3）。
@@ -83,7 +84,7 @@ issues
 无约束入口参数显示为 **`any`**。`unknown` 表示推导失败（引擎债）—— 绝不是无约束入口参数的默认值。`[ERROR L# name]` 中 `L#` 是违规调用/声明的**行号**，不是契约层（L1/L2 才是层）。上方示例打印 `L1` 是因为该文件中 `getName` 声明在第 1 行 —— 其层是 L2。
 
 - **语义**（L1 显式契约 / L2 入口 throws、退出码、过滤）：[nudo check](./check.md)
-- **选项与配置**（`--watch` / `--json` / `--quiet` / `--abs` / `--from` / `--ignore-throws` / `--entry-throws` / `--profile` / `--gha` / `--gitlab` / `--what-if`、`package.json#nudo.check`）：[CLI 参考](../api/cli-reference.md#nudo-check)
+- **选项与配置**（`--watch` / `--json` / `--quiet` / `--lint` / `--abs` / `--from` / `--ignore-throws` / `--entry-throws` / `--profile` / `--gha` / `--gitlab` / `--what-if`、`package.json#nudo.check`）：[CLI 参考](../api/cli-reference.md#nudo-check)
 
 `nudo check` 是 CI 门禁。
 
@@ -163,7 +164,7 @@ assertions
 
 ```bash
 nudo contract <path> [--emit] [--draft] [--write] [--fn name] [--all]
-              [--dry-run] [--exit-on-diff] [--from paths…] [--from-dts]
+              [--dry-run] [--exit-on-diff] [--from paths…] [--from-dts] [--accept]
               [--coverage] [--min-coverage percent] [--lint] [--format]
 ```
 
@@ -172,6 +173,7 @@ nudo contract src/lib.js                     # 打印有效契约
 nudo contract --draft src/lib.js             # 可审阅的 *.nudo.draft.js
 nudo contract --draft --write src/lib.js     # 写盘草稿
 nudo contract --from-dts ./my-pkg/src/index.ts  # 把 .d.ts / TS 注解逆向为可审阅草稿
+nudo contract --accept src/lib.nudo.draft.ts --write  # 把审阅后的草稿提升为运行时侧车
 nudo contract --emit src/lib.js --fn add2    # 持久化 @generated 侧车段
 nudo contract --emit src/lib.js --all --dry-run --exit-on-diff  # CI 漂移门禁
 ```
@@ -179,7 +181,7 @@ nudo contract --emit src/lib.js --all --dry-run --exit-on-diff  # CI 漂移门�
 - 手写侧车绑定始终优先于生成段。
 - `--emit --exit-on-diff`：将写盘且有 diff 时退出 `1`。
 - 使用处证据：`--from <paths…>`。
-- `--from-dts <paths…>`：把 TypeScript `.d.ts` / 带注解 TS 源 / 包类型逆向为可审阅的 `@nudo:draft`（源文件旁 `*.nudo.draft.ts`；`[--write] [--dry-run] [--force] [--json]`）—— 复制进运行时侧车（TS 模块旁 `*.nudo.ts`、JS 模块旁 `*.nudo.js`）前**不**执法（见[从 TypeScript 迁移](./migrating-from-typescript.md)）。
+- `--from-dts <paths…>`：把 TypeScript `.d.ts` / 带注解 TS 源 / 包类型逆向为可审阅的 `@nudo:draft`（源文件旁 `*.nudo.draft.ts`；`[--write] [--dry-run] [--force] [--json]`）—— 审阅并用 `nudo contract --accept <draft> --write` 提升进运行时侧车（TS 模块旁 `*.nudo.ts`、JS 模块旁 `*.nudo.js`）前**不**执法（见[从 TypeScript 迁移](./migrating-from-typescript.md)）。
 - `--coverage <paths…> [--min-coverage <percent>] [--json]` 报告导出可调用契约覆盖率（`handwritten`/`generated` vs `implicit`），并可选对聚合覆盖率设门禁；见[契约覆盖率](./contract.md)。
 - `--lint <paths…> [--json]` 报告契约装载/表面错误与生成段元数据漂移；`--format <paths…> [--write] [--json]` 只预览并写入规范化的生成段元数据；见[契约 lint/format](./contract.md)。
 

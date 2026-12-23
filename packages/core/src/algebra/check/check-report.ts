@@ -606,6 +606,33 @@ export function actionsForIssue(i: {
         { kind: "assume", command: "nudo check --assume", label: "state preconditions via --assume" },
         { kind: "info", label: "or add a call site / @nudo:case for evidence" },
       ];
+    case DIAG.lintUnconstrainedParam:
+      return [
+        {
+          kind: "draft",
+          command: actionCommand("nudo contract --draft", i.file),
+          label: "add an explicit contract for the unconstrained parameter",
+          ...(i.fn ? { hint: i.fn } : {}),
+        },
+        {
+          kind: "info",
+          label: "or declare the parameter domain with @nudo:contract <param>: <domain>",
+        },
+      ];
+    case DIAG.lintUnknownInference:
+      return [
+        {
+          kind: "draft",
+          command: actionCommand("nudo contract --draft", i.file),
+          label: "declare an explicit contract for the unknown slot",
+          ...(i.fn ? { hint: i.fn } : {}),
+        },
+        { kind: "mock", label: "pin the native/unknown face with @nudo:mock" },
+        {
+          kind: "info",
+          label: "or add @nudo:case / env mock / refine so the slot is computable",
+        },
+      ];
     case DIAG.argOpaque:
     case DIAG.constraintUnproven:
       return [

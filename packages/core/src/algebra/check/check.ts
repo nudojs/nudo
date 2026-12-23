@@ -56,6 +56,7 @@ import {
   checkReturnConstraint,
   type ReturnContractSource,
 } from "./check-return.ts";
+import { resolveRelationalConstraintAtCall } from "./check-rel-callsite.ts";
 // Bug 367：引理消费记账（清账 / 取快照 ⇒ 审计归因只认真正消费过的引理）
 import {
   assumeConsumed,
@@ -269,6 +270,8 @@ function checkSourceInner(
       source: ReturnContractSource;
       /** ABS-01：契约内 binder 表（跨槽 ref 解析） */
       binders?: Map<string, NudoConstraint>;
+      /** 被调方源码形参名（rel 调用点常量化的位置映射） */
+      params?: string[];
     }
   >();
   /** 已对 return 后置报过违例的函数——调用点对账跳过，避免同文双计 */
@@ -373,9 +376,10 @@ function checkSourceInner(
     );
     // ABS-01：依赖式返回契约（return > x）引用的名字必须是形参 / 顶层局部
     // ——跨面 fail-closed（与 @nudo:assume 同口径），不得静默退化成「证不出」
+    const relMeta = returns.relational ? extractFn(source, fnName, file) : undefined;
     const relNames = returns.relational ? termVarNamesOf(returns.relational.term) : [];
     if (relNames.length > 0) {
-      const meta = extractFn(source, fnName, file);
+      const meta = relMeta;
       const { bindable, surface } = anchorSurfaceOf(meta);
       const missing = relNames.filter((n) => !bindable.has(n));
       if (missing.length > 0) {
@@ -396,6 +400,7 @@ function checkSourceInner(
       constraint: returns,
       source: contractSource,
       ...(binderTable ? { binders: new Map(Object.entries(binderTable)) } : {}),
+      ...(returns.relational ? { params: relMeta?.params ?? [] } : {}),
     });
     return { display, contractSource };
   };
@@ -1425,19 +1430,36 @@ function checkSourceInner(
   // 调用点 result 对 return 后置再对账（eval 执行态精确值 ⊭ 声明）。
   // 符号返回常被循环/抽象参数 widen——这里补上「有具体调用点」时的确定违例。
   // 入口符号面已报过的函数不再按调用点重复报（同码同文双计）。
-  if (returnContracts.size > 0 && callRecords.length > 0) {
+  //
+  // `rel(...)` 返回义务额外处理：
+  // - 顶层调用记录：实参可常量化 ⇒ 交既有证明通道裁决（确定违约 error /
+  //   确定满足不公告）；不可判定 ⇒ 保留原关系约束走既有 `unproven-return`；
+  // - 函数体内调用记录（bodyCallRecords）：只处理**可常量化**的关系义务
+  //   （只补确定结论，不为符号调用新增 warning 噪音）。
+  if (
+    returnContracts.size > 0 &&
+    (callRecords.length > 0 || bodyCallRecords.length > 0)
+  ) {
     const seenRet = new Set<string>();
-    for (const rec of callRecords) {
+    const recheckCall = (rec: AbsCallRecord, onlyResolvedRel: boolean): void => {
       const rc = returnContracts.get(rec.fnName);
-      if (!rc) continue;
-      if (returnViolated.has(rec.fnName) || fnTrialPendingReturnChecks.has(rec.fnName)) continue;
-      const k = `${rec.fnName}\0${formatAbs(rec.result)}`;
-      if (seenRet.has(k)) continue;
+      if (!rc) return;
+      if (returnViolated.has(rec.fnName) || fnTrialPendingReturnChecks.has(rec.fnName)) return;
+      const isRel = rc.constraint.relational !== undefined;
+      const resolvedConstraint = isRel
+        ? resolveRelationalConstraintAtCall(rc.constraint, rec.args, rc.params ?? [])
+        : undefined;
+      if (onlyResolvedRel && resolvedConstraint === undefined) return;
+      const effectiveConstraint = resolvedConstraint ?? rc.constraint;
+      // 关系义务的裁决依赖调用实参（同一 result 在不同实参下结论可不同：
+      // clampAbove(1,5) 与 clampAbove(5,1) 都返回 5）⇒ 去重键必须带上实参。
+      const k = `${rec.fnName}\0${formatAbs(rec.result)}${isRel ? `\0${rec.args.map((a) => formatAbs(a)).join(",")}` : ""}`;
+      if (seenRet.has(k)) return;
       seenRet.add(k);
       const retIssues = checkReturnConstraint(
         rec.fnName,
         rc.display,
-        rc.constraint,
+        effectiveConstraint,
         rec.result,
         {
           // #369 / #372：issue 构造处带函数声明位置（被违约函数的声明处）
@@ -1449,7 +1471,9 @@ function checkSourceInner(
       );
       if (retIssues.some((i) => i.severity === "error")) returnViolated.add(rec.fnName);
       issues.push(...retIssues);
-    }
+    };
+    for (const rec of callRecords) recheckCall(rec, false);
+    for (const rec of bodyCallRecords) recheckCall(rec, true);
   }
 
   // T10a：固化生成段 drift——generated 快照 ≠ 今日重算 → warning

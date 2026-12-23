@@ -73,6 +73,7 @@ import {
 } from "./agent-tools.ts";
 import { NUDO_EXECUTE_COMMANDS, NUDO_AGENT_TOOL_NAMES } from "./public-api.ts";
 import { collectWorkspaceDiagnostics, createWorkspaceDiagnosticsCache } from "./workspace-diagnostics.ts";
+import { diagnosticReportResultId } from "./diagnostic-result-id.ts";
 import { SEMANTIC_TOKEN_TYPES as TOKEN_TYPES, SEMANTIC_TOKEN_MODIFIERS as TOKEN_MODIFIERS } from "./semantic-tokens.ts";
 import {
   watchedFilesListeners,
@@ -1060,8 +1061,18 @@ export function createNudoServer(connection: Connection): NudoServerHandle {
   }
 
   connection.languages.diagnostics.on(async (params) => {
-    const document = documents.get(params.textDocument.uri);
-    if (!document) return { kind: "full", items: [] };
+    const uri = params.textDocument.uri;
+    const previousResultId = params.previousResultId;
+    const report = (
+      version: number | null,
+      items: ReturnType<typeof toLspDiagnostic>[],
+    ) => {
+      const resultId = diagnosticReportResultId(uri, version, items);
+      if (previousResultId === resultId) return { kind: "unchanged" as const, resultId };
+      return { kind: "full" as const, items, resultId };
+    };
+    const document = documents.get(uri);
+    if (!document) return report(null, []);
     // 与 push 同门禁：零注解 + 磁盘同名侧车（autoBind）也应出诊断
     const filePath = uriToFilePath(document.uri);
     const sidecarPath = sidecarPathOf(filePath);
@@ -1069,8 +1080,8 @@ export function createNudoServer(connection: Connection): NudoServerHandle {
       contractConfig(findProjectConfig(dirname(filePath))?.config).autoBind &&
       !sidecarPath.replace(/\\/g, "/").includes("/node_modules/") &&
       existsSync(sidecarPath);
-    if (!isNudoFile(params.textDocument.uri) && !hasSidecar) {
-      return { kind: "full", items: [] };
+    if (!isNudoFile(uri) && !hasSidecar) {
+      return report(document.version, []);
     }
 
     try {
@@ -1083,15 +1094,17 @@ export function createNudoServer(connection: Connection): NudoServerHandle {
         loadModule: validationDeps().loadModule,
         workspaceRoots,
       });
-      lastPullItems.set(params.textDocument.uri, items);
-      return { kind: "full", items, version: document.version };
+      lastPullItems.set(uri, items);
+      const computed = report(document.version, items);
+      if (computed.kind === "unchanged") return computed;
+      return { ...computed, version: document.version };
     } catch (err) {
       // 不得 items:[] 把瞬时失败当「文件干净」——保留上次已发布面，或标 Analysis error
       connection.console.error(
-        `nudo pull diagnostics failed for ${params.textDocument.uri}: ${(err as Error).message}`,
+        `nudo pull diagnostics failed for ${uri}: ${(err as Error).message}`,
       );
-      const last = lastPullItems.get(params.textDocument.uri);
-      const filePath = uriToFilePath(params.textDocument.uri);
+      const last = lastPullItems.get(uri);
+      const filePath = uriToFilePath(uri);
       const level = diagnosticsLevelForFile(filePath);
       const errDiag = parseFailureDiagnostic(
         filePath,
@@ -1107,7 +1120,9 @@ export function createNudoServer(connection: Connection): NudoServerHandle {
       // BUG-021/S5-003：stale 回放（上次成功 items / 错误兜底）
       // 不得标当前 version——宿主据此无法分辨新旧。留空表示
       // 「新鲜度未知」；成功路径才带 document.version。
-      return { kind: "full", items, version: undefined };
+      const computed = report(document.version, items);
+      if (computed.kind === "unchanged") return computed;
+      return { ...computed, version: undefined };
     }
   });
 

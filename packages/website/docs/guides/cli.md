@@ -43,7 +43,7 @@ Observation lives in the output of `check` / `test` and in IDE hover — not a s
 Gate contracts and entry throws. On success **and** failure, `check` prints signatures — it is not silent.
 
 ```bash
-nudo check <path> [--watch|-w] [--isolated] [--json] [--quiet] [--verbose] [--abs]
+nudo check <path> [--watch|-w] [--isolated] [--json] [--quiet] [--lint] [--verbose] [--abs]
            [--from paths…] [--ignore-throws names] [--entry-throws error|warning|off]
            [--profile adoption|near-strict|strict] [--capabilities strict|trusted] [--gha] [--gitlab] [--what-if name:type… [--target name]]
 ```
@@ -53,6 +53,7 @@ Further flags, one line each (full tables in the [CLI Reference](../api/cli-refe
 - `--profile adoption|near-strict|strict` — gate profile (default `strict`): `near-strict` keeps L2 entry may-throw error for contracted entries and demotes unconstrained entries to warning; `adoption` demotes all L2 entry may-throw to warning; L1 stays error; an explicit `--entry-throws` value overrides.
 - `--isolated` — run the check in an isolated child process under the Node permission model (read-only FS, no writes/network/child processes/addons, allowlisted env, caches off); refuses `--watch`/`--fix`/`--write`/`--only`/`--dry-run`/`--gitlab`; requires Node with `--allow-net` (Node 25+) and fails closed otherwise.
 - `--quiet` — suppress the signature table (issues + summary + gate exit unchanged; a clean run prints one summary line) for large CI logs.
+- `--lint` — typed lint warnings from Abs-backed signatures: `nudo:lint-unconstrained-param` for exported parameters still unconstrained `any`, and `nudo:lint-unknown-inference` for parameter/return slots containing inference-failure `unknown`; warnings never change the gate exit and are not cached.
 - `--gha` — GitHub Actions inline annotations (`::error` / `::warning`); auto-enabled when `GITHUB_ACTIONS=true`.
 - `--gitlab` — GitLab Code Quality JSON array on stdout; redirect to `gl-code-quality-report.json` in CI.
 - `--what-if <name:type…>` — assume `name:type` bindings (e.g. `raw:string`); with `--target <name>`, print that binding's inferred type (AI3).
@@ -83,7 +84,7 @@ Excerpt — the full transcript, its `user.js` source, and remediation paths: [n
 Unconstrained entry parameters display as **`any`**. `unknown` means inference failed (engine debt) — it is never the default for an unconstrained entry parameter. In `[ERROR L# name]`, `L#` is the **line number** of the offending call/declaration — not a contract layer (L1/L2 are the layers). The sample above prints `L1` because `getName` is declared on line 1 of that file — its layer is L2.
 
 - **Semantics** (L1 explicit contracts / L2 entry throws, exit codes, filtering): [nudo check](./check.md)
-- **Options & config** (`--watch` / `--json` / `--quiet` / `--abs` / `--from` / `--ignore-throws` / `--entry-throws` / `--profile` / `--gha` / `--gitlab` / `--what-if`, `package.json#nudo.check`): [CLI Reference](../api/cli-reference.md#nudo-check)
+- **Options & config** (`--watch` / `--json` / `--quiet` / `--lint` / `--abs` / `--from` / `--ignore-throws` / `--entry-throws` / `--profile` / `--gha` / `--gitlab` / `--what-if`, `package.json#nudo.check`): [CLI Reference](../api/cli-reference.md#nudo-check)
 
 `nudo check` is the CI gate.
 
@@ -163,7 +164,7 @@ Draft, print, or emit effective contracts (handwritten / generated / implicit la
 
 ```bash
 nudo contract <path> [--emit] [--draft] [--write] [--fn name] [--all]
-              [--dry-run] [--exit-on-diff] [--from paths…] [--from-dts]
+              [--dry-run] [--exit-on-diff] [--from paths…] [--from-dts] [--accept]
               [--coverage] [--min-coverage percent] [--lint] [--format]
 ```
 
@@ -172,6 +173,7 @@ nudo contract src/lib.js                     # print effective contracts
 nudo contract --draft src/lib.js             # reviewable *.nudo.draft.js
 nudo contract --draft --write src/lib.js     # write the draft
 nudo contract --from-dts ./my-pkg/src/index.ts  # reverse .d.ts / TS annotations into a reviewable draft
+nudo contract --accept src/lib.nudo.draft.ts --write  # promote a reviewed draft to the runtime sidecar
 nudo contract --emit src/lib.js --fn add2    # persist @generated sidecar segment
 nudo contract --emit src/lib.js --all --dry-run --exit-on-diff  # CI drift gate
 ```
@@ -179,7 +181,7 @@ nudo contract --emit src/lib.js --all --dry-run --exit-on-diff  # CI drift gate
 - Handwritten sidecar bindings always win over generated segments.
 - `--emit --exit-on-diff` exits `1` when the write would produce a diff.
 - Usage-site evidence: `--from <paths…>`.
-- `--from-dts <paths…>` reverses TypeScript `.d.ts` / annotated TS sources / package types into a reviewable `@nudo:draft` (`*.nudo.draft.ts` beside the source; `[--write] [--dry-run] [--force] [--json]`) — **not** enforced until you copy accepted exports into the runtime sidecar (`*.nudo.ts` beside TS, `*.nudo.js` beside JS; see [Migrate from TypeScript](./migrating-from-typescript.md)).
+- `--from-dts <paths…>` reverses TypeScript `.d.ts` / annotated TS sources / package types into a reviewable `@nudo:draft` (`*.nudo.draft.ts` beside the source; `[--write] [--dry-run] [--force] [--json]`) — **not** enforced until you review it and promote it with `nudo contract --accept <draft> --write` into the runtime sidecar (`*.nudo.ts` beside TS, `*.nudo.js` beside JS; see [Migrate from TypeScript](./migrating-from-typescript.md)).
 - `--coverage <paths…> [--min-coverage <percent>] [--json]` reports exported callable contract coverage (`handwritten`/`generated` vs `implicit`) and optionally gates the aggregate; see [Contract coverage](./contract.md#contract-coverage---coverage).
 - `--lint <paths…> [--json]` reports contract load/surface errors and generated-section metadata drift; `--format <paths…> [--write] [--json]` previews and writes canonical generated metadata only; see [Contract lint/format](./contract.md#contract-lintformat---lint----format).
 

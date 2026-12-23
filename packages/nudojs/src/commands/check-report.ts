@@ -42,6 +42,7 @@ import {
 } from "../check-json-map.ts";
 import { shouldEmitGha, shouldPrintDocsLinks } from "../check-ci-flags.ts";
 import { DIAG } from "@nudojs/core/internal";
+import { typedLintIssues } from "./check-lint.ts";
 import type { CheckCacheState, RunCheckOptions } from "./check.ts";
 
 // 诊断 → 文档深链：问题码映射到 reference/diagnostics.md 的显式锚点。
@@ -194,15 +195,35 @@ export function formatSyntaxErrorBlock(filePath: string, source: string, info: S
  * lossy 占位（shape 为 undefined）⇒ formatAbs 会炸 ⇒ 这里用空 signatures
  * 的壳只取目标 issue 的形状（issue 的 JSON 字段与签名无关）。
  */
-function jsonIssueShape(issue: CheckIssue): CheckJson["issues"][number] | undefined {
+function jsonIssueShape(
+  issue: CheckIssue,
+  file = "",
+): CheckJson["issues"][number] | undefined {
   const shell: CheckReport = {
-    file: "",
+    file,
     issues: [issue],
     ok: true,
     signatures: [],
     summary: { errors: 0, warnings: 0, infos: 0, functions: 0 },
   };
   return serializeCheckJson(shell).issues[0];
+}
+
+/**
+ * P4.3：剥除 `--lint` 派生诊断（live 瞬态，与 dual-entry 同缓存口径：写盘
+ * 前剥除 + 读回后剥除 + 本轮按 flag 单一来源注入 ⇒ 带/不带 --lint 互不污染，
+ * 冷/热轮同字节）。
+ */
+function stripTypedLintIssues<
+  T extends {
+    issues: Array<{ severity?: string; code?: string }>;
+    summary: { errors: number; warnings: number; infos: number; functions: number };
+  },
+>(x: T): T {
+  return stripIssuesByCode(
+    stripIssuesByCode(x, DIAG.lintUnconstrainedParam),
+    DIAG.lintUnknownInference,
+  );
 }
 
 
@@ -386,9 +407,9 @@ export async function emitCheckReport(
 ): Promise<void> {
   // 缓存里可能带着上一轮注入的 nudo:dual-entry（写盘已剥除；旧缓存条目
   // 仍可能带一份）⇒ 注入前先剥除，避免与本轮 live 注入重复。
-  let report = stripIssuesByCode(reportIn, DIAG.dualEntry);
+  let report = stripTypedLintIssues(stripIssuesByCode(reportIn, DIAG.dualEntry));
   let cachedJson = cache.cachedJson
-    ? stripIssuesByCode(cache.cachedJson, DIAG.dualEntry)
+    ? stripTypedLintIssues(stripIssuesByCode(cache.cachedJson, DIAG.dualEntry))
     : cache.cachedJson;
 
   // nudo:dual-entry（T4）：browser/node 双入口变体之一被 check → 观察面只覆盖
@@ -407,6 +428,22 @@ export async function emitCheckReport(
         // 少一个 actions 字段 ⇒ 机器面仍不对称（逐条相同的承诺）。
         const dualJson = jsonIssueShape(dualIssue);
         if (dualJson) cachedJson = mergeJsonIssues(cachedJson, [dualJson]);
+      }
+    }
+  }
+
+  // P4.3 `--lint`：从报告签名派生 warning 级类型 lint；live 注入（不落盘，
+  // 写盘前剥除）⇒ 无旗标行为逐字节不变，冷/热缓存同结果。summary / JSON /
+  // GHA / GitLab 都消费合并后的 report / cachedJson。
+  if (opts.lint) {
+    const lintIssues = typedLintIssues(report.signatures);
+    if (lintIssues.length > 0) {
+      report = mergeCheckIssues(report, lintIssues);
+      if (cachedJson) {
+        const lintJson = lintIssues
+          .map((i) => jsonIssueShape(i, report.file))
+          .filter((x): x is CheckJson["issues"][number] => x !== undefined);
+        cachedJson = mergeJsonIssues(cachedJson, lintJson);
       }
     }
   }
@@ -621,9 +658,11 @@ export async function emitCheckReport(
       cache.disk.set(
         cache.cacheKey,
         serializeCheckJsonForCache(
-          stripIssuesByCode(
-            stripConfigShapeIssues(stripEnvUnresolvedIssues(report)),
-            DIAG.dualEntry,
+          stripTypedLintIssues(
+            stripIssuesByCode(
+              stripConfigShapeIssues(stripEnvUnresolvedIssues(report)),
+              DIAG.dualEntry,
+            ),
           ),
         ),
       );

@@ -30,7 +30,7 @@
 
 import { parseSource as parse } from "../parse-source.ts";
 import type { RefineEntry } from "../refine.ts";
-import { instantiateConstraint } from "../constraint.ts";
+import { instantiateConstraint, type NudoConstraint } from "../constraint.ts";
 import type {
   EffectiveContract,
   EffectiveContractOpts,
@@ -692,13 +692,14 @@ function scanLiteralCallsInSession(
         fnName,
         ownFull.map(
           ([i, e, f, r, fi]) =>
-            [i, e.pred, f, e.param, r, fi] as [
+            [i, e.pred, f, e.param, r, fi, e.constraint] as [
               number,
               Pred,
               string[] | undefined,
               string | undefined,
               boolean | undefined,
               number | undefined,
+              NudoConstraint | undefined,
             ],
         ),
         paramNames,
@@ -740,13 +741,14 @@ function scanLiteralCallsInSession(
           `${fnName}→${fwd.target}`,
           tFull.map(
             ([i, e, f, r, fi]) =>
-              [i, e.pred, f, e.param, r, fi] as [
+              [i, e.pred, f, e.param, r, fi, e.constraint] as [
                 number,
                 Pred,
                 string[] | undefined,
                 string | undefined,
                 boolean | undefined,
                 number | undefined,
+                NudoConstraint | undefined,
               ],
           ),
           tParams,
@@ -895,13 +897,14 @@ function scanLiteralCallsInSession(
       displayName,
       full.map(
         ([i, e, f, r, fi]) =>
-          [i, e.pred, f, e.param, r, fi] as [
+          [i, e.pred, f, e.param, r, fi, e.constraint] as [
             number,
             Pred,
             string[] | undefined,
             string | undefined,
             boolean | undefined,
             number | undefined,
+            NudoConstraint | undefined,
           ],
       ),
       paramNames,

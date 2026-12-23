@@ -380,6 +380,20 @@ export function add(a, b) { return a + b; }   // 仍然可分析
 
 Context: [L2 —— 入口 throws](../guides/check.md#l2--entry-throws) · [`nudo:module-eval-aborted`](#nudo-module-eval-aborted)
 
+## 类型 lint（`nudo check --lint`）
+
+### `nudo:lint-unconstrained-param` {#nudo-lint-unconstrained-param}
+
+`nudo check --lint` 报出导出函数形参签名为 `any`（没有显式契约约束）。**Warning** —— additive lint，不改变门禁退出码。修复：在侧车 `fn({ x: number() })` 契约里声明该形参域，或用 `@nudo:contract x: number()`，或用 `nudo contract --draft` 生成草稿。
+
+Context: [nudo check](../guides/check.md#what-it-checks) · [契约](../guides/contract.md)
+
+### `nudo:lint-unknown-inference` {#nudo-lint-unknown-inference}
+
+`nudo check --lint` 报出导出函数签名的形参或返回位含真 `unknown`（推导失败，不是无约束 `any`）。**Warning** —— additive lint，不改变门禁退出码。修复：补 `@nudo:case`、`@nudo:mock` 或 refine/guard，或为该槽位声明显式 `@nudo:contract` / 侧车 `fn()`。
+
+Context: [nudo check](../guides/check.md#what-it-checks) · [`any` 与 `unknown`](../concepts/abs.md#any-vs-unknown)
+
 ## 引擎债 / 观察
 
 ### `nudo:unknown-inference` {#nudo-unknown-inference}

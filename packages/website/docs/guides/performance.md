@@ -208,6 +208,18 @@ pnpm run benchmark:cache -- --source   # dev mode: tsx loader (includes ~0.7 s s
 
 It runs fresh CLI processes for `check`, `test`, `contract --coverage`, `contract --emit --all --dry-run`, `export --format dts` (package-contract graph and JS source), and `export --format guard` in four phases: **no cache** baseline, **cold** (empty `.nudo-cache`), **warm** (retained cache = CI restore), and **CI one-file edit** (one source/contract file changed). Each phase records wall-clock ms and child **max RSS** (via a Node `--import` exit hook), and the report includes cache entries, size, and namespaces under `docs/reports/cache-perf-baseline.{md,json}` (gitignored). See `benchmark/cache/README.md` for what is and is not accelerated (for example, `contract --coverage` still analyzes every file; its near-flat warm time is expected).
 
+## Comparing Nudo and TypeScript (DX baseline)
+
+A reproducible gate comparison lives in `benchmark/dx-compare`:
+
+```bash
+pnpm build
+pnpm run benchmark:dx           # 3 samples per phase
+pnpm run benchmark:dx -- --quick --json
+```
+
+It generates the same small 7-module package twice (JS + `*.nudo.js` contracts and strict TS), then runs fresh CLI processes for Nudo `check --json` and `tsc --noEmit --incremental` cold and warm, recording wall time, child peak RSS, and diagnostic counts under `benchmark/dx-compare/out/dx-compare.{json,md}` (gitignored). It is a synthetic startup-dominated fixture and a reproducible baseline, not a general performance or accuracy claim; see `benchmark/dx-compare/README.md`.
+
 ## Config summary
 
 | Want | Set |

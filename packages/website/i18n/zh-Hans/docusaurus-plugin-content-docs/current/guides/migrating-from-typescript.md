@@ -49,7 +49,7 @@ description: 在 TypeScript 源码上使用 Nudo —— 注解被剥离并按 Ja
    npx nudojs export packages/tool/src/index.ts --format dts --out packages/tool/dist/types
    ```
 
-2. **可选契约草稿**：`npx nudojs contract --from-dts packages/tool/src/index.ts [--write] [--json]` 产出可审阅的 `@nudo:draft`（源文件旁 `*.nudo.draft.ts`）；审阅后把接受的导出自行复制进运行时侧车（TS 模块 `*.nudo.ts`、JS 模块 `*.nudo.js`）。`--json` 报告草稿路径/正文、接受目标/侧车、projectable/skipped 计数与写盘/dry-run/force 状态，用法/路径错误进 `pathErrors[]`。
+2. **可选契约草稿**：`npx nudojs contract --from-dts packages/tool/src/index.ts [--write] [--json]` 产出可审阅的 `@nudo:draft`（源文件旁 `*.nudo.draft.ts`）；审阅后用 `npx nudojs contract --accept <draft> --write` 提升到运行时侧车（TS 模块 `*.nudo.ts`、JS 模块 `*.nudo.js`）。`--json` 报告草稿路径/正文、接受目标/侧车、projectable/skipped 计数与写盘/dry-run/force 状态，用法/路径错误进 `pathErrors[]`。
 
 3. **计划**：`nudo-migrate plan packages/tool/src --out plan.json` 只读，输出稳定的 JSON 信封。
 
@@ -80,7 +80,7 @@ nudo-migrate apply src --write --contracts --json
 ## 在 TypeScript 包上采用
 
 1. **观察** —— 跑 `npx nudojs check ./my-pkg/src`。读签名；无约束入口是 **`any`**。
-2. **从注解起草契约** —— `npx nudojs contract --from-dts ./my-pkg/src/index.ts` 产出可审阅的 `@nudo:draft`（`*.nudo.draft.ts`，复制接受进运行时侧车前不执法 —— TS 模块 `*.nudo.ts`、JS 模块 `*.nudo.js`）。手写侧车永远优先于草稿。
+2. **从注解起草契约** —— `npx nudojs contract --from-dts ./my-pkg/src/index.ts` 产出可审阅的 `@nudo:draft`（`*.nudo.draft.ts`，用 `npx nudojs contract --accept <draft> --write` 提升进运行时侧车前不执法 —— TS 模块 `*.nudo.ts`、JS 模块 `*.nudo.js`）。手写侧车永远优先于草稿。
 3. **实现或精化** —— 在需要义务处加侧车，或用 `--from test/` 接受测试里的调用点证据。
 4. **门禁** —— 在 workflow 里对该包路径跑 `nudo check`。
 5. **发布声明** —— 如果其他包消费类型：
@@ -111,7 +111,7 @@ nudo-migrate apply src --write --contracts --json
 | `check` 会碰我的声明吗？ | 不会 —— 目录遍历只分析 `.js/.mjs/.ts`；`types/*.d.ts` 不产生诊断（夹具运行只列出 `src/fixture.js`，`OK`） | `npx nudojs check ./pkg` |
 | 直接把声明传给它呢？ | 拒绝，exit 1：`Not an analysis target (need .js/.mjs/.cjs/.ts/.mts/.cts, or .tsx/.jsx with a supported project toolchain; not sidecar/decl)` | `npx nudojs check types/foo.d.ts` |
 | `export --out` 会覆盖它们吗？ | 不会 —— 同名但无 `// nudo-export-module:` marker 的文件被拒绝（exit 1 + `fix:` 提示）；nudo 生成的文件原地重新生成 | `npx nudojs export src/index.js --format dts --out types/` |
-| 声明可以起草契约吗？ | 可以，仅草稿：输出是 `@nudo:draft`（`*.nudo.draft.ts`），**永不加载进 check**；把接受的导出复制进运行时侧车（TS 用 `*.nudo.ts`，JS 用 `*.nudo.js`）后才生效 | `npx nudojs contract --from-dts types/foo.d.ts`（`--write` 在旁边保存 `foo.nudo.draft.ts`；`--json` 给机器面载荷） |
+| 声明可以起草契约吗？ | 可以，仅草稿：输出是 `@nudo:draft`（`*.nudo.draft.ts`），**永不加载进 check**；用 `npx nudojs contract --accept <draft> --write` 提升进运行时侧车（TS 用 `*.nudo.ts`，JS 用 `*.nudo.js`）后才生效 | `npx nudojs contract --from-dts types/foo.d.ts`（`--write` 在旁边保存 `foo.nudo.draft.ts`；`--json` 给机器面载荷） |
 
 放置规则：把手写声明放在自己的目录（`types/`），用 `package.json` `"types"` / `exports.types` 指向它，并让 `nudo export --out` 指向**另一个**仅生成目录（`dist/types`）—— 覆盖守卫就永远不必触发。
 

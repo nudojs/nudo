@@ -359,6 +359,11 @@ export type RunCheckOptions = {
    */
   quiet?: boolean;
   /**
+   * P4.3 `--lint`：从报告签名派生 warning 级类型 lint（未约束 any 形参 /
+   * 推导失败 unknown）。additive：warning 不挡门禁，默认（无旗标）零产出。
+   */
+  lint?: boolean;
+  /**
    * ABS-02：`--explain-unknown` —— 在人类报告之后打印 unknown / any 来源清单
    * （纯观察面；默认输出零变化；A/B 分支不受影响）。
    */
