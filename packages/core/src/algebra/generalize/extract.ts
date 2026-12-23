@@ -8,7 +8,7 @@ import {
   formalParamDisplayNames,
   type FormalParam,
 } from "../format/param-surface.ts";
-import { buildSemanticIndex, type EntryForm } from "../scan/semantic-index.ts";
+import { buildEntryExportIndex, type EntryForm } from "../scan/semantic-index.ts";
 import { strictRegionsOf } from "./ast-cache.ts";
 import {
   classMemberKeyOf,
@@ -339,7 +339,7 @@ export function extractFn(
    * 匿名 `export default class {…}` 只有导出槽名 default、没有绑定名：入口面
    * 的继承方法扫描（Bug 64）按绑定名组织，跳过它（与旧 program.body 遍历同口径）。
    */
-  for (const [name, rawNode] of buildSemanticIndex(file).moduleClasses) {
+  for (const [name, rawNode] of buildEntryExportIndex(file).moduleClasses) {
     const node = rawNode as ClassLikeNode;
     if (node.type === "ClassDeclaration" && !node.id) continue;
     if (!allClasses.has(name)) allClasses.set(name, node);
@@ -570,7 +570,7 @@ export function extractFn(
   // 类扫描负责；右值不是函数字面量的项（`exports.greet = boom` 的标识符右值）
   // 在 registerFnNode 的类型门处跳过。已登记的名字优先 ⇒ 这里只补定位缺口，
   // 不改既有定位结果。
-  for (const entry of buildSemanticIndex(file).entryInfos) {
+  for (const entry of buildEntryExportIndex(file).entryInfos) {
     if (CLASS_ENTRY_FORMS.has(entry.form) || env.fns.has(entry.name)) continue;
     const valueNode: Node = entry.node.type === "ObjectProperty" ? entry.node.value : entry.node;
     registerFnNode(entry.name, valueNode as never);

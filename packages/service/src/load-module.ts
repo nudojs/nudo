@@ -11,9 +11,16 @@
  * （假绿）——两条算法合成一张表 ⇒ 两个方向都错）。
  */
 
-import { statSync, readFileSync, existsSync } from "node:fs";
-import { dirname, resolve, join, extname } from "node:path";
-import { BoundedLruMap, nodeNextSpecRewrites, registerDiskLoadModule, memoizeDepFingerprintEpoch } from "@nudojs/core/internal";
+import { statSync, readFileSync, existsSync, readdirSync } from "node:fs";
+import { dirname, resolve, join, extname, basename } from "node:path";
+import {
+  BoundedLruMap,
+  nodeNextSpecRewrites,
+  registerDiskLoadModule,
+  memoizeDepFingerprintEpoch,
+  peekDepFingerprintEpoch,
+  hasDepFingerprintEpoch,
+} from "@nudojs/core/internal";
 import { getProjectToolchainState } from "./toolchain/config.ts";
 import { resolveNpmJsEntryDetailed } from "./evaluator/resolve-npm.ts";
 import { packageContractResolver } from "./package-contract.ts";
@@ -184,7 +191,38 @@ function resolveModuleFileWithStatUncached(
   fromFile: string,
   mode?: ModuleLoadMode,
 ): { path: string; mtimeMs: number; size: number } | undefined {
+  const epochActive = hasDepFingerprintEpoch();
+  const dirEntriesOf = (dir: string): ReadonlySet<string> | undefined => {
+    if (!epochActive) return undefined;
+    const cached = memoizeDepFingerprintEpoch(
+      `module-dir-entries:${dir}`,
+      () => {
+        try {
+          const entries = new Set<string>();
+          for (const name of readdirSync(dir)) {
+            entries.add(name.normalize("NFC").toLowerCase());
+          }
+          return { entries, ok: true as const };
+        } catch {
+          return { entries: undefined, ok: false as const };
+        }
+      },
+    );
+    return cached.ok ? cached.entries : undefined;
+  };
   for (const cand of moduleResolveCandidates(spec, fromFile, mode)) {
+    // Candidate extensions / TS rewrites commonly miss; during a read-only
+    // batch epoch a directory listing turns repeated ENOENT stat probes into
+    // one lookup while preserving real fs error semantics (listing failure
+    // falls back to the stat path). Lowercase comparison keeps case-insensitive
+    // filesystems on the stat path when any case-insensitive match exists.
+    const entries = dirEntriesOf(dirname(cand));
+    if (
+      entries !== undefined &&
+      !entries.has(basename(cand).normalize("NFC").toLowerCase())
+    ) {
+      continue;
+    }
     let st: ReturnType<typeof statSync> | undefined;
     try {
       st = statSync(cand, { throwIfNoEntry: false });
@@ -278,6 +316,24 @@ function defaultLoadModuleUncached(
     if ((e as { code?: string } | undefined)?.code === "ENOENT") return undefined;
     throw new ModuleReadError(cand, e);
   }
+}
+
+/**
+ * Read the epoch-cached content of a relative module load without touching the
+ * filesystem. Used by CLI cache-key assembly after dependency fingerprinting
+ * already loaded the same sidecar through `defaultLoadModule`.
+ */
+export function peekDefaultLoadModuleContent(
+  spec: string,
+  fromFile: string,
+  mode?: ModuleLoadMode,
+): { hit: true; value: string | undefined } | { hit: false } {
+  if (!spec.startsWith(".") && !spec.startsWith("/")) return { hit: false };
+  const fromDir = dirname(resolve(fromFile));
+  const hit = peekDepFingerprintEpoch<string | undefined>(
+    `module-content:${spec}\u0000${fromDir}\u0000${mode ?? ""}`,
+  );
+  return hit.hit ? { hit: true, value: hit.value } : { hit: false };
 }
 
 /** 裸包说明符 → 包入口 JS 路径（与 relative 候选表同口径的 host 路径能力）。 */

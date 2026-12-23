@@ -59,9 +59,15 @@ export function rtAllBindings(): Record<string, unknown> {
   return cached;
 }
 
+let cachedArgNames: string[] | undefined;
+let cachedArgValues: unknown[] | undefined;
+let cachedModuleArgNames: string[] | undefined;
+let cachedModuleArgValues: unknown[] | undefined;
+
 /** 编译单元的运行时形参名（与 runtimeArgValues 一一对应；compileRuntimeUnit 的形参面）。 */
 export function runtimeArgNames(): string[] {
-  return Object.keys(rtAllBindings());
+  if (cachedArgNames === undefined) cachedArgNames = Object.keys(rtAllBindings());
+  return cachedArgNames;
 }
 
 let hostUnitParamFaceSet: ReadonlySet<string> | undefined;
@@ -71,8 +77,11 @@ setHostUnitParamFace(() => (hostUnitParamFaceSet ??= new Set(runtimeArgNames()))
 
 /** runtimeArgNames 同序的绑定值——只能喂给 compileRuntimeUnit 编译的单元。 */
 export function runtimeArgValues(): unknown[] {
-  const all = rtAllBindings();
-  return runtimeArgNames().map((n) => all[n]);
+  if (cachedArgValues === undefined) {
+    const all = rtAllBindings();
+    cachedArgValues = runtimeArgNames().map((n) => all[n]);
+  }
+  return cachedArgValues;
 }
 
 /** 模块体单元的运行时形参名（与 runtimeModuleArgValues 一一对应；
@@ -81,14 +90,20 @@ export function runtimeArgValues(): unknown[] {
  *  宿主注入名由 run.ts 追加；非运算符绑定（isNudoReturn / takeThrowExits
  *  等）不进模块体形参面（模块体不按这些名字引用）。 */
 export function runtimeModuleArgNames(): string[] {
-  return runtimeArgNames().filter(isRuntimeOpName);
+  if (cachedModuleArgNames === undefined) {
+    cachedModuleArgNames = runtimeArgNames().filter(isRuntimeOpName);
+  }
+  return cachedModuleArgNames;
 }
 
 /** runtimeModuleArgNames 同序的绑定值——只能喂给 compileRuntimeModuleUnit
  *  编译的模块体单元。 */
 export function runtimeModuleArgValues(): unknown[] {
-  const all = rtAllBindings();
-  return runtimeModuleArgNames().map((n) => all[n]);
+  if (cachedModuleArgValues === undefined) {
+    const all = rtAllBindings();
+    cachedModuleArgValues = runtimeModuleArgNames().map((n) => all[n]);
+  }
+  return cachedModuleArgValues;
 }
 
 export { compileRuntimeUnit, compileRuntimeModuleUnit } from "./runtime-unit.ts";

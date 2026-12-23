@@ -1108,6 +1108,98 @@ function runTranspiledInner(
     ...staticFnNames,
     ...staticExportNames.filter((n) => !staticFnSet.has(n)),
   ];
+  type ModuleExportDescriptors = {
+    analysis?: Array<[string, () => unknown]>;
+    hidden?: Array<[string, () => unknown]>;
+    static?: Array<[string, () => unknown]>;
+  };
+  // Build the module run table in shared runtime code instead of emitting the
+  // same ~1KB export-wrapper boilerplate into every module body. The generated
+  // module passes only tiny descriptors (name → local-binding thunk); this
+  // keeps new Function compilation and per-module closure setup proportional to
+  // the module's actual exports.
+  const finalizeModule = (
+    descriptors: ModuleExportDescriptors,
+    cjsMerge?: unknown,
+  ): Record<string, unknown> => {
+    const ret: Record<string, unknown> = {};
+    if (descriptors.analysis !== undefined) {
+      const analysis: Record<string, () => unknown> = {};
+      for (const [name, get] of descriptors.analysis) {
+        Object.defineProperty(analysis, name, {
+          value: get,
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
+      }
+      Object.defineProperty(ret, Symbol.for(ANALYSIS_SLOTS_KEY), {
+        enumerable: false,
+        configurable: true,
+        value: analysis,
+      });
+    }
+    const hidden = descriptors.hidden;
+    const hasHidden = hidden !== undefined && hidden.length > 0;
+    if (hasHidden) {
+      for (const [name, get] of hidden!) {
+        Object.defineProperty(ret, name, {
+          enumerable: false,
+          configurable: true,
+          get,
+          set: (v: unknown) => {
+            delete ret[name];
+            Object.defineProperty(ret, name, {
+              enumerable: true,
+              configurable: true,
+              writable: true,
+              value: v,
+            });
+          },
+        });
+      }
+    }
+    const slot = (name: PropertyKey, get: () => unknown): void => {
+      const retByKey = ret as Record<PropertyKey, unknown>;
+      if (hasHidden) delete retByKey[name];
+      Object.defineProperty(ret, name, {
+        enumerable: true,
+        configurable: true,
+        get,
+        set: (v: unknown) =>
+          Object.defineProperty(ret, name, {
+            enumerable: true,
+            configurable: true,
+            writable: true,
+            value: v,
+          }),
+      });
+    };
+    const staticNames =
+      descriptors.static === undefined
+        ? undefined
+        : new Set(descriptors.static.map(([name]) => name));
+    for (const key of Reflect.ownKeys(dynExports)) {
+      if (typeof key === "string" && staticNames?.has(key)) continue;
+      const desc = Object.getOwnPropertyDescriptor(dynExports, key);
+      if (!desc || !desc.enumerable) continue;
+      if (desc.get) {
+        slot(key, liveExportGetter(desc.get));
+      } else if (!hasHidden) {
+        Object.defineProperty(ret, key, desc);
+      } else {
+        delete (ret as Record<PropertyKey, unknown>)[key];
+        Object.defineProperty(ret, key, desc);
+      }
+    }
+    if (cjsMerge !== undefined) Object.assign(ret, cjsMerge);
+    if (descriptors.static !== undefined) {
+      for (const [name, get] of descriptors.static) {
+        slot(name, liveExportGetter(get));
+      }
+    }
+    return ret;
+  };
   const bindings = new Map<string, unknown>();
   // Bug 276：模块**装载期**标志——模块体求值中为 true，模块装载完成后为
   // false（导出函数被调用时为 false）。缺失 require 的抛/不抛按此分（见
@@ -1181,7 +1273,7 @@ function runTranspiledInner(
         }
       };
     }
-    if (n === "__nudoExports") return dynExports;
+    if (n === "__nudoExports") return finalizeModule;
     if (n === "__nudoLiveExport") {
       // ESM live binding 的可观察面：导出槽 getter 经 live 包装，import 绑定
       // 读取（readImportBinding）据此拿到依赖导出槽的原始读作探测读
@@ -1302,82 +1394,25 @@ function runTranspiledInner(
   // thunk。与导出面解耦——同名 re-export / 别名覆盖本地名时 run[name] 是
   // 导出值，但按函数名分析（generalize / 调用点 / LSP）仍须拿本地绑定。
   // computed key 避免 `__proto__` 字面量走原型设置特例。
-  const analysisSlots =
-    topLevelFnNames.length === 0
-      ? []
-      : [
-          `  Object.defineProperty(__nudoRet, Symbol.for(${JSON.stringify(ANALYSIS_SLOTS_KEY)}), {`,
-          "    enumerable: false, configurable: true,",
-          "    value: {",
-          ...topLevelFnNames.map((n) => `      [${JSON.stringify(n)}]: () => ${n},`),
-          "    },",
-          "  });",
-        ];
-  // 私有顶层函数（hiddenFnNames）先以**非枚举**槽定义：按名分析可用，但
-  // Object.keys(run)（模块导出面）看不到。真实导出槽在定义前先 delete 同名
-  // 非枚举槽——属性重定义会保留原插入位置，delete 后重建才能让导出键序与
-  // 旧实现（dyn → cjs → 静态名）一致。hidden setter 同样 delete 后重建
-  // （Object.assign 的 CJS 合并键命中私有槽时，合并名必须是可枚举导出）。
-  const hiddenSlots =
-    hiddenFnNames.length === 0
-      ? []
-      : [
-          "  const __nudoHidden = (__nudoK, __nudoGet) => Object.defineProperty(__nudoRet, __nudoK, {",
-          "    enumerable: false, configurable: true,",
-          "    get: __nudoGet,",
-          "    set: (__nudoV) => {",
-          "      delete __nudoRet[__nudoK];",
-          "      Object.defineProperty(__nudoRet, __nudoK, { enumerable: true, configurable: true, writable: true, value: __nudoV });",
-          "    },",
-          "  });",
-          ...hiddenFnNames.map((n) => `  __nudoHidden(${JSON.stringify(n)}, () => ${n});`),
-        ];
-  // 只有存在非枚举槽时才需要「先删后建」保序；无私有函数时不引入 delete 开销。
-  const clearSlots =
-    hiddenFnNames.length === 0 ? [] : ["    delete __nudoRet[__nudoK];"];
-  const ret = [
-    "return (() => {",
-    "  const __nudoRet = {};",
-    ...analysisSlots,
-    ...hiddenSlots,
-    "  const __nudoSlot = (__nudoK, __nudoGet) => {",
-    ...clearSlots,
-    "    Object.defineProperty(__nudoRet, __nudoK, {",
-    "      enumerable: true, configurable: true,",
-    "      get: __nudoGet,",
-    "      set: (__nudoV) => Object.defineProperty(__nudoRet, __nudoK, { enumerable: true, configurable: true, writable: true, value: __nudoV }),",
-    "    });",
-    "  };",
-    "  for (const __nudoK of Reflect.ownKeys(__nudoExports)) {",
-    // host 发射对静态声明也发 __nudoExportLazy（live binding）——这里跳过，
-    // 由末尾的静态名槽统一建：键插入序保持 dyn → cjs → 静态名（旧实现口径）。
-    // 名字集合**内联**在循环里（不建 IIFE 局部绑定）——IIFE 局部名会遮蔽
-    // 同名模块级导出（静态槽 getter 读到的就不是用户绑定了）。
-    ...(staticExportSlots.length === 0
-      ? []
-      : [
-          `    if ([${staticExportSlots.map((n) => JSON.stringify(n)).join(", ")}].includes(__nudoK)) continue;`,
-        ]),
-    "    const __nudoD = Object.getOwnPropertyDescriptor(__nudoExports, __nudoK);",
-    "    if (__nudoD && __nudoD.enumerable) {",
-    "      if (__nudoD.get) __nudoSlot(__nudoK, __nudoLiveExport(__nudoD.get));",
-    ...(hiddenFnNames.length === 0
-      ? ["      else Object.defineProperty(__nudoRet, __nudoK, __nudoD);"]
-      : [
-          "      else {",
-          "        delete __nudoRet[__nudoK];",
-          "        Object.defineProperty(__nudoRet, __nudoK, __nudoD);",
-          "      }",
-        ]),
-    "    }",
-    "  }",
-    `  Object.assign(__nudoRet, ${cjsMerge});`,
-    ...staticExportSlots.map(
-      (n) => `  __nudoSlot(${JSON.stringify(n)}, __nudoLiveExport(() => ${n}));`,
-    ),
-    "  return __nudoRet;",
-    "})();",
-  ].join("\n");
+  const descriptorParts: string[] = [];
+  if (topLevelFnNames.length > 0) {
+    descriptorParts.push(
+      `analysis:[${topLevelFnNames.map((n) => `[${JSON.stringify(n)},()=>${n}]`).join(",")}]`,
+    );
+  }
+  if (hiddenFnNames.length > 0) {
+    descriptorParts.push(
+      `hidden:[${hiddenFnNames.map((n) => `[${JSON.stringify(n)},()=>${n}]`).join(",")}]`,
+    );
+  }
+  if (staticExportSlots.length > 0) {
+    descriptorParts.push(
+      `static:[${staticExportSlots.map((n) => `[${JSON.stringify(n)},()=>${n}]`).join(",")}]`,
+    );
+  }
+  const ret = cjsMerge === "{}"
+    ? `return __nudoExports({${descriptorParts.join(",")}});`
+    : `return __nudoExports({${descriptorParts.join(",")}}, ${cjsMerge});`;
   // Bug 116：求值引擎模块体按 ESM 语义应为 strict——此前 new Function 默认
   // sloppy：静默赋值未声明变量（原生 ESM ReferenceError）、重复参数/八进制
   // 字面量/delete 变量等 sloppy 合法面不抛、函数 this 归一 globalThis（strict

@@ -6,7 +6,7 @@
  */
 import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { parseJsonText } from "../read-json.ts";
-import { resolve, dirname, isAbsolute } from "node:path";
+import { resolve, dirname, isAbsolute, basename } from "node:path";
 import type { File } from "@babel/types";
 import { paint } from "../ui.ts";
 import {
@@ -50,6 +50,7 @@ import {
   mergeCheckIssues,
   mockFromErrorIssues,
   openDiskCache,
+  peekDefaultLoadModuleContent,
   resolveModule,
   SYNTAX_ERROR_CODE,
   type CallRecord,
@@ -579,15 +580,32 @@ async function loadCheckCache(
   source: string,
   opts: GateCliOptions & { from?: CallRecord[]; verbose?: boolean; abs?: boolean },
 ): Promise<CheckCacheState> {
-  const proj = findProjectConfig(dirname(filePath));
-  const { entryThrows, ignoreThrows } = resolveGateForConfig(proj?.config, opts);
-  const autoBind = contractConfig(proj?.config).autoBind;
-  const aCfg = analysisConfig(proj?.config);
+  const proj = memoizeDepFingerprintEpoch(
+    `check-project-config:${dirname(filePath)}`,
+    () => findProjectConfig(dirname(filePath)),
+  );
+  const gateMemoKey = `check-gate:${proj?.projectDir ?? ""}\u0000${opts.entryThrows ?? ""}\u0000${opts.profile ?? ""}\u0000${(opts.ignoreThrows ?? []).join("\u0001")}`;
+  const gate = memoizeDepFingerprintEpoch(gateMemoKey, () =>
+    resolveGateForConfig(proj?.config, opts),
+  );
+  const { entryThrows, ignoreThrows } = gate;
+  const contractCfg = memoizeDepFingerprintEpoch(
+    `check-contract-config:${proj?.projectDir ?? ""}`,
+    () => contractConfig(proj?.config),
+  );
+  const autoBind = contractCfg.autoBind;
+  const aCfg = memoizeDepFingerprintEpoch(
+    `check-analysis-config:${proj?.projectDir ?? ""}`,
+    () => analysisConfig(proj?.config),
+  );
   // env 名装配（项目级 / 文件级分层）+ path env 预载见 assembleEnvs
   // （Array.isArray 守卫与 934 的形状问题同在那边）。
   // openDiskCache：根目录 + 签名状态单源解析（nudo.cache.sign 误配置在
   // action 层预检给分面错误形态；此处 throw 是漏检路径的 fail-closed 兜底）
-  const disk = openDiskCache({ config: proj?.config, projectDir: proj?.projectDir, namespace: "check" });
+  const disk = memoizeDepFingerprintEpoch(
+    `check-disk-cache:${proj?.projectDir ?? ""}\u0000check`,
+    () => openDiskCache({ config: proj?.config, projectDir: proj?.projectDir, namespace: "check" }),
+  );
   // Dependency closure / path-env contents are only consumed to build the disk
   // cache key (and locator). Without an enabled cache there is nothing to hash
   // or compare: skip reading the whole reachable dependency graph on cold
@@ -612,15 +630,23 @@ async function loadCheckCache(
     // 读不了——说成「treating as absent」与事实相反（用户会去建一个
     // 已经存在的契约文件）。
     const scPath = sidecarPathOf(filePath);
-    try {
-      sidecarContent = readFileSync(scPath, "utf-8");
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
-        console.error(
-          `warning: cannot read sidecar contract ${scPath}: ${(err as Error).message} — the contract is unreadable (not absent); its constraints are not applied`,
-        );
-      }
+    const sidecarSpec = `./${basename(scPath)}`;
+    const peeked = peekDefaultLoadModuleContent(sidecarSpec, filePath);
+    if (peeked.hit && typeof peeked.value === "string") {
+      sidecarContent = peeked.value;
+    } else if (peeked.hit && peeked.value === undefined && !existsSync(scPath)) {
       sidecarContent = null;
+    } else {
+      try {
+        sidecarContent = readFileSync(scPath, "utf-8");
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
+          console.error(
+            `warning: cannot read sidecar contract ${scPath}: ${(err as Error).message} — the contract is unreadable (not absent); its constraints are not applied`,
+          );
+        }
+        sidecarContent = null;
+      }
     }
   }
   // path 型 env（nudo.env / /// @nudo:env <path>）在 check 门禁下必须
@@ -689,13 +715,16 @@ async function loadCheckCache(
       locatorDepContents = undefined;
     }
   }
-  const bundleReport = cacheKey
-    ? readCheckCacheBundleReport(disk, locatorKey, cacheKey)
-    : undefined;
+  const bundleReport =
+    cacheKey && disk.hadNamespaceAtOpen
+      ? readCheckCacheBundleReport(disk, locatorKey, cacheKey)
+      : undefined;
   const cachedJson = cacheKey
-    ? ((bundleReport !== undefined ? bundleReport : disk.get<CheckJson>(cacheKey)) as
-        | CheckJson
-        | undefined)
+    ? ((bundleReport !== undefined
+        ? bundleReport
+        : disk.hadNamespaceAtOpen
+          ? disk.get<CheckJson>(cacheKey)
+          : undefined) as CheckJson | undefined)
     : undefined;
   return {
     proj,

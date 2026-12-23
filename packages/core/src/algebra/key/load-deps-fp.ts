@@ -118,6 +118,18 @@ export function memoizeDepFingerprintEpoch<T>(key: string, compute: () => T): T 
   return value;
 }
 
+/** True inside a read-only dependency-fingerprint batch epoch. */
+export function hasDepFingerprintEpoch(): boolean {
+  return depFpEpochMemo !== null;
+}
+
+/** Read a value cached in the current read-only epoch without computing it. */
+export function peekDepFingerprintEpoch<T>(key: string): { hit: true; value: T } | { hit: false } {
+  const memo = depFpEpochMemo;
+  if (memo === null || !memo.has(key)) return { hit: false };
+  return { hit: true, value: memo.get(key) as T };
+}
+
 /** 防病态图；seen 已防环，此上限只限制遍历量 */
 const MAX_LOAD_DEP_NODES = 64;
 
@@ -898,8 +910,15 @@ export function loadModuleDepsFingerprint(
           if (seen.has(pkgPath)) continue;
           seen.add(pkgPath);
           n++;
-          const stable = stableContent(file.content);
-          parts.push(`${pkgPath}=${hashSource(stable)}`);
+          const stable = memoizeDepFingerprintEpoch(
+            `pkgcontract-stable:${pkgPath}`,
+            () => stableContent(file.content),
+          );
+          const pkgHash = memoizeDepFingerprintEpoch(
+            `pkgcontract-hash:${pkgPath}`,
+            () => hashSource(stable),
+          );
+          parts.push(`${pkgPath}=${pkgHash}`);
           paths.push(pkgPath);
           contents.push({ path: pkgPath, content: stable });
         }

@@ -103,6 +103,7 @@ export {
 } from "./what-if.ts";
 export {
   defaultLoadModule,
+  peekDefaultLoadModuleContent,
   safeLoadModule,
   moduleResolveCandidates,
   ModuleReadError,

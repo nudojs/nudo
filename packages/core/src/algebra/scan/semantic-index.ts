@@ -566,6 +566,13 @@ export interface EntryExportIndex {
   readonly entryInfos: readonly EntryInfo[];
   /** 导出可达对象 / 类上键不能静态定名的可调用成员。 */
   readonly unnamedExportMembers: readonly UnnamedExportMember[];
+  /** Normalized export slots / import bindings / exported object member keys. */
+  readonly exportSlotInfos: ReadonlyMap<ExportSlot, ExportSlotInfo>;
+  readonly imports: ReadonlyMap<string, ImportBindingInfo>;
+  readonly exportedObjectMembers: ReadonlyMap<SymbolId, readonly string[]>;
+  readonly namespaceMembers: ReadonlyMap<string, readonly string[]>;
+  readonly exportSpecifiers: readonly ExportSpecifierInfo[];
+  readonly moduleClasses: ReadonlyMap<string, Node>;
 }
 
 type AnyNode = {
@@ -1046,6 +1053,12 @@ export function buildEntryExportIndex(file: File): EntryExportIndex {
         entries: fullHit.entries,
         entryInfos: fullHit.entryInfos,
         unnamedExportMembers: fullHit.unnamedExportMembers,
+        exportSlotInfos: fullHit.exportSlotInfos,
+        imports: fullHit.imports,
+        exportedObjectMembers: fullHit.exportedObjectMembers,
+        namespaceMembers: fullHit.namespaceMembers,
+        exportSpecifiers: fullHit.exportSpecifiers,
+        moduleClasses: fullHit.moduleClasses,
       }
     : buildIndex(file, "entry");
   entryIndexCache.set(file, built);
@@ -1264,8 +1277,8 @@ function buildIndex(
   const refs = new Map<NodeId, SymbolId>();
   const refByOffset = new Map<number, SymbolId>();
   const exportSlots = new Map<ExportSlot, SymbolId>();
-  /** 完整索引的导出槽表；入口索引只需要边界本地名（见 collectExportSlotInfos）。 */
-  const exportSlotInfos = full ? new Map<ExportSlot, ExportSlotInfo>() : undefined;
+  /** 导出槽表（非 bindings 模式都需要；见 collectExportSlotInfos）。 */
+  const exportSlotInfos = mode !== "bindings" ? new Map<ExportSlot, ExportSlotInfo>() : undefined;
   /** 见 {@link SemanticIndex.cjsSlotAliases}（collectExportSlotInfos 顶层语句扫描写入）。 */
   const cjsSlotAliasesNamed = full ? new Map<string, string>() : undefined;
   let cjsSlotAliasDefaultInner: string | undefined;
@@ -1419,8 +1432,6 @@ function buildIndex(
    * walk 的槽赋值分支补记（声明可以晚于赋值）。
    */
   const boundaryLocals = new Set<string>();
-  /** 入口索引只需重复槽的首登语义（不建槽信息对象）：记已登记的槽名。 */
-  const entrySlotSeen = full ? undefined : new Set<string>();
 
   /**
    * 导出槽表先于 walk 建立：入口表登记点要读「以本地绑定名到达模块边界」的
@@ -1721,7 +1732,7 @@ function buildIndex(
           const nm = nameOf(s.local);
           if (!nm) continue;
           declare(frame, nm, s.local, "import");
-          if (!full) continue;
+          if (mode === "bindings") continue;
           if (s.type === "ImportSpecifier") {
             const imported = isNode(s.imported) ? nameOf(s.imported) ?? nm : nm;
             imports.set(nm, {
@@ -2436,7 +2447,7 @@ function buildIndex(
 
     // 本地导出说明符（`export { local as exported }`，含 namespace 体内）：导出名
     // 是独立于本地绑定的身份，两面都记；导出槽的登记在下方入口面分支。
-    if (full && type === "ExportNamedDeclaration" && !isNode(node.source) && Array.isArray(node.specifiers)) {
+    if (mode !== "bindings" && type === "ExportNamedDeclaration" && !isNode(node.source) && Array.isArray(node.specifiers)) {
       for (const s of node.specifiers) {
         if (!isNode(s) || s.type !== "ExportSpecifier") continue;
         const local = specifierNameOf(s.local);
@@ -2551,7 +2562,7 @@ function buildIndex(
       // 子节点 ⇒ 进入块 / 函数 / namespace / 类静态块后不再相等（嵌套赋值
       // 不收）。这里只收集候选，walk 后按 refByOffset 解析绑定（符号种类
       // 决定 const 不收，见 walk 之后）。
-      if (full && node.operator === "=" && parentType === "ExpressionStatement" &&
+      if (node.operator === "=" && parentType === "ExpressionStatement" &&
           topStmt === parentNode && left?.type === "Identifier" &&
           chainNext?.type === "ObjectExpression") {
         topLevelLiteralAssignments.push({ leftId: left, right: chainNext });
@@ -2839,7 +2850,7 @@ function buildIndex(
    * 是侧车绑定键集合，口径是「绑定可能是什么形状」而非当前值 ⇒ 与索引
    * `object-member-indirect` 的「不猜当前值」同一口径。
    */
-  if (full) {
+  {
     const reassignedLiteralsBySymbol = new Map<SymbolId, AnyNode[]>();
     for (const { leftId, right } of topLevelLiteralAssignments) {
       const sym = refByOffset.get(startOf(leftId));
@@ -3093,7 +3104,7 @@ function buildIndex(
     // 全部值的最终成员键（导出名表的非可调用成员事实）；同一对象只登记一次。
     // `let` / `var` 绑定的顶层重赋值字面量也计入（键并集，首次出现序）——
     // 侧车绑定键集合覆盖绑定可能是什么形状，不猜当前值。
-    if (full && !exportedObjectMembers.has(def.symbolId)) {
+    if (!exportedObjectMembers.has(def.symbolId)) {
       const keys: string[] = [];
       const seen = new Set<string>();
       for (const obj of [def.obj, ...(def.reassignedLiterals ?? [])]) {
@@ -3184,7 +3195,19 @@ function buildIndex(
   resolveIdentifierSlotEntries();
 
   const entries = entryInfos.map((e) => e.name);
-  if (mode === "entry") return { entries, entryInfos, unnamedExportMembers };
+  if (mode === "entry") {
+    return {
+      entries,
+      entryInfos,
+      unnamedExportMembers,
+      exportSlotInfos: exportSlotInfos!,
+      imports,
+      exportedObjectMembers,
+      namespaceMembers: collectNamespaceMembers(programBody),
+      exportSpecifiers,
+      moduleClasses: new Map([...classByName].map(([name, def]) => [name, def.node as unknown as Node])),
+    };
+  }
 
   /**
    * 类入口的值节点：同名静态 / 实例成员并存时取实例（入口面只登记实例方法，
@@ -3297,21 +3320,15 @@ function buildIndex(
       exportedNode?: AnyNode,
     ): void => {
       if (!slot) return;
-      if (full) {
-        const infos = exportSlotInfos!;
-        if (infos.has(slot)) return;
-        infos.set(slot, {
-          slot,
-          local: local === "" ? NO_LOCAL : (local as LocalBinding),
-          kind,
-          ...(reexport ? { source: reexport.source, imported: reexport.imported } : {}),
-          ...(exportedNode ? { exportedNode: exportedNode as unknown as Node } : {}),
-        });
-      } else {
-        const seen = entrySlotSeen!;
-        if (seen.has(slot)) return;
-        seen.add(slot);
-      }
+      const infos = exportSlotInfos!;
+      if (infos.has(slot)) return;
+      infos.set(slot, {
+        slot,
+        local: local === "" ? NO_LOCAL : (local as LocalBinding),
+        kind,
+        ...(reexport ? { source: reexport.source, imported: reexport.imported } : {}),
+        ...(exportedNode ? { exportedNode: exportedNode as unknown as Node } : {}),
+      });
       if ((kind === "value" || kind === "default") && local !== "") {
         boundaryLocals.add(local);
       }

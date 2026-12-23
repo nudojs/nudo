@@ -25,7 +25,7 @@ import { parseSource } from "../parse-source.ts";
 import { compiledBodyOf } from "../exec/body-fn.ts";
 import { evalExprAbs, runTranspiled } from "../exec/run.ts";
 import { NudoUnsupportedError } from "../exec/unsupported.ts";
-import { runtimeArgNames, runtimeModuleArgNames } from "../exec/rt.ts";
+import { runtimeArgNames } from "../exec/rt.ts";
 import { parseOpRenameMarker } from "../exec/transpile/runtime-import.ts";
 import { resetEngineCaches } from "./eval-helpers.ts";
 
@@ -383,29 +383,36 @@ function analyzeUnit(
     if (seen.has(p)) violations.push({ rule: "duplicate-param", detail: p });
     seen.add(p);
   }
-  // 形参面：前缀必须是（按改名表映射后的）运行时面——模块单元 = 模块面 + 宿主
-  // 参数；宿主单元（编译体 / 表达式）= 宿主面，其后可有绑定键等附加形参。
+  // 形参面：运行时形参是完整运行时面（模块面 / 宿主面）中的有序子序列，
+  // 后接任意非运行时附加形参（宿主注入名 / 绑定名）。编译器会省略代码里
+  // 未引用的运行时形参以降低 `new Function` 编译成本，但实际引用的每个
+  // 运行时名仍必须由同序形参承接（缺失由下方 unbound-runtime-name 判据报）。
   const renames = parseOpRenameMarker(code);
-  const moduleFace = runtimeModuleArgNames().map((n) => renames.get(n) ?? n);
   const hostFace = runtimeArgNames().map((n) => renames.get(n) ?? n);
-  const isModule = params.length >= moduleFace.length && moduleFace.every((p, i) => params[i] === p);
-  if (isModule) {
-    const extra = params.slice(moduleFace.length).filter((p) => !p.startsWith("__nudo"));
-    if (extra.length > 0) {
-      violations.push({
-        rule: "param-face",
-        detail: `module unit: non-host params after module face: ${extra.join(",")}`,
-      });
+  const hostFaceSet = new Set(hostFace);
+  let faceCursor = 0;
+  let sawExtraParam = false;
+  for (const p of params) {
+    if (hostFaceSet.has(p)) {
+      if (sawExtraParam) {
+        violations.push({
+          rule: "param-face",
+          detail: `runtime param ${p} appears after non-runtime params`,
+        });
+        break;
+      }
+      const at = hostFace.indexOf(p, faceCursor);
+      if (at === -1) {
+        violations.push({
+          rule: "param-face",
+          detail: `runtime param ${p} is out of order`,
+        });
+        break;
+      }
+      faceCursor = at + 1;
+      continue;
     }
-  } else {
-    const diff = hostFace.findIndex((p, i) => params[i] !== p);
-    if (diff !== -1 || params.length < hostFace.length) {
-      const at = diff === -1 ? hostFace.length : diff;
-      violations.push({
-        rule: "param-face",
-        detail: `host unit: param ${at} is ${params[at] ?? "<missing>"} (expected ${hostFace[at] ?? "<end>"})`,
-      });
-    }
+    sawExtraParam = true;
   }
   let body: BNode[];
   try {
@@ -762,17 +769,18 @@ describe("generated unit scope gate", () => {
     // 用户自由变量（哪怕与算子同名）：生成单元里同样未绑定是原生奇偶
     expect(analyzeUnit({ params, code: "return $add;" }, new Set(["$add"]), "")).toEqual([]);
     expect(analyzeUnit({ params, code: "return userFree;" }, new Set(["userFree"]), "")).toEqual([]);
-    // 非计算键 / 标签 / 成员属性不是引用：去掉 `$add` 形参后只剩形参面一条
+    // 非计算键 / 标签 / 成员属性不是引用：省略未使用的 `$add` 形参是合法的过滤面
     const noAdd = params.filter((p) => p !== "$add");
     expect(
       analyzeUnit(
         { params: noAdd, code: "return { $add: 1, m() { return this.$add; } }; lbl: for (;;) break lbl;" },
         new Set(),
         "",
-      ).map((v) => v.rule),
-    ).toEqual(["param-face"]);
+      ),
+    ).toEqual([]);
+    // 省略真正被引用的运行时形参 ⇒ 仍按未绑定运行时名收口
     expect(
       analyzeUnit({ params: noAdd, code: "return { [$add]: 1 };" }, new Set(), "").map((v) => v.rule),
-    ).toEqual(expect.arrayContaining(["param-face", "unbound-runtime-name"]));
+    ).toEqual(["unbound-runtime-name"]);
   });
 });

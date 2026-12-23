@@ -124,6 +124,7 @@ export {
 export {
   type LoadDepsFingerprint, extractAllLoadSpecs, loadModuleDepsFingerprint,
   beginDepFingerprintEpoch, endDepFingerprintEpoch, memoizeDepFingerprintEpoch,
+  peekDepFingerprintEpoch, hasDepFingerprintEpoch,
   registerDiskLoadModule, registerDiskLoadModuleAlias,
   clearDepGraphCache, evictDepGraphFiles, getDepGraphStats,
   normPath, resolveDepPath, sidecarSpecsOf, stablePathKey, stablePathKeyGraph

@@ -59,6 +59,7 @@ import {
 // 把同一个中文名当一等公民 ⇒ 跨面自相矛盾。codegen-escape 是 leaf，无环。
 import { isJsBindingIdent } from "./format/codegen-escape.ts";
 import { DIAG } from "./diagnostics/diag-codes.ts";
+import { evalFastSidecar } from "./contract/sidecar-fast.ts";
 
 /** `/// @nudo:import { delay, percent } from "./delay.nudo.js"` */
 export type NamedImport = { names: string[]; spec: string };
@@ -880,6 +881,16 @@ function execSidecar(
   clashes: SidecarClash[];
 } {
   const fromFile = opts?.fromFile;
+  // Common contract-only sidecars can be evaluated directly against the
+  // injected builder table, skipping Babel reparse/rewrite and `new Function`.
+  // Anything outside the strict fast grammar falls through unchanged.
+  const fast = evalFastSidecar(src, sidecarInjects);
+  if (fast !== undefined) {
+    if (fromFile !== undefined && fast.bindingInfos.size > 0) {
+      registerSidecarParamTexts(fromFile, hashSource(src), fast.bindingInfos);
+    }
+    return { exports: fast.exports, bindingInfos: fast.bindingInfos, clashes: [] };
+  }
   const { code, exportPairs, imports, bindingInfos, declaredNames } = rewriteSidecarSource(
     src,
     fromFile,

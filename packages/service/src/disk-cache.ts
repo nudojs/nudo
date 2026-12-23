@@ -259,6 +259,13 @@ export class DiskCache {
   private readonly ns: string;
   /** 派生 HMAC 密钥材料；undefined = 未签名模式（旧未签名行为原样） */
   private readonly keyMat: Buffer | undefined;
+  /**
+   * Whether this namespace directory already existed when the cache handle was
+   * opened. A batch that starts with no namespace directory cannot possibly have
+   * any entries to read (writes during the same batch only create entries for
+   * keys computed by this batch), so callers may skip cold lookup syscalls.
+   */
+  readonly hadNamespaceAtOpen: boolean;
   enabled = false;
 
   constructor(opts: DiskCacheOptions) {
@@ -266,6 +273,8 @@ export class DiskCache {
     this.ns = sanitizeCacheNamespace(opts.namespace);
     this.enabled = !!opts.root;
     this.keyMat = opts.signKey !== undefined ? deriveSignKeyMat(opts.signKey) : undefined;
+    this.hadNamespaceAtOpen =
+      opts.root !== undefined && existsSync(join(opts.root, this.ns));
   }
 
   /**

@@ -37,7 +37,7 @@ import { getSourceRecord } from "../key/source-record.ts";
 import { identBoundaryRegex } from "../format/code-text.ts";
 import { contractKeyTextOf } from "../format/codegen-escape.ts";
 import { WELL_KNOWN_SYMBOLS, memberKeyNameOf } from "../scan/member-keys.ts";
-import { buildSemanticIndex } from "../scan/semantic-index.ts";
+import { buildEntryExportIndex } from "../scan/semantic-index.ts";
 import { filenameFactVariant } from "../scan/file-facts.ts";
 import { isNodeModulesPath, resolveDepPath, resolveSidecarBase, sidecarPathOf } from "./sidecar-path.ts";
 // 诊断 side-channel 共享原语（与 refine 通道同一实现，leaf 无环）
@@ -71,6 +71,7 @@ import {
   classMethodIsStatic,
   classMethodNameOf,
 } from "../generalize/class-members.ts";
+import { fastSidecarExportNames } from "./sidecar-fast.ts";
 import {
   execNudoModule,
   NudoSidecarError,
@@ -505,10 +506,15 @@ function sidecarExportNames(sidecarSrc: string): Set<string> | undefined {
     return sidecarExportNamesMemo.get(sidecarSrc);
   }
   let names: Set<string> | undefined;
-  try {
-    names = localNamedExports(sidecarSrc);
-  } catch {
-    names = undefined;
+  const fastNames = fastSidecarExportNames(sidecarSrc);
+  if (fastNames !== undefined) {
+    names = new Set(fastNames);
+  } else {
+    try {
+      names = localNamedExports(sidecarSrc);
+    } catch {
+      names = undefined;
+    }
   }
   if (sidecarExportNamesMemo.size >= MAX_SIDECAR_EXPORT_NAMES_MEMO) {
     const oldest = sidecarExportNamesMemo.keys().next().value;
@@ -948,7 +954,7 @@ function computeSourceContractFacts(source: string, filename?: string): SourceCo
   }
   if (ast) {
     try {
-      const idx = buildSemanticIndex(ast);
+      const idx = buildEntryExportIndex(ast);
       for (const name of idx.entries) entries.add(name);
       for (const e of idx.entryInfos) {
         if (

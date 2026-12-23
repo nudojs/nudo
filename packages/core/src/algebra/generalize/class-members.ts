@@ -1,6 +1,6 @@
 import { parseSource as babelParse } from "../parse-source.ts";
 import { literalConstValuesOf, memberKeyNameOf } from "../scan/member-keys.ts";
-import { buildSemanticIndex } from "../scan/semantic-index.ts";
+import { buildEntryExportIndex } from "../scan/semantic-index.ts";
 
 /**
  * 类成员键名（Bug 105）：Identifier（非计算）/ 字符串字面量 / 数字字面量 /
@@ -69,7 +69,7 @@ export function classMemberIsGetter(
     body?: { body?: unknown[] };
     superClass?: { type?: string; name?: string };
   };
-  const classes = buildSemanticIndex(file).moduleClasses as ReadonlyMap<string, ClassNode>;
+  const classes = buildEntryExportIndex(file).moduleClasses as ReadonlyMap<string, ClassNode>;
   const visited = new Set<string>();
   let curName: string | undefined = clsName;
   while (curName && !visited.has(curName)) {
@@ -135,7 +135,7 @@ export function classMethodIsStatic(
    * unknown 假绿）；块内 `var C = class` 与顶层同表（Bug 61：类表达式的导出身份
    * 是变量名，不是类表达式自身的内部 id）。
    */
-  const classes = buildSemanticIndex(file).moduleClasses as ReadonlyMap<string, ClassNode>;
+  const classes = buildEntryExportIndex(file).moduleClasses as ReadonlyMap<string, ClassNode>;
   // Bug 64：own 方法优先；own 没有该键 ⇒ 沿 superClass 链找**内部基类**的
   // 继承方法（`new Derived().m()` 直接调到 Base.prototype.m）。Base 是否
   // export 不应改变 Derived 的公共成员集合。
@@ -204,7 +204,7 @@ export function objectMemberIsGetter(
 ): boolean {
   if (!file) return false;
   try {
-    const entry = buildSemanticIndex(file).entryInfos.find((e) => e.name === fnName);
+    const entry = buildEntryExportIndex(file).entryInfos.find((e) => e.name === fnName);
     if (!entry) return false;
     if (
       entry.form !== "object-member" &&

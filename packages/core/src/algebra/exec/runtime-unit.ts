@@ -73,6 +73,70 @@ function guardUnitArity<T>(
 }
 
 /**
+ * Same full-argument contract as guardUnitArity, but the compiled unit only
+ * declares the runtime symbols actually referenced by its code. V8 pays to
+ * parse ~160-230 formal parameters on every `new Function`; module bodies use
+ * only a handful of operators, so filtering formals cuts compilation cost
+ * without changing the public spread-call interface.
+ */
+function guardFilteredUnit<T>(
+  unit: (...vals: unknown[]) => T,
+  expectedCount: number,
+  runtimeIndices: readonly number[],
+  runtimeFormalCount: number,
+  extraCount: number,
+  helper: string,
+  valuesHelper: string,
+): (...vals: unknown[]) => T {
+  let verified = false;
+  const filteredCount = runtimeIndices.length;
+  return function (this: unknown): T {
+    if (!verified) {
+      if (arguments.length !== expectedCount) {
+        throw new Error(
+          `${helper}: 形参 ${expectedCount} 个，实参 ${arguments.length} 个——` +
+            `必须按 [...${valuesHelper}(), ...extraValues] 同序传入` +
+            `（错配另一套 runtime*ArgValues 会静默把每个形参绑到错误的值）`,
+        );
+      }
+      verified = true;
+    }
+    const callArgs = new Array<unknown>(filteredCount + extraCount);
+    for (let i = 0; i < filteredCount; i++) {
+      callArgs[i] = arguments[runtimeIndices[i]!];
+    }
+    for (let i = 0; i < extraCount; i++) {
+      callArgs[filteredCount + i] = arguments[runtimeFormalCount + i];
+    }
+    return Reflect.apply(unit, this, callArgs) as T;
+  };
+}
+
+function usedIdentifiers(code: string): Set<string> {
+  const out = new Set<string>();
+  const re = /[$A-Za-z_][$A-Za-z0-9_]*/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(code))) out.add(m[0]!);
+  return out;
+}
+
+function filteredRuntimeFormals(
+  runtimeNames: readonly string[],
+  code: string,
+): { names: string[]; indices: number[] } {
+  const used = usedIdentifiers(code);
+  const names: string[] = [];
+  const indices: number[] = [];
+  for (let i = 0; i < runtimeNames.length; i++) {
+    const name = runtimeNames[i]!;
+    if (!used.has(name)) continue;
+    names.push(name);
+    indices.push(i);
+  }
+  return { names, indices };
+}
+
+/**
  * 宿主单元编译：`new Function(...运行时形参, ...extraNames, code)`（全量
  * 运行时绑定面）。调用时必须配 `[...runtimeArgValues(), ...extraValues]`。
  *
@@ -110,9 +174,25 @@ export function compileRuntimeUnit<T = unknown>(
   extraNames: readonly string[] = [],
 ): (...vals: unknown[]) => T {
   return cachedCompiledUnit("unit", code, extraNames, () => {
-    const names = [...renamedRuntimeArgNames(requireEnv("compileRuntimeUnit").runtimeArgNames(), code), ...extraNames];
-    const unit = new Function(...names, code) as (...vals: unknown[]) => T;
-    return guardUnitArity(unit, names.length, "compileRuntimeUnit", "runtimeArgValues");
+    const runtimeNames = renamedRuntimeArgNames(
+      requireEnv("compileRuntimeUnit").runtimeArgNames(),
+      code,
+    );
+    const { names, indices } = filteredRuntimeFormals(runtimeNames, code);
+    const formals = [...names, ...extraNames];
+    const unit = new Function(...formals, code) as (...vals: unknown[]) => T;
+    if (indices.length === runtimeNames.length) {
+      return guardUnitArity(unit, formals.length, "compileRuntimeUnit", "runtimeArgValues");
+    }
+    return guardFilteredUnit(
+      unit,
+      runtimeNames.length + extraNames.length,
+      indices,
+      runtimeNames.length,
+      extraNames.length,
+      "compileRuntimeUnit",
+      "runtimeArgValues",
+    );
   });
 }
 
@@ -127,12 +207,30 @@ export function compileRuntimeModuleUnit<T = unknown>(
   extraNames: readonly string[] = [],
 ): (...vals: unknown[]) => T {
   return cachedCompiledUnit("module", code, extraNames, () => {
-    const names = [
-      ...renamedRuntimeArgNames(requireEnv("compileRuntimeModuleUnit").runtimeModuleArgNames(), code),
-      ...extraNames,
-    ];
-    const unit = new Function(...names, code) as (...vals: unknown[]) => T;
-    return guardUnitArity(unit, names.length, "compileRuntimeModuleUnit", "runtimeModuleArgValues");
+    const runtimeNames = renamedRuntimeArgNames(
+      requireEnv("compileRuntimeModuleUnit").runtimeModuleArgNames(),
+      code,
+    );
+    const { names, indices } = filteredRuntimeFormals(runtimeNames, code);
+    const formals = [...names, ...extraNames];
+    const unit = new Function(...formals, code) as (...vals: unknown[]) => T;
+    if (indices.length === runtimeNames.length) {
+      return guardUnitArity(
+        unit,
+        formals.length,
+        "compileRuntimeModuleUnit",
+        "runtimeModuleArgValues",
+      );
+    }
+    return guardFilteredUnit(
+      unit,
+      runtimeNames.length + extraNames.length,
+      indices,
+      runtimeNames.length,
+      extraNames.length,
+      "compileRuntimeModuleUnit",
+      "runtimeModuleArgValues",
+    );
   });
 }
 

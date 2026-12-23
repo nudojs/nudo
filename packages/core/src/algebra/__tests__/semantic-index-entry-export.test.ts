@@ -115,7 +115,17 @@ describe("轻量入口 / 导出索引", () => {
     expect(light.entries).toBe(full.entries);
     expect(light.entryInfos).toBe(full.entryInfos);
     expect(light.unnamedExportMembers).toBe(full.unnamedExportMembers);
-    expect(Object.keys(light).sort()).toEqual(["entries", "entryInfos", "unnamedExportMembers"]);
+    expect(Object.keys(light).sort()).toEqual([
+      "entries",
+      "entryInfos",
+      "exportSlotInfos",
+      "exportSpecifiers",
+      "exportedObjectMembers",
+      "imports",
+      "moduleClasses",
+      "namespaceMembers",
+      "unnamedExportMembers",
+    ]);
   });
 
   it("CJS / ESM 同名槽混用时边界本地名与完整索引一致（首登槽语义）", () => {
@@ -137,7 +147,17 @@ export { shared };
     resetSemanticIndexCache();
     const file = parseSource(ESM_MIX);
     const light = buildEntryExportIndex(file);
-    expect(Object.keys(light).sort()).toEqual(["entries", "entryInfos", "unnamedExportMembers"]);
+    expect(Object.keys(light).sort()).toEqual([
+      "entries",
+      "entryInfos",
+      "exportSlotInfos",
+      "exportSpecifiers",
+      "exportedObjectMembers",
+      "imports",
+      "moduleClasses",
+      "namespaceMembers",
+      "unnamedExportMembers",
+    ]);
     const full = buildSemanticIndex(file);
     expect(Object.keys(full)).toEqual([
       "symbols", "refs", "refByOffset", "exportSlots", "exportSlotInfos", "imports",

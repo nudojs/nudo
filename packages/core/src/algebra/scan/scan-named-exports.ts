@@ -8,7 +8,7 @@
 
 import { parseSource, parseSourceLenient } from "../parse-source.ts";
 import { getSourceRecord } from "../key/source-record.ts";
-import { buildSemanticIndex } from "./semantic-index.ts";
+import { buildEntryExportIndex } from "./semantic-index.ts";
 import { filenameFactVariant } from "./file-facts.ts";
 
 // ---------------------------------------------------------------------------
@@ -78,7 +78,7 @@ function projectLocalNamedExports(source: string, filename?: string): Set<string
   } catch {
     return out; // 解析失败：无本地导出信息，不阻断（refine 行走 regex 路径）
   }
-  const index = buildSemanticIndex(ast);
+  const index = buildEntryExportIndex(ast);
   const imported = (name: string | undefined): boolean =>
     name !== undefined && index.imports.has(name);
   for (const info of index.exportSlotInfos.values()) {
@@ -188,6 +188,7 @@ const GENERATED_EXPORTS_FACT_PREFIX = "scanNamedExports:generated:";
 
 function projectGeneratedExportNames(sidecarSrc: string, filename?: string): Set<string> {
   const out = new Set<string>();
+  if (!sidecarSrc.includes("@generated")) return out;
   let ast: ReturnType<typeof parseSource>;
   try {
     ast = parseSourceLenient(sidecarSrc, {
