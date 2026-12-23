@@ -10,12 +10,7 @@ import {
   statSync,
 } from "node:fs";
 import { resolve, dirname, relative, join, basename, sep, isAbsolute } from "node:path";
-import {
-  stripGeneratedCaseDirectives,
-  blankGeneratedCaseDirectives,
-  insertGeneratedCaseDirectives,
-  type EmitResult,
-} from "@nudojs/service/emit";
+import type { EmitResult } from "@nudojs/service/emit";
 import {
   analyzeFileAsync,
   buildModuleGraph,
@@ -395,6 +390,7 @@ async function emitWithFinalCoordinates(
   baseAnalysis: AnalysisResult,
   from: CallRecord[] | undefined,
   wiring: Awaited<ReturnType<typeof emitWiringOf>>,
+  insertGeneratedCaseDirectives: typeof import("@nudojs/service/emit")["insertGeneratedCaseDirectives"],
 ): Promise<EmitResult> {
   // 重建阶段（update 链）：按见证身份逐条重建，手写 case 只挡同名（BUG-119）。
   const insertOpts = { ...wiring, rebuildGenerated: true };
@@ -426,6 +422,8 @@ export async function reemitUpdate(
   removedWitnesses: string[];
 }> {
   const wiring = await emitWiringOf(filePath);
+  const { stripGeneratedCaseDirectives, blankGeneratedCaseDirectives, insertGeneratedCaseDirectives } =
+    await import("@nudojs/service/emit");
   // BUG-019：**不得在剥离后的坐标系上产出落盘文本**。
   //
   // 旧实现 `分析(剥离源) → 插入(剥离源)`：见证名里的行号来自**剥离坐标系**
@@ -464,6 +462,7 @@ export async function reemitUpdate(
     baseAnalysis,
     from,
     wiring,
+    insertGeneratedCaseDirectives,
   );
   // BUG-119：净删除 = 被剥离且写回后**不再存在**的生成态见证（按身份逐条配对）。
   const removedWitnesses = netRemovedWitnesses(

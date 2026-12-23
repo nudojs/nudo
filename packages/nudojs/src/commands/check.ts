@@ -582,14 +582,22 @@ async function loadCheckCache(
   // openDiskCache：根目录 + 签名状态单源解析（nudo.cache.sign 误配置在
   // action 层预检给分面错误形态；此处 throw 是漏检路径的 fail-closed 兜底）
   const disk = openDiskCache({ config: proj?.config, projectDir: proj?.projectDir, namespace: "check" });
-  const dep = collectLoadDepContents(filePath, source, defaultLoadModule);
-  const hasBareMiss = (dep.depContents ?? []).some((d) => d.content == null);
-  const useDisk = shouldUseDiskCache({
-    diskEnabled: disk.enabled,
-    hasFrom: !!opts.from,
-    depTruncated: dep.truncated,
-    hasBareMiss,
-  });
+  // Dependency closure / path-env contents are only consumed to build the disk
+  // cache key (and locator). Without an enabled cache there is nothing to hash
+  // or compare: skip reading the whole reachable dependency graph on cold
+  // default check runs.
+  let dep: ReturnType<typeof collectLoadDepContents> | undefined;
+  let useDisk = false;
+  if (disk.enabled) {
+    dep = collectLoadDepContents(filePath, source, defaultLoadModule);
+    const hasBareMiss = (dep.depContents ?? []).some((d) => d.content == null);
+    useDisk = shouldUseDiskCache({
+      diskEnabled: true,
+      hasFrom: !!opts.from,
+      depTruncated: dep.truncated,
+      hasBareMiss,
+    });
+  }
   let sidecarContent: string | null = null;
   if (autoBind !== false) {
     // sidecar 读取失败分类：ENOENT = 无 sidecar（合法 miss，静默 absent）；
@@ -616,11 +624,13 @@ async function loadCheckCache(
   // path env 文件内容纳入磁盘缓存指纹（mtime→content sha 变更即 cache miss）；
   // 按**各自**的 preload 目录过滤——批量 check 时其它项目的 env 内容折进
   // 缓存键会造成误 miss（进程级注册表无归属，见 getPathEnvDepContents）
-  const envDepContents = dedupeByKey(
-    [...getPathEnvDepContents(envs.fileEnvBaseDir), ...getPathEnvDepContents(envs.projectEnvBaseDir)],
-    (d) => d.path,
-  );
-  const depContentsForKey = [...(dep.depContents ?? []), ...envDepContents];
+  const envDepContents = useDisk
+    ? dedupeByKey(
+        [...getPathEnvDepContents(envs.fileEnvBaseDir), ...getPathEnvDepContents(envs.projectEnvBaseDir)],
+        (d) => d.path,
+      )
+    : [];
+  const depContentsForKey = [...(dep?.depContents ?? []), ...envDepContents];
   const cacheKey = shouldComputeCacheKey({
     useDisk,
     verbose: opts.verbose,
@@ -875,6 +885,8 @@ type CheckSourceInputs = {
   filePath: string;
   /** 文件源码（`skips` 从中抽） */
   source: string;
+  /** Already parsed AST from injection assembly (same source/parse policy). */
+  parsedFile?: File;
   /** 侧车环境绑定（`nudo.contract.autoBind`；false ⇒ 不绑定） */
   autoBind: ReturnType<typeof contractConfig>["autoBind"];
   /** 项目根（ambient 侧车 / 模块解析的项目基准） */
@@ -894,6 +906,7 @@ function checkSourceOptions(inputs: CheckSourceInputs): CheckOptions {
   return {
     loadModule: defaultLoadModule,
     fromFile: filePath,
+    ...(inputs.parsedFile !== undefined ? { parsedFile: inputs.parsedFile } : {}),
     ...(inputs.autoBind === false ? { autoBind: false } : {}),
     ...(inputs.projectDir ? { projectDir: inputs.projectDir } : {}),
     entryThrows: inputs.entryThrows,
@@ -1034,6 +1047,7 @@ export async function runCheck(file: string, opts: RunCheckOptions = {}): Promis
     // 段2 buildInjection：eval 注入包（模块图 + mocks + env 全局 + replace/as）
     let inject: RunTranspiledOptions | undefined;
     let precomposed: ReturnType<typeof buildCheckInjection>["composed"] | undefined;
+    let parsedFile: File | undefined;
     // ABS-18：watch 会话按「分析输入身份」复用注入对象（缺省不启用）——
     // `checkMemoKey` 含 `moduleMapId(modules)` 身份键，复用同一模块表对象
     // 才能让 check memo 命中；语义编辑/依赖或 env 变更 ⇒ 键变 ⇒ 重建。
@@ -1046,6 +1060,7 @@ export async function runCheck(file: string, opts: RunCheckOptions = {}): Promis
     if (cachedInjection !== undefined) {
       inject = cachedInjection.inject;
       precomposed = cachedInjection.composed;
+      parsedFile = cachedInjection.ast;
       mockFromErrors = [...cachedInjection.mockFromErrors];
       // 装配期诊断必须原样重放（报告面不得因复用少诊断）
       dirDiags.push(...cachedInjection.dirDiags);
@@ -1055,12 +1070,14 @@ export async function runCheck(file: string, opts: RunCheckOptions = {}): Promis
       markCheckPhase("injection (built)");
       inject = built.inject;
       precomposed = built.composed;
+      parsedFile = built.ast;
       mockFromErrors = built.mockFromErrors;
       if (injectionKey !== null) {
         opts.injectionCache!.set(injectionKey, {
           inject,
           mockFromErrors: [...mockFromErrors],
           composed: precomposed,
+          ast: parsedFile,
           dirDiags: [...dirDiags],
         });
       }
@@ -1176,6 +1193,7 @@ export async function runCheck(file: string, opts: RunCheckOptions = {}): Promis
         checkSourceOptions({
           filePath,
           source,
+          ...(parsedFile !== undefined ? { parsedFile } : {}),
           autoBind: cache.autoBind,
           projectDir: cache.proj?.projectDir,
           entryThrows: cache.entryThrows,
@@ -1433,10 +1451,12 @@ export async function runCheckFix(opts: {
     const envs = await assembleEnvs(file, source, proj);
     const dirDiags: DirectiveDiag[] = [];
     let inject: RunTranspiledOptions | undefined;
+    let parsedFile: File | undefined;
     let mockIssues: CheckIssue[] = [];
     try {
       const built = buildCheckInjection(file, source, envs.allEnvNames, dirDiags);
       inject = built.inject;
+      parsedFile = built.ast;
       mockIssues = built.mockFromErrors.length > 0 ? mockFromErrorIssues(built.mockFromErrors) : [];
     } catch (err) {
       // 装配失败（语法错 / 注入装配错）——不得静默跳过（否则 --fix 面把
@@ -1465,6 +1485,7 @@ export async function runCheckFix(opts: {
         checkSourceOptions({
           filePath: file,
           source,
+          ...(parsedFile !== undefined ? { parsedFile } : {}),
           autoBind,
           projectDir: proj?.projectDir,
           entryThrows,
@@ -1658,6 +1679,7 @@ export async function runCheckFix(opts: {
           checkSourceOptions({
             filePath: file,
             source: gateSource,
+            ...(parsedFile !== undefined && gateSource === source ? { parsedFile } : {}),
             autoBind,
             projectDir: proj?.projectDir,
             entryThrows,

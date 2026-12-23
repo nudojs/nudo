@@ -6,6 +6,7 @@ import { type Abs } from "../abs.ts";
 import type { AbsModuleExports } from "../abs-modules.ts";
 import type { AbsCallRecord } from "../ast-records.ts";
 import type { RunTranspiledOptions } from "../exec/run.ts";
+import type { File as BabelFile } from "@babel/types";
 
 /**
  * check 选项：core 不碰 fs；host 用 loadModule 喂 require 目标源码。
@@ -15,6 +16,13 @@ export type CheckOptions = {
   loadModule?: (spec: string, fromFile: string) => string | undefined;
   /** 当前文件路径（供 loadModule 解析相对 spec） */
   fromFile?: string;
+  /**
+   * Optional AST already parsed by the caller with the same source and parse
+   * policy (CLI check reuses the injection parse). Purely an I/O/parse cache:
+   * not part of semantic identity or memo keys. When absent `checkSource`
+   * parses `source` exactly as before.
+   */
+  parsedFile?: BabelFile;
   /**
    * 侧车 ambient 绑定开关（host 从 package.json#nudo.contract.autoBind
    * 解析后下传；默认 true）。false = check/LSP 执法路径不自动加载侧车

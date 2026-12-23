@@ -311,23 +311,30 @@ export class DiskCache {
     if (!this.enabled || !this.root) return;
     try {
       const p = this.pathFor(this.storageKey(key));
-      mkdirSync(dirname(p), { recursive: true });
       // 同目录 temp + rename 原子写（writeFileAtomic）：崩溃/磁盘满时缓存
       // 条目不会变成半截 JSON；孤儿 tmp 由其内部清理后 rethrow。
       // 签名覆盖 `abi\0key\0JSON(value)`——对象内嵌序列化与独立序列化同串，
       // 且绑定条目键（Bug 1）：跨键复制的条目在别的键下验签必失败。
-      if (this.keyMat !== undefined) {
-        const valueJson = JSON.stringify(value);
-        writeFileAtomic(
-          p,
-          JSON.stringify({
-            abi: ANALYSIS_ABI,
-            value,
-            sig: entrySig(this.keyMat, ANALYSIS_ABI, key, valueJson),
-          }),
-        );
-      } else {
-        writeFileAtomic(p, JSON.stringify({ abi: ANALYSIS_ABI, value }));
+      const payload =
+        this.keyMat !== undefined
+          ? (() => {
+              const valueJson = JSON.stringify(value);
+              return JSON.stringify({
+                abi: ANALYSIS_ABI,
+                value,
+                sig: entrySig(this.keyMat, ANALYSIS_ABI, key, valueJson),
+              });
+            })()
+          : JSON.stringify({ abi: ANALYSIS_ABI, value });
+      try {
+        writeFileAtomic(p, payload);
+      } catch (err) {
+        // Fast path: parent bucket already exists. Create it only on ENOENT
+        // (first write into a shard) so a 2000-file cold run does not issue
+        // thousands of redundant recursive mkdir syscalls.
+        if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+        mkdirSync(dirname(p), { recursive: true });
+        writeFileAtomic(p, payload);
       }
     } catch {
       // fail-open：写失败不影响分析

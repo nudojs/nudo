@@ -218,8 +218,11 @@ export function makeCheckSourceScope(
 
     const issues: CheckIssue[] = [];
     const signatures: NudoSig[] = [];
-    // 单次 parse：语义索引 / generalize / analyzeFn / scan 共用
-    const file = parse(source);
+    // 单次 parse：语义索引 / generalize / analyzeFn / scan 共用。
+    // Callers that already parsed with the same parse policy (CLI check's
+    // injection assembly) pass `parsedFile` to avoid a second Babel parse;
+    // standalone callers keep the original no-filename parse semantics.
+    const file = opts.parsedFile ?? parse(source);
     // ADR 0001 阶段 3：索引是唯一入口面（登记序 = 签名序）。下游
     // （scanLiteralCalls / scanCaseInconsistency）的形参是可变数组类型 ⇒
     // 传副本，索引缓存里的那张表不外流。导出事实与类入口名在执法循环处

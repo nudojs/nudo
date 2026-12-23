@@ -3011,12 +3011,38 @@ function packageContractFingerprintForSpec(
   return undefined;
 }
 
+type PackageContractContentsMemoEntry = {
+  /** manifest + contract closure files, validated by stat before reuse. */
+  files: Array<{ path: string; mtimeMs: number; size: number }>;
+  contents: Array<{ path: string; content: string }>;
+};
+const packageContractContentsMemo = new Map<string, PackageContractContentsMemoEntry>();
+const MAX_PACKAGE_CONTRACT_CONTENTS_MEMO = 64;
+
+function packageContractContentsUnchanged(
+  files: ReadonlyArray<{ path: string; mtimeMs: number; size: number }>,
+): boolean {
+  for (const file of files) {
+    try {
+      const st = statSync(file.path);
+      if (st.mtimeMs !== file.mtimeMs || st.size !== file.size) return false;
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
 /**
  * Package-contract files (manifest + loaded contract closure) for a bare
  * dependency specifier. Used by dependency fingerprinting so disk caches can
  * treat a manifest contract as a resolved dependency instead of a bare miss.
  * Returns `undefined` on any unresolved/unreadable/failed contract so callers
  * stay fail-closed (bare miss disables caching).
+ *
+ * Repeated per-file dependency closures (a 2000-module app importing the same
+ * package) hit the stat-validated memo below instead of re-scanning the
+ * package and re-reading the same manifest/contract files.
  */
 function packageContractContentsForSpec(
   spec: string,
@@ -3028,8 +3054,6 @@ function packageContractContentsForSpec(
   const fromDir = fromFile ? dirname(resolve(fromFile)) : process.cwd();
   const detailed = resolveNpmNudoDetailed(spec, fromDir);
   if (detailed.error || !detailed.pkgDir || !detailed.path) return undefined;
-  const scan = scanPackageRoot(detailed.pkgDir);
-  if (scan.errors.length > 0) return undefined;
   const trust = fromFile
     ? evaluateTrust(packageNameFromSpec(spec), fromFile, false)
     : evaluateTrust(packageNameFromSpec(spec), process.cwd(), true);
@@ -3038,20 +3062,39 @@ function packageContractContentsForSpec(
   // bare-miss path (no disk cache) unless the cache key also carries the trust
   // policy. Restricted, untrusted consumers depend only on the package files.
   if (trust.trusted || trust.keySet !== undefined) return undefined;
+  const memoKey = `${resolve(detailed.pkgDir)}\0${resolve(detailed.path)}`;
+  const memoized = packageContractContentsMemo.get(memoKey);
+  if (memoized !== undefined) {
+    if (packageContractContentsUnchanged(memoized.files)) {
+      return memoized.contents;
+    }
+    packageContractContentsMemo.delete(memoKey);
+  }
+  const scan = scanPackageRoot(detailed.pkgDir);
+  if (scan.errors.length > 0) return undefined;
   const runtimeCache = packageContractRuntimeCacheFor(fromDir);
   const loaded = loadContractRuntime(detailed.path, detailed.pkgDir, trust.trusted, runtimeCache);
   if (!loaded.ok) return undefined;
   const paths = new Set<string>([resolve(scan.manifestPath)]);
   for (const file of loaded.files) paths.add(resolve(file.path));
   const contents: Array<{ path: string; content: string }> = [];
+  const files: Array<{ path: string; mtimeMs: number; size: number }> = [];
   for (const path of [...paths].sort()) {
     try {
+      const st = statSync(path);
       contents.push({ path, content: readFileSync(path, "utf-8") });
+      files.push({ path, mtimeMs: st.mtimeMs, size: st.size });
     } catch {
       return undefined;
     }
   }
-  return contents.length > 0 ? contents : undefined;
+  if (contents.length === 0) return undefined;
+  if (packageContractContentsMemo.size >= MAX_PACKAGE_CONTRACT_CONTENTS_MEMO) {
+    const oldest = packageContractContentsMemo.keys().next().value;
+    if (oldest !== undefined) packageContractContentsMemo.delete(oldest);
+  }
+  packageContractContentsMemo.set(memoKey, { files, contents });
+  return contents;
 }
 
 export const packageContractResolver = Object.assign(

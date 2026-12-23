@@ -63,11 +63,19 @@ export function buildEvalInjection(
    * migrate / health / vite-plugin 的既有行为逐字节不变）。
    */
   loadModule?: LoadModule,
-): { inject: RunTranspiledOptions; mockFromErrors: MockFromError[]; composed: ComposedEvalModules } {
+): {
+  inject: RunTranspiledOptions;
+  mockFromErrors: MockFromError[];
+  composed: ComposedEvalModules;
+  /** Root AST already parsed by the host parse policy (shared with check). */
+  ast: ReturnType<typeof parse>;
+} {
   let reps!: ReturnType<typeof collectEvalReplacementsFromProgram>;
   let fileDirectives: ReturnType<typeof extractFileDirectives> | undefined;
+  let parsedAst!: ReturnType<typeof parse>;
   const seedPkg = runWithDirectiveDiags(dirDiags, () => {
     const ast = parseAst(filePath, source);
+    parsedAst = ast;
     reps = collectEvalReplacementsFromProgram(ast.program, source, { diags: dirDiags });
     const seeds = mockDirectivesToAbsSeeds(extractDirectives(ast), {
       fromFile: filePath,
@@ -133,5 +141,5 @@ export function buildEvalInjection(
       : {}),
     ...(reps.opaques.length > 0 ? { opaqueOverrides: reps.opaques } : {}),
   };
-  return { inject, mockFromErrors, composed };
+  return { inject, mockFromErrors, composed, ast: parsedAst };
 }
