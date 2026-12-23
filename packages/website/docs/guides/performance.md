@@ -218,7 +218,9 @@ pnpm run benchmark:dx           # 3 samples per phase
 pnpm run benchmark:dx -- --quick --json
 ```
 
-It generates the same small 7-module package twice (JS + `*.nudo.js` contracts and strict TS), then runs fresh CLI processes for Nudo `check --json` and `tsc --noEmit --incremental` cold and warm, recording wall time, child peak RSS, and diagnostic counts under `benchmark/dx-compare/out/dx-compare.{json,md}` (gitignored). It is a synthetic startup-dominated fixture and a reproducible baseline, not a general performance or accuracy claim; see `benchmark/dx-compare/README.md`.
+It generates the same small 7-module package twice (JS + `*.nudo.js` contracts and strict TS), then runs fresh CLI processes for Nudo `check --json` and `tsc --noEmit --incremental` cold and warm, recording wall time, child peak RSS, and diagnostic counts under `benchmark/dx-compare/out/dx-compare.{json,md}` (gitignored). Use `--modules <n>` for a single larger fixture or `--scales 7,100,500,2000` to write a combined scale suite (`dx-compare-scales.{json,md}`) that separates fixed startup cost from per-module analysis cost. It is a synthetic generated fixture and a reproducible baseline, not a general performance or accuracy claim; see `benchmark/dx-compare/README.md`.
+
+On a warm `nudo check --json` cache hit with a simple project config, the CLI validates recorded dependency digests from the cache locator and skips loading the full analysis engine; non-simple configs, flags outside that subset, and changed dependency digests fall back to the full check path. The locator fast path is versioned with the check cache ABI and is not used for signed-cache projects.
 
 ## Config summary
 

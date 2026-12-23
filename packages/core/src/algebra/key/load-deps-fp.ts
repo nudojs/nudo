@@ -83,16 +83,15 @@ function depFpLoaderId(fn: (spec: string, fromFile: string) => string | undefine
   return id;
 }
 
-/** 开启轮内依赖指纹 memo；嵌套调用会压栈并在 end 时恢复外层 memo。 */
+/** 开启轮内依赖指纹 memo；嵌套调用复用当前 epoch（同一无写入窗口共享结果）。 */
 export function beginDepFingerprintEpoch(): void {
   depFpEpochStack.push(depFpEpoch);
-  depFpEpoch = new Map();
+  if (depFpEpoch === null) depFpEpoch = new Map();
 }
 
-/** 关闭并丢弃当前轮内 memo；恢复外层 epoch（若它是嵌套的）。 */
+/** 关闭当前 epoch 并恢复外层（最外层 end 丢弃 memo）。 */
 export function endDepFingerprintEpoch(): void {
-  const prev = depFpEpochStack.length > 0 ? depFpEpochStack.pop() : undefined;
-  depFpEpoch = prev ?? null;
+  depFpEpoch = depFpEpochStack.length > 0 ? depFpEpochStack.pop() ?? null : null;
 }
 
 /** 防病态图；seen 已防环，此上限只限制遍历量 */

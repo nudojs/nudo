@@ -61,11 +61,12 @@ import {
   parse,
   type DirectiveDiag,
 } from "@nudojs/parser";
-import { applyTextEdits, materializeAction, unifiedDiff } from "@nudojs/service/emit";
 import {
   DIAG,
   defaultExportLocalName,
+  getCapabilityMode,
 } from "@nudojs/core/internal";
+import { checkLocatorKey } from "./check-cache-locator.ts";
 import {
   preloadPathEnvs,
   getPathEnvLoadErrors,
@@ -408,6 +409,9 @@ export type CheckCacheState = {
   cachedJson: CheckJson | undefined;
   /** package.json#nudo 键形状问题（468/936）或 nudo.env 非数组（934）——报告面可见（不要静默） */
   configShape: ConfigShapeIssue | null;
+  /** Warm-path locator key + dependency contents (only when a cache key exists). */
+  locatorKey?: string;
+  locatorDepContents?: Array<{ path: string; content: string | null }>;
 };
 
 /**
@@ -638,10 +642,37 @@ async function loadCheckCache(
           },
         })
     : undefined;
-  const cachedJson =
-    !strictParseFails(filePath, source) && cacheKey
-      ? disk.get<CheckJson>(cacheKey)
-      : undefined;
+  const cachedJson = cacheKey ? disk.get<CheckJson>(cacheKey) : undefined;
+  let locatorKey: string | undefined;
+  let locatorDepContents: Array<{ path: string; content: string | null }> | undefined;
+  if (cacheKey && proj?.projectDir) {
+    try {
+      const packageJsonPath = resolve(proj.projectDir, "package.json");
+      const packageJsonRaw = readFileSync(packageJsonPath, "utf-8");
+      locatorKey = checkLocatorKey({
+        filePath,
+        source,
+        sidecarContent,
+        projectDir: proj.projectDir,
+        packageJsonPath,
+        packageJsonRaw,
+        cwd: process.cwd(),
+        entryThrows,
+        ignoreThrows: ignoreThrows.join(","),
+        autoBind: autoBind !== false,
+        analysisMode: aCfg.mode,
+        evalMissingSlot: aCfg.evalMissingSlot,
+        callSiteBudget: aCfg.callSiteBudget,
+        maxForks: aCfg.maxForks,
+        envNames: envs.allEnvNames,
+        capabilityMode: getCapabilityMode(),
+      });
+      locatorDepContents = depContentsForKey.map((d) => ({ path: d.path, content: d.content }));
+    } catch {
+      locatorKey = undefined;
+      locatorDepContents = undefined;
+    }
+  }
   return {
     proj,
     autoBind,
@@ -656,6 +687,7 @@ async function loadCheckCache(
     cached: cachedJson !== undefined,
     useDisk,
     cachedJson,
+    ...(locatorKey !== undefined ? { locatorKey, locatorDepContents } : {}),
     // package.json#nudo 键形状问题（468/936）：service 侧按「本包无配置」
     // 处理并给 stderr 提示，但报告面看不到 ⇒ 这里补一份报告面可见的诊断
     // （并让 onboarding 不再谎报「本项目还没有 nudo 配置」）。
@@ -692,7 +724,7 @@ function buildCheckInjection(
   source: string,
   allEnvNames: string[],
   dirDiags: DirectiveDiag[],
-): { inject: RunTranspiledOptions; mockFromErrors: MockFromError[] } {
+): ReturnType<typeof buildEvalInjection> {
   return buildEvalInjection(filePath, source, allEnvNames, dirDiags, parseForCheck);
 }
 
@@ -723,22 +755,6 @@ function checkInjectionCacheKey(
   );
   if (k.noCache) return null;
   return `${k.filePath}\0${k.source}\0${k.auxKey}`;
-}
-
-/**
- * 严格解析（按扩展名）是否失败——**只**用于「不吃旧磁盘缓存」判定，不抛错。
- *
- * Bug 633：旧版本（typescript 插件无条件开）曾把 `.js` 里的 TS-only 语法判绿
- * 并把「OK」写进磁盘缓存 ⇒ 升级后命中那条陈旧条目 ⇒ 假绿继续存活。
- * ⇒ 严格解析失败时**跳过缓存命中**，走正常分析路径 ⇒ 语法错通道判红。
- */
-function strictParseFails(filePath: string, source: string): boolean {
-  try {
-    parseForCheck(filePath, source);
-    return false;
-  } catch {
-    return true;
-  }
 }
 
 /**
@@ -1017,6 +1033,7 @@ export async function runCheck(file: string, opts: RunCheckOptions = {}): Promis
     const dirDiags: DirectiveDiag[] = [];
     // 段2 buildInjection：eval 注入包（模块图 + mocks + env 全局 + replace/as）
     let inject: RunTranspiledOptions | undefined;
+    let precomposed: ReturnType<typeof buildCheckInjection>["composed"] | undefined;
     // ABS-18：watch 会话按「分析输入身份」复用注入对象（缺省不启用）——
     // `checkMemoKey` 含 `moduleMapId(modules)` 身份键，复用同一模块表对象
     // 才能让 check memo 命中；语义编辑/依赖或 env 变更 ⇒ 键变 ⇒ 重建。
@@ -1028,6 +1045,7 @@ export async function runCheck(file: string, opts: RunCheckOptions = {}): Promis
       injectionKey !== null ? opts.injectionCache!.get(injectionKey) : undefined;
     if (cachedInjection !== undefined) {
       inject = cachedInjection.inject;
+      precomposed = cachedInjection.composed;
       mockFromErrors = [...cachedInjection.mockFromErrors];
       // 装配期诊断必须原样重放（报告面不得因复用少诊断）
       dirDiags.push(...cachedInjection.dirDiags);
@@ -1036,11 +1054,13 @@ export async function runCheck(file: string, opts: RunCheckOptions = {}): Promis
       const built = buildCheckInjection(filePath, source, cache.allEnvNames, dirDiags);
       markCheckPhase("injection (built)");
       inject = built.inject;
+      precomposed = built.composed;
       mockFromErrors = built.mockFromErrors;
       if (injectionKey !== null) {
         opts.injectionCache!.set(injectionKey, {
           inject,
           mockFromErrors: [...mockFromErrors],
+          composed: precomposed,
           dirDiags: [...dirDiags],
         });
       }
@@ -1123,6 +1143,8 @@ export async function runCheck(file: string, opts: RunCheckOptions = {}): Promis
         opts.from,
         undefined,
         "none",
+        undefined,
+        precomposed,
       );
       markCheckPhase("analyze");
       domainIssues = domainIssuesFromDiagnostics(analysis.diagnostics);
@@ -1350,6 +1372,7 @@ export async function runCheckFix(opts: {
   entryThrows?: EntryThrowsMode;
   profile?: GateProfile;
 }): Promise<{ planned: number; written: number; residualErrors: number }> {
+  const { applyTextEdits, materializeAction, unifiedDiff } = await import("@nudojs/service/emit");
   const only = opts.only && opts.only.length > 0 ? new Set(opts.only) : undefined;
   // BUG-022/S5-004：profile 是 L2 预设（adoption→warning /
   // strict→error），显式 --entry-throws 优先——门禁解析走

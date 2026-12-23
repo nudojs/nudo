@@ -9,15 +9,14 @@ import { defineConfig } from "tsup";
  * esbuild's prelude, so module-scope shims resolve before first use.
  * Shebang is preserved from src/index.ts (first line) for the `nudo` bin.
  *
- * The published bin must run from node_modules as-is and stay a single
- * self-contained file (shared chunks would break copying the bin out alone):
- * the @nudojs/* packages publish dist output, but inlining them keeps the
- * bin free of sibling-chunk and workspace-link assumptions. tsconfig.build.json
- * maps every @nudojs/* specifier to sibling SRC — resolving to their dist
- * instead would inline this package's own previous build output. The @nudojs/*
- * sources are pure ESM, so inlining them adds no CJS-interop surface; @babel/* and typescript
- * (transitive via core/service/harvester) are CJS and rely on the
- * createRequire banner below. commander stays external (plain-JS dep).
+ * Code splitting is mandatory for CLI startup: src/index.ts dynamically
+ * imports cli-main + per-command modules (and version separately), so each
+ * chunk is only compiled/evaluated when that verb is invoked. The published
+ * package ships the full `dist/` chunk graph. `@nudojs/*` and their CJS
+ * dependencies are still bundled; tsconfig.build.json maps every `@nudojs/*`
+ * specifier to sibling SRC so the chunks do not inline a stale sibling dist.
+ * `@babel/*` and typescript (transitive via core/service/harvester) are CJS
+ * and rely on the createRequire banner below. commander stays external.
  */
 export default defineConfig({
   entry: ["src/index.ts"],
@@ -25,9 +24,9 @@ export default defineConfig({
   dts: true,
   clean: true,
   tsconfig: "tsconfig.build.json",
-  // Single-file bin: shared chunks would make dist/index.js depend on
-  // sibling chunk files (the bin must run when copied out alone).
-  splitting: false,
+  // Dynamic-import chunks let warm/version/help paths avoid compiling the
+  // whole CLI. Keep chunks inside dist/ (published via files["dist"]).
+  splitting: true,
   noExternal: [/^@nudojs\//],
   // dts uses the same src paths (types always match the bundled sources —
   // sibling dist d.ts can be stale). The emitted d.ts still keeps

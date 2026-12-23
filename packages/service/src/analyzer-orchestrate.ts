@@ -26,6 +26,7 @@ import {
   yieldAnalysisMacrotask,
 } from "./analysis-memory-budget.ts";
 import { analysisFileCacheKey, cloneAnalysisResult } from "./analyzer-cache.ts";
+import type { ComposedEvalModules } from "./eval-run.ts";
 import type {
   AlsoSynthesizeCases,
   AnalysisResult,
@@ -122,6 +123,12 @@ export async function analyzeFileAsync(
   caseMode: DirectiveCaseMode = "all",
   /** --both-paths：带 @nudo:case 的函数同轮也走合成路径（nudo test 教学对比面） */
   alsoSynthesizeCases?: AlsoSynthesizeCases,
+  /**
+   * Optional precomposed eval graph from the caller (e.g. CLI check builds the
+   * injection graph first). Only consumed when it matches the same inputs and
+   * no @nudo:mock seeds need to be merged into the graph.
+   */
+  precomposed?: ComposedEvalModules,
 ): Promise<AnalysisResult> {
   // collector 作用域须在 await preloadPathEnvs 之前打开：预载触发的诊断/collector
   // 落进本次分析的 store，不与 await 窗口交错的其它分析串台（幂等：嵌套复用）。
@@ -143,6 +150,7 @@ export async function analyzeFileAsync(
         loadModule,
         caseMode,
         alsoSynthesizeCases,
+        precomposed,
       ),
     );
   });
@@ -208,6 +216,8 @@ export function analyzeFile(
   caseMode: DirectiveCaseMode = "all",
   /** --both-paths：带 @nudo:case 的函数同轮也走合成路径（nudo test 教学对比面） */
   alsoSynthesizeCases?: AlsoSynthesizeCases,
+  /** Optional precomposed eval graph shared by the caller (see analyzeFileAsync). */
+  precomposed?: ComposedEvalModules,
 ): AnalysisResult {
   // collector 作用域（幂等）：分析的 collector 安装点在此内层——同步入口同样
   // 先开作用域；嵌套（checkSource / analyzeFileAsync 外层）零开销复用。
@@ -259,6 +269,7 @@ export function analyzeFile(
       loadModule,
       caseMode,
       alsoSynthesizeCases,
+      precomposed,
     );
     // 引擎内部回落 = 该模块求值失败 ⇒ 闸门无法裁决（CLI 面 exit 1）。
     // 不追加 ⇒ 不经过 CLI 包装层的消费方（LSP / agent / 插件）零诊断

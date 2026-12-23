@@ -31,6 +31,32 @@ import {
 
 /** 分析 ABI：语义变更时抬版本，整层 miss（含缓存键维度扩展） */
 function readServiceVersion(): string {
+  // Resolve through the service package entry first: when service sources are
+  // bundled into another package (e.g. the nudojs CLI), import.meta.url points
+  // at the host bundle, so relative package.json probes miss and ABI would
+  // collapse to `+0`. Resolving @nudojs/service locates the real package.json.
+  try {
+    const require = createRequire(import.meta.url);
+    const entry = require.resolve("@nudojs/service");
+    let dir = dirname(entry);
+    for (let i = 0; i < 6; i++) {
+      const pkgPath = join(dir, "package.json");
+      try {
+        const pkg = JSON.parse(readFileSync(pkgPath, "utf-8")) as {
+          name?: string;
+          version?: string;
+        };
+        if (pkg?.name === "@nudojs/service" && pkg.version) return pkg.version;
+      } catch {
+        /* keep walking */
+      }
+      const parent = dirname(dir);
+      if (parent === dir) break;
+      dir = parent;
+    }
+  } catch {
+    /* fall through to relative probes (source / direct service layouts) */
+  }
   try {
     const require = createRequire(import.meta.url);
     // dist/ 与 src/ 两种布局都能解析到 package.json
@@ -51,9 +77,9 @@ function readServiceVersion(): string {
 
 /**
  * 带包版本：升级 @nudojs/* 后旧 CheckJson 不得继续命中。
- * 语义大改仍可手工再抬 major（`nudo-check-cache-v3`）。
+ * 语义大改仍可手工再抬 major（`nudo-check-cache-v4`）。
  */
-export const ANALYSIS_ABI = `nudo-check-cache-v3+${readServiceVersion()}`;
+export const ANALYSIS_ABI = `nudo-check-cache-v4+${readServiceVersion()}`;
 
 export type DiskCacheOptions = {
   /** 缓存根目录；undefined = 禁用 */

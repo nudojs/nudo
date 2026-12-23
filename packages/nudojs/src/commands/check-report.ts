@@ -31,6 +31,7 @@ import {
   mergeCheckIssues,
 } from "@nudojs/service";
 import { runAbsView } from "./shared.ts";
+import { writeCheckCacheLocator } from "./check-cache-locator.ts";
 import {
   docsDiagnosticCodes,
   dualEntryIssue,
@@ -400,7 +401,15 @@ export async function emitCheckReport(
   reportIn: CheckReport,
   cache: Pick<
     CheckCacheState,
-    "disk" | "cacheKey" | "cached" | "useDisk" | "cachedJson" | "proj" | "autoBind"
+    | "disk"
+    | "cacheKey"
+    | "cached"
+    | "useDisk"
+    | "cachedJson"
+    | "proj"
+    | "autoBind"
+    | "locatorKey"
+    | "locatorDepContents"
   >,
   injectionSetupFailed: boolean,
   opts: RunCheckOptions,
@@ -666,6 +675,14 @@ export async function emitCheckReport(
           ),
         ),
       );
+      if (cache.locatorKey !== undefined && cache.locatorDepContents !== undefined) {
+        writeCheckCacheLocator(cache.disk, {
+          locatorKey: cache.locatorKey,
+          cacheKey: cache.cacheKey,
+          sourcePath: filePath,
+          depContents: cache.locatorDepContents,
+        });
+      }
     } catch {
       /* optional: disk cache write failed — check result still valid */
     }

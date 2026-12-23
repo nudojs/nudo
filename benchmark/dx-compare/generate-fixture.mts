@@ -20,6 +20,11 @@ import { fileURLToPath } from "node:url";
 
 export const DX_FIXTURE_MODULES = 7;
 
+export type DxFixtureOptions = {
+  /** Total modules per side (default 7; values above 7 add generated work modules). */
+  modulesPerSide?: number;
+};
+
 export type DxFixtureMeta = {
   /** Root directory containing js/ and ts/. */
   root: string;
@@ -40,7 +45,7 @@ export type DxFixtureMeta = {
   };
 };
 
-function fixtureFiles(): Record<string, string> {
+function fixtureFiles(modulesPerSide: number): Record<string, string> {
   const files: Record<string, string> = {};
 
   files["js/package.json"] = `${JSON.stringify(
@@ -391,14 +396,44 @@ export function demoFlow(): number {
 }
 `;
 
+  for (let i = DX_FIXTURE_MODULES; i < modulesPerSide; i += 1) {
+    const id = String(i).padStart(4, "0");
+    const name = `work_${id}`;
+    files[`js/src/generated/${name}.js`] = `import { clampScore } from "../shared.js";
+
+export function ${name}(value) {
+  return clampScore(value + ${i}, 0, 1000000);
+}
+`;
+    files[`js/src/generated/${name}.nudo.js`] = `import { fn, number } from "@nudojs/core";
+
+export const ${name} = fn({ value: number() }, number());
+`;
+    files[`ts/src/generated/${name}.ts`] = `import { clampScore } from "../shared.js";
+
+export function ${name}(value: number): number {
+  return clampScore(value + ${i}, 0, 1000000);
+}
+`;
+  }
+
   return files;
 }
 
-export function generateDxFixture(root: string): DxFixtureMeta {
+export function generateDxFixture(
+  root: string,
+  opts: DxFixtureOptions = {},
+): DxFixtureMeta {
+  const modulesPerSide = opts.modulesPerSide ?? DX_FIXTURE_MODULES;
+  if (!Number.isInteger(modulesPerSide) || modulesPerSide < DX_FIXTURE_MODULES) {
+    throw new Error(
+      `modulesPerSide must be an integer >= ${DX_FIXTURE_MODULES}, got ${String(modulesPerSide)}`,
+    );
+  }
   const resolvedRoot = resolve(root);
   rmSync(resolvedRoot, { recursive: true, force: true });
 
-  const files = fixtureFiles();
+  const files = fixtureFiles(modulesPerSide);
   const names = Object.keys(files).sort();
   const hash = createHash("sha256");
   for (const rel of names) {
@@ -424,7 +459,7 @@ export function generateDxFixture(root: string): DxFixtureMeta {
     files: names,
     hash: `sha256:${hash.digest("hex")}`,
     counts: {
-      modulesPerSide: DX_FIXTURE_MODULES,
+      modulesPerSide,
       jsSourceFiles,
       contractFiles,
       tsSourceFiles,

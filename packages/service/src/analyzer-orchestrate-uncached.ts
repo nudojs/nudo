@@ -59,6 +59,7 @@ import {
   mockSeedFingerprint,
   runWithEvalGraphScope,
   setEnvHarvestConflictCollector,
+  type ComposedEvalModules,
   type EnvHarvestConflict,
 } from "./eval-run.ts";
 import {
@@ -202,6 +203,7 @@ export function analyzeFileUncached(
   loadModule?: AnalyzeLoadModule,
   caseMode: DirectiveCaseMode = "all",
   alsoSynthesizeCases?: AlsoSynthesizeCases,
+  precomposed?: ComposedEvalModules,
 ): AnalysisResult {
   // 共享写边界（推荐 3）：上一轮把缓存 env 的身份 brand 就地写了 ⇒ 先丢弃会话缓存，
   // 再读（模块图 / eval / harvest 都会命中它们）。代数没变 ⇒ 零成本。
@@ -227,6 +229,7 @@ export function analyzeFileUncached(
             loadModule,
             caseMode,
             alsoSynthesizeCases,
+            precomposed,
           ),
         ),
       ),
@@ -242,6 +245,7 @@ export function analyzeFileUncachedInner(
   loadModule?: AnalyzeLoadModule,
   caseMode: DirectiveCaseMode = "all",
   alsoSynthesizeCases?: AlsoSynthesizeCases,
+  precomposed?: ComposedEvalModules,
 ): AnalysisResult {
   // 有 Babel 配置才 parse raw keepTs AST（登记给外部源编译器）；下一次 parse
   // 命中同源 raw 缓存并 clone+stripTypes 派生分析 AST（单次 parse）。无 Babel
@@ -486,6 +490,7 @@ export function analyzeFileUncachedInner(
     ...(loadModule ? { loadModule } : {}),
     fileDirectives,
     fnDepSeg,
+    ...(precomposed ? { precomposed } : {}),
     diagnostics,
     pushModuleIssues: pushBModuleIssues,
     pushMemberDiag: pushBMemberDiag,

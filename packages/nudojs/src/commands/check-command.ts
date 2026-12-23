@@ -35,7 +35,7 @@ import {
 import { attachPathErrors } from "../check-json-map.ts";
 import { createCheckInjectionCache } from "./check-injection-cache.ts";
 import { runIsolatedCheck } from "./isolated-check.ts";
-import { DIAG } from "@nudojs/core/internal";
+import { DIAG, beginDepFingerprintEpoch, endDepFingerprintEpoch } from "@nudojs/core/internal";
 import { shouldEmitGha } from "../check-ci-flags.ts";
 import {
   attachTargetErrors,
@@ -63,6 +63,16 @@ import {
   ciRowsForHardErrors,
   emitHardErrorCiAnnotations,
 } from "./check-report.ts";
+
+/** Run a read-only multi-file batch under one dependency fingerprint epoch. */
+async function withDepFingerprintEpoch<T>(run: () => Promise<T>): Promise<T> {
+  beginDepFingerprintEpoch();
+  try {
+    return await run();
+  } finally {
+    endDepFingerprintEpoch();
+  }
+}
 
 /** 诊断码注册表全量（`--only` 的取值校验用；BUG-048） */
 const KNOWN_DIAG_CODES: ReadonlySet<string> = new Set(Object.values(DIAG));
@@ -789,18 +799,20 @@ export function registerCheckCommand(program: Command): void {
           // （rt.ts + body-fn.ts：48776 vs 48776）。目标之间复位分析会话，
           // 让每个目标从与单跑相同的空缓存出发；单目标 / watch 不复位
           // （watch 跨轮复用是其增量语义）。
-          for (let i = 0; i < targets.length; i++) {
-            if (i > 0) {
-              clearAbsModuleCache();
-              resetGeneralizeMemo();
+          await withDepFingerprintEpoch(async () => {
+            for (let i = 0; i < targets.length; i++) {
+              if (i > 0) {
+                clearAbsModuleCache();
+                resetGeneralizeMemo();
+              }
+              await runCheck(targets[i]!, {
+                ...shared,
+                json: true,
+                jsonCollect: collected,
+                gateFlags,
+              });
             }
-            await runCheck(targets[i]!, {
-              ...shared,
-              json: true,
-              jsonCollect: collected,
-              gateFlags,
-            });
-          }
+          });
           const syntaxErrors = gateFlags.syntaxPathErrors ?? [];
           if (targets.length > 1 || allPathErrors.length > 0 || syntaxErrors.length > 0) {
             const envelope = withPathErrorCount(
@@ -872,26 +884,30 @@ export function registerCheckCommand(program: Command): void {
           const rowsCollect: GitlabCodeQualityIssue[] = [
             ...ciRowsForHardErrors(targetErrors, workspaceRootOf()),
           ];
+          await withDepFingerprintEpoch(async () => {
+            for (let i = 0; i < targets.length; i++) {
+              // 预算遥测确定性：与 --json 多目标同口径（见上方注释）——每个
+              // 目标不得复用上一个目标装载的模块会话 / generalize 结果。
+              if (i > 0) {
+                clearAbsModuleCache();
+                resetGeneralizeMemo();
+              }
+              await runCheck(targets[i]!, { ...shared, gitlabRowsCollect: rowsCollect });
+            }
+          });
+          console.log(JSON.stringify(rowsCollect, null, 2));
+          return;
+        }
+        await withDepFingerprintEpoch(async () => {
           for (let i = 0; i < targets.length; i++) {
-            // 预算遥测确定性：与 --json 多目标同口径（见上方注释）——每个
-            // 目标不得复用上一个目标装载的模块会话 / generalize 结果。
+            // 预算遥测确定性：与 --json 多目标同口径（见上方注释）
             if (i > 0) {
               clearAbsModuleCache();
               resetGeneralizeMemo();
             }
-            await runCheck(targets[i]!, { ...shared, gitlabRowsCollect: rowsCollect });
+            await runOne(targets[i]!);
           }
-          console.log(JSON.stringify(rowsCollect, null, 2));
-          return;
-        }
-        for (let i = 0; i < targets.length; i++) {
-          // 预算遥测确定性：与 --json 多目标同口径（见上方注释）
-          if (i > 0) {
-            clearAbsModuleCache();
-            resetGeneralizeMemo();
-          }
-          await runOne(targets[i]!);
-        }
+        });
         // #9 缓存 opt-in：批量（多路径/目录）check 跑完且磁盘缓存未启用 →
         // stderr 一行提示（人类面；--json/--gitlab/--gha 面不创建探针，天然不打）
         if (probe && multiPath && !probe.cacheEnabled) {

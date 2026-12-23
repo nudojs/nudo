@@ -27,7 +27,7 @@ import {
   type TestReport,
 } from "@nudojs/service";
 import { ENV_UNRESOLVED_CODE } from "../check-json-map.ts";
-import { DIAG } from "@nudojs/core/internal";
+import { DIAG, beginDepFingerprintEpoch, endDepFingerprintEpoch } from "@nudojs/core/internal";
 import { paint, paintOne } from "../ui.ts";
 import { buildTestReport, entryContractNoteFns, formatTestReport } from "../run-test.ts";
 import { formatSyntaxErrorBlock, syntaxErrorInfo } from "./check-report.ts";
@@ -823,7 +823,18 @@ export function registerTestCommand(program: Command): void {
           );
           return;
         }
-        for (const t of targets) await runOne(t);
+        if (freeze === undefined) {
+          beginDepFingerprintEpoch();
+          try {
+            for (const t of targets) await runOne(t);
+          } finally {
+            endDepFingerprintEpoch();
+          }
+        } else {
+          // --freeze can write source files during the loop; keep each target
+          // isolated so no dependency fingerprint crosses a disk write.
+          for (const t of targets) await runOne(t);
+        }
         if (multiJson) {
           const envelope = serializeCaseJsonMulti(jsonCollect, jsonPathErrors, targetErrors);
           emitJsonDoc(envelope, false);

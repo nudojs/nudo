@@ -114,6 +114,8 @@ type Options = {
   source: boolean;
   runs: number | undefined;
   out: string | undefined;
+  modules: number | undefined;
+  scales: number[] | undefined;
 };
 
 // ---------------------------------------------------------------------------
@@ -714,7 +716,7 @@ Ratios are Nudo / tsc; below 1.00× means Nudo is lower on that dimension.
 
 ## Fixture shape
 
-Both \`js/\` and \`ts/\` describe the same 7-module package:
+Both \`js/\` and \`ts/\` describe the same ${report.fixture.modulesPerSide}-module package:
 
 - \`shared\` — \`clampScore(value, min = 0, max = 100)\`, \`isNonEmptyString(value)\`
 - \`shapes\` — \`Point\` / \`Label\` shapes (optional \`weight\`), \`distance\`, \`isOrigin\` predicate, \`formatLabel\`
@@ -744,9 +746,12 @@ function usage(): string {
 Options:
   --quick           1 sample per cold/warm phase (default: 3)
   --runs <n>        explicit samples per cold/warm phase (positive integer)
+  --modules <n>     modules per side for the fixture (default 7; >7 adds work modules)
+  --scales <a,b,c>  run multiple module scales in one report (e.g. 7,100,500,2000)
   --json            print the JSON report to stdout (Markdown/JSON still written)
   --out <path>      output path/stem; writes <path>.json + <path>.md
-                    (default: benchmark/dx-compare/out/dx-compare.{json,md})
+                    (default: benchmark/dx-compare/out/dx-compare.{json,md};
+                    with --scales and no --out: dx-compare-scales.{json,md})
   --keep            keep the generated fixture at benchmark/dx-compare/out/corpus
   --source          force tsx source mode for Nudo instead of the built dist CLI
   --self-check      run fixture/parser sanity checks only (no benchmark)
@@ -771,6 +776,8 @@ function parseArgs(argv: string[]): Options {
     source: false,
     runs: undefined,
     out: undefined,
+    modules: undefined,
+    scales: undefined,
   };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i]!;
@@ -787,6 +794,19 @@ function parseArgs(argv: string[]): Options {
       opts.keep = true;
     } else if (arg === "--source") {
       opts.source = true;
+    } else if (arg === "--modules") {
+      const raw = argv[++i];
+      if (raw === undefined) throw new Error("--modules expects a positive integer");
+      opts.modules = parsePositiveInt(raw, "--modules");
+      if (opts.modules < 7) throw new Error("--modules must be >= 7 (the base fixture has 7 modules)");
+    } else if (arg === "--scales") {
+      const raw = argv[++i];
+      if (raw === undefined) throw new Error("--scales expects comma-separated positive integers");
+      const parts = raw.split(",").map((s) => s.trim()).filter((s) => s.length > 0);
+      if (parts.length === 0) throw new Error("--scales expects comma-separated positive integers");
+      const scales = parts.map((p) => parsePositiveInt(p, "--scales"));
+      if (scales.some((n) => n < 7)) throw new Error("--scales values must be >= 7");
+      opts.scales = [...new Set(scales)];
     } else if (arg === "--runs") {
       const raw = argv[++i];
       if (raw === undefined) throw new Error("--runs expects a positive integer");
@@ -804,19 +824,22 @@ function parseArgs(argv: string[]): Options {
   return opts;
 }
 
-function resolveOutPaths(outArg: string | undefined): { jsonPath: string; mdPath: string } {
+function resolveOutPaths(
+  outArg: string | undefined,
+  defaultName = "dx-compare",
+): { jsonPath: string; mdPath: string } {
   let stem: string;
   if (outArg === undefined) {
-    stem = join(outDir, "dx-compare");
+    stem = join(outDir, defaultName);
   } else {
     let raw = outArg;
     if (raw.endsWith("/") || raw.endsWith("\\")) {
-      stem = join(isAbsolute(raw) ? raw : resolve(process.cwd(), raw), "dx-compare");
+      stem = join(isAbsolute(raw) ? raw : resolve(process.cwd(), raw), defaultName);
     } else {
       if (raw.endsWith(".json")) raw = raw.slice(0, -".json".length);
       else if (raw.endsWith(".md")) raw = raw.slice(0, -".md".length);
       if (existsSync(raw) && statSync(raw).isDirectory()) {
-        stem = join(isAbsolute(raw) ? raw : resolve(process.cwd(), raw), "dx-compare");
+        stem = join(isAbsolute(raw) ? raw : resolve(process.cwd(), raw), defaultName);
       } else if (isAbsolute(raw) || raw.includes("/") || raw.includes("\\")) {
         stem = resolve(process.cwd(), raw);
       } else {
@@ -839,6 +862,14 @@ function selfCheck(): void {
     }
     if (a.counts.modulesPerSide !== 7 || a.counts.contractFiles !== 7) {
       throw new Error(`unexpected fixture counts: ${JSON.stringify(a.counts)}`);
+    }
+    const scaledA = generateDxFixture(join(root, "scaled-a"), { modulesPerSide: 12 });
+    const scaledB = generateDxFixture(join(root, "scaled-b"), { modulesPerSide: 12 });
+    if (scaledA.hash !== scaledB.hash || scaledA.files.length !== scaledB.files.length) {
+      throw new Error("scaled fixture generator is not deterministic");
+    }
+    if (scaledA.counts.modulesPerSide !== 12 || scaledA.counts.contractFiles !== 12) {
+      throw new Error(`unexpected scaled fixture counts: ${JSON.stringify(scaledA.counts)}`);
     }
 
     const nudoCounts = parseNudoJson(
@@ -920,6 +951,39 @@ function printHumanSummary(
   }
 }
 
+function renderScaleSuiteMarkdown(reports: DxReport[]): string {
+  const rows = reports
+    .map(
+      (r) =>
+        `| ${r.fixture.modulesPerSide} | ${r.fixture.files.total} | ${r.nudo.cold.wallMs.median.toFixed(1)} | ${r.nudo.warm.wallMs.median.toFixed(1)} | ${r.tsc.cold.wallMs.median.toFixed(1)} | ${r.tsc.warm.wallMs.median.toFixed(1)} | ${fmtRatio(r.comparison.nudoOverTsc.coldWallRatio)} | ${fmtRatio(r.comparison.nudoOverTsc.warmWallRatio)} | ${r.nudo.cold.peakRssMiB.median.toFixed(1)} | ${r.tsc.cold.peakRssMiB.median.toFixed(1)} |`,
+    )
+    .join("\n");
+  const host = reports[0]?.host;
+  const runs = reports[0]?.runs ?? 0;
+  const quick = reports[0]?.quick === true;
+  return `# DX compare — module scale suite (Nudo check vs TypeScript tsc)
+
+> Generated by \`pnpm exec tsx benchmark/dx-compare/run.mts --scales …\` — do not hand-edit numbers.
+> Synthetic generated fixtures: reproducible baselines, **not** general performance claims.
+
+- Host: ${host ? `Node ${host.node}, ${host.platform}/${host.arch}, ${host.cpus} CPUs, ${host.totalMemMiB} MiB RAM` : "unknown"}
+- Sampling: ${plural(runs, "sample")} per cold/warm phase${quick ? " (\`--quick\`)" : ""}
+- Scales (modules per side): ${reports.map((r) => r.fixture.modulesPerSide).join(", ")}
+
+## Wall time and peak RSS by scale
+
+| Modules/side | Files | Nudo cold ms | Nudo warm ms | tsc cold ms | tsc warm ms | cold ratio | warm ratio | Nudo cold RSS MiB | tsc cold RSS MiB |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+${rows}
+
+## Reading the numbers
+
+- Cold = fresh process with cache/build info removed; warm = fresh process with cache/build info retained.
+- Wall time includes process startup. Compare the slope between scales (per-module cost) against the small-scale intercept (fixed startup cost).
+- **Synthetic caveat**: generated modules are simple relative-import modules; use this to track startup vs per-file scaling, not as a real-repository claim.
+`;
+}
+
 function main(): void {
   const opts = parseArgs(process.argv.slice(2));
   if (opts.help) {
@@ -930,9 +994,16 @@ function main(): void {
     selfCheck();
     return;
   }
+  if (opts.modules !== undefined && opts.scales !== undefined) {
+    throw new Error("--modules and --scales are mutually exclusive");
+  }
 
   const runs = opts.runs ?? (opts.quick ? 1 : 3);
-  const outPaths = resolveOutPaths(opts.out);
+  const scales = opts.scales ?? [opts.modules ?? 7];
+  const outPaths = resolveOutPaths(
+    opts.out,
+    opts.scales !== undefined ? "dx-compare-scales" : "dx-compare",
+  );
   const nudoCli = resolveNudoCli(opts.source);
   const tsc = resolveTsc();
   const progress = opts.json
@@ -940,34 +1011,64 @@ function main(): void {
     : (message: string) => process.stderr.write(`dx-compare: ${message}\n`);
 
   const rssDir = mkdtempSync(join(tmpdir(), "nudo-dx-rss-"));
-  const fixture = generateDxFixture(corpusDir);
+  let reports: DxReport[] = [];
 
   try {
-    progress(
-      `fixture ${fixture.hash} (${fixture.counts.totalFiles} files) ready`,
-    );
-    const nudo = measureNudo(nudoCli, fixture, runs, rssDir, progress);
-    const tscMeasured = measureTsc(tsc, fixture, runs, rssDir, progress);
-
-    const report = buildReport({
-      fixture,
-      fixtureKept: opts.keep,
-      runs,
-      quick: opts.quick,
-      nudoCli,
-      nudo,
-      tsc: tscMeasured,
-    });
+    for (const modules of scales) {
+      const fixture = generateDxFixture(corpusDir, { modulesPerSide: modules });
+      progress(
+        `fixture ${fixture.hash} (${fixture.counts.totalFiles} files, ${modules} modules/side) ready`,
+      );
+      const nudo = measureNudo(nudoCli, fixture, runs, rssDir, progress);
+      const tscMeasured = measureTsc(tsc, fixture, runs, rssDir, progress);
+      reports.push(
+        buildReport({
+          fixture,
+          fixtureKept: opts.keep && modules === scales[scales.length - 1],
+          runs,
+          quick: opts.quick,
+          nudoCli,
+          nudo,
+          tsc: tscMeasured,
+        }),
+      );
+    }
 
     mkdirSync(dirname(outPaths.jsonPath), { recursive: true });
     mkdirSync(dirname(outPaths.mdPath), { recursive: true });
-    writeFileSync(outPaths.jsonPath, `${JSON.stringify(report, null, 2)}\n`);
-    writeFileSync(outPaths.mdPath, renderMarkdown(report));
-
-    if (opts.json) {
-      process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+    if (reports.length === 1) {
+      const report = reports[0]!;
+      writeFileSync(outPaths.jsonPath, `${JSON.stringify(report, null, 2)}\n`);
+      writeFileSync(outPaths.mdPath, renderMarkdown(report));
+      if (opts.json) {
+        process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+      } else {
+        printHumanSummary(report, outPaths);
+      }
     } else {
-      printHumanSummary(report, outPaths);
+      const suite = {
+        schemaVersion: 1,
+        benchmark: "dx-compare-scales",
+        runs,
+        quick: opts.quick,
+        scales: reports,
+      };
+      writeFileSync(outPaths.jsonPath, `${JSON.stringify(suite, null, 2)}\n`);
+      writeFileSync(outPaths.mdPath, renderScaleSuiteMarkdown(reports));
+      if (opts.json) {
+        process.stdout.write(`${JSON.stringify(suite, null, 2)}\n`);
+      } else {
+        for (const report of reports) {
+          const n = report.nudo;
+          const t = report.tsc;
+          console.log(
+            `modules=${report.fixture.modulesPerSide} nudo cold ${n.cold.wallMs.median.toFixed(1)} ms / warm ${n.warm.wallMs.median.toFixed(1)} ms; tsc cold ${t.cold.wallMs.median.toFixed(1)} ms / warm ${t.warm.wallMs.median.toFixed(1)} ms`,
+          );
+        }
+        console.log(`wrote ${displayPath(outPaths.jsonPath)}`);
+        console.log(`wrote ${displayPath(outPaths.mdPath)}`);
+        if (opts.keep) console.log(`kept last fixture at ${relToRepo(corpusDir)}`);
+      }
     }
   } finally {
     rmSync(rssDir, { recursive: true, force: true });

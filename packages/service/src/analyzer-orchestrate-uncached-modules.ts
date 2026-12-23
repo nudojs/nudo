@@ -122,6 +122,8 @@ export function assembleModuleGraph(args: {
   seeds: AbsMockSeeds;
   loadModule?: AnalyzeLoadModule;
   fileDirectives: FileDirective[];
+  /** Caller-built graph from the same injection inputs (used when no mock seeds apply). */
+  precomposed?: ComposedEvalModules;
   /** 求值引擎已成功跑通时的 dep 指纹段（tryRunEval depKey） */
   fnDepSeg: string | null;
   diagnostics: Diagnostic[];
@@ -137,6 +139,7 @@ export function assembleModuleGraph(args: {
     seeds,
     loadModule,
     fileDirectives,
+    precomposed,
     fnDepSeg,
     diagnostics,
     pushModuleIssues: pushBModuleIssues,
@@ -154,13 +157,22 @@ export function assembleModuleGraph(args: {
     // 整体递给 tryRunEval 复用，消除一次分析内的重复 parse/eval。
     let composed: ComposedEvalModules | undefined;
     try {
-      composed = composeEvalModules(source, filePath, {
-        envNames,
-        seedVars: seeds.seedVars,
-        seedFns: seeds.seedFns as never,
-        ...(loadModule ? { loadModule } : {}),
-        fileDirectives,
-      });
+      const seedsEmpty =
+        Object.keys(seeds.seedVars).length === 0 && Object.keys(seeds.seedFns).length === 0;
+      const envsMatch =
+        precomposed !== undefined &&
+        envNames.length === 0 &&
+        precomposed.envNames.length === 0;
+      composed =
+        precomposed !== undefined && seedsEmpty && loadModule === undefined && envsMatch
+          ? precomposed
+          : composeEvalModules(source, filePath, {
+              envNames,
+              seedVars: seeds.seedVars,
+              seedFns: seeds.seedFns as never,
+              ...(loadModule ? { loadModule } : {}),
+              fileDirectives,
+            });
       // @nudo:mock-module 应用失败 → 明确诊断（缺文件/缺绑定/重复声明），不静默丢弃
       for (const msg of composed.mockErrors) {
         // 码归因：重复声明 ⇒ nudo:mock-invalid（**不是** nudo:module-missing）

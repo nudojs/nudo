@@ -42,10 +42,10 @@ import {
   type DirectiveDiag,
 } from "@nudojs/parser";
 import type { RunTranspiledOptions } from "@nudojs/core";
-import { composeEvalModules } from "./eval-run.ts";
+import { composeEvalModules, type ComposedEvalModules } from "./eval-run.ts";
 import type { LoadModule } from "./load-module.ts";
 import { collectEnvGlobals } from "./env-modules.ts";
-import { collectEvalReplacements } from "./eval-injection.ts";
+import { collectEvalReplacementsFromProgram } from "./eval-injection.ts";
 import { mockDirectivesToAbsSeeds, mockSeedsToAbsMocks } from "./mock-abs.ts";
 import type { MockFromError } from "./check-issues.ts";
 
@@ -63,16 +63,18 @@ export function buildEvalInjection(
    * migrate / health / vite-plugin 的既有行为逐字节不变）。
    */
   loadModule?: LoadModule,
-): { inject: RunTranspiledOptions; mockFromErrors: MockFromError[] } {
-  const reps = collectEvalReplacements(source, { diags: dirDiags });
+): { inject: RunTranspiledOptions; mockFromErrors: MockFromError[]; composed: ComposedEvalModules } {
+  let reps!: ReturnType<typeof collectEvalReplacementsFromProgram>;
+  let fileDirectives: ReturnType<typeof extractFileDirectives> | undefined;
   const seedPkg = runWithDirectiveDiags(dirDiags, () => {
     const ast = parseAst(filePath, source);
+    reps = collectEvalReplacementsFromProgram(ast.program, source, { diags: dirDiags });
     const seeds = mockDirectivesToAbsSeeds(extractDirectives(ast), {
       fromFile: filePath,
     });
     // D1 同族：JSDoc 块内错位的文件级指令族标签（@nudo:env / @nudo:mock-module）
     // 不再静默——纯查询 extract 落本域（提取面不变，仍只认行注释）
-    extractFileDirectives(ast);
+    fileDirectives = extractFileDirectives(ast);
     return seeds;
   });
   let mockFromErrors: MockFromError[] = seedPkg.fromErrors ?? [];
@@ -96,6 +98,7 @@ export function buildEvalInjection(
   const composed = composeEvalModules(source, filePath, {
     envNames: allEnvNames,
     ...(loadModule ? { loadModule } : {}),
+    ...(fileDirectives !== undefined ? { fileDirectives } : {}),
   });
   mockFromErrors = [
     ...mockFromErrors,
@@ -130,5 +133,5 @@ export function buildEvalInjection(
       : {}),
     ...(reps.opaques.length > 0 ? { opaqueOverrides: reps.opaques } : {}),
   };
-  return { inject, mockFromErrors };
+  return { inject, mockFromErrors, composed };
 }

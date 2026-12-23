@@ -17,12 +17,14 @@
  * 重放——报告面不能因复用而少诊断。
  */
 import type { RunTranspiledOptions } from "@nudojs/core";
-import type { MockFromError } from "@nudojs/service";
+import type { ComposedEvalModules, MockFromError } from "@nudojs/service";
 import type { DirectiveDiag } from "@nudojs/parser";
 
 export type CachedCheckInjection = {
   inject: RunTranspiledOptions;
   mockFromErrors: MockFromError[];
+  /** Assembled eval graph from buildEvalInjection, reusable by analyzer. */
+  composed?: ComposedEvalModules;
   /** 装配期产生的指令文法诊断（命中时必须重放） */
   dirDiags: DirectiveDiag[];
 };

@@ -1,0 +1,542 @@
+/**
+ * Lightweight warm-cache path for `nudo check <paths...> --json`.
+ *
+ * The full check command loads the analysis engine (core algebra, parser,
+ * service, emit). On a warm cache hit all of that is wasted work: the answer is
+ * already in `.nudo-cache/check`. This module intentionally depends only on
+ * Node builtins + the locator helper, so a warm hit never evaluates the engine.
+ *
+ * `tryFastCachedCheckJson` is conservative:
+ * - only exact simple invocations (`check <paths...> --json`, no other flags);
+ * - only simple projects (`package.json#nudo` = `{ cache: string | true }`,
+ *   no env/analysis/check/contract sdk/toolchain config, no sign, no relevant env);
+ * - only plain `.js`/`.mjs`/`.cjs` targets with no `@nudo:` directives and
+ *   static relative `from` specifiers (no bare package imports, no require/dynamic import);
+ * - a locator entry is accepted only when every recorded dependency content
+ *   hash and directory fingerprint still matches, and the referenced cache
+ *   entry has the current analysis ABI.
+ *
+ * Anything else returns `false` and the caller falls back to the full CLI
+ * path, preserving exact semantics/errors for every unsupported case.
+ */
+import {
+  existsSync,
+  lstatSync,
+  readFileSync,
+  readdirSync,
+  type Dirent,
+} from "node:fs";
+import { dirname, resolve } from "node:path";
+import {
+  CHECK_LOCATOR_VERSION,
+  checkCacheFilePath,
+  checkLocatorKey,
+  checkLocatorStillValid,
+  fastAnalysisAbi,
+  isValidCheckLocatorEntry,
+  readUnsignedCacheEntry,
+} from "./check-cache-locator.ts";
+
+const DEFAULT_ENTRY_THROWS = "error";
+const DEFAULT_IGNORE_THROWS = "";
+const DEFAULT_AUTO_BIND = true;
+const DEFAULT_ANALYSIS_MODE = "exports";
+const DEFAULT_EVAL_MISSING_SLOT = "off";
+const DEFAULT_CALL_SITE_BUDGET = 3;
+const DEFAULT_MAX_FORKS = 5000;
+const DEFAULT_CAPABILITY = "strict";
+
+const EXCLUDED_DIRS = new Set(["node_modules", "dist", "coverage"]);
+const TOOLCHAIN_MARKERS = [
+  ".babelrc",
+  ".babelrc.js",
+  ".babelrc.cjs",
+  ".babelrc.mjs",
+  ".babelrc.json",
+  "babel.config.js",
+  "babel.config.cjs",
+  "babel.config.mjs",
+  "babel.config.json",
+  "babel.config.ts",
+  "vite.config.js",
+  "vite.config.mjs",
+  "vite.config.ts",
+  "vite.config.cjs",
+  "vite.config.mts",
+  "esbuild.config.js",
+  "esbuild.config.mjs",
+  "tsup.config.js",
+  "tsup.config.mjs",
+  "tsup.config.ts",
+  ".swcrc",
+  "tsconfig.json",
+];
+
+type FastArgs = { paths: string[] };
+
+function parseFastArgs(rawArgs: readonly string[]): FastArgs | null {
+  if (rawArgs[0] !== "check") return null;
+  const paths: string[] = [];
+  let sawJson = false;
+  for (const token of rawArgs.slice(1)) {
+    if (token === "--json") {
+      if (sawJson) return null;
+      sawJson = true;
+      continue;
+    }
+    if (token.length === 0 || token.startsWith("-") || token === "--") return null;
+    paths.push(token);
+  }
+  if (!sawJson || paths.length === 0) return null;
+  return { paths };
+}
+
+function envBlocksFastPath(): boolean {
+  if (process.env.GITHUB_ACTIONS === "true") return true;
+  if (process.env.NUDO_ISOLATED_CHILD === "1") return true;
+  for (const key of [
+    "NUDO_CACHE_DIR",
+    "NUDO_CACHE_KEY",
+    "NUDO_CAPABILITIES",
+    "NUDO_MAX_FORKS",
+    "NUDO_WATCH_PROFILE",
+  ]) {
+    const v = process.env[key];
+    if (v !== undefined && v !== "") return true;
+  }
+  return false;
+}
+
+function isTargetExtension(name: string): "js" | "other" | "none" {
+  const lower = name.toLowerCase();
+  if (
+    lower.endsWith(".nudo.js") ||
+    lower.endsWith(".nudo.mjs") ||
+    lower.endsWith(".nudo.ts") ||
+    lower.endsWith(".nudo.draft.js") ||
+    lower.endsWith(".nudo.draft.mjs") ||
+    lower.endsWith(".nudo.draft.ts") ||
+    lower.endsWith(".d.ts") ||
+    lower.endsWith(".d.mts") ||
+    lower.endsWith(".d.cts")
+  ) {
+    return "none";
+  }
+  if (lower.endsWith(".js") || lower.endsWith(".mjs") || lower.endsWith(".cjs")) return "js";
+  if (
+    lower.endsWith(".ts") ||
+    lower.endsWith(".mts") ||
+    lower.endsWith(".cts") ||
+    lower.endsWith(".jsx") ||
+    lower.endsWith(".tsx")
+  ) {
+    return "other";
+  }
+  return "none";
+}
+
+function collectDirTargets(dir: string, out: string[]): boolean {
+  let entries: Dirent[];
+  try {
+    entries = readdirSync(dir, { withFileTypes: true }) as Dirent[];
+  } catch {
+    return false;
+  }
+  for (const entry of entries) {
+    const full = resolve(dir, entry.name);
+    let lstat: ReturnType<typeof lstatSync>;
+    try {
+      lstat = lstatSync(full);
+    } catch {
+      return false;
+    }
+    if (lstat.isSymbolicLink()) return false;
+    if (entry.isDirectory()) {
+      if (EXCLUDED_DIRS.has(entry.name)) continue;
+      if (!collectDirTargets(full, out)) return false;
+      continue;
+    }
+    if (!entry.isFile()) continue;
+    const kind = isTargetExtension(entry.name);
+    if (kind === "other") return false; // TS/JSX product rules / toolchain
+    if (kind === "js") out.push(full);
+  }
+  return true;
+}
+
+function resolveFastTargets(paths: readonly string[]): string[] | null {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of paths) {
+    const p = resolve(raw);
+    let lst: ReturnType<typeof lstatSync>;
+    try {
+      lst = lstatSync(p);
+    } catch {
+      return null;
+    }
+    if (lst.isSymbolicLink()) return null;
+    if (lst.isDirectory()) {
+      const found: string[] = [];
+      if (!collectDirTargets(p, found)) return null;
+      if (found.length === 0) return null;
+      for (const f of found) {
+        if (!seen.has(f)) {
+          seen.add(f);
+          out.push(f);
+        }
+      }
+      continue;
+    }
+    if (!lst.isFile()) return null;
+    const kind = isTargetExtension(p);
+    if (kind !== "js") return null;
+    if (!seen.has(p)) {
+      seen.add(p);
+      out.push(p);
+    }
+  }
+  return out.length > 0 ? out : null;
+}
+
+type SimpleProjectConfig = {
+  projectDir: string;
+  packageJsonPath: string;
+  packageJsonRaw: string;
+  cacheRoot: string;
+};
+
+function findSimpleProjectConfig(startDir: string): SimpleProjectConfig | null {
+  let dir = resolve(startDir);
+  const root = resolve("/");
+  while (dir !== root) {
+    const packageJsonPath = resolve(dir, "package.json");
+    if (existsSync(packageJsonPath)) {
+      let raw: string;
+      let parsed: unknown;
+      try {
+        raw = readFileSync(packageJsonPath, "utf-8");
+        const body = raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw;
+        parsed = JSON.parse(body);
+      } catch {
+        return null;
+      }
+      if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+      const pkg = parsed as Record<string, unknown>;
+      if (!Object.prototype.hasOwnProperty.call(pkg, "nudo")) {
+        const parent = dirname(dir);
+        if (parent === dir) break;
+        dir = parent;
+        continue;
+      }
+      const nudo = pkg.nudo;
+      if (nudo === null || typeof nudo !== "object" || Array.isArray(nudo)) return null;
+      const nudoObj = nudo as Record<string, unknown>;
+      const keys = Object.keys(nudoObj);
+      if (keys.length === 0 || keys.some((k) => k !== "cache")) return null;
+      if (
+        Object.prototype.hasOwnProperty.call(pkg, "browser") ||
+        Object.prototype.hasOwnProperty.call(pkg, "exports")
+      ) {
+        return null;
+      }
+      const cache = nudoObj.cache;
+      let cacheRoot: string;
+      if (cache === true) cacheRoot = resolve(dir, ".nudo/cache");
+      else if (typeof cache === "string" && cache.length > 0) cacheRoot = resolve(dir, cache);
+      else return null;
+      if (!cacheRoot) return null;
+      return { projectDir: dir, packageJsonPath, packageJsonRaw: raw, cacheRoot };
+    }
+    const parent = dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return null;
+}
+
+function hasDirectoryToolchainMarkers(dir: string): boolean {
+  for (const marker of TOOLCHAIN_MARKERS) {
+    if (existsSync(resolve(dir, marker))) return true;
+  }
+  return false;
+}
+
+function sidecarPathOfFast(file: string): string {
+  const f = file.replace(/\\/g, "/");
+  if (f.endsWith(".mjs")) return `${f.slice(0, -4)}.nudo.js`;
+  if (f.endsWith(".js")) return `${f.slice(0, -3)}.nudo.js`;
+  return `${f}.nudo.js`;
+}
+
+function readSidecarFast(file: string): { ok: true; content: string | null } | { ok: false } {
+  const scPath = sidecarPathOfFast(file);
+  try {
+    return { ok: true, content: readFileSync(scPath, "utf-8") };
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return { ok: true, content: null };
+    return { ok: false };
+  }
+}
+
+const SPEC_REGEXES = [
+  /\bfrom\s*["']([^"']+)["']/g,
+  /\bimport\s+["']([^"']+)["']/g,
+  /\bimport\s*\(\s*["']([^"']+)["']\s*\)/g,
+  /\brequire(?:\.resolve)?\s*\(\s*["']([^"']+)["']\s*\)/g,
+];
+
+function sourceUnsupportedForFast(source: string): boolean {
+  if (source.includes("@nudo:")) return true;
+  // Comments could hide a bare/dynamic import from the simple token checks
+  // below; fall back to the full dependency scanner whenever present.
+  if (source.includes("//") || source.includes("/*")) return true;
+  // Only static relative/node: ESM imports are covered by the locator's full
+  // dependency closure; anything dynamic or bare could depend on package
+  // contract / enrichment state that the locator does not encapsulate.
+  if (/\brequire(?:\.resolve)?\s*\(/.test(source) || /\bimport\s*\(/.test(source)) return true;
+  for (const re of SPEC_REGEXES) {
+    let m: RegExpExecArray | null;
+    re.lastIndex = 0;
+    while ((m = re.exec(source))) {
+      const spec = m[1] ?? "";
+      if (!spec.startsWith(".") && !spec.startsWith("/") && !spec.startsWith("node:")) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+type CachedCheckJson = {
+  version?: unknown;
+  file?: unknown;
+  ok?: unknown;
+  summary?: { errors?: unknown; warnings?: unknown; infos?: unknown; functions?: unknown; degraded?: unknown };
+  signatures?: Array<Record<string, unknown>>;
+  issues?: unknown[];
+  budget?: Record<string, unknown>;
+  [k: string]: unknown;
+};
+
+function normalizeCachedCheckJson(value: unknown, expectedFile?: string): CachedCheckJson | undefined {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const v = value as CachedCheckJson;
+  if (v.version !== 1) return undefined;
+  if (typeof v.file !== "string") return undefined;
+  if (expectedFile !== undefined && v.file !== expectedFile) {
+    // `file` is a display path; only require a string (the locator key binds
+    // the absolute target + cwd). Still avoid mixing an entirely different
+    // cached report by requiring matching basename.
+    const base = (p: string): string => p.replace(/\\/g, "/").split("/").pop() ?? p;
+    if (base(v.file) !== base(expectedFile)) return undefined;
+  }
+  if (typeof v.ok !== "boolean") return undefined;
+  if (!v.summary || typeof v.summary !== "object") return undefined;
+  if (!Array.isArray(v.signatures) || !Array.isArray(v.issues)) return undefined;
+  const sigs = v.signatures.map((s) => {
+    if (s === null || typeof s !== "object") return s;
+    const { ret: _ret, ...rest } = s as Record<string, unknown>;
+    return rest;
+  });
+  return { ...v, signatures: sigs as Array<Record<string, unknown>> };
+}
+
+function serializeMultiFast(reports: CachedCheckJson[]): Record<string, unknown> {
+  const summary = { errors: 0, warnings: 0, infos: 0, functions: 0, files: reports.length };
+  let calls = 0;
+  let forks = 0;
+  let maxCalls = 0;
+  let maxForks = 0;
+  let callTruncated = false;
+  let forkTruncated = false;
+  let evalCalls = 0;
+  let maxEvalCalls = 0;
+  let evalCallTruncated = false;
+  let cycleTruncated = false;
+  let loopTruncated = false;
+  let unionTruncated = false;
+  let unions = 0;
+  let maxUnions = 0;
+  const callReasons = new Set<string>();
+  const evalReasons = new Set<string>();
+  let depth = 0;
+  let maxDepth = 0;
+  let evalDepth = 0;
+  let maxEvalDepth = 0;
+  const reasons = new Set<string>();
+  let degraded = 0;
+  for (const r of reports) {
+    const s = r.summary as NonNullable<CachedCheckJson["summary"]>;
+    const num = (x: unknown): number => (typeof x === "number" ? x : 0);
+    summary.errors += num(s.errors);
+    summary.warnings += num(s.warnings);
+    summary.infos += num(s.infos);
+    summary.functions += num(s.functions);
+    degraded += num(s.degraded);
+    const b = r.budget;
+    if (b) {
+      calls += num(b.calls);
+      forks += num(b.forks);
+      maxCalls = Math.max(maxCalls, num(b.maxCalls));
+      maxForks = Math.max(maxForks, num(b.maxForks));
+      callTruncated = callTruncated || b.callTruncated === true;
+      forkTruncated = forkTruncated || b.forkTruncated === true;
+      evalCalls += num(b.evalCalls);
+      maxEvalCalls = Math.max(maxEvalCalls, num(b.maxEvalCalls));
+      evalCallTruncated = evalCallTruncated || b.evalCallTruncated === true;
+      cycleTruncated = cycleTruncated || b.cycleTruncated === true;
+      loopTruncated = loopTruncated || b.loopTruncated === true;
+      unionTruncated = unionTruncated || b.unionTruncated === true;
+      unions = Math.max(unions, num(b.unions));
+      maxUnions = Math.max(maxUnions, num(b.maxUnions));
+      for (const x of Array.isArray(b.callReasons) ? b.callReasons : []) {
+        if (typeof x === "string") callReasons.add(x);
+      }
+      for (const x of Array.isArray(b.evalReasons) ? b.evalReasons : []) {
+        if (typeof x === "string") evalReasons.add(x);
+      }
+      depth = Math.max(depth, num(b.depth));
+      maxDepth = Math.max(maxDepth, num(b.maxDepth));
+      evalDepth = Math.max(evalDepth, num(b.evalDepth));
+      maxEvalDepth = Math.max(maxEvalDepth, num(b.maxEvalDepth));
+      for (const x of Array.isArray(b.reasons) ? b.reasons : []) {
+        if (typeof x === "string") reasons.add(x);
+      }
+    }
+  }
+  const budgetTruncated =
+    callTruncated || evalCallTruncated || forkTruncated || loopTruncated || unionTruncated;
+  const hasBudget = reports.some((r) => r.budget !== undefined);
+  return {
+    version: 1,
+    kind: "multi",
+    ok: reports.every((r) => r.ok === true),
+    summary: {
+      ...summary,
+      ...(budgetTruncated ? { budgetTruncated: true } : {}),
+      ...(degraded > 0 ? { degraded } : {}),
+    },
+    ...(budgetTruncated || hasBudget
+      ? {
+          budget: {
+            truncated: budgetTruncated,
+            callTruncated,
+            forkTruncated,
+            calls,
+            maxCalls,
+            forks,
+            maxForks,
+            evalCalls,
+            maxEvalCalls,
+            evalCallTruncated,
+            cycleTruncated,
+            loopTruncated,
+            unionTruncated,
+            unions,
+            maxUnions,
+            callReasons: [...callReasons].sort(),
+            depth,
+            maxDepth,
+            evalReasons: [...evalReasons].sort(),
+            evalDepth,
+            maxEvalDepth,
+            reasons: [...reasons].sort(),
+          },
+        }
+      : {}),
+    reports,
+  };
+}
+
+/**
+ * Attempt the lightweight cached `--json` path. Returns true when the command
+ * was handled (output + exitCode set); false when the caller must use the full
+ * CLI path.
+ */
+export function tryFastCachedCheckJson(rawArgs: readonly string[]): boolean {
+  const args = parseFastArgs(rawArgs);
+  if (!args || envBlocksFastPath()) return false;
+  const abi = fastAnalysisAbi();
+  if (abi === undefined) return false;
+
+  const targets = resolveFastTargets(args.paths);
+  if (!targets) return false;
+  const targetDirs = targets.map((t) => dirname(t));
+  const targetDirsHaveMarkers = [...new Set(targetDirs)].some(hasDirectoryToolchainMarkers);
+  if (targetDirsHaveMarkers) return false;
+
+  const projectConfigCache = new Map<string, SimpleProjectConfig | null>();
+  const projectMarkersCache = new Map<string, boolean>();
+  const locatorCache = {
+    files: new Map<string, string | undefined>(),
+    dirs: new Map<string, { path: string; mtimeMs: number; size: number } | undefined>(),
+  };
+
+  const reports: CachedCheckJson[] = [];
+  for (const filePath of targets) {
+    let source: string;
+    let sidecar: { ok: true; content: string | null } | { ok: false };
+    try {
+      source = readFileSync(filePath, "utf-8");
+    } catch {
+      return false;
+    }
+    if (sourceUnsupportedForFast(source)) return false;
+    sidecar = readSidecarFast(filePath);
+    if (!sidecar.ok) return false;
+    const startDir = dirname(filePath);
+    let config: SimpleProjectConfig | null;
+    if (projectConfigCache.has(startDir)) {
+      config = projectConfigCache.get(startDir) ?? null;
+    } else {
+      config = findSimpleProjectConfig(startDir);
+      projectConfigCache.set(startDir, config);
+    }
+    if (!config) return false;
+    let projectHasMarkers = projectMarkersCache.get(config.projectDir);
+    if (projectHasMarkers === undefined) {
+      projectHasMarkers = hasDirectoryToolchainMarkers(config.projectDir);
+      projectMarkersCache.set(config.projectDir, projectHasMarkers);
+    }
+    if (projectHasMarkers) return false;
+
+    const locatorKey = checkLocatorKey({
+      filePath,
+      source,
+      sidecarContent: sidecar.content,
+      projectDir: config.projectDir,
+      packageJsonPath: config.packageJsonPath,
+      packageJsonRaw: config.packageJsonRaw,
+      cwd: process.cwd(),
+      entryThrows: DEFAULT_ENTRY_THROWS,
+      ignoreThrows: DEFAULT_IGNORE_THROWS,
+      autoBind: DEFAULT_AUTO_BIND,
+      analysisMode: DEFAULT_ANALYSIS_MODE,
+      evalMissingSlot: DEFAULT_EVAL_MISSING_SLOT,
+      callSiteBudget: DEFAULT_CALL_SITE_BUDGET,
+      maxForks: DEFAULT_MAX_FORKS,
+      envNames: [],
+      capabilityMode: DEFAULT_CAPABILITY,
+    });
+    const locator = readUnsignedCacheEntry<unknown>(config.cacheRoot, locatorKey, abi);
+    if (!isValidCheckLocatorEntry(locator) || locator.v !== CHECK_LOCATOR_VERSION) return false;
+    if (!checkLocatorStillValid(locator, locatorCache)) return false;
+    if (!existsSync(checkCacheFilePath(config.cacheRoot, locator.key))) return false;
+    const rawCached = readUnsignedCacheEntry<unknown>(config.cacheRoot, locator.key, abi);
+    if (rawCached === undefined) return false;
+    const report = normalizeCachedCheckJson(rawCached, filePath);
+    if (report === undefined) return false;
+    reports.push(report);
+  }
+
+  if (reports.length === 1) {
+    console.log(JSON.stringify(reports[0], null, 2));
+    process.exitCode = reports[0]!.ok === true ? 0 : 1;
+    return true;
+  }
+  const envelope = serializeMultiFast(reports);
+  console.log(JSON.stringify(envelope, null, 2));
+  process.exitCode = envelope.ok === true ? 0 : 1;
+  return true;
+}

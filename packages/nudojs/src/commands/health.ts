@@ -21,7 +21,13 @@ import {
 import type { DirectiveDiag } from "@nudojs/parser";
 import { paintOne } from "../ui.ts";
 import { projectConfigShapeIssue } from "../config-shape.ts";
-import { budgetAttributionSegs, DIAG, type AbsBudgetStats } from "@nudojs/core/internal";
+import {
+  budgetAttributionSegs,
+  beginDepFingerprintEpoch,
+  DIAG,
+  endDepFingerprintEpoch,
+  type AbsBudgetStats,
+} from "@nudojs/core/internal";
 import { prepareHealthCache, storeHealthCache } from "./health-cache.ts";
 import {
   applyCapabilitiesOption,
@@ -812,8 +818,13 @@ async function runHealth(
     process.exitCode = 1;
     return;
   }
-  for (const filePath of files) {
-    reports.push(await healthFile(filePath, externalRecords));
+  beginDepFingerprintEpoch();
+  try {
+    for (const filePath of files) {
+      reports.push(await healthFile(filePath, externalRecords));
+    }
+  } finally {
+    endDepFingerprintEpoch();
   }
   // 683：--from 给了却**一条调用记录都没有** ⇒ 「无法判定漂移」，**不是**「无漂移」。
   // 旧口径把「零记录」当成「没有 --from」（records 为 undefined ⇒ 整段漂移检测

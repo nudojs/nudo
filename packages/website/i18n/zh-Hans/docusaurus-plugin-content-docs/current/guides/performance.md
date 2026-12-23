@@ -216,7 +216,9 @@ pnpm run benchmark:dx           # 3 samples per phase
 pnpm run benchmark:dx -- --quick --json
 ```
 
-它把同一个 7 模块小包生成两份（JS + `*.nudo.js` 契约与 strict TS），然后用全新 CLI 进程冷/热运行 Nudo `check --json` 与 `tsc --noEmit --incremental`，记录墙钟、子进程峰值 RSS 与诊断计数到 `benchmark/dx-compare/out/dx-compare.{json,md}`（gitignored）。这是合成、启动占比很高的夹具与可复现基线，不是通用性能或准确率结论；见 `benchmark/dx-compare/README.md`。
+它把同一个 7 模块小包生成两份（JS + `*.nudo.js` 契约与 strict TS），然后用全新 CLI 进程冷/热运行 Nudo `check --json` 与 `tsc --noEmit --incremental`，记录墙钟、子进程峰值 RSS 与诊断计数到 `benchmark/dx-compare/out/dx-compare.{json,md}`（gitignored）。用 `--modules <n>` 可生成单个更大夹具，或用 `--scales 7,100,500,2000` 写出合并的规模套件报告（`dx-compare-scales.{json,md}`），用来区分固定启动成本与每模块分析成本。这是合成生成夹具与可复现基线，不是通用性能或准确率结论；见 `benchmark/dx-compare/README.md`。
+
+在配置简单的项目上，当 `nudo check --json` 命中热缓存时，CLI 会从缓存 locator 校验记录的依赖摘要并跳过加载完整分析引擎；非简单配置、该子集之外的旗标以及依赖摘要变化的场景都会回落到完整 check 路径。locator 快路径与 check 缓存 ABI 一起版本化，且不用于签名缓存项目。
 
 ## 配置速查
 

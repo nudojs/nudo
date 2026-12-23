@@ -88,15 +88,17 @@ export type EvalRunResult = {
  */
 export type ComposedEvalModules = {
   modules: Record<string, AbsModuleExports>;
-  /** 模块图 cycle/depth/missing/missing-export（eval 权威） */
+  /** Module graph cycle/depth/missing/missing-export (eval authority) */
   issues: AbsModuleLoadIssue[];
-  /** @nudo:mock-module 应用失败（analyzer 映射 nudo:module-missing 诊断） */
+  /** @nudo:mock-module application failures (analyzer maps nudo:module-missing) */
   mockErrors: string[];
   /**
-   * 同上的**结构化**形态（name/fromPath/message/code）——inject 装配面
-   * （buildEvalInjection）消费；analyzer 面仍读 mockErrors（按 message 映射）。
+   * Same as above in structured form (name/fromPath/message/code) — consumed
+   * by injection assembly; analyzer reads mockErrors (message mapping).
    */
   mockModuleErrors: FromMockError[];
+  /** Env name list used to assemble this graph (for safe caller reuse). */
+  envNames: string[];
 };
 
 /**
@@ -145,6 +147,7 @@ export function composeEvalModules(
     issues: g.issues,
     mockErrors: mm.errors.map((e) => e.message),
     mockModuleErrors: mm.errors,
+    envNames: [...(opts.envNames ?? [])],
   };
 }
 

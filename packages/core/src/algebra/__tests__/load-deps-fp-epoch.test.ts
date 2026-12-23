@@ -83,7 +83,7 @@ describe("ABS-18 · 轮内依赖指纹 memo", () => {
     expect(two.calls.filter((p) => p === "/proj/dep.js")).toHaveLength(1);
   });
 
-  it("嵌套 begin/end 保留外层轮内 memo", () => {
+  it("嵌套 begin/end 共享当前轮内 memo，最外层 end 后清空", () => {
     const { load, calls } = makeLoader(FILES);
     beginDepFingerprintEpoch();
     loadModuleDepsFingerprint(ENTRY, load, "/proj/entry.js");
@@ -91,9 +91,13 @@ describe("ABS-18 · 轮内依赖指纹 memo", () => {
 
     beginDepFingerprintEpoch();
     loadModuleDepsFingerprint(ENTRY, load, "/proj/entry.js");
-    expect(calls.filter((p) => p === "/proj/dep.js")).toHaveLength(2);
+    // 同一无写入窗口共享外层 memo（不重复依赖 BFS）
+    expect(calls.filter((p) => p === "/proj/dep.js")).toHaveLength(1);
     endDepFingerprintEpoch();
 
+    loadModuleDepsFingerprint(ENTRY, load, "/proj/entry.js");
+    expect(calls.filter((p) => p === "/proj/dep.js")).toHaveLength(1);
+    endDepFingerprintEpoch();
     loadModuleDepsFingerprint(ENTRY, load, "/proj/entry.js");
     expect(calls.filter((p) => p === "/proj/dep.js")).toHaveLength(2);
   });

@@ -1,8 +1,7 @@
 # DX compare — Nudo `check` vs TypeScript `tsc --noEmit`
 
-A reproducible benchmark harness that runs both gates on the **same small,
-synthetic, generated package** and records wall time, peak RSS, and diagnostic
-counts.
+A reproducible benchmark harness that runs both gates on the **same synthetic,
+generated package** and records wall time, peak RSS, and diagnostic counts.
 
 ```bash
 # quick baseline (~2 s on the reference host; 1 sample per phase)
@@ -10,6 +9,9 @@ pnpm exec tsx benchmark/dx-compare/run.mts --quick --json
 
 # human summary + default 3 samples per phase
 pnpm exec tsx benchmark/dx-compare/run.mts
+
+# scale sweep: fixed startup intercept vs per-module slope
+pnpm exec tsx benchmark/dx-compare/run.mts --scales 7,100,500,2000 --quick
 
 # fast sanity check of the fixture generator, parsers, and stats helpers
 pnpm exec tsx benchmark/dx-compare/run.mts --self-check
@@ -19,6 +21,7 @@ Reports are written to `benchmark/dx-compare/out/` (create/overwrite, gitignored
 
 - `dx-compare.json` — structured baseline (also printed to stdout with `--json`)
 - `dx-compare.md` — Markdown summary table
+- `dx-compare-scales.{json,md}` — combined scale-suite report when `--scales` is used
 
 The generated fixture lives at `benchmark/dx-compare/out/corpus/` and is removed
 after the run unless `--keep` is passed.
@@ -29,6 +32,8 @@ after the run unless `--keep` is passed.
 |---|---|
 | `--quick` | 1 sample per cold/warm phase (default: 3) |
 | `--runs <n>` | Explicit samples per cold/warm phase (overrides `--quick`) |
+| `--modules <n>` | Modules per side for the fixture (default 7; `n > 7` appends generated `work_XXXX` modules with matching sidecars and TS files) |
+| `--scales <a,b,c>` | Run multiple module counts in one process and write a combined scale-suite report (default output `dx-compare-scales.{json,md}`) |
 | `--json` | Print the JSON report to stdout; JSON/Markdown files are still written |
 | `--out <path>` | Output file/stem; writes `<path>.json` + `<path>.md` (default: `benchmark/dx-compare/out/dx-compare.{json,md}`). A bare name like `--out baseline` stays in `out/`; a path with a directory or absolute path is resolved from the current directory. |
 | `--keep` | Keep `benchmark/dx-compare/out/corpus/` for inspection |
@@ -74,13 +79,19 @@ output cannot be parsed into the expected diagnostic counts.
 
 ## Fixture
 
-`generate-fixture.mts` deterministically writes 24 files (no network, no
-external dependencies):
+`generate-fixture.mts` deterministically writes 24 files for the default 7-module
+fixture (no network, no external dependencies):
 
 - `js/` — 7 ESM modules + 7 `*.nudo.js` contract sidecars + `package.json`
   (`nudo.cache: ".nudo-cache"`).
 - `ts/` — the same 7 modules as strict TypeScript + `package.json` +
   `tsconfig.json`.
+
+With `--modules <n>` (or each entry in `--scales`), the fixture grows by
+`n - 7` additional pairs of `js/src/generated/work_XXXX.js` +
+`js/src/generated/work_XXXX.nudo.js` and matching `ts/src/generated/work_XXXX.ts`
+modules. The extra modules all call into `shared.js`/`shared.ts`, so the scale
+suite keeps the dependency shape while increasing the number of files analyzed.
 
 Both sides contain exported functions, a `Counter` class (`klass()` contract in
 JS), optional parameters/fields, object-shape contracts, numeric/string
@@ -91,10 +102,12 @@ paths + contents) is recorded in every report; the same hash is verified by
 
 ## Reading the numbers honestly
 
-- **Synthetic caveat**: this is a tiny, startup-dominated fixture. It exists to
-  make the acceptance comparison reproducible (same inputs, same host, same
-  clock), not to claim general performance or accuracy. Do not extrapolate
-  these ratios to real repositories.
+- **Synthetic caveat**: the default 7-module fixture is startup-dominated. It
+  exists to make the acceptance comparison reproducible (same inputs, same
+  host, same clock), not to claim general performance or accuracy. Use the
+  scale suite (`--scales 7,100,500,2000`) to separate the fixed startup
+  intercept from the per-module slope; do not extrapolate either number to a
+  real repository.
 - Built Nudo includes process startup and, for cold runs, populating the disk
   cache; warm runs measure the cache-restored path. `--source` includes the
   `tsx` loader overhead and is for development/debugging, not the product
