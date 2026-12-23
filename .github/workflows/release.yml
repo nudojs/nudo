@@ -89,7 +89,7 @@ jobs:
       - name: Create Release Pull Request (version only)
         id: version-pr
         if: steps.csdetect.outputs.has == 'true'
-        uses: changesets/action@ae32849d5ba541f9ae29e40e22a623bc13562f51  # v2.1.2
+        uses: changesets/action@8e7ff653316c02f4d48119ea3c54515d9625d65a  # v2.2.0
         with:
           version-script: npm run ci:version
         env:
@@ -159,7 +159,7 @@ jobs:
       - name: Publish
         id: changesets
         if: steps.csdetect.outputs.has == 'false' && steps.unpublished.outputs.any == 'true'
-        uses: changesets/action@ae32849d5ba541f9ae29e40e22a623bc13562f51  # v2.1.2
+        uses: changesets/action@8e7ff653316c02f4d48119ea3c54515d9625d65a  # v2.2.0
         with:
           version-script: npm run ci:version
           publish-script: npm run ci:publish
@@ -310,7 +310,7 @@ jobs:
           steps.changesets.outputs.has-changesets == 'false' &&
           steps.changesets.outputs.published-packages != '' &&
           steps.changesets.outputs.published-packages != '[]'
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60  # v3.0.5
+        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3  # v3.1.0
         with:
           tag_name: ${{ steps.release-tag.outputs.tag }}
           name: ${{ steps.release-tag.outputs.tag }}
