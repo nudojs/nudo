@@ -5,12 +5,16 @@
  *   js/  — JavaScript sources + `*.nudo.js` contract sidecars
  *   ts/  — TypeScript sources with equivalent types
  *
- * Both sides describe the same small 7-module package: exported functions,
- * one class (`Counter` via klass()), optional parameters/fields, shape
- * contracts, numeric/string predicates, an `isOrigin` predicate helper, and
- * call sites in `index.*`.
+ * Both sides model the same dependency-package boundary: `dx-shared` is a
+ * prebuilt dependency under `node_modules/` that ships real JS plus either a
+ * `*.nudo.js` contract (Nudo side) or a `.d.ts` declaration (TS side). The
+ * application modules import that package, so tsc resolves `.d.ts` while Nudo
+ * loads the manifest-declared `exports.nudo` contract.
  *
- * Everything is local and self-contained (no network, no dependencies).
+ * Application modules also carry equivalent types: `*.nudo.js` sidecars on the
+ * JS side and inline TypeScript annotations on the TS side.
+ *
+ * Everything is local and self-contained (no network, no install step).
  * Content is fixed, so the generated fixture hash is reproducible.
  */
 import { createHash } from "node:crypto";
@@ -41,6 +45,7 @@ export type DxFixtureMeta = {
     jsSourceFiles: number;
     contractFiles: number;
     tsSourceFiles: number;
+    dependencyFiles: number;
     totalFiles: number;
   };
 };
@@ -54,6 +59,7 @@ function fixtureFiles(modulesPerSide: number): Record<string, string> {
       version: "1.0.0",
       private: true,
       type: "module",
+      dependencies: { "dx-shared": "1.0.0" },
       nudo: { cache: ".nudo-cache" },
     },
     null,
@@ -66,6 +72,7 @@ function fixtureFiles(modulesPerSide: number): Record<string, string> {
       version: "1.0.0",
       private: true,
       type: "module",
+      dependencies: { "dx-shared": "1.0.0" },
     },
     null,
     2,
@@ -88,8 +95,8 @@ function fixtureFiles(modulesPerSide: number): Record<string, string> {
     2,
   )}\n`;
 
-  // --- shared -------------------------------------------------------------
-  files["js/src/shared.js"] = `export function clampScore(value, min = 0, max = 100) {
+  // --- dependency package: prebuilt JS + .nudo.js contract vs .d.ts -------
+  const depJs = `export function clampScore(value, min = 0, max = 100) {
   if (value < min) return min;
   if (value > max) return max;
   return value;
@@ -100,7 +107,24 @@ export function isNonEmptyString(value) {
 }
 `;
 
-  files["js/src/shared.nudo.js"] = `import { fn, number, any, boolean } from "@nudojs/core";
+  files["js/node_modules/dx-shared/package.json"] = `${JSON.stringify(
+    {
+      name: "dx-shared",
+      version: "1.0.0",
+      type: "module",
+      main: "./dist/index.js",
+      exports: {
+        ".": {
+          nudo: "./dist/index.nudo.js",
+          import: "./dist/index.js",
+        },
+      },
+    },
+    null,
+    2,
+  )}\n`;
+  files["js/node_modules/dx-shared/dist/index.js"] = depJs;
+  files["js/node_modules/dx-shared/dist/index.nudo.js"] = `import { fn, number, any, boolean } from "@nudojs/core";
 
 export const clampScore = fn(
   { value: number(), min: number().optional(), max: number().optional() },
@@ -110,14 +134,51 @@ export const clampScore = fn(
 export const isNonEmptyString = fn({ value: any() }, boolean());
 `;
 
-  files["ts/src/shared.ts"] = `export function clampScore(value: number, min = 0, max = 100): number {
-  if (value < min) return min;
-  if (value > max) return max;
-  return value;
-}
+  files["ts/node_modules/dx-shared/package.json"] = `${JSON.stringify(
+    {
+      name: "dx-shared",
+      version: "1.0.0",
+      type: "module",
+      main: "./dist/index.js",
+      types: "./dist/index.d.ts",
+      exports: {
+        ".": {
+          types: "./dist/index.d.ts",
+          import: "./dist/index.js",
+        },
+      },
+    },
+    null,
+    2,
+  )}\n`;
+  files["ts/node_modules/dx-shared/dist/index.js"] = depJs;
+  files["ts/node_modules/dx-shared/dist/index.d.ts"] = `export declare function clampScore(
+  value: number,
+  min?: number,
+  max?: number,
+): number;
+export declare function isNonEmptyString(value: unknown): value is string;
+`;
 
-export function isNonEmptyString(value: unknown): value is string {
-  return typeof value === "string" && value.length > 0;
+  // --- app module consuming the dependency --------------------------------
+  files["js/src/common.js"] = `import { clampScore } from "dx-shared";
+
+export function describeScore(value) {
+  const score = clampScore(value, 0, 100);
+  return \`score=\${score}\`;
+}
+`;
+
+  files["js/src/common.nudo.js"] = `import { fn, number, string } from "@nudojs/core";
+
+export const describeScore = fn({ value: number() }, string());
+`;
+
+  files["ts/src/common.ts"] = `import { clampScore } from "dx-shared";
+
+export function describeScore(value: number): string {
+  const score = clampScore(value, 0, 100);
+  return \`score=\${score}\`;
 }
 `;
 
@@ -309,7 +370,7 @@ export function applyDiscount(subtotal: number, discount?: Discount): number {
 `;
 
   // --- text + cross-module call ------------------------------------------
-  files["js/src/text.js"] = `import { isNonEmptyString } from "./shared.js";
+  files["js/src/text.js"] = `import { isNonEmptyString } from "dx-shared";
 
 export function slugify(input, separator = "-") {
   const trimmed = input.trim().toLowerCase();
@@ -327,7 +388,7 @@ export function slugify(input, separator = "-") {
 export const slugify = fn({ input: string(), separator: string().optional() }, string());
 `;
 
-  files["ts/src/text.ts"] = `import { isNonEmptyString } from "./shared.js";
+  files["ts/src/text.ts"] = `import { isNonEmptyString } from "dx-shared";
 
 export function slugify(input: string, separator = "-"): string {
   const trimmed = input.trim().toLowerCase();
@@ -341,7 +402,7 @@ export function slugify(input: string, separator = "-"): string {
 `;
 
   // --- entry + call sites -------------------------------------------------
-  files["js/src/index.js"] = `import { clampScore } from "./shared.js";
+  files["js/src/index.js"] = `import { clampScore } from "dx-shared";
 import { distance } from "./shapes.js";
 import { Counter } from "./models.js";
 import { totalValue } from "./inventory.js";
@@ -374,7 +435,7 @@ export const summarizeOrder = fn(
 export const demoFlow = fn({}, number());
 `;
 
-  files["ts/src/index.ts"] = `import { clampScore } from "./shared.js";
+  files["ts/src/index.ts"] = `import { clampScore } from "dx-shared";
 import { distance } from "./shapes.js";
 import { Counter } from "./models.js";
 import { totalValue, type Item } from "./inventory.js";
@@ -399,7 +460,7 @@ export function demoFlow(): number {
   for (let i = DX_FIXTURE_MODULES; i < modulesPerSide; i += 1) {
     const id = String(i).padStart(4, "0");
     const name = `work_${id}`;
-    files[`js/src/generated/${name}.js`] = `import { clampScore } from "../shared.js";
+    files[`js/src/generated/${name}.js`] = `import { clampScore } from "dx-shared";
 
 export function ${name}(value) {
   return clampScore(value + ${i}, 0, 1000000);
@@ -409,7 +470,7 @@ export function ${name}(value) {
 
 export const ${name} = fn({ value: number() }, number());
 `;
-    files[`ts/src/generated/${name}.ts`] = `import { clampScore } from "../shared.js";
+    files[`ts/src/generated/${name}.ts`] = `import { clampScore } from "dx-shared";
 
 export function ${name}(value: number): number {
   return clampScore(value + ${i}, 0, 1000000);
@@ -449,8 +510,13 @@ export function generateDxFixture(
   const jsSourceFiles = names.filter(
     (rel) => rel.startsWith("js/src/") && rel.endsWith(".js") && !rel.endsWith(".nudo.js"),
   ).length;
-  const contractFiles = names.filter((rel) => rel.endsWith(".nudo.js")).length;
+  const contractFiles = names.filter(
+    (rel) => rel.startsWith("js/src/") && rel.endsWith(".nudo.js"),
+  ).length;
   const tsSourceFiles = names.filter((rel) => rel.startsWith("ts/src/") && rel.endsWith(".ts")).length;
+  const dependencyFiles = names.filter(
+    (rel) => rel.startsWith("js/node_modules/") || rel.startsWith("ts/node_modules/"),
+  ).length;
 
   return {
     root: resolvedRoot,
@@ -463,6 +529,7 @@ export function generateDxFixture(
       jsSourceFiles,
       contractFiles,
       tsSourceFiles,
+      dependencyFiles,
       totalFiles: names.length,
     },
   };

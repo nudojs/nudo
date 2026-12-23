@@ -627,6 +627,10 @@ export function loadModuleDepsFingerprint(
     loadModule as unknown as {
       packageContract?: {
         fingerprintForSpec?: (spec: string, fromFile: string) => string | undefined;
+        contentsForSpec?: (
+          spec: string,
+          fromFile: string,
+        ) => Array<{ path: string; content: string }> | undefined;
       };
     }
   ).packageContract;
@@ -781,6 +785,43 @@ export function loadModuleDepsFingerprint(
     // 候选读失败不升级成 readError（依赖源码已在手，读不出的候选不可能是它，
     // 分析面也不看它）。
     const real = src === undefined ? path : resolveSidecarBase(path, src, probe);
+    if (src === undefined) {
+      // Manifest-declared package contracts are the authority for bare imports;
+      // record their actual files (manifest + contract closure) as dependency
+      // content so cache keys/epoch memos stay valid and no bare miss disables
+      // disk caching for every consumer file.
+      let pkgFiles: Array<{ path: string; content: string }> | undefined;
+      if (
+        pkgContractResolver?.contentsForSpec &&
+        !cur.spec.startsWith(".") &&
+        !cur.spec.startsWith("/") &&
+        !cur.spec.startsWith("node:")
+      ) {
+        try {
+          pkgFiles = pkgContractResolver.contentsForSpec(cur.spec, cur.from);
+        } catch {
+          pkgFiles = undefined;
+        }
+      }
+      if (pkgFiles !== undefined && pkgFiles.length > 0) {
+        for (const file of pkgFiles) {
+          if (n >= MAX_LOAD_DEP_NODES) {
+            truncated = true;
+            break;
+          }
+          const pkgPath = stablePathKey(file.path);
+          if (seen.has(pkgPath)) continue;
+          seen.add(pkgPath);
+          n++;
+          const stable = stableContent(file.content);
+          parts.push(`${pkgPath}=${hashSource(stable)}`);
+          paths.push(pkgPath);
+          contents.push({ path: pkgPath, content: stable });
+        }
+        if (n >= MAX_LOAD_DEP_NODES) truncated = true;
+        continue;
+      }
+    }
     const stableSrc = src === undefined
       ? undefined
       : (depAttempt.stable ?? stableContent(src));

@@ -11,7 +11,10 @@
  * - only simple projects (`package.json#nudo` = `{ cache: string | true }`,
  *   no env/analysis/check/contract sdk/toolchain config, no sign, no relevant env);
  * - only plain `.js`/`.mjs`/`.cjs` targets with no `@nudo:` directives and
- *   static relative `from` specifiers (no bare package imports, no require/dynamic import);
+ *   static `from`/side-effect imports (no require/dynamic import). Bare package
+ *   imports are accepted only for a root manifest-declared `.nudo.js` /
+ *   `.nudo.mjs` contract whose manifest and contract paths are both recorded by
+ *   the locator (and therefore hash-validated before the cached report is used);
  * - a locator entry is accepted only when every recorded dependency content
  *   hash and directory fingerprint still matches, and the referenced cache
  *   entry has the current analysis ABI.
@@ -35,6 +38,7 @@ import {
   fastAnalysisAbi,
   isValidCheckLocatorEntry,
   readUnsignedCacheEntry,
+  type CheckLocatorEntry,
 } from "./check-cache-locator.ts";
 
 const DEFAULT_ENTRY_THROWS = "error";
@@ -286,26 +290,124 @@ const SPEC_REGEXES = [
   /\brequire(?:\.resolve)?\s*\(\s*["']([^"']+)["']\s*\)/g,
 ];
 
-function sourceUnsupportedForFast(source: string): boolean {
-  if (source.includes("@nudo:")) return true;
+function bareSpecsForFast(source: string): string[] | null {
+  if (source.includes("@nudo:")) return null;
   // Comments could hide a bare/dynamic import from the simple token checks
   // below; fall back to the full dependency scanner whenever present.
-  if (source.includes("//") || source.includes("/*")) return true;
-  // Only static relative/node: ESM imports are covered by the locator's full
-  // dependency closure; anything dynamic or bare could depend on package
-  // contract / enrichment state that the locator does not encapsulate.
-  if (/\brequire(?:\.resolve)?\s*\(/.test(source) || /\bimport\s*\(/.test(source)) return true;
+  if (source.includes("//") || source.includes("/*")) return null;
+  if (/\brequire(?:\.resolve)?\s*\(/.test(source) || /\bimport\s*\(/.test(source)) return null;
+  const bare = new Set<string>();
   for (const re of SPEC_REGEXES) {
     let m: RegExpExecArray | null;
     re.lastIndex = 0;
     while ((m = re.exec(source))) {
       const spec = m[1] ?? "";
-      if (!spec.startsWith(".") && !spec.startsWith("/") && !spec.startsWith("node:")) {
-        return true;
+      if (spec.startsWith(".") || spec.startsWith("/") || spec.startsWith("node:")) continue;
+      bare.add(spec);
+    }
+  }
+  return [...bare];
+}
+
+function barePackageName(spec: string): string | null {
+  if (!spec || spec.startsWith(".") || spec.startsWith("/") || spec.startsWith("node:")) return null;
+  if (spec.startsWith("@")) {
+    const parts = spec.split("/");
+    if (parts.length < 2 || !parts[0] || !parts[1]) return null;
+    return `${parts[0]}/${parts[1]}`;
+  }
+  const slash = spec.indexOf("/");
+  const name = slash >= 0 ? spec.slice(0, slash) : spec;
+  return name.length > 0 ? name : null;
+}
+
+function resolveContractTarget(pkgDir: string, rel: unknown): string | null {
+  if (typeof rel !== "string" || rel.length === 0) return null;
+  const root = resolve(pkgDir).replace(/\\/g, "/");
+  const target = resolve(pkgDir, rel);
+  const normalized = target.replace(/\\/g, "/");
+  if (!normalized.startsWith(`${root}/`)) return null;
+  const lower = normalized.toLowerCase();
+  if (!lower.endsWith(".nudo.js") && !lower.endsWith(".nudo.mjs")) return null;
+  return target;
+}
+
+function manifestContract(manifestPath: string): { manifestPath: string; contractPath: string } | null {
+  let parsed: unknown;
+  try {
+    const raw = readFileSync(manifestPath, "utf-8");
+    parsed = JSON.parse(raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw);
+  } catch {
+    return null;
+  }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+  const pkg = parsed as Record<string, unknown>;
+  const pkgDir = dirname(manifestPath);
+  const nudo = pkg.nudo;
+  if (nudo !== null && typeof nudo === "object" && !Array.isArray(nudo)) {
+    const contracts = (nudo as Record<string, unknown>).contracts;
+    if (contracts !== null && typeof contracts === "object" && !Array.isArray(contracts)) {
+      const root = (contracts as Record<string, unknown>)["."];
+      if (root !== undefined) {
+        const contractPath = resolveContractTarget(pkgDir, root);
+        return contractPath ? { manifestPath, contractPath } : null;
       }
     }
   }
-  return false;
+  const exportsValue = pkg.exports;
+  if (exportsValue !== null && typeof exportsValue === "object" && !Array.isArray(exportsValue)) {
+    const exportsObj = exportsValue as Record<string, unknown>;
+    const root = Object.prototype.hasOwnProperty.call(exportsObj, ".")
+      ? exportsObj["."]
+      : exportsObj;
+    if (root !== null && typeof root === "object" && !Array.isArray(root)) {
+      const nudoCondition = (root as Record<string, unknown>).nudo;
+      if (typeof nudoCondition === "string") {
+        const contractPath = resolveContractTarget(pkgDir, nudoCondition);
+        return contractPath ? { manifestPath, contractPath } : null;
+      }
+    }
+  }
+  return null;
+}
+
+function findDependencyManifest(startDir: string, pkgName: string): string | null {
+  let dir = resolve(startDir);
+  const root = resolve("/");
+  for (;;) {
+    const candidate = resolve(dir, "node_modules", pkgName, "package.json");
+    if (existsSync(candidate)) return candidate;
+    const parent = dirname(dir);
+    if (parent === dir || dir === root) break;
+    dir = parent;
+  }
+  return null;
+}
+
+function sameNormalizedPath(a: string, b: string): boolean {
+  return resolve(a).replace(/\\/g, "/") === resolve(b).replace(/\\/g, "/");
+}
+
+function fastLocatorCoversBareSpec(
+  locator: CheckLocatorEntry,
+  startDir: string,
+  spec: string,
+  cache: Map<string, { manifestPath: string; contractPath: string } | null>,
+): boolean {
+  const pkgName = barePackageName(spec);
+  // Fast path only covers root package imports; subpaths fall back to the full engine.
+  if (!pkgName || spec !== pkgName) return false;
+  const key = `${startDir}\0${spec}`;
+  let resolved = cache.get(key);
+  if (resolved === undefined) {
+    const manifestPath = findDependencyManifest(startDir, pkgName);
+    resolved = manifestPath ? manifestContract(manifestPath) : null;
+    cache.set(key, resolved);
+  }
+  if (!resolved) return false;
+  const hasManifest = locator.deps.some((d) => sameNormalizedPath(d.path, resolved.manifestPath));
+  if (!hasManifest) return false;
+  return locator.deps.some((d) => sameNormalizedPath(d.path, resolved.contractPath));
 }
 
 type CachedCheckJson = {
@@ -472,6 +574,10 @@ export function tryFastCachedCheckJson(rawArgs: readonly string[]): boolean {
     files: new Map<string, string | undefined>(),
     dirs: new Map<string, { path: string; mtimeMs: number; size: number } | undefined>(),
   };
+  const dependencyResolutionCache = new Map<
+    string,
+    { manifestPath: string; contractPath: string } | null
+  >();
 
   const reports: CachedCheckJson[] = [];
   for (const filePath of targets) {
@@ -482,7 +588,8 @@ export function tryFastCachedCheckJson(rawArgs: readonly string[]): boolean {
     } catch {
       return false;
     }
-    if (sourceUnsupportedForFast(source)) return false;
+    const bareSpecs = bareSpecsForFast(source);
+    if (bareSpecs === null) return false;
     sidecar = readSidecarFast(filePath);
     if (!sidecar.ok) return false;
     const startDir = dirname(filePath);
@@ -522,6 +629,11 @@ export function tryFastCachedCheckJson(rawArgs: readonly string[]): boolean {
     const locator = readUnsignedCacheEntry<unknown>(config.cacheRoot, locatorKey, abi);
     if (!isValidCheckLocatorEntry(locator) || locator.v !== CHECK_LOCATOR_VERSION) return false;
     if (!checkLocatorStillValid(locator, locatorCache)) return false;
+    for (const spec of bareSpecs) {
+      if (!fastLocatorCoversBareSpec(locator, startDir, spec, dependencyResolutionCache)) {
+        return false;
+      }
+    }
     if (!existsSync(checkCacheFilePath(config.cacheRoot, locator.key))) return false;
     const rawCached = readUnsignedCacheEntry<unknown>(config.cacheRoot, locator.key, abi);
     if (rawCached === undefined) return false;

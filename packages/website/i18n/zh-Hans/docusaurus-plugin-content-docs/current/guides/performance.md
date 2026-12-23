@@ -216,9 +216,9 @@ pnpm run benchmark:dx           # 3 samples per phase
 pnpm run benchmark:dx -- --quick --json
 ```
 
-它把同一个 7 模块小包生成两份（JS + `*.nudo.js` 契约与 strict TS），然后用全新 CLI 进程冷/热运行 Nudo `check --json` 与 `tsc --noEmit --incremental`，记录墙钟、子进程峰值 RSS 与诊断计数到 `benchmark/dx-compare/out/dx-compare.{json,md}`（gitignored）。用 `--modules <n>` 可生成单个更大夹具，或用 `--scales 7,100,500,2000` 写出合并的规模套件报告（`dx-compare-scales.{json,md}`），用来区分固定启动成本与每模块分析成本。这是合成生成夹具与可复现基线，不是通用性能或准确率结论；见 `benchmark/dx-compare/README.md`。
+它把同一个 7 模块应用生成两份，并各自带一个预构建的 `node_modules/dx-shared` 依赖：Nudo 侧提供 `dist/index.js` 与 manifest 声明的 `.nudo.js` 契约（`exports.nudo`），TypeScript 侧提供同一份 JS 与 `.d.ts`，由 `tsc` 解析 `types`/`exports.types`。应用模块一侧是 JS + `*.nudo.js` 契约，另一侧是 strict TS。然后用全新 CLI 进程冷/热运行 Nudo `check --json` 与 `tsc --noEmit --incremental`，记录墙钟、子进程峰值 RSS 与诊断计数到 `benchmark/dx-compare/out/dx-compare.{json,md}`（gitignored）。用 `--modules <n>` 可生成单个更大夹具，或用 `--scales 7,100,500,2000` 写出合并的规模套件报告（`dx-compare-scales.{json,md}`），用来区分固定启动成本与每模块分析成本。这是合成生成夹具与可复现基线，不是通用性能或准确率结论；见 `benchmark/dx-compare/README.md`。
 
-在配置简单的项目上，当 `nudo check --json` 命中热缓存时，CLI 会从缓存 locator 校验记录的依赖摘要并跳过加载完整分析引擎；非简单配置、该子集之外的旗标以及依赖摘要变化的场景都会回落到完整 check 路径。locator 快路径与 check 缓存 ABI 一起版本化，且不用于签名缓存项目。
+在配置简单的项目上，当 `nudo check --json` 命中热缓存时，CLI 会从 `cache locator` 校验记录的依赖摘要并跳过加载完整分析引擎；当根 `manifest` 声明的 `.nudo.js` / `.nudo.mjs` 包契约的 `manifest` 与 `contract` 文件都记录在 `locator` 中时也支持该快路径。非简单配置、该子集之外的旗标、子路径导入以及依赖摘要变化的场景都会回落到完整 `check` 路径。依赖指纹会为未受信任的包契约消费方包含包契约文件（受信任执行模式仍走 fail-closed 的无缓存路径），因此未受信任的包契约项目也能复用 `disk cache`。`locator` 快路径与 `check` 缓存 `ABI` 一起版本化，且不用于签名缓存项目。
 
 ## 配置速查
 

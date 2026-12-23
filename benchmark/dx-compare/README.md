@@ -1,7 +1,8 @@
 # DX compare — Nudo `check` vs TypeScript `tsc --noEmit`
 
 A reproducible benchmark harness that runs both gates on the **same synthetic,
-generated package** and records wall time, peak RSS, and diagnostic counts.
+generated application + prebuilt dependency package** and records wall time,
+peak RSS, and diagnostic counts.
 
 ```bash
 # quick baseline (~2 s on the reference host; 1 sample per phase)
@@ -79,35 +80,53 @@ output cannot be parsed into the expected diagnostic counts.
 
 ## Fixture
 
-`generate-fixture.mts` deterministically writes 24 files for the default 7-module
-fixture (no network, no external dependencies):
+`generate-fixture.mts` deterministically writes 30 files for the default fixture
+(no network, no install step):
 
-- `js/` — 7 ESM modules + 7 `*.nudo.js` contract sidecars + `package.json`
-  (`nudo.cache: ".nudo-cache"`).
-- `ts/` — the same 7 modules as strict TypeScript + `package.json` +
-  `tsconfig.json`.
+- `js/node_modules/dx-shared/` — prebuilt dependency package with real
+  `dist/index.js` plus `dist/index.nudo.js`; `package.json` declares
+  `exports["."].nudo` (and the matching `import` condition).
+- `ts/node_modules/dx-shared/` — the same `dist/index.js` plus
+  `dist/index.d.ts`; `package.json` declares `types` and `exports["."].types`
+  (and `import`).
+- `js/` — 7 ESM application modules + 7 `*.nudo.js` app contract sidecars +
+  `package.json` (`dependencies.dx-shared`, `nudo.cache = ".nudo-cache"`).
+- `ts/` — the same 7 application modules as strict TypeScript (`src/common.ts`,
+  `src/index.ts`, …) + `package.json` + `tsconfig.json` (`strict`, `noEmit`,
+  `skipLibCheck: true`; declaration files are still resolved and app callsites
+  are still typechecked).
 
-With `--modules <n>` (or each entry in `--scales`), the fixture grows by
+The application modules import `dx-shared` by package name: `tsc` resolves the
+dependency's `.d.ts`, while Nudo resolves the manifest-declared
+`exports.nudo` contract. Both gates fail on the same wrong-type call, which is
+the sanity check that neither side silently ignores its dependency declaration.
+Cold/warm cleanup removes only the application's `.nudo-cache` or
+`.tsbuildinfo`; the installed dependency package is never rebuilt or deleted.
+
+With `--modules <n>` (or each entry in `--scales`), the application grows by
 `n - 7` additional pairs of `js/src/generated/work_XXXX.js` +
-`js/src/generated/work_XXXX.nudo.js` and matching `ts/src/generated/work_XXXX.ts`
-modules. The extra modules all call into `shared.js`/`shared.ts`, so the scale
-suite keeps the dependency shape while increasing the number of files analyzed.
+`js/src/generated/work_XXXX.nudo.js` and matching
+`ts/src/generated/work_XXXX.ts` modules. The extra modules call `clampScore`
+from `dx-shared`, so the scale suite keeps the dependency boundary while
+increasing the number of application modules analyzed.
 
 Both sides contain exported functions, a `Counter` class (`klass()` contract in
 JS), optional parameters/fields, object-shape contracts, numeric/string
 predicates, an `isOrigin` predicate helper, arrays of shapes, and call sites in
-`index.*` composing all modules. The fixture hash (`sha256` over sorted file
-paths + contents) is recorded in every report; the same hash is verified by
-`--self-check` and remains stable across runs.
+`index.*` composing all modules and the dependency. The fixture hash (`sha256`
+over sorted file paths + contents) is recorded in every report; the same hash
+is verified by `--self-check` and remains stable across runs.
 
 ## Reading the numbers honestly
 
-- **Synthetic caveat**: the default 7-module fixture is startup-dominated. It
-  exists to make the acceptance comparison reproducible (same inputs, same
-  host, same clock), not to claim general performance or accuracy. Use the
-  scale suite (`--scales 7,100,500,2000`) to separate the fixed startup
-  intercept from the per-module slope; do not extrapolate either number to a
-  real repository.
+- **Synthetic caveat**: the default 7-module application fixture is
+  startup-dominated. It exists to make the acceptance comparison reproducible
+  (same inputs, same host, same clock), not to claim general performance or
+  accuracy. Use the scale suite (`--scales 7,100,500,2000`) to separate the
+  fixed startup intercept from the per-module slope; do not extrapolate either
+  number to a real repository. Both sides use one small prebuilt dependency
+  package (`dx-shared`); this measures consumer resolution of `.d.ts` versus
+  `.nudo.js`, not installation, publication, or large dependency graphs.
 - Built Nudo includes process startup and, for cold runs, populating the disk
   cache; warm runs measure the cache-restored path. `--source` includes the
   `tsx` loader overhead and is for development/debugging, not the product

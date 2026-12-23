@@ -602,6 +602,7 @@ function buildReport(args: {
         jsSource: fixture.counts.jsSourceFiles,
         contracts: fixture.counts.contractFiles,
         tsSource: fixture.counts.tsSourceFiles,
+        dependencyFiles: fixture.counts.dependencyFiles,
         total: fixture.counts.totalFiles,
       },
     },
@@ -683,7 +684,7 @@ function renderMarkdown(report: DxReport): string {
 > Synthetic generated fixture: this is a reproducible baseline harness, **not** a general performance claim.
 
 - Host: Node ${report.host.node}, ${report.host.platform}/${report.host.arch}, ${report.host.cpus} CPUs, ${report.host.totalMemMiB} MiB RAM
-- Fixture: \`${report.fixture.path}\` (${fixtureState}); ${report.fixture.modulesPerSide} modules per side; ${report.fixture.files.jsSource} JS + ${report.fixture.files.contracts} contract sidecars + ${report.fixture.files.tsSource} TS source files (${report.fixture.files.total} files total); hash \`${report.fixture.hash}\`
+- Fixture: \`${report.fixture.path}\` (${fixtureState}); ${report.fixture.modulesPerSide} app modules per side; ${report.fixture.files.jsSource} JS + ${report.fixture.files.contracts} app contract sidecars + ${report.fixture.files.tsSource} TS source files + ${report.fixture.files.dependencyFiles} dependency files (JS implementation + \`.nudo.js\` contract or \`.d.ts\` per side; ${report.fixture.files.total} files total); hash \`${report.fixture.hash}\`
 - Sampling: ${plural(report.runs, "sample")} per phase${report.quick ? " (`--quick`)" : ""}
 - Nudo: ${n.entry.mode} entry \`${n.entry.path}\`; check cache \`.nudo-cache\` holds ${n.cache.entries} entries (${formatBytes(n.cache.bytes)}) after the warm phase
 - TypeScript: workspace \`${t.binary}\` v${t.version}; incremental build info \`${t.incremental.tsBuildInfo}\` (${formatBytes(t.incremental.bytes)})
@@ -716,15 +717,19 @@ Ratios are Nudo / tsc; below 1.00× means Nudo is lower on that dimension.
 
 ## Fixture shape
 
-Both \`js/\` and \`ts/\` describe the same ${report.fixture.modulesPerSide}-module package:
+Both \`js/\` and \`ts/\` describe the same ${report.fixture.modulesPerSide}-module application plus a prebuilt dependency package:
 
-- \`shared\` — \`clampScore(value, min = 0, max = 100)\`, \`isNonEmptyString(value)\`
+- \`node_modules/dx-shared\` — dependency package with the same \`dist/index.js\` implementation on both sides:
+  - Nudo side: manifest \`exports["."].nudo = "./dist/index.nudo.js"\` contract.
+  - TypeScript side: manifest \`types = "./dist/index.d.ts"\` declaration resolved by \`tsc\` (\`skipLibCheck: true\` skips declaration internals only; callsites are still typechecked).
+- \`common\` — app module calling the dependency (\`clampScore\`), checked through the dependency contract/declaration.
 - \`shapes\` — \`Point\` / \`Label\` shapes (optional \`weight\`), \`distance\`, \`isOrigin\` predicate, \`formatLabel\`
 - \`models\` — \`Counter\` class (klass contract in JS), optional constructor/step params
 - \`inventory\` — array-of-shape contracts, \`totalValue\`, \`findSku\` returning nullable shape
 - \`pricing\` — optional discount shape with bounded percent predicate
-- \`text\` — string function with optional separator and cross-module call
-- \`index\` — call sites composing all modules
+- \`text\` — string function with optional separator and cross-module call to \`dx-shared\`
+- \`index\` — call sites composing all modules and the dependency
+- Generated \`work_XXXX\` modules (when \`--modules > 7\`) also call \`clampScore\` from \`dx-shared\`.
 
 ## Reading the numbers
 
@@ -860,7 +865,11 @@ function selfCheck(): void {
         `fixture generator is not deterministic (${a.hash} vs ${b.hash})`,
       );
     }
-    if (a.counts.modulesPerSide !== 7 || a.counts.contractFiles !== 7) {
+    if (
+      a.counts.modulesPerSide !== 7 ||
+      a.counts.contractFiles !== 7 ||
+      a.counts.dependencyFiles !== 6
+    ) {
       throw new Error(`unexpected fixture counts: ${JSON.stringify(a.counts)}`);
     }
     const scaledA = generateDxFixture(join(root, "scaled-a"), { modulesPerSide: 12 });
@@ -868,7 +877,11 @@ function selfCheck(): void {
     if (scaledA.hash !== scaledB.hash || scaledA.files.length !== scaledB.files.length) {
       throw new Error("scaled fixture generator is not deterministic");
     }
-    if (scaledA.counts.modulesPerSide !== 12 || scaledA.counts.contractFiles !== 12) {
+    if (
+      scaledA.counts.modulesPerSide !== 12 ||
+      scaledA.counts.contractFiles !== 12 ||
+      scaledA.counts.dependencyFiles !== 6
+    ) {
       throw new Error(`unexpected scaled fixture counts: ${JSON.stringify(scaledA.counts)}`);
     }
 
@@ -979,8 +992,9 @@ ${rows}
 ## Reading the numbers
 
 - Cold = fresh process with cache/build info removed; warm = fresh process with cache/build info retained.
+- Both sides import a prebuilt dependency package (\`dx-shared\`) that ships JS plus a \`.nudo.js\` contract (Nudo) or \`.d.ts\` declaration (TypeScript); only app cache/build info is cleared between cold samples.
 - Wall time includes process startup. Compare the slope between scales (per-module cost) against the small-scale intercept (fixed startup cost).
-- **Synthetic caveat**: generated modules are simple relative-import modules; use this to track startup vs per-file scaling, not as a real-repository claim.
+- **Synthetic caveat**: generated modules are simple source modules importing one prebuilt dependency (\`dx-shared\`); use this to track startup vs per-file scaling, not as a real-repository claim or large dependency-graph claim.
 `;
 }
 

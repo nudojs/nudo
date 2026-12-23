@@ -3011,12 +3011,56 @@ function packageContractFingerprintForSpec(
   return undefined;
 }
 
+/**
+ * Package-contract files (manifest + loaded contract closure) for a bare
+ * dependency specifier. Used by dependency fingerprinting so disk caches can
+ * treat a manifest contract as a resolved dependency instead of a bare miss.
+ * Returns `undefined` on any unresolved/unreadable/failed contract so callers
+ * stay fail-closed (bare miss disables caching).
+ */
+function packageContractContentsForSpec(
+  spec: string,
+  fromFile: string,
+): Array<{ path: string; content: string }> | undefined {
+  if (!spec || spec.startsWith(".") || spec.startsWith("/") || spec.startsWith("node:")) {
+    return undefined;
+  }
+  const fromDir = fromFile ? dirname(resolve(fromFile)) : process.cwd();
+  const detailed = resolveNpmNudoDetailed(spec, fromDir);
+  if (detailed.error || !detailed.pkgDir || !detailed.path) return undefined;
+  const scan = scanPackageRoot(detailed.pkgDir);
+  if (scan.errors.length > 0) return undefined;
+  const trust = fromFile
+    ? evaluateTrust(packageNameFromSpec(spec), fromFile, false)
+    : evaluateTrust(packageNameFromSpec(spec), process.cwd(), true);
+  // A trusted execution mode / pinned-key policy changes the contract runtime
+  // result beyond the package files; keep those consumers on the fail-closed
+  // bare-miss path (no disk cache) unless the cache key also carries the trust
+  // policy. Restricted, untrusted consumers depend only on the package files.
+  if (trust.trusted || trust.keySet !== undefined) return undefined;
+  const runtimeCache = packageContractRuntimeCacheFor(fromDir);
+  const loaded = loadContractRuntime(detailed.path, detailed.pkgDir, trust.trusted, runtimeCache);
+  if (!loaded.ok) return undefined;
+  const paths = new Set<string>([resolve(scan.manifestPath)]);
+  for (const file of loaded.files) paths.add(resolve(file.path));
+  const contents: Array<{ path: string; content: string }> = [];
+  for (const path of [...paths].sort()) {
+    try {
+      contents.push({ path, content: readFileSync(path, "utf-8") });
+    } catch {
+      return undefined;
+    }
+  }
+  return contents.length > 0 ? contents : undefined;
+}
+
 export const packageContractResolver = Object.assign(
   (fromFile: string, fnName: string): PackageContractFileLookup =>
     resolvePackageContractForFile(fromFile, fnName),
   {
     fingerprint: packageContractFingerprintForFile,
     fingerprintForSpec: packageContractFingerprintForSpec,
+    contentsForSpec: packageContractContentsForSpec,
   },
 );
 

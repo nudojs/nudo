@@ -132,6 +132,57 @@ describe("check warm-cache --json fast path", () => {
     expect(c2.stderr).toContain("blocked full check command");
   });
 
+  it("supports manifest-declared package contracts and invalidates on contract edit", () => {
+    const dir = tmpProject("nudo-fast-dep-", {
+      "package.json": JSON.stringify({
+        name: "fast-dep-fixture",
+        version: "1.0.0",
+        private: true,
+        type: "module",
+        dependencies: { "dx-shared": "1.0.0" },
+        nudo: { cache: ".nudo-cache" },
+      }),
+      "node_modules/dx-shared/package.json": JSON.stringify({
+        name: "dx-shared",
+        version: "1.0.0",
+        type: "module",
+        main: "./dist/index.js",
+        exports: {
+          ".": {
+            nudo: "./dist/index.nudo.js",
+            import: "./dist/index.js",
+          },
+        },
+      }),
+      "node_modules/dx-shared/dist/index.js":
+        "export function clampScore(value, min = 0, max = 100) {\n  if (value < min) return min;\n  if (value > max) return max;\n  return value;\n}\n",
+      "node_modules/dx-shared/dist/index.nudo.js":
+        'import { fn, number } from "@nudojs/core";\n\nexport const clampScore = fn({ value: number(), min: number().optional(), max: number().optional() }, number());\n',
+      "src/main.js":
+        'import { clampScore } from "dx-shared";\n\nexport function score(value) {\n  return clampScore(value, 0, 100);\n}\n',
+      "src/main.nudo.js":
+        'import { fn, number } from "@nudojs/core";\n\nexport const score = fn({ value: number() }, number());\n',
+    });
+    const cold = runCli(["check", "src", "--json"], { cwd: dir });
+    expect(cold.status, cold.stderr).toBe(0);
+
+    const warm = runCliBlockingCheckCommand(dir, ["check", "src", "--json"]);
+    expect(warm.status, warm.stderr).toBe(0);
+    expect(warm.stderr).not.toContain("blocked full check command");
+    expect(warm.stdout).toBe(cold.stdout);
+
+    // Contract content is part of the locator dependency set: editing it must
+    // reject the fast path and fall back to the full engine.
+    writeFileSync(
+      join(dir, "node_modules/dx-shared/dist/index.nudo.js"),
+      'import { fn, number, string } from "@nudojs/core";\n\nexport const clampScore = fn({ value: number() }, string());\n',
+      "utf-8",
+    );
+    const changed = runCliBlockingCheckCommand(dir, ["check", "src", "--json"]);
+    expect(changed.status).not.toBe(0);
+    expect(changed.stderr).toContain("blocked full check command");
+  });
+
   it("falls back for TS targets while keeping warm cached output identical", () => {
     const dir = tmpProject("nudo-fast-ts-", {
       "package.json": JSON.stringify({

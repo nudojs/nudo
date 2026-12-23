@@ -215,6 +215,11 @@ export type PackageContractLookup =
 export type PackageContractResolver = {
   (fromFile: string, fnName: string): PackageContractLookup;
   fingerprint?(fromFile: string): string | undefined;
+  fingerprintForSpec?(spec: string, fromFile: string): string | undefined;
+  contentsForSpec?(
+    spec: string,
+    fromFile: string,
+  ): Array<{ path: string; content: string }> | undefined;
 };
 
 type LoaderWithPackageContract = {
