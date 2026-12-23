@@ -12,7 +12,7 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import type { CallerMetadata, PartialConfig } from "@babel/core";
 import { isNodeModulesPath } from "@nudojs/core";
-import { BoundedLruMap } from "@nudojs/core/internal";
+import { BoundedLruMap, memoizeDepFingerprintEpoch } from "@nudojs/core/internal";
 import { babelNodeRequire, getBabelCore } from "./core.ts";
 
 const BABEL_CONFIG_FILENAMES = [
@@ -291,7 +291,10 @@ export function getBabelConfigState(filename: string | undefined): BabelConfigSt
   const hit = configCache.get(key);
   if (hit !== undefined) {
     if (hit.kind === "none") return null;
-    const currentFiles = statFilesFingerprint(hit.trackedFiles);
+    const currentFiles = memoizeDepFingerprintEpoch(
+      `babel:validate:${hit.filesFingerprint}:${hit.trackedFiles.join("\u0000")}`,
+      () => statFilesFingerprint(hit.trackedFiles),
+    );
     if (currentFiles === hit.filesFingerprint) {
       return { partial: hit.partial, fingerprint: hit.fingerprint };
     }

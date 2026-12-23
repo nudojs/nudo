@@ -44,7 +44,7 @@ import {
   type AbsModuleExports,
   type NudoConstraint,
 } from "@nudojs/core";
-import { DIAG } from "@nudojs/core/internal";
+import { DIAG, memoizeDepFingerprintEpoch } from "@nudojs/core/internal";
 import {
   resolveNpmNudoDetailed,
   resolveNpmJsEntryDetailed,
@@ -2254,6 +2254,20 @@ function loadContractRuntime(
   trusted = false,
   cache?: PackageContractRuntimeCache,
 ): LoadedContract {
+  const resolvedPkgRoot = resolve(pkgRoot);
+  const resolvedContractPath = resolve(contractPath);
+  const memoKey = `${resolvedPkgRoot}\u0000${resolvedContractPath}\u0000${trusted ? "trusted" : "restricted"}\u0000${cache?.projectDir ?? "-"}`;
+  return memoizeDepFingerprintEpoch(`pkg-contract-runtime:${memoKey}`, () =>
+    loadContractRuntimeUncached(contractPath, pkgRoot, trusted, cache),
+  );
+}
+
+function loadContractRuntimeUncached(
+  contractPath: string,
+  pkgRoot: string,
+  trusted = false,
+  cache?: PackageContractRuntimeCache,
+): LoadedContract {
   const key = `${resolve(pkgRoot)}\0${resolve(contractPath)}\0${trusted ? "trusted" : "restricted"}`;
   const hit = contractCache.get(key);
   if (hit && filesUnchanged(hit.files)) {
@@ -2382,7 +2396,14 @@ function parseConsumerTrustPolicy(raw: unknown): ConsumerTrustPolicy {
 }
 
 function consumerTrustPolicy(fromPath: string, isDir: boolean): ConsumerTrustPolicy {
-  let dir = outsideNodeModulesDir(isDir ? resolve(fromPath) : dirname(resolve(fromPath)));
+  const start = outsideNodeModulesDir(isDir ? resolve(fromPath) : dirname(resolve(fromPath)));
+  return memoizeDepFingerprintEpoch(`trustpolicy:${start}`, () =>
+    consumerTrustPolicyUncached(start),
+  );
+}
+
+function consumerTrustPolicyUncached(start: string): ConsumerTrustPolicy {
+  let dir = start;
   const root = resolve("/");
   for (;;) {
     const pkgPath = join(dir, "package.json");
@@ -2469,7 +2490,14 @@ function evaluateTrust(
 // ---------------------------------------------------------------------------
 
 function findNearestPackageRoot(fromFile: string): string | undefined {
-  let dir = dirname(resolve(fromFile));
+  const startDir = dirname(resolve(fromFile));
+  return memoizeDepFingerprintEpoch(`nearest-pkg:${startDir}`, () =>
+    findNearestPackageRootUncached(startDir),
+  );
+}
+
+function findNearestPackageRootUncached(startDir: string): string | undefined {
+  let dir = startDir;
   const root = resolve("/");
   for (;;) {
     if (existsSync(join(dir, "package.json"))) return dir;
@@ -2525,6 +2553,15 @@ function scanPackageEntryStats(
 
 /** 从包根+manifest 找一个子路径的契约候选（成功扫描按 manifest/入口 stat 缓存）。 */
 function scanPackageRoot(
+  pkgRoot: string,
+): ReturnType<typeof scanPackageContractManifest> {
+  const absRoot = resolve(pkgRoot);
+  return memoizeDepFingerprintEpoch(`pkg-scan:${absRoot}`, () =>
+    scanPackageRootUncached(absRoot),
+  );
+}
+
+function scanPackageRootUncached(
   pkgRoot: string,
 ): ReturnType<typeof scanPackageContractManifest> {
   const absRoot = resolve(pkgRoot);
@@ -2808,6 +2845,17 @@ export function resolvePackageContractForFile(
   fnName: string,
 ): PackageContractFileLookup {
   if (!isNodeModulesPath(fromFile)) return { kind: "none" };
+  const key = `${resolve(fromFile)}\u0000${fnName}`;
+  return memoizeDepFingerprintEpoch(`pkg-contract-file:${key}`, () =>
+    resolvePackageContractForFileUncached(fromFile, fnName),
+  );
+}
+
+function resolvePackageContractForFileUncached(
+  fromFile: string,
+  fnName: string,
+): PackageContractFileLookup {
+  if (!isNodeModulesPath(fromFile)) return { kind: "none" };
   const pkgRoot = findNearestPackageRoot(fromFile);
   if (!pkgRoot) return { kind: "none" };
   const runtimeCache = packageContractRuntimeCacheFor(dirname(resolve(fromFile)));
@@ -3010,6 +3058,14 @@ export function resolvePackageContractForFile(
 
 function packageContractFingerprintForFile(fromFile: string): string | undefined {
   if (!isNodeModulesPath(fromFile)) return undefined;
+  const abs = resolve(fromFile);
+  return memoizeDepFingerprintEpoch(`pkg-fp-file:${abs}`, () =>
+    packageContractFingerprintForFileUncached(fromFile),
+  );
+}
+
+function packageContractFingerprintForFileUncached(fromFile: string): string | undefined {
+  if (!isNodeModulesPath(fromFile)) return undefined;
   const pkgRoot = findNearestPackageRoot(fromFile);
   if (!pkgRoot) return undefined;
   const runtimeCache = packageContractRuntimeCacheFor(dirname(resolve(fromFile)));
@@ -3026,6 +3082,19 @@ function packageContractFingerprintForFile(fromFile: string): string | undefined
 }
 
 function packageContractFingerprintForSpec(
+  spec: string,
+  fromFile: string,
+): string | undefined {
+  if (!spec || spec.startsWith(".") || spec.startsWith("/") || spec.startsWith("node:")) {
+    return undefined;
+  }
+  const fromDir = fromFile ? dirname(resolve(fromFile)) : process.cwd();
+  return memoizeDepFingerprintEpoch(`pkg-fp-spec:${fromDir}\u0000${spec}`, () =>
+    packageContractFingerprintForSpecUncached(spec, fromFile),
+  );
+}
+
+function packageContractFingerprintForSpecUncached(
   spec: string,
   fromFile: string,
 ): string | undefined {
@@ -3119,6 +3188,20 @@ function packageContractContentsForSpec(
     return undefined;
   }
   const fromDir = fromFile ? dirname(resolve(fromFile)) : process.cwd();
+  return memoizeDepFingerprintEpoch(
+    `pkg-contents-spec:${fromDir}\u0000${spec}`,
+    () => packageContractContentsForSpecUncached(spec, fromFile),
+  );
+}
+
+function packageContractContentsForSpecUncached(
+  spec: string,
+  fromFile: string,
+): Array<{ path: string; content: string }> | undefined {
+  if (!spec || spec.startsWith(".") || spec.startsWith("/") || spec.startsWith("node:")) {
+    return undefined;
+  }
+  const fromDir = fromFile ? dirname(resolve(fromFile)) : process.cwd();
   const detailed = resolveNpmNudoDetailed(spec, fromDir);
   if (detailed.error || !detailed.pkgDir || !detailed.path) return undefined;
   const trust = fromFile
@@ -3187,6 +3270,17 @@ export type PackageContractSpecResult =
 
 /** 按裸说明符解析依赖包契约（供模块图优先使用契约而非 JS/.d.ts）。 */
 export function resolvePackageContractForSpec(
+  spec: string,
+  fromDir: string,
+  mode?: NpmLoadMode,
+): PackageContractSpecResult {
+  return memoizeDepFingerprintEpoch(
+    `pkg-contract-spec:${spec}\u0000${fromDir}\u0000${mode ?? ""}`,
+    () => resolvePackageContractForSpecUncached(spec, fromDir, mode),
+  );
+}
+
+function resolvePackageContractForSpecUncached(
   spec: string,
   fromDir: string,
   mode?: NpmLoadMode,

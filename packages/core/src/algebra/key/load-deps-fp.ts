@@ -70,7 +70,9 @@ export type LoadDepsFingerprint = {
  * - 返回对象按**只读**使用（`contents` / `paths` 数组不得原地修改）。
  */
 let depFpEpoch: Map<string, LoadDepsFingerprint> | null = null;
+let depFpEpochMemo: Map<string, unknown> | null = null;
 const depFpEpochStack: Array<Map<string, LoadDepsFingerprint> | null> = [];
+const depFpEpochMemoStack: Array<Map<string, unknown> | null> = [];
 const depFpLoaderIds = new WeakMap<object, number>();
 let depFpLoaderSeq = 0;
 
@@ -86,12 +88,33 @@ function depFpLoaderId(fn: (spec: string, fromFile: string) => string | undefine
 /** 开启轮内依赖指纹 memo；嵌套调用复用当前 epoch（同一无写入窗口共享结果）。 */
 export function beginDepFingerprintEpoch(): void {
   depFpEpochStack.push(depFpEpoch);
-  if (depFpEpoch === null) depFpEpoch = new Map();
+  depFpEpochMemoStack.push(depFpEpochMemo);
+  if (depFpEpoch === null) {
+    depFpEpoch = new Map();
+    depFpEpochMemo = new Map();
+  }
 }
 
 /** 关闭当前 epoch 并恢复外层（最外层 end 丢弃 memo）。 */
 export function endDepFingerprintEpoch(): void {
   depFpEpoch = depFpEpochStack.length > 0 ? depFpEpochStack.pop() ?? null : null;
+  depFpEpochMemo =
+    depFpEpochMemoStack.length > 0 ? depFpEpochMemoStack.pop() ?? null : null;
+}
+
+/**
+ * Read-only memo for path/stat/config/package-resolution facts validated inside
+ * the current dependency-fingerprint epoch. Without an active epoch the compute
+ * runs every time (correctness for mutable test/LSP/watch callers). Callers must
+ * only cache facts derived from sources that are not written during the epoch.
+ */
+export function memoizeDepFingerprintEpoch<T>(key: string, compute: () => T): T {
+  const memo = depFpEpochMemo;
+  if (memo === null) return compute();
+  if (memo.has(key)) return memo.get(key) as T;
+  const value = compute();
+  memo.set(key, value);
+  return value;
 }
 
 /** 防病态图；seen 已防环，此上限只限制遍历量 */
@@ -263,6 +286,43 @@ function mayHaveModuleSpec(source: string): boolean {
 }
 
 /**
+ * Cheap gate before the AST fallback: only sources containing spec forms the
+ * three regexes cannot cover need a Babel parse (template literals, side-effect
+ * imports, require.resolve, non-literal require/import, or a `from` token not
+ * directly followed by a string literal). Standard `from "x"` / `require("x")`
+ * / `import("x")` source is fully covered by the regex union above.
+ */
+function astSpecsNeeded(source: string): boolean {
+  if (!mayHaveModuleSpec(source)) return false;
+  if (source.includes("`")) return true;
+  if (/\brequire\s*\.\s*resolve\b/.test(source)) return true;
+  for (const m of source.matchAll(/\bimport\b/g)) {
+    const rest = source.slice(m.index + 6);
+    if (/^\s*\(/.test(rest)) {
+      if (!/^\s*\(\s*["']/.test(rest)) return true;
+      continue;
+    }
+    if (/^\s*["']/.test(rest)) return true;
+    // Static import/export-from forms must carry a directly quoted `from`
+    // specifier; anything else (comments, malformed tokens, import.meta) is
+    // handled conservatively by the AST fallback.
+    if (/^\s*\./.test(rest)) continue;
+    const stmtEnd = rest.search(/[;\n]/);
+    const head = stmtEnd >= 0 ? rest.slice(0, stmtEnd) : rest;
+    if (!/\bfrom\s*["']/.test(head)) return true;
+  }
+  for (const m of source.matchAll(/\brequire\b/g)) {
+    const rest = source.slice(m.index + 7);
+    if (!/^\s*\(\s*["']/.test(rest)) return true;
+  }
+  for (const m of source.matchAll(/\bfrom\b/g)) {
+    const rest = source.slice(m.index + 4);
+    if (!/^\s*["']/.test(rest)) return true;
+  }
+  return false;
+}
+
+/**
  * All string module specs that analysis may resolve through loadModule.
  *
  * 正则**过近似**（可能命中注释里的假 import）**且**在两类形态上**欠近似**
@@ -297,7 +357,7 @@ export function extractAllLoadSpecs(source: string, filename?: string): string[]
     while ((m = re.exec(source))) specs.add(m[1]!);
   }
   // Bug 452：AST 侧补齐正则漏掉的形态（仅副作用 import / 模板字符串 require）
-  if (mayHaveModuleSpec(source)) {
+  if (astSpecsNeeded(source)) {
     for (const spec of astLoadSpecs(source, filename)) specs.add(spec);
   }
   return [...specs];

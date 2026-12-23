@@ -189,8 +189,13 @@ export function diskCacheSignConfigError(files: readonly string[]): string | nul
   // disk cache layers; the signing key is not required when no cache is used.
   if (process.env.NUDO_ISOLATED_CHILD === "1") return null;
   const seen = new Set<string>();
+  const seenDirs = new Set<string>();
   for (const f of files) {
-    const proj = findProjectConfig(dirname(f));
+    const dir = dirname(f);
+    const dirKey = resolve(dir);
+    if (seenDirs.has(dirKey)) continue;
+    seenDirs.add(dirKey);
+    const proj = findProjectConfig(dir);
     if (!proj?.projectDir) continue;
     if (seen.has(proj.projectDir)) continue;
     seen.add(proj.projectDir);

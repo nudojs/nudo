@@ -16,7 +16,6 @@ import {
   listFnDirectiveScopes,
   pTrue,
   parseSource,
-  resetGeneralizeMemo,
   setEvalFallbackCollector,
   sidecarPathOf,
   type CheckAction,
@@ -66,6 +65,8 @@ import {
   DIAG,
   defaultExportLocalName,
   getCapabilityMode,
+  memoizeDepFingerprintEpoch,
+  resetGeneralizeMemoForTarget,
 } from "@nudojs/core/internal";
 import {
   checkLocatorKey,
@@ -720,10 +721,13 @@ async function loadCheckCache(
     // nudo.cache 对象形态的 typo（未知键 / sign·dir 形状，B3 信任面）同理：
     // dir 非法被宽松归一到默认根、sign 非法由 diskCacheSignState 拒绝运行
     // ——报告面仍要点名 typo 本身。
-    configShape:
-      projectConfigShapeIssue(dirname(filePath)) ??
-      projectEnvShapeIssue(proj?.projectDir) ??
-      projectCacheShapeIssue(proj?.projectDir),
+    configShape: memoizeDepFingerprintEpoch(
+      `check-config-shape:${dirname(filePath)}\u0000${proj?.projectDir ?? ""}`,
+      () =>
+        projectConfigShapeIssue(dirname(filePath)) ??
+        projectEnvShapeIssue(proj?.projectDir) ??
+        projectCacheShapeIssue(proj?.projectDir),
+    ),
   };
 }
 
@@ -1487,7 +1491,7 @@ export async function runCheckFix(opts: {
     // 实例 / 依赖函数泛化结果，预算观测与单独跑不同。
     if (targetIndex > 0) {
       clearAbsModuleCache();
-      resetGeneralizeMemo();
+      resetGeneralizeMemoForTarget();
     }
     let source: string;
     try {

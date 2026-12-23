@@ -13,7 +13,7 @@
 
 import { statSync, readFileSync, existsSync } from "node:fs";
 import { dirname, resolve, join, extname } from "node:path";
-import { BoundedLruMap, nodeNextSpecRewrites, registerDiskLoadModule } from "@nudojs/core/internal";
+import { BoundedLruMap, nodeNextSpecRewrites, registerDiskLoadModule, memoizeDepFingerprintEpoch } from "@nudojs/core/internal";
 import { getProjectToolchainState } from "./toolchain/config.ts";
 import { resolveNpmJsEntryDetailed } from "./evaluator/resolve-npm.ts";
 import { packageContractResolver } from "./package-contract.ts";
@@ -172,6 +172,17 @@ export function resolveModuleFileWithStat(
   fromFile: string,
   mode?: ModuleLoadMode,
 ): { path: string; mtimeMs: number; size: number } | undefined {
+  return memoizeDepFingerprintEpoch(
+    `module-file-stat:${spec}\u0000${fromFile}\u0000${mode ?? ""}`,
+    () => resolveModuleFileWithStatUncached(spec, fromFile, mode),
+  );
+}
+
+function resolveModuleFileWithStatUncached(
+  spec: string,
+  fromFile: string,
+  mode?: ModuleLoadMode,
+): { path: string; mtimeMs: number; size: number } | undefined {
   for (const cand of moduleResolveCandidates(spec, fromFile, mode)) {
     let st: ReturnType<typeof statSync> | undefined;
     try {
@@ -243,6 +254,18 @@ export function defaultLoadModule(
   mode?: ModuleLoadMode,
 ): string | undefined {
   if (!spec.startsWith(".") && !spec.startsWith("/")) return undefined;
+  return memoizeDepFingerprintEpoch(
+    `module-content:${spec}\u0000${fromFile}\u0000${mode ?? ""}`,
+    () => defaultLoadModuleUncached(spec, fromFile, mode),
+  );
+}
+
+function defaultLoadModuleUncached(
+  spec: string,
+  fromFile: string,
+  mode?: ModuleLoadMode,
+): string | undefined {
+  if (!spec.startsWith(".") && !spec.startsWith("/")) return undefined;
   // stat 级真实 fs 故障以 ModuleReadError 上抛（不得折叠成「无此文件」）
   const cand = resolveDefaultLoadModulePath(spec, fromFile, mode);
   if (!cand) return undefined;
@@ -305,12 +328,15 @@ function loadExternalModuleWithMode(
   }
   const cand = resolveBareModulePath(spec, fromFile, mode);
   if (!cand) return undefined;
-  try {
-    return readFileSync(cand, "utf-8");
-  } catch (e) {
-    if ((e as { code?: string } | undefined)?.code === "ENOENT") return undefined;
-    throw new ModuleReadError(cand, e);
-  }
+  const resolvedCand = resolve(cand);
+  return memoizeDepFingerprintEpoch(`module-external:${resolvedCand}`, () => {
+    try {
+      return readFileSync(cand, "utf-8");
+    } catch (e) {
+      if ((e as { code?: string } | undefined)?.code === "ENOENT") return undefined;
+      throw new ModuleReadError(cand, e);
+    }
+  });
 }
 
 type DefaultLoadModuleCapabilities = typeof defaultLoadModule & {

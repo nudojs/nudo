@@ -15,7 +15,7 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { isNodeModulesPath } from "@nudojs/core";
-import { BoundedLruMap } from "@nudojs/core/internal";
+import { BoundedLruMap, memoizeDepFingerprintEpoch } from "@nudojs/core/internal";
 import {
   clearBabelConfigCache,
   getBabelConfigState,
@@ -368,16 +368,22 @@ export function getNonBabelToolchainState(
   const resolved = resolve(filename);
   const dir = dirname(resolved);
   const key = configCacheKey(dir);
-  const hit = configCache.get(key);
-  if (hit !== undefined) {
-    if (statFilesFingerprint(hit.trackedFiles) === hit.filesFingerprint) {
-      return hit.state;
+  return memoizeDepFingerprintEpoch(`toolchain:nonbabel:${key}`, () => {
+    const hit = configCache.get(key);
+    if (hit !== undefined) {
+      const current = memoizeDepFingerprintEpoch(
+        `toolchain:nonbabel-fp:${key}:${hit.filesFingerprint}:${hit.trackedFiles.join("\u0000")}`,
+        () => statFilesFingerprint(hit.trackedFiles),
+      );
+      if (current === hit.filesFingerprint) {
+        return hit.state;
+      }
+      configCache.delete(key);
     }
-    configCache.delete(key);
-  }
-  const detected = detectForDir(dir);
-  configCache.set(key, detected);
-  return detected.state;
+    const detected = detectForDir(dir);
+    configCache.set(key, detected);
+    return detected.state;
+  });
 }
 
 /**
@@ -388,11 +394,18 @@ export function getProjectToolchainState(
   filename: string | undefined,
 ): ProjectToolchainState | null {
   if (!filename) return null;
-  const babel = getBabelConfigState(filename);
-  if (babel !== null) {
-    return { kind: "babel", fingerprint: babel.fingerprint, babel };
-  }
-  return getNonBabelToolchainState(filename);
+  const resolved = resolve(filename);
+  const envKey = `${process.env.BABEL_ENV ?? ""}\u0000${process.env.NODE_ENV ?? ""}\u0000${process.env.SWC_ENV ?? ""}`;
+  return memoizeDepFingerprintEpoch(
+    `toolchain:project:${resolved}\u0000${envKey}`,
+    () => {
+      const babel = getBabelConfigState(resolved);
+      if (babel !== null) {
+        return { kind: "babel", fingerprint: babel.fingerprint, babel };
+      }
+      return getNonBabelToolchainState(resolved);
+    },
+  );
 }
 
 /**

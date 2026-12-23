@@ -9,7 +9,6 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import type { Command } from "commander";
 import {
-  resetGeneralizeMemo,
   serializeCheckJsonMulti,
   type CheckJson,
   type GitlabCodeQualityIssue,
@@ -43,6 +42,7 @@ import {
   beginDepFingerprintEpoch,
   endCheckFaceEpoch,
   endDepFingerprintEpoch,
+  resetGeneralizeMemoForTarget,
 } from "@nudojs/core/internal";
 import { shouldEmitGha } from "../check-ci-flags.ts";
 import {
@@ -555,7 +555,17 @@ export function registerCheckCommand(program: Command): void {
         // （它是**精确入口**，不是副本）；全集仍是 `allPathErrors`
         // （= 闸门错误 + `--from` 错误，顺序不变 ⇒ `pathErrors[]` 逐字不变）。
         // Bug 79：跨位置参数收敛在 collectTargets 内完成（同一模块只分析一遍）。
-        const { targets, errors: targetErrors } = collectTargets(paths);
+        // Target discovery calls findProjectConfig/shouldAnalyzeFile per file; run
+        // it in a read-only epoch so repeated package.json stat validation is
+        // shared instead of statting the config chain 2000 times.
+        beginDepFingerprintEpoch();
+        let collectedTargets: ReturnType<typeof collectTargets>;
+        try {
+          collectedTargets = collectTargets(paths);
+        } finally {
+          endDepFingerprintEpoch();
+        }
+        const { targets, errors: targetErrors } = collectedTargets;
         if (opts.json && opts.abs) {
           usageErrorExit(opts.json, "error: --json cannot be combined with --abs");
           return;
@@ -754,7 +764,7 @@ export function registerCheckCommand(program: Command): void {
             for (let i = 0; i < targets.length; i++) {
               if (i > 0) {
                 clearAbsModuleCache();
-                resetGeneralizeMemo();
+                resetGeneralizeMemoForTarget();
               }
               await runCheck(targets[i]!, {
                 ...shared,
@@ -841,7 +851,7 @@ export function registerCheckCommand(program: Command): void {
               // 目标不得复用上一个目标装载的模块会话 / generalize 结果。
               if (i > 0) {
                 clearAbsModuleCache();
-                resetGeneralizeMemo();
+                resetGeneralizeMemoForTarget();
               }
               await runCheck(targets[i]!, { ...shared, gitlabRowsCollect: rowsCollect });
             }
@@ -854,7 +864,7 @@ export function registerCheckCommand(program: Command): void {
             // 预算遥测确定性：与 --json 多目标同口径（见上方注释）
             if (i > 0) {
               clearAbsModuleCache();
-              resetGeneralizeMemo();
+              resetGeneralizeMemoForTarget();
             }
             await runOne(targets[i]!);
           }

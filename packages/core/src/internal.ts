@@ -123,7 +123,7 @@ export {
 } from "./algebra/state/capabilities.ts";
 export {
   type LoadDepsFingerprint, extractAllLoadSpecs, loadModuleDepsFingerprint,
-  beginDepFingerprintEpoch, endDepFingerprintEpoch,
+  beginDepFingerprintEpoch, endDepFingerprintEpoch, memoizeDepFingerprintEpoch,
   registerDiskLoadModule, registerDiskLoadModuleAlias,
   clearDepGraphCache, evictDepGraphFiles, getDepGraphStats,
   normPath, resolveDepPath, sidecarSpecsOf, stablePathKey, stablePathKeyGraph
@@ -386,6 +386,7 @@ export {
   buildEntryDomain,
   entryIsolationOf,
   entryThisReceiverOf,
+  resetGeneralizeMemoForTarget,
   type EntryDomain,
   type EntryParamDomain,
   type EvalRunIsolation,

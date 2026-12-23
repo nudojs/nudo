@@ -1,7 +1,12 @@
 import { readFileSync, statSync } from "node:fs";
 import { resolve, dirname, relative, sep } from "node:path";
 import { setSessionCacheFromProject } from "../session-cache-limits.ts";
-import { setEvalForkBudgetLimit, getEvalForkBudgetLimit, MAX_EVAL_TOTAL_FORKS } from "@nudojs/core/internal";
+import {
+  setEvalForkBudgetLimit,
+  getEvalForkBudgetLimit,
+  MAX_EVAL_TOTAL_FORKS,
+  memoizeDepFingerprintEpoch,
+} from "@nudojs/core/internal";
 
 /**
  * `nudo.cache` 的对象形态（CI 级信任面）：
@@ -709,7 +714,15 @@ export function findProjectConfig(
   };
 
   const hit = projectConfigMemo.get(memoKey);
-  if (hit && projectConfigMemoHit(hit)) {
+  if (
+    hit &&
+    memoizeDepFingerprintEpoch(
+      `project-config:valid:${memoKey}:${hit.chain
+        .map((c) => `${c.pkgPath}\u0000${c.fp ?? ""}`)
+        .join("\u001e")}`,
+      () => projectConfigMemoHit(hit),
+    )
+  ) {
     // memo 命中**也必须**重写进程级单槽（fork 预算 / 会话 LRU 上限）：
     // 这两个是按项目目录解析的配置，却写进进程级单例；只在 miss 路径写
     // ⇒ 「哪个项目最后被首次查找」决定全局值 ⇒ 同一项目同一配置在不同

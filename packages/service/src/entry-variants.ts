@@ -21,7 +21,7 @@
 
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { DIAG } from "@nudojs/core/internal";
+import { DIAG, memoizeDepFingerprintEpoch } from "@nudojs/core/internal";
 
 export type EntryVariantInfo = {
   pkgPath: string;
@@ -210,7 +210,16 @@ function normalizeTarget(t: string): string {
 export function findOwningPackage(
   fromFile: string,
 ): { path: string; dir: string; pkg: Record<string, unknown> } | null {
-  let dir = dirname(resolve(fromFile));
+  const startDir = dirname(resolve(fromFile));
+  return memoizeDepFingerprintEpoch(`entry-variant-owning:${startDir}`, () =>
+    findOwningPackageUncached(startDir),
+  );
+}
+
+function findOwningPackageUncached(
+  startDir: string,
+): { path: string; dir: string; pkg: Record<string, unknown> } | null {
+  let dir = startDir;
   const root = resolve("/");
   for (;;) {
     const pkgPath = join(dir, "package.json");

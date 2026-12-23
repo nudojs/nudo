@@ -287,7 +287,6 @@ export class DiskCache {
     if (!this.enabled || !this.root) return undefined;
     try {
       const p = this.pathFor(this.storageKey(key));
-      if (!existsSync(p)) return undefined;
       const raw = readFileSync(p, "utf8");
       const parsed = JSON.parse(raw) as { abi?: string; value?: T; sig?: unknown };
       if (parsed?.abi !== ANALYSIS_ABI) return undefined;

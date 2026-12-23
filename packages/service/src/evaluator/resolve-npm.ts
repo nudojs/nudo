@@ -4,6 +4,7 @@ import {
   parsePackageContractSignature,
   type PackageContractSignature,
 } from "../package-contract-api.ts";
+import { memoizeDepFingerprintEpoch } from "@nudojs/core/internal";
 
 /** target 必须落在 dir 内（禁止 `..` 逃逸出包目录）。 */
 function isInsideDir(dir: string, target: string): boolean {
@@ -509,10 +510,21 @@ export function resolveNpmJsEntryDetailed(
   fromDir: string,
   mode?: NpmLoadMode,
 ): ResolveNpmJsEntryResult {
-  const none: ResolveNpmJsEntryResult = { path: null, exportsUnresolved: false };
   if (!source || source.startsWith(".") || source.startsWith("/") || source.startsWith("node:")) {
-    return none;
+    return { path: null, exportsUnresolved: false };
   }
+  return memoizeDepFingerprintEpoch(
+    `npm-js-entry:${source}\u0000${fromDir}\u0000${mode ?? ""}`,
+    () => resolveNpmJsEntryDetailedUncached(source, fromDir, mode),
+  );
+}
+
+function resolveNpmJsEntryDetailedUncached(
+  source: string,
+  fromDir: string,
+  mode?: NpmLoadMode,
+): ResolveNpmJsEntryResult {
+  const none: ResolveNpmJsEntryResult = { path: null, exportsUnresolved: false };
   // Node 的 #imports（包内子路径映射）——不是包名，走导入方的 imports 字段
   if (source.startsWith("#")) {
     return resolveHashImport(source, fromDir, mode);
@@ -987,6 +999,17 @@ export type NpmNudoResolution = {
 };
 
 export function resolveNpmNudoDetailed(
+  source: string,
+  fromDir: string,
+  mode?: NpmLoadMode,
+): NpmNudoResolution {
+  return memoizeDepFingerprintEpoch(
+    `npm-nudo-entry:${source}\u0000${fromDir}\u0000${mode ?? ""}`,
+    () => resolveNpmNudoDetailedUncached(source, fromDir, mode),
+  );
+}
+
+function resolveNpmNudoDetailedUncached(
   source: string,
   fromDir: string,
   mode?: NpmLoadMode,
