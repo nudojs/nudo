@@ -95,15 +95,28 @@ async function registerAllCommands(program: Command): Promise<void> {
 export async function runCli(): Promise<void> {
   const argv = normalizedArgv();
   const firstArg = argv[2];
+  if (
+    firstArg === "check" &&
+    argv.slice(3).some((token) => token === "--help" || token === "-h")
+  ) {
+    const program = createProgram();
+    const { registerCheckCommandSpec } = await import("./commands/check-command-spec.ts");
+    const { applyCheckHelpGroups } = await import("./check-help-groups.ts");
+    registerCheckCommandSpec(program);
+    applyCheckHelpGroups(program);
+    await program.parseAsync(argv);
+    return;
+  }
   if (firstArg === "check") {
     const rest = argv.slice(3);
     const couldFast =
       rest.length > 0 &&
-      rest.includes("--json") &&
-      rest.every((t) => t === "--json" || (t.length > 0 && !t.startsWith("-")));
+      rest.every(
+        (t) => t === "--json" || t === "--quiet" || (t.length > 0 && !t.startsWith("-")),
+      );
     if (couldFast) {
-      const { tryFastCachedCheckJson } = await import("./commands/check-fast.ts");
-      if (tryFastCachedCheckJson(argv.slice(2))) return;
+      const { tryFastCachedCheck } = await import("./commands/check-fast.ts");
+      if (tryFastCachedCheck(argv.slice(2))) return;
     }
   }
   const knownCommand =

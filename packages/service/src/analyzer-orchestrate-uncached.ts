@@ -13,7 +13,9 @@ import { resolve, dirname } from "node:path";
 import type { Node } from "@babel/types";
 import {
   createEnvironment,
+  setEvalAssignCollector,
   type Environment,
+  type EvalAbsAssignRecord,
   formatAbs,
   bindingsOf,
   type Abs,
@@ -76,6 +78,7 @@ import type {
   Diagnostic,
   DirectiveCaseMode,
   FunctionAnalysis,
+  PreparedCheckAnalysis,
   SourceLocation,
 } from "./analyzer-types.ts";
 import {
@@ -205,6 +208,7 @@ export function analyzeFileUncached(
   alsoSynthesizeCases?: AlsoSynthesizeCases,
   precomposed?: ComposedEvalModules,
   diagnosticsOnly = false,
+  prepared?: PreparedCheckAnalysis,
 ): AnalysisResult {
   // 共享写边界（推荐 3）：上一轮把缓存 env 的身份 brand 就地写了 ⇒ 先丢弃会话缓存，
   // 再读（模块图 / eval / harvest 都会命中它们）。代数没变 ⇒ 零成本。
@@ -232,6 +236,7 @@ export function analyzeFileUncached(
             alsoSynthesizeCases,
             precomposed,
             diagnosticsOnly,
+            prepared,
           ),
         ),
       ),
@@ -249,19 +254,21 @@ export function analyzeFileUncachedInner(
   alsoSynthesizeCases?: AlsoSynthesizeCases,
   precomposed?: ComposedEvalModules,
   diagnosticsOnly = false,
+  prepared?: PreparedCheckAnalysis,
 ): AnalysisResult {
   // 有 Babel 配置才 parse raw keepTs AST（登记给外部源编译器）；下一次 parse
   // 命中同源 raw 缓存并 clone+stripTypes 派生分析 AST（单次 parse）。无 Babel
   // 配置：返回 undefined，零额外 parse/clone。
   prepareSharedSourceAst(source, filePath);
-  const ast = parse(source, { filename: filePath });
+  const ast = prepared?.parsedFile ?? parse(source, { filename: filePath });
   // F-3 / D1: 指令文法诊断（nudo:directive-syntax）不再静默——并入 analysis diagnostics。
   // 显式通道：诊断直接落局部数组，不碰模块级 buffer（无 seq 锚 / 在途窃取窗口）
   const dirDiags: DirectiveDiag[] = [];
-  const functions = extractDirectives(ast, { diags: dirDiags });
+  const functions = prepared?.functions ?? extractDirectives(ast, { diags: dirDiags });
   // JSDoc 块内错位的文件级指令族标签（@nudo:env / @nudo:mock-module）同通道
   // 告警：块注释形态被抽取器忽略（只认行注释），不再静默（复用 nudo:directive-syntax）
-  const fileDirectives = extractFileDirectives(ast, { diags: dirDiags });
+  const fileDirectives =
+    prepared?.fileDirectives ?? extractFileDirectives(ast, { diags: dirDiags });
   const diagnostics: Diagnostic[] = [];
   // ★ 族 28 接线：指令诊断**增量**转成 analysis diagnostics。
   // 为什么要增量：mock 载荷的解析（`mockDirectivesToAbsSeeds`）在**后面**才跑，
@@ -335,7 +342,10 @@ export function analyzeFileUncachedInner(
     projectEnvBaseDir,
   );
   // 顺序：项目级先、文件级后（文件级相对名仍按**文件目录**解析）。
-  const envNames = [...new Set([...projectEnvSpec, ...fileEnvNames])];
+  const envNames =
+    prepared?.envNames !== undefined
+      ? [...prepared.envNames]
+      : [...new Set([...projectEnvSpec, ...fileEnvNames])];
   const analysisCfg = analysisConfig(projectConfig?.config);
   const callSiteBudget = analysisCfg.callSiteBudget;
 
@@ -443,12 +453,14 @@ export function analyzeFileUncachedInner(
   // ★ 族 28 接线：mock 载荷的解析挂**指令诊断 sink**
   // ⇒ parser 侧的点名诊断（如「Unrecognized property in object literal: ok」）
   // 在 `nudo test` 面也上屏（此前只有 `nudo check` 的 D1 段挂了 sink）。
-  const seeds = runWithDirectiveDiags(dirDiags, () =>
-    mockDirectivesToAbsSeeds(functions, {
-      fromFile: filePath || undefined,
-      ...(loadModule ? { loadModule } : {}),
-    }),
-  );
+  const seeds =
+    prepared?.seeds ??
+    runWithDirectiveDiags(dirDiags, () =>
+      mockDirectivesToAbsSeeds(functions, {
+        fromFile: filePath || undefined,
+        ...(loadModule ? { loadModule } : {}),
+      }),
+    );
   flushDirDiags();
   // @nudo:mock name from "path" 解析失败 → 明确诊断（缺文件/缺绑定/求值失败），不静默丢弃
   // 内联表达式解析失败 → nudo:mock-invalid
@@ -485,19 +497,32 @@ export function analyzeFileUncachedInner(
 
   // B 模块图：cycle/depth/missing + 顶层 memberDiags（注入 @nudo:mock；
   // composeEvalModules 单一入口 + tryRunEval 复用）→ modules 文件
-  const { evalHosted, evalTopCallRecords, evalRun } = assembleModuleGraph({
-    source,
-    filePath,
-    envNames,
-    seeds,
-    ...(loadModule ? { loadModule } : {}),
-    fileDirectives,
-    fnDepSeg,
-    ...(precomposed ? { precomposed } : {}),
-    diagnostics,
-    pushModuleIssues: pushBModuleIssues,
-    pushMemberDiag: pushBMemberDiag,
-  });
+  // diagnosticsOnly: also capture top-level assignment records while the root
+  // module evaluates once, so checkSource can reuse this run instead of
+  // evaluating the root a second time.
+  const rootAssignRecords: EvalAbsAssignRecord[] = [];
+  const prevRootAssign = diagnosticsOnly
+    ? setEvalAssignCollector((r) => rootAssignRecords.push(r))
+    : null;
+  let moduleGraphResult: ReturnType<typeof assembleModuleGraph>;
+  try {
+    moduleGraphResult = assembleModuleGraph({
+      source,
+      filePath,
+      envNames,
+      seeds,
+      ...(loadModule ? { loadModule } : {}),
+      fileDirectives,
+      fnDepSeg,
+      ...(precomposed ? { precomposed } : {}),
+      diagnostics,
+      pushModuleIssues: pushBModuleIssues,
+      pushMemberDiag: pushBMemberDiag,
+    });
+  } finally {
+    if (diagnosticsOnly) setEvalAssignCollector(prevRootAssign);
+  }
+  const { evalHosted, evalTopCallRecords, evalRun } = moduleGraphResult;
   // fail-closed：Abs 调用记录通道已删（collectAbsCallRecords）——非 eval-hosted
   // 源的调用点仅来自 eval 顶层记录（evalTopCallRecords）
 
@@ -553,6 +578,15 @@ export function analyzeFileUncachedInner(
       bindings,
       nodeAbsMap,
       caseHints,
+      ...(evalRun
+        ? {
+            rootEval: {
+              run: evalRun.exports,
+              calls: evalRun.calls ?? [],
+              assignRecords: rootAssignRecords,
+            },
+          }
+        : {}),
     };
   }
 

@@ -1336,31 +1336,63 @@ function checkSourceInner(
   const evalAnalyze = evalAnalyzeOpts(checkOpts);
   /** 模块**装载期必然抛**的句法证据（A#1）；只在 `module-throw` 回落时勘测 */
   let moduleThrow: DefiniteModuleThrow | undefined;
+  const preRoot = opts.precomputedRootEval;
+  const canUsePreRoot =
+    preRoot !== undefined &&
+    (opts.skips === undefined || opts.skips.size === 0) &&
+    sidecarSkips.size === 0 &&
+    sidecarOpaques.length === 0 &&
+    Object.keys(checkOpts.inject?.mocks ?? {}).length === 0 &&
+    Object.keys(checkOpts.inject?.envGlobals ?? {}).length === 0 &&
+    Object.keys(checkOpts.inject?.replacements ?? {}).length === 0 &&
+    (checkOpts.inject?.replacementTargets?.length ?? 0) === 0 &&
+    Object.keys(checkOpts.inject?.asOverrides ?? {}).length === 0 &&
+    (checkOpts.inject?.asOverrideTargets?.length ?? 0) === 0 &&
+    (checkOpts.inject?.opaqueOverrides?.length ?? 0) === 0;
+  const toCallRecord = (r: EvalCallRecord): AbsCallRecord => ({
+    fnName: r.fnName,
+    args: r.args,
+    result: r.result,
+    callLoc: r.callLoc,
+  });
+  let topLevelEvalCalls: EvalCallRecord[] = [];
   try {
-    const evalAttempt = tryRunTranspiledDetailed(source, evalAnalyze);
-    const evalRun = evalAttempt.run;
-    // 回落原因可观测（Bug 380 的 detailed 面）：`module-throw` 是**程序自己
-    // 的抛**（NudoThrow），导出全丢 ⇒ 下面按**句法证据**判「装载必抛」并
-    // fail-closed（见 `definiteModuleThrowOf`）。
-    if (evalRun === undefined && evalAttempt.fallback?.reason === "module-throw") {
-      moduleThrow = definiteModuleThrowOf(file);
-    }
-    if (evalRun !== undefined) unsupportedRecords = unsupportedRecordsOf(evalRun);
-    evalBindings = evalRun ? bindingsOf(evalRun) : undefined;
-    if (evalBindings) {
-      for (const [k, v] of evalBindings) {
-        if (v && typeof v === "object" && "shape" in (v as object) && "conf" in (v as object)) {
-          varAbs.set(k, v as Abs);
+    if (canUsePreRoot && preRoot !== undefined) {
+      const run = preRoot.run;
+      unsupportedRecords = unsupportedRecordsOf(run);
+      evalBindings = bindingsOf(run);
+      topLevelEvalCalls = [...preRoot.calls];
+      for (const rec of preRoot.assignRecords) records.push(rec);
+      if (evalBindings) {
+        for (const [k, v] of evalBindings) {
+          if (v && typeof v === "object" && "shape" in (v as object) && "conf" in (v as object)) {
+            varAbs.set(k, v as Abs);
+          }
         }
+        callRecords.push(...preRoot.calls.map(toCallRecord));
+        bodyCallRecords.push(...bCalls.slice(0, bodyCallCount).map(toCallRecord));
       }
-      const toRecord = (r: EvalCallRecord): AbsCallRecord => ({
-        fnName: r.fnName,
-        args: r.args,
-        result: r.result,
-        callLoc: r.callLoc,
-      });
-      callRecords.push(...bCalls.slice(bodyCallCount).map(toRecord));
-      bodyCallRecords.push(...bCalls.slice(0, bodyCallCount).map(toRecord));
+    } else {
+      const evalAttempt = tryRunTranspiledDetailed(source, evalAnalyze);
+      const evalRun = evalAttempt.run;
+      // 回落原因可观测（Bug 380 的 detailed 面）：`module-throw` 是**程序自己
+      // 的抛**（NudoThrow），导出全丢 ⇒ 下面按**句法证据**判「装载必抛」并
+      // fail-closed（见 `definiteModuleThrowOf`）。
+      if (evalRun === undefined && evalAttempt.fallback?.reason === "module-throw") {
+        moduleThrow = definiteModuleThrowOf(file);
+      }
+      if (evalRun !== undefined) unsupportedRecords = unsupportedRecordsOf(evalRun);
+      evalBindings = evalRun ? bindingsOf(evalRun) : undefined;
+      topLevelEvalCalls = bCalls.slice(bodyCallCount);
+      if (evalBindings) {
+        for (const [k, v] of evalBindings) {
+          if (v && typeof v === "object" && "shape" in (v as object) && "conf" in (v as object)) {
+            varAbs.set(k, v as Abs);
+          }
+        }
+        callRecords.push(...topLevelEvalCalls.map(toCallRecord));
+        bodyCallRecords.push(...bCalls.slice(0, bodyCallCount).map(toCallRecord));
+      }
     }
   } catch {
     /* B 失败 fail-closed（无 Abs 兜底） */
@@ -1443,7 +1475,7 @@ function checkSourceInner(
         varAbs,
         // 只用**顶层执行态**记录：函数体求值期（generalize）的记录只作
         // drift 的无顶层证据回退（BUG-023），不得改写调用点实参解析
-        bCalls: bCalls.slice(bodyCallCount),
+        bCalls: topLevelEvalCalls,
         ...(autoBind !== undefined ? { autoBind } : {}),
         ...(projectDir !== undefined ? { projectDir } : {}),
         ...(opts.inject ? { inject: opts.inject } : {}),

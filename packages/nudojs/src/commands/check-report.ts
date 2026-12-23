@@ -31,7 +31,7 @@ import {
   mergeCheckIssues,
 } from "@nudojs/service";
 import { runAbsView } from "./shared.ts";
-import { writeCheckCacheLocator } from "./check-cache-locator.ts";
+import { writeCheckCacheBundle } from "./check-cache-locator.ts";
 import {
   docsDiagnosticCodes,
   dualEntryIssue,
@@ -664,25 +664,25 @@ export async function emitCheckReport(
       // 命中轮再注入一份 ⇒ 同文案重复两条（机器面逐轮漂移）。
       // serializeCheckJsonForCache：签名附带缓存私有 ret（miss 轮渲染出的
       // 返回段）——命中轮 reportFromCachedJson 消费它保持签名行字节一致
-      cache.disk.set(
-        cache.cacheKey,
-        serializeCheckJsonForCache(
-          stripTypedLintIssues(
-            stripIssuesByCode(
-              stripConfigShapeIssues(stripEnvUnresolvedIssues(report)),
-              DIAG.dualEntry,
-            ),
+      const serialized = serializeCheckJsonForCache(
+        stripTypedLintIssues(
+          stripIssuesByCode(
+            stripConfigShapeIssues(stripEnvUnresolvedIssues(report)),
+            DIAG.dualEntry,
           ),
         ),
       );
-      if (cache.locatorKey !== undefined && cache.locatorDepContents !== undefined) {
-        writeCheckCacheLocator(cache.disk, {
+      const bundled =
+        cache.locatorKey !== undefined &&
+        cache.locatorDepContents !== undefined &&
+        writeCheckCacheBundle(cache.disk, {
           locatorKey: cache.locatorKey,
           cacheKey: cache.cacheKey,
           sourcePath: filePath,
           depContents: cache.locatorDepContents,
+          report: serialized,
         });
-      }
+      if (!bundled) cache.disk.set(cache.cacheKey, serialized);
     } catch {
       /* optional: disk cache write failed — check result still valid */
     }

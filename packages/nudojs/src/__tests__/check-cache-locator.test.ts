@@ -9,9 +9,12 @@ import {
   checkLocatorKey,
   checkLocatorStillValid,
   fastAnalysisAbi,
+  isCheckCacheBundle,
   isValidCheckLocatorEntry,
+  readCheckCacheBundleReport,
   readUnsignedCacheEntry,
   sha256Hex,
+  writeCheckCacheBundle,
   writeCheckCacheLocator,
   type CheckLocatorEntry,
 } from "../commands/check-cache-locator.ts";
@@ -89,6 +92,69 @@ describe("check cache locator helper", () => {
     const target = writeTmpFile(dir, "pkg/src/new.js", "export const n = 1;\n");
     expect(statSync(dirname(target)).mtimeMs).toBeGreaterThanOrEqual(0);
     expect(checkLocatorStillValid(entry)).toBe(false);
+  });
+
+  it("writes locator and report in one combined bundle entry", () => {
+    const dir = tmpProject("nudo-bundle-", {
+      "pkg/package.json": '{"name":"p","type":"module"}\n',
+      "pkg/src/dep.js": "export const value = 1;\n",
+    });
+    const dep = join(dir, "pkg/src/dep.js");
+    const cacheRoot = join(dir, "cache");
+    const abi = fastAnalysisAbi()!;
+    const writes: Array<{ key: string; value: unknown }> = [];
+    const disk = {
+      set(key: string, value: unknown): void {
+        writes.push({ key, value });
+      },
+    };
+    const cacheKey = sha256Hex("bundle-entry");
+    const locatorKey = sha256Hex("bundle-locator");
+    const report = { version: 1, file: dep, ok: true, issues: [], signatures: [] };
+    expect(
+      writeCheckCacheBundle(disk, {
+        locatorKey,
+        cacheKey,
+        sourcePath: dep,
+        depContents: [{ path: dep, content: "export const value = 1;\n" }],
+        report,
+      }),
+    ).toBe(true);
+    expect(writes).toHaveLength(1);
+    expect(writes[0]!.key).toBe(locatorKey);
+    const bundle = writes[0]!.value as unknown;
+    expect(isCheckCacheBundle(bundle)).toBe(true);
+    expect(isValidCheckLocatorEntry((bundle as { locator: unknown }).locator)).toBe(true);
+
+    const store = new Map(writes.map((w) => [w.key, w.value]));
+    const readerDisk = {
+      get<T>(key: string): T | undefined {
+        return store.get(key) as T | undefined;
+      },
+    };
+    expect(readCheckCacheBundleReport(readerDisk, locatorKey, cacheKey)).toBe(report);
+    expect(readCheckCacheBundleReport(readerDisk, locatorKey, "wrong-key")).toBeUndefined();
+    expect(readCheckCacheBundleReport(readerDisk, undefined, cacheKey)).toBeUndefined();
+
+    // Missing dependency content cannot form a locator; caller falls back to
+    // the legacy report-only entry.
+    expect(
+      writeCheckCacheBundle(disk, {
+        locatorKey,
+        cacheKey,
+        sourcePath: dep,
+        depContents: [{ path: dep, content: null }],
+        report,
+      }),
+    ).toBe(false);
+
+    // The bundle stays readable through the same unsigned cache envelope.
+    writeTmpFile(
+      cacheRoot,
+      `check/${locatorKey.slice(0, 2)}/${locatorKey}.json`,
+      JSON.stringify({ abi, value: bundle }),
+    );
+    expect(readUnsignedCacheEntry<unknown>(cacheRoot, locatorKey, abi)).toEqual(bundle);
   });
 
   it("key binds source, sidecar, package config, cwd and option dimensions", () => {

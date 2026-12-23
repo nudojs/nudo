@@ -1,23 +1,31 @@
 /**
- * Lightweight warm-cache path for `nudo check <paths...> --json`.
+ * Lightweight warm-cache path for cached `nudo check` invocations.
+ *
+ * Supported surfaces:
+ * - `nudo check <paths...> --json` (single / multi CheckJson);
+ * - `nudo check <paths...> --quiet` when every target is a clean cache hit
+ *   (prints the exact one-line summary of the full quiet branch).
  *
  * The full check command loads the analysis engine (core algebra, parser,
  * service, emit). On a warm cache hit all of that is wasted work: the answer is
  * already in `.nudo-cache/check`. This module intentionally depends only on
  * Node builtins + the locator helper, so a warm hit never evaluates the engine.
  *
- * `tryFastCachedCheckJson` is conservative:
- * - only exact simple invocations (`check <paths...> --json`, no other flags);
- * - only simple projects (`package.json#nudo` = `{ cache: string | true }`,
- *   no env/analysis/check/contract sdk/toolchain config, no sign, no relevant env);
+ * `tryFastCachedCheck` is conservative:
+ * - only exact invocations (`check <paths...> --json` / `--quiet`, no other flags);
+ * - only simple projects: `package.json#nudo` cache enabled (`true`, string, or
+ *   `{dir?, sign:false}`) plus only explicit default-valued contract/analysis/
+ *   check/env/mocks entries, no toolchain config, no relevant env, unsigned;
  * - only plain `.js`/`.mjs`/`.cjs` targets with no `@nudo:` directives and
- *   static `from`/side-effect imports (no require/dynamic import). Bare package
- *   imports are accepted only for a root manifest-declared `.nudo.js` /
+ *   static `from`/side-effect imports (no require/dynamic import); comments are
+ *   allowed (they can only add conservative bare-spec candidate checks). Bare
+ *   package imports are accepted only for a root manifest-declared `.nudo.js` /
  *   `.nudo.mjs` contract whose manifest and contract paths are both recorded by
  *   the locator (and therefore hash-validated before the cached report is used);
- * - a locator entry is accepted only when every recorded dependency content
- *   hash and directory fingerprint still matches, and the referenced cache
- *   entry has the current analysis ABI.
+ * - a locator/bundle entry is accepted only when every recorded dependency
+ *   content hash and directory fingerprint still matches, and the referenced
+ *   report has the current analysis ABI. Combined bundle entries are read
+ *   directly; legacy locator+report pairs remain readable.
  *
  * Anything else returns `false` and the caller falls back to the full CLI
  * path, preserving exact semantics/errors for every unsupported case.
@@ -29,13 +37,14 @@ import {
   readdirSync,
   type Dirent,
 } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { basename, dirname, resolve } from "node:path";
 import {
   CHECK_LOCATOR_VERSION,
   checkCacheFilePath,
   checkLocatorKey,
   checkLocatorStillValid,
   fastAnalysisAbi,
+  isCheckCacheBundle,
   isValidCheckLocatorEntry,
   readUnsignedCacheEntry,
   type CheckLocatorEntry,
@@ -43,7 +52,6 @@ import {
 
 const DEFAULT_ENTRY_THROWS = "error";
 const DEFAULT_IGNORE_THROWS = "";
-const DEFAULT_AUTO_BIND = true;
 const DEFAULT_ANALYSIS_MODE = "exports";
 const DEFAULT_EVAL_MISSING_SLOT = "off";
 const DEFAULT_CALL_SITE_BUDGET = 3;
@@ -76,23 +84,29 @@ const TOOLCHAIN_MARKERS = [
   "tsconfig.json",
 ];
 
-type FastArgs = { paths: string[] };
+type FastArgs = { paths: string[]; json: boolean };
 
 function parseFastArgs(rawArgs: readonly string[]): FastArgs | null {
   if (rawArgs[0] !== "check") return null;
   const paths: string[] = [];
   let sawJson = false;
+  let sawQuiet = false;
   for (const token of rawArgs.slice(1)) {
     if (token === "--json") {
       if (sawJson) return null;
       sawJson = true;
       continue;
     }
+    if (token === "--quiet") {
+      if (sawQuiet) return null;
+      sawQuiet = true;
+      continue;
+    }
     if (token.length === 0 || token.startsWith("-") || token === "--") return null;
     paths.push(token);
   }
-  if (!sawJson || paths.length === 0) return null;
-  return { paths };
+  if ((!sawJson && !sawQuiet) || paths.length === 0) return null;
+  return { paths, json: sawJson };
 }
 
 function envBlocksFastPath(): boolean {
@@ -208,6 +222,7 @@ type SimpleProjectConfig = {
   packageJsonPath: string;
   packageJsonRaw: string;
   cacheRoot: string;
+  autoBind: boolean;
 };
 
 function findSimpleProjectConfig(startDir: string): SimpleProjectConfig | null {
@@ -236,21 +251,112 @@ function findSimpleProjectConfig(startDir: string): SimpleProjectConfig | null {
       const nudo = pkg.nudo;
       if (nudo === null || typeof nudo !== "object" || Array.isArray(nudo)) return null;
       const nudoObj = nudo as Record<string, unknown>;
-      const keys = Object.keys(nudoObj);
-      if (keys.length === 0 || keys.some((k) => k !== "cache")) return null;
+      if (Object.keys(nudoObj).length === 0) return null;
+      const allowedKeys = new Set(["cache", "contract", "analysis", "check", "env", "mocks"]);
+      if (Object.keys(nudoObj).some((k) => !allowedKeys.has(k))) return null;
       if (
         Object.prototype.hasOwnProperty.call(pkg, "browser") ||
         Object.prototype.hasOwnProperty.call(pkg, "exports")
       ) {
         return null;
       }
+      // Only accept explicit default-valued config entries whose resolution is
+      // identical to the fast-path locator dimensions. Anything non-default or
+      // malformed falls back to the full command (which also reports config shapes).
+      if (nudoObj.contract !== undefined) {
+        const raw = nudoObj.contract;
+        if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return null;
+        const c = raw as Record<string, unknown>;
+        if (Object.keys(c).some((k) => k !== "autoBind")) return null;
+        if (c.autoBind !== undefined && typeof c.autoBind !== "boolean") return null;
+      }
+      if (nudoObj.analysis !== undefined) {
+        const raw = nudoObj.analysis;
+        if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return null;
+        const a = raw as Record<string, unknown>;
+        for (const k of Object.keys(a)) {
+          if (
+            ![
+              "mode",
+              "evalMissingSlot",
+              "callSiteBudget",
+              "maxForks",
+              "include",
+              "exclude",
+              "diagnostics",
+            ].includes(k)
+          ) {
+            return null;
+          }
+        }
+        if (a.mode !== undefined && a.mode !== "exports") return null;
+        if (a.evalMissingSlot !== undefined && a.evalMissingSlot !== "off") return null;
+        if (a.callSiteBudget !== undefined && a.callSiteBudget !== 3) return null;
+        if (a.maxForks !== undefined && a.maxForks !== 5000) return null;
+        if (a.include !== undefined && (!Array.isArray(a.include) || a.include.length > 0)) {
+          return null;
+        }
+        if (a.exclude !== undefined && (!Array.isArray(a.exclude) || a.exclude.length > 0)) {
+          return null;
+        }
+        if (a.diagnostics !== undefined && a.diagnostics !== "default") return null;
+      }
+      if (nudoObj.check !== undefined) {
+        const raw = nudoObj.check;
+        if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return null;
+        const c = raw as Record<string, unknown>;
+        if (Object.keys(c).some((k) => !["profile", "entryThrows", "ignoreThrows"].includes(k))) {
+          return null;
+        }
+        if (c.profile !== undefined && c.profile !== "strict") return null;
+        if (c.entryThrows !== undefined && c.entryThrows !== "error") return null;
+        if (
+          c.ignoreThrows !== undefined &&
+          (!Array.isArray(c.ignoreThrows) || c.ignoreThrows.length > 0)
+        ) {
+          return null;
+        }
+      }
+      if (nudoObj.env !== undefined) {
+        if (!Array.isArray(nudoObj.env) || nudoObj.env.length > 0) return null;
+      }
+      if (nudoObj.mocks !== undefined) {
+        const raw = nudoObj.mocks;
+        if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return null;
+        if (Object.keys(raw).length > 0) return null;
+      }
       const cache = nudoObj.cache;
       let cacheRoot: string;
       if (cache === true) cacheRoot = resolve(dir, ".nudo/cache");
       else if (typeof cache === "string" && cache.length > 0) cacheRoot = resolve(dir, cache);
-      else return null;
-      if (!cacheRoot) return null;
-      return { projectDir: dir, packageJsonPath, packageJsonRaw: raw, cacheRoot };
+      else if (cache !== null && typeof cache === "object" && !Array.isArray(cache)) {
+        const c = cache as Record<string, unknown>;
+        if (Object.keys(c).some((k) => k !== "dir" && k !== "sign")) return null;
+        if (c.sign !== undefined && c.sign !== false) return null;
+        if (c.dir === false) return null;
+        if (typeof c.dir === "string" && c.dir.length > 0) {
+          cacheRoot = resolve(dir, c.dir);
+        } else if (c.dir === undefined || c.dir === true) {
+          cacheRoot = resolve(dir, ".nudo/cache");
+        } else {
+          return null;
+        }
+      } else return null;
+      const contractRaw = nudoObj.contract;
+      const autoBind =
+        contractRaw !== null &&
+        typeof contractRaw === "object" &&
+        !Array.isArray(contractRaw) &&
+        (contractRaw as Record<string, unknown>).autoBind === false
+          ? false
+          : true;
+      return {
+        projectDir: dir,
+        packageJsonPath,
+        packageJsonRaw: raw,
+        cacheRoot,
+        autoBind,
+      };
     }
     const parent = dirname(dir);
     if (parent === dir) break;
@@ -292,9 +398,6 @@ const SPEC_REGEXES = [
 
 function bareSpecsForFast(source: string): string[] | null {
   if (source.includes("@nudo:")) return null;
-  // Comments could hide a bare/dynamic import from the simple token checks
-  // below; fall back to the full dependency scanner whenever present.
-  if (source.includes("//") || source.includes("/*")) return null;
   if (/\brequire(?:\.resolve)?\s*\(/.test(source) || /\bimport\s*\(/.test(source)) return null;
   const bare = new Set<string>();
   for (const re of SPEC_REGEXES) {
@@ -556,7 +659,7 @@ function serializeMultiFast(reports: CachedCheckJson[]): Record<string, unknown>
  * was handled (output + exitCode set); false when the caller must use the full
  * CLI path.
  */
-export function tryFastCachedCheckJson(rawArgs: readonly string[]): boolean {
+export function tryFastCachedCheck(rawArgs: readonly string[]): boolean {
   const args = parseFastArgs(rawArgs);
   if (!args || envBlocksFastPath()) return false;
   const abi = fastAnalysisAbi();
@@ -618,7 +721,7 @@ export function tryFastCachedCheckJson(rawArgs: readonly string[]): boolean {
       cwd: process.cwd(),
       entryThrows: DEFAULT_ENTRY_THROWS,
       ignoreThrows: DEFAULT_IGNORE_THROWS,
-      autoBind: DEFAULT_AUTO_BIND,
+      autoBind: config.autoBind,
       analysisMode: DEFAULT_ANALYSIS_MODE,
       evalMissingSlot: DEFAULT_EVAL_MISSING_SLOT,
       callSiteBudget: DEFAULT_CALL_SITE_BUDGET,
@@ -626,20 +729,61 @@ export function tryFastCachedCheckJson(rawArgs: readonly string[]): boolean {
       envNames: [],
       capabilityMode: DEFAULT_CAPABILITY,
     });
-    const locator = readUnsignedCacheEntry<unknown>(config.cacheRoot, locatorKey, abi);
-    if (!isValidCheckLocatorEntry(locator) || locator.v !== CHECK_LOCATOR_VERSION) return false;
+    const rawLocator = readUnsignedCacheEntry<unknown>(config.cacheRoot, locatorKey, abi);
+    let locator: CheckLocatorEntry;
+    let rawCached: unknown;
+    if (isCheckCacheBundle(rawLocator)) {
+      if (
+        !isValidCheckLocatorEntry(rawLocator.locator) ||
+        rawLocator.locator.v !== CHECK_LOCATOR_VERSION
+      ) {
+        return false;
+      }
+      locator = rawLocator.locator;
+      rawCached = rawLocator.report;
+    } else {
+      if (!isValidCheckLocatorEntry(rawLocator) || rawLocator.v !== CHECK_LOCATOR_VERSION) {
+        return false;
+      }
+      locator = rawLocator;
+      if (!existsSync(checkCacheFilePath(config.cacheRoot, locator.key))) return false;
+      rawCached = readUnsignedCacheEntry<unknown>(config.cacheRoot, locator.key, abi);
+      if (rawCached === undefined) return false;
+    }
     if (!checkLocatorStillValid(locator, locatorCache)) return false;
     for (const spec of bareSpecs) {
       if (!fastLocatorCoversBareSpec(locator, startDir, spec, dependencyResolutionCache)) {
         return false;
       }
     }
-    if (!existsSync(checkCacheFilePath(config.cacheRoot, locator.key))) return false;
-    const rawCached = readUnsignedCacheEntry<unknown>(config.cacheRoot, locator.key, abi);
-    if (rawCached === undefined) return false;
     const report = normalizeCachedCheckJson(rawCached, filePath);
     if (report === undefined) return false;
     reports.push(report);
+  }
+
+  if (!args.json) {
+    for (const r of reports) {
+      if (r.ok !== true || !Array.isArray(r.issues) || r.issues.length > 0) return false;
+      const s = r.summary as NonNullable<CachedCheckJson["summary"]> | undefined;
+      if (
+        !s ||
+        typeof s.errors !== "number" ||
+        typeof s.warnings !== "number" ||
+        typeof s.infos !== "number" ||
+        typeof s.functions !== "number"
+      ) {
+        return false;
+      }
+    }
+    for (let i = 0; i < reports.length; i++) {
+      const r = reports[i]!;
+      const s = r.summary as NonNullable<CachedCheckJson["summary"]>;
+      console.log(
+        `nudo check  ${basename(targets[i]!)}  OK  ${s.errors} error · ${s.warnings} warning · ${s.infos} info · ${s.functions} fn`,
+      );
+    }
+    process.exitCode = 0;
+    return true;
   }
 
   if (reports.length === 1) {

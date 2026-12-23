@@ -17,8 +17,8 @@
  * 重放——报告面不能因复用而少诊断。
  */
 import type { RunTranspiledOptions } from "@nudojs/core";
-import type { ComposedEvalModules, MockFromError } from "@nudojs/service";
-import type { DirectiveDiag } from "@nudojs/parser";
+import type { AbsMockSeeds, ComposedEvalModules, MockFromError } from "@nudojs/service";
+import type { DirectiveDiag, FileDirective, FunctionWithDirectives } from "@nudojs/parser";
 import type { File } from "@babel/types";
 
 export type CachedCheckInjection = {
@@ -28,6 +28,12 @@ export type CachedCheckInjection = {
   composed?: ComposedEvalModules;
   /** Root AST from buildEvalInjection (reused by checkSource). */
   ast?: File;
+  /** Extracted function directives from buildEvalInjection (reused by analyzer). */
+  functions?: FunctionWithDirectives[];
+  /** File-level directives from buildEvalInjection (reused by analyzer). */
+  fileDirectives?: FileDirective[];
+  /** Parsed mock seeds from buildEvalInjection (reused by analyzer). */
+  seeds?: AbsMockSeeds;
   /** 装配期产生的指令文法诊断（命中时必须重放） */
   dirDiags: DirectiveDiag[];
 };

@@ -33,6 +33,7 @@ import type {
   AnalyzeLoadModule,
   Diagnostic,
   DirectiveCaseMode,
+  PreparedCheckAnalysis,
 } from "./analyzer-types.ts";
 import type { CallRecord } from "./evaluator/call-record.ts";
 import { collectEnvNames } from "./analyzer-orchestrate-calls.ts";
@@ -169,6 +170,7 @@ export async function analyzeFileCheckDiagnosticsAsync(
   externalCallRecords?: CallRecord[],
   loadModule?: AnalyzeLoadModule,
   precomposed?: ComposedEvalModules,
+  prepared?: PreparedCheckAnalysis,
 ): Promise<AnalysisResult> {
   return runWithCollectorScope(async () => {
     if (isAnalysisMemoryBudgetArmed()) await yieldAnalysisMacrotask();
@@ -188,6 +190,7 @@ export async function analyzeFileCheckDiagnosticsAsync(
           undefined,
           precomposed,
           true,
+          prepared,
         );
         const internalFallbacks = Math.max(
           0,

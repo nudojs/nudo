@@ -817,6 +817,40 @@ function registerSidecarParamTexts(
   }
 }
 
+const MAX_SIDECAR_FACTORY_CACHE = 64;
+const MAX_SIDECAR_FACTORY_BODY = 256 * 1024;
+const sidecarFactoryCache = new Map<
+  string,
+  (injects: unknown, deps: unknown) => Record<string, unknown>
+>();
+
+function compiledSidecarFactory(
+  body: string,
+): (injects: unknown, deps: unknown) => Record<string, unknown> {
+  if (body.length > MAX_SIDECAR_FACTORY_BODY) {
+    return new Function("__nudoInjects", "__nudoDeps", body) as (
+      injects: unknown,
+      deps: unknown,
+    ) => Record<string, unknown>;
+  }
+  const hit = sidecarFactoryCache.get(body);
+  if (hit !== undefined) {
+    sidecarFactoryCache.delete(body);
+    sidecarFactoryCache.set(body, hit);
+    return hit;
+  }
+  const fn = new Function("__nudoInjects", "__nudoDeps", body) as (
+    injects: unknown,
+    deps: unknown,
+  ) => Record<string, unknown>;
+  if (sidecarFactoryCache.size >= MAX_SIDECAR_FACTORY_CACHE) {
+    const oldest = sidecarFactoryCache.keys().next().value;
+    if (oldest !== undefined) sidecarFactoryCache.delete(oldest);
+  }
+  sidecarFactoryCache.set(body, fn);
+  return fn;
+}
+
 /**
  * 执行侧车模块（真实 JS + 注入构建器，不编译内部 IR）：
  * - `@nudojs/core` / 裸包名 → 注入 sidecarInjects（alias/namespace 走
@@ -1085,7 +1119,7 @@ function execSidecar(
   ]
     .filter((part) => part !== "")
     .join("\n");
-  const fn = new Function("__nudoInjects", "__nudoDeps", body);
+  const fn = compiledSidecarFactory(body);
   const result = fn(sidecarInjects, deps) as Record<string, unknown>;
   // 绑定信息登记：成功求值后按侧车 canonical 路径 + 内容
   // hash 入库（失败不登记；resetNudoModuleExecCache 同口径清除）。
@@ -1269,6 +1303,7 @@ export function resetNudoModuleExecCache(): void {
   nudoModuleExecCache.clear();
   nudoModuleFailCache.clear();
   sidecarParamTextsRegistry.clear();
+  sidecarFactoryCache.clear();
 }
 
 /**

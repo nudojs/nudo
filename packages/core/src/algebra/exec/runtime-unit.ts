@@ -78,13 +78,42 @@ function guardUnitArity<T>(
  *
  * 消费方：run.ts 的 evalExprAbs、exec/body-fn.ts 的 body 单元。
  */
+const MAX_COMPILED_UNITS = 128;
+const MAX_CACHED_UNIT_CODE = 512 * 1024;
+const compiledUnitCache = new Map<string, (...vals: unknown[]) => unknown>();
+
+function cachedCompiledUnit<T>(
+  namespace: string,
+  code: string,
+  extraNames: readonly string[],
+  compile: () => (...vals: unknown[]) => T,
+): (...vals: unknown[]) => T {
+  if (code.length > MAX_CACHED_UNIT_CODE) return compile();
+  const key = `${namespace}\0${extraNames.join("\0")}\0${code}`;
+  const hit = compiledUnitCache.get(key);
+  if (hit !== undefined) {
+    compiledUnitCache.delete(key);
+    compiledUnitCache.set(key, hit);
+    return hit as (...vals: unknown[]) => T;
+  }
+  const unit = compile();
+  if (compiledUnitCache.size >= MAX_COMPILED_UNITS) {
+    const oldest = compiledUnitCache.keys().next().value;
+    if (oldest !== undefined) compiledUnitCache.delete(oldest);
+  }
+  compiledUnitCache.set(key, unit as (...vals: unknown[]) => unknown);
+  return unit;
+}
+
 export function compileRuntimeUnit<T = unknown>(
   code: string,
   extraNames: readonly string[] = [],
 ): (...vals: unknown[]) => T {
-  const names = [...renamedRuntimeArgNames(requireEnv("compileRuntimeUnit").runtimeArgNames(), code), ...extraNames];
-  const unit = new Function(...names, code) as (...vals: unknown[]) => T;
-  return guardUnitArity(unit, names.length, "compileRuntimeUnit", "runtimeArgValues");
+  return cachedCompiledUnit("unit", code, extraNames, () => {
+    const names = [...renamedRuntimeArgNames(requireEnv("compileRuntimeUnit").runtimeArgNames(), code), ...extraNames];
+    const unit = new Function(...names, code) as (...vals: unknown[]) => T;
+    return guardUnitArity(unit, names.length, "compileRuntimeUnit", "runtimeArgValues");
+  });
 }
 
 /**
@@ -97,12 +126,14 @@ export function compileRuntimeModuleUnit<T = unknown>(
   code: string,
   extraNames: readonly string[] = [],
 ): (...vals: unknown[]) => T {
-  const names = [
-    ...renamedRuntimeArgNames(requireEnv("compileRuntimeModuleUnit").runtimeModuleArgNames(), code),
-    ...extraNames,
-  ];
-  const unit = new Function(...names, code) as (...vals: unknown[]) => T;
-  return guardUnitArity(unit, names.length, "compileRuntimeModuleUnit", "runtimeModuleArgValues");
+  return cachedCompiledUnit("module", code, extraNames, () => {
+    const names = [
+      ...renamedRuntimeArgNames(requireEnv("compileRuntimeModuleUnit").runtimeModuleArgNames(), code),
+      ...extraNames,
+    ];
+    const unit = new Function(...names, code) as (...vals: unknown[]) => T;
+    return guardUnitArity(unit, names.length, "compileRuntimeModuleUnit", "runtimeModuleArgValues");
+  });
 }
 
 /**

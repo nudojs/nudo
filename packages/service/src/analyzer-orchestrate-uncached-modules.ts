@@ -159,6 +159,9 @@ export function assembleModuleGraph(args: {
     try {
       const seedsEmpty =
         Object.keys(seeds.seedVars).length === 0 && Object.keys(seeds.seedFns).length === 0;
+      // Env modules carry harvest-conflict diagnostics produced during graph
+      // composition; the injection precomposition runs without the analyzer's
+      // collector, so only the env-free precomposed graph is safely reusable.
       const envsMatch =
         precomposed !== undefined &&
         envNames.length === 0 &&

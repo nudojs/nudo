@@ -7,7 +7,7 @@
  */
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { resolve } from "node:path";
-import { Option, type Command } from "commander";
+import type { Command } from "commander";
 import {
   resetGeneralizeMemo,
   serializeCheckJsonMulti,
@@ -34,6 +34,8 @@ import {
 } from "../check-gate-config.ts";
 import { attachPathErrors } from "../check-json-map.ts";
 import { createCheckInjectionCache } from "./check-injection-cache.ts";
+import { registerCheckCommandSpec } from "./check-command-spec.ts";
+import { runWithCheckBatchCache } from "./check-batch-cache.ts";
 import { runIsolatedCheck } from "./isolated-check.ts";
 import {
   DIAG,
@@ -338,67 +340,7 @@ function usageErrorExit(
 }
 
 export function registerCheckCommand(program: Command): void {
-  program
-    .command("check")
-    .description("Gate contracts + entry throws; print signatures (CI). Day 0 observation lives here.")
-    .argument("[paths...]", "File(s) or directory(s) to check")
-    .option("--watch, -w", "Watch files and re-run check on change")
-    .option(
-      "--isolated",
-      "Run this check in an isolated child process: Node permission sandbox (read-only FS, no writes/network/child processes/addons, sanitized env, caches disabled); refuses --watch/--fix/--write/--only/--dry-run/--gitlab",
-    )
-    .option("--json", "Emit stable CheckJson (1 file) or CheckJsonMulti envelope (N files) for CI / Agent")
-    .option(
-      "--quiet",
-      "Suppress the signature table (issues + summary + gate exit unchanged); clean run prints one summary line",
-    )
-    .addOption(
-      new Option(
-        "--lint",
-        "Typed lint warnings from Abs signatures (unconstrained any params, inference-failure unknown); additive warnings, gate exit unchanged",
-      ).helpGroup("Observation options:"),
-    )
-    .option("--gha", "GitHub Actions inline annotations (::error/::warning). Auto when GITHUB_ACTIONS=true")
-    .option("--gitlab", "GitLab Code Quality JSON array (write as gl-code-quality-report.json)")
-    .option("--verbose", "Expand Abs signatures (term/pred/conf detail)")
-    .option(
-      "--capabilities <mode>",
-      "Capability policy for untrusted source: strict (default) hides side-effectful host APIs/modules; trusted restores the legacy surface",
-    )
-    .option(
-      "--explain-unknown",
-      "ABS-02: after the report, list why values became unknown / any (budget, env, unsupported, eval failure, no contract)",
-    )
-    .option("--abs", "Algebra face: term/pred/conf per function")
-    .option("--fn <name>", "With --abs: only this function")
-    .option("--assume <pred...>", "With --abs: assume constraints, e.g. x>0 y>=1")
-    .option("--generalize", "With --abs: polymorphic signatures via symbolic execution")
-    .option(
-      "--from <paths...>",
-      "Usage-site files: inject call records for cross-file domain evidence",
-    )
-    .option(
-      "--ignore-throws <names>",
-      "L2: ignore these entry may-throw type names (e.g. TypeError,RangeError)",
-    )
-    .option(
-      "--entry-throws <mode>",
-      "L2: error | warning | off (default error; explicit value overrides --profile)",
-    )
-    .option(
-      "--profile <profile>",
-      "Gate profile: adoption | near-strict | strict (default strict). adoption = L2 entry may-throw → warning; near-strict = L2 error for entries with an explicit contract, warning for unconstrained entries; L1 stays error. --entry-throws overrides",
-    )
-    .option(
-      "--what-if <binding...>",
-      "AI3: assume `name:type` bindings (e.g. raw:string) and report --target",
-    )
-    .option("--target <name>", "With --what-if: binding name whose inferred type to print")
-    .option("--fix", "Materialize one fix/adjust edit per issue (default --dry-run: print unified diff)")
-    .option("--only <codes...>", "With --fix: only these diagnostic codes (e.g. nudo:entry-may-throw)")
-    .option("--write", "With --fix: apply edits to disk (default dry-run)")
-    .option("--dry-run", "With --fix: print diffs only (default; kept for explicitness)")
-    .action(
+  registerCheckCommandSpec(program).action(
       async (
         paths: string[],
         opts: {
@@ -428,6 +370,7 @@ export function registerCheckCommand(program: Command): void {
           capabilities?: string;
         },
       ) => {
+        return runWithCheckBatchCache(async () => {
         // ABS-12：能力档必须在任何分析之前定档（进程级；缓存不含该维度）
         if (!applyCapabilitiesOption(opts.capabilities)) {
           process.exitCode = 1;
@@ -921,6 +864,7 @@ export function registerCheckCommand(program: Command): void {
         if (probe && multiPath && !probe.cacheEnabled) {
           console.error(CACHE_HINT);
         }
+        }, { disabled: opts.watch === true || opts.fix === true });
       },
     );
 }

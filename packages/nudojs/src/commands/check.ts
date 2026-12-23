@@ -67,7 +67,11 @@ import {
   defaultExportLocalName,
   getCapabilityMode,
 } from "@nudojs/core/internal";
-import { checkLocatorKey } from "./check-cache-locator.ts";
+import {
+  checkLocatorKey,
+  readCheckCacheBundleReport,
+} from "./check-cache-locator.ts";
+import { readBatchText } from "./check-batch-cache.ts";
 import {
   preloadPathEnvs,
   getPathEnvLoadErrors,
@@ -653,13 +657,13 @@ async function loadCheckCache(
           },
         })
     : undefined;
-  const cachedJson = cacheKey ? disk.get<CheckJson>(cacheKey) : undefined;
   let locatorKey: string | undefined;
   let locatorDepContents: Array<{ path: string; content: string | null }> | undefined;
   if (cacheKey && proj?.projectDir) {
     try {
       const packageJsonPath = resolve(proj.projectDir, "package.json");
-      const packageJsonRaw = readFileSync(packageJsonPath, "utf-8");
+      const packageJsonRaw = readBatchText(packageJsonPath);
+      if (packageJsonRaw === undefined) throw new Error("package.json unreadable");
       locatorKey = checkLocatorKey({
         filePath,
         source,
@@ -684,6 +688,14 @@ async function loadCheckCache(
       locatorDepContents = undefined;
     }
   }
+  const bundleReport = cacheKey
+    ? readCheckCacheBundleReport(disk, locatorKey, cacheKey)
+    : undefined;
+  const cachedJson = cacheKey
+    ? ((bundleReport !== undefined ? bundleReport : disk.get<CheckJson>(cacheKey)) as
+        | CheckJson
+        | undefined)
+    : undefined;
   return {
     proj,
     autoBind,
@@ -902,6 +914,8 @@ type CheckSourceInputs = {
   from?: AbsCallRecord[];
   /** Diagnostics-only analyzer mode: emit entry-only in checkSource. */
   emitContractEntryOnly?: boolean;
+  /** Root eval captured by the diagnostics-only analyzer (same file/run). */
+  precomputedRootEval?: CheckOptions["precomputedRootEval"];
 };
 
 function checkSourceOptions(inputs: CheckSourceInputs): CheckOptions {
@@ -919,6 +933,9 @@ function checkSourceOptions(inputs: CheckSourceInputs): CheckOptions {
       : {}),
     ...(inputs.from && inputs.from.length > 0 ? { from: inputs.from } : {}),
     ...(inputs.emitContractEntryOnly ? { emitContractEntryOnly: true } : {}),
+    ...(inputs.precomputedRootEval !== undefined
+      ? { precomputedRootEval: inputs.precomputedRootEval }
+      : {}),
     skips: collectSkipReturns(source),
   };
 }
@@ -1052,6 +1069,9 @@ export async function runCheck(file: string, opts: RunCheckOptions = {}): Promis
     let inject: RunTranspiledOptions | undefined;
     let precomposed: ReturnType<typeof buildCheckInjection>["composed"] | undefined;
     let parsedFile: File | undefined;
+    let injectedFunctions: ReturnType<typeof buildCheckInjection>["functions"] | undefined;
+    let injectedFileDirectives: ReturnType<typeof buildCheckInjection>["fileDirectives"] | undefined;
+    let injectedSeeds: ReturnType<typeof buildCheckInjection>["seeds"] | undefined;
     // ABS-18：watch 会话按「分析输入身份」复用注入对象（缺省不启用）——
     // `checkMemoKey` 含 `moduleMapId(modules)` 身份键，复用同一模块表对象
     // 才能让 check memo 命中；语义编辑/依赖或 env 变更 ⇒ 键变 ⇒ 重建。
@@ -1065,6 +1085,9 @@ export async function runCheck(file: string, opts: RunCheckOptions = {}): Promis
       inject = cachedInjection.inject;
       precomposed = cachedInjection.composed;
       parsedFile = cachedInjection.ast;
+      injectedFunctions = cachedInjection.functions;
+      injectedFileDirectives = cachedInjection.fileDirectives;
+      injectedSeeds = cachedInjection.seeds;
       mockFromErrors = [...cachedInjection.mockFromErrors];
       // 装配期诊断必须原样重放（报告面不得因复用少诊断）
       dirDiags.push(...cachedInjection.dirDiags);
@@ -1075,6 +1098,9 @@ export async function runCheck(file: string, opts: RunCheckOptions = {}): Promis
       inject = built.inject;
       precomposed = built.composed;
       parsedFile = built.ast;
+      injectedFunctions = built.functions;
+      injectedFileDirectives = built.fileDirectives;
+      injectedSeeds = built.seeds;
       mockFromErrors = built.mockFromErrors;
       if (injectionKey !== null) {
         opts.injectionCache!.set(injectionKey, {
@@ -1082,6 +1108,9 @@ export async function runCheck(file: string, opts: RunCheckOptions = {}): Promis
           mockFromErrors: [...mockFromErrors],
           composed: precomposed,
           ast: parsedFile,
+          functions: injectedFunctions,
+          fileDirectives: injectedFileDirectives,
+          seeds: injectedSeeds,
           dirDiags: [...dirDiags],
         });
       }
@@ -1159,6 +1188,21 @@ export async function runCheck(file: string, opts: RunCheckOptions = {}): Promis
     const useDiagnosticsOnlyAnalyzer =
       !(opts.from && opts.from.length > 0) &&
       !(opts.fromPaths && opts.fromPaths.length > 0);
+    const prepared =
+      useDiagnosticsOnlyAnalyzer &&
+      parsedFile !== undefined &&
+      injectedFunctions !== undefined &&
+      injectedFileDirectives !== undefined &&
+      injectedSeeds !== undefined
+        ? {
+            parsedFile,
+            functions: injectedFunctions,
+            fileDirectives: injectedFileDirectives,
+            seeds: injectedSeeds,
+            envNames: cache.allEnvNames,
+          }
+        : undefined;
+    let precomputedRootEval: CheckOptions["precomputedRootEval"];
     try {
       const analysis = useDiagnosticsOnlyAnalyzer
         ? await analyzeFileCheckDiagnosticsAsync(
@@ -1167,6 +1211,7 @@ export async function runCheck(file: string, opts: RunCheckOptions = {}): Promis
             undefined,
             undefined,
             precomposed,
+            prepared,
           )
         : await analyzeFileAsync(
             filePath,
@@ -1178,6 +1223,10 @@ export async function runCheck(file: string, opts: RunCheckOptions = {}): Promis
             undefined,
             precomposed,
           );
+      precomputedRootEval =
+        useDiagnosticsOnlyAnalyzer && cache.allEnvNames.length === 0
+          ? analysis.rootEval
+          : undefined;
       markCheckPhase("analyze");
       domainIssues = domainIssuesFromDiagnostics(analysis.diagnostics);
     } catch {
@@ -1216,6 +1265,7 @@ export async function runCheck(file: string, opts: RunCheckOptions = {}): Promis
           inject,
           from: externalAbsRecords,
           emitContractEntryOnly: useDiagnosticsOnlyAnalyzer,
+          ...(precomputedRootEval !== undefined ? { precomputedRootEval } : {}),
         }),
       ),
     );

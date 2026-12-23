@@ -20,20 +20,27 @@
  */
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { getBatchDepSha, getBatchDirFingerprint } from "./check-batch-cache.ts";
 
 export const CHECK_LOCATOR_VERSION = 1;
 export const CHECK_LOCATOR_KEY_PREFIX = "nudo-check-locator-v1";
+/** Combined locator+report cache entry marker (`{ bundleV, locator, report }`). */
+export const CHECK_BUNDLE_VERSION = 1;
 
 export type CheckLocatorDep = { path: string; sha: string };
 export type CheckLocatorDir = { path: string; mtimeMs: number; size: number };
-
 export type CheckLocatorEntry = {
   v: typeof CHECK_LOCATOR_VERSION;
   key: string;
   deps: CheckLocatorDep[];
   dirs: CheckLocatorDir[];
+};
+export type CheckCacheBundle = {
+  bundleV: typeof CHECK_BUNDLE_VERSION;
+  locator: CheckLocatorEntry;
+  report: unknown;
 };
 
 export type CheckLocatorKeyInput = {
@@ -163,13 +170,48 @@ function stableContentSha(path: string): string | undefined {
 }
 
 function dirFingerprint(path: string): CheckLocatorDir | undefined {
-  try {
-    const st = statSync(path);
-    if (!st.isDirectory()) return undefined;
-    return { path, mtimeMs: st.mtimeMs, size: st.size };
-  } catch {
-    return undefined;
+  return getBatchDirFingerprint(path, () => {
+    try {
+      const st = statSync(path);
+      if (!st.isDirectory()) return undefined;
+      return { path, mtimeMs: st.mtimeMs, size: st.size };
+    } catch {
+      return undefined;
+    }
+  });
+}
+
+function buildCheckCacheLocator(opts: {
+  cacheKey: string;
+  sourcePath: string;
+  depContents: ReadonlyArray<{ path: string; content: string | null }>;
+}): CheckLocatorEntry | undefined {
+  const deps: CheckLocatorDep[] = [];
+  const seenDeps = new Set<string>();
+  const dirs = new Map<string, CheckLocatorDir>();
+  const addDir = (path: string): boolean => {
+    if (dirs.has(path)) return true;
+    const fp = dirFingerprint(path);
+    if (fp === undefined) return false;
+    dirs.set(path, fp);
+    return true;
+  };
+  if (!addDir(dirname(resolve(opts.sourcePath)))) return undefined;
+  for (const item of opts.depContents) {
+    if (item.content === null) return undefined;
+    const p = resolve(item.path);
+    if (seenDeps.has(p)) continue;
+    seenDeps.add(p);
+    const sha = getBatchDepSha(p, item.content, sha256Hex);
+    deps.push({ path: p, sha });
+    if (!addDir(dirname(p))) return undefined;
   }
+  return {
+    v: CHECK_LOCATOR_VERSION,
+    key: opts.cacheKey,
+    deps,
+    dirs: [...dirs.values()],
+  };
 }
 
 /**
@@ -187,34 +229,65 @@ export function writeCheckCacheLocator(
   },
 ): void {
   try {
-    const deps: CheckLocatorDep[] = [];
-    const seenDeps = new Set<string>();
-    const dirs = new Map<string, CheckLocatorDir>();
-    const addDir = (path: string): boolean => {
-      if (dirs.has(path)) return true;
-      const fp = dirFingerprint(path);
-      if (fp === undefined) return false;
-      dirs.set(path, fp);
-      return true;
-    };
-    if (!addDir(dirname(resolve(opts.sourcePath)))) return;
-    for (const item of opts.depContents) {
-      if (item.content === null) return;
-      const p = resolve(item.path);
-      if (seenDeps.has(p)) continue;
-      seenDeps.add(p);
-      deps.push({ path: p, sha: sha256Hex(item.content) });
-      if (!addDir(dirname(p))) return;
-    }
-    const entry: CheckLocatorEntry = {
-      v: CHECK_LOCATOR_VERSION,
-      key: opts.cacheKey,
-      deps,
-      dirs: [...dirs.values()],
-    };
-    disk.set(opts.locatorKey, entry);
+    const entry = buildCheckCacheLocator(opts);
+    if (entry !== undefined) disk.set(opts.locatorKey, entry);
   } catch {
     /* optional: locator write is an optimization only */
+  }
+}
+
+/**
+ * Write locator + serialized report as a single atomic cache entry under the
+ * locator key. Collapses the former two writes (report entry + locator entry)
+ * into one temp-file rename. Returns false when no valid locator can be built
+ * (caller then writes the legacy report-only entry).
+ */
+export function writeCheckCacheBundle(
+  disk: { set(key: string, value: unknown): void },
+  opts: {
+    locatorKey: string;
+    cacheKey: string;
+    sourcePath: string;
+    depContents: ReadonlyArray<{ path: string; content: string | null }>;
+    report: unknown;
+  },
+): boolean {
+  try {
+    const locator = buildCheckCacheLocator(opts);
+    if (locator === undefined) return false;
+    const bundle: CheckCacheBundle = {
+      bundleV: CHECK_BUNDLE_VERSION,
+      locator,
+      report: opts.report,
+    };
+    disk.set(opts.locatorKey, bundle);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function isCheckCacheBundle(value: unknown): value is CheckCacheBundle {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  const v = value as Partial<CheckCacheBundle>;
+  return v.bundleV === CHECK_BUNDLE_VERSION && typeof v.report === "object" && v.report !== null;
+}
+
+/** Read a combined bundle report for `cacheKey` from the locator slot. */
+export function readCheckCacheBundleReport(
+  disk: { get<T>(key: string): T | undefined },
+  locatorKey: string | undefined,
+  cacheKey: string,
+): unknown | undefined {
+  if (locatorKey === undefined) return undefined;
+  try {
+    const value = disk.get<unknown>(locatorKey);
+    if (!isCheckCacheBundle(value)) return undefined;
+    if (!isValidCheckLocatorEntry(value.locator)) return undefined;
+    if (value.locator.key !== cacheKey) return undefined;
+    return value.report;
+  } catch {
+    return undefined;
   }
 }
 
@@ -226,7 +299,6 @@ export function readUnsignedCacheEntry<T>(
 ): T | undefined {
   try {
     const p = checkCacheFilePath(root, key);
-    if (!existsSync(p)) return undefined;
     const parsed = JSON.parse(readFileSync(p, "utf-8")) as {
       abi?: unknown;
       value?: unknown;

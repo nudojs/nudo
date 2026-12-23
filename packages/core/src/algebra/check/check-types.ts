@@ -6,7 +6,14 @@ import { type Abs } from "../abs.ts";
 import type { AbsModuleExports } from "../abs-modules.ts";
 import type { AbsCallRecord } from "../ast-records.ts";
 import type { RunTranspiledOptions } from "../exec/run.ts";
+import type { EvalAbsAssignRecord, EvalCallRecord } from "../exec/calls.ts";
 import type { File as BabelFile } from "@babel/types";
+
+export type PrecomputedRootEval = {
+  run: Record<string, unknown>;
+  calls: readonly EvalCallRecord[];
+  assignRecords: readonly EvalAbsAssignRecord[];
+};
 
 /**
  * check 选项：core 不碰 fs；host 用 loadModule 喂 require 目标源码。
@@ -23,6 +30,14 @@ export type CheckOptions = {
    * parses `source` exactly as before.
    */
   parsedFile?: BabelFile;
+  /**
+   * Internal CLI check handoff: root module evaluation already completed by
+   * the diagnostics-only analyzer with equivalent options. checkSource skips
+   * its second root evaluation only when its sidecar/injection state is also
+   * equivalent (no skips/opaque overrides/mocks/envGlobals); otherwise the
+   * original root eval path runs. Never part of memo keys.
+   */
+  precomputedRootEval?: PrecomputedRootEval;
   /**
    * 侧车 ambient 绑定开关（host 从 package.json#nudo.contract.autoBind
    * 解析后下传；默认 true）。false = check/LSP 执法路径不自动加载侧车

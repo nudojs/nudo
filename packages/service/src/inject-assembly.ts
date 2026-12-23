@@ -69,15 +69,23 @@ export function buildEvalInjection(
   composed: ComposedEvalModules;
   /** Root AST already parsed by the host parse policy (shared with check). */
   ast: ReturnType<typeof parse>;
+  /** Extracted function directives (shared with analyzer diagnostics). */
+  functions: ReturnType<typeof extractDirectives>;
+  /** File-level directives extracted from the same AST. */
+  fileDirectives: ReturnType<typeof extractFileDirectives>;
+  /** Parsed mock seeds (including fromErrors) for the same AST. */
+  seeds: ReturnType<typeof mockDirectivesToAbsSeeds>;
 } {
   let reps!: ReturnType<typeof collectEvalReplacementsFromProgram>;
   let fileDirectives: ReturnType<typeof extractFileDirectives> | undefined;
+  let extractedFunctions: ReturnType<typeof extractDirectives> | undefined;
   let parsedAst!: ReturnType<typeof parse>;
   const seedPkg = runWithDirectiveDiags(dirDiags, () => {
     const ast = parseAst(filePath, source);
     parsedAst = ast;
     reps = collectEvalReplacementsFromProgram(ast.program, source, { diags: dirDiags });
-    const seeds = mockDirectivesToAbsSeeds(extractDirectives(ast), {
+    extractedFunctions = extractDirectives(ast);
+    const seeds = mockDirectivesToAbsSeeds(extractedFunctions, {
       fromFile: filePath,
     });
     // D1 同族：JSDoc 块内错位的文件级指令族标签（@nudo:env / @nudo:mock-module）
@@ -141,5 +149,13 @@ export function buildEvalInjection(
       : {}),
     ...(reps.opaques.length > 0 ? { opaqueOverrides: reps.opaques } : {}),
   };
-  return { inject, mockFromErrors, composed, ast: parsedAst };
+  return {
+    inject,
+    mockFromErrors,
+    composed,
+    ast: parsedAst,
+    functions: extractedFunctions ?? [],
+    fileDirectives: fileDirectives ?? [],
+    seeds: seedPkg,
+  };
 }

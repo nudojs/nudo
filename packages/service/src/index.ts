@@ -19,6 +19,8 @@ import "./babel/register.ts";
 // ─── Analyzer（文件分析 / 诊断 / 调用点） ────────────────────────────
 export {
   type AnalysisResult,
+  type PreparedCheckAnalysis,
+  type RootEvalCapture,
   type FunctionAnalysis,
   type CaseResult,
   type CaseHint,

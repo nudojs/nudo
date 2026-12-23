@@ -810,6 +810,73 @@ export function bindingsOf(run: Record<string, unknown>): Map<string, unknown> |
   return runBindings.get(run);
 }
 
+const MAX_TRANSPILE_CACHE = 64;
+const MAX_TRANSPILE_SOURCE = 512 * 1024;
+const transpiledModuleCache = new Map<string, ReturnType<typeof transpileModule>>();
+
+function transpileSetKey(set: ReadonlySet<string> | undefined): string {
+  if (set === undefined || set.size === 0) return "";
+  return [...set].sort().join("\u0001");
+}
+
+/**
+ * Pure `transpileModule` memo for the common no-injection path. Only caches
+ * when no directive replacement/as/opaque/skip tables are supplied (those
+ * carry Abs values / source offsets whose identity or mutable collectors make a
+ * string key unsafe); key includes source plus every primitive option that
+ * changes emit output. Bounded LRU prevents source-code retention growth.
+ */
+function transpileModuleCached(
+  source: string,
+  opts: TranspileOptions,
+): ReturnType<typeof transpileModule> {
+  if (
+    source.length > MAX_TRANSPILE_SOURCE ||
+    (opts.replacements !== undefined && opts.replacements.length > 0) ||
+    (opts.asOverrides !== undefined && opts.asOverrides.length > 0) ||
+    (opts.opaqueOverrides !== undefined && opts.opaqueOverrides.length > 0) ||
+    opts.skips !== undefined ||
+    opts.cellPrototype !== undefined ||
+    opts.anchorDeclNodes !== undefined ||
+    opts.unsupportedRecords !== undefined
+  ) {
+    return transpileModule(source, opts);
+  }
+  const key = [
+    String(source.length),
+    source,
+    opts.target ?? "",
+    opts.runtimeImport === null ? "\u0000null" : (opts.runtimeImport ?? ""),
+    opts.mode ?? "",
+    opts.filename ?? "",
+    opts.strictMode ? "strict1" : "strict0",
+    opts.degradeUnsupported ? "degrade1" : "degrade0",
+    String(opts.maxLoopIters ?? ""),
+    opts.lenientGlobals ? "lenient1" : "lenient0",
+    opts.recordPositions ? "pos1" : "pos0",
+    opts.assumeDirectiveFile ? "assume1" : "assume0",
+    opts.disableAsyncGen ? "noAsyncGen" : "asyncGen",
+    opts.disableGenLive ? "noGenLive" : "genLive",
+    opts.thisParam ?? "",
+    transpileSetKey(opts.userIdents),
+    transpileSetKey(opts.mockNames),
+    transpileSetKey(opts.shadowedIntrinsics),
+  ].join("\0");
+  const hit = transpiledModuleCache.get(key);
+  if (hit !== undefined) {
+    transpiledModuleCache.delete(key);
+    transpiledModuleCache.set(key, hit);
+    return hit;
+  }
+  const out = transpileModule(source, opts);
+  if (transpiledModuleCache.size >= MAX_TRANSPILE_CACHE) {
+    const oldest = transpiledModuleCache.keys().next().value;
+    if (oldest !== undefined) transpiledModuleCache.delete(oldest);
+  }
+  transpiledModuleCache.set(key, out);
+  return out;
+}
+
 /**
  * 执行一段 求值引擎程序，返回顶层 `export function` / `export const`。
  */
@@ -967,7 +1034,7 @@ function runTranspiledInner(
       compileOptions,
       opts.rawAst,
       resolveDependencies,
-    ) ?? transpileModule(source, transpileOptions);
+    ) ?? transpileModuleCached(source, transpileOptions);
   let js = transpiled.code;
   const meta = transpiled.meta;
   // 算子名卫生（transpile/hygiene.ts）：转译产物在用户声明与运行时算子同名

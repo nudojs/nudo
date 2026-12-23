@@ -21,7 +21,7 @@ registerHooks({
     const resolved = nextResolve(specifier, context);
     if (
       resolved.url.includes("/commands/check-command.ts") ||
-      /\\/check-command-[^/]+\\.js$/.test(resolved.url)
+      /\\/check-command-(?!spec-)[^/]+\\.js$/.test(resolved.url)
     ) {
       const err = new Error("blocked full check command: " + resolved.url);
       err.code = "ERR_MODULE_NOT_FOUND";
@@ -130,6 +130,62 @@ describe("check warm-cache --json fast path", () => {
     const c2 = runCliBlockingCheckCommand(complex, ["check", "src", "--json"]);
     expect(c2.status).not.toBe(0);
     expect(c2.stderr).toContain("blocked full check command");
+  });
+
+  it("renders check --help without loading the full check command", () => {
+    const dir = fixture();
+    const help = runCliBlockingCheckCommand(dir, ["check", "--help"]);
+    expect(help.status, help.stderr).toBe(0);
+    expect(help.stderr).not.toContain("blocked full check command");
+    expect(help.stdout).toContain("Gate contracts + entry throws");
+    expect(help.stdout).toContain("Observation options:");
+    expect(help.stdout).toContain("--entry-throws <mode>");
+  });
+
+  it("hits the quiet clean fast path without loading the full command", () => {
+    const dir = fixture();
+    const cold = runCli(["check", "src/dep.js", "--quiet"], { cwd: dir });
+    expect(cold.status, cold.stderr).toBe(0);
+    expect(cold.stdout).toContain("OK");
+    const warm = runCliBlockingCheckCommand(dir, ["check", "src/dep.js", "--quiet"]);
+    expect(warm.status, warm.stderr).toBe(0);
+    expect(warm.stderr).not.toContain("blocked full check command");
+    expect(warm.stdout).toBe(cold.stdout);
+  });
+
+  it("accepts explicit default-valued config entries on the fast path", () => {
+    const dir = tmpProject("nudo-fast-defaults-", {
+      "package.json": JSON.stringify({
+        name: "fast-defaults-fixture",
+        version: "1.0.0",
+        private: true,
+        type: "module",
+        nudo: {
+          cache: { dir: ".nudo-cache", sign: false },
+          contract: { autoBind: true },
+          analysis: {
+            mode: "exports",
+            evalMissingSlot: "off",
+            callSiteBudget: 3,
+            maxForks: 5000,
+            include: [],
+            exclude: [],
+            diagnostics: "default",
+          },
+          check: { profile: "strict", entryThrows: "error", ignoreThrows: [] },
+          env: [],
+          mocks: {},
+        },
+      }),
+      "src/dep.js": "export function inc(x) {\n  return x + 1;\n}\n",
+      "src/dep.nudo.js": `import { fn, number } from "@nudojs/core";\n\nexport const inc = fn({ x: number() }, number());\n`,
+    });
+    const cold = runCli(["check", "src/dep.js", "--json"], { cwd: dir });
+    expect(cold.status, cold.stderr).toBe(0);
+    const warm = runCliBlockingCheckCommand(dir, ["check", "src/dep.js", "--json"]);
+    expect(warm.status, warm.stderr).toBe(0);
+    expect(warm.stderr).not.toContain("blocked full check command");
+    expect(warm.stdout).toBe(cold.stdout);
   });
 
   it("supports manifest-declared package contracts and invalidates on contract edit", () => {
