@@ -42,8 +42,6 @@
 
 | ID | 事项 | 现状 / 证据 | 建议 |
 |---|---|---|---|
-| **A3** | 对象索引签名残余：`Object.assign` 不复制 `src.index`；`for-in` / `getOwnPropertyNames` 键面保守 | 读/写基础面已收口（`index` 进入 `Object.keys/values/entries` 与 `$idxSet`/`$setKey`）；代数 spread 双侧 index 合并与计算键写 `index.key` 已收口（`object-computed-key-keyset.test.ts`）；以上为剩余保守面，sound，非错值 | 保留（按采用证据推进） |
-| **A7** | 精度残余：`$arrRest` / `$idx` 的 sum 分支值域仍并入 throwing 臂；模块顶层调用被吸收的 throw 在模块体 `try` 中不可见（折 `unknown`，catch 不执行） | 均为 precision（非 soundness）；后者的口径已在 `cli-semantics` / CHANGELOG 写明 | 保留在精度 backlog，不阻塞 |
 | **A9** | 性能/基线维护：`nudo health` 冷释放重建墙钟；`emit/__tests__` 单文件瞬时峰值 | OSS 分包上限基线刷新策略已定（D6=B）：仅在 `benchmark:oss:gate` 超信封或用户报告时重测，口径归属 `benchmark/oss/README.md`，不再作为定期待办；冷释放重建与单文件峰值是已知残余（`limitations.md` 大树内存行）；不影响门禁正确性 | 保留（维护项，低优先） |
 | **A10** | 注解面/渲染面已知精度缺口（记档） | TypedArray 品牌成员面、RegExp `exec` 元素 `unknown`、`globalThis` 未在 capabilities、`format.ts` 无构造签名渲染、`typeof parseInt` 值 `any`、`new Set(xs)[0]` 数字下标、`forEach` 回落快照 | 保留为有损边界；除非有采用证据，否则不排期 |
 
@@ -92,6 +90,7 @@
 | ID | 事项 | 选项 / 说明 |
 |---|---|---|
 | **D4** | guard / schema / standard / migrate 升 1.0 的稳定性标准与发布门槛 | 当前 `release-strategy.md` 标 0.x experimental（minor 可破坏）。需 owner 定：验收门禁（validator:roundtrip、真实包采用证据）、breaking 政策与时间表；未定前保持 experimental |
+| **D7** | 原 A7b：模块顶层调用被吸收的 throw 在模块体 `try` 中不可见（折 `unknown`，catch 不执行） | 最小 repro 已确认：`try { v = boom(); } catch { v = "caught"; }` → `unknown` + `nudo:top-level-call-throws` warning；根因模块加载未建 `ExitScope`，`$tryMark` no-op，吸收 guard 误判无用户 try。方案：A. 模块体整体包 `runWithLoopExits`（语义最完整，core 影响面中等）；B. 独立 try-depth guard（改动小，仅修硬抛 catch，soft may-throw 仍不完整）；C. 转译器传 `inTry` 标记（改 emit/ABI，性价比低）。待 owner 选方案后再改控制流 |
 
 ---
 

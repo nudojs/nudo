@@ -49,7 +49,7 @@ import {
   anyMemberResult,
 } from "../../member-diag.ts";
 import { errorTypeAbs, recordMayThrow } from "../../may-throw.ts";
-import { evalSumMembersInPlace } from "../sum-parts.ts";
+import { collectSumMembers, evalSumMembersInPlace, settleSumMembers } from "../sum-parts.ts";
 import { noteHeapWrite } from "../../../state/heap-barrier.ts";
 import { getEvalClass } from "../../../state/class-registry.ts";
 /** 写累积索引值域的宽度上限：超限 ⇒ 保守 unknown（对象身份键不再随写增长） */
@@ -346,7 +346,11 @@ export function $idx(
     // 而 marker 无法区分「循环不变量保证在界内」（#98 循环 DP 表，要零
     // 误报）与「真实无约束下标」（d[i][0] 原生 h(5) 必抛，穿门不报）——
     // 按类压制换 #98 零误报；理想收窄 = Φ 导出下标在界 pred（issue #98）。
-    const parts = a.shape.members.map((m) => {
+    // 非 nullish 成员的下标读抛（Proxy get 陷阱 / 内层 delegating 等）是
+    // **throw 出口**——try/catch 可吸收、函数边界并入 throws；值只 join
+    // 未抛成员，全成员都抛 ⇒ 确定抛；空 sum 折 unknown（DEC-006）。
+    // nullish 臂不硬抛（保持上述软记录/透传语义）。
+    const { parts, thrown } = collectSumMembers(a.shape.members, (m) => {
       if (isNullishAbs(m)) {
         if (!isOobUndef(m)) {
           if (!opts?.silent) {
@@ -363,7 +367,7 @@ export function $idx(
       }
       return $idx(m, i, opts);
     });
-    return parts.length ? parts.reduce((x, y) => joinAbs(x, y)) : unknown;
+    return settleSumMembers(parts, thrown);
   }
   // C1.3：对象 + key 投影；闭 shape miss / 未知 key 必须并入 undefined
   if (a.shape.k === "obj" || (a.shape.k === "brand" && a.shape.shape.shape.k === "obj")) {

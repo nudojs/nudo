@@ -27,7 +27,7 @@ nudo export <path> [--format dts|guard|schema|standard] [--out dir] [--include-r
 
 | 格式 | 产物 | 投影输入 | 何时用 |
 |---|---|---|---|
-| `dts` | TypeScript 声明（默认） | 契约与调用点证据：参数放宽，返回保持精度；TypeScript 输入走编译器自己的发射 | JS 包给 TS 编辑器 / npm 的类型 |
+| `dts` | TypeScript 声明（默认） | 契约与调用点证据：参数放宽，返回保持精度；TypeScript 与 JavaScript 输入走同一 Abs/contract 投影 | JS 包给 TS 编辑器 / npm 的类型 |
 | `guard` | 零 import ESM 运行时校验器（`validate<Ident>` / `is<Ident>` / `assert<Ident>` 及返回版） | 经共享语义入口层的契约与调用点证据；仅文档化支持子集，不支持的 entry fail-closed 并产生诊断 | 不依赖校验器运行时的运行时守卫 |
 | `schema` | zod ESM 模块（`import { z } from "zod";`、`<Ident>Args` / `<Ident>Return`） | 同一语义入口层；不支持的 entry 变 `z.never()` 并产生诊断；`zod` v4 运行时由消费方提供（`zod@^4`，测试使用 `^4.6.7`） | API 边界的 zod schema |
 | `standard` | 零 import ESM Standard Schema v1 对象（`<Ident>Args` / `<Ident>Return` 带 `~standard`） | 同一语义入口层；不支持的 entry fail-closed 并产生诊断 | Standard Schema v1 消费方 |
@@ -104,7 +104,7 @@ nudo export src/api/inline.js --format dts
 export declare function createUser(input: { name: string; age: number }): { id: number; name: string; age: number };
 ```
 
-多个 case 时签名保持单一 —— 形参合并并跨 case 拓宽；每个 case 的精确结果保留在 `Case:` JSDoc 行（调试用外延注记，不是契约产物）。写入目录：`nudo export <file> --format dts --out <dir>`。
+多个 case 时签名保持单一 —— 形参合并并跨 case 拓宽；每个 case 的精确结果保留在 `Case:` JSDoc 行（调试用外延注记，不是契约产物）。写入目录生成 `.d.ts`：`nudo export <file> --format dts --out <dir>`。
 
 `dts` 投影**模块导出面** —— 只出现 `export` / `export default` / CJS `exports` 绑定；非导出顶层函数保持内部。契约与调用点证据喂入同一签名（与 `nudo check` 同数据源）；`@nudo:case` 调试见证**不**进入发布面 —— `nudo export` 以 `caseMode: "none"` 分析，与门禁一致：既无契约又无调用点证据的形参保持 `any` —— 即 `nudo check` 对未约束入口形参打印的值。
 

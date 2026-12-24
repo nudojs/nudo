@@ -31,6 +31,7 @@ import {
   iterableExactElements,
 } from "./iterable-capability.ts";
 import { guardIterable } from "./iterable-guard.ts";
+import { evalSumMembers } from "../sum-parts.ts";
 
 export function $arrRest(a: Abs, start: number): Abs {
   // Bug 22：侧表迭代物（生成器对象）rest 解构按元素切片（原 tuple 路径）
@@ -80,9 +81,11 @@ export function $arrRest(a: Abs, start: number): Abs {
     );
   }
   if (a.shape.k === "sum") {
-    // DEC-006：空 sum 成员 join 无单位元——不得裸 reduce
-    const parts = a.shape.members.map((m) => $arrRest(m, start));
-    return parts.length ? parts.reduce((x, y) => joinAbs(x, y)) : unknown;
+    // sum = 替代路径的并：某成员 rest 解构抛（用户迭代物 / 内层 delegating
+    // 成员等）是 **throw 出口**——try/catch 可吸收、函数边界并入 throws；
+    // 值只 join 未抛成员，全成员都抛 ⇒ 确定抛；空 sum 折 unknown（DEC-006：
+    // 成员 join 无单位元，不得裸 reduce）。口径同 evalSumMembers。
+    return evalSumMembers(a.shape.members, (m) => $arrRest(m, start));
   }
   if (a.shape.k === "tuple") {
     // 源带 rest 槽：尾段含 rest 的未知长度元素，不得只切固定位前缀

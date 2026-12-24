@@ -122,24 +122,27 @@ fail-closed；契约与失效见 [`cache-invalidation.md`](./cache-invalidation.
   预算截断对窗后增长槽位 `markInterrupted`（sound、偏宽）；有具体出口的延展不变；
   `$switch` 同侧信道。
 - **sum 成员分派的抛错语义（单一判据）**：`evalSumMembers`（`exec/runtime/sum-parts.ts`）
-  同时服务 `$get` 的 sum 分派与 `$call` 的 union 分派：成员被建模的抛进 throw 出口、
-  值只 join 未抛成员、全成员都抛才重抛 join；`$set` / `$idxSet` / `$invoke`（含 nullish 臂）/
-  `$del` / `$in` / `$len` / `$objRest` 等分派点全部套用。残余精度（`$arrRest` / `$idx`
-  的 throwing 臂值域）见 [`plans/2026-12-24-open-tasks-reapproval.md`](./plans/2026-12-24-open-tasks-reapproval.md) A7。
+  同时服务 `$get` 的 sum 分派、`$call` 的 union 分派与 `$arrRest` sum 分派：成员被建模的抛进
+  throw 出口、值只 join 未抛成员、全成员都抛才重抛 join；`$set` / `$idxSet` / `$invoke`
+  （含 nullish 臂）/ `$del` / `$in` / `$len` / `$objRest` / `$idx` / `$arrRest` 等分派点
+  全部套用（`$idx` 的 nullish / OOB marker 软处理口径不变）。
 - **模块装载的 may-throw 会话隔离**：`runTranspiled` 为模块体（含依赖图内各模块）开独立
   may-throw 会话（`runWithMayThrowSession`），装载期 soft 效果不记到触发重装载的函数入口；
   模块初始化期直调注入模块表值且无用户 try 帧时吸收 `NudoThrow`（结果 `unknown`、调用点
   `nudo:top-level-call-throws` warning）；自身顶层确定抛 / 句法必抛（`nudo:module-throw`）/
   原生异常仍 fatal；顶层求值被抛错中止落 `nudo:module-eval-aborted`（warning）且成因经
-  作用域化 sink 取。模块体 `try` 看不到被吸收的抛（已知精度边界）。
+  作用域化 sink 取。模块体 `try` 看不到被吸收的抛（已知精度边界；最小 repro 与方案见
+  [`plans/2026-12-24-open-tasks-reapproval.md`](./plans/2026-12-24-open-tasks-reapproval.md) D7）。
 - **完整性谓词三态**：`Object.isFrozen` / `isSealed` / `isExtensible` 的「无证据」三态只适用于
   外部来源值（入口参数域、env/mock 全局；WeakSet 身份侧表 + 快照副本迁移）；引擎自建对象
   （字面量 / 内建产物 / `new` 实例）在创建时可扩展且未被动过 ⇒ definite；`Object.create`
   产物不需身份打标。
 - **对象 index 签名键面**：`Object.keys` / `values` / `entries` 与 `in` 消费 `obj.index`：
   存在 index 时键集无界（不折 exact / 字面量元组），`values` / `entries` 元素域 = 已知固定槽
-  值域 ∪ `index.value`；抽象键写经 `$idxSet` / `$setKey` 写 `index.value`。`fromWrite` 是
-  分析 facet，不可由契约声明。
+  值域 ∪ `index.value`；抽象键写经 `$idxSet` / `$setKey` 写 `index.value`。`Object.assign`
+  对 `src.index` 做保守 key/value 合并（frozen/sealed/nonext/只读目标记 may-throw，不能用
+  index 的 tuple/brand/fn 目标走 open/partial 降级）；`for-in` / `getOwnPropertyNames` 对
+  含 index 的 obj 折 partial 字符串键面。`fromWrite` 是分析 facet，不可由契约声明。
 - **集合基数不变量**：元素可能相等或数量未知的集合 / 展开结果（`makeSetAbs`、`$concat` /
   `$arrRest` 等）不得给出 `#exact` 基数；唯一判据 `collectionExactLen`（Map/Set 条目表
   区分精确条目与「代表表」`cardinalityUnknown`；成员性可确切而基数不确切）。
