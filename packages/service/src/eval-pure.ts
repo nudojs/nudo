@@ -79,6 +79,9 @@ export function applyPureMarkers(
     if (analysis !== null && typeof analysis === "object" && Object.hasOwn(analysis, name)) {
       const read = (analysis as Record<string, unknown>)[name];
       if (typeof read === "function") markPureTarget((read as () => unknown)(), name);
+      else if (read !== null && typeof read === "object" && "v" in read) {
+        markPureTarget((read as { v: unknown }).v, name);
+      }
     }
   }
 }

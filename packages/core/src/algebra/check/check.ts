@@ -31,7 +31,7 @@ import {
 } from "../contract/ts-type-leaves.ts";
 import type { AbsAssignRecord, AbsCallRecord } from "../ast-records.ts";
 import { contractSegmentLocs } from "../refine.ts";
-import { runWithCollectorScope } from "../collector-scope.ts";
+import { runWithCollectorScopeSync } from "../collector-scope.ts";
 import {
   auditSidecarContractBindings,
   formatConstraint,
@@ -197,7 +197,7 @@ export function checkSource(
   // 嵌套调用（analyzeFile 内 / 宿主外层已开作用域）零开销复用外层 store。
   // 契约解析会话总是按 checkSource 新开：即使宿主在更外层开了 collector
   // 作用域，两次 check 也不得共享契约缓存 / 诊断 / 跨模块面注册表。
-  return runWithCollectorScope(() =>
+  return runWithCollectorScopeSync(() =>
     runWithContractSessionSync(() => checkSourceInScope(filePath, source, phi, opts)),
   );
 }

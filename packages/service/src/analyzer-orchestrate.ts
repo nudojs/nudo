@@ -13,6 +13,7 @@ import {
   endDepFingerprintEpoch,
   getEvalFallbackStats,
   runWithCollectorScope,
+  runWithCollectorScopeSync,
 } from "@nudojs/core/internal";
 import { collectEvalGateFailures } from "./check-issues.ts";
 import { findProjectConfig, contractConfig, analysisConfig } from "./evaluator/config.ts";
@@ -282,7 +283,7 @@ export function analyzeFile(
 ): AnalysisResult {
   // collector 作用域（幂等）：分析的 collector 安装点在此内层——同步入口同样
   // 先开作用域；嵌套（checkSource / analyzeFileAsync 外层）零开销复用。
-  return runWithCollectorScope(() =>
+  return runWithCollectorScopeSync(() =>
     withDepFingerprintEpoch(() => {
       // 共享写边界必须先于任何会话缓存读（analysis-file / eval / abs-module / harvest）
       enforceSharedWriteBoundary();

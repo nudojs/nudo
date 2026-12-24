@@ -2,7 +2,7 @@
  * Typed Babel AST narrowers / navigation helpers.
  * Replace ad-hoc `as any` property walks in service/lsp with these.
  */
-import { isExpression } from "@babel/types";
+import { isExpressionNode as isExpression } from "@nudojs/core/internal";
 import type {
   AssignmentExpression,
   ClassBody,

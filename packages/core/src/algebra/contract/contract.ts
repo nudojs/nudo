@@ -45,6 +45,7 @@ import { createScopedDiagChannel } from "../diagnostics/diag-channel.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import {
   createScopedSlot,
+  isSyncCollectorScopeActive,
   registerCollectorScopeParticipant,
 } from "../collector-scope.ts";
 import {
@@ -591,20 +592,33 @@ function noteSidecarLoadFailure(sidecarPath: string, reason: string): boolean {
  * 轮内文件不变 ⇒ 同一轮的探测结果恒等；作用域外（一次性脚本 / 直接 API
  * 调用）没有失效时机 ⇒ 不记忆。
  */
-const sidecarBaseMemo = new AsyncLocalStorage<
-  WeakMap<
-    (spec: string, fromFile: string) => string | undefined,
-    Map<string, { src: string; base: string }>
-  >
->();
-registerCollectorScopeParticipant((body) => sidecarBaseMemo.run(new WeakMap(), body));
+type SidecarBaseMemo = WeakMap<
+  (spec: string, fromFile: string) => string | undefined,
+  Map<string, { src: string; base: string }>
+>;
+const sidecarBaseMemo = new AsyncLocalStorage<SidecarBaseMemo>();
+const sidecarBaseMemoSyncStack: SidecarBaseMemo[] = [];
+registerCollectorScopeParticipant((body) => {
+  const fresh: SidecarBaseMemo = new WeakMap();
+  if (isSyncCollectorScopeActive()) {
+    sidecarBaseMemoSyncStack.push(fresh);
+    try {
+      return body();
+    } finally {
+      sidecarBaseMemoSyncStack.pop();
+    }
+  }
+  return sidecarBaseMemo.run(fresh, body);
+});
 
 function sidecarBaseOf(
   fromFile: string,
   source: string,
   loadModule: (spec: string, fromFile: string) => string | undefined,
 ): string {
-  const byLoader = sidecarBaseMemo.getStore();
+  const byLoader =
+    sidecarBaseMemoSyncStack[sidecarBaseMemoSyncStack.length - 1] ??
+    sidecarBaseMemo.getStore();
   if (!byLoader) return resolveSidecarBase(fromFile, source, loadModule);
   let byFile = byLoader.get(loadModule);
   if (!byFile) {

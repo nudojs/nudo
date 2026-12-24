@@ -37,7 +37,8 @@
  * - 解构模式收集与 `scope-collect.ts::collectPatternNames` 同形实现，未直接
  *   import，避免 algebra/scan → exec/transpile 的反向依赖与该模块的加载副作用。
  */
-import { VISITOR_KEYS, type File, type Node } from "@babel/types";
+import type { File, Node } from "@babel/types";
+import { VISITOR_KEYS } from "./ast-keys.ts";
 import { literalConstValuesOf, memberKeyNameOf } from "./member-keys.ts";
 
 export type SymbolId = string & { readonly __brand: "SymbolId" };
@@ -701,48 +702,6 @@ function endOf(n: AnyNode): number {
 function nameOf(n: AnyNode | undefined): string | undefined {
   const v = n?.name;
   return typeof v === "string" ? v : undefined;
-}
-
-/**
- * 子节点序 = Babel 遍历序：先按 `VISITOR_KEYS[type]` 的键序，其后是 Babel 未
- * 登记、但持有节点的键（保持覆盖面是 Babel 的超集）。遍历序是事实序：名字
- * 出现位（{@link SemanticIndex.occurrences}）与声明登记序都按它给出，所以不能
- * 依赖对象键序（`SwitchCase` 的键序是 consequent 在前，Babel 先访问 test）。
- */
-function childrenOf(n: AnyNode): Array<{ key: string; node: AnyNode }> {
-  const out: Array<{ key: string; node: AnyNode }> = [];
-  const listed: readonly string[] | undefined =
-    (VISITOR_KEYS as Record<string, readonly string[] | undefined>)[n.type ?? ""];
-  if (listed) {
-    for (let i = 0; i < listed.length; i++) {
-      const key = listed[i]!;
-      if (SKIP_KEYS.has(key)) continue;
-      const v = n[key];
-      if (Array.isArray(v)) {
-        for (let j = 0; j < v.length; j++) {
-          const item = v[j];
-          if (isNode(item)) out.push({ key, node: item });
-        }
-      } else if (isNode(v)) {
-        out.push({ key, node: v });
-      }
-    }
-  }
-  const ownKeys = Object.keys(n);
-  for (let i = 0; i < ownKeys.length; i++) {
-    const key = ownKeys[i]!;
-    if (listed?.includes(key) === true || SKIP_KEYS.has(key)) continue;
-    const v = n[key];
-    if (Array.isArray(v)) {
-      for (let j = 0; j < v.length; j++) {
-        const item = v[j];
-        if (isNode(item)) out.push({ key, node: item });
-      }
-    } else if (isNode(v)) {
-      out.push({ key, node: v });
-    }
-  }
-  return out;
 }
 
 /**
@@ -1685,6 +1644,16 @@ function buildIndex(
    * `var`（collectDeclarations / 循环头 / VariableDeclarator 分支只管其余种类）。
    */
   function hoistVarDeclarations(nodes: readonly unknown[], frame: Frame): void {
+    const visitChildValue = (value: unknown): void => {
+      if (Array.isArray(value)) {
+        for (let i = 0; i < value.length; i++) {
+          const child = value[i];
+          if (isNode(child)) walk(child);
+        }
+      } else if (isNode(value)) {
+        walk(value);
+      }
+    };
     const walk = (n: AnyNode): void => {
       if (opensVarScope(n.type ?? "")) return;
       if (n.type === "VariableDeclaration") {
@@ -1695,7 +1664,19 @@ function buildIndex(
         }
         return; // 初始化式里的函数 / 类体是独立作用域
       }
-      for (const c of childrenOf(n)) walk(c.node);
+      const listed = (VISITOR_KEYS as Record<string, readonly string[] | undefined>)[n.type ?? ""];
+      if (listed !== undefined) {
+        for (let i = 0; i < listed.length; i++) {
+          const key = listed[i]!;
+          if (SKIP_KEYS.has(key)) continue;
+          visitChildValue((n as AnyNode)[key]);
+        }
+      }
+      for (const key in n) {
+        if (!Object.hasOwn(n, key)) continue;
+        if (listed?.includes(key) === true || SKIP_KEYS.has(key)) continue;
+        visitChildValue((n as AnyNode)[key]);
+      }
     };
     for (const n of nodes) if (isNode(n)) walk(n);
   }

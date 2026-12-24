@@ -258,6 +258,12 @@ export function estimateAstBytes(ast: unknown): number {
     if (typeof (obj as { type?: unknown }).type === "string") nodes++;
     for (const key of Object.keys(obj)) {
       if (key === "type" || key === "start" || key === "end") continue;
+      if (key === "loc") {
+        // Every Babel node carries a loc tree of two positions; charge a flat
+        // conservative estimate instead of pushing three tiny objects per node.
+        objects += 3;
+        continue;
+      }
       const child = (obj as Record<string, unknown>)[key];
       if (child !== null && typeof child === "object") stack.push(child);
       else if (typeof child === "string") stringChars += child.length;

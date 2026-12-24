@@ -1,5 +1,6 @@
 /** typeof / in / 用户类型谓词守卫与臂 thunk。 */
-import { VISITOR_KEYS, type File } from "@babel/types";
+import type { File } from "@babel/types";
+import { VISITOR_KEYS } from "../../../scan/ast-keys.ts";
 import { filenameParseVariant, parseSource } from "../../../parse-source.ts";
 import { getSourceRecord, type SourceRecord } from "../../../key/source-record.ts";
 import { buildSemanticIndex, type SymbolId } from "../../../scan/semantic-index.ts";

@@ -69,6 +69,7 @@ export function readFailureOf(e: unknown, fallbackPath: string): LoadReadFailure
 export function guardLoadModule(
   load: (spec: string, fromFile: string) => string | undefined,
   onFailure?: (failure: LoadReadFailure) => void,
+  capabilitiesFrom: ((spec: string, fromFile: string) => string | undefined) | undefined = load,
 ): (spec: string, fromFile: string) => string | undefined {
   const guarded = (spec: string, fromFile: string): string | undefined => {
     try {
@@ -81,7 +82,7 @@ export function guardLoadModule(
       return undefined;
     }
   };
-  return copyLoaderCapabilities(load, guarded);
+  return copyLoaderCapabilities(capabilitiesFrom, guarded);
 }
 
 /** Host loader capabilities attached as function properties (guarded/wrapped loaders must retain them). */

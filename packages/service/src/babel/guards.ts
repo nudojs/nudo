@@ -12,10 +12,14 @@
  *
  * 本模块只读 AST / 选项，不调用 Babel SDK、不改写 AST。
  */
-import { isExpression, isStatement, type Node, type Program } from "@babel/types";
+import type { Node, Program } from "@babel/types";
 import { foldStaticStringExpr } from "@nudojs/core";
 import type { TranspileOptions } from "@nudojs/core";
-import type { DependencySpecEntry } from "@nudojs/core/internal";
+import {
+  isExpressionNode as isExpression,
+  isStatementNode as isStatement,
+  type DependencySpecEntry,
+} from "@nudojs/core/internal";
 
 export type BabelSourceFacts = {
   /** 原源码中运行期 ESM 声明数（import/export，不含 type-only）。 */

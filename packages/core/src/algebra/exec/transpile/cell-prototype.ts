@@ -36,7 +36,7 @@ import type {
   VariableDeclaration,
   VariableDeclarator,
 } from "@babel/types";
-import { cloneNode, VISITOR_KEYS } from "@babel/types";
+import { cloneAstNode, VISITOR_KEYS } from "../../scan/ast-keys.ts";
 import {
   buildBindingIndex,
   type BindingIndex,
@@ -911,7 +911,7 @@ export function lowerCellPrototype(file: File, opts: TranspileOptions = {}): Cel
     selected.push({ ...candidate, cellName });
   }
 
-  const cloned = cloneNode(file, true);
+  const cloned = cloneAstNode(file, true);
   const origToClone = new WeakMap<Node, Node>();
   mapCloneNodes(file as unknown as Node, cloned as unknown as Node, origToClone);
 
@@ -1151,7 +1151,7 @@ export function lowerCellPrototype(file: File, opts: TranspileOptions = {}): Cel
         value.type === "Identifier" ? refCellByNode.get(value) : undefined;
       if (cellName !== undefined) {
         const prop = node as unknown as ObjectProperty;
-        const keyNode = cloneNode(prop.key, true);
+        const keyNode = cloneAstNode(prop.key, true);
         return {
           ...prop,
           shorthand: false,

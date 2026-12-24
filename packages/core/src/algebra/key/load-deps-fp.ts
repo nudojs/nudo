@@ -73,9 +73,9 @@ export type LoadDepsFingerprint = {
 let depFpEpoch: Map<string, LoadDepsFingerprint> | null = null;
 /** 哨兵：Map.get 无法区分 miss 与已缓存的 undefined（文件缺失探测很常见）。 */
 const EPOCH_UNDEFINED = Symbol("nudo.depFingerprintEpoch.undefined");
-let depFpEpochMemo: Map<string, unknown> | null = null;
+let depFpEpochMemo: Map<unknown, unknown> | null = null;
 const depFpEpochStack: Array<Map<string, LoadDepsFingerprint> | null> = [];
-const depFpEpochMemoStack: Array<Map<string, unknown> | null> = [];
+const depFpEpochMemoStack: Array<Map<unknown, unknown> | null> = [];
 const depFpLoaderIds = new WeakMap<object, number>();
 let depFpLoaderSeq = 0;
 
@@ -111,7 +111,10 @@ export function endDepFingerprintEpoch(): void {
  * runs every time (correctness for mutable test/LSP/watch callers). Callers must
  * only cache facts derived from sources that are not written during the epoch.
  */
-export function memoizeDepFingerprintEpoch<T>(key: string, compute: () => T): T {
+export function memoizeDepFingerprintEpoch<T>(
+  key: string | object,
+  compute: () => T,
+): T {
   const memo = depFpEpochMemo;
   if (memo === null) return compute();
   const hit = memo.get(key);
@@ -129,7 +132,9 @@ export function hasDepFingerprintEpoch(): boolean {
 }
 
 /** Read a value cached in the current read-only epoch without computing it. */
-export function peekDepFingerprintEpoch<T>(key: string): { hit: true; value: T } | { hit: false } {
+export function peekDepFingerprintEpoch<T>(
+  key: string | object,
+): { hit: true; value: T } | { hit: false } {
   const memo = depFpEpochMemo;
   if (memo === null) return { hit: false };
   const hit = memo.get(key);

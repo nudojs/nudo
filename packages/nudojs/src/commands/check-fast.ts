@@ -37,7 +37,7 @@ import {
   readdirSync,
   type Dirent,
 } from "node:fs";
-import { basename, dirname, resolve } from "node:path";
+import { basename, dirname, resolve, sep } from "node:path";
 import {
   CHECK_LOCATOR_VERSION,
   checkCacheFilePath,
@@ -160,22 +160,32 @@ function collectDirTargets(dir: string, out: string[]): boolean {
   } catch {
     return false;
   }
+  const dirHasSep = dir.endsWith(sep);
   for (const entry of entries) {
-    const full = resolve(dir, entry.name);
-    let lstat: ReturnType<typeof lstatSync>;
-    try {
-      lstat = lstatSync(full);
-    } catch {
-      return false;
+    const name = entry.name;
+    if (entry.isSymbolicLink()) return false;
+    const full = dirHasSep ? dir + name : dir + sep + name;
+    let isDir = entry.isDirectory();
+    let isFile = entry.isFile();
+    if (!isDir && !isFile) {
+      // d_type unknown fallback: keep the exact lstat classification semantics.
+      let lstat: ReturnType<typeof lstatSync>;
+      try {
+        lstat = lstatSync(full);
+      } catch {
+        return false;
+      }
+      if (lstat.isSymbolicLink()) return false;
+      isDir = lstat.isDirectory();
+      isFile = lstat.isFile();
     }
-    if (lstat.isSymbolicLink()) return false;
-    if (entry.isDirectory()) {
-      if (EXCLUDED_DIRS.has(entry.name)) continue;
+    if (isDir) {
+      if (EXCLUDED_DIRS.has(name)) continue;
       if (!collectDirTargets(full, out)) return false;
       continue;
     }
-    if (!entry.isFile()) continue;
-    const kind = isTargetExtension(entry.name);
+    if (!isFile) continue;
+    const kind = isTargetExtension(name);
     if (kind === "other") return false; // TS/JSX product rules / toolchain
     if (kind === "js") out.push(full);
   }
@@ -659,11 +669,34 @@ function serializeMultiFast(reports: CachedCheckJson[]): Record<string, unknown>
  * was handled (output + exitCode set); false when the caller must use the full
  * CLI path.
  */
+/**
+ * Cheap preflight: if the first requested path's project has no cache root on
+ * disk, the fast cached path can only miss — skip the full target-tree scan
+ * (the full command re-resolves and reports exact path errors). Returning false
+ * here is always conservative: the caller falls back to the full CLI path.
+ */
+function fastCacheRootPresent(paths: readonly string[]): boolean {
+  const firstRaw = paths[0];
+  if (firstRaw === undefined) return false;
+  const first = resolve(firstRaw);
+  let isDir: boolean;
+  try {
+    const st = lstatSync(first);
+    if (st.isSymbolicLink()) return false;
+    isDir = st.isDirectory();
+  } catch {
+    return false;
+  }
+  const config = findSimpleProjectConfig(isDir ? first : dirname(first));
+  return config !== null && existsSync(config.cacheRoot);
+}
+
 export function tryFastCachedCheck(rawArgs: readonly string[]): boolean {
   const args = parseFastArgs(rawArgs);
   if (!args || envBlocksFastPath()) return false;
   const abi = fastAnalysisAbi();
   if (abi === undefined) return false;
+  if (!fastCacheRootPresent(args.paths)) return false;
 
   const targets = resolveFastTargets(args.paths);
   if (!targets) return false;

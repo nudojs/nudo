@@ -28,7 +28,7 @@
  * `packages/core/src/algebra/scan/*.ts` 的**文件头注释**里（族 11 共享契约）。
  */
 
-import { VISITOR_KEYS } from "@babel/types";
+import { VISITOR_KEYS } from "./ast-keys.ts";
 import { parseSource as parse } from "../parse-source.ts";
 import type { RefineEntry } from "../refine.ts";
 import { instantiateConstraint, type NudoConstraint } from "../constraint.ts";

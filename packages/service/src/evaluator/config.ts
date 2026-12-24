@@ -718,12 +718,7 @@ export function findProjectConfig(
   const hit = projectConfigMemo.get(memoKey);
   if (
     hit &&
-    memoizeDepFingerprintEpoch(
-      `project-config:valid:${memoKey}:${hit.chain
-        .map((c) => `${c.pkgPath}\u0000${c.fp ?? ""}`)
-        .join("\u001e")}`,
-      () => projectConfigMemoHit(hit),
-    )
+    memoizeDepFingerprintEpoch(hit, () => projectConfigMemoHit(hit))
   ) {
     // memo 命中**也必须**重写进程级单槽（fork 预算 / 会话 LRU 上限）：
     // 这两个是按项目目录解析的配置，却写进进程级单例；只在 miss 路径写

@@ -142,12 +142,55 @@ function usedIdentifiers(code: string): Set<string> {
   return out;
 }
 
+/**
+ * Module units in practice only reference `$` runtime operators and `__nudo*`
+ * host bindings. Scanning for those prefixes with native indexOf avoids
+ * slicing/inserting every user identifier in the generated module body.
+ */
+function usedPrefixedIdentifiers(code: string): Set<string> {
+  const out = new Set<string>();
+  const len = code.length;
+  let i = 0;
+  while (i < len) {
+    const dollar = code.indexOf("$", i);
+    const underscore = code.indexOf("_", i);
+    let p: number;
+    if (dollar < 0) p = underscore;
+    else if (underscore < 0) p = dollar;
+    else p = dollar < underscore ? dollar : underscore;
+    if (p < 0) break;
+    if (p > 0 && isIdentPartCode(code.charCodeAt(p - 1))) {
+      i = p + 1;
+      continue;
+    }
+    let end = p + 1;
+    while (end < len && isIdentPartCode(code.charCodeAt(end))) end++;
+    out.add(code.slice(p, end));
+    i = end;
+  }
+  return out;
+}
+
+const prefixedNameCache = new WeakMap<readonly string[], boolean>();
+function allNamesPrefixed(names: readonly string[]): boolean {
+  let cached = prefixedNameCache.get(names);
+  if (cached === undefined) {
+    cached = names.every((n) => {
+      const c = n.charCodeAt(0);
+      return c === 36 || c === 95;
+    });
+    prefixedNameCache.set(names, cached);
+  }
+  return cached;
+}
+
 function filteredRuntimeFormals(
   runtimeNames: readonly string[],
   extraNames: readonly string[],
   code: string,
+  prefixedScan = false,
 ): { runtimeNames: string[]; runtimeIndices: number[]; extraNames: string[]; extraIndices: number[] } {
-  const used = usedIdentifiers(code);
+  const used = prefixedScan ? usedPrefixedIdentifiers(code) : usedIdentifiers(code);
   const rtNames: string[] = [];
   const rtIndices: number[] = [];
   for (let i = 0; i < runtimeNames.length; i++) {
@@ -245,7 +288,8 @@ export function compileRuntimeModuleUnit<T = unknown>(
       requireEnv("compileRuntimeModuleUnit").runtimeModuleArgNames(),
       code,
     );
-    const filtered = filteredRuntimeFormals(runtimeNames, extraNames, code);
+    const prefixedScan = allNamesPrefixed(runtimeNames) && allNamesPrefixed(extraNames);
+    const filtered = filteredRuntimeFormals(runtimeNames, extraNames, code, prefixedScan);
     const formals = [...filtered.runtimeNames, ...filtered.extraNames];
     const unit = new Function(...formals, code) as (...vals: unknown[]) => T;
     if (
@@ -282,10 +326,10 @@ export function compileRuntimeModuleUnit<T = unknown>(
  *
  * 无标记（绝大多数模块）⇒ 名单逐字不变。
  */
-function renamedRuntimeArgNames(names: readonly string[], code: string): string[] {
+function renamedRuntimeArgNames(names: readonly string[], code: string): readonly string[] {
   const marker = code.indexOf(OP_RENAME_MARKER_PREFIX);
-  if (marker === -1) return [...names];
+  if (marker === -1) return names;
   const renames = parseOpRenameMarker(code);
-  if (renames.size === 0) return [...names];
+  if (renames.size === 0) return names;
   return names.map((n) => renames.get(n) ?? n);
 }

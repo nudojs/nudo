@@ -34,7 +34,7 @@ import {
   normPath,
   type LoadDepsFingerprint,
 } from "../key/load-deps-fp.ts";
-import { guardLoadModule, copyLoaderCapabilities, type LoadReadFailure } from "../load-guard.ts";
+import { guardLoadModule, type LoadReadFailure } from "../load-guard.ts";
 import type { Phi } from "../pred.ts";
 import { buildEntryExportIndex } from "../scan/semantic-index.ts";
 import { DIAG } from "../diagnostics/diag-codes.ts";
@@ -109,22 +109,23 @@ export function makeCheckSourceScope(
       const loadCache = new Map<string, string | undefined>();
       const raw = opts.loadModule;
       /** 单次装载口（per-call 缓存）：抛错不进缓存 ⇒ 下一消费者重试 */
-      const cachedLoad = copyLoaderCapabilities(
-        raw,
-        (spec: string, from: string): string | undefined => {
-          const k = `${from}\0${spec}`;
-          if (!loadCache.has(k)) loadCache.set(k, raw(spec, from));
-          return loadCache.get(k);
-        },
-      );
+      const cachedLoad = (spec: string, from: string): string | undefined => {
+        const k = `${from}\0${spec}`;
+        if (!loadCache.has(k)) loadCache.set(k, raw(spec, from));
+        return loadCache.get(k);
+      };
       callOpts = {
         ...opts,
-        loadModule: guardLoadModule(cachedLoad, (failure) => {
-          const key = `${failure.path}\0${failure.code}`;
-          if (loadFailureKeys.has(key)) return;
-          loadFailureKeys.add(key);
-          loadReadFailures.push(failure);
-        }),
+        loadModule: guardLoadModule(
+          cachedLoad,
+          (failure) => {
+            const key = `${failure.path}\0${failure.code}`;
+            if (loadFailureKeys.has(key)) return;
+            loadFailureKeys.add(key);
+            loadReadFailures.push(failure);
+          },
+          raw,
+        ),
       };
       // 推测性读：**仅**指纹用（ambient 侧车探测）。不经降级闸 ⇒ 读失败不记
       // 入分析错误；失败仍让指纹标 readError ⇒ 键不可信、禁 memo（错误轮与

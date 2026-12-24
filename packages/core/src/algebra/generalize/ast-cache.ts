@@ -1,5 +1,6 @@
 import { parseSource as babelParse } from "../parse-source.ts";
-import { VISITOR_KEYS, type Node } from "@babel/types";
+import type { Node } from "@babel/types";
+import { VISITOR_KEYS } from "../scan/ast-keys.ts";
 import { hasUseStrictDirective } from "../format/code-text.ts";
 import {
   estimateAstBytes,

@@ -606,6 +606,24 @@ function makeBuilder(
   return builder;
 }
 
+/** Shared method-closure source for primitive builders; each call returns a
+ * fresh own-props copy so callers cannot mutate the cached prototype state. */
+const primitiveBuilderCache = new Map<string, ConstraintBuilder>();
+function primitiveBuilder(prim: PrimName | undefined): ConstraintBuilder {
+  const key = prim ?? "";
+  let cached = primitiveBuilderCache.get(key);
+  if (cached === undefined) {
+    cached = makeBuilder(prim, []);
+    primitiveBuilderCache.set(key, cached);
+  }
+  const copy = Object.create(null) as Record<string, unknown>;
+  for (const key in cached) {
+    copy[key] = (cached as unknown as Record<string, unknown>)[key];
+  }
+  copy.preds = [];
+  return copy as unknown as ConstraintBuilder;
+}
+
 /** 常数界平移：每个 gt/ge/lt/le 右端数字 lit +n；非法形态 throw */
 function shiftBoundPreds(preds: Pred[], n: number): Pred[] {
   return preds.map((p): Pred => {
@@ -629,15 +647,15 @@ function termHasApp(t: Term, fn: string): boolean {
 
 /** number() —— 约束 number 原语 + 后续链式界 */
 export function number(): ConstraintBuilder {
-  return makeBuilder("number", []);
+  return primitiveBuilder("number");
 }
 
 export function boolean(): ConstraintBuilder {
-  return makeBuilder("boolean", []);
+  return primitiveBuilder("boolean");
 }
 
 export function string(): ConstraintBuilder {
-  return makeBuilder("string", []);
+  return primitiveBuilder("string");
 }
 
 /**
@@ -743,7 +761,7 @@ function innerData(c: NudoConstraint): {
 
 /** any() —— 无约束；formatConstraint / draft import 与显示同源 */
 export function any(): ConstraintBuilder {
-  return makeBuilder(undefined, []);
+  return primitiveBuilder(undefined);
 }
 
 /**

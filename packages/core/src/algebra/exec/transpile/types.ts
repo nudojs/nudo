@@ -684,6 +684,14 @@ export type TranspileMeta = {
   exportStars: string[];
   hasDefault: boolean;
   topLevelFnNames: string[];
+  /**
+   * Subset of {@link topLevelFnNames} whose module-local binding is never
+   * reassigned (no assignment/update/var redeclaration/duplicate function
+   * declaration and no direct eval/with in the module). The runtime may
+   * materialize a direct analysis-slot value for these, avoiding a live
+   * thunk call in callTargetOf; mutable names keep the thunk.
+   */
+  stableFnNames: string[];
   declaredNames: string[];
   /**
    * 本单元**会被赋值**、且不是模块级声明的标识符名：成员写的根

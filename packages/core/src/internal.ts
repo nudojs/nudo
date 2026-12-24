@@ -90,6 +90,7 @@ export {
 export {
   type CollectorScopeParticipant, type ScopedSlot,
   createScopedSlot, registerCollectorScopeParticipant, runWithCollectorScope,
+  runWithCollectorScopeSync, runInActiveCollectorScopeSync, isSyncCollectorScopeActive,
 } from "./algebra/collector-scope.ts";
 export {
   type DiagChannel, type ScopedDiagChannel,
@@ -98,6 +99,9 @@ export {
 export {
   hashSource, resetHashSourceCache
 } from "./algebra/key/hash-source.ts";
+export {
+  VISITOR_KEYS, isExpressionNode, isStatementNode, cloneAstNode,
+} from "./algebra/scan/ast-keys.ts";
 export {
   stableAnalyzeKeySource
 } from "./algebra/key/stable-source-key.ts";
@@ -240,7 +244,7 @@ export {
   isNullishAbs, noteAnyMemberMayThrow, noteMemberDispatchMiss,
   noteNullishMemberThrows, noteObjSlotMissing, notePrimMemberMissing,
   noteUnknownMemberMissing, popCallLoc, pushCallLoc, recordMemberDiag,
-  runWithEvalMissingSlot, setEvalMissingSlotEnabled,
+  runWithEvalMissingSlot, runWithEvalMissingSlotSync, setEvalMissingSlotEnabled,
   setMemberDiagCollector, tagAbsOrigin
 } from "./algebra/exec/member-diag.ts";
 export {

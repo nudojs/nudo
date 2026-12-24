@@ -45,6 +45,36 @@ type ScopeFrame = {
 
 /** 全模块唯一的槽位作用域 ALS（plain 槽 / 状态槽共用） */
 const scope = new AsyncLocalStorage<ScopeFrame>();
+/**
+ * 同步分析路径的活动帧：checkSource / runTranspiled / 导出调用 / 分析器
+ * 同步主体都是同步执行，用普通栈帧替代 ALS 读取（槽 get/set 免每步
+ * `getStore()`）。同步入口结束前恢复；异步 host 仍走 ALS。
+ */
+let activeSyncFrame: ScopeFrame | undefined;
+
+function currentFrame(): ScopeFrame | undefined {
+  return activeSyncFrame ?? scope.getStore();
+}
+
+/** 当前是否处于同步 collector 作用域（diag-channel / sidecar memo 等参与者的快路径判据）。 */
+export function isSyncCollectorScopeActive(): boolean {
+  return activeSyncFrame !== undefined;
+}
+
+/** 在已有同步子帧中执行（父帧为同步帧，避免 ALS 帧分配）。 */
+function runInChildFrame<R>(parent: ScopeFrame | undefined, cells: Array<SlotCell | undefined>, body: () => R): R {
+  const child: ScopeFrame = { cells, active: parent?.active === true, setup: false };
+  if (activeSyncFrame !== undefined) {
+    const prev = activeSyncFrame;
+    activeSyncFrame = child;
+    try {
+      return body();
+    } finally {
+      activeSyncFrame = prev;
+    }
+  }
+  return scope.run(child, body);
+}
 
 /** 动态创建的槽仍获得唯一下标；旧 frame 缺该格 ⇒ 读 fallback（旧语义）。 */
 let nextSlotId = 0;
@@ -69,7 +99,7 @@ export function createScopedSlot<T>(init: () => T): ScopedSlot<T> {
   const fallback: SlotCell = { v: init() };
   return {
     get: () => {
-      const frame = scope.getStore();
+      const frame = currentFrame();
       if (frame !== undefined) {
         const cell = frame.cells[id];
         if (cell !== undefined) return cell.v as T;
@@ -77,7 +107,7 @@ export function createScopedSlot<T>(init: () => T): ScopedSlot<T> {
       return fallback.v as T;
     },
     set: (v: T) => {
-      const frame = scope.getStore();
+      const frame = currentFrame();
       if (frame !== undefined) {
         const cell = frame.cells[id];
         if (cell !== undefined) {
@@ -88,7 +118,7 @@ export function createScopedSlot<T>(init: () => T): ScopedSlot<T> {
       fallback.v = v;
     },
     runScoped: <R>(body: () => R) => {
-      const parent = scope.getStore();
+      const parent = currentFrame();
       if (parent !== undefined && parent.setup === true) {
         // 顶层 setup 链：当前 frame 只属于这次同步组合（body 还没开始，也
         // 没有并发者能看见它），直接装入新 cell 等价于子 frame 复制整表，
@@ -101,13 +131,17 @@ export function createScopedSlot<T>(init: () => T): ScopedSlot<T> {
       const current = parent?.cells[id];
       const cells = parent === undefined ? [] : parent.cells.slice();
       cells[id] = { v: current === undefined ? fallback.v : current.v };
-      return scope.run({ cells, active: parent?.active === true, setup: false }, body);
+      return runInChildFrame(parent, cells, body);
     },
     runFresh: <R>(body: () => R) => {
-      const parent = scope.getStore();
+      const parent = currentFrame();
+      if (parent !== undefined && parent.setup === true) {
+        parent.cells[id] = { v: init() };
+        return body();
+      }
       const cells = parent === undefined ? [] : parent.cells.slice();
       cells[id] = { v: init() };
-      return scope.run({ cells, active: parent?.active === true, setup: false }, body);
+      return runInChildFrame(parent, cells, body);
     },
   };
 }
@@ -160,7 +194,7 @@ export function createScopedStateSlot<T>(spec: ScopedStateSpec<T>): ScopedStateS
   });
   return {
     get: () => {
-      const frame = scope.getStore();
+      const frame = currentFrame();
       if (frame !== undefined) {
         const cell = frame.cells[id];
         if (cell !== undefined) return cell.v as T;
@@ -168,7 +202,7 @@ export function createScopedStateSlot<T>(spec: ScopedStateSpec<T>): ScopedStateS
       return fallback.v as T;
     },
     set: (v: T) => {
-      const frame = scope.getStore();
+      const frame = currentFrame();
       if (frame !== undefined) {
         const cell = frame.cells[id];
         if (cell !== undefined) {
@@ -230,13 +264,69 @@ export function currentEvalRoundEpoch(): number {
   return evalRoundEpoch;
 }
 
+function composeScoped<R>(frame: ScopeFrame, body: () => R): R {
+  // 逆序组合：scopeEntries[0](scopeEntries[1](…(body)))——保持既有
+  // 注册顺序（外层先 init，内层先 publish），状态槽与外部参与者同序。
+  // 真正调用 body 前关闭 setup 快速路径：此后任何嵌套 runScoped/runFresh
+  // 都重新开独立子 frame；而 body 同步启动的未 await 异步续体仍捕获本
+  // frame，上面装好的全部 cell 对其长期有效。
+  let scoped: () => R = () => {
+    frame.setup = false;
+    return body();
+  };
+  for (let i = scopeEntries.length - 1; i >= 0; i--) {
+    const entry = scopeEntries[i]!;
+    const inner = scoped;
+    if (entry.kind === "participant") {
+      const enter = entry.enter;
+      scoped = () => enter(inner);
+    } else {
+      const record = entry.record;
+      scoped = () => {
+        const spec = record.spec;
+        const value = spec.initScope
+          ? spec.initScope(record.fallback.v)
+          : spec.init();
+        const cell: SlotCell = { v: value };
+        // 写入**当前** frame：外层参与者可能已开过子 frame，后续参与者
+        // 会复制该子 frame 的 cell 引用（状态槽仍须被内层 body 看见）。
+        const activeFrame = currentFrame();
+        if (activeFrame !== undefined) activeFrame.cells[record.id] = cell;
+        const publish = (): void => publishStateSlot(record, cell);
+        let out: R;
+        try {
+          out = inner();
+        } catch (e) {
+          publish();
+          throw e;
+        }
+        if (out instanceof Promise) {
+          return Promise.resolve(out).then(
+            (v) => {
+              publish();
+              return v;
+            },
+            (e) => {
+              publish();
+              throw e;
+            },
+          ) as R;
+        }
+        publish();
+        return out;
+      };
+    }
+  }
+  return scoped();
+}
+
 /**
  * 进入一次完整分析的 collector 生命周期作用域。幂等（已在作用域内 →
  * 直接执行）。body 可返回 Promise：async 续体沿 ALS 链继承 store，
  * await 窗口内交错开启的其它作用域互不可见。
  */
 export function runWithCollectorScope<R>(body: () => R): R {
-  const parent = scope.getStore();
+  const parent = currentFrame();
   if (parent !== undefined && parent.active) return body();
   const frame: ScopeFrame = {
     cells: parent === undefined ? [] : parent.cells.slice(),
@@ -245,59 +335,54 @@ export function runWithCollectorScope<R>(body: () => R): R {
   };
   // 新的一轮分析 ⇒ 涨轮（按轮缓存据此作废，见 currentEvalRoundEpoch）
   evalRoundEpoch++;
-  return scope.run(frame, () => {
-    // 逆序组合：scopeEntries[0](scopeEntries[1](…(body)))——保持既有
-    // 注册顺序（外层先 init，内层先 publish），状态槽与外部参与者同序。
-    // 真正调用 body 前关闭 setup 快速路径：此后任何嵌套 runScoped/runFresh
-    // 都重新开独立子 frame；而 body 同步启动的未 await 异步续体仍捕获本
-    // frame，上面装好的全部 cell 对其长期有效。
-    let scoped: () => R = () => {
-      frame.setup = false;
+  return scope.run(frame, () => composeScoped(frame, body));
+}
+
+/**
+ * 同步分析入口（checkSource / runTranspiled / 导出调用）的 collector
+ * 作用域：纯普通栈，槽 get/set 不付 ALS 读取，作用域参与者不进
+ * AsyncContextFrame；body 必须保持同步。已处于作用域内时幂等（若外层是
+ * ALS 帧，则临时提升为同步读帧，body 结束自动恢复，语义完全一致）。
+ */
+export function runWithCollectorScopeSync<R>(body: () => R): R {
+  const current = currentFrame();
+  if (current !== undefined && current.active) {
+    if (activeSyncFrame !== undefined) return body();
+    activeSyncFrame = current;
+    try {
       return body();
-    };
-    for (let i = scopeEntries.length - 1; i >= 0; i--) {
-      const entry = scopeEntries[i]!;
-      const inner = scoped;
-      if (entry.kind === "participant") {
-        const enter = entry.enter;
-        scoped = () => enter(inner);
-      } else {
-        const record = entry.record;
-        scoped = () => {
-          const spec = record.spec;
-          const value = spec.initScope
-            ? spec.initScope(record.fallback.v)
-            : spec.init();
-          const cell: SlotCell = { v: value };
-          // 写入**当前** frame：外层参与者可能已开过子 frame，后续参与者
-          // 会复制该子 frame 的 cell 引用（状态槽仍须被内层 body 看见）。
-          const activeFrame = scope.getStore();
-          if (activeFrame !== undefined) activeFrame.cells[record.id] = cell;
-          const publish = (): void => publishStateSlot(record, cell);
-          let out: R;
-          try {
-            out = inner();
-          } catch (e) {
-            publish();
-            throw e;
-          }
-          if (out instanceof Promise) {
-            return Promise.resolve(out).then(
-              (v) => {
-                publish();
-                return v;
-              },
-              (e) => {
-                publish();
-                throw e;
-              },
-            ) as R;
-          }
-          publish();
-          return out;
-        };
-      }
+    } finally {
+      activeSyncFrame = undefined;
     }
-    return scoped();
-  });
+  }
+  const frame: ScopeFrame = {
+    cells: current === undefined ? [] : current.cells.slice(),
+    active: true,
+    setup: true,
+  };
+  evalRoundEpoch++;
+  const prev = activeSyncFrame;
+  activeSyncFrame = frame;
+  try {
+    return composeScoped(frame, body);
+  } finally {
+    activeSyncFrame = prev;
+  }
+}
+
+/**
+ * 仅在已有活动 collector 作用域内提升为同步读帧（不新开作用域）。
+ * 供同步分析主体（analyzeFileUncached）嵌入异步入口的外层帧时使用：
+ * 作用域语义不变，仅让同步求值期间槽访问走普通帧。
+ */
+export function runInActiveCollectorScopeSync<R>(body: () => R): R {
+  if (activeSyncFrame !== undefined) return body();
+  const current = scope.getStore();
+  if (current === undefined || !current.active) return body();
+  activeSyncFrame = current;
+  try {
+    return body();
+  } finally {
+    activeSyncFrame = undefined;
+  }
 }

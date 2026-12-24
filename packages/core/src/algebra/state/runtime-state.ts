@@ -300,6 +300,22 @@ export function withNewTargetReset<T>(body: () => T): T {
   }
 }
 
+/** Direct apply variant of withNewTargetReset (no callback closure per call). */
+export function callWithNewTargetReset<T>(
+  fn: (...args: unknown[]) => T,
+  thisArg: unknown,
+  args: unknown[],
+): T {
+  const stack = newTargetSlot.get();
+  if (stack.length === 0) return Reflect.apply(fn, thisArg, args) as T;
+  const saved = stack.splice(0, stack.length);
+  try {
+    return Reflect.apply(fn, thisArg, args) as T;
+  } finally {
+    stack.push(...saved);
+  }
+}
+
 /** 生成代码可用的真值判定（undefined = 无法判定）；与 litTruth 同口径 */
 export function $litTruth(a: Abs): boolean | undefined {
   return litTruth(a);

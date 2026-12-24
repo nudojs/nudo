@@ -9,7 +9,8 @@
  * - freeAssignedCache / mutatorRecvCache（导出面：跨发射器共享的节点身份
  *   缓存，消费方一律经 helpers.ts facade 取同一绑定，不得复制）。
  */
-import { VISITOR_KEYS, type Node, type Statement, type VariableDeclaration } from "@babel/types";
+import type { Node, Statement, VariableDeclaration } from "@babel/types";
+import { VISITOR_KEYS } from "../../../scan/ast-keys.ts";
 import type { ForkCaptureScope, ForkDeclScope, TranspileOptions } from "../types.ts";
 import { isStatefulMethodName } from "../ops.ts";
 import { HOST_INTRINSIC_SET } from "../intrinsics.ts";

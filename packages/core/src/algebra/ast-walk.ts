@@ -16,6 +16,8 @@
  * `visit` 返回 true ⇒ 整棵走查早退（bodyReferencesName 的 found 短路）。
  */
 
+import { VISITOR_KEYS } from "./scan/ast-keys.ts";
+
 /** loc/start/end/tokens：位置与词法面，两族消费者都跳 */
 const LOC_KEYS: ReadonlySet<string> = new Set(["loc", "start", "end", "tokens"]);
 /** comments 系键：Babel 挂在节点上的注释面，body-fn 族跳 */
@@ -46,9 +48,9 @@ export type WalkAstOptions = {
 
 /**
  * 从 root 深度优先走查 AST：对每个对象节点（含 root）调 `visit`，返回
- * true 则整棵早退；否则按 `Object.keys` 序下钻子节点（数组逐项、对象
- * 递归），skip 口径见 {@link WalkAstOptions}。visit 收到的是原始节点
- * （unknown 形态，窄化由消费方做）。
+ * true 则整棵早退；Babel AST 节点按 VISITOR_KEYS 下钻子节点（无 Object.keys
+ * 分配），非 AST 对象按 Object.keys 兜底；skip 口径见 {@link WalkAstOptions}。
+ * visit 收到的是原始节点（unknown 形态，窄化由消费方做）。
  */
 export function walkAstNodes(
   root: object,
@@ -56,6 +58,13 @@ export function walkAstNodes(
   visit: (n: object) => boolean | void,
 ): void {
   const seen = opts.dedup ? new WeakSet<object>() : undefined;
+  const walkValue = (v: unknown): boolean => {
+    if (Array.isArray(v)) {
+      for (const item of v) if (walk(item)) return true;
+      return false;
+    }
+    return v !== null && typeof v === "object" ? walk(v) : false;
+  };
   const walk = (n: unknown): boolean => {
     if (!n || typeof n !== "object") return false;
     const obj = n as object;
@@ -65,6 +74,29 @@ export function walkAstNodes(
     }
     if (visit(obj) === true) return true;
     const o = obj as { type?: string; [k: string]: unknown };
+    const nodeType = typeof o.type === "string" ? o.type : undefined;
+    const visitorKeys = nodeType === undefined ? undefined : VISITOR_KEYS[nodeType];
+    if (visitorKeys !== undefined) {
+      // Babel AST nodes: only declared visitor keys hold child AST nodes; this
+      // skips metadata objects (loc/extra) without allocating Object.keys.
+      for (const key of visitorKeys) {
+        if (
+          opts.skipNonComputedProperty &&
+          key === "property" &&
+          nodeType === "MemberExpression" &&
+          (o as { computed?: boolean }).computed !== true
+        ) {
+          continue;
+        }
+        if (walkValue(o[key])) return true;
+      }
+      if (!opts.skipComments) {
+        for (const key of COMMENT_KEYS) {
+          if (walkValue(o[key])) return true;
+        }
+      }
+      return false;
+    }
     for (const key of Object.keys(o)) {
       if (opts.skipLoc && LOC_KEYS.has(key)) continue;
       if (opts.skipComments && COMMENT_KEYS.has(key)) continue;
@@ -76,12 +108,7 @@ export function walkAstNodes(
       ) {
         continue;
       }
-      const v = o[key];
-      if (Array.isArray(v)) {
-        for (const item of v) if (walk(item)) return true;
-      } else if (v && typeof v === "object") {
-        if (walk(v)) return true;
-      }
+      if (walkValue(o[key])) return true;
     }
     return false;
   };

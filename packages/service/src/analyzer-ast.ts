@@ -2,7 +2,7 @@
  * AST 辅助：函数入口（语义索引入口表的投影）/ 形参 / 定位 / 节点 Abs 表。
  * 自 analyzer.ts 机械拆出。
  */
-import { VISITOR_KEYS, type Node } from "@babel/types";
+import type { Node } from "@babel/types";
 // ADR 0001 阶段 1 · 切片 2：service 的入口面统一经 entry-face 只读消费
 // core 语义索引（方向 service → core/internal，见 kernel-merge.md「绑定索引层」）。
 import {
@@ -26,7 +26,7 @@ import {
 } from "@nudojs/parser";
 import type { BindingInfo, SourceLocation } from "./analyzer-types.ts";
 import { topLevelBindingDeclsOf } from "./entry-face.ts";
-import { buildSemanticIndex } from "@nudojs/core/internal";
+import { buildSemanticIndex, VISITOR_KEYS } from "@nudojs/core/internal";
 
 export function locFromNode(node: Node): SourceLocation {
   return {

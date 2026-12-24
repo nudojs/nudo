@@ -25,7 +25,8 @@ import {
 import {
   DIAG,
   checkInjectedDomainEvidence,
-  runWithEvalMissingSlot,
+  runWithEvalMissingSlotSync,
+  runInActiveCollectorScopeSync,
   fnFingerprints,
   setAbsTruncationCollector,
   defaultExportLocalName,
@@ -222,21 +223,23 @@ export function analyzeFileUncached(
   // tryRunEval 复用同一张依赖图（runWithEvalGraphScope 不变量）。
   // One contract session per analysis (reused when an emitter/command opened
   // a command-level session around analysis + post-analysis reads).
-  return withServiceContractSessionSync(() =>
-    runWithEvalMissingSlot(missingSlotOn, () =>
-      runWithEvalGraphScope(() =>
-        runWithSharedSourceAstScope(() =>
-          analyzeFileUncachedInner(
-            filePath,
-            source,
-            activeCases,
-            externalCallRecords,
-            loadModule,
-            caseMode,
-            alsoSynthesizeCases,
-            precomposed,
-            diagnosticsOnly,
-            prepared,
+  return runInActiveCollectorScopeSync(() =>
+    withServiceContractSessionSync(() =>
+      runWithEvalMissingSlotSync(missingSlotOn, () =>
+        runWithEvalGraphScope(() =>
+          runWithSharedSourceAstScope(() =>
+            analyzeFileUncachedInner(
+              filePath,
+              source,
+              activeCases,
+              externalCallRecords,
+              loadModule,
+              caseMode,
+              alsoSynthesizeCases,
+              precomposed,
+              diagnosticsOnly,
+              prepared,
+            ),
           ),
         ),
       ),

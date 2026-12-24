@@ -8,6 +8,7 @@
 import { parseSource as parse } from "../parse-source.ts";
 import { foldRequireSpecArg } from "../exec/transpile.ts";
 import { resolveDepPath } from "../key/load-deps-fp.ts";
+import { VISITOR_KEYS } from "./ast-keys.ts";
 import { guardLoadModule } from "../load-guard.ts";
 import { hasLocalNamedExport } from "./scan-named-exports.ts";
 import { getFileFact, topLevelBindings } from "./file-facts.ts";
@@ -233,11 +234,20 @@ function blockDeclNames(stmt: Record<string, unknown>, out: Set<string>): void {
 /**
  * 函数体里的 `var` 声明名（**函数作用域**：跨嵌套块可见，但不进嵌套函数）。
  */
+function collectVarNamesChild(val: unknown, out: Set<string>): void {
+  if (Array.isArray(val)) {
+    for (let i = 0; i < val.length; i++) collectVarNames(val[i], out);
+  } else if (val && typeof val === "object") {
+    collectVarNames(val, out);
+  }
+}
+
 function collectVarNames(node: unknown, out: Set<string>): void {
   if (!node || typeof node !== "object") return;
   const obj = node as Record<string, unknown>;
-  if (isFunctionNode(obj.type as string | undefined)) return; // 嵌套函数有自己的作用域
-  if (obj.type === "VariableDeclaration") {
+  const type = obj.type as string | undefined;
+  if (isFunctionNode(type)) return; // 嵌套函数有自己的作用域
+  if (type === "VariableDeclaration") {
     const kind = obj.kind as string | undefined;
     if (kind === "var") {
       for (const d of (obj.declarations as Array<Record<string, unknown>> | undefined) ?? []) {
@@ -245,11 +255,20 @@ function collectVarNames(node: unknown, out: Set<string>): void {
       }
     }
   }
-  for (const key of Object.keys(obj)) {
+  const listed = type !== undefined
+    ? (VISITOR_KEYS as Record<string, readonly string[] | undefined>)[type]
+    : undefined;
+  if (listed !== undefined) {
+    for (let i = 0; i < listed.length; i++) {
+      const key = listed[i]!;
+      if (key === "loc" || key === "start" || key === "end" || key === "leadingComments") continue;
+      collectVarNamesChild(obj[key], out);
+    }
+  }
+  for (const key in obj) {
     if (key === "loc" || key === "start" || key === "end" || key === "leadingComments") continue;
-    const val = obj[key];
-    if (Array.isArray(val)) val.forEach((x) => collectVarNames(x, out));
-    else if (val && typeof val === "object") collectVarNames(val, out);
+    if (listed?.includes(key) === true) continue;
+    collectVarNamesChild(obj[key], out);
   }
 }
 
@@ -1132,6 +1151,21 @@ const STMT_CONTAINER = new Set([
  * 作用域链（Bug 1106 / 1107）：进入**开作用域**的节点时把子作用域 id 前插到
  * 链首 ⇒ 回调能拿到「当前词法作用域链」（内层 → 外层，末尾是模块作用域）。
  */
+function walkStatementsChild(
+  val: unknown,
+  onStmt: (obj: Record<string, unknown> & { type?: string }, chain: ScopeChain) => void,
+  chain: ScopeChain,
+): void {
+  if (Array.isArray(val)) {
+    for (let i = 0; i < val.length; i++) {
+      const x = val[i];
+      if (x && typeof x === "object") walkStatements(x, onStmt, chain);
+    }
+  } else if (val && typeof val === "object") {
+    walkStatements(val, onStmt, chain);
+  }
+}
+
 function walkStatements(
   n: unknown,
   onStmt: (obj: Record<string, unknown> & { type?: string }, chain: ScopeChain) => void,
@@ -1139,14 +1173,22 @@ function walkStatements(
 ): void {
   if (!n || typeof n !== "object") return;
   const obj = n as Record<string, unknown> & { type?: string };
-  if (typeof obj.type === "string") onStmt(obj, chain);
-  if (!STMT_CONTAINER.has(String(obj.type))) return;
+  const type = obj.type;
+  if (typeof type === "string") onStmt(obj, chain);
+  if (!STMT_CONTAINER.has(String(type))) return;
   const childChain = scopeChainChild(chain, obj);
-  for (const key of Object.keys(obj)) {
+  const listed = type !== undefined
+    ? (VISITOR_KEYS as Record<string, readonly string[] | undefined>)[type]
+    : undefined;
+  if (listed !== undefined) {
+    for (let i = 0; i < listed.length; i++) {
+      walkStatementsChild(obj[listed[i]!], onStmt, childChain);
+    }
+  }
+  for (const key in obj) {
     if (key === "loc" || key === "start" || key === "end" || key === "leadingComments") continue;
-    const val = obj[key];
-    if (Array.isArray(val)) val.forEach((x) => walkStatements(x, onStmt, childChain));
-    else if (val && typeof val === "object") walkStatements(val, onStmt, childChain);
+    if (listed?.includes(key) === true) continue;
+    walkStatementsChild(obj[key], onStmt, childChain);
   }
 }
 

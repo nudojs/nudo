@@ -12,9 +12,12 @@
  * **同一张表**（Bug 473）。
  */
 import { noteEvalFallback, type Abs } from "@nudojs/core";
-import { setSourceEscapeDeriver } from "@nudojs/core/internal";
+import {
+  isExpressionNode as isExpression,
+  isStatementNode as isStatement,
+  setSourceEscapeDeriver,
+} from "@nudojs/core/internal";
 import { parse, extractInlineDirectives, type DirectiveDiag } from "@nudojs/parser";
-import { isExpression, isStatement } from "@babel/types";
 
 /** 收集结果：@nudo:replace 匹配表 + @nudo:as 覆盖表 */
 export type EvalReplacements = {

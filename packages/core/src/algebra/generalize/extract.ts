@@ -367,10 +367,12 @@ function extractFnUncached(
    * 匿名 `export default class {…}` 只有导出槽名 default、没有绑定名：入口面
    * 的继承方法扫描（Bug 64）按绑定名组织，跳过它（与旧 program.body 遍历同口径）。
    */
-  for (const [name, rawNode] of buildEntryExportIndex(file).moduleClasses) {
-    const node = rawNode as ClassLikeNode;
-    if (node.type === "ClassDeclaration" && !node.id) continue;
-    if (!allClasses.has(name)) allClasses.set(name, node);
+  if (source.includes("class")) {
+    for (const [name, rawNode] of buildEntryExportIndex(file).moduleClasses) {
+      const node = rawNode as ClassLikeNode;
+      if (node.type === "ClassDeclaration" && !node.id) continue;
+      if (!allClasses.has(name)) allClasses.set(name, node);
+    }
   }
   const methodNodesOf = (
     d: ClassLikeNode,

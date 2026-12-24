@@ -499,6 +499,8 @@ export function definitelyUncallableMember(recv: Abs, name: string): boolean {
 import { AsyncLocalStorage } from "node:async_hooks";
 
 const evalMissingSlotAls = new AsyncLocalStorage<boolean>();
+/** Synchronous analysis entries use a plain stack (no AsyncContextFrame per file). */
+const evalMissingSlotSyncStack: boolean[] = [];
 let evalMissingSlotFallback = false;
 
 /** host（service analysisConfig）在 evaluator 前设置；默认 false */
@@ -508,12 +510,24 @@ export function setEvalMissingSlotEnabled(enabled: boolean): void {
 }
 
 export function isEvalMissingSlotEnabled(): boolean {
+  const sync = evalMissingSlotSyncStack[evalMissingSlotSyncStack.length - 1];
+  if (sync !== undefined) return sync;
   return evalMissingSlotAls.getStore() ?? evalMissingSlotFallback;
 }
 
 /** per-analysis 作用域：body 内 flag 隔离，结束后自动恢复外层值 */
 export function runWithEvalMissingSlot<T>(enabled: boolean, body: () => T): T {
   return evalMissingSlotAls.run(enabled, body);
+}
+
+/** Synchronous fast path for per-analysis isolation (body must stay synchronous). */
+export function runWithEvalMissingSlotSync<T>(enabled: boolean, body: () => T): T {
+  evalMissingSlotSyncStack.push(enabled);
+  try {
+    return body();
+  } finally {
+    evalMissingSlotSyncStack.pop();
+  }
 }
 
 /**

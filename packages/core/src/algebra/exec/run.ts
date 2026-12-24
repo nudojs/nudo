@@ -104,11 +104,11 @@ import {
   absGraphReachesInjected,
   runWithInjectedModuleIsolation,
 } from "./runtime/heap-transaction.ts";
-import { asAbsVal, withNewTargetReset } from "../state/runtime-state.ts";
+import { asAbsVal, callWithNewTargetReset } from "../state/runtime-state.ts";
 import { $call } from "./call.ts";
 import { $invoke } from "./class/invoke.ts";
 import { refineFnReturnType } from "./class.ts";
-import { runWithCollectorScope } from "../collector-scope.ts";
+import { runWithCollectorScopeSync } from "../collector-scope.ts";
 
 export type RunTranspiledOptions = {
   /** 说明符 → 依赖导出（host 模块图或 runTranspiled 产物） */
@@ -384,15 +384,35 @@ export function runTranspiledOptionsMemoKey(
       const entries = [...v.entries()]
         .map(([k, val]) => [String(k), val] as const)
         .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-      return `Map[${entries.map(([k, val]) => `${k}=>${fmt(val)}`).join(",")}]`;
+      let out = "Map[";
+      for (let i = 0; i < entries.length; i++) {
+        if (i > 0) out += ",";
+        const [k, val] = entries[i]!;
+        out += `${k}=>${fmt(val)}`;
+      }
+      return `${out}]`;
     }
-    if (Array.isArray(v)) return `[${v.map(fmt).join(",")}]`;
+    if (Array.isArray(v)) {
+      let out = "[";
+      for (let i = 0; i < v.length; i++) {
+        if (i > 0) out += ",";
+        out += fmt(v[i]);
+      }
+      return `${out}]`;
+    }
     const o = v as Record<string, unknown>;
-    return `{${Object.keys(o)
-      .filter((k) => k !== "rawAst")
-      .sort()
-      .map((k) => `${k}:${fmt(o[k])}`)
-      .join(",")}}`;
+    const keys = Object.keys(o);
+    if (keys.length > 1) keys.sort();
+    let out = "{";
+    let first = true;
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i]!;
+      if (k === "rawAst") continue;
+      if (!first) out += ",";
+      first = false;
+      out += `${k}:${fmt(o[k])}`;
+    }
+    return `${out}}`;
   };
   return fmt(opts);
 }
@@ -891,7 +911,7 @@ export function runTranspiled(
   const effective = effectiveRunInjection(source, opts);
   // collector 作用域（幂等）：宿主入口包一次；嵌套（checkSource 内 /
   // 导出桥 re-entry）零开销复用外层 store。无外层宿主时行为 = fallback。
-  return runWithCollectorScope(() => {
+  return runWithCollectorScopeSync(() => {
     enterEvalCallBudgetSession(); // 宿主入口：最外层重置；嵌套导出桥继承外层预算
     // 模块装载期的 soft may-throw 效果（顶层 `const v = n.a`、`JSON.parse(cfg)`
     // …）属于**模块**，不属于触发装载的那次函数求值。入口 throws 证据面
@@ -1092,6 +1112,12 @@ function runTranspiledInner(
   // 名单只能来自源 AST（meta.topLevelFnNames）——转译产物已按真实导出发射
   // __nudoExport* 调用，用它回收会再次把二者混同。
   const topLevelFnNames = meta.topLevelFnNames;
+  // Stable top-level function declarations (never reassigned) can be passed as
+  // direct values in the analysis table instead of per-module lazy thunks.
+  const stableFnSet =
+    meta.stableFnNames.length === topLevelFnNames.length
+      ? undefined
+      : new Set(meta.stableFnNames);
   // 与显式导出同名的私有本地函数不建 hidden 槽（导出槽归导出值）；按名分析
   // 仍由 nudo.analysis 表读**本地绑定**（见下方 analysisSlots）。
   const hiddenFnNames = topLevelFnNames.filter(
@@ -1109,7 +1135,7 @@ function runTranspiledInner(
     ...staticExportNames.filter((n) => !staticFnSet.has(n)),
   ];
   type ModuleExportDescriptors = {
-    analysis?: Array<[string, () => unknown]>;
+    analysis?: Array<[string, unknown, boolean?]>;
     hidden?: Array<[string, () => unknown]>;
     static?: Array<[string, () => unknown]>;
   };
@@ -1128,9 +1154,9 @@ function runTranspiledInner(
         string,
         () => unknown
       >;
-      for (const [name, get] of descriptors.analysis) {
+      for (const [name, get, direct] of descriptors.analysis) {
         Object.defineProperty(analysis, name, {
-          value: get,
+          value: direct === true ? { v: get } : get,
           enumerable: true,
           writable: true,
           configurable: true,
@@ -1400,7 +1426,7 @@ function runTranspiledInner(
   const descriptorParts: string[] = [];
   if (topLevelFnNames.length > 0) {
     descriptorParts.push(
-      `analysis:[${topLevelFnNames.map((n) => `[${JSON.stringify(n)},()=>${n}]`).join(",")}]`,
+      `analysis:[${topLevelFnNames.map((n) => stableFnSet === undefined || stableFnSet.has(n) ? `[${JSON.stringify(n)},${n},true]` : `[${JSON.stringify(n)},()=>${n}]`).join(",")}]`,
     );
   }
   if (hiddenFnNames.length > 0) {
@@ -1467,8 +1493,11 @@ function runTranspiledInner(
     if (analysis !== null && typeof analysis === "object") {
       for (const [n, read] of Object.entries(analysis)) {
         if (Object.getOwnPropertyDescriptor(result, n)?.enumerable === true) continue;
-        if (typeof read !== "function") continue;
-        bindings.set(n, (read as () => unknown)());
+        if (typeof read === "function") {
+          bindings.set(n, (read as () => unknown)());
+        } else if (read !== null && typeof read === "object" && "v" in read) {
+          bindings.set(n, (read as { v: unknown }).v);
+        }
       }
     }
     runBindings.set(result, bindings);
@@ -1684,7 +1713,7 @@ function callTranspiledExportFullBody(
   const strict = typeof metaStrict === "boolean" ? metaStrict : isWriteStrict();
   // collector 作用域（幂等）：同 runTranspiled——最外层宿主入口开 store，
   // 嵌套（同一次分析内的逐导出调用 / 导出桥）复用外层。
-  return runWithWriteStrict(strict, () => runWithCollectorScope(() => {
+  return runWithWriteStrict(strict, () => runWithCollectorScopeSync(() => {
     enterEvalCallBudgetSession();
     // G3（BUG-026 epoch 作用域）：入口调用阶段自成求值单元——函数体内
     // 块级同名类正是在此注册（不在 runTranspiled 顶层）。开新 epoch：
@@ -1733,11 +1762,15 @@ function callTargetOf(
     const analysis = (exports as Record<PropertyKey, unknown>)[ANALYSIS_SLOTS];
     if (analysis !== null && typeof analysis === "object") {
       // The analysis slot table is created with a null prototype and only
-      // contains own thunks, so a direct lookup is safe (no inherited hit).
+      // contains own slots, so a direct lookup is safe (no inherited hit).
       const read = (analysis as Record<string, unknown>)[name];
       if (read !== undefined) {
-        // 生成表值恒为 thunk（读本地绑定，保持 live 语义）
-        return typeof read === "function" ? (read as () => unknown)() : read;
+        // 稳定函数直接值（`{ v }`）或可变绑定 thunk（读本地绑定，保持 live 语义）
+        if (typeof read === "function") return (read as () => unknown)();
+        if (read !== null && typeof read === "object" && "v" in read) {
+          return (read as { v: unknown }).v;
+        }
+        return read;
       }
     }
   }
@@ -1813,12 +1846,12 @@ function resolveExportCall(
   // L2 throws 求值看不到方法体（`bad() => unknown`，必抛方法判绿）。按导出的
   // 对象值找同名自有 fn 槽，以**接收者绑定**调用；多个宿主按 union 合并
   // （入口名已按裸键折叠，任一宿主的抛域都算该入口的义务）。
-  const memberReceivers: Abs[] = [];
+  let memberReceivers: Abs[] | undefined;
   if (fn === undefined && !name.includes(".")) {
     for (const v of Object.values(exports)) {
       if (!isAbsVal(v) || (v as Abs).shape.k !== "obj") continue;
       const slot = (v as Abs & { shape: { slots: Record<string, { value: Abs }> } }).shape.slots[name];
-      if (slot !== undefined && slot.value.shape.k === "fn") memberReceivers.push(v as Abs);
+      if (slot !== undefined && slot.value.shape.k === "fn") (memberReceivers ??= []).push(v as Abs);
     }
   }
   if (typeof fn === "function") {
@@ -1838,15 +1871,15 @@ function resolveExportCall(
     // 宿主函数（无源码可分析）⇒ 回落记 internal（DEC-006 canary）
     return runExportCallGuarded(() => {
       const invoke = () =>
-        withNewTargetReset(() =>
-          // BUG-133：TS `this: T` 接收者注解经入口求值通道传入（缺省 undefined
-          // ≡ 旧行为——strict 下直接调用的 this 也是 undefined）。
-          (fn as (...a: Abs[]) => unknown).apply(opts?.thisArg as never, callArgs),
+        callWithNewTargetReset(
+          fn as (...a: unknown[]) => unknown,
+          opts?.thisArg,
+          callArgs,
         );
       return opts?.phi ? withExecPhi(opts.phi, invoke) : invoke();
     }, { fallbackOrigin: "host" });
   }
-  if (fn === undefined && memberReceivers.length > 0) {
+  if (fn === undefined && memberReceivers !== undefined && memberReceivers.length > 0) {
     // 别名保真：`o.m(obj, obj)` 的两个实参必须映射到同一个副本（与上方
     // 宿主导出分支共用同一 shapeExportCallArgs 口径）。
     const callArgs = shapeExportCallArgs(args, opts?.shareArgs);

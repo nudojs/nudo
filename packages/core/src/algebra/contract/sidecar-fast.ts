@@ -564,8 +564,7 @@ export function evalFastSidecar(
   // local export (sequential const semantics), an import, or an ambient builder.
   // Later/Self local names are TDZ and unknown names would hit globals in the
   // full path; both send us to the fallback before any builder is invoked.
-  const knownBefore = new Set<string>(imported.keys());
-  for (const key of Object.keys(injects)) knownBefore.add(key);
+  const knownBefore = new Set(imported.keys());
   const validatedInitialized = new Set<string>();
   for (const decl of parsed.decls) {
     let unsupported = false;
@@ -574,7 +573,7 @@ export function evalFastSidecar(
         if (!validatedInitialized.has(name)) unsupported = true;
         return;
       }
-      if (knownBefore.has(name)) return;
+      if (knownBefore.has(name) || Object.hasOwn(injects, name)) return;
       unsupported = true;
     };
     if (decl.init.kind === "call") {
@@ -613,12 +612,17 @@ export function evalFastSidecar(
       case "object": {
         const out: Record<string, unknown> = {};
         for (const p of expr.properties) {
-          Object.defineProperty(out, p.key, {
-            value: evalExpr(p.value),
-            writable: true,
-            enumerable: true,
-            configurable: true,
-          });
+          const v = evalExpr(p.value);
+          if (p.key === "__proto__") {
+            Object.defineProperty(out, p.key, {
+              value: v,
+              writable: true,
+              enumerable: true,
+              configurable: true,
+            });
+          } else {
+            out[p.key] = v;
+          }
         }
         return out;
       }
@@ -635,19 +639,21 @@ export function evalFastSidecar(
     }
   };
 
-  const initialized = new Set<string>();
   const exports: Record<string, unknown> = {};
   try {
     for (const decl of parsed.decls) {
       const value = evalExpr(decl.init);
-      initialized.add(decl.name);
       values.set(decl.name, value);
-      Object.defineProperty(exports, decl.name, {
-        value,
-        writable: true,
-        enumerable: true,
-        configurable: true,
-      });
+      if (decl.name === "__proto__") {
+        Object.defineProperty(exports, decl.name, {
+          value,
+          writable: true,
+          enumerable: true,
+          configurable: true,
+        });
+      } else {
+        exports[decl.name] = value;
+      }
       const init = decl.init;
       if (init.kind === "call" && fnAliases.has(init.callee)) {
         const first = init.args[0];

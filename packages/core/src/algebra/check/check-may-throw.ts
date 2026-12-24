@@ -34,7 +34,8 @@
  * 假红。条件抛 / try 内抛 / 引擎近似抛不报。
  */
 
-import { VISITOR_KEYS, type Node } from "@babel/types";
+import type { Node } from "@babel/types";
+import { VISITOR_KEYS } from "../scan/ast-keys.ts";
 import type { Abs } from "../abs.ts";
 import { abs, never, isAbsLike } from "../abs.ts";
 import { joinAbs } from "../objects.ts";
@@ -377,21 +378,22 @@ export function evalThrowsOutcome(
       : { loadModule: opts.loadModule, ...(opts.fromFile ? { fromFile: opts.fromFile } : {}) },
     fnName,
   );
-  const isoKey = iso === undefined ? "" : `|entry=${iso.entryKey}`;
-  // SourceRecord 内容身份代替整段源码进键（等长异内容不撞、帧内同内容复用）。
-  const sourceKey = getSourceRecord(source).hash;
-  const runKey = `${currentEvalRoundEpoch()}#${pathKey}|${sourceKey}|${runTranspiledOptionsMemoKey(opts.inject)}|${runTranspiledOptionsMemoKey(opts.modules ? { modules: opts.modules } : undefined)}${isoKey}`;
-  const memo = evalRunMemoForRound();
-  if (memo.size >= MAX_EVAL_RUN_MEMO) {
-    const oldest = memo.keys().next().value;
-    if (oldest !== undefined) memo.delete(oldest);
-  }
   // Read-only modules (iso === undefined) may reuse the caller-verified root
   // run instead of transpiling/evaluating the module a second time for entry
   // throws. Mutable-module isolation and unguarded callers keep the old path.
+  const memo = evalRunMemoForRound();
   let exports =
-    iso === undefined ? opts.precomputedRootEval?.run : memo.get(runKey);
+    iso === undefined ? opts.precomputedRootEval?.run : undefined;
+  let runKey: string | undefined;
   if (exports === undefined) {
+    if (memo.size >= MAX_EVAL_RUN_MEMO) {
+      const oldest = memo.keys().next().value;
+      if (oldest !== undefined) memo.delete(oldest);
+    }
+    // SourceRecord 内容身份代替整段源码进键（等长异内容不撞、帧内同内容复用）。
+    const sourceKey = getSourceRecord(source).hash;
+    const isoKey = iso === undefined ? "" : `|entry=${iso.entryKey}`;
+    runKey = `${currentEvalRoundEpoch()}#${pathKey}|${sourceKey}|${runTranspiledOptionsMemoKey(opts.inject)}|${runTranspiledOptionsMemoKey(opts.modules ? { modules: opts.modules } : undefined)}${isoKey}`;
     exports = memo.get(runKey);
   }
   if (exports === undefined) {
@@ -416,7 +418,7 @@ export function evalThrowsOutcome(
       return { kind: "absent" };
     }
     exports = attempt.run;
-    memo.set(runKey, exports);
+    if (runKey !== undefined) memo.set(runKey, exports);
   }
   // 局部降级（能力边界只退化了某些声明）：**受影响的入口**不可判定（fail-
   // closed），兄弟入口照常求值。旧口径是整模块 fail-closed / 静默 skipping
