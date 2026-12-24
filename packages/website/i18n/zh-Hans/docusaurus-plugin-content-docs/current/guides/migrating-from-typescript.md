@@ -9,7 +9,7 @@ description: 在 TypeScript 源码上使用 Nudo —— 注解被剥离并按 Ja
 
 **Nudo 按 JavaScript 语义分析。** `.ts` 输入被直接接受：注解在解析期剥离，**不进入分析**（不作为形参/返回域、局部变量/类字段声明域、断言、type predicate、可选 `?` 或重载域），行为与剥除注解后的等价 `.js` 相同。类型注解只在显式场景读取：`nudo contract --from-dts` 草稿（不执法）、`nudo export --format dts` 对 TS 输入的 TypeScript 编译器声明权威通道、编辑器导航/重构展示原文。TS 可选形参（`x?: T`）在默认 `check` 中仍被忽略（未覆盖前报 `nudo:arg-count`）；只能用 `contract --from-dts` 生成显式草稿（保留 `.optional()`），审阅后接受进运行时侧车（TS 模块旁 `*.nudo.ts`、JS 模块旁 `*.nudo.js`）来表达。采用不需要迁移步骤 —— 就是普通的 `nudo check` / `nudo contract` 用法。没有 `nudo migrate` 命令；可选的独立 `nudo-migrate` 工具可以机械地退役 `.ts` 源码（见[下文](#optional-nudo-migrate)）。
 
-Nudo 是**与 TypeScript 互补、支持渐进替代的 JS + 显式契约生态**——不是 TypeScript 类型生态的即插即用替代。现有注解会被剥离且不由 Nudo 做语义类型检查，TS 类型级编程（条件/映射/`infer` API、declaration merging、project references、完整可赋值性）也不复刻。JS/契约拥有的表面被契约覆盖后，把包的门禁迁移到 `nudo check`；TS 类型语言密集的包在显式契约覆盖前仍由 `tsc` 负责。双门禁是过渡性共存，不是终态宣称。
+Nudo 是**在 JS/契约拥有路径上渐进替代 TypeScript 的 JS + 显式契约生态**——不是 TypeScript 类型生态的即插即用替代。现有注解会被剥离且不由 Nudo 做语义类型检查，TS 类型级编程（条件/映射/`infer` API、declaration merging、project references、完整可赋值性）也不复刻。JS/契约拥有的表面被契约覆盖后，把包的门禁迁移到 `nudo check`；TS 类型语言密集的包在显式契约覆盖前仍由 `tsc` 负责。双门禁是过渡性共存，不是终态宣称。
 
 相关：[心智模型](../getting-started/mental-model.md) · [为什么选 Nudo](../why-nudo.md) · [Nudo 与 TypeScript](./vs-typescript.md) · [错误对照](./error-faces.md) · [迁移已有 JS](./migrating-js.md)
 
@@ -104,7 +104,7 @@ nudo-migrate apply src --write --contracts --json
 
 ## 保留手写 .d.ts（逃生口） {#keeping-handwritten-dts}
 
-当包的公开面是**类型级工作** —— React `props` 体操、条件或映射类型即 API —— Nudo 在迁移期不会要求你翻译它（见[能力边界](./vs-typescript.md#capability-bounds-engine-non-goals)）。目标是 JS-native 契约表达力与包级 `*.nudo.js`；TypeScript 类型级编程不复刻，因此为 TS 消费者保留手写 `.d.ts`，并在显式契约覆盖所需表面前保留 `tsc` 作为门禁。支持的是窄而经过验证的共存：
+当包的公开面是**类型级工作** —— React `props` 体操、条件或映射类型即 API —— Nudo 在迁移期不会要求你翻译它（见[能力边界](./vs-typescript.md#capability-bounds-engine-non-goals)）。目标是 JS-native 契约表达力与包级 `*.nudo.js`；TypeScript 类型级编程不复刻，因此为 TS 消费者保留手写 `.d.ts`，并在显式契约覆盖所需表面前保留 `tsc` 作为门禁。支持的迁移期双门禁布局窄而经过验证：
 
 **手写 `.d.ts` 服务 TS 生态消费方；`nudo check` 只门禁 JS。**
 
@@ -127,23 +127,23 @@ Nudo 检查的模型仍是 **Abs + 契约**；手写 `.d.ts` 是生态输出，�
 4. **any vs unknown** —— 无约束入口是 **`any`**；**`unknown` 表示推断失败**（引擎债）。
 5. **手写优先** —— draft/emit 永不覆盖已接受的 `*.nudo.js`。
 
-## 共存（过渡性；`tsc` 负责的包可能更久）
+## 迁移期双门禁（过渡性；`tsc` 负责的包可能更久）
 
 | 规则 | 为什么 |
 |------|-----|
 | 两工具都跑时每个工具一个 CI job | 逐包红绿清晰 |
 | 不要同时用 `interface` 与侧车维护同一 API | 漂移 |
 | dts export 是生成产物 | Abs + 契约才是模型 |
-| 共存时用 `nudo.analysis` include/exclude 划定范围 | 避免 `.ts` 上的双重诊断 |
+| 迁移期双门禁时用 `nudo.analysis` include/exclude 划定范围 | 避免 `.ts` 上的双重诊断 |
 | 对 TS 类型语言密集的包保留 `tsc` 作为门禁 | Nudo 不复刻 TS 类型级编程；契约只覆盖你写出的表面 |
 | 把双门禁视为过渡 | 随着覆盖增长把 JS/契约拥有路径迁移到 `nudo check`；不是终态宣称 |
 
-细节：[共存](./coexistence.md)。
+细节：[迁移期共存](./coexistence.md)。
 
 ## 下一步
 
 - [心智模型](../getting-started/mental-model.md)
 - [错误对照](./error-faces.md) —— 门禁之后读什么
-- [Nudo 与 TypeScript](./vs-typescript.md) —— 互补 / 渐进替代地图
+- [Nudo 与 TypeScript](./vs-typescript.md) —— 渐进替代地图
 - [快速开始](../getting-started/quick-start.md)
 - [nudo check](./check.md) · [契约](./contract.md)

@@ -1,6 +1,6 @@
 ---
 slug: /guides/vs-typescript
-description: Nudo 与 TypeScript 对照 — Nudo 在 JS/契约拥有路径上何处互补或渐进替代 TS、两者如何声明与推导，以及「替代」的范围边界。
+description: Nudo 与 TypeScript 对照 — Nudo 在 JS/契约拥有路径上如何渐进替代 TS、两者如何声明与推导，以及「替代」的范围边界。
 ---
 
 # Nudo vs TypeScript
@@ -9,7 +9,7 @@ description: Nudo 与 TypeScript 对照 — Nudo 在 JS/契约拥有路径上何
 
 相关：[从 TypeScript 迁移](./migrating-from-typescript.md) · [为什么选 Nudo](../why-nudo.md) · [错误对照](./error-faces.md)。
 
-Nudo 以 JavaScript 为目标语言，构建**与 TypeScript 互补、支持渐进替代的 JS + 显式契约生态**——不是 TypeScript 类型生态的即插即用替代，也不是复刻 TypeScript 编译器。替代范围是 JS/契约拥有的一侧：普通 `.js`（以及剥离注解的 TS 源码）、以显式契约为真源、`.d.ts` 作为单向互操作投影。Nudo 不**对现有 TypeScript 注解做语义类型检查**，也不复刻 TS 类型级编程、declaration merging、project references 或完整可赋值性。
+Nudo 以 JavaScript 为目标语言，构建**在 JS/契约拥有路径上渐进替代 TypeScript 的 JS + 显式契约生态**——不是 TypeScript 类型生态的即插即用替代，也不是复刻 TypeScript 编译器。替代范围是 JS/契约拥有的一侧：普通 `.js`（以及剥离注解的 TS 源码）、以显式契约为真源、`.d.ts` 作为单向互操作投影。Nudo 不**对现有 TypeScript 注解做语义类型检查**，也不复刻 TS 类型级编程、declaration merging、project references 或完整可赋值性。
 
 今天门禁切分是明确的：`nudo check` 可以作为 JS/契约拥有路径的唯一门禁，而以 TS 类型语言为产品的包在显式契约覆盖其 API 前仍由 `tsc` 负责。双门禁是迁移期受支持的**过渡性共存**布局——不是宣称每个 TS 包都能丢掉 `tsc`。Nudo 仍直接接受 `.ts` 输入：注解在解析期剥离并忽略（按 JS 语义；注解只在 `contract --from-dts`、tsc 声明发射、编辑器展示等显式路径读取），因此注解派生的域、断言与可选 `?` 参数都不进入检查。下文比较各维度并说明当前范围。
 
@@ -36,7 +36,7 @@ Microsoft 的 [TypeScript Design Goals](https://github.com/microsoft/TypeScript/
 
 > Add or rely on run-time type information in programs, or emit different code based on the results of the type system. Instead, encourage programming patterns that do not require run-time metadata.
 
-因此 **throws** 轴（L2 入口 may-throw）与 **Pred** 轴（Abs 上的约束蕴含）按设计不在 TypeScript 路线图内。Nudo 取互补范围。相对 Flow、Hegel、schema 库与 refinement types 的完整地图：[竞争格局](./competitive-landscape.md)。
+因此 **throws** 轴（L2 入口 may-throw）与 **Pred** 轴（Abs 上的约束蕴含）按设计不在 TypeScript 路线图内。Nudo 面向的正是这一范围。相对 Flow、Hegel、schema 库与 refinement types 的完整地图：[竞争格局](./competitive-landscape.md)。
 
 | 目标 | TypeScript | Nudo |
 |---|---|---|

@@ -28,7 +28,7 @@ Two axes matter more than feature lists:
 
 TypeScript is the default static gate for typed JS/TS. Nudo replaces that gate only for **JavaScript-first** packages — see the full map in [Nudo vs TypeScript](./vs-typescript.md).
 
-The sharpest product boundary is in Microsoft's own [TypeScript Design Goals](https://github.com/microsoft/TypeScript/wiki/TypeScript-Design-Goals): two non-goals there explicitly decline a soundness promise and any reliance on run-time type information — the full quotes are in [Nudo vs TypeScript](./vs-typescript.md). Nudo's **throws** axis (L2 entry may-throw) and **Pred** axis (constraint implication on Abs) sit exactly on what those non-goals exclude: obligations derived from *runtime-shaped behavior*, not only from erasable structural annotations. That is not a TypeScript bug — it is a deliberate scope choice. Nudo takes the complementary scope.
+The sharpest product boundary is in Microsoft's own [TypeScript Design Goals](https://github.com/microsoft/TypeScript/wiki/TypeScript-Design-Goals): two non-goals there explicitly decline a soundness promise and any reliance on run-time type information — the full quotes are in [Nudo vs TypeScript](./vs-typescript.md). Nudo's **throws** axis (L2 entry may-throw) and **Pred** axis (constraint implication on Abs) sit exactly on what those non-goals exclude: obligations derived from *runtime-shaped behavior*, not only from erasable structural annotations. That is not a TypeScript bug — it is a deliberate scope choice. Nudo targets that scope.
 
 Also: types are erased in TypeScript. Nudo keeps Abs as the model and treats `.d.ts` as a **one-way, lossy projection** (`nudo export --format dts`).
 

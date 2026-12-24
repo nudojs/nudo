@@ -9,7 +9,7 @@ description: Using Nudo with TypeScript sources — annotations are stripped and
 
 **Nudo analyzes JavaScript semantics.** `.ts` input is accepted directly: annotations are stripped at parse time and **do not enter analysis** (no entry/return domains, local/class-field widening, assertions, type predicates, optional `?`, or overload domains) — analysis behaves the same as the equivalent stripped `.js`. Type annotations are only read on explicit paths: `nudo contract --from-dts` drafts (not enforced), `nudo export --format dts` (the TypeScript compiler's declaration authority for TS input), and editor navigation/refactor display. Optional TS parameters (`x?: T`) are ignored by `check` (`nudo:arg-count` until covered); there is no analysis switch to enable TS annotation semantics. Express them only through an explicit reviewed sidecar generated with `contract --from-dts` (the draft keeps `.optional()`) and accepted into the runtime sidecar (`*.nudo.ts` beside TS, `*.nudo.js` beside JS). Adoption needs no migration step — it is ordinary `nudo check` / `nudo contract` usage. There is no `nudo migrate` command; an optional standalone `nudo-migrate` tool can mechanically retire `.ts` sources [below](#optional-nudo-migrate).
 
-Nudo is a **JS + explicit-contracts ecosystem that complements TypeScript and enables gradual replacement** — not a drop-in replacement for the TypeScript type ecosystem. Existing annotations are stripped and not semantically typechecked by Nudo, and TS type-level programming (conditional/mapped/`infer` APIs, declaration merging, project references, full assignability) is not reconstructed. Move a package's gate to `nudo check` once its JS/contract-owned surface is contract-covered; TS type-language-heavy packages remain `tsc`-owned until explicit contracts cover them. Dual gates are transitional coexistence, not an end-state claim.
+Nudo is a **JS + explicit-contracts ecosystem designed to progressively replace TypeScript on JS/contract-owned paths** — not a drop-in replacement for the TypeScript type ecosystem. Existing annotations are stripped and not semantically typechecked by Nudo, and TS type-level programming (conditional/mapped/`infer` APIs, declaration merging, project references, full assignability) is not reconstructed. Move a package's gate to `nudo check` once its JS/contract-owned surface is contract-covered; TS type-language-heavy packages remain `tsc`-owned until explicit contracts cover them. Dual gates are transitional coexistence, not an end-state claim.
 
 Related: [Mental model](../getting-started/mental-model.md) · [Why Nudo](../why-nudo.md) · [Nudo vs TypeScript](./vs-typescript.md) · [Error faces](./error-faces.md) · [Migrating existing JS](./migrating-js.md)
 
@@ -104,7 +104,7 @@ If you still need `tsc` for type-level work, keep it as a separate gate; scope `
 
 ## Keeping handwritten .d.ts (the escape hatch) {#keeping-handwritten-dts}
 
-When a package's public surface is **type-level work** — React `props` gymnastics, conditional or mapped types as the API — Nudo does not require translating it during migration (see [capability bounds](./vs-typescript.md#capability-bounds-engine-non-goals)). The target is JS-native contract expressiveness and package-level `*.nudo.js`; TypeScript type-level programming is not reconstructed, so keep handwritten `.d.ts` for TS consumers and keep `tsc` as the gate until explicit contracts cover the needed surface. The supported coexistence is narrow and verified:
+When a package's public surface is **type-level work** — React `props` gymnastics, conditional or mapped types as the API — Nudo does not require translating it during migration (see [capability bounds](./vs-typescript.md#capability-bounds-engine-non-goals)). The target is JS-native contract expressiveness and package-level `*.nudo.js`; TypeScript type-level programming is not reconstructed, so keep handwritten `.d.ts` for TS consumers and keep `tsc` as the gate until explicit contracts cover the needed surface. The supported migration-period dual-gate layout is narrow and verified:
 
 **Handwritten `.d.ts` serves TS-ecosystem consumers; `nudo check` gates only the JS.**
 
@@ -127,14 +127,14 @@ The model Nudo checks against is still **Abs + contracts**; a handwritten `.d.ts
 4. **any vs unknown** — entry without constraints is **`any`**; **`unknown` means inference failed** (engine debt).
 5. **Handwritten wins** — draft/emit never overwrite accepted `*.nudo.js`.
 
-## Coexistence (transitional, or longer for `tsc`-owned packages)
+## Migration-period dual gates (transitional; possibly longer for `tsc`-owned packages)
 
 | Rule | Why |
 |------|-----|
 | One CI job per tool when both run | Clear red/green per package |
 | Never maintain the same API in both `interface` and sidecar | Drift |
 | dts export is generated output | Abs + contracts are the model |
-| Scope `nudo.analysis` include/exclude when coexisting | Avoid double diagnostics on `.ts` |
+| Scope `nudo.analysis` include/exclude during migration | Avoid double diagnostics on `.ts` |
 | Keep `tsc` as the gate for TS type-language-heavy packages | Nudo does not reconstruct TS type-level programming; contracts cover only the surface you write |
 | Treat dual gates as transitional | Move JS/contract-owned paths to `nudo check` as coverage grows; not an end-state claim |
 
@@ -144,6 +144,6 @@ Details: [Coexistence](./coexistence.md).
 
 - [Mental model](../getting-started/mental-model.md)
 - [Error faces](./error-faces.md) — what you read after the gate
-- [Nudo vs TypeScript](./vs-typescript.md) — complement / gradual-replacement map
+- [Nudo vs TypeScript](./vs-typescript.md) — gradual-replacement map
 - [Quick Start](../getting-started/quick-start.md)
 - [nudo check](./check.md) · [Contracts](./contract.md)

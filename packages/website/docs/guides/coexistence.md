@@ -5,9 +5,9 @@ description: Mixed JS/TS repositories — split gate ownership between tsc and N
 
 # Coexistence with TypeScript
 
-**Coexistence is a supported repository layout.** Nudo and `tsc` can share a repo by splitting ownership: TypeScript handles `.ts`/`.tsx`, Nudo analyzes the JavaScript sources you scope to it. See [Migrating from TypeScript](./migrating-from-typescript.md) for running Nudo on `.ts` input.
+**Migration-period coexistence is a supported repository layout — not Nudo's end state.** Nudo and `tsc` can share a repo by splitting ownership while paths move to the Nudo gate: TypeScript handles `.ts`/`.tsx`, Nudo analyzes the JavaScript sources you scope to it. See [Migrating from TypeScript](./migrating-from-typescript.md) for running Nudo on `.ts` input.
 
-Nudo targets **JavaScript** (and stripped `.ts` sources) and builds a **JS + explicit-contracts ecosystem that complements TypeScript and enables gradual replacement**. It is not a drop-in replacement for the TS type ecosystem: Route A strips/ignores TS annotations (so existing `.ts` code is not semantically typechecked by Nudo), and TS type-level programming, declaration merging, project references, and full assignability are not reconstructed. Packages whose product *is* the TS type language stay `tsc`-owned until explicit contracts cover them.
+Nudo targets **JavaScript** (and stripped `.ts` sources) and builds a **JS + explicit-contracts ecosystem designed to progressively replace TypeScript on JS/contract-owned paths**. It is not a drop-in replacement for the TS type ecosystem: Route A strips/ignores TS annotations (so existing `.ts` code is not semantically typechecked by Nudo), and TS type-level programming, declaration merging, project references, and full assignability are not reconstructed. Packages whose product *is* the TS type language stay `tsc`-owned until explicit contracts cover them.
 
 :::tip Ownership split
 Scope Nudo to the JS/contract-owned paths it can cover and keep `tsc` on `.ts` type-language-heavy packages; `nudo check` is the gate for the files Nudo owns.
@@ -54,7 +54,7 @@ Do **not** run `nudo check` over `apps/web/**/*.ts` expecting TypeScript type ch
 
 ## Recipe 2: Only `src/**/*.js` under Nudo
 
-Recommended `package.json#nudo.analysis` for mixed JS/TS monorepos — this is the **default coexistence recipe** (same table as [LSP Client Matrix](./lsp-clients.md)):
+Recommended `package.json#nudo.analysis` for mixed JS/TS monorepos — this is the **default migration-period recipe** (same table as [LSP Client Matrix](./lsp-clients.md)):
 
 ```json
 {
@@ -130,7 +130,7 @@ Client matrix Known gaps row that points here: [lsp-clients.md](./lsp-clients.md
 
 ## IDE
 
-Install the Nudo VS Code extension alongside the built-in TS server. They coexist: TS handles `.ts`, Nudo analyzes `.js` according to `nudo.analysis.mode`. **Shipped default is `"exports"`** — files with `export` / sidecar / directives are analyzed in the IDE; set `"all"` for every target path, or `"directives"` to restore the conservative gate.
+During migration, they can run side by side in the IDE: TS handles `.ts`, Nudo analyzes `.js` according to `nudo.analysis.mode`. **Shipped default is `"exports"`** — files with `export` / sidecar / directives are analyzed in the IDE; set `"all"` for every target path, or `"directives"` to restore the conservative gate.
 
 Maintainer packaging / release notes checklist: [`packages/vscode/RELEASE_CHECKLIST.md`](https://github.com/nudojs/nudo/blob/main/packages/vscode/RELEASE_CHECKLIST.md). Public LSP surface: [`packages/lsp/PUBLIC_API.md`](https://github.com/nudojs/nudo/blob/main/packages/lsp/PUBLIC_API.md).
 

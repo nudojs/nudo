@@ -78,7 +78,7 @@ setImplicationOracle((phi, pred) => mySolverImplies(phi, pred));
 
 ## 与 TypeScript 生态的边界 {#typescript-ecosystem-boundary}
 
-Nudo 以 JavaScript 为目标语言，构建**与 TypeScript 互补、支持渐进替代的 JS + 显式契约生态**——不是 TypeScript 类型生态的即插即用替代，也不是把 `tsc` 当编译器重实现。`*.nudo.js` 契约是真源；`.d.ts` 是面向 TS 消费者、单向且有损的互操作投影。
+Nudo 以 JavaScript 为目标语言，构建**在 JS/契约拥有路径上渐进替代 TypeScript 的 JS + 显式契约生态**——不是 TypeScript 类型生态的即插即用替代，也不是把 `tsc` 当编译器重实现。`*.nudo.js` 契约是真源；`.d.ts` 是面向 TS 消费者、单向且有损的互操作投影。
 
 **Route A 采用现实。** `.ts` 输入会被接受，但注解在解析期剥离并被分析**忽略**：现有 TS 代码不由 Nudo 做语义类型检查（`.ts` 文件行为等同剥除注解后的 `.js`）。可选参数（`x?: T`）、断言与注解派生的入口/返回域都不进入检查——例如 `x?: T` 在显式侧车表达 `.optional()` 前会报 `nudo:arg-count`。类型注解只在显式路径读取：`contract --from-dts` 草稿（接受前不执法）、`export --format dts` 的 tsc 声明权威通道，以及编辑器导航/重构展示。
 
@@ -99,7 +99,7 @@ Nudo 以 JavaScript 为目标语言，构建**与 TypeScript 互补、支持渐�
 | JS / 契约拥有的路径，调用点可枚举且有显式契约/证据 | `nudo check` | 公开义务被契约覆盖后可作为唯一门禁。 |
 | TS 类型语言密集的包（条件/映射/`infer` API、声明合并、工程引用） | `tsc --noEmit` | 在显式契约覆盖所需表面前仍由 `tsc` 负责；Nudo 可按剥离 JS 语义并行分析。 |
 | 迁移期混合仓库 | 两者，按路径归属拆分 | **过渡性共存**（用 `nudo.analysis` include/exclude 划定范围），不是终态宣称。 |
-| Nudo 可信纯 JS/轻 TS 范围之外 | `tsc`（加上既有测试） | Nudo 是补充，不是即插即用替代。 |
+| Nudo 可信纯 JS/轻 TS 范围之外 | `tsc`（加上既有测试） | 此处继续用 `tsc`；Nudo 不是即插即用替代。 |
 
 对照：[Nudo vs TypeScript](../guides/vs-typescript.md)。迁移期共存：[指南](../guides/coexistence.md)。
 

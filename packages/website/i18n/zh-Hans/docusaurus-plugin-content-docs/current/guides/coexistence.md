@@ -5,9 +5,9 @@ description: TS/JS 混合仓库 —— 在 tsc 与 Nudo 之间拆分门禁归属
 
 # 与 TypeScript 共存
 
-**共存是受支持的仓库布局。** Nudo 与 `tsc` 可以通过拆分归属共享仓库：TypeScript 管 `.ts`/`.tsx`，Nudo 分析你划定给它的 JavaScript 源码。在 `.ts` 输入上运行 Nudo 见[从 TypeScript 迁移](./migrating-from-typescript.md)。
+**迁移期共存是受支持的仓库布局，不是 Nudo 的终态。** Nudo 与 `tsc` 可以在路径逐步迁移到 Nudo 门禁期间按归属共享仓库：TypeScript 管 `.ts`/`.tsx`，Nudo 分析你划定给它的 JavaScript 源码。在 `.ts` 输入上运行 Nudo 见[从 TypeScript 迁移](./migrating-from-typescript.md)。
 
-Nudo 面向 **JavaScript**（以及剥离后的 `.ts` 源码），构建**与 TypeScript 互补、支持渐进替代的 JS + 显式契约生态**。它不是 TS 类型生态的即插即用替代：Route A 会剥离/忽略 TS 注解（因此现有 `.ts` 代码不由 Nudo 做语义类型检查），TS 类型级编程、declaration merging、project references 与完整可赋值性也不复刻。以 TS 类型语言为产品的包在显式契约覆盖前仍由 `tsc` 负责。
+Nudo 面向 **JavaScript**（以及剥离后的 `.ts` 源码），构建**在 JS/契约拥有路径上渐进替代 TypeScript 的 JS + 显式契约生态**。它不是 TS 类型生态的即插即用替代：Route A 会剥离/忽略 TS 注解（因此现有 `.ts` 代码不由 Nudo 做语义类型检查），TS 类型级编程、declaration merging、project references 与完整可赋值性也不复刻。以 TS 类型语言为产品的包在显式契约覆盖前仍由 `tsc` 负责。
 
 :::tip 归属拆分
 把 Nudo 收窄到它能覆盖的 JS/契约路径，把 `tsc` 留给类型语言密集的 `.ts` 包；`nudo check` 是 Nudo 所拥有文件的唯一门禁。
@@ -129,7 +129,7 @@ npx nudojs check packages/legacy-js/src
 
 ## IDE
 
-在已有 TS server 旁安装 Nudo VS Code 扩展即可共存：TS 处理 `.ts`，Nudo 按 `nudo.analysis.mode` 分析 `.js`。**出厂默认是 `"exports"`**——含 `export` / 侧车 / 指令的文件进 IDE 分析；想覆盖所有目标路径设 `"all"`，想回到保守门禁设 `"directives"`。
+迁移期可在已有 TS server 旁安装 Nudo VS Code 扩展：TS 处理 `.ts`，Nudo 按 `nudo.analysis.mode` 分析 `.js`。**出厂默认是 `"exports"`**——含 `export` / 侧车 / 指令的文件进 IDE 分析；想覆盖所有目标路径设 `"all"`，想回到保守门禁设 `"directives"`。
 
 维护者打包 / 发布说明清单：[`packages/vscode/RELEASE_CHECKLIST.md`](https://github.com/nudojs/nudo/blob/main/packages/vscode/RELEASE_CHECKLIST.md)。LSP 公开面：[`packages/lsp/PUBLIC_API.md`](https://github.com/nudojs/nudo/blob/main/packages/lsp/PUBLIC_API.md)。
 

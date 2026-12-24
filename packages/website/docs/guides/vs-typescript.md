@@ -1,6 +1,6 @@
 ---
 slug: /guides/vs-typescript
-description: Nudo vs TypeScript — where Nudo complements or gradually replaces TS on JS/contract-owned paths, how declaration and inference differ, and the scope bounds of “replace.”
+description: Nudo vs TypeScript — where Nudo progressively replaces TS on JS/contract-owned paths, how declaration and inference differ, and the scope bounds of “replace.”
 ---
 
 # Nudo vs TypeScript
@@ -9,7 +9,7 @@ Code understanding, robustness, and language continuity — how those needs divi
 
 Related: [Migrate from TypeScript](./migrating-from-typescript.md) · [Why Nudo](../why-nudo.md) · [Error faces](./error-faces.md).
 
-Nudo targets JavaScript directly and builds a **JS + explicit-contracts ecosystem that complements TypeScript and enables gradual replacement** — not a drop-in replacement for the TypeScript type ecosystem, and not a reimplementation of the TypeScript compiler. The replacement scope is the JS/contract-owned side: plain `.js` (and TS sources stripped of annotations), explicit contracts as the source of truth, and `.d.ts` as a one-way interop projection. Nudo does **not** semantically typecheck existing TypeScript annotations and does not reconstruct TS type-level programming, declaration merging, project references, or full assignability.
+Nudo targets JavaScript directly and builds a **JS + explicit-contracts ecosystem designed to progressively replace TypeScript on JS/contract-owned paths** — not a drop-in replacement for the TypeScript type ecosystem, and not a reimplementation of the TypeScript compiler. The replacement scope is the JS/contract-owned side: plain `.js` (and TS sources stripped of annotations), explicit contracts as the source of truth, and `.d.ts` as a one-way interop projection. Nudo does **not** semantically typecheck existing TypeScript annotations and does not reconstruct TS type-level programming, declaration merging, project references, or full assignability.
 
 Today the gate split is explicit: `nudo check` can be the single gate for JS/contract-owned paths, while packages whose product is the TS type language remain `tsc`-owned until explicit contracts cover their API. Dual gates are a supported **transitional coexistence** layout while you migrate — not a claim that every TS package can drop `tsc`. Nudo still accepts `.ts` input directly: annotations are stripped and ignored (plain JS semantics; annotations are only read on explicit paths such as `contract --from-dts`, tsc declaration emit, and editor display), so annotation-derived domains, assertions, and optional `?` parameters do not enter the check. The sections below compare dimensions and state current scope.
 
@@ -36,7 +36,7 @@ Microsoft’s [TypeScript Design Goals](https://github.com/microsoft/TypeScript/
 
 > Add or rely on run-time type information in programs, or emit different code based on the results of the type system. Instead, encourage programming patterns that do not require run-time metadata.
 
-The **throws** axis (L2 entry may-throw) and the **Pred** axis (constraint implication on Abs) are therefore outside TypeScript’s roadmap by design. Nudo takes that complementary scope. Full map against Flow, Hegel, schema libraries, and refinement types: [Competitive landscape](./competitive-landscape.md).
+The **throws** axis (L2 entry may-throw) and the **Pred** axis (constraint implication on Abs) are therefore outside TypeScript’s roadmap by design. Nudo targets that scope. Full map against Flow, Hegel, schema libraries, and refinement types: [Competitive landscape](./competitive-landscape.md).
 
 | Goal | TypeScript | Nudo |
 |---|---|---|
