@@ -26,6 +26,7 @@ import { collectEvalReplacementsFromProgram } from "./eval-injection.ts";
 import { cjsObjectExportMemberNames } from "./analyzer-ast.ts";
 import { applyPureMarkers, pureFnNamesOfAst } from "./eval-pure.ts";
 import { collectEnvGlobals, collectEnvModules, mergeHarvestUnderEnv } from "./env-modules.ts";
+import { withBundlerConfigEnv } from "./bundler-config-context.ts";
 import {
   evalCacheGet,
   evalCachePeek,
@@ -124,15 +125,16 @@ export function composeEvalModules(
     fileDirectives?: FileDirective[];
   } = {},
 ): ComposedEvalModules {
+  const envNames = withBundlerConfigEnv(filePath, opts.envNames ?? []);
   const g = evalAbsModuleGraph(source, filePath, {
-    ...(opts.envNames && opts.envNames.length > 0 ? { envNames: opts.envNames } : {}),
+    ...(envNames.length > 0 ? { envNames } : {}),
     ...(opts.seedVars ? { seedVars: opts.seedVars } : {}),
     ...(opts.seedFns ? { seedFns: opts.seedFns } : {}),
     ...(opts.loadModule ? { loadModule: opts.loadModule } : {}),
   });
   // env modules 必须并入图：@nudo:env 的 node:* / 裸包由 loadEnvs 提供，
   // 模块图只处理相对 import 与 harvest 裸包（跳过 node: 前缀）。
-  let modules = mergeHarvestUnderEnv(g.modules, collectEnvModules(opts.envNames ?? []));
+  let modules = mergeHarvestUnderEnv(g.modules, collectEnvModules(envNames));
   const mockOpts = {
     fromFile: filePath,
     ...(opts.loadModule ? { loadModule: opts.loadModule } : {}),
@@ -146,7 +148,7 @@ export function composeEvalModules(
     issues: g.issues,
     mockErrors: mm.errors.map((e) => e.message),
     mockModuleErrors: mm.errors,
-    envNames: [...(opts.envNames ?? [])],
+    envNames: [...envNames],
   };
 }
 
@@ -283,14 +285,15 @@ export function tryRunEval(
   // Babel 共享 raw AST 可被后续根 runTranspiled 直接复用（不二次 parse/transform）。
   return runWithSharedSourceAstScope(() => runWithCollectorScope(() => {
     const mode = opts.mode ?? "analyze";
+    const envNames = withBundlerConfigEnv(filePath, opts.envNames ?? []);
     // env 维度 = 名字 + 项目级 path env 的**内容**（Bug 501：env 文件改了
     // 类型必须跟着变——只编码名字会让 memo 命中陈旧导出表）
     // + **预载状态**（Bug 993：path 型 env 只能异步装载，同一份源码在
     // 「预载前 / 预载后」得到两份不同结果——env 全局可见性不同。内容指纹
     // 两边相同 ⇒ 不加这一段时「先同步（未预载）、后异步（已预载）」会命中
     // 前者那份「无 env」的陈旧 memo）。
-    const envKey = `${(opts.envNames ?? []).join(",")}#${pathEnvContentFingerprint(
-      opts.envNames ?? [],
+    const envKey = `${envNames.join(",")}#${pathEnvContentFingerprint(
+      envNames,
       dirname(filePath),
     )}#${pathEnvPreloadFingerprint() || "-"}`;
     const mockKey = mockSeedFingerprint(opts.mocks);
@@ -365,7 +368,7 @@ export function tryRunEval(
           scoped ??
           cachedComposed ??
           composeEvalModules(source, filePath, {
-            envNames: opts.envNames,
+            envNames,
             loadModule: opts.loadModule,
           });
         if (scope !== undefined && scoped === undefined) {
@@ -410,7 +413,7 @@ export function tryRunEval(
         // 过滤）。**优先级不变**——core 的 `__nudoEnv` 读面是
         // `{ ...(opts.envGlobals ?? {}), ...(opts.mocks ?? {}) }` ⇒ 同名时
         // mock 覆盖 env（与此前「合并表里 mock 在后」逐字等价）。
-        const envGlobals = collectEnvGlobals(opts.envNames ?? []);
+        const envGlobals = collectEnvGlobals(envNames);
         const mocks = opts.mocks ?? {};
         // 模块装载期的 soft may-throw 由 `runTranspiled` 统一隔离（run.ts）。
         const sharedRawAst = sharedSourceAstFor(source, filePath);

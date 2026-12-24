@@ -79,6 +79,19 @@ export default fn({ flag: boolean() }, string());
     ]);
   });
 
+  it("projects eff generator contract returns as Generator<inner>", () => {
+    const { result } = projectContract({
+      "index.nudo.js": `
+import { eff, fn, number } from "@nudojs/core";
+export const gen = fn({}, eff("generator", number()));
+export const promise = fn({}, eff("promise", number()));
+`,
+    });
+    expect(result.diagnostics).toEqual([]);
+    expect(result.code).toContain("export declare function gen(): Generator<number>;");
+    expect(result.code).toContain("export declare function promise(): Promise<number>;");
+  });
+
   it("projects CommonJS module.exports/exports static contracts", () => {
     const { result } = projectContract(
       {

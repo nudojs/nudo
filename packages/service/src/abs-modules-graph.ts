@@ -60,6 +60,7 @@ import {
   type PreparedSourceTransform,
 } from "./analysis-source-ast.ts";
 import { setModuleDependencyResolver } from "./module-dependency-resolver.ts";
+import { withBundlerConfigEnv } from "./bundler-config-context.ts";
 import { collectEnvGlobals, collectEnvModules, mergeHarvestUnderEnv } from "./env-modules.ts";
 import { absolutizeEnvSpec, pathEnvPreloadFingerprint } from "./evaluator/env-loader.ts";
 import { pathEnvContentFingerprint } from "./eval-cache.ts";
@@ -531,8 +532,11 @@ function envKeyFor(envNames: readonly string[], baseDir: string): string {
  */
 function ownEnvNamesOf(source: string, filePath: string): string[] {
   const names = extractFileEnvNames(source, filePath);
-  if (names.length === 0) return [];
-  return absolutizeEnvSpec(names, dirname(filePath));
+  // 打包器配置文件无论作为入口还是被依赖装载，都带内置 node 上下文。
+  return withBundlerConfigEnv(
+    filePath,
+    names.length === 0 ? [] : absolutizeEnvSpec(names, dirname(filePath)),
+  );
 }
 
 /**
@@ -2040,10 +2044,12 @@ function evalAbsModuleGraphUnscoped(
   // 入口分析上下文的 env（项目级 + 入口文件级；相对路径说明符按入口目录
   // 绝对化 ⇒ 后续依赖求值不再依赖进程级 env 基准槽）。继承给整张依赖图；
   // 依赖自身的 `/// @nudo:env` 只并入该依赖及其子树。
-  const rootEnvNames =
+  const rootEnvNames = withBundlerConfigEnv(
+    entryFile,
     opts.envNames && opts.envNames.length > 0
       ? absolutizeEnvSpec(opts.envNames, dirname(entryFile))
-      : [];
+      : [],
+  );
   type GraphEnvBundle = {
     names: string[];
     key: string;

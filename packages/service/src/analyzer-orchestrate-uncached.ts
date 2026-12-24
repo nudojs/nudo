@@ -47,6 +47,7 @@ import {
 } from "./evaluator/call-record.ts";
 import { findProjectConfig, contractConfig, analysisConfig } from "./evaluator/config.ts";
 import { withServiceContractSessionSync } from "./contract-session.ts";
+import { withBundlerConfigEnv } from "./bundler-config-context.ts";
 import { pathEnvPreloadFingerprint, absolutizeEnvSpec } from "./evaluator/env-loader.ts";
 import {
   mockDirectivesToAbsSeeds,
@@ -345,10 +346,14 @@ export function analyzeFileUncachedInner(
     projectEnvBaseDir,
   );
   // 顺序：项目级先、文件级后（文件级相对名仍按**文件目录**解析）。
-  const envNames =
+  // 打包器配置文件（vite/tsup/esbuild.config.*）无条件并入内置 node 上下文；
+  // 即使 CLI check 通过 prepared.envNames 传入自己的名单也合并（去重）。
+  const envNames = withBundlerConfigEnv(
+    filePath,
     prepared?.envNames !== undefined
       ? [...prepared.envNames]
-      : [...new Set([...projectEnvSpec, ...fileEnvNames])];
+      : [...new Set([...projectEnvSpec, ...fileEnvNames])],
+  );
   const analysisCfg = analysisConfig(projectConfig?.config);
   const callSiteBudget = analysisCfg.callSiteBudget;
 

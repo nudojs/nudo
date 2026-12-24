@@ -12,8 +12,10 @@ import { formatAbs, pTrue, resetGeneralizeMemo, resetCheckSourceMemo } from "@nu
 import { parse, type DirectiveDiag } from "@nudojs/parser";
 import {
   analyzeFileAsync,
+  analyzeFileCheckDiagnosticsAsync,
   buildEvalInjection,
   checkSourceWithEvalGate,
+  collectEnvNames,
   defaultLoadModule,
   evalAbsModuleGraph,
   clearAbsModuleCache,
@@ -208,5 +210,124 @@ describe("env propagation to module top-level and dependencies", () => {
 
     const withoutAgain = evalAbsModuleGraph(entrySrc, main, { envNames: [] });
     expect(withoutAgain.modules["./dep.js"]?.named.getEl).toBeUndefined();
+  });
+});
+
+describe("bundler config file Node/CJS context", () => {
+  const configSrc = [
+    "export const rootDir = __dirname;",
+    "export const configFile = __filename;",
+    "export function where() { return rootDir; }",
+    "export default { root: __dirname, file: __filename };",
+  ].join("\n");
+
+  it("analyzes vite.config.ts in a Node/bundler context without env directives", async () => {
+    const dir = makeTmpProject("nudo-bundler-config-vite-", {
+      "package.json": JSON.stringify({ name: "app" }),
+      "vite.config.ts": configSrc,
+    });
+    const file = join(dir, "vite.config.ts");
+
+    // buildEvalInjection with an empty env list adds the built-in node context.
+    const dirDiags: DirectiveDiag[] = [];
+    const built = buildEvalInjection(file, configSrc, [], dirDiags, (f, s) =>
+      parse(s, { filename: f }),
+    );
+    expect(built.inject.envGlobals?.__dirname).toBeDefined();
+    expect(built.inject.envGlobals?.__filename).toBeDefined();
+    expect(built.inject.envGlobals?.process).toBeDefined();
+    expect(built.composed.envNames).toContain("node");
+
+    // LSP/test analysis path agrees with injection assembly.
+    const analysis = await analyzeFileAsync(file, configSrc);
+    expect(analysis.diagnostics.some((d) => d.code === "nudo:builtin-unknown")).toBe(false);
+    expect(analysis.diagnostics.some((d) => d.code === "nudo:module-throw")).toBe(false);
+    const rootDir = analysis.bindings.get("rootDir");
+    expect(rootDir).toBeDefined();
+    expect(formatAbs(rootDir!.abs)).toContain("string");
+
+    // Gate path: no false builtin-unknown / module-throw and inferred string value.
+    const report = gateCheck(file, configSrc, []);
+    expect(errorCodes(report)).toEqual([]);
+    const whereSig = report.signatures.find((s) => s.name === "where");
+    expect(whereSig).toBeDefined();
+    expect(formatAbs(whereSig!.abs)).toContain("string");
+  });
+
+  it("covers tsup.config.* and esbuild.config.* basenames", async () => {
+    for (const name of ["tsup.config.ts", "esbuild.config.mjs"]) {
+      const dir = makeTmpProject(`nudo-bundler-config-${name}-`, {
+        "package.json": JSON.stringify({ name: "app" }),
+        [name]: configSrc,
+      });
+      const file = join(dir, name);
+
+      expect(collectEnvNames(file, configSrc, false)).toContain("node");
+      const analysis = await analyzeFileAsync(file, configSrc);
+      expect(analysis.diagnostics.some((d) => d.code === "nudo:builtin-unknown")).toBe(false);
+      expect(analysis.diagnostics.some((d) => d.code === "nudo:module-throw")).toBe(false);
+      expect(errorCodes(gateCheck(file, configSrc, []))).toEqual([]);
+    }
+  });
+
+  it("recognizes bundler config basenames case-insensitively and keeps the rule narrow", () => {
+    for (const p of [
+      "/a/vite.config.ts",
+      "/a/b/VITE.CONFIG.MTS",
+      "/x/tsup.config.cts",
+      "/x/esbuild.config.mjs",
+    ]) {
+      expect(collectEnvNames(p, "", false)).toContain("node");
+    }
+    for (const p of [
+      "/a/src/app.ts",
+      "/a/vite.config.txt",
+      "/a/vite.config.tsx",
+      "/a/myvite.config.ts",
+    ]) {
+      expect(collectEnvNames(p, "", false)).not.toContain("node");
+    }
+  });
+
+  it("keeps ordinary source files without the automatic Node context", async () => {
+    const src = [
+      "export const rootDir = __dirname;",
+      "export function where() { return __dirname; }",
+    ].join("\n");
+    const dir = makeTmpProject("nudo-bundler-config-control-", {
+      "package.json": JSON.stringify({ name: "app" }),
+      "src/app.ts": src,
+    });
+    const file = join(dir, "src/app.ts");
+
+    expect(collectEnvNames(file, src, false)).not.toContain("node");
+    const analysis = await analyzeFileAsync(file, src);
+    expect(analysis.diagnostics.some((d) => d.code === "nudo:builtin-unknown")).toBe(true);
+    expect(errorCodes(gateCheck(file, src, []))).toContain("nudo:module-throw");
+  });
+
+  it("merges config context even when prepared.envNames is supplied (CLI check path)", async () => {
+    const src = [
+      "/// @nudo:env web",
+      'export const el = document.getElementById("root");',
+      "export const rootDir = __dirname;",
+      "export default { root: rootDir, el };",
+    ].join("\n");
+    const dir = makeTmpProject("nudo-bundler-config-prepared-", {
+      "package.json": JSON.stringify({ name: "app" }),
+      "vite.config.ts": src,
+    });
+    const file = join(dir, "vite.config.ts");
+
+    const analysis = await analyzeFileCheckDiagnosticsAsync(
+      file,
+      src,
+      undefined,
+      undefined,
+      undefined,
+      { envNames: ["web"], envPreloaded: true },
+    );
+    expect(analysis.diagnostics.some((d) => d.code === "nudo:builtin-unknown")).toBe(false);
+    expect(analysis.diagnostics.some((d) => d.code === "nudo:module-throw")).toBe(false);
   });
 });

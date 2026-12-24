@@ -50,6 +50,7 @@ Corpus is **unannotated pure JS**. tsc only enters weak `allowJs+checkJs` here �
 
 - **Regressions only.** Faster than baseline never fails.
 - `baseline.json` is a **generous envelope** (≈3× a trusted run). Tighten after you have multi-host data.
+- **Refresh policy (2026-12-25, D6=B).** `baseline.json` / envelope is refreshed **only** when `pnpm run benchmark:oss:gate` exceeds the envelope or a user reports a regression; there is no scheduled or quiet-machine periodic reseeding. `benchmark/oss/` owns the measurement methodology and baseline ownership; a refresh records host, commit, reason, and before/after evidence in the PR/changeset. Generated numbers stay in `docs/reports/oss-perf-baseline.md`.
 - Report numbers live in `docs/reports/oss-perf-baseline.md` (generated locally; gitignored — do not hand-edit).
 
 ## Relation to other suites

@@ -31,7 +31,7 @@
 | `2026-12-05-dts-authority-and-host-parity` | D1–D5 与 Phase 5–10 交付；其中 D1 tsc 声明权威（及 Phase 8 dts 权威部分）已由 2026-12-25 统一 Abs/contract `.d.ts` 投影取代，`--dts-authority` / `--dts-gate` 删除 | `limitations.md`、`cli-semantics.md`、`projection-support-matrix.md`、`kernel-merge.md`、`cache-invalidation.md`；残余见 §2/§3 |
 | `2026-12-12-production-readiness-and-escape-hatch` | Phase 0–4、§5 决策 C、§6 第二轮复核全部落地 | `limitations.md`、`evaluation.md`、`projection-support-matrix.md`、`persistent-cache.md`、`cli-semantics.md`、`kernel-merge.md` |
 | `2026-12-19-analysis-graph-spike` | Phase 0 spike + Phase 1 依赖图事实缓存已默认启用；Phase 2 已决定不进入 | `cache-invalidation.md`；Phase 2–4 暂缓项见 §3 |
-| `2026-12-19-react-adoption-slice` | 工具链/TSX 准入/React `export = namespace` 导入/`nudo init` 配方已落地 | `babel-transform-integration.md`、`limitations.md`、`cli-semantics.md`；边界见 §3 C1 / §4 D1 |
+| `2026-12-19-react-adoption-slice` | 工具链/TSX 准入/React `export = namespace` 导入/`nudo init` 配方已落地 | `babel-transform-integration.md`、`limitations.md`、`cli-semantics.md`；边界见 §3 C1 / `limitations.md`（D1=A 已落地） |
 | `2026-12-20-real-repo-adoption-closure` | 真实仓库采用闭环与 6 类引擎阻塞修复完成 | `limitations.md`、`babel-transform-integration.md`、`cli-semantics.md`、`projection-support-matrix.md`；残余见 §3/§4 |
 | `2026-12-21-contract-type-level-design` | P1.2.0–P1.2.9、P2.13、P2.14 全部实现 | `refine-derivation.md`（契约语言与组合器）、`limitations.md`、`projection-support-matrix.md`；可选决策见 §2/§4 |
 | `2026-12-21-js-contract-ecosystem` | P0–P3 已落地；P4 部分落地（P4.1–P4.4 已实施项在对应设计文档） | `adr-0002-contract-first-package-ecosystem.md`、`package-contract-protocol.md`、`refine-derivation.md`、`limitations.md`、`persistent-cache.md`、`cli-semantics.md`；未闭环见 §3/§4 |
@@ -43,9 +43,8 @@
 | ID | 事项 | 现状 / 证据 | 建议 |
 |---|---|---|---|
 | **A3** | 对象索引签名残余：`Object.assign` 不复制 `src.index`；`for-in` / `getOwnPropertyNames` 键面保守 | 读/写基础面已收口（`index` 进入 `Object.keys/values/entries` 与 `$idxSet`/`$setKey`）；代数 spread 双侧 index 合并与计算键写 `index.key` 已收口（`object-computed-key-keyset.test.ts`）；以上为剩余保守面，sound，非错值 | 保留（按采用证据推进） |
-| **A5** | dts 可选成员名槽 `T \| Function` 在 `z.output` 一侧未同步放宽 | `optionalSlotPrototypeCollision` 只在 dts 输出补 `Function` 联合；schema/zod 的 `z.output` 侧仍按原域（原 BUG-490 第二波残余），需要新的机制类型断言 | 保留（低优先） |
 | **A7** | 精度残余：`$arrRest` / `$idx` 的 sum 分支值域仍并入 throwing 臂；模块顶层调用被吸收的 throw 在模块体 `try` 中不可见（折 `unknown`，catch 不执行） | 均为 precision（非 soundness）；后者的口径已在 `cli-semantics` / CHANGELOG 写明 | 保留在精度 backlog，不阻塞 |
-| **A9** | 性能/基线维护：OSS 分包上限基线待静机刷新；`nudo health` 冷释放重建墙钟；`emit/__tests__` 单文件瞬时峰值 | 2026-12-04 已按静默 run 重播种 `benchmark/oss/baseline.json`；冷释放重建与单文件峰值是已知残余（`limitations.md` 大树内存行）；不影响门禁正确性 | 保留（维护项，低优先） |
+| **A9** | 性能/基线维护：`nudo health` 冷释放重建墙钟；`emit/__tests__` 单文件瞬时峰值 | OSS 分包上限基线刷新策略已定（D6=B）：仅在 `benchmark:oss:gate` 超信封或用户报告时重测，口径归属 `benchmark/oss/README.md`，不再作为定期待办；冷释放重建与单文件峰值是已知残余（`limitations.md` 大树内存行）；不影响门禁正确性 | 保留（维护项，低优先） |
 | **A10** | 注解面/渲染面已知精度缺口（记档） | TypedArray 品牌成员面、RegExp `exec` 元素 `unknown`、`globalThis` 未在 capabilities、`format.ts` 无构造签名渲染、`typeof parseInt` 值 `any`、`new Set(xs)[0]` 数字下标、`forEach` 回落快照 | 保留为有损边界；除非有采用证据，否则不排期 |
 
 > 注：原根因计划中「无 `type` 修饰的具名值导入未采集」已被 `importedTypeRefsForSource`（值语法导入在类型位置被引用时采集）关闭；「枚举合并 / 扫描器 / `Record<字面量联合>` / `keyof` symbol 键」等已完成项已迁入设计文档，不在本表重复。
@@ -92,11 +91,7 @@
 
 | ID | 事项 | 选项 / 说明 |
 |---|---|---|
-| **D1** | Vite 配置（`playground/vite.config.ts`）在 ESM 分析上下文缺 `__dirname` → `nudo:module-throw` | A. 为打包器配置文件区分 CJS/打包上下文（降低假红）；B. 保持诊断但明确不把配置当源码契约错误；C. 接受为 Node/ESM 环境探针边界（用 `@nudo:env node` / 配置排除）。原 React 采用切片只记录、未定案 |
-| **D3** | `eff("generator", inner)` 的 dts 投影 | 当前 `dts-type.ts` 只发 inner 类型；A. 改成 `Generator<inner>`（需明确异步/双向与消费方兼容）；B. 维持现状并在 `limitations.md` / `refine-derivation.md` 记为有损投影 |
 | **D4** | guard / schema / standard / migrate 升 1.0 的稳定性标准与发布门槛 | 当前 `release-strategy.md` 标 0.x experimental（minor 可破坏）。需 owner 定：验收门禁（validator:roundtrip、真实包采用证据）、breaking 政策与时间表；未定前保持 experimental |
-| **D5** | 可选成员名槽 `T \| Function` 在 `z.output` 侧的精度同步 | A. 设计新的机制类型断言同步两侧（对应 A5）；B. 接受 dts/zod 输出侧不对称，登记为文档化边界 |
-| **D6** | OSS 性能分包基线刷新策略（静机测量与 envelope 重播种） | A. 维护安静机器定期重播（A9）；B. 仅在超信封或用户报告时重测；需定测量口径归属 |
 
 ---
 

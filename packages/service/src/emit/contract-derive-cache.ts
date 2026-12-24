@@ -21,6 +21,7 @@ import {
 import { collectLoadDepContents } from "../dep-contents.ts";
 import { defaultLoadModule, type LoadModule } from "../load-module.ts";
 import { deriveCacheKey, openDiskCache, type DiskCache } from "../disk-cache.ts";
+import { withBundlerConfigEnv } from "../bundler-config-context.ts";
 import type {
   DerivedExport,
   DerivedParam,
@@ -239,9 +240,12 @@ export function prepareDeriveCache(
     return { disk, key: undefined, cached: undefined };
   }
   const rawProjectEnv = proj?.config.env;
-  const projectEnvNames = Array.isArray(rawProjectEnv)
-    ? rawProjectEnv.filter((n): n is string => typeof n === "string")
-    : [];
+  const projectEnvNames = withBundlerConfigEnv(
+    abs,
+    Array.isArray(rawProjectEnv)
+      ? rawProjectEnv.filter((n): n is string => typeof n === "string")
+      : [],
+  );
 
   const key = deriveCacheKey(abs, source, {
     autoBind,

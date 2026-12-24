@@ -8,6 +8,7 @@ import { dirname } from "node:path";
 import { extractFileEnvNames, sidecarPathOf } from "@nudojs/core";
 import {
   analysisConfig,
+  bundlerConfigEnvNames,
   collectLoadDepContents,
   contractConfig,
   defaultLoadModule,
@@ -82,6 +83,8 @@ export async function collectFileCacheInputs(
     aCfg,
     sidecarContent,
     depContents: [...(dep.depContents ?? []), ...envDepContents],
-    projectEnvNames: [...new Set([...projectEnvSpec, ...fileEnvNames])],
+    projectEnvNames: [
+      ...new Set([...projectEnvSpec, ...fileEnvNames, ...bundlerConfigEnvNames(filePath)]),
+    ],
   };
 }

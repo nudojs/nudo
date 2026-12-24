@@ -366,7 +366,7 @@ const FIXTURES: readonly ConformanceFixture[] = [
       ],
       entryAbs(number(), "return"),
     ),
-    expectedDts: ["f(x: number): number"],
+    expectedDts: ["f(x: Generator<number>): number"],
     args: [
       { args: [(function* () { yield "x"; })()], accepted: true },
       { args: [{}], accepted: false },

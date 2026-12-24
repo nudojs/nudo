@@ -45,6 +45,7 @@ import type { RunTranspiledOptions } from "@nudojs/core";
 import { composeEvalModules, type ComposedEvalModules } from "./eval-run.ts";
 import type { LoadModule } from "./load-module.ts";
 import { collectEnvGlobals } from "./env-modules.ts";
+import { withBundlerConfigEnv } from "./bundler-config-context.ts";
 import { collectEvalReplacementsFromProgram } from "./eval-injection.ts";
 import { mockDirectivesToAbsSeeds, mockSeedsToAbsMocks } from "./mock-abs.ts";
 import type { MockFromError } from "./check-issues.ts";
@@ -102,7 +103,11 @@ export function buildEvalInjection(
   });
   let mockFromErrors: MockFromError[] = seedPkg.fromErrors ?? [];
   const mocks = mockSeedsToAbsMocks(seedPkg);
-  const envGlobals = collectEnvGlobals(allEnvNames);
+  // 打包器配置文件（vite/tsup/esbuild.config.*）按 Node/CJS 包装上下文分析：
+  // 与 analyzer 同一 helper 并入内置 node env（__dirname / __filename / process
+  // / node:* 模块），不向普通源文件扩散。
+  const envNames = withBundlerConfigEnv(filePath, allEnvNames);
+  const envGlobals = collectEnvGlobals(envNames);
   // 模块图组装走 composeEvalModules **单一入口**（ServiceReviewer S1：与
   // analyzer / tryRunEval 同序列——evalAbsModuleGraph →
   // mergeHarvestUnderEnv(collectEnvModules) → applyMockModule*）。本面差异
@@ -119,7 +124,7 @@ export function buildEvalInjection(
   // `nudo:unknown-inference`，而 test 面报**精确值** ⇒ 两个产品面互相矛盾
   // （Bug 1037；verify 面同族 Bug 226）。
   const composed = composeEvalModules(source, filePath, {
-    envNames: allEnvNames,
+    envNames,
     ...(loadModule ? { loadModule } : {}),
     ...(fileDirectives !== undefined ? { fileDirectives } : {}),
   });

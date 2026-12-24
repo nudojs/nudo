@@ -89,6 +89,7 @@
 
 - **TS-only 导出**：TS 族输入与 JS 输入走同一条 Abs/contract 投影；`interface` / `type` / `enum` / `namespace` / 类型再导出不发布，逐一点名在 stderr 与 `--json` 的 `unpublishedExports`（同名已有运行时值导出时不报告）。历史 legacy-only 条目（`BUG-437 / 454 / 461 / 472 / 482 / 493 / 502`）按 legacy-only 记档，不再承诺补齐。
 - **JS 通道投影细则（2026-12-15 第二轮）**：TS1016 可选参数后跟必填参数在 JS 类发布 `T | undefined`；稀疏元组洞发布 `undefined`；类计算键（字面量 const / well-known symbol / 数字键）与未导出 unique symbol const 的 `declare const` 同步补齐；无注解 getter 的观测类型只在唯一 `return` 时采用；`Record<字面量联合, V>` 发布有限槽；`keyof` 与产物面不发布运行期不存在的字符串 symbol 键（展示面按 `@@iterator` 投影契约渲染）。
+- **契约 `eff` dts 投影**：`eff("promise", inner)` → `Promise<inner>`；`eff("generator", inner)` → `Generator<inner>`（同步单参形式；异步/双向 `TReturn`/`TNext` 无契约槽，实际生成器对象按观测 facets 投影 `Generator<yield, return, next>` / `AsyncGenerator<...>`）。
 - **旗标组合**：`--include-return on|off`、`--dialect zod` 只作用于校验器格式；不提供 `--format all` 或 dts 权威/有效性闸门旗标。
 - 细节见 [`cli-semantics.md`](./cli-semantics.md) §`export` 与 [`limitations.md`](./limitations.md)「`.d.ts` Abs/contract 单向投影」。
 
@@ -114,6 +115,7 @@
 - **生成器体时间轴**：线性安全体已编译为真挂起（`function*` + `$gen(..., live=true)`）；fallback 体（分支/循环/try/`yield*`/async generator）仍在首次消费点收集，外层绑定写按 yield 段号回放，显式 throw/may-throw 按段或保守首段记录。**未闭合**：fallback 体内任意宿主调用的非绑定副作用仍在首次消费点执行（全量 CPS 未做）。见 [`generator-laziness.md`](./generator-laziness.md)。
 - **fork 臂内动态被调写词法绑定**：无法静态证明被调写集时以 `nudo:unsupported-syntax` 局部降级（`fork-dynamic-callee` / `fork-dynamic-callee:eval` / `fork-callee-shadowed` / `fork-callee-budget`），不输出自信错值；`cellPrototype` 原型只作为默认关闭的实验 flag 保留。
 - **未支持语法 / 显式逃生**：`using`、类 `accessor`、装饰器、合并 `namespace` 等局部降级并报 `nudo:unsupported-syntax`；`@nudo:skip` / 侧车 escape / `// @nudo:opaque` 是显式逃生，均不静默跳过。见 [`limitations.md`](./limitations.md)。
+- **可选原型名槽的 dts / zod 输出不对称（D5=B）**：`Object.prototype` 成员名（如 `toString` / `valueOf` / `constructor`）作可选槽时，dts 按 TS 表观规则发布 `<T> | Function`；schema/zod 的 `z.output` 保持声明域 `T | undefined`（不合成 `Function` 断言）。guard/standard/运行时校验器对缺席可选键统一按自有属性判定。该 dts/zod 输出侧不对称按文档化边界接受，不做机制类型断言同步。
 - **React / JSX 边界**：分析语法转换由项目工具链完成（Babel 配置及隐式注入的内部插件，或无 Babel 配置时的 Vite/esbuild / tsup / SWC），`@nudojs/core` 不内置 JSX lowering 或 React hooks/元素模型；缺失的运行时框架语义由项目侧宿主模型或独立适配包提供，无法建模时诚实报 `unknown` warning。
 
 ## 7. 变更纪律

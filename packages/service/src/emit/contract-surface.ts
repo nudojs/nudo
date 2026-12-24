@@ -60,6 +60,7 @@ import { analyzeFileAsync } from "../analyzer.ts";
 import { type CallRecord } from "../evaluator/call-record.ts";
 import { defaultLoadModule, type LoadModule } from "../load-module.ts";
 import { findProjectConfig, contractConfig } from "../evaluator/config.ts";
+import { withBundlerConfigEnv } from "../bundler-config-context.ts";
 import { DiskCache, contractCacheKey, openDiskCache } from "../disk-cache.ts";
 import {
   currentServiceContractFingerprintSeq,
@@ -1155,7 +1156,7 @@ async function contractSurfaceInSession(
           projectDir: proj?.projectDir,
           sidecarSource,
           depContents: dep.depContents,
-          projectEnvNames: proj?.config.env ?? [],
+          projectEnvNames: withBundlerConfigEnv(abs, proj?.config.env ?? []),
         });
         cachedTable = disk.get<ContractTableJson>(contractKey);
         // 编码规则版本不符 → 整层 miss（旧表按新规则读会失真，不得当命中）

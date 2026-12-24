@@ -38,6 +38,7 @@ import type {
 } from "./analyzer-types.ts";
 import type { CallRecord } from "./evaluator/call-record.ts";
 import { collectEnvNames } from "./analyzer-orchestrate-calls.ts";
+import { withBundlerConfigEnv } from "./bundler-config-context.ts";
 import { analyzeFileUncached } from "./analyzer-orchestrate-uncached.ts";
 
 export { collectEnvNames, collectCallRecords, expandTestCallbacks } from "./analyzer-orchestrate-calls.ts";
@@ -296,9 +297,12 @@ export function analyzeFile(
     // 文件」与「项目根的文件」对同一 env 名给出不同键（Bug 1098 同源）。
     const projectEnvBaseDir = projectConfig?.projectDir ?? dirname(filePath);
     const rawProjectEnv = projectConfig?.config.env;
-    const projectEnvNames = absolutizeEnvSpec(
-      Array.isArray(rawProjectEnv) ? rawProjectEnv : [],
-      projectEnvBaseDir,
+    const projectEnvNames = withBundlerConfigEnv(
+      filePath,
+      absolutizeEnvSpec(
+        Array.isArray(rawProjectEnv) ? rawProjectEnv : [],
+        projectEnvBaseDir,
+      ),
     );
     const autoBind = contractConfig(projectConfig?.config).autoBind;
     const k = analysisFileCacheKey(

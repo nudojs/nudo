@@ -22,6 +22,7 @@ import {
 import { parse, extractFileDirectives } from "@nudojs/parser";
 import { mockSeedsForSource } from "./mock-abs.ts";
 import { findProjectConfig } from "./evaluator/config.ts";
+import { withBundlerConfigEnv } from "./bundler-config-context.ts";
 import {
   tryRunEval,
 } from "./eval-run.ts";
@@ -52,10 +53,13 @@ export function collectEnvNames(filePath: string, source: string, includeProject
       .filter((d) => d.kind === "env")
       .flatMap((d) => d.envs);
   }
-  if (!includeProject) return fileEnvNames;
+  if (!includeProject) return withBundlerConfigEnv(filePath, fileEnvNames);
   const projectConfig = findProjectConfig(dirname(filePath));
   const projectEnvNames = projectConfig?.config.env ?? [];
-  return [...new Set([...projectEnvNames, ...fileEnvNames])];
+  return withBundlerConfigEnv(
+    filePath,
+    [...new Set([...projectEnvNames, ...fileEnvNames])],
+  );
 }
 
 
