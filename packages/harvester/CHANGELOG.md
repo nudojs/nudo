@@ -1,5 +1,68 @@
 # @nudojs/harvester
 
+## 0.6.12
+
+### Patch Changes
+
+- f7a7cb3: - `nudo contract --from-dts` now supports `--json`: the top level is always a JSON array, with source files/inputs, draft path/source and diff, accept targets/sidecars, projectable/skipped counts, exports, and write/dry-run/force status (`requested`, `dryRun`, `changed`, `draftable`, `written`, `wouldWrite?`, `refused?`). Usage and path errors use the existing `pathErrors[]` envelope and stdout stays valid JSON on every error path.
+  - `--from-dts` now preserves `.optional()` for untyped optional and defaulted parameters, accepts `.d.mts`/`.d.cts` declarations and `.mts`/`.cts` sources (including directory scans), and resolves `.d.mts`/`.d.cts` declaration siblings for `.mjs`/`.cjs` runtime inputs. `.d.cts` declaration draft/sidecar paths strip the `.d` segment instead of producing `.d.cts.nudo.*` names.
+  - Route A default analysis is unchanged: TypeScript optional `?` still does not enter default analysis (`x?: T` is ignored; `nudo:arg-count` remains until an explicit sidecar contract is accepted). Drafts are reviewable `@nudo:draft` files and never enforce until accepted into the runtime sidecar.
+- c2fe92a: - `nudo contract --from-dts` now resolves local `export default <identifier>` / `export = <identifier>` assignments into `default` drafts (including `declare const ...; export default ...` forms such as `yargs/browser.d.ts`) instead of skipping them; unresolved identifiers remain explicitly skipped with a note.
+  - Named `export default class Named` drafts use the local class binding for class/method sidecar keys (`Named`, `Named_m`) so accepted contracts actually bind; anonymous default classes keep `default` / `default_m`.
+  - Class method and constructor overloads are merged with the same same-arity per-position / different-arity first-with-note policy as top-level function overloads, and merged declarations are counted in `skipped` instead of silently dropped.
+  
+  Route A analysis is unchanged: drafts remain `@nudo:draft` and only accepted runtime sidecars clear `nudo:arg-count`.
+- c2fe92a: - Core: `sumDedupeKey` now applies a 256-path structural budget and switches over-budget shapes to stable object-identity keys; join/dedupe stays sound (over-budget structurally-equal objects remain distinct union members) without expanding shared DAGs into huge key strings.
+  - Service: bare package JS evaluation now has a per-file size budget (`NUDO_JS_EVAL_MAX_CHARS`, default 256 KiB) and a per-top-level-package graph budget (`NUDO_PACKAGE_GRAPH_MAX_MODULES`, default 64 modules; `NUDO_PACKAGE_GRAPH_MAX_CHARS`, default 1 MiB). Over-budget package JS is not transpiled/evaluated and falls back to the package's declared surface (harvest). Budgets apply only to `node_modules` package JS graphs; repository source files and default scanning of `build/` are unchanged.
+  - Service: nested `node_modules` package entries (`.../node_modules/<pkg>/node_modules/<dep>/...`, scoped packages included) are treated as opaque packages: their release JS is not evaluated and callers fall back to declared-surface harvest/empty exports, while the entry still counts toward the parent package-graph budget. This closes nested version-specific dependency amplification (for example `debug@3.2.7/src/common.js` self-referential function expando + abstract `String.split` loop materializing heap snapshots); top-level package JS and direct analysis of nested-package source files are unchanged.
+  - Harvester: harvest disk serialization budget accumulates across harvested roots instead of resetting per root.
+- 097105e: Fix named imports from CJS packages whose declarations use top-level `export = <namespace/object>` (such as `@types/react`): expose the exported object's public value members as named package exports, and merge declaration-named exports into executed CJS default entries when the runtime entry only yields a default. `export default <object>` remains without promoted members.
+- Updated dependencies [097105e]
+- Updated dependencies [4b10f08]
+- Updated dependencies [134bdc3]
+- Updated dependencies [2c38ea6]
+- Updated dependencies [6273db8]
+- Updated dependencies [1226cfb]
+- Updated dependencies [ebba810]
+- Updated dependencies [13ddf48]
+- Updated dependencies [dd9681b]
+- Updated dependencies [8de1a9d]
+- Updated dependencies [5cf5b80]
+- Updated dependencies [93261e0]
+- Updated dependencies [5ae0c62]
+- Updated dependencies [9d737d9]
+- Updated dependencies [6ec1c94]
+- Updated dependencies [caf0868]
+- Updated dependencies [4cce787]
+- Updated dependencies [af9af8e]
+- Updated dependencies [f6aeb62]
+- Updated dependencies [c2fe92a]
+- Updated dependencies [a8e5c45]
+- Updated dependencies [f7a7cb3]
+- Updated dependencies [aaaa570]
+- Updated dependencies [cb54398]
+- Updated dependencies [c2fe92a]
+- Updated dependencies [b329a21]
+- Updated dependencies [420d3f5]
+- Updated dependencies [d724726]
+- Updated dependencies [ed11c1f]
+- Updated dependencies [1a113c3]
+- Updated dependencies [0bb7673]
+- Updated dependencies [9baa7a1]
+- Updated dependencies [cb54398]
+- Updated dependencies [6f27146]
+- Updated dependencies [452b288]
+- Updated dependencies [2a09446]
+- Updated dependencies [51d2777]
+- Updated dependencies [9376b28]
+- Updated dependencies [2d17108]
+- Updated dependencies [cb54398]
+- Updated dependencies [dd9681b]
+- Updated dependencies [c2fe92a]
+  - @nudojs/core@1.24.0
+  - @nudojs/parser@1.6.1
+  - @nudojs/env@0.6.0
+
 ## 0.6.11
 
 ### Patch Changes

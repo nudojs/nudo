@@ -1,5 +1,265 @@
 # nudojs
 
+## 1.11.0
+
+### Minor Changes
+
+- 097105e: Add implicit Babel toolchain integration for `nudo`: the service discovers project Babel configuration, invokes `@babel/core` with an internal nudo plugin, and emits evaluation units directly from Babel's transformed AST (no second parser/transpiler pass). When a Babel config applies, `.jsx` / `.tsx` files become analysis targets and module resolution additionally probes `.tsx` / `.jsx`; without a Babel config the previous target set and parser/transpiler path are unchanged. `check`, `run`, `test`, and dependency evaluation share the same compiled units. Analysis shares one `keepTs` source AST with Babel (`transformFromAstSync`) and derives the stripped analysis AST without reparsing. Babel conversion runs before module-graph dependency scanning, so imports deleted or rewritten by user plugins (for example CSS/asset imports) are reflected in the graph and transformed AST is reused for nudo emission without a second transform; retained static asset imports (CSS, images, fonts, media, wasm) are skipped as host/external resources instead of being parsed as JS. Module graph cache entries and dependency fingerprints include the Babel config/plugin fingerprint. Forced ESM→CJS and rewritten inline directive targets fail closed. Babel-injected module dependencies (automatic JSX runtime, runtime helpers, polyfills, or arbitrary plugin-injected imports/requires) are collected from the transformed AST and loaded through the active module graph resolver, including cache-hit replay and dependency fingerprinting; they fail closed when no resolver is available or resolution fails. Local plugin/preset file changes invalidate caches; LSP and `nudo-migrate verify` use the same Babel-aware `.jsx`/`.tsx` target admission (migrate rewrite still rejects JSX). TS declarations are not retained; `export --format dts` remains a contract projection only.
+- 9423059: Cache signing preflight and fail-closed coverage (P4.4 second slice).
+  
+  - `nudo contract` cache-using modes now preflight `nudo.cache.sign` before analysis/loading: `--api-docs` and governance/registry modes (`--api-hash`, `--api-diff`, `--health`, `--registry`) refuse to run when `sign: true` is missing `NUDO_CACHE_KEY` or `sign` is non-boolean, using each mode's usage-error envelope and writing no `--out` file. Preflight resolves the cache-owning project for files, directories and package contracts inside `node_modules` (consumer project, not the dependency manifest).
+  - `@nudojs/service`: package-contract graph cache resolution no longer catches and drops `DiskCacheSignError`; service/library callers fail closed instead of silently running without the cache.
+  - Isolated check children (`NUDO_ISOLATED_CHILD=1`) disable caches and deliberately drop `NUDO_CACHE_KEY`; they skip the signing preflight and `openDiskCache` returns a disabled cache so a signed project can still run `nudo check --isolated` without the key.
+- 13ddf48: - CLI: split the entry into dynamic-import chunks (`--version` loads only the version helper; each verb loads its own command module), and add a lightweight locator-validated warm path for `nudo check --json` cache hits on simple projects; root manifest-declared `.nudo.js`/`.nudo.mjs` package contracts are fast-path eligible when their manifest and contract files are recorded in the locator, while anything outside that subset falls back to the full check pipeline.
+  - Warm cache: remove the unconditional strict parse before `check` disk-cache lookup, bump the check analysis cache ABI, share dependency-fingerprint epochs across check batches (and across test/health batch loops), and include manifest-declared package contracts' manifest + contract closure as resolved dependency contents for untrusted consumers so package-contract imports can reuse the disk cache instead of disabling it as a bare miss; trusted execution modes stay on the fail-closed no-cache path.
+  - Cold check: reuse one parsed AST inside injection assembly and the injected module graph inside the analyzer, avoiding duplicate eval-graph assembly across the cold check stages; dependency fingerprints are shared through the per-batch epoch memo.
+  - Benchmarks/docs: extend `benchmark/dx-compare` with a prebuilt `dx-shared` dependency fixture (JS + `.nudo.js` manifest contract on the Nudo side; same JS + `.d.ts` on the TypeScript side), `--modules`, and a multi-scale `--scales` report (7/100/500/2000 modules) to separate fixed startup cost from per-module analysis cost; document the scale suite, dependency boundary and warm check fast path.
+- 9f49dd3: Isolated check mode and permission-model boundary (P4.4 first slice).
+  
+  - New `nudo check --isolated` runs the check command in a child process under the Node permission model: read-only filesystem (no writes), no network/child processes/addons/WASI/inspector/FFI (and no worker threads in the built CLI), an allowlisted environment (cache/signing secrets and host credentials are not forwarded), and disabled disk/deps caches (including an internal `NUDO_ISOLATED_CHILD=1` guard in `diskCacheRoot`). Exit code and stdio are inherited; usage conflicts with `--watch`/`--fix`/`--write`/`--only`/`--dry-run`/`--gitlab` are rejected before spawning. Runtimes without permission-model `--permission`/`--allow-net` support fail closed with an explicit error.
+  - Host files remain readable in isolated mode (read-only FS, not a secret-hiding jail) and target/sidecar JS is still executed; run on a disposable no-secret runner. Source-mode CLI execution additionally allows the tsx/esbuild worker for development; the published JS build keeps workers denied.
+- 5eca208: - `nudo check --summary`: add a compact success/summary output mode for CI logs and agents. Clean batches print one aggregate line (`nudo check  N files  OK  E error · W warning · I info · F fn`); single-file clean runs keep the `--quiet` line style; batches with warnings/infos/errors print compact issues + summary (no signature table) only for affected files, then the aggregate line. Path, syntax, injection-setup, docs-link, and failure diagnostics remain visible and fail closed; exit codes are unchanged.
+  - `nudo check --json --summary`: emit a compact `kind:"summary"` envelope (`summary` counts + `affectedFiles`, optional `pathErrors`/`targetErrors`, optional truncated `budget`) with compact `CheckJson` reports (signature table omitted; issues, actions, and diagnostics retained) only for affected files. Full `--json` without `--summary`, default output, `--quiet`, `--gitlab`, and `--gha` contracts are unchanged. Warm-cache fast paths support clean `--summary` and `--json --summary` hits without loading the analysis engine and keep partial cached-report reuse.
+- dd9681b: `nudo contract --accept <draft...>` explicit reviewed-draft promotion workflow.
+  
+  - Accepts `*.nudo.draft.js` / `*.nudo.draft.ts` drafts generated by `nudo contract --from-dts` or `nudo-migrate --contracts` and maps them to formal same-name sidecars with `.draft` removed (`x.nudo.draft.js` → `x.nudo.js`, `x.nudo.draft.ts` → `x.nudo.ts`). Default mode is a preview in human or `--json` form; `--write` promotes atomically after draft validation; existing targets are refused unless `--force`, and force never bypasses validation.
+  - Promoted drafts strip the leading draft-only header while preserving the executable module and hand-written review comments. The command never edits source files, `package.json`, or drafts, and fails closed on invalid drafts, non-draft inputs, paths outside the workspace root, or `node_modules` paths.
+  - `--accept` is mutually exclusive with all other `contract` modes and flags; `--write`, `--dry-run`, `--force`, and `--json` are supported.
+- 8e7e78f: Contract API documentation generator: `nudo contract --api-docs <paths...> [--out <file>] [--json]`.
+  
+  - Renders deterministic Markdown from the exported contract surface (same entries as `nudo contract`), including source tier labels (`[handwritten]`/`[generated]`/`[implicit]`), deprecation/escape/extra-param badges, and export aliases; local helpers are omitted.
+  - Read-only and fail-closed: path errors, sidecar load/binding errors, analysis failures, and unsatisfiable exported contracts exit 1 and never write `--out`.
+  - `--out <file>` writes atomically, creating parent directories; without it Markdown goes to stdout. `--json` emits one `{ ok, files[], out?, written?, pathErrors?, targetErrors?, diagnostics? }` object; `--api-docs` is exclusive with other contract modes, `--from`, `--fn`, `--all`, `--write`, `--force`, `--dry-run`, `--exit-on-diff`, and governance flags.
+- 6a9acc8: - Service: add `contractCoverage(filePath, opts?)` in `@nudojs/service/emit` (reusing `contractSurface`) to report exported callable contract coverage: `handwritten`/`generated` entries count as covered, `implicit` entries are uncovered, local entries are excluded, and sidecar load diagnostics are propagated. A file with no exported callable entries reports `total: 0` / `100%`.
+  - CLI: add `nudo contract --coverage <paths...> [--min-coverage <percent>] [--json]`: per-file and aggregate coverage report, optional aggregate threshold gate (exit `1` below threshold), one-object JSON machine face with `files[]`/`entries[]`/`uncovered[]`/`pathErrors[]`/`diagnostics[]`, and exclusive-mode/argument validation.
+- 50d7471: Persistent contract-emit direct-branch cache (P4.2 third slice).
+  
+  - `@nudojs/service`: with `nudo.cache` enabled, `emitContract` caches its JSON-serializable result (written/skipped/issues/finalContent/diff) under the `contract-emit` namespace. The key binds source, sidecar content, dependency closure, env files, analysis config, capability mode, `mode`, `all`, ordered `fnNames`, and cwd (diff headers); `--from`, buffer sources, and custom loaders bypass the cache. A non-dry-run cache hit still performs the atomic sidecar write. Corrupt or structurally invalid entries fail open.
+  - `@nudojs/service`: exported `contractEmitCacheKey`.
+  - `nudojs`: `nudo contract --emit` direct-branch cold runs reuse the cache; the root-driven derivation pass is unchanged and still analyzed live.
+  - Only JSON emission facts are cached — never Abs bodies, ASTs, `PolyFn`, or `AnalysisResult`.
+- 5ae0c62: - Core: register `nudo:contract-lint` in the `DIAG` registry; share the canonical `@generated by nudo` header constant through `packages/service/src/emit/generated-section.ts`.
+  - Service: add `lintContractFile(filePath, opts?)` (reusing `contractSurface`) to report contract load/binding errors, extra contract params, conflict/undecidable conjunctions, and generated-section metadata drift (`generated-header`, `generated-source`, `generated-evidence`, `generated-metadata`) with line numbers and fix hints. Add `formatContractFile(filePath, { write?, diffPath? })` to canonicalize only generated-section header/metadata lines, preserving BOM, line endings, handwritten code, and comments; missing metadata is never invented and unparseable sidecars fail closed.
+  - CLI: add `nudo contract --lint <paths...> [--json]` and `nudo contract --format <paths...> [--write] [--json]`: read-only lint gate with one-object JSON report, preview-by-default formatter with unified diff and atomic `--write`, path/usage errors in `pathErrors[]`, and explicit mutual exclusion with other contract modes.
+- 77c22c5: Contract-family quickfix materialization and `nudo contract --api-diff` machine actions.
+  
+  - `materializeAction` (shared by `nudo check --fix` and LSP code actions) now materializes safe contract-family fixes: `contract-param-mismatch` `relax` renames a sidecar parameter key to the single unused formal candidate (re-checked with a synthesized sidecar and downgraded to `[review]` when not cleared; ambiguous/multi-name cases are skipped), and `contract-lint` `format` canonicalizes generated-section metadata via the same pure transform as `nudo contract --format`.
+  - `MaterializeInput` gained `actual`; check `--fix` and LSP code actions pass the diagnostic `actual` through.
+  - `nudo contract --api-diff --json` now includes `actions[]` on every change and a top-level `actions[]`: breaking changes (removed/changed) add a `callsite` action (`hint` = export name), and every change adds an `emit` action running `nudo contract --api-hash <target>`. Human output is unchanged.
+- 58cbdde: Deterministic package-contract registry and publish-readiness catalog: `nudo contract --registry <paths...> [--out <file>] [--json] [--trusted]`.
+  
+  - Package directories (or their `package.json`) reuse the shared manifest scan (`nudo.contracts` / `exports.nudo`, `package.json#files`, `nudo.contractApiHashes`), so missing/invalid declarations, load errors, and expected-hash mismatches fail closed (`nudo:contract-load` / `nudo:contract-version-mismatch`, with structured `actions[]`).
+  - Explicit `*.nudo.js` / `*.nudo.mjs` files load directly and attach the nearest package name/version when readable.
+  - Deterministic `nudo-contract-registry-v1` entries sorted by file/subpath carry `package`, `version`, `subpath`, `source`, `algorithm`, `apiHash`, `declaredApiHash` / `apiHashMatches`, `fingerprint`, and per-export `{ exportName, kind, hash, display, deprecation? }`.
+  - `--out <file>` atomically writes `{ schema, entries }` (creating parent directories) only when `ok`; `--json` emits `{ ok, schema, entries[], out?, written?, pathErrors?, diagnostics? }`; read-only (never edits `package.json` or contract files); mutually exclusive with other contract modes and governance flags.
+- f6aeb62: - Core: `CheckAction.kind` gains `format` (canonicalize generated-section metadata). `actionsForIssue` now derives structured actions for the contract family — `nudo:contract-load` (read-only `nudo contract --lint <file>`), `-param-mismatch` (`relax` naming the unknown parameter + `draft`), `-conflict` (`relax` + `draft`), `-deprecated` (`callsite`, `hint` = the deprecation reason / replacement), `-entry-only` (`draft`), `-lint` (`format` + `emit` when `nudo contract --format` fixes it, otherwise `emit`), `-missing` (`draft`), `-version-mismatch` (`nudo contract --api-hash <contract>`), and `info` only for `-signature` / `-name-clash` / `-cycle` / `-analysis-failed`. New optional inputs `actual` / `file` / `fixable` / `deprecationReason`; when the envelope knows the target, commands append it as the last argument (POSIX-single-quoted when needed), and actions whose flag needs a target omit `command` when the target is unknown. `contract --lint` supplies the formal parameter names as the `-param-mismatch` `relax` `hint`. `nudo:contract-analysis-failed` and `nudo:contract-json-payload-invalid` join the `DIAG` registry. No action rewrites contract text.
+  - Service: `nudo test --json` (`CaseJson.diagnostics[]`) carries `actions[]` for coded diagnostics from the same single source as `check --json`; `contract --lint --json` diagnostics carry `actions[]` with `fix` derived from the primary action (`lintContractFile` accepts `commandFile` for command targeting); `contract --health --json` diagnostics carry `actions[]` (`exportName` / `reason` on deprecation diagnostics; missing → package-targeted `draft`, hash drift → `--api-hash <contract>`).
+  - CLI / LSP: `contract --coverage --json` diagnostics carry targeted `actions[]`; LSP code actions derive from the same inputs (`file`, `actual`) as the CLI envelope. `--fix` and LSP quickfixes still do not materialize these contract-family actions.
+- 77c22c5: Official contract templates: `nudo contract --template <kind>` (`fn` / `shapes` / `klass` / `package` / `directive`).
+  
+  - Prints a syntax-valid starter template to stdout so `nudo contract --template fn > api.nudo.js` works directly; `--json` echoes `{ ok, kind, summary, filename, source }`.
+  - Rejects unknown kinds, positional paths, and combinations with other contract modes as usage errors (`--json` uses `{ ok: false, pathErrors[] }`).
+  - Contract guide documents the template catalogue and the sidecar import/reuse workflow (`/// @nudo:import`, relative `.nudo.js` imports, package-root import rules, lint/format/draft/emit review chain).
+- 0801793: Persistent `export` projection-chain disk cache (P4.2).
+  
+  - With `nudo.cache` enabled, `nudo export` persists its projection results under the `export` namespace: `guard`/`schema`/`standard` code, declarations, diagnostics and entry reports, plus nudo-authority `.d.ts` chunks, validity-gate verdicts, gate state, unevidenced params and unpublished exports. No Abs/AST/AnalysisResult are stored.
+  - Keys bind source, sidecar, dependency contents, project env, analysis config, capability mode, diagnostics tier, export format and projection options; `.d.ts` additionally binds the authority request, gate switch and a gate-environment fingerprint (TypeScript version, nearest tsconfig, parsed compiler options, ambient declaration files). Package-contract `*.nudo.js` dts projections are also cached under `export`, keyed by the loaded contract fingerprint and the same gate environment, with the cache project resolved from the consumer outside `node_modules`. The tsc-authority declaration channel is never cached; blocking export diagnostics are not stored.
+  - Cache hits skip the analyzer, projection packages and the dts validity gate, then replay outputs in the current call form (stdout, `--out` artifact write, `--json` shape); display paths and diagnostic stderr lines are recomputed for the current cwd. Corrupted or structurally invalid entries fail open to recomputation, and `nudo.cache.sign` is enforced with a CLI fail-closed precheck (text and JSON error envelopes).
+- 3673965: - `nudo init` now supports explicit opt-in `--project-env <names>` (comma-separated built-in env presets `es`, `web`, `node`) to write or maintain `package.json#nudo.env` as an array while preserving other `nudo` keys; an existing different non-empty `nudo.env` is reported as a conflict instead of being replaced.
+  - `nudo init` now supports explicit opt-in `--write-react-model <file>` to write a minimal project-side React host model template at a path relative to the target package, refusing absolute/escaping paths and existing files with different contents, and printing `@nudo:mock-module "react"` attachment guidance without editing source files. Default `nudo init` output and write behavior remain unchanged unless these flags are passed.
+- b329a21: `near-strict` gate profile and near-strict `nudo init` baseline (P4.1).
+  
+  - New `--profile near-strict` / `package.json#nudo.check.profile: "near-strict"`: L1 contract violations stay `error`; L2 `nudo:entry-may-throw` stays `error` for entries with an explicit contract (sidecar `fn(...)`, generated sidecar, `@nudo:contract`, or `@nudo:throws`) and is demoted to `warning` for unconstrained entries; `nudo:module-throw` stays `error`. `adoption` remains the explicit all-entries warning profile and `strict` remains the CLI default.
+  - `nudo init` now writes `"nudo": { "check": { "profile": "near-strict" } }` instead of the adoption baseline; existing valid configs (including `adoption`) are still preserved untouched.
+  - Profile typo warnings list `adoption | near-strict | strict`.
+  - Docs (`cli-reference`, `check`, `cli`, `config`, `quick-start`, `troubleshooting`, `migrating-js`, `export-ecosystem`, `cli-semantics`) updated in EN and zh-Hans.
+- 420d3f5: - Core: add the additive Abs facet `ctorSig` (registered in `FACET_SPECS` as an `abs-ref`) and the export-root `klass(name, instance, ctor?, statics?)` class-value/constructor contract builder. Lowering produces a class-value `brand(name, statics, ctor: true)` with `facets.callable: false` and `facets.ctorSig` pointing to the constructor `fn` Abs (whose return is the instance `brand(name, instance)`); `$new` returns that instance brand and check enforces constructor/instance/static members (including rejecting calls without `new`). Nested `klass`, constructor return declarations/overloads, static `ref("This")`, inheritance, and class values in guard/schema/standard projections fail closed; plain `brand(ctor: true)` values are not treated as class contracts.
+  - Core/Service: `EffectiveContract.klass` carries class metadata; sidecar/package contract bindings resolve class roots and `Class.member` accessors, format/display class contracts, and include `klass` in the contract-surface cache codec (version `v12`).
+  - Service/CLI: `projectPackageContractDts` / `nudo export --format dts` emit `declare class` for `klass` exports (constructor params, instance fields/methods with implicit `This` return resolution, static members, `@deprecated` JSDoc) while plain object bags project recursively as object types without class guessing; package contract API model/hash/diff/health treat `klass` as a `class` export.
+- d724726: - Core: add export-root `.deprecated(reason?)` chain method (`NudoConstraint.deprecation`, `CONSTRAINT_CHAIN_METHOD_NAMES`). Reason is trimmed, string-only, max 512 chars; nested field/param/return/macro/andC usage fails closed. Metadata does not change Abs lowering or check obligations.
+  - Core: propagate `deprecation` into `EffectiveContract`; register `nudo:contract-deprecated` info diagnostic.
+  - Service: preserve deprecation in contract cache codec v10 (`contract-surface.ts`) and contract surface lines/JSON (`[deprecated]` / `[deprecated: reason]`).
+  - Service: emit `@deprecated` JSDoc for deprecated contract functions (overloads/default included) and value declarations in `.d.ts` projection; validate malformed deprecation metadata fail-closed (`nudo:contract-load`).
+  - Service: add `parsePackageContractDeprecation`; include deprecation in package API hash/display (`PackageContractApiEntry.deprecation`); report `deprecations` and `nudo:contract-deprecated` info diagnostics in `checkPackageContractHealth`.
+  - CLI: `nudo contract --health` lists deprecated exports; `--api-hash` / `--api-diff` JSON and surfaces expose deprecation metadata.
+- 724f03e: - Service: add `loadPackageContractFileForProjection(path, { trusted? })` to load an explicit `*.nudo.js` / `*.nudo.mjs` contract file for one-way `.d.ts` projection (restricted runtime by default; `trusted: true` enables the existing trusted sidecar-JS fallback after restricted failure).
+  - Service: add `projectPackageContractDts(exports)` in `@nudojs/service/emit`: lower contract exports through shared `constraintToEntryAbs`/dts contract face and projector (`fn` params/return optional/rest/overloads/bind·ref/readonly/index/tuple/eff/brand fallback, value constraints, escape markers, default export). Object/class bags and non-constraint values fail closed as `nudo:contract-not-projectable`; invalid load/syntax/markers as `nudo:contract-load`; no declarations emitted on diagnostics.
+  - Service: zero-param contract `fn({}, T)` now projects as a real `()` signature instead of rest-args fallback.
+  - CLI: `nudo export --format dts <file.nudo.js|file.nudo.mjs>` projects package contract modules directly (local explicit file: restricted-first then trusted JS fallback), honors `--out` (`api.nudo.js` → `api.d.ts`), `--json`, and `--dts-gate`.
+- ed11c1f: - Service: add package contract governance API: `describePackageContractApi` / `packageContractApiHash` (`nudo-package-api-v1`, deterministic `sha256:<hex>` over sorted exports/shape fields, lazy expansion, fail-closed invalid/cyclic values), `diffPackageContractApis` (conservative compatibility: additions compatible, removals/changes breaking), and `checkPackageContractHealth(pkgDir, { trusted? })` (manifest entries, loadability, expected API hashes, aggregate API hash, `nudo:contract-missing` legacy info).
+  - Service: support optional `package.json#nudo.contractApiHashes` expected API hashes. Malformed manifest entries fail closed as `nudo:contract-load`; loaded contract hash mismatches fail closed as `nudo:contract-version-mismatch` in dependency resolution and health checks. API hash + algorithm version now participate in package contract cache fingerprints (`fingerprintForScan`).
+  - Service: add `loadPackageContractFile(path, { pkgRoot?, trusted? })`; `loadPackageContractFileForProjection` delegates to it.
+  - Core: register `nudo:contract-missing` and `nudo:contract-version-mismatch` diagnostics.
+  - CLI: add `nudo contract --api-hash <files...>`, `nudo contract <next> --api-diff <base> [--fail-on-breaking]`, and `nudo contract --health [pkgDir]` governance modes (`--json`, `--trusted`; default restricted runtime). Governance modes are mutually exclusive with print/draft/emit/from-dts and fail closed on invalid combinations.
+- 0bb7673: - Core: register `nudo:contract-signature` diagnostic code for package contract signature failures.
+  - Service: add Ed25519 package contract signing/verification (`signPackageContract`, `verifyPackageContractSignature`, deterministic payload builders, `generatePackageContractKeyPair`, `parsePackageContractTrustKeys`) and manifest `nudo.contractSignatures` parsing (`parsePackageContractSignature`). Payload binds package name/version/subpath/declared API hash and SHA-256 of the static relative `.nudo.js`/`.nudo.mjs` closure; verification fails closed before any runtime execution.
+  - Service: extend consumer `packageContractTrust` object form with `keys: { <keyId>: <Ed25519 public key PEM> }`; trusted package contract loads then require a valid signed `nudo.contractSignatures[subpath]`, failing as `nudo:contract-signature` on missing/unknown-key/tampered declarations. Invalid key configs fail closed to an empty trust policy; keySet fingerprints participate in package contract cache/dependency fingerprints.
+  - CLI: add `nudo contract --sign <file> --key-id <id> --key <private.pem> [--json]` to print the manifest signature declaration without modifying `package.json`; reject `--trusted`, extra positional paths, and other mode flags.
+  - Docs: update package contract protocol, trust/signature rules, diagnostic glossary EN+ZH, check/CLI guides, CLI reference, limitations, roadmap, README, and generated API docs.
+- cb54398: Custom contract brands can resolve through a consumer-supplied predicate registry on validator projections.
+  
+  - `GuardOptions` / `SchemaOptions` / `StandardOptions` gained `brandRegistry?: string` (a non-empty module specifier; an empty/whitespace specifier throws `TypeError`). The shared projection analysis accepts non-standard `brand(name, ...)` names when a registry is configured; otherwise they stay unsupported as before.
+  - Generated guard/schema/standard modules render `__isRegistryBrand(v, name)` and emit `import * as __nudoBrands from "<specifier>";` once, only when a non-standard brand is rendered (`guard` and `standard` stay zero-import otherwise). The runtime helper calls `__nudoBrands[name](v) === true` and fails closed on a missing export, a non-function, or a throwing predicate. Contract files still carry brand names only (no serialized JS); package contracts cannot self-register; API hashes are unchanged.
+  - CLI `nudo export --brand-registry <specifier>` forwards the registry for `guard` / `schema` / `standard`, echoes `brandRegistry` in `--json`, and rejects `dts` or empty specifiers as usage errors.
+  - Shared support exports: `PROJECTION_BRAND_REGISTRY_IMPORT`, `PROJECTION_REGISTRY_BRAND_HELPER`, `projectionBrandRegistryImport`, `ProjectionSupportOptions`.
+- 237b573: Persistent test and health report caches (P4.2 second slice).
+  
+  - `nudojs`: with `nudo.cache` enabled, `nudo test` caches its JSON-serializable report facts (`CaseJson` + assertion report + env-load failures) under the `test` namespace and `nudo health` caches `HealthReport` facts under `health`. Cache hits skip the analyzer while producing byte-identical human/JSON output; `--from` / `--freeze` / `--abs` (test) and `--from` (health) bypass the cache; `health` recomputes `configShape` live on hit; corrupt/structurally invalid entries fail open; `nudo.cache.sign` preflight is fail-closed for cache-using test invocations.
+  - `@nudojs/service`: exported `testCacheKey` / `healthCacheKey` (content-addressed with source/sidecar/deps/env/analysis config/capability mode; test also binds `--both-paths`/`--only` selection and diagnostics tier).
+  - Only JSON report facts are cached — never Abs bodies, ASTs, `PolyFn`, or `AnalysisResult`; truncation/bare dependency misses keep the entry out of disk.
+- dd9681b: Additive typed lint mode on `nudo check --lint`.
+  
+  - `nudo check --lint` derives warning-level diagnostics from the Abs-backed check report signatures: `nudo:lint-unconstrained-param` flags each exported function parameter with an unconstrained `any` domain, and `nudo:lint-unknown-inference` flags signatures whose parameter or return domain contains inference-failure `unknown` (not string literals or object keys). Warnings never fail the gate and the flag is off by default.
+  - Both codes are registered in `DIAG` and `CHECK_FACE_DIAG_CODES`, carry structured `actions[]` (draft / info / mock), and appear in human, JSON, GitHub Actions and GitLab outputs. Lint issues are live report additions stripped before disk-cache writes, so `--lint` does not pollute cached reports or change behavior when omitted.
+  - The diagnostics glossary documents both codes (EN + ZH).
+
+### Patch Changes
+
+- 4b10f08: - Service / core: `nudo:dual-entry` suggestion and code-action guidance keep the file-scoped records boundary and now tell users browser entry files can add `/// @nudo:env web` and node entry files `/// @nudo:env node` (or configure project `package.json#nudo.env`).
+  - CLI: `nudo init` detects a `package.json` `browser` field (string or object) or an `exports` condition tree containing `browser` and, when no project `nudo.env` is configured, prints a print-only env recipe (`/// @nudo:env web` / `node`, project `nudo.env`, and the `nudo:dual-entry` info behavior). It still writes only `package.json#nudo`, never auto-selects env, and keeps the idempotent existing-config path silent.
+  - Docs: record the `debug` adoption probe with `/// @nudo:env web` on `src/browser.js` (browser file warnings 5→4, whole clone 16→15, 0 errors; residual warnings are entry/capability/env boundaries) and confirm full Phase 4 / `cellPrototype` remains unnecessary and off by default.
+- 2c38ea6: - Check disk cache: store the locator and serialized report together as one atomic cache bundle entry (legacy locator+report pairs stay readable), and reuse batch-level directory fingerprints, dependency content hashes, and package.json reads across multi-target check loops. Watch/fix modes explicitly opt out of the batch memo.
+  - Check warm fast path: extend to `--quiet` clean cache hits, explicit default-valued `package.json#nudo` entries and `{ dir?, sign: false }` cache objects, and commented plain JS; keep conservative fallback to the full command for everything else. `check --help` now renders from a lightweight command spec without loading the full command/analysis chunks.
+  - Check cold analysis context: pass the injection assembly's parsed AST, directive lists, mock seeds, and env names into the diagnostics-only analyzer; capture root-evaluation calls/assignments and reuse the analyzer's root run inside `checkSource` when sidecar/injection state is equivalent (env-free, no skips/opaque/replacements/mocks), avoiding a second parse, module graph evaluation, and root evaluation.
+  - Compile memo: add bounded compiled runtime-unit/transpile and sidecar-factory caches keyed by generated code/options (with complex directive/Abs injection tables bypassing the keyed caches).
+- 6273db8: - Check cold-path performance: reuse the diagnostics-only analyzer root evaluation in `generalizeFromAst` so target function analysis no longer transpiles/evaluates the module a second time, cache simple external generalized callees across a read-only check batch with exact fork-budget replay, and memoize manifest package-contract Abs conversions per batch.
+  - Check cold-path performance: snapshots with no directives skip whole-source directive masking, sidecar closure scans skip sources without relative `.nudo.` imports, contract segment lookups skip files without `@nudo:contract`, and read-only source-fact scans parse cleanly once before falling back to lenient recovery.
+  - Check cold-path performance: batch `check` cache bundle writes are scheduled asynchronously under a bounded concurrency cap (signed payload/ABI and atomic rename semantics unchanged), and per-directory loader path/content resolution is shared across the batch epoch.
+  - Check cold-path performance: simple contract-only sidecars (named `@nudojs/core` imports and call-shaped `export const` bindings) are evaluated directly against the injected builders without Babel rewriting or `new Function`; unsupported syntax keeps the full sidecar path. The check hot paths share one lightweight semantic index with export-slot/import/object-member facts instead of building the full binding/occurrence index, and module export tables are built by a shared runtime finalizer instead of emitting ~1KB of wrapper code per module.
+  - Check cold-path performance: global-name modeling for free-identifier diagnostics is lazy per name instead of enumerating `globalThis` at module load; clean absolute paths and already-resolved module candidates use fast path helpers; simple `nudo check` invocations dispatch directly to the check action without loading Commander, while all other flags/help keep the Commander path unchanged; runtime unit compilation filters both runtime operators and host extra formals actually referenced by generated code; semantic-index, literal-call and mutated-binding walks avoid per-node child allocations; synchronous contract/may-throw/source-AST eval scopes use plain stacks instead of per-file `AsyncLocalStorage` frames; source hashing keeps a larger LRU for batch check workloads.
+  - Check cold-path performance: compiled runtime units declare only the runtime operators actually referenced by their generated code (still accepting the full runtime argument vector), runtime argument name/value arrays are memoized, project/gate/analysis/disk-cache setup is shared per read-only batch, dependency-loaded sidecar content is reused for cache keys, package-contract hashes and directory listings are batched, and cold check batches skip cache reads when the cache namespace did not exist at open (warm reads and cache semantics unchanged).
+  - Check cold-path performance: stable top-level function declarations are materialized directly in the module analysis slot table (mutable bindings keep the live thunk), the read-only epoch memo accepts object-identity keys for repeatedly validated project config entries, call-graph/index walkers reuse `VISITOR_KEYS` without per-node key arrays or closures, and class-only extraction indexing is skipped for files without a class declaration.
+  - Check edit-path performance: warm `nudo check --json` reuses validated cached reports for unchanged targets when other targets miss (the full engine runs only for misses; unsupported projects/flags keep the full path), reuses the already-read sidecar content for locator dependency hashing, and fingerprints locator directories by entry set so atomic same-name saves no longer invalidate every locator in a directory (legacy locators keep the mtime/size check).
+- 1226cfb: - Check batch performance: memoize per-directory project/gate/contract/analysis/cache setup within one batch, compute dependency sidecar hashes once and share them between the disk-cache key and locator, memoize package-external module reads and call-graph resolver lookups, reset per-target check-source memo between targets, and serialize disk-cache payloads without wrapper-object stringification.
+  - AST/scanner hot paths: remove per-node closure and `Object.keys` array allocations from builtin-unknown, module-init, declared-binding/var-hoist scope collection, parameter-face traversal, and source-record byte estimation while preserving walker order and diagnostic behavior.
+  - `nudo check --json --summary`: retained affected-file reports omit the signature table (kept by full `--json`) while keeping issues, repair actions, diagnostics, summary, and budget; CLI reference and Chinese mirror updated.
+- ebba810: - Check performance: share resolved dependency contract faces across a read-only multi-file check batch (successful, diagnostic-free resolutions only), avoiding repeated package-contract resolution and parameter extraction for every importing file; per-target generalize/module caches remain isolated so budget telemetry stays identical to single-file runs.
+  - Check performance: reuse `package.json` manifest scans with stat validation and cache pure sidecar/source contract projections (`sourceContractFacts`, sidecar export names, generated export names, local→exported aliases) on source records; short-circuit default-export checks when the source contains no `default` keyword.
+- 8de1a9d: - `nudo check` default human report now uses the tightened lossless layout directly (no `--compact` flag): single-line header with `OK`/`FAILED` and counts, no decorative blank lines, 4-space issue detail indentation, compact budget section, and a tighter onboarding block. All signatures (including `--verbose` detail), budget attribution/guidance, issue actual/expected/suggestion/fix fields, onboarding facts, and full clickable docs links remain. Exit codes and gate semantics are unchanged; `--json`, `--gitlab`, and `--summary` machine shapes are unaffected.
+  - Agent-DX docs refreshed for the new default diagnostic payload size (`avgDiagTokensWhenDetected`: single-file `132 → 128.3`, multi-file `389 → 382`); the `--compact` benchmark column was removed.
+- 5cf5b80: - Check cold-path performance: share read-only config/toolchain/package-resolution and module-resolution facts across one check batch through the dependency-fingerprint epoch memo, cache package-contract resolution/runtime results and external module contents during the epoch, and dedupe target discovery / cache-sign preflight config lookups by directory.
+  - Check cold-path performance: per-target CLI isolation now clears live generalize/eval state without re-scanning immutable source-record facts, caches extracted module-specifier facts and skips directive/AST parsing for plain modules without `@nudo:` forms, drops the redundant exists check before disk-cache reads, and reuses the verified precomputed root evaluation for read-only entry may-throw checks instead of re-transpiling the module per entry.
+- 93261e0: - Cold check path: `shared` no longer statically imports `@nudojs/service/emit` (emit helpers load only for reemit), and `checkSource` accepts the root AST already parsed by injection assembly so `.js` check runs skip a second Babel parse while standalone `checkSource` callers keep the existing no-filename parse semantics.
+  - Cold check path: when the disk cache is disabled, skip the full dependency-closure scan and path-env content collection used only for cache keys/locators; reuse the same parsed AST through `checkSource` and `check --fix` when the analyzed source matches.
+  - Cold check path: `nudo check` without `--from` now runs the analyzer in a diagnostics-only mode (module graph/root eval + static/module/env diagnostics; no per-function entry/call synthesis or analysis cache) and lets `checkSource` emit `nudo:contract-entry-only` after its own generalize/call records are known. The internal `CheckOptions.emitContractEntryOnly` flag and `analyzeFileCheckDiagnosticsAsync` entry preserve full analyzer diagnostics for LSP/agent/health and for `--from` checks.
+  - Caches: memoize package-contract manifest/contract closure contents by stat validation across repeated dependency fingerprints, and create disk-cache shard directories lazily on `ENOENT` instead of calling recursive `mkdir` on every entry write.
+- c2fe92a: - Service/core: configured env globals (`package.json#nudo.env` and file-level `/// @nudo:env`) now reach module top-level evaluation and imported dependency module evaluation, not just function bodies. The analysis-context env propagates to the entry module and every dependency evaluated for that entry; a dependency's own file-level directive applies to that dependency and its descendants without leaking to parents/siblings. No-env behavior is unchanged.
+  - Service: dependency module cache entries and subtree fingerprints include env identity (env names + path-env content + async preload state), so different env contexts do not replay stale exports.
+  - Core: `checkSource`'s literal call scan forwards the check injection package (including `envGlobals`) into its internal `generalizeFromAst` calls, keeping call-site scanning consistent with the checked module's env.
+- f7a7cb3: - `nudo contract --from-dts` now supports `--json`: the top level is always a JSON array, with source files/inputs, draft path/source and diff, accept targets/sidecars, projectable/skipped counts, exports, and write/dry-run/force status (`requested`, `dryRun`, `changed`, `draftable`, `written`, `wouldWrite?`, `refused?`). Usage and path errors use the existing `pathErrors[]` envelope and stdout stays valid JSON on every error path.
+  - `--from-dts` now preserves `.optional()` for untyped optional and defaulted parameters, accepts `.d.mts`/`.d.cts` declarations and `.mts`/`.cts` sources (including directory scans), and resolves `.d.mts`/`.d.cts` declaration siblings for `.mjs`/`.cjs` runtime inputs. `.d.cts` declaration draft/sidecar paths strip the `.d` segment instead of producing `.d.cts.nudo.*` names.
+  - Route A default analysis is unchanged: TypeScript optional `?` still does not enter default analysis (`x?: T` is ignored; `nudo:arg-count` remains until an explicit sidecar contract is accepted). Drafts are reviewable `@nudo:draft` files and never enforce until accepted into the runtime sidecar.
+- c2fe92a: - `nudo contract --from-dts` now resolves local `export default <identifier>` / `export = <identifier>` assignments into `default` drafts (including `declare const ...; export default ...` forms such as `yargs/browser.d.ts`) instead of skipping them; unresolved identifiers remain explicitly skipped with a note.
+  - Named `export default class Named` drafts use the local class binding for class/method sidecar keys (`Named`, `Named_m`) so accepted contracts actually bind; anonymous default classes keep `default` / `default_m`.
+  - Class method and constructor overloads are merged with the same same-arity per-position / different-arity first-with-note policy as top-level function overloads, and merged declarations are counted in `skipped` instead of silently dropped.
+  
+  Route A analysis is unchanged: drafts remain `@nudo:draft` and only accepted runtime sidecars clear `nudo:arg-count`.
+- cb54398: Single inheritance for `klass(...)` contracts: `klass(name, instance, ctor?, statics?, { extends: Base })`.
+  
+  - New optional 5th argument `{ extends: Base }` on the `klass` contract builder (now 2–5 arguments); `extends` must be another pure `klass(...)` builder/constraint and is the only allowed option key. Duplicate class names in the chain, chains deeper than 16, and non-klass `extends` values fail closed.
+  - Base instance/static members are merged at load (`klassEffectiveInstanceConstraint` / `klassEffectiveStatics`): overrides are validated with `leqAbs` against the base member (fn return covariant / params contravariant via existing `leqAbs`, optional/readonly modifiers and field↔method kind must match; statics follow the same rule). Omitting `ctor` inherits the base constructor (`ctorInherited: true`).
+  - Lowering/check: class-value statics, `ctorSig` constructor params and the returned instance brand use the merged members; instance/static member lookup (`klassMemberConstraintOf`) walks the `extends` chain; nominal class-chain `leq` uses the existing `getClassChain` env.
+  - Package `.d.ts` projection: emits `export declare class Derived extends Base` with only derived-owned members; inherited constructors omit `constructor(...)`; `Base` must be another exported `klass` in the same contract module (otherwise `nudo:contract-load`).
+  - Package contract API model/hash/diff (`describePackageContractApi` / `packageContractApiHash` / `diffPackageContractApis`) canonicalizes `extends` recursively and `ctorInherited`, so adding/removing/changing a base is reported as a breaking diff; contract-surface codec round-trips `extends`/`ctorInherited` and `IFACE_TABLE_VERSION` bumps to 15.
+  - Out of scope and still fail-closed: multiple inheritance/mixins, nested `klass` outside the `extends` slot, class values on guard/schema/standard projections.
+- cb54398: Readonly arrays/tuples as contract metadata, dts `readonly` projection, and check write rejection (`nudo:readonly-write`).
+  
+  - `array(...).readonly()` and `tuple(...).readonly()` are accepted at non-field positions (params, returns, nests inside array/tuple/union/fn) and lower to `readonly: true` on the Abs `arr` / `tuple` shape; `andC` requires both sides to agree; other constraints without a shape field still fail closed. A `shape({ xs: array(number()).readonly() })` field remains field-readonly (`NudoField.readonly`).
+  - dts emits `readonly T[]` / `readonly [...]` (the flag is preserved through contract param widening, projection-domain normalization and OOB stripping); guard/schema/standard keep ignoring `readonly`.
+  - check body evaluation collects writes, `delete`, index writes, `length` writes and mutating array methods (`push`/`pop`/`shift`/`unshift`/`splice`/`sort`/`reverse`/`fill`/`copyWithin`) on readonly targets (object fields and readonly arrays/tuples) and reports error `nudo:readonly-write` (added to `DIAG`, `CHECK_FACE_DIAG_CODES`, and the diagnostics glossary). Runtime semantics are unchanged — the write still executes, like TypeScript `readonly`.
+  - `$copy`, `writeInPlace`, `widenTupleToArr` and the semantic widen/normalize paths preserve the `readonly` flag; `IFACE_TABLE_VERSION` bumped to 13.
+- cb54398: Check-only relational obligations (`rel(op, name)`) now fail closed on validator projections instead of validating only the number domain.
+  
+  - `DtsContractFace` and `EntrySemantics` gained an optional `relational: readonly string[]` listing the contract's `rel` slots as `slot: display` (params, return, overload arms in declaration order); `resolveDtsContractFace` fills it from the effective contract and `resolveEntrySemantics` propagates it.
+  - The shared projection analysis (`analyzeProjectionEntry`) rejects entries carrying `relational` with an `unsupported` issue at path `entry`, so guard/schema/standard emit their fail-closed stubs and report `guard-unsupported` / `schema-unsupported` / `standard-unsupported` (`relational contract obligation(s) <slot: rel(...)> are check-only and cannot be validated at runtime`).
+  - `nudo export --format guard|schema|standard` exits `1` without writing an artifact for such entries; `--format dts` is unchanged (`number` domain plus the `Contract:` JSDoc comment).
+  - `nudo check` enforcement is unchanged.
+- 2d17108: - Core: model sloppy-mode function `this` (CJS sources without `"use strict"`): `$rawThis` keeps global/nullish receivers as an open host value instead of folding them to `undefined`, and strict functions (including functions with their own `"use strict"` directive inside sloppy files and class methods) keep strict `this` semantics.
+  - Service/CLI: support multi-file `nudo test --json` with a `CaseJsonMulti` envelope (`kind:"multi"`, aggregate summary, per-file `reports[]`, top-level `pathErrors[]` / `targetErrors[]`); single-file output remains bare `CaseJson`.
+- cb54398: String prefix/suffix predicates on contracts: `string().startsWith("on")` / `.endsWith(".md")`.
+  
+  - New additive `Pred` ops `startsWith` / `endsWith` (term + string literal), constructors exported from `@nudojs/core`, and chain methods on string constraints (`number().startsWith(...)` / structural chains throw; non-string arguments throw).
+  - check: literal membership (`literalMeetsConstraint` / `judgeLiteralPred`), a call-site pattern channel in `checkReqs`, and `implies` rules for tighter patterns (`onClick` ⇒ `on`), literal terms and `eq` literals. Symbolic strings stay unproven (fail-closed).
+  - dts: string slots with pattern predicates project to template literal types (`` `on${string}` ``, `` `${string}.md` ``; an intersection when both are present — never merged into one template because overlapping matches would be excluded). Contract parameter widening preserves pattern predicates; subsumed shorter patterns are pruned.
+  - guard / schema / standard keep ignoring predicates (they validate the `string` domain only, like numeric bounds).
+  - Pred keys, renaming, summary bounds, HOF folding/walking, `denote`, `check-report` stabilization, `literal-shapes` and `assume` rewriting all handle the new ops; contract cache codec bumped to 14.
+- 83d5b57: - Service: add project toolchain discovery and synchronous transforms for Vite/esbuild, tsup/esbuild and SWC when no Babel config exists; share the prepared AST/dependency/cache pipeline, admit `.tsx`/`.jsx` targets and extensionless `.tsx` resolution, and fail closed on missing SDKs or transform errors. `tsup.config.*` / `tsup` package dependency signals map to the esbuild toolchain, with the project-local esbuild SDK resolved through a direct `esbuild` package, the `vite` package location, or the `tsup` package location (never global/NODE_PATH). Babel remains highest priority.
+  - CLI: `nudo init` detects React/JSX signals and the detected project toolchain, prints a print-only React/TSX host-model recipe, and supports `--react` to force the recipe. It still only writes `package.json#nudo` and never auto-generates Babel configs or host-model files.
+- Updated dependencies [097105e]
+- Updated dependencies [4b10f08]
+- Updated dependencies [9423059]
+- Updated dependencies [134bdc3]
+- Updated dependencies [2c38ea6]
+- Updated dependencies [6273db8]
+- Updated dependencies [1226cfb]
+- Updated dependencies [ebba810]
+- Updated dependencies [13ddf48]
+- Updated dependencies [9f49dd3]
+- Updated dependencies [dd9681b]
+- Updated dependencies [8de1a9d]
+- Updated dependencies [5cf5b80]
+- Updated dependencies [93261e0]
+- Updated dependencies [6a9acc8]
+- Updated dependencies [50d7471]
+- Updated dependencies [5ae0c62]
+- Updated dependencies [9d737d9]
+- Updated dependencies [6ec1c94]
+- Updated dependencies [caf0868]
+- Updated dependencies [4cce787]
+- Updated dependencies [af9af8e]
+- Updated dependencies [77c22c5]
+- Updated dependencies [58cbdde]
+- Updated dependencies [f6aeb62]
+- Updated dependencies [1b7fb76]
+- Updated dependencies [c2fe92a]
+- Updated dependencies [a8e5c45]
+- Updated dependencies [f7a7cb3]
+- Updated dependencies [0801793]
+- Updated dependencies [aaaa570]
+- Updated dependencies [c2fe92a]
+- Updated dependencies [cb54398]
+- Updated dependencies [c2fe92a]
+- Updated dependencies [b329a21]
+- Updated dependencies [e26e9ca]
+- Updated dependencies [420d3f5]
+- Updated dependencies [d724726]
+- Updated dependencies [724f03e]
+- Updated dependencies [ed11c1f]
+- Updated dependencies [7c0340d]
+- Updated dependencies [1a113c3]
+- Updated dependencies [2d1651f]
+- Updated dependencies [b4ce9d2]
+- Updated dependencies [0bb7673]
+- Updated dependencies [9baa7a1]
+- Updated dependencies [24e089e]
+- Updated dependencies [cb54398]
+- Updated dependencies [097105e]
+- Updated dependencies [cb54398]
+- Updated dependencies [6f27146]
+- Updated dependencies [cb54398]
+- Updated dependencies [452b288]
+- Updated dependencies [2a09446]
+- Updated dependencies [51d2777]
+- Updated dependencies [9376b28]
+- Updated dependencies [2d17108]
+- Updated dependencies [cb54398]
+- Updated dependencies [237b573]
+- Updated dependencies [83d5b57]
+- Updated dependencies [dd9681b]
+- Updated dependencies [83d5b57]
+- Updated dependencies [f7a7cb3]
+- Updated dependencies [c2fe92a]
+- Updated dependencies [3673965]
+- Updated dependencies [c2fe92a]
+  - @nudojs/core@1.24.0
+  - @nudojs/service@1.16.0
+  - @nudojs/parser@1.6.1
+  - @nudojs/guard@0.3.0
+  - @nudojs/schema@0.3.0
+  - @nudojs/standard@0.3.0
+  - @nudojs/harvester@0.6.12
+  - @nudojs/env@0.6.0
+
 ## 1.10.1
 
 ### Patch Changes

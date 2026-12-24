@@ -1,5 +1,56 @@
 # @nudojs/env
 
+## 0.6.0
+
+### Minor Changes
+
+- c2fe92a: Model the browser global object in the web env: `window` and `self` are now the same `Window` host object sharing already-modeled globals (`document`, `navigator`, `location`, `history`, `localStorage`, `sessionStorage`, `console`, timers, `crypto`, `performance`, `screen`, `fetch`, …), so reads like `window.document.title` / `self.navigator.userAgent` no longer fall back to unknown and `window === self` folds true. Model `document.documentElement` / `body` / `head` as `HTMLElement` host objects and `style` / `getComputedStyle()` as `CSSStyleDeclaration`, with host-surface closure keeping unmodeled DOM members unknown (including Blink/WebKit `Webkit*` vendor aliases such as `WebkitAppearance`, added to the generated host surface) while typos stay exact `undefined`. Non-DOM names such as Electron's `window.process` remain absent under the pure browser web env; mixed hosts need a custom env or mock.
+
+### Patch Changes
+
+- Updated dependencies [097105e]
+- Updated dependencies [4b10f08]
+- Updated dependencies [134bdc3]
+- Updated dependencies [2c38ea6]
+- Updated dependencies [6273db8]
+- Updated dependencies [1226cfb]
+- Updated dependencies [ebba810]
+- Updated dependencies [13ddf48]
+- Updated dependencies [dd9681b]
+- Updated dependencies [8de1a9d]
+- Updated dependencies [5cf5b80]
+- Updated dependencies [93261e0]
+- Updated dependencies [5ae0c62]
+- Updated dependencies [9d737d9]
+- Updated dependencies [6ec1c94]
+- Updated dependencies [caf0868]
+- Updated dependencies [4cce787]
+- Updated dependencies [af9af8e]
+- Updated dependencies [f6aeb62]
+- Updated dependencies [c2fe92a]
+- Updated dependencies [a8e5c45]
+- Updated dependencies [f7a7cb3]
+- Updated dependencies [aaaa570]
+- Updated dependencies [cb54398]
+- Updated dependencies [c2fe92a]
+- Updated dependencies [b329a21]
+- Updated dependencies [420d3f5]
+- Updated dependencies [d724726]
+- Updated dependencies [ed11c1f]
+- Updated dependencies [1a113c3]
+- Updated dependencies [0bb7673]
+- Updated dependencies [9baa7a1]
+- Updated dependencies [cb54398]
+- Updated dependencies [6f27146]
+- Updated dependencies [452b288]
+- Updated dependencies [2a09446]
+- Updated dependencies [51d2777]
+- Updated dependencies [9376b28]
+- Updated dependencies [2d17108]
+- Updated dependencies [cb54398]
+- Updated dependencies [dd9681b]
+  - @nudojs/core@1.24.0
+
 ## 0.5.18
 
 ### Patch Changes

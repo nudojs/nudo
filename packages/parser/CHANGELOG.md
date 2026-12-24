@@ -1,6 +1,58 @@
 # @nudojs/parser
 
 
+## 1.6.1
+
+### Patch Changes
+
+- caf0868: - Core: extend `fn()` parameters with trailing `.optional()` and a final `...name: array(...)` rest parameter; lower them to Abs `optionalParams` and an array-typed rest position while rejecting required-after-optional, non-last, non-array, and optional rest layouts at construction. Add first-class `overloads(fn(...), ...)` (sidecar-injected) retaining shared-layout arms in `fn.overloads`, building canonical union face params/returns/throws, lowering to both canonical Abs faces and `FnOverload[]`, and failing closed on bare/nested/escape arms or mismatched names/layout/arity. Overload dispatch now handles optional and rest arms with unique-match selection and union-face fallback.
+  - Service/parser: accept `overloads` and rest/optional fn layouts in parser/sidecar injection; emit top-level sidecar overload declarations per arm (optional/rest signature rendering included) and carry overload arms through the contract-surface codec/cache (`IFACE_TABLE_VERSION` 8).
+- 4cce787: - Core: add `record(key, value)` contract builder and the shape-field-only `.readonly()` modifier. `record` lowers primitive `string()`/`number()` keys to `obj.index` and finite string/number literal unions to ordinary shapes; invalid keys, key collisions, optional index values, readonly outside shape fields, and conflicting conjunctions fail closed. `shape()` preserves field `readonly`, `andC` merges shape + record (same key prim / conjoined values), and literal call-site, case-witness, and postcondition checks enforce index values while keeping `readonly` check-only metadata.
+  - Service/parser: expose `record` and `.readonly()` through sidecar/DSL injection, parser case-arg grammar and previews; round-trip `index`/`readonly` through the contract-surface codec (`IFACE_TABLE_VERSION` 7); emit `readonly` fields and index signatures in dts, splitting optional-slot + index objects into a valid intersection to avoid TS2411.
+  - Guard/schema/standard: add shared conformance fixtures covering `record`/index + `readonly` through contract lowering without changing runtime key-domain support (primitive string/number only).
+- Updated dependencies [097105e]
+- Updated dependencies [4b10f08]
+- Updated dependencies [134bdc3]
+- Updated dependencies [2c38ea6]
+- Updated dependencies [6273db8]
+- Updated dependencies [1226cfb]
+- Updated dependencies [ebba810]
+- Updated dependencies [13ddf48]
+- Updated dependencies [dd9681b]
+- Updated dependencies [8de1a9d]
+- Updated dependencies [5cf5b80]
+- Updated dependencies [93261e0]
+- Updated dependencies [5ae0c62]
+- Updated dependencies [9d737d9]
+- Updated dependencies [6ec1c94]
+- Updated dependencies [caf0868]
+- Updated dependencies [4cce787]
+- Updated dependencies [af9af8e]
+- Updated dependencies [f6aeb62]
+- Updated dependencies [c2fe92a]
+- Updated dependencies [a8e5c45]
+- Updated dependencies [f7a7cb3]
+- Updated dependencies [aaaa570]
+- Updated dependencies [cb54398]
+- Updated dependencies [c2fe92a]
+- Updated dependencies [b329a21]
+- Updated dependencies [420d3f5]
+- Updated dependencies [d724726]
+- Updated dependencies [ed11c1f]
+- Updated dependencies [1a113c3]
+- Updated dependencies [0bb7673]
+- Updated dependencies [9baa7a1]
+- Updated dependencies [cb54398]
+- Updated dependencies [6f27146]
+- Updated dependencies [452b288]
+- Updated dependencies [2a09446]
+- Updated dependencies [51d2777]
+- Updated dependencies [9376b28]
+- Updated dependencies [2d17108]
+- Updated dependencies [cb54398]
+- Updated dependencies [dd9681b]
+  - @nudojs/core@1.24.0
+
 ## 1.6.0
 
 ### Minor Changes

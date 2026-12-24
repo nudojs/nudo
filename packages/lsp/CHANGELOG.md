@@ -1,5 +1,104 @@
 # @nudojs/lsp
 
+## 1.12.0
+
+### Minor Changes
+
+- f6aeb62: - Core: `CheckAction.kind` gains `format` (canonicalize generated-section metadata). `actionsForIssue` now derives structured actions for the contract family — `nudo:contract-load` (read-only `nudo contract --lint <file>`), `-param-mismatch` (`relax` naming the unknown parameter + `draft`), `-conflict` (`relax` + `draft`), `-deprecated` (`callsite`, `hint` = the deprecation reason / replacement), `-entry-only` (`draft`), `-lint` (`format` + `emit` when `nudo contract --format` fixes it, otherwise `emit`), `-missing` (`draft`), `-version-mismatch` (`nudo contract --api-hash <contract>`), and `info` only for `-signature` / `-name-clash` / `-cycle` / `-analysis-failed`. New optional inputs `actual` / `file` / `fixable` / `deprecationReason`; when the envelope knows the target, commands append it as the last argument (POSIX-single-quoted when needed), and actions whose flag needs a target omit `command` when the target is unknown. `contract --lint` supplies the formal parameter names as the `-param-mismatch` `relax` `hint`. `nudo:contract-analysis-failed` and `nudo:contract-json-payload-invalid` join the `DIAG` registry. No action rewrites contract text.
+  - Service: `nudo test --json` (`CaseJson.diagnostics[]`) carries `actions[]` for coded diagnostics from the same single source as `check --json`; `contract --lint --json` diagnostics carry `actions[]` with `fix` derived from the primary action (`lintContractFile` accepts `commandFile` for command targeting); `contract --health --json` diagnostics carry `actions[]` (`exportName` / `reason` on deprecation diagnostics; missing → package-targeted `draft`, hash drift → `--api-hash <contract>`).
+  - CLI / LSP: `contract --coverage --json` diagnostics carry targeted `actions[]`; LSP code actions derive from the same inputs (`file`, `actual`) as the CLI envelope. `--fix` and LSP quickfixes still do not materialize these contract-family actions.
+- dd9681b: Incremental `textDocument/diagnostic` pull reports.
+  
+  - The document pull handler now computes a deterministic `resultId` from `{ uri, version, items }` (shared helper with workspace pull) and returns `{ kind: "unchanged", resultId }` when it matches the client's `previousResultId`.
+  - Full document reports preserve the existing success `version` and stale/error fallback semantics (`version: undefined` on stale replay or analysis failure); unknown/non-target documents return stable empty full reports.
+- e3580c1: Incremental workspace pull diagnostics and stale cache fix.
+  
+  - `workspace/diagnostic` reports now carry deterministic `resultId`s and honor client `previousResultIds`; unchanged documents return `kind: "unchanged"` without items.
+  - The server keeps a per-instance bounded report cache keyed by file content, open-document version and project config; watched files, dependency buffer edits, config changes and workspace-folder changes invalidate it.
+  - `getCachedOrAnalyze` now requires `sourceHash` to match, so unopened workspace files (fixed `version`) no longer reuse a stale `AnalysisResult` after disk edits.
+- 6ed8b62: - Fix LSP buffer-aware loader capability loss: `makeBufferAwareLoadModule` now copies `defaultLoadModule`'s `resolvePath`, `loadExternalModule`, and `packageContract` capabilities (non-enumerable) onto the open-buffer wrapper, matching the CLI/guarded-loader capability contract.
+  - LSP check diagnostics, module graph/agent channels, and dependency fingerprints now consume dependency package contracts (`package.json#nudo.contracts` / `exports.nudo`) through the same resolver/trust/fingerprint path as the CLI instead of losing call-site contract enforcement.
+- 77c22c5: LSP workspace contract diagnostics (`workspace/diagnostic`).
+  
+  - `initialize` declares `diagnosticProvider.workspaceDiagnostics: true` and the server answers `workspace/diagnostic` with a bounded, deterministic scan (`discoverWorkspaceContractTargets` / `collectWorkspaceDiagnostics`): source files with auto-bound same-stem sidecars use the same shared pull collector as `textDocument/diagnostic` (`collectPullDiagnostics`), while `*.nudo.js` / `*.nudo.mjs` / `*.nudo.ts` contract modules report syntax errors only.
+  - `node_modules`, `.git` and dot-directories are skipped; `dist`/`build` are not skipped. Scan limits: 200 targets / 4000 directories.
+  - `textDocument/diagnostic` now delegates to the extracted `collectPullDiagnostics` (no behavior change) so document and workspace pull faces share one implementation.
+
+### Patch Changes
+
+- 77c22c5: Contract-family quickfix materialization and `nudo contract --api-diff` machine actions.
+  
+  - `materializeAction` (shared by `nudo check --fix` and LSP code actions) now materializes safe contract-family fixes: `contract-param-mismatch` `relax` renames a sidecar parameter key to the single unused formal candidate (re-checked with a synthesized sidecar and downgraded to `[review]` when not cleared; ambiguous/multi-name cases are skipped), and `contract-lint` `format` canonicalizes generated-section metadata via the same pure transform as `nudo contract --format`.
+  - `MaterializeInput` gained `actual`; check `--fix` and LSP code actions pass the diagnostic `actual` through.
+  - `nudo contract --api-diff --json` now includes `actions[]` on every change and a top-level `actions[]`: breaking changes (removed/changed) add a `callsite` action (`hint` = export name), and every change adds an `emit` action running `nudo contract --api-hash <target>`. Human output is unchanged.
+- 83d5b57: - Service: add project toolchain discovery and synchronous transforms for Vite/esbuild, tsup/esbuild and SWC when no Babel config exists; share the prepared AST/dependency/cache pipeline, admit `.tsx`/`.jsx` targets and extensionless `.tsx` resolution, and fail closed on missing SDKs or transform errors. `tsup.config.*` / `tsup` package dependency signals map to the esbuild toolchain, with the project-local esbuild SDK resolved through a direct `esbuild` package, the `vite` package location, or the `tsup` package location (never global/NODE_PATH). Babel remains highest priority.
+  - CLI: `nudo init` detects React/JSX signals and the detected project toolchain, prints a print-only React/TSX host-model recipe, and supports `--react` to force the recipe. It still only writes `package.json#nudo` and never auto-generates Babel configs or host-model files.
+- Updated dependencies [097105e]
+- Updated dependencies [4b10f08]
+- Updated dependencies [9423059]
+- Updated dependencies [134bdc3]
+- Updated dependencies [2c38ea6]
+- Updated dependencies [6273db8]
+- Updated dependencies [1226cfb]
+- Updated dependencies [ebba810]
+- Updated dependencies [13ddf48]
+- Updated dependencies [9f49dd3]
+- Updated dependencies [dd9681b]
+- Updated dependencies [8de1a9d]
+- Updated dependencies [5cf5b80]
+- Updated dependencies [93261e0]
+- Updated dependencies [6a9acc8]
+- Updated dependencies [50d7471]
+- Updated dependencies [5ae0c62]
+- Updated dependencies [9d737d9]
+- Updated dependencies [6ec1c94]
+- Updated dependencies [caf0868]
+- Updated dependencies [4cce787]
+- Updated dependencies [af9af8e]
+- Updated dependencies [77c22c5]
+- Updated dependencies [58cbdde]
+- Updated dependencies [f6aeb62]
+- Updated dependencies [1b7fb76]
+- Updated dependencies [c2fe92a]
+- Updated dependencies [a8e5c45]
+- Updated dependencies [f7a7cb3]
+- Updated dependencies [0801793]
+- Updated dependencies [aaaa570]
+- Updated dependencies [cb54398]
+- Updated dependencies [c2fe92a]
+- Updated dependencies [b329a21]
+- Updated dependencies [e26e9ca]
+- Updated dependencies [420d3f5]
+- Updated dependencies [d724726]
+- Updated dependencies [724f03e]
+- Updated dependencies [ed11c1f]
+- Updated dependencies [7c0340d]
+- Updated dependencies [1a113c3]
+- Updated dependencies [2d1651f]
+- Updated dependencies [b4ce9d2]
+- Updated dependencies [0bb7673]
+- Updated dependencies [9baa7a1]
+- Updated dependencies [24e089e]
+- Updated dependencies [097105e]
+- Updated dependencies [cb54398]
+- Updated dependencies [6f27146]
+- Updated dependencies [cb54398]
+- Updated dependencies [452b288]
+- Updated dependencies [2a09446]
+- Updated dependencies [51d2777]
+- Updated dependencies [9376b28]
+- Updated dependencies [2d17108]
+- Updated dependencies [cb54398]
+- Updated dependencies [237b573]
+- Updated dependencies [83d5b57]
+- Updated dependencies [dd9681b]
+- Updated dependencies [83d5b57]
+- Updated dependencies [f7a7cb3]
+- Updated dependencies [c2fe92a]
+  - @nudojs/core@1.24.0
+  - @nudojs/service@1.16.0
+  - @nudojs/parser@1.6.1
+
 ## 1.11.3
 
 ### Patch Changes
