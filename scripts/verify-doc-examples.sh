@@ -481,12 +481,16 @@ done
 # 反向审计：文档里写出的每个长 flag 必须是真注册过的产品开关——防止文档
 # 发明一个从未实现的 flag（或漏删已删除的 flag）。guides/cli.md 的命令行
 # 用法串同口径。
-# `--no` 只是 `--no-draft` / `--no-workflows` 的书写前缀，不是 flag 本身。
-for flag in $(grep -ohE '\--[a-z][a-z-]+' \
+# 链接目标里的 #anchor（如 heading slug `...---lint----format`）不是 flag；
+# `--allow-net` / `--permission` 是文档描述 Node 权限模型沙箱时引用的 Node
+# 运行时开关，不属于 nudojs CLI；`--no` 只是 `--no-draft` / `--no-workflows`
+# 的书写前缀，不是 flag 本身。
+for flag in $(sed -E 's/\]\([^)]*\)/]/g' \
   packages/website/docs/api/cli-reference.md packages/website/docs/guides/cli.md \
+  | grep -ohE '\--[a-z][a-z-]+' \
   | sort -u); do
   case "$flag" in
-    --no) continue ;;
+    --no|--allow-net|--permission) continue ;;
   esac
   if printf '%s\n' "$cli_flags" | grep -qxF -- "$flag"; then
     pass=$((pass + 1))

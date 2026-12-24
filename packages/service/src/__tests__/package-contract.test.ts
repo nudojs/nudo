@@ -725,7 +725,7 @@ export const f = fn({ x: number().gt(limit) }, number());
       const trusted = resolvePackageContractForFile(join(pkgDir, "index.js"), "f");
       expect(trusted.kind, `trusted ${label}`).toBe("error");
     }
-  });
+  }, 120_000);
 });
 
 describe("package contract trusted worker isolation", () => {

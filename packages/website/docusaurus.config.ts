@@ -319,6 +319,12 @@ const config: Config = {
                   "src/polyfills/harvester-browser.ts",
                 ),
                 typescript: resolve(websiteRoot, "src/polyfills/typescript.ts"),
+                // Node-only runtime helpers in the service module graph
+                // (package-contract trusted worker resolves `tsx` at runtime,
+                // which pulls `esbuild`). Never reached in the playground;
+                // keep both out of the browser bundle.
+                tsx: false,
+                esbuild: false,
                 "@nudojs/env/es": resolve(repoRoot, "packages/env/src/es.ts"),
                 "@nudojs/env/web": resolve(repoRoot, "packages/env/src/web.ts"),
                 "@nudojs/env/node": resolve(repoRoot, "packages/env/src/node.ts"),

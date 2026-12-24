@@ -617,9 +617,10 @@ describe("crypto.getRandomValues takes a TypedArray, returns it", () => {
  * 族 15 · node env 的 `crypto.getRandomValues` 声明成
  * `(unknown[]) => unknown[]`。
  *
- * 宿主真值：**只接受整数型 TypedArray**（数组字面量 ⇒ 定抛
- * `DOMException: The data argument must be an integer-type TypedArray`），
- * 且**原样返回同一个对象**。旧声明两个方向都错：
+ * 宿主真值：**只接受整数型 TypedArray**（数组字面量 ⇒ 定抛；Node 24 抛
+ * `TypeError`，Node 26+ 抛 `DOMException: The data argument must be an
+ * integer-type TypedArray`——两版都拒绝），且**原样返回同一个对象**。
+ * 旧声明两个方向都错：
  * - 形参是 JS Array ⇒ `crypto.getRandomValues([1,2,3])` 判绿（**假绿**）；
  * - 返回声明成「新数组」⇒ 与「同一对象」不符。
  *
@@ -634,7 +635,9 @@ function host(script: string): string {
   const host = (script: string) => execFileSync(process.execPath, ["-e", script], { encoding: "utf-8" }).trim();
   it("数组/浮点 TypedArray 拒绝；整数 TypedArray 保持同一性；参数域非 Array", () => {
     const out = host(`const a = new Uint8Array(4); const r = crypto.getRandomValues(a); let threw = null; try { crypto.getRandomValues([1, 2, 3]); } catch (e) { threw = e.constructor.name; } console.log(JSON.stringify({ same: r === a, threw }));`);
-    expect(JSON.parse(out)).toEqual({ same: true, threw: "DOMException" });
+    const parsed = JSON.parse(out) as { same: boolean; threw: string };
+    expect(parsed.same).toBe(true);
+    expect(["TypeError", "DOMException"]).toContain(parsed.threw);
     const arr = checkNode("export function fill(){ return crypto.getRandomValues([1, 2, 3]); }");
     expect(displayOf(arr, "fill")).toContain("never");
     expect(arr.throwBrands).toContain("TypeError");
@@ -643,7 +646,7 @@ function host(script: string): string {
     expect(ok.throwBrands).toEqual([]);
     expect(displayOf(ok, "ok")).toBe("Uint8Array");
     const thrown = host(`let name = null; try { crypto.getRandomValues(new Float32Array(4)); } catch (e) { name = e.constructor.name; } console.log(String(name));`);
-    expect(thrown).toBe("DOMException");
+    expect(["TypeError", "DOMException"]).toContain(thrown);
     expect(displayOf(checkNode("export function flt(){ return crypto.getRandomValues(new Float32Array(4)); }"), "flt")).toContain("never");
     const fn = nodeSlotOf("crypto", "getRandomValues")!;
     const param = (fn.shape as { paramTypes?: Abs[] }).paramTypes?.[0]!;
