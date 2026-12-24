@@ -7,17 +7,18 @@ description: Limits, non-goals, and "not the right tool when…" — engine boun
 
 **Read this page first if you are deciding whether Nudo is the right tool.** It collects what Nudo does not claim, where inference intentionally degrades to `unknown` or `any`, and the cases where a different gate belongs on your package.
 
-Boundaries are product discipline, not bugs. This page is the user-facing extract of design limits — full engineering notes live in the monorepo (`docs/design/limitations.md`). Comparison of replacement dimensions: [Nudo vs TypeScript](../guides/vs-typescript.md).
+Boundaries are product discipline, not bugs. This page is the user-facing extract of design limits — full engineering notes live in the monorepo (`docs/design/limitations.md`). Comparison of complementary/gradual-replacement dimensions: [Nudo vs TypeScript](../guides/vs-typescript.md).
 
 ## Non-goals
 
-1. **Not a TypeScript compiler.** Nudo does not reimplement `tsc` project references, declaration merging, or full assignability.
+1. **Not a TypeScript compiler or a drop-in replacement for the TS type ecosystem.** Nudo does not reimplement `tsc` project references, declaration merging, or full assignability, and does not reconstruct generic conditional/mapped/`infer`-style type-level programming. Route A strips and ignores TS annotations (see [TypeScript ecosystem boundary](#typescript-ecosystem-boundary)); packages whose product is the TS type language stay `tsc`-owned until explicit contracts cover them.
 2. **No body-AST slot invention.** Obligations come from explicit contracts (`*.nudo.js` / `@nudo:contract`) or call-site facts — never from scanning the function body for “required fields” as check errors.
    - **`nudo:missing-slot` is observation, not obligation.** With `analysis.evalMissingSlot: "warning"` (default `"off"`), evaluation that actually hits a missing field on a known shape emits a **warning** — it never invents check errors; contracts still gate through `nudo:constraint-violated`.
 3. **`@nudo:case` is debug only.** It feeds `nudo test` / LSP scenarios, not the contract product.
 4. **`check` only validates.** TypeScript declarations (`.d.ts`) come from `nudo export`: the `.d.ts` is either the TypeScript compiler's own emit (TypeScript input) or an observed projection (JS input).
 5. **HOF promote ≠ check error.** Body-usage promotion of HOF relations is a **warning** (suggestion). Only explicit refine / relation contracts are L1 errors.
 6. **No observation verb.** Signatures and cases print from `check` / IDE; there is no `nudo infer` product verb.
+7. **No complete TypeScript coverage claim.** Explicit contracts and call-site evidence cover the surface you write or exercise; they are not equivalent to the TypeScript type system or full `@types` coverage. Unsupported or unprovable cases stay explicit/fail-closed (`unknown`, warnings, or unproven obligations).
 
 ## `any` vs `unknown`
 
@@ -76,16 +77,28 @@ The algebra this gate sits on: [Abs](./abs.md). Why this is not a prover: [Compe
 
 ## TypeScript ecosystem boundary
 
-Nudo targets JavaScript directly and aims to replace the TypeScript ecosystem with **JS + first-class contracts**, not to reimplement `tsc` as a compiler. `.d.ts` is a one-way interop projection for TS consumers; `*.nudo.js` contracts are the source of truth.
+Nudo targets JavaScript directly and builds a **JS + explicit-contracts ecosystem that complements TypeScript and enables gradual replacement** — not a drop-in replacement for the TypeScript type ecosystem, and not a reimplementation of `tsc` as a compiler. `*.nudo.js` contracts are the source of truth; `.d.ts` is a one-way, lossy interop projection for TS consumers.
 
-Current boundaries (tracked in `docs/design/plans/2026-12-21-js-contract-ecosystem.md`):
+**Route A adoption reality.** `.ts` input is accepted, but annotations are stripped at parse time and **ignored** by analysis: existing TS code is not semantically typechecked by Nudo (a `.ts` file behaves like the equivalent stripped `.js`). Optional parameters (`x?: T`), assertions, and annotation-derived entry/return domains do not enter the check — e.g. `x?: T` can report `nudo:arg-count` until an explicit sidecar expresses `.optional()`. Type annotations are only read on explicit paths: `contract --from-dts` drafts (never enforced until accepted), tsc declaration authority for `export --format dts`, and editor navigation/refactor display.
 
-- The current contract builder does not yet cover every public API construct — conditional/mapped/template-literal-style type-level composition, tuples/index signatures, overloads, classes/`this`, and related shapes are roadmap targets, not permanent non-goals. Until they land, unsupported constructs must stay explicit/fail-closed.
-- Declaration merging and project references are not copied as a TS project model; package contracts use an explicit manifest protocol instead.
-- The gate is Pred implication on Abs (and some `leqAbs`), not bit-for-bit `tsc` assignability.
-- No soundness claims.
+**Implemented contract-builder coverage** (do not treat these as wholly unsupported): optional/rest params and same-layout `overloads`; static-decidable structural macros/binders (`keySet`, `indexed`, `mapped`, finite `template`, static `when`); classes/`this` and single inheritance (`klass` + `extends`); tuple/readonly contract metadata with readonly write diagnostics; string prefix/suffix predicates.
 
-TypeScript annotations remain stripped/ignored under Route A; TS input participates only through explicit sidecar contracts. During migration, type-level-heavy packages can keep handwritten `.d.ts` for TS consumers, but the target is JS-native contract expressiveness and package-level `*.nudo.js`.
+**Residual boundaries** (tracked in `docs/design/limitations.md` §1.4 / §1.4.1 and `docs/design/plans/2026-12-21-js-contract-ecosystem.md`):
+
+- **TS type-level programming is not equivalently modeled.** Generic conditional/mapped/`infer` composition, recursive type-level computation, declaration merging, project references, and bit-for-bit `tsc` assignability are not reconstructed. Contract macros are a bounded static subset (`template` finite expansion capped at 256; non-static `when` and unsupported key/index forms fail closed), and full regex is not modeled. Type-level-heavy packages stay `tsc`-owned until contracts cover the needed surface and can keep handwritten `.d.ts` for TS consumers: [Keeping handwritten `.d.ts`](../guides/migrating-from-typescript.md#keeping-handwritten-dts).
+- **Class support is single inheritance.** Mixins and multiple inheritance are not modeled. Unsupported syntax (`using`, `accessor`, decorators, merged `namespace`/`enum`, etc.) degrades one declaration locally to `unknown` + `nudo:unsupported-syntax` warning; siblings keep analysis, and an exported degraded entry still fails L2 unless opted out.
+- **The gate is Pred implication on Abs** (and some `leqAbs`), not bit-for-bit `tsc` assignability. There are no soundness or completeness claims.
+- **`.d.ts` projection is lossy and one-way**; nothing reads a projection back into analysis. For TS input, `tsc` remains the declaration authority; for JS input it is an observed projection.
+- **Dependency package contracts require explicit trust for full JS execution.** They default to a restricted declarative runtime subset; full trusted-JS sidecar execution requires consumer `nudo.packageContractTrust` (optionally pinned signatures), and packages cannot self-grant trust. Load/trust/signature mismatches fail closed as diagnostics rather than silently falling back to `.d.ts`/implementation observation.
+
+### When Nudo is the gate vs when `tsc` remains the gate
+
+| Path | Gate | Notes |
+|---|---|---|
+| JS / contract-owned paths with enumerated call sites and explicit contracts/evidence | `nudo check` | Can become the single gate once the package's public obligations are contract-covered. |
+| TS type-language-heavy packages (conditional/mapped/`infer` APIs, declaration merging, project references) | `tsc --noEmit` | Stay `tsc`-owned until explicit contracts cover the needed surface; Nudo can run alongside on stripped-JS analysis. |
+| Mixed repo during migration | Both, split by path ownership | **Transitional coexistence** (scope `nudo.analysis` include/exclude), not an end-state claim. |
+| Outside Nudo's trusted pure-JS/light-TS scope | `tsc` (plus your existing tests) | Nudo is a complement, not a drop-in replacement. |
 
 Comparison: [Nudo vs TypeScript](../guides/vs-typescript.md). Migration coexistence: [guide](../guides/coexistence.md).
 

@@ -20,7 +20,7 @@
  */
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
-import { readFileSync, statSync } from "node:fs";
+import { readFileSync, readlinkSync, readdirSync, statSync, type Dirent } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { getBatchDepSha, getBatchDirFingerprint } from "./check-batch-cache.ts";
 
@@ -30,7 +30,19 @@ export const CHECK_LOCATOR_KEY_PREFIX = "nudo-check-locator-v1";
 export const CHECK_BUNDLE_VERSION = 1;
 
 export type CheckLocatorDep = { path: string; sha: string };
-export type CheckLocatorDir = { path: string; mtimeMs: number; size: number };
+export type CheckLocatorDir = {
+  path: string;
+  mtimeMs: number;
+  size: number;
+  /**
+   * Stable fingerprint of the directory's entry set (name + type; symlink
+   * targets included). Present on newly written locators: directory mtime/size
+   * change on an in-place atomic replace of a same-named file, which does not
+   * change module resolution; the entry set is the exact property resolution
+   * depends on. Old locators without this field keep the mtime/size check.
+   */
+  entries?: string;
+};
 export type CheckLocatorEntry = {
   v: typeof CHECK_LOCATOR_VERSION;
   key: string;
@@ -165,12 +177,48 @@ function stableAnalyzeKeySourceForLocator(source: string): string {
   return `${body}\n`;
 }
 
+/** Analysis-stable sha256 of an in-memory file content (locator dep validation). */
+export function stableContentShaOf(content: string): string {
+  return sha256Hex(stableAnalyzeKeySourceForLocator(content));
+}
+
 function stableContentSha(path: string): string | undefined {
   try {
-    return sha256Hex(stableAnalyzeKeySourceForLocator(readFileSync(path, "utf-8")));
+    return stableContentShaOf(readFileSync(path, "utf-8"));
   } catch {
     return undefined;
   }
+}
+
+function dirEntriesFingerprint(path: string): string | undefined {
+  let entries: Dirent[];
+  try {
+    entries = readdirSync(path, { withFileTypes: true }) as Dirent[];
+  } catch {
+    return undefined;
+  }
+  const parts: string[] = [];
+  for (const entry of entries) {
+    const name = entry.name;
+    const full = join(path, name);
+    if (entry.isSymbolicLink()) {
+      let target = "?";
+      try {
+        target = readlinkSync(full);
+      } catch {
+        /* unreadable symlink target: keep distinct from regular entries */
+      }
+      parts.push(`l\0${name}\0${target}`);
+    } else if (entry.isDirectory()) {
+      parts.push(`d\0${name}`);
+    } else if (entry.isFile()) {
+      parts.push(`f\0${name}`);
+    } else {
+      parts.push(`o\0${name}`);
+    }
+  }
+  parts.sort();
+  return sha256Hex(parts.join("\0"));
 }
 
 function dirFingerprint(path: string): CheckLocatorDir | undefined {
@@ -178,7 +226,8 @@ function dirFingerprint(path: string): CheckLocatorDir | undefined {
     try {
       const st = statSync(path);
       if (!st.isDirectory()) return undefined;
-      return { path, mtimeMs: st.mtimeMs, size: st.size };
+      const entries = dirEntriesFingerprint(path);
+      return { path, mtimeMs: st.mtimeMs, size: st.size, ...(entries !== undefined ? { entries } : {}) };
     } catch {
       return undefined;
     }
@@ -350,7 +399,9 @@ export function isValidCheckLocatorEntry(value: unknown): value is CheckLocatorE
         typeof d === "object" &&
         typeof (d as CheckLocatorDir).path === "string" &&
         typeof (d as CheckLocatorDir).mtimeMs === "number" &&
-        typeof (d as CheckLocatorDir).size === "number",
+        typeof (d as CheckLocatorDir).size === "number" &&
+        ((d as CheckLocatorDir).entries === undefined ||
+          typeof (d as CheckLocatorDir).entries === "string"),
     )
   ) {
     return false;
@@ -389,7 +440,12 @@ export function checkLocatorStillValid(
   }
   for (const dir of entry.dirs) {
     const fp = dirOf(dir.path);
-    if (fp === undefined || fp.mtimeMs !== dir.mtimeMs || fp.size !== dir.size) return false;
+    if (fp === undefined) return false;
+    if (dir.entries !== undefined) {
+      if (fp.entries === undefined || dir.entries !== fp.entries) return false;
+      continue;
+    }
+    if (fp.mtimeMs !== dir.mtimeMs || fp.size !== dir.size) return false;
   }
   return true;
 }

@@ -23,6 +23,10 @@ export function registerCheckCommandSpec(program: Command): Command {
       "Suppress the signature table (issues + summary + gate exit unchanged); clean run prints one summary line",
     )
     .option(
+      "--summary",
+      "Compact success/summary output: one aggregate line for clean runs, affected-file issues without signatures otherwise; with --json emits a compact kind:\"summary\" document",
+    )
+    .option(
       "--lint",
       "Typed lint warnings from Abs signatures (unconstrained any params, inference-failure unknown); additive warnings, gate exit unchanged",
     )

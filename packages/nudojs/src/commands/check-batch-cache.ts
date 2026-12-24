@@ -11,7 +11,12 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { readFileSync } from "node:fs";
 
-export type BatchDirFingerprint = { path: string; mtimeMs: number; size: number };
+export type BatchDirFingerprint = {
+  path: string;
+  mtimeMs: number;
+  size: number;
+  entries?: string;
+};
 
 type BatchStore = {
   dirs: Map<string, BatchDirFingerprint | undefined>;

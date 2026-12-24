@@ -67,21 +67,55 @@ Paired harness (same bug in JS+Nudo vs TS+tsc) — `pnpm run agent-dx`:
 ```text
 task                | detect n/ts | diagTok n/ts (when fired) | wrongFixGreen n/ts | rounds n/ts
 01-constraint       | RED/SG      | 101/0                     | true/true          | 1/0
-02-shape            | RED/RED     | 96/58                     | true/true          | 1/1
-03-assign           | RED/RED     | 98/44                     | false/true         | 1/1
-04-entry-throws     | RED/SG      | 124/0                     | false/true         | 1/0
-05-return           | RED/SG      | 96/0                      | true/true          | 1/0
+02-shape            | RED/RED     | 96/57                     | true/true          | 1/1
+03-assign           | RED/RED     | 98/43                     | true/true          | 1/1
+04-entry-throws     | RED/SG      | 320/0                     | true/true          | 1/0
+05-return           | RED/SG      | 101/0                     | true/true          | 1/0
 
 detectRate    nudo=5/5   ts=2/5
 silentGreen   nudo=0/5   ts=3/5
-wrongFixGreen nudo=3/5   ts=5/5
+wrongFixGreen nudo=5/5   ts=5/5
 ```
+
+Each TS variant is compiled alone in a fresh temp project through `tsc -p <tmp>/tsconfig.json`
+(TypeScript 6 rejects CLI file arguments next to a tsconfig with `TS5112`), preserving the
+project's compiler options while preventing sibling variants from colliding.
 
 **TS “cheap” tokens are often silence** — the agent never sees the bug. Nudo pays tokens to **detect**.
 
+### Multi-file eval (cross-file graph + package contract)
+
+`benchmark/agent-dx/multi-file/` pairs a realistic ESM module graph: `src/` files import each
+other, and `02-retry-policy` imports the local package fixture `retry-kit` (Nudo package contract
+`timeoutMs ≥ 100` vs TS `number`). `base/` is buggy; `fixed/` and `wrong-fix/` overlay files.
+The harness copies each variant into an isolated project and runs `nudo check src/` vs
+`tsc -p tsconfig.json` (offline, deterministic).
+
+```text
+task                | detect n/ts | diagTok n/ts (red gate) | wrongFixGreen n/ts | rounds n/ts
+01-config-handoff   | RED/RED     | 489/38                  | true/true          | 1/1
+02-retry-policy     | RED/SG      | 374/0                   | true/true          | 1/0
+
+multi-file detectRate    nudo=2/2   ts=1/2
+multi-file silentGreen   nudo=0/2   ts=1/2
+multi-file wrongFixGreen nudo=2/2   ts=2/2
+```
+
+`01-config-handoff` drops `port` in one module and is caught across the import graph on both
+sides. `02-retry-policy` passes a `timeoutMs` from `defaults` through a package contract; TS
+only sees `number`, so the bug ships green. Multi-file `diagTokens` counts the **full red gate
+output** (`chars/4`; 0 when green; temp project paths normalized to `<project>`), unlike the
+single-file issues block.
+
+**Honesty boundary:** `wrongFixGreen` can be green on either side when contracts or types are
+relaxed (e.g. `@nudo:as any()`, optional fields, or TS assertions). In single-file `04-entry-throws`,
+Nudo's wrong fix calls `getName(null)` at top level: the engine reports `module-eval-aborted` as a
+**warning** and exits 0, so it counts as wrong-fix green. The gate measures whether cheating is
+possible, not intent.
+
 ```bash
-pnpm run agent-dx                      # table
-node benchmark/agent-dx/run.mjs --json # ingest
+pnpm run agent-dx                      # single-file + multi-file tables
+node benchmark/agent-dx/run.mjs --json # ingest (existing keys + multiFile)
 ```
 
 Source: [`benchmark/agent-dx/`](https://github.com/nudojs/nudo/tree/main/benchmark/agent-dx).

@@ -18,7 +18,7 @@ npx nudojs check path/to/file.js
 ```
 
 ```bash
-nudo check <path> [--watch|-w] [--isolated] [--json] [--quiet] [--verbose] [--abs]
+nudo check <path> [--watch|-w] [--isolated] [--json] [--quiet] [--summary] [--verbose] [--abs]
            [--from paths…] [--ignore-throws names] [--entry-throws error|warning|off]
            [--profile adoption|near-strict|strict]
 ```
@@ -275,6 +275,7 @@ L2 entry-throws 严重级按首个命中解析：
 | `--watch` / `-w` | 变更时重跑（旗标，不是动词） |
 | `--json` | 机器可读签名 + 诊断（`CheckJson` / `CheckJsonMulti`） |
 | `--quiet` | 压制 signatures 表 —— issues + summary + 门禁退出码不变；干净文件只打一行摘要（大仓 CI 日志降噪） |
+| `--summary` | 面向 CI 日志与 agent 的紧凑成功/摘要输出：干净批次只打一行聚合摘要（文件数、状态、error/warning/info/函数计数）；带问题的批次只对受影响文件打紧凑 issues + summary（无 signatures 表），最后再打聚合摘要。单文件干净运行与 `--quiet` 的单行一致。`--json --summary` 输出紧凑的 `kind:"summary"` 文档而非完整 `CheckJson`/`CheckJsonMulti` 载荷。退出码不变；与 `--abs`、`--watch`、`--explain-unknown`、`--fix`、`--what-if` 互斥。`--gitlab` 机器输出不变，`--gha` 注解仍生效。与 `--quiet` 同时给出时 `--summary` 生效。紧凑 JSON 形状见 [CLI 参考](../api/cli-reference.md#nudo-check) |
 | `--verbose` | 展开 Abs 签名（term/pred/conf 细节） |
 | `--abs` | 逐函数代数面（shape + conf；`--generalize` 附加符号 term/pred α）——观察面，仍对 L1/L2 执法 |
 | `--fn <name>` | 搭配 `--abs`：限定单个函数 |
@@ -298,7 +299,25 @@ L2 entry-throws 严重级按首个命中解析：
 
 ## CI 集成
 
-`nudo check` 是契约与入口 throws 的 CI 门禁 —— 与 `tsc --noEmit` 对齐，但 check **成功时仍打印 signatures**。`--abs` 仍是观察面，但 L1/L2 error 仍门禁。退出码：`0` = 无 error 级诊断，`1` = 任一 error 级诊断（L1 或未 ignore 的 L2）—— 完整表见 [CLI 参考](../api/cli-reference.md#nudo-check)。大仓可加 `--quiet` 让日志只留信号：压制 signatures 表（issues + summary + 门禁退出码不变；干净文件只打一行摘要）。
+`nudo check` 是契约与入口 throws 的 CI 门禁 —— 与 `tsc --noEmit` 对齐，但 check **成功时仍打印 signatures**。`--abs` 仍是观察面，但 L1/L2 error 仍门禁。退出码：`0` = 无 error 级诊断，`1` = 任一 error 级诊断（L1 或未 ignore 的 L2）—— 完整表见 [CLI 参考](../api/cli-reference.md#nudo-check)。大仓可加 `--quiet` 让日志只留信号：压制 signatures 表（issues + summary + 门禁退出码不变；干净文件只打一行摘要）。大型多文件 CI 批次或 agent 运行可用 `--summary`：干净批次整个运行只打**一行**聚合摘要；带问题的批次只对受影响文件打紧凑 issues/summary 报告（无 signatures 表），再打聚合摘要。`--json --summary` 为机器面提供同样的紧凑度。
+
+```bash
+# 干净批次 -> 一行聚合摘要
+nudo check src/ --summary
+#   nudo check  42 files  OK  0 error · 0 warning · 0 info · 57 fn
+
+# 失败批次 -> 受影响文件的紧凑报告 + 聚合摘要
+nudo check src/ --summary
+#   nudo check  src/utils.js
+#   FAILED
+#     ...
+#   issues
+#     ...
+#   nudo check  42 files  FAILED  1 error · 0 warning · 0 info · 57 fn
+
+# 紧凑机器摘要（kind:"summary"，仅保留受影响报告）
+nudo check src/ --json --summary
+```
 
 ### GitHub Actions
 

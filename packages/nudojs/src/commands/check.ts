@@ -122,6 +122,7 @@ import {
   type FromCallsiteFile,
 } from "../check-json-map.ts";
 import { shouldComputeCacheKey, shouldUseDiskCache } from "../check-ci-flags.ts";
+import type { CheckSummaryBatch } from "./check-summary.ts";
 import {
   CONFIG_SHAPE_CODE,
   projectCacheShapeIssue,
@@ -319,6 +320,8 @@ function resolveGateForFile(
  */
 export type GateFlagsChannel = {
   injectionSetupFailed?: boolean;
+  /** Files whose injection setup failed (compact JSON keeps their reports). */
+  injectionFailedPaths?: string[];
   syntaxPathErrors?: Array<{
     path: string;
     code: typeof SYNTAX_ERROR_CODE | typeof DIAG.pathIo;
@@ -367,6 +370,14 @@ export type RunCheckOptions = {
    * （--json / --gitlab 机器契约不受影响）。
    */
   quiet?: boolean;
+  /**
+   * --summary：紧凑摘要输出（人类面批次聚合；--json 时由 action 层产出
+   * `kind:"summary"` 文档）。仅人类面渲染分支消费；--json 聚合由
+   * check-command 构建。
+   */
+  summary?: boolean;
+  /** 人类面 --summary 的批次聚合通道（action 层每轮新建） */
+  summaryBatch?: CheckSummaryBatch;
   /**
    * P4.3 `--lint`：从报告签名派生 warning 级类型 lint（未约束 any 形参 /
    * 推导失败 unknown）。additive：warning 不挡门禁，默认（无旗标）零产出。
@@ -1023,6 +1034,10 @@ function reportInputReadError(
   } else {
     reportPathErrors([pathError]);
   }
+  if (opts.summaryBatch) {
+    opts.summaryBatch.pathErrors += 1;
+    opts.summaryBatch.failed = true;
+  }
   // BUG-284：文件级硬错误也必须进 CI 注解通道（--gitlab 恰好一份数组 /
   // --gha 至少一条 ::error）——旧实现只喂 --json 与人类面 ⇒ 两个机器通道
   // 对同一个失败文件给出 0 条。
@@ -1194,6 +1209,10 @@ export async function runCheck(file: string, opts: RunCheckOptions = {}): Promis
         if (opts.gateFlags) opts.gateFlags.injectionSetupFailed = true;
         // #1 指纹：语法错是非 L2 error（不得触发 onboarding 块）
         if (opts.batchProbe) opts.batchProbe.nonL2Error = true;
+        if (opts.summaryBatch) {
+          opts.summaryBatch.pathErrors += 1;
+          opts.summaryBatch.failed = true;
+        }
         process.exitCode = 1;
         // 1145：早退路径也要卸掉回落 collector（否则下一文件的回落会被
         // 记到本文件名下 ⇒ 误判别的文件）。
@@ -1211,7 +1230,10 @@ export async function runCheck(file: string, opts: RunCheckOptions = {}): Promis
         `error: analysis setup failed for ${filePath}: ${(err as Error).message}`,
       );
       injectionSetupFailed = true;
-      if (opts.gateFlags) opts.gateFlags.injectionSetupFailed = true;
+      if (opts.gateFlags) {
+        opts.gateFlags.injectionSetupFailed = true;
+        (opts.gateFlags.injectionFailedPaths ??= []).push(filePath);
+      }
     }
     // Bug 461：普通 check 路径（无 --from）也必须跑分析器 —— 否则
     // `nudo:contract-entry-only`（L1 info：「导出无契约根且无调用点域」）

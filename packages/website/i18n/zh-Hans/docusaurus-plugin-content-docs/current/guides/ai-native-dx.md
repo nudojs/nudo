@@ -67,21 +67,53 @@ Entry params print as any; unknown = inference failed.
 ```text
 task                | detect n/ts | diagTok n/ts (when fired) | wrongFixGreen n/ts | rounds n/ts
 01-constraint       | RED/SG      | 101/0                     | true/true          | 1/0
-02-shape            | RED/RED     | 96/58                     | true/true          | 1/1
-03-assign           | RED/RED     | 98/44                     | false/true         | 1/1
-04-entry-throws     | RED/SG      | 124/0                     | false/true         | 1/0
-05-return           | RED/SG      | 96/0                      | true/true          | 1/0
+02-shape            | RED/RED     | 96/57                     | true/true          | 1/1
+03-assign           | RED/RED     | 98/43                     | true/true          | 1/1
+04-entry-throws     | RED/SG      | 320/0                     | true/true          | 1/0
+05-return           | RED/SG      | 101/0                     | true/true          | 1/0
 
 detectRate    nudo=5/5   ts=2/5
 silentGreen   nudo=0/5   ts=3/5
-wrongFixGreen nudo=3/5   ts=5/5
+wrongFixGreen nudo=5/5   ts=5/5
 ```
+
+每个 TS 变体都在全新的临时项目里单独通过 `tsc -p <tmp>/tsconfig.json`
+编译（TypeScript 6 在存在 tsconfig 时拒绝 CLI 文件参数，报 `TS5112`），在保留
+项目 compiler options 的同时避免同级变体互相碰撞。
 
 **TS 的「便宜 token」往往是沉默（SG）**——agent 根本看不见 bug。Nudo 付的是**检出**的 token。
 
+### 多文件评测（跨文件图 + 包契约）
+
+`benchmark/agent-dx/multi-file/` 成对评估一个接近真实的 ESM 模块图：`src/` 文件相互
+import，`02-retry-policy` 还 import 本地包 fixture `retry-kit`（Nudo 包契约
+`timeoutMs ≥ 100` vs TS `number`）。`base/` 含 bug；`fixed/` 与 `wrong-fix/` 是覆盖文件。
+harness 把各变体复制进隔离项目，分别运行 `nudo check src/` 与
+`tsc -p tsconfig.json`（离线、确定性）。
+
+```text
+task                | detect n/ts | diagTok n/ts (red gate) | wrongFixGreen n/ts | rounds n/ts
+01-config-handoff   | RED/RED     | 489/38                  | true/true          | 1/1
+02-retry-policy     | RED/SG      | 374/0                   | true/true          | 1/0
+
+multi-file detectRate    nudo=2/2   ts=1/2
+multi-file silentGreen   nudo=0/2   ts=1/2
+multi-file wrongFixGreen nudo=2/2   ts=2/2
+```
+
+`01-config-handoff` 在一个模块里漏掉 `port`，两侧都能跨 import 图检出。
+`02-retry-policy` 把来自 `defaults` 的 `timeoutMs` 穿过包契约；TS 只看到 `number`，
+因此 bug 以绿色放行。多文件 `diagTokens` 统计**完整红门禁输出**（`chars/4`；绿色时为 0；
+临时项目路径归一化为 `<project>`），不同于单文件 issues 块。
+
+**诚实边界：** 当契约或类型被放宽时（例如 `@nudo:as any()`、可选字段或 TS 断言），`wrongFixGreen`
+在两侧都可能是绿。单文件 `04-entry-throws` 中，Nudo 的错误修法在顶层调用 `getName(null)`：
+引擎把 `module-eval-aborted` 报为 **warning** 并以 0 退出，因此计为 wrong-fix green。门禁度量的
+是作弊是否可能，而非意图。
+
 ```bash
-pnpm run agent-dx                      # table
-node benchmark/agent-dx/run.mjs --json # ingest
+pnpm run agent-dx                      # single-file + multi-file tables
+node benchmark/agent-dx/run.mjs --json # ingest (existing keys + multiFile)
 ```
 
 源码：[`benchmark/agent-dx/`](https://github.com/nudojs/nudo/tree/main/benchmark/agent-dx)。

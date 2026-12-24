@@ -1,0 +1,12 @@
+{
+  "name": "retry-kit",
+  "version": "1.0.0",
+  "type": "module",
+  "main": "./index.js",
+  "types": "./index.d.ts",
+  "nudo": {
+    "contracts": {
+      ".": "./index.nudo.js"
+    }
+  }
+}

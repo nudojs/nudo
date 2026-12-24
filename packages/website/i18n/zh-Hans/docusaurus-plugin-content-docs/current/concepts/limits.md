@@ -11,13 +11,14 @@ description: 边界与非目标 — Nudo 不宣称什么、调用点上限、求
 
 ## 非目标
 
-1. **不是 TypeScript 编译器。** Nudo 不重实现 `tsc` 的工程引用、声明合并或完整可赋值性。
+1. **不是 TypeScript 编译器，也不是 TS 类型生态的即插即用替代。** Nudo 不重实现 `tsc` 的工程引用、声明合并或完整可赋值性，也不复刻泛型条件/映射/`infer` 式类型级编程。Route A 剥离并忽略 TS 注解（见[TypeScript 生态边界](#typescript-ecosystem-boundary)）；以 TS 类型语言为产品的包在显式契约覆盖前仍由 `tsc` 负责。
 2. **不从 body-AST 发明槽位。** 义务来自显式契约（`*.nudo.js` / `@nudo:contract`）或调用点事实 —— 绝不通过扫描函数体「必填字段」产生 check 错误。
    - **`nudo:missing-slot` 是观察，不是义务。** 打开 `analysis.evalMissingSlot: "warning"`（默认 `"off"`）时，求值实际命中已知 shape 缺字段只发 **warning** —— 绝不凭空产生 check 错误；契约仍经 `nudo:constraint-violated` 门禁。
 3. **`@nudo:case` 仅调试。** 它喂 `nudo test` / LSP 场景，不是契约产品。
 4. **`check` 只校验。** TypeScript 声明（`.d.ts`）来自 `nudo export`：`.d.ts` 要么是 TypeScript 编译器自己的发射（TypeScript 输入），要么是观测投影（JS 输入）。
 5. **HOF promote ≠ check 错误。** HOF 关系的 body 用法提升是 **warning**（建议）。只有显式 refine / relation 契约才是 L1 错误。
 6. **没有观察动词。** 签名与用例从 `check` / IDE 打印；产品没有 `nudo infer` 动词。
+7. **不宣称完整覆盖 TypeScript 类型。** 显式契约与调用点证据只覆盖你写出或触达的表面；不等价于 TypeScript 类型系统或完整 `@types` 覆盖。不支持或证不出的情况保持显式/fail-closed（`unknown`、warning 或未证义务）。
 
 ## `any` 与 `unknown`
 
@@ -75,18 +76,30 @@ setImplicationOracle((phi, pred) => mySolverImplies(phi, pred));
 
 这道门禁所在的代数：[Abs](./abs.md)。为什么这不是 prover：[竞争格局](../guides/competitive-landscape.md)。
 
-## 与 TypeScript 生态的边界
+## 与 TypeScript 生态的边界 {#typescript-ecosystem-boundary}
 
-Nudo 以 JavaScript 为目标语言，目标是用 **JS + 一等 contract** 替代整个 TypeScript 生态，而不是把 `tsc` 当编译器重实现。`.d.ts` 是给 TS 消费者的单向互操作投影；`*.nudo.js` 契约才是真源。
+Nudo 以 JavaScript 为目标语言，构建**与 TypeScript 互补、支持渐进替代的 JS + 显式契约生态**——不是 TypeScript 类型生态的即插即用替代，也不是把 `tsc` 当编译器重实现。`*.nudo.js` 契约是真源；`.d.ts` 是面向 TS 消费者、单向且有损的互操作投影。
 
-当前边界（跟踪于 `docs/design/plans/2026-12-21-js-contract-ecosystem.md`）：
+**Route A 采用现实。** `.ts` 输入会被接受，但注解在解析期剥离并被分析**忽略**：现有 TS 代码不由 Nudo 做语义类型检查（`.ts` 文件行为等同剥除注解后的 `.js`）。可选参数（`x?: T`）、断言与注解派生的入口/返回域都不进入检查——例如 `x?: T` 在显式侧车表达 `.optional()` 前会报 `nudo:arg-count`。类型注解只在显式路径读取：`contract --from-dts` 草稿（接受前不执法）、`export --format dts` 的 tsc 声明权威通道，以及编辑器导航/重构展示。
 
-- 当前契约构建器尚未覆盖所有公共 API 构造——条件/映射/模板字面量式类型级组合、tuple/index 签名、重载、类/`this` 等属于路线图目标，不再是永久非目标。落地前，不支持的构造必须显式诊断/fail-closed。
-- declaration merging 与 project references 不作为 TS 工程模型复制；包契约改用显式 manifest 协议。
-- 门禁是 Abs 上的 Pred 蕴含（及部分 `leqAbs`），不是与 `tsc` 逐位同语义。
-- 不承诺健全性。
+**已实现的契约构建器覆盖**（不要把以下能力当成完全不支持）：可选/rest 参数与同布局 `overloads`；静态可判定的结构宏/binder（`keySet`、`indexed`、`mapped`、有限 `template`、静态 `when`）；类/`this` 与单继承（`klass` + `extends`）；tuple/readonly 契约元数据与 readonly 写诊断；字符串前缀/后缀谓词。
 
-Route A 下 TS 注解仍被剥除/忽略；TS 输入只通过显式侧车契约参与。迁移期，类型级工作密集的包可以为 TS 消费者保留手写 `.d.ts`，但目标是 JS-native 契约表达力和包级 `*.nudo.js`。
+**残余边界**（跟踪于 `docs/design/limitations.md` §1.4 / §1.4.1 与 `docs/design/plans/2026-12-21-js-contract-ecosystem.md`）：
+
+- **TS 类型级编程没有等价建模。** 泛型条件/映射/`infer` 组合、递归类型级计算、declaration merging、project references 以及与 `tsc` 逐位一致的可赋值性都不复刻。契约宏是有界静态子集（`template` 有限展开上限 256；非静态 `when` 及不支持的 key/index 形态 fail-closed），也不建模完整正则。类型级密集的包在契约覆盖所需表面之前仍由 `tsc` 负责，并可为 TS 消费者保留手写 `.d.ts`：[保留手写 `.d.ts`](../guides/migrating-from-typescript.md#keeping-handwritten-dts)。
+- **类支持为单继承。** 不建模 mixins 与多重继承。不支持的语法（`using`、`accessor`、装饰器、合并 `namespace`/`enum` 等）只把所在声明局部降级为 `unknown` + `nudo:unsupported-syntax` warning；同级声明继续分析，被降级的导出入口在 L2 上仍 fail-closed，除非显式逃生。
+- **门禁是 Abs 上的 Pred 蕴含**（及部分 `leqAbs`），不是与 `tsc` 逐位一致的可赋值性。不承诺 soundness 或完备性。
+- **`.d.ts` 投影有损且单向**；没有任何东西会把投影回读进分析。TS 输入的声明权威仍是 `tsc`；JS 输入是观测投影。
+- **依赖包契约的完整 JS 执行需要显式信任。** 默认运行受限的声明式运行时子集；完整可信 JS 侧车执行要求消费方配置 `nudo.packageContractTrust`（可固定签名），且包不能自授信。加载/信任/签名不匹配作为诊断 fail-closed，不会静默回退到 `.d.ts`/实现观测。
+
+### 何时 Nudo 是门禁，何时仍由 `tsc` 负责
+
+| 路径 | 门禁 | 说明 |
+|---|---|---|
+| JS / 契约拥有的路径，调用点可枚举且有显式契约/证据 | `nudo check` | 公开义务被契约覆盖后可作为唯一门禁。 |
+| TS 类型语言密集的包（条件/映射/`infer` API、声明合并、工程引用） | `tsc --noEmit` | 在显式契约覆盖所需表面前仍由 `tsc` 负责；Nudo 可按剥离 JS 语义并行分析。 |
+| 迁移期混合仓库 | 两者，按路径归属拆分 | **过渡性共存**（用 `nudo.analysis` include/exclude 划定范围），不是终态宣称。 |
+| Nudo 可信纯 JS/轻 TS 范围之外 | `tsc`（加上既有测试） | Nudo 是补充，不是即插即用替代。 |
 
 对照：[Nudo vs TypeScript](../guides/vs-typescript.md)。迁移期共存：[指南](../guides/coexistence.md)。
 

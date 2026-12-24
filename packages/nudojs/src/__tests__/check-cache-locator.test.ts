@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { readFileSync, statSync, writeFileSync } from "node:fs";
+import { readFileSync, renameSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { ANALYSIS_ABI } from "@nudojs/service";
 import { tmpProject, writeTmpFile } from "./helpers/tmp-project.ts";
@@ -91,6 +91,51 @@ describe("check cache locator helper", () => {
     expect(checkLocatorStillValid(entry)).toBe(true);
     const target = writeTmpFile(dir, "pkg/src/new.js", "export const n = 1;\n");
     expect(statSync(dirname(target)).mtimeMs).toBeGreaterThanOrEqual(0);
+    expect(checkLocatorStillValid(entry)).toBe(false);
+  });
+
+  it("writes a directory entry fingerprint that ignores same-name atomic replacement", () => {
+    const dir = tmpProject("nudo-locator-atomic-", {
+      "pkg/package.json": '{"name":"p","type":"module"}\n',
+      "pkg/src/dep.js": "export const value = 1;\n",
+    });
+    const dep = join(dir, "pkg/src/dep.js");
+    const cacheRoot = join(dir, "cache");
+    const abi = fastAnalysisAbi()!;
+    const fakeDisk = {
+      set(key: string, value: unknown): void {
+        writeTmpFile(cacheRoot, `check/${key.slice(0, 2)}/${key}.json`, JSON.stringify({ abi, value }));
+      },
+    };
+    const key = sha256Hex("locator-atomic");
+    writeCheckCacheLocator(fakeDisk, {
+      locatorKey: key,
+      cacheKey: sha256Hex("entry"),
+      sourcePath: dep,
+      depContents: [{ path: dep, content: "export const value = 1;\n" }],
+    });
+    const entry = readUnsignedCacheEntry<CheckLocatorEntry>(cacheRoot, key, abi)!;
+    expect(entry.dirs.every((d) => typeof d.entries === "string")).toBe(true);
+    expect(checkLocatorStillValid(entry)).toBe(true);
+
+    // Editors commonly save atomically (temp + rename): directory mtime moves
+    // but the entry set (what module resolution depends on) is unchanged.
+    const tmp = writeTmpFile(dir, "pkg/src/.dep.swap.js", "export const value = 1;\n");
+    renameSync(tmp, dep);
+    const future = new Date(Date.now() + 60_000);
+    utimesSync(dirname(dep), future, future);
+    expect(checkLocatorStillValid(entry)).toBe(true);
+
+    // Entries written before the entry-set field keep the mtime/size fallback.
+    const legacy = {
+      ...entry,
+      dirs: entry.dirs.map(({ entries: _entries, ...rest }) => rest),
+    };
+    expect(isValidCheckLocatorEntry(legacy)).toBe(true);
+    expect(checkLocatorStillValid(legacy)).toBe(false);
+
+    // Adding a resolution candidate still invalidates the entry fingerprint.
+    writeTmpFile(dir, "pkg/src/new.js", "export const n = 1;\n");
     expect(checkLocatorStillValid(entry)).toBe(false);
   });
 

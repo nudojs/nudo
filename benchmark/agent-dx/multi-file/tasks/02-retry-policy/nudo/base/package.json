@@ -1,0 +1,8 @@
+{
+  "name": "retry-policy-fixture",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "retry-kit": "1.0.0"
+  }
+}

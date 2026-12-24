@@ -1,17 +1,27 @@
 ---
 slug: /guides/coexistence
-description: TS/JS 混合仓库 —— 用 nudo.analysis include/exclude 划定范围，让 tsserver 管 .ts、Nudo 管 JavaScript，并附 mode 指引。
+description: TS/JS 混合仓库 —— 在 tsc 与 Nudo 之间拆分门禁归属，用 nudo.analysis include/exclude 划定范围让 tsserver 管 .ts、Nudo 管 JavaScript，并把双门禁视为过渡性共存。
 ---
 
 # 与 TypeScript 共存
 
 **共存是受支持的仓库布局。** Nudo 与 `tsc` 可以通过拆分归属共享仓库：TypeScript 管 `.ts`/`.tsx`，Nudo 分析你划定给它的 JavaScript 源码。在 `.ts` 输入上运行 Nudo 见[从 TypeScript 迁移](./migrating-from-typescript.md)。
 
-Nudo 面向 **JavaScript**（以及剥离后的 `.ts` 源码）。它不替代以 TS 类型语言为产品的包上的 TS 编译器。
+Nudo 面向 **JavaScript**（以及剥离后的 `.ts` 源码），构建**与 TypeScript 互补、支持渐进替代的 JS + 显式契约生态**。它不是 TS 类型生态的即插即用替代：Route A 会剥离/忽略 TS 注解（因此现有 `.ts` 代码不由 Nudo 做语义类型检查），TS 类型级编程、declaration merging、project references 与完整可赋值性也不复刻。以 TS 类型语言为产品的包在显式契约覆盖前仍由 `tsc` 负责。
 
 :::tip 归属拆分
-把 Nudo 划定到它拥有的 JS 包，把 `tsc` 留给 `.ts`；`nudo check` 是 Nudo 所分析文件的唯一门禁。
+把 Nudo 收窄到它能覆盖的 JS/契约路径，把 `tsc` 留给类型语言密集的 `.ts` 包；`nudo check` 是 Nudo 所拥有文件的唯一门禁。
 :::
+
+## 门禁归属与渐进替代
+
+| 路径 | 门禁 | 说明 |
+|---|---|---|
+| JS / 契约拥有的路径 | `nudo check` | 公开义务被契约覆盖后可迁移为唯一门禁；不需要永久双门禁。 |
+| TS 类型语言密集的包 | `tsc --noEmit` | 在显式契约覆盖所需表面前仍由 `tsc` 负责。需要时为 TS 消费者保留手写 `.d.ts`。 |
+| 迁移期混合仓库 | 两者，按路径归属拆分 | **过渡性共存** —— 双门禁是迁移布局，不是终态宣称。 |
+
+**渐进替代**指随着 JS/契约覆盖增长，把包的门禁迁移到 `nudo check`——不是到处丢掉 `tsc`。对 TS 类型语言密集的包，在契约覆盖 API 前 `tsc` 仍是门禁。
 
 ## 配方 1：JS 包用 Nudo，TS 包用 tsc
 
@@ -39,7 +49,7 @@ packages/
 npx nudojs check packages/legacy-js/src
 ```
 
-**不要**对 `apps/web/**/*.ts` 跑 `nudo check`，除非你有意剥类型分析。
+**不要**指望对 `apps/web/**/*.ts` 跑 `nudo check` 来做 TypeScript 类型检查——注解会被剥离并忽略；只有在确实想要剥离 JS 分析时才在那里运行它。`apps/web` 的 API 仍属于 TS 类型级工作时，把 `tsc` 保留为门禁。
 
 ## 配方 2：仅对 `src/**/*.js` 开 Nudo
 
@@ -92,6 +102,7 @@ npx nudojs check packages/legacy-js/src
 1. 先观察——`nudo check` / `nudo test`，不需要指令。
 2. 某个函数需要 CI 门禁时，在旁边加一个 `<file>.nudo.js` 侧车。
 3. `nudo check` 只执法**手写**侧车；`@generated` 段是事实 + drift，不产生新义务。
+4. 某路径被契约覆盖后，`nudo check` 可以作为它的门禁；TS 类型语言密集的包仍保留 `tsc`，直到契约覆盖 API。如果消费依赖包契约，注意它们默认运行受限声明式子集——完整可信 JS 侧车执行要求消费方显式配置 `nudo.packageContractTrust`（可固定签名），且不能自授信。
 
 ## 配方：混合 JS/TS monorepo（避免双重错误风暴） {#recipe-mixed-js-ts-no-double-error-storm}
 
@@ -110,9 +121,10 @@ npx nudojs check packages/legacy-js/src
 
 ## 不要做的事
 
-- 不要指望 Nudo 理解 TypeScript 类型语法（条件类型、`infer` 等）。
+- 不要指望 Nudo 对现有 TypeScript 注解做类型检查或理解 TS 类型语法（条件类型、映射类型、`infer` 等）。Route A 会剥离注解，因此可选 `?` 参数与断言都不进入检查。
+- 不要把 Nudo 当成 TS 类型生态的即插即用替代，也不要假设它完整覆盖 TypeScript 类型；类型级密集的包在显式契约覆盖前仍由 `tsc` 负责。
 - 不要让两个工具在冲突严重级别下扫同一 `.ts` 源——请拆路径。
-- 不要把 `.d.ts` 投影（`nudo export --format dts`）当真理源——Abs 才是；`.d.ts` 是单向兼容通道。
+- 不要把 `.d.ts` 投影（`nudo export --format dts`）当真理源——Abs 才是；`.d.ts` 是单向、有损兼容通道。
 - 不要在没有 `include` 的混合 monorepo 上对 IDE 开 `mode: "all"`——双重错误风暴多半由此而来。
 
 ## IDE

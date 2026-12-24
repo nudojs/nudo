@@ -55,6 +55,7 @@ nudo check <paths...> [options]
 | `--isolated` | 在 Node 权限模型的隔离子进程中执行本次检查：只读文件系统（禁止写盘）、禁止网络/子进程/addons/WASI/inspector/FFI（构建后的 CLI 同时禁止 worker 线程）、仅传白名单环境（不回传缓存/签名密钥）、磁盘缓存关闭。拒绝 `--watch` / `--fix` / `--write` / `--only` / `--dry-run` / `--gitlab`。要求 Node 权限模型支持网络拒绝（`--allow-net`，Node 25+）；不支持的运行时 fail-closed。宿主文件仍可读（只读、不是隐藏秘密的监牢）——只在无密钥的一次性 runner 上运行 |
 | `--json` | 结构化诊断 + 签名 —— `CheckJson`（1 文件）或 `CheckJsonMulti` 信封（N 文件）；不能与 `--abs` 组合。每条 issue 可带 `actions[]`（结构化下一步；命令以该文件为目标 —— 见 [Agent API](./agent.md#nudo-check)）。 |
 | `--quiet` | 压制 signatures 表 —— issues + summary + 门禁退出码不变；干净文件只打一行摘要。仅人类文本面（`--json` / `--gitlab` 机器契约不受影响） |
+| `--summary` | 紧凑成功/摘要输出：干净批次只打一行聚合摘要（`nudo check  N files  OK  E error · W warning · I info · F fn`）；单文件干净运行与 `--quiet` 同形；带 warning/info/error 的批次只对受影响文件打紧凑 issues + summary（无 signatures 表），最后打聚合摘要（路径/语法/装配错误仍可见并把批次标为 `FAILED`）。搭配 `--json`：输出紧凑的 `kind:"summary"` 信封而非完整 `CheckJson`/`CheckJsonMulti` 载荷。退出码与门禁语义不变。与 `--abs`、`--watch`、`--explain-unknown`、`--fix`、`--what-if` 互斥（usage error）；允许 `--verbose`（仅展开 issue 细节）；`--gitlab` 输出不变；`--gha` 注解仍发出；与 `--quiet` 同时给出时 `--summary` 生效。紧凑机器形状见 [JSON 输出](#json-output) |
 | `--lint` | 从 Abs 签名派生类型 lint 告警：`nudo:lint-unconstrained-param` 标出每个仍为 `any` 的导出形参，`nudo:lint-unknown-inference` 标出形参/返回位含推导失败 `unknown` 的签名。告警不改变门禁退出码，未传旗标时零产出；仅本轮报告可见，不写入检查缓存 |
 | `--gha` | GitHub Actions 行内注解（`::error` / `::warning`）；`GITHUB_ACTIONS=true` 时自动启用 |
 | `--gitlab` | GitLab Code Quality JSON 数组，用于 `gl-code-quality-report.json`（打到 stdout —— CI 中重定向落盘） |
@@ -143,6 +144,11 @@ nudo check src/lib.js --ignore-throws TypeError --from tests/
 # --json：单文件 → CheckJson；多文件/目录 → CheckJsonMulti 信封
 nudo check src/lib.js --json
 nudo check src/ --json
+
+# 紧凑摘要输出：干净批次一行聚合摘要，否则只打受影响报告
+nudo check src/ --summary
+# --json --summary：紧凑 kind:"summary" 文档（仅保留受影响报告）
+nudo check src/ --json --summary
 ```
 
 **退出码：**
@@ -480,13 +486,14 @@ setup 动词（对齐 `tsc` 的 `init` 命令心智）：向最近的 `package.j
 
 ---
 
-## JSON 输出
+## JSON 输出 {#json-output}
 
 `check --json` 与 `test --json` 是机器可读面。
 
 - **check --json** —— 签名（含 `any` 入口参数与 throws）、诊断码（如 `nudo:entry-may-throw`）、汇总计数、**`budget`**（call/fork 用量 + `truncated`）、逐 issue 的 **`actions[]`**（结构化下一步：`draft` / `relax` / `callsite` / `assume` / `mock` / …，可附可执行 `command`）。
 - **test --json** —— 逐函数用例（`entry@` / `call@` / 指令）、`assertions` 摘要（`passed`/`failed`/`unchecked`）、诊断、可选 Abs intension 块；声明断言失败仍 exit 1。
 - **check --json 文件数** —— 单文件输出裸 `CheckJson`；多文件（或展开为多个文件的目录）输出 **`CheckJsonMulti`** 信封：`kind:"multi"`、聚合 `summary`（追加 `files`、可选 `budgetTruncated`），以及逐文件 `CheckJson` 的 `reports[]`。
+- **check --json --summary** —— 始终输出紧凑的 **`CheckJsonSummary`** 信封（单文件也是）：`version:1`、`kind:"summary"`、`ok`、`summary`（`errors`、`warnings`、`infos`、`functions`、`files`、`affectedFiles`，可选 `pathErrors` 计数、`budgetTruncated`、`degraded`）、可选 `pathErrors[]` / `targetErrors[]`（条目与完整信封相同）、可选聚合 `budget`（仅截断时），以及 `reports[]`——**只包含受影响文件**的完整 `CheckJson` 报告（`ok:false`、`issues` 非空、注入装配失败、预算截断或降级分析）——干净文件被省略，保留的报告仍带 `issues[].actions[]`、签名、诊断与逐文件 budget。`summary.files` 统计已分析的报告条目数（与 `CheckJsonMulti` 相同）；路径错误另计入 `pathErrors` / `summary.pathErrors`。仅当全部报告 ok 且无路径/target 错误或装配失败时 `ok` 才为 true；退出码与完整 `--json` 一致。`--json --summary` 的用法错误也使用 `kind:"summary"` 形状并带 `pathErrors[]`。
 - **test --json 文件数** —— 单文件输出裸 `CaseJson`；多文件（或展开为多个文件的目录）输出 **`CaseJsonMulti`** 信封：`kind:"multi"`、聚合 `summary`（追加 `files`、`passed`/`failed`/`unchecked`，存在路径错误时追加 `pathErrors` 计数）、逐文件 `CaseJson` 的 `reports[]`，以及存在时的顶层 `pathErrors[]` / `targetErrors[]`。仅当全部报告 `ok` 且无路径错误时 `ok` 才为 true。
 
 ---

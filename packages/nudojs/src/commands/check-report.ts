@@ -45,6 +45,7 @@ import {
 import { shouldEmitGha, shouldPrintDocsLinks } from "../check-ci-flags.ts";
 import { DIAG } from "@nudojs/core/internal";
 import { typedLintIssues } from "./check-lint.ts";
+import { formatCheckSummaryLine, noteCheckSummaryReport } from "./check-summary.ts";
 import type { CheckCacheState, RunCheckOptions } from "./check.ts";
 
 // 诊断 → 文档深链：问题码映射到 reference/diagnostics.md 的显式锚点。
@@ -546,6 +547,42 @@ export async function emitCheckReport(
       // `--gitlab --verbose` 的详细证据被吞掉）
       console.error(paint(formatCheckReport(report, { verbose: opts.verbose === true })));
     }
+  } else if (opts.summary) {
+    // --summary（人类文本面）：干净文件不打单行（批次末尾统一打一行聚合
+    // 摘要）；受影响文件只打 issues + summary（无 signatures 段）。--gitlab
+    // 分支在更早处先命中 ⇒ 机器契约不受影响；--json 在 action 层聚合。
+    const batch = opts.summaryBatch;
+    if (batch) {
+      const affected = noteCheckSummaryReport(batch, filePath, report, injectionSetupFailed);
+      if (affected) {
+        console.log(
+          paint(formatCheckReport({ ...report, signatures: [] }, { verbose: opts.verbose === true })),
+        );
+      }
+    } else {
+      const affected =
+        !report.ok ||
+        report.issues.length > 0 ||
+        report.budget?.truncated === true ||
+        injectionSetupFailed;
+      if (affected) {
+        console.log(
+          paint(formatCheckReport({ ...report, signatures: [] }, { verbose: opts.verbose === true })),
+        );
+      } else {
+        console.log(
+          formatCheckSummaryLine({
+            file: basename(filePath),
+            ok: report.ok,
+            errors: report.summary.errors,
+            warnings: report.summary.warnings,
+            infos: report.summary.infos,
+            functions: report.summary.functions,
+          }),
+        );
+      }
+    }
+    emitCiAnnotations();
   } else if (opts.quiet) {
     // --quiet（人类文本面）：压 signatures 段——issues + summary + 门禁 exit
     // 不变；成功且零 issue 时只打一行摘要（文件 + OK + 计数）。空 signatures

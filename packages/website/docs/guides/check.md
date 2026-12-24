@@ -18,7 +18,7 @@ npx nudojs check path/to/file.js
 ```
 
 ```bash
-nudo check <path> [--watch|-w] [--isolated] [--json] [--quiet] [--verbose] [--abs]
+nudo check <path> [--watch|-w] [--isolated] [--json] [--quiet] [--summary] [--verbose] [--abs]
            [--from paths…] [--ignore-throws names] [--entry-throws error|warning|off]
            [--profile adoption|near-strict|strict]
 ```
@@ -275,6 +275,7 @@ All flags and `package.json#nudo.check` config are specified once in the [CLI Re
 | `--watch` / `-w` | Re-run on changes (flag, not a verb) |
 | `--json` | Machine-readable signatures + diagnostics (`CheckJson` / `CheckJsonMulti`) |
 | `--quiet` | Suppress the signature table — issues + summary + gate exit unchanged; a clean run prints one summary line (for large CI logs) |
+| `--summary` | Compact success/summary output for CI logs and agents: a clean batch prints one aggregate line (file count, status, error/warning/info/function counts); batches with issues print compact issues + summary (no signature table) only for affected files, then one aggregate line. Single-file clean runs match `--quiet`'s line. `--json --summary` emits a compact `kind:"summary"` document instead of the full `CheckJson`/`CheckJsonMulti` payload. Exit codes unchanged; incompatible with `--abs`, `--watch`, `--explain-unknown`, `--fix`, `--what-if`. `--json --summary` and `--summary` cannot be combined with those observation/materialization faces; `--gitlab` machine output is unchanged, and `--gha` annotations still fire. With `--quiet` too, `--summary` wins. See [CLI Reference](../api/cli-reference.md#nudo-check) for the compact JSON shape |
 | `--verbose` | Expand Abs signatures (term/pred/conf detail) |
 | `--abs` | Per-function algebra face (shape + conf; `--generalize` adds the symbolic term/pred α) — observation, still gates L1/L2 |
 | `--fn <name>` | With `--abs`: restrict to one function |
@@ -298,7 +299,25 @@ The sidecar / contract-plumbing codes (`nudo:contract-*`, `nudo:dual-entry`) are
 
 ## CI integration
 
-`nudo check` is the CI gate for contracts and entry throws — aligned with `tsc --noEmit`, except check **still prints signatures on success**. `--abs` remains observation but still gates on L1/L2 errors. Exit codes: `0` = no error-level diagnostic, `1` = any error-level diagnostic (L1 or non-ignored L2) — full table in [CLI Reference](../api/cli-reference.md#nudo-check). On large repos, add `--quiet` to keep logs signal-only: it suppresses the signature table (issues + summary + gate exit unchanged; a clean file prints one summary line).
+`nudo check` is the CI gate for contracts and entry throws — aligned with `tsc --noEmit`, except check **still prints signatures on success**. `--abs` remains observation but still gates on L1/L2 errors. Exit codes: `0` = no error-level diagnostic, `1` = any error-level diagnostic (L1 or non-ignored L2) — full table in [CLI Reference](../api/cli-reference.md#nudo-check). On large repos, add `--quiet` to keep logs signal-only: it suppresses the signature table (issues + summary + gate exit unchanged; a clean file prints one summary line). For large multi-file CI batches or agent runs, `--summary` goes further: a clean batch prints **one** aggregate line for the whole run, and an affected batch prints compact issue/summary reports only for the affected files (no signature table) before the aggregate line. `--json --summary` gives agents the same compactness as machine JSON.
+
+```bash
+# clean batch -> one aggregate line
+nudo check src/ --summary
+#   nudo check  42 files  OK  0 error · 0 warning · 0 info · 57 fn
+
+# failing batch -> compact affected-file report(s) + aggregate line
+nudo check src/ --summary
+#   nudo check  src/utils.js
+#   FAILED
+#     ...
+#   issues
+#     ...
+#   nudo check  42 files  FAILED  1 error · 0 warning · 0 info · 57 fn
+
+# compact machine summary (kind:"summary", only affected reports retained)
+nudo check src/ --json --summary
+```
 
 ### GitHub Actions
 

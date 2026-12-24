@@ -6,7 +6,7 @@
  * 渲染面在 check-report.ts；#11 帮助分组在 check-help-groups.ts。
  */
 import { existsSync, readFileSync, statSync } from "node:fs";
-import { resolve } from "node:path";
+import { basename, resolve } from "node:path";
 import type { Command } from "commander";
 import {
   serializeCheckJsonMulti,
@@ -66,6 +66,12 @@ import {
   type GateFlagsChannel,
   type RunCheckOptions,
 } from "./check.ts";
+import type { FastCheckPlan } from "./check-fast.ts";
+import {
+  buildCheckJsonSummary,
+  formatCheckSummaryLine,
+  freshCheckSummaryBatch,
+} from "./check-summary.ts";
 import {
   ciAnnotationsForHardErrors,
   ciRowsForHardErrors,
@@ -318,21 +324,36 @@ function usageErrorExit(
   json: boolean | undefined,
   message: string,
   extra?: { human?: string; suggestion?: string },
+  summary?: boolean,
 ): void {
   if (!json) {
     console.error(extra?.human ?? message);
     process.exitCode = 1;
     return;
   }
-  const envelope = withPathErrorCount(
-    attachPathErrors(serializeCheckJsonMulti([]), [
+  const pathErrors = [
+    {
+      path: "",
+      code: USAGE_ERROR_CODE,
+      message,
+      ...(extra?.suggestion ? { suggestion: extra.suggestion } : {}),
+    },
+  ];
+  if (summary) {
+    const envelope = buildCheckJsonSummary(
       {
-        path: "",
-        code: USAGE_ERROR_CODE,
-        message,
-        ...(extra?.suggestion ? { suggestion: extra.suggestion } : {}),
+        ok: true,
+        summary: { errors: 0, warnings: 0, infos: 0, functions: 0, files: 0 },
+        reports: [],
       },
-    ]),
+      { pathErrors },
+    );
+    console.log(JSON.stringify(envelope, null, 2));
+    process.exitCode = envelope.ok ? 0 : 1;
+    return;
+  }
+  const envelope = withPathErrorCount(
+    attachPathErrors(serializeCheckJsonMulti([]), pathErrors),
     1,
   );
   console.log(JSON.stringify(envelope, null, 2));
@@ -362,6 +383,7 @@ export type CheckCommandOptions = {
   write?: boolean;
   dryRun?: boolean;
   quiet?: boolean;
+  summary?: boolean;
   lint?: boolean;
   capabilities?: string;
 };
@@ -369,8 +391,12 @@ export type CheckCommandOptions = {
 export async function runCheckCommand(
   paths: string[],
   opts: CheckCommandOptions,
+  fastPlan?: FastCheckPlan,
 ): Promise<void> {
   return runWithCheckBatchCache(async () => {
+        const jsonSummary = opts.json === true && opts.summary === true;
+        const humanSummary =
+          opts.summary === true && opts.json !== true && opts.gitlab !== true;
         // ABS-12：能力档必须在任何分析之前定档（进程级；缓存不含该维度）
         if (!applyCapabilitiesOption(opts.capabilities)) {
           process.exitCode = 1;
@@ -399,6 +425,7 @@ export async function runCheckCommand(
                   suggestion:
                     "separate variadic flags from paths with `--` (e.g. `nudo check --from a.js -- b.js`) or list paths before the flags",
                 },
+                opts.summary,
               );
               return;
             }
@@ -408,6 +435,8 @@ export async function runCheckCommand(
           usageErrorExit(
             opts.json,
             "Usage error: `nudo check` needs at least one path.",
+            undefined,
+            opts.summary,
           );
           return;
         }
@@ -426,6 +455,7 @@ export async function runCheckCommand(
               suggestion:
                 "separate variadic flags from paths with `--` (e.g. `nudo check --only nudo:entry-may-throw -- a.js b.js`) or list paths before the flags",
             },
+            opts.summary,
           );
           return;
         }
@@ -444,15 +474,22 @@ export async function runCheckCommand(
             usageErrorExit(
               opts.json,
               `error: --isolated cannot be combined with ${conflictFlags.join("/")} (isolated check is read-only; materialization and watch modes are refused)`,
+              undefined,
+              opts.summary,
             );
             return;
           }
           const outcome = runIsolatedCheck({ rawArgs: process.argv.slice(2) });
           if (!outcome.ok) {
-            usageErrorExit(opts.json, `error: ${outcome.error}`, {
-              suggestion:
-                "use a Node.js runtime with the permission model (--permission/--allow-net) or run without --isolated on a trusted workspace",
-            });
+            usageErrorExit(
+              opts.json,
+              `error: ${outcome.error}`,
+              {
+                suggestion:
+                  "use a Node.js runtime with the permission model (--permission/--allow-net) or run without --isolated on a trusted workspace",
+              },
+              opts.summary,
+            );
             return;
           }
           process.exitCode = outcome.status;
@@ -471,6 +508,7 @@ export async function runCheckCommand(
                 suggestion:
                   "run `nudo check` without --fix: its issues list prints the diagnostic codes this file reports (e.g. nudo:entry-may-throw)",
               },
+              opts.summary,
             );
             return;
           }
@@ -489,6 +527,7 @@ export async function runCheckCommand(
             opts.watch ||
             opts.verbose ||
             opts.lint ||
+            opts.summary ||
             (opts.from && opts.from.length > 0) ||
             (opts.whatIf && opts.whatIf.length > 0))
         ) {
@@ -496,7 +535,9 @@ export async function runCheckCommand(
           // 弱分析（无调用记录注入）落盘契约
           usageErrorExit(
             opts.json,
-            "error: --fix cannot be combined with --json/--abs/--gha/--gitlab/--watch/--verbose/--lint/--from/--what-if (materialization face; the CI gate is plain `nudo check`)",
+            "error: --fix cannot be combined with --json/--abs/--gha/--gitlab/--watch/--verbose/--lint/--from/--what-if/--summary (materialization face; the CI gate is plain `nudo check`)",
+            undefined,
+            opts.summary,
           );
           return;
         }
@@ -515,11 +556,14 @@ export async function runCheckCommand(
             ...(opts.watch ? ["--watch"] : []),
             ...(opts.verbose ? ["--verbose"] : []),
             ...(opts.lint ? ["--lint"] : []),
+            ...(opts.summary ? ["--summary"] : []),
           ];
           if (machineFlags.length > 0) {
             usageErrorExit(
               opts.json,
               `error: --what-if cannot be combined with ${machineFlags.join("/")} (what-if answers one question; the machine / observation faces are not applied)`,
+              undefined,
+              opts.summary,
             );
             return;
           }
@@ -531,6 +575,8 @@ export async function runCheckCommand(
             usageErrorExit(
               opts.json,
               `error: --what-if needs exactly one file (got ${targets.length})`,
+              undefined,
+              opts.summary,
             );
             return;
           }
@@ -539,6 +585,8 @@ export async function runCheckCommand(
             usageErrorExit(
               opts.json,
               "error: --what-if needs one file and --target <name>",
+              undefined,
+              opts.summary,
             );
             return;
           }
@@ -549,6 +597,22 @@ export async function runCheckCommand(
           // 回答文本与 agent `nudo/whatIf` 同一实现（service 的 formatWhatIfResult）
           console.log(formatWhatIfResult(opts.target, result, applied, unapplied));
           return;
+        }
+        if (opts.summary) {
+          const summaryConflicts = [
+            ...(opts.abs ? ["--abs"] : []),
+            ...(opts.explainUnknown ? ["--explain-unknown"] : []),
+            ...(opts.watch ? ["--watch"] : []),
+          ];
+          if (summaryConflicts.length > 0) {
+            usageErrorExit(
+              opts.json,
+              `error: --summary cannot be combined with ${summaryConflicts.join("/")} (summary prints a compact report; use the full output face for those observations)`,
+              undefined,
+              opts.summary,
+            );
+            return;
+          }
         }
         // 63b：**分析目标闸门**错误（路径不存在 / 空目录 / 非分析目标）——
         // **单独一摊**（`targetErrors`）：`--from` 路径错误**不**进这里
@@ -561,13 +625,23 @@ export async function runCheckCommand(
         beginDepFingerprintEpoch();
         let collectedTargets: ReturnType<typeof collectTargets>;
         try {
-          collectedTargets = collectTargets(paths);
+          // A partial fast plan already resolved and validated every target in
+          // collection order; skip the duplicate directory walk.
+          collectedTargets =
+            fastPlan !== undefined && opts.json
+              ? { targets: fastPlan.targets, errors: [] }
+              : collectTargets(paths);
         } finally {
           endDepFingerprintEpoch();
         }
         const { targets, errors: targetErrors } = collectedTargets;
         if (opts.json && opts.abs) {
-          usageErrorExit(opts.json, "error: --json cannot be combined with --abs");
+          usageErrorExit(
+            opts.json,
+            "error: --json cannot be combined with --abs",
+            undefined,
+            opts.summary,
+          );
           return;
         }
         // BUG-092：`--gitlab` 的 stdout 是**恰好一份** Code Quality JSON 数组
@@ -603,6 +677,20 @@ export async function runCheckCommand(
                 JSON.stringify(ciRowsForHardErrors(targetErrors, workspaceRootOf()), null, 2),
               );
             }
+            if (humanSummary) {
+              const pathErrors = targetErrors.length;
+              console.log(
+                formatCheckSummaryLine({
+                  files: 0,
+                  ok: pathErrors === 0,
+                  errors: 0,
+                  warnings: 0,
+                  infos: 0,
+                  functions: 0,
+                  ...(pathErrors > 0 ? { pathErrors } : {}),
+                }),
+              );
+            }
             return;
           }
         }
@@ -612,13 +700,14 @@ export async function runCheckCommand(
         // watch 分支每轮重采（startCheckWatch）。
         const externalRecords =
           opts.from?.length && !opts.watch
-            ? collectExternalRecords(opts.from, opts.json ? fromErrors : undefined)
+            ? collectExternalRecords(opts.from, opts.json || humanSummary ? fromErrors : undefined)
             : undefined;
+        if (humanSummary && fromErrors.length > 0) reportPathErrors(fromErrors);
         const allPathErrors = [...targetErrors, ...fromErrors];
         const ignoreThrows = parseIgnoreThrows(opts.ignoreThrows);
         const gateErr = validateGateFlags(opts);
         if (gateErr) {
-          usageErrorExit(opts.json, gateErr);
+          usageErrorExit(opts.json, gateErr, undefined, opts.summary);
           return;
         }
         // `nudo.cache.sign` 预检（B3 信任面）：签名开但 NUDO_CACHE_KEY 缺席 ⇒
@@ -626,7 +715,7 @@ export async function runCheckCommand(
         // 放在目标/旗标校验之后、任何分析之前——一次报错，json 面有信封。
         const signErr = diskCacheSignConfigError(targets);
         if (signErr) {
-          usageErrorExit(opts.json, signErr);
+          usageErrorExit(opts.json, signErr, undefined, opts.summary);
           return;
         }
         const entryThrows = isEntryThrowsMode(opts.entryThrows)
@@ -682,6 +771,7 @@ export async function runCheckCommand(
           gha?: boolean;
           gitlab?: boolean;
           quiet?: boolean;
+          summary?: boolean;
           lint?: boolean;
         } = {
           from: externalRecords,
@@ -694,6 +784,7 @@ export async function runCheckCommand(
           gha: opts.gha,
           gitlab: opts.gitlab,
           ...(opts.quiet ? { quiet: true } : {}),
+          ...(opts.summary ? { summary: true } : {}),
           ...(opts.lint ? { lint: true } : {}),
           ...(opts.abs
             ? {
@@ -743,6 +834,19 @@ export async function runCheckCommand(
           }
           if (targets.length === 0 && allPathErrors.length === 0) {
             // 0 targets 且无路径错误：paths 必有值，每个路径要么出目标要么出错误
+            if (jsonSummary) {
+              console.log(
+                JSON.stringify(
+                  buildCheckJsonSummary({
+                    ok: true,
+                    summary: { errors: 0, warnings: 0, infos: 0, functions: 0, files: 0 },
+                    reports: [],
+                  }),
+                  null,
+                  2,
+                ),
+              );
+            }
             process.exitCode = 0;
             return;
           }
@@ -760,13 +864,20 @@ export async function runCheckCommand(
           // （rt.ts + body-fn.ts：48776 vs 48776）。目标之间复位分析会话，
           // 让每个目标从与单跑相同的空缓存出发；单目标 / watch 不复位
           // （watch 跨轮复用是其增量语义）。
+          const fastCached = fastPlan?.cached;
           await withDepFingerprintEpoch(async () => {
             for (let i = 0; i < targets.length; i++) {
+              const target = targets[i]!;
+              const cached = fastCached?.get(target);
+              if (cached !== undefined) {
+                collected.push(cached as unknown as CheckJson);
+                continue;
+              }
               if (i > 0) {
                 clearAbsModuleCache();
                 resetGeneralizeMemoForTarget();
               }
-              await runCheck(targets[i]!, {
+              await runCheck(target, {
                 ...shared,
                 json: true,
                 jsonCollect: collected,
@@ -775,6 +886,17 @@ export async function runCheckCommand(
             }
           });
           const syntaxErrors = gateFlags.syntaxPathErrors ?? [];
+          if (jsonSummary) {
+            const summary = buildCheckJsonSummary(serializeCheckJsonMulti(collected), {
+              pathErrors: [...allPathErrors, ...syntaxErrors],
+              targetErrors,
+              injectionFailedFiles: gateFlags.injectionFailedPaths,
+              injectionSetupFailed: gateFlags.injectionSetupFailed === true,
+            });
+            console.log(JSON.stringify(summary, null, 2));
+            process.exitCode = summary.ok ? 0 : 1;
+            return;
+          }
           if (targets.length > 1 || allPathErrors.length > 0 || syntaxErrors.length > 0) {
             const envelope = withPathErrorCount(
               attachPathErrors(serializeCheckJsonMulti(collected), [
@@ -820,12 +942,19 @@ export async function runCheckCommand(
         // #1：批次探针——末目标的 issues 段后、docs 段前打 onboarding 块
         const probe = humanMode ? freshBatchProbe() : undefined;
         const lastTarget = targets[targets.length - 1];
+        const summaryBatch = humanSummary ? freshCheckSummaryBatch() : undefined;
+        if (summaryBatch) {
+          const earlyPathErrors = targetErrors.length + fromErrors.length;
+          summaryBatch.pathErrors += earlyPathErrors;
+          if (earlyPathErrors > 0) summaryBatch.failed = true;
+        }
 
         const runOne = async (t: string): Promise<void> => {
           // --abs 仍走 runCheck：代数观察 + L1/L2 门禁（design §1.3）
           await runCheck(t, {
             ...shared,
             json: opts.json,
+            ...(summaryBatch ? { summary: true, summaryBatch } : {}),
             ...(probe ? { batchProbe: probe, onboardingFinal: t === lastTarget } : {}),
           });
         };
@@ -869,6 +998,51 @@ export async function runCheckCommand(
             await runOne(targets[i]!);
           }
         });
+        if (summaryBatch) {
+          const single = targets.length === 1 && summaryBatch.pathErrors === 0;
+          if (single) {
+            if (summaryBatch.files === 1 && summaryBatch.affected === 0) {
+              console.log(
+                formatCheckSummaryLine({
+                  file: basename(summaryBatch.lastFile ?? targets[0]!),
+                  ok: !summaryBatch.failed,
+                  errors: summaryBatch.errors,
+                  warnings: summaryBatch.warnings,
+                  infos: summaryBatch.infos,
+                  functions: summaryBatch.functions,
+                }),
+              );
+            } else if (summaryBatch.failed && !summaryBatch.failedStatusShown) {
+              console.log(
+                formatCheckSummaryLine({
+                  files: summaryBatch.files,
+                  ok: false,
+                  errors: summaryBatch.errors,
+                  warnings: summaryBatch.warnings,
+                  infos: summaryBatch.infos,
+                  functions: summaryBatch.functions,
+                  ...(summaryBatch.pathErrors > 0
+                    ? { pathErrors: summaryBatch.pathErrors }
+                    : {}),
+                }),
+              );
+            }
+          } else {
+            console.log(
+              formatCheckSummaryLine({
+                files: summaryBatch.files,
+                ok: !summaryBatch.failed,
+                errors: summaryBatch.errors,
+                warnings: summaryBatch.warnings,
+                infos: summaryBatch.infos,
+                functions: summaryBatch.functions,
+                ...(summaryBatch.pathErrors > 0
+                  ? { pathErrors: summaryBatch.pathErrors }
+                  : {}),
+              }),
+            );
+          }
+        }
         // #9 缓存 opt-in：批量（多路径/目录）check 跑完且磁盘缓存未启用 →
         // stderr 一行提示（人类面；--json/--gitlab/--gha 面不创建探针，天然不打）
         if (probe && multiPath && !probe.cacheEnabled) {
@@ -878,5 +1052,10 @@ export async function runCheckCommand(
 }
 
 export function registerCheckCommand(program: Command): void {
-  registerCheckCommandSpec(program).action(runCheckCommand);
+  // Commander passes (paths, options, command) to actions; the third argument
+  // is NOT the optional FastCheckPlan (that is only passed directly by the
+  // lightweight CLI dispatcher in cli-main.ts).
+  registerCheckCommandSpec(program).action((paths: string[], opts: CheckCommandOptions) =>
+    runCheckCommand(paths, opts),
+  );
 }

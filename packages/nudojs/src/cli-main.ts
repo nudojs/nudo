@@ -113,10 +113,12 @@ export async function runCli(): Promise<void> {
     const paths: string[] = [];
     let json = false;
     let quiet = false;
+    let summary = false;
     let simple = rest.length > 0;
     for (const token of rest) {
       if (token === "--json") json = true;
       else if (token === "--quiet") quiet = true;
+      else if (token === "--summary") summary = true;
       else if (token.length > 0 && !token.startsWith("-")) paths.push(token);
       else {
         simple = false;
@@ -124,16 +126,22 @@ export async function runCli(): Promise<void> {
       }
     }
     if (simple && paths.length > 0) {
-      const { tryFastCachedCheck } = await import("./commands/check-fast.ts");
-      if (tryFastCachedCheck(argv.slice(2))) return;
+      const { planFastCachedCheck } = await import("./commands/check-fast.ts");
+      const fast = planFastCachedCheck(argv.slice(2));
+      if (fast.handled) return;
       const { runCheckCommand } = await import("./commands/check-command.ts");
       // 多文件批处理的内存预算须先于任何命令分析文件接线。
       const { armCliMemoryBudget } = await import("./memory-budget.ts");
       armCliMemoryBudget();
-      await runCheckCommand(paths, {
-        ...(json ? { json: true } : {}),
-        ...(quiet ? { quiet: true } : {}),
-      });
+      await runCheckCommand(
+        paths,
+        {
+          ...(json ? { json: true } : {}),
+          ...(quiet ? { quiet: true } : {}),
+          ...(summary ? { summary: true } : {}),
+        },
+        fast.plan,
+      );
       return;
     }
   }

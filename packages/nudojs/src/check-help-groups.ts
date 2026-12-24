@@ -28,6 +28,7 @@ const GROUPS: ReadonlyArray<{ heading: string; flags: readonly string[] }> = [
       "--isolated",
       "--json",
       "--quiet",
+      "--summary",
       "--profile",
       "--entry-throws",
       "--ignore-throws",

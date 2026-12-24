@@ -1,15 +1,20 @@
 import { describe, it, expect } from "vitest";
 import { spawnSync } from "node:child_process";
-import { existsSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readdirSync, writeFileSync } from "node:fs";
+import { basename, join } from "node:path";
 import { runCliTsx as runCli, cliEntry, repoRoot, writeSrcTsconfig } from "./helpers/run-cli.ts";
 import { tmpProject, writeTmpFile } from "./helpers/tmp-project.ts";
+import { planFastCachedCheck } from "../commands/check-fast.ts";
 
 /**
  * Run the CLI with a resolve hook that throws if the full check-command module
  * is imported. The lightweight warm path must finish without touching it.
  */
-function runCliBlockingCheckCommand(dir: string, args: string[]) {
+function runCliBlockingCheckCommand(
+  dir: string,
+  args: string[],
+  extraEnv: Record<string, string> = {},
+) {
   const hookDir = tmpProject("nudo-fast-hook-");
   const hook = join(hookDir, "block-check-command.mjs");
   writeTmpFile(
@@ -45,6 +50,7 @@ registerHooks({
       ...process.env,
       NO_COLOR: "1",
       GITHUB_ACTIONS: "false",
+      ...extraEnv,
       ...(useDist ? {} : { TSX_TSCONFIG_PATH: join(repoRoot, "tsconfig.json") }),
     },
   });
@@ -138,6 +144,7 @@ describe("check warm-cache --json fast path", () => {
     expect(help.status, help.stderr).toBe(0);
     expect(help.stderr).not.toContain("blocked full check command");
     expect(help.stdout).toContain("Gate contracts + entry throws");
+    expect(help.stdout).toContain("--summary");
     expect(help.stdout).toContain("Observation options:");
     expect(help.stdout).toContain("--entry-throws <mode>");
   });
@@ -148,6 +155,49 @@ describe("check warm-cache --json fast path", () => {
     expect(cold.status, cold.stderr).toBe(0);
     expect(cold.stdout).toContain("OK");
     const warm = runCliBlockingCheckCommand(dir, ["check", "src/dep.js", "--quiet"]);
+    expect(warm.status, warm.stderr).toBe(0);
+    expect(warm.stderr).not.toContain("blocked full check command");
+    expect(warm.stdout).toBe(cold.stdout);
+  });
+
+  it("hits the clean --summary fast path without loading the full command", () => {
+    const dir = fixture();
+    const coldSingle = runCli(["check", "src/dep.js", "--summary"], { cwd: dir });
+    expect(coldSingle.status, coldSingle.stderr).toBe(0);
+    expect(coldSingle.stdout).not.toContain("signatures");
+    const warmSingle = runCliBlockingCheckCommand(dir, [
+      "check",
+      "src/dep.js",
+      "--summary",
+    ]);
+    expect(warmSingle.status, warmSingle.stderr).toBe(0);
+    expect(warmSingle.stderr).not.toContain("blocked full check command");
+    expect(warmSingle.stdout).toBe(coldSingle.stdout);
+
+    const coldBatch = runCli(["check", "src", "--summary"], { cwd: dir });
+    expect(coldBatch.status, coldBatch.stderr).toBe(0);
+    expect(coldBatch.stdout.trim()).toBe(
+      "nudo check  2 files  OK  0 error · 0 warning · 0 info · 2 fn",
+    );
+    const warmBatch = runCliBlockingCheckCommand(dir, ["check", "src", "--summary"]);
+    expect(warmBatch.status, warmBatch.stderr).toBe(0);
+    expect(warmBatch.stderr).not.toContain("blocked full check command");
+    expect(warmBatch.stdout).toBe(coldBatch.stdout);
+  });
+
+  it("hits the --json --summary fast path without loading the full command", () => {
+    const dir = fixture();
+    const cold = runCli(["check", "src", "--json", "--summary"], { cwd: dir });
+    expect(cold.status, cold.stderr).toBe(0);
+    const coldDoc = JSON.parse(cold.stdout) as { kind?: string; ok?: boolean };
+    expect(coldDoc.kind).toBe("summary");
+    expect(coldDoc.ok).toBe(true);
+    const warm = runCliBlockingCheckCommand(dir, [
+      "check",
+      "src",
+      "--json",
+      "--summary",
+    ]);
     expect(warm.status, warm.stderr).toBe(0);
     expect(warm.stderr).not.toContain("blocked full check command");
     expect(warm.stdout).toBe(cold.stdout);
@@ -255,5 +305,190 @@ describe("check warm-cache --json fast path", () => {
     const warm = runCli(["check", "src/a.ts", "--json"], { cwd: dir });
     expect(warm.status, warm.stderr).toBe(0);
     expect(warm.stdout).toBe(cold.stdout);
+  });
+
+  it("reuses validated hits in a partial batch when one leaf file changes", () => {
+    const fileOf = (name: string, body: string) => ({
+      [`src/${name}.js`]: `export function ${name}(x) {\n  return x + ${body};\n}\n`,
+      [`src/${name}.nudo.js`]: `import { fn, number } from "@nudojs/core";\n\nexport const ${name} = fn({ x: number() }, number());\n`,
+    });
+    const fixtureFiles = (cBody: string) => ({
+      "package.json": JSON.stringify({
+        name: "fast-partial-fixture",
+        version: "1.0.0",
+        private: true,
+        type: "module",
+        nudo: { cache: ".nudo-cache" },
+      }),
+      ...fileOf("a", "1"),
+      ...fileOf("b", "2"),
+      ...fileOf("c", cBody),
+    });
+    const dir = tmpProject("nudo-fast-partial-", fixtureFiles("3"));
+    const cold = runCli(["check", "src", "--json"], { cwd: dir });
+    expect(cold.status, cold.stderr).toBe(0);
+
+    writeFileSync(join(dir, "src", "c.js"), "export function c(x) {\n  return x + 9;\n}\n", "utf-8");
+    const prevCwd = process.cwd();
+    try {
+      process.chdir(dir);
+      const outcome = planFastCachedCheck(["check", "src", "--json"]);
+      expect(outcome.handled).toBe(false);
+      if (outcome.handled) return;
+      expect(outcome.plan?.targets.map((t) => basename(t))).toEqual(["a.js", "b.js", "c.js"]);
+      expect([...(outcome.plan?.cached.keys() ?? [])].map((t) => basename(t))).toEqual([
+        "a.js",
+        "b.js",
+      ]);
+      // Quiet / watch / fix invocations are outside the partial-plan surface.
+      const planOf = (args: string[]) => {
+        const o = planFastCachedCheck(args);
+        return o.handled ? undefined : o.plan;
+      };
+      expect(planOf(["check", "src", "--quiet"])).toBeUndefined();
+      expect(planOf(["check", "src", "--summary"])).toBeUndefined();
+      const summaryJsonPlan = planFastCachedCheck(["check", "src", "--json", "--summary"]);
+      expect(summaryJsonPlan.handled).toBe(false);
+      if (summaryJsonPlan.handled) return;
+      expect([...(summaryJsonPlan.plan?.cached.keys() ?? [])].map((t) => basename(t))).toEqual([
+        "a.js",
+        "b.js",
+      ]);
+      expect(planOf(["check", "src", "--watch"])).toBeUndefined();
+      expect(planOf(["check", "src", "--fix"])).toBeUndefined();
+    } finally {
+      process.chdir(prevCwd);
+    }
+
+    const afterEdit = runCli(["check", "src", "--json"], { cwd: dir });
+    expect(afterEdit.status, afterEdit.stderr).toBe(0);
+    const freshDir = tmpProject("nudo-fast-partial-fresh-", fixtureFiles("9"));
+    const fresh = runCli(["check", "src", "--json"], { cwd: freshDir });
+    expect(fresh.status, fresh.stderr).toBe(0);
+    expect(afterEdit.stdout.replaceAll(dir, "<fixture>")).toBe(
+      fresh.stdout.replaceAll(freshDir, "<fixture>"),
+    );
+  });
+
+  it("recomputes corrupt locators fail-open and repairs them for the next warm hit", () => {
+    const dir = tmpProject("nudo-fast-corrupt-", {
+      "package.json": JSON.stringify({
+        name: "fast-corrupt-fixture",
+        version: "1.0.0",
+        private: true,
+        type: "module",
+        nudo: { cache: ".nudo-cache" },
+      }),
+      "src/a.js": "export function a(x) {\n  return x + 1;\n}\n",
+      "src/a.nudo.js": `import { fn, number } from "@nudojs/core";\n\nexport const a = fn({ x: number() }, number());\n`,
+      "src/b.js": "export function b(x) {\n  return x + 2;\n}\n",
+      "src/b.nudo.js": `import { fn, number } from "@nudojs/core";\n\nexport const b = fn({ x: number() }, number());\n`,
+    });
+    const cold = runCli(["check", "src", "--json"], { cwd: dir });
+    expect(cold.status, cold.stderr).toBe(0);
+
+    const cacheRoot = join(dir, ".nudo-cache", "check");
+    const locatorFiles = readdirSync(cacheRoot).flatMap((shard) =>
+      readdirSync(join(cacheRoot, shard))
+        .filter((f) => f.endsWith(".json"))
+        .map((f) => join(cacheRoot, shard, f)),
+    );
+    expect(locatorFiles.length).toBeGreaterThan(0);
+    writeFileSync(locatorFiles[0]!, "{not valid json", "utf-8");
+
+    const repaired = runCli(["check", "src", "--json"], { cwd: dir });
+    expect(repaired.status, repaired.stderr).toBe(0);
+    expect(repaired.stdout).toBe(cold.stdout);
+
+    const warm = runCliBlockingCheckCommand(dir, ["check", "src", "--json"]);
+    expect(warm.status, warm.stderr).toBe(0);
+    expect(warm.stderr).not.toContain("blocked full check command");
+    expect(warm.stdout).toBe(cold.stdout);
+  });
+
+  it("reuses unrelated hits when a shared dependency changes and invalidates dependents", () => {
+    const dir = tmpProject("nudo-fast-shared-dep-", {
+      "package.json": JSON.stringify({
+        name: "fast-shared-dep-fixture",
+        version: "1.0.0",
+        private: true,
+        type: "module",
+        nudo: { cache: ".nudo-cache" },
+      }),
+      "src/dep.js": "export function inc(x) {\n  return x + 1;\n}\n",
+      "src/dep.nudo.js": `import { fn, number } from "@nudojs/core";\n\nexport const inc = fn({ x: number() }, number());\n`,
+      "src/main.js":
+        'import { inc } from "./dep.js";\n\nexport function twice(x) {\n  return inc(inc(x));\n}\n',
+      "src/main.nudo.js": `import { fn, number } from "@nudojs/core";\n\nexport const twice = fn({ x: number() }, number());\n`,
+      "src/other.js": "export function other(x) {\n  return x - 1;\n}\n",
+      "src/other.nudo.js": `import { fn, number } from "@nudojs/core";\n\nexport const other = fn({ x: number() }, number());\n`,
+    });
+    const cold = runCli(["check", "src", "--json"], { cwd: dir });
+    expect(cold.status, cold.stderr).toBe(0);
+    writeFileSync(
+      join(dir, "src", "dep.js"),
+      "export function inc(x) {\n  return x + 10;\n}\n",
+      "utf-8",
+    );
+    const prevCwd = process.cwd();
+    try {
+      process.chdir(dir);
+      const outcome = planFastCachedCheck(["check", "src", "--json"]);
+      expect(outcome.handled).toBe(false);
+      if (outcome.handled) return;
+      expect([...(outcome.plan?.cached.keys() ?? [])].map((t) => basename(t))).toEqual([
+        "other.js",
+      ]);
+    } finally {
+      process.chdir(prevCwd);
+    }
+    const afterEdit = runCli(["check", "src", "--json"], { cwd: dir });
+    expect(afterEdit.status, afterEdit.stderr).toBe(0);
+    expect(afterEdit.stdout).not.toBe(cold.stdout);
+    const freshDir = tmpProject("nudo-fast-shared-dep-fresh-", {
+      "package.json": JSON.stringify({
+        name: "fast-shared-dep-fixture",
+        version: "1.0.0",
+        private: true,
+        type: "module",
+        nudo: { cache: ".nudo-cache" },
+      }),
+      "src/dep.js": "export function inc(x) {\n  return x + 10;\n}\n",
+      "src/dep.nudo.js": `import { fn, number } from "@nudojs/core";\n\nexport const inc = fn({ x: number() }, number());\n`,
+      "src/main.js":
+        'import { inc } from "./dep.js";\n\nexport function twice(x) {\n  return inc(inc(x));\n}\n',
+      "src/main.nudo.js": `import { fn, number } from "@nudojs/core";\n\nexport const twice = fn({ x: number() }, number());\n`,
+      "src/other.js": "export function other(x) {\n  return x - 1;\n}\n",
+      "src/other.nudo.js": `import { fn, number } from "@nudojs/core";\n\nexport const other = fn({ x: number() }, number());\n`,
+    });
+    const fresh = runCli(["check", "src", "--json"], { cwd: freshDir });
+    expect(fresh.status, fresh.stderr).toBe(0);
+    expect(afterEdit.stdout.replaceAll(dir, "<fixture>")).toBe(
+      fresh.stdout.replaceAll(freshDir, "<fixture>"),
+    );
+  });
+
+  it("keeps signed caches on the full path and byte-identical across rounds", () => {
+    const dir = tmpProject("nudo-fast-signed-", {
+      "package.json": JSON.stringify({
+        name: "fast-signed-fixture",
+        version: "1.0.0",
+        private: true,
+        type: "module",
+        nudo: { cache: { dir: ".nudo-cache", sign: true } },
+      }),
+      "src/a.js": "export function a(x) {\n  return x + 1;\n}\n",
+      "src/a.nudo.js": `import { fn, number } from "@nudojs/core";\n\nexport const a = fn({ x: number() }, number());\n`,
+    });
+    const env = { NUDO_CACHE_KEY: "test-signing-key" };
+    const cold = runCli(["check", "src", "--json"], { cwd: dir, env });
+    expect(cold.status, cold.stderr).toBe(0);
+    const warm = runCli(["check", "src", "--json"], { cwd: dir, env });
+    expect(warm.status, warm.stderr).toBe(0);
+    expect(warm.stdout).toBe(cold.stdout);
+    // Signed caches are never served by the lightweight fast path.
+    const blocked = runCliBlockingCheckCommand(dir, ["check", "src", "--json"], env);
+    expect(blocked.status).not.toBe(0);
+    expect(blocked.stderr).toContain("blocked full check command");
   });
 });

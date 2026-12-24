@@ -3,15 +3,18 @@
  *
  * Supported surfaces:
  * - `nudo check <paths...> --json` (single / multi CheckJson);
+ * - `nudo check <paths...> --json --summary` (compact `kind:"summary"` doc);
  * - `nudo check <paths...> --quiet` when every target is a clean cache hit
- *   (prints the exact one-line summary of the full quiet branch).
+ *   (prints the exact one-line summary of the full quiet branch);
+ * - `nudo check <paths...> --summary` when every target is a clean cache hit
+ *   (prints the exact single line / aggregate summary of the full branch).
  *
  * The full check command loads the analysis engine (core algebra, parser,
  * service, emit). On a warm cache hit all of that is wasted work: the answer is
  * already in `.nudo-cache/check`. This module intentionally depends only on
  * Node builtins + the locator helper, so a warm hit never evaluates the engine.
  *
- * `tryFastCachedCheck` is conservative:
+ * `tryFastCachedCheck` / `planFastCachedCheck` are conservative:
  * - only exact invocations (`check <paths...> --json` / `--quiet`, no other flags);
  * - only simple projects: `package.json#nudo` cache enabled (`true`, string, or
  *   `{dir?, sign:false}`) plus only explicit default-valued contract/analysis/
@@ -26,9 +29,13 @@
  *   content hash and directory fingerprint still matches, and the referenced
  *   report has the current analysis ABI. Combined bundle entries are read
  *   directly; legacy locator+report pairs remain readable.
+ * - when all targets hit, the command is handled without loading the engine;
+ *   when a subset misses (changed target/dependency), `planFastCachedCheck`
+ *   returns the validated hit reports with `handled: false` so the full command
+ *   analyzes only the misses and emits them in the original target order.
  *
- * Anything else returns `false` and the caller falls back to the full CLI
- * path, preserving exact semantics/errors for every unsupported case.
+ * Anything else returns `false` (and no plan) and the caller falls back to the
+ * full CLI path, preserving exact semantics/errors for every unsupported case.
  */
 import {
   existsSync,
@@ -37,7 +44,7 @@ import {
   readdirSync,
   type Dirent,
 } from "node:fs";
-import { basename, dirname, resolve, sep } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import {
   CHECK_LOCATOR_VERSION,
   checkCacheFilePath,
@@ -47,8 +54,14 @@ import {
   isCheckCacheBundle,
   isValidCheckLocatorEntry,
   readUnsignedCacheEntry,
+  stableContentShaOf,
+  type CheckLocatorDir,
   type CheckLocatorEntry,
 } from "./check-cache-locator.ts";
+import {
+  buildCheckJsonSummary,
+  formatCheckSummaryLine,
+} from "./check-summary.ts";
 
 const DEFAULT_ENTRY_THROWS = "error";
 const DEFAULT_IGNORE_THROWS = "";
@@ -84,13 +97,14 @@ const TOOLCHAIN_MARKERS = [
   "tsconfig.json",
 ];
 
-type FastArgs = { paths: string[]; json: boolean };
+type FastArgs = { paths: string[]; json: boolean; quiet: boolean; summary: boolean };
 
 function parseFastArgs(rawArgs: readonly string[]): FastArgs | null {
   if (rawArgs[0] !== "check") return null;
   const paths: string[] = [];
   let sawJson = false;
   let sawQuiet = false;
+  let sawSummary = false;
   for (const token of rawArgs.slice(1)) {
     if (token === "--json") {
       if (sawJson) return null;
@@ -102,11 +116,16 @@ function parseFastArgs(rawArgs: readonly string[]): FastArgs | null {
       sawQuiet = true;
       continue;
     }
+    if (token === "--summary") {
+      if (sawSummary) return null;
+      sawSummary = true;
+      continue;
+    }
     if (token.length === 0 || token.startsWith("-") || token === "--") return null;
     paths.push(token);
   }
-  if ((!sawJson && !sawQuiet) || paths.length === 0) return null;
-  return { paths, json: sawJson };
+  if ((!sawJson && !sawQuiet && !sawSummary) || paths.length === 0) return null;
+  return { paths, json: sawJson, quiet: sawQuiet, summary: sawSummary };
 }
 
 function envBlocksFastPath(): boolean {
@@ -497,12 +516,23 @@ function findDependencyManifest(startDir: string, pkgName: string): string | nul
   return null;
 }
 
-function sameNormalizedPath(a: string, b: string): boolean {
-  return resolve(a).replace(/\\/g, "/") === resolve(b).replace(/\\/g, "/");
+function normalizePathKey(p: string): string {
+  if (
+    sep === "/" &&
+    p.charCodeAt(0) === 47 &&
+    !p.includes("//") &&
+    !p.includes("/./") &&
+    !p.includes("/../") &&
+    !p.includes("\\") &&
+    (p.length === 1 || !p.endsWith("/"))
+  ) {
+    return p;
+  }
+  return resolve(p).replace(/\\/g, "/");
 }
 
 function fastLocatorCoversBareSpec(
-  locator: CheckLocatorEntry,
+  depPaths: ReadonlySet<string>,
   startDir: string,
   spec: string,
   cache: Map<string, { manifestPath: string; contractPath: string } | null>,
@@ -514,13 +544,19 @@ function fastLocatorCoversBareSpec(
   let resolved = cache.get(key);
   if (resolved === undefined) {
     const manifestPath = findDependencyManifest(startDir, pkgName);
-    resolved = manifestPath ? manifestContract(manifestPath) : null;
+    const contract = manifestPath ? manifestContract(manifestPath) : null;
+    resolved =
+      contract !== null
+        ? {
+            manifestPath: normalizePathKey(contract.manifestPath),
+            contractPath: normalizePathKey(contract.contractPath),
+          }
+        : null;
     cache.set(key, resolved);
   }
   if (!resolved) return false;
-  const hasManifest = locator.deps.some((d) => sameNormalizedPath(d.path, resolved.manifestPath));
-  if (!hasManifest) return false;
-  return locator.deps.some((d) => sameNormalizedPath(d.path, resolved.contractPath));
+  if (!depPaths.has(resolved.manifestPath)) return false;
+  return depPaths.has(resolved.contractPath);
 }
 
 type CachedCheckJson = {
@@ -549,12 +585,15 @@ function normalizeCachedCheckJson(value: unknown, expectedFile?: string): Cached
   if (typeof v.ok !== "boolean") return undefined;
   if (!v.summary || typeof v.summary !== "object") return undefined;
   if (!Array.isArray(v.signatures) || !Array.isArray(v.issues)) return undefined;
+  let stripped = false;
   const sigs = v.signatures.map((s) => {
     if (s === null || typeof s !== "object") return s;
+    if (!Object.prototype.hasOwnProperty.call(s, "ret")) return s;
+    stripped = true;
     const { ret: _ret, ...rest } = s as Record<string, unknown>;
     return rest;
   });
-  return { ...v, signatures: sigs as Array<Record<string, unknown>> };
+  return stripped ? { ...v, signatures: sigs as Array<Record<string, unknown>> } : v;
 }
 
 function serializeMultiFast(reports: CachedCheckJson[]): Record<string, unknown> {
@@ -665,15 +704,11 @@ function serializeMultiFast(reports: CachedCheckJson[]): Record<string, unknown>
 }
 
 /**
- * Attempt the lightweight cached `--json` path. Returns true when the command
- * was handled (output + exitCode set); false when the caller must use the full
- * CLI path.
- */
-/**
  * Cheap preflight: if the first requested path's project has no cache root on
- * disk, the fast cached path can only miss — skip the full target-tree scan
- * (the full command re-resolves and reports exact path errors). Returning false
- * here is always conservative: the caller falls back to the full CLI path.
+ * disk (or no `check` namespace yet), the fast cached path can only miss — skip
+ * the full target-tree scan (the full command re-resolves and reports exact
+ * path errors). Returning false here is always conservative: the caller falls
+ * back to the full CLI path.
  */
 function fastCacheRootPresent(paths: readonly string[]): boolean {
   const firstRaw = paths[0];
@@ -688,27 +723,49 @@ function fastCacheRootPresent(paths: readonly string[]): boolean {
     return false;
   }
   const config = findSimpleProjectConfig(isDir ? first : dirname(first));
-  return config !== null && existsSync(config.cacheRoot);
+  return (
+    config !== null &&
+    existsSync(config.cacheRoot) &&
+    existsSync(join(config.cacheRoot, "check"))
+  );
 }
 
-export function tryFastCachedCheck(rawArgs: readonly string[]): boolean {
+/** Validated cached reports for targets handled by the lightweight path. */
+export type FastCheckPlan = {
+  /** Resolved analysis targets in collection order (fast path validated them). */
+  targets: string[];
+  cached: Map<string, Record<string, unknown>>;
+};
+
+export type FastCheckOutcome =
+  | { handled: true }
+  | { handled: false; plan?: FastCheckPlan };
+
+/**
+ * Attempt the lightweight cached path. On an all-hit batch the command is
+ * handled here without loading the engine. When a subset of targets are
+ * validated cache hits and the rest miss, returns a partial plan so the full
+ * command only analyzes the misses while reusing the validated hit reports.
+ */
+export function planFastCachedCheck(rawArgs: readonly string[]): FastCheckOutcome {
+  const fallback = (): FastCheckOutcome => ({ handled: false });
   const args = parseFastArgs(rawArgs);
-  if (!args || envBlocksFastPath()) return false;
+  if (!args || envBlocksFastPath()) return fallback();
   const abi = fastAnalysisAbi();
-  if (abi === undefined) return false;
-  if (!fastCacheRootPresent(args.paths)) return false;
+  if (abi === undefined) return fallback();
+  if (!fastCacheRootPresent(args.paths)) return fallback();
 
   const targets = resolveFastTargets(args.paths);
-  if (!targets) return false;
+  if (!targets) return fallback();
   const targetDirs = targets.map((t) => dirname(t));
   const targetDirsHaveMarkers = [...new Set(targetDirs)].some(hasDirectoryToolchainMarkers);
-  if (targetDirsHaveMarkers) return false;
+  if (targetDirsHaveMarkers) return fallback();
 
   const projectConfigCache = new Map<string, SimpleProjectConfig | null>();
   const projectMarkersCache = new Map<string, boolean>();
   const locatorCache = {
     files: new Map<string, string | undefined>(),
-    dirs: new Map<string, { path: string; mtimeMs: number; size: number } | undefined>(),
+    dirs: new Map<string, CheckLocatorDir | undefined>(),
   };
   const dependencyResolutionCache = new Map<
     string,
@@ -716,18 +773,27 @@ export function tryFastCachedCheck(rawArgs: readonly string[]): boolean {
   >();
 
   const reports: CachedCheckJson[] = [];
+  const cachedByPath = new Map<string, Record<string, unknown>>();
+  let misses = 0;
+  const noteMiss = (): boolean => {
+    misses++;
+    // Cache absent/stale for many leading targets: full path will analyze them
+    // anyway; avoid scanning the whole tree only to return no plan.
+    return misses > 64 && reports.length === 0;
+  };
+
   for (const filePath of targets) {
     let source: string;
     let sidecar: { ok: true; content: string | null } | { ok: false };
     try {
       source = readFileSync(filePath, "utf-8");
     } catch {
-      return false;
+      return fallback();
     }
     const bareSpecs = bareSpecsForFast(source);
-    if (bareSpecs === null) return false;
+    if (bareSpecs === null) return fallback();
     sidecar = readSidecarFast(filePath);
-    if (!sidecar.ok) return false;
+    if (!sidecar.ok) return fallback();
     const startDir = dirname(filePath);
     let config: SimpleProjectConfig | null;
     if (projectConfigCache.has(startDir)) {
@@ -736,13 +802,13 @@ export function tryFastCachedCheck(rawArgs: readonly string[]): boolean {
       config = findSimpleProjectConfig(startDir);
       projectConfigCache.set(startDir, config);
     }
-    if (!config) return false;
+    if (!config) return fallback();
     let projectHasMarkers = projectMarkersCache.get(config.projectDir);
     if (projectHasMarkers === undefined) {
       projectHasMarkers = hasDirectoryToolchainMarkers(config.projectDir);
       projectMarkersCache.set(config.projectDir, projectHasMarkers);
     }
-    if (projectHasMarkers) return false;
+    if (projectHasMarkers) return fallback();
 
     const locatorKey = checkLocatorKey({
       filePath,
@@ -763,40 +829,142 @@ export function tryFastCachedCheck(rawArgs: readonly string[]): boolean {
       capabilityMode: DEFAULT_CAPABILITY,
     });
     const rawLocator = readUnsignedCacheEntry<unknown>(config.cacheRoot, locatorKey, abi);
-    let locator: CheckLocatorEntry;
+    let locator: CheckLocatorEntry | undefined;
     let rawCached: unknown;
     if (isCheckCacheBundle(rawLocator)) {
       if (
-        !isValidCheckLocatorEntry(rawLocator.locator) ||
-        rawLocator.locator.v !== CHECK_LOCATOR_VERSION
+        isValidCheckLocatorEntry(rawLocator.locator) &&
+        rawLocator.locator.v === CHECK_LOCATOR_VERSION
       ) {
-        return false;
+        locator = rawLocator.locator;
+        rawCached = rawLocator.report;
       }
-      locator = rawLocator.locator;
-      rawCached = rawLocator.report;
-    } else {
-      if (!isValidCheckLocatorEntry(rawLocator) || rawLocator.v !== CHECK_LOCATOR_VERSION) {
-        return false;
+    } else if (
+      isValidCheckLocatorEntry(rawLocator) &&
+      rawLocator.v === CHECK_LOCATOR_VERSION &&
+      existsSync(checkCacheFilePath(config.cacheRoot, rawLocator.key))
+    ) {
+      const legacy = readUnsignedCacheEntry<unknown>(config.cacheRoot, rawLocator.key, abi);
+      if (legacy !== undefined) {
+        locator = rawLocator;
+        rawCached = legacy;
       }
-      locator = rawLocator;
-      if (!existsSync(checkCacheFilePath(config.cacheRoot, locator.key))) return false;
-      rawCached = readUnsignedCacheEntry<unknown>(config.cacheRoot, locator.key, abi);
-      if (rawCached === undefined) return false;
     }
-    if (!checkLocatorStillValid(locator, locatorCache)) return false;
-    for (const spec of bareSpecs) {
-      if (!fastLocatorCoversBareSpec(locator, startDir, spec, dependencyResolutionCache)) {
-        return false;
+    if (locator === undefined) {
+      if (noteMiss()) return fallback();
+      continue;
+    }
+    if (sidecar.content !== null) {
+      // The sidecar was just read to build the locator key; reuse its stable
+      // content hash for dependency validation instead of reading it again.
+      const sidecarPath = normalizePathKey(sidecarPathOfFast(filePath));
+      if (!locatorCache.files.has(sidecarPath)) {
+        locatorCache.files.set(sidecarPath, stableContentShaOf(sidecar.content));
+      }
+    }
+    if (!checkLocatorStillValid(locator, locatorCache)) {
+      if (noteMiss()) return fallback();
+      continue;
+    }
+    if (bareSpecs.length > 0) {
+      let depPaths: Set<string> | undefined;
+      let covered = true;
+      for (const spec of bareSpecs) {
+        depPaths ??= new Set(locator.deps.map((d) => normalizePathKey(d.path)));
+        if (!fastLocatorCoversBareSpec(depPaths, startDir, spec, dependencyResolutionCache)) {
+          covered = false;
+          break;
+        }
+      }
+      if (!covered) {
+        if (noteMiss()) return fallback();
+        continue;
       }
     }
     const report = normalizeCachedCheckJson(rawCached, filePath);
-    if (report === undefined) return false;
+    if (report === undefined) {
+      if (noteMiss()) return fallback();
+      continue;
+    }
     reports.push(report);
+    cachedByPath.set(filePath, report as unknown as Record<string, unknown>);
+  }
+
+  if (reports.length !== targets.length) {
+    // Human --quiet/--summary partial hits fall back to the full command; the
+    // JSON aggregate branch can reuse validated hit reports for misses.
+    if (!args.json || reports.length === 0 || args.paths.length !== 1) return fallback();
+    return { handled: false, plan: { targets, cached: cachedByPath } };
+  }
+
+  if (args.summary) {
+    if (args.json) {
+      const multi = serializeMultiFast(reports);
+      const envelope = buildCheckJsonSummary(multi as unknown as Parameters<typeof buildCheckJsonSummary>[0]);
+      console.log(JSON.stringify(envelope, null, 2));
+      process.exitCode = envelope.ok ? 0 : 1;
+      return { handled: true };
+    }
+    // Human --summary fast path: only all-clean cached reports match the full
+    // command's aggregate output exactly. Issue/failure cases fall back.
+    for (const r of reports) {
+      if (r.ok !== true || !Array.isArray(r.issues) || r.issues.length > 0) return fallback();
+      if (r.budget && typeof r.budget === "object" && r.budget.truncated === true) {
+        return fallback();
+      }
+      const s = r.summary as NonNullable<CachedCheckJson["summary"]> | undefined;
+      if (
+        !s ||
+        typeof s.errors !== "number" ||
+        typeof s.warnings !== "number" ||
+        typeof s.infos !== "number" ||
+        typeof s.functions !== "number" ||
+        (s.degraded !== undefined && s.degraded !== 0)
+      ) {
+        return fallback();
+      }
+    }
+    let errors = 0;
+    let warnings = 0;
+    let infos = 0;
+    let functions = 0;
+    for (const r of reports) {
+      const s = r.summary as NonNullable<CachedCheckJson["summary"]>;
+      errors += s.errors as number;
+      warnings += s.warnings as number;
+      infos += s.infos as number;
+      functions += s.functions as number;
+    }
+    if (targets.length === 1) {
+      console.log(
+        formatCheckSummaryLine({
+          file: basename(targets[0]!),
+          ok: true,
+          errors,
+          warnings,
+          infos,
+          functions,
+        }),
+      );
+    } else {
+      console.log(
+        formatCheckSummaryLine({
+          files: reports.length,
+          ok: true,
+          errors,
+          warnings,
+          infos,
+          functions,
+        }),
+      );
+    }
+    process.exitCode = 0;
+    return { handled: true };
   }
 
   if (!args.json) {
     for (const r of reports) {
-      if (r.ok !== true || !Array.isArray(r.issues) || r.issues.length > 0) return false;
+      if (r.ok !== true || !Array.isArray(r.issues) || r.issues.length > 0) return fallback();
       const s = r.summary as NonNullable<CachedCheckJson["summary"]> | undefined;
       if (
         !s ||
@@ -805,7 +973,7 @@ export function tryFastCachedCheck(rawArgs: readonly string[]): boolean {
         typeof s.infos !== "number" ||
         typeof s.functions !== "number"
       ) {
-        return false;
+        return fallback();
       }
     }
     for (let i = 0; i < reports.length; i++) {
@@ -816,16 +984,20 @@ export function tryFastCachedCheck(rawArgs: readonly string[]): boolean {
       );
     }
     process.exitCode = 0;
-    return true;
+    return { handled: true };
   }
 
   if (reports.length === 1) {
     console.log(JSON.stringify(reports[0], null, 2));
     process.exitCode = reports[0]!.ok === true ? 0 : 1;
-    return true;
+    return { handled: true };
   }
   const envelope = serializeMultiFast(reports);
   console.log(JSON.stringify(envelope, null, 2));
   process.exitCode = envelope.ok === true ? 0 : 1;
-  return true;
+  return { handled: true };
+}
+
+export function tryFastCachedCheck(rawArgs: readonly string[]): boolean {
+  return planFastCachedCheck(rawArgs).handled;
 }
