@@ -90,7 +90,6 @@
 | ID | 事项 | 选项 / 说明 |
 |---|---|---|
 | **D4** | guard / schema / standard / migrate 升 1.0 的稳定性标准与发布门槛 | 当前 `release-strategy.md` 标 0.x experimental（minor 可破坏）。需 owner 定：验收门禁（validator:roundtrip、真实包采用证据）、breaking 政策与时间表；未定前保持 experimental |
-| **D7** | 原 A7b：模块顶层调用被吸收的 throw 在模块体 `try` 中不可见（折 `unknown`，catch 不执行） | 最小 repro 已确认：`try { v = boom(); } catch { v = "caught"; }` → `unknown` + `nudo:top-level-call-throws` warning；根因模块加载未建 `ExitScope`，`$tryMark` no-op，吸收 guard 误判无用户 try。方案：A. 模块体整体包 `runWithLoopExits`（语义最完整，core 影响面中等）；B. 独立 try-depth guard（改动小，仅修硬抛 catch，soft may-throw 仍不完整）；C. 转译器传 `inTry` 标记（改 emit/ABI，性价比低）。待 owner 选方案后再改控制流 |
 
 ---
 

@@ -371,9 +371,10 @@ export function add(a, b) { return a + b; }   // 仍然可分析
 
 判据按**被调者身份**：只有「模块初始化期直调注入模块表里的值」才吸收。你自己
 顶层代码的确定抛、句法上无条件的 `throw` 不受影响（`nudo:module-throw`、
-`nudo:module-eval-aborted` 照旧）。模块体里包住该调用的 `try` 看不到这次被吸收
-的抛——调用折 `unknown`，`catch` 分支不执行（引擎在模块作用域观察不到原生
-`catch` 帧）；被调**函数体内**的 `try` 帧照常生效。
+`nudo:module-eval-aborted` 照旧）。模块体里包住该调用的 `try` 会被尊重：建模内
+抛进入 `catch`，该调用不被吸收，也不产生 `nudo:top-level-call-throws` warning。
+模块体求值使用隔离的退出作用域，模块级 `try/catch` 与 throw 出口不会泄漏给
+调用方；被调**函数体内**的 `try` 帧也照常生效。
 
 **修复：** 若调用在装载期真的会抛，修掉成因；若只在引擎下抛，给分析 mock 掉
 那个依赖（`@nudo:mock` / `@nudo:mock-module`），调用点就会正常求值。

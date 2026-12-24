@@ -128,11 +128,12 @@ fail-closed；契约与失效见 [`cache-invalidation.md`](./cache-invalidation.
   全部套用（`$idx` 的 nullish / OOB marker 软处理口径不变）。
 - **模块装载的 may-throw 会话隔离**：`runTranspiled` 为模块体（含依赖图内各模块）开独立
   may-throw 会话（`runWithMayThrowSession`），装载期 soft 效果不记到触发重装载的函数入口；
-  模块初始化期直调注入模块表值且无用户 try 帧时吸收 `NudoThrow`（结果 `unknown`、调用点
-  `nudo:top-level-call-throws` warning）；自身顶层确定抛 / 句法必抛（`nudo:module-throw`）/
-  原生异常仍 fatal；顶层求值被抛错中止落 `nudo:module-eval-aborted`（warning）且成因经
-  作用域化 sink 取。模块体 `try` 看不到被吸收的抛（已知精度边界；最小 repro 与方案见
-  [`plans/2026-12-24-open-tasks-reapproval.md`](./plans/2026-12-24-open-tasks-reapproval.md) D7）。
+  模块体求值在隔离的 `runWithLoopExits` 作用域内执行，顶层 `try/catch` 的 `$tryMark` / soft 帧 /
+  throw exits 生效，模块边界丢弃 loop/throw exits（不泄漏调用方作用域或入口 throws）。模块
+  初始化期直调注入模块表值且无用户 try 帧时吸收 `NudoThrow`（结果 `unknown`、调用点
+  `nudo:top-level-call-throws` warning）；用户 try 帧内的抛进入 catch，不吸收。自身顶层确定抛 /
+  句法必抛（`nudo:module-throw`）/ 原生异常仍 fatal；顶层求值被抛错中止落
+  `nudo:module-eval-aborted`（warning）且成因经作用域化 sink 取。
 - **完整性谓词三态**：`Object.isFrozen` / `isSealed` / `isExtensible` 的「无证据」三态只适用于
   外部来源值（入口参数域、env/mock 全局；WeakSet 身份侧表 + 快照副本迁移）；引擎自建对象
   （字面量 / 内建产物 / `new` 实例）在创建时可扩展且未被动过 ⇒ definite；`Object.create`

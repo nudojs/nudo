@@ -1479,9 +1479,17 @@ function runTranspiledInner(
     // 环境相关处理（身份标记在 `bindImports` / `liveExportGetter` 读取漏斗上，
     // 见 diagnostics/module-init.ts）。
     let result: Record<string, unknown>;
+    // 模块体求值单独开退出作用域：顶层 try/catch 的 `$tryMark` / soft 帧 /
+    // throw、loop 出口收集必须在此帧内生效。此前无作用域 ⇒ try 标记栈为空，
+    // `$tryMark` 空转、注入值吸收守卫误判「用户无 try」而吞掉应进原生 catch
+    // 的 NudoThrow。退出作用域在模块边界**隔离丢弃**：模块体的 loop/throw
+    // exits 与 try 标记不得泄漏到调用方作用域（顶层抽象可能抛仍不中止装载、
+    // 不进入口 throws）。enter/exit 仍须配对，throw 时也要收尾。
     enterModuleInit();
     try {
-      result = fn(...runtimeModuleArgValues(), ...hostArgs) as Record<string, unknown>;
+      result = runWithLoopExits(() =>
+        fn(...runtimeModuleArgValues(), ...hostArgs),
+      ) as Record<string, unknown>;
     } finally {
       exitModuleInit();
     }

@@ -384,9 +384,11 @@ The rule is identity-based: only a call that **directly** invokes a value from a
 injected module table during module initialisation is absorbed. A definite throw in
 your own top-level code and a syntactically unconditional `throw` are unaffected
 (`nudo:module-throw`, `nudo:module-eval-aborted` still apply). A `try` in the
-module body around the call does not see the absorbed throw — the call evaluates
-to `unknown` instead of entering the `catch` (the engine cannot observe a native
-`catch` frame at module scope); `try` frames inside called functions are respected.
+module body around the call is respected: the modeled throw reaches the `catch`,
+the call is not absorbed, and no `nudo:top-level-call-throws` warning is emitted.
+Module-body execution has an isolated exit scope, so module-level `try/catch` and
+throw exits do not leak to callers; `try` frames inside called functions are also
+respected.
 
 **Fix:** if the call really throws on load, fix the cause. If it throws only under
 the engine, mock the dependency for analysis (`@nudo:mock` / `@nudo:mock-module`),
