@@ -5,7 +5,7 @@
 
 import type { Abs, Shape, Confidence } from "./abs.ts";
 import { absKey, facetKey, predKey, termKey } from "./key/abs-key.ts";
-import { abs, cloneAbsFacets, confJoin, litValue, unknown, never, strLit } from "./abs.ts";
+import { abs, cloneAbsFacets, confJoin, litValue, unknown, never, strLit, str } from "./abs.ts";
 import { noteDerivationJoin } from "./derivation.ts";
 import { enumOwnKeys, setPropFlags, getPropFlags } from "./builtins/invariants.ts";
 import { lookupObjAccessor, migrateAccessors, registerObjAccessor } from "./state/accessor-table.ts";
@@ -343,6 +343,34 @@ function defaultObjectTagOf(a: Abs): string | undefined {
     return lr.ok && typeof lr.value === "string" ? lr.value : undefined;
   }
   return "Object";
+}
+
+/**
+ * 计算键写（`o[k]=v` / `{[k]:v}`）的 `index.key` 域：先按 ToPropertyKey
+ * 语义投影键 Abs——非字面量抽象 string/number/boolean/bigint 及其这些
+ * 原语/非 symbol 字面量的联合，运行时 ToPropertyKey 必落字符串 ⇒ 收成
+ * `str()`；any/unknown/object/symbol/混合域不可判 ⇒ `unknown`（fail-closed）。
+ * 已有 `index.key`（声明索引签名或前次写累积）存在时用 joinAbs 保守并域，
+ * 不得丢弃。字面量键（propertyKeyOf 命中）与 symbol 槽路径由调用方分流。
+ */
+export function computedPropertyKeyDomain(key: Abs, prev?: Abs): Abs {
+  const stringKey = (a: Abs): boolean => {
+    if (a.shape.k === "never") return true;
+    if (a.term?.op === "lit") return typeof a.term.value !== "symbol";
+    if (a.shape.k === "prim") {
+      const type = (a.shape as { type?: string }).type;
+      return (
+        type === "string" ||
+        type === "number" ||
+        type === "boolean" ||
+        type === "bigint"
+      );
+    }
+    if (a.shape.k === "sum") return a.shape.members.every(stringKey);
+    return false;
+  };
+  const derived = stringKey(key) ? str() : unknown;
+  return prev === undefined ? derived : joinAbs(prev, derived);
 }
 
 /**
@@ -696,7 +724,21 @@ export function spread(base: Abs, over: Abs): Abs {
   const shape: ObjShape = { k: "obj", slots };
   if (open) shape.open = true;
   if (base.shape.index || over.shape.index) {
-    shape.index = over.shape.index ?? base.shape.index;
+    const bi = base.shape.index;
+    const oi = over.shape.index;
+    if (bi && oi) {
+      // 两侧都有索引签名：base 的键在 over 缺席时仍保留、over 的键覆盖但
+      // 键集无界 ⇒ 键域/值域保守并，不得只选 over。任一侧来自写累积
+      // （fromWrite）⇒ 合并域仍不保证任意键存在，保留 fromWrite（任意键
+      // 读继续并 undefined），不得清掉。
+      shape.index = {
+        key: joinAbs(bi.key, oi.key),
+        value: joinAbs(bi.value, oi.value),
+        ...(bi.fromWrite === true || oi.fromWrite === true ? { fromWrite: true } : {}),
+      };
+    } else {
+      shape.index = oi ?? bi;
+    }
   }
   const out: Abs = { shape, conf: confJoin(base.conf, over.conf) };
   noteHeapBorn(out);

@@ -9,7 +9,7 @@
  * （arr(string) + partial），不钉标记位本身。
  */
 import { describe, it, expect, beforeEach } from "vitest";
-import { str, strLit, num, litValue, type Abs } from "../abs.ts";
+import { str, strLit, num, litValue, anyAbs, unknown as unknownAbs, type Abs } from "../abs.ts";
 import { call, resetEngineCaches } from "./eval-helpers.ts";
 import { keySetIncompleteAbs } from "../objects.ts";
 
@@ -166,6 +166,32 @@ function primTypeOf(a: Abs | undefined): string | undefined {
   return a?.shape.k === "prim" ? (a.shape as { type?: string }).type : undefined;
 }
 
+/** 值域里的 prim 类型集合（sum 递归展开） */
+function primTypesOf(a: Abs | undefined): string[] {
+  if (!a) return [];
+  if (a.shape.k === "sum") {
+    return [...new Set((a.shape as { members: Abs[] }).members.flatMap(primTypesOf))];
+  }
+  const t = primTypeOf(a);
+  return t === undefined ? [] : [t];
+}
+
+/** obj 的索引签名（非 obj / 无 index ⇒ undefined） */
+function indexInfoOf(a: Abs): { key: Abs; value: Abs; fromWrite?: boolean } | undefined {
+  return a.shape.k === "obj"
+    ? (a.shape as { index?: { key: Abs; value: Abs; fromWrite?: boolean } }).index
+    : undefined;
+}
+
+/** 值域（sum 递归）是否含 undefined 字面量成员 */
+function hasUndefinedMember(a: Abs): boolean {
+  if (a.term?.op === "lit") return a.term.value === undefined;
+  if (a.shape.k === "sum") {
+    return (a.shape as { members: Abs[] }).members.some(hasUndefinedMember);
+  }
+  return false;
+}
+
 /** 值域里的字符串字面量（按字典序；非字面量成员忽略） */
 function stringLitsOf(a: Abs | undefined): string[] {
   if (!a) return [];
@@ -320,5 +346,133 @@ describe("索引签名槽（shape.index.value）与键家族值域投影", () =>
     expect(vals.shape.k).toBe("tuple");
     expect(vals.conf).toBe("exact");
     expect(litValue(tupleParts(vals)![0]!)).toEqual({ ok: true, value: 1 });
+  });
+});
+
+describe("spread 双索引签名合并与计算键写 index.key 域", () => {
+  it("spread 两侧都有索引签名：键/值域保守并（base number ∪ over string），不只保留 over；fromWrite 保留", () => {
+    const out = call(
+      `export function f(k, n, s) { const base = {}; base[k] = n; const over = {}; over[k] = s; return { ...base, ...over }; }`,
+      "f",
+      [str(), num(), str()],
+    ).result;
+    const idx = indexInfoOf(out);
+    expect(idx).toBeDefined();
+    expect(primTypeOf(idx!.key)).toBe("string");
+    expect(primTypesOf(idx!.value).sort()).toEqual(["number", "string"]);
+    expect(idx!.fromWrite).toBe(true);
+
+    const vals = call(
+      `export function f(k, n, s) { const base = {}; base[k] = n; const over = {}; over[k] = s; return Object.values({ ...base, ...over }); }`,
+      "f",
+      [str(), num(), str()],
+    ).result;
+    expect(primTypesOf(arrElement(vals)).sort()).toEqual(["number", "string"]);
+
+    const miss = call(
+      `export function f(k, n, s, j) { const base = {}; base[k] = n; const over = {}; over[k] = s; const out = { ...base, ...over }; return out[j]; }`,
+      "f",
+      [str(), num(), str(), str()],
+    ).result;
+    expect(hasUndefinedMember(miss)).toBe(true);
+  });
+
+  it("spread 单侧索引签名保持既有行为（base 侧或 over 侧均沿用该侧索引域）", () => {
+    const baseIdx = call(
+      `export function f(k, n) { const a = {}; a[k] = n; return { ...a, ...{ x: "s" } }; }`,
+      "f",
+      [str(), num()],
+    ).result;
+    const bi = indexInfoOf(baseIdx);
+    expect(bi).toBeDefined();
+    expect(primTypesOf(bi!.value)).toEqual(["number"]);
+    expect(bi!.fromWrite).toBe(true);
+
+    const overIdx = call(
+      `export function f(k, n) { const a = {}; a[k] = n; return { ...{ x: "s" }, ...a }; }`,
+      "f",
+      [str(), num()],
+    ).result;
+    const oi = indexInfoOf(overIdx);
+    expect(oi).toBeDefined();
+    expect(primTypesOf(oi!.value)).toEqual(["number"]);
+    expect(oi!.fromWrite).toBe(true);
+  });
+
+  it("spread 任一侧 fromWrite 都保留：base 写累积 + over 声明索引 ⇒ 合并不清 fromWrite（任意键读含 undefined）", () => {
+    const out = call(
+      `export function f(k, n, s) { const base = {}; base[k] = n; const over = Object.fromEntries([[k, s]]); return { ...base, ...over }; }`,
+      "f",
+      [str(), num(), str()],
+    ).result;
+    const idx = indexInfoOf(out);
+    expect(idx).toBeDefined();
+    expect(idx!.fromWrite).toBe(true);
+    expect(primTypesOf(idx!.value).sort()).toEqual(["number", "string"]);
+
+    const miss = call(
+      `export function f(k, n, s, j) { const base = {}; base[k] = n; const over = Object.fromEntries([[k, s]]); const out = { ...base, ...over }; return out[j]; }`,
+      "f",
+      [str(), num(), str(), str()],
+    ).result;
+    expect(hasUndefinedMember(miss)).toBe(true);
+  });
+
+  it("计算键写 index.key 从键域导出：string/number 抽象键收成 string 域，`o[k]=v` 与 `{[k]:v}` parity", () => {
+    for (const key of [str(), num()]) {
+      const viaAssign = call(
+        `export function f(k, v) { const o = {}; o[k] = v; return o; }`,
+        "f",
+        [key, num()],
+      ).result;
+      const viaLiteral = call(
+        `export function f(k, v) { return { [k]: v }; }`,
+        "f",
+        [key, num()],
+      ).result;
+      for (const o of [viaAssign, viaLiteral]) {
+        const idx = indexInfoOf(o);
+        expect(idx).toBeDefined();
+        expect(idx!.key.shape.k).toBe("prim");
+        expect(primTypeOf(idx!.key)).toBe("string");
+      }
+      expect(indexInfoOf(viaAssign)!.key.shape).toEqual(indexInfoOf(viaLiteral)!.key.shape);
+    }
+  });
+
+  it("any/unknown 计算键的 index.key 保持保守 unknown（两种写法一致）", () => {
+    for (const key of [anyAbs, unknownAbs]) {
+      const viaAssign = call(
+        `export function f(k, v) { const o = {}; o[k] = v; return o; }`,
+        "f",
+        [key, num()],
+      ).result;
+      const viaLiteral = call(
+        `export function f(k, v) { return { [k]: v }; }`,
+        "f",
+        [key, num()],
+      ).result;
+      for (const o of [viaAssign, viaLiteral]) {
+        const idx = indexInfoOf(o);
+        expect(idx).toBeDefined();
+        expect(idx!.key.shape.k).toBe("unknown");
+      }
+    }
+  });
+
+  it("字面量计算键仍走精确槽（不建 index）", () => {
+    const o = call(
+      `export function f() { const k = "x"; const o = {}; o[k] = 1; return o; }`,
+      "f",
+    ).result;
+    expect(indexInfoOf(o)).toBeUndefined();
+
+    const keys = call(
+      `export function f() { const k = "x"; return Object.keys({ [k]: 1 }); }`,
+      "f",
+    ).result;
+    expect(keys.shape.k).toBe("tuple");
+    expect(keys.conf).toBe("exact");
+    expect(tupleKeys(keys)).toEqual(["x"]);
   });
 });

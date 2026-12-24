@@ -42,11 +42,9 @@
 
 | ID | 事项 | 现状 / 证据 | 建议 |
 |---|---|---|---|
-| **A3** | 对象索引签名残余：`Object.assign` 不复制 `src.index`；代数 spread 两侧都有 index 只取 `over`；计算键写 `index.key` 恒 `unknown`；`for-in` / `getOwnPropertyNames` 键面保守 | 读/写基础面已收口（`index` 进入 `Object.keys/values/entries` 与 `$idxSet`/`$setKey`），以上为剩余保守面；sound，非错值 | 保留（按采用证据推进） |
+| **A3** | 对象索引签名残余：`Object.assign` 不复制 `src.index`；`for-in` / `getOwnPropertyNames` 键面保守 | 读/写基础面已收口（`index` 进入 `Object.keys/values/entries` 与 `$idxSet`/`$setKey`）；代数 spread 双侧 index 合并与计算键写 `index.key` 已收口（`object-computed-key-keyset.test.ts`）；以上为剩余保守面，sound，非错值 | 保留（按采用证据推进） |
 | **A5** | dts 可选成员名槽 `T \| Function` 在 `z.output` 一侧未同步放宽 | `optionalSlotPrototypeCollision` 只在 dts 输出补 `Function` 联合；schema/zod 的 `z.output` 侧仍按原域（原 BUG-490 第二波残余），需要新的机制类型断言 | 保留（低优先） |
-| **A6** | 枚举成员定义的 LSP 分派未单独覆盖 | `findExportDefinition` 已支持顶层 `export enum`（`lsp-symbols.test.ts`）；枚举**成员**的跳转/引用需补验证 | 先验证；缺则补 LSP 回归 |
 | **A7** | 精度残余：`$arrRest` / `$idx` 的 sum 分支值域仍并入 throwing 臂；模块顶层调用被吸收的 throw 在模块体 `try` 中不可见（折 `unknown`，catch 不执行） | 均为 precision（非 soundness）；后者的口径已在 `cli-semantics` / CHANGELOG 写明 | 保留在精度 backlog，不阻塞 |
-| **A8** | 校验器残余：复合结构内嵌 Map/Set 仅验身份；「声明形参注解让位观测」需复核 | 运行时校验器对标准 brand 只做 `instanceof`、不验内层成员（`projection-support-matrix.md` 已记边界）；Route A 已忽略 TS 注解，后一条可能已过时 | 复核后：保留 Map/Set 边界文档、关闭过时项 |
 | **A9** | 性能/基线维护：OSS 分包上限基线待静机刷新；`nudo health` 冷释放重建墙钟；`emit/__tests__` 单文件瞬时峰值 | 2026-12-04 已按静默 run 重播种 `benchmark/oss/baseline.json`；冷释放重建与单文件峰值是已知残余（`limitations.md` 大树内存行）；不影响门禁正确性 | 保留（维护项，低优先） |
 | **A10** | 注解面/渲染面已知精度缺口（记档） | TypedArray 品牌成员面、RegExp `exec` 元素 `unknown`、`globalThis` 未在 capabilities、`format.ts` 无构造签名渲染、`typeof parseInt` 值 `any`、`new Set(xs)[0]` 数字下标、`forEach` 回落快照 | 保留为有损边界；除非有采用证据，否则不排期 |
 

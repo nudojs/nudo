@@ -30,6 +30,7 @@ import {
   getSlot,
   canonicalArrayIndex,
   propertyKeyOf,
+  computedPropertyKeyDomain,
   markKeySetOpenAbs,
 } from "../../../objects.ts";
 import { TUPLE_MATERIALIZE_CAP, filterResultElementOf } from "../../../containers.ts";
@@ -629,7 +630,8 @@ function $idxSetInner(a: Abs, i: Abs, value: Abs): Abs {
       a.shape = {
         ...shape,
         index: {
-          key: shape.index?.key ?? unknown,
+          // ToPropertyKey 可判定键域（str/num…）→ str()；不可判/已有域保守并。
+          key: computedPropertyKeyDomain(i, shape.index?.key),
           value: nextIdx,
           // 写累积域：只有被写过的键保证存在 ⇒ 任意键读并 undefined。
           fromWrite: true,

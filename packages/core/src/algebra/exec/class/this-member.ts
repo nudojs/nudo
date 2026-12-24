@@ -15,6 +15,7 @@ import {
   joinAbs,
   setSlot,
   propertyKeyOf,
+  computedPropertyKeyDomain,
   markKeySetOpenAbs,
 } from "../../objects.ts";
 import { builtinSuperCtorOf } from "../runtime/members.ts";
@@ -190,7 +191,7 @@ export function $setKey(o: Abs, key: Abs, value: Abs): Abs {
         {
           k: "obj",
           slots: {},
-          index: { key: unknown, value: val },
+          index: { key: computedPropertyKeyDomain(key), value: val },
           open: true,
         },
         undefined,
@@ -199,11 +200,17 @@ export function $setKey(o: Abs, key: Abs, value: Abs): Abs {
       ),
     );
   }
-  const shape = o.shape as { slots: Record<string, { value: Abs; optional?: boolean }>; index?: { key: Abs; value: Abs }; open?: boolean };
+  const shape = o.shape as { slots: Record<string, { value: Abs; optional?: boolean }>; index?: { key: Abs; value: Abs; fromWrite?: boolean }; open?: boolean };
   const prevIndex = shape.index?.value;
   const indexVal = prevIndex ? joinAbs(prevIndex, val) : val;
   const next = objOf({ ...shape.slots }, {
-    index: { key: shape.index?.key ?? unknown, value: indexVal },
+    index: {
+      // 与 $idxSet 同口径：ToPropertyKey 可判定键域 → str()；已有键域保守并。
+      key: computedPropertyKeyDomain(key, shape.index?.key),
+      value: indexVal,
+      // 既有写累积索引域在追加计算键写时保持 fromWrite（不得清保证）。
+      ...(shape.index?.fromWrite === true ? { fromWrite: true } : {}),
+    },
     open: true,
   });
   next.conf = confJoin(o.conf, val.conf);
