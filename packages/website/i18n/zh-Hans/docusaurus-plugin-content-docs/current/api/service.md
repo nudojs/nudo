@@ -271,7 +271,7 @@ absToTSType(a: Abs): string
 generateDts(result: AnalysisResult): string
 ```
 
-根据分析结果生成 TypeScript 声明内容（`.d.ts`）——**nudo 推断**通道。产出带真实参数名、推断返回类型和 JSDoc 注释的 `declare function` 签名。JavaScript 输入走的就是这条通道（CLI 的 `nudo export --format dts`）；TypeScript 输入（`.ts` / `.mts` / `.cts`）的声明文本来自 TypeScript 编译器的声明发射，nudo 只把 `@throws` 证据叠成 JSDoc（见 [`--dts-authority`](./cli-reference.md#nudo-export)）。
+根据分析结果生成 TypeScript 声明内容（`.d.ts`）——`nudo export --format dts` 共享的观测/投影通道。产出带真实参数名、推断返回类型和 JSDoc 注释的 `declare function` 签名。TypeScript 与 JavaScript 输入都走这条 Abs/contract 投影（不读 TS 类型注解，无 TypeScript 编译器声明权威或有效性闸门）。
 
 ---
 
@@ -281,7 +281,7 @@ generateDts(result: AnalysisResult): string
 generateFunctionDtsLines(fn: FunctionAnalysis): string[]
 ```
 
-[`generateDts`](#generatedts) 的按函数切片——JSDoc 加一行 `export declare function`。在 nudo 推断通道上，CLI 的 `nudo export --format dts` 与 `generateDts` 共用本函数，两条路径的声明输出字节级一致；默认 `--dts-authority auto` 下的 TypeScript 输入不经过本函数，除非回落（原因会打印：`typescript` 解析不到、CommonJS 风格的输入、或 nudo 认不出的导出面）。无用例的函数不产出（或仅 `combined` 已知时产出一行 rest-args 的 `(...args: unknown[])` 声明）；`noDeclaration` 函数（CJS `exports.X = fn`）不产出，只留在 check/test JSON 输出中。
+[`generateDts`](#generatedts) 的按函数切片——JSDoc 加一行 `export declare function`。CLI 的 `nudo export --format dts` 与 `generateDts` 共用本函数，两条路径对 JavaScript 与 TypeScript 输入都产出字节级一致的声明（TS 注解被忽略）。无用例的函数不产出（或仅 `combined` 已知时产出一行 rest-args 的 `(...args: unknown[])` 声明）；`noDeclaration` 函数（CJS `exports.X = fn`）不产出，只留在 check/test JSON 输出中。
 
 ---
 
@@ -784,7 +784,7 @@ type SymbolTable = {
 | <a id="evictevalcacheforfiles"></a>`evictEvalCacheForFiles` | fn | 依赖文件变更后：逐出以这些文件为入口的 evaluator 缓存（键走 stablePathKey；两种 mode 槽一并清） | `evictEvalCacheForFiles(files: string[]): number` |
 | <a id="evictfnanalysiscacheforfiles"></a>`evictFnAnalysisCacheForFiles` | fn | Dependency content changed: drop every per-fn entry for these entry files. | `evictFnAnalysisCacheForFiles(files: string[]): number` |
 | <a id="evictprojectconfigmemo"></a>`evictProjectConfigMemo` | fn | 清空 findProjectConfig 目录链 memo（项目配置 watch 通道 / 测试隔离）。 | `evictProjectConfigMemo(): void` |
-| <a id="exportcachekey"></a>`exportCacheKey` | fn | `nudo export` 整条投影链磁盘键（L1，design-persistent-cache）：输入维度同 check/health（源码/侧车/依赖/env/analysis 配置/能力档）并追加 `diagnostics` 档、导出格式与投影选项；`.d.ts` 通道另绑定权威请求、闸门开关与闸门运行时 环境指纹（TypeScript 版本 / 最近 tsconfig / 声明口径）。输出目录、`--json` 只影响渲染，不进入键（命中轮按当前调用形态重放）。 | `exportCacheKey( filePath: string, source: string, opts: { autoBind: boolean; projectDir?: string; sidecarContent?: string \| null; depContents?: Array<{ path: string; content: string \| null }>; projectEnvNames?: string[]; analysisCfg?: { mode?: string; evalMissingSlot?: string; callSiteBudget?: number; maxForks?: number; diagnostics?: string; }; format: string; includeReturn?: boolean; dialect?: string; brandRegistry?: string; dtsAuthority?: string; dtsGate?: boolean; dtsGateEnv?: string; }, ): string` |
+| <a id="exportcachekey"></a>`exportCacheKey` | fn | `nudo export` 整条投影链磁盘键（L1，design-persistent-cache）：输入维度同 check/health（源码/侧车/依赖/env/analysis 配置/能力档）并追加 `diagnostics` 档、导出格式与投影选项（`--include-return` / `--dialect` / `--brand-registry`；dts 不绑定 typescript / tsconfig）。输出目录、`--json` 只影响渲染，不进入键（命中轮按当前调用形态重放）。 | `exportCacheKey( filePath: string, source: string, opts: { autoBind: boolean; projectDir?: string; sidecarContent?: string \| null; depContents?: Array<{ path: string; content: string \| null }>; projectEnvNames?: string[]; analysisCfg?: { mode?: string; evalMissingSlot?: string; callSiteBudget?: number; maxForks?: number; diagnostics?: string; }; format: string; includeReturn?: boolean; dialect?: string; brandRegistry?: string; }, ): string` |
 | <a id="extractnudoimportspecs"></a>`extractNudoImportSpecs` | fn | 从源码提取 `@nudo:import` / `@nudo:import * as` 的 specifier | `extractNudoImportSpecs(source: string): string[]` |
 | <a id="facecontext"></a>`FaceContext` | type | 导出面上下文：契约域**种子重算**（Bug 612）与**违约复核**（Bug 626）需要源码 与绝对路径（求值器按路径解析相对 import）；返回注解的可解析判据需要模块面。 | `FaceContext = { source: string; filePath: string; mocks?: Record<string, Abs>; }` |
 | <a id="fileevalfailure"></a>`FileEvalFailure` | type | 闸门**无法裁决该文件**的引擎回落的**按文件**观测结果。 | `FileEvalFailure = { file: string; reason: string; message: string; }` |

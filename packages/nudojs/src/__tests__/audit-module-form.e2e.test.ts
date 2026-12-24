@@ -79,11 +79,11 @@ describe("CJS 单值导出 = `export =`", () => {
     expect(out).not.toContain("export =");
   }, 60000);
 
-  it("`export interface`（TS 专有导出）不进入 nudo 通道产物、在 stderr 点名；单值类仍走 `export =`（接口不在产物里 ⇒ TS2309 不成立）", () => {
-    // CommonJS 风格的 `.ts` 输入落 nudo 通道：只发布**观测到的**声明——
+  it("`export interface`（TS 专有导出）不进入 Abs/contract 投影产物、在 stderr 点名；单值类仍走 `export =`（接口不在产物里 ⇒ TS2309 不成立）", () => {
+    // CommonJS 风格的 `.ts` 输入：只发布**观测到的**声明——
     // interface 不发布（由 stderr 点名，`--json` 下在 unpublishedExports），
     // 因此产物里没有 `export interface` 与 `export =` 共存的问题，单值类
-    // 照常切 `export =`（产物自洽，与 TS 自己的 --declaration 同答案）。
+    // 照常切 `export =`（产物自洽）。
     const r = runCliTsx([
       "export",
       "--format",
@@ -100,7 +100,7 @@ module.exports = C;
     expect(r.stdout).toContain("export = C;");
     expect(r.stdout).toContain("declare class C");
     expect(r.stdout).not.toContain("export interface Foo");
-    expect(r.stderr).toContain("dts authority: nudo — commonjs-style typescript input");
+    expect(r.stderr).not.toContain("dts authority:");
     expect(r.stderr).toContain("TypeScript-only exports are not in the .d.ts: Foo");
   }, 60000);
 });

@@ -756,9 +756,8 @@ export function contractEmitCacheKey(
 /**
  * `nudo export` 整条投影链磁盘键（L1，design-persistent-cache）：输入维度同
  * check/health（源码/侧车/依赖/env/analysis 配置/能力档）并追加 `diagnostics`
- * 档、导出格式与投影选项；`.d.ts` 通道另绑定权威请求、闸门开关与闸门运行时
- * 环境指纹（TypeScript 版本 / 最近 tsconfig / 声明口径）。输出目录、`--json`
- * 只影响渲染，不进入键（命中轮按当前调用形态重放）。
+ * 档、导出格式与投影选项。输出目录、`--json` 只影响渲染，不进入键（命中轮
+ * 按当前调用形态重放）。
  */
 export function exportCacheKey(
   filePath: string,
@@ -780,9 +779,6 @@ export function exportCacheKey(
     includeReturn?: boolean;
     dialect?: string;
     brandRegistry?: string;
-    dtsAuthority?: string;
-    dtsGate?: boolean;
-    dtsGateEnv?: string;
   },
 ): string {
   const base = checkCacheKey(filePath, source, {
@@ -797,7 +793,7 @@ export function exportCacheKey(
   });
   const formatSeg =
     opts.format === "dts"
-      ? `dts:${opts.dtsAuthority ?? "auto"}:${opts.dtsGate === false ? "off" : "on"}:${opts.dtsGateEnv ?? "-"}`
+      ? "dts"
       : `proj:${opts.includeReturn === false ? "ir0" : "ir1"}:${opts.dialect ?? "zod"}:${opts.brandRegistry ?? "-"}`;
   return sha256Hex(
     [

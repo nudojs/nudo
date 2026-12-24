@@ -36,7 +36,7 @@
 
 - `Abs` 仍是唯一类型表示；语义层输出的是**决策/视图**，不是第二套 IR。
 - 各产物都是单向投影，任何产物读取不会回灌 `Abs`。
-- TS 输入的声明继续以 `tsc` 为权威；JS 输入只承诺文档列出的子集，不支持要显式诊断（不假装支持）。
+- TS 与 JS 输入的 `export --format dts` 走同一条 Abs/contract 单向投影（不读 TS 类型注解、无 `tsc` 权威/有效性闸门；TS 专有导出列入 `unpublishedExports`）；不支持的要显式诊断（不假装支持）。
 - 每个新面都只允许**渲染**语义决策，不得在渲染器内重新决定 observed/contract、widen、tuple、optional。
 
 ## 各能力重建方式
@@ -79,7 +79,7 @@
 > 状态：**v1 已落地（2026-12-16）** — 独立包 `@nudojs/migrate`（bin `nudo-migrate`），仅消费公开 parser/core/service API，零 `core/internal` 依赖。已实现：
 > - `plan`：只读、稳定 JSON 信封、`--out plan.json`、`--diff`；
 > - `apply`：默认 dry-run、`--write` 两阶段全有或全无原子写、marker + 源哈希、`.bak`/`.1.bak`、TOCTOU 校验、`--out` 镜像、严格 JS 产物门禁；`--write` 后默认通过公开 `nudo` CLI 执行 `nudo check`，可加 `--tests` / `--dts <dir>` / `--baseline <check.json>`，验证失败回滚整批写入（`--no-verify` 显式跳过）；严格配置下的 L2 注解迁移差异只报告并指向 `nudo check --profile adoption` / `nudo init`，不静默覆盖项目配置；
-> - `verify` 子命令：通过 `nudo check <targets> --json`、逐目标 `nudo test <file> --json`、逐目标 `nudo export <file> --format dts --out <dir> --dts-gate on` 验证；支持 `--baseline` 对比迁移前后问题码/计数；缺少 `nudo` 时给出可操作错误（`NUDO_BIN` / 安装 `nudojs`）；可通过 `NUDO_BIN` 覆盖可执行文件。
+> - `verify` 子命令：通过 `nudo check <targets> --json`、逐目标 `nudo test <file> --json`、逐目标 `nudo export <file> --format dts --out <dir>` 验证；支持 `--baseline` 对比迁移前后问题码/计数；缺少 `nudo` 时给出可操作错误（`NUDO_BIN` / 安装 `nudojs`）；可通过 `NUDO_BIN` 覆盖可执行文件。
 >
 > 保守拒绝 `.tsx/.jsx`、装饰器、class `accessor`、运行时 namespace、`import = require`、`export =`/`export as namespace`、默认 `const enum` 等；不做类型推断/检查、不自动接受契约、不删除 `.ts`/`.d.ts`、不改写 `package.json`。用户指南见 `packages/website/docs/guides/migrating-from-typescript.md`（en + zh-Hans）。未新增 `nudo migrate` 动词；`retire`/`status` 与 `nudo migrate` 别名仍留作后续有意推迟项。
 

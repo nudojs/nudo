@@ -4,7 +4,7 @@
  * dts 只发射**导出面**（export / export default / CJS exports —— 与 check entry
  * 表同源 `localNamedExports`；导出 class 的实例方法按 Class 前缀放行）。
  */
-import type { Abs, EffectiveContract } from "@nudojs/core";
+import { parseSource, type Abs, type EffectiveContract } from "@nudojs/core";
 import {
   classMemberEntryPartsOf,
   projectFunctionDts,
@@ -97,6 +97,198 @@ export function dtsUnevidencedParams(
   const out: string[] = [];
   for (const p of entry.projection.params) {
     if (p.type === "unknown") out.push(`${baseName}.${p.name}`);
+  }
+  return out;
+}
+
+type SurfaceScanNode = {
+  type: string;
+  [key: string]: unknown;
+};
+
+function isScanNode(value: unknown): value is SurfaceScanNode {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    typeof (value as { type?: unknown }).type === "string"
+  );
+}
+
+function recordOf(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
+function bindingNamesOf(node: unknown, out: string[]): void {
+  if (!isScanNode(node)) return;
+  switch (node.type) {
+    case "Identifier":
+      if (typeof node.name === "string") out.push(node.name);
+      return;
+    case "AssignmentPattern":
+      bindingNamesOf(node.left, out);
+      return;
+    case "RestElement":
+      bindingNamesOf(node.argument, out);
+      return;
+    case "ObjectPattern":
+      for (const prop of Array.isArray(node.properties) ? node.properties : []) {
+        if (!isScanNode(prop)) continue;
+        bindingNamesOf(prop.type === "RestElement" ? prop.argument : prop.value, out);
+      }
+      return;
+    case "ArrayPattern":
+      for (const element of Array.isArray(node.elements) ? node.elements : []) {
+        bindingNamesOf(element, out);
+      }
+      return;
+  }
+}
+
+function declaredValueNames(node: SurfaceScanNode): string[] {
+  if (node.type === "VariableDeclaration") {
+    const names: string[] = [];
+    for (const decl of Array.isArray(node.declarations) ? node.declarations : []) {
+      if (isScanNode(decl)) bindingNamesOf(decl.id, names);
+    }
+    return names;
+  }
+  if (node.type === "FunctionDeclaration" || node.type === "ClassDeclaration") {
+    const id = isScanNode(node.id) ? node.id : undefined;
+    return typeof id?.name === "string" ? [id.name] : [];
+  }
+  return [];
+}
+
+function isDeclareDeclaration(node: SurfaceScanNode): boolean {
+  if (node.declare === true) return true;
+  return (
+    Array.isArray(node.modifiers) &&
+    node.modifiers.some(
+      (m) => isScanNode(m) && (m.type === "TSDeclareFunction" || m.name === "declare"),
+    )
+  );
+}
+
+function exportedNameOfSpecifier(spec: SurfaceScanNode): string | undefined {
+  const exported = isScanNode(spec.exported) ? spec.exported : undefined;
+  if (exported === undefined) return undefined;
+  if (typeof exported.name === "string") return exported.name;
+  if (typeof exported.value === "string") return exported.value;
+  return undefined;
+}
+
+function isTypeOnlyDeclaration(node: SurfaceScanNode): boolean {
+  return (
+    node.type === "TSInterfaceDeclaration" ||
+    node.type === "TSTypeAliasDeclaration" ||
+    node.type === "TSEnumDeclaration" ||
+    node.type === "TSModuleDeclaration" ||
+    node.type === "TSImportEqualsDeclaration"
+  );
+}
+
+/**
+ * TS 输入的 Abs/contract 投影里**不进产物**的导出名：源码里的 TS 专有声明
+ * （顶层 `interface` / `type` 别名 / `enum` / `namespace` / `export import =`、
+ * 类型再导出，以及 `export default interface|type`）的导出名。
+ *
+ * 纯 AST 扫描（Babel `keepTs` 树，不依赖 TypeScript 编译器）；按源码语句顺序
+ * 输出、去重，并跳过同名已有运行时值导出的名字（如 `export interface X` +
+ * `export const X`）——这类名字会被 Abs/contract 投影发布。
+ */
+export function tsOnlyExportNames(source: string, filePath: string): string[] {
+  let ast: ReturnType<typeof parseSource>;
+  try {
+    ast = parseSource(source, { filename: filePath, keepTs: true, errorRecovery: true });
+  } catch {
+    return [];
+  }
+  const statements = ast.program.body as unknown[];
+  const candidates: string[] = [];
+  const runtimeValueExports = new Set<string>();
+
+  const recordRuntimeNames = (names: readonly string[]): void => {
+    for (const name of names) runtimeValueExports.add(name);
+  };
+
+  for (const raw of statements) {
+    if (!isScanNode(raw)) continue;
+    switch (raw.type) {
+      case "ExportNamedDeclaration": {
+        const decl = isScanNode(raw.declaration) ? raw.declaration : undefined;
+        if (decl !== undefined) {
+          if (isTypeOnlyDeclaration(decl)) {
+            const id = isScanNode(decl.id) ? decl.id : undefined;
+            const declared = typeof id?.name === "string" ? id.name : undefined;
+            const moduleName =
+              decl.type === "TSModuleDeclaration" && isScanNode(decl.id)
+                ? typeof decl.id.name === "string"
+                  ? decl.id.name
+                  : typeof decl.id.value === "string"
+                    ? decl.id.value
+                    : undefined
+                : undefined;
+            const name = declared ?? moduleName;
+            if (name !== undefined) candidates.push(name);
+          } else if (!isDeclareDeclaration(decl)) {
+            recordRuntimeNames(declaredValueNames(decl));
+          }
+          continue;
+        }
+        const typeOnly = raw.exportKind === "type";
+        for (const rawSpec of Array.isArray(raw.specifiers) ? raw.specifiers : []) {
+          if (!isScanNode(rawSpec)) continue;
+          const name = exportedNameOfSpecifier(rawSpec);
+          if (name === undefined) continue;
+          if (typeOnly || rawSpec.exportKind === "type") candidates.push(name);
+          else runtimeValueExports.add(name);
+        }
+        continue;
+      }
+      case "ExportDefaultDeclaration": {
+        const decl = isScanNode(raw.declaration) ? raw.declaration : undefined;
+        if (decl === undefined) continue;
+        if (decl.type === "TSInterfaceDeclaration" || decl.type === "TSTypeAliasDeclaration") {
+          const id = isScanNode(decl.id) ? decl.id : undefined;
+          candidates.push(typeof id?.name === "string" ? id.name : "default");
+        } else if (isTypeOnlyDeclaration(decl)) {
+          const id = isScanNode(decl.id) ? decl.id : undefined;
+          if (typeof id?.name === "string") candidates.push(id.name);
+        } else if (!isDeclareDeclaration(decl)) {
+          runtimeValueExports.add("default");
+        }
+        continue;
+      }
+      case "ExportAllDeclaration":
+        continue;
+      case "ExpressionStatement": {
+        const expr = recordOf(raw.expression);
+        if (expr?.type !== "AssignmentExpression") continue;
+        const left = recordOf(expr.left);
+        if (left?.type !== "MemberExpression") continue;
+        const property = recordOf(left.property);
+        if (property === undefined) continue;
+        const name =
+          typeof property.name === "string"
+            ? property.name
+            : typeof property.value === "string"
+              ? property.value
+              : undefined;
+        if (name !== undefined) runtimeValueExports.add(name);
+        continue;
+      }
+    }
+  }
+
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const name of candidates) {
+    if (seen.has(name) || runtimeValueExports.has(name)) continue;
+    seen.add(name);
+    out.push(name);
   }
   return out;
 }

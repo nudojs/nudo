@@ -128,7 +128,7 @@ program
   .option("--verify", "run post-write verification with nudo check (default with --write)")
   .option("--no-verify", "skip post-write verification (intentional escape hatch)")
   .option("--tests", "also run nudo test --json per target during verification")
-  .option("--dts <dir>", "also run nudo export --format dts --dts-gate on into <dir>")
+  .option("--dts <dir>", "also run nudo export --format dts into <dir>")
   .option("--baseline <file>", "compare post-check issues against a baseline check --json file")
   .option(
     "--contracts",
@@ -203,12 +203,12 @@ program
 program
   .command("verify")
   .description(
-    "Verify analysis targets via public nudo check (optional test assertions and dts gate)",
+    "Verify analysis targets via public nudo check (optional test assertions and dts export)",
   )
   .argument("<paths...>", "JavaScript/TypeScript analysis targets or directories")
   .option("--json", "emit the stable JSON verify envelope")
   .option("--tests", "also run nudo test --json per target (aggregates declared assertions)")
-  .option("--dts <dir>", "also run nudo export --format dts --dts-gate on into <dir>")
+  .option("--dts <dir>", "also run nudo export --format dts into <dir>")
   .option("--baseline <file>", "compare post-check issues against a baseline check --json file")
   .action(
     (

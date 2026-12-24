@@ -1,14 +1,16 @@
 /**
- * 审计 34 · D2：类公开类型的**唯一优先级格**（/ 014 / 033）。
+ * 审计 34 · D2：类公开类型的**来源优先级**（ / 014 / 033）。
  *
  * 三个 bug 是同一处判据的三种症状：谁决定类字段 / accessor 的公开类型。
  * 现口径（`classFieldType` + `fieldsOf`）：
  *
- * 源码注解（declared） > 源码赋值形态（this.x = <expr>） > brand 观测 > unknown
+ * TS 类型注解被剥除并忽略（Route A，不读注解）；
+ * 源码赋值形态（`this.x = <expr>` / 初始化器观测）> brand 观测 > unknown
  *
- * - 注解不再被初始化器抢占（`z: number | null = 1` 不得窄成 number）；
+ * - TS 注解不进入公开类型：`x: 1 | 2 = 2` 按初始化器观测发布，不从注解取
+ *   `1 | 2`；`z: number | null = 1` 不从注解取 `number | null`；
  * - 单个内部构造点（`static make(){ return new C() }`）不得把字段
- * 钉死成 `undefined`——那是与构造器签名自相矛盾的 unsound 窄化；
+ *   钉死成 `undefined`——那是与构造器签名自相矛盾的 unsound 窄化；
  * - 无注解 getter 按返回值观测给类型——**只在恰有一个 return 时**；
  * 多 return（分支可能返回不同类型）保留 `unknown`，取首个会把公开类型
  * 钉得比运行时窄。
@@ -39,7 +41,7 @@ function dts(file: string): string {
 }
 
 describe("D2 · 类字段/accessor 的公开类型来源", () => {
-  it("注解优先于初始化器（含联合 / readonly 数组）", () => {
+  it("TS 类型注解被剥除并忽略：类字段类型取自初始化器观测（不读注解）", () => {
     const out = dts(
       fixture(
         "t8.ts",
@@ -51,9 +53,12 @@ describe("D2 · 类字段/accessor 的公开类型来源", () => {
 `,
       ),
     );
-    expect(out).toContain("x: 1 | 2;");
-    expect(out).toContain("z: number | null;");
-    expect(out).toContain("arr: readonly number[];");
+    expect(out).toContain("x: number;");
+    expect(out).toContain("z: number;");
+    expect(out).toContain("arr: number[];");
+    expect(out).not.toContain("x: 1 | 2;");
+    expect(out).not.toContain("number | null");
+    expect(out).not.toContain("readonly number[]");
   }, 60000);
 
   it("内部零实参构造不把字段钉成 undefined", () => {

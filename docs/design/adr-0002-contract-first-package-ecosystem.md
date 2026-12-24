@@ -11,7 +11,7 @@ Nudo 的目标语言是 JavaScript，目标不是替换 `tsc` 在 TS 项目里�
 - 侧车是真实 JS 模块，可 import `@nudojs/core` 构建器/其他侧车，可执行任意 JS 计算；已有 `shape`/`array`/`union`/`fn`/`lazy`/`bind`/`ref`/`rel` 等表达方式。
 - 但侧车最终必须落成固定的 `NudoConstraint`/`Pred` 词汇表，不能通过 JS 增加新的语义节点；执行层 `Shape`/Abs 已支持的 `tuple`、对象 `index`、`eff`、`brand`、`fn.overloads`、`readonly`、`klass` + `ctorSig` 等已接入契约层（P1.2.0–P1.2.9、P2.13、P2.14；`view`/`internal`/`symbolKey` 仍无采用证据、未支持，见未闭环事项 B11）。
 - `node_modules` 下的 `.nudo.js` 不通过本地 auto-bind 加载；P2.0 起仅显式 `package.json#nudo.contracts` / `exports.nudo` 声明的包契约经受限 AST 运行时加载（见 [package-contract-protocol.md](./package-contract-protocol.md) §8.1）。`package.json#nudo.contract.*` 仍只有 `autoBind`/`emit` 配置。
-- TS 输入的 `.d.ts` 当前仍由 `tsc` 声明发射作权威（过渡实现）；contract → `.d.ts` 的单向互操作已落地（JS 输入、包契约输入经 nudo 通道，TS 输入保留 tsc 声明并列入 `unobservedExports`）。
+- `.d.ts` 是 Abs/contract 单向投影：TS 与 JS 输入走同一条投影路径（不读 TS 类型注解、无 `tsc` 声明权威/有效性闸门）；contract → `.d.ts` 的单向互操作已落地（JS/TS 输入与包契约输入同一通道，TS 专有导出不发布并列入 `unpublishedExports`）。
 - 本 ADR 之前文档中的 re-export/default/CJS 绑定规则冲突与“类型级编程为 non-goal”旧口径已按本 ADR 修正（`refine-derivation.md` / `package-contract-protocol.md`）。
 
 本 ADR 固定后续 P1–P4 的方向，避免在实现中重新滑回“把 `.d.ts` 当核心”或“把 TS 语法搬回 JS”。
@@ -71,7 +71,7 @@ Nudo 的目标语言是 JavaScript，目标不是替换 `tsc` 在 TS 项目里�
 ### 6. `.d.ts` 互操作与过渡
 
 - 目标态：`.d.ts` 从同一份 contract 通过共享语义层单向生成，供 TS 消费者使用；包可以不发布 `.d.ts` 供 Nudo 消费。
-- `export --format dts` 的 TS 输入 `tsc` 权威是**过渡实现**；在 P2/P3 包契约与投影稳定后收敛，不把 `tsc` 声明权威写进目标态。
+- `export --format dts` 对 TS/JS 输入使用同一条 Abs/contract 单向投影（不读 TS 类型注解）；不设置 `tsc` 声明权威或有效性闸门，TS 专有导出不发布并列入 `unpublishedExports`。
 - `contract --from-dts` 保留为迁移引导：只生成可审阅草稿，审阅后接受进运行时 `*.nudo.js`/`*.nudo.ts`。
 
 ## 非目标 / 不变约束
@@ -94,7 +94,7 @@ Nudo 的目标语言是 JavaScript，目标不是替换 `tsc` 在 TS 项目里�
 ### 代价与现状
 
 - P1 契约表达力（`P1.2.0`–`P1.2.9`、`P2.13`、`P2.14`）已落地（见 [refine-derivation.md](./refine-derivation.md)）；P2 包契约解析 / 受限运行时 / 信任 / 缓存 / `.d.ts` 互操作 / 治理 / 签名 / OS 沙箱已落地（见 [package-contract-protocol.md](./package-contract-protocol.md) §8）；P3 覆盖率 / lint / format / 模板 / 迁移草稿 / IDE 与 P4 缓存 / 门禁 / 注册表 / 隔离等已落地，未闭环项见 [未完成事项汇总](./plans/2026-12-24-open-tasks-reapproval.md)。
-- TS 输入 `.d.ts` 的 `tsc` 声明权威是过渡实现（未观测到的值导出保留 tsc 声明并列入 `unobservedExports`）；未宣称完全脱离 `tsc`。
+- `.d.ts` 投影不再依赖 `tsc` 声明发射或运行时 `typescript`：TS 输入只走 Abs/contract 投影（不读类型注解），TS 专有导出列入 `unpublishedExports`。
 - `view` / `internal` / `symbolKey`、`klass` 多继承 / mixin、类值 validator 投影仍 fail-closed / 未支持（无采用证据，见未闭环事项 B11）；非 Linux / 无 bwrap 原生 OS 级沙箱与自定义 seccomp 未做（见 B10）。
 
 ## 实施顺序（历史记录）

@@ -5,7 +5,7 @@
  * 注解经 `annotationEnvForFile` 解析进入口域；路线 A 后默认分析不再读取
  * 任何 TS 注解，`.ts` 与剥除注解后的等价 `.js` 必须给出相同的签名与诊断，
  * 也不再产生 `nudo:annotation-unresolved`。注解只在显式场景使用
- * （`contract --from-dts` / tsc dts 权威 / LSP 展示）。
+ * （`contract --from-dts` / LSP 展示；`export --format dts` 不读注解）。
  */
 import { describe, it, expect } from "vitest";
 import { join } from "node:path";

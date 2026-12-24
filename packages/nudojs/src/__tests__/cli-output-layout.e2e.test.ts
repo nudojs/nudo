@@ -1,7 +1,7 @@
 /**
  * 缺陷报告类别 08 ——「产物落盘与文件集合」8 条回归钉：
  *
- * - 无方法的类 / 纯 namespace 模块的 `export` 空产物早退
+ * - 无方法的类 / 纯 namespace 模块的 `export` 空产物早退（TS namespace 是 TS-only 导出）
  * - 目标越出 cwd 时 diff 头拼成 `--- a//<绝对路径>`
  * - 第二道空产物早退丢弃已组装好的 `dtsChunks`
  * - `.mjs/.mts/.cjs/.cts` 源恒写 `<stem>.d.ts`（TS 永不查）
@@ -32,7 +32,7 @@ function readIfExists(p: string): string {
 }
 
 describe("类别 08 · 产物落盘与文件集合", () => {
-  it("无方法的类 / 纯 namespace 都是模块面 ⇒ 正常出 .d.ts 且 --out 落盘", () => {
+  it("无方法的类是模块面 ⇒ 正常出 .d.ts 且 --out 落盘；TS 纯 namespace 不发布、列入 unpublishedExports", () => {
     const dir = fixture("24");
     writeFileSync(
       join(dir, "dto.js"),
@@ -55,8 +55,9 @@ describe("类别 08 · 产物落盘与文件集合", () => {
 
     const ns = runCli(["export", join(dir, "ns.ts"), "--format", "dts"]);
     expect(ns.status).toBe(0);
-    expect(ns.stdout).not.toContain("No analyzed functions found");
-    expect(ns.stdout).toContain("export declare namespace NS");
+    expect(ns.stdout).toBe("No analyzed functions found.\n");
+    expect(ns.stderr).toContain("TypeScript-only exports are not in the .d.ts: NS");
+    expect(ns.stdout).not.toContain("export declare namespace NS");
   });
 
   it("私有函数 + export const 不得丢掉已组装的模块面", () => {

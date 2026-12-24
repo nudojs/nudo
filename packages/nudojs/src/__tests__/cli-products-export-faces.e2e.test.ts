@@ -1274,11 +1274,11 @@ describe("export --out · 同名依赖的说明符不得塌成同一个", () => 
 /**
  * dts 说明符重基时把路径压平成 `./<basename>`（`./a/util.js` 与 `./b/util.js`
  * ⇒ 都变 `./util.js`），而落盘侧早已给重名的第二份声明换成
- * `util.<hash>.d.ts` ⇒ 两个 import 都指向**未换名**的那份：
+ * `util.<hash>.d.ts` ⇒ 两个再导出都指向**未换名**的那份：
  *
  * ```ts
- * import type { AU } from "./util.js";   // 其实指向 a/util 的声明
- * import type { BU } from "./util.js";   // 同一个 —— 但声明里没有 BU ⇒ TS2305
+ * export { AU } from "./util.js";   // 其实指向 a/util 的声明
+ * export { BU } from "./util.js";   // 同一个 —— 但声明里没有 BU ⇒ TS2305
  * ```
  *
  * 钉：`app.d.ts` 的两个说明符**不同**，且各自解析到**对应类**的声明。
@@ -1300,7 +1300,7 @@ function makeFixture(): string {
   writeFileSync(join(dir, "b", "util.ts"), "export class BU { b = 1; }\n", "utf-8");
   writeFileSync(
     join(dir, "app.ts"),
-    `import { AU } from "./a/util.js";\nimport { BU } from "./b/util.js";\nexport function f(x: AU, y: BU): number { return 1; }\n`,
+    `export { AU } from "./a/util.js";\nexport { BU } from "./b/util.js";\n`,
     "utf-8",
   );
   return dir;
@@ -1314,10 +1314,8 @@ function makeFixture(): string {
       expect(r.status).toBe(0);
     }
     const app = readFileSync(join(out, "app.d.ts"), "utf-8");
-    // TS 输入默认 tsc 权威：tsc 的声明发射写 `import { AU }`，nudo 推断通道写
-    // `import type { AU }` —— 两种写法都认，钉的是说明符本身
     const specFor = (name: string): string => {
-      const m = app.match(new RegExp(`import (?:type )?\\{ ${name} \\} from "([^"]+)";`));
+      const m = app.match(new RegExp(`export \\{ ${name} \\} from "([^"]+)";`));
       expect(m).not.toBeNull();
       return m![1]!;
     };
@@ -1428,9 +1426,9 @@ describe("TS `export = <local>` 的出口面与 CJS `module.exports = <local>` �
   }
   {
     const { ts, cjs } = pair();
-    // 同口径比较走同一条推断通道：TS 侧显式 `--dts-authority nudo`（Route A 下
-    // TS 注解被剥除，未约束形参与 CJS 侧同渲染 `unknown`，比较的就是两个出口面）
-    const a = runCli(["export", "--format", "dts", "--dts-authority", "nudo", "--out", join(ts, "..", "out"), ts]);
+    // 同口径比较走同一条 Abs/contract 投影通道（Route A 下 TS 注解被剥除，
+    // 未约束形参与 CJS 侧同渲染 `unknown`，比较的就是两个出口面）
+    const a = runCli(["export", "--format", "dts", "--out", join(ts, "..", "out"), ts]);
     const b = runCli(["export", "--format", "dts", "--out", join(cjs, "..", "out"), cjs]);
     expect(a.status, a.stdout + a.stderr).toBe(0);
     expect(a.stdout).not.toContain("No exported declarations found");

@@ -330,39 +330,10 @@ describe("test cache key", () => {
     const exportDts = exportCacheKey("/p/a.js", src, {
       ...baseOpts,
       format: "dts",
-      dtsAuthority: "auto",
-      dtsGate: true,
-      dtsGateEnv: "ts:5.0",
     });
     expect(exportDts).toHaveLength(64);
     expect(exportDts).not.toBe(exportGuard);
-    expect(
-      exportCacheKey("/p/a.js", src, {
-        ...baseOpts,
-        format: "dts",
-        dtsAuthority: "nudo",
-        dtsGate: true,
-        dtsGateEnv: "ts:5.0",
-      }),
-    ).not.toBe(exportDts);
-    expect(
-      exportCacheKey("/p/a.js", src, {
-        ...baseOpts,
-        format: "dts",
-        dtsAuthority: "auto",
-        dtsGate: false,
-        dtsGateEnv: "ts:5.0",
-      }),
-    ).not.toBe(exportDts);
-    expect(
-      exportCacheKey("/p/a.js", src, {
-        ...baseOpts,
-        format: "dts",
-        dtsAuthority: "auto",
-        dtsGate: true,
-        dtsGateEnv: "ts:5.1",
-      }),
-    ).not.toBe(exportDts);
+    expect(exportCacheKey("/p/a.js", src, { ...baseOpts, format: "dts" })).toBe(exportDts);
   });
 });
 

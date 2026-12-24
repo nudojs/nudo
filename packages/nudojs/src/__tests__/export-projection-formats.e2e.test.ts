@@ -603,17 +603,19 @@ describe("export projection formats — diagnostics and flags", () => {
       "--include-return only applies to --format guard | schema | standard",
     );
 
-    const dtsFlag = runCli([
-      "export",
-      join(dir, "lib.js"),
-      "--format",
-      "guard",
-      "--dts-gate",
-      "off",
-    ]);
-    expect(dtsFlag.status).toBe(1);
-    expect(dtsFlag.stderr).toContain(
-      "--dts-authority / --dts-gate are only valid with --format dts",
-    );
+    for (const flag of [
+      ["--dts-gate", "off"],
+      ["--dts-authority", "nudo"],
+    ] as const) {
+      const removed = runCli([
+        "export",
+        join(dir, "lib.js"),
+        "--format",
+        "dts",
+        ...flag,
+      ]);
+      expect(removed.status).toBe(1);
+      expect(removed.stderr).toContain("unknown option");
+    }
   });
 });

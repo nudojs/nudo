@@ -73,8 +73,8 @@ export function memberKeyText(name: string, symbolKey?: boolean, computedKey?: b
  * 投影 `@@X`。
  *
  * 这是「入口名是不是类成员、属于哪个类」的**唯一实现**——dts 成员投影、CLI
- * `export` 的产品面闸门、导出面外的本地函数表、tsc 权威下的 throws 证据叠加
- * 都经它。各面各抄一份正则的话，新成员形态（如 `@@X`）会在一部分面被静默丢掉。
+ * `export` 的产品面闸门、导出面外的本地函数表都经它。各面各抄一份正则的
+ * 话，新成员形态（如 `@@X`）会在一部分面被静默丢掉。
  */
 export function classMemberEntryPartsOf(
   name: string,

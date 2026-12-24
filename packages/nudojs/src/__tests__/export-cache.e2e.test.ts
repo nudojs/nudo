@@ -181,7 +181,7 @@ describe("export projection disk-cache", () => {
   );
 
   it(
-    "dts JSON is byte-identical on hit; tampered chunks replay; --out writes on hit; source/tsconfig change misses",
+    "dts JSON is byte-identical on hit; tampered chunks replay; --out writes on hit; source change misses (tsconfig is not an input)",
     { timeout: 60_000 },
     () => {
       const dir = fixtureDir("nudo-export-cache-dts-", {
@@ -197,11 +197,13 @@ describe("export projection disk-cache", () => {
         const r1 = runCliTsx(["export", file, "--format", "dts", "--json"], { env });
         expect(r1.status, r1.stderr).toBe(0);
         const j1 = JSON.parse(r1.stdout) as {
-          dtsAuthority: string;
-          dtsValidity?: { skipped?: string; ok?: boolean };
+          dtsAuthority?: string;
+          dtsValidity?: unknown;
+          unpublishedExports?: string[];
         };
-        expect(j1.dtsAuthority).toBe("nudo");
-        expect(j1.dtsValidity).toBeDefined();
+        expect(j1.dtsAuthority).toBeUndefined();
+        expect(j1.dtsValidity).toBeUndefined();
+        expect(j1.unpublishedExports).toBeUndefined();
         const files = exportCacheFiles(cache);
         expect(files.length).toBeGreaterThan(0);
 
@@ -231,15 +233,15 @@ describe("export projection disk-cache", () => {
         expect(written.written).toHaveLength(1);
         expect(readFileSync(written.written[0]!, "utf8")).toContain("DTS_CACHE_SENTINEL");
 
-        // tsconfig 变更 → 闸门环境指纹变 → miss（不复用被篡改条目）
+        // tsconfig 变更不影响 dts 投影缓存（投影不读 TS 类型注解 / 编译器环境）
         writeFileSync(
           join(dir, "tsconfig.json"),
           JSON.stringify({ compilerOptions: { strict: true, target: "ES2020" } }),
           "utf8",
         );
-        const tsconfigMiss = runCliTsx(["export", file, "--format", "dts"], { env });
-        expect(tsconfigMiss.status, tsconfigMiss.stderr).toBe(0);
-        expect(tsconfigMiss.stdout).not.toContain("DTS_CACHE_SENTINEL");
+        const tsconfigHit = runCliTsx(["export", file, "--format", "dts"], { env });
+        expect(tsconfigHit.status, tsconfigHit.stderr).toBe(0);
+        expect(tsconfigHit.stdout).toContain("DTS_CACHE_SENTINEL");
 
         // 源变更 → 键变 → miss
         writeFileSync(file, "export function scale(x) { return x * 3; }\n", "utf8");
@@ -266,7 +268,7 @@ describe("export projection disk-cache", () => {
       const env = { NUDO_CACHE_DIR: cache, NUDO_CACHE_KEY: "" };
       try {
         const r1 = runCliTsx(
-          ["export", "api.nudo.js", "--format", "dts", "--dts-gate", "off"],
+          ["export", "api.nudo.js", "--format", "dts"],
           { cwd: dir, env },
         );
         expect(r1.status, r1.stderr).toBe(0);
@@ -281,7 +283,7 @@ describe("export projection disk-cache", () => {
         writeFileSync(files[0]!, JSON.stringify(raw), "utf8");
 
         const hit = runCliTsx(
-          ["export", contract, "--format", "dts", "--dts-gate", "off"],
+          ["export", contract, "--format", "dts"],
           { cwd: dir, env },
         );
         expect(hit.status, hit.stderr).toBe(0);
@@ -289,7 +291,7 @@ describe("export projection disk-cache", () => {
 
         const out = join(dir, "out");
         const outHit = runCliTsx(
-          ["export", contract, "--format", "dts", "--dts-gate", "off", "--out", out],
+          ["export", contract, "--format", "dts", "--out", out],
           { cwd: dir, env },
         );
         expect(outHit.status, outHit.stderr).toBe(0);
@@ -305,7 +307,7 @@ describe("export projection disk-cache", () => {
           "utf8",
         );
         const miss = runCliTsx(
-          ["export", contract, "--format", "dts", "--dts-gate", "off"],
+          ["export", contract, "--format", "dts"],
           { cwd: dir, env },
         );
         expect(miss.status, miss.stderr).toBe(0);

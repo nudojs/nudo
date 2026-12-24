@@ -69,7 +69,7 @@ parser ──▶ core
 
 外延投影丢 term/pred 时不得假装 exact。
 
-## 宿主同源与内建类型名单（dts 权威与宿主同源决策 D2/D3）
+## 宿主同源与内建类型名单（dts 宿主同源决策 D2/D3）
 
 - **宿主同源（D2）**：模块说明符解析（core `moduleSpecifier` 表 / `nodeNextSpecRewrites`、service
   `moduleResolveCandidates`，CJS 与 ESM 分表）、求值失败诊断折叠、agent 机器面信封与渲染、

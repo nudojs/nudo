@@ -251,19 +251,12 @@ export type MigrateVerifyTestsResult = {
   unchecked: number;
 };
 
-export type MigrateVerifyDtsValidity = {
-  ok: boolean;
-  diagnostics: string[];
-  skipped?: string;
-};
-
 export type MigrateVerifyDtsTargetResult = {
   target: string;
   command: string;
   exitCode: number;
   ok: boolean;
   written: string[];
-  dtsValidity: MigrateVerifyDtsValidity | null;
   error?: string;
 };
 
@@ -452,7 +445,7 @@ export type ApplyOptions = PlanOptions & {
   verify?: boolean;
   /** Also run `nudo test <file> --json` per migrated target. */
   tests?: boolean;
-  /** Also run `nudo export <file> --format dts --out <dir> --dts-gate on --json` per target. */
+  /** Also run `nudo export <file> --format dts --out <dir> --json` per target. */
   dtsDir?: string;
   /** Baseline `nudo check --json` document for pre/post issue-count deltas. */
   baseline?: string;

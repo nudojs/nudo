@@ -99,7 +99,7 @@ const defaults = {
   },
   export: {
     exitCode: 0,
-    json: { format: "dts", dtsValidity: { ok: true, diagnostics: [] }, written: [] }
+    json: { format: "dts", written: [] }
   }
 };
 const scenarioPath = join(cwd, ".nudo-stub.json");
@@ -251,7 +251,7 @@ describe("migrate verify library", () => {
     expect(calls[2]!.args).toEqual(["src/b.js", "--json"]);
   });
 
-  it("gates dts validity per target with --dts", () => {
+  it("gates dts export failures per target with --dts", () => {
     const project = makeProject();
     const stub = installNudoStub(project, {
       export: {
@@ -259,13 +259,7 @@ describe("migrate verify library", () => {
         json: {
           file: "src/a.js",
           format: "dts",
-          dtsAuthority: "nudo",
-          dtsValidity: {
-            ok: false,
-            diagnostics: [
-              { line: 1, column: 1, code: "TS2322", message: "Type 'string' is not assignable to type 'number'" },
-            ],
-          },
+          error: "unresolved contract",
           written: [],
         },
       },
@@ -280,9 +274,12 @@ describe("migrate verify library", () => {
     expect(result.verification.dts?.outDir).toBe("types");
     const target = result.verification.dts?.targets[0];
     expect(target?.ok).toBe(false);
-    expect(target?.dtsValidity?.ok).toBe(false);
-    expect(target?.dtsValidity?.diagnostics[0]).toContain("TS2322");
-    expect(result.diagnostics.some((d) => d.code === MIGRATE_DIAG.verifyFailed)).toBe(true);
+    expect(target?.error).toBe("unresolved contract");
+    expect(
+      result.diagnostics.some(
+        (d) => d.code === MIGRATE_DIAG.verifyFailed && d.message.includes("unresolved contract"),
+      ),
+    ).toBe(true);
     const exportCall = readStubCalls(project).find((c) => c.command === "export");
     expect(exportCall?.args).toEqual([
       "src/a.js",
@@ -290,8 +287,6 @@ describe("migrate verify library", () => {
       "dts",
       "--out",
       "types",
-      "--dts-gate",
-      "on",
       "--json",
     ]);
   });

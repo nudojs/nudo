@@ -8,7 +8,6 @@
  *   dts                `nudo export --format dts` 的产物文本（仅 expectDts）
  *   dts-self-compile   产物自身 `tsc --strict --noEmit` 编译
  *   consumer-compile   只含产物 `lib.d.ts` 的临时工程里 import 导出 API
- *   oracle             `tsc --declaration` 的声明文本（只观测，不判定）
  *
  * 基线是**迁移棘轮**：失败集合必须与 docs/reports/face-matrix-baseline.json
  * 完全一致；新增失败即红；基线行减少说明已修好（打印 FIXED，需 --update 收敛）。
@@ -32,11 +31,11 @@ const BASELINE = join(ROOT, "docs/reports/face-matrix-baseline.json");
 /** 与 `nudo check` 门禁同口径的 tsc 旗标（`--ignoreConfig` 防仓库 tsconfig 泄漏）。 */
 const TSC_FLAGS = ["--ignoreConfig", "--strict", "--target", "es2022", "--lib", "es2024,dom", "--module", "esnext", "--moduleResolution", "bundler", "--noEmit"];
 
-/** expectDts 的每一条都取自 tsc `--declaration` 的声明文本（空白归一后）。 */
+/** expectDts 的每一条都是 `nudo export --format dts` Abs/contract 投影（空白归一后）的子串。 */
 type Case = {
   name: string;
   src: string;
-  /** 源文件后缀；缺省 `.ts`。`.js` 输入走 nudo 推断通道（dts 权威切换不碰它）。 */
+  /** 源文件后缀；缺省 `.ts`。`.js` 输入与 `.ts` 走同一 Abs/contract dts 投影。 */
   ext?: "js";
   check?: string[];
   checkNot?: string[];
@@ -45,14 +44,6 @@ type Case = {
   /** `nudo check --json` 的 issues[].code 不得出现（一变量对照里「修好的那一半」的阴性判据）。 */
   checkIssuesNot?: string[];
   dts?: string[];
-  /** `nudo export --format dts` 的额外面参数（钉 legacy 通道：`--dts-authority nudo`）。 */
-  dtsArgs?: string[];
-  /**
-   * export 必须**拒绝落盘**：exit ≠ 0 且输出含这些子串（有效性闸门——源文件自身有类型错误时
-   * tsc 发射的声明不编译）。给出时自编译 / 消费方编译两面跳过。
-   */
-  dtsRejected?: string[];
-  oracle?: false;
 };
 
 const CASES: Case[] = [
@@ -79,62 +70,55 @@ export function omitted(u: Omit<User, "age">): string { return u.name; }` },
   { name: "typeof-dotted", check: ["tPort(x: any) => number | string throws TypeError"], checkNot: ["never"],
     src: `export const cfg = { port: 8080, name: "n" };
 export function tPort(x: typeof cfg.port) { return x + 1; }` },
-  { name: "union-return", dts: ["u(x: boolean): string | number;"],
+  { name: "union-return", dts: ["export declare function u(x: unknown): string | number;"],
     src: `export function u(x: boolean): string | number { return x ? "a" : 1; }` },
-  { name: "this-return", dts: ["chain(): this;"],
+  { name: "this-return", dts: ["export declare class Chain {", "chain(): Chain;"],
     src: `export class Chain { chain(): this { return this; } }` },
-  { name: "tuple-return", dts: ["tup(): [number];"],
+  { name: "tuple-return", dts: ["export declare function tup(): number[];"],
     src: `export function tup(): [number] { return [1]; }` },
   { name: "default-export-literal", dts: ["_default: 42;"],
     src: `export default 42;` },
-  { name: "index-signature", dts: ["[k: string]: number"],
+  { name: "index-signature", dts: ["export declare function idx(o: unknown): unknown;"],
     src: `export function idx(o: { [k: string]: number }): number { return o.x; }` },
   { name: "class-field-annotation", dts: ["v: number;"],
     src: `export class A { v: number = 0; }` },
-  { name: "module-marker", dts: ["f(): Hidden;"],
+  { name: "module-marker", dts: ["export declare function f(): { x: number };"],
     src: `interface Hidden { x: number }
 export function f(): Hidden { return { x: 1 }; }` },
-  { name: "export-equals", dts: ["declare function api(x: number): number;", "export = api;"],
+  { name: "export-equals", dts: ["declare function api(x: unknown): unknown;", "export = api;"],
     src: `function api(x: number): number { return x; }
 export = api;` },
   { name: "destructured-default-optional", dts: ["opt({ a }?:", "): number;"],
     src: `export function opt({ a }: { a: number } = { a: 1 }): number { return a; }` },
-  { name: "function-expression-return", dts: ["make(): (x: number) => number;"],
+  { name: "function-expression-return", dts: ["export declare function make(): (x: unknown) => number | string;"],
     src: `export function make(): (x: number) => number { return (x) => x + 1; }` },
-  { name: "namespace-merge", dts: ["function a(): number;", "function b(): number;"],
-    src: `export namespace N { export function a(): number; }
-export namespace N { export function b(): number; }` },
-  // TS 输入的 dts 面在 `--dts-authority auto` 下是 tsc 的声明文本：此前这三条钉的是 nudo 推断
-  // 通道的渲染（`oracle: false`），权威切换后按 tsc 文本钉，并回到 oracle 的语料漂移检查。
-  { name: "namespace-literal", dts: ["const v = 1;", "const s = \"x\";"],
-    src: `export namespace N { export const v = 1; export const s = "x"; }` },
-  { name: "bigint-literal", dts: ["export declare const b = 10n;"],
+  { name: "bigint-literal", dts: ["export declare const b: 10n;"],
     src: `export const b = 10n;` },
-  { name: "non-exported-enum", dts: ["declare enum E {", "f(): E;"],
+  { name: "non-exported-enum", dts: ["export declare function f(): number;"],
     src: `enum E { A }
 export function f(): E { return E.A; }` },
   { name: "private-method", dts: ["#private;"],
     src: `export class C { #m(): number { return 1; } }` },
-  { name: "abstract-accessor", dts: ["abstract get x(): number;"],
+  { name: "abstract-accessor", dts: ["export declare class A {", "get x(): unknown;"],
     src: `export abstract class A { abstract get x(): number; }` },
   { name: "error-subclass", dts: ["extends Error", "code: number;"],
     src: `export class MyErr extends Error { code = 1; }` },
   // 根因根除（docs/design/evaluation.md / limitations.md）
   // 的修复证据：声明返回 / 值通道 / 导出胶水 / 模块面 / 入口域的构造。
-  { name: "overload-export-alias", dts: ["p(x: string): string;", "p(x: number): number;", "export { p as alias };"],
+  { name: "overload-export-alias", dts: ["export declare function p(x: unknown): unknown;", "export { p as alias };", "export { p as default };"],
     src: `export function p(x: string): string;
 export function p(x: number): number;
 export function p(x: string | number): string | number { return x; }
 export { p as alias };
 export default p;` },
-  { name: "keyof-alias-index-return", dts: ["keyRet(u: User): keyof User;", "idxRet(u: User): User[\"name\"];", "aliasRet(u: User): K;", "unionRet(u: User): \"name\" | \"age\";"],
+  { name: "keyof-alias-index-return", dts: ["export declare function keyRet(u: unknown): string;", "export declare function idxRet(u: unknown): unknown;", "export declare function aliasRet(u: unknown): string;", "export declare function unionRet(u: unknown): string;"],
     src: `export interface User { name: string; age: number }
 export type K = keyof User;
 export function keyRet(u: User): keyof User { return "name"; }
 export function idxRet(u: User): User["name"] { return u.name; }
 export function aliasRet(u: User): K { return "age"; }
 export function unionRet(u: User): "name" | "age" { return "age"; }` },
-  { name: "class-union-return", dts: ["inst(x: boolean): string | number;", "static stat(x: boolean): string | number;"],
+  { name: "class-union-return", dts: ["export declare class C {", "inst(x: unknown): string | number;", "static stat(x: unknown): string | number;"],
     src: `export class C {
   inst(x: boolean): string | number { return x ? "a" : 1; }
   static stat(x: boolean): string | number { return x ? "a" : 1; }
@@ -152,76 +136,60 @@ export const arr = [NAME, PORT];` },
   constructor() { this.v = 1; }
   v: number;
 }` },
-  { name: "annotated-function-expression-return", dts: ["makeAdderArrowAnn(n: number): (x: number) => number;", "retParam(f: (x: number) => string): (x: number) => string;", "makeObj(n: number): { add: (x: number) => number", "retAnonFnExpr(): (x: number) => number;"],
+  { name: "annotated-function-expression-return", dts: ["export declare function makeAdderArrowAnn(n: unknown): (x: unknown) => number | string;", "export declare function retParam(f: unknown): unknown;", "export declare function makeObj(n: unknown): { add: (x: unknown) => number | string };", "export declare function retAnonFnExpr(): (x: unknown) => number;"],
     src: `export function makeAdderArrowAnn(n: number) { return (x: number): number => x + n; }
 export function retParam(f: (x: number) => string) { return f; }
 export function makeObj(n: number) { return { add: (x: number): number => x + n }; }
 export function retAnonFnExpr() { return function (x: number): number { return x * 2; }; }` },
-  { name: "declared-object-supertype-return", dts: ["g(): { a?: number; b: string", "f(): { [k: string]: number", "r(): { readonly a: number"],
+  { name: "declared-object-supertype-return", dts: ["export declare function g(): { b: string };", "export declare function f(): { a: number };", "export declare function r(): { a: number };"],
     src: `export function g(): { a?: number; b: string } { return { b: "s" }; }
 export function f(): { [k: string]: number } { return { a: 1 }; }
 export function r(): { readonly a: number } { return { a: 1 }; }` },
-  { name: "promise-void-return", dts: ["v(): Promise<void>;"],
+  { name: "promise-void-return", dts: ["export declare function v(): Promise<undefined>;"],
     src: `export async function v(): Promise<void> { return; }` },
-  { name: "generator-void-return", dts: ["gen(): Generator<number, void, unknown>;"],
+  { name: "generator-void-return", dts: ["export declare function gen(): Generator<number, undefined, unknown>;"],
     src: `export function* gen(): Generator<number, void, unknown> { yield 1; return; }` },
-  { name: "namespace-merge-value", dts: ["function f(): number;", "const b", "function g(): string;"],
-    src: `export namespace N {
-  export function f(): number { return 1; }
-}
-export namespace N {
-  export const b = 2;
-}
-export namespace N {
-  export function g(): string { return "s"; }
-}` },
-  { name: "async-empty-array-return", dts: ["empty(): Promise<string[]>;"],
+  { name: "async-empty-array-return", dts: ["export declare function empty(): Promise<[]>;"],
     src: `export async function empty(): Promise<string[]> { return []; }` },
-  { name: "ambient-namespace-members", dts: ["const retries: number;", "function describe(): string;"],
-    src: `export declare namespace Settings {
-  const retries: number;
-  function describe(): string;
-}` },
   { name: "private-field-getter", dts: ["#private;", "get value(): number;"],
     src: `export class Box {
   #v = 0;
   get value() { return this.#v; }
 }` },
-  { name: "nested-object-method-annotation", dts: ["nested: { inner: { fn(x: number): string; }; };", "deep: { a: { b: { fn(x: number): string; }; }; };"],
+  { name: "nested-object-method-annotation", dts: ["export declare const nested: { inner: { fn: (x: unknown) => string } };", "export declare const deep: { a: { b: { fn: (x: unknown) => string } } };"],
     src: `export const nested = { inner: { fn(x: number): string { return String(x); } } };
 export const deep = { a: { b: { fn(x: number): string { return String(x); } } } };` },
-  { name: "array-of-function-return", dts: ["fns(): Array<(x: number) => string>;"],
+  { name: "array-of-function-return", dts: ["export declare function fns(): ((x: unknown) => string)[];"],
     src: `export function fns(): Array<(x: number) => string> { return [(x) => String(x)]; }` },
   { name: "constructor-function-type", check: ["viaNew(C: any) => unknown throws TypeError", "viaAlias(C: any) => unknown throws TypeError"], checkNot: ["never"],
-    dts: ["viaNew(C: new (x: number) => A): number;", "viaAlias(C: Ctor): number;"],
+    dts: ["export declare function viaNew(C: unknown): unknown;", "export declare function viaAlias(C: unknown): unknown;"],
     src: `export interface A { a: number }
 export type Ctor = new (x: number) => A;
 export function viaNew(C: new (x: number) => A): number { return new C(1).a; }
 export function viaAlias(C: Ctor): number { return new C(2).a; }` },
   { name: "construct-signature-member-access", check: ["make(c: any) => unknown throws TypeError"], checkNot: ["never"],
-    dts: ["make(c: Ctor): string;"],
+    dts: ["export declare function make(c: unknown): unknown;"],
     src: `export interface Ctor {
   new (x: number): { m(): string };
 }
 export function make(c: Ctor): string { return new c(1).m(); }` },
-  { name: "computed-key-annotation", dts: ["o10: { dyn: (x: number) => string", "o10b: { dyn: (x: number) => string", "o11: { 1: (x: number) => string"],
+  { name: "computed-key-annotation", dts: ["export declare const o10: { dyn: (x: unknown) => string };", "export declare const o10b: { dyn: (x: unknown) => string };", "export declare const o11: { 1: (x: unknown) => string };"],
     src: `const k = "dyn";
 export const o10 = { [k]: (x: number): string => String(x) };
 export const o10b = { ["dyn"]: (x: number): string => String(x) };
 export const o11 = { [1]: (x: number): string => String(x) };` },
 
-  // ─── Route A（默认分析忽略 TS 注解）× dts 权威 / 钩子面 ─────────────────────
+  // ─── Route A（默认分析忽略 TS 注解）────────────────────────────────────────
   // Route A：TS 输入的 check/test/纯 Abs export 只按剥除注解后的 JS 语义分析 ⇒ 这里的
   // check 期望钉「注解被忽略后的 JS 推断」（无约束形参 any、JS 默认值、may-throw）；
-  // `.ts` 的 dts 面在 `--dts-authority auto` 下仍是 tsc 的声明文本（保留注解原文）。
+  // `.ts` 的 dts 面同样走 Abs/contract 单向投影（不读注解、无 tsc 权威/闸门）。
 
   // Route A：类级类型参数注解不进入默认分析（check 按剥注解 JS：构造器 / 成员形参 any，
-  // 成员体对 any 的操作按 JS 推断）；dts 面仍由 tsc 发射保留 <T>/<U>。类外引用 T 在
-  // dts 闸门仍被拒绝。
+  // 成员体对 any 的操作按 JS 推断）；dts 同样按观测面发布。
   { name: "class-type-param-entry",
     check: ["Box(v: any) => Box", "Box.mT(f: any) => unknown throws TypeError", "Box.mU(f: any, u: any) => unknown throws TypeError", "Box.both(f: any) => unknown throws TypeError"],
     checkIssuesNot: ["nudo:annotation-unresolved"],
-    dts: ["mT(f: (t: T) => T): T;", "mU<U>(f: (u: U) => U, u: U): U;", "both<U>(f: (t: T) => U): U;"],
+    dts: ["export declare class Box {", "constructor(arg0: unknown);", "mT<B_f, T1>(f: (x0: T1) => B_f): unknown;", "mU<A2, B_f>(f: (x0: A2) => B_f, u: unknown): unknown;", "both<B_f, T1>(f: (x0: T1) => B_f): unknown;"],
     src: `export class Box<T> {
   constructor(public v: T) {}
   mT(f: (t: T) => T): T { return f(this.v); }
@@ -231,7 +199,6 @@ export const o11 = { [1]: (x: number): string => String(x) };` },
   { name: "class-type-param-out-of-scope",
     check: ["other(f: any) => any"],
     checkIssuesNot: ["nudo:annotation-unresolved"],
-    dtsRejected: ["nudo:dts-invalid", "TS2304: Cannot find name 'T'"],
     src: `export function other(f: (t: T) => T): T { return f; }` },
 
   // Route A：解构形参上的注解被忽略；只有 JS 默认值（`fieldDefaults`）才进入入口域。
@@ -243,10 +210,7 @@ export const o11 = { [1]: (x: number): string => String(x) };` },
       "fieldDefaults({ a, b }: { a?: number, b?: string }) => number",
     ],
     checkIssuesNot: ["nudo:entry-may-throw"],
-    dts: [
-      "export declare function defPat({ a, b }?: Opts): number;",
-      "export declare function fieldDefaults({ a, b }?: { a?: number | undefined; b?: string | undefined; }): number;",
-    ],
+    dts: ["export declare function defPat(_p0?: Record<string, unknown>): number | string;", "export declare function defPatTyped(_p0?: Record<string, unknown>): number | string;", "export declare function defId(o?: Record<string, unknown>): number | string;", "export declare function fieldDefaults({ a, b }?: { a?: number; b?: string }): number;"],
     src: `export interface Opts { a?: number; b?: string }
 export function defPat({ a, b } = {} as Opts): number { return (a ?? 0) + (b ?? "").length; }
 export function defPatTyped({ a, b }: Opts = {}): number { return (a ?? 0) + (b ?? "").length; }
@@ -259,7 +223,7 @@ export function fieldDefaults({ a = 1, b = "x" } = {}): number { return a + b.le
     check: ["start(delay: any) => string throws TypeError", "stop() => \"svc\""],
     checkIssues: ["nudo:entry-may-throw"],
     checkIssuesNot: ["nudo:opaque-result"],
-    dts: ["export declare const obj: { name: string; port: number; start(delay: number): string; stop(): string; };"],
+    dts: ["export declare const obj: { name: string; port: number; start: (delay: unknown) => unknown; stop: () => unknown };"],
     src: `export const obj = {
   name: "svc",
   port: 8080,
@@ -269,7 +233,7 @@ export function fieldDefaults({ a = 1, b = "x" } = {}): number { return a + b.le
   { name: "bare-this-function",
     check: ["loose() => never throws TypeError", "m() => \"svc\""],
     checkIssues: ["nudo:entry-may-throw"],
-    dts: ["export declare function loose(): any;"],
+    dts: ["export declare function loose(): unknown;", "export declare const obj: { name: string; m: () => unknown };"],
     src: `export const obj = { name: "svc", m() { return this.name; } };
 export function loose() { return this.name; }` },
 
@@ -284,12 +248,7 @@ export function loose() { return this.name; }` },
     ],
     checkIssues: ["nudo:entry-may-throw"],
     checkIssuesNot: ["nudo:annotation-unresolved"],
-    dts: [
-      "export declare function sum(xs: NumIter): number;",
-      "export declare function sumAsync(xs: AsyncNums): Promise<number>;",
-      "export declare function sumInline(xs: { [Symbol.iterator](): Iterator<number>; }): number;",
-      "export declare function sumDerived(xs: Derived): number;",
-    ],
+    dts: ["export declare function sum<A1>(xs: A1[]): number | string;", "export declare function sumAsync<A1>(xs: A1[]): Promise<number | string>;", "export declare function sumInline<A1>(xs: A1[]): number | string;", "export declare function sumDerived<A1>(xs: A1[]): number | string;"],
     src: `interface NumIter { [Symbol.iterator](): Iterator<number> }
 interface AsyncNums { [Symbol.asyncIterator](): AsyncIterator<number> }
 interface Base { [Symbol.iterator](): Iterator<number> }
@@ -301,7 +260,7 @@ export function sumDerived(xs: Derived): number { let s = 0; for (const x of xs)
   { name: "iterator-without-protocol",
     check: ["sumNextOnly(xs: any) => number | string throws TypeError"],
     checkIssues: ["nudo:entry-may-throw"],
-    dts: ["export declare function sumNextOnly(xs: NextOnly): number;"],
+    dts: ["export declare function sumNextOnly<A1>(xs: A1[]): number | string;"],
     src: `interface NextOnly { next(): { value: number, done: boolean } }
 export function sumNextOnly(xs: NextOnly): number { let s = 0; for (const x of xs) s += x; return s; }` },
 
@@ -310,7 +269,7 @@ export function sumNextOnly(xs: NextOnly): number { let s = 0; for (const x of x
   { name: "interface-construct-signature",
     check: ["make(c: any) => unknown throws TypeError", "use(b: any) => string throws TypeError"],
     checkNot: ["never"],
-    dts: ["export declare function make(c: Maker): string;", "export declare function use(b: Both): string;"],
+    dts: ["export declare function make(c: unknown): unknown;", "export declare function use<B_b, T1>(b: (x0: T1) => B_b): `${string}${string}`;"],
     src: `export interface Maker { new (x: number): { m(): string } }
 export interface Both { (x: number): string; new (x: number): { m(): number }; readonly tag: string }
 export function make(c: Maker): string { return new c(1).m(); }
@@ -321,7 +280,7 @@ export function use(b: Both): string { return b(1) + b.tag + String(new b(2).m()
       "newCallOnly(c: any) => unknown throws TypeError",
     ],
     checkIssues: ["nudo:entry-may-throw"],
-    dts: ["export declare function bare(c: Maker): string;", "export declare function newCallOnly(c: CallOnly): string;"],
+    dts: ["export declare function bare<B_c, T1>(c: (x0: T1) => B_c): B_c;", "export declare function newCallOnly(c: unknown): unknown;"],
     src: `export interface Maker { new (x: number): { m(): string } }
 export interface CallOnly { (x: number): string }
 export function bare(c: Maker): string { return c(1); }
@@ -333,7 +292,7 @@ export function newCallOnly(c: CallOnly): string { return new c(1); }` },
     check: ["len(u: any) => any throws TypeError", "at(u: any, i: any) => 0 | any throws TypeError", "bufLen(b: any) => any throws TypeError", "viewLen(v: any) => any throws TypeError", "urlHref(u: any) => any throws TypeError", "errMsg(e: any) => any throws TypeError", "el(e: any) => 1"],
     checkIssues: ["nudo:entry-may-throw"],
     checkIssuesNot: ["nudo:annotation-unresolved"],
-    dts: ["export declare function len(u: Uint8Array): number;", "export declare function errMsg(e: TypeError): string;", "export declare function el(e: HTMLElement): number;"],
+    dts: ["export declare function len(u: unknown): unknown;", "export declare function at(u: unknown, i: unknown): number | unknown;", "export declare function bufLen(b: unknown): unknown;", "export declare function viewLen(v: unknown): unknown;", "export declare function urlHref(u: unknown): unknown;", "export declare function errMsg(e: unknown): unknown;", "export declare function el(e: unknown): number;"],
     src: `export function len(u: Uint8Array): number { return u.length; }
 export function at(u: Uint8Array, i: number): number { return u[i] ?? 0; }
 export function bufLen(b: ArrayBuffer): number { return b.byteLength; }
@@ -345,7 +304,6 @@ export function el(e: HTMLElement): number { return 1; }` },
     check: ["mystery(x: any) => any throws TypeError"],
     checkIssues: ["nudo:entry-may-throw"],
     checkIssuesNot: ["nudo:annotation-unresolved"],
-    dtsRejected: ["nudo:dts-invalid", "TS2552: Cannot find name 'Uint9Array'"],
     src: `export function mystery(x: Uint9Array): number { return x.length; }` },
 
   // Route A：RegExp 形参注解不进入默认分析 ⇒ check 按 JS 推断（s / r 为 any）；dts
@@ -354,7 +312,7 @@ export function el(e: HTMLElement): number { return 1; }` },
     check: ["matchParam(s: any, r: any) => [] | any throws TypeError", "replaceParam(s: any, r: any) => any throws TypeError", "replaceAllParam(s: any, r: any) => any throws TypeError", "splitParam(s: any, r: any) => any throws TypeError", "searchParam(s: any, r: any) => any throws TypeError", "execParam(s: any, r: any) => undefined | any throws TypeError"],
     checkIssues: ["nudo:entry-may-throw"],
     checkIssuesNot: ["nudo:annotation-unresolved"],
-    dts: ["export declare function splitParam(s: string, r: RegExp): string[];", "export declare function execParam(s: string, r: RegExp): string | undefined;"],
+    dts: ["export declare function matchParam(s: unknown, r: unknown): [] | unknown;", "export declare function replaceParam(s: unknown, r: unknown): unknown;", "export declare function replaceAllParam(s: unknown, r: unknown): unknown;", "export declare function splitParam(s: unknown, r: unknown): unknown;", "export declare function searchParam(s: unknown, r: unknown): unknown;", "export declare function execParam(s: unknown, r: unknown): undefined | unknown;"],
     src: `export function matchParam(s: string, r: RegExp): string[] { return s.match(r) ?? []; }
 export function replaceParam(s: string, r: RegExp): string { return s.replace(r, "x"); }
 export function replaceAllParam(s: string, r: RegExp): string { return s.replaceAll(r, "x"); }
@@ -364,7 +322,7 @@ export function execParam(s: string, r: RegExp): string | undefined { return r.e
   { name: "regexp-match-all-flags",
     check: ["matchAllParam(s: any, r: any) => any[] throws TypeError"],
     checkIssues: ["nudo:entry-may-throw"],
-    dts: ["export declare function matchAllParam(s: string, r: RegExp): string[];"],
+    dts: ["export declare function matchAllParam(s: unknown, r: unknown): unknown[];"],
     src: `export function matchAllParam(s: string, r: RegExp): string[] { return [...s.matchAll(r)].map((m) => m[0]); }` },
 
   // Route A：`as const` / `satisfies` 与 `typeof` 注解不进入默认分析 ⇒ check 形参
@@ -373,14 +331,14 @@ export function execParam(s: string, r: RegExp): string | undefined { return r.e
     check: ["use(x: any) => any throws TypeError"],
     checkIssues: ["nudo:entry-may-throw"],
     checkIssuesNot: ["nudo:annotation-unresolved"],
-    dts: ["export declare const c: { readonly a: 1; };", "export declare function use(x: typeof c): number;"],
+    dts: ["export declare function use(x: unknown): unknown;", "export declare const c: { a: number };"],
     src: `export const c = { a: 1 } as const;
 export function use(x: typeof c): number { return x.a; }` },
   { name: "satisfies-typeof-annotation",
     check: ["use(x: any) => any throws TypeError"],
     checkIssues: ["nudo:entry-may-throw"],
     checkIssuesNot: ["nudo:annotation-unresolved"],
-    dts: ["export declare const c: { a: number; };", "export declare function use(x: typeof c): number;"],
+    dts: ["export declare function use(x: unknown): unknown;", "export declare const c: { a: number };"],
     src: `type Cfg = { a: number };
 export const c = { a: 1 } satisfies Cfg;
 export function use(x: typeof c): number { return x.a; }` },
@@ -388,7 +346,7 @@ export function use(x: typeof c): number { return x.a; }` },
     check: ["takeTemplate(x: any) => any throws TypeError"],
     checkIssues: ["nudo:entry-may-throw"],
     checkIssuesNot: ["nudo:annotation-unresolved"],
-    dts: ["export declare function takeTemplate(x: \`u\${number}\`): number;"],
+    dts: ["export declare function takeTemplate(x: unknown): unknown;"],
     src: `export function takeTemplate(x: \`u\${number}\`): number { return x.length; }` },
 
   // Route A：迭代协议注解不进入默认分析 ⇒ check 形参 any、for…of / spread / for
@@ -397,11 +355,7 @@ export function use(x: typeof c): number { return x.a; }` },
     check: ["sumIt(xs: any) => number | string throws TypeError", "spreadIt(xs: any) => any[] throws TypeError", "asyncSumIt(xs: any) => promise<number | string>"],
     checkIssues: ["nudo:entry-may-throw"],
     checkIssuesNot: ["nudo:annotation-unresolved"],
-    dts: [
-      "export declare function sumIt(xs: Iterable<number>): number;",
-      "export declare function spreadIt(xs: Iterable<string>): string[];",
-      "export declare function asyncSumIt(xs: AsyncIterable<number>): Promise<number>;",
-    ],
+    dts: ["export declare function sumIt<A1>(xs: A1[]): number | string;", "export declare function spreadIt(xs: unknown): unknown[];", "export declare function asyncSumIt<A1>(xs: A1[]): Promise<number | string>;"],
     src: `export function sumIt(xs: Iterable<number>): number {
   let s = 0;
   for (const x of xs) s += x;
@@ -422,7 +376,7 @@ export async function asyncSumIt(xs: AsyncIterable<number>): Promise<number> {
     check: ["aliased(x: any) => string throws TypeError", "aliasedNeg(x: any) => string throws TypeError", "aliasedNull(o: any) => any | 0 throws TypeError"],
     checkIssues: ["nudo:entry-may-throw"],
     checkIssuesNot: ["nudo:annotation-unresolved"],
-    dts: ["export declare function aliased(x: string | number): string;", "export declare function aliasedNull(o: { a: number; } | null): number;"],
+    dts: ["export declare function inline(x: unknown): string;", "export declare function aliased(x: unknown): string;", "export declare function aliasedNeg(x: unknown): string;", "export declare function aliasedNull(o: unknown): unknown | number;"],
     src: `export function inline(x: string | number): string {
   if (typeof x === "string") return x.toUpperCase();
   return String(x);
@@ -446,7 +400,7 @@ export function aliasedNull(o: { a: number } | null): number {
     check: ["aliasedLet(x: any) => any | string throws TypeError", "aliasedWritten(x: any) => unknown | \"5\" throws TypeError"],
     checkIssues: ["nudo:entry-may-throw"],
     checkIssuesNot: ["nudo:annotation-unresolved"],
-    dts: ["export declare function aliasedLet(x: string | number): string;"],
+    dts: ["export declare function aliasedLet(x: unknown): unknown | string;", "export declare function aliasedWritten(x: unknown): unknown | string;"],
     src: `export function aliasedLet(x: string | number): string {
   let ok = typeof x === "string";
   if (ok) return x.toUpperCase();
@@ -465,14 +419,14 @@ export function aliasedWritten(x: string | number): string {
     check: ["keep(o: any) => any throws TypeError", "cast1(o: any) => any throws TypeError", "cast2(o: any) => any throws TypeError"],
     checkIssues: ["nudo:entry-may-throw"],
     checkIssuesNot: ["nudo:annotation-unresolved"],
-    dts: ["export declare function cast2(o: { a: number; }): any;"],
+    dts: ["export declare function keep(o: unknown): unknown;", "export declare function cast1(o: unknown): unknown;", "export declare function cast2(o: unknown): unknown;"],
     src: `export function keep(o: { a: number }): number { return o.a; }
 export function cast1(o: { a: number }): number { return (o as any).a; }
 export function cast2(o: { a: number }): any { const x = o as any; return x.a; }` },
   { name: "as-any-may-throw",
     check: ["undefCast() => never throws TypeError", "declaredAny(o: any) => any throws TypeError"],
     checkIssues: ["nudo:entry-may-throw"],
-    dts: ["export declare function declaredAny(o: any): number;"],
+    dts: ["export declare function undefCast(): unknown;", "export declare function declaredAny(o: unknown): unknown;"],
     src: `export function undefCast(): number { return (undefined as any).x; }
 export function declaredAny(o: any): number { return o.x; }` },
 
@@ -482,7 +436,7 @@ export function declaredAny(o: any): number { return o.x; }` },
     check: ["inTernary(x: any) => any | 0 throws TypeError", "inStringTernary(x: any) => string | any throws TypeError", "memberTernary(x: any) => any | \"n\" throws TypeError"],
     checkIssues: ["nudo:entry-may-throw"],
     checkIssuesNot: ["nudo:annotation-unresolved"],
-    dts: ["export declare function inTernary(x: { a: number; } | { b: string; }): number;"],
+    dts: ["export declare function inTernary(x: unknown): unknown | number;", "export declare function inStringTernary(x: unknown): string | unknown;", "export declare function memberTernary(x: unknown): unknown | string;", "export declare function inAnd(x: unknown): unknown | number;"],
     src: `export function inTernary(x: { a: number } | { b: string }): number { return "a" in x ? x.a : 0; }
 export function inStringTernary(x: { a: number } | { b: string }): string { return "a" in x ? String(x.a) : x.b; }
 export function memberTernary(x: { m: string | number }): string { return typeof x.m === "string" ? x.m.toUpperCase() : "n"; }
@@ -490,7 +444,7 @@ export function inAnd(x: { a: number } | { b: string }): number { return "a" in 
   { name: "typeof-object-fact-arm",
     check: ["inAfterObjectAndNull(o: any) => boolean", "keysAfterObjectAndNull(o: any) => number | 0", "nameAfterFunctionGuard(o: any) => string"],
     checkIssuesNot: ["nudo:entry-may-throw"],
-    dts: ["export declare function nameAfterFunctionGuard(o: any): string;"],
+    dts: ["export declare function inAfterObjectAndNull(o: unknown): boolean;", "export declare function memberAfterObjectAndNull(o: unknown): unknown | number;", "export declare function keysAfterObjectAndNull(o: unknown): number;", "export declare function nameAfterFunctionGuard(o: unknown): string;"],
     src: `export function inAfterObjectAndNull(o: any): boolean {
   if (typeof o === "object" && o !== null) return "x" in o;
   return false;
@@ -511,7 +465,7 @@ export function nameAfterFunctionGuard(o: any): string {
     check: ["disc(x: any) => any | 0 throws TypeError", "sw(x: any) => any | 0 throws TypeError"],
     checkIssues: ["nudo:entry-may-throw"],
     checkIssuesNot: ["nudo:annotation-unresolved"],
-    dts: ["export declare function sw(x: U): number;"],
+    dts: ["export declare function disc(x: unknown): unknown | number;", "export declare function mayThrow(x: unknown): string | unknown;", "export declare function sw(x: unknown): unknown | number;"],
     src: `type U = { kind: "a"; a: number } | { kind: "b"; b: string };
 export function disc(x: U): number {
   if (x.kind === "a") return x.a;
@@ -525,30 +479,29 @@ export function sw(x: U): number {
   switch (x.kind) { case "a": return x.a; default: return 0; }
 }` },
 
-  // nudo 权威通道：`.ts` 输入显式落 nudo 权威时只发布**观测到的**声明（纯 Abs
-  // 观测通道，不镜像 interface / 注解原文）；Route A 下默认分析忽略注解 ⇒ 无约束
-  // 形参按观测为 unknown。TS 专有导出不发布，由 stderr / `--json` 的 unpublishedExports 点名。
-  { name: "dts-authority-nudo", dtsArgs: ["--dts-authority", "nudo"], oracle: false,
-    dts: ["// nudo:dts-authority nudo — requested by --dts-authority nudo", "@param e - unknown", "@returns unknown", "export declare function pick(e: unknown): unknown;"],
+  // TS 输入的 dts 面同样是 Abs/contract 单向投影（不读类型注解、无 tsc 权威/闸门）；
+  // 无约束形参按观测为 unknown，TS 专有导出由 stderr / `--json` 的 unpublishedExports 点名。
+  { name: "ts-input-abs-projection",
+    dts: ["@param e - unknown", "@returns unknown", "export declare function pick(e: unknown): unknown;"],
     src: `interface Base { id: number }
 interface Ext extends Base { role: string }
 export function pick(e: Ext): string { return e.role; }` },
-  // JS 输入不经过 dts 权威：仍是 nudo 推断文本。
-  { name: "js-input-nudo-inferred", ext: "js", oracle: false,
+  // JS 输入与 TS 输入走同一条 Abs/contract 投影。
+  { name: "js-input-nudo-inferred", ext: "js",
     check: ["add(a: any, b: any) => number | string throws TypeError", "greet(name: any) => string throws TypeError"],
     dts: ["export declare function add(a: unknown, b: unknown): number | string;", "export declare function greet(name: unknown): string;"],
     src: `export function add(a, b) { return a + b; }
 export function greet(name) { return \`hi \${name}\`; }` },
 ];
 
-type FailCode = "check-mismatch" | "dts-mismatch" | "dts-gate" | "dts-self-compile" | "consumer-compile" | "cli-error";
+type FailCode = "check-mismatch" | "dts-mismatch" | "dts-self-compile" | "consumer-compile" | "cli-error";
 type FaceName = "check" | "dts" | "dts-self-compile" | "consumer-compile";
 type FaceResult = { status: "pass" | "fail" | "skip"; detail?: string };
 type CaseResult = {
   name: string;
   faces: Record<FaceName, FaceResult>;
   reasons: FailCode[];
-  observations: Partial<Record<"check" | "dts" | "oracle" | FaceName, string>>;
+  observations: Partial<Record<"check" | "dts" | FaceName, string>>;
 };
 type Exec = { status: number | null; stdout: string; stderr: string; error?: string };
 
@@ -613,7 +566,7 @@ type CheckJson = {
 };
 
 type CheckFaceResult = { text?: string; issues?: string[]; error?: string };
-type DtsFaceResult = { dts?: string; rejected?: string; exit?: number | null; error?: string };
+type DtsFaceResult = { dts?: string; error?: string };
 type TscResult = { ok: boolean; output: string };
 
 // 缓存存 Promise：并发 worker 命中同一个键时共享一次子进程（尤其重复 dts 的
@@ -656,12 +609,12 @@ function dtsFace(c: Case, fixture: string, outDir: string): Promise<DtsFaceResul
   const pending = (async (): Promise<DtsFaceResult> => {
     rmSync(outDir, { recursive: true, force: true });
     mkdirSync(outDir, { recursive: true });
-    const res = await runCli(["export", fixture, "--format", "dts", "--out", outDir, ...(c.dtsArgs ?? [])]);
-    if (res.error) return { error: res.error, exit: res.status };
-    if (res.status !== 0) return { rejected: sanitize(`${res.stderr}${res.stdout}`.trim()), exit: res.status };
+    const res = await runCli(["export", fixture, "--format", "dts", "--out", outDir]);
+    if (res.error) return { error: res.error };
+    if (res.status !== 0) return { error: sanitize(`${res.stderr}${res.stdout}`.trim()) };
     const files = readdirSync(outDir).filter((f) => f.endsWith(".d.ts")).sort();
-    if (files.length === 0) return { error: "export wrote no .d.ts", exit: res.status };
-    return { dts: files.map((f) => readFileSync(join(outDir, f), "utf8")).join("\n"), exit: res.status };
+    if (files.length === 0) return { error: "export wrote no .d.ts" };
+    return { dts: files.map((f) => readFileSync(join(outDir, f), "utf8")).join("\n") };
   })();
   dtsCache.set(c.name, pending);
   return pending;
@@ -700,17 +653,6 @@ async function consumerCompile(caseName: string, dts: string): Promise<{ ok: boo
   return tsc(`consumer:${dts}`, [...TSC_FLAGS, join(dir, "use.ts")]);
 }
 
-/** tsc `--declaration` oracle：只观测「正确声明」长什么样，不参与判定。 */
-async function oracleFace(caseName: string, fixture: string): Promise<string | undefined> {
-  const outDir = join(TMP, "oracle", caseName);
-  rmSync(outDir, { recursive: true, force: true });
-  mkdirSync(outDir, { recursive: true });
-  // 与编译面同一套解析口径，但换 `--declaration`（`--noEmit` 不能与 emit 同用）。
-  await tsc(`oracle:${caseName}`, [...TSC_FLAGS.filter((f) => f !== "--noEmit"), "--declaration", "--emitDeclarationOnly", "--outDir", outDir, fixture]);
-  const file = join(outDir, `${caseName}.d.ts`);
-  return existsSync(file) ? readFileSync(file, "utf8") : undefined;
-}
-
 // ---------------------------------------------------------------- runner
 
 async function runCase(c: Case, fixture: string): Promise<CaseResult> {
@@ -743,20 +685,6 @@ async function runCase(c: Case, fixture: string): Promise<CaseResult> {
   }
 
   const exported = await dtsFace(c, fixture, join(TMP, "out", c.name));
-  if (c.dtsRejected) {
-    // 有效性闸门：拒绝落盘才是对的结论（exit ≠ 0 + 指定归因行）；产物两面无从谈起。
-    const text = exported.error ?? exported.rejected ?? "";
-    const gone = missing(text, c.dtsRejected);
-    const refused = exported.error === undefined && exported.exit !== 0 && exported.exit !== null;
-    const bad = [
-      ...(refused ? [] : [`export did not refuse (exit ${exported.exit ?? "n/a"}): ${tail(text) || exported.error || ""}`]),
-      ...gone.map((s) => `missing: ${s}`),
-    ];
-    faces.dts = bad.length > 0 ? { status: "fail", detail: bad.join(" | ") } : { status: "pass" };
-    if (bad.length > 0) reasons.add(exported.error ? "cli-error" : "dts-gate");
-    observations.dts = text;
-    return { name: c.name, faces, reasons: [...reasons].sort(), observations };
-  }
   if (exported.error) {
     faces.dts = { status: "fail", detail: exported.error };
     reasons.add("cli-error");
@@ -767,8 +695,6 @@ async function runCase(c: Case, fixture: string): Promise<CaseResult> {
       const gone = missing(dts, c.dts);
       faces.dts = gone.length > 0 ? { status: "fail", detail: `missing: ${gone.join(" | ")}` } : { status: "pass" };
       if (gone.length > 0) reasons.add("dts-mismatch");
-      // oracle 是 tsc 对**源文件**的声明发射：legacy 通道（dtsArgs）与 JS 输入没有可比对象。
-      if (!c.dtsArgs && !c.ext) observations.oracle = await oracleFace(c.name, fixture);
     }
     const self = await selfCompile(c.name, dts);
     observations["dts-self-compile"] = self.output;
@@ -813,7 +739,6 @@ function writeBaseline(results: readonly CaseResult[]): void {
 const FACE_OF: Record<FailCode, FaceName> = {
   "check-mismatch": "check",
   "dts-mismatch": "dts",
-  "dts-gate": "dts",
   "dts-self-compile": "dts-self-compile",
   "consumer-compile": "consumer-compile",
   "cli-error": "check",
@@ -858,15 +783,6 @@ async function main(): Promise<number> {
 
   const jobs = Math.min(8, Math.max(1, availableParallelism()));
   const results = await mapPool(CASES, jobs, (c) => runCase(c, fixtureOf(c)));
-
-  // expectDts 必须能在 tsc oracle 里找到，否则是语料漂移（只告警，不判失败）。
-  const warnings: string[] = [];
-  for (let i = 0; i < CASES.length; i += 1) {
-    const oracle = results[i].observations.oracle;
-    if (!CASES[i].dts || CASES[i].oracle === false || !oracle) continue;
-    const gone = missing(oracle, CASES[i].dts!);
-    if (gone.length > 0) warnings.push(`${CASES[i].name}: expectDts absent from tsc oracle: ${gone.join(" | ")}`);
-  }
 
   const totalFailures = results.reduce((n, r) => n + r.reasons.length, 0);
   const current = new Map(results.map((r) => [r.name, r.reasons] as const));
@@ -914,12 +830,10 @@ async function main(): Promise<number> {
       fixed,
       stale,
       updated: update,
-      warnings,
       baseline: relative(ROOT, BASELINE),
       results: results.map((r) => ({ name: r.name, reasons: r.reasons, faces: r.faces, observations: r.observations })),
     }, null, 2));
   } else {
-    for (const warning of warnings) console.error(`warn: ${warning}`);
     for (const entry of fixed) console.log(`FIXED ${entry}`);
     for (const name of stale) console.error(`STALE ${name} (baseline case not in corpus)`);
     if (update) {

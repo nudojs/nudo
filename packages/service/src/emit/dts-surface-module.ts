@@ -3,8 +3,9 @@
  *
  * nudo 声明通道只发布 **JavaScript 可表达**的声明面：函数 / 类 / 值 / 再导出
  * / `export =`。TypeScript 专有的类型空间声明（interface / type 别名 / enum /
- * namespace / 类型形参 / 重载声明 / 类型注解）不是本通道的产品面——它们由
- * `tsc` 权威通道发布，本扫描不采集、不镜像。
+ * namespace / 类型形参 / 重载声明 / 类型注解）不是本通道的产品面（不读 TS
+ * 类型注解）；它们不进入 `.d.ts`，由 CLI 在 stderr / `unpublishedExports`
+ * 点名。
  */
 import { parseSource } from "@nudojs/core";
 import { buildSemanticIndex, isJsBindingIdent } from "@nudojs/core/internal";

@@ -83,15 +83,14 @@
 
 | 输入 / 路径 | 权威与行为 | 失败关闭 |
 |---|---|---|
-| TS 族输入 `.ts` / `.tsx` / `.mts` / `.cts`，`--dts-authority auto\|tsc`（默认） | `.d.ts` 唯一权威 = TypeScript 编译器 emit；nudo 只补充观测不到导出的事实（tsc 声明保留，nudo 未观测值导出列在 `unobservedExports`） | 无法解析 `typescript` 或 tsc 发射失败 ⇒ exit 1，不写回退产物 |
-| `--dts-authority nudo`（TS 输入的 legacy-only 通道） | 纯 Abs 观测输出，不承诺还原 `namespace` / `enum` / 重载 / 泛型约束 / TS 注解原文；模块 marker 行后落 `// nudo:dts-authority nudo — <原因>` 台账 | 未支持的 TS 专有导出逐一点名（`unpublishedExports`）；产物仍需通过 dts 有效性闸门 |
-| JS 族输入 `.js` / `.mjs` / `.cjs` | Abs + `SemanticIndex` → 最小合法 `.d.ts` | `--dts-gate on`（默认）强制产物自编译通过；`typescript` 不可解析时 fail-closed 或按 CLI 契约记 `note:`，不把非法产物当作有效声明 |
+| TS 族输入 `.ts` / `.tsx` / `.mts` / `.cts` | 同 JS 输入：Abs + `SemanticIndex` + contract → 最小合法 `.d.ts`（不读 TS 类型注解、不加载 `typescript`、无 tsc 权威 / 有效性闸门） | TS 专有导出（`interface` / `type` / `enum` / `namespace` / 类型再导出 / `export default interface|type`）不发布，stderr 与 `--json` 的 `unpublishedExports` 点名；投影诊断 fail-closed |
+| JS 族输入 `.js` / `.mjs` / `.cjs` | Abs + `SemanticIndex` → 最小合法 `.d.ts`（与 TS 输入同一投影路径；不加载 `typescript`） | 未支持的 TS 专有导出逐一点名（`unpublishedExports`）；不提供运行时自编译闸门 |
 | 包契约输入 `*.nudo.js` / `*.nudo.mjs`（P2.2/P2.7/P2.13） | 契约导出经共享 `constraintToEntryAbs` → dts face：`fn`（optional/rest/overloads/bind·ref/readonly/index/tuple/eff/brand 既有降级）、`klass` → `declare class`（constructor/实例/静态/`@deprecated`，方法 `This` 解析为类名）、普通对象袋递归为对象类型、值约束 `const`、escape marker（含 `deprecated` → `@deprecated`）、default/re-export 扁平化 → `.d.ts`；`--out` stem 去 `.nudo` | 任意非约束值/非法对象袋/非法导出名 `nudo:contract-not-projectable`；加载/语法/非法 marker/非法 `klass` 形态 `nudo:contract-load`；诊断非空不输出/不落盘；类值不走 `klass` 不猜测为 class |
 
-- **TS-only legacy 条目**：只可能在显式 `--dts-authority nudo` 通道出现的 7 条旧残余（`BUG-437 / 454 / 461 / 472 / 482 / 493 / 502`）按 legacy-only 记档，不再承诺补齐；`--dts-authority auto` 下 TS 族输入不再经过该通道，默认由 tsc 权威覆盖。TS 族输入的 tsc 声明若含 nudo 未观测到的值导出，保留 tsc 声明并列入 `unobservedExports`。
+- **TS-only 导出**：TS 族输入与 JS 输入走同一条 Abs/contract 投影；`interface` / `type` / `enum` / `namespace` / 类型再导出不发布，逐一点名在 stderr 与 `--json` 的 `unpublishedExports`（同名已有运行时值导出时不报告）。历史 legacy-only 条目（`BUG-437 / 454 / 461 / 472 / 482 / 493 / 502`）按 legacy-only 记档，不再承诺补齐。
 - **JS 通道投影细则（2026-12-15 第二轮）**：TS1016 可选参数后跟必填参数在 JS 类发布 `T | undefined`；稀疏元组洞发布 `undefined`；类计算键（字面量 const / well-known symbol / 数字键）与未导出 unique symbol const 的 `declare const` 同步补齐；无注解 getter 的观测类型只在唯一 `return` 时采用；`Record<字面量联合, V>` 发布有限槽；`keyof` 与产物面不发布运行期不存在的字符串 symbol 键（展示面按 `@@iterator` 投影契约渲染）。
-- **旗标组合**：`--include-return on|off`、`--dialect zod` 只作用于校验器格式；`--dts-authority` / `--dts-gate` 只作用于 dts；非法组合为用法错误（exit 1）。不提供 `--format all`。
-- 细节见 [`cli-semantics.md`](./cli-semantics.md) §`export` 与 [`limitations.md`](./limitations.md)「`.d.ts` 权威与纯 JS 推断通道」。
+- **旗标组合**：`--include-return on|off`、`--dialect zod` 只作用于校验器格式；不提供 `--format all` 或 dts 权威/有效性闸门旗标。
+- 细节见 [`cli-semantics.md`](./cli-semantics.md) §`export` 与 [`limitations.md`](./limitations.md)「`.d.ts` Abs/contract 单向投影」。
 
 ## 4. migrate 面（独立可选 0.x 工具）
 
@@ -109,7 +108,6 @@
 | `$cellNew`, `$cellGet`, `$cellSet`, `$cellPostUpdateAdd`, `$cellPostUpdateSub`（`@nudojs/core/exec`）+ `TranspileOptions.cellPrototype` / `RunTranspiledOptions.cellPrototype` / `NUDO_CELL_PROTOTYPE=1` | **实验，默认关闭**；仅显式开启时转译产物才引用/导入这些名字，默认产物逐字不变 | 刻意列入 `public-api.snapshot.json` 只为让误增/误删可见；**不受 `./exec` 冻结承诺保护**，可在正式 Phase 4 决策前随 changeset 改名/移除。Phase 4 全量 cell 化仍暂缓 |
 | guard / schema / standard 0.x | 实验 pre-1.0，支持矩阵见 §2 | minor 可破坏；不承诺与 1.x 同等兼容 |
 | inlay / template / denote / language 等渲染面 | 实验性展示辅助（`packages/core/PUBLIC_API.md`） | 无兼容承诺；不进入分析/校验决策 |
-| `--dts-authority nudo` | TS 输入 legacy-only 观测通道 | 不承诺还原 TS 专有表面；失败关闭 / 产物 gate 仍适用 |
 
 ## 6. 已接受的语义边界（不是静默跳过）
 

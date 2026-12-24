@@ -134,7 +134,7 @@ function verificationLines(v: MigrateVerificationResult, indent = "  "): string[
     lines.push(`${indent}  dts: ${v.dts.ok ? "ok" : "failed"} — out ${v.dts.outDir} (${v.dts.targets.length} target(s))`);
     for (const t of v.dts.targets) {
       if (!t.ok) {
-        const detail = t.error ?? t.dtsValidity?.diagnostics[0] ?? "dts gate failed";
+        const detail = t.error ?? "export failed";
         lines.push(`${indent}    failed ${t.target}: ${detail}`);
       }
     }

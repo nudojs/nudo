@@ -28,7 +28,7 @@
 | `2026-11-09-abs-improvement-plan` | ABS-01…12 / 14 / 15 / 16① / 18 已交付；ABS-13 残余结案不做 | `evaluation.md`（ABS-14 决策锚）、`generator-laziness.md`、`architecture-debt.md`、`persistent-cache.md`；未决见 §3/§4 |
 | `2026-11-15-bug-audit-fix-plan` | 34/34 已修（D1–D8） | `adr-0001-semantic-index-and-evidence.md`、`semantic-decision-layer.md`、`refine-derivation.md`、`projection-support-matrix.md` |
 | `2026-11-24-root-cause-eradication` | Phase 0–4 已交付；残余精度/性能项见下 | `evaluation.md`、`kernel-merge.md`、`limitations.md`、`adr-0001-semantic-index-and-evidence.md` |
-| `2026-12-05-dts-authority-and-host-parity` | D1–D5 与 Phase 5–10 交付 | `limitations.md`、`cli-semantics.md`、`projection-support-matrix.md`、`kernel-merge.md`、`cache-invalidation.md`；残余见 §2/§3 |
+| `2026-12-05-dts-authority-and-host-parity` | D1–D5 与 Phase 5–10 交付；其中 D1 tsc 声明权威（及 Phase 8 dts 权威部分）已由 2026-12-25 统一 Abs/contract `.d.ts` 投影取代，`--dts-authority` / `--dts-gate` 删除 | `limitations.md`、`cli-semantics.md`、`projection-support-matrix.md`、`kernel-merge.md`、`cache-invalidation.md`；残余见 §2/§3 |
 | `2026-12-12-production-readiness-and-escape-hatch` | Phase 0–4、§5 决策 C、§6 第二轮复核全部落地 | `limitations.md`、`evaluation.md`、`projection-support-matrix.md`、`persistent-cache.md`、`cli-semantics.md`、`kernel-merge.md` |
 | `2026-12-19-analysis-graph-spike` | Phase 0 spike + Phase 1 依赖图事实缓存已默认启用；Phase 2 已决定不进入 | `cache-invalidation.md`；Phase 2–4 暂缓项见 §3 |
 | `2026-12-19-react-adoption-slice` | 工具链/TSX 准入/React `export = namespace` 导入/`nudo init` 配方已落地 | `babel-transform-integration.md`、`limitations.md`、`cli-semantics.md`；边界见 §3 C1 / §4 D1 |
@@ -43,7 +43,6 @@
 | ID | 事项 | 现状 / 证据 | 建议 |
 |---|---|---|---|
 | **A3** | 对象索引签名残余：`Object.assign` 不复制 `src.index`；代数 spread 两侧都有 index 只取 `over`；计算键写 `index.key` 恒 `unknown`；`for-in` / `getOwnPropertyNames` 键面保守 | 读/写基础面已收口（`index` 进入 `Object.keys/values/entries` 与 `$idxSet`/`$setKey`），以上为剩余保守面；sound，非错值 | 保留（按采用证据推进） |
-| **A4** | TS 输入 `.d.ts` 的 nudo 证据叠加（`Contract:` / `Case:` / `@throws` JSDoc） | D1 口径为「tsc 声明文本 + nudo 叠加 tsc 不知道的 evidence 作 JSDoc」；目前 TS 输入 dts 未见该叠加（TS-only legacy 条目的残余，未深究） | 核对：补齐叠加，或收窄 D1 文档承诺（见 D2） |
 | **A5** | dts 可选成员名槽 `T \| Function` 在 `z.output` 一侧未同步放宽 | `optionalSlotPrototypeCollision` 只在 dts 输出补 `Function` 联合；schema/zod 的 `z.output` 侧仍按原域（原 BUG-490 第二波残余），需要新的机制类型断言 | 保留（低优先） |
 | **A6** | 枚举成员定义的 LSP 分派未单独覆盖 | `findExportDefinition` 已支持顶层 `export enum`（`lsp-symbols.test.ts`）；枚举**成员**的跳转/引用需补验证 | 先验证；缺则补 LSP 回归 |
 | **A7** | 精度残余：`$arrRest` / `$idx` 的 sum 分支值域仍并入 throwing 臂；模块顶层调用被吸收的 throw 在模块体 `try` 中不可见（折 `unknown`，catch 不执行） | 均为 precision（非 soundness）；后者的口径已在 `cli-semantics` / CHANGELOG 写明 | 保留在精度 backlog，不阻塞 |
@@ -95,8 +94,7 @@
 
 | ID | 事项 | 选项 / 说明 |
 |---|---|---|
-| **D1** | Vite 配置（`playground/vite.config.ts`）在 ESM 分析上下文缺 `__dirname` → `nudo:module-throw` | A. 为打包器配置文件区分 CJS/打包器上下文（降低假红）；B. 保持诊断但明确不把配置当源码契约错误；C. 接受为 Node/ESM 环境探针边界（用 `@nudo:env node` / 配置排除）。原 React 采用切片只记录、未定案 |
-| **D2** | TS 输入 `.d.ts` 是否叠加 nudo evidence JSDoc（`Contract:` / `Case:` / `@throws`） | A. 按 D1 原承诺补齐叠加（对应 A4）；B. 收窄 D1 承诺：TS 输入的声明文本完全由 tsc 权威、不叠 nudo 证据。需定一个 |
+| **D1** | Vite 配置（`playground/vite.config.ts`）在 ESM 分析上下文缺 `__dirname` → `nudo:module-throw` | A. 为打包器配置文件区分 CJS/打包上下文（降低假红）；B. 保持诊断但明确不把配置当源码契约错误；C. 接受为 Node/ESM 环境探针边界（用 `@nudo:env node` / 配置排除）。原 React 采用切片只记录、未定案 |
 | **D3** | `eff("generator", inner)` 的 dts 投影 | 当前 `dts-type.ts` 只发 inner 类型；A. 改成 `Generator<inner>`（需明确异步/双向与消费方兼容）；B. 维持现状并在 `limitations.md` / `refine-derivation.md` 记为有损投影 |
 | **D4** | guard / schema / standard / migrate 升 1.0 的稳定性标准与发布门槛 | 当前 `release-strategy.md` 标 0.x experimental（minor 可破坏）。需 owner 定：验收门禁（validator:roundtrip、真实包采用证据）、breaking 政策与时间表；未定前保持 experimental |
 | **D5** | 可选成员名槽 `T \| Function` 在 `z.output` 侧的精度同步 | A. 设计新的机制类型断言同步两侧（对应 A5）；B. 接受 dts/zod 输出侧不对称，登记为文档化边界 |

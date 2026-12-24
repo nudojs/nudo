@@ -1,6 +1,6 @@
 ---
 slug: /guides/export-ecosystem
-description: "Bridge Abs to the ecosystem with nudo export — TypeScript declaration (.d.ts) output for TypeScript input via the compiler or observed signatures for JavaScript input."
+description: "Bridge Abs to the ecosystem with nudo export — TypeScript declaration (.d.ts) output as a one-way Abs/contract projection for TypeScript and JavaScript input."
 ---
 
 # Export: bridge to the ecosystem
@@ -9,7 +9,7 @@ description: "Bridge Abs to the ecosystem with nudo export — TypeScript declar
 
 > **Schema libraries own the boundary; Nudo owns the internals.**
 
-`nudo check` only validates. Artifacts come from **`nudo export`**: it ships TypeScript declaration files (`.d.ts`) — for TypeScript input the TypeScript compiler's own emit, for JavaScript input a one-way, lossy projection of Abs — and optional runtime validator modules (`guard` / `schema` / `standard`) projected from the same semantic entry layer. The gate's source of truth stays Abs; nothing reads a projection back.
+`nudo check` only validates. Artifacts come from **`nudo export`**: it ships TypeScript declaration files (`.d.ts`) — a one-way, lossy projection of Abs/contract for both JavaScript and TypeScript input (TS type annotations are not read; no `tsc` authority or validity gate) — and optional runtime validator modules (`guard` / `schema` / `standard`) projected from the same semantic entry layer. The gate's source of truth stays Abs; nothing reads a projection back.
 
 ```text
 JS or TS code (+ optional sidecar contract) → Abs → nudo export → .d.ts / runtime validators
@@ -89,7 +89,7 @@ Honest boundary: explicit contracts project first — a sidecar or `@nudo:contra
 
 ## TypeScript declarations (`--format dts`)
 
-For a TypeScript-family input the declaration text is the **TypeScript compiler's own emit** (`dts authority: tsc`), cropped to the export surface. The observed projection described below is the fallback channel: JavaScript input, `--dts-authority nudo`, CommonJS-style TypeScript input, or an export surface nudo does not recognize. On it, one widened signature per function. Observed call-site literals widen to base types so callers and consumers are not pinned to one sample; precise per-case results stay in JSDoc:
+For both TypeScript-family and JavaScript inputs the declaration text is a one-way **Abs/contract projection** (`export --format dts`): TS type annotations are stripped and ignored (not read), the command never imports `typescript`, and there is no tsc authority or runtime validity gate. One widened signature per function; observed call-site literals widen to base types so callers and consumers are not pinned to one sample, while precise per-case results stay in JSDoc. TypeScript-only exports are not published and are named on stderr / `unpublishedExports` under `--json`; names with a runtime value export are not reported:
 
 ```bash
 nudo export src/api/inline.js --format dts
@@ -106,28 +106,28 @@ export declare function createUser(input: { name: string; age: number }): { id: 
 
 With multiple cases the signature stays single — params union and widen across cases; each case's precise result is preserved in the `Case:` JSDoc rows (debug extensional notes, not the contract product). To write `.d.ts` files under a directory: `nudo export <file> --format dts --out <dir>`.
 
-`dts` projects the **module export surface** — only `export` / `export default` / CJS `exports` bindings appear; non-exported top-level functions stay internal. On the nudo channel, contracts and call-site evidence feed the same signature (same data source as `nudo check`); `@nudo:case` debug witnesses do **not** reach the published face — `nudo export` analyzes with `caseMode: "none"`, exactly like the gate: params with **no** contract/call-site evidence stay `any` — the same value `nudo check` prints for an unconstrained entry param.
+`dts` projects the **module export surface** — only `export` / `export default` / CJS `exports` bindings appear; non-exported top-level functions stay internal. Contracts and call-site evidence feed the same signature (same data source as `nudo check`); `@nudo:case` debug witnesses do **not** reach the published face — `nudo export` analyzes with `caseMode: "none"`, exactly like the gate: params with **no** contract/call-site evidence stay `any` — the same value `nudo check` prints for an unconstrained entry param.
 
-### Declaration authority
+### Declaration projection
 
 | Input | Channel | What the `.d.ts` contains |
 |---|---|---|
-| `.ts` / `.mts` / `.cts`, default `auto` | TypeScript compiler (`dts authority: tsc`) | The compiler's declaration text for the export surface, verbatim — overloads stay overloads, `interface` / `enum` / `namespace` stay |
-| JavaScript, default `auto` | nudo | One observed signature per function; `any` where no evidence reaches a parameter |
-| TypeScript, `--dts-authority nudo` · CommonJS-style TS | nudo | Observed declarations only — TypeScript-only exports are left out and named on stderr (`unpublishedExports` under `--json`); overloads collapse into the observed signature(s) |
+| `.ts` / `.mts` / `.cts` / `.tsx` | nudo Abs/contract | Same one-way projection as JS input — TS type annotations are not read; one observed signature per function; TS-only exports (`interface` / `type` / `enum` / `namespace` / type re-exports) are left out and named on stderr (`unpublishedExports` under `--json`) |
+| `.js` / `.mjs` / `.cjs` | nudo Abs/contract | One observed signature per function; `any` where no evidence reaches a parameter |
+| Package contract `*.nudo.js` / `*.nudo.mjs` | nudo contract projection | Contract exports projected through the shared dts face (params/returns/overloads/class/values/default) |
 
-On the nudo channel the file is an **observed view**: it can be less precise than the annotations it replaces, and declarations Abs did not observe are not published. When `typescript` cannot be resolved or declaration emit fails, `auto` / `tsc` is **fail-closed** — nothing is written, exit `1`, and the `action:` line names the peer-dependency install or `--dts-authority nudo`. Full option surface: [CLI Reference](../api/cli-reference.md#nudo-export).
+The file is an **observed view**: it can be less precise than the annotations it replaces, and declarations Abs did not observe are not published. There is no `tsc` authority and no runtime validity gate; `.d.ts` validity is checked by tests using the TypeScript compiler as an oracle. Full option surface: [CLI Reference](../api/cli-reference.md#nudo-export).
 
 ## Validate vs project
 
 | | `nudo check` | `nudo export` |
 |---|---|---|
-| Role | Static implication gate on Abs | Ships `.d.ts` declarations (tsc's own emit for TypeScript input or an observed projection for JS input) and `guard` / `schema` / `standard` runtime validators |
+| Role | Static implication gate on Abs | Ships `.d.ts` declarations (one-way Abs/contract projection for both TS and JS input) and `guard` / `schema` / `standard` runtime validators |
 | Direction | Reads source + contracts | Writes artifacts; nothing reads them back |
-| Failure mode | Exit `1` on L1/L2 errors | Exit `1` on usage / IO errors, a failed dts authority (fail-closed), a rejected nudo-channel `.d.ts`, or any projection diagnostic |
+| Failure mode | Exit `1` on L1/L2 errors | Exit `1` on usage / IO errors or any projection diagnostic (fail-closed) |
 | Watch | `--watch` supported | One-shot shipping command |
 
-Abs is computed once; `check` gates it, `export` ships projection artifacts (views of it, except a tsc-channel `.d.ts`, which is the compiler's own text). Never treat a projection as a second type language — edit the source contract or the code, then re-export.
+Abs is computed once; `check` gates it, `export` ships projection artifacts (views of it, for both TS and JS input). Never treat a projection as a second type language — edit the source contract or the code, then re-export.
 
 ## Division of labor
 
@@ -172,7 +172,7 @@ Or wire generation into package scripts and keep artifacts out of review:
 }
 ```
 
-`export` exits `0` on success and `1` on usage / IO errors, a failed dts authority (nothing written), a nudo-channel `.d.ts` the validity gate rejects, or any projection diagnostic (nothing printed or written) — it does not re-run the contract gate. Pair it with `check` (and optionally `health` when you freeze `call@` cases). Machine-readable facts for pipelines come from `nudo check --json` / `nudo test --json` — see [CLI Reference](../api/cli-reference.md#nudo-check). Recipes: [Recipes](./recipes.md).
+`export` exits `0` on success and `1` on usage / IO errors or any projection diagnostic (nothing printed or written) — it does not re-run the contract gate. Pair it with `check` (and optionally `health` when you freeze `call@` cases). Machine-readable facts for pipelines come from `nudo check --json` / `nudo test --json` — see [CLI Reference](../api/cli-reference.md#nudo-check). Recipes: [Recipes](./recipes.md).
 
 ## Adoption note
 

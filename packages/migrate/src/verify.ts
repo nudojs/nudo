@@ -26,7 +26,6 @@ import {
   type MigrateVerifyCheckResult,
   type MigrateVerifyDtsResult,
   type MigrateVerifyDtsTargetResult,
-  type MigrateVerifyDtsValidity,
   type MigrateVerifyL2Result,
   type MigrateVerifyMessage,
   type MigrateVerifyOptionsRecord,
@@ -774,32 +773,8 @@ function runTests(
   };
 }
 
-function parseDtsValidity(raw: unknown): MigrateVerifyDtsValidity | null {
-  const rec = asObject(raw);
-  if (!rec) return null;
-  if (typeof rec.ok === "boolean") {
-    const diagnostics = Array.isArray(rec.diagnostics)
-      ? rec.diagnostics.map((item) => {
-          const d = asObject(item);
-          if (!d) return String(item);
-          const line = typeof d.line === "number" ? d.line : 0;
-          const column = typeof d.column === "number" ? d.column : 0;
-          const code = typeof d.code === "string" ? d.code : "error";
-          const message = typeof d.message === "string" ? d.message : String(item);
-          return `${line}:${column} ${code} ${message}`;
-        })
-      : [];
-    return { ok: rec.ok, diagnostics };
-  }
-  if (typeof rec.skipped === "string") {
-    return { ok: true, diagnostics: [], skipped: rec.skipped };
-  }
-  return null;
-}
-
 function parseDtsResult(raw: unknown): {
   written: string[];
-  dtsValidity: MigrateVerifyDtsValidity | null;
   error?: string;
 } | null {
   const rec = asObject(raw);
@@ -807,19 +782,9 @@ function parseDtsResult(raw: unknown): {
   const written = Array.isArray(rec.written)
     ? rec.written.filter((x): x is string => typeof x === "string")
     : [];
-  const dtsValidity = parseDtsValidity(rec.dtsValidity);
-  if (rec.dtsValidity !== undefined && dtsValidity === null) {
-    return { written, dtsValidity: null, error: "unrecognized dtsValidity field" };
-  }
-  const error =
-    typeof rec.error === "string"
-      ? rec.error
-      : typeof rec.message === "string" && dtsValidity?.ok === false
-        ? rec.message
-        : undefined;
+  const error = typeof rec.error === "string" ? rec.error : undefined;
   return {
     written,
-    dtsValidity,
     ...(error !== undefined ? { error } : {}),
   };
 }
@@ -842,8 +807,6 @@ function runDts(
       "dts",
       "--out",
       dtsDirRaw,
-      "--dts-gate",
-      "on",
       "--json",
     ];
     const command = commandLabel(executable, args);
@@ -855,7 +818,6 @@ function runDts(
         exitCode: outcome.status,
         ok: false,
         written: [],
-        dtsValidity: null,
         error: `Failed to run nudo export: ${outcome.error}`,
       });
       continue;
@@ -868,7 +830,6 @@ function runDts(
         exitCode: outcome.status,
         ok: false,
         written: [],
-        dtsValidity: null,
         error: `nudo export did not produce valid JSON (exit ${outcome.status}): ${outcome.stderr.trim() || parsed.error}`,
       });
       continue;
@@ -881,22 +842,17 @@ function runDts(
         exitCode: outcome.status,
         ok: false,
         written: [],
-        dtsValidity: null,
         error: `nudo export returned JSON that is not an export document (exit ${outcome.status}).`,
       });
       continue;
     }
-    const ok =
-      outcome.status === 0 &&
-      doc.error === undefined &&
-      (doc.dtsValidity === null || doc.dtsValidity.ok);
+    const ok = outcome.status === 0 && doc.error === undefined;
     results.push({
       target,
       command,
       exitCode: outcome.status,
       ok,
       written: doc.written,
-      dtsValidity: doc.dtsValidity,
       ...(doc.error !== undefined ? { error: doc.error } : {}),
     });
   }
@@ -1081,14 +1037,14 @@ export function runVerificationTargets(
     if (!dtsResult.ok) {
       const bad = dtsResult.targets.filter((t) => !t.ok);
       const first = bad[0];
-      const detail = first?.error ?? first?.dtsValidity?.diagnostics[0];
+      const detail = first?.error;
       diagnostics.push(
         errorDiagnostic(
           MIGRATE_DIAG.verifyFailed,
-          `nudo export --dts-gate failed for ${bad.length}/${dtsResult.targets.length} target(s)${detail ? ` (${detail})` : ""}`,
+          `nudo export failed for ${bad.length}/${dtsResult.targets.length} target(s)${detail ? ` (${detail})` : ""}`,
           {
             suggestion:
-              "fix the declaration-gate diagnostics and re-run, or choose a generated-only --dts output directory.",
+              "fix the export diagnostics and re-run, or choose a generated-only --dts output directory.",
           },
         ),
       );

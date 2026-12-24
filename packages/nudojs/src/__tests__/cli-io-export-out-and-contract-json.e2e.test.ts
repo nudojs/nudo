@@ -2,6 +2,7 @@
  * 模块套件：cli-io-export-out-and-contract-json（CLI e2e 分片；1 文件 = 1 worker）。
  */
 import { describe, it, expect, afterAll, afterEach, beforeAll, beforeEach } from "vitest";
+import * as ts from "typescript";
 import { mkdtempSync, rmSync, writeFileSync, readFileSync, mkdirSync, existsSync, readdirSync, realpathSync, symlinkSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
@@ -1456,12 +1457,12 @@ function makeProject(): { cwd: string; file: string; other: string } {
 
 }
 });
-
 // ---------------------------------------------------------------------------
-// nudo export — dts 权威：TS 输入的声明文本 = tsc 声明发射 + nudo 证据 JSDoc；
-// JS 输入只有 nudo 推断（逐字节不变）。nudo 通道上的 TS 输入过有效性闸门。
+// nudo export — dts：TS/JS 输入同一 Abs/contract 单向投影（不读 TS 类型注解）；
+// TS 专有导出不发布、在 stderr / `--json` 的 unpublishedExports 点名；
+// 无 tsc 权威 / 无有效性闸门；产物有效性由测试里的 TypeScript 编译器 oracle 验证。
 // ---------------------------------------------------------------------------
-describe("nudo export — dts 权威与有效性闸门", () => {
+describe("nudo export — dts Abs/contract 投影", () => {
   const ADDER_TS = `/**
  * Adds a constant to a number.
  * @nudo:throws TypeError
@@ -1477,11 +1478,8 @@ interface Priv {
   pad: number;
 }
 `;
-  /** nudo 推断通道的 dts 文本：`--dts-authority nudo` 必须逐字节相同。
-   *  Route A：TS 注解不参与 Abs 观测 —— 即使源码写了 `n: number` / `(x: number)`
-   *  也只发布 Abs 观测到的 `unknown`；`interface Priv` 不发布（纯类型声明不是
-   *  Abs 观测面）。 */
-  const ADDER_LEGACY_DTS = `/**
+  /** Abs/contract 投影产物：Route A 忽略源码类型注解 ⇒ 注解位只发布观测面。 */
+  const ADDER_ABS_DTS = `/**
  * @param n - unknown
  * @returns (x: unknown) => number | string
  */
@@ -1492,18 +1490,6 @@ export declare function makeAdder(n: unknown): (x: unknown) => number | string;
  */
 export declare function offset(): { pad: number };
 `;
-  /** tsc 的声明发射（未导出但被引用的 `Priv` 留下）+ 证据行并进既有 JSDoc */
-  const ADDER_TSC_DTS = `/**
- * Adds a constant to a number.
- * @nudo:throws TypeError
- * @throws {TypeError} declared by @nudo:throws
- */
-export declare function makeAdder(n: number): (x: number) => number;
-export declare function offset(): Priv;
-interface Priv {
-    pad: number;
-}
-export {};`;
   const SHAPES_TS = `export abstract class Shape {
   abstract area: number;
   abstract name(): string;
@@ -1517,12 +1503,13 @@ export class Square extends Shape {
   return x * 2;
 }
 `;
+  const UNPUBLISHED_NOTE =
+    "note: the nudo channel publishes only what it observed; TypeScript-only exports are not in the .d.ts: ";
 
-  /** TS 夹具工程：`@nudojs/*` 钉到仓内 src；typescript 可从被分析文件所在目录解析到 */
+  /** TS 夹具工程：`@nudojs/*` 钉到仓内 src；dts 导出不加载 typescript。 */
   function tsProject(files: Record<string, string>): string {
-    const dir = tmpProject("nudo-dts-authority-", files);
+    const dir = tmpProject("nudo-dts-abs-", files);
     writeSrcTsconfig(dir);
-    symlinkSync(join(repoRoot, "node_modules"), join(dir, "node_modules"), "dir");
     return dir;
   }
   function exportDts(dir: string, file: string, ...args: string[]): ReturnType<typeof runCli> {
@@ -1531,57 +1518,45 @@ export class Square extends Shape {
   const jsonOf = (r: ReturnType<typeof runCli>): Record<string, unknown> =>
     JSON.parse(r.stdout) as Record<string, unknown>;
 
-  it("TS 输入（auto）：声明文本 = tsc 的声明发射 + nudo 证据 JSDoc，stderr 报权威 tsc", () => {
+  /** 测试用 TypeScript 编译器 oracle：只检查这份产物自身的 strict 诊断。 */
+  function tscOracleDiagnostics(filePath: string): string[] {
+    const program = ts.createProgram([filePath], {
+      strict: true,
+      noEmit: true,
+      skipLibCheck: false,
+      target: ts.ScriptTarget.ES2022,
+      module: ts.ModuleKind.NodeNext,
+      moduleResolution: ts.ModuleResolutionKind.NodeNext,
+    });
+    return ts
+      .getPreEmitDiagnostics(program)
+      .filter((d) => d.file?.fileName === filePath)
+      .map((d) => `TS${d.code}: ${ts.flattenDiagnosticMessageText(d.messageText, " ")}`);
+  }
+
+  it("TS 输入走 Abs/contract 投影（不读类型注解、无 tsc 权威、无闸门）；stdout 是观测面声明", () => {
     const dir = tsProject({ "adder.ts": ADDER_TS });
     const r = exportDts(dir, "adder.ts");
     expect(r.status).toBe(0);
-    expect(r.stdout).toBe(`${ADDER_TSC_DTS}\n`);
-    expect(r.stderr).toBe("dts authority: tsc\n");
-  });
-
-  it("--dts-authority nudo：stdout 是 nudo 推断通道的文本（逐字节钉住），stderr 报原因", () => {
-    const dir = tsProject({ "adder.ts": ADDER_TS });
-    const r = exportDts(dir, "adder.ts", "--dts-authority", "nudo");
-    expect(r.status).toBe(0);
-    expect(r.stdout).toBe(ADDER_LEGACY_DTS);
+    expect(r.stdout).toBe(ADDER_ABS_DTS);
+    expect(r.stderr).not.toContain("dts authority");
+    expect(r.stderr).not.toContain("dts-invalid");
     expect(r.stderr).toBe(
-      "dts authority: nudo — requested by --dts-authority nudo\n" +
-        "note: makeAdder.n rendered as unknown (no contract/case evidence) — add a sidecar contract (*.nudo.js), @nudo:contract, or @nudo:case / call-site evidence\n",
+      "note: makeAdder.n rendered as unknown (no contract/case evidence) — add a sidecar contract (*.nudo.js), @nudo:contract, or @nudo:case / call-site evidence\n",
     );
   });
 
-  it("--json：dtsAuthority / dtsAuthorityReason / dtsValidity，不再打印声明文本", () => {
+  it("--json：不再打印声明文本、无 dtsAuthority / dtsAuthorityReason / dtsValidity / unobservedExports 字段", () => {
     const dir = tsProject({ "adder.ts": ADDER_TS });
-    const tsc = exportDts(dir, "adder.ts", "--json");
-    expect(tsc.status).toBe(0);
-    expect(jsonOf(tsc)).toEqual({
-      file: "adder.ts",
-      format: "dts",
-      dtsAuthority: "tsc",
-      dtsValidity: { skipped: "tsc authority", diagnostics: [] },
-    });
-    expect(tsc.stdout).not.toContain("export declare function");
-    const nudo = exportDts(dir, "adder.ts", "--dts-authority", "nudo", "--json");
-    expect(nudo.status).toBe(0);
-    expect(jsonOf(nudo)).toEqual({
-      file: "adder.ts",
-      format: "dts",
-      dtsAuthority: "nudo",
-      dtsAuthorityReason: "requested by --dts-authority nudo",
-      dtsValidity: { ok: true, diagnostics: [] },
-    });
-    const off = exportDts(dir, "adder.ts", "--dts-authority", "nudo", "--dts-gate", "off", "--json");
-    expect(off.status).toBe(0);
-    expect(jsonOf(off)).toEqual({
-      file: "adder.ts",
-      format: "dts",
-      dtsAuthority: "nudo",
-      dtsAuthorityReason: "requested by --dts-authority nudo",
-      dtsValidity: { skipped: "dts gate off", diagnostics: [] },
-    });
+    const r = exportDts(dir, "adder.ts", "--json");
+    expect(r.status).toBe(0);
+    const doc = jsonOf(r);
+    expect(doc).toEqual({ file: "adder.ts", format: "dts" });
+    expect(r.stdout).not.toContain("export declare function");
+    expect(r.stderr).not.toContain("dts authority");
   });
 
-  it("nudo 通道上的 TS 输入：TS 专有导出不发布但被点名（stderr + `--json` 的 unpublishedExports）；`export default interface` 不伪造默认导出值", () => {
+  it("TS 专有导出不发布但被点名（stderr + `--json` 的 unpublishedExports）；`export default interface` 不伪造默认导出值", () => {
     const src = `export interface Opts { name: string }
 type Internal = number
 export enum Kind { A = 1 }
@@ -1589,13 +1564,11 @@ export namespace NS { export const x = 1 }
 export default interface Def { ok: boolean }
 module.exports.handle = (o: Opts): string => o.name;
 `;
-    // CommonJS 风格出口 ⇒ 默认 auto 就走 nudo 通道
     const dir = tsProject({ "cts.ts": src });
     const r = exportDts(dir, "cts.ts");
     expect(r.status).toBe(0);
     expect(r.stderr).toBe(
-      "dts authority: nudo — commonjs-style typescript input\n" +
-        "note: the nudo channel publishes only what it observed; TypeScript-only exports are not in the .d.ts: Opts, Kind, NS, Def\n" +
+      `${UNPUBLISHED_NOTE}Opts, Kind, NS, Def\n` +
         "note: handle.o rendered as unknown (no contract/case evidence) — add a sidecar contract (*.nudo.js), @nudo:contract, or @nudo:case / call-site evidence\n",
     );
     // 未导出的局部类型不点名；类型面的默认导出没有运行时值 ⇒ 不发 `_default`
@@ -1604,155 +1577,91 @@ module.exports.handle = (o: Opts): string => o.name;
     expect(r.stdout).toContain("export declare function handle(o: unknown): unknown;");
     const viaJson = exportDts(dir, "cts.ts", "--json");
     expect(viaJson.status).toBe(0);
-    expect(jsonOf(viaJson)).toMatchObject({
-      dtsAuthority: "nudo",
+    expect(jsonOf(viaJson)).toEqual({
+      file: "cts.ts",
+      format: "dts",
       unpublishedExports: ["Opts", "Kind", "NS", "Def"],
     });
   });
 
-  it("JS 输入只有 nudo 推断：不报权威台账，产物过有效性闸门（`--json` 带结论，`--dts-gate off` 跳过）；显式 --dts-authority tsc ⇒ 原因 javascript input", () => {
+  it("同名的运行时值导出不被报告为未发布（interface + const / 类型再导出 + 值出口）", () => {
+    const dir = tsProject({
+      "merged.ts": `export interface Foo { a: number }
+export const Foo = 1;
+export type { Foo as Bar };
+export const Bar = 2;
+`,
+    });
+    const viaJson = exportDts(dir, "merged.ts", "--json");
+    expect(viaJson.status, viaJson.stderr).toBe(0);
+    expect(jsonOf(viaJson)).toEqual({ file: "merged.ts", format: "dts" });
+    expect(viaJson.stderr).not.toContain("TypeScript-only exports");
+  });
+
+  it("JS 输入只有 Abs 投影（无权威台账、无有效性结论）；--dts-gate / --dts-authority 已删除", () => {
     const dir = tsProject({ "lib.js": LIB_JS });
-    const auto = exportDts(dir, "lib.js");
-    expect(auto.status).toBe(0);
-    expect(auto.stdout).toContain("export declare function dbl(x: unknown): number;");
-    expect(auto.stderr).not.toMatch(/dts authority|dts-invalid|dts validity/);
+    const r = exportDts(dir, "lib.js");
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain("export declare function dbl(x: unknown): number;");
+    expect(r.stderr).not.toMatch(/dts authority|dts-invalid|dts validity/);
     const viaJson = exportDts(dir, "lib.js", "--json");
     expect(viaJson.status).toBe(0);
-    expect(jsonOf(viaJson)).toEqual({
-      file: "lib.js",
-      format: "dts",
-      dtsAuthority: "nudo",
-      dtsValidity: { ok: true, diagnostics: [] },
-    });
-    const off = exportDts(dir, "lib.js", "--dts-gate", "off", "--json");
-    expect(off.status).toBe(0);
-    expect(jsonOf(off)).toEqual({
-      file: "lib.js",
-      format: "dts",
-      dtsAuthority: "nudo",
-      dtsValidity: { skipped: "dts gate off", diagnostics: [] },
-    });
-    const forced = exportDts(dir, "lib.js", "--dts-authority", "tsc");
-    expect(forced.status).toBe(0);
-    expect(forced.stdout).toBe(auto.stdout);
-    expect(forced.stderr).toContain("dts authority: nudo — javascript input\n");
+    expect(jsonOf(viaJson)).toEqual({ file: "lib.js", format: "dts" });
+    for (const args of [
+      ["--dts-gate", "off"],
+      ["--dts-authority", "tsc"],
+    ] as const) {
+      const removed = exportDts(dir, "lib.js", ...args);
+      expect(removed.status).toBe(1);
+      expect(removed.stdout).toBe("");
+      expect(removed.stderr).toContain("unknown option");
+    }
   });
 
-  it("JS 输入 + 项目自带的 typescript 损坏：闸门跳过并提示，产物照常发布（JS 导出不依赖 typescript）", () => {
-    const dir = tmpProject("nudo-dts-authority-", { "lib.js": LIB_JS });
-    writeSrcTsconfig(dir);
+  it("项目里的 typescript 损坏 / 缺失不影响 dts 导出（不加载 typescript）", () => {
+    const dir = tsProject({ "adder.ts": ADDER_TS });
     mkdirSync(join(dir, "node_modules", "typescript"), { recursive: true });
     writeFileSync(
       join(dir, "node_modules", "typescript", "package.json"),
       JSON.stringify({ name: "typescript", main: "index.js" }),
     );
-    writeFileSync(join(dir, "node_modules", "typescript", "index.js"), "throw new Error('broken typescript install');\n");
-    const r = exportDts(dir, "lib.js", "--out", "out");
-    expect(r.status).toBe(0);
-    expect(r.stderr.split("\n")[0]).toBe(
-      "note: dts validity gate skipped — typescript not resolvable",
+    writeFileSync(
+      join(dir, "node_modules", "typescript", "index.js"),
+      "throw new Error('broken typescript install');\n",
     );
-    expect(readFileSync(join(dir, "out", "lib.d.ts"), "utf-8")).toContain(
-      "export declare function dbl(x: unknown): number;",
-    );
-    const viaJson = exportDts(dir, "lib.js", "--json");
-    expect(jsonOf(viaJson)).toEqual({
-      file: "lib.js",
-      format: "dts",
-      dtsAuthority: "nudo",
-      dtsValidity: { skipped: "typescript not resolvable", diagnostics: [] },
-    });
-  });
-
-  it("目标文件所在目录解析不到 typescript（文件在任何 node 项目之外）：从 nudojs 自身的位置解析，仍是 tsc 权威", () => {
-    const dir = tmpProject("nudo-dts-authority-", { "adder.ts": ADDER_TS });
     const r = exportDts(dir, "adder.ts");
-    expect(r.status).toBe(0);
-    expect(r.stdout).toBe(`${ADDER_TSC_DTS}\n`);
-    expect(r.stderr).toBe("dts authority: tsc\n");
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toBe(ADDER_ABS_DTS);
+    expect(r.stderr).not.toContain("typescript");
+    expect(r.stderr).not.toContain("dts authority");
+    expect(r.stderr).not.toContain("dts validity");
   });
 
-  it("项目自带的 typescript 损坏（包在、加载抛错）：不换用别处的那份——fail-closed，不发布推断产物", () => {
-    const dir = tmpProject("nudo-dts-authority-", { "adder.ts": ADDER_TS });
-    writeSrcTsconfig(dir);
-    mkdirSync(join(dir, "node_modules", "typescript"), { recursive: true });
-    writeFileSync(
-      join(dir, "node_modules", "typescript", "package.json"),
-      JSON.stringify({ name: "typescript", main: "index.js" }),
-    );
-    writeFileSync(join(dir, "node_modules", "typescript", "index.js"), "throw new Error('broken typescript install');\n");
-    const viaJson = exportDts(dir, "adder.ts", "--json");
-    expect(viaJson.status).toBe(1);
-    expect(jsonOf(viaJson)).toEqual({
-      file: "adder.ts",
-      format: "dts",
-      dtsAuthority: "failed",
-      dtsAuthorityReason: "typescript not resolvable",
-      message: "dts authority: tsc unavailable — typescript not resolvable",
-      action:
-        "install the `typescript` peer dependency (or run from a project that resolves it) and re-run; pass --dts-authority nudo to publish the Abs observation instead",
-    });
-    const viaOut = exportDts(dir, "adder.ts", "--out", "out");
-    expect(viaOut.status).toBe(1);
-    expect(viaOut.stdout).toBe("");
-    expect(viaOut.stderr).toBe(
-      "dts authority: tsc unavailable — typescript not resolvable\n" +
-        "action: install the `typescript` peer dependency (or run from a project that resolves it) and re-run; pass --dts-authority nudo to publish the Abs observation instead\n",
-    );
-    expect(existsSync(join(dir, "out", "adder.d.ts"))).toBe(false);
-  });
-
-  it("子类用字段重声明实现了抽象成员：nudo 推断的声明带着这个字段，过闸门并落盘", () => {
+  it("--out：模块 marker + Abs 投影文本；产物通过 tsc strict oracle；--json 只列写盘文件", () => {
     const dir = tsProject({ "shapes.ts": SHAPES_TS });
-    const r = exportDts(dir, "shapes.ts", "--dts-authority", "nudo", "--out", "out");
-    expect(r.status).toBe(0);
-    expect(r.stdout).toBe("wrote out/shapes.d.ts\n");
-    expect(r.stderr).toBe("dts authority: nudo — requested by --dts-authority nudo\n");
-    const dts = readFileSync(join(dir, "out", "shapes.d.ts"), "utf-8");
-    expect(dts).toContain("export declare class Square extends Shape {\n");
-    // 继承名字过滤只丢基类自己的字段：子类重声明的 `area` 留在 `Square` 上
-    expect(dts).toContain("  name(): string;\n  area: number;\n}");
-    const viaJson = exportDts(dir, "shapes.ts", "--dts-authority", "nudo", "--json");
-    expect(viaJson.status).toBe(0);
-    expect(jsonOf(viaJson).dtsValidity).toEqual({ ok: true, diagnostics: [] });
-  });
-
-  it("--format dts --out：dts 产物 = 模块 marker + tsc 声明文本", () => {
-    const dir = tsProject({ "shapes.ts": SHAPES_TS });
-    const r = runCli(["export", "shapes.ts", "--format", "dts", "--out", "out"], { cwd: dir });
-    expect(r.status).toBe(0);
-    expect(r.stderr).toBe("dts authority: tsc\n");
+    const r = exportDts(dir, "shapes.ts", "--out", "out");
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stderr).toBe("");
     const lines = readFileSync(join(dir, "out", "shapes.d.ts"), "utf-8").split("\n");
-    expect(lines[0]).toMatch(/^\/\/ nudo-export-module: [^|\n]*\/shapes\|Shape,Square,Square\.name$/);
-    expect(lines.slice(1).join("\n")).toBe(
-      [
-        "export declare abstract class Shape {",
-        "    abstract area: number;",
-        "    abstract name(): string;",
-        "}",
-        "export declare class Square extends Shape {",
-        "    area: number;",
-        "    name(): string;",
-        "}",
-        "",
-      ].join("\n"),
-    );
-    // `--json` + `--out`：文档列出落盘文件与权威字段
-    const viaJson = runCli(["export", "shapes.ts", "--format", "dts", "--out", "out-json", "--json"], {
-      cwd: dir,
-    });
-    expect(viaJson.status).toBe(0);
-    expect(viaJson.stderr).toBe("dts authority: tsc\n");
+    expect(lines[0]).toMatch(/^\/\/ nudo-export-module: /);
+    const text = lines.slice(1).join("\n");
+    expect(text).toContain("export declare class Square extends Shape {");
+    expect(text).toContain("name(): string;");
+    expect(text).toContain("area: number;");
+    expect(text).toContain("export declare class Shape {");
+    expect(text).not.toContain("abstract");
+    expect(tscOracleDiagnostics(join(dir, "out", "shapes.d.ts"))).toEqual([]);
+
+    const viaJson = exportDts(dir, "shapes.ts", "--out", "out-json", "--json");
+    expect(viaJson.status, viaJson.stderr).toBe(0);
     expect(jsonOf(viaJson)).toEqual({
       file: "shapes.ts",
       format: "dts",
-      dtsAuthority: "tsc",
-      dtsValidity: { skipped: "tsc authority", diagnostics: [] },
       written: ["out-json/shapes.d.ts"],
     });
   });
 
-  it("nudo 通道上的另外两种 TS 形态：CommonJS 风格出口 ⇒ 回落 nudo 推断；`export = f` ⇒ 留在 tsc", () => {
+  it("CJS 风格 TS / `export = f`：Abs 投影输出 CJS 出口面（不保留 TS 注解 / tsc 文本）", () => {
     const dir = tsProject({
       "cjsmod.ts": "export function f(x: number): number { return x; }\nmodule.exports = { f };\n",
       "eq.ts": "function f(x: number): number { return x; }\nexport = f;\n",
@@ -1760,17 +1669,16 @@ module.exports.handle = (o: Opts): string => o.name;
     const cjs = exportDts(dir, "cjsmod.ts");
     expect(cjs.status).toBe(0);
     expect(cjs.stdout).toContain("export declare function f(x: unknown): unknown;");
-    expect(cjs.stderr).toBe(
-      "dts authority: nudo — commonjs-style typescript input\n" +
-        "note: f.x rendered as unknown (no contract/case evidence) — add a sidecar contract (*.nudo.js), @nudo:contract, or @nudo:case / call-site evidence\n",
-    );
+    expect(cjs.stderr).not.toContain("dts authority");
     const eq = exportDts(dir, "eq.ts");
     expect(eq.status).toBe(0);
-    expect(eq.stdout).toBe("declare function f(x: number): number;\nexport = f;\n");
-    expect(eq.stderr).toBe("dts authority: tsc\n");
+    expect(eq.stdout).toContain("declare function f(x: unknown): unknown;");
+    expect(eq.stdout).toContain("export = f;");
+    expect(eq.stdout).not.toContain("x: number");
+    expect(eq.stderr).not.toContain("dts authority");
   });
 
-  it("契约申报的 throws（侧车 fn.throws）叠加为 declared by the nudo contract", () => {
+  it("契约参数 / 返回走 Abs/contract 投影；不再叠加 tsc 声明的 `@throws` JSDoc", () => {
     const dir = tsProject({
       "parse.ts": [
         "export function parse(o: { a: number }): number {",
@@ -1789,99 +1697,26 @@ module.exports.handle = (o: Opts): string => o.name;
       ].join("\n"),
     });
     const r = exportDts(dir, "parse.ts");
-    expect(r.status).toBe(0);
-    expect(r.stderr).toBe("dts authority: tsc\n");
-    expect(r.stdout).toBe(
-      [
-        "/**",
-        " * @throws {TypeError} declared by the nudo contract",
-        " * @throws {RangeError} declared by the nudo contract",
-        " */",
-        "export declare function parse(o: {",
-        "    a: number;",
-        "}): number;",
-        "",
-      ].join("\n"),
-    );
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stderr).toBe("");
+    expect(r.stdout).toContain("Contract: o: shape({ a: number() })");
+    expect(r.stdout).toContain("export declare function parse(o: { a: number }): number;");
+    expect(r.stdout).not.toContain("@throws");
+    expect(r.stdout).not.toContain("declared by");
   });
 
-  it("--out 的 dts 产物沿用模块 marker 与相对说明符重基（对 tsc 文本同样生效）", () => {
-    const dir = tsProject({
-      "dep.ts": "export type Note = { text: string };\n",
-      "a/deps.ts": [
-        'import { type Note } from "../dep.js";',
-        "export function read(n: Note): string { return n.text; }",
-        'export type Loader = () => typeof import("../dep.js");',
-        "",
-      ].join("\n"),
-    });
-    const r = exportDts(dir, join("a", "deps.ts"), "--out", "out");
-    expect(r.status).toBe(0);
-    expect(r.stderr).toBe("dts authority: tsc\n");
-    const lines = readFileSync(join(dir, "out", "deps.d.ts"), "utf-8").split("\n");
-    expect(lines[0]).toBe("// nudo-export-module: a/deps|read");
-    expect(lines.slice(1).join("\n")).toBe(
-      [
-        'import { type Note } from "./dep.js";',
-        "/**",
-        " * @throws {TypeError} inferred by nudo entry analysis",
-        " */",
-        "export declare function read(n: Note): string;",
-        'export type Loader = () => typeof import("./dep.js");',
-        "",
-      ].join("\n"),
-    );
-  });
-
-  it("tsc 声明文本带着源文件的类型错误 ⇒ 同一道有效性闸门：拦下发布（exit 1），fix 行点名 tsc 发射的产物", () => {
+  it("TS 源码的类型错误不阻断、也不进入产物（注解被忽略，只发布观测面；无有效性闸门）", () => {
     const dir = tsProject({ "f.ts": "export function f(): Missing {\n  return 1;\n}\n" });
-    const r = exportDts(dir, "f.ts");
-    expect(r.status).toBe(1);
-    expect(r.stderr).toBe(
-      [
-        "dts authority: tsc",
-        "note: typescript reported 1 type error(s) in f.ts; declarations emitted anyway",
-        "nudo:dts-invalid f.d.ts(1,30): TS2304: Cannot find name 'Missing'.",
-        "fix: the tsc-emitted .d.ts does not compile under TypeScript strict mode and is not published; fix the declaration errors above, or pass --dts-gate off to publish it anyway",
-        "",
-      ].join("\n"),
-    );
-    expect(r.stdout).toBe("export declare function f(): Missing;\n");
-    const blocked = exportDts(dir, "f.ts", "--out", "out");
-    expect(blocked.status).toBe(1);
-    expect(existsSync(join(dir, "out", "f.d.ts"))).toBe(false);
-    const off = exportDts(dir, "f.ts", "--out", "out-off", "--dts-gate", "off");
-    expect(off.status).toBe(0);
-    expect(readFileSync(join(dir, "out-off", "f.d.ts"), "utf-8")).toContain(
-      "export declare function f(): Missing;",
-    );
+    const r = exportDts(dir, "f.ts", "--out", "out");
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stderr).toBe("");
+    const dts = readFileSync(join(dir, "out", "f.d.ts"), "utf-8");
+    expect(dts).toContain("export declare function f(): number;");
+    expect(dts).not.toContain("Missing");
+    expect(dts).not.toContain("dts-invalid");
   });
 
-  it("JS 输入的产物在工程的真实声明下不成立 ⇒ 拦下发布（exit 1、--out 不落盘），--dts-gate off 照写", () => {
-    const dir = tsProject({
-      "lib.js": 'export { helper } from "./dep.js";\n',
-      "dep.d.ts": "export declare const other: number;\n",
-    });
-    const r = exportDts(dir, "lib.js");
-    expect(r.status).toBe(1);
-    expect(r.stdout).toBe('export { helper } from "./dep.js";\n');
-    expect(r.stderr).toContain(
-      "nudo:dts-invalid lib.d.ts(1,10): TS2305: Module '\"./dep.js\"' has no exported member 'helper'.",
-    );
-    expect(r.stderr).toContain(
-      "fix: the nudo-inferred .d.ts does not compile under TypeScript strict mode and is not published",
-    );
-    const viaOut = exportDts(dir, "lib.js", "--out", "out");
-    expect(viaOut.status).toBe(1);
-    expect(existsSync(join(dir, "out", "lib.d.ts"))).toBe(false);
-    const off = exportDts(dir, "lib.js", "--out", "out-off", "--dts-gate", "off");
-    expect(off.status).toBe(0);
-    expect(readFileSync(join(dir, "out-off", "lib.d.ts"), "utf-8")).toContain(
-      'export { helper } from "./dep.js";',
-    );
-  });
-
-  it("默认值形参后跟必填形参的 JS 类：构造器与 static 方法发 `T | undefined`（TS1016），产物自编译通过", () => {
+  it("默认值形参后跟必填形参的 JS 类：构造器与 static 方法发 `T | undefined`（TS1016），产物过 tsc oracle", () => {
     const dir = tsProject({
       "cls.js": [
         "export class C {",
@@ -1896,14 +1731,16 @@ module.exports.handle = (o: Opts): string => o.name;
       ].join("\n"),
     });
     const r = exportDts(dir, "cls.js", "--out", "out");
-    expect(r.status).toBe(0);
-    const dts = readFileSync(join(dir, "out", "cls.d.ts"), "utf-8");
+    expect(r.status, r.stderr).toBe(0);
+    const outFile = join(dir, "out", "cls.d.ts");
+    const dts = readFileSync(outFile, "utf-8");
     expect(dts).toContain("constructor(a: number | undefined, b: unknown);");
     expect(dts).toContain("static s(a: number | undefined, b: unknown): [number, unknown];");
     expect(dts).not.toMatch(/\?:/);
+    expect(tscOracleDiagnostics(outFile)).toEqual([]);
   });
 
-  it("tsc 声明里有 nudo 没观测到的值导出（`export import X = N.x`）：dts 面保留 tsc 的声明，不整文件回落；--json 点名未观测到的导出", () => {
+  it("TS 的 namespace / `export import` / 类型再导出不发布，全部列入 unpublishedExports", () => {
     const dir = tsProject({
       "lib.ts": [
         "export namespace N {",
@@ -1918,15 +1755,18 @@ module.exports.handle = (o: Opts): string => o.name;
     });
     const r = exportDts(dir, "lib.ts", "--out", "out");
     expect(r.status).toBe(0);
-    expect(r.stderr).toBe("dts authority: tsc\n");
-    const dts = readFileSync(join(dir, "out", "lib.d.ts"), "utf-8");
-    expect(dts).toContain("export import X = N.x;");
-    expect(dts).toContain("export import A = N;");
-    expect(dts).toContain("export type IA = N.I;");
+    expect(r.stdout).toBe("No analyzed functions found.\n");
+    expect(r.stderr).toBe(`${UNPUBLISHED_NOTE}N, X, A, IA\n`);
+    expect(existsSync(join(dir, "out"))).toBe(false);
     const viaJson = runCli(["export", "lib.ts", "--format", "dts", "--json"], {
       cwd: dir,
     });
     expect(viaJson.status).toBe(0);
-    expect(jsonOf(viaJson).unobservedExports).toEqual(["X", "A"]);
+    expect(jsonOf(viaJson)).toEqual({
+      file: "lib.ts",
+      format: "dts",
+      message: "No analyzed functions found.",
+      unpublishedExports: ["N", "X", "A", "IA"],
+    });
   });
 });
